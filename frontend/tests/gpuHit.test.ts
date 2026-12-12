@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { buildHitIndex, updateHitIndex, hitPositionChanges, hitTop, isOccluded, queryRect, type HitBox } from "../src/features/canvas/gpu/gpuHit";
+import { describe, expect, it, vi } from "vitest";
+import { buildHitIndex, refreshHitIndex, updateHitIndex, hitPositionChanges, hitTop, isOccluded, queryRect, type HitBox } from "../src/features/canvas/gpu/gpuHit";
 
 const box = (id: string, x = 0, y = 0, z = 0, w = 100, h = 100): HitBox => ({ id, x, y, z, w, h });
 
@@ -141,4 +141,23 @@ it("U8 model refresh updates one body while retaining spatial buckets and live p
   const extra = refreshHitIndex(next, [{ ...boxes[0], hitExtras: [{ x: -50, y: -50, w: 40, h: 40 }] }, boxes[1]]);
   expect(hitTop(extra, -30, -30)?.id).toBe("a");
   expect(refreshHitIndex(extra, boxes.slice(1)).byId.has("a")).toBe(false);
+});
+
+it("U13 sparse hit refresh copies only changed bodies and reindexes their extras", () => {
+  const reads = vi.fn(() => 100);
+  const source = Array.from({ length: 2000 }, (_, i) => ({ ...box(String(i), i * 300), get w() { return reads(); } }));
+  const ix = refreshHitIndex(null, source), untouched = ix.byId.get("0"), cells = ix.cells;
+  const changed = { ...source[999], w: 180, hitExtras: [{ x: -500, y: -500, w: 30, h: 30 }] };
+  const next = source.map(card => card.id === "999" ? changed : card);
+  reads.mockClear();
+  expect(refreshHitIndex(ix, next, undefined, { base: source, cards: [changed] })).toBe(ix);
+  expect(reads).not.toHaveBeenCalled(); expect(ix.byId.get("0")).toBe(untouched); expect(ix.cells).toBe(cells);
+  expect(hitTop(ix, -490, -490)?.id).toBe("999");
+  const removed = { ...changed, hitExtras: undefined };
+  const end = next.map(card => card.id === "999" ? removed : card);
+  refreshHitIndex(ix, end, undefined, { base: next, cards: [removed] });
+  expect(hitTop(ix, -490, -490)).toBeNull();
+  expect(() => refreshHitIndex(ix, end, undefined, { base: end, cards: [{ ...removed, w: NaN }] })).toThrow(RangeError);
+  const reordered = [...end].reverse();
+  expect(refreshHitIndex(ix, reordered).boxes.map(card => card.id)).toEqual(reordered.map(card => card.id));
 });

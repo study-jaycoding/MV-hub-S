@@ -36,6 +36,8 @@ export function hitPositionChanges(ix: HitIndex, positions?: ReadonlyMap<string,
   return changed;
 }
 
+const hitSources = new WeakMap<HitIndex, readonly HitBox[]>();
+
 function buckets(box: HitBox, cell: number): string[] | null {
   const areas = [box, ...(box.hitExtras ?? [])];
   const left = Math.floor(Math.min(...areas.map(b => b.x)) / cell), top = Math.floor(Math.min(...areas.map(b => b.y)) / cell);
@@ -51,7 +53,9 @@ export function updateHitIndex(ix: HitIndex, boxes: readonly HitBox[]): void {
   for (const next of boxes) {
     const box = ix.byId.get(next.id);
     if (!box) continue;
-    if (box.x === next.x && box.y === next.y && box.w === next.w && box.h === next.h) { box.z = next.z; continue; }
+    const sameExtras = box.hitExtras === next.hitExtras || (box.hitExtras?.length ?? 0) === (next.hitExtras?.length ?? 0)
+      && (box.hitExtras ?? []).every((b, i) => { const n = next.hitExtras![i]; return b.x === n.x && b.y === n.y && b.w === n.w && b.h === n.h; });
+    if (box.x === next.x && box.y === next.y && box.w === next.w && box.h === next.h && sameExtras) { Object.assign(box, next); continue; }
     if (![next.x, next.y, next.w, next.h].every(Number.isFinite) || next.w < 0 || next.h < 0) throw new RangeError("invalid hit box");
     const before = buckets(box, ix.cell);
     if (before) for (const key of before) {
@@ -67,25 +71,34 @@ export function updateHitIndex(ix: HitIndex, boxes: readonly HitBox[]): void {
   }
 }
 
-/** Mutates previous boxes/buckets in place; callers must own the index. Extra-area changes use the full path. */
-export function refreshHitIndex(previous: HitIndex | null | undefined, boxes: readonly HitBox[], positions?: ReadonlyMap<string, { x: number; y: number }>): HitIndex {
-  const next = boxes.map(box => {
+/** Mutates previous boxes/buckets in place; callers must own the index. A matching patch updates only changed bodies and extra-area buckets. */
+export function refreshHitIndex(previous: HitIndex | null | undefined, boxes: readonly HitBox[], positions?: ReadonlyMap<string, { x: number; y: number }>, patch?: { base: readonly HitBox[]; cards: readonly HitBox[] }): HitIndex {
+  const partial = !!previous && !!patch && hitSources.get(previous) === patch.base;
+  const next = (partial ? patch!.cards : boxes).map(box => {
     const point = positions?.get(box.id);
     return point ? { ...box, ...point, hitExtras: box.hitExtras?.map(extra => ({ ...extra,
       x: extra.x + point.x - box.x, y: extra.y + point.y - box.y })) } : { ...box };
   });
+  if (partial) {
+    for (const box of next) if (![box.x, box.y, box.w, box.h, box.z].every(Number.isFinite) || box.w < 0 || box.h < 0)
+      throw new RangeError("invalid hit box");
+    updateHitIndex(previous!, next.map(box => ({ hitShape: undefined, hitScale: undefined, transparentBody: undefined, hitExtras: undefined, ...box })));
+    hitSources.set(previous!, boxes);
+    return previous!;
+  }
   if (!previous || previous.boxes.length !== next.length || next.some(box => {
     const old = previous.byId.get(box.id);
     return !old || (old.hitExtras?.length ?? 0) !== (box.hitExtras?.length ?? 0) || box.hitExtras?.some((extra, i) => {
       const before = old.hitExtras![i];
       return extra.x !== before.x || extra.y !== before.y || extra.w !== before.w || extra.h !== before.h;
     });
-  })) return buildHitIndex(next);
+  })) { const ix = buildHitIndex(next); hitSources.set(ix, boxes); return ix; }
   for (const box of next) if (![box.x, box.y, box.w, box.h, box.z].every(Number.isFinite) || box.w < 0 || box.h < 0)
     throw new RangeError("invalid hit box");
   updateHitIndex(previous, next);
   const ordered = next.map(box => Object.assign(previous.byId.get(box.id)!, { hitShape: undefined, hitScale: undefined, transparentBody: undefined, hitExtras: undefined }, box));
-  return { ...previous, boxes: ordered, order: new Map(ordered.map((box, i) => [box, i])) };
+  const ix = { ...previous, boxes: ordered, order: new Map(ordered.map((box, i) => [box, i])) };
+  hitSources.set(ix, boxes); return ix;
 }
 
 export function buildHitIndex(boxes: HitBox[], cell = 256): HitIndex {

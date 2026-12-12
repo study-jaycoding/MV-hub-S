@@ -6,11 +6,11 @@ import { useEffect, useLayoutEffect, useRef, useMemo, useSyncExternalStore } fro
 import type { UnifiedBoardStore } from "../../../lib/unifiedBoardStore";
 import type { RefObject } from "react";
 import { SCENE_LOD_PCT, type SceneCamera } from "../../../lib/sceneViewport";
-import { atlasTier, createCardAtlas, type CardAtlas } from "./cardAtlas";
+import { atlasTier, createCardAtlas, type CardAtlas, type AtlasRequest } from "./cardAtlas";
 import { buildHitIndex, refreshHitIndex, updateHitIndex, hitPositionChanges, hitTop, isOccluded, type HitIndex, type HitBox } from "./gpuHit";
 import type { CameraSource, GpuModeEvent, GpuPhase } from "./gpuMode";
 import { createGpuRenderer, type GpuCamera, type GpuRenderer } from "./gpuRenderer";
-import type { GpuSceneModel } from "./gpuScene";
+import { gpuScenePatch, type GpuSceneModel } from "./gpuScene";
 
 const OVERLAY_DWELL_MS = 120; // 마우스가 이만큼 머문 카드에만 덧판(빠른 지나감엔 안 띄움)
 const REST_MS = 150; // 카메라가 이만큼 쉬어야 준비 끝을 알린다(입력 중 교체 금지)
@@ -185,7 +185,20 @@ const noHidden = () => undefined;
 export function GpuBoard(props: GpuBoardProps) {
   const hidden = useSyncExternalStore(props.unifiedStore?.subscribe ?? noSubscribe, props.unifiedStore?.getSnapshot ?? noHidden);
   if (hidden) props = { ...props, hiddenIds: hidden };
+  const preparedCache = useRef<{ model: GpuSceneModel; requests: AtlasRequest[]; byId: Map<string, AtlasRequest>;
+    owned: Map<string, string[]>; cards: Map<string, GpuSceneModel["cards"][number]> } | null>(null);
   const prepared = useMemo(() => {
+    const delta = props.unified ? gpuScenePatch(props.model) : undefined, before = preparedCache.current;
+    if (delta && before?.model.cards === delta.base) {
+      const byId = new Map(before.byId), owned = new Map(before.owned), cards = new Map(before.cards);
+      for (const card of delta.cards) { cards.set(card.id, card); owned.delete(card.id); }
+      for (const quad of delta.quads) if (quad.owner) { const ids = owned.get(quad.owner) ?? []; ids.push(quad.id); owned.set(quad.owner, ids); }
+      const sizes = new Map([...delta.cards, ...delta.quads].map(item => [item.id, item.w]));
+      for (const id of delta.removed) byId.delete(id);
+      const patchRequests = delta.requests.map(r => ({ ...r, scale: (sizes.get(r.id) ?? r.w) / r.w }));
+      for (const request of patchRequests) byId.set(request.id, request);
+      return { requests: props.model.requests.map(r => byId.get(r.id)!), byId, owned, cards, patchRequests };
+    }
     const sizes = new Map([...props.model.cards, ...props.model.quads].map(card => [card.id, card.w]));
     const requests = props.unified ? props.model.requests.map(r => ({ ...r, scale: (sizes.get(r.id) ?? r.w) / r.w })) : props.model.requests;
     const byId = new Map(requests.map(r => [r.id, r]));
@@ -194,8 +207,9 @@ export function GpuBoard(props: GpuBoardProps) {
       const ids = owned.get(quad.owner) ?? [];
       ids.push(quad.id); owned.set(quad.owner, ids);
     }
-    return { requests, byId, owned, cards: new Map(props.model.cards.map(c => [c.id, c])) };
+    return { requests, byId, owned, cards: new Map(props.model.cards.map(c => [c.id, c])), patchRequests: undefined as AtlasRequest[] | undefined };
   }, [props.model, props.unified]);
+  preparedCache.current = { model: props.model, ...prepared };
   const preparedRef = useRef(prepared); preparedRef.current = prepared;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const live = useRef(props);
@@ -290,8 +304,17 @@ export function GpuBoard(props: GpuBoardProps) {
     const zoomed = !s.synced.z || Math.abs(Math.log(c.z / s.synced.z)) > 0.1;
     const retier = atlasTier(scale, live.current.unified) !== atlasTier(s.synced.scale, live.current.unified);
     if (!force && s.synced.model === model && !moved && !zoomed && !retier && s.synced.w === c.width && s.synced.h === c.height) return;
+    const before = s.synced;
     s.synced = { z: c.z, x: c.x, y: c.y, scale, model, w: c.width, h: c.height };
     try {
+      const delta = live.current.unified ? gpuScenePatch(model) : undefined;
+      const patchRequests = preparedRef.current.patchRequests;
+      if (delta && before.model?.cards === delta.base && patchRequests && before.x === c.x && before.y === c.y && before.z === c.z
+        && before.w === c.width && before.h === c.height && before.scale === scale) {
+        const visible = visibleIds(c, { ...model, cards: delta.cards, quads: delta.quads });
+        live.current.hiddenIds?.forEach(id => { visible.add(id); preparedRef.current.owned.get(id)?.forEach(key => visible.add(key)); });
+        if (s.atlas.patch?.(patchRequests, delta.removed, visible, scale, s.generation, c.dpr)) return;
+      }
       const visible = visibleIds(c, model);
       live.current.hiddenIds?.forEach(id => visible.add(id)); // 교체 대기 카드는 화면 밖이어도 최신 해상도로 굽는다
       live.current.hiddenIds?.forEach(id => preparedRef.current.owned.get(id)?.forEach(key => visible.add(key)));
@@ -447,7 +470,7 @@ export function GpuBoard(props: GpuBoardProps) {
     const full = s.renderer.setScene({
       cards: model.cards, lines: geometry?.lines ?? model.lines, rects: model.rects, dots: geometry?.dots ?? model.dots, quads: model.quads,
       gridColor: [0, 0, 0, 0], // 점 격자는 DOM 층 그대로(.scene-grid)
-    }, live.current.unified);
+    }, live.current.unified, live.current.unified ? gpuScenePatch(model) : undefined);
     if (full !== false && live.current.unified && window.__mvhubUnifiedProbe) window.__mvhubUnifiedProbe.sceneUploads = (window.__mvhubUnifiedProbe.sceneUploads ?? 0) + 1;
     if (live.current.positions) s.renderer.setPositions(live.current.positions);
     if (live.current.geometry) {
@@ -707,7 +730,7 @@ export function GpuBoard(props: GpuBoardProps) {
     clearTimeout(s.geometryTimer); s.geometryPending = false;
     s.sceneDirty = false;
     applyScene();
-    s.hit = props.unified ? refreshHitIndex(s.hit, model.cards, props.positions) : buildHitIndex(model.cards.map(box => ({ ...box })));
+    s.hit = props.unified ? refreshHitIndex(s.hit, model.cards, props.positions, gpuScenePatch(model)) : buildHitIndex(model.cards.map(box => ({ ...box })));
     clearTimeout(s.hover.timer); // 카드 자리가 바뀌었다 — 옛 판정으로 건 덧판 예약은 버린다(다음 움직임에 다시 고른다)
     s.hover.id = null;
     syncAtlas(true);

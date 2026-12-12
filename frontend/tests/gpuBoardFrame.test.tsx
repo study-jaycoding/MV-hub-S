@@ -11,10 +11,12 @@ import { UnifiedCards } from "../src/components/scene/UnifiedCards";
 import { createUnifiedBoardStore } from "../src/lib/unifiedBoardStore";
 import { createSceneContentOffset } from "../src/lib/sceneViewport";
 import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit";
-import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
+import { buildGpuScene, patchGpuSceneCards, gpuScenePatch, type GpuSceneInput, type GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
+
+import { BOARD_KINDS, buildBoardItem, boardItemSources, drawBoardItem } from "../src/lib/boardCanvasDraw";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, timing: null as null | ((frames: number) => Promise<number[]>), destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
-  notReady: new Set<string>(), camera: vi.fn(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(), setHovered: vi.fn(() => false),
+  notReady: new Set<string>(), camera: vi.fn(), sync: vi.fn(), patch: vi.fn((..._args: unknown[]) => false), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(), setHovered: vi.fn(() => false),
   setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setErasing: vi.fn(() => 1), setResultExport: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
@@ -30,7 +32,7 @@ vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
 vi.mock("../src/features/canvas/gpu/cardAtlas", () => ({
   atlasTier: (scale: number) => scale,
   createCardAtlas: (deps: { decode: (src: string, w: number, h: number) => Promise<unknown> }) => (fx.decode = deps.decode, {
-    sync: fx.sync, tick: () => { fx.tick(); if (fx.notReady.size) fx.allocate(); return { uploadedPx: 0, pending: 0, baked: 0 }; }, lookup: () => ({ page: 0 }), isReady: (r: { id: string }) => { fx.ready(r.id); return !fx.notReady.has(r.id); },
+    sync: fx.sync, patch: fx.patch, tick: () => { fx.tick(); if (fx.notReady.size) fx.allocate(); return { uploadedPx: 0, pending: 0, baked: 0 }; }, lookup: () => ({ page: 0 }), isReady: (r: { id: string }) => { fx.ready(r.id); return !fx.notReady.has(r.id); },
     textureBytes: () => 0, cpuBytes: () => 0, cpuPeak: () => 0, reset() {}, dispose() {},
   }),
 }));
@@ -60,7 +62,7 @@ beforeEach(() => {
   listeners = [];
   now = 1000;
   Object.assign(fx, { samples: Array(30).fill(2), timing: null, destroyed: 0, draws: 0, timed: 0, hidden: [] });
-  fx.notReady.clear();
+  fx.notReady.clear(); fx.patch.mockReturnValue(false);
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
   vi.stubGlobal("cancelAnimationFrame", () => {});
   vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -1137,4 +1139,33 @@ it("U8 content-only model refresh keeps the hit index and uses live connection g
   render({ ...model, cards: model.cards.map(card => ({ ...card, h: 150 })) });
   expect(buildHitIndex).not.toHaveBeenCalled();
   expect(fx.setScene.mock.calls.at(-1)![0].lines).toBe(geometry.lines);
+});
+
+it.each([false, true])("U13 model commits forward sparse renderer/atlas work only in unified (%s)", async unified => {
+  const card = { id: "a", kind: "text" as const, x: 0, y: 0, w: 100, h: 100, text: "before" };
+  const input: GpuSceneInput = {
+    cards: [{ card, w: 100, h: 100 }], selected: new Set(), glow: new Set(), offServer: new Set(), listKind: () => null,
+    groups: [], lines: [], dots: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "",
+    boardDraw: { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem },
+    build: { workspaceId: "ws", fill: true, cardsById: new Map([["a", card]]), resolvedEdges: [], genData: {}, filters: {} as never,
+      folderSel: null, modelBlocked: () => false, waiting: () => false, genMissing: () => false, genKnown: () => true,
+      disabled: () => false, hideFailed: false, lastViewedCardId: null, logo: "", refStatus: () => undefined, refHeldTitle: () => undefined },
+  };
+  const original = buildGpuScene(input), ref = createRef<HTMLDivElement>(), hidden = new Set(["a"]);
+  const render = (m: GpuSceneModel) => act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={m}
+    hiddenId={null} hiddenIds={hidden} unified={unified} boardRef={ref} cameraSource={source}
+    dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  render(original); await frameAt(2000);
+  const next = patchGpuSceneCards(original, { ...input, cards: [{ card: { ...card, text: "latest" }, w: 100, h: 100 }] }, new Set(["a"]), ["a"]);
+  fx.sync.mockClear(); fx.patch.mockClear(); fx.setScene.mockClear(); fx.patch.mockReturnValue(true);
+  render(next);
+  expect(fx.setScene.mock.calls.at(-1)![2]).toBe(unified ? gpuScenePatch(next) : undefined);
+  if (unified) {
+    expect(fx.patch).toHaveBeenCalledTimes(1); expect(fx.sync).not.toHaveBeenCalled();
+    expect((fx.patch.mock.calls[0][0] as Array<{ key: string }>)[0].key).toBe(next.requests[0].key);
+    expect((fx.patch.mock.calls[0][2] as Set<string>).has("a")).toBe(true);
+  } else { expect(fx.patch).not.toHaveBeenCalled(); expect(fx.sync).toHaveBeenCalled(); }
+  // A fresh model without matching predecessor must use the existing full sync.
+  fx.sync.mockClear(); fx.patch.mockClear(); render(buildGpuScene(input));
+  expect(fx.patch).not.toHaveBeenCalled(); expect(fx.sync).toHaveBeenCalled();
 });

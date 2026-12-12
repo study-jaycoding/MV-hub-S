@@ -15,7 +15,7 @@ import { defineBoardKind, registerBoardKind } from "../src/lib/boardDraw/registr
 import { registerGpuMeasure } from "../src/features/canvas/api";
 import type { Scene, SceneCard } from "../src/lib/scenes";
 import { recorder } from "./boardDrawFixture";
-import { buildGpuConnections, flattenPath, patchGpuSceneCards } from "../src/features/canvas/gpu/gpuScene";
+import { buildGpuConnections, flattenPath, patchGpuSceneCards, gpuScenePatch } from "../src/features/canvas/gpu/gpuScene";
 import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import { strokeFromPoints } from "../src/lib/sceneStroke";
 import { api } from "../src/api";
@@ -2542,4 +2542,28 @@ it("3차 실제 판의 40장 겹침도 지나감에 붙이기·부모 렌더·�
   }
   expect(fixture.renders - renders).toBe(0); expect(fixture.builds.mock.calls.length - builds).toBe(0);
   expect(fixture.props!.unifiedStore!.getSnapshot().size).toBe(0);
+});
+
+it("U13 a table-only commit reuses graph maps and forwards one-card GPU work", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const cards: SceneCard[] = [
+    { ...textCard("t", 0, 0), kind: "table", table: { rows: [36], cols: [100], cells: [["before"]] } },
+    { ...textCard("s", 300, 0), kind: "set", setCfg: {} },
+    { ...textCard("c", 600, 0), kind: "comfy", comfyCfg: { content: "{}", paramValues: {} } },
+  ];
+  const edges = [{ id: "sc", from: "s", to: "c", role: "set" as const }];
+  await show(cards, "u13-table", { edges }); await flush(); await atlasReady();
+  const graph = vi.mocked(buildEdgeGeometry).mock.calls.at(-1)![0], original = fixture.props!.model;
+  fixture.builds.mockClear(); vi.mocked(parseComfyWorkflow).mockClear(); vi.mocked(buildBoardItem).mockClear();
+  const changed = cards.map(card => card.id === "t" ? { ...card, table: { ...card.table!, cells: [["after"]] } } : card);
+  await show(changed, "u13-table", { edges }); await flush();
+  const after = vi.mocked(buildEdgeGeometry).mock.calls.at(-1)![0];
+  expect(after.inEdges).toBe(graph.inEdges); expect(after.outEdges).toBe(graph.outEdges);
+  expect(fixture.builds).not.toHaveBeenCalled(); expect(parseComfyWorkflow).not.toHaveBeenCalled();
+  expect(new Set(vi.mocked(buildBoardItem).mock.calls.map(([card]) => card.id))).toEqual(new Set(["t"]));
+  expect(gpuScenePatch(fixture.props!.model)?.cards.map(card => card.id)).toEqual(["t"]);
+  expect(fixture.props!.model.cards.find(card => card.id === "c")).toBe(original.cards.find(card => card.id === "c"));
+  // A real graph content change must still invalidate the maps.
+  await show(changed.map(card => card.id === "s" ? { ...card, setCfg: { folder: "synthetic" } } : card), "u13-table", { edges }); await flush();
+  expect(vi.mocked(buildEdgeGeometry).mock.calls.at(-1)![0].inEdges).not.toBe(graph.inEdges);
 });

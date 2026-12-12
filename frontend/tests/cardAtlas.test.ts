@@ -656,6 +656,21 @@ const scene = (): GpuScene => ({
   rects: [], dots: [], quads: [],
 });
 
+it("U13 sparse card commits do not read or encode 1999 unchanged cards", () => {
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene(), read = vi.fn(), readLine = vi.fn();
+  s.cards = Array.from({ length: 2000 }, (_, i) => ({ ...s.cards[0], id: `c${i}`, x: i * 100, z: i, get w() { read(i); return 40; } }));
+  s.lines = Array.from({ length: 780 }, (_, i) => ({ ...s.lines[0], get id() { readLine(); return String(i); } }));
+  renderer.setScene(s, true); renderer.draw(camera, () => null);
+  const changed = { ...s.cards[999], w: 70, h: 30 };
+  const next = { ...s, cards: s.cards.map(c => c.id === changed.id ? changed : c) };
+  read.mockClear(); readLine.mockClear(); h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+  renderer.setScene(next, true, { base: s.cards, cards: [changed], rects: [], quads: [] });
+  expect(read).not.toHaveBeenCalled(); expect(readLine).not.toHaveBeenCalled();
+  expect(h.call("bufferData")).not.toHaveBeenCalled();
+  expect(h.call("bufferSubData").mock.calls.reduce((n, c) => n + c[2].byteLength, 0)).toBeLessThanOrEqual(84);
+  renderer.destroy();
+});
+
 it("U6 selection rank keeps unchanged card buffer slots", () => {
   const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
   s.cards = Array.from({ length: 2000 }, (_, i) => ({ ...s.cards[0], id: `c${i}`, x: i * 100, z: i }));
@@ -1420,7 +1435,7 @@ it("U9 marquee preview and committed selection do not upload the whole scene", a
 });
 
 it("U9 preview reads only selection changes after its initial baseline", () => {
-  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene(), read = vi.fn();
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene(), read = vi.fn(), readLine = vi.fn();
   s.cards = Array.from({ length: 2000 }, (_, i) => ({ ...s.cards[0], id: `p${i}`, z: i,
     get previewBorder() { read(i); return { on: [1, 0, 0, 1] as [number, number, number, number], off: s.cards[0]?.border ?? [1, 0, 0, 1] as [number, number, number, number] }; } }));
   const order = s.cards.map(c => c.id); renderer.setScene(s, true);
@@ -1429,4 +1444,67 @@ it("U9 preview reads only selection changes after its initial baseline", () => {
   expect(read).toHaveBeenCalled(); expect(read.mock.calls.every(([i]) => i === 5)).toBe(true);
   read.mockClear(); renderer.setSelectionPreview(new Set(["p5"]), null, order); expect(read).not.toHaveBeenCalled();
   renderer.setSelectionPreview(null, null, []); renderer.destroy();
+});
+
+it("U13 settled atlas patches bake only changed requests and retain latest readiness", () => {
+  const h = harness(), reads = vi.fn(() => 40);
+  const requests = Array.from({ length: 2000 }, (_, i) => ({ ...h.request(String(i)), get w() { return reads(); } }));
+  h.sync(requests);
+  for (let i = 0; i < 2000 && h.atlas.tick().pending; i++) { /* drain bounded batches */ }
+  const before = h.atlas.lookup("0");
+  const changed = { ...requests[999], key: "edited", w: 80 };
+  reads.mockClear();
+  expect(h.atlas.patch([changed], new Set(["999"]), new Set(["999"]), 1, 1)).toBe(true);
+  expect(h.atlas.isReady(changed)).toBe(false);
+  expect(h.atlas.tick().baked).toBe(1);
+  expect(reads).not.toHaveBeenCalled(); expect(h.atlas.lookup("0")).toBe(before);
+  expect(h.atlas.isReady(changed)).toBe(true); expect(h.atlas.isReady(requests[999])).toBe(false);
+  expect(h.atlas.patch([changed], new Set(), new Set(), 2, 1)).toBe(false);
+  expect(h.atlas.patch([changed], new Set(), new Set(), 1, 2)).toBe(false);
+  expect(h.atlas.patch([h.request("new")], new Set(), new Set(), 1, 1)).toBe(false);
+  expect(h.atlas.patch([], new Set(["0"]), new Set(), 1, 1)).toBe(false);
+  expect(() => h.atlas.patch([{ ...changed, w: NaN }], new Set(), new Set(), 1, 1)).toThrow(RangeError);
+  h.atlas.dispose();
+});
+
+it("U13 pending decode rejects sparse atlas replacement; full sync keeps generation guards", async () => {
+  const h = harness(), wait = deferred<ImageBitmap | null>();
+  h.decode.mockReturnValueOnce(wait.promise);
+  const a = { ...h.request("a"), sources: ["synthetic"] }; h.sync([a]); h.atlas.tick();
+  expect(h.atlas.patch([{ ...a, key: "later" }], new Set(["a"]), new Set(["a"]), 1, 1)).toBe(false);
+  const latest = { ...a, key: "latest", sources: [] };
+  h.sync([latest]); h.atlas.tick();
+  const stale = bitmap(); wait.resolve(stale); await flush();
+  expect(stale.close).toHaveBeenCalled(); expect(h.atlas.isReady(latest)).toBe(true);
+});
+
+it("U13 hidden card patches preserve flags and restore current geometry, matching full assembly", () => {
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, original = scene();
+  original.lines = []; original.cards[0].selectionSlots = 4;
+  renderer.setScene(original, true);
+  renderer.setHidden(new Set(["a"])); renderer.setResultExport(new Set(["a"])); renderer.setErasing(new Set(["a"]));
+  const card = { ...original.cards[0], w: 90, h: 55, dim: true };
+  const rect = { owner: "a", x: -4, y: -4, w: 98, h: 63, radius: 5, borderWidth: 2,
+    fill: [0, 0, 0, 0] as const, border: [1, 0, 0, 1] as const, under: true, dim: true };
+  const next = { ...original, cards: [card], rects: [rect] };
+  h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+  renderer.setScene(next, true, { base: original.cards, cards: [card], rects: [rect], quads: [] });
+  expect(h.call("bufferData")).not.toHaveBeenCalled();
+  const hidden = [...h.call("bufferSubData").mock.calls[0][2]];
+  expect(hidden[2]).toBe(0); expect(hidden[3]).toBe(0); expect(hidden[18]).toBe(0); expect(hidden[19]).toBe(0);
+  h.call("bufferSubData").mockClear(); renderer.setHidden(null);
+  const restored = hidden.slice();
+  for (const call of h.call("bufferSubData").mock.calls) restored.splice(call[1] / 4, call[2].length, ...call[2]);
+  expect(restored[2]).toBe(98); expect(restored[18]).toBe(90); expect(restored[22]).toBe(14);
+  const f = fakeGl(), full = createGpuRenderer(f.canvas)!; full.setScene(next, true);
+  const expected = [...f.call("bufferData").mock.calls.find(call => call[1]?.length === 64)![1]];
+  for (let i = 6; i < restored.length; i += 16) restored[i] &= ~12;
+  expect(restored).toEqual(expected);
+  h.call("bufferSubData").mockClear(); renderer.setResultExport(null); renderer.setErasing(null);
+  expect(h.call("bufferSubData")).toHaveBeenCalled();
+  // A fragment count beyond reserved capacity must take the existing full path.
+  const tooMany = { ...next, rects: Array.from({ length: 5 }, () => rect) };
+  renderer.setScene(tooMany, true, { base: next.cards, cards: [card], rects: tooMany.rects, quads: [] });
+  expect(h.call("bufferData")).toHaveBeenCalled();
+  renderer.destroy(); full.destroy();
 });

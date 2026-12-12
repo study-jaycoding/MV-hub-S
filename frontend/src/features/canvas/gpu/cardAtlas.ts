@@ -34,6 +34,8 @@ export interface AtlasRegion {
 }
 
 export interface CardAtlas {
+  /** Only a settled, unchanged camera/tier can replace existing request ids without a full sync. */
+  patch(reqs: AtlasRequest[], removed: ReadonlySet<string>, visibleIds: ReadonlySet<string>, screenScale: number, generation: number, pixelRatio?: number): boolean;
   sync(reqs: AtlasRequest[], visibleIds: ReadonlySet<string>, screenScale: number, generation: number, pixelRatio?: number): void;
   tick(): { baked: number; uploadedPx: number; pending: number };
   lookup(id: string): AtlasRegion | null;
@@ -91,7 +93,9 @@ export function createCardAtlas(deps: {
   const prefetchBlocked = new Set<string>();
   let requests: AtlasRequest[] = [];
   let requestsById = new Map<string, AtlasRequest>();
-  let visible: ReadonlySet<string> = new Set();
+  let visible = new Set<string>();
+  let sparseRequests: AtlasRequest[] | null = null;
+  let requestIndices = new Map<string, number>();
   let scale = 1;
   let dpr = 1;
   let generation = 0;
@@ -175,6 +179,7 @@ export function createCardAtlas(deps: {
       return take(p, w, h);
     };
     let slot = tryAllocate();
+    if (slot) return slot; // 빈 칸을 찾았으면 전체 요청의 퇴거 후보를 정렬할 필요가 없다.
     const victims = [...entries].filter(([id]) => !visible.has(id))
       .sort((a, b) => b[1].tier - a[1].tier || b[1].slot.w * b[1].slot.h - a[1].slot.w * a[1].slot.h);
     for (const [id, e] of victims) {
@@ -285,7 +290,7 @@ export function createCardAtlas(deps: {
     entries.clear();
     evicted.clear();
     prefetchBlocked.clear();
-    requests = [];
+    requests = []; sparseRequests = null; requestIndices.clear();
     requestsById.clear();
     failure = null;
     generation = nextGeneration;
@@ -293,6 +298,23 @@ export function createCardAtlas(deps: {
   }
 
   const atlas: CardAtlas = {
+    patch(reqs, removed, visibleIds, screenScale, nextGeneration, pixelRatio = 1) {
+      if (disposed || !settled || generation !== nextGeneration || scale !== screenScale || dpr !== pixelRatio) return false;
+      const ids = new Set<string>();
+      for (const r of reqs) {
+        if (ids.has(r.id) || !Number.isFinite(r.w) || !Number.isFinite(r.h) || r.w <= 0 || r.h <= 0
+          || (r.scale !== undefined && (!Number.isFinite(r.scale) || r.scale <= 0))) throw new RangeError("Invalid atlas request");
+        ids.add(r.id);
+      }
+      if (reqs.some(r => !requestsById.has(r.id)) || [...removed].some(id => requestsById.has(id) && !ids.has(id))) return false;
+      for (const r of reqs) {
+        requests[requestIndices.get(r.id)!] = r; requestsById.set(r.id, r);
+        if (visibleIds.has(r.id)) visible.add(r.id); else visible.delete(r.id);
+        prefetchBlocked.delete(r.id);
+      }
+      sparseRequests = reqs; settled = false;
+      return true;
+    },
     sync(reqs, visibleIds, screenScale, nextGeneration, pixelRatio = 1) {
       if (disposed) return;
       if (generation !== nextGeneration) reset(nextGeneration);
@@ -303,7 +325,8 @@ export function createCardAtlas(deps: {
           || (r.scale !== undefined && (!Number.isFinite(r.scale) || r.scale <= 0))) throw new RangeError("Invalid atlas request");
         ids.add(r.id);
       }
-      requests = reqs.slice();
+      requests = reqs.slice(); sparseRequests = null;
+      requestIndices = new Map(requests.map((r, i) => [r.id, i]));
       visible = new Set(visibleIds);
       scale = screenScale;
       dpr = pixelRatio;
@@ -326,7 +349,7 @@ export function createCardAtlas(deps: {
       if (settled && !job) return { baked: 0, uploadedPx: 0, pending: 0 };
       const start = deps.now();
       let baked = 0, uploadedPx = 0;
-      const waiting = requests.filter((r) => !matches(r, tierOf(r), entries.get(r.id)) && (visible.has(r.id) || !evicted.has(r.id)))
+      const waiting = (sparseRequests ?? requests).filter((r) => !matches(r, tierOf(r), entries.get(r.id)) && (visible.has(r.id) || !evicted.has(r.id)))
         .sort((a, b) => Number(visible.has(b.id)) - Number(visible.has(a.id)));
       const bakedIds = new Set<string>();
       prepare(waiting);

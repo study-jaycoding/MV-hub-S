@@ -7,7 +7,7 @@ import type { buildBoardItem, boardItemSources, drawBoardItem, BoardBuildContext
 import { variantBadgeText, type SceneCard } from "../../../lib/scenes";
 import { comfyInputPorts, comfyPortDelta, comfyBound } from "../../../lib/sceneEdges";
 import type { AtlasRequest } from "./cardAtlas";
-import type { GpuCardInstance, GpuDot, GpuLine, GpuQuad, GpuRect } from "./gpuRenderer";
+import type { GpuCardPatch, GpuCardInstance, GpuDot, GpuLine, GpuQuad, GpuRect } from "./gpuRenderer";
 import type { BoardDrawRules } from "../../../lib/boardDraw/types";
 
 export type Rgba = [number, number, number, number];
@@ -185,6 +185,10 @@ export interface GpuSceneModel {
   /** 지원하지 않는 종류라 그릴 수 없는 카드 — 하나라도 있으면 GPU 판에 들어가지 않는다(gpuMode) */
   undrawable: string[];
 }
+
+export interface GpuScenePatch extends GpuCardPatch { requests: AtlasRequest[]; removed: ReadonlySet<string> }
+const scenePatches = new WeakMap<GpuSceneModel, GpuScenePatch>();
+export const gpuScenePatch = (model: GpuSceneModel | null) => model ? scenePatches.get(model) : undefined;
 
 const LABEL: Record<string, string> = { model: "Model", list: "List", text: "Text" };
 
@@ -569,6 +573,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
 export function patchGpuSceneSelection(model: GpuSceneModel, input: GpuSceneInput, selected: ReadonlySet<string>, order: readonly string[]): GpuSceneModel {
   const changed = new Set(input.cards.filter(({ card }) => selected.has(card.id) !== input.selected.has(card.id)).map(({ card }) => card.id));
   const patch = patchGpuSceneCards(model, { ...input, selected, build: { ...input.build, isSelected: id => selected.has(id) } }, changed, order);
+  if (patch !== model) scenePatches.delete(patch); // 선택 용량/순서 조정은 기존 전체 조립 경로에서 검증한다.
   if (!input.reserveSelection || patch === model) return patch;
   const capacity = new Map(model.cards.map(card => [card.id, card.selectionSlots]));
   return { ...patch, cards: patch.cards.map(card => card.selectionSlots === capacity.get(card.id) ? card : { ...card, selectionSlots: capacity.get(card.id) }) };
@@ -580,13 +585,17 @@ export function patchGpuSceneCards(model: GpuSceneModel, input: GpuSceneInput, c
   const patch = buildGpuScene({ ...input, cards: input.cards.filter(({ card }) => changed.has(card.id)), groups: [], lines: [], dots: [] });
   const requests = new Set([...changed, ...model.quads.filter(q => q.owner && changed.has(q.owner)).map(q => q.id)]);
   const boxes = new Map([...model.cards, ...patch.cards].map(card => [card.id, card]));
-  return { ...model,
+  const result = { ...model,
     cards: order.flatMap((id, z) => { const card = boxes.get(id); return card ? [card.z === z ? card : { ...card, z }] : []; }),
     requests: [...model.requests.filter(r => !requests.has(r.id)), ...patch.requests],
     rects: [...model.rects.filter(r => !r.owner || !changed.has(r.owner)), ...patch.rects],
     quads: [...model.quads.filter(q => !q.owner || !changed.has(q.owner)), ...patch.quads],
     undrawable: [...model.undrawable.filter(id => !changed.has(id)), ...patch.undrawable],
   };
+  if (result.cards.length === model.cards.length && order.length === model.cards.length && order.every((id, i) => id === model.cards[i].id && result.cards[i].id === id))
+    scenePatches.set(result, { base: model.cards, cards: result.cards.filter(card => changed.has(card.id)),
+      rects: patch.rects, quads: patch.quads, requests: patch.requests, removed: requests });
+  return result;
 }
 
 type ConnectionInput = Pick<GpuSceneInput, "lines" | "dots"> & { curveTolerance?: number };

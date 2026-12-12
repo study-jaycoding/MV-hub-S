@@ -2,7 +2,7 @@ import { v3Fixture } from "./comfyDynamicFixture";
 import { comfyInputPorts, comfyPortDelta } from "../src/lib/sceneEdges";
 // GPU 판 그릴 모델(features/canvas/gpu/gpuScene) — 모습 열쇠·지원 판정·선 모양·단순화(docs/status/캔버스_GPU판설계_2026-11-11.md 계약 draw·geometry).
 import { describe, expect, it, vi } from "vitest";
-import { buildGpuConnections, buildGpuScene, patchGpuSceneSelection, edgeStyle, flattenPath, stableKey, type GpuSceneInput } from "../src/features/canvas/gpu/gpuScene";
+import { buildGpuConnections, buildGpuScene, patchGpuSceneCards, gpuScenePatch, patchGpuSceneSelection, edgeStyle, flattenPath, stableKey, type GpuSceneInput } from "../src/features/canvas/gpu/gpuScene";
 import { BOARD_KINDS, boardItemSources, buildBoardItem, drawBoardItem, type BoardBuildContext } from "../src/lib/boardCanvasDraw";
 import { edgePathMerged } from "../src/lib/sceneEdges";
 import type { SceneCard } from "../src/lib/scenes";
@@ -381,4 +381,23 @@ it("U8b connection identities survive insertion and legacy no-id append stays va
   expect(next.lines[1]).toBe(first.lines[0]);
   const old = buildGpuConnections({ lines: [{ d: a.d, cls: a.cls }], dots: [] });
   expect(buildGpuConnections({ lines: [a, b].map(({ d, cls }) => ({ d, cls })), dots: [] }, old).lines).toHaveLength(2);
+});
+
+it("U13 sparse model metadata identifies only edited cards and rejects reordered slots", () => {
+  const cards = Array.from({ length: 2000 }, (_, i) => ({ card: text("c" + i, i * 300), w: 200, h: 120 }));
+  const make = vi.fn(boardDraw.build), opts = input({ cards, boardDraw: { ...boardDraw, build: make } });
+  const original = buildGpuScene(opts);
+  const changed = { ...cards[999], card: { ...cards[999].card, text: "new content" }, h: 160 };
+  const nextInput = { ...opts, cards: cards.map((card, i) => i === 999 ? changed : card) };
+  make.mockClear();
+  const next = patchGpuSceneCards(original, nextInput, new Set(["c999"]), cards.map(c => c.card.id));
+  expect(make).toHaveBeenCalledTimes(1); expect(next.cards[0]).toBe(original.cards[0]);
+  expect(gpuScenePatch(next)?.base).toBe(original.cards);
+  expect(gpuScenePatch(next)?.cards.map(c => c.id)).toEqual(["c999"]);
+  expect(gpuScenePatch(next)?.requests.map(r => r.id)).toContain("c999");
+  const full = buildGpuScene(nextInput);
+  expect(next.cards).toEqual(full.cards);
+  expect(next.requests.map(r => [r.id, r.key]).sort()).toEqual(full.requests.map(r => [r.id, r.key]).sort());
+  const reordered = patchGpuSceneCards(original, nextInput, new Set(["c999"]), cards.map(c => c.card.id).reverse());
+  expect(gpuScenePatch(reordered)).toBeUndefined();
 });

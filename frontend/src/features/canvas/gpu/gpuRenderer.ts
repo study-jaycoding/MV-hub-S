@@ -26,9 +26,11 @@ export interface GpuScene {
   selection?: GpuRect[];
   gridColor?: GpuColor;
 }
+/** Same card order and global shapes; incompatible slot capacity falls back to full assembly. */
+export interface GpuCardPatch { base: readonly GpuCardInstance[]; cards: GpuCardInstance[]; rects: GpuRect[]; quads: GpuQuad[] }
 export interface GpuRenderer extends AtlasUploader {
   /** true = 모양/UV 버퍼를 새로 할당했다. unified 확정은 길이가 같으면 변경 칸만 쓴다. */
-  setScene(s: GpuScene, incremental?: boolean): boolean;
+  setScene(s: GpuScene, incremental?: boolean, patch?: GpuCardPatch): boolean;
   setSelectionPreview(cards: ReadonlySet<string> | null, groups: ReadonlySet<string> | null, order: readonly string[]): number;
   setResultExport(ids?: ReadonlySet<string>): number;
   setErasing(ids?: ReadonlySet<string>): number;
@@ -363,6 +365,46 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
       return [uploads, bytes];
     };
 
+    let sceneCards: readonly GpuCardInstance[] | null = null;
+    let exportedIds = new Set<string>(), erasedIds = new Set<string>();
+    const patchCards = (patch: GpuCardPatch) => {
+      if (sceneCards !== patch.base) return false;
+      const parts = patch.cards.map(card => ({ card, range: cardRanges.get(card.id),
+        rects: patch.rects.filter(r => r.owner === card.id), quads: patch.quads.filter(q => q.owner === card.id) }));
+      if (parts.some(p => !p.range || p.card.hidden || 1 + p.rects.length + p.quads.length > p.range.count
+        || (p.card.selectionSlots ?? 0) > p.range.count)) return false;
+      renderer.setSelectionPreview(null, null, []); renderer.setHovered(null);
+      for (const { card, range: slots, rects: owned, quads: images } of parts) {
+        const range = slots!, data: number[] = [], ids: Array<string | undefined> = [];
+        const flags = shapeData[cardBodies.get(card.id)! * 16 + 6] & 12;
+        const add = (r: GpuRect, id?: string) => {
+          data.push(r.x, r.y, r.w, r.h, r.radius, r.borderWidth, Number(!!r.hideLow) + (r.dim ? 2 : 0) + flags,
+            r.minScreenScale ?? 0, ...r.fill, ...r.border); ids.push(id);
+        };
+        const quad = (q: GpuQuad) => add({ ...q, radius: 0, borderWidth: 0, fill: transparent, border: transparent }, q.id);
+        owned.filter(r => r.under).forEach(r => add(r)); images.filter(q => q.under).forEach(quad);
+        cardBodies.set(card.id, range.start + ids.length);
+        add({ ...card, fill: card.transparentBody ? transparent : [0.08, 0.09, 0.11, 1],
+          ...(card.transparentBody ? { border: transparent, borderWidth: 0 } : {}) }, card.id);
+        owned.filter(r => !r.under).forEach(r => add(r)); images.filter(q => !q.under).forEach(quad);
+        while (ids.length < range.count) add({ x: 0, y: 0, w: 0, h: 0, radius: 0, borderWidth: 0, fill: transparent, border: transparent });
+        const next = new Float32Array(data), at = range.start * 16;
+        shapeData.set(next, at); shapeOrigins.set(next, at);
+        const shown = hiddenIds.has(card.id) ? next.slice() : next;
+        if (hiddenIds.has(card.id)) for (let i = 0; i < range.count; i++) { shown[i * 16 + 2] = 0; shown[i * 16 + 3] = 0; }
+        g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer); g.bufferSubData(g.ARRAY_BUFFER, at * 4, shown);
+        let uvChanged = false;
+        for (let i = 0; i < range.count; i++) {
+          const pos = range.start + i;
+          if (shapes[pos].id === ids[i]) continue;
+          shapes[pos] = { id: ids[i], page: -1, region: null }; uvs.fill(0, pos * 5, pos * 5 + 5); uvChanged = true;
+        }
+        if (uvChanged) { g.bindBuffer(g.ARRAY_BUFFER, uvBuffer); g.bufferSubData(g.ARRAY_BUFFER, range.start * 5 * 4, uvs.subarray(range.start * 5, (range.start + range.count) * 5)); batchesDirty = true; }
+        cardPositions.set(card.id, { x: card.x, y: card.y }); cardOrigins.set(card.id, { x: card.x, y: card.y }); previewCards.set(card.id, card);
+      }
+      return true;
+    };
+
     const renderer: GpuRenderer = {
       ensurePage(page, width, height = width) {
         if (dead || contextLost) return;
@@ -400,8 +442,15 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         const t = textures.get(page);
         if (t) { g.deleteTexture(t.value); textures.delete(page); batchesDirty = true; }
       },
-      setScene(s, incremental = false) {
+      setScene(s, incremental = false, patch) {
         if (dead || contextLost) return false;
+        if (incremental && patch && patchCards(patch)) {
+          sceneCards = s.cards;
+          renderer.setConnections(s.lines, s.dots, true);
+          return false;
+        }
+        sceneCards = s.cards;
+        exportedIds.clear(); erasedIds.clear();
         if (incremental) {
           renderer.setSelectionPreview(null, null, []);
           renderer.setHovered(null);
@@ -522,7 +571,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
       },
       setConnections(lines, dots, incremental = false) {
         const counts = { lineUploads: 0, lineUploadBytes: 0, dotUploads: 0, dotUploadBytes: 0 };
-        if (dead || contextLost) return counts;
+        if (dead || contextLost || (incremental && lines === connectionLines && dots === connectionDots)) return counts;
         const lineIds = incremental ? new Set(lines.map(line => line.id)) : undefined;
         const slotted = !!lineIds && lineIds.size === lines.length && !lineIds.has(undefined) && !lineIds.has("") && (!!lines.length || !!linePages.length);
         const parts = lines.map((line, index) => {
@@ -640,25 +689,35 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
       setResultExport(ids) {
         if (dead || contextLost) return 0;
         let writes = 0;
+        const next = new Set(ids ?? []);
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
-        for (const [id, range] of cardRanges) for (let i = range.start; i < range.start + range.count; i++) {
-          const at = i * 16 + 6, flags = (shapeData[at] & ~4) | (ids?.has(id) ? 4 : 0);
-          if (shapeData[at] === flags) continue;
-          shapeData[at] = flags;
-          g.bufferSubData(g.ARRAY_BUFFER, at * 4, shapeData.subarray(at, at + 1)); writes++;
+        for (const id of new Set([...exportedIds, ...next])) {
+          if (exportedIds.has(id) === next.has(id)) continue;
+          const range = cardRanges.get(id); if (!range) continue;
+          for (let i = range.start; i < range.start + range.count; i++) {
+            const at = i * 16 + 6, flags = (shapeData[at] & ~4) | (next.has(id) ? 4 : 0);
+            shapeData[at] = flags;
+            g.bufferSubData(g.ARRAY_BUFFER, at * 4, shapeData.subarray(at, at + 1)); writes++;
+          }
         }
+        exportedIds = next;
         return writes;
       },
       setErasing(ids) {
         if (dead || contextLost) return 0;
         let writes = 0;
+        const next = new Set(ids ?? []);
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
-        for (const [id, range] of cardRanges) for (let i = range.start; i < range.start + range.count; i++) {
-          const at = i * 16 + 6, flags = (shapeData[at] & ~8) | (ids?.has(id) ? 8 : 0);
-          if (shapeData[at] === flags) continue;
-          shapeData[at] = flags;
-          g.bufferSubData(g.ARRAY_BUFFER, at * 4, shapeData.subarray(at, at + 1)); writes++;
+        for (const id of new Set([...erasedIds, ...next])) {
+          if (erasedIds.has(id) === next.has(id)) continue;
+          const range = cardRanges.get(id); if (!range) continue;
+          for (let i = range.start; i < range.start + range.count; i++) {
+            const at = i * 16 + 6, flags = (shapeData[at] & ~8) | (next.has(id) ? 8 : 0);
+            shapeData[at] = flags;
+            g.bufferSubData(g.ARRAY_BUFFER, at * 4, shapeData.subarray(at, at + 1)); writes++;
+          }
         }
+        erasedIds = next;
         return writes;
       },
       setSelectionPreview(selected, groups, order) {
