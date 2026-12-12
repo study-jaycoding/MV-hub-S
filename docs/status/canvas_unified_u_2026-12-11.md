@@ -1,48 +1,9 @@
 ---
-owner: Codex
+owner: vibe-intent
 reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe24d PASS → 후속 수정(8232143e) 재확인 PASS · U4(8d3e7bda) 재확인 PASS · U5 Claude 253fe24d PASS → 낮음 2건 반영(c327b6c6) 재확인 PASS · U6(93b6eb20) PASS → U6b(0d57f3a5) 재확인 PASS · U7(47adae79) PASS(낮음 2) · U7b(89585fc7) PASS · U8(f1f13677) CHANGES → U8b(ac63e4ef) 재확인 PASS(낮음 3) · U9(e3d64882) PASS(낮음 3) · U10(7a6b152a) PASS(낮음 4) · U11(a5fd4c1a) PASS(낮음 3)
 status: 검증 중
 updated: 2026-12-12
-touched_paths:
-  - frontend/src/components/scene/SceneBoard.tsx
-  - frontend/src/features/canvas/api.ts
-  - frontend/src/features/canvas/gpu/GpuBoard.tsx
-  - frontend/src/features/canvas/gpu/GpuMeasure.tsx
-  - frontend/src/features/canvas/gpu/tableMeasure.tsx
-  - frontend/src/features/canvas/gpu/gpuRenderer.ts
-  - frontend/src/features/canvas/gpu/gpuScene.ts
-  - frontend/src/lib/unifiedBoardGeometry.ts
-  - frontend/src/lib/useUnifiedBoard.ts
-  - frontend/src/lib/useSceneDrawing.ts
-  - frontend/src/lib/useSceneGroupMove.ts
-  - frontend/src/styles/scene.css
-  - frontend/tests/unifiedBoardHit.test.ts
-  - frontend/tests/unifiedBoardGeometry.test.ts
-  - frontend/tests/unifiedBoardInput.test.tsx
-  - frontend/tests/gpuBoardIntegration.test.tsx
-  - frontend/tests/gpuBoardFrame.test.tsx
-  - frontend/tests/gpuMeasure.test.tsx
-  - frontend/tests/cardAtlas.test.ts
-  - docs/CODE_MAP.md
-  - docs/README.md
-  - docs/status/canvas_unified_u_2026-12-11.md
-  - frontend/src/lib/sceneDragSession.ts
-  - frontend/src/lib/sceneEdges.ts
-  - frontend/src/lib/sceneViewport.ts
-  - frontend/src/lib/useSceneCardMove.ts
-  - frontend/src/lib/useSceneCardResize.ts
-  - frontend/src/lib/useSceneDragSession.ts
-  - frontend/src/lib/useSceneTableResize.ts
-  - frontend/src/lib/useSceneViewport.ts
-  - frontend/tests/gpuScene.test.ts
-  - frontend/tests/sceneZoomReraster.test.tsx
-  - frontend/src/features/canvas/gpu/gpuMode.ts
-  - frontend/tests/gpuMode.test.ts
-  - frontend/tests/canvasResultNativeDrag.test.tsx
-  - frontend/src/features/canvas/gpu/gpuHit.ts
-  - frontend/src/lib/unifiedBoardStore.ts
-  - frontend/tests/gpuHit.test.ts
-  - frontend/tests/unifiedBoardLifecycle.test.tsx
+touched_paths: vibe-intent
 ---
 
 # 하나의 판 U0·U1·U2·U3·U4·U5·U6 — 구현·검증 인계
@@ -1408,3 +1369,202 @@ U11+U11b 코드/시험 묶음: `frontend/src/features/canvas/gpu/GpuMeasure.tsx`
 - 겹친 계약 파일 3개: `SceneBoard.tsx`(판 밖 끌기 준비 몸통 = MV board 판, 하나의 판 조건 `!gpuView || unifiedView` 와 `discard` 의 `unified.cancel` = 이 묶음 판), `scene.css`(`.scene-refthumb-ph` 블록 순서만), `canvasResultNativeDrag.test.tsx`.
 - MV board 세션은 `useSceneCardMove.ts` 의 판 밖 끌기 번호(`resultNativeDragTurn`) 변경을 빼고 커밋했다. 합친 판에 그 이름은 0건이라 G0 의 `startSceneResultDrag()` 로 옮길 것이 없다.
 - 합친 판으로 리뷰 재확인·시험 기록·flagoff-same 을 다시 받는다.
+
+
+## dev 통합 계약 (2026-12-11, Claude 총괄)
+
+```vibe-intent
+{
+  "schema": 1,
+  "id": "canvas-unified-board-u-2026-12-11",
+  "root": "D:/ClaudeCode/MV-hub-S-dev",
+  "owner": {
+    "host": "codex",
+    "session": "01a26487-d260-7b90-bfc9-9fc3641d220c"
+  },
+  "risk": {
+    "level": "major",
+    "reason": "캔버스 입력·카메라·끌기·선택·그룹 이동·GPU 그리기를 함께 바꾸는 다중 파일 변경(SceneBoard·GpuBoard·끌기 훅 여럿) — 실패하면 여러 캔버스 조작의 결과 좌표·선택·되돌리기가 틀어진다. 새 동작은 두 표식(mvhub.canvas.gpuBoard + mvhub.canvas.unifiedBoard)을 모두 켠 사용자에게만 들어가고, 표식을 끈 팀 기본(편집 모드)과 GPU 판만 켠 사용자의 동작은 그대로 두는 것이 계약이다. 단 편집 모드 공용 훅(useSceneCardMove·Resize·DragSession·GroupMove·MarqueeSelection·TableResize·Viewport·Drawing, marquee·sceneEdges·sceneViewport·sceneDragSession)과 ComfyCard·scene.css 는 모든 사용자가 지나가는 코드라 팀 기본 사용자에게도 영향이 갈 수 있다 — 실제로 U1 리뷰 높음 1(표식 끈 사람도 Comfy 창 위에 선을 놓으면 막힘)이 그랬고 고쳤다. 그래서 표식 끈 편집 모드의 dev 대 후보 결과 같음을 완료 조건(flagoff-same)으로 둔다."
+  },
+  "goal": "모드 없는 '하나의 판'(Jay 12-11 결정): 두 표식을 켠 사용자는 GPU 가 캔버스 전체를 그리고, 마우스를 올리거나 누르거나 편집 중인 카드만 그 자리에서 진짜 DOM 카드가 된다. 모드 단추·백틱 전환·안내 문구 없이 편집 모드와 같은 조작 결과(위치·선택·되돌리기·저장)를 낸다. 표식을 끈 사용자(팀 기본)와 GPU 판만 켠 사용자의 화면·동작, 저장 형식·서버·DB 는 바꾸지 않는다.",
+  "touched_paths": [
+    "docs/CODE_MAP.md",
+    "docs/README.md",
+    "docs/status/canvas_unified_g0_2026-12-11.md",
+    "frontend/src/components/scene/cards/ComfyCard.tsx",
+    "frontend/src/components/scene/SceneBoard.tsx",
+    "frontend/src/components/scene/UnifiedCards.tsx",
+    "frontend/src/features/canvas/api.ts",
+    "frontend/src/features/canvas/gpu/cardAtlas.ts",
+    "frontend/src/features/canvas/gpu/GpuBoard.tsx",
+    "frontend/src/features/canvas/gpu/gpuHit.ts",
+    "frontend/src/features/canvas/gpu/GpuMeasure.tsx",
+    "frontend/src/features/canvas/gpu/gpuMode.ts",
+    "frontend/src/features/canvas/gpu/gpuRenderer.ts",
+    "frontend/src/features/canvas/gpu/gpuScene.ts",
+    "frontend/src/features/canvas/gpu/tableMeasure.tsx",
+    "frontend/src/lib/marquee.ts",
+    "frontend/src/lib/sceneComfyRunningStore.ts",
+    "frontend/src/lib/sceneDragSession.ts",
+    "frontend/src/lib/sceneEdges.ts",
+    "frontend/src/lib/sceneViewport.ts",
+    "frontend/src/lib/storageKeys.ts",
+    "frontend/src/lib/unifiedBoardGeometry.ts",
+    "frontend/src/lib/unifiedBoardInput.ts",
+    "frontend/src/lib/unifiedBoardStore.ts",
+    "frontend/src/lib/useSceneCardMove.ts",
+    "frontend/src/lib/useSceneCardResize.ts",
+    "frontend/src/lib/useSceneDragSession.ts",
+    "frontend/src/lib/useSceneDrawing.ts",
+    "frontend/src/lib/useSceneGroupMove.ts",
+    "frontend/src/lib/useSceneMarqueeSelection.ts",
+    "frontend/src/lib/useSceneTableResize.ts",
+    "frontend/src/lib/useSceneViewport.ts",
+    "frontend/src/lib/useUnifiedBoard.ts",
+    "frontend/src/styles/scene.css",
+    "frontend/tests/canvasResultNativeDrag.test.tsx",
+    "frontend/tests/cardAtlas.test.ts",
+    "frontend/tests/gpuBoardFrame.test.tsx",
+    "frontend/tests/gpuBoardIntegration.test.tsx",
+    "frontend/tests/gpuHit.test.ts",
+    "frontend/tests/gpuMeasure.test.tsx",
+    "frontend/tests/gpuMode.test.ts",
+    "frontend/tests/gpuScene.test.ts",
+    "frontend/tests/sceneMarqueeGeometry.test.tsx",
+    "frontend/tests/sceneTable.test.tsx",
+    "frontend/tests/sceneZoomReraster.test.tsx",
+    "frontend/tests/unifiedBoardGeometry.test.ts",
+    "frontend/tests/unifiedBoardHit.test.ts",
+    "frontend/tests/unifiedBoardInput.test.tsx",
+    "frontend/tests/unifiedBoardLifecycle.test.tsx"
+  ],
+  "criteria": [
+    {
+      "id": "front-full",
+      "success": "프런트 전체 vitest 가 후보 커밋 그대로인 작업실에서 0 실패",
+      "failure": "실패 또는 시간 초과 1개 이상",
+      "required": true,
+      "verification": [
+        "f926db17f300434ebdc1a2d0d3231878"
+      ]
+    },
+    {
+      "id": "build",
+      "success": "npm run build(타입 검사 포함) 통과",
+      "failure": "타입 또는 빌드 오류",
+      "required": true,
+      "verification": [
+        "c0e65900f25e4d168541d02b17e6d98c"
+      ]
+    },
+    {
+      "id": "lint",
+      "success": "lint:architecture 오류 0",
+      "failure": "경계 검사 오류 1개 이상",
+      "required": true,
+      "verification": [
+        "11450d59ce594bb6ad18ba3514f8e97b"
+      ]
+    },
+    {
+      "id": "codemap",
+      "success": "check_code_map 존재하지 않는 참조 0·문서에 없는 코드 0",
+      "failure": "하나라도 있음",
+      "required": true,
+      "verification": [
+        "8846472f99b644e58e3eade54efe392d"
+      ]
+    },
+    {
+      "id": "flagoff-same",
+      "success": "표식을 끈 편집 모드에서 dev 머리 빌드와 후보 빌드에 같은 입력열 11장면(G0 회귀 7·범위 선택 100장+그룹·K9·U1 새 조작·U2 장면)을 격리 앱(창 없는 크롬, CPU 1배)으로 넣은 결과의 좌표·선택(고른 카드·그룹 ID)·되돌리기/다시 하기·저장이 시간·프레임 칸만 뺀 줄마다 같음. 실측은 격리 앱에서 먼저 돌리고, 시험 기록은 그 결과를 비교하는 flagoff_cmp.py 의 종료 코드 0",
+      "failure": "한 줄이라도 다르거나, 결과 파일이 없음·오류이거나, 장면별 최소 결과 줄 수보다 적음",
+      "required": true,
+      "verification": [
+        "a89929cc801c4fe9b131d4574c0589a4"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "choice": "GPU 가 판 전체를 그리고 손댄 카드만 DOM 으로 올린다(산 카드 층 UnifiedCards·숨김 집합·공유 표시 카메라). 끌기·범위 선택·그룹 이동·표 손잡이·선 잇기는 편집 모드의 같은 훅을 그대로 타고, GPU 쪽은 위치·틀·선만 부분 갱신한다",
+      "why": "조작 결과를 편집 모드 코드 하나로 지켜 두 판이 갈라지지 않고, 끄는 동안 DOM 대량 생성·판 재구성을 없앤다(격리 실측: 끄는 동안 DOM 0~3, 놓기 재구성 0, CPU 4배 버벅임 편집 모드의 1/2~1/7)",
+      "alternative": "GPU 판에 조작을 따로 구현 — 두 벌의 끌기·선택 규칙이 갈라질 위험이 커서 제외. 모드 전환 유지 — Jay 가 기각",
+      "revisit": "GPU 판을 팀 기본으로 켤 때 또는 두 판 결과가 다른 실측이 나올 때"
+    },
+    {
+      "choice": "새 동작은 두 표식을 모두 켠 사용자에게만. 표식 끈 사용자·GPU 판만 켠 사용자의 경로는 그대로 — 근거: 독립 리뷰(U2 리뷰가 두 경로가 같음을 코드로 확인)와 표식 끈 편집 모드 dev 대 후보 격리 실측 11장면 같음(flagoff-same — df0cb22f 대 8d3e7bda 에서 처음 확인하고 U6b·U7·U9·U10·U11 판에서도 같음, 합친 판은 다시 받음). 팀 기본 켬·설정의 '캔버스 보기 모드' 문구·옛 GPU 보기 모드 정리·docs/기능설명서.md 캔버스 절 갱신은 Jay 결정 뒤 따로",
+      "why": "dev 에 합쳐도 표식을 켠 사람만 바뀌어 되돌리기 쉽고(표식 끄면 즉시 편집 모드), 팀 사용 방법은 아직 바뀌지 않는다",
+      "alternative": "지금 팀 기본 켬 — Jay 손 확인(실제 IME·탐색기 끌기·모니터 깜빡임) 전이라 제외",
+      "revisit": "Jay 손 확인 뒤 팀 기본 켬을 정할 때"
+    },
+    {
+      "choice": "독립 리뷰의 낮음은 기록만 하고 이번 통합에 넣지 않는다: U3 재확인 새 낮음 1(조합 도중 입력칸이 사라지면 검사 단계 교체가 늦어짐, 입력 손실 없음)·2(검사 단계에서도 끄는 동안 굽기 멈춤)·3(통합 시험의 가짜 GPU 는 교체 조건을 안 봄), U4 재확인 낮음 1(하나의 판에서는 React 커밋 안의 판 버퍼 재구성 시간도 잠금 판정에서 공제 — 끄는 동안 재구성 0 은 U2 시험이 지킴)·2(그 경로 시험 없음), G0 5차 낮음 A, U5~U11 리뷰 낮음(작업실 기록 각 절과 리뷰어 머리 줄 — 예: U10 바깥 GPU 부하는 타이머로 못 잡음, U11 중단 때 31장 이하 재측정), 차가운 포트 연결 차이(편집 모드는 카드에 올려야 포트가 잡힘 — 하나의 판이 더 너그러움), 기존 다중·그룹 이동 뒤 다시 하기 좌표 버그(dev 머리 df0cb22f 빌드를 표식 끈 편집 모드로 돌려도 같은 카드로 재현 = 원래 있던 버그). 따로 적는 입력 손실 1건: 4배 표 칸 입력에서 빠르게 친 세 글자 중 하나가 빠진다(표식 끈 편집 모드, dev 머리 ec02e68b 빌드 26회 중 2회·후보 e0667628 빌드 26회 중 1회 — 빠진 회차는 입력칸에 이미 '가다'만 있음 = 저장 실패가 아니라 입력 단계에서 빠짐, 원인 미확인) — dev 머리 빌드에서도 재현되므로 원래 있던 문제이고 이 묶음의 회귀가 아니다. 팀 기본 사용자에게 해당하는 입력 손실이라 Jay 에게 따로 알리고 별도 후속으로 고친다",
+      "why": "낮음들은 잘못된 결과·데이터 손상이 아니며 리뷰어가 PASS 판정. 다시 하기 좌표 버그와 표 칸 글자 빠짐은 dev 머리 빌드에서도 재현되는 원래 있던 문제라 이 묶음 밖(글자 빠짐은 입력 손실이라 별도 후속으로 고침)",
+      "alternative": "지금 고침 — 리뷰 왕복이 한 번 더 들고 팀 기본 켬 전 실측에서 같은 자리를 다시 볼 가능성",
+      "revisit": "팀 기본 켬 전 실측에서 교체 지연·입력 문제가 보이거나 Jay 가 다시 하기 버그·표 칸 글자 빠짐을 고르라고 할 때"
+    },
+    {
+      "choice": "설계 정본 완료 조건 중 dev 통합 조건에서 빼는 것: Jay 손 확인(실제 IME·탐색기 판 밖 끌기·모니터 깜빡임·오른쪽 메뉴·결과 놓기·Comfy 안으로)과 남은 실측(실제 씬 412장 — 데이터 결정 필요·data_test 직접 읽기 금지, 4배 처음 열기 — 격리 도구의 4배 새로 고침이 두 판 모두 시간 초과, 첫 표시 50/100ms·실기기 선명도·실제 느린 GPU 기기의 잠금·그림 해독 실패·반복 켜고 끄기 메모리). 16종 섞은 합성 2,000장의 1배/4배 5쌍·추가 조작 7종·1배 처음 열기(GPU 판까지 9.5~12.1초, U11 전 29~33초)·쉬는 메모리(편집 모드보다 약 +330MB, 새로 고침 반복해도 같음)·4배 느린 화면 잠김(U10 뒤 반복 진단에서 0)은 쟀다. 그리고 **설계 실측 기준 3(33ms 넘는 프레임 1배 0 · 4배 ≤ 편집 모드) 미충족 3건**: ① 4배를 50ms 넘는 프레임 수로 보면 2,000장 카드 한 장 끌기(25 대 18)·고른 8장 끌기(22 대 17)만 하나의 판이 많다 — 같은 조작의 놓친 프레임·최대 멈춤·끝나는 시간은 편집 모드 이하(한 장 끌기 109 대 226·574 대 808ms·3.12 대 4.55초). 판정을 (a) 놓친 프레임·최대 멈춤·끝나는 시간 모두 편집 모드 이하로 바꿀지는 Jay 결정 대기(계약 합의 Codex 01a26344 권고 a, 원인은 하나의 판이 프레임을 더 자주 내놓는 것으로 추정) ② 4배 범위 선택 최대 멈춤 162 대 108ms(U9 실측, 50ms 넘음은 1 대 3) — (a)로 바꿔도 미달 ③ '1배 0' 은 2,000장에서 두 판 모두 못 지킨다: 하나의 판 1배 카드 끌기 33ms 넘음 2~3·전체 이동 1~2(편집 모드 10~16·32~33), 1배 포트 연결·가위 최대 멈춤 234·232ms(편집 모드 252·234). ②·③ 은 하나의 판을 팀 기본으로 켜기 전 필수 후속(원인을 재고 줄이거나 기준을 Jay 와 다시 정함)이다. 모두 설계 정본에 적었고, GPU 판 팀 기본 켬 전·main 후보 전에 한다",
+      "why": "표식 뒤라 되돌리기 쉽고(표식 끈 팀 기본은 그대로), 자동 시험·격리 앱 실측(관문 0 32칸 선명도·두 판 조작 결과 같음·16종 2,000장 1배는 놓친 프레임·50ms 넘음·최대 멈춤 모두 편집 모드 이하·추가 조작 7종 결과 같음)으로 dev 에서 Jay 가 켜 볼 수 있는 수준은 확인했다. 미충족은 4배 느린 PC 의 큰 캔버스 끌기의 50ms 개수·4배 범위 선택 한 번의 멈춤·2,000장 1배의 남은 긴 프레임이며, 1배 긴 프레임은 편집 모드가 더 많다",
+      "alternative": "통합 전에 지금 모두 확인 — 실제 창·사람 손이 필요한 항목이라 dev 에 있어야 Jay 가 켜 볼 수 있음",
+      "revisit": "실측에서 기준을 넘지 못하거나 팀 기본으로 켜기 전"
+    },
+    {
+      "choice": "MV board 세션의 dev 커밋(1f1440e2 결과 카드는 보이는 파일 하나·레퍼런스 카드도 판 밖으로 끌기, ec02e68b 기록)을 후보 브랜치에 합쳤다(5e86843a, 충돌 없음). 겹친 계약 파일 3개 중 SceneBoard 는 판 밖 끌기 준비 몸통 = MV board 판, 하나의 판 조건(!gpuView || unifiedView)과 discard 의 unified.cancel = 이 묶음 판이 남았고, scene.css 는 블록 순서만, canvasResultNativeDrag 시험은 두 쪽 시험이 함께 남았다. MV board 세션이 useSceneCardMove 의 판 밖 끌기 번호(resultNativeDragTurn) 변경을 빼고 커밋해 합친 판에 그 이름이 없다 — G0 의 startSceneResultDrag() 로 옮길 검사도 없다. 합친 판을 증거 대상으로 삼고, 합침 차이는 독립 리뷰가 다시 보며, 시험 기록·flagoff-same(dev 머리 ec02e68b 빌드 대 합친 판 빌드)도 그 판으로 다시 받는다. touched_paths 가 바뀌면 이 합의를 다시 받는다",
+      "why": "dev 의 판 밖 끌기 개선이 하나의 판 경로에도 같이 들어가야 두 판 결과가 같고, 검사기는 검증한 고정 후보를 dev 에 ff 로만 넣는다",
+      "alternative": "합치지 않고 dev 에서 병합 커밋 — 검증한 대상과 dev 에 들어가는 판이 달라져 제외",
+      "revisit": "판 밖 끌기 시작 코드가 다시 나뉠 때"
+    }
+  ],
+  "evidence": {
+    "target": {
+      "kind": "revision",
+      "revision": "e0667628f22c060f3f9a060c2cbc9cb002b1ac02"
+    },
+    "design_sessions": [
+      {
+        "host": "claude",
+        "session": "0d4f4e81-a7fa-49c6-bebc-c259046f076e"
+      },
+      {
+        "host": "codex",
+        "session": "01a262b2-ba85-7160-b69a-6edbf25abec7"
+      },
+      {
+        "host": "codex",
+        "session": "01a2632e-684f-7b30-8a51-c6745385e261"
+      },
+      {
+        "host": "codex",
+        "session": "01a262c3-2350-7d21-96dd-2d589844df49"
+      },
+      {
+        "host": "codex",
+        "session": "01a2638e-2cf2-7622-8caf-d37682942bac"
+      },
+      {
+        "host": "codex",
+        "session": "01a26443-7c35-7452-87ff-72997f6d9481"
+      }
+    ],
+    "consensus": [
+      {
+        "host": "codex",
+        "session": "01a26344-c30f-7e51-94fe-96a6012e137c",
+        "transcript": "C:/Users/FX-PC06/.codex/sessions/2026/12/11/rollout-2026-12-11T13-03-01-01a26344-c30f-7e51-94fe-96a6012e137c.jsonl"
+      },
+      {
+        "host": "claude",
+        "session": "296ce841-9dea-45f1-a8d4-5206a8c81fd3",
+        "transcript": "C:/Users/FX-PC06/.claude/projects/C--Users-FX-PC06-AppData-Local-Temp-claude-s-075529548538-scratchpad/296ce841-9dea-45f1-a8d4-5206a8c81fd3.jsonl"
+      }
+    ],
+    "review": {
+      "host": "claude",
+      "session": "253fe24d-a8bb-4213-a09b-9af32e2c771c",
+      "transcript": "C:/Users/FX-PC06/.claude/projects/D--ClaudeCode-work-gpu-u/253fe24d-a8bb-4213-a09b-9af32e2c771c.jsonl"
+    }
+  }
+}
+```
