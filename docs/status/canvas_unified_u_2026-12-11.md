@@ -4,23 +4,22 @@ reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe2
 status: 검증 중
 updated: 2026-12-12
 touched_paths:
+  - docs/status/canvas_unified_u_2026-12-11.md
   - frontend/src/components/scene/SceneBoard.tsx
   - frontend/src/components/scene/SceneMinimap.tsx
   - frontend/src/features/canvas/api.ts
-  - frontend/src/features/canvas/gestures.ts
-  - frontend/src/features/canvas/movePreview.ts
-  - frontend/src/features/canvas/useCanvasSession.ts
   - frontend/src/features/canvas/gpu/GpuBoard.tsx
+  - frontend/src/features/canvas/gpu/gpuScene.ts
+  - frontend/src/features/canvas/movePreview.ts
+  - frontend/src/lib/sceneEdges.ts
   - frontend/src/lib/useSceneCardMove.ts
   - frontend/src/lib/useSceneGroupMove.ts
-  - frontend/src/lib/useSceneGroupLabelScale.ts
-  - frontend/src/lib/useUnifiedBoard.ts
-  - frontend/tests/canvasGestureHandles.test.tsx
-  - frontend/tests/canvasResultNativeDrag.test.tsx
+  - frontend/src/lib/useSceneViewport.ts
   - frontend/tests/gpuBoardFrame.test.tsx
   - frontend/tests/gpuBoardIntegration.test.tsx
-  - docs/CODE_MAP.md
-  - docs/status/canvas_unified_u_2026-12-11.md
+  - frontend/tests/gpuScene.test.ts
+  - frontend/tests/sceneEdgeGeometry.test.ts
+  - frontend/tests/sceneMinimapDrag.test.tsx
 ---
 
 # 하나의 판 U0·U1·U2·U3·U4·U5·U6 — 구현·검증 인계
@@ -1928,3 +1927,26 @@ U17 2차 최종 자동 검증: 관련 **8파일 550통과·0실패**, 전체 **6
 - 같은 2,000장 혼합 8장 장면의 1배/4배를 재측정한다: gpuBody=1, 새 DOM=0, 이동 구간 sceneBuilds/sceneUploads=0, 시작 설정 뒤 SceneBoard 이동당 렌더=0, 30걸음 문서 쓰기=0/놓기 카드·그룹 각 최대1. 누름/움직임/놓음의 긴 프레임을 나눠 기준과 비교한다. 개선 폭은 추정하지 않으며 실제 수치는 총괄이 판정한다.
 - 함께 확인: 단일 글 클릭/두 번 누름, 메모 혼합 8장 취소/blur/다음 누름, 그룹 틀·선·선택 테두리·미니맵·줌 뒤 정지 놓기, GPU 설정 끔, 표식 끈 11장면. 독립 리뷰와 실측 결과 없이 dev 통합 통과를 주장하지 않는다.
 - 프로젝트 문서: 이 절에 승인·판단·시험 근거를 보존한다. 기억/볼트: 프로젝트 전용 계약이므로 별도 복사하지 않는다.
+
+### U18 2차 — 이동당 레이아웃·꾸밈 계산·미니맵 비용
+
+기준 `codex/gpu-u18` / `8dc1e86c`(코드 e4b915b7), 시작 작업 트리 깨끗함. 총괄의 4배 진단 2회(놓친 86·92)는 실측 보고이며 판정/이 구현의 결과로 쓰지 않는다. 제공된 원본 프로파일을 prof_window.py로 읽어 400~1700ms 구간의 표시 계산 253.9ms, rect 66.1ms, 미니맵 75.0ms, SceneBoard 62.0ms를 확인했다. 아래는 코드·자동 시험 근거이며 실측 창은 띄우지 않았다.
+
+| 요청 | 원인·반영·판단 |
+|---|---|
+| ① rect 읽기 | `useSceneCardMove.ts`의 외부 내보내기 경계와 `useSceneViewport.ts:521`의 좌표 환산이 같은 보드 rect를 매번 읽었다. 기존 movePreview 모듈의 captureMoveViewport로 GPU 부분 끌기 시작 때만 측정하고 스크롤/창 resize/ResizeObserver/줌 변경 뒤 첫 읽기에서 다시 잰다. 카드·그룹 훅이 같이 쓰며 종료 때 감시를 제거한다. DOM 끌기에는 캐시를 전달하지 않는다. |
+| ② 선·점·꾸밈/그룹 | `SceneBoard.tsx:4520`부터 선 기하 객체별 줄·점·꾸밈 캐시를 둔다. 기하가 같은 선은 재사용하고 선택/역할/스포트라이트/pending/cut/rewire 변경 때 캐시를 갈아 끼운다. 겹친 끝점의 우선순위·mix·흐림 규칙은 유지한다. `sceneEdges.ts:1796`의 입력 연결 수는 같은 내용 기준+edges/roles에서 재사용하며 연결 변경 때 다시 센다. 이동 대상이 없는 그룹의 groupViews도 재사용한다. `gpuScene.ts`는 모든 선/점이 그대로면 반환 배열까지 재사용하므로 renderer의 동일 배열 조기 반환을 탄다. 기존 선별 GL 슬롯을 유지하여 바뀐 선만 올린다. |
+| ③ 미니맵 | `SceneMinimap.tsx:118` 구독은 프레임당 최대 한 번이며 종료/취소는 즉시 갱신하고 예약을 취소한다. `:305`부터 표시 좌표/JSX를 상자 객체별 재사용한다. 범위·배율·선택이 그대로면 정지 카드의 표시 계산·JSX 생성은 하지 않는다. 전역 지도 배율이나 경계가 바뀌면 전체 카드가 새 배치에 맞춰야 하므로 캐시를 비운다. 먼저 1프레임 묶기+정지 카드 재사용을 적용했으며 10Hz 제한은 넣지 않았다. |
+| ④ 부모 렌더 | 원본의 SceneBoard 표본은 719.15~750.15, 751.06~763.06, 910.06~929.07ms에만 모였다. 앞의 609ms 부근에는 onCardBodyDown 시작 호출이 있다. 코드의 setDraggingIds/setMoveOrigins는 첫 이동 한 번이고, 매 걸음 상태 쓰기는 없다. 실제 board로 mousemove를 보내는 새 시험에서도 시작 설정 이후 30회 렌더 0이다. 두 번째 표본 구간의 정확한 상태 발신자는 CPU 표본만으로 확정하지 못했다. 정당한 시작·외부 갱신을 무조건 차단하지 않았다. |
+| ⑤ 전체 preview 합치기 | 합치지 않기로 정했다. 현재 위치·그룹 이탈·외부 내보내기·중간 저장은 사건 순서대로 즉시 계산하고, 레이아웃/꾸밈의 중복 작업과 미니맵 갱신부터 줄인다. 마지막 입력을 별도 flush해야 하는 새 데이터 경계를 만들지 않는다. 같은 프레임에 30회 알림도 즉시 최종 좌표를 반영하는 시험을 유지한다. |
+| ⑥ 색인 | 기존 hitPositionChanges/updateHitIndex는 실제 이동 상자만 버킷에 썼지만 위치 표 전체를 순회했다. `SceneBoard.tsx:4948`의 changedPositions에는 이동 대상과 직전 대상의 복귀 위치만 둔다. GpuBoard 구독과 SceneBoard 색인은 이 작은 표를 사용한다. 모델 재동기화/표시 종료 때는 전체 위치로 안전하게 맞춘다. 겹침 색인도 기존처럼 바뀐 상자만 envelope/버킷을 갱신한다. |
+
+새 시험 6개: (1) rect 30읽기에서 추가 측정 0·scroll/resize/zoom 무효화 (2) 실제 판 위 30이동에서 rect/문서/부모 렌더 0, 고정 선 동일성·꾸밈 계산 닿은 선 30회만·색인 대상 제한 (3) 100장 위치 표에서도 GPU/색인에는 움직인 1장만 전달 (4) 미니맵 10알림→1프레임, 정지 카드 JSX 재사용·취소 즉시 복원 (5) 입력 연결 수 재계산 0·연결 변경 때 갱신 (6) 닿은 선이 없으면 연결 배열 동일성 유지. 기존 DOM 결과·U18 1차 원격/중간 저장/취소/최종 연속성 시험 기대값은 바꾸지 않았다.
+
+검증: 관련 10파일 **580통과·0실패** 후 추가한 위치 부분 전달·연결 배열 시험까지 포함해 최종 전체 **674파일 11,321통과·11건너뜀·0실패**. build(native/타입 검사 포함)·lint:architecture·check_code_map exit 0. 코드 지도 누락 0, 신규 코드 파일 0. 로그는 `D:\ClaudeCode\work\gpu-u-tmp\u18\second-{related,full,build}.log`. 기존 큰 chunk 경고와 의도된 오류 출력 외 실패 없음. 변경 16파일 CR 0·git diff --check 통과. graft 폴더 없음, DB/환경변수/저장 형식 변경 없음.
+
+코드·시험 15파일: `components/scene/{SceneBoard,SceneMinimap}.tsx`, `features/canvas/{api,movePreview}.ts`, `features/canvas/gpu/{GpuBoard.tsx,gpuScene.ts}`, `lib/{sceneEdges,useSceneCardMove,useSceneGroupMove,useSceneViewport}.ts`(앞 경로는 frontend/src), `frontend/tests/{gpuBoardFrame.test.tsx,gpuBoardIntegration.test.tsx,gpuScene.test.ts,sceneEdgeGeometry.test.ts,sceneMinimapDrag.test.tsx}`. 메시지 제안: “GPU 끌기 rect·선 꾸밈을 재사용하고 미니맵·위치 갱신 범위 축소”. 문서 별도: 이 파일, “U18 2차 계산 범위와 검증·남은 실측 기록”. Git 메타데이터는 허용 범위 밖이므로 stage/커밋을 시도하지 않고 총괄에게 인계한다.
+
+남은 비용/위험: 전체 선 배열 순회와 끝점 겹침 합치기, 가벼운 카드 Map/배열 순회, 연결 버퍼 슬롯 비교, 실제 GL 쓰기·그리기는 남는다. 미니맵 경계가 바뀌는 이동에는 전체 배치 변경이 필요하다. 저장·Undo 알고리즘은 바꾸지 않았으며 데이터 경계 회귀는 통과했지만 독립 리뷰·브라우저 첫 프레임/네이티브 내보내기 실측은 미확인이다. 총괄은 같은 4배 8장 장면에서 rect 자기 시간, 선 꾸밈/그룹 계산, 미니맵 렌더, 놓친 프레임·최대 간격을 비교하고 scroll/resize/zoom 직후 놓기 및 표식 끈 11장면을 확인한다. ④의 초기 후속 렌더 발신자는 필요하면 React 상태 변경 추적으로 확인한다. 개선량은 아직 측정하지 않았다.
+
+프로젝트 문서에만 이 판단과 시험을 남긴다. 프로젝트 전용 좌표/표시 계약이라 기억·볼트에 복사하지 않는다.
