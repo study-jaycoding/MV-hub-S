@@ -801,6 +801,124 @@ it.each(["scene", "account"])("U18: %s 전환은 옛 표시 저장소와 늦은 
   expect(fixture.props!.positions!.get("next")).toEqual({ x: 500, y: 0 });
 });
 
+it.each(["card", "group"].flatMap(route => ["scene", "unmount"].map(ending => ({ route, ending }))))("U18 3차: $route 끌기 $ending 종료는 viewport 감시를 해제한다", async ({ route, ending }) => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3, "release-before", { groups: [{ id: "g", name: "G", cardIds: ["a", "b"] }] }); await flush(); await atlasReady();
+  const observers: { observe: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[] = [];
+  vi.stubGlobal("ResizeObserver", class {
+    observe = vi.fn(); unobserve() {} disconnect = vi.fn();
+    constructor() { observers.push(this); }
+  });
+  const add = vi.spyOn(window, "addEventListener"), remove = vi.spyOn(window, "removeEventListener");
+  const target = route === "card" ? board() : host.querySelector<HTMLElement>('.scene-group-hd[data-group-id="g"]')!;
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown"); await flush();
+  const scroll = add.mock.calls.find(([type, , capture]) => type === "scroll" && capture === true);
+  expect(scroll).toBeDefined();
+  const viewport = observers.find(observer => observer.observe.mock.calls.some(([node]) => node === board()));
+  expect(viewport).toBeDefined();
+  if (ending === "scene") await show([textCard("next", 500, 0)], "release-after");
+  else { act(() => root.unmount()); root = createRoot(host); }
+  await flush();
+  expect(viewport!.disconnect).toHaveBeenCalledTimes(1);
+  expect(remove).toHaveBeenCalledWith("scroll", scroll![1], true);
+  expect(remove).toHaveBeenCalledWith("resize", scroll![1]);
+});
+
+it("U18 3차: 스포트라이트와 접힌 그룹 브릿지는 누름 전후 끝점이 같다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  fixture.data = { ...fixture.data, genData: { highlight: { id: "highlight", prompt: "", status: "done", is_final: true, is_mine: true, assets: [] } } } as unknown as SceneGenDataApi;
+  const cards = [{ ...textCard("a", 0, 0), kind: "generation", genId: "highlight" }, textCard("b", 600, 0)];
+  await act(async () => root.render(<SceneBoard scene={{ ...sceneOf(cards), groups: [{ id: "moving", name: "M", cardIds: ["a"] }, { id: "fold", name: "F", collapsed: true, cardIds: ["b"] }], edges: [{ id: "e", from: "a", to: "b" }] } as Scene} finalOnly onChange={onChange} actionRef={actionRef as never} />));
+  await flush(); await atlasReady();
+  const before = fixture.props!.geometry!.lines.find(line => line.id === "group:e")!.points;
+  const target = host.querySelector<HTMLElement>('.scene-group-hd[data-group-id="moving"]')!;
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown"); await flush();
+  expect(fixture.props!.geometry!.lines.find(line => line.id === "group:e")!.points).toEqual(before);
+  await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
+  const moving = fixture.props!.geometry!.lines.find(line => line.id === "group:e")!.points;
+  expect(moving[0]).toBeCloseTo(before[0] + 110); expect(moving[1]).toBeCloseTo(before[1] + 66);
+  await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60 }); await flush();
+  expect(fixture.props!.geometry!.lines.find(line => line.id === "group:e")!.points).toEqual(moving);
+});
+
+it.each(["drop", "Escape"])("U18 3차: 원격 좌표·내용 뒤 표시와 %s 결과는 DOM과 같다", async ending => {
+  const results: unknown[] = [];
+  for (const gpu of [false, true]) {
+    localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
+    await show(cards3, "remote-preview"); await flush();
+    if (gpu) { await act(async () => saveGpuBoard(true)); await flush(); await atlasReady(); }
+    const target = gpu ? board() : host.querySelector<HTMLElement>('[data-id="a"]')!;
+    await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown");
+    await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
+    await show(cards3.map(c => c.id === "a" ? { ...c, x: 900, text: "remote" } : c), "remote-preview"); await flush();
+    const position = () => gpu ? fixture.props!.positions!.get("a") : (() => {
+      const el = host.querySelector<HTMLElement>('[data-id="a"]')!;
+      return { x: parseFloat(el.style.left), y: parseFloat(el.style.top) };
+    })();
+    expect(position()).toEqual({ x: 110, y: 66 });
+    if (gpu) expect(fixture.props!.moveDrawing!.getSnapshot()).not.toBeNull();
+    if (ending === "Escape") await key("Escape");
+    else await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60 });
+    await flush();
+    results.push({ saved: onChange.mock.calls, position: position() });
+    expect(onChange.mock.calls.at(-1)![0].cards[0].text).toBe("remote");
+    if (gpu) expect(fixture.props!.moveDrawing!.getSnapshot()).toBeNull();
+    if (!gpu) { act(() => root.unmount()); root = createRoot(host); onChange.mockClear(); }
+  }
+  expect(results[1]).toEqual(results[0]);
+});
+
+it("U18 3차: 끌기 중 색 키는 materialize한 좌표로 중간 저장하고 DOM처럼 놓기·Undo한다", async () => {
+  const results: unknown[] = [];
+  for (const gpu of [false, true]) {
+    localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
+    await show(cards3, "key-preview", { groups: [{ id: "g", name: "G", cardIds: ["a", "b"], rect: { x: -24, y: -24, w: 500, h: 200 } }] }); await flush();
+    if (gpu) { await act(async () => saveGpuBoard(true)); await flush(); await atlasReady(); }
+    const target = host.querySelector<HTMLElement>('.scene-group-hd[data-group-id="g"]')!;
+    await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown");
+    await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
+    onChange.mockClear(); fixture.moveWrites.mockClear();
+    await key("r"); await flush();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0].cards[0]).toMatchObject({ x: 110, y: 66 });
+    if (gpu) {
+      expect(fixture.moveWrites).toHaveBeenCalledTimes(1);
+      expect(fixture.props!.positions!.get("a")).toEqual({ x: 110, y: 66 });
+    }
+    await bodyEvent(window, "mousemove", { clientX: 100, clientY: 80 }); await flush();
+    await bodyEvent(window, "mouseup", { clientX: 100, clientY: 80 }); await flush();
+    await key("z", { ctrlKey: true }); await flush();
+    results.push(onChange.mock.calls);
+    if (!gpu) { act(() => root.unmount()); root = createRoot(host); onChange.mockClear(); }
+  }
+  expect(results[1]).toEqual(results[0]);
+});
+
+it("U18 3차: contentOffset 전체 이동 뒤 저장소 부분 이동은 좌표를 이중 적용하지 않는다", async () => {
+  localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3, "offset-preview"); await flush(); await key("a", { ctrlKey: true });
+  await act(async () => saveGpuBoard(true)); await flush(); await atlasReady();
+  await bodyEvent(board(), "pointerdown"); await bodyEvent(board(), "mousedown");
+  await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
+  expect(fixture.props!.contentOffset!.getSnapshot()).toEqual({ x: 110, y: 66 });
+  expect(fixture.props!.moveDrawing!.getSnapshot()).toBeNull();
+  await key("F13"); await flush(); // 좌표를 요구하는 키의 capture 경로, 추가 문서 명령 없음
+  expect(fixture.props!.contentOffset!.getSnapshot()).toEqual({ x: 0, y: 0 });
+  await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60 }); await flush();
+  await key("Escape"); await flush(); await atlasReady();
+  await bodyEvent(board(), "pointerdown", { clientX: 85, clientY: 63 });
+  await bodyEvent(board(), "mousedown", { clientX: 85, clientY: 63 });
+  await bodyEvent(window, "mousemove", { clientX: 135, clientY: 93 }); await flush();
+  expect(fixture.props!.moveDrawing!.getSnapshot()).not.toBeNull();
+  expect(fixture.props!.contentOffset!.getSnapshot()).toEqual({ x: 0, y: 0 });
+  expect(fixture.props!.positions!.get("a")).toEqual({ x: 220, y: 132 });
+  await bodyEvent(window, "mouseup", { clientX: 135, clientY: 93 }); await flush();
+  expect(onChange.mock.calls.at(-1)![0].cards.map((c: SceneCard) => [c.x, c.y])).toEqual([[220, 132], [410, 66], [710, 66]]);
+  expect(fixture.props!.moveDrawing!.getSnapshot()).toBeNull();
+  await key("z", { ctrlKey: true }); await flush();
+  expect(fixture.props!.positions!.get("a")).toEqual({ x: 110, y: 66 });
+});
+
 it.each(["off", "context-lost"])("U18: GPU 끌기 중 %s 복귀는 마지막 위치를 한 번 확정하고 늦은 움직임을 버린다", async failure => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
   await show(cards3, "u18-fallback"); await flush(); await atlasReady();

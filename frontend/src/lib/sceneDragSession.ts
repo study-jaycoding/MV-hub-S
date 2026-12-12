@@ -18,6 +18,8 @@ export interface SceneDragSession<Event> {
     /** Esc 로 끌기를 **버릴** 때(아래 discard) — 이동을 되돌리는 일은 끌기가 한다. 없는 끌기는 Esc 로 버릴 수 없다(범위 선택·판 밀기·가위). */
     onDiscard?: () => void,
     onRawMove?: SceneDragListener<Event>,
+    /** 상태 쓰기 없는 자원 해제. abort를 포함한 모든 종료에서 한 번 호출한다. */
+    onDispose?: () => void,
   ) => void;
   /** 도는 끌기를 이동을 **버리고** 끝낸다(Esc — 29회차, Jay 안 A) — 밀린 걸음도 버리고 onDiscard 만 부른다(up·onCancel 은 안 부른다).
    *  버렸으면 true. 끌기가 없거나 onDiscard 가 없는 끌기면 아무 일도 없이 false — 그 Esc 는 평소대로 간다(선택 해제 등). */
@@ -41,7 +43,7 @@ export function createSceneDragSession<Event>(
   let rebaseActive: (() => void) | null = null;
   let discardActive: (() => boolean) | null = null;
 
-  const begin: SceneDragSession<Event>["begin"] = (move, up, onCancel, onRebase, onDiscard, onRawMove) => {
+  const begin: SceneDragSession<Event>["begin"] = (move, up, onCancel, onRebase, onDiscard, onRawMove, onDispose) => {
     // mouseup을 놓친 이전 세션이 있으면 마지막 이동을 반영하고 취소한 뒤 새 세션을 연다.
     cancelActive?.();
 
@@ -95,6 +97,7 @@ export function createSceneDragSession<Event>(
       if (cancelActive === cancel) cancelActive = null;
       if (rebaseActive === rebase) rebaseActive = null;
       if (discardActive === discard) discardActive = null;
+      onDispose?.();
       return true;
     };
     const onUp = (event: Event) => {

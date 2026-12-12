@@ -157,7 +157,6 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
       latest.scrollRef.current?.classList.remove("dragging");
       endSceneDragPointer((dropped || discarded) && moved, discarded);
       latest.setDraggingIds([]);
-      viewport?.dispose();
       if (latest.layerMoveRef?.current === previewLayer) latest.layerMoveRef.current = null;
     };
 
@@ -197,7 +196,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
       cleanupDrag(false, true);
       handle.cancel();
       optionsRef.current.onEnd();
-    });
+    }, undefined, viewport?.dispose);
     // 앞 끌기가 남아 있었다면 위 beginDrag 가 그것을 먼저 확정하고 닫는다 — 그다음에 이 끌기의 묶음을 연다
     handle = current.gestures.beginGroupMove(memberIds, [...originalRects.keys()], preview);
     return true;

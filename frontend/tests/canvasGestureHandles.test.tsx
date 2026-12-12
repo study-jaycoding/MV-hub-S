@@ -110,6 +110,16 @@ it("U18: 반영 확인은 배열·제스처가 맞을 때만, 버린 세션의 �
   expect(store.getSnapshot()?.positions.a.x).toBe(200);
   store.clear(); store.update(next, { a: { x: 999, y: 0 } }, {}); expect(store.getSnapshot()).toBeNull();
 });
+it("U18 3차: 닫힌 표시의 옛/부분 커밋은 기다리되 별도 문서 변경에는 표시를 버린다", () => {
+  const store = createMovePreview(), token = {}, before = [card("a", 0)], groups: SceneGroup[] = [];
+  const final = [card("a", 100)], finalGroups: SceneGroup[] = [{ id: "g", name: "g", cardIds: ["a"] }];
+  store.acknowledge(before, groups);
+  store.begin(token); store.update(token, { a: { x: 100, y: 0 } }, {}); store.close(token, final, finalGroups);
+  store.acknowledge(before, groups); expect(store.getSnapshot()).not.toBeNull();
+  store.acknowledge(final, groups); expect(store.getSnapshot()).not.toBeNull();
+  store.acknowledge([card("a", 20)], groups); expect(store.getSnapshot()).toBeNull();
+});
+
 const reconcile = vi.fn((cards: SceneCard[]) => cards);
 const setCards = (next: SceneCard[] | ((cards: SceneCard[]) => SceneCard[])) => {
   cardsRef.current = typeof next === "function" ? next(cardsRef.current) : next;

@@ -47,6 +47,18 @@ function harness() {
 }
 
 describe("createSceneDragSession", () => {
+  it.each(["up", "blur", "discard", "abort", "next", "lost"])("U18 3차: %s 종료는 자원 정리를 정확히 한 번 부른다", ending => {
+    const h = harness(); let released = 0;
+    h.session.begin(() => {}, () => {}, () => {}, undefined, () => {}, undefined, () => { released++; });
+    if (ending === "up") h.emit("mouseup");
+    else if (ending === "blur") h.emit("blur");
+    else if (ending === "discard") h.session.discard();
+    else if (ending === "next") h.session.begin(() => {}, () => {});
+    else if (ending === "lost") h.emit("mousemove", { id: "lost", buttons: 0 } as DragEvent);
+    else h.session.dispose();
+    h.session.dispose();
+    expect(released).toBe(1);
+  });
   it("그리기는 프레임 사이 원본 점을 모두 받고 DOM 걸음은 한 번만 받는다", () => {
     const h = harness(), points: string[] = [], paints: string[] = [];
     h.session.begin(e => paints.push(e.id), () => {}, undefined, undefined, () => {}, e => points.push(e.id));

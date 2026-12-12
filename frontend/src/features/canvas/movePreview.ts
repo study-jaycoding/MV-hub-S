@@ -11,8 +11,10 @@ export interface MovePreviewSnapshot {
 
 /** 문서와 별개인 한 세션의 표시 좌표. 확정된 배열이 실제 커밋될 때까지 마지막 그림을 둔다. */
 export function createMovePreview() {
+  type DocumentArrays = { cards: SceneCard[]; groups: SceneGroup[] };
   let snapshot: MovePreviewSnapshot | null = null;
-  let pending: { token: object; cards: SceneCard[]; groups: SceneGroup[] } | null = null;
+  let observed: DocumentArrays | null = null;
+  let pending: DocumentArrays & { token: object; before: DocumentArrays | null } | null = null;
   const listeners = new Set<() => void>();
   const notify = () => { for (const listener of [...listeners]) listener(); };
   return {
@@ -29,10 +31,14 @@ export function createMovePreview() {
       notify();
     },
     close(token: object, cards: SceneCard[], groups: SceneGroup[]) {
-      if (snapshot?.token === token) pending = { token, cards, groups };
+      if (snapshot?.token === token) pending = { token, cards, groups, before: observed };
     },
     acknowledge(cards: SceneCard[], groups: SceneGroup[]) {
-      if (pending && pending.token === snapshot?.token && pending.cards === cards && pending.groups === groups) {
+      observed = { cards, groups };
+      // 옛/부분 커밋은 기다리되, 다른 문서가 먼저 반영되면 닫힌 예고로 가리지 않는다.
+      const superseded = pending?.before && ((cards !== pending.cards && cards !== pending.before.cards)
+        || (groups !== pending.groups && groups !== pending.before.groups));
+      if (pending && pending.token === snapshot?.token && ((pending.cards === cards && pending.groups === groups) || superseded)) {
         snapshot = null; pending = null; notify();
       }
     },

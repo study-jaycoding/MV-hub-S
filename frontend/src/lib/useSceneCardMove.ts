@@ -468,7 +468,6 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       latest.setDraggingIds([]);
       latest.setMoveOrigins(null); // 놓을 때의 좌표 확정과 같은 커밋에서 바깥 틀이 left/top 으로 돌아온다
       if (ejected.size && !preview) latest.setEjectedIds(new Set());
-      viewport?.dispose();
       if (latest.layerMoveRef.current === previewLayer) latest.layerMoveRef.current = null;
       if (wholeBoard) {
         closing = true;
@@ -539,7 +538,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       handle.cancel();
       if (wholeBoard) endLayer();
       optionsRef.current.onEnd();
-    });
+    }, undefined, viewport?.dispose);
     // 묶음은 여기서 연다 — 손을 뗀 것을 놓친 앞 끌기가 남아 있었다면 위 beginDrag 가 그것을 먼저 확정하고 닫는다(앞 끌기의 묶음으로).
     //  되돌리기의 시작점은 이 끌기가 옮기는 카드·네모의 끌기 전 자리다.
     handle = current.gestures.beginCardMove(targetIds, [...wholeGroupIds], preview);

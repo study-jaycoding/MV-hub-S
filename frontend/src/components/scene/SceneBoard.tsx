@@ -4922,16 +4922,20 @@ export function SceneBoard({
     const endpoint = (id: string, output: boolean) => {
       const group = collapsedMemberOf.get(id);
       if (group) {
-        const box = groupBoxes.get(group.id)!;
-        return { x: box.x + (output ? box.w : 0), y: box.y + box.h / 2 };
+        const box = groupBoxes.get(group.id);
+        return box ? { x: box.x + (output ? box.w : 0), y: box.y + box.h / 2 } : null;
       }
-      const card = movingCards.get(id)!;
-      return displayCardPoint(card, { x: card.x + (output ? widthOf(card) : 0), y: card.y + heightOf(card) / 2 });
+      const card = movingCards.get(id);
+      // 기본 edgeGeometry도 barOut/barIn 뒤 카드 끝점에 스포트라이트를 적용한다.
+      return card ? displayCardPoint(card, { x: card.x + (output ? widthOf(card) : 0), y: card.y + heightOf(card) / 2 }) : null;
     };
     const geometry = buildEdgeGeometry({ cacheKey: edgeGeometryBasis, edges: visibleEdges, cardsById: movingCards,
       cardSize: card => ({ w: widthOf(card), h: heightOf(card) }), transformPoint: displayCardPoint,
       laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges,
-      groupBridges: groupBridges.map(line => ({ ...line, a: endpoint(line.from, true), b: endpoint(line.to, false) })),
+      groupBridges: groupBridges.flatMap(line => {
+        const a = endpoint(line.from, true), b = endpoint(line.to, false);
+        return a && b ? [{ ...line, a, b }] : [];
+      }),
       portGap: PORT_GAP, comfyMetadata: displayMetadata,
     }, moveCache.current?.context === moveContext ? moveCache.current.edges : edgeGeometry);
     const trace = buildWireTraceGeometry(wireTrace, movingCards, card => {

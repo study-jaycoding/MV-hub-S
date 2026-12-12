@@ -64,6 +64,17 @@ const inputFor = (cards: SceneCard[], edges: SceneEdge[]): EdgeGeometryInput => 
     edgeRoles: new Map(edges.filter((e) => e.role).map((e) => [e.id, e.role!])), inEdges, outEdges, inEdgesLaned };
 };
 
+it("U18 3차: 상대 위아래를 넘겨도 포트 목록 순서는 선 기하에 영향이 없다", () => {
+  const cards = [card("a", "text", 0, 0), card("b", "text", 0, 200), card("c", "generation", 600, 100)];
+  const edges: SceneEdge[] = [{ id: "ac", from: "a", to: "c", role: "text" }, { id: "bc", from: "b", to: "c", role: "text" }, { id: "ab", from: "a", to: "b", role: "text" }];
+  const input = { ...inputFor(cards, edges), cacheKey: {} };
+  const before = buildEdgeGeometry(input);
+  const moved = { ...input, cardsById: new Map(cards.map(c => [c.id, c.id === "a" ? { ...c, y: 400 } : c])) };
+  const reverse = (map: Map<string, SceneEdge[]>) => new Map([...map].map(([id, list]) => [id, [...list].reverse()]));
+  const fresh = buildEdgeGeometry({ ...moved, inEdges: reverse(input.inEdges), outEdges: reverse(input.outEdges), inEdgesLaned: reverse(input.inEdgesLaned) });
+  expect(buildEdgeGeometry(moved, before)).toEqual(fresh);
+});
+
 it("inferred_set_edges_share_bundle_count", () => {
   const c: SceneCard = { ...card("c", "comfy", 400, 50, 180, 150), comfyCfg: { inputBindingVersion: 2, content: "{}", inputRoles: {} } };
   const sources = [card("s", "set", 0, 50), card("s2", "set", 0, 100)];
