@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
-import { exportSceneText, exportSceneKeepText, parseSceneImport, readStoredScene, sceneExportVersion, type Scene, type SceneCard } from "../src/lib/scenes";
+import { exportSceneText, exportSceneKeepText, parseSceneImport, readStoredScene, sceneExportVersion, writeSceneSnapshot, type Scene, type SceneCard } from "../src/lib/scenes";
+import { getAccountNamespace } from "../src/lib/accountScope";
 import { cleanTableText, editTable, normalizeTableCard, normalizeTable, tableCellStyle, tableDragSize, tableMeasureSig, selectTableCell, moveTableCell, tableSelectionCells, type SceneTable } from "../src/lib/sceneTable";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { canConnect } from "../src/lib/sceneEdges";
@@ -68,6 +69,78 @@ const type = (text: string) => act(async () => {
   const area = q(".scene-table-edit");
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
   area.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+it.each([false, true])("늦게 돌아온 자기 저장본이 다음 글자를 지우지 않는다 (저장 복사=%s)", async copied => {
+  vi.useFakeTimers();
+  const first = { ...base(), cards: [card()] };
+  const render = (scene: Scene) => act(async () => root.render(<SceneBoard actionRef={actions} scene={scene} onChange={snapshot => {
+    if (copied) return writeSceneSnapshot({ accountNamespace: getAccountNamespace(), sceneId: first.id }, snapshot, (_id, value) => { saved(value); return true; });
+    saved(snapshot);
+  }} />));
+  await render(first); await click(q(".scene-card-table")); await openCell();
+  await type("가"); await act(async () => { vi.advanceTimersByTime(400); });
+  const echo = { ...first, ...saved.mock.calls.at(-1)![0] };
+  await type("가나");
+  await render(echo);
+  expect.soft((q("textarea") as HTMLTextAreaElement).value).toBe("가나");
+  await type((q("textarea") as HTMLTextAreaElement).value + "다");
+  await key("Escape", q("textarea"));
+  expect(table().cells[0][0]).toBe("가나다");
+  await key("z", undefined, { ctrlKey: true });
+  await openCell(); expect((q("textarea") as HTMLTextAreaElement).value).toBe("");
+});
+
+it("자기 옛 글과 같은 외부 변경도 반영하고 칸 이동·재진입 때 현재 값을 읽는다", async () => {
+  vi.useFakeTimers();
+  const first = { ...base(), cards: [card()] };
+  const render = (scene: Scene) => act(async () => root.render(<SceneBoard actionRef={actions} scene={scene} onChange={saved} />));
+  await render(first); await click(q(".scene-card-table")); await openCell();
+  await type("가"); await act(async () => { vi.advanceTimersByTime(400); });
+  const echo = { ...first, ...saved.mock.calls.at(-1)![0] };
+  await type("가나"); await render(echo);
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("가나");
+  const external = structuredClone(echo); external.cards[0].table!.cells[0][1] = "바깥 칸";
+  await render(external);
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("가");
+  await key("Tab", q("textarea"));
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("바깥 칸");
+  await key("Tab", q("textarea"), { shiftKey: true });
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("가");
+  await key("Escape", q("textarea")); await openCell();
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("가");
+});
+
+it("한글 조합 중 자기 저장본과 글이 그대로인 외부 서식은 조합 글을 덮지 않고 blur로 저장한다", async () => {
+  vi.useFakeTimers();
+  const first = { ...base(), cards: [card()] };
+  const render = (scene: Scene) => act(async () => root.render(<SceneBoard actionRef={actions} scene={scene} onChange={saved} />));
+  await render(first); await click(q(".scene-card-table")); await openCell();
+  await type("가"); await act(async () => { vi.advanceTimersByTime(400); });
+  const echo = { ...first, ...saved.mock.calls.at(-1)![0] };
+  await act(async () => q("textarea").dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+  await type("가나"); await render(echo);
+  const styled = structuredClone(echo); styled.cards[0].table!.style = { bold: true };
+  await render(styled);
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("가나");
+  expect(q(".scene-table-cell-text").textContent).toBe("가나\u200b");
+  const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  await act(async () => { q("textarea").dispatchEvent(tab); });
+  expect(tab.defaultPrevented).toBe(true); expect(q("textarea").getAttribute("aria-label")).toBe("표 1줄 1열 내용");
+  await act(async () => { q("textarea").blur(); });
+  expect(table().cells[0][0]).toBe("가나");
+});
+
+it("자기 저장본이 늦게 돌아온 뒤 그 값으로 지워도 입력을 거절하지 않는다", async () => {
+  vi.useFakeTimers();
+  const first = { ...base(), cards: [card()] };
+  const render = (scene: Scene) => act(async () => root.render(<SceneBoard actionRef={actions} scene={scene} onChange={saved} />));
+  await render(first); await click(q(".scene-card-table")); await openCell();
+  await type("가"); await act(async () => { vi.advanceTimersByTime(400); });
+  const echo = { ...first, ...saved.mock.calls.at(-1)![0] };
+  await type("가나"); await render(echo); await type("가");
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("가");
+  await key("Escape", q("textarea")); expect(table().cells[0][0]).toBe("가");
 });
 
 it("normalized_text_edit_copies_only_changed_row", () => {

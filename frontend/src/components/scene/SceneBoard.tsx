@@ -5232,7 +5232,10 @@ export function SceneBoard({
                   onRename={showObjectToolbar && ownsTabList() && !currentSceneWindow() ? onRenamePage : undefined} />
               ) : card.kind === "table" ? (
                 <TableCard card={inner} selected={sel && selected.size === 1 && selectedGroupIds.size === 0 && showObjectToolbar} selection={tableSelection}
-                  onSelection={next => selectTablePart(freshTableRef.current === card.id ? { cardId: card.id } : next)} onEdit={action => editSelectedTable(card.id, action)} onDrag={onTableDrag}
+                  onSelection={next => selectTablePart(freshTableRef.current === card.id ? { cardId: card.id } : next)} onEdit={action => {
+                    const changed = editSelectedTable(card.id, action), current = cardsRef.current.find(item => item.id === card.id);
+                    return current && (changed || (action.type === "text" && current.table?.cells[action.row]?.[action.col] === action.text)) ? current : false;
+                  }} onDrag={onTableDrag}
                   onHeight={onMemoHeight} flushPending={flushPending} registerInput={finish => { tableInputRef.current = finish; }} />
               ) : card.kind === "memo" ? (
                 <MemoCard card={inner} editing={editTextId === card.id} setEditTextId={setEditTextId} setNodeText={cardFns.setNodeText}
