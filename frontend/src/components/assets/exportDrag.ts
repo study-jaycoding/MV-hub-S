@@ -10,6 +10,7 @@ import type { SpotlightAssetDragItem } from "../../lib/spotlightAssetRefs";
 import { t } from "../../lib/i18n";
 import { getAccountNamespace } from "../../lib/accountScope";
 import { APP_EVENTS } from "../../lib/appEvents";
+import type { NativeGenerationDragOptions } from "../../lib/assetsApi";
 
 let nativeDragPending = false;
 // 서버 NativeDragIn.paths 상한과 같게 — 끌기 한 번이라 나눠 보낼 수 없다(넘으면 서버가 422 원문을 돌려줬다).
@@ -22,7 +23,11 @@ export function nativeDragBrowserSupported(): boolean {
 
 /** Resolve originals before Windows drag; library clicks only check cached files. */
 export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?: (files: number) => void,
-  options?: { cacheOnly?: boolean; grabbedId?: string }) {
+  options?: Pick<NativeGenerationDragOptions, "cacheOnly" | "grabbedId" | "generationAssets" | "assets" | "urls">) {
+  // 목록마다 서버 상한(100)만 미리 본다 — 합친 파일 수는 중복을 뺀 뒤 서버가 센다(넘으면 422 → overLimit)
+  const tooMany = [generationIds, options?.generationAssets, options?.assets, options?.urls]
+    .some(list => (list?.length ?? 0) > NATIVE_DRAG_MAX_FILES);
+  const inputs = { generationAssets: options?.generationAssets, assets: options?.assets, urls: options?.urls };
   let controller = new AbortController();
   const account = getAccountNamespace();
   let prepared: Awaited<ReturnType<typeof api.nativeGenerationDrag>> | null = null;
@@ -42,17 +47,17 @@ export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?
   window.addEventListener(APP_EVENTS.accountUpdated, accountChanged);
   window.addEventListener("storage", accountChanged);
   const request = (prepare: boolean, cacheOnly = false) => options
-    ? api.nativeGenerationDrag(generationIds, prepare, Date.now(), controller.signal, { grabbedId: options.grabbedId, cacheOnly })
+    ? api.nativeGenerationDrag(generationIds, prepare, Date.now(), controller.signal, { grabbedId: options.grabbedId, cacheOnly, ...inputs })
     : api.nativeGenerationDrag(generationIds, prepare, Date.now(), controller.signal);
   const prepare = (cacheOnly: boolean) => {
-    if (generationIds.length > NATIVE_DRAG_MAX_FILES) return;
+    if (tooMany) return;
     const signal = controller.signal;
     void request(!cacheOnly, cacheOnly)
       .then(result => { if (!signal.aborted) { prepared = result; onPrepared?.(result.files ?? 0); } })
       .catch(error => { if (!signal.aborted) { failed = true; overLimit = error instanceof HttpError && error.status === 422; } });
   };
   prepare(!!options?.cacheOnly);
-  const status = () => generationIds.length > NATIVE_DRAG_MAX_FILES || overLimit ? "overLimit"
+  const status = () => tooMany || overLimit ? "overLimit"
     : failed ? "failed" : prepared ? prepared.ready ? "ready" : "unavailable" : "preparing";
   const notifyUnavailable = () => flashMsg(t(status() === "overLimit" ? "한 번에 100개까지 끌어낼 수 있습니다"
     : status() === "unavailable" ? "이 PC에 꺼낼 수 있는 원본이 없습니다"
@@ -82,7 +87,7 @@ export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?
           if (options) flashMsg(t("이미 파일을 끌고 있습니다. 먼저 놓거나 Esc로 취소해주세요."));
           return;
         }
-        if (generationIds.length > NATIVE_DRAG_MAX_FILES || overLimit) {
+        if (tooMany || overLimit) {
           flashMsg(t("한 번에 100개까지 끌어낼 수 있습니다")); return;
         }
         if (!prepared?.ready) {

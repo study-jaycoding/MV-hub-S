@@ -34,6 +34,15 @@ import { getAccountNamespace } from "./accountScope";
 import { EXPECT_ACCOUNT_HEADER } from "./hubFeatures";
 import type { AssetImportTarget, AssetReferenceIdentity, AssetSyncReceipt } from "../shared/contracts/assets";
 
+/** 결과·레퍼런스를 Windows 끌기로 꺼낼 때 — generationAssets 는 그 결과의 그 파일만(캔버스 대표·레퍼런스), assets·urls 는 레퍼런스의 어셋·원격 파일. */
+export interface NativeGenerationDragOptions {
+  cacheOnly?: boolean;
+  grabbedId?: string;
+  generationAssets?: { generation_id: string; file_path: string }[];
+  assets?: { project: string; path: string }[];
+  urls?: string[];
+}
+
 /** 지금 서버·계정의 전송 상태 — needs_check 는 다시 시도로 못 고친다(역할·저장 위치가 있어야 끝난다). */
 export interface AssetTransferSummary {
   waiting: number;
@@ -506,12 +515,15 @@ export const assetsApi = {
   nativeAssetDragCapabilities: () =>
     jsonFetch<{ supported: boolean }>("/api/assets/native-drag-capabilities"),
   nativeGenerationDrag: (generationIds: string[], prepare: boolean, startedAtMs: number, signal: AbortSignal,
-    options?: { cacheOnly?: boolean; grabbedId?: string }) =>
+    options?: NativeGenerationDragOptions) =>
     jsonFetch<{ ready?: boolean; files?: number; generation_ids?: string[]; items?: { generation_id: string; files: number; state: string }[]; dropped?: boolean; reason?: string }>("/api/assets/native-drag-generations", {
       method: "POST",
       headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
       body: jsonBody({ generation_ids: generationIds, prepare, started_at_ms: startedAtMs,
-        ...(options ? { cache_only: !!options.cacheOnly, grabbed_id: options.grabbedId } : {}) }),
+        ...(options ? { cache_only: !!options.cacheOnly, grabbed_id: options.grabbedId } : {}),
+        ...(options?.generationAssets?.length ? { generation_assets: options.generationAssets } : {}),
+        ...(options?.assets?.length ? { assets: options.assets } : {}),
+        ...(options?.urls?.length ? { urls: options.urls } : {}) }),
       signal,
     }),
   nativeAssetDrag: (project: string, paths: string[], startedAtMs: number, signal: AbortSignal) =>

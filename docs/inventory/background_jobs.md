@@ -62,6 +62,7 @@
 | `backend/app/repo/share_state_intents.py` | `async_share_state_action_locks` | create_task | `asyncio.to_thread(_hold_sync_gate) (name=share-state-identity-gate)` |
 | `backend/app/routers/_telemetry.py` | `_schedule_on_loop` | create_task | `_drain_soon() (name=telemetry-drain)` |
 | `backend/app/routers/assets.py` | `_generation_drag_files` | create_task | `resolve(asset, own)` |
+| `backend/app/routers/assets.py` | `_generation_drag_files` | create_task | `resolve({"file_path": url}, False)` |
 | `backend/app/routers/assets.py` | `_generation_request` | create_task | `watch_connection()` |
 | `backend/app/routers/assets.py` | `_generation_request` | create_task | `watch_context()` |
 | `backend/app/routers/assets.py` | `_native_drag_pinned` | create_task | `watch_disconnect()` |

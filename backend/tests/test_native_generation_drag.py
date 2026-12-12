@@ -1,5 +1,6 @@
 """Isolated result export: fake drag worker and authenticated remote responses only."""
 import asyncio
+import json
 from pathlib import Path
 import threading
 import time
@@ -477,3 +478,86 @@ def test_failed_parallel_resolution_drains_started_workers(env, monkeypatch):
             with pytest.raises(HTTPException): await task
         assert finished.is_set()
     asyncio.run(check())
+
+
+# --- 고른 파일·레퍼런스 어셋/주소 (MVBoard_Hub끌어오기_늘되게_2026-12-11) ---
+
+def test_inputs_need_one_and_only_http_urls():
+    with pytest.raises(ValidationError):
+        assets.NativeGenerationDragIn(started_at_ms=0)
+    with pytest.raises(ValidationError):
+        assets.NativeGenerationDragIn(urls=['file:///C:/secret.png'], started_at_ms=0)
+    with pytest.raises(ValidationError):  # 누른 채 기다리기는 D안으로 빠졌다(12-12)
+        assets.NativeGenerationDragIn(generation_ids=['g'], started_at_ms=0, wait_while_held=True)
+
+
+def test_generation_assets_send_only_the_picked_file(env):
+    media, rows, _, drag = env
+    gen = generation(env, paths=('one.png', 'two.png'))
+    gen['assets'][1]['source_url'] = 'https://cdn.invalid/two.png'
+    pick = lambda path: assets.NativeDragPickIn(generation_id='g', file_path=path)
+    assert run(assets.NativeGenerationDragIn(generation_assets=[pick('/media/two.png')],
+                                             started_at_ms=int(time.time() * 1000))) == {'dropped': True}
+    assert drag.call_args.args[0] == [str((media / 'two.png').resolve())]
+    assert drag.call_args.args[1] == [('application/x-ch-genlist', 'g'), ('application/x-ch-gen', 'g')]
+    # 레퍼런스는 원본 주소로 담겨 있을 수 있다
+    plan = run(assets.NativeGenerationDragIn(generation_assets=[pick('https://cdn.invalid/two.png')], prepare=True, started_at_ms=0))
+    assert plan['files'] == 1
+    # 그 결과에 없는 파일·권한 없는 결과는 싣지 않는다
+    assert run(assets.NativeGenerationDragIn(generation_assets=[pick('/media/other.png')], prepare=True, started_at_ms=0))['files'] == 0
+    generation(env, gid='theirs', paths=('three.png',), owner='other')
+    other = assets.NativeDragPickIn(generation_id='theirs', file_path='/media/three.png')
+    assert run(assets.NativeGenerationDragIn(generation_assets=[other], prepare=True, started_at_ms=0))['files'] == 0
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    folder = tmp_path / 'project'
+    folder.mkdir()
+    (folder / 'ref.png').write_bytes(b'reference')
+    (folder / 'note.txt').write_bytes(b'text')
+    monkeypatch.setattr(assets, '_safe_project_dir', lambda name, req: folder if name == 'P' else None)
+    return folder
+
+
+def asset(path, project='P'):
+    return assets.NativeDragAssetIn(project=project, path=path)
+
+
+def test_reference_assets_carry_asset_marker_and_refuse_outside_or_non_media(env, project):
+    drag = env[3]
+    value = assets.NativeGenerationDragIn(assets=[asset('ref.png'), asset('../escape.png'), asset('note.txt'),
+                                                  asset('ref.png', 'Other'), asset('ref.png')],
+                                          started_at_ms=int(time.time() * 1000))
+    assert run(value) == {'dropped': True}
+    paths, payload = drag.call_args.args[:2]
+    assert paths == [str((project / 'ref.png').resolve())]
+    (mime, text), = payload
+    assert mime == 'application/x-ch-asset'
+    assert json.loads(text) == [{'project': 'P', 'path': 'ref.png', 'name': 'ref.png', 'type': 'image'}]
+
+
+def test_mixed_reference_kinds_carry_files_without_markers(env, project, monkeypatch):
+    media, rows, _, drag = env
+    generation(env)
+    (media / 'web.png').write_bytes(b'web')
+    monkeypatch.setattr(media_cache, 'cached_rel_for', lambda url: '/media/web.png')
+    for extra in ({'generation_ids': ['g']}, {'urls': ['https://cdn.invalid/web.png']}):
+        drag.reset_mock()
+        value = assets.NativeGenerationDragIn(assets=[asset('ref.png')], started_at_ms=int(time.time() * 1000), **extra)
+        assert run(value) == {'dropped': True}
+        assert len(drag.call_args.args[0]) == 2 and drag.call_args.args[1] == []
+    drag.reset_mock()
+    assert run(assets.NativeGenerationDragIn(urls=['https://cdn.invalid/web.png'], started_at_ms=int(time.time() * 1000))) == {'dropped': True}
+    assert drag.call_args.args[0] == [str((media / 'web.png').resolve())] and drag.call_args.args[1] == []
+
+
+def test_all_kinds_together_stop_at_one_hundred_files(env, project):
+    for i in range(100):
+        (project / f'{i}.png').write_bytes(b'x')
+    generation(env)  # 결과 1개 + 어셋 100개 = 101개
+    with pytest.raises(HTTPException) as error:
+        run(assets.NativeGenerationDragIn(assets=[asset(f'{i}.png') for i in range(100)],
+                                          generation_ids=['g'], started_at_ms=int(time.time() * 1000)))
+    assert error.value.status_code == 422
+    env[3].assert_not_called()

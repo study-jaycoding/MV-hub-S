@@ -29,7 +29,7 @@ from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from starlette.background import BackgroundTask
 
 from . import _assets_access, assets_metadata
@@ -2543,13 +2543,36 @@ class NativeDragIn(BaseModel):
     started_at_ms: int = Field(ge=0)
 
 
+class NativeDragAssetIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    project: str = Field(min_length=1, max_length=200)
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class NativeDragPickIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    generation_id: str = Field(min_length=1, max_length=200)
+    file_path: str = Field(min_length=1, max_length=4096)
+
+
 class NativeGenerationDragIn(BaseModel):
     model_config = {"extra": "forbid"}
-    generation_ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(min_length=1, max_length=100)
+    # 결과는 generation_ids(미디어 전부 — 격자) 또는 generation_assets(그 결과의 그 파일 하나 — 캔버스 대표·레퍼런스).
+    #  assets·urls 는 레퍼런스 카드의 어셋·원격 파일. 넷을 합쳐 하나 이상, 실을 파일은 합쳐 100개까지(Jay 12-11).
+    generation_ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(default_factory=list, max_length=100)
+    generation_assets: list[NativeDragPickIn] = Field(default_factory=list, max_length=100)
+    assets: list[NativeDragAssetIn] = Field(default_factory=list, max_length=100)
+    urls: list[Annotated[str, Field(min_length=1, max_length=4096, pattern=r"^https?://")]] = Field(default_factory=list, max_length=100)
     started_at_ms: int = Field(ge=0)
     prepare: bool = False
     cache_only: bool = False
     grabbed_id: Optional[Annotated[str, Field(min_length=1, max_length=200)]] = None
+
+    @model_validator(mode="after")
+    def _one_input(self):
+        if not (self.generation_ids or self.generation_assets or self.assets or self.urls):
+            raise ValueError("끌어낼 것이 없습니다")
+        return self
 
 
 _native_drag_lock = threading.Lock()
@@ -2651,6 +2674,29 @@ async def _native_drag_pinned(body: NativeDragIn, request: Request):
         _native_drag_lock.release()
 
 
+def _drag_project_files(items, request, check_context):
+    """레퍼런스의 어셋 — 기존 native-drag 와 같은 프로젝트 루트·확장자 검사. 못 쓰는 항목만 뺀다."""
+    found = []
+    for item in items:
+        check_context()
+        try:
+            directory = _safe_project_dir(item.project, request)
+            target = _safe_project_resolve(item.project, directory, item.path) if directory is not None else None
+            if target is None or not target.is_file():
+                continue
+            suffix = target.suffix.lower()
+            kind = ("image" if suffix in IMAGE_EXTENSIONS else "video" if suffix in VIDEO_EXTENSIONS
+                    else "audio" if suffix in AUDIO_EXTENSIONS else None)
+            if kind is None:
+                continue
+            found.append((str(path_comparison_key(target)),
+                          {"project": item.project, "path": item.path, "name": target.name, "type": kind}))
+        except (OSError, HTTPException):
+            continue
+    check_context()
+    return found
+
+
 async def _generation_drag_files(body, request, check_context):
     from .. import active_account, config
     from ..deps import account_author_uids
@@ -2658,14 +2704,19 @@ async def _generation_drag_files(body, request, check_context):
     from . import _proxy
 
     paths, generation_ids, states, seen = [], [], [], set()
+    asset_items = []
     library = body.grabbed_id is not None
     prepare = body.prepare and not body.cache_only
     account = getattr(request.state, "account", None) or {}
     owners = set(account_author_uids(account)) | {active_account.active_uid(), repo.get_my_uid()}
     owners.discard(None)
-    ids = list(dict.fromkeys(body.generation_ids))
+    # generation_assets 로 고른 결과는 그 파일만, generation_ids 로만 온 결과는 미디어 전부(격자)
+    picks = {}
+    for pick in body.generation_assets:
+        picks.setdefault(pick.generation_id, set()).add(pick.file_path)
+    ids = list(dict.fromkeys([*body.generation_ids, *picks]))
     check_context()
-    local = await to_thread_non_abandon(repo.get_generations_batch, ids)
+    local = await to_thread_non_abandon(repo.get_generations_batch, ids) if ids else {}
     def is_own(generation):
         own = bool(generation and generation.get("creator_uid") in owners)
         # Unattributed, private legacy rows belong only to this account's local DB.
@@ -2738,9 +2789,13 @@ async def _generation_drag_files(body, request, check_context):
                     generation = None
             allowed = bool(generation and not generation.get("deleted") and not generation.get("deleted_at"))
             files = []
+            wanted = picks.get(generation_id)
             if allowed:
                 for asset in generation.get("assets") or []:
                     if asset.get("type") not in ("image", "video", "audio"):
+                        continue
+                    # 고른 파일만 — 레퍼런스는 원본 주소(source_url)로 담겨 있을 수 있다(features/canvas/references.ts)
+                    if wanted is not None and not ({asset.get("file_path"), asset.get("source_url")} & wanted):
                         continue
                     source = asset.get("file_path") or ""
                     key = (source,) if source.startswith("asset-sync:") else (source, asset.get("source_url"), own)
@@ -2748,12 +2803,19 @@ async def _generation_drag_files(body, request, check_context):
                         jobs[key] = asyncio.create_task(resolve(asset, own))
                     files.append(jobs[key])
             rows.append((generation_id, allowed, files))
+        url_jobs = []
+        for url in dict.fromkeys(body.urls):
+            key = (url, None, False)
+            if key not in jobs:
+                jobs[key] = asyncio.create_task(resolve({"file_path": url}, False))
+            url_jobs.append(jobs[key])
         await asyncio.gather(*jobs.values())
     finally:
         for job in jobs.values():
             if not job.done():
                 job.cancel()
         await asyncio.gather(*jobs.values(), return_exceptions=True)
+    picked_assets = await to_thread_non_abandon(_drag_project_files, body.assets, request, check_context) if body.assets else []
 
     for generation_id, allowed, files in rows:
         check_context()
@@ -2776,7 +2838,19 @@ async def _generation_drag_files(body, request, check_context):
             generation_ids.append(generation_id)
         if allowed or not (library or body.cache_only):
             states.append({"generation_id": generation_id, "files": count, "state": "ready" if count else "unavailable"})
-    return paths, generation_ids, states
+    for job in url_jobs:
+        key = job.result()
+        if key is not None and key.casefold() not in seen:
+            seen.add(key.casefold())
+            paths.append(key)
+    for key, item in picked_assets:
+        if key.casefold() not in seen:
+            seen.add(key.casefold())
+            paths.append(key)
+            asset_items.append(item)
+    if len(paths) > 100:
+        raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
+    return paths, generation_ids, states, asset_items
 
 
 @contextlib.asynccontextmanager
@@ -2853,6 +2927,17 @@ async def _generation_request(request):
         raise HTTPException(503, "원본 파일을 준비하지 못했습니다. 다시 시도해주세요.") from None
 
 
+def _native_drag_payload(body, ids, asset_items):
+    # 섞이면 표시 없이 파일만 — Hub 수신기는 표시가 있으면 그 종류만 받고 나머지 파일을 건너뛴다(Codex 2차)
+    results = bool(body.generation_ids or body.generation_assets)
+    if results and not (body.assets or body.urls) and ids:
+        representative = body.grabbed_id if body.grabbed_id in ids else ids[0]
+        return [("application/x-ch-genlist", ",".join(ids)), ("application/x-ch-gen", representative)]
+    if body.assets and not (results or body.urls) and asset_items:
+        return [(windows_drag.ASSET_MIME, json.dumps(asset_items, ensure_ascii=False))]
+    return []
+
+
 @router.post("/native-drag-generations", dependencies=[Depends(_require_local_assets)])
 async def native_drag_generations(body: NativeGenerationDragIn, request: Request):
     locked = False
@@ -2870,7 +2955,7 @@ async def native_drag_generations(body: NativeGenerationDragIn, request: Request
             source_window = None if planning else windows_drag.capture_source()
             if not planning and source_window is None:
                 return {"dropped": False}
-            paths, ids, states = await _generation_drag_files(body, request, check_context)
+            paths, ids, states, asset_items = await _generation_drag_files(body, request, check_context)
             check_context()
             if planning:
                 return {"ready": bool(paths), "items": states, "generation_ids": ids, "files": len(paths)}
@@ -2878,9 +2963,7 @@ async def native_drag_generations(body: NativeGenerationDragIn, request: Request
                 return {"dropped": False, "reason": "expired"}
             if not paths:
                 return {"dropped": False, "reason": "unavailable"}
-            representative = body.grabbed_id if body.grabbed_id in ids else ids[0]
-            payload = [("application/x-ch-genlist", ",".join(ids)), ("application/x-ch-gen", representative)]
-            dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, payload,
+            dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, _native_drag_payload(body, ids, asset_items),
                                                    body.started_at_ms, cancelled, source_window,
                                                    before_drop=check_context)
             check_context()
@@ -2928,7 +3011,7 @@ async def import_generations(body: GenerationImportIn, request: Request):
     from types import SimpleNamespace
     staged = []
     async with _generation_request(request) as (_cancelled, check_context):
-        paths, _ids, states = await _generation_drag_files(NativeGenerationDragIn(
+        paths, _ids, states, _assets = await _generation_drag_files(NativeGenerationDragIn(
             generation_ids=body.generation_ids, started_at_ms=0, prepare=True), request, check_context)
         check_context()
         target = await to_thread_non_abandon(_upload_target, request, body.project, body.dir)
