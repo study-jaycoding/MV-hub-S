@@ -220,6 +220,40 @@ function subscribeGpuBoard(onChange: () => void): () => void {
   };
 }
 
+// 설정 ▸ 화면 'GPU 모드'(Jay 12-14) — ON = 하나의 판(두 표식), OFF = gpuBoard 만 끈다. 하나의 판 표식을 남겨야
+//  열린 캔버스가 이미 시험된 '하나의 판 끄기' 길로 한 번에 DOM 으로 돌아간다(docs/status/캔버스_GPU모드_설정_하나의판_2026-12-14.md).
+function loadUnifiedBoard(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.canvasUnifiedBoard) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function loadGpuMode(): boolean {
+  return loadGpuBoard() && loadUnifiedBoard();
+}
+
+/** 하나의 판 표식 — 설정을 바꿀 때마다 다시 읽는다(saveGpuMode 가 두 표식을 쓴 뒤 같은 알림을 보낸다). */
+export function useUnifiedBoardFlag(): boolean {
+  return useSyncExternalStore(subscribeGpuBoard, loadUnifiedBoard, () => false);
+}
+
+export function saveGpuMode(on: boolean): void {
+  if (on) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.canvasUnifiedBoard, "1");
+    } catch {
+      /* noop */
+    }
+  }
+  saveGpuBoard(on);
+}
+
+export function useGpuMode(): boolean {
+  return useSyncExternalStore(subscribeGpuBoard, loadGpuMode, () => false);
+}
+
 export function useGpuBoard(): boolean {
   return useSyncExternalStore(subscribeGpuBoard, loadGpuBoard, () => false);
 }

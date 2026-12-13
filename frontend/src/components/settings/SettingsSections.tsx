@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { api } from "../../api";
-import { ACCENT_PRESETS, FOLDER_TREE_THEMES, saveGpuBoard, useGpuBoard, type FolderTreeTheme, type Lang } from "../../lib/theme";
+import { ACCENT_PRESETS, FOLDER_TREE_THEMES, saveGpuMode, useGpuMode, type FolderTreeTheme, type Lang } from "../../lib/theme";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
 import { fsaSupported } from "../../lib/downloadDir";
@@ -177,7 +177,7 @@ export function AppearanceSettingsSection({
   onTreeTheme: (theme: FolderTreeTheme) => void;
 }) {
   const t = useT();
-  const gpuBoard = useGpuBoard();
+  const gpuMode = useGpuMode();
   const isCustom = !ACCENT_PRESETS.some((preset) => preset.hex.toLowerCase() === accent.toLowerCase());
   return (
     <>
@@ -244,17 +244,17 @@ export function AppearanceSettingsSection({
       </section>
 
       <section className="settings-section">
-        <h4>{t("캔버스 보기 모드")}</h4>
+        <h4>{t("GPU 모드")}</h4>
         <div className="lang-toggle">
-          <button className={gpuBoard ? "on" : ""} onClick={() => saveGpuBoard(true)}>
+          <button className={gpuMode ? "on" : ""} onClick={() => saveGpuMode(true)}>
             ON
           </button>
-          <button className={!gpuBoard ? "on" : ""} onClick={() => saveGpuBoard(false)}>
+          <button className={!gpuMode ? "on" : ""} onClick={() => saveGpuMode(false)}>
             OFF
           </button>
         </div>
-        <SettingsDescription summary={t("ON이면 캔버스 오른쪽 위에 보기 모드 단추가 생깁니다.")}>
-          <p>{t("보기 모드는 GPU로 그려 카드가 많아도 줌·이동이 가볍습니다. 단추나 ` 키로 편집 모드와 바꾸고, 보기 모드에서는 줌·이동·읽기만 됩니다.")}</p>
+        <SettingsDescription summary={t("ON이면 캔버스를 GPU로 그리고, OFF면 기존 방식으로 그립니다.")}>
+          <p>{t("GPU로 그리면 카드가 많아도 줌·이동·끌기가 가볍습니다. 바꾸면 열린 캔버스에 바로 적용되고, GPU를 쓸 수 없는 PC에서는 기존 방식으로 돌아갑니다.")}</p>
         </SettingsDescription>
       </section>
     </>

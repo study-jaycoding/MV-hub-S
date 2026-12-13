@@ -9,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { boardMeasureSignature, buildBoardItem } from "../src/lib/boardCanvasDraw";
 import * as recentDone from "../src/lib/sceneRecentDoneStore";
-import { saveGpuBoard } from "../src/lib/theme";
+import { saveGpuBoard, saveGpuMode } from "../src/lib/theme";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
 import { defineBoardKind, registerBoardKind } from "../src/lib/boardDraw/registry";
@@ -2498,6 +2498,24 @@ it("설정 ▸ 화면 '캔버스 보기 모드' ON/OFF — 열린 캔버스가 �
   expect(host.querySelector(".scene-gpu-mode")).toBeNull();
   expect(phase()).toBeNull();
   expect(domCards()).toBe(3);
+});
+
+it("설정 ▸ 화면 'GPU 모드' ON/OFF — 열린 캔버스가 바로 하나의 판으로, 끄면 DOM 카드로(옛 보기 모드 단추 없음)", async () => {
+  await show(cards3);
+  await flush();
+  expect(localStorage.getItem("mvhub.canvas.unifiedBoard")).toBeNull();
+  await act(async () => saveGpuMode(true));
+  await flush(); await atlasReady();
+  expect(phase()).toBe("gpu");
+  expect(domCards()).toBe(0);
+  expect(host.querySelector(".scene-gpu-mode")).toBeNull();
+  await act(async () => saveGpuMode(false));
+  await flush();
+  expect(localStorage.getItem("mvhub.canvas.gpuBoard")).toBeNull();
+  expect(localStorage.getItem("mvhub.canvas.unifiedBoard")).toBe("1");
+  expect(phase()).toBeNull();
+  expect(domCards()).toBe(3);
+  expect(host.querySelector(".scene-gpu-mode")).toBeNull();
 });
 
 it("GPU 보기에서도 같은 이름표(줌 50% = 화면 0.75배)·잠금 표식을 쓰고 개수 칩·편집은 없다", async () => {

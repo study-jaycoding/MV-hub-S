@@ -2,7 +2,7 @@ import type { MovePreviewSource, MovePreviewSnapshot } from "../../features/canv
 import { unifiedCardBox } from "../../lib/unifiedBoardStore";
 import { unifiedPorts, unifiedTargetAt, unifiedEdgesAt } from "../../lib/unifiedBoardGeometry";
 import { UnifiedCards } from "./UnifiedCards";
-import { useUnifiedBoard, unifiedBoardEnabled, type UnifiedHit, type UnifiedBox } from "../../lib/useUnifiedBoard";
+import { useUnifiedBoard, type UnifiedHit, type UnifiedBox } from "../../lib/useUnifiedBoard";
 import { useSceneAssetFolderCounts } from "../../lib/useSceneAssetFolderCounts";
 import { isSceneTrashed } from "../../lib/sceneTrash";
 import { TableCard, TablePlacementPreview, type TableGhost } from "./cards/TableCard";
@@ -209,7 +209,7 @@ import { BOARD_KINDS, boardItemSources, buildBoardItem, drawBoardItem, boardHasR
 import { folderChipLabel } from "../../lib/folderLabel";
 import { refTypeLabel } from "../../lib/sceneMedia";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
-import { useGpuBoard } from "../../lib/theme";
+import { useGpuBoard, useUnifiedBoardFlag } from "../../lib/theme";
 import { modelAllowed } from "../../lib/modelPolicyCore";
 import { currentModelPolicy } from "../../lib/modelPolicy";
 import higgsfieldLogo from "../../assets/higgsfield-logo.svg";
@@ -905,7 +905,8 @@ export function SceneBoard({
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
   const [comfyInside, setComfyInside] = useState<{ sceneId: string; cardId: string } | null>(null);
   const gpuFlag = useGpuBoard();
-  const [unifiedFlag] = useState(unifiedBoardEnabled);
+  // 설정 'GPU 모드' ON 은 하나의 판 표식도 켠다 — 열린 캔버스가 바로 따른다. 끄기는 gpuFlag 만 내려 하나의 판 끄기 길을 탄다(Jay 12-14).
+  const unifiedFlag = useUnifiedBoardFlag();
   const unifiedEnabled = gpuFlag && unifiedFlag;
   const metadataRevision = useSyncExternalStore(subscribeComfyMetadata, comfyMetadataRevision);
   const displayRevision = useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
@@ -1391,7 +1392,7 @@ export function SceneBoard({
     pageJumpRef,
     pageJumpValid: (jump) => pageJumpOkRef.current(jump),
   });
-  // ── GPU 보기 모드(docs/status/캔버스_GPU판설계_2026-11-11.md) — 설정 ▸ 화면 '캔버스 보기 모드' ON 일 때만(바꾸면 바로 따른다). 꺼져 있으면 아래 훅은
+  // ── GPU 보기 모드(docs/status/캔버스_GPU판설계_2026-11-11.md) — 설정 ▸ 화면 'GPU 모드' ON 일 때만(바꾸면 바로 따른다). 꺼져 있으면 아래 훅은
   //  이벤트를 보내지 않아 상태가 그대로이고(phase dom), 그릴 모델도 만들지 않는다. 씬은 카드가 속한 씬(cardsSceneId) — 바꾸는 틈에 옛 씬의
   //  카드로 새 씬을 미지원으로 막지 않게.
   unifiedCameraRef.current = unifiedEnabled;
