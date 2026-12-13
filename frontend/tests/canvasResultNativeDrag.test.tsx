@@ -120,6 +120,38 @@ it("같은 생성물의 서로 다른 파일을 놓고 조회가 역순 완료�
   expect(vi.mocked(api.getGeneration)).toHaveBeenCalledTimes(2);
 });
 
+it.each([true,false])("native payload Hub origin=%s preserves generation-card grouping and its hint", async internal => {
+  const generation = { ...fixture.data.genData.g, assets:[{ id:"a", type:"image", file_path:"/media/first.png" }, { id:"b", type:"image", file_path:"/media/second.png" }] };
+  fixture.data.genData.g = generation; vi.spyOn(api,"getGeneration").mockResolvedValue(generation);
+  await show([]);
+  const items = generation.assets.map((asset: any) => ({ kind:"generation", generation_id:"g", file_path:asset.file_path, name:"result", type:asset.type }));
+  const data = { [DRAG_TYPES.hubItems]:JSON.stringify({ v:1, hub_id:"fixturehub", account_id:"", items }),
+    ...(internal ? { [DRAG_TYPES.hubOrigin]:"fixturehub" } : {}), [DRAG_TYPES.generationList]:"g", [DRAG_TYPES.generation]:"g" };
+  const dataTransfer = { types:Object.keys(data), files:[], items:[], getData:vi.fn((type:string) => data[type as keyof typeof data] ?? ""), dropEffect:"none" };
+  const board = host.querySelector(".scene-board")!;
+  await act(async () => { board.dispatchEvent(Object.assign(new MouseEvent("dragover", { bubbles:true, cancelable:true, clientX:300, clientY:200 }), { dataTransfer })); });
+  expect(dataTransfer.dropEffect).toBe("copy"); expect(dataTransfer.getData).not.toHaveBeenCalled();
+  if (internal) expect(host.querySelector(".scene-drop-hint-pill")?.textContent).toBe("생성 카드로 넣기");
+  await act(async () => { board.dispatchEvent(Object.assign(new MouseEvent("drop", { bubbles:true, cancelable:true, clientX:300, clientY:200 }), { dataTransfer })); });
+  expect(host.querySelectorAll(".scene-card")).toHaveLength(internal ? 1 : 2);
+  expect(patches.at(-1).cards).toHaveLength(internal ? 1 : 2);
+  if (internal) expect(patches.at(-1).cards[0].selected_output).toBeUndefined();
+  else expect(patches.at(-1).cards.map((card: any) => card.selected_output.file_path)).toEqual(items.map((item: any) => item.file_path));
+});
+
+it.each([true,false])("native asset payload Hub origin=%s keeps its selection and undo boundary", async internal => {
+  await show([]);
+  const items = ["one.png","two.png"].map(path => ({ kind:"asset", project:"P", path, name:path, type:"image" }));
+  const data = { [DRAG_TYPES.hubItems]:JSON.stringify({ v:1, hub_id:"fixturehub", account_id:"", items }),
+    ...(internal ? { [DRAG_TYPES.hubOrigin]:"fixturehub" } : {}), [DRAG_TYPES.asset]:JSON.stringify(items) };
+  const dataTransfer = { types:Object.keys(data), files:[], items:[], getData:(type:string) => data[type as keyof typeof data] ?? "" };
+  await act(async () => { host.querySelector(".scene-board")!.dispatchEvent(Object.assign(new MouseEvent("drop", { bubbles:true, cancelable:true, clientX:300, clientY:200 }), { dataTransfer })); });
+  expect(host.querySelectorAll(".scene-card")).toHaveLength(2);
+  expect(host.querySelectorAll(".scene-card.sel")).toHaveLength(internal ? 2 : 1);
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key:"z", code:"KeyZ", ctrlKey:true, bubbles:true, cancelable:true })); });
+  expect(host.querySelectorAll(".scene-card")).toHaveLength(internal ? 0 : 1);
+});
+
 it.each(["native", "body", "partial-body"])("하나의 판 %s도 Windows 끌기로 넘어가면 이동을 한 번 버리고 GPU 결과 표시를 쓴다", async route => {
   localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
   const texts = Array.from({ length: 10 }, (_, i) => ({ id: `t${i}`, kind: "text", text: "T", x: 110 + i * 240, y: 110, w: 180, h: 140 }));

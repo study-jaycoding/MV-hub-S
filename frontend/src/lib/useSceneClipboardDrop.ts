@@ -334,7 +334,9 @@ export function useSceneClipboardDrop(
       event.dataTransfer.dropEffect = "none";
       return;
     }
-    if (dataTransferHasFiles(event.dataTransfer) && !hasAssetDrag(event.dataTransfer) && !hasHubDrop(event.dataTransfer)) showDropHint(event);
+    const hubGeneration = hub && event.dataTransfer.types.includes(DRAG_TYPES.hubOrigin)
+      && hasGenerationDrag(event.dataTransfer) && !!optionsRef.current.onDropGenerations;
+    if (hubGeneration || (dataTransferHasFiles(event.dataTransfer) && !hasAssetDrag(event.dataTransfer) && !hub)) showDropHint(event);
   }, [hideDropHint, showDropHint]);
 
   const onDrop = useCallback(
@@ -353,22 +355,29 @@ export function useSceneClipboardDrop(
       }
       if (hasHubDrop(event.dataTransfer)) {
         try {
-          const { items, localFiles, skipped } = readHubDrop(event.dataTransfer, readIdentity());
-          const point = current.toCanvas(event.clientX, event.clientY);
-          items.forEach((item, index) => {
-            const at = { x: point.x + index * (current.cardWidth + 20), y: point.y };
-            if (item.kind === "generation") current.onDropGenerations?.([item.generation_id], at, [item]);
-            else {
-              const ref: SceneRef = item.kind === "asset"
-                ? { ...assetItemToRef(item, current.importTarget), origin: "asset" }
-                : { file_path: item.url, type: item.type, name: item.name, thumb: item.type === "audio" ? "" : item.url, origin: "asset" };
-              if (addReferenceCards([ref], at.x, at.y)) current.onLocalRefsAdded?.([ref.file_path]);
-            }
-          });
-          if (localFiles.length) void importExternalFiles(localFiles, point.x + items.length * (current.cardWidth + 20), point.y, current.sceneIdRef.current, current.document);
-          if (skipped) flashMsg(`${skipped}개는 이미지·영상·오디오가 아니라 넣지 않았어요.`);
-        } catch (error) { flashMsg(error instanceof Error ? error.message : "Hub 항목을 넣지 못했습니다."); }
-        return;
+          const identity = readIdentity();
+          const { items, localFiles, skipped } = readHubDrop(event.dataTransfer, identity);
+          const fromHub = !!identity?.hub_id && event.dataTransfer.types.includes(DRAG_TYPES.hubOrigin)
+            && event.dataTransfer.getData(DRAG_TYPES.hubOrigin) === identity.hub_id;
+          const legacy = hasAssetDrag(event.dataTransfer) || (hasGenerationDrag(event.dataTransfer) && !!current.onDropGenerations);
+          if (!fromHub || !legacy) {
+            const point = current.toCanvas(event.clientX, event.clientY);
+            items.forEach((item, index) => {
+              const at = { x: point.x + index * (current.cardWidth + 20), y: point.y };
+              if (item.kind === "generation") current.onDropGenerations?.([item.generation_id], at, [item]);
+              else {
+                const ref: SceneRef = item.kind === "asset"
+                  ? { ...assetItemToRef(item, current.importTarget), origin: "asset" }
+                  : { file_path: item.url, type: item.type, name: item.name, thumb: item.type === "audio" ? "" : item.url, origin: "asset" };
+                if (addReferenceCards([ref], at.x, at.y)) current.onLocalRefsAdded?.([ref.file_path]);
+              }
+            });
+            if (localFiles.length) void importExternalFiles(localFiles, point.x + items.length * (current.cardWidth + 20), point.y, current.sceneIdRef.current, current.document);
+            if (skipped) flashMsg(`${skipped}개는 이미지·영상·오디오가 아니라 넣지 않았어요.`);
+            return;
+          }
+          // Origin selects Hub's old gesture; D validation above still guards every drop.
+        } catch (error) { flashMsg(error instanceof Error ? error.message : "Hub 항목을 넣지 못했습니다."); return; }
       }
       if (hasAssetDrag(event.dataTransfer)) {
         const items = parseSpotlightAssetItems(readSpotlightAssetPayload(event.dataTransfer));

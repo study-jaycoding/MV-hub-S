@@ -18,11 +18,13 @@ const url = { kind: "url", url: "https://fixture.invalid/sound.wav", name: "soun
 let root: Root, host: HTMLDivElement, handlers: ReturnType<typeof useSceneClipboardDrop>;
 const additions = vi.fn(() => ({ createdCardIds: ["new"], connectedTargetIds: [] }));
 const generations = vi.fn();
+const selected = vi.fn();
+const localRefs = vi.fn();
 function Host() {
   handlers = useSceneClipboardDrop({ document: { target: {}, addReferences: additions, pasteNodes: vi.fn() } as never,
     frozenRef: useRef(false), sceneIdRef: useRef("s"), cardsRef: useRef([]), edgesRef: useRef([]), selectedRef: useRef(new Set<string>()),
-    lastMouseRef: useRef({ x: 0, y: 0, over: true }), scrollRef: useRef(null), setSelected: vi.fn(),
-    toCanvas: (x, y) => ({ x, y }), cardWidth: 100, cardHeight: 100, onDropGenerations: generations });
+    lastMouseRef: useRef({ x: 0, y: 0, over: true }), scrollRef: useRef(null), setSelected: selected,
+    toCanvas: (x, y) => ({ x, y }), cardWidth: 100, cardHeight: 100, onDropGenerations: generations, onLocalRefsAdded: localRefs });
   return null;
 }
 function event(raw: string, files: File[] = [], others: Record<string, string> = {}) {
@@ -36,7 +38,7 @@ const marker = (items = [asset], patch = {}) => JSON.stringify({ v: 1, hub_id: "
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   fixture.identity = { hub_id: "fixturehub", account_id: "" };
-  additions.mockClear(); generations.mockClear(); vi.mocked(flashMsg).mockClear();
+  additions.mockClear(); generations.mockClear(); selected.mockClear(); localRefs.mockClear(); vi.mocked(flashMsg).mockClear();
   vi.mocked(api.uploadReferenceFiles).mockReset().mockResolvedValue({ saved: [], skipped: [] });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host); act(() => root.render(<Host />));
 });
@@ -87,4 +89,44 @@ it("local import placeholders appear after the Hub-reference slots", async () =>
   act(() => handlers.onDrop(drop));
   expect(handlers.pendingImports[0].x).toBe(130);
   await act(async () => { finish({ saved:[], skipped:[] }); });
+});
+
+it("validated same-Hub native generations use one legacy genlist callback despite multi-output D", () => {
+  const items = [generation, { ...generation, file_path:"/media/second.png" }, { ...generation, generation_id:"g2" }];
+  const drop = event(marker(items as never), [], { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.generationList]:"g,g2", [DRAG_TYPES.generation]:"g2" });
+  act(() => handlers.onDrop(drop));
+  expect(generations).toHaveBeenCalledExactlyOnceWith(["g","g2"], { x:10, y:20 });
+  expect(additions).not.toHaveBeenCalled(); expect(api.uploadReferenceFiles).not.toHaveBeenCalled();
+  expect(vi.mocked(drop.dataTransfer.getData).mock.calls[0]).toEqual([DRAG_TYPES.hubItems]);
+});
+
+it("validated same-Hub assets keep one batch, selection update and reference registration", () => {
+  const items = [asset, { ...asset, path:"second.png", name:"second" }];
+  act(() => handlers.onDrop(event(marker(items), [], { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.asset]:JSON.stringify(items) })));
+  expect(additions).toHaveBeenCalledTimes(1);
+  expect((additions.mock.calls[0] as unknown as [any[]])[0].map(ref => ref.file_path)).toEqual(["asset:P|hub.png","asset:P|second.png"]);
+  expect(selected).toHaveBeenCalledTimes(1); expect(localRefs).toHaveBeenCalledTimes(1);
+});
+
+it.each(["malformed", "foreign", "account"])("a Hub origin cannot bypass %s D validation", reason => {
+  const raw = reason === "malformed" ? "{" : marker([asset], reason === "foreign" ? { hub_id:"otherhub" } : { account_id:"other@example.test" });
+  act(() => handlers.onDrop(event(raw, [new File(["x"], "hub.png", { type:"image/png" })],
+    { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.asset]:JSON.stringify([asset]), [DRAG_TYPES.generation]:"g2" })));
+  expect(additions).not.toHaveBeenCalled(); expect(generations).not.toHaveBeenCalled(); expect(api.uploadReferenceFiles).not.toHaveBeenCalled();
+  expect(flashMsg).toHaveBeenCalled();
+});
+
+it.each(["no-origin", "wrong-origin", "no-legacy"])("%s retains D item semantics", mode => {
+  const items = [generation, { ...generation, file_path:"/media/second.png" }];
+  const others = mode === "no-legacy" ? { [DRAG_TYPES.hubOrigin]:"fixturehub" }
+    : { ...(mode === "wrong-origin" ? { [DRAG_TYPES.hubOrigin]:"otherhub" } : {}), [DRAG_TYPES.generation]:"g2" };
+  act(() => handlers.onDrop(event(marker(items as never), [], others)));
+  expect(generations).toHaveBeenCalledTimes(2);
+  expect(generations.mock.calls.map(call => call[2][0].file_path)).toEqual(items.map(item => item.file_path));
+});
+it("origin without D leaves the existing generation gesture unchanged", () => {
+  const drop = event("", [], { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.generation]:"g2" });
+  Object.assign(drop.dataTransfer, { types:drop.dataTransfer.types.filter(type => type !== DRAG_TYPES.hubItems) });
+  act(() => handlers.onDrop(drop));
+  expect(generations).toHaveBeenCalledExactlyOnceWith(["g2"], { x:10, y:20 });
 });

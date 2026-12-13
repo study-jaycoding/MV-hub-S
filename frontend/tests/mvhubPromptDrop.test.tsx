@@ -11,10 +11,10 @@ const asset = { kind: "asset", project: "P", path: "hub.png", name: "Hub", type:
 const sound = { kind: "url", url: "https://fixture.invalid/sound.wav", name: "sound", type: "audio" };
 const gen = { kind: "generation", generation_id: "g", file_path: "/media/picked.mp4", name: "picked", type: "video" };
 const marker = (items: unknown[], patch = {}) => JSON.stringify({ v: 1, ...identity, items, board_local: 0, ...patch });
-function drop(raw: string, files: File[] = [], target = ".sl-panel") {
+function drop(raw: string | null, files: File[] = [], target = ".sl-panel", legacy?: Record<string,string>) {
   const event = Object.assign(new Event("drop", { bubbles: true, cancelable: true }), {
-    dataTransfer: { types: [DRAG_TYPES.hubItems, DRAG_TYPES.generation, DRAG_TYPES.asset, "Files"], files, items: [],
-      getData: (key: string) => key === DRAG_TYPES.hubItems ? raw : key === DRAG_TYPES.generation ? "wrong" : JSON.stringify([asset]) },
+    dataTransfer: { types: [...(raw === null ? [] : [DRAG_TYPES.hubItems]), ...(legacy ? Object.keys(legacy) : [DRAG_TYPES.generation, DRAG_TYPES.asset]), "Files"], files, items: [],
+      getData: (key: string) => key === DRAG_TYPES.hubItems ? raw ?? "" : legacy ? legacy[key] ?? "" : key === DRAG_TYPES.generation ? "wrong" : JSON.stringify([asset]) },
   });
   act(() => { required(view!.container, target).dispatchEvent(event); });
 }
@@ -90,4 +90,36 @@ it("a delayed mixed drop cannot add refs after leaving and returning to its orig
     assets:[{ type:"video", file_path:gen.file_path }] }); });
   await settle();
   expect(view.container.querySelectorAll(".sl-reftray-item")).toHaveLength(0);
+});
+
+it.each(["hub", "board", "wrong-origin", "no-legacy", "no-D"])("%s chooses the correct prompt representative", async origin => {
+  boundary.api.getGeneration.mockImplementation(async id => ({ id, prompt:`reuse-${id}`, display_prompt:null, model:"nano_banana_flash", params:{}, references:[], tags:[],
+    assets:[{ type:"image", file_path:"/media/first.png" }, { type:"video", file_path:gen.file_path }] }));
+  view = await mountPrompt({ expanded:true });
+  const items = [{ ...gen, generation_id:"g1" }, { ...gen, generation_id:"g2" }];
+  const legacy = { ...(origin === "board" ? {} : { [DRAG_TYPES.hubOrigin]:origin === "wrong-origin" ? "otherhub" : "fixturehub" }),
+    ...(origin === "no-legacy" ? {} : { [DRAG_TYPES.generation]:"g2", [DRAG_TYPES.generationList]:"g1,g2" }) };
+  drop(origin === "no-D" ? null : marker(items), [], ".sl-reftray", legacy); await settle();
+  const representative = origin === "hub" || origin === "no-D" ? "g2" : "g1";
+  expect(boundary.api.getGeneration).toHaveBeenCalledExactlyOnceWith(representative);
+  expect(required(view.container, '[contenteditable="true"]').textContent).toBe(`reuse-${representative}`);
+  if (origin === "hub") expect(view.container.textContent).not.toContain("첫 생성물 한 개만");
+});
+
+it.each(["{", marker([asset], { hub_id:"otherhub" }), marker([asset], { account_id:"other@example.test" })])("Hub origin cannot bypass malformed or foreign D", async raw => {
+  view = await mountPrompt({ expanded:true });
+  drop(raw, [new File(["x"], "hub.png", { type:"image/png" })], ".sl-panel",
+    { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.generation]:"g2", [DRAG_TYPES.asset]:JSON.stringify([asset]) });
+  await settle(); expect(boundary.api.getGeneration).not.toHaveBeenCalled();
+  expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled(); expect(names()).toEqual([]);
+});
+
+it("same-Hub legacy asset list is appended together after D validation", async () => {
+  const changed = vi.fn();
+  const binding = { key:"a", promptKey:null, prompt:"", refs:[], modelKey:"m", model:{ model:"nano_banana_flash", type:"image", params:{} } } as NonNullable<PromptProps["trayBinding"]>;
+  view = await mountPrompt({ expanded:true, trayBinding:binding, onTrayBindingRefsChange:changed }); changed.mockClear();
+  const items = [asset, { ...asset, name:"second", path:"second.png" }];
+  drop(marker(items), [], ".sl-reftray", { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.asset]:JSON.stringify(items) }); await settle();
+  expect(view.container.querySelectorAll(".sl-reftray-item")).toHaveLength(2); expect(changed).toHaveBeenCalledTimes(1);
+  expect(changed.mock.calls[0][0].map((ref: any) => ref.file_path)).toEqual(["asset:P|hub.png","asset:P|second.png"]);
 });

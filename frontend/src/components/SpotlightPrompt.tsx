@@ -1385,39 +1385,45 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
       e.preventDefault();
       e.stopPropagation();
       try {
-        const { items, localFiles, skipped } = readHubDrop(e.dataTransfer, readDropIdentity());
-        const startedFor = bindingKeyRef.current;
-        const startedTurn = bindingTurnRef.current;
-        const currentDrop = () => bindingKeyRef.current === startedFor && bindingTurnRef.current === startedTurn;
-        const generations = items.filter(item => item.kind === "generation");
-        const notices = [skipped ? `${skipped}개는 이미지·영상·오디오가 아니라 넣지 않았어요.` : "",
-          generations.length > 1 ? `프롬프트는 첫 생성물 한 개만 불러왔어요. 나머지 ${generations.length - 1}개는 넣지 않았어요.` : ""].filter(Boolean);
-        void (async () => {
-          // Reuse replaces the tray, so complete it before adding this drop's references.
-          const ordered = [...generations.slice(0, 1), ...items.filter(item => item.kind !== "generation")];
-          for (const item of ordered) {
-            if (!currentDrop()) return;
-            if (item.kind === "generation") {
-              await (isVideoVoiceModel(model) ? addRefFromGen(item.generation_id, item.file_path, true) : reusePromptFromGen(item.generation_id, item.file_path, true));
-            } else if (item.kind === "asset") addAssetRefs(JSON.stringify([item]));
-            else {
-              const ed = editorRef.current;
-              if (!ed) continue;
-              const ref = { file_path: item.url, type: item.type, name: item.name, thumb: item.type === "audio" ? "" : item.url,
-                role: item.type === "video" ? "@Video" : `@Image${countImageChips(ed) + 1}` };
-              if (trayMode) setTrayRefs(previous => [...previous, ...withFreshTrayUids([{ ...ref, role: item.type === "video" ? "@Video" : "@Image" }])]);
-              else { insertChip(ed, ref); updatePlaceholder(); setPromptTick(n => n + 1); }
+        const identity = readDropIdentity();
+        const { items, localFiles, skipped } = readHubDrop(e.dataTransfer, identity);
+        const fromHub = !!identity?.hub_id && e.dataTransfer.types.includes(DRAG_TYPES.hubOrigin)
+          && e.dataTransfer.getData(DRAG_TYPES.hubOrigin) === identity.hub_id;
+        const legacy = e.dataTransfer.types.includes(DRAG_TYPES.generation) || e.dataTransfer.types.includes(DRAG_TYPES.asset);
+        if (!fromHub || !legacy) {
+          const startedFor = bindingKeyRef.current;
+          const startedTurn = bindingTurnRef.current;
+          const currentDrop = () => bindingKeyRef.current === startedFor && bindingTurnRef.current === startedTurn;
+          const generations = items.filter(item => item.kind === "generation");
+          const notices = [skipped ? `${skipped}개는 이미지·영상·오디오가 아니라 넣지 않았어요.` : "",
+            generations.length > 1 ? `프롬프트는 첫 생성물 한 개만 불러왔어요. 나머지 ${generations.length - 1}개는 넣지 않았어요.` : ""].filter(Boolean);
+          void (async () => {
+            // Reuse replaces the tray, so complete it before adding this drop's references.
+            const ordered = [...generations.slice(0, 1), ...items.filter(item => item.kind !== "generation")];
+            for (const item of ordered) {
+              if (!currentDrop()) return;
+              if (item.kind === "generation") {
+                await (isVideoVoiceModel(model) ? addRefFromGen(item.generation_id, item.file_path, true) : reusePromptFromGen(item.generation_id, item.file_path, true));
+              } else if (item.kind === "asset") addAssetRefs(JSON.stringify([item]));
+              else {
+                const ed = editorRef.current;
+                if (!ed) continue;
+                const ref = { file_path: item.url, type: item.type, name: item.name, thumb: item.type === "audio" ? "" : item.url,
+                  role: item.type === "video" ? "@Video" : `@Image${countImageChips(ed) + 1}` };
+                if (trayMode) setTrayRefs(previous => [...previous, ...withFreshTrayUids([{ ...ref, role: item.type === "video" ? "@Video" : "@Image" }])]);
+                else { insertChip(ed, ref); updatePlaceholder(); setPromptTick(n => n + 1); }
+              }
             }
-          }
-          // Local files keep their own import; Hub-origin files never enter that path.
-          if (localFiles.length && currentDrop()) await importExternalFilesAsRefs(localFiles);
-        })().catch(error => setError(String(error))).finally(() => {
-          if (currentDrop() && notices.length) {
-            setError(previous => [...new Set([previous, ...notices].filter(Boolean))].join(" "));
-          }
-        });
-      } catch (error) { setError(error instanceof Error ? error.message : "Hub 항목을 넣지 못했습니다."); }
-      return;
+            // Local files keep their own import; Hub-origin files never enter that path.
+            if (localFiles.length && currentDrop()) await importExternalFilesAsRefs(localFiles);
+          })().catch(error => setError(String(error))).finally(() => {
+            if (currentDrop() && notices.length) {
+              setError(previous => [...new Set([previous, ...notices].filter(Boolean))].join(" "));
+            }
+          });
+          return;
+        }
+      } catch (error) { setError(error instanceof Error ? error.message : "Hub 항목을 넣지 못했습니다."); return; }
     }
     const gen = e.dataTransfer.getData(DRAG_TYPES.generation);
     if (gen) {
