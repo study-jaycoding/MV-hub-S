@@ -474,3 +474,73 @@ git diff --check
 - 정식 판정의 세 줄 통과는 미확인이다. 첫 입력의 추가 draw와 첫 이동 중복 기하 계산, 놓음의 미니맵 추가 렌더를 줄였다는 호출 수 근거만 확보했다. ③에서는 기본 저장 전달·SceneBoard 렌더가 남으므로 12회 중 7회 이상 1프레임 충족을 보장할 수 없다.
 - 실제 Chromium의 DOM/GPU 같은 프레임 교체·hover·클릭·더블클릭·한글 조합과 표식 끈 성능, 독립 리뷰는 Claude 확인 사항이다. 다음 후보는 기존 기준 그대로 한 번만 판정한다.
 - 프로젝트 문서에 근거를 기록했다. 프로젝트 밖 기억·볼트에 남길 새 지식은 없다.
+
+## U21d 판정 결과와 U21e
+
+2026-12-13 · owner: Codex · reviewer: Claude(독립 리뷰 대기) · status: 검증 중. 앞 절의 결정·완료 조건은 그대로 둔다. 작업실 `D:\ClaudeCode\work\gpu-u21`, 브랜치 `codex/gpu-u21e`, 출발 HEAD `c83af626d`.
+
+### 요청·판정 기록
+
+- Claude 전달: U21d `b38c43d3` 한 번 판정 NOT MET. 첫 이동 rAF 4.95ms, ③ maxGap 18.3ms·long33 0 및 ④ 나머지·① 반복·정확성은 통과했다.
+- 새 실패는 ① CPU 4배 첫 범위 선택 maxGap U 233.5ms > 같은 묶음 B 상한 227.75ms(B 216.9ms). U 원값 216.9/216.9/233.5/250.2/250.2ms. 같은 후보 재측정이나 기준 변경 없이, 실제 수정 후보를 한 번 판정한다.
+
+### 직접 읽은 진단 근거
+
+자료 루트는 `C:\Users\FX-PC06\AppData\Local\Temp\claude\s\075529548538\scratchpad\g0`. `work_zp21e{U2,U3}_unified_cpu4`, `work_zp21e{D1,D2,D3}_dom_cpu4`의 `prof_marquee_{0,1}.json`, 대응 `out`의 `result.json`, `repoU21d/frontend/dist/assets` 압축본과 현재 소스를 대조했다. 브라우저를 실행하거나 진단 자료를 수정하지 않았다.
+
+| 직접 확인한 값(ms) | U2 rep0 | U3 rep0 | U2/U3 rep1 | D1/D2/D3 rep0 |
+|---|---:|---:|---:|---:|
+| 최대 프레임 간격 | 312.6 | 270.1 | 35.3 / 34.4 | 209.6 / 302.9 / 198.0 |
+| 놓기 뒤 SceneBoard 렌더 포함 시간 | 121.4 | 101.9 | 13.8 / 9.0 | 13.0 / 19.8 / 15.0 |
+| 놓기 뒤 두 refreshHitIndex 합계 | 44.9 | 37.8 | 표본 없음 | 해당 경로 없음 |
+| 위 갱신 안의 전체 추가 영역 사전 비교 | 17.1 | 17.5 | 표본 없음 | 해당 경로 없음 |
+| 놓기 뒤 onPreview 합계(재판정·해제) | 28.1 | 21.1 | 26.6 / 14.1 | 해당 경로 없음 |
+| 놓기 뒤 GpuBoard 모델 layout effect 포함 시간 | 83.2 | 81.0 | 표본 없음 | 해당 경로 없음 |
+
+- 최대 간격은 기록 배열의 0부터 센 29/31번째이며 첫 기록 프레임 이후 586.4/545.0ms부터다. 조작 후반의 놓기·선택 확정 구간과 대응한다. `mix16_ops_u20.py:30–46`은 간격만 저장하고 rAF 절대시각·mouseup 시각을 남기지 않으므로 CPU 표본과 프레임 경계의 정확한 일대일 정렬은 미확인이다. CPU 프로파일의 놓기 함수 시작은 프로파일 시작 기준 1515.6/1650.6ms, 뒤 SceneBoard 렌더는 1547.2–1671.0/1673.6–1776.6ms였다.
+- 압축 `kj @SceneBoard:62:2674` = SceneBoard, `Y @SceneBoard:14:35169` = `useSceneMarqueeSelection.ts:225`의 놓기 처리, `onPreview @SceneBoard:65:2589` = `SceneBoard.tsx:3528`, `Re @gpuHit:1:18424` = `refreshHitIndex`. 전체 추가 영역 사전 비교는 같은 파일의 열 18897 콜백이다. 열은 프로파일의 0 기반 값이다.
+- `SceneBoard.tsx:4763`와 `GpuBoard.tsx:740`이 각자 소유한 히트 색인을 갱신한다. 기존 `gpuHit.ts:89`의 재생성 여부 검사는 전체 추가 영역을 비교한 뒤 `updateHitIndex`에서 같은 비교를 반복했다. 이번 표본에는 그 검사 아래 `buildHitIndex` 표본이 없었다. **전체 재생성 자체를 이번 최대 멈춤의 직접 원인으로 단정하지 않는다.** 실제 영역 변경 시 전체 재생성으로 가는 코드 경로는 별도로 시험으로 확인했다.
+- 매 이동·놓기 재판정의 같은 선택 집합도 `SceneBoard.tsx:3528` → `useUnifiedBoard.ts:412`에서 전체 순위 배열·Map·겹침 상태를 다시 계산하고 GPU 미리보기를 적용했다. 조작 전체 onPreview 포함 시간은 U2/U3 197.0/186.9ms, 그 안 unified.preview 63.9/60.9ms, GPU setSelectionPreview 54.0/49.5ms였다. 이 합계를 최대 프레임 하나의 비용과 혼동하지 않는다.
+- 첫 선택 확정에서는 모델이 달라져 렌더·GPU 조립이 일어나지만, rep1은 이미 같은 14장을 골랐으므로 동일 선택을 유지하는 경로다. 단순히 모두 찬 코드 비용이라고 보지 않는다. GPU 모델 effect 안 setScene은 40.9/44.0ms였다. 포함 시간끼리는 겹치므로 합산하지 않는다.
+- 결과 JSON의 모든 성공 회차는 선택 14장이고 U의 `sceneBuilds/sceneUploads/duplicates`는 0이다. 정확한 함수 호출 수·selectionPreviewWrites는 해당 자료에 없다. 표본 수를 호출 수로 바꾸거나 setScene 시간을 전체 GPU 업로드의 증거로 쓰지 않는다.
+
+### 최소 수정·지키는 계약
+
+1. `useSceneMarqueeSelection.ts:206`: 기하 경로에서 표시 콜백이 같고 카드·그룹 집합이 같으면 미리보기 적용만 생략한다. 사각형 갱신·최신 기하 질의·pending 교체·놓기 재판정·해제·선택 확정은 그대로다. SceneBoard가 다시 그려 콜백이 바뀌면 같은 집합도 다시 적용하여 스포트라이트·내용·잠금·원격 변경 문맥을 보존한다. DOM 편집 모드의 미리보기 경로에는 이 생략을 적용하지 않는다.
+2. `gpuHit.ts:79,89`: 원점과 같은 위치 표는 추가 영역을 다시 복사하지 않는다. 구성원이 같은 모델은 전체 추가 영역 사전 비교를 없애고 기존 `updateHitIndex`가 필요한 격자만 갱신한다. 추가 영역 제거 시 undefined도 전달하여 옛 격자에서 빠지게 한다. 멤버 추가·삭제는 기존 재생성, 유한 좌표 검증과 쌓임 순서 갱신도 유지한다. 두 호출자는 하나의 판에서 이 함수를 쓰므로 두 색인에 같은 수정이 적용된다.
+3. `SceneBoard`의 확정 후 layout effect는 GPU 모델 교체·그룹 선택 반영에 필요하므로 제거하지 않았다. 카드·저장·Undo·이동 제스처·DOM 전환 코드도 수정하지 않았다. 새 지연 작업이나 다른 프레임으로 옮긴 일은 없다.
+
+기대 이득은 위 17.1–17.5ms 사전 비교의 대부분, 원점 좌표 복사, 동일 집합 이동·놓기 시의 중복 미리보기다. 프로파일 계측 오버헤드가 있으므로 이 수치를 정식 maxGap 감소량으로 환산하지 않는다. 남는 확정 렌더·GPU 조립 때문에 한 프레임 이상 감소하거나 U ≤ D를 만족한다는 보장은 아직 없다.
+
+### 시험·자기 검토
+
+- 새 시험 5개: 같은 집합 이동·놓기 중복 통지 0, 콜백 문맥/그룹 변경 재적용, 2,000장 중 14장의 추가 영역 추가·제거 시 나머지 격자 보존, 큰 영역↔일반 격자 전환·순서·NaN 검증, 원점 좌표 복사 0·실제 이동 좌표 변환.
+- 제품 수정 전 첫 4개가 실패(같은 실행의 기존 42개 통과). 추가 좌표 최적화 전 5번째도 실패(원점인데 좌표 읽기 2회). 수정 후 5개 모두 통과했다. 첫 시험의 포트 확인은 몸통 전용 queryRect 대신 실제 포트 판정 hitTop으로 정정했다.
+- 기존 `gpuBoardIntegration.test.tsx:544`에 실제 SceneBoard의 동일 집합 다음 이동에서 순위 계산·GPU 미리보기 호출 0, 놓기 재판정의 non-null 미리보기 0을 추가했다.
+- 지정·관련 **24파일 916개 통과** 후 좌표 최적화 영향을 GPU 5파일 **499개 통과**로 재확인했다. 새 시험 1개를 포함하여 중복 제외 최종 **917개 통과**. 마지막 타입 중복 정리 뒤 gpuHit **17개 재통과**. 전체 vitest는 실행하지 않았다.
+- build 첫 실행은 TS2783(새로 보장한 hitExtras와 기존 기본값 중복)로 실패하여 중복 기본값을 제거했다. 재실행 성공, 기존 500kB 초과 청크 경고만 남았다. lint:architecture 성공. 코드 지도: 잘못된 경로 0·미등재 코드 0. git diff --check 성공.
+- Shift/Ctrl/Meta, Esc, 씬 전환, 화면 이동 뒤 놓기 재판정, U17·U18/U21 끌기·클릭·더블클릭·조합·실패 경로, U20 입력 경쟁, 그룹 이동, Undo/Redo·Comfy 결과 계약을 지정된 기존 시험으로 확인했다. 수치 검증은 변경 전에 끝내고, 부분 색인 갱신에서 제거된 추가 영역이 남지 않는지 직접 검토했다.
+- 작업실의 `.u21-check.config.mjs`로 cacheDir만 `.u21-cache`로 덮고 `--configLoader runner`를 사용했다. junction/dev 캐시를 건드리지 않았다. 임시 설정·캐시 파일·로그 12개는 결과 기록 후 경로를 확인하고 개별 제거했다. graft build는 Windows 실행 정책에 차단되어 check까지 실행하지 않았고 우회하지 않았다.
+
+실행 명령(모든 명령의 작업 폴더는 작업실 루트):
+
+```powershell
+npm.cmd --prefix frontend test -- --run tests/gpuHit.test.ts tests/sceneMarqueeGeometry.test.tsx --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/gpuHit.test.ts -t 'U21e 원점' --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/gpuBoardIntegration.test.tsx -t 'U12 unified marquee' --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/gpuHit.test.ts tests/sceneMarqueeGeometry.test.tsx tests/sceneMarqueePreview.test.tsx tests/sceneMarqueeOrder.test.tsx tests/gpuBoardIntegration.test.tsx tests/canvasU21DragPath.test.tsx tests/canvasGestureHandles.test.tsx tests/canvasU20InputRace.test.tsx tests/unifiedBoardInput.test.tsx tests/unifiedBoardLifecycle.test.tsx tests/unifiedBoardGeometry.test.ts tests/unifiedBoardHit.test.ts tests/gpuBoardFrame.test.tsx tests/sceneDragEscape.test.tsx tests/sceneCardGroupMove.test.tsx tests/sceneMinimapDrag.test.tsx tests/sceneHistoryGesture.test.tsx tests/sceneEdgeGeometry.test.ts tests/undoAfterComfyResult.test.tsx tests/canvasResultNativeDrag.test.tsx tests/canvasBoardPressFocus.test.tsx tests/canvasDocumentSession.test.tsx tests/marquee.test.ts tests/marqueeLook.test.ts --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/gpuHit.test.ts tests/gpuBoardFrame.test.tsx tests/gpuBoardIntegration.test.tsx tests/unifiedBoardHit.test.ts tests/unifiedBoardGeometry.test.ts --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/gpuHit.test.ts --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend run build -- --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend run lint:architecture
+python tools/check_code_map.py
+powershell -NoProfile -File tools\graft.ps1 build
+git diff --check
+```
+
+### 인계·미확인
+
+- 코드·시험 커밋 대상: `frontend/src/features/canvas/gpu/gpuHit.ts`, `frontend/src/lib/useSceneMarqueeSelection.ts`, `frontend/tests/gpuHit.test.ts`, `frontend/tests/sceneMarqueeGeometry.test.tsx`, `frontend/tests/gpuBoardIntegration.test.tsx`.
+- 문서 커밋 대상은 이 파일 1개. 상단과 이전 절은 변경하지 않았으며 커밋·index·병합은 하지 않았다. 프로젝트 문서에만 근거를 남겼고 기억·볼트로 복사할 새 범용 지식은 없다.
+- U1 result의 오류 문자열과 `tools/browser_measure/canvas_notebook.py:478–485`를 확인했다. 이 오류는 보이는 보드/away를 2초씩 최대 10회 기다리며 캔버스 버튼을 누른 뒤 측정 도구가 낸다. 왜 준비되지 않았는지에 대한 앱 예외·시작 시간 자료는 없어 대기 부족인지 제품 실패인지 미확인이다. 수정하지 않았다.
+- 실제 Chromium 첫 조작 성능·렌더링과 독립 리뷰는 Claude 확인 사항. U21e 새 후보로 기존 문턱 그대로 한 번 판정하며, 반복 범위 선택·③·④·정확성도 함께 확인한다.
