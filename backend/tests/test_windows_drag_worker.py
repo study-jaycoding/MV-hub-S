@@ -1,8 +1,9 @@
-"""Real temporary IPC children and fake WinAPI only; never start an OS drag."""
-
+"""Resident IPC and actual Windows data objects; never move the mouse or enter OLE drag."""
 from contextlib import contextmanager
+import ctypes as ct
 import importlib.util
 import json
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -13,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 _SOURCE = Path(__file__).resolve().parents[1] / "app" / "services" / "windows_drag.py"
 _SPEC = importlib.util.spec_from_file_location("windows_drag_worker_under_test", _SOURCE)
 native = importlib.util.module_from_spec(_SPEC)
@@ -21,279 +21,386 @@ _SPEC.loader.exec_module(native)
 _POPEN = subprocess.Popen
 
 
+def wait_until(predicate, seconds=4):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate(): return
+        time.sleep(.005)
+    assert predicate()
+
+
 @pytest.fixture
 def workers(tmp_path, monkeypatch):
-    created = []
-    python = [sys.executable]
-    source = [""]
-    captured = []
-
-    def capture():
-        captured.append(True)
-        return (1, 2, 3)
-
-    def launch(command, **kwargs):
-        assert command == [sys.executable, str(_SOURCE)]
-        script = tmp_path / f"worker-{len(created)}.py"
-        script.write_text("import json, sys, time\nfrom pathlib import Path\n" + source[0], encoding="utf-8")
-        child = _POPEN([python[0], "-u", str(script)], **kwargs)
-        created.append(child)
-        return child
-
-    monkeypatch.setattr(native, "capture_source", capture)
+    sources, children = [], []
+    monkeypatch.setattr(native, "RESTART_SECONDS", .05)
+    monkeypatch.setattr(native, "READY_SECONDS", .2)
+    monkeypatch.setattr(native, "CANCEL_SECONDS", .1)
     monkeypatch.setattr(native, "_gesture_state", lambda: (True, False, True))
+    monkeypatch.setattr(native, "capture_source", lambda: (1, 2, 3))
+    manager = native.Resident()
+    monkeypatch.setattr(native, "_resident", manager)
+    def launch(command, **kwargs):
+        assert command == [sys.executable, str(_SOURCE), "--resident", str(os.getpid())]
+        script = tmp_path / f"worker-{len(children)}.py"
+        source = sources[min(len(children), len(sources)-1)]
+        script.write_text("import json, sys, time\nfrom pathlib import Path\n" + source, encoding="utf-8")
+        child = _POPEN([sys.executable, "-u", str(script)], **kwargs)
+        children.append(child)
+        return child
     monkeypatch.setattr(native.subprocess, "Popen", launch)
-    monkeypatch.setattr(native, "CANCEL_SECONDS", 0.12)
-    monkeypatch.setattr(native, "TRACKING_SECONDS", 5)
-    yield SimpleNamespace(source=source, created=created, captured=captured, directory=tmp_path, python=python)
-    for child in created:
-        if child.poll() is None:
-            child.kill()
-        child.wait(timeout=3)
-        for stream in (child.stdin, child.stdout):
-            if stream and not stream.closed:
-                stream.close()
+    yield SimpleNamespace(manager=manager, sources=sources, children=children, directory=tmp_path)
+    manager.stop()
+    assert all(p.poll() is not None and p.stdin.closed and p.stdout.closed for p in children)
 
 
-def _success_worker(record=None):
-    store = f"Path({str(record)!r}).write_text(json.dumps(request), encoding='utf-8')\n" if record else ""
-    return (
-        "request = json.loads(sys.stdin.readline())\n" + store +
-        "print(json.dumps({'event': 'drop'}), flush=True)\n"
-        "assert json.loads(sys.stdin.readline()) == {'event': 'drop'}\n"
-        "print(json.dumps({'event': 'result', 'dropped': True}), flush=True)\n"
-    )
+_READY = "print(json.dumps({'event':'ready','initialized':True}), flush=True)\n"
+_SUCCESS = _READY + """for line in sys.stdin:
+    request = json.loads(line)
+    seq = request['id']
+    print(json.dumps({'event':'drop','id':seq}), flush=True)
+    answer = json.loads(sys.stdin.readline())
+    print(json.dumps({'event':'result','id':seq,'dropped':answer['event']=='drop'}), flush=True)
+"""
 
 
-@contextmanager
-def _cancel_when_created(marker, cancelled):
-    stop = threading.Event()
-
-    def watch():
-        deadline = time.monotonic() + 3
-        while not stop.is_set() and time.monotonic() < deadline:
-            if marker.exists():
-                cancelled.set()
-                return
-            stop.wait(0.005)
-        if not stop.is_set():
-            cancelled.set()
-
-    thread = threading.Thread(target=watch, daemon=True)
-    thread.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        thread.join(timeout=1)
-        assert not thread.is_alive()
+def launch_ready(workers, source=_SUCCESS):
+    workers.sources.append(source)
+    workers.manager.start()
+    wait_until(native.ready)
 
 
-def _drag(cancelled=None, **kwargs):
-    return native.drag_files(["one.png", "two.png"], '[{"path":"one.png"},{"path":"two.png"}]',
-                             int(time.time() * 1000), cancelled or threading.Event(), **kwargs)
+def drag(cancelled=None, **kwargs):
+    return native.drag_files([str(_SOURCE)], [(native.ASSET_MIME, "[]"),
+        ("application/x-mvhub-items", "{}")], int(time.time()*1000), cancelled or threading.Event(), **kwargs)
 
 
-def test_parent_passes_originals_and_acknowledges_drop_then_reaps_child(workers):
-    record = workers.directory / "request.json"
-    workers.source[0] = _success_worker(record)
-    assert _drag() is True
-    request = json.loads(record.read_text(encoding="utf-8"))
-    assert request["paths"] == ["one.png", "two.png"]
-    assert json.loads(request["payload"]) == [{"path": "one.png"}, {"path": "two.png"}]
-    assert request["source"] == [1, 2, 3]
-    assert workers.captured == [True]
-    assert workers.created[0].returncode == 0
-    assert workers.created[0].stdin.closed and workers.created[0].stdout.closed
+def test_reuses_one_ready_child_and_approves_only_after_check(workers):
+    launch_ready(workers)
+    checked = []
+    for _ in range(3):
+        assert drag(before_drop=lambda: checked.append(True))
+    assert checked == [True]*3 and len(workers.children) == 1
+    assert workers.children[0].poll() is None
 
 
-def test_multiple_custom_formats_survive_worker_ipc(workers):
-    record = workers.directory / "formats.json"
-    workers.source[0] = _success_worker(record)
-    pairs = [("application/x-ch-genlist", "first,second"), ("application/x-ch-gen", "first")]
-    assert native.drag_files(["one.png"], pairs, int(time.time() * 1000), threading.Event())
-    assert json.loads(record.read_text(encoding="utf-8"))["payload"] == [list(pair) for pair in pairs]
+def test_not_ready_is_immediate_and_never_starts_process(workers):
+    started = time.monotonic()
+    with pytest.raises(OSError, match="not ready"): drag()
+    assert time.monotonic()-started < .1 and not workers.children
+    workers.sources.append("time.sleep(3)\n")
+    workers.manager.start()
+    wait_until(lambda: workers.children)
+    started = time.monotonic()
+    with pytest.raises(OSError, match="not ready"): drag()
+    assert time.monotonic()-started < .1
 
 
-def test_before_drop_rejection_prevents_ack_and_reaps_child(workers):
-    acknowledged = workers.directory / 'acknowledged'
-    workers.source[0] = (
-        "json.loads(sys.stdin.readline())\n"
-        "print(json.dumps({'event': 'drop'}), flush=True)\n"
-        "if sys.stdin.readline():\n"
-        f"    Path({str(acknowledged)!r}).write_text('unexpected acknowledgement')\n"
-    )
-    def reject():
-        raise ValueError('connection changed')
-    with pytest.raises(ValueError, match='connection changed'):
-        _drag(before_drop=reject)
-    assert not acknowledged.exists()
-    assert workers.created[0].poll() is not None
-    assert workers.created[0].stdin.closed and workers.created[0].stdout.closed
+def test_dead_child_restarts_in_background_without_rearming_the_drag(workers):
+    launch_ready(workers)
+    old = workers.children[0]
+    old.kill(); old.wait()
+    with pytest.raises(OSError, match="not ready"): drag()
+    wait_until(lambda: len(workers.children)>1 and native.ready())
+    assert drag() and workers.children[1].pid != old.pid
 
 
-def test_before_drop_runs_once_before_ack(workers):
-    checked = workers.directory / 'checked'
-    workers.source[0] = _success_worker().replace(
-        "print(json.dumps({'event': 'result', 'dropped': True}), flush=True)",
-        f"assert Path({str(checked)!r}).exists()\nprint(json.dumps({{'event': 'result', 'dropped': True}}), flush=True)")
+def test_failed_startup_backs_off_and_stop_prevents_restart(workers):
+    workers.sources.append("sys.exit(2)\n")
+    workers.manager.start()
+    wait_until(lambda: len(workers.children)>=2)
+    workers.manager.stop()
+    count = len(workers.children)
+    time.sleep(.12)
+    assert len(workers.children) == count and not native.ready()
+
+
+def test_retry_delay_grows_on_failed_starts_and_resets_after_ready(workers):
+    class Stop:
+        def __init__(self):
+            self.event, self.delays = threading.Event(), []
+        def clear(self): self.event.clear()
+        def set(self): self.event.set()
+        def is_set(self): return self.event.is_set()
+        def wait(self, seconds):
+            if seconds >= native.RESTART_SECONDS: self.delays.append(seconds)
+            return self.event.wait(seconds)
+    stopped = workers.manager.stopped = Stop()
+    workers.sources.extend(["sys.exit(2)\n", "sys.exit(2)\n", _SUCCESS])
+    workers.manager.start()
+    wait_until(lambda: len(workers.children) >= 3 and native.ready())
+    workers.children[2].kill()
+    workers.children[2].wait()
+    wait_until(lambda: len(stopped.delays) >= 3)
+    assert stopped.delays[:3] == [native.RESTART_SECONDS, native.RESTART_SECONDS*2, native.RESTART_SECONDS]
+
+
+def test_one_drag_at_a_time_and_cancel_waits_for_worker(workers):
+    launch_ready(workers, _READY + """for line in sys.stdin:
+    r=json.loads(line)
+    cmd=json.loads(sys.stdin.readline())
+    assert cmd['event']=='cancel' and cmd['id']==r['id']
+    print(json.dumps({'event':'result','id':r['id'],'dropped':False}), flush=True)
+""")
+    cancelled, done = threading.Event(), threading.Event()
+    outcomes=[]
+    def run():
+        outcomes.append(drag(cancelled)); done.set()
+    thread=threading.Thread(target=run); thread.start()
+    wait_until(workers.manager.drag_lock.locked)
+    with pytest.raises(OSError, match="busy"): drag()
+    cancelled.set()
+    assert done.wait(3)
+    thread.join()
+    assert outcomes == [False]
+    assert workers.children[0].poll() is None
+
+
+def test_before_drop_rejection_never_acknowledges_and_restarts(workers):
+    acknowledged=workers.directory/'ack'
+    launch_ready(workers, _READY + """r=json.loads(sys.stdin.readline())
+print(json.dumps({'event':'drop','id':r['id']}),flush=True)
+if sys.stdin.readline():
+""" + f"    Path({str(acknowledged)!r}).write_text('unexpected')\n" + "time.sleep(3)\n")
+    def reject(): raise ValueError('connection changed')
+    with pytest.raises(ValueError, match='connection changed'): drag(before_drop=reject)
+    assert not acknowledged.exists() and workers.children[0].poll() is not None
+
+
+@pytest.mark.parametrize("message", ["[]", "null", "invalid", '{"event":"result","id":1,"dropped":"yes"}',
+    '{"event":"result","id":1,"dropped":true}', '{"event":"result","id":2,"dropped":false}'])
+def test_invalid_or_unapproved_response_retires_child(workers, message):
+    launch_ready(workers, _READY + "json.loads(sys.stdin.readline())\n" + f"print({message!r},flush=True)\n" + "time.sleep(3)\n")
+    with pytest.raises(OSError, match="helper failed"): drag()
+    assert workers.children[0].poll() is not None
+
+
+def test_cancel_after_drop_approval_preserves_external_copy(workers):
+    approved=threading.Event()
+    launch_ready(workers, _SUCCESS.replace("    print(json.dumps({'event':'result'", "    time.sleep(.2)\n    print(json.dumps({'event':'result'"))
+    cancelled=threading.Event()
+    timer=threading.Thread(target=lambda: (approved.wait(3),cancelled.set()))
+    timer.start()
+    assert drag(cancelled, before_drop=approved.set)
+    timer.join()
+    assert cancelled.is_set() and workers.children[0].poll() is None
+
+
+def test_stuck_cancel_is_killed_and_restarted(workers,monkeypatch):
+    launch_ready(workers,_READY+"json.loads(sys.stdin.readline())\ntime.sleep(3)\n")
+    monkeypatch.setattr(native,"TRACKING_SECONDS",.03)
+    with pytest.raises(OSError,match="cancellation"): drag()
+    assert workers.children[0].poll() is not None
+
+
+def test_blocked_pipe_writer_is_reaped_without_holding_drag_forever(workers, monkeypatch):
+    launch_ready(workers, _READY+"time.sleep(3)\n")
+    monkeypatch.setattr(native, "TRACKING_SECONDS", .03)
+    started = time.monotonic()
+    with pytest.raises(OSError, match="cancellation"):
+        native.drag_files([], "x"*200000, int(time.time()*1000), threading.Event())
+    assert time.monotonic()-started < 1
+    wait_until(lambda: workers.children[0].stdin.closed)
+
+
+def test_protocol_failure_after_approval_waits_for_external_drop(workers):
+    completed = workers.directory/"completed"
+    source = _READY + "r=json.loads(sys.stdin.readline())\n" \
+        + "print(json.dumps({'event':'drop','id':r['id']}),flush=True)\n" \
+        + "assert json.loads(sys.stdin.readline())['event']=='drop'\n" \
+        + "print('[]',flush=True)\ntime.sleep(.15)\n" \
+        + f"Path({str(completed)!r}).write_text('complete')\n"
+    launch_ready(workers, source)
+    with pytest.raises(OSError, match="missing result"):
+        drag()
+    assert completed.read_text() == "complete" and workers.children[0].returncode == 0
+
+
+def test_cancelled_expired_or_no_source_never_sends(workers,monkeypatch):
+    c=threading.Event();c.set()
+    assert drag(c) is False
+    with pytest.raises(TimeoutError): native.drag_files([],[],0,threading.Event())
+    launch_ready(workers)
+    monkeypatch.setattr(native,"capture_source",lambda:None)
+    assert drag() is False
+
+
+@pytest.mark.parametrize("press_again", [False, True])
+def test_release_cancels_and_pressing_again_cannot_rearm(workers, monkeypatch, press_again):
+    launch_ready(workers, _READY + """r=json.loads(sys.stdin.readline())
+assert json.loads(sys.stdin.readline())=={'event':'cancel','id':r['id']}
+print(json.dumps({'event':'result','id':r['id'],'dropped':False}),flush=True)
+time.sleep(3)
+""")
     calls = []
-    def check():
+    def gesture():
         calls.append(True)
-        checked.write_text('checked')
-    assert _drag(before_drop=check)
-    assert calls == [True]
-
-
-def test_cancelled_stuck_child_is_exited_before_return_and_next_drag_works(workers):
-    ready, command = workers.directory / "ready", workers.directory / "cancel.json"
-    workers.source[0] = (
-        "json.loads(sys.stdin.readline())\n"
-        f"Path({str(ready)!r}).write_text('ready')\n"
-        f"Path({str(command)!r}).write_text(sys.stdin.readline())\n"
-        "time.sleep(5)\n"
-    )
-    cancelled = threading.Event()
-    with _cancel_when_created(ready, cancelled), pytest.raises(OSError, match="cancellation"):
-        _drag(cancelled)
-    old = workers.created[0]
-    assert old.poll() is not None and old.returncode != 0
-    assert old.stdin.closed and old.stdout.closed
-    assert json.loads(command.read_text()) == {"event": "cancel"}
-    workers.source[0] = _success_worker()
-    assert _drag() is True
-    assert workers.created[1].pid != old.pid and workers.created[1].returncode == 0
-
-
-def test_parent_refuses_drop_ack_after_cancellation(workers):
-    ready, answer = workers.directory / "ready", workers.directory / "answer.json"
-    workers.source[0] = (
-        "json.loads(sys.stdin.readline())\n"
-        f"Path({str(ready)!r}).write_text('ready')\n"
-        "assert json.loads(sys.stdin.readline()) == {'event': 'cancel'}\n"
-        "print(json.dumps({'event': 'drop'}), flush=True)\n"
-        "answer = json.loads(sys.stdin.readline())\n"
-        f"Path({str(answer)!r}).write_text(json.dumps(answer))\n"
-        "print(json.dumps({'event': 'result', 'dropped': answer['event'] == 'drop'}), flush=True)\n"
-    )
-    cancelled = threading.Event()
-    with _cancel_when_created(ready, cancelled):
-        assert _drag(cancelled) is False
-    assert json.loads(answer.read_text()) == {"event": "cancel"}
-    assert workers.created[0].returncode == 0
-
-
-def test_mouse_release_cancels_a_helper_that_never_requests_drop(workers, monkeypatch):
-    workers.source[0] = (
-        "json.loads(sys.stdin.readline())\n"
-        "assert json.loads(sys.stdin.readline()) == {'event': 'cancel'}\n"
-        "print(json.dumps({'event':'result','dropped':False}), flush=True)\n"
-    )
-    monkeypatch.setattr(native, "_gesture_state", lambda: (False, False, True))
-    monkeypatch.setattr(native, "RELEASE_SECONDS", 0.06)
-    assert _drag() is False
-    assert workers.created[0].returncode == 0
-
-
-def test_pressing_again_does_not_rearm_a_released_gesture(workers, monkeypatch):
-    calls = []
-    def state():
-        calls.append(True)
-        return (len(calls) != 2, False, True)
-    workers.source[0] = (
-        "json.loads(sys.stdin.readline())\n"
-        "assert json.loads(sys.stdin.readline()) == {'event': 'cancel'}\n"
-        "print(json.dumps({'event':'result','dropped':False}), flush=True)\n"
-    )
-    monkeypatch.setattr(native, "_gesture_state", state)
-    monkeypatch.setattr(native, "RELEASE_SECONDS", 0.03)
-    assert _drag() is False
+        return (press_again and len(calls)>1, False, True)
+    monkeypatch.setattr(native, "_gesture_state", gesture)
+    monkeypatch.setattr(native, "RELEASE_SECONDS", .03)
+    assert not drag()
     assert len(calls) < 10
 
 
-def test_cancel_after_ack_does_not_kill_an_external_drop_in_progress(workers):
-    acknowledged = workers.directory / "acknowledged"
-    workers.source[0] = (
-        "json.loads(sys.stdin.readline())\n"
-        "print(json.dumps({'event': 'drop'}), flush=True)\n"
-        "assert json.loads(sys.stdin.readline()) == {'event': 'drop'}\n"
-        f"Path({str(acknowledged)!r}).write_text('acknowledged')\n"
-        "time.sleep(0.3)\n"
-        "print(json.dumps({'event': 'result', 'dropped': True}), flush=True)\n"
-    )
-    cancelled = threading.Event()
-    with _cancel_when_created(acknowledged, cancelled):
-        assert _drag(cancelled) is True
-    assert cancelled.is_set()
-    assert workers.created[0].returncode == 0
+def test_captured_source_is_forwarded_without_recapturing(workers, monkeypatch):
+    output = workers.directory/"source"
+    source = _SUCCESS.replace("    seq = request['id']", f"    Path({str(output)!r}).write_text(json.dumps(request['source']))\n    seq = request['id']")
+    launch_ready(workers, source)
+    monkeypatch.setattr(native, "capture_source", lambda: pytest.fail("recaptured source"))
+    assert drag(source=(11,22,33))
+    assert json.loads(output.read_text()) == [11,22,33]
 
 
-@pytest.mark.parametrize("output", ["print('invalid-json', flush=True)\n", "sys.exit(7)\n"])
-def test_invalid_or_failed_helper_is_reaped_and_not_reported_as_a_drop(workers, output):
-    workers.source[0] = "json.loads(sys.stdin.readline())\n" + output
-    with pytest.raises(OSError, match="helper failed"):
-        _drag()
-    assert workers.created[0].poll() is not None
-    assert workers.created[0].stdin.closed and workers.created[0].stdout.closed
+@pytest.mark.parametrize("failed", [False, True])
+def test_disconnects_remote_com_connections_before_freeing_callbacks(monkeypatch, failed):
+    events = []
+    class Object:
+        ptr = native.PTR(123)
+        def __init__(self, *args): pass
+        def close(self): events.append("free")
+    def disconnect(pointer, reserved):
+        assert pointer.value == 123 and reserved == 0
+        events.append("disconnect")
+        return -1 if failed else 0
+    api = SimpleNamespace(ole=SimpleNamespace(OleInitialize=lambda _:0, CoDisconnectObject=disconnect,
+                                             OleUninitialize=lambda:events.append("uninitialize")))
+    monkeypatch.setattr(native, "_api", lambda:api)
+    monkeypatch.setattr(native, "DataObject", Object)
+    def use():
+        with native.data_object([],[]): events.append("use")
+    if failed:
+        with pytest.raises(RuntimeError, match="COM disconnect"): use()
+    else: use()
+    assert events == (["use","disconnect","uninitialize"] if failed else ["use","disconnect","free","uninitialize"])
 
 
-def test_cancelled_expired_or_unavailable_source_never_spawns(workers, monkeypatch):
-    cancelled = threading.Event()
-    cancelled.set()
-    assert _drag(cancelled) is False
-    with pytest.raises(TimeoutError):
-        native.drag_files(["one.png"], "[]", 0, threading.Event())
-    monkeypatch.setattr(native, "capture_source", lambda: None)
-    assert _drag() is False
-    assert workers.created == []
+@pytest.mark.parametrize("age,valid", [(-21,False),(-20,True),(-1,True),(0,True),(1500,True),(1501,False)])
+def test_clock_skew_has_bounded_future_tolerance(monkeypatch,age,valid):
+    monkeypatch.setattr(native.time,"time",lambda:10)
+    assert native.start_is_current(10000-age) is valid
 
 
-def test_captured_source_is_forwarded_without_recapturing_after_file_preparation(workers):
-    record = workers.directory / "request.json"
-    workers.source[0] = _success_worker(record)
-    assert _drag(source=(11, 22, 33)) is True
-    assert workers.captured == []
-    assert json.loads(record.read_text())["source"] == [11, 22, 33]
-
-
-@pytest.mark.parametrize("acknowledge", [False, True])
-def test_real_worker_handshake_cannot_enter_drop_without_parent_ack(tmp_path, acknowledge):
-    entered = tmp_path / "entered-drop"
-    script = tmp_path / "worker_handshake.py"
-    script.write_text(
-        "import importlib.util\nfrom pathlib import Path\n"
-        f"spec = importlib.util.spec_from_file_location('native_worker', {_SOURCE.as_posix()!r})\n"
-        "native = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(native)\n"
-        "def controlled(_paths, _payload, _started, _cancelled, _source, approve_drop):\n"
-        "    if not approve_drop(): return False\n"
-        f"    Path({str(entered)!r}).write_text('entered after acknowledgement')\n"
-        "    return True\n"
-        "native._drag_files_on_thread = controlled\nnative._run_worker()\n", encoding="utf-8")
-    child = _POPEN([sys.executable, "-u", str(script)], stdin=subprocess.PIPE,
-                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+@contextmanager
+def actual_worker(parent_pid=None, script=None):
+    command = [sys.executable, "-u", str(script)] if script else [sys.executable, str(_SOURCE), "--resident", str(parent_pid or os.getpid())]
+    child = _POPEN(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                   text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
+    messages = queue.Queue()
+    reader = threading.Thread(target=lambda: [messages.put(line) for line in child.stdout], daemon=True)
+    reader.start()
+    def receive():
+        return json.loads(messages.get(timeout=5))
+    def send(value):
+        child.stdin.write(json.dumps(value, ensure_ascii=False)+"\n"); child.stdin.flush()
     try:
-        child.stdin.write(json.dumps({"paths": ["one.png"], "payload": "[]", "started": 0, "source": [1, 2, 3]}) + "\n")
-        child.stdin.flush()
-        lines = queue.Queue()
-        reader = threading.Thread(target=lambda: lines.put(child.stdout.readline()), daemon=True)
-        reader.start()
-        assert json.loads(lines.get(timeout=3)) == {"event": "drop"}
-        reader.join(timeout=1)
-        assert not entered.exists()
-        if acknowledge:
-            child.stdin.write('{"event":"drop"}\n')
-            child.stdin.flush()
-        child.wait(timeout=3)
-        assert child.returncode == 0, child.stderr.read()
-        result = json.loads(child.stdout.read())
-        assert result == {"event": "result", "dropped": acknowledge}
-        assert entered.exists() is acknowledge
+        assert receive() == {"event":"ready", "initialized":True}
+        yield child, send, receive
     finally:
-        if child.poll() is None:
-            child.kill()
+        if child.poll() is None: child.kill()
         child.wait(timeout=3)
-        for stream in (child.stdin, child.stdout, child.stderr):
-            stream.close()
+        reader.join(timeout=3)
+        for stream in (child.stdin, child.stdout, child.stderr): stream.close()
+
+
+def request(seq=1, **values):
+    return {"event":"drag", "id":seq, "paths":[], "payload":[[native.ASSET_MIME,"[]"],
+        ["application/x-mvhub-items","{}"]], "started":int(time.time()*1000), "source":[0,0,0], **values}
+
+
+@pytest.mark.skipif(sys.platform!="win32", reason="Actual resident STA")
+def test_actual_worker_rejects_old_duplicate_future_requests_and_exits_on_eof():
+    with actual_worker() as (child,send,receive):
+        for value,expired in [(request(1),False),(request(1),True),(request(2,started=0),True),
+                              (request(3,started=int(time.time()*1000)+1000),True),(request(4),False),(request(3),True)]:
+            send(value)
+            response=receive()
+            assert response["event"]=="result" and not response["dropped"]
+            assert response.get("reason")==("expired" if expired else None)
+        child.stdin.close()
+        child.wait(timeout=3)
+        assert child.returncode == 0
+
+
+@pytest.mark.skipif(sys.platform!="win32", reason="Actual resident STA and process handle")
+def test_actual_helper_exits_when_owner_dies_even_with_stdin_open():
+    owner=_POPEN([sys.executable,"-c","import time; time.sleep(30)"],creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        with actual_worker(owner.pid) as (child,_,__):
+            owner.kill();owner.wait(timeout=3)
+            child.wait(timeout=3)
+            assert child.returncode==0 and not child.stdin.closed
+    finally:
+        if owner.poll() is None:owner.kill()
+        owner.wait(timeout=3)
+
+
+@pytest.mark.skipif(sys.platform!="win32", reason="Actual resident handshake with fake OLE")
+@pytest.mark.parametrize("approve",[False,True])
+def test_actual_worker_never_drops_without_matching_approval(tmp_path,approve):
+    script=tmp_path/'handshake.py'
+    script.write_text("import importlib.util, os\n"+
+        f"spec=importlib.util.spec_from_file_location('native_worker',{str(_SOURCE)!r})\n"+
+        "native=importlib.util.module_from_spec(spec);spec.loader.exec_module(native)\n"+
+        "def controlled(paths,payload,started,cancelled,source,approve_drop):\n    return approve_drop()\n"+
+        "native._drag_files_on_thread=controlled\nnative._run_worker(os.getppid())\n",encoding='utf-8')
+    with actual_worker(script=script) as (child,send,receive):
+        send(request())
+        assert receive()=={"event":"drop","id":1}
+        send({"event":"drop","id":99})
+        if approve: send({"event":"drop","id":1})
+        else: send({"event":"cancel","id":1})
+        assert receive()=={"event":"result","id":1,"dropped":approve}
+        assert child.poll() is None
+
+
+@pytest.mark.skipif(sys.platform!="win32", reason="Actual resident handshake with fake OLE")
+def test_fatal_cleanup_after_approved_drop_reports_uncertain_failure(tmp_path):
+    script=tmp_path/'fatal_cleanup.py'
+    script.write_text("import importlib.util, os\n"+
+        f"spec=importlib.util.spec_from_file_location('native_worker',{str(_SOURCE)!r})\n"+
+        "native=importlib.util.module_from_spec(spec);spec.loader.exec_module(native)\n"+
+        "def controlled(paths,payload,started,cancelled,source,approve_drop):\n"+
+        "    assert approve_drop()\n    raise RuntimeError('COM disconnect failed')\n"+
+        "native._drag_files_on_thread=controlled\nnative._run_worker(os.getppid())\n",encoding='utf-8')
+    with actual_worker(script=script) as (child,send,receive):
+        send(request())
+        assert receive()=={"event":"drop","id":1}
+        send({"event":"drop","id":1})
+        assert receive()=={"event":"result","id":1,"dropped":False,"reason":"failed"}
+        child.wait(timeout=3)
+        assert child.returncode != 0
+
+
+@pytest.mark.skipif(sys.platform!="win32", reason="Actual IDataObject")
+@pytest.mark.parametrize("paths", [[], [str(_SOURCE)]])
+def test_actual_data_object_formats_and_bytes_match_one_bundle(paths):
+    pairs = [(native.ASSET_MIME, "[]"), ("application/x-ch-gen", "g1"),
+             ("application/x-mvhub-items", '{"v":1,"items":[]}')]
+    with native.data_object(paths,pairs) as (api,obj):
+        enum=native.PTR()
+        native._check(native._method(obj,8,native.HR,native.DWORD,ct.POINTER(native.PTR))(obj,1,ct.byref(enum)))
+        formats=[]
+        try:
+            while True:
+                fmt,got=native.FormatEtc(),native.DWORD()
+                hr=native._method(enum,3,native.HR,native.DWORD,ct.POINTER(native.FormatEtc),ct.POINTER(native.DWORD))(
+                    enum,1,ct.byref(fmt),ct.byref(got))
+                if hr==1:break
+                native._check(hr);assert got.value==1
+                formats.append(fmt.format)
+        finally:native._method(enum,2,native.DWORD)(enum)
+        custom=api.user.RegisterClipboardFormatW(native.CUSTOM_FORMAT)
+        assert set(formats)==({custom,15} if paths else {custom})
+        assert len(formats)==len(set(formats))
+        fmt=native.FormatEtc(custom,None,1,-1,1);medium=native.StorageMedium()
+        native._check(native._method(obj,3,native.HR,ct.POINTER(native.FormatEtc),ct.POINTER(native.StorageMedium))(
+            obj,ct.byref(fmt),ct.byref(medium)))
+        address=api.kernel.GlobalLock(medium.handle)
+        try:assert ct.string_at(address,len(native.custom_data(pairs)))==native.custom_data(pairs)
+        finally:
+            api.kernel.GlobalUnlock(medium.handle)
+            api.ole.ReleaseStgMedium(ct.byref(medium))
+    with pytest.raises(ValueError,match="Duplicate"):
+        with native.data_object([],[(native.ASSET_MIME,"a"),(native.ASSET_MIME,"b")]): pass
 
 
 @pytest.mark.parametrize("ending", ["normal", "error", "early_detach", "changed_after_attach"])
@@ -334,214 +441,3 @@ def test_input_queue_rejects_changed_source_before_attaching(monkeypatch):
         with native._input_queue(api, (1, 2, 3)):
             pytest.fail("changed source must not enter the drag")
     assert calls == []
-
-
-def test_large_request_to_nonreading_child_is_cancelled_and_writer_is_joined(workers, monkeypatch):
-    workers.source[0] = "time.sleep(5)\n"
-    monkeypatch.setattr(native, "TRACKING_SECONDS", 0.05)
-    monkeypatch.setattr(native, "CANCEL_SECONDS", 0.1)
-    threads, killed_while_writing, guard_fired = [], [], []
-    writing, guard_stop = threading.Event(), threading.Event()
-    thread_type = threading.Thread
-
-    def make_thread(**kwargs):
-        thread = thread_type(**kwargs)
-        threads.append(thread)
-        return thread
-
-    monkeypatch.setattr(native, "threading", SimpleNamespace(Thread=make_thread))
-    launch = native.subprocess.Popen
-
-    def observed_launch(*args, **kwargs):
-        child = launch(*args, **kwargs)
-        stream, kill = child.stdin, child.kill
-
-        class Input:
-            def write(self, value):
-                writing.set()
-                return stream.write(value)
-
-            def flush(self):
-                return stream.flush()
-
-            def close(self):
-                return stream.close()
-
-            @property
-            def closed(self):
-                return stream.closed
-
-        def observed_kill():
-            killed_while_writing.append(writing.is_set() and len(threads) == 2 and threads[1].is_alive())
-            return kill()
-
-        child.stdin, child.kill = Input(), observed_kill
-        return child
-
-    monkeypatch.setattr(native.subprocess, "Popen", observed_launch)
-
-    def watchdog():
-        if not guard_stop.wait(2):
-            guard_fired.append(True)
-            for child in workers.created:
-                if child.poll() is None:
-                    child.kill()
-
-    guard = thread_type(target=watchdog, daemon=True)
-    guard.start()
-    started = time.monotonic()
-    try:
-        with pytest.raises(OSError, match="cancellation"):
-            native.drag_files(["one.png"], "x" * (2 * 1024 * 1024), int(time.time() * 1000), threading.Event())
-    finally:
-        guard_stop.set()
-        guard.join(timeout=1)
-    assert time.monotonic() - started < 2
-    assert not guard_fired and not guard.is_alive()
-    assert killed_while_writing == [True]
-    assert len(threads) == 2 and all(not thread.is_alive() for thread in threads)
-    assert workers.created[0].poll() is not None
-
-
-@pytest.mark.parametrize("output,direct_python", [
-    ("print('invalid-json', flush=True)", False),
-    ("print('x' * 600, flush=True)", False),
-    ("print('[]', flush=True)", False),
-    ("print('{\"event\":\"unexpected\"}', flush=True)", False),
-    ("print('{\"event\":\"result\",\"dropped\":\"yes\"}', flush=True)", False),
-    ("print('{\"event\":\"result\",\"dropped\":true}', flush=True)", False),
-    ("__import__('os').close(sys.stdout.fileno())", True),
-    ("print('{\"event\":\"result\",\"dropped\":false}', flush=True); __import__('os').close(sys.stdout.fileno())", False),
-    ("print('{\"event\":\"result\",\"dropped\":false}', flush=True)", False),
-])
-def test_protocol_failure_reaps_a_live_child_without_waiting_for_its_exit(workers, output, direct_python):
-    if direct_python:
-        # The venv redirector itself retains stdout; use the packaged-runtime shape for EOF cases.
-        workers.python[0] = sys._base_executable
-    ready = workers.directory / "protocol-sent"
-    workers.source[0] = (
-        "json.loads(sys.stdin.readline())\n"
-        f"Path({str(ready)!r}).write_text('ready')\n" + output + "\n"
-        "time.sleep(5)\n"
-    )
-    stop, watchdog_fired = threading.Event(), []
-
-    def watchdog():
-        deadline = time.monotonic() + 10
-        while not ready.exists() and not stop.wait(.01) and time.monotonic() < deadline:
-            pass
-        if ready.exists() and not stop.wait(.8):
-            watchdog_fired.append(True)
-            for child in workers.created:
-                if child.poll() is None:
-                    child.kill()
-
-    guard = threading.Thread(target=watchdog, daemon=True)
-    guard.start()
-    try:
-        with pytest.raises(OSError, match="helper failed"):
-            _drag()
-    finally:
-        stop.set()
-        guard.join(timeout=1)
-    assert not watchdog_fired and not guard.is_alive()
-    assert workers.created[0].poll() is not None
-    assert workers.created[0].stdin.closed and workers.created[0].stdout.closed
-
-
-def test_after_ack_protocol_error_waits_for_drop_completion_without_killing_child(workers):
-    completed = workers.directory / "completed-drop"
-    workers.source[0] = (
-        "json.loads(sys.stdin.readline())\n"
-        "print(json.dumps({'event': 'drop'}), flush=True)\n"
-        "assert json.loads(sys.stdin.readline()) == {'event': 'drop'}\n"
-        "print('[]', flush=True)\n"
-        "time.sleep(0.3)\n"
-        f"Path({str(completed)!r}).write_text('external drop completed')\n"
-    )
-    with pytest.raises(OSError, match="missing result"):
-        _drag()
-    assert completed.read_text() == "external drop completed"
-    assert workers.created[0].returncode == 0
-    assert workers.created[0].stdin.closed and workers.created[0].stdout.closed
-
-
-def test_after_ack_terminal_result_reaps_child_that_does_not_exit(workers):
-    workers.python[0] = sys._base_executable
-    workers.source[0] = _success_worker() + "time.sleep(5)\n"
-    stopped = threading.Event()
-    watchdog_fired = []
-
-    def watchdog():
-        if not stopped.wait(2):
-            watchdog_fired.append(True)
-            for child in workers.created:
-                if child.poll() is None:
-                    child.kill()
-
-    guard = threading.Thread(target=watchdog, daemon=True)
-    guard.start()
-    try:
-        with pytest.raises(OSError, match="did not exit after its result"):
-            _drag()
-    finally:
-        stopped.set()
-        guard.join(timeout=1)
-    assert not watchdog_fired and not guard.is_alive()
-    assert workers.created[0].poll() is not None
-    assert workers.created[0].stdin.closed and workers.created[0].stdout.closed
-
-
-def test_terminal_result_does_not_wait_for_an_unrelated_stdout_inheritor(workers, monkeypatch):
-    import io
-    import os
-
-    workers.source[0] = _success_worker()
-    launch = native.subprocess.Popen
-    inheritors = []
-
-    def inherited_stdout(command, **kwargs):
-        read_fd, write_fd = os.pipe()
-        with os.fdopen(write_fd, "wb") as write_stream:
-            kwargs["stdout"] = write_stream
-            child = launch(command, **kwargs)
-            child.stdout = io.TextIOWrapper(os.fdopen(read_fd, "rb"), encoding="utf-8")
-            inheritors.append(_POPEN(
-                [sys.executable, "-c", "import sys; sys.stdin.buffer.read(1)"],
-                stdin=subprocess.PIPE, stdout=write_stream, stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            ))
-        return child
-
-    monkeypatch.setattr(native.subprocess, "Popen", inherited_stdout)
-    done, outcome = threading.Event(), []
-
-    def run():
-        try:
-            outcome.append(_drag())
-        except BaseException as error:
-            outcome.append(error)
-        finally:
-            done.set()
-
-    caller = threading.Thread(target=run)
-    caller.start()
-    finished_before_inheritor_exit = False
-    try:
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and (not workers.created or workers.created[0].poll() is None):
-            time.sleep(.005)
-        assert workers.created and workers.created[0].poll() == 0
-        assert len(inheritors) == 1 and inheritors[0].poll() is None
-        finished_before_inheritor_exit = done.wait(1)
-    finally:
-        for child in inheritors:
-            child.stdin.close()
-            child.wait(timeout=3)
-            child._handle.Close()
-        caller.join(timeout=3)
-    assert not caller.is_alive() and outcome == [True]
-    assert finished_before_inheritor_exit
-    assert workers.created[0].stdin.closed and workers.created[0].stdout.closed
-    monkeypatch.setattr(native.subprocess, "Popen", launch)
-    assert _drag() is True

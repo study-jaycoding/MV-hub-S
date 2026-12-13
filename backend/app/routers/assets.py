@@ -26,6 +26,7 @@ from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Optional
+from urllib.parse import unquote, urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
@@ -57,6 +58,7 @@ from ..services.media_types import (
     IMAGE_EXTENSIONS,
     VIDEO_EXTENSIONS,
     asset_content_type,
+    media_type_from_url,
 )
 from ..services.async_tools import to_thread_non_abandon
 from ..services.request_guards import (
@@ -2563,6 +2565,11 @@ class NativeGenerationDragIn(BaseModel):
     generation_assets: list[NativeDragPickIn] = Field(default_factory=list, max_length=100)
     assets: list[NativeDragAssetIn] = Field(default_factory=list, max_length=100)
     urls: list[Annotated[str, Field(min_length=1, max_length=4096, pattern=r"^https?://")]] = Field(default_factory=list, max_length=100)
+    # 순서만 정한다. 실제 항목과 권한은 위 입력을 기존 해석기로 다시 확인한다.
+    ordered_items: list[Annotated[
+        dict[Annotated[str, Field(min_length=1, max_length=32)], Annotated[str, Field(max_length=4096)]],
+        Field(max_length=5),
+    ]] = Field(default_factory=list, max_length=100)
     started_at_ms: int = Field(ge=0)
     prepare: bool = False
     cache_only: bool = False
@@ -2576,6 +2583,66 @@ class NativeGenerationDragIn(BaseModel):
 
 
 _native_drag_lock = threading.Lock()
+_HUB_ITEMS_MIME = "application/x-mvhub-items"
+
+
+def _drag_marker(items, request):
+    from ..services.mvboard_connection import identity
+    details = identity(getattr(request.state, "account", None))
+    if not details["hub_id"]:
+        return None, "Hub 식별자를 확인하지 못해 앱 사이 표시를 싣지 못했어요"
+    if not items:
+        return None, None
+    if len(items) > 100:
+        return None, "100개를 넘어 앱 사이 표시를 싣지 못했어요"
+    text = json.dumps({"v": 1, **details, "items": items}, ensure_ascii=False)
+    if len(text.encode("utf-8")) > 256 * 1024:
+        return None, "표시가 256KB를 넘어 앱 사이 표시를 싣지 못했어요"
+    return (_HUB_ITEMS_MIME, text), None
+
+
+def _drag_notice(missing, message=None):
+    notices = ([f"{missing}개는 아직 이 PC에 없어 폴더로는 못 넣어요"] if missing else [])
+    if message:
+        notices.append(message)
+    return {**({"missing": missing} if missing else {}), **({"message": ". ".join(notices)} if notices else {})}
+
+
+def _drag_display(source, kind):
+    name = unquote(urlsplit(source).path).replace("\\", "/").rsplit("/", 1)[-1] or "레퍼런스"
+    name = "".join(" " if ord(char) < 32 or ord(char) == 127 else char for char in name)[:1024]
+    return {"type": kind, "name": name}
+
+
+def _drag_generation_source(source):
+    if not isinstance(source, str) or not 1 <= len(source) <= 4096 or any(ord(char) < 32 or ord(char) == 127 for char in source):
+        return False
+    if source.startswith(("http://", "https://")):
+        try:
+            parts = urlsplit(source)
+            return bool(parts.hostname and not parts.username and not parts.password)
+        except ValueError:
+            return False
+    if source.startswith("asset-sync:"):
+        import re
+        return bool(re.fullmatch("asset-sync:[a-f0-9]{32}", source))
+    return (source.startswith("/media/") and ".." not in source.replace("\\", "/").split("/")
+            and ":" not in source and Path(source).suffix.lower() in IMAGE_EXTENSIONS + VIDEO_EXTENSIONS + AUDIO_EXTENSIONS)
+
+
+def _ordered_drag_items(items, order):
+    if not order:
+        return items
+    def matches(item, hint):
+        return item["kind"] == hint.get("kind") and all(
+            item.get(key) == value for key, value in hint.items() if key not in ("kind", "name", "type"))
+    result = []
+    remaining = list(items)
+    for hint in order:
+        matched = [item for item in remaining if matches(item, hint)]
+        result.extend(matched)
+        remaining = [item for item in remaining if item not in matched]
+    return result + remaining
 
 
 @router.get("/native-drag-capabilities", dependencies=[Depends(_require_local_assets)])
@@ -2599,8 +2666,10 @@ def _native_drag_files(body: NativeDragIn, request: Request, cancelled: threadin
         target = _safe_project_resolve(body.project, directory, relative)
         if cancelled.is_set():
             return [], "[]"
-        if target is None or not target.is_file():
+        if target is None:
             raise HTTPException(404, "선택한 원본 파일을 찾을 수 없습니다. 새로고침 후 다시 끌어주세요.")
+        if target.is_dir():
+            raise HTTPException(422, "이미지·영상·오디오 파일만 끌어낼 수 있습니다")
         suffix = target.suffix.lower()
         kind = ("image" if suffix in IMAGE_EXTENSIONS else "video" if suffix in VIDEO_EXTENSIONS
                 else "audio" if suffix in AUDIO_EXTENSIONS else None)
@@ -2610,7 +2679,8 @@ def _native_drag_files(body: NativeDragIn, request: Request, cancelled: threadin
         if key.casefold() in seen:
             continue
         seen.add(key.casefold())
-        paths.append(key)
+        if target.is_file():
+            paths.append(key)
         items.append({"project": body.project, "path": relative, "name": target.name, "type": kind})
     return paths, json.dumps(items, ensure_ascii=False)
 
@@ -2618,6 +2688,7 @@ def _native_drag_files(body: NativeDragIn, request: Request, cancelled: threadin
 @router.post("/native-drag", dependencies=[Depends(_require_local_assets)])
 async def native_drag(body: NativeDragIn, request: Request):
     require_loopback_browser_request(request, "원본 파일 드래그는 이 PC의 로컬 허브에서만 가능합니다")
+    windows_drag.trace("arrival")
     from ..active_account import capture_account_pin, pinned_account_scope
     pin = await to_thread_non_abandon(capture_account_pin)
     with pinned_account_scope(pin):
@@ -2634,6 +2705,8 @@ async def _native_drag_pinned(body: NativeDragIn, request: Request):
         raise HTTPException(409, "계정이 바뀌었습니다. 새로고침 후 다시 끌어주세요.")
     if not windows_drag.available():
         raise HTTPException(400, "원본 파일 드래그는 Windows 로컬 허브에서만 지원됩니다")
+    if not windows_drag.ready():
+        return {"dropped": False, "reason": "not_ready", "message": "끌기 도우미를 준비 중이에요. 잠시 뒤 다시 끌어주세요"}
     if not _native_drag_lock.acquire(blocking=False):
         raise HTTPException(409, "이미 파일을 끌고 있습니다. 먼저 놓거나 Esc로 취소해주세요.")
     try:
@@ -2659,8 +2732,14 @@ async def _native_drag_pinned(body: NativeDragIn, request: Request):
                 return {"dropped": False}
             if not windows_drag.start_is_current(body.started_at_ms):
                 return {"dropped": False, "reason": "expired"}
-            dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, payload, body.started_at_ms, cancelled, source_window)
-            return {"dropped": dropped}
+            items = json.loads(payload)
+            marker, message = await to_thread_non_abandon(_drag_marker, [{"kind": "asset", **item} for item in items], request)
+            formats = [(windows_drag.ASSET_MIME, payload)] + ([marker] if marker else [])
+            notice = _drag_notice(len(items) - len(paths), message)
+            if not paths and not marker:
+                return {"dropped": False, "reason": "unavailable", **notice}
+            dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, formats, body.started_at_ms, cancelled, source_window)
+            return {"dropped": dropped, **notice}
         finally:
             cancelled.set()
             watcher.cancel()
@@ -2668,13 +2747,15 @@ async def _native_drag_pinned(body: NativeDragIn, request: Request):
                 await watcher
     except TimeoutError:
         return {"dropped": False, "reason": "expired"}
+    except windows_drag.NotReadyError:
+        return {"dropped": False, "reason": "not_ready", "message": "끌기 도우미를 준비 중이에요. 잠시 뒤 다시 끌어주세요"}
     except OSError:
         raise HTTPException(503, "Windows 파일 드래그 결과를 확인하지 못했습니다. 놓은 폴더를 먼저 확인해주세요. 원본 파일은 이동하지 않았습니다.") from None
     finally:
         _native_drag_lock.release()
 
 
-def _drag_project_files(items, request, check_context, *, strict=False):
+def _drag_project_files(items, request, check_context, *, strict=False, marker_items=None):
     """레퍼런스의 어셋 — 기존 native-drag 와 같은 프로젝트 루트·확장자 검사. 못 쓰는 항목만 뺀다."""
     found = []
     for item in items:
@@ -2686,12 +2767,20 @@ def _drag_project_files(items, request, check_context, *, strict=False):
             target = _safe_project_resolve(item.project, directory, item.path) if directory is not None else None
             if strict and target is None:
                 raise HTTPException(403, "프로젝트 루트 밖의 원본은 읽을 수 없습니다")
-            if target is None or not target.is_file():
+            if target is None or target.is_dir():
                 continue
             suffix = target.suffix.lower()
             kind = ("image" if suffix in IMAGE_EXTENSIONS else "video" if suffix in VIDEO_EXTENSIONS
                     else "audio" if suffix in AUDIO_EXTENSIONS else None)
             if kind is None:
+                continue
+            present = target.is_file()
+            if marker_items is not None:
+                marker = {"kind": "asset", "project": item.project, "path": item.path, "name": target.name, "type": kind,
+                          "_file": str(path_comparison_key(target)) if present else None}
+                if marker not in marker_items:
+                    marker_items.append(marker)
+            if not present:
                 continue
             found.append((str(path_comparison_key(target)),
                           {"project": item.project, "path": item.path, "name": target.name, "type": kind}))
@@ -2703,7 +2792,7 @@ def _drag_project_files(items, request, check_context, *, strict=False):
     return found
 
 
-async def _generation_drag_files(body, request, check_context, *, strict=False):
+async def _generation_drag_files(body, request, check_context, *, strict=False, marker_items=None):
     from .. import active_account, config
     from ..deps import account_author_uids
     from ..services import media_cache, asset_sync
@@ -2793,7 +2882,7 @@ async def _generation_drag_files(body, request, check_context, *, strict=False):
                 raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
             return key
 
-    rows = []
+    rows, marked_jobs = [], []
     try:
         for generation_id in ids:
             generation = local.get(generation_id)
@@ -2818,6 +2907,14 @@ async def _generation_drag_files(body, request, check_context, *, strict=False):
                     key = (source,) if source.startswith("asset-sync:") else (source, asset.get("source_url"), own)
                     if key not in jobs:
                         jobs[key] = asyncio.create_task(resolve(asset, own))
+                    picked = next((pick.file_path for pick in body.generation_assets if pick.generation_id == generation_id
+                                   and pick.file_path in {source, asset.get("source_url")}), source)
+                    if marker_items is not None and _drag_generation_source(picked):
+                        marker = {"kind": "generation", "generation_id": generation_id, "file_path": picked,
+                                  **_drag_display(picked, asset["type"])}
+                        if marker not in marker_items:
+                            marker_items.append(marker)
+                            marked_jobs.append((marker, jobs[key]))
                     files.append(jobs[key])
             rows.append((generation_id, allowed, files))
         url_jobs = []
@@ -2825,6 +2922,10 @@ async def _generation_drag_files(body, request, check_context, *, strict=False):
             key = (url, None, False)
             if key not in jobs:
                 jobs[key] = asyncio.create_task(resolve({"file_path": url}, False))
+            if marker_items is not None and _drag_generation_source(url):
+                marker = {"kind": "url", "url": url, **_drag_display(url, media_type_from_url(url))}
+                marker_items.append(marker)
+                marked_jobs.append((marker, jobs[key]))
             url_jobs.append(jobs[key])
         await asyncio.gather(*jobs.values())
     finally:
@@ -2832,7 +2933,10 @@ async def _generation_drag_files(body, request, check_context, *, strict=False):
             if not job.done():
                 job.cancel()
         await asyncio.gather(*jobs.values(), return_exceptions=True)
-    picked_assets = await to_thread_non_abandon(_drag_project_files, body.assets, request, check_context, strict=strict) if body.assets else []
+    for marker, job in marked_jobs:
+        marker["_file"] = job.result()
+    picked_assets = await to_thread_non_abandon(_drag_project_files, body.assets, request, check_context,
+                                               strict=strict, marker_items=marker_items) if body.assets else []
 
     for generation_id, allowed, files in rows:
         check_context()
@@ -2945,7 +3049,7 @@ async def _generation_request(request):
 
 
 def _native_drag_payload(body, ids, asset_items):
-    # 섞이면 표시 없이 파일만 — Hub 수신기는 표시가 있으면 그 종류만 받고 나머지 파일을 건너뛴다(Codex 2차)
+    # 옛 Hub 호환 형식은 단일 종류에만, 섞인 선택은 D 표시로 전달한다.
     results = bool(body.generation_ids or body.generation_assets)
     if results and not (body.assets or body.urls) and ids:
         representative = body.grabbed_id if body.grabbed_id in ids else ids[0]
@@ -2958,12 +3062,16 @@ def _native_drag_payload(body, ids, asset_items):
 @router.post("/native-drag-generations", dependencies=[Depends(_require_local_assets)])
 async def native_drag_generations(body: NativeGenerationDragIn, request: Request):
     locked = False
+    if not (body.prepare or body.cache_only):
+        windows_drag.trace("arrival")
     try:
         async with _generation_request(request) as (cancelled, check_context):
             if not body.cache_only and not windows_drag.available():
                 raise HTTPException(400, "원본 파일 드래그는 Windows 로컬 허브에서만 지원됩니다")
             planning = body.prepare or body.cache_only
             if not planning:
+                if not windows_drag.ready():
+                    return {"dropped": False, "reason": "not_ready", "message": "끌기 도우미를 준비 중이에요. 잠시 뒤 다시 끌어주세요"}
                 locked = _native_drag_lock.acquire(blocking=False)
                 if not locked:
                     raise HTTPException(409, "이미 파일을 끌고 있습니다. 먼저 놓거나 Esc로 취소해주세요.")
@@ -2972,19 +3080,35 @@ async def native_drag_generations(body: NativeGenerationDragIn, request: Request
             source_window = None if planning else windows_drag.capture_source()
             if not planning and source_window is None:
                 return {"dropped": False}
-            paths, ids, states, asset_items = await _generation_drag_files(body, request, check_context)
+            marker_items = [] if not planning else None
+            paths, ids, states, asset_items = await _generation_drag_files(body, request, check_context, marker_items=marker_items)
             check_context()
             if planning:
                 return {"ready": bool(paths), "items": states, "generation_ids": ids, "files": len(paths)}
             if not windows_drag.start_is_current(body.started_at_ms):
                 return {"dropped": False, "reason": "expired"}
-            if not paths:
-                return {"dropped": False, "reason": "unavailable"}
-            dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, _native_drag_payload(body, ids, asset_items),
-                                                   body.started_at_ms, cancelled, source_window,
-                                                   before_drop=check_context)
+            marker_items = _ordered_drag_items(marker_items, body.ordered_items)
+            files = [item.pop("_file") for item in marker_items]
+            missing = files.count(None)
+            ordered_paths, seen = [], set()
+            for path in [*filter(None, files), *paths]:
+                if path.casefold() not in seen:
+                    ordered_paths.append(path)
+                    seen.add(path.casefold())
+            paths = ordered_paths
+            marker, message = await to_thread_non_abandon(_drag_marker, marker_items, request)
+            notice = _drag_notice(missing, message)
+            if not paths and not marker:
+                return {"dropped": False, "reason": "unavailable", **notice}
+            formats = _native_drag_payload(body, ids, asset_items) + ([marker] if marker else [])
+            try:
+                dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, formats,
+                                                       body.started_at_ms, cancelled, source_window,
+                                                       before_drop=check_context)
+            except windows_drag.NotReadyError:
+                return {"dropped": False, "reason": "not_ready", "message": "끌기 도우미를 준비 중이에요. 잠시 뒤 다시 끌어주세요"}
             check_context()
-            return {"dropped": dropped}
+            return {"dropped": dropped, **notice}
     except TimeoutError:
         return {"dropped": False, "reason": "expired"}
     finally:

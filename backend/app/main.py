@@ -786,8 +786,11 @@ async def _stop_clean_feed() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """시작·종료 어느 단계에서 실패해도 원인을 구조화 로그에 남긴다."""
+    from .services import windows_drag
+
     phase = "startup"
     try:
+        windows_drag.start_background()
         async with _application_lifespan(app):
             phase = "running"
             try:
@@ -805,6 +808,8 @@ async def lifespan(app: FastAPI):
                 exc_info=True,
             )
         raise
+    finally:
+        await asyncio.to_thread(windows_drag.stop)
 
 
 app = FastAPI(title="Millionvolt Hub", version="0.1.0", lifespan=lifespan)

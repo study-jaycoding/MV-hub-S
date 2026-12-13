@@ -41,6 +41,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("app.active_account.capture_account_pin", lambda: ("", None))
     monkeypatch.setattr(assets, "_safe_project_dir", lambda project, req: tmp_path if project == "P" else None)
     monkeypatch.setattr(native, "available", lambda: True)
+    monkeypatch.setattr(native, "ready", lambda: True)
+    monkeypatch.setattr("app.services.mvboard_connection.identity", lambda account=None: {"hub_id": "fixturehub", "account_id": ""})
     monkeypatch.setattr(native, "capture_source", lambda: (1, 2, 3))
     with patch.object(native, "drag_files", return_value=True) as drag:
         yield tmp_path, drag
@@ -58,17 +60,49 @@ def test_three_files_are_ordered_and_not_zipped(env):
     assert result == {"dropped": True}
     paths, payload, _ = drag.call_args.args[:3]
     assert [Path(path).name for path in paths] == ["third.png", "first.png", "second.jpg"]
-    assert [item["path"] for item in json.loads(payload)] == ["third.png", "first.png", "second.jpg"]
+    assert [item["path"] for item in json.loads(dict(payload)[native.ASSET_MIME])] == ["third.png", "first.png", "second.jpg"]
+    assert [item['path'] for item in json.loads(dict(payload)['application/x-mvhub-items'])['items']] == ['third.png', 'first.png', 'second.jpg']
     assert sorted(p.name for p in folder.iterdir()) == ["first.png", "second.jpg", "third.png"]
 
 
-@pytest.mark.parametrize("bad", ["missing.png", "../escape.png", "not-media.txt"])
+@pytest.mark.parametrize("bad", ["../escape.png", "not-media.txt"])
 def test_invalid_member_rejects_whole_selection(env, bad):
     folder, drag = env
     (folder / "ok.png").write_bytes(b"original")
     (folder / "not-media.txt").write_bytes(b"text")
     with pytest.raises(HTTPException):
         asyncio.run(assets.native_drag(body(["ok.png", bad]), request()))
+    drag.assert_not_called()
+
+
+def test_missing_file_uses_marker_without_hdrop_and_reports_count(env):
+    _, drag = env
+    result = asyncio.run(assets.native_drag(body(['missing.png']), request()))
+    assert result['dropped'] and result['missing'] == 1 and '폴더로는' in result['message']
+    assert drag.call_args.args[0] == []
+    assert json.loads(dict(drag.call_args.args[1])['application/x-mvhub-items'])['items'][0]['path'] == 'missing.png'
+
+
+def test_media_named_folder_is_not_a_missing_media_file(env):
+    folder, drag = env
+    (folder / 'folder.png').mkdir()
+    with pytest.raises(HTTPException):
+        asyncio.run(assets.native_drag(body(['folder.png']), request()))
+    drag.assert_not_called()
+
+
+def test_ready_helper_dying_before_dispatch_gets_short_retry_notice(env):
+    folder, drag = env
+    (folder / 'one.png').write_bytes(b'one')
+    drag.side_effect = native.NotReadyError('not ready')
+    assert asyncio.run(assets.native_drag(body(['one.png']), request()))['reason'] == 'not_ready'
+
+
+def test_not_ready_does_not_resolve_assets(env, monkeypatch):
+    _, drag = env
+    monkeypatch.setattr(native, 'ready', lambda: False)
+    monkeypatch.setattr(assets, '_safe_project_dir', lambda *args: pytest.fail('preparation before ready'))
+    assert asyncio.run(assets.native_drag(body(['a.png']), request()))['reason'] == 'not_ready'
     drag.assert_not_called()
 
 
@@ -255,25 +289,17 @@ def test_cancelled_file_preparation_keeps_lock_and_skips_next_file(env, monkeypa
     drag.assert_not_called()
 
 
-def test_cancelled_shell_preparation_skips_next_pidl_and_releases_allocations(monkeypatch):
-    event = threading.Event()
-    parsed, freed, uninitialized = [], [], []
-    def parse(path, _bind, output, _flags, _attrs):
-        parsed.append(path)
-        output._obj.value = 123
-        event.set()
-        return 0
-    api = SimpleNamespace(
-        ole=SimpleNamespace(OleInitialize=lambda _reserved: 0,
-                            OleUninitialize=lambda: uninitialized.append(True),
-                            CoTaskMemFree=lambda pidl: freed.append(pidl.value)),
-        shell=SimpleNamespace(SHParseDisplayName=parse),
-    )
-    monkeypatch.setattr(native, "_api", lambda: api)
+def test_cancelled_data_preparation_does_not_build_object_and_uninitializes(monkeypatch):
+    event = threading.Event(); event.set()
+    uninitialized = []
+    api = SimpleNamespace(ole=SimpleNamespace(OleInitialize=lambda _:0,
+        OleUninitialize=lambda:uninitialized.append(True)))
+    monkeypatch.setattr(native, "_api", lambda:api)
+    monkeypatch.setattr(native, "DataObject", lambda *_:pytest.fail("cancelled preparation built object"))
     with pytest.raises(InterruptedError):
-        with native.data_object(["first.png", "second.png"], "[]", event):
+        with native.data_object(["first.png"], "[]", event):
             pytest.fail("cancelled preparation produced an IDataObject")
-    assert parsed == ["first.png"] and freed == [123] and uninitialized == [True]
+    assert uninitialized == [True]
 
 
 @pytest.mark.parametrize("cancelled,escape,keys,expected", [
@@ -466,8 +492,9 @@ def test_actual_windows_object_contains_three_files_and_internal_payload(tmp_pat
         hdrop = read_format(15)
         assert struct.unpack_from("<I", hdrop)[0] == 20
         assert hdrop[20:].decode("utf-16-le").rstrip("\0").split("\0") == paths
-        shell_ids = read_format(api.user.RegisterClipboardFormatW("Shell IDList Array"))
-        assert struct.unpack_from("<I", shell_ids)[0] == 3
+        # No implicit Shell formats or PIDLs: only CF_HDROP and one custom bundle.
+        fmt = native.FormatEtc(api.user.RegisterClipboardFormatW("Shell IDList Array"), None, 1, -1, 1)
+        assert native._method(obj, 5, native.HR, ct.POINTER(native.FormatEtc))(obj, ct.byref(fmt)) < 0
         custom = read_format(api.user.RegisterClipboardFormatW(native.CUSTOM_FORMAT))
         assert custom == native.custom_data(payload)
     assert all(Path(path).read_bytes() == b"fixture-not-uploaded" for path in paths)

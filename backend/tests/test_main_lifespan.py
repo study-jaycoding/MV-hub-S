@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -14,6 +14,36 @@ import pytest
 from app import main
 from app.routers import _telemetry
 from app.services import asset_watcher, history_autofill, media_cache
+
+
+@pytest.mark.parametrize("failure", [None, "startup", "running"])
+def test_native_drag_helper_is_started_and_reaped_even_on_lifespan_failure(monkeypatch, failure):
+    from app.services import windows_drag
+    events = []
+
+    @asynccontextmanager
+    async def application(_app):
+        if failure == "startup":
+            raise RuntimeError("startup")
+        yield
+
+    monkeypatch.setattr(main, "_application_lifespan", application)
+    monkeypatch.setattr(main, "_stop_clean_feed", AsyncMock())
+    monkeypatch.setattr(main, "log_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(windows_drag, "start_background", lambda: events.append("start"))
+    monkeypatch.setattr(windows_drag, "stop", lambda: events.append("stop"))
+
+    async def run():
+        async with main.lifespan(main.app):
+            events.append("running")
+            if failure == "running":
+                raise RuntimeError("running")
+    if failure:
+        with pytest.raises(RuntimeError, match=failure):
+            asyncio.run(run())
+    else:
+        asyncio.run(run())
+    assert events == (["start", "stop"] if failure == "startup" else ["start", "running", "stop"])
 
 
 def test_worker_backup_bootstrap_leaves_readiness_and_waits_for_copy_on_cancel():

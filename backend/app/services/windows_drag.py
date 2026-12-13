@@ -1,4 +1,4 @@
-"""Copy-only Windows file drag in an isolated, short-lived OLE process."""
+"""Copy-only Windows drag through a resident STA helper; no preparation on the drag path."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from ctypes import wintypes
 from contextlib import contextmanager, suppress
 from functools import lru_cache
 import json
+import logging
 import os
 from pathlib import Path
 import queue
@@ -52,7 +53,8 @@ def custom_data(payload: str | list[tuple[str, str]]) -> bytes:
 
 
 def start_is_current(started_at_ms: int) -> bool:
-    return 0 <= time.time() * 1000 - started_at_ms <= START_WINDOW_MS
+    # Sender and receiver can differ by one Windows timer tick.
+    return -20 <= time.time() * 1000 - started_at_ms <= START_WINDOW_MS
 
 
 @lru_cache(maxsize=1)
@@ -66,10 +68,10 @@ def _api():
     signatures = (
         (api.ole.OleInitialize, [PTR], HR),
         (api.ole.OleUninitialize, [], None),
-        (api.ole.CoTaskMemFree, [PTR], None),
+        (api.ole.CoDisconnectObject, [PTR, DWORD], HR),
+        (api.ole.OleDuplicateData, [PTR, ct.c_uint, ct.c_uint], PTR),
         (api.ole.ReleaseStgMedium, [ct.POINTER(StorageMedium)], None),
-        (api.shell.SHParseDisplayName, [ct.c_wchar_p, PTR, ct.POINTER(PTR), DWORD, PTR], HR),
-        (api.shell.CIDLData_CreateFromIDArray, [PTR, ct.c_uint, ct.POINTER(PTR), ct.POINTER(PTR)], HR),
+        (api.shell.SHCreateStdEnumFmtEtc, [ct.c_uint, ct.POINTER(FormatEtc), ct.POINTER(PTR)], HR),
         (api.shell.SHDoDragDrop, [PTR, PTR, PTR, DWORD, ct.POINTER(DWORD)], HR),
         (api.kernel.GlobalAlloc, [ct.c_uint, ct.c_size_t], PTR),
         (api.kernel.GlobalLock, [PTR], PTR),
@@ -85,6 +87,15 @@ def _api():
         (api.user.PeekMessageW, [ct.POINTER(wintypes.MSG), PTR, ct.c_uint, ct.c_uint, ct.c_uint], ct.c_int),
         (api.user.AttachThreadInput, [DWORD, DWORD, ct.c_int], ct.c_int),
         (api.kernel.GetCurrentThreadId, [], DWORD),
+        (api.kernel.OpenProcess, [DWORD, ct.c_int, DWORD], PTR),
+        (api.kernel.WaitForSingleObject, [PTR, DWORD], DWORD),
+        (api.kernel.CloseHandle, [PTR], ct.c_int),
+        (api.kernel.CreateEventW, [PTR, ct.c_int, ct.c_int, ct.c_wchar_p], PTR),
+        (api.kernel.SetEvent, [PTR], ct.c_int),
+        (api.kernel.ResetEvent, [PTR], ct.c_int),
+        (api.user.TranslateMessage, [ct.POINTER(wintypes.MSG)], ct.c_int),
+        (api.user.DispatchMessageW, [ct.POINTER(wintypes.MSG)], ct.c_ssize_t),
+        (api.user.MsgWaitForMultipleObjects, [DWORD, ct.POINTER(PTR), ct.c_int, DWORD, DWORD], DWORD),
     )
     for function, arguments, result in signatures:
         function.argtypes, function.restype = arguments, result
@@ -194,39 +205,131 @@ def _set_data(api, obj, format_id: int, data: bytes) -> None:
             api.kernel.GlobalFree(handle)
 
 
+class DataObject:
+    """HGLOBAL-only IDataObject; no PIDLs, disk access or implicit formats."""
+    def __init__(self, api, pairs, paths):
+        self.api, self.handles, self.refs = api, {}, 1
+        self.callbacks = (
+            ct.WINFUNCTYPE(HR, PTR, PTR, ct.POINTER(PTR))(self.query),
+            ct.WINFUNCTYPE(DWORD, PTR)(self.addref),
+            ct.WINFUNCTYPE(DWORD, PTR)(self.release),
+            ct.WINFUNCTYPE(HR, PTR, ct.POINTER(FormatEtc), ct.POINTER(StorageMedium))(self.get),
+            ct.WINFUNCTYPE(HR, PTR, PTR, PTR)(lambda *_: -2147467263),
+            ct.WINFUNCTYPE(HR, PTR, ct.POINTER(FormatEtc))(self.can_get),
+            ct.WINFUNCTYPE(HR, PTR, PTR, PTR)(lambda *_: -2147467263),
+            ct.WINFUNCTYPE(HR, PTR, ct.POINTER(FormatEtc), ct.POINTER(StorageMedium), ct.c_int)(self.set),
+            ct.WINFUNCTYPE(HR, PTR, DWORD, ct.POINTER(PTR))(self.enum),
+            ct.WINFUNCTYPE(HR, PTR, PTR, DWORD, PTR, PTR)(lambda *_: -2147221501),
+            ct.WINFUNCTYPE(HR, PTR, DWORD)(lambda *_: -2147221501),
+            ct.WINFUNCTYPE(HR, PTR, PTR)(lambda *_: -2147221501),
+        )
+        self.table = (PTR * len(self.callbacks))(*(ct.cast(c, PTR).value for c in self.callbacks))
+        self.instance = (PTR * 1)(ct.cast(self.table, PTR).value)
+        self.ptr = ct.cast(self.instance, PTR)
+        try:
+            fmt = api.user.RegisterClipboardFormatW(CUSTOM_FORMAT)
+            if not fmt:
+                raise ct.WinError(ct.get_last_error())
+            _set_data(api, self.ptr, fmt, custom_data(pairs))
+            if paths:
+                _set_data(api, self.ptr, 15, struct.pack("<IiiII", 20, 0, 0, 0, 1)
+                              + ("\0".join(paths) + "\0\0").encode("utf-16-le"))
+        except BaseException:
+            self.close()
+            raise
+
+    def query(self, this, iid, out):
+        if not out:
+            return -2147467261
+        out[0] = None
+        if iid and ct.string_at(iid, 16) in (bytes.fromhex("0000000000000000c000000000000046"),
+                                             bytes.fromhex("0e01000000000000c000000000000046")):
+            out[0] = this
+            self.addref(this)
+            return 0
+        return -2147467262
+
+    def addref(self, _):
+        self.refs += 1
+        return self.refs
+
+    def release(self, _):
+        self.refs -= 1
+        return self.refs
+
+    def can_get(self, _, fmt):
+        if not fmt:
+            return -2147467261
+        f = fmt.contents
+        return 0 if (f.format in self.handles and f.aspect == 1 and f.index == -1
+                     and f.medium & 1 and not f.target) else -2147221404
+
+    def get(self, this, fmt, out):
+        if not out:
+            return -2147467261
+        out[0] = StorageMedium()
+        hr = self.can_get(this, fmt)
+        if hr:
+            return hr
+        handle = self.api.ole.OleDuplicateData(self.handles[fmt.contents.format], fmt.contents.format, 0)
+        if not handle:
+            return -2147024882
+        out[0] = StorageMedium(1, handle, None)
+        return 0
+
+    def set(self, _, fmt, medium, own):
+        if not fmt or not medium:
+            return -2147467261
+        f, m = fmt.contents, medium.contents
+        if f.aspect != 1 or f.index != -1 or f.target or not f.medium & 1 or m.medium != 1 or not m.handle or m.release:
+            return -2147221404
+        handle = m.handle if own else self.api.ole.OleDuplicateData(m.handle, f.format, 0)
+        if not handle:
+            return -2147024882
+        previous = self.handles.get(f.format)
+        self.handles[f.format] = handle
+        if previous:
+            self.api.kernel.GlobalFree(previous)
+        return 0
+
+    def enum(self, _, direction, out):
+        if not out:
+            return -2147467261
+        out[0] = None
+        if direction != 1:
+            return -2147467263
+        # Use OLE's standard FORMATETC enumerator, retaining no Python callbacks.
+        formats = (FormatEtc * len(self.handles))(*(FormatEtc(f, None, 1, -1, 1) for f in self.handles))
+        return self.api.shell.SHCreateStdEnumFmtEtc(len(formats), formats, out)
+
+    def close(self):
+        for handle in self.handles.values():
+            self.api.kernel.GlobalFree(handle)
+        self.handles.clear()
+
+
 @contextmanager
 def data_object(paths: list[str], payload: str | list[tuple[str, str]], cancelled: threading.Event | None = None):
     api = _api()
     _check(api.ole.OleInitialize(None))
-    obj, pidls = PTR(), []
+    obj = None
     try:
-        for path in paths:
-            if cancelled is not None and cancelled.is_set():
-                raise InterruptedError("Drag cancelled")
-            pidl = PTR()
-            result = api.shell.SHParseDisplayName(path, None, ct.byref(pidl), 0, None)
-            pidls.append(pidl)
-            _check(result)
         if cancelled is not None and cancelled.is_set():
             raise InterruptedError("Drag cancelled")
-        # A desktop PIDL + absolute children supports files from different folders.
-        desktop = ct.c_uint16(0)
-        children = (PTR * len(pidls))(*(p.value for p in pidls))
-        _check(api.shell.CIDLData_CreateFromIDArray(ct.byref(desktop), len(pidls), children, ct.byref(obj)))
-        # Exact ordered CF_HDROP, alongside the actual Shell ID list (not an empty CIDA).
-        file_list = ("\0".join(paths) + "\0\0").encode("utf-16-le")
-        _set_data(api, obj, 15, struct.pack("<IiiII", 20, 0, 0, 0, 1) + file_list)
-        format_id = api.user.RegisterClipboardFormatW(CUSTOM_FORMAT)
-        if not format_id:
-            raise ct.WinError(ct.get_last_error())
-        _set_data(api, obj, format_id, custom_data(payload))
-        yield api, obj
+        pairs = [(ASSET_MIME, payload)] if isinstance(payload, str) else payload
+        if len({pair[0] for pair in pairs}) != len(pairs):
+            raise ValueError("Duplicate custom format")
+        obj = DataObject(api, pairs, paths)
+        yield api, obj.ptr
     finally:
-        if obj:
-            _method(obj, 2, ct.c_uint32)(obj)
-        for pidl in pidls:
-            api.ole.CoTaskMemFree(pidl)
-        api.ole.OleUninitialize()
+        try:
+            if obj is not None:
+                # The resident STA must not dispatch a late proxy call into freed callbacks.
+                if api.ole.CoDisconnectObject(obj.ptr, 0) < 0:
+                    raise RuntimeError("Windows drag COM disconnect failed")
+                obj.close()
+        finally:
+            api.ole.OleUninitialize()
 
 
 def _source_window(api):
@@ -316,180 +419,389 @@ def _drag_files_on_thread(paths, payload, started_at_ms, cancelled, source_windo
         return False
 
 
-def drag_files(paths: list[str], payload: str | list[tuple[str, str]], started_at_ms: int, cancelled: threading.Event, source=None, *, before_drop=None) -> bool:
-    if cancelled.is_set():
-        return False
-    if not start_is_current(started_at_ms):
-        raise TimeoutError("Drag gesture expired")
-    source = source or capture_source()
-    if source is None:
-        return False
-    process = subprocess.Popen(
-        [sys.executable, str(Path(__file__).resolve())], stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    messages, outgoing = queue.Queue(), queue.Queue()
+MAX_LINE = 2 * 1024 * 1024
+RESTART_SECONDS = 1
+READY_SECONDS = 10
+_log = logging.getLogger(__name__)
 
-    def read_messages():
+
+class NotReadyError(OSError):
+    """No request reached a ready helper; the gesture can be retried safely."""
+
+
+def trace(stage):
+    if os.environ.get("MVHUB_DRAG_TRACE") == "1":
+        _log.info("native_drag stage=%s at_ns=%d", stage, time.perf_counter_ns())
+
+
+class _Helper:
+    def __init__(self, process):
+        self.process = process
+        self.messages, self.outgoing = queue.Queue(), queue.Queue()
+        self.ready, self.closed, self.dropping = threading.Event(), threading.Event(), threading.Event()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.writer = threading.Thread(target=self._write, daemon=True)
+        self.reader.start()
+        self.writer.start()
+
+    def _read(self):
         try:
-            while line := process.stdout.readline(513):
+            while line := self.process.stdout.readline(513):
                 if len(line) > 512:
                     break
                 message = json.loads(line)
-                if not isinstance(message, dict) or message.get("event") not in {"drop", "result"}:
+                if not isinstance(message, dict):
                     break
-                if message["event"] == "result" and not isinstance(message.get("dropped"), bool):
+                event = message.get("event")
+                if event == "ready" and not self.ready.is_set() and message.get("initialized") is True:
+                    self.ready.set()
+                    continue
+                if (not self.ready.is_set() or event not in {"drop", "result"}
+                        or type(message.get("id")) is not int
+                        or event == "result" and type(message.get("dropped")) is not bool):
                     break
-                messages.put(message)
-                if message["event"] == "result":
-                    return
-        except (ValueError, OSError):
+                self.messages.put(message)
+        except (OSError, ValueError):
             pass
         finally:
-            messages.put({"event": "closed"})
+            self.closed.set()
+            self.messages.put({"event": "closed"})
 
-    reader = threading.Thread(target=read_messages, daemon=True)
-    def write_messages():
+    def _write(self):
         try:
-            while (value := outgoing.get()) is not None:
-                process.stdin.write(json.dumps(value, ensure_ascii=False) + "\n")
-                process.stdin.flush()
+            while (message := self.outgoing.get()) is not None:
+                self.process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+                self.process.stdin.flush()
         except (OSError, ValueError):
-            messages.put({"event": "write_failed"})
+            self.closed.set()
+            self.messages.put({"event": "closed"})
 
-    writer = threading.Thread(target=write_messages, daemon=True)
-    reader.start()
-    writer.start()
-    dropping, cancel_at, released_at, result = False, None, None, None
-    started = time.monotonic()
+    def usable(self):
+        return self.ready.is_set() and not self.closed.is_set() and self.process.poll() is None
 
-    def send(value):
-        outgoing.put(value)
+    def close(self):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+        self.outgoing.put(None)
+        self.writer.join()
+        self.reader.join()
+        for stream in (self.process.stdin, self.process.stdout):
+            with suppress(OSError):
+                stream.close()
 
-    try:
-        send({"paths": paths, "payload": payload, "started": started_at_ms, "source": source})
-        while True:
-            if not dropping and cancel_at is None:
-                held, escape, input_valid = _gesture_state()
-                if not held and released_at is None:
-                    released_at = time.monotonic()
-                if (cancelled.is_set() or escape or not input_valid or
-                        time.monotonic() - started >= TRACKING_SECONDS or
-                        released_at is not None and held or
-                        released_at is not None and time.monotonic() - released_at >= RELEASE_SECONDS):
-                    cancel_at = time.monotonic()
-                    send({"event": "cancel"})
-            if not dropping and cancel_at is not None and time.monotonic() - cancel_at >= CANCEL_SECONDS:
-                raise OSError("Windows drag did not finish cancellation")
+
+class Resident:
+    """The supervisor alone starts/reaps children; drag calls never wait for ready."""
+    def __init__(self):
+        self.lock, self.drag_lock = threading.Lock(), threading.Lock()
+        self.helper, self.thread = None, None
+        self.stopped = threading.Event()
+        self.sequence = 0
+
+    def start(self):
+        with self.lock:
+            if self.thread is not None:
+                return
+            self.stopped.clear()
+            self.thread = threading.Thread(target=self._supervise, daemon=True)
+            self.thread.start()
+
+    def _supervise(self):
+        retry_delay = RESTART_SECONDS
+        while not self.stopped.is_set():
+            helper = None
             try:
-                message = messages.get(timeout=0.02)
-            except queue.Empty:
-                continue
-            event = message.get("event")
-            if event == "drop":
-                # The child cannot start Drop until this acknowledgement arrives.
-                if dropping:
-                    continue
-                if cancel_at is None and not cancelled.is_set():
-                    if before_drop is not None:
-                        before_drop()
-                    if cancelled.is_set():
-                        send({"event": "cancel"})
-                        continue
-                    dropping = True
-                    send({"event": "drop"})
-                else:
-                    send({"event": "cancel"})
-            elif event == "result":
-                if message["dropped"] and not dropping:
-                    raise OSError("Windows drag helper failed: unapproved drop result")
-                result = message
-                break
-            elif event == "closed":
-                raise OSError("Windows drag helper failed: missing result")
-            elif event == "write_failed":
-                raise OSError("Windows drag helper stopped reading")
-        try:
-            process.wait(timeout=CANCEL_SECONDS)
-        except subprocess.TimeoutExpired as error:
-            raise OSError("Windows drag helper failed: did not exit after its result") from error
-        if process.returncode != 0 or result is None:
-            raise OSError("Windows drag helper failed")
-        if result.get("reason") == "expired":
-            raise TimeoutError("Drag gesture expired")
-        if result.get("reason") == "failed":
-            raise OSError("Windows drag failed")
-        return bool(result.get("dropped"))
-    finally:
-        # Keep the caller's lock until the helper has actually exited.
-        if process.poll() is None and (not dropping or result is not None):
-            process.kill()
-        process.wait()
-        outgoing.put(None)
-        writer.join()
-        with suppress(OSError):
-            process.stdin.close()
-        reader.join()
-        with suppress(OSError):
-            process.stdout.close()
+                process = subprocess.Popen(
+                    [sys.executable, str(Path(__file__).resolve()), "--resident", str(os.getpid())],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                helper = _Helper(process)
+                with self.lock:
+                    self.helper = helper
+                deadline = time.monotonic() + READY_SECONDS
+                while not self.stopped.wait(.02):
+                    if helper.ready.is_set():
+                        retry_delay = RESTART_SECONDS
+                    if helper.closed.is_set() or process.poll() is not None:
+                        break
+                    if not helper.ready.is_set() and time.monotonic() >= deadline:
+                        break
+                # Once Drop was approved, allow the external target to finish copying.
+                if helper.dropping.is_set() and not self.stopped.is_set():
+                    while process.poll() is None and not self.stopped.wait(.02):
+                        pass
+            except (OSError, ValueError):
+                pass
+            finally:
+                with self.lock:
+                    if self.helper is helper:
+                        self.helper = None
+                if helper is not None:
+                    helper.close()
+            if not self.stopped.is_set():
+                _log.warning("Native drag helper stopped; retrying in %s seconds", retry_delay)
+            self.stopped.wait(retry_delay)
+            retry_delay = min(retry_delay * 2, 30)
 
+    def current(self):
+        with self.lock:
+            helper = self.helper
+            return helper if helper is not None and helper.usable() and not self.stopped.is_set() else None
 
-def _run_worker():
-    request = json.loads(sys.stdin.readline())
-    cancelled, approved = threading.Event(), threading.Event()
-    state = ["tracking"]
+    def stop(self):
+        self.stopped.set()
+        with self.lock:
+            thread = self.thread
+        if thread is not None:
+            thread.join()
+        with self.lock:
+            self.thread = None
 
-    def emit(value):
-        print(json.dumps(value), flush=True)
-
-    def commands():
-        try:
-            for line in sys.stdin:
-                if json.loads(line).get("event") == "drop":
-                    approved.set()
-                else:
-                    cancelled.set()
-        finally:
-            cancelled.set()
-
-    def watch_owner():
-        started, cancel_at = time.monotonic(), None
-        while state[0] != "finished":
-            if state[0] != "dropping":
-                if time.monotonic() - started >= TRACKING_SECONDS:
-                    cancelled.set()
-                if cancelled.is_set():
-                    cancel_at = cancel_at or time.monotonic()
-                    if time.monotonic() - cancel_at >= CANCEL_SECONDS:
-                        os._exit(2)  # The OLE loop may never ask QueryContinueDrag again.
-            time.sleep(0.02)
-
-    def approve_drop():
+    def drag(self, paths, payload, started_at_ms, cancelled, source, before_drop):
         if cancelled.is_set():
             return False
-        emit({"event": "drop"})
-        deadline = time.monotonic() + 1
-        while not cancelled.is_set() and time.monotonic() < deadline:
-            if approved.wait(0.02):
-                state[0] = "dropping"
-                return True
-        cancelled.set()
-        return False
+        if not start_is_current(started_at_ms):
+            raise TimeoutError("Drag gesture expired")
+        helper = self.current()
+        if helper is None:
+            raise NotReadyError("Windows drag helper is not ready")
+        if not self.drag_lock.acquire(blocking=False):
+            raise OSError("Windows drag is busy")
+        dropping, cancel_at, released_at, terminal = False, None, None, False
+        started = time.monotonic()
+        try:
+            # Recheck after acquiring the single-drag slot; no process is started here.
+            if not helper.usable():
+                raise NotReadyError("Windows drag helper is not ready")
+            self.sequence += 1
+            sequence = self.sequence
+            source = source if source is not None else capture_source()
+            if source is None:
+                return False
+            def send(event):
+                helper.outgoing.put({"event": event, "id": sequence})
+            helper.outgoing.put({"event": "drag", "id": sequence, "paths": paths, "payload": payload,
+                                 "started": started_at_ms, "source": source})
+            trace("request")
+            while True:
+                if not dropping and cancel_at is None:
+                    held, escape, valid = _gesture_state()
+                    if not held and released_at is None:
+                        released_at = time.monotonic()
+                    if (cancelled.is_set() or escape or not valid or time.monotonic() - started >= TRACKING_SECONDS
+                            or released_at is not None and held
+                            or released_at is not None and time.monotonic() - released_at >= RELEASE_SECONDS):
+                        cancel_at = time.monotonic()
+                        send("cancel")
+                if not dropping and cancel_at is not None and time.monotonic() - cancel_at >= CANCEL_SECONDS:
+                    raise OSError("Windows drag did not finish cancellation")
+                try:
+                    message = helper.messages.get(timeout=.02)
+                except queue.Empty:
+                    continue
+                if message.get("event") == "closed":
+                    raise OSError("Windows drag helper failed: missing result")
+                if message.get("id") != sequence:
+                    raise OSError("Windows drag helper failed: unexpected request id")
+                if message["event"] == "drop":
+                    if dropping:
+                        continue
+                    if cancel_at is None and not cancelled.is_set():
+                        if before_drop is not None:
+                            before_drop()
+                        if not cancelled.is_set():
+                            trace("drop_approved")
+                            dropping = True
+                            helper.dropping.set()
+                            send("drop")
+                            continue
+                    send("cancel")
+                else:
+                    if message["dropped"] and not dropping:
+                        raise OSError("Windows drag helper failed: unapproved drop result")
+                    terminal = True
+                    trace("response")
+                    if message.get("reason") == "expired":
+                        raise TimeoutError("Drag gesture expired")
+                    if message.get("reason") in {"failed", "busy"}:
+                        raise OSError("Windows drag failed")
+                    return message["dropped"]
+        finally:
+            if not terminal and (cancel_at is not None or source is not None):
+                helper.closed.set()
+                if dropping:
+                    # Protocol failure during an external Drop must not truncate its write.
+                    helper.process.wait()
+                elif helper.process.poll() is None:
+                    helper.process.kill()
+                    helper.process.wait()
+            helper.dropping.clear()
+            self.drag_lock.release()
 
-    threading.Thread(target=commands, daemon=True).start()
-    threading.Thread(target=watch_owner, daemon=True).start()
+
+_resident = Resident()
+
+
+def start_background():
+    if available():
+        _resident.start()
+
+
+def stop():
+    _resident.stop()
+
+
+def ready():
+    return _resident.current() is not None
+
+
+def drag_files(paths: list[str], payload: str | list[tuple[str, str]], started_at_ms: int,
+               cancelled: threading.Event, source=None, *, before_drop=None) -> bool:
+    return _resident.drag(paths, payload, started_at_ms, cancelled, source, before_drop)
+
+
+def _validate_request(request):
+    if (not isinstance(request, dict) or request.get("event") != "drag"
+            or type(request.get("id")) is not int or request["id"] < 1
+            or type(request.get("started")) is not int):
+        raise ValueError("Invalid drag request")
+    paths, payload, source = request.get("paths"), request.get("payload"), request.get("source")
+    if (not isinstance(paths, list) or len(paths) > 100
+            or any(not isinstance(path, str) or "\0" in path or not os.path.isabs(path) for path in paths)):
+        raise ValueError("Invalid paths")
+    pairs = [(ASSET_MIME, payload)] if isinstance(payload, str) else payload
+    if (not isinstance(pairs, list) or len(pairs) > 10
+            or any(not isinstance(pair, (list, tuple)) or len(pair) != 2
+                   or any(not isinstance(value, str) or "\0" in value for value in pair) for pair in pairs)
+            or len({pair[0] for pair in pairs}) != len(pairs)
+            or not isinstance(source, list) or len(source) != 3 or any(type(value) is not int for value in source)):
+        raise ValueError("Invalid payload")
+
+
+def _run_worker(parent_pid):
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    api = _api()
+    parent = api.kernel.OpenProcess(0x100000, False, parent_pid)
+    wake = api.kernel.CreateEventW(None, True, False, None)
+    if not parent or not wake:
+        raise ct.WinError(ct.get_last_error())
+    requests, lock = queue.SimpleQueue(), threading.Lock()
+    latest, active = [0], [None]
+    output_lock = threading.Lock()
+
+    def emit(value):
+        with output_lock:
+            print(json.dumps(value), flush=True)
+
+    def read_commands():
+        while True:
+            line = sys.stdin.readline(MAX_LINE + 1)
+            if not line or len(line) > MAX_LINE:
+                os._exit(0)  # EOF also terminates a stuck OLE callback.
+            try:
+                request = json.loads(line)
+                if not isinstance(request, dict):
+                    raise ValueError("Invalid command")
+                with lock:
+                    if request.get("event") in {"drop", "cancel"}:
+                        current = active[0]
+                        if current is not None and request.get("id") == current["id"]:
+                            current["approved" if request["event"] == "drop" else "cancelled"].set()
+                        continue
+                    _validate_request(request)
+                    old = request["id"] <= latest[0]
+                    latest[0] = max(latest[0], request["id"])
+                    if active[0] is not None:
+                        emit({"event": "result", "id": request["id"], "dropped": False, "reason": "busy"})
+                        continue
+                    state = {"id": request["id"], "cancelled": threading.Event(), "approved": threading.Event(),
+                             "phase": "tracking", "started": time.monotonic()}
+                    active[0] = state
+                    requests.put((request, old, state))
+                api.kernel.SetEvent(wake)
+            except (ValueError, TypeError):
+                os._exit(2)
+
+    def watch_parent():
+        if api.kernel.WaitForSingleObject(parent, 0xffffffff) == 0:
+            os._exit(0)
+
+    def watch_tracking():
+        cancel_at = None
+        previous = None
+        while True:
+            with lock:
+                state = active[0]
+            if state is not previous:
+                cancel_at, previous = None, state
+            if state is not None and state["phase"] == "tracking":
+                if time.monotonic() - state["started"] >= TRACKING_SECONDS:
+                    state["cancelled"].set()
+                if state["cancelled"].is_set():
+                    cancel_at = cancel_at or time.monotonic()
+                    if time.monotonic() - cancel_at >= CANCEL_SECONDS:
+                        os._exit(2)
+            time.sleep(.02)
+
+    _check(api.ole.OleInitialize(None))
     try:
-        dropped = _drag_files_on_thread(request["paths"], request["payload"], request["started"],
-                                        cancelled, request["source"], approve_drop)
-        emit({"event": "result", "dropped": dropped})
-    except TimeoutError:
-        emit({"event": "result", "dropped": False, "reason": "expired"})
-    except (OSError, ValueError, KeyError):
-        emit({"event": "result", "dropped": False, "reason": "failed"})
+        threading.Thread(target=watch_parent, daemon=True).start()
+        # Register formats and exercise both paths before advertising readiness.
+        for paths in ([], [str(Path(__file__).resolve())]):
+            with data_object(paths, [(ASSET_MIME, "[]")]):
+                pass
+        threading.Thread(target=read_commands, daemon=True).start()
+        threading.Thread(target=watch_tracking, daemon=True).start()
+        emit({"event": "ready", "initialized": True})
+        while True:
+            api.kernel.ResetEvent(wake)
+            while not requests.empty():
+                request, old, state = requests.get()
+                response = {"event": "result", "id": request["id"], "dropped": False}
+                def approve_drop():
+                    if state["cancelled"].is_set():
+                        return False
+                    emit({"event": "drop", "id": request["id"]})
+                    deadline = time.monotonic() + 1
+                    while not state["cancelled"].is_set() and time.monotonic() < deadline:
+                        if state["approved"].wait(.02):
+                            state["phase"] = "dropping"
+                            return True
+                    state["cancelled"].set()
+                    return False
+                try:
+                    if old or not start_is_current(request["started"]):
+                        response["reason"] = "expired"
+                    else:
+                        response["dropped"] = _drag_files_on_thread(
+                            request["paths"], request["payload"], request["started"], state["cancelled"],
+                            request["source"], approve_drop)
+                except TimeoutError:
+                    response["reason"] = "expired"
+                except (OSError, ValueError, KeyError):
+                    response["reason"] = "failed"
+                except RuntimeError:
+                    response["reason"] = "failed"
+                    raise
+                finally:
+                    with lock:
+                        active[0] = None
+                    emit(response)
+            message = wintypes.MSG()
+            while api.user.PeekMessageW(ct.byref(message), None, 0, 0, 1):
+                api.user.TranslateMessage(ct.byref(message))
+                api.user.DispatchMessageW(ct.byref(message))
+            api.user.MsgWaitForMultipleObjects(1, (PTR * 1)(wake), False, 0xffffffff, 0x4ff)
     finally:
-        state[0] = "finished"
+        api.ole.OleUninitialize()
+        api.kernel.CloseHandle(parent)
+        api.kernel.CloseHandle(wake)
 
 
 if __name__ == "__main__":
-    _run_worker()
+    if len(sys.argv) != 3 or sys.argv[1] != "--resident":
+        raise SystemExit(2)
+    _run_worker(int(sys.argv[2]))

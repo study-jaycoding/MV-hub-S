@@ -13,7 +13,7 @@ from starlette.requests import Request
 
 from app import active_account, config, db, repo
 from app.routers import assets, _proxy
-from app.services import asset_sync, media_cache, shared_connection, windows_drag
+from app.services import asset_sync, media_cache, shared_connection, windows_drag, mvboard_connection
 from app.mutation_notify import _ASSET_NO_CHANGE_PATHS
 
 
@@ -45,6 +45,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(shared_connection, "is_shared_team_server", lambda: False)
     monkeypatch.setattr(_proxy, "proxying", lambda: True)
     monkeypatch.setattr(windows_drag, "available", lambda: True)
+    monkeypatch.setattr(windows_drag, "ready", lambda: True)
+    monkeypatch.setattr(mvboard_connection, "identity", lambda account=None: {"hub_id": "fixturehub", "account_id": ""})
     monkeypatch.setattr(windows_drag, "capture_source", lambda: (1, 2, 3))
     rows = {}
     monkeypatch.setattr(repo, "get_generations_batch", lambda ids: {gid: rows[gid] for gid in ids if gid in rows})
@@ -79,7 +81,10 @@ def test_prepare_and_export_originals_with_two_result_formats(env):
     assert run() == {"dropped": True}
     paths, formats = drag.call_args.args[:2]
     assert paths == [str((media / name).resolve()) for name in ("one.png", "two.jpg")]
-    assert formats == [("application/x-ch-genlist", "g"), ("application/x-ch-gen", "g")]
+    assert formats[:2] == [("application/x-ch-genlist", "g"), ("application/x-ch-gen", "g")]
+    assert json.loads(dict(formats)['application/x-mvhub-items'])['items'] == [
+        {'kind': 'generation', 'generation_id': 'g', 'file_path': '/media/' + name, 'type': 'image', 'name': name}
+        for name in ('one.png', 'two.jpg')]
     remote.assert_not_called()
     assert "/api/assets/native-drag-generations" in _ASSET_NO_CHANGE_PATHS
 
@@ -121,7 +126,7 @@ def test_library_ids_keep_authorized_selection_without_files_or_with_duplicate_f
     assert run(value) == {'dropped': True}
     paths, formats = env[3].call_args.args[:2]
     assert len(paths) == 1
-    assert formats == [('application/x-ch-genlist','empty,first,second'), ('application/x-ch-gen',representative)]
+    assert formats[:2] == [('application/x-ch-genlist','empty,first,second'), ('application/x-ch-gen',representative)]
 
 
 @pytest.mark.parametrize("args,status", [({"client": "192.0.2.3"}, 403),
@@ -184,7 +189,7 @@ def test_server_only_generation_and_external_source_cache(env, monkeypatch):
     assert remote.call_count == 2
 
 
-@pytest.mark.parametrize("path", ["/media/../secret.png", "C:/private.png", "/media/zero.png", "/media/x.part", "/media/x.txt"])
+@pytest.mark.parametrize("path", ["/media/../secret.png", "C:/private.png", "/media/x.part", "/media/x.txt"])
 def test_unusable_outputs_are_excluded(env, path):
     media, rows, _, drag = env
     (media.parent / "secret.png").write_bytes(b"secret")
@@ -499,7 +504,7 @@ def test_generation_assets_send_only_the_picked_file(env):
     assert run(assets.NativeGenerationDragIn(generation_assets=[pick('/media/two.png')],
                                              started_at_ms=int(time.time() * 1000))) == {'dropped': True}
     assert drag.call_args.args[0] == [str((media / 'two.png').resolve())]
-    assert drag.call_args.args[1] == [('application/x-ch-genlist', 'g'), ('application/x-ch-gen', 'g')]
+    assert drag.call_args.args[1][:2] == [('application/x-ch-genlist', 'g'), ('application/x-ch-gen', 'g')]
     # 레퍼런스는 원본 주소로 담겨 있을 수 있다
     plan = run(assets.NativeGenerationDragIn(generation_assets=[pick('https://cdn.invalid/two.png')], prepare=True, started_at_ms=0))
     assert plan['files'] == 1
@@ -532,12 +537,12 @@ def test_reference_assets_carry_asset_marker_and_refuse_outside_or_non_media(env
     assert run(value) == {'dropped': True}
     paths, payload = drag.call_args.args[:2]
     assert paths == [str((project / 'ref.png').resolve())]
-    (mime, text), = payload
+    (mime, text), marker = payload
     assert mime == 'application/x-ch-asset'
     assert json.loads(text) == [{'project': 'P', 'path': 'ref.png', 'name': 'ref.png', 'type': 'image'}]
 
 
-def test_mixed_reference_kinds_carry_files_without_markers(env, project, monkeypatch):
+def test_mixed_reference_kinds_carry_files_and_d_marker(env, project, monkeypatch):
     media, rows, _, drag = env
     generation(env)
     (media / 'web.png').write_bytes(b'web')
@@ -546,10 +551,12 @@ def test_mixed_reference_kinds_carry_files_without_markers(env, project, monkeyp
         drag.reset_mock()
         value = assets.NativeGenerationDragIn(assets=[asset('ref.png')], started_at_ms=int(time.time() * 1000), **extra)
         assert run(value) == {'dropped': True}
-        assert len(drag.call_args.args[0]) == 2 and drag.call_args.args[1] == []
+        assert len(drag.call_args.args[0]) == 2
+        assert [pair[0] for pair in drag.call_args.args[1]] == ['application/x-mvhub-items']
     drag.reset_mock()
     assert run(assets.NativeGenerationDragIn(urls=['https://cdn.invalid/web.png'], started_at_ms=int(time.time() * 1000))) == {'dropped': True}
-    assert drag.call_args.args[0] == [str((media / 'web.png').resolve())] and drag.call_args.args[1] == []
+    assert drag.call_args.args[0] == [str((media / 'web.png').resolve())]
+    assert [pair[0] for pair in drag.call_args.args[1]] == ['application/x-mvhub-items']
 
 
 def test_all_kinds_together_stop_at_one_hundred_files(env, project):
@@ -561,3 +568,114 @@ def test_all_kinds_together_stop_at_one_hundred_files(env, project):
                                           generation_ids=['g'], started_at_ms=int(time.time() * 1000)))
     assert error.value.status_code == 422
     env[3].assert_not_called()
+
+
+def marker(env):
+    return json.loads(dict(env[3].call_args.args[1])['application/x-mvhub-items'])
+
+
+def test_not_ready_fails_before_reading_generations_or_downloading(env, monkeypatch):
+    monkeypatch.setattr(windows_drag, 'ready', lambda: False)
+    lookup = Mock(side_effect=AssertionError('late preparation'))
+    monkeypatch.setattr(repo, 'get_generations_batch', lookup)
+    assert run()['reason'] == 'not_ready'
+    lookup.assert_not_called()
+    env[2].assert_not_called()
+    env[3].assert_not_called()
+
+
+def test_marker_only_generation_never_downloads_and_keeps_selected_file(env, monkeypatch):
+    from unittest.mock import AsyncMock
+    media, rows, _, drag = env
+    rows['g'] = {'id': 'g', 'creator_uid': 'mine', 'assets': [
+        {'type': 'video', 'file_path': '/media/missing.mp4'},
+        {'type': 'image', 'file_path': '/media/other.png'}]}
+    download = AsyncMock(side_effect=AssertionError('download on drag'))
+    monkeypatch.setattr(media_cache, 'cache_url', download)
+    result = run(assets.NativeGenerationDragIn(generation_assets=[
+        assets.NativeDragPickIn(generation_id='g', file_path='/media/missing.mp4')],
+        started_at_ms=int(time.time() * 1000)))
+    assert result['dropped'] and result['missing'] == 1
+    assert '폴더로는' in result['message']
+    assert drag.call_args.args[0] == []
+    assert marker(env)['items'] == [{'kind': 'generation', 'generation_id': 'g',
+        'file_path': '/media/missing.mp4', 'type': 'video', 'name': 'missing.mp4'}]
+    download.assert_not_called()
+
+
+def test_mixed_marker_and_files_follow_original_selection_order(env, project, monkeypatch):
+    generation(env, paths=('one.png', 'two.png'))
+    (env[0] / 'web.png').write_bytes(b'web')
+    monkeypatch.setattr(media_cache, 'cached_rel_for', lambda url: '/media/web.png')
+    order = [{'kind': 'url', 'url': 'https://cdn.invalid/web.png'},
+             {'kind': 'asset', 'project': 'P', 'path': 'ref.png'},
+             {'kind': 'generation', 'generation_id': 'g', 'file_path': '/media/two.png'}]
+    value = assets.NativeGenerationDragIn(assets=[asset('ref.png')], urls=['https://cdn.invalid/web.png'],
+        generation_assets=[assets.NativeDragPickIn(generation_id='g', file_path='/media/two.png')],
+        ordered_items=order, started_at_ms=int(time.time() * 1000))
+    assert run(value) == {'dropped': True}
+    assert [it['kind'] for it in marker(env)['items']] == ['url', 'asset', 'generation']
+    assert [Path(path).name for path in env[3].call_args.args[0]] == ['web.png', 'ref.png', 'two.png']
+    assert [pair[0] for pair in env[3].call_args.args[1]] == ['application/x-mvhub-items']
+    assert all('_file' not in item for item in marker(env)['items'])
+
+
+def test_source_url_pick_is_preserved_in_generation_marker(env):
+    gen = generation(env, paths=('one.png',))
+    gen['assets'][0]['source_url'] = 'https://cdn.invalid/picked.png'
+    run(assets.NativeGenerationDragIn(generation_assets=[assets.NativeDragPickIn(
+        generation_id='g', file_path='https://cdn.invalid/picked.png')], started_at_ms=int(time.time() * 1000)))
+    assert marker(env)['items'][0]['file_path'] == 'https://cdn.invalid/picked.png'
+
+
+def test_duplicate_cached_file_is_not_reported_missing(env):
+    generation(env, gid='g')
+    generation(env, gid='second')
+    assert run(body(['g', 'second'])) == {'dropped': True}
+    assert len(env[3].call_args.args[0]) == 1 and len(marker(env)['items']) == 2
+
+
+def test_no_hub_identity_omits_d_but_keeps_existing_formats_and_notice(env, monkeypatch):
+    generation(env)
+    monkeypatch.setattr(mvboard_connection, 'identity', lambda account=None: {'hub_id': '', 'account_id': ''})
+    result = run()
+    assert result['dropped'] and '식별자' in result['message']
+    assert [pair[0] for pair in env[3].call_args.args[1]] == ['application/x-ch-genlist', 'application/x-ch-gen']
+
+
+@pytest.mark.parametrize('items', [
+    [{'kind': 'asset', 'project': 'P', 'path': 'a.png', 'type': 'image', 'name': 'a.png'}] * 101,
+    [{'kind': 'asset', 'project': 'P', 'path': '가' * 3000 + '.png', 'type': 'image', 'name': 'a.png'}] * 100,
+])
+def test_marker_limits_omit_d_with_notice(env, items):
+    pair, message = assets._drag_marker(items, request())
+    assert pair is None and '표시' in message
+
+
+def test_missing_local_reference_can_travel_as_marker(env, project):
+    value = assets.NativeGenerationDragIn(assets=[asset('missing.png')], started_at_ms=int(time.time() * 1000))
+    result = run(value)
+    assert result['dropped'] and result['missing'] == 1
+    assert env[3].call_args.args[0] == []
+    assert marker(env)['items'][0]['path'] == 'missing.png'
+
+
+def test_zero_byte_output_is_marker_only_and_reports_unavailable_file(env):
+    media, rows, _, drag = env
+    (media / 'zero.png').write_bytes(b'')
+    rows['g'] = {'id':'g', 'creator_uid':'mine', 'assets':[{'type':'image','file_path':'/media/zero.png'}]}
+    result = run()
+    assert result['dropped'] and result['missing'] == 1 and drag.call_args.args[0] == []
+    assert marker(env)['items'][0]['file_path'] == '/media/zero.png'
+
+
+def test_ready_helper_dying_before_dispatch_gets_short_retry_notice(env):
+    generation(env)
+    env[3].side_effect = windows_drag.NotReadyError('not ready')
+    assert run()['reason'] == 'not_ready'
+
+
+@pytest.mark.parametrize('hint', [{'kind':'x'*4097}, {'k'*33:'value'}, {str(i):'value' for i in range(6)}])
+def test_order_hint_cannot_bypass_input_size_limits(hint):
+    with pytest.raises(ValidationError):
+        assets.NativeGenerationDragIn(generation_ids=['g'], ordered_items=[hint], started_at_ms=0)
