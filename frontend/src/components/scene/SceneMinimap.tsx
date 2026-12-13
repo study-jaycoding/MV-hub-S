@@ -116,18 +116,33 @@ export function SceneMinimap({
   };
   const mapOn = open || !zoom;
   const [, repaintMove] = useState(0);
+  const baseShown = useRef(true);
   useLayoutEffect(() => {
     if (!mapOn || !movePreview) return;
     let frame: number | null = null;
     const stop = movePreview.subscribe(() => {
       if (!movePreview.getSnapshot()) {
         if (frame !== null) cancelAnimationFrame(frame);
-        frame = null; repaintMove(n => n + 1);
+        frame = null;
+        if (!baseShown.current) repaintMove(n => n + 1);
       } else if (frame === null) frame = requestAnimationFrame(() => { frame = null; repaintMove(n => n + 1); });
     });
     return () => { stop(); if (frame !== null) cancelAnimationFrame(frame); };
   }, [mapOn, movePreview]);
   const moving = mapOn ? movePreview?.getSnapshot() : null;
+  const sameRect = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+  const settled = !moving || (bounds.minX === moving.bounds.minX && bounds.minY === moving.bounds.minY
+    && bounds.maxX === moving.bounds.maxX && bounds.maxY === moving.bounds.maxY
+    && boxes.length === moving.boxes.length && boxes.every((box, i) => {
+      const old = moving.boxes[i];
+      return box === old || (box.id === old.id && box.kind === old.kind && sameRect(box, old)
+        && box.stroke?.path === old.stroke?.path && box.stroke?.color === old.stroke?.color);
+    }) && (!moving.groups || (groups.length === moving.groups.length && groups.every((group, i) => {
+      const old = moving.groups![i];
+      return group === old || (group.id === old.id && sameRect(group, old) && group.color === old.color && group.collapsed === old.collapsed);
+    }))));
+  // 확정 렌더가 이미 같은 그림을 칠했다면 미리보기 종료로 한 번 더 렌더하지 않는다.
+  useLayoutEffect(() => { baseShown.current = settled; });
   if (moving) { boxes = moving.boxes; groups = moving.groups ?? groups; bounds = moving.bounds; }
   const dragCleanupRef = useRef<(() => void) | null>(null);
   // 드래그 중 언마운트(씬 전환·카드 삭제로 미니맵 사라짐)돼도 window 리스너가 남지 않게 정리.

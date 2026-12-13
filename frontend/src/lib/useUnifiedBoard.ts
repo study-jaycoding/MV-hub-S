@@ -116,7 +116,8 @@ export function useUnifiedBoard(options: Options) {
     stackRef.current.update(boxes ?? latest.current.boxes, s.previewOrder);
     if (boxes && s.press?.retainBody) {
       s.press.retainBody = false; s.hover = null; s.popup = null;
-      flushSync(reconcile);
+      // 첫 이동 상태와 DOM/GPU 교체를 같은 커밋으로 묶어 표시 계산을 중간에 다시 시작하지 않는다.
+      reconcile();
     }
   }), [options.moveBoxes, reconcile]);
 

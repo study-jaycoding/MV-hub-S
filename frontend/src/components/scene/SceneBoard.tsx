@@ -4934,7 +4934,7 @@ export function SceneBoard({
     unifiedBoxCache.current = { base: unifiedBaseBoxes, boxes };
     return boxes;
   }, [unifiedBaseBoxes, gpuPositions, cardsById]);
-  const moveCache = useRef<{ snapshot: MovePreviewSnapshot; context: object; basis: object; display: MoveDisplay; edges: EdgeGeometry; connections: ReturnType<typeof buildGpuConnections> } | null>(null);
+  const moveCache = useRef<{ snapshot: MovePreviewSnapshot; context: object; basis: object; basePositions: typeof gpuPositions; display: MoveDisplay; edges: EdgeGeometry; connections: ReturnType<typeof buildGpuConnections> } | null>(null);
   const baseGroupViews = useMemo(() => unifiedView ? new Map(groupViews.map(view => [view.g.id, view])) : null, [unifiedView, groupViews]);
   const moveContext = {}; // render-time changes invalidate the projection; pointer moves do not render this component.
   const moveTraceKey = unifiedView ? JSON.stringify(wireTrace) : "";
@@ -4945,12 +4945,12 @@ export function SceneBoard({
     if (!unifiedView || !snapshot || !gpuModel || !gpuPositions) return null;
     if (moveCache.current?.snapshot === snapshot && moveCache.current.context === moveContext) return moveCache.current.display;
     const cached = moveCache.current;
-    // 확정 위치와 마지막 그림이 같고 모습·연결·그룹이 그대로일 때만 재사용한다.
-    if (cached?.snapshot === snapshot && cached.basis === moveBasis && gpuPositions.size === cached.display.positions.size
+    // 첫 이동 상태만 바뀐 렌더와 위치 확정은 같은 그림을 쓴다. 모습·연결·그룹 변경은 다시 계산한다.
+    if (cached?.snapshot === snapshot && cached.basis === moveBasis && (cached.basePositions === gpuPositions || (gpuPositions.size === cached.display.positions.size
       && [...gpuPositions].every(([id, point]) => {
         const previous = cached.display.positions.get(id);
         return previous?.x === point.x && previous.y === point.y;
-      })) {
+      })))) {
       cached.context = moveContext;
       return cached.display;
     }
@@ -5021,7 +5021,7 @@ export function SceneBoard({
     });
     const display: MoveDisplay = { positions, changedPositions, geometry: { ...connections, groups: groupBoxes }, boxes, groupBoxes,
       minimap: { boxes: miniBoxes, groups: miniGroups, bounds }, lines };
-    moveCache.current = { snapshot, context: moveContext, basis: moveBasis, display, edges: geometry, connections };
+    moveCache.current = { snapshot, context: moveContext, basis: moveBasis, basePositions: gpuPositions, display, edges: geometry, connections };
     return display;
   };
   useLayoutEffect(() => {

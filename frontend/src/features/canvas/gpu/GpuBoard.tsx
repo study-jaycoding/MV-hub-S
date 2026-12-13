@@ -796,6 +796,8 @@ export function GpuBoard(props: GpuBoardProps) {
       const changed = positions ? s.renderer.setPositions(positions) : 0;
       const groups = geometry ? s.renderer.setGroups(geometry.groups) : 0;
       const connections = geometry ? s.renderer.setConnections(geometry.lines, geometry.dots, props.unified) : null;
+      const bodyPreview = display && props.bodyMoving?.();
+      if (bodyPreview) clearInteractionHover(false);
       const probe = props.unified && window.__mvhubUnifiedProbe;
       if (probe) {
         probe.gpuMoves = (probe.gpuMoves ?? 0) + changed;
@@ -803,7 +805,7 @@ export function GpuBoard(props: GpuBoardProps) {
         if (connections) for (const key of ["lineUploads", "lineUploadBytes", "dotUploads", "dotUploadBytes"] as const)
           probe[key] = (probe[key] ?? 0) + connections[key];
       }
-      if (changed || groups || connections?.lineUploads || connections?.dotUploads) drawNow();
+      if (changed || groups || connections?.lineUploads || connections?.dotUploads || (bodyPreview && s.dirty)) drawNow();
       if (changed || groups) { s.geometryPending = true; scheduleGeometryAtlas(); }
     };
     update();
@@ -820,13 +822,13 @@ export function GpuBoard(props: GpuBoardProps) {
   }, [props.phase, props.token, props.activationPending]);
 
   const interactionWasActive = useRef(false);
-  const clearInteractionHover = () => {
+  const clearInteractionHover = (paint = true) => {
     const p = live.current, s = st.current;
     const active = !!(p.unified && p.phase === "gpu" && p.interacting?.());
     if (active && !interactionWasActive.current) {
       clearTimeout(s.hover.timer);
       s.hover.id = null;
-      if (s.renderer?.setHovered(null)) drawNow();
+      if (s.renderer?.setHovered(null)) { if (paint) drawNow(); else s.dirty = true; }
       p.onHover(null); // 누름·끌기·초점의 DOM 유지 이유는 올림과 별개다.
     }
     interactionWasActive.current = active;
@@ -851,7 +853,8 @@ export function GpuBoard(props: GpuBoardProps) {
       s.hover.id = id; live.current.onHover(id);
     };
     const onMove = (e: MouseEvent) => {
-      if (clearInteractionHover() || !s.hit || live.current.bodyMoving?.()) return;
+      // GPU 몸통은 첫 미리보기와 hover 해제를 한 번에 그린다. 옛 위치를 먼저 그리지 않는다.
+      if (live.current.bodyMoving?.() || clearInteractionHover() || !s.hit) return;
       // 화면을 옮기는 동안(가운데 버튼 끌기·휠 직후)엔 덧판을 고르지 않는다 — 지나가는 카드마다 덧판이 뜨고 내려가 프레임을 먹었다
       //  화면 맞춤 미끄러짐 중도 같다 — 덧판 DOM 은 이미 목표 카메라에 있어 그림과 어긋난다
       if (!live.current.unified && (performance.now() - s.lastCameraAt < REST_MS || s.slide || board.hasAttribute("data-panning"))) {

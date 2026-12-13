@@ -17,7 +17,7 @@ import { buildGpuScene, patchGpuSceneCards, gpuScenePatch, type GpuSceneInput, t
 import { BOARD_KINDS, buildBoardItem, boardItemSources, drawBoardItem } from "../src/lib/boardCanvasDraw";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, timing: null as null | ((frames: number) => Promise<number[]>), destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
-  notReady: new Set<string>(), camera: vi.fn(), sync: vi.fn(), patch: vi.fn((..._args: unknown[]) => false), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(), setHovered: vi.fn(() => false),
+  notReady: new Set<string>(), camera: vi.fn(), sync: vi.fn(), patch: vi.fn((..._args: unknown[]) => false), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(), setHovered: vi.fn((_id: string | null) => false),
   setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setErasing: vi.fn(() => 1), setResultExport: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
@@ -55,6 +55,30 @@ const source = {
   getSnapshot: () => cam,
 };
 const model: GpuSceneModel = { requests: [], cards: [{ id: "a", x: 0, y: 0, w: 100, h: 100, radius: 12, border: [0, 0, 0, 0], borderWidth: 2, hidden: false, z: 0 }], lines: [], rects: [], dots: [], quads: [], undrawable: [] };
+
+it.each([0, 16])("U21d: body hover removal and first preview x=%i draw once together", async x => {
+  const store = createMovePreview(), token = {}, ref = createRef<HTMLDivElement>();
+  let held = false, hovered: string | null = null;
+  fx.setHovered.mockImplementation((id: string | null) => { const changed = id !== hovered; hovered = id; return changed; });
+  const moveDrawing = { subscribe: store.subscribe, getSnapshot: () => {
+    const point = store.getSnapshot()?.positions.a;
+    return point ? { positions: new Map([["a", point]]), geometry: { groups: new Map(), lines: [], dots: [] } } : null;
+  } };
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={model}
+    positions={new Map([["a", { x: 0, y: 0 }]])} moveDrawing={moveDrawing} bodyMoving={() => held} interacting={() => held}
+    unified hiddenId={null} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  await frameAt(2000);
+  act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 30, bubbles: true })));
+  expect(hovered).toBe("a");
+  held = true; act(() => store.begin(token)); const before = fx.draws;
+  fx.setPositions.mockReturnValue(x ? 1 : 0); fx.setGroups.mockReturnValue(0);
+  fx.setConnections.mockReturnValue({ lineUploads: 0, lineUploadBytes: 0, dotUploads: 0, dotUploadBytes: 0 });
+  act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { clientX: 34, clientY: 32, buttons: 1, bubbles: true })));
+  expect.soft(fx.draws).toBe(before); expect.soft(hovered).toBe("a");
+  act(() => store.update(token, { a: { x, y: 0 } }, {}));
+  expect(hovered).toBeNull(); expect(fx.draws).toBe(before + 1);
+  await frameAt(2016); expect(fx.draws).toBe(before + 1);
+});
 
 it("U18 2차: 이동 rect는 30걸음 재측정 0, 스크롤·크기·줌 뒤 첫 읽기만 재측정한다", () => {
   const read = vi.spyOn(host, "getBoundingClientRect");
@@ -145,6 +169,8 @@ beforeEach(() => {
   now = 1000;
   Object.assign(fx, { samples: Array(30).fill(2), timing: null, destroyed: 0, draws: 0, timed: 0, hidden: [] });
   fx.notReady.clear(); fx.patch.mockReturnValue(false);
+  fx.setHovered.mockReturnValue(false); fx.setPositions.mockReturnValue(1); fx.setGroups.mockReturnValue(1);
+  fx.setConnections.mockReturnValue({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 });
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
   vi.stubGlobal("cancelAnimationFrame", () => {});
   vi.spyOn(performance, "now").mockImplementation(() => now);

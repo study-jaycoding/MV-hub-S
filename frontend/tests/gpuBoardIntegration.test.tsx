@@ -3138,7 +3138,10 @@ it.each([false, true])("U14 content-only commits preserve minimap geometry in bo
 
 it.each(["drop", "Escape", "middle-Escape"])("U21: hovered single-card 30 moves, %s and Undo/Redo match DOM", async ending => {
   const results: unknown[] = [];
+  let clock = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
   for (const gpu of [false, true]) {
+    clock = 1000;
     localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
     await show(cards3, "u21-warm", {
       edges: [{ id: "ab", from: "a", to: "b" }], groups: [{ id: "g", name: "g", cardIds: ["a", "b"] }],
@@ -3160,6 +3163,7 @@ it.each(["drop", "Escape", "middle-Escape"])("U21: hovered single-card 30 moves,
     }
     let renders = 0;
     for (let step = 1; step <= 30; step++) {
+      clock += 16; // 같은 입력 속도로 그룹 이탈을 비교한다. 시험 실행 시간이 속도가 되면 안 된다.
       await bodyEvent(window, "mousemove", { clientX: 30 + step * 4, clientY: 30 + step * 2 }); await flush();
       expect(onChange).not.toHaveBeenCalled();
       if (gpu) {
@@ -3263,4 +3267,27 @@ it("U21c: claiming hovered text reuses the start rectangle without rendering or 
   expect(fixture.props!.positions!.get("a")).toEqual({ x: 110, y: 66 });
   await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
   expect(onChange).toHaveBeenCalledTimes(1); off();
+});
+
+it("U21d: first movement batches DOM handoff and reuses the projection across a state render", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const extra = { edges: [{ id: "ab", from: "a", to: "b" }], groups: [] };
+  await show(cards3, "u21d-first", extra); await flush(); await atlasReady();
+  await act(async () => fixture.props!.onHover("a")); await flush();
+  const target = host.querySelector<HTMLElement>('[data-id="a"] .scene-textview-inline')!;
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown");
+  vi.mocked(buildEdgeGeometry).mockClear();
+  await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 });
+  await act(async () => {
+    const due = [...frames.values()]; frames.clear(); due.forEach(callback => callback(0));
+    // GPU masking and DOM removal commit together, without a nested synchronous React commit.
+    expect.soft(target.isConnected).toBe(true);
+  });
+  await flush(); expect(target.isConnected).toBe(false);
+  expect(vi.mocked(buildEdgeGeometry).mock.calls.filter(([input]) => input.cardsById.get("a")?.x === 110)).toHaveLength(1);
+  const display = fixture.props!.moveDrawing!.getSnapshot()!;
+  await show(cards3, "u21d-first", extra); await flush();
+  expect(fixture.props!.moveDrawing!.getSnapshot()).toBe(display);
+  await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
+  expect(onChange).toHaveBeenCalledTimes(1);
 });
