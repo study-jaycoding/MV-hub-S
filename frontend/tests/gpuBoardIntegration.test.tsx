@@ -31,8 +31,16 @@ import { parseComfyWorkflow } from "../src/lib/comfyWorkflow";
 import { driveTextParams } from "../src/lib/sceneComfyInputs";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
+  holdMeasurements: false, measurement: null as null | Parameters<typeof import("../src/features/canvas/gpu/GpuMeasure").GpuMeasure>[0],
   acknowledge: vi.fn(), moveWrites: vi.fn(), groupMoveWrites: vi.fn(), renders: 0, builds: vi.fn(), uploads: vi.fn(), preview: vi.fn(),
   props: null as null | GpuBoardProps, boxes: [] as readonly UnifiedBox[], hit: null as null | ((x: number, y: number) => UnifiedHit | null) }));
+vi.mock("../src/features/canvas/gpu/GpuMeasure", async original => {
+  const real = await original<typeof import("../src/features/canvas/gpu/GpuMeasure")>();
+  return { ...real, GpuMeasure: (props: Parameters<typeof real.GpuMeasure>[0]) => {
+    fixture.measurement = props;
+    return fixture.holdMeasurements ? null : <real.GpuMeasure {...props} />;
+  } };
+});
 vi.mock("../src/features/canvas/movePreview", async original => {
   const real = await original<typeof import("../src/features/canvas/movePreview")>();
   return { ...real, createMovePreview: () => {
@@ -147,6 +155,7 @@ beforeEach(() => {
   fixture.models = [];
   fixture.probe = 1;
   fixture.hold = null;
+  fixture.holdMeasurements = false; fixture.measurement = null;
   fixture.mounts = 0;
   fixture.data = {
     genData: {}, genDataRef: { current: {} }, setGenData: noop, missingIds: new Set(), disabledIds: new Set(), refParents: {},
@@ -245,6 +254,49 @@ it.each(["dom", "gpu-only", "unified"])("U7 cached display preserves position or
   const changed = crossed.map(card => card.id === "a" ? { ...card, text: "new" } : card);
   await show(changed, "u7-order", { edges }); await flush(); expect(displayed()).toBe("B\nnew");
   await show(changed, "u7-order", { edges: edges.slice(0, 1) }); await flush(); expect(displayed()).toBe("new");
+});
+
+it.each([false, true])("U18-6 DOM Comfy display follows new source text in the same render (chain=%s)", async chain => {
+  const cards: SceneCard[] = [
+    { ...textCard("source", 0, 0), kind: "text", text: "before" },
+    { ...textCard("middle", 300, 0), kind: "text", text: "" },
+    { ...textCard("comfy", 600, 0), kind: "comfy", comfyCfg: {
+      content: JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "base" } } }),
+      paramValues: { "1|text": "base" }, params: [{ key: "1|text", label: "Text", type: "text" }],
+    } },
+  ];
+  const edges = chain ? [{ id: "sm", from: "source", to: "middle" }, { id: "mc", from: "middle", to: "comfy" }]
+    : [{ id: "sc", from: "source", to: "comfy" }];
+  await show(cards, "u18-6-value", { edges }); await flush();
+  const value = (map: ReadonlyMap<string, SceneCard>) => map.get("comfy")!.comfyCfg!.paramValues!["1|text"];
+  expect(value(vi.mocked(buildEdgeGeometry).mock.calls.at(-1)![0].cardsById)).toBe("before");
+  vi.mocked(buildEdgeGeometry).mockClear();
+  await show(cards.map(card => card.id === "source" ? { ...card, text: "새 글" } : card), "u18-6-value", { edges });
+  // Inspect every render, before advancing frames: no intermediate new-source/old-display pair.
+  const maps = vi.mocked(buildEdgeGeometry).mock.calls.map(([input]) => input.cardsById).filter(map => map.get("source")!.text === "새 글");
+  expect(maps.length).toBeGreaterThan(0);
+  for (const map of maps) expect(value(map)).toBe("새 글");
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it.each(["memo", "table"] as const)("U18-6 same-size GPU measurement releases offscreen %s without another render", async kind => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  fixture.hold = "preparing"; fixture.holdMeasurements = true;
+  const card: SceneCard = { ...textCard("far", 20000, 0), kind,
+    ...(kind === "table" ? { table: { rows: [36], cols: [100], cells: [["before"]] } } : { text: "before" }) };
+  await show([textCard("near", 0, 0), card], "u18-6-cull"); await flush();
+  const changed = kind === "table" ? { ...card, table: { ...card.table!, cells: [["after"]] } } : { ...card, text: "after" };
+  await show([textCard("near", 0, 0), changed], "u18-6-cull"); await flush();
+  expect(host.querySelector('.scene-card[data-id="far"]')).not.toBeNull();
+  const measure = fixture.measurement!, item = measure.items.find(item => item.id === "far")!;
+  expect(item).toBeDefined();
+  const before = fixture.renders;
+  await act(async () => measure.onMeasured(measure.sceneId, [{ id: item.id, sig: item.sig, h: 130, w: item.width ?? 152 }], true));
+  expect(host.querySelector('.scene-card[data-id="far"]')).toBeNull();
+  expect(fixture.measurement!.items.some(item => item.id === "far")).toBe(false);
+  expect(fixture.renders - before).toBe(1);
+  await flush(); expect(fixture.renders - before).toBe(1);
+  expect(onChange).not.toHaveBeenCalled();
 });
 
 it.each(["resize", "table", "connect", "cut"])("U8 local %s keeps unrelated Comfy builds and measurement cached", async operation => {

@@ -3954,7 +3954,7 @@ export function SceneBoard({
     }
     return ids;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, editTextId, comfyWaitingIds, draggingIds, cards, heightTick]);
+  }, [selected, editTextId, comfyWaitingIds, draggingIds, cards, heightTick, gpuMeasurementTick]);
   // 실제 렌더 대상 — 플래그 off/뷰포트 미측정이면 전체(visibleCards). on 이면 뷰포트+마진 교차 || keepIds.
   // 확장 뷰포트(뷰포트 ± 마진) — 카드·연결선 컬링이 공유하는 단 하나의 기준 사각형. 컬링 꺼졌거나
   // 뷰포트 미측정이면 null → 전부 렌더(무동작). viewRect 는 팬/줌 시 rAF 로, 네 변 중 하나가 SCENE_CULL_REFRESH_DISTANCE 넘게 움직일 때만 갱신됨.
@@ -4712,8 +4712,11 @@ export function SceneBoard({
     const out: GpuMeasureItem[] = [];
     for (const card of gpuAppearance.visible) {
       const sig = gpuMeasureSignature(card, gpuMeasureContext);
-      if (sig === null || (measuredSigRef.current[card.id] === sig
-        && (boardHasReadBody(card.kind) || gpuMeasurementsRef.current.values.get(card.id)?.sig === sig))) continue;
+      // memo/table의 컬링 지문은 DOM 형식, GPU의 폭·문맥 포함 지문은 측정 결과에 보존한다.
+      if (sig === null || (unifiedEnabled && (card.kind === "memo" || card.kind === "table")
+        ? gpuMeasurementsRef.current.values.get(card.id)?.sig === sig
+        : measuredSigRef.current[card.id] === sig
+          && (boardHasReadBody(card.kind) || gpuMeasurementsRef.current.values.get(card.id)?.sig === sig))) continue;
       const cached = byId.get(card.id);
       const item = cached?.sig === sig ? cached : createGpuMeasureItem(card, gpuMeasureContext);
       if (item) out.push(item);
@@ -4732,7 +4735,7 @@ export function SceneBoard({
       const card = cardsById.get(r.id);
       if (!card || gpuMeasureSignature(card, gpuMeasureContext) !== r.sig) continue;
       gpuMeasurementsRef.current.values.set(r.id, r);
-      measuredSigRef.current[r.id] = r.sig;
+      measuredSigRef.current[r.id] = unifiedEnabled && (card.kind === "memo" || card.kind === "table") ? measureSig(card) : r.sig;
       if (!r.h) continue; // 0 은 못 잰 것 — 옛 크기를 둔다(지문은 적어 같은 카드를 다시 고르지 않는다)
       if (heightsRef.current[r.id] !== r.h || gpuMeasuresWidth(card.kind) && widthsRef.current[r.id] !== r.w)
         gpuMeasuredSizeChanged.current = true;
