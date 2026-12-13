@@ -219,7 +219,7 @@ it.each([1, 2, 8, 9])("U17/U21 이동 대상 %i장: 새 승격 또는 이미 붙
   const card = host.querySelector<HTMLElement>('.scene-card[data-id="a"]')!;
   fire(card, "pointerdown");
   fire(count > 1 ? board() : card, "mousedown");
-  expect(api.ids.size).toBe(0);
+  expect(api.ids.size).toBe(count === 1 ? 1 : 0); // U21b keeps the hovered card until the first preview.
   expect(calls.body).toHaveBeenCalledTimes(1);
 });
 

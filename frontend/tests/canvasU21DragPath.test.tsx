@@ -67,10 +67,10 @@ it.each([{}, { ctrlKey: true }, { shiftKey: true }])("U21: 호버 자식은 mous
   const down = fire(target, "mousedown", modifiers);
   expect(started.mock.calls).toEqual([["a", true, true, !!modifiers.ctrlKey, !!modifiers.shiftKey]]);
   expect(down.defaultPrevented).toBe(true); expect(native).not.toHaveBeenCalled();
-  expect(target.isConnected).toBe(false); expect(document.activeElement).toBe(board());
+  expect(target.isConnected).toBe(true); expect(document.activeElement).toBe(board());
   expect(window.__mvhubUnifiedProbe).toMatchObject({ gpuBody: 1, geometry: 1, native: 0, forwarded: 0, duplicates: 0 });
   fire(board(), "click"); expect(clicked).not.toHaveBeenCalled();
-  fire(board(), "dblclick", { detail: 2 }); expect(doubled).toHaveBeenCalledTimes(1);
+  fire(target, "dblclick", { detail: 2 }); expect(doubled).toHaveBeenCalledTimes(1);
 });
 
 it.each(["focus", "composition", "scroll", "popup", "dialog", "pinned", "model", "unready", "locked", "deleted", "multiple", "blocked"])(
@@ -105,4 +105,12 @@ it("U21: 본문 밖 단추는 호버 후에도 원래 mousedown을 받는다", (
   hover(); const button = host.querySelector("button")!;
   fire(button, "pointerdown"); fire(button, "mousedown");
   expect(native).toHaveBeenCalledTimes(1); expect(started).not.toHaveBeenCalled(); expect(button.isConnected).toBe(true);
+});
+
+it("U21b: a click leaves the hovered DOM attached after the press expires", () => {
+  const target = hover();
+  fire(target, "pointerdown"); fire(target, "mousedown"); fire(window, "mouseup", { buttons: 0 });
+  fire(target, "click"); act(() => vi.runOnlyPendingTimers()); frame();
+  expect(target.isConnected).toBe(true); expect(api.ids.has("a")).toBe(true);
+  expect(started).toHaveBeenCalledTimes(1); expect(native).not.toHaveBeenCalled();
 });

@@ -13,6 +13,7 @@ export interface MovePreviewSnapshot {
 export function createMovePreview() {
   type DocumentArrays = { cards: SceneCard[]; groups: SceneGroup[] };
   let snapshot: MovePreviewSnapshot | null = null;
+  let owner: object | null = null;
   let observed: DocumentArrays | null = null;
   let pending: DocumentArrays & { token: object; before: DocumentArrays | null } | null = null;
   const listeners = new Set<() => void>();
@@ -21,16 +22,20 @@ export function createMovePreview() {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     begin(token: object) {
+      owner = token;
       pending = null;
-      snapshot = { token, positions: {}, rects: {}, ejected: new Set() };
-      notify();
+      const visible = snapshot !== null;
+      snapshot = null;
+      if (visible) notify();
     },
     update(token: object, positions: MovePreviewSnapshot["positions"], rects: MovePreviewSnapshot["rects"], ejected = snapshot?.ejected ?? new Set<string>()) {
-      if (snapshot?.token !== token) return;
+      if (owner !== token) return;
       snapshot = { token, positions: { ...positions }, rects: { ...rects }, ejected };
       notify();
     },
     close(token: object, cards: SceneCard[], groups: SceneGroup[]) {
+      if (owner !== token) return;
+      owner = null;
       if (snapshot?.token === token) pending = { token, cards, groups, before: observed };
     },
     acknowledge(cards: SceneCard[], groups: SceneGroup[]) {
@@ -42,7 +47,7 @@ export function createMovePreview() {
         snapshot = null; pending = null; notify();
       }
     },
-    clear() { snapshot = null; pending = null; notify(); },
+    clear() { const visible = snapshot !== null; owner = null; snapshot = null; pending = null; if (visible) notify(); },
   };
 }
 export type MovePreview = ReturnType<typeof createMovePreview>;

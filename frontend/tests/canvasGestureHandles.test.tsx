@@ -20,6 +20,36 @@ let activeRef: { current: CanvasGestureActive | null };
 let history: ReturnType<typeof useSceneHistory>, gestures: CanvasGestures;
 let alive: boolean;
 const saved = vi.fn();
+it.each(["finish", "cancel"])("U21b: no movement means no preview notification (%s)", ending => {
+  const preview = createMovePreview(), notify = vi.fn();
+  preview.subscribe(notify);
+  const move = gestures.beginCardMove(["a"], [], preview);
+  expect(preview.getSnapshot()).toBeNull(); expect(notify).not.toHaveBeenCalled();
+  if (ending === "finish") move.finish(); else move.cancel();
+  preview.acknowledge(cardsRef.current, groupsRef.current);
+  expect(notify).not.toHaveBeenCalled(); expect(saved).not.toHaveBeenCalled();
+});
+
+it.each(["same", "lock", "delete", "group"])("U21b: finish reuses only the unchanged preview (%s)", change => {
+  const preview = createMovePreview(), notify = vi.fn();
+  preview.subscribe(notify);
+  const move = gestures.beginCardMove(["a"], [], preview);
+  move.preview({ positions: { a: { x: 88, y: 22 } } });
+  const last = preview.getSnapshot(); notify.mockClear();
+  if (change === "lock") groupsRef.current = [{ id: "lock", name: "lock", cardIds: ["a"], locked: true }];
+  if (change === "delete") cardsRef.current = cardsRef.current.filter(card => card.id !== "a");
+  if (change === "group") groupsRef.current = [{ id: "g", name: "new", cardIds: ["a"] }];
+  move.finish();
+  if (change === "same") {
+    expect(notify).not.toHaveBeenCalled(); expect(preview.getSnapshot()).toBe(last);
+  } else {
+    expect(notify).toHaveBeenCalledTimes(1); expect(preview.getSnapshot()).not.toBe(last);
+    if (change !== "group") expect(preview.getSnapshot()?.positions.a).toBeUndefined();
+  }
+  preview.acknowledge(cardsRef.current, groupsRef.current);
+  expect(preview.getSnapshot()).toBeNull();
+});
+
 it("U18: GPU 30걸음은 문서를 쓰지 않고 놓을 때 한 번, DOM과 같은 좌표·Undo·Redo", () => {
   const preview = createMovePreview(), write = vi.fn(setCards), writeGroup = vi.fn(setGroups);
   const gpu = createCanvasGestures({ cardsRef, edgesRef, groupsRef, setCards: write, setGroups: writeGroup, history,

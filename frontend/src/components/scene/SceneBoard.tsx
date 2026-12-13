@@ -3463,6 +3463,7 @@ export function SceneBoard({
   const moveBoxes = useMemo(() => ({ subscribe: moveDrawing.subscribe, getSnapshot: () => moveDrawing.getSnapshot()?.boxes ?? null }), [moveDrawing]);
   const beginCardMove = useSceneCardMove({
     getMovePreview: () => unifiedView && gpuBodyMoveRef.current ? canvasSession.movePreview : undefined,
+    onMoveStart: () => unified.startBodyMove(),
     contentOffset: unifiedEnabled ? contentOffset : undefined,
     canvasRef, layerMoveRef, setMoveOrigins, toCanvas: unifiedEnabled ? toMoveCanvas : toCanvas, cardsRef, groupsRef,
     selectedRef, selectedGroupIdsRef, groupFrames: currentGroupFrames, zoomRef, scrollRef,
@@ -4933,13 +4934,26 @@ export function SceneBoard({
     unifiedBoxCache.current = { base: unifiedBaseBoxes, boxes };
     return boxes;
   }, [unifiedBaseBoxes, gpuPositions, cardsById]);
-  const moveCache = useRef<{ snapshot: MovePreviewSnapshot; context: object; display: MoveDisplay; edges: EdgeGeometry; connections: ReturnType<typeof buildGpuConnections> } | null>(null);
+  const moveCache = useRef<{ snapshot: MovePreviewSnapshot; context: object; basis: object; display: MoveDisplay; edges: EdgeGeometry; connections: ReturnType<typeof buildGpuConnections> } | null>(null);
   const baseGroupViews = useMemo(() => unifiedView ? new Map(groupViews.map(view => [view.g.id, view])) : null, [unifiedView, groupViews]);
   const moveContext = {}; // render-time changes invalidate the projection; pointer moves do not render this component.
+  const moveTraceKey = unifiedView ? JSON.stringify(wireTrace) : "";
+  const moveBasis = useMemo(() => ({}), [unifiedView, gpuModel, gpuBuildContext, gpuAppearance, groups, edges,
+    spot, moveTraceKey, selected, unifiedBaseBoxes, genData, heightTick, cardScale, cardShape, canvasMediaRatios]);
   moveProjection.current = () => {
     const snapshot = canvasSession.movePreview.getSnapshot();
     if (!unifiedView || !snapshot || !gpuModel || !gpuPositions) return null;
     if (moveCache.current?.snapshot === snapshot && moveCache.current.context === moveContext) return moveCache.current.display;
+    const cached = moveCache.current;
+    // 확정 위치와 마지막 그림이 같고 모습·연결·그룹이 그대로일 때만 재사용한다.
+    if (cached?.snapshot === snapshot && cached.basis === moveBasis && gpuPositions.size === cached.display.positions.size
+      && [...gpuPositions].every(([id, point]) => {
+        const previous = cached.display.positions.get(id);
+        return previous?.x === point.x && previous.y === point.y;
+      })) {
+      cached.context = moveContext;
+      return cached.display;
+    }
     const movingCards = new Map(displayCardsById);
     for (const [id, point] of Object.entries(snapshot.positions)) {
       const card = movingCards.get(id);
@@ -5007,7 +5021,7 @@ export function SceneBoard({
     });
     const display: MoveDisplay = { positions, changedPositions, geometry: { ...connections, groups: groupBoxes }, boxes, groupBoxes,
       minimap: { boxes: miniBoxes, groups: miniGroups, bounds }, lines };
-    moveCache.current = { snapshot, context: moveContext, display, edges: geometry, connections };
+    moveCache.current = { snapshot, context: moveContext, basis: moveBasis, display, edges: geometry, connections };
     return display;
   };
   useLayoutEffect(() => {
@@ -5030,8 +5044,8 @@ export function SceneBoard({
   useLayoutEffect(() => {
     // Resource failure/flag-off ends the held GPU gesture before the DOM fallback paints.
     if (!unifiedView) {
-      if (!canvasSession.movePreview.getSnapshot()) return;
       if (gpuBodyMoveRef.current) settleDrag();
+      if (!canvasSession.movePreview.getSnapshot()) return;
     }
     canvasSession.movePreview.acknowledge(cards, groups);
   });

@@ -32,7 +32,7 @@ import { driveTextParams } from "../src/lib/sceneComfyInputs";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
   holdMeasurements: false, measurement: null as null | Parameters<typeof import("../src/features/canvas/gpu/GpuMeasure").GpuMeasure>[0],
-  acknowledge: vi.fn(), moveWrites: vi.fn(), groupMoveWrites: vi.fn(), renders: 0, builds: vi.fn(), uploads: vi.fn(), preview: vi.fn(),
+  acknowledge: vi.fn(), moveReads: vi.fn(), moveWrites: vi.fn(), groupMoveWrites: vi.fn(), renders: 0, builds: vi.fn(), uploads: vi.fn(), preview: vi.fn(),
   props: null as null | GpuBoardProps, boxes: [] as readonly UnifiedBox[], hit: null as null | ((x: number, y: number) => UnifiedHit | null) }));
 vi.mock("../src/features/canvas/gpu/GpuMeasure", async original => {
   const real = await original<typeof import("../src/features/canvas/gpu/GpuMeasure")>();
@@ -45,7 +45,11 @@ vi.mock("../src/features/canvas/movePreview", async original => {
   const real = await original<typeof import("../src/features/canvas/movePreview")>();
   return { ...real, createMovePreview: () => {
     const store = real.createMovePreview();
-    return { ...store, acknowledge: (...args: Parameters<typeof store.acknowledge>) => { fixture.acknowledge(); store.acknowledge(...args); } };
+    return { ...store, acknowledge: (...args: Parameters<typeof store.acknowledge>) => {
+      fixture.acknowledge();
+      if (store.getSnapshot()) fixture.moveReads(fixture.props?.moveDrawing?.getSnapshot());
+      store.acknowledge(...args);
+    } };
   } };
 });
 vi.mock("../src/features/canvas/gestures", async original => {
@@ -3136,7 +3140,9 @@ it.each(["drop", "Escape", "middle-Escape"])("U21: hovered single-card 30 moves,
   const results: unknown[] = [];
   for (const gpu of [false, true]) {
     localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
-    await show(cards3, "u21-warm"); await flush();
+    await show(cards3, "u21-warm", {
+      edges: [{ id: "ab", from: "a", to: "b" }], groups: [{ id: "g", name: "g", cardIds: ["a", "b"] }],
+    }); await flush();
     if (gpu) {
       await act(async () => saveGpuBoard(true)); await flush(); await atlasReady();
       await act(async () => fixture.props!.onHover("a")); await flush();
@@ -3146,12 +3152,18 @@ it.each(["drop", "Escape", "middle-Escape"])("U21: hovered single-card 30 moves,
     await bodyEvent(target, "pointerdown"); await flush(); expect(target.isConnected).toBe(true);
     onChange.mockClear(); fixture.moveWrites.mockClear();
     await bodyEvent(target, "mousedown"); await flush();
-    if (gpu) { expect(target.isConnected).toBe(false); expect(window.__mvhubUnifiedProbe?.gpuBody).toBe(1); }
+    if (gpu) {
+      expect(target.isConnected).toBe(true); expect(window.__mvhubUnifiedProbe?.gpuBody).toBe(1);
+      expect(fixture.props!.moveDrawing!.getSnapshot()).toBeNull();
+      await bodyEvent(window, "mousemove", { clientX: 32, clientY: 31 }); await flush();
+      expect(target.isConnected).toBe(true); expect(fixture.props!.moveDrawing!.getSnapshot()).toBeNull();
+    }
     let renders = 0;
     for (let step = 1; step <= 30; step++) {
       await bodyEvent(window, "mousemove", { clientX: 30 + step * 4, clientY: 30 + step * 2 }); await flush();
       expect(onChange).not.toHaveBeenCalled();
       if (gpu) {
+        expect(target.isConnected).toBe(false);
         expect(fixture.moveWrites).not.toHaveBeenCalled();
         if (step === 1) renders = fixture.renders; else expect(fixture.renders).toBe(renders);
       }
@@ -3161,9 +3173,15 @@ it.each(["drop", "Escape", "middle-Escape"])("U21: hovered single-card 30 moves,
       await act(async () => { actionRef.current!.commitDocument({ type: "setNodeColor", cardId: "a", color: "red" } as never); });
       await flush(); expect(onChange).toHaveBeenCalledTimes(1);
     }
+    const lastDisplay = gpu ? fixture.props!.moveDrawing!.getSnapshot() : null;
+    fixture.moveReads.mockClear();
     if (ending !== "drop") await key("Escape");
     else await bodyEvent(window, "mouseup", { clientX: 150, clientY: 90, buttons: 0 });
     await flush();
+    if (gpu && ending === "drop") {
+      expect(fixture.moveReads).toHaveBeenCalled();
+      expect(fixture.moveReads.mock.calls.every(([display]) => display === lastDisplay)).toBe(true);
+    }
     if (ending === "drop") { expect(onChange).toHaveBeenCalledTimes(1); if (gpu) expect(fixture.moveWrites).toHaveBeenCalledTimes(1); }
     const saved = [...onChange.mock.calls];
     const selected = actionRef.current!.selection();
@@ -3174,4 +3192,52 @@ it.each(["drop", "Escape", "middle-Escape"])("U21: hovered single-card 30 moves,
     if (!gpu) { act(() => root.unmount()); root = createRoot(host); onChange.mockClear(); }
   }
   expect(results[1]).toEqual(results[0]);
+});
+
+it.each(["lock", "remote", "composition", "off", "scene"])("U21b: %s before the first movement preserves the held contract", async change => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3, "u21b-arm"); await flush(); await atlasReady();
+  await act(async () => fixture.props!.onHover("a")); await flush();
+  const target = host.querySelector<HTMLElement>('[data-id="a"] .scene-textview-inline')!;
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown"); await flush();
+  expect(target.isConnected).toBe(true); expect(fixture.props!.moveDrawing!.getSnapshot()).toBeNull();
+  if (change === "lock") await show(cards3, "u21b-arm", { groups: [{ id: "lock", name: "locked", cardIds: ["a"], locked: true }] });
+  if (change === "remote") await show(cards3.map(card => card.id === "a" ? { ...card, text: "remote" } : card), "u21b-arm");
+  if (change === "composition") await act(async () => target.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+  if (change === "off") await act(async () => saveGpuBoard(false));
+  if (change === "scene") await show([textCard("next", 900, 0)], "next");
+  await flush();
+  if (change === "remote") await atlasReady();
+  await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
+  await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
+  if (change === "remote") {
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0].cards[0]).toMatchObject({ text: "remote", x: 110, y: 66 });
+  } else expect(onChange).not.toHaveBeenCalled();
+  if (change === "composition") expect(target.isConnected).toBe(true);
+});
+
+it.each(["content", "size", "edge", "group", "position"])("U21b: projection reuse rejects a concurrent %s change", async change => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const edge = { id: "ab", from: "a", to: "b" };
+  await show(cards3, "u21b-geometry", { edges: [edge] }); await flush(); await atlasReady();
+  await act(async () => fixture.props!.onHover("a")); await flush();
+  const target = host.querySelector<HTMLElement>('[data-id="a"] .scene-textview-inline')!;
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown");
+  await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
+  const previous = fixture.props!.moveDrawing!.getSnapshot()!;
+  const cards = cards3.map(card => card.id !== "b" ? card : { ...card,
+    ...(change === "content" ? { text: "new content" } : change === "size" ? { w: 400 } : change === "position" ? { x: 800 } : {}) });
+  await show(cards, "u21b-geometry", {
+    edges: change === "edge" ? [{ ...edge, to: "c" }] : [edge],
+    groups: change === "group" ? [{ id: "new", name: "new", cardIds: ["b", "c"] }] : [],
+  }); await flush();
+  const next = fixture.props!.moveDrawing!.getSnapshot()!;
+  expect(next).not.toBeNull(); expect(next).not.toBe(previous);
+  if (change === "group") expect(next.geometry.groups.has("new")).toBe(true);
+  if (change === "position") expect(next.positions.get("b")!.x).toBe(800);
+  if (change === "size") expect(next.boxes.find(box => box.id === "b")!.w).not.toBe(previous.boxes.find(box => box.id === "b")!.w);
+  if (change === "edge") expect(next.lines).not.toEqual(previous.lines);
+  await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
+  expect(onChange).toHaveBeenCalledTimes(1);
 });

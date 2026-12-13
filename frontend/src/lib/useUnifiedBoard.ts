@@ -45,7 +45,7 @@ interface Options {
   popupOpen: () => boolean;
   startGeometry: (hit: UnifiedHit, event: ReactMouseEvent, target: HTMLElement) => void;
   cancelGesture: () => boolean | void;
-  gpuBody?: (hit: UnifiedHit, event: ReactPointerEvent | ReactMouseEvent) => readonly string[] | null;
+  gpuBody?: (hit: UnifiedHit, event: Pick<ReactMouseEvent, "clientX" | "clientY" | "target">) => readonly string[] | null;
   startBody?: (id: string, event: ReactMouseEvent) => void;
 }
 
@@ -67,9 +67,6 @@ export function useUnifiedBoard(options: Options) {
   const stack = useMemo(() => options.enabled ? createUnifiedStack(options.boxes) : emptyStack, [members.current, options.enabled]);
   stack.update(options.moveBoxes?.getSnapshot() ?? options.boxes, state.current.previewOrder);
   const stackRef = useRef(stack); stackRef.current = stack;
-  useLayoutEffect(() => options.moveBoxes?.subscribe(() => {
-    stackRef.current.update(latest.current.moveBoxes?.getSnapshot() ?? latest.current.boxes, state.current.previewOrder);
-  }), [options.moveBoxes]);
   const mountedRef = useRef<ReadonlySet<string>>(new Set());
   const cardAt = (target: EventTarget | null) => target instanceof Element ? target.closest<HTMLElement>(".scene-card[data-id]")?.dataset.id ?? null : null;
 
@@ -97,6 +94,7 @@ export function useUnifiedBoard(options: Options) {
       s.group = false; s.hover = null; s.moving.clear();
       o.cancelGesture();
     }
+    if (s.press?.retainBody) reasons.add(s.press.cardId);
     for (const id of mountedRef.current) if (!reasons.has(id) && !(s.readyModel === o.model && s.ready(id))) reasons.add(id);
     const next = stackRef.current(reasons, s.hover);
     if (s.hover && !s.press?.gpuBody && !s.group && !next.has(s.hover)) {
@@ -111,6 +109,16 @@ export function useUnifiedBoard(options: Options) {
       store.publish(next);
     }
   }, [store]);
+
+  useLayoutEffect(() => options.moveBoxes?.subscribe(() => {
+    const boxes = latest.current.moveBoxes?.getSnapshot();
+    const s = state.current;
+    stackRef.current.update(boxes ?? latest.current.boxes, s.previewOrder);
+    if (boxes && s.press?.retainBody) {
+      s.press.retainBody = false; s.hover = null; s.popup = null;
+      flushSync(reconcile);
+    }
+  }), [options.moveBoxes, reconcile]);
 
   const schedule = useCallback(() => {
     if (state.current.raf || !latest.current.enabled) return;
@@ -233,7 +241,7 @@ export function useUnifiedBoard(options: Options) {
     };
   }, [options.enabled, options.boardRef, cancel, schedule, reconcile]);
 
-  const readyBodyTargets = (o: Options, hit: UnifiedHit, event: ReactPointerEvent | ReactMouseEvent) => {
+  const readyBodyTargets = (o: Options, hit: UnifiedHit, event: Pick<ReactMouseEvent, "clientX" | "clientY" | "target">) => {
     const s = state.current;
     const targets = hit.part === "card" && o.startBody ? o.gpuBody?.(hit, event) : null;
     return targets?.length && !o.blocked() && !o.pinned.size && !s.composition && !s.scroll.size && !o.popupOpen()
@@ -314,11 +322,10 @@ export function useUnifiedBoard(options: Options) {
       e.preventDefault(); e.stopPropagation();
       if (claimUnifiedPress(p, s.generation, "geometry", probe.current)) {
         if (pendingTargets) {
-          p.gpuBody = true; s.hover = null; s.popup = null; s.moving = new Set(pendingTargets);
+          p.gpuBody = true; p.retainBody = true; s.moving = new Set(pendingTargets);
         }
         probe.current.gpuBody = (probe.current.gpuBody ?? 0) + 1;
         o.startBody?.(p.cardId, e);
-        if (pendingTargets && mountedRef.current.size) flushSync(reconcile);
       }
       return true;
     }
@@ -345,6 +352,7 @@ export function useUnifiedBoard(options: Options) {
     const s = state.current, p = s.press;
     if (!latest.current.enabled || s.forwarding || !p || e.detail === 0 || p.generation !== s.generation || p.cancelled) return false;
     if (p.gpuBody) {
+      if (p.retainBody && e.type === "dblclick" && cardAt(e.target) === p.cardId) return false;
       if (e.type === "dblclick") {
         s.force = p.cardId;
         try { flushSync(reconcile); } finally { s.force = null; }
@@ -394,6 +402,14 @@ export function useUnifiedBoard(options: Options) {
   };
 
   return { store, committed, get ids() { return store.getSnapshot(); }, hover, onAtlasFrame, pointerDown, pointerUp, mouseDown, click, contextMenu, cancel,
+    startBodyMove() {
+      const o = latest.current, p = state.current.press;
+      if (!p?.retainBody) return true;
+      const targets = p.target?.isConnected ? readyBodyTargets(o, { id: p.cardId, part: "card" },
+        { target: p.target, clientX: p.x, clientY: p.y }) : null;
+      if (targets?.length === 1 && targets[0] === p.cardId) return true;
+      o.cancelGesture(); cancel(); return false;
+    },
     preview(order: readonly string[] | null) {
       const s = state.current, o = latest.current;
       s.previewOrder = order ? new Map(order.map((id, i) => [id, i])) : null;

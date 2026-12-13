@@ -140,6 +140,7 @@ export function startSceneResultDrag(native: SceneNativeResultDrag, drag: NonNul
 
 interface UseSceneCardMoveOptions {
   getMovePreview?: () => MovePreview | undefined;
+  onMoveStart?: () => boolean;
   contentOffset?: SceneContentOffset;
   nativeResultDrag?: SceneNativeResultDrag;
   canvasRef: { readonly current: HTMLDivElement | null };
@@ -371,6 +372,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       }
       const latest = optionsRef.current;
       if (!moved) {
+        if (latest.onMoveStart?.() === false) return;
         resultDrag = latest.nativeResultDrag?.prepare(targetIds.flatMap(id => cardsById.has(id) ? [cardsById.get(id)!] : [])) ?? null;
         latest.setDraggingIds(targetIds);
         // 좌표를 넣기 **전에** 올린다 — 보드가 이 순간 손에 든 카드(카드 속이 쥐고 있는 객체)를 기억해 둔다
@@ -420,7 +422,10 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
         return;
       }
       const result = snappedMove(dragged.x, dragged.y);
-      if (!result.changed) return;
+      if (!result.changed) {
+        if (preview && !preview.getSnapshot()) previewMove(result.dx, result.dy);
+        return;
+      }
 
       relocated = true;
       if (!preview) previewMove(result.dx, result.dy);

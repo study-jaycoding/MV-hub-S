@@ -8,6 +8,7 @@ export interface UnifiedPress {
   route: "native" | "forwarded" | "geometry" | null;
   gpuBody?: boolean;
   pendingGpuBody?: boolean;
+  retainBody?: boolean;
   delivered: boolean;
   x: number;
   y: number;

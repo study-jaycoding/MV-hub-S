@@ -123,11 +123,13 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
     let rects = Object.fromEntries(originalRects);
     let touched = false;
     const previewToken = {};
+    let publishedCards: SceneCard[] | null = null, publishedGroups: SceneGroup[] | null = null;
     const publish = (ejected?: ReadonlySet<string>) => {
       const locked = immovableSceneCardIds(cardsRef.current, groupsRef.current);
       const visible = Object.fromEntries(cardsRef.current.filter(card => origins[card.id] && !locked.has(card.id)).map(card => [card.id, positions[card.id]]));
       const frames = Object.fromEntries(groupsRef.current.filter(group => originalRects.has(group.id) && !group.locked).map(group => [group.id, rects[group.id]]));
       preview?.update(previewToken, visible, frames, ejected);
+      publishedCards = cardsRef.current; publishedGroups = groupsRef.current;
     };
     const apply = (nextPositions: Readonly<Record<string, Point>>, nextRects: Readonly<Record<string, CanvasGestureRect>>, write = true) => {
       let changedCards = false, changedGroups = false;
@@ -203,11 +205,15 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
       materialize() { if (held.current() && preview && touched) apply(positions, rects); },
       finish(drop = {}) {
         if (!held.current()) return;
+        let reusePreview = preview?.getSnapshot()?.token === previewToken
+          && cardsRef.current === publishedCards && groupsRef.current === publishedGroups;
         if (touched) {
           if (preview) {
             const next = apply(positions, rects, false);
             const groups = reassign ? reassignGroups(drop.startFrames ?? [], drop.ejected ?? new Set(), next.cards, next.groups) : next.groups;
             const cards = options.withGenerationRefs(next.cards, edgesRef.current);
+            reusePreview = reusePreview && cards.length === next.cards.length
+              && cards.every((card, i) => card === next.cards[i]) && groups === publishedGroups;
             writeCards(cards); writeGroups(groups);
             persist();
           } else {
@@ -215,7 +221,7 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
             persist(false, true);
           }
         }
-        if (preview) { publish(); preview.close(previewToken, cardsRef.current, groupsRef.current); }
+        if (preview) { if (touched && !reusePreview) publish(); preview.close(previewToken, cardsRef.current, groupsRef.current); }
         held.end();
       },
       cancel() {
@@ -224,7 +230,7 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
           apply(origins, Object.fromEntries(originalRects));
           persist(true);
         }
-        if (preview) { positions = { ...origins }; rects = Object.fromEntries(originalRects); publish(); preview.close(previewToken, cardsRef.current, groupsRef.current); }
+        if (preview) { positions = { ...origins }; rects = Object.fromEntries(originalRects); if (touched) publish(); preview.close(previewToken, cardsRef.current, groupsRef.current); }
         held.end();
       },
       rebase() {
