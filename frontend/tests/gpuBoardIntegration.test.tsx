@@ -9,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { boardMeasureSignature, buildBoardItem } from "../src/lib/boardCanvasDraw";
 import * as recentDone from "../src/lib/sceneRecentDoneStore";
-import { saveGpuBoard, saveGpuMode } from "../src/lib/theme";
+import { saveGpuBoard, saveGpuMode, setGpuModeDefaultForTest } from "../src/lib/theme";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
 import { defineBoardKind, registerBoardKind } from "../src/lib/boardDraw/registry";
@@ -2494,7 +2494,7 @@ it("설정 ▸ 화면 '캔버스 보기 모드' ON/OFF — 열린 캔버스가 �
   expect(host.querySelector(".scene-gpu-mode")?.textContent).toContain("보기 모드");
   await act(async () => saveGpuBoard(false));
   await flush();
-  expect(localStorage.getItem("mvhub.canvas.gpuBoard")).toBeNull();
+  expect(localStorage.getItem("mvhub.canvas.gpuBoard")).toBe("0");
   expect(host.querySelector(".scene-gpu-mode")).toBeNull();
   expect(phase()).toBeNull();
   expect(domCards()).toBe(3);
@@ -2511,11 +2511,26 @@ it("설정 ▸ 화면 'GPU 모드' ON/OFF — 열린 캔버스가 바로 하나�
   expect(host.querySelector(".scene-gpu-mode")).toBeNull();
   await act(async () => saveGpuMode(false));
   await flush();
-  expect(localStorage.getItem("mvhub.canvas.gpuBoard")).toBeNull();
+  expect(localStorage.getItem("mvhub.canvas.gpuBoard")).toBe("0");
   expect(localStorage.getItem("mvhub.canvas.unifiedBoard")).toBe("1");
   expect(phase()).toBeNull();
   expect(domCards()).toBe(3);
   expect(host.querySelector(".scene-gpu-mode")).toBeNull();
+});
+
+it("GPU 모드 기본 ON(Jay 12-14) — 표식 없는 PC 는 하나의 판으로 열리고, OFF 는 '0' 으로 기억해 기존 방식", async () => {
+  setGpuModeDefaultForTest(true);
+  await show(cards3);
+  await flush(); await atlasReady();
+  expect(localStorage.getItem("mvhub.canvas.gpuBoard")).toBeNull();
+  expect(phase()).toBe("gpu");
+  expect(domCards()).toBe(0);
+  expect(host.querySelector(".scene-gpu-mode")).toBeNull();
+  await act(async () => saveGpuMode(false));
+  await flush();
+  expect(localStorage.getItem("mvhub.canvas.gpuBoard")).toBe("0");
+  expect(phase()).toBeNull();
+  expect(domCards()).toBe(3);
 });
 
 it("GPU 보기에서도 같은 이름표(줌 50% = 화면 0.75배)·잠금 표식을 쓰고 개수 칩·편집은 없다", async () => {

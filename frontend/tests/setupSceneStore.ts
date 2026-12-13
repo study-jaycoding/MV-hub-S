@@ -5,7 +5,10 @@
 // (종전에는 저장소가 localStorage 라 시험이 각자 쓰는 storage mock 으로 자연히 격리됐다.)
 import { beforeEach } from "vitest";
 import { resetSceneStoreForTest } from "../src/lib/sceneStore";
+import { setGpuModeDefaultForTest } from "../src/lib/theme";
 
 beforeEach(() => {
   resetSceneStoreForTest();
+  // GPU 모드 기본 ON(12-14) 전에 쓰인 시험이 많다 — 표식 없는 시험은 옛 기본(OFF)으로. 기본 ON 은 그 시험이 켜서 본다.
+  setGpuModeDefaultForTest(false);
 });

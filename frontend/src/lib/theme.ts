@@ -188,20 +188,33 @@ export function useFolderTreeTheme(): FolderTreeTheme {
   return useSyncExternalStore(subscribeFolderTreeTheme, loadFolderTreeTheme, (): FolderTreeTheme => "base");
 }
 
-// ── 캔버스 보기 모드(GPU 판) ─────────────────────────────────────────────
-// 옛 개발 표식 키 그대로 — 콘솔로 이미 켠 PC 는 ON 으로 보인다. 기본 OFF(docs/status/캔버스_GPU보기모드_설정스위치_2026-12-11.md).
-function loadGpuBoard(): boolean {
+// ── 캔버스 GPU 모드(GPU 판) ─────────────────────────────────────────────
+// 옛 개발 표식 키 그대로. 표식이 없는 PC 는 기본 ON(Jay 12-14 "5173 확인 뒤 기본 ON"), OFF 는 "0" 으로 기억한다
+// (docs/status/캔버스_GPU모드_기본ON_2026-12-14.md).
+// 시험은 대부분 옛 기본(OFF)을 전제로 쓰였다 — vi.resetModules 로 다시 불러와도 OFF 로 시작하게 MODE 로 정한다.
+let gpuModeDefault = import.meta.env.MODE !== "test";
+
+/** 시험 전용 — 기본 ON 을 볼 시험이 켠다. tests/setupSceneStore.ts 가 시험마다 OFF 로 돌린다. */
+export function setGpuModeDefaultForTest(on: boolean): void {
+  gpuModeDefault = on;
+}
+
+function loadFlag(key: string): boolean {
   try {
-    return localStorage.getItem(STORAGE_KEYS.canvasGpuBoard) === "1";
+    const value = localStorage.getItem(key);
+    return value === null ? gpuModeDefault : value === "1";
   } catch {
     return false;
   }
 }
 
+function loadGpuBoard(): boolean {
+  return loadFlag(STORAGE_KEYS.canvasGpuBoard);
+}
+
 export function saveGpuBoard(on: boolean): void {
   try {
-    if (on) localStorage.setItem(STORAGE_KEYS.canvasGpuBoard, "1");
-    else localStorage.removeItem(STORAGE_KEYS.canvasGpuBoard);
+    localStorage.setItem(STORAGE_KEYS.canvasGpuBoard, on ? "1" : "0");
   } catch {
     /* noop */
   }
@@ -223,11 +236,7 @@ function subscribeGpuBoard(onChange: () => void): () => void {
 // 설정 ▸ 화면 'GPU 모드'(Jay 12-14) — ON = 하나의 판(두 표식), OFF = gpuBoard 만 끈다. 하나의 판 표식을 남겨야
 //  열린 캔버스가 이미 시험된 '하나의 판 끄기' 길로 한 번에 DOM 으로 돌아간다(docs/status/캔버스_GPU모드_설정_하나의판_2026-12-14.md).
 function loadUnifiedBoard(): boolean {
-  try {
-    return localStorage.getItem(STORAGE_KEYS.canvasUnifiedBoard) === "1";
-  } catch {
-    return false;
-  }
+  return loadFlag(STORAGE_KEYS.canvasUnifiedBoard);
 }
 
 function loadGpuMode(): boolean {
