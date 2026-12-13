@@ -33,7 +33,7 @@ import { driveTextParams } from "../src/lib/sceneComfyInputs";
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
   holdMeasurements: false, measurement: null as null | Parameters<typeof import("../src/features/canvas/gpu/GpuMeasure").GpuMeasure>[0],
   acknowledge: vi.fn(), moveReads: vi.fn(), moveWrites: vi.fn(), groupMoveWrites: vi.fn(), renders: 0, builds: vi.fn(), uploads: vi.fn(), preview: vi.fn(),
-  props: null as null | GpuBoardProps, boxes: [] as readonly UnifiedBox[], hit: null as null | ((x: number, y: number) => UnifiedHit | null) }));
+  props: null as null | GpuBoardProps, boxes: [] as readonly UnifiedBox[], moveBoxes: undefined as Parameters<typeof import("../src/lib/useUnifiedBoard").useUnifiedBoard>[0]["moveBoxes"], hit: null as null | ((x: number, y: number) => UnifiedHit | null) }));
 vi.mock("../src/features/canvas/gpu/GpuMeasure", async original => {
   const real = await original<typeof import("../src/features/canvas/gpu/GpuMeasure")>();
   return { ...real, GpuMeasure: (props: Parameters<typeof real.GpuMeasure>[0]) => {
@@ -62,7 +62,7 @@ vi.mock("../src/features/canvas/gestures", async original => {
 vi.mock("../src/lib/useUnifiedBoard", async original => {
   const real = await original<typeof import("../src/lib/useUnifiedBoard")>();
   return { ...real, useUnifiedBoard: (options: Parameters<typeof real.useUnifiedBoard>[0]) => {
-    fixture.boxes = options.boxes; fixture.hit = options.hit; return real.useUnifiedBoard(options);
+    fixture.boxes = options.boxes; fixture.moveBoxes = options.moveBoxes; fixture.hit = options.hit; return real.useUnifiedBoard(options);
   } };
 });
 vi.mock("../src/lib/comfyDisplayMetadata", async original => {
@@ -511,7 +511,10 @@ it("U5 2000-card drag retains untouched boxes and skips empty Comfy lookups", as
   expect(vi.mocked(updateHitIndex).mock.calls.every(call => call[1].length <= 1)).toBe(true);
   expect(fixture.builds).not.toHaveBeenCalled(); expect(fixture.uploads).not.toHaveBeenCalled();
   expect(host.querySelectorAll(".scene-card").length).toBeLessThan(10);
+  const lastDisplay = fixture.props!.moveDrawing!.getSnapshot()!, lastBoxes = fixture.moveBoxes!.getSnapshot();
   await bodyEvent(window, "mouseup", { clientX: 115, clientY: 85 }); await flush();
+  expect(fixture.props!.positions).toBe(lastDisplay.positions);
+  expect(fixture.boxes).toBe(lastBoxes);
   expect(onChange).toHaveBeenCalledTimes(1);
   const saved = onChange.mock.calls[0][0].cards;
   expect(saved.filter((card: SceneCard, i: number) => card.x !== cards[i].x || card.y !== cards[i].y)).toHaveLength(1);
@@ -3295,5 +3298,44 @@ it("U21d: first movement batches DOM handoff and reuses the projection across a 
   await show(cards3, "u21d-first", extra); await flush();
   expect(fixture.props!.moveDrawing!.getSnapshot()).toBe(display);
   await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
+  expect(onChange).toHaveBeenCalledTimes(1);
+});
+
+
+it.each([false, true])("U21f: drop reuses the last positions and boxes without another full projection (return=%s)", async returning => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3, "u21f-drop"); await flush(); await atlasReady();
+  await act(async () => fixture.props!.onHover("a")); await flush();
+  const target = host.querySelector<HTMLElement>('[data-id="a"] .scene-textview-inline')!;
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown");
+  await bodyEvent(window, "mousemove", { clientX: 100, clientY: 80 }); await flush();
+  if (returning) { await bodyEvent(window, "mousemove", { clientX: 30, clientY: 30 }); await flush(); }
+  const display = fixture.props!.moveDrawing!.getSnapshot()!, boxes = fixture.moveBoxes!.getSnapshot();
+  onChange.mockClear();
+  await bodyEvent(window, "mouseup", { clientX: returning ? 30 : 100, clientY: returning ? 30 : 80, buttons: 0 }); await flush();
+  expect(fixture.props!.moveDrawing!.getSnapshot()).toBeNull();
+  expect(fixture.props!.positions).toBe(display.positions);
+  expect(fixture.boxes).toBe(boxes);
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(fixture.props!.positions!.get("a")!.x).toBe(onChange.mock.calls[0][0].cards[0].x);
+});
+
+
+it("U21f: an unchanged received array during drag does not materialize or double the preview offset", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3, "u21f-active"); await flush(); await atlasReady();
+  await act(async () => fixture.props!.onHover("a")); await flush();
+  const target = host.querySelector<HTMLElement>('[data-id="a"] .scene-textview-inline')!;
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown");
+  await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
+  const first = fixture.props!.moveDrawing!.getSnapshot()!.positions.get("a")!;
+  await show([...cards3], "u21f-active"); await flush();
+  expect(fixture.props!.moveDrawing!.getSnapshot()!.positions.get("a")).toEqual(first);
+  await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
+  const last = fixture.props!.moveDrawing!.getSnapshot()!.positions.get("a")!;
+  expect(last).toEqual(first);
+  expect(onChange).not.toHaveBeenCalled();
+  await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
+  expect(fixture.props!.positions!.get("a")).toEqual(last);
   expect(onChange).toHaveBeenCalledTimes(1);
 });

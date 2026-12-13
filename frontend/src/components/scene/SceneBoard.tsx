@@ -4695,15 +4695,26 @@ export function SceneBoard({
   if (gpuOriginRef.current.model !== gpuModel) gpuOriginRef.current = { model: gpuModel, byId: gpuPositionOnly && gpuSelectionModel.current?.model === gpuModel
     ? new Map(gpuSelectionModel.current.input.cards.map(({ card }) => [card.id, card])) : gpuAppearance.byId };
   const gpuOrigins = gpuOriginRef.current.byId;
+  const moveCache = useRef<{ snapshot: MovePreviewSnapshot; context: object; basis: object; basePositions: MoveDisplay["positions"] | undefined;
+    cards: SceneCard[]; model: typeof gpuModel; origins: typeof gpuOrigins; baseBoxes: readonly UnifiedBox[];
+    display: MoveDisplay; edges: EdgeGeometry; connections: ReturnType<typeof buildGpuConnections> } | null>(null);
   const gpuPositions = useMemo(() => {
     if (!gpuPositionOnly || !gpuModel) return undefined;
+    const cached = moveCache.current;
+    // 마지막 표시의 좌표만 확정됐을 때만 넘겨받는다. 다른 카드의 이동·내용 변경은 기존 계산으로 간다.
+    if (cached && cached.snapshot === canvasSession.movePreview.getSnapshot() && cached.model === gpuModel && cached.origins === gpuOrigins
+      && cached.cards.length === cards.length && cards.every((card, i) => {
+        const before = cached.cards[i], point = cached.snapshot.positions[card.id];
+        if (point && (card.x !== point.x || card.y !== point.y)) return false;
+        return card === before || !!point && before.id === card.id && sameCardButPlace(before, card);
+      })) return cached.display.positions;
     const positions = new Map<string, { x: number; y: number }>();
     for (const box of gpuModel.cards) {
       const card = cardsById.get(box.id), origin = gpuOrigins.get(box.id);
       if (card && origin) positions.set(box.id, { x: box.x + card.x - origin.x, y: box.y + card.y - origin.y });
     }
     return positions;
-  }, [gpuPositionOnly, gpuModel, gpuOrigins, cardsById]);
+  }, [gpuPositionOnly, gpuModel, gpuOrigins, cardsById, cards, canvasSession.movePreview]);
   // 숨은 측정 칸 — GPU 단계에서 크기를 다시 재야 하는 카드(측정 지문이 다르거나 한 번도 안 잰 레퍼런스·제목) 전부(칸이 프레임마다 4장씩 잰다)
   const gpuMeasureList = useRef({ sceneId: cardsSceneId, items: [] as GpuMeasureItem[] });
   const gpuMeasureItems = useMemo(() => {
@@ -4920,8 +4931,13 @@ export function SceneBoard({
     // 포트·그림 크기는 heightTick·gpuModel, 막 끝난 빛남은 recentDoneVersion → gpuModel로 갱신한다. 위치는 아래에서 따로 옮긴다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unifiedView, gpuModel, gpuAppearance, selected, spot, heightTick, metadataRevision, displayRevision, metadataScope, unifiedPaintCache]);
-  const unifiedBoxCache = useRef({ base: unifiedBaseBoxes, boxes: unifiedBaseBoxes });
+  const unifiedBoxCache = useRef<{ base: readonly UnifiedBox[]; boxes: readonly UnifiedBox[] }>({ base: unifiedBaseBoxes, boxes: unifiedBaseBoxes });
   const unifiedBoxes = useMemo(() => {
+    const cached = moveCache.current;
+    if (cached?.baseBoxes === unifiedBaseBoxes && cached.display.positions === gpuPositions) {
+      unifiedBoxCache.current = { base: unifiedBaseBoxes, boxes: cached.display.boxes };
+      return cached.display.boxes;
+    }
     const previous = unifiedBoxCache.current.base === unifiedBaseBoxes ? unifiedBoxCache.current.boxes : unifiedBaseBoxes;
     const boxes = unifiedBaseBoxes.map((base, i) => {
       const point = gpuPositions?.get(base.id) ?? cardsById.get(base.id) ?? base;
@@ -4934,7 +4950,6 @@ export function SceneBoard({
     unifiedBoxCache.current = { base: unifiedBaseBoxes, boxes };
     return boxes;
   }, [unifiedBaseBoxes, gpuPositions, cardsById]);
-  const moveCache = useRef<{ snapshot: MovePreviewSnapshot; context: object; basis: object; basePositions: typeof gpuPositions; display: MoveDisplay; edges: EdgeGeometry; connections: ReturnType<typeof buildGpuConnections> } | null>(null);
   const baseGroupViews = useMemo(() => unifiedView ? new Map(groupViews.map(view => [view.g.id, view])) : null, [unifiedView, groupViews]);
   const moveContext = {}; // render-time changes invalidate the projection; pointer moves do not render this component.
   const moveTraceKey = unifiedView ? JSON.stringify(wireTrace) : "";
@@ -4946,7 +4961,7 @@ export function SceneBoard({
     if (moveCache.current?.snapshot === snapshot && moveCache.current.context === moveContext) return moveCache.current.display;
     const cached = moveCache.current;
     // 첫 이동 상태만 바뀐 렌더와 위치 확정은 같은 그림을 쓴다. 모습·연결·그룹 변경은 다시 계산한다.
-    if (cached?.snapshot === snapshot && cached.basis === moveBasis && (cached.basePositions === gpuPositions || (gpuPositions.size === cached.display.positions.size
+    if (cached?.snapshot === snapshot && cached.basis === moveBasis && (cached.basePositions === gpuPositions || cached.display.positions === gpuPositions || (gpuPositions.size === cached.display.positions.size
       && [...gpuPositions].every(([id, point]) => {
         const previous = cached.display.positions.get(id);
         return previous?.x === point.x && previous.y === point.y;
@@ -5021,7 +5036,8 @@ export function SceneBoard({
     });
     const display: MoveDisplay = { positions, changedPositions, geometry: { ...connections, groups: groupBoxes }, boxes, groupBoxes,
       minimap: { boxes: miniBoxes, groups: miniGroups, bounds }, lines };
-    moveCache.current = { snapshot, context: moveContext, basis: moveBasis, basePositions: gpuPositions, display, edges: geometry, connections };
+    moveCache.current = { snapshot, context: moveContext, basis: moveBasis, basePositions: gpuPositions, cards, model: gpuModel, origins: gpuOrigins,
+      baseBoxes: unifiedBaseBoxes, display, edges: geometry, connections };
     return display;
   };
   useLayoutEffect(() => {

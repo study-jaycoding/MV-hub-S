@@ -6,6 +6,7 @@ import { createCanvasGestures, type CanvasGestureActive, type CanvasGestures } f
 import type { SceneCard, SceneEdge, SceneGroup } from "../src/lib/scenes";
 import { useSceneHistory } from "../src/lib/useSceneHistory";
 import { createMovePreview } from "../src/features/canvas/movePreview";
+import { withCanvasReferences } from "../src/features/canvas/references";
 
 vi.mock("../src/lib/sceneCardLinks", () => ({
   reviveCardGenerations: vi.fn(), markCardGenerationsRemoved: vi.fn(async () => {}),
@@ -48,6 +49,19 @@ it.each(["same", "lock", "delete", "group"])("U21b: finish reuses only the uncha
   }
   preview.acknowledge(cardsRef.current, groupsRef.current);
   expect(preview.getSnapshot()).toBeNull();
+});
+
+it("U21f: unchanged generation references do not publish a second final preview", () => {
+  const cs = { current: [card("a", 0), { ...card("g", 100), kind: "generation", refs: [] }] as SceneCard[] };
+  const preview = createMovePreview(), notify = vi.fn(); preview.subscribe(notify);
+  const ports = createCanvasGestures({ cardsRef: cs, groupsRef, edgesRef, setCards: vi.fn(), setGroups: vi.fn(), history,
+    current: () => true, activeRef, withGenerationRefs: (cards, edges) => withCanvasReferences(cards, edges, {}), cardSize: () => ({ w: 20, h: 20 }) });
+  const move = ports.beginCardMove(["a"], [], preview);
+  move.preview({ positions: { a: { x: 80, y: 20 } } });
+  const last = preview.getSnapshot(); notify.mockClear();
+  move.finish();
+  expect(notify).not.toHaveBeenCalled();
+  expect(preview.getSnapshot()).toBe(last);
 });
 
 it("U18: GPU 30걸음은 문서를 쓰지 않고 놓을 때 한 번, DOM과 같은 좌표·Undo·Redo", () => {

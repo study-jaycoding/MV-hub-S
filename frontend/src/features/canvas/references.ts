@@ -91,7 +91,12 @@ export function withCanvasReferences(
   return cards.map(card => {
     if (card.kind !== "generation") return card;
     const listed = new Set<SceneRef>();
-    const refs = gatherResolvedReferences(byId, resolved, generations, incoming.get(card.id) ?? [], listed);
-    return { ...card, refs: reconcileRefs(card.refs || [], refs, listed) };
+    const refs = reconcileRefs(card.refs || [], gatherResolvedReferences(byId, resolved, generations, incoming.get(card.id) ?? [], listed), listed);
+    // 값이 같은 참조 정리로 마지막 이동 미리보기를 무효화하지 않는다.
+    if (card.refs?.length === refs.length && refs.every((ref, i) => {
+      const before = card.refs![i];
+      return (Object.keys({ ...before, ...ref }) as (keyof SceneRef)[]).every(key => Object.is(before[key], ref[key]));
+    })) return card;
+    return { ...card, refs };
   });
 }

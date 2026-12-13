@@ -139,6 +139,21 @@ describe("U12 commit reference graph reuse", () => {
   const legacy = (cards: SceneCard[], edges: SceneEdge[], data = generations) => cards.map(card => card.kind === "generation"
     ? { ...card, refs: reconcileCanvasReferences(card.refs || [], card.id, cards, edges, data) } : card);
 
+  it("U21f keeps generation objects only when every reference field and order is unchanged", () => {
+    const edges = [edge("r", "g")];
+    const cards = withCanvasReferences([ref("r", "a.png"), n("g", "generation", { refs: [] })], edges, generations);
+    expect(withCanvasReferences(cards, edges, generations)[1]).toBe(cards[1]);
+    for (const patch of [{ name: "renamed" }, { thumb: "new-thumb.png" }, { from_card: false }, { file_path: "new.png" }]) {
+      const changed = cards.map(card => card.id === "r" ? { ...card, refs: card.refs!.map(item => ({ ...item, ...patch })) } : card);
+      const actual = withCanvasReferences(changed, edges, generations);
+      expect(actual).toEqual(legacy(changed, edges));
+      if (patch.from_card === undefined) expect(actual[1]).not.toBe(cards[1]);
+    }
+    expect(withCanvasReferences(cards, [], generations)[1]).not.toBe(cards[1]);
+    const manual = n("manual", "generation", { refs: [{ file_path: "m.png", type: "image" }] });
+    expect(withCanvasReferences([manual], [], generations)[0]).toBe(manual);
+  });
+
   it("resolves a 2000-card graph once per commit, rather than once for each of 200 generation cards", () => {
     const cards = [...Array.from({ length: 1800 }, (_, i) => ref("r" + i, "r" + i + ".png")),
       ...Array.from({ length: 200 }, (_, i) => n("g" + i, "generation", { refs: [] }))];
