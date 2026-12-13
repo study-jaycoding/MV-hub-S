@@ -66,6 +66,8 @@
 | `backend/app/routers/assets.py` | `_generation_request` | create_task | `watch_connection()` |
 | `backend/app/routers/assets.py` | `_generation_request` | create_task | `watch_context()` |
 | `backend/app/routers/assets.py` | `_native_drag_pinned` | create_task | `watch_disconnect()` |
+| `backend/app/routers/board_original.py` | `OriginalResponse.__call__` | create_task | `monitor()` |
+| `backend/app/routers/board_original.py` | `OriginalResponse.__call__` | create_task | `response(response_scope, receive, guarded_send)` |
 | `backend/app/routers/comfy.py` | `_start_run` | Thread | `_run_comfy_job_worker` |
 | `backend/app/routers/comfy.py` | `collect_unresolved_run` | Thread | `_collect_run_worker` |
 | `backend/app/routers/gen_requests.py` | `_release_claim_on_abort` | create_task | `release_claim(acc["email"], realtime_scope(acc), rid, agent_id)` |

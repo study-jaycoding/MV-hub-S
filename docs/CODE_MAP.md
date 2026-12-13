@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-12
+updated: 2026-12-14
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -47,6 +47,8 @@ K4 주의: 카드 모습은 DOM과 GPU 두 곳이다. CSS·표시를 바꾸면 �
 새 종류의 문맥은 `BoardBuildContext.kinds`다: 원래 `cards`·`edges`·`refParents`, 번역, 지연 계산 `page(card)`(이름·통계·미리보기 경로·없는 페이지), `view(card)`(클립·표시 글·입력 수용 글), `comfy(card)`(runtime/store/로컬 실행·워크플로 읽기·투영 카드·표시 값·메타데이터·선택지·안내), Render 행 선택·순서 변경 상태를 공급한다. 기존 `cardsById`·`resolvedEdges`·`genData`·삭제/비활성 판정도 그대로 쓴다. IO는 원래 `edges`로 연결을 해석하고, 메모 작성자·잠금과 표 자료는 전달받은 카드에서 읽는다. 새 종류의 hover는 GPU 그림을 유지하는 투명 덧판이다. `gpuMode.ts`의 `temporary-dom`은 씬 차단 기록 없이 안전 조건을 거쳐 자동 복귀한다. `hitShape`는 카드 내부 좌표이며 `gpuHit.ts`의 공통 판정을 GpuBoard와 SceneBoard가 함께 쓴다. `tests/boardDrawRegistry.test.ts`와 기존 GPU 시험에서 등록·그리기·측정 왕복·투명 몸통·hover·일시 복귀를 확인한다.
 
 MV Board 설치·팀 공개: `mvboard_update.py`는 ZIP·manifest 검증, 불변 버전 폴더, PC 설치 및 공개 포인터의 잠금·교체·되돌리기를 공유한다. `mvboard_install.py`는 기존 릴리스 원본 설정·사용자 설치 위치·Windows 바로가기/파일 연결·분리 실행을 담당하며 `routers/mvboard.py`는 작업 스레드와 loopback 브라우저 가드를 붙인다. `MvboardSettings.tsx`와 `lib/mvboard.ts`는 설정 상태·설치·업데이트·열기·PC 되돌리기를 연결하고 `TopBar.tsx`는 설치됐을 때만 Board 탭을 보인다. `mvboard_stage.py`와 `tools/server_console/ui.py`는 관리자 세션 재확인 뒤 검증된 후보의 팀 공개·공개 되돌리기를 수행한다. PC와 서버의 되돌리기는 별개다. 구현·시험 범위는 [MV Board 연동 기록](status/MVBoard_Hub_구현_2026-12-10.md)을 따른다.
+
+MV Board 원본 받기: `services/mvboard_connection.py`는 메모리 열쇠 해시·Hub 실행 ID와 계정/연결/DB 문맥을 묶는다. `routers/board_original.py`의 `POST /api/board/original`은 loopback·전용 헤더 열쇠를 검사하고 `assets.py`의 기존 파일·권한·캐시 해석을 단일 항목으로 사용한다. `OriginalResponse`가 준비부터 마지막 바이트까지 기존 문맥 고정과 전송 감시를 유지한다. `test_board_original.py`는 인증 범위·항목 검사·바이트/머리·launch 교체·전송 중 변경을 격리 ASGI에서 확인한다. [D안 기록](status/MVBoard_Hub보드끌기_D안_2026-12-12.md)의 2단계 구현이며 기존 Windows 끌기 API는 유지한다.
 
 캔버스 결과 끌어내기: `useSceneCardMove.ts`는 판 밖 12px 전환 전에 기존 이동을 버리고, `SceneBoard.tsx`·`exportDrag.ts`는 현재 생성·Comfy 결과 준비와 Windows 끌기를 연결한다. `useSceneClipboardDrop.ts`는 같은 창의 결과 끌기를 판에서 받지 않는다. `routers/assets.py`의 `POST /api/assets/native-drag-generations`는 계정·DB·서버 연결과 공유 결과 권한을 다시 확인하고, `windows_drag.py`는 원본 파일과 생성물 형식 두 쌍을 작업자에게 전달한다. `useAssetDropImport.ts`는 대상 폴더를 기존 업로드에 넘기고 `sync_id`의 최종 이름을 알려 준다. `AssetFolderGrid.tsx`·`AssetsSidebar.tsx`·`FolderTree.tsx`·`FolderTreeView.tsx`·`AssetGraphView.tsx`가 폴더별 놓기를 받으며, 그래프는 확인된 경로의 카드를 놓은 자리에 고정한다. `test_native_generation_drag.py`·`canvasResultNativeDrag.test.tsx`·`assetFolderDrop.test.tsx` 및 기존 끌기·가져오기 시험이 이 경계를 확인한다.
 
