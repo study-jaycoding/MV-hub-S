@@ -544,3 +544,70 @@ git diff --check
 - 문서 커밋 대상은 이 파일 1개. 상단과 이전 절은 변경하지 않았으며 커밋·index·병합은 하지 않았다. 프로젝트 문서에만 근거를 남겼고 기억·볼트로 복사할 새 범용 지식은 없다.
 - U1 result의 오류 문자열과 `tools/browser_measure/canvas_notebook.py:478–485`를 확인했다. 이 오류는 보이는 보드/away를 2초씩 최대 10회 기다리며 캔버스 버튼을 누른 뒤 측정 도구가 낸다. 왜 준비되지 않았는지에 대한 앱 예외·시작 시간 자료는 없어 대기 부족인지 제품 실패인지 미확인이다. 수정하지 않았다.
 - 실제 Chromium 첫 조작 성능·렌더링과 독립 리뷰는 Claude 확인 사항. U21e 새 후보로 기존 문턱 그대로 한 번 판정하며, 반복 범위 선택·③·④·정확성도 함께 확인한다.
+
+## U21e 판정 결과와 U21f
+
+2026-12-13 · owner: Codex · reviewer: Claude(독립 리뷰 대기) · status: 검증 중. 작업실 `D:\ClaudeCode\work\gpu-u21`, 브랜치 `codex/gpu-u21f`, 출발 HEAD `707d0cac2`. 앞 절·완료 조건·판정 문턱은 변경하지 않았다.
+
+### 전달된 판정·요청
+
+- Claude 전달: U21e `618c3f93` 한 번 판정 NOT MET. ① 첫 범위 선택 U 198ms, ③·① 반복·정확성은 통과. ④ dropped 65→20.5, 누름 14.75→8.65ms, 첫 이동 6.65→5.5ms, 이동 maxGap 80→44.6ms.
+- 남은 실패는 ④ maxGap U 179.85ms ≥ B 179.3ms, 놓음 rAF U 184.75ms > B 상한 176.09ms(B 167.7ms). 동일 기준으로 새 후보 한 번만 판정한다. 저장을 다음 프레임으로 미루지 않는다.
+
+### 직접 확인한 진단
+
+자료 루트 `C:\Users\FX-PC06\AppData\Local\Temp\claude\s\075529548538\scratchpad\g0`의 `work_zp21f{U,B}_unified_cpu4/prof_drag_{0,1,2}.json`, 대응 `out` 결과, `repoU21e`·`repoU20` 압축 빌드를 읽었다. 브라우저는 실행하지 않았다.
+
+| 항목(ms, rep0/1/2) | U | B |
+|---|---|---|
+| 결과 JSON의 놓음→다음 rAF | 261.6 / 203.9 / 221.3 | 245.9 / 183.8 / 229.6 |
+| finish 포함 시간 | 103.0 / 67.0 / 92.5 | 87.6 / 64.7 / 71.8 |
+| 위 구간의 history.persist 포함 시간 | 82.0 / 54.9 / 74.1 | 78.6 / 59.7 / 64.8 |
+| 저장의 frozen 복제 합계 | 38.9 / 30.9 / 38.7 | 35.2 / 29.9 / 38.6 |
+| 확정 SceneBoard 렌더 | 59.9 / 43.0 / 57.7 | 60.8 / 40.1 / 32.9 |
+| U moveProjection 포함 시간 | 11.0 / 7.0 / 10.9 | 해당 GPU 몸통 경로 없음 |
+
+샘플 시간 창은 첫 finish 표본을 시작으로 결과의 놓음 rAF 길이를 더해 근사했다. CDP 표본 시각과 performance 이벤트 시각의 절대 원점은 자료에 함께 저장돼 있지 않으므로 정확한 rAF 경계 정렬은 미확인이다. 샘플링·OPS_PROF 오버헤드가 있고 포함 시간은 겹치므로 합산하지 않는다. `(program)`·브라우저 레이아웃 등은 이 CPU 프로파일만으로 세분하지 않았다.
+
+- 압축 이름 대응: `finish @SceneBoard:1:29187`(U)/29143(B) → `gestures.ts:202`, `X @SceneBoard:1:8167` → `useSceneHistory.ts:236` persist, `Ds @index:9:2713` → `scenes.ts:450` frozen, `kj`(U)/`vj`(B) `@SceneBoard:62:2674` → SceneBoard 렌더. U `hh.current @SceneBoard:65:35826` → moveProjection. 열은 0 기반이다.
+- 저장 전달은 `gestures.ts:214–218` → `useSceneHistory.ts:315` → `writeSceneSnapshot`(`scenes.ts:293`) → 부모 write 콜백 → `writeScenePatch`(`scenes.ts:728`)다. snapshot 사본과 저장 큐 사본은 서로 다른 소유자를 보호한다. write 콜백에 노출된 사본을 그대로 큐에 공유하면 나중의 수정이 저장·영수증을 바꿀 수 있어 복제를 제거하지 않았다. expected 지문·Undo checkpoint·확인/재시도 영수증도 그대로다.
+- U21b/d가 마지막 표시를 보존해도 확정 렌더에서 위치 Map(`SceneBoard.tsx` 수정 전 4698)과 상자 배열(4925)을 다시 만들고, moveProjection에서 좌표를 다시 비교했다. 위치 Map 구간의 표본은 5.3/미포착/0.2ms, 상자 memo는 0.9/1.0/0.7ms다. 작은 함수의 미포착을 비용 0이라고 해석하지 않는다.
+- 추가 원인: `references.ts`의 withCanvasReferences는 참조 값이 같아도 생성 카드 객체를 교체했다. `gestures.ts:215–216`의 마지막 미리보기 재사용 조건을 깨뜨려 finish에서 publish를 다시 한다. 실제 참조 함수를 연결한 시험에서 **놓음의 추가 통지 1회**를 재현했고 수정 후 0회다. 이는 단순 위치 Map 재사용보다 앞에서 불필요한 표시 재계산을 막는다. 정확한 함수 호출 수를 CPU 표본 수로 추정하지 않았다.
+
+### 구현·무효화 조건
+
+- `SceneBoard.tsx:4698–4716`: 기존 moveCache를 위치 계산보다 앞으로 옮겼다. snapshot·GPU 모델·원점 자료가 같고, 카드 수·순서 및 모든 비위치 필드가 유지되며 이동 대상의 실제 좌표가 마지막 미리보기와 같을 때 위치 Map을 그대로 넘겨받는다. 바뀌지 않은 카드의 참조 비교는 여전히 한 번 한다. 전체 순회가 전부 0이라는 수정은 아니다.
+- `SceneBoard.tsx:4935–4940`: 같은 바탕 상자와 넘겨받은 위치 Map이면 마지막 상자 배열도 재사용한다. 크기·포트·선택 표시 등으로 바탕이 바뀌면 기존 계산이다. 4964에서는 같은 위치 Map을 다시 펼쳐 좌표 비교하지 않는다.
+- `references.ts:94–100`: 기존 참조 수집·정규화·순서 계산을 실행한 뒤, 모든 항목의 모든 필드를 Object.is로 비교해 값이 그대로인 생성 카드만 보존한다. refs가 없던 카드에 빈 refs를 추가하는 기존 정규화도 유지한다. 공용 함수이므로 편집 모드의 연결·배치·붙여넣기도 영향을 받지만 결과 값과 저장 시점은 같다.
+- 끄는 중 같은 배열 사본을 받아도 아직 문서에 적용되지 않은 이동량을 base 위치로 쓰지 않는다. 원격 위치/내용, 크기, 연결, 그룹, GPU 모델/원점, 순서 변경은 조건이 맞지 않으면 기존 계산으로 돌아간다. moveProjection의 기존 basis 검사도 그대로다.
+- 저장·Undo·미리보기 close/acknowledge·누름·첫 이동 예약 코드는 변경하지 않았다. 마지막 표시가 확정 배열 반영까지 남는 계약과 저장 1회·Undo 한 단계는 기존 시험으로 확인했다. 다른 프레임으로 일을 옮기는 예약은 추가하지 않았다.
+
+기대 이득은 값이 같은 참조 정리가 유발한 추가 publish/표시 계산과, 확정 렌더의 위치·상자 재생성·좌표 재비교 제거다. 프로파일상 관련 표시 계산은 7–11ms이고 위치·상자 비용도 추가로 있었으나 포함 관계·계측 오버헤드 때문에 절감량으로 단순 합산하지 않는다. **실행 사이 SD 14–16ms보다 큰 실측 개선은 아직 입증하지 못했다.** 저장 복제 31–39ms와 나머지 확정 렌더가 남으므로 판정 통과를 보장하지 않는다.
+
+### 시험 결과·자기 검토
+
+- 새 시험 5개: 이동 확정·원점 복귀의 위치 Map/상자 참조 재사용 2개, 진행 중 같은 배열 수신 뒤 이동량 중복 방지 1개, 모든 참조 필드·연결 변경 판정 1개, 실제 참조 함수를 연결한 finish 추가 publish 0회 1개.
+- 재현용 4개는 수정 전 실패(위치 재생성 2개·불필요한 생성 카드 교체 1개·추가 통지 1개), 수정 후 통과. 추가 안전 시험 1개도 통과. 안전 시험의 최초 선형 이동량 예상은 격자 스냅 때문에 잘못되어 같은 포인터 위치의 재입력 비교로 정정했다.
+- 기존 혼합 2,000장 시험에도 마지막 위치·상자 참조 재사용을 확인하도록 보강했다. 내용/크기/연결/그룹/다른 위치 변경 거부, Esc·중간 저장·Undo/Redo, GPU 실패·씬 전환, U17/U18/U20/U21, ① 범위 선택은 기존 시험을 재사용했다.
+- 마지막 공유 참조 수정까지 반영한 **38파일 1,341개 통과**. 그 전 32파일 1,082개와 관련 참조 5파일 429개 결과는 최종 실행에 포함되므로 합산하지 않는다. 전체 vitest는 실행하지 않았다.
+- build 성공(기존 500kB 초과 청크 경고), lint:architecture 성공, 코드 지도 잘못된 경로 0·미등재 코드 0, git diff --check 성공. graft는 같은 세션에서 이미 확인한 PowerShell 실행 정책 차단으로 갱신하지 않았으며 우회하지 않았다.
+- cacheDir만 작업실의 `.u21-cache`로 바꾼 임시 설정과 runner 로더를 썼다. node_modules junction/dev 캐시·서버·사용자 데이터·유료 생성은 건드리지 않았다. 임시 설정·캐시 파일·로그는 결과 기록 후 개별 정리했다.
+
+실행 명령(작업 폴더는 모두 작업실 루트):
+
+```powershell
+npm.cmd --prefix frontend test -- --run tests/gpuBoardIntegration.test.tsx -t 'U21f:' --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/canvasGestureHandles.test.tsx -t 'U21f:' --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/sceneListMixedReference.test.ts tests/gpuBoardIntegration.test.tsx -t 'U21f keeps|U6 mixed cards' --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/gpuBoardIntegration.test.tsx tests/canvasU21DragPath.test.tsx tests/canvasGestureHandles.test.tsx tests/canvasU20InputRace.test.tsx tests/unifiedBoardInput.test.tsx tests/unifiedBoardLifecycle.test.tsx tests/unifiedBoardGeometry.test.ts tests/unifiedBoardHit.test.ts tests/gpuBoardFrame.test.tsx tests/sceneDragEscape.test.tsx tests/sceneCardGroupMove.test.tsx tests/sceneMinimapDrag.test.tsx tests/sceneHistoryGesture.test.tsx tests/sceneEdgeGeometry.test.ts tests/sceneMarqueeGeometry.test.tsx tests/sceneMarqueePreview.test.tsx tests/sceneMarqueeOrder.test.tsx tests/undoAfterComfyResult.test.tsx tests/canvasResultNativeDrag.test.tsx tests/canvasBoardPressFocus.test.tsx tests/canvasDocumentSession.test.tsx tests/gpuHit.test.ts tests/marquee.test.ts tests/marqueeLook.test.ts tests/sceneUndoPersistence.test.ts tests/sceneUndoStore.test.ts tests/scenes.test.ts tests/sceneStoreOps.test.ts tests/canvasSessionDurability.test.ts tests/sceneSaveStateRender.test.tsx tests/sceneSwitchReset.test.tsx tests/sceneSwitchFlush.test.tsx tests/sceneListMixedReference.test.ts tests/canvasEdgeRewire.test.ts tests/audioReferenceRouting.test.ts tests/canvasComfyCommands.test.tsx tests/canvasComfyRecovery.test.tsx tests/sceneComfyResultPreservation.test.ts --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend run build -- --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend run lint:architecture
+python tools/check_code_map.py
+git diff --check
+```
+
+### 커밋 인계·미확인
+
+- 코드·시험: `frontend/src/components/scene/SceneBoard.tsx`, `frontend/src/features/canvas/references.ts`, `frontend/tests/gpuBoardIntegration.test.tsx`, `frontend/tests/canvasGestureHandles.test.tsx`, `frontend/tests/sceneListMixedReference.test.ts`.
+- 문서: 이 파일만 별도 커밋. Codex는 커밋·index·병합을 하지 않았다. 기존 문서 전체가 변경 전 내용의 접두사 그대로임을 확인했다(줄바꿈 정규화 비교). 프로젝트 문서에만 근거를 남기며 기억·볼트로 복사할 범용 지식은 없다.
+- 실제 Chromium의 놓음 멈춤 감소량·화면 연속성·다른 성능 줄과 독립 리뷰는 미확인이다. 후보 판정은 Claude가 기존 기준 그대로 한 번 시행한다.
