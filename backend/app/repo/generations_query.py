@@ -397,6 +397,31 @@ def get_generations_batch(
         return _fetch_gens(conn, ids, viewer_uid=account_uid)
 
 
+def get_owned_asset_url_types(urls: list[str], owners: set[str]) -> dict[str, str]:
+    """표시용 종류만 배치 조회한다. file_path/source_url 인덱스를 쓰고 참조 전체는 훑지 않는다."""
+    if not urls:
+        return {}
+    urls = list(dict.fromkeys(urls))
+    owners = {owner for owner in owners if owner}
+    wanted, kinds = set(urls), {}
+    placeholders = ",".join("?" for _ in urls)
+    owner_placeholders = ",".join("?" for _ in owners) or "NULL"
+    with get_connection() as conn:
+        rows = conn.execute(
+            f"SELECT a.type,a.file_path,a.source_url FROM asset a JOIN generation g ON g.id=a.generation_id "
+            f"WHERE g.deleted_at IS NULL AND (g.creator_uid IN ({owner_placeholders}) "
+            "OR (COALESCE(g.creator_uid,'')='' AND NOT EXISTS(SELECT 1 FROM share s WHERE s.generation_id=g.id))) "
+            f"AND (a.file_path IN ({placeholders}) OR a.source_url IN ({placeholders}))",
+            [*owners, *urls, *urls],
+        )
+        for row in rows:
+            if row["type"] in ("image", "video", "audio"):
+                for field in ("file_path", "source_url"):
+                    if row[field] in wanted:
+                        kinds.setdefault(row[field], set()).add(row["type"])
+    return {url: next(iter(values)) for url, values in kinds.items() if len(values) == 1}
+
+
 def get_generations_with_materials(
     gen_ids: list[str], account_uid: Optional[str] = None
 ) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]]]:

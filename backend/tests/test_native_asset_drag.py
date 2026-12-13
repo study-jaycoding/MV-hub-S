@@ -62,6 +62,9 @@ def test_three_files_are_ordered_and_not_zipped(env):
     assert [Path(path).name for path in paths] == ["third.png", "first.png", "second.jpg"]
     assert [item["path"] for item in json.loads(dict(payload)[native.ASSET_MIME])] == ["third.png", "first.png", "second.jpg"]
     assert [item['path'] for item in json.loads(dict(payload)['application/x-mvhub-items'])['items']] == ['third.png', 'first.png', 'second.jpg']
+    assert [kind for kind, _ in payload] == [native.ASSET_MIME, 'application/x-mvhub-items', 'application/x-mvhub-drag-origin']
+    assert dict(payload)['application/x-mvhub-drag-origin'] == 'fixturehub'
+    assert struct.unpack_from('<II', native.custom_data(payload))[1] == 3
     assert sorted(p.name for p in folder.iterdir()) == ["first.png", "second.jpg", "third.png"]
 
 

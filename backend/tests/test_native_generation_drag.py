@@ -82,6 +82,10 @@ def test_prepare_and_export_originals_with_two_result_formats(env):
     paths, formats = drag.call_args.args[:2]
     assert paths == [str((media / name).resolve()) for name in ("one.png", "two.jpg")]
     assert formats[:2] == [("application/x-ch-genlist", "g"), ("application/x-ch-gen", "g")]
+    assert [kind for kind, _ in formats] == ['application/x-ch-genlist', 'application/x-ch-gen',
+        'application/x-mvhub-items', 'application/x-mvhub-drag-origin']
+    assert dict(formats)['application/x-mvhub-drag-origin'] == 'fixturehub'
+    assert len(dict(formats)) == len(formats)
     assert json.loads(dict(formats)['application/x-mvhub-items'])['items'] == [
         {'kind': 'generation', 'generation_id': 'g', 'file_path': '/media/' + name, 'type': 'image', 'name': name}
         for name in ('one.png', 'two.jpg')]
@@ -278,6 +282,7 @@ def test_asset_sync_uses_verified_cache_for_both_stages(env, monkeypatch):
     assert run()["dropped"]
     assert calls == [("a" * 32, True), ("a" * 32, False)]
     assert Path(drag.call_args.args[0][0]) == cache
+    assert marker(env)['items'][0]['name'] == 'original.png'
 
 
 def test_prepare_does_not_take_drag_lock_but_execute_shares_it(env):
@@ -537,7 +542,7 @@ def test_reference_assets_carry_asset_marker_and_refuse_outside_or_non_media(env
     assert run(value) == {'dropped': True}
     paths, payload = drag.call_args.args[:2]
     assert paths == [str((project / 'ref.png').resolve())]
-    (mime, text), marker = payload
+    (mime, text), marker, origin = payload
     assert mime == 'application/x-ch-asset'
     assert json.loads(text) == [{'project': 'P', 'path': 'ref.png', 'name': 'ref.png', 'type': 'image'}]
 
@@ -552,11 +557,11 @@ def test_mixed_reference_kinds_carry_files_and_d_marker(env, project, monkeypatc
         value = assets.NativeGenerationDragIn(assets=[asset('ref.png')], started_at_ms=int(time.time() * 1000), **extra)
         assert run(value) == {'dropped': True}
         assert len(drag.call_args.args[0]) == 2
-        assert [pair[0] for pair in drag.call_args.args[1]] == ['application/x-mvhub-items']
+        assert [pair[0] for pair in drag.call_args.args[1]] == ['application/x-mvhub-items', 'application/x-mvhub-drag-origin']
     drag.reset_mock()
     assert run(assets.NativeGenerationDragIn(urls=['https://cdn.invalid/web.png'], started_at_ms=int(time.time() * 1000))) == {'dropped': True}
     assert drag.call_args.args[0] == [str((media / 'web.png').resolve())]
-    assert [pair[0] for pair in drag.call_args.args[1]] == ['application/x-mvhub-items']
+    assert [pair[0] for pair in drag.call_args.args[1]] == ['application/x-mvhub-items', 'application/x-mvhub-drag-origin']
 
 
 def test_all_kinds_together_stop_at_one_hundred_files(env, project):
@@ -616,7 +621,7 @@ def test_mixed_marker_and_files_follow_original_selection_order(env, project, mo
     assert run(value) == {'dropped': True}
     assert [it['kind'] for it in marker(env)['items']] == ['url', 'asset', 'generation']
     assert [Path(path).name for path in env[3].call_args.args[0]] == ['web.png', 'ref.png', 'two.png']
-    assert [pair[0] for pair in env[3].call_args.args[1]] == ['application/x-mvhub-items']
+    assert [pair[0] for pair in env[3].call_args.args[1]] == ['application/x-mvhub-items', 'application/x-mvhub-drag-origin']
     assert all('_file' not in item for item in marker(env)['items'])
 
 
@@ -650,6 +655,7 @@ def test_no_hub_identity_omits_d_but_keeps_existing_formats_and_notice(env, monk
 def test_marker_limits_omit_d_with_notice(env, items):
     pair, message = assets._drag_marker(items, request())
     assert pair is None and '표시' in message
+    assert assets._drag_marker_formats(pair) == []
 
 
 def test_missing_local_reference_can_travel_as_marker(env, project):
@@ -679,3 +685,130 @@ def test_ready_helper_dying_before_dispatch_gets_short_retry_notice(env):
 def test_order_hint_cannot_bypass_input_size_limits(hint):
     with pytest.raises(ValidationError):
         assets.NativeGenerationDragIn(generation_ids=['g'], ordered_items=[hint], started_at_ms=0)
+
+
+@pytest.fixture
+def stored_url(env, tmp_path, monkeypatch):
+    path = db.init_db(tmp_path / 'url-types.db')
+    url = 'https://cdn.invalid/media-without-extension'
+    monkeypatch.setattr('app.repo.generations_query.get_connection', lambda: db.get_connection(path))
+    monkeypatch.setattr(media_cache, 'cached_rel_for', lambda value: None)
+    def store(source='reference', owner='mine', deleted=False):
+        with db.get_connection(path) as conn:
+            conn.execute("INSERT INTO worker(id,name) VALUES('typed-worker','fixture')")
+            conn.execute("INSERT INTO generation(id,worker_id,prompt,creator_uid,deleted_at) VALUES('typed','typed-worker','',?,?)",
+                         (owner, 'deleted' if deleted else None))
+            if source == 'reference':
+                conn.execute("INSERT INTO reference(id,type,file_path,source_url) VALUES('typed-ref','video','/media/local.mp4',?)", (url,))
+                conn.execute("INSERT INTO gen_reference(generation_id,reference_id,role) VALUES('typed','typed-ref','')")
+            else:
+                conn.execute("INSERT INTO asset(id,generation_id,type,file_path) VALUES('typed-asset','typed','video',?)", (url,))
+        return url
+    return store
+
+
+def test_extensionless_url_uses_owned_stored_media_type_without_network(env, stored_url):
+    url = stored_url('asset')
+    result = run(assets.NativeGenerationDragIn(urls=[url], started_at_ms=int(time.time() * 1000)))
+    assert result['dropped'] and result['missing'] == 1
+    assert marker(env)['items'][0]['type'] == 'video'
+    env[2].assert_not_called()
+
+
+@pytest.mark.parametrize('owner,deleted', [('other', False), ('mine', True)])
+def test_url_type_does_not_use_foreign_deleted_or_client_claimed_type(env, stored_url, owner, deleted):
+    url = stored_url('asset', owner=owner, deleted=deleted)
+    result = run(assets.NativeGenerationDragIn(urls=[url], ordered_items=[{'kind': 'url', 'url': url, 'type': 'video'}],
+                                              started_at_ms=int(time.time() * 1000)))
+    assert result['dropped']
+    assert marker(env)['items'][0]['type'] == 'image'  # 미확인 URL의 기존 폴백.
+    env[2].assert_not_called()
+
+
+def test_unknown_url_type_and_asset_sync_name_keep_existing_fallback(env, monkeypatch):
+    monkeypatch.setattr(media_cache, 'cached_rel_for', lambda url: None)
+    run(assets.NativeGenerationDragIn(urls=['https://cdn.invalid/unknown'], started_at_ms=int(time.time() * 1000)))
+    assert marker(env)['items'][0] == {'kind': 'url', 'url': 'https://cdn.invalid/unknown', 'type': 'image', 'name': 'unknown'}
+    row = generation(env)
+    row['assets'][0]['file_path'] = 'asset-sync:' + 'a' * 32
+    monkeypatch.setattr(asset_sync, 'remote_cached_file', lambda *args, **kwargs: (None, None))
+    run()
+    assert marker(env)['items'][0]['name'] == 'a' * 32
+
+
+def test_extensionless_url_reuses_existing_cache_media_type(env, monkeypatch):
+    (env[0] / 'cached.mp4').write_bytes(b'video')
+    monkeypatch.setattr(media_cache, 'cached_rel_for', lambda url: '/media/cached.mp4')
+    run(assets.NativeGenerationDragIn(urls=['https://cdn.invalid/uncatalogued'], started_at_ms=int(time.time() * 1000)))
+    assert marker(env)['items'][0]['type'] == 'video'
+    env[2].assert_not_called()
+
+
+def test_extensionless_url_reuses_already_authorized_selected_reference_type(env, monkeypatch):
+    url = 'https://cdn.invalid/selected-video-without-extension'
+    row = generation(env)
+    row['references'] = [{'file_path': '/media/ref.mp4', 'source_url': url, 'type': 'video'}]
+    monkeypatch.setattr(media_cache, 'cached_rel_for', lambda value: None)
+    run(assets.NativeGenerationDragIn(generation_ids=['g'], urls=[url], started_at_ms=int(time.time() * 1000)))
+    assert next(it for it in marker(env)['items'] if it['kind'] == 'url')['type'] == 'video'
+    env[2].assert_not_called()
+
+
+def test_unselected_stored_reference_does_not_require_a_full_scan(env, stored_url):
+    url = stored_url('reference')
+    assert repo.get_owned_asset_url_types([url], {'mine'}) == {}
+    run(assets.NativeGenerationDragIn(urls=[url], started_at_ms=int(time.time() * 1000)))
+    assert marker(env)['items'][0]['type'] == 'image'
+
+
+def test_hundred_url_metadata_uses_one_indexed_asset_query(env, stored_url, monkeypatch):
+    from contextlib import contextmanager
+    from app.repo import generations_query
+    url = stored_url('asset')
+    original = generations_query.get_connection
+    statements, plan = [], []
+    @contextmanager
+    def traced():
+        with original() as conn:
+            conn.set_trace_callback(statements.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+                for statement in statements:
+                    if statement.startswith('SELECT a.type'):
+                        plan.extend(row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + statement))
+    monkeypatch.setattr(generations_query, 'get_connection', traced)
+    urls = [url, *(f'https://cdn.invalid/{i}' for i in range(99))]
+    assert repo.get_owned_asset_url_types(urls, {'mine'}) == {url: 'video'}
+    assert len([s for s in statements if s.startswith('SELECT a.type')]) == 1
+    assert any('idx_asset_file_path' in step for step in plan)
+    assert any('idx_asset_source_url' in step for step in plan)
+    assert not any(step.startswith('SCAN') for step in plan)
+
+
+def test_blank_owner_cannot_claim_unattributed_shared_asset_type(env, stored_url):
+    url = stored_url('asset', owner='')
+    from app.repo import generations_query
+    with generations_query.get_connection() as conn:
+        conn.execute("INSERT INTO share(id,generation_id,shared_by) VALUES('typed-share','typed','typed-worker')")
+    assert repo.get_owned_asset_url_types([url], {'mine', ''}) == {}
+
+
+def test_unprepared_asset_sync_marker_uses_already_authorized_original_name(env, monkeypatch):
+    from app.services import asset_sync_cache
+    row = generation(env)
+    row['assets'][0]['file_path'] = 'asset-sync:' + 'a'*32
+    env[2].side_effect = None
+    env[2].return_value = {'name': 'original image.png'}
+    def not_cached(info, **kwargs):
+        kwargs['check_context']()
+        return kwargs['download']('unused')
+    monkeypatch.setattr(asset_sync_cache, 'cached_file', not_cached)
+    download = Mock(side_effect=AssertionError('download on drag'))
+    monkeypatch.setattr(_proxy, 'stream_download', download)
+    result = run()
+    assert result['dropped'] and result['missing'] == 1
+    assert marker(env)['items'][0]['name'] == 'original image.png'
+    assert env[2].call_count == 1
+    download.assert_not_called()

@@ -66,8 +66,14 @@ def remote_cached_file(location_id,request, *, proxy, owner_for, prepare=True, c
         if not prepare:
             raise HTTPException(status_code=409,detail='asset_bytes_not_prepared')
         return proxy.stream_download(*args, **kwargs)
-    path=asset_sync_cache.cached_file(info,account_key=account_key,owner_uid=owner,
-        server_origin=connection[0],download=download,check_context=check_context)
+    try:
+        path=asset_sync_cache.cached_file(info,account_key=account_key,owner_uid=owner,
+            server_origin=connection[0],download=download,check_context=check_context)
+    except HTTPException as exc:
+        if prepare or exc.status_code != 409 or exc.detail != 'asset_bytes_not_prepared':
+            raise
+        check_context()
+        path=None  # The permitted name is already known; missing bytes do not require a download.
     return path,info['name']
 
 

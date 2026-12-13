@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -2584,6 +2585,7 @@ class NativeGenerationDragIn(BaseModel):
 
 _native_drag_lock = threading.Lock()
 _HUB_ITEMS_MIME = "application/x-mvhub-items"
+_HUB_DRAG_ORIGIN_MIME = "application/x-mvhub-drag-origin"
 
 
 def _drag_marker(items, request):
@@ -2601,6 +2603,10 @@ def _drag_marker(items, request):
     return (_HUB_ITEMS_MIME, text), None
 
 
+def _drag_marker_formats(marker):
+    return [marker, (_HUB_DRAG_ORIGIN_MIME, json.loads(marker[1])["hub_id"])] if marker else []
+
+
 def _drag_notice(missing, message=None):
     notices = ([f"{missing}개는 아직 이 PC에 없어 폴더로는 못 넣어요"] if missing else [])
     if message:
@@ -2608,8 +2614,8 @@ def _drag_notice(missing, message=None):
     return {**({"missing": missing} if missing else {}), **({"message": ". ".join(notices)} if notices else {})}
 
 
-def _drag_display(source, kind):
-    name = unquote(urlsplit(source).path).replace("\\", "/").rsplit("/", 1)[-1] or "레퍼런스"
+def _drag_display(source, kind, name=None):
+    name = name or unquote(urlsplit(source).path).replace("\\", "/").rsplit("/", 1)[-1] or "레퍼런스"
     name = "".join(" " if ord(char) < 32 or ord(char) == 127 else char for char in name)[:1024]
     return {"type": kind, "name": name}
 
@@ -2734,7 +2740,7 @@ async def _native_drag_pinned(body: NativeDragIn, request: Request):
                 return {"dropped": False, "reason": "expired"}
             items = json.loads(payload)
             marker, message = await to_thread_non_abandon(_drag_marker, [{"kind": "asset", **item} for item in items], request)
-            formats = [(windows_drag.ASSET_MIME, payload)] + ([marker] if marker else [])
+            formats = [(windows_drag.ASSET_MIME, payload)] + _drag_marker_formats(marker)
             notice = _drag_notice(len(items) - len(paths), message)
             if not paths and not marker:
                 return {"dropped": False, "reason": "unavailable", **notice}
@@ -2834,6 +2840,15 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
     semaphore = asyncio.Semaphore(8)
     jobs = {}
     completed_paths = set()
+    original_names = {}
+    url_types = {}
+    if marker_items is not None and body.urls:
+        try:
+            url_types = await to_thread_non_abandon(repo.get_owned_asset_url_types, body.urls, owners)
+        except sqlite3.Error:
+            pass  # 선택적인 표시 보강 실패는 기존 URL 끌기를 막지 않는다.
+    wanted_urls, selected_url_kinds = set(body.urls), {}
+    check_context()
 
     async def resolve(asset, own):
         async with semaphore:
@@ -2848,10 +2863,12 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
                     location_id = source[len("asset-sync:"):]
                     if not re.fullmatch("[a-f0-9]{32}", location_id):
                         return None
-                    target, _ = await to_thread_non_abandon(
+                    target, original_name = await to_thread_non_abandon(
                         asset_sync.remote_cached_file, location_id, request,
                         proxy=_proxy, owner_for=lambda req: asset_sync.local_owner(req, actor_id),
                         prepare=prepare, check_operation=check_context)
+                    if original_name:
+                        original_names[source] = original_name
                 else:
                     if own and source.startswith("/media/"):
                         target = safe_join(config.MEDIA_DIR, source[len("/media/"):])
@@ -2897,6 +2914,11 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
             files = []
             wanted = picks.get(generation_id)
             if allowed:
+                for media in [*(generation.get("assets") or []), *(generation.get("references") or [])]:
+                    if media.get("type") in ("image", "video", "audio"):
+                        for field in ("file_path", "source_url", "share_url"):
+                            if media.get(field) in wanted_urls:
+                                selected_url_kinds.setdefault(media[field], set()).add(media["type"])
                 for asset in generation.get("assets") or []:
                     if asset.get("type") not in ("image", "video", "audio"):
                         continue
@@ -2923,7 +2945,10 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
             if key not in jobs:
                 jobs[key] = asyncio.create_task(resolve({"file_path": url}, False))
             if marker_items is not None and _drag_generation_source(url):
-                marker = {"kind": "url", "url": url, **_drag_display(url, media_type_from_url(url))}
+                selected_kinds = selected_url_kinds.get(url, set())
+                if len(selected_kinds) == 1:
+                    url_types[url] = next(iter(selected_kinds))
+                marker = {"kind": "url", "url": url, **_drag_display(url, url_types.get(url) or media_type_from_url(url))}
                 marker_items.append(marker)
                 marked_jobs.append((marker, jobs[key]))
             url_jobs.append(jobs[key])
@@ -2935,6 +2960,11 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
         await asyncio.gather(*jobs.values(), return_exceptions=True)
     for marker, job in marked_jobs:
         marker["_file"] = job.result()
+        if marker["kind"] == "url" and marker["url"] not in url_types and marker["_file"]:
+            marker["type"] = _media_type(marker["_file"]) or marker["type"]
+        original_name = original_names.get(marker.get("file_path"))
+        if original_name:
+            marker.update(_drag_display(marker["file_path"], marker["type"], original_name))
     picked_assets = await to_thread_non_abandon(_drag_project_files, body.assets, request, check_context,
                                                strict=strict, marker_items=marker_items) if body.assets else []
 
@@ -3100,7 +3130,7 @@ async def native_drag_generations(body: NativeGenerationDragIn, request: Request
             notice = _drag_notice(missing, message)
             if not paths and not marker:
                 return {"dropped": False, "reason": "unavailable", **notice}
-            formats = _native_drag_payload(body, ids, asset_items) + ([marker] if marker else [])
+            formats = _native_drag_payload(body, ids, asset_items) + _drag_marker_formats(marker)
             try:
                 dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, formats,
                                                        body.started_at_ms, cancelled, source_window,

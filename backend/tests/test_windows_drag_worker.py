@@ -35,6 +35,7 @@ def workers(tmp_path, monkeypatch):
     monkeypatch.setattr(native, "RESTART_SECONDS", .05)
     monkeypatch.setattr(native, "READY_SECONDS", .2)
     monkeypatch.setattr(native, "CANCEL_SECONDS", .1)
+    monkeypatch.setattr(native, "BROKEN_DROP_SECONDS", .25)
     monkeypatch.setattr(native, "_gesture_state", lambda: (True, False, True))
     monkeypatch.setattr(native, "capture_source", lambda: (1, 2, 3))
     manager = native.Resident()
@@ -44,7 +45,7 @@ def workers(tmp_path, monkeypatch):
         script = tmp_path / f"worker-{len(children)}.py"
         source = sources[min(len(children), len(sources)-1)]
         script.write_text("import json, sys, time\nfrom pathlib import Path\n" + source, encoding="utf-8")
-        child = _POPEN([sys.executable, "-u", str(script)], **kwargs)
+        child = _POPEN([sys._base_executable, "-u", str(script)], **kwargs)
         children.append(child)
         return child
     monkeypatch.setattr(native.subprocess, "Popen", launch)
@@ -213,6 +214,99 @@ def test_protocol_failure_after_approval_waits_for_external_drop(workers):
     with pytest.raises(OSError, match="missing result"):
         drag()
     assert completed.read_text() == "complete" and workers.children[0].returncode == 0
+
+
+def test_broken_output_after_approval_has_deadline_releases_lock_and_restarts(workers):
+    source = _READY + "r=json.loads(sys.stdin.readline())\n" \
+        + "print(json.dumps({'event':'drop','id':r['id']}),flush=True)\n" \
+        + "assert json.loads(sys.stdin.readline())['event']=='drop'\n" \
+        + "print('[]',flush=True)\ntime.sleep(30)\n"
+    workers.sources.extend([source, _SUCCESS])
+    workers.manager.start()
+    wait_until(native.ready)
+    old = workers.children[0]
+    guard_stop, guard_fired = threading.Event(), threading.Event()
+    def watchdog():
+        if not guard_stop.wait(1.5):
+            guard_fired.set()
+            old.kill()
+    guard = threading.Thread(target=watchdog, daemon=True)
+    guard.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(OSError, match="missing result"):
+            drag()
+    finally:
+        guard_stop.set()
+        guard.join(timeout=1)
+    assert not guard_fired.is_set() and time.monotonic()-started < 1
+    assert not workers.manager.drag_lock.locked() and old.poll() is not None
+    wait_until(lambda: len(workers.children)>1 and native.ready())
+    assert drag()
+
+
+def test_supervisor_bounds_broken_drop_even_without_a_waiting_drag_caller(workers):
+    source = _READY + "json.loads(sys.stdin.readline())\nprint('[]',flush=True)\ntime.sleep(30)\n"
+    workers.sources.extend([source, _SUCCESS])
+    workers.manager.start()
+    wait_until(native.ready)
+    helper = workers.manager.current()
+    old = workers.children[0]
+    helper.dropping.set()
+    helper.outgoing.put({"event":"drag","id":1})
+    wait_until(lambda: old.poll() is not None, seconds=1)
+    wait_until(lambda: len(workers.children)>1 and native.ready())
+    assert drag()
+
+
+@pytest.mark.parametrize("ending", ["restart", "stop"])
+def test_terminal_result_does_not_wait_for_an_unrelated_stdout_inheritor(workers, monkeypatch, ending):
+    import io
+    launch = native.subprocess.Popen
+    inheritors = []
+    def inherited(command, **kwargs):
+        if inheritors:
+            return launch(command, **kwargs)
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(write_fd, "wb") as stream:
+            kwargs["stdout"] = stream
+            child = launch(command, **kwargs)
+            child.stdout = io.TextIOWrapper(os.fdopen(read_fd, "rb"), encoding="utf-8")
+            inheritors.append(_POPEN([sys._base_executable, "-c", "import sys; sys.stdin.buffer.read(1)"],
+                stdin=subprocess.PIPE, stdout=stream, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW))
+        return child
+    monkeypatch.setattr(native.subprocess, "Popen", inherited)
+    workers.sources.append(_SUCCESS)
+    workers.manager.start()
+    wait_until(native.ready)
+    old = workers.children[0]
+    helper = workers.manager.current()
+    stop_guard = threading.Event()
+    guard_fired = threading.Event()
+    def watchdog():
+        if not stop_guard.wait(2):
+            guard_fired.set()
+            inheritors[0].stdin.close()
+    guard = threading.Thread(target=watchdog, daemon=True)
+    guard.start()
+    try:
+        assert drag()
+        if ending == "restart":
+            old.kill(); old.wait(timeout=1)
+            wait_until(lambda: len(workers.children)>1 and native.ready())
+            assert drag()
+        started = time.monotonic()
+        workers.manager.stop()
+        assert time.monotonic()-started < 1
+        assert not guard_fired.is_set() and inheritors[0].poll() is None
+        assert not helper.reader.is_alive() and not helper.writer.is_alive()
+        assert old.stdout.closed and old.stdin.closed
+    finally:
+        stop_guard.set(); guard.join(timeout=1)
+        for child in inheritors:
+            if not child.stdin.closed: child.stdin.close()
+            child.wait(timeout=3)
 
 
 def test_cancelled_expired_or_no_source_never_sends(workers,monkeypatch):

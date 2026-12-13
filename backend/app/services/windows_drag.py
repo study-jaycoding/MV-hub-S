@@ -87,6 +87,8 @@ def _api():
         (api.user.PeekMessageW, [ct.POINTER(wintypes.MSG), PTR, ct.c_uint, ct.c_uint, ct.c_uint], ct.c_int),
         (api.user.AttachThreadInput, [DWORD, DWORD, ct.c_int], ct.c_int),
         (api.kernel.GetCurrentThreadId, [], DWORD),
+        (api.kernel.OpenThread, [DWORD, ct.c_int, DWORD], PTR),
+        (api.kernel.CancelSynchronousIo, [PTR], ct.c_int),
         (api.kernel.OpenProcess, [DWORD, ct.c_int, DWORD], PTR),
         (api.kernel.WaitForSingleObject, [PTR, DWORD], DWORD),
         (api.kernel.CloseHandle, [PTR], ct.c_int),
@@ -422,6 +424,7 @@ def _drag_files_on_thread(paths, payload, started_at_ms, cancelled, source_windo
 MAX_LINE = 2 * 1024 * 1024
 RESTART_SECONDS = 1
 READY_SECONDS = 10
+BROKEN_DROP_SECONDS = 5
 _log = logging.getLogger(__name__)
 
 
@@ -439,6 +442,7 @@ class _Helper:
         self.process = process
         self.messages, self.outgoing = queue.Queue(), queue.Queue()
         self.ready, self.closed, self.dropping = threading.Event(), threading.Event(), threading.Event()
+        self.reader_handle, self.writer_handle = None, None
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.writer = threading.Thread(target=self._write, daemon=True)
         self.reader.start()
@@ -446,7 +450,8 @@ class _Helper:
 
     def _read(self):
         try:
-            while line := self.process.stdout.readline(513):
+            self.reader_handle = self._own_thread_handle()
+            while not self.closed.is_set() and (line := self.process.stdout.readline(513)):
                 if len(line) > 512:
                     break
                 message = json.loads(line)
@@ -466,29 +471,54 @@ class _Helper:
         finally:
             self.closed.set()
             self.messages.put({"event": "closed"})
+            with suppress(OSError, ValueError):
+                self.process.stdout.close()
 
     def _write(self):
         try:
-            while (message := self.outgoing.get()) is not None:
+            self.writer_handle = self._own_thread_handle()
+            while not self.closed.is_set() and (message := self.outgoing.get()) is not None:
                 self.process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
                 self.process.stdin.flush()
         except (OSError, ValueError):
             self.closed.set()
             self.messages.put({"event": "closed"})
+        finally:
+            with suppress(OSError, ValueError):
+                self.process.stdin.close()
+
+    @staticmethod
+    def _own_thread_handle():
+        api = _api()
+        handle = api.kernel.OpenThread(0x0001, False, api.kernel.GetCurrentThreadId())  # THREAD_TERMINATE
+        if not handle:
+            raise ct.WinError(ct.get_last_error())
+        return handle
 
     def usable(self):
         return self.ready.is_set() and not self.closed.is_set() and self.process.poll() is None
 
     def close(self):
+        self.closed.set()
         if self.process.poll() is None:
             self.process.kill()
-        self.process.wait()
+        self.process.wait(timeout=CANCEL_SECONDS)
         self.outgoing.put(None)
-        self.writer.join()
-        self.reader.join()
-        for stream in (self.process.stdin, self.process.stdout):
-            with suppress(OSError):
-                stream.close()
+        api = _api()
+        deadline = time.monotonic() + CANCEL_SECONDS
+        for name, thread in (("writer_handle", self.writer), ("reader_handle", self.reader)):
+            # Handles opened by the pipe threads cannot be confused with a reused thread ID.
+            while thread.is_alive() and time.monotonic() < deadline:
+                handle = getattr(self, name)
+                if handle:
+                    api.kernel.CancelSynchronousIo(handle)
+                thread.join(timeout=min(.02, max(0, deadline - time.monotonic())))
+            handle = getattr(self, name)
+            if handle:
+                api.kernel.CloseHandle(handle)
+                setattr(self, name, None)
+            if thread.is_alive():
+                _log.warning("Native drag pipe did not finish cancellation")
 
 
 class Resident:
@@ -530,7 +560,8 @@ class Resident:
                         break
                 # Once Drop was approved, allow the external target to finish copying.
                 if helper.dropping.is_set() and not self.stopped.is_set():
-                    while process.poll() is None and not self.stopped.wait(.02):
+                    deadline = time.monotonic() + BROKEN_DROP_SECONDS
+                    while process.poll() is None and time.monotonic() < deadline and not self.stopped.wait(.02):
                         pass
             except (OSError, ValueError):
                 pass
@@ -629,16 +660,22 @@ class Resident:
                         raise OSError("Windows drag failed")
                     return message["dropped"]
         finally:
-            if not terminal and (cancel_at is not None or source is not None):
-                helper.closed.set()
-                if dropping:
-                    # Protocol failure during an external Drop must not truncate its write.
-                    helper.process.wait()
-                elif helper.process.poll() is None:
-                    helper.process.kill()
-                    helper.process.wait()
-            helper.dropping.clear()
-            self.drag_lock.release()
+            try:
+                if not terminal and (cancel_at is not None or source is not None):
+                    helper.closed.set()
+                    if dropping:
+                        # A broken protocol gets a bounded grace period for the external Drop.
+                        try:
+                            helper.process.wait(timeout=BROKEN_DROP_SECONDS)
+                        except subprocess.TimeoutExpired:
+                            helper.process.kill()
+                            helper.process.wait(timeout=CANCEL_SECONDS)
+                    elif helper.process.poll() is None:
+                        helper.process.kill()
+                        helper.process.wait(timeout=CANCEL_SECONDS)
+            finally:
+                helper.dropping.clear()
+                self.drag_lock.release()
 
 
 _resident = Resident()
