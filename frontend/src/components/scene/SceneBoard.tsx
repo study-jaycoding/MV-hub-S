@@ -927,21 +927,23 @@ export function SceneBoard({
   }, [metadataContentsKey, metadataScope]);
   const cardsById = useMemo(() => new Map(cards.map((c) => [c.id, displayStrokeCard(c)] as const)), [cards]);
   // U8: 위치·크기 대신 내용·입력 순서를 의존값으로 쓴다. 표시 기하는 아래 live map에서 합친다.
-  const inputOrder = useMemo(() => unifiedEnabled ? edgeSourceOrderKey(cardsById, edges) : "", [unifiedEnabled, cardsById, edges]);
+  // Display values ignore position/size, but connected source order still invalidates them. Legacy GPU view stays unchanged.
+  const cacheComfyDisplay = !gpuFlag || unifiedEnabled;
+  const inputOrder = useMemo(() => cacheComfyDisplay ? edgeSourceOrderKey(cardsById, edges) : "", [cacheComfyDisplay, cardsById, edges]);
   const derivedBasis = useRef({ sceneId: cardsSceneId, cards, compared: cards, inputOrder });
   const oldDerived = derivedBasis.current;
-  if (!unifiedEnabled || oldDerived.sceneId !== cardsSceneId || oldDerived.inputOrder !== inputOrder
+  if (!cacheComfyDisplay || oldDerived.sceneId !== cardsSceneId || oldDerived.inputOrder !== inputOrder
     || oldDerived.cards.length !== cards.length || cards.some((card, i) => card !== oldDerived.compared[i] && !sameCardButPlace({ ...card, w: oldDerived.compared[i]?.w, h: oldDerived.compared[i]?.h }, oldDerived.compared[i], true)))
     derivedBasis.current = { sceneId: cardsSceneId, cards, compared: cards, inputOrder };
   derivedBasis.current.compared = cards;
-  const derivedCards = unifiedEnabled ? derivedBasis.current.cards : cards;
+  const derivedCards = cacheComfyDisplay ? derivedBasis.current.cards : cards;
   // 하나의 판에서는 좌표·크기가 낡을 수 있다 — 기하 판정에는 현재 cardsById를 쓴다.
   const derivedCardsById = useMemo(() => unifiedEnabled
     ? new Map(derivedCards.map(card => [card.id, displayStrokeCard(card)] as const)) : cardsById,
   [unifiedEnabled, derivedCards, unifiedEnabled ? null : cardsById]);
   const derivedRevisionState = useRef({ cards: new Map<string, SceneCard>(), edges: [] as SceneEdge[], order: inputOrder, versions: new Map<string, object>() });
   const derivedVersions = useMemo(() => {
-    if (!unifiedEnabled) return new Map<string, object>();
+    if (!cacheComfyDisplay) return new Map<string, object>();
     const previous = derivedRevisionState.current, nextCards = new Map(derivedCards.map(card => [card.id, card]));
     const changed = new Set<string>();
     for (const card of derivedCards) {
@@ -973,38 +975,38 @@ export function SceneBoard({
     const versions = new Map(derivedCards.map(card => [card.id, changed.has(card.id) ? {} : previous.versions.get(card.id) ?? {}]));
     derivedRevisionState.current = { cards: nextCards, edges, order: inputOrder, versions };
     return versions;
-  }, [unifiedEnabled, derivedCards, edges, inputOrder]);
+  }, [cacheComfyDisplay, derivedCards, edges, inputOrder]);
   const displayMetadataCache = useMemo(() => new Map<string | undefined, ReturnType<typeof comfyDisplayMetadataFor>>(),
     [cardsSceneId, metadataRevision, displayRevision, metadataScope]);
   const displayMetadata = useMemo(() => {
-    if (!unifiedEnabled) return comfyDisplayMetadataFor;
+    if (!cacheComfyDisplay) return comfyDisplayMetadataFor;
     const cache = displayMetadataCache;
     return (content?: string) => {
       if (!cache.has(content)) cache.set(content, comfyDisplayMetadataFor(content));
       return cache.get(content);
     };
-  }, [unifiedEnabled, displayMetadataCache]);
+  }, [cacheComfyDisplay, displayMetadataCache]);
   const displayCfgs = useRef(new WeakMap<NonNullable<SceneCard['comfyCfg']>, NonNullable<SceneCard['comfyCfg']>>());
   const drivenCache = useMemo(() => new Map<string, { version: object | undefined; result: SceneCard["comfyCfg"] }>(),
-    [cardsSceneId, refParents, displayMetadata, unifiedEnabled]);
+    [cardsSceneId, refParents, displayMetadata, cacheComfyDisplay]);
   const derivedDisplayCards = useMemo(() => {
-    if (unifiedEnabled) {
+    if (cacheComfyDisplay) {
       const contents = new Set(derivedCards.map(card => card.comfyCfg?.content));
       for (const content of displayMetadataCache.keys()) if (!contents.has(content)) displayMetadataCache.delete(content);
-      for (const id of drivenCache.keys()) if (!derivedCardsById.has(id)) drivenCache.delete(id);
+      for (const id of drivenCache.keys()) if (!derivedVersions.has(id)) drivenCache.delete(id);
     }
     return new Map(derivedCards.map(card => {
       const id = card.id;
       const cfg = card.comfyCfg;
       if (card.kind !== 'comfy' || !cfg) return [id, card] as const;
-      const cached = unifiedEnabled ? drivenCache.get(id) : undefined;
+      const cached = cacheComfyDisplay ? drivenCache.get(id) : undefined;
       // 내용 버전은 cfg 전체도 비교한다. 저장 JSON의 객체 교체만으로 작업흐름을 다시 해석하지 않는다.
       if (cached && cached.version === derivedVersions.get(id))
         return [id, cached.result === cfg ? card : { ...card, comfyCfg: cached.result }] as const;
       const metadata = displayMetadata(cfg.content);
       const paramValues = driveTextParams(id, cfg.paramValues ?? {}, cfg.params, derivedCards, edges, refParents, undefined, metadata);
       if (sameComfyParamValues(cfg.paramValues, paramValues)) {
-        if (unifiedEnabled) drivenCache.set(id, { version: derivedVersions.get(id), result: cfg });
+        if (cacheComfyDisplay) drivenCache.set(id, { version: derivedVersions.get(id), result: cfg });
         return [id, card] as const;
       }
       let displayCfg = displayCfgs.current.get(cfg);
@@ -1012,14 +1014,14 @@ export function SceneBoard({
         displayCfg = { ...cfg, paramValues };
         displayCfgs.current.set(cfg, displayCfg);
       }
-      if (unifiedEnabled) drivenCache.set(id, { version: derivedVersions.get(id), result: displayCfg });
+      if (cacheComfyDisplay) drivenCache.set(id, { version: derivedVersions.get(id), result: displayCfg });
       return [id, { ...card, comfyCfg: displayCfg }] as const;
     }));
-  }, [derivedCards, edges, refParents, displayMetadata, metadataRevision, displayRevision, metadataScope, unifiedEnabled, drivenCache, derivedVersions, derivedCardsById, displayMetadataCache]);
-  const displayCardsById = useMemo(() => !unifiedEnabled ? derivedDisplayCards : new Map(cards.map(card => {
+  }, [derivedCards, edges, refParents, displayMetadata, metadataRevision, displayRevision, metadataScope, cacheComfyDisplay, drivenCache, derivedVersions, displayMetadataCache]);
+  const displayCardsById = useMemo(() => !cacheComfyDisplay ? derivedDisplayCards : new Map(cards.map(card => {
     const cfg = derivedDisplayCards.get(card.id)?.comfyCfg;
     return [card.id, cfg === card.comfyCfg ? card : { ...card, comfyCfg: cfg }] as const;
-  })), [unifiedEnabled, cards, derivedDisplayCards]);
+  })), [cacheComfyDisplay, cards, derivedDisplayCards]);
   const [insideLayoutNotice, setInsideLayoutNotice] = useState("");
   const insideInputRef = useRef<(() => void) | null>(null);
   const insideCard = comfyInside?.sceneId === scene.id && cardsSceneId === scene.id
@@ -1544,6 +1546,8 @@ export function SceneBoard({
   const heightsRef = useRef<Record<string, number>>({});
   const widthsRef = useRef<Record<string, number>>({}); // head 등 폭도 내용에 맞춰 자동측정
   const [heightTick, bumpHeights] = useState(0);
+  const [gpuMeasurementTick, bumpGpuMeasurements] = useState(0);
+  const gpuMeasuredSizeChanged = useRef(false);
   // 측정 지문 — 크기가 내용에 맞춰 정해지는 카드(레퍼런스 높이 = 장수, 제목 = 글·글씨 크기)의 무엇으로 쟀는가. GPU 보기 모드의 숨은 측정 칸이
   //  지금 지문과 다른 카드만 다시 잰다(DOM 측정도 적어 둔다 — 들어가자마자 전부 다시 재지 않게).
   const measuredSigRef = useRef<Record<string, string>>({});
@@ -4342,11 +4346,28 @@ export function SceneBoard({
   // refParents는 포트 enabled/invalid에 영향 없음: bound 표시값은 이를 읽지 않고 unbound는 invalid 대상 아님(선 역할 변화는 edgeRoles로 반영).
   const edgeGeometryBasis = useMemo(() => unifiedEnabled ? {} : undefined, [edgeCardsById, visibleEdges, heightTick, edgeRoles,
     inEdges, inEdgesLaned, outEdges, unifiedEnabled, spot, displayMetadata, genData, canvasMediaRatios, cardShape, cardScale]);
+  const bridgeGeometryKey = unifiedEnabled ? JSON.stringify([bridgeEdges, groupBridges]) : null;
+  const edgeDisplaySnapshot = useRef(displayCardsById);
+  const edgeDisplayCards = useMemo(() => {
+    if (!unifiedEnabled) return displayCardsById;
+    // Geometry reads only these endpoints. An unconnected table edit must not invalidate every line.
+    const previous = edgeDisplaySnapshot.current;
+    const same = (id: string) => {
+      const before = previous.get(id), after = displayCardsById.get(id);
+      return before === after || !!before && !!after && before.x === after.x && before.y === after.y
+        && sameCardButPlace(before, after, true);
+    };
+    if (![...visibleEdges, ...bridgeEdges].every(edge => same(edge.from) && same(edge.to)))
+      edgeDisplaySnapshot.current = displayCardsById;
+    return edgeDisplaySnapshot.current;
+    // Bridge content is compared above; DOM keeps its existing array dependencies.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unifiedEnabled, displayCardsById, visibleEdges, unifiedEnabled ? bridgeGeometryKey : bridgeEdges]);
   const previousGeometry = useRef<EdgeGeometry | undefined>(undefined);
   const edgeGeometry = useMemo(() => {
     const result = buildEdgeGeometry({
       cacheKey: unifiedEnabled ? edgeGeometryBasis : undefined,
-      edges: visibleEdges, cardsById: displayCardsById, cardSize: (card) => ({ w: widthOf(card), h: heightOf(card) }),
+      edges: visibleEdges, cardsById: edgeDisplayCards, cardSize: (card) => ({ w: widthOf(card), h: heightOf(card) }),
       transformPoint: unifiedEnabled ? displayCardPoint : undefined,
       laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges,
       groupBridges: unifiedEnabled && spot ? groupBridges.map(line => ({ ...line,
@@ -4357,7 +4378,8 @@ export function SceneBoard({
     previousGeometry.current = result;
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [edgeGeometryBasis, visibleEdges, displayCardsById, heightTick, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges, unifiedEnabled, spot, displayMetadata]);
+  }, [edgeGeometryBasis, visibleEdges, edgeDisplayCards, heightTick, edgeRoles, inEdges, inEdgesLaned, outEdges,
+    unifiedEnabled ? bridgeGeometryKey : bridgeEdges, unifiedEnabled ? null : groupBridges, unifiedEnabled, spot, displayMetadata]);
   const cullEdgeBoxes = edgeGeometry.cullEdgeBoxes;
   const linePoints = useRef(new Map<string, { d: string; points: number[] }>());
   const unifiedLines = useMemo(() => {
@@ -4493,7 +4515,7 @@ export function SceneBoard({
     return context;
     // 그림·측정·임시 DOM 판정이 같은 자료를 읽는다. 무거운 계산은 종류가 요청할 때만 한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuContextBasis, gpuAppearance, heightTick, gpuPositionOnly ? JSON.stringify(edges) : null, gpuPositionOnly ? gpuResolvedEdgesKey : null, derivedVersions]);
+  }, [gpuContextBasis, gpuAppearance, heightTick, gpuMeasurementTick, gpuPositionOnly ? JSON.stringify(edges) : null, gpuPositionOnly ? gpuResolvedEdgesKey : null, derivedVersions]);
   const gpuTemporaryDom = gpuFlag && !unifiedEnabled && cards.some(card => boardRequiresDom(card, gpuBuildContext));
   useLayoutEffect(() => {
     if (gpuFlag) gpu.dispatch({ type: "temporary-dom", sceneId: cardsSceneId, required: gpuTemporaryDom });
@@ -4712,6 +4734,8 @@ export function SceneBoard({
       gpuMeasurementsRef.current.values.set(r.id, r);
       measuredSigRef.current[r.id] = r.sig;
       if (!r.h) continue; // 0 은 못 잰 것 — 옛 크기를 둔다(지문은 적어 같은 카드를 다시 고르지 않는다)
+      if (heightsRef.current[r.id] !== r.h || gpuMeasuresWidth(card.kind) && widthsRef.current[r.id] !== r.w)
+        gpuMeasuredSizeChanged.current = true;
       if (heights) heights[r.id] = r.h;
       else if (heightsRef.current[r.id] !== r.h) heightsRef.current = { ...heightsRef.current, [r.id]: r.h };
       if (gpuMeasuresWidth(card.kind)) {
@@ -4721,7 +4745,12 @@ export function SceneBoard({
     }
     if (heights && widths) { heightsRef.current = heights; widthsRef.current = widths; }
     // 하나의 판은 중간 결과를 보존하되 전부 잰 뒤 한 번 그린다. 입력으로 중단되어도 완료한 지문은 다시 재지 않는다.
-    if (!unifiedEnabled || complete) bumpHeights((n) => n + 1);
+    if (!unifiedEnabled || complete) {
+      // A new text signature/row measurement refreshes the GPU card, not every size-dependent memo.
+      if (!unifiedEnabled || gpuMeasuredSizeChanged.current) bumpHeights(n => n + 1);
+      else bumpGpuMeasurements(n => n + 1);
+      gpuMeasuredSizeChanged.current = false;
+    }
   };
   /** GPU 단계의 읽기 동작 — 화면 좌표 아래 맨 앞 카드(그리는 쌓임과 같은 순서)의 크게 보기·정보. 덧판이 아직 안 떴거나 가려진 카드용. */
   /** 화면 좌표 아래 맨 앞 GPU 카드 — 그리는 쌓임 순서와 같다. covered = 그 카드보다 앞의 카드가 겹친다(덧판을 안 띄우는 카드) */

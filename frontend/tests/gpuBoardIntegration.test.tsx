@@ -192,7 +192,7 @@ it.each(["dom", "unified"])("U7 position-only derivations and incident geometry 
   await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown"); await flush();
   const before = vi.mocked(buildEdgeGeometry).mock.results.at(-1)!.value;
   vi.mocked(driveTextParams).mockClear(); vi.mocked(collectListInputs).mockClear(); vi.mocked(flattenPath).mockClear(); vi.mocked(resolvePortEdges).mockClear();
-  for (const clientX of [70, 85, 100]) { await bodyEvent(window, "mousemove", { clientX, clientY: 85 }); await flush(); }
+  for (let step = 0; step < 30; step++) { await bodyEvent(window, "mousemove", { clientX: 70 + step, clientY: 85 }); await flush(); }
   const after = vi.mocked(buildEdgeGeometry).mock.results.at(-1)!.value;
   expect(after.edges.find((e: { id: string }) => e.id === "moving").d).not.toBe(before.edges.find((e: { id: string }) => e.id === "moving").d);
   if (unified) {
@@ -202,9 +202,13 @@ it.each(["dom", "unified"])("U7 position-only derivations and incident geometry 
     expect.soft(after.edges.find((e: { id: string }) => e.id === "still")).toBe(before.edges.find((e: { id: string }) => e.id === "still"));
     expect.soft(vi.mocked(flattenPath).mock.calls.length).toBeLessThanOrEqual(3);
   } else {
-    expect(driveTextParams).toHaveBeenCalled(); expect(collectListInputs).toHaveBeenCalled();
+    expect(driveTextParams).not.toHaveBeenCalled(); expect(collectListInputs).toHaveBeenCalled();
   }
   await bodyEvent(window, "mouseup", { clientX: 100, clientY: 85 }); await flush();
+  expect(onChange.mock.calls.at(-1)![0].cards.find((card: SceneCard) => card.id === "comfy").comfyCfg).toEqual(cards[3].comfyCfg);
+  await key("z", { ctrlKey: true }); await flush();
+  expect(onChange.mock.calls.at(-1)![0].cards.find((card: SceneCard) => card.id === "move")).toMatchObject({ x: 0, y: 0 });
+  expect(onChange.mock.calls.at(-1)![0].cards.find((card: SceneCard) => card.id === "comfy").comfyCfg).toEqual(cards[3].comfyCfg);
   vi.mocked(driveTextParams).mockClear(); vi.mocked(collectListInputs).mockClear();
   await show(cards.map(card => card.id === "source" ? { ...card, text: "changed" } : card), "u7", { edges }); await flush();
   expect(driveTextParams).toHaveBeenCalled(); expect(collectListInputs).toHaveBeenCalled();
@@ -233,7 +237,8 @@ it.each(["dom", "gpu-only", "unified"])("U7 cached display preserves position or
   const moved = cards.map(card => card.id === "a" ? { ...card, x: 20, y: 50 } : card);
   await show(moved, "u7-order", { edges }); await flush();
   expect(displayed()).toBe("A\nB");
-  if (unified) expect(driveTextParams).not.toHaveBeenCalled(); else expect(driveTextParams).toHaveBeenCalled();
+  expect(vi.mocked(buildEdgeGeometry).mock.calls.at(-1)![0].cardsById.get("a")).toMatchObject({ x: 20, y: 50 });
+  if (mode !== "gpu-only") expect(driveTextParams).not.toHaveBeenCalled(); else expect(driveTextParams).toHaveBeenCalled();
   const crossed = moved.map(card => card.id === "a" ? { ...card, y: 250 } : card);
   await show(crossed, "u7-order", { edges }); await flush();
   expect(displayed()).toBe("B\nA");
@@ -2952,10 +2957,10 @@ it("U13 a table-only commit reuses graph maps and forwards one-card GPU work", a
   await show(cards, "u13-table", { edges }); await flush(); await atlasReady();
   const graph = vi.mocked(buildEdgeGeometry).mock.calls.at(-1)![0], original = fixture.props!.model;
   fixture.builds.mockClear(); vi.mocked(parseComfyWorkflow).mockClear(); vi.mocked(buildBoardItem).mockClear();
+  vi.mocked(buildEdgeGeometry).mockClear(); vi.mocked(flattenPath).mockClear();
   const changed = cards.map(card => card.id === "t" ? { ...card, table: { ...card.table!, cells: [["after"]] } } : card);
   await show(changed, "u13-table", { edges }); await flush();
-  const after = vi.mocked(buildEdgeGeometry).mock.calls.at(-1)![0];
-  expect(after.inEdges).toBe(graph.inEdges); expect(after.outEdges).toBe(graph.outEdges);
+  expect(buildEdgeGeometry).not.toHaveBeenCalled(); expect(flattenPath).not.toHaveBeenCalled();
   expect(fixture.builds).not.toHaveBeenCalled(); expect(parseComfyWorkflow).not.toHaveBeenCalled();
   expect(new Set(vi.mocked(buildBoardItem).mock.calls.map(([card]) => card.id))).toEqual(new Set(["t"]));
   expect(gpuScenePatch(fixture.props!.model)?.cards.map(card => card.id)).toEqual(["t"]);
@@ -2963,6 +2968,78 @@ it("U13 a table-only commit reuses graph maps and forwards one-card GPU work", a
   // A real graph content change must still invalidate the maps.
   await show(changed.map(card => card.id === "s" ? { ...card, setCfg: { folder: "synthetic" } } : card), "u13-table", { edges }); await flush();
   expect(vi.mocked(buildEdgeGeometry).mock.calls.at(-1)![0].inEdges).not.toBe(graph.inEdges);
+});
+
+it.each([false, true])("U18-5 real table typing preserves graph work and saved Undo/Redo (%s)", async unified => {
+  if (unified) { localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1"); }
+  // jsdom has no layout: the live table and hidden measurement must report the same 36px row.
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches('.scene-card-table, .scene-tablenode') ? 36 : this.matches('.scene-card') ? 130 : 0;
+  });
+  const cards: SceneCard[] = [
+    { ...textCard("t", 0, 0), kind: "table", table: { rows: [36], cols: [100], cells: [[""]] } },
+    { ...textCard("s", 300, 0), kind: "set", setCfg: {} },
+    { ...textCard("c", 600, 0), kind: "comfy", comfyCfg: { content: "{}", paramValues: {} } },
+  ];
+  const edges = [{ id: "sc", from: "s", to: "c", role: "set" as const }];
+  await show(cards, "u18-5-table", { edges }); await flush();
+  if (unified) { await atlasReady(); await act(async () => fixture.props!.onHover("t")); await flush(); }
+  const cell = host.querySelector<HTMLElement>('.scene-card[data-id="t"] .scene-table-cell')!;
+  await bodyEvent(cell, "dblclick", { detail: 2 }); await flush();
+  const area = host.querySelector<HTMLTextAreaElement>(".scene-table-edit")!;
+  expect(area).not.toBeNull();
+  const renders: number[] = [];
+  for (const text of ["가", "가나", "가나다"]) {
+    vi.mocked(buildEdgeGeometry).mockClear(); vi.mocked(flattenPath).mockClear();
+    vi.mocked(driveTextParams).mockClear(); vi.mocked(buildBoardItem).mockClear();
+    const before = fixture.renders;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush(); renders.push(fixture.renders - before);
+    expect(area.value).toBe(text);
+    expect(driveTextParams).not.toHaveBeenCalled();
+    if (unified) {
+      expect(buildEdgeGeometry).not.toHaveBeenCalled(); expect(flattenPath).not.toHaveBeenCalled();
+      expect(vi.mocked(buildBoardItem).mock.calls.every(([card]) => card.id === "t")).toBe(true);
+    }
+  }
+  // State commit plus GPU measurement completion; no extra size-invalidating render cascade.
+  expect(renders.every(count => count > 0 && count <= (unified ? 3 : 2))).toBe(true);
+  await act(async () => area.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await act(async () => area.blur()); await flush();
+  expect(onChange.mock.calls.at(-1)![0].cards.find((card: SceneCard) => card.id === "t").table.cells[0][0]).toBe("가나다");
+  await key("z", { ctrlKey: true }); await flush();
+  expect(onChange.mock.calls.at(-1)![0].cards.find((card: SceneCard) => card.id === "t").table.cells[0][0]).toBe("");
+  await key("z", { ctrlKey: true, shiftKey: true }); await flush();
+  expect(onChange.mock.calls.at(-1)![0].cards.find((card: SceneCard) => card.id === "t").table.cells[0][0]).toBe("가나다");
+});
+
+it("U18-5 changed table measurement still updates GPU height, legacy edge and group geometry", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  let height = 36;
+  const rect = vi.mocked(HTMLElement.prototype.getBoundingClientRect).getMockImplementation()!;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const box = rect.call(this);
+    return this.matches(".scene-table-row") ? { ...box, height, bottom: height } : box;
+  });
+  const cards: SceneCard[] = [
+    { ...textCard("t", 0, 0), kind: "table", table: { rows: [36], cols: [100], cells: [["before"]] } },
+    textCard("b", 600, 0),
+  ];
+  // Existing documents may contain a legacy table edge; keep its geometry too.
+  const edges = [{ id: "tb", from: "t", to: "b" }], groups = [{ id: "g", name: "group", cardIds: ["t"] }];
+  await show(cards, "u18-5-size", { edges, groups }); await flush(); await atlasReady();
+  const before = vi.mocked(buildEdgeGeometry).mock.results.at(-1)!.value;
+  const groupHeight = fixture.props!.geometry!.groups.get("g")!.h;
+  height = 96;
+  await show(cards.map(card => card.id === "t" ? { ...card, table: { ...card.table!, cells: [["wrapped"]] } } : card), "u18-5-size", { edges, groups }); await flush();
+  const after = vi.mocked(buildEdgeGeometry).mock.results.at(-1)!.value;
+  expect(after.edges[0].y1 - before.edges[0].y1).toBe(30);
+  expect(fixture.props!.model.cards.find(card => card.id === "t")!.h).toBe(96);
+  expect(fixture.props!.geometry!.groups.get("g")!.h - groupHeight).toBe(60);
+  expect(onChange).not.toHaveBeenCalled();
 });
 
 it.each([false, true])("U14 content-only commits preserve minimap geometry in both boards (%s)", async unified => {
