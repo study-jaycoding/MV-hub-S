@@ -21,6 +21,27 @@ const input = (over: Partial<GpuSceneInput> = {}): GpuSceneInput => ({
   lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "Image", ...over, // variantCount = 배지에 띄울 수(0 = 없음, scenes.variantBadgeCount)
 });
 
+it("U23b different selection sets carry only changed fragments plus the new order", () => {
+  const cards = Array.from({ length: 2000 }, (_, i) => ({ card: text(`s${i}`, i * 300), w: 260, h: 120 }));
+  let options = input({ cards, reserveSelection: true, linkedPorts: () => "" });
+  let model = buildGpuScene(options);
+  for (const selected of [new Set(cards.slice(0, 14).map(c => c.card.id)), new Set(cards.slice(14, 28).map(c => c.card.id)), new Set<string>()]) {
+    const order = [...cards].sort((a, b) => Number(selected.has(a.card.id)) - Number(selected.has(b.card.id))).map(c => c.card.id);
+    const next = patchGpuSceneSelection(model, options, selected, order), delta = gpuScenePatch(next)!;
+    expect(delta).toBeDefined(); expect(delta.base).toBe(model.cards);
+    const changed = cards.filter(c => selected.has(c.card.id) !== options.selected.has(c.card.id)).map(c => c.card.id).sort();
+    expect(delta.cards.map(c => c.id).sort()).toEqual(changed);
+    expect(delta.order).toBe(next.cards);
+    expect(delta.rects.every(r => changed.includes(r.owner!))).toBe(true);
+    expect(delta.quads.every(q => changed.includes(q.owner!))).toBe(true);
+    const requestIds = new Set([...changed, ...delta.quads.map(q => q.id)]);
+    expect(delta.requests).toEqual(next.requests.filter(r => requestIds.has(r.id)));
+    for (const id of selected) expect(next.requests.some(r => r.id === `label:${id}`)).toBe(true);
+    expect(patchGpuSceneSelection(next, { ...options, selected }, selected, order)).toBe(next);
+    options = { ...options, selected }; model = next;
+  }
+});
+
 it.each([false, true])("U6 selection patch matches a full build, including ports, labels and spotlight (%s)", spotlight => {
   const cards = ["text", "generation", "reference", "list", "comfy", "render", "view", "head"].map((kind, i) => ({
     card: { ...text(`c${i}`, i * 300), kind, comfyCfg: kind === "comfy" ? { content: "{}", status: "idle" } : undefined } as SceneCard, w: 260, h: 180,

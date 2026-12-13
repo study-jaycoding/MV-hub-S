@@ -72,7 +72,7 @@ export function updateHitIndex(ix: HitIndex, boxes: readonly HitBox[]): void {
 }
 
 /** Mutates previous boxes/buckets in place; callers must own the index. A matching patch updates only changed bodies and extra-area buckets. */
-export function refreshHitIndex(previous: HitIndex | null | undefined, boxes: readonly HitBox[], positions?: ReadonlyMap<string, { x: number; y: number }>, patch?: { base: readonly HitBox[]; cards: readonly HitBox[] }): HitIndex {
+export function refreshHitIndex(previous: HitIndex | null | undefined, boxes: readonly HitBox[], positions?: ReadonlyMap<string, { x: number; y: number }>, patch?: { base: readonly HitBox[]; cards: readonly HitBox[]; order?: readonly Pick<HitBox, "id" | "z">[] }): HitIndex {
   const partial = !!previous && !!patch && hitSources.get(previous) === patch.base;
   const next = (partial ? patch!.cards : boxes).map(box => {
     const point = positions?.get(box.id);
@@ -86,7 +86,14 @@ export function refreshHitIndex(previous: HitIndex | null | undefined, boxes: re
   if (partial) {
     for (const box of next) if (![box.x, box.y, box.w, box.h, box.z].every(Number.isFinite) || box.w < 0 || box.h < 0)
       throw new RangeError("invalid hit box");
+    if (patch!.order && (patch!.order.length !== previous!.boxes.length || new Set(patch!.order.map(card => card.id)).size !== previous!.boxes.length
+      || patch!.order.some(card => !previous!.byId.has(card.id) || !Number.isFinite(card.z)))) throw new RangeError("invalid hit order");
     updateHitIndex(previous!, next);
+    if (patch!.order) {
+      const ordered = patch!.order.map(card => { const box = previous!.byId.get(card.id)!; box.z = card.z; return box; });
+      const ix = { ...previous!, boxes: ordered, order: new Map(ordered.map((box, i) => [box, i])) };
+      hitSources.set(ix, boxes); return ix;
+    }
     hitSources.set(previous!, boxes);
     return previous!;
   }

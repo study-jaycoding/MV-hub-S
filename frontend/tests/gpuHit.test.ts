@@ -3,6 +3,22 @@ import { buildHitIndex, refreshHitIndex, updateHitIndex, hitPositionChanges, hit
 
 const box = (id: string, x = 0, y = 0, z = 0, w = 100, h = 100): HitBox => ({ id, x, y, z, w, h });
 
+it("U23b sparse selection reorders hit ranks without rereading unchanged geometry", () => {
+  const read = vi.fn(() => 100);
+  const source = Array.from({ length: 2000 }, (_, i) => ({ ...box(String(i)), get w() { return read(); } }));
+  const ix = refreshHitIndex(null, source);
+  const changed = { ...source[0], transparentBody: true, hitExtras: [{ x: -30, y: 0, w: 20, h: 20 }], z: 1999 };
+  const cards = [...source.slice(1), changed].map((c, z) => ({ ...c, z }));
+  read.mockClear();
+  const next = refreshHitIndex(ix, cards, undefined, { base: source, cards: [changed], order: cards });
+  expect(read).not.toHaveBeenCalled();
+  expect(hitTop(next, 10, 10)?.id).toBe("0"); expect(hitTop(next, -20, 10)?.id).toBe("0");
+  expect(next.boxes.map(c => [c.id, c.z])).toEqual(cards.map(c => [c.id, c.z]));
+  expect(next.byId.get("0")!.transparentBody).toBe(true);
+  expect(next.cells).toBe(ix.cells);
+  expect(() => refreshHitIndex(next, cards, undefined, { base: cards, cards: [], order: [{ id: "0", z: NaN }] })).toThrow(RangeError);
+});
+
 it.each([false, true])("U23 hit refresh ignores paint data on first selection (sparse=%s)", sparse => {
   const paint = vi.fn(() => [255, 255, 255, 255]);
   const source = Array.from({ length: 2000 }, (_, i) => ({ ...box(String(i), i * 300), get border() { return paint(); } }));

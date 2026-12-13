@@ -573,10 +573,19 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
 export function patchGpuSceneSelection(model: GpuSceneModel, input: GpuSceneInput, selected: ReadonlySet<string>, order: readonly string[]): GpuSceneModel {
   const changed = new Set(input.cards.filter(({ card }) => selected.has(card.id) !== input.selected.has(card.id)).map(({ card }) => card.id));
   const patch = patchGpuSceneCards(model, { ...input, selected, build: { ...input.build, isSelected: id => selected.has(id) } }, changed, order);
-  if (patch !== model) scenePatches.delete(patch); // 선택 용량/순서 조정은 기존 전체 조립 경로에서 검증한다.
+  if (patch !== model) scenePatches.delete(patch); // 선택 전환은 예약 슬롯과 전체 구성원이 확인된 아래 경로만 부분 갱신한다.
   if (!input.reserveSelection || patch === model) return patch;
   const capacity = new Map(model.cards.map(card => [card.id, card.selectionSlots]));
-  return { ...patch, cards: patch.cards.map(card => card.selectionSlots === capacity.get(card.id) ? card : { ...card, selectionSlots: capacity.get(card.id) }) };
+  const result = { ...patch, cards: patch.cards.map(card => card.selectionSlots === capacity.get(card.id) ? card : { ...card, selectionSlots: capacity.get(card.id) }) };
+  const members = new Set(model.cards.map(card => card.id));
+  if (result.cards.length === model.cards.length && result.cards.every(card => members.delete(card.id))) {
+    const removed = new Set([...changed, ...model.quads.filter(q => q.owner && changed.has(q.owner)).map(q => q.id)]);
+    const requests = new Set([...changed, ...result.quads.filter(q => q.owner && changed.has(q.owner)).map(q => q.id)]);
+    scenePatches.set(result, { base: model.cards, cards: result.cards.filter(card => changed.has(card.id)), order: result.cards,
+      rects: result.rects.filter(r => r.owner && changed.has(r.owner)), quads: result.quads.filter(q => q.owner && changed.has(q.owner)),
+      requests: result.requests.filter(r => requests.has(r.id)), removed });
+  }
+  return result;
 }
 
 /** 내용·측정이 바뀐 카드(그 내용을 읽는 카드 포함)의 조각만 교체한다. */

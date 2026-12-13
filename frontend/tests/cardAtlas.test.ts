@@ -1434,6 +1434,69 @@ it("U9 marquee preview and committed selection do not upload the whole scene", a
   renderer.destroy();
 });
 
+it("U23b selecting different cards never assembles untouched GPU bodies", async () => {
+  const { buildGpuScene, patchGpuSceneSelection, gpuScenePatch } = await import("../src/features/canvas/gpu/gpuScene");
+  const entries = Array.from({ length: 2000 }, (_, i) => ({ card: { id: `s${i}`, kind: "text", x: i * 300, y: 0 }, w: 200, h: 130 }));
+  let options = { cards: entries, reserveSelection: true, selected: new Set<string>(), glow: new Set<string>(), offServer: new Set<string>(),
+    boardDraw: { kinds: new Set(["text"]), build: (c: { id: string }) => ({ id: c.id, kind: "text", text: "test", x: 0, y: 0, w: 200, h: 130 }), sources: () => [], draw() {} },
+    build: { logo: "" }, listKind: () => null, variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "Image", linkedPorts: () => "", lines: [], dots: [], groups: [] };
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, read = vi.fn();
+  let model = buildGpuScene(options as never); renderer.setScene(model, true);
+  for (const selected of [new Set(["s0", "s1"]), new Set(["s2", "s3"]), new Set<string>()]) {
+    const order = [...entries].sort((a, b) => Number(selected.has(a.card.id)) - Number(selected.has(b.card.id))).map(c => c.card.id);
+    const next = patchGpuSceneSelection(model, options as never, selected, order);
+    for (const card of next.cards) if (!selected.has(card.id) && !options.selected.has(card.id)) {
+      const radius = card.radius;
+      Object.defineProperty(card, "radius", { configurable: true, enumerable: true, get: () => { read(); return radius; } });
+    }
+    read.mockClear(); h.call("bufferData").mockClear();
+    renderer.setScene(next, true, gpuScenePatch(next));
+    expect(read).not.toHaveBeenCalled(); expect(h.call("bufferData")).not.toHaveBeenCalled();
+    options = { ...options, selected }; model = next;
+  }
+  renderer.destroy();
+});
+
+it("U23b reordered sparse fragments draw the full-assembly vertices, including transparent bodies and overflow", () => {
+  const record = () => {
+    const h = fakeGl(), data = new Map<unknown, Float32Array>();
+    let bound: unknown, shape: unknown, offset = 0; const drawn: number[] = [];
+    h.gl.bindBuffer(h.gl.ARRAY_BUFFER, null);
+    h.call("bindBuffer").mockImplementation((_target, buffer) => { bound = buffer; });
+    h.gl.bufferData(h.gl.ARRAY_BUFFER, 0, h.gl.DYNAMIC_DRAW);
+    h.call("bufferData").mockImplementation((_target, value) => data.set(bound, typeof value === "number" ? new Float32Array(value / 4) : new Float32Array(value)));
+    h.gl.bufferSubData(h.gl.ARRAY_BUFFER, 0, new Float32Array());
+    h.call("bufferSubData").mockImplementation((_target, at, value) => data.get(bound)!.set(value, at / 4));
+    h.gl.vertexAttribPointer(1, 4, h.gl.FLOAT, false, 64, 0);
+    h.call("vertexAttribPointer").mockImplementation((location, _size, _type, _normalized, stride, at) => {
+      if (location === 1 && stride === 64) { shape = bound; offset = at / 4; }
+    });
+    h.gl.drawArraysInstanced(h.gl.TRIANGLES, 0, 6, 0);
+    h.call("drawArraysInstanced").mockImplementation((_mode, _first, _count, instances) => {
+      const values = data.get(shape)!;
+      for (let i = offset; i < offset + instances * 16; i += 16) if (values[i + 2] && values[i + 3]) drawn.push(...values.subarray(i, i + 16));
+    });
+    return { h, renderer: createGpuRenderer(h.canvas)!, drawn };
+  };
+  const live = record(), base = scene(); base.lines = [];
+  base.cards = ["a", "b", "c"].map((id, z) => ({ ...base.cards[0], id, z, x: z * 10, selectionSlots: 3, transparentBody: id === "b" }));
+  live.renderer.setScene(base, true);
+  let previous = base;
+  for (const [order, count] of [[['b', 'c', 'a'], 1], [['c', 'a', 'b'], 1], [['a', 'b', 'c'], 4]] as const) {
+    const cards = order.map((id, z) => ({ ...base.cards.find(c => c.id === id)!, z }));
+    const rects = Array.from({ length: count }, (_, i) => ({ owner: order[2], x: -10, y: i * 3, w: 20, h: 2, radius: 1,
+      fill: [1, 0, 0, 1] as [number, number, number, number], border: [0, 1, 0, 1] as [number, number, number, number], borderWidth: 1, under: i === 0 }));
+    const next = { ...base, cards, rects };
+    live.renderer.setSelectionPreview(new Set([order[2]]), null, order);
+    live.renderer.setScene(next, true, { base: previous.cards, cards, rects, quads: [], order: cards });
+    live.drawn.length = 0; live.renderer.draw(camera, () => null);
+    const full = record(); full.renderer.setScene(next, true); full.renderer.draw(camera, () => null);
+    expect(live.drawn).toEqual(full.drawn);
+    full.renderer.destroy(); previous = next;
+  }
+  live.renderer.destroy();
+});
+
 it("U9 preview reads only selection changes after its initial baseline", () => {
   const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene(), read = vi.fn(), readLine = vi.fn();
   s.cards = Array.from({ length: 2000 }, (_, i) => ({ ...s.cards[0], id: `p${i}`, z: i,

@@ -26,8 +26,8 @@ export interface GpuScene {
   selection?: GpuRect[];
   gridColor?: GpuColor;
 }
-/** Same card order and global shapes; incompatible slot capacity falls back to full assembly. */
-export interface GpuCardPatch { base: readonly GpuCardInstance[]; cards: GpuCardInstance[]; rects: GpuRect[]; quads: GpuQuad[] }
+/** Same members and global shapes; optional back-to-front order keeps physical slots. Capacity mismatch falls back to full assembly. */
+export interface GpuCardPatch { base: readonly GpuCardInstance[]; cards: GpuCardInstance[]; rects: GpuRect[]; quads: GpuQuad[]; order?: readonly Pick<GpuCardInstance, "id" | "z">[] }
 export interface GpuRenderer extends AtlasUploader {
   /** true = 모양/UV 버퍼를 새로 할당했다. unified 확정은 길이가 같으면 변경 칸만 쓴다. */
   setScene(s: GpuScene, incremental?: boolean, patch?: GpuCardPatch): boolean;
@@ -369,6 +369,8 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
     let exportedIds = new Set<string>(), erasedIds = new Set<string>();
     const patchCards = (patch: GpuCardPatch) => {
       if (sceneCards !== patch.base) return false;
+      if (patch.order && (patch.order.length !== cardRanges.size || new Set(patch.order.map(card => card.id)).size !== cardRanges.size
+        || patch.order.some(card => !cardRanges.has(card.id)))) return false;
       const parts = patch.cards.map(card => ({ card, range: cardRanges.get(card.id),
         rects: patch.rects.filter(r => r.owner === card.id), quads: patch.quads.filter(q => q.owner === card.id) }));
       if (parts.some(p => !p.range || p.card.hidden || 1 + p.rects.length + p.quads.length > p.range.count
@@ -401,6 +403,15 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         }
         if (uvChanged) { g.bindBuffer(g.ARRAY_BUFFER, uvBuffer); g.bufferSubData(g.ARRAY_BUFFER, range.start * 5 * 4, uvs.subarray(range.start * 5, (range.start + range.count) * 5)); batchesDirty = true; }
         cardPositions.set(card.id, { x: card.x, y: card.y }); cardOrigins.set(card.id, { x: card.x, y: card.y }); previewCards.set(card.id, card);
+      }
+      if (patch.order) {
+        cardDrawRanges = [];
+        for (const card of patch.order) {
+          const part = cardRanges.get(card.id)!;
+          const last = cardDrawRanges[cardDrawRanges.length - 1];
+          if (last && last.start + last.count === part.start) last.count += part.count;
+          else cardDrawRanges.push({ ...part });
+        }
       }
       return true;
     };

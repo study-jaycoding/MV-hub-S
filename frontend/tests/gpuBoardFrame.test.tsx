@@ -12,7 +12,7 @@ import { createUnifiedBoardStore } from "../src/lib/unifiedBoardStore";
 import { createSceneContentOffset } from "../src/lib/sceneViewport";
 import { captureMoveViewport, createMovePreview } from "../src/features/canvas/movePreview";
 import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit";
-import { buildGpuScene, patchGpuSceneCards, gpuScenePatch, type GpuSceneInput, type GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
+import { buildGpuScene, patchGpuSceneCards, patchGpuSceneSelection, gpuScenePatch, type GpuSceneInput, type GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
 import { BOARD_KINDS, buildBoardItem, boardItemSources, drawBoardItem } from "../src/lib/boardCanvasDraw";
 
@@ -1275,5 +1275,33 @@ it.each([false, true])("U13 model commits forward sparse renderer/atlas work onl
   } else { expect(fx.patch).not.toHaveBeenCalled(); expect(fx.sync).toHaveBeenCalled(); }
   // A fresh model without matching predecessor must use the existing full sync.
   fx.sync.mockClear(); fx.patch.mockClear(); render(buildGpuScene(input));
+  expect(fx.patch).not.toHaveBeenCalled(); expect(fx.sync).toHaveBeenCalled();
+});
+
+it("U23b selection forwards sparse order and complete new label requests, with atlas fallback", async () => {
+  const cards = ["a", "b", "c"].map((id, i) => ({ card: { id, kind: "text" as const, text: id, x: i * 150, y: 0 }, w: 100, h: 100 }));
+  let input: GpuSceneInput = { cards, reserveSelection: true, selected: new Set(), glow: new Set(), offServer: new Set(), listKind: () => null,
+    groups: [], lines: [], dots: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "", linkedPorts: () => "",
+    boardDraw: { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem },
+    build: { workspaceId: "ws", fill: true, cardsById: new Map(cards.map(c => [c.card.id, c.card])), resolvedEdges: [], genData: {}, filters: {} as never,
+      folderSel: null, modelBlocked: () => false, waiting: () => false, genMissing: () => false, genKnown: () => true,
+      disabled: () => false, hideFailed: false, lastViewedCardId: null, logo: "", refStatus: () => undefined, refHeldTitle: () => undefined } };
+  const ref = createRef<HTMLDivElement>();
+  const render = (model: GpuSceneModel) => act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={model}
+    unified hiddenId={null} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  let model = buildGpuScene(input); render(model); await frameAt(2000);
+  for (const id of ["a", "b"]) {
+    const selected = new Set([id]), order = cards.map(c => c.card.id).filter(key => key !== id).concat(id);
+    const next = patchGpuSceneSelection(model, input, selected, order), delta = gpuScenePatch(next)!;
+    fx.setScene.mockClear(); fx.sync.mockClear(); fx.patch.mockClear(); fx.patch.mockReturnValue(id === "a");
+    render(next);
+    expect(fx.setScene.mock.calls.at(-1)![2]).toBe(delta); expect(delta).toBeDefined();
+    expect(fx.patch).toHaveBeenCalledTimes(1);
+    expect((fx.patch.mock.calls[0][0] as Array<{ id: string }>).some(r => r.id === `label:${id}`)).toBe(true);
+    if (id === "a") expect(fx.sync).not.toHaveBeenCalled();
+    else expect(fx.sync.mock.calls.at(-1)![0].every((r: unknown) => r !== undefined)).toBe(true);
+    model = next; input = { ...input, selected };
+  }
+  fx.patch.mockClear(); fx.sync.mockClear(); render(buildGpuScene({ ...input, cards: cards.slice(1) }));
   expect(fx.patch).not.toHaveBeenCalled(); expect(fx.sync).toHaveBeenCalled();
 });
