@@ -76,25 +76,22 @@ export function refreshHitIndex(previous: HitIndex | null | undefined, boxes: re
   const partial = !!previous && !!patch && hitSources.get(previous) === patch.base;
   const next = (partial ? patch!.cards : boxes).map(box => {
     const point = positions?.get(box.id);
-    return point ? { ...box, ...point, hitExtras: box.hitExtras?.map(extra => ({ ...extra,
-      x: extra.x + point.x - box.x, y: extra.y + point.y - box.y })) } : { ...box };
+    return point && (point.x !== box.x || point.y !== box.y) ? { ...box, ...point, hitExtras: box.hitExtras?.map(extra => ({ ...extra,
+      x: extra.x + point.x - box.x, y: extra.y + point.y - box.y })) } : { hitExtras: undefined, ...box };
   });
   if (partial) {
     for (const box of next) if (![box.x, box.y, box.w, box.h, box.z].every(Number.isFinite) || box.w < 0 || box.h < 0)
       throw new RangeError("invalid hit box");
-    updateHitIndex(previous!, next.map(box => ({ hitShape: undefined, hitScale: undefined, transparentBody: undefined, hitExtras: undefined, ...box })));
+    updateHitIndex(previous!, next.map(box => ({ hitShape: undefined, hitScale: undefined, transparentBody: undefined, ...box })));
     hitSources.set(previous!, boxes);
     return previous!;
   }
-  if (!previous || previous.boxes.length !== next.length || next.some(box => {
-    const old = previous.byId.get(box.id);
-    return !old || (old.hitExtras?.length ?? 0) !== (box.hitExtras?.length ?? 0) || box.hitExtras?.some((extra, i) => {
-      const before = old.hitExtras![i];
-      return extra.x !== before.x || extra.y !== before.y || extra.w !== before.w || extra.h !== before.h;
-    });
-  })) { const ix = buildHitIndex(next); hitSources.set(ix, boxes); return ix; }
+  if (!previous || previous.boxes.length !== next.length || next.some(box => !previous.byId.has(box.id))) {
+    const ix = buildHitIndex(next); hitSources.set(ix, boxes); return ix;
+  }
   for (const box of next) if (![box.x, box.y, box.w, box.h, box.z].every(Number.isFinite) || box.w < 0 || box.h < 0)
     throw new RangeError("invalid hit box");
+  // 선택 포트 추가·제거도 해당 격자만 고친다. 생략된 extras는 지워야 옛 격자에서 빠진다.
   updateHitIndex(previous, next);
   const ordered = next.map(box => Object.assign(previous.byId.get(box.id)!, { hitShape: undefined, hitScale: undefined, transparentBody: undefined, hitExtras: undefined }, box));
   const ix = { ...previous, boxes: ordered, order: new Map(ordered.map((box, i) => [box, i])) };

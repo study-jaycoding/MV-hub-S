@@ -541,7 +541,13 @@ it("U12 unified marquee ranks each card once and preserves stable glow/selected 
       ...cards.filter(card => picked.has(card.id)),
     ].map(card => card.id));
     expect(recent.mock.calls.length).toBeLessThanOrEqual(cards.length);
+    // U21e: 같은 집합의 다음 이동과 놓기 재판정은 순위·GPU 미리보기를 다시 만들지 않는다.
+    recent.mockClear(); fixture.preview.mockClear();
+    await bodyEvent(window, "mousemove", { clientX: 481, clientY: 281 }); await flush();
+    expect(recent).not.toHaveBeenCalled();
+    expect(fixture.preview).not.toHaveBeenCalled();
     await bodyEvent(window, "mouseup", { clientX: 480, clientY: 280 }); await flush();
+    expect(fixture.preview.mock.calls.every(([cards]) => cards === null)).toBe(true);
     expect(new Set(actionRef.current!.selection().cardIds)).toEqual(picked);
     expect(onChange).not.toHaveBeenCalled(); expect(fixture.builds).not.toHaveBeenCalled();
   } finally { recent.mockRestore(); }

@@ -204,6 +204,32 @@ describe("기하 선택의 수명 — 실제 끌기 세션", () => {
     expect(domPreview).not.toHaveBeenCalled();
   });
 
+  it("U21e 같은 카드·그룹 집합은 미리보기 한 번, 놓기 재판정 뒤 해제·확정 한 번", () => {
+    show(); down(); move(40, 40); move(41, 41); move(42, 42);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(log.filter(value => value === "marquee")).toHaveLength(3);
+    expect(preview).toHaveBeenCalledTimes(1);
+    up();
+    expect(query).toHaveBeenCalledTimes(4);
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(preview).toHaveBeenLastCalledWith(null, null);
+    expect(selected).toEqual(new Set(["inside"]));
+    expect(commits).toHaveBeenCalledTimes(1);
+  });
+
+  it("U21e 같은 집합도 표시 문맥이 바뀌면 다시 적용하고 그룹만 달라져도 갱신한다", () => {
+    show(); down(); move(40, 40);
+    const replacement = vi.fn(); preview = replacement; show();
+    move(41, 41);
+    expect(replacement).toHaveBeenCalledTimes(1);
+    move(41, 95);
+    expect(replacement).toHaveBeenCalledTimes(2);
+    expect(replacement).toHaveBeenLastCalledWith(new Set(["inside"]), new Set(["expanded"]));
+    up();
+    expect(replacement).toHaveBeenCalledTimes(3);
+    expect(selectedGroups).toEqual(new Set(["expanded"]));
+  });
+
   it.each(["mouseup", "forget", "unmount"])("기하 미리보기 중 DOM 길로 바뀌어도 원래 미리보기를 해제한다: %s", ending => {
     show(); down(); move(40, 40);
     expect(preview.mock.calls.at(-1)?.[0]).not.toBeNull();

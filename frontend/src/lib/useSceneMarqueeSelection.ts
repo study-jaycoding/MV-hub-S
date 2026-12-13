@@ -203,12 +203,16 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
         );
       }
       latest.setMarquee(rect);
+      // 같은 표시 문맥·선택이면 사각형만 움직인다. 놓을 때의 최신 기하 질의는 생략하지 않는다.
+      const unchanged = latest.geometry && geometryPreview && preview === latest.geometry.onPreview && pending
+        && sameSet(pending.next, next)
+        && (pending.nextSecondary === nextSecondary || pending.nextSecondary && nextSecondary && sameSet(pending.nextSecondary, nextSecondary));
       pending = { next, nextSecondary };
       // 판이 바뀌어도 마지막 표시를 만든 쪽에서 먼저 거둔다.
       if (geometryPreview !== !!latest.geometry) preview?.(null, null);
       geometryPreview = !!latest.geometry;
       preview = latest.geometry?.onPreview ?? latest.previewSelection;
-      if (preview) preview(next, nextSecondary);
+      if (preview) { if (!unchanged) preview(next, nextSecondary); }
       else commit();
     };
 

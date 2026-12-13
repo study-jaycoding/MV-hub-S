@@ -143,6 +143,51 @@ it("U8 model refresh updates one body while retaining spatial buckets and live p
   expect(refreshHitIndex(extra, boxes.slice(1)).byId.has("a")).toBe(false);
 });
 
+it("U21e 2000장 중 선택 14장의 포트 추가·제거는 기존 격자와 나머지 상자를 보존한다", () => {
+  const source = Array.from({ length: 2000 }, (_, i) => box(String(i), i * 300));
+  const ix = refreshHitIndex(null, source), cells = ix.cells, untouched = ix.byId.get("1999");
+  const selected = source.map((card, i) => i < 14 ? { ...card, hitExtras: [{ x: card.x, y: -300, w: 30, h: 30 }] } : card);
+  const next = refreshHitIndex(ix, [...selected].reverse());
+  expect(next.cells).toBe(cells);
+  expect(next.byId.get("1999")).toBe(untouched);
+  for (let i = 0; i < 14; i++) expect(hitTop(next, i * 300 + 10, -290)?.id).toBe(String(i));
+  const end = refreshHitIndex(next, source);
+  expect(end.cells).toBe(cells);
+  expect(end.byId.get("1999")).toBe(untouched);
+  for (let i = 0; i < 14; i++) expect(hitTop(end, i * 300 + 10, -290)).toBeNull();
+  expect(end.cells.has("0,-2")).toBe(false);
+  expect(end.boxes.map(card => card.id)).toEqual(source.map(card => card.id));
+});
+
+it("U21e 포트 영역이 큰 상자 경계를 드나들어도 판정·겹침 순서와 검증을 보존한다", () => {
+  const source = [box("a", 0), box("b", 0)];
+  const ix = refreshHitIndex(null, source), cells = ix.cells;
+  const expanded = [{ ...source[0], hitExtras: [{ x: -20000, y: -20000, w: 40000, h: 40000 }] }, source[1]];
+  const next = refreshHitIndex(ix, expanded);
+  expect(next.cells).toBe(cells);
+  expect(next.large.map(card => card.id)).toEqual(["a"]);
+  expect(hitTop(next, -10000, -10000)?.id).toBe("a");
+  const end = refreshHitIndex(next, [source[1], source[0]]);
+  expect(end.large).toHaveLength(0);
+  expect(hitTop(end, -10000, -10000)).toBeNull();
+  expect(hitTop(end, 10, 10)?.id).toBe("a");
+  expect(() => refreshHitIndex(end, [{ ...source[0], w: NaN }, source[1]])).toThrow(RangeError);
+});
+
+it("U21e 원점 그대로인 위치 표는 포트 좌표를 다시 복사하지 않고 실제 이동만 변환한다", () => {
+  const reads = vi.fn(() => -40);
+  const source = [{ ...box("a", 0), hitExtras: [{ get x() { return reads(); }, y: 0, w: 20, h: 20 }] }];
+  const positions = new Map([["a", { x: 0, y: 0 }]]);
+  const first = refreshHitIndex(null, source, positions);
+  reads.mockClear();
+  const next = refreshHitIndex(first, source, positions);
+  expect(reads).not.toHaveBeenCalled();
+  expect(next.byId.get("a")!.hitExtras).toBe(source[0].hitExtras);
+  const moved = refreshHitIndex(next, source, new Map([["a", { x: 500, y: 0 }]]));
+  expect(hitTop(moved, 470, 10)?.id).toBe("a");
+  expect(hitTop(moved, -30, 10)).toBeNull();
+});
+
 it("U13 sparse hit refresh copies only changed bodies and reindexes their extras", () => {
   const reads = vi.fn(() => 100);
   const source = Array.from({ length: 2000 }, (_, i) => ({ ...box(String(i), i * 300), get w() { return reads(); } }));
