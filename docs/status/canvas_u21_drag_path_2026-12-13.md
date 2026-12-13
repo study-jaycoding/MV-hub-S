@@ -395,3 +395,82 @@ git diff --check
 - 다음 판정에서 누름과 첫 4px 문턱 이동의 rAF를 함께 본다. 지연·예열을 추가하지 않고 기존 도구의 원시 시각을 보존한다. ③ 놓음과 ④ 이동 중 개선도 유지되는지 확인한다. 호출 수를 줄였다는 근거는 있으나 13.65ms 통과나 정확한 ms 이득을 보장하지 않는다.
 - 실제 Chromium 클릭·더블클릭·한글 조합 순서, 수정 후 CPU 4배 수치, 표식 끈 성능, 독립 리뷰는 미확인이다. 변경된 ① 규칙과 실행 실패 처리도 측정 전에 Claude가 고정해야 한다.
 - 프로젝트 문서에 진단·구현·시험을 기록했다. 프로젝트 밖 기억·볼트에 남길 새 재사용 지식은 없다.
+
+## U21c 판정 결과와 U21d
+
+2026-12-13, Codex 진단·구현·자기 검토. 시작 HEAD `8d8766081`, 브랜치 `codex/gpu-u21d`, 작업실 `D:\ClaudeCode\work\gpu-u21`. 위의 결정·완료 조건과 U21c 기록은 보존했다. 커밋·브라우저 실행은 하지 않았다.
+
+### 판정과 이번 결정
+
+사용자가 전달한 U21c(`4b693129`) 정식 판정은 NOT MET이며, 지정된 `bldz0hb2o.output` 끝의 판정 로그에서도 확인했다. ④ 누름 16.05≤19.25ms, dropped 73.5→15.5, 놓음 179.85→164.5ms, 이동 maxGap 83.4→50.1ms와 ①·정확성·Chromium 클릭은 통과했다(브라우저 정확성은 Claude 보고). 실패는 ④ 첫 이동 11.35>10.4ms, ③ maxGap 중앙값 25.2>20.35ms, long33 중앙값 0.5>0이다.
+
+Jay의 B 결정에 따라 U21c는 dev에 넣지 않고, 새 U21d 후보를 **U21c 판정 기준 그대로 한 번만** 잰다. 기준·횟수·측정 스크립트를 변경하지 않았다. 구현 시험 통과를 성능 판정 통과로 간주하지 않는다.
+
+### 프로파일 진단
+
+직접 읽은 자료: 앞 절과 같은 g0 아래 `work_zp21d_unified_cpu{1,4}/prof_drag_{0,1,2}.json`, `out/zp21d_unified_cpu{1,4}/result.json`, `repoU21c/frontend/dist/assets`, `mix16_ops_u21.py`, `mix16_ops_u20.py`. OPS_PROF=1이므로 아래 수치는 진단용이다. 자손을 포함한 샘플 시간이며 행끼리 합하지 않는다.
+
+4배 첫 이동에서 확인한 일:
+
+| 호출/일 | r0 | r1 | r2 | 소스 |
+|---|---:|---:|---:|---|
+| 첫 실제 move 콜백 전체 | 48.93 | 34.24 | 25.09ms | `useSceneCardMove.ts:368`, 압축 `he@useSceneCardMove-CH9axNnr.js:1` |
+| 표시 투영 계산 | 23.01 | 18.17 | 12.60ms | `SceneBoard.tsx:4943`, `ph.current@SceneBoard-CHKzJleH.js:65` |
+| 그 안의 flushSync | 3.92 | 7.06 | 5.29ms | 수정 전 `useUnifiedBoard.ts:119`, `Jt.flushSync@index-Cott4rEG.js:17` |
+
+이보다 앞선 mousemove의 `clearInteractionHover`에서도 옛 위치를 한 번 그렸다. r1의 `Me→Z→draw@GpuBoard-DoC2asCN.js:104`는 프로파일 상대 시각 778.27~779.35ms에 **2.08ms**였고, 실제 move 콜백은 780.39~814.64ms였다. 소스는 `GpuBoard.tsx:825`의 hover 해제와 `:855`의 mousemove 처리다. 곧 새 위치를 그릴 GPU 몸통 이동에서 이 옛 위치 draw는 중복이다.
+
+측정의 범위도 구분한다. `mix16_ops_u21.py:35`·`:38`은 pointerdown/pointermove에서 예약한 다음 rAF의 **콜백 진입 시각**을 기록한다. 실제 이동은 `sceneDragSession.ts:54`·`:73`이 mousemove에서 예약한 rAF에서 실행한다. 따라서 raw.move1Raf가 같은 프레임의 실제 이동 콜백보다 앞설 수 있다. 4배 raw 첫 이동 응답 11.6/7.9/10.5ms와 위 move 실행 시간은 동일 구간이 아니다. raw 값을 바꾸거나 측정 전에 대기를 넣지 않았으며, 다음 rAF 한 숫자가 실제 표시 완료를 보장한다고 해석하지 않았다.
+
+1배의 33ms 초과 프레임은 첫 이동이 아니라 **놓음 부근**이었다. 이동 중 maxGap은 세 번 모두 16.8~16.9ms, dropped=0이다. gaps 배열의 처음 기록된 프레임을 기준으로 초과 구간 시작은 r0 1017.5ms(62번째, 33.3ms), r1 1000.8/1034.2ms(61·62번째, 33.4/33.3ms), r2 1000.8ms(61번째, 33.4ms)였다. down→up은 각각 1007.4/1008.6/991.8ms다. 첫 기록 프레임의 시각이 downT~downRaf 사이임을 고려하면 놓음과 겹치거나 그 직후이며 첫 이동 구간과는 떨어져 있다.
+
+| 1배 놓음의 일 | r0 | r1 | r2 | 소스 |
+|---|---:|---:|---:|---|
+| finish 포함 | 20.98 | 18.84 | 16.05ms | `gestures.ts:206`, `useSceneCardMove.ts:488`의 up |
+| 저장 전달 onChange 포함 | 12.00 | 13.39 | 11.11ms | `useSceneHistory.ts:315` → writeSceneSnapshot |
+| 이어진 SceneBoard 렌더 | 15.03 | 12.85 | 9.04ms | `kj@SceneBoard-CHKzJleH.js:62` |
+| 이어진 미니맵 렌더 합 | 3.26 | 1.89 | 1.89ms | `SceneMinimap.tsx:94`, `nD@App-BUhiNFTK.js:36` |
+
+저장 전달에는 snapshot 복사·검사 등이 있으며, 기본 SceneBoard 렌더도 남는다. 이번에는 그 계약을 건드리지 않고 같은 표시의 재계산과 미니맵 종료 후 추가 렌더를 제거했다. 위 미니맵 시간 전부가 제거된다는 뜻은 아니다.
+
+### 구현
+
+- `GpuBoard.tsx`: GPU 몸통의 hover 해제를 첫 미리보기 위치/선/그룹 쓰기와 같은 draw로 합친다. mousemove에서 옛 위치를 먼저 그리지 않는다. 격자 때문에 첫 위치가 그대로여도 hover 변경은 한 번 그린다. 다른 조작·편집 모드의 기존 hover 처리와 draw 조건은 유지한다.
+- `useUnifiedBoard.ts`: 첫 미리보기 통지 안의 `flushSync`를 없애고 일반 reconcile로 첫 이동 상태·DOM 해제·GPU 숨김 변경을 같은 React 커밋에 묶는다. DOM을 따로 숨기거나 나중에 삭제하는 타이머는 추가하지 않았다. 실제 인수와 첫 이동 보호 검사는 그대로다.
+- `SceneBoard.tsx`: 같은 snapshot·모습/연결/그룹 문맥이며 기본 위치 표가 그대로면 상태만 바뀐 렌더에서도 기존 표시를 재사용한다. 최종 위치가 마지막 표시와 같은 U21b 재사용 조건도 유지한다. 시험에서 첫 이동 위치의 기하 계산 **3회→1회**를 확인했다. 내용·크기·연결·그룹·다른 카드 위치 변경은 기존 재계산 시험을 통과했다.
+- `SceneMinimap.tsx`: 실제 커밋된 그림과 확정 boxes/groups/bounds가 같을 때만 preview 종료에 의한 추가 렌더를 생략한다. 순서·종류·선 모양/색·크기·그룹 색/접힘·경계까지 비교한다. 다르면 기존 즉시 갱신을 유지한다.
+
+이벤트 처리를 뒤로 미루는 새 예약은 없다. 원래 있던 첫 preview draw에 hover 해제를 합쳐 **총 draw 1회**를 없애고, 같은 기하 계산과 미니맵 종료 렌더를 생략한다. 저장 1회·Undo 1단계·Esc·중간 저장·원격 입력 수신·Comfy·씬 전환 계층은 수정하지 않았다. `SceneMinimap.tsx`와 `GpuBoard.tsx`는 이번에 확인한 직접 비용을 없애기 위해 이전 U21c 변경 범위보다 추가한 파일이다.
+
+### 시험과 확인 결과
+
+새 11개 시험을 먼저 작성했다. 최종 시험을 시작 HEAD 제품 코드에 대입해 재확인한 결과 **4실패·7통과**, 수정 후 전부 통과했다.
+
+- GPU 프레임 2개: 첫 미리보기 위치 변화/격자상 제자리 각각 hover-only draw 0, preview와 합쳐 draw 1, 뒤 프레임 추가 draw 0.
+- GPU 통합 1개: 첫 이동 rAF 안의 강제 DOM 해제 0, 커밋 뒤 DOM 해제, 첫 이동 기하 계산 1, 상태만 바뀐 렌더의 동일 표시 재사용, 최종 저장 1회.
+- 미니맵 8개: 동일 표시 종료는 추가 렌더 0. 위치·크기·종류·선·그룹·경계·순서 변경은 렌더 1.
+
+기존 U21의 DOM/GPU 30걸음 비교 시험은 실제 시험 소요 시간으로 그룹 이탈 속도를 계산해 두 경로 결과가 달라졌다. 입력 시간을 걸음당 16ms로 고정하여 같은 속도를 비교하도록 수정했다. 새 GPU 시험의 모의 반환값이 다음 시험에 남는 문제도 beforeEach에서 기본값을 복구했다. 제품의 속도 판정·그룹 계약은 바꾸지 않았다.
+
+- 지정 3파일 **387개 통과**.
+- 관련 16파일은 첫 실행 487통과·2실패(위 mock 누출), 수정 뒤 해당 `gpuBoardFrame.test.tsx` **111개 전체 재통과**. 다른 15파일 결과를 재사용한 최종 관련 합계는 **489개 통과**, 지정 시험과 중복 없는 총계 **876개**다.
+- build 성공(기존 500kB 초과 청크 경고), lint:architecture 성공, 코드 지도 잘못된 경로 0·미등재 코드 0, git diff --check 성공. 마지막 GPU draw 조건을 몸통 미리보기로 한정한 뒤 GPU 111개·build·경계 검사를 다시 통과했다.
+- 작업실 로컬 cacheDir만 덮은 임시 설정과 runner 로더를 사용했다. node_modules junction/dev 캐시에 쓰지 않았다. 임시 설정·캐시 파일·로그는 기록 후 개별 파일로 정리했다. 전체 vitest·브라우저는 실행하지 않았다. graft는 앞선 동일 세션의 래퍼 실행 정책 차단과 작업실 색인 부재로 갱신하지 않았다.
+
+```powershell
+npm.cmd --prefix frontend test -- --run tests/gpuBoardIntegration.test.tsx tests/sceneMinimapDrag.test.tsx tests/gpuBoardFrame.test.tsx -t U21d --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/canvasU21DragPath.test.tsx tests/canvasGestureHandles.test.tsx tests/gpuBoardIntegration.test.tsx --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/canvasU20InputRace.test.tsx tests/unifiedBoardInput.test.tsx tests/unifiedBoardLifecycle.test.tsx tests/unifiedBoardGeometry.test.ts tests/unifiedBoardHit.test.ts tests/gpuBoardFrame.test.tsx tests/sceneDragEscape.test.tsx tests/sceneCardGroupMove.test.tsx tests/sceneMinimapDrag.test.tsx tests/sceneHistoryGesture.test.tsx tests/sceneEdgeGeometry.test.ts tests/sceneMarqueeGeometry.test.tsx tests/undoAfterComfyResult.test.tsx tests/canvasResultNativeDrag.test.tsx tests/canvasBoardPressFocus.test.tsx tests/canvasDocumentSession.test.tsx --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/gpuBoardFrame.test.tsx --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend run build -- --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend run lint:architecture
+python tools/check_code_map.py
+git diff --check
+```
+
+### 인계·미확인
+
+- 코드·시험 커밋 대상: `frontend/src/lib/useUnifiedBoard.ts`, `frontend/src/components/scene/SceneBoard.tsx`, `frontend/src/components/scene/SceneMinimap.tsx`, `frontend/src/features/canvas/gpu/GpuBoard.tsx`, `frontend/tests/gpuBoardIntegration.test.tsx`, `frontend/tests/gpuBoardFrame.test.tsx`, `frontend/tests/sceneMinimapDrag.test.tsx`. 문서는 이 파일 1개를 별도로 커밋한다. index/커밋/병합/dev는 건드리지 않았다.
+- 정식 판정의 세 줄 통과는 미확인이다. 첫 입력의 추가 draw와 첫 이동 중복 기하 계산, 놓음의 미니맵 추가 렌더를 줄였다는 호출 수 근거만 확보했다. ③에서는 기본 저장 전달·SceneBoard 렌더가 남으므로 12회 중 7회 이상 1프레임 충족을 보장할 수 없다.
+- 실제 Chromium의 DOM/GPU 같은 프레임 교체·hover·클릭·더블클릭·한글 조합과 표식 끈 성능, 독립 리뷰는 Claude 확인 사항이다. 다음 후보는 기존 기준 그대로 한 번만 판정한다.
+- 프로젝트 문서에 근거를 기록했다. 프로젝트 밖 기억·볼트에 남길 새 지식은 없다.
