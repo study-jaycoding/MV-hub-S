@@ -276,6 +276,12 @@ export type ScenesByProject = Record<string, Scene[]>;
 const tableSnapshotSources = new WeakMap<SceneTable, SceneTable>();
 export const tableSnapshotSource = (table: SceneTable): SceneTable => tableSnapshotSources.get(table) ?? table;
 
+const sceneSnapshotSources = new WeakMap<object, Pick<Scene, "cards" | "edges" | "groups">>();
+export function sceneSnapshotSource(snapshot: SceneSnap): Pick<Scene, "cards" | "edges" | "groups"> | undefined {
+  const source = sceneSnapshotSources.get(snapshot.cards);
+  return source && sceneSnapshotSources.get(snapshot.edges) === source && sceneSnapshotSources.get(snapshot.groups) === source ? source : undefined;
+}
+
 /** 그 편집의 저장 영수증. 합쳐진 다른 편집의 성공을 이 스냅샷의 성공으로 읽지 않는다. */
 export function writeSceneSnapshot(
   target: CanvasTarget,
@@ -285,6 +291,7 @@ export function writeSceneSnapshot(
   const { accountNamespace, sceneId } = target;
   if (accountNamespace !== getAccountNamespace()) return { queued: false, confirmed: Promise.resolve(false) };
   const value = frozen({ cards: snapshot.cards, edges: snapshot.edges, groups: snapshot.groups || [] });
+  for (const items of [value.cards, value.edges, value.groups]) sceneSnapshotSources.set(items, snapshot);
   value.cards.forEach((card, index) => {
     const source = snapshot.cards[index].table;
     if (card.table && source) tableSnapshotSources.set(card.table, tableSnapshotSource(source));

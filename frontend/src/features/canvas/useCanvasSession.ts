@@ -3,7 +3,7 @@ import { pruneComfyGroupPlan, comfyNodeBindings } from "../../lib/comfyWorkflow"
 import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyInputNodeName, comfyInputNodeNamed, comfyInputNameHasInvalidChars, comfyDisplayInputNodes, comfyContentKey, comfySavedLayout, stripComfyEnvelope } from "../../lib/comfyWorkflow";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { getAccountNamespace } from "../../lib/accountScope";
-import { SCENE_IMPORT_MAX_BYTES, uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
+import { SCENE_IMPORT_MAX_BYTES, uid, settleComfyRunning, sceneSnapshotSource, type Scene, type SceneRef } from "../../lib/scenes";
 import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/popupWindows";
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
 import { freezeLegacyCollectorOrder, comfyLegacyRoleConfig, comfyMultimodalCandidates, comfyMinCardHeight, comfyTextKeys, comfyTextDriveKeys, resolveEdgeRole } from "../../lib/sceneEdges";
@@ -49,12 +49,16 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   onTableError?: (message: string) => void;
   beforeFlush?: () => void; // 화면의 임시 입력도 씬 전환·창 인계·닫기 전에 문서 명령으로 확정한다.
 }) {
-  // 값 반환을 버리는 래퍼를 두지 않는다. B의 history가 이 편집의 영수증을 그대로 받는다.
-  const history = useSceneHistory({ ...options, onChange: snapshot => options.onChange(snapshot) });
+  const account = getAccountNamespace();
+  const ownSnapshots = useMemo(() => new WeakSet<object>(), [account, options.sceneId]);
+  // 발신 객체를 기억하되 history에는 이 편집의 영수증을 그대로 돌려준다.
+  const history = useSceneHistory({ ...options, onChange: snapshot => {
+    ownSnapshots.add(snapshot);
+    return options.onChange(snapshot);
+  } });
   const input = useSceneInputCommit({ ...options, switchingRef: options.frozenRef,
     persist: history.persist, hasUncommittedSnapshot: history.hasUncommittedSnapshot, canPersist: () => current() });
   const sourceSceneRef = useRef(options.sourceScene); sourceSceneRef.current = options.sourceScene;
-  const account = getAccountNamespace();
   const target = useMemo(() => Object.freeze({ accountNamespace: account, sceneId: options.sceneId, openEpoch: ++lastOpenEpoch }), [account, options.sceneId]);
   const movePreview = useMemo(createMovePreview, [target]);
   useLayoutEffect(() => () => movePreview.clear(), [movePreview]);
@@ -489,6 +493,12 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
       history.persistSceneHistory(options.sceneIdRef.current);
       options.sceneIdRef.current = source.id;
       history.restoreSceneHistory(source.id, incoming);
+    }
+    const origin = sceneSnapshotSource(incoming);
+    if (!switched && origin && ownSnapshots.has(origin)) {
+      // 저장 호출이 이미 Undo 기준선을 갱신했다. 늦은 자기 사본으로 판·기준선을 되감지 않는다.
+      options.onReceiveScene?.(source.id, false, false);
+      return;
     }
     if (tableCellRef.current && !incoming.cards.some(card => card.kind === "table" && tableCellRef.current!.startsWith(`${card.id}:`))) { tableCellRef.current = null; history.endGesture(); }
     const replaced = !switched && (incoming.cards !== options.cardsRef.current || incoming.edges !== options.edgesRef.current || incoming.groups !== options.groupsRef.current);
