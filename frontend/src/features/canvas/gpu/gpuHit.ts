@@ -76,13 +76,17 @@ export function refreshHitIndex(previous: HitIndex | null | undefined, boxes: re
   const partial = !!previous && !!patch && hitSources.get(previous) === patch.base;
   const next = (partial ? patch!.cards : boxes).map(box => {
     const point = positions?.get(box.id);
-    return point && (point.x !== box.x || point.y !== box.y) ? { ...box, ...point, hitExtras: box.hitExtras?.map(extra => ({ ...extra,
-      x: extra.x + point.x - box.x, y: extra.y + point.y - box.y })) } : { hitExtras: undefined, ...box };
+    const x = point ? point.x : box.x, y = point ? point.y : box.y;
+    // GPU 색·굽기 자료는 판정에 쓰지 않는다. 생략된 판정 필드도 명시해 이전 값을 지운다.
+    return { id: box.id, x, y, w: box.w, h: box.h, z: box.z,
+      hitShape: box.hitShape, hitScale: box.hitScale, transparentBody: box.transparentBody,
+      hitExtras: x !== box.x || y !== box.y ? box.hitExtras?.map(extra => ({ ...extra,
+        x: extra.x + x - box.x, y: extra.y + y - box.y })) : box.hitExtras };
   });
   if (partial) {
     for (const box of next) if (![box.x, box.y, box.w, box.h, box.z].every(Number.isFinite) || box.w < 0 || box.h < 0)
       throw new RangeError("invalid hit box");
-    updateHitIndex(previous!, next.map(box => ({ hitShape: undefined, hitScale: undefined, transparentBody: undefined, ...box })));
+    updateHitIndex(previous!, next);
     hitSources.set(previous!, boxes);
     return previous!;
   }
@@ -93,7 +97,7 @@ export function refreshHitIndex(previous: HitIndex | null | undefined, boxes: re
     throw new RangeError("invalid hit box");
   // 선택 포트 추가·제거도 해당 격자만 고친다. 생략된 extras는 지워야 옛 격자에서 빠진다.
   updateHitIndex(previous, next);
-  const ordered = next.map(box => Object.assign(previous.byId.get(box.id)!, { hitShape: undefined, hitScale: undefined, transparentBody: undefined, hitExtras: undefined }, box));
+  const ordered = next.map(box => previous.byId.get(box.id)!);
   const ix = { ...previous, boxes: ordered, order: new Map(ordered.map((box, i) => [box, i])) };
   hitSources.set(ix, boxes); return ix;
 }

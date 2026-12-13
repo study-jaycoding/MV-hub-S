@@ -6,6 +6,7 @@ import { buildGpuConnections, buildGpuScene, patchGpuSceneCards, gpuScenePatch, 
 import { BOARD_KINDS, boardItemSources, buildBoardItem, drawBoardItem, type BoardBuildContext } from "../src/lib/boardCanvasDraw";
 import { edgePathMerged } from "../src/lib/sceneEdges";
 import type { SceneCard } from "../src/lib/scenes";
+import { refreshHitIndex } from "../src/features/canvas/gpu/gpuHit";
 
 const build: BoardBuildContext = {
   workspaceId: "ws", fill: true, cardsById: new Map(), resolvedEdges: [], genData: {},
@@ -28,6 +29,7 @@ it.each([false, true])("U6 selection patch matches a full build, including ports
   let opts = input({ cards, boardDraw: { ...boardDraw, build: make }, linkedPorts: () => "in in-ref out",
     spot: spotlight ? { color: "#ff0000", hit: new Set(["c1"]) } : null });
   let model = buildGpuScene(opts);
+  let hit = refreshHitIndex(null, model.cards);
   for (const selected of [new Set(["c1", "c0", "c4", "c5"]), new Set(["c2", "c3", "c6"]), new Set<string>()]) {
     const rank = (id: string) => opts.spot?.hit.has(id) ? 3 : selected.has(id) ? 2 : 0;
     const ordered = [...cards].sort((a, b) => rank(a.card.id) - rank(b.card.id));
@@ -41,6 +43,9 @@ it.each([false, true])("U6 selection patch matches a full build, including ports
       quads: [...value.quads].sort((a, b) => a.id.localeCompare(b.id)),
     });
     expect(normalize(patch)).toEqual(normalize(full));
+    // U23: 선택 추가·교체·해제의 경량 색인도 전체 재구성과 같은 판정 자료를 갖는다.
+    hit = refreshHitIndex(hit, patch.cards);
+    expect(hit.boxes).toEqual(refreshHitIndex(null, full.cards).boxes);
     const unchanged = model.requests.find(request => request.id === "c7")!;
     expect(patch.requests.find(request => request.id === "c7")).toBe(unchanged);
     model = patch; opts = { ...opts, selected };

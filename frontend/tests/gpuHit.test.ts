@@ -3,6 +3,34 @@ import { buildHitIndex, refreshHitIndex, updateHitIndex, hitPositionChanges, hit
 
 const box = (id: string, x = 0, y = 0, z = 0, w = 100, h = 100): HitBox => ({ id, x, y, z, w, h });
 
+it.each([false, true])("U23 hit refresh ignores paint data on first selection (sparse=%s)", sparse => {
+  const paint = vi.fn(() => [255, 255, 255, 255]);
+  const source = Array.from({ length: 2000 }, (_, i) => ({ ...box(String(i), i * 300), get border() { return paint(); } }));
+  const ix = refreshHitIndex(null, source), untouched = ix.byId.get("1999");
+  const changed = source.slice(0, 14).map(card => ({ ...card, hitExtras: [{ x: card.x, y: -50, w: 30, h: 30 }] }));
+  const selected = [...changed, ...source.slice(14)];
+  paint.mockClear();
+  const next = refreshHitIndex(ix, selected, undefined, sparse ? { base: source, cards: changed } : undefined);
+  expect(paint).not.toHaveBeenCalled();
+  expect(next.byId.get("1999")).toBe(untouched);
+  expect(next.cells).toBe(ix.cells);
+  for (let i = 0; i < 14; i++) expect(hitTop(next, i * 300 + 10, -40)?.id).toBe(String(i));
+  expect(next.byId.get("1999")).not.toHaveProperty("border");
+});
+
+it("U23 full hit refresh writes a box once and clears removed hit fields while reordering", () => {
+  const a = { ...box("a"), hitScale: 2, transparentBody: true, hitExtras: [{ x: -50, y: 0, w: 20, h: 20 }] };
+  const ix = refreshHitIndex(null, [a, box("b")]), owned = ix.byId.get("a")!;
+  const writes = vi.fn(); let z = owned.z;
+  Object.defineProperty(owned, "z", { enumerable: true, configurable: true, get: () => z, set: value => { z = value; writes(); } });
+  const next = refreshHitIndex(ix, [box("b"), box("a")]);
+  expect(writes).toHaveBeenCalledTimes(1);
+  expect(next.byId.get("a")).toBe(owned);
+  expect(owned.hitScale).toBeUndefined(); expect(owned.transparentBody).toBeUndefined(); expect(owned.hitExtras).toBeUndefined();
+  expect(hitTop(next, -40, 10)).toBeNull(); expect(hitTop(next, 10, 10)?.id).toBe("a");
+  expect(() => refreshHitIndex(next, [box("b"), box("a")], new Map([["a", { x: NaN, y: 0 }]]))).toThrow(RangeError);
+});
+
 describe("GPU 공간 색인", () => {
   it("U5 full position maps produce only moved boxes, including extras and return to origin", () => {
     const grid = Array.from({ length: 2000 }, (_, i) => ({ ...box(String(i), i * 300), hitExtras: [{ x: i * 300, y: -40, w: 40, h: 20 }] }));
