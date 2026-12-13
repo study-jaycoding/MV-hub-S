@@ -11,6 +11,7 @@ import { t } from "../../lib/i18n";
 import { getAccountNamespace } from "../../lib/accountScope";
 import { APP_EVENTS } from "../../lib/appEvents";
 import type { NativeGenerationDragOptions } from "../../lib/assetsApi";
+import { runLocalNativeDrag } from "../../lib/mvhubDrop";
 
 let nativeDragPending = false;
 // 서버 NativeDragIn.paths 상한과 같게 — 끌기 한 번이라 나눠 보낼 수 없다(넘으면 서버가 422 원문을 돌려줬다).
@@ -89,9 +90,10 @@ export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?
         }
         nativeDragPending = true;
         dragController = new AbortController();
+        const signal = dragController.signal;
         try {
-          const result = await request(false, false, dragController.signal);
-          if (!dragController.signal.aborted) notifyDragResult(result);
+          const result = await runLocalNativeDrag(signal, () => request(false, false, signal));
+          if (!signal.aborted) notifyDragResult(result);
         } finally { nativeDragPending = false; }
       } catch (error) {
         if (!controller.signal.aborted) flashMsg(String(error));
@@ -123,7 +125,7 @@ export function beginNativeAssetDrag(project: string, items: SpotlightAssetDragI
   const controller = new AbortController();
   const cancel = () => controller.abort();
   const unsubscribePause = subscribeApiPause(() => { if (getApiPause()) cancel(); });
-  void api.nativeAssetDrag(project, items.map((item) => item.path), Date.now(), controller.signal)
+  void runLocalNativeDrag(controller.signal, () => api.nativeAssetDrag(project, items.map((item) => item.path), Date.now(), controller.signal))
     .then((result) => {
       if (!controller.signal.aborted) notifyDragResult(result);
     })

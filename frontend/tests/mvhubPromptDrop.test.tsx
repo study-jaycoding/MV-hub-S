@@ -20,6 +20,13 @@ function drop(raw: string | null, files: File[] = [], target = ".sl-panel", lega
   act(() => { required(view!.container, target).dispatchEvent(event); });
 }
 const names = () => [...view!.container.querySelectorAll(".sl-reftray-item")].map(item => item.textContent);
+async function localDrag() {
+  const { runLocalNativeDrag } = await import("../src/lib/mvhubDrop");
+  const controller = new AbortController();
+  let finish!: () => void;
+  const pending = runLocalNativeDrag(controller.signal, () => new Promise<void>(resolve => { finish = resolve; }));
+  return { controller, async finish() { finish(); await pending; } };
+}
 
 beforeEach(() => {
   vi.resetModules(); localStorage.clear();
@@ -128,10 +135,11 @@ it("same-Hub legacy asset list is appended together after D validation", async (
   expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
 });
 
-it.each(["generation","asset"])("identity not ready retains a valid Hub-origin %s gesture with original Files", async kind => {
+it.each(["generation","asset"])("identity not ready retains this window's pending Hub-origin %s gesture with original Files", async kind => {
   currentIdentity = null;
   boundary.api.getGeneration.mockResolvedValue({ id:"g2", prompt:"grabbed", display_prompt:null, model:"nano_banana_flash", params:{}, references:[], tags:[], assets:[{ type:"image", file_path:"/media/a.png" }] });
   view = await mountPrompt({ expanded:true });
+  const active = await localDrag();
   const items = kind === "generation" ? [gen] : [asset];
   const legacy = kind === "generation" ? { [DRAG_TYPES.generation]:"g2" } : { [DRAG_TYPES.asset]:JSON.stringify([asset]) };
   drop(marker(items), [new File(["original"], "hub.png", { type:"image/png" })], ".sl-panel", { [DRAG_TYPES.hubOrigin]:"fixturehub", ...legacy });
@@ -139,19 +147,38 @@ it.each(["generation","asset"])("identity not ready retains a valid Hub-origin %
   if (kind === "generation") expect(boundary.api.getGeneration).toHaveBeenCalledExactlyOnceWith("g2");
   else expect(view.container.querySelectorAll(".sl-reftray-item")).toHaveLength(1);
   expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled(); expect(view.container.textContent).not.toContain("아직 확인하지 못했어요");
+  await active.finish();
 });
 
-it.each(["board","wrong-origin","no-legacy","malformed"])("identity not ready refuses %s D with no legacy or file fallback", async mode => {
+it.each(["board","wrong-origin","no-legacy","malformed"])("identity not ready refuses %s D even during this window's drag", async mode => {
   currentIdentity = null; view = await mountPrompt({ expanded:true });
+  const active = await localDrag();
   const legacy = { ...(mode === "board" ? {} : { [DRAG_TYPES.hubOrigin]:mode === "wrong-origin" ? "otherhub" : "fixturehub" }),
     ...(mode === "no-legacy" ? {} : { [DRAG_TYPES.generation]:"g2", [DRAG_TYPES.asset]:JSON.stringify([asset]) }) };
   drop(mode === "malformed" ? "{" : marker([gen]), [new File(["original"], "hub.png", { type:"image/png" })], ".sl-panel", legacy); await settle();
   expect(boundary.api.getGeneration).not.toHaveBeenCalled(); expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled(); expect(names()).toEqual([]);
+  await active.finish();
 });
-it("known identity still rejects a matching origin from a foreign Hub", async () => {
+it.each(["other-window","other-hub","other-account","finished","cancelled"])("identity not ready refuses %s matching markers without an active local request", async mode => {
+  currentIdentity = null; view = await mountPrompt({ expanded:true });
+  const active = mode === "finished" || mode === "cancelled" ? await localDrag() : null;
+  if (mode === "finished") await active!.finish();
+  if (mode === "cancelled") active!.controller.abort();
+  const hub = mode === "other-hub" ? "otherhub" : "fixturehub";
+  drop(marker([gen], { hub_id:hub, account_id:mode === "other-account" ? "other@example.test" : "" }),
+    [new File(["original"], "hub.png", { type:"image/png" })], ".sl-panel", { [DRAG_TYPES.hubOrigin]:hub, [DRAG_TYPES.generation]:"g2" });
+  await settle();
+  expect(boundary.api.getGeneration).not.toHaveBeenCalled(); expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled(); expect(names()).toEqual([]);
+  expect(view.container.textContent).toContain("아직 확인");
+  if (mode === "cancelled") await active!.finish();
+});
+it.each(["hub", "account"])("known identity still rejects a matching origin from foreign %s during a local request", async scope => {
   view = await mountPrompt({ expanded:true });
-  drop(marker([gen], { hub_id:"otherhub" }), [new File(["original"], "hub.png", { type:"image/png" })], ".sl-panel",
-    { [DRAG_TYPES.hubOrigin]:"otherhub", [DRAG_TYPES.generation]:"g2" }); await settle();
+  const active = await localDrag();
+  const hub = scope === "hub" ? "otherhub" : "fixturehub";
+  drop(marker([gen], { hub_id:hub, account_id:scope === "account" ? "other@example.test" : "" }), [new File(["original"], "hub.png", { type:"image/png" })], ".sl-panel",
+    { [DRAG_TYPES.hubOrigin]:hub, [DRAG_TYPES.generation]:"g2" }); await settle();
   expect(boundary.api.getGeneration).not.toHaveBeenCalled(); expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
-  expect(view.container.textContent).toContain("다른 Hub");
+  expect(view.container.textContent).toContain(scope === "hub" ? "다른 Hub" : "다른 계정");
+  await active.finish();
 });

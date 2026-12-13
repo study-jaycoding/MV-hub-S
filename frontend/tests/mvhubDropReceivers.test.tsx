@@ -6,6 +6,7 @@ import { useSceneClipboardDrop } from "../src/lib/useSceneClipboardDrop";
 import { DRAG_TYPES } from "../src/lib/dragTypes";
 import { api } from "../src/api";
 import { flashMsg } from "../src/lib/flash";
+import { runLocalNativeDrag } from "../src/lib/mvhubDrop";
 
 const fixture = vi.hoisted(() => ({ identity: { hub_id: "fixturehub", account_id: "" } as { hub_id: string; account_id: string } | null }));
 vi.mock("../src/lib/mvboard", () => ({ useMvboardDropIdentity: () => () => fixture.identity }));
@@ -35,6 +36,12 @@ function event(raw: string, files: File[] = [], others: Record<string, string> =
     preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as React.DragEvent;
 }
 const marker = (items = [asset], patch = {}) => JSON.stringify({ v: 1, hub_id: "fixturehub", account_id: "", items, board_local: 0, ...patch });
+function localDrag() {
+  const controller = new AbortController();
+  let finish!: () => void;
+  const pending = runLocalNativeDrag(controller.signal, () => new Promise<void>(resolve => { finish = resolve; }));
+  return { controller, async finish() { finish(); await pending; } };
+}
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   fixture.identity = { hub_id: "fixturehub", account_id: "" };
@@ -134,8 +141,9 @@ it("origin without D leaves the existing generation gesture unchanged", () => {
   expect(generations).toHaveBeenCalledExactlyOnceWith(["g2"], { x:10, y:20 });
 });
 
-it.each(["generation","asset"])("uncached identity still permits a structurally valid Hub %s legacy gesture with Files", kind => {
+it.each(["generation","asset"])("uncached identity permits this window's pending Hub %s legacy gesture with Files", async kind => {
   fixture.identity = null;
+  const active = localDrag();
   const item = kind === "generation" ? generation : asset;
   const legacy = kind === "generation" ? { [DRAG_TYPES.generation]:"g2", [DRAG_TYPES.generationList]:"g,g2" }
     : { [DRAG_TYPES.asset]:JSON.stringify([asset]) };
@@ -144,20 +152,39 @@ it.each(["generation","asset"])("uncached identity still permits a structurally 
   if (kind === "generation") expect(generations).toHaveBeenCalledExactlyOnceWith(["g","g2"], { x:10, y:20 });
   else expect(additions).toHaveBeenCalledTimes(1);
   expect(api.uploadReferenceFiles).not.toHaveBeenCalled(); expect(flashMsg).not.toHaveBeenCalled();
+  await active.finish();
 });
 
-it.each(["board","wrong-origin","no-legacy","malformed"])("uncached identity refuses %s D instead of taking a file fallback", mode => {
+it.each(["board","wrong-origin","no-legacy","malformed"])("uncached identity refuses %s D even during this window's drag", async mode => {
   fixture.identity = null;
+  const active = localDrag();
   const others = { ...(mode === "board" ? {} : { [DRAG_TYPES.hubOrigin]:mode === "wrong-origin" ? "otherhub" : "fixturehub" }),
     ...(mode === "no-legacy" ? {} : { [DRAG_TYPES.generation]:"g2" }) };
   act(() => handlers.onDrop(event(mode === "malformed" ? "{" : marker([generation] as never),
     [new File(["original"], "hub.png", { type:"image/png" })], others)));
   expect(generations).not.toHaveBeenCalled(); expect(additions).not.toHaveBeenCalled();
   expect(api.uploadReferenceFiles).not.toHaveBeenCalled(); expect(flashMsg).toHaveBeenCalled();
+  await active.finish();
 });
 
-it("known identity rejects a foreign D even when origin matches that foreign D", () => {
-  act(() => handlers.onDrop(event(marker([generation] as never, { hub_id:"otherhub" }), [],
-    { [DRAG_TYPES.hubOrigin]:"otherhub", [DRAG_TYPES.generation]:"g2" })));
-  expect(generations).not.toHaveBeenCalled(); expect(flashMsg).toHaveBeenCalledWith(expect.stringContaining("다른 Hub"));
+it.each(["other-window","other-hub","other-account","finished","cancelled"])("uncached identity refuses %s matching markers without an active local request", async mode => {
+  fixture.identity = null;
+  const active = mode === "finished" || mode === "cancelled" ? localDrag() : null;
+  if (mode === "finished") await active!.finish();
+  if (mode === "cancelled") active!.controller.abort();
+  const hub = mode === "other-hub" ? "otherhub" : "fixturehub";
+  act(() => handlers.onDrop(event(marker([generation] as never, { hub_id:hub, account_id:mode === "other-account" ? "other@example.test" : "" }),
+    [new File(["original"], "hub.png", { type:"image/png" })], { [DRAG_TYPES.hubOrigin]:hub, [DRAG_TYPES.generation]:"g2" })));
+  expect(generations).not.toHaveBeenCalled(); expect(additions).not.toHaveBeenCalled();
+  expect(api.uploadReferenceFiles).not.toHaveBeenCalled(); expect(flashMsg).toHaveBeenCalledWith(expect.stringContaining("아직 확인"));
+  if (mode === "cancelled") await active!.finish();
+});
+
+it.each(["hub", "account"])("known identity rejects foreign %s even during a local request with matching markers", async scope => {
+  const active = localDrag();
+  const hub = scope === "hub" ? "otherhub" : "fixturehub";
+  act(() => handlers.onDrop(event(marker([generation] as never, { hub_id:hub, account_id:scope === "account" ? "other@example.test" : "" }), [],
+    { [DRAG_TYPES.hubOrigin]:hub, [DRAG_TYPES.generation]:"g2" })));
+  expect(generations).not.toHaveBeenCalled(); expect(flashMsg).toHaveBeenCalledWith(expect.stringContaining(scope === "hub" ? "다른 Hub" : "다른 계정"));
+  await active.finish();
 });

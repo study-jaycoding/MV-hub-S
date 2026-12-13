@@ -10,6 +10,8 @@ import { setApiPause } from "../src/lib/http";
 import { loadString, saveString } from "../src/lib/storage";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";
 import type { AssetMeta } from "../src/types";
+import { readHubDrop } from "../src/lib/mvhubDrop";
+import { DRAG_TYPES } from "../src/lib/dragTypes";
 
 vi.mock("../src/api", () => ({ api: {
   nativeAssetDrag: vi.fn(), assetFileUrl: () => "/original.png", assetThumbUrl: () => "/thumb.png",
@@ -19,6 +21,10 @@ vi.mock("../src/lib/modelCatalog", () => ({ useModelDisplayName: () => (name: st
 
 const items = ["c.png", "a.png", "b.png"].map((path) => ({ project: "P", path, name: path, type: "image" }));
 const noop = () => {};
+const localDrop = () => readHubDrop({ types:[DRAG_TYPES.hubItems, DRAG_TYPES.hubOrigin, DRAG_TYPES.asset], files:[], items:[],
+  getData:(type:string) => type === DRAG_TYPES.hubItems ? JSON.stringify({ v:1, hub_id:"fixturehub", account_id:"", board_local:0,
+    items:[{ kind:"asset", ...items[0] }] }) : type === DRAG_TYPES.hubOrigin ? "fixturehub" : JSON.stringify(items),
+} as unknown as DataTransfer, null, [DRAG_TYPES.asset]);
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); setApiPause(null); localStorage.clear(); });
 
 it.each([
@@ -66,6 +72,19 @@ it("native transfer sends three original paths in order, without ZIP, then clear
   finish({ dropped: true });
   await vi.waitFor(() => expect(loadString(STORAGE_KEYS.assetsDrag)).toBe("newer-selection"));
   await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
+it.each(["result", "error", "cancel"])("this window's asset request owns the identity exception until %s", async ending => {
+  let finish!: (value: { dropped:boolean }) => void, fail!: (error: Error) => void;
+  vi.mocked(api.nativeAssetDrag).mockReturnValue(new Promise((resolve,reject) => { finish=resolve; fail=reject; }));
+  expect(localDrop).toThrow("아직 확인");
+  const cancel = startNativeAssetDrag({ preventDefault:noop } as unknown as React.DragEvent, "P", items)!;
+  expect(localDrop().fromHub).toBe(true);
+  if (ending === "cancel") { cancel(); expect(localDrop).toThrow("아직 확인"); }
+  if (ending === "error") fail(new Error("offline"));
+  else finish({ dropped:ending === "result" });
+  await vi.waitFor(() => expect(loadString(STORAGE_KEYS.assetsDrag)).toBe(""));
+  expect(localDrop).toThrow("아직 확인");
 });
 
 it("mouse release is handled by Windows without aborting its pending drop", async () => {

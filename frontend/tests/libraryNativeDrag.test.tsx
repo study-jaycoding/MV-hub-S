@@ -9,6 +9,8 @@ import { onPeekGenerationDragEnd } from "../src/lib/peekDragOut";
 import { isResultNativeDragActive } from "../src/lib/useSceneCardMove";
 import { HttpError, setApiPause } from "../src/lib/http";
 import type { Generation } from "../src/types";
+import { prepareNativeGenerationDrag } from "../src/components/assets/exportDrag";
+import { readHubDrop } from "../src/lib/mvhubDrop";
 
 const mocks = vi.hoisted(() => ({ native: vi.fn(), capabilities: vi.fn(), flash: vi.fn(), dropped: vi.fn() }));
 vi.mock("../src/api", () => ({ api: { nativeGenerationDrag: mocks.native, nativeAssetDragCapabilities: mocks.capabilities, thumbOrRaw: (path: string) => path } }));
@@ -61,6 +63,26 @@ async function end(effect = "none") {
 }
 const downloads = () => mocks.native.mock.calls.filter(call => call[1] === true);
 const executions = () => mocks.native.mock.calls.filter(call => call[1] === false && !call[4]?.cacheOnly);
+const localDrop = () => readHubDrop({ types:[DRAG_TYPES.hubItems, DRAG_TYPES.hubOrigin, DRAG_TYPES.generation], files:[], items:[],
+  getData:(type:string) => type === DRAG_TYPES.hubItems ? JSON.stringify({ v:1, hub_id:"fixturehub", account_id:"", board_local:0,
+    items:[{ kind:"generation", generation_id:"g1", file_path:"/media/g1.png", name:"picked", type:"image" }] })
+    : type === DRAG_TYPES.hubOrigin ? "fixturehub" : "g1",
+} as unknown as DataTransfer, null, [DRAG_TYPES.generation]);
+
+it.each(["result", "error", "cancel"])("only the executing generation request owns the local identity exception until %s", async ending => {
+  let finish!: (value: { dropped:boolean }) => void, fail!: (error: Error) => void;
+  mocks.native.mockImplementation((_ids, prepare, _time, _signal, options) => prepare || options?.cacheOnly
+    ? new Promise(() => {}) : new Promise((resolve,reject) => { finish=resolve; fail=reject; }));
+  const handle = prepareNativeGenerationDrag(["g1"], undefined, { cacheOnly:true });
+  expect(localDrop).toThrow("아직 확인");
+  const pending = handle.start();
+  expect(localDrop().fromHub).toBe(true);
+  if (ending === "cancel") { handle.cancel(); expect(localDrop).toThrow("아직 확인"); }
+  if (ending === "error") fail(new Error("offline"));
+  else finish({ dropped:ending === "result" });
+  await pending; handle.cancel();
+  expect(localDrop).toThrow("아직 확인");
+});
 
 it("클릭만으로 받지 않고 같은 묶음의 끝난 캐시 확인을 재사용한다", async () => {
   await show(); await pointer(); window.dispatchEvent(new Event("pointerup")); await pointer();

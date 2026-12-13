@@ -5,6 +5,17 @@ export type HubDropItem = ({ kind: "generation"; generation_id: string; file_pat
   | { kind: "asset"; project: string; path: string }
   | { kind: "url"; url: string }) & { type: "image" | "video" | "audio"; name: string };
 export type HubDropIdentity = { hub_id: string; account_id: string };
+let localNativeDrag: AbortSignal | null = null;
+
+/** Only this frontend instance's pending Windows request can identify an unverified local drop. */
+export async function runLocalNativeDrag<T>(signal: AbortSignal, request: () => Promise<T>): Promise<T> {
+  const finish = () => { if (localNativeDrag === signal) localNativeDrag = null; };
+  if (!signal.aborted) localNativeDrag = signal;
+  signal.addEventListener("abort", finish, { once: true });
+  try { return await request(); }
+  finally { finish(); signal.removeEventListener("abort", finish); }
+}
+
 function bad(): never { throw new Error("Hub 표시가 올바르지 않아요 — 다시 끌어 주세요."); }
 const text = (v: unknown, max: number, empty = false): v is string => typeof v === "string"
   && (empty || v.length > 0) && v.length <= max && !/[\x00-\x1f\x7f]/.test(v);
@@ -92,7 +103,7 @@ export function readHubDrop(dt: DataTransfer, identity: HubDropIdentity | null, 
   const drop = parseHubDropStructure(dt.getData(DRAG_TYPES.hubItems), filesFromDataTransfer(dt));
   const fromHub = legacyTypes.some(type => dt.types.includes(type)) && dt.types.includes(DRAG_TYPES.hubOrigin)
     && dt.getData(DRAG_TYPES.hubOrigin) === drop.hub_id;
-  // The origin preserves an already-existing gesture, never grants media access.
-  if (identity !== null || !fromHub) checkHubDropIdentity(drop, identity);
+  // Matching untrusted markers alone cannot establish the receiving Hub's identity.
+  if (identity !== null || !fromHub || !localNativeDrag || localNativeDrag.aborted) checkHubDropIdentity(drop, identity);
   return { ...drop, fromHub };
 }
