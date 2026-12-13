@@ -7,6 +7,7 @@ export interface UnifiedPress {
   target: HTMLElement | null;
   route: "native" | "forwarded" | "geometry" | null;
   gpuBody?: boolean;
+  pendingGpuBody?: boolean;
   delivered: boolean;
   x: number;
   y: number;

@@ -211,7 +211,7 @@ it("카드 다음 즉시 그룹 누름은 앞 기록을 재사용하지 않고 p
   fire(window, "pointercancel"); expect(calls.cancel).toHaveBeenCalledTimes(1); expect(api.isGpuBody()).toBe(false);
   group.remove();
 });
-it.each([1, 2, 8, 9])("U17 이동 대상 %i장: 새 승격이 필요하면 GPU, 이미 산 한 장이면 DOM", count => {
+it.each([1, 2, 8, 9])("U17/U21 이동 대상 %i장: 새 승격 또는 이미 붙은 한 장은 GPU", count => {
   const geometry = pileBoxes(count).map((box, i) => ({ ...box, x: i * 300 }));
   act(() => root.render(<Board geometry={geometry} gpuBody movingIds={geometry.map(box => box.id)} />));
   act(() => { api.onAtlasFrame("s", model, () => true); api.hover("a"); }); frame();
@@ -219,8 +219,8 @@ it.each([1, 2, 8, 9])("U17 이동 대상 %i장: 새 승격이 필요하면 GPU, 
   const card = host.querySelector<HTMLElement>('.scene-card[data-id="a"]')!;
   fire(card, "pointerdown");
   fire(count > 1 ? board() : card, "mousedown");
-  expect(api.ids.size).toBe(count > 1 ? 0 : 1);
-  expect(calls.body).toHaveBeenCalledTimes(count > 1 ? 1 : 0);
+  expect(api.ids.size).toBe(0);
+  expect(calls.body).toHaveBeenCalledTimes(1);
 });
 
 it("U17 두 장 모두 이미 산 카드이면 기존 DOM 경로다", () => {

@@ -499,7 +499,9 @@ it("U5 2000-card drag retains untouched boxes and skips empty Comfy lookups", as
   fixture.builds.mockClear(); fixture.uploads.mockClear(); vi.mocked(comfyDisplayMetadataFor).mockClear(); vi.mocked(updateHitIndex).mockClear();
   for (const clientX of [100, 115]) { await bodyEvent(window, "mousemove", { clientX, clientY: 85 }); await flush(); }
   expect.soft(fixture.boxes.filter(box => box.id !== "u0").every(box => box === before.get(box.id))).toBe(true);
-  expect(fixture.boxes.find(box => box.id === "u0")).not.toBe(before.get("u0"));
+  // U21 keeps the document geometry fixed; only the GPU preview moves until drop.
+  expect(fixture.boxes.find(box => box.id === "u0")).toBe(before.get("u0"));
+  expect(fixture.props!.moveDrawing!.getSnapshot()!.positions.get("u0")).toEqual({ x: 176, y: 110 });
   fixture.hit!(30, 30);
   expect.soft(vi.mocked(comfyDisplayMetadataFor).mock.calls.length).toBe(0);
   expect(vi.mocked(updateHitIndex).mock.calls.every(call => call[1].length <= 1)).toBe(true);
@@ -751,16 +753,22 @@ const bodyEvent = async (target: HTMLElement | Window, type: string, opts: Mouse
 });
 const atlasReady = () => act(async () => { const p = fixture.props!; p.onAtlasFrame?.(p.sceneId, p.model, () => true); });
 
-it.each(["drag", "click", "double"])("U18: 겹침 없는 차가운 글 한 장 %s는 DOM과 같다", async route => {
+it.each([false, true].flatMap(warm => ["drag", "click", "double", "ctrl", "shift"].map(route => ({ warm, route }))))("U18/U21: 글 한 장 $route는 DOM과 같다 (hover=$warm)", async ({ warm, route }) => {
   const results: unknown[] = [];
   for (const gpu of [false, true]) {
     localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
     await show(cards3, "u18-cold-text"); await flush();
+    const modifiers = { ctrlKey: route === "ctrl", shiftKey: route === "shift" };
+    if (modifiers.ctrlKey || modifiers.shiftKey) {
+      await bodyEvent(host.querySelector<HTMLElement>('[data-id="b"]')!, "mousedown");
+      await bodyEvent(window, "mouseup", { buttons: 0 }); await flush();
+    }
     if (gpu) { await act(async () => saveGpuBoard(true)); await flush(); await atlasReady(); expect(domCards()).toBe(0); }
-    const target = () => gpu ? board() : host.querySelector<HTMLElement>('[data-id="a"] .scene-textview-inline') ?? host.querySelector<HTMLElement>('[data-id="a"]')!;
+    if (gpu && warm) { await act(async () => fixture.props!.onHover("a")); await flush(); }
+    const target = () => gpu && !warm ? board() : host.querySelector<HTMLElement>('[data-id="a"] .scene-textview-inline') ?? host.querySelector<HTMLElement>('[data-id="a"]') ?? board();
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => host.querySelector('[data-id="a"] .scene-textview-inline') ?? host.querySelector('[data-id="a"]') ?? board() });
     onChange.mockClear(); fixture.moveWrites.mockClear();
-    await bodyEvent(target(), "pointerdown"); await bodyEvent(target(), "mousedown"); await flush();
+    await bodyEvent(target(), "pointerdown", modifiers); await bodyEvent(target(), "mousedown", modifiers); await flush();
     if (gpu) expect(window.__mvhubUnifiedProbe?.gpuBody).toBe(1);
     if (route === "drag") {
       await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
@@ -905,13 +913,14 @@ it("U18 3차: 스포트라이트와 접힌 그룹 브릿지는 누름 전후 끝
   expect(fixture.props!.geometry!.lines.find(line => line.id === "group:e")!.points).toEqual(moving);
 });
 
-it.each(["drop", "Escape"])("U18 3차: 원격 좌표·내용 뒤 표시와 %s 결과는 DOM과 같다", async ending => {
+it.each([false, true].flatMap(warm => ["drop", "Escape"].map(ending => ({ warm, ending }))))("U18/U21: 원격 좌표·내용 뒤 $ending 결과는 DOM과 같다 (hover=$warm)", async ({ warm, ending }) => {
   const results: unknown[] = [];
   for (const gpu of [false, true]) {
     localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
     await show(cards3, "remote-preview"); await flush();
     if (gpu) { await act(async () => saveGpuBoard(true)); await flush(); await atlasReady(); }
-    const target = gpu ? board() : host.querySelector<HTMLElement>('[data-id="a"]')!;
+    if (gpu && warm) { await act(async () => fixture.props!.onHover("a")); await flush(); }
+    const target = gpu && !warm ? board() : host.querySelector<HTMLElement>('[data-id="a"]')!;
     await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown");
     await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
     await show(cards3.map(c => c.id === "a" ? { ...c, x: 900, text: "remote" } : c), "remote-preview"); await flush();
@@ -994,10 +1003,12 @@ it.each(["drag", "resize"])("U18 4차: 편집 모드 %s 렌더는 예고 acknowl
   expect(fixture.acknowledge).not.toHaveBeenCalled();
 });
 
-it.each(["off", "context-lost"])("U18: GPU 끌기 중 %s 복귀는 마지막 위치를 한 번 확정하고 늦은 움직임을 버린다", async failure => {
+it.each([false, true].flatMap(warm => ["off", "context-lost"].map(failure => ({ warm, failure }))))("U18/U21: GPU 끌기 중 $failure 복귀는 한 번 확정한다 (hover=$warm)", async ({ warm, failure }) => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
   await show(cards3, "u18-fallback"); await flush(); await atlasReady();
-  await bodyEvent(board(), "pointerdown"); await bodyEvent(board(), "mousedown");
+  if (warm) { await act(async () => fixture.props!.onHover("a")); await flush(); }
+  const target = warm ? host.querySelector<HTMLElement>('[data-id="a"] .scene-textview-inline')! : board();
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown");
   await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
   expect(onChange).not.toHaveBeenCalled();
   await act(async () => failure === "off" ? saveGpuBoard(false) : fixture.props!.dispatch({ type: "failure", reason: "context-lost" })); await flush();
@@ -1750,6 +1761,8 @@ it.each(["native", "body", "group"])("저장 목록을 돌려주는 부모: %s �
   if (route === "native") { await act(async () => fixture.props!.onHover("a")); await flush(); }
   const target = route === "group" ? host.querySelector<HTMLElement>(".scene-group-hd")! : route === "native" ? host.querySelector<HTMLElement>('.scene-card[data-id="a"]')! : board();
   expect(target).not.toBeNull();
+  // Keep coverage of the native fallback: an unready picture must retain its DOM.
+  if (route === "native") await act(async () => fixture.props!.onAtlasFrame?.(fixture.props!.sceneId, fixture.props!.model, () => false));
   fixture.builds.mockClear(); fixture.uploads.mockClear(); onChange.mockClear();
   await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown"); await flush();
   expect(fixture.builds).toHaveBeenCalledTimes(0); expect(fixture.uploads).toHaveBeenCalledTimes(0);
@@ -3116,4 +3129,49 @@ it.each([false, true])("U14 content-only commits preserve minimap geometry in bo
   const resized = minimap.mock.calls.at(-1)![0];
   expect(resized.boxes[0].w).toBeGreaterThan(after.boxes[0].w);
   expect(resized.boxes[1]).toBe(after.boxes[1]);
+});
+
+
+it.each(["drop", "Escape", "middle-Escape"])("U21: hovered single-card 30 moves, %s and Undo/Redo match DOM", async ending => {
+  const results: unknown[] = [];
+  for (const gpu of [false, true]) {
+    localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
+    await show(cards3, "u21-warm"); await flush();
+    if (gpu) {
+      await act(async () => saveGpuBoard(true)); await flush(); await atlasReady();
+      await act(async () => fixture.props!.onHover("a")); await flush();
+    }
+    const target = host.querySelector<HTMLElement>('[data-id="a"] .scene-textview-inline')!;
+    expect(target).not.toBeNull();
+    await bodyEvent(target, "pointerdown"); await flush(); expect(target.isConnected).toBe(true);
+    onChange.mockClear(); fixture.moveWrites.mockClear();
+    await bodyEvent(target, "mousedown"); await flush();
+    if (gpu) { expect(target.isConnected).toBe(false); expect(window.__mvhubUnifiedProbe?.gpuBody).toBe(1); }
+    let renders = 0;
+    for (let step = 1; step <= 30; step++) {
+      await bodyEvent(window, "mousemove", { clientX: 30 + step * 4, clientY: 30 + step * 2 }); await flush();
+      expect(onChange).not.toHaveBeenCalled();
+      if (gpu) {
+        expect(fixture.moveWrites).not.toHaveBeenCalled();
+        if (step === 1) renders = fixture.renders; else expect(fixture.renders).toBe(renders);
+      }
+    }
+    if (ending === "middle-Escape") {
+      await key("F13"); await flush(); // Materialize the displayed position before an intervening edit.
+      await act(async () => { actionRef.current!.commitDocument({ type: "setNodeColor", cardId: "a", color: "red" } as never); });
+      await flush(); expect(onChange).toHaveBeenCalledTimes(1);
+    }
+    if (ending !== "drop") await key("Escape");
+    else await bodyEvent(window, "mouseup", { clientX: 150, clientY: 90, buttons: 0 });
+    await flush();
+    if (ending === "drop") { expect(onChange).toHaveBeenCalledTimes(1); if (gpu) expect(fixture.moveWrites).toHaveBeenCalledTimes(1); }
+    const saved = [...onChange.mock.calls];
+    const selected = actionRef.current!.selection();
+    await key("z", { ctrlKey: true }); await flush();
+    const undone = onChange.mock.calls.at(-1)?.[0];
+    await key("z", { ctrlKey: true, shiftKey: true }); await flush();
+    results.push({ saved, selected, undone, redone: onChange.mock.calls.at(-1)?.[0] });
+    if (!gpu) { act(() => root.unmount()); root = createRoot(host); onChange.mockClear(); }
+  }
+  expect(results[1]).toEqual(results[0]);
 });

@@ -45,7 +45,7 @@ interface Options {
   popupOpen: () => boolean;
   startGeometry: (hit: UnifiedHit, event: ReactMouseEvent, target: HTMLElement) => void;
   cancelGesture: () => boolean | void;
-  gpuBody?: (hit: UnifiedHit, event: ReactPointerEvent) => readonly string[] | null;
+  gpuBody?: (hit: UnifiedHit, event: ReactPointerEvent | ReactMouseEvent) => readonly string[] | null;
   startBody?: (id: string, event: ReactMouseEvent) => void;
 }
 
@@ -233,6 +233,15 @@ export function useUnifiedBoard(options: Options) {
     };
   }, [options.enabled, options.boardRef, cancel, schedule, reconcile]);
 
+  const readyBodyTargets = (o: Options, hit: UnifiedHit, event: ReactPointerEvent | ReactMouseEvent) => {
+    const s = state.current;
+    const targets = hit.part === "card" && o.startBody ? o.gpuBody?.(hit, event) : null;
+    return targets?.length && !o.blocked() && !o.pinned.size && !s.composition && !s.scroll.size && !o.popupOpen()
+      && !cardAt(document.activeElement) && s.readyModel === o.model
+      && !o.boardRef.current?.querySelector('.scene-card [role="dialog"], .scene-card .scene-tagpop, .scene-card .scene-listfloat, .scene-card .scene-textfloat')
+      && targets.every(s.ready) && [...mountedRef.current].every(s.ready) ? targets : null;
+  };
+
   const pointerDown = (e: ReactPointerEvent) => {
     const o = latest.current, s = state.current;
     if (o.enabled && e.button === 0 && e.target instanceof Element && e.target.closest('.scene-group-grab, .scene-group-resize, .scene-group-lock-shield')) {
@@ -264,12 +273,12 @@ export function useUnifiedBoard(options: Options) {
       s.press.target = o.boardRef.current;
       return;
     }
-    const targets = hit.part === "card" && o.startBody ? o.gpuBody?.(hit, e) : null;
+    const targets = readyBodyTargets(o, hit, e);
     // 초점·팝업 등 독립 유지 이유가 없는 준비된 그림만 GPU로 옮긴다.
-    if (targets?.length && !o.pinned.size && !s.composition && !s.scroll.size && !o.popupOpen()
-      && !cardAt(document.activeElement) && s.readyModel === o.model
-      && !o.boardRef.current.querySelector('.scene-card [role="dialog"], .scene-card .scene-tagpop, .scene-card .scene-listfloat, .scene-card .scene-textfloat')
-      && targets.every(s.ready) && [...mountedRef.current].every(s.ready)
+    if (targets && id === hit.id && targets.length === 1 && targets[0] === hit.id && mountedRef.current.has(hit.id)) {
+      // 브라우저가 이 DOM에 보낼 mousedown을 보드가 받은 뒤에만 내린다.
+      s.press.pendingGpuBody = true;
+    } else if (targets
       // 작은 선택도 누름 순간 새 DOM을 붙여야 하면 GPU 그림으로 움직인다.
       && (targets.some(id => !mountedRef.current.has(id))
         || stackRef.current(new Set(targets), hit.id, HOVER_LIMIT).size > HOVER_LIMIT)) {
@@ -292,12 +301,26 @@ export function useUnifiedBoard(options: Options) {
     const o = latest.current, s = state.current, p = s.press;
     if (!o.enabled || s.forwarding || !p || p.button !== e.button) return false;
     if (p.generation !== s.generation || p.cancelled) return false;
-    if (p.gpuBody) {
+    let pendingTargets: readonly string[] | null = null;
+    if (p.pendingGpuBody) {
+      p.pendingGpuBody = false;
+      const targets = cardAt(e.target) === p.cardId && o.boardRef.current?.contains(e.target as Node)
+        ? readyBodyTargets(o, { id: p.cardId, part: "card" }, e) : null;
+      if (targets?.length === 1 && targets[0] === p.cardId) {
+        pendingTargets = targets;
+      }
+    }
+    if (p.gpuBody || pendingTargets) {
+      e.preventDefault(); e.stopPropagation();
       if (claimUnifiedPress(p, s.generation, "geometry", probe.current)) {
+        if (pendingTargets) {
+          p.gpuBody = true; s.hover = null; s.popup = null; s.moving = new Set(pendingTargets);
+        }
         probe.current.gpuBody = (probe.current.gpuBody ?? 0) + 1;
         o.startBody?.(p.cardId, e);
+        if (pendingTargets && mountedRef.current.size) flushSync(reconcile);
       }
-      e.preventDefault(); e.stopPropagation(); return true;
+      return true;
     }
     if (cardAt(e.target) === p.cardId) {
       p.target = e.target as HTMLElement;
