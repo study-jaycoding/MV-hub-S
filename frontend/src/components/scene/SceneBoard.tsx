@@ -141,7 +141,7 @@ import {
   type CanvasCardShape,
 } from "../../lib/sceneDerive";
 import { paramAspectRatio } from "../../lib/gridVirtualRows";
-import { refMediaSrc, refMediaType, refThumbSrc } from "../../lib/sceneMedia";
+import { generationForCard, refMediaSrc, refMediaType, refThumbSrc } from "../../lib/sceneMedia";
 import {
   SCENE_GRID as GRID,
   shouldStartListReorder,
@@ -224,6 +224,8 @@ import { useSceneViewport, type ScenePageJump } from "../../lib/useSceneViewport
 import { boardShown, readQuickmark, useQuickmarkKeys, writeQuickmark, type QuickmarkNotice } from "../../lib/quickmarks";
 import { QuickmarkToast } from "../common/QuickmarkToast";
 import { getSceneZoomPct, subscribeSceneZoomPct } from "../../lib/sceneZoomStore";
+import type { HubDropItem } from "../../lib/mvhubDrop";
+import type { NativeGenerationDragOptions } from "../../lib/assetsApi";
 import { useSceneClipboardDrop } from "../../lib/useSceneClipboardDrop";
 import { useSceneCardResize } from "../../lib/useSceneCardResize";
 import { releaseSceneDragPointer, useSceneCardMove, sceneCardMoveTargets } from "../../lib/useSceneCardMove";
@@ -874,7 +876,7 @@ export function SceneBoard({
       for (const gid of variantIds(c)) {
         if (ownEntry(genData, gid)?.deleted || missingIds.has(gid)) continue; // 휴지통 결과는 세지 않는다(결과 창·배지와 같은 수 — scenes.shownVariantCount)
         if (typeFilter === "all") n += 1;
-        else if (ownEntry(genData, gid)?.assets?.[0]?.type === typeFilter) n += 1;
+        else if (generationForCard(c, ownEntry(genData, gid))?.assets?.[0]?.type === typeFilter) n += 1;
       }
     }
     return n;
@@ -1554,7 +1556,7 @@ export function SceneBoard({
   // 보기 창 Layout · Card size 틀(Jay 12-10) — 따르지 않는 카드·값을 안 받은 보드는 null(옛 크기). 비율 = 잰 값 → 생성 설정 비율 → 1
   const shapedFrame = (c: SceneCard) => {
     if (!cardShape || !followsCanvasCardShape(c)) return null;
-    const ratio = canvasMediaRatios.get(c.id) ?? (c.genId ? paramAspectRatio(ownEntry(genData, c.genId)?.params) : null) ?? 1;
+    const ratio = canvasMediaRatios.get(c.id) ?? (c.genId ? paramAspectRatio(generationForCard(c, ownEntry(genData, c.genId))?.params) : null) ?? 1;
     return canvasCardFrame(cardShape, Math.round((c.kind === "reference" ? CARD_W : c.w ?? CARD_W) * cardScale), ratio);
   };
   // 한 장짜리 레퍼런스 썸네일 비율 — 틀을 따를 때만(높이는 이 비율로 그려진 것을 잰다)
@@ -1882,7 +1884,7 @@ export function SceneBoard({
         const items: PreviewItem[] = [];
         if (card) {
           for (const id of variantIds(card)) {
-            const gen = ownEntry(genDataRef.current, id);
+            const gen = generationForCard(card, ownEntry(genDataRef.current, id));
             const av = gen?.assets?.[0];
             if (gen && av)
               items.push({
@@ -1921,12 +1923,18 @@ export function SceneBoard({
   // 폴더 창 등에서 끌어 놓은 생성물 → 놓은 자리에 생성물 카드(Draft 소스 카드와 같은 종류, Jay 2026-10-22). 생성물을 실제로 읽어
   //  상태를 정하고 genData 를 먼저 채운다 — 새 카드에 연결하자마자 레퍼런스가 잡혀 '레퍼런스가 빠진 생성'이 나지 않게(Codex 설계 검토).
   //  미디어가 없는 생성물(생성 중·실패)은 레퍼런스가 될 수 없어 넣지 않고 알린다. 읽는 사이 씬·보드가 바뀌었으면 넣지 않는다.
-  const dropGenerations = async (ids: string[], point: { x: number; y: number }) => {
+  const dropGenerations = async (ids: string[], point: { x: number; y: number }, picks?: Extract<HubDropItem, { kind: "generation" }>[]) => {
     const target = canvasSession.target;
     const sceneAtDrop = sceneIdRef.current;
-    const results = await Promise.allSettled(ids.map((id) => ownEntry(genDataRef.current, id) ?? api.getGeneration(id)));
+    const results = await Promise.allSettled(ids.map((id) => picks ? api.getGeneration(id) : ownEntry(genDataRef.current, id) ?? api.getGeneration(id)));
     if (canvasSession.target !== target || sceneIdRef.current !== sceneAtDrop || switchingRef.current) return;
-    const usable = results.flatMap((result) => (result.status === "fulfilled" && result.value?.assets?.[0] ? [result.value] : []));
+    const usable = results.flatMap((result, index) => {
+      if (result.status !== "fulfilled") return [];
+      const picked = picks?.[index]?.file_path;
+      const media = result.value.assets.filter(asset => ["image", "video", "audio"].includes(asset.type));
+      if (picks && (!picked && media.length !== 1 || picked && !media.some(asset => asset.file_path === picked || asset.source_url === picked))) return [];
+      return media.length ? [result.value] : [];
+    });
     const skipped = ids.length - usable.length;
     if (!usable.length) {
       flashMsg("놓은 생성물을 캔버스에 넣지 못했습니다 — 미디어가 없거나(생성 중·실패) 불러오지 못했습니다.");
@@ -1936,7 +1944,9 @@ export function SceneBoard({
     const cards: SceneCard[] = usable.map((generation, index) => ({
       id: uid(), kind: "generation",
       x: Math.round(point.x - CARD_W / 2 + (index - (usable.length - 1) / 2) * step), y: Math.round(point.y - CARD_H / 2),
-      genId: generation.id, genIds: [generation.id], prompt: generation.display_prompt || generation.prompt,
+      genId: generation.id, genIds: [generation.id],
+      ...(picks?.find(pick => pick.generation_id === generation.id)?.file_path ? { selected_output: { generation_id: generation.id, file_path: picks.find(pick => pick.generation_id === generation.id)!.file_path! } } : {}),
+      prompt: generation.display_prompt || generation.prompt,
       status: generation.status === "nsfw" ? "failed" : generation.status,
     }));
     const loaded = Object.fromEntries(usable.map((generation) => [generation.id, generation]));
@@ -1973,7 +1983,7 @@ export function SceneBoard({
     onNodesPasted: (refs) => {
       if (recheckPastedRefs(refWorkspaceId, refs)) onLocalRefsAdded?.();
     },
-    onDropGenerations: (ids, point) => void dropGenerations(ids, point),
+    onDropGenerations: (ids, point, picks) => void dropGenerations(ids, point, picks),
     cardWidth: CARD_W,
     cardHeight: CARD_H,
     ...(gpuFlag ? { isViewMode: () => !gpuEditRef.current, onViewRefuse: gpu.refuse } : {}),
@@ -2698,7 +2708,7 @@ export function SceneBoard({
     for (const card of collectViewGenItems(viewId, byId, es, genDataRef.current)) {
       const gid = card.genId || variantIds(card)[0];
       if (gid && disabledIds.has(gid)) continue; // 비활성(회색) 결과는 View 재생·미리보기에서 제외
-      const gen = gid ? ownEntry(genDataRef.current, gid) : undefined;
+      const gen = generationForCard(card, gid ? ownEntry(genDataRef.current, gid) : undefined);
       const a = gen?.assets?.[0];
       if (a && gid)
         clips.push({
@@ -2858,7 +2868,7 @@ export function SceneBoard({
   const selResultCardIds = () =>
     [...selectedRef.current].filter((id) => {
       const c = cardsRef.current.find((cc) => cc.id === id);
-      return !!c && c.kind === "generation" && !!c.genId && !!ownEntry(genDataRef.current, c.genId)?.assets?.[0];
+      return !!c && c.kind === "generation" && !!c.genId && !!generationForCard(c, ownEntry(genDataRef.current, c.genId))?.assets?.[0];
     });
   const onSelGensRef = useRef(onSelectionGens);
   onSelGensRef.current = onSelectionGens;
@@ -2872,9 +2882,9 @@ export function SceneBoard({
           .map((id) => cards.find((c) => c.id === id))
           .filter(
             (c): c is SceneCard =>
-              !!c && c.kind === "generation" && !!c.genId && !!ownEntry(genData, c.genId)?.assets?.[0],
+              !!c && c.kind === "generation" && !!c.genId && !!generationForCard(c, ownEntry(genData, c.genId))?.assets?.[0],
           )
-          .map((c) => ownEntry(genData, c.genId!)!);
+          .map((c) => generationForCard(c, ownEntry(genData, c.genId!))!);
     // 같은 카드라도 자료가 바뀌었으면 다시 올린다(조작 규칙 42). 전엔 id 만 견줘, 고른 채로 공유를 풀거나 등급을 바꾼 카드가 App 의
     //  선택바에 옛 객체로 남았다 — [팀 공유]가 "공유할 항목이 없습니다"처럼 옛 상태로 대상을 가렸다. 자료는 내용이 같으면 같은 객체라
     //  (useSceneGenData 의 reconcileRecordState) 바뀌지 않은 동안에는 App 을 다시 깨우지 않는다.
@@ -3414,20 +3424,23 @@ export function SceneBoard({
         const isMedia = (type: string) => ["image", "video", "audio"].includes(type);
         const generationAssets: { generation_id: string; file_path: string }[] = [];
         const assets: { project: string; path: string }[] = [], urls: string[] = [], eligible: string[] = [];
+        const orderedItems: NonNullable<NativeGenerationDragOptions["orderedItems"]> = [];
         for (const card of targets) {
           if ((card.kind === "generation" || card.kind === "comfy") && card.genId) {
-            const shown = ownEntry(genDataRef.current, card.genId)?.assets?.find(asset => isMedia(asset.type));
+            const shown = generationForCard(card, ownEntry(genDataRef.current, card.genId))?.assets?.find(asset => isMedia(asset.type));
             if (!shown?.file_path) continue;
-            generationAssets.push({ generation_id: card.genId, file_path: shown.file_path });
+            const filePath = card.selected_output?.generation_id === card.genId ? card.selected_output.file_path : shown.file_path;
+            generationAssets.push({ generation_id: card.genId, file_path: filePath });
+            orderedItems.push({ kind: "generation", generation_id: card.genId, file_path: filePath });
             eligible.push(card.id);
           } else if (card.kind === "reference") {
             let added = false;
             for (const ref of card.refs ?? []) {
               if (!isMedia(ref.type) || !ref.file_path) continue;
               const [project, path] = ref.file_path.startsWith("asset:") ? ref.file_path.slice(6).split("|") : [];
-              if (project && path) assets.push({ project, path });
-              else if (ref.source_gen_id) generationAssets.push({ generation_id: ref.source_gen_id, file_path: ref.file_path });
-              else if (/^https?:\/\//.test(ref.file_path)) urls.push(ref.file_path);
+              if (project && path) { assets.push({ project, path }); orderedItems.push({ kind: "asset", project, path }); }
+              else if (ref.source_gen_id) { generationAssets.push({ generation_id: ref.source_gen_id, file_path: ref.file_path }); orderedItems.push({ kind: "generation", generation_id: ref.source_gen_id, file_path: ref.file_path }); }
+              else if (/^https?:\/\//.test(ref.file_path)) { urls.push(ref.file_path); orderedItems.push({ kind: "url", url: ref.file_path }); }
               else continue;
               added = true;
             }
@@ -3440,13 +3453,13 @@ export function SceneBoard({
         generationAssets.splice(0, Infinity, ...unique(generationAssets, pick => `${pick.generation_id}\n${pick.file_path}`));
         assets.splice(0, Infinity, ...unique(assets, item => `${item.project}\n${item.path}`));
         urls.splice(0, Infinity, ...new Set(urls));
-        const key = JSON.stringify([generationAssets, assets, urls]);
+        const key = JSON.stringify([generationAssets, assets, urls, orderedItems]);
         let drag = resultDragRef.current?.key === key && !resultDragRef.current.drag.cancelled ? resultDragRef.current.drag : null;
         if (!drag) {
           resultDragRef.current?.drag.cancel();
           drag = prepareNativeGenerationDrag([], count => {
             setResultDragHint(previous => ({ ...previous, count }));
-          }, { generationAssets, assets, urls });
+          }, { generationAssets, assets, urls, orderedItems });
           resultDragRef.current = { key, drag };
         }
         setResultDragHint({ ids: eligible, active: false, count: drag.files ?? generationAssets.length + assets.length + urls.length });
@@ -3799,7 +3812,7 @@ export function SceneBoard({
     let hasRef = false;
     for (const c of sels) {
       if (c.kind === "generation") {
-        const g = c.genId ? ownEntry(genData, c.genId) : undefined;
+        const g = c.genId ? generationForCard(c, ownEntry(genData, c.genId)) : undefined;
         const a = g?.assets?.[0];
         if (!g || !a) return null; // 아직 결과 없는 생성카드 → 비교 불가
         media.push({ url: a.file_path, name: g.prompt?.slice(0, 40) || "생성", type: a.type === "video" ? "video" : "image", full: a.file_path });
@@ -3924,7 +3937,7 @@ export function SceneBoard({
     // 접힌 그룹 안 카드도 센다(회색 숨김만 뺌) — 맞는 카드를 품은 접힌 그룹이 흐려지거나 칩이 0 이 되지 않게
     for (const card of cards) {
       if (grayHidden.has(card.id)) continue;
-      const g = card.genId ? ownEntry(genData, card.genId) : undefined;
+      const g = card.genId ? generationForCard(card, ownEntry(genData, card.genId)) : undefined;
       if (g && !g.deleted && matchesBoardFilters(g, filters) && inBoardFolder(g, folderSel)) hit.add(card.id);
     }
     return { ...look, hit };
@@ -4677,7 +4690,7 @@ export function SceneBoard({
       spot: spot && { color: spot.color, hit: spot.hit },
       variantCount: (card) => variantBadgeCount(card, genData, isGenGone), // DOM 배지와 같은 수(휴지통 결과 뺌)
       folderChip: (card) => {
-        const g = card.genId ? ownEntry(genData, card.genId) : undefined;
+        const g = card.genId ? generationForCard(card, ownEntry(genData, card.genId)) : undefined;
         return !g || (card.genId && missingIds.has(card.genId)) || g.deleted ? undefined : folderChipLabel(g.folder_path);
       },
       refTypeLabel: (card) => refTypeLabel(card.refs),
@@ -4815,7 +4828,7 @@ export function SceneBoard({
       const items: PreviewItem[] = [];
       const pushGen = (gc: SceneCard | undefined) => {
         const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
-        const g = gid ? ownEntry(genData, gid) : undefined;
+        const g = generationForCard(gc, gid ? ownEntry(genData, gid) : undefined);
         const a = g?.assets?.[0];
         if (g && a) items.push({ url: a.file_path, type: a.type, name: g.prompt?.slice(0, 50) || "결과", genId: g.id, thumb: thumbOf(g) });
       };
@@ -4836,7 +4849,7 @@ export function SceneBoard({
       return;
     }
     if (card.kind === "generation" && card.genId) {
-      const g = ownEntry(genData, card.genId);
+      const g = generationForCard(card, ownEntry(genData, card.genId));
       const a = g?.assets?.[0];
       if (!g || String(g.status) !== "done") return;
       if (what === "info") onInfo?.({ kind: "generation", gen: g, x: clientX, y: clientY });
@@ -5174,7 +5187,7 @@ export function SceneBoard({
           const autoH = isAutoCard(card); // 레퍼런스·Input·Output = 내용에 맞춘 자동 높이(고정 height 미지정)
           const autoSize = isAutoSize(card); // head = 폭·높이 모두 자동(글씨에 맞춰 박스가 줄고 늘어남)
           const isGen = card.kind === "generation";
-          const g = (isGen && card.genId ? ownEntry(genData, card.genId) : null) ?? null; // 바인딩된 실제 생성물
+          const g = (isGen && card.genId ? generationForCard(card, ownEntry(genData, card.genId)) : null) ?? null; // 바인딩된 실제 생성물
           const showNode = !!g && String(g.status) === "done"; // 완료 → 히스토리 카드로 표시
           // 빨간 테두리 = 서버 원본과 연결 안 됨 — 서버 어디에도 없음·판정 보류(Jay 2026-09-30: 후보 여럿·사본도 빨강).
           //  '이 PC 에만'(가진 사람)은 오른쪽 위 마크만(Jay 2026-09-29, 09-30 유지), 판정 못 끝냄(incomplete)은 빨강 아님.
@@ -5677,6 +5690,7 @@ export function SceneBoard({
         lastMouseRef.current.over = false;
         hideGrabRing();
       }}
+      onDragEnter={onDragOver}
       onDragOver={onDragOver}
       onDrop={onDrop}
       // 보드 안에서 시작한 브라우저의 끌기(선택한 글자·그림)는 받지 않는다 — 끌 수 있게 만든 것(draggable: 결과 창의 카드)만 예외.
@@ -6025,7 +6039,7 @@ export function SceneBoard({
           const card = cardById(gpuOverlayId);
           if (!card) return null;
           const gpuCard = gpuModel?.cards.find(item => item.id === card.id);
-          const g = card.kind === "generation" && card.genId ? ownEntry(genData, card.genId) ?? null : null;
+          const g = card.kind === "generation" && card.genId ? generationForCard(card, ownEntry(genData, card.genId)) ?? null : null;
           const showNode = !!g && String(g.status) === "done";
           const listKind = card.kind === "list" ? collectListInputs(card.id, cardsById, resolvedEdges).kind : null;
           const kindCls = card.kind === "reference" ? "scene-card-ref" : card.kind === "generation" ? "scene-card-gen" : "scene-card-" + card.kind + (listKind ? " lk-" + listKind : "");

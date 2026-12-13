@@ -1,6 +1,7 @@
 import type { Generation } from "../../types";
 import { assetIdentity } from "../../shared/contracts/assets";
 import { ownEntry } from "../../lib/ownEntry";
+import { generationForCard } from "../../lib/sceneMedia";
 import { reconcileRefs } from "../../lib/sceneDerive";
 import { collectListInputs, collectRenderGenCardIds, listGenItems, resolvePortEdges } from "../../lib/sceneEdges";
 import { variantIds, type SceneCard, type SceneEdge, type SceneRef } from "../../lib/scenes";
@@ -30,10 +31,11 @@ function gatherResolvedReferences(
   const tagged = (items: SceneRef[]) => items.map(ref => ({ ...ref, from_card: true as const }));
   const addGeneration = (card?: SceneCard) => {
     const id = card?.genId || (card ? variantIds(card)[0] : undefined);
-    const generation = id ? ownEntry(generations, id) : undefined;
+    const generation = generationForCard(card, id ? ownEntry(generations, id) : undefined);
     const asset = generation?.assets?.[0];
-    if (!id || !asset || seen.has(id)) return;
-    seen.add(id);
+    const key = `${id}\n${asset?.file_path}`;
+    if (!id || !asset || seen.has(key)) return;
+    seen.add(key);
     refs.push(...tagged([{
       ...assetIdentity(asset),
       file_path: asset.asset_content_id ? asset.file_path : asset.source_url || asset.file_path,

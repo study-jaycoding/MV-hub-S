@@ -1,4 +1,5 @@
 export const DRAG_TYPES = {
+  hubItems: "application/x-mvhub-items",
   generation: "application/x-ch-gen",
   // 복수 생성물 드래그(쉼표구분 id 목록) — 폴더 담기 드롭이 우선 읽음. generation(단일)은
   // 프롬프트 재사용 등 기존 소비처 호환용으로 항상 함께 실린다.

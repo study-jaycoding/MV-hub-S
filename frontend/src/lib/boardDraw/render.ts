@@ -3,7 +3,7 @@ import { thumbOf } from "../media";
 import { ownEntry } from "../ownEntry";
 import { collectRenderGenCardIds } from "../sceneEdges";
 import { cardBatch, shownVariantCount, variantIds } from "../scenes";
-import { generationInputKind, inputCountParts } from "../sceneMedia";
+import { generationForCard, generationInputKind, inputCountParts } from "../sceneMedia";
 import { defineBoardKind } from "./define";
 
 const COLOR = "#4dd6c4";
@@ -41,7 +41,7 @@ export const render = defineBoardKind({
     const rows = ids.map(cid => {
       const gc = ctx.cardsById.get(cid);
       const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
-      const gen = gid ? ownEntry(ctx.genData, gid) : undefined;
+      const gen = generationForCard(gc, gid ? ownEntry(ctx.genData, gid) : undefined);
       return { src: gen ? thumbOf(gen, 128) : null,
         count: gc ? shownVariantCount(gc, ctx.genData, ctx.genMissing) : 0,
         checked: !unchecked.has(cid), off: !!gid && ctx.disabled(gid),

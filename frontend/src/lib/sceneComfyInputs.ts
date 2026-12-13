@@ -1,3 +1,4 @@
+import { generationForCard } from "./sceneMedia";
 import { comfyGroupPlanError, comfyNodeBindings } from "./comfyWorkflow";
 import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeIdentity, comfyInputNodeName, comfyDisplayInputNodes, comfyInputNodeKey, comfyPhysicalInputKeys, comfyPromptKeys, comfySavedLayout, comfyContentKey, comfyPositionedNodes, layoutComfyWorkflow, comfyLayoutShape, COMFY_INPUT_NODE } from "./comfyWorkflow";
 // Comfy 노드 실행 입력(미디어·연결텍스트) 수집 — SceneBoard 에서 분리한 순수 로직(React·ref 무관, 인자만으로 계산).
@@ -472,7 +473,7 @@ function comfyMediaAssignmentLegacy(
   };
   const pushGen = (gc?: SceneCard) => {
     const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
-    const a = gid ? ownEntry(genData, gid)?.assets?.[0] : undefined;
+    const a = generationForCard(gc, gid ? ownEntry(genData, gid) : undefined)?.assets?.[0];
     const raw = a?.asset_content_id ? a.file_path : a?.source_url || a?.file_path;
     const url = raw ? refMediaSrc({ file_path: raw, type: a?.type || "image" }) : undefined;
     if (!url && strict && !bound) throw new Error("연결된 생성물 미디어를 아직 얻지 못했습니다");

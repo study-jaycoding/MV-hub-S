@@ -13,6 +13,7 @@ import { setAccountScope } from "../src/lib/accountScope";
 import { APP_EVENTS } from "../src/lib/appEvents";
 import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
 import { saveGpuBoard } from "../src/lib/theme";
+vi.mock("../src/lib/mvboard", () => ({ useMvboardDropIdentity: () => () => ({ hub_id: "fixturehub", account_id: "" }) }));
 
 const fixture = vi.hoisted(() => ({ data: {} as any, supported: true, capable: true, flash: vi.fn(), props: null as GpuBoardProps | null }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
@@ -92,6 +93,32 @@ async function up() { await act(async () => { window.dispatchEvent(new MouseEven
 const executions = () => vi.mocked(api.nativeGenerationDrag).mock.calls.filter(([, prepare]) => !prepare);
 // 캔버스는 카드가 보이는 파일 하나를 고른 결과로 보낸다(Jay 12-11)
 const picked = (call: ReturnType<typeof executions>[number]) => (call[4]?.generationAssets ?? []).map(pick => pick.generation_id);
+
+it("고른 source_url은 원래 순서의 대표와 달라도 재끌기에 그대로 남는다", async () => {
+  const url = "https://fixture.invalid/second.mp4";
+  fixture.data.genData.g.assets.push({ id: "second", type: "video", file_path: "/media/second.mp4", source_url: url });
+  await show([{ ...gen("c", "g"), selected_output: { generation_id: "g", file_path: url } }]);
+  await grab(); await move(140); await move(940);
+  expect(executions()[0][4]?.generationAssets).toEqual([{ generation_id: "g", file_path: url }]);
+  expect(executions()[0][4]?.orderedItems).toEqual([{ kind: "generation", generation_id: "g", file_path: url }]);
+});
+
+it("같은 생성물의 서로 다른 파일을 놓고 조회가 역순 완료돼도 각각 고른 파일과 자리를 지킨다", async () => {
+  const first = deferred<any>(), second = deferred<any>();
+  vi.spyOn(api, "getGeneration").mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  await show([]);
+  const items = ["/media/first.png", "/media/second.mp4"].map(file_path => ({ kind: "generation", generation_id: "g", file_path, name: "picked", type: file_path.endsWith("png") ? "image" : "video" }));
+  const board = host.querySelector(".scene-board")!;
+  const dataTransfer = { types: [DRAG_TYPES.hubItems], files: [], items: [], getData: () => JSON.stringify({ v: 1, hub_id: "fixturehub", account_id: "", items }) };
+  await act(async () => { board.dispatchEvent(Object.assign(new MouseEvent("drop", { bubbles:true, cancelable:true, clientX:300, clientY:200 }), { dataTransfer })); });
+  const resolved = { ...fixture.data.genData.g, assets: items.map((item, index) => ({ id: String(index), file_path: item.file_path, type: item.type })) };
+  await act(async () => { second.resolve(resolved); await Promise.resolve(); });
+  await act(async () => { first.resolve(resolved); await Promise.resolve(); });
+  const cards = patches.at(-1)?.cards;
+  expect(cards).toHaveLength(2);
+  expect([...cards].sort((a,b) => a.x-b.x).map(card => card.selected_output.file_path)).toEqual(items.map(item => item.file_path));
+  expect(vi.mocked(api.getGeneration)).toHaveBeenCalledTimes(2);
+});
 
 it.each(["native", "body", "partial-body"])("하나의 판 %s도 Windows 끌기로 넘어가면 이동을 한 번 버리고 GPU 결과 표시를 쓴다", async route => {
   localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
@@ -245,14 +272,14 @@ it("라이브러리 Windows 입력의 생성 형식+Files는 생성 카드 안�
 });
 
 it.each(["pending", "failed", "busy", "expired"])("%s일 때 한 번만 요청하고 카드는 원위치", async mode => {
-  if (mode === "pending") vi.mocked(api.nativeGenerationDrag).mockImplementation(() => new Promise(() => {}));
+  if (mode === "pending") vi.mocked(api.nativeGenerationDrag).mockImplementation((_ids, prepare) => prepare ? new Promise(() => {}) : finish.promise);
   if (mode === "failed") vi.mocked(api.nativeGenerationDrag).mockRejectedValue(new Error("prepare failed"));
   if (mode === "busy") vi.mocked(api.nativeGenerationDrag).mockImplementation(async (ids, prepare) => {
     if (!prepare) throw new Error("409 busy"); return { ready: true };
   });
   if (mode === "expired") finish.resolve({ dropped: false, reason: "expired" });
   await show(); const before = at(); await grab(); await move(140); await move(940); await move(950); await up();
-  expect(at()).toEqual(before); expect(executions().length).toBeLessThanOrEqual(1); expect(fixture.flash).toHaveBeenCalled();
+  expect(at()).toEqual(before); expect(executions().length).toBeLessThanOrEqual(1); if (mode !== "pending") expect(fixture.flash).toHaveBeenCalled();
 });
 
 it("101개는 준비·실행을 보내지 않고 알린다", async () => {
@@ -276,32 +303,38 @@ it("같은 파일을 가리키는 카드 여럿은 한 번만 보내고, 목록�
   expect(many.status).not.toBe("overLimit"); many.cancel();
 });
 
-it.each([false, true])("받는 중 안내 뒤 준비를 유지하고 같은 결과를 다시 끌 때 한 요청을 재사용한다 (ready=%s)", async readyBeforeRetry => {
+it("준비가 끝나지 않아도 원본을 기다리지 않고 표시 끌기를 즉시 보낸다", async () => {
   const prepare = deferred<{ ready: boolean; files: number }>();
   vi.mocked(api.nativeGenerationDrag).mockImplementation((_ids, preparing) => preparing ? prepare.promise : finish.promise);
   await show(); const before = at(); await grab(); await move(140); await move(940); await up();
-  const signal = vi.mocked(api.nativeGenerationDrag).mock.calls[0][3];
-  expect(fixture.flash).toHaveBeenCalledWith(expect.stringContaining("원본을 받는 중"));
-  expect(signal.aborted).toBe(false); expect(at()).toEqual(before); expect(executions()).toHaveLength(0);
-  if (readyBeforeRetry) await act(async () => { prepare.resolve({ ready: true, files: 1 }); });
-  await grab(); await move(140);
-  expect(api.nativeGenerationDrag).toHaveBeenCalledTimes(1);
-  if (!readyBeforeRetry) await act(async () => { prepare.resolve({ ready: true, files: 1 }); });
-  await move(940);
-  expect(executions()).toHaveLength(1); expect(picked(executions()[0])).toEqual(["g"]);
+  expect(at()).toEqual(before); expect(executions()).toHaveLength(1);
+  expect(picked(executions()[0])).toEqual(["g"]);
+  await act(async () => { finish.resolve({ dropped:false }); });
+  const preparation = vi.mocked(api.nativeGenerationDrag).mock.calls[0][3];
+  expect(preparation.aborted).toBe(false);
+  await act(async () => { prepare.resolve({ ready:true, files:1 }); });
+  await grab(); await move(140); await move(940); await up();
+  expect(executions()).toHaveLength(2);
+  expect(vi.mocked(api.nativeGenerationDrag).mock.calls.filter(call => call[1])).toHaveLength(1);
+  expect(preparation.aborted).toBe(false);
 });
-
-it.each(["leave", "pause", "cancel", "account"])("받는 중 안내 뒤에도 %s는 남은 준비를 끊는다", async ending => {
-  vi.mocked(api.nativeGenerationDrag).mockImplementation(() => new Promise(() => {}));
+it("명시적 취소는 서로 다른 사전 받기·끌기 신호를 모두 끊는다", async () => {
+  vi.mocked(api.nativeGenerationDrag).mockImplementation((_ids, prepare) => prepare ? new Promise(() => {}) : finish.promise);
+  const drag = prepareNativeGenerationDrag(["g"]);
+  const started = drag.start();
+  const signals = vi.mocked(api.nativeGenerationDrag).mock.calls.map(call => call[3]);
+  expect(signals).toHaveLength(2); expect(signals[0]).not.toBe(signals[1]);
+  drag.cancel(); expect(signals.every(signal => signal.aborted)).toBe(true);
+  finish.resolve({ dropped:false }); await started;
+});
+it.each(["leave", "pause", "account"])("표시 끌기 진행 중 %s는 준비·실행을 끊는다", async ending => {
+  vi.mocked(api.nativeGenerationDrag).mockImplementation((_ids, prepare) => prepare ? new Promise(() => {}) : finish.promise);
   await show(); await grab(); await move(140); await move(940); await up();
   const signal = vi.mocked(api.nativeGenerationDrag).mock.calls[0][3];
   expect(signal.aborted).toBe(false);
   if (ending === "leave") { sceneId += "-other"; await show(); }
   else if (ending === "pause") setApiPause("hub");
-  else if (ending === "account") {
-    setAccountScope("other@example.test"); window.dispatchEvent(new Event(APP_EVENTS.accountUpdated));
-  }
-  else { await grab(); await move(140); await up(); }
+  else { setAccountScope("other@example.test"); window.dispatchEvent(new Event(APP_EVENTS.accountUpdated)); }
   expect(signal.aborted).toBe(true);
 });
 

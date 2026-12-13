@@ -96,8 +96,13 @@ it.each(["account pause", "owner cleanup"])("%s cancels the owned native request
 it("expired preparation asks to drag again instead of silently losing the gesture", async () => {
   vi.mocked(api.nativeAssetDrag).mockResolvedValue({ dropped: false, reason: "expired" });
   startNativeAssetDrag({ preventDefault: noop } as unknown as React.DragEvent, "P", items);
-  await vi.waitFor(() => expect(flashMsg).toHaveBeenCalledWith(expect.stringContaining("다시 끌어주세요")));
-  expect(flashMsg).toHaveBeenCalledWith(expect.stringContaining("나눠서"));
+  await vi.waitFor(() => expect(flashMsg).toHaveBeenCalledWith(expect.stringContaining("다시 끌어 주세요")));
+  await vi.waitFor(() => expect(loadString(STORAGE_KEYS.assetsDrag)).toBe(""));
+});
+it("an unavailable native result explains that there are no exportable originals", async () => {
+  vi.mocked(api.nativeAssetDrag).mockResolvedValue({ dropped:false, reason:"unavailable" });
+  startNativeAssetDrag({ preventDefault:noop } as unknown as React.DragEvent, "P", items);
+  await vi.waitFor(() => expect(flashMsg).toHaveBeenCalledWith("이 PC에 꺼낼 수 있는 원본이 없습니다."));
   await vi.waitFor(() => expect(loadString(STORAGE_KEYS.assetsDrag)).toBe(""));
 });
 

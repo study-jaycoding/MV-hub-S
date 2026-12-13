@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { jsonBody, jsonFetch, withRequestTimeout } from "./http";
+import { getAccountNamespace, getConnectionKey } from "./accountScope";
+import { APP_EVENTS } from "./appEvents";
+import type { HubDropIdentity } from "./mvhubDrop";
 
 export interface MvboardStatus {
+  hub_id?: string;
+  account_id?: string;
   state: "installed" | "unpublished" | "unavailable" | "damaged" | "not_installed" | "up_to_date" | "update_available" | "installing" | "restart_required" | "rollback_available";
   server: { version: string; manifest_sha256: string } | null;
   local: { version: string; manifest_sha256?: string; previous_version: string | null; damaged?: boolean } | null;
@@ -9,13 +14,59 @@ export interface MvboardStatus {
   progress?: { stage: "copying" | "checking"; percent: number };
 }
 
+const identityScope = () => JSON.stringify([getAccountNamespace(), getConnectionKey()]);
+let dropIdentity: { scope: string; identity: HubDropIdentity } | null = null;
+let identityRequest: { scope: string; promise: Promise<unknown> } | null = null;
+let identityAttempt: { scope: string; at: number } | null = null;
+export function readMvboardDropIdentity(): HubDropIdentity | null {
+  return dropIdentity?.scope === identityScope() ? dropIdentity.identity : null;
+}
+function rememberIdentity(result: MvboardStatus, scope: string) {
+  if (scope === identityScope()) dropIdentity = result.hub_id && typeof result.account_id === "string"
+    ? { scope, identity: { hub_id: result.hub_id, account_id: result.account_id } } : null;
+  return result;
+}
+
+/** Register drop handlers immediately; identity preparation never runs in dragover. */
+export function useMvboardDropIdentity(): typeof readMvboardDropIdentity {
+  useEffect(() => {
+    const prepare = () => {
+      if (!/Windows/.test(navigator.userAgent) || !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) return;
+      const scope = identityScope();
+      if (readMvboardDropIdentity() || identityRequest?.scope === scope) return;
+      if (identityAttempt?.scope === scope && Date.now() - identityAttempt.at < 5000) return;
+      identityAttempt = { scope, at: Date.now() };
+      const promise = mvboardApi.status("local").catch(() => {}).finally(() => {
+        if (identityRequest?.promise === promise) identityRequest = null;
+      });
+      identityRequest = { scope, promise };
+    };
+    prepare();
+    const retry = window.setInterval(prepare, 5000);
+    window.addEventListener(APP_EVENTS.accountUpdated, prepare);
+    window.addEventListener("storage", prepare);
+    window.addEventListener("focus", prepare);
+    return () => {
+      window.clearInterval(retry);
+      window.removeEventListener(APP_EVENTS.accountUpdated, prepare);
+      window.removeEventListener("storage", prepare);
+      window.removeEventListener("focus", prepare);
+    };
+  }, []);
+  return readMvboardDropIdentity;
+}
+
 export const mvboardApi = {
-  status: (scope: "local" | "source" | "full" = "full", signal?: AbortSignal) => scope === "full"
+  status: (scope: "local" | "source" | "full" = "full", signal?: AbortSignal) => {
+    const identityAtStart = identityScope();
+    return (scope === "full"
     ? jsonFetch<MvboardStatus>("/api/mvboard/status?scope=full", { signal })
     // local 도 끊는다 — 한 번이 멈추면 다음 조회가 영영 안 나가 Board 탭 색이 굳는다(Jay 12-11)
     : withRequestTimeout(timeout => jsonFetch<MvboardStatus>(`/api/mvboard/status?scope=${scope}`, {
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    }), scope === "source" ? 5000 : 4000, scope === "source" ? "서버 판 확인 불가" : "MV Board 상태 확인 불가"),
+    }), scope === "source" ? 5000 : 4000, scope === "source" ? "서버 판 확인 불가" : "MV Board 상태 확인 불가"))
+      .then(result => rememberIdentity(result, identityAtStart));
+  },
   install: (status: MvboardStatus) => jsonFetch("/api/mvboard/install", {
     method: "POST", body: jsonBody({ manifest_sha256: status.server?.manifest_sha256, expect_current: status.local?.version ?? null }),
   }),

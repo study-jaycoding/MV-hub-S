@@ -29,6 +29,8 @@ import {
   runAssetVersionRefresh,
 } from "../lib/assetVersionRefresh";
 import { DRAG_TYPES } from "../lib/dragTypes";
+import { hasHubDrop, readHubDrop } from "../lib/mvhubDrop";
+import { useMvboardDropIdentity } from "../lib/mvboard";
 import { buildPromptParts, refsToChips } from "../lib/promptParts";
 import { getAccountNamespace, getConnectionKey } from "../lib/accountScope";
 import {
@@ -268,6 +270,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importingRefs, setImportingRefs] = useState(0); // 올리는 중인 레퍼런스(놓은 파일·붙여 넣은 그림) — 끝날 때까지 제출하지 않는다(규칙 52)
+  const readDropIdentity = useMvboardDropIdentity();
   // 오류를 밖(App)에도 알린다 — 프롬프트가 숨겨져 있으면 여기 .sl-error 는 안 보이기 때문이다.
   //  콜백은 ref 로 잡아 두어 부모가 익명 함수를 넘겨도 매 렌더마다 다시 돌지 않게 한다.
   const errorChangeRef = useRef(onErrorChange);
@@ -1144,13 +1147,17 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
 
   // ── 프롬프트 재사용(명시적): 그 생성의 프롬프트+옵션을 입력바로 그대로 불러옴 ──
   //    카드 오버레이의 '프롬프트 재사용' 버튼(ch:reuse-prompt 이벤트)이 호출. 드래그와 분리.
-  const reusePromptFromGen = async (id: string) => {
+  const reusePromptFromGen = async (id: string, filePath?: string, hubDrop = false) => {
     // 재사용은 명시적 사용자 행동(카드 재사용 버튼·끌어내림) → 캔버스에서도 프롬프트 포커스 허용.
     allowFocusRef.current = true;
     const startedTurn = bindingTurnRef.current;
     const mine = ++reuseSeqRef.current;
     try {
-      const g = await api.getGeneration(id);
+      const original = await api.getGeneration(id);
+      if (hubDrop && !filePath && original.assets.filter(asset => ["image", "video", "audio"].includes(asset.type)).length !== 1) throw new Error("고른 생성물 파일을 확인하지 못했습니다.");
+      const selected = filePath ? original.assets.find(asset => asset.file_path === filePath || asset.source_url === filePath) : undefined;
+      if (filePath && (!selected || !["image", "video", "audio"].includes(selected.type))) throw new Error("고른 생성물 파일을 확인하지 못했습니다.");
+      const g = selected ? { ...original, assets: [selected] } : original;
       // 기다리는 사이 고른 카드가 바뀌었거나(다녀온 것 포함) 더 나중의 재사용이 눌렸다 — 입력칸을 갈아 치우지 않는다
       if (bindingTurnRef.current !== startedTurn || reuseSeqRef.current !== mine) return;
       // 업스케일 카드는 생성창 모델로 옮기면 다른 유료 생성이 된다(Codex 설계 확인 P2-4) — 입력칸을 바꾸지 않고 안내만
@@ -1274,21 +1281,22 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   const onPanelDragOver = (e: React.DragEvent) => {
     const tps = e.dataTransfer.types;
     // 카드(x-ch-gen)=재사용 · 에셋/외부 파일=레퍼런스 추가. 둘 다 프롬프트로 끌어내려 받는다.
-    if (tps.includes(DRAG_TYPES.generation) || tps.includes(DRAG_TYPES.asset) || dataTransferHasFiles(e.dataTransfer)) {
+    if (hasHubDrop(e.dataTransfer) || tps.includes(DRAG_TYPES.generation) || tps.includes(DRAG_TYPES.asset) || dataTransferHasFiles(e.dataTransfer)) {
       e.preventDefault(); // drop 허용 + contentEditable 기본 삽입 차단
       e.dataTransfer.dropEffect = "copy";
     }
   };
-  const addRefFromGen = async (id: string) => {
+  const addRefFromGen = async (id: string, filePath?: string, hubDrop = false) => {
     const startedFor = bindingKeyRef.current;
     setImportingRefs((n) => n + 1); // 받아 오는 동안은 제출하지 않는다(놓은 파일과 같다 — 규칙 52, Codex 코드 리뷰)
     try {
       const g = await api.getGeneration(id);
+      if (hubDrop && !filePath && g.assets.filter(asset => ["image", "video", "audio"].includes(asset.type)).length !== 1) throw new Error("고른 생성물 파일을 확인하지 못했습니다.");
       if (bindingKeyRef.current !== startedFor) return; // 기다리는 사이 고른 카드가 바뀌었다 — 그 카드의 레퍼런스에 넣지 않는다
-      const a = g.assets[0];
+      const a = filePath ? g.assets.find(asset => asset.file_path === filePath || asset.source_url === filePath) : g.assets[0];
       const ed = editorRef.current;
       if (!ed) return;
-      if (!a) {
+      if (!a || !["image", "video", "audio"].includes(a.type)) {
         // 생성중·실패·NSFW 등 미디어 없는 카드 → 조용히 무시하지 말고 이유를 알린다.
         setError("이 항목엔 사용할 미디어가 없습니다 (생성중/실패).");
         return;
@@ -1373,6 +1381,44 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   };
 
   const onPanelDrop = (e: React.DragEvent) => {
+    if (hasHubDrop(e.dataTransfer)) {
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        const { items, localFiles, skipped } = readHubDrop(e.dataTransfer, readDropIdentity());
+        const startedFor = bindingKeyRef.current;
+        const startedTurn = bindingTurnRef.current;
+        const currentDrop = () => bindingKeyRef.current === startedFor && bindingTurnRef.current === startedTurn;
+        const generations = items.filter(item => item.kind === "generation");
+        const notices = [skipped ? `${skipped}개는 이미지·영상·오디오가 아니라 넣지 않았어요.` : "",
+          generations.length > 1 ? `프롬프트는 첫 생성물 한 개만 불러왔어요. 나머지 ${generations.length - 1}개는 넣지 않았어요.` : ""].filter(Boolean);
+        void (async () => {
+          // Reuse replaces the tray, so complete it before adding this drop's references.
+          const ordered = [...generations.slice(0, 1), ...items.filter(item => item.kind !== "generation")];
+          for (const item of ordered) {
+            if (!currentDrop()) return;
+            if (item.kind === "generation") {
+              await (isVideoVoiceModel(model) ? addRefFromGen(item.generation_id, item.file_path, true) : reusePromptFromGen(item.generation_id, item.file_path, true));
+            } else if (item.kind === "asset") addAssetRefs(JSON.stringify([item]));
+            else {
+              const ed = editorRef.current;
+              if (!ed) continue;
+              const ref = { file_path: item.url, type: item.type, name: item.name, thumb: item.type === "audio" ? "" : item.url,
+                role: item.type === "video" ? "@Video" : `@Image${countImageChips(ed) + 1}` };
+              if (trayMode) setTrayRefs(previous => [...previous, ...withFreshTrayUids([{ ...ref, role: item.type === "video" ? "@Video" : "@Image" }])]);
+              else { insertChip(ed, ref); updatePlaceholder(); setPromptTick(n => n + 1); }
+            }
+          }
+          // Local files keep their own import; Hub-origin files never enter that path.
+          if (localFiles.length && currentDrop()) await importExternalFilesAsRefs(localFiles);
+        })().catch(error => setError(String(error))).finally(() => {
+          if (currentDrop() && notices.length) {
+            setError(previous => [...new Set([previous, ...notices].filter(Boolean))].join(" "));
+          }
+        });
+      } catch (error) { setError(error instanceof Error ? error.message : "Hub 항목을 넣지 못했습니다."); }
+      return;
+    }
     const gen = e.dataTransfer.getData(DRAG_TYPES.generation);
     if (gen) {
       e.preventDefault();
@@ -1733,6 +1779,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
         <div
           className={"sl-panel" + (trayMode ? " expanded" : "") + (isVideoVoiceModel(model) ? " sl-video-voice" : "") + (svgRefBlocked ? " has-band" : "")}
           onDragOver={onPanelDragOver}
+          onDragEnter={onPanelDragOver}
           onDrop={onPanelDrop}
         >
           {/* @/# 피커 드롭다운 */}

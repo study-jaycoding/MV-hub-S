@@ -1,3 +1,4 @@
+import { generationForCard } from "../../../lib/sceneMedia";
 // 텍스트 노드 카드 본문 — SceneBoard 렌더 분할(R2). 셸은 부모 소유, Fragment 만 반환(규칙은 OutputCard 참고).
 //  ★포커스·캐럿 주의: 이 컴포넌트는 모듈 최상단 선언(타입 안정) — 편집 중 리렌더에도 편집칸이
 //   리마운트되지 않아 포커스가 유지된다. 캐럿 위치는 부모 소유 caretPosRef(노드별, 글자 위치)로 복원.
@@ -74,7 +75,7 @@ export const TextCard = memo(function TextCard(props: (TextCardView & TextCardEd
   };
   const addGenRef = (gc?: SceneCard) => {
     const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
-    const gen = gid ? ownEntry(genData, gid) : undefined;
+    const gen = generationForCard(gc, gid ? ownEntry(genData, gid) : undefined);
     const type = gen?.assets?.[0]?.type;
     // 이름은 생성 카드 레퍼런스와 같은 규칙(features/canvas/references.ts)
     const name = gen?.source_name || (gid ? `${type === "video" ? "vid" : "img"}-${gid.slice(0, 8)}` : "");

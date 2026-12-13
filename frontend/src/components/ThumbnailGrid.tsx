@@ -130,7 +130,6 @@ export function ThumbnailGrid(props: Props) {
   const { generations, scale, layout, groupByDate, selectedIds } = props;
   const [nativeDragAvailable, setNativeDragAvailable] = useState(false);
   const nativeDragRef = useRef<{ key: string; drag: ReturnType<typeof prepareNativeGenerationDrag> } | null>(null);
-  const browserDragRef = useRef<ReturnType<typeof prepareNativeGenerationDrag> | null>(null);
   useEffect(() => {
     let alive = true;
     setNativeDragAvailable(false);
@@ -885,7 +884,6 @@ export function ThumbnailGrid(props: Props) {
     return [...visible, ...[...selectedIds].filter(selected => !shown.has(selected))];
   };
   const onGridPointerDown = (event: React.PointerEvent) => {
-    browserDragRef.current = null;
     if (!props.allowNativeDrag || !nativeDragAvailable || event.button !== 0) return;
     const target = event.target as HTMLElement;
     if (!target.closest(".card") || target.closest(".card-drag-grip")) {
@@ -907,17 +905,14 @@ export function ThumbnailGrid(props: Props) {
     const ids = id ? dragIds(id) : [], key = JSON.stringify([ids, id]);
     if (id && props.allowNativeDrag && nativeDragAvailable) {
       let checked = nativeDragRef.current;
-      if (checked?.key === key && !checked.drag.cancelled && checked.drag.status === "ready") {
-        event.preventDefault();
-        void checked.drag.start().finally(notifyGenerationDragEnd);
-        return;
-      }
       if (checked?.key !== key || checked.drag.cancelled) {
         checked?.drag.cancel();
         checked = { key, drag: prepareNativeGenerationDrag(ids, undefined, { grabbedId: id }) };
         nativeDragRef.current = checked;
       } else checked.drag.prepare();
-      browserDragRef.current = checked.drag;
+      event.preventDefault();
+      void checked.drag.start().finally(notifyGenerationDragEnd);
+      return;
     }
     if (id && selectedIds.size > 1 && selectedIds.has(id)) {
       event.dataTransfer.setData(DRAG_TYPES.generationList, ids.join(","));
@@ -965,10 +960,6 @@ export function ThumbnailGrid(props: Props) {
       } catch { /* Keep the browser's default image if drawing is unavailable. */ }
       finally { if (dragImage?.isConnected) setTimeout(() => dragImage?.remove(), 0); }
     }
-  };
-  const onGridDragEnd = (event: React.DragEvent) => {
-    if (browserDragRef.current && event.dataTransfer?.dropEffect === "none") browserDragRef.current.notifyUnavailable();
-    browserDragRef.current = null;
   };
 
   if (generations.length === 0) {
@@ -1079,7 +1070,6 @@ export function ThumbnailGrid(props: Props) {
         // onCardMenu 를 준 화면(편집 탭이 연 폴더 창)은 메뉴 키만 그 메뉴 · 그 밖은 우클릭 = 폴더 창. 두 속성은 겹치지 않는다(그 창에는 onOpenFolder 가 없다)
         onContextMenu={props.onCardMenu ? onGridCardMenu : onGridContextMenu}
         onDragStart={onGridDragStart}
-        onDragEnd={onGridDragEnd}
         onKeyDown={(e) => onGridKey(e.nativeEvent)}
         onScroll={onGridScroll}
         onWheelCapture={releaseResolveScrollGuard}

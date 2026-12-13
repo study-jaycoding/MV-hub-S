@@ -41,6 +41,8 @@ export interface NativeGenerationDragOptions {
   generationAssets?: { generation_id: string; file_path: string }[];
   assets?: { project: string; path: string }[];
   urls?: string[];
+  orderedItems?: ({ kind: "generation"; generation_id: string; file_path?: string }
+    | { kind: "asset"; project: string; path: string } | { kind: "url"; url: string })[];
 }
 
 /** 지금 서버·계정의 전송 상태 — needs_check 는 다시 시도로 못 고친다(역할·저장 위치가 있어야 끝난다). */
@@ -516,18 +518,19 @@ export const assetsApi = {
     jsonFetch<{ supported: boolean }>("/api/assets/native-drag-capabilities"),
   nativeGenerationDrag: (generationIds: string[], prepare: boolean, startedAtMs: number, signal: AbortSignal,
     options?: NativeGenerationDragOptions) =>
-    jsonFetch<{ ready?: boolean; files?: number; generation_ids?: string[]; items?: { generation_id: string; files: number; state: string }[]; dropped?: boolean; reason?: string }>("/api/assets/native-drag-generations", {
+    jsonFetch<{ ready?: boolean; files?: number; generation_ids?: string[]; items?: { generation_id: string; files: number; state: string }[]; dropped?: boolean; reason?: string; missing?: number; message?: string }>("/api/assets/native-drag-generations", {
       method: "POST",
       headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
       body: jsonBody({ generation_ids: generationIds, prepare, started_at_ms: startedAtMs,
         ...(options ? { cache_only: !!options.cacheOnly, grabbed_id: options.grabbedId } : {}),
         ...(options?.generationAssets?.length ? { generation_assets: options.generationAssets } : {}),
         ...(options?.assets?.length ? { assets: options.assets } : {}),
-        ...(options?.urls?.length ? { urls: options.urls } : {}) }),
+        ...(options?.urls?.length ? { urls: options.urls } : {}),
+        ...(options?.orderedItems?.length ? { ordered_items: options.orderedItems } : {}) }),
       signal,
     }),
   nativeAssetDrag: (project: string, paths: string[], startedAtMs: number, signal: AbortSignal) =>
-    jsonFetch<{ dropped: boolean; reason?: "expired" }>("/api/assets/native-drag", {
+    jsonFetch<{ dropped: boolean; reason?: string; missing?: number; message?: string }>("/api/assets/native-drag", {
       method: "POST",
       headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
       body: jsonBody({ project, paths, started_at_ms: startedAtMs }),

@@ -1,3 +1,4 @@
+import { generationForCard } from "./sceneMedia";
 import { headTextStyle, type HeadStyle } from "./sceneHead";
 import { boardKind } from "./boardDraw/registry";
 import type { BoardKindContext, BoardMeasurement, RegisteredBoardItem } from "./boardDraw/types";
@@ -94,7 +95,7 @@ function textView(card: SceneCard, ctx: BoardBuildContext): { text: string; thum
   };
   const addGenRef = (gc?: SceneCard) => {
     const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
-    const gen = gid ? ownEntry(ctx.genData, gid) : undefined;
+    const gen = generationForCard(gc, gid ? ownEntry(ctx.genData, gid) : undefined);
     addRef(gen?.assets?.[0]?.type, gen ? thumbOf(gen, 128) : null);
   };
   for (const s of srcs) {
@@ -177,7 +178,7 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
         const rc = ctx.cardsById.get(cid);
         if (rc && rc.kind !== "reference") {
           const gid = rc.genId || variantIds(rc)[0];
-          const gen = gid ? ownEntry(ctx.genData, gid) : undefined;
+          const gen = generationForCard(rc, gid ? ownEntry(ctx.genData, gid) : undefined);
           const src = gen ? thumbOf(gen, 128) : null;
           tiles.push({ src, status: "ok", media: mediaOf(gen?.assets?.[0]?.type) });
           continue;
@@ -209,7 +210,7 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
           continue;
         }
         const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
-        const gen = gid ? ownEntry(ctx.genData, gid) : undefined;
+        const gen = generationForCard(gc, gid ? ownEntry(ctx.genData, gid) : undefined);
         const n = gc ? shownVariantCount(gc, ctx.genData, ctx.genMissing) : 0; // 휴지통 결과는 뺀다(ListCard 와 같은 수)
         const canSplit = gc?.kind === "generation" && n > 1;
         const open = canSplit && !!card.listSplit?.includes(cid);
@@ -219,7 +220,7 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
           const hidden = new Set(card.listHidden || []);
           let shownNo = 0; // ListCard 와 같은 번호(눈 끈 결과는 0 = '–')
           listResultIds(card, gc).filter((id) => !ownEntry(ctx.genData, id)?.deleted && !ctx.genMissing(id)).forEach((vid) => {
-            const vgen = ownEntry(ctx.genData, vid);
+            const vgen = generationForCard(gc, ownEntry(ctx.genData, vid));
             const hide = hidden.has(vid);
             base.rows.push({ src: vgen ? thumbOf(vgen, 128) : null, text: "", media: mediaOf(vgen?.assets?.[0]?.type), off: ctx.disabled(vid),
               sub: hide ? 0 : ++shownNo, hidden: hide });
@@ -232,7 +233,7 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
   }
   if (card.kind === "generation") {
     // GenerationCard 의 갈래를 같은 순서로 — 대기 → 완료(히스토리 노드) → 삭제됨 → 실패 → 답 전 → 생성 중 → 빈 카드.
-    const g = card.genId ? ownEntry(ctx.genData, card.genId) : undefined;
+    const g = generationForCard(card, card.genId ? ownEntry(ctx.genData, card.genId) : undefined);
     const base = { ...box, kind: "generation" as const, fill: ctx.fill, logo: ctx.logo, src: null, dim: false, final: false, shared: false, held: false, color: null,
       draft: false, label: "", media: "image" as Media, disabled: false, unshared: false, lastViewed: card.id === ctx.lastViewedCardId, sel: false };
     if (ctx.waiting(card.id)) return { ...base, state: "loading" };

@@ -87,40 +87,47 @@ it("준비된 선택 순서와 집은 id로 Windows 끌기 한 번, finally 끝 
     expect(mocks.dropped.mock.calls[0][1].dataTransfer.getData(DRAG_TYPES.generationList)).toBe("g1,g2");
   } finally { off(); }
 });
-it("준비 전에는 브라우저로 끌며 받기 완료 뒤 같은 묶음의 두 번째 끌기에 재사용한다", async () => {
-  let finish!: (value: typeof ready) => void;
-  mocks.native.mockImplementation((_ids, prepare, _time, _signal, options) => options?.cacheOnly ? Promise.resolve({ ready:false,files:0 })
-    : prepare ? new Promise(resolve => { finish=resolve; }) : Promise.resolve({ dropped:true }));
-  await show(); await pointer(); const first = await drag(); expect(first.event.defaultPrevented).toBe(false); expect(downloads()).toHaveLength(1);
-  await end(); expect(mocks.flash).toHaveBeenCalledWith(expect.stringContaining("받는 중"));
-  await act(async () => { finish(ready); }); await pointer(); expect((await drag()).event.defaultPrevented).toBe(true);
-  expect(downloads()).toHaveLength(1); expect(mocks.native).toHaveBeenCalledTimes(3);
+it("캐시 원본이 없어도 기다림 없이 Windows 표시 끌기를 요청한다", async () => {
+  mocks.native.mockImplementation(async (_ids, prepare, _time, _signal, options) => options?.cacheOnly || prepare
+    ? { ready:false,files:0 } : { dropped:true,missing:2 });
+  await show(); await pointer(); const first = await drag();
+  expect(first.event.defaultPrevented).toBe(true); expect(downloads()).toHaveLength(1); expect(executions()).toHaveLength(1);
+  expect(mocks.flash).toHaveBeenCalledWith(expect.stringContaining("2개는 아직 이 PC"));
 });
-it.each(["failed","overLimit"])("캐시 확인의 %s 뒤 실제 준비가 성공하면 재시도할 수 있다", async state => {
-  mocks.native.mockImplementation(async (_ids, prepare, _time, _signal, options) => {
-    if (options?.cacheOnly) throw state === "overLimit" ? new HttpError(422,"limit") : new Error("offline");
-    return prepare ? ready : {dropped:true};
-  });
-  await show(); await pointer(); expect((await drag()).event.defaultPrevented).toBe(false);
-  await end("copy"); await pointer(); expect((await drag()).event.defaultPrevented).toBe(true);
-  expect(downloads()).toHaveLength(1); expect(executions()).toHaveLength(1);
+it("준비 조회가 끝나지 않아도 실제 끌기는 즉시 요청한다", async () => {
+  mocks.native.mockImplementation((_ids, prepare, _time, _signal, options) => options?.cacheOnly || prepare
+    ? new Promise(() => {}) : Promise.resolve({ dropped:false,reason:"not_ready" }));
+  await show(); await pointer(); expect((await drag()).event.defaultPrevented).toBe(true);
+  expect(executions()).toHaveLength(1); expect(downloads()).toHaveLength(1);
+  expect(mocks.flash).toHaveBeenCalledWith(expect.stringContaining("도우미가 준비 중"));
 });
-it("누른 뒤 선택이 바뀌면 브라우저로 끌고 새 묶음을 준비한다", async () => {
+it("첫 표시 끌기가 끝나도 사전 받기는 남고, 완료 뒤 두 번째 끌기는 파일을 쓴다", async () => {
+  let prepared!: (value: typeof ready) => void;
+  let cached = false;
+  mocks.native.mockImplementation((_ids, prepare, _time, _signal, options) => options?.cacheOnly
+    ? Promise.resolve({ ready:cached, files:cached ? 2 : 0 })
+    : prepare ? new Promise(resolve => { prepared = value => { cached = true; resolve(value); }; })
+    : Promise.resolve({ dropped:true, files:cached ? 2 : 0, missing:cached ? 0 : 2 }));
+  await show(); await pointer(); await drag();
+  const prepSignal = downloads()[0][3] as AbortSignal;
+  expect(prepSignal.aborted).toBe(false); expect(executions()).toHaveLength(1);
+  await act(async () => { prepared(ready); });
+  await pointer(); await drag();
+  expect(downloads()).toHaveLength(1); expect(executions()).toHaveLength(2);
+  expect(mocks.flash).toHaveBeenCalledTimes(1);
+  expect(prepSignal.aborted).toBe(false);
+});
+it("실제 끌기의 선택은 누른 뒤 바뀐 현재 묶음이다", async () => {
   await show(); await pointer(); await show(["g2"]); const result = await drag();
-  expect(result.event.defaultPrevented).toBe(false); expect(executions()).toHaveLength(0); expect(downloads()[0][0]).toEqual(["g2"]);
+  expect(result.event.defaultPrevented).toBe(true); expect(executions()[0][0]).toEqual(["g2"]);
 });
-it.each(["미확인", "unavailable", "failed", "overLimit"])("%s이면 브라우저 끌기를 유지하고 놓지 못한 경우만 안내한다", async state => {
-  if (state === "미확인") mocks.native.mockReturnValue(new Promise(() => {}));
-  else if (state === "failed") mocks.native.mockRejectedValue(new Error("offline"));
-  else if (state === "overLimit") mocks.native.mockRejectedValue(new HttpError(422,"limit","/drag"));
-  else mocks.native.mockResolvedValue({ ready:false,files:0 });
-  await show(); await pointer(); expect((await drag()).event.defaultPrevented).toBe(false);
-  await end("copy"); expect(mocks.flash).not.toHaveBeenCalled();
-  await drag(); await end(); expect(mocks.flash).toHaveBeenCalled(); expect(executions()).toHaveLength(0);
-});
-it("일부 원본만 있으면 빠지는 결과 수를 알린다", async () => {
-  mocks.native.mockResolvedValue({ ready:true,files:1,items:[{generation_id:"g1",files:1},{generation_id:"g2",files:0}] });
-  await show(); await pointer(); await drag(); expect(mocks.flash).toHaveBeenCalledWith("이 PC에 원본이 없는 결과 1장은 빼고 끕니다");
+it.each(["failed", "overLimit"])("캐시 확인 %s는 기다림 없이 현재 계약으로 처리한다", async state => {
+  mocks.native.mockImplementation(async (_ids, prepare, _time, _signal, options) => {
+    if (options?.cacheOnly || prepare) throw state === "overLimit" ? new HttpError(422,"limit") : new Error("offline");
+    return {dropped:true};
+  });
+  await show(); await pointer(); expect((await drag()).event.defaultPrevented).toBe(true);
+  expect(executions()).toHaveLength(1);
 });
 it.each(["409","expired","error"])("Windows 요청의 %s에도 끝 알림과 안내를 보낸다", async reason => {
   mocks.native.mockImplementation(async (_ids, _prepare, _time, _signal, options) => {
@@ -134,7 +141,7 @@ it.each(["409","expired","error"])("Windows 요청의 %s에도 끝 알림과 안
 });
 it("Windows 요청이 시작된 뒤 손을 떼도 취소하지 않는다", async () => {
   let finish!: (value: {dropped:boolean}) => void;
-  mocks.native.mockImplementation((_ids,_prepare,_time,_signal,options) => options?.cacheOnly ? Promise.resolve(ready) : new Promise(resolve => { finish=resolve; }));
+  mocks.native.mockImplementation((_ids,prepare,_time,_signal,options) => options?.cacheOnly || prepare ? Promise.resolve(ready) : new Promise(resolve => { finish=resolve; }));
   await show(); await pointer(); await drag(); const signal=executions()[0][3] as AbortSignal;
   window.dispatchEvent(new MouseEvent("mouseup")); window.dispatchEvent(new Event("pointerup")); expect(signal.aborted).toBe(false);
   await act(async () => { finish({dropped:true}); });
@@ -152,11 +159,11 @@ it.each([false,true])("dataTransfer 없는 dragend는 Windows 끌기가 꺼져 �
   try {
     await show(undefined,enabled); await drag();
     await act(async () => { host.querySelector(".gen-grid")!.dispatchEvent(new Event("dragend",{bubbles:true})); });
-    expect(errors).toEqual([]); expect(mocks.flash).not.toHaveBeenCalled(); expect(executions()).toHaveLength(0);
+    expect(errors).toEqual([]); expect(mocks.flash).not.toHaveBeenCalled(); expect(executions()).toHaveLength(enabled ? 1 : 0);
   } finally { window.removeEventListener("error",onError); }
 });
 it.each([100,101])("선택 %s개는 100개까지만 확인과 Windows 끌기를 허용한다", async count => {
   const ids=Array.from({length:count},(_,index)=>"g"+index); await show(ids,true,ids); await pointer("g2"); const result=await drag();
-  expect(result.event.defaultPrevented).toBe(count===100);
+  expect(result.event.defaultPrevented).toBe(true);
   if (count===101) { expect(mocks.native).not.toHaveBeenCalled(); await end(); expect(mocks.flash).toHaveBeenCalledWith("한 번에 100개까지 끌어낼 수 있습니다"); }
 });

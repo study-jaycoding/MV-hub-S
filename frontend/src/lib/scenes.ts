@@ -153,6 +153,7 @@ export interface CanvasGenerationAttempt {
 }
 
 export interface SceneCard {
+  selected_output?: { generation_id: string; file_path: string };
   pageId?: string;
   stroke?: SceneStroke;
   table?: SceneTable;
@@ -1121,6 +1122,7 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
     h: isFiniteNum,
     refs: Array.isArray,
     genId: orNull(isSafeId),
+    selected_output: value => isPlain(value) && isSafeId(value.generation_id) && isStr(value.file_path),
     genIds: Array.isArray,
     pendingGenerationAttempts: Array.isArray,
     prompt: isStr,

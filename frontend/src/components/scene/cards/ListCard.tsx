@@ -1,3 +1,4 @@
+import { generationForCard } from "../../../lib/sceneMedia";
 // 리스트(동종 수집기) 카드 본문 — SceneBoard 렌더 분할(R2). 셸은 부모 소유, Fragment 만 반환(규칙은 OutputCard 참고).
 //  순서변경(startReorder)이 쓰는 data-reorder / data-reid 속성은 반드시 보존한다.
 import { ownEntry } from "../../../lib/ownEntry";
@@ -222,7 +223,7 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
                   );
                 }
                 const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
-                const gen = gid ? ownEntry(genData, gid) : undefined;
+                const gen = generationForCard(gc, gid ? ownEntry(genData, gid) : undefined);
                 const src = gen ? thumbOf(gen, 128) : null;
                 const n = gc ? shownVariantCount(gc, genData, (id) => missingIds.has(id)) : 0; // 이 카드에 생성된 결과 수 — 휴지통 결과는 뺀다
                 const off = !!gid && disabledIds.has(gid); // 비활성(회색) 결과
@@ -298,7 +299,7 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
                   // ▼ 개별 결과 줄 묶음 — 그 카드 결과끼리만 순서를 바꾼다(data-reorder-results·data-resid, 바깥 줄 끌기의 data-reid 와 섞이지 않게)
                   <div className="scene-listrow-subs" data-reorder-results>
                   {subIds.map((vid) => {
-                    const vgen = ownEntry(genData, vid);
+                    const vgen = generationForCard(gc, ownEntry(genData, vid));
                     const vsrc = vgen ? thumbOf(vgen, 128) : null;
                     const off = hidden.has(vid);
                     return (
@@ -387,7 +388,7 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
                 if (rc && rc.kind !== "reference") {
                   // 레퍼런스 + 생성물로 섞인 리스트의 생성물 항목(2026-10-22) — 그 결과물 한 장(장수 배지·서버 판정 없음)
                   const gid = rc.genId || variantIds(rc)[0];
-                  const gen = gid ? ownEntry(genData, gid) : undefined;
+                  const gen = generationForCard(rc, gid ? ownEntry(genData, gid) : undefined);
                   const genSrc = gen ? thumbOf(gen, 128) : null;
                   const genKind = kindOf(gen?.assets?.[0]?.type);
                   return (

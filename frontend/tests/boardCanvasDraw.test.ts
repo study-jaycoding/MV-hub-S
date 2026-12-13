@@ -37,6 +37,18 @@ const gen = (id: string, patch: Record<string, unknown> = {}) => ({
 });
 const refCard = (id: string, refs: Array<Record<string, unknown>>) => ({ id, kind: "reference", x: 0, y: 0, refs }) as unknown as SceneCard;
 
+it("GPU Render uses the connected card's selected output instead of the generation's first asset", () => {
+  const source = { id:"source", kind:"generation", genId:"g", genIds:["g"], x:0, y:0,
+    selected_output:{ generation_id:"g", file_path:"/media/picked.mp4" } } as SceneCard;
+  const render = { id:"render", kind:"render", x:0, y:100 } as SceneCard;
+  const generation = gen("g", { assets:[{ type:"image", file_path:"/media/first.png" },
+    { type:"video", file_path:"/media/picked.mp4", thumbnail_path:"/media/picked-poster.jpg" }] });
+  const item = buildBoardItem(render, box("render"), ctx({ cardsById:new Map([[source.id,source],[render.id,render]]),
+    resolvedEdges:[{ from:source.id, to:render.id }], genData:{ g:generation } as never }))!;
+  expect(boardItemSources(item).join(" ")).toContain("picked-poster");
+  expect(boardItemSources(item).join(" ")).not.toContain("first.png");
+});
+
 beforeEach(() => {
   statuses.map = {};
 });

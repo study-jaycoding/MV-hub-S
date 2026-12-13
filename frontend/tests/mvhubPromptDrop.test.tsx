@@ -1,0 +1,93 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { deferred, installPromptBoundaryMocks, mountPrompt, required, settle, type PromptProps } from "./seedanceRenderHarness";
+import { DRAG_TYPES } from "../src/lib/dragTypes";
+
+let boundary: ReturnType<typeof installPromptBoundaryMocks>;
+let view: Awaited<ReturnType<typeof mountPrompt>> | undefined;
+const identity = { hub_id: "fixturehub", account_id: "" };
+const asset = { kind: "asset", project: "P", path: "hub.png", name: "Hub", type: "image" };
+const sound = { kind: "url", url: "https://fixture.invalid/sound.wav", name: "sound", type: "audio" };
+const gen = { kind: "generation", generation_id: "g", file_path: "/media/picked.mp4", name: "picked", type: "video" };
+const marker = (items: unknown[], patch = {}) => JSON.stringify({ v: 1, ...identity, items, board_local: 0, ...patch });
+function drop(raw: string, files: File[] = [], target = ".sl-panel") {
+  const event = Object.assign(new Event("drop", { bubbles: true, cancelable: true }), {
+    dataTransfer: { types: [DRAG_TYPES.hubItems, DRAG_TYPES.generation, DRAG_TYPES.asset, "Files"], files, items: [],
+      getData: (key: string) => key === DRAG_TYPES.hubItems ? raw : key === DRAG_TYPES.generation ? "wrong" : JSON.stringify([asset]) },
+  });
+  act(() => { required(view!.container, target).dispatchEvent(event); });
+}
+const names = () => [...view!.container.querySelectorAll(".sl-reftray-item")].map(item => item.textContent);
+
+beforeEach(() => {
+  vi.resetModules(); localStorage.clear();
+  boundary = installPromptBoundaryMocks();
+  vi.doMock("../src/lib/mvboard", () => ({ useMvboardDropIdentity: () => () => identity }));
+  Object.assign(boundary.api, {
+    assetThumbUrl: () => "/thumb", assetFileUrl: () => "/file", assetTree: vi.fn().mockResolvedValue({ children: [] }),
+    uploadReferenceFiles: vi.fn().mockResolvedValue({ saved: [{ project: "imports", path: "local.png", name: "local", type: "image" }], skipped: [] }),
+  });
+});
+afterEach(() => { view?.dispose(); view = undefined; expect(boundary.fetch).not.toHaveBeenCalled(); vi.unstubAllGlobals(); });
+
+it("prompt/tray D wins over every legacy format; local first N imports once and cached Hub file does not", async () => {
+  view = await mountPrompt({ expanded: true });
+  const files = [new File(["local"], "local.png", { type: "image/png" }), new File(["Hub"], "hub.png", { type: "image/png" })];
+  drop(marker([asset, sound], { board_local: 1 }), files, ".sl-reftray");
+  await settle();
+  expect((boundary.api as any).uploadReferenceFiles).toHaveBeenCalledWith([files[0]], expect.anything());
+  expect(boundary.api.getGeneration).not.toHaveBeenCalled();
+  expect(view.container.querySelectorAll(".sl-reftray-item")).toHaveLength(3);
+});
+
+it.each(["{", marker([asset], { hub_id: "otherhub" }), marker([asset], { board_local: null })])("invalid/foreign D never falls back to files or legacy refs", async raw => {
+  view = await mountPrompt({ expanded: true });
+  drop(raw, [new File(["x"], "fallback.png", { type: "image/png" })]); await settle();
+  expect(names()).toEqual([]); expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
+  expect(boundary.api.getGeneration).not.toHaveBeenCalled();
+  expect(view.container.textContent).toMatch(/Hub|표시/);
+});
+
+it("dragenter accepts copy before any payload read", async () => {
+  view = await mountPrompt();
+  const dataTransfer = { types: [DRAG_TYPES.hubItems], getData: vi.fn(), dropEffect: "none" };
+  const event = Object.assign(new Event("dragenter", { bubbles: true, cancelable: true }), { dataTransfer });
+  act(() => { required(view!.container, ".sl-panel").dispatchEvent(event); });
+  expect(event.defaultPrevented).toBe(true); expect(dataTransfer.dropEffect).toBe("copy"); expect(dataTransfer.getData).not.toHaveBeenCalled();
+});
+
+it("generation reuse uses its selected output type, then keeps mixed asset/url references", async () => {
+  boundary.api.getGeneration.mockResolvedValue({ id: "g", prompt: "reused", display_prompt: null, model: "seedance_2_5", params: {}, references: [], tags: [],
+    assets: [{ type: "image", file_path: "/media/first.png" }, { type: "video", file_path: gen.file_path }] });
+  view = await mountPrompt({ expanded: true });
+  drop(marker([asset, gen, sound])); await settle();
+  expect(boundary.api.getGeneration).toHaveBeenCalledWith("g");
+  expect(required(view.container, '[contenteditable="true"]').textContent).toBe("reused");
+  expect(view.container.querySelectorAll(".sl-reftray-item")).toHaveLength(2);
+});
+it("local import completion keeps both skipped-media and first-generation-only notices", async () => {
+  boundary.api.getGeneration.mockResolvedValue({ id:"g", prompt:"reused", display_prompt:null, model:"seedance_2_5", params:{}, references:[], tags:[],
+    assets:[{ type:"video", file_path:gen.file_path }] });
+  view = await mountPrompt({ expanded:true });
+  drop(marker([gen, { ...gen, generation_id:"second" }, { ...asset, type:"text" }, sound], { board_local:1 }),
+    [new File(["local"], "local.png", { type:"image/png" })]);
+  await settle();
+  expect((boundary.api as any).uploadReferenceFiles).toHaveBeenCalledTimes(1);
+  expect(boundary.api.getGeneration).toHaveBeenCalledTimes(1);
+  expect(view.container.querySelectorAll(".sl-reftray-item")).toHaveLength(2);
+  expect(view.container.textContent).toContain("1개는 이미지·영상·오디오가 아니라");
+  expect(view.container.textContent).toContain("첫 생성물 한 개만");
+});
+it("a delayed mixed drop cannot add refs after leaving and returning to its original binding", async () => {
+  const pending = deferred<any>(); boundary.api.getGeneration.mockReturnValue(pending.promise);
+  const binding = (key: string) => ({ key, promptKey:null, prompt:"", refs:[], modelKey:"m",
+    model:{ model:"nano_banana_flash", type:"image", params:{} } }) as NonNullable<PromptProps["trayBinding"]>;
+  view = await mountPrompt({ expanded:true, trayBinding:binding("a") });
+  drop(marker([gen, asset, sound])); await settle();
+  await view.render({ trayBinding:binding("b") }); await view.render({ trayBinding:binding("a") });
+  await act(async () => { pending.resolve({ id:"g", prompt:"old", display_prompt:null, model:"seedance_2_5", params:{}, references:[], tags:[],
+    assets:[{ type:"video", file_path:gen.file_path }] }); });
+  await settle();
+  expect(view.container.querySelectorAll(".sl-reftray-item")).toHaveLength(0);
+});
