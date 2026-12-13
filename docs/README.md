@@ -6,10 +6,12 @@ tags:
   - mvhub
   - mvhub/문서
 status: active
-updated: 2026-12-11
+updated: 2026-12-13
 ---
 
 # MV Hub 개발 문서 안내
+
+하나의 판 첫 범위 선택의 히트 갱신 비용 진단·구현·시험은 [U23 기록](status/canvas_u23_first_marquee_2026-12-13.md)에 있다. 독립 리뷰·실측 판정은 대기 중이다.
 
 캔버스 U0·U1의 입력·기하 연결, 자동 시험 결과와 총괄의 격리 앱 실측 목록은 [U 인계](status/canvas_unified_u_2026-12-11.md)를 따른다. U2·U3와 독립 리뷰·실측 완료를 뜻하지 않는다.
 
