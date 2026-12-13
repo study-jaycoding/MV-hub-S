@@ -327,3 +327,71 @@ git diff --check
 - ③ 놓음에서는 중복 publish 약 2ms와 확정 렌더 안의 중복 표시 계산을 줄이는 효과를 기대한다(옛 진단 기준의 추정, 개선량 실측 아님). 우선 수 ms 수준을 예상하며, 프레임 경계를 넘지 않게 되면 gap이 한 프레임 줄 수도 있다. 저장 전달 약 15ms와 기본 렌더·후속 Undo 저장은 남아 20.35ms·long33=0 충족을 보장하지 않는다.
 - 다음 판정 전 후보·문턱 고정, 4배 개선 보존과 첫 이동 응답, 1배 놓음 및 놓음 뒤 300ms, ① 첫 범위 선택을 함께 확인해야 한다. 이번 자동 시험은 호출 수·결과 계약을 검증하며 성능 판정을 대신하지 않는다.
 - 프로젝트 문서에 구현·검증 근거를 남겼다. 프로젝트 밖 기억·볼트에 새로 남길 재사용 지식은 없다.
+
+## U21b 판정 결과와 U21c
+
+2026-12-13, Codex 진단·구현·자기 검토. 작업실 `gpu-u21`, 브랜치 `codex/gpu-u21b`, 시작 HEAD `923874b30`(U21b 코드 `152669ce`와 문서). 위의 U21/U21b 결정·완료 조건은 보존했다. U21c 독립 리뷰와 Chromium 판정은 아직 하지 않았으며 커밋은 Claude에게 인계한다.
+
+### U21b 결과와 이번 범위
+
+Claude 전달 결과: U21b는 한 번의 정식 판정에서 NOT MET. ③ 1배 놓음 maxGap은 35.8→16.85ms(같은 때 기준 16.8ms), long33=0. ④ dropped는 78→32.5, 첫 이동 rAF는 11.45→8.55ms로 개선됐다. 누름 rAF는 U=15.2ms, B=11.65ms, D=13.25ms로 B+2ms 상한 13.65ms를 넘었다. ① 첫 조작의 절대 상한은 같은 때 기준 B도 250.15ms로 초과했고, 기록용 기준 실행 하나는 앱 시작에 실패했다. 이 정식 판정은 다시 돌리지 않았다.
+
+사용자가 전달한 Codex 01a26487·Claude 합의 B안에 따라 누름의 중복 일을 줄인 U21c만 만든다. 바뀐 규칙·후보·태그·횟수·순서를 측정 전에 고정하고 한 번만 판정한다. 누름이 다시 실패하면 Jay에게 묻는다. 변경된 ① 수치 규칙은 이번 구현 요청에 명시되지 않아 임의로 정하지 않았다.
+
+### 직접 확인한 진단
+
+읽은 자료는 `g0/work_zp21c_unified_cpu4/prof_drag_{0,1,2}.json`, `g0/out/zp21c_unified_cpu4/result.json`, `repoU21b/frontend/dist/assets`의 압축 코드다. g0는 요청에 적힌 `C:\Users\FX-PC06\AppData\Local\Temp\claude\s\075529548538\scratchpad\g0`이다. OPS_PROF=1·CPU 4배의 진단 자료이며 정식 성능값과 구분한다. 아래는 샘플 간 시간 간격을 자손까지 합한 포함 시간(ms)이므로 행끼리 더하지 않는다.
+
+| 호출 | r0 | r1 | r2 | 소스 대응 |
+|---|---:|---:|---:|---|
+| pointerDown | 3.21 | 2.02 | 1.99 | `useUnifiedBoard.ts:252` 부근의 예약·GPU 대상/보호 검사 |
+| mouseDown | 11.96 | 5.00 | 3.00 | `useUnifiedBoard.ts:307` 부근의 재확인·소유권 인수 |
+| startBody | 10.86 | 3.99 | 2.00 | `SceneBoard.tsx:5114` → 보드 capture → onCardBodyDown |
+| beginCardMove | 2.22 | 0.97 | 1.00 | `useSceneCardMove.ts:548` → gestures 손잡이 생성 |
+
+압축 `N@SceneBoard-R03aNBqO.js:1`은 readyBodyTargets, `hu@SceneBoard:63`은 onBoardMouseDownCapture, `mh@SceneBoard:65`는 onCardBodyDown, `fh@SceneBoard:63`은 groupFrames에 대응한다. r0에는 보드 focus 2.03ms, groupFrames 1.68ms가 잡혔고 r1의 groupFrames는 1.02ms였다. 이 초점 정리·그룹 기준선·이동 손잡이는 옛 DOM 길도 수행하는 공통 계약이라 유지했다.
+
+GPU 길의 추가 작업 중 중복은 두 곳이다.
+
+1. 붙어 있는 한 장을 pointerdown에서 예약할 때와 mousedown에서 실제 인수할 때 같은 보호 검사를 두 번 했다. 보호 검사는 팝업 DOM 탐색·초점·조합·스크롤·핀·atlas 준비 상태를 본다(`useUnifiedBoard.ts:244`). mousedown 아래 querySelector 포함 시간은 r0 0.55ms, r1 1.01ms였다. 예약은 DOM을 내리지 않으므로 이 단계의 중복 보호 검사를 제거하고 실제 인수 직전 검사를 남겼다. 대상/본문 적격성 판정 gpuBody 자체는 유지했다.
+2. GPU 이동 시작은 `toMoveCanvas`로 보드 경계를 읽은 직후 `captureMoveViewport`가 같은 경계를 다시 읽었다. 옛 DOM 길에는 이 추가 캡처가 없다. `useSceneCardMove.ts:285`에서 이미 만든 이동용 경계를 시작 좌표에도 재사용한다. 통합 시험에서 mousedown의 보드 경계 읽기가 3→2회, 첫 이동은 기존 1회로 확인됐다. 이 호출 하나의 정확한 ms 절감량은 샘플 해상도로 분리하지 못했다.
+
+`claimUnifiedPress`(`unifiedBoardInput.ts:43`)는 소유권 기록이며 별도 큰 비용으로 식별되지 않았다. `movePreview.begin`(`movePreview.ts:24`)은 새 빈 세션에서 통지하지 않는다. `setDraggingIds`(`useSceneCardMove.ts:376`)와 DOM 해제는 이미 4px 문턱 뒤 첫 이동에서 실행된다. 누름의 SceneBoard 재렌더/빈 게시가 이번 남은 원인이라는 근거는 없었고, 통합 시험도 pointerdown·mousedown 뒤 렌더/통지 0을 확인했다.
+
+측정 도구 `mix16_ops_u21.py:35`는 pointerdown부터 다음 rAF까지를 pressRaf로 기록한다. 원시값에서 세 번 모두 `move1T < downRaf`였다. r0: 16759.4 < 16766.4, r1: 21337.9 < 21347.1, r2: 25884.2 < 25892.5ms. 따라서 pressRaf 31.2/19.1/20.2ms에는 프레임 대기와 첫 이동도 겹칠 수 있다. 이를 mousedown 실행 시간으로 해석하거나 CPU 프로파일 시각 원점을 임의로 맞춰 전부 귀속시키지 않았다.
+
+### 구현과 지킨 계약
+
+- `frontend/src/lib/useUnifiedBoard.ts`: GPU 대상 판정과 보호 검사를 분리. 붙어 있는 한 장의 예약에서만 중복 보호 검사를 생략한다. DOM을 즉시 준비/해제하는 기존 cold·복수 경로는 pointerdown 보호 검사를 유지하고, mousedown 및 첫 이동은 최신 상태를 다시 검사한다.
+- `frontend/src/lib/useSceneCardMove.ts`: 시작 좌표에 기존 viewport.read 결과를 전달한다. DOM 길은 기존처럼 직접 한 번 읽는다. 새 캐시/API/비동기 처리를 추가하지 않았고, 스크롤·줌·resize 무효화와 종료 시 observer 해제는 그대로다.
+- 저장·Undo의 동기 확정, 선택·수정키·더블클릭 전달·한글 조합·Esc·원격 변경·씬 전환·Comfy·그룹 재배정 계층은 변경하지 않았다. U21b의 놓음 표시 재사용도 그대로다. 첫 이동으로 새 일을 옮기지 않았다.
+
+### 시험과 검증
+
+새 시험 2개:
+
+- `canvasU21DragPath.test.tsx`: 붙은 후보는 pointerdown 보호 탐색 0회, mousedown에서 1회, 시작 1회.
+- `gpuBoardIntegration.test.tsx`: pointerdown·mousedown의 SceneBoard 렌더/미리보기 통지 0, mousedown 경계 읽기 2회, 첫 이동 경계 읽기 1회, 최종 좌표와 저장 1회.
+
+수정 전 두 시험 모두 실패했다(보호 탐색 1≠0, 경계 읽기 3≠2). 시험용 mock의 기존 호출 누계를 지운 최종 계측으로 HEAD 제품 코드를 다시 대입해 같은 2실패를 확인하고 U21c 코드를 복구했다. 수정 후 두 시험 모두 통과했다. 지정 3파일 386개, 관련 16파일 479개로 중복 없이 합계 **865개 통과**. 마지막으로 pointerdown까지 렌더/통지 검사 범위를 넓혀 새 2개를 재통과했다(합계에 포함).
+
+모든 명령은 작업실 루트에서 실행했다. `.u21-check.config.mjs`는 기존 Vite 설정에 `cacheDir: '.u21-cache'`만 덮었고 runner 로더로 dev node_modules에 임시 설정을 쓰지 않았다. 임시 설정·로그·캐시 파일은 결과 기록 후 개별 파일로 삭제했다.
+
+```powershell
+npm.cmd --prefix frontend test -- --run tests/canvasU21DragPath.test.tsx tests/gpuBoardIntegration.test.tsx -t U21c --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/canvasU21DragPath.test.tsx tests/canvasGestureHandles.test.tsx tests/gpuBoardIntegration.test.tsx --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/canvasU20InputRace.test.tsx tests/unifiedBoardInput.test.tsx tests/unifiedBoardLifecycle.test.tsx tests/unifiedBoardGeometry.test.ts tests/unifiedBoardHit.test.ts tests/gpuBoardFrame.test.tsx tests/sceneDragEscape.test.tsx tests/sceneCardGroupMove.test.tsx tests/sceneMinimapDrag.test.tsx tests/sceneHistoryGesture.test.tsx tests/sceneEdgeGeometry.test.ts tests/sceneMarqueeGeometry.test.tsx tests/undoAfterComfyResult.test.tsx tests/canvasResultNativeDrag.test.tsx tests/canvasBoardPressFocus.test.tsx tests/canvasDocumentSession.test.tsx --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend run build -- --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend run lint:architecture
+python tools/check_code_map.py
+git diff --check
+```
+
+빌드 성공(기존 500kB 초과 청크 경고), 경계 검사 성공, 코드 지도에서 잘못된 경로 0·미등재 0, diff 공백 검사 성공. 전체 vitest는 요청대로 생략했다. graft는 같은 세션에서 확인한 래퍼 실행 정책 차단과 이 작업실의 색인 부재 때문에 갱신하지 않았다.
+
+### 인계·미확인
+
+- 코드·시험 커밋 대상은 위 제품 2파일과 시험 2파일, 문서 커밋 대상은 이 문서 1파일이다. Git index·커밋은 건드리지 않았다.
+- 다음 판정에서 누름과 첫 4px 문턱 이동의 rAF를 함께 본다. 지연·예열을 추가하지 않고 기존 도구의 원시 시각을 보존한다. ③ 놓음과 ④ 이동 중 개선도 유지되는지 확인한다. 호출 수를 줄였다는 근거는 있으나 13.65ms 통과나 정확한 ms 이득을 보장하지 않는다.
+- 실제 Chromium 클릭·더블클릭·한글 조합 순서, 수정 후 CPU 4배 수치, 표식 끈 성능, 독립 리뷰는 미확인이다. 변경된 ① 규칙과 실행 실패 처리도 측정 전에 Claude가 고정해야 한다.
+- 프로젝트 문서에 진단·구현·시험을 기록했다. 프로젝트 밖 기억·볼트에 남길 새 재사용 지식은 없다.
