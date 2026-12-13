@@ -258,10 +258,12 @@ def launch(spawn=None, *, hub_url, account=None):
         raise ValueError("MV Board를 먼저 설치하세요")
     env = os.environ.copy()
     env.pop("ELECTRON_RUN_AS_NODE", None)
-    env.update(mvboard_connection.issue(hub_url, account))
-    # Job 분리가 거부되면 오류를 돌려준다. Job 안에서 다시 띄우지 않는다.
-    (spawn or subprocess.Popen)([local["exe"]], cwd=str(Path(local["exe"]).parent), env=env,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                creationflags=0x01000000 | 0x00000008 | 0x00000200 if os.name == "nt" else 0,
-                                close_fds=True, start_new_session=os.name != "nt")
+    def start(environment):
+        env.update(environment)
+        # Job 분리가 거부되면 오류를 돌려준다. Job 안에서 다시 띄우지 않는다.
+        (spawn or subprocess.Popen)([local["exe"]], cwd=str(Path(local["exe"]).parent), env=env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=0x01000000 | 0x00000008 | 0x00000200 if os.name == "nt" else 0,
+                                    close_fds=True, start_new_session=os.name != "nt")
+    mvboard_connection.issue(hub_url, account, before_register=start)
     return {"ok": True}

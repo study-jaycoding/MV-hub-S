@@ -101,13 +101,14 @@ class OriginalResponse(Response):
 
     async def __call__(self, scope, receive, send):
         started = False
+        ambiguous = False
         try:
             with db.pinned_share_operation(self.binding.operation):
                 await to_thread_non_abandon(mvboard_connection.check, self.binding)
                 async with assets._generation_request(self.request) as (cancelled, check_context):
                     def check():
-                        check_context()
                         mvboard_connection.check(self.binding)
+                        check_context()
 
                     paths, _, _, _ = await assets._generation_drag_files(
                         _drag_input(self.item), self.request, check, strict=True)
@@ -115,6 +116,7 @@ class OriginalResponse(Response):
                     if not paths:
                         raise HTTPException(404, "원본 파일을 찾을 수 없습니다")
                     if len(paths) != 1:
+                        ambiguous = True
                         raise HTTPException(409, "원본 하나를 선택해 주세요")
                     path = Path(paths[0])
                     info = await asyncio.to_thread(path.stat)
@@ -127,6 +129,8 @@ class OriginalResponse(Response):
                         "Content-Length": str(info.st_size), "X-MVBoard-Name": quote(path.name, safe=""),
                         "X-MVBoard-Source": quote(json.dumps(source, ensure_ascii=False), safe=""),
                         "Cache-Control": "no-store"})
+                    for name in ("Accept-Ranges", "ETag", "Last-Modified"):
+                        del response.headers[name]
 
                     async def guarded_send(message):
                         nonlocal started
@@ -134,7 +138,6 @@ class OriginalResponse(Response):
                         if message["type"] == "http.response.start":
                             started = True
                         await send(message)
-                        await to_thread_non_abandon(check)
 
                     async def monitor():
                         while not cancelled.is_set():
@@ -157,11 +160,20 @@ class OriginalResponse(Response):
                         transfer.cancel()
                         watcher.cancel()
                         await asyncio.gather(transfer, watcher, return_exceptions=True)
-        except (HTTPException, db.DatabaseEpochChanged, OSError) as exc:
+        except (HTTPException, db.DatabaseEpochChanged, OSError, RuntimeError) as exc:
+            if isinstance(exc, db.DatabaseEpochChanged) or isinstance(exc, HTTPException) and exc.status_code == 409:
+                try:
+                    await to_thread_non_abandon(mvboard_connection.check, self.binding)
+                except HTTPException as cause:
+                    exc = cause
             if started:
                 raise RuntimeError("원본 전송이 중단됐습니다") from None
-            code = exc.status_code if isinstance(exc, HTTPException) else 409 if isinstance(exc, db.DatabaseEpochChanged) else 502
-            detail = exc.detail if isinstance(exc, HTTPException) else "원본을 준비하지 못했습니다"
+            code = exc.status_code if isinstance(exc, HTTPException) else 502
+            if code not in (401, 403, 404, 409, 422, 502) or code == 409 and not ambiguous:
+                code = 502
+            detail = {401: "Hub 연결 열쇠가 없거나 만료됐습니다", 403: "원본을 읽을 권한이 없습니다",
+                      404: "원본 파일을 찾을 수 없습니다", 409: "원본 하나를 선택해 주세요",
+                      422: "원본 항목 형식이 올바르지 않습니다", 502: "원본을 준비하지 못했습니다"}[code]
             await JSONResponse({"detail": detail}, status_code=code)(scope, receive, send)
 
 

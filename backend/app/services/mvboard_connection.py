@@ -52,10 +52,10 @@ def _account(account):
 def identity(account=None):
     with active_account.transition_lock:
         return {"hub_id": HUB_ID, "account_id": norm_email((account or {}).get("email")) if config.AUTH_ENABLED
-                else active_account.account_key() or ""}
+                else norm_email(active_account.account_key())}
 
 
-def issue(hub_url, account=None):
+def issue(hub_url, account=None, *, before_register=None):
     if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", hub_url) or not 1 <= int(hub_url.rsplit(":", 1)[1]) <= 65535:
         raise ValueError("이 Hub의 로컬 주소를 확인하지 못했습니다")
     with active_account.transition_lock, _lock:
@@ -63,15 +63,18 @@ def issue(hub_url, account=None):
         with db.pinned_share_operation(operation):
             trusted = _account(account)
             account_id = identity(trusted)["account_id"]
-            if operation[0][0] and norm_email(operation[0][0]) != account_id:
+            if operation[0][0] and norm_email(operation[0][0]) != norm_email(account_id):
                 raise HTTPException(403, "계정이 바뀌었습니다")
             key = secrets.token_urlsafe(32)
             binding = Connection(HUB_ID, account_id, operation, active_account.account_epoch(),
                                  _generation(), time.time(), trusted)
+            environment = {"MVHUB_BOARD_URL": hub_url, "MVHUB_BOARD_KEY": key,
+                           "MVHUB_BOARD_HUB_ID": HUB_ID, "MVHUB_BOARD_ACCOUNT": account_id}
+            if before_register is not None:
+                before_register(environment)
             _keys.clear()
             _keys[hashlib.sha256(key.encode()).digest()] = binding
-    return {"MVHUB_BOARD_URL": hub_url, "MVHUB_BOARD_KEY": key,
-            "MVHUB_BOARD_HUB_ID": HUB_ID, "MVHUB_BOARD_ACCOUNT": account_id}
+    return environment
 
 
 def authenticate(key):
@@ -97,25 +100,28 @@ def _deny(binding, code, detail):
 
 
 def check(binding):
-    with active_account.transition_lock:
-        if binding.hub_id != HUB_ID or binding.epoch != active_account.account_epoch():
-            _deny(binding, 401, "Hub 연결 열쇠가 만료됐습니다")
-        if db.pool_epoch() != binding.operation[1]:
-            _deny(binding, 401, "Hub 연결 열쇠가 만료됐습니다")
-        with db.pinned_share_operation(binding.operation):
-            if _generation() != binding.generation:
-                _deny(binding, 401, "Hub 연결이 바뀌었습니다")
-            try:
-                trusted = _account(binding.account)
-            except HTTPException:
-                _deny(binding, 403, "계정 권한이 바뀌었습니다")
-            if trusted != binding.account:
-                _deny(binding, 403, "계정 권한이 바뀌었습니다")
-        # pinned scope 밖의 실제 머신 계정도 검사한다. 요청의 override는 바뀌지 않는다.
-        if not config.AUTH_ENABLED:
-            pointer = active_account._read_pointer() or {}
-            if (pointer.get("email") or "") != binding.operation[0][0]:
-                _deny(binding, 403, "계정이 바뀌었습니다")
+    try:
+        with active_account.transition_lock:
+            if binding.hub_id != HUB_ID or binding.epoch != active_account.account_epoch():
+                _deny(binding, 401, "Hub 연결 열쇠가 만료됐습니다")
+            if db.pool_epoch() != binding.operation[1]:
+                _deny(binding, 401, "Hub 연결 열쇠가 만료됐습니다")
+            with db.pinned_share_operation(binding.operation):
+                if _generation() != binding.generation:
+                    _deny(binding, 401, "Hub 연결이 바뀌었습니다")
+                try:
+                    trusted = _account(binding.account)
+                except HTTPException:
+                    _deny(binding, 403, "계정 권한이 바뀌었습니다")
+                if trusted != binding.account:
+                    _deny(binding, 403, "계정 권한이 바뀌었습니다")
+            # pinned scope 밖의 실제 머신 계정도 검사한다. 요청의 override는 바뀌지 않는다.
+            if not config.AUTH_ENABLED:
+                pointer = active_account._read_pointer() or {}
+                if norm_email(pointer.get("email")) != norm_email(binding.operation[0][0]):
+                    _deny(binding, 403, "계정이 바뀌었습니다")
+    except db.DatabaseEpochChanged:
+        _deny(binding, 401, "Hub 연결 열쇠가 만료됐습니다")
 
 
 def reset():

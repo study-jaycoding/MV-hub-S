@@ -1,8 +1,10 @@
 """격리 ASGI 전송: 실제 서버·Board·유료 생성은 실행하지 않는다."""
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import json
 import re
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import unquote
@@ -67,6 +69,142 @@ def fetch(hub, body=None, *, key=True, headers=None, client="127.0.0.1", path=co
     return asyncio.run(run())
 
 
+def get_status(hub, *, client="127.0.0.1", headers=None):
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=hub.app, client=(client, 100)),
+                                     base_url="http://127.0.0.1:8037") as http:
+            return await http.get("/api/mvboard/status?scope=local", headers=headers)
+    return asyncio.run(run())
+
+
+def assert_error(response, status):
+    assert response.status_code == status
+    assert response.headers["Content-Type"].startswith("application/json")
+    value = response.json()
+    assert set(value) == {"detail"}
+    assert isinstance(value["detail"], str) and re.search("[가-힣]", value["detail"])
+    assert "\n" not in value["detail"] and "\r" not in value["detail"]
+
+
+@pytest.mark.parametrize("auth", [False, True])
+def test_mixed_case_account_is_normalized_in_key_status_and_pointer_check(hub, monkeypatch, auth):
+    email = "Mixed.User@Example.Invalid"
+    if auth:
+        for module in (config, deps, assets, main):
+            monkeypatch.setattr(module, "AUTH_ENABLED", True)
+        account = {"email": email, "creator_uid": "mine", "status": "approved", "global_roles": []}
+        monkeypatch.setattr(repo, "get_account", lambda value: account if value.lower() == email.lower() else None)
+        monkeypatch.setattr(main.auth_svc, "verify_token", lambda *args, **kwargs: email)
+        headers = {"Authorization": "Bearer fixture-session"}
+    else:
+        active_account.set_active(email, "mine")
+        account, headers = None, None
+    hub.env = connection.issue("http://127.0.0.1:8037", account)
+    assert hub.env["MVHUB_BOARD_ACCOUNT"] == email.lower()
+    assert connection.identity(account)["account_id"] == email.lower()
+    if not auth:
+        active_account._cache[1]["email"] = email.swapcase()
+    assert fetch(hub).status_code == 200
+    monkeypatch.setattr(mvboard_install, "status", lambda scope: {"state": "installed"})
+    result = get_status(hub, headers=headers)
+    assert result.status_code == 200 and result.json()["account_id"] == email.lower()
+
+
+def test_status_after_restart_is_new_local_and_still_requires_login(hub, monkeypatch):
+    monkeypatch.setattr(mvboard_install, "status", lambda scope: {"state": "installed"})
+    before = get_status(hub).json()
+    assert before["hub_id"] == hub.env["MVHUB_BOARD_HUB_ID"] and before["account_id"] == ""
+    connection.reset()
+    after = get_status(hub).json()
+    assert after["hub_id"] == connection.HUB_ID and after["hub_id"] != before["hub_id"]
+    assert_error(get_status(hub, client="192.0.2.2"), 403)
+    monkeypatch.setattr(main, "AUTH_ENABLED", True)
+    assert_error(get_status(hub), 401)
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 409, 422, 502])
+def test_error_statuses_have_one_korean_detail(hub, status):
+    body, key = {"kind": "generation", "generation_id": "g"}, True
+    if status == 401:
+        key = False
+    elif status == 403:
+        hub.rows["g"]["creator_uid"] = "other"
+    elif status == 404:
+        body["generation_id"] = "missing"
+    elif status == 409:
+        (hub.media / "second.png").write_bytes(b"second")
+        hub.rows["g"]["assets"].append({"file_path": "/media/second.png", "type": "image"})
+    elif status == 422:
+        body = {}
+    else:
+        body = {"kind": "url", "url": "https://cdn.invalid/missing.png"}
+    assert_error(fetch(hub, body, key=key), status)
+
+
+@pytest.mark.parametrize("change", ["account", "url", "token", "db"])
+def test_preparation_context_change_revokes_key_before_headers(hub, monkeypatch, change):
+    before_pointer = active_account._cache[1]
+    before_epoch = active_account.account_epoch()
+    before_db_epoch = db.pool_epoch()
+    before_state = hub.state.copy()
+    async def cache(url, **kwargs):
+        if change == "account":
+            active_account.set_active("other@example.invalid", "other")
+        elif change in ("url", "token"):
+            hub.state[change == "token"] += "changed"
+        else:
+            db.flush_pool()
+        await asyncio.sleep(0.03)
+        return "/media/원본.png"
+    monkeypatch.setattr(media_cache, "cache_url", cache)
+    response = fetch(hub, {"kind": "url", "url": "https://cdn.invalid/source.png"})
+    assert response.status_code in (401, 403)
+    assert_error(response, response.status_code)
+    assert not connection._keys
+    # 문맥 값을 시험 안에서 되돌려도 관측한 옛 열쇠는 되살아나지 않아야 한다.
+    active_account._cache[1] = before_pointer
+    active_account._epoch[0] = before_epoch
+    monkeypatch.setattr(db, "_pool_epoch", before_db_epoch)
+    hub.state[:] = before_state
+    assert_error(fetch(hub), 401)
+
+
+@pytest.mark.parametrize("failure", ["missing_project", "preparation_io", "authenticate_db", "before_headers"])
+def test_original_failure_mapping(hub, monkeypatch, failure):
+    if failure == "missing_project":
+        monkeypatch.setattr(assets, "_safe_project_dir", lambda *args: None)
+        response = fetch(hub, {"kind": "asset", "project": "missing", "path": "image.png"})
+        expected = 404
+    elif failure == "preparation_io":
+        monkeypatch.setattr(repo, "get_generations_batch", Mock(side_effect=OSError("fixture read failure")))
+        response, expected = fetch(hub), 502
+    elif failure == "authenticate_db":
+        monkeypatch.setattr(db, "require_share_operation_epoch", Mock(side_effect=db.DatabaseEpochChanged()))
+        response, expected = fetch(hub), 401
+        assert not connection._keys
+    else:
+        cancelled = threading.Event()
+        @asynccontextmanager
+        async def guard(request):
+            yield cancelled, lambda: None
+        async def before_start(*args):
+            cancelled.set()
+            await asyncio.Event().wait()
+        monkeypatch.setattr(assets, "_generation_request", guard)
+        monkeypatch.setattr(board_original.FileResponse, "__call__", before_start)
+        response, expected = fetch(hub), 502
+    assert_error(response, expected)
+
+
+def test_failed_launch_preserves_old_key_and_never_registers_candidate(hub, board):
+    installed(board)
+    failed = Mock(side_effect=OSError("fixture spawn denied"))
+    with pytest.raises(OSError):
+        mvboard_install.launch(spawn=failed, hub_url="http://127.0.0.1:8037")
+    assert fetch(hub).status_code == 200
+    assert_error(fetch(hub, key=failed.call_args.kwargs["env"]["MVHUB_BOARD_KEY"]), 401)
+
+
 @pytest.mark.parametrize("key", [False, "wrong", "z" * 43])
 def test_missing_or_wrong_key(hub, key):
     assert fetch(hub, key=key).status_code == 401
@@ -128,6 +266,7 @@ def test_original_bytes_headers_and_ignored_display_values(hub):
     assert response.status_code == 200 and response.content == b"original-bytes"
     assert int(response.headers["Content-Length"]) == len(response.content)
     assert response.headers["Content-Type"] == "image/png"
+    assert not {"accept-ranges", "etag", "last-modified"} & set(response.headers)
     assert unquote(response.headers["X-MVBoard-Name"]) == "원본.png"
     source = json.loads(unquote(response.headers["X-MVBoard-Source"]))
     assert source == {"kind": "generation", "generation_id": "g", "local_path": str((hub.media / "원본.png").resolve())}
@@ -164,7 +303,9 @@ def test_asset_uses_existing_root_and_acl(hub, monkeypatch):
     response = fetch(hub, {"kind": "asset", "project": "imports", "path": "asset.wav"})
     assert response.status_code == 200 and response.content == b"wave" and response.headers["Content-Type"] == "audio/wav"
     monkeypatch.setattr(assets, "_safe_project_dir", lambda *args: None)
-    assert fetch(hub, {"kind": "asset", "project": "imports", "path": "asset.wav"}).status_code == 403
+    assert fetch(hub, {"kind": "asset", "project": "imports", "path": "asset.wav"}).status_code == 404
+    monkeypatch.setattr(assets, "_safe_project_dir", Mock(side_effect=HTTPException(403, "denied")))
+    assert_error(fetch(hub, {"kind": "asset", "project": "imports", "path": "asset.wav"}), 403)
 
 
 def test_url_uses_cache_and_failure_is_502(hub):
@@ -255,14 +396,19 @@ def test_launch_environment_rotation_status_and_no_secret_files(hub, board, monk
     assert not any(secret in file.read_bytes() for file in hub.root.rglob("*") if file.is_file())
 
 
-@pytest.mark.parametrize("change", ["account", "connection", "disconnect"])
-def test_context_lives_until_last_byte_and_aborts_blocked_send(hub, change):
+@pytest.mark.parametrize("change,middleware", [("account", False), ("connection", False), ("disconnect", False),
+                                               ("account", True), ("relaunch", True)])
+def test_context_lives_until_last_byte_and_aborts_blocked_send(hub, board, change, middleware):
     (hub.media / "원본.png").write_bytes(b"x" * 200000)
+    if change == "relaunch":
+        installed(board)
     async def run():
         body = json.dumps({"kind": "generation", "generation_id": "g"}).encode()
         received = False
         disconnected = asyncio.Event()
         messages = []
+        new_env = None
+        changed = False
         async def receive():
             nonlocal received
             if not received:
@@ -271,26 +417,52 @@ def test_context_lives_until_last_byte_and_aborts_blocked_send(hub, change):
             await disconnected.wait()
             return {"type": "http.disconnect"}
         async def send(message):
+            nonlocal changed, new_env
             messages.append(message)
-            if message["type"] == "http.response.body" and message.get("body"):
+            if message["type"] == "http.response.body" and message.get("body") and not changed:
+                changed = True
                 if change == "account":
                     active_account.bump_account_epoch()
                 elif change == "connection":
                     hub.state[1] = "new-token"
+                elif change == "relaunch":
+                    spawn = Mock()
+                    await asyncio.to_thread(mvboard_install.launch, spawn=spawn, hub_url="http://127.0.0.1:8037")
+                    new_env = spawn.call_args.kwargs["env"]
                 else:
                     disconnected.set()
-                await asyncio.Event().wait()
+                if middleware:
+                    await asyncio.sleep(0.08)
+                else:
+                    await asyncio.Event().wait()
         scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1",
             "method": "POST", "path": connection.ORIGINAL_PATH, "raw_path": connection.ORIGINAL_PATH.encode(),
             "scheme": "http", "query_string": b"", "client": ("127.0.0.1", 100), "server": ("127.0.0.1", 8037),
             "headers": [(b"host", b"127.0.0.1:8037"), (b"x-mvboard-key", hub.env["MVHUB_BOARD_KEY"].encode())],
             "extensions": {"http.response.pathsend": {}}}
-        app = FastAPI()
-        app.include_router(board_original.router)
-        with pytest.raises(RuntimeError):
+        app = hub.app if middleware else FastAPI()
+        if not middleware:
+            app.include_router(board_original.router)
+        if change == "relaunch":
             await asyncio.wait_for(app(scope, receive, send), 3)
+        else:
+            with pytest.raises(RuntimeError):
+                await asyncio.wait_for(app(scope, receive, send), 3)
         start = next(item for item in messages if item["type"] == "http.response.start")
         assert start["status"] == 200
-        assert sum(len(item.get("body", b"")) for item in messages) < 200000
-        assert not any(item["type"] == "http.response.body" and not item.get("more_body", False) for item in messages)
-    asyncio.run(run())
+        length = int(dict(start["headers"])[b"content-length"])
+        size = sum(len(item.get("body", b"")) for item in messages)
+        if change == "relaunch":
+            assert size == length == 200000
+            assert b"".join(item.get("body", b"") for item in messages) == b"x" * 200000
+            assert any(item["type"] == "http.response.body" and not item.get("more_body", False) for item in messages)
+        else:
+            assert size < length == 200000
+            if not middleware:
+                assert not any(item["type"] == "http.response.body" and not item.get("more_body", False) for item in messages)
+        return new_env
+    new_env = asyncio.run(run())
+    if change == "relaunch":
+        assert_error(fetch(hub), 401)
+        hub.env = new_env
+        assert fetch(hub).status_code == 200

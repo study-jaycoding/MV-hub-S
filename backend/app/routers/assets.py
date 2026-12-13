@@ -2682,7 +2682,7 @@ def _drag_project_files(items, request, check_context, *, strict=False):
         try:
             directory = _safe_project_dir(item.project, request)
             if strict and directory is None:
-                raise HTTPException(403, "프로젝트 원본을 읽을 권한이 없습니다")
+                raise HTTPException(404, "프로젝트 원본을 찾을 수 없습니다")
             target = _safe_project_resolve(item.project, directory, item.path) if directory is not None else None
             if strict and target is None:
                 raise HTTPException(403, "프로젝트 루트 밖의 원본은 읽을 수 없습니다")
