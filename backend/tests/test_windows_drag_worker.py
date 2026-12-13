@@ -259,6 +259,48 @@ def test_supervisor_bounds_broken_drop_even_without_a_waiting_drag_caller(worker
     assert drag()
 
 
+def test_termination_timeout_still_cleans_pipes_and_restarts(workers, monkeypatch, caplog):
+    launch_ready(workers)
+    helper = workers.manager.current()
+    old = workers.children[0]
+    waits = []
+    def timed_out(timeout=None):
+        waits.append(timeout)
+        raise subprocess.TimeoutExpired("fake helper", timeout)
+    monkeypatch.setattr(old, "wait", timed_out)
+    helper.closed.set()
+    wait_until(lambda: len(workers.children)>1 and native.ready())
+    assert waits == [native.CANCEL_SECONDS]
+    assert not helper.reader.is_alive() and not helper.writer.is_alive()
+    assert helper.reader_handle is None and helper.writer_handle is None
+    assert old.stdin.closed and old.stdout.closed
+    assert "termination timed out" in caplog.text
+    assert workers.manager.thread.is_alive() and drag()
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_termination_timeout_preserves_drag_error_and_releases_lock(workers, monkeypatch, caplog, approved):
+    waits, kills = [], []
+    def timed_out(timeout=None):
+        waits.append(timeout)
+        raise subprocess.TimeoutExpired("fake helper", timeout)
+    helper = SimpleNamespace(
+        process=SimpleNamespace(poll=lambda: None, kill=lambda: kills.append(True), wait=timed_out),
+        closed=threading.Event(), dropping=threading.Event(), outgoing=queue.Queue(),
+        messages=queue.Queue(), usable=lambda: True,
+    )
+    if approved:
+        helper.messages.put({"event": "drop", "id": 1})
+    helper.messages.put({"event": "closed"})
+    monkeypatch.setattr(workers.manager, "current", lambda: helper)
+    with pytest.raises(OSError, match="missing result"):
+        drag()
+    assert waits == ([native.BROKEN_DROP_SECONDS] if approved else []) + [native.CANCEL_SECONDS]
+    assert kills == [True] and helper.closed.is_set()
+    assert not helper.dropping.is_set() and not workers.manager.drag_lock.locked()
+    assert "termination timed out" in caplog.text
+
+
 @pytest.mark.parametrize("ending", ["restart", "stop"])
 def test_terminal_result_does_not_wait_for_an_unrelated_stdout_inheritor(workers, monkeypatch, ending):
     import io

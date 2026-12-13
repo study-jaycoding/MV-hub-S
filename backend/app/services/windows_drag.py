@@ -502,7 +502,10 @@ class _Helper:
         self.closed.set()
         if self.process.poll() is None:
             self.process.kill()
-        self.process.wait(timeout=CANCEL_SECONDS)
+        try:
+            self.process.wait(timeout=CANCEL_SECONDS)
+        except subprocess.TimeoutExpired:
+            _log.warning("Native drag helper termination timed out")
         self.outgoing.put(None)
         api = _api()
         deadline = time.monotonic() + CANCEL_SECONDS
@@ -673,6 +676,8 @@ class Resident:
                     elif helper.process.poll() is None:
                         helper.process.kill()
                         helper.process.wait(timeout=CANCEL_SECONDS)
+            except subprocess.TimeoutExpired:
+                _log.warning("Native drag helper termination timed out")
             finally:
                 helper.dropping.clear()
                 self.drag_lock.release()
