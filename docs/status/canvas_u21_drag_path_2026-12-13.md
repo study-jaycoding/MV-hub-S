@@ -260,3 +260,70 @@ git diff --check
 - **리뷰가 남긴 확인 범위**: 실제 Chromium 클릭·더블클릭 순서. → 판정 실측(`final_u21.ps1`)과 별도로 실제 입력 확인(`click_u21.ps1`)을 한다. 기준 `repoU20` 대 후보 `repoU21`, 같은 순서로 아래를 비교한다.
   - 클릭·Ctrl·Shift·더블클릭 편집·Esc
   - 선택 수·선택 표시 ID·초점 카드·위치 불변
+
+## U21b — 판정 실패 진단과 설계(Codex)
+
+2026-12-13, Claude가 진단·최소 설계에 동의하고 구현을 요청했다. 작업 기준은 `codex/gpu-u21b` / `827a74be4`다. 위 U21 결정·완료 조건·독립 리뷰는 과거 기록 그대로 둔다.
+
+- U21 `fd855604`의 정식 판정은 **NOT MET**로 유지한다. 같은 후보의 재측정·사후 문턱 변경은 하지 않는다.
+- 진단 CPU 4배 r1에서 mousedown 포함 28.6ms 중 startBody 20.2ms, flushSync 7.6ms였다. startBody 안의 빈 미리보기 게시가 표시 계산을 깨웠다(그 계산 포함 14.3ms). 포함 시간은 중복 합산하지 않는다.
+- 진단 CPU 1배 r1의 놓음은 finish 18.2ms(안의 저장 전달 15.0ms), 이어지는 SceneBoard 렌더 14.0ms였다. 마지막 미리보기 재게시도 약 2ms였다. 저장용 전체 복사·직렬화, 확정 렌더, GPU 반영이 남아 있으므로 작은 수정만으로 20.35ms·long33=0을 보장하지 않는다.
+- 첫 범위 선택의 약 18ms 계단은 프레임 양자화와 맞지만, 실제 비용이 한 프레임을 넘긴 가능성을 배제하지 못한다. 흔들림으로 확정하거나 U21 실패를 면제하지 않는다.
+
+설계는 두 부분이다.
+
+1. 누름: mousedown에서 인수·기존 startBody와 Undo 손잡이를 유지한다. movePreview.begin은 소유권만 준비하고 빈 표시를 게시하지 않는다. 호버한 한 장의 DOM은 4px 이동 문턱 이후 첫 미리보기까지 유지한다. 클릭만 하면 hover도 유지하며, 붙은 대상의 dblclick은 기존 DOM이 한 번 처리한다. 첫 이동 직전 최신 준비 상태·잠금·초점·조합 등을 다시 확인하고 부적합하면 기존 취소 경로로 닫는다.
+2. 놓음: 마지막 게시 이후 문서·그룹이 그대로이고 확정 참조 정리가 카드 내용을 바꾸지 않았다면 재게시를 생략한다. SceneBoard는 같은 미리보기·같은 모습/연결/그룹 문맥이고 확정 GPU 위치 전체가 마지막 표시와 같을 때만 그 표시를 재사용한다. 그 밖에는 기존 계산으로 돌아간다. 저장·Undo 확정과 반영 확인 시점은 그대로다.
+
+위험 경계: 변경은 공통 미리보기를 쓰는 그룹 이동에도 닿는다. 편집 모드의 저장·이동 방식은 유지한다. 미리보기가 아직 없는 GPU 누름도 GPU 해제 때 끝내야 한다. 이동 문턱은 넘었으나 격자 좌표가 그대로인 첫 걸음은 표시만 게시하고 저장·Undo 단계를 만들지 않는다. 내용·크기·선·그룹·Comfy 결과·씬 전환은 재사용을 무효화한다.
+
+다음 판정은 새 후보 SHA·태그·측정 스크립트·상한·횟수·순서를 실행 전에 고정하고 한 번만 한다. 기존 ①③ 상한은 유지하며 ④ 개선 보존 상한도 미리 정한다. CPU 프로파일을 켠 진단값을 판정 기준으로 쓰지 않는다.
+
+`mix16_ops_u21.py`의 `frame.resp`에는 기존 move1T/move1Raf와 별도로 다음을 추가할 것을 권한다(이번 작업에서는 측정 도구를 수정하지 않음).
+
+- pointerdown에서 시작 좌표와 pointerId를 보존한다. 같은 포인터가 왼쪽 단추를 누른 채 최초로 `hypot(dx, dy) >= 4`인 pointermove의 시각을 `raw.dragStartT`로 기록한다.
+- 그 사건에서 예약한 다음 rAF 콜백의 performance.now()를 `raw.dragStartRaf`로 기록하고, 차이를 `dragStartRafDelay`로 낸다. 문턱 미달 클릭은 null이다.
+- 누름부터 이 첫 이동 rAF까지의 구간도 판정에 포함한다. 가능하면 프레임 절대 시각 배열도 보존해 각 gap을 누름/이동/놓음에 직접 배치한다. 기존처럼 놓음 뒤 300ms도 포함해 비동기 저장 비용을 숨기지 않는다.
+- 누름과 첫 이동 사이에 새 대기나 예열을 넣지 않는다. rAF는 표시 완료 시각이 아니라 응답 대용값이다. 최초 pointermove가 이미 4px 이상이면 기존 move1Raf와 같은 사건을 재지만, 작은 중간 이동이 있으면 새 값이 실제 전환 비용을 잡는다.
+
+## U21b 구현 결과
+
+2026-12-13, Codex 구현·자기 검토. 커밋은 요청대로 하지 않았다. 독립 리뷰·브라우저 판정은 Claude 인계 사항이다.
+
+### 변경
+
+- `movePreview.ts`: 비공개 소유권과 표시 스냅샷을 분리. 시작·움직임 없는 종료/취소는 표시 알림 0. 닫힌 소유권의 늦은 갱신은 무시한다.
+- `unifiedBoardInput.ts`, `useUnifiedBoard.ts`: 호버 DOM 유지 상태, 첫 표시 때 해제, 클릭 후 hover 유지, 붙은 DOM의 더블클릭 직접 처리, 첫 이동 재확인.
+- `useSceneCardMove.ts`: 기존 4px 문턱 뒤 시작 재확인 연결. 격자 좌표가 그대로인 첫 걸음도 표시만 인계하고 저장 의미는 유지.
+- `gestures.ts`: 마지막 게시의 문서·그룹을 기억하여 안전한 확정에서는 publish를 생략. 잠금·삭제·그룹 변경은 기존 게시를 유지한다. 저장 전 참조 정리가 새 배열을 반환해도 안의 카드 객체가 같으면 재사용 가능하다.
+- `SceneBoard.tsx`: 마지막 미리보기의 기하/미니맵 표시 재사용 조건 추가. GPU 끔 시 빈 미리보기 상태의 손잡이도 마무리한다. 기본 문서 렌더와 저장 복사를 없앤 것은 아니다.
+- 시험 4파일: `canvasU21DragPath.test.tsx`, `canvasGestureHandles.test.tsx`, `gpuBoardIntegration.test.tsx`, `unifiedBoardInput.test.tsx`. 마지막 파일의 기존 한 장 DOM 해제 기대값은 U21b의 첫 표시 시점에 맞춰 갱신했다. 모두 승인된 관련 시험 범위다.
+
+### 시험 결과와 명령
+
+- 제품 수정 전 지정 3파일: **373개 중 364 통과·9 실패**. 빈 게시, 클릭 시 DOM 해제, 정상 놓음 중복 게시에서 실패를 확인했다.
+- 최종 지정 3파일: **384개 통과**. U21b 새 사례 17개, 기존 인수/30회 이동 사례 6개 강화. 새 사례는 움직임 없는 finish/cancel 2개, 확정 게시 재사용/잠금/삭제/그룹 4개, 클릭 후 DOM 유지 1개, 첫 이동 직전 잠금/원격/조합/GPU 끔/씬 전환 5개, 내용/크기/선/그룹/다른 카드 위치 변경에 대한 표시 무효화 5개다.
+- 관련 16파일: **479개 통과**. 지정 시험과 중복 없이 합계 **863개 통과**.
+- 마지막으로 30회 이동의 놓기/Esc/중간 저장 후 Esc 사례에 연결선·그룹을 추가하여 **3개 재통과**했다(위 합계에 포함). 정상 놓음은 마지막 표시 객체를 그대로 재사용함을 검사한다.
+- 빌드 성공(기존 500kB 초과 청크 경고), 경계 검사 성공, 코드 지도 검사 성공(잘못된 문서 경로 0, 미등재 코드 0), `git diff --check` 성공.
+- 전체 vitest·브라우저·표식 끈 화면 비교는 실행하지 않았다. graft는 앞선 같은 세션의 래퍼 실행 정책 차단이 해소되지 않았고 이 작업실에는 색인이 없어 갱신하지 않았다.
+
+모든 명령은 작업실 루트에서 실행했다. dev로 연결된 node_modules의 임시 설정·캐시 쓰기를 피하도록 기존 Vite 설정에 `cacheDir: '.u21-cache'`만 덮는 `.u21-check.config.mjs`와 runner 설정 로더를 사용했다. 임시 설정·캐시 파일·로그는 기록 후 개별 경로로 정리했다.
+
+```powershell
+npm.cmd --prefix frontend test -- --run tests/canvasU21DragPath.test.tsx tests/canvasGestureHandles.test.tsx tests/gpuBoardIntegration.test.tsx --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/canvasU20InputRace.test.tsx tests/unifiedBoardInput.test.tsx tests/unifiedBoardLifecycle.test.tsx tests/unifiedBoardGeometry.test.ts tests/unifiedBoardHit.test.ts tests/gpuBoardFrame.test.tsx tests/sceneDragEscape.test.tsx tests/sceneCardGroupMove.test.tsx tests/sceneMinimapDrag.test.tsx tests/sceneHistoryGesture.test.tsx tests/sceneEdgeGeometry.test.ts tests/sceneMarqueeGeometry.test.tsx tests/undoAfterComfyResult.test.tsx tests/canvasResultNativeDrag.test.tsx tests/canvasBoardPressFocus.test.tsx tests/canvasDocumentSession.test.tsx --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend test -- --run tests/gpuBoardIntegration.test.tsx -t 'hovered single-card 30 moves' --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend run build -- --config .u21-check.config.mjs --configLoader runner
+npm.cmd --prefix frontend run lint:architecture
+python tools/check_code_map.py
+git diff --check
+```
+
+### 자기 검토·미확인
+
+- 남의 내용/좌표·Comfy 결과·잠금·삭제·그룹 변경은 원래 확정 경로로 반영한다. Esc·중간 저장·Undo/Redo·씬 전환·GPU 끔/context loss·그룹 이동·편집 모드의 관련 시험을 통과했다. U20 세션 수신과 저장 실패 보존 계층은 수정하지 않았다.
+- 누름의 빈 표시 계산은 제거했고 DOM 해제는 첫 이동에 옮겼다. 따라서 누름과 첫 이동을 함께 판정해야 한다. 실제 클릭·더블클릭·한글 조합 순서는 Chromium 확인이 남는다.
+- ③ 놓음에서는 중복 publish 약 2ms와 확정 렌더 안의 중복 표시 계산을 줄이는 효과를 기대한다(옛 진단 기준의 추정, 개선량 실측 아님). 우선 수 ms 수준을 예상하며, 프레임 경계를 넘지 않게 되면 gap이 한 프레임 줄 수도 있다. 저장 전달 약 15ms와 기본 렌더·후속 Undo 저장은 남아 20.35ms·long33=0 충족을 보장하지 않는다.
+- 다음 판정 전 후보·문턱 고정, 4배 개선 보존과 첫 이동 응답, 1배 놓음 및 놓음 뒤 300ms, ① 첫 범위 선택을 함께 확인해야 한다. 이번 자동 시험은 호출 수·결과 계약을 검증하며 성능 판정을 대신하지 않는다.
+- 프로젝트 문서에 구현·검증 근거를 남겼다. 프로젝트 밖 기억·볼트에 새로 남길 재사용 지식은 없다.
