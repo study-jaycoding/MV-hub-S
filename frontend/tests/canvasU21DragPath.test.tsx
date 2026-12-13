@@ -114,3 +114,12 @@ it("U21b: a click leaves the hovered DOM attached after the press expires", () =
   expect(target.isConnected).toBe(true); expect(api.ids.has("a")).toBe(true);
   expect(started).toHaveBeenCalledTimes(1); expect(native).not.toHaveBeenCalled();
 });
+
+it("U21c: a retained DOM candidate runs the protection scan only when claimed", () => {
+  const target = hover(), scan = vi.spyOn(board(), "querySelector");
+  const scans = () => scan.mock.calls.filter(([selector]) => selector.includes("scene-tagpop")).length;
+  fire(target, "pointerdown");
+  expect(scans()).toBe(0); expect(target.isConnected).toBe(true);
+  fire(target, "mousedown"); frame();
+  expect(scans()).toBe(1); expect(started).toHaveBeenCalledTimes(1);
+});

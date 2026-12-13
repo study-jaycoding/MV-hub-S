@@ -241,10 +241,9 @@ export function useUnifiedBoard(options: Options) {
     };
   }, [options.enabled, options.boardRef, cancel, schedule, reconcile]);
 
-  const readyBodyTargets = (o: Options, hit: UnifiedHit, event: Pick<ReactMouseEvent, "clientX" | "clientY" | "target">) => {
+  const readyBodyTargets = (o: Options, targets: readonly string[] | null | undefined) => {
     const s = state.current;
-    const targets = hit.part === "card" && o.startBody ? o.gpuBody?.(hit, event) : null;
-    return targets?.length && !o.blocked() && !o.pinned.size && !s.composition && !s.scroll.size && !o.popupOpen()
+    return o.startBody && targets?.length && !o.blocked() && !o.pinned.size && !s.composition && !s.scroll.size && !o.popupOpen()
       && !cardAt(document.activeElement) && s.readyModel === o.model
       && !o.boardRef.current?.querySelector('.scene-card [role="dialog"], .scene-card .scene-tagpop, .scene-card .scene-listfloat, .scene-card .scene-textfloat')
       && targets.every(s.ready) && [...mountedRef.current].every(s.ready) ? targets : null;
@@ -281,12 +280,11 @@ export function useUnifiedBoard(options: Options) {
       s.press.target = o.boardRef.current;
       return;
     }
-    const targets = readyBodyTargets(o, hit, e);
-    // 초점·팝업 등 독립 유지 이유가 없는 준비된 그림만 GPU로 옮긴다.
+    const targets = hit.part === "card" && o.startBody ? o.gpuBody?.(hit, e) : null;
     if (targets && id === hit.id && targets.length === 1 && targets[0] === hit.id && mountedRef.current.has(hit.id)) {
-      // 브라우저가 이 DOM에 보낼 mousedown을 보드가 받은 뒤에만 내린다.
+      // DOM을 유지하는 예약은 보호 검사를 중복하지 않는다. 실제 넘겨받을 mousedown에서 검사한다.
       s.press.pendingGpuBody = true;
-    } else if (targets
+    } else if (targets && readyBodyTargets(o, targets)
       // 작은 선택도 누름 순간 새 DOM을 붙여야 하면 GPU 그림으로 움직인다.
       && (targets.some(id => !mountedRef.current.has(id))
         || stackRef.current(new Set(targets), hit.id, HOVER_LIMIT).size > HOVER_LIMIT)) {
@@ -313,7 +311,7 @@ export function useUnifiedBoard(options: Options) {
     if (p.pendingGpuBody) {
       p.pendingGpuBody = false;
       const targets = cardAt(e.target) === p.cardId && o.boardRef.current?.contains(e.target as Node)
-        ? readyBodyTargets(o, { id: p.cardId, part: "card" }, e) : null;
+        ? readyBodyTargets(o, o.gpuBody?.({ id: p.cardId, part: "card" }, e)) : null;
       if (targets?.length === 1 && targets[0] === p.cardId) {
         pendingTargets = targets;
       }
@@ -405,8 +403,8 @@ export function useUnifiedBoard(options: Options) {
     startBodyMove() {
       const o = latest.current, p = state.current.press;
       if (!p?.retainBody) return true;
-      const targets = p.target?.isConnected ? readyBodyTargets(o, { id: p.cardId, part: "card" },
-        { target: p.target, clientX: p.x, clientY: p.y }) : null;
+      const targets = p.target?.isConnected ? readyBodyTargets(o, o.gpuBody?.({ id: p.cardId, part: "card" },
+        { target: p.target, clientX: p.x, clientY: p.y })) : null;
       if (targets?.length === 1 && targets[0] === p.cardId) return true;
       o.cancelGesture(); cancel(); return false;
     },

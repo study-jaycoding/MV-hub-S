@@ -3241,3 +3241,26 @@ it.each(["content", "size", "edge", "group", "position"])("U21b: projection reus
   await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
   expect(onChange).toHaveBeenCalledTimes(1);
 });
+
+it("U21c: claiming hovered text reuses the start rectangle without rendering or publishing", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3, "u21c-press"); await flush(); await atlasReady();
+  await act(async () => fixture.props!.onHover("a")); await flush();
+  const target = host.querySelector<HTMLElement>('[data-id="a"] .scene-textview-inline')!;
+  const renders = fixture.renders, notified = vi.fn();
+  const off = fixture.props!.moveDrawing!.subscribe(notified);
+  await bodyEvent(target, "pointerdown");
+  expect(fixture.renders).toBe(renders); expect(notified).not.toHaveBeenCalled();
+  const read = vi.spyOn(board(), "getBoundingClientRect");
+  read.mockClear();
+  await bodyEvent(target, "mousedown"); await flush();
+  expect(fixture.renders).toBe(renders); expect(notified).not.toHaveBeenCalled();
+  // One hit check and one rectangle shared by the gesture origin and viewport cache.
+  expect(read).toHaveBeenCalledTimes(2);
+  read.mockClear();
+  await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
+  expect(read).toHaveBeenCalledTimes(1); // Existing first-move protection check; no deferred duplicate read.
+  expect(fixture.props!.positions!.get("a")).toEqual({ x: 110, y: 66 });
+  await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
+  expect(onChange).toHaveBeenCalledTimes(1); off();
+});

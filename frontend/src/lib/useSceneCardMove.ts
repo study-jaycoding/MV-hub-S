@@ -208,11 +208,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     const chainSelection = event.shiftKey;
     const accumulate = event.ctrlKey || event.metaKey;
     const start = { x: event.clientX, y: event.clientY };
-    // 잡은 자리의 캔버스 좌표 — 끈 거리를 화면 px ÷ 지금 줌으로 재면, 끄는 중 휠로 줌을 바꿨을 때 잡은 자리가 마우스에서 어긋났다
-    //  (2026-10-10 격리 실측: (38,29)px). 누른 순간의 캔버스 좌표와 지금 마우스의 캔버스 좌표의 차로 잰다.
-    const startCanvas = current.toCanvas(start.x, start.y);
     let lastMove: MouseEvent | null = null;
-    let lastPoint = startCanvas;
     let moved = false;
 
     const selected = current.selectedRef.current;
@@ -287,6 +283,9 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       current.groupsRef.current.every((group) => !group.rect || movingRects.has(group.id));
     preview = wholeBoard ? undefined : current.getMovePreview?.();
     const viewport = preview && current.scrollRef.current ? captureMoveViewport(current.scrollRef.current, () => optionsRef.current.zoomRef.current) : undefined;
+    // 잡은 자리도 이동용 경계를 재사용한다. 줌이 바뀌어도 누른 순간의 캔버스 좌표를 기준으로 움직인다.
+    const startCanvas = current.toCanvas(start.x, start.y, viewport?.read());
+    let lastPoint = startCanvas;
     let want = { x: 0, y: 0 }; // 보여야 할 이동량(격자에 맞춘 값)
     let rawWant = { x: 0, y: 0 }; // 그 값을 낳은 마우스 이동량 — 좌표에 넣을 때 그대로 쓴다
     let shown = { x: 0, y: 0 }; // 지금 화면의 좌표(커밋된 상태)에 들어 있는 이동량 — 커밋 때만 다시 읽는다
