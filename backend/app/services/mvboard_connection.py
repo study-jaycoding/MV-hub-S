@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import secrets
+import sqlite3
 import threading
 import time
 
@@ -13,10 +14,9 @@ from fastapi import HTTPException
 
 from .. import active_account, config, db, repo
 from ..emailnorm import norm_email
-from . import shared_connection
+from . import auth, shared_connection
 
 ORIGINAL_PATH = "/api/board/original"
-HUB_ID = secrets.token_urlsafe(18)
 _lock = threading.RLock()
 _keys = {}
 
@@ -51,7 +51,11 @@ def _account(account):
 
 def identity(account=None):
     with active_account.transition_lock:
-        return {"hub_id": HUB_ID, "account_id": norm_email((account or {}).get("email")) if config.AUTH_ENABLED
+        try:
+            hub_id = auth.hub_id()
+        except (auth.AuthSecretUnavailable, sqlite3.Error):
+            hub_id = ""
+        return {"hub_id": hub_id, "account_id": norm_email((account or {}).get("email")) if config.AUTH_ENABLED
                 else norm_email(active_account.account_key())}
 
 
@@ -62,14 +66,17 @@ def issue(hub_url, account=None, *, before_register=None):
         operation = db.capture_share_operation()
         with db.pinned_share_operation(operation):
             trusted = _account(account)
-            account_id = identity(trusted)["account_id"]
+            details = identity(trusted)
+            hub_id, account_id = details["hub_id"], details["account_id"]
+            if not hub_id:
+                raise ValueError("Hub 식별자를 확인하지 못했습니다. 잠시 후 다시 시도하세요")
             if operation[0][0] and norm_email(operation[0][0]) != norm_email(account_id):
                 raise HTTPException(403, "계정이 바뀌었습니다")
             key = secrets.token_urlsafe(32)
-            binding = Connection(HUB_ID, account_id, operation, active_account.account_epoch(),
+            binding = Connection(hub_id, account_id, operation, active_account.account_epoch(),
                                  _generation(), time.time(), trusted)
             environment = {"MVHUB_BOARD_URL": hub_url, "MVHUB_BOARD_KEY": key,
-                           "MVHUB_BOARD_HUB_ID": HUB_ID, "MVHUB_BOARD_ACCOUNT": account_id}
+                           "MVHUB_BOARD_HUB_ID": hub_id, "MVHUB_BOARD_ACCOUNT": account_id}
             if before_register is not None:
                 before_register(environment)
             _keys.clear()
@@ -102,11 +109,13 @@ def _deny(binding, code, detail):
 def check(binding):
     try:
         with active_account.transition_lock:
-            if binding.hub_id != HUB_ID or binding.epoch != active_account.account_epoch():
+            if binding.epoch != active_account.account_epoch():
                 _deny(binding, 401, "Hub 연결 열쇠가 만료됐습니다")
             if db.pool_epoch() != binding.operation[1]:
                 _deny(binding, 401, "Hub 연결 열쇠가 만료됐습니다")
             with db.pinned_share_operation(binding.operation):
+                if binding.hub_id != auth.hub_id():
+                    _deny(binding, 401, "Hub 연결 열쇠가 만료됐습니다")
                 if _generation() != binding.generation:
                     _deny(binding, 401, "Hub 연결이 바뀌었습니다")
                 try:
@@ -120,13 +129,11 @@ def check(binding):
                 pointer = active_account._read_pointer() or {}
                 if norm_email(pointer.get("email")) != norm_email(binding.operation[0][0]):
                     _deny(binding, 403, "계정이 바뀌었습니다")
-    except db.DatabaseEpochChanged:
+    except (db.DatabaseEpochChanged, auth.AuthSecretUnavailable, sqlite3.Error):
         _deny(binding, 401, "Hub 연결 열쇠가 만료됐습니다")
 
 
 def reset():
     """프로세스 재시작과 같은 메모리 초기화(격리 시험용)."""
-    global HUB_ID
     with _lock:
         _keys.clear()
-        HUB_ID = secrets.token_urlsafe(18)

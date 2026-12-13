@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import hashlib
 import json
 import re
+import sqlite3
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -15,7 +16,7 @@ from fastapi import FastAPI, HTTPException
 
 from app import active_account, config, db, deps, main, repo
 from app.routers import assets, board_original, mvboard, _proxy
-from app.services import asset_sync, media_cache, mvboard_connection as connection, mvboard_install, shared_connection
+from app.services import auth, asset_sync, media_cache, mvboard_connection as connection, mvboard_install, shared_connection
 from mvboard_helpers import board, installed
 
 
@@ -110,16 +111,40 @@ def test_mixed_case_account_is_normalized_in_key_status_and_pointer_check(hub, m
     assert result.status_code == 200 and result.json()["account_id"] == email.lower()
 
 
-def test_status_after_restart_is_new_local_and_still_requires_login(hub, monkeypatch):
+def test_status_after_restart_keeps_identity_revokes_key_and_requires_login(hub, monkeypatch):
     monkeypatch.setattr(mvboard_install, "status", lambda scope: {"state": "installed"})
     before = get_status(hub).json()
     assert before["hub_id"] == hub.env["MVHUB_BOARD_HUB_ID"] and before["account_id"] == ""
     connection.reset()
+    monkeypatch.setattr(auth, "_secret_cache", None)
     after = get_status(hub).json()
-    assert after["hub_id"] == connection.HUB_ID and after["hub_id"] != before["hub_id"]
+    assert after["hub_id"] == auth.hub_id() == before["hub_id"]
+    assert_error(fetch(hub), 401)
     assert_error(get_status(hub, client="192.0.2.2"), 403)
     monkeypatch.setattr(main, "AUTH_ENABLED", True)
     assert_error(get_status(hub), 401)
+
+
+@pytest.mark.parametrize("failure", [auth.AuthSecretUnavailable, sqlite3.OperationalError])
+def test_hub_id_failure_blocks_launch_hides_status_and_revokes_key(hub, board, monkeypatch, failure):
+    installed(board)
+    hub.env = connection.issue("http://127.0.0.1:8037")
+    spawn = Mock()
+    monkeypatch.setattr(mvboard_install.subprocess, "Popen", spawn)
+    monkeypatch.setattr(mvboard_install, "status", lambda scope: {"state": "installed"})
+    monkeypatch.setattr(auth, "hub_id", Mock(side_effect=failure("fixture identity unavailable")))
+    assert_error(fetch(hub, {}, path="/api/mvboard/launch"), 409)
+    spawn.assert_not_called()
+    result = get_status(hub)
+    assert result.status_code == 200 and result.json()["hub_id"] == ""
+    assert_error(fetch(hub), 401)
+    assert not connection._keys
+
+
+def test_changed_hub_identity_revokes_key(hub, monkeypatch):
+    monkeypatch.setattr(auth, "hub_id", lambda: "different-hub")
+    assert_error(fetch(hub), 401)
+    assert not connection._keys
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 409, 422, 502])
@@ -198,6 +223,7 @@ def test_original_failure_mapping(hub, monkeypatch, failure):
 
 def test_failed_launch_preserves_old_key_and_never_registers_candidate(hub, board):
     installed(board)
+    hub.env = connection.issue("http://127.0.0.1:8037")
     failed = Mock(side_effect=OSError("fixture spawn denied"))
     with pytest.raises(OSError):
         mvboard_install.launch(spawn=failed, hub_url="http://127.0.0.1:8037")
@@ -380,7 +406,8 @@ def test_launch_environment_rotation_status_and_no_secret_files(hub, board, monk
     env = spawn.call_args.kwargs["env"]
     assert env["MVHUB_BOARD_URL"] == "http://127.0.0.1:8037"
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}", env["MVHUB_BOARD_KEY"])
-    assert env["MVHUB_BOARD_HUB_ID"] == connection.HUB_ID and env["MVHUB_BOARD_ACCOUNT"] == ""
+    assert env["MVHUB_BOARD_HUB_ID"] == auth.hub_id() == main.health()["mcp_bridge"]["hub_id"]
+    assert env["MVHUB_BOARD_ACCOUNT"] == ""
     assert fetch(hub).status_code == 401
     hub.env = env
     assert fetch(hub).status_code == 200
@@ -390,7 +417,7 @@ def test_launch_environment_rotation_status_and_no_secret_files(hub, board, monk
                                      base_url="http://127.0.0.1:8037") as http:
             return await http.get("/api/mvboard/status?scope=local")
     result = asyncio.run(status()).json()
-    assert result["hub_id"] == connection.HUB_ID and result["account_id"] == ""
+    assert result["hub_id"] == env["MVHUB_BOARD_HUB_ID"] and result["account_id"] == ""
     secret = env["MVHUB_BOARD_KEY"].encode()
     assert secret.decode() not in caplog.text + repr(result) + repr(connection._keys)
     assert not any(secret in file.read_bytes() for file in hub.root.rglob("*") if file.is_file())
@@ -399,6 +426,7 @@ def test_launch_environment_rotation_status_and_no_secret_files(hub, board, monk
 @pytest.mark.parametrize("change,middleware", [("account", False), ("connection", False), ("disconnect", False),
                                                ("account", True), ("relaunch", True)])
 def test_context_lives_until_last_byte_and_aborts_blocked_send(hub, board, change, middleware):
+    hub.env = connection.issue("http://127.0.0.1:8037")
     (hub.media / "원본.png").write_bytes(b"x" * 200000)
     if change == "relaunch":
         installed(board)
