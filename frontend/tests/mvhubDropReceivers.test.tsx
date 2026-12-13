@@ -93,7 +93,8 @@ it("local import placeholders appear after the Hub-reference slots", async () =>
 
 it("validated same-Hub native generations use one legacy genlist callback despite multi-output D", () => {
   const items = [generation, { ...generation, file_path:"/media/second.png" }, { ...generation, generation_id:"g2" }];
-  const drop = event(marker(items as never), [], { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.generationList]:"g,g2", [DRAG_TYPES.generation]:"g2" });
+  const files = items.map((item,index) => new File([item.file_path], `original-${index}.png`, { type:"image/png" }));
+  const drop = event(marker(items as never), files, { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.generationList]:"g,g2", [DRAG_TYPES.generation]:"g2" });
   act(() => handlers.onDrop(drop));
   expect(generations).toHaveBeenCalledExactlyOnceWith(["g","g2"], { x:10, y:20 });
   expect(additions).not.toHaveBeenCalled(); expect(api.uploadReferenceFiles).not.toHaveBeenCalled();
@@ -102,10 +103,12 @@ it("validated same-Hub native generations use one legacy genlist callback despit
 
 it("validated same-Hub assets keep one batch, selection update and reference registration", () => {
   const items = [asset, { ...asset, path:"second.png", name:"second" }];
-  act(() => handlers.onDrop(event(marker(items), [], { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.asset]:JSON.stringify(items) })));
+  const files = items.map(item => new File([item.path], item.path, { type:"image/png" }));
+  act(() => handlers.onDrop(event(marker(items), files, { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.asset]:JSON.stringify(items) })));
   expect(additions).toHaveBeenCalledTimes(1);
   expect((additions.mock.calls[0] as unknown as [any[]])[0].map(ref => ref.file_path)).toEqual(["asset:P|hub.png","asset:P|second.png"]);
   expect(selected).toHaveBeenCalledTimes(1); expect(localRefs).toHaveBeenCalledTimes(1);
+  expect(api.uploadReferenceFiles).not.toHaveBeenCalled();
 });
 
 it.each(["malformed", "foreign", "account"])("a Hub origin cannot bypass %s D validation", reason => {
@@ -129,4 +132,32 @@ it("origin without D leaves the existing generation gesture unchanged", () => {
   Object.assign(drop.dataTransfer, { types:drop.dataTransfer.types.filter(type => type !== DRAG_TYPES.hubItems) });
   act(() => handlers.onDrop(drop));
   expect(generations).toHaveBeenCalledExactlyOnceWith(["g2"], { x:10, y:20 });
+});
+
+it.each(["generation","asset"])("uncached identity still permits a structurally valid Hub %s legacy gesture with Files", kind => {
+  fixture.identity = null;
+  const item = kind === "generation" ? generation : asset;
+  const legacy = kind === "generation" ? { [DRAG_TYPES.generation]:"g2", [DRAG_TYPES.generationList]:"g,g2" }
+    : { [DRAG_TYPES.asset]:JSON.stringify([asset]) };
+  act(() => handlers.onDrop(event(marker([item] as never), [new File(["original"], "hub.png", { type:"image/png" })],
+    { [DRAG_TYPES.hubOrigin]:"fixturehub", ...legacy })));
+  if (kind === "generation") expect(generations).toHaveBeenCalledExactlyOnceWith(["g","g2"], { x:10, y:20 });
+  else expect(additions).toHaveBeenCalledTimes(1);
+  expect(api.uploadReferenceFiles).not.toHaveBeenCalled(); expect(flashMsg).not.toHaveBeenCalled();
+});
+
+it.each(["board","wrong-origin","no-legacy","malformed"])("uncached identity refuses %s D instead of taking a file fallback", mode => {
+  fixture.identity = null;
+  const others = { ...(mode === "board" ? {} : { [DRAG_TYPES.hubOrigin]:mode === "wrong-origin" ? "otherhub" : "fixturehub" }),
+    ...(mode === "no-legacy" ? {} : { [DRAG_TYPES.generation]:"g2" }) };
+  act(() => handlers.onDrop(event(mode === "malformed" ? "{" : marker([generation] as never),
+    [new File(["original"], "hub.png", { type:"image/png" })], others)));
+  expect(generations).not.toHaveBeenCalled(); expect(additions).not.toHaveBeenCalled();
+  expect(api.uploadReferenceFiles).not.toHaveBeenCalled(); expect(flashMsg).toHaveBeenCalled();
+});
+
+it("known identity rejects a foreign D even when origin matches that foreign D", () => {
+  act(() => handlers.onDrop(event(marker([generation] as never, { hub_id:"otherhub" }), [],
+    { [DRAG_TYPES.hubOrigin]:"otherhub", [DRAG_TYPES.generation]:"g2" })));
+  expect(generations).not.toHaveBeenCalled(); expect(flashMsg).toHaveBeenCalledWith(expect.stringContaining("다른 Hub"));
 });

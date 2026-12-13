@@ -7,6 +7,7 @@ import { DRAG_TYPES } from "../src/lib/dragTypes";
 let boundary: ReturnType<typeof installPromptBoundaryMocks>;
 let view: Awaited<ReturnType<typeof mountPrompt>> | undefined;
 const identity = { hub_id: "fixturehub", account_id: "" };
+let currentIdentity: typeof identity | null = identity;
 const asset = { kind: "asset", project: "P", path: "hub.png", name: "Hub", type: "image" };
 const sound = { kind: "url", url: "https://fixture.invalid/sound.wav", name: "sound", type: "audio" };
 const gen = { kind: "generation", generation_id: "g", file_path: "/media/picked.mp4", name: "picked", type: "video" };
@@ -22,8 +23,9 @@ const names = () => [...view!.container.querySelectorAll(".sl-reftray-item")].ma
 
 beforeEach(() => {
   vi.resetModules(); localStorage.clear();
+  currentIdentity = identity;
   boundary = installPromptBoundaryMocks();
-  vi.doMock("../src/lib/mvboard", () => ({ useMvboardDropIdentity: () => () => identity }));
+  vi.doMock("../src/lib/mvboard", () => ({ useMvboardDropIdentity: () => () => currentIdentity }));
   Object.assign(boundary.api, {
     assetThumbUrl: () => "/thumb", assetFileUrl: () => "/file", assetTree: vi.fn().mockResolvedValue({ children: [] }),
     uploadReferenceFiles: vi.fn().mockResolvedValue({ saved: [{ project: "imports", path: "local.png", name: "local", type: "image" }], skipped: [] }),
@@ -99,11 +101,12 @@ it.each(["hub", "board", "wrong-origin", "no-legacy", "no-D"])("%s chooses the c
   const items = [{ ...gen, generation_id:"g1" }, { ...gen, generation_id:"g2" }];
   const legacy = { ...(origin === "board" ? {} : { [DRAG_TYPES.hubOrigin]:origin === "wrong-origin" ? "otherhub" : "fixturehub" }),
     ...(origin === "no-legacy" ? {} : { [DRAG_TYPES.generation]:"g2", [DRAG_TYPES.generationList]:"g1,g2" }) };
-  drop(origin === "no-D" ? null : marker(items), [], ".sl-reftray", legacy); await settle();
+  drop(origin === "no-D" ? null : marker(items), [new File(["original"], "hub.mp4", { type:"video/mp4" })], ".sl-reftray", legacy); await settle();
   const representative = origin === "hub" || origin === "no-D" ? "g2" : "g1";
   expect(boundary.api.getGeneration).toHaveBeenCalledExactlyOnceWith(representative);
   expect(required(view.container, '[contenteditable="true"]').textContent).toBe(`reuse-${representative}`);
   if (origin === "hub") expect(view.container.textContent).not.toContain("첫 생성물 한 개만");
+  expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
 });
 
 it.each(["{", marker([asset], { hub_id:"otherhub" }), marker([asset], { account_id:"other@example.test" })])("Hub origin cannot bypass malformed or foreign D", async raw => {
@@ -119,7 +122,36 @@ it("same-Hub legacy asset list is appended together after D validation", async (
   const binding = { key:"a", promptKey:null, prompt:"", refs:[], modelKey:"m", model:{ model:"nano_banana_flash", type:"image", params:{} } } as NonNullable<PromptProps["trayBinding"]>;
   view = await mountPrompt({ expanded:true, trayBinding:binding, onTrayBindingRefsChange:changed }); changed.mockClear();
   const items = [asset, { ...asset, name:"second", path:"second.png" }];
-  drop(marker(items), [], ".sl-reftray", { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.asset]:JSON.stringify(items) }); await settle();
+  drop(marker(items), items.map(item => new File([item.path], item.path, { type:"image/png" })), ".sl-reftray", { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.asset]:JSON.stringify(items) }); await settle();
   expect(view.container.querySelectorAll(".sl-reftray-item")).toHaveLength(2); expect(changed).toHaveBeenCalledTimes(1);
   expect(changed.mock.calls[0][0].map((ref: any) => ref.file_path)).toEqual(["asset:P|hub.png","asset:P|second.png"]);
+  expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
+});
+
+it.each(["generation","asset"])("identity not ready retains a valid Hub-origin %s gesture with original Files", async kind => {
+  currentIdentity = null;
+  boundary.api.getGeneration.mockResolvedValue({ id:"g2", prompt:"grabbed", display_prompt:null, model:"nano_banana_flash", params:{}, references:[], tags:[], assets:[{ type:"image", file_path:"/media/a.png" }] });
+  view = await mountPrompt({ expanded:true });
+  const items = kind === "generation" ? [gen] : [asset];
+  const legacy = kind === "generation" ? { [DRAG_TYPES.generation]:"g2" } : { [DRAG_TYPES.asset]:JSON.stringify([asset]) };
+  drop(marker(items), [new File(["original"], "hub.png", { type:"image/png" })], ".sl-panel", { [DRAG_TYPES.hubOrigin]:"fixturehub", ...legacy });
+  await settle();
+  if (kind === "generation") expect(boundary.api.getGeneration).toHaveBeenCalledExactlyOnceWith("g2");
+  else expect(view.container.querySelectorAll(".sl-reftray-item")).toHaveLength(1);
+  expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled(); expect(view.container.textContent).not.toContain("아직 확인하지 못했어요");
+});
+
+it.each(["board","wrong-origin","no-legacy","malformed"])("identity not ready refuses %s D with no legacy or file fallback", async mode => {
+  currentIdentity = null; view = await mountPrompt({ expanded:true });
+  const legacy = { ...(mode === "board" ? {} : { [DRAG_TYPES.hubOrigin]:mode === "wrong-origin" ? "otherhub" : "fixturehub" }),
+    ...(mode === "no-legacy" ? {} : { [DRAG_TYPES.generation]:"g2", [DRAG_TYPES.asset]:JSON.stringify([asset]) }) };
+  drop(mode === "malformed" ? "{" : marker([gen]), [new File(["original"], "hub.png", { type:"image/png" })], ".sl-panel", legacy); await settle();
+  expect(boundary.api.getGeneration).not.toHaveBeenCalled(); expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled(); expect(names()).toEqual([]);
+});
+it("known identity still rejects a matching origin from a foreign Hub", async () => {
+  view = await mountPrompt({ expanded:true });
+  drop(marker([gen], { hub_id:"otherhub" }), [new File(["original"], "hub.png", { type:"image/png" })], ".sl-panel",
+    { [DRAG_TYPES.hubOrigin]:"otherhub", [DRAG_TYPES.generation]:"g2" }); await settle();
+  expect(boundary.api.getGeneration).not.toHaveBeenCalled(); expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
+  expect(view.container.textContent).toContain("다른 Hub");
 });

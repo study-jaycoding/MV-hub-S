@@ -356,11 +356,9 @@ export function useSceneClipboardDrop(
       if (hasHubDrop(event.dataTransfer)) {
         try {
           const identity = readIdentity();
-          const { items, localFiles, skipped } = readHubDrop(event.dataTransfer, identity);
-          const fromHub = !!identity?.hub_id && event.dataTransfer.types.includes(DRAG_TYPES.hubOrigin)
-            && event.dataTransfer.getData(DRAG_TYPES.hubOrigin) === identity.hub_id;
-          const legacy = hasAssetDrag(event.dataTransfer) || (hasGenerationDrag(event.dataTransfer) && !!current.onDropGenerations);
-          if (!fromHub || !legacy) {
+          const legacyTypes = current.onDropGenerations ? [DRAG_TYPES.asset, DRAG_TYPES.generationList, DRAG_TYPES.generation] : [DRAG_TYPES.asset];
+          const { items, localFiles, skipped, fromHub } = readHubDrop(event.dataTransfer, identity, legacyTypes);
+          if (!fromHub) {
             const point = current.toCanvas(event.clientX, event.clientY);
             items.forEach((item, index) => {
               const at = { x: point.x + index * (current.cardWidth + 20), y: point.y };

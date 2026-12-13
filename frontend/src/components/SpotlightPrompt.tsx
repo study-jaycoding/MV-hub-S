@@ -1386,11 +1386,8 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
       e.stopPropagation();
       try {
         const identity = readDropIdentity();
-        const { items, localFiles, skipped } = readHubDrop(e.dataTransfer, identity);
-        const fromHub = !!identity?.hub_id && e.dataTransfer.types.includes(DRAG_TYPES.hubOrigin)
-          && e.dataTransfer.getData(DRAG_TYPES.hubOrigin) === identity.hub_id;
-        const legacy = e.dataTransfer.types.includes(DRAG_TYPES.generation) || e.dataTransfer.types.includes(DRAG_TYPES.asset);
-        if (!fromHub || !legacy) {
+        const { items, localFiles, skipped, fromHub } = readHubDrop(e.dataTransfer, identity, [DRAG_TYPES.generation, DRAG_TYPES.asset]);
+        if (!fromHub) {
           const startedFor = bindingKeyRef.current;
           const startedTurn = bindingTurnRef.current;
           const currentDrop = () => bindingKeyRef.current === startedFor && bindingTurnRef.current === startedTurn;
