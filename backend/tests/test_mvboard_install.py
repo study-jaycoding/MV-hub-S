@@ -148,7 +148,7 @@ def test_damaged_pointer_and_immutable_version(board):
     (board.home / "current.json").write_bytes(b"{")
     assert service.status()["state"] == "damaged"
     with pytest.raises(ValueError):
-        service.launch(spawn=lambda *a, **k: pytest.fail("must not launch"))
+        service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **k: pytest.fail("must not launch"))
 
 
 def test_launch_offline_is_detached_and_has_no_browser_args(board, monkeypatch):
@@ -156,7 +156,7 @@ def test_launch_offline_is_detached_and_has_no_browser_args(board, monkeypatch):
     monkeypatch.setattr(service, "source", lambda: pytest.fail("launch queried NAS"))
     monkeypatch.setenv("ELECTRON_RUN_AS_NODE", "1")
     calls = []
-    service.launch(spawn=lambda *a, **kw: calls.append((a, kw)))
+    service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **kw: calls.append((a, kw)))
     args, kwargs = calls[0]
     assert len(args[0]) == 1
     assert Path(args[0][0]).is_relative_to(board.home / "app")
@@ -172,12 +172,12 @@ def test_launch_escape_and_missing_binary_rejected(board, tmp_path):
     (tmp_path / "outside.exe").write_bytes(b"evil")
     board.core.atomic(path, value)
     with pytest.raises(ValueError):
-        service.launch(spawn=lambda *a, **k: pytest.fail("escape launched"))
+        service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **k: pytest.fail("escape launched"))
     value["exe"] = str(board.home / "app/1.0.0/MV Board.exe")
     board.core.atomic(path, value)
     Path(value["exe"]).unlink()
     with pytest.raises(ValueError):
-        service.launch(spawn=lambda *a, **k: pytest.fail("damaged launched"))
+        service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **k: pytest.fail("damaged launched"))
 
 
 def test_unpublished_offline_latest_and_rollback_status(board, monkeypatch):
@@ -258,7 +258,7 @@ def test_integration_and_spawn_failures_preserve_current(board, monkeypatch):
     with pytest.raises(OSError):
         service.install(selected["manifest_sha256"], "1.0.0", integration=fail_new)
     with pytest.raises(OSError):
-        service.launch(spawn=lambda *a, **k: (_ for _ in ()).throw(OSError("cannot launch")))
+        service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **k: (_ for _ in ()).throw(OSError("cannot launch")))
     assert (board.home / "current.json").read_bytes() == before
 
 
@@ -307,7 +307,7 @@ def test_launch_breakaway_denial_is_reported_without_retry(board):
         calls.append(kwargs)
         raise PermissionError("breakaway denied")
     with pytest.raises(PermissionError):
-        service.launch(spawn=denied)
+        service.launch(hub_url="http://127.0.0.1:8030", spawn=denied)
     assert len(calls) == 1
     if os.name == "nt":
         assert calls[0]["creationflags"] & 0x01000000
@@ -333,7 +333,7 @@ def test_bad_previous_does_not_block_current_launch_or_update(board, tmp_path, b
         board.core.atomic(path, value)
     assert board.core.current(board.home)["previous"] is None
     assert service.status()["local"] == {"version": "1.1.0", "manifest_sha256": value["manifest_sha256"], "previous_version": None}
-    assert service.launch(spawn=lambda *a, **k: None) == {"ok": True}
+    assert service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **k: None) == {"ok": True}
 
     before = path.read_bytes()
     with pytest.raises(ValueError):
@@ -364,7 +364,7 @@ def test_reinstall_repairs_in_new_immutable_folder(board, damage):
     assert folder.is_dir()
     if damage != "bad_pointer":
         assert Path(repaired["exe"]).parent.name.startswith("1.0.0-repair-")
-    assert service.launch(spawn=lambda *a, **k: None) == {"ok": True}
+    assert service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **k: None) == {"ok": True}
     folders_before = set((board.home / "app").iterdir())
     service.install(selected["manifest_sha256"], "1.0.0")
     assert board.core.current(board.home)["exe"] == repaired["exe"]
@@ -415,7 +415,7 @@ def test_launch_and_status_do_not_take_install_lock_or_hash_on_launch(board, mon
         service.status()  # 설정 조회는 필요한 무결성 검사만 하고 잠금은 잡지 않는다.
         monkeypatch.setattr(board.core, "file_hash", lambda *a: pytest.fail("launch hashed app"))
         for _ in range(2):
-            service.launch(spawn=lambda *a, **k: spawn.append(a))
+            service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **k: spawn.append(a))
         service.status("local")
     assert len(spawn) == 2
 

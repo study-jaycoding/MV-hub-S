@@ -2674,14 +2674,18 @@ async def _native_drag_pinned(body: NativeDragIn, request: Request):
         _native_drag_lock.release()
 
 
-def _drag_project_files(items, request, check_context):
+def _drag_project_files(items, request, check_context, *, strict=False):
     """레퍼런스의 어셋 — 기존 native-drag 와 같은 프로젝트 루트·확장자 검사. 못 쓰는 항목만 뺀다."""
     found = []
     for item in items:
         check_context()
         try:
             directory = _safe_project_dir(item.project, request)
+            if strict and directory is None:
+                raise HTTPException(403, "프로젝트 원본을 읽을 권한이 없습니다")
             target = _safe_project_resolve(item.project, directory, item.path) if directory is not None else None
+            if strict and target is None:
+                raise HTTPException(403, "프로젝트 루트 밖의 원본은 읽을 수 없습니다")
             if target is None or not target.is_file():
                 continue
             suffix = target.suffix.lower()
@@ -2692,12 +2696,14 @@ def _drag_project_files(items, request, check_context):
             found.append((str(path_comparison_key(target)),
                           {"project": item.project, "path": item.path, "name": target.name, "type": kind}))
         except (OSError, HTTPException):
+            if strict:
+                raise
             continue
     check_context()
     return found
 
 
-async def _generation_drag_files(body, request, check_context):
+async def _generation_drag_files(body, request, check_context, *, strict=False):
     from .. import active_account, config
     from ..deps import account_author_uids
     from ..services import media_cache, asset_sync
@@ -2730,8 +2736,11 @@ async def _generation_drag_files(body, request, check_context):
             remote = response.get("items", {}) if isinstance(response, dict) else {}
             if not isinstance(remote, dict):
                 remote = {}
-        except HTTPException:
+        except HTTPException as exc:
             check_context()
+            if strict:
+                code = 403 if exc.status_code in (401, 403) else 404 if exc.status_code == 404 else 502
+                raise HTTPException(code, "원본을 읽을 수 없습니다") from None
     check_context()
     semaphore = asyncio.Semaphore(8)
     jobs = {}
@@ -2757,6 +2766,8 @@ async def _generation_drag_files(body, request, check_context):
                 else:
                     if own and source.startswith("/media/"):
                         target = safe_join(config.MEDIA_DIR, source[len("/media/"):])
+                        if strict and target is None:
+                            raise HTTPException(403, "미디어 루트 밖의 원본은 읽을 수 없습니다")
                     if target is None or not target.is_file() or target.stat().st_size == 0:
                         url = source if source.startswith(("http://", "https://")) else asset.get("source_url")
                         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
@@ -2764,6 +2775,8 @@ async def _generation_drag_files(body, request, check_context):
                         relative = (await media_cache.cache_url(url, before_download=check_context) if prepare
                                     else await to_thread_non_abandon(media_cache.cached_rel_for, url))
                         check_context()
+                        if strict and not relative:
+                            raise HTTPException(502, "Hub가 원본을 받지 못했습니다")
                         target = safe_join(config.MEDIA_DIR, relative[len("/media/"):]) if relative and relative.startswith("/media/") else None
                 check_context()
                 if (target is None or not target.is_file() or target.stat().st_size <= 0
@@ -2772,6 +2785,8 @@ async def _generation_drag_files(body, request, check_context):
                 key = str(path_comparison_key(target))
             except (OSError, HTTPException):
                 check_context()
+                if strict:
+                    raise
                 return None
             completed_paths.add(key.casefold())
             if len(completed_paths) > 100:
@@ -2784,6 +2799,8 @@ async def _generation_drag_files(body, request, check_context):
             generation = local.get(generation_id)
             own = is_own(generation)
             if not own:
+                if strict and generation and not _proxy.proxying():
+                    raise HTTPException(403, "원본을 읽을 권한이 없습니다")
                 generation = remote.get(generation_id)
                 if not isinstance(generation, dict) or generation.get("id") != generation_id or not generation.get("shared"):
                     generation = None
@@ -2815,7 +2832,7 @@ async def _generation_drag_files(body, request, check_context):
             if not job.done():
                 job.cancel()
         await asyncio.gather(*jobs.values(), return_exceptions=True)
-    picked_assets = await to_thread_non_abandon(_drag_project_files, body.assets, request, check_context) if body.assets else []
+    picked_assets = await to_thread_non_abandon(_drag_project_files, body.assets, request, check_context, strict=strict) if body.assets else []
 
     for generation_id, allowed, files in rows:
         check_context()

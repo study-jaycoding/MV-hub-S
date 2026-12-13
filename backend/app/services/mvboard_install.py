@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 
-from . import release_update
+from . import release_update, mvboard_connection
 from .asset_registry_scan import _process_alive
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -250,7 +250,7 @@ def rollback(expect_current, integration=None):
     return {"ok": True}
 
 
-def launch(spawn=None):
+def launch(spawn=None, *, hub_url, account=None):
     module = core()
     folder = home()
     local = module.current(folder)
@@ -258,6 +258,7 @@ def launch(spawn=None):
         raise ValueError("MV Board를 먼저 설치하세요")
     env = os.environ.copy()
     env.pop("ELECTRON_RUN_AS_NODE", None)
+    env.update(mvboard_connection.issue(hub_url, account))
     # Job 분리가 거부되면 오류를 돌려준다. Job 안에서 다시 띄우지 않는다.
     (spawn or subprocess.Popen)([local["exe"]], cwd=str(Path(local["exe"]).parent), env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

@@ -865,6 +865,7 @@ app.include_router(app_windows.router)  # 별도 창(Assets·관리)을 앱 창 
 app.include_router(mcp.router)
 app.include_router(mcp_adapter.router)
 app.include_router(mvboard.router)
+app.include_router(mvboard.original_router)
 app.include_router(mcp_v2.router)
 from .services.agent_chat import enabled as agent_chat_enabled  # noqa: E402 - 라우터 등록 바로 앞에서만 쓴다
 
@@ -938,6 +939,9 @@ async def auth_enforcement(request: Request, call_next):
     # 반복됐다(첫 화면=자산 수만큼). ★반드시 스냅샷 전용 가드 '뒤'에 둔다(그 가드는 정적
     # UI 까지 닫는 계약). /api/auth/me 처럼 공개지만 계정을 읽는 API 는 그대로 아래를 탄다.
     if not (path.startswith("/api/") or path.startswith("/media")):
+        return await call_next(request)
+    # Board의 전용 열쇠는 정확히 이 POST 라우터에서만 검사한다(쿠키·Bearer를 쓰지 않는다).
+    if request.method == "POST" and path == "/api/board/original":
         return await call_next(request)
     # 토큰(헤더 또는 쿠키)이 있으면 모드와 무관하게 계정을 실어둔다(/me·관리자 검증·표시에).
     # ★'무효 토큰'과 '지금은 검증 불가(DB 교체로 서명 시크릿을 못 읽음)'는 결과가 같아도 원인이

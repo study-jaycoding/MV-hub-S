@@ -659,6 +659,7 @@ _LOCAL_PREFIXES = (
 )
 _LOCAL_EXACT = frozenset(
     {
+        "/api/board/original",  # Board 전용 열쇠는 이 허브에서만 검사한다.
         "/api/manage/local-task-previews",  # 본인 미공유 컷 — 원격 폴백 금지
         "/api/health",
         "/api/ready",         # 이 허브의 준비 상태 — 업데이터가 설치 확인에 쓴다(서버 것이 아니다)

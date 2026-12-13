@@ -37,7 +37,7 @@ def test_proxy_mode_never_forwards_mvboard(board, monkeypatch):
     monkeypatch.setattr(_proxy, "_forward_stream", stream)
     selected = package(board)
     publish(board, selected)
-    monkeypatch.setattr(service, "launch", lambda: {"ok": True})
+    monkeypatch.setattr(service, "launch", lambda **kwargs: {"ok": True})
     for method, path, body in [("GET", "status", None), ("POST", "install", {"manifest_sha256": selected["manifest_sha256"], "expect_current": None}), ("POST", "launch", {}), ("POST", "rollback", {"expect_current": "1.0.0"})]:
         response = request(method, path, body, proxy=True)
         assert response.status_code in (200, 409)
@@ -133,7 +133,7 @@ def test_missing_or_empty_source_keeps_local_install_available(board, monkeypatc
     response = request("GET", "status")
     assert response.status_code == 200
     assert response.json()["state"] == "unavailable" and response.json()["local"]["version"] == "1.0.0"
-    monkeypatch.setattr(service, "launch", lambda: {"ok": True})
+    monkeypatch.setattr(service, "launch", lambda **kwargs: {"ok": True})
     assert request("POST", "launch", {}).status_code == 200
 
 

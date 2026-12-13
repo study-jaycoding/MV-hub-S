@@ -6,10 +6,13 @@ import zipfile
 import pytest
 
 from app.services import mvboard_install as service
+from app import db
 
 
 @pytest.fixture
 def board(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTENT_HUB_DB", str(tmp_path / "board-hub.db"))
+    db.init_db()
     source, home = tmp_path / "source", tmp_path / "home"
     source.mkdir()
     monkeypatch.setenv("MVHUB_MVBOARD_SOURCE", str(source))

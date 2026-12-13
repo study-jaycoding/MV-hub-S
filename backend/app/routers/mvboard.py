@@ -1,4 +1,4 @@
-"""MV Board는 계정·공유 서버와 무관하게 이 PC에서만 관리한다."""
+"""이 PC의 MV Board 설치·실행과 Hub 연결 식별 값."""
 from __future__ import annotations
 
 import asyncio
@@ -12,9 +12,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
 
 from ..mcp_models import StrictModel
-from ..services import mvboard_install
+from ..services import mvboard_install, mvboard_connection
 from ..services.async_tools import to_thread_non_abandon
 from ..services.request_guards import require_loopback_browser_request
+from .board_original import router as original_router
 
 
 def local_guard(request: Request):
@@ -45,8 +46,9 @@ async def call(function, *args, mutate=False, cancelled=None):
 
 
 @router.get("/status")
-async def status(scope: Literal["local", "source", "full"] = "full"):
-    return await call(mvboard_install.status, scope)
+async def status(request: Request, scope: Literal["local", "source", "full"] = "full"):
+    identity = await asyncio.to_thread(mvboard_connection.identity, getattr(request.state, "account", None))
+    return {**await call(mvboard_install.status, scope), **identity}
 
 
 @router.post("/install")
@@ -62,5 +64,9 @@ async def rollback(body: CurrentIn):
 
 
 @router.post("/launch")
-async def launch(body: LaunchIn):
-    return await call(mvboard_install.launch, mutate=True)
+async def launch(body: LaunchIn, request: Request):
+    server = request.scope.get("server")
+    port = server[1] if server and server[1] else request.url.port or 80
+    operation = partial(mvboard_install.launch, hub_url=f"http://127.0.0.1:{port}",
+                        account=getattr(request.state, "account", None))
+    return await call(operation, mutate=True)
