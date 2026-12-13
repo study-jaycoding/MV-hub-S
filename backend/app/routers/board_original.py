@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 import re
 from typing import Annotated, Literal
@@ -22,6 +23,7 @@ from ..services.request_guards import require_loopback_browser_request
 from . import assets
 
 router = APIRouter(tags=["mvboard"])
+_log = logging.getLogger(__name__)
 
 
 def _relative(value):
@@ -161,16 +163,18 @@ class OriginalResponse(Response):
                         watcher.cancel()
                         await asyncio.gather(transfer, watcher, return_exceptions=True)
         except (HTTPException, db.DatabaseEpochChanged, OSError, RuntimeError) as exc:
-            if isinstance(exc, db.DatabaseEpochChanged) or isinstance(exc, HTTPException) and exc.status_code == 409:
+            error_kind = type(exc).__name__
+            if isinstance(exc, (db.DatabaseEpochChanged, RuntimeError)) or isinstance(exc, HTTPException) and exc.status_code == 409:
                 try:
                     await to_thread_non_abandon(mvboard_connection.check, self.binding)
                 except HTTPException as cause:
                     exc = cause
-            if started:
-                raise RuntimeError("원본 전송이 중단됐습니다") from None
             code = exc.status_code if isinstance(exc, HTTPException) else 502
             if code not in (401, 403, 404, 409, 422, 502) or code == 409 and not ambiguous:
                 code = 502
+            _log.debug("board_original_failed error_kind=%s status=%s kind=%s", error_kind, code, self.item.kind)
+            if started:
+                raise RuntimeError("원본 전송이 중단됐습니다") from None
             detail = {401: "Hub 연결 열쇠가 없거나 만료됐습니다", 403: "원본을 읽을 권한이 없습니다",
                       404: "원본 파일을 찾을 수 없습니다", 409: "원본 하나를 선택해 주세요",
                       422: "원본 항목 형식이 올바르지 않습니다", 502: "원본을 준비하지 못했습니다"}[code]

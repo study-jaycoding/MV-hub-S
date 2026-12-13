@@ -62,7 +62,7 @@ def identity(account=None):
 def issue(hub_url, account=None, *, before_register=None):
     if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", hub_url) or not 1 <= int(hub_url.rsplit(":", 1)[1]) <= 65535:
         raise ValueError("이 Hub의 로컬 주소를 확인하지 못했습니다")
-    with active_account.transition_lock, _lock:
+    with active_account.transition_lock:
         operation = db.capture_share_operation()
         with db.pinned_share_operation(operation):
             trusted = _account(account)
@@ -77,10 +77,12 @@ def issue(hub_url, account=None, *, before_register=None):
                                  _generation(), time.time(), trusted)
             environment = {"MVHUB_BOARD_URL": hub_url, "MVHUB_BOARD_KEY": key,
                            "MVHUB_BOARD_HUB_ID": hub_id, "MVHUB_BOARD_ACCOUNT": account_id}
-            if before_register is not None:
-                before_register(environment)
-            _keys.clear()
-            _keys[hashlib.sha256(key.encode()).digest()] = binding
+    # 프로세스 대기는 계정 잠금 밖에서 하고, 등록 전 열쇠 요청만 막는다.
+    with _lock:
+        if before_register is not None:
+            before_register(environment)
+        _keys.clear()
+        _keys[hashlib.sha256(key.encode()).digest()] = binding
     return environment
 
 
@@ -114,8 +116,6 @@ def check(binding):
             if db.pool_epoch() != binding.operation[1]:
                 _deny(binding, 401, "Hub 연결 열쇠가 만료됐습니다")
             with db.pinned_share_operation(binding.operation):
-                if binding.hub_id != auth.hub_id():
-                    _deny(binding, 401, "Hub 연결 열쇠가 만료됐습니다")
                 if _generation() != binding.generation:
                     _deny(binding, 401, "Hub 연결이 바뀌었습니다")
                 try:
@@ -129,7 +129,7 @@ def check(binding):
                 pointer = active_account._read_pointer() or {}
                 if norm_email(pointer.get("email")) != norm_email(binding.operation[0][0]):
                     _deny(binding, 403, "계정이 바뀌었습니다")
-    except (db.DatabaseEpochChanged, auth.AuthSecretUnavailable, sqlite3.Error):
+    except (db.DatabaseEpochChanged, sqlite3.Error):
         _deny(binding, 401, "Hub 연결 열쇠가 만료됐습니다")
 
 

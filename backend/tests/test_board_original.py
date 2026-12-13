@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -126,7 +127,7 @@ def test_status_after_restart_keeps_identity_revokes_key_and_requires_login(hub,
 
 
 @pytest.mark.parametrize("failure", [auth.AuthSecretUnavailable, sqlite3.OperationalError])
-def test_hub_id_failure_blocks_launch_hides_status_and_revokes_key(hub, board, monkeypatch, failure):
+def test_hub_id_failure_blocks_launch_and_hides_status(hub, board, monkeypatch, failure):
     installed(board)
     hub.env = connection.issue("http://127.0.0.1:8037")
     spawn = Mock()
@@ -137,14 +138,98 @@ def test_hub_id_failure_blocks_launch_hides_status_and_revokes_key(hub, board, m
     spawn.assert_not_called()
     result = get_status(hub)
     assert result.status_code == 200 and result.json()["hub_id"] == ""
+    assert fetch(hub).status_code == 200
+
+
+def test_check_reuses_issued_identity_until_database_epoch_changes(hub, monkeypatch):
+    calculate = Mock(side_effect=AssertionError("hub identity must not be recalculated during checks"))
+    monkeypatch.setattr(auth, "hub_id", calculate)
+    assert fetch(hub).status_code == 200
+    db.flush_pool()
     assert_error(fetch(hub), 401)
+    assert not connection._keys
+    calculate.assert_not_called()
+
+
+def test_slow_launch_releases_transition_lock_without_reversing_lock_order(hub, board):
+    installed(board)
+    hub.env = connection.issue("http://127.0.0.1:8037")
+    binding = connection.authenticate(hub.env["MVHUB_BOARD_KEY"])
+    entered, release, acquired = threading.Event(), threading.Event(), threading.Event()
+    environment, errors, denied = {}, [], []
+    def spawn(*args, **kwargs):
+        environment.update(kwargs["env"])
+        entered.set()
+        assert release.wait(3)
+    def launch():
+        try:
+            mvboard_install.launch(spawn=spawn, hub_url="http://127.0.0.1:8037")
+        except BaseException as exc:
+            errors.append(type(exc).__name__)
+    def change_and_check():
+        with active_account.transition_lock:
+            active_account.bump_account_epoch()
+            acquired.set()
+            try:
+                connection.check(binding)
+            except HTTPException as exc:
+                denied.append(exc.status_code)
+    launcher = threading.Thread(target=launch, daemon=True)
+    changer = threading.Thread(target=change_and_check, daemon=True)
+    launcher.start()
+    try:
+        assert entered.wait(3)
+        free = connection._lock.acquire(blocking=False)
+        if free:
+            connection._lock.release()
+        assert not free
+        changer.start()
+        assert acquired.wait(1), "slow spawn held the account transition lock"
+    finally:
+        release.set()
+        launcher.join(3)
+        if changer.ident is not None:
+            changer.join(3)
+    assert not launcher.is_alive() and not changer.is_alive() and not errors
+    assert denied == [401]
+    assert_error(fetch(hub, key=environment["MVHUB_BOARD_KEY"]), 401)
+
+
+@pytest.mark.parametrize("change", ["account", "url", "token", "db"])
+def test_cancelled_monitor_rechecks_context_before_headers(hub, monkeypatch, change):
+    cancelled = threading.Event()
+    @asynccontextmanager
+    async def guard(request):
+        yield cancelled, lambda: None
+    async def before_start(*args):
+        if change == "account":
+            active_account.bump_account_epoch()
+        elif change in ("url", "token"):
+            hub.state[change == "token"] += "changed"
+        else:
+            db.flush_pool()
+        cancelled.set()
+        await asyncio.Event().wait()
+    monkeypatch.setattr(assets, "_generation_request", guard)
+    monkeypatch.setattr(board_original.FileResponse, "__call__", before_start)
+    response = fetch(hub)
+    assert response.status_code in (401, 403)
+    assert_error(response, response.status_code)
     assert not connection._keys
 
 
-def test_changed_hub_identity_revokes_key(hub, monkeypatch):
-    monkeypatch.setattr(auth, "hub_id", lambda: "different-hub")
-    assert_error(fetch(hub), 401)
-    assert not connection._keys
+def test_fixed_error_debug_log_has_only_exception_type_status_and_kind(hub, monkeypatch, caplog):
+    url = "https://cdn.invalid/private.png"
+    secret = hub.env["MVHUB_BOARD_KEY"]
+    message = f"{secret} {hub.root} private@example.invalid {url}"
+    monkeypatch.setattr(media_cache, "cache_url", AsyncMock(side_effect=RuntimeError(message)))
+    with caplog.at_level(logging.DEBUG, logger=board_original.__name__):
+        assert_error(fetch(hub, {"kind": "url", "url": url}), 502)
+    records = [record for record in caplog.records if record.name == board_original.__name__]
+    assert len(records) == 1
+    assert records[0].args == ("RuntimeError", 502, "url")
+    assert records[0].exc_info is None and records[0].stack_info is None
+    assert all(value not in records[0].getMessage() for value in (secret, str(hub.root), "private@example.invalid", url))
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 409, 422, 502])
