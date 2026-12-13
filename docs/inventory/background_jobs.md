@@ -39,6 +39,7 @@
 | `balance_retry_loop() (name=balance-retry)` | create_task | _proxy.is_worker_hub() and balance_delivery_enabled() | `backend/app/routers/_telemetry.py` |
 | `_runtime_report_loop(_METRICS_LOG_INTERVAL) (name=runtime-metrics-log)` | create_task | _METRICS_LOG_INTERVAL > 0 | `backend/app/main.py` |
 | `agent_chat.service.start_image_cleanup` | 호출 | agent_chat_enabled() and not READ_ONLY | `backend/app/routers/agent_chat.py` |
+| `windows_drag.start_background` | 호출 | 항상 | `backend/app/services/windows_drag.py` |
 
 ## ② 응답 뒤에 도는 것 (BackgroundTasks)
 
@@ -125,10 +126,12 @@
 | `backend/app/services/win_job.py` | `_Pump.__init__` | Thread | `self._read (name=resolve-child-stdout)` |
 | `backend/app/services/win_job.py` | `_Pump.__init__` | Thread | `self._write (name=resolve-child-stdin)` |
 | `backend/app/services/win_job.py` | `_adopt` | Thread | `work (name=resolve-child-adopt)` |
-| `backend/app/services/windows_drag.py` | `_run_worker` | Thread | `commands` |
-| `backend/app/services/windows_drag.py` | `_run_worker` | Thread | `watch_owner` |
-| `backend/app/services/windows_drag.py` | `drag_files` | Thread | `read_messages` |
-| `backend/app/services/windows_drag.py` | `drag_files` | Thread | `write_messages` |
+| `backend/app/services/windows_drag.py` | `Resident.start` | Thread | `self._supervise` |
+| `backend/app/services/windows_drag.py` | `_Helper.__init__` | Thread | `self._read` |
+| `backend/app/services/windows_drag.py` | `_Helper.__init__` | Thread | `self._write` |
+| `backend/app/services/windows_drag.py` | `_run_worker` | Thread | `read_commands` |
+| `backend/app/services/windows_drag.py` | `_run_worker` | Thread | `watch_parent` |
+| `backend/app/services/windows_drag.py` | `_run_worker` | Thread | `watch_tracking` |
 | `backend/app/services/worker_backup.py` | `PeriodicWorkerBackupUpload.start` | create_task | `self._run() (name=periodic-worker-backup)` |
 | `backend/app/usecases/comfy_usage.py` | `schedule_initial` | Thread | `_initial_worker` |
 | `backend/app/usecases/gen_requests.py` | `_schedule_request_estimate` | create_task | `_record_request_estimate(gen_id, account_email, payload)` |

@@ -12,6 +12,8 @@ updated: 2026-12-14
 
 # CODE_MAP — 파일 단위 코드 지도
 
+MV Board 몸통 끌기: `services/windows_drag.py`는 상주 STA·가벼운 IDataObject·요청 번호·놓기 승인을 맡는다. `frontend/src/lib/mvhubDrop.ts`는 양방향 D 표시 검사·원래 파일 순서의 board_local 분리를, `tools/native_drag_resident_check.py`는 실제 제품 도우미 HWND 0의 화면 없는 왕복 선별 측정을 맡는다. [D4 Hub 구현 기록](status/MVBoard_D4_Hub몸통끌기_2026-12-14.md).
+
 캔버스 U18: `frontend/src/features/canvas/movePreview.ts`는 GPU 부분 끌기의 절대 표시 좌표·그룹 틀·이탈 집합과 구독을 관리한다. `gestures.ts`는 이동 중 문서를 쓰지 않고 확정 결과를 한 번 반영하며, 씬 세션과 제스처 식별자·문서 배열의 반영 확인으로 표시를 제거한다. `SceneBoard.tsx`가 같은 좌표를 GPU·색인·그룹 잡기 영역·열린 미니맵에 공급한다. 전체 이동의 기존 contentOffset과 DOM 끌기는 유지한다. [U18 구현·검증 기록](status/canvas_unified_u_2026-12-11.md).
 
 캔버스 U1: `frontend/src/lib/unifiedBoardGeometry.ts`는 현재 카드 상자·쌓임·입력 역할·Comfy 입력 키·표 8손잡이·GPU 선 궤적의 공통 판정을 공급한다. 기존 연결·표·저장 명령은 유지하며 `SceneBoard.tsx`가 임시 SVG 표시·차가운 우클릭·편집 입구를 연결한다. `frontend/tests/unifiedBoardHit.test.ts`·`frontend/tests/unifiedBoardGeometry.test.ts`와 GPU 통합 시험이 이 계약을 확인한다. [U0·U1 구현·검증 인계](status/canvas_unified_u_2026-12-11.md).
