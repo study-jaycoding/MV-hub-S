@@ -124,6 +124,8 @@ updated: 2026-12-14
 
 - 시험 기록(검사기 `run-test`, dev 작업 트리 = 후보 `8e580c4ff`, 11건 모두 exit 0·stable_target): helper `241e0a12`(수명 4파일)·`e254da8d`(제품 도우미 HWND 0 선별 6조합) · payload `3be4de3c` · send `5731df77`(원본·가져오기·asset_sync 포함) · receive `7cc535f6`(받는 곳 9파일) · back-tests `80e7df7c`(백엔드 14파일)·`26ba4b6f`(프런트 21파일)·`9257fe59`(lint:architecture)·`5f7addf2`(build)·`3e482468`(gen_inventory --check)·`b5fc1fa4`(check_code_map). 실행 스크립트 = 스크래치 `mvboard\dev_integ\receipts_d4.py`.
 - 총괄 직접(후보별, 작업실): 백엔드 관련 14파일 505 통과, 프런트 관련 21파일 478·전체 680파일 11,599 통과(건너뜀 11), lint·build·인벤토리·코드 지도 통과, 도우미 선별 p95 0.37~1.42ms(519fb619a), 8e580c4ff 프런트 전체 11,599 통과.
+- 합친 뒤 백엔드 전체(작업실 = dev 와 같은 8e580c4ff): 13,734 통과 · 52 실패. 실패 52건은 모두 `test_server_qualification`(51)·`test_server_activation`(1)이고, D4 이전 dev `5366ee40f` 에서 두 파일만 다시 돌려도 같은 52건이 실패한다(목록 차이 0). 원인은 `server_cli_search_environment_mismatch`(`tools/server_activation.py:92`) = 이 PC 의 CLI 찾기 환경이라 D4 와 무관하다. 고치는 건 별도 작업.
+- 보드 exe 0.1.9(D4 반영): 숨은 데스크톱에서 2초 안에 창 제목 'MV Board - New Board', 상주 끌기 도우미 1개(부모 pid 감시), 보드를 끄면 도우미도 남지 않음. 이 PC 시험 원본에 0.1.9 공개(NAS 아님).
 - 실제 화면·OLE 놓기·받는 카드 표시 시각은 이 검증에 없다(관문 1).
 
 ## 남은 것
