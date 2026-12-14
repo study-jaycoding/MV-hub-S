@@ -955,6 +955,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `compare/CompareGenerationColumn.tsx`(103줄) | 서랍 칸 조각 — 프롬프트 칠하기(`renderPrompt`)·참고 그림 단추(`CompareRefButtons`) | 〃 |
 | `compare/CompareSourceLightbox.tsx`(29줄) | 비교 모달 위 원본 라이트박스 | 〃 |
 | `edit/PartialEditModal.tsx`(966줄) | 부분 수정 캔버스(펜·도형·마스크·A/B). 그리기 입력·도구 캡슐은 `edit/drawing/*` 를 쓴다 | `PartialEditModal` |
+| `edit/RegionEditor.tsx` | 이미지 수정 영역 창·이름표·칩·지시문 조립 | `RegionEditor`·`RegionChips`·`regionPrompt` (`tests/partialEditRegion.test.tsx`) |
 | `edit/drawing/strokes.ts` | 그리기 획 형식·그리기 함수(수정 창·코멘트 그림 공용) + 코멘트 그림 '획 목록 v1' 정규화·해시(서버 `services/comment_strokes.py` 와 같은 바이트 — `tests/drawingStrokes.test.ts` 가 서버 값으로 고정) | `drawItem`·`renderStrokes`·`toStrokesV1`·`drawingHash` |
 | `edit/drawing/useDrawingInput.ts` | 획·되돌리기·도구·색·굵기·글자 입력·포인터 처리 훅(수정 창에서 그대로 떼어 냄) | `useDrawingInput` |
 | `edit/drawing/DrawDock.tsx` | 도구 캡슐(펜·지우개·도형·글자·색·굵기·되돌리기)과 무대 위 글자 입력칸 | `DrawDock`·`DrawTextInput` |
@@ -1211,6 +1212,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneRecentDoneStore.ts` | store | '방금 생성됨' glow 상태(언마운트 생존, 버전 구독) |
 | `sceneZoomStore.ts` | store | 캔버스 확대 % — 툴바 % 글자만 구독(휠마다 App 전체 재렌더 방지) |
 | `sceneWorkspace.ts` | 순수 | 씬별 워크스페이스 지정·탭 순서 이동(연산 기반) |
+| `canvasResultSubmit.ts` | 제출 | 수정·업스케일 공용 캔버스 자리 표와 접수 불명 재시도 (`tests/partialEditCanvas.test.tsx`) |
 | `canvasGenerationRecovery.ts` | 순수 | create-first 링크(attempt_id) 생성·정착·재조정 |
 | `canvasDetached.ts` | 순수 | 카드에서 떨어진 생성물 판정 |
 

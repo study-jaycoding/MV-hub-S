@@ -88,7 +88,7 @@ import {
   resolvePortEdges,
 } from "./lib/sceneEdges";
 import {
-  collectSceneGenerationAssignment,
+  collectSceneGenerationAssignment, sceneAssignmentParams,
   type SceneGenerationAssignment,
 } from "./lib/sceneGenerationInputs";
 import { downloadText } from "./lib/download";
@@ -146,6 +146,8 @@ import {
 import { useResolveSelectionFollow } from "./lib/resolveSelectionSettings";
 import { postLibraryChanged } from "./lib/libraryBroadcast";
 import { UpdateProgressOverlay } from "./components/UpdateProgressOverlay";
+import type { EditCanvasOps } from "./lib/canvasResultSubmit";
+import { editDestination } from "./lib/spotlightSubmit";
 import { PartialEditHost } from "./components/edit/PartialEditHost";
 import { UpscaleHost } from "./components/upscale/UpscaleHost";
 import {
@@ -2778,7 +2780,8 @@ export default function App() {
   // 더 들어갈 곳 없는 생성 카드의 우클릭 메뉴 — 격자는 고른 묶음에 든 카드면 그 묶음을 다빈치로 보낸다(선택 막대의 ◆ 와 같다), 캔버스 노드는 그 카드만
   const openLibraryGenMenu = (g: Generation, x: number, y: number) =>
     setGenMenu({ gen: g, group: selected.has(g.id) && selectedGenerations.length > 1 ? selectedGenerations : [g], x, y });
-  const openCanvasGenMenu = (g: Generation, x: number, y: number) => setGenMenu({ gen: g, group: [g], x, y });
+  const openCanvasGenMenu = (g: Generation, x: number, y: number, sceneId: string, cardId: string) =>
+    setGenMenu({ gen: g, group: [g], x, y, sceneId, cardId });
 
   // 라이브러리 격자 — 라이브러리 탭 본문과 캔버스 '폴더 보기' 창이 같은 요소를 쓴다(동시에 마운트되지 않음).
   const thumbnailGrid = (
@@ -2921,6 +2924,45 @@ export default function App() {
       </section>
     </>
   );
+
+  const resultCanvas: EditCanvasOps = {
+    destination: ({ sceneId, cardId }, source) => {
+      flushScenePending(sceneId);
+      const latest = listScenes(null);
+      const scene = latest.find((item) => item.id === sceneId);
+      if (!scene || !ownsScene(canvasSceneTarget(sceneId)) || isSceneTrashed(latest, sceneId) || relationProblem(latest, sceneId)
+        || !sceneMatchesWorkspace(scene, workspaceContext)) throw new Error("원래 캔버스와 작업 공간을 확인하세요.");
+      const cards = new Map(scene.cards.map((card) => [card.id, card]));
+      if (cards.get(cardId)?.kind !== "generation") throw new Error("수정을 연 캔버스 노드가 사라져 보내지 않았습니다.");
+      const assignment = collectSceneGenerationAssignment(cardId, cards, resolvePortEdges(cards, scene.edges));
+      return editDestination(sceneAssignmentParams(assignment, source.project_id || undefined, source.folder_path || undefined, armedAutoTags));
+    },
+    accepts: (sceneId, cardId) =>
+      !!listScenes(null).find((scene) => scene.id === sceneId)?.cards.some((card) => card.id === cardId && card.kind === "generation"),
+    prepare: async (sceneId, cardId) => {
+      flushScenePending(sceneId);
+      return (await prepareCanvasGenerationBatch(sceneId, [cardId]))[0] ?? null;
+    },
+    // 카드의 지금 기록으로 자리 표 상태를 읽는다 — 대기 표식이 있으면 pending, 결과 id 만 남았으면 복구·정산이 붙인 것
+    state: (link) => {
+      const card = listScenes(null).find((scene) => scene.id === link.scene_id)?.cards.find((item) => item.id === link.card_id);
+      if (card?.pendingGenerationAttempts?.some((attempt) => attempt.attemptId === link.attempt_id)) return "pending";
+      return card && variantIds(card).includes(link.generation_id) ? "attached" : "gone";
+    },
+    submit: async (link, body, ws, scope) => {
+      let pageBlocked = false;
+      const result = await runSubmission(prepareCreateSubmission(body, ws, link, { ...scope, isCurrent: () => {
+        if (scope.isCurrent && !scope.isCurrent()) return false;
+        if ((isSceneTrashed(listScenes(null), link.scene_id) || relationProblem(listScenes(null), link.scene_id))) { pageBlocked = true; return false; }
+        return true;
+      } }), {
+        confirm: () => resultCanvas.accepts(link.scene_id, link.card_id) && confirmCanvasGeneration([link]),
+        apply: (generation) => settleCanvasGeneration(link, generation),
+      });
+      return pageBlocked && result.error ? { ...result, error: new Error(t(PAGE_RELATION_MESSAGE)) } : result;
+    },
+    discard: discardCanvasGeneration,
+  };
 
   return (
     <div className={agentShown ? "app agent-open" : "app"}>
@@ -3670,6 +3712,7 @@ export default function App() {
       {/* 업데이트 진행 덮개 — 설정·알림센터 어느 쪽에서 눌러도 뜬다(포털로 body 에 그린다). */}
       <UpdateProgressOverlay />
       <PartialEditHost
+        canvas={resultCanvas}
         workspace={workspaceContext}
         onQueued={(g) => {
           setGens((prev) => (prev.some((p) => p.id === g.id) ? prev : [g, ...prev]));
@@ -3681,33 +3724,7 @@ export default function App() {
           캔버스 카드에서 열면 결과를 그 카드에 쌓는다 — 캔버스 재생성(onSceneRegenerate)과 같은 자리 표·확인·정산. */}
       <UpscaleHost
         workspace={workspaceContext}
-        canvas={{
-          accepts: (sceneId, cardId) =>
-            !!scenes.find((scene) => scene.id === sceneId)?.cards.some((card) => card.id === cardId && card.kind === "generation"),
-          prepare: async (sceneId, cardId) => {
-            flushScenePending(sceneId);
-            return (await prepareCanvasGenerationBatch(sceneId, [cardId]))[0] ?? null;
-          },
-          // 카드의 지금 기록으로 자리 표 상태를 읽는다 — 대기 표식이 있으면 pending, 결과 id 만 남았으면 복구·정산이 붙인 것
-          state: (link) => {
-            const card = listScenes(null).find((scene) => scene.id === link.scene_id)?.cards.find((item) => item.id === link.card_id);
-            if (card?.pendingGenerationAttempts?.some((attempt) => attempt.attemptId === link.attempt_id)) return "pending";
-            return card && variantIds(card).includes(link.generation_id) ? "attached" : "gone";
-          },
-          submit: async (link, body, ws, scope) => {
-            let pageBlocked = false;
-            const result = await runSubmission(prepareCreateSubmission(body, ws, link, { ...scope, isCurrent: () => {
-              if (scope.isCurrent && !scope.isCurrent()) return false;
-              if ((isSceneTrashed(listScenes(null), link.scene_id) || relationProblem(listScenes(null), link.scene_id))) { pageBlocked = true; return false; }
-              return true;
-            } }), {
-              confirm: () => confirmCanvasGeneration([link]),
-              apply: (generation) => settleCanvasGeneration(link, generation),
-            });
-            return pageBlocked && result.error ? { ...result, error: new Error(t(PAGE_RELATION_MESSAGE)) } : result;
-          },
-          discard: discardCanvasGeneration,
-        }}
+        canvas={resultCanvas}
         onQueued={(g) => {
           setGens((prev) => (prev.some((p) => p.id === g.id) ? prev : [g, ...prev]));
           flash("업스케일 생성을 시작했습니다 — 결과는 새 카드로 나옵니다.");

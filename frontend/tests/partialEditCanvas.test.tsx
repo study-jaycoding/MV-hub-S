@@ -1,0 +1,331 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { api } from "../src/api";
+import { APP_EVENTS } from "../src/lib/appEvents";
+import { ASSET_DESTINATIONS_FEATURE, setHubFeatures } from "../src/lib/hubFeatures";
+import { SceneBoard } from "../src/components/scene/SceneBoard";
+import { SceneVariantPopup } from "../src/components/scene/SceneVariantPopup";
+import { InfoPopup } from "../src/components/InfoPopup";
+import { MediaPreview } from "../src/components/MediaPreview";
+import { GenerationCardMenu } from "../src/components/common/CardMenu";
+import { PartialEditHost } from "../src/components/edit/PartialEditHost";
+import { resolvePortEdges } from "../src/lib/sceneEdges";
+import { collectSceneGenerationAssignment, sceneAssignmentParams } from "../src/lib/sceneGenerationInputs";
+import { editDestination } from "../src/lib/spotlightSubmit";
+import { settleCanvasGenerationAttempt } from "../src/lib/canvasGenerationRecovery";
+import { runSubmission } from "../src/features/generation/api";
+import type { EditCanvasOps } from "../src/lib/canvasResultSubmit";
+import type { Scene, SceneCard } from "../src/lib/scenes";
+import type { Generation, InfoTarget, PreviewTarget } from "../src/types";
+
+vi.mock("virtua", async () => {
+  const { forwardRef, useImperativeHandle } = await import("react");
+  return { Virtualizer: forwardRef((props: { data: unknown[]; children: (row: unknown) => React.ReactNode }, ref) => {
+    useImperativeHandle(ref, () => ({ scrollToIndex: () => {} }));
+    return <>{props.data.map(props.children)}</>;
+  }) };
+});
+const fixture = vi.hoisted(() => ({ gpu: false, data: {} }));
+vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
+vi.mock("../src/lib/theme", async (original) => ({
+  ...await original<typeof import("../src/lib/theme")>(), useUnifiedBoardFlag: () => false,
+}));
+vi.mock("../src/features/canvas/gpu/gpuMode", async (original) => {
+  const real = await original<typeof import("../src/features/canvas/gpu/gpuMode")>();
+  return { ...real, useGpuBoardMode: (args: Parameters<typeof real.useGpuBoardMode>[0]) => {
+    const gpu = real.useGpuBoardMode(args);
+    return fixture.gpu ? { ...gpu, mode: { ...gpu.mode, phase: "gpu" } } : gpu;
+  } };
+});
+vi.mock("../src/features/canvas/gpu/gpuHit", async (original) => ({
+  ...await original<typeof import("../src/features/canvas/gpu/gpuHit")>(),
+  hitTop: () => ({ id: "opened" }), isOccluded: () => false,
+}));
+vi.mock("../src/lib/download", async (original) => ({
+  ...await original<typeof import("../src/lib/download")>(), fetchBlob: async () => new Blob(["original"]),
+}));
+vi.mock("../src/lib/modelPolicy", async (original) => ({ ...await original<typeof import("../src/lib/modelPolicy")>(), useModelPolicy: () => ({ allowed: new Set(), status: "ready" }) }));
+vi.mock("../src/lib/useModels", async (original) => ({
+  ...await original<typeof import("../src/lib/useModels")>(), sharedCostEstimate: async () => ({ credits: 1 }),
+  useModels: (_: unknown, { initialModel }: { initialModel: string }) => ({ model: initialModel, paramsModel: initialModel,
+    params: [{ name: "aspect_ratio", enum: ["1:1"] }, { name: "resolution", enum: ["720p"] }] }),
+}));
+
+const gen = { id: "same", model: "nano_banana_3", status: "done", prompt: "원본", created_at: "2026-12-14",
+  params: {}, references: [], tags: [], auto_tags: [], is_mine: true, comment_count: 0,
+  assets: [{ id: "image", type: "image", file_path: "/same.png", thumbnail_path: "/same.png" }] } as unknown as Generation;
+const target = { sceneId: "scene", cardId: "opened" };
+const preview = { type: "image", url: "/same.png", name: "원본", genId: gen.id, ...target } as PreviewTarget;
+const workspace = { scope: "personal", id: null, name: null } as const;
+const noop = () => {};
+const onInfo = vi.fn(), onPreview = vi.fn(), onItemMenu = vi.fn(), queued = vi.fn(), detail = vi.fn();
+const listen = (e: Event) => detail((e as CustomEvent).detail);
+let host: HTMLDivElement, root: Root, cards: SceneCard[];
+const render = (node: ReactNode) => act(async () => root.render(node));
+const el = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+const click = (selector: string) => act(async () => el(selector).click());
+const fire = (selector: string, type: string, button = 0) => act(async () => {
+  el(selector).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button, clientX: 100, clientY: 90 }));
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  fixture.gpu = false;
+  const data = { [gen.id]: gen };
+  fixture.data = { genData: data, genDataRef: { current: data }, setGenData: noop, missingIds: new Set(), disabledIds: new Set(), refParents: {} };
+  cards = ["other", "opened"].map((id, i) => ({ id, kind: "generation", genId: gen.id, x: 100 + i * 300, y: 100 }));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("격리 시험"); }));
+  vi.stubGlobal("createImageBitmap", async () => ({ width: 500, height: 500, close: noop }));
+  URL.createObjectURL = vi.fn(() => "blob:media");
+  URL.revokeObjectURL = vi.fn();
+  vi.spyOn(api, "getGeneration").mockResolvedValue(gen);
+  vi.spyOn(api, "genComments").mockResolvedValue([]);
+  vi.spyOn(api, "prepareCreate").mockImplementation(() => { throw new Error("일반 생성 경로"); });
+  vi.spyOn(api, "uploadCapture").mockResolvedValue({ project: "captures", path: "file.png", discard_token: "fresh" } as never);
+  vi.spyOn(api, "discardCapture").mockResolvedValue(undefined as never);
+  localStorage.clear(); sessionStorage.clear();
+  window.addEventListener(APP_EVENTS.partialEdit, listen);
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount()); host.remove();
+  window.removeEventListener(APP_EVENTS.partialEdit, listen);
+  setHubFeatures([]); vi.restoreAllMocks(); vi.unstubAllGlobals();
+});
+
+const node = '[data-id="opened"] .linb-node';
+const board = () => render(<SceneBoard scene={{ id: "scene", name: "S", created_at: 0, edges: [], groups: [], cards } as Scene}
+  onChange={noop} onInfo={onInfo} onPreview={onPreview} onItemMenu={onItemMenu} />);
+const infoEdit = async (info: InfoTarget) => {
+  expect(info).toMatchObject(target);
+  await render(<InfoPopup target={info} onClose={noop} onPreview={noop} />);
+  await click(".info-head-actions .info-board-btn");
+  expect(detail).toHaveBeenLastCalledWith({ genId: gen.id, mode: "image", ...target });
+};
+const previewEdit = async (item: PreviewTarget) => {
+  await render(<MediaPreview target={item} onClose={noop} />);
+  await click(".preview-edit-btn");
+  expect(detail).toHaveBeenLastCalledWith({ genId: gen.id, mode: "image", ...target });
+};
+
+it("같은 생성물 두 노드 중 둘째의 정보 단추와 휠 클릭 → 정보 창 → 수정", async () => {
+  await board();
+  await click(node + " .ov-info");
+  await fire(node, "auxclick", 1);
+  expect(onInfo).toHaveBeenCalledTimes(2);
+  for (const [info] of onInfo.mock.calls) await infoEdit(info);
+});
+it("GPU 보기에서 판을 휠 클릭한 자리의 노드 → 정보 창 → 수정", async () => {
+  fixture.gpu = true;
+  await board();
+  await fire(".scene-board", "auxclick", 1);
+  await infoEdit(onInfo.mock.calls[0][0]);
+});
+it("결과 목록의 정보 → 수정", async () => {
+  await render(<SceneVariantPopup card={cards[1]} total={1} generations={[gen]} sceneId="scene" dimIds={new Set()}
+    disabledIds={new Set()} projects={[]} autoTagOptions={[]} view={{ scale: 1, layout: "grid", groupByDate: false, fill: true }}
+    ui={{ selectedIds: new Set(), setSelected: noop, resolveHighlightedIds: new Set(), scrollRequest: null, gripDragging: false, setGripDragging: noop }}
+    gen={{ onInfo, onReview: noop, onBulkTags: noop, onPublish: noop, onUnpublish: noop, onFinalize: noop, onUnfinalize: noop }}
+    actions={{ setCardMenu: noop, setCardVariant: noop, pruneVariants: noop, latestCard: () => cards[1] }} />);
+  await click(".ov-info");
+  await infoEdit(onInfo.mock.calls[0][0]);
+});
+it.each(["preview", "info"])("우클릭 메뉴 → %s → 수정", async (key) => {
+  await board();
+  await fire(node, "contextmenu", 2);
+  const [[g, x, y, sceneId, cardId]] = onItemMenu.mock.calls;
+  expect([sceneId, cardId]).toEqual(["scene", "opened"]);
+  await render(<GenerationCardMenu menu={{ gen: g, group: [g], x, y, sceneId, cardId }} onClose={noop} onPreview={onPreview} onInfo={onInfo} />);
+  await click(`[data-menu="${key}"]`);
+  if (key === "preview") await previewEdit(onPreview.mock.calls[0][0]);
+  else await infoEdit(onInfo.mock.calls[0][0]);
+});
+it("크게 보기에서 현재 항목의 노드로 수정·업스케일, Ctrl 정보 단추도 같은 위치", async () => {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 500, height: 500 } as DOMRect);
+  vi.spyOn(HTMLImageElement.prototype, "naturalWidth", "get").mockReturnValue(500);
+  vi.spyOn(HTMLImageElement.prototype, "naturalHeight", "get").mockReturnValue(500);
+  const upscale = vi.fn();
+  window.addEventListener(APP_EVENTS.upscale, upscale, { once: true });
+  await render(<MediaPreview target={{ ...preview, cardId: "other", items: [preview], index: 0 }} onClose={noop}
+    cardActions={{ onInfo, canFinalize: () => false, autoTagOptions: [], onOpenComments: noop } as never} />);
+  await click(".preview-upscale-btn");
+  expect(upscale.mock.calls[0][0].detail).toMatchObject(target);
+  await click(".preview-edit-btn");
+  expect(detail).toHaveBeenCalledWith(expect.objectContaining(target));
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true, bubbles: true })); });
+  await click(".mp-card-layer .ov-info");
+  await infoEdit(onInfo.mock.calls[0][0]);
+});
+it("@ 칸은 노드를 싣지 않는다", async () => {
+  await render(<MediaPreview target={{ ...preview, sceneId: "@team" }} onClose={noop} />);
+  await click(".preview-edit-btn");
+  expect(detail).toHaveBeenCalledWith({ genId: gen.id, mode: "image" });
+});
+
+function makeCanvas() {
+  const send = vi.fn(async () => ({ ...gen, id: "new" }));
+  const confirm = vi.fn(() => true);
+  const ops: EditCanvasOps = {
+    accepts: (_, id) => cards.some((card) => card.id === id),
+    destination: ({ cardId }, source) => {
+      const byId = new Map(cards.map((card) => [card.id, card]));
+      if (!byId.has(cardId)) throw new Error("노드가 사라졌습니다.");
+      const edges = cards.filter((card) => card.kind === "set").map(({ id }) => ({ id: "e-" + id, from: id, to: "opened" }));
+      const assignment = collectSceneGenerationAssignment(cardId, byId, resolvePortEdges(byId, edges));
+      return editDestination(sceneAssignmentParams(assignment, source.project_id || undefined, source.folder_path || undefined, new Set(["자동"])));
+    },
+    prepare: vi.fn(async (scene_id, card_id) => ({ scene_id, card_id, attempt_id: "attempt", generation_id: "new" })),
+    state: () => "pending",
+    submit: vi.fn((link, _body, ws, scope) => runSubmission({
+      operationId: link.attempt_id, context: { ...scope, workspace: ws, canvasLink: link }, send,
+    }, { confirm, apply: (g) => { cards = settleCanvasGenerationAttempt(cards, link.card_id, g.id); } })),
+    discard: vi.fn(),
+  };
+  return { ops, send, confirm };
+}
+
+function mockDrawing() {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    save: noop, restore: noop, clearRect: noop, beginPath: noop, arc: noop, fill: noop, drawImage: noop,
+    getImageData: () => ({ data: [0, 0, 0, 255] }),
+  } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => cb(new Blob(["png"])));
+  vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 500, height: 500 } as DOMRect);
+  Element.prototype.setPointerCapture = noop;
+}
+
+async function open(ops: EditCanvasOps) {
+  mockDrawing();
+  await board();
+  await fire(node, "dblclick");
+  const item = onPreview.mock.calls[0][0];
+  await render(<><MediaPreview target={item} onClose={noop} /><PartialEditHost canvas={ops} workspace={workspace} onQueued={queued} /></>);
+  await click(".preview-edit-btn");
+  const input = el('[aria-label="수정 지시"]');
+  act(() => { input.textContent = "색 수정"; input.dispatchEvent(new Event("input", { bubbles: true })); });
+  for (const type of ["pointerdown", "pointerup"]) act(() => {
+    el(".partial-edit-stagebox canvas").dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: 50, clientY: 50 }), { pointerId: 1 }));
+  });
+}
+
+const generate = () => click(".partial-edit-gen");
+const librarySet: SceneCard = { id: "set", kind: "set", x: 0, y: 0,
+  setCfg: { folder: { projectId: "dest", path: "result" }, tagsText: "night, Night" } };
+const assetSet: SceneCard = { id: "asset", kind: "set", x: 0, y: 0,
+  setCfg: { folder: { kind: "asset", project: "Art", path: "cuts" } } };
+
+it("크게 보기 → 수정 → 보낼 때 연결된 SET을 캡처와 본문에 적용하고, 연 노드에만 붙인다", async () => {
+  const { ops, send } = makeCanvas();
+  await open(ops);
+  cards.push(librarySet, assetSet);
+  setHubFeatures([ASSET_DESTINATIONS_FEATURE]);
+  await generate();
+  expect(api.uploadCapture).toHaveBeenCalledWith(expect.any(Blob), expect.objectContaining({ target_project_id: "dest" }));
+  expect(ops.prepare).toHaveBeenCalledWith("scene", "opened");
+  expect(vi.mocked(ops.submit).mock.calls[0][1]).toMatchObject({ project_id: "dest", folder_path: "result", tags: ["night"],
+    asset_destinations: [{ project: "Art", dir: "cuts" }], auto_tags: ["자동"], prompt: "색 수정" });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(cards.slice(0, 2).map((c) => c.genId)).toEqual(["same", "new"]);
+  expect(queued).toHaveBeenCalledTimes(1);
+  expect(el('[aria-label="수정 지시"]').textContent).toBe("색 수정");
+  expect(api.prepareCreate).not.toHaveBeenCalled();
+});
+
+it("라이브러리 SET이 없으면 원본 폴더 유지, 접수 불명 → 확인 실패 → 같은 자리 표·같은 본문으로만 확인", async () => {
+  vi.mocked(api.getGeneration).mockResolvedValue({ ...gen, project_id: "source", folder_path: "original" });
+  const { ops, send, confirm } = makeCanvas();
+  await open(ops);
+  send.mockRejectedValueOnce(new TypeError("응답 유실"));
+  await generate();
+  expect(host.textContent).toContain("접수 확인");
+  cards.push(librarySet);
+  confirm.mockReturnValueOnce(false);
+  await generate();
+  expect(host.textContent).toContain("접수 여부를 아직 확인");
+  await generate();
+  const calls = vi.mocked(ops.submit).mock.calls;
+  expect(calls[0][1]).toMatchObject({ project_id: "source", folder_path: "original" });
+  expect(calls).toHaveLength(3);
+  expect(calls.every(([link, body]) => link === calls[0][0] && body === calls[0][1])).toBe(true);
+  expect(ops.prepare).toHaveBeenCalledTimes(1);
+  expect(api.uploadCapture).toHaveBeenCalledTimes(1);
+  expect(api.discardCapture).not.toHaveBeenCalled();
+  expect(ops.discard).not.toHaveBeenCalled();
+  expect(queued).toHaveBeenCalledTimes(1);
+});
+
+it("잘못된 태그·미지원 어셋 폴더·노드 삭제는 업로드 전 차단", async () => {
+  const { ops, send } = makeCanvas();
+  await open(ops);
+  cards.push({ ...librarySet, setCfg: { tagsText: "bad/tag" } });
+  await generate();
+  expect(host.textContent).toContain("태그");
+  cards.pop(); cards.push(assetSet);
+  await generate();
+  expect(host.textContent).toContain("어셋 폴더 저장");
+  cards = cards.slice(0, 1);
+  await generate();
+  expect(host.textContent).toContain("노드가 사라");
+  expect(api.uploadCapture).not.toHaveBeenCalled();
+  expect(api.prepareCreate).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+it("자리 확인 실패는 전송하지 않고 새 캡처만 정리", async () => {
+  const { ops, confirm, send } = makeCanvas();
+  await open(ops);
+  confirm.mockReturnValue(false);
+  await generate();
+  expect(send).not.toHaveBeenCalled();
+  expect(ops.discard).toHaveBeenCalledOnce();
+  expect(api.discardCapture).toHaveBeenCalledWith("fresh");
+});
+it("접수 후 노드가 사라지면 목록에만 반영", async () => {
+  const { ops, send } = makeCanvas();
+  await open(ops);
+  send.mockImplementationOnce(async () => { cards = cards.slice(0, 1); return { ...gen, id: "new" }; });
+  await generate();
+  expect(cards.map((c) => c.genId)).toEqual(["same"]);
+  expect(queued).toHaveBeenCalledWith(expect.objectContaining({ id: "new" }));
+  expect(api.discardCapture).not.toHaveBeenCalled();
+});
+
+it("영상 수정은 영역 도구 없이 SET 프로젝트에 참조와 프레임을 함께 올린다", async () => {
+  const { ops } = makeCanvas();
+  cards.push(librarySet);
+  mockDrawing();
+  vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(5);
+  vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (this: HTMLMediaElement) {
+    queueMicrotask(() => this.dispatchEvent(new Event("loadeddata")));
+  });
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(noop);
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(noop);
+  vi.mocked(api.getGeneration).mockResolvedValue({ ...gen, job_id: "9abf27e3-e932-4f39-87b0-3c278c6b21c8",
+    assets: [{ ...gen.assets[0], type: "video", file_path: "/v.mp4" }] });
+  vi.spyOn(api, "uploadReferenceFiles").mockResolvedValue({ saved: [
+    { project: "imports", path: "up.png", type: "image", name: "up.png" },
+  ] } as never);
+  await render(<PartialEditHost canvas={ops} workspace={workspace} onQueued={queued} />);
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent(APP_EVENTS.partialEdit, { detail: { ...target, genId: gen.id, mode: "video" } }));
+  });
+  expect(el(".pe-dock")).toBeTruthy();
+  expect(el('.pe-dock [aria-label="영역"]')).toBeNull();
+  await act(async () => {
+    el(".sl-reftray").dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), {
+      dataTransfer: { types: ["Files"], getData: () => "", files: [new File(["x"], "up.png", { type: "image/png" })], items: [] },
+    }));
+    const input = el('[aria-label="수정 지시"]');
+    input.textContent = "영상 수정";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await generate();
+  expect(api.uploadReferenceFiles).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ target_project_id: "dest" }));
+  expect(api.uploadCapture).toHaveBeenCalledWith(expect.any(Blob), expect.objectContaining({ target_project_id: "dest" }));
+  expect(vi.mocked(ops.submit).mock.calls[0][1]).toMatchObject({ project_id: "dest", folder_path: "result",
+    references: [{ role: "video" }, { role: "image_references" }, { target_project_id: "dest" }] });
+});

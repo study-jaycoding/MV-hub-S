@@ -19,7 +19,10 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DrawDock, DrawSelectBox, DrawTextInput } from "./drawing/DrawDock";
 import { useDrawingInput } from "./drawing/useDrawingInput";
-import { drawItem, type DrawItem } from "./drawing/strokes";
+import { RegionChips, RegionEditor, BesideRegion, regionOperations, regionPrompt } from "./RegionEditor";
+import type { CanvasGenerationTarget } from "../../lib/canvasGenerationRecovery";
+import { submitCanvasResult, type EditCanvasOps } from "../../lib/canvasResultSubmit";
+import { drawItem, type RegionItem, type DrawItem } from "./drawing/strokes";
 import { api, type GenerationCreateBody } from "../../api";
 import { fetchBlob } from "../../lib/download";
 import { flashMsg } from "../../lib/flash";
@@ -143,13 +146,15 @@ const WAIT_IN_WINDOW = false;
 export function PartialEditModal({
   gen,
   mode = "image",
-  workspace,
+  workspace, canvas, canvasTarget,
   onQueued,
   onClose,
 }: {
   gen: Generation;
   mode?: "image" | "video";
   workspace: WorkspaceContext;
+  canvas?: EditCanvasOps;
+  canvasTarget?: CanvasGenerationTarget | null;
   onQueued: (g: Generation) => void;
   onClose: () => void;
 }) {
@@ -377,8 +382,21 @@ export function PartialEditModal({
 
   // ── 모델·비율·옵션·견적 ──
   const modelPolicy = useModelPolicy();
+  const regions = items.filter((it): it is RegionItem => it.kind === "region");
+  const ops = regionOperations(regions);
+  const selectedItem = draw.selected.length === 1 ? items[draw.selected[0]] : null;
+  const region = selectedItem?.kind === "region" && tool === "select" && !draw.marquee ? selectedItem : null;
+  const nextOp = useRef(0);
+  const removeOp = ({ id, n }: { id: number; n: number }) => {
+    const item = regions.find((r) => r.n === n);
+    if (item) draw.updateRegion(n, item.ops.filter((op) => op.id !== id));
+  };
+  const transparent = ops.some((op) => op.kind === "bg_remove");
   const openingContext = useRef(captureOperationContext(workspace));
-  const openingWorkspace = useRef(JSON.stringify([workspace.scope, workspace.id]));
+  const currentWorkspace = useRef("");
+  currentWorkspace.current = JSON.stringify([workspace.scope, workspace.id]);
+  const openingWorkspace = useRef(currentWorkspace.current);
+  const stillOpen = () => isOperationContextCurrent(openingContext.current) && openingWorkspace.current === currentWorkspace.current;
   const editModels = EDIT_MODELS[mode];
   const editDefault = EDIT_DEFAULT[mode];
   const m = useModels(setError, { allowed: modelPolicy.allowed, ready: false, initialType: mode,
@@ -424,8 +442,10 @@ export function PartialEditModal({
   const bitrateSend = bitrateValues.includes(bitrate) ? bitrate : bitrateValues[0];
   const audioParam = !!videoSpec?.audio && m.params.some((p) => p.name === "generate_audio");
   const [audio, setAudio] = useState(true);
+  const background = !isVideo && paramsReady && m.params.some((p) => p.name === "background");
   const editParams = useMemo(() => {
-    if (!isVideo) return { ...(aspect ? { aspect_ratio: aspect } : {}), ...(imageResolution ? { resolution: imageResolution } : {}) };
+    if (!isVideo) return { ...(aspect ? { aspect_ratio: aspect } : {}), ...(imageResolution ? { resolution: imageResolution } : {}),
+      ...(background && transparent ? { background: "transparent", output_format: "png" } : {}) };
     return {
       ...videoSpec?.fixed,
       ...(optionName && option ? { [optionName]: option } : {}),
@@ -433,7 +453,7 @@ export function PartialEditModal({
       ...(bitrateSend ? { bitrate_mode: bitrateSend } : {}),
       ...(audioParam ? { generate_audio: audio } : {}),
     };
-  }, [isVideo, aspect, imageResolution, videoSpec, optionName, option, sendSeconds, bitrateSend, audioParam, audio]);
+  }, [isVideo, aspect, imageResolution, background, transparent, videoSpec, optionName, option, sendSeconds, bitrateSend, audioParam, audio]);
   const [cost, setCost] = useState<number | null>(null);
   const [successfulCostKey, setSuccessfulCostKey] = useState("");
   const [costLoading, setCostLoading] = useState(false);
@@ -504,13 +524,20 @@ export function PartialEditModal({
   // 탐색기 파일은 올린 뒤에 칸에 넣는다 — 그사이 모델·그린 프레임 수가 바뀌면 그 함수가 쥔 한도·목록은 옛 것이라 지금 값을 여기서 읽는다(Codex D-①)
   const refRoomRef = useRef({ max: maxImages, frames: frameRefCount, count: extraRefs.length, model: m.model });
   useEffect(() => { refRoomRef.current = { max: maxImages, frames: frameRefCount, count: extraRefs.length, model: m.model }; });
-  const addImageRefs = (items: SpotlightAssetDragItem[], dropped = items.length) => {
+  const destination = () => {
+    if (!stillOpen())
+      throw new Error("계정·작업 공간이 바뀌었습니다. 수정 창을 다시 여세요.");
+    if (!canvasTarget) return { project_id: gen.project_id || undefined, folder_path: gen.folder_path || undefined };
+    if (!canvas) throw new Error("원래 캔버스를 확인할 수 없습니다.");
+    return canvas.destination(canvasTarget, gen);
+  };
+  const addImageRefs = (items: SpotlightAssetDragItem[], dropped = items.length, projectId = gen.project_id || undefined) => {
     const { max, frames, count, model } = refRoomRef.current;
     const images = items.filter((item) => item.type === "image");
     const room = Math.max(0, max - frames - count);
     const added = images.slice(0, room).map((item): ExtraRef => {
       const base = spotlightAssetRefBase(item);
-      return { ...assetIdentityForProject(base, gen.project_id || undefined), uid: `ref-${++refUid.current}`,
+      return { ...assetIdentityForProject(base, projectId), uid: `ref-${++refUid.current}`,
         file_path: base.file_path, name: base.name, thumb: base.thumb };
     });
     // 넣을 수만 센다 — 이미 있는 레퍼런스는 자르지 않는다(한도를 넘으면 tooManyRefs 가 제출만 막는다)
@@ -528,11 +555,12 @@ export function PartialEditModal({
     setImportingRefs((n) => n + 1);
     try {
       // 생성창과 같이 이 PC 설치 폴더(imports)에 저장한다 — 놓은 파일은 Assets 에도 남는다.
-      const res = await api.uploadReferenceFiles(images, { target_project_id: gen.project_id || undefined,
+      const projectId = destination().project_id;
+      const res = await api.uploadReferenceFiles(images, { target_project_id: projectId,
         target_workspace_id: workspace.id || undefined });
       const saved: SpotlightAssetDragItem[] = res.saved || [];
       notifySpotlightAssetsChanged(saved);
-      if (mountedRef.current) addImageRefs(saved, files.length);
+      if (mountedRef.current && stillOpen()) addImageRefs(saved, files.length, projectId);
     } catch (e) {
       if (mountedRef.current) setError(`레퍼런스 이미지 가져오기 실패: ${String(e)}`);
     } finally {
@@ -579,13 +607,14 @@ export function PartialEditModal({
   const workspaceReady = isGenerationWorkspaceReady(workspace);
   // 스키마 필수 — 파라미터 로드 실패로 빈 스키마가 되면 기본 1:1 로 심하게 크롭된
   // 유료 결과가 나온다(코덱스 WARN). 이미지는 비율도 필수. 주석은 선택사항(프롬프트만으로도 편집 가능 — 웹과 동일).
-  const canSubmit =
+  // 응답을 잃은 뒤에는 캡처 재업로드·SET 재조립 없이 바로 그 본문과 자리 표로 확인한다.
+  const [uncertain, setUncertain] = useState<GenerationCreateBody | null>(null);
+  const readyToSend =
     stage === "draw" &&
     !submitting &&
     !frameLoading &&
     !playing &&
     !!src &&
-    !!prompt.trim() &&
     !!m.model &&
     paramsReady &&
     (isVideo || !!aspect) &&
@@ -593,8 +622,9 @@ export function PartialEditModal({
     (!isVideo || successfulCostKey === editCostKey && cost !== null && Number.isFinite(cost)) &&
     importingRefs === 0 && !tooManyRefs &&
     !blockedMessage &&
-    workspaceReady && openingWorkspace.current === JSON.stringify([workspace.scope, workspace.id]) &&
-    isOperationContextCurrent(openingContext.current);
+    workspaceReady && stillOpen();
+
+  const canSubmit = readyToSend && (!!uncertain || ((!!prompt.trim() || ops.length > 0) && (!transparent || background)));
 
   // 감시용 요청의 타임아웃 — 응답이 실패도 성공도 아닌 채 영영 pending 이면 다음 틱이
   // 안 돈다(무응답 행). AbortController 로 요청 자체를 끊어 pending 누적도 막는다(코덱스).
@@ -697,9 +727,9 @@ export function PartialEditModal({
   // 없으면 원본 URL 그대로. 업로드는 sha256 중복 재사용이라 재시도에도 파일이 늘지 않는다.
   // 업로드 후 생성이 최종 실패하면 캡처 파일 1개가 captures 에 남을 수 있다(잡 미연결) —
   // 롤백 없음은 수용(캡처는 Assets 에서 보이고 지울 수 있다, 코덱스 WARN 문서화).
-  const buildReference = async (): Promise<RefBits> => {
-    renderAll(items); // 잉크 검사·평면화 전에 최신 스트로크 보장(undo 직후 stale 캔버스 방지)
-    if (!items.length || !annotHasInk()) {
+  const buildReference = async (projectId?: string, extract?: RegionItem): Promise<RefBits> => {
+    if (!extract) renderAll(items); // 잉크 검사·평면화 전에 최신 스트로크 보장(undo 직후 stale 캔버스 방지)
+    if (!extract && !regions.length && (!items.length || !annotHasInk())) {
       return { file_path: asset!.file_path, thumbnail: asset!.thumbnail_path || undefined };
     }
     const annot = annotRef.current;
@@ -710,14 +740,16 @@ export function PartialEditModal({
     const fctx = flat.getContext("2d");
     if (!fctx) throw new Error("캔버스 생성 실패");
     fctx.drawImage(src.bmp, 0, 0, src.w, src.h);
-    fctx.drawImage(annot, 0, 0);
+    if (extract) drawItem(fctx, extract);
+    else fctx.drawImage(annot, 0, 0);
     const blob = await new Promise<Blob | null>((resolve) => flat.toBlob(resolve, "image/png"));
     if (!blob) throw new Error("주석 이미지 인코딩 실패");
-    return uploadFrame(blob);
+    return uploadFrame(blob, projectId);
   };
   // 주석 평면화 그림은 이 PC 설치 폴더(captures)에 저장한다(Jay 2026-09-29 옛 방식).
-  const uploadFrame = async (blob: Blob): Promise<RefBits> => {
-    const up = await api.uploadCapture(blob, { target_project_id: gen.project_id || undefined,
+  const uploadFrame = async (blob: Blob, projectId?: string): Promise<RefBits> => {
+    if (!stillOpen()) throw new Error("계정·작업 공간이 바뀌었습니다.");
+    const up = await api.uploadCapture(blob, { target_project_id: projectId,
       target_workspace_id: workspace.id || undefined });
     return {
       ...assetIdentity(up),
@@ -729,7 +761,7 @@ export function PartialEditModal({
   };
   // 영상 — 그린 프레임마다 그 장면 + 표시를 한 장으로 굽는다(시각 순). 그린 것이 없으면 지금 장면 한 장(옛 동작).
   //  획은 화면과 같은 그리기 함수로 따로 층에 다시 그려 얹는다(화면 = 전송본). 올리다 실패하면 앞서 올린 새 그림은 정리한다(요청 전이라 쓰인 적 없다).
-  const buildFrameRefs = async (): Promise<(RefBits & { timeSec: number })[]> => {
+  const buildFrameRefs = async (projectId?: string): Promise<(RefBits & { timeSec: number })[]> => {
     const list = sheets.length ? sheets : [{ timeSec: frameTime, items: [] as DrawItem[], blob: srcBlobRef.current, w: src!.w, h: src!.h }];
     const done: (RefBits & { timeSec: number })[] = [];
     try {
@@ -757,7 +789,7 @@ export function PartialEditModal({
           }
           if (!blob) throw new Error("주석 이미지 인코딩 실패");
         }
-        done.push({ ...(await uploadFrame(blob)), timeSec: sheet.timeSec });
+        done.push({ ...(await uploadFrame(blob, projectId)), timeSec: sheet.timeSec });
       }
     } catch (e) {
       for (const ref of done) if (ref.discardToken) api.discardCapture(ref.discardToken).catch(() => {});
@@ -766,14 +798,23 @@ export function PartialEditModal({
     return done;
   };
 
-  const submit = async () => {
-    if (!canSubmit || !src) return;
+  const submit = async (extract?: RegionItem) => {
+    if (!src || !(extract ? readyToSend && background && !uncertain : canSubmit)) return;
     const operation = captureOperationContext(workspace);
     setError("");
     setSubmitting(true);
-    let refBits: (RefBits & { timeSec: number })[];
+    let dest: ReturnType<typeof destination>;
+    let refBits: (RefBits & { timeSec: number })[] = [];
     try {
-      refBits = isVideo ? await buildFrameRefs() : [{ ...(await buildReference()), timeSec: 0 }];
+      dest = destination();
+    } catch (e) {
+      setSubmitting(false);
+      setError(String(e));
+      return;
+    }
+    try {
+      if (!uncertain) refBits = isVideo ? await buildFrameRefs(dest.project_id)
+        : [{ ...(await buildReference(dest.project_id, extract)), timeSec: 0 }];
     } catch (e) {
       if (mountedRef.current) {
         setSubmitting(false);
@@ -782,17 +823,15 @@ export function PartialEditModal({
       return;
     }
     if (!mountedRef.current) return;
-    if (!isOperationContextCurrent(operation) || !isOperationContextCurrent(openingContext.current) ||
-      openingWorkspace.current !== JSON.stringify([workspace.scope, workspace.id])) { setSubmitting(false); return; }
-    const body: GenerationCreateBody = {
+    if (!isOperationContextCurrent(operation) || !stillOpen()) { setSubmitting(false); return; }
+    const body: GenerationCreateBody = uncertain ?? {
       // 영상 편집 모델은 그림이 몇 초 장면인지 받는 칸이 없다 — 글로 알려 주고, 표시가 결과에 그려지지 않게 한다(10-28 시험과 같은 안내).
       prompt: isVideo
         ? `${prompt.trim()}\n${frameNote(refBits.map((ref) => ref.timeSec), extraRefs.length > 0)}`
-        : prompt.trim(),
+        : regionPrompt(ops, prompt, extract),
       model: m.model,
-      params: editParams,
-      project_id: gen.project_id || undefined,
-      folder_path: gen.folder_path || undefined,
+      params: extract ? { ...editParams, background: "transparent", output_format: "png" } : editParams,
+      ...dest,
       references: [
         ...(isVideo ? [{ file_path: asset!.file_path, type: "video", role: "video", source_gen_id: gen.id }] : []),
         ...refBits.map((ref) => ({
@@ -805,27 +844,43 @@ export function PartialEditModal({
           name: gen.source_name || undefined,
         })),
         // 레퍼런스 칸 — 그린 프레임 뒤에 칸 순서대로(같은 image_references 로 이어진다)
-        ...extraRefs.map((ref) => ({ ...assetIdentity(ref), file_path: ref.file_path, type: "image", role: "image_references",
+        ...extraRefs.map((ref) => ({ ...(canvasTarget ? assetIdentityForProject(ref, dest.project_id) : assetIdentity(ref)), file_path: ref.file_path, type: "image", role: "image_references",
           thumbnail: ref.thumb, name: ref.name })),
       ],
     };
-    // prepareCreate 클로저 = 제출 1회의 idempotency key. 답이 없을 때의 재전송은 전송 층(jsonFetch)이 같은 key·같은 헤더로
-    // 한 번 한다 — 여기서 또 부르면 최대 네 번 보냈고, 새 변경 id·토큰으로 나갔다(Jay 결정 2A, Codex D5).
-    const run = api.prepareCreate(body, workspace);
-    let created: Generation | null = null;
-    try {
-      created = await run();
-    } catch (e) {
-      // 확정 거절(400/422)만 방금 올린 신규 캡처를 정리한다 — 4xx 는 서버에 커밋된 적이 없다는 뜻.
-      // 네트워크 오류·5xx·타임아웃·408/409/429 는 커밋됐을 수 있어 절대 지우지 않는다(코덱스).
-      if (e instanceof HttpError && (e.status === 400 || e.status === 422)) {
-        for (const ref of refBits) if (ref.discardToken) api.discardCapture(ref.discardToken).catch(() => {});
-      }
-      if (mountedRef.current) {
+    const discardNew = () => {
+      for (const ref of refBits) if (ref.discardToken) api.discardCapture(ref.discardToken).catch(() => {});
+    };
+    let created: Generation;
+    if (canvasTarget && canvas) {
+      const result = await submitCanvasResult(canvasTarget, canvas, body, workspace, editLabel);
+      setUncertain(result.kind === "unknown" ? body : null);
+      if (result.kind !== "accepted") {
+        if (result.kind === "attached") flashMsg("앞서 보낸 수정 결과가 캔버스 노드에 붙었습니다.");
+        if (result.kind === "failed" && isOperationContextCurrent(operation)) discardNew();
+        if (result.kind === "failed" || result.kind === "unknown") setError(result.message);
         setSubmitting(false);
-        setError(`생성 요청 실패: ${String(e)}`);
+        return;
       }
-      return;
+      created = result.generation;
+    } else {
+      // prepareCreate 클로저 = 제출 1회의 idempotency key. 답이 없을 때의 재전송은 전송 층(jsonFetch)이 같은 key·같은 헤더로
+      // 한 번 한다 — 여기서 또 부르면 최대 네 번 보냈고, 새 변경 id·토큰으로 나갔다(Jay 결정 2A, Codex D5).
+      const run = api.prepareCreate(body, workspace);
+      try {
+        created = await run();
+      } catch (e) {
+        // 확정 거절(400/422)만 방금 올린 신규 캡처를 정리한다 — 4xx 는 서버에 커밋된 적이 없다는 뜻.
+        // 네트워크 오류·5xx·타임아웃·408/409/429 는 커밋됐을 수 있어 절대 지우지 않는다(코덱스).
+        if (e instanceof HttpError && (e.status === 400 || e.status === 422)) {
+          discardNew();
+        }
+        if (mountedRef.current) {
+          setSubmitting(false);
+          setError(`생성 요청 실패: ${String(e)}`);
+        }
+        return;
+      }
     }
     // 계보는 references 의 source_gen_id 가 이미 만든다(서버가 reference 엣지 기록). 별도 호출 없음.
     onQueued(created); // 카드가 생겼으면 unmount 여부와 무관하게 목록에 알린다
@@ -993,6 +1048,9 @@ export function PartialEditModal({
       } else if (plain && e.key === "Delete" && tool === "select" && draw.deleteSelected()) {
         e.preventDefault();
         e.stopPropagation();
+      } else if (!isVideo && plain && k === "m") {
+        e.stopPropagation();
+        setTool("region");
       } else if (plain && e.key.toLowerCase() === "v") {
         e.stopPropagation();
         setTool("select");
@@ -1014,7 +1072,7 @@ export function PartialEditModal({
     return () => window.removeEventListener("keydown", onKey, { capture: true });
     // 획·다시 목록·재생 상태가 바뀌면 새 값으로 다시 건다(되돌리기·다시·프레임 이동이 지금 값을 쓰게)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, items, redo, playing, videoDuration, tool, draw.selected]);
+  }, [stage, items, redo, playing, videoDuration, tool, draw.selected, isVideo]);
   // 닫을 수 없는 동안(제출 요청 중·감시 중)에도 Esc 는 이 창이 갖는다 — 뒤 화면으로 새지 않는다.
   // Esc 로는 창을 닫지 않는다(Jay 2026-10-28) — 그린 것·쓴 지시가 한 번에 날아가지 않게. 닫기는 X 나 생성으로만.
   //  Esc 는 이 창이 갖고(뒤 화면으로 새지 않게), 쓰던 글자 → 굵기 숫자 입력 → 열린 목록 → 색 창 → 고른 그림 순서로 하나씩만 닫는다.
@@ -1068,7 +1126,7 @@ export function PartialEditModal({
             {isVideo && sheets.length > 0 && <span className="partial-edit-count" title="그린 프레임">{sheets.length}</span>}
           </span>
           <span className="partial-edit-sub">
-            {isVideo ? "고칠 프레임마다 펜·도형으로 표시한 뒤 지시(여러 프레임 가능)" : "펜·도형으로 표시하고 지시"} — 그린 표시는 모델에게 그대로 보입니다
+            {isVideo ? "고칠 프레임마다 펜·도형으로 표시한 뒤 지시(여러 프레임 가능)" : "영역을 끌어 고르거나 펜·도형으로 표시하고 지시"} — 그린 표시는 모델에게 그대로 보입니다
           </span>
           {closable && (
             <button className="assets-x" onClick={onClose} title="닫기">
@@ -1133,6 +1191,18 @@ export function PartialEditModal({
               {stage === "draw" && <DrawTextInput draw={draw} />}
               {/* 선택 상자 — 선택 도구에서 고른 것을 감싼다(누름은 캔버스가 받는다) */}
               {stage === "draw" && <DrawSelectBox draw={draw} />}
+              {stage === "draw" && regions.map((r) => r.ops.length > 0 && (
+                <BesideRegion key={r.n} region={r} src={src}>
+                  <RegionChips ops={ops.filter((op) => op.n === r.n)} remove={removeOp} />
+                </BesideRegion>
+              ))}
+              {stage === "draw" && region && (
+                <BesideRegion key={region.n} region={region} src={src} panel>
+                  <RegionEditor background={background} canExtract={readyToSend && !uncertain}
+                    close={() => draw.setSelected([])} extract={() => void submit(region)}
+                    add={(action) => draw.updateRegion(region.n, [...region.ops, { ...action, id: ++nextOp.current }])} />
+                </BesideRegion>
+              )}
               {stage === "wait" && (
                 <div className="partial-edit-waitveil">
                   {waitStopped ? (
@@ -1230,7 +1300,7 @@ export function PartialEditModal({
                 </div>
                 </>)}
                 {/* 도구 — 한 판의 마지막 줄(edit/drawing/DrawDock — 코멘트 그림과 같은 줄) */}
-                {stage === "draw" && <DrawDock draw={draw} />}
+                {stage === "draw" && <DrawDock draw={draw} regions={!isVideo} />}
               </div>
             )}
             </div>
@@ -1273,6 +1343,7 @@ export function PartialEditModal({
                       </div>
                     </div>
                   )}
+                  {ops.length > 0 && <RegionChips ops={ops} remove={removeOp} />}
                   <div className="sl-prompt-row">
                     <EditRefPrompt
                       ariaLabel="수정 지시"
@@ -1295,7 +1366,7 @@ export function PartialEditModal({
                     <div className="sl-left">
                       <div className="sl-chip-wrap">
                         <button type="button" className={"sl-chip" + (menu === "model" ? " active" : "")} title="수정 모델" aria-label="수정 모델"
-                          aria-haspopup="listbox" aria-expanded={menu === "model"} disabled={submitting}
+                          aria-haspopup="listbox" aria-expanded={menu === "model"} disabled={submitting || !!uncertain}
                           onClick={() => { setFamPick(null); setMenu(menu === "model" ? null : "model"); }}>
                           {curFamily ? <ModelFamilyIcon family={curFamily} className="sl-chip-ic" /> : <span className="sl-dot" />}
                           <span className="sl-chip-label">{modelLabel(m.model)}</span>
@@ -1416,14 +1487,16 @@ export function PartialEditModal({
                         </div>
                       )}
                     </div>
+                    {ops.length > 0 && <span className="pe-region-count">{transparent && !background
+                      ? "배경 삭제는 Nano Banana 3 에서만" : `작업 ${ops.length}개 · 한 번 생성`}</span>}
                     <button
                       type="button"
                       className="sl-gen partial-edit-gen"
                       disabled={!canSubmit}
-                      onClick={submit}
+                      onClick={() => void submit()}
                       title={costKnown ? `${editLabel} — 예상 ${formatCredits(cost!)} 크레딧` : `${editLabel} — 견적 확인 안 됨`}
                     >
-                      {submitting ? "보내는 중" : stage === "load" ? "원본 받는 중" : "Generate"} <span className="sl-sparkle">✦</span>
+                      {submitting ? "보내는 중" : stage === "load" ? "원본 받는 중" : uncertain ? "접수 확인" : "Generate"} <span className="sl-sparkle">✦</span>
                       {costKnown ? <span className="sl-cost partial-edit-cost">{formatCredits(cost!)}</span>
                         : costLoading ? <span className="sl-cost loading partial-edit-cost">…</span> : null}
                     </button>

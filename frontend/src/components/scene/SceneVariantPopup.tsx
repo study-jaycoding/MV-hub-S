@@ -307,9 +307,9 @@ export function SceneVariantPopup({
           onImport={noop}
           onRestore={noop}
           dimDeleted={false}
-          onInfo={(target) => gen.onInfo?.(target)}
+          onInfo={(target) => gen.onInfo?.(target.kind === "generation" && card.kind === "generation" ? { ...target, sceneId, cardId: card.id } : target)}
           // '마지막으로 본'은 이 카드 묶음에 남긴다 — 목록(방향키 이동)의 항목은 대상의 씬·카드를 물려받는다(MediaPreview).
-          onPreview={(target) => gen.onPreview?.({ ...target, sceneId, cardId: card.id })}
+          onPreview={(target) => gen.onPreview?.({ ...target, sceneId, cardId: card.id, viewOnlyCard: card.kind !== "generation" })}
         />
         )}
         {selected.length > 0 && (

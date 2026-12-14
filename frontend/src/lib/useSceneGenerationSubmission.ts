@@ -10,7 +10,7 @@ import { t } from "./i18n";
 import type { Generation, ModelParam, WorkspaceContext } from "../types";
 import { listScenes, variantIds, type Scene, type SceneModelCfg } from "./scenes";
 import { resolvePortEdges, type SceneGenerationRun } from "./sceneEdges";
-import { buildSceneGenerationJobInput, type SceneGenerationJobInput } from "./sceneGenerationInputs";
+import { buildSceneGenerationJobInput, sceneAssignmentParams, type SceneGenerationJobInput } from "./sceneGenerationInputs";
 import { acquireSceneGeneration, executeSceneGenerationBatch } from "./sceneGenerationSubmission";
 import { buildSpotlightCreateBody, referenceImageSizeError } from "./spotlightSubmit";
 import { isVideoVoiceModel, videoVoiceInputRef, videoVoiceReferenceError, type VideoCostContext } from "./spotlightPromptConfig";
@@ -251,9 +251,6 @@ export function useSceneGenerationSubmission({
         try {
           await ensureModelParams(j.model);
           const tunable = genParamsCacheRef.current[j.model] || [];
-          const assignmentProjectId = j.assignment?.projectId ?? projectId;
-          const assignmentFolderPath = j.assignment?.folderPath ?? folderPath;
-          const assignmentTags = j.assignment?.tags || [];
           const costContext = await videoCostContext(j.model, j.refs);
           const { body, error } = buildSpotlightCreateBody({
             text: j.text,
@@ -263,12 +260,7 @@ export function useSceneGenerationSubmission({
             displayPrompt: j.text,
             model: j.model,
             optionValues: j.params,
-            tags: assignmentTags,
-            assetDestinations: j.assignment?.assetDestinations,
-            assignmentError: j.assignment?.error,
-            armedAutoTags: [...armedAutoTags],
-            activeProjectId: assignmentProjectId,
-            folderPath: assignmentFolderPath,
+            ...sceneAssignmentParams(j.assignment, projectId, folderPath, armedAutoTags),
             costContext,
           });
           // 이미지가 너무 작으면(Kling 300px·Wan 240px 미만) 힉스필드가 사유 없이 실패한다 — 같은 거절 길로 이유를 알린다.

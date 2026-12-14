@@ -70,6 +70,8 @@ export function CardMenu({ x, y, title, note, rows, onClose, onBlocked }: {
 }
 
 export interface GenerationMenuState {
+  sceneId?: string;
+  cardId?: string;
   gen: Generation;
   group: Generation[]; // 다빈치로 보낼 묶음 — 고른 묶음에 든 카드면 그 묶음, 아니면 그 카드 하나
   x: number;
@@ -85,13 +87,13 @@ export function GenerationCardMenu({ menu, onClose, onPreview, onInfo, onResolve
   onResolve?: (gens: Generation[]) => void;
 }) {
   const t = useT();
-  const { gen, group, x, y } = menu;
+  const { gen, group, x, y, ...canvas } = menu;
   const asset = gen.assets?.[0];
   const noFile = asset ? undefined : t("원본 파일이 없습니다");
   const rows: CardMenuRow[] = [
     { key: "preview", label: t("크게 보기"), icon: CARD_MENU_ICON.open, blocked: noFile,
-      run: () => asset && onPreview({ url: asset.file_path, type: asset.type, name: gen.prompt.slice(0, 50) || t("(제목 없음)"), genId: gen.id, thumb: thumbOf(gen, 512) }) },
-    { key: "info", label: t("정보"), icon: CARD_MENU_ICON.info, run: () => onInfo({ kind: "generation", gen, x, y }) },
+      run: () => asset && onPreview({ url: asset.file_path, type: asset.type, name: gen.prompt.slice(0, 50) || t("(제목 없음)"), genId: gen.id, thumb: thumbOf(gen, 512), ...canvas }) },
+    { key: "info", label: t("정보"), icon: CARD_MENU_ICON.info, run: () => onInfo({ kind: "generation", gen, x, y, ...canvas }) },
     { key: "download", label: t("다운로드"), icon: CARD_MENU_ICON.download, blocked: noFile,
       run: () => { if (asset) void downloadGeneration(asset.file_path, gen.id, downloadName(gen, asset.type)); } },
   ];

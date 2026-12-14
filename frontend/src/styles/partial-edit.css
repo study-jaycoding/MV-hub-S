@@ -420,3 +420,60 @@
 .upscale-hint { font-size: 12px; color: var(--muted, #8b93a3); min-width: 0; }
 .upscale-hint.warn { color: #f0b35a; }
 .upscale-gen { flex: none; }
+
+/* 영역 작업 — 그림 위 이름표와 프롬프트의 칩은 같은 내용이다. */
+.pe-region-float {
+  position: absolute; z-index: 3; width: max-content; max-width: min(260px, 100% - 8px);
+  max-height: calc(100% - 8px); overflow: auto; pointer-events: none;
+}
+.pe-region-float.panel { z-index: 4; width: 242px; pointer-events: auto; border-radius: 12px; box-shadow: 0 5px 20px #0006; }
+.pe-region-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.pe-prompt .pe-region-chips { padding: 8px 10px 0; max-height: 104px; overflow: auto; }
+.pe-region-float .pe-region-chips { flex-direction: column; align-items: flex-start; }
+.pe-region-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 5px 4px 9px; max-width: 100%; box-sizing: border-box;
+  border-radius: 7px; background: #24262a; border: 1px solid #ffffff30; color: white; font-weight: 600; font-size: 13px;
+}
+.pe-region-chip.red { background: #c5352b; }
+.pe-region-chip > span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.pe-region-chip button {
+  display: grid; place-items: center; padding: 2px; background: transparent; border: none; color: inherit;
+  pointer-events: auto; cursor: pointer; opacity: .8;
+}
+.pe-region-chip button:hover { opacity: 1; background: #ffffff20; }
+.pe-region-chip svg { width: 14px; height: 14px; flex: none; }
+.pe-region-chip i, .pe-region-row i { width: 14px; height: 14px; border-radius: 4px; border: 1px solid #ffffff60; flex: none; }
+.pe-region-count { font-size: 12px; font-weight: 700; color: var(--accent); margin: 0 8px; }
+.pe-region-tools, .pe-region-row { display: flex; align-items: center; gap: 6px; }
+.pe-region-tools button, .pe-region-form button {
+  background: #292b2f; color: #f7f7f8; font-size: 13px; font-weight: 600; padding: 8px;
+  border: 1px solid #ffffff24; border-radius: 9px; cursor: pointer;
+}
+.pe-region-tools button { display: grid; place-items: center; flex: 1; }
+.pe-region-tools svg { height: 18px; width: 18px; stroke: currentColor; fill: none; stroke-width: 2; }
+.pe-region-tools button[aria-pressed=true], .pe-region-row button:last-child { background: white; color: #131416; }
+.pe-region-tools button:disabled, .pe-region-form button:disabled { opacity: .55; cursor: default; }
+.pe-region-float button:hover:enabled { border-color: var(--accent); }
+.pe-region-form {
+  background: #25272a; border: 1px solid #ffffff24; border-radius: 12px; padding: 10px; color: #d0d3d9;
+  display: flex; flex-direction: column; gap: 8px; margin-top: 6px;
+}
+.pe-region-row input {
+  flex: 1; min-width: 0; padding: 8px; font: inherit; font-size: 13px; background: #191a1e;
+  color: white; border: 1px solid #ffffff24; border-radius: 7px;
+}
+.pe-region-sv {
+  position: relative; height: 90px; border-radius: 7px; touch-action: none; cursor: crosshair;
+  background-image: linear-gradient(transparent, black), linear-gradient(to right, white, transparent);
+}
+.pe-region-sv i {
+  position: absolute; width: 11px; height: 11px; border: 2px solid white; border-radius: 4px;
+  box-shadow: 0 1px 4px #0008; transform: translate(-50%, -50%); pointer-events: none;
+}
+.pe-region-form input[type=range] {
+  appearance: none; height: 9px; border-radius: 6px; cursor: pointer; margin: 4px 0;
+  background: linear-gradient(to right, red, yellow, lime, cyan, blue, magenta, red);
+}
+.pe-region-form input[type=range]::-webkit-slider-thumb {
+  appearance: none; width: 15px; height: 15px; border: 2px solid white; border-radius: 50%; box-shadow: 0 1px 4px #0006;
+}

@@ -628,7 +628,7 @@ interface Props {
   ) => Promise<boolean>;
   onOpenComments?: (g: Generation) => void; // C → 공유 코멘트 스레드 패널 열기(생성탭 카드와 동일)
   onOpenFolder?: (g: Generation) => void; // 폴더 이름표가 붙은 생성 카드의 우클릭 → 그 폴더의 '폴더 보기' 창(App)
-  onItemMenu?: (g: Generation, x: number, y: number) => void; // 이름표 없는 생성 카드(더 들어갈 곳 없음)의 우클릭 → 메뉴(App, Jay 12-14)
+  onItemMenu?: (g: Generation, x: number, y: number, sceneId: string, cardId: string) => void; // 이름표 없는 생성 카드(더 들어갈 곳 없음)의 우클릭 → 메뉴(App, Jay 12-14)
   // ── '생성 결과' 창(라이브러리와 같은 격자·툴바, Jay 2026-10-07) ──
   libraryView?: { scale: number; layout: "grid" | "list"; groupByDate: boolean; masonry?: boolean }; // 카드 크기·레이아웃·날짜 구분·Layout(라이브러리와 공유하는 보기 설정)
   renderVariantToolbar?: (count: number) => ReactNode; // 창의 툴바 — 라이브러리 툴바를 이 창의 건수로
@@ -1871,8 +1871,8 @@ export function SceneBoard({
   }, []);
   const onItemMenuRef = useRef(onItemMenu);
   onItemMenuRef.current = onItemMenu;
-  const onNodeItemMenu = useCallback((g: Generation, x: number, y: number, button: number) => {
-    if (!contextMenuCovered(button)) onItemMenuRef.current?.(g, x, y);
+  const onNodeItemMenu = useCallback((g: Generation, x: number, y: number, button: number, cardId: string) => {
+    if (!contextMenuCovered(button)) onItemMenuRef.current?.(g, x, y, cardsSceneIdRef.current, cardId);
   }, []);
   // 미리보기 핸들러 — 카드별로 '안정 참조'를 캐시한다(같은 card.id → 같은 함수). HistoryBoardNode memo 를
   //  안 깨서 드래그·선택 중 전 노드 재렌더를 막고, 동시에 '렌더된 그 카드'(card.id)로 정확히 조회한다
@@ -1902,12 +1902,12 @@ export function SceneBoard({
                 genId: id,
                 thumb: thumbOf(gen), // 노드가 띄우는 것과 같은 URL(HistoryBoardNode)
                 // '마지막으로 본' 표시를 남길 묶음 — card_id 는 씬 간 유일하지 않아 씬과 짝으로 보낸다.
-                sceneId: sceneIdRef.current,
+                sceneId: cardsSceneIdRef.current,
                 cardId,
               });
           }
         }
-        const ctx = { sceneId: sceneIdRef.current, cardId };
+        const ctx = { sceneId: cardsSceneIdRef.current, cardId, viewOnlyCard: !!card && card.kind !== "generation" };
         if (items.length > 1) {
           const index = Math.max(0, items.findIndex((it) => it.genId === target.genId));
           op({ ...target, ...ctx, items, index });
@@ -4838,7 +4838,8 @@ export function SceneBoard({
         const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
         const g = generationForCard(gc, gid ? ownEntry(genData, gid) : undefined);
         const a = g?.assets?.[0];
-        if (g && a) items.push({ url: a.file_path, type: a.type, name: g.prompt?.slice(0, 50) || "결과", genId: g.id, thumb: thumbOf(g) });
+        if (g && a) items.push({ url: a.file_path, type: a.type, name: g.prompt?.slice(0, 50) || "결과", genId: g.id, thumb: thumbOf(g),
+          ...(gc?.kind === "generation" ? { sceneId: cardsSceneId, cardId: gc.id } : {}) });
       };
       if (li.kind === "generation") for (const id of li.generationCardIds) pushGen(cardById(id));
       else if (li.kind === "reference")
@@ -4853,14 +4854,14 @@ export function SceneBoard({
             if (url) items.push({ url, type: refMediaType(r), name: r.name || "레퍼런스" });
           }
         }
-      if (items.length) onPreview?.({ ...items[0], items, index: 0 });
+      if (items.length) onPreview?.({ ...items[0], sceneId: undefined, cardId: undefined, items, index: 0 });
       return;
     }
     if (card.kind === "generation" && card.genId) {
       const g = generationForCard(card, ownEntry(genData, card.genId));
       const a = g?.assets?.[0];
       if (!g || String(g.status) !== "done") return;
-      if (what === "info") onInfo?.({ kind: "generation", gen: g, x: clientX, y: clientY });
+      if (what === "info") onInfo?.({ kind: "generation", gen: g, x: clientX, y: clientY, sceneId: cardsSceneId, cardId: card.id });
       else if (a) getNodePreview(card.id)({ url: a.file_path, type: a.type, name: g.prompt.slice(0, 50), genId: g.id });
     } else if (card.kind === "reference" && what === "preview") {
       const r = card.refs?.[0];
@@ -5496,6 +5497,7 @@ export function SceneBoard({
                   flushPending={cardFns.flushPending} onResizeDown={onResizeDown} onHeight={onMemoHeight} />
               ) : (
                 <GenerationCard
+                  sceneId={cardsSceneId}
                   card={inner}
                   sel={sel}
                   g={g}
@@ -6082,6 +6084,7 @@ export function SceneBoard({
                   missingIds={missingIds} cardWidth={widthOf(card)} workspaceId={refWorkspaceId} getNodePreview={getNodePreview} />
               ) : card.kind === "generation" ? (
                 <GenerationCard
+                  sceneId={cardsSceneId}
                   mode="read"
                   card={card}
                   g={g}
@@ -6540,7 +6543,7 @@ export function SceneBoard({
           total={variantView.total}
           generations={variantView.shown}
           dimIds={variantView.dimIds}
-          sceneId={scene.id}
+          sceneId={cardsSceneId}
           viewedGenId={genViews.card[cardMenu] || null}
           disabledIds={disabledIds}
           projects={projects || []}

@@ -615,7 +615,7 @@ export interface CommentDrawingView {
 
 // 중간클릭 정보 팝업 대상 (generation 카드 또는 Assets 파일)
 export type InfoTarget =
-  | { kind: "generation"; gen: Generation; x: number; y: number }
+  | { kind: "generation"; gen: Generation; x: number; y: number; sceneId?: string; cardId?: string }
   | { kind: "file"; project: string; node: AssetNode; meta?: AssetMeta; x: number; y: number };
 
 // 카드 아래 변 가운데에 붙이는 표(폴더 창의 '방금 누른 카드' 자리) — 편집 탭이 타임라인에 넣은 카드를 알린다("V1 - 선택 카드").
@@ -652,6 +652,7 @@ export interface PreviewTarget {
   assetPath?: string; // PreviewItem 과 같은 뜻
   // 같은 목록(그리드/폴더)의 이미지·영상 — 있으면 ←/→ 방향키로 이전·다음 이동(생성·에셋 공통).
   items?: PreviewItem[];
+  viewOnlyCard?: boolean; // Comfy 등 생성 결과를 쌓지 않는 카드도 마지막으로 본 자리는 기록한다
   index?: number; // items 내 현재 위치
   drawing?: CommentDrawingView; // 열자마자 겹쳐 볼 코멘트 그림(떠 있는 코멘트 창에서 그림을 눌러 연 경우)
 }
