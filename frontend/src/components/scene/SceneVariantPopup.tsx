@@ -77,6 +77,8 @@ export function SceneVariantPopup({
     onOpenComments?: (g: Generation) => void;
     onRegenerate?: (g: Generation) => void;
     onPreview?: (t: PreviewTarget) => void;
+    // 카드 우클릭 = 앱 메뉴(폴더 창과 같은 부품, Jay 12-14) — 생성 카드면 연 노드를 싣는다. group = 다빈치로 보낼 묶음
+    onItemMenu?: (g: Generation, x: number, y: number, sceneId: string | undefined, cardId: string | undefined, group: Generation[]) => void;
     onSetTags?: (g: Generation, next: string[]) => void;
     onSetAutoTags?: (g: Generation, next: string[]) => void;
     onWorkspaceCommand?: (
@@ -310,6 +312,11 @@ export function SceneVariantPopup({
           onInfo={(target) => gen.onInfo?.(target.kind === "generation" && card.kind === "generation" ? { ...target, sceneId, cardId: card.id } : target)}
           // '마지막으로 본'은 이 카드 묶음에 남긴다 — 목록(방향키 이동)의 항목은 대상의 씬·카드를 물려받는다(MediaPreview).
           onPreview={(target) => gen.onPreview?.({ ...target, sceneId, cardId: card.id, viewOnlyCard: card.kind !== "generation" })}
+          onItemMenu={gen.onItemMenu ? (g, x, y) => {
+            const node = card.kind === "generation"; // 결과를 쌓지 않는 카드는 노드 문맥 없이(위 onInfo 와 같다)
+            gen.onItemMenu?.(g, x, y, node ? sceneId : undefined, node ? card.id : undefined,
+              selected.length > 1 && ui.selectedIds.has(g.id) ? selected : [g]);
+          } : undefined}
         />
         )}
         {selected.length > 0 && (

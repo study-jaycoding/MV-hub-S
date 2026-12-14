@@ -2782,8 +2782,8 @@ export default function App() {
   // 더 들어갈 곳 없는 생성 카드의 우클릭 메뉴 — 격자는 고른 묶음에 든 카드면 그 묶음을 다빈치로 보낸다(선택 막대의 ◆ 와 같다), 캔버스 노드는 그 카드만
   const openLibraryGenMenu = (g: Generation, x: number, y: number) =>
     setGenMenu({ gen: g, group: selected.has(g.id) && selectedGenerations.length > 1 ? selectedGenerations : [g], x, y });
-  const openCanvasGenMenu = (g: Generation, x: number, y: number, sceneId: string, cardId: string) =>
-    setGenMenu({ gen: g, group: [g], x, y, sceneId, cardId });
+  const openCanvasGenMenu = (g: Generation, x: number, y: number, sceneId?: string, cardId?: string, group?: Generation[]) =>
+    setGenMenu({ gen: g, group: group ?? [g], x, y, sceneId, cardId });
 
   // 라이브러리 격자 — 라이브러리 탭 본문과 캔버스 '폴더 보기' 창이 같은 요소를 쓴다(동시에 마운트되지 않음).
   const thumbnailGrid = (

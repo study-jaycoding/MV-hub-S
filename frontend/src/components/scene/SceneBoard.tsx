@@ -628,7 +628,7 @@ interface Props {
   ) => Promise<boolean>;
   onOpenComments?: (g: Generation) => void; // C → 공유 코멘트 스레드 패널 열기(생성탭 카드와 동일)
   onOpenFolder?: (g: Generation) => void; // 폴더 이름표가 붙은 생성 카드의 우클릭 → 그 폴더의 '폴더 보기' 창(App)
-  onItemMenu?: (g: Generation, x: number, y: number, sceneId: string, cardId: string) => void; // 이름표 없는 생성 카드(더 들어갈 곳 없음)의 우클릭 → 메뉴(App, Jay 12-14)
+  onItemMenu?: (g: Generation, x: number, y: number, sceneId?: string, cardId?: string, group?: Generation[]) => void; // 이름표 없는 생성 카드(더 들어갈 곳 없음)·'생성 결과' 창 카드의 우클릭 → 메뉴(App, Jay 12-14)
   // ── '생성 결과' 창(라이브러리와 같은 격자·툴바, Jay 2026-10-07) ──
   libraryView?: { scale: number; layout: "grid" | "list"; groupByDate: boolean; masonry?: boolean }; // 카드 크기·레이아웃·날짜 구분·Layout(라이브러리와 공유하는 보기 설정)
   renderVariantToolbar?: (count: number) => ReactNode; // 창의 툴바 — 라이브러리 툴바를 이 창의 건수로
@@ -6570,6 +6570,7 @@ export function SceneBoard({
             onOpenComments,
             onRegenerate,
             onPreview,
+            onItemMenu,
             onSetTags: onSetTags ? applyCardTags : undefined,
             onSetAutoTags: onSetAutoTags ? applyCardAutoTags : undefined,
             onWorkspaceCommand: variantWorkspace,
