@@ -115,6 +115,7 @@ it("추출은 선택 영역 하나만 즉시 한 번 굽고 다른 표시·글·
   await act(async () => button(".pe-region-form button:nth-child(2)").click());
   expect(api.prepareCreate).toHaveBeenCalledTimes(1);
   expect(draw.strokeRect.mock.calls).toEqual([[200, 100, 80, 60]]);
+  expect(body()).not.toHaveProperty("display_prompt");
   expect(body()).toMatchObject({ prompt: `${intro}\n2번 상자 안의 대상만 원래 모습 그대로 남기고 나머지는 모두 투명하게`,
     params: { background: "transparent", output_format: "png" } });
   expect(host.textContent).toContain("작업 1개");

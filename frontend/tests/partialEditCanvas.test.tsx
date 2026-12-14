@@ -245,7 +245,7 @@ it("크게 보기 → 수정 → 보낼 때 연결된 SET을 캡처와 본문에
   expect(api.prepareCreate).not.toHaveBeenCalled();
 });
 
-it("이미지 영역 수정은 모델 안내를 유지하고 기록에는 영역 작업과 전체 지시만 보낸다", async () => {
+it("이미지 영역 수정은 재사용할 안내와 지시를 prompt에만 보낸다", async () => {
   const { ops } = makeCanvas();
   await open(ops);
   await click('.pe-dock [aria-label="영역"]');
@@ -262,8 +262,9 @@ it("이미지 영역 수정은 모델 안내를 유지하고 기록에는 영역
   await click('[aria-label="작업 추가"]');
   await generate();
   const intro = "그림의 빨간 점선 상자와 번호는 위치 표시다. 표시한 상자 안만 아래처럼 고치고, 상자·번호는 결과에 그리지 마라.";
-  const display = "1번 상자: 문을 파랗게\n색 수정";
-  expect(vi.mocked(ops.submit).mock.calls[0][1]).toMatchObject({ prompt: intro + "\n" + display, display_prompt: display });
+  const body = vi.mocked(ops.submit).mock.calls[0][1];
+  expect(body.prompt).toBe(intro + "\n1번 상자: 문을 파랗게\n색 수정");
+  expect(body).not.toHaveProperty("display_prompt");
 });
 
 it("라이브러리 SET이 없으면 원본 폴더 유지, 접수 불명 → 확인 실패 → 같은 자리 표·같은 본문으로만 확인", async () => {
@@ -356,8 +357,10 @@ it("영상 수정은 영역 도구 없이 SET 프로젝트에 참조와 프레�
   await generate();
   expect(api.uploadReferenceFiles).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ target_project_id: "dest" }));
   expect(api.uploadCapture).toHaveBeenCalledWith(expect.any(Blob), expect.objectContaining({ target_project_id: "dest" }));
-  expect(vi.mocked(ops.submit).mock.calls[0][1]).toMatchObject({ project_id: "dest", folder_path: "result",
-    edit_source_gen_id: gen.id, display_prompt: "영상 수정",
+  const body = vi.mocked(ops.submit).mock.calls[0][1];
+  expect(body).not.toHaveProperty("display_prompt");
+  expect(body).toMatchObject({ project_id: "dest", folder_path: "result", edit_source_gen_id: gen.id,
+    prompt: "영상 수정\n첫 번째 참고 이미지는 원본 영상 0.000초 장면에 고칠 곳을 표시한 그림입니다. 표시(선·도형)는 결과 영상에 넣지 마세요.",
     references: [{ role: "video" }, { role: "image_references" }, { target_project_id: "dest" }] });
 });
 

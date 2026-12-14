@@ -956,6 +956,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `compare/CompareGenerationColumn.tsx`(103줄) | 서랍 칸 조각 — 프롬프트 칠하기(`renderPrompt`)·참고 그림 단추(`CompareRefButtons`) | 〃 |
 | `compare/CompareSourceLightbox.tsx`(29줄) | 비교 모달 위 원본 라이트박스 | 〃 |
 | `edit/EditHistoryPanel.tsx` | 수정 기록·날짜/분기 정렬·보낸 그림·비교 선택 | `EditHistoryPanel` |
+| `edit/editPromptNotes.ts` | 영역·영상 수정 안내 생성과 기록 칸에서만 안내를 빼는 표시 처리 | `REGION_INTRO`·`frameNote`·`editHistoryPrompt` |
 | `edit/PartialEditModal.tsx`(966줄) | 부분 수정 캔버스(펜·도형·마스크·A/B). 그리기 입력·도구 캡슐은 `edit/drawing/*` 를 쓴다 | `PartialEditModal` |
 | `edit/RegionEditor.tsx` | 이미지 수정 영역 창·이름표·칩·지시문 조립 | `RegionEditor`·`RegionChips`·`regionPrompt` (`tests/partialEditRegion.test.tsx`) |
 | `edit/drawing/strokes.ts` | 그리기 획 형식·그리기 함수(수정 창·코멘트 그림 공용) + 코멘트 그림 '획 목록 v1' 정규화·해시(서버 `services/comment_strokes.py` 와 같은 바이트 — `tests/drawingStrokes.test.ts` 가 서버 값으로 고정) | `drawItem`·`renderStrokes`·`toStrokesV1`·`drawingHash` |

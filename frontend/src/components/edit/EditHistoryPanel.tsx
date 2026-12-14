@@ -14,6 +14,7 @@ import type { EditHistory, Generation } from "../../types";
 import { AssetSortMenu } from "../assets/AssetSortMenu";
 import { CloseIcon, CompareIcon } from "../common/ViewIcons";
 import { GenerationPending } from "../generation/GenerationPending";
+import { editHistoryPrompt } from "./editPromptNotes";
 
 type Version = EditHistory["versions"][number];
 type Order = "date" | "branch";
@@ -131,7 +132,7 @@ export function EditHistoryPanel({ source, refresh, context, onCompare }: {
           const parent = gen.parent_gen_id && numbers.get(gen.parent_gen_id);
           const from = parent ? `v${parent}에서 고침` : gen.parent_hidden ? "이전 판을 볼 수 없음"
             : history && gen.parent_gen_id ? "이전 판에서 고침" : "";
-          const prompt = gen.display_prompt || gen.prompt;
+          const prompt = gen.display_prompt || editHistoryPrompt(gen.prompt);
           const thumb = thumbOf(gen, 512);
           return (
             <div key={gen.id} className="pe-version" style={{ marginLeft: Math.min(depth, 6) * 12 }}>

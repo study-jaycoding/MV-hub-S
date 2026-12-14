@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { TOOL_ICONS } from "./drawing/DrawDock";
 import type { RegionAction, RegionItem } from "./drawing/strokes";
 import { CloseIcon } from "../common/ViewIcons";
+import { REGION_INTRO } from "./editPromptNotes";
 
 type Operation = RegionAction & { id: number; n: number };
 
@@ -10,8 +11,7 @@ export function regionOperations(regions: RegionItem[]): Operation[] {
 }
 
 export function regionPrompt(ops: Operation[], prompt: string, extract?: RegionItem) {
-  const intro = "그림의 빨간 점선 상자와 번호는 위치 표시다. 표시한 상자 안만 아래처럼 고치고, 상자·번호는 결과에 그리지 마라.";
-  if (extract) return `${intro}\n${extract.n}번 상자 안의 대상만 원래 모습 그대로 남기고 나머지는 모두 투명하게`;
+  if (extract) return `${REGION_INTRO}\n${extract.n}번 상자 안의 대상만 원래 모습 그대로 남기고 나머지는 모두 투명하게`;
   if (!ops.length) return prompt.trim();
   const lines = ops.map((op) => {
     const name = `${op.n}번 상자`;
@@ -22,7 +22,7 @@ export function regionPrompt(ops: Operation[], prompt: string, extract?: RegionI
       case "bg_remove": return `${name} 안의 대상만 남기고 배경을 투명하게`;
     }
   });
-  return [intro, ...lines, prompt.trim()].filter(Boolean).join("\n");
+  return [REGION_INTRO, ...lines, prompt.trim()].filter(Boolean).join("\n");
 }
 
 export function RegionChips({ ops, remove }: { ops: Operation[]; remove: (op: Operation) => void }) {

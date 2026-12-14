@@ -5,8 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../src/api";
 import { captureOperationContext, invalidateOperationContext } from "../src/app/operationContext";
 import { EditHistoryPanel } from "../src/components/edit/EditHistoryPanel";
+import { frameNote, REGION_INTRO } from "../src/components/edit/editPromptNotes";
+import { serialize } from "../src/lib/promptEditor";
 import { APP_EVENTS, dispatchAppEvent } from "../src/lib/appEvents";
 import type { EditHistory, Generation } from "../src/types";
+import { installPromptBoundaryMocks, mountPrompt, required, settle } from "./seedanceRenderHarness";
 
 const gen = (id: string, parent_gen_id?: string) => ({
   id, parent_gen_id, status: "done", prompt: "지시 " + id, created_at: "2026-12-14 12:34:00",
@@ -119,4 +122,55 @@ it("서버 원본 안내와 한 판 안내, 계정 전환 뒤 늦게 온 응답 
   expect(api.editHistory).toHaveBeenCalledTimes(3);
   expect(host.textContent).toContain("이 PC에 원본이 없어");
   expect(host.textContent).not.toContain("지시 d");
+});
+
+const single = frameNote([0.5], false);
+const multiple = frameNote([0.5, 1.5], false);
+const region = REGION_INTRO + "\n1번 상자: 문을 파랗게\n색 수정";
+
+it("기록 칸에서만 첫 영역 안내와 끝 프레임 안내를 빼고 옛 표시 글과 일반 지시는 보존한다", async () => {
+  const plain = "안내가 아닌 글\n" + REGION_INTRO + "\n그대로";
+  vi.mocked(api.editHistory).mockResolvedValueOnce({ ...data, versions: [
+    { ...gen("a"), prompt: region },
+    { ...gen("b"), prompt: "영상 수정\n" + single },
+    { ...gen("c"), prompt: "장면 수정\n첫 줄 유지\n" + multiple },
+    { ...gen("d"), prompt: "그림 수정\n" + frameNote([0.5], true) },
+    { ...gen("e"), prompt: plain },
+    { ...gen("f"), prompt: region, display_prompt: "옛 표시 글" },
+    { ...gen("g"), prompt: "\n" + single },
+    { ...gen("h"), prompt: "끝 문장도 유지\n예시: " + single },
+  ] });
+  await render();
+  expect([...host.querySelectorAll(".pe-version-prompt")].map(node => node.textContent)).toEqual([
+    "1번 상자: 문을 파랗게\n색 수정", "영상 수정", "장면 수정\n첫 줄 유지", "그림 수정",
+    plain, "옛 표시 글", "\n" + single, "끝 문장도 유지\n예시: " + single,
+  ]);
+});
+
+it("수정 결과를 재사용하면 입력바에 모델 안내와 참고 그림이 함께 돌아온다", async () => {
+  vi.resetModules();
+  localStorage.clear();
+  const boundary = installPromptBoundaryMocks();
+  const view = await mountPrompt();
+  try {
+    for (const video of [false, true]) {
+      const prompt = video ? "영상 수정\n" + single : region;
+      const result = { ...gen(video ? "clip" : "image"), prompt, params: {}, tags: [],
+        model: video ? "seedance_2_5" : "nano_banana_flash",
+        assets: [{ type: video ? "video" : "image", file_path: video ? "/out.mp4" : "/out.png" }],
+        references: [
+          ...(video ? [{ type: "video", file_path: "/input.mp4", role: "video" }] : []),
+          { type: "image", file_path: "/frame.png", role: video ? "image_references" : "@Image1" },
+        ] };
+      boundary.api.getGeneration.mockResolvedValueOnce(result);
+      act(() => dispatchAppEvent(APP_EVENTS.reusePrompt, result.id));
+      await settle();
+      const editor = required(view.container, '[contenteditable="true"]');
+      expect(serialize(editor).text).toBe(prompt);
+      expect(view.container.querySelectorAll(".sl-reftray-item")).toHaveLength(result.references.length);
+    }
+    expect(boundary.fetch).not.toHaveBeenCalled();
+  } finally {
+    view.dispose();
+  }
 });

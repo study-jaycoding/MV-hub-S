@@ -15,6 +15,7 @@
 //  · 폴링 2초 재귀 setTimeout + runToken, 180초 후에도 실패 처리하지 않고 '오래 걸림' 안내만
 //  · 결과 = 전체 이미지 표시(원본 비교 꾹) — 카드는 라이브러리에 그대로 남는다
 import { EditHistoryPanel } from "./EditHistoryPanel";
+import { frameNote } from "./editPromptNotes";
 import { isTopLayer, useModalFocus } from "../../lib/keyGate";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -100,15 +101,6 @@ type RefBits = AssetReferenceIdentity & { file_path: string; thumbnail?: string;
 // 영상 그림 장 — 그린 프레임(24fps 칸 = key)마다 하나. 그 장면 PNG(작업 해상도)와 획을 쥔다. 지금 칸의 획은 그리기 입력이 쥔다.
 interface FrameSheet { key: number; timeSec: number; items: DrawItem[]; blob: Blob; url: string; w: number; h: number }
 const frameOf = (time: number) => Math.round(time * EDIT_FPS);
-const ORDINALS = ["첫", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열"];
-const ordinal = (n: number) => (n <= ORDINALS.length ? `${ORDINALS[n - 1]} 번째` : `${n}번째`);
-// 지시문 끝 시각 안내 — 편집 모델엔 그림이 몇 초 장면인지 받는 칸이 없다(10-28 시험 · 여러 장은 11-09 유료 시험과 같은 꼴)
-function frameNote(times: number[], hasExtra: boolean) {
-  const at = times.length === 1
-    ? `${hasExtra ? "첫 번째 참고 이미지" : "참고 이미지"}는 원본 영상 ${times[0].toFixed(3)}초`
-    : times.map((t, i) => (i === 0 ? `첫 번째 참고 이미지는 원본 영상 ${t.toFixed(3)}초` : `${ordinal(i + 1)}는 ${t.toFixed(3)}초`)).join(", ");
-  return `${at} 장면에 고칠 곳을 표시한 그림입니다. 표시(선·도형)는 결과 영상에 넣지 마세요.`;
-}
 const modelLabel = (id: string) => MODEL_LABELS[id] ?? id;
 // Kling 3.0 Omni Edit 의 품질(mode)은 해상도다 — 힉스필드 웹처럼 해상도로 보인다. 보내는 값은 std·pro·4k 그대로(Jay 2026-10-28).
 //  pro=1920×1080·4k=3840×2160 은 생성 실측, std=720p 는 웹 코드 표기.
@@ -827,17 +819,12 @@ export function PartialEditModal({
     }
     if (!mountedRef.current) return;
     if (!isOperationContextCurrent(operation) || !stillOpen()) { setSubmitting(false); return; }
-    // 영상 모델에는 프레임 시각을, 영역 수정 모델에는 상자 안내를 함께 보낸다.
-    const modelPrompt = isVideo
-      ? `${prompt.trim()}\n${frameNote(refBits.map((ref) => ref.timeSec), extraRefs.length > 0)}`
-      : regionPrompt(ops, prompt, extract);
-    // 영역 작업·추출 때만 regionPrompt가 붙인 첫 안내 줄을 표시 글에서 뺀다.
-    const displayPrompt = isVideo ? prompt.trim()
-      : extract || ops.length ? modelPrompt.slice(modelPrompt.indexOf("\n") + 1) : undefined;
+    // 카드 재사용은 display_prompt를 우선하므로 모델 안내가 포함된 원문만 보낸다.
     const body: GenerationCreateBody = uncertain ?? {
       edit_source_gen_id: gen.id,
-      ...(displayPrompt !== undefined ? { display_prompt: displayPrompt } : {}),
-      prompt: modelPrompt,
+      prompt: isVideo
+        ? `${prompt.trim()}\n${frameNote(refBits.map((ref) => ref.timeSec), extraRefs.length > 0)}`
+        : regionPrompt(ops, prompt, extract),
       model: m.model,
       params: extract ? { ...editParams, background: "transparent", output_format: "png" } : editParams,
       ...dest,
