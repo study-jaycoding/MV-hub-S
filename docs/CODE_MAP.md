@@ -1004,6 +1004,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `assets/graph/GraphGroupControls.tsx` | 어셋 그래프 그룹 — 자료 계산(넣기·만들기·지우기·이름 검사·새 색 무작위) · 고른 그룹 알약 위 막대(색·이름·지우기) · 알약/줄 이름 칸 · 조절판 [그룹] 칸. 카드 넣기·빼기(알약에 끌어 놓기)는 `AssetGraphView` 가 맡는다 |
 | `assets/graph/GraphNotesLayer.tsx` | 그래프 노트 층 — 캔버스 부품 재사용, 입력 확정·그리기·이동·표 조작·키 경계 |
 | `assets/graph/assetGraphStore.ts` | 그래프 기억 — 자리마다(고른 점·화면·옮긴 자리, 최근 200곳)·전체(조절판 값) localStorage, 읽을 때 검사 |
+| `assets/graph/AssetGraphGpu.tsx` · `assets/graph/assetGraphGpuScene.ts` | 400장 초과 GPU 그래프 — WebGL·아틀라스 수명과 두 세대·클릭 색인·B8 측정 표식, DOM 카드와 같은 굽기 요청·카드 틀·선·상자. 조작과 한 장 DOM 덧카드는 `AssetGraphView.tsx`, 저장은 개수 제한 없이 JSON 길이 예산·쓰기 실패 알림 |
+| `frontend/src/features/canvas/gpu/gpuImage.ts` · `frontend/src/features/canvas/gpu/gpuKit.ts` | 캔버스·어셋 공용의 제한 크기 이미지 디코더·원본 비율 알림·파일 캐시와 가벼운 GPU 묶음. `features/canvas/api.ts`의 `loadGpuKit`으로 늦게 불러오며 React·GpuBoard를 끌어오지 않음 |
 | `AssetsWindow.tsx`(27줄) | `?embed=assets` 분리 창 껍데기(§3.5) |
 | `assets/AssetCell.tsx`(454줄) | 셀 1개(썸네일·호버 오버레이·상태줄) memo |
 | `assets/AssetsCrumbBar.tsx`(216줄) · `AssetsSidebar.tsx`(62줄) · `FolderTree.tsx`(69줄) | 경로 빵부스러기 / 좌측 패널(여닫기 = `AssetsView` 의 `treeOpen` — `ch.assets.treeOpen`, 이 창만의 기억) / 폴더 트리(`common/FolderTreeView.tsx` 와 다른 에셋 전용 트리, §5-b) |
@@ -1633,6 +1635,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `tools/server_console/account_rows.py` | 관리 창 '계정 정리'의 글자(표 칸·판정·확인 창) — 화면과 떼어 시험한다. 호출은 `server_api.py` 의 `read_cleanup`·`delete_cleanup`·`block_account`, 판정은 서버가 한다 |
 | `tools/server_console/comfy_key.py` | 관리 창 'Comfy 키'의 글자(상태·확인 창 — 키 조각 없음). 호출은 `server_api.py` 의 `read_comfy_key`·`put_comfy_key`·`delete_comfy_key`(404 = 옛 서버 안내, 409 = 서버 사유) |
 | `tools/browser_measure/smoke.py` | 핵심 화면 41단계 시나리오(보기·검색·카드 단축키·미리보기·다중 선택·탭·도크·**처음 연 창의 Esc 1회**·분리 창). 종료 코드 0 통과 · 1 제품 확인 필요(실패·`/api/gen-requests` 요청 발생) · 2 시나리오만 낡음. `--shots`·`--verbose` 는 선택. 유료·외부 실행 단추는 누르지 않는다. → `walk.py` |
+| `tools/browser_measure/asset_graph_measure.py` | 어셋 그래프의 열기·썸네일 준비·줌·이동·끌기·놓기·미끄러짐 실측. 격리 허브·헤드리스 실제 GPU·CDP 입력으로 B8 표식과 시간을 읽는다. 도구와 기준 변경은 [GPU 계약](status/어셋그래프_한계없이GPU_2026-12-14.md)의 재합의 대상 |
 | `tools/browser_measure/corner_scan.py` | 겹친 층의 **모서리 반경 어긋남** 찾기(2026-11-06) — 그림·영상 모서리와 같은 자리에 모서리가 있는 색 있는 층의 실제 반경(자기 반경·같은 모서리를 자르는 조상 틀)을 비교해 그늘이 빠진 초승달·삐진 색을 잡는다. 워크스페이스·크게 보기(+Ctrl)·정보 창·코멘트 그림 창·공유 탭·캔버스·어셋 창을 돌고, 그림 없는 화면은 '미검사'로 따로 적는다. 종료 코드 0 없음 · 1 있음 · 3 격리 서버 아님. 격리 서버·작업 폴더에만 쓴다(카드 두 장 공유·씬 불러오기·시험 어셋 폴더) → `cdp.py`, `walk.py` |
 | `tools/credit_round_rules.py` | 옛 반올림 크레딧 **판정 규칙 한 곳**. 판별·보정·서버 집계가 모두 `scan()` 만 쓴다 — 따로 들고 있으면 "판별엔 안 나왔는데 보정이 건드리는" 행이 생긴다. `alive`(생성물 생존)·`has_local`(로컬 값 유무)까지 담는다 |
 | `tools/credit_round_repair.py` | 되살리기 실행. **기본은 예행연습**이고 `--apply` 로만 쓴다. 잠금(`BEGIN IMMEDIATE`) 뒤 재판정·CAS UPDATE·같은 트랜잭션에서 재전송 표시. 서버 팩트는 직접 안 고친다(`manage_db._UPSERT_SET` 의 COALESCE 때문에 되돌아온다) → `backend/tests/test_credit_round_repair.py` |

@@ -20,3 +20,8 @@ export { createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, registerGp
 export type { BoardBox, BoardDrawRules, BoardHitShape, BoardKindContext, BoardKindModule, BoardLabel, BoardMeasurement } from "../../lib/boardDraw/types";
 
 export { captureMoveViewport, createMovePreview, type MovePreview, type MovePreviewSnapshot, type MovePreviewSource } from "./movePreview";
+
+export const loadGpuKit = () => import("./gpu/gpuKit");
+export type { GpuCamera, GpuRenderer, GpuScene, GpuCardInstance, GpuLine, GpuRect, GpuColor } from "./gpu/gpuRenderer";
+export type { AtlasRequest, CardAtlas } from "./gpu/cardAtlas";
+export type { HitIndex, HitBox } from "./gpu/gpuHit";

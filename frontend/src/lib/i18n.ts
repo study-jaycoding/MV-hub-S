@@ -7,6 +7,10 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "GPU로 그리지 못했습니다 — 400장까지만 그립니다": "GPU drawing failed — the DOM graph supports up to 400 cards",
+  "설정 ▸ 화면 'GPU 모드'를 켜면 모두 그립니다": "Enable GPU mode in Settings > Display to draw every card",
+  "자리를 저장하지 못했습니다 — 옮기거나 고른 카드가 너무 많습니다": "Could not save positions — too many moved or selected cards",
+  "자리를 저장하지 못했습니다 — 브라우저 저장 공간이 부족합니다": "Could not save positions — browser storage is full",
   "로컬 사용 가능 · 폴더 보관 대기 {n}건 · {m}개 고름": "Available locally · {n} awaiting folder storage · {m} selected",
   "로컬 보관 중인 파일": "Locally stored files",
   "올리기 대기": "Awaiting approval",
