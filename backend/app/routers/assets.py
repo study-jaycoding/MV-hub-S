@@ -1382,7 +1382,8 @@ def _commit_upload_file(request, project, target, tmp, size, digest, name, *, re
             conn.execute("BEGIN IMMEDIATE")
             receipt = asset_destination.register(conn, path=path, file_path=file_path, digest=digest,
                 size=size, media_type=kind, owner=target['owner'], destination=target['destination'], name=name)
-        asset_sync.wake()
+        if receipt['sync_state'] != 'held':
+            asset_sync.wake()
         return {'queued': receipt}
     except Exception:
         return {'queued': {"name": name, "file_path": file_path, "asset_content_id": "sha256:" + digest,

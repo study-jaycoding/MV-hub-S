@@ -28,6 +28,29 @@ export interface AssetSyncReceipt extends AssetServerLocation {
   registry_asset_id?: string;
 }
 
+export interface AssetDestinationRow {
+  sync_id: string;
+  revision: string;
+  state: string;
+  asset_content_id: string;
+  original_name: string;
+  media_type: "image" | "video" | "audio";
+  file_path: string;
+  project_name: string;
+  project_id: string;
+  relative_dir: string;
+  target_name?: string;
+  last_error_code?: string | null;
+  destination_valid: boolean;
+}
+export interface AssetDestinationSelection { sync_id: string; revision: string }
+export interface AssetDestinationTarget { project: string; project_id?: string; dir: string }
+export interface AssetDestinationWorker { enabled: boolean; reason: string | null }
+export interface AssetDestinationResult {
+  results: { sync_id: string; result: string; state?: string; revision?: string; canonical_sync_id?: string; code?: string }[];
+  worker: AssetDestinationWorker;
+}
+
 // 내장 관리 폴더 — 백엔드 services/asset_paths.py 의 이름과 같다(내용이 고정된 사본이라 원본 추종 대상이 아니다).
 const MANAGED_ASSET_PROJECTS = new Set(["imports", "captures", "imp/cap"]);
 

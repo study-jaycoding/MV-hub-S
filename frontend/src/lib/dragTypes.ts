@@ -6,6 +6,7 @@ export const DRAG_TYPES = {
   // 프롬프트 재사용 등 기존 소비처 호환용으로 항상 함께 실린다.
   generationList: "application/x-ch-genlist",
   asset: "application/x-ch-asset",
+  assetDestination: "application/x-mvhub-asset-destination",
   trayIndex: "application/x-ch-trayidx",
   chip: "application/x-ch-chip",
   task: "application/x-task-id",

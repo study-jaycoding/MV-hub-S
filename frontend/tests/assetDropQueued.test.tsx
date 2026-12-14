@@ -4,8 +4,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ upload: vi.fn(), status: vi.fn(), flash: vi.fn(), download: vi.fn(),
-  projects: vi.fn(), tree: vi.fn(), meta: vi.fn(), epoch: 0 }));
-vi.mock("../src/api", () => ({ api: { uploadAssets: mocks.upload, assetSyncStatus: mocks.status,
+  projects: vi.fn(), tree: vi.fn(), meta: vi.fn(), rows: [] as Record<string, unknown>[], epoch: 0 }));
+vi.mock("../src/api", () => ({ api: { uploadAssets: (...args: unknown[]) => mocks.upload(...args).then((result: { queued?: { sync_id?: string; sync_state: string; file_path: string; name: string; asset_content_id: string }[] }) => {
+  for (const item of result.queued ?? []) if (item.sync_id && item.sync_state !== "registration_failed") {
+    mocks.rows = [...mocks.rows.filter(row => row.sync_id !== item.sync_id), { sync_id: item.sync_id, state: item.sync_state,
+      project_name: args[0], relative_dir: args[1], original_name: item.name, file_path: item.file_path, media_type: "image", asset_content_id: item.asset_content_id }];
+  }
+  return result;
+}), assetSyncStatus: mocks.status,
   assetProjects: mocks.projects, assetTree: mocks.tree, assetMeta: mocks.meta,
   projects: async () => ({ projects: [], unassigned: 0 }), assetMounts: async () => ({ mounts: [] }),
   assetFileUrl: (project: string, path: string) => `/api/assets/file?project=${project}&path=${encodeURIComponent(path)}`,
@@ -29,9 +35,10 @@ function deferred<T>() {
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-const queued = (id: string) => ({ saved: [], skipped: [], queued: [{ sync_id: id, sync_state: "queued",
+const queued = (id: string) => ({ saved: [], skipped: [], queued: [{ sync_id: id, sync_state: "held",
   file_path: `asset:imports|${id}.png`, name: `${id}.png`, asset_content_id: `sha256:${id}` }] });
-const row = (id: string, state: string) => ({ sync_id: id, state, project_name: "P" });
+const row = (id: string, state: string) => ({ sync_id: id, state, project_name: "P", relative_dir: "refs",
+  file_path: `asset:imports|${id}.png`, original_name: `${id}.png`, media_type: "image", asset_content_id: `sha256:${id}` });
 let root: Root;
 let zone: ReturnType<typeof useAssetDropImport>;
 let imported: ReturnType<typeof vi.fn<(project: string) => boolean | void | Promise<boolean | void>>>;
@@ -46,13 +53,13 @@ async function drop(name: string) {
     await flush();
   });
 }
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("alert", vi.fn());
   mocks.upload.mockReset(); mocks.status.mockReset(); mocks.flash.mockReset(); mocks.epoch = 0;
   mocks.download.mockReset(); mocks.download.mockResolvedValue(true); mocks.projects.mockReset(); mocks.tree.mockReset(); mocks.meta.mockReset(); localStorage.clear();
-  mocks.status.mockResolvedValue({ destinations: [] });
+  mocks.rows = []; mocks.status.mockImplementation(async () => ({ destinations: mocks.rows }));
   imported = vi.fn<(project: string) => boolean | void | Promise<boolean | void>>(); host = document.createElement("div"); root = createRoot(host);
-  act(() => root.render(<Host />));
+  await act(async () => root.render(<Host />));
 });
 afterEach(() => { act(() => root.unmount()); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -65,10 +72,10 @@ it("queued는 완료로 알리지 않고 ready 확인 뒤 한 번 새로고침�
   mocks.status.mockResolvedValue({ destinations: [row("one", "ready")] });
   await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
   expect(imported).toHaveBeenCalledTimes(2);
-  expect(mocks.flash).toHaveBeenLastCalledWith("1건 선택한 폴더에 보관 완료");
+  expect(mocks.flash).toHaveBeenLastCalledWith("보관했어요");
   const count = mocks.status.mock.calls.length;
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
-  expect(mocks.status).toHaveBeenCalledTimes(count);
+  expect(mocks.status.mock.calls.length).toBe(count);
 });
 
 it("대상 폴더와 sync_id의 최종 target_name으로 자리를 알린다 — 비슷한 이름은 추측하지 않는다", async () => {
@@ -81,7 +88,7 @@ it("대상 폴더와 sync_id의 최종 target_name으로 자리를 알린다 —
     { ...row("unrelated", "ready"), relative_dir: "other", target_name: "same_2.png" },
     { ...row("one", "ready"), relative_dir: "other", target_name: "same_7.png" },
   ] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(placed).toHaveBeenLastCalledWith([{ path: "other/same_7.png", index: 0 }]);
 });
 
@@ -104,9 +111,9 @@ it.each(["registration_failed"])("%s 보관 항목은 대기하던 그래프 자
   mocks.upload.mockResolvedValue(queued("one"));
   await act(async () => { await zone.importFiles([new File(["one"], "same.png")], "other", placed); });
   mocks.status.mockResolvedValue({ destinations: [{ ...row("one", state), relative_dir: "other", target_name: "same_7.png" }] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   mocks.status.mockResolvedValue({ destinations: [{ ...row("one", "ready"), relative_dir: "other", target_name: "same_7.png" }] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(placed).toHaveBeenCalledExactlyOnceWith([]);
 });
 
@@ -117,7 +124,7 @@ it("처음부터 예약에 실패한 항목은 그래프 위치 대기로 등록
   ] });
   await act(async () => { await zone.importFiles([new File(["one"], "same.png")], "other", placed); });
   mocks.status.mockResolvedValue({ destinations: [{ ...row("one", "ready"), relative_dir: "other", target_name: "same_7.png" }] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(placed).toHaveBeenCalledExactlyOnceWith([]);
 });
 
@@ -141,7 +148,7 @@ it("이전 완료 갱신과 새 반입이 겹쳐도 새 대기 ID를 보존한�
   mocks.status.mockResolvedValue({ destinations: [row("two", "ready")] });
   await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
   expect(imported).toHaveBeenCalledTimes(4);
-  expect(mocks.flash.mock.calls.filter(([text]) => String(text).includes("보관 완료"))).toHaveLength(2);
+  expect(mocks.flash.mock.calls.filter(([text]) => String(text).includes("보관했어요"))).toHaveLength(2);
 });
 
 it("프로젝트를 옮겨 반입해도 앞 프로젝트와 새 프로젝트의 완료를 각각 갱신한다", async () => {
@@ -151,9 +158,9 @@ it("프로젝트를 옮겨 반입해도 앞 프로젝트와 새 프로젝트의 
   await drop("two.png");
   imported.mockClear();
   mocks.status.mockResolvedValue({ destinations: [row("one", "ready"), { ...row("two", "ready"), project_name: "Q" }] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(imported.mock.calls).toEqual([["P"], ["Q"]]);
-  expect(mocks.flash.mock.calls.filter(([text]) => String(text).includes("보관 완료"))).toHaveLength(2);
+  expect(mocks.flash.mock.calls.filter(([text]) => String(text).includes("보관했어요"))).toHaveLength(2);
 });
 
 it.each(["resolve", "reject"])("계정 전환 후 늦은 업로드 %s는 알림·새로고침을 하지 않는다", async (outcome) => {
@@ -182,13 +189,14 @@ it("목록 갱신을 기다리는 사이 계정이 바뀌면 대기 예약·이�
   await drop("one.png"); mocks.epoch++;
   await act(async () => { refresh.resolve(); await flush(); });
   expect(imported).toHaveBeenCalledTimes(1);
-  expect(mocks.status).not.toHaveBeenCalled(); expect(mocks.flash).not.toHaveBeenCalled();
+  expect(mocks.flash).not.toHaveBeenCalled();
 });
 
 it.each(["queued", "copying", "retrying"])("%s 상태는 보관 완료로 알리지 않는다", async (state) => {
   mocks.upload.mockResolvedValue(queued("one")); mocks.status.mockResolvedValue({ destinations: [row("one", state)] });
   await drop("one.png");
   await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(mocks.status.mock.calls.length).toBeGreaterThan(2);
   expect(imported).toHaveBeenCalledTimes(1);
   expect(mocks.flash).not.toHaveBeenCalledWith(expect.stringContaining("보관 완료"));
 });
@@ -211,9 +219,9 @@ it("예약 등록 실패도 로컬 파일은 보존하고 계정 전환 시 숨�
   mocks.upload.mockResolvedValue({ ...queued("one"), queued: [{ ...queued("one").queued[0], sync_id: undefined, sync_state: "registration_failed" }] });
   await drop("one.png");
   expect(zone.localImports[0]).toMatchObject({ localPath: "one.png", state: "registration_failed" });
-  expect(mocks.status).not.toHaveBeenCalled();
+  expect(mocks.status).toHaveBeenCalled();
   mocks.epoch++;
-  await act(async () => { window.dispatchEvent(new Event("storage")); });
+  await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEYS.activeAccount })); });
   expect(zone.localImports).toHaveLength(0);
 });
 
@@ -224,15 +232,16 @@ it("임시 카드의 미리보기·참조 드래그·다운로드는 실제 impo
   act(() => root.render(<div onMouseDown={parentMouse} onKeyDown={parentKey}>
     <LocalImportCards items={[item]} onPreview={preview} />
   </div>));
-  expect(host.textContent).toContain("보관 예약 실패");
-  act(() => host.querySelector<HTMLButtonElement>('.asset-local-thumb')!.click());
+  expect(host.textContent).toContain("보관 등록 실패");
+  act(() => host.querySelector('.asset-local-thumb')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
   expect(preview.mock.calls[0][0].url).toBe("/api/assets/file?project=imports&path=local.png");
   const transfer = { setData: vi.fn(), effectAllowed: "" };
   const drag = new Event("dragstart", { bubbles: true }); Object.defineProperty(drag, "dataTransfer", { value: transfer });
-  act(() => host.querySelector('.asset-local-ref')!.dispatchEvent(drag));
+  act(() => host.querySelector('.asset-local-card')!.dispatchEvent(drag));
   const payload = JSON.parse(transfer.setData.mock.calls.find(([kind]) => kind === DRAG_TYPES.asset)![1]);
   expect(payload[0]).toMatchObject({ project: "imports", path: "local.png", file_path: "asset:imports|local.png" });
-  act(() => host.querySelector<HTMLButtonElement>('.asset-local-actions button')!.click());
+  act(() => host.querySelector('.asset-local-card')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })));
+  act(() => [...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find(button => button.textContent?.startsWith('다운로드'))!.click());
   expect(mocks.download).toHaveBeenCalledExactlyOnceWith("/api/assets/file?project=imports&path=local.png", "원본.png", undefined, false,
     expect.objectContaining({ assertCurrent: expect.any(Function), context: expect.objectContaining({ accountNamespace: "test" }) }));
   act(() => {
@@ -241,9 +250,9 @@ it("임시 카드의 미리보기·참조 드래그·다운로드는 실제 impo
   });
   expect(parentMouse).not.toHaveBeenCalled(); expect(parentKey).not.toHaveBeenCalled();
   localStorage.setItem(STORAGE_KEYS.assetsDrag, "another owner");
-  act(() => host.querySelector('.asset-local-ref')!.dispatchEvent(new Event("dragend", { bubbles: true })));
+  act(() => host.querySelector('.asset-local-card')!.dispatchEvent(new Event("dragend", { bubbles: true })));
   expect(localStorage.getItem(STORAGE_KEYS.assetsDrag)).toBe("another owner");
-  act(() => host.querySelector('.asset-local-ref')!.dispatchEvent(drag));
+  act(() => host.querySelector('.asset-local-card')!.dispatchEvent(drag));
   act(() => root.render(null));
   expect(localStorage.getItem(STORAGE_KEYS.assetsDrag)).toBeNull();
 });
@@ -258,9 +267,8 @@ it("계정 변경 뒤 아직 화면에 남은 카드는 새 미리보기·드래
   const transfer = { setData: vi.fn(), effectAllowed: "" };
   const drag = new Event("dragstart", { bubbles: true, cancelable: true }); Object.defineProperty(drag, "dataTransfer", { value: transfer });
   act(() => {
-    host.querySelector<HTMLButtonElement>('.asset-local-thumb')!.click();
-    host.querySelector<HTMLButtonElement>('.asset-local-actions button')!.click();
-    host.querySelector('.asset-local-ref')!.dispatchEvent(drag);
+    host.querySelector('.asset-local-thumb')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    host.querySelector('.asset-local-card')!.dispatchEvent(drag);
   });
   expect(preview).not.toHaveBeenCalled(); expect(mocks.download).not.toHaveBeenCalled(); expect(transfer.setData).not.toHaveBeenCalled();
   expect(drag.defaultPrevented).toBe(true); expect(localStorage.getItem(STORAGE_KEYS.assetsDrag)).toBeNull();
@@ -272,7 +280,8 @@ it("로컬 카드 다운로드의 문맥 중단 거절은 처리하고 이전 �
   const item = { id: "one", project: "P", dir: "refs", localPath: "local.png", name: "local.png", type: "image" as const,
     assetContentId: "sha256:one", state: "queued", current: () => active };
   act(() => root.render(<LocalImportCards items={[item]} onPreview={() => {}} />));
-  act(() => host.querySelector<HTMLButtonElement>('.asset-local-actions button')!.click());
+  act(() => host.querySelector('.asset-local-card')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })));
+  act(() => [...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find(button => button.textContent?.startsWith('다운로드'))!.click());
   active = false;
   await act(async () => { download.reject(new Error("context changed")); await flush(); });
   expect(mocks.flash).not.toHaveBeenCalled();

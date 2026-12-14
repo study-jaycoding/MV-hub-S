@@ -1,86 +1,213 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../../api";
 import { DRAG_TYPES } from "../../lib/dragTypes";
 import { downloadOne } from "../../lib/download";
 import { loadString, removeStorage, saveString } from "../../lib/storage";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
-import type { AssetNode, PreviewTarget } from "../../types";
+import type { AssetNode, InfoTarget, PreviewTarget } from "../../types";
+import type { AssetDestinationResult, AssetDestinationSelection, AssetDestinationTarget } from "../../shared/contracts/assets";
 import { MediaThumbnail } from "../MediaThumbnail";
 import { assetPreviewTarget } from "./assetsViewModel";
 import type { LocalAssetImport } from "./useAssetDropImport";
 import { captureSubmissionScope, OperationContextChangedError } from "../../app/operationContext";
 import { flashMsg } from "../../lib/flash";
+import { useT } from "../../lib/i18n";
+import { useEscapeClose } from "../../lib/useEscapeClose";
+import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
+import { useKeyOwner } from "../../lib/keyGate";
+import { markKeyHandled } from "../../lib/keyHandled";
+import { clampMenuPosition } from "../../lib/folderContextMenu";
+import { reportSourceLocationError } from "../../lib/sourceLocationFeedback";
 
-export function LocalImportCards({ items, onPreview }: { items: LocalAssetImport[]; onPreview: (target: PreviewTarget) => void }) {
-  const [clock, setClock] = useState(Date.now);
-  useEffect(() => {
-    const waits = items.filter(item => item.startedAt && item.startedAt + 5000 > Date.now()).map(item => item.startedAt! + 5000 - Date.now());
-    if (!waits.length) return;
-    const timer = setTimeout(() => setClock(Date.now()), Math.max(1, Math.min(...waits)));
-    return () => clearTimeout(timer);
-  }, [items, clock]);
+type Control = (action: "approve" | "retarget" | "remove", items: AssetDestinationSelection[], target?: AssetDestinationTarget, context?: string) => Promise<AssetDestinationResult | undefined>;
+const folders = (nodes: AssetNode[]): string[] => nodes.flatMap(node => node.type === "dir" ? [node.path, ...folders(node.children ?? [])] : []);
+const sourceProject = (item: LocalAssetImport) => item.sourceProject ?? "imports";
+const selection = (items: LocalAssetImport[]) => items.flatMap(item => item.syncId && item.revision ? [{ sync_id: item.syncId, revision: item.revision }] : []);
+const editable = (item: LocalAssetImport) => item.state === "held" || item.state === "retrying";
+
+export function LocalImportCards({ items, onPreview, onInfo, onControl, project = "", projectId, tree = [], projects = [] }: {
+  items: LocalAssetImport[]; onPreview: (target: PreviewTarget) => void; onInfo?: (target: InfoTarget) => void;
+  onControl?: Control; project?: string; projectId?: string; tree?: AssetNode[]; projects?: string[];
+}) {
+  const t = useT();
+  const box = useRef<HTMLElement>(null);
+  const [focused, setFocused] = useState(false);
+  useKeyOwner(focused && items.some(item => item.current()));
+  const [picked, setPicked] = useState(new Set<string>());
+  const anchor = useRef<string>();
+  const [menu, setMenu] = useState<{ id: string; ids: string[]; x: number; y: number } | null>(null);
+  const [sub, setSub] = useState(false);
+  const [otherProject, setOtherProject] = useState("");
+  const [otherFolders, setOtherFolders] = useState<string[]>([]);
+  const pickerEpoch = useRef(0);
+  const [recent, setRecent] = useState<AssetDestinationTarget[]>([]);
+  const [busy, setBusy] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const closeMenu = (refocus: boolean) => {
+    pickerEpoch.current++;
+    setMenu(null); setSub(false); setOtherProject(""); setOtherFolders([]);
+    if (refocus) box.current?.focus({ preventScroll: true });
+  };
+  useEscapeClose(() => closeMenu(true), !!menu, true, true);
+  useOutsideMouseDown(menuRef, () => closeMenu(false), !!menu, undefined, true);
+  const visible = items.filter(item => item.current());
+  const context = visible.find(item => item.context)?.context;
+  useEffect(() => { setPicked(new Set()); closeMenu(false); setRecent([]); }, [context]);
+  useEffect(() => { setPicked(previous => new Set([...previous].filter(id => visible.some(item => item.id === id && !item.doneAt)))); }, [items]);
   const dragPayload = useRef<string | null>(null);
-  const dragId = useRef<string | null>(null);
   const clearDrag = useCallback(() => {
-    try {
-      if (dragPayload.current && loadString(STORAGE_KEYS.assetsDrag) === dragPayload.current) removeStorage(STORAGE_KEYS.assetsDrag);
-    } catch { /* storage unavailable */ }
+    if (dragPayload.current && loadString(STORAGE_KEYS.assetsDrag) === dragPayload.current) removeStorage(STORAGE_KEYS.assetsDrag);
     dragPayload.current = null;
-    dragId.current = null;
   }, []);
   useEffect(() => clearDrag, [clearDrag]);
-  useEffect(() => {
-    if (dragId.current && !items.some(item => item.id === dragId.current && item.current())) clearDrag();
-  }, [items, clearDrag]);
-  const visibleItems = items.filter(item => item.current() && (Date.now() - (item.startedAt ?? 0) >= 5000 || item.state === "retrying" || item.state === "registration_failed"));
-  if (!visibleItems.length) return null;
-  const nodes: AssetNode[] = visibleItems.map(item => ({ path: item.localPath, name: item.name, type: item.type }));
-  return <section className="asset-local-imports" aria-label="로컬 보관 중인 파일"
-    onMouseDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
-    onDragStart={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-    <header>로컬 사용 가능 · 폴더 보관 대기 <span>{visibleItems.length}건</span></header>
-    <div className="asset-local-cards">{visibleItems.map((item, index) => {
-      const url = api.assetFileUrl("imports", item.localPath);
-      const preview = () => {
-        if (!item.current()) return;
-        const target = assetPreviewTarget("imports", nodes, nodes[index]);
-        if (target) onPreview(target);
-      };
-      return <article key={item.id} className="asset-local-card">
-        <button type="button" className="asset-local-thumb" title={`${item.name} 미리보기`} onClick={preview}>
-          <MediaThumbnail thumb={item.type === "audio" ? null : api.assetThumbUrl("imports", item.localPath, 256)}
-            isVideo={item.type === "video"} src={url} alt={item.name} retrySrcOnThumbError fallback={<span>{item.type === "audio" ? "오디오" : item.name}</span>} />
-        </button>
-        <strong title={item.name}>{item.name}</strong>
-        <span className={item.state === "registration_failed" ? "asset-local-error" : ""}>
-          {item.state === "registration_failed" ? "로컬 사용 가능 · 보관 예약 실패" : item.state === "ready" ? "폴더 목록 반영 확인 중" : "로컬 사용 가능 · 폴더 보관 대기"}
-        </span>
-        <div className="asset-local-actions">
-          <span draggable className="asset-local-ref" title="프롬프트 또는 캔버스로 끌어 참조로 사용"
-            aria-label="마우스로 프롬프트 또는 캔버스에 끌어 참조로 사용" onDragEnd={clearDrag}
-            onDragStart={event => {
-              event.stopPropagation();
-              if (!item.current()) { event.preventDefault(); return; }
-              clearDrag();
-              const payload = JSON.stringify([{ project: "imports", path: item.localPath, name: item.name,
-                type: item.type, file_path: `asset:imports|${item.localPath}`, asset_content_id: item.assetContentId }]);
-              event.dataTransfer.effectAllowed = "copy";
-              event.dataTransfer.setData(DRAG_TYPES.asset, payload);
-              try { saveString(STORAGE_KEYS.assetsDrag, payload); dragPayload.current = payload; dragId.current = item.id; } catch { /* custom drag payload remains available */ }
-            }}>↗ 참조로 끌기</span>
-          <button type="button" onClick={() => {
-            if (!item.current()) return;
-            const scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
-            const assertCurrent = () => {
-              if (!item.current() || !scope.isCurrent?.()) throw new OperationContextChangedError();
-            };
-            void downloadOne(url, item.name, undefined, false, { context: scope.operation!, assertCurrent }).catch(error => {
-              try { assertCurrent(); } catch { return; }
-              flashMsg(`다운로드 실패: ${error instanceof Error ? error.message : String(error)}`);
-            });
-          }}>⤓ 다운로드</button>
+  useEffect(() => { clearDrag(); }, [context, clearDrag]);
+  useEffect(() => { if (!visible.length) clearDrag(); }, [items, clearDrag]);
+  if (!visible.length) return null;
+  const chosen = visible.filter(item => picked.has(item.id) && !item.doneAt);
+  const menuItems = menu ? visible.filter(item => menu.ids.includes(item.id) && !item.doneAt) : chosen;
+  const focusItem = visible.find(item => item.id === menu?.id) ?? chosen[0];
+  const preview = (item: LocalAssetImport) => {
+    if (!item.current()) return;
+    const nodes: AssetNode[] = visible.filter(row => sourceProject(row) === sourceProject(item)).map(row => ({ path: row.localPath, name: row.name, type: row.type }));
+    const target = assetPreviewTarget(sourceProject(item), nodes, { path: item.localPath, name: item.name, type: item.type });
+    if (target) onPreview(target);
+  };
+  const control = async (action: "approve" | "retarget" | "remove", selected: LocalAssetImport[], target?: AssetDestinationTarget) => {
+    const missing = action === 'approve' ? selected.filter(item => editable(item) && item.destinationValid === false).length : 0;
+    if (action === 'approve') selected = selected.filter(item => editable(item) && item.destinationValid !== false);
+    if (missing && !selected.length) flashMsg(t("{n}장은 폴더를 정하세요").replace("{n}", String(missing)));
+    if (busy || !onControl || !selection(selected).length || !selected.every(item => item.current())) return;
+    if (action === "remove" && !window.confirm(t("보관 대기에서 삭제합니다. 이 PC 파일과 이미 복사된 파일은 남습니다."))) return;
+    closeMenu(true); setBusy(true);
+    try {
+      const result = await onControl(action, selection(selected), target, selected[0]?.context);
+      if (missing && result && selected.every(item => item.current())) flashMsg(t("{n}장은 폴더를 정하세요").replace("{n}", String(missing)));
+      if (target && result?.results.some(item => item.result === "retargeted") && selected.every(item => item.current()))
+        setRecent(previous => [target, ...previous.filter(row => JSON.stringify(row) !== JSON.stringify(target))].slice(0, 8));
+    } finally { setBusy(false); }
+  };
+  const approveItems = menuItems.filter(item => editable(item) && item.destinationValid !== false);
+  const retargetItems = menuItems.filter(editable);
+  const removeItems = menuItems.filter(item => ["held", "queued", "retrying"].includes(item.state));
+  const copy = async () => {
+    closeMenu(true);
+    try {
+      for (const name of new Set(menuItems.map(sourceProject))) {
+        if (!menuItems.every(item => item.current())) return;
+        await api.clipboardCopyFiles(name, menuItems.filter(item => sourceProject(item) === name).map(item => item.localPath));
+      }
+    } catch (error) { if (menuItems.every(item => item.current())) flashMsg(String(error)); }
+  };
+  const download = async () => {
+    closeMenu(true);
+    const scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
+    const assertCurrent = () => { if (!scope.isCurrent?.() || !menuItems.every(item => item.current())) throw new OperationContextChangedError(); };
+    try {
+      for (const item of menuItems) {
+        assertCurrent();
+        await downloadOne(api.assetFileUrl(sourceProject(item), item.localPath), item.name, undefined, false, { context: scope.operation!, assertCurrent });
+      }
+    } catch (error) { try { assertCurrent(); flashMsg(String(error)); } catch { /* Previous account. */ } }
+  };
+  const count = (label: string, n: number) => `${t(label)} · ${t("{n}장").replace("{n}", String(n))}`;
+  const targetButton = (target: AssetDestinationTarget, key: string) => <button key={key} type="button" role="menuitem" className="preview-menu-item"
+    disabled={busy || !retargetItems.length} onClick={() => void control("retarget", retargetItems, target)}>{target.project} / {target.dir || t("최상위 폴더")}</button>;
+  return <section ref={box} className="asset-local-imports" tabIndex={0} aria-label={t("로컬 보관 중인 파일")}
+    onFocus={() => setFocused(true)} onBlur={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
+    onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
+    onDoubleClick={event => event.stopPropagation()} onDragStart={event => event.stopPropagation()}
+    onKeyDown={event => {
+      event.stopPropagation();
+      if (event.target instanceof HTMLElement && event.target.closest("input,select,textarea,[role=menu]")) return;
+      const key = event.key.toLowerCase();
+      if (!["escape", "a", "enter", "delete", "i"].includes(key)) return;
+      markKeyHandled(event.nativeEvent);
+      if (key === "a" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); setPicked(new Set(visible.filter(item => !item.doneAt).map(item => item.id))); }
+      else if (key === "escape") { event.preventDefault(); setPicked(new Set()); }
+      else if (key === "enter") { event.preventDefault(); void control("approve", chosen.filter(editable)); }
+      else if (key === "delete") { event.preventDefault(); void control("remove", chosen.filter(item => ["held", "queued", "retrying"].includes(item.state))); }
+      else if (key === "i" && chosen[0]) { event.preventDefault(); preview(chosen[0]); }
+    }}>
+    <header>{t("로컬 사용 가능 · 폴더 보관 대기 {n}건 · {m}개 고름").replace("{n}", String(visible.length)).replace("{m}", String(chosen.length))}</header>
+    <div className="asset-local-cards" role="listbox" aria-label={t("로컬 보관 중인 파일")} aria-multiselectable>{visible.map(item => {
+      const missing = item.destinationValid === false;
+      const connection = ["asset_root_unreachable", "asset_root_check_busy"].includes(item.errorCode ?? "");
+      const label = item.state === "held" ? t("올리기 대기") : item.state === "ready" ? t("보냄 ✓") : item.state === "removed" ? t("삭제")
+        : connection ? t("폴더 연결을 확인하세요") : item.state === "retrying" ? t("올리기 실패 · 다시 올리기")
+        : item.state === "registration_failed" ? t("보관 등록 실패 · 다시 놓으세요") : t("올리는 중");
+      return <article key={item.id} role="option" tabIndex={-1} aria-selected={picked.has(item.id)} aria-disabled={!!item.doneAt} aria-label={item.name}
+        className={`asset-local-card ${picked.has(item.id) ? "selected" : ""} ${missing ? "missing" : ""}`}
+        draggable={!item.doneAt} onDragEnd={clearDrag}
+        onClick={event => {
+          event.currentTarget.focus();
+          if (item.doneAt) return;
+          if (event.shiftKey && anchor.current) {
+            const start = visible.findIndex(row => row.id === anchor.current), end = visible.indexOf(item);
+            const range = visible.slice(Math.max(0, Math.min(start, end)), Math.max(start, end) + 1).filter(row => !row.doneAt).map(row => row.id);
+            setPicked(previous => new Set(event.ctrlKey || event.metaKey ? [...previous, ...range] : range));
+          } else if (event.ctrlKey || event.metaKey) setPicked(previous => { const next = new Set(previous); if (next.has(item.id)) next.delete(item.id); else next.add(item.id); return next; });
+          else setPicked(new Set([item.id]));
+          if (!event.shiftKey) anchor.current = item.id;
+        }}
+        onDoubleClick={() => preview(item)} onContextMenu={event => {
+          event.preventDefault(); event.stopPropagation();
+          if (item.doneAt) return;
+          const ids = picked.has(item.id) ? chosen.map(row => row.id) : [item.id];
+          setPicked(new Set(ids)); setMenu({ id: item.id, ids, x: event.clientX, y: event.clientY });
+        }} onDragStart={event => {
+          event.stopPropagation();
+          if (!item.current()) { event.preventDefault(); return; }
+          clearDrag();
+          const dragging = picked.has(item.id) ? chosen : [item];
+          const payload = JSON.stringify(dragging.map(row => ({ project: sourceProject(row), path: row.localPath, name: row.name,
+            type: row.type, file_path: `asset:${sourceProject(row)}|${row.localPath}`, asset_content_id: row.assetContentId })));
+          event.dataTransfer.effectAllowed = "copyMove";
+          event.dataTransfer.setData(DRAG_TYPES.asset, payload);
+          if (item.context && selection(dragging).length) event.dataTransfer.setData(DRAG_TYPES.assetDestination, JSON.stringify({ context: item.context, items: selection(dragging) }));
+          try { saveString(STORAGE_KEYS.assetsDrag, payload); dragPayload.current = payload; } catch { /* Custom drag still works. */ }
+        }}>
+        <div className="asset-local-thumb">
+          <MediaThumbnail thumb={item.type === "audio" ? null : api.assetThumbUrl(sourceProject(item), item.localPath, 256)}
+            isVideo={item.type === "video"} src={api.assetFileUrl(sourceProject(item), item.localPath)} alt={item.name} retrySrcOnThumbError fallback={<span>{item.type === "audio" ? t("오디오") : item.name}</span>} />
+          {["queued", "copying"].includes(item.state) && <span className="asset-local-progress" role="progressbar" aria-label={t("올리는 중")} />}
         </div>
+        <div className="asset-local-line">
+          <strong title={item.name}>{item.name}</strong>
+          <span className={`asset-local-pill state-${item.state}`} title={connection ? label : undefined}>{label}</span>
+        </div>
+        <span className={missing ? "asset-local-error" : "asset-local-destination"}>{missing ? t("폴더를 정하세요") : `→ ${item.project} / ${item.dir || t("최상위 폴더")}`}</span>
       </article>;
     })}</div>
+    {menu && focusItem && createPortal(<div ref={menuRef} className="preview-menu agv-card-menu asset-local-menu" role="menu"
+      style={clampMenuPosition(menu.x, menu.y, window.innerWidth, window.innerHeight, 320, 350)}
+      onPointerDown={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
+      onDoubleClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
+      onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}>
+      <div className="folder-ctx-name">{focusItem.name}</div>
+      <button type="button" role="menuitem" autoFocus className="preview-menu-item" onClick={() => { closeMenu(true); preview(focusItem); }}>{t("크게 보기")}<kbd>I</kbd></button>
+      <button type="button" role="menuitem" className="preview-menu-item" disabled={!onInfo} onClick={() => { closeMenu(true); if (focusItem.current()) onInfo?.({ kind: "file", project: sourceProject(focusItem), node: { path: focusItem.localPath, name: focusItem.name, type: focusItem.type }, x: menu.x, y: menu.y }); }}>{t("정보")}</button>
+      <button type="button" role="menuitem" className="preview-menu-item" onClick={() => void copy()}>{menuItems.length > 1 ? count("원본 복사", menuItems.length) : t("원본 복사")}<kbd>{t("붙이기 Ctrl+V")}</kbd></button>
+      {menuItems.length === 1 && <button type="button" role="menuitem" className="preview-menu-item" onClick={() => { closeMenu(true); if (focusItem.current()) api.revealAsset(sourceProject(focusItem), focusItem.localPath).catch(reportSourceLocationError); }}>{t("원본 위치 열기")}</button>}
+      <button type="button" role="menuitem" className="preview-menu-item" onClick={() => void download()}>{menuItems.length > 1 ? count("다운로드", menuItems.length) : t("다운로드")}</button>
+      <hr />
+      <button type="button" role="menuitem" className="preview-menu-item" disabled={busy || !onControl || !selection(approveItems).length} onClick={() => void control("approve", menuItems.filter(editable))}>{count("폴더에 넣기", approveItems.length)}<kbd>Enter</kbd></button>
+      <button type="button" role="menuitem" className="preview-menu-item" aria-haspopup="menu" aria-expanded={sub} disabled={busy || !onControl || !selection(retargetItems).length} onClick={() => setSub(value => !value)}>{count("폴더 바꾸기", retargetItems.length)}<kbd>›</kbd></button>
+      {sub && <div className="asset-local-submenu" role="menu" aria-label={t("폴더 바꾸기")}>
+        <div className="folder-ctx-name">{t("최근")}</div>
+        {recent.map((target, index) => targetButton(target, `recent-${index}`))}
+        <div className="folder-ctx-name">{t("지금 프로젝트 폴더들")}</div>
+        {project && ["", ...folders(tree)].map(dir => targetButton({ project, project_id: projectId, dir }, `current-${dir}`))}
+        <label>{t("다른 폴더 고르기")}<select aria-label={t("다른 폴더 고르기")} value={otherProject} onChange={event => {
+          const name = event.target.value; setOtherProject(name); setOtherFolders([]);
+          const epoch = ++pickerEpoch.current;
+          if (!name) return;
+          const scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
+          void api.assetTree(name).then(result => { if (scope.isCurrent?.() && pickerEpoch.current === epoch) setOtherFolders(["", ...folders(result.children)]); }).catch(() => { if (scope.isCurrent?.() && pickerEpoch.current === epoch) flashMsg(t("폴더 목록을 읽지 못했어요")); });
+        }}><option value="">{t("폴더를 고르세요")}</option>{projects.filter(name => name !== "imp/cap").map(name => <option key={name}>{name}</option>)}</select></label>
+        {otherFolders.map(dir => targetButton({ project: otherProject, dir }, `other-${dir}`))}
+      </div>}
+      <button type="button" role="menuitem" className="preview-menu-item asset-local-delete" disabled={busy || !onControl || !selection(removeItems).length} onClick={() => void control("remove", removeItems)}>{count("삭제", removeItems.length)}<kbd>Del</kbd></button>
+    </div>, document.body)}
   </section>;
 }

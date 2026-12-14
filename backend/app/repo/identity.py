@@ -805,9 +805,16 @@ def _remap_asset_sync(conn, table: str, old: str, new: str) -> int:
                     "UPDATE asset_sync_outbox SET state=?,last_error_code=?,lease_token=NULL,lease_until=NULL WHERE sync_id=?",
                     ("queued" if live else "deleted", None if live else "asset_deleted_in_app", existing["sync_id"]),
                 )
-            if table == "asset_destination_outbox" and existing["state"] != "ready" and row["state"] == "ready":
+            if table == "asset_destination_outbox" and {existing["state"], row["state"]} == {"held", "ready"}:
+                # A fresh drop still needs approval even when the other identity completed an earlier copy.
+                target_name = row["target_name"] if row["state"] == "ready" else existing["target_name"]
+                conn.execute("UPDATE asset_destination_outbox SET state='held',target_name=? WHERE sync_id=?",
+                             (target_name, existing["sync_id"]))
+            elif table == "asset_destination_outbox" and existing["state"] != "ready" and row["state"] == "ready":
                 conn.execute("UPDATE asset_destination_outbox SET target_name=?,state='ready',last_error_code=NULL WHERE sync_id=?",
                              (row["target_name"], existing["sync_id"]))
+            elif table == "asset_destination_outbox" and existing["state"] == "held" and row["state"] in ("queued", "retrying", "copying"):
+                conn.execute("UPDATE asset_destination_outbox SET state='queued' WHERE sync_id=?", (existing['sync_id'],))
             if table == "asset_location":
                 # 기존 location 토큰은 별칭으로 보존하고 NAS 원본은 이동하지 않는다.
                 conn.execute("UPDATE asset_sync_outbox SET local_location_id=? WHERE local_location_id=?",
@@ -827,7 +834,7 @@ def _remap_asset_sync(conn, table: str, old: str, new: str) -> int:
                      "WHEN project_id='' THEN 'project_required' ELSE 'queued' END, "
                      "storage_id='',root_revision='',lease_token=NULL,lease_until=NULL,next_retry_at=0 WHERE owner_uid=?", (new,))
     if table == "asset_destination_outbox" and rows:
-        conn.execute("UPDATE asset_destination_outbox SET state=CASE WHEN state='ready' THEN state ELSE 'queued' END, "
+        conn.execute("UPDATE asset_destination_outbox SET state=CASE WHEN state IN ('ready','held') THEN state ELSE 'queued' END, "
                      "lease_token=NULL,lease_until=NULL,next_retry_at=0 WHERE owner_uid=?", (new,))
     return len(rows)
 

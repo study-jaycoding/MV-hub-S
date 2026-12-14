@@ -1349,15 +1349,37 @@ body:has(.auth-pause-banner) .resolve-notices { top: 172px; }
 .asset-local-imports > header { font-size: 12px; font-weight: 700; margin-bottom: 8px; }
 .asset-local-imports > header > span { color: var(--muted); margin-left: 8px; }
 .asset-local-cards { display: flex; gap: 10px; overflow-x: auto; }
-.asset-local-card { flex: 0 0 190px; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 7px; background: var(--panel); }
-.asset-local-thumb { position: relative; display: block; width: 100%; height: 90px; padding: 0; overflow: hidden; border: 0; background: #08090b; }
+.asset-local-card { flex: 0 0 190px; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 7px; background: var(--panel); transition: transform .15s, opacity .15s; }
+.asset-local-thumb { position: relative; display: block; width: 100%; height: 90px; padding: 0; overflow: hidden; border: 0; border-radius: 6px; background: #08090b; }
 .asset-local-thumb img, .asset-local-thumb video { width: 100%; height: 100%; object-fit: contain; }
-.asset-local-card > strong { display: block; margin: 5px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.asset-local-card > span { color: var(--muted); font-size: 10px; }
+/* Jay 시안 v3(12-14): 상태 알약은 이름 줄 오른쪽 · 체크 없음 · 안 고른 카드는 작고 흑백 */
+.asset-local-line { display: flex; align-items: center; gap: 6px; margin: 5px 0; }
+.asset-local-line > strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.asset-local-card:not(.selected) { transform: scale(.94); opacity: .72; }
+.asset-local-card.missing:not(.selected) { opacity: .9; }
+.asset-local-card:not(.selected) .asset-local-thumb img, .asset-local-card:not(.selected) .asset-local-thumb video { filter: grayscale(1) brightness(.8); }
+.asset-local-card:not(.selected) .asset-local-pill { border-color: #4a4f57; color: #8f959e; background: transparent; }
+@media (prefers-reduced-motion: reduce) { .asset-local-card { transition: none; } }
+.asset-local-card > span { font-size: 10px; }
 .asset-local-card > .asset-local-error { color: #ff9aa6; }
-.asset-local-actions { display: flex; justify-content: space-between; gap: 5px; margin-top: 6px; align-items: center; font-size: 10px; }
-.asset-local-actions button { padding: 3px 5px; font-size: inherit; }
-.asset-local-ref { color: var(--accent); cursor: grab; }
+.asset-local-card { cursor: grab; }
+.asset-local-card.selected { border-color: #c7f568; box-shadow: 0 0 0 1px #c7f568; }
+.asset-local-card.missing { border-color: #f36b78; }
+.asset-local-destination { color: #80baff; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-local-pill { flex: none; white-space: nowrap; border: 1px solid #c7f568; border-radius: 99px; background: #111c; color: #d5f694; padding: 2px 7px; font-size: 10px; line-height: 1.2; pointer-events: none; }
+.asset-local-pill.state-held { border-color: #e3bc62; color: #f1d78f; }
+.asset-local-pill.state-ready { background: #c7f568; color: #18220b; }
+.asset-local-pill.state-removed { background: #ed6576; border-color: #ed6576; color: #240c10; }
+.asset-local-pill.state-retrying, .asset-local-pill.state-registration_failed { border-color: #ed6576; color: #ff9aa6; }
+.asset-local-progress { position: absolute; height: 3px; bottom: 0; left: 0; width: 100%; background: linear-gradient(90deg, #c7f56833 15%, #c7f568 50%, #c7f56833 85%); background-size: 200% 100%; animation: asset-local-progress 1.4s steps(20) infinite; }
+@keyframes asset-local-progress { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .asset-local-progress { animation: none; } }
+.asset-local-menu { max-height: calc(100vh - 24px); overflow-y: auto; }
+.asset-local-menu hr { border: 0; border-top: 1px solid var(--border); margin: 5px 0; }
+.asset-local-submenu { padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; max-height: 280px; overflow: auto; }
+.asset-local-submenu label { display: block; font-size: 12px; padding: 6px; }
+.asset-local-submenu select { display: block; width: 100%; margin-top: 5px; }
+.asset-local-delete { color: #ff9aa6; }
 [data-file-drop-hint] { position: relative; outline: 2px solid var(--accent, #c8f04a); outline-offset: -2px; }
 [data-file-drop-hint]::after {
   content: attr(data-file-drop-hint); position: absolute; z-index: 30; left: 8px; bottom: 4px;

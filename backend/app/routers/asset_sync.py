@@ -65,6 +65,24 @@ class RegisterIn(BaseModel):
     expected_asset_content_id: str | None = Field(default=None,pattern='^sha256:[a-f0-9]{64}$')
 
 
+class DestinationItem(BaseModel):
+    model_config = {'extra': 'forbid'}
+    sync_id: str = Field(pattern='^[a-f0-9]{32}$')
+    revision: str = Field(pattern='^[a-f0-9]{64}$')
+
+
+class DestinationControl(BaseModel):
+    model_config = {'extra': 'forbid'}
+    context: str = Field(pattern='^[a-f0-9]{64}$')
+    items: list[DestinationItem] = Field(min_length=1, max_length=2000)
+
+
+class DestinationRetarget(DestinationControl):
+    project: str = Field(min_length=1, max_length=255)
+    project_id: str | None = Field(default=None, max_length=100)
+    dir: str = Field(default='', max_length=2048)
+
+
 def _local_owner(request):
     return sync.local_owner(request,actor_id)
 
@@ -307,15 +325,59 @@ def location_info(location_id: str,request: Request):
 @local_router.get('/status')
 def local_status(request: Request,project_id: str | None=None):
     from ..services import asset_destination, generation_asset_destinations
-    owner=_local_owner(request)
-    account_key=active_account.account_key() or ''
-    with db.get_connection() as conn:
-        return {'items':ledger.status_rows(conn,owner,project_id),
+    with db.pinned_share_operation(capture_local_operation(request)):
+        owner=_local_owner(request)
+        account_key=active_account.account_key() or ''
+        with db.get_connection() as conn:
+            return {'context': asset_destination.context(owner), 'worker': sync.destination_worker_status(),
+                'items':ledger.status_rows(conn,owner,project_id),
                 'destinations': asset_destination.status(conn, owner),
                 'generation_destinations': generation_asset_destinations.status(conn, owner),
                 'summary': {**ledger.transfer_summary(conn,owner,account_key,_proxy.base_url()),
                             'unsendable': asset_backfill.skipped_count(owner,account_key,_proxy.base_url()),
                             'rescanning': asset_backfill.rescanning(owner,account_key,_proxy.base_url())}}
+
+
+def _destination_control(body, request, action):
+    from ..services import asset_destination, asset_destination_admission as admission, asset_paths
+    from . import assets
+    try:
+        with db.pinned_share_operation(capture_local_operation(request)):
+            owner = _local_owner(request)
+            if asset_destination.context(owner) != body.context:
+                raise HTTPException(409, 'asset_destination_context_changed')
+            target = None
+            if action == 'retarget':
+                if body.project in (*asset_paths.INTERNAL_FOLDERS, asset_paths.COMBINED_INTERNAL_PROJECT):
+                    target = {'kind': 'internal'}
+                else:
+                    normalized = admission.normalize_request(body.project, body.dir, body.project_id)
+                    target = assets.folder_destination(request, normalized['project'], normalized['dir'], owner,
+                        project_id=normalized.get('project_id'), strict=True)
+            results = asset_destination.control(owner=owner, expected_context=body.context,
+                items=[item.model_dump() for item in body.items], action=action, destination=target)
+        if action == 'approve' and any(item['result'] == 'approved' for item in results):
+            sync.wake()
+        return {'results': results, 'worker': sync.destination_worker_status()}
+    except db.DatabaseEpochChanged:
+        raise HTTPException(409, 'asset_destination_context_changed') from None
+    except admission.DestinationError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+@local_router.post('/destinations/approve')
+def destination_approve(body: DestinationControl, request: Request):
+    return _destination_control(body, request, 'approve')
+
+
+@local_router.post('/destinations/retarget')
+def destination_retarget(body: DestinationRetarget, request: Request):
+    return _destination_control(body, request, 'retarget')
+
+
+@local_router.post('/destinations/remove')
+def destination_remove(body: DestinationControl, request: Request):
+    return _destination_control(body, request, 'remove')
 
 
 @local_router.post('/resolve')

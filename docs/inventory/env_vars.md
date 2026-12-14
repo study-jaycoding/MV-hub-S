@@ -155,7 +155,7 @@
 | `HOME` | `None` | `tools/server_console/main.py` | `MV_console.bat` |
 | `HTTPS_PROXY` | `"http://127.0.0.1:1"` | `tools/tests/test_camera_original.py` | — |
 | `HTTP_PROXY` | `"http://127.0.0.1:1"` | `tools/tests/test_camera_original.py` | — |
-| `MODE` | — | `frontend/src/lib/sceneUndoPersistence.ts` | `task_launch.bat` |
+| `MODE` | — | `frontend/src/lib/sceneUndoPersistence.ts` `frontend/src/lib/theme.ts` | `task_launch.bat` |
 | `MVHUB_ACTIVATION_CONTROL` | `""` `''` | `backend/app/services/release_update.py` `backend/app/services/runtime_activation.py` `run_agent_session.py` | `MV_agent.bat` `update_release_worker.bat` |
 | `MVHUB_ACTIVATION_ROOT` | `""` `''` | `backend/app/services/release_update.py` `backend/app/services/runtime_activation.py` | `MV_agent.bat` `update_release_worker.bat` |
 | `MVHUB_APP_BROWSER` | `""` | `run_agent_session.py` | — |
