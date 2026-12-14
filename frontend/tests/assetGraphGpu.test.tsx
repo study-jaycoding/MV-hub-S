@@ -276,6 +276,24 @@ describe("GPU graph integration", () => {
     key("u"); expect(props.onEnter).toHaveBeenLastCalledWith("assets");
   });
 
+  it("hand tool routes folder double-click, context menu and file drop to the background", async () => {
+    const folder = { path: "p/0.jpg", name: "word_folder", type: "folder" as const };
+    const cards = graphCards(true, [{ folder, files: [], category: "CH", folderCount: 0, imageCount: 0, videoCount: 0, audioCount: 0, children: [] }], [], []);
+    const imported = vi.fn(async () => {});
+    await render({ cards: [...cards, ...files(401).slice(1)], onImportFiles: imported, importDir: "background" });
+    const hand = host.querySelector<HTMLButtonElement>('.scene-tool-rail button[aria-label^="\uC190"]')!;
+    expect(hand).not.toBeNull(); pointer(hand, "click"); expect(board().classList.contains("agv-hand")).toBe(true);
+    pointer(board(), "dblclick"); pointer(board(), "contextmenu");
+    expect(props.onEnter).not.toHaveBeenCalled(); expect(props.onPreview).not.toHaveBeenCalled();
+    expect(host.querySelector(".agv-cardmenu")).toBeNull();
+    const file = new File(["test"], "sample.png");
+    for (const type of ["dragover", "drop"]) act(() => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 500, clientY: 460 });
+      Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files: [file], items: [], dropEffect: "none" } });
+      board().dispatchEvent(event);
+    });
+    expect(imported).toHaveBeenCalledExactlyOnceWith([file], "background", expect.any(Function));
+  });
   it("multiple-card drag pins both cards and undo restores both positions", async () => {
     await render(); click(board()); click(board(), 740, 460, { ctrlKey: true });
     pointer(board(), "pointerdown"); pointer(board(), "pointermove", 600, 510);
@@ -346,9 +364,9 @@ describe("GPU graph integration", () => {
     } finally { delete (Element.prototype as { animate?: unknown }).animate; }
   });
 
-  it("GPU glide ignores a stale RAF timestamp after a long commit and can restart or be grabbed mid-flight", async () => {
+  it("GPU glide ignores a stale RAF timestamp, restarts at its shown position and survives a click mid-flight", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-    Object.defineProperty(Element.prototype, "animate", { configurable: true, value: () => ({ pause() {}, cancel() {}, currentTime: 0, effect: { getComputedTiming: () => ({ progress: 0 }) } }) });
+    Object.defineProperty(Element.prototype, "animate", { configurable: true, value: () => ({ pause() {}, play() {}, cancel() {}, currentTime: 0, effect: { getComputedTiming: () => ({ progress: 0 }) } }) });
     try {
       await render(); key("a", { ctrlKey: true }); key("h");
       const start = new Map(fx.positions), gen = canvas().dataset.layoutGen, stale = now;
@@ -369,21 +387,112 @@ describe("GPU graph integration", () => {
       await frame(16); await frame(100);
       const grabbed = fx.positions.get("p/0.jpg")!;
       pointer(board(), "pointerdown", grabbed.x + 85 + 500, grabbed.y + 49 + 300);
-      expect(canvas().dataset.glide).toBe("0");
-      await frame(500); expect(fx.positions.get("p/0.jpg")).toEqual(grabbed);
-      pointer(board(), "pointercancel");
-      key("h"); await frame(16); await frame(200);
       expect(canvas().dataset.glide).toBe("1");
-      await frame(200); expect(canvas().dataset.glide).toBe("0");
+      pointer(board(), "pointerup", grabbed.x + 85 + 500, grabbed.y + 49 + 300);
+      await frame(500); expect(canvas().dataset.glide).toBe("0");
       for (const box of fx.scene!.cards) {
         expect(fx.positions.get(box.id)!.x).toBeCloseTo(box.x, 6); expect(fx.positions.get(box.id)!.y).toBeCloseTo(box.y, 6);
       }
     } finally { delete (Element.prototype as { animate?: unknown }).animate; }
   });
 
+  it.each([32, 700])("GPU glide moves on its second callback even when both RAF stamps precede its %ims-delayed start", async delay => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    Object.defineProperty(Element.prototype, "animate", { configurable: true, value: () => ({ pause() {}, play() {}, cancel() {}, currentTime: 0, effect: { getComputedTiming: () => ({ progress: 0 }) } }) });
+    try {
+      await render(); key("a", { ctrlKey: true }); key("h");
+      const before = new Map(fx.positions), stale = now, layoutGen = canvas().dataset.layoutGen;
+      now += delay;
+      const started = now;
+      expect(canvas().dataset.glide).toBe("0");
+      await act(async () => { const batch = [...frames.values()]; frames.clear(); batch.forEach(f => f(stale)); });
+      expect(canvas().dataset.glide).toBe("0"); expect(fx.positions).toEqual(before);
+      now += 16;
+      expect(stale + 16).toBeLessThan(started);
+      await act(async () => { const batch = [...frames.values()]; frames.clear(); batch.forEach(f => f(stale + 16)); });
+      expect(canvas().dataset.glide).toBe("1"); expect(fx.positions).not.toEqual(before);
+      expect(canvas().dataset.layoutGen).toBe(layoutGen); expect(canvas().dataset.drawn).toBe(canvas().dataset.gen);
+      const progress = 1 - Math.pow(1 - 16 / 400, 3);
+      for (const box of fx.scene!.cards) {
+        const from = before.get(box.id)!;
+        expect(fx.positions.get(box.id)!.x).toBeCloseTo(from.x + (box.x - from.x) * progress, 6);
+        expect(fx.positions.get(box.id)!.y).toBeCloseTo(from.y + (box.y - from.y) * progress, 6);
+      }
+      await frame(384); expect(canvas().dataset.glide).toBe("0");
+      for (const box of fx.scene!.cards) {
+        expect(fx.positions.get(box.id)!.x).toBeCloseTo(box.x, 6); expect(fx.positions.get(box.id)!.y).toBeCloseTo(box.y, 6);
+      }
+    } finally { delete (Element.prototype as { animate?: unknown }).animate; }
+  });
+
+  it.each(["blank", "card", "pan", "cancel"])("a %s press during GPU glide still reaches the final layout", async action => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    Object.defineProperty(Element.prototype, "animate", { configurable: true, value: () => ({ pause() {}, play() {}, cancel() {}, effect: { getComputedTiming: () => ({ progress: 0 }) } }) });
+    try {
+      await render(); key("a", { ctrlKey: true }); key("h"); await frame(16); await frame(100);
+      const before = new Map(fx.positions), point = fx.positions.get("p/0.jpg")!;
+      const x = action === "card" ? point.x + 585 : 1199, y = action === "card" ? point.y + 349 : 799;
+      const button = action === "pan" ? 1 : 0;
+      pointer(board(), "pointerdown", x, y, { button });
+      if (action === "pan") pointer(board(), "pointermove", x - 70, y - 30, { button });
+      if (action === "cancel") pointer(board(), "pointercancel", x, y, { button });
+      else pointer(board(), "pointerup", action === "pan" ? x - 70 : x, action === "pan" ? y - 30 : y, { button });
+      await frame(100); expect(canvas().dataset.glide).toBe("1"); expect(fx.positions).not.toEqual(before);
+      await frame(200); expect(canvas().dataset.glide).toBe("0");
+      for (const box of fx.scene!.cards) {
+        expect(fx.positions.get(box.id)!.x).toBeCloseTo(box.x, 6); expect(fx.positions.get(box.id)!.y).toBeCloseTo(box.y, 6);
+      }
+    } finally { delete (Element.prototype as { animate?: unknown }).animate; }
+  });
+  it.each([{ group: false, end: "cancel" }, { group: false, end: "release" }, { group: true, end: "cancel" }, { group: true, end: "release" }])(
+    "a glide-to-drag transition uses final coordinates (group=$group, $end)", async ({ group, end: finish }) => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    Object.defineProperty(Element.prototype, "animate", { configurable: true, value: () => ({ pause() {}, play() {}, cancel() {}, effect: { getComputedTiming: () => ({ progress: 0 }) } }) });
+    try {
+      await render(); key("a", { ctrlKey: true }); key("h"); await frame(16); await frame(100);
+      if (!group) click(board(), -1000, -1000);
+      const top = fx.scene!.cards.at(-1)!, id = top.id;
+      const finals = new Map(fx.scene!.cards.map(c => [c.id, { x: c.x, y: c.y }])), point = fx.positions.get(id)!;
+      const x = point.x + 500 + top.w / 2, y = point.y + 300 + top.h / 2;
+      pointer(board(), "pointerdown", x, y); pointer(board(), "pointermove", x + 50, y + 25);
+      expect(canvas().dataset.glide).toBe("0");
+      const actual = fx.positions.get(id)!, end = finals.get(id)!;
+      expect(actual.x).toBeCloseTo(end.x + 50, 6); expect(actual.y).toBeCloseTo(end.y + 25, 6);
+      for (const [other, final] of finals) if (other !== id) {
+        expect(fx.positions.get(other)!.x).toBeCloseTo(final.x + (group ? 50 : 0), 6); expect(fx.positions.get(other)!.y).toBeCloseTo(final.y + (group ? 25 : 0), 6);
+      }
+      if (finish === "cancel") pointer(board(), "pointercancel");
+      else {
+        pointer(board(), "pointerup", x + 50, y + 25);
+        expect(fx.positions.get(id)!.x).toBeCloseTo(end.x + 50, 6);
+        expect(fx.positions.get(id)!.y).toBeCloseTo(end.y + 25, 6);
+      }
+      await frame(16); await frame(500);
+      for (const final of fx.scene!.cards) {
+        expect(fx.positions.get(final.id)!.x).toBeCloseTo(final.x, 6); expect(fx.positions.get(final.id)!.y).toBeCloseTo(final.y, 6);
+      }
+    } finally { delete (Element.prototype as { animate?: unknown }).animate; }
+  });
+  it("panning during an auto-fit glide preserves the manual camera and subsequent GPU hits", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    Object.defineProperty(Element.prototype, "animate", { configurable: true, value: () => ({ pause() {}, play() {}, cancel() {}, effect: { getComputedTiming: () => ({ progress: 0 }) } }) });
+    try {
+      writeGraphPlace(props.store, "here", { ...readGraphPlace(props.store, "here"), view: null });
+      await render(); key("a", { ctrlKey: true }); key("h"); await frame(16); await frame(100);
+      const midway = fx.draws.mock.lastCall![0];
+      pointer(board(), "pointerdown", 100, 100, { button: 1 });
+      pointer(board(), "pointermove", 130, 80, { button: 1 }); pointer(board(), "pointerup", 130, 80, { button: 1 });
+      const manual = fx.draws.mock.lastCall![0];
+      expect(manual.x).toBeCloseTo(midway.x + 30, 6); expect(manual.y).toBeCloseTo(midway.y - 20, 6);
+      await frame(300); expect(canvas().dataset.glide).toBe("0"); expect(fx.draws.mock.lastCall![0]).toEqual(manual);
+      const top = fx.scene!.cards.at(-1)!;
+      pointer(board(), "dblclick", manual.x + (top.x + top.w / 2) * manual.z, manual.y + (top.y + top.h / 2) * manual.z);
+      expect(props.onPreview).toHaveBeenCalledExactlyOnceWith((props.cards.at(-1) as any).file);
+    } finally { delete (Element.prototype as { animate?: unknown }).animate; }
+  });
   it("auto-fit follows the delayed GPU glide clock and unmount cancels its queued step", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-    Object.defineProperty(Element.prototype, "animate", { configurable: true, value: () => ({ pause() {}, cancel() {}, currentTime: 0, effect: { getComputedTiming: () => ({ progress: 0 }) } }) });
+    Object.defineProperty(Element.prototype, "animate", { configurable: true, value: () => ({ pause() {}, play() {}, cancel() {}, currentTime: 0, effect: { getComputedTiming: () => ({ progress: 0 }) } }) });
     try {
       writeGraphPlace(props.store, "here", { ...readGraphPlace(props.store, "here"), view: null });
       await render(); const before = fx.draws.mock.lastCall![0];
@@ -402,24 +511,49 @@ describe("GPU graph integration", () => {
     } finally { delete (Element.prototype as { animate?: unknown }).animate; }
   });
 
-  it("GPU anchor animations share the delayed clock while the 400-card DOM path keeps its browser clock", async () => {
+  it("GPU anchors start their compositor clock once after a delayed commit; DOM keeps its browser clock", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-    const animations: Array<{ pause: ReturnType<typeof vi.fn>; cancel: ReturnType<typeof vi.fn>; currentTime: number; effect: { getComputedTiming(): { progress: number } } }> = [];
-    Object.defineProperty(Element.prototype, "animate", { configurable: true, value: () => {
-      const animation = { pause: vi.fn(), cancel: vi.fn(), currentTime: 123, effect: { getComputedTiming: () => ({ progress: 0 }) } };
+    const animations: Array<{ pause: ReturnType<typeof vi.fn>; play: ReturnType<typeof vi.fn>; cancel: ReturnType<typeof vi.fn>; seek: ReturnType<typeof vi.fn>; currentTime: number; startTime: number | null; effect: { getComputedTiming(): { progress: number } } }> = [];
+    Object.defineProperty(Element.prototype, "animate", { configurable: true, value: (_frames: Keyframe[], options: KeyframeAnimationOptions) => {
+      expect(_frames.every(f => Object.keys(f).length === 1 && "transform" in f)).toBe(true);
+      let current = 123;
+      const seek = vi.fn();
+      const animation = { pause: vi.fn(), play: vi.fn(), cancel: vi.fn(), seek, startTime: null as number | null,
+        get currentTime() { return current; }, set currentTime(value: number) { seek(value); current = value; },
+        effect: { getComputedTiming: () => ({ progress: 0 }) } };
+      if (fx.gpu && props.cards.length > 400) expect(options.fill).toBe("both");
       animations.push(animation); return animation;
     } });
     try {
-      const cards = graphCards(false, [], [], Array.from({ length: 401 }, (_, i) => ({ path: `p/${i}.jpg`, name: `word${i % 5}_${i}.jpg`, type: "image" as const })));
-      writeGraphPlace(props.store, "here", { ...readGraphPlace(props.store, "here"), anchors: { "keyword|kw:word0": { x: 50, y: 50 } } });
+      const original = kit(), pointWrites = vi.fn(() => true);
+      fx.load.mockResolvedValue({ ...original, createGpuRenderer: (...args: Parameters<typeof original.createGpuRenderer>) => ({ ...original.createGpuRenderer(...args), setLinePoints: pointWrites }) });
+      const cards = graphCards(false, [], [], Array.from({ length: 2000 }, (_, i) => ({ path: `p/${i}.jpg`, name: `word${i % 55}_${i}.jpg`, type: "image" as const })));
+      props.store.setJSON("graph.settings", { forceOn: false, keywordCount: 0 });
+      writeGraphPlace(props.store, "here", { ...readGraphPlace(props.store, "here"), anchors: Object.fromEntries(Array.from({ length: 55 }, (_, i) => [`keyword|kw:word${i}`, { x: 50 + i, y: 50 }])) });
       await render({ cards }); click(host.querySelector("[data-graph-center]")!); key("h");
       expect(animations.length).toBeGreaterThan(0);
       expect(animations.every(a => a.pause.mock.calls.length > 0 && a.currentTime === 0)).toBe(true);
+      const committed = { scenes: fx.scenes.mock.calls.length, syncs: fx.sync.mock.calls.length, builds: fx.hitBuilds.mock.calls.length };
+      const anchorStyles = [...host.querySelectorAll<HTMLElement>("[data-graph-anchor]")].map(node => [node, node.style.left, node.style.top] as const);
       const stale = now; now += 700;
       await act(async () => { const batch = [...frames.values()]; frames.clear(); batch.forEach(f => f(stale)); });
       expect(animations.every(a => a.currentTime === 0)).toBe(true);
-      await frame(120); expect(animations.every(a => a.currentTime === 120)).toBe(true);
-      await frame(280); expect(animations.every(a => a.cancel.mock.calls.length > 0)).toBe(true);
+      const started = now;
+      expect(animations.every(a => a.startTime === started && a.play.mock.calls.length === 1)).toBe(true);
+      expect(fx.scenes).toHaveBeenCalledTimes(committed.scenes); expect(fx.sync).toHaveBeenCalledTimes(committed.syncs);
+      expect(fx.hitBuilds).toHaveBeenCalledTimes(committed.builds);
+      expect(animations).toHaveLength(55);
+      const scenes = fx.scenes.mock.calls.length, syncs = fx.sync.mock.calls.length, builds = fx.hitBuilds.mock.calls.length, connections = fx.connections.mock.calls.length;
+      const before = new Map(fx.positions); now += 16;
+      await act(async () => { const batch = [...frames.values()]; frames.clear(); batch.forEach(f => f(started - 1)); });
+      expect(canvas().dataset.glide).toBe("1"); expect(fx.positions).not.toEqual(before);
+      await frame(104); await frame(120);
+      expect(animations.every(a => a.startTime === started && a.seek.mock.calls.length === 1 && a.pause.mock.calls.length === 1 && a.play.mock.calls.length === 1)).toBe(true);
+      expect(fx.scenes).toHaveBeenCalledTimes(scenes); expect(fx.sync).toHaveBeenCalledTimes(syncs);
+      expect(fx.hitBuilds).toHaveBeenCalledTimes(builds); expect(fx.connections).toHaveBeenCalledTimes(connections);
+      expect(pointWrites.mock.calls.length).toBeGreaterThan(0);
+      for (const [node, left, top] of anchorStyles) { expect(node.style.left).toBe(left); expect(node.style.top).toBe(top); }
+      await frame(160); expect(animations.every(a => a.cancel.mock.calls.length > 0)).toBe(true);
       await act(async () => root.render(null)); animations.length = 0;
       await render({ cards: files(400) }); key("a", { ctrlKey: true }); key("h");
       expect(host.querySelector("[data-graph-gpu]")).toBeNull(); expect(animations.length).toBeGreaterThan(0);

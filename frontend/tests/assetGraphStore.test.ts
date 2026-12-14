@@ -59,3 +59,39 @@ it("retains shape validation and clamps invalid zoom to a positive minimum", () 
   store.setJSON("graph.places", { p: { selected: [null, "a", "a"], picked: [1, "b"], pins: { good: { x: -1, y: 0 }, bad: { x: "1", y: 0 } }, view: { x: 0, y: 0, z: -1 } } });
   expect(readGraphPlace(store, "p")).toEqual({ selected: ["a"], picked: ["b"], pins: { good: { x: -1, y: 0 } }, anchors: {}, view: { x: 0, y: 0, z: .02 } });
 });
+
+
+it.each([false, true])("budget member accounting keeps the previous eviction result (empty current: %s)", empty => {
+  const state = empty ? EMPTY_GRAPH_PLACE : stateOf(20), place = '1';
+  const initial = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [i % 2 ? `old/\"${i}\n` : String(i + 2), { selected: ["x".repeat(6500)], pins: {}, anchors: {}, picked: [] }]));
+  const expected: Record<string, unknown> = { ...initial };
+  if (!empty) expected[place] = state;
+  const keys = Object.keys(expected), others = keys.filter(key => key !== place);
+  for (let i = 0; i < keys.length - 200; i++) delete expected[others[i]];
+  for (const key of Object.keys(expected)) {
+    if (JSON.stringify(expected).length <= GRAPH_PLACES_BUDGET) break;
+    if (key !== place) delete expected[key];
+  }
+  const store = makeStore("linear."); store.setJSON("graph.places", initial);
+  const save = vi.fn(() => true), stringify = vi.spyOn(JSON, "stringify");
+  try {
+    expect(writeGraphPlace({ ...store, trySetJSON: save }, place, state)).toBe("ok");
+    // Budget work serializes single members, never the shrinking whole object.
+    expect(stringify.mock.calls.every(([value]) => Object.keys(value).length <= 1)).toBe(true);
+    expect(save).toHaveBeenCalledExactlyOnceWith("graph.places", expected);
+  } finally { stringify.mockRestore(); }
+});
+
+it.each([0, 1])("preserves the exact JSON budget boundary plus %i characters", extra => {
+  const store = makeStore("boundary."), state = { ...EMPTY_GRAPH_PLACE, selected: [""] };
+  state.selected[0] = "x".repeat(GRAPH_PLACES_BUDGET - JSON.stringify({ current: state }).length + extra);
+  store.setJSON("graph.places", { old: stateOf(1) });
+  const before = localStorage.getItem("boundary.graph.places");
+  expect(writeGraphPlace(store, "current", state)).toBe(extra ? "budget" : "ok");
+  if (extra) expect(localStorage.getItem("boundary.graph.places")).toBe(before);
+  else {
+    expect(localStorage.getItem("boundary.graph.places")!.length).toBe(GRAPH_PLACES_BUDGET);
+    expect(readGraphPlace(store, "old")).toEqual(EMPTY_GRAPH_PLACE);
+    expect(readGraphPlace(store, "current")).toEqual(state);
+  }
+});

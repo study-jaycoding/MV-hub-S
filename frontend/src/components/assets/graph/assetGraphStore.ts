@@ -124,9 +124,17 @@ export function writeGraphPlace(store: Store, place: string, state: GraphPlaceSt
   const others = keys.filter(key => key !== place);
   for (let index = 0; index < keys.length - GRAPH_PLACES_MAX; index++) delete next[others[index]];
   if (!empty && JSON.stringify({ [place]: state }).length > GRAPH_PLACES_BUDGET) return "budget";
-  for (const key of Object.keys(next)) {
-    if (JSON.stringify(next).length <= GRAPH_PLACES_BUDGET) break;
-    if (key !== place) delete next[key];
+  // Count each JSON member once, including escaped keys, colons and commas.
+  // Undefined members serialize to {} and do not contribute a separator.
+  const sizes = Object.keys(next).map(key => [key, JSON.stringify({ [key]: next[key] }).length - 2] as const);
+  let count = sizes.filter(([, size]) => size > 0).length;
+  let length = 2 + Math.max(0, count - 1) + sizes.reduce((sum, [, size]) => sum + size, 0);
+  for (const [key, size] of sizes) {
+    if (length <= GRAPH_PLACES_BUDGET) break;
+    if (key !== place) {
+      delete next[key];
+      if (size > 0) { length -= size + (count > 1 ? 1 : 0); count--; }
+    }
   }
   if (store.trySetJSON) return store.trySetJSON(PLACES_KEY, next) ? "ok" : "storage";
   store.setJSON(PLACES_KEY, next);

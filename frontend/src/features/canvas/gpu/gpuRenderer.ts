@@ -138,7 +138,7 @@ void main() {
   vec4 c = fillColor;
   ${Array.from({ length: 8 }, (_, i) => `${i ? "else " : ""}if (textureSlot == ${i}) c = atlasTexel(atlas[${i}]);`).join("\n  ")}
   c = vec4(c.rgb * c.a, c.a);
-  float b = edge.y < 0.0 ? 0.0 : smoothstep(-edge.y - aa, -edge.y, distance) * borderColor.a;
+  float b = edge.y > 0.0 ? smoothstep(-edge.y - aa, -edge.y, distance) * borderColor.a : 0.0;
   c = vec4(borderColor.rgb * b, b) + c * (1.0 - b);
   if (dimmed > 0.5) c = vec4(vec3(dot(c.rgb, vec3(0.299, 0.587, 0.114))), c.a) * dimAlpha; // scene.css .spot-rest — grayscale + opacity .07
   outColor = c * coverage * resultOpacity;
