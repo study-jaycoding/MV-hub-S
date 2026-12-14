@@ -1108,7 +1108,9 @@ export function PartialEditModal({
   // 클램프돼도 상자 비율 = 이미지 비율(주석 좌표 매핑의 전제)이 유지된다. 50vh = 1500×980 창에서 Generate 까지 한 화면(10-28 실측).
   const stageBox = (aspectRatio: string, ratio: number) => ({
     aspectRatio,
-    width: "min(calc(86vw - var(--history-width)), 1380px)",
+    // 1610px = 창 최대폭 1660 − 여백 32 − 테두리 2 − 기록 칸과의 간격 16(partial-edit.css) — 1380 만으로는 넓은 화면에서
+    // 왼쪽 열보다 커서 그림·도구 줄이 기록 칸 밑으로 넘쳤다(Jay 12-15)
+    width: "min(calc(86vw - var(--history-width, 0px)), calc(1610px - var(--history-width, 0px)), 1380px)",
     // 영상은 아래 레퍼런스 칸(약 106px)·두 줄 안내만큼 더 줄인다 — 1500×980 창에서 스크롤 없이 Generate 까지(10-28 실측)
     maxWidth: `calc(${isVideo ? "(50vh - 124px)" : "62vh"} * ${ratio.toFixed(6)})`,
   });

@@ -32,14 +32,13 @@ export const CARD_MENU_ICON = {
   resolve: <svg viewBox="0 0 24 24"><path d="M12 3l9 9-9 9-9-9z" fill="currentColor" /></svg>,
 };
 
-const MENU_W = 240;
+// 폭 고정(Jay 12-15 시안 cardmenu_v1) — 제목 줄 없이, 가장 긴 줄 '다빈치로 보내기 · 12장'이 들어가는 폭. CSS .card-menu-fixed 와 같은 값
+const MENU_W = 200;
 const ROW_H = 32;
 
-export function CardMenu({ x, y, title, note, rows, onClose, onBlocked }: {
+export function CardMenu({ x, y, rows, onClose, onBlocked }: {
   x: number;
   y: number;
-  title: string;
-  note?: string; // 제목 옆 작은 글(고른 장수)
   rows: CardMenuRow[];
   onClose: () => void;
   onBlocked: (reason: string) => void;
@@ -47,15 +46,14 @@ export function CardMenu({ x, y, title, note, rows, onClose, onBlocked }: {
   const ref = useRef<HTMLDivElement>(null);
   useEscapeClose(onClose, true, true, true);
   useOutsideMouseDown(ref, onClose, true, undefined, true);
-  const height = 46 + rows.length * ROW_H + (rows.some((row) => row.resolve) ? 9 : 0);
+  const height = 14 + rows.length * ROW_H + (rows.some((row) => row.resolve) ? 9 : 0);
   return createPortal(
-    <div ref={ref} className="preview-menu agv-card-menu card-menu" role="menu"
+    <div ref={ref} className="preview-menu agv-card-menu card-menu card-menu-fixed" role="menu"
       style={clampMenuPosition(x, y, window.innerWidth, window.innerHeight, MENU_W, height)}
       // 포털이라도 React 이벤트는 연 쪽(격자·판)으로 올라간다 — 단추 누름이 격자 고르기·판 끌기로 새지 않게(그래프 메뉴와 같다)
       onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}>
-      <div className="folder-ctx-name" title={title}>{title}{note ? <small> · {note}</small> : null}</div>
       {rows.map((row, index) => (
         <button key={row.key} type="button" role="menuitem" autoFocus={index === 0} data-menu={row.key}
           className={"preview-menu-item" + (row.resolve ? " card-menu-resolve" : "")} aria-disabled={row.blocked ? true : undefined}
@@ -103,7 +101,5 @@ export function GenerationCardMenu({ menu, onClose, onPreview, onInfo, onResolve
       label: group.length > 1 ? t("다빈치로 보내기 · {n}장").replace("{n}", String(group.length)) : t("다빈치로 보내기"),
       blocked: check.ok ? undefined : t(check.message), run: () => onResolve(group) });
   }
-  return <CardMenu x={x} y={y} title={gen.prompt.slice(0, 50) || t("(제목 없음)")}
-    note={group.length > 1 ? t("고른 파일 {n}장").replace("{n}", String(group.length)) : undefined}
-    rows={rows} onClose={onClose} onBlocked={flashMsg} />;
+  return <CardMenu x={x} y={y} rows={rows} onClose={onClose} onBlocked={flashMsg} />;
 }

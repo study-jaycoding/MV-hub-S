@@ -1214,6 +1214,8 @@
 .card-menu .card-menu-resolve::before { content: ""; position: absolute; left: 2px; right: 2px; top: -5px; border-top: 1px solid var(--border); }
 .card-menu .card-menu-resolve, .card-menu .card-menu-resolve svg, .card-menu .card-menu-resolve:hover svg { color: #ff8a3d; }
 .card-menu .preview-menu-item[aria-disabled="true"] { opacity: .45; cursor: default; }
+/* 제목 줄 없는 고정 폭(Jay 12-15 시안 cardmenu_v1) — 프롬프트 길이에 따라 옆으로 늘지 않게. CardMenu.tsx MENU_W 와 같은 값 */
+.card-menu.card-menu-fixed { width: 200px; min-width: 0; }
 
 /* ── 토스트 ── */
 .toast {

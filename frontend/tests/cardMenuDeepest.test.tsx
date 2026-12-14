@@ -117,7 +117,10 @@ it("생성 카드 메뉴 — 크게 보기·정보·다운로드·다빈치(구�
   expect(m.rows().map((el) => el.dataset.menu)).toEqual(["preview", "info", "download", "resolve"]);
   expect(m.row("resolve").textContent).toBe("다빈치로 보내기 · 2장");
   expect(m.row("resolve").classList.contains("card-menu-resolve")).toBe(true);
-  expect(document.querySelector(".card-menu .folder-ctx-name")!.textContent).toBe("prompt a · 고른 파일 2장");
+  // 제목 줄(프롬프트) 없이 폭 고정 — 장수는 다빈치 줄에만(Jay 12-15 시안 cardmenu_v1)
+  expect(document.querySelector(".card-menu .folder-ctx-name")).toBeNull();
+  expect(document.querySelector(".card-menu")!.classList.contains("card-menu-fixed")).toBe(true);
+  expect(document.querySelector(".card-menu")!.textContent).not.toContain("prompt a");
   act(() => m.row("resolve").click());
   expect(m.onResolve).toHaveBeenCalledExactlyOnceWith([a, b]);
   expect(m.onClose).toHaveBeenCalledTimes(1);

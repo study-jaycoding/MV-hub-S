@@ -1261,8 +1261,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
         files={peekFiles} here={folderPeek.here} scale={folderScale} fit={folderFit}
         lastViewedPath={lastViewed.startsWith(`${project}|`) ? lastViewed.slice(project.length + 1) : undefined}
         onPreview={openPreview} onFileMenu={openFileMenu} onClose={() => setFolderPeek(null)} />}
-      {fileMenu && <CardMenu x={fileMenu.x} y={fileMenu.y} title={fileMenu.node.name}
-        note={fileMenu.paths.length > 1 ? t("고른 파일 {n}장").replace("{n}", String(fileMenu.paths.length)) : undefined}
+      {fileMenu && <CardMenu x={fileMenu.x} y={fileMenu.y}
         rows={fileMenuRows} onClose={() => setFileMenu(null)} onBlocked={flashMsg} />}
       <div className="assets-view-head">
         <button
