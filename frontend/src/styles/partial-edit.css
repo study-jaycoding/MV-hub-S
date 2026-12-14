@@ -39,6 +39,29 @@
   font-size: 12px;
   flex: 1;
 }
+/* 수정 창 제목(Jay 12-14 시안 B) — 미디어 비교 .mcmp-title 과 같은 글자 + 종류 표. 코멘트 그리기 창의 .partial-edit-title 은 그대로. */
+.partial-edit-brand {
+  color: var(--accent);
+  font-weight: 800;
+  font-size: 13px;
+  letter-spacing: 0.14em;
+  font-style: italic;
+  white-space: nowrap;
+}
+.partial-edit-kind {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-style: normal;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  vertical-align: 1px;
+  color: #18220b;
+  background: var(--accent);
+}
+.partial-edit-kind.video { color: #0d1a2b; background: #83b8f7; }
+.partial-edit-count { margin-left: 8px; color: var(--muted, #8b93a3); font-style: normal; letter-spacing: 0; font-size: 12px; font-weight: 600; }
 
 .partial-edit-error {
   color: #ff8f8f;
