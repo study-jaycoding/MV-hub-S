@@ -849,6 +849,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `spotlight/useSpotlightSubmit.ts`(293줄) | 제출 1건 — 검증·body 조립·배치 병렬 create·캔버스 링크 정산·히스토리 저장 | `useSpotlightSubmit`·`SPOTLIGHT_MAX_COUNT` |
 | `spotlight/ServerConsolePanel.tsx`(298줄) | 상태줄 + Host 콘솔 창(버전·CLI·로그 꼬리·앱 종료) | `ServerConsolePanel`·`LogTail` |
 | `spotlight/SpotlightRefTray.tsx`(226줄) | 확장(+) 레퍼런스 트레이 — 드롭·순서변경·역할 배지 · 개수가 모델 한도를 넘을 때만 오른쪽 아래 넘침 줄(`referenceOverLimit`) | `SpotlightRefTray` |
+| `common/CardMenu.tsx` | 더 들어갈 곳이 없는 카드의 우클릭 메뉴(Jay 12-14 시안 deepest_menu_v1) — 줄 모양은 어셋 그래프 카드 메뉴와 같고 다빈치 줄은 구분선 뒤 주황 ◆. 어셋 파일 메뉴는 `AssetsView`, 생성 카드 메뉴(`GenerationCardMenu` — 크게 보기·정보·다운로드·다빈치로 보내기)는 `App` 이 생성 탭·폴더 창·캔버스 몫을 한 곳에서 그린다. 폴더가 있는 카드는 종전처럼 폴더 창 | `CardMenu`·`GenerationCardMenu` · CSS `styles/assets.css` `.card-menu` |
 | `common/QuickmarkToast.tsx` | 퀵마크 알림(보드 안 위쪽 가운데·아이콘 원 + 영어 한 줄·1.4초 한 번 도는 애니메이션) — 캔버스 보드·어셋 그래프 판이 그린다 | `QuickmarkToast` · `styles/quickmark.css` |
 | `common/RefOverLine.tsx` | 레퍼런스 개수 넘침 줄("이미지 11/10 · 영상 0/5 · 오디오 0/5", 넘친 종류만 굵게) — 넘칠 때만 그린다(Jay 11-27). 하단 바 트레이·캔버스 생성 카드·Comfy 카드의 Generate 막대 밑 공용. 계산은 `spotlightPromptConfig.overLimitItems`, Comfy 칸 수는 `comfyWorkflow.comfyMediaSlotCounts`(서버 detect_slots 와 같은 규칙) | `RefOverLine` |
 | `spotlight/SpotlightMentionPicker.tsx`(152줄) | @/# 피커 목록(트레이 항목 + 소스 + 태그) | `SpotlightMentionPicker` |

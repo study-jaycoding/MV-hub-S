@@ -626,3 +626,18 @@ describe("video edit reuses annotation UI", () => {
     expect(container.textContent).toContain("생성 요청 실패");
   });
 });
+
+// Jay 12-14 시안 B — 제목은 미디어 비교 COMPARE 와 같은 글자의 EDIT + 종류 표(이미지 IMAGE · 영상 VIDEO). 그린 프레임이 없으면 숫자 없음.
+it("수정 창 제목 = EDIT + 종류 표(IMAGE·VIDEO), 아이콘·한글 제목 없음", async () => {
+  await render();
+  const brand = () => container.querySelector(".partial-edit-head .partial-edit-brand")!;
+  expect(brand().textContent).toBe("EDITVIDEO");
+  expect(brand().querySelector(".partial-edit-kind.video")).not.toBeNull();
+  expect(container.querySelector(".partial-edit-count")).toBeNull();
+  expect(container.querySelector(".partial-edit-head .partial-edit-title")).toBeNull(); // 옛 아이콘 + 한글 제목 칸은 없다(닫기 ✕ 아이콘은 그대로)
+  expect(brand().querySelector("svg")).toBeNull();
+  expect(container.querySelector('[role="dialog"]')!.getAttribute("aria-label")).toBe("영상 수정");
+  await render(generation("image"));
+  expect(brand().textContent).toBe("EDITIMAGE");
+  expect(brand().querySelector(".partial-edit-kind.image")).not.toBeNull();
+});

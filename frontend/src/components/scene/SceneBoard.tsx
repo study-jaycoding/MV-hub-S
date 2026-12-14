@@ -628,6 +628,7 @@ interface Props {
   ) => Promise<boolean>;
   onOpenComments?: (g: Generation) => void; // C → 공유 코멘트 스레드 패널 열기(생성탭 카드와 동일)
   onOpenFolder?: (g: Generation) => void; // 폴더 이름표가 붙은 생성 카드의 우클릭 → 그 폴더의 '폴더 보기' 창(App)
+  onItemMenu?: (g: Generation, x: number, y: number) => void; // 이름표 없는 생성 카드(더 들어갈 곳 없음)의 우클릭 → 메뉴(App, Jay 12-14)
   // ── '생성 결과' 창(라이브러리와 같은 격자·툴바, Jay 2026-10-07) ──
   libraryView?: { scale: number; layout: "grid" | "list"; groupByDate: boolean; masonry?: boolean }; // 카드 크기·레이아웃·날짜 구분·Layout(라이브러리와 공유하는 보기 설정)
   renderVariantToolbar?: (count: number) => ReactNode; // 창의 툴바 — 라이브러리 툴바를 이 창의 건수로
@@ -715,6 +716,7 @@ export function SceneBoard({
   onWorkspaceCommand,
   onOpenComments,
   onOpenFolder,
+  onItemMenu,
   libraryView,
   renderVariantToolbar,
   onVariantGradeStep,
@@ -1866,6 +1868,11 @@ export function SceneBoard({
   onOpenFolderRef.current = onOpenFolder;
   const onNodeFolder = useCallback((g: Generation, button: number) => {
     if (!contextMenuCovered(button)) onOpenFolderRef.current?.(g);
+  }, []);
+  const onItemMenuRef = useRef(onItemMenu);
+  onItemMenuRef.current = onItemMenu;
+  const onNodeItemMenu = useCallback((g: Generation, x: number, y: number, button: number) => {
+    if (!contextMenuCovered(button)) onItemMenuRef.current?.(g, x, y);
   }, []);
   // 미리보기 핸들러 — 카드별로 '안정 참조'를 캐시한다(같은 card.id → 같은 함수). HistoryBoardNode memo 를
   //  안 깨서 드래그·선택 중 전 노드 재렌더를 막고, 동시에 '렌더된 그 카드'(card.id)로 정확히 조회한다
@@ -5526,6 +5533,7 @@ export function SceneBoard({
                     onTag: onSetTags ? onNodeTag : undefined,
                     onOpenComments,
                     onOpenFolder: onOpenFolder ? onNodeFolder : undefined,
+                    onItemMenu: onItemMenu ? onNodeItemMenu : undefined,
                   }}
                   actions={{
                     setCardMenu,

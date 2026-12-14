@@ -868,7 +868,7 @@ it("I·U — I 로 온 폴더를 다른 길(Backspace·카드 두 번 클릭)로
   } finally { delete (Element.prototype as Partial<Element>).scrollIntoView; }
 });
 
-it("우클릭 = 폴더 창 — 폴더 카드는 그 폴더 아래 파일 전부, 파일은 그 파일의 폴더 창에 '방금 누른 카드' · 뒤 화면은 막히고 Esc 로 닫는다", async () => {
+it("우클릭 — 폴더 카드 = 그 폴더 아래 파일 전부의 폴더 창(뒤 화면은 막히고 Esc 로 닫는다), 파일(더 들어갈 곳 없음) = 메뉴(Jay 12-14)", async () => {
   Element.prototype.scrollIntoView = () => {};
   try {
     await mount();
@@ -883,23 +883,32 @@ it("우클릭 = 폴더 창 — 폴더 카드는 그 폴더 아래 파일 전부,
     expect(peek()).toBeNull();
     expect(localStorage.getItem("ch.assets.dir")).toBe("assets");
 
+    // 폴더 창 안 카드도 맨 안쪽 → 메뉴. 메뉴의 Esc 는 메뉴만 닫고 창은 남는다
+    await act(async () => card("assets/CH").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))); await settle();
+    await act(async () => peek()!.querySelector('[data-file-path="assets/CH/미아/c.png"]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))); await settle();
+    expect(document.querySelector(".card-menu .folder-ctx-name")?.textContent).toBe("c.png");
+    await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))); await settle();
+    expect(document.querySelector(".card-menu")).toBeNull();
+    expect(peek()).not.toBeNull();
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))); await settle();
+    expect(peek()).toBeNull();
+
     await doubleClick(card("assets/CH"));
     await showAll();
-    await act(async () => fileCell("c.png").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))); await settle();
-    expect(peek()?.querySelector(".folder-peek-title")?.textContent).toBe("미아");
-    expect([...peek()!.querySelectorAll("[data-file-path]")].map((el) => el.getAttribute("data-file-path"))).toEqual(["assets/CH/미아/c.png"]);
-    expect(peek()!.querySelector('[data-file-path="assets/CH/미아/c.png"] .asset-here')?.textContent).toBe("방금 누른 카드");
-    expect(peek()!.querySelector('[data-file-path="assets/CH/미아/c.png"]')!.classList.contains("sel")).toBe(true);
-    await act(async () => peek()!.previousElementSibling!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))); await settle(); // 바깥 누름
-    expect(peek()).toBeNull();
+    await act(async () => fileCell("c.png").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 30 }))); await settle();
+    expect(peek()).toBeNull(); // 파일은 더 들어갈 곳이 없다 — 폴더 창 대신 메뉴
     expect(host.querySelector(".assets-view")!.hasAttribute("inert")).toBe(false);
+    expect([...document.querySelectorAll(".card-menu [data-menu]")].map((el) => el.getAttribute("data-menu")))
+      .toEqual(["preview", "info", "copy", "reveal", "download"]); // 어셋 파일의 다빈치 줄은 서버 길(2부) 뒤에
+    await act(async () => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))); await settle(); // 바깥 누름
+    expect(document.querySelector(".card-menu")).toBeNull();
 
     const typing = document.createElement("input"); // 셀 안 글 쓰는 칸(태그·코멘트)의 우클릭 = 기본 메뉴(붙여넣기) 그대로(Codex 묶음 리뷰 10 [5])
     fileCell("c.png").append(typing);
     const menu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
     await act(async () => typing.dispatchEvent(menu)); await settle();
     expect(menu.defaultPrevented).toBe(false);
-    expect(peek()).toBeNull();
+    expect(document.querySelector(".card-menu")).toBeNull();
     typing.remove();
   } finally { delete (Element.prototype as Partial<Element>).scrollIntoView; }
 });

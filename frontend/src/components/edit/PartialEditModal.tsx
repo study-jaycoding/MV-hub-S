@@ -43,7 +43,7 @@ import {
 import type { Generation, WorkspaceContext } from "../../types";
 import { assetIdentity, assetIdentityForProject, type AssetReferenceIdentity } from "../../shared/contracts/assets";
 import { captureOperationContext, isOperationContextCurrent } from "../../app/operationContext";
-import { CloseIcon, CopyIcon, EraserIcon, ImageEditIcon, VideoEditIcon } from "../common/ViewIcons";
+import { CloseIcon, CopyIcon, EraserIcon } from "../common/ViewIcons";
 import { LoadRing } from "../common/LoadRing";
 import { SpotlightOptionIcon } from "../spotlight/SpotlightOptionIcon";
 import { SpotlightDurationChip } from "../spotlight/SpotlightDurationChip";
@@ -1062,7 +1062,11 @@ export function PartialEditModal({
     <div className="partial-edit-backdrop">
       <div ref={modalRef} className="partial-edit-modal" role="dialog" aria-modal="true" aria-label={editLabel}>
         <header className="partial-edit-head">
-          <span className="partial-edit-title">{isVideo ? <VideoEditIcon /> : <ImageEditIcon />}{editLabel}</span>
+          {/* Jay 12-14 시안 B — 미디어 비교 'COMPARE' 와 같은 글자의 EDIT + 종류 표, 영상은 그린 프레임 수 */}
+          <span className="partial-edit-brand">
+            EDIT<span className={`partial-edit-kind ${isVideo ? "video" : "image"}`}>{isVideo ? "VIDEO" : "IMAGE"}</span>
+            {isVideo && sheets.length > 0 && <span className="partial-edit-count" title="그린 프레임">{sheets.length}</span>}
+          </span>
           <span className="partial-edit-sub">
             {isVideo ? "고칠 프레임마다 펜·도형으로 표시한 뒤 지시(여러 프레임 가능)" : "펜·도형으로 표시하고 지시"} — 그린 표시는 모델에게 그대로 보입니다
           </span>

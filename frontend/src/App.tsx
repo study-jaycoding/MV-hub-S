@@ -92,6 +92,7 @@ import {
   type SceneGenerationAssignment,
 } from "./lib/sceneGenerationInputs";
 import { downloadText } from "./lib/download";
+import { GenerationCardMenu, type GenerationMenuState } from "./components/common/CardMenu";
 import { downloadSceneArchive } from "./lib/sceneArchive";
 import { buildRecipeScene } from "./lib/recipeScene";
 import { useGenerationAutoRefresh } from "./lib/useGenerationAutoRefresh";
@@ -512,6 +513,7 @@ export default function App() {
     boardStats, setBoardStats, boardControl, lastBoardFocusRef,
   } = useHistoryBoardState(LS);
   const [info, setInfo] = useState<InfoTarget | null>(null); // 휠클릭 정보 팝업
+  const [genMenu, setGenMenu] = useState<GenerationMenuState | null>(null); // 더 들어갈 곳 없는 생성 카드의 우클릭 메뉴(Jay 12-14)
   // 씬(캔버스) 툴바 카운트 — SceneBoard 가 생성카드 안 생성물(변형 전부) 중 타입 필터 통과 수를 보고.
   const [sceneTypeCount, setSceneTypeCount] = useState(0);
   const [commentGenId, setCommentGenId] = useState<string | null>(null); // 공유 코멘트 스레드 패널 대상
@@ -2773,6 +2775,11 @@ export default function App() {
     />
   );
 
+  // 더 들어갈 곳 없는 생성 카드의 우클릭 메뉴 — 격자는 고른 묶음에 든 카드면 그 묶음을 다빈치로 보낸다(선택 막대의 ◆ 와 같다), 캔버스 노드는 그 카드만
+  const openLibraryGenMenu = (g: Generation, x: number, y: number) =>
+    setGenMenu({ gen: g, group: selected.has(g.id) && selectedGenerations.length > 1 ? selectedGenerations : [g], x, y });
+  const openCanvasGenMenu = (g: Generation, x: number, y: number) => setGenMenu({ gen: g, group: [g], x, y });
+
   // 라이브러리 격자 — 라이브러리 탭 본문과 캔버스 '폴더 보기' 창이 같은 요소를 쓴다(동시에 마운트되지 않음).
   const thumbnailGrid = (
     <ThumbnailGrid
@@ -2841,6 +2848,8 @@ export default function App() {
       // 폴더 이름표는 목록 탭의 본 목록에서만 — '폴더 보기' 창 안 격자(캔버스·목록 탭 모두)에는 붙이지 않는다(그 창이 이미
       //  폴더 보기다). 휴지통 보기도 뺀다: 휴지통 조회에는 폴더 조건이 없다.
       onOpenFolder={filters.tab === "compose" || filters.deleted_only || listPeek ? undefined : openFolderWindow}
+      // 더 들어갈 곳 없는 카드(폴더 없는 카드·폴더 창 안 카드)의 우클릭 = 메뉴(Jay 12-14) — 휴지통·편집 탭이 연 창(휠 클릭 트랙 메뉴)은 그대로
+      onItemMenu={filters.deleted_only || listPeek?.edit ? undefined : openLibraryGenMenu}
       // 카드 위에 그 폴더의 대표 표시/지정(공유 & 리뷰 탭) — 폴더 창이 떠 있으면 그 폴더의, 아니면 **들어가 있는 폴더**의(컷 카드 두 번 클릭으로
       //  들어간 낱장 목록 — Jay 2026-10-13 ②). 그 폴더의 카드를 받아 온 뒤에만 그린다(옛 공유 서버·받기 전·묶음 보기 중에는 없다).
       cellHeader={
@@ -3227,6 +3236,7 @@ export default function App() {
                 onPreview={openPreview}
                 onInfo={setInfo}
                 onOpenFolder={openCanvasFolder}
+                onItemMenu={openCanvasGenMenu}
                 onRegenerate={onSceneRegenerate}
                 onPublish={onPublish}
                 onUnpublish={onUnpublish}
@@ -3629,6 +3639,8 @@ export default function App() {
       {/* Resolve 보내기 결과 가운데 확인이 필요한 것 — 알림 바로 아래에 닫을 때까지 남는다(겹이 아니다 — 뒤 화면을 그대로 쓴다).
           편집 탭의 경고(상황이 이어지는 동안)도 같은 줄의 위쪽에 — Jay 2026-10-24 */}
       <ResolveNotices items={[...editNotices, ...resolveTransfer.notices]} onDismiss={resolveTransfer.dismissNotice} />
+      {genMenu && <GenerationCardMenu menu={genMenu} onClose={() => setGenMenu(null)} onPreview={openPreview} onInfo={setInfo}
+        onResolve={resolveTransfer.sendToResolve} />}
       {apiPause && <AuthPauseBanner action={apiPause === "shared" ? "login" : "reload"} onLeave={leavePause} />}
       {/* 컷 정보(휠 클릭)·모아보기 — 크게 보기(AppOverlays)보다 아래 층. 크게 보기가 떠 있는 동안은 Esc 를 그쪽에 넘긴다. */}
       {cutInfo && cutInfoFolder && cutInfoQuery && (

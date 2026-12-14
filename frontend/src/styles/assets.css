@@ -1209,6 +1209,11 @@
 .preview-menu-item kbd { margin-left: auto; padding-left: 18px; font: inherit; font-size: 11px; color: var(--muted); }
 .preview-menu-item:hover, .preview-menu-item:focus-visible { background: rgba(255,255,255,0.08); outline: none; }
 .preview-menu-item:hover svg, .preview-menu-item:focus-visible svg { color: var(--accent, #c8ef40); }
+/* 더 들어갈 곳이 없는 카드의 우클릭 메뉴(components/common/CardMenu) — 다빈치 줄은 구분선 뒤 주황 ◆(Jay 12-14 시안 deepest_menu_v1) */
+.card-menu .card-menu-resolve { position: relative; margin-top: 7px; font-weight: 700; }
+.card-menu .card-menu-resolve::before { content: ""; position: absolute; left: 2px; right: 2px; top: -5px; border-top: 1px solid var(--border); }
+.card-menu .card-menu-resolve, .card-menu .card-menu-resolve svg, .card-menu .card-menu-resolve:hover svg { color: #ff8a3d; }
+.card-menu .preview-menu-item[aria-disabled="true"] { opacity: .45; cursor: default; }
 
 /* ── 토스트 ── */
 .toast {
@@ -1377,8 +1382,31 @@ body:has(.auth-pause-banner) .resolve-notices { top: 172px; }
 .asset-local-menu { max-height: calc(100vh - 24px); overflow-y: auto; }
 .asset-local-menu hr { border: 0; border-top: 1px solid var(--border); margin: 5px 0; }
 .asset-local-submenu { padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; max-height: 280px; overflow: auto; }
-.asset-local-submenu label { display: block; font-size: 12px; padding: 6px; }
-.asset-local-submenu select { display: block; width: 100%; margin-top: 5px; }
+/* 폴더 바꾸기(Jay 시안 v3 B) — 프로젝트 고르기 칸 + 폴더 트리. 색은 위쪽 프로젝트 칸과 같다(프로젝트 설정 = 라임, 직접 추가 = 파랑). */
+.asset-local-submenu .preview-menu-item { display: flex; align-items: center; gap: 6px; width: 100%; }
+.asset-local-recent > span { min-width: 0; overflow: hidden; white-space: nowrap; }
+.asset-local-crumb { color: var(--muted); }
+.asset-local-project { display: flex; align-items: center; gap: 7px; width: calc(100% - 6px); margin: 2px 3px 5px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: #14161a; color: inherit; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.asset-local-project-label { font-size: 11px; color: var(--muted); }
+.asset-local-project .asset-local-project-name { flex: 1; min-width: 0; font-weight: 700; overflow: hidden; white-space: nowrap; }
+.asset-local-project > span:last-child { color: var(--muted); font-size: 10px; }
+.asset-local-project-list { margin: 0 3px 6px; padding: 3px; border: 1px solid var(--border); border-radius: 6px; background: #14161a; }
+.asset-local-project-option { display: flex; align-items: center; gap: 7px; width: 100%; padding: 5px 6px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.asset-local-project-option:hover, .asset-local-project-option.selected { background: var(--hover, #262a31); }
+.asset-local-project-option .asset-local-project-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.asset-local-project-option.selected .asset-local-project-name { font-weight: 700; }
+.asset-local-kind-note { flex: none; font-size: 10px; color: var(--muted); }
+.asset-local-project-name.kind-linked { color: var(--accent); }
+.asset-local-project-name.kind-manual { color: #60a5fa; }
+.asset-local-tree-row { position: relative; display: flex; align-items: center; }
+.asset-local-tree-row .asset-local-tree-name { flex: 1; min-width: 0; }
+.asset-local-tree-name > span:not(.asset-local-now) { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-align: left; }
+.asset-local-tree-guide { position: absolute; top: 0; bottom: 0; width: 1px; background: #363b44; pointer-events: none; }
+.asset-local-tree-chev { flex: none; width: 14px; height: 22px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 9px; line-height: 22px; text-align: center; }
+button.asset-local-tree-chev { cursor: pointer; }
+.asset-local-tree-row.current .asset-local-tree-name > span:not(.asset-local-now) { color: #80baff; font-weight: 700; }
+.asset-local-tree-row.current::before { content: ""; position: absolute; left: 0; top: 5px; bottom: 5px; width: 2px; border-radius: 2px; background: #80baff; }
+.asset-local-now { flex: none; font-size: 10px; line-height: 16px; padding: 0 6px; border: 1px solid #80baff66; border-radius: 99px; color: #80baff; }
 .asset-local-delete { color: #ff9aa6; }
 [data-file-drop-hint] { position: relative; outline: 2px solid var(--accent, #c8f04a); outline-offset: -2px; }
 [data-file-drop-hint]::after {
