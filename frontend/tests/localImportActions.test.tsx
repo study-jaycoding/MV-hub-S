@@ -114,17 +114,39 @@ it("크게 보기·정보·원본 복사·위치·다운로드는 카드 사본 
   await context(); await menuClick("다운로드"); expect(mocks.download).toHaveBeenCalledWith("imports/one.png", "one.png", undefined, false, expect.any(Object));
 });
 
-it("폴더 바꾸기는 최근·현재 프로젝트·다른 폴더를 제공하며 줄만 재지정한다", async () => {
+it("폴더 바꾸기는 최근·프로젝트 칸·폴더 트리를 제공하며 줄만 재지정한다(Jay 시안 v3 B)", async () => {
   mocks.control.mockResolvedValue({ results: [{ result: "retargeted" }], worker: { enabled: true } });
   await render(); await context(); await menuClick("폴더 바꾸기");
-  expect(document.body.textContent).toContain("최근"); expect(document.body.textContent).toContain("지금 프로젝트 폴더들");
-  await menuClick("P / folder");
+  expect(document.querySelector("select")).toBeNull(); // 기본 고르기 칸 없음
+  expect(document.querySelector(".asset-local-project-name")?.textContent).toBe("P"); // 카드가 지금 들어갈 프로젝트부터
+  expect(document.querySelector(".asset-local-tree-row.current")?.textContent).toBe("Folder지금");
+  await menuClick("Folder");
   expect(mocks.control).toHaveBeenCalledWith("retarget", [{ sync_id: "one", revision: "rev-one" }], { project: "P", dir: "folder" }, "context");
   await context(); await menuClick("폴더 바꾸기");
-  const select = document.querySelector<HTMLSelectElement>('select[aria-label="다른 폴더 고르기"]')!;
-  await act(async () => { select.value = "Q"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-  await menuClick("Q / other");
+  expect(document.querySelector(".asset-local-recent")?.textContent).toBe("P › folder");
+  await act(async () => document.querySelector<HTMLButtonElement>(".asset-local-project")!.click());
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".asset-local-project-list [role=option]")].find(option => option.textContent?.startsWith("Q"))!.click());
+  expect(document.querySelector(".asset-local-project-name")?.textContent).toBe("Q");
+  await menuClick("Other");
   expect(mocks.control).toHaveBeenLastCalledWith("retarget", expect.any(Array), { project: "Q", dir: "other" }, "context");
+});
+
+it("폴더 바꾸기 — 위쪽 칸과 같은 색, imp/cap·찾을 수 없는 폴더는 빼고, 지금 폴더 갈래만 펼친다", async () => {
+  const nested = [{ name: "A", path: "a", type: "dir" as const, children: [{ name: "B", path: "a/b", type: "dir" as const }] }, { name: "C", path: "c", type: "dir" as const }];
+  const deep = { ...item("one"), dir: "a/b" };
+  await act(async () => root.render(<LocalImportCards items={[deep]} onPreview={preview} onControl={mocks.control} project="P" tree={nested}
+    projects={["P", "Q", "R", "imp/cap"]} linkedProjects={new Set(["Q"])} missingProjects={["R"]} />));
+  await context(); await menuClick("폴더 바꾸기");
+  expect(document.querySelector(".asset-local-project .asset-local-project-name")?.className).toContain("kind-manual");
+  const rows = () => [...document.querySelectorAll(".asset-local-tree-row")].map(row => row.textContent);
+  expect(rows()).toEqual(["최상위 폴더", "▾A", "B지금", "C"]);
+  await act(async () => document.querySelector<HTMLButtonElement>('.asset-local-tree-chev[aria-expanded="true"]')!.click());
+  expect(rows()).toEqual(["최상위 폴더", "▸A", "C"]);
+  await act(async () => document.querySelector<HTMLButtonElement>(".asset-local-project")!.click());
+  const options = [...document.querySelectorAll(".asset-local-project-list [role=option]")];
+  expect(options.map(option => option.querySelector(".asset-local-project-name")!.textContent)).toEqual(["P", "Q"]);
+  expect(options[1].querySelector(".asset-local-project-name")!.className).toContain("kind-linked");
+  expect(options.map(option => option.querySelector(".asset-local-kind-note")!.textContent)).toEqual(["직접 추가", "프로젝트 설정"]);
 });
 
 it("카드 전체 끌기는 기존 참조와 대기열 ID·버전을 함께 싣고 사이드바가 대기열 표식을 먼저 받는다", async () => {

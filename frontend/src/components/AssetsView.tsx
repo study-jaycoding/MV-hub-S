@@ -1471,7 +1471,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
 
           {error && <div className="error" style={{ padding: 12 }}>{error}</div>}
           <LocalImportCards items={localImports} onPreview={onPreview} onInfo={onInfo}
-            onControl={controlDestinations} project={project} projectId={projectIds[project]} tree={displayTree} projects={projects} />
+            onControl={controlDestinations} project={project} projectId={projectIds[project]} tree={displayTree} projects={projects}
+          linkedProjects={linkedProjects} missingProjects={missingProjects} />
 
           {isResolveLibraryRoot && !loading ? (
             <ResolveProjectBrowser key={`${project}\u0000${dir}`} project={project} dir={dir} aliases={aliases} />

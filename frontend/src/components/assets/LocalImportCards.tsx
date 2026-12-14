@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../api";
 import { DRAG_TYPES } from "../../lib/dragTypes";
@@ -8,7 +8,8 @@ import { STORAGE_KEYS } from "../../lib/storageKeys";
 import type { AssetNode, InfoTarget, PreviewTarget } from "../../types";
 import type { AssetDestinationResult, AssetDestinationSelection, AssetDestinationTarget } from "../../shared/contracts/assets";
 import { MediaThumbnail } from "../MediaThumbnail";
-import { assetPreviewTarget } from "./assetsViewModel";
+import { FolderIcon } from "../FolderIcon";
+import { assetFolderKind, assetPreviewTarget, FOLDER_KIND_TONE } from "./assetsViewModel";
 import type { LocalAssetImport } from "./useAssetDropImport";
 import { captureSubmissionScope, OperationContextChangedError } from "../../app/operationContext";
 import { flashMsg } from "../../lib/flash";
@@ -21,14 +22,17 @@ import { clampMenuPosition } from "../../lib/folderContextMenu";
 import { reportSourceLocationError } from "../../lib/sourceLocationFeedback";
 
 type Control = (action: "approve" | "retarget" | "remove", items: AssetDestinationSelection[], target?: AssetDestinationTarget, context?: string) => Promise<AssetDestinationResult | undefined>;
-const folders = (nodes: AssetNode[]): string[] => nodes.flatMap(node => node.type === "dir" ? [node.path, ...folders(node.children ?? [])] : []);
+// "a/b/c" → ["a", "a/b"] — 그 폴더가 보이게 펼쳐 둘 윗 갈래들.
+const ancestors = (dir: string) => dir.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"));
+const NO_LINKED = new Set<string>();
 const sourceProject = (item: LocalAssetImport) => item.sourceProject ?? "imports";
 const selection = (items: LocalAssetImport[]) => items.flatMap(item => item.syncId && item.revision ? [{ sync_id: item.syncId, revision: item.revision }] : []);
 const editable = (item: LocalAssetImport) => item.state === "held" || item.state === "retrying";
 
-export function LocalImportCards({ items, onPreview, onInfo, onControl, project = "", projectId, tree = [], projects = [] }: {
+export function LocalImportCards({ items, onPreview, onInfo, onControl, project = "", projectId, tree = [], projects = [], linkedProjects = NO_LINKED, missingProjects = [] }: {
   items: LocalAssetImport[]; onPreview: (target: PreviewTarget) => void; onInfo?: (target: InfoTarget) => void;
   onControl?: Control; project?: string; projectId?: string; tree?: AssetNode[]; projects?: string[];
+  linkedProjects?: Set<string>; missingProjects?: string[];
 }) {
   const t = useT();
   const box = useRef<HTMLElement>(null);
@@ -38,15 +42,18 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
   const anchor = useRef<string>();
   const [menu, setMenu] = useState<{ id: string; ids: string[]; x: number; y: number } | null>(null);
   const [sub, setSub] = useState(false);
-  const [otherProject, setOtherProject] = useState("");
-  const [otherFolders, setOtherFolders] = useState<string[]>([]);
+  // 폴더 바꾸기(Jay 시안 v3 B): 프로젝트 고르기 칸 + 그 프로젝트의 폴더 트리.
+  const [pickProject, setPickProject] = useState("");
+  const [pickTree, setPickTree] = useState<AssetNode[] | null>(null);
+  const [projectList, setProjectList] = useState(false);
+  const [openDirs, setOpenDirs] = useState(new Set<string>());
   const pickerEpoch = useRef(0);
   const [recent, setRecent] = useState<AssetDestinationTarget[]>([]);
   const [busy, setBusy] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const closeMenu = (refocus: boolean) => {
     pickerEpoch.current++;
-    setMenu(null); setSub(false); setOtherProject(""); setOtherFolders([]);
+    setMenu(null); setSub(false); setPickProject(""); setPickTree(null); setProjectList(false);
     if (refocus) box.current?.focus({ preventScroll: true });
   };
   useEscapeClose(() => closeMenu(true), !!menu, true, true);
@@ -111,8 +118,45 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
     } catch (error) { try { assertCurrent(); flashMsg(String(error)); } catch { /* Previous account. */ } }
   };
   const count = (label: string, n: number) => `${t(label)} · ${t("{n}장").replace("{n}", String(n))}`;
-  const targetButton = (target: AssetDestinationTarget, key: string) => <button key={key} type="button" role="menuitem" className="preview-menu-item"
-    disabled={busy || !retargetItems.length} onClick={() => void control("retarget", retargetItems, target)}>{target.project} / {target.dir || t("최상위 폴더")}</button>;
+  // 폴더 바꾸기 목록 = 위쪽 프로젝트 칸과 같은 목록(직접 추가 + 이 워크스페이스 프로젝트 설정). 보관 대상이 아닌 imp/cap·찾을 수 없는 폴더는 뺀다.
+  const kind = (name: string) => assetFolderKind(name, linkedProjects, missingProjects);
+  const choices = projects.filter(name => name !== "imp/cap" && kind(name) !== "missing");
+  const here = new Set(retargetItems.map(item => `${item.project}\u0000${item.dir}`));
+  const showProject = (name: string) => {
+    const epoch = ++pickerEpoch.current;
+    setProjectList(false); setPickProject(name); setPickTree(null);
+    setOpenDirs(new Set(retargetItems.filter(item => item.project === name).flatMap(item => ancestors(item.dir))));
+    if (!name || name === project) return;
+    const scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
+    void api.assetTree(name).then(result => { if (scope.isCurrent?.() && pickerEpoch.current === epoch) setPickTree(result.children); })
+      .catch(() => { if (scope.isCurrent?.() && pickerEpoch.current === epoch) flashMsg(t("폴더 목록을 읽지 못했어요")); });
+  };
+  // 처음 보이는 프로젝트 = 카드가 지금 들어갈 프로젝트 → 지금 보는 프로젝트 → 목록 첫 항목.
+  const toggleSub = () => {
+    if (sub) { pickerEpoch.current++; setSub(false); setProjectList(false); return; }
+    setSub(true);
+    showProject([focusItem?.project, project].find(name => !!name && choices.includes(name)) ?? choices[0] ?? "");
+  };
+  const targetFor = (dir: string): AssetDestinationTarget => pickProject === project ? { project, project_id: projectId, dir } : { project: pickProject, dir };
+  const retargetTo = (target: AssetDestinationTarget) => void control("retarget", retargetItems, target);
+  const treeRow = (dir: string, label: string, depth: number, kids: boolean) => {
+    const open = openDirs.has(dir), current = here.has(`${pickProject}\u0000${dir}`);
+    return <div key={`dir-${dir}`} className={`asset-local-tree-row${current ? " current" : ""}`} style={{ paddingLeft: 4 + depth * 16 }}>
+      {Array.from({ length: depth }, (_, index) => <span key={index} className="asset-local-tree-guide" style={{ left: 10 + index * 16 }} />)}
+      {kids ? <button type="button" className="asset-local-tree-chev" aria-expanded={open} aria-label={t(open ? "하위 폴더 접기" : "하위 폴더 펼치기")}
+        onClick={() => setOpenDirs(previous => { const next = new Set(previous); if (next.has(dir)) next.delete(dir); else next.add(dir); return next; })}>{open ? "▾" : "▸"}</button>
+        : <span className="asset-local-tree-chev" />}
+      <button type="button" role="menuitem" className="preview-menu-item asset-local-tree-name" disabled={busy || !retargetItems.length} onClick={() => retargetTo(targetFor(dir))}>
+        <FolderIcon width={15} height={12} /><span>{label}</span>{current && <span className="asset-local-now">{t("지금")}</span>}
+      </button>
+    </div>;
+  };
+  const dirRows = (nodes: AssetNode[], depth: number): ReactElement[] => nodes.flatMap(node => {
+    if (node.type !== "dir") return [];
+    const kids = (node.children ?? []).some(child => child.type === "dir");
+    return [treeRow(node.path, node.name, depth, kids), ...(kids && openDirs.has(node.path) ? dirRows(node.children ?? [], depth + 1) : [])];
+  });
+  const shownTree = pickProject === project ? tree : pickTree ?? [];
   return <section ref={box} className="asset-local-imports" tabIndex={0} aria-label={t("로컬 보관 중인 파일")}
     onFocus={() => setFocused(true)} onBlur={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
     onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
@@ -192,20 +236,35 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
       <button type="button" role="menuitem" className="preview-menu-item" onClick={() => void download()}>{menuItems.length > 1 ? count("다운로드", menuItems.length) : t("다운로드")}</button>
       <hr />
       <button type="button" role="menuitem" className="preview-menu-item" disabled={busy || !onControl || !selection(approveItems).length} onClick={() => void control("approve", menuItems.filter(editable))}>{count("폴더에 넣기", approveItems.length)}<kbd>Enter</kbd></button>
-      <button type="button" role="menuitem" className="preview-menu-item" aria-haspopup="menu" aria-expanded={sub} disabled={busy || !onControl || !selection(retargetItems).length} onClick={() => setSub(value => !value)}>{count("폴더 바꾸기", retargetItems.length)}<kbd>›</kbd></button>
+      <button type="button" role="menuitem" className="preview-menu-item" aria-haspopup="menu" aria-expanded={sub} disabled={busy || !onControl || !selection(retargetItems).length} onClick={toggleSub}>{count("폴더 바꾸기", retargetItems.length)}<kbd>›</kbd></button>
       {sub && <div className="asset-local-submenu" role="menu" aria-label={t("폴더 바꾸기")}>
-        <div className="folder-ctx-name">{t("최근")}</div>
-        {recent.map((target, index) => targetButton(target, `recent-${index}`))}
-        <div className="folder-ctx-name">{t("지금 프로젝트 폴더들")}</div>
-        {project && ["", ...folders(tree)].map(dir => targetButton({ project, project_id: projectId, dir }, `current-${dir}`))}
-        <label>{t("다른 폴더 고르기")}<select aria-label={t("다른 폴더 고르기")} value={otherProject} onChange={event => {
-          const name = event.target.value; setOtherProject(name); setOtherFolders([]);
-          const epoch = ++pickerEpoch.current;
-          if (!name) return;
-          const scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
-          void api.assetTree(name).then(result => { if (scope.isCurrent?.() && pickerEpoch.current === epoch) setOtherFolders(["", ...folders(result.children)]); }).catch(() => { if (scope.isCurrent?.() && pickerEpoch.current === epoch) flashMsg(t("폴더 목록을 읽지 못했어요")); });
-        }}><option value="">{t("폴더를 고르세요")}</option>{projects.filter(name => name !== "imp/cap").map(name => <option key={name}>{name}</option>)}</select></label>
-        {otherFolders.map(dir => targetButton({ project: otherProject, dir }, `other-${dir}`))}
+        {recent.length > 0 && <>
+          <div className="folder-ctx-name">{t("최근")}</div>
+          {recent.map((target, index) => <button key={`recent-${index}`} type="button" role="menuitem" className="preview-menu-item asset-local-recent"
+            disabled={busy || !retargetItems.length} onClick={() => retargetTo(target)}>
+            <FolderIcon width={15} height={12} tone={FOLDER_KIND_TONE[kind(target.project)]} />
+            <span><span className="asset-local-crumb">{target.project} › </span>{target.dir ? target.dir.split("/").join(" › ") : t("최상위 폴더")}</span>
+          </button>)}
+          <hr />
+        </>}
+        {pickProject && <>
+          <button type="button" className="asset-local-project" aria-haspopup="listbox" aria-expanded={projectList} onClick={() => setProjectList(value => !value)}>
+            <span className="asset-local-project-label">{t("프로젝트")}</span>
+            <FolderIcon width={15} height={12} tone={FOLDER_KIND_TONE[kind(pickProject)]} />
+            <span className={`asset-local-project-name kind-${kind(pickProject)}`}>{pickProject}</span>
+            <span aria-hidden="true">{projectList ? "▴" : "▾"}</span>
+          </button>
+          {projectList && <div className="asset-local-project-list" role="listbox" aria-label={t("프로젝트")}>
+            {choices.map(name => <button key={name} type="button" role="option" aria-selected={name === pickProject}
+              className={`asset-local-project-option${name === pickProject ? " selected" : ""}`} onClick={() => showProject(name)}>
+              <FolderIcon width={15} height={12} tone={FOLDER_KIND_TONE[kind(name)]} />
+              <span className={`asset-local-project-name kind-${kind(name)}`}>{name}</span>
+              <span className="asset-local-kind-note">{t(kind(name) === "linked" ? "프로젝트 설정" : "직접 추가")}</span>
+            </button>)}
+          </div>}
+          {treeRow("", t("최상위 폴더"), 0, false)}
+          {dirRows(shownTree, 0)}
+        </>}
       </div>}
       <button type="button" role="menuitem" className="preview-menu-item asset-local-delete" disabled={busy || !onControl || !selection(removeItems).length} onClick={() => void control("remove", removeItems)}>{count("삭제", removeItems.length)}<kbd>Del</kbd></button>
     </div>, document.body)}
