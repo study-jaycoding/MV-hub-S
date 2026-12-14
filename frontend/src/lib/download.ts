@@ -283,6 +283,113 @@ export async function nameGenerationItems<T extends { name: string; genId: strin
   };
 }
 
+// ── ZIP 한 파일로 받기(Jay 12-14 시안 v4 'Files / ZIP') ──────────────────────────────────────────
+// 각 파일은 하나씩 받을 때와 같은 길(fetchBlob — 허브 각인 포함)로 받아 압축 없이(STORE) 담는다 — 그림·영상은 이미 압축돼 다시 줄지 않는다.
+// 파일 바이트는 CRC 를 셀 때만 잠깐 읽고 Blob 그대로 이어 붙인다(묶음 전체를 메모리에 한꺼번에 올리지 않는다).
+// shortcut: zip64 없음 — 묶음 전체가 4GB 를 넘으면 만들지 않고 Files 로 받으라고 알린다. 큰 묶음이 필요해지면 zip64 로.
+const ZIP_LIMIT = 0xffffffff;
+/** 여러 장 받기 방식 — 선택 막대의 Files(하나씩) / ZIP(한 파일). */
+export type DownloadMode = "files" | "zip";
+let crcTable: Uint32Array | null = null;
+function crc32(bytes: Uint8Array): number {
+  if (!crcTable) {
+    crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+// 같은 이름은 _2, _3 … (어셋 /api/assets/zip 과 같은 규칙)
+export function uniqueZipNames(names: string[]): string[] {
+  const used = new Set<string>();
+  return names.map((name) => {
+    let candidate = name;
+    for (let i = 2; used.has(candidate.toLowerCase()); i++) {
+      const dot = name.lastIndexOf(".");
+      candidate = dot > 0 ? `${name.slice(0, dot)}_${i}${name.slice(dot)}` : `${name}_${i}`;
+    }
+    used.add(candidate.toLowerCase());
+    return candidate;
+  });
+}
+
+export async function buildStoreZip(files: { name: string; blob: Blob }[]): Promise<Blob> {
+  const encoder = new TextEncoder();
+  const parts: BlobPart[] = [];
+  const central: Uint8Array[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const nameBytes = encoder.encode(file.name);
+    const crc = crc32(new Uint8Array(await file.blob.arrayBuffer()));
+    const size = file.blob.size;
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);
+    local.setUint16(6, 0x0800, true); // 이름 = UTF-8(한글 이름)
+    local.setUint32(14, crc, true);
+    local.setUint32(18, size, true);
+    local.setUint32(22, size, true);
+    local.setUint16(26, nameBytes.length, true);
+    const entry = new DataView(new ArrayBuffer(46));
+    entry.setUint32(0, 0x02014b50, true);
+    entry.setUint16(4, 20, true);
+    entry.setUint16(6, 20, true);
+    entry.setUint16(8, 0x0800, true);
+    entry.setUint32(16, crc, true);
+    entry.setUint32(20, size, true);
+    entry.setUint32(24, size, true);
+    entry.setUint16(28, nameBytes.length, true);
+    entry.setUint32(42, offset, true);
+    central.push(new Uint8Array(entry.buffer), nameBytes);
+    parts.push(local.buffer, nameBytes, file.blob);
+    offset += 30 + nameBytes.length + size;
+  }
+  const centralSize = central.reduce((sum, bytes) => sum + bytes.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, centralSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...(central as BlobPart[]), end.buffer], { type: "application/zip" });
+}
+
+export async function downloadZip(
+  items: { url: string; name: string; genId?: string }[],
+  zipName: string,
+  onProgress?: (done: number, total: number) => void,
+): Promise<{ ok: number; failed: number }> {
+  const got: { name: string; blob: Blob }[] = [];
+  let failed = 0;
+  let bytes = 0;
+  for (const [index, item] of items.entries()) {
+    onProgress?.(index, items.length);
+    const blob = await fetchBlob(item.url, item.name, item.genId);
+    if (blob) { got.push({ name: item.name, blob }); bytes += blob.size; } else failed++;
+  }
+  onProgress?.(items.length, items.length);
+  if (!got.length) return { ok: 0, failed };
+  if (bytes >= ZIP_LIMIT) {
+    flashMsg("ZIP 은 4GB 까지입니다 — Files 로 받으세요");
+    return { ok: 0, failed: items.length };
+  }
+  const names = uniqueZipNames(got.map((file) => file.name));
+  const zip = await buildStoreZip(got.map((file, index) => ({ name: names[index], blob: file.blob })));
+  if (await saveToDownloadDir(zipName, zip)) notifyAssetsMaybeChanged();
+  else {
+    const blobUrl = URL.createObjectURL(zip);
+    _anchor(blobUrl, zipName);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  }
+  return { ok: got.length, failed };
+}
+
 // 메모리에서 만든 텍스트(예: .md 지시문)를 파일로 저장 — Blob+object URL(_anchor 재사용).
 export function downloadText(filename: string, text: string, mime = "text/plain") {
   const url = URL.createObjectURL(new Blob([text], { type: mime + ";charset=utf-8" }));
