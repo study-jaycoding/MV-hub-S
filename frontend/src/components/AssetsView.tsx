@@ -90,9 +90,10 @@ interface Props {
   onPreview: (t: PreviewTarget) => void;
   // 계정·연결 문맥(분리 창이 읽는다) — 코멘트 그림의 [편집] 표시·저장 대상·비공개 허용. null = 준비 안 됨
   writeContext?: CommentWriteContext | null;
+  onResolveAssets?: (project: string, paths: string[]) => void; // 파일 메뉴의 ◆ 다빈치로 보내기(Jay 12-14) — 안 주면 줄 없음
 }
 
-export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
+export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAssets }: Props) {
   const t = useT();
   // 내 신원(로그인 계정 creator_uid, 단독이면 'me') — 코멘트 '내 것' 판별용. 독립 창이라 자체 조회.
   const myId = useAssetViewerIdentity();
@@ -1248,6 +1249,9 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     if (["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)) fileMenuRows.push({ key: "reveal", label: t("원본 위치 열기"),
       icon: CARD_MENU_ICON.folder, run: () => { api.revealAsset(project, node.path).catch(reportSourceLocationError); } });
     fileMenuRows.push({ key: "download", label: t("다운로드"), icon: CARD_MENU_ICON.download, run: () => { void downloadOne(assetFileUrl(project, node.path), node.name); } });
+    if (onResolveAssets) fileMenuRows.push({ key: "resolve", resolve: true, icon: CARD_MENU_ICON.resolve,
+      label: paths.length > 1 ? t("다빈치로 보내기 · {n}장").replace("{n}", String(paths.length)) : t("다빈치로 보내기"),
+      run: () => onResolveAssets(project, paths) });
   }
 
   return (
@@ -1513,6 +1517,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
               disabled={disabledAssets} onColor={colorAssets} onToggleDisabled={toggleDisabledAssets} onSource={sourceAssets}
               onToggleSource={cellOnS} onComment={cellOnC} treeKey={displayTree}
               onExportDrag={nativeDragAvailable ? exportGraphDrag : undefined} onInfo={graphInfo} onCopyFiles={copyGraphFiles}
+              onResolveFiles={onResolveAssets ? (paths) => onResolveAssets(project, paths) : undefined}
               onImportFiles={importFiles} importDir={dir}
               onImportGenerations={importGenerations}
               // 썸네일 폭 = 그 자리 격자와 같게(Jay 11-27 A안) — 모음 = AssetFolderGrid 표지·직접 파일의 512, 전체 = 격자 칸(AssetCell)과 같은 계산

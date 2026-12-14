@@ -899,7 +899,7 @@ it("우클릭 — 폴더 카드 = 그 폴더 아래 파일 전부의 폴더 창(
     expect(peek()).toBeNull(); // 파일은 더 들어갈 곳이 없다 — 폴더 창 대신 메뉴
     expect(host.querySelector(".assets-view")!.hasAttribute("inert")).toBe(false);
     expect([...document.querySelectorAll(".card-menu [data-menu]")].map((el) => el.getAttribute("data-menu")))
-      .toEqual(["preview", "info", "copy", "reveal", "download"]); // 어셋 파일의 다빈치 줄은 서버 길(2부) 뒤에
+      .toEqual(["preview", "info", "copy", "reveal", "download"]); // 보내기 함수를 안 받은 화면 = 다빈치 줄 없음
     await act(async () => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))); await settle(); // 바깥 누름
     expect(document.querySelector(".card-menu")).toBeNull();
 
@@ -910,6 +910,22 @@ it("우클릭 — 폴더 카드 = 그 폴더 아래 파일 전부의 폴더 창(
     expect(menu.defaultPrevented).toBe(false);
     expect(document.querySelector(".card-menu")).toBeNull();
     typing.remove();
+  } finally { delete (Element.prototype as Partial<Element>).scrollIntoView; }
+});
+
+it("파일 메뉴의 ◆ 다빈치로 보내기 — 받은 보내기 함수를 (프로젝트, 파일 경로들)로 부른다(Jay 12-14)", async () => {
+  Element.prototype.scrollIntoView = () => {};
+  try {
+    const send = vi.fn();
+    await act(async () => root.render(<AssetsView onInfo={() => {}} onPreview={() => {}} onResolveAssets={send} />)); await settle();
+    await act(async () => card("assets/CH").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))); await settle();
+    await act(async () => peek()!.querySelector('[data-file-path="assets/CH/미아/c.png"]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))); await settle();
+    const rows = [...document.querySelectorAll<HTMLElement>(".card-menu [data-menu]")];
+    expect(rows.map((el) => el.getAttribute("data-menu"))).toEqual(["preview", "info", "copy", "reveal", "download", "resolve"]);
+    expect(rows.at(-1)!.classList.contains("card-menu-resolve")).toBe(true);
+    await act(async () => rows.at(-1)!.click()); await settle();
+    expect(send).toHaveBeenCalledExactlyOnceWith("P", ["assets/CH/미아/c.png"]);
+    expect(document.querySelector(".card-menu")).toBeNull();
   } finally { delete (Element.prototype as Partial<Element>).scrollIntoView; }
 });
 

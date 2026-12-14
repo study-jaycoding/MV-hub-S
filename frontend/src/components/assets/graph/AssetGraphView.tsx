@@ -35,6 +35,7 @@ import { backgroundKeysBlocked, dropFocusAfterPress, isTypingTarget, useLooseKey
 import { isKeyHandled, markKeyHandled } from "../../../lib/keyHandled";
 import { boardShown, cameraAt, centerOf, readQuickmark, sameCamera, useQuickmarkKeys, writeQuickmark, type Quickmark, type QuickmarkArea, type QuickmarkCenter, type QuickmarkNotice } from "../../../lib/quickmarks";
 import { QuickmarkToast } from "../../common/QuickmarkToast";
+import { CARD_MENU_ICON } from "../../common/CardMenu";
 import { SceneToolRail, type DrawSettings, type SceneRailTool } from "../../scene/SceneToolRail";
 import { alignNodes, alignWayOf, type AlignWay } from "../../../lib/sceneLayout";
 import { minimapViewBox } from "../../../lib/sceneViewport";
@@ -92,6 +93,7 @@ export interface AssetGraphViewProps {
   onExportDrag?: (items: SpotlightAssetDragItem[]) => void;
   onInfo?: (file: AssetNode, x: number, y: number) => void;
   onCopyFiles?: (paths: string[]) => void; // 원본 복사(허브 파일 클립보드) — 붙일 곳에서 Ctrl+V
+  onResolveFiles?: (paths: string[]) => void; // 파일 카드 메뉴의 ◆ 다빈치로 보내기(Jay 12-14) — 원본 복사와 같은 묶음
   /** 카드 썸네일 폭 = 그 자리 격자가 같은 파일에 쓰는 폭(Jay 11-27 A안) — 전엔 320 고정이라 격자(256/512)와 주소가 달라 서버가 새로 줄이고 캐시도 따로였다.
    *  없으면 256(서버가 미리 굽는 폭 — backend thumbs.THUMB_WIDTHS) */
   thumbPx?: number;
@@ -1878,7 +1880,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const barId = groupMode && liveSelected.length === 1 && liveSelected[0].startsWith("grp:") && anchorDrag?.id !== liveSelected[0] ? liveSelected[0] : null;
   const barGroup = barId ? groups.find((group) => `grp:${group.id}` === barId) : undefined;
   const barAt = barId ? shownLayout.anchors.get(barId) : undefined, barAnchor = barId ? anchorById.get(barId) : undefined;
-  const menuRows: { key: string; label: string; icon: ReactNode; kbd?: string; run: () => void }[] = [];
+  const menuRows: { key: string; label: string; icon: ReactNode; kbd?: string; run: () => void; resolve?: boolean }[] = [];
   if (cardMenu) {
     const { card, copy, x, y } = cardMenu;
     if (card.kind === "folder") menuRows.push({ key: "enter", label: t("들어가기"), icon: MENU_ICON.open, kbd: "I", run: () => props.onEnter(card.group.folder.path) });
@@ -1891,6 +1893,9 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     }
     if (canOpenFolder()) menuRows.push({ key: "reveal", label: t("원본 위치 열기"), icon: MENU_ICON.folder, run: () => { api.revealAsset(project, card.id).catch(reportSourceLocationError); } });
     if (card.kind === "file") menuRows.push({ key: "download", label: t("다운로드"), icon: MENU_ICON.download, run: () => { void downloadOne(api.assetFileUrl(project, card.file.path), card.file.name); } });
+    const { onResolveFiles } = props; // ◆ 다빈치로 보내기(Jay 12-14) — 원본 복사와 같은 묶음
+    if (card.kind === "file" && onResolveFiles && copy.length) menuRows.push({ key: "resolve", resolve: true, icon: CARD_MENU_ICON.resolve,
+      label: copy.length > 1 ? t("다빈치로 보내기 · {n}장").replace("{n}", String(copy.length)) : t("다빈치로 보내기"), run: () => onResolveFiles(copy) });
   }
   return (
     <div className={"agv" + (!cards.length && !notesEnabled ? " agv-empty" : "") + (labelsOn ? "" : " agv-nolabel") + (settings.nameOn ? "" : " agv-noname") + (fit === "contain" ? " agv-contain" : "") + (alignHeld ? " agv-align" : "") + (movingIds && exportable ? " agv-export" : "") + (railTool === "hand" ? " agv-hand" : "")} ref={boxRef} tabIndex={0}
@@ -2013,8 +2018,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="12" r="3.2" /><path d="M12 2.5v2.2M12 19.3v2.2M21.5 12h-2.2M4.7 12H2.5M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6M18.7 18.7l-1.6-1.6M6.9 6.9L5.3 5.3" /></svg>
           </button>}
       {cardMenu && createPortal(
-        <div ref={cardMenuRef} className="preview-menu agv-card-menu" role="menu"
-          style={clampMenuPosition(cardMenu.x, cardMenu.y, window.innerWidth, window.innerHeight, CARD_MENU_W, 46 + menuRows.length * CARD_MENU_ROW_H)}
+        <div ref={cardMenuRef} className="preview-menu agv-card-menu card-menu" role="menu"
+          style={clampMenuPosition(cardMenu.x, cardMenu.y, window.innerWidth, window.innerHeight, CARD_MENU_W, 46 + menuRows.length * CARD_MENU_ROW_H + 9)}
           // 포털이라도 React 이벤트는 그래프 판으로 올라간다 — 단추를 누르면 판이 초점을 가져가 메뉴가 '초점이 밖으로'로 닫혀 클릭이 안 됐다(격리 크롬 실측)
           onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}>
@@ -2023,7 +2028,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
             {cardMenu.card.kind === "file" && cardMenu.copy.length > 1 ? <small> · {t("고른 파일 {n}장").replace("{n}", String(cardMenu.copy.length))}</small> : null}
           </div>
           {menuRows.map((row, index) => (
-            <button key={row.key} type="button" role="menuitem" autoFocus={index === 0} className="preview-menu-item" data-menu={row.key}
+            <button key={row.key} type="button" role="menuitem" autoFocus={index === 0} className={"preview-menu-item" + (row.resolve ? " card-menu-resolve" : "")} data-menu={row.key}
               onClick={() => { closeCardMenu(true); row.run(); }}>
               {row.icon}{row.label}{row.kbd ? <kbd>{row.kbd}</kbd> : null}
             </button>
