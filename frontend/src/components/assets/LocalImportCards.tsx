@@ -170,11 +170,12 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
         <div className="asset-local-thumb">
           <MediaThumbnail thumb={item.type === "audio" ? null : api.assetThumbUrl(sourceProject(item), item.localPath, 256)}
             isVideo={item.type === "video"} src={api.assetFileUrl(sourceProject(item), item.localPath)} alt={item.name} retrySrcOnThumbError fallback={<span>{item.type === "audio" ? t("오디오") : item.name}</span>} />
-          <span className={`asset-local-pill state-${item.state}`} title={connection ? label : undefined}>{label}</span>
-          {picked.has(item.id) && <span className="asset-local-check">✓</span>}
           {["queued", "copying"].includes(item.state) && <span className="asset-local-progress" role="progressbar" aria-label={t("올리는 중")} />}
         </div>
-        <strong title={item.name}>{item.name}</strong>
+        <div className="asset-local-line">
+          <strong title={item.name}>{item.name}</strong>
+          <span className={`asset-local-pill state-${item.state}`} title={connection ? label : undefined}>{label}</span>
+        </div>
         <span className={missing ? "asset-local-error" : "asset-local-destination"}>{missing ? t("폴더를 정하세요") : `→ ${item.project} / ${item.dir || t("최상위 폴더")}`}</span>
       </article>;
     })}</div>

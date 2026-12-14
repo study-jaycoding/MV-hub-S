@@ -72,6 +72,18 @@ it("held는 바로 보이며 목적지·선택·알약을 표시하고 단추는
   await key("Escape"); expect(host.querySelectorAll("article.selected")).toHaveLength(0);
 });
 
+it("상태 알약은 그림 위가 아니라 이름 줄 오른쪽에 있고, 골라도 그림 위 체크는 없다(Jay 시안 v3)", async () => {
+  await render();
+  const pill = card("one").querySelector(".asset-local-pill")!;
+  expect(pill.closest(".asset-local-line")).not.toBeNull();
+  expect(card("one").querySelector(".asset-local-thumb .asset-local-pill")).toBeNull();
+  expect(pill.previousElementSibling?.textContent).toBe("one.png");
+  await click("one");
+  expect(card("one").classList.contains("selected")).toBe(true);
+  expect(card("one").querySelector(".asset-local-check")).toBeNull();
+  expect(card("one").textContent).not.toContain("✓");
+});
+
 it("우클릭은 고른 묶음을 유지하고 목적지 있는 held·retrying만 승낙한다", async () => {
   await render([item("one"), item("two", "retrying"), rows[2], item("four", "copying")]);
   await key("a", true); await context();
