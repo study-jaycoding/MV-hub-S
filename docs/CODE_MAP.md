@@ -1000,6 +1000,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `assets/graph/GraphGroupControls.tsx` | 어셋 그래프 그룹 — 자료 계산(넣기·만들기·지우기·이름 검사·새 색 무작위) · 고른 그룹 알약 위 막대(색·이름·지우기) · 알약/줄 이름 칸 · 조절판 [그룹] 칸. 카드 넣기·빼기(알약에 끌어 놓기)는 `AssetGraphView` 가 맡는다 |
 | `assets/graph/GraphNotesLayer.tsx` | 그래프 노트 층 — 캔버스 부품 재사용, 입력 확정·그리기·이동·표 조작·키 경계 |
 | `assets/graph/assetGraphStore.ts` | 그래프 기억 — 자리마다(고른 점·화면·옮긴 자리, 최근 200곳)·전체(조절판 값) localStorage, 읽을 때 검사 |
+| `assets/graph/AssetGraphGpu.tsx` · `assets/graph/assetGraphGpuScene.ts` | 400장 초과 GPU 그래프 — WebGL·아틀라스 수명과 두 세대·클릭 색인·B8 측정 표식, DOM 카드와 같은 굽기 요청·카드 틀·선·상자. 조작과 한 장 DOM 덧카드는 `AssetGraphView.tsx`, 저장은 개수 제한 없이 JSON 길이 예산·쓰기 실패 알림 |
+| `frontend/src/features/canvas/gpu/gpuImage.ts` · `frontend/src/features/canvas/gpu/gpuKit.ts` | 캔버스·어셋 공용의 제한 크기 이미지 디코더·원본 비율 알림·파일 캐시와 가벼운 GPU 묶음. `features/canvas/api.ts`의 `loadGpuKit`으로 늦게 불러오며 React·GpuBoard를 끌어오지 않음 |
 | `AssetsWindow.tsx`(27줄) | `?embed=assets` 분리 창 껍데기(§3.5) |
 | `assets/AssetCell.tsx`(454줄) | 셀 1개(썸네일·호버 오버레이·상태줄) memo |
 | `assets/AssetsCrumbBar.tsx`(216줄) · `AssetsSidebar.tsx`(62줄) · `FolderTree.tsx`(69줄) | 경로 빵부스러기 / 좌측 패널(여닫기 = `AssetsView` 의 `treeOpen` — `ch.assets.treeOpen`, 이 창만의 기억) / 폴더 트리(`common/FolderTreeView.tsx` 와 다른 에셋 전용 트리, §5-b) |
