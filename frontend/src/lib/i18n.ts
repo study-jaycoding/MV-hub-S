@@ -1448,6 +1448,7 @@ const EN: Record<string, string> = {
   "켜면 최종(골드) 카드의 흐르는 빛 같은 장식 애니메이션이 멈춥니다.": "When on, decorative animations like the gold sheen on final cards stop.",
   "카드 장식 애니메이션을 켜거나 끕니다.": "Turn decorative card animations on or off.",
   "GPU 모드": "GPU mode",
+  "캔버스를 GPU로 가볍게 그립니다.": "Draws the canvas lightly with the GPU.",
   "ON이면 캔버스를 GPU로 그리고, OFF면 기존 방식으로 그립니다.": "When ON, the canvas is drawn with the GPU; when OFF, it is drawn the existing way.",
   "GPU로 그리면 카드가 많아도 줌·이동·끌기가 가볍습니다. 바꾸면 열린 캔버스에 바로 적용되고, GPU를 쓸 수 없는 PC에서는 기존 방식으로 돌아갑니다.":
     "Drawing with the GPU keeps zooming, panning and dragging light even with many cards. Changes apply to open canvases right away, and PCs that cannot use the GPU fall back to the existing way.",

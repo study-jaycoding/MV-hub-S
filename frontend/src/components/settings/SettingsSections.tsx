@@ -238,12 +238,6 @@ export function AppearanceSettingsSection({
       </section>
 
       <section className="settings-section">
-        <h4>{t("필터 테마")}</h4>
-        <FolderTreeThemePicker value={treeTheme} onChange={onTreeTheme} />
-        <SettingsDescription summary={t("사이드바 폴더 트리 모양을 고릅니다.")} />
-      </section>
-
-      <section className="settings-section">
         <h4>{t("GPU 모드")}</h4>
         <div className="lang-toggle">
           <button className={gpuMode ? "on" : ""} onClick={() => saveGpuMode(true)}>
@@ -253,9 +247,16 @@ export function AppearanceSettingsSection({
             OFF
           </button>
         </div>
-        <SettingsDescription summary={t("ON이면 캔버스를 GPU로 그리고, OFF면 기존 방식으로 그립니다.")}>
+        <SettingsDescription summary={t("캔버스를 GPU로 가볍게 그립니다.")}>
+          <p>{t("ON이면 캔버스를 GPU로 그리고, OFF면 기존 방식으로 그립니다.")}</p>
           <p>{t("GPU로 그리면 카드가 많아도 줌·이동·끌기가 가볍습니다. 바꾸면 열린 캔버스에 바로 적용되고, GPU를 쓸 수 없는 PC에서는 기존 방식으로 돌아갑니다.")}</p>
         </SettingsDescription>
+      </section>
+
+      <section className="settings-section">
+        <h4>{t("필터 테마")}</h4>
+        <FolderTreeThemePicker value={treeTheme} onChange={onTreeTheme} />
+        <SettingsDescription summary={t("사이드바 폴더 트리 모양을 고릅니다.")} />
       </section>
     </>
   );

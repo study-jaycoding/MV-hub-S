@@ -78,7 +78,7 @@ it("설정 창 — 처음엔 두 묶음 + MV Hub Update, 묶음을 누르면 그
   expect(items("기본 설정").map(titleOf)).toEqual(["화면", "작업", "자료 관리"]);
   expect(items("기본 설정").map((item) => panelOf(item).hidden)).toEqual([true, true, true]);
   expect(items("기본 설정").map(sectionsOf)).toEqual([
-    ["강조색", "언어 · Language", "모션", "필터 테마", "GPU 모드"],
+    ["강조색", "언어 · Language", "모션", "GPU 모드", "필터 테마"],
     ["다운로드 위치", "단축키"],
     [], // 자료 관리는 칸 제목 없이 숫자 요약부터(시안 v3)
   ]);
