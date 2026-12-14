@@ -20,6 +20,39 @@ from .lineage import (  # history 조회가 쓰는 lineage private helper (단�
 )
 
 
+def get_edit_history(gen_id: str, viewer_uid: Optional[str], read_all: bool) -> Optional[dict]:
+    """현재 판에서 양방향으로 수정 줄만 따라간다. UNION 으로 순환을 끊고 현재 판을 먼저 확보한다."""
+    with get_connection() as conn:
+        conn.execute("BEGIN")
+        rows = conn.execute(
+            "WITH RECURSIVE versions(id) AS (VALUES(?) UNION "
+            "SELECT parent_gen_id FROM history JOIN versions ON child_gen_id=versions.id WHERE is_edit=1 "
+            "UNION SELECT child_gen_id FROM history JOIN versions ON parent_gen_id=versions.id WHERE is_edit=1 "
+            "LIMIT 201) SELECT versions.id, h.parent_gen_id FROM versions "
+            "LEFT JOIN history h ON h.child_gen_id=versions.id AND h.is_edit=1",
+            (gen_id,),
+        ).fetchall()
+        parents = {r["id"]: r["parent_gen_id"] for r in rows[:200]}
+        gens = _fetch_gens(conn, list(parents), viewer_uid)
+        # 상세 조회와 동일한 내 것·전역 열람·멤버 프로젝트 공유물 경계. 같은 읽기 시점에 판정.
+        if not read_all:
+            projects = {r[0] for r in conn.execute(
+                "SELECT project_id FROM project_member WHERE creator_uid=?", (viewer_uid,),
+            )}
+            gens = {k: g for k, g in gens.items() if viewer_uid and (
+                g["creator_uid"] == viewer_uid or (g["shared"] and g["project_id"] in projects)
+            )}
+        conn.execute("COMMIT")
+    if gen_id not in gens:
+        return None
+    for key, g in gens.items():
+        parent = parents[key]
+        g["parent_hidden"] = parent is not None and parent not in gens
+        g["parent_gen_id"] = parent if parent in gens else None  # 파생 부모도 노출하지 않는다.
+    versions = sorted(gens.values(), key=lambda g: (g["created_at"].replace("T", " "), g["id"]))
+    return {"focus_id": gen_id, "versions": versions, "truncated": len(rows) > 200}
+
+
 def get_history(
     gen_id: str, viewer_uid: Optional[str] = None, read_all: bool = True
 ) -> Optional[dict[str, Any]]:

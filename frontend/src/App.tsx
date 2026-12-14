@@ -274,6 +274,7 @@ export default function App() {
   // 사이드바 프로젝트 목록 스코프 — 실제 선택된 워크스페이스의 프로젝트만 보인다(생성물 가시성과 별개).
   const projectWorkspaceId =
     workspaceContext.scope === "team" ? workspaceContext.id || undefined : undefined;
+  const [compareFromEdit, setCompareFromEdit] = useState(false);
   const [compareGens, setCompareGens] = useState<Generation[] | null>(null); // DAM 버전 비교
   // 단순 미디어 비교(레퍼런스 포함) — 열림 대상 + 씬 선택이 미디어비교 가능한지(상단 선택바가 비교버튼 표시).
   type CompareMedia = { url: string; name: string; type: "image" | "video"; fallback?: string; full?: string };
@@ -624,6 +625,7 @@ export default function App() {
     setCommentGenId(null);
     setCommentDraw(null);
     setCompareGens(null);
+    setCompareFromEdit(false);
     setVideoCompare(null);
     selectedRef.current = new Set();
     setSelected(new Set());
@@ -3629,6 +3631,7 @@ export default function App() {
           return true;
         } : undefined}
         compareGens={compareGens}
+        compareFromEdit={compareFromEdit}
         info={info}
         myId={account?.creator_uid || "me"}
         preview={preview}
@@ -3645,7 +3648,7 @@ export default function App() {
           setCommentDraw(null);
           setCommentReread((n) => n + 1); // 떠 있던 작은 창으로 돌아와 목록을 새로 읽는다
         }}
-        onCompareClose={() => setCompareGens(null)}
+        onCompareClose={() => { setCompareGens(null); setCompareFromEdit(false); }}
         onHistoryChanged={reload}
         onInfoClose={() => setInfo(null)}
         onInfoOpenInBoard={(g) => {
@@ -3712,6 +3715,7 @@ export default function App() {
       {/* 업데이트 진행 덮개 — 설정·알림센터 어느 쪽에서 눌러도 뜬다(포털로 body 에 그린다). */}
       <UpdateProgressOverlay />
       <PartialEditHost
+        onCompare={(gens) => { setCompareFromEdit(true); setCompareGens(gens); }}
         canvas={resultCanvas}
         workspace={workspaceContext}
         onQueued={(g) => {

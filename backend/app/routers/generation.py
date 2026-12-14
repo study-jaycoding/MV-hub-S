@@ -46,6 +46,7 @@ from ..models import (
     ColorIn,
     CommentIn,
     GenerationOut,
+    EditHistoryOut,
     HistoryEdgeIn,
     HistoryGraphOut,
     HistoryOut,
@@ -406,6 +407,21 @@ def resolve_gen_ref(gen_id: str) -> ResolvedGen:
     return ResolvedGen(gen_id, gen, local_id, server_id)
 
 
+@router.get("/generations/{gen_id}/edit-history", response_model=EditHistoryOut)
+def get_edit_history(request: Request, ref: ResolvedGen = Depends(resolve_gen_ref)):
+    if not ref.gen:
+        if _proxy.proxying():
+            remote = _proxy.proxy_get(f"/api/generations/{ref.server_id}/edit-history", request)
+            return {**remote, "local_source": False}
+        raise HTTPException(404, "수정 원본을 찾을 수 없습니다")
+    require_view_generation(request, ref.gen)
+    _, read_all = _viewer_scope(request)
+    data = repo.get_edit_history(ref.local_id, account_actor_uid(request), read_all)
+    if not data:
+        raise HTTPException(404, "수정 원본을 찾을 수 없습니다")
+    return data
+
+
 @router.get("/generations/{gen_id}/history", response_model=HistoryOut)
 def get_history(request: Request, ref: ResolvedGen = Depends(resolve_gen_ref)):
     """한 결과물의 가계(재료⬆/파생⬇/사용처/약한형제) — 카드 히스토리 뱃지 클릭 시 패널 표시용."""
@@ -469,7 +485,10 @@ def remove_history(parent_gen_id: str, request: Request, ref: ResolvedGen = Depe
     if not ref.gen:
         raise HTTPException(status_code=404, detail="generation 없음")
     require_edit_generation(request, ref.gen)  # 히스토리 수정은 본인/admin 만
-    repo.remove_history_edge(parent_gen_id, ref.local_id)
+    try:
+        repo.remove_history_edge(parent_gen_id, ref.local_id)
+    except repo.EditEdgeProtected as exc:
+        raise HTTPException(409, str(exc)) from exc
     return repo.get_history(ref.local_id)
 
 

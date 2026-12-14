@@ -23,6 +23,64 @@
   overflow: auto;
 }
 
+/* 코멘트 그림 창도 같은 틀을 쓴다. 기록 칸이 있는 수정 창에서만 두 열로 나눈다. */
+.partial-edit-modal:has(> .pe-work) {
+  --history-width: clamp(210px, 18vw, 288px);
+  max-width: min(94vw, 1660px);
+  flex-direction: row;
+  gap: 16px;
+}
+.pe-work { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pe-history {
+  flex: 0 0 var(--history-width); min-width: 0; display: flex; flex-direction: column; min-height: 300px;
+  padding-left: 14px; border-left: 1px solid var(--border); box-sizing: border-box;
+}
+.pe-history-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 10px; }
+.pe-history-head .asort-menu { left: 0; right: auto; }
+.pe-history-head .cmp-open-btn { height: 28px; font-weight: 700; }
+.pe-history .cmp-open-btn:disabled { opacity: .45; cursor: default; }
+.pe-history-list { flex: 1 1 0; min-height: 0; overflow: auto; padding-right: 4px; }
+.pe-history-list p { font-size: 12px; line-height: 1.55; color: var(--muted); }
+.pe-version { position: relative; margin-bottom: 14px; --thumb-height: clamp(100px, 14vh, 160px); }
+.pe-version-pick {
+  display: block; width: 100%; padding: 0; text-align: left; background: none; border: 0; color: inherit;
+}
+.pe-version-pick:disabled { opacity: 1; cursor: default; }
+.pe-version-pick:focus-visible { outline-offset: -2px; }
+.pe-version-thumb {
+  display: grid; place-items: center; height: var(--thumb-height); position: relative;
+  overflow: hidden; border-radius: 7px; background: #0c0d10;
+}
+.pe-version-thumb > img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.pe-version-thumb .thumb-placeholder { display: grid; place-items: center; }
+.pe-version-thumb .gen-generating { color: var(--accent); }
+.pe-version-thumb .gen-comfy-logo { max-width: 90px; }
+.pe-version-thumb b, .pe-editing, .pe-edit-ref {
+  position: absolute; background: rgba(12, 13, 16, .86); color: white;
+  padding: 3px 7px; line-height: 15px; font-size: 11px; font-weight: 700; border-radius: 5px;
+}
+.pe-version-thumb b { top: 6px; left: 6px; }
+.pe-version-pick[aria-pressed="true"] b { color: #000; background: var(--accent); }
+.pe-editing { bottom: 6px; left: 6px; pointer-events: none; }
+.pe-edit-ref { top: calc(var(--thumb-height) - 29px); right: 6px; border: 1px solid #ffffff50; }
+.pe-edit-ref:hover { border-color: var(--accent); }
+.pe-version-prompt { display: block; font-size: 13px; margin: 6px 0 3px; white-space: nowrap; overflow: hidden; }
+.pe-version small { display: block; color: var(--muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.pe-ref-view {
+  position: fixed; inset: 0; z-index: 1210; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 12px; background: rgba(0,0,0,.92);
+}
+.pe-ref-view .assets-x { position: absolute; right: 24px; top: 20px; }
+.pe-ref-view img { max-width: 94vw; max-height: 85vh; object-fit: contain; }
+.pe-ref-view button[aria-pressed="true"] { color: black; background: var(--accent); }
+.pe-comparison .cmp-backdrop { z-index: 1210; }
+.pe-comparison .cmp-modal { z-index: 1211; }
+@media (max-width: 800px) {
+  .partial-edit-modal:has(> .pe-work) { flex-direction: column; --history-width: 0px; }
+  .pe-work { flex: none; }
+  .pe-history { border: none; padding: 0; }
+}
+
 .partial-edit-head {
   display: flex;
   align-items: center;

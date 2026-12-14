@@ -24,6 +24,7 @@ from .. import active_account, rbac, repo
 from ..config import AUTH_ENABLED, DEFAULT_WORKER_ID
 from ..deps import (
     account_actor_uid,
+    account_global_roles,
     actor_id,
     assert_account_current,
     expected_account_differs,
@@ -250,6 +251,8 @@ async def create_gen_request(body: GenRequestIn, request: Request):
         if not body.create:
             raise HTTPException(status_code=400, detail="create 본문이 필요합니다")
         data = body.create.model_dump()
+        if data["edit_source_gen_id"] is None:
+            data.pop("edit_source_gen_id")  # 옛 일반·캔버스 예약과 같은 계약
         destinations = []
         destination_context = None
         if data.get("asset_destinations"):
@@ -300,6 +303,9 @@ async def create_gen_request(body: GenRequestIn, request: Request):
             source_gen_id=body.source_gen_id,
             workspace=workspace.model_dump(),
             data=data,
+            edit_read_all=not AUTH_ENABLED or (
+                bool(body.create.edit_source_gen_id) and rbac.has_global_cap(account_global_roles(request), "read_all")
+            ),
             asset_destinations=destinations,
             asset_destination_context=destination_context,
             canvas_link=canvas_link,
@@ -417,6 +423,8 @@ async def create_gen_request(body: GenRequestIn, request: Request):
     except DraftFinishConflict as exc:
         # shortcut: 빈 preparing 예약은 남는다. retention 연결 시 placeholder·완성 표식 없는 행만 정리한다.
         raise HTTPException(status_code=409, detail=str(exc), headers=dict(NOT_STARTED)) from exc
+    except repo.EditSourceDenied as exc:
+        raise HTTPException(404, "수정 원본을 열 수 없습니다", headers=dict(NOT_STARTED)) from exc
     except (CanvasGenerationConflict, GenerationIdempotencyConflict) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not gen:

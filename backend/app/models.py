@@ -382,6 +382,18 @@ class GenerationOut(BaseModel):
     media_preservation_updated_at: Optional[str] = None
 
 
+class EditVersionOut(GenerationOut):
+    # 이 응답에서만 parent_gen_id 는 수정 부모다. 보이지 않는 부모의 id 는 보내지 않는다.
+    parent_hidden: bool = False
+
+
+class EditHistoryOut(BaseModel):
+    focus_id: str
+    versions: list[EditVersionOut]
+    truncated: bool
+    local_source: bool = True
+
+
 class HistoryOut(BaseModel):
     """한 결과물의 가계(히스토리) — relation 별 분리."""
 
@@ -461,6 +473,7 @@ class GenerationCreate(BaseModel):
     tags: list[str] = Field(default_factory=list)
     auto_tags: list[str] = Field(default_factory=list)  # 무장된 자동 태그(별도 네임스페이스)
     references: list[ReferenceIn] = Field(default_factory=list)
+    edit_source_gen_id: Optional[str] = None
     worker_id: Optional[str] = None  # 없으면 기본 작업자
     project_id: Optional[str] = None  # 생성 시 보던 프로젝트로 자동 귀속(없으면 미분류)
     folder_path: Optional[str] = None  # 생성 시 무장된 폴더(렌더 루트 기준 상대 경로). 없으면 미지정
@@ -468,6 +481,9 @@ class GenerationCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_media(self):
+        source = self.edit_source_gen_id
+        if source is not None and (not source.strip() or not any(r.source_gen_id == source for r in self.references)):
+            raise ValueError("수정 원본과 참조가 일치하지 않습니다")
         if not self.prompt and self.model not in VIDEO_VOICE_MODELS:
             raise ValueError("프롬프트를 입력하세요")
         references = [r.model_dump() for r in self.references]

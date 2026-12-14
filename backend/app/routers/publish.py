@@ -28,10 +28,10 @@ from pydantic import BaseModel
 
 from . import _proxy
 from ._share_authority import authority, http_call
-from .. import active_account, db, repo
+from .. import active_account, db, rbac, repo
 from ..config import AUTH_ENABLED, DEFAULT_WORKER_ID, MEDIA_PRESERVATION_ENABLED
 from ._telemetry import touch_generation_telemetry
-from ..deps import account_author_uids, actor_id, current_account, final_move_actor, require_edit_generation
+from ..deps import account_author_uids, account_global_roles, actor_id, current_account, final_move_actor, require_edit_generation
 from ..emailnorm import norm_email
 from ..repo import identity
 from ..repo.share import SHARE_PROJECT_REQUIRED, ShareProjectRequired, project_less_anchors
@@ -380,7 +380,10 @@ def _receive_bundle(body: PublishBundleIn, request: Request, *, drawings_allowed
                 return "blocked"
             command_results[anchor] = result
             return result["receipt"]["import_result"]
-    counts = repo.import_bundle_payload(bundle, DEFAULT_WORKER_ID, actor, author_uids, command_handler=command_handler)
+    counts = repo.import_bundle_payload(
+        bundle, DEFAULT_WORKER_ID, actor, author_uids, command_handler=command_handler,
+        edit_read_all=rbac.has_global_cap(account_global_roles(request), "read_all"),
+    )
     from ..services.slack_notify import notifier
     notifier.kick()
     # 공유 서버의 정식 발행 입구는 개별 publish 라우트가 아니라 이 번들 수신이다.

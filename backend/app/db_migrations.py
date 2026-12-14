@@ -604,6 +604,12 @@ def _migrate(conn: sqlite3.Connection, *, schema_path: Path | None = None) -> No
     hist_cols = {row[1] for row in conn.execute("PRAGMA table_info(history)")}
     if hist_cols and "relation" not in hist_cols:
         conn.execute("ALTER TABLE history ADD COLUMN relation TEXT NOT NULL DEFAULT 'derived'")
+    if "is_edit" not in hist_cols:
+        conn.execute("ALTER TABLE history ADD COLUMN is_edit INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_history_edit_parent "
+        "ON history(child_gen_id) WHERE is_edit=1"
+    )
     # (parent,child,relation) 중복 방지 — INSERT OR IGNORE 멱등성의 근거
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_history_edge "

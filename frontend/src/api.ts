@@ -10,6 +10,7 @@ import type {
   GenStats,
   Generation,
   History,
+  EditHistory,
   HistoryGraph,
   ModelInfo,
   WorkspaceContext,
@@ -451,6 +452,11 @@ export const api = {
   getGenerationsBatch,
 
   // 한 결과물의 가계(재료⬆/파생⬇/사용처/형제) — 레시피 씬('어떻게 만들었나' 노드) 구성용
+  editHistory: async (id: string): Promise<EditHistory> => {
+    const isCurrent = captureShareRead();
+    const history = await jsonFetch<EditHistory>(`/api/generations/${pathPart(id)}/edit-history`);
+    return { ...history, versions: history.versions.map(g => normalizeGeneration(g, isCurrent)) };
+  },
   history: (id: string) => historyFetch(`/api/generations/${pathPart(id)}/history`),
 
   // 연결된 가계 전체 그래프(노드+엣지+루트) — 구성탭 히스토리 트리용

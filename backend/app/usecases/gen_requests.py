@@ -241,6 +241,7 @@ class GenRequestCommand:
     request_contract: dict | None = None  # 파생 기본값을 제외한 정규화 HTTP payload
     asset_destinations: list[dict] | None = None
     asset_destination_context: dict | None = None
+    edit_read_all: bool = False
 
 
 class CanvasGenerationConflict(RuntimeError):
@@ -1407,6 +1408,8 @@ async def submit_gen_request(cmd: GenRequestCommand) -> dict | None:
     """
     if cmd.data is not None and not cmd.data.get("asset_destinations"):
         cmd.data = {key: value for key, value in cmd.data.items() if key != "asset_destinations"}
+    if cmd.data is not None and cmd.data.get("edit_source_gen_id") is None:
+        cmd.data.pop("edit_source_gen_id", None)
     canvas_contract = _canvas_command_contract(cmd) if cmd.canvas_link else None
     idempotency_contract = (
         _idempotency_command_contract(cmd)
@@ -1489,6 +1492,8 @@ async def submit_gen_request(cmd: GenRequestCommand) -> dict | None:
                 return completed
         elif cmd.kind == "create":
             create_kwargs = {"creator_uid": cmd.creator_uid}
+            if (cmd.data or {}).get("edit_source_gen_id"):
+                create_kwargs["edit_read_all"] = cmd.edit_read_all
             if cmd.asset_destinations:
                 create_kwargs["asset_destinations"] = cmd.asset_destinations
                 create_kwargs["asset_destination_context"] = cmd.asset_destination_context
@@ -1638,7 +1643,7 @@ async def submit_gen_request(cmd: GenRequestCommand) -> dict | None:
                 payload,
                 canvas_link=None,
             )
-    except CanvasGenerationConflict:
+    except (CanvasGenerationConflict, repo.EditSourceDenied):
         if cmd.canvas_link and reservation and reservation.get("created"):
             await _sync_io(
                 repo.delete_canvas_gen_request_reservation,

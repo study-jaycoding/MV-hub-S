@@ -204,6 +204,7 @@ export function useGenerationProgress({
           return;
         }
         if (!m.status) return;
+        if (m.generation_id) dispatchAppEvent(APP_EVENTS.editHistoryChanged, m.generation_id);
         // 서버가 확정 상태를 push한 즉시 캔버스 glow 전환도 반영한다. 다만 create 응답(seedPending)보다
         // 초고속 done이 먼저 온 미확정 id를 settled로 박으면 glow를 잃으므로, active이거나 이미 아는 id만.
         // 배치 폴링은 WS 누락·재연결의 안전망으로 남는다.
@@ -275,6 +276,7 @@ export function useGenerationProgress({
       // 다시 붙었다 — 출처 없는 synced 와 같은 전체 보정으로 보낸다: 목록 reload 만으로는 캔버스의 완료 카드·사이드바(libraryChanged)와
       //  열린 히스토리·코멘트(refreshVisibleSyncConsumers)가 끊긴 동안의 변경을 못 따라잡았다(53회차). 첫 연결에는 불리지 않는다.
       () => {
+        dispatchAppEvent(APP_EVENTS.editHistoryChanged);
         reconnectCatchUp = true;
         queueSynced(undefined);
       },

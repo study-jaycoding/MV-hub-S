@@ -19,7 +19,7 @@ from . import identity, tags
 from .generation_references import _link_reference, _reference_copy_positions, _upsert_reference
 from .generation_delete import delete_generation_rows as _delete_generation
 from .generation_sync import NO_REVIVE_ERROR
-from .lineage import _record_history  # generations 가 쓰는 lineage private helper (단방향: generations → lineage)
+from .lineage import _edit_parent, _record_history  # generations 가 쓰는 lineage private helper (단방향: generations → lineage)
 from .personal_meta_transactions import _current_personal_meta_batch_connection
 from .comfy_run_records import link_comfy_run_origin, stored_comfy_run
 from ._common import (
@@ -35,6 +35,7 @@ def create_local_generation(
     generation_id: Optional[str] = None,
     asset_destinations: Optional[list[dict]] = None,
     asset_destination_context: Optional[dict] = None,
+    edit_read_all: bool = False,
 ) -> str:
     """status=pending 인 로컬 generation 레코드 생성. gen_id 반환.
 
@@ -53,6 +54,10 @@ def create_local_generation(
         # generation 만 있고 태그·레퍼런스·계보가 빠진 반쪽 데이터가 생기지 않게.
         conn.execute("BEGIN IMMEDIATE")
         try:
+            source = data.get("edit_source_gen_id")
+            parent = None
+            if source:
+                parent = _edit_parent(conn, source, {creator_uid} if creator_uid else set(), edit_read_all)
             conn.execute(
                 "INSERT INTO generation"
                 "(id, worker_id, prompt, display_prompt, model, params, color, status, sort_ts, "
@@ -98,11 +103,13 @@ def create_local_generation(
                 )
                 _link_reference(conn, gen_id, rid, ref.get("role"), position)
                 sgid = ref.get("source_gen_id")
+                if source and sgid == source:
+                    sgid = parent
                 if sgid and sgid != gen_id:
                     src_gen_ids.add(sgid)
             # @소스로 만든 결과물 → 그 소스를 부모로 한 'reference' 엣지(provenance). 멱등.
             for sgid in src_gen_ids:
-                _record_history(conn, sgid, gen_id, "reference")
+                _record_history(conn, sgid, gen_id, "reference", is_edit=sgid == parent)
             conn.execute("COMMIT")
             return gen_id
         except Exception:

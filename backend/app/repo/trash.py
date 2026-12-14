@@ -765,6 +765,7 @@ def restore_from_trash(gen_id: str, account_uid: Optional[str] = None) -> bool:
             raise PermissionError("본인 휴지통 항목만 복구할 수 있습니다")
         p = json.loads(row["payload"])
         request_marker_applied = _restore_payload(conn, gen_id, p, telemetry_enabled)
+        trash_transfer.keep_history_for_peer(conn, p, attached=True)
         conn.execute("DELETE FROM trash.trashed WHERE id=?", (gen_id,))
         conn.execute("COMMIT")
     if "provider_terminal" in p:

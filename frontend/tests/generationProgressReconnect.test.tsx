@@ -15,7 +15,7 @@ vi.mock("../src/api", () => ({ api: { getGeneration: vi.fn() },
 vi.mock("../src/lib/librarySync", () => ({ decideLibrarySync: () => mocks.decision, trackBareSyncedForReload: vi.fn(), trackOwnSyncedForReload: vi.fn() }));
 vi.mock("../src/lib/sceneRecentDoneStore", () => ({ isKnownGen: () => true, observeStatus: vi.fn() }));
 vi.mock("../src/lib/assetBroadcast", () => ({ postAssetsUpdated: vi.fn() }));
-vi.mock("../src/lib/appEvents", () => ({ APP_EVENTS: { libraryChanged: "ch:library-changed" }, dispatchAppEvent: mocks.dispatch }));
+vi.mock("../src/lib/appEvents", () => ({ APP_EVENTS: { libraryChanged: "ch:library-changed", editHistoryChanged: "ch:edit-history-changed" }, dispatchAppEvent: mocks.dispatch }));
 
 import { useGenerationProgress } from "../src/lib/useGenerationProgress";
 
@@ -39,7 +39,10 @@ function Probe() {
 it("다시 붙으면 목록·캔버스(libraryChanged)·열린 히스토리·코멘트를 함께 깨운다", async () => {
   act(() => root.render(<Probe />));
   expect(mocks.onReconnect).not.toBeNull();
+  act(() => mocks.listener!({ type: "progress", generation_id: "edited", status: "running" }));
+  expect(mocks.dispatch).toHaveBeenCalledWith("ch:edit-history-changed", "edited");
   act(() => mocks.onReconnect!());
+  expect(mocks.dispatch).toHaveBeenCalledWith("ch:edit-history-changed");
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); // 보정은 synced 처럼 잠깐 모아서 한 번
   expect(mocks.reload).toHaveBeenCalledWith(true);
   expect(mocks.dispatch).toHaveBeenCalledWith("ch:library-changed"); // 전엔 없었다 — 캔버스의 완료 카드가 깨지 않았다

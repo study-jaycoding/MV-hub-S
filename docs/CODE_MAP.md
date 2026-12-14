@@ -339,7 +339,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | 관리 표(멤버·그룹·프로젝트 참여를 표에서 고치기) | `components/manage/MemberTable.tsx`, `lib/memberTable.ts` | `routers/manage.py`(`GET /api/manage/member-table`), `repo/manage_member_table.py` | 표에는 자기만의 쓰기 API 가 없다 — 칸마다 기존 API(`PUT credit-plan`·`PATCH/DELETE projects/{pid}/members`). 그룹 저장은 **받은 그룹을 전부** 되보내야 한다(빠진 그룹은 서버가 지운다). 가입·등급 칸은 서버의 마지막 admin 보호가 들어갈 때까지 보기만. 설계 `docs/MEMBER_TABLE_DESIGN.md` |
 | 워크스페이스 콘솔(서브스페이스 — 대시보드 '워크스페이스' 단추, 메인·서브) | `components/manage/console/WorkspaceConsole.tsx`(목록·메인 조율·만들기), `ConsoleSubView.tsx`(그룹·크레딧·참가자), `lib/workspaceConsole.ts`(`topupAddBody`) | `routers/workspace_console.py`(`/api/manage/console/*`), `repo/workspace_console.py`(시드·연결·메인 최초 지정(바꾸지 않음)·개요), `repo/console_guard.py`(보호 판정) | 설계 `docs/WORKSPACE_CONSOLE_DESIGN.md` · 앱은 힉스필드 워크스페이스를 **못 만든다** — '만들기'=보고된 것을 서브로 연결. 할당·그룹·참가자 쓰기는 기존 `PUT credit-plan` 뿐이고 **note·topups 전체를 되보내야** 한다(빼면 지운다) |
 | 알림 센터(코멘트·업데이트 공지) | `components/NotificationCenter.tsx` | `routers/notifications.py`, `routers/update_notices.py` | |
-| 부분 수정(마스크 편집 캔버스) | `components/edit/PartialEditModal.tsx` | — | 제출은 기존 생성 요청 경로 재사용(위 '생성 제출 흐름' 행 — `agent_push.py` 까지). `PartialEditHost`는 커스텀 이벤트로만 열림(§3.5) |
+| 부분 수정·수정 기록 | `components/edit/PartialEditModal.tsx`·`components/edit/EditHistoryPanel.tsx` | `routers/generation.py`(`/edit-history`)·`repo/history.py`·`repo/lineage.py` | 제출은 기존 생성 요청 경로 재사용(위 '생성 제출 흐름' 행 — `agent_push.py` 까지). `PartialEditHost`는 커스텀 이벤트로만 열림(§3.5) |
 | 업스케일(크게 보기 [⤢ Upscale] — 이미지 3·영상 3 모델) | `components/upscale/UpscaleModal.tsx`, `lib/upscaleModels.ts`(모델 표·보낼 값·카드 '⤢' 표시) | `models.py`(`UPSCALE_MODELS` — 원본 1개 검사), `services/cli_bridge.py`(견적: prompt 없음·가짜/실제 원본), `agent_push.py`(`UPSCALE_MODELS` — `--prompt` 빼기·원본 종류로 `--image-references`/`--video-references`) | 설계 [업스케일_크게보기_2026-11-20.md](status/업스케일_크게보기_2026-11-20.md). **모델 목록이 세 곳**(화면·서버·에이전트) — 같이 고친다(`test_upscale` 가 서버·에이전트를 대조). `UpscaleHost`는 커스텀 이벤트로만 열림(§3.5) |
 | 크게 보기 코멘트 그림(C 단추·코멘트 모드·그림 겹쳐 보기) | `components/MediaPreview.tsx`(C·`c`·겹쳐 보기), `App.tsx`(`openCardComment` — 카드 C 도 이 창), `components/comment/CommentDrawModal.tsx`, `components/edit/drawing/*`(수정 창과 같은 그리기 도구·획 v1 정규화/해시), `components/GenCommentPanel.tsx`(그림 줄·그림 불러오기) | `routers/generation.py`(`comments-v2`·그림 조회), `repo/comment_drawings.py`, `services/comment_strokes.py`(검증·해시·표 구조 검사), `repo/share.py`·`routers/publish.py`(발행 `publish-bundle-v2`), `repo/trash.py` | 설계·계약 [크게보기_코멘트그림_설계_2026-11-05.md](status/크게보기_코멘트그림_설계_2026-11-05.md) §10. 새 표 셋은 이름표(baseline)가 없다 — 구조는 시작·쓰기 전에 직접 본다. 프런트·서버가 **같은 바이트**로 정규화·해시한다(`strokes.ts` ↔ `comment_strokes.py`) |
 | 생성물 비교(Compare) | `components/CompareModal.tsx`, `VideoCompareModal.tsx` | — | |
@@ -418,7 +418,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | 파일 | URL·라우트 수 | 한 줄 책임 | 프록시 위임 |
 |---|---|---|---|
 | `library.py`(1178줄) | `GET /api/generations`·`/api/trash`·`/api/download`·`/api/media-thumb`·`POST /api/generations/batch`·`/locate`·`/api/download/names` (16) | 목록·단건·배치·휴지통·다운로드·썸네일·머지, 팀 응답에 로컬 개인메타 오버레이. `POST /api/download/names` = 카드 다운로드의 파일 이름(§7 — 생성물 id 만 받고, 권한을 확인해 다시 읽은 카드로 이름을 만든다. 번호는 렌더 폴더의 장부. 로컬 전용) | 10곳 |
-| `generation.py`(1314줄) | `PUT /generations/{id}/tags·color·source·comment`·`PUT /generations/workspace/batch` 등 (40) | 태그·색·소스·코멘트·히스토리·워크스페이스 배치·캐시 | 25곳 |
+| `generation.py`(1314줄) | `PUT /generations/{id}/tags·color·source·comment`·`PUT /generations/workspace/batch` 등 (46) | 태그·색·소스·코멘트·히스토리·워크스페이스 배치·캐시 | 25곳 |
 | `generation_views.py`(57줄) | `GET·PUT /api/generation-views` (2) | "마지막으로 크게 본" 배지 읽기/쓰기 | 0곳 |
 | `folder_cards.py`(약 75줄) | `GET /api/projects/{pid}/folder-cards`·`PUT /api/projects/{pid}/folder-cover` (2) | 공유 & 리뷰 탭의 폴더 카드(하위 폴더별 건수·표지)와 팀 공용 대표 지정. 가시성은 팀 목록과 같다 — 전체를 보는 계정도 '보는 계정 uid' 는 따로 넘긴다(개인 메타 가림). 표지 행은 목록과 같은 주소 규칙(`library._prefer_remote_source_urls`) | 2곳(둘 다) |
 | `share.py`(1009줄) | `POST /generations/{id}/{publish\|finalize\|final-review\|hold…}` (9) | publish/unpublish/finalize/hold — 원장 intent prepare → 서버 왕복 → 로컬 미러 | 9곳 |
@@ -883,6 +883,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `app/SelectionActionBar.tsx`(216줄) | 선택바 2종(`BoardSelectionActionBar`·`LibrarySelectionActionBar`) | 위 2개 |
 | `app/AppOverlays.tsx`(172줄) | App 이 띄우는 오버레이 모음(미리보기·정보·비교…) 배선. 코드를 늦게 받는 창의 **틀** `LazyModalShell`(막·겹 번호·Esc 를 여는 순간 쥐고 본문만 늦게 온다) | `AppOverlays`, `VideoCompareOverlay` |
 | `app/ResolveNotices.tsx` | Resolve 보내기 결과 가운데 확인이 필요한 것(부분 성공·실패·결과 불명) — 알림 바로 아래에 ✕ 로 닫을 때까지 남는 줄(세 줄까지). 겹이 아니다(Esc·뒤 화면의 키를 건드리지 않는다). 무엇을 남길지는 `lib/useResolveTransferActions` 가 정한다. 편집 탭 경고도 같은 줄의 위쪽에(2026-10-24 — `lib/useStateNotices`, 글자 단추·스스로 닫기) | `ResolveNotices` |
+| `generation/GenerationPending.tsx` | 카드와 수정 기록의 공용 생성 중 로고·상태 | `GenerationPending` |
 | `generation/GenerationCardStatusBar.tsx`(154줄) | 카드 하단 S/T/C 상태줄 + 태그 에디터 호스팅 | 〃 |
 | `generation/GenerationCardIcons.tsx`(57줄) | 카드용 SVG 4종 | `ModelIcon` 외 |
 | `generation/GenerationThumbOverlay.tsx`(122줄) | 썸네일 호버 오버레이(정보·미리보기·다운로드) | 〃 |
@@ -954,6 +955,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `compare/CompareInfoDrawer.tsx`(216줄) | 버전 비교의 생성 정보 서랍 — 다른 곳 개수·모델·참고 그림·프롬프트·값 줄, [다른 것만]·[글만 크게] | `CompareModal` |
 | `compare/CompareGenerationColumn.tsx`(103줄) | 서랍 칸 조각 — 프롬프트 칠하기(`renderPrompt`)·참고 그림 단추(`CompareRefButtons`) | 〃 |
 | `compare/CompareSourceLightbox.tsx`(29줄) | 비교 모달 위 원본 라이트박스 | 〃 |
+| `edit/EditHistoryPanel.tsx` | 수정 기록·날짜/분기 정렬·보낸 그림·비교 선택 | `EditHistoryPanel` |
 | `edit/PartialEditModal.tsx`(966줄) | 부분 수정 캔버스(펜·도형·마스크·A/B). 그리기 입력·도구 캡슐은 `edit/drawing/*` 를 쓴다 | `PartialEditModal` |
 | `edit/RegionEditor.tsx` | 이미지 수정 영역 창·이름표·칩·지시문 조립 | `RegionEditor`·`RegionChips`·`regionPrompt` (`tests/partialEditRegion.test.tsx`) |
 | `edit/drawing/strokes.ts` | 그리기 획 형식·그리기 함수(수정 창·코멘트 그림 공용) + 코멘트 그림 '획 목록 v1' 정규화·해시(서버 `services/comment_strokes.py` 와 같은 바이트 — `tests/drawingStrokes.test.ts` 가 서버 값으로 고정) | `drawItem`·`renderStrokes`·`toStrokesV1`·`drawingHash` |

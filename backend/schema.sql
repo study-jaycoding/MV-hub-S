@@ -343,7 +343,8 @@ CREATE TABLE IF NOT EXISTS history (
     id            TEXT PRIMARY KEY,
     parent_gen_id TEXT NOT NULL REFERENCES generation(id),
     child_gen_id  TEXT NOT NULL REFERENCES generation(id),
-    relation      TEXT NOT NULL DEFAULT 'derived'
+    relation      TEXT NOT NULL DEFAULT 'derived',
+    is_edit       INTEGER NOT NULL DEFAULT 0
 );
 
 -- 로컬 실행 생성요청 큐 — 허브의 생성/재생성 버튼이 만든 요청을, 그 사람 PC의 에이전트가

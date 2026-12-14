@@ -238,6 +238,25 @@ def _prepare(main, other, mid, tid, direction, gen_id, payload):
     return operation_id
 
 
+def keep_history_for_peer(conn, payload, *, attached=False):
+    """먼저 버린 쪽만 줄을 가졌을 수 있다. 먼저 복원할 때 아직 휴지통인 상대에게 넘긴다."""
+    table = "trash.trashed" if attached else "trashed"
+    gid = payload["generation"]["id"]
+    by_peer = {}
+    for edge in payload.get("history") or payload.get("lineage") or []:
+        parent, child = edge.get("parent_gen_id"), edge.get("child_gen_id")
+        if gid in (parent, child) and parent and child and parent != child:
+            by_peer.setdefault(child if gid == parent else parent, []).append(edge)
+    for peer, edges in by_peer.items():
+        row = conn.execute(f"SELECT payload FROM {table} WHERE id=?", (peer,)).fetchone()
+        if row:
+            other = json.loads(row[0])
+            history = other.get("history") or other.get("lineage") or []
+            known = {edge["id"] for edge in history}
+            other["history"] = history + [edge for edge in edges if edge["id"] not in known]
+            conn.execute(f"UPDATE {table} SET payload=? WHERE id=?", (_json(other), peer))
+
+
 def _finish(main, other, operation_id):
     """Main writer lock serializes finalize/cleanup and backup snapshot barriers."""
     if not main.in_transaction:
@@ -262,6 +281,8 @@ def _finish(main, other, operation_id):
         else:
             if not main.execute("SELECT 1 FROM generation WHERE id=?", (row["generation_id"],)).fetchone():
                 raise TransferRecoveryRequired("transfer_restore_target_missing")
+            # 복구 재개도 이 지점을 지난다. 상대에게 줄을 넘기고 본체를 제거하는 것은 한 트랜잭션.
+            keep_history_for_peer(other, p)
             other.execute("DELETE FROM trashed WHERE id=?", (gen["id"],))
         other.execute("UPDATE move_operation SET phase='completed',updated_at=CURRENT_TIMESTAMP WHERE operation_id=?", (operation_id,))
         other.execute("COMMIT")

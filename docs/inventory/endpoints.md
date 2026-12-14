@@ -10,7 +10,7 @@
 - `로컬 예외 · 핸들러가 _proxy 호출` 은 핸들러 **본문이 `_proxy` 를 직접 참조**할 때만 붙는다(팀 탭 등에서 핸들러가 골라서 위임). 헬퍼·usecase 를 거쳐 위임하면 안 보이므로, 이 표시가 없다고 위임이 없다는 뜻은 아니다.
 - `Depends` 칸은 라우터·데코레이터·핸들러 인자에 직접 적힌 것만이다. 인증 미들웨어와 핸들러 본문의 권한 검사는 안 나온다.
 
-전체 518개.
+전체 519개.
 
 ## `backend/app/main.py` — 11개
 
@@ -337,7 +337,7 @@
 | `POST` | `/api/gen-requests/{rid}/release-claim` | `release_gen_request_claim` | 로컬 예외 | — |
 | `POST` | `/api/gen-requests` | `create_gen_request` | 로컬 예외 | — |
 
-## `backend/app/routers/generation.py` — 45개
+## `backend/app/routers/generation.py` — 46개
 
 | 메서드 | 경로 | 핸들러 | 중앙 프록시 분류(위임 모드에서) | Depends |
 | --- | --- | --- | --- | --- |
@@ -366,6 +366,7 @@
 | `GET` | `/api/generations/{gen_id}/comments` | `list_gen_comments` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
 | `POST` | `/api/generations/{gen_id}/comments` | `add_gen_comment` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
 | `POST` | `/api/generations/{gen_id}/derive-from` | `derive_from` | 로컬 예외 | `resolve_gen_ref` |
+| `GET` | `/api/generations/{gen_id}/edit-history` | `get_edit_history` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `resolve_gen_ref` |
 | `GET` | `/api/generations/{gen_id}/history-tree` | `get_history_tree` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `resolve_gen_ref` |
 | `DELETE` | `/api/generations/{gen_id}/history/{parent_gen_id}` | `remove_history` | 로컬 예외 | `resolve_gen_ref` |
 | `GET` | `/api/generations/{gen_id}/history` | `get_history` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `resolve_gen_ref` |

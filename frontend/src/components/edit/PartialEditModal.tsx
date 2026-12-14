@@ -14,7 +14,8 @@
 //  · 제출은 prepareCreate 클로저(재시도에도 idempotency key 유지)
 //  · 폴링 2초 재귀 setTimeout + runToken, 180초 후에도 실패 처리하지 않고 '오래 걸림' 안내만
 //  · 결과 = 전체 이미지 표시(원본 비교 꾹) — 카드는 라이브러리에 그대로 남는다
-import { useModalFocus } from "../../lib/keyGate";
+import { EditHistoryPanel } from "./EditHistoryPanel";
+import { isTopLayer, useModalFocus } from "../../lib/keyGate";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DrawDock, DrawSelectBox, DrawTextInput } from "./drawing/DrawDock";
@@ -147,7 +148,7 @@ export function PartialEditModal({
   gen,
   mode = "image",
   workspace, canvas, canvasTarget,
-  onQueued,
+  onQueued, onCompare,
   onClose,
 }: {
   gen: Generation;
@@ -156,6 +157,7 @@ export function PartialEditModal({
   canvas?: EditCanvasOps;
   canvasTarget?: CanvasGenerationTarget | null;
   onQueued: (g: Generation) => void;
+  onCompare?: (gens: Generation[]) => void;
   onClose: () => void;
 }) {
   const asset = gen.assets?.[0];
@@ -491,6 +493,7 @@ export function PartialEditModal({
 
   // ── 제출 + 폴링 ──
   const [prompt, setPrompt] = useState("");
+  const [historyTick, setHistoryTick] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [waitStopped, setWaitStopped] = useState(false); // 완료됐지만 결과 로드 실패로 감시 종료
@@ -825,6 +828,8 @@ export function PartialEditModal({
     if (!mountedRef.current) return;
     if (!isOperationContextCurrent(operation) || !stillOpen()) { setSubmitting(false); return; }
     const body: GenerationCreateBody = uncertain ?? {
+      edit_source_gen_id: gen.id,
+      ...(isVideo ? { display_prompt: prompt.trim() } : {}),
       // 영상 편집 모델은 그림이 몇 초 장면인지 받는 칸이 없다 — 글로 알려 주고, 표시가 결과에 그려지지 않게 한다(10-28 시험과 같은 안내).
       prompt: isVideo
         ? `${prompt.trim()}\n${frameNote(refBits.map((ref) => ref.timeSec), extraRefs.length > 0)}`
@@ -856,7 +861,10 @@ export function PartialEditModal({
       const result = await submitCanvasResult(canvasTarget, canvas, body, workspace, editLabel);
       setUncertain(result.kind === "unknown" ? body : null);
       if (result.kind !== "accepted") {
-        if (result.kind === "attached") flashMsg("앞서 보낸 수정 결과가 캔버스 노드에 붙었습니다.");
+        if (result.kind === "attached") {
+          setHistoryTick(n => n + 1);
+          flashMsg("앞서 보낸 수정 결과가 캔버스 노드에 붙었습니다.");
+        }
         if (result.kind === "failed" && isOperationContextCurrent(operation)) discardNew();
         if (result.kind === "failed" || result.kind === "unknown") setError(result.message);
         setSubmitting(false);
@@ -882,9 +890,14 @@ export function PartialEditModal({
         return;
       }
     }
-    // 계보는 references 의 source_gen_id 가 이미 만든다(서버가 reference 엣지 기록). 별도 호출 없음.
+    if (!isOperationContextCurrent(operation)) {
+      if (mountedRef.current) setSubmitting(false);
+      return;
+    }
+    // 서버가 생성과 함께 수정 원본을 기록한다. 별도 연결 요청은 없다.
     onQueued(created); // 카드가 생겼으면 unmount 여부와 무관하게 목록에 알린다
     if (!mountedRef.current) return;
+    setHistoryTick(n => n + 1);
     if (!WAIT_IN_WINDOW) {
       flashMsg(`${editLabel} 요청을 보냈습니다 — 완료되면 라이브러리 카드에 나타납니다.`);
       setSubmitting(false);
@@ -1004,7 +1017,7 @@ export function PartialEditModal({
   const closable = stage !== "wait" && !submitting;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") return; // 아래 useEscapeClose 가 맡는다
+      if (!isTopLayer(editLayer) || e.key === "Escape") return; // 아래 useEscapeClose 가 맡는다
       const t = e.target instanceof Element ? e.target : null;
       if (t?.closest("textarea, input, select, [contenteditable]")) return;
       if (stage !== "draw") return;
@@ -1076,7 +1089,7 @@ export function PartialEditModal({
   // 닫을 수 없는 동안(제출 요청 중·감시 중)에도 Esc 는 이 창이 갖는다 — 뒤 화면으로 새지 않는다.
   // Esc 로는 창을 닫지 않는다(Jay 2026-10-28) — 그린 것·쓴 지시가 한 번에 날아가지 않게. 닫기는 X 나 생성으로만.
   //  Esc 는 이 창이 갖고(뒤 화면으로 새지 않게), 쓰던 글자 → 굵기 숫자 입력 → 열린 목록 → 색 창 → 고른 그림 순서로 하나씩만 닫는다.
-  useEscapeClose(
+  const editLayer = useEscapeClose(
     () => {
       if (textDraftRef.current) {
         textDraftRef.current = null;
@@ -1104,7 +1117,7 @@ export function PartialEditModal({
   // 클램프돼도 상자 비율 = 이미지 비율(주석 좌표 매핑의 전제)이 유지된다. 50vh = 1500×980 창에서 Generate 까지 한 화면(10-28 실측).
   const stageBox = (aspectRatio: string, ratio: number) => ({
     aspectRatio,
-    width: "min(86vw, 1380px)",
+    width: "min(calc(86vw - var(--history-width)), 1380px)",
     // 영상은 아래 레퍼런스 칸(약 106px)·두 줄 안내만큼 더 줄인다 — 1500×980 창에서 스크롤 없이 Generate 까지(10-28 실측)
     maxWidth: `calc(${isVideo ? "(50vh - 124px)" : "62vh"} * ${ratio.toFixed(6)})`,
   });
@@ -1119,6 +1132,7 @@ export function PartialEditModal({
   return (
     <div className="partial-edit-backdrop">
       <div ref={modalRef} className="partial-edit-modal" role="dialog" aria-modal="true" aria-label={editLabel}>
+        <div className="pe-work">
         <header className="partial-edit-head">
           {/* Jay 12-14 시안 B — 미디어 비교 'COMPARE' 와 같은 글자의 EDIT + 종류 표, 영상은 그린 프레임 수 */}
           <span className="partial-edit-brand">
@@ -1632,6 +1646,8 @@ export function PartialEditModal({
             </div>
           </>
         )}
+        </div>
+        <EditHistoryPanel source={gen} refresh={historyTick} context={openingContext.current} onCompare={onCompare} />
       </div>
     </div>
   );

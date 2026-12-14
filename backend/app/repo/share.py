@@ -18,6 +18,7 @@ from . import comment_drawings, generation_sync, identity, tags
 from .asset_locations import project_generation_locations
 from .asset_sync import undeliverable_generations
 from .generation_references import _reference_copy_positions
+from .lineage import EditSourceDenied, _descendants, _edit_parent
 from .final_moves import FinalMoveActor, FinalMoveDenied, FinalProjectChanged, check_final_moves
 from ._common import (
     BUNDLE_FORMAT,
@@ -548,7 +549,7 @@ def export_bundle(
         history_edges: list[dict[str, Any]] = []
         job_map = {g["id"]: (g["job_id"] or g["id"]) for g in gens}
         erows = conn.execute(
-            f"SELECT parent_gen_id, child_gen_id, relation FROM history "
+            f"SELECT parent_gen_id, child_gen_id, relation, is_edit FROM history "
             f"WHERE child_gen_id IN ({ph}) OR parent_gen_id IN ({ph})",
             [*ids, *ids],
         ).fetchall()
@@ -570,6 +571,7 @@ def export_bundle(
                     "parent": job_map.get(e["parent_gen_id"], e["parent_gen_id"]),
                     "child": job_map.get(e["child_gen_id"], e["child_gen_id"]),
                     "relation": e["relation"],
+                    "is_edit": e["is_edit"],
                 }
             )
         # ★브리지(간접) 엣지 — 공유물 사이에 '비공유' 파생 단계가 끼어 직접 엣지가 import 때 드롭되면
@@ -584,10 +586,13 @@ def export_bundle(
             if (p, c) in existing_pairs:
                 continue
             existing_pairs.add((p, c))
-            history_edges.append({"parent": p, "child": c, "relation": "derived"})
+            history_edges.append({"parent": p, "child": c, "relation": "derived", "is_edit": 0})
 
+    # 재전송은 동결된 자식 항목만 보낸다. 부모도 명령 해시 안에 두고 브리지에는 싣지 않는다.
+    edits = {e["child"]: e["parent"] for e in history_edges if e["is_edit"]}
     items: list[dict[str, Any]] = []
     for g in gens:
+        parent = edits.get(g["job_id"] or g["id"])
         params, references = public_comfy_copy(
             json.loads(g["params"]) if g["params"] else {}, g["_references"],
             is_comfy=g["generator"] == "comfy")
@@ -613,6 +618,7 @@ def export_bundle(
                     # 폴더 경로 — 받는 쪽 관리탭 자동 작업/시퀀스 파생·완료본 저장 경로에 필요.
                     "folder_path": g["folder_path"],
                 },
+                **({"edit_source_gen_id": parent} if parent else {}),
                 "asset": g["_asset"],
                 "references": references,
                 "tags": g["_tags"],
@@ -874,11 +880,36 @@ def _import_bundle_item(conn,
     return result
 
 
+def _import_edit(conn, parent, child, authors, read_all):
+    """승인된 자식만 실제 행에서 다시 확인. 다른 수정 부모·순환이면 기존 줄도 건드리지 않는다."""
+    try:
+        pid = _edit_parent(conn, parent, authors, read_all)
+    except EditSourceDenied:
+        return
+    cid = _find_id_by_job(conn, child)
+    if not pid or not cid or pid == cid:
+        return
+    owner = conn.execute("SELECT creator_uid FROM generation WHERE id=?", (cid,)).fetchone()
+    if owner["creator_uid"] not in authors:
+        return
+    previous = conn.execute(
+        "SELECT parent_gen_id FROM history WHERE child_gen_id=? AND is_edit=1", (cid,),
+    ).fetchone()
+    if previous or pid in _descendants(conn, cid):
+        return
+    conn.execute(
+        "INSERT INTO history(id,parent_gen_id,child_gen_id,relation,is_edit) VALUES(?,?,?,'reference',1) "
+        "ON CONFLICT(parent_gen_id,child_gen_id,relation) DO UPDATE SET is_edit=1",
+        (new_id(), pid, cid),
+    )
+
+
 def import_bundle_payload(
     bundle: dict[str, Any], worker_id: str = DEFAULT_WORKER_ID,
     final_actor: Optional[FinalMoveActor] = None,
     author_uids: Optional[set[str]] = None,
     command_handler=None,
+    edit_read_all: bool = False,
 ) -> dict[str, Any]:
     """번들 1개(provider + generations)를 통째로 병합. 항목별 결과를 카운트로 집계.
     provider.name 이 있으면 그 uid 의 creator 이름을 보강해 받은 작업물의 작성자가 표시되게.
@@ -909,6 +940,7 @@ def import_bundle_payload(
         "inserted": 0, "updated": 0, "unchanged": 0, "skipped": 0, "blocked": 0,
     }
     blocked_ids: list[str] = []
+    accepted = {}
     with collect_skipped_deleted() as skipped_deleted:
         for it in bundle.get("generations") or []:
             if not isinstance(it, dict):
@@ -917,6 +949,10 @@ def import_bundle_payload(
             result = (command_handler(it, worker_id, shared_by, final_actor, author_uids)
                       if command_handler else import_bundle_item(it, worker_id, shared_by, final_actor, author_uids))
             counts[result] += 1
+            if result in {"inserted", "updated", "unchanged"}:
+                anchor = (it.get("generation") or {}).get("id")
+                if anchor:
+                    accepted[anchor] = it.get("edit_source_gen_id")
             if result == "blocked":
                 anchor = (it.get("generation") or {}).get("id")
                 if anchor:
@@ -926,11 +962,18 @@ def import_bundle_payload(
         counts["skipped_deleted"] = skipped_deleted
     # 계보 엣지 — 생성물 import 후에 넣는다. 양끝(parent·child)이 모두 서버에 실재할 때만(FK 보호,
     # 멱등). 공유된 조상끼리만 연결돼 팀원이 공유물 사이 계보를 본다(미공유 조상은 자동 생략).
+    # 명령 경로에서는 항목 해시 바깥의 history 로 수정 표식을 바꿀 수 없다.
+    edits = {c: p for c, p in accepted.items() if isinstance(p, str) and p.strip()}
+    blocked = set(blocked_ids)
     for e in bundle.get("history") or []:
         if not isinstance(e, dict):
             continue
         p, c, rel = e.get("parent"), e.get("child"), e.get("relation") or "derived"
-        if not p or not c or p == c:
+        if not isinstance(p, str) or not isinstance(c, str) or not p or not c or p == c:
+            continue
+        if e.get("is_edit") == 1:
+            if rel == "reference" and not command_handler and c in accepted and not accepted[c]:
+                edits.setdefault(c, p)
             continue
         with get_connection() as conn:
             # 양끝을 실제 로컬 행 id 로 해석(id OR job_id) — sync 서버처럼 id≠job_id 인 행이어도
@@ -943,4 +986,12 @@ def import_bundle_payload(
                     "VALUES(?,?,?,?)",
                     (new_id(), pid, cid, rel),
                 )
+    if edits and author_uids:
+        # 부모가 같은 번들의 뒤에 있어도 양쪽 항목의 승인 결과가 나온 뒤 처리한다.
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for child, parent in edits.items():
+                if child not in blocked and parent not in blocked:
+                    _import_edit(conn, parent, child, author_uids, edit_read_all)
+            conn.execute("COMMIT")
     return counts

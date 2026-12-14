@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { AppOverlays } from "../src/components/app/AppOverlays";
+import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../src/api";
@@ -84,6 +85,7 @@ beforeEach(() => {
   URL.createObjectURL = vi.fn(() => "blob:media");
   URL.revokeObjectURL = vi.fn();
   vi.spyOn(api, "getGeneration").mockResolvedValue(gen);
+  vi.spyOn(api, "editHistory").mockResolvedValue({ focus_id: gen.id, versions: [gen], truncated: false, local_source: true });
   vi.spyOn(api, "genComments").mockResolvedValue([]);
   vi.spyOn(api, "prepareCreate").mockImplementation(() => { throw new Error("일반 생성 경로"); });
   vi.spyOn(api, "uploadCapture").mockResolvedValue({ project: "captures", path: "file.png", discard_token: "fresh" } as never);
@@ -229,6 +231,8 @@ it("크게 보기 → 수정 → 보낼 때 연결된 SET을 캡처와 본문에
   expect(ops.prepare).toHaveBeenCalledWith("scene", "opened");
   expect(vi.mocked(ops.submit).mock.calls[0][1]).toMatchObject({ project_id: "dest", folder_path: "result", tags: ["night"],
     asset_destinations: [{ project: "Art", dir: "cuts" }], auto_tags: ["자동"], prompt: "색 수정" });
+  expect(vi.mocked(ops.submit).mock.calls[0][1].edit_source_gen_id).toBe(gen.id);
+  expect(api.editHistory).toHaveBeenCalledTimes(2);
   expect(send).toHaveBeenCalledTimes(1);
   expect(cards.slice(0, 2).map((c) => c.genId)).toEqual(["same", "new"]);
   expect(queued).toHaveBeenCalledTimes(1);
@@ -327,5 +331,59 @@ it("영상 수정은 영역 도구 없이 SET 프로젝트에 참조와 프레�
   expect(api.uploadReferenceFiles).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ target_project_id: "dest" }));
   expect(api.uploadCapture).toHaveBeenCalledWith(expect.any(Blob), expect.objectContaining({ target_project_id: "dest" }));
   expect(vi.mocked(ops.submit).mock.calls[0][1]).toMatchObject({ project_id: "dest", folder_path: "result",
+    edit_source_gen_id: gen.id, display_prompt: "영상 수정",
     references: [{ role: "video" }, { role: "image_references" }, { target_project_id: "dest" }] });
+});
+
+it("관련 진행 알림과 재연결만 기록을 다시 읽고 창을 닫으면 그만둔다", async () => {
+  await open(makeCanvas().ops);
+  const notify = (detail?: string) => act(async () => {
+    window.dispatchEvent(new CustomEvent(APP_EVENTS.editHistoryChanged, { detail }));
+  });
+  await notify("other");
+  expect(api.editHistory).toHaveBeenCalledTimes(1);
+  await notify(gen.id);
+  await notify();
+  expect(api.editHistory).toHaveBeenCalledTimes(3);
+  await click(".partial-edit-head .assets-x");
+  await notify();
+  expect(api.editHistory).toHaveBeenCalledTimes(3);
+});
+
+it("비교 중에는 수정 키가 쉬고 Esc 한 번에 비교만 닫혀 그린 획과 지시가 남는다", async () => {
+  mockDrawing();
+  const child = { ...gen, id: "child", parent_gen_id: gen.id };
+  vi.mocked(api.editHistory).mockResolvedValue({ focus_id: gen.id, versions: [gen, child], truncated: false, local_source: true });
+  function Windows() {
+    const [compareGens, compare] = useState<Generation[] | null>(null);
+    return <>
+      <AppOverlays {...{ compareGens, compareFromEdit: true, onCompareClose: () => compare(null) } as Parameters<typeof AppOverlays>[0]} />
+      <PartialEditHost workspace={workspace} onQueued={queued} onCompare={compare} />
+    </>;
+  }
+  await render(<Windows />);
+  await act(async () => { window.dispatchEvent(new CustomEvent(APP_EVENTS.partialEdit, { detail: { genId: gen.id } })); });
+  const input = el('[aria-label="수정 지시"]');
+  act(() => { input.textContent = "그대로"; input.dispatchEvent(new Event("input", { bubbles: true })); });
+  for (const type of ["pointerdown", "pointerup"]) act(() => {
+    el(".partial-edit-stagebox canvas").dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: 50, clientY: 50 }), { pointerId: 1 }));
+  });
+  const undo = () => (el('.pe-dock [aria-label="되돌리기"]') as HTMLButtonElement).disabled;
+  expect(undo()).toBe(false);
+  await click('[aria-label="v1 선택"]');
+  await click('[aria-label="v2 선택"]');
+  await click(".pe-history .cmp-open-btn");
+  expect(el(".pe-comparison .cmp-modal")).toBeTruthy();
+  const key = (key: string, ctrlKey = false) => act(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true }));
+  });
+  key("z", true);
+  key("m");
+  expect(el('.pe-dock [aria-label="영역"]').getAttribute("aria-pressed")).toBe("false");
+  key("Escape");
+  expect(el(".cmp-modal")).toBeNull();
+  expect(el('[aria-label="수정 지시"]').textContent).toBe("그대로");
+  expect(undo()).toBe(false);
+  key("z", true);
+  expect(undo()).toBe(true);
 });

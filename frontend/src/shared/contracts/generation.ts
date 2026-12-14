@@ -10,6 +10,7 @@ export interface GenerationAssetDestination {
 export interface GenerationCreateBody {
   prompt: string;
   display_prompt?: string;
+  edit_source_gen_id?: string;
   model: string;
   params?: Record<string, unknown>;
   color?: string | null;

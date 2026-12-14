@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import type { CanvasGenerationTarget } from "../../lib/canvasGenerationRecovery";
 import type { EditCanvasOps } from "../../lib/canvasResultSubmit";
 import { api } from "../../api";
+import { captureOperationContext, isOperationContextCurrent } from "../../app/operationContext";
 import { APP_EVENTS } from "../../lib/appEvents";
 import { flashMsg } from "../../lib/flash";
 import { useCustomEvent } from "../../lib/useCustomEvent";
@@ -12,11 +13,12 @@ import { PartialEditModal } from "./PartialEditModal";
 import type { Generation, WorkspaceContext } from "../../types";
 
 export function PartialEditHost({
-  workspace, canvas,
+  workspace, canvas, onCompare,
   onQueued,
 }: {
   workspace: WorkspaceContext;
   canvas?: EditCanvasOps;
+  onCompare?: (gens: Generation[]) => void;
   onQueued: (g: Generation) => void; // 생성 카드가 만들어짐 — App 목록 merge + 갱신 알림
 }) {
   const [gen, setGen] = useState<Generation | null>(null);
@@ -34,10 +36,12 @@ export function PartialEditHost({
       flashMsg("수정 창이 이미 열려 있습니다 — 닫은 뒤 다시 시도하세요."); // 열린 창은 요청과 다른 종류일 수 있다
       return;
     }
+    const operation = captureOperationContext(workspace);
     fetchingRef.current = true;
     api
       .getGeneration(genId)
       .then((value) => {
+        if (!isOperationContextCurrent(operation)) return;
         if (value.status !== "done" || value.assets?.[0]?.type !== requestedMode || !value.assets[0].file_path) {
           flashMsg(`${editLabel}: 원본 파일을 확인할 수 없습니다.`);
           return;
@@ -47,7 +51,9 @@ export function PartialEditHost({
         setMode(requestedMode);
         setGen(value);
       })
-      .catch(() => flashMsg(`${editLabel}: 생성물 정보를 불러오지 못했습니다.`))
+      .catch(() => {
+        if (isOperationContextCurrent(operation)) flashMsg(`${editLabel}: 생성물 정보를 불러오지 못했습니다.`);
+      })
       .finally(() => {
         fetchingRef.current = false;
       });
@@ -60,6 +66,7 @@ export function PartialEditHost({
       canvasTarget={target}
       mode={mode}
       workspace={workspace}
+      onCompare={onCompare}
       onQueued={onQueued}
       onClose={() => setGen(null)}
     />
