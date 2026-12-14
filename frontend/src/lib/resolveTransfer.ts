@@ -44,6 +44,22 @@ export interface ResolveTransferResult {
   resolve_import: ResolveImportResult;
 }
 
+type TransferSummaryInput = Pick<ResolveTransferResult,
+  "downloaded" | "skipped" | "error_count" | "items" | "resolve_import"
+>;
+
+export interface ResolveAssetTransferResult extends TransferSummaryInput {
+  format: "mvhub.resolve-asset-transfer";
+  version: 1;
+  project_id: "";
+  project_name: string;
+  project_former_names: [];
+  manifest_root: string;
+  resolve_target: ResolveProjectTarget;
+  status: "complete";
+  total: number;
+}
+
 export interface ResolveProjectTarget {
   project_id: string;
   project_name: string;
@@ -69,6 +85,7 @@ export interface ResolveImportResult {
   error_code?: string | null;
   warnings?: string[];
   project_bin_id?: string;
+  folder_order_backup?: string;
   items: ResolveImportItem[];
 }
 
@@ -205,7 +222,7 @@ export function checkResolveSelection(selected: Generation[]): ResolveSelectionC
  * 가져오기 실패를 합쳐 항상 실패 건수를 함께 적어, 일부만 성공한 전송이 '완료'로
  * 읽히지 않게 한다(백엔드도 같은 경우 manifest status 를 failed 로 확정한다).
  */
-export function resolveTransferSummary(result: ResolveTransferResult): string {
+export function resolveTransferSummary(result: TransferSummaryInput): string {
   const prepared = result.downloaded + result.skipped;
   const prepareFailed = result.error_count;
   const firstPrepareError = result.items.find((item) => item.status === "error")?.error;
@@ -239,7 +256,7 @@ export function resolveTransferSummary(result: ResolveTransferResult): string {
 
 /** 닫을 때까지 남길 결과인가(Jay 2026-10-14 — 부분 성공·실패·결과 불명) — 위 요약의 마지막 가지("가져오기 완료")가 아닌 것 전부다:
  *  Resolve 에 못 붙었거나(unavailable) · 준비나 가져오기에서 하나라도 떨어졌거나 · 가져오기가 실패로 끝났다. */
-export function resolveTransferNeedsCheck(result: ResolveTransferResult): boolean {
+export function resolveTransferNeedsCheck(result: Pick<TransferSummaryInput, "error_count" | "resolve_import">): boolean {
   const imported = result.resolve_import;
   return imported.status === "unavailable" || result.error_count + imported.error_count > 0
     || imported.status === "failed" || !!imported.error || !!imported.warnings?.length;
@@ -255,6 +272,21 @@ export function createResolveTransfer(
       gen_ids: genIds,
       resolve_project_id: target?.project_id || "",
       resolve_project_name: target?.project_name || "",
+    }),
+  });
+}
+
+export function createResolveAssetTransfer(
+  project: string,
+  paths: string[],
+  target: ResolveProjectTarget,
+): Promise<ResolveAssetTransferResult> {
+  return jsonFetch<ResolveAssetTransferResult>("/api/resolve/asset-transfers", {
+    method: "POST",
+    body: jsonBody({
+      project, paths,
+      resolve_project_id: target.project_id,
+      resolve_project_name: target.project_name,
     }),
   });
 }

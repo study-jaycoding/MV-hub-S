@@ -2215,6 +2215,139 @@ class ResolveBridgeTests(unittest.TestCase):
     def _child(folder, name):
         return next(child for child in folder.children if child.name == name)
 
+    def _asset_manifest(self, *folders):
+        items = []
+        for index, folder in enumerate(folders or ("",)):
+            path = self.root / f"asset-{index}.png"
+            path.write_bytes(b"image")
+            items.append({"generation_id": "", "folder_path": folder, "local_path": str(path), "status": "skipped"})
+        return {
+            "format": "mvhub.resolve-asset-transfer", "version": 1, "project_id": "",
+            "project_name": "소스", "project_former_names": [],
+            "manifest_root": str(self.root / "data" / "resolve-asset-transfers"),
+            "resolve_target": {"project_id": "resolve-project-1", "project_name": "임시 테스트"},
+            "items": items,
+        }
+
+    def test_asset_bins_are_separate_reused_and_never_stamped(self):
+        for name in ("소스", "어셋"):
+            generated = {**self._manifest(), "project_name": name}
+            result = import_manifest_to_current_project(generated, resolve=self.resolve)
+            self.assertEqual(result["target_root"], f"MV Hub/{name}")
+        manifest = self._asset_manifest("", "폴더/컷")
+        with mock.patch.object(FakeClip, "SetThirdPartyMetadata") as stamp:
+            first = import_manifest_to_current_project(manifest, resolve=self.resolve)
+            self.assertEqual((first["status"], first["imported"]), ("complete", 2))
+            self.assertEqual(first["target_root"], "MV Hub 어셋/소스")
+            self.assertEqual(first["items"][1]["media_pool_path"], "MV Hub 어셋/소스/폴더/컷")
+            saved = self.manager.saved
+            with mock.patch.object(self.pool, "AddSubFolder") as add, mock.patch.object(self.pool, "ImportMedia") as send:
+                again = import_manifest_to_current_project(manifest, resolve=self.resolve)
+            self.assertEqual((again["project_bin_id"], again["skipped"]), (first["project_bin_id"], 2))
+            self.assertEqual(saved, self.manager.saved)
+            stamp.assert_not_called()
+            add.assert_not_called()
+            send.assert_not_called()
+        self.assertEqual([f.name for f in self.pool.root.children], ["MV Hub", "MV Hub 어셋"])
+        self.assertEqual([f.name for f in self._child(self.pool.root, "MV Hub").children], ["소스", "어셋"])
+
+    def test_asset_reorder_backup_and_pending_record_use_asset_root(self):
+        self.pool = MovingMediaPool()
+        self.manager.project.media_pool = self.pool
+        self.resolve.GetVersion = lambda: [21, 1, 1, 10, ""]
+        manifest = self._asset_manifest("c20", "c10")
+        first, second = ({**manifest, "items": [item]} for item in manifest["items"])
+        self.assertEqual(import_manifest_to_current_project(first, resolve=self.resolve)["status"], "complete")
+
+        def crash(folders, target):
+            self.pool.do_move(folders, target)
+            raise Crash()
+
+        self.pool.fail[1] = crash
+        with self.assertRaises(Crash):
+            import_manifest_to_current_project(second, resolve=self.resolve)
+        local = Path(manifest["manifest_root"]) / ".mvhub"
+        backup, = self.root.rglob("*.drp")
+        self.assertEqual(backup.parent, local / "resolve-backups")
+        record, = self.root.rglob("*.json")
+        self.assertEqual(record.parent, local / "resolve-recovery")
+        self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["managed_identity"], ["mv hub 어셋", "소스"])
+        with mock.patch.object(self.pool, "SetCurrentFolder") as select:
+            result = import_manifest_to_current_project(second, resolve=self.resolve)
+        self.assertEqual(result["error_code"], "rebuild_recovery_pending")
+        self.assertEqual(len(self.pool.import_calls), 1)
+        select.assert_not_called()
+
+    def test_asset_backup_failure_keeps_existing_partial_or_failed_verdict(self):
+        manifest = self._asset_manifest("c30", "c20", "c10")
+        first, second, third = ({**manifest, "items": [item]} for item in manifest["items"])
+        import_manifest_to_current_project(first, resolve=self.resolve)
+        with mock.patch.object(self.manager, "ExportProject", return_value=False):
+            partial = import_manifest_to_current_project(second, resolve=self.resolve)
+            with mock.patch.object(self.pool, "ImportMedia", return_value=[]), \
+                    mock.patch.object(resolve_bridge, "_MEDIA_IMPORT_RETRY_DELAY_SECONDS", 0):
+                failed = import_manifest_to_current_project(third, resolve=self.resolve)
+        self.assertEqual((partial["status"], partial["imported"]), ("partial", 1))
+        self.assertEqual((failed["status"], failed["error_count"]), ("failed", 1))
+        for result in (partial, failed):
+            self.assertIn("백업", result["error"])
+
+    def test_asset_changed_before_start_never_selects_or_writes(self):
+        manifest = self._asset_manifest()
+        manifest["resolve_target"]["project_id"] = "elsewhere"
+        with mock.patch.object(self.pool, "SetCurrentFolder") as select:
+            result = import_manifest_to_current_project(manifest, resolve=self.resolve)
+        self.assertEqual(result["error_code"], "project_changed")
+        self.assertEqual((self.pool.root.children, self.pool.import_calls, self.manager.saved), ([], [], 0))
+        select.assert_not_called()
+
+    def test_asset_id_only_requires_readable_current_id(self):
+        manifest = self._asset_manifest()
+        manifest["resolve_target"]["project_name"] = ""
+        self.manager.project.unique_id = ""
+        result = import_manifest_to_current_project(manifest, resolve=self.resolve)
+        self.assertEqual(result["error_code"], "project_changed")
+        self.assertEqual((self.pool.root.children, self.manager.saved), ([], 0))
+
+    def test_asset_switch_during_subfolder_lookup_never_creates_it(self):
+        with mock.patch.object(resolve_bridge, "_find_subfolder", wraps=resolve_bridge._find_subfolder):
+            other = self._switch_after(resolve_bridge, "_find_subfolder", nth=3)
+            result = import_manifest_to_current_project(self._asset_manifest("컷"), resolve=self.resolve)
+        self._assert_stopped_without_touching(result, other, saved=0)
+        project = self._child(self._child(self.pool.root, "MV Hub 어셋"), "소스")
+        self.assertEqual(project.children, [])
+
+    def test_asset_switch_after_first_hub_stops_before_project_bin(self):
+        other = self._switch_after(self.pool, "AddSubFolder")
+        with mock.patch.object(self.pool, "SetCurrentFolder") as select:
+            result = import_manifest_to_current_project(self._asset_manifest(), resolve=self.resolve)
+        self._assert_stopped_without_touching(result, other, saved=0)
+        self.assertEqual(self.calls, ["AddSubFolder"])
+        self.assertEqual(self._child(self.pool.root, "MV Hub 어셋").children, [])
+        select.assert_not_called()
+
+    def test_asset_switch_after_select_stops_before_import(self):
+        other = self._switch_after(self.pool, "SetCurrentFolder")
+        result = import_manifest_to_current_project(self._asset_manifest(), resolve=self.resolve)
+        self._assert_stopped_without_touching(result, other, saved=0)
+        self.assertEqual(self.calls, ["SetCurrentFolder"])
+        self.assertEqual(self.pool.import_calls, [])
+
+    def test_asset_switch_between_stills_in_one_batch(self):
+        other = self._switch_after(self.pool, "ImportMedia")
+        result = import_manifest_to_current_project(self._asset_manifest("", ""), resolve=self.resolve)
+        self._assert_stopped_without_touching(result, other, saved=0)
+        self.assertEqual(len(self.pool.import_calls), 1)
+
+    def test_asset_switch_before_retry_does_not_select_or_import_again(self):
+        with mock.patch.object(self.pool, "ImportMedia", return_value=[]) as send, \
+                mock.patch.object(self.pool, "SetCurrentFolder", wraps=self.pool.SetCurrentFolder) as select, \
+                mock.patch.object(resolve_bridge.time, "sleep", return_value=None):
+            other = self._switch_after(resolve_bridge.time, "sleep")
+            result = import_manifest_to_current_project(self._asset_manifest(), resolve=self.resolve)
+        self._assert_stopped_without_touching(result, other, saved=0)
+        self.assertEqual((select.call_count, send.call_count), (1, 1))
+
     def test_import_creates_hierarchy_saves_and_restores_current_folder(self):
         result = import_manifest_to_current_project(
             self._manifest(), resolve=self.resolve
