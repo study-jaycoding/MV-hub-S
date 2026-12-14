@@ -79,6 +79,8 @@ export function paintChangedPixels(a: Uint8ClampedArray, b: Uint8ClampedArray, t
 function loadImage(url: string, fallback?: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    // 인터넷 저장소(CloudFront) 그림도 픽셀을 읽게 — 없으면 캔버스가 막혀 '비교할 수 없음'(Jay 12-15). 허용 안 하면 onerror → 썸네일
+    img.crossOrigin = "anonymous";
     let triedFallback = false;
     img.onload = () => resolve(img);
     img.onerror = () => {
@@ -147,7 +149,7 @@ export function VideoCompareModal({
   const [zoom, setZoom] = useState<CompareSourcePreview | null>(null); // 클릭해 크게 보기(라이트박스)
   // 겹쳐 비교 — 같은 종류 2개일 때만. A/B 분할선(토글) + push(꾹). 이미지 2장은 예전 '이미지 비교' 그대로, 영상 2개도 같은 조작.
   const [overlay, setOverlay] = useState(false);
-  const [abOn, setAbOn] = useState(false); // 기본 꺼짐 — 아무것도 안 누른 상태로 시작
+  const [abOn, setAbOn] = useState(false); // 겹쳐 비교에 들어갈 때 켠다(pickOverlay) — 분할선이 기본(Jay 12-15)
   const [pushHeld, setPushHeld] = useState(false);
   const pushRef = useRef<HTMLButtonElement>(null);
   const [splitX, setSplitX] = useState(0.5);
@@ -446,7 +448,7 @@ export function VideoCompareModal({
 
   const pickOverlay = (next: boolean) => {
     setOverlay(next);
-    setAbOn(false);
+    setAbOn(next);
     setSplitX(0.5);
     setPushHeld(false);
     setDiffOn(false);
@@ -510,8 +512,8 @@ export function VideoCompareModal({
     setDiff((d) => (d.state === "ready" && d.ratio === ratio ? d : { state: "ready", ratio }));
   }, [showDiff, diff.state, sens, diffColor]);
   const toggleDiff = () => {
-    setDiffOn((v) => !v);
-    setAbOn(false);
+    setDiffOn(!diffOn);
+    setAbOn(diffOn); // 켜면 분할선은 쉬고, 끄면 분할선 비교로 돌아온다
     setPushHeld(false);
   };
   // 이름표 = 실제 자리 번호(3장 중 1·3번을 고르면 'A 1번 · 3번 B'). 2장이면 늘 1·2번.
