@@ -4,13 +4,20 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LocalImportCards } from "../src/components/assets/LocalImportCards";
 import { AssetsSidebar } from "../src/components/assets/AssetsSidebar";
+import { AssetsView } from "../src/components/AssetsView";
 import type { LocalAssetImport } from "../src/components/assets/useAssetDropImport";
 import { useAssetDropImport } from "../src/components/assets/useAssetDropImport";
 import { DRAG_TYPES } from "../src/lib/dragTypes";
+import { STORAGE_KEYS } from "../src/lib/storageKeys";
+import { setLang, t } from "../src/lib/i18n";
 
 const mocks = vi.hoisted(() => ({ status: vi.fn(), control: vi.fn(), copy: vi.fn(), reveal: vi.fn(), download: vi.fn(), flash: vi.fn(), epoch: 0 }));
 vi.mock("../src/api", () => ({ api: {
   assetSyncStatus: mocks.status, controlAssetDestinations: mocks.control,
+  assetProjects: async () => ({ projects: ["P"], linked: [], default: "P" }),
+  assetMeta: async () => ({}), me: async () => ({ creator_uid: "one" }),
+  projects: async () => ({ projects: [], unassigned: 0 }), assetMounts: async () => ({ mounts: [] }),
+  nativeAssetDragCapabilities: async () => ({}),
   clipboardCopyFiles: mocks.copy, revealAsset: mocks.reveal,
   assetFileUrl: (project: string, path: string) => `${project}/${path}`,
   assetThumbUrl: () => "/thumb", assetTree: async () => ({ children: [{ name: "Other", path: "other", type: "dir" }] }),
@@ -147,8 +154,10 @@ it("새 화면은 모든 프로젝트의 held를 복원하고 지난 ready는 �
   await act(async () => root.render(<Host />));
   expect(zone.localImports.map(item => item.id)).toEqual(["one"]);
   expect(host.textContent).toContain("→ Other"); expect(imported).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+  expect(mocks.status).toHaveBeenCalledTimes(1);
   mocks.status.mockResolvedValue({ context: "context", destinations: [{ sync_id: "one", state: "ready", project_name: "Other", target_name: "one.png" }] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(host.textContent).toContain("보냄 ✓"); expect(mocks.flash).toHaveBeenCalledWith("보관했어요");
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(zone.localImports).toHaveLength(0);
@@ -174,7 +183,7 @@ it("일꾼이 꺼져 있으면 승낙 예약과 복사 미시작을 알리고 �
   await act(async () => { await vi.advanceTimersByTimeAsync(1); }); expect(host.querySelector("section")).toBeNull();
 });
 
-it("계정·서버 문맥이 이벤트 없이 바뀌어도 낡은 카드를 버리고 현재 목록 조회를 이어간다", async () => {
+it("계정·서버 문맥이 이벤트 없이 바뀌어도 창 복귀 때 낡은 카드를 버리고 현재 목록을 조회한다", async () => {
   const row = (id: string) => ({ sync_id: id, state: "held", project_name: "P", original_name: `${id}.png`,
     file_path: `asset:imports|${id}.png`, media_type: "image", asset_content_id: `sha256:${id}`, revision: "rev", destination_valid: true });
   mocks.status.mockResolvedValue({ context: "old-context", destinations: [row("one")] });
@@ -185,6 +194,57 @@ it("계정·서버 문맥이 이벤트 없이 바뀌어도 낡은 카드를 버�
   expect(zone.localImports[0].id).toBe("one");
   mocks.epoch++;
   mocks.status.mockResolvedValue({ context: "new-context", destinations: [row("two")] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(zone.localImports.map(item => item.id)).toEqual(["two"]);
+});
+
+it("다른 창의 일반 저장은 무시하고 계정 변경·저장소 초기화만 모아서 재조회한다", async () => {
+  mocks.status.mockResolvedValue({ context: "context", destinations: [] });
+  function Host() { useAssetDropImport({ project: "P", dir: "", onImported: () => {} }); return null; }
+  await act(async () => root.render(<Host />));
+  const change = (key: string | null) => window.dispatchEvent(new StorageEvent("storage", { key }));
+  await act(async () => { change(STORAGE_KEYS.assetsDrag); await vi.advanceTimersByTimeAsync(5000); });
+  expect(mocks.status).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    change(STORAGE_KEYS.activeAccount); change(STORAGE_KEYS.authToken);
+    await vi.advanceTimersByTimeAsync(100);
+    change(STORAGE_KEYS.hubLogoutAt);
+    await vi.advanceTimersByTimeAsync(149);
+  });
+  expect(mocks.status).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(mocks.status).toHaveBeenCalledTimes(2);
+  await act(async () => { change(null); await vi.advanceTimersByTimeAsync(150); });
+  expect(mocks.status).toHaveBeenCalledTimes(3);
+});
+
+it("내부 폴더로 바꾸기 거절은 별도 안내를 한 번 표시한다", async () => {
+  mocks.status.mockResolvedValue({ context: "context", destinations: [] });
+  mocks.control.mockResolvedValue({ results: [{ sync_id: "one", result: "rejected", code: "asset_destination_internal" }] });
+  let zone!: ReturnType<typeof useAssetDropImport>;
+  function Host() { zone = useAssetDropImport({ project: "P", dir: "", onImported: () => {} }); return null; }
+  await act(async () => root.render(<Host />));
+  await act(async () => { await zone.controlDestinations("retarget", [{ sync_id: "one", revision: "rev" }], { project: "imports", dir: "" }); });
+  expect(mocks.flash).toHaveBeenCalledExactlyOnceWith("보관 대상을 내부 폴더로 바꿀 수 없어요");
+  expect(mocks.status).toHaveBeenCalledTimes(2);
+});
+
+it("영어 화면에서 메뉴와 내부 폴더 안내를 영어로 표시한다", () => {
+  setLang("en");
+  try {
+    for (const label of ["정보", "원본 복사", "붙이기 Ctrl+V", "보관 대상을 내부 폴더로 바꿀 수 없어요"]) expect(t(label)).not.toMatch(/[가-힣]/);
+  } finally { setLang("ko"); }
+});
+
+it("다른 폴더의 대기 카드와 현재 빈 폴더 안내를 함께 보여준다", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("Unexpected network"))));
+  localStorage.setItem("ch.assets.dir", "other");
+  mocks.status.mockResolvedValue({ context: "context", destinations: [{ sync_id: "one", state: "held", project_name: "P",
+    relative_dir: "elsewhere", original_name: "one.png", file_path: "asset:imports|one.png", media_type: "image", asset_content_id: "sha256:one", revision: "rev" }] });
+  await act(async () => root.render(<AssetsView onInfo={info} onPreview={preview} />));
+  expect(card("one").textContent).toContain("→ P / elsewhere");
+  expect(host.querySelector(".assets-empty")?.textContent).toBe("이 폴더에 미디어가 없습니다.");
 });

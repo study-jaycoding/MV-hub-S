@@ -1503,7 +1503,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
               onEnter={enterFolder} onOpenTab={folderTabs.open} onPreview={openPreview}
               onIn={enterFolderIn} onOpenWindow={(path, here) => setFolderPeek({ path, here })} />
           ) : files.length === 0 && !loading ? (
-            isResolveLibraryRoot || localImports.length ? null : (
+            isResolveLibraryRoot || localImports.some(item => item.project === project && item.dir === placeDir) ? null : (
               <div className="assets-empty">{t("이 폴더에 미디어가 없습니다.")}</div>
             )
           ) : (

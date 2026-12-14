@@ -339,7 +339,7 @@ def local_status(request: Request,project_id: str | None=None):
 
 
 def _destination_control(body, request, action):
-    from ..services import asset_destination, asset_destination_admission as admission
+    from ..services import asset_destination, asset_destination_admission as admission, asset_paths
     from . import assets
     try:
         with db.pinned_share_operation(capture_local_operation(request)):
@@ -348,9 +348,12 @@ def _destination_control(body, request, action):
                 raise HTTPException(409, 'asset_destination_context_changed')
             target = None
             if action == 'retarget':
-                normalized = admission.normalize_request(body.project, body.dir, body.project_id)
-                target = assets.folder_destination(request, normalized['project'], normalized['dir'], owner,
-                    project_id=normalized.get('project_id'), strict=True)
+                if body.project in (*asset_paths.INTERNAL_FOLDERS, asset_paths.COMBINED_INTERNAL_PROJECT):
+                    target = {'kind': 'internal'}
+                else:
+                    normalized = admission.normalize_request(body.project, body.dir, body.project_id)
+                    target = assets.folder_destination(request, normalized['project'], normalized['dir'], owner,
+                        project_id=normalized.get('project_id'), strict=True)
             results = asset_destination.control(owner=owner, expected_context=body.context,
                 items=[item.model_dump() for item in body.items], action=action, destination=target)
         if action == 'approve' and any(item['result'] == 'approved' for item in results):

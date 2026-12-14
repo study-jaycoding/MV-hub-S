@@ -230,6 +230,65 @@ def test_status_restores_501_rows_with_logical_copies_and_no_absolute_paths(stor
     assert not {'path','root_path','lease_token'} & rows[0].keys()
 
 
+def test_status_bounds_ready_history_and_shares_mount_reads_only_for_unfinished_rows(storage, monkeypatch):
+    from unittest.mock import Mock
+    conn, base = storage
+    register(conn, base, monkeypatch, approved=False)
+    original = dict(row(conn))
+    template = {**original, 'destination_kind': 'manual', 'project_id': '', 'state': 'ready'}
+    conn.execute('BEGIN')
+    conn.executemany('INSERT INTO asset_destination_outbox('+','.join(template)+') VALUES('+','.join('?' for _ in template)+')',
+        (tuple({**template, 'sync_id': uuid.uuid4().hex, 'relative_dir': str(i), 'updated_at': i,
+                'owner_uid': 'other' if i >= 3000 else 'user_a'}.values()) for i in range(3010)))
+    conn.execute("UPDATE asset_destination_outbox SET state='retrying',project_name='Second' WHERE relative_dir='0'")
+    conn.execute("UPDATE asset_destination_outbox SET state='queued' WHERE relative_dir='1'")
+    conn.commit()
+    restore = Mock(return_value=None)
+    mounts = Mock(return_value=[{'name': name, 'path': str(base / 'assets')} for name in ('Project', 'Second')])
+    monkeypatch.setattr(destination.asset_mounts, 'restore_state', restore)
+    monkeypatch.setattr(destination.asset_mounts, 'load', mounts)
+    current = Mock(wraps=destination._current_root)
+    monkeypatch.setattr(destination, '_current_root', current)
+    rows = destination.status(conn, 'user_a')
+    assert [int(item['relative_dir']) for item in rows if item['state'] == 'ready'] == list(range(2999, 2799, -1))
+    assert {item['state'] for item in rows if item['state'] != 'ready'} == {'held', 'queued', 'retrying'}
+    assert len(rows) == 203 and all(item['destination_valid'] for item in rows)
+    restore.assert_called_once_with(conn)
+    mounts.assert_called_once()
+    assert current.call_count == 3
+    assert all(call.args[1]['state'] != 'ready' for call in current.call_args_list)
+    conn.execute("UPDATE asset_destination_outbox SET state='ready' WHERE state!='ready'")
+    assert len(destination.status(conn, 'user_a')) == 200
+    assert current.call_count == 3 and restore.call_count == mounts.call_count == 1
+
+
+def test_missing_upload_folder_is_invalid_after_approval_without_changing_generation_error(storage, monkeypatch):
+    conn, base = storage
+    register(conn, base, monkeypatch, approved=False)
+    assert operate(conn, 'approve')[0]['result'] == 'approved'
+    (base / 'assets/selected').rmdir()
+    assert destination.process_one()
+    item, = destination.status(conn, 'user_a')
+    assert (item['state'], item['last_error_code'], item['destination_valid']) == ('retrying', 'asset_destination_not_found', False)
+
+
+def test_approval_rejects_row_that_entered_owner_scope_during_probe(storage, monkeypatch):
+    conn, base = storage
+    first = register(conn, base, monkeypatch, approved=False)['sync_id']
+    second = register(conn, base, monkeypatch, folder='other', approved=False)['sync_id']
+    versions = [destination.revision(row(conn, sid)) for sid in (first, second)]
+    conn.execute("UPDATE asset_destination_outbox SET owner_uid='other' WHERE sync_id=?", (second,))
+    assert destination.revision(row(conn, second)) != versions[1]
+    def change_owner(check):
+        conn.execute("UPDATE asset_destination_outbox SET owner_uid='user_a' WHERE sync_id=?", (second,))
+        return check()
+    monkeypatch.setattr(admission, 'check_filesystem', change_owner)
+    results = operate(conn, 'approve', [first, second], revisions=versions)
+    assert results[0]['result'] == 'approved'
+    assert results[1] == {'sync_id': second, 'result': 'rejected', 'code': 'asset_destination_revision_changed'}
+    assert row(conn, second)['state'] == 'held'
+
+
 def test_revision_changes_for_claim_redrop_and_remember_name_without_timestamp(storage,monkeypatch):
     conn,base = storage
     register(conn,base,monkeypatch,approved=False)
@@ -338,6 +397,23 @@ def test_http_contract_scope_and_worker_disabled_but_approval_commits(storage,mo
         assert client.post('/api/local-asset-sync/destinations/remove',json=unknown).json()['results'][0]['code'] == 'asset_destination_not_found'
         conn.execute("UPDATE asset_destination_outbox SET owner_uid='another'")
         assert client.post('/api/local-asset-sync/destinations/remove',json=payload).json()['results'][0]['code'] == 'asset_destination_not_found'
+
+
+@pytest.mark.parametrize('project,folder', [('imports',''), ('captures',''), ('imp/cap',''), ('imp/cap','imports/one')])
+def test_http_retarget_rejects_direct_save_folders_without_changing_queue(storage, monkeypatch, project, folder):
+    conn, base = storage
+    receipt = register(conn, base, monkeypatch, approved=False)
+    before = dict(row(conn))
+    monkeypatch.setattr(api, '_local_owner', lambda request: 'user_a')
+    app = FastAPI()
+    app.include_router(api.local_router)
+    with TestClient(app, base_url='http://127.0.0.1', client=('127.0.0.1', 1)) as client:
+        payload = {'context': destination.context('user_a'), 'project': project, 'dir': folder,
+                   'items': [{'sync_id': receipt['sync_id'], 'revision': receipt['revision']}]}
+        response = client.post('/api/local-asset-sync/destinations/retarget', json=payload)
+        assert response.status_code == 200
+        assert response.json()['results'] == [{'sync_id': receipt['sync_id'], 'result': 'rejected', 'code': 'asset_destination_internal'}]
+    assert dict(row(conn)) == before
 
 
 def test_http_retarget_and_remove_validate_target_and_return_versions(storage, monkeypatch):

@@ -9,7 +9,7 @@ from app.repo import asset_sync as ledger, identity
 
 
 @pytest.mark.parametrize('state', ['ready', 'held', 'queued', 'retrying', 'copying'])
-@pytest.mark.parametrize('existing_state', [None, 'held', 'queued', 'retrying', 'ready'])
+@pytest.mark.parametrize('existing_state', [None, 'held', 'queued', 'retrying', 'copying', 'ready'])
 def test_destination_merge_retargets_local_location_and_keeps_completed_copy(state, existing_state):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -29,7 +29,12 @@ def test_destination_merge_retargets_local_location_and_keeps_completed_copy(sta
     identity._remap_asset_sync(conn, "asset_location", "old", "new")
     identity._remap_asset_sync(conn, "asset_destination_outbox", "old", "new")
     row = conn.execute("SELECT * FROM asset_destination_outbox").fetchone()
-    expected = 'ready' if 'ready' in (state, existing_state) else 'held' if state == 'held' and existing_state in (None, 'held') else 'queued'
+    states = {state, existing_state}
+    if 'held' in states and not states.intersection({'queued', 'retrying', 'copying'}):
+        expected = 'held'
+    else:
+        expected = 'ready' if 'ready' in states else 'queued'
+    assert conn.execute("SELECT count(*) FROM asset_destination_outbox").fetchone()[0] == 1
     assert (row["owner_uid"], row["local_location_id"], row["state"], row["target_name"]) == ("new", "newloc", expected, "image.png")
     assert row['lease_token'] is row['lease_until'] is None
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import uuid
+from functools import cache
 from pathlib import Path
 
 from .. import active_account, config, db, rbac
@@ -117,13 +118,20 @@ def register(conn, *, path, file_path, digest, size, media_type, owner, destinat
             "destination_dir": destination["relative_dir"]}
 
 
-def _current_root(conn, row):
-    state = asset_mounts.restore_state(conn)
+def _mount_snapshot(conn):
+    @cache
+    def manual_mounts():
+        return asset_mounts.load(asset_mounts.mounts_file())
+    return asset_mounts.restore_state(conn), manual_mounts
+
+
+def _current_root(conn, row, *, snapshot=None):
+    state, manual_mounts = snapshot or _mount_snapshot(conn)
     internal = row["project_name"] in (*asset_paths.INTERNAL_FOLDERS, asset_paths.COMBINED_INTERNAL_PROJECT)
     if row["destination_kind"] != "project" and not internal and not asset_mounts.allowed(state, row["project_name"], row["root_path"]):
         return None
     if row["destination_kind"] == "manual":
-        for mount in asset_mounts.load(asset_mounts.mounts_file()):
+        for mount in manual_mounts():
             if (mount["name"] == row["project_name"]
                     and (state is not None or mount.get("owner", "") in (row["owner_uid"], config.DEFAULT_WORKER_ID, ""))
                     and asset_mounts.allowed(state, mount["name"], mount["path"])):
@@ -145,7 +153,7 @@ def _current_root(conn, row):
             current = os.path.normpath(str(Path(root).expanduser()))
             # 현재 루트의 물리 경로 대조는 연결을 놓은 뒤 _root_matches에서 한다.
             if not asset_mounts.allowed(state, project["name"], row["root_path"]):
-                manual = {m["name"] for m in asset_mounts.load(asset_mounts.mounts_file())
+                manual = {m["name"] for m in manual_mounts()
                           if state is not None or m.get("owner", "") in (row["owner_uid"], config.DEFAULT_WORKER_ID, "")}
                 if not state or state.get("invalid") or project["name"] in manual:
                     return None
@@ -164,8 +172,9 @@ def _current_root(conn, row):
 
 def _root_matches(row):
     with db.get_connection() as conn:
-        current = _current_root(conn, row)
-        restored = asset_mounts.restore_state(conn) is not None
+        snapshot = _mount_snapshot(conn)
+        current = _current_root(conn, row, snapshot=snapshot)
+        restored = snapshot[0] is not None
     if current is None:
         return False
     if restored:
@@ -174,11 +183,15 @@ def _root_matches(row):
     return asset_mounts.normalized_path(current) == asset_mounts.normalized_path(row["root_path"])
 
 
+class _MissingDestination(ValueError):
+    """Keep the shared copy error stable while distinguishing a missing upload folder."""
+
+
 def copy_one(*, root, relative_dir, source, expected_size, expected_digest, original_name, target_name, recheck, remember_name):
     root = Path(root)
     destination = safe_join(root, relative_dir)
     if destination is None or not destination.is_dir():
-        raise ValueError("asset_destination_not_found")
+        raise _MissingDestination("asset_destination_unavailable")
     source = Path(source)
     stage = destination / (".asset-destination-" + uuid.uuid4().hex + ".part")
     try:
@@ -266,6 +279,8 @@ def process_one():
             copy_one(root=row['root_path'], relative_dir=row['relative_dir'], source=row['path'],
                      expected_size=row['bytes'], expected_digest=row['sha256'], original_name=row['original_name'],
                      target_name=row['target_name'], recheck=recheck, remember_name=remember_name)
+        except _MissingDestination:
+            error = "asset_destination_not_found"
         except Exception as exc:
             error = str(exc) if isinstance(exc, ValueError) else "asset_destination_unavailable"
         with db.get_connection() as conn:
@@ -277,24 +292,43 @@ def process_one():
 
 
 def status(conn, owner):
-    rows = conn.execute("SELECT o.*,l.original_file_path AS file_path,b.media_type FROM asset_destination_outbox o "
-                        "JOIN asset_location l ON l.location_id=o.local_location_id JOIN asset_blob b USING(asset_content_id) "
-                        "WHERE o.owner_uid=? AND o.account_key=? AND o.server_origin=? ORDER BY o.updated_at DESC",
-                        (owner, active_account.account_key() or "", shared_connection.base_url())).fetchall()
+    # One snapshot prevents a completion between reads from dropping or duplicating a row.
+    rows = conn.execute("""
+        WITH recent AS (
+            SELECT sync_id FROM asset_destination_outbox
+            WHERE owner_uid=:owner AND account_key=:account AND server_origin=:origin AND state='ready'
+            ORDER BY updated_at DESC, sync_id LIMIT 200
+        ), visible AS (
+            SELECT sync_id FROM asset_destination_outbox
+            WHERE owner_uid=:owner AND account_key=:account AND server_origin=:origin AND state!='ready'
+            UNION ALL SELECT sync_id FROM recent
+        )
+        SELECT o.*,l.original_file_path AS file_path,b.media_type FROM visible
+        JOIN asset_destination_outbox o USING(sync_id)
+        JOIN asset_location l ON l.location_id=o.local_location_id JOIN asset_blob b ON b.asset_content_id=o.asset_content_id
+        ORDER BY o.updated_at DESC, o.sync_id
+        """, {'owner': owner, 'account': active_account.account_key() or '', 'origin': shared_connection.base_url()})
+    snapshot = None
+    roots = {}
     result = []
     for row in rows:
-        current = _current_root(conn, row)
+        valid = True
+        if row['state'] != 'ready':
+            snapshot = snapshot or _mount_snapshot(conn)
+            key = (row['destination_kind'], row['project_id'], row['project_name'], row['root_path'])
+            if key not in roots:
+                current = _current_root(conn, row, snapshot=snapshot)
+                roots[key] = current is not None and (snapshot[0] is not None or
+                    asset_mounts.normalized_path(current) == asset_mounts.normalized_path(row['root_path']))
+            valid = roots[key] and row['last_error_code'] not in ('asset_destination_changed','asset_destination_not_found')
         result.append({**{key: row[key] for key in ('sync_id','asset_content_id','project_name','project_id','relative_dir',
                 'original_name','target_name','state','last_error_code','file_path','media_type')},
-             'revision': revision(row),
-             'destination_valid': current is not None and (asset_mounts.restore_state(conn) is not None or
-                asset_mounts.normalized_path(current) == asset_mounts.normalized_path(row['root_path']))
-                and row['last_error_code'] not in ('asset_destination_changed','asset_destination_not_found')})
+             'revision': revision(row), 'destination_valid': valid})
     return result
 
 
 def revision(row):
-    fields = ('state','updated_at','attempts','lease_token','lease_until','project_name','project_id',
+    fields = ('owner_uid','state','updated_at','attempts','lease_token','lease_until','project_name','project_id',
               'destination_kind','root_path','relative_dir','target_name','last_error_code')
     return hashlib.sha256(json.dumps([row[key] for key in fields], ensure_ascii=False).encode()).hexdigest()
 
@@ -321,6 +355,8 @@ def control(*, owner, expected_context, items, action, destination=None):
     failures = {}
     target_registry_root = None
     if action == 'retarget':
+        if destination['kind'] == 'internal':
+            return [{'sync_id': item['sync_id'], 'result': 'rejected', 'code': 'asset_destination_internal'} for item in items]
         candidate = {**destination, 'destination_kind': destination['kind'], 'owner_uid': owner}
         with db.get_connection() as conn:
             target_registry_root = _current_root(conn, candidate)
@@ -359,6 +395,8 @@ def control(*, owner, expected_context, items, action, destination=None):
             result = {'sync_id': sid, 'result': 'rejected'}
             if row is None:
                 result['code'] = 'asset_destination_not_found'
+            elif action == 'approve' and sid not in roots:
+                result['code'] = 'asset_destination_revision_changed'
             elif revision(row) != item['revision']:
                 result.update(code='asset_destination_revision_changed', state=row['state'], revision=revision(row))
             elif row['state'] == 'copying' or (row['lease_until'] or 0) > time.time():

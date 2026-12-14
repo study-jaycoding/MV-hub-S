@@ -6,6 +6,7 @@ import { DRAG_TYPES } from "../../lib/dragTypes";
 import { flashMsg } from "../../lib/flash";
 import { captureSubmissionScope } from "../../app/operationContext";
 import { APP_EVENTS } from "../../lib/appEvents";
+import { STORAGE_KEYS } from "../../lib/storageKeys";
 import { t } from "../../lib/i18n";
 import { useDragEndReset } from "../../lib/useDragEndReset";
 import type { AssetDestinationSelection, AssetDestinationTarget } from "../../shared/contracts/assets";
@@ -99,23 +100,38 @@ export function useAssetDropImport({
   const onImportedRef = useRef(onImported);
   onImportedRef.current = onImported;
   const placements = useRef(new Map<string, { project: string; dir: string; place: (path: string) => void; current: () => boolean }>());
-  useEffect(() => {
-    const prune = () => setLocalImports(previous => previous.filter(item => item.current()));
-    window.addEventListener(APP_EVENTS.accountUpdated, prune);
-    window.addEventListener(APP_EVENTS.authRequired, prune);
-    window.addEventListener("storage", prune);
-    return () => {
-      window.removeEventListener(APP_EVENTS.accountUpdated, prune);
-      window.removeEventListener(APP_EVENTS.authRequired, prune);
-      window.removeEventListener("storage", prune);
-    };
-  }, []);
   const liveItems = useRef(localImports);
   liveItems.current = localImports;
   const [refresh, setRefresh] = useState(0);
   const syncContext = useRef<string>();
   const seen = useRef(new Map<string, string>());
   const finished = useRef(new Set<string>());
+  useEffect(() => {
+    let debounce: ReturnType<typeof setTimeout>;
+    const refreshNow = () => {
+      clearTimeout(debounce);
+      setRefresh(value => value + 1);
+    };
+    const prune = () => setLocalImports(previous => previous.filter(item => item.current()));
+    const accountChanged = () => { prune(); refreshNow(); };
+    const storageChanged = (event: StorageEvent) => {
+      if (event.key !== null && ![STORAGE_KEYS.authToken, STORAGE_KEYS.activeAccount, STORAGE_KEYS.hubLogoutAt].some(key => key === event.key)) return;
+      prune();
+      clearTimeout(debounce);
+      debounce = setTimeout(refreshNow, 150);
+    };
+    window.addEventListener("focus", refreshNow);
+    window.addEventListener(APP_EVENTS.accountUpdated, accountChanged);
+    window.addEventListener(APP_EVENTS.authRequired, accountChanged);
+    window.addEventListener("storage", storageChanged);
+    return () => {
+      clearTimeout(debounce);
+      window.removeEventListener("focus", refreshNow);
+      window.removeEventListener(APP_EVENTS.accountUpdated, accountChanged);
+      window.removeEventListener(APP_EVENTS.authRequired, accountChanged);
+      window.removeEventListener("storage", storageChanged);
+    };
+  }, []);
   useEffect(() => {
     const waits = localImports.flatMap(item => item.doneAt ? [Math.max(0, item.doneAt + 1000 - Date.now())] : []);
     if (!waits.length) return;
@@ -126,6 +142,8 @@ export function useAssetDropImport({
     let cancelled = false;
     const startedAt = Date.now();
     let timer: ReturnType<typeof setTimeout>;
+    let active = false;
+    let retryRead = true;
     let scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
     const poll = async () => {
       if (cancelled) return;
@@ -144,11 +162,18 @@ export function useAssetDropImport({
         }
         syncContext.current = result.context;
         const previous = liveItems.current.filter(item => item.current());
+        const byId = new Map(previous.map(item => [item.syncId, item]));
         const rows = result.destinations ?? [];
+        active = rows.some(row => ["queued", "copying", "retrying"].includes(row.state));
+        retryRead = false;
+        const visibleIds = new Set(rows.map(row => row.sync_id));
+        for (const id of seen.current.keys()) if (!visibleIds.has(id)) seen.current.delete(id);
+        for (const id of finished.current) if (!visibleIds.has(id)) finished.current.delete(id);
+        for (const id of placements.current.keys()) if (!visibleIds.has(id)) placements.current.delete(id);
         const next: LocalAssetImport[] = [];
         const completedProjects = new Set<string>();
         for (const row of rows) {
-          const old = previous.find(item => item.syncId === row.sync_id);
+          const old = byId.get(row.sync_id);
           const observed = seen.current.get(row.sync_id) ?? old?.state;
           seen.current.set(row.sync_id, row.state);
           if (row.state === "ready" && (!observed || observed === "ready")) {
@@ -193,19 +218,19 @@ export function useAssetDropImport({
           if (!scope.isCurrent?.()) { timer = setTimeout(() => void poll(), 500); return; }
           flashMsg(t("보관했어요"));
         }
-      } catch { /* Saved local copies remain usable while status is unavailable. */ }
-      if (!cancelled) timer = setTimeout(() => void poll(), Date.now() - startedAt < 10000 ? 500 : 2000);
+      } catch {
+        // A failed first read after approval may hide a queued copy. Retry once even before seeing it.
+        if (!cancelled && retryRead) {
+          retryRead = false;
+          timer = setTimeout(() => void poll(), 2000);
+          return;
+        }
+      }
+      if (!cancelled && active) timer = setTimeout(() => void poll(), Date.now() - startedAt < 10000 ? 500 : 2000);
     };
     void poll();
-    const restart = () => { seen.current.clear(); finished.current.clear(); setRefresh(value => value + 1); };
-    window.addEventListener(APP_EVENTS.accountUpdated, restart);
-    window.addEventListener(APP_EVENTS.authRequired, restart);
-    window.addEventListener("storage", restart);
     return () => {
       cancelled = true; clearTimeout(timer);
-      window.removeEventListener(APP_EVENTS.accountUpdated, restart);
-      window.removeEventListener(APP_EVENTS.authRequired, restart);
-      window.removeEventListener("storage", restart);
     };
   }, [refresh]);
   const controlDestinations = async (action: "approve" | "retarget" | "remove", items: AssetDestinationSelection[], target?: AssetDestinationTarget, context = syncContext.current) => {
@@ -227,8 +252,10 @@ export function useAssetDropImport({
       }
       const missing = result.results.filter(item => item.result === "rejected" && /destination_(changed|not_found|unavailable)/.test(item.code ?? "")).length;
       if (missing) flashMsg(t("{n}장은 폴더를 정하세요").replace("{n}", String(missing)));
+      const internal = result.results.filter(item => item.result === "rejected" && item.code === "asset_destination_internal").length;
+      if (internal) flashMsg(t("보관 대상을 내부 폴더로 바꿀 수 없어요"));
       const rejected = result.results.filter(item => item.result === "rejected").length;
-      if (rejected > missing) flashMsg(t("{n}장은 상태가 바뀌었거나 연결을 확인해야 합니다").replace("{n}", String(rejected - missing)));
+      if (rejected > missing + internal) flashMsg(t("{n}장은 상태가 바뀌었거나 연결을 확인해야 합니다").replace("{n}", String(rejected - missing - internal)));
       if (result.results.some(item => item.code === "asset_destination_name_kept")) flashMsg(t("같은 파일의 기존 이름을 유지했어요"));
       setRefresh(value => value + 1);
       return result;

@@ -75,7 +75,7 @@ it("queued는 완료로 알리지 않고 ready 확인 뒤 한 번 새로고침�
   expect(mocks.flash).toHaveBeenLastCalledWith("보관했어요");
   const count = mocks.status.mock.calls.length;
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
-  expect(mocks.status.mock.calls.length).toBeGreaterThan(count);
+  expect(mocks.status.mock.calls.length).toBe(count);
 });
 
 it("대상 폴더와 sync_id의 최종 target_name으로 자리를 알린다 — 비슷한 이름은 추측하지 않는다", async () => {
@@ -88,7 +88,7 @@ it("대상 폴더와 sync_id의 최종 target_name으로 자리를 알린다 —
     { ...row("unrelated", "ready"), relative_dir: "other", target_name: "same_2.png" },
     { ...row("one", "ready"), relative_dir: "other", target_name: "same_7.png" },
   ] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(placed).toHaveBeenLastCalledWith([{ path: "other/same_7.png", index: 0 }]);
 });
 
@@ -111,9 +111,9 @@ it.each(["registration_failed"])("%s 보관 항목은 대기하던 그래프 자
   mocks.upload.mockResolvedValue(queued("one"));
   await act(async () => { await zone.importFiles([new File(["one"], "same.png")], "other", placed); });
   mocks.status.mockResolvedValue({ destinations: [{ ...row("one", state), relative_dir: "other", target_name: "same_7.png" }] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   mocks.status.mockResolvedValue({ destinations: [{ ...row("one", "ready"), relative_dir: "other", target_name: "same_7.png" }] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(placed).toHaveBeenCalledExactlyOnceWith([]);
 });
 
@@ -124,7 +124,7 @@ it("처음부터 예약에 실패한 항목은 그래프 위치 대기로 등록
   ] });
   await act(async () => { await zone.importFiles([new File(["one"], "same.png")], "other", placed); });
   mocks.status.mockResolvedValue({ destinations: [{ ...row("one", "ready"), relative_dir: "other", target_name: "same_7.png" }] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(placed).toHaveBeenCalledExactlyOnceWith([]);
 });
 
@@ -158,7 +158,7 @@ it("프로젝트를 옮겨 반입해도 앞 프로젝트와 새 프로젝트의 
   await drop("two.png");
   imported.mockClear();
   mocks.status.mockResolvedValue({ destinations: [row("one", "ready"), { ...row("two", "ready"), project_name: "Q" }] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(imported.mock.calls).toEqual([["P"], ["Q"]]);
   expect(mocks.flash.mock.calls.filter(([text]) => String(text).includes("보관했어요"))).toHaveLength(2);
 });
@@ -196,6 +196,7 @@ it.each(["queued", "copying", "retrying"])("%s 상태는 보관 완료로 알리
   mocks.upload.mockResolvedValue(queued("one")); mocks.status.mockResolvedValue({ destinations: [row("one", state)] });
   await drop("one.png");
   await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(mocks.status.mock.calls.length).toBeGreaterThan(2);
   expect(imported).toHaveBeenCalledTimes(1);
   expect(mocks.flash).not.toHaveBeenCalledWith(expect.stringContaining("보관 완료"));
 });
@@ -220,7 +221,7 @@ it("예약 등록 실패도 로컬 파일은 보존하고 계정 전환 시 숨�
   expect(zone.localImports[0]).toMatchObject({ localPath: "one.png", state: "registration_failed" });
   expect(mocks.status).toHaveBeenCalled();
   mocks.epoch++;
-  await act(async () => { window.dispatchEvent(new Event("storage")); });
+  await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEYS.activeAccount })); });
   expect(zone.localImports).toHaveLength(0);
 });
 

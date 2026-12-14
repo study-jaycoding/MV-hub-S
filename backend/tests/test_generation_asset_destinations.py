@@ -921,13 +921,15 @@ def test_s2_folder_retry_deadlines_limit_and_recovery(s2_worker, monkeypatch, co
     original_copy = service.asset_destination.copy_one
     def copy(**kwargs):
         if offline[0]:
-            raise ValueError('asset_destination_unavailable')
+            folder.rmdir()
         return original_copy(**kwargs)
     if code == 'asset_destination_not_found':
         folder.rmdir()
     else:
         monkeypatch.setattr(service.asset_destination, 'copy_one', copy)
     for attempt, delay in enumerate([60, 120, 240, 300, 300][:failures], 1):
+        if code == 'asset_destination_unavailable':
+            folder.mkdir(exist_ok=True)
         assert asyncio.run(service.process_one())
         row = s2_row(conn)
         assert (row['state'], row['attempts'], row['last_error']) == (

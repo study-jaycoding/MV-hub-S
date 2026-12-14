@@ -805,7 +805,12 @@ def _remap_asset_sync(conn, table: str, old: str, new: str) -> int:
                     "UPDATE asset_sync_outbox SET state=?,last_error_code=?,lease_token=NULL,lease_until=NULL WHERE sync_id=?",
                     ("queued" if live else "deleted", None if live else "asset_deleted_in_app", existing["sync_id"]),
                 )
-            if table == "asset_destination_outbox" and existing["state"] != "ready" and row["state"] == "ready":
+            if table == "asset_destination_outbox" and {existing["state"], row["state"]} == {"held", "ready"}:
+                # A fresh drop still needs approval even when the other identity completed an earlier copy.
+                target_name = row["target_name"] if row["state"] == "ready" else existing["target_name"]
+                conn.execute("UPDATE asset_destination_outbox SET state='held',target_name=? WHERE sync_id=?",
+                             (target_name, existing["sync_id"]))
+            elif table == "asset_destination_outbox" and existing["state"] != "ready" and row["state"] == "ready":
                 conn.execute("UPDATE asset_destination_outbox SET target_name=?,state='ready',last_error_code=NULL WHERE sync_id=?",
                              (row["target_name"], existing["sync_id"]))
             elif table == "asset_destination_outbox" and existing["state"] == "held" and row["state"] in ("queued", "retrying", "copying"):
