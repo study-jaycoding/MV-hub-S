@@ -7,6 +7,10 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "GPU로 그리지 못했습니다 — 400장까지만 그립니다": "GPU drawing failed — the DOM graph supports up to 400 cards",
+  "설정 ▸ 화면 'GPU 모드'를 켜면 모두 그립니다": "Enable GPU mode in Settings > Display to draw every card",
+  "자리를 저장하지 못했습니다 — 옮기거나 고른 카드가 너무 많습니다": "Could not save positions — too many moved or selected cards",
+  "자리를 저장하지 못했습니다 — 브라우저 저장 공간이 부족합니다": "Could not save positions — browser storage is full",
   "대상 폴더에 연결할 수 없습니다. 연결을 확인한 뒤 다시 시도해주세요.": "Cannot reach the destination folder. Check the connection and try again.",
   "대상 폴더 확인 작업이 많습니다. 잠시 후 다시 시도해주세요.": "Too many destination folder checks are running. Try again shortly.",
   "표": "Table",

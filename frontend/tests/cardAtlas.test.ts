@@ -44,6 +44,20 @@ const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("cardAtlas", () => {
+  it("records the six-per-tick ceiling even with immediately resolved cached decodes (F2)", async () => {
+    const h = harness(); h.decode.mockImplementation(async () => bitmap());
+    const requests = Array.from({ length: 2000 }, (_, i) => ({ ...h.request(`cached-${i}`), sources: [`cached://${i}`] }));
+    h.sync(requests, .25);
+    let frames = 0, baked = 0, largestBatch = 0;
+    while (baked < requests.length && frames < 400) {
+      const result = h.atlas.tick(); frames++; baked += result.baked; largestBatch = Math.max(largestBatch, result.baked);
+      await flush();
+    }
+    expect(baked).toBe(2000); expect(largestBatch).toBe(6); expect(frames).toBe(335);
+    expect((frames - 1) * 1000 / 60).toBeGreaterThan(5000);
+    expect(requests.every(r => h.atlas.isReady(r))).toBe(true);
+    h.atlas.dispose();
+  });
   it.each([1, 1.25, 1.5, 2])("하나의 판 축소는 화면 배율과 1 중 큰 값으로 굽고 확대는 그대로 둔다 (기기 배율 %s)", dpr => {
     const g = { save() {}, restore() {}, setTransform() {}, beginPath() {}, rect() {}, clip() {} };
     const upload = vi.fn();
@@ -654,6 +668,35 @@ const scene = (): GpuScene => ({
   cards: [{ id: "a", x: 0, y: 0, w: 40, h: 20, z: 1, radius: 4, border: [1, 0, 0, 1], borderWidth: 1, hidden: false }],
   lines: [{ points: new Float32Array([0, 0, 10, 10, 20, 10]), color: [1, 1, 1, 1], width: 2, dash: 4 }],
   rects: [], dots: [], quads: [],
+});
+
+it.each([undefined, { dimAlpha: .28, dragAlpha: .92 }])("renderer preserves default alpha or uses graph options %j", options => {
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas, options)!;
+  renderer.setScene(scene()); renderer.draw(camera, () => null);
+  for (const [name, value] of [["dimAlpha", options?.dimAlpha ?? .07], ["dragAlpha", options?.dragAlpha ?? .4]] as const) {
+    const uniforms = h.call("getUniformLocation");
+    const index = uniforms.mock.calls.findIndex(args => args[1] === name);
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(h.call("uniform1f")).toHaveBeenCalledWith(uniforms.mock.results[index].value, value);
+  }
+  renderer.destroy();
+});
+
+it("soft owner rectangles preserve their blur on sparse updates and hide with their owner", () => {
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+  s.rects = [{ ...s.cards[0], owner: "a", under: true, soft: 18, fill: [0, 0, 0, .45], border: [0, 0, 0, 0], borderWidth: 0 }];
+  renderer.setScene(s, true);
+  const first = h.call("bufferData").mock.calls.find(args => args[1] instanceof Float32Array && args[1][5] === -18);
+  expect(first).toBeDefined();
+  void h.gl.bufferSubData;
+  h.call("bufferSubData").mockClear();
+  const rect = { ...s.rects[0], soft: 12 };
+  renderer.setScene({ ...s, rects: [rect] }, true, { base: s.cards, cards: [s.cards[0]], rects: [rect], quads: [] });
+  expect(h.call("bufferSubData").mock.calls.some(args => [...args[2]].includes(-12))).toBe(true);
+  h.call("bufferSubData").mockClear(); renderer.setHidden("a");
+  expect(h.call("bufferSubData").mock.calls.some(args => args[2][0] === 0 && args[2][1] === 0)).toBe(true);
+  expect(h.call("shaderSource").mock.calls.some(args => args[1].includes("extent.x <= 0.0 || extent.y <= 0.0"))).toBe(true);
+  renderer.destroy();
 });
 
 it("U13 sparse card commits do not read or encode 1999 unchanged cards", () => {
@@ -1570,4 +1613,55 @@ it("U13 hidden card patches preserve flags and restore current geometry, matchin
   renderer.setScene(tooMany, true, { base: next.cards, cards: [card], rects: tooMany.rects, quads: [] });
   expect(h.call("bufferData")).toHaveBeenCalled();
   renderer.destroy(); full.destroy();
+});
+
+
+it("graph streaming line endpoints match full meshes including zero segments and dashed curves", () => {
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas, { streamLines: true })!, s = scene();
+  s.lines = Array.from({ length: 120 }, (_, i) => ({ ...s.lines[0], id: String(i), width: 1 + i % 3,
+    gap: 2 + i % 5, points: new Float32Array([i, 0, i, 0, i + 20, 10]) }));
+  renderer.setScene(s); void h.gl.bufferSubData;
+  for (const delta of [10, 25, 0]) {
+    const lines = s.lines.map((l, i) => ({ ...l, points: new Float32Array([i, delta, i + delta, 0, i + 20, 10 - delta]) }));
+    h.call("bufferSubData").mockClear(); h.call("bufferData").mockClear();
+    expect(renderer.setLinePoints!(new Map(lines.map(l => [l.id, l.points])))).toBe(true);
+    expect(h.call("bufferData")).not.toHaveBeenCalled(); expect(h.call("bufferSubData")).toHaveBeenCalledTimes(1);
+    const actual = [...h.call("bufferSubData").mock.calls[0][2]];
+    const full = fakeGl(), reference = createGpuRenderer(full.canvas, { streamLines: true })!;
+    reference.setScene({ ...s, lines });
+    const expected = full.call("bufferData").mock.calls.find(call => call[1]?.length === 120 * 2 * 78)![1];
+    expect(actual).toEqual([...expected]); reference.destroy();
+  }
+  h.call("bufferSubData").mockClear();
+  expect(renderer.setLinePoints!(new Map([["unknown", new Float32Array(4)]]))).toBe(false);
+  expect(renderer.setLinePoints!(new Map([["0", new Float32Array(4)]]))).toBe(false);
+  expect(h.call("bufferSubData")).not.toHaveBeenCalled();
+  renderer.destroy(); expect(renderer.setLinePoints!(new Map())).toBe(false);
+  const regular = fakeGl(), legacy = createGpuRenderer(regular.canvas)!;
+  legacy.setScene(s); expect(legacy.setLinePoints!(new Map())).toBe(false); legacy.destroy();
+});
+
+it.each(["hidden", "hover", "preview", "context"])("bulk card positions match sparse writes and preserve %s", state => {
+  const s = scene(); s.lines = [];
+  s.cards = Array.from({ length: 80 }, (_, i) => ({ ...s.cards[0], id: String(i), x: i * 50, z: i, previewBorder: { on: [1, 0, 1, 1], off: [1, 0, 0, 1] } }));
+  s.rects = s.cards.map(c => ({ ...c, owner: c.id, under: true, y: c.y + 6, fill: [0, 0, 0, .4], border: [0, 0, 0, 0], borderWidth: 0, soft: 18 }));
+  const run = (bulk: boolean) => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!; renderer.setScene(s); void h.gl.bufferSubData;
+    const memory = new Float32Array(h.call("bufferData").mock.calls.find(c => c[1]?.length === 80 * 2 * 16)![1]);
+    h.call("bufferSubData").mockClear();
+    renderer.setHidden(new Set(["5", "45"])); renderer.setResultExport(new Set(["6"]));
+    if (state === "hover") renderer.setHovered("7", [0, 1, 1, 1]);
+    if (state === "preview") renderer.setSelectionPreview(new Set(["8"]), null, s.cards.map(c => c.id));
+    if (state === "context") h.canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    // Apply transient GPU-only writes to the reference memory first.
+    for (const c of h.call("bufferSubData").mock.calls) memory.set(c[2], c[1] / 4);
+    h.call("bufferSubData").mockClear();
+    const changed = renderer.setPositions(new Map(s.cards.map(c => [c.id, { x: c.x + 100, y: c.y - 50 }])), bulk);
+    const uploads = h.call("bufferSubData").mock.calls.length;
+    for (const c of h.call("bufferSubData").mock.calls) memory.set(c[2], c[1] / 4);
+    renderer.destroy(); return { memory, changed, uploads };
+  };
+  const sparse = run(false), bulk = run(true);
+  expect(bulk.memory).toEqual(sparse.memory); expect(bulk.changed).toBe(sparse.changed);
+  expect(bulk.uploads).toBe(state === "hidden" ? 1 : sparse.uploads);
 });

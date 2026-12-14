@@ -73,6 +73,7 @@ export interface Store {
   set(key: string, value: string): void;
   loadJSON<T>(key: string): T | null;
   setJSON(key: string, value: unknown): void;
+  trySetJSON?(key: string, value: unknown): boolean;
   loadSet(key: string): Set<string>;
   setSet(key: string, value: Set<string>): void;
 }
@@ -85,6 +86,9 @@ export function makeStore(prefix: string): Store {
     },
     setJSON(key, value) {
       saveJSON(prefix + key, value);
+    },
+    trySetJSON(key, value) {
+      return trySaveJSON(prefix + key, value);
     },
     loadSet(key) {
       try { const r = JSON.parse(localStorage.getItem(prefix + key) || "[]"); return new Set(Array.isArray(r) ? (r as string[]) : []); }

@@ -13,7 +13,7 @@ export interface GpuCardInstance { id: string; x: number; y: number; w: number; 
 //  화면에서 1px 보다 가늘어지면 1px 로 그리고 그만큼 옅게(브라우저가 가는 SVG 선을 옅게 그리는 것과 같은 인상).
 export interface GpuLine { id?: string; points: Float32Array; color: GpuColor; width: number; dash: number; gap?: number }
 // under = 딸린 카드보다 먼저(밑에) 그린다 — 떠오른 카드의 그림자
-export interface GpuRect { previewBorder?: { on: GpuColor; off: GpuColor }; group?: string; x: number; y: number; w: number; h: number; radius: number; fill: GpuColor; border: GpuColor; borderWidth: number; owner?: string; hideLow?: boolean; dim?: boolean; under?: boolean; minScreenScale?: number }
+export interface GpuRect { soft?: number; previewBorder?: { on: GpuColor; off: GpuColor }; group?: string; x: number; y: number; w: number; h: number; radius: number; fill: GpuColor; border: GpuColor; borderWidth: number; owner?: string; hideLow?: boolean; dim?: boolean; under?: boolean; minScreenScale?: number }
 // hideLow = 25% 이하 단순화에서 숨기는 조각(GpuBoard 가 setScene 전에 거른다)
 export interface GpuDot { x: number; y: number; r: number; fill: GpuColor; border: GpuColor; hideLow?: boolean; dim?: boolean }
 export interface GpuQuad { group?: string; id: string; x: number; y: number; w: number; h: number; hideLow?: boolean; owner?: string; dim?: boolean; under?: boolean; minScreenScale?: number }
@@ -36,7 +36,9 @@ export interface GpuRenderer extends AtlasUploader {
   setErasing(ids?: ReadonlySet<string>): number;
   setGroups(boxes: ReadonlyMap<string, { x: number; y: number; w: number; h: number }>): number;
   setConnections(lines: GpuLine[], dots: GpuDot[], incremental?: boolean): { lineUploads: number; lineUploadBytes: number; dotUploads: number; dotUploadBytes: number };
-  setPositions(positions: ReadonlyMap<string, { x: number; y: number }>): number;
+  /** Graph-only fixed-topology streaming; false requests a full connection rebuild. */
+  setLinePoints?(points: ReadonlyMap<string, Float32Array>): boolean;
+  setPositions(positions: ReadonlyMap<string, { x: number; y: number }>, bulk?: boolean): number;
   /** 산 카드 집합을 감춘다(옛 덧판은 id/null도 허용) — 바뀐 카드 칸만 고친다 */
   setHidden(ids: ReadonlySet<string> | string | null): void;
   setHovered(id: string | null, color?: GpuColor): boolean;
@@ -80,6 +82,7 @@ layout(location=5) in vec4 uv;
 layout(location=6) in float textureIndex;
 ${cameraUniforms}
 uniform bool lowLod;
+uniform float dragAlpha;
 uniform vec2 pixelScale;
 out vec2 local; out vec2 texCoord;
 flat out vec2 extent; flat out vec2 edge;
@@ -91,8 +94,9 @@ flat out float resultOpacity;
 void main() {
   float scale = max(camera.x, style.w);
   extent = box.zw * scale;
-  local = unit * extent;
   edge = style.xy * scale;
+  float soft = max(0.0, -edge.y);
+  local = unit * (extent + 2.0 * soft) - soft;
   vec2 origin = box.xy * camera.x + camera.yz;
   // minScreenScale은 카드 위 이름표 전용이다. 아래 끝과 카드 사이 8px 간격을 맞춘다.
   origin.y -= (box.w + 8.0) * (scale - camera.x);
@@ -100,8 +104,8 @@ void main() {
   if (textureIndex >= 0.0) origin = floor(origin * pixelScale + 0.5) / pixelScale;
   vec2 p = origin + local;
   dimmed = mod(floor(style.z / 2.0), 2.0);
-  resultOpacity = (mod(floor(style.z / 4.0), 2.0) > 0.5 ? 0.4 : 1.0) * (style.z >= 8.0 ? 0.2 : 1.0);
-  gl_Position = lowLod && mod(style.z, 2.0) > 0.5 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0, 1);
+  resultOpacity = (mod(floor(style.z / 4.0), 2.0) > 0.5 ? dragAlpha : 1.0) * (style.z >= 8.0 ? 0.2 : 1.0);
+  gl_Position = extent.x <= 0.0 || extent.y <= 0.0 || (lowLod && mod(style.z, 2.0) > 0.5) ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0, 1);
   texCoord = mix(uv.xy, uv.zw, unit);
   region = uv;
   fillColor = fill; borderColor = border;
@@ -110,6 +114,7 @@ void main() {
 const shapeFragment = `#version 300 es
 precision highp float;
 uniform sampler2D atlas[8];
+uniform float dimAlpha;
 in vec2 local; in vec2 texCoord;
 flat in vec2 extent; flat in vec2 edge;
 flat in vec4 fillColor; flat in vec4 borderColor;
@@ -129,13 +134,13 @@ void main() {
   vec2 q = abs(local - extent * 0.5) - extent * 0.5 + r;
   float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
   float aa = max(fwidth(distance), 0.001);
-  float coverage = 1.0 - smoothstep(-aa, 0.0, distance);
+  float coverage = edge.y < 0.0 ? 1.0 - smoothstep(edge.y, -edge.y, distance) : 1.0 - smoothstep(-aa, 0.0, distance);
   vec4 c = fillColor;
   ${Array.from({ length: 8 }, (_, i) => `${i ? "else " : ""}if (textureSlot == ${i}) c = atlasTexel(atlas[${i}]);`).join("\n  ")}
   c = vec4(c.rgb * c.a, c.a);
-  float b = edge.y > 0.0 ? smoothstep(-edge.y - aa, -edge.y, distance) * borderColor.a : 0.0;
+  float b = edge.y < 0.0 ? 0.0 : smoothstep(-edge.y - aa, -edge.y, distance) * borderColor.a;
   c = vec4(borderColor.rgb * b, b) + c * (1.0 - b);
-  if (dimmed > 0.5) c = vec4(vec3(dot(c.rgb, vec3(0.299, 0.587, 0.114))), c.a) * 0.07; // scene.css .spot-rest — grayscale + opacity .07
+  if (dimmed > 0.5) c = vec4(vec3(dot(c.rgb, vec3(0.299, 0.587, 0.114))), c.a) * dimAlpha; // scene.css .spot-rest — grayscale + opacity .07
   outColor = c * coverage * resultOpacity;
 }`;
 const lineVertex = `#version 300 es
@@ -170,7 +175,7 @@ type Range = { start: number; count: number };
 type Batch = Range & { pages: number[] };
 type TimerExtension = { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number };
 
-export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLost?: () => void } = {}): GpuRenderer | null {
+export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLost?: () => void; dimAlpha?: number; dragAlpha?: number; streamLines?: boolean } = {}): GpuRenderer | null {
   let gl: WebGL2RenderingContext | null;
   try { gl = canvas.getContext("webgl2", { alpha: true, antialias: true, premultipliedAlpha: true }); }
   catch { return null; }
@@ -287,6 +292,8 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
     let rects: Range = { start: 0, count: 0 }, cards = rects;
     let dotCount = 0;
     let lineData = new Float32Array(), dotData = new Float32Array();
+    const lineOffsets = new Map<string, { offset: number; length: number; index: number }>();
+    let positionUpload = new Float32Array();
     let connectionLines: GpuLine[] = [], connectionDots: GpuDot[] = [], lineParts: Float32Array[] = [];
     type LinePage = { buffer: WebGLBuffer; vao: WebGLVertexArrayObject; free: Range[] };
     type LineSlot = { page: LinePage; start: number; count: number; used: number; line?: GpuLine };
@@ -319,6 +326,8 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
       if (!range.count) return;
       use(shapeProgram, camera);
       g.bindVertexArray(shapeVao);
+      g.uniform1f(uniform(shapeProgram, "dimAlpha"), opts.dimAlpha ?? 0.07);
+      g.uniform1f(uniform(shapeProgram, "dragAlpha"), opts.dragAlpha ?? 0.4);
       g.uniform1iv(uniform(shapeProgram, "atlas[0]"), [0, 1, 2, 3, 4, 5, 6, 7]);
       g.uniform1i(uniform(shapeProgram, "lowLod"), lowLod ? 1 : 0);
       g.uniform2f(uniform(shapeProgram, "pixelScale"), canvas.width / camera.width, canvas.height / camera.height);
@@ -380,7 +389,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         const range = slots!, data: number[] = [], ids: Array<string | undefined> = [];
         const flags = shapeData[cardBodies.get(card.id)! * 16 + 6] & 12;
         const add = (r: GpuRect, id?: string) => {
-          data.push(r.x, r.y, r.w, r.h, r.radius, r.borderWidth, Number(!!r.hideLow) + (r.dim ? 2 : 0) + flags,
+          data.push(r.x, r.y, r.w, r.h, r.radius, r.soft ? -r.soft : r.borderWidth, Number(!!r.hideLow) + (r.dim ? 2 : 0) + flags,
             r.minScreenScale ?? 0, ...r.fill, ...r.border); ids.push(id);
         };
         const quad = (q: GpuQuad) => add({ ...q, radius: 0, borderWidth: 0, fill: transparent, border: transparent }, q.id);
@@ -479,7 +488,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
             const range = groupRanges.get(r.group) ?? []; range.push(shapes.length); groupRanges.set(r.group, range);
             if (!groupBoxes.has(r.group)) groupBoxes.set(r.group, { x: r.x, y: r.y, w: r.w, h: r.h });
           }
-          data.push(r.x, r.y, r.w, r.h, r.radius, r.borderWidth, Number(hideLow) + (dim ? 2 : 0), r.minScreenScale ?? 0, ...r.fill, ...r.border);
+          data.push(r.x, r.y, r.w, r.h, r.radius, r.soft ? -r.soft : r.borderWidth, Number(hideLow) + (dim ? 2 : 0), r.minScreenScale ?? 0, ...r.fill, ...r.border);
           shapes.push({ id, page: -1, region: null });
         }
         function range(build: () => void): Range {
@@ -584,25 +593,31 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         const counts = { lineUploads: 0, lineUploadBytes: 0, dotUploads: 0, dotUploadBytes: 0 };
         if (dead || contextLost || (incremental && lines === connectionLines && dots === connectionDots)) return counts;
         const lineIds = incremental ? new Set(lines.map(line => line.id)) : undefined;
-        const slotted = !!lineIds && lineIds.size === lines.length && !lineIds.has(undefined) && !lineIds.has("") && (!!lines.length || !!linePages.length);
+        const slotted = !opts.streamLines && !!lineIds && lineIds.size === lines.length && !lineIds.has(undefined) && !lineIds.has("") && (!!lines.length || !!linePages.length);
         const parts = lines.map((line, index) => {
           const cached = slotted ? packedLines.get(line) : undefined;
           if (cached) return cached;
           if (!slotted && incremental && line === connectionLines[index]) return lineParts[index];
-          const vertices: number[] = [];
-          let distance = 0;
+          const vertices = new Float32Array(Math.max(0, Math.floor(line.points.length / 2) - 1) * 78);
+          let distance = 0, used = 0;
           for (let i = 2; i + 1 < line.points.length; i += 2) {
             const ax = line.points[i - 2], ay = line.points[i - 1], bx = line.points[i], by = line.points[i + 1];
             const length = Math.hypot(bx - ax, by - ay);
-            if (!length && !incremental) continue;
+            if (!length && !incremental && !opts.streamLines) continue;
             // 길이 0은 면적 0인 삼각형으로 남겨, 이동 중 다른 선의 버퍼 자리를 보존한다.
             const nx = length ? -(by - ay) / length : 0, ny = length ? (bx - ax) / length : 0;
-            for (const [end, side] of [[0, -1], [1, -1], [0, 1], [0, 1], [1, -1], [1, 1]]) {
-              vertices.push(end ? bx : ax, end ? by : ay, nx, ny, side, distance + end * length, line.width, ...line.color, line.dash, line.gap ?? line.dash);
+            for (let vertex = 0; vertex < 6; vertex++) {
+              const end = vertex === 1 || vertex >= 4 ? 1 : 0;
+              const side = vertex === 0 || vertex === 1 || vertex === 4 ? -1 : 1;
+              vertices[used++] = end ? bx : ax; vertices[used++] = end ? by : ay;
+              vertices[used++] = nx; vertices[used++] = ny; vertices[used++] = side;
+              vertices[used++] = distance + end * length; vertices[used++] = line.width;
+              vertices[used++] = line.color[0]; vertices[used++] = line.color[1]; vertices[used++] = line.color[2]; vertices[used++] = line.color[3];
+              vertices[used++] = line.dash; vertices[used++] = line.gap ?? line.dash;
             }
             distance += length;
           }
-          const part = new Float32Array(vertices);
+          const part = used === vertices.length ? vertices : vertices.subarray(0, used);
           if (slotted) packedLines.set(line, part);
           return part;
         });
@@ -695,7 +710,46 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         lineCount = size / 13;
         dotCount = dots.length;
         connectionLines = lines; connectionDots = dots; lineParts = parts;
+        if (opts.streamLines) {
+          lineOffsets.clear(); let offset = 0;
+          lines.forEach((line, index) => {
+            if (line.id) lineOffsets.set(line.id, { offset, length: parts[index].length, index });
+            offset += parts[index].length;
+          });
+        }
         return counts;
+      },
+      setLinePoints(points) {
+        if (dead || contextLost || !opts.streamLines) return false;
+        for (const [id, p] of points) {
+          const slot = lineOffsets.get(id);
+          if (!slot || slot.length !== Math.max(0, p.length / 2 - 1) * 78) return false;
+        }
+        let first = Infinity, last = 0;
+        for (const [id, p] of points) {
+          const { offset, length: size, index } = lineOffsets.get(id)!;
+          connectionLines[index].points = p;
+          let distance = 0, at = offset;
+          for (let i = 2; i + 1 < p.length; i += 2) {
+            const ax = p[i - 2], ay = p[i - 1], bx = p[i], by = p[i + 1];
+            const length = Math.hypot(bx - ax, by - ay);
+            const nx = length ? -(by - ay) / length : 0, ny = length ? (bx - ax) / length : 0;
+            for (let v = 0; v < 6; v++, at += 13) {
+              const end = v === 1 || v >= 4;
+              lineData[at] = end ? bx : ax; lineData[at + 1] = end ? by : ay;
+              lineData[at + 2] = nx; lineData[at + 3] = ny;
+              lineData[at + 5] = distance + (end ? length : 0);
+            }
+            distance += length;
+          }
+          lineParts[index].set(lineData.subarray(offset, offset + size));
+          first = Math.min(first, offset); last = Math.max(last, offset + size);
+        }
+        if (last > first) {
+          g.bindBuffer(g.ARRAY_BUFFER, lineBuffer);
+          g.bufferSubData(g.ARRAY_BUFFER, first * 4, lineData.subarray(first, last));
+        }
+        return true;
       },
       setResultExport(ids) {
         if (dead || contextLost) return 0;
@@ -780,9 +834,10 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         previewSelected = selected ? new Set(selected) : null;
         return writes;
       },
-      setPositions(positions) {
+      setPositions(positions, bulk = false) {
         if (dead || contextLost) return 0;
-        let changed = 0;
+        let changed = 0, first = Infinity, last = 0;
+        const stream = bulk && positions.size > 64 && !hovered && !previewRanges && !previewValues.size;
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
         for (const [id, point] of positions) {
           const previous = cardPositions.get(id), range = cardRanges.get(id);
@@ -795,9 +850,24 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
             const at = i * 16;
             if (!shapeData[at + 2] && !shapeData[at + 3]) continue; // unused selection slot
             shapeData[at] = shapeOrigins[at] + dx; shapeData[at + 1] = shapeOrigins[at + 1] + dy;
-            g.bufferSubData(g.ARRAY_BUFFER, at * 4, shapeData.subarray(at, at + 2));
+            if (stream) { first = Math.min(first, at); last = Math.max(last, at + 16); }
+            else g.bufferSubData(g.ARRAY_BUFFER, at * 4, shapeData.subarray(at, at + 2));
           }
-          cardPositions.set(id, { ...point }); changed++;
+          previous.x = point.x; previous.y = point.y; changed++;
+        }
+        if (last > first) {
+          const size = last - first;
+          if (positionUpload.length < size) positionUpload = new Float32Array(size);
+          positionUpload.set(shapeData.subarray(first, last));
+          // Hidden dimensions live only in GPU memory; preserve them in the batch.
+          for (const id of hiddenIds) {
+            const range = cardRanges.get(id); if (!range) continue;
+            for (let i = range.start; i < range.start + range.count; i++) {
+              const at = i * 16 - first;
+              if (at >= 0 && at + 3 < size) { positionUpload[at + 2] = 0; positionUpload[at + 3] = 0; }
+            }
+          }
+          g.bufferSubData(g.ARRAY_BUFFER, first * 4, positionUpload.subarray(0, size));
         }
         return changed;
       },

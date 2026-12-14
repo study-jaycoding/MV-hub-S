@@ -6,6 +6,7 @@
 import { act, createRef, StrictMode, Suspense, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { blobOf, GPU_BLOB_CACHE_BYTES } from "../src/features/canvas/gpu/gpuImage";
 import { useUnifiedBoard } from "../src/lib/useUnifiedBoard";
 import { UnifiedCards } from "../src/components/scene/UnifiedCards";
 import { createUnifiedBoardStore } from "../src/lib/unifiedBoardStore";
@@ -1025,6 +1026,35 @@ describe("그림 파일 머리 크기(imageSizeOf)", () => {
   });
 });
 
+describe("compressed GPU thumbnail cache", () => {
+  it("reopening 2000 thumbnails and decoding another tier share the fetched blobs", async () => {
+    const bytes = new Uint8Array(24); bytes.set([0x89, 0x50, 0x4e, 0x47]);
+    bytes.set([0, 0, 1, 0], 16); bytes.set([0, 0, 1, 0], 20);
+    const fetcher = vi.fn(async () => ({ ok: true, blob: async () => ({ size: 16000, type: "image/png", slice: () => ({ arrayBuffer: async () => bytes.buffer }) }) }));
+    vi.stubGlobal("fetch", fetcher);
+    const bitmap = vi.fn(async (_source: unknown, _options: ImageBitmapOptions) => ({ close() {} })); vi.stubGlobal("createImageBitmap", bitmap);
+    for (const tier of [32, 32, 128]) for (let i = 0; i < 2000; i++) await decodeImage(`/cache-reopen/${i}`, tier, tier);
+    expect(fetcher).toHaveBeenCalledTimes(2000); expect(bitmap).toHaveBeenCalledTimes(6000);
+    expect(bitmap.mock.calls.at(-1)?.[1]).toMatchObject({ resizeWidth: 128, resizeHeight: 128 });
+  });
+  it("byte budget evicts least recently used blobs, not the hottest entry", async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, blob: async () => ({ size: GPU_BLOB_CACHE_BYTES / 3 }) }));
+    vi.stubGlobal("fetch", fetcher);
+    await blobOf("/cache-budget/a"); await blobOf("/cache-budget/b"); await blobOf("/cache-budget/a"); await blobOf("/cache-budget/c");
+    await blobOf("/cache-budget/a"); expect(fetcher).toHaveBeenCalledTimes(3);
+    await blobOf("/cache-budget/b"); expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+  it("oversized blobs are returned but never retained; failures retry and concurrent calls deduplicate", async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, blob: async () => ({ size: GPU_BLOB_CACHE_BYTES + 1 }) }));
+    vi.stubGlobal("fetch", fetcher);
+    const first = blobOf("/cache-huge"); expect(blobOf("/cache-huge")).toBe(first); expect(await first).toBeTruthy();
+    await blobOf("/cache-huge"); expect(fetcher).toHaveBeenCalledTimes(2);
+    fetcher.mockRejectedValueOnce(new Error("offline"));
+    expect(await blobOf("/cache-failed")).toBeNull(); expect(await blobOf("/cache-failed")).toBeTruthy();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+});
+
 describe("디코드 크기(decodeImage)", () => {
   const calls: Array<{ source: unknown; opts: ImageBitmapOptions }> = [];
   // jsdom 의 Blob 에는 arrayBuffer 가 없다 — 머리 읽기에 쓰는 slice().arrayBuffer() 만 흉내 낸다
@@ -1036,6 +1066,17 @@ describe("디코드 크기(decodeImage)", () => {
       calls.push({ source, opts });
       return { width: opts.resizeWidth ?? 0, height: opts.resizeHeight ?? 0, close() {} };
     }));
+  });
+
+  it("graph size notifications use original dimensions before bounded decoding, sharing the old export", async () => {
+    const image = await import("../src/features/canvas/gpu/gpuImage");
+    expect(image.decodeImage).toBe(decodeImage); expect(image.imageSizeOf).toBe(imageSizeOf);
+    const png = new Uint8Array(32);
+    png.set([0x89, 0x50, 0x4e, 0x47]); png.set([0, 0, 4, 0], 16); png.set([0, 0, 32, 0], 20);
+    serve(png, "image/png"); const size = vi.fn();
+    await image.decodeImage("/graph-size.png", 100, 100, size);
+    expect(size).toHaveBeenCalledWith({ w: 1024, h: 8192 });
+    expect(calls[0].opts).toMatchObject({ resizeWidth: 12, resizeHeight: 100 });
   });
 
   it("머리로 크기를 아는 그림은 처음 디코드부터 두 변을 상자 안으로(폭만 주는 디코드 없음) — 1:8 긴 PNG", async () => {
