@@ -720,6 +720,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     localImports,
     importFiles,
     importGenerations,
+    controlDestinations,
     onZoneDragEnter,
     onZoneDragLeave,
     onZoneDragOver,
@@ -729,7 +730,6 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     project,
     onImported: onAssetsImported,
   });
-  const visibleLocalImports = localImports.filter(item => item.project === project && item.dir === dir);
 
   const onGridMouseDown = (e: React.MouseEvent) => {
     if (e.button === 1) {
@@ -1335,6 +1335,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
           onSelectDir={enterFolder}
           onDropFiles={(files, folder) => { void importFiles(files, folder); }}
           onDropGenerations={(ids, folder) => { void importGenerations(ids, folder); }}
+          onDropDestinations={(context, items, folder) => { void controlDestinations("retarget", items, { project, project_id: projectIds[project], dir: folder }, context); }}
           onOpenTab={folderTabs.open}
         />}
 
@@ -1469,7 +1470,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
           )}
 
           {error && <div className="error" style={{ padding: 12 }}>{error}</div>}
-          <LocalImportCards items={visibleLocalImports} onPreview={onPreview} />
+          <LocalImportCards items={localImports} onPreview={onPreview} onInfo={onInfo}
+            onControl={controlDestinations} project={project} projectId={projectIds[project]} tree={displayTree} projects={projects} />
 
           {isResolveLibraryRoot && !loading ? (
             <ResolveProjectBrowser key={`${project}\u0000${dir}`} project={project} dir={dir} aliases={aliases} />
@@ -1501,7 +1503,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
               onEnter={enterFolder} onOpenTab={folderTabs.open} onPreview={openPreview}
               onIn={enterFolderIn} onOpenWindow={(path, here) => setFolderPeek({ path, here })} />
           ) : files.length === 0 && !loading ? (
-            isResolveLibraryRoot || visibleLocalImports.length ? null : (
+            isResolveLibraryRoot || localImports.length ? null : (
               <div className="assets-empty">{t("이 폴더에 미디어가 없습니다.")}</div>
             )
           ) : (

@@ -528,6 +528,12 @@ def wake():
                 loop.call_soon_threadsafe(event.set)
 
 
+def destination_worker_status():
+    reason = ('read_only' if config.READ_ONLY else 'no_proxy' if os.getenv('CONTENT_HUB_NO_PROXY','0') == '1'
+              else 'stopping' if _stopping else 'not_running' if _task is None or _task.done() else None)
+    return {'enabled': reason is None, 'reason': reason}
+
+
 def start():
     global _task,_backfill_task,_generation_task,_worker_loop,_wake_event,_generation_wake_event,_stopping
     if not config.READ_ONLY and os.getenv('CONTENT_HUB_NO_PROXY','0') != '1' and _task is None:

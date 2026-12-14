@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import threading
 import time
@@ -104,13 +105,14 @@ def register(conn, *, path, file_path, digest, size, media_type, owner, destinat
     if row is None:
         conn.execute(
             "INSERT INTO asset_destination_outbox(sync_id,asset_content_id,local_location_id,owner_uid,account_key,server_origin,"
-            "project_name,project_id,destination_kind,root_path,relative_dir,original_name,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "project_name,project_id,destination_kind,root_path,relative_dir,original_name,updated_at,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'held')",
             (uuid.uuid4().hex, cid, location, owner, key[0], key[2], key[3],
              key[4], key[5], key[6], key[7], name, time.time()))
         row = conn.execute(query, lookup).fetchone()
     if row["state"] == "ready":
-        conn.execute("UPDATE asset_destination_outbox SET state='queued',next_retry_at=0 WHERE sync_id=?", (row["sync_id"],))
-    return {"sync_id": row["sync_id"], "sync_state": "queued" if row["state"] == "ready" else row["state"], "asset_content_id": cid,
+        conn.execute("UPDATE asset_destination_outbox SET state='held',next_retry_at=0 WHERE sync_id=?", (row["sync_id"],))
+    current = conn.execute('SELECT * FROM asset_destination_outbox WHERE sync_id=?', (row['sync_id'],)).fetchone()
+    return {"sync_id": row["sync_id"], "sync_state": current['state'], "revision": revision(current), "asset_content_id": cid,
             "file_path": file_path, "name": name, "destination_project": destination["project_name"],
             "destination_dir": destination["relative_dir"]}
 
@@ -176,7 +178,7 @@ def copy_one(*, root, relative_dir, source, expected_size, expected_digest, orig
     root = Path(root)
     destination = safe_join(root, relative_dir)
     if destination is None or not destination.is_dir():
-        raise ValueError("asset_destination_unavailable")
+        raise ValueError("asset_destination_not_found")
     source = Path(source)
     stage = destination / (".asset-destination-" + uuid.uuid4().hex + ".part")
     try:
@@ -275,8 +277,145 @@ def process_one():
 
 
 def status(conn, owner):
-    rows = conn.execute("SELECT sync_id,asset_content_id,project_name,relative_dir,original_name,target_name,state,last_error_code "
-                        "FROM asset_destination_outbox WHERE owner_uid=? AND account_key=? AND server_origin=? "
-                        "ORDER BY updated_at DESC LIMIT 500",
+    rows = conn.execute("SELECT o.*,l.original_file_path AS file_path,b.media_type FROM asset_destination_outbox o "
+                        "JOIN asset_location l ON l.location_id=o.local_location_id JOIN asset_blob b USING(asset_content_id) "
+                        "WHERE o.owner_uid=? AND o.account_key=? AND o.server_origin=? ORDER BY o.updated_at DESC",
                         (owner, active_account.account_key() or "", shared_connection.base_url())).fetchall()
-    return [dict(row) for row in rows]
+    result = []
+    for row in rows:
+        current = _current_root(conn, row)
+        result.append({**{key: row[key] for key in ('sync_id','asset_content_id','project_name','project_id','relative_dir',
+                'original_name','target_name','state','last_error_code','file_path','media_type')},
+             'revision': revision(row),
+             'destination_valid': current is not None and (asset_mounts.restore_state(conn) is not None or
+                asset_mounts.normalized_path(current) == asset_mounts.normalized_path(row['root_path']))
+                and row['last_error_code'] not in ('asset_destination_changed','asset_destination_not_found')})
+    return result
+
+
+def revision(row):
+    fields = ('state','updated_at','attempts','lease_token','lease_until','project_name','project_id',
+              'destination_kind','root_path','relative_dir','target_name','last_error_code')
+    return hashlib.sha256(json.dumps([row[key] for key in fields], ensure_ascii=False).encode()).hexdigest()
+
+
+def context(owner):
+    # Only an opaque digest leaves this PC; credentials and account identifiers stay local.
+    values = (db.capture_share_operation(), active_account.account_epoch(), owner,
+              shared_connection.base_url(), shared_connection.token())
+    return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+
+def control(*, owner, expected_context, items, action, destination=None):
+    """Probe outside the transaction; re-read both source and canonical rows under the write lock."""
+    from fastapi import HTTPException
+    from . import asset_destination_admission as admission
+    account, origin = active_account.account_key() or '', shared_connection.base_url()
+
+    def check_context():
+        db.require_share_operation_epoch()
+        if context(owner) != expected_context:
+            raise HTTPException(409, 'asset_destination_context_changed')
+
+    check_context()
+    failures = {}
+    target_registry_root = None
+    if action == 'retarget':
+        candidate = {**destination, 'destination_kind': destination['kind'], 'owner_uid': owner}
+        with db.get_connection() as conn:
+            target_registry_root = _current_root(conn, candidate)
+        if target_registry_root is not None and not admission.check_filesystem(lambda: _root_matches(candidate)):
+            target_registry_root = None
+    if action == 'approve':
+        with db.get_connection() as conn:
+            rows = {item['sync_id']: conn.execute(
+                'SELECT * FROM asset_destination_outbox WHERE sync_id=? AND owner_uid=? AND account_key=? AND server_origin=?',
+                (item['sync_id'], owner, account, origin)).fetchone() for item in items}
+            roots = {sid: _current_root(conn, row) for sid, row in rows.items() if row is not None}
+        for sid, row in rows.items():
+            if row is None or row['state'] not in ('held', 'retrying'):
+                continue
+            try:
+                current = roots[sid]
+                if current is None:
+                    raise admission.DestinationError('asset_destination_changed', 409)
+                def probe(row=row):
+                    if not Path(row['root_path']).is_dir():
+                        raise admission.DestinationError('asset_root_unreachable', 503)
+                    if not _root_matches(row):
+                        raise admission.DestinationError('asset_destination_changed', 409)
+                    admission.admit({'root_path': row['root_path'], 'relative_dir': row['relative_dir']}, require_directory=True)
+                admission.check_filesystem(probe)
+            except admission.DestinationError as exc:
+                failures[sid] = str(exc)
+    results = []
+    with active_account.transition_lock, db.get_connection() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        check_context()
+        for item in items:
+            sid = item['sync_id']
+            row = conn.execute('SELECT * FROM asset_destination_outbox WHERE sync_id=? AND owner_uid=? AND account_key=? AND server_origin=?',
+                               (sid, owner, account, origin)).fetchone()
+            result = {'sync_id': sid, 'result': 'rejected'}
+            if row is None:
+                result['code'] = 'asset_destination_not_found'
+            elif revision(row) != item['revision']:
+                result.update(code='asset_destination_revision_changed', state=row['state'], revision=revision(row))
+            elif row['state'] == 'copying' or (row['lease_until'] or 0) > time.time():
+                result['code'] = 'asset_destination_busy'
+            elif action == 'approve' and row['state'] in ('queued', 'ready'):
+                result.update(result='unchanged', state=row['state'], revision=revision(row))
+            elif row['state'] not in (('held','queued','retrying') if action == 'remove' else ('held','retrying')):
+                result['code'] = 'asset_destination_state_changed'
+            elif sid in failures:
+                result['code'] = failures[sid]
+                conn.execute('UPDATE asset_destination_outbox SET last_error_code=?,updated_at=? WHERE sync_id=?',
+                             (failures[sid], time.time(), sid))
+            elif action == 'remove':
+                conn.execute('DELETE FROM asset_destination_outbox WHERE sync_id=?', (sid,))
+                result['result'] = 'removed'
+            elif action == 'approve':
+                # Registry changes cannot approve a destination probed against another root.
+                current = _current_root(conn, row)
+                if current is None or current != roots[sid]:
+                    result['code'] = 'asset_destination_changed'
+                else:
+                    conn.execute("UPDATE asset_destination_outbox SET state='queued',next_retry_at=0,last_error_code=NULL,updated_at=? WHERE sync_id=?", (time.time(),sid))
+                    result['result'] = 'approved'
+            else:
+                candidate = {**dict(row), **destination, 'destination_kind': destination['kind']}
+                current = _current_root(conn, candidate)
+                if current is None or current != target_registry_root:
+                    result['code'] = 'asset_destination_changed'
+                    results.append(result)
+                    continue
+                candidates = conn.execute('SELECT * FROM asset_destination_outbox WHERE owner_uid=? AND account_key=? AND server_origin=? AND asset_content_id=? AND sync_id<>?',
+                                          (owner, account, origin, row['asset_content_id'], sid)).fetchall()
+                matches = [other for other in candidates if other['destination_kind'] == destination['kind']
+                           and other['project_id'] == destination.get('project_id','')
+                           and asset_mounts.normalized_path(other['root_path']) == asset_mounts.normalized_path(destination['root_path'])
+                           and other['relative_dir'].replace('\\','/').casefold() == destination['relative_dir'].casefold()]
+                if any(other['state'] in ('queued','copying') or (other['lease_until'] or 0) > time.time() for other in matches):
+                    result['code'] = 'asset_destination_busy'
+                else:
+                    canonical = next((other for other in matches if other['project_name'] == destination['project_name']
+                                      and other['root_path'] == destination['root_path']
+                                      and other['relative_dir'] == destination['relative_dir']), matches[0] if matches else row)
+                    canonical_id = canonical['sync_id']
+                    # Free the source's unique key before moving the canonical row into it.
+                    if canonical_id != sid:
+                        conn.execute('DELETE FROM asset_destination_outbox WHERE sync_id=?', (sid,))
+                    conn.execute("UPDATE asset_destination_outbox SET project_name=?,project_id=?,destination_kind=?,root_path=?,relative_dir=?,"
+                                 "state='held',target_name=NULL,last_error_code=NULL,next_retry_at=0,attempts=0,lease_token=NULL,lease_until=NULL,updated_at=? WHERE sync_id=?",
+                                 (destination['project_name'],destination.get('project_id',''),destination['kind'],destination['root_path'],destination['relative_dir'],time.time(),canonical_id))
+                    if canonical_id != sid:
+                        result['canonical_sync_id'] = canonical_id
+                        if canonical['original_name'] != row['original_name']:
+                            result['code'] = 'asset_destination_name_kept'
+                    result['result'] = 'retargeted'
+            if result['result'] in ('approved','retargeted'):
+                updated = conn.execute('SELECT * FROM asset_destination_outbox WHERE sync_id=?', (result.get('canonical_sync_id',sid),)).fetchone()
+                result.update(state=updated['state'], revision=revision(updated))
+            results.append(result)
+        check_context()
+    return results

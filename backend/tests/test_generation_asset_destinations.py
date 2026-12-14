@@ -517,7 +517,7 @@ def test_explicit_upload_is_not_blocked_by_deleted_generation_with_same_content(
     _, gid, conn, base = worker
     finish(worker)
     repo.delete_generation(gid)
-    queue_uploaded_result(worker)
+    approve_uploaded_result(worker)
     assert not tick(worker)
     assert asset_destination.process_one()
     assert (base / 'assets/first/one.png').read_bytes() == (base / 'media/one.png').read_bytes()
@@ -650,11 +650,21 @@ def queue_uploaded_result(worker):
                      'root_path': str(base / 'assets'), 'relative_dir': 'first'})
 
 
+def approve_uploaded_result(worker):
+    from app.services import asset_destination
+    receipt = queue_uploaded_result(worker)
+    assert receipt['sync_state'] == 'held'
+    result, = asset_destination.control(
+        owner='artist', expected_context=asset_destination.context('artist'), action='approve',
+        items=[{'sync_id': receipt['sync_id'], 'revision': receipt['revision']}])
+    assert (result['result'], result['state']) == ('approved', 'queued')
+
+
 @pytest.mark.parametrize('deleted', [False, True])
 def test_waiting_upload_survives_preparing_or_deleted_generation(worker, deleted):
     from app.services import asset_destination
     service, gid, conn, base = worker
-    queue_uploaded_result(worker)
+    approve_uploaded_result(worker)
     finish(worker)
     if deleted:
         repo.delete_generation(gid)
@@ -849,7 +859,7 @@ def test_share_write_lock_contains_only_file_commit_not_db_access(worker, monkey
     monkeypatch.setattr(db, 'get_connection', connection)
     monkeypatch.setattr(asset_destination.os, 'link', link)
     if kind == 'upload':
-        queue_uploaded_result(worker)
+        approve_uploaded_result(worker)
         assert asset_destination.process_one()
     else:
         finish(worker)
@@ -911,15 +921,13 @@ def test_s2_folder_retry_deadlines_limit_and_recovery(s2_worker, monkeypatch, co
     original_copy = service.asset_destination.copy_one
     def copy(**kwargs):
         if offline[0]:
-            folder.rmdir()
+            raise ValueError('asset_destination_unavailable')
         return original_copy(**kwargs)
     if code == 'asset_destination_not_found':
         folder.rmdir()
     else:
         monkeypatch.setattr(service.asset_destination, 'copy_one', copy)
     for attempt, delay in enumerate([60, 120, 240, 300, 300][:failures], 1):
-        if code == 'asset_destination_unavailable':
-            folder.mkdir(exist_ok=True)
         assert asyncio.run(service.process_one())
         row = s2_row(conn)
         assert (row['state'], row['attempts'], row['last_error']) == (

@@ -8,6 +8,7 @@ import { captureSubmissionScope } from "../../app/operationContext";
 import { APP_EVENTS } from "../../lib/appEvents";
 import { t } from "../../lib/i18n";
 import { useDragEndReset } from "../../lib/useDragEndReset";
+import type { AssetDestinationSelection, AssetDestinationTarget } from "../../shared/contracts/assets";
 import type { AssetUploadResult } from "../../lib/assetsApi";
 
 export const acceptsAssetFiles = (transfer: DataTransfer) =>
@@ -19,11 +20,13 @@ export const assetDroppedGenerationIds = (transfer: DataTransfer) => [...new Set
   (transfer.getData(DRAG_TYPES.generationList) || transfer.getData(DRAG_TYPES.generation)).split(",").map(id => id.trim()).filter(Boolean))];
 export type AssetImportPlaced = (items: { path: string; index: number }[]) => void;
 
-export function useAssetFolderDrop(onFiles?: (files: File[], dir: string) => void, onGenerations?: (ids: string[], dir: string) => void) {
+export function useAssetFolderDrop(onFiles?: (files: File[], dir: string) => void, onGenerations?: (ids: string[], dir: string) => void,
+  onDestinations?: (context: string, items: AssetDestinationSelection[], dir: string) => void) {
   const [over, setOver] = useState<{ path: string; count: number | null } | null>(null);
-  const accepts = (transfer: DataTransfer) => (!!onFiles && acceptsAssetFiles(transfer)) || (!!onGenerations && acceptsAssetGenerations(transfer));
+  const isDestination = (transfer: DataTransfer) => !!onDestinations && Array.from(transfer.types).includes(DRAG_TYPES.assetDestination);
+  const accepts = (transfer: DataTransfer) => isDestination(transfer) || (!!onFiles && acceptsAssetFiles(transfer)) || (!!onGenerations && acceptsAssetGenerations(transfer));
   useDragEndReset(!!over, () => setOver(null));
-  return (path: string, name: string) => onFiles || onGenerations ? {
+  return (path: string, name: string) => onFiles || onGenerations || onDestinations ? {
     "data-file-drop-hint": over?.path === path
       ? (over.count === null ? t("{folder}에 넣기") : t("{folder}에 넣기 · {n}개")).replace("{folder}", name).replace("{n}", String(over.count)) : undefined,
     onDragEnter: (event: DragEvent) => {
@@ -33,7 +36,7 @@ export function useAssetFolderDrop(onFiles?: (files: File[], dir: string) => voi
     onDragOver: (event: DragEvent) => {
       if (!accepts(event.dataTransfer)) return;
       event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "copy";
-      const count = acceptsAssetGenerations(event.dataTransfer) ? null : Array.from(event.dataTransfer.items ?? []).filter(item => item.kind === "file").length || event.dataTransfer.files.length;
+      const count = isDestination(event.dataTransfer) || acceptsAssetGenerations(event.dataTransfer) ? null : Array.from(event.dataTransfer.items ?? []).filter(item => item.kind === "file").length || event.dataTransfer.files.length;
       setOver(previous => previous?.path === path && previous.count === count ? previous : { path, count });
     },
     onDragLeave: (event: DragEvent) => {
@@ -43,6 +46,15 @@ export function useAssetFolderDrop(onFiles?: (files: File[], dir: string) => voi
     onDrop: (event: DragEvent) => {
       if (!accepts(event.dataTransfer)) return;
       event.preventDefault(); event.stopPropagation(); setOver(null);
+      if (isDestination(event.dataTransfer)) {
+        try {
+          const payload = JSON.parse(event.dataTransfer.getData(DRAG_TYPES.assetDestination));
+          if (typeof payload.context === "string" && Array.isArray(payload.items) && payload.items.length
+            && payload.items.every((item: AssetDestinationSelection) => typeof item.sync_id === "string" && typeof item.revision === "string"))
+            onDestinations?.(payload.context, payload.items, path);
+        } catch { /* Invalid drag data cannot fall through to upload. */ }
+        return;
+      }
       const files = filesFromDataTransfer(event.dataTransfer);
       if (acceptsAssetFiles(event.dataTransfer)) { if (files.length) onFiles?.(files, path); }
       else { const ids = assetDroppedGenerationIds(event.dataTransfer); if (ids.length) onGenerations?.(ids, path); }
@@ -62,6 +74,12 @@ export interface LocalAssetImport {
   assetContentId: string;
   state: string;
   current: () => boolean;
+  revision?: string;
+  context?: string;
+  sourceProject?: string;
+  destinationValid?: boolean;
+  errorCode?: string | null;
+  doneAt?: number;
 }
 
 export function useAssetDropImport({
@@ -78,6 +96,8 @@ export function useAssetDropImport({
   // 돌고 있는 반입의 수 — 참/거짓으로 두면 겹친 반입 가운데 먼저 끝난 쪽이 '가져오는 중' 표시를 지운다.
   const [importing, setImporting] = useState(0);
   const [localImports, setLocalImports] = useState<LocalAssetImport[]>([]);
+  const onImportedRef = useRef(onImported);
+  onImportedRef.current = onImported;
   const placements = useRef(new Map<string, { project: string; dir: string; place: (path: string) => void; current: () => boolean }>());
   useEffect(() => {
     const prune = () => setLocalImports(previous => previous.filter(item => item.current()));
@@ -90,64 +110,132 @@ export function useAssetDropImport({
       window.removeEventListener("storage", prune);
     };
   }, []);
-  const [pending, setPending] = useState<{ ids: string[]; project: string; startedAt: number; current: () => boolean }[]>([]);
+  const liveItems = useRef(localImports);
+  liveItems.current = localImports;
+  const [refresh, setRefresh] = useState(0);
+  const syncContext = useRef<string>();
+  const seen = useRef(new Map<string, string>());
+  const finished = useRef(new Set<string>());
   useEffect(() => {
-    if (!pending.length) return;
+    const waits = localImports.flatMap(item => item.doneAt ? [Math.max(0, item.doneAt + 1000 - Date.now())] : []);
+    if (!waits.length) return;
+    const timer = setTimeout(() => setLocalImports(previous => previous.filter(item => !item.doneAt || Date.now() < item.doneAt + 1000)), Math.min(...waits));
+    return () => clearTimeout(timer);
+  }, [localImports]);
+  useEffect(() => {
     let cancelled = false;
+    const startedAt = Date.now();
     let timer: ReturnType<typeof setTimeout>;
+    let scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
     const poll = async () => {
       if (cancelled) return;
-      if (pending.some(group => !group.current())) {
-        setPending(previous => previous.filter(group => group.current()));
-        return;
+      if (!scope.isCurrent?.()) {
+        scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
+        setLocalImports(previous => previous.filter(item => item.current()));
+        if (!scope.isCurrent?.()) { timer = setTimeout(() => void poll(), 2000); return; }
       }
       try {
         const result = await api.assetSyncStatus();
         if (cancelled) return;
+        if (!scope.isCurrent?.()) { timer = setTimeout(() => void poll(), 500); return; }
+        if (syncContext.current && result.context && syncContext.current !== result.context) {
+          seen.current.clear(); finished.current.clear(); placements.current.clear();
+          liveItems.current = []; setLocalImports([]);
+        }
+        syncContext.current = result.context;
+        const previous = liveItems.current.filter(item => item.current());
         const rows = result.destinations ?? [];
+        const next: LocalAssetImport[] = [];
+        const completedProjects = new Set<string>();
         for (const row of rows) {
+          const old = previous.find(item => item.syncId === row.sync_id);
+          const observed = seen.current.get(row.sync_id) ?? old?.state;
+          seen.current.set(row.sync_id, row.state);
+          if (row.state === "ready" && (!observed || observed === "ready")) {
+            if (old?.doneAt && Date.now() < old.doneAt + 1000) next.push(old);
+            continue;
+          }
+          if (row.state !== "ready") finished.current.delete(row.sync_id);
+          if (finished.current.has(row.sync_id)) continue;
+          const match = /^asset:([^|]+)\|(.+)$/.exec(row.file_path ?? "");
+          const type = row.media_type ?? old?.type ?? (match && referenceMediaTypeFromName(match[2]));
+          if ((!match && !old) || !type) continue;
+          const item: LocalAssetImport = {
+            ...old, id: row.sync_id, syncId: row.sync_id, revision: row.revision, context: result.context,
+            project: row.project_name, dir: row.relative_dir ?? old?.dir ?? "", localPath: match?.[2] ?? old!.localPath,
+            sourceProject: match?.[1] ?? old?.sourceProject ?? "imports", name: row.original_name ?? old!.name,
+            type, assetContentId: row.asset_content_id ?? old!.assetContentId, state: row.state,
+            current: scope.isCurrent!, destinationValid: row.destination_valid !== false,
+            errorCode: row.last_error_code,
+          };
           const placement = placements.current.get(row.sync_id);
-          if (!placement) continue;
-          if (!placement.current() || row.state === "registration_failed") {
-            placements.current.delete(row.sync_id); continue;
+          if (placement && (!placement.current() || row.state === "registration_failed"
+              || row.project_name !== placement.project || item.dir !== placement.dir)) placements.current.delete(row.sync_id);
+          if (row.state === "ready") {
+            item.doneAt = Date.now(); finished.current.add(row.sync_id);
+            completedProjects.add(row.project_name);
+            if (placement?.current() && row.target_name && row.project_name === placement.project && item.dir === placement.dir) {
+              placement.place([row.relative_dir, row.target_name].filter(Boolean).join("/"));
+              placements.current.delete(row.sync_id);
+            }
           }
-          if (row.state === "ready" && row.project_name === placement.project && row.relative_dir === placement.dir && row.target_name) {
-            placement.place([row.relative_dir, row.target_name].filter(Boolean).join("/"));
-            placements.current.delete(row.sync_id);
+          next.push(item);
+        }
+        for (const item of previous) {
+          if (item.state === "registration_failed" || (item.doneAt && Date.now() < item.doneAt + 1000)) {
+            if (!next.some(row => row.id === item.id)) next.push(item);
           }
         }
-        setLocalImports(previous => previous.filter(item => item.current()).map(item => {
-          const row = rows.find(row => row.sync_id === item.syncId);
-          return row && row.state !== item.state ? { ...item, state: row.state } : item;
-        }));
-        const ready = new Set(rows.filter(row => row.state === "ready").map(row => row.sync_id));
-        const completed = new Set<string>();
-        for (const group of pending) {
-          if (!group.current()) continue;
-          const ids = group.ids.filter(id => ready.has(id));
-          if (!ids.length) continue;
-          const refreshed = await onImported(group.project);
+        liveItems.current = next; setLocalImports(next);
+        for (const targetProject of completedProjects) {
+          await onImportedRef.current(targetProject);
           if (cancelled) return;
-          if (!group.current()) continue;
-          if (refreshed === false) continue;
-          flashMsg(`${ids.length}건 선택한 폴더에 보관 완료`);
-          ids.forEach(id => completed.add(id));
+          if (!scope.isCurrent?.()) { timer = setTimeout(() => void poll(), 500); return; }
+          flashMsg(t("보관했어요"));
         }
-        if (completed.size) {
-          setLocalImports(previous => previous.filter(item => item.current() && (!item.syncId || !completed.has(item.syncId))));
-          setPending(previous => previous.flatMap(group => {
-            if (!group.current()) return [];
-            const ids = group.ids.filter(id => !completed.has(id));
-            return ids.length ? [{ ...group, ids }] : [];
-          }));
-          return;
-        }
-      } catch { /* Keep local files and retry transient connection failures. */ }
-      if (!cancelled) timer = setTimeout(() => void poll(), pending.some(group => Date.now() - group.startedAt < 10000) ? 500 : 2000);
+      } catch { /* Saved local copies remain usable while status is unavailable. */ }
+      if (!cancelled) timer = setTimeout(() => void poll(), Date.now() - startedAt < 10000 ? 500 : 2000);
     };
     void poll();
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [pending, onImported]);
+    const restart = () => { seen.current.clear(); finished.current.clear(); setRefresh(value => value + 1); };
+    window.addEventListener(APP_EVENTS.accountUpdated, restart);
+    window.addEventListener(APP_EVENTS.authRequired, restart);
+    window.addEventListener("storage", restart);
+    return () => {
+      cancelled = true; clearTimeout(timer);
+      window.removeEventListener(APP_EVENTS.accountUpdated, restart);
+      window.removeEventListener(APP_EVENTS.authRequired, restart);
+      window.removeEventListener("storage", restart);
+    };
+  }, [refresh]);
+  const controlDestinations = async (action: "approve" | "retarget" | "remove", items: AssetDestinationSelection[], target?: AssetDestinationTarget, context = syncContext.current) => {
+    if (!items.length || !context) return;
+    const scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
+    try {
+      const result = await api.controlAssetDestinations(action, context, items, target);
+      if (!scope.isCurrent?.()) return;
+      const removed = new Set(result.results.filter(item => item.result === "removed").map(item => item.sync_id));
+      if (removed.size) {
+        setLocalImports(previous => previous.map(item => removed.has(item.id) ? { ...item, state: "removed", doneAt: Date.now() } : item));
+        removed.forEach(id => { finished.current.add(id); placements.current.delete(id); });
+      }
+      result.results.forEach(item => { if (item.canonical_sync_id) placements.current.delete(item.sync_id); });
+      const approved = result.results.filter(item => item.result === "approved").length;
+      if (approved) {
+        flashMsg(t("{n}장 보관을 예약했어요").replace("{n}", String(approved)));
+        if (!result.worker.enabled) flashMsg(t("복사 일꾼이 꺼져 있어 예약만 했어요. 일꾼이 켜져야 복사가 시작됩니다"));
+      }
+      const missing = result.results.filter(item => item.result === "rejected" && /destination_(changed|not_found|unavailable)/.test(item.code ?? "")).length;
+      if (missing) flashMsg(t("{n}장은 폴더를 정하세요").replace("{n}", String(missing)));
+      const rejected = result.results.filter(item => item.result === "rejected").length;
+      if (rejected > missing) flashMsg(t("{n}장은 상태가 바뀌었거나 연결을 확인해야 합니다").replace("{n}", String(rejected - missing)));
+      if (result.results.some(item => item.code === "asset_destination_name_kept")) flashMsg(t("같은 파일의 기존 이름을 유지했어요"));
+      setRefresh(value => value + 1);
+      return result;
+    } catch {
+      if (scope.isCurrent?.()) { flashMsg(t("보관 대기를 바꾸지 못했어요. 목록을 다시 확인하세요")); setRefresh(value => value + 1); }
+    }
+  };
   // 올리는 중인 파일(자리·이름·크기·수정 시각) — 올라가는 동안 같은 파일을 다시 놓으면 서버가 이름을 _2 로 피해 사본이 생긴다(조작 규칙 39).
   //  내용이 아니라 파일 정보로 가린다. 다 올라간 뒤에 다시 놓는 것은 전처럼 받는다.
   const uploading = useRef(new Set<string>());
@@ -182,20 +270,15 @@ export function useAssetDropImport({
         if (!match || !type) return [];
         return [{ id: item.sync_id || `${project}|${targetDir}|${item.file_path}`, syncId: item.sync_id,
           project, dir: targetDir, localPath: match[1], name: item.name, type, startedAt,
-          assetContentId: item.asset_content_id, state: item.sync_state, current: scope.isCurrent! }];
+          assetContentId: item.asset_content_id, state: item.sync_state, revision: item.revision, sourceProject: "imports", destinationValid: true, current: scope.isCurrent! }];
       });
+      local.forEach(item => { if (item.syncId) { seen.current.set(item.syncId, item.state); finished.current.delete(item.syncId); } });
       if (local.length) setLocalImports(previous => [...new Map([
         ...previous.filter(item => item.current()), ...local,
       ].map(item => [item.id, item] as const)).values()]);
+      setRefresh(value => value + 1);
       await onImported(project); // 트리·메타 새로고침을 가드된 경로로 위임(직접 setter 로 stale 반영/캐시 오염 방지)
       if (!scope.isCurrent?.()) return;
-      const ids = queued.filter(item => item.sync_id && item.sync_state !== "registration_failed").map(item => item.sync_id!);
-      if (ids.length && scope.isCurrent?.()) setPending(previous => {
-        const groups = previous.filter(group => group.current());
-        const existing = groups.find(group => group.project === project);
-        return existing ? groups.map(group => group === existing ? { ...group, startedAt, ids: [...new Set([...group.ids, ...ids])] } : group)
-          : [...groups, { ids, project, startedAt, current: scope.isCurrent! }];
-      });
       const failed = queued.filter(item => item.sync_state === "registration_failed");
       if (failed.length) flashMsg(`${failed.length}건 로컬 저장됨 · 폴더 보관 예약 실패`);
       if (result.excluded_generations) flashMsg(t("{n}장은 이 PC에 원본이 없어 뺐습니다").replace("{n}", String(result.excluded_generations)));
@@ -264,6 +347,7 @@ export function useAssetDropImport({
   return {
     importFiles,
     importGenerations,
+    controlDestinations,
     dropActive,
     importing: importing > 0,
     localImports: localImports.filter(item => item.current()),

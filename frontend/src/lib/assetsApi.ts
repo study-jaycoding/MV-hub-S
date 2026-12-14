@@ -33,6 +33,7 @@ import { pathPart, withQuery } from "./url";
 import { getAccountNamespace } from "./accountScope";
 import { EXPECT_ACCOUNT_HEADER } from "./hubFeatures";
 import type { AssetImportTarget, AssetReferenceIdentity, AssetSyncReceipt } from "../shared/contracts/assets";
+import type { AssetDestinationRow, AssetDestinationSelection, AssetDestinationTarget, AssetDestinationResult, AssetDestinationWorker } from "../shared/contracts/assets";
 
 /** 결과·레퍼런스를 Windows 끌기로 꺼낼 때 — generationAssets 는 그 결과의 그 파일만(캔버스 대표·레퍼런스), assets·urls 는 레퍼런스의 어셋·원격 파일. */
 export interface NativeGenerationDragOptions {
@@ -55,7 +56,9 @@ export interface AssetTransferSummary {
 }
 export interface AssetSyncStatus {
   items: AssetSyncReceipt[];
-  destinations?: { sync_id: string; state: string; project_name: string; relative_dir?: string; target_name?: string; last_error_code?: string | null }[];
+  destinations?: AssetDestinationRow[];
+  context?: string;
+  worker?: AssetDestinationWorker;
   generation_destinations?: { id: string; generation_id: string; project_name: string; relative_dir: string; state: string; ready: number; total: number; last_error?: string | null }[];
   summary?: AssetTransferSummary; // 옛 허브에는 없다
 }
@@ -70,7 +73,7 @@ export interface AssetUploadResult {
   skipped: string[];
   excluded_generations?: number;
   queued?: { sync_id?: string; asset_content_id: string; file_path: string; name: string;
-    sync_state: string; destination_project?: string; destination_dir?: string }[];
+    sync_state: string; revision?: string; destination_project?: string; destination_dir?: string }[];
 }
 
 function appendImportTarget(fd: FormData, target?: AssetImportTarget): void {
@@ -407,6 +410,10 @@ export const assetsApi = {
   },
 
   assetSyncStatus: () => jsonFetch<AssetSyncStatus>("/api/local-asset-sync/status"),
+  controlAssetDestinations: (action: "approve" | "retarget" | "remove", context: string, items: AssetDestinationSelection[], target?: AssetDestinationTarget) =>
+    jsonFetch<AssetDestinationResult>(`/api/local-asset-sync/destinations/${action}`, {
+      method: "POST", headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() }, body: jsonBody({ context, items, ...target }),
+    }),
   retryAssetSync: () => jsonFetch<AssetSyncStatus>("/api/local-asset-sync/retry", { method: "POST" }),
   registerAssetReference: (file_path: string, target: AssetImportTarget, expected_asset_content_id?: string) =>
     jsonFetch<ImportedAsset>("/api/local-asset-sync/register", {
