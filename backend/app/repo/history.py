@@ -33,7 +33,9 @@ def get_edit_history(gen_id: str, viewer_uid: Optional[str], read_all: bool) -> 
             (gen_id,),
         ).fetchall()
         parents = {r["id"]: r["parent_gen_id"] for r in rows[:200]}
-        gens = _fetch_gens(conn, list(parents), viewer_uid)
+        # 200개 밖의 바로 위 부모도 열람 여부는 함께 검사하되 표시 목록에는 넣지 않는다.
+        candidates = parents.keys() | {p for p in parents.values() if p is not None}
+        gens = _fetch_gens(conn, list(candidates), viewer_uid)
         # 상세 조회와 동일한 내 것·전역 열람·멤버 프로젝트 공유물 경계. 같은 읽기 시점에 판정.
         if not read_all:
             projects = {r[0] for r in conn.execute(
@@ -45,11 +47,15 @@ def get_edit_history(gen_id: str, viewer_uid: Optional[str], read_all: bool) -> 
         conn.execute("COMMIT")
     if gen_id not in gens:
         return None
-    for key, g in gens.items():
-        parent = parents[key]
+    versions = []
+    for key, parent in parents.items():
+        if key not in gens:
+            continue
+        g = gens[key]
         g["parent_hidden"] = parent is not None and parent not in gens
         g["parent_gen_id"] = parent if parent in gens else None  # 파생 부모도 노출하지 않는다.
-    versions = sorted(gens.values(), key=lambda g: (g["created_at"].replace("T", " "), g["id"]))
+        versions.append(g)
+    versions.sort(key=lambda g: (g["created_at"].replace("T", " "), g["id"]))
     return {"focus_id": gen_id, "versions": versions, "truncated": len(rows) > 200}
 
 

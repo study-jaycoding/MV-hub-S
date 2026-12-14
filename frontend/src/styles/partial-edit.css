@@ -75,6 +75,7 @@
 .pe-ref-view button[aria-pressed="true"] { color: black; background: var(--accent); }
 .pe-comparison .cmp-backdrop { z-index: 1210; }
 .pe-comparison .cmp-modal { z-index: 1211; }
+.pe-comparison .cmp-srcbox { z-index: 1212; }
 @media (max-width: 800px) {
   .partial-edit-modal:has(> .pe-work) { flex-direction: column; --history-width: 0px; }
   .pe-work { flex: none; }

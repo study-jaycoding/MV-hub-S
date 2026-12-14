@@ -150,11 +150,12 @@ it("선택·이동·크기·삭제로 번호를 다시 매기고 undo·redo와 �
   expect(host.querySelector(".pe-region-chip")).toBeNull();
 });
 
+// 영역이 없으면 영역 기능 도입 전과 같고, 묶음 B에서 수정 원본 칸만 더해졌다.
 it("영역 없이 보내면 종전 JSON과 바이트까지 같다", async () => {
   await render();
   prompt();
   await send();
   expect(api.uploadCapture).not.toHaveBeenCalled();
-  expect(JSON.stringify(body())).toBe(JSON.stringify({ prompt: "전체 지시", model: "nano_banana_3", params: { aspect_ratio: "1:1" },
+  expect(JSON.stringify(body())).toBe(JSON.stringify({ edit_source_gen_id: "original", prompt: "전체 지시", model: "nano_banana_3", params: { aspect_ratio: "1:1" },
     project_id: "p", folder_path: "cut", references: [{ file_path: "/source.png", type: "image", role: "@Image1", source_gen_id: "original" }] }));
 });

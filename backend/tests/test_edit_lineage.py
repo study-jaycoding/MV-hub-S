@@ -127,6 +127,36 @@ def test_old_and_edit_reservations_retry(canvas, edit):
         assert "edit_source_gen_id" not in contract["create"]
 
 
+def test_edit_source_denied_returns_404_not_started_and_drops_canvas_reservation(monkeypatch):
+    seed("private", uid="user_b")
+    monkeypatch.setattr(gen_requests, "AUTH_ENABLED", True)
+    monkeypatch.setattr(deps, "AUTH_ENABLED", True)
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO account(email,password_hash,creator_uid,status) "
+                     "VALUES('a@example.com','x','user_a','approved')")
+    app = FastAPI()
+    app.include_router(gen_requests.router)
+
+    @app.middleware("http")
+    async def logged_in(req, call_next):
+        req.state.account = repo.get_account("a@example.com")
+        return await call_next(req)
+
+    link = dict(attempt_id=uuid4().hex, generation_id=uuid4().hex, scene_id="scene", card_id="card")
+    with TestClient(app) as client, patch.object(gen_requests.cli_bridge, "validate_media_submission"), \
+            patch.object(repo, "delete_canvas_gen_request_reservation",
+                         wraps=repo.delete_canvas_gen_request_reservation) as drop:
+        response = client.post(next(r.path for r in app.routes if r.name == "create_gen_request"),
+                               json={"kind": "create", "workspace": {"scope": "personal"},
+                                     "create": create("private", "private"), "canvas_link": link})
+    assert response.status_code == 404
+    assert response.headers["X-MVHub-Submission"] == "not-started"
+    drop.assert_called_once_with("a@example.com", link["attempt_id"], link["generation_id"])
+    with db.get_connection() as conn:
+        assert not conn.execute("SELECT 1 FROM gen_request WHERE canvas_attempt_id=?", (link["attempt_id"],)).fetchone()
+    assert repo.get_generation(link["generation_id"]) is None
+
+
 def test_detail_permissions_and_hidden_parent(monkeypatch):
     monkeypatch.setattr(generation, "AUTH_ENABLED", True)
     monkeypatch.setattr(deps, "AUTH_ENABLED", True)
@@ -179,6 +209,21 @@ def test_order_branches_cycle_and_limit():
     assert "x209" in {v["id"] for v in data["versions"]}
 
 
+@pytest.mark.parametrize("visible", [True, False])
+def test_truncated_parent_visibility(visible):
+    ids = [f"v{i}" for i in range(201)]
+    seed(ids[0], uid="user_a" if visible else "user_b")
+    seed(*ids[1:])
+    with db.get_connection() as conn:
+        conn.executemany("INSERT INTO history(id,parent_gen_id,child_gen_id,relation,is_edit) "
+                         "VALUES(?,?,?,'reference',1)", [(c, p, c) for p, c in zip(ids, ids[1:])])
+    data = repo.get_edit_history(ids[-1], "user_a", False)
+    assert data["truncated"] and {v["id"] for v in data["versions"]} == set(ids[1:])
+    boundary = next(v for v in data["versions"] if v["id"] == ids[1])
+    assert boundary["parent_hidden"] is not visible
+    assert boundary["parent_gen_id"] == (ids[0] if visible else None)
+
+
 def test_proxy_notice_and_protected_unlink(monkeypatch):
     monkeypatch.setattr(generation._proxy, "proxying", lambda: True)
     monkeypatch.setattr(generation._proxy, "proxy_get", lambda path, req: {"path": path})
@@ -206,6 +251,35 @@ def bundle(child="b", parent="a", marked=True):
     return {"provider": {"uid": "user_a"}, "generations": [item], "history": [edge]}
 
 
+@pytest.mark.parametrize("command", [False, True])
+def test_share_child_before_parent_keeps_reference_until_child_reshared(monkeypatch, command):
+    monkeypatch.setattr(deps, "AUTH_ENABLED", True)
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO account(email,password_hash,creator_uid,status) "
+                     "VALUES('a@example.com','x','user_a','approved')")
+
+    def send(data, revision=0):
+        if not command:
+            return repo.import_bundle_payload(data, author_uids={"user_a"})
+        item = data["generations"][0]
+        anchor = item["generation"]["id"]
+        cmd = ShareCommandIn(operation_id=uuid4().hex, target_id=anchor, command_kind="publish_bundle",
+                             workspace_scope="unknown", expected_revision=revision,
+                             parameters={"item": item, "provider": data["provider"]}).as_command()
+        result = publish.receive_published_bundle(publish.PublishBundleIn(bundle=data, commands=[cmd]), request())
+        return result["command_results"][anchor]["current"]["share_revision"]
+
+    revision = send(bundle())
+    assert not edges()
+    parent = bundle()
+    parent["generations"] = bundle("a", marked=False)["generations"]
+    send(parent)
+    pid, cid = repo.resolve_local_id("job-a"), repo.resolve_local_id("job-b")
+    assert edges() == {(pid, cid, "reference", 0)}
+    send(bundle(), revision)
+    assert edges() == {(pid, cid, "reference", 1)}
+
+
 def test_share_old_upgrade_keep_blocked_cycle_and_other_parent():
     seed("a", "b", "c")
     seed("foreign", uid="user_b")
@@ -213,19 +287,23 @@ def test_share_old_upgrade_keep_blocked_cycle_and_other_parent():
         return repo.import_bundle_payload(data, author_uids={"user_a"})
     send(bundle(marked=False))
     assert edges() == {("a", "b", "reference", 0)}
-    repo.import_bundle_payload(bundle())
-    assert edges() == {("a", "b", "reference", 0)}
+    repo.import_bundle_payload(bundle("c"))
+    ordinary = {("a", "c", "reference", 0)}
+    assert edges() == ordinary | {("a", "b", "reference", 0)}
     assert send(bundle("foreign"))["blocked"] == 1
     send(bundle("b", "foreign"))
-    assert edges() == {("a", "b", "reference", 0)}
+    # 옛 수신 경로처럼 양끝이 있으면 일반 참조는 남고 권한이 없으면 수정 표식만 거절된다.
+    ordinary.update({("a", "foreign", "reference", 0), ("foreign", "b", "reference", 0)})
+    assert edges() == ordinary | {("a", "b", "reference", 0)}
     send(bundle())
     send(bundle(marked=False))
     send(bundle("b", "c"))
     send(bundle("a", "b"))
-    assert edges() == {("a", "b", "reference", 1)}
+    ordinary.update({("c", "b", "reference", 0), ("b", "a", "reference", 0)})
+    assert edges() == ordinary | {("a", "b", "reference", 1)}
     exported = repo.export_bundle(gen_ids=["b"])
     assert exported["generations"][0]["edit_source_gen_id"] == "job-a"
-    assert exported["history"] == bundle()["history"]
+    assert [e for e in exported["history"] if e["is_edit"]] == bundle()["history"]
 
 
 def test_frozen_item_replay_without_history(monkeypatch):
@@ -264,7 +342,6 @@ def test_trash_both_ends(isolated, transfer, order):
 
 def test_only_approved_reference_children_can_be_promoted():
     seed("a", "b")
-    repo.add_history_edge("a", "b", "reference")
     data = bundle()
     data["generations"].clear()
     repo.import_bundle_payload(data, author_uids={"user_a"})
@@ -273,12 +350,13 @@ def test_only_approved_reference_children_can_be_promoted():
     data["generations"][0].pop("edit_source_gen_id")
     data["history"][0]["relation"] = "derived"
     repo.import_bundle_payload(data, author_uids={"user_a"})
-    assert edges() == {("a", "b", "reference", 0)}
+    derived = {("a", "b", "derived", 0)}
+    assert edges() == derived | {("a", "b", "reference", 0)}
     data["history"][0]["relation"] = "reference"
     repo.import_bundle_payload(data, author_uids={"user_a"}, command_handler=lambda *_: "unchanged")
-    assert edges() == {("a", "b", "reference", 0)}
+    assert edges() == derived | {("a", "b", "reference", 0)}
     repo.import_bundle_payload(data, author_uids={"user_a"})
-    assert edges() == {("a", "b", "reference", 1)}
+    assert edges() == derived | {("a", "b", "reference", 1)}
 
 
 def test_edit_export_never_bridges_an_unshared_middle():

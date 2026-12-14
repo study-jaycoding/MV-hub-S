@@ -40,7 +40,8 @@ function ordered(versions: Version[], field: Order, dir: "asc" | "desc") {
     result.push({ ...item, depth });
     for (const child of children.get(item.gen.id) ?? []) visit(child, depth + 1);
   };
-  for (const item of list) if (!item.gen.parent_gen_id) visit(item, 0);
+  const ids = new Set(versions.map(v => v.id));
+  for (const item of list) if (!item.gen.parent_gen_id || !ids.has(item.gen.parent_gen_id)) visit(item, 0);
   for (const item of list) visit(item, 0);
   return result;
 }
@@ -128,7 +129,8 @@ export function EditHistoryPanel({ source, refresh, context, onCompare }: {
         {ordered(versions, field, dir).map(({ gen, number, depth }) => {
           const selected = picked.includes(gen.id);
           const parent = gen.parent_gen_id && numbers.get(gen.parent_gen_id);
-          const from = parent ? `v${parent}에서 고침` : gen.parent_hidden ? "이전 판을 볼 수 없음" : "";
+          const from = parent ? `v${parent}에서 고침` : gen.parent_hidden ? "이전 판을 볼 수 없음"
+            : history && gen.parent_gen_id ? "이전 판에서 고침" : "";
           const prompt = gen.display_prompt || gen.prompt;
           const thumb = thumbOf(gen, 512);
           return (
@@ -146,7 +148,7 @@ export function EditHistoryPanel({ source, refresh, context, onCompare }: {
                 <span className="pe-version-prompt" title={prompt}>{prompt}</span>
                 <small>{[from, modelDisplayName(gen.model, gen.params), formatGenerationDateTime(gen.created_at)].filter(Boolean).join(" · ")}</small>
               </button>
-              {(parent || gen.parent_hidden) && <button className="pe-edit-ref" type="button"
+              {from && <button className="pe-edit-ref" type="button"
                 onClick={() => setReference(gen.id)}>Edit Ref</button>}
             </div>
           );

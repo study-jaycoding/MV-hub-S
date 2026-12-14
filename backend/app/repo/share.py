@@ -963,6 +963,7 @@ def import_bundle_payload(
     # 계보 엣지 — 생성물 import 후에 넣는다. 양끝(parent·child)이 모두 서버에 실재할 때만(FK 보호,
     # 멱등). 공유된 조상끼리만 연결돼 팀원이 공유물 사이 계보를 본다(미공유 조상은 자동 생략).
     # 명령 경로에서는 항목 해시 바깥의 history 로 수정 표식을 바꿀 수 없다.
+    # shortcut: 자식을 먼저 공유하면 부모가 와도 일반 참조만 생기고, 자식을 다시 공유해야 표식이 붙는다.
     edits = {c: p for c, p in accepted.items() if isinstance(p, str) and p.strip()}
     blocked = set(blocked_ids)
     for e in bundle.get("history") or []:
@@ -971,10 +972,10 @@ def import_bundle_payload(
         p, c, rel = e.get("parent"), e.get("child"), e.get("relation") or "derived"
         if not isinstance(p, str) or not isinstance(c, str) or not p or not c or p == c:
             continue
-        if e.get("is_edit") == 1:
-            if rel == "reference" and not command_handler and c in accepted and not accepted[c]:
-                edits.setdefault(c, p)
-            continue
+        if (e.get("is_edit") == 1 and rel == "reference" and not command_handler
+                and c in accepted and not accepted[c]):
+            edits.setdefault(c, p)
+        # 일반 줄을 먼저 보존하고, 아래에서 승인된 수정만 같은 줄의 표식을 올린다.
         with get_connection() as conn:
             # 양끝을 실제 로컬 행 id 로 해석(id OR job_id) — sync 서버처럼 id≠job_id 인 행이어도
             # 엣지가 누락되지 않게. 둘 다 실재할 때만 넣는다(FK 보호, 멱등).

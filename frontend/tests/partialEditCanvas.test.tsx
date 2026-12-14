@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { AppOverlays } from "../src/components/app/AppOverlays";
 import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -192,10 +194,13 @@ function makeCanvas() {
 }
 
 function mockDrawing() {
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
-    save: noop, restore: noop, clearRect: noop, beginPath: noop, arc: noop, fill: noop, drawImage: noop,
-    getImageData: () => ({ data: [0, 0, 0, 255] }),
-  } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
+    return {
+      canvas: this, stroke: noop, strokeRect: noop, setLineDash: noop, fillText: noop,
+      save: noop, restore: noop, clearRect: noop, beginPath: noop, arc: noop, fill: noop, drawImage: noop,
+      getImageData: () => ({ data: [0, 0, 0, 255] }),
+    } as unknown as CanvasRenderingContext2D;
+  });
   vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => cb(new Blob(["png"])));
   vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 500, height: 500 } as DOMRect);
   Element.prototype.setPointerCapture = noop;
@@ -238,6 +243,27 @@ it("크게 보기 → 수정 → 보낼 때 연결된 SET을 캡처와 본문에
   expect(queued).toHaveBeenCalledTimes(1);
   expect(el('[aria-label="수정 지시"]').textContent).toBe("색 수정");
   expect(api.prepareCreate).not.toHaveBeenCalled();
+});
+
+it("이미지 영역 수정은 모델 안내를 유지하고 기록에는 영역 작업과 전체 지시만 보낸다", async () => {
+  const { ops } = makeCanvas();
+  await open(ops);
+  await click('.pe-dock [aria-label="영역"]');
+  for (const type of ["pointerdown", "pointermove", "pointerup"]) act(() => {
+    const pos = type === "pointerdown" ? 100 : 180;
+    el(".partial-edit-stagebox canvas").dispatchEvent(Object.assign(
+      new MouseEvent(type, { bubbles: true, clientX: pos, clientY: pos }), { pointerId: 1 }));
+  });
+  const input = el('[aria-label="영역 지시"]');
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "문을 파랗게");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click('[aria-label="작업 추가"]');
+  await generate();
+  const intro = "그림의 빨간 점선 상자와 번호는 위치 표시다. 표시한 상자 안만 아래처럼 고치고, 상자·번호는 결과에 그리지 마라.";
+  const display = "1번 상자: 문을 파랗게\n색 수정";
+  expect(vi.mocked(ops.submit).mock.calls[0][1]).toMatchObject({ prompt: intro + "\n" + display, display_prompt: display });
 });
 
 it("라이브러리 SET이 없으면 원본 폴더 유지, 접수 불명 → 확인 실패 → 같은 자리 표·같은 본문으로만 확인", async () => {
@@ -350,13 +376,18 @@ it("관련 진행 알림과 재연결만 기록을 다시 읽고 창을 닫으�
   expect(api.editHistory).toHaveBeenCalledTimes(3);
 });
 
-it("비교 중에는 수정 키가 쉬고 Esc 한 번에 비교만 닫혀 그린 획과 지시가 남는다", async () => {
+it("수정 창 위 비교와 참고 그림이 차례로 쌓이고 Esc로 한 창씩 닫혀 그린 획과 지시가 남는다", async () => {
   mockDrawing();
-  const child = { ...gen, id: "child", parent_gen_id: gen.id };
+  const css = readFileSync(new NodeURL("../src/styles/partial-edit.css", import.meta.url), "utf8");
+  const child: Generation = { ...gen, id: "child", parent_gen_id: gen.id, references: [
+    { id: "ref", type: "image", file_path: "/ref.png", thumbnail_path: null, source: null,
+      role: "@Image1", source_url: null, cached: true },
+  ] };
   vi.mocked(api.editHistory).mockResolvedValue({ focus_id: gen.id, versions: [gen, child], truncated: false, local_source: true });
   function Windows() {
     const [compareGens, compare] = useState<Generation[] | null>(null);
     return <>
+      <style>{css}</style>
       <AppOverlays {...{ compareGens, compareFromEdit: true, onCompareClose: () => compare(null) } as Parameters<typeof AppOverlays>[0]} />
       <PartialEditHost workspace={workspace} onQueued={queued} onCompare={compare} />
     </>;
@@ -373,6 +404,7 @@ it("비교 중에는 수정 키가 쉬고 Esc 한 번에 비교만 닫혀 그린
   await click('[aria-label="v1 선택"]');
   await click('[aria-label="v2 선택"]');
   await click(".pe-history .cmp-open-btn");
+  await act(async () => { await vi.dynamicImportSettled(); });
   expect(el(".pe-comparison .cmp-modal")).toBeTruthy();
   const key = (key: string, ctrlKey = false) => act(() => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true }));
@@ -380,6 +412,15 @@ it("비교 중에는 수정 키가 쉬고 Esc 한 번에 비교만 닫혀 그린
   key("z", true);
   key("m");
   expect(el('.pe-dock [aria-label="영역"]').getAttribute("aria-pressed")).toBe("false");
+  await click(".pe-comparison .cmp-ref-btn");
+  const lightbox = el(".pe-comparison .cmp-srcbox");
+  expect(lightbox).toBeTruthy();
+  const modalZ = Number(getComputedStyle(el(".pe-comparison .cmp-modal")).zIndex);
+  expect(modalZ).toBe(1211);
+  expect(Number(getComputedStyle(lightbox).zIndex)).toBeGreaterThan(modalZ);
+  key("Escape");
+  expect(el(".cmp-srcbox")).toBeNull();
+  expect(el(".cmp-modal")).toBeTruthy();
   key("Escape");
   expect(el(".cmp-modal")).toBeNull();
   expect(el('[aria-label="수정 지시"]').textContent).toBe("그대로");

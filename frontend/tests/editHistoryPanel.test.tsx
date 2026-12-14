@@ -93,6 +93,16 @@ it("진행·실패·미디어 없는 판은 고를 수 없고, 누락 보정은 
   expect(api.editHistory).toHaveBeenCalledTimes(2);
 });
 
+it("목록에서 잘린 부모는 이전 판으로 표시하고 권한으로 숨긴 부모와 구분한다", async () => {
+  vi.mocked(api.editHistory).mockResolvedValueOnce({ ...data, truncated: true, versions: [
+    gen("b", "outside"), { ...gen("c"), parent_hidden: true },
+  ] });
+  await render();
+  expect(el('[aria-label="v1 선택"]').textContent).toContain("이전 판에서 고침");
+  expect(el('[aria-label="v2 선택"]').textContent).toContain("이전 판을 볼 수 없음");
+  expect(host.querySelectorAll(".pe-edit-ref")).toHaveLength(2);
+});
+
 it("서버 원본 안내와 한 판 안내, 계정 전환 뒤 늦게 온 응답 무시", async () => {
   vi.mocked(api.editHistory).mockResolvedValueOnce({ ...data, local_source: false, versions: [versions[1]] });
   await render();
@@ -103,5 +113,10 @@ it("서버 원본 안내와 한 판 안내, 계정 전환 뒤 늦게 온 응답 
   act(() => dispatchAppEvent(APP_EVENTS.editHistoryChanged));
   invalidateOperationContext();
   await act(async () => resolve(data));
+  // 같은 계정의 새 세션으로 돌아와 다음 조회가 끝나기 전, 화면 가드 뒤에 남은 상태를 확인한다.
+  vi.mocked(api.editHistory).mockReturnValueOnce(new Promise(() => {}));
+  await render();
+  expect(api.editHistory).toHaveBeenCalledTimes(3);
+  expect(host.textContent).toContain("이 PC에 원본이 없어");
   expect(host.textContent).not.toContain("지시 d");
 });

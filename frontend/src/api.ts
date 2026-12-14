@@ -451,12 +451,12 @@ export const api = {
   // 캔버스 카드용 일괄 조회 — 생성물 상태와 직접 레퍼런스 부모를 한 요청으로 받는다.
   getGenerationsBatch,
 
-  // 한 결과물의 가계(재료⬆/파생⬇/사용처/형제) — 레시피 씬('어떻게 만들었나' 노드) 구성용
   editHistory: async (id: string): Promise<EditHistory> => {
     const isCurrent = captureShareRead();
     const history = await jsonFetch<EditHistory>(`/api/generations/${pathPart(id)}/edit-history`);
     return { ...history, versions: history.versions.map(g => normalizeGeneration(g, isCurrent)) };
   },
+  // 한 결과물의 가계(재료⬆/파생⬇/사용처/형제) — 레시피 씬('어떻게 만들었나' 노드) 구성용
   history: (id: string) => historyFetch(`/api/generations/${pathPart(id)}/history`),
 
   // 연결된 가계 전체 그래프(노드+엣지+루트) — 구성탭 히스토리 트리용

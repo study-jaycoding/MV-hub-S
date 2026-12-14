@@ -827,13 +827,17 @@ export function PartialEditModal({
     }
     if (!mountedRef.current) return;
     if (!isOperationContextCurrent(operation) || !stillOpen()) { setSubmitting(false); return; }
+    // 영상 모델에는 프레임 시각을, 영역 수정 모델에는 상자 안내를 함께 보낸다.
+    const modelPrompt = isVideo
+      ? `${prompt.trim()}\n${frameNote(refBits.map((ref) => ref.timeSec), extraRefs.length > 0)}`
+      : regionPrompt(ops, prompt, extract);
+    // 영역 작업·추출 때만 regionPrompt가 붙인 첫 안내 줄을 표시 글에서 뺀다.
+    const displayPrompt = isVideo ? prompt.trim()
+      : extract || ops.length ? modelPrompt.slice(modelPrompt.indexOf("\n") + 1) : undefined;
     const body: GenerationCreateBody = uncertain ?? {
       edit_source_gen_id: gen.id,
-      ...(isVideo ? { display_prompt: prompt.trim() } : {}),
-      // 영상 편집 모델은 그림이 몇 초 장면인지 받는 칸이 없다 — 글로 알려 주고, 표시가 결과에 그려지지 않게 한다(10-28 시험과 같은 안내).
-      prompt: isVideo
-        ? `${prompt.trim()}\n${frameNote(refBits.map((ref) => ref.timeSec), extraRefs.length > 0)}`
-        : regionPrompt(ops, prompt, extract),
+      ...(displayPrompt !== undefined ? { display_prompt: displayPrompt } : {}),
+      prompt: modelPrompt,
       model: m.model,
       params: extract ? { ...editParams, background: "transparent", output_format: "png" } : editParams,
       ...dest,
