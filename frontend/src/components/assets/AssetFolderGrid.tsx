@@ -33,7 +33,8 @@ export interface AssetFolderGridProps {
   onOpenTab: (path: string) => void;
   onPreview: (file: AssetNode) => void;
   onIn?: (path: string) => void; // I = 고른 폴더 카드 안으로(Jay 12-04 시안 ⑱ — 파일 카드의 I 는 아무 일 없음)
-  onOpenWindow?: (folder: string, here: string | null) => void; // 우클릭 = 그 폴더 창(파일이면 그 파일의 폴더 + '방금 누른 카드')
+  onOpenWindow?: (folder: string, here: string | null) => void; // 폴더 카드 우클릭 = 그 폴더 창
+  onFileMenu?: (file: AssetNode, x: number, y: number) => void; // 파일 카드(더 들어갈 곳 없음) 우클릭 = 메뉴(Jay 12-14 시안 deepest_menu_v1)
   herePath?: string | null; // 폴더 창 안 — 창을 연 파일 카드의 '방금 누른 카드' 표
 }
 
@@ -44,8 +45,6 @@ export interface AssetFolderSelection {
   onGridKeyDown: (e: ReactKeyboardEvent) => void;
   onCardMenu: (e: ReactMouseEvent) => void;
 }
-
-const parentDir = (path: string) => path.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
 
 // 폴더가 많으면 먼 카드의 썸네일은 가까워질 때 붙인다 — 폴더 300개를 열 때 멈춤의 70~80% 가 썸네일 부품(카드마다 표지 + 띠)을 만드는
 //  비용이었다(2026-11-10 실측, 설계 docs/status/격자지연_폴더카드_가상목록_설계_2026-11-10.md v3.1 · Codex 합의). 카드 DOM 은 그대로라
@@ -191,14 +190,18 @@ export function AssetFolderGrid(props: AssetFolderGridProps) {
       props.onIn(items[at].path);
     }
   };
+  // 우클릭 — 더 들어갈 곳(폴더)이 있으면 그 폴더 창, 없으면(파일 카드) 메뉴(Jay 12-14 시안 deepest_menu_v1)
   const onCardMenu = (event: ReactMouseEvent) => {
-    const card = props.onOpenWindow && !isTypingTarget(event.target) ? (event.target as Element).closest?.<HTMLElement>("[data-folder-path], [data-file-path]") : null;
+    const card = !isTypingTarget(event.target) ? (event.target as Element).closest?.<HTMLElement>("[data-folder-path], [data-file-path]") : null;
     if (!card || !event.currentTarget.contains(card)) return;
-    event.preventDefault();
     const folder = card.getAttribute("data-folder-path");
     const path = folder ?? card.getAttribute("data-file-path") ?? "";
+    const file = folder ? undefined : directFiles.find((f) => f.path === path);
+    if (folder ? !props.onOpenWindow : !(file && props.onFileMenu)) return;
+    event.preventDefault();
     setSelected(path);
-    props.onOpenWindow?.(folder ?? parentDir(path), folder ? null : path);
+    if (folder) props.onOpenWindow?.(folder, null);
+    else if (file) props.onFileMenu?.(file, event.clientX, event.clientY);
   };
   useLooseKeys(scrollRef, onGridKey, (e) => e.key !== "Backspace"); // Backspace 는 어셋 창의 '상위 폴더로' 처리 몫(AssetsView)
   const onGridKeyDown = (e: ReactKeyboardEvent) => onGridKey(e.nativeEvent);

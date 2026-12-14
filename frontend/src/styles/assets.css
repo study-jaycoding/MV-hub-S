@@ -1209,6 +1209,11 @@
 .preview-menu-item kbd { margin-left: auto; padding-left: 18px; font: inherit; font-size: 11px; color: var(--muted); }
 .preview-menu-item:hover, .preview-menu-item:focus-visible { background: rgba(255,255,255,0.08); outline: none; }
 .preview-menu-item:hover svg, .preview-menu-item:focus-visible svg { color: var(--accent, #c8ef40); }
+/* 더 들어갈 곳이 없는 카드의 우클릭 메뉴(components/common/CardMenu) — 다빈치 줄은 구분선 뒤 주황 ◆(Jay 12-14 시안 deepest_menu_v1) */
+.card-menu .card-menu-resolve { position: relative; margin-top: 7px; font-weight: 700; }
+.card-menu .card-menu-resolve::before { content: ""; position: absolute; left: 2px; right: 2px; top: -5px; border-top: 1px solid var(--border); }
+.card-menu .card-menu-resolve, .card-menu .card-menu-resolve svg, .card-menu .card-menu-resolve:hover svg { color: #ff8a3d; }
+.card-menu .preview-menu-item[aria-disabled="true"] { opacity: .45; cursor: default; }
 
 /* ── 토스트 ── */
 .toast {
