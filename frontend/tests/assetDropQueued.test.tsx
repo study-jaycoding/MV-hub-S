@@ -73,6 +73,7 @@ it("queued는 완료로 알리지 않고 ready 확인 뒤 한 번 새로고침�
   await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
   expect(imported).toHaveBeenCalledTimes(2);
   expect(mocks.flash).toHaveBeenLastCalledWith("보관했어요");
+  expect(mocks.status).toHaveBeenCalledWith("full");
   const count = mocks.status.mock.calls.length;
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
   expect(mocks.status.mock.calls.length).toBe(count);

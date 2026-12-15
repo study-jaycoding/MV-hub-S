@@ -30,7 +30,8 @@ import {
 } from "./assetUrls";
 import { authFormHeaders, jsonBody, jsonFetch, throwHttpError } from "./http";
 import { pathPart, withQuery } from "./url";
-import { getAccountNamespace } from "./accountScope";
+import { captureOperationContext } from "../app/operationContext";
+import { getConnectionKey, getAccountNamespace } from "./accountScope";
 import { EXPECT_ACCOUNT_HEADER } from "./hubFeatures";
 import type { AssetImportTarget, AssetReferenceIdentity, AssetSyncReceipt } from "../shared/contracts/assets";
 import type { AssetDestinationRow, AssetDestinationSelection, AssetDestinationTarget, AssetDestinationResult, AssetDestinationWorker } from "../shared/contracts/assets";
@@ -242,6 +243,28 @@ function workspaceQuery(workspaceId?: string): string {
   return id ? `?workspace_id=${encodeURIComponent(id)}` : "";
 }
 
+let mutationRevision = 0;
+const statusRequests = new Map<string, Promise<AssetSyncStatus>>();
+
+function assetSyncStatus(view: "full" | "items" = "full"): Promise<AssetSyncStatus> {
+  const op = captureOperationContext({ scope: "unknown", id: null, name: null });
+  // 이 API는 프로젝트를 지정하지 않고 계정 전체를 읽는다.
+  const key = JSON.stringify([op.accountNamespace, getConnectionKey(), op.sessionEpoch, op.authority,
+    op.serverOrigin, null, view, mutationRevision]);
+  const current = statusRequests.get(key);
+  if (current) return current;
+  const request = jsonFetch<AssetSyncStatus>("/api/local-asset-sync/status?view=" + view).finally(() => {
+    if (statusRequests.get(key) === request) statusRequests.delete(key);
+  });
+  statusRequests.set(key, request);
+  return request;
+}
+
+function assetChanged<T>(result: T): T {
+  mutationRevision++;
+  return result;
+}
+
 export const assetsApi = {
   // Assets(구성) 패널
   assetProjects: (workspaceId?: string) =>
@@ -358,13 +381,14 @@ export const assetsApi = {
       headers: authFormHeaders(),
     });
     if (!res.ok) await throwHttpError(res, "/api/assets/upload");
+    mutationRevision++;
     return res.json() as Promise<AssetUploadResult>;
   },
   importAssetGenerations: (project: string, dir: string, generationIds: string[]) =>
     jsonFetch<AssetUploadResult>("/api/assets/import-generations", {
       method: "POST", headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
       body: jsonBody({ project, dir, generation_ids: generationIds }),
-    }),
+    }).then(assetChanged),
 
   // 붙여넣은 그림·부분수정 결과를 **그 프로젝트 폴더**의 imports 에 저장 → 레퍼런스용 asset 정보 반환.
   // (2026-09-28: 전엔 이 PC 안 captures 폴더라 씬을 남에게 주면 빈칸이었다.)
@@ -379,6 +403,7 @@ export const assetsApi = {
       headers: authFormHeaders(),
     });
     if (!res.ok) await throwHttpError(res, "/api/assets/capture", "캡쳐 업로드 실패");
+    mutationRevision++;
     return res.json() as Promise<ImportedAsset>;
   },
 
@@ -402,6 +427,7 @@ export const assetsApi = {
       headers: authFormHeaders(),
     });
     if (!res.ok) await throwHttpError(res, "/api/assets/reference-import");
+    mutationRevision++;
     return res.json() as Promise<{
       // sha256·bytes = 나중에 원본이 옮겨져도 내용으로 다시 찾기 위한 지문(씬 레퍼런스에 함께 보관).
       saved: ImportedAsset[];
@@ -409,18 +435,18 @@ export const assetsApi = {
     }>;
   },
 
-  assetSyncStatus: () => jsonFetch<AssetSyncStatus>("/api/local-asset-sync/status"),
+  assetSyncStatus,
   controlAssetDestinations: (action: "approve" | "retarget" | "remove", context: string, items: AssetDestinationSelection[], target?: AssetDestinationTarget) =>
     jsonFetch<AssetDestinationResult>(`/api/local-asset-sync/destinations/${action}`, {
       method: "POST", headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() }, body: jsonBody({ context, items, ...target }),
-    }),
-  retryAssetSync: () => jsonFetch<AssetSyncStatus>("/api/local-asset-sync/retry", { method: "POST" }),
+    }).then(assetChanged),
+  retryAssetSync: () => jsonFetch<AssetSyncStatus>("/api/local-asset-sync/retry", { method: "POST" }).then(assetChanged),
   registerAssetReference: (file_path: string, target: AssetImportTarget, expected_asset_content_id?: string) =>
     jsonFetch<ImportedAsset>("/api/local-asset-sync/register", {
       method: "POST", body: jsonBody({ file_path, ...target, expected_asset_content_id }),
-    }),
+    }).then(assetChanged),
   resolveManagedAssets: (asset_content_ids: string[], project_id: string, previous_location_ids?: Record<string, string[]>) =>
-    jsonFetch<{ items: AssetSyncReceipt[] }>("/api/local-asset-sync/resolve", {
+    jsonFetch<{ items: AssetSyncReceipt[] }>("/api/local-asset-sync/resolve?view=items", {
       method: "POST", body: jsonBody({ asset_content_ids, project_id, previous_location_ids }),
     }),
 

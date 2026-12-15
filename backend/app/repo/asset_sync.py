@@ -88,12 +88,30 @@ def settle(conn, row, *, receipt=None, error=None):
     return result.rowcount == 1
 
 
-def status_rows(conn, owner_uid, project_id=None):
-    rows = conn.execute('SELECT o.*,l.original_file_path FROM asset_sync_outbox o JOIN asset_location l ON l.location_id=o.local_location_id WHERE o.owner_uid=?' + (' AND o.project_id=?' if project_id is not None else ''), (owner_uid,project_id) if project_id is not None else (owner_uid,)).fetchall()
-    return [{**{k:r[k] for k in ('asset_content_id','owner_uid','project_id','server_origin','state','storage_id','root_revision','original_file_path','last_error_code')},
-             **(json.loads(r['receipt_json']) if r['receipt_json'] else {}),
-             'state':r['state'],
-             'target_project_id':r['project_id'],'server_file_path':(json.loads(r['receipt_json']).get('file_path') if r['receipt_json'] else None)} for r in rows]
+def status_rows(conn, owner_uid, project_id=None, *, asset_content_ids=None):
+    sql = ('SELECT o.*,l.original_file_path FROM asset_sync_outbox o '
+           'JOIN asset_location l ON l.location_id=o.local_location_id WHERE o.owner_uid=?')
+    params = [owner_uid]
+    if project_id is not None:
+        sql += ' AND o.project_id=?'
+        params.append(project_id)
+    if asset_content_ids is None:
+        rows = conn.execute(sql, params)
+    else:
+        ids = list(dict.fromkeys(asset_content_ids))
+        rows = []
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            clause = ' AND o.asset_content_id IN (' + ','.join('?' for _ in batch) + ')'
+            rows.extend(conn.execute(sql + clause, params + batch))
+    items = []
+    for row in rows:
+        receipt = json.loads(row['receipt_json']) if row['receipt_json'] else {}
+        items.append({**{k: row[k] for k in ('asset_content_id', 'owner_uid', 'project_id', 'server_origin',
+                      'state', 'storage_id', 'root_revision', 'original_file_path', 'last_error_code')},
+                      **receipt, 'state': row['state'], 'target_project_id': row['project_id'],
+                      'server_file_path': receipt.get('file_path')})
+    return items
 
 
 def queue_moved_outputs(conn, generation_ids, project_id, destination=None):

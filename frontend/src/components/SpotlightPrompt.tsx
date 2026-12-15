@@ -17,7 +17,7 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 import { api } from "../api";
-import { APP_EVENTS, ASSET_CHANNEL_MESSAGES } from "../lib/appEvents";
+import { APP_EVENTS, ASSET_CHANNEL_MESSAGES, dispatchAppEvent, joinAssetSync, type AssetSyncDemand } from "../lib/appEvents";
 import { openAssetBroadcast } from "../lib/assetBroadcast";
 import {
   assetVersionsSnapshot,
@@ -115,7 +115,7 @@ import type {
 } from "../lib/canvasGenerationRecovery";
 import type { Generation, PreviewTarget, WorkspaceContext } from "../types";
 import { captureOperationContext, isOperationContextCurrent } from "../app/operationContext";
-import { assetIdentityForProject, isLiveProjectRef, promoteAssetReference, type AssetSyncReceipt } from "../shared/contracts/assets";
+import { assetRefFields, usableReceipt, indexAssetReceipts, referenceContentId, assetIdentityForProject, isLiveProjectRef, promoteAssetReference, type AssetSyncReceipt } from "../shared/contracts/assets";
 import type { OperationContext } from "../shared/contracts/generation";
 import { chunked } from "../lib/batching";
 
@@ -398,96 +398,115 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   const trayRefsRef = useRef(trayRefs);
   trayRefsRef.current = trayRefs;
   const registeringRefs = useRef(new Set<string>());
-  useCustomEvent(APP_EVENTS.assetSyncReady, async (event) => {
+  const demandFingerprint = useRef("");
+  const demandEpoch = useRef(0);
+  const promptReferences = () => {
+    // Library 편집 중에는 0.5초 늦게 저장되는 초안보다 현재 편집기가 우선이다.
+    const stored = bindingKeyRef.current === null ? null : readLibraryDraft(libraryDraftStoreKey);
+    return [...localTrayRefs, ...(editorRef.current ? serialize(editorRef.current).refs : []),
+      ...(stored?.trayRefs || []), ...(stored?.parts.flatMap(part => part?.t === "chip" ? [part.ref] : []) || [])]
+      .filter(ref => !!ref.target_project_id && !isLiveProjectRef(ref));
+  };
+  const reportDemand = (operation: OperationContext, fingerprint: string, pending: boolean, progress: boolean) =>
+    dispatchAppEvent<AssetSyncDemand>(APP_EVENTS.assetSyncDemand, { source: "prompt", operation, fingerprint, pending, progress });
+  useCustomEvent(APP_EVENTS.assetSyncReady, (event) => {
     const detail = (event as CustomEvent<{ receipts: AssetSyncReceipt[]; items: AssetSyncReceipt[]; operation: OperationContext }>).detail;
-    if (!detail || !isOperationContextCurrent(detail.operation)) return;
-    const receipts = [...detail.receipts];
-    // 타 PC의 대기열·캔버스에는 없는 Library 전용 참조도 현재 루트를 검증받는다.
-    const stored = readLibraryDraft(libraryDraftStoreKey);
-    const references = [...localTrayRefs, ...(editorRef.current ? serialize(editorRef.current).refs : []),
-      ...(stored?.trayRefs || []), ...(stored?.parts.flatMap(part => part?.t === "chip" ? [part.ref] : []) || [])];
-    const byProject = new Map<string, Map<string, Set<string>>>();
-    for (const ref of references) {
-      if (!ref.asset_content_id || !ref.target_project_id || isLiveProjectRef(ref) || receipts.some(receipt =>
-        receipt.asset_content_id === ref.asset_content_id && receipt.project_id === ref.target_project_id
-        && (promoteAssetReference(ref, receipt) !== ref || ref.file_path === receipt.file_path))) continue;
-      let ids = byProject.get(ref.target_project_id);
-      if (!ids) byProject.set(ref.target_project_id, ids = new Map());
-      let previous = ids.get(ref.asset_content_id);
-      if (!previous) ids.set(ref.asset_content_id, previous = new Set());
-      if (ref.server_location) previous.add(ref.server_location.location_id);
-    }
-    for (const [project, ids] of byProject) for (const batch of chunked([...ids.keys()])) {
-      if (!isOperationContextCurrent(detail.operation)) return;
-      const previous = Object.fromEntries(batch.filter(cid => ids.get(cid)!.size).map(cid => [cid, [...ids.get(cid)!]]));
-      try {
-        const resolved = await api.resolveManagedAssets(batch, project, previous);
-        if (!isOperationContextCurrent(detail.operation)) return;
-        receipts.push(...resolved.items.filter(receipt => receipt.state === "ready" && !!receipt.owner_uid && !!receipt.storage_id
-          && receipt.server_origin?.replace(/\/$/, "") === detail.operation.serverOrigin.replace(/\/$/, "")));
-      } catch { /* 서버가 끊겼으면 기존 참조를 유지하고 다음 상태 확인에서 다시 묻는다. */ }
-    }
-    if (!isOperationContextCurrent(detail.operation)) return;
-    const promote = <T extends ChipRef>(ref: T): T => receipts.reduce((next, receipt) => promoteAssetReference(next, receipt), ref);
-    setLocalTrayRefs(previous => {
-      if (!isOperationContextCurrent(detail.operation)) return previous;
-      const next = previous.map(promote);
-      return next.some((ref, index) => ref !== previous[index]) ? next : previous;
-    });
-    let changed = false;
-    for (const node of editorRef.current?.querySelectorAll<HTMLElement>(".inline-ref[data-ref]") || []) {
-      try {
-        const before = JSON.parse(node.dataset.ref!) as ChipRef;
-        const after = promote(before);
-        if (after !== before) { node.dataset.ref = JSON.stringify(after); changed = true; }
-      } catch { /* 손상된 칩은 기존 편집 복구 경로로 남긴다. */ }
-    }
-    if (changed) setPromptTick(tick => tick + 1);
-    if (bindingKeyRef.current !== null) {
-      const stored = readLibraryDraft(libraryDraftStoreKey);
-      if (stored) {
-        const draft = { parts: stored.parts.map(part => part.t === "chip" ? { ...part, ref: promote(part.ref) } : part),
-          trayRefs: stored.trayRefs.map(promote) };
-        if (JSON.stringify(draft) !== JSON.stringify(stored)) writeLibraryDraft(libraryDraftStoreKey, draft);
+    if (!detail || !isOperationContextCurrent(detail.operation) || libraryDraftStoreKey !== libraryDraftKey()) return;
+    const turn = demandEpoch.current;
+    const initial = demandFingerprint.current;
+    const references = promptReferences();
+    if (!references.length) return;
+    return joinAssetSync(detail.operation, async active => {
+      const current = () => active() && !document.hidden && turn === demandEpoch.current
+        && isOperationContextCurrent(detail.operation) && libraryDraftStoreKey === libraryDraftKey();
+      if (!current()) return;
+      const local = indexAssetReceipts(detail.items, detail.operation.serverOrigin);
+      const receipts = [...detail.receipts];
+      let indexed = indexAssetReceipts(receipts, detail.operation.serverOrigin);
+      // 타 PC의 대기열·캔버스에는 없는 Library 전용 참조도 현재 루트를 검증받는다.
+      const byProject = new Map<string, Map<string, Set<string>>>();
+      for (const ref of references) {
+        const cid = referenceContentId(ref);
+        if (!cid || !ref.target_project_id || isLiveProjectRef(ref) || indexed(ref).ready.some(receipt =>
+          usableReceipt(ref, receipt))) continue;
+        let ids = byProject.get(ref.target_project_id);
+        if (!ids) byProject.set(ref.target_project_id, ids = new Map());
+        let previous = ids.get(cid);
+        if (!previous) ids.set(cid, previous = new Set());
+        if (ref.server_location) previous.add(ref.server_location.location_id);
       }
-      const parts = draftParse(libraryDraftRef.current);
-      const promoted = parts.map(part => part.t === "chip" ? { ...part, ref: promote(part.ref) } : part);
-      if (JSON.stringify(parts) !== JSON.stringify(promoted)) libraryDraftRef.current = JSON.stringify(promoted);
-    }
-    const sources = [...localTrayRefs, ...(editorRef.current ? serialize(editorRef.current).refs : [])]
-      .filter(ref => !!ref.target_project_id && !isLiveProjectRef(ref) && (!ref.asset_content_id || (!ref.server_location
-        && !detail.items.some(item => item.asset_content_id === ref.asset_content_id && item.project_id === ref.target_project_id
-          && item.server_origin?.replace(/\/$/, "") === detail.operation.serverOrigin.replace(/\/$/, "")))));
-    const unique = new Map(sources.map(ref => [`${ref.target_project_id}\u0000${ref.file_path}`, ref]));
-    void (async () => {
-      for (const ref of unique.values()) {
-        if (!isOperationContextCurrent(detail.operation)) return;
-        const key = `${detail.operation.sessionEpoch}\u0000${ref.target_project_id}\u0000${ref.file_path}`;
+      for (const [project, ids] of byProject) for (const batch of chunked([...ids.keys()])) {
+        if (!current()) return;
+        const previous = Object.fromEntries(batch.filter(cid => ids.get(cid)!.size).map(cid => [cid, [...ids.get(cid)!]]));
+        try {
+          const resolved = await api.resolveManagedAssets(batch, project, previous);
+          if (!current()) return;
+          receipts.push(...resolved.items.filter(receipt => receipt.state === "ready" && !!receipt.owner_uid && !!receipt.storage_id
+            && receipt.server_origin?.replace(/\/$/, "") === detail.operation.serverOrigin.replace(/\/$/, "")));
+        } catch { /* 서버가 끊겼으면 기존 참조를 유지하고 다음 상태 확인에서 다시 묻는다. */ }
+      }
+      if (!current()) return;
+      indexed = indexAssetReceipts(receipts, detail.operation.serverOrigin);
+      const missing = references.filter(ref => !indexed(ref).ready.some(row => usableReceipt(ref, row)));
+      const sources = missing.filter(ref => !ref.asset_content_id || (!ref.server_location && !local(ref).all.length));
+      const keyOf = (ref: ChipRef) => JSON.stringify([ref.target_project_id, ref.file_path, referenceContentId(ref)]);
+      const unique = new Map(sources.map(ref => [keyOf(ref), ref]));
+      const registeredIds = new Map<string, string>();
+      for (const [id, ref] of unique) {
+        if (!current()) return;
+        if (initial !== demandFingerprint.current) break;
+        const key = detail.operation.sessionEpoch + "/" + id;
         if (registeringRefs.current.has(key)) continue;
         registeringRefs.current.add(key);
         try {
           const registered = await api.registerAssetReference(ref.file_path, { target_project_id: ref.target_project_id,
             target_workspace_id: detail.operation.workspaceId || undefined }, ref.asset_content_id);
-          if (!isOperationContextCurrent(detail.operation)) return;
-          if (!registered.asset_content_id) continue;
-          const attach = <T extends ChipRef>(candidate: T): T => candidate.file_path === ref.file_path
-            && candidate.target_project_id === ref.target_project_id && !candidate.asset_content_id
-            ? { ...candidate, asset_content_id: registered.asset_content_id } : candidate;
-          setLocalTrayRefs(previous => {
-            const next = previous.map(attach);
-            return next.some((item, index) => item !== previous[index]) ? next : previous;
-          });
-          let attached = false;
-          for (const node of editorRef.current?.querySelectorAll<HTMLElement>(".inline-ref[data-ref]") || []) {
-            const before = JSON.parse(node.dataset.ref!) as ChipRef;
-            const after = attach(before);
-            if (before !== after) { node.dataset.ref = JSON.stringify(after); attached = true; }
-          }
-          if (attached) setPromptTick(tick => tick + 1);
-        } catch { /* 로컬 파일은 그대로 쓰고 다음 보관 상태 확인에서 재시도한다. */ }
+          if (!current()) return;
+          if (!ref.asset_content_id && registered.asset_content_id
+            && (!referenceContentId(ref) || referenceContentId(ref) === registered.asset_content_id))
+            registeredIds.set(id, registered.asset_content_id);
+        } catch { /* 다음 확인에서 다시 등록한다. */ }
         finally { registeringRefs.current.delete(key); }
       }
-    })();
+      if (!current()) return;
+      const promote = <T extends ChipRef>(ref: T): T => {
+        if (isLiveProjectRef(ref)) return ref;
+        const id = registeredIds.get(keyOf(ref));
+        const next = id && !ref.asset_content_id ? { ...ref, asset_content_id: id } : ref;
+        return indexed(next).ready.reduce<T>((value, receipt) => promoteAssetReference(value, receipt), next);
+      };
+      setLocalTrayRefs(previous => {
+        if (!current()) return previous;
+        const next = previous.map(promote);
+        return next.some((ref, index) => ref !== previous[index]) ? next : previous;
+      });
+      let changed = false;
+      for (const node of editorRef.current?.querySelectorAll<HTMLElement>(".inline-ref[data-ref]") || []) {
+        try {
+          const before = JSON.parse(node.dataset.ref!) as ChipRef;
+          const after = promote(before);
+          if (after !== before) { node.dataset.ref = JSON.stringify(after); changed = true; }
+        } catch { /* 손상된 칩은 기존 편집 복구 경로로 남긴다. */ }
+      }
+      if (changed) setPromptTick(tick => tick + 1);
+      if (bindingKeyRef.current !== null) {
+        const stored = readLibraryDraft(libraryDraftStoreKey);
+        if (stored) {
+          const draft = { parts: stored.parts.map(part => part.t === "chip" ? { ...part, ref: promote(part.ref) } : part),
+            trayRefs: stored.trayRefs.map(promote) };
+          if (JSON.stringify(draft) !== JSON.stringify(stored)) {
+            writeLibraryDraft(libraryDraftStoreKey, draft);
+            setPromptTick(tick => tick + 1);
+          }
+        }
+        const parts = draftParse(libraryDraftRef.current);
+        const promoted = parts.map(part => part.t === "chip" ? { ...part, ref: promote(part.ref) } : part);
+        if (JSON.stringify(parts) !== JSON.stringify(promoted)) libraryDraftRef.current = JSON.stringify(promoted);
+      }
+      const transferring = references.some(ref => local(ref).all.some(row => ["queued", "uploading"].includes(row.state)));
+      if (initial === demandFingerprint.current) reportDemand(detail.operation, initial, !!missing.length || transferring,
+        transferring || references.some(ref => promote(ref) !== ref));
+    });
   });
   const promptAssetProjectsKey = useMemo(() => {
     const projects = new Set<string>();
@@ -858,6 +877,37 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
     pendingDraftRef.current = { key, draft, timer: setTimeout(flushLibraryDraft, 500) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [promptTick, localTrayRefs, bindingKey]);
+  useEffect(() => {
+    const announce = () => {
+      const op = captureOperationContext(workspace);
+      const refs = libraryDraftStoreKey === libraryDraftKey() ? promptReferences() : [];
+      const fingerprint = refs.length ? JSON.stringify([bindingKey, op.sessionEpoch, refs.map(assetRefFields)]) : "";
+      if (demandFingerprint.current === fingerprint) return;
+      demandFingerprint.current = fingerprint;
+      const turn = demandEpoch.current;
+      // 자식이 먼저 마운트돼도 부모의 예약기가 수요를 받게 한다.
+      queueMicrotask(() => {
+        if (turn === demandEpoch.current && fingerprint === demandFingerprint.current) reportDemand(op, fingerprint, !!fingerprint, false);
+      });
+    };
+    announce();
+    const scopeChanged = (event: Event) => {
+      if ((event as CustomEvent).detail === "scope" || event.type === APP_EVENTS.accountUpdated) announce();
+    };
+    window.addEventListener(APP_EVENTS.assetSyncWake, scopeChanged);
+    window.addEventListener(APP_EVENTS.accountUpdated, scopeChanged);
+    return () => {
+      window.removeEventListener(APP_EVENTS.assetSyncWake, scopeChanged);
+      window.removeEventListener(APP_EVENTS.accountUpdated, scopeChanged);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [promptTick, localTrayRefs, bindingKey, workspace.scope, workspace.id]);
+  useEffect(() => () => {
+    demandEpoch.current++;
+    if (demandFingerprint.current) reportDemand(captureOperationContext(workspace), "", false, false);
+    demandFingerprint.current = "";
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     window.addEventListener("pagehide", flushLibraryDraft);
     return () => {

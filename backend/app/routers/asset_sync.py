@@ -322,15 +322,26 @@ def location_info(location_id: str,request: Request):
 
 
 @local_router.get('/receipts')
+def local_receipts(request: Request, project_id: str | None = None):
+    return local_status(request, project_id)
+
+
 @local_router.get('/status')
-def local_status(request: Request,project_id: str | None=None):
+def local_status(request: Request, project_id: str | None = None, view: Literal['full', 'items'] = 'full'):
+    return _status(request, project_id, view)
+
+
+def _status(request, project_id, view, ids=None):
     from ..services import asset_destination, generation_asset_destinations
     with db.pinned_share_operation(capture_local_operation(request)):
         owner=_local_owner(request)
-        account_key=active_account.account_key() or ''
         with db.get_connection() as conn:
+            items = ledger.status_rows(conn, owner, project_id, asset_content_ids=ids)
+            if view == 'items':
+                return {'items': items}
+            account_key=active_account.account_key() or ''
             return {'context': asset_destination.context(owner), 'worker': sync.destination_worker_status(),
-                'items':ledger.status_rows(conn,owner,project_id),
+                'items':items,
                 'destinations': asset_destination.status(conn, owner),
                 'generation_destinations': generation_asset_destinations.status(conn, owner),
                 'summary': {**ledger.transfer_summary(conn,owner,account_key,_proxy.base_url()),
@@ -381,9 +392,8 @@ def destination_remove(body: DestinationControl, request: Request):
 
 
 @local_router.post('/resolve')
-def local_resolve(body: ResolveIn,request: Request):
-    data=local_status(request,body.project_id)
-    data['items']=[r for r in data['items'] if r['asset_content_id'] in body.asset_content_ids]
+def local_resolve(body: ResolveIn, request: Request, view: Literal['full', 'items'] = 'full'):
+    data = _status(request, body.project_id, view, body.asset_content_ids)
     ready={r['asset_content_id'] for r in data['items'] if r['state']=='ready' and r.get('server_origin')==_proxy.base_url()}
     missing=[cid for cid in body.asset_content_ids if cid not in ready or body.previous_location_ids.get(cid)]
     if missing and _proxy.proxying():

@@ -7,6 +7,7 @@ import type { Generation, Reference } from "../src/types";
 import { configureOperationContext, invalidateOperationContext } from "../src/app/operationContext";
 import { setAccountScope } from "../src/lib/accountScope";
 import { setApiPause } from "../src/lib/http";
+import { startAssetSyncSchedule } from "../src/lib/useSceneCoordination";
 import { syncSceneAssetReferences } from "../src/lib/sceneAssetRelink";
 import { listPersistedScenes, listScenes, saveScenes, type Scene, type SceneRef } from "../src/lib/scenes";
 import { loadSceneHistory, saveSceneHistory } from "../src/lib/sceneUndoStore";
@@ -123,7 +124,8 @@ it("닫힌 씬과 Undo·Redo까지 영속 전환하며 사용자의 프롬프트
   await settleSceneStoreForTest();
   const snap = { cards: before.cards, edges: before.edges, groups: [] };
   saveSceneHistory(before.id, { undo: [snap], redo: [snap], lastCommit: snap });
-  expect(await syncSceneAssetReferences()).toBe(true);
+  expect(await syncSceneAssetReferences()).toMatchObject({ saved: true, stale: false });
+  expect(calls.status).toHaveBeenCalledWith("items");
   expect(listPersistedScenes(null)[0].cards[0].refs![0].file_path).toBe(receipt.file_path);
   expect(listScenes(null)[0].cards[1].prompt).toBe("그대로 둘 글");
   expect(loadSceneHistory(before.id)?.undo[0].cards[0].refs![0].file_path).toBe(receipt.file_path);
@@ -131,7 +133,7 @@ it("닫힌 씬과 Undo·Redo까지 영속 전환하며 사용자의 프롬프트
   const moved = { ...receipt, root_revision: "root-2", location_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     file_path: "asset-sync:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", supersedes_location_id: receipt.location_id };
   calls.status.mockResolvedValue({ items: [moved] });
-  expect(await syncSceneAssetReferences()).toBe(true);
+  expect(await syncSceneAssetReferences()).toMatchObject({ saved: true, stale: false });
   expect(listPersistedScenes(null)[0].cards[0].refs![0].file_path).toBe(moved.file_path);
   expect(loadSceneHistory(before.id)?.undo[0].cards[0].refs![0].file_path).toBe(moved.file_path);
   expect(loadSceneHistory(before.id)?.redo[0].cards[0].refs![0].file_path).toBe(moved.file_path);
@@ -146,7 +148,7 @@ it("A→B→A 계정 왕복 중 끝난 이전 요청을 버린다", async () => 
   setAccountScope("B"); invalidateOperationContext();
   setAccountScope("A"); invalidateOperationContext();
   resolve({ items: [receipt] });
-  expect(await pending).toBe(false);
+  expect(await pending).toMatchObject({ saved: false, stale: true });
   expect(listScenes(null)[0].cards[0].refs![0].file_path).toBe(receipt.original_file_path);
 });
 
@@ -158,9 +160,9 @@ it("다른 PC에 전송 대기열이 없어도 이전 canonical 위치를 검증
   await settleSceneStoreForTest();
   const moved = { ...receipt, root_revision: "root-3", location_id: "cccccccccccccccccccccccccccccccc",
     file_path: "asset-sync:cccccccccccccccccccccccccccccccc", supersedes_location_id: receipt.location_id };
-  calls.status.mockResolvedValue({ items: [] });
+  calls.status.mockResolvedValue({ items: Object.freeze([]) });
   calls.resolve.mockResolvedValue({ items: [moved] });
-  expect(await syncSceneAssetReferences()).toBe(true);
+  expect(await syncSceneAssetReferences()).toMatchObject({ saved: true, stale: false });
   expect(calls.resolve).toHaveBeenCalledWith([receipt.asset_content_id], "p", { [receipt.asset_content_id]: [receipt.location_id] });
   expect(listPersistedScenes(null)[0].cards[0].refs![0].file_path).toBe(moved.file_path);
 });
@@ -172,7 +174,7 @@ it("현재는 삭제됐지만 Undo에만 남은 레퍼런스도 서버 보관본
   await settleSceneStoreForTest();
   saveSceneHistory(before.id, { undo: [{ cards: before.cards, edges: before.edges, groups: [] }], redo: [],
     lastCommit: { cards: current.cards, edges: current.edges, groups: [] } });
-  expect(await syncSceneAssetReferences()).toBe(true);
+  expect(await syncSceneAssetReferences()).toMatchObject({ saved: true, stale: false });
   expect(listPersistedScenes(null)[0].cards).toEqual([]);
   expect(loadSceneHistory(before.id)?.undo[0].cards[0].refs![0].file_path).toBe(receipt.file_path);
 });
@@ -186,7 +188,7 @@ it("쓰기 실패 때 완료로 정산하지 않고 다음 상태 확인으로 �
   failSceneStoreWritesForTest(false);
   await settleSceneStoreForTest();
   await first;
-  expect(await syncSceneAssetReferences()).toBe(true);
+  expect(await syncSceneAssetReferences()).toMatchObject({ saved: true, stale: false });
   expect(listPersistedScenes(null)[0].cards[0].refs![0].file_path).toBe(receipt.file_path);
 });
 
@@ -239,7 +241,7 @@ it("씬·Undo 의 프로젝트 원본 이미지는 등록·조회·승격하지 
   const snap = { cards: before.cards, edges: before.edges, groups: [] };
   saveSceneHistory(before.id, { undo: [snap], redo: [], lastCommit: snap });
   calls.register.mockResolvedValue({ asset_content_id: receipt.asset_content_id, sha256: sha, bytes: 10 });
-  expect(await syncSceneAssetReferences()).toBe(true);
+  expect(await syncSceneAssetReferences()).toMatchObject({ saved: true, stale: false });
   const refs = listPersistedScenes(null)[0].cards[0].refs!;
   expect(refs[0]).toMatchObject({ file_path: "asset:p|refs/hero.png", asset_content_id: receipt.asset_content_id });
   expect(refs[0].server_location).toBeUndefined();
@@ -282,4 +284,46 @@ it("생성 기록에서 꺼낸 재료는 원본 경로로 나오면 원본 추�
     expect(sceneRef.file_path).toBe(file_path);
     expect(isLiveProjectRef(sceneRef)).toBe(live);
   }
+});
+
+it("missed wake recovers queued → uploading → ready and later location changes from the safety check", async () => {
+  saveScenes(null, [scene("missed")]);
+  await settleSceneStoreForTest();
+  const moved = { ...receipt, root_revision: "root-2", location_id: "b".repeat(32),
+    file_path: "asset-sync:" + "b".repeat(32), supersedes_location_id: location };
+  calls.status.mockResolvedValueOnce({ items: [{ ...receipt, state: "queued" }] })
+    .mockResolvedValueOnce({ items: [{ ...receipt, state: "uploading" }] })
+    .mockResolvedValueOnce({ items: [receipt] }).mockResolvedValue({ items: [moved] });
+  vi.useFakeTimers();
+  const stop = startAssetSyncSchedule(() => ({}), () => false);
+  try {
+    await vi.advanceTimersByTimeAsync(10001);
+    await settleSceneStoreForTest();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls.status).toHaveBeenCalledTimes(3);
+    expect(listPersistedScenes(null)[0].cards[0].refs![0].file_path).toBe(receipt.file_path);
+    await vi.advanceTimersByTimeAsync(119990);
+    expect(calls.status).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(30);
+    await settleSceneStoreForTest();
+    expect(calls.status).toHaveBeenCalledTimes(4);
+    expect(listPersistedScenes(null)[0].cards[0].refs![0].file_path).toBe(moved.file_path);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
+
+it("registration actually attaches an ID before the second items read", async () => {
+  const before = scene("new");
+  before.cards[0].refs = [{ ...ref(), asset_content_id: undefined, content_sha: undefined }];
+  before.cards[1].refs = [];
+  saveScenes(null, [before]);
+  await settleSceneStoreForTest();
+  calls.status.mockResolvedValueOnce({ items: [] }).mockResolvedValue({ items: [{ ...receipt, state: "queued" }] });
+  calls.register.mockResolvedValue({ asset_content_id: receipt.asset_content_id, sha256: sha, bytes: 10 });
+  const result = await syncSceneAssetReferences();
+  expect(result).toMatchObject({ saved: true, progress: true, pendingRegistration: 0, pendingResolve: 1, transferring: 1 });
+  expect(calls.status.mock.calls).toEqual([["items"], ["items"]]);
+  expect(listPersistedScenes(null)[0].cards[0].refs![0].asset_content_id).toBe(receipt.asset_content_id);
 });

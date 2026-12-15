@@ -93,3 +93,33 @@ it("씬 카드에 묶인 동안 저장된 Library 초안도 원본 이미지는 
   expect(saved.parts.filter((part) => part.t === "chip").map((part) => part.ref!.file_path))
     .toEqual(["asset:p|refs/side.png", `asset-sync:${"d".repeat(32)}`]);
 });
+
+it("reports pending tray registration, attaches the new ID and clears demand on unmount", async () => {
+  const { libraryDraftKey } = await import("../src/lib/libraryPromptDraft");
+  const { APP_EVENTS } = await import("../src/lib/appEvents");
+  const { configureOperationContext } = await import("../src/app/operationContext");
+  configureOperationContext({ key: "live-sync", serverOrigin: origin, authority: "local", ready: true });
+  localStorage.setItem(libraryDraftKey(), JSON.stringify({ v: 1, parts: [{ t: "text", v: "draft" }],
+    trayRefs: [{ ...capture, asset_content_id: undefined }] }));
+  const reports: { pending: boolean; fingerprint: string }[] = [];
+  const listen = (event: Event) => reports.push((event as CustomEvent).detail);
+  window.addEventListener(APP_EVENTS.assetSyncDemand, listen);
+  try {
+    view = await mountPrompt();
+    await sendSync([]);
+    expect(reports.at(-1)?.pending).toBe(true);
+    const previous = reports.at(-1)?.fingerprint;
+    boundary.api.registerAssetReference.mockResolvedValue({ asset_content_id: capture.asset_content_id });
+    await sendSync([]);
+    expect(reports.at(-1)?.fingerprint).not.toBe(previous);
+    expect(reports.at(-1)?.fingerprint).toContain(capture.asset_content_id);
+    await sendSync(receipts);
+    await sendSync(receipts);
+    expect(reports.at(-1)?.pending).toBe(false);
+    view.dispose();
+    view = undefined;
+    expect(reports.at(-1)?.fingerprint).toBe("");
+  } finally {
+    window.removeEventListener(APP_EVENTS.assetSyncDemand, listen);
+  }
+});

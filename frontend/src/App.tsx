@@ -135,7 +135,7 @@ import { seedPending } from "./lib/sceneRecentDoneStore";
 import { useHistoryBoardState } from "./lib/useHistoryBoardState";
 import { usePromptDock } from "./lib/usePromptDock";
 import { usePromptCreatedActions } from "./lib/usePromptCreatedActions";
-import { APP_EVENTS } from "./lib/appEvents";
+import { APP_EVENTS, dispatchAppEvent } from "./lib/appEvents";
 import { useCustomEvent } from "./lib/useCustomEvent";
 import {
   resolveSceneForGeneration,
@@ -258,7 +258,10 @@ export default function App() {
   }, []);
   // 별도 키로 영속화 — 관리/에셋 창이 이 키(storage 이벤트)로 같은 범위를 따라간다.
   useEffect(() => {
+    const before = loadStoredWorkspaceContext();
     saveStoredWorkspaceContext(workspaceContext);
+    if (before?.scope !== workspaceContext.scope || before?.id !== workspaceContext.id)
+      dispatchAppEvent(APP_EVENTS.assetSyncWake, "workspace");
   }, [workspaceContext]);
   // 다른 메인 탭이 전환하면 이 탭도 따라간다 — 안 따라가면 이 탭의 생성이 옛 컨텍스트로 스탬프된다.
   useEffect(() => {
@@ -595,6 +598,7 @@ export default function App() {
     configureOperationContext({ key: libraryAuthKey, ready: authReady && !apiPause && (!hubAccount?.email || getAccountNamespace() === `acct:${hubAccount.email}`),
       serverOrigin: sharedSrv?.url || window.location.origin,
       authority: authConfig?.auth_enabled ? "team" : "local" });
+    dispatchAppEvent(APP_EVENTS.assetSyncWake, "scope");
     return watchOperationContext();
   }, [libraryAuthKey, authReady, apiPause, sharedSrv?.url, authConfig?.auth_enabled]);
   useMcpCanvasTasks({ authReady, authKey: libraryAuthKey, workspace: workspaceContext, flushScenePending, refreshSceneById });

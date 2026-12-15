@@ -16,6 +16,7 @@ let root: ReturnType<typeof createRoot>;
 async function show(summary: object | undefined) {
   status.mockResolvedValue({ items: [], summary });
   await act(async () => { root.render(<AssetTransferLine />); });
+  expect(status).toHaveBeenCalledWith("full");
 }
 
 beforeEach(() => {

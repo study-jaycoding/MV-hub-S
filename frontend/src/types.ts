@@ -677,6 +677,7 @@ export interface ProgressMessage {
     | "scene_writer_changed"
     | "queued"
     | "progress"
+    | "asset_sync_changed"
     | "synced"
     | "assets_changed"
     | "manage_changed"

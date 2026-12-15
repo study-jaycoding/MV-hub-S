@@ -33,7 +33,7 @@ def test_generation_copy_does_not_block_transfer_or_verify(monkeypatch):
             await release.wait()
             return False
 
-        def transfer():
+        def transfer(changed):
             transfers.append(True)
             return False
 
@@ -41,7 +41,7 @@ def test_generation_copy_does_not_block_transfer_or_verify(monkeypatch):
         monkeypatch.setattr(sync.config, 'READ_ONLY', False)
         monkeypatch.setattr(sync.config, 'AUTH_ENABLED', False)
         monkeypatch.setattr(sync, 'process_one', transfer)
-        monkeypatch.setattr(sync, 'verify_one', lambda: loop.call_soon_threadsafe(verified.set))
+        monkeypatch.setattr(sync, 'verify_one', lambda changed: loop.call_soon_threadsafe(verified.set))
         monkeypatch.setattr(asset_destination, 'process_one', lambda: False)
         monkeypatch.setattr(asset_backfill, 'tick', lambda: None)
         monkeypatch.setattr(generation_asset_destinations, 'process_one', copy)
@@ -590,7 +590,8 @@ def test_worker_queues_local_first_and_settles_only_verified_server_receipt(stor
         return sync.accept_upload(ticket['token'],'user_a',Path(row['path']),row['sha256'],row['bytes'])
     monkeypatch.setattr(sync,'_json_call',call)
     monkeypatch.setattr(sync,'_upload',transfer)
-    assert sync.process_one()
+    changed = []
+    assert sync.process_one(changed) and changed == [True]
     rows=ledger.status_rows(conn,'user_a')
     assert rows[0]['state']=='ready' and rows[0]['server_file_path'].startswith('asset-sync:')
     assert rows[0]['server_origin']==origin
@@ -609,7 +610,8 @@ def test_worker_rejects_wrong_owner_ack_and_does_not_publish_ready(storage,monke
     monkeypatch.setattr(sync.shared_connection,'token',lambda:'test-only-token')
     sync.register_local(source,'asset:captures|one.png',hashlib.sha256(PNG).hexdigest(),len(PNG),'image','user_a','p')
     monkeypatch.setattr(sync,'_json_call',lambda *args:{'owner_uid':'someone_else','state':'ready'})
-    assert sync.process_one()
+    changed = []
+    assert sync.process_one(changed) and not changed
     row=ledger.status_rows(conn,'user_a')[0]
     assert row['state']=='retrying' and row['server_file_path'] is None
     assert row['last_error_code']=='asset_receipt_mismatch'
@@ -1167,3 +1169,82 @@ def test_upload_always_four_seconds_late_true_eventually_copies(storage, monkeyp
     assert conn.execute('SELECT state FROM asset_destination_outbox').fetchone()[0] == 'ready'
     assert len(calls) == 1
     assert (base / 'assets/selected/original.png').read_bytes() == PNG
+
+
+def test_status_rows_limit_and_scope(storage):
+    conn, base = storage
+    conn.execute("BEGIN")
+    def register(i, owner="user_a", project="p"):
+        return ledger.register_local(conn, path=base / str(i), file_path=str(i), digest=f"{i:064x}",
+            size=1, media_type="image", owner_uid=owner, project_id=project)["asset_content_id"]
+    ids = [register(i) for i in range(501)]
+    register(0, "user_b")
+    register(0, project="q")
+    conn.execute("UPDATE asset_sync_outbox SET receipt_json=?", ('{"state":"ready","file_path":"old"}',))
+    assert len(ledger.status_rows(conn, "user_a")) == 502
+    for n in (0, 1, 500, 501):
+        queries = []
+        conn.set_trace_callback(queries.append)
+        rows = ledger.status_rows(conn, "user_a", "p", asset_content_ids=ids[:n] * 2)
+        assert len(queries) == (n + 499) // 500
+        assert sorted(r["asset_content_id"] for r in rows) == ids[:n]
+        assert all(r["state"] == "queued" and r["server_file_path"] == "old" for r in rows)
+
+
+def test_items_views_skip_all_summaries(storage, monkeypatch):
+    from app.services import asset_destination, generation_asset_destinations
+    conn, base = storage
+    cid = ledger.register_local(conn, path=base / "a", file_path="a", digest="a"*64,
+        size=1, media_type="image", owner_uid="user_a", project_id="p")["asset_content_id"]
+    monkeypatch.setattr(api, "actor_id", lambda request: "user_a")
+    monkeypatch.setattr(api.active_account, "active_uid", lambda: "user_a")
+    monkeypatch.setattr(api._proxy, "proxying", lambda: False)
+    app = FastAPI()
+    app.include_router(api.local_router)
+    url = "/api/local-asset-sync/"
+    body = {"project_id": "p", "asset_content_ids": [cid]}
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 5000)) as client:
+        full = client.get(url + "status?view=full").json()
+        assert "summary" in full and len(full["items"]) == 1
+        assert "summary" in client.get(url + "receipts?view=items").json()
+        monkeypatch.setattr(api.asset_backfill, "request_rescan", lambda: None)
+        assert "summary" in client.post(url + "retry").json()
+        assert client.post(url + "resolve", json=body).json()["items"] == full["items"]
+        assert client.get(url + "status?view=bad").status_code == 422
+        assert client.post(url + "resolve?view=bad", json=body).status_code == 422
+        for module, name in ((asset_destination, "context"), (sync, "destination_worker_status"),
+                             (asset_destination, "status"), (generation_asset_destinations, "status"),
+                             (ledger, "transfer_summary"), (api.asset_backfill, "skipped_count"),
+                             (api.asset_backfill, "rescanning")):
+            monkeypatch.setattr(module, name, lambda *a, **kw: pytest.fail("full only"))
+        expected = {"items": full["items"]}
+        assert client.get(url + "status?view=items").json() == expected
+        assert client.post(url + "resolve?view=items", json=body).json() == expected
+
+
+def test_origin_resolve_filters_and_forwards_previous_even_with_local_ready(storage, monkeypatch):
+    conn, base = storage
+    origin = "http://sync.invalid"
+    cid = ledger.register_local(conn, path=base / "asset", file_path="a", digest="a"*64, size=1,
+        media_type="image", owner_uid="user_a", project_id="p", server_origin=origin)["asset_content_id"]
+    conn.execute("UPDATE asset_sync_outbox SET state='ready'")
+    monkeypatch.setattr(api, "actor_id", lambda request: "user_a")
+    monkeypatch.setattr(api.active_account, "active_uid", lambda: "user_a")
+    monkeypatch.setattr(api._proxy, "proxying", lambda: True)
+    monkeypatch.setattr(api._proxy, "base_url", lambda: origin)
+    old = "b"*32
+    requests = []
+    def resolve(*args, body):
+        requests.append(body)
+        return {"items": [{"asset_content_id": cid, "project_id": "q"},
+                          {"asset_content_id": "sha256:"+"d"*64, "project_id": "p"},
+                          {"asset_content_id": cid, "project_id": "p", "supersedes_location_id": old}]}
+    monkeypatch.setattr(api._proxy, "proxy_json", resolve)
+    body = api.ResolveIn(project_id="p", asset_content_ids=[cid])
+    request = __import__("types").SimpleNamespace()
+    assert len(api.local_resolve(body, request, "items")["items"]) == 1 and not requests
+    body.previous_location_ids = {cid: [old]}
+    for view in ("items", "full"):
+        rows = api.local_resolve(body, request, view)["items"]
+        assert len(rows) == 2 and rows[-1]["supersedes_location_id"] == old
+        assert requests[-1] == body.model_dump()

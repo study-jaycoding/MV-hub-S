@@ -163,3 +163,11 @@ def test_graph_notes_save_does_not_notify_library_or_assets():
     from app.mutation_notify import notification_domains
     assert notification_domains('PUT', '/api/assets/graph-notes', 200) == ()
     assert notification_domains('PUT', '/api/assets/graph-notes', 409) == ()
+
+
+def test_asset_resolve_only_skips_library_notification():
+    for path in ("local-asset-sync/resolve", "asset-sync/resolve"):
+        assert not notification_domains("POST", "/api/" + path, 200)
+    for path in ("local-asset-sync/register", "local-asset-sync/retry", "asset-sync/upload",
+                 "local-asset-sync/destinations/approve"):
+        assert _notifies_library("POST", "/api/" + path, 200)

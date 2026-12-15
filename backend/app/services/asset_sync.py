@@ -352,7 +352,7 @@ def _transfer_error(exc):
     return 'asset_transfer_failed'
 
 
-def process_one():
+def process_one(changed=None):
     # Capture account and DB epoch before any IO; account switches cannot settle into the new account.
     with db.pinned_share_operation():
         owner = active_account.active_uid()
@@ -399,11 +399,21 @@ def process_one():
         if shared_connection.base_url() != origin or shared_connection.token() != token:
             receipt, error = None,'asset_connection_changed'
         with db.get_connection() as conn:
-            ledger.settle(conn,row,receipt=receipt,error=error)
-        return True
+            updated = ledger.settle(conn,row,receipt=receipt,error=error)
+        operation = db.capture_share_operation()
+    if updated and receipt and changed is not None:
+        _mark_if_current(changed, operation, origin, token)
+    return True
 
 
-def verify_one():
+def _mark_if_current(changed, operation, origin, token):
+    # 고정 구간을 벗어나 실제 활성 계정과 다시 대조한다.
+    if (operation == db.capture_share_operation() and origin == shared_connection.base_url()
+            and token == shared_connection.token()):
+        changed.append(True)
+
+
+def verify_one(changed=None):
     """Check one due receipt and repair confirmed loss from a verified, non-deleted local copy."""
     with db.pinned_share_operation():
         owner = active_account.active_uid()
@@ -450,13 +460,16 @@ def verify_one():
         if shared_connection.base_url() != origin or shared_connection.token() != token:
             return True
         with db.get_connection() as conn:
-            conn.execute(
+            updated = conn.execute(
                 "UPDATE asset_sync_outbox SET state=?,last_error_code=?,next_retry_at=? "
                 "WHERE sync_id=? AND state='ready' AND receipt_json=? AND owner_uid=? AND account_key=? "
                 "AND server_origin=? AND storage_id=? AND root_revision=?",
                 (next_state, error, now if next_state == 'queued' else now + 3600,
                  row['sync_id'], row['receipt_json'], owner, account_key, origin, row['storage_id'], row['root_revision']))
-        return True
+        operation = db.capture_share_operation()
+    if updated.rowcount == 1 and next_state != 'ready' and changed is not None:
+        _mark_if_current(changed, operation, origin, token)
+    return True
 
 
 async def run_backfill():
@@ -468,6 +481,16 @@ async def run_backfill():
         await asyncio.sleep(5)
 
 
+async def _run_local_step(step):
+    from ..ws import manager
+    changed = []
+    worked = await to_thread_non_abandon(step, changed)
+    if changed and not config.AUTH_ENABLED:
+        with suppress(Exception):  # 알림 실패가 전송·재검증 주기를 바꾸지 않는다.
+            await manager.broadcast({"type": "asset_sync_changed"})
+    return worked
+
+
 async def run_worker():
     from . import asset_destination
     while True:
@@ -476,8 +499,8 @@ async def run_worker():
         try:
             more = False
             if not config.AUTH_ENABLED:
-                more = await to_thread_non_abandon(process_one)
-                await to_thread_non_abandon(verify_one)
+                more = await _run_local_step(process_one)
+                await _run_local_step(verify_one)
             more = await to_thread_non_abandon(asset_destination.process_one) or more
         except Exception:
             more = False

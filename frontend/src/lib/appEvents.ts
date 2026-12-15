@@ -1,3 +1,4 @@
+import type { OperationContext } from "../shared/contracts/generation";
 import { generationChangeMatchesScope, generationChangeReceiver, readGenerationChange, type GenerationChange } from "../features/library/api";
 import { generationChangeScope, invalidateGenerationReadModels } from "../features/library/api";
 
@@ -8,6 +9,8 @@ export const APP_EVENTS = {
   accountUpdated: "ch:account-updated",
   creditsChanged: "ch:credits-changed",
   addReference: "ch:add-reference",
+  assetSyncDemand: "ch:asset-sync-demand",
+  assetSyncWake: "ch:asset-sync-wake",
   assetSyncReady: "ch:asset-sync-ready",
   authRequired: "ch:auth-required",
   disabledChanged: "ch:disabled-changed",
@@ -98,3 +101,31 @@ export function dispatchAppEvent<T>(name: AppEventName, detail?: T): void {
   window.dispatchEvent(new CustomEvent(name, detail === undefined ? undefined : { detail }));
 }
 const receiveGenerationChange = generationChangeReceiver();
+
+export interface AssetSyncDemand {
+  source: "prompt";
+  operation: OperationContext;
+  fingerprint: string;
+  pending: boolean;
+  progress: boolean;
+}
+
+// 이벤트의 공개 데이터에는 콜백을 싣지 않는다. 같은 실행에 참여한 프롬프트도 끝날 때까지 기다린다.
+const assetRuns = new WeakMap<OperationContext, { current: () => boolean; tasks: Promise<void>[] }>();
+export function joinAssetSync(operation: OperationContext, work: (current: () => boolean) => Promise<void>) {
+  const run = assetRuns.get(operation);
+  const task = work(run?.current ?? (() => true));
+  if (run) run.tasks.push(task);
+  return task;
+}
+
+export async function notifyAssetSyncReady<T extends { operation: OperationContext }>(detail: T, current: () => boolean) {
+  const tasks: Promise<void>[] = [];
+  assetRuns.set(detail.operation, { current, tasks });
+  try {
+    dispatchAppEvent(APP_EVENTS.assetSyncReady, detail);
+    await Promise.all(tasks);
+  } finally {
+    assetRuns.delete(detail.operation);
+  }
+}

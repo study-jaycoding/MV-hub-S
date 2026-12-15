@@ -34,6 +34,11 @@ export interface SceneHistory {
 
 const MAX_SCENES = 24; // 히스토리를 유지할 최대 씬 수(LRU) — 오래 안 연 씬은 밀어낸다
 const store = new Map<string, SceneHistory>();
+const historyRevisions = new Map<string, number>();
+export const sceneHistoryRevision = (id: string) => historyRevisions.get(id) ?? 0;
+function changedHistory(id: string) {
+  historyRevisions.set(id, sceneHistoryRevision(id) + 1);
+}
 // 방금 삭제된 씬 id — 활성 씬 삭제 시 clearSceneHistory 직후 SceneBoard 언마운트 cleanup 이 뒤늦게
 //  persistSceneHistory 로 그 씬을 다시 넣는 것을 1회 무시(묘비)한다.
 const tombstones = new Set<string>();
@@ -46,10 +51,12 @@ export function saveSceneHistory(sceneId: string, h: SceneHistory): void {
   }
   store.delete(sceneId); // 재삽입으로 최근성(LRU) 갱신
   store.set(sceneId, h);
+  changedHistory(sceneId);
   while (store.size > MAX_SCENES) {
     const k = store.keys().next().value; // 가장 오래 안 쓰인 씬
     if (k === undefined) break;
     store.delete(k);
+    changedHistory(k);
   }
 }
 
@@ -59,6 +66,7 @@ export function loadSceneHistory(sceneId: string): SceneHistory | undefined {
 
 export function clearSceneHistory(sceneId: string): void {
   store.delete(sceneId);
+  changedHistory(sceneId);
   pendingHandoffs.delete(sceneId);
   tombstones.add(sceneId); // 뒤따르는 언마운트 저장을 1회 무시하게
   // 씬 삭제도 이 창의 변경으로 센다 — 진행 중인 인계·부팅 읽기가 삭제 전 기록을 (같은 id 로 되살린 씬에) 들이지 못하게(B 독립 리뷰 2차 P1)
@@ -103,10 +111,17 @@ export function onSceneHistoryEvent(listener: (event: SceneHistoryEvent) => void
 //  adopt: 받아들인 기록으로 스택을 바꾼다 — 바꿀 수 없는 때(씬을 바꾸는 틈·끄는 중)면 false.
 export interface LiveSceneHistory {
   sceneId: () => string;
+  read?: () => SceneHistory;
   flush: () => void;
   adopt: (history: SceneHistory) => boolean;
 }
 const liveBoards = new Set<LiveSceneHistory>();
+// 읽기 때문에 보관 순서나 인계 상태를 바꾸지 않는다.
+export function assetSceneHistory(id: string) {
+  for (const board of liveBoards) if (board.sceneId() === id && board.read) return board.read();
+  return loadSceneHistory(id);
+}
+
 export function registerLiveSceneHistory(board: LiveSceneHistory): () => void {
   liveBoards.add(board);
   return () => {

@@ -153,7 +153,7 @@ export function useAssetDropImport({
         if (!scope.isCurrent?.()) { timer = setTimeout(() => void poll(), 2000); return; }
       }
       try {
-        const result = await api.assetSyncStatus();
+        const result = await api.assetSyncStatus("full");
         if (cancelled) return;
         if (!scope.isCurrent?.()) { timer = setTimeout(() => void poll(), 500); return; }
         if (syncContext.current && result.context && syncContext.current !== result.context) {

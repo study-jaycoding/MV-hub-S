@@ -111,11 +111,11 @@
 | `POST` | `/api/local-asset-sync/destinations/retarget` | `destination_retarget` | 로컬 예외 | `local_guard` |
 | `GET` | `/api/local-asset-sync/generations/{gen_id}/bundle` | `generation_bundle` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `local_guard` |
 | `POST` | `/api/local-asset-sync/ingest` | `local_ingest` | 로컬 예외 | `local_guard` |
-| `GET` | `/api/local-asset-sync/receipts` | `local_status` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `local_guard` |
+| `GET` | `/api/local-asset-sync/receipts` | `local_receipts` | 로컬 예외 | `local_guard` |
 | `POST` | `/api/local-asset-sync/register` | `local_register` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `local_guard` |
 | `POST` | `/api/local-asset-sync/resolve` | `local_resolve` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `local_guard` |
 | `POST` | `/api/local-asset-sync/retry` | `retry` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `local_guard` |
-| `GET` | `/api/local-asset-sync/status` | `local_status` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `local_guard` |
+| `GET` | `/api/local-asset-sync/status` | `local_status` | 로컬 예외 | `local_guard` |
 
 ## `backend/app/routers/assets.py` — 30개
 

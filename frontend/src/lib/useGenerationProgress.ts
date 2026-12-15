@@ -200,6 +200,10 @@ export function useGenerationProgress({
           postAssetsUpdated(Array.isArray(m.projects) ? m.projects : [], m.origins);
           return;
         }
+        if (m.type === "asset_sync_changed") {
+          dispatchAppEvent(APP_EVENTS.assetSyncWake);
+          return;
+        }
         if (m.type === "synced") {
           queueSynced(m.origins);
           return;
@@ -278,6 +282,7 @@ export function useGenerationProgress({
       //  열린 히스토리·코멘트(refreshVisibleSyncConsumers)가 끊긴 동안의 변경을 못 따라잡았다(53회차). 첫 연결에는 불리지 않는다.
       () => {
         dispatchAppEvent(APP_EVENTS.editHistoryChanged);
+        dispatchAppEvent(APP_EVENTS.assetSyncWake);
         reconnectCatchUp = true;
         queueSynced(undefined);
       },

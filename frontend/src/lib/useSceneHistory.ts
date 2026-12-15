@@ -169,6 +169,7 @@ export function useSceneHistory({
   //  '안 바뀐 저장' 판정(hasUncommittedSnapshot)이 맞다. 씬을 바꾸는 틈·끄는 중에는 받지 않는다.
   useEffect(() => registerLiveSceneHistory({
     sceneId: () => sceneIdRef.current,
+    read: () => ({ undo: undoStackRef.current, redo: redoStackRef.current, lastCommit: lastCommitRef.current }),
     flush: () => persistSceneHistory(sceneIdRef.current),
     adopt: (history) => {
       if (frozenRef.current || gestureRef.current) return false;
