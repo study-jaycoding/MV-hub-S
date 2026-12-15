@@ -164,6 +164,25 @@ def test_launch_offline_is_detached_and_has_no_browser_args(board, monkeypatch):
     assert kwargs["creationflags"] == 0x01000000 | 8 | 0x200 if os.name == "nt" else kwargs["start_new_session"]
 
 
+def test_launch_brings_board_forward_only_after_successful_spawn(board):
+    installed(board)
+    fronted = []
+    service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **k: None, front=fronted.append)
+    assert fronted == [Path(board.core.current(board.home)["exe"]).name]
+    with pytest.raises(OSError):
+        service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **k: (_ for _ in ()).throw(OSError("x")), front=fronted.append)
+    assert len(fronted) == 1
+
+
+def test_board_process_running_reads_process_ids(monkeypatch):
+    monkeypatch.setattr(service, "process_ids", lambda name: {4, 5})
+    assert service.board_process_running("MV Board.exe") is True
+    monkeypatch.setattr(service, "process_ids", lambda name: set())
+    assert service.board_process_running("MV Board.exe") is False
+    monkeypatch.setattr(service, "process_ids", lambda name: None)
+    assert service.board_process_running("MV Board.exe") is None
+
+
 def test_launch_escape_and_missing_binary_rejected(board, tmp_path):
     installed(board)
     path = board.home / "current.json"

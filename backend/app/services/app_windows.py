@@ -14,6 +14,7 @@ from typing import Any, Optional
 HWND_TOPMOST = -1
 HWND_NOTOPMOST = -2
 SW_SHOWNOACTIVATE = 4
+SW_RESTORE = 9
 # NOSIZE · NOMOVE · NOACTIVATE · ASYNCWINDOWPOS(크롬 창 스레드가 바빠도 허브가 기다리지 않는다)
 SWP_LIFT = 0x0001 | 0x0002 | 0x0010 | 0x4000
 
@@ -50,6 +51,16 @@ class Win32:
         u.SetWindowPos.restype = W.BOOL
         u.ShowWindowAsync.argtypes = [W.HWND, ctypes.c_int]
         u.ShowWindowAsync.restype = W.BOOL
+        u.SetForegroundWindow.argtypes = [W.HWND]
+        u.SetForegroundWindow.restype = W.BOOL
+        u.BringWindowToTop.argtypes = [W.HWND]
+        u.BringWindowToTop.restype = W.BOOL
+        u.AttachThreadInput.argtypes = [W.DWORD, W.DWORD, W.BOOL]
+        u.AttachThreadInput.restype = W.BOOL
+        u.IsGUIThread.argtypes = [W.BOOL]
+        u.IsGUIThread.restype = W.BOOL
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.kernel32.GetCurrentThreadId.restype = W.DWORD
 
     def windows(self) -> list[Window]:
         found: list[Window] = []
@@ -73,12 +84,17 @@ class Win32:
         for after in (HWND_TOPMOST, HWND_NOTOPMOST):
             self.user32.SetWindowPos(hwnd, self.W.HWND(after), 0, 0, 0, 0, SWP_LIFT)
 
-    def titled(self, title: str) -> list[tuple[int, bool]]:
-        """제목이 title 인 보이는 최상위 창(최소화 포함) — (hwnd, 최소화됨)."""
+    def titled(self, title: str, pids: Optional[set[int]] = None) -> list[tuple[int, bool]]:
+        """제목이 title 인 보이는 최상위 창(최소화 포함) — (hwnd, 최소화됨). pids 를 주면 그 프로세스 창만."""
         found: list[tuple[int, bool]] = []
 
         def each(hwnd, _):
             if self.user32.IsWindowVisible(hwnd):
+                if pids is not None:
+                    owner = self.W.DWORD()
+                    self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+                    if owner.value not in pids:
+                        return True
                 text = ctypes.create_unicode_buffer(256)
                 self.user32.GetWindowTextW(hwnd, text, 256)
                 if title_matches(text.value, title):
@@ -91,6 +107,26 @@ class Win32:
     def restore(self, hwnd: int) -> None:
         """Restore without activating or waiting for the browser's UI thread."""
         self.user32.ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE)
+
+    def unminimize(self, hwnd: int) -> None:
+        self.user32.ShowWindowAsync(hwnd, SW_RESTORE)
+
+    def activate(self, hwnd: int) -> bool:
+        """앞 창으로 만들고 초점을 준다. 앞창 잠금이면 앞 창 스레드에 입력을 잠깐 붙여 넘겨받는다(windows_drag 와 같은 방식)."""
+        u = self.user32
+        if u.SetForegroundWindow(hwnd) and self.foreground() == hwnd:
+            return True
+        mine = int(self.kernel32.GetCurrentThreadId())
+        front = int(u.GetWindowThreadProcessId(u.GetForegroundWindow(), None))
+        u.IsGUIThread(True)  # 붙이려면 이 스레드에도 메시지 큐가 있어야 한다
+        joined = bool(front and front != mine and u.AttachThreadInput(mine, front, True))
+        try:
+            u.BringWindowToTop(hwnd)
+            u.SetForegroundWindow(hwnd)
+        finally:
+            if joined:
+                u.AttachThreadInput(mine, front, False)
+        return self.foreground() == hwnd
 
 
 _api: Optional[Win32] = None
@@ -145,6 +181,30 @@ def raise_marked(marker: str, api: Any = None, tries: int = 6, wait: float = 0.1
         if attempt < tries - 1:
             time.sleep(wait)
     return 0
+
+
+def bring_forward(title: str, pids, clicked: int, api: Any = None, wait: float = 15.0, step: float = 0.1) -> str:
+    """방금 다른 프로세스를 띄운 뒤, 그 창(pids() 프로세스의 제목 title 창)이 뜨면 앞으로 올리고 초점을 준다.
+    띄운 쪽이 앞 창이 아니면(Hub 백엔드) 새 창이 앞창 잠금에 걸려 작업 표시줄만 깜빡인다 — 그 대신이다.
+    clicked = 누를 때의 맨 앞 창. 그새 사용자가 다른 창으로 갔으면 빼앗지 않는다."""
+    api = api or Win32()
+    deadline = time.monotonic() + wait
+    while not (hits := api.titled(title, pids())):
+        if time.monotonic() >= deadline:
+            return "missing"
+        time.sleep(step)
+    hwnd, iconic = hits[0]
+    now = api.foreground()
+    if now == hwnd:
+        return "already"
+    if clicked and now != clicked:
+        return "moved"
+    if iconic:
+        api.unminimize(hwnd)
+    if api.activate(hwnd):
+        return "activated"
+    api.lift(hwnd)  # 초점은 못 줘도 위에는 보이게
+    return "lifted"
 
 
 def raise_over_foreground(main: str, titles: list[str], api: Any = None) -> int:
