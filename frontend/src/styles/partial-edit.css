@@ -42,6 +42,9 @@
 .pe-history-list { flex: 1 1 0; min-height: 0; overflow: auto; padding-right: 4px; }
 .pe-history-list p { font-size: 12px; line-height: 1.55; color: var(--muted); }
 .pe-version { position: relative; margin-bottom: 14px; --thumb-height: clamp(100px, 14vh, 160px); }
+.pe-version.branch::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: -8px; border-left: 2px solid var(--accent);
+}
 .pe-version-pick {
   display: block; width: 100%; padding: 0; text-align: left; background: none; border: 0; color: inherit;
 }
@@ -55,11 +58,13 @@
 .pe-version-thumb .thumb-placeholder { display: grid; place-items: center; }
 .pe-version-thumb .gen-generating { color: var(--accent); }
 .pe-version-thumb .gen-comfy-logo { max-width: 90px; }
-.pe-version-num, .pe-edit-ref {
+.pe-version-num, .pe-edit-ref, .pe-version-duration {
   position: absolute; background: rgba(12, 13, 16, .86); color: white;
   padding: 3px 7px; line-height: 15px; font-size: 11px; font-weight: 700; border-radius: 5px;
 }
 /* 이름표 = 비교용 고르기(첫 판 = 흰 Original), 카드 = 그 판 고치기(라임 테두리), Edit = 그 수정 되살리기(Jay 12-15 시안 v8) */
+.pe-version-duration { bottom: 6px; right: 6px; }
+.pe-version-duration:empty { visibility: hidden; }
 .pe-version-num { top: 6px; left: 6px; border: 1px solid #ffffff40; }
 .pe-version-num.original { color: #000; background: #fff; border-color: #fff; }
 .pe-version-num:hover:not(:disabled) { border-color: var(--accent); }
@@ -442,6 +447,11 @@
 /* 지시문 @ 목록의 레퍼런스 작은 그림(생성창 목록은 글자 아이콘 자리라 크기만 맞춘다) */
 .pe-ref-pick-thumb { width: 28px; height: 28px; flex: none; border-radius: 6px; object-fit: cover; background: rgba(255, 255, 255, 0.06); }
 /* 영상 수정 레퍼런스 칸 — 생성창 트레이(.sl-reftray) 그대로, 안내 글만 항목 옆에 왼쪽 정렬로 늘 보인다(넣을 수 있는 수) */
+.pe-prompt button.sl-reftray-item { background: none; border: 0; padding: 0; color: inherit; cursor: pointer; }
+.pe-prompt button.sl-reftray-item:disabled { cursor: default; opacity: 1; }
+.pe-prompt button.sl-reftray-item:enabled:hover img, .pe-prompt button.sl-reftray-item:focus-visible img {
+  border-color: var(--accent);
+}
 .pe-prompt .pe-refhint { width: auto; flex: 1 1 auto; min-width: 220px; justify-content: flex-start; text-align: left; line-height: 1.5; }
 .pe-prompt .pe-refhint b { color: var(--accent); font-weight: 700; }
 /* 칩 아래 안내 줄 — 긴 글이 창 폭을 늘리지 않고 그 안에서 줄을 바꾼다(Kling 4.0 이어 늘리기 안내에서 창이 화면 끝까지 넓어졌다) */

@@ -7,6 +7,10 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "{time}초 프레임으로 이동": "Go to the frame at {time}s",
+  "수정 상태를 저장할 수 없습니다. 수정 창을 다시 열어 주세요": "Could not save the edit. Reopen the editor.",
+  "수정 상태는 이 PC에 있는 원본에만 저장할 수 있습니다": "Edits can only be saved for originals on this PC.",
+  "수정 원본을 찾을 수 없습니다. 원본이 삭제되었는지 확인해 주세요": "Could not find the original. Check whether it was deleted.",
   "눌러서 고치기": "Click to edit",
   "바꾸기": "Replace",
   "이 허브는 상자 위치를 저장하지 않아요": "This hub does not save box positions",

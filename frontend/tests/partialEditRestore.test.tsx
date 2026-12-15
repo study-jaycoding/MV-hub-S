@@ -94,7 +94,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function open(state: SavedEditState, { legacy = false, truncated = false, deferred = false } = {}) {
+async function open(state: SavedEditState, { legacy = false, truncated = false, deferred = false, edit = true } = {}) {
   const version = (id: string) => ({
     id, status: "done", created_at: "2026-12-15 10:00:00", job_id: "9abf27e3-e932-4f39-87b0-3c278c6b21c8",
     assets: [{ type: state.kind, file_path: "/" + id }], prompt: "", references: [], model: "nano_banana_3",
@@ -114,7 +114,7 @@ async function open(state: SavedEditState, { legacy = false, truncated = false, 
   await act(async () => root.render(<PartialEditHost workspace={{ scope: "personal", id: null, name: null }} onQueued={vi.fn()} />));
   await act(async () => dispatchAppEvent(APP_EVENTS.partialEdit, { genId: child.id, mode: state.kind }));
   expect(api.editState).not.toHaveBeenCalled();
-  await click(".pe-edit-ref");
+  if (edit) await click(".pe-edit-ref");
 }
 
 it("restores_regions_drawings_and_free_prompt", async () => {
@@ -245,4 +245,66 @@ it.each(["bytes", "points", "items"])("크기·수량 상한을 넘으면 업로
   expect(host.textContent).toContain("수정 상태가 너무 큽니다");
   expect(api.uploadCapture).not.toHaveBeenCalled();
   expect(api.prepareCreate).not.toHaveBeenCalled();
+});
+
+it.each([1, 2])("추출 중 앞 상자 또는 추출 상자 삭제 후 다른 상자로 추출이 옮겨가지 않는다 (%i)", async deleted => {
+  const third = { ...image.items[0], n: 3, x: 180, ops: [] };
+  await open({ ...image, items: [...image.items, third], model: "nano_banana_3", extractRegionN: 2,
+    params: { background: "transparent", output_format: "png" } });
+  const buttons = host.querySelectorAll<HTMLButtonElement>(".pe-region-float .pe-region-edit");
+  await act(async () => buttons[deleted - 1].click());
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete" })); });
+  vi.clearAllMocks();
+  const body = await generate();
+  if (deleted === 1) {
+    expect(host.textContent).toContain("이 영역만 투명 PNG로 추출합니다 · 1");
+    expect(body.edit_state.extractRegionN).toBe(1);
+    expect(ctx.strokeRect.mock.calls).toEqual([[70, 30, 60, 60]]);
+  } else {
+    expect(host.textContent).not.toContain("이 영역만 투명 PNG로 추출합니다");
+    expect(body.edit_state.extractRegionN).toBeUndefined();
+    expect(body.params.background).toBeUndefined();
+    expect(body.prompt).toContain("1번 상자: 꽃");
+  }
+});
+
+it.each([
+  ["edit_state_too_large", "수정 상태가 너무 큽니다"],
+  ["invalid_edit_state", "수정 상태를 저장할 수 없습니다"],
+  ["edit_state_local_only", "이 PC에 있는 원본"],
+  ["edit_source_not_found", "수정 원본을 찾을 수 없습니다"],
+])("422 %s는 안내 글로 바꾸고 임시 판을 지운다", async (code, message) => {
+  const { HttpError } = await import("../src/lib/http");
+  await open(image);
+  api.prepareCreate.mockReturnValueOnce(async () => { throw new HttpError(422, "422: " + code, code); });
+  await generate();
+  expect(el(".partial-edit-error").textContent).toContain(message);
+  expect(host.textContent).not.toContain(code);
+  expect(host.querySelectorAll(".pe-version")).toHaveLength(2);
+});
+
+it.each([image, video])("Generate 직후 업로드가 끝나기 전부터 로고와 새 번호를 표시한다 ($kind)", async state => {
+  await open(state);
+  let finish!: () => void;
+  api.uploadCapture.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({ project: "p", path: "frame.png", reused: true });
+  }));
+  await click(".partial-edit-gen");
+  expect(api.prepareCreate).not.toHaveBeenCalled();
+  expect(el(".pe-version:last-child .pe-version-num").textContent).toBe("v2");
+  expect(el(".pe-version:last-child .gen-comfy-logo")).toBeTruthy();
+  expect(el(".pe-version:last-child .gen-generating-label").textContent).toBe("생성 중");
+  await act(async () => finish());
+  expect(api.prepareCreate).toHaveBeenCalledTimes(1);
+  expect(el(".pe-version:last-child .pe-version-num").textContent).toBe("v2");
+});
+
+it.each([image, video])("기록 카드로 큰 칸의 원본과 라임 테두리를 함께 바꾼다 ($kind)", async state => {
+  await open(state, { edit: false });
+  expect(el('[aria-label="v1 고치기"] .pe-version-thumb.open')).toBeTruthy();
+  await click('[aria-label="Original 고치기"]');
+  expect(media.fetchBlob.mock.calls.at(-1)?.[0]).toBe("/parent");
+  expect(el('[aria-label="Original 고치기"] .pe-version-thumb.open')).toBeTruthy();
+  expect(el('[aria-label="v1 고치기"] .pe-version-thumb.open')).toBeNull();
+  expect(api.editState).not.toHaveBeenCalled();
 });

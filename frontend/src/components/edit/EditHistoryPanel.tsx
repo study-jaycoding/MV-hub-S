@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import { isOperationContextCurrent } from "../../app/operationContext";
 import { EDIT_STATE_FEATURE, hubHasFeature } from "../../lib/hubFeatures";
@@ -6,6 +6,8 @@ import { useT } from "../../lib/i18n";
 import type { SavedEditState } from "../../shared/contracts/editState";
 import { APP_EVENTS } from "../../lib/appEvents";
 import { generationStatusLabelFor } from "../../lib/generationDisplay";
+import { durationSec } from "../../lib/cutSummary";
+import { measureVideoSeconds } from "../../lib/videoDuration";
 import { thumbOf } from "../../lib/media";
 import { useCustomEvent } from "../../lib/useCustomEvent";
 import type { OperationContext } from "../../shared/contracts/generation";
@@ -16,14 +18,38 @@ import { GenerationPending } from "../generation/GenerationPending";
 
 type Version = EditHistory["versions"][number];
 type Order = "date" | "branch";
+const SUBMITTING_ID = "@submitting";
 const pending = (v: Version) => v.status === "pending" || v.status === "running";
 const comparable = (v: Version) => v.status === "done" && !!v.assets[0]?.file_path && v.assets[0].type !== "audio";
 
+// 요청에 길이가 없는 영상은 보이는 카드만 잰다. 지금 연 영상은 수정 창이 읽은 길이를 쓴다.
+function VideoDuration({ gen, sourceDuration }: { gen: Version; sourceDuration?: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [measured, setMeasured] = useState<number | null>(null);
+  const seconds = sourceDuration || durationSec(gen) || measured;
+  const path = gen.assets[0].file_path;
+  useEffect(() => {
+    if (seconds || sourceDuration !== undefined || !path?.startsWith("/") || path.startsWith("//") ||
+        !ref.current || typeof IntersectionObserver === "undefined") return;
+    let active = true;
+    const observer = new IntersectionObserver(entries => {
+      if (!active || !entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      void measureVideoSeconds(path).then(value => { if (active) setMeasured(value); });
+    });
+    observer.observe(ref.current);
+    return () => { active = false; observer.disconnect(); };
+  }, [path, seconds, sourceDuration]);
+  return <span className="pe-version-duration" ref={ref}>{seconds ? `${Number(seconds.toFixed(1))}s` : null}</span>;
+}
+
 // 응답의 생성 순서로 이름표를 먼저 고정한다. 숨김·잘림·순환이 있어도 같은 판을 두 번 그리지 않는다.
-function ordered(versions: Version[], field: Order, dir: "asc" | "desc") {
+function ordered(versions: Version[], field: Order, dir: "asc" | "desc", latestId?: string) {
   const list = versions.map((gen) => ({ gen, depth: 0 }));
   if (dir === "desc") list.reverse();
   if (field === "date") return list;
+  // 분기에서는 내림차순이어도 지금 보낸 판을 부모의 마지막 자리에 두고 완료 후에도 유지한다.
+  if (dir === "desc" && latestId && list[0]?.gen.id === latestId) list.push(list.shift()!);
   const children = new Map<string, typeof list>();
   for (const item of list) {
     const parent = item.gen.parent_gen_id;
@@ -51,9 +77,12 @@ export function versionLabels(versions: Version[]) {
   return new Map(versions.map(v => [v.id, v.parent_gen_id || v.parent_hidden ? `v${++n}` : "Original"]));
 }
 
-export function EditHistoryPanel({ source, refresh, context, restoredId, onCompare, onOpen, onRestore, onCurrentLabel }: {
+export function EditHistoryPanel({ source, refresh, context, restoredId, submitting, queuedId, sourceDuration, onCompare, onOpen, onRestore, onCurrentLabel }: {
   source: Generation;
   refresh: number;
+  submitting?: boolean;
+  queuedId?: string;
+  sourceDuration?: number;
   context: OperationContext;
   restoredId?: string; // 지금 연 부모 위에 되살린 수정판
   onCompare?: (gens: Generation[]) => void;
@@ -74,7 +103,25 @@ export function EditHistoryPanel({ source, refresh, context, restoredId, onCompa
   const [dir, setDir] = useState<"asc" | "desc">("asc");
   const [picked, setPicked] = useState<string[]>([]);
   const reload = () => setTick(n => n + 1);
-  const versions = history?.versions ?? [source];
+  const editingId = history?.focus_id ?? source.id;
+  const listed = history?.versions ?? [source];
+  // 업로드 중에는 임시 칸, 접수 뒤에는 서버 id로 진행 알림을 받는다. 기록에 나타난 뒤에는 서버 판만 쓴다.
+  const [unlisted, setUnlisted] = useState<string[]>([]);
+  useLayoutEffect(() => {
+    if (queuedId) setUnlisted(ids => ids.includes(queuedId) ? ids : [...ids, queuedId]);
+  }, [queuedId]);
+  const waitingIds = unlisted.filter(id => !listed.some(v => v.id === id));
+  if (submitting) waitingIds.push(SUBMITTING_ID);
+  const versions: Version[] = history?.local_source === false ? listed : [
+    ...listed, ...waitingIds.map(id => ({
+      ...source, id, parent_gen_id: editingId, job_id: null, status: "pending" as const,
+      error: null, execution_phase: null, assets: [], has_edit_state: false,
+    })),
+  ];
+  const pendingCard = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (submitting) pendingCard.current?.scrollIntoView?.({ block: "nearest" });
+  }, [submitting]);
   useCustomEvent(APP_EVENTS.editHistoryChanged, event => {
     const id = (event as CustomEvent<string>).detail;
     if (!id || versions.some(g => g.id === id || g.job_id === id)) reload();
@@ -87,6 +134,8 @@ export function EditHistoryPanel({ source, refresh, context, restoredId, onCompa
         const data = await api.editHistory(source.id);
         if (!active || !isOperationContextCurrent(context)) return;
         setHistory(data);
+        setUnlisted(ids => data.local_source && !data.truncated
+          ? ids.filter(id => !data.versions.some(v => v.id === id)) : []);
         setPicked(ids => ids.filter(id => data.versions.some(v => v.id === id && comparable(v))));
         setFailed(false);
       } catch {
@@ -103,7 +152,6 @@ export function EditHistoryPanel({ source, refresh, context, restoredId, onCompa
     return () => window.clearTimeout(timer);
   }, [waiting, tick, refresh]);
   const labels = versionLabels(versions);
-  const editingId = history?.focus_id ?? source.id;
   const currentLabel = history ? labels.get(editingId) : undefined;
   useEffect(() => { if (currentLabel) onCurrentLabel?.(currentLabel); }, [currentLabel, onCurrentLabel]);
   if (!isOperationContextCurrent(context)) return null;
@@ -140,39 +188,43 @@ export function EditHistoryPanel({ source, refresh, context, restoredId, onCompa
         <AssetSortMenu<Order> field={field} dir={dir} onDir={setDir} onField={setField}
           fields={[{ key: "date", label: "날짜" }, { key: "branch", label: "분기" }]} />
         <button type="button" className="cmp-open-btn" disabled={selected.length !== 2 || !onCompare}
-          onClick={() => onCompare?.(selected)}><CompareIcon />비교</button>
+          onClick={() => onCompare?.(selected)}><CompareIcon />{t("비교")}{selected.length === 2 && " 2"}</button>
       </div>
       <div className="pe-history-list">
         {restoreError && <p role="alert">{restoreError}</p>}
         {history?.local_source === false && <p>이 PC에 원본이 없어 새 수정은 기록에 연결되지 않습니다</p>}
         {history?.truncated && <p>현재 판을 포함해 최대 200개까지 표시합니다</p>}
-        {ordered(versions, field, dir).map(({ gen, depth }) => {
+        {ordered(versions, field, dir, submitting ? SUBMITTING_ID : queuedId).map(({ gen, depth }) => {
           const label = labels.get(gen.id)!;
           const selected = picked.includes(gen.id);
           const base = gen.parent_gen_id ? versions.find(v => v.id === gen.parent_gen_id) : undefined;
           const thumb = thumbOf(gen, 512);
+          // 접수 준비·대기도 같은 '생성 중' 칸이다. 제출 확인·차단 등의 안내는 그대로 둔다.
+          const preparing = ["preparing", "pending", "claimed", "submitting"].includes(gen.execution_phase ?? "");
           return (
-            <div key={gen.id} className="pe-version" style={{ marginLeft: Math.min(depth, 6) * 12 }}>
+            <div key={gen.id} ref={gen.id === SUBMITTING_ID ? pendingCard : undefined}
+              className={depth ? "pe-version branch" : "pe-version"} style={{ marginLeft: Math.min(depth, 6) * 12 }}>
               {/* 카드 = 그 판을 고친다, 이름표 = 비교용 고르기, Edit = 그 수정 되살리기(Jay 12-15 시안 v8) */}
               <button type="button" className="pe-version-pick" aria-label={`${label} 고치기`} aria-current={gen.id === editingId || undefined}
                 disabled={!comparable(gen) || !onOpen}
                 onClick={() => { restoreTicket.current++; if (gen.id !== editingId) onOpen?.(gen); }}>
                 <span className={"pe-version-thumb" + (gen.id === editingId ? " open" : "")}>
                   {gen.status === "done" && thumb ? <img src={thumb} alt="" loading="lazy" />
-                    : <span className={`thumb-placeholder status-${gen.status}`}>{pending(gen) ? <GenerationPending gen={gen} />
+                    : <span className={`thumb-placeholder status-${gen.status}`}>{pending(gen) ? <GenerationPending gen={preparing ? { ...gen, execution_phase: null } : gen} />
                       : generationStatusLabelFor(gen.status, gen.error, gen.execution_phase)}</span>}
+                  {gen.status === "done" && gen.assets[0]?.type === "video" &&
+                    <VideoDuration key={gen.assets[0].file_path} gen={gen} sourceDuration={gen.id === editingId ? sourceDuration : undefined} />}
                 </span>
               </button>
               <button type="button" className={"pe-version-num" + (label === "Original" ? " original" : "")} aria-label={`${label} 선택`} aria-pressed={selected}
                 disabled={!comparable(gen) || (!selected && picked.length === 2)}
                 onClick={() => setPicked(ids => selected ? ids.filter(id => id !== gen.id) : [...ids, gen.id])}>{label}</button>
-              {gen.parent_gen_id && <button className="pe-edit-ref" type="button" aria-pressed={restoredId === gen.id} aria-label={`${label} 수정 되살리기`}
+              {gen.parent_gen_id && !pending(gen) && <button className="pe-edit-ref" type="button" aria-pressed={restoredId === gen.id} aria-label={`${label} 수정 되살리기`}
                 disabled={!onRestore || (!hasState(gen) && (!base || !comparable(base)))} onClick={() => void restoreVersion(gen, base)}>Edit</button>}
             </div>
           );
         })}
-        {failed ? <button type="button" onClick={reload}>기록 다시 불러오기</button>
-          : history && versions.length === 1 && <p>수정하면 여기에 쌓입니다</p>}
+        {failed && <button type="button" onClick={reload}>기록 다시 불러오기</button>}
       </div>
     </aside>
   );

@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../src/api";
+import * as videoDuration from "../src/lib/videoDuration";
 import { captureOperationContext, invalidateOperationContext } from "../src/app/operationContext";
 import { EditHistoryPanel } from "../src/components/edit/EditHistoryPanel";
 import { readFileSync } from "node:fs";
@@ -95,6 +96,13 @@ it("이름표 두 개로 비교하고, Edit 는 그 수정과 고친 판을 넘�
   await click('[aria-label="v2 선택"]');
   expect(el('[aria-label="v3 선택"]').disabled).toBe(true);
   expect(el('[aria-label="Original 선택"]').getAttribute("aria-pressed")).toBe("true");
+  expect(el(".cmp-open-btn").textContent).toBe("비교 2");
+  expect(el(".cmp-open-btn").disabled).toBe(false);
+  expect([...host.querySelectorAll(".pe-version-num[aria-pressed=true]")].map(b => b.textContent)).toEqual(["Original", "v2"]);
+  expect(host.querySelectorAll(".pe-version-num svg")).toHaveLength(0);
+  expect(host.querySelectorAll(".pe-version-thumb.open")).toHaveLength(1);
+  expect(el('[aria-label="v1 고치기"] .open')).toBeTruthy();
+  expect(styles).toMatch(/\.pe-version-num\[aria-pressed="true"\][^{]*\{[^}]*background: var\(--accent\)/);
   await click(".cmp-open-btn");
   expect(compare).toHaveBeenCalledWith([versions[0], versions[2]]);
   await click('[aria-label="v3 수정 되살리기"]');
@@ -146,10 +154,10 @@ it("목록에서 잘린 부모와 권한으로 숨긴 부모는 Edit 단추로 �
   expect([...host.querySelectorAll<HTMLButtonElement>(".pe-edit-ref")].map(b => b.disabled)).toEqual([true]);
 });
 
-it("서버 원본 안내와 한 판 안내, 계정 전환 뒤 늦게 온 응답 무시", async () => {
+it("서버 원본 안내는 남기고 한 판 안내는 숨김, 계정 전환 뒤 늦게 온 응답 무시", async () => {
   vi.mocked(api.editHistory).mockResolvedValueOnce({ ...data, local_source: false, versions: [versions[1]] });
   await render();
-  expect(host.textContent).toContain("수정하면 여기에 쌓입니다");
+  expect(host.textContent).not.toContain("수정하면 여기에 쌓입니다");
   expect(host.textContent).toContain("이 PC에 원본이 없어");
   let resolve!: (result: EditHistory) => void;
   vi.mocked(api.editHistory).mockReturnValueOnce(new Promise(done => { resolve = done; }));
@@ -204,4 +212,77 @@ it("수정 결과를 재사용하면 입력바에 모델 안내와 참고 그림
   } finally {
     view.dispose();
   }
+});
+
+it("영상은 오른쪽 아래에 길이만 더하고 Original 아래에도 글을 두지 않는다", async () => {
+  const clip = { ...versions[0], params: { duration: "8" }, assets: [{ type: "video", file_path: "/clip.mp4" }] } as Generation;
+  vi.mocked(api.editHistory).mockResolvedValue({ ...data, focus_id: clip.id, versions: [clip] });
+  const context = captureOperationContext({ scope: "personal", name: null, id: null });
+  await act(async () => root.render(<>
+    <style>{styles}</style><EditHistoryPanel source={clip} context={context} refresh={0} />
+  </>));
+  const duration = el(".pe-version-duration");
+  expect(duration.textContent).toBe("8s");
+  const { position, bottom, right } = getComputedStyle(duration);
+  expect([position, bottom, right]).toEqual(["absolute", "6px", "6px"]);
+  expect(el(".pe-history-list").textContent).toBe("8sOriginal");
+});
+
+it.each([
+  ["날짜", "오름차순", ["Original", "v1", "v2", "v3", "v4"]],
+  ["날짜", "내림차순", ["v4", "v3", "v2", "v1", "Original"]],
+  ["분기", "오름차순", ["Original", "v1", "v3", "v4", "v2"]],
+  ["분기", "내림차순", ["Original", "v2", "v1", "v3", "v4"]],
+] as const)("%s %s — 업로드부터 접수·완료까지 같은 자리에 v4를 한 번만 표시한다", async (field, dir, expected) => {
+  const context = captureOperationContext({ scope: "personal", name: null, id: null });
+  const show = (submitting: boolean, queuedId?: string) => act(async () => root.render(
+    <EditHistoryPanel source={versions[1]} context={context} refresh={queuedId ? 1 : 0} submitting={submitting} queuedId={queuedId} />
+  ));
+  const order = () => [...host.querySelectorAll(".pe-version-num")].map(e => e.textContent);
+  await show(false);
+  expect(el(".asort-btn").title).toContain("날짜 · 오름차순");
+  await click(".asort-btn");
+  for (const label of [field, dir]) {
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>(".asort-item")].find(b => b.textContent?.includes(label))!.click());
+  }
+  await show(true);
+  expect(order()).toEqual(expected);
+  const card = () => el('[aria-label="v4 고치기"]').parentElement!;
+  expect(card().querySelector(".gen-comfy-logo")).toBeTruthy();
+  expect(card().textContent).toContain("생성 중");
+  if (field === "분기") {
+    expect(card().classList.contains("branch")).toBe(true);
+    expect(card().style.marginLeft).toBe("24px");
+    expect(styles).toMatch(/\.pe-version\.branch::before\s*\{[^}]*border-left: 2px solid var\(--accent\)/);
+  }
+  await show(false, "e"); // 접수 응답 직후, 아직 기록에는 없다
+  expect(order()).toEqual(expected);
+  const done = gen("e", "b");
+  vi.mocked(api.editHistory).mockResolvedValueOnce({ ...data, versions: [...versions, { ...done, status: "pending", execution_phase: "pending", assets: [] }] });
+  await act(async () => dispatchAppEvent(APP_EVENTS.editHistoryChanged, "e"));
+  expect(order()).toEqual(expected);
+  expect(card().textContent).toContain("생성 중");
+  vi.mocked(api.editHistory).mockResolvedValueOnce({ ...data, versions: [...versions, done] });
+  await act(async () => dispatchAppEvent(APP_EVENTS.editHistoryChanged, "e"));
+  expect(order()).toEqual(expected);
+  expect(card().querySelector(".pe-version-thumb > img")).toBeTruthy();
+  expect(card().querySelector(".gen-comfy-logo")).toBeNull();
+  expect(card().textContent).toBe("v4Edit");
+});
+
+it("길이가 없는 영상 카드는 보일 때 메타데이터로 길이를 확인한다", async () => {
+  const measure = vi.spyOn(videoDuration, "measureVideoSeconds").mockResolvedValue(6.5);
+  let show!: () => void;
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(cb: (entries: { isIntersecting: boolean }[]) => void) { show = () => cb([{ isIntersecting: true }]); }
+    observe() {}
+    disconnect() {}
+  });
+  const clip = { ...versions[2], assets: [{ type: "video", file_path: "/media/clip.mp4" }] } as Generation;
+  vi.mocked(api.editHistory).mockResolvedValue({ ...data, versions: [...versions.slice(0, 2), clip] });
+  await render();
+  expect(measure).not.toHaveBeenCalled();
+  await act(async () => show());
+  expect(measure).toHaveBeenCalledWith("/media/clip.mp4");
+  expect(el(".pe-version-duration").textContent).toBe("6.5s");
 });
