@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ThumbnailGrid } from "../src/components/ThumbnailGrid";
 import { GenerationCardMenu, type GenerationMenuState } from "../src/components/common/CardMenu";
 import { HistoryBoardNode } from "../src/components/history/HistoryBoardNode";
+import { APP_EVENTS } from "../src/lib/appEvents";
 import type { Generation } from "../src/types";
 
 const dl = vi.hoisted(() => ({ downloadGeneration: vi.fn(async () => true), flashMsg: vi.fn() }));
@@ -20,7 +21,10 @@ vi.mock("virtua", async () => {
 });
 vi.mock("../src/api", () => ({ api: { thumbOrRaw: (path: string) => path, mediaUrl: (path: string) => path } }));
 vi.mock("../src/lib/useGenerationViewsSynced", () => ({ useGenerationViewsSynced: () => ({ card: {}, asset: {} }) }));
-vi.mock("../src/lib/modelCatalog", () => ({ useModelDisplayName: () => (name: string) => name }));
+vi.mock("../src/lib/modelCatalog", () => ({
+  useModelDisplayName: () => (name: string) => name,
+  modelMediaType: (code?: string | null) => (code === "video-model" ? "video" : code === "sound-model" ? "audio" : code ? "image" : undefined),
+}));
 vi.mock("../src/lib/i18n", () => ({ t: (value: string) => value, useT: () => (value: string) => value }));
 vi.mock("../src/components/MediaThumbnail", () => ({ MediaThumbnail: () => <span>thumbnail</span> }));
 vi.mock("../src/lib/download", async (orig) => ({ ...(await orig<typeof import("../src/lib/download")>()), downloadGeneration: dl.downloadGeneration }));
@@ -111,10 +115,10 @@ function menu(state: GenerationMenuState, onResolve = vi.fn(), onPreview = vi.fn
   return { onClose, onResolve, onPreview, onInfo, rows, row };
 }
 
-it("생성 카드 메뉴 — 크게 보기·정보·다운로드·다빈치(구분선 뒤), 고른 묶음이면 묶음을 보낸다", () => {
+it("생성 카드 메뉴 — 크게 보기·이미지 수정·정보·다운로드·다빈치(구분선 뒤), 고른 묶음이면 묶음을 보낸다", () => {
   const a = gen("a", { folder_path: "e035/c0010" }), b = gen("b", { folder_path: "e035/c0020" });
   const m = menu({ gen: a, group: [a, b], x: 10, y: 20 });
-  expect(m.rows().map((el) => el.dataset.menu)).toEqual(["preview", "info", "download", "resolve"]);
+  expect(m.rows().map((el) => el.dataset.menu)).toEqual(["preview", "edit", "info", "download", "resolve"]);
   expect(m.row("resolve").textContent).toBe("다빈치로 보내기 · 2장");
   expect(m.row("resolve").classList.contains("card-menu-resolve")).toBe(true);
   // 제목 줄(프롬프트) 없이 폭 고정 — 장수는 다빈치 줄에만(Jay 12-15 시안 cardmenu_v1)
@@ -132,6 +136,39 @@ it("생성 카드 메뉴 — 크게 보기·정보·다운로드·다빈치(구�
   expect(n.onInfo).toHaveBeenCalledWith({ kind: "generation", gen: a, x: 10, y: 20 });
   act(() => n.row("download").click());
   expect(dl.downloadGeneration).toHaveBeenCalledWith("/media/a.png", "a", "img-a.png"); // 허브가 이름을 못 줄 때의 옛 이름(downloadName)
+});
+
+it("생성 카드 메뉴 — 수정 줄(Jay 12-15 시안 editmenu_v1): 이미지·영상은 수정 창을 열고(캔버스 노드면 그 노드), 생성 중은 흐림·이유, 소리는 줄 없음", () => {
+  const seen: unknown[] = [];
+  const on = (e: Event) => { seen.push((e as CustomEvent).detail); };
+  window.addEventListener(APP_EVENTS.partialEdit, on);
+  try {
+    const img = gen("i");
+    const m = menu({ gen: img, group: [img], x: 0, y: 0, sceneId: "s1", cardId: "c1" });
+    expect(m.row("edit").textContent).toBe("이미지 수정");
+    act(() => m.row("edit").click());
+    expect(seen).toEqual([{ genId: "i", mode: "image", sceneId: "s1", cardId: "c1" }]);
+    expect(m.onClose).toHaveBeenCalledTimes(1);
+
+    const vid = gen("v", { assets: [{ id: "av", type: "video", file_path: "/media/v.mp4" }] as Generation["assets"] });
+    const n = menu({ gen: vid, group: [vid], x: 0, y: 0, sceneId: "@src", cardId: "c2" });
+    expect(n.row("edit").textContent).toBe("영상 수정");
+    act(() => n.row("edit").click());
+    expect(seen[1]).toEqual({ genId: "v", mode: "video" }); // @ 칸은 노드에 붙이지 않는다(정보 창과 같은 규칙)
+
+    const running = gen("r", { status: "running", assets: [], model: "video-model" }); // 파일이 없으면 모델 종류로 가린다
+    const r = menu({ gen: running, group: [running], x: 0, y: 0 });
+    expect(r.row("edit").textContent).toBe("영상 수정");
+    expect(r.row("edit").getAttribute("aria-disabled")).toBe("true");
+    act(() => r.row("edit").click());
+    expect(dl.flashMsg).toHaveBeenCalledWith("생성이 끝난 뒤 수정할 수 있습니다");
+    expect(seen).toHaveLength(2);
+
+    const sound = gen("s", { model: "sound-model", assets: [{ id: "as", type: "audio", file_path: "/media/s.mp3" }] as Generation["assets"] });
+    expect(menu({ gen: sound, group: [sound], x: 0, y: 0 }).rows().map((el) => el.dataset.menu)).toEqual(["preview", "info", "download", "resolve"]);
+  } finally {
+    window.removeEventListener(APP_EVENTS.partialEdit, on);
+  }
 });
 
 it("생성 카드 메뉴 — 보낼 수 없는 묶음(렌더 중·폴더 없음)은 다빈치 줄이 흐리고, 누르면 이유만 알린다", () => {
