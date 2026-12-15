@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, connectProgress } from "../src/api";
 import { useCommentBadgePoll } from "../src/lib/useCommentBadgePoll";
+import { APP_EVENTS, dispatchAppEvent } from "../src/lib/appEvents";
+import { NotificationCenter } from "../src/components/NotificationCenter";
 import { GenCommentPanel } from "../src/components/GenCommentPanel";
 import { useGenerationAutoRefresh } from "../src/lib/useGenerationAutoRefresh";
 import { useGenerationProgress } from "../src/lib/useGenerationProgress";
@@ -12,8 +14,13 @@ import type { Generation, ProgressMessage } from "../src/types";
 
 vi.mock("../src/api", () => ({ GEN_PAGE: 200, connectProgress: vi.fn(() => () => {}), api: {
   listGenerations: vi.fn(), projects: vi.fn(), facets: vi.fn(), generationStats: vi.fn(),
+  notificationComments: vi.fn().mockResolvedValue([]), markAllNotificationCommentsSeen: vi.fn().mockResolvedValue({ ok: true, seen: 3 }),
   commentCounts: vi.fn(), genComments: vi.fn(), genCommentsCached: vi.fn(), invalidateGenerationStats: vi.fn(),
 } }));
+
+vi.mock("../src/lib/releaseUpdate", () => ({ getReleaseBellStatus: vi.fn().mockRejectedValue(new Error("offline")) }));
+vi.mock("../src/lib/sharedApi", () => ({ sharedApi: { sharedServerRelocation: vi.fn().mockRejectedValue(new Error("offline")) } }));
+vi.mock("../src/lib/updateNotices", () => ({ updateNoticeApi: { list: vi.fn().mockResolvedValue([]) } }));
 
 let root: Root, host: HTMLDivElement, visible: boolean;
 let rows: Generation[], project: string;
@@ -21,7 +28,7 @@ const card = (id: string, is_final = false) => ({
   id, shared: true, is_final, status: "done", comment_count: 0, has_unread: false, sort_ts: 1,
 }) as Generation;
 const noop = () => {};
-function Screen({ scope, panel = false }: { scope: string; panel?: boolean }) {
+function Screen({ scope, panel = false, bell = false }: { scope: string; panel?: boolean; bell?: boolean }) {
   const data = useGenerationLibraryData({ authReady: true, authKey: scope, workspaceScopeKey: scope,
     filters: { tab: "team" }, genQuery: { tab: "team" }, flash: noop });
   const [tick, setTick] = useState(0);
@@ -33,6 +40,8 @@ function Screen({ scope, panel = false }: { scope: string; panel?: boolean }) {
   useCommentBadgePoll({ generations: data.gens, setGens: data.setGens, teamReady: ready, scopeKey: scope,
     captureCoverage: data.captureBadgeCoverage, openCommentGenId: panel ? "g" : null,
     onRefreshPanel: () => setTick(t => t + 1), onRefreshStats: data.refreshCommentStats });
+  if (bell) return <NotificationCenter commentUnreadCount={data.stats.unread_count} hasUnreadComments={data.stats.has_unread}
+    onOpenComment={noop} onChanged={() => dispatchAppEvent(APP_EVENTS.teamCommentsChanged)} />;
   if (panel) return <>
     <output>{data.gens[0]?.comment_count}</output>
     <GenCommentPanel embedded genId="g" label="g" myId="b" syncTick={tick} onClose={noop} onChanged={noop} />
@@ -141,6 +150,26 @@ it("discards responses across A-B-A connection and workspace switches", async ()
   show("b"); show("a");
   await act(async () => resolve([card("stale")]));
   expect(host.textContent).not.toContain("stale");
+});
+
+it("keeps the bell clear after marking all read and reopening with no badge targets", async () => {
+  rows = [];
+  vi.mocked(api.generationStats).mockResolvedValue({ failed_count: 0, has_unread: true, unread_count: 3 });
+  ready(); signal(); await pass(400);
+  await act(async () => root.render(<Screen scope="a" bell />));
+  const bell = host.querySelector<HTMLButtonElement>(".notification-bell")!;
+  expect(bell.textContent).toBe("3");
+  await act(async () => bell.click());
+  vi.mocked(api.generationStats).mockClear().mockResolvedValue({ failed_count: 0, has_unread: false, unread_count: 0 });
+  await act(async () => document.querySelector<HTMLButtonElement>(".notification-read-all")!.click());
+  expect(bell.textContent).toBe("");
+  await pass(400);
+  await act(async () => bell.click());
+  await act(async () => bell.click());
+  expect(bell.textContent).toBe("");
+  expect(api.generationStats).toHaveBeenCalledTimes(1);
+  expect(api.commentCounts).not.toHaveBeenCalled();
+  expect(api.listGenerations).toHaveBeenCalledTimes(1);
 });
 
 it("renders ten rounds of add, same-count edit and deletion in the badge and open panel without a list reload", async () => {

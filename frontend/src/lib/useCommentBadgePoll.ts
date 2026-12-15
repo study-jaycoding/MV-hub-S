@@ -34,6 +34,7 @@ export function useCommentBadgePoll(args: UseCommentBadgePollArgs) {
     let busy = false;
     let retry = false;
     let pending = false;
+    let deferredBadge = false;
     let waitingForList = false;
     let coverage: ReturnType<NonNullable<UseCommentBadgePollArgs["captureCoverage"]>> | undefined;
     let panelSeen: PanelSeen | null = null;
@@ -48,17 +49,19 @@ export function useCommentBadgePoll(args: UseCommentBadgePollArgs) {
       clearTimeout(timer);
       if (!alive || busy || hidden()) return;
       const { gridVisible = true, openCommentGenId } = latest.current;
-      if (!gridVisible && !openCommentGenId) return;
+      if (!pending && !gridVisible && !openCommentGenId) return;
       const due = Math.min(gridVisible ? lastGrid + period() : Infinity,
         openCommentGenId ? lastPanel + intervalMs : Infinity);
-      timer = setTimeout(tick, pending ? MERGE_MS : Math.max(0, due - Date.now()));
+      timer = setTimeout(tick, pending || deferredBadge ? MERGE_MS : Math.max(0, due - Date.now()));
     }
     schedule.current = plan;
 
     async function tick() {
       if (!alive || busy || hidden()) return;
       clearTimeout(timer);
-      const signaled = pending;
+      const refreshStats = pending;
+      const signaled = pending || deferredBadge;
+      deferredBadge = false;
       pending = false;
       waitingForList = false;
       const covered = coverage;
@@ -78,9 +81,11 @@ export function useCommentBadgePoll(args: UseCommentBadgePollArgs) {
         const targets = commentBadgeTargets(grid, panel);
         if (full) lastGrid = started;
         lastPanel = started;
+        if (refreshStats) latest.current.onRefreshStats?.();
+        // 격자와 패널이 모두 닫혔으면 통계만 받고, 다시 열릴 때 배지를 확인한다.
+        deferredBadge = signaled && !gridVisible && !panel;
         if (!targets.length) return;
 
-        if (signaled) latest.current.onRefreshStats?.();
         const ids = confirmed ? targets.filter(id => !confirmed.has(id)) : targets;
         const counts: Record<string, CommentCount> = ids.length ? await api.commentCounts(ids, controller.signal) : {};
         if (!active()) return;

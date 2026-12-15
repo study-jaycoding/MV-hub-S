@@ -48,11 +48,25 @@ it("uses a 60s grid and 10s single off-grid panel without duplicate targets", as
   expect(counts.mock.calls.at(-1)?.[0]).toEqual(["g"]);
 });
 
+it("refreshes stats only on a signal when the visible grid has no shared cards", async () => {
+  rows = [{ ...card("private"), shared: false }];
+  show();
+  await pass(60000);
+  expect(stats).not.toHaveBeenCalled();
+  signal(); signal(); await pass(400);
+  expect(stats).toHaveBeenCalledTimes(1);
+  await pass(60000);
+  expect(stats).toHaveBeenCalledTimes(1);
+  expect(counts).not.toHaveBeenCalled();
+});
+
 it("does not poll an invisible grid, still polls a panel and keeps old counts through failure", async () => {
   show({ grid: false }); await pass(60000); signal(); await pass(1000);
+  expect(stats).toHaveBeenCalledTimes(1);
   expect(counts).not.toHaveBeenCalled();
   show({ grid: false, id: "outside" }); await pass(500);
   expect(counts.mock.calls[0][0]).toEqual(["outside"]);
+  expect(stats).toHaveBeenCalledTimes(1);
   show();
   counts.mockRejectedValueOnce(new Error("offline"));
   signal(); await pass(400);
@@ -92,6 +106,7 @@ it("sleeps while hidden and handles coincident visibility and focus once", async
   visible = false;
   document.dispatchEvent(new Event("visibilitychange"));
   signal(); await pass(120000);
+  expect(stats).not.toHaveBeenCalled();
   expect(counts).not.toHaveBeenCalled();
   visible = true;
   document.dispatchEvent(new Event("visibilitychange"));
