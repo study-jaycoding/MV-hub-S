@@ -4,7 +4,7 @@ import type { RegionAction, RegionItem } from "./drawing/strokes";
 import { CloseIcon } from "../common/ViewIcons";
 import { REGION_INTRO } from "./editPromptNotes";
 
-type Operation = RegionAction & { id: number; n: number };
+export type Operation = RegionAction & { id: number; n: number };
 
 export function regionOperations(regions: RegionItem[]): Operation[] {
   return regions.flatMap(({ n, ops }) => ops.map((op) => ({ ...op, n }))).sort((a, b) => a.id - b.id);
@@ -25,12 +25,16 @@ export function regionPrompt(ops: Operation[], prompt: string, extract?: RegionI
   return [REGION_INTRO, ...lines, prompt.trim()].filter(Boolean).join("\n");
 }
 
-export function RegionChips({ ops, remove }: { ops: Operation[]; remove: (op: Operation) => void }) {
+export const opText = (op: RegionAction & { n: number }) => `영역 ${op.n}` + (op.kind === "edit" ? `: ${op.text}`
+  : op.kind === "color" ? `: 색 ${op.color}` : op.kind === "delete" ? " 삭제" : " 배경 삭제");
+
+// edit = 더블클릭하면 처음 그릴 때의 판을 다시 연다(Jay 12-15 시안 v3)
+export function RegionChips({ ops, remove, edit }: { ops: Operation[]; remove: (op: Operation) => void; edit?: (op: Operation) => void }) {
   return <div className="pe-region-chips">{ops.map((op) => {
     const red = op.kind === "delete" || op.kind === "bg_remove";
-    const text = `영역 ${op.n}` + (op.kind === "edit" ? `: ${op.text}` : op.kind === "color" ? `: 색 ${op.color}`
-      : op.kind === "delete" ? " 삭제" : " 배경 삭제");
-    return <span className={"pe-region-chip" + (red ? " red" : "")} key={op.id} title={text}>
+    const text = opText(op);
+    return <span className={"pe-region-chip" + (red ? " red" : "")} key={op.id} title={edit ? `${text} — 더블클릭하면 고친다` : text}
+      onDoubleClick={edit && ((e) => { e.stopPropagation(); edit(op); })}>
       {op.kind === "color" && <i style={{ background: op.color }} />}
       {op.kind === "delete" && TOOL_ICONS.clear}
       <span>{text}</span>
@@ -123,11 +127,13 @@ function ColorPicker({ done }: { done: (color: string) => void }) {
   </>;
 }
 
-export function RegionEditor({ add, background, canExtract, extract, close }: {
+export function RegionEditor({ add, background, canExtract, extract, close, initial }: {
   add: (op: RegionAction) => void; background: boolean; canExtract: boolean; extract: () => void; close: () => void;
+  initial?: RegionAction; // 더블클릭으로 다시 연 지시 — 그 글·꼴로 채워 연다
 }) {
-  const [mode, setMode] = useState<"edit" | "color" | "background">("edit");
-  const [text, setText] = useState("");
+  const [mode, setMode] = useState<"edit" | "color" | "background">(
+    initial?.kind === "color" ? "color" : initial?.kind === "bg_remove" && background ? "background" : "edit");
+  const [text, setText] = useState(initial?.kind === "edit" ? initial.text : "");
   const commit = () => { if (text.trim()) add({ kind: "edit", text: text.trim() }); };
   return <>
     <div className="pe-region-tools">
@@ -148,7 +154,7 @@ export function RegionEditor({ add, background, canExtract, extract, close }: {
         <button type="button" onClick={close}>완료</button>
       </> : mode === "color" ? <ColorPicker done={(color) => add({ kind: "color", color })} /> :
         <div className="pe-region-row">
-          <input aria-label="영역 지시" placeholder="어떻게 고칠까요?" value={text} onChange={(e) => setText(e.target.value)}
+          <input aria-label="영역 지시" placeholder="어떻게 고칠까요?" value={text} onChange={(e) => setText(e.target.value)} autoFocus={!!initial}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); commit(); } }} />
           <button type="button" aria-label="작업 추가" disabled={!text.trim()} onClick={commit}>→</button>
         </div>}

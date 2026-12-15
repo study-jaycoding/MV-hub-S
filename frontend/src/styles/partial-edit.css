@@ -55,38 +55,31 @@
 .pe-version-thumb .thumb-placeholder { display: grid; place-items: center; }
 .pe-version-thumb .gen-generating { color: var(--accent); }
 .pe-version-thumb .gen-comfy-logo { max-width: 90px; }
-.pe-version-num, .pe-editing, .pe-edit-ref {
+.pe-version-num, .pe-edit-ref {
   position: absolute; background: rgba(12, 13, 16, .86); color: white;
   padding: 3px 7px; line-height: 15px; font-size: 11px; font-weight: 700; border-radius: 5px;
 }
-/* 이름표 = 비교용 고르기, 카드 = 크게 열기(Jay 12-15 시안 v2) */
+/* 이름표 = 비교용 고르기(첫 판 = 흰 Original), 카드 = 그 판 고치기(라임 테두리), Edit = 그 수정 되살리기(Jay 12-15 시안 v3) */
 .pe-version-num { top: 6px; left: 6px; border: 1px solid #ffffff40; }
+.pe-version-num.original { color: #000; background: #fff; border-color: #fff; }
 .pe-version-num:hover:not(:disabled) { border-color: var(--accent); }
 .pe-version-num:disabled { cursor: default; }
 .pe-version-num[aria-pressed="true"] { color: #000; background: var(--accent); border-color: var(--accent); }
 .pe-version-thumb.open { outline: 2px solid var(--accent); outline-offset: -2px; box-shadow: 0 0 0 3px #c8ef402e; }
-/* 고치는 판이 아닌 판을 연 동안 — 큰 칸 위 덮개, 그린 표시는 그 밑에 그대로 */
-.pe-viewing { position: absolute; inset: 0; z-index: 6; background: #0b0d10; }
-.pe-viewing img, .pe-viewing video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.pe-viewing-chip, .pe-viewing-back {
-  position: absolute; top: 8px; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 800; line-height: 16px;
-}
-.pe-viewing-chip { left: 8px; color: #fff; background: rgba(12, 13, 16, .88); border: 1px solid var(--accent); }
-.pe-viewing-chip b { color: var(--accent); }
-.pe-viewing-back { right: 8px; color: #000; background: var(--accent); border: 0; cursor: pointer; }
-.pe-board.pe-dim { opacity: .35; pointer-events: none; }
-.pe-editing { bottom: 6px; left: 6px; pointer-events: none; }
 .pe-edit-ref { top: calc(var(--thumb-height) - 29px); right: 6px; border: 1px solid #ffffff50; }
-.pe-edit-ref:hover { border-color: var(--accent); }
+.pe-edit-ref:hover:not(:disabled) { border-color: var(--accent); }
+.pe-edit-ref:disabled { opacity: .4; cursor: default; }
 .pe-version-prompt { display: block; font-size: 13px; margin: 6px 0 3px; white-space: nowrap; overflow: hidden; }
 .pe-version small { display: block; color: var(--muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
-.pe-ref-view {
-  position: fixed; inset: 0; z-index: 1210; display: flex; flex-direction: column; align-items: center;
-  justify-content: center; gap: 12px; background: rgba(0,0,0,.92);
+/* 되살린 수정 — 보낸 그림을 흐리게 깔아 상자 자리를 보인다(누름은 캔버스가 받는다) */
+.partial-edit-stagebox img.pe-underlay { opacity: .4; pointer-events: none; }
+.partial-edit-target { font-size: 12px; font-weight: 800; color: #fff; white-space: nowrap; }
+.pe-region-chip.warn { background: #2a2414; border-color: #ffd16699; color: #ffe39a; }
+.pe-resend {
+  height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--accent); background: transparent;
+  color: var(--accent); font-size: 12px; font-weight: 800; white-space: nowrap; cursor: pointer;
 }
-.pe-ref-view .assets-x { position: absolute; right: 24px; top: 20px; }
-.pe-ref-view img { max-width: 94vw; max-height: 85vh; object-fit: contain; }
-.pe-ref-view button[aria-pressed="true"] { color: black; background: var(--accent); }
+.pe-resend:disabled { opacity: .4; cursor: default; }
 .pe-comparison .cmp-backdrop { z-index: 1210; }
 .pe-comparison .cmp-modal { z-index: 1211; }
 .pe-comparison .cmp-srcbox { z-index: 1212; }

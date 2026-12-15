@@ -404,8 +404,8 @@ it("수정 창 위 비교와 참고 그림이 차례로 쌓이고 Esc로 한 창
   });
   const undo = () => (el('.pe-dock [aria-label="되돌리기"]') as HTMLButtonElement).disabled;
   expect(undo()).toBe(false);
+  await click('[aria-label="Original 선택"]');
   await click('[aria-label="v1 선택"]');
-  await click('[aria-label="v2 선택"]');
   await click(".pe-history .cmp-open-btn");
   await act(async () => { await vi.dynamicImportSettled(); });
   expect(el(".pe-comparison .cmp-modal")).toBeTruthy();
@@ -432,26 +432,89 @@ it("수정 창 위 비교와 참고 그림이 차례로 쌓이고 Esc로 한 창
   expect(undo()).toBe(true);
 });
 
-it("기록 칸에서 다른 판을 열면 큰 칸 위에 보이고 도구는 쉬며, 돌아가면 그린 획이 그대로(Jay 12-15 시안 v2)", async () => {
+const REGION_SENT = "그림의 빨간 점선 상자와 번호는 위치 표시다. 표시한 상자 안만 아래처럼 고치고, 상자·번호는 결과에 그리지 마라.\n"
+  + "1번 상자: 포커 카드로 교체\n2번 상자: 손목 시계로 교체\n교체되는곳 이외에는";
+const edited = { ...gen, id: "child", parent_gen_id: gen.id, prompt: REGION_SENT, params: { aspect_ratio: "1:1" },
+  assets: [{ id: "child-image", type: "image", file_path: "/child.png", thumbnail_path: "/child.png" }],
+  references: [{ id: "ref", type: "image", file_path: "asset:captures|sent.png", thumbnail_path: "/sent-thumb.png", source: null,
+    role: "@Image1", source_url: null, cached: true }] } as unknown as Generation;
+const stroke = () => { for (const type of ["pointerdown", "pointerup"]) act(() => {
+  el(".partial-edit-stagebox canvas").dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: 50, clientY: 50 }), { pointerId: 1 }));
+}); };
+async function openWithHistory() {
   mockDrawing();
-  const child = { ...gen, id: "child", parent_gen_id: gen.id,
-    assets: [{ id: "child-image", type: "image", file_path: "/child.png", thumbnail_path: "/child.png" }] } as unknown as Generation;
-  vi.mocked(api.editHistory).mockResolvedValue({ focus_id: gen.id, versions: [gen, child], truncated: false, local_source: true });
+  vi.mocked(api.editHistory).mockImplementation(async (id) => ({ focus_id: id, versions: [gen, edited], truncated: false, local_source: true }));
   await render(<PartialEditHost workspace={workspace} onQueued={queued} />);
   await act(async () => { window.dispatchEvent(new CustomEvent(APP_EVENTS.partialEdit, { detail: { genId: gen.id } })); });
-  for (const type of ["pointerdown", "pointerup"]) act(() => {
-    el(".partial-edit-stagebox canvas").dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: 50, clientY: 50 }), { pointerId: 1 }));
+}
+
+it("카드를 누르면 그 판을 고친다 — 그린 것이 있으면 먼저 묻고, 창 위에 'v1 고치는 중'(Jay 12-15 시안 v3)", async () => {
+  await openWithHistory();
+  expect(el(".partial-edit-target").textContent).toBe("Original 고치는 중");
+  stroke();
+  await click('[aria-label="v1 고치기"]');
+  expect(el(".host-exit-confirm").textContent).toContain("그린 표시를 바꿀까요?");
+  await click(".host-exit-confirm .settings-action.ghost"); // 취소 — 그대로
+  expect(el(".partial-edit-target").textContent).toBe("Original 고치는 중");
+  expect((el('.pe-dock [aria-label="되돌리기"]') as HTMLButtonElement).disabled).toBe(false);
+  await click('[aria-label="v1 고치기"]');
+  await click(".host-exit-confirm .settings-action.danger");
+  expect(api.editHistory).toHaveBeenLastCalledWith("child");
+  expect(el(".partial-edit-target").textContent).toBe("v1 고치는 중");
+  expect(el('[aria-label="v1 고치기"]').getAttribute("aria-current")).toBe("true");
+  expect(el(".pe-viewing")).toBeNull();
+});
+
+it("Edit 를 누르면 그 수정의 영역 지시·글이 고친 판 위에 돌아오고, 상자를 그리면 번호대로 붙는다", async () => {
+  await openWithHistory();
+  await click('[aria-label="v1 수정 되살리기"]'); // 그린 것이 없으면 묻지 않는다
+  expect(el(".host-exit-confirm")).toBeNull();
+  expect(el(".partial-edit-target").textContent).toBe("Original 고치는 중");
+  expect([...document.querySelectorAll(".pe-pending .pe-region-chip")].map((c) => c.textContent))
+    .toEqual(["영역 1: 포커 카드로 교체 · 상자 없음", "영역 2: 손목 시계로 교체 · 상자 없음"]);
+  expect(el('[aria-label="수정 지시"]').textContent).toBe("교체되는곳 이외에는");
+  expect(el(".pe-underlay").getAttribute("src")).toContain("sent.png");
+  expect((el(".partial-edit-gen") as HTMLButtonElement).disabled).toBe(true); // 상자 없는 지시가 남아 있으면 못 보낸다
+  await click('.pe-dock [aria-label="영역"]');
+  const drag = (type: string, x: number, y: number) => act(() => {
+    el(".partial-edit-stagebox canvas").dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y }), { pointerId: 1 }));
   });
-  const undo = () => (el('.pe-dock [aria-label="되돌리기"]') as HTMLButtonElement).disabled;
-  const isOpen = (n: number) => el(`[aria-label="v${n} 열기"] .pe-version-thumb`).classList.contains("open");
-  expect([undo(), el(".pe-viewing"), isOpen(1), isOpen(2)]).toEqual([false, null, true, false]);
-  await click('[aria-label="v2 열기"]');
-  expect(el(".pe-viewing img").getAttribute("src")).toBe("/child.png");
-  expect(el(".pe-viewing-chip").textContent).toBe("v2 보는 중");
-  expect(el(".pe-viewing-back").textContent).toBe("v1 로 돌아가 고치기");
-  expect([el(".pe-board").classList.contains("pe-dim"), isOpen(1), isOpen(2)]).toEqual([true, false, true]);
-  expect(el('[aria-label="v2 선택"]').getAttribute("aria-pressed")).toBe("false"); // 열기는 고르기가 아니다
-  await click(".pe-viewing-back");
-  expect([el(".pe-viewing"), el(".pe-board").classList.contains("pe-dim"), isOpen(1), isOpen(2)]).toEqual([null, false, true, false]);
-  expect(undo()).toBe(false); // 그린 획 그대로
+  drag("pointerdown", 40, 40); drag("pointermove", 120, 120); drag("pointerup", 120, 120);
+  expect([...document.querySelectorAll(".pe-pending .pe-region-chip")].map((c) => c.textContent)).toEqual(["영역 2: 손목 시계로 교체 · 상자 없음"]);
+  expect([...document.querySelectorAll(".pe-region-chips:not(.pe-pending) .pe-region-chip")].map((c) => c.textContent))
+    .toContain("영역 1: 포커 카드로 교체"); // 그린 상자 1에 붙었다
+  expect(el(".partial-edit-gen").hasAttribute("disabled")).toBe(true); // 2번이 아직 상자 없음
+});
+
+it("영역 지시를 더블클릭하면 처음 그릴 때의 판이 그 글로 다시 열리고, 바꾸면 그 지시가 바뀐다", async () => {
+  await openWithHistory();
+  await click('[aria-label="v1 수정 되살리기"]');
+  await click('.pe-dock [aria-label="영역"]');
+  const drag = (type: string, x: number, y: number) => act(() => {
+    el(".partial-edit-stagebox canvas").dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y }), { pointerId: 1 }));
+  });
+  drag("pointerdown", 40, 40); drag("pointermove", 120, 120); drag("pointerup", 120, 120);
+  const chip = [...document.querySelectorAll<HTMLElement>(".pe-region-chip")].find((c) => c.textContent === "영역 1: 포커 카드로 교체")!;
+  act(() => { chip.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  const input = el('.pe-region-float.panel [aria-label="영역 지시"]') as HTMLInputElement;
+  expect(input.value).toBe("포커 카드로 교체");
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "다이아 카드로 교체");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click('.pe-region-float.panel [aria-label="작업 추가"]');
+  const texts = [...document.querySelectorAll(".pe-region-chip")].map((c) => c.textContent);
+  expect(texts).toContain("영역 1: 다이아 카드로 교체");
+  expect(texts).not.toContain("영역 1: 포커 카드로 교체");
+});
+
+it("[그때 그대로 다시 보내기] 는 그 수정의 글·모델·옵션·보낸 그림을 이 판에서 그대로 보낸다", async () => {
+  vi.mocked(api.prepareCreate).mockImplementation((body) => async () => ({ ...edited, id: "again", body } as never));
+  await openWithHistory();
+  await click('[aria-label="v1 수정 되살리기"]');
+  await click(".pe-resend");
+  const body = vi.mocked(api.prepareCreate).mock.calls[0][0];
+  expect(body).toMatchObject({ edit_source_gen_id: gen.id, prompt: REGION_SENT, model: "nano_banana_3", params: { aspect_ratio: "1:1" },
+    references: [{ file_path: "asset:captures|sent.png", type: "image", role: "@Image1", source_gen_id: gen.id }] });
+  expect(api.uploadCapture).not.toHaveBeenCalled(); // 그림을 다시 굽지 않는다
 });

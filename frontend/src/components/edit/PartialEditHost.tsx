@@ -9,7 +9,7 @@ import { captureOperationContext, isOperationContextCurrent } from "../../app/op
 import { APP_EVENTS } from "../../lib/appEvents";
 import { flashMsg } from "../../lib/flash";
 import { useCustomEvent } from "../../lib/useCustomEvent";
-import { PartialEditModal } from "./PartialEditModal";
+import { PartialEditModal, type EditRestore } from "./PartialEditModal";
 import type { Generation, WorkspaceContext } from "../../types";
 
 export function PartialEditHost({
@@ -24,6 +24,9 @@ export function PartialEditHost({
   const [gen, setGen] = useState<Generation | null>(null);
   const [target, setTarget] = useState<CanvasGenerationTarget | null>(null);
   const [mode, setMode] = useState<"image" | "video">("image");
+  // 기록 칸에서 다른 판을 고치거나 Edit 로 되살리면 창을 그 판으로 다시 연다(Jay 12-15 시안 v3)
+  const [restore, setRestore] = useState<EditRestore | null>(null);
+  const [openKey, setOpenKey] = useState(0);
   const fetchingRef = useRef(false); // 조회 진행 중 표식 — 연타 이벤트가 늦은 응답으로
   // 열린 모달의 gen 을 다른 생성물로 바꿔치기하는 경합 차단(코덱스 리뷰)
   useCustomEvent(APP_EVENTS.partialEdit, (e) => {
@@ -49,6 +52,7 @@ export function PartialEditHost({
         setTarget(typeof detail.sceneId === "string" && detail.sceneId && !detail.sceneId.startsWith("@")
           && typeof detail.cardId === "string" && detail.cardId ? { sceneId: detail.sceneId, cardId: detail.cardId } : null);
         setMode(requestedMode);
+        setRestore(null);
         setGen(value);
       })
       .catch(() => {
@@ -61,7 +65,10 @@ export function PartialEditHost({
   if (!gen) return null;
   return (
     <PartialEditModal
+      key={openKey}
       gen={gen}
+      restore={restore}
+      onOpenVersion={(next, r) => { setGen(next); setRestore(r ?? null); setOpenKey((k) => k + 1); }}
       canvas={canvas}
       canvasTarget={target}
       mode={mode}

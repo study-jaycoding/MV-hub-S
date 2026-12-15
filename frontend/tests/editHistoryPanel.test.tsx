@@ -41,64 +41,60 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("날짜·분기를 바꿔도 판 번호와 지금 고치는 판이 유지된다", async () => {
+it("첫 판은 Original, 수정본부터 v1 — 날짜·분기를 바꿔도 이름표와 지금 고치는 판(라임 테두리)이 유지된다", async () => {
   await render();
   const order = () => [...host.querySelectorAll(".pe-version-num")].map(e => e.textContent);
-  expect(order()).toEqual(["v1", "v2", "v3", "v4"]);
-  expect(host.querySelectorAll(".pe-editing")).toHaveLength(1);
-  expect(el('[aria-label="v2 열기"]').textContent).toContain("Editing");
-  expect(el('[aria-label="v4 열기"]').textContent).toContain("v2에서 고침");
+  expect(order()).toEqual(["Original", "v1", "v2", "v3"]);
+  expect(el(".pe-version-num.original").textContent).toBe("Original");
+  expect(host.querySelectorAll(".pe-editing")).toHaveLength(0); // Editing 표시는 없앴다
+  const opened = () => [...host.querySelectorAll(".pe-version-thumb.open")].map(t => t.closest(".pe-version")!.querySelector(".pe-version-num")!.textContent);
+  expect(opened()).toEqual(["v1"]);
+  expect(el('[aria-label="v1 고치기"]').getAttribute("aria-current")).toBe("true");
+  expect(el('[aria-label="v1 고치기"]').textContent).toContain("Original에서 고침");
+  expect(el('[aria-label="v3 고치기"]').textContent).toContain("v1에서 고침");
   await click(".asort-btn");
   const menu = [...host.querySelectorAll<HTMLButtonElement>(".asort-item")];
   const select = (label: string) => act(() => menu.find(b => b.textContent?.includes(label))!.click());
   select("분기");
-  expect(order()).toEqual(["v1", "v2", "v4", "v3"]);
-  expect(el('[aria-label="v4 열기"]').parentElement!.style.marginLeft).toBe("24px");
+  expect(order()).toEqual(["Original", "v1", "v3", "v2"]);
+  expect(el('[aria-label="v3 고치기"]').parentElement!.style.marginLeft).toBe("24px");
   select("내림차순");
-  expect(order()).toEqual(["v1", "v3", "v2", "v4"]);
+  expect(order()).toEqual(["Original", "v2", "v1", "v3"]);
   select("날짜");
-  expect(order()).toEqual(["v4", "v3", "v2", "v1"]);
+  expect(order()).toEqual(["v3", "v2", "v1", "Original"]);
 });
 
-it("두 장만 선택하고 원본에는 없는 Edit Ref로 영상 뒤의 실제 프레임을 연다", async () => {
-  await render();
-  expect(host.querySelectorAll(".pe-edit-ref")).toHaveLength(3);
+it("이름표 두 개로 비교하고, Edit 는 그 수정과 고친 판을 넘긴다(보낸 그림 창은 없다)", async () => {
+  const onRestore = vi.fn();
+  const context = captureOperationContext({ scope: "personal", name: null, id: null });
+  await act(async () => root.render(<EditHistoryPanel source={versions[1]} context={context} refresh={0} onCompare={compare} onRestore={onRestore} />));
+  expect([...host.querySelectorAll(".pe-edit-ref")].map(b => b.textContent)).toEqual(["Edit", "Edit", "Edit"]); // 첫 판엔 없음
   expect(el(".cmp-open-btn").disabled).toBe(true);
-  await click('[aria-label="v1 선택"]');
+  await click('[aria-label="Original 선택"]');
   expect(el(".cmp-open-btn").disabled).toBe(true);
-  await click('[aria-label="v3 선택"]');
-  expect(el('[aria-label="v4 선택"]').disabled).toBe(true);
-  expect(el('[aria-label="v1 선택"]').getAttribute("aria-pressed")).toBe("true");
+  await click('[aria-label="v2 선택"]');
+  expect(el('[aria-label="v3 선택"]').disabled).toBe(true);
+  expect(el('[aria-label="Original 선택"]').getAttribute("aria-pressed")).toBe("true");
   await click(".cmp-open-btn");
   expect(compare).toHaveBeenCalledWith([versions[0], versions[2]]);
-  await click(".pe-edit-ref");
-  expect(el(".pe-ref-view img").getAttribute("src")).toBe("/frame.png");
-  act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+  await click('[aria-label="v3 수정 되살리기"]');
+  expect(onRestore).toHaveBeenCalledWith(versions[3], versions[1]);
   expect(el(".pe-ref-view")).toBeNull();
-  await click('[aria-label="v1 선택"]');
+  await click('[aria-label="Original 선택"]');
   expect(el(".cmp-open-btn").disabled).toBe(true);
 });
 
-it("이름표 = 고르기, 카드 = 크게 열기 — 연 판에 라임 테두리, 고치는 판을 누르면 돌아가기(Jay 12-15 시안 v2)", async () => {
-  const onView = vi.fn();
+it("카드 누름 = 그 판을 고친다, 지금 판·이름표 누름은 열지 않는다, 창 위 이름을 알린다(Jay 12-15 시안 v3)", async () => {
+  const onOpen = vi.fn(), onLabel = vi.fn();
   const context = captureOperationContext({ scope: "personal", name: null, id: null });
-  const draw = (viewId: string | null) => act(async () => {
-    root.render(<EditHistoryPanel source={versions[1]} context={context} refresh={0} onCompare={compare} viewId={viewId} onView={onView} />);
-  });
-  await draw(null);
-  const opened = () => [...host.querySelectorAll(".pe-version-thumb.open")].map(t => t.closest(".pe-version")!.querySelector(".pe-version-num")!.textContent);
-  expect(opened()).toEqual(["v2"]); // 처음엔 고치는 판
-  await click('[aria-label="v3 열기"]');
-  expect(onView).toHaveBeenLastCalledWith({ gen: versions[2], number: 3, editingNumber: 2 });
-  expect(el('[aria-label="v3 선택"]').getAttribute("aria-pressed")).toBe("false"); // 카드 누름은 고르지 않는다
-  await draw("c");
-  expect(opened()).toEqual(["v3"]);
-  expect(el('[aria-label="v3 열기"]').getAttribute("aria-current")).toBe("true");
-  await click('[aria-label="v2 열기"]');
-  expect(onView).toHaveBeenLastCalledWith(null);
-  await click('[aria-label="v1 선택"]'); // 이름표 누름은 열지 않는다
-  expect(el('[aria-label="v1 선택"]').getAttribute("aria-pressed")).toBe("true");
-  expect(onView).toHaveBeenCalledTimes(2);
+  await act(async () => root.render(<EditHistoryPanel source={versions[1]} context={context} refresh={0} onOpen={onOpen} onCurrentLabel={onLabel} />));
+  expect(onLabel).toHaveBeenLastCalledWith("v1");
+  await click('[aria-label="v2 고치기"]');
+  expect(onOpen).toHaveBeenLastCalledWith(versions[2]);
+  await click('[aria-label="v1 고치기"]'); // 지금 고치는 판
+  await click('[aria-label="Original 선택"]');
+  expect(onOpen).toHaveBeenCalledTimes(1);
+  expect((el('[aria-label="v3 수정 되살리기"]')).disabled).toBe(true); // onRestore 가 없으면 못 누른다
 });
 
 it("진행·실패·미디어 없는 판은 고를 수 없고, 누락 보정은 진행 중에만 한다", async () => {
@@ -124,9 +120,10 @@ it("목록에서 잘린 부모는 이전 판으로 표시하고 권한으로 숨
     gen("b", "outside"), { ...gen("c"), parent_hidden: true },
   ] });
   await render();
-  expect(el('[aria-label="v1 열기"]').textContent).toContain("이전 판에서 고침");
-  expect(el('[aria-label="v2 열기"]').textContent).toContain("이전 판을 볼 수 없음");
-  expect(host.querySelectorAll(".pe-edit-ref")).toHaveLength(2);
+  expect(el('[aria-label="v1 고치기"]').textContent).toContain("이전 판에서 고침");
+  expect(el('[aria-label="v2 고치기"]').textContent).toContain("이전 판을 볼 수 없음");
+  // 고친 판이 목록에 없으면 Edit 는 보이되 못 누르고, 숨긴 부모는 Edit 자체가 없다
+  expect([...host.querySelectorAll<HTMLButtonElement>(".pe-edit-ref")].map(b => b.disabled)).toEqual([true]);
 });
 
 it("서버 원본 안내와 한 판 안내, 계정 전환 뒤 늦게 온 응답 무시", async () => {
