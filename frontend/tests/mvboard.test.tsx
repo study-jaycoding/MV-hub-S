@@ -397,10 +397,22 @@ it("두 탭 표시가 하나의 조회를 공유하고 WS 알림은 즉시 반�
     Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     expect(reads).toHaveLength(2);
+    expect(host.querySelector(".board-running")).not.toBeNull();
+    const watches = () => vi.mocked(socket.send).mock.calls.map(([data]) => JSON.parse(String(data)).enabled);
+    expect(watches()).toEqual([true, false, true]);
     boardSocket.close(socket);
     boardSocket.open(socket);
+    expect(watches()).toEqual([true, false, true, false, true]);
     act(() => boardSocket.change(socket, { seq: 1, running: false }));
+    expect(host.querySelector(".board-running")).not.toBeNull();
+    const next = { readyState: WebSocket.OPEN, send: vi.fn() } as unknown as WebSocket;
+    boardSocket.open(next);
+    act(() => boardSocket.change(next, { seq: 1, running: false }));
+    act(() => boardSocket.change(socket, { seq: 9, running: true }));
     expect(host.querySelector(".board-running")).toBeNull();
+    Object.assign(next, { readyState: WebSocket.CLOSED });
+    boardSocket.close(next);
+    expect(next.send).toHaveBeenCalledOnce();
   } finally { boardSocket.close(socket); }
 });
 

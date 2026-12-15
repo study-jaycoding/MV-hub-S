@@ -1,5 +1,8 @@
 import { APP_EVENTS, dispatchAppEvent } from "./appEvents";
-import { dropAuthIfCurrent, getApiPause, getAuthToken } from "./http";
+import { getAccountNamespace, getConnectionKey, subscribeAccountContext } from "./accountScope";
+import {
+  dropAuthIfCurrent, getApiPause, getAuthToken, HttpError, jsonFetch, subscribeApiPause, subscribeAuthToken,
+} from "./http";
 import { signalSceneWriter, sceneWriterSuspended } from "./sceneWriter";
 
 const RECONNECT_BASE_MS = 1000;
@@ -25,153 +28,360 @@ export function progressReconnectDelayMs(
   return Math.min(RECONNECT_MAX_MS, Math.max(1, Math.round(baseMs * factor)));
 }
 
-// WebSocket 진행률 구독. 끊기면 자동 재연결(백오프)하고,
-// 재연결될 때마다 onReconnect 로 알려 놓친 상태 전이를 reload 로 따라잡게 한다.
-export function connectProgress(
-  onMessage: (m: import("../types").ProgressMessage) => void,
-  onReconnect?: () => void,
-  board?: typeof import("./mvboard").boardSocket,
-  onTeamReady?: (ready: boolean) => void,
-): () => void {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  let ws: WebSocket | null = null;
-  let ping: ReturnType<typeof setInterval> | null = null;
-  let retry: ReturnType<typeof setTimeout> | null = null;
-  let backoff = RECONNECT_BASE_MS;
-  let closed = false;
-  let needsCatchUp = false;
-  let openedAt: number | null = null;
+type ProgressMessage = import("../types").ProgressMessage;
+type Subscription = {
+  onMessage: (message: ProgressMessage) => void;
+  onReconnect?: () => void;
+  board?: typeof import("./mvboard").boardSocket;
+  onTeamReady?: (ready: boolean) => void;
+};
 
-  let connectedToken: string | null = null;
-  const connect = () => {
-    connectedToken = getAuthToken();
-    const current = ws = new WebSocket(`${proto}://${location.host}/ws`);
-    let watchingTeam = false;
-    ws.onopen = () => {
-      if (closed || ws !== current) return;
-      board?.open(current);
-      if (onTeamReady && connectedToken === getAuthToken()) {
-        current.send(JSON.stringify({ type: "team_watch", version: 1 }));
-        watchingTeam = true;
-      }
-      signalSceneWriter();
-      openedAt = performance.now(); // 단조 시계 — 시스템 시각 점프가 1013 수 ms 거부를 "안정 연결"로 오판하지 않게
-      // 최초 연결은 App의 초기 reload와 겹치므로 보정 조회가 필요 없다. 실제로 한 번 연결된 뒤
-      // 끊겼거나 최초 연결 시도부터 실패했다가 복구된 경우에만 그 사이 놓친 상태를 따라잡는다.
-      if (needsCatchUp) onReconnect?.();
-      needsCatchUp = false;
-    };
-    ws.onmessage = (ev) => {
-      try {
-        const message = JSON.parse(ev.data) as import("../types").ProgressMessage;
-        if (message.type === "team_watch_status" || message.type === "team_changed" || message.type === "team_comments_changed") {
-          if (closed || ws !== current || !onTeamReady || !watchingTeam) return;
-          if (connectedToken !== getAuthToken()) {
-            watchingTeam = false;
-            onTeamReady(false);
-            return;
-          }
-          if (message.type === "team_watch_status") onTeamReady(message.version === 1 && message.ready === true);
-          else onMessage(message);
-          return;
-        }
-        if (message.type === "mvboard_running_changed") {
-          if (!closed && connectedToken === getAuthToken()) board?.change(current, message);
-          return;
-        }
-        if (message.type === "mcp_screen_action") {
-          if (connectedToken === getAuthToken() && typeof message.receiver_id === "string" && typeof message.action_id === "string") {
-            dispatchAppEvent(APP_EVENTS.mcpScreenAction, { receiver_id: message.receiver_id, action_id: message.action_id });
-          }
-          return;
-        }
-        if (message.type === "open_generation" && message.generation_id && message.comment_id && message.open_id) {
-          dispatchAppEvent(APP_EVENTS.openGeneration, message);
-        }
-        if (connectedToken === getAuthToken() &&
-          (message.type === "credits_changed" || message.status === "done")) {
-          dispatchAppEvent(APP_EVENTS.creditsChanged);
-        }
-        // 서버가 계정 범위로 보낸 운영 안내도 기존 전역 토스트 채널을 재사용한다.
-        // 데이터 갱신 소비자에도 그대로 넘겨 기존 progress/synced 계약은 바꾸지 않는다.
-        if (
-          message.type === "flash" &&
-          typeof message.message === "string" &&
-          message.message.trim()
-        ) {
-          dispatchAppEvent(APP_EVENTS.flash, message.message);
-        }
-        if (message.type === "resolve_selection" &&
-          (Array.isArray(message.generation_ids) || message.generation_id)) {
-          dispatchAppEvent(APP_EVENTS.resolveSelection, {
-            generationId: message.generation_id,
-            generationIds: message.generation_ids,
-            selectedCount: message.selected_count,
-            truncated: message.truncated,
-            selectionId: message.selection_id,
-          });
-        }
-        onMessage(message);
-      } catch {
-        /* ignore */
-      }
-    };
-    ws.onclose = (ev) => {
-      if (ws !== current) return;
-      ws = null;
-      onTeamReady?.(false);
-      board?.close(current);
-      if (ping) clearInterval(ping);
-      if (closed) return;
-      sceneWriterSuspended();
-      if (ev.code === 1008) {
-        if (ev.reason === "auth-off-local-only") {
-          // AUTH off 서버에 원격 접속한 정책 거부(백엔드 _WS_REASON_AUTH_OFF_LOCAL_ONLY).
-          // 인증 실패가 아니므로 토큰을 지우거나 로그인 화면으로 보내면 오히려 오도한다 —
-          // HTTP 403과 같은 문구로 안내만 하고 재연결을 멈춘다(재시도해도 같은 거부).
-          dispatchAppEvent(
-            APP_EVENTS.flash,
-            "AUTH off 모드는 로컬에서만 접근할 수 있어 실시간 연결을 사용할 수 없습니다.",
-          );
-          return;
-        }
-        // 다른 탭 로그아웃으로 멈춘 탭 — 인증은 띠가 정한다(Jay 결정 4B). 다시 붙지도 않는다.
-        if (getApiPause()) return;
-        // 세션 만료/무효는 재시도해도 거부된다. 조용히 멈추지 않고 기존 HTTP 401과 같은
-        // 인증 이벤트를 보내 로그인 화면과 사용자 안내가 즉시 나타나게 한다. 단 연결할 때의 토큰이 지금 토큰일 때만 —
-        // 그사이 다른 로그인으로 바뀌었으면 옛 자격의 거부다: 새 로그인을 지우지 않고 그 자격으로 다시 붙는다(Codex 4B 2차).
-        if (connectedToken === getAuthToken()) {
-          dropAuthIfCurrent(connectedToken);
-          dispatchAppEvent(
-            APP_EVENTS.flash,
-            "로그인 인증이 만료되어 실시간 연결이 중지되었습니다. 다시 로그인해 주세요.",
-          );
-          dispatchAppEvent(APP_EVENTS.authRequired);
-          return;
-        }
-      }
-      needsCatchUp = true;
-      // 안정적으로 붙어 있다가 끊긴 연결만 백오프를 처음으로 되돌린다. accept 직후 닫히는
-      // 일시 거부(1013 유지보수)는 여기서 리셋되지 않아 재접속 간격이 정상적으로 늘어난다.
-      const connectedForMs = openedAt === null ? null : performance.now() - openedAt;
-      openedAt = null;
-      if (isStableConnection(connectedForMs)) backoff = RECONNECT_BASE_MS;
-      const retryDelay = progressReconnectDelayMs(backoff);
-      backoff = Math.min(backoff * 1.6, RECONNECT_MAX_MS);
-      retry = setTimeout(connect, retryDelay);
-    };
-    ping = setInterval(() => {
-      if (ws && ws.readyState === WebSocket.OPEN) ws.send("ping");
-    }, 25000);
+// 같은 함수를 넘겨도 구독과 해제는 각각 독립적이다. 연결만 이 창에서 공유한다.
+const subscribers = new Set<Subscription>();
+let generation = 0;
+let ws: WebSocket | null = null;
+let openedAt: number | null = null;
+let ping: ReturnType<typeof setInterval> | undefined;
+let retry: ReturnType<typeof setTimeout> | undefined;
+let shutdown: ReturnType<typeof setTimeout> | undefined;
+let backoff = RECONNECT_BASE_MS;
+let needsCatchUp = false;
+type Board = NonNullable<Subscription["board"]>;
+const attached = new Set<Board>();
+
+function attachBoard(current: WebSocket, board?: Board) {
+  if (!board || attached.has(board)) return;
+  board.open(current);
+  attached.add(board);
+}
+
+function detachBoards(current: WebSocket) {
+  for (const board of attached) board.close(current);
+  attached.clear();
+}
+
+let watchingTeam = false;
+let teamReady: boolean | undefined;
+
+function watchTeam(current: WebSocket) {
+  if (watchingTeam || ![...subscribers].some(sub => sub.onTeamReady)) return;
+  current.send(JSON.stringify({ type: "team_watch", version: 1 }));
+  watchingTeam = true;
+}
+
+function clearTeam() {
+  watchingTeam = false;
+  teamReady = undefined;
+}
+
+function deliver(snapshot: Subscription[], notify: (sub: Subscription) => void, source?: WebSocket) {
+  for (const sub of snapshot) {
+    // 앞 소비자나 전역 이벤트 처리기가 로그아웃·보류를 시작할 수 있다.
+    if (source && (source !== ws || !canUseConnection())) break;
+    if (!subscribers.has(sub)) continue;
+    try { notify(sub); } catch { /* 한 소비자의 오류로 나머지 전달을 막지 않는다. */ }
+  }
+}
+
+function receive(current: WebSocket, message: ProgressMessage) {
+  const snapshot = [...subscribers];
+  if (message.type === "team_watch_status" || message.type === "team_changed" || message.type === "team_comments_changed") {
+    if (!watchingTeam) return;
+    if (message.type === "team_watch_status") {
+      // 서버에는 unwatch가 없다. 팀 구독자가 잠시 없어도 최신 응답을 기억한다.
+      const ready = teamReady = message.version === 1 && message.ready === true;
+      deliver(snapshot, sub => sub.onTeamReady?.(ready), current);
+    } else {
+      deliver(snapshot, sub => { if (sub.onTeamReady) sub.onMessage(message); }, current);
+    }
+    return;
+  }
+  if (message.type === "mvboard_running_changed") {
+    for (const board of attached) board.change(current, message);
+    return;
+  }
+  if (message.type === "mcp_screen_action") {
+    if (typeof message.receiver_id === "string" && typeof message.action_id === "string") {
+      dispatchAppEvent(APP_EVENTS.mcpScreenAction, { receiver_id: message.receiver_id, action_id: message.action_id });
+    }
+    return;
+  }
+  if (message.type === "open_generation" && message.generation_id && message.comment_id && message.open_id) {
+    dispatchAppEvent(APP_EVENTS.openGeneration, message);
+  }
+  if (message.type === "credits_changed" || message.status === "done") {
+    dispatchAppEvent(APP_EVENTS.creditsChanged);
+  }
+  // 서버가 계정 범위로 보낸 운영 안내도 기존 전역 토스트 채널을 재사용한다.
+  // 데이터 갱신 소비자에도 그대로 넘겨 기존 progress/synced 계약은 바꾸지 않는다.
+  if (
+    message.type === "flash" &&
+    typeof message.message === "string" &&
+    message.message.trim()
+  ) {
+    dispatchAppEvent(APP_EVENTS.flash, message.message);
+  }
+  if (message.type === "resolve_selection" &&
+    (Array.isArray(message.generation_ids) || message.generation_id)) {
+    dispatchAppEvent(APP_EVENTS.resolveSelection, {
+      generationId: message.generation_id,
+      generationIds: message.generation_ids,
+      selectedCount: message.selected_count,
+      truncated: message.truncated,
+      selectionId: message.selection_id,
+    });
+  }
+  deliver(snapshot, sub => sub.onMessage(message), current);
+}
+
+// 토큰은 이 탭의 메모리 값만 쓴다. AUTH off에서도 서버와 계정은 바뀔 수 있다.
+type Context = { token: string | null; namespace: string; connection: string };
+let context: Context | undefined;
+let permission: "unknown" | "allowed" | "waiting" | "denied" = "unknown";
+let paused = false;
+let reconcileTimer: ReturnType<typeof setTimeout> | undefined;
+let unsubscribe: (() => void) | undefined;
+let configRequest: AbortController | undefined;
+let configTimeout: ReturnType<typeof setTimeout> | undefined;
+
+function matchesContext() {
+  return context && context.token === getAuthToken() &&
+    context.namespace === getAccountNamespace() && context.connection === getConnectionKey();
+}
+
+// forgetAuthToken → setApiPause, 보류 해제 → 로그아웃처럼 연속된 변경은 마지막 값으로 판정한다.
+function scheduleReconcile() {
+  if (reconcileTimer !== undefined) return;
+  const timer = reconcileTimer = setTimeout(() => {
+    if (reconcileTimer !== timer) return;
+    reconcileTimer = undefined;
+    if (subscribers.size) reconcile();
+  }, 0);
+}
+
+function listen() {
+  const offToken = subscribeAuthToken(scheduleReconcile);
+  const offPause = subscribeApiPause(scheduleReconcile);
+  const offContext = subscribeAccountContext(scheduleReconcile);
+  const target = globalThis.window;
+  target?.addEventListener(APP_EVENTS.accountUpdated, scheduleReconcile);
+  unsubscribe = () => {
+    offToken();
+    offPause();
+    offContext();
+    target?.removeEventListener(APP_EVENTS.accountUpdated, scheduleReconcile);
   };
-  connect();
+}
+
+function canUseConnection() {
+  if (!subscribers.size) return false;
+  if (getApiPause() || !matchesContext()) {
+    scheduleReconcile();
+    return false;
+  }
+  return !paused;
+}
+
+function reconcile() {
+  const changed = !matchesContext();
+  const pause = !!getApiPause();
+  if (changed || pause !== paused) {
+    const recovering = context !== undefined && unsubscribe !== undefined;
+    invalidateConnection();
+    paused = pause;
+    if (changed) {
+      context = { token: getAuthToken(), namespace: getAccountNamespace(), connection: getConnectionKey() };
+      permission = context.token ? "allowed" : "unknown";
+    }
+    if (recovering) {
+      needsCatchUp = true;
+      deliver([...subscribers], sub => sub.onTeamReady?.(false));
+    }
+  }
+  if (!paused && !ws && retry === undefined && !configRequest && canUseConnection()) {
+    if (permission === "unknown") void checkConfig();
+    else if (permission === "allowed") connect();
+  }
+}
+
+function localOnly() {
+  permission = "denied";
+  dispatchAppEvent(APP_EVENTS.flash, "AUTH off 모드는 로컬에서만 접근할 수 있어 실시간 연결을 사용할 수 없습니다.");
+}
+
+async function checkConfig() {
+  const request = configRequest = new AbortController();
+  configTimeout = setTimeout(() => request.abort(), 15000);
+  let result: boolean | "local-only" | undefined;
+  try {
+    const config = await jsonFetch<{ auth_enabled: boolean }>("/api/auth/config", { signal: request.signal });
+    if (typeof config.auth_enabled === "boolean") result = config.auth_enabled;
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 403 && error.detail === "AUTH off 모드는 로컬에서만 접근할 수 있습니다") {
+      result = "local-only";
+    }
+  }
+  if (request !== configRequest) return;
+  configRequest = undefined;
+  clearTimeout(configTimeout);
+  configTimeout = undefined;
+  if (!canUseConnection()) return;
+  if (result === "local-only") return localOnly();
+  if (typeof result !== "boolean") return scheduleRetry();
+  permission = result ? "waiting" : "allowed";
+  if (!result) connect();
+}
+
+function scheduleRetry() {
+  if (retry !== undefined || !canUseConnection()) return;
+  needsCatchUp = true;
+  const id = generation;
+  const delay = progressReconnectDelayMs(backoff);
+  backoff = Math.min(backoff * 1.6, RECONNECT_MAX_MS);
+  retry = setTimeout(() => {
+    if (generation !== id) return;
+    retry = undefined;
+    if (canUseConnection()) reconcile();
+  }, delay);
+}
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const token = getAuthToken();
+  const id = ++generation;
+  openedAt = null;
+  let current: WebSocket;
+  try {
+    current = ws = new WebSocket(`${proto}://${location.host}/ws`);
+  } catch {
+    scheduleRetry();
+    return;
+  }
+  const active = () => id === generation && ws === current && canUseConnection();
+  current.onopen = () => {
+    if (id !== generation || ws !== current || openedAt !== null) return;
+    openedAt = performance.now();
+    // 닫기 유예 중에 열렸으면 재가입 때 감시만 붙인다. 구독자가 없을 때 신호는 내지 않는다.
+    if (!canUseConnection()) {
+      if (!subscribers.size) needsCatchUp = false;
+      return;
+    }
+    const snapshot = [...subscribers];
+    deliver(snapshot, sub => attachBoard(current, sub.board), current);
+    if (!active()) return;
+    watchTeam(current);
+    // 열림은 임대 확인을 요청하는 신호다. 실제 갱신은 기존 편집권 클라이언트가 맡는다.
+    signalSceneWriter();
+    // 최초 성공은 초기 조회로 충분하다. 실패 뒤 성공은 단절 중 가입한 소비자까지 보정한다.
+    if (needsCatchUp) {
+      needsCatchUp = false;
+      deliver(snapshot, sub => sub.onReconnect?.(), current);
+    }
+  };
+  current.onmessage = ev => {
+    if (!active()) return;
+    try { receive(current, JSON.parse(ev.data)); } catch { /* 잘못된 메시지 */ }
+  };
+  current.onclose = ev => {
+    if (id !== generation || ws !== current) return;
+    ws = null;
+    clearTeam();
+    clearInterval(ping);
+    ping = undefined;
+    detachBoards(current);
+    if (!canUseConnection()) return;
+    needsCatchUp = true;
+    // 의도적으로 닫았거나 이미 교체된 연결은 여기까지 오지 않는다.
+    sceneWriterSuspended();
+    if (ev.code === 1008) {
+      permission = "denied";
+      if (ev.reason === "auth-off-local-only") localOnly();
+      else if (dropAuthIfCurrent(token)) {
+        dispatchAppEvent(APP_EVENTS.flash, "로그인 인증이 만료되어 실시간 연결이 중지되었습니다. 다시 로그인해 주세요.");
+        dispatchAppEvent(APP_EVENTS.authRequired);
+      }
+    } else {
+      if (isStableConnection(openedAt === null ? null : performance.now() - openedAt)) backoff = RECONNECT_BASE_MS;
+      scheduleRetry();
+    }
+    deliver([...subscribers], sub => sub.onTeamReady?.(false));
+  };
+  ping = setInterval(() => {
+    if (active() && current.readyState === WebSocket.OPEN) current.send("ping");
+  }, 25000);
+}
+
+function invalidateConnection() {
+  generation++;
+  clearTeam();
+  clearTimeout(retry);
+  clearInterval(ping);
+  clearTimeout(configTimeout);
+  configRequest?.abort();
+  configRequest = undefined;
+  configTimeout = retry = ping = undefined;
+  if (ws) detachBoards(ws);
+  ws?.close();
+  ws = null;
+  openedAt = null;
+  backoff = RECONNECT_BASE_MS;
+}
+
+function dispose() {
+  invalidateConnection();
+  clearTimeout(shutdown);
+  clearTimeout(reconcileTimer);
+  shutdown = reconcileTimer = undefined;
+  unsubscribe?.();
+  unsubscribe = undefined;
+  needsCatchUp = false;
+}
+
+export function resetProgressSocketForTests() {
+  dispose();
+  subscribers.clear();
+  context = undefined;
+  permission = "unknown";
+  paused = false;
+}
+
+export function connectProgress(
+  onMessage: Subscription["onMessage"],
+  onReconnect?: Subscription["onReconnect"],
+  board?: Subscription["board"],
+  onTeamReady?: Subscription["onTeamReady"],
+): () => void {
+  const sub = { onMessage, onReconnect, board, onTeamReady };
+  subscribers.add(sub);
+  clearTimeout(shutdown);
+  shutdown = undefined;
+  if (!unsubscribe) {
+    reconcile();
+    listen();
+  } else if (!matchesContext() || paused !== !!getApiPause()) {
+    scheduleReconcile();
+  } else if (!paused) {
+    if (ws && openedAt !== null && ws.readyState === WebSocket.OPEN) {
+      attachBoard(ws, board);
+      watchTeam(ws);
+      const ready = teamReady;
+      if (ready !== undefined && canUseConnection()) deliver([sub], item => item.onTeamReady?.(ready));
+    }
+    if (!ws && reconcileTimer === undefined) reconcile();
+  }
 
   return () => {
-    closed = true;
+    if (!subscribers.delete(sub)) return;
+    if (ws && board && ![...subscribers].some(item => item.board === board) && attached.delete(board)) {
+      board.close(ws);
+    }
+    if (!subscribers.size) {
+      // StrictMode의 같은 작업 내 재구독은 연결과 이미 잡힌 재시도를 이어 쓴다.
+      const id = generation;
+      shutdown = setTimeout(() => {
+        if (generation === id && !subscribers.size) dispose();
+      }, 0);
+    }
     onTeamReady?.(false);
-    if (ping) clearInterval(ping);
-    if (retry) clearTimeout(retry);
-    if (ws) board?.close(ws);
-    ws?.close();
   };
 }

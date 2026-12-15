@@ -131,7 +131,8 @@ let last = -Infinity;
 let localRequest: { scope: string; controller: AbortController; promise: Promise<MvboardStatus> } | null = null;
 let socket: WebSocket | null = null;
 let subscribed = false;
-let seq = -1;
+// 같은 연결에서 감시만 껐다 켰을 때 늦은 순번을 다시 받아들이지 않는다.
+const lastSequence = new WeakMap<WebSocket, number>();
 
 function publish(status: MvboardStatus | null, error = "") {
   snapshot = { status, error, seen: snapshot.seen + (status?.window_visible ? 1 : 0) };
@@ -234,7 +235,6 @@ export const boardSocket = {
   open(next: WebSocket) {
     if (socket && socket !== next) watch(false);
     socket = next;
-    seq = -1;
     subscribed = false;
     if (listeners.size) {
       resume();
@@ -243,15 +243,16 @@ export const boardSocket = {
   },
   close(previous: WebSocket) {
     if (socket !== previous) return;
+    watch(false);
     socket = null;
     subscribed = false;
     schedule();
   },
   change(from: WebSocket, message: { seq?: number; running?: boolean }) {
     if (from !== socket || !subscribed || typeof message.running !== "boolean" ||
-        typeof message.seq !== "number" || !Number.isSafeInteger(message.seq) || message.seq <= seq) return;
+        typeof message.seq !== "number" || !Number.isSafeInteger(message.seq) || message.seq <= (lastSequence.get(from) ?? -1)) return;
     accountChanged();
-    seq = message.seq;
+    lastSequence.set(from, message.seq);
     version++;
     visible = message.running;
     if (snapshot.status) publish({ ...snapshot.status, window_visible: visible });
