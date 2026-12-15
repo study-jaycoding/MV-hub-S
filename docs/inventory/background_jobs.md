@@ -108,6 +108,7 @@
 | `backend/app/services/history_autofill.py` | `schedule_history_auto_start._spawn` | create_task | `auto_start_history_import(account_email, reason="gap") (name=history-gap-auto-start)` |
 | `backend/app/services/media_preservation.py` | `PeriodicMediaPreservation.start` | create_task | `self._run() (name=media-preservation)` |
 | `backend/app/services/media_preservation.py` | `_claim_and_process_non_abandon` | create_task | `process()` |
+| `backend/app/services/mvboard_install.py` | `bring_board_forward` | Thread | `run (name=mvboard-front)` |
 | `backend/app/services/remote_realtime.py` | `RemoteRealtimeBridge._consume` | create_task | `websocket.recv()` |
 | `backend/app/services/remote_realtime.py` | `RemoteRealtimeBridge.start` | create_task | `self._run() (name=remote-realtime-bridge)` |
 | `backend/app/services/resolve_panel.py` | `cache` | create_task | `worker()` |
