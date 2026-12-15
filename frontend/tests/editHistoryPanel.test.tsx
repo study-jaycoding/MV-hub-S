@@ -43,17 +43,17 @@ afterEach(() => {
 
 it("날짜·분기를 바꿔도 판 번호와 지금 고치는 판이 유지된다", async () => {
   await render();
-  const order = () => [...host.querySelectorAll(".pe-version b")].map(e => e.textContent);
+  const order = () => [...host.querySelectorAll(".pe-version-num")].map(e => e.textContent);
   expect(order()).toEqual(["v1", "v2", "v3", "v4"]);
   expect(host.querySelectorAll(".pe-editing")).toHaveLength(1);
-  expect(el('[aria-label="v2 선택"]').textContent).toContain("Editing");
-  expect(el('[aria-label="v4 선택"]').textContent).toContain("v2에서 고침");
+  expect(el('[aria-label="v2 열기"]').textContent).toContain("Editing");
+  expect(el('[aria-label="v4 열기"]').textContent).toContain("v2에서 고침");
   await click(".asort-btn");
   const menu = [...host.querySelectorAll<HTMLButtonElement>(".asort-item")];
   const select = (label: string) => act(() => menu.find(b => b.textContent?.includes(label))!.click());
   select("분기");
   expect(order()).toEqual(["v1", "v2", "v4", "v3"]);
-  expect(el('[aria-label="v4 선택"]').parentElement!.style.marginLeft).toBe("24px");
+  expect(el('[aria-label="v4 열기"]').parentElement!.style.marginLeft).toBe("24px");
   select("내림차순");
   expect(order()).toEqual(["v1", "v3", "v2", "v4"]);
   select("날짜");
@@ -79,6 +79,28 @@ it("두 장만 선택하고 원본에는 없는 Edit Ref로 영상 뒤의 실제
   expect(el(".cmp-open-btn").disabled).toBe(true);
 });
 
+it("이름표 = 고르기, 카드 = 크게 열기 — 연 판에 라임 테두리, 고치는 판을 누르면 돌아가기(Jay 12-15 시안 v2)", async () => {
+  const onView = vi.fn();
+  const context = captureOperationContext({ scope: "personal", name: null, id: null });
+  const draw = (viewId: string | null) => act(async () => {
+    root.render(<EditHistoryPanel source={versions[1]} context={context} refresh={0} onCompare={compare} viewId={viewId} onView={onView} />);
+  });
+  await draw(null);
+  const opened = () => [...host.querySelectorAll(".pe-version-thumb.open")].map(t => t.closest(".pe-version")!.querySelector(".pe-version-num")!.textContent);
+  expect(opened()).toEqual(["v2"]); // 처음엔 고치는 판
+  await click('[aria-label="v3 열기"]');
+  expect(onView).toHaveBeenLastCalledWith({ gen: versions[2], number: 3, editingNumber: 2 });
+  expect(el('[aria-label="v3 선택"]').getAttribute("aria-pressed")).toBe("false"); // 카드 누름은 고르지 않는다
+  await draw("c");
+  expect(opened()).toEqual(["v3"]);
+  expect(el('[aria-label="v3 열기"]').getAttribute("aria-current")).toBe("true");
+  await click('[aria-label="v2 열기"]');
+  expect(onView).toHaveBeenLastCalledWith(null);
+  await click('[aria-label="v1 선택"]'); // 이름표 누름은 열지 않는다
+  expect(el('[aria-label="v1 선택"]').getAttribute("aria-pressed")).toBe("true");
+  expect(onView).toHaveBeenCalledTimes(2);
+});
+
 it("진행·실패·미디어 없는 판은 고를 수 없고, 누락 보정은 진행 중에만 한다", async () => {
   vi.useFakeTimers();
   vi.mocked(api.editHistory).mockResolvedValueOnce({ ...data, versions: [
@@ -88,6 +110,7 @@ it("진행·실패·미디어 없는 판은 고를 수 없고, 누락 보정은 
   expect(el(".gen-comfy-logo")).toBeTruthy();
   expect(el(".status-failed").textContent).toContain("실패");
   expect(host.querySelectorAll(".pe-version-pick:disabled")).toHaveLength(3);
+  expect(host.querySelectorAll(".pe-version-num:disabled")).toHaveLength(3);
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(api.editHistory).toHaveBeenCalledTimes(1);
   await act(async () => { await vi.advanceTimersByTimeAsync(25000); });
@@ -101,8 +124,8 @@ it("목록에서 잘린 부모는 이전 판으로 표시하고 권한으로 숨
     gen("b", "outside"), { ...gen("c"), parent_hidden: true },
   ] });
   await render();
-  expect(el('[aria-label="v1 선택"]').textContent).toContain("이전 판에서 고침");
-  expect(el('[aria-label="v2 선택"]').textContent).toContain("이전 판을 볼 수 없음");
+  expect(el('[aria-label="v1 열기"]').textContent).toContain("이전 판에서 고침");
+  expect(el('[aria-label="v2 열기"]').textContent).toContain("이전 판을 볼 수 없음");
   expect(host.querySelectorAll(".pe-edit-ref")).toHaveLength(2);
 });
 

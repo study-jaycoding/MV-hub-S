@@ -14,7 +14,7 @@
 //  · 제출은 prepareCreate 클로저(재시도에도 idempotency key 유지)
 //  · 폴링 2초 재귀 setTimeout + runToken, 180초 후에도 실패 처리하지 않고 '오래 걸림' 안내만
 //  · 결과 = 전체 이미지 표시(원본 비교 꾹) — 카드는 라이브러리에 그대로 남는다
-import { EditHistoryPanel } from "./EditHistoryPanel";
+import { EditHistoryPanel, type EditHistoryView } from "./EditHistoryPanel";
 import { frameNote } from "./editPromptNotes";
 import { isTopLayer, useModalFocus } from "../../lib/keyGate";
 import { useEscapeClose } from "../../lib/useEscapeClose";
@@ -486,6 +486,10 @@ export function PartialEditModal({
   // ── 제출 + 폴링 ──
   const [prompt, setPrompt] = useState("");
   const [historyTick, setHistoryTick] = useState(0);
+  // 기록 칸에서 연 다른 판(Jay 12-15 시안 v2) — 큰 칸 위 덮개로만 보인다. 고치는 판·그린 표시는 그대로
+  const [view, setView] = useState<EditHistoryView | null>(null);
+  useEffect(() => { if (stage !== "draw") setView(null); }, [stage]);
+  const viewAsset = view?.gen.assets?.[0];
   const [submitting, setSubmitting] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [waitStopped, setWaitStopped] = useState(false); // 완료됐지만 결과 로드 실패로 감시 종료
@@ -1236,9 +1240,21 @@ export function PartialEditModal({
                   )}
                 </div>
               )}
+              {stage === "draw" && view && viewAsset && (
+                <div className="pe-viewing">
+                  {viewAsset.type === "video"
+                    ? <video key={view.gen.id} src={viewAsset.file_path} controls muted preload="metadata" />
+                    : <img key={view.gen.id} src={viewAsset.file_path} alt="" draggable={false} onError={(e) => {
+                        const fallback = thumbOf(view.gen, 512);
+                        if (fallback && !e.currentTarget.dataset.fellback) { e.currentTarget.dataset.fellback = "1"; e.currentTarget.src = fallback; }
+                      }} />}
+                  <span className="pe-viewing-chip"><b>v{view.number}</b> 보는 중</span>
+                  <button type="button" className="pe-viewing-back" onClick={() => setView(null)}>v{view.editingNumber} 로 돌아가 고치기</button>
+                </div>
+              )}
             </div>
             {(isVideo || stage === "draw") && (
-              <div className="pe-board">
+              <div className={"pe-board" + (view ? " pe-dim" : "")} aria-disabled={view ? true : undefined}>
                 {isVideo && (<>
                 {/* 타임바 — 누르거나 끌어서 훑는다(편집 탭 뷰어와 같은 모양). 끄는 동안은 영상만 옮기고, 놓으면 그 장면을 뜬다. */}
                 <div className="pe-scrub" role="slider" aria-label="수정할 영상 시점" aria-valuemin={0}
@@ -1640,7 +1656,8 @@ export function PartialEditModal({
           </>
         )}
         </div>
-        <EditHistoryPanel source={gen} refresh={historyTick} context={openingContext.current} onCompare={onCompare} />
+        <EditHistoryPanel source={gen} refresh={historyTick} context={openingContext.current} onCompare={onCompare}
+          viewId={view?.gen.id ?? null} onView={stage === "draw" ? setView : undefined} />
       </div>
     </div>
   );

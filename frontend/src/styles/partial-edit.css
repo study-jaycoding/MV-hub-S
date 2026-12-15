@@ -55,12 +55,26 @@
 .pe-version-thumb .thumb-placeholder { display: grid; place-items: center; }
 .pe-version-thumb .gen-generating { color: var(--accent); }
 .pe-version-thumb .gen-comfy-logo { max-width: 90px; }
-.pe-version-thumb b, .pe-editing, .pe-edit-ref {
+.pe-version-num, .pe-editing, .pe-edit-ref {
   position: absolute; background: rgba(12, 13, 16, .86); color: white;
   padding: 3px 7px; line-height: 15px; font-size: 11px; font-weight: 700; border-radius: 5px;
 }
-.pe-version-thumb b { top: 6px; left: 6px; }
-.pe-version-pick[aria-pressed="true"] b { color: #000; background: var(--accent); }
+/* 이름표 = 비교용 고르기, 카드 = 크게 열기(Jay 12-15 시안 v2) */
+.pe-version-num { top: 6px; left: 6px; border: 1px solid #ffffff40; }
+.pe-version-num:hover:not(:disabled) { border-color: var(--accent); }
+.pe-version-num:disabled { cursor: default; }
+.pe-version-num[aria-pressed="true"] { color: #000; background: var(--accent); border-color: var(--accent); }
+.pe-version-thumb.open { outline: 2px solid var(--accent); outline-offset: -2px; box-shadow: 0 0 0 3px #c8ef402e; }
+/* 고치는 판이 아닌 판을 연 동안 — 큰 칸 위 덮개, 그린 표시는 그 밑에 그대로 */
+.pe-viewing { position: absolute; inset: 0; z-index: 6; background: #0b0d10; }
+.pe-viewing img, .pe-viewing video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.pe-viewing-chip, .pe-viewing-back {
+  position: absolute; top: 8px; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 800; line-height: 16px;
+}
+.pe-viewing-chip { left: 8px; color: #fff; background: rgba(12, 13, 16, .88); border: 1px solid var(--accent); }
+.pe-viewing-chip b { color: var(--accent); }
+.pe-viewing-back { right: 8px; color: #000; background: var(--accent); border: 0; cursor: pointer; }
+.pe-board.pe-dim { opacity: .35; pointer-events: none; }
 .pe-editing { bottom: 6px; left: 6px; pointer-events: none; }
 .pe-edit-ref { top: calc(var(--thumb-height) - 29px); right: 6px; border: 1px solid #ffffff50; }
 .pe-edit-ref:hover { border-color: var(--accent); }

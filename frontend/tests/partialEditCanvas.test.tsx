@@ -431,3 +431,27 @@ it("수정 창 위 비교와 참고 그림이 차례로 쌓이고 Esc로 한 창
   key("z", true);
   expect(undo()).toBe(true);
 });
+
+it("기록 칸에서 다른 판을 열면 큰 칸 위에 보이고 도구는 쉬며, 돌아가면 그린 획이 그대로(Jay 12-15 시안 v2)", async () => {
+  mockDrawing();
+  const child = { ...gen, id: "child", parent_gen_id: gen.id,
+    assets: [{ id: "child-image", type: "image", file_path: "/child.png", thumbnail_path: "/child.png" }] } as unknown as Generation;
+  vi.mocked(api.editHistory).mockResolvedValue({ focus_id: gen.id, versions: [gen, child], truncated: false, local_source: true });
+  await render(<PartialEditHost workspace={workspace} onQueued={queued} />);
+  await act(async () => { window.dispatchEvent(new CustomEvent(APP_EVENTS.partialEdit, { detail: { genId: gen.id } })); });
+  for (const type of ["pointerdown", "pointerup"]) act(() => {
+    el(".partial-edit-stagebox canvas").dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: 50, clientY: 50 }), { pointerId: 1 }));
+  });
+  const undo = () => (el('.pe-dock [aria-label="되돌리기"]') as HTMLButtonElement).disabled;
+  const isOpen = (n: number) => el(`[aria-label="v${n} 열기"] .pe-version-thumb`).classList.contains("open");
+  expect([undo(), el(".pe-viewing"), isOpen(1), isOpen(2)]).toEqual([false, null, true, false]);
+  await click('[aria-label="v2 열기"]');
+  expect(el(".pe-viewing img").getAttribute("src")).toBe("/child.png");
+  expect(el(".pe-viewing-chip").textContent).toBe("v2 보는 중");
+  expect(el(".pe-viewing-back").textContent).toBe("v1 로 돌아가 고치기");
+  expect([el(".pe-board").classList.contains("pe-dim"), isOpen(1), isOpen(2)]).toEqual([true, false, true]);
+  expect(el('[aria-label="v2 선택"]').getAttribute("aria-pressed")).toBe("false"); // 열기는 고르기가 아니다
+  await click(".pe-viewing-back");
+  expect([el(".pe-viewing"), el(".pe-board").classList.contains("pe-dim"), isOpen(1), isOpen(2)]).toEqual([null, false, true, false]);
+  expect(undo()).toBe(false); // 그린 획 그대로
+});

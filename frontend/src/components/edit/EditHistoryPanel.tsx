@@ -20,6 +20,8 @@ type Version = EditHistory["versions"][number];
 type Order = "date" | "branch";
 const pending = (v: Version) => v.status === "pending" || v.status === "running";
 const comparable = (v: Version) => v.status === "done" && !!v.assets[0]?.file_path && v.assets[0].type !== "audio";
+/** 큰 칸에 연 판(Jay 12-15 시안 v2) — 고치는 판이 아닐 때만. number = 그 판 번호, editingNumber = 고치는 판 번호. */
+export interface EditHistoryView { gen: Generation; number: number; editingNumber: number }
 
 // 응답의 생성 순서로 번호를 먼저 고정한다. 숨김·잘림·순환이 있어도 같은 판을 두 번 그리지 않는다.
 function ordered(versions: Version[], field: Order, dir: "asc" | "desc") {
@@ -70,11 +72,13 @@ function EditReferences({ gen, close }: { gen: Generation; close: () => void }) 
   );
 }
 
-export function EditHistoryPanel({ source, refresh, context, onCompare }: {
+export function EditHistoryPanel({ source, refresh, context, onCompare, viewId, onView }: {
   source: Generation;
   refresh: number;
   context: OperationContext;
   onCompare?: (gens: Generation[]) => void;
+  viewId?: string | null; // 큰 칸에 연 판(없으면 고치는 판)
+  onView?: (view: EditHistoryView | null) => void; // null = 고치는 판으로 돌아가기
 }) {
   const [history, setHistory] = useState<EditHistory | null>(null);
   const [failed, setFailed] = useState(false);
@@ -116,6 +120,8 @@ export function EditHistoryPanel({ source, refresh, context, onCompare }: {
   const numbers = new Map(versions.map((v, index) => [v.id, index + 1]));
   const selected = versions.filter(v => picked.includes(v.id) && comparable(v));
   const preview = versions.find(v => v.id === reference);
+  const editingId = history?.focus_id ?? source.id;
+  const openId = viewId ?? editingId;
   return (
     <aside className="pe-history" aria-label="수정 기록">
       <div className="pe-history-head">
@@ -136,19 +142,23 @@ export function EditHistoryPanel({ source, refresh, context, onCompare }: {
           const thumb = thumbOf(gen, 512);
           return (
             <div key={gen.id} className="pe-version" style={{ marginLeft: Math.min(depth, 6) * 12 }}>
-              <button type="button" className="pe-version-pick" aria-label={`v${number} 선택`} aria-pressed={selected}
-                disabled={!comparable(gen) || (!selected && picked.length === 2)}
-                onClick={() => setPicked(ids => selected ? ids.filter(id => id !== gen.id) : [...ids, gen.id])}>
-                <span className="pe-version-thumb">
+              {/* 카드 = 큰 칸에 열기, 이름표 = 비교용 고르기(Jay 12-15 시안 v2) */}
+              <button type="button" className="pe-version-pick" aria-label={`v${number} 열기`} aria-current={gen.id === openId || undefined}
+                disabled={!comparable(gen) || !onView}
+                onClick={() => onView?.(gen.id === editingId ? null
+                  : { gen, number, editingNumber: numbers.get(editingId) ?? 1 })}>
+                <span className={"pe-version-thumb" + (gen.id === openId ? " open" : "")}>
                   {gen.status === "done" && thumb ? <img src={thumb} alt="" loading="lazy" />
                     : <span className={`thumb-placeholder status-${gen.status}`}>{pending(gen) ? <GenerationPending gen={gen} />
                       : generationStatusLabelFor(gen.status, gen.error, gen.execution_phase)}</span>}
-                  <b>v{number}</b>
-                  {gen.id === (history?.focus_id ?? source.id) && <span className="pe-editing">Editing</span>}
+                  {gen.id === editingId && <span className="pe-editing">Editing</span>}
                 </span>
                 <span className="pe-version-prompt" title={prompt}>{prompt}</span>
                 <small>{[from, modelDisplayName(gen.model, gen.params), formatGenerationDateTime(gen.created_at)].filter(Boolean).join(" · ")}</small>
               </button>
+              <button type="button" className="pe-version-num" aria-label={`v${number} 선택`} aria-pressed={selected}
+                disabled={!comparable(gen) || (!selected && picked.length === 2)}
+                onClick={() => setPicked(ids => selected ? ids.filter(id => id !== gen.id) : [...ids, gen.id])}>v{number}</button>
               {from && <button className="pe-edit-ref" type="button"
                 onClick={() => setReference(gen.id)}>Edit Ref</button>}
             </div>
