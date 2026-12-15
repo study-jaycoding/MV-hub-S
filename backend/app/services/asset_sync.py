@@ -423,14 +423,19 @@ def verify_one(changed=None):
             return False
         now = time.time()
         with db.get_connection() as conn:
-            conn.execute('BEGIN IMMEDIATE')
-            row = conn.execute(
-                "SELECT o.*,l.path,l.state local_state,b.sha256,b.bytes FROM asset_sync_outbox o "
+            due = (
+                " FROM asset_sync_outbox o "
                 "JOIN asset_location l ON l.location_id=o.local_location_id "
                 "JOIN asset_blob b ON b.asset_content_id=o.asset_content_id "
                 "WHERE o.owner_uid=? AND o.account_key=? AND o.server_origin=? "
-                "AND o.state='ready' AND o.next_retry_at<=? ORDER BY o.next_retry_at LIMIT 1",
-                (owner, account_key, origin, now)).fetchone()
+                "AND o.state='ready' AND o.next_retry_at<=?")
+            params = (owner, account_key, origin, now)
+            if conn.execute("SELECT 1" + due + " LIMIT 1", params).fetchone() is None:
+                return False
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute(
+                "SELECT o.*,l.path,l.state local_state,b.sha256,b.bytes"
+                + due + " ORDER BY o.next_retry_at LIMIT 1", params).fetchone()
             if row is None:
                 return False
             row = dict(row)

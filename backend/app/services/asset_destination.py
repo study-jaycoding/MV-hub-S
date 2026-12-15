@@ -244,18 +244,22 @@ def process_one():
         account = active_account.account_key() or ""
         origin = shared_connection.base_url()
         now = time.time()
-        token = uuid.uuid4().hex
         with db.get_connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT o.*,l.path,b.sha256,b.bytes FROM asset_destination_outbox o "
+            due = (
+                " FROM asset_destination_outbox o "
                 "JOIN asset_location l ON l.location_id=o.local_location_id JOIN asset_blob b ON b.asset_content_id=o.asset_content_id "
                 "WHERE (? OR o.owner_uid=?) AND o.account_key=? AND o.server_origin=? AND o.state IN ('queued','copying','retrying') "
-                "AND o.next_retry_at<=? AND (o.lease_until IS NULL OR o.lease_until<?) ORDER BY o.updated_at LIMIT 1",
-                (config.AUTH_ENABLED, owner, account, origin, now, now)).fetchone()
+                "AND o.next_retry_at<=? AND (o.lease_until IS NULL OR o.lease_until<?)")
+            params = (config.AUTH_ENABLED, owner, account, origin, now, now)
+            if conn.execute("SELECT 1" + due + " LIMIT 1", params).fetchone() is None:
+                return False
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT o.*,l.path,b.sha256,b.bytes" + due + " ORDER BY o.updated_at LIMIT 1",
+                               params).fetchone()
             if row is None:
                 return False
             row = dict(row)
+            token = uuid.uuid4().hex
             conn.execute("UPDATE asset_destination_outbox SET state='copying',lease_token=?,lease_until=?,attempts=attempts+1 WHERE sync_id=?",
                          (token, now + 600, row["sync_id"]))
         error = None

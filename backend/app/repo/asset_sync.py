@@ -70,8 +70,18 @@ def register_local(conn, *, path, file_path, digest, size, media_type, owner_uid
 
 def claim(conn, owner_uid, server_origin, account_key, now=None):
     now = time.time() if now is None else now
+    due = (
+        " FROM asset_sync_outbox o JOIN asset_location l ON l.location_id=o.local_location_id "
+        "JOIN asset_blob b USING(asset_content_id) WHERE o.owner_uid=? AND o.account_key=? "
+        "AND o.server_origin=? AND o.project_id<>'' AND o.state IN ('queued','uploading','retrying') "
+        "AND o.next_retry_at<=? AND (o.lease_until IS NULL OR o.lease_until<?)")
+    params = (owner_uid, account_key, server_origin, now, now)
+    if conn.execute("SELECT 1" + due + " LIMIT 1", params).fetchone() is None:
+        return None
     conn.execute('BEGIN IMMEDIATE')
-    row = conn.execute("SELECT o.*,l.path,l.original_file_path,l.original_name,b.sha256,b.bytes,b.media_type FROM asset_sync_outbox o JOIN asset_location l ON l.location_id=o.local_location_id JOIN asset_blob b USING(asset_content_id) WHERE o.owner_uid=? AND o.account_key=? AND o.server_origin=? AND o.project_id<>'' AND o.state IN ('queued','uploading','retrying') AND o.next_retry_at<=? AND (o.lease_until IS NULL OR o.lease_until<?) ORDER BY o.updated_at LIMIT 1", (owner_uid,account_key,server_origin,now,now)).fetchone()
+    row = conn.execute(
+        "SELECT o.*,l.path,l.original_file_path,l.original_name,b.sha256,b.bytes,b.media_type"
+        + due + " ORDER BY o.updated_at LIMIT 1", params).fetchone()
     if not row:
         return None
     token = uuid.uuid4().hex
