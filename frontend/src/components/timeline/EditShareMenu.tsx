@@ -175,14 +175,15 @@ export function useEditShare({ scope, target, layout, doc, flash }: {
     let pending = false;
     let again = false;
     let timer: number | undefined;
+    const hidden = () => document.visibilityState === "hidden";
     const refresh = async () => {
       window.clearTimeout(timer);
-      if (!alive || document.visibilityState === "hidden") { again = false; return; }
+      if (!alive || hidden()) { again = false; return; }
       if (pending) { again = true; return; }
       pending = true;
       await poll();
       pending = false;
-      if (!alive || document.visibilityState === "hidden") return;
+      if (!alive || hidden()) return;
       if (again) { again = false; void refresh(); }
       else timer = window.setTimeout(refresh, POLL_MS);
     };

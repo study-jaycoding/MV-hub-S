@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 import time
 
-from . import app_windows
+from . import app_windows, mvboard_install
 
 
 class BoardWatch:
@@ -50,7 +50,7 @@ class BoardWatch:
             remaining = [(h, p) for h, p in windows if app_windows.window_still_visible(h, p)]
             if remaining:
                 return remaining
-        return app_windows.visible_windows_by_exe("MV Board.exe")
+        return app_windows.visible_windows_by_exe(mvboard_install.core().EXE_NAME)
 
     def _run(self):
         windows = []

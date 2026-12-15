@@ -176,7 +176,7 @@ def window_still_visible(hwnd: int, pid: int, api=None) -> bool | None:
 
 
 def visible_windows_by_exe(exe_name: str, api=None) -> list[tuple[int, int]] | None:
-    """보이는 최상위 창(최소화 포함). 조회 불능은 빈 목록과 구분한다."""
+    """실행 파일명이 일치하는 보이는 최상위 창. 이름을 못 읽는 창은 건너뛰고 열거 실패 시 None."""
     try:
         api = api or _window_api()
         handles = []
@@ -189,7 +189,6 @@ def visible_windows_by_exe(exe_name: str, api=None) -> list[tuple[int, int]] | N
             return None
         names = {}
         hits = []
-        unknown = False
         for hwnd in handles:
             if not api.user32.IsWindowVisible(hwnd):
                 continue
@@ -197,12 +196,9 @@ def visible_windows_by_exe(exe_name: str, api=None) -> list[tuple[int, int]] | N
             if pid and pid not in names:
                 names[pid] = api.image_name(pid)
             name = names.get(pid)
-            if name is None:
-                if api.user32.IsWindowVisible(hwnd):
-                    unknown = True
-            elif name.casefold() == exe_name.casefold():
+            if name is not None and name.casefold() == exe_name.casefold():
                 hits.append((hwnd, pid))
-        return hits if hits or not unknown else None
+        return hits
     except (OSError, AttributeError):
         return None
 

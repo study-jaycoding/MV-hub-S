@@ -172,8 +172,10 @@ def test_visible_by_image_no_title_or_minimized_filter():
     owners[1] = 8
     assert not app_windows.window_still_visible(1, 5, api)
     assert not app_windows.window_still_visible(3, 6, api)
-    api.image_name = lambda pid: None
-    assert app_windows.visible_windows_by_exe("MV Board.exe", api) is None
+    api.image_name = {5: "MV Board.exe"}.get
+    assert app_windows.visible_windows_by_exe("MV Board.exe", api) == [(2, 5)]
+    del owners[2]  # 이름을 읽을 수 없는 창만 남았다.
+    assert app_windows.visible_windows_by_exe("MV Board.exe", api) == []
     api.user32.EnumWindows = lambda *_: False
     assert app_windows.visible_windows_by_exe("MV Board.exe", api) is None
 
