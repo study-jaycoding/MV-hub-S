@@ -1386,21 +1386,24 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
       e.stopPropagation();
       try {
         const identity = readDropIdentity();
-        const { items, localFiles, skipped, fromHub } = readHubDrop(e.dataTransfer, identity, [DRAG_TYPES.generation, DRAG_TYPES.asset]);
+        const { items, localFiles, skipped, fromHub, hub_id } = readHubDrop(e.dataTransfer, identity, [DRAG_TYPES.generation, DRAG_TYPES.asset]);
         if (!fromHub) {
           const startedFor = bindingKeyRef.current;
           const startedTurn = bindingTurnRef.current;
           const currentDrop = () => bindingKeyRef.current === startedFor && bindingTurnRef.current === startedTurn;
+          // 이 Hub 표시는 있는데 예전 형식이 없다 = 캔버스 몸통 끌기(신원은 readHubDrop 이 이미 확인). 12-14 전처럼 카드마다 레퍼런스로 —
+          //  사본을 올리지 않고 생성물 파일을 가리킨다(Jay 12-15 "캔버스에서 잡고 프롬프트에 넣으면 들어가졌는데").
+          const canvasCards = e.dataTransfer.types.includes(DRAG_TYPES.hubOrigin) && e.dataTransfer.getData(DRAG_TYPES.hubOrigin) === hub_id;
           const generations = items.filter(item => item.kind === "generation");
           const notices = [skipped ? `${skipped}개는 이미지·영상·오디오가 아니라 넣지 않았어요.` : "",
-            generations.length > 1 ? `프롬프트는 첫 생성물 한 개만 불러왔어요. 나머지 ${generations.length - 1}개는 넣지 않았어요.` : ""].filter(Boolean);
+            generations.length > 1 && !canvasCards ? `프롬프트는 첫 생성물 한 개만 불러왔어요. 나머지 ${generations.length - 1}개는 넣지 않았어요.` : ""].filter(Boolean);
           void (async () => {
             // Reuse replaces the tray, so complete it before adding this drop's references.
-            const ordered = [...generations.slice(0, 1), ...items.filter(item => item.kind !== "generation")];
+            const ordered = canvasCards ? items : [...generations.slice(0, 1), ...items.filter(item => item.kind !== "generation")];
             for (const item of ordered) {
               if (!currentDrop()) return;
               if (item.kind === "generation") {
-                await (isVideoVoiceModel(model) ? addRefFromGen(item.generation_id, item.file_path, true) : reusePromptFromGen(item.generation_id, item.file_path, true));
+                await (canvasCards || isVideoVoiceModel(model) ? addRefFromGen(item.generation_id, item.file_path, true) : reusePromptFromGen(item.generation_id, item.file_path, true));
               } else if (item.kind === "asset") addAssetRefs(JSON.stringify([item]));
               else {
                 const ed = editorRef.current;

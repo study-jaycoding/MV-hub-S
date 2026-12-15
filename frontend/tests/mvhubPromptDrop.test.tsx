@@ -101,13 +101,28 @@ it("a delayed mixed drop cannot add refs after leaving and returning to its orig
   expect(view.container.querySelectorAll(".sl-reftray-item")).toHaveLength(0);
 });
 
-it.each(["hub", "board", "wrong-origin", "no-legacy", "no-D"])("%s chooses the correct prompt representative", async origin => {
+it("this Hub's origin without legacy formats (canvas body drag) adds every card as a reference in drop order, without reuse or copies", async () => {
+  boundary.api.getGeneration.mockImplementation(async id => ({ id, prompt:`reuse-${id}`, display_prompt:null, model:"nano_banana_flash", params:{}, references:[], tags:[],
+    assets:[{ type:"image", file_path:"/media/first.png" }, { type:"video", file_path:gen.file_path }] }));
+  view = await mountPrompt({ expanded:true });
+  const items = [{ ...gen, generation_id:"g1" }, asset, { ...gen, generation_id:"g2" }];
+  drop(marker(items), [new File(["original"], "hub.mp4", { type:"video/mp4" })], ".sl-reftray", { [DRAG_TYPES.hubOrigin]:"fixturehub" }); await settle();
+  expect(boundary.api.getGeneration.mock.calls.map(call => call[0])).toEqual(["g1", "g2"]);
+  expect(required(view.container, '[contenteditable="true"]').textContent).toBe("");
+  const refs = names();
+  expect(refs).toHaveLength(3);
+  expect(refs[0]).toContain("g1"); expect(refs[1]).toContain("Hub"); expect(refs[2]).toContain("g2");
+  expect(view.container.textContent).not.toContain("첫 생성물 한 개만");
+  expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
+});
+
+it.each(["hub", "board", "wrong-origin", "no-D"])("%s chooses the correct prompt representative", async origin => {
   boundary.api.getGeneration.mockImplementation(async id => ({ id, prompt:`reuse-${id}`, display_prompt:null, model:"nano_banana_flash", params:{}, references:[], tags:[],
     assets:[{ type:"image", file_path:"/media/first.png" }, { type:"video", file_path:gen.file_path }] }));
   view = await mountPrompt({ expanded:true });
   const items = [{ ...gen, generation_id:"g1" }, { ...gen, generation_id:"g2" }];
   const legacy = { ...(origin === "board" ? {} : { [DRAG_TYPES.hubOrigin]:origin === "wrong-origin" ? "otherhub" : "fixturehub" }),
-    ...(origin === "no-legacy" ? {} : { [DRAG_TYPES.generation]:"g2", [DRAG_TYPES.generationList]:"g1,g2" }) };
+    [DRAG_TYPES.generation]:"g2", [DRAG_TYPES.generationList]:"g1,g2" };
   drop(origin === "no-D" ? null : marker(items), [new File(["original"], "hub.mp4", { type:"video/mp4" })], ".sl-reftray", legacy); await settle();
   const representative = origin === "hub" || origin === "no-D" ? "g2" : "g1";
   expect(boundary.api.getGeneration).toHaveBeenCalledExactlyOnceWith(representative);
