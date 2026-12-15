@@ -20,6 +20,133 @@ from test_shared_transport import certificates, required_tls, transport_server
 from test_shared_server_url_escape import account_hub
 
 
+@pytest.mark.parametrize('route', ['register', 'ingest', 'retry'])
+def test_local_routes_wake_idle_workers_after_commit_only(storage, monkeypatch, route):
+    from io import BytesIO
+    from app.services import asset_backfill, asset_destination, generation_asset_destinations
+
+    conn, base = storage
+    source = base / 'input.png'
+    source.write_bytes(PNG)
+    monkeypatch.setattr(api.config, 'ASSETS_ROOT', base / 'local-assets')
+    monkeypatch.setattr(api, '_local_owner', lambda request: 'user_a')
+    monkeypatch.setattr(api, 'local_status', lambda request: {})
+    monkeypatch.setattr(api._proxy, 'base_url', lambda: 'http://sync.invalid')
+    monkeypatch.setattr(sync.shared_connection, 'base_url', lambda: 'http://sync.invalid')
+    monkeypatch.setattr(sync.active_account, 'account_key', lambda: 'a')
+    monkeypatch.setattr(sync.config, 'READ_ONLY', False)
+    monkeypatch.setattr(sync.config, 'AUTH_ENABLED', False)
+    monkeypatch.setenv('CONTENT_HUB_NO_PROXY', '0')
+    monkeypatch.setattr(asset_backfill, 'tick', lambda: None)
+    monkeypatch.setattr(asset_backfill, 'request_rescan', lambda: None)
+    monkeypatch.setattr(asset_destination, 'process_one', lambda: False)
+    monkeypatch.setattr(sync, 'verify_one', lambda changed: False)
+    if route == 'retry':
+        sync.register_local(source, 'input.png', hashlib.sha256(PNG).hexdigest(), len(PNG), 'image', 'user_a', 'p')
+        conn.execute("UPDATE asset_sync_outbox SET state='retrying',next_retry_at=9999999999")
+
+    async def submit(project):
+        if route == 'register':
+            body = api.RegisterIn(file_path='input.png', target_project_id=project)
+            return await asyncio.to_thread(api._snapshot_registration, body, None, source)
+        if route == 'ingest':
+            upload = api.UploadFile(file=BytesIO(PNG), filename='input.png')
+            return await api._local_ingest(None, upload, 'input.png', project, '', 'user_a')
+        return await asyncio.to_thread(api.retry, None)
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        transferred, copied = asyncio.Event(), asyncio.Event()
+        wakes = []
+        wake = sync.wake
+
+        def observe_wake():
+            with db.get_connection() as other:
+                wakes.append(other.execute("SELECT state FROM asset_sync_outbox WHERE project_id='p'").fetchone()[0])
+            wake()
+
+        def transfer(changed):
+            loop.call_soon_threadsafe(transferred.set)
+            return False
+
+        async def copy():
+            copied.set()
+            return False
+
+        async def both():
+            await asyncio.wait_for(asyncio.gather(transferred.wait(), copied.wait()), 1)
+            transferred.clear()
+            copied.clear()
+
+        monkeypatch.setattr(sync, 'process_one', transfer)
+        monkeypatch.setattr(generation_asset_destinations, 'process_one', copy)
+        monkeypatch.setattr(sync, 'wake', observe_wake)
+        sync.start()
+        try:
+            await both()
+            if route != 'retry':
+                assert (await submit(''))['sync_state'] == 'project_required'
+                assert not wakes
+            await submit('p')
+            await both()
+            assert wakes == ['queued']
+            sync.signal_stop()
+            assert len(wakes) == 2  # 종료 정리 자체는 깨운다.
+            await submit('p')
+            assert len(wakes) == 2
+        finally:
+            await sync.stop()
+        assert sync._worker_loop is None
+        wake()
+        assert sync._task is sync._generation_task is None
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('during_work', [True, False])
+def test_worker_keeps_mid_step_wake_and_five_second_fallback(monkeypatch, during_work):
+    from types import SimpleNamespace
+
+    async def exercise():
+        elapsed = 0
+        found = asyncio.Event()
+        event = asyncio.Event()
+        calls = []
+
+        async def wait_for(wait, timeout):
+            nonlocal elapsed
+            assert timeout == 5
+            if event.is_set():
+                return await wait
+            wait.close()
+            elapsed += timeout
+            raise asyncio.TimeoutError
+
+        async def step(fn):
+            calls.append(elapsed)
+            if len(calls) == 1:
+                if during_work:
+                    event.set()
+                return False
+            found.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(sync, 'asyncio', SimpleNamespace(wait_for=wait_for, TimeoutError=asyncio.TimeoutError))
+        monkeypatch.setattr(sync.config, 'AUTH_ENABLED', True)
+        monkeypatch.setattr(sync, '_wake_event', event)
+        monkeypatch.setattr(sync, 'to_thread_non_abandon', step)
+        worker = asyncio.create_task(sync.run_worker())
+        try:
+            await asyncio.wait_for(found.wait(), 1)
+            assert calls == [0, 0 if during_work else 5]
+        finally:
+            worker.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await worker
+
+    asyncio.run(exercise())
+
+
 def test_generation_copy_does_not_block_transfer_or_verify(monkeypatch):
     from app.services import asset_backfill, asset_destination, generation_asset_destinations
 

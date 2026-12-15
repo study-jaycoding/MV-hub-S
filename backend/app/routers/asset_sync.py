@@ -468,6 +468,11 @@ def _registration_source(file_path,request):
     return path,False
 
 
+def _wake_if_queued(result):
+    if result['sync_state'] == 'queued' and not sync._stopping:
+        sync.wake()
+
+
 def _snapshot_registration(body,request,path):
     media_type=asset_io.media_type(path.name)
     if not media_type:
@@ -495,6 +500,7 @@ def _snapshot_registration(body,request,path):
             raise HTTPException(status_code=403,detail='asset_local_ownership_required')
         saved,_=asset_io.find_or_commit_media(tmp,dest,path.name,digest.hexdigest(),media_type,size)
         result=sync.register_local(saved,body.file_path,digest.hexdigest(),size,media_type,_local_owner(request),body.target_project_id,original_name=path.name)
+        _wake_if_queued(result)
         return result
     finally:
         tmp.unlink(missing_ok=True)
@@ -527,8 +533,10 @@ async def _local_ingest(request,file,original_file_path,target_project_id,target
             raise HTTPException(status_code=400,detail='asset_empty')
         def commit_and_register():
             saved,_=asset_io.find_or_commit_media(tmp,dest,name,digest,media_type,size)
-            return sync.register_local(saved,original_file_path,digest,size,media_type,
+            result=sync.register_local(saved,original_file_path,digest,size,media_type,
                 owner,target_project_id or None,original_name=name)
+            _wake_if_queued(result)
+            return result
         return await to_thread_non_abandon(commit_and_register)
     finally:
         await to_thread_non_abandon(tmp.unlink,missing_ok=True)
@@ -540,5 +548,7 @@ def retry(request: Request):
     with db.get_connection() as conn:
         ledger.retry_failed(conn,_local_owner(request),active_account.account_key() or '',_proxy.base_url())
         generation_asset_destinations.retry(conn, _local_owner(request))
+    if not sync._stopping:
+        sync.wake()
     asset_backfill.request_rescan()
     return local_status(request)
