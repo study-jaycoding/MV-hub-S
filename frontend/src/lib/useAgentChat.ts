@@ -680,6 +680,8 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
   /** 캐시 없이 Claude 상태를 다시 본다 — 엔진 목록·모델 선택도 같이 바꾼다(입력칸이 잠긴 채 남지 않게). */
   const recheck = useCallback(async (): Promise<ClaudeStatus | null> => {
     const account = getAccountNamespace();
+    const action = codexAction.current;
+    const changingCodex = codexInFlight.current;
     const seq = ++claudeSeq.current;
     const current = () => mounted.current && seq === claudeSeq.current && account === getAccountNamespace();
     claudeInFlight.current = true;
@@ -689,9 +691,11 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
       const before = lastClaudeState.current;
       lastClaudeState.current = status.state;
       if (before && !CLAUDE_CHAT_OK.has(before) && CLAUDE_CHAT_OK.has(status.state)) setConnected({ subscription: status.subscription });
+      const engines = changingCodex || action !== codexAction.current
+        ? status.engines.filter(e => e.id === "claude") : status.engines;
       setClaude(status);
-      setSession((s) => (s ? { ...s, engines: status.engines } : s));
-      setChoice((c) => c ?? pickChoice(status.engines, loadJSON<AgentChoice>(STORAGE_KEYS.agentPanelModel)));
+      setSession(s => s ? { ...s, engines: s.engines.map(e => engines.find(next => next.id === e.id) ?? e) } : s);
+      setChoice((c) => c ?? pickChoice(engines, loadJSON<AgentChoice>(STORAGE_KEYS.agentPanelModel)));
       return status;
     } catch (e) {
       if (current()) setError(errorDetail(e));

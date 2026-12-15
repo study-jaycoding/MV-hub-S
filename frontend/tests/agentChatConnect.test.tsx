@@ -640,3 +640,26 @@ it("설치 요청이 있어야만 2초 확인을 예약하고 두 엔진과 수�
     expect(checks()).toHaveLength(6);
   } finally { intervals.mockRestore(); visibility.mockRestore(); }
 });
+
+it("늦은 Claude 응답은 새 Codex 활성화를 유지한다", async () => {
+  let chat!: ReturnType<typeof useAgentChat>;
+  function Probe() { chat = useAgentChat({}); return null; }
+  let finish!: (r: Response) => void;
+  let slow = false;
+  route = ({ path }) => {
+    if (path === "/session") return session("not_logged_in");
+    if (path === "/claude" && slow) return new Promise<Response>(done => { finish = done; });
+    if (path === "/codex/enable") return json({ engines: [claudeEngine("not_logged_in"), { ...CODEX, available: true }] });
+    return status("not_logged_in");
+  };
+  act(() => root.render(<Probe />));
+  await flush();
+  slow = true;
+  act(() => { void chat.connect.recheck(); });
+  await flush();
+  await act(async () => { await chat.codex.setEnabled(true); });
+  expect(chat.session?.engines[1].available).toBe(true);
+  finish(status("ready"));
+  await flush();
+  expect(chat.session?.engines.map(e => e.available)).toEqual([true, true]);
+});

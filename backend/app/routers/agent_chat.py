@@ -117,7 +117,7 @@ def _window_open() -> bool:
 @router.get("/claude")
 async def claude_status(panel=Depends(_panel)):
     """캐시 없이 지금 Claude 상태 — 연결 안내 화면이 2초마다 본다. 엔진 목록도 새로(입력칸·모델 선택 갱신용)."""
-    engines = await asyncio.to_thread(service.engines, True)
+    engines = await asyncio.to_thread(service.engines, True, only="claude")
     row = next(item for item in engines if item["id"] == "claude")
     return {"state": row["state"], "version": row["version"] or None, "subscription": row["subscription"],
             "login_window": await asyncio.to_thread(_window_open), "login_window_enabled": config.AGENT_CHAT_LOGIN_WINDOW,
@@ -166,7 +166,7 @@ async def claude_login(panel=Depends(_panel)):
     except OSError as exc:
         raise HTTPException(503, "로그인 창을 열지 못했어요 — 터미널에서 로그인해 주세요.",
                             headers={_CLAUDE_ERROR: "spawn_failed"}) from exc
-    await asyncio.to_thread(service.engines, True)  # 캐시 비움
+    await asyncio.to_thread(service.engines, True, only="claude")  # 캐시 비움
     return {"opened": True}
 
 
