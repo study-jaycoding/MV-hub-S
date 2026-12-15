@@ -20,7 +20,7 @@ from ..config import AUTH_ENABLED
 from ..deps import realtime_scope
 from ..ws import manager
 from .resolve_bridge import _normal_path
-from . import local_agent_pair
+from . import app_windows, local_agent_pair
 from .async_tools import to_thread_non_abandon
 from .resolve_queue import run_non_abandon
 from .resolve_selection_worker import MAX_SELECTIONS, RESULT_PREFIX
@@ -32,6 +32,8 @@ from .win_job import CREATE_SUSPENDED, new_process_job as _new_job
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
 _CLIENT_CHECK_SECONDS = 1.0
 _INDEX_REUSE_SECONDS = 60.0
+_WINDOW_CHECK_SECONDS = 5.0
+_PROCESS_CHECK_SECONDS = 120.0
 _RESTART_DELAYS = (2.0, 5.0, 30.0)
 _JOB_ATTR = "_mvhub_job"  # 자식 프로세스 객체에 붙여 두는 Job(win_job.ProcessJob) — 등록 전·후·종료 미확인 어느 상태든 자식과 함께 다닌다
 _TRIED_ATTR = "_mvhub_reap_timed_out"  # 통째 종료를 보냈는데 기한 안에 끝나지 않은 자식 — 다음부터는 기다리지 않고 한 번만 묻는다
@@ -685,6 +687,7 @@ class ResolveSelectionMonitor:
 
     async def _run(self) -> None:
         restart_index = 0
+        next_process_check = 0.0
         while not self._stopping:
             stats = await manager.stats()
             if self._held() or stats.get("connections", 0) <= 0:
@@ -703,6 +706,18 @@ class ResolveSelectionMonitor:
                     restart_index += 1
                     await asyncio.sleep(delay)
                     continue
+                # 빈 창 목록은 힌트일 뿐이다. 숨긴 창과 접근할 수 없는 창은 주기적으로 기존 경로로 확인한다.
+                no_window = False
+                if os.name == "nt" and self._unconfirmed is None:
+                    windows = await asyncio.to_thread(app_windows.visible_windows_by_exe, "Resolve.exe")
+                    no_window = windows == []
+                    now = time.monotonic()
+                    if no_window and now < next_process_check:
+                        await asyncio.sleep(min(_WINDOW_CHECK_SECONDS, next_process_check - now))
+                        continue
+                    if self._held() or self._stopping:
+                        continue
+                    next_process_check = now + _PROCESS_CHECK_SECONDS
                 try:
                     await run_non_abandon(self._start_process())
                 except asyncio.CancelledError:
@@ -711,6 +726,9 @@ class ResolveSelectionMonitor:
                     _log.exception("Resolve 선택 감시 자식을 시작하지 못했습니다")
                     self._process = None
                 if self._process is None:
+                    if no_window:
+                        await asyncio.sleep(_WINDOW_CHECK_SECONDS)
+                        continue
                     delay = _RESTART_DELAYS[min(restart_index, len(_RESTART_DELAYS) - 1)]
                     restart_index += 1
                     await asyncio.sleep(delay)
