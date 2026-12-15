@@ -1,7 +1,8 @@
 // 새로 넣은 이미지 모델의 막히는 옵션 — R&D 제이/101 실측(2026-11-19)에서 드러난 것을 칸에서 막는다.
 //  Seedream 5.0 Pro width·height 지정은 생성 실패, Flash 는 무시, Pro remove_bg 는 효과 없음, GPT 2.6 frame_* 는 GIF 에서만, size 는 미확인.
 import { describe, expect, it } from "vitest";
-import { ALLOWED, MODEL_DISPLAY_NAMES, activeConstraints, correctedOptions, defaultOptions, inferModelType, isModelHiddenParam, paramGateAllows } from "../src/lib/useModels";
+import { ALLOWED, MODEL_DISPLAY_NAMES, activeConstraints, correctedOptions, defaultOptions, effectiveDefault, inferModelType, isModelHiddenParam,
+  keepsNullDefault, paramGateAllows } from "../src/lib/useModels";
 import { durationForReferences, durationRange, referenceCountError, videoReferenceError } from "../src/lib/spotlightPromptConfig";
 import type { ModelParam } from "../src/types";
 
@@ -179,6 +180,31 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
       expect(videoReferenceError(model, [start, ref])).toContain("함께 쓸 수 없습니다");
       expect(videoReferenceError(model, [end, ref])).toContain("함께 쓸 수 없습니다");
     }
+  });
+
+  it("Kling 4.5 Preview(2026-12-15 CLI·견적): 3~45초, 시작·끝 프레임만(역할 없는 그림 1장 = 시작), prompt_mode 는 고르기 전엔 안 보내고 Draft 칸은 숨긴다", () => {
+    const k = "kling_4_5_preview";
+    expect(ALLOWED.video).toContain(k);
+    expect(MODEL_DISPLAY_NAMES[k]).toBe("Kling 4.5 Preview");
+    expect(durationRange(k, 10)).toEqual({ min: 3, max: 45 });
+    // CLI 1.2.2 `model get kling_4_5_preview` 의 칸(프롬프트·프레임 제외)
+    const K45 = [p("aspect_ratio", "string", "16:9", ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "auto"]), p("batch_size", "integer", 1, ["1"]),
+      p("draft", "boolean", false), p("draft_job_id", "string|null"), p("draft_upscale_model", "string|null", null, [k]),
+      p("duration", "integer", 10), p("folder_id", "string|null"), p("prompt_mode", "string|null", null, ["director", "precision"]),
+      p("resolution", "string", "1080p", ["480p", "1080p"])];
+    expect(defaultOptions(K45, k)).toEqual({ aspect_ratio: "16:9", duration: "4", resolution: "1080p" });
+    expect(keepsNullDefault(k, "prompt_mode")).toBe(true);
+    expect(effectiveDefault(K45[7], k)).toBeUndefined();
+    expect(effectiveDefault(K45[7], "kling4_0")).toBe("director"); // 표에 없는 모델은 종전대로 첫 값
+    expect(correctedOptions(k, K45, { prompt_mode: "precision" })).toEqual({ prompt_mode: "precision" }); // 고른 값은 그대로
+    const start = { type: "image", role: "@Start" };
+    const end = { type: "image", role: "@End" };
+    const ref = { type: "image", role: "@Image1" };
+    for (const ok of [[start], [end], [start, end], [ref], [ref, end], []]) expect(videoReferenceError(k, ok)).toBeNull();
+    for (const bad of [[start, ref], [ref, ref], [start, end, end], [{ type: "video" }], [start, { type: "audio" }]]) {
+      expect(videoReferenceError(k, bad)).toContain("시작 프레임 1장·끝 프레임 1장");
+    }
+    expect(referenceCountError(k, Array.from({ length: 3 }, () => ({ type: "image" })))).toContain("2개까지");
   });
 
   it("Kling 4.0·Flash·Gemini Omni: 시작 이미지 칸이 없어 image-to-video 모드는 늘 막고, 나머지 모드는 연다", () => {

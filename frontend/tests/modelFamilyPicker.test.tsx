@@ -45,6 +45,7 @@ it("계열 판정은 모델 코드 앞부분으로, 모르는 모델은 null", (
   expect(modelFamily("magi_2")).toBe("magi"); // 계열이 없으면 영상 목록의 계열 타일 줄이 통째로 사라진다(SpotlightOptionsBar rowsAllFamilied)
   expect(modelFamily("happy_wan")).toBe("happywan"); // Wan 3.0 과 따로(Jay 12-08)
   expect(modelFamily("happy_wan_prime")).toBe("happywan");
+  expect(modelFamily("kling_4_5_preview")).toBe("kling");
   expect(modelFamily("flux_kontext")).toBeNull();
   expect(modelFamily("")).toBeNull();
 });
@@ -128,9 +129,9 @@ it("영상: 계열이 하나(Seedance)면 타일 없이 줄 아이콘만, 모델
   expect(rowNames()).toContain("Seedance 2.0 Mini");
 });
 
-it("영상 목록(ALLOWED): Jay 가 고른 10개가 들어 있고 타일은 7계열, 계열마다 그 모델만 보인다", () => {
+it("영상 목록(ALLOWED): Jay 가 고른 11개가 들어 있고 타일은 7계열, 계열마다 그 모델만 보인다", () => {
   const added = ["kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2",
-    "happy_wan", "happy_wan_prime"];
+    "happy_wan", "happy_wan_prime", "kling_4_5_preview"];
   expect(ALLOWED.video).toEqual(expect.arrayContaining(added));
   expect(ALLOWED.video.slice(0, 3)).toEqual(["seedance_2_5", "seedance_2_0", "seedance_2_0_mini"]); // 기본 모델은 그대로
   for (const code of added) expect(inferModelType(code)).toBe("video");
@@ -143,7 +144,7 @@ it("영상 목록(ALLOWED): Jay 가 고른 10개가 들어 있고 타일은 7계
   expect(host.querySelectorAll(".sl-dropdown .sl-dd-item.has-ic svg.sl-fam-ic")).toHaveLength(2); // 줄마다 Happy Wan 아이콘
   expect(rowsOf(2)).toEqual(["MAGI-2"]);
   expect(rowsOf(3)).toEqual(["MiniMax H3", "MiniMax H3 Max"]);
-  expect(rowsOf(4)).toEqual(["Kling 4.0", "Kling 4.0 Flash"]);
+  expect(rowsOf(4)).toEqual(["Kling 4.5 Preview", "Kling 4.0", "Kling 4.0 Flash"]); // 계열 안 새 판이 먼저(12-15)
   expect(rowsOf(5)).toEqual(["Gemini Omni Flash 1.2"]);
   expect(rowsOf(6)).toEqual(["Wan 3.0", "Wan 3.0 Prime"]);
 });

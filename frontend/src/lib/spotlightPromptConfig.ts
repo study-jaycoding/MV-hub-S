@@ -129,6 +129,7 @@ const DURATION_RANGE: Record<string, { min: number; max: number }> = {
   magi_2: { min: 4, max: 30 }, // 2026-11-27 견적: 3·31 거부, 4·30 허용(정수)
   happy_wan: { min: 2, max: 45 }, // 2026-12-08 견적: 1·46 거부, 2·45 허용(정수)
   happy_wan_prime: { min: 2, max: 45 }, // 같은 날 견적: 1·46 거부, 2·45 허용
+  kling_4_5_preview: { min: 3, max: 45 }, // 2026-12-15 견적: 1·2·60 거부, 3·45 허용(힉스필드 설명도 3~45)
 };
 
 // 참조가 붙으면 길이 상한이 더 낮은 모델 — CLI 가 "References, first/last frames and extensions support at most 10 seconds" 로 거절한다
@@ -176,7 +177,16 @@ const NO_FRAME_MIX: ReadonlySet<string> = new Set(["gemini_omni_flash_1_2", "wan
   "happy_wan", "happy_wan_prime"]);
 // Happy Wan·Prime 은 끝 프레임만 넣어도 된다(힉스필드 설명 "end_image can be used alone" · 2026-12-08 견적 통과) — '끝은 시작과 함께' 검사에서 뺀다.
 const END_FRAME_ALONE: ReadonlySet<string> = new Set(["happy_wan", "happy_wan_prime"]);
+// Kling 4.5 Preview 는 시작·끝 프레임 그림만 받는다(CLI `model get` 에 참조 칸 없음 · 2026-12-15 견적: --image-references 거부, 끝 프레임 단독 통과).
+//  역할 없는 그림은 에이전트가 --image(=시작 프레임, 1장만)로 보내 시작 자리로 센다. 에이전트 _FRAMES_ONLY_MODELS 와 같은 규칙.
+const FRAMES_ONLY: ReadonlySet<string> = new Set(["kling_4_5_preview"]);
 export function videoReferenceError(model: string, refs: readonly { type: string; role?: string }[]): string | null {
+  if (FRAMES_ONLY.has(model)) {
+    const ends = refs.filter((r) => roleOf(r, "@end")).length;
+    if (refs.some((r) => r.type !== "image") || refs.length - ends > 1 || ends > 1) {
+      return "이 모델은 시작 프레임 1장·끝 프레임 1장만 받습니다(영상·오디오 레퍼런스 없음, 역할 없는 그림은 시작 프레임으로 씁니다).";
+    }
+  }
   const audio = refs.filter((r) => r.type === "audio").length;
   if (audio && NO_AUDIO_REFERENCE.has(model)) return "이 모델은 오디오 레퍼런스를 받지 않습니다. 오디오를 빼고 생성하세요.";
   if (audio && AUDIO_NEEDS_VISUAL.has(model) && audio === refs.length) return "오디오 레퍼런스는 이미지나 영상 레퍼런스와 함께 넣어야 합니다.";
@@ -210,6 +220,7 @@ const REF_COUNT_LIMITS: Record<string, { image?: number; video?: number; audio?:
   magi_2: { image: 10, video: 5, audio: 5 },
   // Happy Wan·Prime — 힉스필드 모델 정보 값(이미지 50·영상 10(합계 45초)·오디오 10). 2026-12-08 실제 생성으로 확인: 50+10+10 을 함께 넣어도 생성됨, 이미지 51·오디오 11 은 거절.
   happy_wan: { image: 50, video: 10, audio: 10 }, happy_wan_prime: { image: 50, video: 10, audio: 10 },
+  kling_4_5_preview: { image: 2 }, // 시작·끝 프레임뿐(영상·오디오는 videoReferenceError 가 막는다)
 };
 // 모든 모델 공통 레퍼런스 합계 상한 — 서버 제출 허가(models.MAX_SUBMITTED_REFS)·에이전트 _MAX_TOTAL_REFS 와 같은 값.
 const MAX_TOTAL_REFS = 70;
@@ -443,6 +454,7 @@ const PARAM_LABEL: Record<string, string> = {
   bitrate_mode: "비트레이트",
   genre: "장르",
   mode: "모드",
+  prompt_mode: "프롬프트 방식",
   quality: "품질",
   thinking_level: "생각 수준",
   enable_web_search: "웹 검색",
