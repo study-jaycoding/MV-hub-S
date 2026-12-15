@@ -3,7 +3,7 @@ import type { DraftResolution } from "../../lib/seedanceDraft";
 //  데이터(씬의 genData)·선택·캔버스 고유 동작(대표 지정·비활성·다빈치 선택)은 SceneBoard 가 갖고, 여기는 라이브러리 부품을
 //  조립만 한다. 창 껍데기는 '폴더 보기' 창의 모양을 쓰되 .folder-peek 클래스는 달지 않는다 — 그 클래스는 "이 안의 키는
 //  라이브러리 몫"이라는 표시라(sceneKeyboard·useGenerationKeyboardActions), 달면 씬의 색·비활성 단축키가 이 창에서 죽는다.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, ReactNode, SetStateAction } from "react";
 import type { SceneCard } from "../../lib/scenes";
 import { variantIds } from "../../lib/scenes";
@@ -12,6 +12,7 @@ import type { ReviewAction } from "../../lib/generationReview";
 import type { GradeMode } from "../../lib/gradeStep";
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../../lib/workspaceCommand";
 import { DRAG_TYPES } from "../../lib/dragTypes";
+import type { DownloadMode } from "../../lib/download";
 import { ThumbnailGrid } from "../ThumbnailGrid";
 import { BoardSelectionActionBar } from "../app/SelectionActionBar";
 
@@ -101,7 +102,7 @@ export function SceneVariantPopup({
     latestCard: (id: string) => SceneCard | undefined; // cardsRef 기준 최신(삭제 대기 중 append 대비)
     onVariantDelete?: (sel: Generation[]) => Promise<string[]>;
     onVariantShare?: (sel: Generation[]) => void;
-    onVariantDownload?: (sel: Generation[]) => void;
+    onVariantDownload?: (sel: Generation[], mode?: DownloadMode) => void;
     onVariantCompare?: (sel: Generation[]) => void;
     onVariantAssign?: (
       sel: Generation[],
@@ -161,7 +162,8 @@ export function SceneVariantPopup({
     };
   }, [dragging, setDragging]);
 
-  const selected = generations.filter((g) => ui.selectedIds.has(g.id));
+  // 고른 것이 바뀔 때만 새로 — 매번 새 배열이면 다운로드 막대의 목록 계산(useMemo)이 매 렌더 다시 돈다(재확인 낮음)
+  const selected = useMemo(() => generations.filter((g) => ui.selectedIds.has(g.id)), [generations, ui.selectedIds]);
   const closeAndTrash = async () => {
     const done = await actions.onVariantDelete?.(selected);
     if (done && done.length) {
@@ -189,6 +191,7 @@ export function SceneVariantPopup({
         // preventDefault = 버튼이 포커스를 받아 격자가 스크롤되는 것 차단.
         // mousedown 에서 바로 지정 → 빠르게 눌러도 확실히 선택(클릭 타이밍 의존 제거).
         onMouseDown={(e) => {
+          if (e.button !== 0) return; // 우클릭(메뉴 열기)·휠 누름으로는 대표를 바꾸지 않는다
           e.preventDefault();
           actions.setCardVariant(card.id, g.id);
           // 캔버스는 안에서 난 mousedown 마다 초점을 보드로 가져간다(onBoardMouseDownCapture) — 격자로 돌려놓아야
@@ -326,7 +329,7 @@ export function SceneVariantPopup({
               upscaleTarget={card.kind === "generation" ? () => ({ sceneId, cardId: card.id }) : undefined} // 업스케일 결과를 이 카드에 쌓는다
               projects={projects}
               onShare={(s) => actions.onVariantShare?.(s)}
-              onDownload={(s) => actions.onVariantDownload?.(s)}
+              onDownload={(s, mode) => actions.onVariantDownload?.(s, mode)}
               onCompare={(s) => actions.onVariantCompare?.(s)}
               onAssign={(pid, folder) => actions.onVariantAssign?.(selected, pid, folder)}
               onDelete={() => void closeAndTrash()}

@@ -17,6 +17,11 @@ import {
   type ResolveTransferResult,
 } from "./resolveTransfer";
 import { SerialTaskQueue, type SerialTaskQueueState } from "./serialTaskQueue";
+import { captureOperationContext, isOperationContextCurrent } from "../app/operationContext";
+import type { OperationContext } from "../shared/contracts/generation";
+
+// 누른 때의 계정·서버 — 줄 서 있는 사이 바뀌면 보내지 않는다(묶음 리뷰 R10). 공간은 이 비교에 쓰이지 않는다.
+const pressedContext = () => captureOperationContext({ scope: "unknown", id: null, name: null });
 
 interface UseResolveTransferActionsArgs {
   flash: (message: string) => void;
@@ -31,11 +36,11 @@ type SourceTask =
   | { kind: "transfer"; genIds: string[] }
   | { kind: "asset"; project: string; paths: string[] };
 
-type ResolveQueueTask =
+type ResolveQueueTask = { context: OperationContext } & (
   | (SourceTask & { target: ResolveProjectTarget })
   | { kind: "retry"; projectId: string; transferId: string; target: ResolveProjectTarget }
   // 편집 탭의 타임라인 보내기 — 같은 줄에 선다(Resolve API 를 동시에 부르지 않는다). done 은 끝났을 때(실패는 null) 한 번.
-  | { kind: "timeline"; genIds: string[]; target: ResolveProjectTarget; plan: unknown; done: (result: ResolveTimelineResult | null) => void };
+  | { kind: "timeline"; genIds: string[]; target: ResolveProjectTarget; plan: unknown; done: (result: ResolveTimelineResult | null) => void });
 
 export interface RetryableResolveTransfer {
   projectId: string;
@@ -93,6 +98,11 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
   if (!queueRef.current) {
     queueRef.current = new SerialTaskQueue(
       async (task) => {
+        if (!isOperationContextCurrent(task.context)) {
+          report("계정 또는 서버가 바뀌어 Resolve 로 보내지 않았습니다 — 다시 보내 주세요", true);
+          if (task.kind === "timeline") task.done(null);
+          return;
+        }
         if (task.kind === "asset") {
           flashRef.current(`Resolve 어셋 ${task.paths.length}개 처리 중 · ${task.target.project_name}`);
           const result = await createResolveAssetTransfer(task.project, task.paths, task.target);
@@ -157,6 +167,7 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
 
   const enqueueSources = useCallback(
     (task: SourceTask) => {
+      const context = pressedContext();
       setConnectionChecks((count) => count + 1);
       flash("DaVinci Resolve 연결과 현재 프로젝트를 확인하는 중");
       void getResolveConnectionStatus()
@@ -176,7 +187,7 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
               ? `Resolve ${label}를 대기열에 추가했습니다 · ${status.project_name} · 앞 작업 ${ahead}건`
               : `Resolve ${label} 전송 시작 · ${status.project_name}`,
           );
-          queueRef.current!.enqueue({ ...task, target });
+          queueRef.current!.enqueue({ ...task, target, context });
         })
         .catch((error) => {
           flash(`Resolve 연결 확인 실패: ${readableError(error)}`);
@@ -205,6 +216,7 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
 
   const retryPreparedTransfer = useCallback(() => {
     if (!retryable) return;
+    const context = pressedContext();
     setConnectionChecks((count) => count + 1);
     flash(`DaVinci Resolve 연결 확인 중 · 예정 프로젝트 ${retryable.target.project_name}`);
     void getResolveConnectionStatus()
@@ -231,6 +243,7 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
           projectId: retryable.projectId,
           transferId: retryable.transferId,
           target: retryable.target,
+          context,
         });
       })
       .catch((error) => {
@@ -252,7 +265,7 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
       }
       setTimelinePending((count) => count + 1);
       return new Promise<ResolveTimelineResult | null>((done) => {
-        queueRef.current!.enqueue({ kind: "timeline", genIds: checked.genIds, target, plan, done });
+        queueRef.current!.enqueue({ kind: "timeline", genIds: checked.genIds, target, plan, done, context: pressedContext() });
       }).finally(() => setTimelinePending((count) => Math.max(0, count - 1)));
     },
     [flash],

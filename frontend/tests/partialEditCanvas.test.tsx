@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../src/api";
 import { APP_EVENTS } from "../src/lib/appEvents";
+import { DRAG_TYPES } from "../src/lib/dragTypes";
 import { ASSET_DESTINATIONS_FEATURE, setHubFeatures } from "../src/lib/hubFeatures";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { SceneVariantPopup } from "../src/components/scene/SceneVariantPopup";
@@ -508,4 +509,168 @@ it("영역 지시를 한 번 누르면 처음 그릴 때의 판이 그 글로 �
   const texts = [...document.querySelectorAll(".pe-region-chip")].map((c) => c.textContent);
   expect(texts).toContain("영역 1: 다이아 카드로 교체");
   expect(texts).not.toContain("영역 1: 포커 카드로 교체");
+});
+
+// 12-15 묶음 리뷰 — R0(Jay 5173: 확인 창이 수정 창 뒤에 깔림)·R2(되살린 지시가 Ctrl+Z 한 번에 사라짐)·R3(순서 바뀜)·R9(참고 그림만 넣고 판 바꾸면 묻지 않음)
+it("수정 창의 앱 확인 창은 수정 창 위에 뜬다 — 뒤에 깔리면 Esc 만 잡힌 채 멈춘 것처럼 보였다", () => {
+  const css = readFileSync(new NodeURL("../src/styles/partial-edit.css", import.meta.url), "utf8");
+  const z = (re: RegExp) => Number(css.match(re)?.[1]);
+  const backdrop = z(/\.partial-edit-backdrop \{[^}]*z-index: (\d+)/);
+  expect(backdrop).toBe(1200);
+  expect(z(/body:has\(\.partial-edit-modal\) \.scene-del-catcher \{ z-index: (\d+); \}/)).toBeGreaterThan(backdrop);
+  expect(z(/body:has\(\.partial-edit-modal\) \.host-exit-confirm \{ z-index: (\d+); \}/)).toBeGreaterThan(z(/body:has\(\.partial-edit-modal\) \.scene-del-catcher \{ z-index: (\d+); \}/));
+});
+
+const boxDrag = (x0: number, y0: number, x1: number, y1: number) => {
+  const at = (type: string, x: number, y: number) => act(() => {
+    el(".partial-edit-stagebox canvas").dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y }), { pointerId: 1 }));
+  });
+  at("pointerdown", x0, y0); at("pointermove", x1, y1); at("pointerup", x1, y1);
+};
+const pendingTexts = () => [...document.querySelectorAll(".pe-pending .pe-region-chip")].map((c) => c.textContent);
+const ctrl = (k: string, shiftKey = false) => act(() => {
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: k, ctrlKey: true, shiftKey, bubbles: true, cancelable: true }));
+});
+
+it("되살린 지시가 붙은 상자를 Ctrl+Z 로 빼면 지시는 '상자 없음'으로 돌아오고, 다시(Ctrl+Shift+Z)면 상자와 함께 돌아온다", async () => {
+  await openWithHistory();
+  await click('[aria-label="v1 수정 되살리기"]');
+  await click('.pe-dock [aria-label="영역"]');
+  boxDrag(40, 40, 120, 120);
+  expect(pendingTexts()).toEqual(["영역 2: 손목 시계로 교체 · 상자 없음"]);
+  ctrl("z");
+  expect(pendingTexts()).toEqual(["영역 1: 포커 카드로 교체 · 상자 없음", "영역 2: 손목 시계로 교체 · 상자 없음"]);
+  ctrl("z", true);
+  expect(pendingTexts()).toEqual(["영역 2: 손목 시계로 교체 · 상자 없음"]);
+  // 지시 칩의 ✕ 로 지운 것은 돌아오지 않는다
+  const chip = [...document.querySelectorAll<HTMLElement>(".pe-region-chip")].find((c) => c.textContent?.startsWith("영역 1: 포커 카드로 교체"))!;
+  await act(async () => chip.querySelector<HTMLButtonElement>("button:last-child")!.click());
+  expect(pendingTexts()).toEqual(["영역 2: 손목 시계로 교체 · 상자 없음"]);
+});
+
+it("되살린 지시는 원래 순서(1→2→1)대로 남는다 — 상자를 그린 순서로 묶이지 않는다", async () => {
+  mockDrawing();
+  const mixed = { ...edited, prompt: "그림의 빨간 점선 상자와 번호는 위치 표시다. 표시한 상자 안만 아래처럼 고치고, 상자·번호는 결과에 그리지 마라.\n"
+    + "1번 상자: 포커 카드로 교체\n2번 상자: 손목 시계로 교체\n1번 상자: 색을 #ff0000 로 바꿔" } as Generation;
+  vi.mocked(api.editHistory).mockImplementation(async (id) => ({ focus_id: id, versions: [gen, mixed], truncated: false, local_source: true }));
+  await render(<PartialEditHost workspace={workspace} onQueued={queued} />);
+  await act(async () => { window.dispatchEvent(new CustomEvent(APP_EVENTS.partialEdit, { detail: { genId: gen.id } })); });
+  await click('[aria-label="v1 수정 되살리기"]');
+  await click('.pe-dock [aria-label="영역"]');
+  boxDrag(10, 10, 50, 50);
+  await click('.pe-dock [aria-label="영역"]'); // 상자를 그리면 고르기 도구로 돌아간다
+  boxDrag(60, 60, 120, 120);
+  expect(pendingTexts()).toEqual([]);
+  const all = [...document.querySelectorAll(".pe-region-chips")].at(-1)!;
+  expect([...all.querySelectorAll(".pe-region-chip")].map((c) => c.textContent)).toEqual(["영역 1: 포커 카드로 교체", "영역 2: 손목 시계로 교체", "영역 1: 색 #ff0000"]);
+});
+
+// 12-15 묶음 리뷰 재확인 — Delete 로 번호가 당겨진 상자에 붙음(지적 1)·지운 지시가 다시(Ctrl+Shift+Z)로 되살아남(지적 3)·고친 글이 옛 글로 돌아감(지적 4)
+const tapAt = (x: number, y: number) => { for (const type of ["pointerdown", "pointerup"]) act(() => {
+  el(".partial-edit-stagebox canvas").dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y }), { pointerId: 1 }));
+}); };
+const chipTexts = () => [...document.querySelectorAll(".pe-region-chip")].map((c) => c.textContent ?? "");
+
+it("되살린 지시가 붙은 상자를 Delete 로 지우면 지시도 함께 지워지고 번호가 당겨진 빈 상자에 붙지 않는다 · Ctrl+Z 는 고친 글 그대로 돌려놓는다", async () => {
+  mockDrawing();
+  const one = { ...edited, prompt: "그림의 빨간 점선 상자와 번호는 위치 표시다. 표시한 상자 안만 아래처럼 고치고, 상자·번호는 결과에 그리지 마라.\n1번 상자: 포커 카드로 교체" } as Generation;
+  vi.mocked(api.editHistory).mockImplementation(async (id) => ({ focus_id: id, versions: [gen, one], truncated: false, local_source: true }));
+  await render(<PartialEditHost workspace={workspace} onQueued={queued} />);
+  await act(async () => { window.dispatchEvent(new CustomEvent(APP_EVENTS.partialEdit, { detail: { genId: gen.id } })); });
+  await click('[aria-label="v1 수정 되살리기"]');
+  await click('.pe-dock [aria-label="영역"]');
+  boxDrag(10, 10, 50, 50); // 1번 — 되살린 지시가 붙는다
+  await click('.pe-dock [aria-label="영역"]');
+  boxDrag(60, 60, 120, 120); // 빈 2번
+  // 1번 지시 글을 고친다
+  const chip = [...document.querySelectorAll<HTMLElement>(".pe-region-chip")].find((c) => c.textContent === "영역 1: 포커 카드로 교체")!;
+  act(() => chip.click());
+  const input = el('.pe-region-float.panel [aria-label="영역 지시"]') as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "다이아 카드로 교체");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click('.pe-region-float.panel [aria-label="바꾸기"]');
+  expect(chipTexts()).toContain("영역 1: 다이아 카드로 교체");
+  tapAt(30, 30); // 1번 고르기
+  act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true })); });
+  expect(chipTexts().filter((c) => /카드로 교체/.test(c))).toEqual([]); // 2번이 1번으로 당겨져도 거기 붙지 않고, '상자 없음'으로도 남지 않는다
+  ctrl("z");
+  expect(chipTexts()).toContain("영역 1: 다이아 카드로 교체");
+  expect(pendingTexts()).toEqual([]);
+});
+
+it("'상자 없음' 지시를 ✕ 로 지운 뒤 다시(Ctrl+Shift+Z)를 눌러도 그 지시는 상자와 함께 돌아오지 않는다", async () => {
+  await openWithHistory();
+  await click('[aria-label="v1 수정 되살리기"]');
+  await click('.pe-dock [aria-label="영역"]');
+  boxDrag(40, 40, 120, 120);
+  ctrl("z");
+  expect(pendingTexts()).toEqual(["영역 1: 포커 카드로 교체 · 상자 없음", "영역 2: 손목 시계로 교체 · 상자 없음"]);
+  await click('.pe-pending button[aria-label^="영역 1"]');
+  ctrl("z", true);
+  expect(pendingTexts()).toEqual(["영역 2: 손목 시계로 교체 · 상자 없음"]);
+  expect(chipTexts().some((c) => c.includes("포커 카드로 교체"))).toBe(false);
+});
+it("되살린 지시가 붙은 상자 둘을 복사 → 되돌리기 → 붙여넣기 하면 두 상자 모두에 다시 붙는다", async () => {
+  await openWithHistory();
+  await click('[aria-label="v1 수정 되살리기"]');
+  await click('.pe-dock [aria-label="영역"]');
+  boxDrag(10, 10, 50, 50);
+  await click('.pe-dock [aria-label="영역"]');
+  boxDrag(60, 60, 120, 120);
+  expect(pendingTexts()).toEqual([]);
+  ctrl("a");
+  ctrl("c");
+  ctrl("z");
+  ctrl("z");
+  expect(pendingTexts()).toEqual(["영역 1: 포커 카드로 교체 · 상자 없음", "영역 2: 손목 시계로 교체 · 상자 없음"]);
+  ctrl("v");
+  expect(pendingTexts()).toEqual([]);
+  expect(chipTexts()).toEqual(expect.arrayContaining(["영역 1: 포커 카드로 교체", "영역 2: 손목 시계로 교체"]));
+});
+it("고친 지시를 Delete → Ctrl+Z → Ctrl+Shift+Z 한 뒤 새 상자를 그려도 지운 옛 글이 붙지 않는다 · '상자 없음' ✕ 는 Ctrl+Z 로 되돌린다", async () => {
+  mockDrawing();
+  const one = { ...edited, prompt: "그림의 빨간 점선 상자와 번호는 위치 표시다. 표시한 상자 안만 아래처럼 고치고, 상자·번호는 결과에 그리지 마라.\n1번 상자: 포커 카드로 교체\n2번 상자: 손목 시계로 교체" } as Generation;
+  vi.mocked(api.editHistory).mockImplementation(async (id) => ({ focus_id: id, versions: [gen, one], truncated: false, local_source: true }));
+  await render(<PartialEditHost workspace={workspace} onQueued={queued} />);
+  await act(async () => { window.dispatchEvent(new CustomEvent(APP_EVENTS.partialEdit, { detail: { genId: gen.id } })); });
+  await click('[aria-label="v1 수정 되살리기"]');
+  await click('.pe-dock [aria-label="영역"]');
+  boxDrag(10, 10, 50, 50);
+  const chip = [...document.querySelectorAll<HTMLElement>(".pe-region-chip")].find((c) => c.textContent === "영역 1: 포커 카드로 교체")!;
+  act(() => chip.click());
+  const input = el('.pe-region-float.panel [aria-label="영역 지시"]') as HTMLInputElement;
+  act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "다이아 카드로 교체"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+  await click('.pe-region-float.panel [aria-label="바꾸기"]');
+  tapAt(30, 30);
+  act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true })); });
+  ctrl("z");
+  expect(chipTexts()).toContain("영역 1: 다이아 카드로 교체");
+  ctrl("z", true); // Delete 를 다시
+  expect(pendingTexts()).toEqual(["영역 2: 손목 시계로 교체 · 상자 없음"]);
+  await click('.pe-dock [aria-label="영역"]');
+  boxDrag(60, 60, 120, 120);
+  expect(chipTexts().filter((c) => /포커|다이아/.test(c))).toEqual([]);
+  // '상자 없음' ✕ 는 한 되돌리기 단계
+  await click('.pe-pending button[aria-label^="영역 2"]');
+  expect(pendingTexts()).toEqual([]);
+  ctrl("z");
+  expect(pendingTexts()).toEqual(["영역 2: 손목 시계로 교체 · 상자 없음"]);
+});
+it("화살표 이동 사이에 '상자 없음' ✕ 를 하면 되돌리기는 이동과 ✕ 를 따로 되돌린다", async () => {
+  await openWithHistory();
+  await click('[aria-label="v1 수정 되살리기"]');
+  await click('.pe-dock [aria-label="영역"]');
+  boxDrag(10, 10, 50, 50);
+  expect(pendingTexts()).toEqual(["영역 2: 손목 시계로 교체 · 상자 없음"]);
+  tapAt(30, 30);
+  const arrow = () => act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })); });
+  arrow();
+  await click('.pe-pending button[aria-label^="영역 2"]');
+  arrow();
+  ctrl("z"); // 두 번째 이동만
+  expect(pendingTexts()).toEqual([]);
+  ctrl("z"); // ✕
+  expect(pendingTexts()).toEqual(["영역 2: 손목 시계로 교체 · 상자 없음"]);
 });

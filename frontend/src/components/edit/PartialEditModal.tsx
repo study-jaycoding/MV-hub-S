@@ -468,6 +468,7 @@ export function PartialEditModal({
   const removeOp = ({ id, n }: { id: number; n: number }) => {
     const item = regions.find((r) => r.n === n);
     if (item) updateRegion(item, item.ops.filter((op) => op.id !== id));
+    dismissOps([id]); // 되살린 지시를 지운 것이면 '상자 없음'으로 돌아오지 않게
   };
   const transparent = ops.some((op) => op.kind === "bg_remove");
   const openingContext = useRef(captureOperationContext(workspace));
@@ -595,7 +596,13 @@ export function PartialEditModal({
   const [targetLabel, setTargetLabel] = useState(""); // 창 위 'vN 고치는 중'
   // ── Edit 되살리기(Jay 12-15 시안 v3) — 창이 그 판으로 다시 열린 뒤 그 수정의 영역 지시·글·모델을 넣는다.
   //  옛 판에 상자 위치가 없으면 영역 지시는 '상자 없음'으로 두고, 상자를 그리면 같은 번호에 붙인다.
-  const [pendingOps, setPendingOps] = useState<{ n: number; action: RegionAction }[]>([]);
+  //  되살린 지시는 원래 순서대로 번호(id)를 받아 두고(묶음 리뷰 R3), '상자 없음' = 그 번호가 어느 상자에도 없고 지우지도 않은 것.
+  //  그래서 상자를 그려 붙은 뒤 Ctrl+Z 로 상자가 빠지면 지시는 다시 '상자 없음'으로 돌아온다(R2 — 전엔 함께 사라졌다).
+  const [restoredOps, setRestoredOps] = useState<{ id: number; n: number; action: RegionAction }[]>([]);
+  // 지운 지시는 그리기 도구의 되돌리기 기록에 함께 실린다(Jay 12-15 A안) — Delete·되돌리기·다시를 어떤 순서로 눌러도 상자와 같이 움직인다
+  const dismissOps = draw.dismissOps;
+  const placedOps = new Set(regions.flatMap((r) => r.ops.map((op) => op.id)));
+  const pendingOps = restoredOps.filter((p) => !placedOps.has(p.id) && !draw.dismissed.has(p.id));
   const restoredRef = useRef(false);
   useEffect(() => {
     if (!restore || saved || restoredRef.current || stage !== "draw") return;
@@ -604,14 +611,25 @@ export function PartialEditModal({
     setPrompt(text);
     const model = restore.from.model;
     if (!isVideo && model && model !== m.model && editModels.includes(model) && modelAllowed(modelPolicy, model)) m.setModel(model);
-    setPendingOps(isVideo ? [] : lines);
+    setRestoredOps(isVideo ? [] : lines.map((line) => ({ ...line, id: ++nextOp.current })));
   }, [restore, stage]);
+  // 새로 그린(붙여 넣은) 상자에만 붙인다 — Delete 로 번호가 당겨진 기존 상자에 붙으면 엉뚱한 곳을 고쳤다(재확인 지적 1)
+  const seenCount = useRef(0);
   useEffect(() => {
-    const hit = pendingOps.length ? regions.find((r) => !r.ops.length && pendingOps.some((p) => p.n === r.n)) : undefined;
-    if (!hit) return;
-    updateRegion(hit, pendingOps.filter((p) => p.n === hit.n).map((p) => ({ ...p.action, id: ++nextOp.current })));
-    setPendingOps((list) => list.filter((p) => p.n !== hit.n));
+    const added = items.length > seenCount.current ? items.slice(seenCount.current) : [];
+    seenCount.current = items.length;
+    // 붙여넣기는 상자 여럿이 한 번에 더해진다 — 모두 붙인다(재확인 2 지적 2)
+    for (const hit of added) {
+      if (hit.kind !== "region" || hit.ops.length || !pendingOps.some((p) => p.n === hit.n)) continue;
+      // 방금 그린 상자와 한 되돌리기 단계로 붙인다 — 붙이기만 따로 되돌리면 지시만 빠진 채 다시 붙지 않았다
+      draw.attachRegionOps(hit.n, pendingOps.filter((p) => p.n === hit.n).map((p) => ({ ...p.action, id: p.id })));
+    }
   });
+  // Delete·잘라내기로 상자를 빼면 붙은 되살린 지시도 함께 지운다(되돌리기는 다시 놓는다) — 번호가 당겨져 못 붙는 '상자 없음'이 남지 않게
+  const dismissSelectedRegions = () => dismissOps(draw.selected.flatMap((i) => {
+    const it = items[i];
+    return it?.kind === "region" ? it.ops.map((op) => op.id) : [];
+  }));
   const sentRef = restore?.from.references.find((r) => r.role === "@Image1");
   const underlay = !isVideo && pendingOps.length > 0 && sentRef ? refSrc(sentRef.file_path) || refSrc(sentRef.source_url) : undefined;
   // 이름표에서 다시 연 작업은 원래 id와 순서를 유지한다.
@@ -629,7 +647,9 @@ export function PartialEditModal({
   const [askSwitch, setAskSwitch] = useState<null | (() => void)>(null);
   const switchTo = (next: Generation, r?: EditRestore) => {
     const go = () => { if (stillOpen()) onOpenVersion?.(next, r); };
-    const dirty = items.length > 0 || sheets.some((s) => s.items.length > 0) || !!prompt.trim() || pendingOps.length > 0;
+    // 참고 그림만 넣었거나 올리는 중이어도 바뀐 것이다 — 묻지 않고 바꾸면 그대로 사라졌다(묶음 리뷰 R9)
+    const dirty = items.length > 0 || sheets.some((s) => s.items.length > 0) || !!prompt.trim() || pendingOps.length > 0
+      || extraRefs.length > 0 || importingRefs > 0;
     if (dirty) setAskSwitch(() => go);
     else go();
   };
@@ -1194,7 +1214,7 @@ export function PartialEditModal({
       const k = e.key.toLowerCase();
       // 고른 그림 복사·잘라내기·붙여넣기·모두 고르기(Jay 12-10) — 고른 것·복사해 둔 것·그린 것이 없으면 키를 그대로 흘린다
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey
-        && (k === "c" ? draw.copySelected() : k === "x" ? draw.cutSelected() : k === "v" ? draw.pasteClip() : k === "a" && draw.selectAll())) {
+        && (k === "c" ? draw.copySelected() : k === "x" ? (dismissSelectedRegions(), draw.cutSelected()) : k === "v" ? draw.pasteClip() : k === "a" && draw.selectAll())) {
         e.preventDefault();
         e.stopPropagation();
       } else if (plain && draw.nudgeSelected(e.key, e.shiftKey)) { // 고른 것이 있으면 화살표 = 옮기기(영상도 프레임 이동 대신)
@@ -1223,7 +1243,7 @@ export function PartialEditModal({
       } else if (e.key === "]") {
         e.stopPropagation();
         setBrushSize((s) => Math.min(120, s + 8));
-      } else if (plain && e.key === "Delete" && tool === "select" && draw.deleteSelected()) {
+      } else if (plain && e.key === "Delete" && tool === "select" && (dismissSelectedRegions(), draw.deleteSelected())) {
         e.preventDefault();
         e.stopPropagation();
       } else if (!isVideo && plain && k === "m") {
@@ -1494,7 +1514,11 @@ export function PartialEditModal({
                 </div>
                 </>)}
                 {/* 도구 — 한 판의 마지막 줄(edit/drawing/DrawDock — 코멘트 그림과 같은 줄) */}
-                {stage === "draw" && <DrawDock draw={draw} regions={!isVideo} />}
+                {/* 전체 지우기는 상자에 붙은 되살린 지시도 함께 지운다 — '상자 없음'으로 되돌아오지 않게(되돌리기와 다르다) */}
+            {stage === "draw" && <DrawDock draw={restoredOps.length ? { ...draw, clearStrokes: () => {
+              dismissOps(restoredOps.filter((p) => placedOps.has(p.id)).map((p) => p.id));
+              draw.clearStrokes();
+            } } : draw} regions={!isVideo} />}
               </div>
             )}
             </div>
@@ -1545,7 +1569,7 @@ export function PartialEditModal({
                       {pendingOps.map((p, i) => {
                         const text = `${opText({ ...p.action, n: p.n })} · 상자 없음`;
                         return <span className="pe-region-chip warn" key={`${p.n}-${i}`}><span>{text}</span>
-                          <button type="button" aria-label={`${text} 작업 지우기`} onClick={() => setPendingOps((list) => list.filter((_, k) => k !== i))}><CloseIcon /></button>
+                          <button type="button" aria-label={`${text} 작업 지우기`} onClick={() => dismissOps([p.id], true) /* 되돌리기 한 단계 — 다시가 지운 지시를 되살리지 않는다 */}><CloseIcon /></button>
                         </span>;
                       })}
                     </div>

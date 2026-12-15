@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Generation } from "../src/types";
 import { useResolveTransferActions } from "../src/lib/useResolveTransferActions";
+import { invalidateOperationContext } from "../src/app/operationContext";
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../src/lib/http", async (original) => ({
@@ -119,4 +120,19 @@ it("개수 오류나 연결 실패 때 전송하지 않고 HTTP 오류 후에도
   await act(async () => { hook.sendAssetsToResolve("소스", ["a.png"]); });
   expect(hook.notices.at(-1)?.text).toContain("사용 중");
   expect(hook.busy).toBe(false);
+});
+
+// 12-15 묶음 리뷰 R10 — 줄 서 있던 작업이 계정·서버가 바뀐 뒤에 새 계정으로 나가던 것
+it("줄 서 있는 사이 계정·서버가 바뀌면 그 작업은 보내지 않고 남는 안내로 알린다", async () => {
+  let finishGen!: (result: unknown) => void;
+  request.mockResolvedValueOnce(ready)
+    .mockReturnValueOnce(new Promise((done) => { finishGen = done; }))
+    .mockResolvedValueOnce(ready);
+  await act(async () => { hook.sendToResolve([gen]); });
+  await act(async () => { hook.sendAssetsToResolve("소스", ["a.png"]); });
+  act(() => invalidateOperationContext());
+  await act(async () => { finishGen({ ...asset(), transfer_id: "t1", project_id: "p" }); });
+  expect(request.mock.calls.map(([url]) => url)).not.toContain("/api/resolve/asset-transfers");
+  expect(flash).toHaveBeenCalledWith("계정 또는 서버가 바뀌어 Resolve 로 보내지 않았습니다 — 다시 보내 주세요");
+  expect(hook.notices.map((n) => n.text)).toContain("계정 또는 서버가 바뀌어 Resolve 로 보내지 않았습니다 — 다시 보내 주세요");
 });

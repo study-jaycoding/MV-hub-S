@@ -31,7 +31,7 @@ import { SceneObjectToolbar } from "./SceneObjectToolbar";
 import { GroupFoldIcon, UngroupIcon, GroupFitIcon, GroupDeleteIcon, LockIcon, SearchIcon } from "../common/ViewIcons";
 import { readComfyEnvelope, exportComfyWorkflow } from "../../lib/comfyImportExport";
 import { stripComfyEnvelope, isComfyApiWorkflow } from "../../lib/comfyWorkflow";
-import { downloadText } from "../../lib/download";
+import { downloadText, type DownloadMode } from "../../lib/download";
 import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../lib/comfyWorkflow";
 import { useSceneCardRecovery } from "../../lib/useSceneCardRecovery";
 import { SceneRecoveryPanel } from "./SceneRecoveryPanel";
@@ -475,7 +475,7 @@ const setAndSync =
 // refMediaSrc·refMediaType·mediaFileName 은 순수 헬퍼라 sceneMedia.ts 로 분리(상단에서 import).
 
 // 단순 미디어 비교 아이템(레퍼런스 포함) — fallback=로드 실패 시 대체, full=크게 보기용 원본.
-type CompareMediaItem = { url: string; name: string; type: "image" | "video"; fallback?: string; full?: string };
+type CompareMediaItem = { url: string; name: string; type: "image" | "video"; fallback?: string; full?: string; thumb?: boolean };
 
 interface Props {
   scene: Scene;
@@ -527,7 +527,7 @@ interface Props {
   // 다중 결과 팝업의 액션바(라이브러리와 동일) — 선택 변형들에 대해 위임.
   projects?: Project[];
   onVariantShare?: (sel: Generation[]) => void;
-  onVariantDownload?: (sel: Generation[]) => void;
+  onVariantDownload?: (sel: Generation[], mode?: DownloadMode) => void;
   onVariantCompare?: (sel: Generation[]) => void;
   // 레퍼런스 등 비생성 미디어가 섞인 선택 → 상단 선택바가 '미디어 비교'를 띄우게 App 에 보고(없으면 null).
   onSelectionCompare?: (media: CompareMediaItem[] | null) => void;
@@ -3823,7 +3823,9 @@ export function SceneBoard({
         const g = c.genId ? generationForCard(c, ownEntry(genData, c.genId)) : undefined;
         const a = g?.assets?.[0];
         if (!g || !a) return null; // 아직 결과 없는 생성카드 → 비교 불가
-        media.push({ url: a.file_path, name: g.prompt?.slice(0, 40) || "생성", type: a.type === "video" ? "video" : "image", full: a.file_path });
+        // 이미지는 같은 크기 썸네일을 대체로 둔다 — 레퍼런스가 썸네일이면 바뀐 픽셀을 썸네일끼리 잰다(재확인 지적 5)
+        media.push({ url: a.file_path, name: g.prompt?.slice(0, 40) || "생성", type: a.type === "video" ? "video" : "image", full: a.file_path,
+          fallback: a.type === "video" ? undefined : displayThumb(a.file_path, 1024) ?? undefined });
       } else if (c.kind === "reference") {
         hasRef = true;
         const r = c.refs?.[0];
@@ -3842,7 +3844,8 @@ export function SceneBoard({
           const url = displayThumb(r.file_path, 1024) ?? thumb ?? refMediaSrc(r);
           if (!url) return null;
           // 크게 보기(zoom)는 원본(refMediaSrc=assetFileUrl, 고해상도). 없으면 표시 URL.
-          media.push({ url, name: r.name || "레퍼런스", type: "image", fallback: thumb, full: refMediaSrc(r) ?? url });
+          const full = refMediaSrc(r);
+          media.push({ url, name: r.name || "레퍼런스", type: "image", fallback: thumb, full: full ?? url, thumb: url !== full });
         }
       } else {
         return null; // 모델·리스트·컨피 등은 비교 대상 아님

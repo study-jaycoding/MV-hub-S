@@ -21,6 +21,7 @@ export interface CompareVideo {
   name: string;
   type: "image" | "video";
   fallback?: string; // 이미지 로드 실패 시 대체 URL(검증된 썸네일 등)
+  thumb?: boolean; // url 자체가 줄인 표시본(캔버스 레퍼런스 등) — 바뀐 픽셀은 원본과 섞지 않는다(재확인 지적 5)
   full?: string; // 클릭해 크게 볼 때 쓸 원본(고해상도) URL — 없으면 url 사용
   final?: boolean; // 버전 비교 — 칸에 ★ 최종
 }
@@ -75,14 +76,14 @@ export function paintChangedPixels(a: Uint8ClampedArray, b: Uint8ClampedArray, t
   return b.length ? changed / (b.length / 4) : 0;
 }
 
-/** 그림 하나를 읽는다 — 실패하면 대체 주소로 한 번 더. */
-function loadImage(url: string, fallback?: string): Promise<HTMLImageElement> {
+/** 그림 하나를 읽는다 — 실패하면 대체 주소(썸네일)로 한 번 더. thumb = 대체 주소로 읽었다. */
+function loadImage(url: string, fallback?: string): Promise<{ img: HTMLImageElement; thumb: boolean }> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     // 인터넷 저장소(CloudFront) 그림도 픽셀을 읽게 — 없으면 캔버스가 막혀 '비교할 수 없음'(Jay 12-15). 허용 안 하면 onerror → 썸네일
     img.crossOrigin = "anonymous";
     let triedFallback = false;
-    img.onload = () => resolve(img);
+    img.onload = () => resolve({ img, thumb: triedFallback });
     img.onerror = () => {
       if (fallback && !triedFallback) {
         triedFallback = true;
@@ -206,7 +207,8 @@ export function VideoCompareModal({
     document.addEventListener("pointerdown", away, true);
     return () => document.removeEventListener("pointerdown", away, true);
   }, [colorOpen]);
-  const [diff, setDiff] = useState<{ state: "busy" | "ready" | "fail"; ratio: number }>({ state: "busy", ratio: 0 });
+  // thumb = 두 그림을 모두 썸네일로 비교했다(한쪽 원본을 못 읽었을 때 — 묶음 리뷰 R8)
+  const [diff, setDiff] = useState<{ state: "busy" | "ready" | "fail"; ratio: number; thumb?: boolean }>({ state: "busy", ratio: 0 });
   const diffCanvasRef = useRef<HTMLCanvasElement>(null);
   const diffPixelsRef = useRef<{ a: ImageData; b: ImageData } | null>(null);
   const canDiff = showOverlay && videos[ovA].type === "image";
@@ -476,8 +478,22 @@ export function VideoCompareModal({
     if (!showDiff || !diffA || !diffB) return;
     let live = true;
     setDiff({ state: "busy", ratio: 0 });
-    Promise.all([loadImage(diffA.url, diffA.fallback), loadImage(diffB.url, diffB.fallback)])
-      .then(([ia, ib]) => {
+    // 대체 주소가 원본과 같으면(관리 어셋) 다시 읽어도 원본이다 — 썸네일로 세지 않는다(재확인 3 지적 3)
+    const load = (v: CompareVideo) => loadImage(v.url, v.fallback)
+      .then((r) => ({ ...r, thumb: (r.thumb && v.fallback !== v.url) || !!v.thumb }));
+    Promise.all([load(diffA), load(diffB)])
+      .then(async ([la, lb]) => {
+        // 한쪽만 썸네일로 떨어지면 다른 쪽도 썸네일로 — 원본과 썸네일을 섞으면 크기·압축 차이까지 '바뀐 곳'으로 센다(묶음 리뷰 R8)
+        if (la.thumb !== lb.thumb) {
+          const other = la.thumb ? diffB : diffA;
+          // 대체 주소가 원본과 같으면(관리 어셋) 맞출 썸네일이 없는 것이다 — 원본을 다시 읽고 '썸네일'이라 하지 않는다(재확인 2 지적 4)
+          if (!other.fallback || other.fallback === other.url) throw new Error("mixed");
+          const matched = await loadImage(other.fallback);
+          if (la.thumb) lb = matched; else la = matched;
+        }
+        const thumb = la.thumb || lb.thumb;
+        const ia = la.img;
+        const ib = lb.img;
         if (!live) return;
         const scale = Math.min(1, DIFF_MAX_SIDE / Math.max(ib.naturalWidth, ib.naturalHeight, 1));
         const w = Math.max(1, Math.round(ib.naturalWidth * scale));
@@ -492,7 +508,7 @@ export function VideoCompareModal({
         ctx.clearRect(0, 0, w, h);
         ctx.drawImage(ib, 0, 0, w, h);
         diffPixelsRef.current = { a, b: ctx.getImageData(0, 0, w, h) };
-        setDiff({ state: "ready", ratio: 0 });
+        setDiff({ state: "ready", ratio: 0, thumb });
       })
       .catch(() => { if (live) setDiff({ state: "fail", ratio: 0 }); });
     return () => { live = false; };
@@ -509,7 +525,7 @@ export function VideoCompareModal({
     const out = ctx.createImageData(px.b.width, px.b.height);
     const ratio = paintChangedPixels(px.a.data, px.b.data, sens, out.data, hexRgb(diffColor));
     ctx.putImageData(out, 0, 0);
-    setDiff((d) => (d.state === "ready" && d.ratio === ratio ? d : { state: "ready", ratio }));
+    setDiff((d) => (d.state === "ready" && d.ratio === ratio ? d : { ...d, state: "ready", ratio }));
   }, [showDiff, diff.state, sens, diffColor]);
   const toggleDiff = () => {
     setDiffOn(!diffOn);
@@ -688,7 +704,7 @@ export function VideoCompareModal({
                 <span className="mcmp-ovchip">
                   {ovChip ?? (
                     <>
-                      {nb}번이 {na}번과 다른 곳 <b>{(diff.ratio * 100).toFixed(1)}%</b>
+                      {nb}번이 {na}번과 다른 곳 <b>{(diff.ratio * 100).toFixed(1)}%</b>{diff.thumb && " · 썸네일로 비교"}
                     </>
                   )}
                 </span>

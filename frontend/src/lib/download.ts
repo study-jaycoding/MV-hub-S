@@ -7,7 +7,7 @@ import { flashMsg } from "./flash";
 import { API_PAUSED_MESSAGE, getApiPause, isApiRequest, jsonBody, jsonFetch } from "./http";
 import { withQuery } from "./url";
 import { managedAssetUrl } from "../shared/contracts/assets";
-import { captureOperationContext } from "../app/operationContext";
+import { OperationContextChangedError, assertOperationContextCurrent, captureOperationContext } from "../app/operationContext";
 import type { OperationContext } from "../shared/contracts/generation";
 
 export interface DownloadScope {
@@ -227,21 +227,26 @@ function requestDownloadNames(ids: string[]): Promise<Record<string, DownloadNam
     .finally(() => clearTimeout(timer));
 }
 
-export async function generationDownloadNames(genIds: string[]): Promise<Record<string, DownloadNameInfo>> {
+// isCurrent = 누른 때의 계정·서버가 아직 그대로인가 — 바뀌었으면 다음 묶음은 묻지 않는다(이 요청이 번호를 실제로 매긴다, 묶음 리뷰 재확인 2)
+export async function generationDownloadNames(genIds: string[], isCurrent?: () => boolean): Promise<Record<string, DownloadNameInfo>> {
   const ids = [...new Set(genIds)];
+  // 같이 기다리는 열쇠에 계정·서버를 넣는다 — 다른 계정의 건너뛴 묶음(빈 답)에 합류하면 번호 없이 받는다(재확인 3 지적 2)
+  const context = captureOperationContext({ scope: "unknown", id: null, name: null });
+  const keyOf = (id: string) => `${context.sessionEpoch}|${context.accountNamespace}|${context.serverOrigin}|${context.authority}|${id}`;
   let previous: Promise<unknown> | null = null;
-  for (const page of chunked(ids.filter((id) => !nameRequests.has(id)), DOWNLOAD_NAMES_LIMIT)) {
+  for (const page of chunked(ids.filter((id) => !nameRequests.has(keyOf(id))), DOWNLOAD_NAMES_LIMIT)) {
     // 첫 묶음은 바로 묻고, 다음 묶음은 앞의 것이 끝난 뒤에 — 허브가 번호를 한 요청씩 준다(동시에 물으면 뒤의 것은 임시 이름을 받는다)
-    const request: Promise<Record<string, DownloadNameInfo>> = previous ? previous.then(() => requestDownloadNames(page)) : requestDownloadNames(page);
+    const ask = () => (isCurrent && !isCurrent() ? Promise.resolve({}) : requestDownloadNames(page));
+    const request: Promise<Record<string, DownloadNameInfo>> = previous ? previous.then(ask) : ask();
     previous = request;
     for (const id of page) {
       const mine: Promise<DownloadNameInfo | undefined> = request
         .then((names) => names[id])
-        .finally(() => { if (nameRequests.get(id) === mine) nameRequests.delete(id); });
-      nameRequests.set(id, mine);
+        .finally(() => { if (nameRequests.get(keyOf(id)) === mine) nameRequests.delete(keyOf(id)); });
+      nameRequests.set(keyOf(id), mine);
     }
   }
-  const waiting = ids.map((id) => [id, nameRequests.get(id)] as const); // 기다리기 전에 모아 둔다(끝난 것은 지도에서 빠진다)
+  const waiting = ids.map((id) => [id, nameRequests.get(keyOf(id))] as const); // 기다리기 전에 모아 둔다(끝난 것은 지도에서 빠진다)
   const names: Record<string, DownloadNameInfo> = {};
   for (const [id, answer] of waiting) {
     const info = await answer;
@@ -274,8 +279,9 @@ export function downloadGeneration(url: string, genId: string, fallbackName: str
 // notice = 번호를 받지 못한 건이 있을 때 다 받은 뒤에 띄울 안내(없으면 null).
 export async function nameGenerationItems<T extends { name: string; genId: string }>(
   items: T[],
+  isCurrent?: () => boolean,
 ): Promise<{ items: T[]; notice: string | null }> {
-  const names = await generationDownloadNames(items.map((item) => item.genId));
+  const names = await generationDownloadNames(items.map((item) => item.genId), isCurrent);
   const unnumbered = items.filter((item) => !names[item.genId]?.numbered).length;
   return {
     items: items.map((item) => ({ ...item, name: names[item.genId]?.name ?? item.name })),
@@ -291,7 +297,10 @@ const ZIP_LIMIT = 0xffffffff;
 /** 여러 장 받기 방식 — 선택 막대의 Files(하나씩) / ZIP(한 파일). */
 export type DownloadMode = "files" | "zip";
 let crcTable: Uint32Array | null = null;
-function crc32(bytes: Uint8Array): number {
+// CRC 는 8MB 조각씩 읽는다 — 큰 영상 하나를 통째로 메모리에 올리지 않고, 조각 사이마다 화면에 차례를 돌려준다(묶음 리뷰 R6).
+// shortcut: 계산은 화면 스레드 — 조각 사이에만 쉰다. 아주 큰 묶음이 잦아지면 작업 스레드(Worker)로.
+const CRC_CHUNK = 8 * 1024 * 1024;
+async function blobCrc32(blob: Blob): Promise<number> {
   if (!crcTable) {
     crcTable = new Uint32Array(256);
     for (let n = 0; n < 256; n++) {
@@ -301,9 +310,14 @@ function crc32(bytes: Uint8Array): number {
     }
   }
   let crc = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  for (let at = 0; at < blob.size; at += CRC_CHUNK) {
+    const bytes = new Uint8Array(await blob.slice(at, at + CRC_CHUNK).arrayBuffer());
+    for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
   return (crc ^ 0xffffffff) >>> 0;
 }
+// 묶은 ZIP 전체 크기 = 파일마다 머리말 30 + 목록 줄 46 + 이름 두 번 + 내용, 끝 기록 22 — 위치값이 32비트를 넘으면 못 만든다(R7)
+const zipEntryBytes = (nameBytes: number, size: number) => 76 + nameBytes * 2 + size;
 
 // 같은 이름은 _2, _3 … (어셋 /api/assets/zip 과 같은 규칙)
 export function uniqueZipNames(names: string[]): string[] {
@@ -326,7 +340,7 @@ export async function buildStoreZip(files: { name: string; blob: Blob }[]): Prom
   let offset = 0;
   for (const file of files) {
     const nameBytes = encoder.encode(file.name);
-    const crc = crc32(new Uint8Array(await file.blob.arrayBuffer()));
+    const crc = await blobCrc32(file.blob);
     const size = file.blob.size;
     const local = new DataView(new ArrayBuffer(30));
     local.setUint32(0, 0x04034b50, true);
@@ -360,32 +374,50 @@ export async function buildStoreZip(files: { name: string; blob: Blob }[]): Prom
   return new Blob([...parts, ...(central as BlobPart[]), end.buffer], { type: "application/zip" });
 }
 
+/** too_big = 4GB(또는 65535개)를 넘어 만들지 않음 · context_changed = 받는 사이 계정·서버가 바뀌어 멈춤. 안내는 부르는 쪽이 한다. */
+export type ZipResult = { ok: number; failed: number; reason?: "too_big" | "context_changed" };
+
 export async function downloadZip(
   items: { url: string; name: string; genId?: string }[],
   zipName: string,
   onProgress?: (done: number, total: number) => void,
-): Promise<{ ok: number; failed: number }> {
+  // 누른 때의 계정·서버 — 부르는 쪽이 이름을 묻기 전에 잡아 넘긴다(재확인 지적 2). 받는 사이·저장 권한을 기다리는 사이에 바뀌면 멈춘다
+  context: OperationContext = captureOperationContext({ scope: "unknown", id: null, name: null }),
+): Promise<ZipResult> {
+  const assertCurrent = () => assertOperationContextCurrent(context);
+  const changed = (): ZipResult => ({ ok: 0, failed: items.length, reason: "context_changed" });
+  const tooBig: ZipResult = { ok: 0, failed: items.length, reason: "too_big" };
+  const encoder = new TextEncoder();
   const got: { name: string; blob: Blob }[] = [];
   let failed = 0;
-  let bytes = 0;
-  for (const [index, item] of items.entries()) {
-    onProgress?.(index, items.length);
-    const blob = await fetchBlob(item.url, item.name, item.genId);
-    if (blob) { got.push({ name: item.name, blob }); bytes += blob.size; } else failed++;
-  }
-  onProgress?.(items.length, items.length);
-  if (!got.length) return { ok: 0, failed };
-  if (bytes >= ZIP_LIMIT) {
-    flashMsg("ZIP 은 4GB 까지입니다 — Files 로 받으세요");
-    return { ok: 0, failed: items.length };
-  }
-  const names = uniqueZipNames(got.map((file) => file.name));
-  const zip = await buildStoreZip(got.map((file, index) => ({ name: names[index], blob: file.blob })));
-  if (await saveToDownloadDir(zipName, zip)) notifyAssetsMaybeChanged();
-  else {
-    const blobUrl = URL.createObjectURL(zip);
-    _anchor(blobUrl, zipName);
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  let bytes = 22;
+  try {
+    for (const [index, item] of items.entries()) {
+      assertCurrent();
+      onProgress?.(index, items.length);
+      const blob = await fetchBlob(item.url, item.name, item.genId, { assertCurrent });
+      if (!blob) { failed++; continue; }
+      got.push({ name: item.name, blob });
+      // 넘는 순간 멈춘다 — 다 받은 뒤에 알면 큰 묶음을 끝까지 받고서야 실패한다(R6)
+      bytes += zipEntryBytes(encoder.encode(item.name).length, blob.size);
+      if (bytes > ZIP_LIMIT || got.length > 0xffff) return tooBig;
+    }
+    onProgress?.(items.length, items.length);
+    if (!got.length) return { ok: 0, failed };
+    const names = uniqueZipNames(got.map((file) => file.name));
+    // 겹친 이름에 붙은 _2 까지 넣은 실제 크기로 한 번 더
+    if (got.reduce((sum, file, index) => sum + zipEntryBytes(encoder.encode(names[index]).length, file.blob.size), 22) > ZIP_LIMIT) return tooBig;
+    const zip = await buildStoreZip(got.map((file, index) => ({ name: names[index], blob: file.blob })));
+    assertCurrent();
+    if (await saveToDownloadDir(zipName, zip, assertCurrent)) notifyAssetsMaybeChanged();
+    else {
+      const blobUrl = URL.createObjectURL(zip);
+      _anchor(blobUrl, zipName);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    }
+  } catch (error) {
+    if (error instanceof OperationContextChangedError) return changed();
+    throw error;
   }
   return { ok: got.length, failed };
 }

@@ -282,3 +282,20 @@ it("다른 폴더의 대기 카드와 현재 빈 폴더 안내를 함께 보여�
   expect(card("one").textContent).toContain("→ P / elsewhere");
   expect(host.querySelector(".assets-empty")?.textContent).toBe("이 폴더에 미디어가 없습니다.");
 });
+
+// 12-15 묶음 리뷰 R5 — 화면 아래에서 폴더 바꾸기를 펼치면 메뉴가 길어져 화면 밖으로 나갔다(높이 350 고정으로 자리를 셈)
+it("폴더 바꾸기를 펼쳐 메뉴가 길어지면 실제 높이로 다시 자리를 잡아 화면 안에 둔다", async () => {
+  const tall = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("asset-local-menu") ? (this.querySelector(".asset-local-submenu") ? 600 : 300) : 0;
+  });
+  try {
+    await render();
+    await act(async () => card("one").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 80, clientY: window.innerHeight - 40, cancelable: true })));
+    const menu = () => document.querySelector<HTMLElement>(".asset-local-menu")!;
+    expect(parseFloat(menu().style.top)).toBe(window.innerHeight - 300 - 4);
+    await menuClick("폴더 바꾸기");
+    expect(parseFloat(menu().style.top)).toBe(window.innerHeight - 600 - 4);
+  } finally {
+    tall.mockRestore();
+  }
+});

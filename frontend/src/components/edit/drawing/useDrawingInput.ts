@@ -16,8 +16,11 @@ export const SELECT_HANDLES: [number, number][] = [[0, 0], [0.5, 0], [1, 0], [1,
 const HANDLE_CURSOR = (hx: number, hy: number) =>
   hx === 0.5 ? "ns-resize" : hy === 0.5 ? "ew-resize" : hx === hy ? "nwse-resize" : "nesw-resize";
 // 되돌리기 단계 — 획 더함은 마지막 획을 빼고, 바꿈(옮기기·크기)은 이전 목록으로 돌아간다.
-type UndoStep = { kind: "add" } | { kind: "change"; before: DrawItem[] };
-type RedoStep = { kind: "add"; item: DrawItem } | { kind: "change"; after: DrawItem[] };
+// dismissed = 수정 창의 '지운 되살린 지시' id — 그것을 바꾼 단계(Delete·지시 지우기·✕)만 그 전 값을 싣고, 되돌리기·다시가 함께 돌려놓는다
+//  (Jay 12-15 A안 — 따로 두면 Delete→되돌리기→다시 뒤에 지운 옛 글이 새 상자에 붙었다). 싣지 않은 단계는 그 값을 바꾸지 않은 단계다.
+type Dismissed = ReadonlySet<number>;
+type UndoStep = { kind: "add"; dismissed?: Dismissed } | { kind: "change"; before: DrawItem[]; dismissed?: Dismissed };
+type RedoStep = { kind: "add"; item: DrawItem; dismissed?: Dismissed } | { kind: "change"; after: DrawItem[]; dismissed?: Dismissed };
 function renumber(items: DrawItem[], copiedFrom = Infinity) {
   let n = 0;
   return items.map((it, i) => it.kind === "region" ? { ...it, n: ++n, ops: i >= copiedFrom ? [] : it.ops } : it);
@@ -50,17 +53,21 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
   // 복사해 둔 그림(Ctrl+C) — 창 안에만. pasteN = 다음 붙이기를 몇 칸 비켜 놓나(같은 장 1부터, 장을 바꾸면 0 = 같은 자리)
   const clipRef = useRef<DrawItem[]>([]);
   const pasteNRef = useRef(0);
+  const [dismissed, setDismissed] = useState<Dismissed>(() => new Set());
   const undoStroke = () => {
     const step = steps[steps.length - 1];
     setSelected([]);
+    const keep = step?.dismissed ? { dismissed } : {}; // 다시가 지금 값으로 돌려놓게
     if (step?.kind === "change") {
-      setRedo([...redo, { kind: "change", after: items }]);
+      if (step.dismissed) setDismissed(step.dismissed);
+      setRedo([...redo, { kind: "change", after: items, ...keep }]);
       setItems(step.before);
       setSteps(steps.slice(0, -1));
       return;
     }
     if (!items.length) return;
-    setRedo([...redo, { kind: "add", item: items[items.length - 1] }]);
+    if (step?.dismissed) setDismissed(step.dismissed);
+    setRedo([...redo, { kind: "add", item: items[items.length - 1], ...keep }]);
     setItems(items.slice(0, -1));
     setSteps(steps.slice(0, -1));
   };
@@ -68,14 +75,26 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
     const r = redo[redo.length - 1];
     if (!r) return;
     setSelected([]);
+    const keep = r.dismissed ? { dismissed } : {};
+    if (r.dismissed) setDismissed(r.dismissed);
     if (r.kind === "change") {
-      setSteps([...steps, { kind: "change", before: items }]);
+      setSteps([...steps, { kind: "change", before: items, ...keep }]);
       setItems(r.after);
     } else {
-      setSteps([...steps, ADD]);
+      setSteps([...steps, { ...ADD, ...keep }]);
       setItems([...items, r.item]);
     }
     setRedo(redo.slice(0, -1));
+  };
+  // 되살린 지시 지우기(수정 창) — asStep = 그림은 그대로 두고 이것만 한 되돌리기 단계(✕). 아니면 같은 손길의 Delete·지시 지우기 단계에 실린다
+  const dismissOps = (ids: number[], asStep = false) => {
+    if (!ids.length) return;
+    if (asStep) {
+      setSteps([...steps, { kind: "change", before: items, dismissed }]);
+      setRedo([]);
+      mergeRef.current = null; // 그림 목록은 그대로라 화살표 이동이 이 단계에 이어 붙지 않게(재확인 3 지적 1)
+    }
+    setDismissed((set) => new Set([...set, ...ids]));
   };
   const clearStrokes = () => {
     setItems([]);
@@ -84,15 +103,19 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
     setSelected([]);
   };
   const updateRegion = (n: number, ops: RegionItem["ops"]) => {
-    setSteps([...steps, { kind: "change", before: items }]);
+    setSteps([...steps, { kind: "change", before: items, dismissed }]);
     setItems(items.map((it) => it.kind === "region" && it.n === n ? { ...it, ops } : it));
     setRedo([]);
     setSelected([]);
   };
+  // 방금 그린 상자에 되살린 지시를 붙인다 — 되돌리기 단계를 따로 만들지 않아 Ctrl+Z 한 번이 상자와 지시를 함께 뺀다(묶음 리뷰 R2)
+  const attachRegionOps = (n: number, ops: RegionItem["ops"]) => {
+    setItems((list) => list.map((it) => it.kind === "region" && it.n === n ? { ...it, ops } : it));
+  };
   // 고른 것 지우기(Delete, Jay 12-10) — 되돌리기 한 단계. 고른 것이 없으면 false(키를 그대로 흘린다)
   const deleteSelected = () => {
     if (!selected.length) return false;
-    setSteps([...steps, { kind: "change", before: items }]);
+    setSteps([...steps, { kind: "change", before: items, dismissed }]);
     setItems(renumber(items.filter((_, i) => !selected.includes(i))));
     setRedo([]);
     setSelected([]);
@@ -605,7 +628,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
   };
 
   return {
-    items, updateRegion, setItems: loadItems, redo, setRedo, undoStroke, redoStroke, clearStrokes,
+    items, updateRegion, attachRegionOps, dismissed, dismissOps, setItems: loadItems, redo, setRedo, undoStroke, redoStroke, clearStrokes,
     src, selected, setSelected, selBox, marquee, deleteSelected, canUndo, copySelected, cutSelected, pasteClip,
     selectAll, nudgeSelected, liveAngle, rotHandle, hoverBox,
     tool, setTool, shapeKind, setShapeKind, color, setColor: pickColor, brushSize, setBrushSize: pickSize,

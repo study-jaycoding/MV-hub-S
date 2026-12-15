@@ -8,12 +8,14 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { Generation, WorkspaceContext } from "../src/types";
-const mocks = vi.hoisted(() => ({ prepareCreate: vi.fn(), uploadCapture: vi.fn(), getGeneration: vi.fn(), fetchBlob: vi.fn(),
+const mocks = vi.hoisted(() => ({ prepareCreate: vi.fn(), uploadCapture: vi.fn(), getGeneration: vi.fn(), fetchBlob: vi.fn(), editHistory: vi.fn(),
   cost: vi.fn(), queued: vi.fn(), setModel: vi.fn(), uploadRefs: vi.fn(), accountHf: vi.fn(), probe: vi.fn(), discard: vi.fn(),
   current: true, blocked: null as string | null, model: null as string | null, denied: new Set<string>() }));
 vi.mock("../src/api", () => ({ api: { prepareCreate: mocks.prepareCreate, uploadCapture: mocks.uploadCapture,
   getGeneration: mocks.getGeneration, assetThumbUrl: () => "thumb", thumbOrRaw: (path: string) => `/thumb/${path}`, discardCapture: mocks.discard, uploadReferenceFiles: mocks.uploadRefs,
-  accountHf: mocks.accountHf } }));
+  accountHf: mocks.accountHf,
+  // 기록 칸 — 이 시험이 정해 주지 않으면 전처럼 못 읽은 것으로(다른 시험의 화면을 바꾸지 않게)
+  editHistory: (id: string) => mocks.editHistory(id) ?? Promise.reject(new Error("no history")) } }));
 // 원본 머리 읽기만 가짜로 — 판별 규칙(klingVideoVerdict)·대상 모델은 실제 것(videoFormat.test.ts 가 머리 읽기를 본다)
 vi.mock("../src/lib/videoFormat", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/videoFormat")>()), probeVideoFormat: mocks.probe }));
@@ -708,4 +710,28 @@ it.each([true, false])("영상 Edit는 글·모델 설정을 열고 저장된 �
   expect(body.edit_state.sheets).toHaveLength(1);
   expect(body.edit_state.sheets[0].items).toEqual([...state.sheets[0].items, expect.objectContaining({ kind: "pen" })]);
   expect(body.references[2].file_path).toBe("moon.png");
+});
+
+// 12-15 묶음 리뷰 R9 — 영상 수정에 참고 그림만 넣고 다른 기록 카드를 누르면 묻지 않고 바뀌어 넣은 그림이 사라졌다
+describe("기록 카드로 판 바꾸기", () => {
+  it("참고 그림만 넣은 뒤 다른 판을 누르면 먼저 묻는다", async () => {
+    mocks.model = "kling_video_edit";
+    const source = generation();
+    const child = { ...source, id: "child", parent_gen_id: "source", prompt: "영상 수정" } as Generation;
+    mocks.editHistory.mockResolvedValue({ focus_id: "source", versions: [source, child], truncated: false, local_source: true });
+    const onOpenVersion = vi.fn();
+    await act(async () => root.render(<PartialEditModal gen={source} mode="video" workspace={workspace} onQueued={mocks.queued}
+      onClose={vi.fn()} onOpenVersion={onOpenVersion} />));
+    for (let i = 0; i < 4; i += 1) await act(async () => {});
+    const payload = JSON.stringify([{ project: "project", path: "a.png", name: "a.png", type: "image" }]);
+    await act(async () => {
+      container.querySelector(".sl-reftray")!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), {
+        dataTransfer: { types: [DRAG_TYPES.asset], getData: (type: string) => type === DRAG_TYPES.asset ? payload : "", files: [], items: [] },
+      }));
+    });
+    expect([...container.querySelectorAll(".sl-reftray-item .sl-reftray-name")].map((n) => n.textContent)).toContain("a.png");
+    await act(async () => button("v1 고치기").click());
+    expect(onOpenVersion).not.toHaveBeenCalled();
+    expect(document.querySelector(".host-exit-confirm")?.textContent).toContain("그린 표시를 바꿀까요?");
+  });
 });

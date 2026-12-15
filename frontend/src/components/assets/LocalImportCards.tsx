@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../api";
 import { DRAG_TYPES } from "../../lib/dragTypes";
@@ -51,6 +51,12 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
   const [recent, setRecent] = useState<AssetDestinationTarget[]>([]);
   const [busy, setBusy] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  // 폴더 바꾸기를 펼치면 메뉴가 길어진다 — 실제 높이로 다시 맞춰 화면 아래로 나가지 않게(묶음 리뷰 R5)
+  const [menuHeight, setMenuHeight] = useState(350);
+  useLayoutEffect(() => {
+    const height = menuRef.current?.offsetHeight;
+    if (height && height !== menuHeight) setMenuHeight(height);
+  });
   const closeMenu = (refocus: boolean) => {
     pickerEpoch.current++;
     setMenu(null); setSub(false); setPickProject(""); setPickTree(null); setProjectList(false);
@@ -224,7 +230,7 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
       </article>;
     })}</div>
     {menu && focusItem && createPortal(<div ref={menuRef} className="preview-menu agv-card-menu asset-local-menu" role="menu"
-      style={clampMenuPosition(menu.x, menu.y, window.innerWidth, window.innerHeight, 320, 350)}
+      style={clampMenuPosition(menu.x, menu.y, window.innerWidth, window.innerHeight, 320, menuHeight)}
       onPointerDown={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
       onDoubleClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
       onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}>

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../api";
 import { captureSubmissionScope } from "../../app/operationContext";
@@ -143,12 +143,15 @@ function DownloadButton({ selected, onDownload }: {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const items = downloadItemsForGenerations(selected);
-  const kinds = { image: 0, video: 0, audio: 0 };
-  for (const g of selected) {
-    const type = g.assets?.[0]?.type;
-    if (type === "image" || type === "video" || type === "audio") kinds[type]++;
-  }
+  // 고른 것이 바뀔 때만 다시 센다 — 막대가 다시 그려질 때마다 수천 장 목록을 만들지 않게(묶음 리뷰 R11)
+  const { items, kinds } = useMemo(() => {
+    const kinds = { image: 0, video: 0, audio: 0 };
+    for (const g of selected) {
+      const type = g.assets?.[0]?.type;
+      if (type === "image" || type === "video" || type === "audio") kinds[type]++;
+    }
+    return { items: downloadItemsForGenerations(selected), kinds };
+  }, [selected]);
   const skipped = selected.length - items.length;
   let last: DownloadMode = "files";
   try { if (localStorage.getItem(DOWNLOAD_MODE_KEY) === "zip") last = "zip"; } catch { /* 저장소를 못 쓰면 Files */ }

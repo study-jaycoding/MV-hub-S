@@ -182,6 +182,7 @@ export function EditHistoryPanel({ source, refresh, context, restoredId, submitt
     }
   }
   const selected = versions.filter(v => picked.includes(v.id) && comparable(v));
+  const byId = new Map(versions.map(v => [v.id, v])); // 카드마다 부모를 전체에서 찾지 않게(묶음 리뷰 R11 — 200판이면 4만 번)
   return (
     <aside className="pe-history" aria-label="수정 기록">
       <div className="pe-history-head">
@@ -197,7 +198,7 @@ export function EditHistoryPanel({ source, refresh, context, restoredId, submitt
         {ordered(versions, field, dir, submitting ? SUBMITTING_ID : queuedId).map(({ gen, depth }) => {
           const label = labels.get(gen.id)!;
           const selected = picked.includes(gen.id);
-          const base = gen.parent_gen_id ? versions.find(v => v.id === gen.parent_gen_id) : undefined;
+          const base = gen.parent_gen_id ? byId.get(gen.parent_gen_id) : undefined;
           const thumb = thumbOf(gen, 512);
           // 접수 준비·대기도 같은 '생성 중' 칸이다. 제출 확인·차단 등의 안내는 그대로 둔다.
           const preparing = ["preparing", "pending", "claimed", "submitting"].includes(gen.execution_phase ?? "");

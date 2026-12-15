@@ -10,6 +10,11 @@
   justify-content: center;
 }
 
+/* 수정 창에서 띄우는 앱 확인 창(HostConfirm — 그린 표시 바꾸기)은 수정 창(1200) 위에 — 기본 겹(340)이면 창 뒤에 깔려
+   보이지 않고 Esc·단축키만 잡혀 멈춘 것처럼 보였다(Jay 12-15). 코멘트 그리기 창(comment-draw.css)과 같은 고침 */
+body:has(.partial-edit-modal) .scene-del-catcher { z-index: 1299; }
+body:has(.partial-edit-modal) .host-exit-confirm { z-index: 1300; }
+
 .partial-edit-modal {
   background: var(--panel, #16181d);
   border: 1px solid var(--border, #2a2e37);
