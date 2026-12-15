@@ -108,6 +108,8 @@ def verify(email, code):
                 repo.slack_notifications.save_link(email, item['user_id'], config['team_id'], item['name'], item['email'], item['identity'][0])
             except ValueError:
                 raise LinkError('계정이 바뀌었습니다. 코드를 다시 받아 주세요') from None
+            from .slack_notify import notifier
+            notifier.kick()
         _pending.pop(email, None)
     # Confirmation is best effort; a failed DM must not undo successful linking.
     try:

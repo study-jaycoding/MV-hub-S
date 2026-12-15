@@ -7,12 +7,14 @@ import os
 import socket
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from .. import repo
+from .. import db, repo
 from . import comfy_team_key, shared_connection
 
 SETTING_KEY = 'slack_bot_config'
@@ -20,6 +22,7 @@ AUTH_ERRORS = frozenset({'invalid_auth', 'token_revoked', 'not_authed'})
 _lock = threading.RLock()
 _reserved = 0
 _channels: dict[tuple[int, str], str] = {}
+_worker_cache = ContextVar('slack_worker_cache', default=None)
 
 
 class SlackError(Exception):
@@ -29,8 +32,27 @@ class SlackError(Exception):
         super().__init__(code)
 
 
+@contextmanager
+def worker_config_cache():
+    """One worker task, including its to_thread calls. No cache for other readers."""
+    cache = {}
+    scope = _worker_cache.set(cache)
+    try:
+        yield cache
+    finally:
+        cache.clear()
+        _worker_cache.reset(scope)
+
+
 def read_config():
     raw = repo.get_setting(SETTING_KEY)
+    cache = _worker_cache.get()
+    if cache is not None:
+        # The pinned operation includes the account and pool epoch. Reparse the
+        # row on every call so even nested mutable values belong to the caller.
+        key = (db.capture_share_operation(), db.get_db_path(), raw)
+        if key not in cache:
+            cache.clear()
     try:
         config = json.loads(raw) if raw else {}
         if not isinstance(config, dict):
@@ -43,7 +65,12 @@ def read_config():
         config['state'] = 'none'
         return config
     try:
-        config['token'] = comfy_team_key.unprotect(config['data'])
+        if cache is not None and key in cache:
+            config['token'] = cache[key]
+        else:
+            config['token'] = comfy_team_key.unprotect(config['data'])
+            if cache is not None:
+                cache[key] = config['token']
         config['state'] = 'ok'
     except comfy_team_key.ProtectError:
         config['state'] = 'undecryptable'
