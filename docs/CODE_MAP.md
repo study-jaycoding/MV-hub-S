@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -215,6 +215,10 @@ MV Agent 설치·연결: `backend/app/services/agent_chat_install.py`는 실행�
 |---|---|
 | 계정·서버 세대 | `frontend/src/app/operationContext.ts`: 비밀값을 DTO에 담지 않고 세대 변경을 감지하며 진행 중 제출·조회 적용을 차단 |
 | 생성 접수·목적지 반영 | `frontend/src/shared/contracts/generation.ts`(자료 계약), `frontend/src/features/generation/submit.ts`(접수 분류), feature의 `api.ts`(공개 입구). Spotlight·Scene·MCP는 입력·실행 순서를 소유 |
+| 수정 상태 저장 | `backend/app/services/edit_state.py` — 그리기·영상 참조 검사, 모델·옵션을 합친 로컬 저장 JSON |
+| 수정 상태 계약 | `frontend/src/shared/contracts/editState.ts` — 공통 그리기 타입, 제출·복원 형식과 업로드 전 수량·크기 검사 |
+| 수정 상태 저장 시험 | `backend/tests/test_edit_state.py` — 마이그레이션·롤백·예약·권한·비공개·휴지통 |
+| 수정 상태 복원 시험 | `frontend/tests/partialEditRestore.test.tsx` — 부모 위에 그림·프레임·참조·추출 복원, 재제출과 옛 허브 호환 |
 | 화면 간 조회 일치 | `frontend/src/features/library/readModel.ts`(필드 순서·늦은 응답), `frontend/src/features/library/readModels.ts`(계정/출처별 인스턴스), `frontend/src/features/library/changes.ts`(순수 변경 신호). 외부에서는 feature의 `api.ts` 사용 |
 | 캔버스 명령·세션 | `frontend/src/features/canvas/session.ts`(영속 대상/명령), `frontend/src/features/canvas/useCanvasSession.ts`(열린 문서·수신/flush/dispose), `frontend/src/features/canvas/edits.ts`(사용자·파생 명령 변환), `frontend/src/features/canvas/gestures.ts`(대상 세대에 묶인 이동·크기/취소·Undo), `frontend/src/features/canvas/comfyCommands.ts`(실행·저장·복구 결과의 현재 카드 병합), `frontend/src/features/canvas/references.ts`(연결 참조 계산), `frontend/src/features/canvas/assetRefs.ts`(순수 참조 교체). 외부는 feature의 `api.ts`; 기존 Undo/IDB 엔진 하나를 보존 |
 | 캔버스 GPU 보기 모드(개발 표식 `mvhub.canvas.gpuBoard`) | `frontend/src/features/canvas/gpu/gpuMode.ts`(dom→preparing→probing→gpu 상태기계·잠금/사용자/미지원/배율 상한 우선순위 + SceneBoard 쪽 모드 훅 `useGpuBoardMode`), `frontend/src/features/canvas/gpu/gpuScene.ts`(SceneBoard 자료 → 카드 굽기 요청·모습 열쇠·선/점/그룹 틀/이름표), `frontend/src/lib/boardCanvasDraw.ts`(카드 몸통 Canvas2D 그리기 — DOM 카드와 같은 정보), `frontend/src/features/canvas/gpu/cardAtlas.ts`(굽기 대기열·해상도 단계·예산·퇴출), `frontend/src/features/canvas/gpu/gpuRenderer.ts`(WebGL2 그리기·컨텍스트 상실·GPU 시간), `frontend/src/features/canvas/gpu/gpuHit.ts`(격자 색인·맨 앞·가림), `frontend/src/features/canvas/gpu/GpuBoard.tsx`(판 칸·프레임 루프·준비/검사/긴 프레임 알림·덧판 고르기 — `features/canvas/api` 가 `lazy` 로 켤 때만 불러온다. **api 포트에 무거운 모듈을 정적으로 내보내지 말 것**: sceneBackup 등 lib 모듈이 api 를 불러와, GPU 본체·boardCanvasDraw·lib/flash 를 정적으로 묶었을 때 공책 시험이 전체 시험에서 시간 초과했다 — 그리기 함수·알림은 SceneBoard 가 넘긴다), `frontend/src/features/canvas/gpu/GpuOverlayCard.tsx`(마우스 올린 카드 한 장 읽기 덧판), `frontend/src/features/canvas/gpu/GpuMeasure.tsx`(숨은 측정 칸). 편집 막기 = SceneBoard 입력 진입점 + `useCanvasSession` 실행점(`editAllowed`), 카드 7종 `mode:"read"` 갈래. 설계·계약 `docs/status/캔버스_GPU판설계_2026-11-11.md` |
@@ -957,7 +961,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `compare/CompareSourceLightbox.tsx`(29줄) | 비교 모달 위 원본 라이트박스 | 〃 |
 | `edit/EditHistoryPanel.tsx` | 수정 기록·날짜/분기 정렬·보낸 그림·비교 선택 | `EditHistoryPanel` |
 | `edit/editPromptNotes.ts` | 영역·영상 수정 안내 생성과 기록 칸에서만 안내를 빼는 표시 처리 | `REGION_INTRO`·`frameNote`·`editHistoryPrompt` |
-| `edit/PartialEditModal.tsx`(966줄) | 부분 수정 캔버스(펜·도형·마스크·A/B). 그리기 입력·도구 캡슐은 `edit/drawing/*` 를 쓴다 | `PartialEditModal` |
+| `edit/PartialEditModal.tsx` | 부분 수정 캔버스(펜·도형·영역·A/B)와 기록 칸 Edit 상태 복원. 그리기 입력·도구 캡슐은 `edit/drawing/*` 를 쓴다 | `PartialEditModal` |
 | `edit/RegionEditor.tsx` | 이미지 수정 영역 창·이름표·칩·지시문 조립 | `RegionEditor`·`RegionChips`·`regionPrompt` (`tests/partialEditRegion.test.tsx`) |
 | `edit/drawing/strokes.ts` | 그리기 획 형식·그리기 함수(수정 창·코멘트 그림 공용) + 코멘트 그림 '획 목록 v1' 정규화·해시(서버 `services/comment_strokes.py` 와 같은 바이트 — `tests/drawingStrokes.test.ts` 가 서버 값으로 고정) | `drawItem`·`renderStrokes`·`toStrokesV1`·`drawingHash` |
 | `edit/drawing/useDrawingInput.ts` | 획·되돌리기·도구·색·굵기·글자 입력·포인터 처리 훅(수정 창에서 그대로 떼어 냄) | `useDrawingInput` |

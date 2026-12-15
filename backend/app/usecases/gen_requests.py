@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import asyncio
 import functools
+import hashlib
 import inspect
 import json
 import re
@@ -242,6 +243,7 @@ class GenRequestCommand:
     asset_destinations: list[dict] | None = None
     asset_destination_context: dict | None = None
     edit_read_all: bool = False
+    edit_state_json: str | None = None
 
 
 class CanvasGenerationConflict(RuntimeError):
@@ -1416,6 +1418,12 @@ async def submit_gen_request(cmd: GenRequestCommand) -> dict | None:
         if cmd.idempotency_key and not cmd.canvas_link
         else None
     )
+    if cmd.edit_state_json:
+        contract = canvas_contract or idempotency_contract
+        if contract:
+            # cmd.data 와 create 가 같은 객체일 수도 있다. 예약 사본에만 해시를 남긴다.
+            contract["create"] = {**contract["create"], "edit_state_sha256":
+                                  hashlib.sha256(cmd.edit_state_json.encode("utf-8")).hexdigest()}
     reservation: dict | None = None
     if cmd.canvas_link:
         reservation = await _sync_io(
@@ -1494,6 +1502,8 @@ async def submit_gen_request(cmd: GenRequestCommand) -> dict | None:
             create_kwargs = {"creator_uid": cmd.creator_uid}
             if (cmd.data or {}).get("edit_source_gen_id"):
                 create_kwargs["edit_read_all"] = cmd.edit_read_all
+            if cmd.edit_state_json:
+                create_kwargs["edit_state_json"] = cmd.edit_state_json
             if cmd.asset_destinations:
                 create_kwargs["asset_destinations"] = cmd.asset_destinations
                 create_kwargs["asset_destination_context"] = cmd.asset_destination_context

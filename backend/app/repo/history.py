@@ -8,6 +8,7 @@ private edge-recording/traversal 헬퍼는 lineage.py 에 있고, 여기서 impo
 
 from __future__ import annotations
 
+import json
 from typing import Any, Optional
 
 from ..db import get_connection
@@ -20,6 +21,34 @@ from .lineage import (  # history 조회가 쓰는 lineage private helper (단�
 )
 
 
+def _visible_versions(conn, candidates, viewer_uid, read_all):
+    gens = _fetch_gens(conn, list(candidates), viewer_uid)
+    # 상세 조회와 동일한 내 것·전역 열람·멤버 프로젝트 공유물 경계. 같은 읽기 시점에 판정.
+    if not read_all:
+        projects = {r[0] for r in conn.execute(
+            "SELECT project_id FROM project_member WHERE creator_uid=?", (viewer_uid,),
+        )}
+        gens = {k: g for k, g in gens.items() if viewer_uid and (
+            g["creator_uid"] == viewer_uid or (g["shared"] and g["project_id"] in projects)
+        )}
+    return gens
+
+
+def get_edit_state(gen_id: str, viewer_uid: Optional[str], read_all: bool) -> Optional[dict]:
+    """잘린 기록 목록·클라이언트의 부모 추측에 의존하지 않고 같은 시점에 두 판을 확인한다."""
+    with get_connection() as conn:
+        conn.execute("BEGIN")
+        row = conn.execute(
+            "SELECT h.parent_gen_id, e.state FROM edit_state e JOIN history h "
+            "ON h.child_gen_id=e.gen_id AND h.is_edit=1 WHERE e.gen_id=?", (gen_id,),
+        ).fetchone()
+        visible = row and _visible_versions(conn, [gen_id, row["parent_gen_id"]], viewer_uid, read_all)
+        conn.execute("COMMIT")
+    if not visible or gen_id not in visible or row["parent_gen_id"] not in visible:
+        return None
+    return {"parent_gen_id": row["parent_gen_id"], "state": json.loads(row["state"])}
+
+
 def get_edit_history(gen_id: str, viewer_uid: Optional[str], read_all: bool) -> Optional[dict]:
     """현재 판에서 양방향으로 수정 줄만 따라간다. UNION 으로 순환을 끊고 현재 판을 먼저 확보한다."""
     with get_connection() as conn:
@@ -28,22 +57,16 @@ def get_edit_history(gen_id: str, viewer_uid: Optional[str], read_all: bool) -> 
             "WITH RECURSIVE versions(id) AS (VALUES(?) UNION "
             "SELECT parent_gen_id FROM history JOIN versions ON child_gen_id=versions.id WHERE is_edit=1 "
             "UNION SELECT child_gen_id FROM history JOIN versions ON parent_gen_id=versions.id WHERE is_edit=1 "
-            "LIMIT 201) SELECT versions.id, h.parent_gen_id FROM versions "
+            "LIMIT 201) SELECT versions.id, h.parent_gen_id, "
+            "EXISTS(SELECT 1 FROM edit_state e WHERE e.gen_id=versions.id) AS has_edit_state FROM versions "
             "LEFT JOIN history h ON h.child_gen_id=versions.id AND h.is_edit=1",
             (gen_id,),
         ).fetchall()
         parents = {r["id"]: r["parent_gen_id"] for r in rows[:200]}
         # 200개 밖의 바로 위 부모도 열람 여부는 함께 검사하되 표시 목록에는 넣지 않는다.
         candidates = parents.keys() | {p for p in parents.values() if p is not None}
-        gens = _fetch_gens(conn, list(candidates), viewer_uid)
-        # 상세 조회와 동일한 내 것·전역 열람·멤버 프로젝트 공유물 경계. 같은 읽기 시점에 판정.
-        if not read_all:
-            projects = {r[0] for r in conn.execute(
-                "SELECT project_id FROM project_member WHERE creator_uid=?", (viewer_uid,),
-            )}
-            gens = {k: g for k, g in gens.items() if viewer_uid and (
-                g["creator_uid"] == viewer_uid or (g["shared"] and g["project_id"] in projects)
-            )}
+        gens = _visible_versions(conn, candidates, viewer_uid, read_all)
+        saved = {r["id"] for r in rows if r["has_edit_state"]}
         conn.execute("COMMIT")
     if gen_id not in gens:
         return None
@@ -52,6 +75,7 @@ def get_edit_history(gen_id: str, viewer_uid: Optional[str], read_all: bool) -> 
         if key not in gens:
             continue
         g = gens[key]
+        g["has_edit_state"] = key in saved
         g["parent_hidden"] = parent is not None and parent not in gens
         g["parent_gen_id"] = parent if parent in gens else None  # 파생 부모도 노출하지 않는다.
         versions.append(g)

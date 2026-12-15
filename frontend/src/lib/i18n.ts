@@ -7,6 +7,17 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "이 허브는 상자 위치를 저장하지 않아요": "This hub does not save box positions",
+  "수정 상태가 너무 큽니다. 표시나 글을 줄여 주세요": "The edit is too large. Remove some marks or shorten the text.",
+  "수정 상태를 불러오지 못했습니다. 이전 판을 확인해 주세요": "Could not restore this edit. Check the previous version.",
+  "수정 원본 파일을 열 수 없습니다": "Could not open the source file for this edit",
+  "원본 크기가 달라 수정 상태를 되살릴 수 없습니다": "The source dimensions changed. This edit cannot be restored.",
+  "원본 영상에서 프레임을 되살릴 수 없습니다": "Could not restore frames from the source video",
+  "읽을 수 없어 제외한 추가 참조": "Skipped unreadable references",
+  "저장한 모델을 쓸 수 없습니다. 모델을 다시 선택해 주세요": "The saved model is unavailable. Choose a model.",
+  "모델 선택": "Select model",
+  "이 영역만 투명 PNG로 추출합니다": "Extract only this region as a transparent PNG",
+  "일반 수정으로 전환": "Switch to regular editing",
   "GPU로 그리지 못했습니다 — 400장까지만 그립니다": "GPU drawing failed — the DOM graph supports up to 400 cards",
   "설정 ▸ 화면 'GPU 모드'를 켜면 모두 그립니다": "Enable GPU mode in Settings > Display to draw every card",
   "자리를 저장하지 못했습니다 — 옮기거나 고른 카드가 너무 많습니다": "Could not save positions — too many moved or selected cards",

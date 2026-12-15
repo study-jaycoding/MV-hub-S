@@ -4,39 +4,8 @@
 //  · 숫자는 소수 1자리(시각은 ms), 0.5 는 올림 = Math.floor(x*10+0.5)/10 · 정수면 정수(JSON.stringify(2) == "2")
 //  · JSON 은 칸 이름 정렬·공백 없음(파이썬 ensure_ascii=False 와 같은 출력 — 제어 문자는 넣지 않는다)
 
-export interface PenStroke {
-  kind: "pen";
-  erase: boolean;
-  color: string;
-  size: number; // 그리는 캔버스 px
-  points: { x: number; y: number }[];
-}
-export type ShapeKind = "line" | "arrow" | "rect" | "ellipse";
-export interface ShapeItem {
-  kind: "shape";
-  shape: ShapeKind;
-  color: string;
-  size: number;
-  from: { x: number; y: number };
-  to: { x: number; y: number };
-}
-// 글자 — 누른 자리(at)가 글자 상자의 왼쪽 위. size 는 글자 높이(px). rot = 기울기(도, 화면 시계 방향, 축 = at). 없으면 똑바로.
-export interface TextItem {
-  kind: "text";
-  text: string;
-  color: string;
-  size: number;
-  at: { x: number; y: number };
-  rot?: number;
-}
-export type RegionAction = { kind: "edit"; text: string } | { kind: "color"; color: string } | { kind: "delete" | "bg_remove" };
-export interface RegionItem extends Box {
-  kind: "region";
-  n: number;
-  // 도형과 함께 되돌리고 지운다. 화면·프롬프트에 쓸 때 현재 번호를 붙인다.
-  ops: (RegionAction & { id: number })[];
-}
-export type DrawItem = PenStroke | ShapeItem | TextItem | RegionItem;
+import type { Box, DrawItem, PenStroke, RegionItem, ShapeItem, TextItem } from "../../../shared/contracts/editState";
+export type { Box, DrawItem, PenStroke, RegionAction, RegionItem, ShapeItem, ShapeKind, TextItem } from "../../../shared/contracts/editState";
 
 // 펜 컬러 스와치 — 웹 편집기의 구성(흰·라임·주황·빨강·민트·파랑·분홍·검정). 서버 PALETTE 와 같다.
 export const COLORS = ["#ffffff", "#bef264", "#f59e0b", "#ef4444", "#2dd4bf", "#3b82f6", "#ec4899", "#111111"];
@@ -155,7 +124,6 @@ export function drawItem(ctx: CanvasRenderingContext2D, it: DrawItem) {
 }
 
 // ── 선택 도구(Jay 12-10) — 그린 것 하나가 차지하는 상자와 옮기기·크기 바꾸기 ──
-export interface Box { x: number; y: number; w: number; h: number }
 type Pt = { x: number; y: number };
 
 /** 그린 것의 상자(작업 px, 굵기·화살촉 포함). measure 가 없으면 글자 폭은 '글자 수 × 크기'로 어림한다. */

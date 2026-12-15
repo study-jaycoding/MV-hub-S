@@ -54,7 +54,7 @@ from ..models import (
     SourceIn,
     TagsIn,
 )
-from ..services import cli_bridge, comment_strokes, syncer
+from ..services import cli_bridge, comment_strokes, shared_connection, syncer
 from ..services.event_journal import journal_audit_event
 from ..services.media_preservation import preserve_generation_now
 from ..services.telemetry_drain import drain_isolated_telemetry
@@ -405,6 +405,17 @@ class ResolvedGen:
 def resolve_gen_ref(gen_id: str) -> ResolvedGen:
     gen, local_id, server_id = repo.resolve_and_get(gen_id)
     return ResolvedGen(gen_id, gen, local_id, server_id)
+
+
+@router.get("/generations/{gen_id}/edit-state")
+def get_edit_state(request: Request, ref: ResolvedGen = Depends(resolve_gen_ref)):
+    # 로컬 전용. 팀 서버와 원격 프록시에는 요청하지 않는다.
+    if ref.local_id and not shared_connection.is_shared_team_server():
+        _, read_all = _viewer_scope(request)
+        result = repo.get_edit_state(ref.local_id, account_actor_uid(request), read_all)
+        if result:
+            return result
+    raise HTTPException(404, "edit_source_not_found")
 
 
 @router.get("/generations/{gen_id}/edit-history", response_model=EditHistoryOut)

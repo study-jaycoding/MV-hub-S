@@ -1,4 +1,5 @@
 import type { Generation, WorkspaceContext } from "../../types";
+import type { EditStateV1 } from "./editState";
 import type { AssetReferenceIdentity } from "./assets";
 
 export interface GenerationAssetDestination {
@@ -11,6 +12,7 @@ export interface GenerationCreateBody {
   prompt: string;
   display_prompt?: string;
   edit_source_gen_id?: string;
+  edit_state?: EditStateV1;
   model: string;
   params?: Record<string, unknown>;
   color?: string | null;

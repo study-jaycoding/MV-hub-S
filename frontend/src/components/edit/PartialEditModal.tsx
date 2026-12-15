@@ -20,7 +20,10 @@ import { HostConfirm } from "../common/HostConfirm";
 import { refSrc } from "../../lib/promptParts";
 import { isTopLayer, useModalFocus } from "../../lib/keyGate";
 import { useEscapeClose } from "../../lib/useEscapeClose";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { EDIT_STATE_FEATURE, hubHasFeature, subscribeHubFeatures } from "../../lib/hubFeatures";
+import { useT } from "../../lib/i18n";
+import { exceedsEditLimits, type EditStateV1, type SavedEditState } from "../../shared/contracts/editState";
 import { DrawDock, DrawSelectBox, DrawTextInput } from "./drawing/DrawDock";
 import { useDrawingInput } from "./drawing/useDrawingInput";
 import { RegionChips, RegionEditor, BesideRegion, opText, regionOperations, regionPrompt, type Operation } from "./RegionEditor";
@@ -139,7 +142,7 @@ function nearestAspect(enumValues: string[] | undefined, w: number, h: number): 
 const WAIT_IN_WINDOW = false;
 
 /** 기록 칸 Edit — 이 판(from)을 만든 수정을 지금 판 위에 되살린다(Jay 12-15 시안 v3). */
-export interface EditRestore { from: Generation }
+export interface EditRestore { from: Generation; state?: SavedEditState }
 
 export function PartialEditModal({
   gen,
@@ -159,6 +162,9 @@ export function PartialEditModal({
   onOpenVersion?: (gen: Generation, restore?: EditRestore) => void; // 창을 그 판으로 다시 연다(호스트)
   onClose: () => void;
 }) {
+  const t = useT();
+  const supportsState = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(EDIT_STATE_FEATURE));
+  const saved = restore?.state;
   const asset = gen.assets?.[0];
   const isVideo = mode === "video";
   const editLabel = isVideo ? "영상 수정" : "이미지 수정";
@@ -173,7 +179,7 @@ export function PartialEditModal({
   const sourceVideoRef = useRef<HTMLVideoElement | null>(null);
   const sourceVideoUrlRef = useRef("");
   const [videoDuration, setVideoDuration] = useState(0);
-  const [frameTime, setFrameTime] = useState(0);
+  const [frameTime, setFrameTime] = useState(saved?.kind === "video" ? saved.frameTime : 0);
   const [frameLoading, setFrameLoading] = useState(false);
   const [sourceFormat, setSourceFormat] = useState<VideoFormat | null>(null); // 원본 영상 머리(Kling 미리 알림용)
   const [playing, setPlaying] = useState(false);
@@ -189,7 +195,7 @@ export function PartialEditModal({
     setLoadProgress({ loaded, total });
   };
   const frameTicket = useRef(0);
-  const captureFrame = async (video: HTMLVideoElement, time: number) => {
+  const captureFrame = async (video: HTMLVideoElement, time: number, sheetItems?: DrawItem[]) => {
     const ticket = ++frameTicket.current;
     setFrameLoading(true);
     try {
@@ -203,7 +209,7 @@ export function PartialEditModal({
         });
       }
       const bmp = await createImageBitmap(video);
-      if (ticket !== frameTicket.current || !mountedRef.current) { bmp.close(); return; }
+      if (ticket !== frameTicket.current || !mountedRef.current || !stillOpen()) { bmp.close(); return; }
       const scale = Math.min(1, Math.sqrt(MAX_WORK_PIXELS / (bmp.width * bmp.height)));
       const w = Math.max(1, Math.round(bmp.width * scale));
       const h = Math.max(1, Math.round(bmp.height * scale));
@@ -214,14 +220,26 @@ export function PartialEditModal({
       ctx.drawImage(bmp, 0, 0, w, h);
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
       if (!blob) { bmp.close(); throw new Error("영상 프레임을 저장할 수 없습니다."); }
-      if (ticket !== frameTicket.current || !mountedRef.current) { bmp.close(); return; }
+      if (ticket !== frameTicket.current || !mountedRef.current || !stillOpen()) { bmp.close(); return; }
+      if (saved && (saved.w !== w || saved.h !== h)) {
+        bmp.close();
+        setError(t("원본 크기가 달라 수정 상태를 되살릴 수 없습니다"));
+        return;
+      }
+      if (sheetItems) {
+        bmp.close();
+        const key = frameOf(time);
+        sheetsRef.current.set(key, { key, timeSec: time, items: sheetItems, blob, url: URL.createObjectURL(blob), w, h });
+        return true;
+      }
       if (srcUrlRef.current) URL.revokeObjectURL(srcUrlRef.current);
       srcUrlRef.current = URL.createObjectURL(blob);
       srcBlobRef.current = blob;
       setSrc({ bmp, w, h });
       setStage("draw");
     } catch (e) {
-      if (ticket === frameTicket.current && mountedRef.current) setError(String(e));
+      if (ticket === frameTicket.current && mountedRef.current && stillOpen())
+        setError(saved ? t("원본 영상에서 프레임을 되살릴 수 없습니다") : String(e));
     } finally {
       if (ticket === frameTicket.current && mountedRef.current) setFrameLoading(false);
     }
@@ -236,10 +254,11 @@ export function PartialEditModal({
       if (asset.type !== mode) { setError("수정할 원본 미디어 종류가 다릅니다."); return; }
       // 각인 없이 브라우저가 직접 받는다(CDN CORS 허용·1년 캐시 — 다시 열면 캐시, 받은 양을 안다). 막히면 fetchBlob 이 허브 프록시로.
       //  전엔 gen.id 를 넘겨 허브 각인 다운로드(끝까지 받아 다시 쓰기)를 거쳐 열 때마다 CDN 에서 새로 받았다(11-09 실측).
-      const blob = await fetchBlob(asset.file_path, isVideo ? "edit-source.mp4" : "partial-src.png", undefined, { onProgress: onLoadProgress });
-      if (!alive) return;
+      const blob = await fetchBlob(asset.file_path, isVideo ? "edit-source.mp4" : "partial-src.png", undefined,
+        { onProgress: onLoadProgress }).catch(() => null);
+      if (!alive || !stillOpen()) return;
       if (!blob) {
-        setError(`원본 ${isVideo ? "영상을" : "이미지를"} 불러오지 못했습니다.`);
+        setError(saved ? t("수정 원본 파일을 열 수 없습니다") : `원본 ${isVideo ? "영상을" : "이미지를"} 불러오지 못했습니다.`);
         return;
       }
       try {
@@ -261,14 +280,48 @@ export function PartialEditModal({
             video.onerror = () => { clearTimeout(timer); reject(new Error("원본 영상을 해석하지 못했습니다.")); };
             video.src = sourceVideoUrlRef.current;
           });
-          if (!alive) return;
+          if (!alive || !stillOpen()) return;
           if (!Number.isFinite(video.duration) || video.duration <= 0) throw new Error("원본 영상 길이를 확인할 수 없습니다.");
           setVideoDuration(video.duration);
-          await captureFrame(video, 0);
+          if (restore && saved?.kind === "video") {
+            if (saved.frameTime >= video.duration || saved.sheets.some(s => s.timeSec >= video.duration)) {
+              setError(t("원본 영상에서 프레임을 되살릴 수 없습니다"));
+              return;
+            }
+            // 한 영상 요소를 순서대로 탐색한다. 마지막으로 지금 프레임을 띄울 때만 입력을 연다.
+            for (const sheet of saved.sheets) {
+              if (!await captureFrame(video, sheet.timeSec, sheet.items) || !alive || !stillOpen()) return;
+            }
+            const extras = restore.from.references.slice(1 + Math.max(1, saved.sheets.length));
+            const restored: ExtraRef[] = [];
+            const missing: string[] = [];
+            for (const ref of extras) {
+              const url = refSrc(ref.file_path);
+              const name = ref.source || ref.file_path;
+              try {
+                const file = url && await fetchBlob(url, name);
+                if (!alive || !stillOpen()) return;
+                if (!file) throw new Error();
+                (await createImageBitmap(file)).close();
+                restored.push({ ...assetIdentity(ref), uid: `ref-${++refUid.current}`, file_path: ref.file_path,
+                  name, thumb: refSrc(ref.thumbnail_path) || url });
+              } catch {
+                missing.push(name);
+              }
+              if (!alive || !stillOpen()) return;
+            }
+            if (missing.length) setNote(t("읽을 수 없어 제외한 추가 참조") + " · " + missing.join(", "));
+            setExtraRefs(restored);
+            const key = frameOf(saved.frameTime);
+            curKeyRef.current = key;
+            draw.setItems(sheetsRef.current.get(key)?.items ?? []);
+            draw.setRedo([]);
+          }
+          await captureFrame(video, frameTime);
           return;
         }
         const full = await createImageBitmap(blob);
-        if (!alive) {
+        if (!alive || !stillOpen()) {
           full.close();
           return;
         }
@@ -280,11 +333,23 @@ export function PartialEditModal({
           h = Math.max(1, Math.round(h * s));
           setNote(`원본이 매우 커서 ${w}×${h} 작업 해상도로 축소 편집합니다.`);
         }
+        if (saved?.kind === "image") {
+          if (saved.w !== w || saved.h !== h) {
+            full.close();
+            setError(t("원본 크기가 달라 수정 상태를 되살릴 수 없습니다"));
+            return;
+          }
+          draw.setItems(saved.items);
+          draw.setRedo([]);
+          for (const item of saved.items) {
+            if (item.kind === "region") for (const op of item.ops) nextOp.current = Math.max(nextOp.current, op.id);
+          }
+        }
         srcUrlRef.current = URL.createObjectURL(blob);
         setSrc({ bmp: full, w, h });
         setStage("draw");
       } catch {
-        if (alive) setError(`원본 ${isVideo ? "영상을" : "이미지를"} 해석하지 못했습니다.`);
+        if (alive && stillOpen()) setError(`원본 ${isVideo ? "영상을" : "이미지를"} 해석하지 못했습니다.`);
       }
     })();
     return () => {
@@ -400,8 +465,16 @@ export function PartialEditModal({
   const stillOpen = () => isOperationContextCurrent(openingContext.current) && openingWorkspace.current === currentWorkspace.current;
   const editModels = EDIT_MODELS[mode];
   const editDefault = EDIT_DEFAULT[mode];
-  const m = useModels(setError, { allowed: modelPolicy.allowed, ready: false, initialType: mode,
-    initialModel: [editDefault, ...editModels].find((id) => modelAllowed(modelPolicy, id)) ?? editDefault, costEnabled: false });
+  const [pickedModel, setPickedModel] = useState(false);
+  const savedModel = saved && editModels.includes(saved.model) && modelAllowed(modelPolicy, saved.model) ? saved.model : "";
+  const models = useModels(setError, { allowed: modelPolicy.allowed, ready: false, initialType: mode,
+    initialModel: saved ? savedModel : [editDefault, ...editModels].find((id) => modelAllowed(modelPolicy, id)) ?? editDefault,
+    costEnabled: false });
+  // useModels 는 빈 선택에 첫 모델을 자동 지정한다. 복원 실패 뒤에는 사용자가 직접 고를 때까지 비워 둔다.
+  const missingModel = saved && !pickedModel && (!savedModel || models.model !== saved.model || models.paramsError ||
+    (models.paramsModel === saved.model && !models.paramsLoading && !models.params.length));
+  const m = missingModel ? { ...models, model: "", params: [] } : models;
+  const savedParams = saved && !pickedModel && !missingModel ? saved.params : undefined;
   // 회사별 탭 — 생성 탭과 같은 규칙: 열 때는 지금 모델의 회사, 탭을 누르면 그 회사.
   const [famPick, setFamPick] = useState<ModelFamily | null>(null);
   const families = [...new Set(editModels.map((id) => modelFamily(id)!))];
@@ -423,7 +496,7 @@ export function PartialEditModal({
   const optionKey = (optionParam?.enum ?? []).join("|");
   const optionDefault = String(optionParam?.default ?? "");
   const optionValues = useMemo(() => (optionKey ? optionKey.split("|") : []), [optionKey]);
-  const [option, setOption] = useState("");
+  const [option, setOption] = useState(String((optionName && savedParams?.[optionName]) ?? ""));
   const optionLabel = (value: string) => (optionName === "mode" ? QUALITY_LABELS[value] ?? value : value);
   useEffect(() => {
     if (!optionValues.length || optionValues.includes(option)) return;
@@ -434,27 +507,39 @@ export function PartialEditModal({
   const videoSpec = isVideo ? VIDEO_EDIT_PARAMS[m.model] : undefined;
   const baseSeconds = videoSpec?.seconds && videoDuration > 0
     ? Math.min(videoSpec.seconds.max, Math.max(videoSpec.seconds.min, Math.round(videoDuration))) : 0;
-  const [seconds, setSeconds] = useState<number | null>(null); // Kling 4.0 길이 — null = 원본 길이
+  const [seconds, setSeconds] = useState<number | null>(typeof savedParams?.duration === "number" ? savedParams.duration : null); // Kling 4.0 길이 — null = 원본 길이
   const sendSeconds = videoSpec?.seconds?.extend && seconds != null
     ? Math.min(videoSpec.seconds.max, Math.max(baseSeconds, seconds)) : baseSeconds;
   const bitrateKey = videoSpec?.bitrate ? (m.params.find((p) => p.name === "bitrate_mode")?.enum ?? []).join("|") : "";
-  const [bitrate, setBitrate] = useState("high"); // 힉스필드 웹·생성창과 같은 처음 값
+  const [bitrate, setBitrate] = useState(String(savedParams?.bitrate_mode ?? "high")); // 힉스필드 웹·생성창과 같은 처음 값
   const bitrateValues = useMemo(() => (bitrateKey ? bitrateKey.split("|") : []), [bitrateKey]);
   const bitrateSend = bitrateValues.includes(bitrate) ? bitrate : bitrateValues[0];
   const audioParam = !!videoSpec?.audio && m.params.some((p) => p.name === "generate_audio");
-  const [audio, setAudio] = useState(true);
+  const [audio, setAudio] = useState(savedParams?.generate_audio !== false);
   const background = !isVideo && paramsReady && m.params.some((p) => p.name === "background");
+  const [extractN, setExtractN] = useState(saved?.kind === "image" ? saved.extractRegionN : undefined);
+  const restoredExtract = regions.find(r => r.n === extractN);
   const editParams = useMemo(() => {
-    if (!isVideo) return { ...(aspect ? { aspect_ratio: aspect } : {}), ...(imageResolution ? { resolution: imageResolution } : {}),
-      ...(background && transparent ? { background: "transparent", output_format: "png" } : {}) };
+    if (!isVideo) {
+      const params: Record<string, unknown> = savedParams ? { ...savedParams } : {
+        ...(aspect ? { aspect_ratio: aspect } : {}), ...(imageResolution ? { resolution: imageResolution } : {}),
+      };
+      if (background && (transparent || restoredExtract)) return { ...params, background: "transparent", output_format: "png" };
+      if (params.background === "transparent") {
+        delete params.background;
+        delete params.output_format;
+      }
+      return params;
+    }
     return {
+      ...savedParams,
       ...videoSpec?.fixed,
       ...(optionName && option ? { [optionName]: option } : {}),
       ...(videoSpec?.seconds && sendSeconds ? { duration: sendSeconds } : {}),
       ...(bitrateSend ? { bitrate_mode: bitrateSend } : {}),
       ...(audioParam ? { generate_audio: audio } : {}),
     };
-  }, [isVideo, aspect, imageResolution, background, transparent, videoSpec, optionName, option, sendSeconds, bitrateSend, audioParam, audio]);
+  }, [savedParams, restoredExtract, isVideo, aspect, imageResolution, background, transparent, videoSpec, optionName, option, sendSeconds, bitrateSend, audioParam, audio]);
   const [cost, setCost] = useState<number | null>(null);
   const [successfulCostKey, setSuccessfulCostKey] = useState("");
   const [costLoading, setCostLoading] = useState(false);
@@ -491,16 +576,16 @@ export function PartialEditModal({
   useOutsideMouseDown(chipsRef, () => setMenu(null), menu !== null);
 
   // ── 제출 + 폴링 ──
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(saved?.prompt ?? "");
   const [historyTick, setHistoryTick] = useState(0);
   const [targetLabel, setTargetLabel] = useState(""); // 창 위 'vN 고치는 중'
   // ── Edit 되살리기(Jay 12-15 시안 v3) — 창이 그 판으로 다시 열린 뒤 그 수정의 영역 지시·글·모델을 넣는다.
-  //  상자 위치는 저장돼 있지 않다 → 영역 지시는 '상자 없음'으로 두고, 상자를 그리면 같은 번호에 붙인다.
+  //  옛 판에 상자 위치가 없으면 영역 지시는 '상자 없음'으로 두고, 상자를 그리면 같은 번호에 붙인다.
   const [restoredFrom, setRestoredFrom] = useState<Generation | null>(null);
   const [pendingOps, setPendingOps] = useState<{ n: number; action: RegionAction }[]>([]);
   const restoredRef = useRef(false);
   useEffect(() => {
-    if (!restore || restoredRef.current || stage !== "draw") return;
+    if (!restore || saved || restoredRef.current || stage !== "draw") return;
     restoredRef.current = true;
     const { ops: lines, text } = parseEditPrompt(restore.from.prompt);
     setPrompt(text);
@@ -531,7 +616,7 @@ export function PartialEditModal({
   // 다른 판 열기·되살리기 — 그린 것·글이 있으면 먼저 묻는다
   const [askSwitch, setAskSwitch] = useState<null | (() => void)>(null);
   const switchTo = (next: Generation, r?: EditRestore) => {
-    const go = () => onOpenVersion?.(next, r);
+    const go = () => { if (stillOpen()) onOpenVersion?.(next, r); };
     const dirty = items.length > 0 || sheets.some((s) => s.items.length > 0) || !!prompt.trim() || pendingOps.length > 0;
     if (dirty) setAskSwitch(() => go);
     else go();
@@ -669,7 +754,9 @@ export function PartialEditModal({
     !blockedMessage &&
     workspaceReady && stillOpen();
 
-  const canSubmit = readyToSend && (!!uncertain || (pendingOps.length === 0 && (!!prompt.trim() || ops.length > 0) && (!transparent || background)));
+  const canSubmit = readyToSend && (!!uncertain || (extractN !== undefined
+    ? !!restoredExtract && background
+    : pendingOps.length === 0 && (!!prompt.trim() || ops.length > 0) && (!transparent || background)));
 
   // 감시용 요청의 타임아웃 — 응답이 실패도 성공도 아닌 채 영영 pending 이면 다음 틱이
   // 안 돈다(무응답 행). AbortController 로 요청 자체를 끊어 pending 누적도 막는다(코덱스).
@@ -844,8 +931,20 @@ export function PartialEditModal({
   };
 
   // resend = [그때 그대로 다시 보내기] — 되살린 판의 요청(보낸 그림·글·모델·옵션)을 이 판에서 한 번 더 보낸다
-  const submit = async (extract?: RegionItem, resend?: Generation) => {
+  const submit = async (extract: RegionItem | undefined = restoredExtract, resend?: Generation) => {
     if (!src || !(resend ? readyToSend && !uncertain : extract ? readyToSend && background && !uncertain : canSubmit)) return;
+    const params = extract ? { ...editParams, background: "transparent", output_format: "png" } : editParams;
+    let editState: EditStateV1 | undefined;
+    if (supportsState && !resend && !uncertain) {
+      const base = { v: 1 as const, w: src.w, h: src.h, prompt };
+      editState = isVideo
+        ? { ...base, kind: "video", frameTime, sheets: sheets.map(({ timeSec, items }) => ({ timeSec, items })) }
+        : { ...base, kind: "image", items, ...(extract ? { extractRegionN: extract.n } : {}) };
+      if (exceedsEditLimits({ ...editState, model: m.model, params })) {
+        setError(t("수정 상태가 너무 큽니다. 표시나 글을 줄여 주세요"));
+        return;
+      }
+    }
     const operation = captureOperationContext(workspace);
     setError("");
     setSubmitting(true);
@@ -888,7 +987,8 @@ export function PartialEditModal({
         ? `${prompt.trim()}\n${frameNote(refBits.map((ref) => ref.timeSec), extraRefs.length > 0)}`
         : regionPrompt(ops, prompt, extract),
       model: m.model,
-      params: extract ? { ...editParams, background: "transparent", output_format: "png" } : editParams,
+      params,
+      ...(editState ? { edit_state: editState } : {}),
       ...dest,
       references: [
         ...(isVideo ? [{ file_path: asset!.file_path, type: "video", role: "video", source_gen_id: gen.id }] : []),
@@ -1207,6 +1307,12 @@ export function PartialEditModal({
 
         {error && <div className="partial-edit-error">{error}</div>}
         {note && <div className="partial-edit-note">{note}</div>}
+        {!supportsState && <div className="partial-edit-note">{t("이 허브는 상자 위치를 저장하지 않아요")}</div>}
+        {missingModel && <div className="partial-edit-note">{t("저장한 모델을 쓸 수 없습니다. 모델을 다시 선택해 주세요")}</div>}
+        {extractN !== undefined && stage === "draw" && <div className="partial-edit-note">
+          {t("이 영역만 투명 PNG로 추출합니다")} · {extractN}
+          <button type="button" onClick={() => setExtractN(undefined)}>{t("일반 수정으로 전환")}</button>
+        </div>}
 
         {(stage === "load" || ((stage === "draw" || stage === "wait") && src)) && (
           <>
@@ -1454,7 +1560,7 @@ export function PartialEditModal({
                           aria-haspopup="listbox" aria-expanded={menu === "model"} disabled={submitting || !!uncertain}
                           onClick={() => { setFamPick(null); setMenu(menu === "model" ? null : "model"); }}>
                           {curFamily ? <ModelFamilyIcon family={curFamily} className="sl-chip-ic" /> : <span className="sl-dot" />}
-                          <span className="sl-chip-label">{modelLabel(m.model)}</span>
+                          <span className="sl-chip-label">{m.model ? modelLabel(m.model) : t("모델 선택")}</span>
                           <span className="sl-caret">›</span>
                         </button>
                         {menu === "model" && (
@@ -1474,7 +1580,7 @@ export function PartialEditModal({
                                 return (
                                   <button key={id} type="button" role="option" aria-selected={id === m.model} disabled={!allowed}
                                     className={"sl-dd-item has-ic pe-dd-item" + (id === m.model ? " sel" : "") + (allowed ? "" : " blocked")}
-                                    onClick={() => { m.setModel(id); setMenu(null); }}>
+                                    onClick={() => { setPickedModel(true); m.setModel(id); setMenu(null); }}>
                                     <ModelFamilyIcon family={modelFamily(id)!} />
                                     {modelLabel(id)}
                                     {id === editDefault && <span className="pe-tag">기본</span>}
@@ -1618,7 +1724,7 @@ export function PartialEditModal({
                       : ffmpegReport === null ? " 자동 변환 지원 여부를 확인할 수 없습니다." : ""}
                   </div>
                 )}
-                {m.paramsModel === m.model && !m.paramsLoading && (!m.params.length || !isVideo && !aspect) && (
+                {m.model && m.paramsModel === m.model && !m.paramsLoading && (!m.params.length || !isVideo && !aspect) && (
                   <div className="partial-edit-hint">
                     모델 파라미터를 불러오지 못해 생성할 수 없습니다 — 다시 열어보세요.
                   </div>
@@ -1725,7 +1831,7 @@ export function PartialEditModal({
         </div>
         <EditHistoryPanel source={gen} refresh={historyTick} context={openingContext.current} onCompare={onCompare}
           onOpen={stage === "draw" && !submitting && onOpenVersion ? (next) => switchTo(next) : undefined}
-          onRestore={stage === "draw" && !submitting && onOpenVersion ? (from, base) => switchTo(base, { from }) : undefined}
+          onRestore={stage === "draw" && !submitting && onOpenVersion ? (from, base, state) => switchTo(base, { from, state }) : undefined}
           onCurrentLabel={setTargetLabel} />
       </div>
       {askSwitch && (

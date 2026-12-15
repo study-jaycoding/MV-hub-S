@@ -19,6 +19,7 @@ import logging
 import time
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import ValidationError, model_validator
 
 from .. import active_account, rbac, repo
 from ..config import AUTH_ENABLED, DEFAULT_WORKER_ID
@@ -50,7 +51,7 @@ from ..models import (
     WorkspaceContext,
 )
 from ..services.agent_signals import agent_signals
-from ..services import cli_bridge
+from ..services import cli_bridge, edit_state
 from ..models import (
     AUDIO_MODELS_V1, MEDIA_V2_MODELS, SEEDANCE_AUDIO_LIMITED_MODELS, UPSCALE_MODELS, VIDEO_VOICE_MODELS,
     seedance_audio_reference_error,
@@ -214,8 +215,22 @@ def _require_account(request: Request) -> dict:
     return require_agent_account(request)
 
 
+class SubmissionIn(GenRequestIn):
+    # 미디어·원본 검증이 실패해도 FastAPI 기본 422 에 create 전체가 실리지 않게 한다.
+    @model_validator(mode="wrap")
+    @classmethod
+    def private_validation(cls, value, handler):
+        try:
+            return handler(value)
+        except ValidationError:
+            create = value.get("create") if isinstance(value, dict) else None
+            if isinstance(create, dict) and "edit_state" in create:
+                raise HTTPException(422, "invalid_edit_state", headers=dict(NOT_STARTED)) from None
+            raise
+
+
 @router.post("/gen-requests", response_model=GenerationOut, status_code=201)
-async def create_gen_request(body: GenRequestIn, request: Request):
+async def create_gen_request(body: SubmissionIn, request: Request):
     """버튼이 호출 — placeholder 카드 즉시 생성 + 로컬 실행요청 큐잉. placeholder 반환.
 
     라우터는 HTTP/인증/권한/입력검증만 하고, 오케스트레이션(생성·큐잉·signal·PM)은
@@ -247,6 +262,8 @@ async def create_gen_request(body: GenRequestIn, request: Request):
     creator_uid = account_actor_uid(request) if AUTH_ENABLED else acc.get("creator_uid")
     canvas_link = body.canvas_link.model_dump() if body.canvas_link else None
 
+    if body.kind != "create" and body.create and body.create.edit_state is not None:
+        raise HTTPException(422, "invalid_edit_state", headers=dict(NOT_STARTED))
     if body.kind == "create":
         if not body.create:
             raise HTTPException(status_code=400, detail="create 본문이 필요합니다")
@@ -272,6 +289,12 @@ async def create_gen_request(body: GenRequestIn, request: Request):
         else:
             data.pop("asset_destinations", None)  # An old contract without the field means an empty list.
         data["params"] = fresh_params(data["model"], data.get("params"))
+        state_json = None
+        if body.create.edit_state is not None:
+            try:
+                state_json = edit_state.encode(body.create.edit_state, data)
+            except edit_state.EditStateError as exc:
+                raise HTTPException(422, str(exc), headers=dict(NOT_STARTED)) from None
         try:
             await cli_bridge.validate_media_submission(data["model"], data["prompt"], data["params"], data["references"])
         except ValueError as exc:
@@ -303,6 +326,7 @@ async def create_gen_request(body: GenRequestIn, request: Request):
             source_gen_id=body.source_gen_id,
             workspace=workspace.model_dump(),
             data=data,
+            edit_state_json=state_json,
             edit_read_all=not AUTH_ENABLED or (
                 bool(body.create.edit_source_gen_id) and rbac.has_global_cap(account_global_roles(request), "read_all")
             ),
@@ -424,7 +448,8 @@ async def create_gen_request(body: GenRequestIn, request: Request):
         # shortcut: 빈 preparing 예약은 남는다. retention 연결 시 placeholder·완성 표식 없는 행만 정리한다.
         raise HTTPException(status_code=409, detail=str(exc), headers=dict(NOT_STARTED)) from exc
     except repo.EditSourceDenied as exc:
-        raise HTTPException(404, "수정 원본을 열 수 없습니다", headers=dict(NOT_STARTED)) from exc
+        detail = "edit_source_not_found" if cmd.edit_state_json else "수정 원본을 열 수 없습니다"
+        raise HTTPException(404, detail, headers=dict(NOT_STARTED)) from exc
     except (CanvasGenerationConflict, GenerationIdempotencyConflict) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not gen:

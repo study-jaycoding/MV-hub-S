@@ -684,6 +684,11 @@ def _migrate(conn: sqlite3.Connection, *, schema_path: Path | None = None) -> No
             "WHERE canvas_scene_id IS NOT NULL"
         )
 
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS edit_state ("
+        "gen_id TEXT PRIMARY KEY NOT NULL REFERENCES generation(id) ON DELETE CASCADE, "
+        "state TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))"
+    )
     # 검증 실패 결과 표식은 개인 로컬 메타라 generation 본체에 넣지 않는다. 그래야 선택 공유
     # 번들이 이 내부 표식을 팀 서버 데이터로 직렬화할 여지가 없다.
     conn.execute(

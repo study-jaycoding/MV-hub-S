@@ -1,4 +1,5 @@
 import { captureSubmissionScope, OperationContextChangedError } from "./app/operationContext";
+import type { SavedEditState } from "./shared/contracts/editState";
 import type { GenerationCreateBody, RegenerateBody, SubmissionCanvasLink } from "./shared/contracts/generation";
 import { createGeneration, regenerateGeneration, prepareCreateSubmission, prepareRegenerateSubmission } from "./features/generation/api";
 export type { GenerationCreateBody } from "./shared/contracts/generation";
@@ -450,6 +451,9 @@ export const api = {
 
   // 캔버스 카드용 일괄 조회 — 생성물 상태와 직접 레퍼런스 부모를 한 요청으로 받는다.
   getGenerationsBatch,
+
+  editState: (id: string) =>
+    jsonFetch<{ parent_gen_id: string; state: SavedEditState }>(`/api/generations/${pathPart(id)}/edit-state`, { cache: "no-store" }),
 
   editHistory: async (id: string): Promise<EditHistory> => {
     const isCurrent = captureShareRead();

@@ -1,10 +1,11 @@
 import type { Generation, WorkspaceContext } from "../../types";
 import type { GenerationCreateBody, PreparedSubmission, RegenerateBody, SubmissionCanvasLink, SubmissionContext } from "../../shared/contracts/generation";
+import { t } from "../../lib/i18n";
 import { ApiPausedError, jsonBody, jsonFetch } from "../../lib/http";
 import { normalizeGenerationPromptCompatibility } from "../../lib/generationPrompt";
 import { isGenerationWorkspaceReady } from "../../lib/workspaceContext";
 import { getAccountNamespace } from "../../lib/accountScope";
-import { ASSET_DESTINATIONS_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "../../lib/hubFeatures";
+import { ASSET_DESTINATIONS_FEATURE, EDIT_STATE_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "../../lib/hubFeatures";
 
 export function newGenerationRequestKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -46,6 +47,7 @@ function prepare(
     ...(canvasLink ? { canvasLink: Object.freeze({ ...canvasLink }) } : {}),
     ...scope,
   });
+  const hasEditState = kind === "create" && !!(body as GenerationCreateBody).edit_state;
   const hasAssetDestinations = kind === "create" && !!(body as GenerationCreateBody).asset_destinations?.length;
   const requestBody = jsonBody({
     kind, workspace: context.workspace,
@@ -58,6 +60,8 @@ function prepare(
     operationId: context.canvasLink?.attempt_id ?? requestKey!,
     context,
     send: (): Promise<Generation> => {
+      if (hasEditState && !hubHasFeature(EDIT_STATE_FEATURE))
+        return Promise.reject(new Error(t("이 허브는 상자 위치를 저장하지 않아요")));
       if (hasAssetDestinations && !hubHasFeature(ASSET_DESTINATIONS_FEATURE))
         return Promise.reject(new Error("이 허브는 어셋 폴더 저장을 지원하지 않습니다. 허브를 업데이트하세요."));
       if (context.isCurrent && !context.isCurrent()) {

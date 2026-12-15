@@ -385,6 +385,7 @@ class GenerationOut(BaseModel):
 class EditVersionOut(GenerationOut):
     # 이 응답에서만 parent_gen_id 는 수정 부모다. 보이지 않는 부모의 id 는 보내지 않는다.
     parent_hidden: bool = False
+    has_edit_state: bool = False
 
 
 class EditHistoryOut(BaseModel):
@@ -474,6 +475,8 @@ class GenerationCreate(BaseModel):
     auto_tags: list[str] = Field(default_factory=list)  # 무장된 자동 태그(별도 네임스페이스)
     references: list[ReferenceIn] = Field(default_factory=list)
     edit_source_gen_id: Optional[str] = None
+    # 바깥 model·params 정규화 뒤 참조와 함께 검증한다. 예약·실행용 dump 에서는 제외한다.
+    edit_state: Any = Field(default=None, exclude=True)
     worker_id: Optional[str] = None  # 없으면 기본 작업자
     project_id: Optional[str] = None  # 생성 시 보던 프로젝트로 자동 귀속(없으면 미분류)
     folder_path: Optional[str] = None  # 생성 시 무장된 폴더(렌더 루트 기준 상대 경로). 없으면 미지정

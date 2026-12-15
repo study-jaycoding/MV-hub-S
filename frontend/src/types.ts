@@ -124,7 +124,7 @@ export interface Generation {
 
 export interface EditHistory {
   focus_id: string;
-  versions: (Generation & { parent_hidden?: boolean })[];
+  versions: (Generation & { parent_hidden?: boolean; has_edit_state?: boolean })[];
   truncated: boolean;
   local_source: boolean;
 }

@@ -22,6 +22,7 @@ export function setHubFeatures(list: unknown): void {
 
 export const hubHasFeature = (name: string): boolean => features.has(name);
 
+export const EDIT_STATE_FEATURE = "edit_state_v1";
 export const REQUEST_RETRY_FEATURE = "request_retry_v1";
 export const COMFY_CANVAS_RUNS_FEATURE = "comfy_canvas_runs_v1";
 export const COMFY_INPUT_BINDING_FEATURE = "comfy_input_binding_v1";

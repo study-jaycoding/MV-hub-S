@@ -19,7 +19,7 @@ from . import identity, tags
 from .generation_references import _link_reference, _reference_copy_positions, _upsert_reference
 from .generation_delete import delete_generation_rows as _delete_generation
 from .generation_sync import NO_REVIVE_ERROR
-from .lineage import _edit_parent, _record_history  # generations 가 쓰는 lineage private helper (단방향: generations → lineage)
+from .lineage import EditSourceDenied, _edit_parent, _record_history  # generations 가 쓰는 lineage private helper (단방향: generations → lineage)
 from .personal_meta_transactions import _current_personal_meta_batch_connection
 from .comfy_run_records import link_comfy_run_origin, stored_comfy_run
 from ._common import (
@@ -36,6 +36,7 @@ def create_local_generation(
     asset_destinations: Optional[list[dict]] = None,
     asset_destination_context: Optional[dict] = None,
     edit_read_all: bool = False,
+    edit_state_json: str | None = None,
 ) -> str:
     """status=pending 인 로컬 generation 레코드 생성. gen_id 반환.
 
@@ -110,6 +111,10 @@ def create_local_generation(
             # @소스로 만든 결과물 → 그 소스를 부모로 한 'reference' 엣지(provenance). 멱등.
             for sgid in src_gen_ids:
                 _record_history(conn, sgid, gen_id, "reference", is_edit=sgid == parent)
+            if edit_state_json is not None:
+                if not parent or parent not in src_gen_ids:
+                    raise EditSourceDenied()
+                conn.execute("INSERT INTO edit_state(gen_id,state) VALUES(?,?)", (gen_id, edit_state_json))
             conn.execute("COMMIT")
             return gen_id
         except Exception:

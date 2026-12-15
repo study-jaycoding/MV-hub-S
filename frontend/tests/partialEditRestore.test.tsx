@@ -1,0 +1,229 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PartialEditHost } from "../src/components/edit/PartialEditHost";
+import { frameNote, REGION_INTRO } from "../src/components/edit/editPromptNotes";
+import { APP_EVENTS, dispatchAppEvent } from "../src/lib/appEvents";
+import { setHubFeatures } from "../src/lib/hubFeatures";
+import { invalidateOperationContext } from "../src/app/operationContext";
+import type { SavedEditState } from "../src/shared/contracts/editState";
+
+const api = vi.hoisted(() => ({
+  editHistory: vi.fn(), editState: vi.fn(), getGeneration: vi.fn(), prepareCreate: vi.fn(),
+  uploadCapture: vi.fn(), thumbOrRaw: (url: string) => url, assetThumbUrl: () => "thumb",
+}));
+const media = vi.hoisted(() => ({ fetchBlob: vi.fn(), denied: new Set<string>() }));
+vi.mock("../src/api", () => ({ api }));
+vi.mock("../src/lib/download", () => ({ fetchBlob: media.fetchBlob }));
+vi.mock("../src/lib/videoFormat", () => ({ probeVideoFormat: async () => null, KLING_VIDEO_EDIT_MODELS: new Set() }));
+vi.mock("../src/lib/modelPolicy", () => ({ useModelPolicy: () => ({ allowed: media.denied, status: "ready" }) }));
+vi.mock("../src/lib/useModels", () => ({
+  MODEL_DISPLAY_NAMES: {},
+  sharedCostEstimate: async () => ({ credits: 3 }),
+  useModels: (_error: unknown, { initialModel }: { initialModel: string }) => ({
+    model: initialModel, paramsModel: initialModel, params: [
+      { name: "aspect_ratio", enum: ["1:1"] }, { name: "background" },
+      { name: "resolution", enum: ["720p", "1080p"], default: "720p" },
+      { name: "bitrate_mode", enum: ["high", "standard"] }, { name: "generate_audio" },
+    ],
+  }),
+}));
+
+const pen = { kind: "pen", erase: false, color: "#112233", size: 4, points: [{ x: 7, y: 5 }, { x: 15, y: 9 }] } as const;
+const image = {
+  v: 1, kind: "image", w: 500, h: 500, prompt: "  자유 글  ", model: "nano_banana_2_1", params: { aspect_ratio: "1:1" },
+  items: [
+    { kind: "region", n: 1, x: 10, y: 20, w: 40, h: 50, ops: [{ id: 9, kind: "edit", text: "꽃" }] },
+    { kind: "region", n: 2, x: 70, y: 30, w: 60, h: 60, ops: [{ id: 3, kind: "delete" }] },
+    pen, { kind: "shape", shape: "rect", color: "#ffffff", size: 3, from: { x: 3, y: 4 }, to: { x: 8, y: 12 } },
+    { kind: "text", text: "표시", color: "#123456", at: { x: 60, y: 20 }, size: 16, rot: 30 },
+  ],
+} as SavedEditState & { kind: "image" };
+const video = {
+  v: 1, kind: "video", w: 500, h: 500, prompt: "안개", model: "seedance_2_5", frameTime: 1.5,
+  params: { resolution: "1080p", aspect_ratio: "auto", mode: "video_edit", duration: 5, bitrate_mode: "standard", generate_audio: false },
+  sheets: [{ timeSec: 0.5, items: [pen] }, { timeSec: 1.5, items: [pen] }],
+} as SavedEditState & { kind: "video" };
+const ctx = { save: vi.fn(), restore: vi.fn(), strokeRect: vi.fn(), setLineDash: vi.fn(), clearRect: vi.fn(),
+  drawImage: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), stroke: vi.fn(), fill: vi.fn(), moveTo: vi.fn(),
+  lineTo: vi.fn(), fillText: vi.fn(), strokeText: vi.fn(), translate: vi.fn(), rotate: vi.fn() };
+let host: HTMLDivElement, root: Root;
+const el = (selector: string) => host.querySelector<HTMLButtonElement>(selector)!;
+const click = async (selector: string) => act(async () => el(selector).click());
+const generate = async () => {
+  expect(el(".partial-edit-gen").disabled).toBe(false);
+  await click(".partial-edit-gen");
+  return api.prepareCreate.mock.calls.at(-1)?.[0];
+};
+beforeEach(() => {
+  vi.clearAllMocks();
+  media.denied.clear();
+  localStorage.clear();
+  setHubFeatures(["edit_state_v1"]);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 500, height: 500, close: vi.fn() })));
+  URL.createObjectURL = vi.fn(() => "blob:preview");
+  URL.revokeObjectURL = vi.fn();
+  vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(5);
+  vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (this: HTMLMediaElement) {
+    queueMicrotask(() => this.dispatchEvent(new Event("loadeddata")));
+  });
+  vi.spyOn(HTMLMediaElement.prototype, "currentTime", "set").mockImplementation(function (this: HTMLMediaElement) {
+    queueMicrotask(() => this.dispatchEvent(new Event("seeked")));
+  });
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
+    return { ...ctx, canvas: this } as unknown as CanvasRenderingContext2D;
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(cb => cb(new Blob(["frame"])));
+  api.prepareCreate.mockReturnValue(async () => ({ id: "new" }));
+  api.uploadCapture.mockResolvedValue({ project: "p", path: "frame.png", reused: true });
+  media.fetchBlob.mockResolvedValue(new Blob(["source"]));
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  setHubFeatures([]);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+async function open(state: SavedEditState, { legacy = false, truncated = false, deferred = false } = {}) {
+  const version = (id: string) => ({
+    id, status: "done", created_at: "2026-12-15 10:00:00", job_id: "9abf27e3-e932-4f39-87b0-3c278c6b21c8",
+    assets: [{ type: state.kind, file_path: "/" + id }], prompt: "", references: [], model: "nano_banana_3",
+  });
+  const parent = version("parent");
+  const child = { ...version("child"), parent_gen_id: parent.id, has_edit_state: !legacy,
+    prompt: REGION_INTRO + "\n1번 상자: 옛 지시\n옛 글",
+    references: state.kind === "image" ? [{ type: "image", role: "@Image1", file_path: "/baked" }] : [
+      { type: "video", role: "video", file_path: "/parent" },
+      ...Array.from({ length: Math.max(state.sheets.length, 1) }, () => ({ type: "image", role: "image_references", file_path: "/frame" })),
+      { type: "image", role: "image_references", file_path: "/extra", source: "별" },
+      { type: "image", role: "image_references", file_path: "/other", source: "달" },
+    ] };
+  api.getGeneration.mockImplementation(async id => id === child.id ? child : parent);
+  api.editHistory.mockImplementation(async id => ({ focus_id: id, local_source: true, truncated, versions: truncated ? [child] : [parent, child] }));
+  if (!deferred) api.editState.mockResolvedValue({ parent_gen_id: parent.id, state });
+  await act(async () => root.render(<PartialEditHost workspace={{ scope: "personal", id: null, name: null }} onQueued={vi.fn()} />));
+  await act(async () => dispatchAppEvent(APP_EVENTS.partialEdit, { genId: child.id, mode: state.kind }));
+  expect(api.editState).not.toHaveBeenCalled();
+  await click(".pe-edit-ref");
+}
+
+it("restores_regions_drawings_and_free_prompt", async () => {
+  await open(image);
+  expect(api.editState).toHaveBeenCalledWith("child");
+  expect(el(".pe-pending")).toBeNull();
+  expect(el(".pe-underlay")).toBeNull();
+  expect(el(".pe-resend")).toBeNull();
+  expect(el('[aria-label="수정 지시"]').textContent).toBe(image.prompt);
+  expect(ctx.strokeRect).toHaveBeenCalledWith(10, 20, 40, 50);
+  expect(ctx.strokeRect).toHaveBeenCalledWith(3, 4, 5, 8);
+  expect(ctx.lineTo).toHaveBeenCalledWith(15, 9);
+  expect(ctx.rotate).toHaveBeenCalledWith(Math.PI / 6);
+  expect(ctx.fillText).toHaveBeenCalledWith("표시", 0, 0);
+});
+
+it("generates_again_from_original_parent", async () => {
+  await open(image, { truncated: true });
+  expect(api.getGeneration).toHaveBeenCalledWith("parent");
+  const { model, params, ...state } = image;
+  const body = await generate();
+  expect(body.edit_state).toEqual(state);
+  expect(body).toMatchObject({ model, params, edit_source_gen_id: "parent", references: [{ role: "@Image1", source_gen_id: "parent" }] });
+  expect(body.prompt).toBe(REGION_INTRO + "\n2번 상자 안의 대상을 지우고 주변과 자연스럽게 채워\n1번 상자: 꽃\n자유 글");
+});
+
+it("restores_video_frames_options_and_extra_refs", async () => {
+  await open(video);
+  expect(el(".partial-edit-count").textContent).toBe("2");
+  expect(el('[role="slider"][aria-valuenow="1.5"]')).toBeTruthy();
+  expect(media.fetchBlob).toHaveBeenCalledWith("/extra", "별");
+  const { model, params, ...state } = video;
+  const body = await generate();
+  expect(body.edit_state).toEqual(state);
+  expect(body.params).toEqual(params);
+  expect(body.model).toBe(model);
+  expect(body.prompt).toBe("안개\n" + frameNote([0.5, 1.5], true));
+  expect(body.references.map((r: { file_path: string }) => r.file_path)).toEqual(
+    ["/parent", "asset:p|frame.png", "asset:p|frame.png", "/extra", "/other"]);
+  expect(api.uploadCapture).toHaveBeenCalledTimes(2);
+});
+
+it("restores_extract_without_other_marks", async () => {
+  await open({ ...image, model: "nano_banana_3", prompt: "", extractRegionN: 2 });
+  vi.clearAllMocks();
+  const body = await generate();
+  expect(body.edit_state.extractRegionN).toBe(2);
+  expect(ctx.strokeRect.mock.calls).toEqual([[70, 30, 60, 60]]);
+  expect(ctx.lineTo).not.toHaveBeenCalled();
+  expect(body.params).toMatchObject({ background: "transparent", output_format: "png" });
+  expect(body.prompt).toBe(REGION_INTRO + "\n2번 상자 안의 대상만 원래 모습 그대로 남기고 나머지는 모두 투명하게");
+});
+
+it.each([true, false])("handles_legacy_and_unsupported_hub", async supported => {
+  if (!supported) setHubFeatures([]);
+  await open(image, { legacy: supported });
+  expect(api.editState).not.toHaveBeenCalled();
+  expect(el(".pe-underlay")).toBeTruthy();
+  expect(el(".pe-pending").textContent).toContain("상자 없음");
+  expect(el(".pe-resend")).toBeTruthy();
+  if (!supported) expect(host.textContent).toContain("이 허브는 상자 위치를 저장하지 않아요");
+  await click(".pe-pending button");
+  const body = await generate();
+  expect(body.prompt).toBe("옛 글");
+  expect("edit_state" in body).toBe(supported);
+});
+
+it.each(["account", "close"])("ignores_stale_restore_after_account_change", async reason => {
+  let resolve!: (value: unknown) => void;
+  api.editState.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  await open(image, { deferred: true });
+  if (reason === "account") invalidateOperationContext();
+  else await click(".partial-edit-head .assets-x");
+  await act(async () => resolve({ parent_gen_id: "parent", state: image }));
+  expect(media.fetchBlob).toHaveBeenCalledTimes(1);
+  expect(host.textContent).not.toContain("자유 글");
+});
+
+it("누락된 추가 참조는 제외해 알려 주고 그림 장이 없으면 지금 프레임을 보낸다", async () => {
+  media.fetchBlob.mockImplementation(async url => url === "/other" ? null : new Blob(["media"]));
+  await open({ ...video, sheets: [] });
+  expect(host.textContent).toContain("읽을 수 없어 제외한 추가 참조 · 달");
+  const body = await generate();
+  expect(body.references).toHaveLength(3);
+  expect(body.references[2].file_path).toBe("/extra");
+  expect(body.prompt).toBe("안개\n" + frameNote([1.5], true));
+});
+
+it.each(["removed", "nano_banana_2_1"])("사라지거나 막힌 모델을 대신 고르지 않는다", async model => {
+  media.denied.add("nano_banana_3");
+  await open({ ...image, model });
+  expect(host.textContent).toContain("저장한 모델을 쓸 수 없습니다");
+  expect(el('[aria-label="수정 모델"]').textContent).toContain("모델 선택");
+  expect(el(".partial-edit-gen").disabled).toBe(true);
+});
+
+it("원본 영상이 사라지면 다른 영상으로 대체하지 않는다", async () => {
+  media.fetchBlob.mockImplementation(async url => url === "/parent" ? null : new Blob(["media"]));
+  await open(video);
+  expect(host.textContent).toContain("수정 원본 파일을 열 수 없습니다");
+  expect(el(".partial-edit-gen")).toBeNull();
+});
+
+it.each(["bytes", "points", "items"])("크기·수량 상한을 넘으면 업로드 전에 막는다", async kind => {
+  await open({ ...image, ...(kind === "bytes" ? { prompt: "한".repeat(88000) }
+    : kind === "points" ? { items: [{ ...pen, points: Array(5001).fill({ x: 3, y: 7 }) }] }
+    : { items: Array(501).fill(pen) }) });
+  await click(".partial-edit-gen");
+  expect(host.textContent).toContain("수정 상태가 너무 큽니다");
+  expect(api.uploadCapture).not.toHaveBeenCalled();
+  expect(api.prepareCreate).not.toHaveBeenCalled();
+});

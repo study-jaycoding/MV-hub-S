@@ -121,6 +121,7 @@ def test_old_and_edit_reservations_retry(canvas, edit):
         payload = json.loads(conn.execute("SELECT payload FROM gen_request").fetchone()[0])
     contract = payload.pop("_canvas_contract" if canvas else "_idempotency_contract")
     assert "edit_source_gen_id" not in payload
+    assert "edit_state" not in contract["create"] and "edit_state_sha256" not in contract["create"]
     if edit:
         assert contract["create"]["edit_source_gen_id"] == "a"
     else:
