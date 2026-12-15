@@ -1,10 +1,12 @@
 import { useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { APP_EVENTS } from "../../lib/appEvents";
 import { downloadGeneration, downloadName } from "../../lib/download";
 import { flashMsg } from "../../lib/flash";
 import { clampMenuPosition } from "../../lib/folderContextMenu";
 import { useT } from "../../lib/i18n";
 import { thumbOf } from "../../lib/media";
+import { modelMediaType } from "../../lib/modelCatalog";
 import { checkResolveSelection } from "../../lib/resolveTransfer";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
@@ -29,6 +31,9 @@ export const CARD_MENU_ICON = {
   copy: icon("M10 8h10v12H10zM16 8V4H4v12h4"),
   folder: icon("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"),
   download: icon("M12 4v11M7 10l5 5 5-5M5 20h14"),
+  // 정보 창 '이미지 수정·영상 수정' 단추(ImageEditIcon·VideoEditIcon)와 같은 모양
+  editImage: icon("M11 20H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v4M15 8h.01M4 15l4-4c.93-.89 2.07-.89 3 0l3 3M18.42 15.61a2.1 2.1 0 0 1 2.97 2.97L18 22h-3v-3z"),
+  editVideo: icon("M11 20H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v4M10 8.5v5l4-2.5zM18.42 15.61a2.1 2.1 0 0 1 2.97 2.97L18 22h-3v-3z"),
   resolve: <svg viewBox="0 0 24 24"><path d="M12 3l9 9-9 9-9-9z" fill="currentColor" /></svg>,
 };
 
@@ -88,9 +93,19 @@ export function GenerationCardMenu({ menu, onClose, onPreview, onInfo, onResolve
   const { gen, group, x, y, ...canvas } = menu;
   const asset = gen.assets?.[0];
   const noFile = asset ? undefined : t("원본 파일이 없습니다");
+  // 수정 줄은 결과 종류에 맞는 것 하나(정보 창과 같은 규칙, Jay 12-15 시안 editmenu_v1) — 파일이 아직 없으면 모델 종류로 가린다
+  const kind = asset?.type ?? modelMediaType(gen.model);
+  const editMode = kind === "image" || kind === "video" ? kind : null;
+  const node = canvas.sceneId && canvas.cardId && !canvas.sceneId.startsWith("@") ? { sceneId: canvas.sceneId, cardId: canvas.cardId } : {};
   const rows: CardMenuRow[] = [
     { key: "preview", label: t("크게 보기"), icon: CARD_MENU_ICON.open, blocked: noFile,
       run: () => asset && onPreview({ url: asset.file_path, type: asset.type, name: gen.prompt.slice(0, 50) || t("(제목 없음)"), genId: gen.id, thumb: thumbOf(gen, 512), ...canvas }) },
+    ...(editMode ? [{
+      key: "edit", label: t(editMode === "image" ? "이미지 수정" : "영상 수정"),
+      icon: editMode === "image" ? CARD_MENU_ICON.editImage : CARD_MENU_ICON.editVideo,
+      blocked: gen.status !== "done" ? t("생성이 끝난 뒤 수정할 수 있습니다") : noFile,
+      run: () => window.dispatchEvent(new CustomEvent(APP_EVENTS.partialEdit, { detail: { genId: gen.id, mode: editMode, ...node } })),
+    }] : []),
     { key: "info", label: t("정보"), icon: CARD_MENU_ICON.info, run: () => onInfo({ kind: "generation", gen, x, y, ...canvas }) },
     { key: "download", label: t("다운로드"), icon: CARD_MENU_ICON.download, blocked: noFile,
       run: () => { if (asset) void downloadGeneration(asset.file_path, gen.id, downloadName(gen, asset.type)); } },
