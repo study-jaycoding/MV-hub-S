@@ -14,7 +14,7 @@ vi.mock("../src/api", () => {
   return { api: new Proxy({}, { get: () => pending }) };
 });
 // 알림 종을 눌러 패널을 열 때 부르는 곳들 — 실패로 돌려준다(알림 시험과 같은 가짜)
-vi.mock("../src/lib/releaseUpdate", () => ({ getReleaseUpdateStatus: vi.fn(() => Promise.reject(new Error("없음"))) }));
+vi.mock("../src/lib/releaseUpdate", () => ({ getReleaseBellStatus: vi.fn(() => Promise.reject(new Error("없음"))) }));
 vi.mock("../src/lib/sharedApi", () => ({ sharedApi: { sharedServerRelocation: vi.fn(() => Promise.reject(new Error("없음"))) } }));
 vi.mock("../src/lib/updateNoticeApi", () => ({ updateNoticeApi: { list: vi.fn(() => Promise.reject(new Error("없음"))) } }));
 

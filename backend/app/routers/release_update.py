@@ -21,6 +21,7 @@ from ..services.release_update import (
     ReleaseUpdateBusyError,
     ReleaseUpdateError,
     deploy_package,
+    get_bell_status,
     get_status,
     install_mode,
     list_packages,
@@ -91,8 +92,10 @@ def _admin_candidate_version(status: dict) -> str | None:
 
 
 @router.get("/status")
-async def release_update_status(request: Request, refresh: bool = False):
+async def release_update_status(request: Request, refresh: bool = False, view: str = ""):
     _require_local(request)
+    if view == "bell":
+        return await asyncio.to_thread(get_bell_status)
     status = await asyncio.to_thread(get_status, refresh=refresh)
     if refresh:  # 후보는 NAS 를 한 번 더 읽으므로 '다시 확인'·주기 확인 때만
         candidate = await asyncio.to_thread(_admin_candidate_version, status)

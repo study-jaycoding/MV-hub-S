@@ -562,11 +562,39 @@ describe("GPU graph integration", () => {
   });
 
   it("atlas baking waits for release and 150ms idle without resetting resources", async () => {
-    await render(); await frame(); const ticks = fx.ticks, generation = fx.generation;
-    pointer(board(), "pointerdown"); pointer(board(), "pointermove", 600, 510); await frame(500);
-    expect(fx.ticks).toBe(ticks);
-    pointer(board(), "pointerup", 600, 510); await frame(100); expect(fx.ticks).toBe(ticks);
-    await frame(60); expect(fx.ticks).toBeGreaterThan(ticks); expect(fx.generation).toBe(generation);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await render(); await frame(); const ticks = fx.ticks, generation = fx.generation;
+      pointer(board(), "pointerdown"); pointer(board(), "pointermove", 600, 510); await frame(500);
+      expect(fx.ticks).toBe(ticks);
+      pointer(board(), "pointerup", 600, 510); await frame(100); expect(fx.ticks).toBe(ticks);
+      await vi.advanceTimersByTimeAsync(50);
+      await frame(60); expect(fx.ticks).toBeGreaterThan(ticks); expect(fx.generation).toBe(generation);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("settles with no RAF and resumes on decode, DPR, release and visibility", async () => {
+    await render(); await frame(); await frame();
+    expect(frames.size).toBe(0);
+    await fx.atlasDeps.decode("late", 20, 20);
+    expect(frames.size).toBe(1);
+    await frame();
+    vi.stubGlobal("devicePixelRatio", 2);
+    window.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new Event("resize"));
+    expect(frames.size).toBe(1);
+    await frame();
+    expect(fx.draws.mock.lastCall![0].dpr).toBe(2);
+    pointer(board(), "pointerdown"); await frame();
+    pointer(board(), "pointerup");
+    expect(frames.size).toBeGreaterThan(0);
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(frames.size).toBe(0);
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await frame();
+    expect(frames.size).toBe(0);
   });
 
   it("oversized current place reports budget failure and preserves previous stored bytes", async () => {

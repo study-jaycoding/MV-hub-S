@@ -4,13 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MvboardSettings } from "../src/components/settings/MvboardSettings";
 import { TopBar } from "../src/components/TopBar";
-import type { MvboardStatus } from "../src/lib/mvboard";
+import { boardSocket, type MvboardStatus } from "../src/lib/mvboard";
 import { useAppToast } from "../src/lib/useAppToast";
 import { SettingsFold } from "../src/components/settings/SettingsFold";
 import { setLang } from "../src/lib/i18n";
 
 vi.mock("../src/api", () => ({ api: new Proxy({}, { get: () => () => new Promise(() => {}) }) }));
-vi.mock("../src/lib/releaseUpdate", () => ({ getReleaseUpdateStatus: vi.fn(() => Promise.reject(new Error("missing"))) }));
+vi.mock("../src/lib/releaseUpdate", () => ({ getReleaseBellStatus: vi.fn(() => Promise.reject(new Error("missing"))) }));
 vi.mock("../src/lib/sharedApi", () => ({ sharedApi: { sharedServerRelocation: vi.fn(() => Promise.reject(new Error("missing"))) } }));
 vi.mock("../src/lib/updateNoticeApi", () => ({ updateNoticeApi: { list: vi.fn(() => Promise.reject(new Error("missing"))) } }));
 
@@ -25,7 +25,7 @@ beforeEach(() => {
   status = { state: "not_installed", server: { version: "1.1.0", manifest_sha256: "a".repeat(64) }, local: null, running: false };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (!url.startsWith("/api/mvboard/")) return new Response("{}", { status: 404 });
-    if (url.startsWith("/api/mvboard/status")) { reads.push(url); return new Response(JSON.stringify(status)); }
+    if (url.startsWith("/api/mvboard/status")) { reads.push(url); return new Response(JSON.stringify(url.includes("indicator") ? { window_visible: status.running, ...status, running: null } : status)); }
     calls.push({ url, body: JSON.parse(String(init?.body)) });
     return new Response(JSON.stringify({ ok: true }), { status: failLaunch ? 409 : 200 });
   }));
@@ -130,22 +130,25 @@ it("Board 탭은 아이콘 없이, MV Board 가 실행 중일 때만 라임 글�
   expect(button("보드")!.classList.contains("board-running")).toBe(true);
   status = { ...status, running: null };
   await refresh();
+  expect(button("보드")!.classList.contains("board-running")).toBe(true);
+  status = { ...status, running: false };
+  await refresh();
   expect(button("보드")!.classList.contains("board-running")).toBe(false);
 });
 
-it("상단 탭은 로컬 조회만 하고 focus가 반복돼도 5초 안에는 다시 조회하지 않는다", async () => {
+it("상단 탭은 로컬 조회만 하고 focus가 반복돼도 250ms 안에는 다시 조회하지 않는다", async () => {
   vi.useFakeTimers();
   await render(bar());
-  expect(reads).toEqual(["/api/mvboard/status?scope=local"]);
+  expect(reads).toEqual(["/api/mvboard/status?scope=local&indicator=true"]);
   await act(async () => { for (let index = 0; index < 10; index++) window.dispatchEvent(new Event("focus")); });
   expect(reads).toHaveLength(1);
-  await act(async () => { await vi.advanceTimersByTimeAsync(4999); window.dispatchEvent(new Event("focus")); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(249); window.dispatchEvent(new Event("focus")); });
   expect(reads).toHaveLength(1);
-  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); window.dispatchEvent(new Event("focus")); });
   expect(reads).toHaveLength(2);
   await refresh();
   expect(reads).toHaveLength(3);
-  expect(reads.every(url => url.endsWith("scope=local"))).toBe(true);
+  expect(reads.every(url => url.endsWith("scope=local&indicator=true"))).toBe(true);
 });
 
 it("손상된 현재 판에는 다시 설치를 보이고 손상된 exe는 열지 않는다", async () => {
@@ -191,7 +194,7 @@ it("설치 요청이 진행되는 동안 1초 간격으로 복사 진행률을 �
 it("접힌 항목은 local·source를 조회하고 펼친 동안에는 full만 조회해 NAS 읽기가 겹치지 않는다", async () => {
   vi.useFakeTimers();
   await render(<SettingsFold title="MV Board"><MvboardSettings /></SettingsFold>);
-  expect(reads).toEqual(["/api/mvboard/status?scope=local", "/api/mvboard/status?scope=source"]);
+  expect(reads).toEqual(["/api/mvboard/status?scope=local&indicator=true", "/api/mvboard/status?scope=source"]);
   await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
   expect(reads.every(url => !url.endsWith("scope=full"))).toBe(true);
   await act(async () => { host.querySelector<HTMLButtonElement>(".settings-fold-head")!.click(); });
@@ -204,7 +207,7 @@ it("접힌 항목은 local·source를 조회하고 펼친 동안에는 full만 �
   expect(reads.slice(changed)).toEqual(["/api/mvboard/status?scope=full"]);
   const closing = reads.length;
   await act(async () => { host.querySelector<HTMLButtonElement>(".settings-fold-head")!.click(); });
-  expect(reads.slice(closing)).toEqual(["/api/mvboard/status?scope=local", "/api/mvboard/status?scope=source"]);
+  expect(reads.slice(closing)).toEqual(["/api/mvboard/status?scope=local&indicator=true", "/api/mvboard/status?scope=source"]);
   const closed = reads.length;
   await act(async () => { await vi.advanceTimersByTimeAsync(60000); window.dispatchEvent(new Event("focus")); });
   expect(reads.slice(closed).every(url => !url.endsWith("scope=full"))).toBe(true);
@@ -261,7 +264,7 @@ it("설정 항목이 사라지면 진행 중인 서버 확인 요청을 취소�
   expect(signal.aborted).toBe(true);
 });
 
-it("접힌 줄은 서버 판의 최신·새 판 여부를 30초마다 갱신한다", async () => {
+it("접힌 줄은 서버 판의 최신·새 판 여부를 반복 없이 focus 때 갱신한다", async () => {
   vi.useFakeTimers();
   status = { ...status, state: "installed", local: { version: "1.1.0", manifest_sha256: "a".repeat(64), previous_version: null } };
   const summary = vi.fn();
@@ -273,6 +276,8 @@ it("접힌 줄은 서버 판의 최신·새 판 여부를 30초마다 갱신한�
   await act(async () => { await vi.advanceTimersByTimeAsync(29999); });
   expect(sourceReads()).toBe(1);
   await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(sourceReads()).toBe(1);
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(sourceReads()).toBe(2);
   expect(summary).toHaveBeenLastCalledWith("이 PC 1.1.0 · 설치됨 · 서버 판 1.2.0 · 새 판 있음");
 });
@@ -370,21 +375,41 @@ it("Board 탭 — 새 판 설치가 실패하면 지금 판으로 열고 알린�
   expect(host.querySelector(".toast")?.textContent).toContain("지금 판으로 열었습니다");
 });
 
-it("Board 탭 — 켜져 있으면 0.5초마다 보고, 끄면 그다음 조회에서 색이 돌아온다", async () => {
+it("두 탭 표시가 하나의 조회를 공유하고 WS 알림은 즉시 반영한다", async () => {
   vi.useFakeTimers();
   status = installed({}, true);
+  const socket = { readyState: WebSocket.OPEN, send: vi.fn() } as unknown as WebSocket;
+  boardSocket.open(socket);
+  try {
+    await render(<>{bar()}{bar()}</>);
+    expect(reads).toHaveLength(1);
+    expect(socket.send).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(29999); });
+    expect(reads).toHaveLength(1);
+    act(() => boardSocket.change(socket, { seq: 8, running: false }));
+    act(() => boardSocket.change(socket, { seq: 7, running: true }));
+    expect(host.querySelector(".board-running")).toBeNull();
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(socket.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "mvboard_watch", enabled: false }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(reads).toHaveLength(1);
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(reads).toHaveLength(2);
+    boardSocket.close(socket);
+    boardSocket.open(socket);
+    act(() => boardSocket.change(socket, { seq: 1, running: false }));
+    expect(host.querySelector(".board-running")).toBeNull();
+  } finally { boardSocket.close(socket); }
+});
+
+it("창이 사라져도 프로세스가 남아 있으면 실행 전에 설치하지 않는다", async () => {
+  status = { ...installed({}, true), window_visible: false };
   await render(bar());
-  expect(button("보드")!.classList.contains("board-running")).toBe(true);
-  status = installed({}, false);
-  await act(async () => { await vi.advanceTimersByTimeAsync(499); });
-  expect(button("보드")!.classList.contains("board-running")).toBe(true);
-  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-  expect(button("보드")!.classList.contains("board-running")).toBe(false);
-  const count = reads.length;
-  await act(async () => { await vi.advanceTimersByTimeAsync(4500); });
-  expect(reads).toHaveLength(count); // 꺼져 있으면 다시 5초 간격
-  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-  expect(reads).toHaveLength(count + 1);
+  await click("보드");
+  expect(reads).toContain("/api/mvboard/status?scope=local");
+  expect(calls.map(c => c.url)).toEqual(["/api/mvboard/launch"]);
 });
 
 it("Board 탭 — 켜져 있을 때 창이 다시 앞으로 오거나 보이면 바로 본다(보드를 닫으면 그렇다)", async () => {
@@ -392,13 +417,13 @@ it("Board 탭 — 켜져 있을 때 창이 다시 앞으로 오거나 보이면 
   status = installed({}, true);
   await render(bar());
   status = installed({}, false);
-  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); window.dispatchEvent(new Event("focus")); });
   expect(button("보드")!.classList.contains("board-running")).toBe(false);
   status = installed({}, true);
   await refresh();
   expect(button("보드")!.classList.contains("board-running")).toBe(true);
   status = installed({}, false);
-  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); document.dispatchEvent(new Event("visibilitychange")); });
   expect(button("보드")!.classList.contains("board-running")).toBe(false);
 });
 
@@ -411,7 +436,7 @@ it("Board 탭 — 누르는 순간 하늘색, 열리면 그대로(늦게 온 옛
   let hangNext = false;
   vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
     if (url === "/api/mvboard/launch") return new Promise<Response>(done => { openLaunch = () => { calls.push({ url, body: {} }); done(new Response("{}")); }; });
-    if (url === "/api/mvboard/status?scope=local" && hangNext) { // 열기 전에 나간 조회 — 끊겨도 모른 척 늦게 '꺼짐' 을 돌려준다
+    if (url === "/api/mvboard/status?scope=local&indicator=true" && hangNext) { // 열기 전에 나간 조회 — 끊겨도 모른 척 늦게 '꺼짐' 을 돌려준다
       hangNext = false; reads.push(url);
       return new Promise<Response>(done => { late = done; });
     }
@@ -431,8 +456,8 @@ it("Board 탭 — 누르는 순간 하늘색, 열리면 그대로(늦게 온 옛
   await act(async () => { late!(new Response(JSON.stringify(installed({ manifest_sha256: "a".repeat(64) }, false)))); });
   expect(running()).toBe(true); // 옛 결과가 덮지 않는다
   status = installed({ manifest_sha256: "a".repeat(64) }, false);
-  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-  expect(running()).toBe(false); // 보드를 끄면 다음 조회(0.5초)에서
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(running()).toBe(false); // WS 단절 중 임시 조회
 
   vi.stubGlobal("fetch", vi.fn(base)); failLaunch = true;
   await click("보드");
@@ -458,4 +483,37 @@ it("Board 탭 — 멈춘 상태 조회는 4초에 끊고 다음 조회가 나간
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); }); // 다음 조회
   expect(reads.length).toBeGreaterThanOrEqual(2);
   expect(button("보드")!.classList.contains("board-running")).toBe(true);
+});
+
+it("늦은 표시용 HTTP 응답이 주 연결의 창 알림을 되돌리지 않는다", async () => {
+  vi.useFakeTimers();
+  const socket = { readyState: WebSocket.OPEN, send: vi.fn() } as unknown as WebSocket;
+  const original = fetch;
+  let finish!: (result: Response) => void;
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => url.includes("indicator=true")
+    ? new Promise<Response>(resolve => { finish = resolve; }) : original(url, init));
+  boardSocket.open(socket);
+  try {
+    await render(bar());
+    act(() => boardSocket.change(socket, { running: true, seq: 2 }));
+    await act(async () => { finish(new Response(JSON.stringify({ ...installed({}, null), window_visible: false }))); });
+    expect(button("보드")!.classList.contains("board-running")).toBe(true);
+    act(() => boardSocket.change(socket, { running: false, seq: 3 }));
+    expect(button("보드")!.classList.contains("board-running")).toBe(false);
+  } finally { boardSocket.close(socket); }
+});
+
+it("프로세스 확인이 실패하면 설치 없이 열고 5초 동안 창이 없으면 표시를 거둔다", async () => {
+  vi.useFakeTimers();
+  status = installed({});
+  const original = fetch;
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => url.endsWith("scope=local")
+    ? Promise.reject(new Error("unknown")) : original(url, init));
+  await render(bar());
+  await click("보드");
+  expect(calls.map(c => c.url)).toEqual(["/api/mvboard/launch"]);
+  await act(async () => { await vi.advanceTimersByTimeAsync(4999); });
+  expect(host.querySelector(".board-running")).not.toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(host.querySelector(".board-running")).toBeNull();
 });

@@ -279,3 +279,28 @@ describe("connectProgress", () => {
     off();
   });
 });
+it("보드 알림은 주 진행률 연결만 처리하고 재연결 때 새 소켓을 건넨다", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("location", { protocol: "http:", host: "localhost" });
+  vi.stubGlobal("WebSocket", FakeWebSocket);
+  const board = { open: vi.fn(), close: vi.fn(), change: vi.fn() };
+  const progress = vi.fn();
+  const stop = connectProgress(progress, undefined, board);
+  const other = connectProgress(progress);
+  const [first, secondary] = FakeWebSocket.instances;
+  const message = { type: "mvboard_running_changed", running: true, seq: 1 };
+  for (const ws of [first, secondary]) {
+    ws.onopen?.();
+    ws.onmessage?.({ data: JSON.stringify(message) });
+  }
+  expect(board.open).toHaveBeenCalledOnce();
+  expect(board.change).toHaveBeenCalledExactlyOnceWith(first, message);
+  expect(progress).not.toHaveBeenCalled();
+  first.onclose?.({ code: 1006 });
+  expect(board.close).toHaveBeenCalledWith(first);
+  vi.advanceTimersByTime(1300);
+  FakeWebSocket.instances[2].onopen?.();
+  expect(board.open).toHaveBeenLastCalledWith(FakeWebSocket.instances[2]);
+  stop();
+  other();
+});

@@ -109,6 +109,7 @@
 | `backend/app/services/media_preservation.py` | `PeriodicMediaPreservation.start` | create_task | `self._run() (name=media-preservation)` |
 | `backend/app/services/media_preservation.py` | `_claim_and_process_non_abandon` | create_task | `process()` |
 | `backend/app/services/mvboard_install.py` | `bring_board_forward` | Thread | `run (name=mvboard-front)` |
+| `backend/app/services/mvboard_watch.py` | `BoardWatch.subscribe` | Thread | `self._run (name=mvboard-watch)` |
 | `backend/app/services/remote_realtime.py` | `RemoteRealtimeBridge._consume` | create_task | `websocket.recv()` |
 | `backend/app/services/remote_realtime.py` | `RemoteRealtimeBridge.start` | create_task | `self._run() (name=remote-realtime-bridge)` |
 | `backend/app/services/resolve_panel.py` | `cache` | create_task | `worker()` |
@@ -141,6 +142,7 @@
 | `backend/app/ws.py` | `ConnectionManager._deliver` | create_task | `self._collect(client, "overflow")` |
 | `backend/app/ws.py` | `ConnectionManager._schedule_notify` | create_task | `self._debounced_notify()` |
 | `backend/app/ws.py` | `ConnectionManager.connect` | create_task | `self._sender_loop(client)` |
+| `backend/app/ws.py` | `ConnectionManager.watch_board.deliver` | create_task | `self._collect(client, "overflow")` |
 | `open_link.py` | `run` | Thread | `request` |
 | `run_agent_session.py` | `_claude_version` | Thread | `lambda: out.append(proc.stdout.read(cap + 1))` |
 | `run_agent_session.py` | `_start_claude_install` | Thread | `_claude_install_after_commit (name=claude-install-after-commit)` |

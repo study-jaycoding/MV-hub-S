@@ -17,7 +17,7 @@ vi.mock("../src/api", () => ({
   },
 }));
 const releaseStatus = vi.fn(() => Promise.reject(new Error("없음")));
-vi.mock("../src/lib/releaseUpdate", () => ({ getReleaseUpdateStatus: () => releaseStatus() }));
+vi.mock("../src/lib/releaseUpdate", () => ({ getReleaseBellStatus: () => releaseStatus() }));
 vi.mock("../src/lib/updateNotices", () => ({ updateNoticeApi: { list: vi.fn(() => Promise.reject(new Error("없음"))) } }));
 vi.mock("../src/lib/sharedApi", () => ({
   sharedApi: {
@@ -78,7 +78,7 @@ it("읽음 처리 뒤 늦게 끝난 조회가 그 알림을 다시 '안읽음'�
   });
   await settle();
   let finishSlow!: () => void;
-  releaseStatus.mockImplementation(() => new Promise((_, reject) => { finishSlow = () => reject(new Error("늦음")); }));
+  vi.mocked(sharedApi.sharedServerRelocation).mockImplementationOnce(() => new Promise((_, reject) => { finishSlow = () => reject(new Error("늦음")); }));
   await act(async () => { host.querySelector("button")!.click(); }); // 종 열기 = 다시 조회 시작(한쪽 응답이 늦다)
   await settle();
   await showAll();

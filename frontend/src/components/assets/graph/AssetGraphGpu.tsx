@@ -10,6 +10,7 @@ export interface AssetGraphGpuHandle {
   paint(at: GraphLayout, dragging?: ReadonlySet<string>, glide?: boolean): void;
   camera(view: GraphView): void;
   read(): GraphLayout;
+  requestFrame(): void;
 }
 export interface AssetGraphGpuProps {
   sceneId: string; input: GraphGpuInput; layoutResult: GraphLayout; displayLayout?: GraphLayout; view: GraphView; width: number; height: number;
@@ -51,10 +52,27 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
     let tickStart: number | null = null;
     const cancelBake = () => { if (bakeTimer !== null) window.clearTimeout(bakeTimer); bakeTimer = null; };
     const failedSources = new Set<string>(), undrawable = new Set<string>();
-    const mark = () => { counters.current.draw = ++generation; canvas.dataset.gen = String(generation); dirty = true; };
+    let settleTimer: number | undefined;
+    let drawing = false;
+    const requestFrame = () => {
+      if (disposed || failed || raf || document.hidden) return;
+      raf = requestAnimationFrame(frame);
+    };
+    const cancelWork = () => {
+      cancelBake();
+      window.clearTimeout(settleTimer);
+      cancelAnimationFrame(raf);
+      raf = 0;
+    };
+    const mark = () => {
+      counters.current.draw = ++generation;
+      canvas.dataset.gen = String(generation);
+      dirty = true;
+      if (!drawing) requestFrame();
+    };
     const fail = (reason: string) => {
       if (disposed || failed) return;
-      failed = true; cancelBake(); cancelAnimationFrame(raf); live.current.onFailure(reason);
+      failed = true; cancelWork(); live.current.onFailure(reason);
     };
     const viewport = (margin: number) => {
       const { width: w, height: h } = live.current;
@@ -170,10 +188,12 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
       dragging = p.dragging;
       if (changed) position();
       else { renderer.setResultExport(dragging); renderer.setHidden(new Set([...p.hidden, ...undrawable])); }
+      if (width !== p.width || height !== p.height || changed) syncNeeded = true;
       appliedHidden = p.hidden; appliedDragging = p.dragging; width = p.width; height = p.height;
       refreshViewport(); mark(); draw();
     };
     const handle: AssetGraphGpuHandle = {
+      requestFrame,
       hit: (x, y) => { const index = ensureHit(); return index ? hitTop(index, x, y)?.id ?? null : null; },
       read: () => at,
       paint(next, active = dragging, sliding = false) {
@@ -204,7 +224,9 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
       // excluded. This gives its unchanged 4ms loop the remaining frame budget.
       tickStart = started - (4 - bakeRemaining); bakedCards.clear();
       try {
-        if (atlas!.tick().baked) {
+        const { baked, pending } = atlas!.tick();
+        if (pending) requestFrame();
+        if (baked) {
           // Settled high contains every visible card, so atlas eviction can only
           // affect offscreen entries. Those are rechecked upon entering view.
           // Recheck strips too: a partial upload is not ready until isReady says so.
@@ -227,11 +249,17 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
       bakeTimer = window.setTimeout(() => { bakeTimer = null; bake(); }, 0);
     };
     const frame = () => {
-      if (disposed || failed || !atlas || !renderer || !hit) return;
+      raf = 0;
+      window.clearTimeout(settleTimer);
+      if (document.hidden || disposed || failed || !atlas || !renderer || !hit) return;
+      drawing = true;
       cancelBake(); bakeRemaining = 4; bakeReserve = 1;
       try {
-        const settled = performance.now() - changedAt >= 150;
-        if (settled && !dragging.size && !glide && !live.current.interacting?.() && !document.hidden) {
+        if (syncedDpr && syncedDpr !== (window.devicePixelRatio || 1)) { syncNeeded = true; refreshReady(); mark(); }
+        const remaining = 150 - (performance.now() - changedAt);
+        const idle = !dragging.size && !glide && !live.current.interacting?.();
+        if (idle && remaining > 0) settleTimer = window.setTimeout(requestFrame, Math.ceil(remaining));
+        if (idle && remaining <= 0) {
           if (syncNeeded) {
             const index = ensureHit()!;
             const near = new Set(queryRect(index, viewport(1)).map(b => b.id));
@@ -245,14 +273,25 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
           bake();
         }
         if (disposed || failed) return;
-        if (syncedDpr && syncedDpr !== (window.devicePixelRatio || 1)) { syncNeeded = true; refreshReady(); mark(); }
-        draw(); raf = requestAnimationFrame(frame);
+        draw();
+        if (idle && remaining <= 0 && syncNeeded) requestFrame();
       } catch (error) { fail(error instanceof Error ? error.message : "atlas"); }
+      finally { drawing = false; }
     };
     const visibility = () => {
-      if (document.hidden) { cancelBake(); resourceGeneration = ++counters.current.resource; atlas?.reset(resourceGeneration); high.clear(); }
+      if (document.hidden) { cancelWork(); resourceGeneration = ++counters.current.resource; atlas?.reset(resourceGeneration); high.clear(); }
       syncNeeded = true; refreshReady(); mark();
     };
+    let resolution: MediaQueryList | undefined;
+    const resize = () => {
+      resolution?.removeEventListener("change", resize);
+      resolution = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      resolution?.addEventListener("change", resize);
+      syncNeeded = true;
+      requestFrame();
+    };
+    resize();
+    window.addEventListener("resize", resize);
     document.addEventListener("visibilitychange", visibility);
     void loadGpuKit().then(kit => {
       if (disposed) return;
@@ -270,7 +309,7 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
           });
           if (disposed || failed || resource !== resourceGeneration) { if (bitmap && bitmap !== kit.UNDRAWABLE) bitmap.close(); return null; }
           if (bitmap === null) failedSources.add(src); else failedSources.delete(src);
-          refreshFailure(src); resumeBake();
+          refreshFailure(src); resumeBake(); requestFrame();
           return bitmap;
         },
         onUndrawable: id => {
@@ -279,10 +318,13 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
         },
       });
       live.current.handle.current = handle;
-      syncScene(); raf = requestAnimationFrame(frame);
+      syncScene();
     }).catch(error => fail(error instanceof Error ? error.message : "import"));
     return () => {
-      disposed = true; resourceGeneration = ++counters.current.resource; cancelBake(); cancelAnimationFrame(raf); document.removeEventListener("visibilitychange", visibility);
+      disposed = true; resourceGeneration = ++counters.current.resource; cancelWork();
+      resolution?.removeEventListener("change", resize);
+      window.removeEventListener("resize", resize);
+      document.removeEventListener("visibilitychange", visibility);
       if (live.current.handle.current === handle) live.current.handle.current = null;
       update.current = null; atlas?.dispose(); renderer?.destroy();
     };

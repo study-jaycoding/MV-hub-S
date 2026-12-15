@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mvboardApi, readMvboardDropIdentity, useMvboardDropIdentity } from "../src/lib/mvboard";
+import { mvboardApi, readMvboardDropIdentity, useMvboardDropIdentity, useMvboardStatus } from "../src/lib/mvboard";
 import { jsonFetch } from "../src/lib/http";
 import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
 import { APP_EVENTS } from "../src/lib/appEvents";
@@ -59,5 +59,20 @@ it("a popup retries a failed identity lookup in the background without focus or 
     expect(jsonFetch).toHaveBeenCalledTimes(2); expect(readMvboardDropIdentity()?.hub_id).toBe("fixturehub");
     await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
     expect(jsonFetch).toHaveBeenCalledTimes(2);
+  } finally { act(() => root.unmount()); }
+});
+
+it("드롭 수신기가 먼저 마운트되어도 탭 표시와 최초 조회를 공유한다", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("location", { hostname: "localhost" });
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows");
+  setConnectionKey("drop-first");
+  function Drop() { useMvboardDropIdentity(); return null; }
+  function Board() { useMvboardStatus("local"); return null; }
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => { root.render(<><Drop /><Board /></>); });
+    expect(jsonFetch).toHaveBeenCalledTimes(1);
+    expect(readMvboardDropIdentity()?.hub_id).toBe("fixturehub");
   } finally { act(() => root.unmount()); }
 });

@@ -24,7 +24,10 @@ import time
 from collections import deque
 from typing import Any, Optional
 
-from fastapi import WebSocket
+from fastapi import HTTPException, WebSocket
+
+from .services.mvboard_watch import watch
+from .services.request_guards import require_loopback_browser_request
 
 from .mutation_notify import DOMAIN_LIBRARY, MutationOrigin
 from .services.operational_logging import log_event
@@ -74,9 +77,10 @@ def _merge_reload_messages(first: dict[str, Any], second: dict[str, Any]) -> dic
 class _Client:
     """연결 하나의 전송 상태 — 소켓·스코프·대기 큐·단일 sender 태스크."""
 
-    __slots__ = ("ws", "account_uid", "queue", "wakeup", "sender", "in_flight")
+    __slots__ = ("ws", "account_uid", "queue", "wakeup", "sender", "in_flight", "board_listener")
 
     def __init__(self, ws: WebSocket, account_uid: Optional[str]) -> None:
+        self.board_listener = None
         self.ws = ws
         self.account_uid = account_uid
         self.queue: deque[dict[str, Any]] = deque()
@@ -116,6 +120,9 @@ class ConnectionManager:
     def unbind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         if self._loop is loop:
             self._loop = None
+            for client in self._clients.values():
+                self._stop_board(client)
+            watch.stop()
 
     def notify_mutation_threadsafe(self, account_uid: Optional[str] = None) -> None:
         """스레드에서 라이브러리 변경을 알린다 — 그 스레드엔 루프가 없어 notify_mutation 의 예약이 조용히 빠졌다
@@ -165,12 +172,53 @@ class ConnectionManager:
 
     def _untrack_unlocked(self, client: _Client) -> None:
         """_clients 와 _by_account 를 함께 정리하는 유일한 해제 경로(lock 아래에서만)."""
+        self._stop_board(client)
         self._clients.pop(client.ws, None)
         bucket = self._by_account.get(client.account_uid)
         if bucket is not None:
             bucket.discard(client.ws)
             if not bucket:
                 self._by_account.pop(client.account_uid, None)  # 빈 버킷 미보존
+
+    @staticmethod
+    def _stop_board(client: _Client) -> None:
+        if client.board_listener is not None:
+            watch.unsubscribe(client.board_listener)
+            client.board_listener = None
+            client.queue = deque(m for m in client.queue if m.get("type") != "mvboard_running_changed")
+
+    def watch_board(self, ws: WebSocket, enabled: bool) -> None:
+        # 이벤트 루프에서만 호출한다. 계정 broadcast와 별개인 PC 단위 권한이다.
+        client = self._clients.get(ws)
+        if client is None:
+            return
+        if not enabled:
+            self._stop_board(client)
+            return
+        if client.board_listener is not None:
+            return
+        if not ws.headers.get("origin", "").strip() or not ws.headers.get("host", "").strip():
+            return
+        if len(ws.headers.getlist("x-forwarded-for")) > 1:
+            return
+        try:
+            require_loopback_browser_request(ws, "MV Board")
+        except HTTPException:
+            return
+        loop = asyncio.get_running_loop()
+
+        def deliver(running, seq):
+            if client.board_listener is not listener or self._clients.get(ws) is not client:
+                return
+            message = {"type": "mvboard_running_changed", "running": running, "seq": seq}
+            if not self._enqueue(client, message):
+                asyncio.create_task(self._collect(client, "overflow"))
+
+        def listener(running, seq):
+            loop.call_soon_threadsafe(deliver, running, seq)
+
+        client.board_listener = listener
+        watch.subscribe(listener)
 
     async def connect(
         self, ws: WebSocket, account_uid: Optional[str] = None
@@ -238,6 +286,8 @@ class ConnectionManager:
         """대상 연결의 큐에 넣는다(전송은 각 연결의 sender 가 담당). 큐가 가득 찬 연결만 수거.
         ★message 는 enqueue 후에도 참조된다 — 호출측은 반환 뒤 dict/중첩 배열을 수정하면 안
         된다(현 호출처는 모두 호출마다 새 literal 을 만든다)."""
+        if message.get("type") == "mvboard_running_changed":
+            return  # 로컬 구독 전용, 원격 브리지에서도 중계하지 않는다.
         overflowed: list[_Client] = []
         async with self._lock:
             if scope_all:

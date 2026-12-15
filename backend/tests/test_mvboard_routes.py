@@ -230,3 +230,15 @@ def test_slow_source_request_does_not_delay_local_status(board, monkeypatch):
                 release.set()
             assert (await pending).status_code == 200
     asyncio.run(run())
+
+
+def test_indicator_is_local_display_only(board, monkeypatch):
+    installed(board)
+    monkeypatch.setattr(service, "process_ids", lambda name: {3})
+    monkeypatch.setattr(service.app_windows, "visible_windows_by_exe", lambda name: [])
+    local = request("GET", "status?scope=local").json()
+    assert local["running"] is True and "window_visible" not in local
+    indicator = request("GET", "status?scope=local&indicator=true").json()
+    assert indicator["running"] is None and indicator["window_visible"] is False
+    assert indicator["local"] == local["local"]
+    assert request("GET", "status?scope=local&indicator=true", client="192.0.2.1").status_code == 403

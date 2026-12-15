@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import ctypes
+import ntpath
+from functools import lru_cache
 import time
 from typing import Any, Optional
 
@@ -61,6 +63,31 @@ class Win32:
         u.IsGUIThread.restype = W.BOOL
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self.kernel32.GetCurrentThreadId.restype = W.DWORD
+
+        k = self.kernel32
+        k.OpenProcess.argtypes = [W.DWORD, W.BOOL, W.DWORD]
+        k.OpenProcess.restype = W.HANDLE
+        k.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, ctypes.POINTER(W.DWORD)]
+        k.QueryFullProcessImageNameW.restype = W.BOOL
+        k.CloseHandle.argtypes = [W.HANDLE]
+
+    def owner(self, hwnd: int) -> int:
+        pid = self.W.DWORD()
+        self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return pid.value
+
+    def image_name(self, pid: int) -> str | None:
+        handle = self.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            length = self.W.DWORD(32768)
+            path = ctypes.create_unicode_buffer(length.value)
+            if self.kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(length)):
+                return ntpath.basename(path.value)
+            return None
+        finally:
+            self.kernel32.CloseHandle(handle)
 
     def windows(self) -> list[Window]:
         found: list[Window] = []
@@ -130,6 +157,54 @@ class Win32:
 
 
 _api: Optional[Win32] = None
+
+
+@lru_cache(maxsize=1)
+def _window_api():
+    return Win32()
+
+
+def window_still_visible(hwnd: int, pid: int, api=None) -> bool | None:
+    try:
+        api = api or _window_api()
+        if not api.user32.IsWindowVisible(hwnd):
+            return False
+        owner = api.owner(hwnd)
+        return owner == pid if owner else None
+    except (OSError, AttributeError):
+        return None
+
+
+def visible_windows_by_exe(exe_name: str, api=None) -> list[tuple[int, int]] | None:
+    """보이는 최상위 창(최소화 포함). 조회 불능은 빈 목록과 구분한다."""
+    try:
+        api = api or _window_api()
+        handles = []
+
+        def collect(hwnd, _):
+            handles.append(int(hwnd))
+            return True
+
+        if not api.user32.EnumWindows(api.WNDENUMPROC(collect), 0):
+            return None
+        names = {}
+        hits = []
+        unknown = False
+        for hwnd in handles:
+            if not api.user32.IsWindowVisible(hwnd):
+                continue
+            pid = api.owner(hwnd)
+            if pid and pid not in names:
+                names[pid] = api.image_name(pid)
+            name = names.get(pid)
+            if name is None:
+                if api.user32.IsWindowVisible(hwnd):
+                    unknown = True
+            elif name.casefold() == exe_name.casefold():
+                hits.append((hwnd, pid))
+        return hits if hits or not unknown else None
+    except (OSError, AttributeError):
+        return None
 
 
 def find_marked(marker: str, api: Any = None) -> list[tuple[int, bool]]:

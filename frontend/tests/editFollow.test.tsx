@@ -475,3 +475,79 @@ it("재생률은 크롬 한도(16) 안 — 400% 클립을 8배로 따라가도(�
   frame();
   expect(frames.length).toBeGreaterThan(0); // 대입 예외로 다음 프레임 예약이 멈추지 않았다
 });
+
+it("보조 판은 멈추면 쉬고 시각·탐색·복귀 신호에만 한 번씩 맞춘다", () => {
+  let paint!: (time: number) => void;
+  const off = vi.fn();
+  const registerPaint = (draw: typeof paint) => { paint = draw; return off; };
+  const now = () => time;
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  function Auxiliary({ playing }: { playing: boolean }) {
+    shown = useEditFollow({ videoRef, layout: LAYOUT, sourceOf, now, playing, rate: 1, registerPaint });
+    return null;
+  }
+  try {
+    act(() => root.render(<Auxiliary playing={false} />));
+    frame();
+    expect(frames).toHaveLength(0);
+    video.emit("loadedmetadata");
+    video.emit("loadeddata");
+    time = 1;
+    paint(time);
+    expect(frames).toHaveLength(1);
+    frame();
+    expect(video.currentTime).toBe(1);
+    video.seeking = true;
+    time = 2;
+    paint(time);
+    frame();
+    expect(video.currentTime).toBe(1);
+    video.seeking = false;
+    video.emit("seeked");
+    frame();
+    expect(video.currentTime).toBe(2);
+    expect(frames).toHaveLength(0);
+    act(() => root.render(<Auxiliary playing />));
+    frame();
+    expect(frames).toHaveLength(1);
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(video.paused).toBe(true);
+    expect(frames).toHaveLength(0);
+    act(() => root.render(<Auxiliary playing={false} />));
+    time = 3;
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    frame();
+    expect(video.currentTime).toBe(3);
+    expect(frames).toHaveLength(0);
+    act(() => root.render(null));
+    expect(off).toHaveBeenCalledOnce();
+  } finally { visibility.mockRestore(); }
+});
+
+it("정지한 보조 판의 다음 클립 준비는 300ms 뒤 한 번만 예약한다", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const pair = new FakePair();
+  pair.readyState = 2;
+  videoRef = { current: pair };
+  const layout = buildLayout(["a", "b"], { ...emptyEditDoc(), clips: ["a", "b"].map(cut => ({
+    cut, gen: cut, track: 1, dur: 2, kind: "video" as const,
+  })) });
+  const registerPaint = () => () => {};
+  const now = () => time;
+  function Auxiliary() {
+    useEditFollow({ videoRef, layout, sourceOf, now, playing: false, rate: 1, registerPaint });
+    return null;
+  }
+  try {
+    act(() => root.render(<Auxiliary />));
+    frame();
+    vi.advanceTimersByTime(299);
+    expect(frames).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    frame(300);
+    expect(pair.back.url).toBe("/v/b");
+    expect(frames).toHaveLength(0);
+  } finally { vi.useRealTimers(); }
+});

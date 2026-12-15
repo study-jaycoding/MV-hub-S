@@ -990,7 +990,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     const viewBefore = glide?.fromView && glide.toView ? mixView(glide.fromView, glide.toView, gone) : lastShownRef.current;
     seenRef.current = now;
     lastShownRef.current = shown;
-    if (glide) { cancelAnimationFrame(glide.raf); glide.anims.forEach((a) => a.cancel()); glideRef.current = null; }
+    if (glide) { cancelAnimationFrame(glide.raf); glide.anims.forEach((a) => a.cancel()); glideRef.current = null; gpuRef.current?.requestFrame(); }
     const worldEl = el?.querySelector<HTMLElement>(".agv-world");
     const gridEl = el?.querySelector<HTMLElement>(".agv-grid") ?? null; // 점 격자도 판과 같이 미끄러진다(Jay 12-02)
     if (!el || !before || drag || shownLayout !== layout || !canGlide() || !layoutMoved(before, now)) {
@@ -1424,7 +1424,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     if (!gpu) return;
     const glide = glideRef.current;
     if (glide) {
-      cancelAnimationFrame(glide.raf); glide.anims.forEach(a => a.cancel()); glideRef.current = null;
+      cancelAnimationFrame(glide.raf); glide.anims.forEach(a => a.cancel()); glideRef.current = null; gpuRef.current?.requestFrame();
       // Keep the displayed camera when taking over an automatic fit.
       if (glide.fromView && lastShownRef.current) setView(lastShownRef.current);
       seenRef.current = layout; gpuRef.current?.paint(layout, new Set(), false);
@@ -1521,7 +1521,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         if (items.length) {
           // 판 밖 = 끌어내기(Jay 11-27 J1) — 끄는 상태를 여기서 비우고 카드는 제자리(고정 안 함). 원본 끌기가 마우스를 가져가 pointerup 이
           //  안 올 수 있다 — 남겨 두면 놓은 뒤 마우스를 움직일 때 카드가 따라온다(마우스 pointerId 는 늘 같다).
-          press.current = null;
+          press.current = null; gpuRef.current?.requestFrame();
           restorePaint(p.paint); // 직접 옮긴 카드·선을 제자리로
           if (p.notes) notesRef.current?.cancelMove(); // 노트는 판 밖으로 나가지 않는다 — 제자리
           setDrag(null);
@@ -1591,7 +1591,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     overlayHeld.current = false;
     const p = press.current;
     if (!p || p.id !== e.pointerId) return;
-    press.current = null;
+    press.current = null; gpuRef.current?.requestFrame();
     if (p.kind === "card") {
       // 자리는 놓는 순간의 마우스로 정한다 — 끄는 상태(drag·groupDrag)는 마지막 이동을 아직 안 그렸을 수 있다. 빠르게 끌면 그 그림보다
       //  놓기가 먼저 와서 덜 간 자리에 고정되거나, 상태가 비어 '누르기'로 처리돼 고정 없이 끄는 자리만 남았다(Jay 11-27). 끌기 여부는 누르기 기록으로.
@@ -1724,7 +1724,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     const p = press.current;
     if (p?.kind === "card" || p?.kind === "anchor" || p?.kind === "notes") restorePaint(p.paint);
     if (p && boxRef.current?.hasPointerCapture?.(p.id)) boxRef.current.releasePointerCapture(p.id);
-    notesRef.current?.cancelMove(); press.current = null; gestureBase.current = null; overlayHeld.current = false;
+    notesRef.current?.cancelMove(); press.current = null; gpuRef.current?.requestFrame(); gestureBase.current = null; overlayHeld.current = false;
     if (!glideRef.current) gpuRef.current?.paint(layout, new Set(), false);
     setDrag(null); setGroupDrag(null); setAnchorDrag(null); setDropOn(null); setAlignDrag(null); setAlignDots(null); setMarquee(null);
   };

@@ -27,6 +27,7 @@ from .restore_generation import require_restore_generation
 __all__ = [
     "MAX_SCENE_CARD_LINKS",
     "list_scene_card_links",
+    "scene_card_revision_payload",
     "sync_scene_card_links",
 ]
 
@@ -50,14 +51,7 @@ def _clean(items: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
     return out
 
 
-def list_scene_card_links(
-    owner_uid: str, scene_id: Optional[str] = None, *, conn=None
-) -> list[dict[str, Any]]:
-    """내 카드 소속. scene_id 를 주면 그 씬만(씬 열 때), 없으면 전부(백필 대조용).
-
-    휴지통에 간 생성물은 제외한다 — 안 그러면 합치기에서 버린 생성물이 카드에 되살아난다.
-    generation 행이 아예 없는 건 남긴다(다른 설치본에서 만든 것일 수 있어 지우면 영영 못 찾음).
-    """
+def _links_query(owner_uid: str, scene_id: str | None):
     sql = (
         "SELECT s.scene_id, s.card_id, s.generation_id, s.removed_at "
         "FROM scene_card_generation s "
@@ -69,6 +63,28 @@ def list_scene_card_links(
         sql += " AND s.scene_id=?"
         args.append(scene_id)
     sql += " ORDER BY s.created_at, s.rowid"
+    return sql, args
+
+
+def scene_card_revision_payload(owner_uid: str, scene_id: str | None, *, conn) -> bytes:
+    sql, args = _links_query(owner_uid, scene_id)
+    # 정렬된 결과를 SQLite 안에서 하나의 JSON으로 만든다. 행별 Python 객체는 변경된 경우만 만든다.
+    payload = conn.execute(
+        "SELECT json_array(?, ?, json_group_array(json_array(scene_id, card_id, generation_id, removed_at))) "
+        f"FROM ({sql})", [owner_uid, scene_id, *args],
+    ).fetchone()[0]
+    return payload.encode("utf-8")
+
+
+def list_scene_card_links(
+    owner_uid: str, scene_id: Optional[str] = None, *, conn=None
+) -> list[dict[str, Any]]:
+    """내 카드 소속. scene_id 를 주면 그 씬만(씬 열 때), 없으면 전부(백필 대조용).
+
+    휴지통에 간 생성물은 제외한다 — 안 그러면 합치기에서 버린 생성물이 카드에 되살아난다.
+    generation 행이 아예 없는 건 남긴다(다른 설치본에서 만든 것일 수 있어 지우면 영영 못 찾음).
+    """
+    sql, args = _links_query(owner_uid, scene_id)
     with (nullcontext(conn) if conn is not None else get_connection()) as conn:
         rows = conn.execute(sql, args).fetchall()
     return [

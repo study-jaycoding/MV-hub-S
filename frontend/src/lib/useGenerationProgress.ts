@@ -1,6 +1,7 @@
 import { signalSceneWriter } from "./sceneWriter";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
+import { boardSocket } from "./mvboard";
 import { api, connectProgress } from "../api";
 import { APP_EVENTS, dispatchAppEvent } from "./appEvents";
 import { postAssetsUpdated } from "./assetBroadcast";
@@ -280,6 +281,7 @@ export function useGenerationProgress({
         reconnectCatchUp = true;
         queueSynced(undefined);
       },
+      boardSocket,
     );
     return () => {
       alive = false;

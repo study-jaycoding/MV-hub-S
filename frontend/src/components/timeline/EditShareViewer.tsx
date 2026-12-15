@@ -25,7 +25,7 @@ export function EditShareViewer({
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const shown = useEditFollow({
-    videoRef, layout: share?.layout ?? EMPTY, pick: piece, sourceOf, now, playing: viewer.playing, rate: viewer.rate,
+    videoRef, layout: share?.layout ?? EMPTY, pick: piece, sourceOf, now, registerPaint: viewer.registerPaint, playing: viewer.playing, rate: viewer.rate,
   });
   const box = shown.clip ? share?.layout.cuts.find((slot) => slot.path === shown.clip!.cut) : null;
   return (

@@ -152,3 +152,37 @@ def test_raise_route_validates_body(api, body):
 def test_raise_path_is_local_and_not_a_library_change():
     assert _proxy.is_local_path("/api/app-windows/raise")
     assert mutation_notify.notification_domains("POST", "/api/app-windows/raise", 200) == ()
+
+
+def test_visible_by_image_no_title_or_minimized_filter():
+    owners = {1: 5, 2: 5, 3: 6, 4: 7}
+    calls = []
+    api = types.SimpleNamespace(
+        WNDENUMPROC=lambda callback: callback,
+        user32=types.SimpleNamespace(
+            EnumWindows=lambda callback, _: all(callback(h, 0) for h in owners),
+            IsWindowVisible=lambda h: h != 3,
+        ),
+        owner=owners.get,
+        image_name=lambda pid: calls.append(pid) or ("Mv Board.EXE" if pid == 5 else "Other.exe"),
+    )
+    assert app_windows.visible_windows_by_exe("MV Board.exe", api) == [(1, 5), (2, 5)]
+    assert calls == [5, 7]
+    assert app_windows.window_still_visible(1, 5, api)
+    owners[1] = 8
+    assert not app_windows.window_still_visible(1, 5, api)
+    assert not app_windows.window_still_visible(3, 6, api)
+    api.image_name = lambda pid: None
+    assert app_windows.visible_windows_by_exe("MV Board.exe", api) is None
+    api.user32.EnumWindows = lambda *_: False
+    assert app_windows.visible_windows_by_exe("MV Board.exe", api) is None
+
+
+def test_failed_image_read_closes_handle():
+    closed = []
+    api = app_windows.Win32.__new__(app_windows.Win32)
+    api.W = ctypes.wintypes
+    api.kernel32 = types.SimpleNamespace(OpenProcess=lambda *_: 17, QueryFullProcessImageNameW=lambda *_: False,
+                                        CloseHandle=closed.append)
+    assert api.image_name(7) is None
+    assert closed == [17]

@@ -668,7 +668,10 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
 
   const stopWaiting = useCallback(() => {
     installAction.current.claude += 1;
-    delete installRequests.current.claude;
+    if (installRequests.current.claude) {
+      delete installRequests.current.claude;
+      setInstalls(old => { const next = { ...old }; delete next.claude; return next; });
+    }
     if (claudeTimer.current !== null) window.clearInterval(claudeTimer.current);
     claudeTimer.current = null;
     setWaiting(false);
@@ -802,6 +805,23 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
     }
   }, [fail]);
 
+  // 계정별로 다시 마운트되기 전에도 이전 계정의 설치·로그인 체인을 이어 가지 않는다.
+  useEffect(() => {
+    for (const engine of ["claude", "codex"] as const) {
+      const request = installRequests.current[engine];
+      if (request && request.account !== linkNamespace) {
+        installAction.current[engine]++;
+        delete installRequests.current[engine];
+        setInstalls(old => { const next = { ...old }; delete next[engine]; return next; });
+      }
+    }
+    if (codexLoginRequest.current && codexLoginRequest.current.account !== linkNamespace) {
+      codexAction.current++;
+      codexLoginRequest.current = null;
+      setCodexLogin(null);
+    }
+  }, [linkNamespace]);
+
   const installPolling = useRef(false);
   const checkConnections = useCallback(async () => {
     if (installPolling.current) return;
@@ -809,7 +829,7 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
     try {
       for (const engine of ["claude", "codex"] as const) {
         const request = installRequests.current[engine];
-        if (!request?.id) continue;
+        if (!request?.id || request.account !== getAccountNamespace()) continue;
         const action = installAction.current[engine];
         const { install } = await agentChatApi.installStatus(engine);
         if (!mounted.current || request !== installRequests.current[engine] || request.account !== getAccountNamespace()) continue;
@@ -825,7 +845,7 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
         }
       }
       const request = codexLoginRequest.current;
-      if (request) {
+      if (request && request.account === getAccountNamespace()) {
         const result = await agentChatApi.codexLoginStatus(request.id);
         if (mounted.current && codexLoginRequest.current === request && request.account === getAccountNamespace() && result.id === request.id) {
           setCodexLogin(result);
@@ -839,9 +859,25 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
     finally { installPolling.current = false; }
   }, [connect, fail, loginCodex, recheck, setCodexEnabled]);
   useEffect(() => {
-    const timer = window.setInterval(() => { void checkConnections(); }, 2000);
-    return () => window.clearInterval(timer);
-  }, [checkConnections]);
+    let timer: number | undefined;
+    const pending = () => [installRequests.current.claude, installRequests.current.codex, codexLoginRequest.current]
+      .some(request => request?.id && request.account === getAccountNamespace());
+    const sync = (event?: Event) => {
+      window.clearInterval(timer);
+      if (document.visibilityState === "hidden" || !pending()) return;
+      if (event) void checkConnections();
+      timer = window.setInterval(() => {
+        if (pending() && document.visibilityState !== "hidden") void checkConnections();
+        else window.clearInterval(timer);
+      }, 2000);
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [checkConnections, installs, codexLogin, linkNamespace]);
 
   useEffect(() => {
     mounted.current = true; // 개발 모드의 두 번 올리기에서도 다시 켠다

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import logging
 import os
@@ -1486,7 +1487,7 @@ async def websocket_endpoint(ws: WebSocket):
         while True:
             got_message = False
             try:
-                await asyncio.wait_for(ws.receive_text(), timeout=_WS_RECV_TIMEOUT_SECONDS)
+                text = await asyncio.wait_for(ws.receive_text(), timeout=_WS_RECV_TIMEOUT_SECONDS)
                 got_message = True
             except asyncio.TimeoutError:
                 pass
@@ -1535,6 +1536,13 @@ async def websocket_endpoint(ws: WebSocket):
                     if stamp2 is not auth_svc.SECRET_UNAVAILABLE and stamp2 != pcat2:
                         await ws.close(code=1008, reason=_WS_REASON_AUTH_REQUIRED)
                         return
+            if got_message and isinstance(text, str) and len(text) <= 256 and text.lstrip().startswith("{"):
+                try:
+                    message = json.loads(text)
+                except ValueError:
+                    continue
+                if message.get("type") == "mvboard_watch" and isinstance(message.get("enabled"), bool):
+                    manager.watch_board(ws, message["enabled"])
     except WebSocketDisconnect:
         pass
     except Exception:

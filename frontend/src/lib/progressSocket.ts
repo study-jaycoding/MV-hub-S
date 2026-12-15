@@ -30,6 +30,7 @@ export function progressReconnectDelayMs(
 export function connectProgress(
   onMessage: (m: import("../types").ProgressMessage) => void,
   onReconnect?: () => void,
+  board?: typeof import("./mvboard").boardSocket,
 ): () => void {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   let ws: WebSocket | null = null;
@@ -43,8 +44,10 @@ export function connectProgress(
   let connectedToken: string | null = null;
   const connect = () => {
     connectedToken = getAuthToken();
-    ws = new WebSocket(`${proto}://${location.host}/ws`);
+    const current = ws = new WebSocket(`${proto}://${location.host}/ws`);
     ws.onopen = () => {
+      if (closed || ws !== current) return;
+      board?.open(current);
       signalSceneWriter();
       openedAt = performance.now(); // 단조 시계 — 시스템 시각 점프가 1013 수 ms 거부를 "안정 연결"로 오판하지 않게
       // 최초 연결은 App의 초기 reload와 겹치므로 보정 조회가 필요 없다. 실제로 한 번 연결된 뒤
@@ -55,6 +58,10 @@ export function connectProgress(
     ws.onmessage = (ev) => {
       try {
         const message = JSON.parse(ev.data) as import("../types").ProgressMessage;
+        if (message.type === "mvboard_running_changed") {
+          if (!closed && connectedToken === getAuthToken()) board?.change(current, message);
+          return;
+        }
         if (message.type === "mcp_screen_action") {
           if (connectedToken === getAuthToken() && typeof message.receiver_id === "string" && typeof message.action_id === "string") {
             dispatchAppEvent(APP_EVENTS.mcpScreenAction, { receiver_id: message.receiver_id, action_id: message.action_id });
@@ -93,6 +100,7 @@ export function connectProgress(
       }
     };
     ws.onclose = (ev) => {
+      board?.close(current);
       if (ping) clearInterval(ping);
       if (closed) return;
       sceneWriterSuspended();
@@ -142,6 +150,7 @@ export function connectProgress(
     closed = true;
     if (ping) clearInterval(ping);
     if (retry) clearTimeout(retry);
+    if (ws) board?.close(ws);
     ws?.close();
   };
 }

@@ -6,6 +6,8 @@ owner 는 항상 서버가 actor_id 로 결정한다(클라는 owner 를 보내�
 
 from __future__ import annotations
 
+import hashlib
+import json
 from contextlib import contextmanager
 from typing import Optional
 
@@ -255,8 +257,15 @@ def list_scene_card_links(request: Request, scene_id: str = ""):
     with _account_scope(request):
         with get_connection() as conn:
             conn.execute('BEGIN')
-            return {"items": repo.list_scene_card_links(actor_id(request), scene_id or None, conn=conn),
-                    "restore_generation": database_generation(conn)}
+            owner = actor_id(request)
+            digest = hashlib.sha256(repo.scene_card_revision_payload(owner, scene_id or None, conn=conn))
+            generation = database_generation(conn)
+            digest.update(json.dumps(generation).encode("utf-8"))
+            revision = digest.hexdigest()
+            meta = {"revision": revision, "restore_generation": generation}
+            if request.headers.get("X-MVHub-Card-Revision") == revision:
+                return {**meta, "unchanged": True}
+            return {**meta, "items": repo.list_scene_card_links(owner, scene_id or None, conn=conn)}
 
 
 @router.put("/cards")

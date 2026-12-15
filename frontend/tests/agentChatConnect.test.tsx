@@ -6,6 +6,7 @@ import { SCREEN_CONSENT } from "../src/lib/useMcpScreenActions";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAgentChat } from "../src/lib/useAgentChat";
 import { AgentPanel } from "../src/components/agent-chat/AgentPanel";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 
@@ -601,4 +602,41 @@ describe("MV Agent 칸 — Claude 연결 안내", () => {
     expect(host.querySelector(".cn")).toBeNull();
     expect(calls.some((c) => c.path === "/claude")).toBe(false);
   });
+});
+
+it("설치 요청이 있어야만 2초 확인을 예약하고 두 엔진과 수동·숨김 확인을 처리한다", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const intervals = vi.spyOn(window, "setInterval");
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  let chat!: ReturnType<typeof useAgentChat>;
+  function Probe() { chat = useAgentChat({}); return null; }
+  route = ({ path, method }) => {
+    if (path === "/session") return session("missing");
+    if (path === "/codex/disable") return json({ engines: [claudeEngine("missing"), CODEX] });
+    if (path.endsWith("/install")) {
+      const install = { id: path, state: "running", at: 1, reason: null };
+      return json(method === "POST" ? install : { install });
+    }
+    return status("missing");
+  };
+  const checks = () => calls.filter(c => c.method === "GET" && c.path.endsWith("/install"));
+  try {
+    await act(async () => { root.render(<Probe />); });
+    expect(intervals.mock.calls.filter(([, delay]) => delay === 2000)).toHaveLength(0);
+    await act(async () => { await Promise.all([chat.connect.installEngine("codex"), chat.connect.installEngine("claude")]); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(checks()).toHaveLength(2);
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(checks()).toHaveLength(2);
+    await act(async () => { await chat.codex.recheck(); });
+    expect(checks()).toHaveLength(4);
+    visibility.mockReturnValue("visible");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(checks()).toHaveLength(6);
+    await act(async () => { chat.connect.stopWaiting(); await chat.codex.setEnabled(false); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(checks()).toHaveLength(6);
+  } finally { intervals.mockRestore(); visibility.mockRestore(); }
 });

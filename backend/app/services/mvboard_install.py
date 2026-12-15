@@ -66,7 +66,7 @@ def running_exes():
 
 
 def board_process_running(exe_name):
-    """Board 탭용 가벼운 확인: 이름이 exe_name 인 프로세스가 있는가(폴더 무관). 모르면 None.
+    """Board 자동 업데이트 직전 확인: 이름이 exe_name 인 프로세스가 있는가(폴더 무관). 모르면 None.
 
     PowerShell·NAS·파일 없이 Toolhelp 스냅샷만 본다(resolve_bridge._resolve_process_running 과 같은 방식).
     경로까지 보는 확인(다시 열기 필요 판정)은 running_exes 가 full 조회에서 맡는다.
@@ -181,7 +181,7 @@ def source_status():
     return result
 
 
-def status(scope="full"):
+def status(scope="full", indicator=False):
     if scope == "source":
         return source_status()
     module = core()
@@ -200,7 +200,10 @@ def status(scope="full"):
         if ver:
             result["local"] = {"version": ver, "previous_version": None, "damaged": True}
     if scope == "local":
-        if result["state"] == "installed":
+        if indicator:
+            windows = app_windows.visible_windows_by_exe(module.EXE_NAME)
+            result["window_visible"] = None if windows is None else bool(windows)
+        elif result["state"] == "installed":
             result["running"] = board_process_running(module.EXE_NAME)
         return result
     active = module.installation_active(folder)
@@ -268,9 +271,12 @@ def bring_board_forward(exe_name):
         log.warning("MV Board 창을 앞으로 올리지 못했습니다", exc_info=True)
         return
 
+    def visible_pids():
+        return {pid for _, pid in app_windows.visible_windows_by_exe(exe_name, api) or []}
+
     def run():
         try:
-            log.info("MV Board 창 앞으로: %s", app_windows.bring_forward("MV Board", lambda: process_ids(exe_name) or set(), clicked, api=api))
+            log.info("MV Board 창 앞으로: %s", app_windows.bring_forward("MV Board", visible_pids, clicked, api=api))
         except Exception:  # 앞으로 올리기 실패는 실행 결과와 무관
             log.warning("MV Board 창을 앞으로 올리지 못했습니다", exc_info=True)
 

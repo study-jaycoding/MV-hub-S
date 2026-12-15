@@ -876,3 +876,26 @@ def test_progress_cleanup_retries_and_done_is_ignored_by_other_hub(board, monkey
         monkeypatch.setattr(service, "_process_alive", lambda pid: pid == owner_pid)
     assert service.status()["state"] == "up_to_date"
     assert not board.core.installation_active(board.home)
+
+
+def test_indicator_never_takes_process_snapshot(board, monkeypatch):
+    monkeypatch.setattr(service, "process_ids", lambda *_: pytest.fail("Toolhelp"))
+    monkeypatch.setattr(service.app_windows, "visible_windows_by_exe", lambda _: [])
+    assert service.status("local", indicator=True)["window_visible"] is False
+    installed(board)
+    for windows, expected in ((None, None), ([(1, 2)], True), ([], False)):
+        monkeypatch.setattr(service.app_windows, "visible_windows_by_exe", lambda _: windows)
+        status = service.status("local", indicator=True)
+        assert status["window_visible"] is expected and status["running"] is None
+
+
+def test_front_uses_window_owners(monkeypatch):
+    from types import SimpleNamespace
+    seen = []
+    monkeypatch.setattr(service, "process_ids", lambda *_: pytest.fail("Toolhelp"))
+    monkeypatch.setattr(service.app_windows, "Win32", lambda: SimpleNamespace(foreground=lambda: 99))
+    monkeypatch.setattr(service.app_windows, "visible_windows_by_exe", lambda *_: [(10, 20)])
+    monkeypatch.setattr(service.app_windows, "bring_forward", lambda title, pids, clicked, api: seen.append((pids(), clicked)))
+    monkeypatch.setattr(service.threading, "Thread", lambda target, **kw: SimpleNamespace(start=target))
+    service.bring_board_forward("MV Board.exe")
+    assert seen == [({20}, 99)]

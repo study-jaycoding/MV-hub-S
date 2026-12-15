@@ -79,8 +79,15 @@ export function TopBar({
   onToggleAgent,
 }: Props) {
   const t = useT();
-  const { status: boardStatus } = useMvboardStatus("local");
+  const { status: boardStatus, seen: boardSeen } = useMvboardStatus("local");
   const [boardOpening, setBoardOpening] = useState(false); // 누른 뒤 열릴 때까지 다시 누르지 않게 · 그동안 탭은 미리 하늘색(Jay 12-11)
+  const [waitingSince, setWaitingSince] = useState<number | null>(null);
+  useEffect(() => {
+    if (waitingSince === null) return;
+    if (waitingSince !== boardSeen) { setWaitingSince(null); return; }
+    const timeout = window.setTimeout(() => setWaitingSince(null), 5000);
+    return () => window.clearTimeout(timeout);
+  }, [waitingSince, boardSeen]);
   const [boardUpdating, setBoardUpdating] = useState<string | null>(null); // 새 판으로 바꾸는 중이면 그 판
   // 제공자 신원 — CLI account status 이메일에서 잡힌 표시이름(계정 메뉴 표시용).
   const [provider, setProvider] = useState<ProviderIdentity | null>(null);
@@ -132,13 +139,17 @@ export function TopBar({
         >
           {t("캔버스")}
         </button>
-        {boardStatus?.local && !boardStatus.local.damaged && <button className={boardStatus.running || boardOpening ? "board-running" : ""}
+        {boardStatus?.local && !boardStatus.local.damaged && <button className={boardStatus.window_visible || boardOpening || waitingSince === boardSeen ? "board-running" : ""}
           title={boardUpdating ? `MV Board ${boardUpdating} 으로 바꾸는 중 — 끝나면 바로 열립니다`
-            : boardStatus.running ? "MV Board 실행 중 — 따로 창 열기" : "MV Board — 따로 창 열기"} onClick={() => {
+            : boardStatus.window_visible ? "MV Board 실행 중 — 따로 창 열기" : "MV Board — 따로 창 열기"} onClick={() => {
           if (boardOpening) return;
+          setWaitingSince(null);
           setBoardOpening(true);
           void launchLatest(boardStatus, setBoardUpdating)
-            .then(result => { if (result === "kept") dispatchAppEvent(APP_EVENTS.flash, "새 판으로 바꾸지 못해 지금 판으로 열었습니다. 설정에서 설치 상태를 확인해 주세요"); })
+            .then(result => {
+              if (!boardStatus.window_visible) setWaitingSince(boardSeen);
+              if (result === "kept") dispatchAppEvent(APP_EVENTS.flash, "새 판으로 바꾸지 못해 지금 판으로 열었습니다. 설정에서 설치 상태를 확인해 주세요");
+            })
             .catch(() => dispatchAppEvent(APP_EVENTS.flash, "MV Board를 열지 못했습니다. 설정에서 설치 상태를 확인해 주세요"))
             .finally(() => setBoardOpening(false));
         }}>{t(boardUpdating ? "보드 업데이트 중" : "보드")}</button>}

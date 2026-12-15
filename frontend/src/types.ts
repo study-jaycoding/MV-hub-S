@@ -666,9 +666,12 @@ export interface PreviewTarget {
 
 // WebSocket 진행률 메시지
 export interface ProgressMessage {
+  running?: boolean;
+  seq?: number;
   receiver_id?: string;
   action_id?: string;
   type:
+    | "mvboard_running_changed"
     | "mcp_screen_action"
     | "scene_writer_want"
     | "scene_writer_changed"

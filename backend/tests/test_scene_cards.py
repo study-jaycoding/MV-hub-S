@@ -44,6 +44,52 @@ class SceneCardLinkTests(unittest.TestCase):
             for i in repo.list_scene_card_links(owner, scene)
         ]
 
+    def _read(self, revision="", scene=""):
+        from unittest.mock import patch
+        from starlette.requests import Request
+        from app.routers import scenes
+        headers = [(b"x-mvhub-card-revision", revision.encode())] if revision else []
+        with patch.object(scenes, "actor_id", return_value="u1"):
+            return scenes.list_scene_card_links(Request({"type": "http", "headers": headers}), scene)
+
+    def test_revision_tracks_visible_rows_and_restore(self):
+        gen = restore_generation()
+        link = _link("s", "c", "g")
+        repo.sync_scene_card_links("u1", [link], [], restore_generation=gen)
+        first = self._read()
+        self.assertEqual(first["items"], [{**link, "removed_at": None}])
+        token = first["revision"]
+        self.assertEqual(self._read(token), {"unchanged": True, "revision": token, "restore_generation": gen})
+        self.assertIn("items", self._read(token, "s"))
+        repo.sync_scene_card_links("u1", [], [link], restore_generation=gen)
+        removed = self._read(token)
+        self.assertTrue(removed["items"][0]["removed_at"])
+        repo.sync_scene_card_links("u1", [], [], explicit=[link], restore_generation=gen)
+        self.assertEqual(self._read(removed["revision"]), first)
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO worker(id, name) VALUES('me','me')")
+            conn.execute("INSERT INTO generation(id, worker_id, prompt, deleted_at) VALUES('g','me','p',datetime('now'))")
+            trash = self._read(token)
+            self.assertEqual(trash["items"], [])
+            conn.execute("UPDATE generation SET deleted_at=NULL WHERE id='g'")
+            self.assertEqual(self._read(trash["revision"]), first)
+            conn.execute("UPDATE app_setting SET value='next' WHERE key='share_db_generation'")
+            self.assertEqual(self._read(token)["items"], first["items"])
+
+    def test_revision_and_items_use_one_snapshot(self):
+        from unittest.mock import patch
+        original = repo.list_scene_card_links
+        def concurrent_write(*args, conn, **kwargs):
+            self.assertTrue(conn.in_transaction)
+            with db.get_connection() as other:
+                other.execute("INSERT INTO scene_card_generation(owner_uid,scene_id,card_id,generation_id) "
+                              "VALUES('u1','s','c','g')")
+            return original(*args, conn=conn, **kwargs)
+        with patch.object(repo, "list_scene_card_links", concurrent_write):
+            before = self._read()
+        self.assertEqual(before["items"], [])
+        self.assertEqual(self._read(before["revision"])["items"][0]["generation_id"], "g")
+
     def test_add_is_idempotent(self):
         """백필은 여러 번 돌 수 있다(앱을 여러 번 켜거나 재시도). 몇 번을 보내도 한 줄이어야 한다."""
         rows = [_link("s1", "c1", "g1"), _link("s1", "c1", "g2")]

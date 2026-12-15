@@ -577,3 +577,22 @@ def test_input_queue_rejects_changed_source_before_attaching(monkeypatch):
         with native._input_queue(api, (1, 2, 3)):
             pytest.fail("changed source must not enter the drag")
     assert calls == []
+
+
+def test_supervisor_sleeps_until_ready_then_waits_for_pipe_or_poll(workers, monkeypatch):
+    waits = []
+    original = workers.manager.wake.wait
+    def observed(timeout):
+        waits.append(timeout)
+        return original(timeout)
+    monkeypatch.setattr(workers.manager.wake, "wait", observed)
+    monkeypatch.setattr(native, "READY_SECONDS", 2)
+    launch_ready(workers, "time.sleep(.08)\n" + _SUCCESS)
+    wait_until(lambda: 1.0 in waits)
+    assert waits[0] > 1 and waits[-1] == 1.0
+    count = len(waits)
+    time.sleep(.08)
+    assert len(waits) == count
+    workers.children[0].kill()
+    wait_until(lambda: len(workers.children) >= 2 and native.ready())
+    assert drag()
