@@ -161,7 +161,7 @@ from .services.remote_realtime import RemoteRealtimeBridge, relay_event
 from .services.resolve_selection_monitor import selection_monitor as resolve_selection_monitor
 from .services.syncer import periodic_sync
 from .usecases.gen_requests import shutdown_request_estimates
-from .ws import manager
+from .ws import TEAM_EVENTS, manager
 
 _runtime_log = logging.getLogger("mvhub.runtime")
 _SLOW_REQUEST_MS = float(os.environ.get("CONTENT_HUB_SLOW_REQUEST_MS", "1000"))
@@ -194,8 +194,9 @@ def _remote_realtime_config() -> tuple[str, str] | None:
 
 
 remote_realtime_bridge = RemoteRealtimeBridge(
-    _remote_realtime_config,
+    lambda: _remote_realtime_config(),
     lambda event: relay_event(event, manager),
+    on_team_status=lambda ready: manager.team_watch_status(ready),
 )
 
 
@@ -1039,6 +1040,12 @@ async def mutation_notify(request: Request, call_next):
             await manager.broadcast({'type': 'scene_writer_changed'})
         if not AUTH_ENABLED and response.headers.get('X-MVHub-Scene-Writer-Want') == '1':
             await manager.broadcast({'type': 'scene_writer_want'})
+        if not AUTH_ENABLED and getattr(request.state, "remote_config_changed", False):
+            await remote_realtime_bridge.invalidate()
+        if AUTH_ENABLED and 200 <= response.status_code < 300:
+            for event in TEAM_EVENTS:
+                if event in getattr(request.state, "team_changes", ()):
+                    manager.notify_domain(event)
         domains = without_unchanged_library(
             notification_domains(request.method, path, response.status_code),
             bool(getattr(request.state, "library_unchanged", False)),
@@ -1541,6 +1548,9 @@ async def websocket_endpoint(ws: WebSocket):
                     message = json.loads(text)
                 except ValueError:
                     continue
+                if message.get("type") == "team_watch" and type(message.get("version")) is int and message["version"] == 1:
+                    ready = AUTH_ENABLED or await remote_realtime_bridge.team_ready()
+                    await manager.team_watch_status(ready, ws)
                 if message.get("type") == "mvboard_watch" and isinstance(message.get("enabled"), bool):
                     manager.watch_board(ws, message["enabled"])
     except WebSocketDisconnect:

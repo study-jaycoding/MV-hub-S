@@ -23,7 +23,7 @@ def inspect_state(load_actor, target):
         return {**commands.public_state(gen), "db_generation": commands.database_generation(conn)}
 
 
-def execute(load_actor, command, publication=None):
+def execute(load_actor, command, publication=None, *, changes=None):
     digest = commands.request_hash(command)
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -55,6 +55,7 @@ def execute(load_actor, command, publication=None):
         if gen.get("deleted_at") or gen["status"] != "done":
             raise ShareCommandError("generation_not_ready")
         skipped_deleted: list[str] = []
+        accepted = set()
         try:
             import_result = None
             if publication is None:
@@ -70,16 +71,23 @@ def execute(load_actor, command, publication=None):
                 with share_repo.collect_skipped_deleted() as skipped_deleted:
                     import_result = share_repo._import_bundle_item(
                         conn, copy.deepcopy(command["parameters"]["item"]), worker_id, shared_by,
-                        actor.final_actor, author_uids, validate_target=validate_target)
+                        actor.final_actor, author_uids, validate_target=validate_target, changes=accepted)
                 if import_result in {"blocked", "skipped"}:
                     raise ShareCommandError("publish_blocked")
         except (FinalGenerationUnpublishError, GenerationHoldStateError, ShareProjectRequired) as exc:
             raise ShareCommandError(str(exc)) from exc
         result = commands.public_state(commands.state(conn, gen["id"]))
+        if publication is None and (gen["shared"] or result["shared"]) and any(
+            gen[key] != result[key] for key in ("shared", "is_final", "is_held", "final_by")
+        ):
+            accepted.add("team_changed")
         if import_result is not None:
             result["import_result"] = import_result
         if skipped_deleted:  # 영수증에 '삭제로 건너뜀'(C2) — 재전송도 같은 영수증을 돌려받는다
             result["skipped_deleted"] = skipped_deleted
         result.update(operation_id=command["operation_id"], request_hash=digest, result_code="ok", state="completed")
         commands.complete(conn, actor.actor_id, command, digest, result)
-        return {"protocol": "share-command-v1", "receipt": result, "current": commands.public_state(commands.state(conn, gen["id"])), "replayed": False}
+        response = {"protocol": "share-command-v1", "receipt": result, "current": commands.public_state(commands.state(conn, gen["id"])), "replayed": False}
+    if changes is not None:
+        changes.update(accepted)
+    return response

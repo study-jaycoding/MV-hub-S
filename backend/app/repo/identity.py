@@ -983,7 +983,7 @@ def migrate_all_acct_to_creator_uid() -> int:
     return total
 
 
-def record_account_status(email: str, status: dict[str, Any]) -> bool:
+def record_account_status(email: str, status: dict[str, Any], *, notes=None) -> bool:
     """push 에이전트가 함께 보고한 그 계정의 힉스필드 상태(크레딧·워크스페이스)를 보관.
     원본 JSON은 계정 메뉴 하위호환용으로 보존하고, 팀 워크스페이스는 registry/member 테이블에
     정규화해 프로젝트 멤버 후보와 마지막 접근 확인 시각의 근거로 사용한다.
@@ -1116,6 +1116,8 @@ def record_account_status(email: str, status: dict[str, Any]) -> bool:
             # 놓친 편입을 다음 보고가 자가치유한다. PM 의 수동 제외(✕)는 leaf 규칙이 존중한다.
             if creator_uid:
                 added += enroll_uid_into_workspace_projects(conn, workspace_id, creator_uid) or 0
+        if notes is not None and added:
+            notes["member_added"] = True
         return added > 0 or _visible(conn) != before
 
 

@@ -53,7 +53,7 @@ from ._telemetry import schedule_telemetry_drain
 from ..services.agent_signals import agent_signals
 from ..services.mcp_ingest import mcp_item_to_cli
 from ..services.request_guards import is_loopback_request
-from ..ws import manager
+from ..ws import manager, team_changes
 
 # agent_push.py — 저장소 최상단(content-hub-server/). 팀원이 허브에서 받아 자기 PC에서 실행.
 _AGENT_PATH = BACKEND_DIR.parent / "agent_push.py"
@@ -307,7 +307,7 @@ def _ingest_core(acc, jobs, creator_uid, account_status, workspace=None, notes: 
         if pname:
             repo.set_creator_name(my_uid, pname)
     if account_status:
-        changed = repo.record_account_status(acc["email"], account_status)
+        changed = repo.record_account_status(acc["email"], account_status, notes=notes)
         if notes is not None:
             notes["status_changed"] = bool(changed)
 
@@ -362,6 +362,8 @@ def _ingest_in_scope(body: IngestIn, request: Request, background_tasks: Backgro
         workspace=body.workspace.model_dump(),
         notes=notes,
     )
+    if notes.get("member_added"):
+        team_changes(request).add("team_changed")
     history_gap_email = None
     # 에이전트는 최신 목록의 차집합만 보내므로 len(body.jobs)가 아니라 차집합 전 원본 수로
     # 100-window 포화를 판정한다. 옛 에이전트는 필드가 없어 전량 100건을 보낼 때만 감지된다.
@@ -459,6 +461,8 @@ def ingest_account_report(body: AccountReportIn, request: Request, background_ta
         body.account_status,
         notes=notes,
     )
+    if notes.get("member_added"):
+        team_changes(request).add("team_changed")
     if not notes.get("identity_changed") and notes.get("status_changed") is False:
         # 똑같은 보고 — 처리는 했지만 화면에 바뀐 것이 없다. 보고마다 그 계정 창이 목록 전체를 다시 받던 신호를
         # 뺀다(2026-11-07 2-4, 크레딧은 거래가 들어오면 credits_changed 가 따로 간다).
@@ -493,12 +497,16 @@ def ingest_mcp(body: IngestMcpIn, request: Request):
     이 엔드포인트로 POST. mcp_item_to_cli 로 CLI 형태 변환 후 push 와 동일 코어로 처리."""
     jobs = _mcp_backfill_jobs(body.items, body.workspace.model_dump())
     with active_account.pinned_account_scope():  # /ingest 와 같은 이유로 신원 확인부터 노트 합치기까지 한 계정
+        notes = {}
         out = _ingest_core(
             _agent_write_acc(request),
             jobs,
             None,
             body.account_status,
+            notes=notes,
         )
+        if notes.get("member_added"):
+            team_changes(request).add("team_changed")
     # 팀 매니징: 백필도 일반 ingest 와 동일하게 dirty 텔레메트리를 flush 한다. MCP 백필은 페이지를
     # 여러 번 POST 하고 '마지막 페이지' 신호가 없어, 매 페이지 drain 해야 백필만 한 사용자도 대시보드가
     # 밀리지 않는다. 예약은 즉시 반환하고, 실패분은 큐에 남아 재시도한다.

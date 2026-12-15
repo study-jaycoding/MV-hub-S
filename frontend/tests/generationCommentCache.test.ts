@@ -38,3 +38,47 @@ describe("generation comment cache account boundary", () => {
     expect(api.genCommentsCached("same-gen")).toBeUndefined();
   });
 });
+
+it("discards a pending thread before caching it or updating the panel in another account", async () => {
+  vi.stubGlobal("sessionStorage", memoryStorage());
+  vi.stubGlobal("localStorage", memoryStorage());
+  setAccountScope("first@example.test");
+  let done!: (response: unknown) => void;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise(resolve => { done = resolve; })));
+  const old = api.genComments("pending");
+  setAccountScope("second@example.test");
+  done({ ok: true, json: async () => [{ text: "stale" }] });
+  await expect(old).rejects.toThrow();
+  expect(api.genCommentsCached("pending")).toBeUndefined();
+  setAccountScope("first@example.test");
+  expect(api.genCommentsCached("pending")).toBeUndefined();
+});
+
+it("stops before chunk two on a server/epoch round trip", async () => {
+  const { configureOperationContext } = await import("../src/app/operationContext");
+  const scope = (key: string) => configureOperationContext({ key, ready: true, serverOrigin: key, authority: "team" });
+  scope("a");
+  const fetch = vi.fn(async () => {
+    scope("b"); scope("a");
+    return { ok: true, json: async () => ({}) };
+  });
+  vi.stubGlobal("fetch", fetch);
+  await expect(api.commentCounts(Array.from({ length: 501 }, (_, i) => String(i)))).rejects.toThrow();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("shares stats and queues a single read after a change during a request", async () => {
+  let done!: (response: unknown) => void;
+  const fetch = vi.fn().mockImplementationOnce(() => new Promise(resolve => { done = resolve; }))
+    .mockResolvedValue({ ok: true, json: async () => ({ unread_count: 2 }) });
+  vi.stubGlobal("fetch", fetch);
+  const old = api.generationStats().catch(() => null);
+  api.invalidateGenerationStats();
+  const next = [api.generationStats(), api.generationStats()];
+  expect(fetch).toHaveBeenCalledTimes(1);
+  done({ ok: true, json: async () => ({ unread_count: 1 }) });
+  expect(await old).toBeNull();
+  expect((await Promise.all(next)).map(s => s.unread_count)).toEqual([2, 2]);
+  expect((await api.generationStats()).unread_count).toBe(2);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

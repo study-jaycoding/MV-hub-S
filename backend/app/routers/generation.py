@@ -24,6 +24,7 @@ from . import _proxy, _telemetry
 from ._delivery import delivery_notice, require_hub_delivery
 from ..services.async_tools import to_thread_non_abandon
 from .. import active_account, rbac, repo
+from ..ws import team_changes
 from ..repo import comment_drawings
 from ..repo.asset_sync import UndeliverableMove
 from ..config import AUTH_ENABLED, DEFAULT_WORKER_ID, MEDIA_PRESERVATION_ENABLED
@@ -583,7 +584,12 @@ def _set_meta(gen_id, request, apply, *, mirror_suffix: str | None = None, mirro
                 if e.status_code != 404:
                     raise
         apply(local_id)
-        return repo.get_generation(local_id)
+        updated = repo.get_generation(local_id)
+        if mirror_suffix and updated and updated.get("shared") and any(
+            gen.get(key) != updated.get(key) for key in ("comment", "is_source", "source_name")
+        ):
+            team_changes(request).add("team_changed")
+        return updated
 
 
 @router.put("/generations/{gen_id}/tags", response_model=GenerationOut)
@@ -747,6 +753,8 @@ def set_generation_workspace_batch(body: GenerationWorkspaceBatchIn, request: Re
                 updates.append(
                     {"requested_id": str(row["requested_id"]), "generation": generation}
                 )
+        if any(row.get("shared") for row in result["changed"]):
+            team_changes(request).add("team_changed")
         if super_claims:
             foreign_changed = [
                 str(row["requested_id"])
@@ -1268,7 +1276,7 @@ def add_gen_comment(gen_id: str, body: GenCommentAddIn, request: Request):
         # 값을 더는 신뢰하지 않는다). AUTH off 면 actor_id 가 'me' 로 떨어져 기존 단독 동작 유지.
         try:
             cid = repo.add_generation_comment(
-                gen_id, actor_id(request), text, body.parent_id, body.muted
+                gen_id, actor_id(request), text, body.parent_id, body.muted, changes=team_changes(request)
             )
             from ..services.slack_notify import notifier
             notifier.kick()
@@ -1349,6 +1357,8 @@ def add_gen_comment_v2(gen_id: str, body: GenCommentV2In, request: Request):
         result = _create_v2(gen_id=gen_id, gen_key=gen_id, body=body, drawings=drawings, request=request,
                             private=False)
         from ..services.slack_notify import notifier
+        if result["result"] == "created" and repo.comment_gen_shared(body.id):
+            team_changes(request).add("team_comments_changed")
         notifier.kick()  # 옛 길(POST /comments)과 같이 저장 때 Slack 알림을 깨운다
         return result
 
@@ -1377,7 +1387,8 @@ def edit_gen_comment(comment_id: str, body: GenCommentEditIn, request: Request):
                 "PUT", f"/api/generation-comments/{comment_id}", body=body.model_dump()
             )
         try:
-            repo.edit_generation_comment(comment_id, actor_id(request), text)
+            if repo.edit_generation_comment(comment_id, actor_id(request), text):
+                team_changes(request).add("team_comments_changed")
         except PermissionError as e:
             raise HTTPException(status_code=403, detail=str(e))
         except ValueError as e:
@@ -1398,7 +1409,8 @@ def delete_gen_comment(comment_id: str, request: Request):
         if not _comment_local(comment_id):
             return _proxy.proxy_json("DELETE", f"/api/generation-comments/{comment_id}")
         try:
-            repo.delete_generation_comment(comment_id, actor_id(request))
+            if repo.delete_generation_comment(comment_id, actor_id(request)):
+                team_changes(request).add("team_comments_changed")
         except PermissionError as e:
             raise HTTPException(status_code=403, detail=str(e))
         except comment_strokes.StructureError as e:  # 삭제 기록 표를 믿을 수 없으면 지우기 전에 거절(C2)

@@ -46,7 +46,19 @@ _WS_CLOSE_TIMEOUT_SECONDS = 0.5
 # (reload 신호는 병합되므로 여기까지 차는 건 progress 폭주 + 수신 불능 조합뿐).
 _WS_QUEUE_MAX = 64
 # 큐 안에서 병합해도 되는 멱등 reload 신호. 데이터가 실리는 progress·gap_warning 은 병합 금지.
-_MERGEABLE_RELOAD_TYPES = frozenset({"synced", "assets_changed", "manage_changed"})
+TEAM_EVENTS = ("team_changed", "team_comments_changed")
+_MERGEABLE_RELOAD_TYPES = frozenset({"synced", "assets_changed", "manage_changed", *TEAM_EVENTS})
+
+
+def team_changes(request) -> set[str]:
+    """처리 코드가 확인한 변경만 요청에 모은다. 발송은 성공 응답 뒤 인증 서버에서만."""
+    state = getattr(request, "state", None)
+    if state is None:
+        return set()
+    if not hasattr(state, "team_changes"):
+        state.team_changes = set()
+    return state.team_changes
+
 
 _log = logging.getLogger("mvhub.websocket")
 
@@ -58,6 +70,8 @@ def _merge_reload_messages(first: dict[str, Any], second: dict[str, Any]) -> dic
     projects 없음=전체 프로젝트 갱신으로 읽으므로, 빠진 필드는 항상 안전한 상위집합이 된다.
     """
     merged: dict[str, Any] = {"type": first["type"]}
+    if first["type"] in TEAM_EVENTS:
+        return merged
     # ★빈 배열은 합집합의 항등원이 아니라 '전체'다(프론트 계약: origins 없음/빈배열=자기 알림
     # 생략 불가, projects 없음/빈배열=전체 프로젝트 갱신) — 한쪽이 비었거나 없으면 필드를
     # 생략해 '전체'로 승격한다. 그러지 않으면 전체 갱신 신호가 부분 갱신으로 축소돼 누락된다.
@@ -77,10 +91,11 @@ def _merge_reload_messages(first: dict[str, Any], second: dict[str, Any]) -> dic
 class _Client:
     """연결 하나의 전송 상태 — 소켓·스코프·대기 큐·단일 sender 태스크."""
 
-    __slots__ = ("ws", "account_uid", "queue", "wakeup", "sender", "in_flight", "board_listener")
+    __slots__ = ("ws", "account_uid", "queue", "wakeup", "sender", "in_flight", "board_listener", "team_watching")
 
     def __init__(self, ws: WebSocket, account_uid: Optional[str]) -> None:
         self.board_listener = None
+        self.team_watching = False
         self.ws = ws
         self.account_uid = account_uid
         self.queue: deque[dict[str, Any]] = deque()
@@ -187,6 +202,11 @@ class ConnectionManager:
             client.board_listener = None
             client.queue = deque(m for m in client.queue if m.get("type") != "mvboard_running_changed")
 
+    async def team_watch_status(self, ready: bool, ws: WebSocket | None = None) -> None:
+        """첫 응답은 해당 창에만, 이후 상태 전환은 구독 중인 창에만 보낸다."""
+        message = {"type": "team_watch_status", "version": 1, "ready": ready}
+        await self._deliver(message, scope_all=True, team_socket=ws)
+
     def watch_board(self, ws: WebSocket, enabled: bool) -> None:
         # 이벤트 루프에서만 호출한다. 계정 broadcast와 별개인 PC 단위 권한이다.
         client = self._clients.get(ws)
@@ -282,6 +302,7 @@ class ConnectionManager:
         *,
         scope_all: bool,
         account_uid: Optional[str] = None,
+        team_socket: WebSocket | None = None,
     ) -> None:
         """대상 연결의 큐에 넣는다(전송은 각 연결의 sender 가 담당). 큐가 가득 찬 연결만 수거.
         ★message 는 enqueue 후에도 참조된다 — 호출측은 반환 뒤 dict/중첩 배열을 수정하면 안
@@ -290,7 +311,16 @@ class ConnectionManager:
             return  # 로컬 구독 전용, 원격 브리지에서도 중계하지 않는다.
         overflowed: list[_Client] = []
         async with self._lock:
-            if scope_all:
+            if scope_all and message.get("type") == "team_watch_status":
+                if team_socket is not None:
+                    subscriber = self._clients.get(team_socket)
+                    if subscriber is None:
+                        return
+                    subscriber.team_watching = True
+                    targets = [subscriber]
+                else:
+                    targets = [c for c in self._clients.values() if c.team_watching]
+            elif scope_all:
                 targets = list(self._clients.values())
             else:
                 # 계정 스코프는 보조 인덱스 버킷만 본다(R4 B-1) — 전체 선형 탐색 제거.
@@ -450,7 +480,9 @@ class ConnectionManager:
         origin: Optional[MutationOrigin] = None,
         source: str = "local",
     ) -> None:
-        """Assets·PM 전용 갱신을 모든 연결에 알린다. payload는 변경 사실·출처뿐이라 데이터 누출이 없다."""
+        """영역별 갱신을 모든 연결에 알린다. 팀 신호에는 출처도 싣지 않는다."""
+        if event_type in TEAM_EVENTS:
+            origin = None
         if self._is_duplicate_origin(event_type, _ALL, origin, source):
             return
         self._merge_origin(self._pending_domains, event_type, origin)

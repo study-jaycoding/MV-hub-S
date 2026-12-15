@@ -178,6 +178,8 @@ export function useGenerationLibraryData({
   const loadingMoreRef = useRef(false);
   const projectsLoadedRef = useRef(false);
   const reloadSeqRef = useRef(0);
+  const appliedSeqRef = useRef(0);
+  const coveredRef = useRef<{ seq: number; ids: Set<string> } | null>(null);
   const lastStatsAtRef = useRef(0); // stats(전역 집계) 마지막 조회 시각 — light 폴링 스로틀용
   const lastLoadedTabRef = useRef<string | null>(null); // 현재 gens 가 어느 탭 데이터인지
   // 보이는 목록이 어느 조회의 것인가(sig) — 실패가 확정될 때 다른 조회의 목록이 남았는지 가린다(81회차 F1). 탭 캐시로는 못 가린다:
@@ -310,6 +312,7 @@ export function useGenerationLibraryData({
   const resetAuthRef = useRef(false);
   if (authScopeRef.current !== authScope) {
     authScopeRef.current = authScope;
+    lastStatsAtRef.current = 0;
     resetAuthRef.current = true;
     reloadSeqRef.current++;
     locatedRef.current = null;
@@ -431,6 +434,36 @@ export function useGenerationLibraryData({
     if (sameView && !reusePage) setLocatedReload((value) => value + 1);
   }, [loadError]);
 
+  const applyStats = useCallback((st: GenStats, started: number) => {
+    if (started < lastStatsAtRef.current) return;
+    setStats((prev) => reconcileValueState(prev, st));
+    lastStatsAtRef.current = started;
+    markLibraryStatsApplied();
+  }, []);
+
+  const refreshCommentStats = useCallback(() => {
+    if (!authReadyRef.current || document.visibilityState === "hidden") return;
+    const started = Date.now();
+    const scope = authScopeRef.current;
+    void timedLibraryRequest(signal => api.generationStats(signal)).then(st => {
+      if (scope === authScopeRef.current) applyStats(st, started);
+    }).catch(() => {});
+  }, [applyStats]);
+
+  const captureBadgeCoverage = useCallback(() => {
+    const before = reloadSeqRef.current;
+    return async () => {
+      // 같은 묶음에서 방금 시작한 목록에만 짧게 합류한다. 실패·지연이면 배지 조회를 유지한다.
+      if (inflightRef.current && reloadSeqRef.current > before) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([inflightRef.current, new Promise<void>(done => { timer = setTimeout(done, 400); })])
+          .finally(() => clearTimeout(timer));
+      }
+      const covered = coveredRef.current;
+      return covered && covered.seq > before && covered.seq === reloadSeqRef.current ? covered.ids : null;
+    };
+  }, []);
+
   // 메타 묶음 한 번 — 보내는 순간의 문맥(seq·탭·공간·시각)으로 계획을 세우고, 그 seq 가 그대로일 때만 적용한다.
   //  각 요청은 실패를 스스로 삼킨다(null) — 그리드 표시에는 영향이 없고, 한 요청의 실패가 다른 것을 막지 않는다.
   //  돌려주는 값 = 태그·폴더 가운데 무엇이든 적용했는가 — 목록이 없는 캔버스 실행이 '내 변경을 반영했다'고 표시할지 정하는
@@ -459,11 +492,7 @@ export function useGenerationLibraryData({
         metaOwedRef.current = false;
         metaScopeRef.current = f && pr ? scopeKey : null;
       }
-      if (st) {
-        setStats((prev) => reconcileValueState(prev, st));
-        lastStatsAtRef.current = now;
-        markLibraryStatsApplied();
-      }
+      if (st) applyStats(st, now);
       if (f) setFacets((prev) => reconcileValueState(prev, f));
       if (pr) {
         setProjects((prev) => reconcileArrayState(prev, pr.projects));
@@ -478,7 +507,7 @@ export function useGenerationLibraryData({
     if (waiters) void sendMeta().then((applied) => { for (const done of waiters) done(applied); });
     else metaBusyRef.current = false;
     return current && !!(f || pr);
-  }, []);
+  }, [applyStats]);
 
   const requestMeta = useCallback((light: boolean): Promise<boolean> => {
     if (!light) metaOwedRef.current = true;
@@ -503,13 +532,15 @@ export function useGenerationLibraryData({
     try {
       const tab = filtersRef.current.tab;
       if (syncToken.mutationIds.size) staleOtherTabs(tabCacheRef.current, tab);
-      reloadSeqRef.current++;
+      const seq = ++reloadSeqRef.current;
       const cached = tabCacheRef.current[tab];
       if (cached) tabCacheRef.current[tab] = { ...cached, loadedAt: -Infinity };
       setAside(tab);
       const metaDone = requestMeta(light);
       const done = await own.request!(syncToken.mutationIds.size ? "invalidate" : intent).catch(() => null);
-      finishSync(done?.status === "applied" && done.key === own.key && cutOwnerNow()?.owner.key === own.key);
+      const applied = done?.status === "applied" && done.key === own.key && cutOwnerNow()?.owner.key === own.key;
+      if (applied && seq === reloadSeqRef.current) appliedSeqRef.current = seq;
+      finishSync(applied);
       await metaDone; // 호출자의 `await reload()` 는 맡긴 메타까지 처리된 뒤에 풀린다(목록 쪽과 같다)
     } finally {
       finishSync(false);
@@ -645,6 +676,12 @@ export function useGenerationLibraryData({
         setLoadError(null);
         setStaleList(false); // 새 첫 쪽이 들어왔다 — 사본 구간 끝(내용이 사본과 같아도 푼다)
         if (asideRef.current === tab) setAside(null); // 이 탭의 새 첫 쪽과 커서 — 지금 조회의 목록이 됐다(더 받기도 다시 연다)
+        // 인증 서버 직결 팀 목록만 배지 값의 출처가 확실하다. 위치 보강·사본·로컬 목록은 제외한다.
+        coveredRef.current = tab === "team" && !trashMode && !located ? {
+          seq, ids: new Set(page.filter(row => row.shared && typeof row.comment_count === "number"
+            && typeof row.has_unread === "boolean").map(row => row.id)),
+        } : null;
+        appliedSeqRef.current = seq;
         setListRevision((revision) => revision + 1);
         lastLoadedTabRef.current = tab;
         tabCacheRef.current[tab] = {
@@ -786,6 +823,11 @@ export function useGenerationLibraryData({
     },
     [launch, requestMeta, runCut],
   );
+  const autoReload = useCallback(async (silent = true, light = true, intent: LibraryIntent = "check") => {
+    const before = reloadSeqRef.current;
+    await reload(silent, light, intent);
+    return appliedSeqRef.current > before && appliedSeqRef.current === reloadSeqRef.current && !loadErrorRef.current;
+  }, [reload]);
   recheckRetiredRef.current = () => { void reload(true, true, "check", true); };
 
   useEffect(() => onLibraryChanged(() => {}, (detail) => {
@@ -964,6 +1006,9 @@ export function useGenerationLibraryData({
     projects,
     projectsLoadedRef,
     reload,
+    autoReload,
+    captureBadgeCoverage,
+    refreshCommentStats,
     reloadIfStale,
     revealLocated,
     locatedVisibleIds,

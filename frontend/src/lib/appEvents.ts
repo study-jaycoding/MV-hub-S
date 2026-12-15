@@ -27,6 +27,8 @@ export const APP_EVENTS = {
   // 생성물 변경(담기/폴더·최종·공유·삭제·새 생성)의 같은 창(same-window) 알림 — 사이드바 폴더 카운트
   // 즉시 갱신 등. BroadcastChannel(ch-generations)은 창 간 전달용이라, 같은 창 갱신은 이 이벤트로 확실히.
   libraryChanged: "ch:library-changed",
+  teamChanged: "ch:team-changed",
+  teamCommentsChanged: "ch:team-comments-changed",
   // 수정 창(이미지·영상) 열기 — InfoPopup·MediaPreview → App 의 PartialEditHost. detail={genId, mode: "image"|"video", sceneId?, cardId?(캔버스 생성 카드)}
   partialEdit: "ch:partial-edit",
   editHistoryChanged: "ch:edit-history-changed", // 진행 알림은 생성물 id, 재연결은 전체 보정

@@ -703,6 +703,9 @@ export default function App() {
     shownStaleCopy,
     listBehind,
     autoRefreshPaused,
+    autoReload,
+    refreshCommentStats,
+    captureBadgeCoverage,
     stats,
     unassignedCount,
   } = useGenerationLibraryData({
@@ -1061,8 +1064,11 @@ export default function App() {
 
 
   // WebSocket 진행률: 상태 전이 메시지를 받으면 해당 카드만 갱신하고, 놓친 전이는 reload 로 따라잡는다.
-  useGenerationProgress({
+  const teamReady = useGenerationProgress({
     enabled: !!hubAccount,
+    connectionKey: libraryAuthKey,
+    teamTab: filters.tab === "team",
+    badgePoll: true,
     gens,
     scopeKey: JSON.stringify([libraryAuthKey, authReady && workspaceQueryReady, workspaceScopeKey]),
     setGens,
@@ -1081,7 +1087,9 @@ export default function App() {
   //  걸러 보는 컷 화면이 주인이면 활성 잡은 그쪽이 쥔 행 전체로 보고(뒤 목록은 앞 조건의 것이다), 쉬지 않는다 — 그쪽의 확인은 받는 중이면 합류해
   //  받던 응답을 버리지 않는다. 숨은 본 목록의 사본·대기로 컷 화면의 갱신이 멈추지 않게(Codex FE-01).
   useGenerationAutoRefresh({
-    generations: cutOwns ? local.gens ?? NO_GENERATIONS : gens, tab: filters.tab, reload, paused: !cutOwns && autoRefreshPaused,
+    generations: cutOwns ? local.gens ?? NO_GENERATIONS : gens, tab: filters.tab, reload: autoReload,
+    paused: !cutOwns && autoRefreshPaused, teamReady, loadError,
+    scopeKey: JSON.stringify([libraryAuthKey, workspaceScopeKey]),
   });
 
   // 코멘트 배지 실시간 갱신: 공유 카드의 미확인 여부만 가볍게 주기 조회해 제자리 갱신.
@@ -1093,10 +1101,11 @@ export default function App() {
     setGens,
     gridVisible: filters.tab !== "compose" || folderPeek,
     openCommentGenId: commentGenId,
-    onNewUnread: () => {
-      setSyncTick((t) => t + 1);
-      void reload(true, true, "check"); // 공유 카드 폴링이 새 코멘트를 잡으면 전역 벨 stats도 같은 값으로 갱신(목록은 확인 — 묶음이 바뀐 것은 아니다)
-    },
+    teamReady,
+    scopeKey: JSON.stringify([libraryAuthKey, authReady && workspaceQueryReady, workspaceScopeKey]),
+    captureCoverage: authConfig?.auth_enabled ? captureBadgeCoverage : undefined,
+    onRefreshPanel: () => setSyncTick(t => t + 1),
+    onRefreshStats: refreshCommentStats,
   });
 
   const promptInactiveRef = useRef(false);
@@ -3024,7 +3033,7 @@ export default function App() {
         hasUnreadComments={stats.has_unread}
         notificationUnreadCount={stats.unread_count}
         onOpenNotificationComment={openComment}
-        onNotificationsChanged={() => void reload(true, true, "check")}
+        onNotificationsChanged={() => dispatchAppEvent(APP_EVENTS.teamCommentsChanged)}
         inert={behindInert}
         agentOpen={agentFloat ? agentWindowOpen : agentShown}
         onToggleAgent={toggleAgent}
@@ -3653,7 +3662,7 @@ export default function App() {
           setCommentReread((n) => n + 1); // 떠 있던 작은 창으로 돌아와 목록을 새로 읽는다
         }}
         onCompareClose={() => { setCompareGens(null); setCompareFromEdit(false); }}
-        onHistoryChanged={reload}
+        onHistoryChanged={() => dispatchAppEvent(APP_EVENTS.teamCommentsChanged)}
         onInfoClose={() => setInfo(null)}
         onInfoOpenInBoard={(g) => {
           setInfo(null);

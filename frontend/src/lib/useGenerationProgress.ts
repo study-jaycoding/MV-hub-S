@@ -1,5 +1,5 @@
 import { signalSceneWriter } from "./sceneWriter";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { boardSocket } from "./mvboard";
 import { api, connectProgress } from "../api";
@@ -36,6 +36,9 @@ interface UseGenerationProgressArgs {
   enabled: boolean;
   gens: Generation[];
   scopeKey: string;
+  connectionKey?: string;
+  teamTab?: boolean;
+  badgePoll?: boolean;
   setGens: Dispatch<SetStateAction<Generation[]>>;
   reload: (silent?: boolean, light?: boolean) => void | Promise<void>;
   bumpBoard: () => void;
@@ -88,6 +91,9 @@ export function useGenerationProgress({
   enabled,
   gens,
   scopeKey,
+  connectionKey,
+  teamTab = false,
+  badgePoll = false,
   setGens,
   reload,
   bumpBoard,
@@ -97,6 +103,9 @@ export function useGenerationProgress({
   colorLedger,
   cutOwned,
 }: UseGenerationProgressArgs) {
+  const [readyKey, setReadyKey] = useState<string | undefined | null>(null);
+  const teamTabRef = useRef(teamTab);
+  teamTabRef.current = teamTab;
   const committedRef = useRef({ scopeKey, gens });
   const bookRef = useRef<DetailBook | null>(null);
   useLayoutEffect(() => {
@@ -112,6 +121,7 @@ export function useGenerationProgress({
   cutOwnedRef.current = cutOwned;
   useEffect(() => {
     // 로그인 화면·승인 대기 화면에서는 서버가 거절할 연결 자체를 만들지 않는다.
+    setReadyKey(null);
     if (!enabled) return;
     let alive = true;
     const pendingByGen = new Map<string, DetailToken>();
@@ -142,12 +152,15 @@ export function useGenerationProgress({
     // 이 묶음에 재연결 보정이 들었다 — 메아리 억제(방금 끝난 조회의 보호 구간)로 건너뛰지 않는다. 끊긴 동안의 변경은 그 조회 뒤에
     //  일어났을 수 있다(53회차 — Codex 검토). 일반 synced 의 억제는 그대로다.
     let reconnectCatchUp = false;
+    let teamPending = false;
 
     const flushSynced = () => {
       syncedTimer = null;
+      const team = teamPending && teamTabRef.current;
+      teamPending = false;
       if (pendingSyncOrigins === undefined) return;
       const wasBareSync = forceFullSync;
-      const decision = reconnectCatchUp ? "reload" : decideLibrarySync(wasBareSync ? undefined : pendingSyncOrigins);
+      const decision = team || reconnectCatchUp ? "reload" : decideLibrarySync(wasBareSync ? undefined : pendingSyncOrigins);
       // 내 변경을 포함한 목록 요청이 아직 진행 중이면 끝날 때까지 짧게 기다린다. 실패하면 inflight
       // 표식이 사라져 reload로 전환한다. 비정상적으로 오래 걸리면 5초 뒤 안전하게 한 번 더 읽는다.
       if (decision === "wait" && Date.now() - pendingSyncSince < SYNC_WAIT_MAX_MS) {
@@ -166,14 +179,18 @@ export function useGenerationProgress({
         trackOwnSyncedForReload(flushedOrigins);
         // 외부 기기·다른 창 변경은 현재 SceneBoard의 완료 카드 데이터와 사이드바 카운트도
         // 갱신해야 한다. 전체 목록 reload만으로는 compose 탭의 useSceneGenData가 깨어나지 않는다.
-        dispatchAppEvent(APP_EVENTS.libraryChanged);
-        void reload(true);
+        if (teamTabRef.current) {
+          if (!team) dispatchAppEvent(APP_EVENTS.teamChanged);
+        } else {
+          dispatchAppEvent(APP_EVENTS.libraryChanged);
+          void reload(true);
+        }
       }
       // 목록 reload를 생략해도 현재 보이는 코멘트와 히스토리 보드는 가벼운 자기 갱신 신호를 받는다.
       refreshVisibleSyncConsumers({
         ...visibleConsumersRef.current,
         bumpBoard,
-        bumpComments: () => setSyncTick((t) => t + 1),
+        bumpComments: () => { if (!badgePoll) setSyncTick((t) => t + 1); },
       });
     };
 
@@ -184,8 +201,11 @@ export function useGenerationProgress({
       }
       if (!origins?.length) forceFullSync = true;
       else pendingSyncOrigins.push(...origins);
-      if (syncedTimer) clearTimeout(syncedTimer);
-      syncedTimer = setTimeout(flushSynced, SYNC_DEBOUNCE_MS);
+      if (!teamTabRef.current && syncedTimer) {
+        clearTimeout(syncedTimer);
+        syncedTimer = null;
+      }
+      if (!syncedTimer) syncedTimer = setTimeout(flushSynced, SYNC_DEBOUNCE_MS);
     };
 
     const off = connectProgress(
@@ -204,8 +224,22 @@ export function useGenerationProgress({
           dispatchAppEvent(APP_EVENTS.assetSyncWake);
           return;
         }
+        if (m.type === "team_comments_changed") {
+          dispatchAppEvent(APP_EVENTS.teamCommentsChanged);
+          return;
+        }
+        if (m.type === "team_changed") {
+          // 목록 훅이 요청 중이면 즉시 보류한다. 같은 묶음의 synced는 두 번째 조회를 만들지 않는다.
+          if (teamTabRef.current) {
+            teamPending = true;
+            if (!syncedTimer) syncedTimer = setTimeout(flushSynced, SYNC_DEBOUNCE_MS);
+            dispatchAppEvent(APP_EVENTS.teamChanged, { merge: true });
+          }
+          return;
+        }
         if (m.type === "synced") {
           queueSynced(m.origins);
+          if (badgePoll) dispatchAppEvent(APP_EVENTS.teamCommentsChanged);
           return;
         }
         if (!m.status) return;
@@ -285,8 +319,10 @@ export function useGenerationProgress({
         dispatchAppEvent(APP_EVENTS.assetSyncWake);
         reconnectCatchUp = true;
         queueSynced(undefined);
+        if (badgePoll) dispatchAppEvent(APP_EVENTS.teamCommentsChanged, { reconnect: true });
       },
       boardSocket,
+      ready => { if (alive) setReadyKey(ready ? connectionKey : null); },
     );
     return () => {
       alive = false;
@@ -296,5 +332,6 @@ export function useGenerationProgress({
       if (syncedTimer) clearTimeout(syncedTimer);
       off();
     };
-  }, [bumpBoard, colorLedger, enabled, reload, setGens, setSyncTick]);
+  }, [badgePoll, bumpBoard, colorLedger, connectionKey, enabled, reload, setGens, setSyncTick]);
+  return enabled && readyKey === connectionKey;
 }

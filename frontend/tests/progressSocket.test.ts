@@ -304,3 +304,37 @@ it("보드 알림은 주 진행률 연결만 처리하고 재연결 때 새 소�
   stop();
   other();
 });
+
+it("only the primary socket negotiates readiness, scoped to its connection and token", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("location", { protocol: "https:", host: "hub.test" });
+  vi.stubGlobal("WebSocket", FakeWebSocket);
+  const ready = vi.fn(), progress = vi.fn();
+  const stop = connectProgress(progress, undefined, undefined, ready);
+  const other = connectProgress(progress);
+  const [first, secondary] = FakeWebSocket.instances;
+  const send = vi.spyOn(first, "send"), secondSend = vi.spyOn(secondary, "send");
+  first.onopen?.();
+  secondary.onopen?.();
+  expect(send).toHaveBeenCalledWith(JSON.stringify({ type: "team_watch", version: 1 }));
+  expect(secondSend).not.toHaveBeenCalled();
+  expect(ready).not.toHaveBeenCalled();
+  const status = { data: JSON.stringify({ type: "team_watch_status", version: 1, ready: true }) };
+  first.onmessage?.(status);
+  expect(ready).toHaveBeenLastCalledWith(true);
+  first.onclose?.({ code: 1006 });
+  expect(ready).toHaveBeenLastCalledWith(false);
+  vi.advanceTimersByTime(1500);
+  const next = FakeWebSocket.instances[2];
+  next.onopen?.();
+  first.onmessage?.(status);
+  expect(ready).toHaveBeenLastCalledWith(false);
+  next.onmessage?.(status);
+  expect(ready).toHaveBeenLastCalledWith(true);
+  auth.token = "other";
+  next.onmessage?.(status);
+  expect(ready).toHaveBeenLastCalledWith(false);
+  expect(progress).not.toHaveBeenCalled();
+  stop();
+  other();
+});

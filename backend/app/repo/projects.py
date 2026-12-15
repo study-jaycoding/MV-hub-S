@@ -400,6 +400,7 @@ def update_project_identity(
     name: Optional[str] = None,
     archived: Optional[bool] = None,
     manual_names: tuple[str, ...] = (),
+    changes=None,
 ) -> bool:
     """이름·보관 상태를 한 트랜잭션에서 갱신하고 최종 활성 이름의 유일성을 보장한다."""
     clean_name = _validate_name(name) if name is not None else None
@@ -443,6 +444,8 @@ def update_project_identity(
             raise ProjectNameConflictError(
                 "같은 이름의 활성 프로젝트가 이미 있습니다"
             ) from exc
+        if changes is not None and (current["name"] != final_name or bool(current["archived"]) != final_archived):
+            changes.add("team_changed")
         return cur.rowcount > 0
 
 
@@ -569,7 +572,7 @@ def cache_projects(projects: list[dict[str, Any]], *, owner_uid: Optional[str] =
     return warnings
 
 
-def set_project_workspace(pid: str, workspace: Optional[dict[str, Any]]) -> bool:
+def set_project_workspace(pid: str, workspace: Optional[dict[str, Any]], *, changes=None) -> bool:
     """프로젝트의 워크스페이스 컨텍스트를 저장한다. 변경 정책은 라우터/유스케이스가 담당한다.
     ★transaction-root 전용(바깥 트랜잭션 안 호출 금지 — 중첩은 sqlite 오류로 fail-fast)."""
     workspace_scope, workspace_id, workspace_name = workspace_columns(workspace)
@@ -580,12 +583,16 @@ def set_project_workspace(pid: str, workspace: Optional[dict[str, Any]]) -> bool
         # COMMIT 뒤(best-effort).
         conn.execute("BEGIN IMMEDIATE")
         try:
+            before = conn.execute(
+                "SELECT workspace_scope, workspace_id, workspace_name FROM project WHERE id=?", (pid,),
+            ).fetchone()
+            added = 0
             cur = conn.execute(
                 "UPDATE project SET workspace_scope=?, workspace_id=?, workspace_name=? WHERE id=?",
                 (workspace_scope, workspace_id, workspace_name, pid),
             )
             if cur.rowcount and workspace_scope == "team" and workspace_id:
-                _add_workspace_members_to_project(conn, pid, workspace_id)
+                added = _add_workspace_members_to_project(conn, pid, workspace_id)
                 rows = conn.execute(
                     "SELECT id FROM generation WHERE project_id=? AND workspace_scope='unknown'",
                     (pid,),
@@ -602,6 +609,10 @@ def set_project_workspace(pid: str, workspace: Optional[dict[str, Any]]) -> bool
         except Exception:
             conn.execute("ROLLBACK")
             raise
+    if changes is not None and before and (
+        tuple(before) != (workspace_scope, workspace_id, workspace_name) or added or backfilled_ids
+    ):
+        changes.add("team_changed")
     if backfilled_ids:
         try:
             from .manage_telemetry import mark_telemetry_dirty
@@ -759,6 +770,7 @@ def assign_to_project(
     final_actor: Optional[FinalMoveActor] = None,
     check_only: bool = False,
     check_delivery: bool = False,
+    changes=None,
 ) -> int:
     """결과물들을 프로젝트에 귀속(또는 project_id=None 으로 미분류 해제). 변경 행수 반환.
     final_actor(공유 서버의 요청자) — 최종본의 프로젝트가 바뀌면 양쪽 검수자만(하나라도 걸리면 아무것도 안 바꾸고 FinalMoveDenied, Jay 결정 3A).
@@ -821,7 +833,8 @@ def assign_to_project(
             params.append(account_uid)
         rows = conn.execute(
             "SELECT id, project_id, folder_path, workspace_scope, workspace_id, workspace_name, "
-            "task_activity_at, is_final FROM generation "
+            "task_activity_at, is_final, EXISTS(SELECT 1 FROM share WHERE generation_id=generation.id) AS shared "
+            "FROM generation "
             f"WHERE (id IN ({placeholders}) OR job_id IN ({placeholders})){scope}",
             params,
         ).fetchall()
@@ -860,6 +873,10 @@ def assign_to_project(
                 (*[updated[key] for key in fields], activity, row["id"]),
             )
             dirty_ids.append(row["id"])
+            if changes is not None and row["shared"] and (
+                previous["task_activity_at"] != activity or any(previous[k] != updated[k] for k in fields)
+            ):
+                changes.add("team_changed")
         if project_id is not None and rows:
             queue_moved_outputs(conn, [row["id"] for row in rows], project_id)
         if MANAGE_ENABLED:
@@ -1086,7 +1103,7 @@ def team_fresh_items(
         return [dict(r) for r in rows]
 
 
-def set_project_roles(pid: str, creator_uid: str, project_roles) -> bool:
+def set_project_roles(pid: str, creator_uid: str, project_roles, *, changes=None) -> bool:
     """그 프로젝트에서 멤버의 역할(복수)을 지정 — 리스트/CSV → CSV 저장. 빈값이면 역할만 비움.
     멤버 행이 없으면 만든다(부여가 곧 멤버 추가). 수동 추가는 자동 편입 제외(tombstone)도 해제한다."""
     from .. import rbac
@@ -1100,11 +1117,14 @@ def set_project_roles(pid: str, creator_uid: str, project_roles) -> bool:
         conn.execute("BEGIN IMMEDIATE")
         if not conn.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
             raise ValueError(f"없는 프로젝트: {pid}")
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO project_member(project_id, creator_uid, project_role) VALUES(?,?,?) "
-            "ON CONFLICT(project_id, creator_uid) DO UPDATE SET project_role=excluded.project_role",
+            "ON CONFLICT(project_id, creator_uid) DO UPDATE SET project_role=excluded.project_role "
+            "WHERE project_role IS NOT excluded.project_role",
             (pid, creator_uid, csv or None),
         )
+        if changes is not None and cur.rowcount:
+            changes.add("team_changed")
         clear_manual_removal(conn, pid, creator_uid)
         return True
 

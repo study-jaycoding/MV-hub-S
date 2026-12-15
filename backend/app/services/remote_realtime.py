@@ -5,7 +5,7 @@
 이 서비스가 프로세스당 원격 연결 하나만 유지해 데이터 없는 reload 신호만 로컬 manager로 넘긴다.
 
 개인 생성 진행률·결과 URL은 의도적으로 중계하지 않는다. 허용하는 메시지는
-``synced``/``assets_changed``/``manage_changed`` 세 종류뿐이다.
+``synced``/``assets_changed``/``manage_changed``와 공개 팀 목록·코멘트 변경만 전달한다.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Optional, Protocol
 from urllib.parse import urlsplit, urlunsplit
@@ -40,10 +40,13 @@ RemoteConfig = tuple[str, str]
 ConfigProvider = Callable[[], Optional[RemoteConfig]]
 EventHandler = Callable[["RemoteRealtimeEvent"], None]
 
+_TEAM_EVENTS = ("team_changed", "team_comments_changed")
+_CONFIG_TIMEOUT = 1.0
 _EVENT_TO_CHANNEL = {
     "synced": DOMAIN_LIBRARY,
     "assets_changed": DOMAIN_ASSETS,
     "manage_changed": DOMAIN_MANAGE,
+    **dict.fromkeys(_TEAM_EVENTS, DOMAIN_LIBRARY),
 }
 _MAX_MESSAGE_BYTES = 64 * 1024
 # 앱 레벨 텍스트 하트비트 주기 — 브라우저 progressSocket 의 25초 "ping" 과 동일 계약.
@@ -83,6 +86,7 @@ class RemoteRealtimeEvent:
     event_type: str
     # None은 출처 불명이다. 이 경우 안전하게 전체 reload 신호를 한 번 보낸다.
     origins: Optional[tuple[MutationOrigin, ...]]
+    ready: bool | None = None
 
 
 def websocket_uri(base_url: str) -> str:
@@ -113,7 +117,12 @@ def decode_event(raw: Any) -> Optional[RemoteRealtimeEvent]:
     if not isinstance(payload, dict):
         return None
     event_type = payload.get("type")
-    if event_type not in _EVENT_TO_CHANNEL:
+    if event_type == "team_watch_status" and type(payload.get("version")) is int and payload["version"] == 1:
+        if isinstance(payload.get("ready"), bool):
+            return RemoteRealtimeEvent(event_type, None, payload["ready"])
+    if event_type in _TEAM_EVENTS:
+        return RemoteRealtimeEvent(event_type, None)
+    if not isinstance(event_type, str) or event_type not in _EVENT_TO_CHANNEL:
         return None
 
     raw_origins = payload.get("origins")
@@ -139,6 +148,8 @@ def relay_event(event: RemoteRealtimeEvent, notifier: RealtimeNotifier) -> None:
         for origin in origins:
             notifier.notify_mutation(origin=origin, source="remote")
         return
+    if event.event_type in _TEAM_EVENTS:
+        notifier.notify_domain(event.event_type, source="remote")
     if event.event_type in ("assets_changed", "manage_changed"):
         for origin in origins:
             notifier.notify_domain(event.event_type, origin, source="remote")
@@ -152,12 +163,16 @@ class RemoteRealtimeBridge:
         config_provider: ConfigProvider,
         event_handler: EventHandler,
         *,
+        on_team_status: Callable[[bool], Awaitable[None]] | None = None,
         connect_factory: Callable[..., Any] = _NoRedirectConnect,
         config_poll_seconds: float = 1.0,
         connected_config_poll_seconds: float = 5.0,
         min_backoff_seconds: float = 1.0,
         max_backoff_seconds: float = 15.0,
     ) -> None:
+        self._on_team_status = on_team_status
+        self._session: object | None = None
+        self._confirmed: RemoteConfig | None = None
         self._config_provider = config_provider
         self._event_handler = event_handler
         self._connect_factory = connect_factory
@@ -178,6 +193,34 @@ class RemoteRealtimeBridge:
         self._ignored_messages = 0
         self._catchup_reloads = 0
         self._last_error: Optional[str] = None
+
+    async def _set_confirmed(self, config: RemoteConfig | None) -> None:
+        if self._confirmed != config:
+            self._confirmed = config
+            if self._on_team_status:
+                await self._on_team_status(config is not None)
+
+    async def invalidate(self) -> None:
+        # URL·토큰이 원래 값으로 돌아와도 이전 연결의 늦은 응답은 사용할 수 없다.
+        self._session = None
+        await self._set_confirmed(None)
+
+    async def _matches(self, session: object, config: RemoteConfig) -> bool:
+        try:
+            current = await asyncio.wait_for(self._config_now(), timeout=_CONFIG_TIMEOUT)
+        except Exception:
+            current = None
+        if session is not self._session:
+            return False
+        if current != config:
+            await self.invalidate()
+            return False
+        return True
+
+    async def team_ready(self) -> bool:
+        session, confirmed = self._session, self._confirmed
+        return (session is not None and confirmed is not None and await self._matches(session, confirmed)
+                and self._confirmed == confirmed)
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -311,11 +354,13 @@ class RemoteRealtimeBridge:
             proxy=None,
             user_agent_header="MVHub-Remote-Realtime/1",
         ) as websocket:
+            await self.invalidate()
+            session = self._session = object()
             self._connected = True
             self._state = "connected"
             self._last_error = None
             if self._had_connection or self._reconnect_attempts:
-                # 끊긴 동안 놓친 신호는 복구할 수 없다(서버에 cursor/재전송 없음) — 세 도메인에
+                # 끊긴 동안 놓친 신호는 복구할 수 없다(서버에 cursor/재전송 없음) — 각 도메인에
                 # 출처 없는 reload 를 한 번씩 흘려 로컬 브라우저가 전체 재조회로 따라잡게 한다.
                 # 바로 붙은 최초 연결은 App 초기 로드와 겹치므로 생략한다. 최초 연결이 실패했다가
                 # 나중에 붙은 것은 따라잡는다 — 그 사이 다른 PC 의 변경을 놓친다(53회차, 브라우저
@@ -331,11 +376,13 @@ class RemoteRealtimeBridge:
             next_config_check = loop.time() + self._connected_config_poll_seconds
             next_heartbeat = loop.time() + _HEARTBEAT_SECONDS
             try:
-                while True:
+                if hasattr(websocket, "send"):
+                    await websocket.send(json.dumps({"type": "team_watch", "version": 1}))
+                while session is self._session:
                     now = loop.time()
                     if now >= next_config_check:
                         # 로그인/로그아웃/계정전환/서버주소 변경은 프로세스 재시작 없이 반영한다.
-                        if await self._config_now() != config:
+                        if not await self._matches(session, config):
                             return
                         next_config_check = now + self._connected_config_poll_seconds
                     if now >= next_heartbeat:
@@ -358,13 +405,22 @@ class RemoteRealtimeBridge:
                         continue
                     raw = recv_task.result()
                     recv_task = None
+                    if session is not self._session:
+                        return
                     event = decode_event(raw)
+                    if event is not None and event.event_type == "team_watch_status":
+                        if not await self._matches(session, config):
+                            return
+                        await self._set_confirmed(config if event.ready else None)
+                        continue
                     if event is None:
                         self._ignored_messages += 1
                         continue
                     self._event_handler(event)
                     self._relayed_events += 1
             finally:
+                if self._session is session:
+                    await self.invalidate()
                 if recv_task is not None:
                     recv_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):

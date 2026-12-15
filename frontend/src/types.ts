@@ -666,6 +666,8 @@ export interface PreviewTarget {
 
 // WebSocket 진행률 메시지
 export interface ProgressMessage {
+  version?: number;
+  ready?: boolean;
   running?: boolean;
   seq?: number;
   receiver_id?: string;
@@ -679,6 +681,9 @@ export interface ProgressMessage {
     | "progress"
     | "asset_sync_changed"
     | "synced"
+    | "team_watch_status"
+    | "team_changed"
+    | "team_comments_changed"
     | "assets_changed"
     | "manage_changed"
     | "credits_changed"

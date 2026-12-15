@@ -430,6 +430,13 @@ def private_generation_comment_counts(gen_ids: list[str], author: str) -> dict[s
     return {str(row["gen_id"]): int(row["cnt"]) for row in rows}
 
 
+def _shared_comment(conn, comment_id: str):
+    return conn.execute(
+        "SELECT c.text FROM generation_comment c JOIN share s ON s.generation_id=c.gen_id "
+        "WHERE c.id=? AND c.is_private=0", (comment_id,),
+    ).fetchone()
+
+
 def add_generation_comment(
     gen_id: str,
     author: str,
@@ -438,6 +445,7 @@ def add_generation_comment(
     muted: bool = False,
     is_private: bool = False,
     allow_external_parent: bool = False,
+    *, changes=None,
 ) -> str:
     cid = new_id()
     with get_connection() as conn:
@@ -466,14 +474,17 @@ def add_generation_comment(
                     "VALUES(?, ?)",
                     (author, parent_id),
                 )
+            public = changes is not None and _shared_comment(conn, cid) is not None
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
             raise
+    if public:
+        changes.add("team_comments_changed")
     return cid
 
 
-def edit_generation_comment(comment_id: str, worker_id: str, text: str) -> None:
+def edit_generation_comment(comment_id: str, worker_id: str, text: str) -> bool:
     """★transaction-root 전용(바깥 트랜잭션 안 호출 금지 — 중첩은 sqlite 오류로 fail-fast)."""
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")  # 검사~수정 경합 차단(R6 assets-1)
@@ -487,6 +498,7 @@ def edit_generation_comment(comment_id: str, worker_id: str, text: str) -> None:
                 raise PermissionError("내 코멘트만 수정할 수 있습니다")
             if locked:
                 raise PermissionError("답글이 달려 수정할 수 없습니다")
+            prior = _shared_comment(conn, comment_id)
             conn.execute(
                 "UPDATE generation_comment SET text=? WHERE id=?", (text, comment_id)
             )
@@ -494,9 +506,10 @@ def edit_generation_comment(comment_id: str, worker_id: str, text: str) -> None:
         except Exception:
             conn.execute("ROLLBACK")
             raise
+    return prior is not None and prior["text"] != text
 
 
-def delete_generation_comment(comment_id: str, worker_id: str) -> None:
+def delete_generation_comment(comment_id: str, worker_id: str) -> bool:
     """★transaction-root 전용(바깥 트랜잭션 안 호출 금지 — 중첩은 sqlite 오류로 fail-fast)."""
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")  # 검사~삭제 경합 차단(R6 assets-1)
@@ -506,7 +519,7 @@ def delete_generation_comment(comment_id: str, worker_id: str) -> None:
             )
             if owner is None:
                 conn.execute("COMMIT")
-                return
+                return False
             if not owner:
                 raise PermissionError("내 코멘트만 삭제할 수 있습니다")
             if locked:
@@ -514,6 +527,7 @@ def delete_generation_comment(comment_id: str, worker_id: str) -> None:
             # 삭제 기록(C2) — 실제로 지우는 모든 id(부모+직접 답글)를 같은 트랜잭션에 남겨 발행 재전송·재시도·휴지통 복원이
             #  되살리지 못하게 한다. 기록 표를 믿을 수 없으면 지우기 전에 거절(글 전용 코멘트도). 그림은 외래키로 함께 지워진다.
             require_comment_tables(conn, TOMBSTONE)
+            prior = _shared_comment(conn, comment_id)
             doomed = conn.execute(
                 "SELECT id, gen_id FROM generation_comment WHERE id=? OR parent_id=?",
                 (comment_id, comment_id),
@@ -528,6 +542,7 @@ def delete_generation_comment(comment_id: str, worker_id: str) -> None:
         except Exception:
             conn.execute("ROLLBACK")
             raise
+    return prior is not None
 
 
 def mark_generation_comments_read(worker_id: str, gen_id: str) -> None:
