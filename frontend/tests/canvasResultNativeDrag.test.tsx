@@ -234,7 +234,9 @@ it("그룹 머리를 판 밖으로 끌어도 두 판 모두 파일 내보내기 
 it.each([false, true])("판 밖 전환은 좌표·선택을 복구하고 undo 없이 끝낸다 (mouseup 밀린 걸음=%s)", async pending => {
   await show(); const before = at(); await grab(); await move(140);
   expect(api.nativeGenerationDrag).toHaveBeenCalledTimes(1);
-  expect(host.querySelector(".scene-result-drag-hint")).not.toBeNull();
+  // 끄는 동안 알약·판 라임 테두리는 띄우지 않는다(Jay 12-15 A)
+  expect(host.querySelector(".scene-result-drag-hint")).toBeNull();
+  expect(host.querySelector(".scene-board")?.hasAttribute("data-result-drag")).toBe(false);
   await move(913, !pending); if (pending) await up();
   expect(executions()).toHaveLength(1); expect(executions()[0][0]).toEqual([]);
   expect(executions()[0][4]).toMatchObject({ generationAssets: [{ generation_id: "g", file_path: "/media/a.png" }] });

@@ -780,7 +780,8 @@ export function SceneBoard({
   useSyncExternalStore(subscribeRecentDone, getRecentDoneVersion, getRecentDoneVersion);
   // 드래그 중인 카드 id — 컬링(keepIds)이 이동 중 카드를 마진 밖으로 나가도 언마운트하지 않게 유지한다.
   const [draggingIds, setDraggingIds] = useState<readonly string[]>([]);
-  const [resultDragHint, setResultDragHint] = useState<{ ids: string[]; active: boolean; count: number }>({ ids: [], active: false, count: 0 });
+  // 끄는 동안 판 테두리·'원본 복사' 알약은 띄우지 않는다(Jay 12-15 A) — 꺼낸 카드 흐리게만
+  const [resultDragHint, setResultDragHint] = useState<{ ids: string[]; active: boolean }>({ ids: [], active: false });
   const gpuResultExportIds = useMemo(() => new Set(resultDragHint.active ? resultDragHint.ids : []), [resultDragHint]);
   const [nativeResultAvailable, setNativeResultAvailable] = useState(false);
   const resultDragRef = useRef<{ key: string; drag: ReturnType<typeof prepareNativeGenerationDrag> } | null>(null);
@@ -791,7 +792,7 @@ export function SceneBoard({
     return () => { alive = false; };
   }, []);
   useEffect(() => {
-    setResultDragHint({ ids: [], active: false, count: 0 });
+    setResultDragHint({ ids: [], active: false });
     return () => { resultDragRef.current?.drag.cancel(); resultDragRef.current = null; };
   }, [scene.id]);
   useEffect(() => {
@@ -3465,12 +3466,10 @@ export function SceneBoard({
         let drag = resultDragRef.current?.key === key && !resultDragRef.current.drag.cancelled ? resultDragRef.current.drag : null;
         if (!drag) {
           resultDragRef.current?.drag.cancel();
-          drag = prepareNativeGenerationDrag([], count => {
-            setResultDragHint(previous => ({ ...previous, count }));
-          }, { generationAssets, assets, urls, orderedItems });
+          drag = prepareNativeGenerationDrag([], undefined, { generationAssets, assets, urls, orderedItems });
           resultDragRef.current = { key, drag };
         }
-        setResultDragHint({ ids: eligible, active: false, count: drag.files ?? generationAssets.length + assets.length + urls.length });
+        setResultDragHint({ ids: eligible, active: false });
         return drag;
       },
       hint: (ids, active) => setResultDragHint(previous => ({ ...previous, ids: ids.length ? previous.ids : [], active })),
@@ -5581,7 +5580,6 @@ export function SceneBoard({
       data-gpu={gpuActive ? gpu.mode.phase : undefined}
       data-unified-board={unifiedView ? "" : undefined}
       data-unified-enabled={unifiedEnabled ? "" : undefined}
-      data-result-drag={resultDragHint.ids.length && resultDragHint.count > 0 ? "" : undefined}
       // 필터 스포트라이트 — 바탕을 어둡게 하고 떠오른 카드의 테두리·빛 색(--spot)을 준다(scene.css)
       data-spot={spot ? "" : undefined}
       style={spot ? ({ "--spot": spot.color ?? "var(--accent)" } as CSSProperties) : undefined}
@@ -5715,9 +5713,6 @@ export function SceneBoard({
     >
       <div className="scene-grid" ref={gridRef} />
       <QuickmarkToast notice={quickmarkNotice} />
-      {!!resultDragHint.ids.length && !!resultDragHint.count && !resultDragHint.active && <div className="scene-result-drag-hint" role="status">
-        {t("밖으로 끌어 놓으면 어셋·탐색기로 · 원본 복사 {n}장").replace("{n}", String(resultDragHint.count))}
-      </div>}
       <MemoPlacementPreview key={scene.id} enabled={railTool === "memo" && showObjectToolbar && !insideCard && !nodePicker} color={memoColor} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource} />
       <PagePlacementPreview enabled={railTool === "page" && showObjectToolbar && !insideCard && !nodePicker} boardRef={scrollRef} cameraSource={cameraSource} />
       <TablePlacementPreview ghost={railTool === "table" ? tableGhost : null} boardRef={scrollRef} cameraSource={cameraSource} />
