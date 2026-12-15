@@ -4,7 +4,7 @@ import { captureOperationContext, configureOperationContext } from "../src/app/o
 import { APP_EVENTS, dispatchAppEvent } from "../src/lib/appEvents";
 import { startAssetSyncSchedule } from "../src/lib/useSceneCoordination";
 import { syncSceneAssetReferences } from "../src/lib/sceneAssetRelink";
-import { saveSceneHistory, noteLocalSceneEdit } from "../src/lib/sceneUndoStore";
+import { loadSceneHistory, saveSceneHistory, noteLocalSceneEdit } from "../src/lib/sceneUndoStore";
 import type { Scene } from "../src/lib/scenes";
 import { saveStoredWorkspaceContext } from "../src/lib/workspaceContext";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";
@@ -79,6 +79,43 @@ it("detects references added only to redo", async () => {
   saveSceneHistory(scene.id, { undo: [], redo: [{ ...snap, cards: [{ ...scene.cards[0], refs: [source] }] }], lastCommit: snap });
   await advance(5000);
   expect(mock.register).toHaveBeenCalledTimes(1);
+});
+
+it("ignores unadoptable undo until it matches, with only the 120 second safety check", async () => {
+  const lastCommit = { cards: [{ ...scene.cards[0], x: 1 }], edges: [], groups: [] };
+  const undo = [{ ...lastCommit, cards: [{ ...scene.cards[0], refs: [source] }] }];
+  const history = { lastCommit, undo, redo: [] };
+  saveSceneHistory(scene.id, history);
+  mock.register.mockResolvedValue({ asset_content_id: cid });
+  expect(await syncSceneAssetReferences()).toMatchObject({
+    pendingRegistration: 0, pendingResolve: 0, transferring: 0, pendingKey: "[]",
+  });
+  mock.status.mockClear();
+  start();
+  await advance(119999);
+  expect(mock.status).toHaveBeenCalledTimes(1);
+  await advance(1);
+  expect(mock.status).toHaveBeenCalledTimes(2);
+  expect(mock.register).not.toHaveBeenCalled();
+  expect(loadSceneHistory(scene.id)).toBe(history);
+  mock.scenes = [{ ...scene, cards: lastCommit.cards }];
+  await advance(5000);
+  expect(mock.register).toHaveBeenCalledTimes(1);
+  expect(loadSceneHistory(scene.id)?.undo[0].cards[0].refs?.[0].asset_content_id).toBe(cid);
+});
+
+it("a stale undo entry cannot mask a changed reference at the same path in the current scene", async () => {
+  const snap = { cards: [{ ...scene.cards[0], refs: [source] }], edges: [], groups: [] };
+  saveSceneHistory(scene.id, { lastCommit: snap, undo: [snap], redo: [] });
+  start();
+  await advance(1);
+  expect(mock.register).not.toHaveBeenCalled();
+  const changed = { ...source, content_sha: "b".repeat(64), bytes: 12 };
+  mock.scenes = [{ ...scene, cards: [{ ...scene.cards[0], refs: [changed] }] }];
+  await advance(5000);
+  expect(mock.register).toHaveBeenCalledTimes(1);
+  expect(mock.register.mock.calls[0][0]).toBe(source.file_path);
+  expect(loadSceneHistory(scene.id)?.undo[0]).toBe(snap);
 });
 
 it("only counts related transfers and detects state changes and stable pending keys", async () => {

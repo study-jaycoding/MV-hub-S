@@ -59,6 +59,7 @@ class ResolveSelectionMonitor:
     def __init__(self) -> None:
         self._task: asyncio.Task[None] | None = None
         self._process: asyncio.subprocess.Process | None = None
+        self._resolve_not_running = False
         self._unconfirmed: asyncio.subprocess.Process | None = None  # 회수했지만 작업자 트리의 종료를 확인하지 못한 자식
         self._unconfirmed_logged: asyncio.subprocess.Process | None = None  # 그 오류를 이미 로그에 남긴 자식(반복 로그 방지)
         self._reader_task: asyncio.Task[None] | None = None
@@ -291,7 +292,10 @@ class ResolveSelectionMonitor:
             return
 
     async def _launch_process(self) -> asyncio.subprocess.Process | None:
-        interpreter, _failure = await asyncio.to_thread(resolve_compatible_interpreter)
+        self._resolve_not_running = False
+        interpreter, failure = await asyncio.to_thread(resolve_compatible_interpreter)
+        # 공용 검사에서 프로세스가 없다고 확인한 경우만 보류한다. 그 외 실패는 기존 백오프를 쓴다.
+        self._resolve_not_running = not interpreter and failure == "DaVinci Resolve가 실행 중이지 않습니다"
         if not interpreter or self._held() or self._stopping:
             return None
         child_env = os.environ.copy()
@@ -712,12 +716,11 @@ class ResolveSelectionMonitor:
                     windows = await asyncio.to_thread(app_windows.visible_windows_by_exe, "Resolve.exe")
                     no_window = windows == []
                     now = time.monotonic()
-                    if no_window and now < next_process_check:
+                    if no_window and self._resolve_not_running and now < next_process_check:
                         await asyncio.sleep(min(_WINDOW_CHECK_SECONDS, next_process_check - now))
                         continue
                     if self._held() or self._stopping:
                         continue
-                    next_process_check = now + _PROCESS_CHECK_SECONDS
                 try:
                     await run_non_abandon(self._start_process())
                 except asyncio.CancelledError:
@@ -726,9 +729,11 @@ class ResolveSelectionMonitor:
                     _log.exception("Resolve 선택 감시 자식을 시작하지 못했습니다")
                     self._process = None
                 if self._process is None:
-                    if no_window:
-                        await asyncio.sleep(_WINDOW_CHECK_SECONDS)
-                        continue
+                    if self._resolve_not_running:
+                        next_process_check = time.monotonic() + _PROCESS_CHECK_SECONDS
+                        if no_window:
+                            await asyncio.sleep(_WINDOW_CHECK_SECONDS)
+                            continue
                     delay = _RESTART_DELAYS[min(restart_index, len(_RESTART_DELAYS) - 1)]
                     restart_index += 1
                     await asyncio.sleep(delay)

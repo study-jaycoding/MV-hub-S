@@ -123,3 +123,41 @@ it("reports pending tray registration, attaches the new ID and clears demand on 
     window.removeEventListener(APP_EVENTS.assetSyncDemand, listen);
   }
 });
+
+it.each(["hidden", "interrupted", "draft changed", "empty"])("settles prompt demand when sync ends early (%s)", async reason => {
+  const { libraryDraftKey } = await import("../src/lib/libraryPromptDraft");
+  const { APP_EVENTS, notifyAssetSyncReady } = await import("../src/lib/appEvents");
+  const { configureOperationContext, captureOperationContext } = await import("../src/app/operationContext");
+  const { setAccountScope, getAccountScope } = await import("../src/lib/accountScope");
+  const account = getAccountScope();
+  configureOperationContext({ key: "live-sync", serverOrigin: origin, authority: "local", ready: true });
+  // 저장소에서 사라지는 경우는 메모리 트레이에 복원되지 않는 Library 전용 칩으로 만든다.
+  const draft = reason === "empty" ? { parts: [{ t: "chip", ref: captureChip }], trayRefs: [] } : { parts: [], trayRefs: [capture] };
+  localStorage.setItem(libraryDraftKey(), JSON.stringify({ v: 1, ...draft }));
+  const reports: { pending: boolean; fingerprint: string }[] = [];
+  const listen = (event: Event) => reports.push((event as CustomEvent).detail);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  window.addEventListener(APP_EVENTS.assetSyncDemand, listen);
+  try {
+    view = await mountPrompt({ trayBinding: { key: "scene:card-a", promptKey: null, prompt: "", refs: [], modelKey: null, model: null } as never });
+    expect(reports.at(-1)?.pending).toBe(true);
+    if (reason === "hidden") hidden.mockReturnValue(true);
+    if (reason === "draft changed") setAccountScope("other");
+    if (reason === "empty") localStorage.removeItem(libraryDraftKey());
+    let active = true;
+    if (reason === "interrupted") boundary.api.resolveManagedAssets.mockImplementationOnce(async () => {
+      active = false;
+      return { items: [] };
+    });
+    const operation = captureOperationContext({ scope: "personal", id: null, name: null });
+    await act(async () => { await notifyAssetSyncReady({ receipts: [], items: [], operation }, () => active); });
+    expect(reports.at(-1)?.pending).toBe(false);
+    expect(!!reports.at(-1)?.fingerprint).toBe(reason === "hidden" || reason === "interrupted");
+    expect(boundary.api.registerAssetReference).not.toHaveBeenCalled();
+    expect(boundary.api.resolveManagedAssets).toHaveBeenCalledTimes(reason === "interrupted" ? 1 : 0);
+  } finally {
+    hidden.mockRestore();
+    setAccountScope(account);
+    window.removeEventListener(APP_EVENTS.assetSyncDemand, listen);
+  }
+});

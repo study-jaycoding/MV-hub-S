@@ -572,6 +572,10 @@ async function attachOpenIds(
   saveVerdicts();
 }
 
+function matchesScene(lastCommit: SceneSnap, scene: Scene) {
+  return sameSnap(lastCommit, { cards: scene.cards, edges: scene.edges, groups: scene.groups || [] });
+}
+
 /** 찾은 것을 화면·저장소에 입힌다. ① 열린 캔버스는 자기 메모리 카드에 참조만 바꿔 끼운다(저장본으로 갈아끼우지 않는다 —
  *  그 사이 친 글·옮긴 카드가 남게). ② 나머지 씬은 저장 직전에 다시 읽어 고친다(다른 탭 변경을 덮지 않게).
  *  같은 (공간, 토큰)을 쓰는 씬은 모두 받는다 — 판정도 씬이 아니라 (공간, 토큰, 지문)으로 기억하기 때문이다.
@@ -616,7 +620,7 @@ export async function applyFound(
     before.forEach((scene, i) => {
       if (!ownsScene(canvasSceneTarget(scene.id))) return;
       const history = next[i] !== scene || managedTransition ? loadSceneHistory(scene.id) : undefined;
-      if (!history || !sameSnap(history.lastCommit, { cards: scene.cards, edges: scene.edges, groups: scene.groups || [] })) return;
+      if (!history || !matchesScene(history.lastCommit, scene)) return;
       const ws = sceneRefWorkspaceId(scene);
       const patch = (snap: SceneSnap): SceneSnap => {
         const relinked = relinkCards(snap.cards, ws, found);
@@ -638,7 +642,9 @@ function managed(ref: SceneRef) {
 
 function historyCards(scene: Scene) {
   const history = assetSceneHistory(scene.id);
-  return history ? [...history.undo, ...history.redo, history.lastCommit].flatMap(snap => snap.cards) : [];
+  // 열린 보드는 자체 이력을 고친다. 저장 이력은 applyFound가 채택할 수 있을 때만 등록·조회·대기에 넣는다.
+  if (!history || (history === loadSceneHistory(scene.id) && !matchesScene(history.lastCommit, scene))) return [];
+  return [...history.undo, ...history.redo, history.lastCommit].flatMap(snap => snap.cards);
 }
 
 function sceneReferencesWithHistory(scene: Scene): SceneRef[] {
@@ -659,7 +665,7 @@ export function assetSyncScope(promptOnly: boolean) {
   return { operation, key: JSON.stringify([operation, ws.scope, promptOnly, promptOnly ? [] : ownership(ownedScenes())]) };
 }
 
-export type HistoryFingerprints = Map<string, { version: string; refs: string[] }>;
+export type HistoryFingerprints = Map<string, { version: string; scene: Scene; refs: string[] }>;
 
 export function sceneAssetSyncFingerprint(cache: HistoryFingerprints = new Map(), promptRevision = 0, promptOnly = false) {
   const scenes = promptOnly ? [] : ownedScenes();
@@ -671,8 +677,8 @@ export function sceneAssetSyncFingerprint(cache: HistoryFingerprints = new Map()
   const refs = scenes.map(scene => {
     const version = sceneHistoryRevision(scene.id) + "/" + localSceneRevision(scene.id);
     let history = cache.get(scene.id);
-    if (history?.version !== version) {
-      history = { version, refs: [...new Set(fields(historyCards(scene)))] };
+    if (history?.version !== version || history.scene !== scene) {
+      history = { version, scene, refs: [...new Set(fields(historyCards(scene)))] };
       cache.set(scene.id, history);
     }
     const current = fields(scene.cards);

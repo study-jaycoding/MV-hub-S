@@ -9,7 +9,11 @@ const retry = vi.hoisted(() => vi.fn());
 vi.mock("../src/api", () => ({ api: { assetSyncStatus: status, retryAssetSync: retry } }));
 
 import { AssetTransferLine } from "../src/components/settings/SettingsSections";
+import { configureOperationContext } from "../src/app/operationContext";
+import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
+import { setApiPause } from "../src/lib/http";
 
+const connection = { key: "settings", authority: "local" as const, serverOrigin: "https://hub.test", ready: true };
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
@@ -26,13 +30,37 @@ beforeEach(() => {
   root = createRoot(host);
   status.mockReset();
   retry.mockReset();
+  configureOperationContext(connection);
 });
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  setApiPause(null);
+  setAccountScope(null);
 });
 
 describe("자료 전송 줄", () => {
+  it.each(["preparing", "paused"])("같은 연결이면 %s 중에도 상태와 재시도 결과를 표시한다", async mode => {
+    if (mode === "preparing") configureOperationContext({ ...connection, ready: false });
+    else setApiPause("hub");
+    await show({ waiting: 0, failed: 1, needs_check: 0 });
+    expect(host.textContent).toContain("실패 1");
+    retry.mockResolvedValue({ items: [], summary: { waiting: 2, failed: 0, needs_check: 0 } });
+    await act(async () => { host.querySelector("button")!.click(); });
+    expect(host.textContent).toContain("대기 2");
+  });
+
+  it.each(["account", "connection", "origin"])("%s 변경 전에 요청한 늦은 결과를 버린다", async kind => {
+    let finish!: (value: object) => void;
+    status.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await act(async () => { root.render(<AssetTransferLine />); });
+    if (kind === "account") setAccountScope("other");
+    if (kind === "connection") setConnectionKey("other");
+    if (kind === "origin") configureOperationContext({ ...connection, serverOrigin: "https://other.test" });
+    await act(async () => { finish({ items: [], summary: { waiting: 3, failed: 0, needs_check: 0 } }); });
+    expect(host.textContent).toBe("");
+  });
+
   it.each([
     ['retrying', 'asset_root_unreachable', '재시도 대기 · 폴더 연결 확인 중'],
     ['retrying', 'asset_root_check_busy', '재시도 대기 · 폴더 연결 확인 중'],

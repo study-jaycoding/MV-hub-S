@@ -1,4 +1,5 @@
-import { captureSubmissionScope } from "../../app/operationContext";
+import { captureOperationContext } from "../../app/operationContext";
+import { getConnectionKey } from "../../lib/accountScope";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { api } from "../../api";
 import { ACCENT_PRESETS, FOLDER_TREE_THEMES, saveGpuMode, useGpuMode, type FolderTreeTheme, type Lang } from "../../lib/theme";
@@ -26,6 +27,11 @@ import { API_PAUSED_MESSAGE, getApiPause, subscribeApiPause } from "../../lib/ht
 import { flashMsg } from "../../lib/flash";
 
 const RESCAN_REFRESH_MS = 5000;
+function transferScope() {
+  const { accountNamespace, serverOrigin, authority } = captureOperationContext({ scope: "unknown", id: null, name: null });
+  return JSON.stringify([accountNamespace, getConnectionKey(), serverOrigin, authority]);
+}
+
 const copyInProgress = (items: NonNullable<AssetSyncStatus['generation_destinations']>) =>
   items.some(item => ['waiting_result', 'preparing', 'copying', 'retrying'].includes(item.state));
 
@@ -41,14 +47,14 @@ export function AssetTransferLine({ onCount }: { onCount?: (waiting: number | nu
   onCountRef.current = onCount;
   useEffect(() => { onCountRef.current?.(summary ? summary.waiting : null); }, [summary]);
   const load = useCallback(() => {
-    const scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
+    const scope = transferScope();
     api.assetSyncStatus("full").then((status) => {
-      if (aliveRef.current && scope.isCurrent?.()) {
+      if (aliveRef.current && scope === transferScope()) {
         setSummary(status.summary ?? null);
         setDestinations(status.generation_destinations ?? []);
       }
     }).catch(() => { // 옛 허브·허브 없음 — 줄을 그리지 않는다. 재검사·복사 중이면 한 번 실패해도 다음 조회를 건다(새 값이라야 아래 effect 가 다시 돈다)
-      if (!aliveRef.current || !scope.isCurrent?.()) return;
+      if (!aliveRef.current || scope !== transferScope()) return;
       setSummary((last) => (last?.rescanning ? { ...last } : last));
       setDestinations((last) => (copyInProgress(last) ? [...last] : last));
     });
@@ -70,15 +76,15 @@ export function AssetTransferLine({ onCount }: { onCount?: (waiting: number | nu
   // 대기 수를 위(숫자 칸)에 넘기는 자리에서는 대기만 있을 때 줄을 또 그리지 않는다 — 손볼 것(실패·확인 필요·파일 없음)이 있을 때만
   if (onCount && !(summary.failed || summary.needs_check || unsendable || destinations.length)) return null;
   const retry = async () => {
-    const scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
+    const scope = transferScope();
     setBusy(true);
     try {
       const status = await api.retryAssetSync();
-      if (!aliveRef.current || !scope.isCurrent?.()) return;
+      if (!aliveRef.current || scope !== transferScope()) return;
       setSummary(status.summary ?? null);
       setDestinations(status.generation_destinations ?? []);
     } catch {
-      flashMsg(t("다시 시도하지 못했습니다."));
+      if (aliveRef.current && scope === transferScope()) flashMsg(t("다시 시도하지 못했습니다."));
     } finally {
       setBusy(false);
     }

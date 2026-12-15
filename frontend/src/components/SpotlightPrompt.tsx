@@ -409,17 +409,23 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   };
   const reportDemand = (operation: OperationContext, fingerprint: string, pending: boolean, progress: boolean) =>
     dispatchAppEvent<AssetSyncDemand>(APP_EVENTS.assetSyncDemand, { source: "prompt", operation, fingerprint, pending, progress });
+  const readDemand = () => {
+    const op = captureOperationContext(workspace);
+    const refs = libraryDraftStoreKey === libraryDraftKey() ? promptReferences() : [];
+    const fingerprint = refs.length ? JSON.stringify([bindingKey, op.sessionEpoch, refs.map(assetRefFields)]) : "";
+    return { op, fingerprint };
+  };
   useCustomEvent(APP_EVENTS.assetSyncReady, (event) => {
     const detail = (event as CustomEvent<{ receipts: AssetSyncReceipt[]; items: AssetSyncReceipt[]; operation: OperationContext }>).detail;
-    if (!detail || !isOperationContextCurrent(detail.operation) || libraryDraftStoreKey !== libraryDraftKey()) return;
+    if (!detail) return;
     const turn = demandEpoch.current;
     const initial = demandFingerprint.current;
-    const references = promptReferences();
-    if (!references.length) return;
-    return joinAssetSync(detail.operation, async active => {
+    const sync = async (active: () => boolean) => {
       const current = () => active() && !document.hidden && turn === demandEpoch.current
         && isOperationContextCurrent(detail.operation) && libraryDraftStoreKey === libraryDraftKey();
       if (!current()) return;
+      const references = promptReferences();
+      if (!references.length) return;
       const local = indexAssetReceipts(detail.items, detail.operation.serverOrigin);
       const receipts = [...detail.receipts];
       let indexed = indexAssetReceipts(receipts, detail.operation.serverOrigin);
@@ -504,8 +510,24 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
         if (JSON.stringify(parts) !== JSON.stringify(promoted)) libraryDraftRef.current = JSON.stringify(promoted);
       }
       const transferring = references.some(ref => local(ref).all.some(row => ["queued", "uploading"].includes(row.state)));
-      if (initial === demandFingerprint.current) reportDemand(detail.operation, initial, !!missing.length || transferring,
-        transferring || references.some(ref => promote(ref) !== ref));
+      return { pending: !!missing.length || transferring, progress: transferring || references.some(ref => promote(ref) !== ref) };
+    };
+    return joinAssetSync(detail.operation, async active => {
+      let result;
+      try {
+        result = await sync(active);
+      } finally {
+        // 새 편집·언마운트가 이미 보고한 수요는 이전 응답으로 덮지 않는다.
+        if (turn === demandEpoch.current && initial === demandFingerprint.current) {
+          if (result) reportDemand(detail.operation, initial, result.pending, result.progress);
+          else {
+            // 중단된 실행의 대기는 풀되, 표시 복귀 때 다시 확인할 트레이는 유지한다.
+            const { op, fingerprint } = readDemand();
+            demandFingerprint.current = fingerprint;
+            reportDemand(op, fingerprint, !!fingerprint && fingerprint !== initial, false);
+          }
+        }
+      }
     });
   });
   const promptAssetProjectsKey = useMemo(() => {
@@ -879,9 +901,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   }, [promptTick, localTrayRefs, bindingKey]);
   useEffect(() => {
     const announce = () => {
-      const op = captureOperationContext(workspace);
-      const refs = libraryDraftStoreKey === libraryDraftKey() ? promptReferences() : [];
-      const fingerprint = refs.length ? JSON.stringify([bindingKey, op.sessionEpoch, refs.map(assetRefFields)]) : "";
+      const { op, fingerprint } = readDemand();
       if (demandFingerprint.current === fingerprint) return;
       demandFingerprint.current = fingerprint;
       const turn = demandEpoch.current;

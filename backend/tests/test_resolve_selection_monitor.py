@@ -16,14 +16,18 @@ from app.services.resolve_selection_worker import RESULT_PREFIX
 
 
 _NO_JOB = mock.patch.object(resolve_selection_monitor, "_new_job", return_value=None)
+_visible_windows = app_windows.visible_windows_by_exe
+_NO_WINDOWS = mock.patch.object(app_windows, "visible_windows_by_exe", return_value=[])
 
 
 def setUpModule():
     # 대역 프로세스에는 OS 프로세스가 없다 — 기본은 Job 없는 길로 본다. Job 길은 아래 JobReapTests(대역 Job)와 test_win_job(실제 프로세스)이 본다.
     _NO_JOB.start()
+    _NO_WINDOWS.start()
 
 
 def tearDownModule():
+    _NO_WINDOWS.stop()
     _NO_JOB.stop()
 
 
@@ -1368,7 +1372,7 @@ class WindowHintTests(unittest.IsolatedAsyncioTestCase):
         self.api.owner.return_value = 42
         self.api.image_name.return_value = "RESOLVE.EXE"
         for patch in (
-            mock.patch.object(app_windows, "_window_api", return_value=self.api),
+            mock.patch.object(app_windows, "visible_windows_by_exe", side_effect=lambda exe: _visible_windows(exe, self.api)),
             mock.patch.object(resolve_selection_monitor.manager, "stats", return_value={"connections": 1}),
             mock.patch.object(resolve_selection_monitor, "time", monotonic=lambda: self.clock),
             mock.patch.object(resolve_status_runner, "resolve_process_running",
@@ -1388,6 +1392,48 @@ class WindowHintTests(unittest.IsolatedAsyncioTestCase):
             await self.monitor._run()
         self.assertEqual(self.probes, [0, 120, 240])
         self.assertEqual(self.api.user32.EnumWindows.call_count, 49)
+
+    async def test_hidden_running_resolve_restarts_dead_workers_with_normal_backoff(self):
+        waits = []
+
+        async def spawn(*args, **kwargs):
+            process = FakeProcess()
+            process.stdout.feed_eof()
+            return process
+
+        async def sleep(delay):
+            waits.append(delay)
+            self.clock += delay
+            if len(waits) == 3:
+                self.monitor._stopping = True
+
+        with (
+            mock.patch.object(resolve_selection_monitor, "resolve_compatible_interpreter", return_value=("fake-python", "")),
+            mock.patch.object(asyncio, "create_subprocess_exec", side_effect=spawn) as launches,
+            mock.patch.object(asyncio, "sleep", side_effect=sleep),
+        ):
+            await self.monitor._run()
+        self.assertEqual(waits, [2, 5, 30])
+        self.assertEqual(launches.call_count, 3)
+
+    async def test_hidden_connection_failure_then_closed_returns_to_window_checks(self):
+        waits = []
+
+        async def sleep(delay):
+            waits.append(delay)
+            self.clock += delay
+            if self.clock > 122:
+                self.monitor._stopping = True
+
+        resolve_status_runner.resolve_process_running.side_effect = lambda: self.probes.append(self.clock) or len(self.probes) == 1
+        with (
+            mock.patch.object(resolve_status_runner, "_select_interpreter", return_value=(None, None, "incompatible")),
+            mock.patch.object(asyncio, "sleep", side_effect=sleep),
+        ):
+            await self.monitor._run()
+        self.assertEqual(waits, [2] + [5] * 25)
+        self.assertEqual(self.probes, [0, 2, 122])
+        self.assertEqual(self.api.user32.EnumWindows.call_count, len(waits))
 
     async def test_late_minimized_window_and_enum_failure_use_normal_backoff(self):
         waits = []
