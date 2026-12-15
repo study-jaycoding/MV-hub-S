@@ -121,6 +121,13 @@ it("restores_regions_drawings_and_free_prompt", async () => {
   await open(image);
   expect(api.editState).toHaveBeenCalledWith("child");
   expect(el(".pe-pending")).toBeNull();
+  expect(el(".pe-edit-ref").getAttribute("aria-pressed")).toBe("true");
+  for (const area of [".pe-region-float", ".pe-prompt"]) {
+    const labels = [...host.querySelectorAll(`${area} .pe-region-chip`)].map(c => c.textContent);
+    expect(labels).toHaveLength(2);
+    expect(labels).toContain("영역 1: 꽃");
+    expect(labels).toContain("영역 2 삭제");
+  }
   expect(el(".pe-underlay")).toBeNull();
   expect(el(".pe-resend")).toBeNull();
   expect(el('[aria-label="수정 지시"]').textContent).toBe(image.prompt);
@@ -139,6 +146,18 @@ it("generates_again_from_original_parent", async () => {
   expect(body.edit_state).toEqual(state);
   expect(body).toMatchObject({ model, params, edit_source_gen_id: "parent", references: [{ role: "@Image1", source_gen_id: "parent" }] });
   expect(body.prompt).toBe(REGION_INTRO + "\n2번 상자 안의 대상을 지우고 주변과 자연스럽게 채워\n1번 상자: 꽃\n자유 글");
+});
+
+it("되살린 이름표의 종류를 바꿔도 작업 id·순서와 원래 부모를 유지한다", async () => {
+  await open(image);
+  await click(".pe-region-float .pe-region-edit");
+  expect(el('[aria-label="영역 지시"]').value).toBe("꽃");
+  await click('.pe-region-tools [aria-label="삭제"]');
+  const body = await generate();
+  expect(body.edit_source_gen_id).toBe("parent");
+  expect(body.edit_state.items[0].ops).toEqual([{ id: 9, kind: "delete" }]);
+  expect(body.edit_state.items[1].ops).toEqual([{ id: 3, kind: "delete" }]);
+  expect(body.prompt.indexOf("2번 상자")).toBeLessThan(body.prompt.indexOf("1번 상자"));
 });
 
 it("restores_video_frames_options_and_extra_refs", async () => {
@@ -174,7 +193,7 @@ it.each([true, false])("handles_legacy_and_unsupported_hub", async supported => 
   expect(api.editState).not.toHaveBeenCalled();
   expect(el(".pe-underlay")).toBeTruthy();
   expect(el(".pe-pending").textContent).toContain("상자 없음");
-  expect(el(".pe-resend")).toBeTruthy();
+  expect(el(".pe-resend")).toBeNull();
   if (!supported) expect(host.textContent).toContain("이 허브는 상자 위치를 저장하지 않아요");
   await click(".pe-pending button");
   const body = await generate();

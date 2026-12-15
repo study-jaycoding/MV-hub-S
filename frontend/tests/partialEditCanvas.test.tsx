@@ -469,6 +469,8 @@ it("Edit 를 누르면 그 수정의 영역 지시·글이 고친 판 위에 돌
   await openWithHistory();
   await click('[aria-label="v1 수정 되살리기"]'); // 그린 것이 없으면 묻지 않는다
   expect(el(".host-exit-confirm")).toBeNull();
+  expect(el('[aria-label="v1 수정 되살리기"]').getAttribute("aria-pressed")).toBe("true");
+  expect(el(".pe-resend")).toBeNull();
   expect(el(".partial-edit-target").textContent).toBe("Original 고치는 중");
   expect([...document.querySelectorAll(".pe-pending .pe-region-chip")].map((c) => c.textContent))
     .toEqual(["영역 1: 포커 카드로 교체 · 상자 없음", "영역 2: 손목 시계로 교체 · 상자 없음"]);
@@ -486,7 +488,7 @@ it("Edit 를 누르면 그 수정의 영역 지시·글이 고친 판 위에 돌
   expect(el(".partial-edit-gen").hasAttribute("disabled")).toBe(true); // 2번이 아직 상자 없음
 });
 
-it("영역 지시를 더블클릭하면 처음 그릴 때의 판이 그 글로 다시 열리고, 바꾸면 그 지시가 바뀐다", async () => {
+it("영역 지시를 한 번 누르면 처음 그릴 때의 판이 그 글로 다시 열리고, 바꾸면 그 지시가 바뀐다", async () => {
   await openWithHistory();
   await click('[aria-label="v1 수정 되살리기"]');
   await click('.pe-dock [aria-label="영역"]');
@@ -495,26 +497,15 @@ it("영역 지시를 더블클릭하면 처음 그릴 때의 판이 그 글로 �
   });
   drag("pointerdown", 40, 40); drag("pointermove", 120, 120); drag("pointerup", 120, 120);
   const chip = [...document.querySelectorAll<HTMLElement>(".pe-region-chip")].find((c) => c.textContent === "영역 1: 포커 카드로 교체")!;
-  act(() => { chip.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  act(() => chip.click());
   const input = el('.pe-region-float.panel [aria-label="영역 지시"]') as HTMLInputElement;
   expect(input.value).toBe("포커 카드로 교체");
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "다이아 카드로 교체");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await click('.pe-region-float.panel [aria-label="작업 추가"]');
+  await click('.pe-region-float.panel [aria-label="바꾸기"]');
   const texts = [...document.querySelectorAll(".pe-region-chip")].map((c) => c.textContent);
   expect(texts).toContain("영역 1: 다이아 카드로 교체");
   expect(texts).not.toContain("영역 1: 포커 카드로 교체");
-});
-
-it("[그때 그대로 다시 보내기] 는 그 수정의 글·모델·옵션·보낸 그림을 이 판에서 그대로 보낸다", async () => {
-  vi.mocked(api.prepareCreate).mockImplementation((body) => async () => ({ ...edited, id: "again", body } as never));
-  await openWithHistory();
-  await click('[aria-label="v1 수정 되살리기"]');
-  await click(".pe-resend");
-  const body = vi.mocked(api.prepareCreate).mock.calls[0][0];
-  expect(body).toMatchObject({ edit_source_gen_id: gen.id, prompt: REGION_SENT, model: "nano_banana_3", params: { aspect_ratio: "1:1" },
-    references: [{ file_path: "asset:captures|sent.png", type: "image", role: "@Image1", source_gen_id: gen.id }] });
-  expect(api.uploadCapture).not.toHaveBeenCalled(); // 그림을 다시 굽지 않는다
 });

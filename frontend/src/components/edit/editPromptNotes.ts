@@ -14,7 +14,7 @@ export function frameNote(times: number[], hasExtra: boolean) {
   return at + FRAME_SUFFIX;
 }
 
-// 재사용할 원문은 보존하고 기록 칸에서만 모델 안내를 뺀다.
+// 옛 수정을 되살릴 때만 모델 안내를 빼고 재사용할 원문은 보존한다.
 export function editHistoryPrompt(prompt: string) {
   let text = prompt.startsWith(REGION_INTRO + "\n") ? prompt.slice(REGION_INTRO.length + 1) : prompt;
   if (text.endsWith(FRAME_SUFFIX)) {

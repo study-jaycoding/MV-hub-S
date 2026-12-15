@@ -1,4 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useT } from "../../lib/i18n";
+import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
 import { TOOL_ICONS } from "./drawing/DrawDock";
 import type { RegionAction, RegionItem } from "./drawing/strokes";
 import { CloseIcon } from "../common/ViewIcons";
@@ -28,26 +30,32 @@ export function regionPrompt(ops: Operation[], prompt: string, extract?: RegionI
 export const opText = (op: RegionAction & { n: number }) => `영역 ${op.n}` + (op.kind === "edit" ? `: ${op.text}`
   : op.kind === "color" ? `: 색 ${op.color}` : op.kind === "delete" ? " 삭제" : " 배경 삭제");
 
-// edit = 더블클릭하면 처음 그릴 때의 판을 다시 연다(Jay 12-15 시안 v3)
-export function RegionChips({ ops, remove, edit }: { ops: Operation[]; remove: (op: Operation) => void; edit?: (op: Operation) => void }) {
+export function RegionChips({ ops, remove, edit }: { ops: Operation[]; remove: (op: Operation) => void; edit: (op: Operation) => void }) {
+  const t = useT();
   return <div className="pe-region-chips">{ops.map((op) => {
     const red = op.kind === "delete" || op.kind === "bg_remove";
     const text = opText(op);
-    return <span className={"pe-region-chip" + (red ? " red" : "")} key={op.id} title={edit ? `${text} — 더블클릭하면 고친다` : text}
-      onDoubleClick={edit && ((e) => { e.stopPropagation(); edit(op); })}>
-      {op.kind === "color" && <i style={{ background: op.color }} />}
-      {op.kind === "delete" && TOOL_ICONS.clear}
-      <span>{text}</span>
-      <button type="button" aria-label={`${text} 작업 지우기`} onClick={() => remove(op)}><CloseIcon /></button>
+    return <span className={"pe-region-chip" + (red ? " red" : "")} key={op.id} title={t("눌러서 고치기")}
+      onClick={() => edit(op)}>
+      <button type="button" className="pe-region-edit">
+        {op.kind === "color" && <i style={{ background: op.color }} />}
+        {op.kind === "delete" && TOOL_ICONS.clear}
+        <span>{text}</span>
+      </button>
+      <button type="button" aria-label={`${text} 작업 지우기`} onClick={(e) => {
+        e.stopPropagation();
+        remove(op);
+      }}><CloseIcon /></button>
     </span>;
   })}</div>;
 }
 
 // 실제 표시 크기로 빈 쪽을 찾는다. 세로 그림·창 크기 변경·색 판이 열릴 때도 무대 안에 둔다.
-export function BesideRegion({ region, src, children, panel }: {
-  region: RegionItem; src: { w: number; h: number }; children: ReactNode; panel?: boolean;
+export function BesideRegion({ region, src, children, panel, onOutside }: {
+  region: RegionItem; src: { w: number; h: number }; children: ReactNode; panel?: boolean; onOutside?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  useOutsideMouseDown(ref, () => onOutside?.(), !!onOutside);
   useLayoutEffect(() => {
     const el = ref.current!, stage = el.parentElement!;
     const place = () => {
@@ -78,24 +86,26 @@ function toHex(h: number, s: number, v: number) {
   }).join("").toUpperCase();
 }
 
-function ColorPicker({ done }: { done: (color: string) => void }) {
-  const [h, setHue] = useState(160);
-  const [s, setSat] = useState(0.6);
-  const [v, setValue] = useState(0.7);
-  const [hex, setHex] = useState(toHex(h, s, v));
+function fromHex(hex: string, previousHue = 160) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const v = Math.max(r, g, b), delta = v - Math.min(r, g, b);
+  const h = delta ? (360 + 60 * (v === r ? (g - b) / delta : v === g ? 2 + (b - r) / delta : 4 + (r - g) / delta)) % 360
+    : previousHue;
+  return { h, s: v ? delta / v : 0, v };
+}
+
+function ColorPicker({ initial, confirmLabel, done }: {
+  initial?: string; confirmLabel: string; done: (color: string) => void;
+}) {
+  const [{ h, s, v }, setHsv] = useState(() => initial ? fromHex(initial) : { h: 160, s: 0.6, v: 0.7 });
+  const [hex, setHex] = useState(initial ?? toHex(h, s, v));
   const valid = /^#[0-9a-f]{6}$/i;
   const choose = (value: string) => {
     setHex(value);
-    if (!valid.test(value)) return;
-    const [r, g, b] = [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16) / 255);
-    const max = Math.max(r, g, b), delta = max - Math.min(r, g, b);
-    if (delta) setHue((360 + 60 * (max === r ? (g - b) / delta : max === g ? 2 + (b - r) / delta : 4 + (r - g) / delta)) % 360);
-    setSat(max ? delta / max : 0);
-    setValue(max);
+    if (valid.test(value)) setHsv(fromHex(value, h));
   };
   const pick = (sat: number, value: number) => {
-    setSat(sat);
-    setValue(value);
+    setHsv({ h, s: sat, v: value });
     setHex(toHex(h, sat, value));
   };
   const point = (e: React.PointerEvent) => {
@@ -115,23 +125,25 @@ function ColorPicker({ done }: { done: (color: string) => void }) {
       }}><i style={{ left: s * 100 + "%", top: (1 - v) * 100 + "%" }} /></div>
     <input type="range" aria-label="색상" max={360} value={h} onChange={(e) => {
       const hue = Number(e.target.value);
-      setHue(hue);
+      setHsv({ h: hue, s, v });
       setHex(toHex(hue, s, v));
     }} />
     <div className="pe-region-row">
       {Dropper && <button type="button" onClick={() => void new Dropper().open().then((r) => choose(r.sRGBHex)).catch(() => {})}>스포이드</button>}
       <i style={{ background: toHex(h, s, v) }} />
       <input aria-label="색상 코드" maxLength={7} value={hex} onChange={(e) => choose(e.target.value)} />
-      <button type="button" disabled={!valid.test(hex)} onClick={() => done(hex.toUpperCase())}>완료</button>
+      <button type="button" disabled={!valid.test(hex)} onClick={() => done(hex.toUpperCase())}>{confirmLabel}</button>
     </div>
   </>;
 }
 
 export function RegionEditor({ add, background, canExtract, extract, close, initial }: {
   add: (op: RegionAction) => void; background: boolean; canExtract: boolean; extract: () => void; close: () => void;
-  initial?: RegionAction; // 더블클릭으로 다시 연 지시 — 그 글·꼴로 채워 연다
+  initial?: RegionAction; // 이름표에서 다시 연 작업
 }) {
-  const [mode, setMode] = useState<"edit" | "color" | "background">(
+  const t = useT();
+  const [mode, setMode] = useState<"edit" | "color" | "background" | "delete">(
+    initial?.kind === "delete" ? "delete" :
     initial?.kind === "color" ? "color" : initial?.kind === "bg_remove" && background ? "background" : "edit");
   const [text, setText] = useState(initial?.kind === "edit" ? initial.text : "");
   const commit = () => { if (text.trim()) add({ kind: "edit", text: text.trim() }); };
@@ -145,18 +157,22 @@ export function RegionEditor({ add, background, canExtract, extract, close, init
       <button type="button" aria-label="색" title="색" aria-pressed={mode === "color"} onClick={() => setMode("color")}>
         <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c4 0-1-6 4-6 8 0 6-12-4-12Z" /><path strokeWidth="3" strokeLinecap="round" d="M7 12h0m3-4h0m5 0h0" /></svg>
       </button>
-      <button type="button" aria-label="삭제" title="삭제" onClick={() => add({ kind: "delete" })}>{TOOL_ICONS.clear}</button>
+      <button type="button" aria-label="삭제" title="삭제" aria-pressed={mode === "delete"} onClick={() => add({ kind: "delete" })}>{TOOL_ICONS.clear}</button>
     </div>
     <div className="pe-region-form">
-      {mode === "background" && background ? <>
-        <button type="button" onClick={() => add({ kind: "bg_remove" })}>배경 삭제</button>
+      {mode === "delete" ? <button type="button" onClick={close}>{t("닫기")}</button>
+      : mode === "background" && background ? <>
+        <button type="button" onClick={() => add({ kind: "bg_remove" })}>{initial ? t("바꾸기") : "배경 삭제"}</button>
         <button type="button" disabled={!canExtract} onClick={extract}>추출 <small>바로 · 투명 PNG</small></button>
         <button type="button" onClick={close}>완료</button>
-      </> : mode === "color" ? <ColorPicker done={(color) => add({ kind: "color", color })} /> :
+      </> : mode === "color" ? <ColorPicker initial={initial?.kind === "color" ? initial.color : undefined}
+        confirmLabel={initial ? t("바꾸기") : t("완료")} done={(color) => add({ kind: "color", color })} /> :
         <div className="pe-region-row">
           <input aria-label="영역 지시" placeholder="어떻게 고칠까요?" value={text} onChange={(e) => setText(e.target.value)} autoFocus={!!initial}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); commit(); } }} />
-          <button type="button" aria-label="작업 추가" disabled={!text.trim()} onClick={commit}>→</button>
+          <button type="button" aria-label={initial ? t("바꾸기") : "작업 추가"} disabled={!text.trim()} onClick={commit}>
+            {initial ? t("바꾸기") : "→"}
+          </button>
         </div>}
       {!background && <small>배경 삭제·추출은 Nano Banana 3 에서만</small>}
     </div>

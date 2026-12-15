@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import type { Generation } from "../src/types";
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { PartialEditModal } from "../src/components/edit/PartialEditModal";
 
 const api = vi.hoisted(() => ({
@@ -24,7 +26,8 @@ vi.mock("../src/lib/useModels", () => ({
 const source = { id: "original", project_id: "p", folder_path: "cut", status: "done", prompt: "",
   assets: [{ type: "image", file_path: "/source.png" }] } as Generation;
 const queued = vi.fn(), close = vi.fn();
-let root: Root, host: HTMLDivElement;
+const styles = readFileSync(new NodeURL("../src/styles/partial-edit.css", import.meta.url), "utf8");
+let host: HTMLDivElement, root: Root;
 const draw = { clearRect: vi.fn(), drawImage: vi.fn(), setLineDash: vi.fn(), fillText: vi.fn(), strokeRect: vi.fn(),
   save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(), stroke: vi.fn(), lineTo: vi.fn(), moveTo: vi.fn() };
 beforeEach(() => {
@@ -144,11 +147,84 @@ it("선택·이동·크기·삭제로 번호를 다시 매기고 undo·redo와 �
   expect(host.textContent).not.toContain("영역 2 삭제");
   tool("되돌리기"); expect(host.textContent).toContain("작업 2개");
   tool("다시"); expect(host.textContent).toContain("작업 1개");
-  click(".pe-region-float .pe-region-chip button");
+  click(".pe-region-float .pe-region-chip [aria-label$='작업 지우기']");
+  expect(button(".pe-region-float.panel")).toBeNull();
   expect(generate().disabled).toBe(true);
   tool("되돌리기");
-  click(".pe-prompt .pe-region-chip button");
+  click(".pe-prompt .pe-region-chip [aria-label$='작업 지우기']");
+  expect(button(".pe-region-float.panel")).toBeNull();
   expect(host.querySelector(".pe-region-chip")).toBeNull();
+});
+
+it("그림 위·아래 이름표를 한 번 누르면 같은 영역을 고르고 현재 글을 같은 순서로 바꾼다", async () => {
+  await render();
+  region(30); type("영역 지시", "주황 꽃"); click('[aria-label="작업 추가"]');
+  region(200); action("삭제");
+  const top = ".pe-region-float .pe-region-chip";
+  const bottom = ".pe-prompt .pe-region-chip";
+  for (const selector of [top, bottom]) {
+    expect(button(selector).title).toBe("눌러서 고치기");
+    expect(button(selector).title).not.toContain("더블클릭");
+  }
+  expect(styles).toMatch(/\.pe-region-chip:not\(\.warn\):hover[^{}]*\{[^}]*border-color: var\(--accent\)/);
+  expect(styles).toMatch(/\.pe-region-chip:hover [^{}]*\{[^}]*text-decoration: underline/);
+  click(top + " .pe-region-edit span");
+  expect(button(".pe-selbox").style.left).toBe("6%");
+  expect(button('[aria-label="영역 지시"]').value).toBe("주황 꽃");
+  type("영역 지시", "노란 꽃");
+  expect(button(".pe-region-row button").textContent).toBe("바꾸기");
+  click('[aria-label="바꾸기"]');
+  expect(host.querySelectorAll(bottom)).toHaveLength(2);
+  click(bottom + " .pe-region-edit");
+  expect(button('[aria-label="영역 지시"]').value).toBe("노란 꽃");
+  type("영역 지시", "분홍 꽃");
+  click('[aria-label="바꾸기"]');
+  await send();
+  expect(body()).toMatchObject({ prompt: intro + "\n1번 상자: 분홍 꽃\n2번 상자 안의 대상을 지우고 주변과 자연스럽게 채워" });
+});
+
+it("현재 색과 채도·밝기를 복원하고 색·배경·삭제·편집을 한 자리에서 바꾼다", async () => {
+  await render();
+  region(30); action("색"); type("색상 코드", "#0000ff"); click(".pe-region-row button:last-child");
+  const edit = () => click(".pe-prompt .pe-region-edit");
+  const labels = () => [...host.querySelectorAll(".pe-prompt .pe-region-chip")].map(c => c.textContent);
+  edit();
+  expect(button('[aria-label="색상 코드"]').value).toBe("#0000FF");
+  expect(button('[aria-label="색상"]').value).toBe("240");
+  expect(button(".pe-region-sv i").style.left).toBe("100%");
+  expect(button(".pe-region-sv i").style.top).toBe("0%");
+  type("색상 코드", "#ff8000");
+  expect(button(".pe-region-row button:last-child").textContent).toBe("바꾸기");
+  click(".pe-region-row button:last-child");
+  expect(labels()).toEqual(["영역 1: 색 #FF8000"]);
+  edit(); action("배경 삭제·추출"); click(".pe-region-form button");
+  expect(labels()).toEqual(["영역 1 배경 삭제"]);
+  edit(); expect(button('[aria-label="배경 삭제·추출"]').getAttribute("aria-pressed")).toBe("true");
+  action("삭제"); expect(labels()).toEqual(["영역 1 삭제"]);
+  edit(); expect(button('.pe-region-tools [aria-label="삭제"]').getAttribute("aria-pressed")).toBe("true");
+  action("편집"); type("영역 지시", "모자"); click('[aria-label="바꾸기"]');
+  expect(labels()).toEqual(["영역 1: 모자"]);
+  edit(); action("색"); type("색상 코드", "#00ff00"); click(".pe-region-row button:last-child");
+  expect(labels()).toEqual(["영역 1: 색 #00FF00"]);
+});
+
+it("판 밖 누름과 Esc는 바꾸지 않고 닫고 ✕는 해당 작업만 지운다", async () => {
+  await render();
+  region(30); type("영역 지시", "원래 글"); click('[aria-label="작업 추가"]');
+  click(".pe-region-float .pe-region-edit");
+  type("영역 지시", "버릴 글");
+  act(() => { button(".partial-edit-head").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
+  expect(button(".pe-region-float.panel")).toBeNull();
+  click(".pe-prompt .pe-region-edit");
+  expect(button('[aria-label="영역 지시"]').value).toBe("원래 글");
+  action("색"); type("색상 코드", "#000000");
+  act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+  expect(button(".pe-region-float.panel")).toBeNull();
+  expect(close).not.toHaveBeenCalled();
+  expect(button(".pe-prompt .pe-region-chip").textContent).toBe("영역 1: 원래 글");
+  click(".pe-prompt .pe-region-chip [aria-label$='작업 지우기']");
+  expect(button(".pe-region-chip, .pe-region-float.panel")).toBeNull();
+  expect(generate().disabled).toBe(true);
 });
 
 // 영역이 없으면 영역 기능 도입 전과 같고, 묶음 B에서 수정 원본 칸만 더해졌다.

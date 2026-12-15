@@ -5,7 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../src/api";
 import { captureOperationContext, invalidateOperationContext } from "../src/app/operationContext";
 import { EditHistoryPanel } from "../src/components/edit/EditHistoryPanel";
-import { frameNote, REGION_INTRO } from "../src/components/edit/editPromptNotes";
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
+import { editHistoryPrompt, frameNote, REGION_INTRO } from "../src/components/edit/editPromptNotes";
 import { serialize } from "../src/lib/promptEditor";
 import { APP_EVENTS, dispatchAppEvent } from "../src/lib/appEvents";
 import type { EditHistory, Generation } from "../src/types";
@@ -18,6 +20,7 @@ const gen = (id: string, parent_gen_id?: string) => ({
 }) as Generation;
 const versions = [gen("a"), gen("b", "a"), gen("c", "a"), gen("d", "b")];
 const data: EditHistory = { focus_id: "b", versions, truncated: false, local_source: true };
+const styles = readFileSync(new NodeURL("../src/styles/partial-edit.css", import.meta.url), "utf8");
 let host: HTMLDivElement, root: Root;
 const compare = vi.fn();
 const el = (selector: string) => host.querySelector<HTMLButtonElement>(selector)!;
@@ -50,8 +53,9 @@ it("첫 판은 Original, 수정본부터 v1 — 날짜·분기를 바꿔도 이�
   const opened = () => [...host.querySelectorAll(".pe-version-thumb.open")].map(t => t.closest(".pe-version")!.querySelector(".pe-version-num")!.textContent);
   expect(opened()).toEqual(["v1"]);
   expect(el('[aria-label="v1 고치기"]').getAttribute("aria-current")).toBe("true");
-  expect(el('[aria-label="v1 고치기"]').textContent).toContain("Original에서 고침");
-  expect(el('[aria-label="v3 고치기"]').textContent).toContain("v1에서 고침");
+  expect(host.querySelectorAll(".pe-version-pick img")).toHaveLength(4);
+  expect([...host.querySelectorAll(".pe-version")].map(card => card.textContent))
+    .toEqual(["Original", "v1Edit", "v2Edit", "v3Edit"]);
   await click(".asort-btn");
   const menu = [...host.querySelectorAll<HTMLButtonElement>(".asort-item")];
   const select = (label: string) => act(() => menu.find(b => b.textContent?.includes(label))!.click());
@@ -62,6 +66,22 @@ it("첫 판은 Original, 수정본부터 v1 — 날짜·분기를 바꿔도 이�
   expect(order()).toEqual(["Original", "v2", "v1", "v3"]);
   select("날짜");
   expect(order()).toEqual(["v3", "v2", "v1", "Original"]);
+});
+
+it("이름표는 왼쪽 위, Edit는 오른쪽 위에 두고 되살린 수정판만 라임으로 표시한다", async () => {
+  const context = captureOperationContext({ scope: "personal", name: null, id: null });
+  await act(async () => root.render(<>
+    <style>{styles}</style>
+    <EditHistoryPanel source={versions[1]} context={context} refresh={0} restoredId="d" onRestore={vi.fn()} />
+  </>));
+  const label = getComputedStyle(el('[aria-label="v3 선택"]'));
+  const edit = el('[aria-label="v3 수정 되살리기"]');
+  const style = getComputedStyle(edit);
+  expect([label.position, label.top, label.left]).toEqual(["absolute", "6px", "6px"]);
+  expect([style.position, style.top, style.right]).toEqual(["absolute", "6px", "6px"]);
+  expect([...host.querySelectorAll(".pe-edit-ref[aria-pressed=true]")]).toEqual([edit]);
+  expect(styles).toMatch(/\.pe-edit-ref\[aria-pressed="true"\]\s*\{[^}]*background: var\(--accent\)/);
+  expect(el(".pe-version-prompt, .pe-version small")).toBeNull();
 });
 
 it("이름표 두 개로 비교하고, Edit 는 그 수정과 고친 판을 넘긴다(보낸 그림 창은 없다)", async () => {
@@ -115,13 +135,13 @@ it("진행·실패·미디어 없는 판은 고를 수 없고, 누락 보정은 
   expect(api.editHistory).toHaveBeenCalledTimes(2);
 });
 
-it("목록에서 잘린 부모는 이전 판으로 표시하고 권한으로 숨긴 부모와 구분한다", async () => {
+it("목록에서 잘린 부모와 권한으로 숨긴 부모는 Edit 단추로 구분한다", async () => {
   vi.mocked(api.editHistory).mockResolvedValueOnce({ ...data, truncated: true, versions: [
     gen("b", "outside"), { ...gen("c"), parent_hidden: true },
   ] });
   await render();
-  expect(el('[aria-label="v1 고치기"]').textContent).toContain("이전 판에서 고침");
-  expect(el('[aria-label="v2 고치기"]').textContent).toContain("이전 판을 볼 수 없음");
+  expect(el('[aria-label="v1 수정 되살리기"]').disabled).toBe(true);
+  expect(el('[aria-label="v2 수정 되살리기"]')).toBeNull();
   // 고친 판이 목록에 없으면 Edit 는 보이되 못 누르고, 숨긴 부모는 Edit 자체가 없다
   expect([...host.querySelectorAll<HTMLButtonElement>(".pe-edit-ref")].map(b => b.disabled)).toEqual([true]);
 });
@@ -141,29 +161,20 @@ it("서버 원본 안내와 한 판 안내, 계정 전환 뒤 늦게 온 응답 
   await render();
   expect(api.editHistory).toHaveBeenCalledTimes(3);
   expect(host.textContent).toContain("이 PC에 원본이 없어");
-  expect(host.textContent).not.toContain("지시 d");
+  expect(host.querySelectorAll(".pe-version")).toHaveLength(1);
 });
 
 const single = frameNote([0.5], false);
 const multiple = frameNote([0.5, 1.5], false);
 const region = REGION_INTRO + "\n1번 상자: 문을 파랗게\n색 수정";
 
-it("기록 칸에서만 첫 영역 안내와 끝 프레임 안내를 빼고 옛 표시 글과 일반 지시는 보존한다", async () => {
+it("옛 수정의 첫 영역 안내와 끝 프레임 안내만 구분하고 일반 지시는 보존한다", () => {
   const plain = "안내가 아닌 글\n" + REGION_INTRO + "\n그대로";
-  vi.mocked(api.editHistory).mockResolvedValueOnce({ ...data, versions: [
-    { ...gen("a"), prompt: region },
-    { ...gen("b"), prompt: "영상 수정\n" + single },
-    { ...gen("c"), prompt: "장면 수정\n첫 줄 유지\n" + multiple },
-    { ...gen("d"), prompt: "그림 수정\n" + frameNote([0.5], true) },
-    { ...gen("e"), prompt: plain },
-    { ...gen("f"), prompt: region, display_prompt: "옛 표시 글" },
-    { ...gen("g"), prompt: "\n" + single },
-    { ...gen("h"), prompt: "끝 문장도 유지\n예시: " + single },
-  ] });
-  await render();
-  expect([...host.querySelectorAll(".pe-version-prompt")].map(node => node.textContent)).toEqual([
+  expect([region, "영상 수정\n" + single, "장면 수정\n첫 줄 유지\n" + multiple,
+    "그림 수정\n" + frameNote([0.5], true), plain, "\n" + single, "끝 문장도 유지\n예시: " + single,
+  ].map(editHistoryPrompt)).toEqual([
     "1번 상자: 문을 파랗게\n색 수정", "영상 수정", "장면 수정\n첫 줄 유지", "그림 수정",
-    plain, "옛 표시 글", "\n" + single, "끝 문장도 유지\n예시: " + single,
+    plain, "\n" + single, "끝 문장도 유지\n예시: " + single,
   ]);
 });
 

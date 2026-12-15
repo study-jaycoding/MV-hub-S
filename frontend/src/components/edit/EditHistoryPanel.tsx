@@ -5,16 +5,14 @@ import { EDIT_STATE_FEATURE, hubHasFeature } from "../../lib/hubFeatures";
 import { useT } from "../../lib/i18n";
 import type { SavedEditState } from "../../shared/contracts/editState";
 import { APP_EVENTS } from "../../lib/appEvents";
-import { formatGenerationDateTime, generationStatusLabelFor } from "../../lib/generationDisplay";
+import { generationStatusLabelFor } from "../../lib/generationDisplay";
 import { thumbOf } from "../../lib/media";
-import { modelDisplayName } from "../../lib/modelCatalog";
 import { useCustomEvent } from "../../lib/useCustomEvent";
 import type { OperationContext } from "../../shared/contracts/generation";
 import type { EditHistory, Generation } from "../../types";
 import { AssetSortMenu } from "../assets/AssetSortMenu";
 import { CompareIcon } from "../common/ViewIcons";
 import { GenerationPending } from "../generation/GenerationPending";
-import { editHistoryPrompt } from "./editPromptNotes";
 
 type Version = EditHistory["versions"][number];
 type Order = "date" | "branch";
@@ -53,10 +51,11 @@ export function versionLabels(versions: Version[]) {
   return new Map(versions.map(v => [v.id, v.parent_gen_id || v.parent_hidden ? `v${++n}` : "Original"]));
 }
 
-export function EditHistoryPanel({ source, refresh, context, onCompare, onOpen, onRestore, onCurrentLabel }: {
+export function EditHistoryPanel({ source, refresh, context, restoredId, onCompare, onOpen, onRestore, onCurrentLabel }: {
   source: Generation;
   refresh: number;
   context: OperationContext;
+  restoredId?: string; // 지금 연 부모 위에 되살린 수정판
   onCompare?: (gens: Generation[]) => void;
   onOpen?: (gen: Generation) => void; // 카드 누름 = 그 판을 고친다(없으면 누를 수 없음)
   onRestore?: (version: Generation, base: Generation, state?: SavedEditState) => void; // Edit — base = 그 수정을 한 판
@@ -151,14 +150,10 @@ export function EditHistoryPanel({ source, refresh, context, onCompare, onOpen, 
           const label = labels.get(gen.id)!;
           const selected = picked.includes(gen.id);
           const base = gen.parent_gen_id ? versions.find(v => v.id === gen.parent_gen_id) : undefined;
-          const parent = base && labels.get(base.id);
-          const from = parent ? `${parent}에서 고침` : gen.parent_hidden ? "이전 판을 볼 수 없음"
-            : history && gen.parent_gen_id ? "이전 판에서 고침" : "";
-          const prompt = gen.display_prompt || editHistoryPrompt(gen.prompt);
           const thumb = thumbOf(gen, 512);
           return (
             <div key={gen.id} className="pe-version" style={{ marginLeft: Math.min(depth, 6) * 12 }}>
-              {/* 카드 = 그 판을 고친다, 이름표 = 비교용 고르기, Edit = 그 수정 되살리기(Jay 12-15 시안 v3) */}
+              {/* 카드 = 그 판을 고친다, 이름표 = 비교용 고르기, Edit = 그 수정 되살리기(Jay 12-15 시안 v8) */}
               <button type="button" className="pe-version-pick" aria-label={`${label} 고치기`} aria-current={gen.id === editingId || undefined}
                 disabled={!comparable(gen) || !onOpen}
                 onClick={() => { restoreTicket.current++; if (gen.id !== editingId) onOpen?.(gen); }}>
@@ -167,13 +162,11 @@ export function EditHistoryPanel({ source, refresh, context, onCompare, onOpen, 
                     : <span className={`thumb-placeholder status-${gen.status}`}>{pending(gen) ? <GenerationPending gen={gen} />
                       : generationStatusLabelFor(gen.status, gen.error, gen.execution_phase)}</span>}
                 </span>
-                <span className="pe-version-prompt" title={prompt}>{prompt}</span>
-                <small>{[from, modelDisplayName(gen.model, gen.params), formatGenerationDateTime(gen.created_at)].filter(Boolean).join(" · ")}</small>
               </button>
               <button type="button" className={"pe-version-num" + (label === "Original" ? " original" : "")} aria-label={`${label} 선택`} aria-pressed={selected}
                 disabled={!comparable(gen) || (!selected && picked.length === 2)}
                 onClick={() => setPicked(ids => selected ? ids.filter(id => id !== gen.id) : [...ids, gen.id])}>{label}</button>
-              {gen.parent_gen_id && <button className="pe-edit-ref" type="button" aria-label={`${label} 수정 되살리기`}
+              {gen.parent_gen_id && <button className="pe-edit-ref" type="button" aria-pressed={restoredId === gen.id} aria-label={`${label} 수정 되살리기`}
                 disabled={!onRestore || (!hasState(gen) && (!base || !comparable(base)))} onClick={() => void restoreVersion(gen, base)}>Edit</button>}
             </div>
           );

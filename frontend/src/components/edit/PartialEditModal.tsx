@@ -581,7 +581,6 @@ export function PartialEditModal({
   const [targetLabel, setTargetLabel] = useState(""); // 창 위 'vN 고치는 중'
   // ── Edit 되살리기(Jay 12-15 시안 v3) — 창이 그 판으로 다시 열린 뒤 그 수정의 영역 지시·글·모델을 넣는다.
   //  옛 판에 상자 위치가 없으면 영역 지시는 '상자 없음'으로 두고, 상자를 그리면 같은 번호에 붙인다.
-  const [restoredFrom, setRestoredFrom] = useState<Generation | null>(null);
   const [pendingOps, setPendingOps] = useState<{ n: number; action: RegionAction }[]>([]);
   const restoredRef = useRef(false);
   useEffect(() => {
@@ -592,7 +591,6 @@ export function PartialEditModal({
     const model = restore.from.model;
     if (model && model !== m.model && editModels.includes(model) && modelAllowed(modelPolicy, model)) m.setModel(model);
     setPendingOps(isVideo ? [] : lines);
-    setRestoredFrom(restore.from);
   }, [restore, stage]);
   useEffect(() => {
     const hit = pendingOps.length ? regions.find((r) => !r.ops.length && pendingOps.some((p) => p.n === r.n)) : undefined;
@@ -600,12 +598,12 @@ export function PartialEditModal({
     draw.updateRegion(hit.n, pendingOps.filter((p) => p.n === hit.n).map((p) => ({ ...p.action, id: ++nextOp.current })));
     setPendingOps((list) => list.filter((p) => p.n !== hit.n));
   });
-  const sentRef = restoredFrom?.references.find((r) => r.role === "@Image1");
+  const sentRef = restore?.from.references.find((r) => r.role === "@Image1");
   const underlay = !isVideo && pendingOps.length > 0 && sentRef ? refSrc(sentRef.file_path) || refSrc(sentRef.source_url) : undefined;
-  // 영역 지시 더블클릭 = 처음 그릴 때의 판을 그 글로 다시 연다 → 바꾸면 그 지시를 갈아 끼운다
+  // 이름표에서 다시 연 작업은 원래 id와 순서를 유지한다.
   const [reopen, setReopen] = useState<Operation | null>(null);
   const openRegionN = region?.n;
-  useEffect(() => { if (openRegionN === undefined) setReopen(null); }, [openRegionN]);
+  useEffect(() => { if (reopen && reopen.n !== openRegionN) setReopen(null); }, [openRegionN, reopen]);
   const reopenOp = (op: Operation) => {
     const index = items.findIndex((it) => it.kind === "region" && it.n === op.n);
     if (index < 0) return;
@@ -930,12 +928,11 @@ export function PartialEditModal({
     return done;
   };
 
-  // resend = [그때 그대로 다시 보내기] — 되살린 판의 요청(보낸 그림·글·모델·옵션)을 이 판에서 한 번 더 보낸다
-  const submit = async (extract: RegionItem | undefined = restoredExtract, resend?: Generation) => {
-    if (!src || !(resend ? readyToSend && !uncertain : extract ? readyToSend && background && !uncertain : canSubmit)) return;
+  const submit = async (extract: RegionItem | undefined = restoredExtract) => {
+    if (!src || !(extract ? readyToSend && background && !uncertain : canSubmit)) return;
     const params = extract ? { ...editParams, background: "transparent", output_format: "png" } : editParams;
     let editState: EditStateV1 | undefined;
-    if (supportsState && !resend && !uncertain) {
+    if (supportsState && !uncertain) {
       const base = { v: 1 as const, w: src.w, h: src.h, prompt };
       editState = isVideo
         ? { ...base, kind: "video", frameTime, sheets: sheets.map(({ timeSec, items }) => ({ timeSec, items })) }
@@ -958,7 +955,7 @@ export function PartialEditModal({
       return;
     }
     try {
-      if (!uncertain && !resend) refBits = isVideo ? await buildFrameRefs(dest.project_id)
+      if (!uncertain) refBits = isVideo ? await buildFrameRefs(dest.project_id)
         : [{ ...(await buildReference(dest.project_id, extract)), timeSec: 0 }];
     } catch (e) {
       if (mountedRef.current) {
@@ -970,18 +967,7 @@ export function PartialEditModal({
     if (!mountedRef.current) return;
     if (!isOperationContextCurrent(operation) || !stillOpen()) { setSubmitting(false); return; }
     // 카드 재사용은 display_prompt를 우선하므로 모델 안내가 포함된 원문만 보낸다.
-    const body: GenerationCreateBody = uncertain ?? (resend ? {
-      edit_source_gen_id: gen.id,
-      prompt: resend.prompt,
-      model: resend.model ?? m.model,
-      params: resend.params ?? {},
-      ...dest,
-      references: resend.references.map((r) => ({
-        ...assetIdentity(r), file_path: r.file_path, type: r.type, role: r.role ?? "image_references",
-        ...(r.role === "@Image1" || r.role === "video" ? { source_gen_id: gen.id } : {}),
-        thumbnail: r.thumbnail_path ?? undefined, name: r.source ?? undefined, source_url: r.source_url ?? undefined,
-      })),
-    } : {
+    const body: GenerationCreateBody = uncertain ?? {
       edit_source_gen_id: gen.id,
       prompt: isVideo
         ? `${prompt.trim()}\n${frameNote(refBits.map((ref) => ref.timeSec), extraRefs.length > 0)}`
@@ -1005,7 +991,7 @@ export function PartialEditModal({
         ...extraRefs.map((ref) => ({ ...(canvasTarget ? assetIdentityForProject(ref, dest.project_id) : assetIdentity(ref)), file_path: ref.file_path, type: "image", role: "image_references",
           thumbnail: ref.thumb, name: ref.name })),
       ],
-    });
+    };
     const discardNew = () => {
       for (const ref of refBits) if (ref.discardToken) api.discardCapture(ref.discardToken).catch(() => {});
     };
@@ -1375,7 +1361,8 @@ export function PartialEditModal({
                 </BesideRegion>
               ))}
               {stage === "draw" && region && (
-                <BesideRegion key={region.n} region={region} src={src} panel>
+                <BesideRegion key={region.n} region={region} src={src} panel
+                  onOutside={reopen ? () => draw.setSelected([]) : undefined}>
                   <RegionEditor key={reopen?.n === region.n ? reopen.id : "new"} initial={reopen?.n === region.n ? reopen : undefined}
                     background={background} canExtract={readyToSend && !uncertain}
                     close={() => draw.setSelected([])} extract={() => void submit(region)}
@@ -1678,11 +1665,6 @@ export function PartialEditModal({
                         </div>
                       )}
                     </div>
-                    {restoredFrom && (
-                      <button type="button" className="pe-resend" disabled={!readyToSend || !!uncertain}
-                        title="되살린 수정을 그때 보낸 그림·글·모델 그대로 이 판에서 한 번 더 보냅니다"
-                        onClick={() => void submit(undefined, restoredFrom)}>그때 그대로 다시 보내기</button>
-                    )}
                     {ops.length > 0 && <span className="pe-region-count">{transparent && !background
                       ? "배경 삭제는 Nano Banana 3 에서만" : `작업 ${ops.length}개 · 한 번 생성`}</span>}
                     <button
@@ -1829,7 +1811,7 @@ export function PartialEditModal({
           </>
         )}
         </div>
-        <EditHistoryPanel source={gen} refresh={historyTick} context={openingContext.current} onCompare={onCompare}
+        <EditHistoryPanel source={gen} restoredId={restore?.from.id} refresh={historyTick} context={openingContext.current} onCompare={onCompare}
           onOpen={stage === "draw" && !submitting && onOpenVersion ? (next) => switchTo(next) : undefined}
           onRestore={stage === "draw" && !submitting && onOpenVersion ? (from, base, state) => switchTo(base, { from, state }) : undefined}
           onCurrentLabel={setTargetLabel} />

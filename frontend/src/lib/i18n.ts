@@ -7,6 +7,8 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "눌러서 고치기": "Click to edit",
+  "바꾸기": "Replace",
   "이 허브는 상자 위치를 저장하지 않아요": "This hub does not save box positions",
   "수정 상태가 너무 큽니다. 표시나 글을 줄여 주세요": "The edit is too large. Remove some marks or shorten the text.",
   "수정 상태를 불러오지 못했습니다. 이전 판을 확인해 주세요": "Could not restore this edit. Check the previous version.",
