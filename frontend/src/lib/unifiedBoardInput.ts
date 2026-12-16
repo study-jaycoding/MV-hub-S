@@ -38,22 +38,48 @@ export interface UnifiedProbe {
   selectionPreviewWrites?: number;
 }
 
-declare global { interface Window { __mvhubUnifiedProbe?: UnifiedProbe } }
+declare global { interface Window { __mvhubUnifiedProbe?: UnifiedProbe; __mvhubUnifiedDiagnostics?: boolean } }
 
-export function claimUnifiedPress(press: UnifiedPress, generation: number, route: NonNullable<UnifiedPress["route"]>, probe: UnifiedProbe): boolean {
+export function claimUnifiedPress(press: UnifiedPress, generation: number, route: NonNullable<UnifiedPress["route"]>, probe?: UnifiedProbe): boolean {
   if (press.generation !== generation || press.cancelled) return false;
-  if (press.delivered) { probe.duplicates++; return false; }
+  if (press.delivered) { if (probe) probe.duplicates++; return false; }
   press.delivered = true;
   press.route = route;
-  probe[route]++;
+  if (probe) probe[route]++;
   return true;
 }
 
-export const unifiedMark = (name: string) => performance.mark?.(`mvhub.unified.${name}`);
+const marks = new Set<string>();
+const measures = new Set<string>();
+const limit = 128;
+
+export function clearUnifiedMark(name: string) {
+  const key = "mvhub.unified." + name;
+  if (marks.delete(key)) performance.clearMarks?.(key);
+}
+export function clearUnifiedDiagnostics() {
+  for (const key of marks) performance.clearMarks?.(key);
+  for (const key of measures) performance.clearMeasures?.(key);
+  marks.clear();
+  measures.clear();
+}
+export function unifiedMark(name: string) {
+  if (window.__mvhubUnifiedDiagnostics !== true || !performance.mark) return;
+  clearUnifiedMark(name);
+  if (marks.size >= limit) return;
+  const key = "mvhub.unified." + name;
+  performance.mark(key);
+  marks.add(key);
+}
 export function unifiedMeasure(name: string, start: string) {
-  if (!performance.measure || !performance.getEntriesByName?.(`mvhub.unified.${start}`).length) return;
-  performance.measure(`mvhub.unified.${name}`, `mvhub.unified.${start}`);
-  performance.clearMarks?.(`mvhub.unified.${start}`);
+  const from = "mvhub.unified." + start, key = "mvhub.unified." + name;
+  if (window.__mvhubUnifiedDiagnostics !== true || !marks.has(from) || !performance.measure) return;
+  if (performance.getEntriesByName?.(from).length) {
+    if (performance.getEntriesByName(key).length >= limit) performance.clearMeasures?.(key);
+    performance.measure(key, from);
+    measures.add(key);
+  }
+  clearUnifiedMark(start);
 }
 
 export function forwardUnifiedMouse(target: HTMLElement, event: MouseEvent, type = event.type): boolean {

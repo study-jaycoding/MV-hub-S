@@ -356,7 +356,7 @@ it("리뷰: 소수 폭 68.2를 최소까지 줄여도 39.999 오차로 거절하
   expect(editTable(original, { type: "resize", expected: original.table, cols: [almost, 100], rows: [28 - 1e-14] })?.table!.cols[0]).toBe(40);
   await show({ ...base(), cards: [original] }); await click(q(".scene-card-table"));
   await mouse(label("표 크기 조절 e"), "mousedown", { clientX: 300 });
-  await mouse(window, "mousemove", { buttons: 1, clientX: -1000 }); await frame(); await mouse(window, "mouseup");
+  await mouse(window, "mousemove", { buttons: 1, clientX: -1000 }); await frame(); await mouse(window, "mouseup", { clientX: -1000 });
   expect(table().cols[0]).toBe(40); expect(table().cols[1]).toBeCloseTo(100 * 40 / 68.2);
 });
 
@@ -367,7 +367,7 @@ it.each(["s", "n"])("리뷰: 넘친 표 전체 세로 크기는 실제 줄 비�
   expect(parseFloat(q(".scene-table-row").style.minHeight)).toBe(36);
   await mouse(window, "mousemove", { buttons: 1, clientY: edge === "s" ? 222 : 178 }); await frame();
   expect(parseFloat(q(".scene-table-row").style.minHeight)).toBeCloseTo(250 * 374 / 330);
-  await mouse(window, "mouseup"); expect(table().rows[0] / table().rows[1]).toBeCloseTo(250 / 36); expect(latest()[0].h).toBeCloseTo(374);
+  await mouse(window, "mouseup", { clientY: edge === "s" ? 222 : 178 }); expect(table().rows[0] / table().rows[1]).toBeCloseTo(250 / 36); expect(latest()[0].h).toBeCloseTo(374);
   expect(latest()[0].y).toBeCloseTo(edge === "n" ? 196 : 240);
 });
 
@@ -475,13 +475,13 @@ it("열 선 끌기와 표 전체 크기 조절은 DOM만 바꾸고 놓을 때 �
   await mouse(window, "mousemove", { buttons: 1, clientX: 230, clientY: 150 }); await frame();
   await act(async () => observers.forEach(callback => callback()));
   expect(q(".scene-card-table").style.width).toBe("360px"); expect(saved).not.toHaveBeenCalled(); expect(fixture.renders).not.toHaveBeenCalled();
-  await mouse(window, "mouseup"); expect(saved).toHaveBeenCalledTimes(1); expect(table().cols).toEqual([160, 100, 100]);
+  await mouse(window, "mouseup", { clientX: 230, clientY: 150 }); expect(saved).toHaveBeenCalledTimes(1); expect(table().cols).toEqual([160, 100, 100]);
   saved.mockClear();
   await mouse(label("표 크기 조절 se"), "mousedown", { clientX: 300, clientY: 250 });
   await mouse(window, "mousemove", { buttons: 1, clientX: 350, clientY: 280 }); await frame();
   await key("Escape"); expect(q(".scene-card-table").style.width).toBe("360px"); expect(saved).not.toHaveBeenCalled();
   await mouse(label("표 크기 조절 se"), "mousedown", { clientX: 300, clientY: 250 });
-  await mouse(window, "mousemove", { buttons: 1, clientX: 350, clientY: 280 }); await frame(); await mouse(window, "mouseup");
+  await mouse(window, "mousemove", { buttons: 1, clientX: 350, clientY: 280 }); await frame(); await mouse(window, "mouseup", { clientX: 350, clientY: 280 });
   expect(saved).toHaveBeenCalledTimes(1); expect(latest()[0].w! % 22).toBeCloseTo(0); expect(table().cols[0] / table().cols[1]).toBeCloseTo(1.6);
 });
 
@@ -490,16 +490,16 @@ it("그립 옮기기는 이동 중 저장·렌더 없이 놓을 때 내용·서�
   await click(q(".scene-card-table")); await frame(); await frame(); saved.mockClear();
   await mouse(label("1열 잡기"), "mousedown", { clientX: 200 }); fixture.renders.mockClear();
   await mouse(window, "mousemove", { buttons: 1, clientX: 260 }); await frame(); expect(fixture.renders).not.toHaveBeenCalled(); expect(saved).not.toHaveBeenCalled();
-  await mouse(window, "mouseup"); expect(table().cells).toEqual([["뒤", "앞"]]); expect(table().cellStyle!["0:1"].bold).toBe(true);
+  await mouse(window, "mouseup", { clientX: 260 }); expect(table().cells).toEqual([["뒤", "앞"]]); expect(table().cellStyle!["0:1"].bold).toBe(true);
 });
 
 it("넘친 줄의 선은 실제 줄 높이에서 끌고, 저장값은 사용자가 정한 최소 높이만 바꾼다", async () => {
   await show(); await create(); measuredHeight = 330; await act(async () => observers.forEach(callback => callback()));
   await mouse(label("1줄 높이 조절"), "mousedown", { clientY: 200 });
-  await mouse(window, "mousemove", { buttons: 1, clientY: 220 }); await frame(); await mouse(window, "mouseup");
+  await mouse(window, "mousemove", { buttons: 1, clientY: 220 }); await frame(); await mouse(window, "mouseup", { clientY: 220 });
   expect(table().rows).toEqual([150, 36, 36]);
   await mouse(label("1열 너비 조절"), "mousedown", { clientX: 200 });
-  await mouse(window, "mousemove", { buttons: 1, clientX: -500 }); await frame(); await mouse(window, "mouseup");
+  await mouse(window, "mousemove", { buttons: 1, clientX: -500 }); await frame(); await mouse(window, "mouseup", { clientX: -500 });
   expect(table().cols).toEqual([40, 100, 100]);
 });
 
@@ -730,7 +730,7 @@ it("옮기기·잠금·씬 전환 뒤 축 고름을 정리하고 이후 스타�
   }
   await act(async () => root.render(<Switchable />)); await click(q(".scene-card-table"));
   await mouse(label("1열 잡기"), "mousedown", { clientX: 200 });
-  await mouse(window, "mousemove", { buttons: 1, clientX: 280 }); await frame(); await mouse(window, "mouseup");
+  await mouse(window, "mousemove", { buttons: 1, clientX: 280 }); await frame(); await mouse(window, "mouseup", { clientX: 280 });
   expect(host.querySelector(".axis-chosen, .scene-table-axis-outline")).toBeNull();
   await click(button("굵게")); expect(table().style!.bold).toBe(true);
   await click(label("2줄 잡기")); await click(button("표 잠그기"));
@@ -969,4 +969,21 @@ it("고름 선은 표 가장자리에 딱 붙는다 — 표와 같은 6px 모서
   expect(css).toContain(".scene-card-table.sel { outline: 1.5px solid var(--accent); outline-offset: -1.5px; }");
   for (const edge of ["top", "bottom", "left", "right"]) expect(css).toMatch(new RegExp(`\\.scene-table-resize\\.[nsew]{1,2}[^{]*\\{ ${edge}: -4px; \\}`));
   expect(css).not.toMatch(/\.scene-table-resize[^{]*\{ (top|bottom|left|right): -5px; \}/);
+});
+
+it.each(["1열 잡기", "1줄 잡기", "1열 너비 조절", "1줄 높이 조절", "표 크기 조절 se", "표 크기 조절 e"])("표 원점 복귀는 변경을 남기지 않는다 %s", async handle => {
+  await show({ ...base(), cards: [card({ rows: [36, 36, 36], cols: [100, 100, 100], cells: [["a", "b", "c"], ["d", "e", "f"], ["g", "h", "i"]] })] });
+  await click(q(".scene-card-table")); await frame(); await frame(); saved.mockClear();
+  const origin = { clientX: 200, clientY: 150 };
+  await mouse(label(handle), "mousedown", origin);
+  await mouse(window, "mousemove", { buttons: 1, clientX: 280, clientY: 190 }); await frame();
+  const back = handle.endsWith(" e") ? { clientX: 200, clientY: 190 }
+    : handle === "1열 잡기" ? { clientX: 205, clientY: 150 } : origin;
+  if (!handle.includes("너비")) {
+    await mouse(window, "mousemove", { buttons: 1, ...back }); await frame();
+    expect(q(".scene-card-table").style.width).toBe("300px");
+    expect(host.querySelector('[style*="translateX("], [style*="translateY("]')).toBeNull();
+  }
+  await mouse(window, "mouseup", back);
+  expect(saved).not.toHaveBeenCalled();
 });

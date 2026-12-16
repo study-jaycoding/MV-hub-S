@@ -20,6 +20,7 @@ import { BOARD_KINDS, buildBoardItem, boardItemSources, drawBoardItem } from "..
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, timing: null as null | ((frames: number) => Promise<number[]>), destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
   notReady: new Set<string>(), camera: vi.fn(), sync: vi.fn(), patch: vi.fn((..._args: unknown[]) => false), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(), setHovered: vi.fn((_id: string | null) => false),
   setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setErasing: vi.fn(() => 1), setResultExport: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
+  waiting: false, wake: undefined as undefined | (() => void),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
@@ -33,8 +34,8 @@ vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
 }));
 vi.mock("../src/features/canvas/gpu/cardAtlas", () => ({
   atlasTier: (scale: number) => scale,
-  createCardAtlas: (deps: { decode: (src: string, w: number, h: number) => Promise<unknown> }) => (fx.decode = deps.decode, {
-    sync: fx.sync, patch: fx.patch, tick: () => { fx.tick(); if (fx.notReady.size) fx.allocate(); return { uploadedPx: 0, pending: 0, baked: 0 }; }, lookup: () => ({ page: 0 }), isReady: (r: { id: string }) => { fx.ready(r.id); return !fx.notReady.has(r.id); },
+  createCardAtlas: (deps: { onDecodeReady?: () => void; decode: (src: string, w: number, h: number) => Promise<unknown> }) => (fx.decode = deps.decode, fx.wake = deps.onDecodeReady, {
+    sync: fx.sync, patch: fx.patch, tick: () => { fx.tick(); if (fx.notReady.size) fx.allocate(); return { uploadedPx: 0, pending: fx.waiting ? 1 : 0, baked: 0, waitingForDecode: fx.waiting }; }, lookup: () => fx.waiting ? null : ({ page: 0 }), isReady: (r: { id: string }) => { fx.ready(r.id); return !fx.notReady.has(r.id); },
     textureBytes: () => 0, cpuBytes: () => 0, cpuPeak: () => 0, reset() {}, dispose() {},
   }),
 }));
@@ -163,13 +164,14 @@ it("U18: 이동 중 모델·아틀라스 갱신도 문서의 옛 자리 대신 �
 });
 
 beforeEach(() => {
+  vi.stubGlobal("__mvhubUnifiedDiagnostics", true);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   frames = [];
   listeners = [];
   now = 1000;
   Object.assign(fx, { samples: Array(30).fill(2), timing: null, destroyed: 0, draws: 0, timed: 0, hidden: [] });
-  fx.notReady.clear(); fx.patch.mockReturnValue(false);
+  fx.waiting = false; fx.notReady.clear(); fx.patch.mockReturnValue(false);
   fx.setHovered.mockReturnValue(false); fx.setPositions.mockReturnValue(1); fx.setGroups.mockReturnValue(1);
   fx.setConnections.mockReturnValue({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 });
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
@@ -1345,4 +1347,20 @@ it("U23b selection forwards sparse order and complete new label requests, with a
   }
   fx.patch.mockClear(); fx.sync.mockClear(); render(buildGpuScene({ ...input, cards: cards.slice(1) }));
   expect(fx.patch).not.toHaveBeenCalled(); expect(fx.sync).toHaveBeenCalled();
+});
+
+it("준비 중 썸네일 대기만 남으면 프레임을 멈추고 완료 신호로 준비를 끝낸다", async () => {
+  const dispatch = vi.fn(), ref = createRef<HTMLDivElement>();
+  fx.waiting = true;
+  const waitingModel = { ...model, requests: [{ id: "a", key: "a", w: 100, h: 100, sources: ["a"], draw() {} }] };
+  act(() => root.render(<div ref={ref}><GpuBoard phase="preparing" token={2} sceneId="s" model={waitingModel}
+    hiddenId={null} cameraSource={source} boardRef={ref} dispatch={dispatch} onHover={() => {}} overlayPinned={false} /></div>));
+  await frameAt(2000);
+  expect(frames).toHaveLength(0);
+  expect(dispatch).not.toHaveBeenCalled();
+  fx.waiting = false;
+  fx.wake!();
+  expect(frames).toHaveLength(1);
+  await frameAt(2016);
+  expect(dispatch).toHaveBeenCalledWith({ type: "prepared", token: 2 });
 });

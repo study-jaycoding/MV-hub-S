@@ -38,6 +38,7 @@ const frame = () => act(() => { frames.splice(0).forEach(fn => fn(performance.no
 const ids = () => [...host.querySelectorAll<HTMLElement>(".scene-card")].map(el => el.dataset.id);
 const show = (props: Parameters<typeof Board>[0] = {}) => act(() => root.render(<Board {...props} />));
 beforeEach(() => {
+  vi.stubGlobal("__mvhubUnifiedDiagnostics", true);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   frames = []; model = {}; popup = false; cancelGesture.mockClear();
   vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => frames.push(fn));
@@ -201,4 +202,34 @@ it("U9 preview rank updates do not recalculate geometry buckets", () => {
   stack.update(boxes, null);
   expect(stack(new Set(["b"]))).toEqual(new Set(["b"]));
   expect(updateHitIndex).not.toHaveBeenCalled();
+});
+
+it("스크롤한 카드를 삭제하면 다른 그룹을 이동할 수 있다", () => {
+  show(); act(() => api.hover("a")); frame();
+  const el = host.querySelector<HTMLElement>(".scroll")!;
+  act(() => { el.scrollTop = 10; el.dispatchEvent(new Event("scroll")); api.hover(null); });
+  show({ geometry: boxes.slice(1) }); act(() => api.onAtlasFrame("s", model, () => true));
+  act(() => { expect(api.beginGroup(["far"])).toBe(true); });
+});
+it("제품 기본 상태에서는 GPU 사용 중에도 전역 진단과 성능 기록을 만들지 않는다", () => {
+  vi.stubGlobal("__mvhubUnifiedDiagnostics", undefined);
+  const mark = vi.fn(), measure = vi.fn();
+  vi.stubGlobal("performance", { now: () => 0, mark, measure, getEntriesByName: () => [{}] });
+  show(); act(() => api.hover("a")); frame();
+  expect(window.__mvhubUnifiedProbe).toBeUndefined();
+  expect(mark).not.toHaveBeenCalled(); expect(measure).not.toHaveBeenCalled();
+});
+it("진단은 자체 기록만 제한하고 판을 내릴 때 정리한다", () => {
+  const records = new Map<string, number>([["other", 1]]);
+  const add = (key: string) => records.set(key, (records.get(key) ?? 0) + 1);
+  const clear = (key: string) => records.delete(key);
+  vi.stubGlobal("performance", { now: () => 0, mark: add, measure: add, clearMarks: clear, clearMeasures: clear,
+    getEntriesByName: (key: string) => Array(records.get(key) ?? 0) });
+  show(); act(() => api.onAtlasFrame("s", model, () => true));
+  for (let i = 0; i < 140; i++) { act(() => api.hover("far")); frame(); act(() => api.hover(null)); frame(); }
+  expect(records.get("mvhub.unified.attach")).toBeGreaterThan(0);
+  expect(records.get("mvhub.unified.attach")).toBeLessThanOrEqual(128);
+  show({ enabled: false });
+  expect(records).toEqual(new Map([["other", 1]]));
+  expect(window.__mvhubUnifiedProbe).toBeUndefined();
 });

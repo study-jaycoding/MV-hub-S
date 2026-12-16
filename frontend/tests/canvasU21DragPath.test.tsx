@@ -48,6 +48,7 @@ function hover() {
   return body();
 }
 beforeEach(() => {
+  vi.stubGlobal("__mvhubUnifiedDiagnostics", true);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   frames = []; model = {}; sceneId = "s"; eligible = enabled = true; blocked = popup = false; pinned = new Set(); targets = ["a"];
   for (const mock of [started, native, clicked, doubled]) mock.mockClear();

@@ -435,13 +435,14 @@ export function GpuBoard(props: GpuBoardProps) {
     // 조작 중(카메라가 움직인 뒤 150ms 안)에는 굽지 않는다 — 이미 구운 그림을 늘리거나 줄여 그리고, 쉬면 또렷하게 다시 굽는다.
     //  굽기는 프레임 예산(4ms) 안이라도 느린 PC 에서는 그만큼 길어져 움직이는 프레임을 먹었다(11-11 격리 실측: CPU 4배에서 느린 GPU 잠금).
     const interacting = now - s.lastCameraAt < REST_MS || !!p.interacting?.();
-    let uploaded = 0, pending = 0, baked = 0;
+    let uploaded = 0, pending = 0, baked = 0, waitingForDecode = false;
     if (!interacting) {
       syncAtlas(false);
       try {
         const r = s.atlas.tick();
         uploaded = r.uploadedPx;
         pending = r.pending;
+        waitingForDecode = !!r.waitingForDecode;
         baked = r.baked;
       } catch {
         fail("memory");
@@ -499,7 +500,11 @@ export function GpuBoard(props: GpuBoardProps) {
     if (p.phase === "gpu" && gap > LONG_FRAME_MS && now - s.lastCameraAt < INTERACT_WINDOW_MS && !s.bakedPrev) s.longCandidates.push({ from: now - gap, to: now });
     if (judgeLongFrames(now)) return;
     s.bakedPrev = baked > 0 || uploaded > 0;
-    const busy = pending > 0 || s.dirty || !!s.slide || !!s.probe || (p.phase === "probing" && p.activationPending) || s.longCandidates.length > 0 || (p.phase === "preparing" && s.preparedSent !== p.token) || now - s.lastCameraAt < INTERACT_WINDOW_MS;
+    // 준비 단계에서는 아직 그릴 수 없는 화면의 dirty 표시로 프레임을 반복하지 않는다.
+    const preparing = p.phase === "preparing";
+    const atlasWork = !waitingForDecode && (pending > 0 || (preparing && s.preparedSent !== p.token));
+    const busy = atlasWork || (s.dirty && !preparing) || !!s.slide || !!s.probe ||
+      (p.phase === "probing" && p.activationPending) || s.longCandidates.length > 0 || now - s.lastCameraAt < INTERACT_WINDOW_MS;
     if (busy) kick();
     else s.lastFrameAt = 0; // 쉬는 동안의 간격을 다음 프레임의 긴 프레임으로 세지 않게
   }
@@ -516,7 +521,7 @@ export function GpuBoard(props: GpuBoardProps) {
     }
     s.renderer = renderer;
     // 그릴 수 없는 그림 — 아틀라스가 지금 작업(취소·세대 검사 통과)일 때만 알린다. 어느 카드인지는 SceneBoard 가 카드 단위로 기억한다(그 카드가 바뀌면 풀림)
-    s.atlas = createCardAtlas({ uploader: renderer, now: () => performance.now(), makeCanvas, decode: decodeImage, physicalScale: props.unified,
+    s.atlas = createCardAtlas({ uploader: renderer, now: () => performance.now(), makeCanvas, decode: decodeImage, onDecodeReady: kick, physicalScale: props.unified,
       onUndrawable: (id) => { if (!s.failed) live.current.onUndrawable?.(id, s.sceneId); } });
     s.lowLod = Math.round(live.current.cameraSource.getSnapshot().z * 100) <= SCENE_LOD_PCT;
     const board = live.current.boardRef.current;

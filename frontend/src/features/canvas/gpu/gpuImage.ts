@@ -10,7 +10,17 @@ export function blobOf(src: string): Promise<Blob | null> {
     blobCache.set(src, hit); // 최근에 쓴 것을 뒤로(오래된 것부터 버린다)
     return hit.promise;
   }
-  const p = fetch(src).then((res) => (res.ok ? res.blob() : null)).catch(() => null);
+  // 공유 요청 하나에 본문 수신까지 한 기한을 둔다. 취소를 무시하는 응답도 대기열을 붙잡지 않는다.
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<null>(resolve => {
+    timer = setTimeout(() => { controller.abort(); resolve(null); }, 30_000);
+  });
+  const load = async () => {
+    const res = await fetch(src, { signal: controller.signal });
+    return res.ok && !controller.signal.aborted ? res.blob() : null;
+  };
+  const p = Promise.race([load(), timeout]).catch(() => null).finally(() => clearTimeout(timer));
   const entry = { promise: p, bytes: 0 };
   blobCache.set(src, entry);
   void p.then((b) => {

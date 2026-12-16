@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as timing from "../src/lib/viewTiming";
 import { ViewTimeline } from "../src/components/scene/ViewTimeline";
 import { flashMsg } from "../src/lib/flash";
 import { HttpError } from "../src/lib/http";
@@ -13,10 +14,11 @@ beforeEach(() => {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount()); host.remove(); vi.clearAllMocks(); vi.unstubAllGlobals();
+  act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals();
 });
 it.each([
   [new HttpError(400, "400: missing", "불러올 수 없는 항목이 있습니다(3번째)."), "불러올 수 없는 항목이 있습니다(3번째)."],
+  [Object.assign(new Error(), { name: "MergeTimingUnsupportedError" }), "편집한 길이로 저장하려면 MV Hub를 업데이트해 주세요"],
   [new Error("private internal path"), "영상 병합에 실패했습니다"],
 ])("병합 실패는 안내 1회와 버튼 복구", async (error, message) => {
   const download = vi.fn().mockRejectedValue(error);
@@ -158,4 +160,94 @@ it("재생 줄 단추 자리가 미디어 비교 창과 같다", () => {
   act(() => host.querySelector<HTMLButtonElement>('[aria-label="한 프레임 앞"]')!.click());
   expect(host.querySelector(".vtl-play")!.getAttribute("aria-label")).toBe("재생");
   expect(host.querySelector(".vtl-now")!.textContent).toBe("00:00:00:01");
+});
+const movie = [{ url: "/movie.mp4", type: "video" as const }];
+const button = () => host.querySelector<HTMLButtonElement>(".vtl-dl")!;
+function watchMetadata() {
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const create = vi.spyOn(document, "createElement");
+  return () => create.mock.results.map(r => r.value).filter(el => el instanceof HTMLVideoElement && el !== host.querySelector("video")).at(-1) as HTMLVideoElement;
+}
+it.each(["error", "infinite"])("Time 측정 대기·실패·재시도 후 확정값으로 병합 %s", async mode => {
+  const probe = watchMetadata(), download = vi.fn();
+  act(() => root.render(<ViewTimeline clips={movie} onClose={vi.fn()} onDownload={download} timing={{ total: 8 }} />));
+  act(() => button().click());
+  expect(download).not.toHaveBeenCalled();
+  expect(button().disabled).toBe(true);
+  Object.defineProperty(probe(), "duration", { value: Infinity });
+  act(() => { probe().dispatchEvent(new Event(mode === "error" ? "error" : "loadedmetadata")); });
+  expect(button().disabled).toBe(true);
+  expect(host.textContent).toContain("길이 확인 실패");
+  act(() => host.querySelector<HTMLButtonElement>(".vtl-retry")!.click());
+  Object.defineProperty(probe(), "duration", { value: 4 });
+  act(() => { probe().dispatchEvent(new Event("loadedmetadata")); });
+  await act(async () => button().click());
+  expect(download).toHaveBeenCalledExactlyOnceWith(["/movie.mp4"], "timeline", { durs: [4], total: 8, loop: false });
+});
+it("저장 길이와 일반 병합은 영상 측정을 기다리지 않는다", async () => {
+  const probe = watchMetadata(), download = vi.fn();
+  act(() => root.render(<ViewTimeline clips={movie} onClose={vi.fn()} onDownload={download} timing={{ total: 8, durs: { "/movie.mp4": 6 } }} />));
+  act(() => { probe().dispatchEvent(new Event("error")); });
+  await act(async () => button().click());
+  expect(download).toHaveBeenCalledWith(["/movie.mp4"], "timeline", { durs: [6], total: 8, loop: false });
+  act(() => root.render(<ViewTimeline key="plain" clips={movie} onClose={vi.fn()} onDownload={download} />));
+  await act(async () => button().click());
+  expect(download).toHaveBeenLastCalledWith(["/movie.mp4"], "timeline");
+});
+it("불가능한 맞추기는 안내만 하고 저장하지 않는다", () => {
+  const save = vi.fn();
+  act(() => root.render(<ViewTimeline clips={["a", "b"].map(url => ({ url, type: "image" }))} onClose={vi.fn()} timing={{ total: 0.1 }} onTimingChange={save} />));
+  act(() => host.querySelector<HTMLButtonElement>(".vtl-fit")!.click());
+  expect(save).not.toHaveBeenCalled();
+  expect(flashMsg).toHaveBeenCalledTimes(1);
+});
+it.each(["", "2"])("빈 칸 4초에서 Time 변경 후 유효 구간으로 복귀 '%s'", value => {
+  act(() => root.render(<ViewTimeline clips={[{ url: "a", type: "image" }]} onClose={vi.fn()} timing={{ total: 5 }} />));
+  const track = host.querySelector<HTMLElement>(".vtl-track")!;
+  vi.spyOn(track, "getBoundingClientRect").mockReturnValue({ left: 0, width: 500 } as DOMRect);
+  act(() => { track.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 400 })); window.dispatchEvent(new MouseEvent("mouseup")); });
+  expect(host.querySelector(".vtl-now")!.textContent).toBe("00:00:04:00");
+  if (value) act(() => host.querySelector<HTMLButtonElement>(".vtl-play")!.click());
+  changeTotal(value);
+  expect(host.querySelector(".vtl-stage img")).toBeTruthy();
+  expect(host.querySelector(".vtl-now")!.textContent).toBe(value ? "00:00:02:00" : "00:00:03:00");
+  expect(host.querySelector(".vtl-play")!.getAttribute("aria-label")).toBe(value ? "재생" : "정지");
+});
+it("재생 틱은 시작 위치를 다시 계산하지 않는다", () => {
+  const plan = vi.spyOn(timing, "playPlan");
+  let tick!: FrameRequestCallback;
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(cb => { tick = cb; return 1; });
+  const thumb = vi.fn(() => null);
+  act(() => root.render(<ViewTimeline clips={[{ url: "a", type: "image", get thumb() { return thumb(); } }]} onClose={vi.fn()} />));
+  thumb.mockClear();
+  act(() => tick(performance.now() + 120));
+  expect(thumb).not.toHaveBeenCalled();
+  expect(plan).toHaveBeenCalledTimes(1);
+});
+
+function changeTotal(value: string) {
+  const input = host.querySelector<HTMLInputElement>(".vtl-tot-in")!;
+  act(() => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  act(() => input.blur());
+}
+it("반복 영상에서 Time이 줄어 잘린 다음 클립은 건너뛰고 영상 시계도 맞춘다", () => {
+  const probe = watchMetadata();
+  const clips = [...movie, { type: "image" as const, url: "b" }];
+  act(() => root.render(<ViewTimeline clips={clips} onClose={vi.fn()} timing={{ total: 9, loop: true, durs: { "/movie.mp4": 6 } }} />));
+  Object.defineProperty(probe(), "duration", { value: 2 });
+  act(() => { probe().dispatchEvent(new Event("loadedmetadata")); });
+  const track = host.querySelector<HTMLElement>(".vtl-track")!;
+  vi.spyOn(track, "getBoundingClientRect").mockReturnValue({ left: 0, width: 900 } as DOMRect);
+  act(() => { track.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 700 })); window.dispatchEvent(new MouseEvent("mouseup")); });
+  act(() => host.querySelector<HTMLButtonElement>(".vtl-play")!.click());
+  changeTotal("3");
+  const video = host.querySelector("video")!;
+  act(() => { video.dispatchEvent(new Event("loadedmetadata")); video.dispatchEvent(new Event("timeupdate")); });
+  expect(video.currentTime).toBe(1);
+  expect(host.querySelector(".vtl-now")!.textContent).toBe("00:00:03:00");
 });

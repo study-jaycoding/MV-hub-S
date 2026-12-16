@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useMemo, type MouseEve
 import { createUnifiedBoardStore, createUnifiedStack } from "./unifiedBoardStore";
 import { flushSync } from "react-dom";
 import { STORAGE_KEYS } from "./storageKeys";
-import { claimUnifiedPress, focusUnifiedTarget, forwardUnifiedMouse, unifiedMark, unifiedMeasure, type UnifiedPress, type UnifiedProbe } from "./unifiedBoardInput";
+import { clearUnifiedDiagnostics, clearUnifiedMark, claimUnifiedPress, focusUnifiedTarget, forwardUnifiedMouse, unifiedMark, unifiedMeasure, type UnifiedPress, type UnifiedProbe } from "./unifiedBoardInput";
 import type { UnifiedHit } from "./unifiedBoardGeometry";
 export type { UnifiedHit } from "./unifiedBoardGeometry";
 
@@ -58,8 +58,9 @@ export function useUnifiedBoard(options: Options) {
     ready: (_id: string): boolean => false, readyModel: null as unknown, force: null as string | null, raf: 0, releaseTimer: 0, group: false, groupBlocked: false, moving: new Set<string>(),
     previewOrder: null as ReadonlyMap<string, number> | null,
   });
-  const probe = useRef<UnifiedProbe>({ liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [], gpuBody: 0, gpuMoves: 0, sceneBuilds: 0, sceneUploads: 0,
-    lineUploads: 0, lineUploadBytes: 0, dotUploads: 0, dotUploadBytes: 0, groupWrites: 0, selectionPreviewWrites: 0 });
+  const diagnostics = options.enabled && window.__mvhubUnifiedDiagnostics === true;
+  const probe = useMemo<UnifiedProbe | undefined>(() => diagnostics ? { liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [], gpuBody: 0, gpuMoves: 0, sceneBuilds: 0, sceneUploads: 0,
+    lineUploads: 0, lineUploadBytes: 0, dotUploads: 0, dotUploadBytes: 0, groupWrites: 0, selectionPreviewWrites: 0 } : undefined, [diagnostics]);
   const store = useMemo(createUnifiedBoardStore, []);
   const members = useRef<{ sceneId: string; ids: Set<string> } | null>(null);
   if (!members.current || members.current.sceneId !== options.sceneId || members.current.ids.size !== options.boxes.length || options.boxes.some(box => !members.current!.ids.has(box.id)))
@@ -81,7 +82,10 @@ export function useUnifiedBoard(options: Options) {
     if (focused) reasons.add(focused);
     if (s.popup && o.popupOpen()) reasons.add(s.popup);
     else if (!s.press) s.popup = null; // 누름이 열 창은 click 뒤에야 보일 수 있다
-    s.scroll.forEach(id => reasons.add(id));
+    for (const id of s.scroll) {
+      if (members.current?.ids.has(id)) reasons.add(id);
+      else s.scroll.delete(id);
+    }
     // 카드가 직접 연 작은 창도 보존한다(포털 밖 리스트·Comfy 파라미터·태그 창).
     o.boardRef.current?.querySelectorAll('.scene-card [role="dialog"], .scene-card .scene-tagpop, .scene-card .scene-listfloat, .scene-card .scene-textfloat').forEach(el => {
       const id = cardAt(el); if (id) reasons.add(id);
@@ -100,15 +104,15 @@ export function useUnifiedBoard(options: Options) {
     if (s.hover && !s.press?.gpuBody && !s.group && !next.has(s.hover)) {
       const hovered = stackRef.current(new Set([s.hover]), s.hover, HOVER_LIMIT);
       if (hovered.size <= HOVER_LIMIT) hovered.forEach(id => next.add(id));
-      else performance.clearMarks?.("mvhub.unified.hover-start");
+      else if (probe) clearUnifiedMark("hover-start");
     }
     if (!sameIds(next, mountedRef.current)) {
-      if ([...next].some(id => !mountedRef.current.has(id))) unifiedMark("attach-start");
-      if ([...mountedRef.current].some(id => !next.has(id))) unifiedMark("detach-start");
+      if (probe && [...next].some(id => !mountedRef.current.has(id))) unifiedMark("attach-start");
+      if (probe && [...mountedRef.current].some(id => !next.has(id))) unifiedMark("detach-start");
       mountedRef.current = next;
       store.publish(next);
     }
-  }, [store]);
+  }, [store, probe]);
 
   useLayoutEffect(() => options.moveBoxes?.subscribe(() => {
     const boxes = latest.current.moveBoxes?.getSnapshot();
@@ -130,9 +134,9 @@ export function useUnifiedBoard(options: Options) {
     if (!latest.current.enabled || state.current.press?.gpuBody || state.current.group || state.current.previewOrder) return;
     if (state.current.hover === id) return;
     state.current.hover = id;
-    if (id) unifiedMark("hover-start");
+    if (id && probe) unifiedMark("hover-start");
     schedule();
-  }, [schedule]);
+  }, [schedule, probe]);
 
   const onAtlasFrame = useCallback((sceneId: string, model: unknown, ready: (id: string) => boolean) => {
     const o = latest.current;
@@ -160,30 +164,30 @@ export function useUnifiedBoard(options: Options) {
   }, [options.sceneId, options.enabled, options.model, options.boxes, options.pinned, reconcile, store]);
 
   const committed = useCallback(() => {
-    if (!latest.current.enabled) return;
-    const mounted = store.getSnapshot(), p = probe.current;
+    if (!latest.current.enabled || !probe) return;
+    const mounted = store.getSnapshot(), p = probe;
     p.liveCount = mounted.size; p.hiddenCount = mounted.size; p.liveIds = [...mounted];
     unifiedMeasure("attach", "attach-start"); unifiedMeasure("detach", "detach-start");
     if (state.current.hover && mounted.has(state.current.hover)) unifiedMeasure("hover-visible", "hover-start");
-  }, [store]);
+  }, [store, probe]);
 
   useEffect(() => {
     if (!options.enabled) return;
-    window.__mvhubUnifiedProbe = probe.current;
+    if (probe) window.__mvhubUnifiedProbe = probe;
     const board = options.boardRef.current;
     const onFocus = () => schedule();
     const onCompositionStart = (e: Event) => { state.current.composition = cardAt(e.target); schedule(); };
     const onCompositionEnd = () => { state.current.composition = null; schedule(); };
-    const onScroll = (e: Event) => {
-      const id = cardAt(e.target);
+    const trackScroll = (el: HTMLElement) => {
+      const id = cardAt(el);
       if (!id) return;
-      const el = e.target as HTMLElement;
       if (el.scrollTop || el.scrollLeft) state.current.scroll.add(id); else state.current.scroll.delete(id);
       schedule();
     };
+    const onScroll = (e: Event) => trackScroll(e.target as HTMLElement);
     const wheel = (e: WheelEvent) => {
       if (state.current.press?.gpuBody || state.current.group) return;
-      if (e.target instanceof Element && e.target.closest('.comfy-inside, [role="dialog"]')) return;
+      if (e.target instanceof Element && e.target.closest('.scene-card, .comfy-inside, .scene-minimap, .scene-minimap-zoom, .scene-tool-rail, .scene-object-toolbar, [role="dialog"]')) return;
       const hit = latest.current.hit(e.clientX, e.clientY);
       if (!hit || hit.part === "edge" || mountedRef.current.has(hit.id)) return;
       state.current.hover = hit.id;
@@ -194,7 +198,7 @@ export function useUnifiedBoard(options: Options) {
         if ((css.overflowY === "auto" || css.overflowY === "scroll") && el.scrollHeight > el.clientHeight) {
           e.preventDefault(); e.stopImmediatePropagation();
           el.scrollBy({ top: e.deltaY });
-          state.current.scroll.add(hit.id); schedule(); return;
+          trackScroll(el); return;
         }
       }
     };
@@ -238,9 +242,12 @@ export function useUnifiedBoard(options: Options) {
       window.removeEventListener("blur", abort); window.removeEventListener("pointercancel", abort);
       window.removeEventListener("lostpointercapture", end); window.removeEventListener("keydown", key, true);
       cancelAnimationFrame(state.current.raf); state.current.raf = 0; clearTimeout(state.current.releaseTimer);
-      if (window.__mvhubUnifiedProbe === probe.current) delete window.__mvhubUnifiedProbe;
+      if (probe && window.__mvhubUnifiedProbe === probe) {
+        delete window.__mvhubUnifiedProbe;
+        clearUnifiedDiagnostics();
+      }
     };
-  }, [options.enabled, options.boardRef, cancel, schedule, reconcile]);
+  }, [options.enabled, options.boardRef, cancel, schedule, reconcile, probe]);
 
   const readyBodyTargets = (o: Options, targets: readonly string[] | null | undefined) => {
     const s = state.current;
@@ -259,7 +266,7 @@ export function useUnifiedBoard(options: Options) {
       return;
     }
     if (!o.enabled || (e.button !== 0 && e.button !== 2) || e.isPrimary === false || o.blocked() || !(e.target instanceof Element)
-      || !o.boardRef.current?.contains(e.target) || e.target.closest('.comfy-inside, [data-comfy-enter], .scene-group-grab, .scene-group-resize, .scene-group-lock-shield, .scene-object-toolbar, .scene-tool-rail, .scene-minimap, [role="dialog"]')) return;
+      || !o.boardRef.current?.contains(e.target) || e.target.closest('.comfy-inside, [data-comfy-enter], .scene-group-grab, .scene-group-resize, .scene-group-lock-shield, .scene-object-toolbar, .scene-tool-rail, .scene-minimap, .scene-minimap-zoom, [role="dialog"]')) return;
     const id = cardAt(e.target), hit = id ? { id, part: "card" as const } : o.hit(e.clientX, e.clientY);
     if (!hit) return;
     if (e.button === 2) {
@@ -271,8 +278,6 @@ export function useUnifiedBoard(options: Options) {
       return;
     }
     clearTimeout(s.releaseTimer);
-    const mark = `press-${s.generation}-${++s.sequence}`;
-    unifiedMark(mark);
     s.hit = hit; s.popup = hit.part === "edge" ? null : hit.id; s.moving.clear();
     s.press = { cardId: hit.id, generation: s.generation, pointerId: e.pointerId, button: e.button, target: null, route: null,
       delivered: false, x: e.clientX, y: e.clientY, cancelled: false, clicked: false };
@@ -281,6 +286,8 @@ export function useUnifiedBoard(options: Options) {
       s.press.target = o.boardRef.current;
       return;
     }
+    const mark = probe ? `press-${s.generation}-${++s.sequence}` : null;
+    if (mark) unifiedMark(mark);
     const targets = hit.part === "card" && o.startBody ? o.gpuBody?.(hit, e) : null;
     if (targets && id === hit.id && targets.length === 1 && targets[0] === hit.id && mountedRef.current.has(hit.id)) {
       // DOM을 유지하는 예약은 보호 검사를 중복하지 않는다. 실제 넘겨받을 mousedown에서 검사한다.
@@ -298,9 +305,9 @@ export function useUnifiedBoard(options: Options) {
     if (target instanceof HTMLElement && cardAt(target) === hit.id) s.press.target = target;
     else if (hit.part !== "card") s.press.target = [...o.boardRef.current.querySelectorAll<HTMLElement>('.scene-card[data-id]')].find(el => el.dataset.id === hit.id) ?? null;
     const press = s.press;
-    requestAnimationFrame(() => {
+    if (mark) requestAnimationFrame(() => {
       if (!press.cancelled && press.generation === s.generation && press.delivered) unifiedMeasure("press-frame", mark);
-      else performance.clearMarks?.(`mvhub.unified.${mark}`);
+      else clearUnifiedMark(mark);
     });
   };
 
@@ -319,24 +326,24 @@ export function useUnifiedBoard(options: Options) {
     }
     if (p.gpuBody || pendingTargets) {
       e.preventDefault(); e.stopPropagation();
-      if (claimUnifiedPress(p, s.generation, "geometry", probe.current)) {
+      if (claimUnifiedPress(p, s.generation, "geometry", probe)) {
         if (pendingTargets) {
           p.gpuBody = true; p.retainBody = true; s.moving = new Set(pendingTargets);
         }
-        probe.current.gpuBody = (probe.current.gpuBody ?? 0) + 1;
+        if (probe) probe.gpuBody = (probe.gpuBody ?? 0) + 1;
         o.startBody?.(p.cardId, e);
       }
       return true;
     }
     if (cardAt(e.target) === p.cardId) {
       p.target = e.target as HTMLElement;
-      if (!claimUnifiedPress(p, s.generation, "native", probe.current)) { e.preventDefault(); e.stopPropagation(); return true; }
+      if (!claimUnifiedPress(p, s.generation, "native", probe)) { e.preventDefault(); e.stopPropagation(); return true; }
       return false;
     }
     const target = p.target;
     if (!target?.isConnected) { cancel(); return false; }
     const geometry = s.hit?.part !== "card" || target.matches('.scene-card, .scene-node-body');
-    if (!claimUnifiedPress(p, s.generation, geometry ? "geometry" : "forwarded", probe.current)) { e.stopPropagation(); return true; }
+    if (!claimUnifiedPress(p, s.generation, geometry ? "geometry" : "forwarded", probe)) { e.stopPropagation(); return true; }
     e.preventDefault(); e.stopPropagation();
     if (geometry && s.hit) o.startGeometry(s.hit, e, target);
     else {

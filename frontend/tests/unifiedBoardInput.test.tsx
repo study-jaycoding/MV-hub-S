@@ -8,11 +8,11 @@ let host: HTMLDivElement, root: Root, frames: FrameRequestCallback[];
 let api: ReturnType<typeof useUnifiedBoard>;
 let control = "button", part: UnifiedHit["part"] = "card", popup = false;
 const model = {}, boxes = [{ id: "a", x: 0, y: 0, w: 100, h: 100, z: 0 }];
-const calls = { capture: vi.fn(), down: vi.fn(), click: vi.fn(), menu: vi.fn(), dblclick: vi.fn(), geometry: vi.fn(), cancel: vi.fn(), pointer: vi.fn(), body: vi.fn() };
+const calls = { hit: vi.fn(), capture: vi.fn(), down: vi.fn(), click: vi.fn(), menu: vi.fn(), dblclick: vi.fn(), geometry: vi.fn(), cancel: vi.fn(), pointer: vi.fn(), body: vi.fn() };
 function Board({ sceneId = "s", geometry = boxes, gpuBody = false, movingIds = ["a"], pinned = new Set<string>() }: { sceneId?: string; geometry?: UnifiedBox[]; gpuBody?: boolean; movingIds?: string[]; pinned?: Set<string> }) {
   const boardRef = useRef<HTMLDivElement>(null);
   api = useUnifiedBoard({ enabled: true, sceneId, model, boxes: geometry, pinned, boardRef,
-    hit: () => ({ id: "a", part }), blocked: () => false, popupOpen: () => popup, startGeometry: calls.geometry, cancelGesture: calls.cancel,
+    hit: () => { calls.hit(); return { id: "a", part }; }, blocked: () => false, popupOpen: () => popup, startGeometry: calls.geometry, cancelGesture: calls.cancel,
     gpuBody: gpuBody ? () => movingIds : undefined,
     startBody: (id, event) => { calls.capture(); calls.body(id, event); } });
   const liveIds = useSyncExternalStore(api.store.subscribe, api.store.getSnapshot);
@@ -35,6 +35,7 @@ function fire(el: HTMLElement | Window, type: string, init: MouseEventInit = {})
   act(() => { el.dispatchEvent(e); });
 }
 beforeEach(() => {
+  vi.stubGlobal("__mvhubUnifiedDiagnostics", true);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   frames = []; control = "button"; part = "card"; popup = false;
   for (const mock of Object.values(calls)) mock.mockClear();
@@ -368,4 +369,25 @@ it("3차 큰 메모 위 40장: 지나감·머묾 붙이기 0, 첫 누름은 기�
   expect(calls.click).toHaveBeenCalledTimes(1);
   expect(window.__mvhubUnifiedProbe).toMatchObject({ forwarded: 1, duplicates: 0 });
   act(() => target().blur()); fire(window, "blur"); frame(); expect(api.ids.size).toBe(0);
+});
+
+it("DOM 카드 휠에는 좌표 검색이 필요 없다", () => {
+  act(() => api.hover("a")); frame();
+  for (let i = 0; i < 20; i++) act(() => { target().dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 1 })); });
+  expect(calls.hit).not.toHaveBeenCalled();
+});
+it("맨 위로 휠을 돌려도 이어지는 GPU 몸체 이동을 막지 않는다", () => {
+  act(() => root.render(<Board gpuBody />));
+  act(() => api.onAtlasFrame("s", model, () => true));
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => {
+    const el = target();
+    el.style.overflowY = "auto";
+    Object.defineProperty(el, "scrollHeight", { configurable: true, value: 300 });
+    el.scrollBy = vi.fn();
+    return el;
+  } });
+  act(() => { board().dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -1 })); });
+  act(() => api.hover(null)); frame();
+  fire(board(), "pointerdown"); fire(board(), "mousedown");
+  expect(calls.body).toHaveBeenCalledTimes(1);
 });

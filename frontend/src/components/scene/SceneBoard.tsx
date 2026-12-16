@@ -2327,16 +2327,18 @@ export function SceneBoard({
     const domId = el?.closest<HTMLElement>(".scene-card")?.dataset.id;
     if (!unifiedEnabled || !gpuViewRef.current || domId) return { el, id: domId, role: el?.closest<HTMLElement>(".scene-port.in[data-role]")?.dataset.role,
       comfyInput: el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput };
-    const excluded = el && (!scrollRef.current?.contains(el) || el.closest('.comfy-inside, [data-comfy-enter], [role="dialog"], .scene-tool-rail, .scene-object-toolbar, .scene-minimap, [class*="scene-group-"]'));
+    const excluded = el && (!scrollRef.current?.contains(el) || el.closest('.comfy-inside, [data-comfy-enter], [role="dialog"], .scene-tool-rail, .scene-object-toolbar, .scene-minimap, .scene-minimap-zoom, [class*="scene-group-"]'));
     if (excluded) return { el, blocked: true };
     const hit = unifiedHitRef.current(clientX, clientY);
     return { el, id: hit?.part !== "edge" ? hit?.id : undefined,
       role: hit?.part === "in" ? hit.role : undefined, comfyInput: hit?.part === "in" ? hit.comfyInput : undefined };
   };
+  const wireCards = useRef(cardsById);
+  wireCards.current = cardsById;
   const comfyWireHint = (sourceId: string, drop: ReturnType<typeof wireTargetAt>, links: SceneEdge[]) => {
     const toId = drop.id;
-    const byId = new Map(cardsRef.current.map(card => [card.id, card]));
-    const source = byId.get(sourceId), to = toId && !lockedSceneCardIds(groupsRef.current).has(toId) ? byId.get(toId) : undefined;
+    const byId = wireCards.current;
+    const source = byId.get(sourceId), to = toId && !lockedCardIdsRef.current.has(toId) ? byId.get(toId) : undefined;
     if (!source || to?.kind !== "comfy" || source === to) return { hint: undefined, rejected: false };
     const key = drop.comfyInput;
     const reason = comfyConnectionReason(source, to, byId, links, key);
@@ -4678,7 +4680,8 @@ export function SceneBoard({
     fill, refWorkspaceId, nodeFilters, comfyWaitingIds, gpuPositionOnly ? JSON.stringify([...genWaitingFromComfy]) : genWaitingFromComfy, missingIds, answeredIds, disabledIds,
     genViews.lastCardId, gpuPositionOnly ? null : selected, refStatusVersion, assetVersion, lang, gpuPositionOnly ? JSON.stringify(assetFolderCounts) : assetFolderCounts, cardShape, cardScale]);
   const gpuBuildContext = useMemo(() => {
-    const cards = gpuAppearance.cards, cardsById = gpuAppearance.byId;
+    // GPU 위치 원점은 그대로 두고 입력 순서가 바뀐 경우에만 새 좌표로 내용을 계산한다.
+    const cards = gpuAppearance.cards, cardsById = gpuPositionOnly ? derivedCardsById : gpuAppearance.byId;
     const policy = currentModelPolicy();
     for (const id of gpuMeasurementsRef.current.values.keys()) if (!cardsById.has(id)) gpuMeasurementsRef.current.values.delete(id);
     for (const id of gpuKindSignatures.current.keys()) if (!cardsById.has(id)) gpuKindSignatures.current.delete(id);
@@ -4720,7 +4723,7 @@ export function SceneBoard({
     return context;
     // 그림·측정·임시 DOM 판정이 같은 자료를 읽는다. 무거운 계산은 종류가 요청할 때만 한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuContextBasis, gpuAppearance, heightTick, gpuMeasurementTick, gpuPositionOnly ? JSON.stringify(edges) : null, gpuPositionOnly ? gpuResolvedEdgesKey : null, derivedVersions]);
+  }, [gpuContextBasis, gpuAppearance, heightTick, gpuMeasurementTick, gpuPositionOnly ? JSON.stringify(edges) : null, gpuPositionOnly ? gpuResolvedEdgesKey : null, derivedVersions, gpuPositionOnly ? derivedCardsById : null]);
   const gpuTemporaryDom = gpuFlag && !unifiedEnabled && cards.some(card => boardRequiresDom(card, gpuBuildContext));
   useLayoutEffect(() => {
     if (gpuFlag) gpu.dispatch({ type: "temporary-dom", sceneId: cardsSceneId, required: gpuTemporaryDom });
@@ -4820,7 +4823,7 @@ export function SceneBoard({
     if (!gpuActive) return null;
     // 크기 예고는 산 카드와 현재 선 기하가 그린다. 확정·취소 뒤에만 그 카드의 아틀라스 키를 바꾼다.
     if (unifiedEnabled && gpuResizeId && gpuResizeModel.current?.sceneId === cardsSceneId) return gpuResizeModel.current.model;
-    const visibleCards = gpuAppearance.visible, cardsById = gpuAppearance.byId;
+    const visibleCards = gpuAppearance.visible, cardsById = gpuBuildContext.cardsById;
     const previous = gpuSelectionModel.current;
     if (gpuPositionOnly && previous?.basis === gpuModelBasis && previous.input.build === gpuBuildContext) {
       const rank = (card: SceneCard) => spot?.hit.has(card.id) ? 3 : selected.has(card.id) ? 2 : previous.input.glow.has(card.id) ? 1 : 0;
@@ -5101,7 +5104,7 @@ export function SceneBoard({
   }, [gpuView, unifiedView, gpuOverlayPinned, onGpuHover]);
 
   // 그림이 없거나 실행 중인 종류는 같은 산 카드로 둔다.
-  const unifiedPaintCache = useMemo(() => new Map<string, { card: SceneCard; width: number; selected: boolean; parts: readonly object[]; box: UnifiedBox }>(),
+  const unifiedPaintCache = useMemo(() => new Map<string, { card: SceneCard; width: number; selected: boolean; parts: readonly object[]; box: UnifiedBox; scale: number; ports: ReturnType<typeof unifiedPorts>; reach: number }>(),
     [cardsSceneId, unifiedView, spot, metadataRevision, displayRevision, metadataScope, recentDoneVersion]);
   const unifiedBaseBoxes = useMemo(() => {
     if (!unifiedView) return [];
@@ -5129,7 +5132,13 @@ export function SceneBoard({
         shadow: !["head", "stroke"].includes(card.kind),
         glow: (card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone),
         fragments: parts.map(part => ({ ...part, x: part.x + box.x - (original?.x ?? box.x), y: part.y + box.y - (original?.y ?? box.y) })) });
-      unifiedPaintCache.set(card.id, { card: display, width, selected: picked, parts, box: result });
+      // 카드 밖의 포트·표 손잡이도 몸통 공간 색인으로 찾을 수 있도록 검색 여백을 미리 계산한다.
+      let reach = 4 * scale;
+      for (const port of ports) {
+        const outside = Math.max(box.x - port.x, port.x - box.x - box.w, box.y - port.y, port.y - box.y - box.h);
+        reach = Math.max(reach, outside + 10 * scale);
+      }
+      unifiedPaintCache.set(card.id, { card: display, width, selected: picked, parts, box: result, scale, ports, reach });
       return result;
     });
     // laneDelta는 모듈 함수; displayCardsById의 내용·Comfy 설명은 gpuAppearance와 metadataRevision/displayRevision/metadataScope로 갱신한다.
@@ -5288,20 +5297,29 @@ export function SceneBoard({
         || comfyBusy.has(comfyLoadKey(scene.id, card.id))) unifiedPinned.add(card.id);
     }
   }
+  const hitReach = useMemo(() => unifiedBaseBoxes.reduce((max, box) =>
+    Math.max(max, unifiedPaintCache.get(box.id)?.reach ?? 0), 0), [unifiedBaseBoxes, unifiedPaintCache]);
   const unifiedHit = (clientX: number, clientY: number): UnifiedHit | null => {
     const p = toCanvas(clientX, clientY);
     const offset = contentOffset.getSnapshot(); p.x -= offset.x; p.y -= offset.y;
-    // 범위 선택을 막 확정한 같은 누름은 React 모델보다 먼저 맞춘 선택 ref를 읽는다.
-    const rank = (card: SceneCard) => spot?.hit.has(card.id) ? 3 : selectedRef.current.has(card.id) ? 2
-      : (card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone) ? 1 : 0;
-    const ranks = new Map([...visibleCards].sort((a, b) => rank(a) - rank(b)).map((card, i) => [card.id, i]));
+    // 보통은 GPU 색인의 쌓임 순서 그대로다. 범위 선택 직후 React 반영 전의 누름만 새 선택을 적용한다.
+    let ranks: Map<string, number> | undefined;
+    if (selectedRef.current !== selected) {
+      ranks = new Map();
+      for (const [id, index] of unifiedOrder) {
+        const layer = spot?.hit.has(id) ? 3 : selectedRef.current.has(id) ? 2 : gpuSelectionModel.current?.input.glow.has(id) ? 1 : 0;
+        ranks.set(id, layer * unifiedOrder.size + index);
+      }
+    }
     const top = hitTop(gpuHitIndex, p.x, p.y, ranks);
-    const currentCards = new Map(cardsRef.current.map(card => [card.id, card]));
-    const targets = gpuHitIndex.boxes.flatMap(box => {
-      const card = currentCards.get(box.id);
-      if (!card) return [];
-      const scale = box.w / widthOf(card);
-      return [{ ...box, scale, z: ranks.get(box.id) ?? box.z, ports: unifiedPorts(displayCardsById.get(card.id) ?? card, box, scale, PORT_GAP, laneDelta, card.comfyCfg ? comfyDisplayMetadataFor(card.comfyCfg.content) : undefined),
+    const nearby = queryRect(gpuHitIndex, { l: p.x - hitReach, t: p.y - hitReach, r: p.x + hitReach, b: p.y + hitReach });
+    if (top && !nearby.includes(top)) nearby.push(top); // 몸통에서 떨어진 이름표
+    const targets = nearby.flatMap(box => {
+      const card = cardsById.get(box.id), cached = unifiedPaintCache.get(box.id);
+      if (!card || !cached) return [];
+      const dx = box.x - cached.box.x, dy = box.y - cached.box.y;
+      const ports = dx || dy ? cached.ports.map(port => ({ ...port, x: port.x + dx, y: port.y + dy })) : cached.ports;
+      return [{ ...box, scale: cached.scale, z: ranks?.get(box.id) ?? box.z, ports,
         tableSelected: card.kind === "table" && !card.locked && selectedRef.current.size === 1 && selectedRef.current.has(card.id),
         resizable: !isLockedNote(card) && !["reference", "head", "stroke", "input", "output", "table"].includes(card.kind), locked: lockedCardIds.has(card.id) }];
     });
@@ -5873,7 +5891,7 @@ export function SceneBoard({
       onMouseMove={(e) => {
         lastMouseRef.current = { x: e.clientX, y: e.clientY, over: true };
         if (unifiedView && !e.buttons && !pressStartedCovered() && railTool === "select" && !cutHeld && !alignHeld) {
-          const covered = (e.target as Element).closest('.comfy-inside, [data-comfy-enter], [role="dialog"], .scene-tool-rail, .scene-object-toolbar, .scene-minimap, [class*="scene-group-"]');
+          const covered = (e.target as Element).closest('.comfy-inside, [data-comfy-enter], [role="dialog"], .scene-tool-rail, .scene-object-toolbar, .scene-minimap, .scene-minimap-zoom, [class*="scene-group-"]');
           const p = toCanvas(e.clientX, e.clientY);
           const hit = !covered && unifiedEdgesAt(unifiedLines, p.x, p.y).length ? unifiedHit(e.clientX, e.clientY) : null;
           const line = hit?.part === "edge" ? unifiedLines.find(line => line.id === hit.id) : undefined;

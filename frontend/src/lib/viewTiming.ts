@@ -28,11 +28,11 @@ export function timecode(t: number): string {
 // 눈금 줄 — 큰 눈금(글자·띠 전체 높이)·중간·작은 눈금. 큰 눈금 간격은 8칸 안쪽, 작은 눈금은 그 1/4.
 //  View 재생 창과 미디어 비교 창이 같이 쓴다.
 export function rulerTicks(span: number): { t: number; kind: "major" | "mid" | "minor" }[] {
-  if (!(span > 0)) return [];
-  const majorStep = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => span / s <= 8) ?? 600;
+  if (!Number.isFinite(span) || span <= 0) return [];
+  const majorStep = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => span / s <= 8) ?? span / 8;
   const minorStep = majorStep / 4;
   const ticks: { t: number; kind: "major" | "mid" | "minor" }[] = [];
-  for (let k = 0; k * minorStep <= span + 0.001; k++) {
+  for (let k = 0; k <= 32 && k * minorStep <= span + 0.001; k++) {
     ticks.push({ t: k * minorStep, kind: k % 4 === 0 ? "major" : k % 2 === 0 ? "mid" : "minor" });
   }
   return ticks;
@@ -55,25 +55,28 @@ export function parseTime(text: string): number | null {
 export function clipLengths(keys: readonly string[], naturals: readonly number[], timing: SceneViewTiming): number[] {
   return keys.map((k, i) => {
     const saved = timing.durs?.[k];
-    return typeof saved === "number" ? saved : naturals[i] || 0;
+    return typeof saved === "number" && saved >= MIN_LEN && saved <= MAX_LEN ? saved : naturals[i] || 0;
   });
 }
 
 // 재생 조각 — 클립 길이를 Time 에서 자르고(넘친 클립은 0), Time 이 남으면 끝에 빈 칸 조각 하나를 붙인다.
 //  span = 타임라인 눈금 폭(Time 과 클립 합 중 긴 쪽)
 export function playPlan(lens: readonly number[], total?: number) {
-  const sum = lens.reduce((a, b) => a + b, 0);
-  const end = total ?? sum;
-  let acc = 0;
+  const starts: number[] = [], playStarts: number[] = [];
+  let sum = 0, acc = 0;
   const play = lens.map((d) => {
-    const take = Math.max(0, Math.min(d, end - acc));
+    starts.push(sum);
+    playStarts.push(acc);
+    sum += d;
+    const take = total == null ? d : Math.max(0, Math.min(d, total - acc));
     acc += take;
     return take;
   });
+  const end = total ?? sum;
   const gap = end - sum > 0.001 ? end - sum : 0;
   const over = sum - end > 0.001 ? sum - end : 0;
-  if (gap) play.push(gap);
-  return { play, sum, end, gap, over, span: Math.max(end, sum) };
+  if (gap) { playStarts.push(acc); play.push(gap); }
+  return { play, starts, playStarts, sum, end, gap, over, span: Math.max(end, sum) };
 }
 
 // 가상 시각 → 몇 번째 조각의 몇 초. 길이 0 인 조각(Time 밖으로 잘린 클립)은 건너뛴다.
@@ -101,9 +104,16 @@ export function videoLocal(offset: number, natural: number, loop: boolean): { ti
 
 // [맞추기] — 모든 클립을 같은 비율로 늘이거나 줄여 합을 total 에 맞춘다.
 export function fitLengths(lens: readonly number[], total: number): number[] {
-  const sum = lens.reduce((a, b) => a + b, 0);
-  if (!(sum > 0)) return [...lens];
-  return lens.map((d) => Math.max(MIN_LEN, (d * total) / sum));
+  if (!lens.length || total < Number((lens.length * MIN_LEN).toFixed(1)) || !Number.isFinite(total) || lens.some(d => !Number.isFinite(d) || d <= 0)) return [];
+  // 짧은 것부터 최소 길이에 고정하고 남은 클립에만 같은 배율을 적용한다.
+  const sorted = [...lens].sort((a, b) => a - b);
+  let sum = sorted.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < sorted.length; i++) {
+    const scale = (total - i * MIN_LEN) / sum;
+    if (sorted[i] * scale >= MIN_LEN) return lens.map(d => Math.max(MIN_LEN, d * scale));
+    sum -= sorted[i];
+  }
+  return lens.map(() => MIN_LEN);
 }
 
 // 저장할 모양으로 — 범위 밖 값·빈 칸은 뺀다. 남는 게 없으면 undefined(카드에서 칸을 지운다). 불러오기 검사에도 쓴다.

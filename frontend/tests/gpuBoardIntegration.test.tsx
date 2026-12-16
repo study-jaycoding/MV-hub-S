@@ -137,6 +137,7 @@ const onFlash = (e: Event) => notices.push(String((e as CustomEvent).detail));
 const refusals = () => notices.filter((n) => n.startsWith("보기 모드"));
 
 beforeEach(() => {
+  vi.stubGlobal("__mvhubUnifiedDiagnostics", true);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("BroadcastChannel", undefined);
@@ -1378,7 +1379,8 @@ it.each([false, true].flatMap(unified => ["connect", "rewire"].map(operation => 
     expect(phase()).toBe(unified ? "gpu" : null);
   });
 
-it.each(["connect", "rewire"])("리뷰 1: GPU 카드 위 도구 막대에는 %s를 놓지 않는다", async operation => {
+it.each(["connect", "rewire"].flatMap(operation => [".scene-tool-rail", ".scene-minimap-zoom"].map(selector => ({ operation, selector }))))(
+  "GPU 카드 위 $selector에는 $operation 연결을 놓지 않는다", async ({ operation, selector }) => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
   await show(cards3.map(card => card.id === "a" ? card : { ...card, kind: "list" }), "blocked-wire", {
     edges: operation === "rewire" ? [{ id: "e", from: "a", to: "b" }] : [],
@@ -1386,21 +1388,21 @@ it.each(["connect", "rewire"])("리뷰 1: GPU 카드 위 도구 막대에는 %s�
   const start = { clientX: operation === "connect" ? 88 : 120, clientY: 32.5 };
   Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => board() });
   await bodyEvent(board(), "pointerdown", start); await bodyEvent(board(), "mousedown", start);
-  const toolbar = host.querySelector<HTMLElement>(".scene-tool-rail")!;
+  const toolbar = host.querySelector<HTMLElement>(selector)!;
   Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => toolbar });
   await bodyEvent(window, "mousemove", { clientX: 310, clientY: 30 });
   await bodyEvent(window, "mouseup", { clientX: 310, clientY: 30 }); await flush();
   expect(onChange).not.toHaveBeenCalled(); expect(phase()).toBe("gpu");
 });
 
-it("리뷰 3: 도구 막대 위에서는 GPU 선 잡기 고리를 숨긴다", async () => {
+it.each([".scene-tool-rail", ".scene-minimap-zoom"])("%s 위에서는 GPU 선 잡기 고리를 숨긴다", async selector => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
   await show(cards3, "ring-cover", { edges: [{ id: "e", from: "a", to: "b" }] }); await flush();
   const at = { clientX: 120, clientY: 32.5, buttons: 0 };
   await bodyEvent(board(), "mousemove", at);
   const ring = host.querySelector<SVGGElement>(".scene-edge-grab")!;
   expect(ring.style.display).toBe("inline");
-  await bodyEvent(host.querySelector<HTMLElement>(".scene-tool-rail")!, "mousemove", at);
+  await bodyEvent(host.querySelector<HTMLElement>(selector)!, "mousemove", at);
   expect(ring.style.display).toBe("none"); expect(onChange).not.toHaveBeenCalled();
 });
 
@@ -1513,7 +1515,8 @@ it.each(["body-cold", "body-live", "group", "group-resize", "resize", "n", "ne",
     if (ending === "Escape") await key("Escape");
     await bodyEvent(window, "mouseup", { clientX: at.clientX + 50, clientY: at.clientY }); await flush();
     const writes = onChange.mock.calls.map(call => call[0]).filter(value => value.cards);
-    expect(writes).toHaveLength(ending === "Escape" ? 0 : 1);
+    // 가로로만 끌었으므로 위·아래 손잡이는 표 높이를 바꾸지 않는다.
+    expect(writes).toHaveLength(ending === "Escape" || operation === "n" || operation === "s" ? 0 : 1);
     if (!gpu && ending === "drop" && operation.startsWith("body")) {
       expect(writes[0].cards[0].x - cards[0].x).toBe(66); expect(writes[0].cards[0].y - cards[0].y).toBe(0);
     }
@@ -3371,4 +3374,65 @@ it("U21f: an unchanged received array during drag does not materialize or double
   await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
   expect(fixture.props!.positions!.get("a")).toEqual(last);
   expect(onChange).toHaveBeenCalledTimes(1);
+});
+
+it("400장 판의 반복 위치 검색은 포트를 다시 만들지 않는다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(Array.from({ length: 400 }, (_, i) => textCard("c" + i, i * 300, 0))); await flush(); await atlasReady();
+  vi.mocked(unifiedPorts).mockClear();
+  for (let i = 0; i < 20; i++) {
+    expect(fixture.hit!(88, 32.5)).toMatchObject({ id: "c0", part: "out" });
+    expect(fixture.hit!(30, 30)).toMatchObject({ id: "c0", part: "card" });
+  }
+  expect(vi.mocked(unifiedPorts).mock.calls.length).toBe(0);
+});
+
+it.each(["text", "generation"])("좌표만 역전하면 GPU View의 첫 입력을 바꾼다 %s", async kind => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const ids = ["first", "second"];
+  const data = Object.fromEntries(ids.map(id => [id, { id, prompt: id, status: "done", assets: [{ type: "image", file_path: "/media/" + id + ".png" }] }]));
+  fixture.data = { ...fixture.data, genData: data, genDataRef: { current: data } } as unknown as SceneGenDataApi;
+  const cards = [...ids.map((id, i) => ({ ...textCard(id, 0, i * 300), kind, ...(kind === "generation" ? { genId: id } : {}) })), { ...textCard("view", 600, 0), kind: "view" }];
+  const edges = ids.map(from => ({ id: from, from, to: "view" }));
+  const display = () => {
+    const request = fixture.props!.model.requests.find(r => r.id === "view")!;
+    if (kind === "generation") return request.sources.join();
+    const painted = recorder();
+    request.draw(painted.g as CanvasRenderingContext2D, () => null);
+    return painted.texts().join(" ");
+  };
+  await show(cards, "order", { edges }); await flush(); await atlasReady();
+  expect(display()).toContain("first");
+  fixture.builds.mockClear(); vi.mocked(buildBoardItem).mockClear();
+  const move = async (y: number) => {
+    await show(cards.map(c => c.id === "first" ? { ...c, y } : c), "order", { edges }); await flush();
+  };
+  await move(30);
+  expect(buildBoardItem).not.toHaveBeenCalled();
+  await move(500);
+  expect(fixture.builds).not.toHaveBeenCalled();
+  if (kind === "generation") expect(display()).toContain("second");
+  else expect(display()).toMatch(/second.*first/);
+});
+
+it("길이 미지원 오류는 View에서 저장을 막고 지원 응답만 저장한다", async () => {
+  const g = { id: "g", status: "done", prompt: "g", assets: [{ type: "image", file_path: "/media/g.png" }] };
+  fixture.data = { ...fixture.data, genData: { g }, genDataRef: { current: { g } } } as unknown as SceneGenDataApi;
+  const merge = vi.spyOn(api, "mergeVideos")
+    .mockRejectedValueOnce(Object.assign(new Error(), { name: "MergeTimingUnsupportedError" }))
+    .mockResolvedValueOnce(new Blob(["ok"]));
+  const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(noop);
+  const create = vi.fn(() => "blob:merged");
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = create; static revokeObjectURL = noop; });
+  await show([{ id: "a", kind: "generation", genId: "g", x: 0, y: 0, refs: [] },
+    { id: "v", kind: "view", x: 300, y: 0, viewTiming: { total: 5 } }], "merge", { edges: [{ id: "e", from: "a", to: "v" }] });
+  await flush();
+  await act(async () => host.querySelector<HTMLButtonElement>(".scene-view-play")!.click());
+  const download = () => act(async () => host.querySelector<HTMLButtonElement>(".vtl-dl")!.click());
+  await download();
+  expect(merge).toHaveBeenCalledWith(["/media/g.png"], "timeline", { durs: [3], total: 5, loop: false });
+  expect(notices.join()).toContain("업데이트");
+  expect(create).not.toHaveBeenCalled(); expect(save).not.toHaveBeenCalled();
+  await download();
+  expect(create).toHaveBeenCalledTimes(1); expect(save).toHaveBeenCalledTimes(1);
 });

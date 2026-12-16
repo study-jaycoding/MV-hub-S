@@ -22,7 +22,7 @@ export function useSceneTableResize(options: {
     const safe = normalizeTableCard(original), table = safe.table, target = latest.current.target;
     const start = { x: event.clientX, y: event.clientY }, style = element.getAttribute("style");
     const startPoint = latest.current.toCanvas?.(start.x, start.y);
-    let lastMove: MouseEvent | null = null;
+    let moved = false;
     const body = element.querySelector<HTMLElement>(".scene-tablenode")!;
     const columns = body.style.getPropertyValue("--table-cols");
     const rows = Array.from(body.querySelectorAll<HTMLElement>(".scene-table-row"));
@@ -43,6 +43,11 @@ export function useSceneTableResize(options: {
       tools.forEach((el, i) => { if (toolStyles[i] === null) el.removeAttribute("style"); else el.setAttribute("style", toolStyles[i]!); });
       delete element.dataset.tablePreview;
     };
+    const clearPreview = () => {
+      action = null;
+      restore();
+      element.dataset.tablePreview = "";
+    };
     const end = (save: boolean) => {
       if (closed) return;
       closed = true; cleanup.current = null; latest.current.registerFinish(null);
@@ -55,18 +60,19 @@ export function useSceneTableResize(options: {
     };
     const move = (e: MouseEvent) => {
       if (!valid()) return;
-      lastMove = e;
+      moved = true;
       const point = latest.current.toCanvas?.(e.clientX, e.clientY);
       const dx = point && startPoint ? point.x - startPoint.x : (e.clientX - start.x) / latest.current.zoom();
       const dy = point && startPoint ? point.y - startPoint.y : (e.clientY - start.y) / latest.current.zoom();
       if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
-      if (dx === 0 && dy === 0) return;
+      if (drag.type === "col" ? !dx : drag.type === "row" ? !dy : !dx && !dy) return clearPreview();
       if (drag.type === "move-col" || drag.type === "move-row") {
         const col = drag.type === "move-col", sizes = col ? table.cols : actual.map((h, i) => h || table.rows[i]);
         const distance = col ? dx : dy;
         const center = sizes.slice(0, drag.index).reduce((a, b) => a + b, 0) + sizes[drag.index] / 2 + distance;
         let sum = 0, to = sizes.length - 1;
         for (let i = 0; i < sizes.length; i++) { sum += sizes[i]; if (center < sum) { to = i; break; } }
+        if (to === drag.index) return clearPreview();
         action = { type: "axis", axis: col ? "col" : "row", operation: "move", index: drag.index, to };
         if (col) body.querySelectorAll<HTMLElement>(`[data-table-col="${drag.index}"]`).forEach(el => { el.style.transform = `translateX(${dx}px)`; });
         else if (rows[drag.index]) rows[drag.index].style.transform = `translateY(${dy}px)`;
@@ -79,18 +85,19 @@ export function useSceneTableResize(options: {
       else if (drag.type === "whole") {
         const edge = drag.edge, w = safe.w!, h = visualRows.reduce((a, b) => a + b, 0);
         const scale = (size: number, delta: number, values: number[], min: number) => Math.max(...values.map(v => min / v), Math.max(min, Math.round((size + delta) / 22) * 22) / size);
-        if (edge.includes("e") || edge.includes("w")) {
+        if (dx && (edge.includes("e") || edge.includes("w"))) {
           const factor = scale(w, edge.includes("w") ? -dx : dx, cols, 40);
           cols.forEach((v, i) => { cols[i] = Math.max(40, v * factor); });
           if (edge.includes("w")) x += w - cols.reduce((a, b) => a + b, 0);
         }
-        if (edge.includes("s") || edge.includes("n")) {
+        if (dy && (edge.includes("s") || edge.includes("n"))) {
           // 자동 넘침만으로 저장하지 않고, 사용자가 세로 크기를 끌 때 실제 줄 비율을 시작값으로 쓴다.
           const factor = scale(h, edge.includes("n") ? -dy : dy, visualRows, 28);
           visualRows.forEach((v, i) => { heights[i] = Math.max(28, v * factor); });
           if (edge.includes("n")) y += h - heights.reduce((a, b) => a + b, 0);
         }
       }
+      if (cols.every((v, i) => v === table.cols[i]) && heights.every((v, i) => v === table.rows[i])) return clearPreview();
       action = { type: "resize", cols, rows: heights, x, y, expected: original.table };
       element.style.width = `${cols.reduce((a, b) => a + b, 0)}px`;
       element.style.left = `${x}px`; element.style.top = `${y}px`;
@@ -99,7 +106,7 @@ export function useSceneTableResize(options: {
       tools.forEach((el, i) => { el.style.left = `${left}px`; el.style.width = `${cols[i]}px`; left += cols[i]; });
       rows.forEach((row, i) => { row.style.minHeight = `${heights[i]}px`; });
     };
-    latest.current.beginDrag(move, () => { if (startPoint && lastMove) move(lastMove); end(true); }, () => end(true), () => { if (!valid()) end(false); }, () => end(false));
+    latest.current.beginDrag(move, (up) => { if (moved) move(up); end(true); }, () => end(true), () => { if (!valid()) end(false); }, () => end(false));
     element.dataset.tablePreview = "";
     latest.current.registerFinish(() => latest.current.settle());
     cleanup.current = () => end(false);

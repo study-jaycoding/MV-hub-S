@@ -37,7 +37,7 @@ export interface CardAtlas {
   /** Only a settled, unchanged camera/tier can replace existing request ids without a full sync. */
   patch(reqs: AtlasRequest[], removed: ReadonlySet<string>, visibleIds: ReadonlySet<string>, screenScale: number, generation: number, pixelRatio?: number): boolean;
   sync(reqs: AtlasRequest[], visibleIds: ReadonlySet<string>, screenScale: number, generation: number, pixelRatio?: number): void;
-  tick(): { baked: number; uploadedPx: number; pending: number };
+  tick(): { baked: number; uploadedPx: number; pending: number; waitingForDecode?: boolean };
   lookup(id: string): AtlasRegion | null;
   isReady(request: Pick<AtlasRequest, "id" | "key" | "w" | "h" | "scale" | "minScreenScale">): boolean;
   textureBytes(): number;
@@ -73,6 +73,7 @@ export function createCardAtlas(deps: {
   makeCanvas: (w: number, h: number) => HTMLCanvasElement | OffscreenCanvas;
   // 디코더는 원본 비트맵을 먼저 만들지 않고 두 상한 안으로 디코드해야 예약량이 실제 할당을 보장한다.
   //  "undrawable" = 원본 크기를 디코드 없이 알 수 없어 그리지 못하는 그림 — 지금 작업(취소·세대 검사를 통과)일 때만 onUndrawable 로 알린다.
+  onDecodeReady?: () => void;
   decode: (src: string, resizeWidth: number, resizeHeight: number) => Promise<ImageBitmap | null | "undrawable">;
   onUndrawable?: (requestId: string) => void;
   budgets?: Partial<AtlasBudgets>;
@@ -243,6 +244,8 @@ export function createCardAtlas(deps: {
         decodeCount--;
         decodeReservedBytes -= reserve;
         j.loading--;
+        // 취소된 작업도 자리를 돌려주면 다음 카드의 디코드를 시작할 수 있다.
+        if (!disposed && !settled) deps.onDecodeReady?.();
         const bytes = img ? img.width * img.height * 4 : 0;
         recordCpuPeak(bytes);
         if (disposed || j.cancelled || j.generation !== generation) { img?.close(); return; }
@@ -424,7 +427,9 @@ export function createCardAtlas(deps: {
       }
       const pending = waiting.length;
       if (!pending) settled = true;
-      return { baked, uploadedPx, pending };
+      const waitingForDecode = pending > 0 && decodeCount > 0 && !failure &&
+        ![...prepared.values()].some(j => !j.loading && j.next === j.sources.length);
+      return waitingForDecode ? { baked, uploadedPx, pending, waitingForDecode } : { baked, uploadedPx, pending };
     },
     lookup: (id) => entries.get(id)?.region ?? null,
     isReady: (r) => {

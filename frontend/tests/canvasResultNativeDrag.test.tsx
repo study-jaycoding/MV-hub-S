@@ -50,6 +50,7 @@ let root: Root, host: HTMLDivElement, frames: (() => void)[], patches: any[], se
 let finish: ReturnType<typeof deferred<{ dropped: boolean; reason?: string }>>;
 const gen = (id: string, genId: string, kind = "generation") => ({ id, kind, genId, genIds: [genId, "old"], x: 110, y: 110, status: "done" });
 beforeEach(() => {
+  vi.stubGlobal("__mvhubUnifiedDiagnostics", true);
   setApiPause(null);
   setAccountScope(null);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

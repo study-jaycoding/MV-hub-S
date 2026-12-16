@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import {
-  cleanTiming, clipLengths, fitLengths, locate, parseTime, playPlan, timecode, videoLocal,
+  cleanTiming, clipLengths, fitLengths, locate, parseTime, playPlan, rulerTicks, timecode, videoLocal,
 } from "../src/lib/viewTiming";
 
 describe("View 재생 창 길이", () => {
@@ -63,4 +63,23 @@ describe("View 재생 창 길이", () => {
     expect("viewTiming" in cleared!.snapshot.cards[0]).toBe(false);
     expect(applyCanvasEdit({ cards: [], edges: [], groups: [] }, { type: "setViewTiming", cardId: "X", timing: { total: 1 } }, {})).toBeNull();
   });
+});
+
+it("최소 길이에 걸린 클립만 고정하고 나머지는 같은 비율로 맞춘다", () => {
+  expect(fitLengths([0.1, 9.9], 1)).toEqual([0.1, 0.9]);
+  expect(fitLengths([0.1, 0.2, 3, 6], 1.1)).toEqual([0.1, 0.1, expect.closeTo(0.3), expect.closeTo(0.6)]);
+  expect(fitLengths([1, 2, 3], 0.3)).toEqual([0.1, 0.1, 0.1]);
+  expect(fitLengths([2, 2], 0.1)).toEqual([]);
+});
+it("500클립 원래 시작과 잘린 재생 시작을 구분한다", () => {
+  const plan = playPlan(Array(500).fill(2), 3);
+  expect(plan.starts[499]).toBe(998);
+  expect(plan.playStarts[499]).toBe(3);
+  expect(playPlan([2, 2], 6).playStarts).toEqual([0, 2, 4]);
+});
+it("긴 영상도 눈금 상한을 지키고 유한 양수만 표시한다", () => {
+  expect(rulerTicks(60000).length).toBeLessThanOrEqual(33);
+  for (const span of [Infinity, NaN, 0, -1]) expect(rulerTicks(span)).toEqual([]);
+  expect(rulerTicks(Number.MAX_VALUE).length).toBeLessThanOrEqual(33);
+  expect(rulerTicks(1).map(t => t.t)).toEqual([0, 0.25, 0.5, 0.75, 1]);
 });

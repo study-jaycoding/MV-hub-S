@@ -15,8 +15,9 @@ function harness(budgets: Partial<AtlasBudgets> = {}) {
     deletePage: vi.fn((id) => { pages.delete(id); events.push(`delete:${id}`); }),
   };
   const decode = vi.fn<(...args: [string, number, number]) => Promise<ImageBitmap | null>>().mockResolvedValue(null);
+  const onDecodeReady = vi.fn();
   const atlas = createCardAtlas({
-    now: () => clock,
+    onDecodeReady, now: () => clock,
     makeCanvas: (width, height) => {
       const canvas = { width, height, getContext: () => g };
       canvases.push(canvas);
@@ -28,7 +29,7 @@ function harness(budgets: Partial<AtlasBudgets> = {}) {
     id, key: id, w, h, sources: [], draw: vi.fn(() => { clock += cost; }),
   });
   const sync = (reqs: AtlasRequest[], scale = 1, visible = reqs.map((r) => r.id), generation = 1) => atlas.sync(reqs, new Set(visible), scale, generation);
-  return { atlas, request, sync, uploader, decode, g, pages, events, canvases };
+  return { atlas, request, sync, uploader, decode, g, pages, events, canvases, onDecodeReady };
 }
 
 function bitmap(width = 8, height = 8) {
@@ -1664,4 +1665,21 @@ it.each(["hidden", "hover", "preview", "context"])("bulk card positions match sp
   const sparse = run(false), bulk = run(true);
   expect(bulk.memory).toEqual(sparse.memory); expect(bulk.changed).toBe(sparse.changed);
   expect(bulk.uploads).toBe(state === "hidden" ? 1 : sparse.uploads);
+});
+
+it("대기 중에는 굽기를 쉬고 취소된 디코드의 자리 반환과 실패도 알린다", async () => {
+  const h = harness({ decodes: 1 }), old = deferred<ImageBitmap | null>();
+  h.decode.mockReturnValueOnce(old.promise).mockRejectedValueOnce(new Error("offline"));
+  h.sync([{ ...h.request("a"), sources: ["a"] }]);
+  expect(h.atlas.tick()).toMatchObject({ pending: 1, waitingForDecode: true });
+  const b = { ...h.request("b"), sources: ["b"] };
+  h.sync([b]);
+  expect(h.atlas.tick().waitingForDecode).toBe(true);
+  old.resolve(null); await flush();
+  expect(h.onDecodeReady).toHaveBeenCalledTimes(1);
+  expect(h.atlas.tick().waitingForDecode).toBe(true);
+  await flush();
+  expect(h.onDecodeReady).toHaveBeenCalledTimes(2);
+  expect(h.atlas.tick().pending).toBe(0);
+  expect(h.atlas.isReady(b)).toBe(true);
 });
