@@ -2,7 +2,7 @@
 // 설계: docs/WORKSPACE_CONSOLE_DESIGN.md. 할당은 계획·기록이다 — 실제 이체는 힉스필드가 충전일에 한다.
 import { useModalFocus } from "../../../lib/keyGate";
 import { useEscapeClose } from "../../../lib/useEscapeClose";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { fillReorder } from "../../../lib/memberTable";
 import { api } from "../../../api";
 import { getAuthToken, isRouteMissing } from "../../../lib/http";
@@ -26,12 +26,13 @@ const errorText = (reason: unknown) => String(reason).replace(/^Error:\s*/, "");
 /** selectedId·onSelectedChange = 대시보드 머리의 워크스페이스 선택과 맞물림(Jay 2026-09-30) — 서브스페이스에서 고르면 머리가 따라가고,
  *  머리에서 고른 것이 메인·서브면 서브스페이스도 그쪽을 보인다. 머리가 '전체'·개인·연결 안 된 곳이면 workingId(내가 작업하던 워크스페이스)가
  *  메인·서브일 때 그쪽, 아니면 메인을 열고 머리에도 알린다. onSelectedChange 가 없으면 제 선택(처음엔 메인)을 둔다. */
-export function WorkspaceConsole({ caps, reloadSignal, selectedId, onSelectedChange, workingId }: {
+export function WorkspaceConsole({ caps, reloadSignal, selectedId, onSelectedChange, workingId, headAction }: {
   caps: ManageCaps;
   reloadSignal: number;
   selectedId?: string;
   onSelectedChange?: (id: string) => void;
   workingId?: string;
+  headAction?: ReactNode; // 관리 표 단추 — 메인·서브 머리에 그린다. 머리가 없는 화면은 따로 한 줄(headBar)
 }) {
   const t = useT();
   const connection = () => `${getAccountNamespace()}\0${getConnectionKey()}\0${getAuthToken() ?? ""}`;
@@ -87,8 +88,9 @@ export function WorkspaceConsole({ caps, reloadSignal, selectedId, onSelectedCha
     if (next) { setSelectedRaw(next); onSelectedChange(next); }
   }, [selectedId, data]); // eslint-disable-line react-hooks/exhaustive-deps -- 새 머리 선택·새 목록일 때만(작업 중 워크스페이스는 여는 순간의 값)
 
-  if (missing) return <div className="manage-empty">공유 서버를 업데이트한 뒤 사용할 수 있습니다.</div>;
-  if (!data) return <div className="manage-empty">{error || t("불러오는 중")}</div>;
+  const headBar = headAction ? <div className="usage-actions ws-panel-bar">{headAction}</div> : null;
+  if (missing) return <>{headBar}<div className="manage-empty">공유 서버를 업데이트한 뒤 사용할 수 있습니다.</div></>;
+  if (!data) return <>{headBar}<div className="manage-empty">{error || t("불러오는 중")}</div></>;
 
   const main = data.main;
   const sub = data.subs.find((s) => s.id === selected);
@@ -227,6 +229,7 @@ export function WorkspaceConsole({ caps, reloadSignal, selectedId, onSelectedCha
                   <p>{t("서브 워크스페이스에 나갈 크레딧을 조율합니다")} · {t("잔액은 {time}").replace("{time}", formatBalanceTime(main.balance_meta ?? { basis: "legacy_snapshot", received_at_ms: main.balance_seen_at ? timestampMs(main.balance_seen_at) : null }))}</p>
                 </div>
               </div>
+              {headAction ? <div className="usage-actions">{headAction}</div> : null}
             </div>
             <PoolCard data={data} canEdit={canEdit} onChanged={() => void load()} />
             <SubTable data={data} canEdit={canEdit} busy={busy} onSelect={setSelected} onMove={(from, to) => void moveSub(from, to)} onCredit={(s) => void openCredit(s)} onFolder={setFolderFor} onPeriod={setPeriodFor}
@@ -274,9 +277,9 @@ export function WorkspaceConsole({ caps, reloadSignal, selectedId, onSelectedCha
             {caps.system && !caps.authOff ? <BalanceLedger caps={caps} spaces={[{ id: main.id, name: main.name }, ...data.subs.map(({ id, name }) => ({ id, name }))]} selectedId={main.id} reloadSignal={reloadSignal} /> : null}
           </div>
         ) : sub ? (
-          <ConsoleSubView key={sub.id} workspaceId={sub.id} name={sub.name} tier="sub" sub={sub} today={data.today} canEdit={canEdit} conflict={conflict} onChanged={() => void load()} reloadSignal={reloadSignal} contextKey={caps.contextKey} />
+          <ConsoleSubView key={sub.id} workspaceId={sub.id} name={sub.name} tier="sub" sub={sub} today={data.today} canEdit={canEdit} conflict={conflict} onChanged={() => void load()} reloadSignal={reloadSignal} contextKey={caps.contextKey} headAction={headAction} />
         ) : (
-          <div className="manage-empty">왼쪽에서 워크스페이스를 고르세요.</div>
+          <>{headBar}<div className="manage-empty">왼쪽에서 워크스페이스를 고르세요.</div></>
         )}
       </section>
 

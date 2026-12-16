@@ -166,7 +166,8 @@ def _project_folder_breakdowns(
     """프로젝트의 등록 폴더(project_task, content)와 팩트 폴더 원시행을 합쳐 시퀀스별 사용량을 만든다.
 
     fact_rows = manage_db.fact_usage()["folder_rows"](pid·folder_path·creator_uid·creator_name·model·count·
-    final_count·credits·elapsed_seconds·created_start·created_end). project_ids 밖의 행은 버린다.
+    final_count·credits·shared_count·shared_credits·final_credits·output_type·elapsed_seconds·created_start·
+    created_end). project_ids 밖의 행은 버린다.
     멤버 표시이름은 content creator 표(현재 이름) 우선, 없으면 팩트 스냅샷, 그래도 없으면 '팀원'."""
     task_params: list[str] = []
     task_filter = ""
@@ -189,6 +190,9 @@ def _project_folder_breakdowns(
             "count": 0,
             "final_count": 0,
             "credits": 0,
+            "shared_count": 0,
+            "shared_credits": 0,
+            "final_credits": 0,
             "elapsed_seconds": 0,
             "created_start": None,
             "created_end": None,
@@ -228,9 +232,15 @@ def _project_folder_breakdowns(
         final_count = row["final_count"] or 0
         credits = row["credits"] or 0
         elapsed = row["elapsed_seconds"] or 0
+        shared = row["shared_count"] or 0
+        shared_credits = row["shared_credits"] or 0
+        final_credits = row["final_credits"] or 0
         folder["count"] += count
         folder["final_count"] += final_count
         folder["credits"] += credits
+        folder["shared_count"] += shared
+        folder["shared_credits"] += shared_credits
+        folder["final_credits"] += final_credits
         folder["elapsed_seconds"] += elapsed
         start = row["created_start"]
         end = row["created_end"]
@@ -247,12 +257,21 @@ def _project_folder_breakdowns(
                 "credits": 0,
                 "final_count": 0,
                 "elapsed_seconds": 0,
+                "shared_count": 0,
+                "shared_credits": 0,
+                "final_credits": 0,
+                "output_type": None,
             },
         )
         model["count"] += count
         model["credits"] += credits
         model["final_count"] += final_count
         model["elapsed_seconds"] += elapsed
+        model["shared_count"] += shared
+        model["shared_credits"] += shared_credits
+        model["final_credits"] += final_credits
+        # 종류 = 빈 값을 뺀 MAX — fact_usage SQL·프런트 합치기와 같은 규칙
+        model["output_type"] = max(filter(None, (model["output_type"], row.get("output_type"))), default=None)
 
         creator_uid = row.get("creator_uid")
         if creator_uid:
@@ -264,11 +283,13 @@ def _project_folder_breakdowns(
                     "count": 0,
                     "credits": 0,
                     "final_count": 0,
+                    "shared_count": 0,
                 },
             )
             member["count"] += count
             member["credits"] += credits
             member["final_count"] += final_count
+            member["shared_count"] += shared
 
     result: dict[str, list[dict[str, Any]]] = {}
     for pid, folders in by_project.items():

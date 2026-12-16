@@ -20,9 +20,9 @@ const SUB = { id: "a", name: "A", monthly_topup: 100, monthly_topup_source: "man
   recurring_anchor: null, topup_day: 1, next_topup_day: "2026-12-01", cycle_start: "2026-11-01", cycle_end: "2026-11-30",
   topups_cycle: { count: 0, credits: 0 }, used_cycle: 0, unknown_cycle: 0 } as never;
 
-function Host({ signal, sub = SUB }: { signal: number; sub?: never }) {
+function Host({ signal, sub = SUB, headAction }: { signal: number; sub?: never; headAction?: React.ReactNode }) {
   const conflict = useManageEditConflict();
-  return <>{conflict.dialog}<ConsoleSubView workspaceId="a" name="A" tier="sub" sub={sub} today="2026-11-03" canEdit conflict={conflict} onChanged={() => {}} reloadSignal={signal} /></>;
+  return <>{conflict.dialog}<ConsoleSubView workspaceId="a" name="A" tier="sub" sub={sub} today="2026-11-03" canEdit conflict={conflict} onChanged={() => {}} reloadSignal={signal} headAction={headAction} /></>;
 }
 
 let root: Root, host: HTMLDivElement;
@@ -40,6 +40,14 @@ afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(
 const settle = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
 const render = async (signal: number, sub?: never) => { await act(async () => { root.render(<Host signal={signal} sub={sub} />); }); await settle(); };
 const peopleRows = () => [...host.querySelectorAll(".usage-table tbody tr")].filter((tr) => tr.textContent?.includes("@"));
+
+it("관리 표 단추는 머리의 그룹 탭 바로 앞에, 세로줄로 나눠 둔다(Jay 2026-12-16)", async () => {
+  await act(async () => { root.render(<Host signal={0} headAction={<button type="button" aria-label="관리 표" />} />); });
+  await settle();
+  const tools = host.querySelector(".usage-head .wc-head-tools")!;
+  expect([...tools.children].map((el) => el.getAttribute("aria-label") ?? el.className)).toEqual(["관리 표", "wc-head-split", "usage-segmented wc-subtabs"]);
+  expect(tools.querySelector('[role="tab"]')?.textContent).toBe("그룹");
+});
 
 it.each([["api", "합계에 안 든 기록 2건"], ["facts", "미상 2건"]] as const)("크레딧 탭 주기 사용의 미확인 건수 앞말이 %s 기준을 따른다", async (basis, text) => {
   await render(0, { ...(SUB as object), used_cycle: 10, unknown_cycle: 2, cycle_usage: { basis } } as never);

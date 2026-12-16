@@ -173,12 +173,8 @@ def resolve_api_environment() -> dict[str, Any]:
     }
 
 
-def _resolve_process_running() -> bool | None:
-    """Windows에서 Resolve.exe 실행 여부를 짧게 확인한다.
-
-    ``None``은 운영체제나 프로세스 조회 자체가 확인을 지원하지 않는 경우다. 이때
-    실행 중이 아니라고 단정하지 않아 잘못된 안내를 피한다.
-    """
+def _resolve_snapshot_pids(*, first_only: bool) -> list[int] | None:
+    """Toolhelp 조회 실패 시 부분 목록도 버린다. 실행 여부만 물으면 첫 일치에서 끝낸다."""
     if os.name != "nt":
         return None
     try:
@@ -208,19 +204,36 @@ def _resolve_process_running() -> bool | None:
         if handle == ctypes.c_void_p(-1).value or not handle:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
+            pids = []
             found = kernel32.Process32FirstW(handle, ctypes.byref(entry))
             while found:
                 if entry.szExeFile.casefold() == "resolve.exe":
-                    return True
+                    pids.append(entry.th32ProcessID)
+                    if first_only:
+                        return pids
                 found = kernel32.Process32NextW(handle, ctypes.byref(entry))
             if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES만 정상 종료다.
                 raise ctypes.WinError(ctypes.get_last_error())
-            return False
+            return pids
         finally:
             if not kernel32.CloseHandle(handle):
                 raise ctypes.WinError(ctypes.get_last_error())
-    except Exception:  # noqa: BLE001 - 프로세스 조회 실패는 기존 tasklist 판정으로 되돌린다.
-        pass
+    except Exception:  # noqa: BLE001 - OS 조회 실패는 실행 여부 확인에서만 tasklist로 보완한다.
+        return None
+
+
+def resolve_process_pids() -> list[int] | None:
+    """Resolve.exe PID 전체. 조회 실패(None)와 실행 중인 프로세스 없음([])을 구분한다."""
+    return _resolve_snapshot_pids(first_only=False)
+
+
+def _resolve_process_running() -> bool | None:
+    """Windows에서 Resolve.exe 실행 여부를 짧게 확인한다. 조회 불가면 None."""
+    if os.name != "nt":
+        return None
+    pids = _resolve_snapshot_pids(first_only=True)
+    if pids is not None:
+        return bool(pids)
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         completed = subprocess.run(

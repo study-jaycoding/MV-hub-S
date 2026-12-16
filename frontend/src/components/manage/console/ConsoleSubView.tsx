@@ -2,7 +2,7 @@ import { UsageBasis } from "../../common/UsageBasis";
 // 서브(또는 메인 자체) 워크스페이스 — 그룹 · 크레딧 · 참가자. 쓰기는 모두 기존 PUT credit-plan(409 병합 포함).
 import { useModalFocus } from "../../../lib/keyGate";
 import { useEscapeClose } from "../../../lib/useEscapeClose";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { formatCredits } from "../../../lib/formatCredits";
 import { formatBalanceTime, timestampMs } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -267,7 +267,7 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
   );
 }
 
-export function ConsoleSubView({ workspaceId, name, tier, sub, today, canEdit, conflict, onChanged, reloadSignal = 0, contextKey }: {
+export function ConsoleSubView({ workspaceId, name, tier, sub, today, canEdit, conflict, onChanged, reloadSignal = 0, contextKey, headAction }: {
   workspaceId: string;
   name: string;
   tier: "main" | "sub";
@@ -278,6 +278,7 @@ export function ConsoleSubView({ workspaceId, name, tier, sub, today, canEdit, c
   onChanged: () => void;
   reloadSignal?: number; // 다른 관리자의 변경·30초 안전망 — 명단·그룹·역할을 다시 읽는다(2026-10-03 점검 L3-5)
   contextKey?: string;
+  headAction?: ReactNode; // 관리 표 단추 — 그룹 탭 앞에 세로줄로 나눠 둔다(Jay 2026-12-16)
 }) {
   const t = useT();
   const [pane, setPane] = useState<Pane>("people");
@@ -427,10 +428,13 @@ export function ConsoleSubView({ workspaceId, name, tier, sub, today, canEdit, c
             <p>그룹을 만들고 크레딧을 나누고 참가자를 넣습니다{sub ? ` · 충전 ${scheduleLabel(sub)}` : ""}</p>
           </div>
         </div>
-        <div className="usage-segmented wc-subtabs" role="tablist">
-          {([["groups", "그룹"], ["people", "참가자"], ["credits", "크레딧"]] as [Pane, string][]).map(([v, label]) => (
-            <button key={v} type="button" role="tab" aria-selected={pane === v} className={pane === v ? "on" : ""} onClick={() => setPane(v)}>{label}</button>
-          ))}
+        <div className="usage-actions wc-head-tools">
+          {headAction ? <>{headAction}<span className="wc-head-split" aria-hidden="true" /></> : null}
+          <div className="usage-segmented wc-subtabs" role="tablist">
+            {([["groups", "그룹"], ["people", "참가자"], ["credits", "크레딧"]] as [Pane, string][]).map(([v, label]) => (
+              <button key={v} type="button" role="tab" aria-selected={pane === v} className={pane === v ? "on" : ""} onClick={() => setPane(v)}>{label}</button>
+            ))}
+          </div>
         </div>
       </div>
       {error ? <div className="wc-error">{error}</div> : null}
