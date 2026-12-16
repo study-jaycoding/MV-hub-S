@@ -722,12 +722,12 @@ def shared_server_de_elevate(request: Request):
     """슈퍼 관리자 권한 해제(수동). 서버 해제가 실패해도 로컬 토큰은 즉시 버린다."""
     _require_local_shared_connection(request)
     with _pinned_account_scope():
-        with active_account.transition_lock:
-            normal_token = repo.get_setting(_K_TOKEN)
-            super_token = repo.get_setting(_K_ELEV_TOKEN)
-            url = _validated_effective_url() if normal_token and super_token else None
-        if normal_token and super_token:
-            try:
+        try:
+            with active_account.transition_lock:
+                normal_token = repo.get_setting(_K_TOKEN)
+                super_token = repo.get_setting(_K_ELEV_TOKEN)
+                url = _validated_effective_url() if normal_token and super_token else None
+            if url:
                 _http_json(
                     "POST",
                     f"{url}/api/auth/super-admin/revoke",
@@ -736,9 +736,10 @@ def shared_server_de_elevate(request: Request):
                     timeout=10,
                     super_token=super_token,
                 )
-            except HTTPException:
-                pass
-        _clear_elevation()
+        except HTTPException:
+            pass
+        finally:
+            _clear_elevation()
         return {"ok": True, **_shared_status()}
 
 

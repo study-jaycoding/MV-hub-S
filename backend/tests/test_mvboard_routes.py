@@ -1,5 +1,6 @@
 import asyncio
 import threading
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
@@ -28,6 +29,44 @@ def test_all_routes_reject_external_browser_without_work(board, monkeypatch, met
     for name in ("status", "install", "rollback", "launch"):
         monkeypatch.setattr(service, name, lambda *a: pytest.fail("guard allowed work"))
     assert request(method, path, body, headers, client).status_code == 403
+
+
+@pytest.mark.parametrize("operation", ["install", "rollback"])
+@pytest.mark.parametrize("persistent", [False, True])
+def test_committed_registration_cleanup_lock_keeps_success(board, monkeypatch, operation, persistent):
+    installed(board)
+    if operation == "rollback":
+        installed(board, "1.1.0")
+        body = {"expect_current": "1.1.0"}
+        expected = "1.0.0"
+    else:
+        selected = package(board, "1.1.0")
+        publish(board, selected)
+        body = {"manifest_sha256": selected["manifest_sha256"], "expect_current": "1.0.0"}
+        expected = "1.1.0"
+
+    monkeypatch.setattr(service.integrate, "snapshot", lambda: {}, raising=False)
+    monkeypatch.setattr(service.integrate, "restore", lambda _: pytest.fail("committed"), raising=False)
+    pending = board.home / ".registration-pending.json"
+    unlink = Path.unlink
+    attempts = 0
+
+    def locked(path, *args, **kwargs):
+        nonlocal attempts
+        if path == pending:
+            attempts += 1
+            if persistent or attempts == 1:
+                raise PermissionError("locked")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", locked)
+        response = request("POST", operation, body)
+    assert board.core.current(board.home)["version"] == expected
+    assert response.status_code == 200 and response.json() == {"ok": True}
+    assert attempts > 1 and pending.exists() == persistent
+    assert request("POST", "rollback", {"expect_current": expected}).status_code == 200
+    assert not pending.exists()
 
 
 def test_proxy_mode_never_forwards_mvboard(board, monkeypatch):

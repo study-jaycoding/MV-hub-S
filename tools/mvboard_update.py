@@ -347,14 +347,7 @@ def installation_progress(home):
         if thread.ident is not None:
             thread.join()
         _active_installs.discard(key)
-        for attempt in range(10):
-            try:
-                path.unlink(missing_ok=True)
-                break
-            except OSError:
-                if attempt < 9:
-                    time.sleep(0.025)
-        else:
+        if not _try_unlink(path):
             try:
                 # 열린 읽기 핸들이 교체·삭제를 막아도 기존 표시 파일에는 쓸 수 있다.
                 with plain(path).open("r+b") as handle:
@@ -362,6 +355,17 @@ def installation_progress(home):
                     handle.truncate()
             except OSError:
                 pass
+
+
+def _try_unlink(path):
+    for attempt in range(10):
+        try:
+            path.unlink(missing_ok=True)
+            return True
+        except OSError:
+            if attempt < 9:
+                time.sleep(0.025)
+    return False
 
 
 def installation_active(home):
@@ -396,8 +400,10 @@ def recover_registration(home, integrate):
         committed = decode(read(home / "current.json")) == journal["target"]
     except (FileNotFoundError, ValueError):
         committed = False
-    if not committed:
-        integrate.restore(journal["before"])
+    if committed:
+        _try_unlink(pending)
+        return
+    integrate.restore(journal["before"])
     pending.unlink()
 
 
@@ -423,7 +429,8 @@ def activate(home, target, prior, integrate, cancelled=None):
             integrate(local_entry(home, prior))
         raise
     if transactional:
-        pending.unlink()
+        # 포인터 교체로 확정됐다. 잠긴 기록은 다음 recover_registration에서 다시 정리한다.
+        _try_unlink(pending)
     return value
 
 

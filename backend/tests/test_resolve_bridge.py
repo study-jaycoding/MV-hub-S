@@ -2251,7 +2251,8 @@ class ResolveBridgeTests(unittest.TestCase):
         self.assertEqual([row["media_pool_path"] for row in result["items"]], ["MV Hub 어셋/소스/ref"] * 2)
 
     def test_asset_existing_bin_rejects_different_source_folder(self):
-        for first, second in (("ref", ".ref"), (".art/ref", "art/ref")):
+        for first, second in (("ref", ".ref"), (".art/ref", "art/ref"),
+                              (".photos", "photos/sub"), ("a/.more", "a/more/sub/deep")):
             with self.subTest(first=first):
                 def send(folder, name):
                     path = self.root / folder / name
@@ -2263,10 +2264,12 @@ class ResolveBridgeTests(unittest.TestCase):
 
                 self.assertEqual(send(first, "a.png")["status"], "complete")
                 self.assertEqual(send(first, "b.png")["status"], "complete")
-                with mock.patch.object(self.pool, "ImportMedia", wraps=self.pool.ImportMedia) as send_media:
+                with mock.patch.object(self.pool, "ImportMedia", wraps=self.pool.ImportMedia) as send_media, \
+                        mock.patch.object(self.pool, "AddSubFolder", wraps=self.pool.AddSubFolder) as add:
                     result = send(second, "c.png")
                 self.assertEqual(result["error_code"], "asset_bin_collision")
                 send_media.assert_not_called()
+                add.assert_not_called()
 
     def test_existing_asset_collision_precedes_reordering_other_folders(self):
         first = self._asset_manifest("ref")
@@ -2586,6 +2589,30 @@ class ResolveBridgeTests(unittest.TestCase):
 
         self.assertEqual(result["imported"], 105)
         self.assertEqual([len(call) for call in self.pool.import_calls], [50, 50, 5])
+
+    def test_returned_clips_survive_unreadable_bin_and_only_missing_items_retry(self):
+        manifest = self._manifest()
+        first, second = manifest["items"]
+        second["folder_path"] = first["folder_path"]
+        original = self.pool.ImportMedia
+        returned = []
+
+        def import_one(paths):
+            clips = original(paths[:1])
+            returned.extend(clips)
+            return clips
+
+        with mock.patch.object(self.pool, "ImportMedia", side_effect=import_one) as send, \
+                mock.patch.object(FakeFolder, "GetClipList", return_value=None), \
+                mock.patch.object(resolve_bridge, "_MEDIA_IMPORT_RETRY_DELAY_SECONDS", 0):
+            result = import_manifest_to_current_project(manifest, resolve=self.resolve)
+
+        self.assertEqual(send.call_args_list, [mock.call([first["local_path"], second["local_path"]]),
+                                              mock.call([second["local_path"]])])
+        self.assertEqual((result["status"], result["imported"], result["error_count"]), ("complete", 2, 0))
+        self.assertEqual([resolve_bridge.parse_mvhub_clip_metadata(
+            clip.GetThirdPartyMetadata(resolve_bridge.MVHUB_METADATA_KEY)
+        )["generation_id"] for clip in returned], ["g1", "g2"])
 
     def test_missing_batch_items_are_retried_once(self):
         manifest = self._manifest()

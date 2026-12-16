@@ -508,11 +508,13 @@ def validate_asset_bins(paths) -> None:
                 raise AssetBinCollision(previous, original)
 
 
-def _check_existing_asset_bin(parts, source, clips):
+def _check_existing_asset_bin(parts, source, clips, *, levels_up=0):
     """같은 프로젝트 안의 원본 경로로 확인되는 경우에만 기존 Bin의 이름 충돌을 판정한다."""
     if not parts or not clips:
         return
     parent = Path(source).parent.parts
+    if levels_up:
+        parent = parent[:-levels_up]
     depth = len(parts)
     wanted = _path_identity(parts)
     if _path_identity(parent[-depth:]) != wanted:
@@ -919,7 +921,6 @@ def _import_media_batch(
     for attempt in range(_MEDIA_IMPORT_ATTEMPTS):
         if not remaining:
             break
-        returned_paths: set[str] = set()
         returned_by_path: dict[str, Any] = {}
         returned_all = False
         if guard:
@@ -933,44 +934,30 @@ def _import_media_batch(
             if not imported:
                 last_error = "Resolve가 원본 파일을 가져오지 못했습니다"
             elif isinstance(imported, (list, tuple)):
-                returned_paths = {
-                    normalized
-                    for clip in imported
-                    if (normalized := _normal_path(_clip_file_path(clip)))
-                }
-                returned_by_path = {
-                    normalized: clip
-                    for clip in imported
-                    if (normalized := _normal_path(_clip_file_path(clip)))
-                }
+                for clip in imported:
+                    if normalized := _normal_path(_clip_file_path(clip)):
+                        returned_by_path[normalized] = clip
                 # 일부 Resolve 버전/파일 형식은 반환 객체의 File Path 속성이 즉시 비어
                 # 있어도 요청 수와 같은 객체를 돌려준다. 이 경우 기존 API 성공 계약을 믿는다.
-                returned_all = len(imported) == len(remaining) and not returned_paths
+                returned_all = len(imported) == len(remaining) and not returned_by_path
         except _ProjectChanged:
             raise
         except Exception as exc:  # noqa: BLE001 - 부분 성공 여부를 실제 Bin 경로로 다시 확인한다.
             last_error = str(exc)
 
+        current_by_path = returned_by_path
         try:
             _refresh_folders(media_pool)
-            if returned_all:
-                # 전량 반환 성공 계약을 믿는 경우 Bin 전체 재스캔 결과는 판정에 안 쓰인다
-                # (R5 bridge-1) — 기존 클립 C개의 GetClipProperty 왕복을 생략한다.
-                # RefreshFolders(화면 갱신)는 유지. 부분·불명확 반환은 종전대로 재스캔.
-                current_by_path = returned_by_path
-                current_paths = returned_paths
-            else:
+            # 반환으로 확인되지 않은 항목만 Bin에서 추가로 찾는다. 조회 실패도 반환 성공을 취소하지 않는다.
+            if not returned_all and any(path not in returned_by_path for _, _, path in remaining):
                 current_by_path = _clips_by_path(target)
                 current_by_path.update(returned_by_path)
-                current_paths = set(current_by_path)
         except Exception as exc:  # noqa: BLE001 - 확인 불가 항목은 재시도 후 개별 실패로 남긴다.
-            current_by_path = {}
-            current_paths = set()
             last_error = str(exc)
 
         next_remaining: list[tuple[dict[str, Any], Path, str]] = []
         for item, source, normalized in remaining:
-            if returned_all or normalized in current_paths:
+            if returned_all or normalized in current_by_path:
                 item["status"] = "imported"
                 result["imported"] += 1
                 clip = current_by_path.get(normalized)
@@ -2045,12 +2032,17 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
             for item in manifest.get("items") or [] if item.get("local_path") and item.get("folder_path")
         }
         for parts, source in sources.items():
-            names = tuple(_folder_name(part, "미분류") for part in parts)
-            target = _folder_at_path(managed_root, names, none_is_empty=True)
-            if target is not None:
-                clips = _clips_by_path(target, none_is_empty=True)
-                _check_existing_asset_bin(parts, _normal_path(source), clips)
-                existing_clips_by_folder[parts] = clips
+            target = managed_root
+            normalized = _normal_path(source)
+            for depth, part in enumerate(parts, 1):
+                target = _find_subfolder(target, _folder_name(part, "미분류"), none_is_empty=True)
+                if target is None:
+                    break
+                prefix = parts[:depth]
+                if prefix not in existing_clips_by_folder:
+                    clips = _clips_by_path(target, none_is_empty=True)
+                    _check_existing_asset_bin(prefix, normalized, clips, levels_up=len(parts) - depth)
+                    existing_clips_by_folder[prefix] = clips
     result: dict[str, Any] = {
         "status": "pending",
         "project_name": str(project.GetName() or ""),
