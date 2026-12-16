@@ -16,7 +16,7 @@ export interface AssetGraphGpuProps {
   sceneId: string; input: GraphGpuInput; layoutResult: GraphLayout; displayLayout?: GraphLayout; view: GraphView; width: number; height: number;
   hidden: ReadonlySet<string>; dragging: ReadonlySet<string>; handle: MutableRefObject<AssetGraphGpuHandle | null>;
   interacting?(): boolean;
-  onFailure(reason: string): void; onUndrawable(id: string): void; onSize(src: string, size: { w: number; h: number }): void;
+  onFailure(reason: string): void; onUndrawable(id: string): void; onSize(ratios: ReadonlyMap<string, number>): void;
 }
 
 export function AssetGraphGpu(props: AssetGraphGpuProps) {
@@ -32,10 +32,11 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
     let input: GraphGpuInput | null = null, result: GraphLayout | null = null;
     let connections: ReturnType<typeof graphGpuConnectionUpdater> | null = null;
     const noDots: [] = [], linePoints = new Map<string, Float32Array>();
-    type CardState = { box: HitIndex["boxes"][number]; visible: boolean; ready: boolean; failed: boolean };
+    type CardState = { file: boolean; box: HitIndex["boxes"][number]; visible: boolean; ready: boolean; failed: boolean };
     let cards = new Map<string, CardState>(), hitDirty = false;
     let visibleCount = 0, readyCount = 0, failedCount = 0, targetTier = 0;
     const sourceCards = new Map<string, Set<string>>(), bakedCards = new Set<string>();
+    const pendingRatios = new Map<string, number>();
     const ensureHit = () => {
       if (hitDirty) { hit = buildHitIndex([...cards.values()].map(c => ({ ...c.box }))); hitDirty = false; }
       return hit;
@@ -173,7 +174,9 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
         hit = buildHitIndex(built.scene.cards); hitDirty = false;
         visibleCount = 0; readyCount = 0; failedCount = 0;
         sourceCards.clear();
-        cards = new Map(built.scene.cards.map(box => [box.id, { box: { ...box }, visible: false, ready: false, failed: false }]));
+        cards = new Map(built.scene.cards.map((box, index) => [box.id, {
+          file: p.input.cards[index].card.kind === "file", box: { ...box }, visible: false, ready: false, failed: false,
+        }]));
         for (const r of requests) {
           cards.get(r.id)!.failed = r.sources.some(src => failedSources.has(src));
           for (const src of r.sources) {
@@ -224,8 +227,9 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
       // excluded. This gives its unchanged 4ms loop the remaining frame budget.
       tickStart = started - (4 - bakeRemaining); bakedCards.clear();
       try {
-        const { baked, pending } = atlas!.tick();
-        if (pending) requestFrame();
+        const tick = atlas!.tick();
+        const { baked, pending } = tick;
+        if (pending && !("waitingForDecode" in tick && tick.waitingForDecode)) requestFrame();
         if (baked) {
           // Settled high contains every visible card, so atlas eviction can only
           // affect offscreen entries. Those are rechecked upon entering view.
@@ -255,6 +259,15 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
       drawing = true;
       cancelBake(); bakeRemaining = 4; bakeReserve = 1;
       try {
+        if (pendingRatios.size) {
+          // 현재 화면의 주소 색인으로만 찾는다. 폴더 표지로는 파일 비율을 바꾸지 않는다.
+          const ratios = new Map<string, number>();
+          for (const [src, ratio] of pendingRatios) {
+            for (const id of sourceCards.get(src) ?? []) if (cards.get(id)?.file) ratios.set(id, ratio);
+          }
+          pendingRatios.clear();
+          if (ratios.size) live.current.onSize(ratios);
+        }
         if (syncedDpr && syncedDpr !== (window.devicePixelRatio || 1)) { syncNeeded = true; refreshReady(); mark(); }
         const remaining = 150 - (performance.now() - changedAt);
         const idle = !dragging.size && !glide && !live.current.interacting?.();
@@ -279,7 +292,7 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
       finally { drawing = false; }
     };
     const visibility = () => {
-      if (document.hidden) { cancelWork(); resourceGeneration = ++counters.current.resource; atlas?.reset(resourceGeneration); high.clear(); }
+      if (document.hidden) { cancelWork(); pendingRatios.clear(); resourceGeneration = ++counters.current.resource; atlas?.reset(resourceGeneration); high.clear(); }
       syncNeeded = true; refreshReady(); mark();
     };
     let resolution: MediaQueryList | undefined;
@@ -298,14 +311,17 @@ export function AssetGraphGpu(props: AssetGraphGpuProps) {
       tierOf = kit.atlasTier;
       renderer = kit.createGpuRenderer(canvas, { dimAlpha: .28, dragAlpha: .92, streamLines: true, onContextLost: () => fail("context-lost") });
       if (!renderer) { fail("WebGL"); return; }
-      atlas = kit.createCardAtlas({ uploader: renderer, now: () => {
+      const decodeEvents = { onDecodeReady: requestFrame };
+      atlas = kit.createCardAtlas({ ...decodeEvents, uploader: renderer, now: () => {
         if (tickStart !== null) { const start = tickStart; tickStart = null; return start; }
         return performance.now();
       }, makeCanvas: kit.makeCanvas, budgets: { bakeMs: 4 },
         decode: async (src, w, h) => {
           const resource = resourceGeneration;
           const bitmap = await kit.decodeImage(src, w, h, size => {
-            if (!disposed && !failed && resource === resourceGeneration) live.current.onSize(src, size);
+            if (disposed || failed || resource !== resourceGeneration || !sourceCards.has(src) || !(size.w > 0 && size.h > 0)) return;
+            pendingRatios.set(src, Math.max(.25, Math.min(4, size.w / size.h)));
+            requestFrame();
           });
           if (disposed || failed || resource !== resourceGeneration) { if (bitmap && bitmap !== kit.UNDRAWABLE) bitmap.close(); return null; }
           if (bitmap === null) failedSources.add(src); else failedSources.delete(src);

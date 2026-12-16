@@ -605,8 +605,8 @@ export const assetsApi = {
   },
 
   assetSyncStatus,
-  controlAssetDestinations: (action: "approve" | "retarget" | "remove", context: string, items: AssetDestinationSelection[], target?: AssetDestinationTarget) =>
-    jsonFetch<AssetDestinationResult>(`/api/local-asset-sync/destinations/${action}`, {
+  controlAssetDestinations: (action: "approve" | "retarget" | "remove", context: string, items: AssetDestinationSelection[], target?: AssetDestinationTarget, workspaceId?: string) =>
+    jsonFetch<AssetDestinationResult>(`/api/local-asset-sync/destinations/${action}${action === "retarget" ? workspaceQuery(workspaceId) : ""}`, {
       method: "POST", headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() }, body: jsonBody({ context, items, ...target }),
     }).then(assetChanged),
   retryAssetSync: () => jsonFetch<AssetSyncStatus>("/api/local-asset-sync/retry", { method: "POST" }).then(assetChanged),

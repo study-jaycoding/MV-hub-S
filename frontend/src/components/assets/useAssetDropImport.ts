@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DragEvent } from "react";
 import { api } from "../../api";
 import { dataTransferHasFiles, filesFromDataTransfer, referenceMediaTypeFromName, type ReferenceMediaType } from "../../lib/media";
@@ -9,7 +9,7 @@ import { APP_EVENTS } from "../../lib/appEvents";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
 import { t } from "../../lib/i18n";
 import { useDragEndReset } from "../../lib/useDragEndReset";
-import type { AssetDestinationSelection, AssetDestinationTarget } from "../../shared/contracts/assets";
+import type { AssetDestinationResult, AssetDestinationSelection, AssetDestinationTarget } from "../../shared/contracts/assets";
 import type { AssetUploadResult } from "../../lib/assetsApi";
 
 export const acceptsAssetFiles = (transfer: DataTransfer) =>
@@ -22,7 +22,7 @@ export const assetDroppedGenerationIds = (transfer: DataTransfer) => [...new Set
 export type AssetImportPlaced = (items: { path: string; index: number }[]) => void;
 
 export function useAssetFolderDrop(onFiles?: (files: File[], dir: string) => void, onGenerations?: (ids: string[], dir: string) => void,
-  onDestinations?: (context: string, items: AssetDestinationSelection[], dir: string) => void) {
+  onDestinations?: (context: string, items: AssetDestinationSelection[], dir: string) => void, workspaceId?: string) {
   const [over, setOver] = useState<{ path: string; count: number | null } | null>(null);
   const isDestination = (transfer: DataTransfer) => !!onDestinations && Array.from(transfer.types).includes(DRAG_TYPES.assetDestination);
   const accepts = (transfer: DataTransfer) => isDestination(transfer) || (!!onFiles && acceptsAssetFiles(transfer)) || (!!onGenerations && acceptsAssetGenerations(transfer));
@@ -50,7 +50,7 @@ export function useAssetFolderDrop(onFiles?: (files: File[], dir: string) => voi
       if (isDestination(event.dataTransfer)) {
         try {
           const payload = JSON.parse(event.dataTransfer.getData(DRAG_TYPES.assetDestination));
-          if (typeof payload.context === "string" && Array.isArray(payload.items) && payload.items.length
+          if (payload.workspaceId === workspaceId && typeof payload.context === "string" && Array.isArray(payload.items) && payload.items.length
             && payload.items.every((item: AssetDestinationSelection) => typeof item.sync_id === "string" && typeof item.revision === "string"))
             onDestinations?.(payload.context, payload.items, path);
         } catch { /* Invalid drag data cannot fall through to upload. */ }
@@ -86,10 +86,12 @@ export interface LocalAssetImport {
 export function useAssetDropImport({
   dir,
   project,
+  workspaceId,
   onImported,
 }: {
   dir: string;
   project: string;
+  workspaceId?: string;
   // 업로드 후 새로고침 — 가드·캐시가 있는 refreshProjectData 로 위임(전환 중이면 화면 대신 캐시만 갱신).
   onImported: (project: string) => boolean | void | Promise<boolean | void>;
 }) {
@@ -104,6 +106,8 @@ export function useAssetDropImport({
   liveItems.current = localImports;
   const [refresh, setRefresh] = useState(0);
   const syncContext = useRef<string>();
+  const workspaceEpoch = useRef(0);
+  useLayoutEffect(() => () => { workspaceEpoch.current++; }, [workspaceId]);
   const seen = useRef(new Map<string, string>());
   const finished = useRef(new Set<string>());
   useEffect(() => {
@@ -232,36 +236,63 @@ export function useAssetDropImport({
     return () => {
       cancelled = true; clearTimeout(timer);
     };
-  }, [refresh]);
+  }, [refresh, workspaceId]);
   const controlDestinations = async (action: "approve" | "retarget" | "remove", items: AssetDestinationSelection[], target?: AssetDestinationTarget, context = syncContext.current) => {
     if (!items.length || !context) return;
     const scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
-    try {
-      const result = await api.controlAssetDestinations(action, context, items, target);
-      if (!scope.isCurrent?.()) return;
+    const epoch = workspaceEpoch.current;
+    const current = () => scope.isCurrent?.() && epoch === workspaceEpoch.current && context === syncContext.current;
+    const results: AssetDestinationResult["results"] = [];
+    let worker: AssetDestinationResult["worker"] | undefined;
+    let failed = false;
+    for (let start = 0; start < items.length; start += 2000) {
+      if (!current()) return;
+      const batch = items.slice(start, start + 2000);
+      let result: AssetDestinationResult;
+      try {
+        result = await api.controlAssetDestinations(action, context, batch, target, action === "retarget" ? workspaceId : undefined);
+      } catch {
+        // 응답이 없으면 적용 여부도 알 수 없으므로 다시 보내지 않는다.
+        failed = true;
+        break;
+      }
+      if (!current()) return;
+      results.push(...result.results);
+      if (!worker || !result.worker?.enabled) worker = result.worker;
       const removed = new Set(result.results.filter(item => item.result === "removed").map(item => item.sync_id));
       if (removed.size) {
         setLocalImports(previous => previous.map(item => removed.has(item.id) ? { ...item, state: "removed", doneAt: Date.now() } : item));
         removed.forEach(id => { finished.current.add(id); placements.current.delete(id); });
       }
       result.results.forEach(item => { if (item.canonical_sync_id) placements.current.delete(item.sync_id); });
-      const approved = result.results.filter(item => item.result === "approved").length;
-      if (approved) {
-        flashMsg(t("{n}장 보관을 예약했어요").replace("{n}", String(approved)));
-        if (!result.worker.enabled) flashMsg(t("복사 일꾼이 꺼져 있어 예약만 했어요. 일꾼이 켜져야 복사가 시작됩니다"));
-      }
-      const missing = result.results.filter(item => item.result === "rejected" && /destination_(changed|not_found|unavailable)/.test(item.code ?? "")).length;
-      if (missing) flashMsg(t("{n}장은 폴더를 정하세요").replace("{n}", String(missing)));
-      const internal = result.results.filter(item => item.result === "rejected" && item.code === "asset_destination_internal").length;
-      if (internal) flashMsg(t("보관 대상을 내부 폴더로 바꿀 수 없어요"));
-      const rejected = result.results.filter(item => item.result === "rejected").length;
-      if (rejected > missing + internal) flashMsg(t("{n}장은 상태가 바뀌었거나 연결을 확인해야 합니다").replace("{n}", String(rejected - missing - internal)));
-      if (result.results.some(item => item.code === "asset_destination_name_kept")) flashMsg(t("같은 파일의 기존 이름을 유지했어요"));
-      setRefresh(value => value + 1);
-      return result;
-    } catch {
-      if (scope.isCurrent?.()) { flashMsg(t("보관 대기를 바꾸지 못했어요. 목록을 다시 확인하세요")); setRefresh(value => value + 1); }
+      if (result.results.length !== batch.length) { failed = true; break; }
     }
+    if (!current()) return;
+    setRefresh(value => value + 1);
+    if (!results.length && failed && items.length <= 2000) {
+      flashMsg(t("보관 대기를 바꾸지 못했어요. 목록을 다시 확인하세요"));
+      return;
+    }
+    const approved = results.filter(item => item.result === "approved").length;
+    if (approved) {
+      flashMsg(t("{n}장 보관을 예약했어요").replace("{n}", String(approved)));
+      if (worker && !worker.enabled) flashMsg(t("복사 일꾼이 꺼져 있어 예약만 했어요. 일꾼이 켜져야 복사가 시작됩니다"));
+    }
+    const missing = results.filter(item => item.result === "rejected" && /destination_(changed|not_found|unavailable)/.test(item.code ?? "")).length;
+    if (missing) flashMsg(t("{n}장은 폴더를 정하세요").replace("{n}", String(missing)));
+    const internal = results.filter(item => item.result === "rejected" && item.code === "asset_destination_internal").length;
+    if (internal) flashMsg(t("보관 대상을 내부 폴더로 바꿀 수 없어요"));
+    const rejected = results.filter(item => item.result === "rejected").length;
+    if (rejected > missing + internal) flashMsg(t("{n}장은 상태가 바뀌었거나 연결을 확인해야 합니다").replace("{n}", String(rejected - missing - internal)));
+    if (results.some(item => item.code === "asset_destination_name_kept")) flashMsg(t("같은 파일의 기존 이름을 유지했어요"));
+    if (failed || items.length > 2000) {
+      const success = results.filter(row => ["approved", "retargeted", "removed"].includes(row.result)).length;
+      const unchanged = results.length - success - rejected;
+      flashMsg(t("성공 {ok} · 거절 {no} · 변경 없음 {same} · 미처리 또는 미확인 {left}")
+        .replace("{ok}", String(success)).replace("{no}", String(rejected)).replace("{same}", String(unchanged))
+        .replace("{left}", String(items.length - results.length)));
+    }
+    return worker ? { results, worker } : undefined;
   };
   // 올리는 중인 파일(자리·이름·크기·수정 시각) — 올라가는 동안 같은 파일을 다시 놓으면 서버가 이름을 _2 로 피해 사본이 생긴다(조작 규칙 39).
   //  내용이 아니라 파일 정보로 가린다. 다 올라간 뒤에 다시 놓는 것은 전처럼 받는다.

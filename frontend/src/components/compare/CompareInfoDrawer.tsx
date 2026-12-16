@@ -7,6 +7,9 @@ import {
   compareParamDiffers,
   compareParamKeys,
   compareParamValue,
+  ELEMENT_RE,
+  ELEMENT_SPLIT_RE,
+  tokenizePrompt,
   extractPromptElements,
   promptTextTokens,
   refKey,
@@ -54,6 +57,13 @@ export function CompareInfoDrawer({
   const commonElems = commonPromptElements(prompts);
   const wordDiff = distinct(prompts.flatMap((p) => promptTextTokens(p).map((t) => t.toLowerCase())), common);
   const elemDiff = distinct(prompts.flatMap((p) => extractPromptElements(p).map((e) => e.toLowerCase())), commonElems);
+  // 강조는 공통 집합으로, 줄을 숨길지는 순서·중복·엘리먼트 위치를 보존해 판정한다.
+  const promptChanged = new Set(prompts.map(text => JSON.stringify(text.toLowerCase().split(ELEMENT_SPLIT_RE)
+    .flatMap(part => ELEMENT_RE.test(part) ? [part] : tokenizePrompt(part))))).size > 1;
+  const refsChanged = new Set(gens.map(g => JSON.stringify(g.references.map(ref => [
+    refKey(ref), ref.type, ref.role, ref.asset_content_id, ref.target_project_id,
+    ref.server_location?.server_origin, ref.server_location?.location_id,
+  ])))).size > 1;
   // 공통 소스(모든 버전에 같이 들어간 참조) — 여기 없는 참조 = 다르게 들어간 소스(노란 테두리)
   const refSets = gens.map((g) => new Set(g.references.map(refKey)));
   const commonRefs = new Set([...(refSets[0] ?? [])].filter((k) => refSets.every((s) => s.has(k))));
@@ -71,8 +81,10 @@ export function CompareInfoDrawer({
   if (modelDiff) pills.push(["y", "모델"]);
   if (elemDiff) pills.push(["g", `엘리먼트 ${elemDiff}`]);
   if (wordDiff) pills.push(["y", `단어 ${wordDiff}`]);
+  if (promptChanged && !wordDiff && !elemDiff) pills.push(["y", "프롬프트 순서·개수"]);
   if (diffKeys.length) pills.push(["y", `값 ${diffKeys.length}`]);
   if (refDiff) pills.push(["y", `참고 그림 ${refDiff}`]);
+  else if (refsChanged) pills.push(["y", "참고 그림 다름"]);
 
   // [다른 것만]이면 모든 버전이 같은 줄은 '같아서 숨긴 줄' 한 줄로 접는다
   const hidden: string[] = [];
@@ -113,7 +125,7 @@ export function CompareInfoDrawer({
           row(
             "refs",
             <>참고 그림{refDiff > 0 && <span className="cmp-dr-pill y">{refDiff}장 다름</span>}</>,
-            refDiff === 0,
+            !refsChanged,
             "참고 그림",
             (g) =>
               g.references.length ? (
@@ -129,7 +141,7 @@ export function CompareInfoDrawer({
             {elemDiff > 0 && <span className="cmp-dr-pill g">엘리먼트 {elemDiff}</span>}
             {wordDiff > 0 && <span className="cmp-dr-pill y">단어 {wordDiff}</span>}
           </>,
-          elemDiff === 0 && wordDiff === 0,
+          !promptChanged,
           "프롬프트",
           (g) => <div className="cmp-prompt">{renderPrompt(comparePromptText(g), common, commonElems)}</div>,
         ),

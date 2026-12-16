@@ -8,6 +8,7 @@ const fx = vi.hoisted(() => ({ load: vi.fn(), draws: vi.fn(), scenes: vi.fn(), c
   scene: null as GpuScene | null, positions: new Map<string, { x: number; y: number }>(), hidden: new Set<string>(), dragging: new Set<string>(),
   entries: new Map<string, object>(), requests: [] as AtlasRequest[], generation: -1, options: null as any, atlasDeps: null as any,
   createFailure: false, tickFailure: false, lost: false, ticks: 0, decode: vi.fn(), gpu: true,
+  thumb: vi.fn((_p: string, path: string) => `/thumb/${path}`),
   targetTiers: new Map<string, number>(), hitBuilds: vi.fn(), lookups: vi.fn(),
 }));
 vi.mock("../src/features/canvas/api", async () => {
@@ -15,7 +16,7 @@ vi.mock("../src/features/canvas/api", async () => {
   return { ...hit, buildHitIndex: (...args: Parameters<typeof hit.buildHitIndex>) => { fx.hitBuilds(); return hit.buildHitIndex(...args); }, loadGpuKit: fx.load };
 });
 vi.mock("../src/lib/theme", async original => ({ ...await original<typeof import("../src/lib/theme")>(), useGpuMode: () => fx.gpu }));
-vi.mock("../src/api", () => ({ api: new Proxy({ assetThumbUrl: (_p: string, path: string) => `/thumb/${path}` },
+vi.mock("../src/api", () => ({ api: new Proxy({ assetThumbUrl: fx.thumb },
   { get: (target, key: string) => target[key as keyof typeof target] ?? (() => new Promise(() => {})) }) }));
 vi.mock("../src/components/MediaThumbnail", () => ({ MediaThumbnail: ({ thumb }: { thumb: string }) => <img src={thumb} /> }));
 import { AssetGraphView, type AssetGraphViewProps } from "../src/components/assets/graph/AssetGraphView";
@@ -333,6 +334,7 @@ describe("GPU graph integration", () => {
     await render({ cardShape: "masonry", meta: { "p/0.jpg": { ...EMPTY_ASSET_META, color: "#ff0000" } } });
     fx.decode.mockImplementation(async (_src, _w, _h, size) => { size({ w: 400, h: 100 }); return null; });
     await act(async () => { await fx.atlasDeps.decode("/thumb/p/0.jpg", 100, 100); });
+    await frame();
     const card = fx.scene!.cards.find(c => c.id === "p/0.jpg")!;
     expect(card.h).toBe(58); expect(card.y).toBe(138);
     click(board(), 500, 492); expect(overlay().dataset.graphCard).toBe(card.id);
@@ -963,4 +965,41 @@ describe("GPU lifecycle and scene contract", () => {
     await act(async () => { await fx.atlasDeps.decode("/thumb/p/0.jpg", 100, 100); });
     click(board()); expect(Number(canvas().dataset.visibleFailed)).toBeGreaterThan(0);
   });
+});
+
+it("원본 비율 알림은 주소를 다시 만들지 않고 같은 주소의 카드들을 한 프레임에 반영한다", async () => {
+  fx.thumb.mockImplementation((_project, path) => path === "p/1.jpg" ? "/thumb/p/0.jpg" : "/thumb/" + path);
+  try {
+    await render({ project: "sizes", cardShape: "masonry" }); await frame();
+    fx.decode.mockImplementation(async (_src, _w, _h, size) => { size({ w: 400, h: 100 }); return null; });
+    fx.thumb.mockClear(); fx.scenes.mockClear();
+    for (const path of ["0", "2", "0"]) {
+      await act(async () => { await fx.atlasDeps.decode("/thumb/p/" + path + ".jpg", 100, 100); });
+    }
+    expect(fx.thumb.mock.calls.length).toBe(0);
+    expect(fx.scenes).not.toHaveBeenCalled();
+    await frame();
+    expect(fx.scenes).toHaveBeenCalledTimes(1);
+    expect(fx.thumb.mock.calls.length).toBe(401);
+    for (const i of [0, 1, 2]) expect(fx.scene!.cards.find(c => c.id === "p/" + i + ".jpg")!.h).toBe(44);
+    const old = fx.atlasDeps;
+    await render({ project: "other-sizes" }); await frame();
+    fx.scenes.mockClear();
+    await old.decode("/thumb/p/2.jpg", 100, 100); await frame();
+    expect(fx.scenes).not.toHaveBeenCalled();
+  } finally { fx.thumb.mockReset(); }
+});
+
+it("디코드만 기다리면 프레임을 멈추고 완료 신호로 재개한다", async () => {
+  fx.load.mockImplementationOnce(async () => {
+    const original = kit();
+    return { ...original, createCardAtlas: (deps: unknown) => ({
+      ...original.createCardAtlas(deps),
+      tick: () => ({ baked: 0, pending: 1, uploadedPx: 0, waitingForDecode: true }),
+    }) };
+  });
+  await render(); await frame(); await frame();
+  expect(frames.size).toBe(0);
+  fx.atlasDeps.onDecodeReady();
+  expect(frames.size).toBe(1);
 });

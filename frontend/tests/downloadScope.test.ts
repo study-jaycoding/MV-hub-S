@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({ save: vi.fn(), post: vi.fn(), flash: vi.fn() }
 vi.mock("../src/lib/downloadDir", () => ({ saveToDownloadDir: mocks.save }));
 vi.mock("../src/lib/assetBroadcast", () => ({ postAssetsUpdated: mocks.post }));
 vi.mock("../src/lib/flash", () => ({ flashMsg: mocks.flash }));
-import { downloadOne, fetchBlob, type DownloadScope } from "../src/lib/download";
+import { downloadMany, downloadOne, fetchBlob, type DownloadScope } from "../src/lib/download";
 import { assertOperationContextCurrent, captureOperationContext } from "../src/app/operationContext";
 import { setAccountScope } from "../src/lib/accountScope";
 
@@ -94,4 +94,21 @@ it("같은 scoped 문맥의 중복은 저장과 지연 알림이 각각 한 번�
   request.resolve(response()); expect(await results).toEqual([true, true]);
   await vi.advanceTimersByTimeAsync(200);
   expect(fetcher).toHaveBeenCalledTimes(1); expect(mocks.save).toHaveBeenCalledTimes(1); expect(mocks.post).toHaveBeenCalledTimes(1);
+});
+
+it.each(["between", "saving", "fallback"])("Files %s 전환 후 다음 파일·저장·새 탭을 중단한다", async mode => {
+  const anchor = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const change = () => setAccountScope("download-test-b");
+  if (mode === "fallback") vi.mocked(fetch).mockImplementation(async () => { change(); throw new Error(); });
+  if (mode === "saving") mocks.save.mockImplementation(async (_name, _blob, guard) => { change(); guard?.(); return true; });
+  const pending = downloadMany([{ url: "https://example.invalid/a", name: "a" }, { url: "/b", name: "b" }], scope());
+  const check = pending.catch(error => error);
+  await flush();
+  if (mode === "between") change();
+  await vi.advanceTimersByTimeAsync(600);
+  expect((await check).message).toContain("계정 또는 서버");
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(mocks.save).toHaveBeenCalledTimes(mode === "fallback" ? 0 : 1);
+  expect(anchor).not.toHaveBeenCalled();
+  expect(mocks.post).not.toHaveBeenCalled();
 });

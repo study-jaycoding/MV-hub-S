@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 // 여러 장 다운로드 Files / ZIP 고르기(Jay 12-14 시안 v4) — 선택 막대 ⤓ 다운로드의 작은 창.
+import { invalidateOperationContext } from "../src/app/operationContext";
+import { useGenerationUtilityActions } from "../src/lib/useGenerationUtilityActions";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -73,4 +75,20 @@ it("Esc 는 받지 않고 닫는다 · 라이브러리 막대도 같은 창 · �
   act(() => setLang("en"));
   act(() => [...host.querySelectorAll<HTMLButtonElement>(".select-bar > button")].find((b) => b.textContent === "⤓ Download")!.click());
   expect(pop()!.textContent).not.toMatch(/[가-힣]/);
+});
+
+it("Files 이름 조회 중 전환하면 다음 이름 묶음과 파일 요청 없이 중단을 알린다", async () => {
+  const flash = vi.fn();
+  let actions!: ReturnType<typeof useGenerationUtilityActions>;
+  function Host() { actions = useGenerationUtilityActions({ flash, openRecipe: noop }); return null; }
+  act(() => root.render(<Host />));
+  const fetcher = vi.fn(async () => {
+    invalidateOperationContext();
+    return new Response('{"names":{}}', { headers: { "Content-Type": "application/json" } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const pending = actions.bulkDownload(Array.from({ length: 201 }, (_, i) => gen(String(i), "image")), "files");
+  await pending;
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(flash).toHaveBeenLastCalledWith(expect.stringMatching(/계정.*서버.*멈췄/));
 });
