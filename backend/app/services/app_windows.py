@@ -278,13 +278,22 @@ def bring_forward(title: str, pids, clicked: int, api: Any = None, wait: float =
     return "lifted"
 
 
-def raise_over_foreground(main: str, titles: list[str], api: Any = None) -> int:
-    """올린 창 수. 아래 것부터 올려 별도 창끼리의 앞뒤는 그대로 둔다."""
+def raise_over_foreground(main: str, titles: list[str], api: Any = None, restore: bool = False) -> int:
+    """올린 창 수. 아래 것부터 올려 별도 창끼리의 앞뒤는 그대로 둔다.
+    restore = 단추로 그 창을 부른 것 — 작게 내려 둔 창도 펼쳐 올린다(앱으로 돌아올 때의 올리기는 내려 둔 창을 그대로 둔다)."""
     global _api
     if api is None:
         _api = _api or Win32()
         api = _api
-    hits = pick(api.windows(), api.foreground(), main, titles)
+    windows, front = api.windows(), api.foreground()
+    if restore:
+        top = next((w for w in windows if w[0] == front), None)
+        if top is None or not title_matches(top[2], main):
+            return 0
+        found = [hit for title in titles for hit in api.titled(title, {top[1]}) if hit[0] != front]
+        lift_marked(found, api)
+        return len(found)
+    hits = pick(windows, front, main, titles)
     for hwnd in reversed(hits):
         api.lift(hwnd)
     return len(hits)

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // 머리줄 아이콘 단추(Jay 2026-10-26) — 편집을 가운데 탭 줄에서 빼서 Assets 왼쪽에 두고, 편집·Assets·관리는 글자 없는 아이콘 단추.
 //  켜짐(.lit — 선 그림 대신 투톤 그림): 편집 = 편집 탭이 열린 동안 · Assets·관리 = 그 별도 창이 떠 있는 동안. 라임 테두리(.on)는 없다.
-//  켜진 단추를 다시 누르면 닫는다: 편집 = 밑의 탭을 누른 것과 같게 떠남 · 창 = 닫음.
+//  켜진 단추를 다시 누르면: 편집 = 밑의 탭을 누른 것과 같게 떠남 · 관리 창 = 닫음 · Assets 창 = 닫지 않고 앞으로(12-16).
 import { readFileSync } from "node:fs";
 import { URL as NodeURL } from "node:url";
 import { act } from "react";
@@ -161,7 +161,7 @@ describe("머리줄 아이콘 단추", () => {
     expect(lit()).toEqual([false, false, false]);
   });
 
-  it("켜진 단추를 다시 누르면 닫는다 — 편집은 밑의 탭으로 떠나고, 창은 그 창만 닫는다(다시 열지 않는다)", () => {
+  it("켜진 단추를 다시 누르면 — 편집은 밑의 탭으로 떠나고, 관리는 그 창만 닫고, Assets 는 닫지 않고 그 창을 앞으로(Jay 2026-12-16)", () => {
     vi.useFakeTimers();
     const fake = () => {
       const w = { closed: false, focus: vi.fn(), close: vi.fn(() => { w.closed = true; }) };
@@ -179,16 +179,44 @@ describe("머리줄 아이콘 단추", () => {
     expect(onOpenEdit).not.toHaveBeenCalled();
     act(() => { assets.click(); manage.click(); });
     expect(lit()).toEqual([true, true, true]);
-    act(() => assets.click()); // 켜진 Assets → 그 창만 닫고 바로 꺼진다
-    expect(windows["contenthub-assets"].close).toHaveBeenCalledTimes(1);
-    expect(windows["contenthub-manage"].close).not.toHaveBeenCalled();
-    expect(onOpenAssets).toHaveBeenCalledTimes(1);
-    expect(lit()).toEqual([true, false, true]);
+    act(() => assets.click()); // 켜진 Assets → 닫지 않고 그 창을 앞으로(새로 열지 않는다)
+    expect(windows["contenthub-assets"].close).not.toHaveBeenCalled();
+    expect(windows["contenthub-assets"].focus).toHaveBeenCalledTimes(2); // 열 때 한 번 + 다시 누름
+    expect(window.open).toHaveBeenCalledTimes(2); // Assets·관리를 처음 열 때뿐
+    expect(onOpenAssets).toHaveBeenCalledTimes(2);
+    expect(lit()).toEqual([true, true, true]);
     act(() => manage.click());
     expect(windows["contenthub-manage"].close).toHaveBeenCalledTimes(1);
     expect(onOpenManage).toHaveBeenCalledTimes(1);
-    expect(lit()).toEqual([true, false, false]);
+    expect(lit()).toEqual([true, true, false]);
     act(() => { vi.advanceTimersByTime(1000); }); // 닫힌 창이 다시 켜지지 않는다
+    expect(lit()).toEqual([true, true, false]);
+    act(() => windows["contenthub-assets"].close()); // 어셋 창의 X — 다음 시험에 남기지 않는다
+    act(() => { vi.advanceTimersByTime(1000); });
     expect(lit()).toEqual([true, false, false]);
+  });
+
+  it("트레이로 먼저 띄운 어셋 창(이 창이 연 창이 아님)이 알리면 켜지고, 누르면 새로 열지 않고 허브에 그 창을 펼쳐 올려 달라고 한다(12-16)", async () => {
+    const open = vi.spyOn(window, "open");
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(((input: RequestInfo) => String(input).includes("/api/app-windows/raise")
+      ? Promise.resolve(new Response("{\"raised\":1}", { headers: { "content-type": "application/json" } }))
+      : new Promise(() => {})) as never); // 나머지(알림 등)는 응답 없음
+    const trayAssets = new BroadcastChannel("mvhub-assets-window");
+    try {
+      act(() => root.render(bar({ onOpenAssets: () => openEmbedWindow(EMBED_MODES.assets) })));
+      expect(lit()).toEqual([false]);
+      trayAssets.postMessage("open");
+      await vi.waitFor(() => expect(lit()).toEqual([true]));
+      act(() => iconButtons()[0].click());
+      const raised = () => fetched.mock.calls.filter(([url]) => String(url).includes("/api/app-windows/raise"));
+      await vi.waitFor(() => expect(raised()).toHaveLength(1));
+      const [, init] = raised()[0] as [string, RequestInit];
+      expect(JSON.parse(String(init.body))).toMatchObject({ titles: ["Millionvolt Hub — Assets (구성)"], restore: true });
+      expect(open).not.toHaveBeenCalled();
+      trayAssets.postMessage("closed"); // 어셋 창을 닫았다
+      await vi.waitFor(() => expect(lit()).toEqual([false]));
+    } finally {
+      trayAssets.close();
+    }
   });
 });

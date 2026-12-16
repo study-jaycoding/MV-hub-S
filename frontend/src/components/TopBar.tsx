@@ -202,7 +202,7 @@ export function TopBar({
         )}
         <button
           className={`top-ic-btn assets-btn${assetsOpen ? " lit" : ""}`}
-          onClick={assetsOpen ? () => closeEmbedWindow(EMBED_MODES.assets) : onOpenAssets}
+          onClick={onOpenAssets} // 켜져 있어도 닫지 않고 그 창을 위로(Jay 2026-12-16) — 닫기는 어셋 창의 X 로
           title={t("Assets (구성) — 별도 창")}
           aria-label="Assets"
           aria-pressed={assetsOpen}

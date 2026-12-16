@@ -50,6 +50,9 @@ REM Normal launches open the built app served by the hub. Development launchers 
 REM override only the browser URL (for example Vite on 5173) while keeping HUB as the
 REM backend/agent endpoint.
 if "%MVHUB_OPEN_URL%"=="" set "MVHUB_OPEN_URL=%HUB%"
+REM "MV_agent.bat assets" (tray MV Assets) opens only the Assets window. Guard relaunches
+REM inherit the URL, so only the first run appends it.
+if /i "%~1"=="assets" if not "%MVHUB_SESSION_GUARDED%"=="1" set "MVHUB_OPEN_URL=%MVHUB_OPEN_URL%/?embed=assets"
 
 REM Prefer tools bundled with the release package. This keeps worker PCs close to
 REM zero-install: no Git, no system Python, no system Node needed for normal use.

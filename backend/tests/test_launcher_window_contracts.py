@@ -136,6 +136,45 @@ def test_focus_targets_only_approved_windows(launcher, monkeypatch: pytest.Monke
     user32.SetForegroundWindow.assert_not_called()
 
 
+def test_focus_picks_the_kind_the_launch_asks_for(launcher, monkeypatch: pytest.MonkeyPatch):
+    """트레이 MV Assets(주소에 embed=assets) = 어셋 창, MV Hub = 본창을 앞으로 — 그 종류가 없으면 같은 프로필에 새로 연다(12-16)."""
+    titles = {1: "Millionvolt Hub — Assets (구성)", 2: "Millionvolt Hub", 3: "Millionvolt Hub — 캔버스", 4: "씬1 — 캔버스"}
+    user32 = mock.MagicMock()
+    user32.IsIconic.side_effect = lambda h: h == 1
+    spawned = []
+    monkeypatch.setattr(launcher, "_user32", lambda: user32)
+    monkeypatch.setattr(launcher, "_window_title", titles.get)
+    monkeypatch.setattr(launcher, "_find_app_browser", lambda: ("chrome", "C:\\x\\chrome.exe"))
+    monkeypatch.setattr(launcher, "_app_profile_dir", lambda name: Path("C:/p") / name)
+    monkeypatch.setattr(launcher, "_spawn_app_window", lambda exe, profile, url: spawned.append((exe, profile, url)))
+    hub = "http://127.0.0.1:8010"
+
+    def focus(app, url):
+        user32.reset_mock()
+        spawned.clear()
+        monkeypatch.setattr(launcher, "_any_profile_app_hwnds", lambda: (app, [], True))
+        monkeypatch.setenv("MVHUB_OPEN_URL", url)
+        return launcher._focus_app_window()
+
+    assert focus([2, 1], hub + "/?embed=assets") is True
+    user32.ShowWindow.assert_called_once_with(1, launcher.SW_RESTORE)  # 작게 내려 둔 어셋 창은 펼친다
+    user32.SetForegroundWindow.assert_called_once_with(1)
+    assert focus([1, 3, 4, 2], hub) is True
+    user32.SetForegroundWindow.assert_called_once_with(2)
+    user32.ShowWindow.assert_not_called()
+    # 어셋 창만 떠 있는데 MV Hub 를 켰다 — 본창을 새로 연다(어셋 창만 앞으로 오던 것)
+    assert focus([1, 3], hub) is True and spawned == [("C:\\x\\chrome.exe", Path("C:/p/chrome"), hub)]
+    user32.SetForegroundWindow.assert_not_called()
+    assert focus([2], hub + "/?embed=assets") is True and spawned[0][2] == hub + "/?embed=assets"
+
+
+def test_main_url_drops_only_the_embed_mark(launcher):
+    assert launcher._main_url("http://127.0.0.1:8010/?embed=assets") == "http://127.0.0.1:8010/"
+    assert launcher._main_url("http://localhost:5173/?embed=assets&x=1") == "http://localhost:5173/?x=1"
+    assert launcher._main_url("http://127.0.0.1:8010") == "http://127.0.0.1:8010"
+    assert not launcher._wants_assets("http://127.0.0.1:8010/?embed=assetsx")
+
+
 # 32비트 int 를 넘는 HWND. 이런 창은 실제로 없지만 Win32 는 0(없음)을 돌려줄 뿐 오류가 아니다.
 _BIG_HWND = 0x7FFF_0000_1234
 # 32비트 파이썬은 HWND 가 32비트라 큰 값이 잘린다 — 64비트에서만 뜻이 있다(Codex 리뷰 P2).

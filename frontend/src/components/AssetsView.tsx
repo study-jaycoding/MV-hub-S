@@ -18,6 +18,7 @@ import { makeStore, saveString } from "../lib/storage";
 import { usePlaceView } from "../lib/usePlaceView";
 import { PLACE_VIEWS_KEY, parsePlaceViews } from "../lib/placeViews";
 import { loadManageWorkspaceScope } from "../lib/manageWorkspaceScope";
+import { saveStoredWorkspaceContext } from "../lib/workspaceContext";
 import { STORAGE_KEYS } from "../lib/storageKeys";
 import { flashMsg } from "../lib/flash";
 import { downloadOne } from "../lib/download";
@@ -1362,6 +1363,12 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
           onDropGenerations={(ids, folder) => { void importGenerations(ids, folder); }}
           onDropDestinations={(context, items, folder) => { void controlDestinations("retarget", items, { project, project_id: projectIds[project], dir: folder }, context); }}
           onOpenTab={folderTabs.open}
+          workspaceId={workspaceId}
+          onPickWorkspace={(workspace) => {
+            // 본창의 전환과 같은 저장값 — 나중에 켠 본창도 이 공간으로 연다. 같은 창에는 storage 이벤트가 안 오니 직접 바꾼다
+            saveStoredWorkspaceContext({ scope: "team", id: workspace.id, name: workspace.name });
+            setWorkspaceId(workspace.id);
+          }}
         />}
 
         <main
