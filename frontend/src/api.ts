@@ -617,7 +617,7 @@ export const api = {
     });
     if (!res.ok) await throwHttpError(res, "/api/merge");
     if (timing && res.headers.get("X-MVHub-Merge-Timing") !== "1") {
-      void res.body?.cancel();
+      void res.body?.cancel().catch(() => {});
       throw new MergeTimingUnsupportedError();
     }
     return res.blob();
