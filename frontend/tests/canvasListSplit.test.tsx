@@ -5,9 +5,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TextCard } from "../src/components/scene/cards/TextCard";
 import { ListCard } from "../src/components/scene/cards/ListCard";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { buildBoardItem, type BoardBuildContext } from "../src/lib/boardCanvasDraw";
+import { listReferenceTargets } from "../src/lib/sceneMedia";
 import { thumbOf } from "../src/lib/media";
 import { comfySceneFingerprints, gatherComfyMedia } from "../src/lib/sceneComfyInputs";
 import { collectListInputs, collectViewGenItems, listGenItems, listResultIds } from "../src/lib/sceneEdges";
@@ -203,6 +205,20 @@ describe("ListCard 줄 앞 화살표", () => {
   };
   const arrows = () => [...host.querySelectorAll<HTMLElement>(".scene-listrow-split")];
 
+  it("대표 삭제 뒤 한 장이면 화살표가 꺼지고 리스트 표지와 텍스트 @가 같은 남은 결과를 쓴다", () => {
+    const L = list("L", { listSplit: ["GA"], listHidden: ["a2"] });
+    const text = { id: "T", kind: "text", text: "@image1 @image2", x: 0, y: 0 } as SceneCard;
+    const graph = { cardsById: byId([GA, L, text]), resolvedEdges: [edge("GA","L"), edge("L","T")], genData, missingIds: new Set(["a1"]) };
+    act(() => root.render(<>
+      <ListCard mode="read" card={L} {...graph} disabledIds={new Set()} cardWidth={240} workspaceId="ws" getNodePreview={() => noop} />
+      <TextCard mode="read" card={text} {...graph} />
+    </>));
+    expect(arrows()[0].getAttribute("role")).toBeNull();
+    expect(host.querySelector(".scene-listrow-thumb")?.getAttribute("src")).toBe(thumbOf(genData.a2, 128));
+    expect(host.querySelectorAll(".scene-inlinetok")).toHaveLength(1);
+    expect(host.querySelector(".scene-inlinetok img")?.getAttribute("src")).toBe(thumbOf(genData.a2, 128));
+  });
+
   it("결과가 둘 이상인 줄만 누를 수 있고, 누르면 그 리스트·카드로 부른다", () => {
     const toggle = draw(list("L"));
     expect(arrows().map((a) => a.getAttribute("aria-label"))).toEqual(["묶음", "묶음"]);
@@ -254,4 +270,36 @@ describe("ListCard 줄 앞 화살표", () => {
     act(() => { grips[1].dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 })); });
     expect(startReorder.mock.calls.map((c) => c.slice(1))).toEqual([["L", "a2", "v", "GA"]]);
   });
+});
+
+it("리스트 @는 고른 파일을 그 결과에만 붙이고 중복과 순서를 유지한다", () => {
+  const chosen = { ...GA, selected_output: { generation_id: "a1", file_path: "second.png" } };
+  expect(listReferenceTargets([chosen, { ...chosen, genId: "a2" }, GA, chosen])).toEqual([
+    { generation_id: "a1", file_path: "second.png" }, { generation_id: "a2" }, { generation_id: "a1" },
+    { generation_id: "a1", file_path: "second.png" },
+  ]);
+});
+
+it("삭제 확정만 빼고 남은 한 장은 숨김과 대표를 무시한다 · 복원하면 손 순서와 눈 복귀", () => {
+  const L = list("L", { listSplit: ["GA"], listHidden: ["a2"], listResultOrder: ["a3", "a2", "a1"] });
+  const cards = byId([GA, L]);
+  const li = collectListInputs("L", cards, [edge("GA", "L")]);
+  const ids = (gone: string[]) => genIdsOf(listGenItems(li, cards, genData, id => gone.includes(id)));
+  expect(ids(["a1"])).toEqual(["GA:a2"]);
+  expect(ids(["a1", "a2"])).toEqual([]);
+  expect(ids([])).toEqual(["GA:a1"]);
+  expect(genIdsOf(listGenItems(li, cards, {}))).toEqual(["GA:a3", "GA:a1"]);
+  expect(L.listHidden).toEqual(["a2"]);
+  expect(genIdsOf(listGenItems(li, cards, { ...genData, a1: { deleted: true } }))).toEqual(["GA:a2"]);
+});
+
+it("결과 재정렬은 중첩 리스트가 채운 자리만 바꾼다 · 수동과 직접 연결, 이전 문서 보존", () => {
+  const linked = (id: string) => ({ file_path: asset(id).file_path, type: "image", source_gen_id: id, from_card: true });
+  const manual = { file_path: "m.png", type: "image" };
+  const recv = { id: "R", kind: "generation", x: 600, y: 0, refs: [linked("a1"), manual, linked("b1"), linked("a2")] } as SceneCard;
+  const cards = [GA, GB, list("L", { listSplit: ["GA"] }), list("O"), recv];
+  const edges = [edge("GA", "L"), edge("L", "O"), edge("O", "R"), edge("GB", "R")];
+  const edit = applyCanvasEdit({ cards, edges, groups: [] }, { type: "orderListResults", listId: "L", genCardId: "GA", orderedIds: ["a2", "a1"] }, genData)!;
+  expect(edit.snapshot.cards.find(c => c.id === "R")!.refs!.map(r => r.source_gen_id)).toEqual(["a2", undefined, "b1", "a1"]);
+  expect(recv.refs![0].source_gen_id).toBe("a1");
 });

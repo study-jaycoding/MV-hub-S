@@ -12,7 +12,7 @@ import { onLibraryChanged } from "./libraryBroadcast";
 import { DISABLED_EVENT, loadDisabledFolders, loadDisabledGen } from "./deactivated";
 import { expandDisabledGenerationIds } from "./generationDisplay";
 import { useCustomEvent } from "./useCustomEvent";
-import { variantIds, type SceneCard } from "./scenes";
+import { missingGenerationIds, variantIds, type SceneCard } from "./scenes";
 import {
   putGen,
   putGenColor,
@@ -98,11 +98,14 @@ export function useSceneGenData(cards: SceneCard[], scope = DEFAULT_COLOR_SCOPE,
     cards
       .filter((c) => c.kind === "generation" || (c.kind === "comfy" && (c.genIds?.length || c.genId)))
       .flatMap((c) => variantIds(c));
-  const [genData, setGenData] = useState<Record<string, Generation>>(() => hydrateGen(initialGenIds(), records));
-  const genDataRef = useRef(genData);
-  genDataRef.current = genData;
+  const [recordsById, setGenData] = useState<Record<string, Generation>>(() => hydrateGen(initialGenIds(), records));
   // 외부(라이브러리)에서 삭제(휴지통 이동)돼 404 로 사라진 생성물 id — 카드가 무한 'Generating' 대신 '삭제됨' 표시.
   const [missingIds, setMissingIds] = useState<Set<string>>(() => hydrateMissing(initialGenIds(), records));
+  // 명령형 편집과 Comfy 실행도 같은 조회 시점의 missing을 본다. Object.keys/values에는 생성물만 남긴다.
+  const genData = useMemo(() => missingIds.size ? { ...recordsById, [missingGenerationIds]: missingIds } : recordsById,
+    [recordsById, missingIds]);
+  const genDataRef = useRef<Record<string, Generation>>(genData);
+  genDataRef.current = genData;
   const [refParents, setRefParents] = useState<Record<string, string[]>>(() => hydrateParents(initialGenIds(), records));
   const [answeredIds, setAnsweredIds] = useState<Set<string>>(() => {
     const ids = initialGenIds();

@@ -75,3 +75,15 @@ export function mediaFileName(nameOrUrl: string, type: "image" | "video" | "audi
   const ext = m ? m[1].toLowerCase() : type === "audio" ? "wav" : type === "video" ? "mp4" : "png";
   return `${type}${idx}.${ext}`;
 }
+
+export type ListReferenceTarget = { generation_id: string; file_path?: string };
+
+export function listReferenceTargets(items: readonly SceneCard[]): ListReferenceTarget[] {
+  return items.flatMap(card => {
+    const generation_id = card.genId || card.genIds?.find(Boolean);
+    if (!generation_id) return [];
+    return [card.selected_output?.generation_id === generation_id
+      ? { generation_id, file_path: card.selected_output.file_path }
+      : { generation_id }];
+  });
+}

@@ -32,7 +32,7 @@ const SEPARATE_INPUTS = new Set(["insertParagraph", "insertLineBreak", "insertFr
 
 // memo — 받은 값(카드·연결·생성 자료…)이 그대로면 판이 다시 그려져도(줌 확정·이동·선택) 다시 그리지 않는다. 다른 카드가 움직이면
 //  cardsById 가 새 객체라 그대로 다시 그린다(연결된 것의 순서를 자리로 정한다). 넘어오는 함수의 정체성을 안 바꾸는 것은 보드의 몫이다.
-type TextCardView = { card: SceneCard; cardsById: Map<string, SceneCard>; resolvedEdges: SceneEdge[]; genData: Record<string, Generation> };
+type TextCardView = { card: SceneCard; cardsById: Map<string, SceneCard>; resolvedEdges: SceneEdge[]; genData: Record<string, Generation>; missingIds?: ReadonlySet<string> };
 type TextCardEdit = {
   editing: boolean;
   caretPosRef: MutableRefObject<Map<string, number>>;
@@ -52,7 +52,7 @@ const READ_ONLY: TextCardEdit = {
 //  읽기 형태(mode "read") — GPU 보기 모드의 덧판·숨은 측정 칸. 글 보기·카드 안 스크롤만(더블클릭 편집·복사·포트·크기 손잡이 없음).
 export const TextCard = memo(function TextCard(props: (TextCardView & TextCardEdit & { mode?: "edit" }) | (TextCardView & { mode: "read" })) {
   const read = props.mode === "read";
-  const { card, cardsById, resolvedEdges, genData } = props;
+  const { card, cardsById, resolvedEdges, genData, missingIds } = props;
   const { editing, caretPosRef, setEditTextId, setSelected, setNodeText, flushPending, onOutPortDown, onResizeDown } = read ? READ_ONLY : props;
   // 알약 썸네일 주소(refThumbSrc)는 어셋 버전을 읽는다 — memo 뒤로 보드가 대신 그려 주지 않으니 직접 듣는다
   useSyncExternalStore(subscribeAssetVersions, assetVersionsSnapshot, assetVersionsSnapshot);
@@ -76,6 +76,7 @@ export const TextCard = memo(function TextCard(props: (TextCardView & TextCardEd
   const addGenRef = (gc?: SceneCard) => {
     const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
     const gen = generationForCard(gc, gid ? ownEntry(genData, gid) : undefined);
+    if (!gid || missingIds?.has(gid) || gen?.deleted) return;
     const type = gen?.assets?.[0]?.type;
     // 이름은 생성 카드 레퍼런스와 같은 규칙(features/canvas/references.ts)
     const name = gen?.source_name || (gid ? `${type === "video" ? "vid" : "img"}-${gid.slice(0, 8)}` : "");
@@ -88,15 +89,10 @@ export const TextCard = memo(function TextCard(props: (TextCardView & TextCardEd
     else if (s.kind === "list") {
       // 리스트로 묶은 레퍼런스/생성물을 순서대로 펼쳐 @image1/@image2… 로 매핑.
       const li = collectListInputs(s.id, cardsById, resolvedEdges);
-      if (li.kind === "reference")
-        for (const cid of li.referenceCardIds) {
-          const item = cardsById.get(cid);
-          // 레퍼런스 + 생성물로 섞인 리스트(2026-10-22) — 생성물 항목은 그 결과물(그 카드의 refs 는 그 카드의 입력)
-          if (item?.kind === "reference") (item.refs || []).forEach((r) => addRef(r.type, refThumbSrc(r), r.name || ""));
-          else addGenRef(item);
-        }
-      else if (li.kind === "generation")
-        for (const item of listGenItems(li, cardsById, genData)) addGenRef(item);
+      for (const item of listGenItems(li, cardsById, genData, missingIds && (id => missingIds.has(id)))) {
+        if (item.kind === "reference") (item.refs || []).forEach(r => addRef(r.type, refThumbSrc(r), r.name || ""));
+        else addGenRef(item);
+      }
     }
   }
   // 텍스트를 토큰 기준으로 쪼개, 토큰은 인라인 알약(썸네일)으로, 나머지는 그대로(토큰 판정은 편집칸과 같은 lib/textNodeTokens).

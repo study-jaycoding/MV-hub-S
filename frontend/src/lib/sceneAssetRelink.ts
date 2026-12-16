@@ -22,6 +22,7 @@ import {
   type Scene,
   type SceneRef,
 } from "./scenes";
+import { scheduleUndoCheckpoint } from "./sceneUndoPersistence";
 import { assetSceneHistory, sceneHistoryRevision, localSceneRevision, loadSceneHistory, sameSnap, saveSceneHistory, type SceneSnap } from "./sceneUndoStore";
 import { loadJSON, saveJSON } from "./storage";
 import { STORAGE_KEYS } from "./storageKeys";
@@ -596,7 +597,7 @@ export async function applyFound(
   let before: Scene[] = [];
   let next: Scene[] = [];
   let changed = 0;
-  const { value: applied, confirmed } = confirmSceneWrite(() => {
+  const { value: applied, confirmed, settled } = confirmSceneWrite(() => {
     onBoard = hooks.applyToBoard?.(found) ?? null;
     before = listScenes(null);
     const result = applyRelink(before.filter(scene => ownsScene(canvasSceneTarget(scene.id))), found);
@@ -626,7 +627,15 @@ export async function applyFound(
         const relinked = relinkCards(snap.cards, ws, found);
         return relinked.changed ? { ...snap, cards: relinked.cards } : snap;
       };
-      saveSceneHistory(scene.id, { undo: history.undo.map(patch), redo: history.redo.map(patch), lastCommit: patch(history.lastCommit) });
+      const undo = history.undo.map(patch);
+      const redo = history.redo.map(patch);
+      const lastCommit = patch(history.lastCommit);
+      if (lastCommit === history.lastCommit && undo.every((snap, index) => snap === history.undo[index])
+        && redo.every((snap, index) => snap === history.redo[index])) return;
+      const updated = { undo, redo, lastCommit };
+      saveSceneHistory(scene.id, updated);
+      if (loadSceneHistory(scene.id) === updated)
+        scheduleUndoCheckpoint(scene.id, updated, sceneHistoryRevision(scene.id), { confirmed, settled });
     });
     if (changed) hooks.onSaved?.(next, onBoard !== null);
   }

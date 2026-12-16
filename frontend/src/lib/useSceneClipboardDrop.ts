@@ -276,7 +276,7 @@ export function useSceneClipboardDrop(
       if (!accepted.length) return tell();
       const sceneId = sceneAtDrop ?? optionsRef.current.sceneIdRef.current;
       const release = beginSceneWork(canvasSceneTarget(sceneId));
-      if (!release) { flashMsg("이 씬의 창에서 파일을 넣어 주세요."); return; }
+      if (!release) { flashMsg("이 캔버스가 열린 창에서 파일을 넣어 주세요."); return; }
       const pendingId = uid();
       pendingOpsRef.current!.add({ id: pendingId, sceneId, x: centerX, y: centerY, count: accepted.length, names: accepted.map((file) => file.name), error: null });
       try {
@@ -297,7 +297,7 @@ export function useSceneClipboardDrop(
               optionsRef.current.onLocalRefsAdded?.(refs.map((ref) => ref.file_path));
           } else {
             // 올리는 사이 씬을 바꿨다 — 파일은 가져왔지만 떠난 씬에도 지금 씬에도 넣지 않는다. 그 사실을 알린다.
-            switched = `${items.length}개 파일을 가져왔지만, 그사이 씬이 바뀌어 캔버스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.`;
+            switched = `${items.length}개 파일을 가져왔지만, 그사이 캔버스가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.`;
           }
           notifySpotlightAssetsChanged(items);
         }
@@ -385,7 +385,7 @@ export function useSceneClipboardDrop(
       if (isResultNativeDragActive()) { event.dataTransfer.dropEffect = "none"; return; }
       const current = optionsRef.current;
       if (current.frozenRef.current) return;
-      if (!ownsScene(canvasSceneTarget(current.sceneIdRef.current))) { bringSceneForward(canvasSceneTarget(current.sceneIdRef.current)); flashMsg("이 씬의 창에서 넣어 주세요."); return; }
+      if (!ownsScene(canvasSceneTarget(current.sceneIdRef.current))) { bringSceneForward(canvasSceneTarget(current.sceneIdRef.current)); flashMsg("이 캔버스가 열린 창에서 넣어 주세요."); return; }
       if (current.isViewMode?.()) {
         current.onViewRefuse?.();
         return;
@@ -403,7 +403,7 @@ export function useSceneClipboardDrop(
               const placed: SceneHubDropItem[] = items.map(item => item.kind === "generation" ? item : {
                 kind: "reference", ref: item.kind === "asset"
                   ? { ...assetItemToRef(item, current.importTarget), origin: "asset" }
-                  : { file_path: item.url, type: item.type, name: item.name, thumb: item.type === "audio" ? "" : item.url, origin: "asset" },
+                  : { file_path: item.url, type: item.type, name: item.name, thumb: item.type === "image" ? item.url : "", origin: "asset" },
               });
               if (trace) traceNativeDropSegment(trace, "receiver_dispatch_begin", { count: placed.length });
               watchDropCompletion(current.onDropHubItems(placed, point,
@@ -420,7 +420,7 @@ export function useSceneClipboardDrop(
               else {
                 const ref: SceneRef = item.kind === "asset"
                   ? { ...assetItemToRef(item, current.importTarget), origin: "asset" }
-                  : { file_path: item.url, type: item.type, name: item.name, thumb: item.type === "audio" ? "" : item.url, origin: "asset" };
+                  : { file_path: item.url, type: item.type, name: item.name, thumb: item.type === "image" ? item.url : "", origin: "asset" };
                 if (addReferenceCards([ref], at.x, at.y)) current.onLocalRefsAdded?.([ref.file_path]);
               }
             });

@@ -176,7 +176,7 @@ export function displayRefThumb(
   // 에셋 영상은 서버가 로컬 파일에서 포스터를 싸게 만들 수 있으므로 원본 경로를 썸네일 입력으로 쓴다.
   const videoFallback = fp.startsWith("/media/") || isAssetSrc ? fp : "";
   const raw = ref.type === "video"
-    ? ref.thumb || videoFallback
+    ? (ref.thumb === fp && /^https?:\/\//i.test(fp) ? "" : ref.thumb) || videoFallback
     : isAssetSrc
       ? fp
       : ref.thumb || fp;

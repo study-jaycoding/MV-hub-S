@@ -926,3 +926,22 @@ describe("U16 cold reservation and idle cache seeding", () => {
     expect(fake.puts[1].history).toEqual(fake.puts[0].history);
   });
 });
+
+it("비활성 캔버스 자동 등록 직후 이력도 바뀌고 저장 확정 뒤 새로 고쳐도 복원된다", async () => {
+  const ref = { file_path: "asset:P|x.png", target_project_id: "project", type: "image" };
+  const source = { ...card("ref"), kind: "reference", refs: [ref] };
+  const first = await pageLoad([source]);
+  const { applyFound, relinkKey } = await import("../src/lib/sceneAssetRelink");
+  first.undo.saveSceneHistory("s1", { undo: [snap({ ...source, x: 50 })], redo: [], lastCommit: snap(source) });
+  const registration = { asset_content_id: "sha256:" + "a".repeat(64), target_project_id: "project" };
+  const pending = applyFound(new Map([[relinkKey("", ref.file_path, undefined, "project"), { project: "", path: "", registration }]]), {});
+  const changed = first.undo.loadSceneHistory("s1")!;
+  expect(changed.undo[0].cards[0].refs![0].asset_content_id).toBe(registration.asset_content_id);
+  expect(await (await import("../src/lib/sceneStore")).settleSceneStoreForTest()).toBe(true);
+  expect((await pending).saved).toBe(true);
+  await settle();
+  expect(fake.puts).toHaveLength(1);
+  const second = await pageLoad(changed.lastCommit.cards);
+  await second.boot.restoreUndoHistories();
+  expect(second.undo.loadSceneHistory("s1")).toEqual(changed);
+});

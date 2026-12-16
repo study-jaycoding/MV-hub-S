@@ -280,3 +280,11 @@ it.each(["hub", "account"])("known identity rejects foreign %s even during a loc
   expect(generations).not.toHaveBeenCalled(); expect(flashMsg).toHaveBeenCalledWith(expect.stringContaining(scope === "hub" ? "다른 Hub" : "다른 계정"));
   await active.finish();
 });
+
+it("URL 영상 드롭은 원본을 포스터로 저장하지 않는다", async () => {
+  const movie = { ...url, type: "video", url: "https://fixture.invalid/movie.mp4" };
+  await act(async () => { handlers.onDrop(event(marker([movie] as never))); });
+  const ref = (additions.mock.calls[0] as unknown as [any[]])[0][0];
+  expect(ref.file_path).toBe(movie.url);
+  expect(ref.thumb).toBeFalsy();
+});

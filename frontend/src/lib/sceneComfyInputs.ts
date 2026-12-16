@@ -518,18 +518,12 @@ function comfyMediaAssignmentLegacy(
         }
         pushGen(gc);
       };
-      if (li.kind === "reference")
-        for (const cid of li.referenceCardIds) {
-          const item = cardsById.get(cid);
-          // 레퍼런스 + 생성물로 섞인 리스트(2026-10-22) — 생성물 항목은 생성물 리스트와 같게
-          if (item?.kind === "reference") {
-            if (bound && !e.comfyInput && !item.refs?.length) fail("리스트에 연결된 미디어를 아직 얻지 못했습니다", "missing-list-media", undefined, item.id);
-            (item.refs || []).forEach(pushRef);
-          }
-          else pushGenItem(item);
-        }
-      else if (li.kind === "generation")
-        for (const item of listGenItems(li, cardsById, genData)) pushGenItem(item);
+      for (const item of listGenItems(li, cardsById, genData)) {
+        if (item.kind === "reference") {
+          if (bound && !e.comfyInput && !item.refs?.length) fail("리스트에 연결된 미디어를 아직 얻지 못했습니다", "missing-list-media", undefined, item.id);
+          (item.refs || []).forEach(pushRef);
+        } else pushGenItem(item);
+      }
     }
     if (bound) {
       const items = out.splice(before);

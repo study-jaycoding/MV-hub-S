@@ -665,7 +665,7 @@ it("캔버스에 놓은 여러 파일 — 들어가지 않은 파일은 수와 �
   await settle();
   expect(board.setCards).toHaveBeenCalledTimes(2); // 더 넣지 않았다
   expect(flashes.slice(2)).toEqual([
-    "1개 파일을 가져왔지만, 그사이 씬이 바뀌어 캔버스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요." +
+    "1개 파일을 가져왔지만, 그사이 캔버스가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요." +
       " · 1개 파일은 캔버스에 넣지 못했습니다(이미지·영상·오디오가 아니거나, 비었거나, 너무 큽니다) — empty.png",
   ]);
 });

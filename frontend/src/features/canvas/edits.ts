@@ -10,7 +10,7 @@ import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, 
 import { CARD_H, pruneGroups } from "../../lib/sceneDerive";
 import { buildSelectedConnections } from "../../lib/sceneInteractions";
 import type { Generation } from "../../types";
-import { gatherCanvasReferences, reconcileCanvasReferences, withCanvasReferences } from "./references";
+import { reconcileCanvasReferences, withCanvasReferences } from "./references";
 import { isComfySourceIndex } from "../../lib/comfyWorkflow";
 import { normalizeStrokeCard, restyleStroke } from "../../lib/sceneStroke";
 import { isLockedNote, type HeadStyle } from "../../lib/sceneHead";
@@ -130,7 +130,6 @@ export function applyCanvasEdit(
   const inLockedTableGroup = (id: string) => cards.some(card => card.id === id && (card.kind === "table" || card.kind === "stroke")) && groups.some(group => group.locked && group.cardIds.includes(id));
   if ("cardId" in command && inLockedTableGroup(command.cardId)) return null;
   const withRefs = (value: SceneCard[], links = edges) => withCanvasReferences(value, links, generations);
-  const references = (cardId: string, value = cards, links = edges) => gatherCanvasReferences(cardId, value, links, generations);
   const patchCard = (cardId: string, patch: (card: SceneCard) => SceneCard) => {
     if (!cards.some(card => card.id === cardId)) return false;
     cards = cards.map(card => card.id === cardId ? patch(card) : card);
@@ -400,18 +399,7 @@ export function applyCanvasEdit(
         const index = command.orderedIds.indexOf(edge.from);
         return edge.to === command.listId && index >= 0 ? { ...edge, order: index } : edge;
       });
-      cards = withRefs(cards);
-      if (referenceList) {
-        const nextById = new Map(cards.map(card => [card.id, card]));
-        const targets = new Set(resolvePortEdges(nextById, edges)
-          .filter(edge => edge.from === command.listId && nextById.get(edge.to)?.kind === "generation").map(edge => edge.to));
-        cards = cards.map(card => {
-          if (card.kind !== "generation" || !targets.has(card.id)) return card;
-          const ordered = references(card.id);
-          const keys = new Set(ordered.map(ref => `${ref.file_path}#${ref.source_gen_id || ""}`));
-          return { ...card, refs: [...ordered, ...(card.refs || []).filter(ref => !keys.has(`${ref.file_path}#${ref.source_gen_id || ""}`))] };
-        });
-      }
+      cards = withCanvasReferences(cards, edges, generations, command.listId);
       break;
     }
     case "toggleRenderItems": {
@@ -430,7 +418,7 @@ export function applyCanvasEdit(
       const ordered = command.orderedIds.filter(id => mine.has(id));
       if (!ordered.length || !patchCard(command.listId, card =>
         ({ ...card, listResultOrder: [...(card.listResultOrder || []).filter(id => !mine.has(id)), ...ordered] }))) return null;
-      cards = withRefs(cards); break;
+      cards = withCanvasReferences(cards, edges, generations, command.listId); break;
     }
     case "toggleListResult": {
       // 결과 줄의 눈 — 끄면 다음 노드에 안 넘긴다

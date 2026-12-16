@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   buildSceneGenerationJobInput,
   collectSceneGenerationAssignment,
+  collectSceneGenerationCardInput,
   captureSceneGenerationInputSnapshot,
   isSceneGenerationInputSnapshotCurrent,
   resolveSceneGenerationModel,
 } from "../src/lib/sceneGenerationInputs";
 import { resolvePortEdges } from "../src/lib/sceneEdges";
-import type { SceneCard, SceneEdge } from "../src/lib/scenes";
+import { withCanvasReferences } from "../src/features/canvas/references";
+import { missingGenerationIds, type SceneCard, type SceneEdge } from "../src/lib/scenes";
 
 const card = (
   id: string,
@@ -454,4 +456,17 @@ describe("sceneGenerationInputs — 모델 노드 없는 카드의 하단 프롬
       ]),
     ).toBe(false);
   });
+});
+
+it("생성 입력은 조회에서 사라진 A를 빼고 B 영상, C 이미지 순서로 제출하며 복원하면 A도 포함한다", () => {
+  const cards = [card("G", "generation", { genId: "a", genIds: ["a","b","c"] }), card("L","list", { listSplit: ["G"] }), card("N","generation")];
+  const edges = [edge("1","G","L"), edge("2","L","N")];
+  const media = (id: string, type: string) => ({ id, assets: [{ type, file_path: "/media/" + id }] });
+  const data = { a: media("a","image"), b: media("b","video"), c: media("c","image") };
+  const inputs = (missing: string[]) => {
+    const synced = withCanvasReferences(cards, edges, { ...data, [missingGenerationIds]: new Set(missing) } as never);
+    return collectSceneGenerationCardInput("N", byId(synced), edges)!.refs.map(item => [item.source_gen_id, item.type]);
+  };
+  expect(inputs(["a"])).toEqual([["b","video"], ["c","image"]]);
+  expect(inputs([])).toEqual([["a","image"], ["b","video"], ["c","image"]]);
 });
