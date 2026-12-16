@@ -25,7 +25,7 @@ import {
   type ComfyOutputsById,
 } from "./sceneEdges";
 import { refMediaType, refMediaSrc, mediaFileName } from "./sceneMedia";
-import { variantIds, uid, type SceneCard, type SceneComfyCfg, type SceneEdge, type SceneRef } from "./scenes";
+import { isShownVariant, variantIds, uid, type SceneCard, type SceneComfyCfg, type SceneEdge, type SceneRef } from "./scenes";
 import type { Generation } from "../types";
 import { assetIdentity, isLiveProjectRef, type AssetReferenceIdentity } from "../shared/contracts/assets";
 import { sha256Js } from "./editShare";
@@ -482,12 +482,13 @@ function comfyMediaAssignmentLegacy(
     out.push({ ...(a ? assetIdentity(a) : {}), type, url: url || "", name: mediaFileName(url || "", type, out.length + 1),
       label: fileLabel(a?.file_path, url), source_gen_id: gid });
   };
-  const pushComfy = (card: SceneCard, representative?: string) => {
+  const pushComfy = (card: SceneCard, fromList = false) => {
     const outputs = overlay ? overlay[card.id] || [] : card.comfyCfg?.outputs || [];
     for (const output of outputs) {
       if (output.kind !== "image" && output.kind !== "video") continue;
       const gid = "saved_generation_id" in output ? output.saved_generation_id : undefined;
-      if (representative && gid && gid !== representative) continue;
+      // Comfy 입력은 출력 순서대로 여러 장을 받는다. 리스트에서는 삭제가 확인된 저장분만 뺀다.
+      if (fromList && !overlay && typeof gid === "string" && !isShownVariant(gid, genData)) continue;
       const asset = typeof gid === "string" ? ownEntry(genData, gid)?.assets?.[0] : undefined;
       const raw = asset?.asset_content_id ? asset.file_path : asset?.source_url || asset?.file_path;
       const url = output.url || (raw ? refMediaSrc({ file_path: raw, type: output.kind }) : undefined);
@@ -515,9 +516,9 @@ function comfyMediaAssignmentLegacy(
       const pushGenItem = (gc: SceneCard) => {
         if (gc.kind === "comfy") {
           const before = out.length;
-          const representative = useComfyOutput(gc) ? undefined : gc.genId || undefined;
-          pushComfy(gc, representative);
-          if (!representative && bound && !e.comfyInput && out.length === before) fail("리스트에 연결된 Comfy 미디어를 아직 얻지 못했습니다", "missing-list-comfy", undefined, gc.id);
+          pushComfy(gc, true);
+          if (bound && !e.comfyInput && out.length === before && (useComfyOutput(gc) || !gc.genId))
+            fail("리스트에 연결된 Comfy 미디어를 아직 얻지 못했습니다", "missing-list-comfy", undefined, gc.id);
           if (out.length > before || overlay) return;
         }
         pushGen(gc);

@@ -360,8 +360,12 @@ export function variantIds(card: Pick<SceneCard, "genIds" | "genId">): string[] 
 export const missingGenerationIds = Symbol("missingGenerationIds");
 type VariantData = Record<string, { deleted?: boolean }> & { [missingGenerationIds]?: ReadonlySet<string> };
 
+export function isShownVariant(id: string, genData: VariantData, isGone?: (id: string) => boolean): boolean {
+  return !ownEntry(genData, id)?.deleted && !(isGone ? isGone(id) : genData[missingGenerationIds]?.has(id));
+}
+
 export function shownVariantIds(card: Pick<SceneCard, "genIds" | "genId">, genData: VariantData, isGone?: (id: string) => boolean): string[] {
-  return variantIds(card).filter(id => !ownEntry(genData, id)?.deleted && !(isGone ? isGone(id) : genData[missingGenerationIds]?.has(id)));
+  return variantIds(card).filter(id => isShownVariant(id, genData, isGone));
 }
 
 /** 화면에 세는 결과 수 — 휴지통에 간 결과는 뺀다(Jay 2026-11-18). 카드 기록(genIds)에는 남는다 — 복구 후보.

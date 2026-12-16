@@ -15,7 +15,7 @@ import { thumbOf } from "../src/lib/media";
 import { comfySceneFingerprints, gatherComfyMedia } from "../src/lib/sceneComfyInputs";
 import { collectListInputs, collectViewGenItems, listGenItems, listResultIds } from "../src/lib/sceneEdges";
 import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInteractions";
-import { parseSceneImport, SCENE_EXPORT_FORMAT, type Scene, type SceneCard, type SceneEdge } from "../src/lib/scenes";
+import { missingGenerationIds, parseSceneImport, SCENE_EXPORT_FORMAT, type Scene, type SceneCard, type SceneEdge } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
 
 const asset = (id: string) => ({ id: `a-${id}`, generation_id: id, type: "image", file_path: `/media/${id}.png`, thumbnail_path: null });
@@ -34,6 +34,33 @@ const edge = (from: string, to: string, order?: number): SceneEdge => ({ id: `${
 const genIdsOf = (items: SceneCard[]) => items.map((c) => `${c.id}:${c.genId}`);
 
 describe("listGenItems — 리스트가 넘기는 항목", () => {
+  it("Comfy 입력은 저장한 두 장을 출력 순서로 받고 View와 생성 참조는 대표만 받는다", () => {
+    const source = { ...GA, kind: "comfy", genId: "a2", genIds: ["a1", "a2"],
+      comfyCfg: { content: "{}", name: "source", outputs: [
+        { kind: "image", saved_generation_id: "a1", url: "/media/1.png" },
+        { kind: "image", saved_generation_id: "a2", url: "/media/2.png" },
+      ] } } as SceneCard;
+    const cards = [source, list("L"), GB, { id: "C", kind: "comfy", x: 600, y: 0 } as SceneCard];
+    const links = [edge("GA", "L"), edge("L", "C"), edge("L", "V"), edge("L", "GB")];
+    const urls = (data: Record<string, Generation>) => gatherComfyMedia("C", cards, links, data).map(m => m.url);
+    expect.soft(urls(genData)).toEqual(["/media/1.png", "/media/2.png"]);
+    expect.soft(urls({})).toEqual(["/media/1.png", "/media/2.png"]); // 조회 전은 삭제가 아니다.
+    const ref = { id: "R", kind: "reference", x: 0, y: 100, refs: [{ type: "image", file_path: "/media/ref.png" }] } as SceneCard;
+    expect(gatherComfyMedia("C", [...cards, ref], [...links, edge("R", "L")], genData).map(m => m.url))
+      .toEqual(["/media/1.png", "/media/2.png", "/media/ref.png"]);
+    expect(genIdsOf(collectViewGenItems("V", byId(cards), links, genData))).toEqual(["GA:a2"]);
+    expect(gatherCanvasReferences("GB", cards, links, genData).map(r => r.source_gen_id)).toEqual(["a2"]);
+    const deleted = { ...genData, a2: { ...genData.a2, deleted: true } };
+    expect(urls(deleted)).toEqual(["/media/1.png"]);
+    const missing = { a2: genData.a2, [missingGenerationIds]: new Set(["a1"]) };
+    expect(urls(missing)).toEqual(["/media/2.png"]);
+    const empty = { ...deleted, [missingGenerationIds]: new Set(["a1"]) };
+    expect(urls(empty)).toEqual([]);
+    const live = { GA: [{ kind: "image" as const, url: "/media/live.png" }] };
+    expect(gatherComfyMedia("C", cards, links, empty, live).map(m => m.url)).toEqual(["/media/live.png"]);
+    expect(gatherComfyMedia("C", cards, links, genData, {})).toEqual([]);
+  });
+
   it("저장한 Comfy 대표를 지우면 View와 참조도 남은 결과를 쓰고 실행 출력은 유지한다", () => {
     const source = { ...GA, kind: "comfy", genId: "a2", genIds: ["a1", "a2"],
       comfyCfg: { content: "{}", name: "source", outputs: [
