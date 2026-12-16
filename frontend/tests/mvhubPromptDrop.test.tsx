@@ -12,6 +12,31 @@ const asset = { kind: "asset", project: "P", path: "hub.png", name: "Hub", type:
 const sound = { kind: "url", url: "https://fixture.invalid/sound.wav", name: "sound", type: "audio" };
 const gen = { kind: "generation", generation_id: "g", file_path: "/media/picked.mp4", name: "picked", type: "video" };
 const marker = (items: unknown[], patch = {}) => JSON.stringify({ v: 1, ...identity, items, board_local: 0, ...patch });
+// Fixed wire fixture shared with test_native_generation_drag.py and mvhubDropReceivers.test.tsx.
+const CANVAS_NATIVE_FORMAT_TYPES = [
+  "application/x-ch-genlist",
+  "application/x-ch-gen",
+  "application/x-mvhub-canvas-drag",
+  "application/x-mvhub-items",
+  "application/x-mvhub-drag-origin"
+] as const;
+function nativeCanvasDrop(items: object[], marked = true, envelopePatch = {}, origin = "fixturehub") {
+  const rows = items as { kind: string; generation_id?: string }[];
+  const ids = [...new Set(rows.flatMap(item => item.generation_id ? [item.generation_id] : []))];
+  const mixed = rows.some(item => item.kind !== "generation");
+  const types = CANVAS_NATIVE_FORMAT_TYPES.filter(type =>
+    (marked || type !== DRAG_TYPES.canvasDrag) && (!mixed || type !== DRAG_TYPES.generationList && type !== DRAG_TYPES.generation));
+  const payload: Record<string, string> = {
+    [DRAG_TYPES.generationList]: ids.join(","), [DRAG_TYPES.generation]: ids[0] ?? "",
+    [DRAG_TYPES.canvasDrag]: "1", [DRAG_TYPES.hubOrigin]: origin,
+    [DRAG_TYPES.hubItems]: JSON.stringify({ v: 1, ...identity, items, ...envelopePatch }),
+  };
+  const event = Object.assign(new Event("drop", { bubbles: true, cancelable: true }), {
+    dataTransfer: { types: [...types, "Files"], files: [new File(["original"], "hub.mp4", { type: "video/mp4" })], items: [],
+      getData: (type: string) => types.includes(type as typeof types[number]) ? payload[type] ?? "" : "" },
+  });
+  act(() => { required(view!.container, ".sl-reftray").dispatchEvent(event); });
+}
 function drop(raw: string | null, files: File[] = [], target = ".sl-panel", legacy?: Record<string,string>) {
   const event = Object.assign(new Event("drop", { bubbles: true, cancelable: true }), {
     dataTransfer: { types: [...(raw === null ? [] : [DRAG_TYPES.hubItems]), ...(legacy ? Object.keys(legacy) : [DRAG_TYPES.generation, DRAG_TYPES.asset]), "Files"], files, items: [],
@@ -114,6 +139,58 @@ it("this Hub's origin without legacy formats (canvas body drag) adds every card 
   expect(refs[0]).toContain("g1"); expect(refs[1]).toContain("Hub"); expect(refs[2]).toContain("g2");
   expect(view.container.textContent).not.toContain("첫 생성물 한 개만");
   expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
+});
+
+it.each([1, 4])("server canvas formats with legacy types add %s card references without prompt reuse or copies", async count => {
+  const items = Array.from({ length: count }, (_, index) => ({ ...gen, generation_id: `g${index + 1}`, file_path: `/media/g${index + 1}.mp4` }));
+  boundary.api.getGeneration.mockImplementation(async id => ({ id, prompt:`reuse-${id}`, model:"seedance_2_5", params:{}, references:[], tags:[],
+    assets:[{ type:"video", file_path:`/media/${id}.mp4` }] }));
+  view = await mountPrompt({ expanded:true });
+  nativeCanvasDrop(items); await settle();
+  expect(boundary.api.getGeneration.mock.calls.map(call => call[0])).toEqual(items.map(item => item.generation_id));
+  expect(required(view.container, '[contenteditable="true"]').textContent).toBe("");
+  expect(names()).toEqual(items.map(item => expect.stringContaining(item.generation_id)));
+  expect(view.container.textContent).not.toContain("첫 생성물 한 개만");
+  expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
+});
+
+it("server mixed canvas formats preserve generation/asset/url order without reuse", async () => {
+  boundary.api.getGeneration.mockResolvedValue({ id:"g", prompt:"must not reuse", model:"seedance_2_5", params:{}, references:[], tags:[],
+    assets:[{ type:"video", file_path:gen.file_path }] });
+  view = await mountPrompt({ expanded:true });
+  nativeCanvasDrop([gen, asset, sound, gen]); await settle();
+  expect(names()).toHaveLength(4);
+  expect(names()[1]).toContain("Hub"); expect(names()[2]).toContain("sound");
+  expect(required(view.container, '[contenteditable="true"]').textContent).toBe("");
+  expect(view.container.textContent).not.toContain("첫 생성물 한 개만");
+  expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("legacy prompt reuse remains when canvas marker is absent or origin differs (wrong origin=%s)", async wrongOrigin => {
+  boundary.api.getGeneration.mockImplementation(async id => ({ id, prompt:`reuse-${id}`, model:"seedance_2_5", params:{}, references:[], tags:[],
+    assets:[{ type:"video", file_path:gen.file_path }] }));
+  view = await mountPrompt({ expanded:true });
+  nativeCanvasDrop([{ ...gen, generation_id:"g1" }, { ...gen, generation_id:"g2" }], wrongOrigin, {}, wrongOrigin ? "otherhub" : "fixturehub");
+  await settle();
+  expect(boundary.api.getGeneration).toHaveBeenCalledExactlyOnceWith("g1");
+  expect(required(view.container, '[contenteditable="true"]').textContent).toBe("reuse-g1");
+  expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
+});
+
+it.each(["hub", "account"])("canvas marker cannot bypass D identity validation for foreign %s", async scope => {
+  view = await mountPrompt({ expanded:true });
+  nativeCanvasDrop([gen], true, scope === "hub" ? { hub_id:"otherhub" } : { account_id:"other@example.test" }); await settle();
+  expect(boundary.api.getGeneration).not.toHaveBeenCalled(); expect(names()).toEqual([]);
+  expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
+});
+
+it("canvas marker cannot bypass unresolved identity without an active local drag", async () => {
+  currentIdentity = null;
+  view = await mountPrompt({ expanded:true });
+  nativeCanvasDrop([gen]); await settle();
+  expect(boundary.api.getGeneration).not.toHaveBeenCalled(); expect(names()).toEqual([]);
+  expect((boundary.api as any).uploadReferenceFiles).not.toHaveBeenCalled();
+  expect(view.container.textContent).toContain("아직 확인");
 });
 
 it.each(["hub", "board", "wrong-origin", "no-D"])("%s chooses the correct prompt representative", async origin => {

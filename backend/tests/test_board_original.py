@@ -71,6 +71,26 @@ def fetch(hub, body=None, *, key=True, headers=None, client="127.0.0.1", path=co
     return asyncio.run(run())
 
 
+@pytest.mark.parametrize("kind", ["generation", "url"])
+def test_board_original_download_uses_web_lane(hub, monkeypatch, kind):
+    url = "https://fixture.invalid/original.png"
+    hub.rows["g"]["assets"] = [{"type": "image", "file_path": url}]
+    lanes = []
+    async def cache(source, *, before_download):
+        assert source == url
+        before_download()
+        lanes.append(media_cache._WEB_DOWNLOAD.get())
+        await asyncio.sleep(0)
+        assert media_cache._WEB_DOWNLOAD.get() is True
+        return "/media/원본.png"
+    monkeypatch.setattr(media_cache, "cache_url", cache)
+    item = {"kind": "generation", "generation_id": "g"} if kind == "generation" else {"kind": "url", "url": url}
+    result = fetch(hub, item)
+    assert result.status_code == 200 and result.content == b"original-bytes"
+    assert lanes == [True]
+    assert media_cache._WEB_DOWNLOAD.get() is None
+
+
 def get_status(hub, *, client="127.0.0.1", headers=None):
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=hub.app, client=(client, 100)),

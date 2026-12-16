@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { act, useRef } from "react";
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useSceneClipboardDrop } from "../src/lib/useSceneClipboardDrop";
@@ -136,6 +138,25 @@ it("validated same-Hub native generations use one legacy genlist callback despit
   expect(generations).toHaveBeenCalledExactlyOnceWith(["g","g2"], { x:10, y:20 });
   expect(additions).not.toHaveBeenCalled(); expect(api.uploadReferenceFiles).not.toHaveBeenCalled();
   expect(vi.mocked(drop.dataTransfer.getData).mock.calls[0]).toEqual([DRAG_TYPES.hubItems]);
+});
+
+it.each([1, 4])("server canvas marker leaves the Hub canvas's legacy grabbed-first unique-generation route unchanged (%s cards)", count => {
+  const source = readFileSync(new NodeURL("./mvhubPromptDrop.test.tsx", import.meta.url), "utf8");
+  const types = JSON.parse(source.match(/const CANVAS_NATIVE_FORMAT_TYPES = (\[.*?\]) as const;/s)![1]) as string[];
+  const items = count === 1 ? [generation] : [generation, { ...generation, file_path:"/media/second.png" },
+    { ...generation, generation_id:"g2" }, { ...generation, generation_id:"g3" }];
+  const ids = count === 1 ? ["g"] : ["g2", "g", "g3"];
+  const payload: Record<string, string> = {
+    [DRAG_TYPES.generationList]:ids.join(","), [DRAG_TYPES.generation]:ids[0], [DRAG_TYPES.canvasDrag]:"1",
+    [DRAG_TYPES.hubItems]:JSON.stringify({ v:1, hub_id:"fixturehub", account_id:"", items }), [DRAG_TYPES.hubOrigin]:"fixturehub",
+  };
+  const drop = event(payload[DRAG_TYPES.hubItems], [new File(["original"], "hub.png", {type:"image/png"})], payload);
+  Object.assign(drop.dataTransfer, {types:[...types,"Files"]});
+  act(() => root.render(<Host grouped />));
+  act(() => handlers.onDrop(drop));
+  expect(generations).toHaveBeenCalledExactlyOnceWith(ids, {x:10,y:20});
+  expect(mixedDrops).not.toHaveBeenCalled(); expect(additions).not.toHaveBeenCalled();
+  expect(api.uploadReferenceFiles).not.toHaveBeenCalled();
 });
 
 it("validated same-Hub assets keep one batch, selection update and reference registration", () => {

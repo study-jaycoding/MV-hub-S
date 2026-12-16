@@ -908,6 +908,7 @@ def test_setting_security_exception_preserves_original_and_admission_count(setti
 def test_planning_thread_diagnostics_are_only_installed_when_enabled(env, monkeypatch, caplog, tracing):
     generation(env)['assets'][0]['file_path'] = 'https://fixture.invalid/one.png'
     async def cached(url, *, before_download):
+        assert media_cache._WEB_DOWNLOAD.get() is False
         before_download()
         return '/media/one.png'
     monkeypatch.setattr(media_cache, 'cache_url', cached)
@@ -1425,6 +1426,42 @@ def test_generation_assets_send_only_the_picked_file(env):
     assert run_prepared(assets.NativeGenerationDragIn(generation_assets=[other], prepare=True, started_at_ms=0))['files'] == 0
 
 
+def canvas_native_format_fixture():
+    # Shared fixed fixture: both prompt/canvas receiver tests use this exact MIME list.
+    import re
+    source = (Path(__file__).resolve().parents[2] / 'frontend/tests/mvhubPromptDrop.test.tsx').read_text(encoding='utf-8')
+    value = re.search(r'const CANVAS_NATIVE_FORMAT_TYPES = (\[.*?\]) as const;', source, re.S)
+    assert value is not None
+    return json.loads(value[1])
+
+
+@pytest.mark.parametrize('count', [1, 4])
+@pytest.mark.parametrize('canvas', [False, True])
+@pytest.mark.parametrize('prepared', [False, True])
+def test_canvas_marker_preserves_legacy_formats_d_origin_and_files(env, count, canvas, prepared):
+    ids = [f'g{i}' for i in range(count)]
+    picks = []
+    for gid in ids:
+        generation(env, gid=gid, paths=(gid + '.png',))
+        picks.append({'generation_id': gid, 'file_path': '/media/' + gid + '.png'})
+    value = assets.NativeGenerationDragIn(
+        generation_assets=picks if canvas else [], generation_ids=[] if canvas else ids,
+        ordered_items=[{'kind': 'generation', **pick} for pick in picks] if canvas else [],
+        started_at_ms=int(time.time() * 1000))
+    assert (run_prepared(value) if prepared else run(value))['dropped']
+    paths, payload = env[3].call_args.args[:2]
+    expected = canvas_native_format_fixture()
+    if not canvas:
+        expected = [kind for kind in expected if kind != 'application/x-mvhub-canvas-drag']
+    assert [kind for kind, _ in payload] == expected
+    assert payload[:2] == [('application/x-ch-genlist', ','.join(ids)), ('application/x-ch-gen', ids[0])]
+    assert dict(payload)['application/x-mvhub-drag-origin'] == 'fixturehub'
+    if canvas:
+        assert dict(payload)['application/x-mvhub-canvas-drag'] == '1'
+    assert [item['generation_id'] for item in marker(env)['items']] == ids
+    assert paths == ([str((env[0] / (gid + '.png')).resolve()) for gid in ids] if prepared else [])
+
+
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     folder = tmp_path / 'project'
@@ -1526,7 +1563,8 @@ def test_mixed_marker_and_files_follow_original_selection_order(env, project, mo
     assert run_prepared(value) == {'dropped': True}
     assert [it['kind'] for it in marker(env)['items']] == ['url', 'asset', 'generation']
     assert [Path(path).name for path in env[3].call_args.args[0]] == ['web.png', 'ref.png', 'two.png']
-    assert [pair[0] for pair in env[3].call_args.args[1]] == ['application/x-mvhub-items', 'application/x-mvhub-drag-origin']
+    assert [pair[0] for pair in env[3].call_args.args[1]] == canvas_native_format_fixture()[2:]
+    assert dict(env[3].call_args.args[1])['application/x-mvhub-canvas-drag'] == '1'
     assert all('_file' not in item for item in marker(env)['items'])
 
 

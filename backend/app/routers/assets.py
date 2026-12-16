@@ -2958,7 +2958,7 @@ def _drag_project_files(items, request, check_context, *, strict=False, marker_i
 
 
 @windows_drag.traced_async("generation_files")
-async def _generation_drag_files(body, request, check_context, *, strict=False, marker_items=None, location_record=None):
+async def _generation_drag_files(body, request, check_context, *, strict=False, marker_items=None, location_record=None, web_download=False):
     from .. import active_account, config
     from ..deps import account_author_uids
     from ..services import media_cache, asset_sync
@@ -3090,7 +3090,7 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
                             if not isinstance(url, str) or not url.startswith(("http://", "https://")):
                                 return None
                             if prepare:
-                                with media_cache.background_download_request():
+                                with (media_cache.web_download_request() if web_download else media_cache.background_download_request()):
                                     relative = await media_cache.cache_url(url, before_download=check_context)
                             else:
                                 relative = await to_thread_non_abandon(media_cache.cached_rel_for, url)
@@ -3635,7 +3635,10 @@ async def native_drag_generations(body: NativeGenerationDragIn, request: Request
             notice = _drag_notice(missing, message, total=len(marker_items), has_marker=marker is not None)
             if not ordered_paths and not marker:
                 return {"dropped": False, "reason": "unavailable", **notice}
-            formats = _native_drag_payload(body, ids, asset_items) + _drag_marker_formats(marker)
+            formats = _native_drag_payload(body, ids, asset_items)
+            if body.ordered_items:
+                formats.append(("application/x-mvhub-canvas-drag", "1"))
+            formats += _drag_marker_formats(marker)
         if not windows_drag.start_is_current(body.started_at_ms):
             return {"dropped": False, "reason": "expired"}
         check_cancelled()
