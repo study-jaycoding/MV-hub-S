@@ -10,6 +10,7 @@ import { configureOperationContext, watchOperationContext } from "../app/operati
 import { useCommentWriteContext } from "../lib/commentTarget";
 import { usePageSelectAllGuard } from "../lib/keyGate";
 import { useAppToast } from "../lib/useAppToast";
+import { useT } from "../lib/i18n";
 import { useResolveTransferActions } from "../lib/useResolveTransferActions";
 import { AssetsView } from "./AssetsView";
 import { ResolveNotices } from "./app/ResolveNotices";
@@ -23,6 +24,7 @@ export function AssetsWindow() {
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
   // 실패 안내(ch:flash)도 이 창이 받아 그린다 — App 밖이라 받을 곳이 없어, 색·태그·코멘트 저장 실패를 모른 채 지나갔다(60회차)
   const { toast, flash } = useAppToast();
+  const tr = useT(); // 알림 글자는 본창(App)처럼 그릴 때 번역한다 — 영어 화면에서 한국어로 보였다(12-17)
   // 파일 메뉴의 ◆ 다빈치로 보내기(Jay 12-14) — 이 창은 본창(App)과 다른 브라우저 창이라 보내기 대기열·결과 안내를 따로 둔다(서버가 줄 세운다)
   const resolveTransfer = useResolveTransferActions({ flash });
   // 계정·연결 문맥 — 이 창은 App 을 거치지 않아 허브 기능 표식·작업 문맥이 비어 있었다(기본값 = 준비됨·로컬). 메인 앱과 같은 근거
@@ -73,7 +75,7 @@ export function AssetsWindow() {
         // 비공개 허용은 실제 모드로 — 서버 직결 화면이면 숨긴다(기본 true 로 두면 서버 직결에도 비공개 입력이 보였다)
         <MediaPreview target={preview} onClose={() => setPreview(null)} localHub={writeContext ? writeContext.allowPrivate : false} />
       )}
-      {toast && <div className="toast">{toast}</div>}
+      {toast && <div className="toast">{typeof toast === "string" ? tr(toast) : toast}</div>}
       <PopupAuthPauseBanner />
     </div>
   );
