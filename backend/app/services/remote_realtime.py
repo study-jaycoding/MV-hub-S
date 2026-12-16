@@ -15,6 +15,7 @@ import contextlib
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Optional, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
@@ -36,8 +37,13 @@ class _NoRedirectConnect(connect):
         return exc
 
 
+class ConfigStatus(Enum):
+    NO_TOKEN = "no_token"
+
+
 RemoteConfig = tuple[str, str]
-ConfigProvider = Callable[[], Optional[RemoteConfig]]
+ConfigResult = RemoteConfig | ConfigStatus | None
+ConfigProvider = Callable[[], ConfigResult]
 EventHandler = Callable[["RemoteRealtimeEvent"], None]
 
 _TEAM_EVENTS = ("team_changed", "team_comments_changed")
@@ -166,6 +172,7 @@ class RemoteRealtimeBridge:
         on_team_status: Callable[[bool], Awaitable[None]] | None = None,
         connect_factory: Callable[..., Any] = _NoRedirectConnect,
         config_poll_seconds: float = 1.0,
+        no_token_poll_seconds: float = 30.0,
         connected_config_poll_seconds: float = 5.0,
         min_backoff_seconds: float = 1.0,
         max_backoff_seconds: float = 15.0,
@@ -177,6 +184,8 @@ class RemoteRealtimeBridge:
         self._event_handler = event_handler
         self._connect_factory = connect_factory
         self._config_poll_seconds = max(0.01, config_poll_seconds)
+        self._no_token_poll_seconds = max(0.01, no_token_poll_seconds)
+        self._config_changed = asyncio.Event()
         self._connected_config_poll_seconds = max(
             self._config_poll_seconds, connected_config_poll_seconds
         )
@@ -203,6 +212,7 @@ class RemoteRealtimeBridge:
     async def invalidate(self) -> None:
         # URL·토큰이 원래 값으로 돌아와도 이전 연결의 늦은 응답은 사용할 수 없다.
         self._session = None
+        self._config_changed.set()
         await self._set_confirmed(None)
 
     async def _matches(self, session: object, config: RemoteConfig) -> bool:
@@ -225,6 +235,8 @@ class RemoteRealtimeBridge:
     def start(self) -> None:
         if self._task is None or self._task.done():
             self._state = "idle"
+            # 재시작 때 이전 이벤트 루프에 묶인 신호를 재사용하지 않는다.
+            self._config_changed = asyncio.Event()
             self._task = asyncio.create_task(self._run(), name="remote-realtime-bridge")
 
     async def stop(self) -> None:
@@ -248,14 +260,16 @@ class RemoteRealtimeBridge:
             "last_error": self._last_error,
         }
 
-    def _read_config(self) -> Optional[RemoteConfig]:
+    def _read_config(self) -> ConfigResult:
         try:
             config = self._config_provider()
         except Exception as exc:  # 설정 DB 전환 순간의 일시 오류도 백그라운드 전체를 죽이지 않는다.
             self._last_error = type(exc).__name__
             self._state = "config_error"
             return None
-        if not config:
+        if config is ConfigStatus.NO_TOKEN:
+            return config
+        if not isinstance(config, tuple) or len(config) != 2:
             return None
         base_url, token = config
         if (
@@ -268,7 +282,7 @@ class RemoteRealtimeBridge:
             return None
         return base_url.strip().rstrip("/"), token.strip()
 
-    async def _config_now(self) -> Optional[RemoteConfig]:
+    async def _config_now(self) -> ConfigResult:
         # 설정 제공자는 DB 를 읽는다 — DB 유지보수 대기(시한 없음)에 걸려도 허브의 이벤트 루프가 서지 않게
         # 스레드에서 읽는다(2026-11-07 2-13, data_proxy_middleware 의 proxying() 과 같은 이유).
         return await asyncio.to_thread(self._read_config)
@@ -277,14 +291,22 @@ class RemoteRealtimeBridge:
         backoff = self._min_backoff_seconds
         try:
             while True:
+                # 읽는 도중 들어온 변경 신호는 다음 대기까지 남겨 둔다.
+                self._config_changed.clear()
                 config = await self._config_now()
-                if config is None:
+                if config is None or config is ConfigStatus.NO_TOKEN:
                     self._connected = False
-                    if self._state != "config_error":
+                    if config is ConfigStatus.NO_TOKEN or self._state != "config_error":
                         self._state = "idle"
                         self._last_error = None
                     backoff = self._min_backoff_seconds
-                    await asyncio.sleep(self._config_poll_seconds)
+                    if config is ConfigStatus.NO_TOKEN:
+                        with contextlib.suppress(asyncio.TimeoutError):
+                            await asyncio.wait_for(
+                                self._config_changed.wait(), timeout=self._no_token_poll_seconds
+                            )
+                    else:
+                        await asyncio.sleep(self._config_poll_seconds)
                     continue
 
                 self._state = "connecting"
