@@ -109,8 +109,10 @@ class ProjectBudgetPeriodTests(unittest.TestCase):
             project["models"],
             [
                 {"model": "seedance", "count": 1, "credits": 11, "final_count": 0, "elapsed_seconds": 60,
+                 "duration_seconds": None, "shared_duration_seconds": None,
                  "shared_count": 0, "shared_credits": 0, "final_credits": 0, "output_type": None},
                 {"model": "nano", "count": 1, "credits": 5, "final_count": 1, "elapsed_seconds": 30,
+                 "duration_seconds": None, "shared_duration_seconds": None,
                  "shared_count": 0, "shared_credits": 0, "final_credits": 5, "output_type": None},
             ],
         )
@@ -130,6 +132,7 @@ class ProjectBudgetPeriodTests(unittest.TestCase):
         self.assertEqual(
             today_folder["models"],
             [{"model": "nano", "count": 1, "credits": 5, "final_count": 1, "elapsed_seconds": 30,
+              "duration_seconds": None, "shared_duration_seconds": None,
               "shared_count": 0, "shared_credits": 0, "final_credits": 5, "output_type": None}],
         )
         self.assertEqual(
