@@ -14,6 +14,7 @@ import { buildHitIndex, refreshHitIndex, updateHitIndex, hitPositionChanges, hit
 import type { CameraSource, GpuModeEvent, GpuPhase } from "./gpuMode";
 import { createGpuRenderer, type GpuCamera, type GpuRenderer } from "./gpuRenderer";
 import { gpuScenePatch, type GpuSceneModel } from "./gpuScene";
+import { countPrepared } from "./gpuPrepProgress";
 
 const OVERLAY_DWELL_MS = 120; // 마우스가 이만큼 머문 카드에만 덧판(빠른 지나감엔 안 띄움)
 const REST_MS = 150; // 카메라가 이만큼 쉬어야 준비 끝을 알린다(입력 중 교체 금지)
@@ -56,6 +57,8 @@ export interface GpuBoardProps {
   unified?: boolean;
   hoverColor?: (id: string) => [number, number, number, number];
   onAtlasFrame?: (sceneId: string, model: GpuSceneModel, ready: (id: string) => boolean) => void;
+  /** 준비 단계에서 보이는 카드 중 구워진 수(GPU 준비 알약) — 굽기가 진행된 프레임마다 */
+  onPrepareProgress?: (token: number, done: number, total: number) => void;
   cameraSource: CameraSource;
   boardRef: RefObject<HTMLDivElement | null>;
   dispatch: (e: GpuModeEvent) => void;
@@ -125,6 +128,7 @@ export function GpuBoard(props: GpuBoardProps) {
     generation: 0,
     sceneId: "",
     preparedSent: -1,
+    progressSent: -1, // 이 준비 차례의 진행을 한 번이라도 알렸나(굽기 없는 첫 프레임에도 0/n 을 알린다)
     probeSent: -1,
     probe: null as { token: number; medianMs: number } | null, // 끝난 검사 — 카메라가 쉴 때 알린다
     hit: null as HitIndex | null,
@@ -453,6 +457,11 @@ export function GpuBoard(props: GpuBoardProps) {
       s.cpuPeak = Math.max(s.cpuPeak, cpu);
       canvasRef.current?.setAttribute("data-tex-peak", String(s.texPeak));
       canvasRef.current?.setAttribute("data-cpu-peak", String(s.cpuPeak));
+    }
+    if (p.phase === "preparing" && p.onPrepareProgress && (baked > 0 || uploaded > 0 || s.progressSent !== p.token)) {
+      s.progressSent = p.token;
+      const [done, total] = countPrepared(p.model.requests, visibleIds(camera(), p.model), s.atlas.lookup);
+      p.onPrepareProgress(p.token, done, total);
     }
     if ((s.dirty || uploaded > 0) && p.phase !== "preparing") {
       drawNow();

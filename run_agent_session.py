@@ -303,6 +303,7 @@ ERROR_ALREADY_EXISTS = 183
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 SW_HIDE = 0
 SW_SHOW = 5
+SW_RESTORE = 9
 
 _launcher_mutex_handle = None  # 프로세스 수명 동안 유지 — GC 로 닫히면 mutex 가 풀린다
 
@@ -314,6 +315,7 @@ def _user32():
     HWND = wintypes.HWND
     user32.IsWindow.argtypes = [HWND]
     user32.IsWindowVisible.argtypes = [HWND]
+    user32.IsIconic.argtypes = [HWND]
     user32.GetWindowThreadProcessId.argtypes = [HWND, ctypes.POINTER(wintypes.DWORD)]
     user32.GetWindowThreadProcessId.restype = wintypes.DWORD
     user32.GetClassNameW.argtypes = [HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -940,14 +942,51 @@ def _any_profile_app_hwnds() -> tuple[list[int], list[int], bool]:
     return app, other, all_ok
 
 
+_ASSETS_TITLE_PREFIX = _APP_TITLE_PREFIX + " — Assets"
+
+
+def _wants_assets(url: str) -> bool:
+    return "embed=assets" in urlsplit(url).query.split("&")
+
+
+def _main_url(url: str) -> str:
+    """embed 표시를 뺀 본창 주소."""
+    parts = urlsplit(url)
+    return parts._replace(query="&".join(p for p in parts.query.split("&") if p and not p.startswith("embed="))).geturl()
+
+
+def _is_main_title(title: str) -> bool:
+    # 별도 창(어셋·관리·Agent·캔버스)은 "Millionvolt Hub — …" 이거나 "… — 캔버스" 다
+    return not title.startswith(_APP_TITLE_PREFIX + " — ") and not title.endswith(" — 캔버스")
+
+
 def _focus_app_window() -> bool:
     """이미 떠 있는 MV Hub 승인 창을 앞으로 — 중복 실행 시 두 번째 런처가 호출.
-    비승인 창(DevTools 등)만 남은 정리 구간을 '실행 중'으로 오판하지 않게 승인 창만 본다."""
+    비승인 창(DevTools 등)만 남은 정리 구간을 '실행 중'으로 오판하지 않게 승인 창만 본다.
+    여는 주소(MVHUB_OPEN_URL)가 어셋 창이면 어셋 창을, 아니면 본창을 앞으로(작게 내려 뒀으면 펼침). 그 종류가 없으면 같은 프로필에
+    새로 연다 — 트레이 MV Assets 로 어셋 창만 쓰다가 MV Hub 를 켜도 본창이 뜬다(12-16)."""
     app, _other, _ok = _any_profile_app_hwnds()
+    if not app:
+        return False
+    user32 = _user32()
+    url = os.environ.get("MVHUB_OPEN_URL", "")
+    assets = _wants_assets(url)
     for hwnd in app:
-        _user32().SetForegroundWindow(hwnd)
-        return True
-    return False
+        title = _window_title(hwnd)
+        if title.startswith(_ASSETS_TITLE_PREFIX) if assets else _is_main_title(title):
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, SW_RESTORE)
+            user32.SetForegroundWindow(hwnd)
+            return True
+    browser = _find_app_browser() if url else None
+    if browser:
+        try:
+            _spawn_app_window(browser[1], _app_profile_dir(browser[0]), url)
+            return True
+        except OSError:
+            pass  # 못 열었으면 떠 있는 창이라도 앞으로
+    user32.SetForegroundWindow(app[0])
+    return True
 
 
 def close_app_windows() -> int:
@@ -1138,7 +1177,7 @@ def watch_app_window(url: str) -> int:
                 spawn_proc = None
                 known_pids = set(all_pids) if app else set()
                 if not app:
-                    spawn_proc = _spawn_app_window(exe, profile, url)
+                    spawn_proc = _spawn_app_window(exe, profile, _main_url(url))  # 업데이트 뒤엔 본창으로(어셋 창만 띄워 시작했어도)
                 state = _WatchState(time.monotonic())
                 if app:
                     state.observe(set(app), True, time.monotonic(), _approved_alive)

@@ -3,6 +3,9 @@
 // (project-viewer 의 ?embed=tree 분리 창과 같은 방식)
 import { useEffect, useLayoutEffect, useState } from "react";
 import type { InfoTarget, PreviewTarget } from "../types";
+import { api } from "../api";
+import { ASSETS_WINDOW_TITLE } from "../lib/popupWindows";
+import { ServerLoginScreen } from "./ServerLoginScreen";
 import { configureOperationContext, watchOperationContext } from "../app/operationContext";
 import { useCommentWriteContext } from "../lib/commentTarget";
 import { usePageSelectAllGuard } from "../lib/keyGate";
@@ -36,8 +39,30 @@ export function AssetsWindow() {
   }, [writeContext]);
 
   useEffect(() => {
-    document.title = "Millionvolt Hub — Assets (구성)";
+    document.title = ASSETS_WINDOW_TITLE; // 허브가 이 제목으로 창을 찾아 올린다
   }, []);
+
+  // 로그인 안 된 허브(AUTH off)에서 이 창만 띄웠다(트레이 MV Assets, 12-16) — 본창과 같은 서버 로그인 화면을 먼저 보인다
+  const [login, setLogin] = useState<Awaited<ReturnType<typeof api.sharedServerStatus>> | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void api.authConfig()
+      .then((cfg) => (cfg.auth_enabled ? null : api.sharedServerStatus()))
+      .then((status) => {
+        if (alive && status && !status.has_token) setLogin(status);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (login) {
+    return (
+      <ServerLoginScreen url={login.url} displayUrl={login.display_url} transportError={login.transport_error}
+        serverName={login.server_name || null} urlHistory={login.url_history || []}
+        onConnected={() => void import("../lib/useHubAuth").then((m) => m.finishHubLogin())} />
+    );
+  }
 
   return (
     <div className="assets-window">

@@ -84,6 +84,19 @@ function askScreens(): Promise<unknown> | null {
   return get ? get.call(window) : null;
 }
 
+/** 트레이 MV Assets 로 바로 연 어셋 창 — 본창이 연 어셋 창의 이름을 받아 같은 자리 기억을 쓰고 그 자리로 옮긴다(12-16). */
+export function adoptAssetsWindowName(): void {
+  window.name = WINDOW_OPTIONS.assets.name;
+  const rect = savedRect(EMBED_MODES.assets);
+  if (!rect) return;
+  try {
+    window.moveTo(rect.left, rect.top);
+    window.resizeTo(rect.width, rect.height);
+  } catch {
+    /* 막혔다 — 뜬 자리 그대로 */
+  }
+}
+
 /** 별도 창 부팅 — 닫힐 때 자리·크기를 적어 둔다. 메인 창(이름이 별도 창 이름이 아님)은 아무것도 안 한다. */
 export function rememberEmbedWindowRect(): void {
   const mode = (Object.keys(WINDOW_OPTIONS) as EmbedMode[]).find((each) => WINDOW_OPTIONS[each].name === window.name);
@@ -167,6 +180,17 @@ export function openEmbedWindow(mode: EmbedMode, onElsewhere?: () => void): void
     } catch {
       /* same-origin defensive guard */
     }
+    if (mode === EMBED_MODES.assets) raiseWindows([existing], [], true); // 작게 내려 둔 창도 펼친다(12-16)
+    return;
+  }
+  if (mode === EMBED_MODES.assets && assetsElsewhere) { // 이 창이 열지 않은 어셋 창(트레이 MV Assets) — 새로 열지 않고 그 창을 올린다
+    void assetsWindowAlive().then((alive) => {
+      if (alive) raiseWindows([], [ASSETS_WINDOW_TITLE], true);
+      else {
+        setAssetsElsewhere(false); // 닫힘을 못 알리고 끝난 창 — 새로 연다
+        openEmbedWindow(mode, onElsewhere);
+      }
+    });
     return;
   }
   const url = `/?embed=${mode}&v=${Date.now()}`;
@@ -202,7 +226,8 @@ function noteBlur(): void {
   lastBlurAt = Date.now();
 }
 
-function raiseWindows(windows: Array<Window | null | undefined>, knownTitles: string[] = []): void {
+// restore = 단추로 부름 — 작게 내려 둔 창도 펼친다(앱으로 돌아올 때의 올리기는 내려 둔 창을 그대로 둔다)
+function raiseWindows(windows: Array<Window | null | undefined>, knownTitles: string[] = [], restore = false): void {
   const titles = [...new Set([...knownTitles, ...windows.flatMap((w) => {
     try {
       return w && !w.closed && w.document.title ? [w.document.title] : [];
@@ -212,7 +237,7 @@ function raiseWindows(windows: Array<Window | null | undefined>, knownTitles: st
   })])].filter(title => title.length <= 200);
   if (!titles.length) return;
   for (let start = 0; start < titles.length; start += 8) {
-    void jsonFetch("/api/app-windows/raise", { method: "POST", body: JSON.stringify({ main: document.title, titles: titles.slice(start, start + 8) }) })
+    void jsonFetch("/api/app-windows/raise", { method: "POST", body: JSON.stringify({ main: document.title, titles: titles.slice(start, start + 8), ...(restore ? { restore } : {}) }) })
       .catch(() => {});
   }
 }
@@ -255,7 +280,7 @@ let openWatch: ReturnType<typeof setInterval> | null = null;
 
 function isEmbedWindowOpen(mode: EmbedMode): boolean {
   const w = openWindows[mode];
-  return !!w && !w.closed;
+  return (!!w && !w.closed) || (mode === EMBED_MODES.assets && assetsElsewhere);
 }
 
 function refreshOpen(): void {
@@ -281,6 +306,7 @@ function refreshOpen(): void {
 
 function subscribeOpen(listener: () => void): () => void {
   openListeners.add(listener);
+  watchAssetsElsewhere();
   refreshOpen();
   return () => {
     openListeners.delete(listener);
@@ -301,6 +327,81 @@ export function closeEmbedWindow(mode: EmbedMode): void {
 
 export function useEmbedWindowOpen(mode: EmbedMode): boolean {
   return useSyncExternalStore(subscribeOpen, () => !!lastOpen[mode]); // 확인해 둔 값 — 그리는 도중 .closed 가 바뀌어도 한 번의 그리기 안에서는 같다
+}
+
+// 어셋 창이 스스로 알린다(트레이 MV Assets, Jay 2026-12-16 — docs/status/어셋창_트레이입구_2026-12-16.md). 트레이로 먼저 띄운 어셋 창은
+//  이 창이 연 창이 아니라 참조가 없다. 떠 있는 동안 잠금을 쥐고(창이 어떻게 끝나든 브라우저가 푼다) 켜질 때·물으면 "open", 닫을 때 "closed".
+//  본창은 이것으로 [어셋] 단추를 켜고, 누르면 새로 열지 않고 그 창을 올린다.
+export const ASSETS_WINDOW_TITLE = "Millionvolt Hub — Assets (구성)";
+const ASSETS_CHANNEL = "mvhub-assets-window";
+let assetsElsewhere = false;
+let assetsWatch: BroadcastChannel | null = null;
+
+export function announceAssetsWindow(): void {
+  const announce = () => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(ASSETS_CHANNEL);
+    channel.onmessage = (event) => {
+      if (event.data === "ping") channel.postMessage("open");
+    };
+    channel.postMessage("open");
+    window.addEventListener("pagehide", () => channel.postMessage("closed"));
+  };
+  const locks = canvasLocks();
+  if (!locks) return announce();
+  // 쥔 뒤에만 알린다 — 먼저 알리면 본창이 이 잠금을 먼저 얻어 살아 있는 이 창을 닫혔다고 본다
+  void locks.request(ASSETS_CHANNEL, () => {
+    announce();
+    return new Promise<void>(() => {});
+  }).catch(announce);
+}
+
+function setAssetsElsewhere(next: boolean): void {
+  if (next === assetsElsewhere) return;
+  assetsElsewhere = next;
+  refreshOpen();
+}
+
+function watchAssetsElsewhere(): void {
+  if (assetsWatch || typeof BroadcastChannel === "undefined" || window.name === WINDOW_OPTIONS.assets.name) return;
+  assetsWatch = new BroadcastChannel(ASSETS_CHANNEL);
+  assetsWatch.onmessage = (event) => {
+    if (event.data === "open" || event.data === "closed") setAssetsElsewhere(event.data === "open");
+    if (event.data === "open") waitAssetsWindowEnd();
+  };
+  assetsWatch.postMessage("ping");
+}
+
+// 닫힘 알림이 안 닿아도(창을 강제로 끝냄 등, 12-16 실측: 탭 닫기에서 'closed' 가 안 왔다) 어셋 창이 쥔 잠금을 기다리다 얻으면 끝난 것이다 — 얻자마자 놓는다
+let assetsEndWait = false;
+function waitAssetsWindowEnd(): void {
+  const locks = canvasLocks();
+  if (!locks || assetsEndWait) return;
+  assetsEndWait = true;
+  void locks.request(ASSETS_CHANNEL, () => {
+    assetsEndWait = false;
+    setAssetsElsewhere(false);
+  }).catch(() => {
+    assetsEndWait = false;
+  });
+}
+
+// 잠금을 못 읽으면(보안 문맥이 아닌 주소) 알림을 믿는다
+async function assetsWindowAlive(): Promise<boolean> {
+  try {
+    return (await canvasLocks()?.query())?.held?.some((lock) => lock.name === ASSETS_CHANNEL) ?? true;
+  } catch {
+    return true;
+  }
+}
+
+/** 본창이 떠 있나 — 본창은 평생 장면 쓰기 잠금을 쥔다. 못 읽으면 떠 있다고 본다(어셋 창의 공간 고르기를 숨겨 지금 동작 그대로). */
+export async function mainWindowPresent(): Promise<boolean> {
+  try {
+    return (await canvasLocks()?.query())?.held?.some((lock) => lock.name === WRITER_LOCK) ?? true;
+  } catch {
+    return true;
+  }
 }
 
 // 캔버스 창이 떠 있는가(Jay 2026-10-30, docs/status/캔버스_떠있는창_2026-10-30.md) — 떠 있는 동안 메인 창의 캔버스 자리는 알림만 보이고

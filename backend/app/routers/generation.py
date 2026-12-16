@@ -975,14 +975,19 @@ def restore_generation(gen_id: str, request: Request):
     gen_id = local_id or gen_id
     if gen:  # 드물게 메인에 있으면 기존 편집 가드
         require_edit_generation(request, gen)
-        return {"restored": repo.restore_generation(gen_id)}
-    # 휴지통 항목: AUTH off 또는 admin → 게이트 없음, 그 외엔 본인 것만(남의 삭제물 복구 차단).
-    is_admin = rbac.has_any_global_role(account_global_roles(request), rbac.ADMIN)
-    owner = None if (not AUTH_ENABLED or is_admin) else actor_id(request)
-    try:
-        return {"restored": repo.restore_generation(gen_id, account_uid=owner)}
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+        restored = repo.restore_generation(gen_id)
+    else:
+        # 휴지통 항목: AUTH off 또는 admin → 게이트 없음, 그 외엔 본인 것만(남의 삭제물 복구 차단).
+        is_admin = rbac.has_any_global_role(account_global_roles(request), rbac.ADMIN)
+        owner = None if (not AUTH_ENABLED or is_admin) else actor_id(request)
+        try:
+            restored = repo.restore_generation(gen_id, account_uid=owner)
+        except PermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e))
+    if restored:
+        from ..services.slack_notify import notifier
+        notifier.kick()
+    return {"restored": restored}
 
 
 def _my_uid(request: Request) -> Optional[str]:
