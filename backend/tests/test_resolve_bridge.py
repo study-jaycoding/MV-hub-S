@@ -2250,26 +2250,63 @@ class ResolveBridgeTests(unittest.TestCase):
         result = import_manifest_to_current_project(self._asset_manifest(".ref", ".ref"), resolve=self.resolve)
         self.assertEqual([row["media_pool_path"] for row in result["items"]], ["MV Hub 어셋/소스/ref"] * 2)
 
+    def _asset_source_manifest(self, folder, name, root=None):
+        path = (root or self.root) / folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"image")
+        manifest = self._asset_manifest(folder)
+        manifest["items"][0]["local_path"] = str(path)
+        return manifest
+
     def test_asset_existing_bin_rejects_different_source_folder(self):
         for first, second in (("ref", ".ref"), (".art/ref", "art/ref"),
-                              (".photos", "photos/sub"), ("a/.more", "a/more/sub/deep")):
+                              (".photos", "photos/sub"), ("a/.more", "a/more/sub/deep"),
+                              (".ref/sub", "ref"), ("ref", ".ref/sub"), (".ref/x/y", "ref"),
+                              ("top/.ref/x/y", "top/ref/other")):
             with self.subTest(first=first):
+                pool = FakeMediaPool()
+                resolve = FakeResolve(FakeProjectManager(FakeProject(pool)))
+
                 def send(folder, name):
-                    path = self.root / folder / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(b"image")
-                    manifest = self._asset_manifest(folder)
-                    manifest["items"][0]["local_path"] = str(path)
-                    return import_manifest_to_current_project(manifest, resolve=self.resolve)
+                    return import_manifest_to_current_project(self._asset_source_manifest(folder, name), resolve=resolve)
 
                 self.assertEqual(send(first, "a.png")["status"], "complete")
-                self.assertEqual(send(first, "b.png")["status"], "complete")
-                with mock.patch.object(self.pool, "ImportMedia", wraps=self.pool.ImportMedia) as send_media, \
-                        mock.patch.object(self.pool, "AddSubFolder", wraps=self.pool.AddSubFolder) as add:
-                    result = send(second, "c.png")
+                self.assertEqual(send(first, "again.png")["status"], "complete")
+                with mock.patch.object(pool, "ImportMedia", wraps=pool.ImportMedia) as send_media, \
+                        mock.patch.object(pool, "AddSubFolder", wraps=pool.AddSubFolder) as add:
+                    result = send(second, "b.png")
                 self.assertEqual(result["error_code"], "asset_bin_collision")
                 send_media.assert_not_called()
                 add.assert_not_called()
+
+    def test_asset_descendant_identity_allows_same_folder_and_none_lists(self):
+        first = self._asset_source_manifest(".ref/sub", "a.png")
+        self.assertEqual(import_manifest_to_current_project(first, resolve=self.resolve)["status"], "complete")
+        second = self._asset_source_manifest(".ref", "b.png")
+        with mock.patch.object(FakeFolder, "GetSubFolderList", lambda folder: folder.children or None), \
+                mock.patch.object(FakeFolder, "GetClipList", lambda folder: folder.clips or None), \
+                mock.patch.object(self.pool, "AddSubFolder") as add:
+            result = import_manifest_to_current_project(second, resolve=self.resolve)
+        self.assertEqual((result["status"], result["imported"]), ("complete", 1))
+        add.assert_not_called()
+
+    def test_asset_descendant_from_another_project_is_not_collision_evidence(self):
+        first = self._asset_source_manifest(".ref/sub", "a.png", self.root / "other")
+        self.assertEqual(import_manifest_to_current_project(first, resolve=self.resolve)["status"], "complete")
+        second = self._asset_source_manifest("ref", "b.png")
+        self.assertEqual(import_manifest_to_current_project(second, resolve=self.resolve)["status"], "complete")
+
+    def test_asset_descendant_scan_limits_stop_before_mutation(self):
+        first = self._asset_source_manifest("ref/sub", "a.png")
+        self.assertEqual(import_manifest_to_current_project(first, resolve=self.resolve)["status"], "complete")
+        second = self._asset_source_manifest("ref/new", "b.png")
+        for limit, value in (("_ASSET_SCAN_MAX_DEPTH", 1), ("_ASSET_SCAN_MAX_ITEMS", 2)):
+            with self.subTest(limit=limit), mock.patch.object(resolve_bridge, limit, value), \
+                    mock.patch.object(self.pool, "AddSubFolder") as add, mock.patch.object(self.pool, "ImportMedia") as send:
+                result = import_manifest_to_current_project(second, resolve=self.resolve)
+                self.assertEqual(result["error_code"], "api_unavailable")
+                add.assert_not_called()
+                send.assert_not_called()
 
     def test_existing_asset_collision_precedes_reordering_other_folders(self):
         first = self._asset_manifest("ref")

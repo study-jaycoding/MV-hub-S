@@ -508,24 +508,76 @@ def validate_asset_bins(paths) -> None:
                 raise AssetBinCollision(previous, original)
 
 
-def _check_existing_asset_bin(parts, source, clips, *, levels_up=0):
+def _check_existing_asset_bin(parts, parent, directories):
     """같은 프로젝트 안의 원본 경로로 확인되는 경우에만 기존 Bin의 이름 충돌을 판정한다."""
-    if not parts or not clips:
+    if not parts or not directories:
         return
-    parent = Path(source).parent.parts
-    if levels_up:
-        parent = parent[:-levels_up]
+    parent = parent.parts
     depth = len(parts)
     wanted = _path_identity(parts)
     if _path_identity(parent[-depth:]) != wanted:
         return
-    for directory in {os.path.dirname(path) for path in clips}:
-        existing = Path(directory).parts
+    for directory in directories:
+        existing = directory.parts
         if existing[:-depth] != parent[:-depth]:
             continue
         previous = existing[-depth:]
         if _path_identity(previous) != wanted:
             validate_asset_bins(("/".join(previous), "/".join(parent[-depth:])))
+
+
+_ASSET_SCAN_MAX_DEPTH = 64
+_ASSET_SCAN_MAX_ITEMS = 50_000  # 요청 전체의 Bin과 클립 합계
+
+
+def _existing_asset_clips(root, sources):
+    """요청과 겹치는 최상위 Bin마다 한 번만 훑고, 중복 반입 검사에는 직속 클립만 돌려준다."""
+    wanted = {}
+    for parts, source in sources.items():
+        key = tuple(_folder_identity(_folder_name(part, "미분류")) for part in parts)
+        parent = Path(_normal_path(source)).parent
+        for depth in range(len(parts), 0, -1):
+            wanted[key[:depth]] = (parts[:depth], parent)
+            parent = parent.parent
+
+    direct = {}
+    remaining = _ASSET_SCAN_MAX_ITEMS
+
+    def read_rows(read):
+        nonlocal remaining
+        rows = _strict_list(read, none_is_empty=True)
+        remaining -= len(rows)
+        if remaining < 0:
+            raise _Unknown("어셋 폴더의 충돌 검사 한도를 넘었습니다")
+        return rows
+
+    def children(folder, key):
+        for child in read_rows(folder.GetSubFolderList):
+            name = _name(child)
+            if not name:
+                raise _Unknown("Resolve Bin 이름을 읽지 못했습니다")
+            yield child, (*key, _folder_identity(name))
+
+    def visit(folder, key):
+        if len(key) > _ASSET_SCAN_MAX_DEPTH:
+            raise _Unknown("어셋 폴더의 충돌 검사 깊이를 넘었습니다")
+        clips = _index_clips_by_path(read_rows(folder.GetClipList))
+        directories = {Path(path).parent for path in clips}
+        for child, child_key in children(folder, key):
+            # 하위 클립의 원본 폴더도 Bin 한 단계마다 부모로 올려 현재 Bin의 후보로 삼는다.
+            directories.update(path.parent for path in visit(child, child_key))
+        if key in wanted:
+            parts, parent = wanted[key]
+            _check_existing_asset_bin(parts, parent, directories)
+            if parts in sources:
+                direct[parts] = clips
+        return directories
+
+    if wanted:
+        for folder, key in children(root, ()):
+            if key in wanted:
+                visit(folder, key)
+    return direct
 
 
 def _folder_parts(value: str) -> list[str]:
@@ -777,8 +829,12 @@ def _clip_file_path(clip: Any) -> str:
 
 def _clips_by_path(folder: Any, *, none_is_empty=False) -> dict[str, Any]:
     """Bin 클립을 정규 원본 경로로 찾는다. 같은 원본의 중복 클립은 첫 항목을 쓴다."""
+    return _index_clips_by_path(_strict_list(folder.GetClipList, none_is_empty=none_is_empty))
+
+
+def _index_clips_by_path(clips) -> dict[str, Any]:
     result: dict[str, Any] = {}
-    for clip in _strict_list(folder.GetClipList, none_is_empty=none_is_empty):
+    for clip in clips:
         normalized = _normal_path(_clip_file_path(clip))
         if not normalized:
             continue
@@ -2031,18 +2087,7 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
             tuple(_folder_parts(str(item["folder_path"]))): str(item["local_path"])
             for item in manifest.get("items") or [] if item.get("local_path") and item.get("folder_path")
         }
-        for parts, source in sources.items():
-            target = managed_root
-            normalized = _normal_path(source)
-            for depth, part in enumerate(parts, 1):
-                target = _find_subfolder(target, _folder_name(part, "미분류"), none_is_empty=True)
-                if target is None:
-                    break
-                prefix = parts[:depth]
-                if prefix not in existing_clips_by_folder:
-                    clips = _clips_by_path(target, none_is_empty=True)
-                    _check_existing_asset_bin(prefix, normalized, clips, levels_up=len(parts) - depth)
-                    existing_clips_by_folder[prefix] = clips
+        existing_clips_by_folder = _existing_asset_clips(managed_root, sources)
     result: dict[str, Any] = {
         "status": "pending",
         "project_name": str(project.GetName() or ""),
@@ -2180,7 +2225,8 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
                 if parts_key not in existing_clips_by_folder:
                     existing_clips_by_folder[parts_key] = _clips_by_path(target, none_is_empty=True)
                     if asset_guard:
-                        _check_existing_asset_bin(parts_key, normalized, existing_clips_by_folder[parts_key])
+                        directories = {Path(path).parent for path in existing_clips_by_folder[parts_key]}
+                        _check_existing_asset_bin(parts_key, Path(normalized).parent, directories)
                 existing_clip = existing_clips_by_folder[parts_key].get(normalized)
                 if existing_clip is not None:
                     item["status"] = "skipped"
