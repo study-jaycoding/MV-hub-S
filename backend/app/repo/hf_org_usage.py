@@ -766,9 +766,12 @@ def _detail_job_matches(conn, org, jobs, days, start, end, at):
     return owners, representatives, observed, amounts
 
 
-def _detail_api_rows(conn, org, days, start, end, accounts, spaces, viewer, creator_uid, emails):
-    from ..services.hf_org_usage_key import hashed
+def _detail_actor_hash(value: str) -> str:
+    # Match services.hf_org_usage_key.hashed without importing it back into repo.
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
+
+def _detail_api_rows(conn, org, days, start, end, accounts, spaces, viewer, creator_uid, emails):
     args = [json.dumps([wid for wid, _ in days.values()]), start, end]
     filters = ""
     if spaces is not None:
@@ -798,7 +801,7 @@ def _detail_api_rows(conn, org, days, start, end, accounts, spaces, viewer, crea
         elif viewer or creator_uid or emails is not None:
             continue
         else:
-            email, uid, name = None, None, '미연결 #' + hashed(org + ':' + (actor or ''))
+            email, uid, name = None, None, '미연결 #' + _detail_actor_hash(org + ':' + (actor or ''))
         charge = r['type'] == 'charge'
         source = ('charge' if charge else 'web' if not r['surface'] else
                   r['surface'] if r['surface'] in ('claude_code', 'mcp') else 'other')
