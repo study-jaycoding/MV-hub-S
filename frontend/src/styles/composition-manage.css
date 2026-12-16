@@ -130,18 +130,32 @@
 }
 .project-range-popover footer button:hover { color: var(--text); }
 
-/* 탭 */
+/* 탭 — 캔버스 탭 줄(scene.css .scene-tabstrip)과 같은 모양(Jay 2026-12-16 안 ①): 켜진 탭은 라임 바탕·위만 둥글고,
+   줄 바닥선을 덮으며 아래 양 끝이 줄로 휘어 내려간다. 안 켜진 탭은 회색 글자, 사이에 가는 세로줄 */
 .manage-tabs {
-  display: flex; gap: 4px; padding: 10px 26px 0; border-bottom: 1px solid var(--border);
+  display: flex; align-items: flex-end; gap: 2px; min-height: 43px; padding: 4px 26px 0; border-bottom: 1px solid var(--border2);
   position: sticky; top: 0; background: var(--bg); z-index: 5;
 }
 .manage-tabs button {
-  font-family: inherit; font-size: 13px; font-weight: 600; border: none; background: none;
-  color: var(--text); opacity: .55; cursor: pointer; padding: 9px 14px;
-  border-bottom: 2px solid transparent; margin-bottom: -1px;
+  position: relative; display: inline-flex; align-items: center; height: 30px; margin-bottom: 4px; padding: 0 14px;
+  font-family: inherit; font-size: 13px; font-weight: 700; border: none; border-radius: 8px; background: none;
+  color: var(--muted); cursor: pointer;
 }
-.manage-tabs button:hover { opacity: .85; }
-.manage-tabs button.on { opacity: 1; border-bottom-color: var(--accent); }
+.manage-tabs button:active { transform: none; } /* 전역 눌림 1px 내려감 — 켜진 탭이 바닥선에서 떨어져 보인다 */
+.manage-tabs button:not(.on):hover { background: rgba(255, 255, 255, 0.07); color: #c9ccd3; }
+.manage-tabs button.on {
+  z-index: 1; height: 37px; margin: 0 9px -1px; padding: 0 18px 3px; border-radius: 10px 10px 0 0;
+  background: var(--accent); color: var(--accent-ink);
+}
+/* 휜 모서리 조각 11px — 캔버스 탭과 같은 값(소수 배율에서 1px 틈이 안 보이게 반지름보다 1px 크게) */
+.manage-tabs button.on::before, .manage-tabs button.on::after { content: ""; position: absolute; bottom: 0; width: 11px; height: 10px; pointer-events: none; }
+.manage-tabs button.on::before { left: -11px; background: radial-gradient(circle at 0 0, transparent 9.5px, var(--accent) 10px); }
+.manage-tabs button.on::after { right: -11px; background: radial-gradient(circle at 100% 0, transparent 9.5px, var(--accent) 10px); }
+/* 안 켜진 탭 사이 세로줄 — 켜진 탭·올린 탭과 그 오른쪽 탭에선 없다(캔버스와 같다) */
+.manage-tabs button + button:not(.on)::before {
+  content: ""; position: absolute; left: -2px; top: 50%; width: 1px; height: 16px; transform: translateY(-50%); background: var(--border2); pointer-events: none;
+}
+.manage-tabs button:not(.on):hover::before, .manage-tabs button:is(.on, :hover) + button:not(.on)::before { display: none; }
 
 /* 셀렉트·토글 */
 .manage-proj-select, .manage-field select {
