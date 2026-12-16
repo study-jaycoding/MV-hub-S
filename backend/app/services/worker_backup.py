@@ -1231,11 +1231,12 @@ def drain_one() -> dict[str, Any]:
         return {"state": "failed", "error_code": "staging_invalid"}
 
     # 연결 정보는 shared_connection 단일 출처(키·기본 주소·후행 슬래시 규칙 공유).
-    token = shared_connection.token()
+    with active_account.transition_lock:
+        token = shared_connection.token()
+        server = shared_connection.base_url()
     if not token:
         _mark_failure(row, "login_required")
         return {"state": "login_required", "error_code": "login_required"}
-    server = shared_connection.base_url()
     if is_v3:
         error = _capability_error(server, token)
         if error:

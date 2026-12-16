@@ -259,3 +259,13 @@ def test_cancelled_request_stays_tracked_until_import_finishes(api):
         assert active_transfer_count() == 0
 
     asyncio.run(run())
+
+
+def test_asset_parent_aliases_rejected_before_bridge(api):
+    client, root, bridge = api
+    paths = [".ref/a/one.png", "ref/b/two.png"]
+    for path in paths:
+        (root/path).parent.mkdir(parents=True)
+        (root/path).write_bytes(b"data")
+    assert client.post(URL, json={**BODY, "paths": paths}).status_code == 400
+    bridge.assert_not_called()

@@ -103,7 +103,6 @@ class OriginalResponse(Response):
 
     async def __call__(self, scope, receive, send):
         started = False
-        ambiguous = False
         try:
             with db.pinned_share_operation(self.binding.operation):
                 await to_thread_non_abandon(mvboard_connection.check, self.binding)
@@ -113,13 +112,12 @@ class OriginalResponse(Response):
                         check_context()
 
                     paths, _, _, _ = await assets._generation_drag_files(
-                        _drag_input(self.item), self.request, check, strict=True, web_download=True)
+                        _drag_input(self.item), self.request, check, strict=True, web_download=True, single_original=True)
                     await to_thread_non_abandon(check)
                     if not paths:
                         raise HTTPException(404, "원본 파일을 찾을 수 없습니다")
                     if len(paths) != 1:
-                        ambiguous = True
-                        raise HTTPException(409, "원본 하나를 선택해 주세요")
+                        raise assets.OriginalSelectionRequired()
                     path = Path(paths[0])
                     info = await asyncio.to_thread(path.stat)
                     content_type = asset_content_type(path.name)
@@ -170,7 +168,7 @@ class OriginalResponse(Response):
                 except HTTPException as cause:
                     exc = cause
             code = exc.status_code if isinstance(exc, HTTPException) else 502
-            if code not in (401, 403, 404, 409, 422, 502) or code == 409 and not ambiguous:
+            if code not in (401, 403, 404, 409, 422, 502) or code == 409 and not isinstance(exc, assets.OriginalSelectionRequired):
                 code = 502
             _log.debug("board_original_failed error_kind=%s status=%s kind=%s", error_kind, code, self.item.kind)
             if started:

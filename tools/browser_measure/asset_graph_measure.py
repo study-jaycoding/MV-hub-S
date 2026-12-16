@@ -21,6 +21,8 @@ GPU 다시 그림 = 입력 구간의 프레임마다 data-drawn 을 읽어, 바�
 import argparse
 import asyncio
 import json
+import re
+import http.client
 import math
 import shutil
 import statistics
@@ -31,6 +33,7 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cdp import Page  # noqa: E402
 from walk import login  # noqa: E402
+from servers import MARKER, isolation_problems  # noqa: E402
 
 GPU = "document.querySelector('canvas[data-graph-gpu]')"
 DRAWN = f"(()=>{{const g={GPU};return g?+g.dataset.drawn:-1}})()"
@@ -141,15 +144,73 @@ async def open_graph(pg, n):
     return await wait_open(pg, n)
 
 
-async def prepare_tags(pg, work, n):
+def checked_path(work, path):
+    if not path.resolve().is_relative_to(work.resolve()) or any(
+        p.is_symlink() or p.is_junction() for p in (path, *path.parents)
+    ):
+        raise ValueError("격리 작업 폴더를 벗어나는 경로입니다")
+    return path
+
+
+def expected_server(work, name, base):
+    marker = json.loads(checked_path(work, work / MARKER).read_text("utf-8"))
+    pids = json.loads(checked_path(work, work / "pids.json").read_text("utf-8"))
+    info = marker.get("servers", {}).get(name, {})
+    port, nonce, pid = info.get("port"), info.get("nonce"), pids.get(name)
+    if (marker.get("work") != str(work.resolve()) or type(pid) is not int or pid <= 0
+            or type(port) is not int or not 0 < port < 65536 or port in (8010, 8012, 5173)
+            or base != f"http://127.0.0.1:{port}/" or not re.fullmatch("[0-9a-f]{32}", nonce or "")):
+        raise ValueError("격리 서버의 작업 폴더와 실행 기록을 확인하세요")
+    return port, pid, nonce
+
+
+def check_ready(ready, expected):
+    runtime = ready.get("runtime") or {}
+    if (ready.get("status") != "ready" or runtime.get("process_id") != expected[1]
+            or runtime.get("execution_nonce") != expected[2]):
+        raise ValueError("실행 중인 서버가 격리 서버와 다릅니다")
+
+
+def check_server(work, name, base):
+    expected = expected_server(work, name, base)
+    conn = http.client.HTTPConnection("127.0.0.1", expected[0], timeout=5)
+    try:
+        conn.request("GET", "/api/ready")
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError("격리 서버를 확인할 수 없습니다")
+        check_ready(json.loads(response.read()), expected)
+    finally:
+        conn.close()
+    if isolation_problems(name, expected[0]):
+        raise ValueError("서버 격리 검사가 실패했습니다")
+
+
+async def check_page(pg, work, name, base):
+    expected = expected_server(work, name, base)
+    if await pg.eval("location.origin") != base[:-1]:
+        raise ValueError("브라우저가 다른 서버에 연결됐습니다")
+    ready = await pg.eval("fetch('/api/ready',{redirect:'error',cache:'no-store'}).then(r=>r.json())")
+    check_ready(ready, expected)
+
+
+async def prepare_tags(pg, work, n, base):
     """tags48 용 — H 의 scale<N> 을 scale<N>t 로 복사하고 파일마다 tag00~tag47 중 하나를 단다(H 에만 쓰기). 다시 읽어 태그가 붙은 파일 수를 돌려준다."""
     src = work / "H" / "assets" / "imports" / f"scale{n}"
     dst = src.with_name(f"scale{n}t")
-    assert "mvhub-t" in str(dst) and src.is_dir(), dst
+    await check_page(pg, work, "H", base)
+    if not checked_path(work, src).is_dir():
+        raise ValueError("격리 복사 원본을 확인하세요")
+    for folder in (src, dst):
+        checked_path(work, folder)
+        for child in folder.rglob("*"):
+            checked_path(work, child)
     if not dst.exists():
         shutil.copytree(src, dst)
     urls = await pg.eval("performance.getEntriesByType('resource').map(e=>e.name).filter(u=>u.includes('/api/assets/tree?'))")
     project = parse_qs(urlparse(urls[-1]).query)["project"][0]
+    if not urls[-1].startswith(base + "api/assets/tree?") or project not in ("imports", "imp/cap"):
+        raise ValueError("격리 imports 폴더만 측정할 수 있습니다")
     q = "'?project='+encodeURIComponent(" + json.dumps(project) + ")"
     tree = await pg.eval(f"fetch('/api/assets/tree'+{q}+'&fresh=1',{{headers:{TOKEN_HEADERS}}}).then(r=>r.json())")
     paths = []
@@ -157,8 +218,14 @@ async def prepare_tags(pg, work, n):
     def walk(node):
         if isinstance(node, dict):
             p = node.get("path")
-            if isinstance(p, str) and f"scale{n}t/" in p.replace("\\", "/") and p.lower().endswith(".jpg"):
-                paths.append(p)
+            if isinstance(p, str) and p.lower().endswith(".jpg"):
+                prefix = ("imports/" if project == "imp/cap" else "") + f"scale{n}t/"
+                relative = p.replace("\\", "/")
+                if relative.startswith(prefix):
+                    target = checked_path(dst, dst / relative[len(prefix):])
+                    if not target.is_file() or ".." in relative.split("/"):
+                        raise ValueError("격리 태그 파일 경로를 확인하세요")
+                    paths.append(p)
             for v in node.values():
                 walk(v)
         elif isinstance(node, list):
@@ -166,16 +233,20 @@ async def prepare_tags(pg, work, n):
                 walk(v)
     walk(tree)
     paths = sorted(set(paths))
-    assert len(paths) == n, ("태그 달 파일 수", len(paths), n)
+    if len(paths) != n:
+        raise ValueError("태그 대상 파일 수가 다릅니다")
     for i in range(0, len(paths), 500):
         items = [{"path": p, "tags": [f"tag{(i + k) % 48:02d}"]} for k, p in enumerate(paths[i:i + 500])]
-        status = await pg.eval(f"""fetch('/api/assets/tags/batch',{{method:'PUT',headers:{{'Content-Type':'application/json',...{TOKEN_HEADERS}}},
+        await check_page(pg, work, "H", base)
+        status = await pg.eval(f"""fetch({json.dumps(base+"api/assets/tags/batch")},{{mode:'same-origin',redirect:'error',method:'PUT',headers:{{'Content-Type':'application/json',...{TOKEN_HEADERS}}},
           body:{json.dumps(json.dumps({"project": project, "items": items}))}}}).then(r=>r.status)""")
-        assert status == 200, status
+        if status != 200:
+            raise ValueError("태그 저장에 실패했습니다")
     meta = await pg.eval(f"fetch('/api/assets/meta'+{q},{{headers:{TOKEN_HEADERS}}}).then(r=>r.json())")
     tagged = {k for k, v in meta.items() if f"scale{n}t/" in k.replace("\\", "/") and isinstance(v, dict) and v.get("tags")} if isinstance(meta, dict) else set()
     tags = {t for k, v in meta.items() if k in tagged for t in v["tags"]} if tagged else set()
-    assert len(tagged) == n and len(tags) == 48, ("태그 붙은 파일·태그 수", len(tagged), len(tags))
+    if len(tagged) != n or len(tags) != 48:
+        raise ValueError("태그 확인에 실패했습니다")
     return len(tagged)
 
 
@@ -326,20 +397,24 @@ async def main():
     ap.add_argument("--tag", default="A")
     a = ap.parse_args()
     bases = {"S": a.base, "H": a.base_h}
-    assert all(urlparse(b).hostname == "127.0.0.1" for b in bases.values()), "격리 허브(127.0.0.1)만"
-    assert a.expect == "dom" or all(BARS[k] is not None for k in BARS), "기준 실행 값이 BARS 에 없다"
-    creds = json.loads((a.work / "S" / "creds.json").read_text(encoding="utf-8"))
+    if a.expect != "dom" and not all(BARS[k] is not None for k in BARS):
+        raise ValueError("기준 실행 값이 BARS 에 없습니다")
+    for name in {"S", *(CONFIGS[c][3] for c in a.configs.split(","))}:
+        check_server(a.work, name, bases[name])
+    checked_path(a.work, a.work / "chrome_profile")
+    creds = json.loads(checked_path(a.work, a.work / "S" / "creds.json").read_text(encoding="utf-8"))
     async with Page(0, a.work / "chrome_profile", (1600, 1000)) as pg:
         await pg.send("Performance.enable")
-        print("login", await login(pg, a.base, creds), flush=True)
+        print("login", await login(pg, a.base, creds, verify=lambda: check_page(pg, a.work, "S", a.base)), flush=True)
         for config in a.configs.split(","):
             base = bases[CONFIGS[config][3]]
             await pg.goto(base + "?embed=assets", settle=5)
             for n in map(int, a.sizes.split(",")):
                 if config == "tags48":
-                    print(json.dumps({"tags_set": await prepare_tags(pg, a.work, n)}), flush=True)
+                    print(json.dumps({"tags_set": await prepare_tags(pg, a.work, n, base)}), flush=True)
                 rounds = []
                 while len(rounds) < a.rounds + 2 and sum(r["status"] == "ok" for r in rounds) < a.rounds:
+                    await check_page(pg, a.work, CONFIGS[config][3], base)
                     r = await one_round(pg, base, n, config, a.expect)
                     rounds.append(r)
                     if r["status"] == "fail":
@@ -350,4 +425,5 @@ async def main():
         print("errors", [(x["status"], x["url"].split("/api/")[-1][:40]) for x in d["network"]][:10])
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

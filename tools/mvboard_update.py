@@ -157,7 +157,13 @@ def zip_entries(archive):
             raise Error("ZIP의 파일과 폴더 경로가 충돌합니다")
     if seen.get(EXE_NAME.casefold()) is not False or any(key.startswith(".mvboard-") for key in seen):
         raise Error("설치 ZIP에 MV Board.exe가 없거나 예약 파일이 있습니다")
+    check_receipt_size({name: "0" * 64 for item, name in normalized if not item.is_dir()})
     return normalized
+
+
+def check_receipt_size(receipt):
+    if len(_io._bytes(receipt)) > MAX_JSON:  # atomic()이 실제로 쓰는 UTF-8 형식
+        raise Error("설치 확인 정보가 너무 큽니다")
 
 
 def verify_package(base, value):
@@ -223,7 +229,7 @@ def publish(base, selected, expected_token, by, rollback=False, before_commit=No
         return result
 
 
-def local_entry(home, value, verify=False):
+def pointer_entry(home, value):
     entry = ref(value)
     app = plain(Path(home) / "app")
     exe = value.get("exe")
@@ -239,11 +245,17 @@ def local_entry(home, value, verify=False):
         path = Path(os.path.abspath(name))
         if not path.is_relative_to(folder):
             raise Error("설치된 프로그램 경로가 손상됐습니다")
-        if not plain(path).is_file():
-            raise Error("설치된 프로그램 경로가 손상됐습니다")
-        entry[key] = str(path)
+        entry[key] = str(plain(path))
     if Path(entry["exe"]) != folder / EXE_NAME:
         raise Error("설치된 실행 파일 이름이 올바르지 않습니다")
+    return entry
+
+
+def local_entry(home, value, verify=False):
+    entry = pointer_entry(home, value)
+    folder = Path(entry["exe"]).parent
+    if not all(Path(entry[key]).is_file() for key in ("exe", "icon")):
+        raise Error("설치된 프로그램 경로가 손상됐습니다")
     raw = read(folder / ".mvboard-manifest.json")
     if digest(raw) != entry["manifest_sha256"]:
         raise Error("설치된 버전 정보가 손상됐습니다")
@@ -367,25 +379,53 @@ def check_cancelled(cancelled):
         raise Error("설치를 취소했습니다. 기존 설치를 유지합니다")
 
 
+def recover_registration(home, integrate):
+    """install.lock 안에서만 호출. 포인터 교체 뒤 중단된 경우 등록은 이미 유효하다."""
+    pending = plain(home / ".registration-pending.json")
+    if not pending.exists():
+        return
+    journal = decode(read(pending))
+    if journal.get("schema") != 1 or not isinstance(journal.get("target"), dict):
+        raise Error("보드 등록 복구 기록을 확인할 수 없습니다")
+    try:
+        committed = decode(read(home / "current.json")) == journal["target"]
+    except (FileNotFoundError, ValueError):
+        committed = False
+    if not committed:
+        integrate.restore(journal["before"])
+    pending.unlink()
+
+
 def activate(home, target, prior, integrate, cancelled=None):
     value = {"schema": 1, **target, "installed_at": datetime.now(timezone.utc).isoformat(),
              "previous": local_entry(home, prior) if prior else None}
+    check_cancelled(cancelled)
+    pending = plain(home / ".registration-pending.json")
+    transactional = callable(getattr(integrate, "snapshot", None))
+    if transactional:
+        record = {"schema": 1, "target": value, "before": integrate.snapshot()}
+        if len(_io._bytes(record)) > MAX_JSON:
+            raise Error("보드 등록 백업이 너무 큽니다")
+        atomic(pending, record)
     try:
-        check_cancelled(cancelled)
         integrate(target)
         check_cancelled(cancelled)
         replace_current(home, value)
     except BaseException:
-        # 이미 유효했던 바로가기라도 가능한 범위에서 이전 실행판으로 되돌린다.
-        if prior:
+        if transactional:
+            recover_registration(home, integrate)
+        elif prior:
             integrate(local_entry(home, prior))
         raise
+    if transactional:
+        pending.unlink()
     return value
 
 
 def install(base, home, expected_manifest, expect_current, integrate, cancelled=None):
     home, base = plain(home), plain(base)
     with exclusive_lock(home / "install.lock"), installation_progress(home) as progress:
+        recover_registration(home, integrate)
         check_cancelled(cancelled)
         if current_version(home) != expect_current:
             raise Error("PC 설치 기준이 바뀌었습니다. 다시 확인하세요")
@@ -399,13 +439,22 @@ def install(base, home, expected_manifest, expect_current, integrate, cancelled=
         value, raw = manifest(base, target["version"], expected_manifest)
         if prior and ref(prior) == target:
             return prior
+        # 포인터의 신원은 로컬 manifest와 독립적으로 검증한다.
+        try:
+            pointer_value = decode(read(home / "current.json"))
+            known = pointer_entry(home, pointer_value) if pointer_value.get("schema") == 1 else None
+        except (OSError, ValueError):
+            known = None
+        same_version = known and known["version"] == target["version"]
+        if same_version and ref(known) != target:
+            raise Error("같은 버전의 다른 내용으로 덮을 수 없습니다")
         app = plain(home / "app")
         app.mkdir(parents=True, exist_ok=True)
         folder = plain(app / target["version"])
         if folder.exists():
             entry = {**target, "exe": str(folder / EXE_NAME), "icon": str(folder / EXE_NAME)}
             marker = folder / ".mvboard-manifest.json"
-            if marker.is_file() and digest(read(marker)) != expected_manifest:
+            if not same_version and (not marker.is_file() or digest(read(marker)) != expected_manifest):
                 raise Error("같은 버전의 다른 내용으로 덮을 수 없습니다")
             try:
                 local_entry(home, entry, True)
@@ -452,8 +501,7 @@ def install(base, home, expected_manifest, expect_current, integrate, cancelled=
                                 shutil.copyfileobj(source, dest, 1024 * 1024)
                             receipt[name] = file_hash(path)
                 (unpacked / ".mvboard-manifest.json").write_bytes(raw)
-                if len(json.dumps(receipt).encode("utf-8")) > MAX_JSON:
-                    raise Error("설치 확인 정보가 너무 큽니다")
+                check_receipt_size(receipt)
                 atomic(unpacked / ".mvboard-files.json", receipt)
                 os.rename(unpacked, folder)
             entry = {**target, "exe": str(folder / EXE_NAME), "icon": str(folder / EXE_NAME)}
@@ -468,6 +516,7 @@ def install(base, home, expected_manifest, expect_current, integrate, cancelled=
 def rollback(home, expect_current, integrate):
     home = plain(home)
     with exclusive_lock(home / "install.lock"):
+        recover_registration(home, integrate)
         prior = current(home)
         if not prior or prior["version"] != expect_current or not prior.get("previous"):
             raise Error("되돌릴 PC 설치 기준이 바뀌었거나 이전 판이 없습니다")

@@ -1436,3 +1436,37 @@ def test_origin_resolve_filters_and_forwards_previous_even_with_local_ready(stor
         rows = api.local_resolve(body, request, view)["items"]
         assert len(rows) == 2 and rows[-1]["supersedes_location_id"] == old
         assert requests[-1] == body.model_dump()
+
+
+@pytest.mark.parametrize("stage", ["before", "during", "local"])
+@pytest.mark.parametrize("change", ["aba", "db", "server", "token"])
+def test_local_resolve_rejects_changed_context(storage, monkeypatch, stage, change):
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    cid = "sha256:" + "a"*64
+    pair = ["http://sync.invalid", "test"]
+    monkeypatch.setattr(api.shared_connection, "stored_connection", lambda: tuple(pair))
+    monkeypatch.setattr(api._proxy, "proxying", lambda: stage != "local")
+    def switch():
+        if change == "aba":
+            api.active_account.bump_account_epoch()
+            api.active_account.bump_account_epoch()
+        elif change == "db":
+            monkeypatch.setattr(db, "_pool_epoch", db.pool_epoch()+1)
+        else:
+            pair[int(change == "token")] += "2"
+    calls = []
+    def status(*args):
+        if stage != "during":
+            switch()
+        return {"items": []}
+    def remote(*args, **kwargs):
+        calls.append(1)
+        switch()
+        return {"items": [{"asset_content_id": cid, "project_id": "p"}]}
+    monkeypatch.setattr(api, "_status", status)
+    monkeypatch.setattr(api._proxy, "proxy_json", remote)
+    with pytest.raises(HTTPException) as error:
+        api.local_resolve(api.ResolveIn(project_id='p', asset_content_ids=[cid]), SimpleNamespace())
+    assert error.value.status_code == 409
+    assert len(calls) == int(stage == "during")

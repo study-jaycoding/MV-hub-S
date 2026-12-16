@@ -492,7 +492,8 @@ def tick(now: Optional[float] = None) -> None:
     """일꾼이 돌 때마다 부른다. 로컬 보충은 한 바퀴를 끝내면 1시간 뒤에 다시, 서버 대조는 60초마다 한 묶음."""
     now = time.time() if now is None else now
     with db.pinned_share_operation():
-        context = _context()
+        with active_account.transition_lock:
+            context = _context()
         if context is None:
             return
         owner, account_key, origin, token = context

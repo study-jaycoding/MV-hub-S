@@ -172,6 +172,7 @@ def test_merge_valid_order_and_response_cleanup(tmp_path, png, monkeypatch):
         result = await library.merge_videos(library.MergeReq(srcs=["/media/2.png", "/media/1.png"]))
         assert result.status_code == 200
         assert result.media_type == "video/mp4"
+        assert "X-MVHub-Merge-Timing" not in result.headers
         assert result.background is not None
         await result.background()
 
@@ -228,6 +229,7 @@ def test_merge_passes_timing_and_drops_clips_past_time(tmp_path, monkeypatch):
     async def run():
         result = await library.merge_videos(library.MergeReq(srcs=["a", "b", "c"], durs=[2.0, 2.0, 2.0], total=3.0, loop=True))
         await result.background()
+        assert result.headers.get("X-MVHub-Merge-Timing") == "1"
 
     asyncio.run(run())
     assert seen == {"names": ["0.png", "1.png"], "durs": [2.0, 1.0], "gap": 0.0, "loop": True}

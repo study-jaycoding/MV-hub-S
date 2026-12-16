@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import base64
 import importlib.util
 import json
 import logging
@@ -113,7 +114,7 @@ def process_ids(exe_name):
         kernel32.CloseHandle(handle)
 
 
-def integrate(entry):
+def _register_windows(entry):
     """사용자 바로가기·OpenWith만 등록한다. Windows UserChoice는 수정하지 않는다."""
     if os.name != "nt":
         raise ValueError("Windows에서만 설치할 수 있습니다")
@@ -142,6 +143,80 @@ def integrate(entry):
     except FileNotFoundError:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\.mvboard") as handle:
             winreg.SetValueEx(handle, "", 0, winreg.REG_SZ, "MVBoard.Document")
+
+
+def _shortcut_path():
+    import ctypes
+    path = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 2, None, 0, path):  # CSIDL_PROGRAMS
+        raise OSError("시작 메뉴 위치를 확인할 수 없습니다")
+    return core().plain(Path(path.value) / "MV Board.lnk")
+
+
+class _WindowsRegistration:
+    __call__ = staticmethod(_register_windows)
+    # 대상은 고정한다. 복구 파일에서 경로나 값 이름을 받아 쓰지 않는다.
+    keys = {
+        r"Software\Classes\MVBoard.Document": "",
+        r"Software\Classes\MVBoard.Document\DefaultIcon": "",
+        r"Software\Classes\MVBoard.Document\shell": None,
+        r"Software\Classes\MVBoard.Document\shell\open": None,
+        r"Software\Classes\MVBoard.Document\shell\open\command": "",
+        r"Software\Classes\.mvboard": "",
+        r"Software\Classes\.mvboard\OpenWithProgids": "MVBoard.Document",
+    }
+
+    def snapshot(self):
+        import winreg
+        shortcut = _shortcut_path()
+        before = {"shortcut": base64.b64encode(core().read(shortcut)).decode() if shortcut.exists() else None,
+                  "values": {}, "absent": []}
+        for path, name in self.keys.items():
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+                    if name is not None:
+                        try:
+                            value, kind = winreg.QueryValueEx(key, name)
+                        except FileNotFoundError:
+                            continue
+                        if isinstance(value, bytes):
+                            value = {"bytes": base64.b64encode(value).decode()}
+                        before["values"][path] = [kind, value]
+            except FileNotFoundError:
+                before["absent"].append(path)
+        return before
+
+    def restore(self, before):
+        import winreg
+        shortcut = _shortcut_path()
+        if before["shortcut"] is None:
+            shortcut.unlink(missing_ok=True)
+        else:
+            shortcut.write_bytes(base64.b64decode(before["shortcut"], validate=True))
+        for path, name in reversed(self.keys.items()):
+            saved = before["values"].get(path)
+            if saved is not None:
+                kind, value = saved
+                if isinstance(value, dict):
+                    value = base64.b64decode(value["bytes"], validate=True)
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, path) as key:
+                    winreg.SetValueEx(key, name, 0, kind, value)
+                continue
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+                    if name is not None:
+                        try:
+                            winreg.DeleteValue(key, name)
+                        except FileNotFoundError:
+                            pass
+                    empty = winreg.QueryInfoKey(key)[:2] == (0, 0)
+                if empty and path in before["absent"]:
+                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+            except FileNotFoundError:
+                pass
+
+
+integrate = _WindowsRegistration()
 
 
 def _installation_fingerprint(module, folder, local):

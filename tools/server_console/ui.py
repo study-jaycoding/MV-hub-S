@@ -2167,7 +2167,9 @@ class App:
             result["error"] = str(exc)
         except Exception:
             result["error"] = "MV Board 작업 결과를 확인하지 못했습니다. 목록을 다시 확인하세요"
-        self._put(("mvboard_result", session, result))
+        while not self.stop.is_set():
+            if self._put(("mvboard_result", session, result)):
+                break
 
     def _on_mvboard_result(self, session, result):
         self.mvboard_busy = False

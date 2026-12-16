@@ -24,6 +24,8 @@ from pathlib import Path
 from urllib.parse import quote
 from typing import Any
 
+from .path_safety import extended_path
+
 
 MEDIA_POOL_ROOT = "MV Hub"
 ASSET_MEDIA_POOL_ROOT = "MV Hub 어셋"
@@ -486,6 +488,18 @@ def _folder_name(value: str, fallback: str) -> str:
     return cleaned or fallback
 
 
+def validate_asset_bins(paths) -> None:
+    prefixes = {}
+    for path in paths:
+        parts = tuple(_folder_parts(path))
+        key = ()
+        for depth, part in enumerate(parts, 1):
+            key += (_folder_identity(_folder_name(part, "미분류")),)
+            original = parts[:depth]
+            if prefixes.setdefault(key, original) != original:
+                raise ValueError("asset_bin_collision: 서로 다른 어셋 폴더가 같은 Resolve 폴더 이름으로 변환됩니다")
+
+
 def _folder_parts(value: str) -> list[str]:
     return [
         part
@@ -583,8 +597,11 @@ def _select_project_bin(root: Any, manifest: dict[str, Any]) -> tuple[Any, str, 
 
 def _find_subfolder(parent: Any, name: str) -> Any | None:
     wanted = _folder_identity(name)
-    for folder in parent.GetSubFolderList() or []:
-        if _folder_identity(str(folder.GetName() or "")) == wanted:
+    for folder in _strict_list(parent.GetSubFolderList):
+        actual = _name(folder)
+        if not actual:
+            raise _Unknown("Resolve Bin 이름을 읽지 못했습니다")
+        if _folder_identity(actual) == wanted:
             return folder
     return None
 
@@ -603,7 +620,7 @@ def _folder_path_from_root(root: Any, target: Any) -> tuple[str, ...] | None:
             folder_id = ""
         if folder is target or (target_id and folder_id == target_id):
             return path
-        for child in folder.GetSubFolderList() or []:
+        for child in _strict_list(folder.GetSubFolderList):
             found = visit(child, (*path, str(child.GetName() or "")))
             if found is not None:
                 return found
@@ -630,15 +647,16 @@ def _subfolder(parent: Any, name: str, media_pool: Any, guard: Any = None, *, cl
     created = media_pool.AddSubFolder(parent, name)
     if not created:
         raise ResolveBridgeError(f"Resolve Media Pool 폴더를 만들 수 없습니다: {name}")
-    if _folder_identity(str(created.GetName() or "")) != _folder_identity(name):
+    actual = _name(created)
+    if not actual:
+        raise _Unknown("새 Resolve Bin 이름을 읽지 못했습니다")
+    if _folder_identity(actual) != _folder_identity(name):
         if not cleanup_duplicate:
             raise ResolveBridgeError(f"Resolve가 중복 폴더를 만들었습니다: {created.GetName()}")
         # 스캔 직후 다른 요청이 같은 Bin을 만든 경합이면 Resolve가 `name copy`를
         # 반환할 수 있다. 방금 만든 빈 복제본만 치우고 먼저 생긴 정상 Bin을 쓴다.
         winner = _find_subfolder(parent, name)
-        is_empty = not (created.GetSubFolderList() or []) and not (
-            created.GetClipList() or []
-        )
+        is_empty = not _strict_list(created.GetSubFolderList) and not _strict_list(created.GetClipList)
         delete_folders = getattr(media_pool, "DeleteFolders", None)
         if guard:
             guard()
@@ -655,11 +673,13 @@ def _subfolder(parent: Any, name: str, media_pool: Any, guard: Any = None, *, cl
     return created
 
 
-def _destination_folder(media_pool: Any, root: Any, parts: list[str], guard: Any = None, *, cleanup_duplicate: bool = True) -> Any:
+def _destination_folder(media_pool: Any, root: Any, parts: list[str], guard: Any = None, *, cleanup_duplicate: bool = True, actual=None) -> Any:
     folder = root
     for raw_part in parts:
         part = _folder_name(raw_part, "미분류")
         folder = _subfolder(folder, part, media_pool, guard, cleanup_duplicate=cleanup_duplicate)
+        if actual is not None:
+            actual.append(_name(folder))
     return folder
 
 
@@ -727,7 +747,7 @@ def _clip_file_path(clip: Any) -> str:
 def _clips_by_path(folder: Any) -> dict[str, Any]:
     """Bin 클립을 정규 원본 경로로 찾는다. 같은 원본의 중복 클립은 첫 항목을 쓴다."""
     result: dict[str, Any] = {}
-    for clip in folder.GetClipList() or []:
+    for clip in _strict_list(folder.GetClipList):
         normalized = _normal_path(_clip_file_path(clip))
         if not normalized:
             continue
@@ -997,8 +1017,10 @@ def _scan_actual_tree(
     parent_id = _path_identity(path)
     seen: set[str] = set()
     child_rows: list[tuple[str, str]] = []
-    for child in folder.GetSubFolderList() or []:
-        name = str(child.GetName() or "")
+    for child in _strict_list(folder.GetSubFolderList):
+        name = _name(child)
+        if not name:
+            raise _Unknown("Resolve Bin 이름을 확인할 수 없습니다")
         identity = _folder_identity(name)
         if identity in seen:
             raise ResolveBridgeError(f"Resolve에 같은 이름의 Bin이 중복되어 있습니다: {name}")
@@ -1049,9 +1071,9 @@ def _delete_empty_children(media_pool: Any, parent: Any, guard: Any) -> None:
     delete_folders = getattr(media_pool, "DeleteFolders", None)
     if not callable(delete_folders):
         raise ResolveBridgeError("현재 Resolve가 빈 Bin 삭제를 지원하지 않습니다")
-    for child in list(parent.GetSubFolderList() or []):
+    for child in _strict_list(parent.GetSubFolderList):
         _delete_empty_children(media_pool, child, guard)
-        if (child.GetClipList() or []) or (child.GetSubFolderList() or []):
+        if _strict_list(child.GetClipList) or _strict_list(child.GetSubFolderList):
             raise ResolveBridgeError(f"비어 있지 않은 Bin은 정리하지 않습니다: {child.GetName()}")
         guard()  # 지우기 하나마다 — 바뀐 프로젝트에서 이어 지우지 않는다
         if not delete_folders([child]):
@@ -1146,15 +1168,18 @@ def _uid(item: Any) -> str:
     return value
 
 
+class _UnreadableList(_Unknown):
+    pass
+
+
 def _strict_list(read: Any) -> list[Any]:
-    # shortcut: 빈 Bin 에서 Resolve 가 [] 가 아니라 None 을 주면 빠른 길은 늘 자격 없음이 된다 — 실기기 시험 항목
     try:
         value = read()
-    except Exception as exc:  # noqa: BLE001
-        raise _Unknown("Resolve 조회가 실패했습니다") from exc
-    if value is None:
-        raise _Unknown("Resolve 조회가 빈 응답을 돌려줬습니다")
-    return list(value)
+        if not isinstance(value, (list, tuple)):
+            raise TypeError("목록 응답이 아닙니다")
+        return list(value)
+    except Exception as exc:
+        raise _UnreadableList("Resolve 목록을 확인할 수 없습니다") from exc
 
 
 def _name(item: Any) -> str:
@@ -1521,6 +1546,8 @@ def _sort_by_moving_bins(
             "created": [],
             "stage": "planned",
         }
+    except _UnreadableList:
+        raise
     except _Unknown:
         return False
     actual_ids = {identity for _uid_, identity, _folder in children}
@@ -1575,6 +1602,8 @@ def _sort_by_moving_bins(
     stage("staging_created")
     try:  # 첫 이동 전 미디어 풀의 모든 빈 ID — guard 앞(훑는 동안 확인이 낡지 않게). 못 읽거나 상한을 넘으면 사본 치우기만 끈다.
         before: set[str] | None = _folder_ids(root, time.monotonic() + _FOLDER_IDS_BUDGET)
+    except _UnreadableList as exc:
+        raise stop(str(exc)) from exc
     except Exception:  # noqa: BLE001 - 평소 길은 그대로 간다
         before = None
     try:
@@ -1613,6 +1642,8 @@ def _sort_by_moving_bins(
         _refresh_folders(media_pool)
         if not _root_as_before(root, record):
             raise _MoveFailed("Resolve 정렬용 임시 Bin 이 남았습니다")
+    except _UnreadableList as exc:
+        raise stop(str(exc)) from exc
     except _RebuildRecoveryNeeded:
         raise  # 기록 갱신 실패 — 되돌리지 않고 멈춘다
     except _ProjectChanged as changed:
@@ -1666,6 +1697,7 @@ def _reconcile_folder_tree_visible(
     *,
     resolve: Any = None,
     project_label: str = "",
+    recovery: dict[str, str],
 ) -> tuple[bool, str]:
     """클립을 보존하며 MV Hub Bin을 카탈로그 순서로 맞춘다 — 시험을 통과한 판이면 먼저 빠른 길(위 MoveFolders), 아니면 아래 다시 짓기.
     guard() = 지금 열린 프로젝트가 시작한 그 프로젝트가 아니면 예외(_assert_still_current) — 저장 직전과, Bin 만들기·클립
@@ -1714,6 +1746,7 @@ def _reconcile_folder_tree_visible(
     )
     _journal("rebuild_backup_started", side_effects_started=True)
     backup_path = _export_rebuild_backup(manifest, project_manager, project, guard)
+    recovery["folder_order_backup"] = backup_path
     _journal("rebuild_backup_complete", drp_path=backup_path)
     guard()  # 백업을 내보내는 동안(프로젝트가 크면 길다) 바뀌었으면 옮기기를 시작하지 않는다
     if fast:
@@ -1764,18 +1797,20 @@ def _reconcile_folder_tree_visible(
     for identity, desired_path in desired_nodes.items():
         if not identity or identity not in actual_nodes:
             continue
-        clips = list(actual_nodes[identity][1].GetClipList() or [])
+        clips = _strict_list(actual_nodes[identity][1].GetClipList)
         if clips:
             snapshots[desired_path] = (clips, Counter(map(_clip_identity, clips)))
 
     staging_name = f"__MVHUB_REBUILD_{uuid.uuid4().hex}__"
     if is_asset:
         guard()
-    staging = media_pool.AddSubFolder(root, staging_name)
-    if not staging or _folder_identity(str(staging.GetName() or "")) != _folder_identity(
-        staging_name
-    ):
-        raise ResolveBridgeError(
+    recovery["rebuild_staging_bin"] = staging_name
+    try:
+        staging = media_pool.AddSubFolder(root, staging_name)
+    except Exception as exc:
+        raise _Unknown("정렬용 임시 Bin 생성 결과를 확인할 수 없습니다") from exc
+    if not staging or _folder_identity(_name(staging)) != _folder_identity(staging_name):
+        raise _Unknown(
             f"Resolve 정렬용 임시 Bin을 만들지 못했습니다. 백업: {backup_path}"
         )
     # ★staging Bin 이름을 '만든 직후·클립을 옮기기 전에' 기록한다. 여기서 죽으면 고아 Bin 이
@@ -1791,30 +1826,33 @@ def _reconcile_folder_tree_visible(
             if clips and not move_clips(clips, staged_nodes[path]):
                 raise ResolveBridgeError(f"클립을 정렬용 공간으로 옮기지 못했습니다: {'/'.join(path)}")
         for identity, (_path, folder) in actual_nodes.items():
-            if identity and (folder.GetClipList() or []):
+            if identity and _strict_list(folder.GetClipList):
                 raise ResolveBridgeError(f"기존 Bin에 클립이 남아 있습니다: {folder.GetName()}")
 
         _journal("rebuild_to_final", staging_bin=staging_name)
         _delete_empty_children(media_pool, managed_root, guard)
         final_nodes = _create_tree(media_pool, managed_root, desired_paths, guard, guard_after_lookup=is_asset)
         for path, (_clips, expected) in snapshots.items():
-            staged_clips = list(staged_nodes[path].GetClipList() or [])
+            staged_clips = _strict_list(staged_nodes[path].GetClipList)
             if staged_clips:
                 guard()
             if staged_clips and not move_clips(staged_clips, final_nodes[path]):
                 raise ResolveBridgeError(f"클립을 정렬된 Bin으로 되돌리지 못했습니다: {'/'.join(path)}")
-            actual = Counter(map(_clip_identity, final_nodes[path].GetClipList() or []))
+            actual = Counter(map(_clip_identity, _strict_list(final_nodes[path].GetClipList)))
             if actual != expected:
                 raise ResolveBridgeError(f"정렬 후 클립 검증이 일치하지 않습니다: {'/'.join(path)}")
 
         _journal("rebuild_verified", staging_bin=staging_name)
         _delete_empty_children(media_pool, staging, guard)
+        if _strict_list(staging.GetClipList) or _strict_list(staging.GetSubFolderList):
+            raise _Unknown("임시 Bin이 비어 있지 않습니다")
         guard()
         if not media_pool.DeleteFolders([staging]):
             raise ResolveBridgeError("Resolve 정렬용 임시 Bin을 정리하지 못했습니다")
         _refresh_folders(media_pool)
         # 임시 Bin 이 사라졌으므로 고아 Bin 격리 대상이 아니다 — 이름을 지운다.
         _journal("rebuild_staging_deleted", staging_bin="")
+        recovery.pop("rebuild_staging_bin", None)
 
         _actual_nodes, final_children = _scan_actual_tree(managed_root)
         for parent_id, desired_rows in desired_children.items():
@@ -1823,6 +1861,8 @@ def _reconcile_folder_tree_visible(
             ]:
                 raise ResolveBridgeError("Resolve 화면의 최종 Bin 순서가 일치하지 않습니다")
         return True, backup_path
+    except _Unknown:
+        raise
     except Exception as exc:
         recovery_errors: list[str] = []
         changed = exc if isinstance(exc, _ProjectChanged) else None
@@ -1833,7 +1873,7 @@ def _reconcile_folder_tree_visible(
             if staging:
                 staged_actual, _children = _scan_actual_tree(staging)
                 for _identity, (path, folder) in staged_actual.items():
-                    if path and (clips := list(folder.GetClipList() or [])):
+                    if path and (clips := _strict_list(folder.GetClipList)):
                         remaining[path] = clips
             if remaining:
                 recovery_nodes = _create_tree(media_pool, managed_root, set(remaining), guard, guard_after_lookup=is_asset)
@@ -1843,6 +1883,8 @@ def _reconcile_folder_tree_visible(
                         recovery_errors.append(f"클립 복구 실패: {'/'.join(path)}")
             if staging and not recovery_errors:
                 _delete_empty_children(media_pool, staging, guard)
+                if _strict_list(staging.GetClipList) or _strict_list(staging.GetSubFolderList):
+                    raise _Unknown("임시 Bin이 비어 있지 않습니다")
                 guard()
                 if not media_pool.DeleteFolders([staging]):
                     recovery_errors.append("임시 Bin 정리 실패")
@@ -1853,6 +1895,8 @@ def _reconcile_folder_tree_visible(
             project_manager.SaveProject()
         except _ProjectChanged as gone:  # 되돌리기 전이나 되돌리는 사이에 바뀌었다 — 여기서 손을 뗀다
             changed = gone
+        except _Unknown:
+            raise
         except Exception as recovery_exc:  # noqa: BLE001 - 복구 결과를 원인과 함께 보고한다.
             recovery_errors.append(str(recovery_exc))
         if changed is not None:
@@ -1887,18 +1931,17 @@ def _reconcile_folder_tree(
     project_label: str = "",
 ) -> tuple[bool, str]:
     """카탈로그 구조를 현재 Resolve Media Pool에 적용한다."""
-    return _reconcile_folder_tree_visible(
-        manifest,
-        project_manager,
-        project,
-        media_pool,
-        root,
-        managed_root,
-        desired_paths,
-        guard,
-        resolve=resolve,
-        project_label=project_label,
-    )
+    recovery = {}
+    try:
+        return _reconcile_folder_tree_visible(
+            manifest, project_manager, project, media_pool, root, managed_root,
+            desired_paths, guard, resolve=resolve, project_label=project_label, recovery=recovery,
+        )
+    except _Unknown as exc:
+        raise _RebuildRecoveryNeeded(
+            f"Resolve 폴더를 확인하지 못해 반입을 중단했습니다. {exc}",
+            code="rebuild_recovery_needed", leftover=recovery,
+        ) from exc
 
 
 def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str, Any]:
@@ -1935,6 +1978,11 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
     )
     hub_name = _media_pool_root(manifest)
     asset_guard = guard if hub_name == ASSET_MEDIA_POOL_ROOT else None
+    if asset_guard:
+        try:
+            validate_asset_bins(str(item.get("folder_path") or "") for item in manifest.get("items") or [])
+        except ValueError as exc:
+            raise ResolveBridgeError(str(exc), code="asset_bin_collision") from exc
     managed_root, project_label, warnings = _select_project_bin(root, manifest)
     managed_path = (hub_name, project_label)
     # 사전 보류는 finally의 SetCurrentFolder도 실행하지 않는다.
@@ -1978,7 +2026,7 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
             try:
                 # stat 1회로 파일 여부·크기를 함께 판정(R5 bridge-2). is_file 과 같은
                 # symlink 추종 의미(Path.stat 기본), OSError 는 종전처럼 건너뜀.
-                stat_result = source.stat()
+                stat_result = extended_path(source).stat()
                 if not stat_module.S_ISREG(stat_result.st_mode) or stat_result.st_size <= 0:
                     continue
             except OSError:
@@ -2013,14 +2061,20 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
             ordering_error_codes.append(getattr(exc, "code", None) or "unexpected_error")
 
         prepared_targets = {(): managed_root}
+        target_paths = {(): result["target_root"]}
+
+        def prepare(parts_key):
+            actual = [] if asset_guard else None
+            target = _destination_folder(media_pool, managed_root, list(parts_key), asset_guard, actual=actual)
+            target_paths[parts_key] = "/".join((result["target_root"], *(actual or parts_key)))
+            return target
+
         folder_errors: dict[tuple[str, ...], str] = {}
         for parts_key in sorted(folder_paths, key=_folder_path_sort_key):
             guard()  # 아래 try 는 그 경로의 항목만 실패시키고 이어 간다 — 프로젝트 확인은 그 밖에서(Bin 을 만드는 일이다)
             try:
-                prepared_targets[parts_key] = _destination_folder(
-                    media_pool, managed_root, list(parts_key), asset_guard
-                )
-            except _ProjectChanged:
+                prepared_targets[parts_key] = prepare(parts_key)
+            except (_ProjectChanged, _Unknown):
                 raise
             except Exception as exc:  # noqa: BLE001 - 해당 경로 항목만 실패 처리한다.
                 folder_errors[parts_key] = str(exc)
@@ -2045,7 +2099,7 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
             try:
                 source = Path(item["local_path"])
                 try:
-                    stat_result = source.stat()  # stat 1회(R5 bridge-2) — 2단계 재검증 자체는 유지
+                    stat_result = extended_path(source).stat()  # stat 1회(R5 bridge-2) — 2단계 재검증 자체는 유지
                 except OSError:
                     stat_result = None
                 if (
@@ -2061,13 +2115,9 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
                 if parts_key not in prepared_targets:
                     # 준비 검사와 실제 가져오기 사이에 파일 상태가 바뀐 경우에도
                     # 이전 동작처럼 해당 항목을 가져올 수 있게 한다.
-                    prepared_targets[parts_key] = _destination_folder(
-                        media_pool, managed_root, parts, asset_guard
-                    )
+                    prepared_targets[parts_key] = prepare(parts_key)
                 target = prepared_targets[parts_key]
-                item["media_pool_path"] = "/".join(
-                    [*managed_path, *parts]
-                )
+                item["media_pool_path"] = target_paths[parts_key]
                 normalized = _normal_path(str(source))
                 if parts_key not in existing_clips_by_folder:
                     existing_clips_by_folder[parts_key] = _clips_by_path(target)
@@ -2088,7 +2138,7 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
                     continue
                 queued.add(normalized)
                 import_batches.setdefault(parts_key, []).append((item, source, normalized))
-            except _ProjectChanged:
+            except (_ProjectChanged, _Unknown):
                 raise
             except Exception as exc:  # noqa: BLE001 - 항목별 실패를 격리한다.
                 item["status"] = "error"
@@ -3310,6 +3360,8 @@ def import_manifest_to_current_project(
         with _IMPORT_LOCK:
             _journal("connecting")
             return _import_manifest_locked(manifest, resolve or _connect_resolve())
+    except _Unknown as exc:
+        return _unavailable_import(str(exc), "api_unavailable")
     except ResolveBridgeError as exc:
         # ★ 먼저 잡아 code 를 보존한다(명세 §C). 종전엔 아래 일반 catch 가 삼켜
         # project_changed 같은 판정 근거가 API 까지 전달되지 않았다.

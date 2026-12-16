@@ -416,7 +416,8 @@ def test_http_retarget_rejects_direct_save_folders_without_changing_queue(storag
     assert dict(row(conn)) == before
 
 
-def test_http_retarget_and_remove_validate_target_and_return_versions(storage, monkeypatch):
+@pytest.mark.parametrize("team", [True, False])
+def test_http_retarget_and_remove_validate_target_and_return_versions(storage, monkeypatch, team):
     conn, base = storage
     register(conn, base, monkeypatch, approved=False)
     monkeypatch.setattr(api, '_local_owner', lambda request: 'user_a')
@@ -431,7 +432,19 @@ def test_http_retarget_and_remove_validate_target_and_return_versions(storage, m
                    'project':'Project', 'project_id':'p', 'dir':'selected'}
         assert client.post('/api/local-asset-sync/destinations/retarget', json={**payload, 'root_path':str(base/'assets')}).status_code == 422
         assert client.post('/api/local-asset-sync/destinations/retarget', json={**payload, 'dir':'../outside'}).status_code == 400
-        response = client.post('/api/local-asset-sync/destinations/retarget', json=payload)
+        endpoint = '/api/local-asset-sync/destinations/retarget'
+        if team:
+            conn.execute("UPDATE project SET workspace_scope='team',workspace_id='team-a' WHERE id='p'")
+            for params in ({}, {'workspace_id': 'team-b'}):
+                assert client.post(endpoint, params=params, json=payload).status_code == 409
+            endpoint += '?workspace_id=team-a'
+            with monkeypatch.context() as denied:
+                from app import deps
+                def forbid(*args, **kwargs):
+                    raise HTTPException(403)
+                denied.setattr(deps, 'require_project_role', forbid)
+                assert client.post(endpoint, json=payload).status_code == 403
+        response = client.post(endpoint, json=payload)
         assert response.status_code == 200, response.text
         result = response.json()['results'][0]
         assert result['result'] == 'retargeted' and result['state'] == 'held'
@@ -440,3 +453,39 @@ def test_http_retarget_and_remove_validate_target_and_return_versions(storage, m
             'items':[{'sync_id':item['sync_id'], 'revision':result['revision']}]})
         assert removed.status_code == 200 and removed.json()['results'][0]['result'] == 'removed'
         assert row(conn) is None
+
+
+@pytest.mark.parametrize('change', ['none', 'failure', 'revision', 'lease', 'root'])
+def test_approval_probes_once_per_registered_destination(storage, monkeypatch, change):
+    conn, base = storage
+    first = register(conn, base, monkeypatch, approved=False)['sync_id']
+    other = register(conn, base, monkeypatch, folder='other', approved=False)['sync_id']
+    ids = [first]
+    for _ in range(10):
+        duplicate = {**dict(row(conn, first)), 'sync_id': uuid.uuid4().hex, 'asset_content_id': 'sha256:'+uuid.uuid4().hex*2}
+        conn.execute('INSERT INTO asset_destination_outbox('+','.join(duplicate)+') VALUES('+','.join('?' for _ in duplicate)+')', tuple(duplicate.values()))
+        ids.append(duplicate['sync_id'])
+    probes = []
+    def probe(check):
+        probes.append(1)
+        if len(probes) == 1:
+            if change == 'failure':
+                raise admission.DestinationError('asset_root_unreachable', 503)
+            if change == 'revision':
+                conn.execute("UPDATE asset_destination_outbox SET last_error_code='changed' WHERE sync_id=?", (ids[-1],))
+            if change == 'lease':
+                conn.execute("UPDATE asset_destination_outbox SET lease_until=99999999999 WHERE sync_id=?", (ids[-1],))
+        check()
+        if change == 'root' and len(probes) == 2:
+            conn.execute("UPDATE project SET asset_root_path='changed' WHERE id='p'")
+    monkeypatch.setattr(admission, 'check_filesystem', probe)
+    results = operate(conn, 'approve', ids + [other])
+    assert len(probes) == 2
+    if change == 'failure':
+        assert all(item['code'] == 'asset_root_unreachable' for item in results[:-1])
+    elif change == 'root':
+        assert all(item['code'] == 'asset_destination_changed' for item in results)
+    elif change in ('lease', 'revision'):
+        assert results[-2]['code'] == 'asset_destination_revision_changed'  # 임대 만료 시각도 revision에 포함
+    else:
+        assert all(item['result'] == 'approved' for item in results)
