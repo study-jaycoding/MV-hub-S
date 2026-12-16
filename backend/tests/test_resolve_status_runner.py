@@ -100,7 +100,7 @@ class ResolveStatusRunnerTests(unittest.TestCase):
                 mock.patch.object(runner, "resolve_mutation_slot") as slot, \
                 mock.patch.object(runner.time, "perf_counter", side_effect=lambda: clock[0]), \
                 mock.patch.object(runner, "_resolve_is_closed", side_effect=lambda: elapsed(.2, False)), \
-                mock.patch.object(runner, "_select_interpreter", side_effect=lambda: elapsed(.3, (sys.executable, {}, ""))), \
+                mock.patch.object(runner, "_select_interpreter", side_effect=lambda **kw: elapsed(.3, (sys.executable, {}, ""))), \
                 mock.patch.object(runner, "_run_child", side_effect=lambda *_a, **_k: elapsed(.5, done)) as child, \
                 mock.patch.object(runner, "note_panel_timing") as note:
             slot.return_value.__enter__.return_value = True
