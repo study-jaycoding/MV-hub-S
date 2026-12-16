@@ -1082,10 +1082,12 @@ def fact_usage(
     반환:
       stats         {pid: gen_count·done_count·final_count·shared_count(PC 보고 is_shared 합)·real_credits·credits·
                      metric_count·credit_real_count·credit_est_count·credit_unknown_count·elapsed_total} — 미분류(None) 포함
-      models        {pid: [model·count·credits·final_count·elapsed_seconds]}
+      models        {pid: [model·count·credits·final_count·elapsed_seconds·shared_count·shared_credits·
+                     final_credits·output_type]}
       budget_models {pid: [model·count·credits·final_count]} — budget_periods={pid: day|week|month} 인 프로젝트만
-      folder_rows   [pid·folder_path·creator_uid·creator_name·model·count·final_count·credits·elapsed_seconds·
-                     created_start·created_end] — repo/manage.py 가 빈 시퀀스·표시이름과 합쳐 folders[] 로 조립
+      folder_rows   [pid·folder_path·creator_uid·creator_name·model·count·final_count·credits·shared_count·
+                     shared_credits·final_credits·output_type·elapsed_seconds·created_start·created_end]
+                     — repo/manage.py 가 빈 시퀀스·표시이름과 합쳐 folders[] 로 조립
       workers       [uid·name·gen_count·credits·elapsed_total]
     project_ids=None 이면 워크스페이스 전체(대시보드 — 이동 프로젝트·totals 판정에 전체가 필요), 목록이면
     그 프로젝트만(멤버용 project-summary — 허용된 것 밖은 SQL 에서부터 안 센다). viewer=(uid, email) 는
@@ -1113,6 +1115,14 @@ def fact_usage(
         f", SUM(CASE WHEN {cond} THEN is_final ELSE 0 END) AS {name}_final"
         for name, cond in _period_conditions(month_anchor_day).items()
         if name in wanted
+    )
+    # 대시보드 공유·최종 칸(2026-12-16) — 공유 수·공유/최종 크레딧과 개/장 단위용 결과물 종류.
+    # 종류는 모든 단계(여기·폴더 합치기·프런트 에피소드 합치기)에서 같은 규칙 = 빈 값을 뺀 MAX(Codex 설계 확인 2).
+    share_cols = (
+        "COALESCE(SUM(is_shared),0) AS shared_count, "
+        f"COALESCE(SUM(CASE WHEN is_shared THEN {_CREDIT} ELSE 0 END),0) AS shared_credits, "
+        f"COALESCE(SUM(CASE WHEN is_final THEN {_CREDIT} ELSE 0 END),0) AS final_credits, "
+        "MAX(NULLIF(output_type,'')) AS output_type, "
     )
     empty: dict[str, Any] = {
         "stats": {}, "models": {}, "budget_models": {}, "folder_rows": [], "workers": [],
@@ -1144,6 +1154,7 @@ def fact_usage(
         model_rows = conn.execute(
             f"SELECT project_id AS pid, {model_expr} AS model, COUNT(*) AS count, "
             f"COALESCE(SUM({_CREDIT}),0) AS credits, COALESCE(SUM(is_final),0) AS final_count, "
+            f"{share_cols}"
             f"COALESCE(SUM(elapsed_seconds),0) AS elapsed_seconds{period_cols} "
             f"FROM team_generation_fact {where} GROUP BY project_id, {model_expr} "
             f"ORDER BY credits DESC, count DESC, model COLLATE NOCASE",
@@ -1152,7 +1163,7 @@ def fact_usage(
         folder_rows = conn.execute(
             f"SELECT project_id AS pid, folder_path, creator_uid, MAX(creator_name) AS creator_name, "
             f"{model_expr} AS model, COUNT(*) AS count, COALESCE(SUM(is_final),0) AS final_count, "
-            f"COALESCE(SUM({_CREDIT}),0) AS credits, "
+            f"COALESCE(SUM({_CREDIT}),0) AS credits, {share_cols}"
             f"COALESCE(SUM(elapsed_seconds),0) AS elapsed_seconds, "
             f"MIN(datetime(created_at,'localtime')) AS created_start, "
             f"MAX(datetime(created_at,'localtime')) AS created_end "
@@ -1184,6 +1195,10 @@ def fact_usage(
                 "credits": r["credits"] or 0,
                 "final_count": r["final_count"] or 0,
                 "elapsed_seconds": r["elapsed_seconds"] or 0,
+                "shared_count": r["shared_count"] or 0,
+                "shared_credits": r["shared_credits"] or 0,
+                "final_credits": r["final_credits"] or 0,
+                "output_type": r["output_type"],
             }
         )
         period = periods.get(pid)

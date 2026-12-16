@@ -67,6 +67,30 @@ describe("project usage hierarchy", () => {
     ]);
   });
 
+  it("공유·최종 값을 에피소드·모델·멤버로 합치고, 옛 서버(값 없음)는 0 이 아니라 없음으로 둔다(2026-12-16)", () => {
+    const shared = (path: string, sharedCount: number, sharedCredits: number, finalCredits: number, outputType: string | null) => {
+      const row = folder(path, 4, 1, 10, 0, "2026-08-01", "2026-08-01");
+      return {
+        ...row,
+        shared_count: sharedCount,
+        shared_credits: sharedCredits,
+        final_credits: finalCredits,
+        models: row.models.map((model) => ({ ...model, shared_count: sharedCount, shared_credits: sharedCredits, final_credits: finalCredits, output_type: outputType })),
+        members: row.members.map((member) => ({ ...member, shared_count: sharedCount })),
+      };
+    };
+    const [episode] = buildProjectUsageHierarchy([shared("ep001/c0010", 2, 5, 3, null), shared("ep001/c0020", 1, 4, 0, "image")]);
+    expect(episode).toMatchObject({ shared_count: 3, shared_credits: 9, final_credits: 3 });
+    // 종류 = 빈 값을 뺀 MAX(서버와 같은 규칙) — 빈 값 폴더가 먼저 와도 image 가 남는다
+    expect(episode.models).toEqual([expect.objectContaining({ shared_count: 3, shared_credits: 9, final_credits: 3, output_type: "image" })]);
+    expect(episode.members.map((member) => [member.name, member.shared_count])).toEqual([["리버", 1], ["제이", 2]]);
+
+    const [old] = buildProjectUsageHierarchy([folder("ep001/c0010", 4, 1, 10, 0, "2026-08-01", "2026-08-01")]);
+    expect([old.shared_count, old.shared_credits, old.final_credits]).toEqual([undefined, undefined, undefined]);
+    expect(old.models[0].shared_count).toBeUndefined();
+    expect(old.members[0].shared_count).toBeUndefined();
+  });
+
   it("에피소드 바로 아래 생성물도 직접 생성 시퀀스로 보존한다", () => {
     const result = buildProjectUsageHierarchy([
       folder("ep003", 2, 1, 4, 30, "2026-08-07", "2026-08-07"),

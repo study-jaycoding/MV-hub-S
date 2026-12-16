@@ -13,7 +13,8 @@ const mocks = vi.hoisted(() => ({ summary: vi.fn(), projectSummary: vi.fn(), all
 vi.mock("../src/lib/manageApi", () => ({ manageApi: { summary: mocks.summary, projectSummary: mocks.projectSummary } }));
 vi.mock("../src/lib/projectApi", () => ({ projectApi: { allProjectMembers: mocks.allProjectMembers, visibleProjectMembers: mocks.visibleProjectMembers } }));
 vi.mock("../src/components/manage/WorkspaceUsageDashboard", () => ({
-  HoverMetric: () => null,
+  HoverMetric: ({ value }: { value: number }) => <span>{Number(value.toFixed(1))}</span>, // 숫자만 — 정보 창은 usageHoverTooltip 시험
+  HoverDetail: ({ children, detail }: { children: React.ReactNode; detail: React.ReactNode }) => <span>{children}<span data-hover-detail>{detail}</span></span>,
   WorkspaceUsageDashboard: ({ tableSlot, onToggleConsole, onToggleDetail }: { tableSlot?: React.ReactNode; onToggleConsole?: () => void; onToggleDetail?: () => void }) => (
     <div><button type="button" data-console onClick={onToggleConsole} /><button type="button" data-detail onClick={onToggleDetail} />{tableSlot}</div>
   ),
@@ -109,6 +110,74 @@ it("에피소드·시퀀스 검색 — Enter 로 알약을 쌓고, 알약이 모
   await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="검색어 c0010 빼기"]')!.click(); });
   expect(pills()).toEqual([]);
   expect(rows()).toEqual(["e001", "c0010", "e020", "c0010", "c0030"]);
+});
+
+it("안 C 표 — 묶음 머리글 · 멤버 알약 둘 + '+N' · 번갈아 회색 줄 · 옛 서버의 공유 칸과 길이 칸은 '—'(Jay 2026-12-16)", async () => {
+  const member = (uid: string, name: string) => ({ uid, name, count: 1, final_count: 0, credits: 1, shared_count: 1 });
+  const fresh = {
+    folder_path: "e001/c0010", count: 3, final_count: 1, credits: 3, elapsed_seconds: 90, created_start: "2026-08-01", created_end: "2026-08-02",
+    shared_count: 3, shared_credits: 3, final_credits: 1,
+    models: [{ model: "seedance", count: 3, credits: 3, final_count: 1, elapsed_seconds: 0, shared_count: 3, shared_credits: 3, final_credits: 1, output_type: "video" }],
+    members: [member("u1", "제이"), member("u2", "리버"), member("u3", "개미")],
+  };
+  const old = { // 옛 서버 — 공유 값이 아예 없다
+    folder_path: "e001/c0020", count: 1, final_count: 0, credits: 1, elapsed_seconds: 0, created_start: null, created_end: null,
+    models: [{ model: "seedance", count: 1, credits: 1, final_count: 0, elapsed_seconds: 0 }],
+    members: [{ uid: "u1", name: "제이", count: 1, final_count: 0, credits: 1 }],
+  };
+  const empty = { // 옛 서버의 빈 시퀀스 — 생성 0 이면 공유도 확정 0(프로젝트 줄과 같은 규칙)
+    folder_path: "e001/c0030", count: 0, final_count: 0, credits: 0, elapsed_seconds: 0, created_start: null, created_end: null, models: [], members: [],
+  };
+  mocks.summary.mockResolvedValue({ projects: [
+    { pid: "p1", name: "뻘뻘뻘", gen_count: 3, final_count: 1, credits: 3, models: fresh.models, folders: [fresh, old, empty] },
+    { pid: "p2", name: "옛것", gen_count: 2, final_count: 0, credits: 2, models: [], folders: [] }, // 생성은 있는데 모델 줄이 없다
+    { pid: "p3", name: "빈것", gen_count: 0, final_count: 0, credits: 0, models: [], folders: [] }, // 생성 0 = 공유도 확정 0(옛 서버여도)
+  ] });
+  await render("a");
+  await click("[data-detail]");
+
+  const groups = (table: string) => [...host.querySelectorAll(`${table} thead th.dash-group`)].map((th) => th.textContent);
+  expect(groups(".dash-summary")).toEqual(["크레딧(사용)", "개수", "YIELD", "시간"]);
+  expect(groups(".dash-sequence-table")).toEqual(["개수", "YIELD", "크레딧(사용)", "시간"]);
+  expect(host.querySelector(".dash-summary colgroup")!.children.length).toBe(15);
+  expect(host.querySelector(".dash-sequence-table colgroup")!.children.length).toBe(14);
+
+  const sequences = [...host.querySelectorAll<HTMLTableRowElement>("tr.dash-sequence-usage-row")];
+  expect([...sequences[0].querySelectorAll(".dash-member-pill")].map((pill) => pill.textContent)).toEqual(["제이", "리버", "+1"]);
+  expect(sequences.map((row) => row.classList.contains("dash-zebra"))).toEqual([false, true, false]); // 폴더 아래 첫 줄은 어둡게
+  const cells = (row: Element) => [...row.children].map((td) => td.textContent); // 바로 아래 칸만(멤버 정보 창 표의 칸 제외)
+  // 0 이름 · 1 멤버 · 2~4 개수 · 5~6 YIELD(%) · 7~9 크레딧 · 10~12 시간 · 13 기간
+  // 생성·공유 길이는 2단계 전까지 '—', 렌더 = 지금 '생성시간'
+  expect(cells(sequences[0]).slice(2, 13)).toEqual(["3", "3", "1", "100", "33.3", "3", "3", "1", "—", "—", "1m30s"]);
+  expect(cells(sequences[1]).slice(2, 13)).toEqual(["1", "—", "0", "—", "0", "1", "—", "—", "—", "—", "—"]);
+  expect(cells(sequences[2]).slice(2, 13)).toEqual(["0", "0", "0", "0", "0", "0", "0", "0", "—", "—", "—"]);
+
+  // 멤버 정보 창 — 끝에 합계 줄(한 명이어도), 옛 서버면 공유 '—'
+  const memberRows = (row: Element) => [...row.querySelectorAll(".dash-member-table tbody tr")].map((tr) => cells(tr).join(" "));
+  expect(memberRows(sequences[0])).toEqual(["제이 1 1 0 1", "리버 1 1 0 1", "개미 1 1 0 1", "합계 3 3 0 3"]);
+  expect(memberRows(sequences[1])).toEqual(["제이 1 — 0 1", "합계 1 — 0 1"]);
+
+  const projects = [...host.querySelectorAll<HTMLTableRowElement>(".dash-summary tbody tr.dash-row")];
+  // 0 프로젝트 · 1 상태 · 2 멤버 · 3 한도 · 4~6 크레딧 · 7~9 개수 · 10~11 YIELD(%) · 12~14 시간
+  expect(cells(projects[0]).slice(4, 12)).toEqual(["3", "3", "1", "3", "3", "1", "100", "33.3"]); // 공유 = 모델 줄 합
+  expect(cells(projects[1]).slice(4, 12)).toEqual(["2", "—", "—", "2", "—", "0", "—", "0"]);
+  expect(cells(projects[2]).slice(4, 12)).toEqual(["0", "0", "0", "0", "0", "0", "0", "0"]);
+});
+
+it("멤버 정보 창 — 12명이 넘으면 앞 11명 + '외 N명' 한 줄 + 합계(정보 창 안은 스크롤할 수 없다 — Codex 리뷰 3)", async () => {
+  const members = Array.from({ length: 14 }, (_, i) => ({ uid: `u${i}`, name: `m${i}`, count: 1, final_count: 0, credits: 2, shared_count: 1 }));
+  const row = {
+    folder_path: "e001/c0010", count: 14, final_count: 0, credits: 28, elapsed_seconds: 0, created_start: null, created_end: null,
+    shared_count: 14, shared_credits: 0, final_credits: 0, models: [], members,
+  };
+  mocks.summary.mockResolvedValue({ projects: [{ pid: "p1", name: "뻘뻘뻘", gen_count: 14, final_count: 0, credits: 28, models: [], folders: [row] }] });
+  await render("a");
+  await click("[data-detail]");
+  const sequence = host.querySelector("tr.dash-sequence-usage-row")!;
+  expect(sequence.querySelector(".usage-tooltip-title")!.textContent).toBe("멤버별 생성 · 14명");
+  const names = [...sequence.querySelectorAll(".dash-member-table tbody tr")].map((tr) => tr.querySelector("td")!.textContent);
+  expect(names).toEqual([...Array.from({ length: 11 }, (_, i) => `m${i}`), "외 3명", "합계"]);
+  expect([...sequence.querySelectorAll(".dash-member-table tbody tr")].slice(-2).map((tr) => tr.textContent)).toEqual(["외 3명3306", "합계1414028"]);
 });
 
 it("L3-4 상세 판이 닫혀 있으면 요약을 읽지 않고, 열면 읽고 그 안에서 로딩을 보인다", async () => {

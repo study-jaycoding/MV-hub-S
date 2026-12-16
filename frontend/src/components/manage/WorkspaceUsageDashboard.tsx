@@ -42,10 +42,23 @@ import { UsagePeriodPicker } from "./UsagePeriodPicker";
 import { CreditPoolSection } from "./CreditPoolSection";
 
 type Metric = "credits" | "count";
-type TooltipMetric = Metric | "both" | "final" | "yield";
+type TooltipMetric = Metric | "both" | "final" | "yield" | "shared" | "share_yield" | "shared_credits" | "final_credits";
 type ModelTooltipRow = Pick<TeamModelRow, "model" | "count" | "credits"> & {
   final_count?: number;
+  shared_count?: number;
+  shared_credits?: number;
+  final_credits?: number;
+  output_type?: string | null;
 };
+
+// 영상·소리는 '개', 그림은 '장'(대시보드 정보 창 — Jay 2026-12-16)
+function unit(row: ModelTooltipRow): string {
+  return row.output_type === "image" ? "장" : "개";
+}
+
+function percent(part: number | undefined, total: number): string {
+  return total ? (((part || 0) / total) * 100).toFixed(1) : "0.0";
+}
 
 function n(value: number): string {
   return Math.round(value || 0).toLocaleString();
@@ -73,18 +86,17 @@ function shortName(value: string | null | undefined, fallback: string): string {
   return (value || "").trim() || fallback;
 }
 
-function ModelTooltip({
+// 마우스를 올린 칸 위(자리가 없으면 아래)에 띄우는 정보 창 틀 — 모델별·멤버별 정보 창이 같이 쓴다.
+function TooltipPortal({
   id,
-  rows,
-  metric,
   triggerRect,
-  title,
+  layoutKey = 0,
+  children,
 }: {
   id: string;
-  rows: ModelTooltipRow[];
-  metric: TooltipMetric;
   triggerRect: DOMRect;
-  title?: string;
+  layoutKey?: number; // 열린 채 내용 줄 수가 바뀌면 위치를 다시 잰다
+  children: ReactNode;
 }) {
   const tooltipRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: 0, top: 0, ready: false });
@@ -103,7 +115,7 @@ function ModelTooltip({
       ? above
       : Math.min(triggerRect.bottom + margin, window.innerHeight - bounds.height - margin);
     setPosition({ left, top: Math.max(margin, top), ready: true });
-  }, [rows.length, triggerRect]);
+  }, [layoutKey, triggerRect]);
 
   if (typeof document === "undefined") return null;
   return createPortal(
@@ -114,25 +126,78 @@ function ModelTooltip({
       role="tooltip"
       style={{ left: position.left, top: position.top, visibility: position.ready ? "visible" : "hidden" }}
     >
+      {children}
+    </div>,
+    document.body,
+  );
+}
+
+function modelTooltipValue(row: ModelTooltipRow, metric: TooltipMetric): string {
+  switch (metric) {
+    case "both": return `${n(row.count)}${unit(row)} · ${credits(row.credits)} 크레딧`;
+    case "credits": return `${credits(row.credits)} 크레딧`;
+    case "shared_credits": return `${credits(row.shared_credits || 0)} 크레딧`;
+    case "final_credits": return `${credits(row.final_credits || 0)} 크레딧`;
+    case "final": return `${n(row.final_count || 0)}${unit(row)}`;
+    case "shared": return `${n(row.shared_count || 0)}${unit(row)}`;
+    case "yield": return `${n(row.final_count || 0)} / ${n(row.count)} · ${percent(row.final_count, row.count)}%`;
+    case "share_yield": return `${n(row.shared_count || 0)} / ${n(row.count)} · ${percent(row.shared_count, row.count)}%`;
+    default: return `${n(row.count)}${unit(row)}`;
+  }
+}
+
+function ModelTooltip({
+  id,
+  rows,
+  metric,
+  triggerRect,
+  title,
+}: {
+  id: string;
+  rows: ModelTooltipRow[];
+  metric: TooltipMetric;
+  triggerRect: DOMRect;
+  title?: string;
+}) {
+  return (
+    <TooltipPortal id={id} triggerRect={triggerRect} layoutKey={rows.length}>
       {title && <strong className="usage-tooltip-title">{title}</strong>}
       {rows.length ? rows.map((row) => (
         <span key={row.model}>
           <b>{modelLabel(row.model)}</b>
-          <em>
-            {metric === "both"
-              ? `${n(row.count)}개 · ${credits(row.credits)} 크레딧`
-              : metric === "credits"
-                ? `${credits(row.credits)} 크레딧`
-                : metric === "final"
-                  ? `${n(row.final_count || 0)}개`
-                  : metric === "yield"
-                    ? `${n(row.final_count || 0)} / ${n(row.count)} · ${row.count ? (((row.final_count || 0) / row.count) * 100).toFixed(1) : "0.0"}%`
-                    : `${n(row.count)}개`}
-          </em>
+          <em>{modelTooltipValue(row, metric)}</em>
         </span>
       )) : <span>모델 세부정보 없음</span>}
-    </div>,
-    document.body,
+    </TooltipPortal>
+  );
+}
+
+/** 글자·알약 같은 아무 내용에 마우스를 올리면 detail 정보 창을 띄운다(대시보드 멤버 칸). */
+export function HoverDetail({
+  children,
+  detail,
+  className = "",
+}: {
+  children: ReactNode;
+  detail: ReactNode;
+  className?: string;
+}) {
+  const tooltipId = useId();
+  const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
+  const showTooltip = (element: HTMLElement) => setTriggerRect(element.getBoundingClientRect());
+  return (
+    <span
+      className={className}
+      tabIndex={0}
+      aria-describedby={triggerRect ? tooltipId : undefined}
+      onMouseEnter={(event) => showTooltip(event.currentTarget)}
+      onMouseLeave={() => setTriggerRect(null)}
+      onFocus={(event) => showTooltip(event.currentTarget)}
+      onBlur={() => setTriggerRect(null)}
+    >
+      {children}
+      {triggerRect && <TooltipPortal id={tooltipId} triggerRect={triggerRect}>{detail}</TooltipPortal>}
+    </span>
   );
 }
 
@@ -152,9 +217,9 @@ export function HoverMetric({
   const tooltipId = useId();
   const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
   const showTooltip = (element: HTMLElement) => setTriggerRect(element.getBoundingClientRect());
-  const formattedValue = metric === "credits" || metric === "both"
+  const formattedValue = metric === "credits" || metric === "both" || metric === "shared_credits" || metric === "final_credits"
     ? credits(value)
-    : metric === "yield"
+    : metric === "yield" || metric === "share_yield"
       ? `${value.toFixed(1)}%`
       : n(value);
   const displayValue = `${formattedValue}${suffix}`;
