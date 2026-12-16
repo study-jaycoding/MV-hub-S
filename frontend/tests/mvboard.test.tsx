@@ -21,6 +21,8 @@ let calls: { url: string; body: unknown }[];
 let reads: string[];
 let failLaunch = false;
 beforeEach(() => {
+  vi.stubGlobal("navigator", { userAgent: "Windows NT 10.0" });
+  vi.stubGlobal("location", { hostname: "localhost" });
   calls = []; reads = []; failLaunch = false;
   status = { state: "not_installed", server: { version: "1.1.0", manifest_sha256: "a".repeat(64) }, local: null, running: false };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -373,6 +375,34 @@ it("Board 탭 — 새 판 설치가 실패하면 지금 판으로 열고 알린�
   await render(<ToastHost />); await click("보드");
   expect(calls).toEqual([{ url: "/api/mvboard/launch", body: {} }]);
   expect(host.querySelector(".toast")?.textContent).toContain("지금 판으로 열었습니다");
+});
+
+it.each(["localhost", "127.0.0.1", "[::1]"])("Windows 로컬 %s 에서만 상태 조회·감시", async hostname => {
+  vi.stubGlobal("location", { hostname });
+  const socket = { readyState: WebSocket.OPEN, send: vi.fn() } as unknown as WebSocket;
+  boardSocket.open(socket);
+  try {
+    await render(bar());
+    expect(reads).toHaveLength(1);
+    expect(socket.send).toHaveBeenCalledOnce();
+  } finally { boardSocket.close(socket); }
+});
+
+it.each([["hub.lan", "Windows"], ["localhost", "Linux"]])("%s %s 에서는 보드 조회·재예약·감시 없음", async (hostname, userAgent) => {
+  vi.useFakeTimers();
+  vi.stubGlobal("location", { hostname });
+  vi.stubGlobal("navigator", { userAgent });
+  const socket = { readyState: WebSocket.OPEN, send: vi.fn() } as unknown as WebSocket;
+  await render(bar());
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  boardSocket.open(socket);
+  try {
+    await refresh();
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(reads).toEqual([]);
+    expect(socket.send).not.toHaveBeenCalled();
+  } finally { boardSocket.close(socket); }
 });
 
 it("두 탭 표시가 하나의 조회를 공유하고 WS 알림은 즉시 반영한다", async () => {

@@ -27,6 +27,9 @@ function rememberIdentity(result: MvboardStatus, scope: string) {
   return result;
 }
 
+const isLocalWindows = () => typeof window !== "undefined" && /Windows/.test(navigator.userAgent)
+  && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+
 /** Register drop handlers immediately; identity preparation never runs in dragover. */
 export function useMvboardDropIdentity(): typeof readMvboardDropIdentity {
   useEffect(() => {
@@ -34,7 +37,7 @@ export function useMvboardDropIdentity(): typeof readMvboardDropIdentity {
     let retry: number | undefined;
     let retryScope = "";
     const prepare = () => {
-      if (!/Windows/.test(navigator.userAgent) || !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) return;
+      if (!isLocalWindows()) return;
       const scope = identityScope();
       if (retry !== undefined && retryScope === scope && !readMvboardDropIdentity()) return;
       window.clearTimeout(retry);
@@ -263,8 +266,9 @@ const idle = () => () => {};
 const getSnapshot = () => snapshot;
 export function useMvboardStatus(scope: "local" | "source" | "full" | null = "full", busy = false) {
   const key = identityScope();
-  const shared = useSyncExternalStore(scope === "local" ? subscribe : idle, getSnapshot);
-  useEffect(() => { if (scope === "local") accountChanged(); }, [scope, key]);
+  const local = scope === "local" && isLocalWindows();
+  const shared = useSyncExternalStore(local ? subscribe : idle, getSnapshot);
+  useEffect(() => { if (local) accountChanged(); }, [local, key]);
   const [result, setResult] = useState(empty);
   useEffect(() => { setResult(scope === "full" && scopeKey === key ? snapshot : empty); }, [scope, key]);
   useEffect(() => {
@@ -310,6 +314,6 @@ export function useMvboardStatus(scope: "local" | "source" | "full" | null = "fu
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [scope, busy, key]);
-  if (scope === "local") return scopeKey === key ? shared : empty;
+  if (scope === "local") return local && scopeKey === key ? shared : empty;
   return result;
 }

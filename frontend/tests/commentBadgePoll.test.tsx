@@ -9,11 +9,11 @@ import type { Generation } from "../src/types";
 
 const counts = vi.fn(), panel = vi.fn(), stats = vi.fn();
 let rows: Generation[], root: Root, host: HTMLDivElement, visible: boolean;
-type Props = { ready?: boolean; grid?: boolean; id?: string; scope?: string; covered?: string[] };
+type Props = { ready?: boolean; grid?: boolean; id?: string; scope?: string; covered?: string[]; replace?: boolean };
 const card = (id: string) => ({ id, shared: true, comment_count: 1, has_unread: false }) as Generation;
-function Probe({ ready = true, grid = true, id, scope, covered }: Props) {
+function Probe({ ready = true, grid = true, id, scope, covered, replace }: Props) {
   const [gens, setGens] = useState(rows);
-  useCommentBadgePoll({ generations: gens, setGens, teamReady: ready, scopeKey: scope,
+  useCommentBadgePoll({ generations: replace ? [...gens] : gens, setGens, teamReady: ready, scopeKey: scope,
     openCommentGenId: id, gridVisible: grid, onRefreshPanel: panel, onRefreshStats: stats,
     captureCoverage: covered ? () => async () => new Set(covered) : undefined });
   return <span>{gens[0]?.comment_count}</span>;
@@ -73,6 +73,30 @@ it("does not poll an invisible grid, still polls a panel and keeps old counts th
   expect(host.textContent).toBe("1");
   await pass(10000);
   expect(host.textContent).toBe("2");
+});
+
+it("limits list replacement retries to one per external change, including a signal during retry", async () => {
+  show();
+  let finish!: (value: unknown) => void;
+  counts.mockImplementation(() => new Promise(done => { finish = done; }));
+  const replace = async () => {
+    await act(async () => root.render(<Probe replace />));
+    await act(async () => finish(result(99)));
+  };
+  signal();
+  await pass(400); await replace();
+  await pass(400); await replace();
+  await pass(59999);
+  expect(counts).toHaveBeenCalledTimes(2);
+  expect(stats).toHaveBeenCalledTimes(1);
+  await pass(1); await replace();
+  signal(true); await pass(0); await replace();
+  await pass(400); signal(); await replace();
+  await pass(400); await replace();
+  await pass(400); await replace();
+  await pass(400);
+  expect(counts).toHaveBeenCalledTimes(7);
+  expect(host.textContent).toBe("1");
 });
 
 it("coalesces signals and asks again after changes during a request", async () => {

@@ -67,6 +67,47 @@ it("stops before chunk two on a server/epoch round trip", async () => {
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+it.each(["first", "shared", "revision"])("only cancels the %s stats waiter", async which => {
+  api.invalidateGenerationStats();
+  const controller = new AbortController();
+  let done!: (response: unknown) => void;
+  const fetch = vi.fn().mockImplementationOnce(() => new Promise(resolve => { done = resolve; }))
+    .mockResolvedValue({ ok: true, json: async () => ({ unread_count: 2 }) });
+  vi.stubGlobal("fetch", fetch);
+  const first = api.generationStats(which === "first" ? controller.signal : undefined).catch(e => e.name);
+  if (which === "revision") api.invalidateGenerationStats();
+  const second = api.generationStats(which === "first" ? undefined : controller.signal).catch(e => e.name);
+  controller.abort();
+  const cancelled = which === "first" ? first : second;
+  const early = await Promise.race([cancelled, new Promise(resolve => setTimeout(resolve, 0))]);
+  done({ ok: true, json: async () => ({ unread_count: 1 }) });
+  const other = await (which === "first" ? second : first);
+  await cancelled;
+  api.invalidateGenerationStats();
+  expect(early).toBe("AbortError");
+  expect(fetch.mock.calls[0][1].signal.aborted).toBe(false);
+  if (which !== "revision") expect(other.unread_count).toBe(1);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("a late failure on a previous connection cannot evict the new stats", async () => {
+  const { configureOperationContext } = await import("../src/app/operationContext");
+  const scope = (key: string) => configureOperationContext({ key, ready: true, serverOrigin: key, authority: "team" });
+  let fail!: (error: Error) => void;
+  const fetch = vi.fn().mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+    .mockResolvedValue({ ok: true, json: async () => ({ unread_count: 3 }) });
+  vi.stubGlobal("fetch", fetch);
+  scope("old");
+  const old = api.generationStats().catch(e => e.message);
+  scope("new");
+  expect((await api.generationStats()).unread_count).toBe(3);
+  fail(new Error("offline"));
+  expect(await old).toBe("offline");
+  expect((await api.generationStats()).unread_count).toBe(3);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  api.invalidateGenerationStats();
+});
+
 it("shares stats and queues a single read after a change during a request", async () => {
   let done!: (response: unknown) => void;
   const fetch = vi.fn().mockImplementationOnce(() => new Promise(resolve => { done = resolve; }))

@@ -4,6 +4,7 @@ import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppNavigation, type NavCanvas } from "../src/lib/useAppNavigation";
+import { bringCanvasForward, canvasWindowLive, findFloatingCanvas } from "../src/lib/popupWindows";
 import type { Filters, InfoTarget, PreviewTarget } from "../src/types";
 
 let host: HTMLDivElement;
@@ -45,6 +46,18 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   vi.restoreAllMocks();
+});
+
+it("다른 창의 열림 신호만 있으면 이 탭에서 앞으로 가져올 수 없다", async () => {
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    query: async () => ({ held: [{ name: "mvhub-canvas-window" }] }),
+    request: () => new Promise(() => {}),
+  } });
+  try {
+    await findFloatingCanvas();
+    expect(canvasWindowLive()).toBe(true);
+    expect(bringCanvasForward()).toBe(false);
+  } finally { Reflect.deleteProperty(navigator, "locks"); }
 });
 
 it("사람이 고른 이동만 한 칸 쌓고 그 밖은 지금 기록을 고쳐 적으며, 캔버스 보기가 아직 없는 기록 위로는 쌓지 않는다", () => {

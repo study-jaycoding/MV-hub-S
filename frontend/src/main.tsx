@@ -78,19 +78,17 @@ function renderStoreError(message: string) {
     "background:#1a1316;color:#cdd3dc;font:14px/1.7 'Malgun Gothic',system-ui,sans-serif";
   const title = document.createElement("b");
   title.style.cssText = "display:block;margin-bottom:8px;font-size:16px;color:#ff9b9b";
-  title.textContent = "캔버스 저장소를 열지 못했습니다";
+  title.textContent = t("캔버스 저장소를 열지 못했습니다");
   const body = document.createElement("p");
   body.style.cssText = "margin:0 0 14px";
-  body.textContent =
-    "작업물은 그대로 있습니다. 브라우저가 저장소를 막고 있거나(시크릿 창·사이트 데이터 차단) " +
-    "다른 창이 쓰고 있을 수 있습니다. 다른 창을 닫고 다시 시도하세요.";
+  body.textContent = t("작업물은 그대로 있습니다. 브라우저가 저장소를 막고 있거나(시크릿 창·사이트 데이터 차단) 다른 창이 쓰고 있을 수 있습니다. 다른 창을 닫고 다시 시도하세요.");
   const detail = document.createElement("p");
   detail.style.cssText = "margin:0 0 14px;font-size:12px;color:#8a93a2";
   detail.textContent = message;
   const buttonCss =
     "padding:7px 16px;border-radius:8px;font-weight:700;cursor:pointer;margin-right:8px;";
   const retry = document.createElement("button");
-  retry.textContent = "다시 시도";
+  retry.textContent = t("다시 시도");
   retry.style.cssText = buttonCss + "border:1px solid #3c4a2e;background:#2f3a24;color:#c4e84a";
   retry.onclick = () => window.location.reload();
   box.append(title, body, detail, retry);
@@ -99,7 +97,7 @@ function renderStoreError(message: string) {
   const raw = readLegacyScenesRaw();
   if (raw) {
     const rescue = document.createElement("button");
-    rescue.textContent = "옛 캔버스 자료 내려받기";
+    rescue.textContent = t("옛 캔버스 자료 내려받기");
     rescue.style.cssText = buttonCss + "border:1px solid #3a4150;background:#1f242d;color:#cdd3dc";
     rescue.onclick = () => {
       const url = URL.createObjectURL(new Blob([raw], { type: "application/json" }));
@@ -170,7 +168,7 @@ if (cleanFeed) {
   const claimThenSettle = async () => {
     const claimed = isSceneWindow() ? await claimSceneWindow() : await claimCanvasWindow();
     if (!claimed) {
-      document.body.textContent = "캔버스가 이미 다른 창에 떠 있거나 창 상태를 확인하지 못했습니다.";
+      document.body.textContent = t("캔버스가 이미 다른 창에 떠 있거나 창 상태를 확인하지 못했습니다.");
       return false;
     }
     announceCanvasWindow(); // 메인 창의 되돌리기 기록·복사한 노드도 이때 받아 온다
@@ -193,7 +191,7 @@ if (cleanFeed) {
       if (!isCanvasFollower()) return renderStoreError(error instanceof Error ? error.message : String(error));
     }
     const context = currentSceneWindow();
-    if (isSceneWindow() && (!context || !readWorkingBucket(context.bucket).some(scene => scene.id === context.sceneId))) return renderStoreError("대상 씬을 읽지 못했습니다.");
+    if (isSceneWindow() && (!context || !readWorkingBucket(context.bucket).some(scene => scene.id === context.sceneId))) return renderStoreError(t("대상 캔버스를 읽지 못했습니다."));
     await restoreUndoHistories(); // 새로 고치기 전의 되돌리기 기록 — 보드가 처음 열릴 때 바로 쓰게(늦으면 기다리지 않고 띄운다)
     render(<><App /><SceneBootNotice onReady={() => { appReady = true; notifySceneUnloadRecovery(); }} /></>);
     startSceneWriter();

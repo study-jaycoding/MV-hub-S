@@ -67,12 +67,17 @@ function GroupRemaining({ group }: { group: CreditGroupSummary }) {
   );
 }
 
-function BalanceChart({ history, month, cycleStart, topups }: {
+interface BalanceChartProps {
   history: BalancePoint[];
   month: string;
+  today?: string;
+  projection: ReturnType<typeof projectDepletion>;
   cycleStart?: string; // 이번 충전 달의 시작일(기준일 기준) — 없으면 옛 서버라 1일로 본다
   topups: CreditTopup[];
-}) {
+}
+
+function BalanceChart(props: BalanceChartProps) {
+  const { history } = props;
   const t = useT();
   if (history.length < 2) {
     return (
@@ -81,7 +86,7 @@ function BalanceChart({ history, month, cycleStart, topups }: {
       </div>
     );
   }
-  return <BalanceChartBody history={history} month={month} cycleStart={cycleStart} topups={topups} />;
+  return <BalanceChartBody {...props} />;
 }
 
 const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
@@ -92,17 +97,12 @@ function weekday(day: string): string {
 
 // 잔액 선 — 확인 사이 하루 넘게 빈 곳은 점선(앞뒤 확인을 이은 선), 추가 크레딧은 날마다 한 알약으로 묶고(가까우면 두 줄),
 // 오늘·소진 예상은 알약, 마우스를 올리면 그날 정보 상자(Jay 2026-12-16 그래프 시안).
-function BalanceChartBody({ history, month, cycleStart, topups }: {
-  history: BalancePoint[];
-  month: string;
-  cycleStart?: string;
-  topups: CreditTopup[];
-}) {
+function BalanceChartBody({ history, month, today, projection, cycleStart, topups }: BalanceChartProps) {
+  const t = useT();
   const [hoverDay, setHoverDay] = useState<string | null>(null);
   const width = 1000;
   const height = 300;
   const pad = { l: 60, r: 84, t: 52, b: 44 };
-  const projection = projectDepletion(history);
   const firstDay = history[0].day;
   const last = history[history.length - 1];
   const lastDay = projection ? projection.depleteDay : last.day;
@@ -174,7 +174,7 @@ function BalanceChartBody({ history, month, cycleStart, topups }: {
         <circle cx={x(last.day)} cy={y(last.credits)} r={5} className="dot now" />
         <g className="pill now">
           <rect x={Math.min(x(last.day) + 8, width - 150)} y={y(last.credits) - 26} width={110} height={18} rx={9} />
-          <text x={Math.min(x(last.day) + 8, width - 150) + 55} y={y(last.credits) - 13} textAnchor="middle">{`오늘 ${n(last.credits)}`}</text>
+          <text x={Math.min(x(last.day) + 8, width - 150) + 55} y={y(last.credits) - 13} textAnchor="middle">{`${last.day === today ? t("오늘") : dayLabel(last.day)} ${n(last.credits)}`}</text>
         </g>
         {projection ? (
           <>
@@ -357,7 +357,7 @@ export function CreditPoolSection({
   const isEmptyGroup = (group: CreditGroupSummary) => group.member_count === 0 && !(group.used_period ?? group.used_month);
   const shownGroups = groups.filter((group) => !isEmptyGroup(group));
   const emptyGroups = groups.filter(isEmptyGroup);
-  const projection = projectDepletion(view.history || []);
+  const projection = projectDepletion(view.history || [], 7, view.today);
   const groupBasis = groups.find((group) => group.period_usage?.basis)?.period_usage;
   return (
     <>
@@ -494,7 +494,7 @@ export function CreditPoolSection({
           </div>
           <span>{`잔액 확인 ${view.history?.length || 0}일 · 마우스를 올리면 그날 정보 · 점선=확인 없는 날·최근 7일 속도 예상`}</span>
         </div>
-        <BalanceChart history={view.history || []} month={view.month} cycleStart={view.cycle_start} topups={topups} />
+        <BalanceChart history={view.history || []} month={view.month} today={view.today} projection={projection} cycleStart={view.cycle_start} topups={topups} />
       </div>
     </>
   );

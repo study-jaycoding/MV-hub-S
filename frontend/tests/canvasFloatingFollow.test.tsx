@@ -98,7 +98,7 @@ const settle = () =>
   act(async () => {
     for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
   });
-const changedNotices = () => flash.mock.calls.map(([message]) => String(message)).filter((m) => m.includes("다른 탭에서 이 씬이 변경"));
+const changedNotices = () => flash.mock.calls.map(([message]) => String(message)).filter((m) => /다른 탭에서 이 (씬이|캔버스가) 변경/.test(m));
 
 async function open(...scenes: Scene[]) {
   let mark: Parameters<typeof initSceneStore>[1] = null;

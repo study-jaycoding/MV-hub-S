@@ -284,7 +284,8 @@ export default function App() {
   type CompareMedia = { url: string; name: string; type: "image" | "video"; fallback?: string; full?: string };
   const [videoCompare, setVideoCompare] = useState<CompareMedia[] | null>(null);
   const [sceneCompareMedia, setSceneCompareMedia] = useState<CompareMedia[] | null>(null);
-  const { flash, toast } = useAppToast();
+  const { flash, toast: rawToast } = useAppToast();
+  const toast = rawToast === CANVAS_OTHER_TAB ? t(CANVAS_OTHER_TAB) : rawToast;
   // 앱 창 X 닫기는 확인 없이 조용히 닫힌다(Jay 결정 — 크롬 기본 확인창 디자인을 못 바꾸므로 제거).
   // 확인이 필요한 종료는 Host 콘솔의 '앱 종료' 버튼(우리 디자인 확인창) 경로가 담당한다.
   // 캔버스 탭을 휠 클릭해 띄운 창이 떠 있다(Jay 2026-10-30) — 그동안 이 창의 캔버스 자리는 알림만 보이고 씬은 저장본을 따른다
@@ -293,7 +294,7 @@ export default function App() {
   const canvasWriter = useSceneWriter();
   // 업데이트 전에 열어 둔 탭은 쓰는 탭 규칙을 모른다 — 함께 쓰면 나중 저장이 덮어쓰므로 새 탭이 알아채 알린다
   useEffect(() => (isCanvasWindow() ? undefined : watchOldTabWrites(
-    () => flash(tGlobal("업데이트 전에 열어 둔 탭이 씬을 쓰고 있습니다 — 그 탭을 닫거나 새로 고쳐 주세요. 함께 쓰면 나중 저장이 덮어씁니다.")),
+    () => flash(tGlobal("업데이트 전에 열어 둔 탭이 캔버스를 쓰고 있습니다 — 그 탭을 닫거나 새로 고쳐 주세요. 함께 쓰면 나중 저장이 덮어씁니다.")),
     isCanvasFloating,
   )), [flash]);
   // Canvas 씬(빈 캔버스) 상태·CRUD 는 useSceneCoordination 훅으로 추출. S1: 프로젝트 무관 전역(projectId=null).
@@ -1800,13 +1801,13 @@ export default function App() {
   });
   // 캔버스가 다른 창에 떠 있는 동안 이 창은 씬을 열거나 옮기지 않는다 — 그 창에서 하도록 알리고 앞으로 가져온다.
   const canvasIsElsewhere = () => {
-    if (isSceneWindow()) { flash("새 씬은 메인 창에서 열어 주세요."); return true; }
+    if (isSceneWindow()) { flash(t("새 캔버스는 메인 창에서 열어 주세요.")); return true; }
     if (!isCanvasFloating()) return false;
     if (isCanvasFollower()) {
       flash(CANVAS_OTHER_TAB);
       return true;
     }
-    flash("캔버스가 별도 창에 떠 있습니다 — 그 창에서 열어 주세요.");
+    flash(t("캔버스가 별도 창에 떠 있습니다 — 그 창에서 열어 주세요."));
     bringCanvasForward();
     return true;
   };
@@ -2004,7 +2005,7 @@ export default function App() {
   // 씬 불러오기 — 파일을 검증해 '새 탭'으로 연다(현재 캔버스 보존). 선택·프롬프트 바인딩은 초기화.
   const handleLoadSceneFile = async (file: File) => {
     if (file.size > SCENE_IMPORT_MAX_BYTES) {
-      flash("파일이 너무 큽니다(최대 5MB).");
+      flash(t("파일이 너무 큽니다(최대 5MB)."));
       return;
     }
     try {
@@ -2012,9 +2013,9 @@ export default function App() {
       importSceneSnapshot(snap);
       setSceneBinding(null);
       setSceneSelGens([]);
-      flash(`씬 "${snap.name}" 을(를) 새 탭으로 가져왔습니다.`);
+      flash(t("캔버스 ‘{name}’을 새 탭으로 가져왔습니다.").replace("{name}", () => snap.name));
     } catch (e) {
-      flash(e instanceof Error ? e.message : "씬 가져오기에 실패했습니다.");
+      flash(e instanceof Error ? e.message : t("캔버스 가져오기에 실패했습니다."));
     }
   };
   const canWriteKeepScene = () => ownsTabList() && !!activeSceneId && ownsScene(canvasSceneTarget(activeSceneId));
@@ -2219,12 +2220,12 @@ export default function App() {
     try {
       if (await attachScene(context, beforeId)) return true;
     } catch { /* 자료는 기존 창·저장소에 남고 같은 동작으로 다시 시도할 수 있다. */ }
-    flash(t("씬을 이 창으로 가져오지 못했습니다")); return false;
+    flash(t("캔버스를 이 창으로 가져오지 못했습니다")); return false;
   };
-  const canvasElsewhere = () => flash("캔버스가 다른 창에 이미 떠 있습니다. 그 창에서 작업해 주세요.");
-  const CHAIN_RUNNING_NOTICE = "연결 생성이 끝난 뒤 다시 띄워 주세요.";
+  const canvasElsewhere = () => flash(t("캔버스가 다른 창에 이미 떠 있습니다. 그 창에서 작업해 주세요."));
+  const CHAIN_RUNNING_NOTICE = t("연결 생성이 끝난 뒤 다시 띄워 주세요.");
   const openCanvasWindow = async () => {
-    if (!canFloatCanvas()) return flash("이 주소에서는 캔버스를 별도 창으로 띄울 수 없습니다. 앱 주소로 열어 주세요.");
+    if (!canFloatCanvas()) return flash(t("이 주소에서는 캔버스를 별도 창으로 띄울 수 없습니다. 앱 주소로 열어 주세요."));
     if (isSceneWindow()) return;
     if (isCanvasFollower()) return flash(CANVAS_OTHER_TAB); // 쉬는 탭은 띄우지 않는다 — 씬은 쓰는 탭이 쓴다
     if (canvasWindowLive()) return openEmbedWindow(EMBED_MODES.canvas, canvasElsewhere); // 이미 떠 있다 — 앞으로 가져올 뿐
@@ -2246,7 +2247,7 @@ export default function App() {
         });
         openEmbedWindow(EMBED_MODES.canvas, canvasElsewhere);
       });
-      if (!settled) flash("캔버스 저장이 끝나지 않아 창을 띄우지 않았습니다. 잠시 뒤 다시 시도해 주세요.");
+      if (!settled) flash(t("캔버스 저장이 끝나지 않아 창을 띄우지 않았습니다. 잠시 뒤 다시 시도해 주세요."));
     } finally {
       finishHandoff();
       openingCanvasRef.current = false;
@@ -3234,7 +3235,7 @@ export default function App() {
               openFolder={canvasListFolder} onOpenFolder={openCanvasListFolder} cardScale={canvasListScale}
               view={canvasListView} onViewChange={setCanvasListView} /> : sceneCanvasAway ? (
               <div className="canvas-away" role="status"><CanvasFloatIcon />
-                <span>{t("씬이 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")}</span>
+                <span>{t("캔버스가 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")}</span>
               </div>
             ) : activeScene ? (
               <SceneBoardBoundary fallback={
@@ -3614,7 +3615,7 @@ export default function App() {
           if (!canWriteKeepScene() || sceneActionRef.current?.sceneId !== keepDialog.sceneId) throw new Error("보관할 캔버스를 다시 열어 주세요.");
           flushScenePending(keepDialog.sceneId);
           const scene = listScenes(null).find(item => item.id === keepDialog.sceneId);
-          if (!scene) throw new Error("씬을 찾을 수 없습니다.");
+          if (!scene) throw new Error(t("캔버스를 찾을 수 없습니다."));
           return { ...captureSceneKeep(scene, name, keepDialog.camera()), project_id: project?.id ?? "", project_name: project?.name ?? null };
         }}
         onSaved={(name, missing) => {

@@ -134,6 +134,19 @@ it("잔액 정보 — 확인한 날은 앞 확인 대비·그 사이 추가·쓴
   expect(balanceTip(HISTORY, TOPUPS, day(1))).toBeNull();
 });
 
+it.each([
+  ["2020-12-31", "오늘", true], ["2021-01-01", "12/31", true],
+  ["2021-01-09", "12/31", false], [undefined, "12/31", false],
+] as const)("잔액 확인일과 소진 예상은 서버 날짜 기준 (%s)", async (today, label, expected) => {
+  const history = [29, 30, 31].map(d => ({ day: "2020-12-" + d, credits: 4000 - d * 100 }));
+  mocks.creditPlan.mockResolvedValue({ month: "2020-12", today, history, configured: true, pool: { topups_month: {} } });
+  await act(async () => root.render(<CreditPoolSection workspaceId="a" scope="all" />));
+  await settle();
+  expect(host.querySelector(".pill.now text")?.textContent).toBe(label + " 900");
+  expect(!!host.querySelector(".credit-chart .projection")).toBe(expected);
+  expect(!!host.querySelector(".credit-warn-pill")).toBe(expected);
+});
+
 it("크레딧 풀 — 빈 그룹은 한 줄·인당 크레딧 머리, 소진 알약, 잔액 그래프에 올리면 그날 정보 상자", async () => {
   mocks.creditPlan.mockResolvedValue({
     month: todayLocal().slice(0, 7), configured: true, topups: TOPUPS, history: HISTORY,

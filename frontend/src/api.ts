@@ -29,6 +29,7 @@ import {
   isRouteMissing,
 } from "./lib/http";
 import { t } from "./lib/i18n";
+import { timedLibraryRequest } from "./lib/libraryRequestTimeout";
 import type { ReviewAction } from "./lib/generationReview";
 import { projectApi } from "./lib/projectApi";
 import { sharedApi } from "./lib/sharedApi";
@@ -341,24 +342,45 @@ function putGenComments(key: string, comments: Comments, current: () => boolean)
   }
 }
 
+export class MergeTimingUnsupportedError extends Error {
+  constructor() {
+    super(t("편집한 길이로 저장하려면 MV Hub를 업데이트해 주세요"));
+    this.name = "MergeTimingUnsupportedError";
+  }
+}
+
+// 공유 요청과 각 호출자의 대기 시간을 분리한다. 본문 읽기가 취소 신호에 반응하지 않아도 대기를 끝낸다.
+function waitForStats<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 // 벨과 목록 메타가 같은 창에서 조회를 공유한다. 변경 전에 시작한 응답은 새 요청을 대신할 수 없다.
 let statsRevision = 0;
 let statsRead: { current: () => boolean; revision: number; promise: Promise<GenStats>; completed?: number } | undefined;
 async function generationStats(signal?: AbortSignal): Promise<GenStats> {
+  signal?.throwIfAborted();
   const current = captureShareRead();
   const existing = statsRead;
   if (existing?.current === current) {
     const age = existing.completed === undefined ? 0 : Date.now() - existing.completed;
-    if (existing.revision === statsRevision && age >= 0 && age < 10_000) return existing.promise;
+    if (existing.revision === statsRevision && age >= 0 && age < 10_000) return waitForStats(existing.promise, signal);
     if (existing.completed === undefined) {
       // 동시 변경 여러 건도 선행 요청이 끝난 뒤 첫 호출만 새 HTTP를 시작한다.
-      await existing.promise.catch(() => {});
-      if (!current() || signal?.aborted) throw new OperationContextChangedError();
+      await waitForStats(existing.promise.catch(() => {}), signal);
+      if (!current()) throw new OperationContextChangedError();
       return generationStats(signal);
     }
   }
   const revision = statsRevision;
-  const promise: Promise<GenStats> = jsonFetch<GenStats>("/api/generations-stats", { signal }).then(stats => {
+  const promise: Promise<GenStats> = timedLibraryRequest(timeout =>
+    waitForStats(jsonFetch<GenStats>("/api/generations-stats", { signal: timeout }), timeout),
+  ).then(stats => {
     if (!current() || revision !== statsRevision) throw new OperationContextChangedError();
     if (statsRead?.promise === promise) statsRead.completed = Date.now();
     return stats;
@@ -367,7 +389,7 @@ async function generationStats(signal?: AbortSignal): Promise<GenStats> {
     throw error;
   });
   statsRead = { current, revision, promise };
-  return promise;
+  return waitForStats(promise, signal);
 }
 
 export const api = {
@@ -564,6 +586,7 @@ export const api = {
       body: jsonBody({ srcs, name, ...timing }),
     });
     if (!res.ok) await throwHttpError(res, "/api/merge");
+    if (timing && res.headers.get("X-MVHub-Merge-Timing") !== "1") throw new MergeTimingUnsupportedError();
     return res.blob();
   },
 
