@@ -16,7 +16,7 @@ import type {
   ModelInfo,
   WorkspaceContext,
 } from "./types";
-import { authApi } from "./lib/authApi";
+import { authApi, authContextRevision } from "./lib/authApi";
 import { assetsApi } from "./lib/assetsApi";
 import { chunked } from "./lib/batching";
 import {
@@ -324,22 +324,52 @@ function historyFetch(path: string, init?: RequestInit): Promise<History> {
 }
 
 // 코멘트 스레드 캐시(genId → 코멘트들) — 호버 prefetch + stale-while-revalidate.
-// 패널이 열릴 때 캐시를 즉시 그리고, 동시에 서버 재요청으로 최신화한다.
+// 패널을 열면 캐시를 즉시 그린다. 방금 끝난 호버만 한 번 재사용하고 나머지는 다시 읽는다.
 // ★상한 LRU — 긴 세션에서 카드 수천 개 호버 시 무한 적재 방지. Map 삽입순서로 오래된 것부터 제거.
 const GEN_COMMENTS_CACHE_MAX = 500;
+const COMMENT_HOVER_TTL_MS = 1000;
 type Comments = import("./types").GenComment[];
-const genCommentsCache = new Map<string, { comments: Comments; current: () => boolean }>();
-const latestCommentRead = new Map<string, object>();
+type CachedComments = { comments: Comments; current: () => boolean; hoverAt?: number };
+const genCommentsCache = new Map<string, CachedComments>();
+const latestCommentRead = new Map<string, { current: () => boolean; promise: Promise<Comments>; hover: boolean }>();
 function genCommentsCacheKey(genId: string): string {
-  return JSON.stringify([getAccountNamespace(), getConnectionKey(), genId]);
+  return JSON.stringify([getAccountNamespace(), getConnectionKey(), authContextRevision(), genId]);
 }
-function putGenComments(key: string, comments: Comments, current: () => boolean) {
+function putGenComments(key: string, entry: CachedComments) {
   genCommentsCache.delete(key); // 최신 접근을 맨 뒤로(recency)
-  genCommentsCache.set(key, { comments, current });
+  genCommentsCache.set(key, entry);
   if (genCommentsCache.size > GEN_COMMENTS_CACHE_MAX) {
     const oldest = genCommentsCache.keys().next().value;
     if (oldest !== undefined) genCommentsCache.delete(oldest);
   }
+}
+
+function readGenComments(genId: string, mode: "hover" | "open" | "refresh"): Promise<Comments> {
+  const key = genCommentsCacheKey(genId);
+  const current = captureShareRead();
+  const cached = genCommentsCache.get(key);
+  if (cached?.current === current && cached.hoverAt !== undefined) {
+    const age = Date.now() - cached.hoverAt;
+    delete cached.hoverAt;
+    if (mode === "open" && age >= 0 && age < COMMENT_HOVER_TTL_MS) return Promise.resolve(cached.comments);
+  }
+  const pending = latestCommentRead.get(key);
+  if (mode !== "refresh" && pending?.current === current) {
+    if (mode === "open") pending.hover = false;
+    return pending.promise;
+  }
+  const promise = jsonFetch<Comments>(`/api/generations/${pathPart(genId)}/comments`).then(comments => {
+    if (!current() || latestCommentRead.get(key) !== read || key !== genCommentsCacheKey(genId)) {
+      throw new OperationContextChangedError();
+    }
+    putGenComments(key, { comments, current, hoverAt: read.hover ? Date.now() : undefined });
+    return comments;
+  }).finally(() => {
+    if (latestCommentRead.get(key) === read) latestCommentRead.delete(key);
+  });
+  const read = { current, promise, hover: mode === "hover" };
+  latestCommentRead.set(key, read);
+  return promise;
 }
 
 export class MergeTimingUnsupportedError extends Error {
@@ -879,23 +909,7 @@ export const api = {
     }),
 
   // 생성본 코멘트 스레드(공유, 에셋과 별개) — 글·답글. 팀 공유 대상.
-  // 코멘트 스레드 — 캐시에 채우며 반환(호버 prefetch + stale-while-revalidate 용)
-  genComments: async (genId: string) => {
-    const key = genCommentsCacheKey(genId);
-    const current = captureShareRead();
-    const read = {};
-    latestCommentRead.set(key, read);
-    try {
-      const comments = await jsonFetch<Comments>(`/api/generations/${pathPart(genId)}/comments`);
-      if (!current() || latestCommentRead.get(key) !== read || key !== genCommentsCacheKey(genId)) {
-        throw new OperationContextChangedError();
-      }
-      putGenComments(key, comments, current);
-      return comments;
-    } finally {
-      if (latestCommentRead.get(key) === read) latestCommentRead.delete(key);
-    }
-  },
+  genComments: (genId: string, mode: "open" | "refresh" = "open") => readGenComments(genId, mode),
   // 캐시된 코멘트(없으면 undefined) — 패널이 먼저 그려놓고 뒤에서 갱신해 체감 딜레이 제거
   genCommentsCached: (genId: string): Comments | undefined => {
     const cached = genCommentsCache.get(genCommentsCacheKey(genId));
@@ -904,8 +918,8 @@ export const api = {
   // 호버 시 미리 불러와 캐시를 채운다(에러 무시) — 클릭 전에 준비되게.
   // 이미 캐시에 있으면 재요청 안 함(호버 연타 방지) — 최신화는 패널이 열릴 때 한다.
   prefetchGenComments: (genId: string): void => {
-    if (api.genCommentsCached(genId) || latestCommentRead.has(genCommentsCacheKey(genId))) return;
-    void api.genComments(genId).catch(() => {});
+    if (api.genCommentsCached(genId)) return;
+    void readGenComments(genId, "hover").catch(() => {});
   },
   addGenComment: (
     genId: string,

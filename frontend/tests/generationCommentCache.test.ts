@@ -17,6 +17,53 @@ function memoryStorage(): Storage {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("generation comment hover and open", () => {
+  const reply = (text: string) => ({ ok: true, json: async () => [{ text }] });
+
+  it("shares a pending hover with the initial open only", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(reply("hover")).mockResolvedValue(reply("next"));
+    vi.stubGlobal("fetch", fetch);
+    api.prefetchGenComments("pending-hover");
+    const open = api.genComments("pending-hover");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect((await open)[0].text).toBe("hover");
+    expect((await api.genComments("pending-hover"))[0].text).toBe("next");
+  });
+
+  it.each([999, 1000])("opens %i ms after hover completion, reusing a fresh result once", async age => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(5000);
+    const id = "finished-" + age;
+    const fetch = vi.fn().mockResolvedValueOnce(reply("hover")).mockResolvedValue(reply("next"));
+    vi.stubGlobal("fetch", fetch);
+    api.prefetchGenComments(id);
+    await vi.waitFor(() => expect(api.genCommentsCached(id)?.[0].text).toBe("hover"));
+    now.mockReturnValue(5000 + age);
+    expect((await api.genComments(id))[0].text).toBe(age < 1000 ? "hover" : "next");
+    expect(fetch).toHaveBeenCalledTimes(age < 1000 ? 1 : 2);
+    expect((await api.genComments(id))[0].text).toBe("next");
+    expect(fetch).toHaveBeenCalledTimes(age < 1000 ? 2 : 3);
+  });
+
+  it("drops both pending and completed hovers on an account round trip", async () => {
+    vi.stubGlobal("sessionStorage", memoryStorage());
+    vi.stubGlobal("localStorage", memoryStorage());
+    setAccountScope("first");
+    const fetch = vi.fn().mockResolvedValueOnce(reply("old")).mockResolvedValueOnce(reply("late"))
+      .mockResolvedValue(reply("new"));
+    vi.stubGlobal("fetch", fetch);
+    api.prefetchGenComments("completed-trip");
+    await vi.waitFor(() => expect(api.genCommentsCached("completed-trip")).toBeDefined());
+    api.prefetchGenComments("pending-trip");
+    setAccountScope("second");
+    setAccountScope("first");
+    expect(api.genCommentsCached("completed-trip")).toBeUndefined();
+    expect((await api.genComments("pending-trip"))[0].text).toBe("new");
+    expect((await api.genComments("completed-trip"))[0].text).toBe("new");
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
 });
 
 describe("generation comment cache account boundary", () => {
