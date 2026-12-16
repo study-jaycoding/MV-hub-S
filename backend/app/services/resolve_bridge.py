@@ -552,11 +552,18 @@ def _existing_asset_clips(root, sources):
         return rows
 
     def children(folder, key):
+        seen = set()
         for child in read_rows(folder.GetSubFolderList):
             name = _name(child)
             if not name:
                 raise _Unknown("Resolve Bin 이름을 읽지 못했습니다")
-            yield child, (*key, _folder_identity(name))
+            child_key = (*key, _folder_identity(name))
+            if child_key in wanted:
+                # 대상 선택은 첫 빈을 쓰므로 뒤의 동명 빈 목록으로 덮어쓰면 안 된다.
+                if child_key in seen:
+                    raise ResolveBridgeError(f"같은 이름의 어셋 빈이 여러 개입니다: {name}", code="asset_bin_collision")
+                seen.add(child_key)
+            yield child, child_key
 
     def visit(folder, key):
         if len(key) > _ASSET_SCAN_MAX_DEPTH:

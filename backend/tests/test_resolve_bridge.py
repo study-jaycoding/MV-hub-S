@@ -2296,6 +2296,42 @@ class ResolveBridgeTests(unittest.TestCase):
         second = self._asset_source_manifest("ref", "b.png")
         self.assertEqual(import_manifest_to_current_project(second, resolve=self.resolve)["status"], "complete")
 
+    def test_asset_duplicate_siblings_stop_before_mutation_even_if_order_scan_misses_them(self):
+        manifest = self._asset_source_manifest("top/ref", "a.png")
+        hub = self.pool.AddSubFolder(self.pool.root, "MV Hub 어셋")
+        project = self.pool.AddSubFolder(hub, "소스")
+        top = self.pool.AddSubFolder(project, "top")
+        first = self.pool.AddSubFolder(top, "Ref")
+        self.pool.AddSubFolder(top, "ref")
+        first.clips.append(FakeClip(manifest["items"][0]["local_path"]))
+        self.pool.current = self.pool.root
+
+        # 사전 검사와 대상 선택은 두 빈을 보고, 그 사이 정렬 검사만 빈 목록을 받는다.
+        reads = iter([top.children, None])
+        with mock.patch.object(top, "GetSubFolderList", side_effect=lambda: next(reads, top.children)), \
+                mock.patch.object(self.pool, "AddSubFolder", wraps=self.pool.AddSubFolder) as add, \
+                mock.patch.object(self.pool, "SetCurrentFolder", wraps=self.pool.SetCurrentFolder) as select:
+            result = import_manifest_to_current_project(manifest, resolve=self.resolve)
+        self.assertEqual(self.pool.import_calls, [])
+        self.assertEqual((result["status"], result["error_code"]), ("unavailable", "asset_bin_collision"))
+        add.assert_not_called()
+        select.assert_not_called()
+        self.assertEqual(self.manager.saved, 0)
+
+    def test_asset_preflight_reuses_clip_paths_across_parent_and_child_targets(self):
+        manifest = self._asset_manifest("ref", "ref/sub", "ref/other")
+        self.assertEqual(import_manifest_to_current_project(manifest, resolve=self.resolve)["imported"], 3)
+        project = self._child(self._child(self.pool.root, "MV Hub 어셋"), "소스")
+        parent = self._child(project, "ref")
+        existing = [folder.clips[0] for folder in (parent, *parent.children)]
+        new = self._asset_source_manifest("ref/sub", "new.png")
+        new["items"].extend(manifest["items"][:2])
+        with mock.patch.object(FakeClip, "GetClipProperty", autospec=True, side_effect=FakeClip.GetClipProperty) as read:
+            result = import_manifest_to_current_project(new, resolve=self.resolve)
+        self.assertEqual((result["status"], result["imported"], result["skipped"]), ("complete", 1, 2))
+        self.assertCountEqual([call.args[0] for call in read.call_args_list],
+                              [*existing, self._child(parent, "sub").clips[-1]])
+
     def test_asset_descendant_scan_limits_stop_before_mutation(self):
         first = self._asset_source_manifest("ref/sub", "a.png")
         self.assertEqual(import_manifest_to_current_project(first, resolve=self.resolve)["status"], "complete")
