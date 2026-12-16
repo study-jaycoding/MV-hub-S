@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TextCard } from "../src/components/scene/cards/TextCard";
 import { ListCard } from "../src/components/scene/cards/ListCard";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
+import { gatherCanvasReferences } from "../src/features/canvas/references";
 import { buildBoardItem, type BoardBuildContext } from "../src/lib/boardCanvasDraw";
 import { listReferenceTargets } from "../src/lib/sceneMedia";
 import { thumbOf } from "../src/lib/media";
@@ -33,6 +34,25 @@ const edge = (from: string, to: string, order?: number): SceneEdge => ({ id: `${
 const genIdsOf = (items: SceneCard[]) => items.map((c) => `${c.id}:${c.genId}`);
 
 describe("listGenItems — 리스트가 넘기는 항목", () => {
+  it("저장한 Comfy 대표를 지우면 View와 참조도 남은 결과를 쓰고 실행 출력은 유지한다", () => {
+    const source = { ...GA, kind: "comfy", genId: "a2", genIds: ["a1", "a2"],
+      comfyCfg: { content: "{}", name: "source", outputs: [
+        { kind: "image", saved_generation_id: "a2", url: "/media/a2.png" },
+      ] } } as SceneCard;
+    const cards = [source, list("L"), GB, { ...GB, id: "C", kind: "comfy" } as SceneCard];
+    const links = [edge("GA", "L"), edge("L", "V"), edge("L", "GB"), edge("L", "C")];
+    const data = { ...genData, a2: { ...genData.a2, deleted: true } };
+    const view = (gone?: (id: string) => boolean) => genIdsOf(collectViewGenItems("V", byId(cards), links, data, gone));
+    expect.soft(view()).toEqual(["GA:a1"]);
+    expect.soft(gatherCanvasReferences("GB", cards, links, data).map(r => r.source_gen_id)).toEqual(["a1"]);
+    expect.soft(gatherComfyMedia("C", cards, links, data).map(m => m.source_gen_id)).toEqual(["a1"]);
+    expect.soft(view(() => true)).toEqual([]);
+    expect(genIdsOf(collectViewGenItems("V", byId(cards), links, genData))).toEqual(["GA:a2"]);
+    const empty = { ...data, a1: { ...genData.a1, deleted: true } };
+    const live = { GA: [{ kind: "image" as const, url: "/media/live.png" }] };
+    expect(gatherComfyMedia("C", cards, links, empty, live).map(m => m.url)).toEqual(["/media/live.png"]);
+  });
+
   it("묶음은 대표 하나, 개별은 결과마다(휴지통 결과는 뺀다)", () => {
     const edges = [edge("GA", "L", 0), edge("GB", "L", 1)];
     const plain = byId([GA, GB, list("L")]);

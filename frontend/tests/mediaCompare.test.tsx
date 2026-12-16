@@ -594,6 +594,17 @@ describe("그림 3장 이상 — 겹쳐 비교 2장 고르기(Jay 12-11 시안 v
   });
 });
 
+it("뒤쪽 영상부터 길이를 읽고 첫 영상을 교체해도 나머지 길이가 유지된다", () => {
+  const render = (name: string) => act(() => root.render(
+    <VideoCompareModal videos={[clip(name), clip("b"), clip("c")]} onClose={() => {}} />));
+  render("a");
+  const videos = host.querySelectorAll("video");
+  load(videos[2], 8);
+  load(videos[1], 4);
+  render("new");
+  expect(q(".vtl-time.total").textContent).toBe(timecode(8));
+});
+
 it("길이 변경·오류·교체 때 유한한 길이만 눈금에 반영한다", () => {
   const [a] = open([clip("a"), clip("b")], [NaN, 2]);
   const change = (value: number) => {

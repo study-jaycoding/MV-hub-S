@@ -193,6 +193,19 @@ it("설치 요청이 진행되는 동안 1초 간격으로 복사 진행률을 �
   expect(button("열기")).toBeDefined();
 });
 
+it("LAN에서는 설정을 펼치고 다시 활성화해도 상태 조회나 재예약이 없다", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("location", { hostname: "hub.lan" });
+  await render(<SettingsFold title="MV Board"><MvboardSettings /></SettingsFold>);
+  await act(async () => { host.querySelector<HTMLButtonElement>(".settings-fold-head")!.click(); });
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(61000);
+  });
+  expect(reads).toEqual([]);
+  expect(host.textContent).not.toContain("확인 중");
+});
+
 it("접힌 항목은 local·source를 조회하고 펼친 동안에는 full만 조회해 NAS 읽기가 겹치지 않는다", async () => {
   vi.useFakeTimers();
   await render(<SettingsFold title="MV Board"><MvboardSettings /></SettingsFold>);

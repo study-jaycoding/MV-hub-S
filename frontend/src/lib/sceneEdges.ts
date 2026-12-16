@@ -219,12 +219,13 @@ export function listRepresentative(card: SceneCard, ids: readonly string[]): str
 
 /** 개별·혼합 리스트의 실제 전달 순서. 숨기기 전 두 개 이상일 때만 개별 설정을 적용한다. */
 export function listGenItems(li: ListInputs, cardsById: Map<string, SceneCard>, genData?: Record<string, { deleted?: boolean }>,
-  isGone?: (id: string) => boolean): SceneCard[] {
+  isGone?: (id: string) => boolean, useComfyOutput?: (card: SceneCard) => boolean): SceneCard[] {
   const sources = li.kind === "reference" ? li.referenceCardIds : li.generationCardIds;
   return sources.flatMap(id => {
     const card = cardsById.get(id);
     if (!card) return [];
-    if (card.kind !== "generation") return [card]; // Comfy는 이번 실행 출력도 사용한다
+    if (card.kind !== "generation" && card.kind !== "comfy") return [card];
+    if (card.kind === "comfy" && useComfyOutput?.(card)) return [card];
     // 아직 결과가 없는 카드는 Comfy가 빈 입력을 감지하도록 자리를 남긴다.
     if (!card.genId && !card.genIds?.some(Boolean)) return [card];
     const ids = shownVariantIds(card, genData ?? {}, isGone);
