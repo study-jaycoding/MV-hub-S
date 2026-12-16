@@ -146,6 +146,7 @@ MV Agent 설치·연결: `backend/app/services/agent_chat_install.py`는 실행�
 | `backend/app/services/resolve_panel.py` | 허브 문맥·담당 창 잠금·빈별 순번·로컬 캐시·한 항목 준비·원자 복구 기록·결정적 전송 장부 |
 | `backend/app/services/resolve_panel_worker.py` | 격리 Resolve 자식의 빈 선택·현재 빈 읽기·놓은 클립 확인과 자식 전송 보호 |
 | `backend/tests/test_resolve_panel.py` | 가짜 Resolve·임시 파일로 패널 계약과 실패/재시도 검증 |
+| `backend/tests/test_resolve_panel_probe_reuse.py` | 패널 읽기의 인터프리터 재사용·실패 후 재검사·Resolve PID 조회 검증 |
 
 설계 정본은 [리졸브 패널 작업 계약](status/리졸브패널_설계_2026-11-11.md). 화면·플러그인·실기기 검증은 후속 단계다.
 
