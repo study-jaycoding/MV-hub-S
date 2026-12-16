@@ -7,9 +7,19 @@ import { STORAGE_KEYS } from "./storageKeys";
 // 실제 인증 계정이 확정될 때 useHubAuth 가 갱신한다. 빈 문자열은 AUTH off 로컬 범위다.
 const SESSION_ACCOUNT_KEY = "ch.accountScope";
 let connectionKey = "";
+const contextSubs = new Set<() => void>();
+
+export function subscribeAccountContext(fn: () => void): () => void {
+  contextSubs.add(fn);
+  return () => contextSubs.delete(fn);
+}
 
 export const getConnectionKey = (): string => connectionKey;
-export function setConnectionKey(key: string): void { connectionKey = key; }
+export function setConnectionKey(key: string): void {
+  if (key === connectionKey) return;
+  connectionKey = key;
+  contextSubs.forEach(fn => fn());
+}
 
 function readSessionAccount(): string | null {
   try {
@@ -41,6 +51,7 @@ export function setAccountScope(account: string | null | undefined): boolean {
   const normalized = (account || "").trim();
   const changed = getAccountScope() !== normalized;
   writeSessionAccount(normalized);
+  if (changed) contextSubs.forEach(fn => fn());
   return changed;
 }
 

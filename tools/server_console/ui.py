@@ -181,6 +181,9 @@ class App:
         self.status: status.Status | None = None
         self.tasks: dict | None = None
         self.task_match = "unknown"
+        self._task_lock = threading.Lock()
+        self._task_refresh = threading.Event()
+        self._address_refresh = threading.Event()
         self.addresses: list[tuple[str, str]] | None = None
         self.copy_text = ""
         self.job_view = ("", 0)  # (따라가는 작업 ID, 바꾼 횟수) — 한 번에 바꿔 작업 스레드가 섞어 읽지 않게
@@ -327,6 +330,10 @@ class App:
         self.pages[key].pack(fill="both", expand=True)
         self.nav_items[key].configure(bg="#1b2010", fg=LIME)
         self.page = key
+        if key in ("power", "move"):
+            self._task_refresh.set()
+        if key in ("address", "move"):
+            self._address_refresh.set()
         if key == "backup":
             self.backup_due = True  # 열 때마다 새로 읽는다(작업 스레드)
         if key == "accounts":
@@ -1031,9 +1038,14 @@ class App:
     def request_autostart(self) -> None:
         self.request_power("server-autostart")
 
+    def _read_tasks(self) -> dict | None:
+        # 표시와 계획 조회를 직렬화하되 계획에는 항상 새 값을 쓴다.
+        with self._task_lock:
+            return install.task_states(self.runner)
+
     def _power_plan_worker(self, kind: str) -> None:
         try:
-            tasks = install.task_states(self.runner)
+            tasks = self._read_tasks()
             traces = status.update_traces(self.inst)
             unresolved = jobs.unresolved_jobs_or_repair(self.inst, self.runner)
             if kind == "server-autostart":
@@ -1128,9 +1140,12 @@ class App:
 
     def _move_plan_worker(self, kind: str, selection: dict | None) -> None:
         try:
-            tasks = install.task_states(self.runner)
+            tasks = self._read_tasks()
             unresolved = jobs.unresolved_jobs_or_repair(self.inst, self.runner)
-            stopped = power.stopped_problems(self.inst, self.runner) if kind == "move-restore" else None
+            stopped = None
+            if kind == "move-restore":
+                with self._task_lock:  # stopped_problems 도 예약 작업을 새로 읽는다.
+                    stopped = power.stopped_problems(self.inst, self.runner)
             plan = actions.plan_move(self.inst, kind, tasks, status.update_traces(self.inst), unresolved,
                                      selection, stopped)
         except Exception as exc:  # noqa: BLE001
@@ -1310,6 +1325,7 @@ class App:
             self.backup_note.configure(text=tail or "진행 중", fg=MUTED)
             return
         self.side_jobs.pop("backup", None)
+        self._task_refresh.set()
         self.backup_busy, self.backup_due = False, True
         text, color = backup_result_text(state)
         self.backup_note.configure(text=text, fg=color)
@@ -1420,6 +1436,8 @@ class App:
             note.configure(text=tail or "진행 중", fg=MUTED)
             return
         self.side_jobs.pop(area, None)
+        if area in ("power", "move"):
+            self._task_refresh.set()
         setattr(self, f"{area}_busy", False)
         # 릴리스 작업은 백업·이사 자료를 바꾸지 않는다 — 릴리스 목록만 요청하고 이미 서 있는 다른 요청은 그대로 둔다
         # (셋 다 세우면 _worker 가 백업·이사 화면을 먼저 읽느라 릴리스 목록이 늦게 바뀐다).
@@ -2381,7 +2399,7 @@ class App:
                 plan = actions.plan_console_rollback(self.inst, console_stage.read_pointer(self.inst.root),
                                                      status.update_traces(self.inst), unresolved)
             else:
-                tasks = install.task_states(self.runner)
+                tasks = self._read_tasks()
                 plan = actions.plan_git_update(self.inst, install.server_task_matches(self.inst, tasks),
                                                status.update_traces(self.inst),
                                                install.untrusted_writers(self.inst, self.runner),
@@ -2472,23 +2490,36 @@ class App:
         if self._put(("job", view, new_lines, state)):
             offsets[view] = offset  # 못 넣었으면 다음에 같은 곳부터 다시 읽는다
 
+    def _refresh_tasks(self) -> None:
+        self._task_refresh.clear()  # 실행 도중 들어온 요청은 다음 차례에 한 번 더 읽는다.
+        self.tasks = self._read_tasks()
+        self.task_match = install.server_task_matches(self.inst, self.tasks)
+
     def _worker(self) -> None:
-        last_status = last_tasks = last_addr = last_backup = last_release = last_activity = 0.0
-        last_move = last_presence = 0.0
+        last_status = last_tasks = last_backup = last_release = last_activity = -math.inf
+        last_move = last_presence = next_addr = -math.inf
         last_hidden = -1
         server_ok = False
         while not self.stop.is_set():
-            now = time.time()
+            now = time.monotonic()
             try:
-                if now - last_tasks > 20:
-                    self.tasks = install.task_states(self.runner)
-                    self.task_match = install.server_task_matches(self.inst, self.tasks)
+                tasks_ok = self.tasks is not None and all(t.get("state") != "Error" for t in self.tasks.values())
+                if self._task_refresh.is_set() or now - last_tasks >= (120 if server_ok and tasks_ok else 20):
+                    self._refresh_tasks()
                     last_tasks = now
-                if now - last_addr > 60:
-                    self._put(("addresses", install.addresses(self.runner)))
-                    last_addr = now
+                if self._address_refresh.is_set() or now >= next_addr:
+                    self._address_refresh.clear()
+                    addresses = install.addresses(self.runner)
+                    self._put(("addresses", addresses))
+                    next_addr = now + (120 if addresses is not None else 60)
                 if now - last_status > 4:
                     current = status.collect_status(self.inst, self.tasks, self.task_match)
+                    if server_ok and current.server != "ok" and last_tasks != now:
+                        self._refresh_tasks()
+                        last_tasks = now
+                        # 연결 거부 때 '시작 중'과 '정지'를 새 예약 작업 상태로 다시 구분한다.
+                        current.tasks, current.task_match = self.tasks, self.task_match
+                        current.server = status.classify_server(current.ready, self.tasks, current.traces)
                     server_ok = current.server == "ok"
                     self._put(("status", current))
                     last_status = now
@@ -2844,6 +2875,8 @@ class App:
                     self._set_start_buttons("normal")
             return
         self.job_closed = job_id  # 끝 처리는 작업마다 한 번만
+        if state.get("kind") in ("git-update", "backup-run", "backup-save", *actions.POWER_KINDS, *actions.MOVE_KINDS):
+            self._task_refresh.set()
         if jobs.needs_check(state) and not state.get("acknowledged"):
             self.busy = False  # 머리글 단추로 다시 눌러도 사전 검사가 이 작업 때문에 거절한다
             self._set_start_buttons("disabled")

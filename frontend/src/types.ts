@@ -122,6 +122,13 @@ export interface Generation {
   media_preservation_updated_at?: string | null;
 }
 
+export interface EditHistory {
+  focus_id: string;
+  versions: (Generation & { parent_hidden?: boolean; has_edit_state?: boolean })[];
+  truncated: boolean;
+  local_source: boolean;
+}
+
 // 한 결과물의 가계(히스토리) — 레시피 씬('어떻게 만들었나' 노드) 구성 재료. relation 별 분리.
 export interface History {
   ancestors: Generation[]; // 파생 부모 → … → 루트(버전 체인)
@@ -615,7 +622,7 @@ export interface CommentDrawingView {
 
 // 중간클릭 정보 팝업 대상 (generation 카드 또는 Assets 파일)
 export type InfoTarget =
-  | { kind: "generation"; gen: Generation; x: number; y: number }
+  | { kind: "generation"; gen: Generation; x: number; y: number; sceneId?: string; cardId?: string }
   | { kind: "file"; project: string; node: AssetNode; meta?: AssetMeta; x: number; y: number };
 
 // 카드 아래 변 가운데에 붙이는 표(폴더 창의 '방금 누른 카드' 자리) — 편집 탭이 타임라인에 넣은 카드를 알린다("V1 - 선택 카드").
@@ -652,21 +659,31 @@ export interface PreviewTarget {
   assetPath?: string; // PreviewItem 과 같은 뜻
   // 같은 목록(그리드/폴더)의 이미지·영상 — 있으면 ←/→ 방향키로 이전·다음 이동(생성·에셋 공통).
   items?: PreviewItem[];
+  viewOnlyCard?: boolean; // Comfy 등 생성 결과를 쌓지 않는 카드도 마지막으로 본 자리는 기록한다
   index?: number; // items 내 현재 위치
   drawing?: CommentDrawingView; // 열자마자 겹쳐 볼 코멘트 그림(떠 있는 코멘트 창에서 그림을 눌러 연 경우)
 }
 
 // WebSocket 진행률 메시지
 export interface ProgressMessage {
+  version?: number;
+  ready?: boolean;
+  running?: boolean;
+  seq?: number;
   receiver_id?: string;
   action_id?: string;
   type:
+    | "mvboard_running_changed"
     | "mcp_screen_action"
     | "scene_writer_want"
     | "scene_writer_changed"
     | "queued"
     | "progress"
+    | "asset_sync_changed"
     | "synced"
+    | "team_watch_status"
+    | "team_changed"
+    | "team_comments_changed"
     | "assets_changed"
     | "manage_changed"
     | "credits_changed"

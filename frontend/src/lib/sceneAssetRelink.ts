@@ -22,13 +22,13 @@ import {
   type Scene,
   type SceneRef,
 } from "./scenes";
-import { loadSceneHistory, sameSnap, saveSceneHistory, type SceneSnap } from "./sceneUndoStore";
+import { assetSceneHistory, sceneHistoryRevision, localSceneRevision, loadSceneHistory, sameSnap, saveSceneHistory, type SceneSnap } from "./sceneUndoStore";
 import { loadJSON, saveJSON } from "./storage";
 import { STORAGE_KEYS } from "./storageKeys";
 import { loadStoredWorkspaceContext } from "./workspaceContext";
 import { captureOperationContext, isOperationContextCurrent } from "../app/operationContext";
-import { APP_EVENTS, dispatchAppEvent } from "./appEvents";
-import { isLiveProjectRef, promoteAssetReference } from "../shared/contracts/assets";
+import { notifyAssetSyncReady } from "./appEvents";
+import { assetRefFields, usableReceipt, indexAssetReceipts, referenceContentId, isLiveProjectRef, promoteAssetReference } from "../shared/contracts/assets";
 import { chunked } from "./batching";
 
 // 에셋 참조 토큰 전부. 이미 잘 열리는 것은 서버가 그대로 두므로 여기서 거르지 않는다 —
@@ -572,6 +572,10 @@ async function attachOpenIds(
   saveVerdicts();
 }
 
+function matchesScene(lastCommit: SceneSnap, scene: Scene) {
+  return sameSnap(lastCommit, { cards: scene.cards, edges: scene.edges, groups: scene.groups || [] });
+}
+
 /** 찾은 것을 화면·저장소에 입힌다. ① 열린 캔버스는 자기 메모리 카드에 참조만 바꿔 끼운다(저장본으로 갈아끼우지 않는다 —
  *  그 사이 친 글·옮긴 카드가 남게). ② 나머지 씬은 저장 직전에 다시 읽어 고친다(다른 탭 변경을 덮지 않게).
  *  같은 (공간, 토큰)을 쓰는 씬은 모두 받는다 — 판정도 씬이 아니라 (공간, 토큰, 지문)으로 기억하기 때문이다.
@@ -606,7 +610,7 @@ export async function applyFound(
   });
   const total = (onBoard ?? 0) + (applied ? changed : 0);
   if (!applied) return { total, saved: false };
-  const managedTransition = [...found.values()].some(target => !!target.sync_receipt);
+  const managedTransition = [...found.values()].some(target => !!target.sync_receipt || !!target.registration);
   if (changed || managedTransition) {
     // 화면 값은 이미 바뀌었다 — 확정을 기다리지 않고 **같은 동기 구간에서** 실행 취소 기록과 화면 목록을 맞춘다.
     //  확정 뒤로 미루면 그사이(확정이 실패하면 계속) 화면 목록이 저장소의 화면 값과 어긋난다.
@@ -616,7 +620,7 @@ export async function applyFound(
     before.forEach((scene, i) => {
       if (!ownsScene(canvasSceneTarget(scene.id))) return;
       const history = next[i] !== scene || managedTransition ? loadSceneHistory(scene.id) : undefined;
-      if (!history || !sameSnap(history.lastCommit, { cards: scene.cards, edges: scene.edges, groups: scene.groups || [] })) return;
+      if (!history || !matchesScene(history.lastCommit, scene)) return;
       const ws = sceneRefWorkspaceId(scene);
       const patch = (snap: SceneSnap): SceneSnap => {
         const relinked = relinkCards(snap.cards, ws, found);
@@ -632,62 +636,145 @@ export async function applyFound(
   return { total, saved };
 }
 
+function managed(ref: SceneRef) {
+  return !!ref.target_project_id && !isLiveProjectRef(ref);
+}
+
+function historyCards(scene: Scene) {
+  const history = assetSceneHistory(scene.id);
+  // 열린 보드는 자체 이력을 고친다. 저장 이력은 applyFound가 채택할 수 있을 때만 등록·조회·대기에 넣는다.
+  if (!history || (history === loadSceneHistory(scene.id) && !matchesScene(history.lastCommit, scene))) return [];
+  return [...history.undo, ...history.redo, history.lastCommit].flatMap(snap => snap.cards);
+}
+
 function sceneReferencesWithHistory(scene: Scene): SceneRef[] {
-  const history = loadSceneHistory(scene.id);
-  const cards = [...scene.cards, ...(history ? [...history.undo, ...history.redo, history.lastCommit].flatMap(snap => snap.cards) : [])];
-  return cards.flatMap(card => card.refs || []);
+  return [...scene.cards, ...historyCards(scene)].flatMap(card => card.refs || []).filter(managed);
+}
+
+function workspace() {
+  return loadStoredWorkspaceContext() || { scope: "unknown" as const, id: null, name: null };
+}
+
+function ownership(scenes: Scene[]) {
+  return scenes.map(scene => [scene.id, sceneOwnershipToken(canvasSceneTarget(scene.id)), sceneRefWorkspaceId(scene)]);
+}
+
+export function assetSyncScope(promptOnly: boolean) {
+  const ws = workspace();
+  const operation = captureOperationContext(ws);
+  return { operation, key: JSON.stringify([operation, ws.scope, promptOnly, promptOnly ? [] : ownership(ownedScenes())]) };
+}
+
+export type HistoryFingerprints = Map<string, { version: string; scene: Scene; refs: string[] }>;
+
+export function sceneAssetSyncFingerprint(cache: HistoryFingerprints = new Map(), promptRevision = 0, promptOnly = false) {
+  const scenes = promptOnly ? [] : ownedScenes();
+  const fields = (cards: Scene["cards"]) => cards.flatMap(card =>
+    (card.refs || []).filter(managed).map(ref => JSON.stringify([card.id, ...assetRefFields(ref)])));
+  const ws = workspace();
+  const ids = new Set(scenes.map(scene => scene.id));
+  for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
+  const refs = scenes.map(scene => {
+    const version = sceneHistoryRevision(scene.id) + "/" + localSceneRevision(scene.id);
+    let history = cache.get(scene.id);
+    if (history?.version !== version || history.scene !== scene) {
+      history = { version, scene, refs: [...new Set(fields(historyCards(scene)))] };
+      cache.set(scene.id, history);
+    }
+    const current = fields(scene.cards);
+    const shown = new Set(current);
+    return [current, history.refs.filter(row => !shown.has(row))];
+  });
+  return JSON.stringify([captureOperationContext(ws), ws.scope, ownership(scenes), refs, promptRevision]);
+}
+
+export interface AssetSyncResult {
+  saved: boolean;
+  stale: boolean;
+  pendingRegistration: number;
+  pendingResolve: number;
+  transferring: number;
+  progress: boolean;
+  pendingKey: string;
+}
+
+interface SyncOptions {
+  promptOnly?: boolean;
+  promptDemand?: boolean;
+  previousKey?: string;
+  beforeApply?: () => void;
+  afterApply?: () => void;
 }
 
 /** 서버가 검증한 보관본만 같은 계정·서버 세대의 열린 보드/닫힌 씬/Undo에 파생 저장한다. */
-export async function syncSceneAssetReferences(hooks: RelinkHooks = {}, current: () => boolean = () => true): Promise<boolean> {
-  const operation = captureOperationContext(loadStoredWorkspaceContext() || { scope: "unknown", id: null, name: null });
-  const targets = ownedScenes().map(scene => [canvasSceneTarget(scene.id), sceneOwnershipToken(canvasSceneTarget(scene.id))] as const);
-  if (!targets.length) return true;
-  const stillCurrent = () => current() && isOperationContextCurrent(operation)
-    && targets.every(([target, stamp]) => ownsScene(target) && sceneOwnershipToken(target) === stamp);
-  if (!stillCurrent()) return false;
-  let reply = await api.assetSyncStatus();
-  if (!stillCurrent()) return false;
+export async function syncSceneAssetReferences(hooks: RelinkHooks = {}, current: () => boolean = () => true,
+  options: SyncOptions = {}): Promise<AssetSyncResult> {
+  const result: AssetSyncResult = { saved: true, stale: false, pendingRegistration: 0,
+    pendingResolve: 0, transferring: 0, progress: false, pendingKey: "[]" };
+  const stale = () => ({ ...result, saved: false, stale: true });
+  const scenes = () => options.promptOnly ? [] : ownedScenes();
+  const { operation, key: scope } = assetSyncScope(!!options.promptOnly);
+  if (!scenes().length && !options.promptDemand) return result;
+  const stillCurrent = () => current() && !document.hidden && isOperationContextCurrent(operation)
+    && scope === assetSyncScope(!!options.promptOnly).key;
+  const apply = async (changes: Map<string, RelinkTarget>) => {
+    if (!changes.size || !stillCurrent()) return;
+    options.beforeApply?.();
+    const pending = applyFound(changes, hooks);
+    // applyFound는 같은 동기 구간에 카드와 이력을 고친 후 저장 확정을 기다린다.
+    options.afterApply?.();
+    const applied = await pending;
+    result.saved &&= applied.saved;
+    result.progress ||= applied.saved && applied.total > 0;
+  };
+  if (!stillCurrent()) return stale();
+  let reply = await api.assetSyncStatus("items");
+  if (!stillCurrent()) return stale();
+  let indexed = indexAssetReceipts(reply.items, operation.serverOrigin);
   const registrations = new Map<string, RelinkTarget>();
   const waiting = new Map<string, { workspaceId: string; ref: SceneRef }>();
-  for (const scene of ownedScenes()) for (const card of scene.cards) for (const ref of card.refs || []) {
-    if (ref.target_project_id && !isLiveProjectRef(ref) && (!ref.asset_content_id || (!ref.server_location
-      && !reply.items.some(item => item.asset_content_id === ref.asset_content_id && item.project_id === ref.target_project_id
-        && item.server_origin?.replace(/\/$/, "") === operation.serverOrigin.replace(/\/$/, "")))))
-      waiting.set(relinkKey(sceneRefWorkspaceId(scene), ref.file_path, undefined, ref.target_project_id),
-        { workspaceId: sceneRefWorkspaceId(scene), ref });
+  const pending = new Map<string, string>();
+  for (const scene of scenes()) for (const ref of sceneReferencesWithHistory(scene)) {
+    if (indexed(ref).ready.some(item => usableReceipt(ref, item))) continue;
+    if (!ref.asset_content_id || (!ref.server_location && !indexed(ref).all.length)) {
+      const workspaceId = sceneRefWorkspaceId(scene);
+      waiting.set(relinkKey(workspaceId, ref.file_path, ref.asset_content_id, ref.target_project_id), { workspaceId, ref });
+    }
   }
   for (const [key, item] of waiting) {
-    if (!stillCurrent()) return false;
+    if (!stillCurrent()) return stale();
     try {
       const registered = await api.registerAssetReference(item.ref.file_path, {
         target_project_id: item.ref.target_project_id, target_workspace_id: item.workspaceId || undefined,
       }, item.ref.asset_content_id);
-      if (!stillCurrent()) return false;
+      if (!stillCurrent()) return stale();
       if (registered.asset_content_id) registrations.set(key, { project: "", path: "", registration: {
         asset_content_id: registered.asset_content_id, target_project_id: item.ref.target_project_id!,
         expected_content_sha: item.ref.content_sha, sha256: registered.sha256 || registered.asset_content_id.slice(7), bytes: registered.bytes } });
     } catch { /* 없는 파일·잠시 끊긴 서버는 로컬 참조를 유지한다. */ }
   }
-  if (registrations.size) await applyFound(registrations, hooks);
-  if (!stillCurrent()) return false;
-  if (registrations.size) reply = await api.assetSyncStatus();
-  if (!stillCurrent()) return false;
+  if (!stillCurrent()) return stale();
+  await apply(registrations);
+  if (!stillCurrent()) return stale();
+  if (registrations.size) reply = await api.assetSyncStatus("items");
+  if (!stillCurrent()) return stale();
+  const items = [...reply.items];
+  if (registrations.size) indexed = indexAssetReceipts(items, operation.serverOrigin);
+  const local = indexed;
   const resolveByProject = new Map<string, Set<string>>();
   const previousLocations = new Map<string, Map<string, Set<string>>>();
-  for (const scene of ownedScenes()) for (const ref of sceneReferencesWithHistory(scene)) {
-    if (!ref.asset_content_id || !ref.target_project_id || isLiveProjectRef(ref)) continue;
-    if (reply.items.some(item => item.state === "ready" && item.asset_content_id === ref.asset_content_id
-      && item.project_id === ref.target_project_id && item.server_origin?.replace(/\/$/, "") === operation.serverOrigin.replace(/\/$/, "")
-      && (promoteAssetReference(ref, item) !== ref || ref.file_path === item.file_path))) continue;
+  for (const scene of scenes()) for (const ref of sceneReferencesWithHistory(scene)) {
+    const cid = referenceContentId(ref);
+    if (!cid || !ref.target_project_id || isLiveProjectRef(ref)) continue;
+    if (indexed(ref).ready.some(item => usableReceipt(ref, item))) continue;
     let ids = resolveByProject.get(ref.target_project_id);
     if (!ids) resolveByProject.set(ref.target_project_id, ids = new Set());
-    ids.add(ref.asset_content_id);
+    ids.add(cid);
     if (ref.server_location) {
       let project = previousLocations.get(ref.target_project_id);
       if (!project) previousLocations.set(ref.target_project_id, project = new Map());
-      let locations = project.get(ref.asset_content_id);
-      if (!locations) project.set(ref.asset_content_id, locations = new Set());
+      let locations = project.get(cid);
+      if (!locations) project.set(cid, locations = new Set());
       locations.add(ref.server_location.location_id);
     }
   }
@@ -695,26 +782,57 @@ export async function syncSceneAssetReferences(hooks: RelinkHooks = {}, current:
     for (const chunk of chunked([...ids], 500)) {
       const previous = Object.fromEntries(chunk.filter(id => previousLocations.get(project)?.has(id))
         .map(id => [id, [...previousLocations.get(project)!.get(id)!]]));
-      try { reply.items.push(...(await api.resolveManagedAssets(chunk, project, previous)).items); } catch { /* 서버 단절 시 기존 로컬 참조를 유지한다. */ }
-      if (!stillCurrent()) return false;
+      if (!stillCurrent()) return stale();
+      try {
+        const remote = await api.resolveManagedAssets(chunk, project, previous);
+        if (!stillCurrent()) return stale();
+        items.push(...remote.items);
+      } catch { /* 서버 단절 시 기존 로컬 참조를 유지한다. */ }
+      if (!stillCurrent()) return stale();
     }
   }
+  indexed = indexAssetReceipts(items, operation.serverOrigin);
   const origin = operation.serverOrigin.replace(/\/$/, "");
-  const receipts = reply.items.filter(item => item.state === "ready" && !!item.owner_uid && !!item.storage_id
+  const receipts = items.filter(item => item.state === "ready" && !!item.owner_uid && !!item.storage_id
     && item.server_origin?.replace(/\/$/, "") === origin);
   const found = new Map<string, RelinkTarget>();
-  for (const scene of ownedScenes()) {
+  for (const scene of scenes()) {
     for (const ref of sceneReferencesWithHistory(scene)) {
-      const receipt = receipts.find(item => promoteAssetReference(ref, item) !== ref);
+      const receipt = indexed(ref).ready.find(item => promoteAssetReference(ref, item) !== ref);
       if (!receipt) continue;
       found.set(relinkKey(sceneRefWorkspaceId(scene), ref.file_path, ref.asset_content_id, ref.target_project_id),
         { project: "", path: "", sync_receipt: receipt });
     }
   }
-  const applied = await applyFound(found, hooks);
-  if (!stillCurrent()) return false;
-  dispatchAppEvent(APP_EVENTS.assetSyncReady, { receipts, items: reply.items, operation });
-  return applied.saved;
+  if (!stillCurrent()) return stale();
+  await apply(found);
+  if (!stillCurrent()) return stale();
+
+  const unresolved = new Set<string>();
+  const transfers = new Set<(typeof items)[number]>();
+  const failed = new Set<string>();
+  for (const scene of scenes()) for (const ref of sceneReferencesWithHistory(scene)) {
+    const cid = referenceContentId(ref);
+    const key = relinkKey(sceneRefWorkspaceId(scene), ref.file_path, ref.asset_content_id, ref.target_project_id);
+    const rows = local(ref).all;
+    const active = rows.filter(row => row.state === "queued" || row.state === "uploading");
+    active.forEach(row => transfers.add(row));
+    const ready = indexed(ref).ready.some(item => usableReceipt(ref, item) && promoteAssetReference(ref, item) === ref);
+    const needsId = !ref.asset_content_id || (waiting.has(key) && !rows.length && !ready);
+    if (needsId) failed.add(key);
+    if (cid && !ready) unresolved.add(JSON.stringify([ref.target_project_id, cid]));
+    if (needsId || !ready || active.length) pending.set(key, rows.map(row => row.state).sort().join(","));
+  }
+  result.pendingResolve = unresolved.size;
+  result.pendingRegistration = failed.size;
+  result.transferring = transfers.size;
+  result.pendingKey = JSON.stringify([...pending].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  const previous = new Map<string, string>(JSON.parse(options.previousKey || "[]"));
+  result.progress ||= previous.size > pending.size || [...pending].some(([key, state]) =>
+    previous.has(key) && previous.get(key) !== state);
+  if (!stillCurrent()) return stale();
+  await notifyAssetSyncReady({ receipts, items, operation }, stillCurrent);
+  return stillCurrent() ? result : stale();
 }
 
 /** 묶음을 200개씩 물어, 답마다 곧바로 판정을 기억하고 찾은 것을 입힌다 — 중간에 실패·중단해도 이미 받은 답은 남는다

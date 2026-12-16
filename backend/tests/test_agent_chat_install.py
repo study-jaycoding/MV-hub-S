@@ -424,3 +424,29 @@ def test_disabled_codex_two_candidates_and_ok_marker_never_launch_cli(isolated, 
     for refresh in (False, True, False):
         row = next(row for row in service.engines(refresh) if row["id"] == "codex")
         assert row["installed"] and not row["enabled"] and not row["available"]
+
+
+def test_claude_only_notices_codex_request_and_verification_files(isolated, monkeypatch):
+    service = chat.AgentChat()
+    calls = []
+    monkeypatch.setattr(process, "engine_prefix", lambda name: calls.append(name))
+    monkeypatch.setattr(process, "cli_version", lambda prefix: VERSION)
+    monkeypatch.setattr(codex, "marker", lambda: {"enabled": True})
+    monkeypatch.setattr(codex, "state", lambda prefix: {"reason": "disabled"})
+    installer.request("claude")
+    installer.request("codex")
+    check = lambda: service.engines(True, only="claude")[1]["install"]["state"]
+    assert check() == check() == "running"
+    assert calls.count("codex") == 1
+    path = install.directory() / "codex.json"
+    install.write(path, {**install.read(path), "state": "ok"})
+    assert check() == "failed"
+    exe = install.official_codex()
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+    assert check() == "ok"
+    update = install.codex_home() / "packages" / "standalone" / "auto-update-version"
+    update.parent.mkdir(parents=True)
+    update.touch()
+    assert check() == "failed"
+    assert calls.count("codex") == 4

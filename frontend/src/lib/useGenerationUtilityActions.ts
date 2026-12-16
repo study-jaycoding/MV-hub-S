@@ -1,8 +1,16 @@
 import { useRef } from "react";
 import { api } from "../api";
 import type { Generation, History } from "../types";
-import { downloadItemsForGenerations, downloadMany, nameGenerationItems } from "./download";
+import { downloadItemsForGenerations, downloadMany, downloadZip, nameGenerationItems, type DownloadMode } from "./download";
+import { captureOperationContext, isOperationContextCurrent } from "../app/operationContext";
 import { EMBED_MODES, openEmbedWindow } from "./popupWindows";
+
+// ZIP 이름 = 고른 것이 모두 한 폴더면 그 폴더 이름, 아니면 MVHub + '_N개'
+export function zipNameFor(list: Generation[], count: number): string {
+  const folders = new Set(list.map((g) => g.folder_path || ""));
+  const folder = folders.size === 1 ? [...folders][0].split("/").filter(Boolean).pop() : undefined;
+  return `${(folder || "MVHub").replace(/[\\/:*?"<>|]+/g, "_").trim() || "MVHub"}_${count}개.zip`;
+}
 
 interface UseGenerationUtilityActionsArgs {
   flash: (message: string) => void;
@@ -18,7 +26,8 @@ export function useGenerationUtilityActions({
   //  히스토리 조회가 끝나기 전에 다시 누르면 응답마다 가계 씬 탭이 하나씩 새로 생긴다.
   const bulkBusyRef = useRef(false);
   const historyInFlightRef = useRef(new Set<string>());
-  const bulkDownload = async (list: Generation[]) => {
+  // mode = 선택 막대의 Files / ZIP(Jay 12-14 시안 v4). 다른 부르는 곳(캔버스 변형 등)은 지금처럼 하나씩.
+  const bulkDownload = async (list: Generation[], mode: DownloadMode = "files") => {
     const items = downloadItemsForGenerations(list);
     if (!items.length) {
       flash("다운로드할 미디어가 없습니다(생성중/실패 제외).");
@@ -31,8 +40,21 @@ export function useGenerationUtilityActions({
     bulkBusyRef.current = true;
     try {
       flash(`${items.length}개 다운로드 시작`);
+      // 누른 때의 계정·서버 — 이름을 묻는 사이에 바뀌어도 ZIP 은 바뀐 계정으로 받지 않는다(재확인 지적 2)
+      const context = captureOperationContext({ scope: "unknown", id: null, name: null });
       // 파일 이름은 허브가 정한다(프로젝트_폴더_종류_작업자_번호) — 받기 직전에 한 번에 받는다.
-      const named = await nameGenerationItems(items);
+      const named = await nameGenerationItems(items, mode === "zip" ? () => isOperationContextCurrent(context) : undefined);
+      if (mode === "zip" && items.length > 1) {
+        const { ok, failed, reason } = await downloadZip(named.items, zipNameFor(list, items.length),
+          (done, total) => { if (done < total) flash(`ZIP 묶는 중 ${done + 1} / ${total}`); }, context);
+        // 이유가 있는 실패는 그 이유만 알린다 — 일반 실패 글이 덮으면 4GB 안내를 못 본다(묶음 리뷰 R7)
+        if (reason === "too_big") flash("ZIP 은 4GB 까지입니다 — Files 로 받으세요");
+        else if (reason === "context_changed") flash("계정 또는 서버가 바뀌어 ZIP 받기를 멈췄습니다");
+        else if (!ok) flash("ZIP 을 만들지 못했습니다 — 파일을 받지 못했습니다");
+        else if (failed) flash(`ZIP 에 ${ok}개 담음 · 받지 못한 ${failed}개는 빠짐`);
+        else flash(named.notice ?? `ZIP 에 ${ok}개 담았습니다`);
+        return;
+      }
       const { ok, failed } = await downloadMany(named.items);
       if (failed) flash(`다운로드 완료 ${ok}개 · 직접 저장 실패 ${failed}개(새 탭)`);
       else if (named.notice) flash(named.notice);

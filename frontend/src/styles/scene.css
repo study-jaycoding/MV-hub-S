@@ -255,6 +255,35 @@
 }
 .scene-minimap-zoom:hover, .scene-minimap-zoom:focus-within, .scene-minimap-zoom.open { transform: scale(0.9); }
 @media (prefers-reduced-motion: reduce) { .scene-minimap-zoom { transition: none; } }
+/* GPU 준비 알약 — 줌 막대 왼쪽 바깥(Jay 12-16 시안 D). 막대 안 자식이라 막대와 같이 0.75·0.9배. 누름·올림은 받지 않는다 */
+.scene-gpu-prep {
+  position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%);
+  height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 7px; padding: 0 11px 0 9px; white-space: nowrap;
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 10px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+  font-size: 12px; color: var(--text); overflow: hidden; pointer-events: none;
+}
+.scene-gpu-prep-num { color: var(--muted); font-variant-numeric: tabular-nums; }
+.scene-gpu-prep-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); transform-origin: left center; transition: transform 0.2s ease; }
+.scene-gpu-prep-spin {
+  flex: none; width: 12px; height: 12px; box-sizing: border-box; border-radius: 50%;
+  border: 2px solid rgba(var(--accent-rgb), 0.25); border-top-color: var(--accent); animation: scene-gpu-prep-spin 0.8s steps(8) infinite;
+}
+@keyframes scene-gpu-prep-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .scene-gpu-prep-spin { animation: none; } .scene-gpu-prep-bar { transition: none; } }
+/* 캔버스 본체 코드를 처음 불러오는 동안(Jay 12-16 시안 D-1) — 가운데 로고 + 얇은 막대, 글자는 읽기 도구용만. 0.3초 넘을 때만 보인다.
+   로고·막대는 opacity·transform 애니메이션이라 본체 첫 렌더로 바쁜 동안에도 돈다. 끝없는 애니메이션은 steps()(idleCssAnimations 규칙) */
+.canvas-loading {
+  flex: 1; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: #121316; animation: canvas-loading-in 0.15s ease 0.3s both;
+}
+.canvas-loading-logo { width: 46px; height: 46px; filter: drop-shadow(0 0 10px rgba(var(--accent-rgb), 0.35)); animation: canvas-loading-pulse 1.2s steps(6) infinite; }
+.canvas-loading-track { position: relative; margin-top: 34px; width: 240px; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.canvas-loading-track > i { position: absolute; top: 0; bottom: 0; left: 0; width: 35%; border-radius: 2px; background: var(--accent); animation: canvas-loading-slide 1.2s steps(12) infinite; }
+.canvas-loading-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@keyframes canvas-loading-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes canvas-loading-pulse { 50% { opacity: 0.55; } }
+@keyframes canvas-loading-slide { from { transform: translateX(-100%); } to { transform: translateX(286%); } }
+@media (prefers-reduced-motion: reduce) { .canvas-loading-logo, .canvas-loading-track > i { animation: none; } }
 .scene-object-toolbar { position: absolute; top: 0; left: 0; z-index: 60; }
 .scene-minimap-zoom button, .scene-object-toolbar > button, .scene-object-toolbar .scene-group-color {
   flex: none; width: 32px; height: 32px; margin: 0; padding: 0; border: 0; border-radius: 10px; background: transparent;
@@ -407,12 +436,16 @@
   z-index: 2;
 }
 .scene-group-resize::after {
-  /* 보이는 삼각형은 종전 자리 그대로 — 테두리에서 3px 만 걸치게(잡는 상자만 커졌다). */
+  /* 보이는 삼각형은 종전 자리 그대로 — 테두리에서 3px 만 걸치게(잡는 상자만 커졌다).
+     색(Jay 12-14 시안 v11, MV board 와 같음) = 안 고름 옅은 회색(색 정한 그룹도) · 올림 그룹 색 60% · 고름 그룹 색 */
   content: ""; position: absolute; right: 17px; bottom: 17px; width: 20px; height: 20px;
   border-radius: 0 0 10px 0;
-  background: linear-gradient(135deg, transparent 45%, var(--gc, var(--border2)) 45%);
+  background: linear-gradient(135deg, transparent 45%, var(--border2) 45%);
 }
 .scene-group-resize:hover::after {
+  background: linear-gradient(135deg, transparent 45%, color-mix(in srgb, var(--gc, var(--accent)) 60%, transparent) 45%);
+}
+.scene-group.selected .scene-group-resize::after {
   background: linear-gradient(135deg, transparent 45%, var(--gc, var(--accent)) 45%);
 }
 /* 씬 카드 — 레퍼런스/생성 공용 뼈대 */
@@ -2702,10 +2735,4 @@
 }
 .scene-spot-chip > i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .scene-spot-chip.off > i { background: #5d636e; }
-.scene-board[data-result-drag] { box-shadow: inset 0 0 0 2px var(--accent, #c8f04a); }
 .scene-card[data-result-export] { opacity: .4; }
-.scene-result-drag-hint {
-  position: absolute; z-index: 100; left: 50%; bottom: 56px; transform: translateX(-50%);
-  pointer-events: none; padding: 8px 14px; border: 1px solid var(--accent, #c8f04a);
-  border-radius: 24px; background: #222; color: var(--accent, #c8f04a); font-size: 12px;
-}

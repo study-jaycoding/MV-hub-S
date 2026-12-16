@@ -961,7 +961,8 @@ def trace(stage, events=None, *, elapsed_ms=None, span_id=0, parent_id=None, req
 
 
 class _Helper:
-    def __init__(self, process):
+    def __init__(self, process, wake):
+        self.wake = wake
         self.process = process
         self.messages, self.outgoing = queue.Queue(), queue.Queue()
         self.ready, self.closed, self.dropping = threading.Event(), threading.Event(), threading.Event()
@@ -983,6 +984,7 @@ class _Helper:
                 event = message.get("event")
                 if event == "ready" and not self.ready.is_set() and message.get("initialized") is True:
                     self.ready.set()
+                    self.wake.set()
                     continue
                 if (not self.ready.is_set() or event not in {"drop", "result", "trace"}
                         or type(message.get("id")) is not int
@@ -1004,6 +1006,7 @@ class _Helper:
             pass
         finally:
             self.closed.set()
+            self.wake.set()
             self.messages.put({"event": "closed"})
             with suppress(OSError, ValueError):
                 self.process.stdout.close()
@@ -1016,6 +1019,7 @@ class _Helper:
                 self.process.stdin.flush()
         except (OSError, ValueError):
             self.closed.set()
+            self.wake.set()
             self.messages.put({"event": "closed"})
         finally:
             with suppress(OSError, ValueError):
@@ -1034,6 +1038,7 @@ class _Helper:
 
     def close(self):
         self.closed.set()
+        self.wake.set()
         if self.process.poll() is None:
             self.process.kill()
         try:
@@ -1064,6 +1069,7 @@ class Resident:
         self.lock, self.drag_lock = threading.Lock(), threading.Lock()
         self.helper, self.thread = None, None
         self.stopped = threading.Event()
+        self.wake = threading.Event()
         self.sequence = 0
 
     def start(self):
@@ -1084,17 +1090,22 @@ class Resident:
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW,
                 )
-                helper = _Helper(process)
+                helper = _Helper(process, self.wake)
                 with self.lock:
                     self.helper = helper
                 deadline = time.monotonic() + READY_SECONDS
-                while not self.stopped.wait(.02):
-                    if helper.ready.is_set():
+                while True:
+                    # 먼저 깨움 표식을 비우고 조건을 다시 본다. 검사와 wait 사이 신호는 남는다.
+                    self.wake.clear()
+                    ready = helper.ready.is_set()
+                    if ready:
                         retry_delay = RESTART_SECONDS
-                    if helper.closed.is_set() or process.poll() is not None:
+                    if self.stopped.is_set() or helper.closed.is_set() or process.poll() is not None:
                         break
-                    if not helper.ready.is_set() and time.monotonic() >= deadline:
+                    remaining = deadline - time.monotonic()
+                    if not ready and remaining <= 0:
                         break
+                    self.wake.wait(1.0 if ready else remaining)
                 # Once Drop was approved, allow the external target to finish copying.
                 if helper.dropping.is_set() and not self.stopped.is_set():
                     deadline = time.monotonic() + BROKEN_DROP_SECONDS
@@ -1120,6 +1131,7 @@ class Resident:
 
     def stop(self):
         self.stopped.set()
+        self.wake.set()
         with self.lock:
             thread = self.thread
         if thread is not None:
@@ -1212,6 +1224,7 @@ class Resident:
             try:
                 if not terminal and (cancel_at is not None or source is not None):
                     helper.closed.set()
+                    self.wake.set()
                     if dropping:
                         # A broken protocol gets a bounded grace period for the external Drop.
                         try:
@@ -1226,6 +1239,7 @@ class Resident:
                 _log.warning("Native drag helper termination timed out")
             finally:
                 helper.dropping.clear()
+                self.wake.set()
                 self.drag_lock.release()
 
 
@@ -1277,7 +1291,7 @@ def _run_worker(parent_pid):
     wake = api.kernel.CreateEventW(None, True, False, None)
     if not parent or not wake:
         raise ct.WinError(ct.get_last_error())
-    requests, lock = queue.SimpleQueue(), threading.Lock()
+    requests, lock = queue.SimpleQueue(), threading.Condition()
     latest, active = [0], [None]
     output_lock = threading.Lock()
 
@@ -1311,6 +1325,7 @@ def _run_worker(parent_pid):
                     state = {"id": request["id"], "cancelled": threading.Event(), "approved": threading.Event(),
                              "phase": "tracking", "started": time.monotonic()}
                     active[0] = state
+                    lock.notify()
                     requests.put((request, old, state))
                 api.kernel.SetEvent(wake)
             except (ValueError, TypeError):
@@ -1325,6 +1340,7 @@ def _run_worker(parent_pid):
         previous = None
         while True:
             with lock:
+                lock.wait_for(lambda: active[0] is not None and active[0]["phase"] == "tracking")
                 state = active[0]
             if state is not previous:
                 cancel_at, previous = None, state
@@ -1364,7 +1380,8 @@ def _run_worker(parent_pid):
                     deadline = time.monotonic() + 1
                     while not state["cancelled"].is_set() and time.monotonic() < deadline:
                         if state["approved"].wait(.02):
-                            state["phase"] = "dropping"
+                            with lock:
+                                state["phase"] = "dropping"
                             return True
                     state["cancelled"].set()
                     return False

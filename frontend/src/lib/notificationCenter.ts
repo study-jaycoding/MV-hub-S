@@ -1,4 +1,4 @@
-import type { ReleaseUpdateStatus } from "./releaseUpdate";
+import type { ReleaseBellStatus } from "./releaseUpdate";
 import type { ServerRelocationInfo } from "./sharedApi";
 import type { UpdateNotice } from "./updateNotices";
 import { STORAGE_KEYS } from "./storageKeys";
@@ -106,7 +106,7 @@ function saveCompleted(storage: NotificationStorage, item: StoredCompletedUpdate
 // 상태 조회 시 버전 변화를 한 번 영속화하고, 현재 표시할 업데이트 알림을 반환한다.
 // 기준 버전이 없는 첫 실행은 완료 알림으로 오인하지 않고 baseline만 저장한다.
 export function syncReleaseNotifications(
-  status: ReleaseUpdateStatus,
+  status: ReleaseBellStatus,
   storage: NotificationStorage,
   now = new Date().toISOString(),
 ): ReleaseNotification[] {

@@ -111,6 +111,20 @@ function sharedServerAccount(
   };
 }
 
+/** 허브 서버 로그인을 마친 뒤 — 계정 범위를 맞추고 새로 고친다(본창·트레이로 연 어셋 창 공통). */
+export async function finishHubLogin(): Promise<void> {
+  const st = await api.sharedServerStatus().catch(() => null);
+  const newEmail = st?.email || "";
+  const prev = loadString(STORAGE_KEYS.activeAccount);
+  if (newEmail && prev && prev !== newEmail) clearPersonalSettings();
+  if (newEmail) {
+    setAccountScope(newEmail);
+    sceneWriterAccountChanged();
+    saveString(STORAGE_KEYS.activeAccount, newEmail);
+  }
+  reloadNow();
+}
+
 export function useHubAuth() {
   const [sharedSrv, setSharedSrv] = useState<SharedServerState | null>(null);
   const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
@@ -147,18 +161,7 @@ export function useHubAuth() {
       });
   }, []);
 
-  const onProxyConnected = useCallback(async () => {
-    const st = await api.sharedServerStatus().catch(() => null);
-    const newEmail = st?.email || "";
-    const prev = loadString(STORAGE_KEYS.activeAccount);
-    if (newEmail && prev && prev !== newEmail) clearPersonalSettings();
-    if (newEmail) {
-      setAccountScope(newEmail);
-      sceneWriterAccountChanged();
-      saveString(STORAGE_KEYS.activeAccount, newEmail);
-    }
-    reloadNow();
-  }, []);
+  const onProxyConnected = useCallback(finishHubLogin, []);
 
   useEffect(() => {
     let stopped = false;

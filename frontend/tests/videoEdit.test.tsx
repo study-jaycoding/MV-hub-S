@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
+import { setHubFeatures } from "../src/lib/hubFeatures";
+import { frameNote } from "../src/components/edit/editPromptNotes";
+import type { SavedEditState } from "../src/shared/contracts/editState";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { Generation, WorkspaceContext } from "../src/types";
-const mocks = vi.hoisted(() => ({ prepareCreate: vi.fn(), uploadCapture: vi.fn(), getGeneration: vi.fn(), fetchBlob: vi.fn(),
+const mocks = vi.hoisted(() => ({ prepareCreate: vi.fn(), uploadCapture: vi.fn(), getGeneration: vi.fn(), fetchBlob: vi.fn(), editHistory: vi.fn(),
   cost: vi.fn(), queued: vi.fn(), setModel: vi.fn(), uploadRefs: vi.fn(), accountHf: vi.fn(), probe: vi.fn(), discard: vi.fn(),
   current: true, blocked: null as string | null, model: null as string | null, denied: new Set<string>() }));
 vi.mock("../src/api", () => ({ api: { prepareCreate: mocks.prepareCreate, uploadCapture: mocks.uploadCapture,
   getGeneration: mocks.getGeneration, assetThumbUrl: () => "thumb", thumbOrRaw: (path: string) => `/thumb/${path}`, discardCapture: mocks.discard, uploadReferenceFiles: mocks.uploadRefs,
-  accountHf: mocks.accountHf } }));
+  accountHf: mocks.accountHf,
+  // 기록 칸 — 이 시험이 정해 주지 않으면 전처럼 못 읽은 것으로(다른 시험의 화면을 바꾸지 않게)
+  editHistory: (id: string) => mocks.editHistory(id) ?? Promise.reject(new Error("no history")) } }));
 // 원본 머리 읽기만 가짜로 — 판별 규칙(klingVideoVerdict)·대상 모델은 실제 것(videoFormat.test.ts 가 머리 읽기를 본다)
 vi.mock("../src/lib/videoFormat", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/videoFormat")>()), probeVideoFormat: mocks.probe }));
@@ -89,7 +96,7 @@ beforeEach(() => {
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ save: vi.fn(), restore: vi.fn(),
-    clearRect: vi.fn(), drawImage: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(),
+    clearRect: vi.fn(), drawImage: vi.fn(), ellipse: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(),
     moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), fillText: vi.fn(), strokeText: vi.fn(),
     getImageData: () => ({ data: [] }) } as unknown as CanvasRenderingContext2D);
   vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 1280, height: 720 } as DOMRect);
@@ -100,7 +107,7 @@ beforeEach(() => {
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 });
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(async () => { await act(async () => root.unmount()); setHubFeatures([]); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("video edit reuses annotation UI", () => {
   it("sends the original video and exactly one flattened frame with time in the prompt (Kling 3.0 Omni Edit)", async () => {
@@ -624,5 +631,107 @@ describe("video edit reuses annotation UI", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(mocks.queued).not.toHaveBeenCalled();
     expect(container.textContent).toContain("생성 요청 실패");
+  });
+});
+
+// Jay 12-14 시안 B — 제목은 미디어 비교 COMPARE 와 같은 글자의 EDIT + 종류 표(이미지 IMAGE · 영상 VIDEO). 그린 프레임이 없으면 숫자 없음.
+it("수정 창 제목 = EDIT + 종류 표(IMAGE·VIDEO), 아이콘·한글 제목 없음", async () => {
+  await render();
+  const brand = () => container.querySelector(".partial-edit-head .partial-edit-brand")!;
+  expect(brand().textContent).toBe("EDITVIDEO");
+  expect(brand().querySelector(".partial-edit-kind.video")).not.toBeNull();
+  expect(container.querySelector(".partial-edit-count")).toBeNull();
+  expect(container.querySelector(".partial-edit-head .partial-edit-title")).toBeNull(); // 옛 아이콘 + 한글 제목 칸은 없다(닫기 ✕ 아이콘은 그대로)
+  expect(brand().querySelector("svg")).toBeNull();
+  expect(container.querySelector('[role="dialog"]')!.getAttribute("aria-label")).toBe("영상 수정");
+  await render(generation("image"));
+  expect(brand().textContent).toBe("EDITIMAGE");
+  expect(brand().querySelector(".partial-edit-kind.image")).not.toBeNull();
+});
+it.each([true, false])("영상 Edit는 글·모델 설정을 열고 저장된 프레임만 되살려 이어 그린다 (저장 %s)", async saved => {
+  setHubFeatures(["edit_state_v1"]);
+  localStorage.clear();
+  const params = { resolution: "1080p", aspect_ratio: "auto", mode: "video_edit", duration: 5,
+    bitrate_mode: "standard", generate_audio: false };
+  const shape = { kind: "shape", shape: "ellipse", color: "#0000ff", size: 3,
+    from: { x: 10, y: 20 }, to: { x: 100, y: 150 } } as const;
+  const state: SavedEditState = { kind: "video", v: 1, model: "seedance_2_5", params, w: 1280, h: 720,
+    frameTime: 1.5, prompt: "달을 지워", sheets: [
+      { timeSec: 0.5, items: [shape, { ...shape, shape: "arrow" }] },
+      { timeSec: 1.5, items: [{ kind: "text", at: { x: 10, y: 20 }, text: "달", color: "#ff0000", size: 16 }] },
+    ] };
+  const from = { ...generation(), id: "child", model: state.model, params,
+    prompt: state.prompt + "\n" + frameNote([0.5, 1.5], true),
+    references: ["source.mp4", "first.png", "second.png", "moon.png"].map((file_path, i) => ({
+      file_path, type: i ? "image" : "video", role: i ? "image_references" : "video", source: file_path,
+    })) } as Generation;
+  await act(async () => root.render(<PartialEditModal gen={generation()} mode="video" workspace={workspace}
+    restore={{ from, state: saved ? state : undefined }} onQueued={mocks.queued} onClose={vi.fn()} />));
+  expect(container.querySelector('[aria-label="수정 지시"]')?.textContent).toBe(state.prompt);
+  expect(button("수정 모델").textContent).toContain("Seedance 2.5");
+  expect(button("영상 수정 해상도").textContent).toContain("1080p");
+  expect(button("비트레이트").textContent).toContain("Standard");
+  expect(button("소리 꺼짐 · 눌러서 켜기").getAttribute("aria-pressed")).toBe("false");
+  const names = () => [...container.querySelectorAll(".pe-prompt .sl-reftray-name")].map(node => node.textContent);
+  const marks = () => [...container.querySelectorAll(".cm-mark")].map(node => node.getAttribute("aria-label"));
+  if (!saved) {
+    expect(names()).toEqual(["그린 프레임"]);
+    expect(marks()).toEqual([]);
+    expect(scrub().getAttribute("aria-valuenow")).toBe("0");
+    expect(mocks.fetchBlob).toHaveBeenCalledTimes(1);
+    return;
+  }
+  expect(marks()).toEqual(["그린 프레임 0.50초", "그린 프레임 1.50초"]);
+  expect(names()).toEqual(["0.50초", "1.50초", "moon.png"]);
+  const canvas = container.querySelector("canvas")!;
+  const ctx = canvas.getContext("2d")!;
+  expect(ctx.fillText).toHaveBeenCalledWith("달", 10, 20);
+  const styles = readFileSync(new NodeURL("../src/styles/partial-edit.css", import.meta.url), "utf8");
+  expect(styles).toMatch(/\.pe-prompt button\.sl-reftray-item:enabled:hover img[^{]*\{[^}]*border-color: var\(--accent\)/);
+  expect(container.querySelectorAll(".pe-prompt button.sl-reftray-item")).toHaveLength(2);
+  const seek = async (time: string) => {
+    await act(async () => button(time + "초 프레임으로 이동").click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(scrub().getAttribute("aria-valuenow")).toBe(String(Number(time)));
+    expect(container.querySelector(".cm-mark.cur")?.getAttribute("aria-label")).toBe("그린 프레임 " + time + "초");
+  };
+  await seek("0.50");
+  expect(ctx.ellipse).toHaveBeenCalled();
+  expect(ctx.lineTo).toHaveBeenCalledWith(100, 150);
+  await act(async () => { for (const event of ["pointerdown", "pointerup"]) pointer(canvas, event, 30); });
+  await seek("1.50");
+  await act(async () => button("전체 지우기").click());
+  expect(marks()).toEqual(["그린 프레임 0.50초"]);
+  expect(names()).toEqual(["0.50초", "moon.png"]);
+  await generate();
+  expect(mocks.queued).toHaveBeenCalledWith(expect.objectContaining({ id: "result" }));
+  const body = mocks.prepareCreate.mock.calls[0][0];
+  expect(body).toMatchObject({ edit_source_gen_id: "source", params, model: state.model });
+  expect(body.edit_state.sheets).toHaveLength(1);
+  expect(body.edit_state.sheets[0].items).toEqual([...state.sheets[0].items, expect.objectContaining({ kind: "pen" })]);
+  expect(body.references[2].file_path).toBe("moon.png");
+});
+
+// 12-15 묶음 리뷰 R9 — 영상 수정에 참고 그림만 넣고 다른 기록 카드를 누르면 묻지 않고 바뀌어 넣은 그림이 사라졌다
+describe("기록 카드로 판 바꾸기", () => {
+  it("참고 그림만 넣은 뒤 다른 판을 누르면 먼저 묻는다", async () => {
+    mocks.model = "kling_video_edit";
+    const source = generation();
+    const child = { ...source, id: "child", parent_gen_id: "source", prompt: "영상 수정" } as Generation;
+    mocks.editHistory.mockResolvedValue({ focus_id: "source", versions: [source, child], truncated: false, local_source: true });
+    const onOpenVersion = vi.fn();
+    await act(async () => root.render(<PartialEditModal gen={source} mode="video" workspace={workspace} onQueued={mocks.queued}
+      onClose={vi.fn()} onOpenVersion={onOpenVersion} />));
+    for (let i = 0; i < 4; i += 1) await act(async () => {});
+    const payload = JSON.stringify([{ project: "project", path: "a.png", name: "a.png", type: "image" }]);
+    await act(async () => {
+      container.querySelector(".sl-reftray")!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), {
+        dataTransfer: { types: [DRAG_TYPES.asset], getData: (type: string) => type === DRAG_TYPES.asset ? payload : "", files: [], items: [] },
+      }));
+    });
+    expect([...container.querySelectorAll(".sl-reftray-item .sl-reftray-name")].map((n) => n.textContent)).toContain("a.png");
+    await act(async () => button("v1 고치기").click());
+    expect(onOpenVersion).not.toHaveBeenCalled();
+    expect(document.querySelector(".host-exit-confirm")?.textContent).toContain("그린 표시를 바꿀까요?");
   });
 });

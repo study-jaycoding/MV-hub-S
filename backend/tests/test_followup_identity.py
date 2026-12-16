@@ -8,7 +8,9 @@ from app import db_asset_destination, db_asset_sync
 from app.repo import asset_sync as ledger, identity
 
 
-def test_destination_merge_retargets_local_location_and_keeps_completed_copy():
+@pytest.mark.parametrize('state', ['ready', 'held', 'queued', 'retrying', 'copying'])
+@pytest.mark.parametrize('existing_state', [None, 'held', 'queued', 'retrying', 'copying', 'ready'])
+def test_destination_merge_retargets_local_location_and_keeps_completed_copy(state, existing_state):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
@@ -21,10 +23,20 @@ def test_destination_merge_retargets_local_location_and_keeps_completed_copy():
     for owner, loc in (("old", "oldloc"), ("new", "newloc")):
         conn.execute("INSERT INTO asset_location(location_id,asset_content_id,owner_uid,storage_id,kind,path) VALUES(?,?,?,'s','local','image.png')", (loc, cid, owner))
     conn.execute("INSERT INTO asset_destination_outbox(sync_id,asset_content_id,local_location_id,owner_uid,account_key,server_origin,project_name,destination_kind,root_path,relative_dir,original_name,state,target_name,updated_at) VALUES('job',?,'oldloc','old','account','origin','project','manual','root','dir','image.png','ready','image.png',0)", (cid,))
+    conn.execute("UPDATE asset_destination_outbox SET state=?,lease_token='lease',lease_until=999", (state,))
+    if existing_state:
+        conn.execute("INSERT INTO asset_destination_outbox(sync_id,asset_content_id,local_location_id,owner_uid,account_key,server_origin,project_name,destination_kind,root_path,relative_dir,original_name,state,target_name,updated_at) VALUES('canonical',?,'newloc','new','account','origin','project','manual','root','dir','image.png',?,'image.png',0)", (cid, existing_state))
     identity._remap_asset_sync(conn, "asset_location", "old", "new")
     identity._remap_asset_sync(conn, "asset_destination_outbox", "old", "new")
     row = conn.execute("SELECT * FROM asset_destination_outbox").fetchone()
-    assert (row["owner_uid"], row["local_location_id"], row["state"], row["target_name"]) == ("new", "newloc", "ready", "image.png")
+    states = {state, existing_state}
+    if 'held' in states and not states.intersection({'queued', 'retrying', 'copying'}):
+        expected = 'held'
+    else:
+        expected = 'ready' if 'ready' in states else 'queued'
+    assert conn.execute("SELECT count(*) FROM asset_destination_outbox").fetchone()[0] == 1
+    assert (row["owner_uid"], row["local_location_id"], row["state"], row["target_name"]) == ("new", "newloc", expected, "image.png")
+    assert row['lease_token'] is row['lease_until'] is None
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     conn.close()
 

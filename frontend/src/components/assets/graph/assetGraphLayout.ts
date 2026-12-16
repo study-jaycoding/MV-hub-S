@@ -20,6 +20,21 @@ const TAU = Math.PI * 2;
 const GAP = 12; // 몸(카드·점·가운데) 사이 틈
 const GROUP_PUSH = 1.0; // 반발력 1 당 다른 묶음 무게중심에서 밀어내는 걸음(픽셀, 가장 가까울 때·식기 전)
 
+/** 겹침 검사용 칸 — 칸 크기가 가장 큰 몸 + 틈 이상이면 겹칠 수 있는 짝은 옆 칸(3×3)에만 있다. 모두와 견주던 것과 결과가 같다. */
+function bodyGrid(size: number) {
+  const map = new Map<number, (Point & Size)[]>();
+  const key = (cx: number, cy: number) => cx * 100003 + cy;
+  return {
+    add(b: Point & Size) { const k = key(Math.floor(b.x / size), Math.floor(b.y / size)); const list = map.get(k); if (list) list.push(b); else map.set(k, [b]); },
+    remove(b: Point & Size, x: number, y: number) { const list = map.get(key(Math.floor(x / size), Math.floor(y / size))); const i = list ? list.indexOf(b) : -1; if (i >= 0) list!.splice(i, 1); },
+    some(x: number, y: number, hit: (o: Point & Size) => boolean) {
+      const cx = Math.floor(x / size), cy = Math.floor(y / size);
+      for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) for (const o of map.get(key(gx, gy)) ?? []) if (hit(o)) return true;
+      return false;
+    },
+  };
+}
+
 /** 카드마다 자리(묶음)를 정하는 점 — primary 이음. */
 export function homeAnchors(model: GraphModel): Map<string, string> {
   const home = new Map<string, string>();
@@ -126,38 +141,54 @@ export function layoutGraph(model: GraphModel, groupBy: GraphGroupBy, opts: {
   //  힘 없이 겹침만 풀었더니 카드 하나 옮길 때 17장이 평균 69px 흩어졌다(실측 11-26 — 켠 때보다 더).
   if (opts.still) {
     const cw = card.w + gap, chh = card.h + gap;
-    const taken: (Point & Size)[] = [centerBody, ...bodies, ...cardBodies.filter((b) => b.fixed)];
-    const fits = (x: number, y: number) => taken.every((o) =>
-      Math.abs(o.x - x) >= (o.w + card.w) / 2 + gap / 2 || Math.abs(o.y - y) >= (o.h + card.h) / 2 + gap / 2);
-    const cellsAround = (base: Point, rings: number) => {
+    const takenGrid = bodyGrid(Math.max(card.w, card.h, centerBody.w, centerBody.h, ...bodies.map((b) => Math.max(b.w, b.h))) + gap);
+    const taken = { push: (b: Point & Size) => takenGrid.add(b) };
+    for (const b of [centerBody, ...bodies, ...cardBodies.filter((b) => b.fixed)]) taken.push(b);
+    const fits = (x: number, y: number) => !takenGrid.some(x, y, (o) =>
+      Math.abs(o.x - x) < (o.w + card.w) / 2 + gap / 2 && Math.abs(o.y - y) < (o.h + card.h) / 2 + gap / 2);
+    const ringOf = (base: Point, k: number) => {
       const outward = Math.atan2(base.y, base.x);
       const turn = (a: number) => Math.abs(((a - outward + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
-      const out: Point[] = [];
-      for (let k = 1; k <= rings; k++) {
-        const ring: { p: Point; a: number }[] = [];
-        for (let i = -k; i <= k; i++) for (let j = -k; j <= k; j++) {
-          if (Math.max(Math.abs(i), Math.abs(j)) === k) ring.push({ p: { x: base.x + i * cw, y: base.y + j * chh }, a: turn(Math.atan2(j * chh, i * cw)) });
-        }
-        ring.sort((a, b) => a.a - b.a);
-        out.push(...ring.map((r) => r.p));
+      const ring: { p: Point; a: number }[] = [];
+      for (let i = -k; i <= k; i++) for (let j = -k; j <= k; j++) {
+        if (Math.max(Math.abs(i), Math.abs(j)) === k) ring.push({ p: { x: base.x + i * cw, y: base.y + j * chh }, a: turn(Math.atan2(j * chh, i * cw)) });
       }
+      ring.sort((a, b) => a.a - b.a);
+      return ring.map((r) => r.p);
+    };
+    const cellsAround = (base: Point, rings: number) => {
+      const out: Point[] = [];
+      for (let k = 1; k <= rings; k++) out.push(...ringOf(base, k));
       return out;
     };
-    const waiting: { body: Body; cells: Point[] }[] = [];
+    // 기다리는 카드 — 점마다 칸 줄(안쪽 고리부터, 앞부분은 늘 같다)과 '여기까지는 다 찼다' 커서. 차지한 칸은 늘기만 해서
+    //  한 번 막힌 칸은 계속 막힌다 → 처음부터 다시 훑은 옛 방식과 같은 칸을 고른다(옛 방식: 첫 R0 고리, 다음 R0+3·+5… 80 미만 고리까지).
+    const waiting: { body: Body; home: string }[] = [];
+    const lanes = new Map<string, { base: Point; cells: Point[]; rings: number; max: number; cursor: number }>();
     for (const anchor of order) {
       const list = members.get(anchor.id) ?? [];
       if (!list.length) continue;
-      const cells = cellsAround(anchors.get(anchor.id)!, Math.ceil(Math.sqrt((list.length * 2 + 16) / 4)) + 1);
+      const base = anchors.get(anchor.id)!, r0 = Math.ceil(Math.sqrt((list.length * 2 + 16) / 4)) + 1;
+      const cells = cellsAround(base, r0);
+      const first = Math.ceil(Math.sqrt(cells.length / 4)) + 2;
+      const max = first >= 80 ? r0 : Math.max(r0, first + 2 * Math.floor((79 - first) / 2));
+      lanes.set(anchor.id, { base, cells, rings: r0, max, cursor: 0 });
       list.forEach((c, n) => {
         const body = byId.get(c.id)!;
         if (body.fixed) return;
         const cell = cells[n];
-        if (cell && fits(cell.x, cell.y)) { body.x = cell.x; body.y = cell.y; taken.push(body); } else waiting.push({ body, cells });
+        if (cell && fits(cell.x, cell.y)) { body.x = cell.x; body.y = cell.y; taken.push(body); } else waiting.push({ body, home: anchor.id });
       });
     }
-    for (const { body, cells } of waiting) {
-      let cell = cells.find((p) => fits(p.x, p.y));
-      for (let rings = Math.ceil(Math.sqrt(cells.length / 4)) + 2; !cell && rings < 80; rings += 2) cell = cellsAround(anchors.get(body.home!)!, rings).find((p) => fits(p.x, p.y));
+    for (const { body, home } of waiting) {
+      const lane = lanes.get(home)!;
+      let cell: Point | undefined;
+      for (;;) {
+        while (lane.cursor < lane.cells.length && !fits(lane.cells[lane.cursor].x, lane.cells[lane.cursor].y)) lane.cursor++;
+        if (lane.cursor < lane.cells.length) { cell = lane.cells[lane.cursor]; break; }
+        if (lane.rings >= lane.max) break;
+        lane.cells.push(...ringOf(lane.base, ++lane.rings));
+      }
       if (cell) { body.x = cell.x; body.y = cell.y; }
       taken.push(body);
     }
@@ -193,19 +224,45 @@ export function layoutGraph(model: GraphModel, groupBy: GraphGroupBy, opts: {
   const reach = order.map((anchor) => reachOf(members.get(anchor.id)?.length ?? 0)), reach2 = reach.map((r) => r * r);
   const cardGroup = cardBodies.map((b) => groupOf.get(b.home ?? "") ?? -1);
   const moverGroup = movers.map((b) => groupOf.get(b.home ?? "") ?? -1);
+  const occupiedGroups = [...new Set(cardGroup.filter(g => g >= 0))].sort((a, b) => a - b);
   const keepOut = R1 * 0.62;
   // 짝 찾기는 격자로 — 한 칸 = 가장 큰 몸 + 틈이라 겹칠 수 있는 짝은 옆 칸에만 있다. 다른 묶음끼리 미는 힘도 옆 칸까지만 본다.
   //  전부 짝지으면 카드 수의 제곱이라 400장에 한 번 200ms 였다(실측 11-25 — 막대를 한 칸 움직일 때마다 멈췄다. 격자 뒤 46ms).
   const cell = Math.max(card.w, card.h, ...all.map((b) => Math.max(b.w, b.h))) + gap;
   const eachPair = (visit: (p: Body, q: Body) => void) => {
-    const grid = new Map<number, number[]>();
+    const grid = new Map<number, { x: number; y: number; ids: number[]; near: number[][] | null }>();
     const key = (cx: number, cy: number) => cx * 100003 + cy;
-    const cellOf = all.map((b) => [Math.floor(b.x / cell), Math.floor(b.y / cell)] as const);
-    cellOf.forEach(([cx, cy], index) => { const list = grid.get(key(cx, cy)); if (list) list.push(index); else grid.set(key(cx, cy), [index]); });
+    const cellOf = all.map((b, index) => {
+      const x = Math.floor(b.x / cell), y = Math.floor(b.y / cell), k = key(x, y);
+      let bucket = grid.get(k);
+      if (!bucket) { bucket = { x, y, ids: [], near: null }; grid.set(k, bucket); }
+      bucket.ids.push(index);
+      return { x, y, bucket };
+    });
+    // Snapshot neighbors once per occupied cell. Keep i, gx, gy, j visit order and
+    // the start-of-pass cell snapshot, including the position-changing correction passes.
+    const neighbors = new Map<string, number[][]>();
     for (let i = 0; i < all.length; i++) {
-      const [cx, cy] = cellOf[i];
-      for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) {
-        for (const j of grid.get(key(gx, gy)) ?? []) if (j > i && !(all[i].fixed && all[j].fixed)) visit(all[i], all[j]);
+      const { x: cx, y: cy, bucket } = cellOf[i];
+      // Numeric keys can alias for distant pins: cache by the actual cell in that case.
+      const aliased = cx !== bucket.x || cy !== bucket.y;
+      let near = aliased ? neighbors.get(`${cx},${cy}`) : bucket.near;
+      if (!near) {
+        near = [];
+        for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) {
+          const ids = grid.get(key(gx, gy))?.ids;
+          if (ids) near.push(ids);
+        }
+        if (aliased) neighbors.set(`${cx},${cy}`, near); else bucket.near = near;
+      }
+      const p = all[i];
+      for (const ids of near) {
+        // Indices inside a bucket are ascending. Skip j <= i without visiting
+        // them, preserving the original gx/gy/j order for every remaining pair.
+        if (ids[ids.length - 1] <= i) continue;
+        let lo = 0, hi = ids.length;
+        if (ids[0] <= i) while (lo < hi) { const mid = (lo + hi) >>> 1; if (ids[mid] <= i) lo = mid + 1; else hi = mid; }
+        for (let k = lo; k < ids.length; k++) { const q = all[ids[k]]; if (!(p.fixed && q.fixed)) visit(p, q); }
       }
     }
   };
@@ -226,7 +283,7 @@ export function layoutGraph(model: GraphModel, groupBy: GraphGroupBy, opts: {
       for (let g = 0; g < groupCount; g++) if (gn[g]) { gx[g] /= gn[g]; gy[g] /= gn[g]; }
       for (let i = 0; i < movers.length; i++) {
         const body = movers[i], own = moverGroup[i];
-        for (let g = 0; g < groupCount; g++) {
+        for (const g of occupiedGroups) {
           if (g === own || !gn[g]) continue;
           const dx = body.x - gx[g], dy = body.y - gy[g], d2 = dx * dx + dy * dy;
           if (d2 >= reach2[g]) continue;
@@ -268,19 +325,63 @@ export function layoutGraph(model: GraphModel, groupBy: GraphGroupBy, opts: {
     if (!moved) break;
   }
   // 그래도 남은 카드(고정된 가운데·점 사이에 끼어 한 축으로만 밀리다 제자리로 오는 것)는 가까운 빈 자리로 옮긴다
-  const clash = (b: Body) => all.some((o) => o !== b
-    && Math.abs(o.x - b.x) < (o.w + b.w) / 2 + gap / 2 && Math.abs(o.y - b.y) < (o.h + b.h) / 2 + gap / 2);
+  // All moving bodies are cards of the same size. Index each obstacle's expanded
+  // rectangle in the cells it covers, then each candidate needs just one lookup.
+  // The broad phase includes boundary cells; the original strict test decides hits.
+  const grid = new Map<number, Map<number, Body[]>>();
+  const cellsOf = (b: Body) => {
+    const rx = (b.w + card.w) / 2 + gap / 2, ry = (b.h + card.h) / 2 + gap / 2;
+    const ex = Number.EPSILON * Math.max(1, Math.abs(b.x), rx) * 4;
+    const ey = Number.EPSILON * Math.max(1, Math.abs(b.y), ry) * 4;
+    return [Math.floor((b.x - rx - ex) / cell), Math.floor((b.x + rx + ex) / cell),
+      Math.floor((b.y - ry - ey) / cell), Math.floor((b.y + ry + ey) / cell)];
+  };
+  const indexBody = (b: Body, add: boolean) => {
+    const [x0, x1, y0, y1] = cellsOf(b);
+    for (let x = x0; x <= x1; x++) {
+      let column = grid.get(x);
+      if (!column) { column = new Map(); grid.set(x, column); }
+      for (let y = y0; y <= y1; y++) {
+        let list = column.get(y);
+        if (!list) { list = []; column.set(y, list); }
+        if (add) list.push(b); else { const i = list.indexOf(b); if (i >= 0) list.splice(i, 1); }
+      }
+    }
+  };
+  for (const b of all) indexBody(b, true);
+  let blocker: Body | undefined;
+  const overlaps = (o: Body, b: Body) => o !== b
+    && Math.abs(o.x - b.x) < (o.w + b.w) / 2 + gap / 2 && Math.abs(o.y - b.y) < (o.h + b.h) / 2 + gap / 2;
+  const clash = (b: Body) => {
+    // Consecutive ring samples often hit the same obstacle. This is only an
+    // early true result; successful candidates still check the complete bucket.
+    if (blocker && overlaps(blocker, b)) return true;
+    const list = grid.get(Math.floor(b.x / cell))?.get(Math.floor(b.y / cell));
+    if (list) for (const o of list) if (overlaps(o, b)) { blocker = o; return true; }
+    return false;
+  };
+  const rings: number[][] = [];
   for (const body of movers) {
     if (!clash(body)) continue;
     const x0 = body.x, y0 = body.y, step = (card.h + gap) / 2;
+    indexBody(body, false);
     const free = (ring: number, s: number, spots: number) => {
-      const a = (s / spots) * TAU;
-      body.x = x0 + Math.cos(a) * step * ring * aspect; body.y = y0 + Math.sin(a) * step * ring;
+      let offsets = rings[ring];
+      if (!offsets) {
+        offsets = [];
+        for (let i = 0; i < spots; i++) {
+          const a = (i / spots) * TAU;
+          offsets.push(Math.cos(a) * step * ring * aspect, Math.sin(a) * step * ring);
+        }
+        rings[ring] = offsets;
+      }
+      body.x = x0 + offsets[s * 2]; body.y = y0 + offsets[s * 2 + 1];
       return !clash(body);
     };
     for (let ring = 1, found = false; ring < 400 && !found; ring++) {
       for (let s = 0; s < 8 * ring && !found; s++) found = free(ring, s, 8 * ring);
     }
+    indexBody(body, true);
   }
 
   const cards = new Map<string, Point>(cardBodies.map((b) => [b.id, { x: b.x, y: b.y }]));

@@ -91,7 +91,7 @@ export function AppOverlays({
   commentDraw,
   commentDrawText = "",
   onCommentEditDraw,
-  compareGens,
+  compareGens, compareFromEdit,
   info,
   myId,
   preview,
@@ -123,6 +123,7 @@ export function AppOverlays({
   commentDrawText?: string; // [편집] 때 작은 창에서 넘겨받은 쓰던 글
   onCommentEditDraw?: (text: string) => boolean; // 작은 창의 [편집] — 없으면 단추가 없다(오디오·그림을 모르는 허브)
   compareGens: Generation[] | null;
+  compareFromEdit?: boolean;
   info: InfoTarget | null;
   myId: string;
   preview: PreviewTarget | null;
@@ -210,9 +211,11 @@ export function AppOverlays({
         </LazyModalShell>
       )}
       {compareGens && (
-        <LazyModalShell backdrop="cmp-backdrop" frame="cmp-modal cmp-window" label="버전 비교" capture onClose={onCompareClose}>
-          <CompareModal gens={compareGens} onClose={onCompareClose} />
-        </LazyModalShell>
+        <div className={compareFromEdit ? "pe-comparison" : undefined} style={{ display: "contents" }}>
+          <LazyModalShell backdrop="cmp-backdrop" frame="cmp-modal cmp-window" label="버전 비교" capture onClose={onCompareClose}>
+            <CompareModal gens={compareGens} onClose={onCompareClose} />
+          </LazyModalShell>
+        </div>
       )}
       {toast && <div className="toast">{toast}</div>}
     </>

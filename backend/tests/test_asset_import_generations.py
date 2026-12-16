@@ -56,12 +56,17 @@ def test_copies_original_and_uses_upload_destination_contract(imports, monkeypat
     if project == 'Project':
         assert result['saved'] == [] and result['queued'][0]['sync_id']
         assert conn.execute('SELECT count(*) FROM asset_destination_outbox').fetchone()[0] == 1
+        assert result['queued'][0]['sync_state'] == 'held'
+        assert not asset_destination.process_one()
     else:
         assert len(result['saved']) == len(result['registered']) == 1 and 'queued' not in result
         target = base / 'local-assets' / ('imports' if project == 'imp/cap' else project) / original.name
         assert target.read_bytes() == before
         assert result['saved'] == [('imports/' if project == 'imp/cap' else '') + original.name]
-    wake.assert_called_once()
+    if project == 'Project':
+        wake.assert_not_called()
+    else:
+        wake.assert_called_once()
     assert not list((base/'local-assets/imports').glob('*.part'))
 
 
@@ -101,13 +106,17 @@ def test_parallel_lookup_preserves_import_order_and_originals(imports, monkeypat
 
 
 @pytest.mark.parametrize('project,directory', [('Project','selected'), ('imports','')])
-def test_upload_uses_same_registration_and_wakes_worker(imports, project, directory):
+def test_upload_uses_same_registration_and_only_direct_storage_wakes_worker(imports, project, directory):
     import io
     from fastapi import UploadFile
     result = asyncio.run(assets.upload_assets(request(), project=project, dir=directory,
         files=[UploadFile(io.BytesIO(b'upload-original'), filename='upload.png')]))
     assert result['queued' if project == 'Project' else 'registered']
-    imports[3].assert_called_once()
+    if project == 'Project':
+        assert result['queued'][0]['sync_state'] == 'held'
+        imports[3].assert_not_called()
+    else:
+        imports[3].assert_called_once()
 
 
 @pytest.mark.parametrize('args,status', [({'client':'192.0.2.3'},403), ({'origin':'https://evil.invalid'},403),

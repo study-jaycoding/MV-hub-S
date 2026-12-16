@@ -1,6 +1,8 @@
+import { captureOperationContext } from "../../app/operationContext";
+import { getConnectionKey } from "../../lib/accountScope";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { api } from "../../api";
-import { ACCENT_PRESETS, FOLDER_TREE_THEMES, saveGpuBoard, useGpuBoard, type FolderTreeTheme, type Lang } from "../../lib/theme";
+import { ACCENT_PRESETS, FOLDER_TREE_THEMES, saveGpuMode, useGpuMode, type FolderTreeTheme, type Lang } from "../../lib/theme";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
 import { fsaSupported } from "../../lib/downloadDir";
@@ -25,6 +27,11 @@ import { API_PAUSED_MESSAGE, getApiPause, subscribeApiPause } from "../../lib/ht
 import { flashMsg } from "../../lib/flash";
 
 const RESCAN_REFRESH_MS = 5000;
+function transferScope() {
+  const { accountNamespace, serverOrigin, authority } = captureOperationContext({ scope: "unknown", id: null, name: null });
+  return JSON.stringify([accountNamespace, getConnectionKey(), serverOrigin, authority]);
+}
+
 const copyInProgress = (items: NonNullable<AssetSyncStatus['generation_destinations']>) =>
   items.some(item => ['waiting_result', 'preparing', 'copying', 'retrying'].includes(item.state));
 
@@ -40,13 +47,14 @@ export function AssetTransferLine({ onCount }: { onCount?: (waiting: number | nu
   onCountRef.current = onCount;
   useEffect(() => { onCountRef.current?.(summary ? summary.waiting : null); }, [summary]);
   const load = useCallback(() => {
-    api.assetSyncStatus().then((status) => {
-      if (aliveRef.current) {
+    const scope = transferScope();
+    api.assetSyncStatus("full").then((status) => {
+      if (aliveRef.current && scope === transferScope()) {
         setSummary(status.summary ?? null);
         setDestinations(status.generation_destinations ?? []);
       }
     }).catch(() => { // 옛 허브·허브 없음 — 줄을 그리지 않는다. 재검사·복사 중이면 한 번 실패해도 다음 조회를 건다(새 값이라야 아래 effect 가 다시 돈다)
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || scope !== transferScope()) return;
       setSummary((last) => (last?.rescanning ? { ...last } : last));
       setDestinations((last) => (copyInProgress(last) ? [...last] : last));
     });
@@ -68,13 +76,15 @@ export function AssetTransferLine({ onCount }: { onCount?: (waiting: number | nu
   // 대기 수를 위(숫자 칸)에 넘기는 자리에서는 대기만 있을 때 줄을 또 그리지 않는다 — 손볼 것(실패·확인 필요·파일 없음)이 있을 때만
   if (onCount && !(summary.failed || summary.needs_check || unsendable || destinations.length)) return null;
   const retry = async () => {
+    const scope = transferScope();
     setBusy(true);
     try {
       const status = await api.retryAssetSync();
+      if (!aliveRef.current || scope !== transferScope()) return;
       setSummary(status.summary ?? null);
       setDestinations(status.generation_destinations ?? []);
     } catch {
-      flashMsg(t("다시 시도하지 못했습니다."));
+      if (aliveRef.current && scope === transferScope()) flashMsg(t("다시 시도하지 못했습니다."));
     } finally {
       setBusy(false);
     }
@@ -177,7 +187,7 @@ export function AppearanceSettingsSection({
   onTreeTheme: (theme: FolderTreeTheme) => void;
 }) {
   const t = useT();
-  const gpuBoard = useGpuBoard();
+  const gpuMode = useGpuMode();
   const isCustom = !ACCENT_PRESETS.some((preset) => preset.hex.toLowerCase() === accent.toLowerCase());
   return (
     <>
@@ -238,24 +248,25 @@ export function AppearanceSettingsSection({
       </section>
 
       <section className="settings-section">
-        <h4>{t("필터 테마")}</h4>
-        <FolderTreeThemePicker value={treeTheme} onChange={onTreeTheme} />
-        <SettingsDescription summary={t("사이드바 폴더 트리 모양을 고릅니다.")} />
-      </section>
-
-      <section className="settings-section">
-        <h4>{t("캔버스 보기 모드")}</h4>
+        <h4>{t("GPU 모드")}</h4>
         <div className="lang-toggle">
-          <button className={gpuBoard ? "on" : ""} onClick={() => saveGpuBoard(true)}>
+          <button className={gpuMode ? "on" : ""} onClick={() => saveGpuMode(true)}>
             ON
           </button>
-          <button className={!gpuBoard ? "on" : ""} onClick={() => saveGpuBoard(false)}>
+          <button className={!gpuMode ? "on" : ""} onClick={() => saveGpuMode(false)}>
             OFF
           </button>
         </div>
-        <SettingsDescription summary={t("ON이면 캔버스 오른쪽 위에 보기 모드 단추가 생깁니다.")}>
-          <p>{t("보기 모드는 GPU로 그려 카드가 많아도 줌·이동이 가볍습니다. 단추나 ` 키로 편집 모드와 바꾸고, 보기 모드에서는 줌·이동·읽기만 됩니다.")}</p>
+        <SettingsDescription summary={t("캔버스를 GPU로 가볍게 그립니다.")}>
+          <p>{t("ON이면 캔버스를 GPU로 그리고, OFF면 기존 방식으로 그립니다.")}</p>
+          <p>{t("GPU로 그리면 카드가 많아도 줌·이동·끌기가 가볍습니다. 바꾸면 열린 캔버스에 바로 적용되고, GPU를 쓸 수 없는 PC에서는 기존 방식으로 돌아갑니다.")}</p>
         </SettingsDescription>
+      </section>
+
+      <section className="settings-section">
+        <h4>{t("필터 테마")}</h4>
+        <FolderTreeThemePicker value={treeTheme} onChange={onTreeTheme} />
+        <SettingsDescription summary={t("사이드바 폴더 트리 모양을 고릅니다.")} />
       </section>
     </>
   );

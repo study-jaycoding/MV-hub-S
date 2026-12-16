@@ -17,6 +17,6 @@ export function EditSoloViewer({
   detailOf: (clip: SlotClip | null) => string;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const shown = useEditFollow({ videoRef, layout, track, sourceOf, now, playing: viewer.playing, rate: viewer.rate });
+  const shown = useEditFollow({ videoRef, layout, track, sourceOf, now, registerPaint: viewer.registerPaint, playing: viewer.playing, rate: viewer.rate });
   return <EditViewer {...viewer} shown={shown} videoRef={videoRef} label={labelOf(shown.clip)} detail={detailOf(shown.clip)} />;
 }

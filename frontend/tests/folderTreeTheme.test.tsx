@@ -225,10 +225,10 @@ function Settings({ onTreeTheme }: { onTreeTheme?: (theme: "base" | "v1") => voi
   );
 }
 
-it("설정 — 모션 칸 바로 아래 '필터 테마': 지금 값 단추를 누르면 목록이 펼쳐지고, 고르면 그 값이 적용·저장되며 목록이 닫힌다", () => {
+it("설정 — 모션·GPU 모드 아래 '필터 테마'(Jay 12-14): 지금 값 단추를 누르면 목록이 펼쳐지고, 고르면 그 값이 적용·저장되며 목록이 닫힌다", () => {
   act(() => root.render(<Settings />));
   const heads = [...host.querySelectorAll(".settings-section > h4")].map((el) => el.textContent);
-  expect(heads.slice(heads.indexOf("모션"), heads.indexOf("모션") + 2)).toEqual(["모션", "필터 테마"]);
+  expect(heads.slice(heads.indexOf("모션"), heads.indexOf("모션") + 3)).toEqual(["모션", "GPU 모드", "필터 테마"]);
   const button = host.querySelector<HTMLButtonElement>(".tree-theme-btn")!;
   expect([button.textContent, button.getAttribute("aria-expanded")]).toEqual(["기본⌄", "false"]);
   expect(host.querySelector(".tree-theme-list")).toBeNull();

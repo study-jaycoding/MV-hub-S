@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAccountStatus } from "../src/lib/useAccountStatus";
 import { APP_EVENTS } from "../src/lib/appEvents";
-import { connectProgress } from "../src/lib/progressSocket";
+import { connectProgress, resetProgressSocketForTests } from "../src/lib/progressSocket";
 import { setAuthToken } from "../src/lib/http";
 import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
 import type { WorkspaceContext } from "../src/types";
@@ -53,6 +53,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => { root.unmount(); });
   element.remove();
+  resetProgressSocketForTests();
   setAuthToken(null);
   vi.unstubAllGlobals();
 });

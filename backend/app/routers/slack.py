@@ -145,6 +145,7 @@ async def admin_put(request: Request):
 def admin_delete(request: Request):
     _admin(request)
     client.clear_config()
+    notifier.kick()
     return client.public_config()
 
 
@@ -152,6 +153,7 @@ def admin_delete(request: Request):
 def admin_pause(request: Request):
     _admin(request)
     client.set_paused(True)
+    notifier.kick()
     return client.public_config()
 
 

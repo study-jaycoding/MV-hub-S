@@ -173,10 +173,11 @@ describe("미디어 비교 창 — 공용 재생바", () => {
     const [b, a] = [...host.querySelectorAll(".cmp-imgwipe video")].map((v, i) => load(v as HTMLVideoElement, i === 0 ? 6 : 8));
     expect([a.fake.time, b.fake.time].map((t) => +t.toFixed(2))).toEqual([4, 4]);
     expect([...host.querySelectorAll(".mcmp-head .mcmp-ovbtn")].map((x) => x.getAttribute("aria-label"))).toEqual(["비교 A/B", "비교 push"]);
-    expect(q(".mcmp-ovchip").textContent).toBe("A 1번");
+    expect(q(".mcmp-ovchip").textContent).toBe("A 1번 · 2번 B"); // 분할선이 켜진 채 시작(Jay 12-15)
+    expect(host.querySelector(".cmp-abline")).not.toBeNull();
     expect(host.querySelector(".cmp-imgwipe button")).toBeNull(); // 그림 위에는 단추가 없다
     act(() => q<HTMLButtonElement>('[aria-label="비교 A/B"]').click());
-    expect(q(".mcmp-ovchip").textContent).toBe("A 1번 · 2번 B");
+    expect(q(".mcmp-ovchip").textContent).toBe("A 1번");
     // 겹쳐 비교에서는 꽉 채우기가 뜻이 없어 전체화면만 — 보기 단추는 머리 줄 [나란히] 왼쪽(Jay 12-11), 재생 줄에는 없다
     expect(host.querySelector('.mcmp-view [aria-label="꽉 채우기"], .mcmp-view [aria-label="전체 보기"]')).toBeNull();
     expect(host.querySelector('.mcmp-head .mcmp-view [aria-label="전체화면"]')).not.toBeNull();
@@ -225,16 +226,19 @@ describe("이미지 비교 — Show Changed Pixels(Jay 12-11 시안 v12)", () =>
   });
 
   /** jsdom 은 그림을 읽지도 그리지도 못한다 — 그림은 2×1 로 읽힌 셈 치고, 캔버스는 1번·2번 픽셀을 돌려주는 가짜. */
+  let corsSeen: (string | null)[] = []; // 픽셀 읽기 그림의 crossOrigin(src 를 넣는 순간 값)
   function fakePixels() {
     const A = [0, 0, 0, 255, 100, 100, 100, 255];
     const B = [0, 0, 0, 255, 130, 100, 100, 255]; // 오른쪽 픽셀만 빨강 30 차이 — 민감도 3칸(24)이면 칠하고 4칸(48)이면 안 칠한다
+    corsSeen = [];
     vi.stubGlobal("Image", class {
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
+      crossOrigin: string | null = null;
       naturalWidth = 2;
       naturalHeight = 1;
       url = "";
-      set src(v: string) { this.url = v; setTimeout(() => (v.includes("bad") ? this.onerror?.() : this.onload?.())); }
+      set src(v: string) { corsSeen.push(this.crossOrigin); this.url = v; setTimeout(() => (v.includes("bad") ? this.onerror?.() : this.onload?.())); }
       get src() { return this.url; }
     });
     let last = "";
@@ -264,7 +268,7 @@ describe("이미지 비교 — Show Changed Pixels(Jay 12-11 시안 v12)", () =>
     // 민감도 = 5칸(8·16·24·48·80, Jay 12-11 시안 v14 2번) — 처음 3칸. 꺼져 있으면 흐리고 못 누름
     expect([btn.textContent, steps().map((s) => s.textContent).join(""), checked(), steps()[2].disabled]).toEqual(["Show Changed Pixels", "12345", [false, false, true, false, false], true]);
     expect(btn.parentElement!.nextElementSibling?.classList.contains("mcmp-sens")).toBe(true); // 민감도 바로 왼쪽
-    act(() => q<HTMLButtonElement>('[aria-label="비교 A/B"]').click());
+    expect(host.querySelector(".cmp-abline")).not.toBeNull(); // 켜기 전 = 분할선(기본)
     act(() => btn.click());
     expect(q(".mcmp-ovchip").textContent).toBe("다른 곳 찾는 중");
     await flush();
@@ -282,7 +286,9 @@ describe("이미지 비교 — Show Changed Pixels(Jay 12-11 시안 v12)", () =>
     expect([checked(), document.activeElement === steps()[2], q(".mcmp-ovchip").textContent]).toEqual([[false, false, true, false, false], true, "2번이 1번과 다른 곳 50.0%"]);
     act(() => btn.click()); // 다시 누르면 흰 선 비교로
     expect(host.querySelector("canvas.mcmp-diff")).toBeNull();
-    expect(q(".mcmp-ovchip").textContent).toBe("A 1번");
+    expect(q(".mcmp-ovchip").textContent).toBe("A 1번 · 2번 B");
+    expect(host.querySelector(".cmp-abline")).not.toBeNull();
+    expect(corsSeen.length > 0 && corsSeen.every((c) => c === "anonymous")).toBe(true); // 인터넷 저장소 그림도 픽셀을 읽게(Jay 12-15)
     expect([...host.querySelectorAll<HTMLButtonElement>(".mcmp-ovbtn")].map((b) => b.disabled)).toEqual([false, false]);
   });
 
@@ -334,6 +340,85 @@ describe("이미지 비교 — Show Changed Pixels(Jay 12-11 시안 v12)", () =>
     expect([tot().style.getPropertyValue("--px"), checked()]).toEqual(["#123456", [false, false, true, false, false]]);
   });
 
+  // 12-15 묶음 리뷰 R8 — 한쪽만 원본을 못 읽어 썸네일로 떨어지면 다른 쪽도 썸네일로 맞추고 그렇다고 알린다(섞으면 크기·압축 차이까지 셈)
+  it("한쪽 원본만 못 읽으면 두 쪽 모두 썸네일로 비교하고 이름표에 알린다 · 맞출 썸네일이 없으면 비교하지 않는다", async () => {
+    fakePixels();
+    const loaded: string[] = [];
+    const Base = (globalThis as unknown as { Image: new () => { src: string } }).Image;
+    vi.stubGlobal("Image", class extends (Base as unknown as new () => object) {
+      set src(v: string) { loaded.push(v); super.src = v; }
+      get src() { return super.src; }
+    } as never);
+    const pair = (bThumb?: string) => act(() => root.render(<VideoCompareModal onClose={() => {}} videos={[
+      { url: "/a.png", name: "a", type: "image", fallback: "/a-thumb.png" }, { url: "/bad-b.png", name: "b", type: "image", fallback: bThumb }]} />));
+    pair("/b-thumb.png");
+    overlayOn();
+    act(() => q<HTMLButtonElement>(".mcmp-pxbtn").click());
+    await flush();
+    await flush();
+    expect(loaded.filter((u) => u.includes("thumb"))).toEqual(["/b-thumb.png", "/a-thumb.png"]);
+    expect(q(".mcmp-ovchip").textContent).toMatch(/다른 곳 .*% · 썸네일로 비교$/);
+    act(() => root.render(<div />));
+    pair(undefined);
+    overlayOn();
+    act(() => q<HTMLButtonElement>(".mcmp-pxbtn").click());
+    await flush();
+    await flush();
+    expect(q(".mcmp-ovchip").textContent).toBe("이 그림은 비교할 수 없습니다");
+  });
+
+  // 12-15 재확인 지적 5 — 캔버스 레퍼런스처럼 처음부터 줄인 그림이면 원본 쪽을 썸네일로 맞추고, 맞출 썸네일이 없으면(한쪽만 떨어진 갈래도) 비교하지 않는다
+  it("처음부터 썸네일인 그림(thumb)과 비교하면 원본 쪽도 썸네일로 맞춘다 · 상대에 썸네일이 없으면 비교하지 않는다", async () => {
+    fakePixels();
+    const loaded: string[] = [];
+    const Base = (globalThis as unknown as { Image: new () => { src: string } }).Image;
+    vi.stubGlobal("Image", class extends (Base as unknown as new () => object) {
+      set src(v: string) { loaded.push(v); super.src = v; }
+      get src() { return super.src; }
+    } as never);
+    const show = (videos: { url: string; name: string; type: "image"; fallback?: string; thumb?: boolean }[]) => {
+      act(() => root.render(<VideoCompareModal onClose={() => {}} videos={videos} />));
+      overlayOn();
+      act(() => q<HTMLButtonElement>(".mcmp-pxbtn").click());
+    };
+    show([{ url: "/ref-1024.png", name: "ref", type: "image", thumb: true }, { url: "/gen.png", name: "gen", type: "image", fallback: "/gen-thumb.png" }]);
+    await flush();
+    await flush();
+    expect(loaded).toContain("/gen-thumb.png");
+    expect(q(".mcmp-ovchip").textContent).toMatch(/다른 곳 .*% · 썸네일로 비교$/);
+    act(() => root.render(<div />));
+    // 한쪽(a)만 썸네일로 떨어지고 b 는 원본을 읽었지만 맞출 썸네일이 없다
+    show([{ url: "/bad-a.png", name: "a", type: "image", fallback: "/a-thumb.png" }, { url: "/b.png", name: "b", type: "image" }]);
+    await flush();
+    await flush();
+    expect(q(".mcmp-ovchip").textContent).toBe("이 그림은 비교할 수 없습니다");
+    act(() => root.render(<div />));
+    // 관리 어셋 — 대체 주소가 원본과 같아 맞출 썸네일이 없다(재확인 2 지적 4)
+    show([{ url: "/ref-1024.png", name: "ref", type: "image", thumb: true }, { url: "/managed.png", name: "m", type: "image", fallback: "/managed.png" }]);
+    await flush();
+    await flush();
+    expect(q(".mcmp-ovchip").textContent).toBe("이 그림은 비교할 수 없습니다");
+  });
+
+  it("관리 어셋 원본을 처음에 못 읽고 같은 주소로 다시 읽으면 썸네일로 세지 않는다(재확인 3 지적 3)", async () => {
+    fakePixels();
+    const Base = (globalThis as unknown as { Image: new () => object }).Image;
+    let first = true;
+    vi.stubGlobal("Image", class extends (Base as unknown as new () => { url: string; onerror: (() => void) | null }) {
+      set src(v: string) {
+        if (v === "/managed.png" && first) { first = false; this.url = v; setTimeout(() => this.onerror?.()); return; }
+        super.src = v;
+      }
+      get src() { return super.src; }
+    } as never);
+    act(() => root.render(<VideoCompareModal onClose={() => {}} videos={[
+      { url: "/ref-1024.png", name: "ref", type: "image", thumb: true }, { url: "/managed.png", name: "m", type: "image", fallback: "/managed.png" }]} />));
+    overlayOn();
+    act(() => q<HTMLButtonElement>(".mcmp-pxbtn").click());
+    await flush();
+    await flush();
+    expect(q(".mcmp-ovchip").textContent).toBe("이 그림은 비교할 수 없습니다");
+  });
   it("못 읽는 그림이면 안내하고, 나란히로 가면 꺼진다 · 영상 겹쳐 비교에는 없다", async () => {
     fakePixels();
     two("/bad.png");
@@ -438,9 +523,7 @@ describe("그림 3장 이상 — 겹쳐 비교 2장 고르기(Jay 12-11 시안 v
     act(() => tileImg(0).click());
     expect(host.querySelector(".mcmp-pickbar")).toBeNull();
     expect([top(), bottom()]).toEqual(["/c.png", "/a.png"]); // 첫 장 = A(위층)
-    expect(q(".mcmp-ovchip").textContent).toBe("A 3번");
-    act(() => q<HTMLButtonElement>('[aria-label="비교 A/B"]').click());
-    expect(q(".mcmp-ovchip").textContent).toBe("A 3번 · 1번 B");
+    expect(q(".mcmp-ovchip").textContent).toBe("A 3번 · 1번 B"); // 분할선이 켜진 채(Jay 12-15)
     expect([...host.querySelectorAll(".cmp-imgwipe .mcmp-num")].map((n) => n.textContent)).toEqual(["A · 3번", "1번 · B"]);
     act(() => q<HTMLButtonElement>('[aria-label="A·B 바꾸기"]').click());
     expect([top(), bottom(), q(".mcmp-ovchip").textContent]).toEqual(["/a.png", "/c.png", "A 1번 · 3번 B"]);
@@ -454,7 +537,7 @@ describe("그림 3장 이상 — 겹쳐 비교 2장 고르기(Jay 12-11 시안 v
     const items = () => [...host.querySelectorAll(".mcmp-strip .mcmp-strip-it")];
     expect(items().map((it) => it.querySelector(".mcmp-strip-role")?.textContent ?? "-")).toEqual(["A", "B", "-"]);
     act(() => (items()[2].querySelector(".mcmp-strip-put button:last-child") as HTMLButtonElement).click()); // c 를 B 로
-    expect([top(), bottom(), q(".mcmp-ovchip").textContent]).toEqual(["/a.png", "/c.png", "A 1번"]);
+    expect([top(), bottom(), q(".mcmp-ovchip").textContent]).toEqual(["/a.png", "/c.png", "A 1번 · 3번 B"]);
     act(() => (items()[1].querySelector(".mcmp-strip-put button:first-child") as HTMLButtonElement).click()); // b 를 A 로
     expect([top(), bottom()]).toEqual(["/b.png", "/c.png"]);
     act(() => root.render(<VideoCompareModal onClose={() => {}} videos={[{ url: "/a.png", name: "a", type: "image" }, { url: "/b.png", name: "b", type: "image" }]} />));

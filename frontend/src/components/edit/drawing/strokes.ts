@@ -4,32 +4,8 @@
 //  · 숫자는 소수 1자리(시각은 ms), 0.5 는 올림 = Math.floor(x*10+0.5)/10 · 정수면 정수(JSON.stringify(2) == "2")
 //  · JSON 은 칸 이름 정렬·공백 없음(파이썬 ensure_ascii=False 와 같은 출력 — 제어 문자는 넣지 않는다)
 
-export interface PenStroke {
-  kind: "pen";
-  erase: boolean;
-  color: string;
-  size: number; // 그리는 캔버스 px
-  points: { x: number; y: number }[];
-}
-export type ShapeKind = "line" | "arrow" | "rect" | "ellipse";
-export interface ShapeItem {
-  kind: "shape";
-  shape: ShapeKind;
-  color: string;
-  size: number;
-  from: { x: number; y: number };
-  to: { x: number; y: number };
-}
-// 글자 — 누른 자리(at)가 글자 상자의 왼쪽 위. size 는 글자 높이(px). rot = 기울기(도, 화면 시계 방향, 축 = at). 없으면 똑바로.
-export interface TextItem {
-  kind: "text";
-  text: string;
-  color: string;
-  size: number;
-  at: { x: number; y: number };
-  rot?: number;
-}
-export type DrawItem = PenStroke | ShapeItem | TextItem;
+import type { Box, DrawItem, PenStroke, RegionItem, ShapeItem, TextItem } from "../../../shared/contracts/editState";
+export type { Box, DrawItem, PenStroke, RegionAction, RegionItem, ShapeItem, ShapeKind, TextItem } from "../../../shared/contracts/editState";
 
 // 펜 컬러 스와치 — 웹 편집기의 구성(흰·라임·주황·빨강·민트·파랑·분홍·검정). 서버 PALETTE 와 같다.
 export const COLORS = ["#ffffff", "#bef264", "#f59e0b", "#ef4444", "#2dd4bf", "#3b82f6", "#ec4899", "#111111"];
@@ -115,18 +91,44 @@ function drawText(ctx: CanvasRenderingContext2D, t: TextItem) {
   ctx.restore();
 }
 
+function drawRegion(ctx: CanvasRenderingContext2D, box: RegionItem) {
+  const r = Math.max(9, Math.min(ctx.canvas.width, ctx.canvas.height) / 48);
+  const x = Math.max(r + 1, Math.min(ctx.canvas.width - r - 1, box.x));
+  const y = Math.max(r + 1, Math.min(ctx.canvas.height - r - 1, box.y));
+  ctx.save();
+  ctx.globalCompositeOperation = "source-over";
+  ctx.strokeStyle = ctx.fillStyle = "#ff392e";
+  ctx.lineWidth = Math.max(2, r / 5);
+  ctx.lineCap = "butt";
+  ctx.setLineDash([r * 0.55, r * 0.3]);
+  ctx.strokeRect(box.x, box.y, box.w, box.h);
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = ctx.fillStyle = "#fff";
+  ctx.lineWidth = r / 9;
+  ctx.stroke();
+  ctx.font = TEXT_FONT.replace("{px}", String(r * 1.25));
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(String(box.n), x, y, r * 1.7);
+  ctx.restore();
+}
+
 export function drawItem(ctx: CanvasRenderingContext2D, it: DrawItem) {
-  if (it.kind === "pen") drawPen(ctx, it);
+  if (it.kind === "region") drawRegion(ctx, it);
+  else if (it.kind === "pen") drawPen(ctx, it);
   else if (it.kind === "text") drawText(ctx, it);
   else drawShape(ctx, it);
 }
 
 // ── 선택 도구(Jay 12-10) — 그린 것 하나가 차지하는 상자와 옮기기·크기 바꾸기 ──
-export interface Box { x: number; y: number; w: number; h: number }
 type Pt = { x: number; y: number };
 
 /** 그린 것의 상자(작업 px, 굵기·화살촉 포함). measure 가 없으면 글자 폭은 '글자 수 × 크기'로 어림한다. */
 export function itemBox(it: DrawItem, measure?: (text: string, px: number) => number): Box {
+  if (it.kind === "region") return it;
   if (it.kind === "text") {
     const w = measure ? measure(it.text, it.size) : it.text.length * it.size, h = it.size;
     if (!it.rot) return { x: it.at.x, y: it.at.y, w, h };
@@ -151,6 +153,10 @@ export function unionBox(boxes: Box[]): Box | null {
 
 /** 점을 옮긴 새 획 — 굵기는 그대로, 글자는 세로 배율(sy)만큼 커진다. */
 export function mapItem(it: DrawItem, f: (p: Pt) => Pt, sy = 1): DrawItem {
+  if (it.kind === "region") {
+    const a = f({ x: it.x, y: it.y }), b = f({ x: it.x + it.w, y: it.y + it.h });
+    return { ...it, x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y };
+  }
   if (it.kind === "pen") return { ...it, points: it.points.map(f) };
   if (it.kind === "shape") return { ...it, from: f(it.from), to: f(it.to) };
   return { ...it, at: f(it.at), size: it.size * sy };
@@ -168,6 +174,7 @@ export function normRot(d: number): number {
 /** 가운데(c) 둘레로 ang(라디안, 화면 시계 방향) 돌린 새 획 — 굵기 그대로. 획 목록 v1 에는 사각형·원의 각도 칸이 없어
  *  (서버가 칸 이름을 정확히 검사한다) 비스듬히 돌리면 같은 모양의 펜 선으로 바꾼다. 글자는 축(at)이 돌고 rot 이 쌓인다. */
 export function rotateItem(it: DrawItem, c: Pt, ang: number): DrawItem {
+  if (it.kind === "region") return it;
   const cos = Math.cos(ang), sin = Math.sin(ang);
   const f = (q: Pt) => ({ x: c.x + (q.x - c.x) * cos - (q.y - c.y) * sin, y: c.y + (q.x - c.x) * sin + (q.y - c.y) * cos });
   if (it.kind === "pen") return { ...it, points: it.points.map(f) };
@@ -241,6 +248,7 @@ export function toStrokesV1(items: DrawItem[], work: { w: number; h: number }, w
   };
   let total = 0;
   const out = items.map((it): DrawItem => {
+    if (it.kind === "region") throw new Error("영역은 코멘트 그림에 저장할 수 없습니다.");
     if (it.kind === "pen") {
       total += it.points.length;
       if (it.points.length > MAX_PEN_POINTS || total > MAX_TOTAL_POINTS) {

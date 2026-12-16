@@ -28,10 +28,11 @@ from pydantic import BaseModel
 
 from . import _proxy
 from ._share_authority import authority, http_call
-from .. import active_account, db, repo
+from .. import active_account, db, rbac, repo
+from ..ws import team_changes
 from ..config import AUTH_ENABLED, DEFAULT_WORKER_ID, MEDIA_PRESERVATION_ENABLED
 from ._telemetry import touch_generation_telemetry
-from ..deps import account_author_uids, actor_id, current_account, final_move_actor, require_edit_generation
+from ..deps import account_author_uids, account_global_roles, actor_id, current_account, final_move_actor, require_edit_generation
 from ..emailnorm import norm_email
 from ..repo import identity
 from ..repo.share import SHARE_PROJECT_REQUIRED, ShareProjectRequired, project_less_anchors
@@ -372,7 +373,8 @@ def _receive_bundle(body: PublishBundleIn, request: Request, *, drawings_allowed
         def command_handler(item, worker, sender, guard, uids):
             anchor = item["generation"]["id"]
             try:
-                result = http_call(share_usecase.execute, authority(request), by_anchor[anchor], (worker, sender, guard, uids))
+                result = http_call(share_usecase.execute, authority(request), by_anchor[anchor], (worker, sender, guard, uids),
+                                   changes=team_changes(request))
             except HTTPException as exc:
                 if exc.status_code not in {403, 404, 409}:
                     raise
@@ -380,9 +382,14 @@ def _receive_bundle(body: PublishBundleIn, request: Request, *, drawings_allowed
                 return "blocked"
             command_results[anchor] = result
             return result["receipt"]["import_result"]
-    counts = repo.import_bundle_payload(bundle, DEFAULT_WORKER_ID, actor, author_uids, command_handler=command_handler)
     from ..services.slack_notify import notifier
-    notifier.kick()
+    try:
+        counts = repo.import_bundle_payload(
+            bundle, DEFAULT_WORKER_ID, actor, author_uids, command_handler=command_handler, changes=team_changes(request),
+            edit_read_all=rbac.has_global_cap(account_global_roles(request), "read_all"),
+        )
+    finally:
+        notifier.kick()  # 뒤 항목이 실패해도 앞 항목의 코멘트는 이미 저장됐을 수 있다.
     # 공유 서버의 정식 발행 입구는 개별 publish 라우트가 아니라 이 번들 수신이다.
     # 따라서 운영자가 나중에 "누가 어떤 생성물을 공유했나"를 복원할 수 있도록 여기서
     # 요청 단위 감사 이력을 남긴다. 500개 전체를 빠뜨리지 않되 DB 쓰기는 50개 묶음으로 제한한다.
@@ -562,8 +569,14 @@ def shared_server_login(body: SharedLoginIn, request: Request):
             clear_elevation=True,
         ),
     )
+    _remote_changed(request)
     kick_share_state_reconciler()  # auth_required 원장을 새 토큰으로 즉시 재개
     return {"ok": True, "account": acc, **_shared_status()}
+
+
+def _remote_changed(request: Request) -> None:
+    if hasattr(request, "state"):
+        request.state.remote_config_changed = True
 
 
 class SharedRegisterIn(BaseModel):
@@ -611,6 +624,7 @@ def shared_server_register(body: SharedRegisterIn, request: Request):
                 clear_elevation=False,
             ),
         )
+        _remote_changed(request)
         kick_share_state_reconciler()  # 첫 계정 자동 로그인도 대기 원장을 즉시 재개
     return {
         "ok": True,
@@ -662,6 +676,7 @@ def shared_server_logout(request: Request):
     with active_account.transition_lock:
         _clear_session_settings()
         _detach_active_account()
+    _remote_changed(request)
     return {"ok": True, **_shared_status()}
 
 
@@ -732,6 +747,8 @@ def set_shared_url(body: SetUrlIn, request: Request):
         current = _effective_url()
         repo.set_setting(_K_URL, current if same_shared_server(current, url) else url)
         repo.set_setting(_K_SERVER_NAME, name or None)
+        if not same_shared_server(current, url):
+            _remote_changed(request)
         return _shared_status()
 
 
@@ -979,6 +996,7 @@ def relocate_shared_server(body: RelocateIn, request: Request):
             detail=f"새 주소에 연결할 수 없습니다: {health['reason'] or '확인 실패'}",
         )
     _apply_relocation(url, proposal["revision"], _proposed_server_name(proposal))
+    _remote_changed(request)
     return {"ok": True, "url": url, "revision": proposal["revision"], **_shared_status()}
 
 

@@ -149,37 +149,53 @@ export function useEditShare({ scope, target, layout, doc, flash }: {
 
   // 목록 — '서버에 저장' 방식이거나 다른 편집 보기가 켜져 있으면 15초마다 + 창 초점이 돌아올 때. 하나가 도는 동안 다음을 보내지 않는다.
   const active = !!target && (ui.mode === "server" || ui.others);
-  const busy = useRef(false);
+  const listSeq = useRef(0);
   const poll = useCallback(async () => {
-    if (!target || busy.current) return;
-    busy.current = true;
+    if (!target) return;
+    const seq = ++listSeq.current;
     const at = ctx.current;
     try {
       const list = await api.listEditShares(target.projectId, target.seq, getAccountNamespace());
-      if (at !== ctx.current) return;
+      if (at !== ctx.current || seq !== listSeq.current) return;
       setReadError(null);
       setRows(list);
       const mine = list.find((row) => row.mine);
       if (mine) confirm(mine.revision, mine.data_hash); // 다른 창이 저장했어도 따라온다
     } catch (caught) {
-      if (at !== ctx.current) return;
+      if (at !== ctx.current || seq !== listSeq.current) return;
       // 읽기 실패 — 받아 둔 V0 을 버리고 도는 본문 요청도 버린다(실패 전에 나간 본문이 늦게 성공해 오류를 지우지 못하게). 풀리면 본문을 다시 받는다.
       loadSeq.current += 1;
       setV0(null);
       setReadError(shareErrorOf(caught));
-    } finally {
-      busy.current = false;
     }
   }, [target, confirm]);
   useEffect(() => {
     if (!active) return;
-    void poll();
-    const timer = window.setInterval(() => void poll(), POLL_MS);
-    const onFocus = () => void poll();
-    window.addEventListener("focus", onFocus);
+    let alive = true;
+    let pending = false;
+    let again = false;
+    let timer: number | undefined;
+    const hidden = () => document.visibilityState === "hidden";
+    const refresh = async () => {
+      window.clearTimeout(timer);
+      if (!alive || hidden()) { again = false; return; }
+      if (pending) { again = true; return; }
+      pending = true;
+      await poll();
+      pending = false;
+      if (!alive || hidden()) return;
+      if (again) { again = false; void refresh(); }
+      else timer = window.setTimeout(refresh, POLL_MS);
+    };
+    void refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
+      alive = false;
+      listSeq.current++;
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
     };
   }, [active, poll]);
 

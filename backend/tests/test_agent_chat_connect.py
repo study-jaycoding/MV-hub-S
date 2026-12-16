@@ -880,3 +880,57 @@ def test_enabled_by_default_and_off_with_zero(monkeypatch):
             monkeypatch.setenv("CONTENT_HUB_AGENT_CHAT_LOGIN_WINDOW", saved_login_window)
         importlib.reload(config)
     assert config.AGENT_CHAT_LOGIN_WINDOW is (("1" if saved_login_window is None else saved_login_window).lower() in ("1", "true", "yes", "on"))
+
+
+def test_claude_poll_does_not_probe_or_extend_codex(monkeypatch):
+    service = chat.AgentChat()
+    calls = []
+    clock = [0]
+    marker = [None]
+    monkeypatch.setattr(chat, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(codex, "marker", lambda: marker[0])
+    monkeypatch.setattr(process, "engine_prefix", lambda e: (calls.append("prefix") or ["fake"]) if e == "codex" else None)
+    monkeypatch.setattr(claude, "claude_state", lambda p: dict(state="ready", version="", subscription=None))
+    monkeypatch.setattr(codex, "state", lambda p: calls.append("state") or dict(reason=None))
+    monkeypatch.setattr(codex, "plan_name", lambda p: calls.append("plan"))
+    expected = ["prefix", "state", "plan"]
+    assert [e["id"] for e in service.engines()] == ["claude", "codex"]
+    _marker({"status": "started", "at": time.time()})
+    for _ in range(300):
+        clock[0] += 2
+        service.engines(True, only="claude")
+    assert calls == expected
+    service.engines()
+    assert calls == expected * 2
+    for value in ({"enabled": True}, None):
+        marker[0] = value
+        service.engines(True, only="claude")
+    assert calls == expected * 4
+    clock[0] += 60
+    service.engines()
+    assert calls == expected * 5
+
+
+def test_late_probe_keeps_newer_row(monkeypatch):
+    service = chat.AgentChat()
+    def probe(prefix):
+        monkeypatch.setattr(claude, "claude_state", lambda p: dict(state="ready", version="new", subscription=None))
+        service.engines(True)
+        return dict(state="ready", version="old", subscription=None)
+    monkeypatch.setattr(claude, "claude_state", probe)
+    monkeypatch.setattr(codex, "state", lambda p: dict(reason="disabled"))
+    assert service.engines(True)[0]["version"] == "new"
+    assert service.engines()[0]["version"] == "new"
+
+
+def test_display_cache_hit_during_forced_refresh_does_not_cancel_refresh(monkeypatch):
+    service = chat.AgentChat()
+    monkeypatch.setattr(codex, "state", lambda p: dict(reason="disabled"))
+    monkeypatch.setattr(claude, "claude_state", lambda p: dict(state="ready", version="old", subscription=None))
+    assert service.engines()[0]["version"] == "old"
+    def probe(prefix):
+        assert service.engines()[0]["version"] == "old"
+        return dict(state="ready", version="new", subscription=None)
+    monkeypatch.setattr(claude, "claude_state", probe)
+    assert service.engines(True, only="claude")[0]["version"] == "new"
+    assert service.engines()[0]["version"] == "new"

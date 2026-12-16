@@ -66,6 +66,14 @@ def _file_stamp(path: Path) -> tuple | None:
         return None
 
 
+def codex_stamp() -> tuple:
+    """실행 없이 설치 요청과 검증 파일 변경만 확인한다."""
+    exe = install.official_codex()
+    update = install.codex_home() / "packages" / "standalone" / "auto-update-version"
+    return (str(install.directory()), install.status("codex"), str(exe), _file_stamp(exe),
+            str(update), _file_stamp(update))
+
+
 def verified_status(engine: str, *, probe: bool = True) -> dict | None:
     result = install.status(engine)
     if result and result["state"] == "ok":

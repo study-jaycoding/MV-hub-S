@@ -8,7 +8,7 @@
 //    바꿔 끼워 그 프레임에 바로 튼다(받는 동안 검은 화면·멈칫이 없게, Jay 2026-10-26 "클립 넘어갈 때 딜레이"). 타임라인 판처럼 미리 굴리지는
 //    않는다 — 받아 세워 둔 영상은 바로 돌기 시작해, 0.08초 앞서 굴리면 그만큼 앞서 갔다(격리 실측: 굴림 +40ms · 안 굴림 ±10ms).
 //  · catchUp(클린 피드 — 소리 없음)이면 재생 중 어긋남을 재생률로 메운다 — 영상의 재생 시작 시간만큼 뒤처진 채 가지 않게.
-// ponytail: rAF 가 판이 떠 있는 내내 돈다(판 하나에 프레임당 배치 조회 한 번) — 트랙만 보는 판이 많아지면 시계 쪽에서 알리게.
+// 보조 판은 정지 중 타임라인이 알릴 때만 그린다. 별도 시계를 쓰는 클린 피드는 기존 방식으로 따라간다.
 // ponytail: 미리 받는 것은 지금 클립 바로 다음 하나뿐 — 사이에 빈 자리가 있으면 그다음 것은 넘어갈 때 받는다(타임라인 판과 같다).
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { clipKey, clipSpeed, localAt, mediaAt, posAt, trackClip, type CutSlot, type EditLayout, type SlotClip } from "./editTimeline";
@@ -40,7 +40,9 @@ export function useEditFollow({
   playing,
   rate,
   catchUp = false,
+  registerPaint,
 }: {
+  registerPaint?: (paint: (time: number) => void) => () => void;
   videoRef: RefObject<EditVideo | null>;
   layout: EditLayout; // 타임라인의 배치 그대로(시간축이 같다)
   track?: number;
@@ -56,6 +58,7 @@ export function useEditFollow({
   const live = useRef({ layout, track, pick, sourceOf, now, playing, rate, catchUp });
   live.current = { layout, track, pick, sourceOf, now, playing, rate, catchUp };
 
+  const wake = useRef<(() => void) | null>(null);
   useEffect(() => {
     const video = videoRef.current;
     const state = {
@@ -70,24 +73,45 @@ export function useEditFollow({
       rewound: false,
       movedAt: 0,
       changedAt: 0, // 시각이 마지막으로 바뀐 때(재생·훑기 모두)
-      frame: 0,
+      frame: null as number | null,
+    };
+    let settleTimer: number | undefined;
+    const request = () => {
+      if (state.frame === null && (!registerPaint || document.visibilityState === "visible")) {
+        state.frame = requestAnimationFrame(tick);
+      }
+    };
+    const cancel = () => {
+      if (state.frame !== null) cancelAnimationFrame(state.frame);
+      state.frame = null;
+      window.clearTimeout(settleTimer);
     };
     const onMeta = () => {
       state.loaded = true;
+      if (registerPaint) request();
     };
     const onError = () => {
+      if (registerPaint) request();
       if (state.video) state.failed.add(state.clip); // 다음 프레임이 영상을 내리고 썸네일로 바꾼다
     };
     // 탭이 가려지면 rAF 가 서서 아래 tick 의 정지가 돌지 않는다 — 여기서 바로 세운다(안 세우면 따라가던 영상이 숨은 탭에서
     //  혼자 계속 돈다). 다시 보여도 스스로 틀지 않는다: 타임라인이 가려질 때 멈췄고(useEditPlayback), 이 판은 그 시계를 따라갈 뿐이다.
     const onVisibility = () => {
-      if (document.visibilityState !== "visible") video?.pause();
+      if (document.visibilityState !== "visible") {
+        video?.pause();
+        if (registerPaint) cancel();
+      } else if (registerPaint) request();
     };
     video?.addEventListener("loadedmetadata", onMeta);
     video?.addEventListener("error", onError);
     document.addEventListener("visibilitychange", onVisibility);
 
     const tick = (stamp: number) => {
+      state.frame = null;
+      if (registerPaint) {
+        window.clearTimeout(settleTimer);
+        if (document.visibilityState !== "visible") return;
+      }
       const { layout: cuts, track: lane, pick: choose, sourceOf: source, now: clock, playing: on, rate: speed, catchUp: steering } = live.current;
       const time = clock();
       // 배치의 끝 이상이면 아무것도 보이지 않는다 — posAt 은 끝으로 잘라 마지막 화면을 남긴다(편집 공유의 V0 꼬리에서 내 배치를 따라가는 판, 설계 §6)
@@ -180,11 +204,21 @@ export function useEditFollow({
         video.prepare(url, url ? mediaAt(next!, at) : 0);
       }
       state.lastTime = time;
-      state.frame = requestAnimationFrame(tick);
+      if (!registerPaint || on) request();
+      else if (video?.prepare && slot && clip && stamp - state.changedAt < SETTLED_MS) {
+        settleTimer = window.setTimeout(request, Math.ceil(SETTLED_MS - (stamp - state.changedAt)));
+      }
     };
-    state.frame = requestAnimationFrame(tick);
+    wake.current = request;
+    const unsubscribe = registerPaint?.(request);
+    const events = registerPaint ? ["loadeddata", "seeked"] : [];
+    events.forEach(type => video?.addEventListener(type, request));
+    request();
     return () => {
-      cancelAnimationFrame(state.frame);
+      unsubscribe?.();
+      wake.current = null;
+      cancel();
+      events.forEach(type => video?.removeEventListener(type, request));
       video?.removeEventListener("loadedmetadata", onMeta);
       video?.removeEventListener("error", onError);
       document.removeEventListener("visibilitychange", onVisibility);
@@ -195,7 +229,11 @@ export function useEditFollow({
         video.prepare?.(null, 0); // 미리 받던 것도 내려놓는다
       }
     };
-  }, [videoRef]);
+  }, [videoRef, registerPaint]);
+
+  useEffect(() => {
+    if (registerPaint) wake.current?.();
+  }, [registerPaint, layout, track, pick, sourceOf, now, playing, rate]);
 
   return shown;
 }

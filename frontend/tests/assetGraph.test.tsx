@@ -1238,7 +1238,7 @@ describe("그래프 화면", () => {
   it("카드 오른쪽 누르기 = 그 카드를 고르고 목록 메뉴 — 파일 = 크게 보기·정보·원본 복사(고른 파일 전부)·원본 위치·다운로드, 폴더 = 들어가기·원본 위치, Esc 로 닫힘, 점 위는 없음(Jay 11-26 시안·11-27 J4)", () => {
     const x = file("assets/CH/x_바디.png"), y = file("assets/CH/y_바디.png");
     const cards = graphCards(true, [group("assets/CH/매튜", matthew)], [x, y], []);
-    const props = render({ cards, dirSegments: ["assets", "CH"], onInfo: vi.fn(), onCopyFiles: vi.fn() });
+    const props = render({ cards, dirSegments: ["assets", "CH"], onInfo: vi.fn(), onCopyFiles: vi.fn(), onResolveFiles: vi.fn() });
     const right = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 300, clientY: 200 })); });
     const menu = () => document.body.querySelector(".agv-card-menu");
     const rows = () => [...menu()!.querySelectorAll<HTMLElement>("[data-menu]")].map((el) => el.dataset.menu);
@@ -1247,7 +1247,7 @@ describe("그래프 화면", () => {
     right(fileCard);
     expect(menu()?.querySelector(".folder-ctx-name")?.textContent).toBe("x_바디.png");
     expect(fileCard.classList.contains("sel")).toBe(true); // 우클릭한 카드는 고른 것으로
-    expect(rows()).toEqual(["preview", "info", "copy", "reveal", "download"]);
+    expect(rows()).toEqual(["preview", "info", "copy", "reveal", "download", "resolve"]); // ◆ 다빈치로 보내기(Jay 12-14)
     press(row("reveal"), "pointerdown"); // 실제 마우스처럼 누르기 먼저 — 그래프 판이 초점을 가져가 메뉴가 닫히면 안 된다(격리 크롬에서 클릭이 안 먹던 것)
     expect(menu()).not.toBeNull();
     act(() => row("reveal").click());
@@ -1266,6 +1266,9 @@ describe("그래프 화면", () => {
     expect(menu()?.querySelector(".folder-ctx-name small")?.textContent).toContain("2");
     act(() => row("copy").click());
     expect(vi.mocked(props.onCopyFiles!)).toHaveBeenLastCalledWith([x.path, y.path]);
+    right(fileCard);
+    act(() => row("resolve").click()); // 다빈치로 보내기도 원본 복사와 같은 묶음
+    expect(vi.mocked(props.onResolveFiles!)).toHaveBeenLastCalledWith([x.path, y.path]);
     // 폴더 카드 = 들어가기·원본 위치 · Esc 로 닫힘
     right(host.querySelector('[data-graph-card="assets/CH/매튜"]')!);
     expect(menu()?.querySelector(".folder-ctx-name")?.textContent).toBe("매튜");

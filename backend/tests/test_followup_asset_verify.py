@@ -42,7 +42,9 @@ def test_reverification_is_bounded_and_confirmed_loss_requeues(storage, monkeypa
     conn.execute("UPDATE asset_sync_outbox SET state='ready',receipt_json=?,storage_id=?,root_revision=?",
                  (json.dumps(receipt), receipt["storage_id"], receipt["root_revision"]))
     monkeypatch.setattr(sync, "_json_call", lambda origin, token, route, body: {**body, "owner_uid": "user_a", "state": "missing"})
-    assert sync.verify_one()
+    changed = []
+    assert sync.verify_one(changed)
+    assert changed == [True]
     assert ledger.status_rows(conn, "user_a")[0]["state"] == "queued"
     assert conn.execute("SELECT next_retry_at FROM asset_sync_outbox").fetchone()[0] <= time.time()
     assert not sync.verify_one()
@@ -74,6 +76,7 @@ def test_expired_intent_cannot_be_bypassed_by_old_upload_ticket(storage):
 
 
 @pytest.mark.parametrize("server_state,local_valid,expected", [
+    ("ready", True, "ready"), ("unknown", True, "ready"), ("context_changed", True, "ready"),
     ("unavailable", True, "ready"), ("missing", False, "recovery_required"),
     ("deleted", True, "deleted"), ("changed", True, "verification_failed"),
 ])
@@ -92,5 +95,7 @@ def test_only_confirmed_missing_readable_copy_is_recoverable(storage, monkeypatc
     if not local_valid:
         source.unlink()
     monkeypatch.setattr(sync, "_json_call", lambda origin, token, route, body: {**body, "owner_uid": "user_a", "state": server_state})
-    assert sync.verify_one()
+    changed = []
+    assert sync.verify_one(changed)
+    assert bool(changed) == (expected != "ready")
     assert ledger.status_rows(conn, "user_a")[0]["state"] == expected

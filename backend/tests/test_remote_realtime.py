@@ -192,7 +192,7 @@ def test_bridge_reconnects_after_failure_and_stop_cleans_task():
 
         def handle(event):
             seen.append(event)
-            if len(seen) >= 4:  # 따라잡기 3건(첫 시도가 실패했다 — 53회차) + 실제 synced 1건
+            if len(seen) >= 6:  # 따라잡기 5건(첫 시도가 실패했다 — 53회차) + 실제 synced 1건
                 current[0] = None
                 delivered.set()
 
@@ -246,7 +246,7 @@ def test_bridge_reconnect_after_established_connection_fires_catchup_reload():
 
         def handle(event):
             received.append(event)
-            if len(received) >= 4:  # catch-up 3건 + 실제 synced 1건
+            if len(received) >= 6:  # catch-up 5건 + 실제 synced 1건
                 current[0] = None
                 done.set()
 
@@ -265,11 +265,12 @@ def test_bridge_reconnect_after_established_connection_fires_catchup_reload():
         return received, bridge.stats()
 
     received, stats = asyncio.run(scenario())
-    catchup = received[:3]
+    catchup = received[:5]
+    assert len(received) == 6
     assert {event.event_type for event in catchup} == {
         "synced",
         "assets_changed",
-        "manage_changed",
+        "manage_changed", "team_changed", "team_comments_changed",
     }
     assert all(event.origins is None for event in catchup)
     assert stats["catchup_reloads"] == 1
@@ -333,7 +334,7 @@ def test_bridge_sends_app_level_text_heartbeat(monkeypatch):
         class HeartbeatSocket(FakeSocket):
             async def send(self, data):
                 sent.append(data)
-                if len(sent) >= 2:
+                if len(sent) >= 3:
                     current[0] = None  # 두 번 확인했으면 설정 변경으로 종료시킨다
 
         def connect(uri, **kwargs):
@@ -350,5 +351,80 @@ def test_bridge_sends_app_level_text_heartbeat(monkeypatch):
         return sent
 
     sent = asyncio.run(scenario())
-    assert len(sent) >= 2
-    assert all(message == "ping" for message in sent)
+    assert json.loads(sent[0]) == {"type": "team_watch", "version": 1}
+    assert len(sent) >= 3
+    assert all(message == "ping" for message in sent[1:])
+
+
+@pytest.mark.parametrize("replacement", [None, ("https://hub.test", "other"), ("https://new.test", "token")])
+def test_team_watch_matches_live_config_and_drops_late_status(replacement):
+    async def scenario():
+        config = ("https://hub.test", "token")
+        current = [config]
+        statuses, sent = [], []
+        notifier = FakeNotifier()
+        status = json.dumps({"type": "team_watch_status", "version": 1, "ready": True})
+        idle = asyncio.Event()
+
+        async def on_status(ready):
+            statuses.append(ready)
+
+        class Socket(FakeSocket):
+            async def send(self, data):
+                sent.append(json.loads(data))
+
+            async def recv(self):
+                if self.messages:
+                    return await super().recv()
+                idle.set()
+                await release.wait()
+                return status
+
+        release = asyncio.Event()
+        sock = Socket([status] + [json.dumps({"type": kind, "id": "discard", "origins": [{}]})
+                                 for kind in ("team_changed", "team_comments_changed")])
+        bridge = RemoteRealtimeBridge(lambda: current[0], lambda event: relay_event(event, notifier),
+                                      on_team_status=on_status, connect_factory=lambda *a, **k: FakeConnection(sock))
+        assert not await bridge.team_ready()
+        task = asyncio.create_task(bridge._consume(config))
+        await asyncio.wait_for(idle.wait(), 1)
+        assert sent == [{"type": "team_watch", "version": 1}]
+        assert await bridge.team_ready()
+        assert notifier.domains == [("team_changed", None, "remote"), ("team_comments_changed", None, "remote")]
+        current[0] = replacement
+        assert not await bridge.team_ready()
+        current[0] = config
+        release.set()
+        await asyncio.wait_for(task, 1)
+        assert statuses == [True, False]
+        assert not await bridge.team_ready()
+
+    asyncio.run(scenario())
+
+
+def test_team_watch_disconnect_and_legacy():
+    async def scenario(supported):
+        statuses = []
+
+        async def on_status(ready):
+            statuses.append(ready)
+
+        config = ("https://hub.test", "token")
+
+        class Socket(FakeSocket):
+            async def recv(self):
+                if self.messages:
+                    return await super().recv()
+                assert await bridge.team_ready() is supported
+                raise OSError("offline")
+
+        socket = Socket([json.dumps({"type": "team_watch_status", "version": 1, "ready": True})] if supported else [])
+        bridge = RemoteRealtimeBridge(lambda: config, lambda _: None, on_team_status=on_status,
+                                      connect_factory=lambda *a, **k: FakeConnection(socket))
+        with pytest.raises(OSError):
+            await bridge._consume(config)
+        assert statuses == ([True, False] if supported else [])
+        assert not await bridge.team_ready()
+
+    for supported in (True, False):
+        asyncio.run(scenario(supported))

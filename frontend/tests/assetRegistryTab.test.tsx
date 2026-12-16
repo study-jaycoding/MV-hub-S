@@ -281,3 +281,27 @@ it("상태 응답이 갱신 주기보다 느려도 완료를 버리지 않는다
     vi.useRealTimers();
   }
 });
+
+it("숨김 중 예약을 멈추고 느린 조회 중 복귀와 focus는 한 번만 보류한다", async () => {
+  vi.useFakeTimers();
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  try {
+    let finish!: (value: AssetRegistryStatus) => void;
+    status.mockResolvedValue(local).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    helperStatus.mockResolvedValue(idleHelper);
+    await mount();
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(120000); });
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("focus"));
+    expect(status).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(local); });
+    expect(status).toHaveBeenCalledTimes(2);
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(120000); });
+    expect(status).toHaveBeenCalledTimes(2);
+  } finally { visibility.mockRestore(); vi.useRealTimers(); }
+});

@@ -40,6 +40,7 @@ const McpConnection = lazy(() => import("./components/mcp/McpConnection").then((
 const AgentPanel = lazy(() => import("./components/agent-chat/AgentPanel").then((m) => ({ default: m.AgentPanel })));
 import { SceneBar } from "./components/scene/SceneBar";
 import { CanvasList } from "./components/scene/CanvasList";
+import { CanvasLoading } from "./components/scene/CanvasLoading";
 import type { SceneIoAction } from "./components/scene/SceneIoButtons";
 import { SceneKeepDialog } from "./components/scene/SceneKeepDialog";
 import { SceneKeepWindow } from "./components/scene/SceneKeepWindow";
@@ -88,10 +89,11 @@ import {
   resolvePortEdges,
 } from "./lib/sceneEdges";
 import {
-  collectSceneGenerationAssignment,
+  collectSceneGenerationAssignment, sceneAssignmentParams,
   type SceneGenerationAssignment,
 } from "./lib/sceneGenerationInputs";
 import { downloadText } from "./lib/download";
+import { GenerationCardMenu, type GenerationMenuState } from "./components/common/CardMenu";
 import { downloadSceneArchive } from "./lib/sceneArchive";
 import { buildRecipeScene } from "./lib/recipeScene";
 import { useGenerationAutoRefresh } from "./lib/useGenerationAutoRefresh";
@@ -134,7 +136,7 @@ import { seedPending } from "./lib/sceneRecentDoneStore";
 import { useHistoryBoardState } from "./lib/useHistoryBoardState";
 import { usePromptDock } from "./lib/usePromptDock";
 import { usePromptCreatedActions } from "./lib/usePromptCreatedActions";
-import { APP_EVENTS } from "./lib/appEvents";
+import { APP_EVENTS, dispatchAppEvent } from "./lib/appEvents";
 import { useCustomEvent } from "./lib/useCustomEvent";
 import {
   resolveSceneForGeneration,
@@ -145,6 +147,8 @@ import {
 import { useResolveSelectionFollow } from "./lib/resolveSelectionSettings";
 import { postLibraryChanged } from "./lib/libraryBroadcast";
 import { UpdateProgressOverlay } from "./components/UpdateProgressOverlay";
+import type { EditCanvasOps } from "./lib/canvasResultSubmit";
+import { editDestination } from "./lib/spotlightSubmit";
 import { PartialEditHost } from "./components/edit/PartialEditHost";
 import { UpscaleHost } from "./components/upscale/UpscaleHost";
 import {
@@ -255,7 +259,10 @@ export default function App() {
   }, []);
   // 별도 키로 영속화 — 관리/에셋 창이 이 키(storage 이벤트)로 같은 범위를 따라간다.
   useEffect(() => {
+    const before = loadStoredWorkspaceContext();
     saveStoredWorkspaceContext(workspaceContext);
+    if (before?.scope !== workspaceContext.scope || before?.id !== workspaceContext.id)
+      dispatchAppEvent(APP_EVENTS.assetSyncWake, "workspace");
   }, [workspaceContext]);
   // 다른 메인 탭이 전환하면 이 탭도 따라간다 — 안 따라가면 이 탭의 생성이 옛 컨텍스트로 스탬프된다.
   useEffect(() => {
@@ -271,6 +278,7 @@ export default function App() {
   // 사이드바 프로젝트 목록 스코프 — 실제 선택된 워크스페이스의 프로젝트만 보인다(생성물 가시성과 별개).
   const projectWorkspaceId =
     workspaceContext.scope === "team" ? workspaceContext.id || undefined : undefined;
+  const [compareFromEdit, setCompareFromEdit] = useState(false);
   const [compareGens, setCompareGens] = useState<Generation[] | null>(null); // DAM 버전 비교
   // 단순 미디어 비교(레퍼런스 포함) — 열림 대상 + 씬 선택이 미디어비교 가능한지(상단 선택바가 비교버튼 표시).
   type CompareMedia = { url: string; name: string; type: "image" | "video"; fallback?: string; full?: string };
@@ -512,6 +520,7 @@ export default function App() {
     boardStats, setBoardStats, boardControl, lastBoardFocusRef,
   } = useHistoryBoardState(LS);
   const [info, setInfo] = useState<InfoTarget | null>(null); // 휠클릭 정보 팝업
+  const [genMenu, setGenMenu] = useState<GenerationMenuState | null>(null); // 더 들어갈 곳 없는 생성 카드의 우클릭 메뉴(Jay 12-14)
   // 씬(캔버스) 툴바 카운트 — SceneBoard 가 생성카드 안 생성물(변형 전부) 중 타입 필터 통과 수를 보고.
   const [sceneTypeCount, setSceneTypeCount] = useState(0);
   const [commentGenId, setCommentGenId] = useState<string | null>(null); // 공유 코멘트 스레드 패널 대상
@@ -590,6 +599,7 @@ export default function App() {
     configureOperationContext({ key: libraryAuthKey, ready: authReady && !apiPause && (!hubAccount?.email || getAccountNamespace() === `acct:${hubAccount.email}`),
       serverOrigin: sharedSrv?.url || window.location.origin,
       authority: authConfig?.auth_enabled ? "team" : "local" });
+    dispatchAppEvent(APP_EVENTS.assetSyncWake, "scope");
     return watchOperationContext();
   }, [libraryAuthKey, authReady, apiPause, sharedSrv?.url, authConfig?.auth_enabled]);
   useMcpCanvasTasks({ authReady, authKey: libraryAuthKey, workspace: workspaceContext, flushScenePending, refreshSceneById });
@@ -620,6 +630,7 @@ export default function App() {
     setCommentGenId(null);
     setCommentDraw(null);
     setCompareGens(null);
+    setCompareFromEdit(false);
     setVideoCompare(null);
     selectedRef.current = new Set();
     setSelected(new Set());
@@ -693,6 +704,9 @@ export default function App() {
     shownStaleCopy,
     listBehind,
     autoRefreshPaused,
+    autoReload,
+    refreshCommentStats,
+    captureBadgeCoverage,
     stats,
     unassignedCount,
   } = useGenerationLibraryData({
@@ -1051,8 +1065,11 @@ export default function App() {
 
 
   // WebSocket 진행률: 상태 전이 메시지를 받으면 해당 카드만 갱신하고, 놓친 전이는 reload 로 따라잡는다.
-  useGenerationProgress({
+  const teamReady = useGenerationProgress({
     enabled: !!hubAccount,
+    connectionKey: libraryAuthKey,
+    teamTab: filters.tab === "team",
+    badgePoll: true,
     gens,
     scopeKey: JSON.stringify([libraryAuthKey, authReady && workspaceQueryReady, workspaceScopeKey]),
     setGens,
@@ -1071,7 +1088,9 @@ export default function App() {
   //  걸러 보는 컷 화면이 주인이면 활성 잡은 그쪽이 쥔 행 전체로 보고(뒤 목록은 앞 조건의 것이다), 쉬지 않는다 — 그쪽의 확인은 받는 중이면 합류해
   //  받던 응답을 버리지 않는다. 숨은 본 목록의 사본·대기로 컷 화면의 갱신이 멈추지 않게(Codex FE-01).
   useGenerationAutoRefresh({
-    generations: cutOwns ? local.gens ?? NO_GENERATIONS : gens, tab: filters.tab, reload, paused: !cutOwns && autoRefreshPaused,
+    generations: cutOwns ? local.gens ?? NO_GENERATIONS : gens, tab: filters.tab, reload: autoReload,
+    paused: !cutOwns && autoRefreshPaused, teamReady, loadError,
+    scopeKey: JSON.stringify([libraryAuthKey, workspaceScopeKey]),
   });
 
   // 코멘트 배지 실시간 갱신: 공유 카드의 미확인 여부만 가볍게 주기 조회해 제자리 갱신.
@@ -1083,10 +1102,11 @@ export default function App() {
     setGens,
     gridVisible: filters.tab !== "compose" || folderPeek,
     openCommentGenId: commentGenId,
-    onNewUnread: () => {
-      setSyncTick((t) => t + 1);
-      void reload(true, true, "check"); // 공유 카드 폴링이 새 코멘트를 잡으면 전역 벨 stats도 같은 값으로 갱신(목록은 확인 — 묶음이 바뀐 것은 아니다)
-    },
+    teamReady,
+    scopeKey: JSON.stringify([libraryAuthKey, authReady && workspaceQueryReady, workspaceScopeKey]),
+    captureCoverage: authConfig?.auth_enabled ? captureBadgeCoverage : undefined,
+    onRefreshPanel: () => setSyncTick(t => t + 1),
+    onRefreshStats: refreshCommentStats,
   });
 
   const promptInactiveRef = useRef(false);
@@ -2773,6 +2793,12 @@ export default function App() {
     />
   );
 
+  // 더 들어갈 곳 없는 생성 카드의 우클릭 메뉴 — 격자는 고른 묶음에 든 카드면 그 묶음을 다빈치로 보낸다(선택 막대의 ◆ 와 같다), 캔버스 노드는 그 카드만
+  const openLibraryGenMenu = (g: Generation, x: number, y: number) =>
+    setGenMenu({ gen: g, group: selected.has(g.id) && selectedGenerations.length > 1 ? selectedGenerations : [g], x, y });
+  const openCanvasGenMenu = (g: Generation, x: number, y: number, sceneId?: string, cardId?: string, group?: Generation[]) =>
+    setGenMenu({ gen: g, group: group ?? [g], x, y, sceneId, cardId });
+
   // 라이브러리 격자 — 라이브러리 탭 본문과 캔버스 '폴더 보기' 창이 같은 요소를 쓴다(동시에 마운트되지 않음).
   const thumbnailGrid = (
     <ThumbnailGrid
@@ -2841,6 +2867,8 @@ export default function App() {
       // 폴더 이름표는 목록 탭의 본 목록에서만 — '폴더 보기' 창 안 격자(캔버스·목록 탭 모두)에는 붙이지 않는다(그 창이 이미
       //  폴더 보기다). 휴지통 보기도 뺀다: 휴지통 조회에는 폴더 조건이 없다.
       onOpenFolder={filters.tab === "compose" || filters.deleted_only || listPeek ? undefined : openFolderWindow}
+      // 더 들어갈 곳 없는 카드(폴더 없는 카드·폴더 창 안 카드)의 우클릭 = 메뉴(Jay 12-14) — 휴지통·편집 탭이 연 창(휠 클릭 트랙 메뉴)은 그대로
+      onItemMenu={filters.deleted_only || listPeek?.edit ? undefined : openLibraryGenMenu}
       // 카드 위에 그 폴더의 대표 표시/지정(공유 & 리뷰 탭) — 폴더 창이 떠 있으면 그 폴더의, 아니면 **들어가 있는 폴더**의(컷 카드 두 번 클릭으로
       //  들어간 낱장 목록 — Jay 2026-10-13 ②). 그 폴더의 카드를 받아 온 뒤에만 그린다(옛 공유 서버·받기 전·묶음 보기 중에는 없다).
       cellHeader={
@@ -2913,6 +2941,45 @@ export default function App() {
     </>
   );
 
+  const resultCanvas: EditCanvasOps = {
+    destination: ({ sceneId, cardId }, source) => {
+      flushScenePending(sceneId);
+      const latest = listScenes(null);
+      const scene = latest.find((item) => item.id === sceneId);
+      if (!scene || !ownsScene(canvasSceneTarget(sceneId)) || isSceneTrashed(latest, sceneId) || relationProblem(latest, sceneId)
+        || !sceneMatchesWorkspace(scene, workspaceContext)) throw new Error("원래 캔버스와 작업 공간을 확인하세요.");
+      const cards = new Map(scene.cards.map((card) => [card.id, card]));
+      if (cards.get(cardId)?.kind !== "generation") throw new Error("수정을 연 캔버스 노드가 사라져 보내지 않았습니다.");
+      const assignment = collectSceneGenerationAssignment(cardId, cards, resolvePortEdges(cards, scene.edges));
+      return editDestination(sceneAssignmentParams(assignment, source.project_id || undefined, source.folder_path || undefined, armedAutoTags));
+    },
+    accepts: (sceneId, cardId) =>
+      !!listScenes(null).find((scene) => scene.id === sceneId)?.cards.some((card) => card.id === cardId && card.kind === "generation"),
+    prepare: async (sceneId, cardId) => {
+      flushScenePending(sceneId);
+      return (await prepareCanvasGenerationBatch(sceneId, [cardId]))[0] ?? null;
+    },
+    // 카드의 지금 기록으로 자리 표 상태를 읽는다 — 대기 표식이 있으면 pending, 결과 id 만 남았으면 복구·정산이 붙인 것
+    state: (link) => {
+      const card = listScenes(null).find((scene) => scene.id === link.scene_id)?.cards.find((item) => item.id === link.card_id);
+      if (card?.pendingGenerationAttempts?.some((attempt) => attempt.attemptId === link.attempt_id)) return "pending";
+      return card && variantIds(card).includes(link.generation_id) ? "attached" : "gone";
+    },
+    submit: async (link, body, ws, scope) => {
+      let pageBlocked = false;
+      const result = await runSubmission(prepareCreateSubmission(body, ws, link, { ...scope, isCurrent: () => {
+        if (scope.isCurrent && !scope.isCurrent()) return false;
+        if ((isSceneTrashed(listScenes(null), link.scene_id) || relationProblem(listScenes(null), link.scene_id))) { pageBlocked = true; return false; }
+        return true;
+      } }), {
+        confirm: () => resultCanvas.accepts(link.scene_id, link.card_id) && confirmCanvasGeneration([link]),
+        apply: (generation) => settleCanvasGeneration(link, generation),
+      });
+      return pageBlocked && result.error ? { ...result, error: new Error(t(PAGE_RELATION_MESSAGE)) } : result;
+    },
+    discard: discardCanvasGeneration,
+  };
+
   return (
     <div className={agentShown ? "app agent-open" : "app"}>
       {/* 캔버스 창(휠 클릭으로 띄운 창)은 캔버스 탭에 있는 동안 머리줄이 없다(Jay 2026-10-30) — 다른 탭으로 넘어가면(라이브러리에서 찾기 등) 다시 나와 갇히지 않는다 */}
@@ -2967,7 +3034,7 @@ export default function App() {
         hasUnreadComments={stats.has_unread}
         notificationUnreadCount={stats.unread_count}
         onOpenNotificationComment={openComment}
-        onNotificationsChanged={() => void reload(true, true, "check")}
+        onNotificationsChanged={() => dispatchAppEvent(APP_EVENTS.teamCommentsChanged)}
         inert={behindInert}
         agentOpen={agentFloat ? agentWindowOpen : agentShown}
         onToggleAgent={toggleAgent}
@@ -3176,11 +3243,7 @@ export default function App() {
                   <button type="button" onClick={() => window.location.reload()}>{t("새로고침")}</button>
                 </div>
               }>
-              <Suspense fallback={
-                <div role="status" style={{ flex: 1, display: "grid", placeContent: "center" }}>
-                  {t("캔버스를 불러오는 중")}
-                </div>
-              }>
+              <Suspense fallback={<CanvasLoading label={t("캔버스를 불러오는 중")} />}>
               <SceneBoard
                 memoAuthor={hubAccount?.name}
                 workspaceContext={workspaceContext}
@@ -3227,6 +3290,7 @@ export default function App() {
                 onPreview={openPreview}
                 onInfo={setInfo}
                 onOpenFolder={openCanvasFolder}
+                onItemMenu={openCanvasGenMenu}
                 onRegenerate={onSceneRegenerate}
                 onPublish={onPublish}
                 onUnpublish={onUnpublish}
@@ -3577,6 +3641,7 @@ export default function App() {
           return true;
         } : undefined}
         compareGens={compareGens}
+        compareFromEdit={compareFromEdit}
         info={info}
         myId={account?.creator_uid || "me"}
         preview={preview}
@@ -3593,8 +3658,8 @@ export default function App() {
           setCommentDraw(null);
           setCommentReread((n) => n + 1); // 떠 있던 작은 창으로 돌아와 목록을 새로 읽는다
         }}
-        onCompareClose={() => setCompareGens(null)}
-        onHistoryChanged={reload}
+        onCompareClose={() => { setCompareGens(null); setCompareFromEdit(false); }}
+        onHistoryChanged={() => dispatchAppEvent(APP_EVENTS.teamCommentsChanged)}
         onInfoClose={() => setInfo(null)}
         onInfoOpenInBoard={(g) => {
           setInfo(null);
@@ -3629,6 +3694,8 @@ export default function App() {
       {/* Resolve 보내기 결과 가운데 확인이 필요한 것 — 알림 바로 아래에 닫을 때까지 남는다(겹이 아니다 — 뒤 화면을 그대로 쓴다).
           편집 탭의 경고(상황이 이어지는 동안)도 같은 줄의 위쪽에 — Jay 2026-10-24 */}
       <ResolveNotices items={[...editNotices, ...resolveTransfer.notices]} onDismiss={resolveTransfer.dismissNotice} />
+      {genMenu && <GenerationCardMenu menu={genMenu} onClose={() => setGenMenu(null)} onPreview={openPreview} onInfo={setInfo}
+        onResolve={resolveTransfer.sendToResolve} />}
       {apiPause && <AuthPauseBanner action={apiPause === "shared" ? "login" : "reload"} onLeave={leavePause} />}
       {/* 컷 정보(휠 클릭)·모아보기 — 크게 보기(AppOverlays)보다 아래 층. 크게 보기가 떠 있는 동안은 Esc 를 그쪽에 넘긴다. */}
       {cutInfo && cutInfoFolder && cutInfoQuery && (
@@ -3658,6 +3725,8 @@ export default function App() {
       {/* 업데이트 진행 덮개 — 설정·알림센터 어느 쪽에서 눌러도 뜬다(포털로 body 에 그린다). */}
       <UpdateProgressOverlay />
       <PartialEditHost
+        onCompare={(gens) => { setCompareFromEdit(true); setCompareGens(gens); }}
+        canvas={resultCanvas}
         workspace={workspaceContext}
         onQueued={(g) => {
           setGens((prev) => (prev.some((p) => p.id === g.id) ? prev : [g, ...prev]));
@@ -3669,33 +3738,7 @@ export default function App() {
           캔버스 카드에서 열면 결과를 그 카드에 쌓는다 — 캔버스 재생성(onSceneRegenerate)과 같은 자리 표·확인·정산. */}
       <UpscaleHost
         workspace={workspaceContext}
-        canvas={{
-          accepts: (sceneId, cardId) =>
-            !!scenes.find((scene) => scene.id === sceneId)?.cards.some((card) => card.id === cardId && card.kind === "generation"),
-          prepare: async (sceneId, cardId) => {
-            flushScenePending(sceneId);
-            return (await prepareCanvasGenerationBatch(sceneId, [cardId]))[0] ?? null;
-          },
-          // 카드의 지금 기록으로 자리 표 상태를 읽는다 — 대기 표식이 있으면 pending, 결과 id 만 남았으면 복구·정산이 붙인 것
-          state: (link) => {
-            const card = listScenes(null).find((scene) => scene.id === link.scene_id)?.cards.find((item) => item.id === link.card_id);
-            if (card?.pendingGenerationAttempts?.some((attempt) => attempt.attemptId === link.attempt_id)) return "pending";
-            return card && variantIds(card).includes(link.generation_id) ? "attached" : "gone";
-          },
-          submit: async (link, body, ws, scope) => {
-            let pageBlocked = false;
-            const result = await runSubmission(prepareCreateSubmission(body, ws, link, { ...scope, isCurrent: () => {
-              if (scope.isCurrent && !scope.isCurrent()) return false;
-              if ((isSceneTrashed(listScenes(null), link.scene_id) || relationProblem(listScenes(null), link.scene_id))) { pageBlocked = true; return false; }
-              return true;
-            } }), {
-              confirm: () => confirmCanvasGeneration([link]),
-              apply: (generation) => settleCanvasGeneration(link, generation),
-            });
-            return pageBlocked && result.error ? { ...result, error: new Error(t(PAGE_RELATION_MESSAGE)) } : result;
-          },
-          discard: discardCanvasGeneration,
-        }}
+        canvas={resultCanvas}
         onQueued={(g) => {
           setGens((prev) => (prev.some((p) => p.id === g.id) ? prev : [g, ...prev]));
           flash("업스케일 생성을 시작했습니다 — 결과는 새 카드로 나옵니다.");

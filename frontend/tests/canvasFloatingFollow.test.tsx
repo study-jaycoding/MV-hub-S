@@ -60,7 +60,8 @@ const background = vi.hoisted(() => ({
   cardLinksLoaded: null as null | (() => void),
   restoreCardLinks: vi.fn(() => false),
   relink: vi.fn(async () => 0),
-  sync: vi.fn(async () => {}),
+  sync: vi.fn(async () => ({ saved: true, stale: false, pendingRegistration: 0,
+    pendingResolve: 0, transferring: 0, progress: false, pendingKey: "[]" })),
 }));
 vi.mock("../src/lib/sceneCardLinks", () => ({
   initSceneCardLinks: () => {},

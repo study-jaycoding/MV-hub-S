@@ -58,6 +58,25 @@ def test_raise_lifts_bottom_first_so_popups_keep_their_order():
     assert api.lifted == [6, 3]  # 아래(Assets) 먼저 → 위(관리)가 마지막에 맨 위 — 둘의 앞뒤 그대로
 
 
+def test_restore_raise_also_brings_back_a_minimized_window_of_the_same_app():
+    """[어셋] 단추로 부름(restore) — 트레이로 연 어셋 창은 본창이 연 창이 아니라 참조가 없다. 작게 내려 뒀어도 펼쳐 올린다(12-16)."""
+    class Api(FakeApi):
+        restored: list
+        def titled(self, title, pids=None):
+            hits = {ASSETS: [(6, True), (9, True)], MANAGE: []}[title]
+            owner = {6: CHROME, 9: OTHER}
+            return [hit for hit in hits if pids is None or owner[hit[0]] in pids]
+        def restore(self, hwnd):
+            self.restored.append(hwnd)
+    api = Api([(1, CHROME, MAIN)], 1)
+    api.restored = []
+    assert app_windows.raise_over_foreground(MAIN, [ASSETS, MANAGE], api, restore=True) == 1
+    assert (api.restored, api.lifted) == ([6], [6])  # 다른 프로세스의 같은 제목(9)은 안 건드린다
+    other = Api([(2, OTHER, "메모장")], 2)
+    other.restored = []
+    assert app_windows.raise_over_foreground(MAIN, [ASSETS], other, restore=True) == 0 and other.lifted == []  # 맨 앞이 앱 창이 아니다
+
+
 def test_raise_marked_restores_minimized_and_lifts_after_title_shows_up():
     class Marked:
         def __init__(self):
@@ -107,7 +126,8 @@ def test_late_restore_never_starts_lift_after_request_ends():
 @pytest.fixture
 def api(monkeypatch):
     calls = []
-    monkeypatch.setattr(router_mod.app_windows, "raise_over_foreground", lambda main, titles: calls.append((main, titles)) or len(titles))
+    monkeypatch.setattr(router_mod.app_windows, "raise_over_foreground",
+                        lambda main, titles, restore=False: calls.append((main, titles) + ((True,) if restore else ())) or len(titles))
     monkeypatch.setattr(router_mod, "os", types.SimpleNamespace(name="nt"))
     monkeypatch.setattr(_proxy, "is_shared_team_server", lambda: False)
     monkeypatch.setattr(request_guards, "local_machine_hosts", lambda: frozenset({"127.0.0.1", "::1", "localhost"}))
@@ -124,6 +144,8 @@ def test_raise_route_calls_service_for_this_pc(api):
     response = api.client.post("/api/app-windows/raise", json=BODY)
     assert response.status_code == 200 and response.json() == {"raised": 2}
     assert api.calls == [(MAIN, [ASSETS, MANAGE])]
+    api.client.post("/api/app-windows/raise", json={"main": MAIN, "titles": [ASSETS], "restore": True})
+    assert api.calls[-1] == (MAIN, [ASSETS], True)
 
 
 def test_raise_route_refuses_other_pc(api):
@@ -152,3 +174,39 @@ def test_raise_route_validates_body(api, body):
 def test_raise_path_is_local_and_not_a_library_change():
     assert _proxy.is_local_path("/api/app-windows/raise")
     assert mutation_notify.notification_domains("POST", "/api/app-windows/raise", 200) == ()
+
+
+def test_visible_by_image_no_title_or_minimized_filter():
+    owners = {1: 5, 2: 5, 3: 6, 4: 7}
+    calls = []
+    api = types.SimpleNamespace(
+        WNDENUMPROC=lambda callback: callback,
+        user32=types.SimpleNamespace(
+            EnumWindows=lambda callback, _: all(callback(h, 0) for h in owners),
+            IsWindowVisible=lambda h: h != 3,
+        ),
+        owner=owners.get,
+        image_name=lambda pid: calls.append(pid) or ("Mv Board.EXE" if pid == 5 else "Other.exe"),
+    )
+    assert app_windows.visible_windows_by_exe("MV Board.exe", api) == [(1, 5), (2, 5)]
+    assert calls == [5, 7]
+    assert app_windows.window_still_visible(1, 5, api)
+    owners[1] = 8
+    assert not app_windows.window_still_visible(1, 5, api)
+    assert not app_windows.window_still_visible(3, 6, api)
+    api.image_name = {5: "MV Board.exe"}.get
+    assert app_windows.visible_windows_by_exe("MV Board.exe", api) == [(2, 5)]
+    del owners[2]  # 이름을 읽을 수 없는 창만 남았다.
+    assert app_windows.visible_windows_by_exe("MV Board.exe", api) == []
+    api.user32.EnumWindows = lambda *_: False
+    assert app_windows.visible_windows_by_exe("MV Board.exe", api) is None
+
+
+def test_failed_image_read_closes_handle():
+    closed = []
+    api = app_windows.Win32.__new__(app_windows.Win32)
+    api.W = ctypes.wintypes
+    api.kernel32 = types.SimpleNamespace(OpenProcess=lambda *_: 17, QueryFullProcessImageNameW=lambda *_: False,
+                                        CloseHandle=closed.append)
+    assert api.image_name(7) is None
+    assert closed == [17]

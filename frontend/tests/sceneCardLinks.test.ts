@@ -25,7 +25,7 @@ if (!(globalThis as Record<string, unknown>).addEventListener) {
 type Call = { url: string; init?: RequestInit };
 let calls: Call[] = [];
 let adopted = true;
-let getLinks: () => Promise<{ items: unknown[]; restore_generation?: string }>;
+let getLinks: () => Promise<{ items?: unknown[]; restore_generation?: string; revision?: string; unchanged?: boolean }>;
 let getBook: (() => Promise<unknown>) | null = null;
 let putFails = false;
 let putError: Error | null = null; // 허브가 돌려준 오류 그대로(예: 제품의 HttpError 409)
@@ -93,6 +93,27 @@ describe("sceneCardLinks (카드 소속 기록)", () => {
     getLinks = () => Promise.resolve({ items: [] });
     getBook = null;
     localStorage.setItem(`mvhub.cardRecovery:acct:user${acctSeq}@test`, JSON.stringify({ generation: "restore-1", candidates: [] }));
+  });
+
+  it("지문은 채택한 목록에만 쓰고 예상 밖 미변경은 머리 없이 다시 받는다", async () => {
+    const { links } = await boot();
+    const notify = vi.fn();
+    links.subscribeCardLinksLoaded(notify);
+    const row = { scene_id: "s", card_id: "c", generation_id: "g" };
+    getLinks = async () => ({ items: [row], revision: "a" });
+    await links.refreshSceneCardLinks();
+    const header = () => (calls.at(-1)?.init?.headers as Record<string, string>)["X-MVHub-Card-Revision"];
+    expect(header()).toBeUndefined();
+    getLinks = async () => ({ unchanged: true, revision: "a" });
+    expect(await links.refreshSceneCardLinks()).toBe(true);
+    expect(header()).toBe("a");
+    expect(notify).toHaveBeenCalledTimes(1);
+    let count = 0;
+    getLinks = async () => ++count === 1 ? { unchanged: true, revision: "bad" } : { items: [] };
+    expect(await links.refreshSceneCardLinks()).toBe(true);
+    expect(count).toBe(2);
+    expect(header()).toBeUndefined();
+    expect(notify).toHaveBeenCalledTimes(2);
   });
 
   afterEach(() => {
@@ -593,6 +614,45 @@ describe("sceneCardLinks (카드 소속 기록)", () => {
     expect(calls.filter((call) => !call.init?.method).length).toBe(2);
     expect(notified).toBe(1);
     expect(links.serverCardLinks("s1").map((link) => link.generation_id)).toEqual(["g-other"]);
+  });
+
+  it("숨김 예약은 멈추고 복귀 미변경에서도 다른 창의 보류 의도를 채택한다", async () => {
+    const { links } = await boot();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    vi.stubGlobal("document", doc);
+    try {
+      const row = { scene_id: "s1", card_id: "c1", generation_id: "g1" };
+      getLinks = async () => ({ items: [row], revision: "rev" });
+      links.initSceneCardLinks();
+      await vi.advanceTimersByTimeAsync(2500);
+      doc.visibilityState = "hidden";
+      doc.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(calls).toHaveLength(1);
+      const scope = `acct:user${acctSeq}@test`;
+      localStorage.setItem(`ch.sceneCardRemovals.v1.${encodeURIComponent(scope)}`, JSON.stringify([
+        { ...row, restore_generation: "restore-1", intent_id: "other" },
+      ]));
+      getLinks = async () => ({ unchanged: true, revision: "rev" });
+      doc.visibilityState = "visible";
+      doc.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(2);
+      expect(links.serverCardLinks()[0].removed_at).toBeTruthy();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("자동 백필 뒤 재확인과 다음 갱신에는 이전 지문을 쓰지 않는다", async () => {
+    const { scenes, links } = await boot();
+    scenes.saveScenes(null, [sceneWith("s1", "c1", ["g1"])]);
+    getLinks = async () => ({ items: [], revision: "before" });
+    links.initSceneCardLinks();
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(puts()).toHaveLength(1);
+    await links.refreshSceneCardLinks();
+    const gets = calls.filter(c => !c.init?.method);
+    expect(gets).toHaveLength(3);
+    for (const c of gets) expect(c.init?.headers).not.toHaveProperty("X-MVHub-Card-Revision");
   });
 
   it("주기 갱신 응답이 같으면 화면 합치기를 반복 호출하지 않는다", async () => {

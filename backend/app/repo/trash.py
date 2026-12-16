@@ -309,6 +309,8 @@ def _gather(conn: sqlite3.Connection, gen_id: str, gen: sqlite3.Row) -> dict[str
         "SELECT * FROM generation_comment WHERE gen_id=?", (gen_id,)).fetchall()]
     return {
         "generation": _row(gen),
+        "edit_state": [_row(r) for r in conn.execute(
+            "SELECT * FROM edit_state WHERE gen_id=?", (gen_id,))],
         "assets": [_row(r) for r in conn.execute(
             "SELECT * FROM asset WHERE generation_id=?", (gen_id,)).fetchall()],
         "gen_references": gen_refs,
@@ -649,6 +651,8 @@ def _restore_payload(conn, gen_id, p, telemetry_enabled):
     # payload 안 stale acct: 신원을 user_ 로 치환(재유입 차단) — admin·단독 복원 포함 항상.
     _rewrite_payload_identities(p, _acct_remap(conn))
     _insert_row(conn, "generation", p["generation"])
+    for state in p.get("edit_state", []):
+        _insert_row(conn, "edit_state", state)
     request_marker_applied = _restore_retired_request(conn, gen_id, p)
     # 삭제할 때 미제출 요청이 취소된 카드는 복원해도 대기열로 되살리지 않는다. 카드가
     # 무한 pending처럼 보이지 않도록 실패 상태와 고정 안내를 함께 복원한다.
@@ -765,6 +769,7 @@ def restore_from_trash(gen_id: str, account_uid: Optional[str] = None) -> bool:
             raise PermissionError("본인 휴지통 항목만 복구할 수 있습니다")
         p = json.loads(row["payload"])
         request_marker_applied = _restore_payload(conn, gen_id, p, telemetry_enabled)
+        trash_transfer.keep_history_for_peer(conn, p, attached=True)
         conn.execute("DELETE FROM trash.trashed WHERE id=?", (gen_id,))
         conn.execute("COMMIT")
     if "provider_terminal" in p:

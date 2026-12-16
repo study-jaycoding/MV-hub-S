@@ -93,15 +93,22 @@ def _claim():
     now = time.time()
     with db.get_connection() as conn:
         ledger.validate_schema(conn)
-        conn.execute('BEGIN IMMEDIATE')
-        row = conn.execute(
-            "SELECT d.* FROM generation_asset_destination d LEFT JOIN generation g ON g.id=d.generation_id "
+        origin = shared_connection.base_url()
+        params = (active_account.account_key() or '', origin, config.AUTH_ENABLED,
+                  active_account.active_uid() or config.DEFAULT_WORKER_ID, now, now)
+        due = (
+            " FROM generation_asset_destination d LEFT JOIN generation g ON g.id=d.generation_id "
             "WHERE d.account_key=? AND d.server_origin=? AND (? OR d.owner_uid=?) "
             "AND d.state IN ('waiting_result','preparing','copying','retrying') AND d.next_attempt_at<=? "
             "AND (d.lease_until IS NULL OR d.lease_until<?) "
-            "AND (g.id IS NULL OR g.status NOT IN ('pending','running','verifying')) ORDER BY d.next_attempt_at,d.updated_at,d.ordinal LIMIT 1",
-            (active_account.account_key() or '', shared_connection.base_url(), config.AUTH_ENABLED,
-             active_account.active_uid() or config.DEFAULT_WORKER_ID, now, now)).fetchone()
+            "AND (g.id IS NULL OR g.status NOT IN ('pending','running','verifying'))")
+        if conn.execute("SELECT 1" + due + " LIMIT 1", params).fetchone() is None:
+            return None
+        conn.execute('BEGIN IMMEDIATE')
+        if shared_connection.base_url() != origin:
+            return None
+        row = conn.execute("SELECT d.*" + due + " ORDER BY d.next_attempt_at,d.updated_at,d.ordinal LIMIT 1",
+                           params).fetchone()
         if row is None:
             return None
         row = dict(row)

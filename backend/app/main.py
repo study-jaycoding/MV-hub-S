@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import logging
 import os
@@ -159,11 +160,11 @@ from .services.upload_limits import UploadBodyLimitMiddleware
 from .services.runtime_metrics import metrics as runtime_metrics
 from .services.runtime_activation import ActivationAdmissionMiddleware, runtime_identity
 from .services.path_safety import safe_join
-from .services.remote_realtime import RemoteRealtimeBridge, relay_event
+from .services.remote_realtime import ConfigResult, ConfigStatus, RemoteRealtimeBridge, relay_event
 from .services.resolve_selection_monitor import selection_monitor as resolve_selection_monitor
 from .services.syncer import periodic_sync
 from .usecases.gen_requests import shutdown_request_estimates
-from .ws import manager
+from .ws import TEAM_EVENTS, manager
 
 _runtime_log = logging.getLogger("mvhub.runtime")
 _SLOW_REQUEST_MS = float(os.environ.get("CONTENT_HUB_SLOW_REQUEST_MS", "1000"))
@@ -177,27 +178,27 @@ _operational_alerts = OperationalAlertTracker()
 _THUMB_PREWARM_JOIN_TIMEOUT = 3.0
 
 
-def _remote_realtime_config() -> tuple[str, str] | None:
+def _remote_realtime_config() -> ConfigResult:
     """현재 활성 로컬 계정의 공유 서버 연결값. 로그인·계정전환 때 자동으로 달라진다."""
     if not _proxy.is_worker_hub():
         return None
 
-    # 이 함수는 브리지의 이벤트 루프에서 동기로 호출된다. 계정 전환을 기다리면 loop 전체를
-    # 막으므로 즉시 획득할 때만 URL·token을 같은 계정 DB에서 짧게 읽고, 연결 전에는 놓는다.
+    # 잠금 경합은 토큰 부재와 구분해 곧 다시 읽는다. URL·token은 같은 계정 DB에서 읽는다.
     if not active_account.transition_lock.acquire(blocking=False):
         return None
     try:
         token = _proxy.token()
-        if not token:
-            return None
+        if token is None or token == "":
+            return ConfigStatus.NO_TOKEN
         return _proxy.base_url(), token
     finally:
         active_account.transition_lock.release()
 
 
 remote_realtime_bridge = RemoteRealtimeBridge(
-    _remote_realtime_config,
+    lambda: _remote_realtime_config(),
     lambda event: relay_event(event, manager),
+    on_team_status=lambda ready: manager.team_watch_status(ready),
 )
 
 
@@ -1154,6 +1155,12 @@ async def mutation_notify(request: Request, call_next):
             await manager.broadcast({'type': 'scene_writer_changed'})
         if not AUTH_ENABLED and response.headers.get('X-MVHub-Scene-Writer-Want') == '1':
             await manager.broadcast({'type': 'scene_writer_want'})
+        if not AUTH_ENABLED and getattr(request.state, "remote_config_changed", False):
+            await remote_realtime_bridge.invalidate()
+        if AUTH_ENABLED and 200 <= response.status_code < 300:
+            for event in TEAM_EVENTS:
+                if event in getattr(request.state, "team_changes", ()):
+                    manager.notify_domain(event)
         domains = without_unchanged_library(
             notification_domains(request.method, path, response.status_code),
             bool(getattr(request.state, "library_unchanged", False)),
@@ -1609,7 +1616,7 @@ async def websocket_endpoint(ws: WebSocket):
         while True:
             got_message = False
             try:
-                await asyncio.wait_for(ws.receive_text(), timeout=_WS_RECV_TIMEOUT_SECONDS)
+                text = await asyncio.wait_for(ws.receive_text(), timeout=_WS_RECV_TIMEOUT_SECONDS)
                 got_message = True
             except asyncio.TimeoutError:
                 pass
@@ -1658,6 +1665,16 @@ async def websocket_endpoint(ws: WebSocket):
                     if stamp2 is not auth_svc.SECRET_UNAVAILABLE and stamp2 != pcat2:
                         await ws.close(code=1008, reason=_WS_REASON_AUTH_REQUIRED)
                         return
+            if got_message and isinstance(text, str) and len(text) <= 256 and text.lstrip().startswith("{"):
+                try:
+                    message = json.loads(text)
+                except ValueError:
+                    continue
+                if message.get("type") == "team_watch" and type(message.get("version")) is int and message["version"] == 1:
+                    ready = AUTH_ENABLED or await remote_realtime_bridge.team_ready()
+                    await manager.team_watch_status(ready, ws)
+                if message.get("type") == "mvboard_watch" and isinstance(message.get("enabled"), bool):
+                    manager.watch_board(ws, message["enabled"])
     except WebSocketDisconnect:
         pass
     except Exception:

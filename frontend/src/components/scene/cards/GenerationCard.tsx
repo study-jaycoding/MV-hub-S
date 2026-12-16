@@ -3,7 +3,7 @@ import { SceneNodeIcon } from "../SceneNodeIcon";
 //  HistoryBoardNode 는 memo 컴포넌트라 그 props 는 원래 값(안정 참조)을 hist 번들로 받아 '개별로' 풀어
 //  전달한다 — 번들 객체 자체는 매 렌더 새로 만들어져도 HBN 이 받는 각 prop 참조는 이전과 동일해 memo 유지.
 import type React from "react";
-import { memo } from "react";
+import { memo, useCallback } from "react";
 import type { SceneCard, SceneEdgeRole, ScenePortLane } from "../../../lib/scenes";
 import { cardBatch, variantBadgeText } from "../../../lib/scenes";
 import type { Generation, InfoTarget, PreviewTarget } from "../../../types";
@@ -46,6 +46,7 @@ export type HistPass = {
   onTag?: HistoryBoardNodeActions["onTag"];
   onOpenComments?: HistoryBoardNodeActions["onOpenComments"];
   onOpenFolder?: HistoryBoardNodeActions["onOpenFolder"]; // 이름표가 붙은 카드의 우클릭 = 폴더 보기 창
+  onItemMenu?: (g: Generation, x: number, y: number, button: number, cardId: string) => void; // 이름표 없는 카드의 우클릭 = 메뉴(Jay 12-14)
 };
 
 // 받은 값이 같은가 — 묶음(hist·actions·tagEdit)은 보드가 그릴 때마다 새 객체로 만들어 넘기므로 정체성이 아니라 **안의 값**을 한 겹
@@ -62,6 +63,7 @@ function sameValues(a: Record<string, unknown>, b: Record<string, unknown>, bund
 }
 
 type GenerationCardView = {
+  sceneId?: string;
   card: SceneCard;
   g: Generation | null;
   variantCount: number; // 결과 수 배지에 띄울 수, 0 = 배지 없음(scenes.variantBadgeCount — 휴지통 결과는 뺌, SceneBoard 가 셈)
@@ -83,7 +85,7 @@ export type ReadHistPass = Pick<HistPass, "disabledIds" | "typeFilter" | "colorF
 export const GenerationCard = memo(function GenerationCard(props: GenerationCardEditProps | (GenerationCardView & { mode: "read"; hist: ReadHistPass })) {
   const { card, g, variantCount, showNode, waiting, genMissing, genKnown = true, width, height, fill, getNodePreview, lastViewed, hist } = props;
   const edit = props.mode === "read" ? null : props;
-  return <GenerationCardBody {...{ card, g, variantCount, showNode, waiting, genMissing, genKnown, width, height, fill, getNodePreview, lastViewed, hist, edit }} />;
+  return <GenerationCardBody sceneId={props.sceneId} {...{ card, g, variantCount, showNode, waiting, genMissing, genKnown, width, height, fill, getNodePreview, lastViewed, hist, edit }} />;
 }, (prev, next) => sameValues(prev as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>, BUNDLES));
 
 type GenerationCardEditProps = GenerationCardView & {
@@ -119,11 +121,16 @@ type GenerationCardEditProps = GenerationCardView & {
 
 // 본문 — 편집 형태(edit 있음)와 읽기 형태(edit null)가 같이 쓴다. 읽기 형태엔 변경 단추·포트·창을 그리지 않는다.
 function GenerationCardBody({
-  card, g, variantCount, showNode, waiting, genMissing, genKnown, width, height, fill, getNodePreview, lastViewed, hist, edit,
+  sceneId, card, g, variantCount, showNode, waiting, genMissing, genKnown, width, height, fill, getNodePreview, lastViewed, hist, edit,
 }: GenerationCardView & { genKnown: boolean; hist: HistPass | ReadHistPass; edit: GenerationCardEditProps | null }) {
   // 언어를 바꾼 즉시 상태 문구가 다시 그려지도록 구독한다(번역 자체는 generationDisplay).
   const t = useT();
   const sel = edit?.sel ?? false;
+  const info = hist.onInfo, menu = edit?.hist.onItemMenu;
+  const onInfo = useCallback((target: InfoTarget) => info?.(sceneId && target.kind === "generation"
+    ? { ...target, sceneId, cardId: card.id } : target), [info, sceneId, card.id]);
+  const onItemMenu = useCallback((gen: Generation, x: number, y: number, button: number) =>
+    menu?.(gen, x, y, button, card.id), [menu, card.id]);
   return (
     <>
       <div className="scene-card-hd scene-card-hd-float scene-node-icon-label" role="img" aria-label="New"><SceneNodeIcon kind="generation" size={22} /></div>
@@ -161,7 +168,7 @@ function GenerationCardBody({
           finalOnly={hist.finalOnly}
           folderSel={hist.folderSel}
           onPreview={getNodePreview(card.id)}
-          onInfo={hist.onInfo || NOOP}
+          onInfo={onInfo}
           folderChip={genMissing || g.deleted ? undefined : folderChipLabel(g.folder_path)}
         />
       ) : showNode && g && edit ? (
@@ -192,13 +199,14 @@ function GenerationCardBody({
           onSConfirmYes={edit.hist.onSConfirmYes}
           onSConfirmNo={edit.hist.onSConfirmNo}
           onPreview={getNodePreview(card.id)}
-          onInfo={hist.onInfo || NOOP}
+          onInfo={onInfo}
           onRegenerate={edit.hist.onRegenerate || NOOP}
           onTag={edit.hist.onTag}
           onOpenComments={edit.hist.onOpenComments}
           // 폴더 이름표(Jay 14A, 2026-10-15) — 라이브러리 카드와 같은 글자. 지운 생성물에는 안 단다(휴지통에 안 다는 것과 같이)
           folderChip={genMissing || g.deleted ? undefined : folderChipLabel(g.folder_path)}
           onOpenFolder={edit.hist.onOpenFolder}
+          onItemMenu={genMissing || g.deleted || !menu ? undefined : onItemMenu}
         />
       ) : (
         <div className="scene-card-inner">
@@ -218,7 +226,7 @@ function GenerationCardBody({
                 onAuxClick={(e) => {
                   if (e.button === 1 && hist.onInfo) {
                     e.preventDefault();
-                    hist.onInfo({ kind: "generation", gen: g, x: e.clientX, y: e.clientY });
+                    onInfo({ kind: "generation", gen: g, x: e.clientX, y: e.clientY });
                   }
                 }}
               >
@@ -242,7 +250,7 @@ function GenerationCardBody({
                     onAuxClick={(e) => {
                       if (e.button === 1 && g && hist.onInfo) {
                         e.preventDefault();
-                        hist.onInfo({ kind: "generation", gen: g, x: e.clientX, y: e.clientY });
+                        onInfo({ kind: "generation", gen: g, x: e.clientX, y: e.clientY });
                       }
                     }}
                   >

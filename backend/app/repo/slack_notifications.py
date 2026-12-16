@@ -37,19 +37,37 @@ def reset_floor(now=None, reason='resumed'):
                      "WHERE state IN ('pending','auth_wait')", (now, reason))
 
 
+def _scan_state(conn):
+    # A single snapshot, including old unfinished rows even when the settings match.
+    return conn.execute("""
+        WITH settings AS (
+            SELECT COALESCE((SELECT value FROM app_setting WHERE key='share_db_generation'), '') AS current_gen,
+                   (SELECT value FROM app_setting WHERE key=?) AS saved_gen,
+                   (SELECT value FROM app_setting WHERE key=?) AS floor
+        )
+        SELECT current_gen, saved_gen, floor, EXISTS (
+            SELECT 1 FROM slack_dm_outbox
+            WHERE state IN ('pending','auth_wait','sending') AND db_generation<>current_gen
+        ) FROM settings
+    """, (GENERATION_KEY, FLOOR_KEY)).fetchone()
+
+
 def scan_context(now):
     with get_connection() as conn:
+        current, saved, floor, old_rows = _scan_state(conn)
+        if current == saved and floor is not None and not old_rows:
+            return current, max(float(floor), now - 1800)
+    with get_connection() as conn:
         conn.execute('BEGIN IMMEDIATE')
-        settings = dict(conn.execute('SELECT key,value FROM app_setting WHERE key IN (?,?)',
-                                     (FLOOR_KEY, GENERATION_KEY)))
-        current = generation(conn)
-        if settings.get(GENERATION_KEY) != current or FLOOR_KEY not in settings:
+        current, saved, floor, old_rows = _scan_state(conn)
+        if saved != current or floor is None:
+            floor = now
             _setting(conn, FLOOR_KEY, now)
             _setting(conn, GENERATION_KEY, current)
-        conn.execute("UPDATE slack_dm_outbox SET state='closed',closed_at=?,close_reason='db_changed' "
-                     "WHERE db_generation<>? AND state IN ('pending','auth_wait','sending')", (now, current))
-        floor = float(settings[FLOOR_KEY]) if settings.get(GENERATION_KEY) == current and FLOOR_KEY in settings else now
-        return current, max(floor, now - 1800)
+        if old_rows:
+            conn.execute("UPDATE slack_dm_outbox SET state='closed',closed_at=?,close_reason='db_changed' "
+                         "WHERE db_generation<>? AND state IN ('pending','auth_wait','sending')", (now, current))
+        return current, max(float(floor), now - 1800)
 
 
 def _judged_uid(email, creator_uid):
@@ -144,7 +162,36 @@ def enqueue(comment_id, target, db_generation, now):
                      (comment_id, target['account_email'], target['kind'], now, db_generation, target['slack_team_id']))
 
 
+def next_due_at(team_id, revision):
+    """Wall time of the next scan repair or claim transition, or None if idle."""
+    with get_connection() as conn:
+        current, saved, floor, old_rows = _scan_state(conn)
+        if current != saved or floor is None or old_rows:
+            return 0
+        return conn.execute("""
+            SELECT MIN(CASE
+                WHEN state='sending' THEN lease_until
+                WHEN slack_team_id<>? THEN 0
+                WHEN state='auth_wait' AND slack_team_id=? AND token_revision<>? THEN 0
+                WHEN state='auth_wait' THEN created_at+900
+                ELSE MIN(created_at+900, MAX(next_retry_at, COALESCE(lease_until, 0)))
+            END)
+            FROM slack_dm_outbox WHERE state IN ('pending','auth_wait','sending')
+        """, (team_id, team_id, revision)).fetchone()[0]
+
+
 def claim(now, team_id, revision):
+    # Only a hint. Re-evaluate every transition under the write lock, in order.
+    with get_connection() as conn:
+        if not conn.execute("""
+            SELECT 1 FROM slack_dm_outbox WHERE
+                (state='sending' AND lease_until<=?) OR
+                (state IN ('pending','auth_wait') AND (created_at<=? OR slack_team_id<>?)) OR
+                (state='auth_wait' AND token_revision<>? AND slack_team_id=?) OR
+                (state='pending' AND next_retry_at<=? AND (lease_until IS NULL OR lease_until<=?))
+            LIMIT 1
+        """, (now, now - 900, team_id, revision, team_id, now, now)).fetchone():
+            return None
     with get_connection() as conn:
         conn.execute('BEGIN IMMEDIATE')
         conn.execute("UPDATE slack_dm_outbox SET state='closed',closed_at=?,close_reason='unknown' "

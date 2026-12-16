@@ -40,6 +40,7 @@ const keyOf = (l: { scene_id: string; card_id: string; generation_id: string }) 
 
 // ── 상태 (전부 '현재 scope' 소유 — scope 바뀌면 폐기) ─────────────────
 let curScope: string | null = null;
+let revision: string | undefined;
 let known: Set<string> | null = null; // 서버가 아는 소속(뺀 표시 포함). null = 아직 못 읽음
 let serverLinks: CardLink[] = []; // 마지막으로 읽은 서버 소속 — 2단계(합치기)가 읽는다
 let loadPromise: Promise<boolean> | null = null;
@@ -85,9 +86,9 @@ function prepareGeneration(scope: string, generation: string, serverItems: CardL
   if (ns() !== scope || !validRestoreGeneration(generation)) throw new Error("invalid_card_generation");
   const prior = readCardRecovery(), removals = readIntentList(pendingKey(scope), true), revives = readIntentList(revivesKey(scope), true);
   const stale = (link: CardLink) => link.restore_generation !== generation || !link.intent_id;
-  const present = new Set(serverItems.map(keyOf));
+  const present = prior?.generation === generation ? null : new Set(serverItems.map(keyOf));
   const candidate = { removals: removals.filter(stale), revives: revives.filter(stale),
-    backfill: prior?.generation === generation ? [] : localCardLinks().filter((link) => !present.has(keyOf(link))) };
+    backfill: !present ? [] : localCardLinks().filter((link) => !present.has(keyOf(link))) };
   if (prior?.generation !== generation || candidate.removals.length || candidate.revives.length) {
     const candidates = [...(prior?.candidates ?? [])];
     if (candidate.removals.length || candidate.revives.length || candidate.backfill.length) candidates.push(candidate);
@@ -240,6 +241,8 @@ function enterScope(): string {
   const s = ns();
   if (curScope !== s) {
     curScope = s;
+    revision = undefined;
+    mutationEpoch++;
     known = null;
     loadedGeneration = null;
     serverLinks = [];
@@ -278,7 +281,8 @@ function sameLinks(a: CardLink[], b: CardLink[]): boolean {
   if (a.length !== b.length) return false;
   return a.every((link, index) => {
     const other = b[index];
-    return keyOf(link) === keyOf(other) && (link.removed_at || null) === (other.removed_at || null);
+    return link.scene_id === other.scene_id && link.card_id === other.card_id &&
+      link.generation_id === other.generation_id && (link.removed_at || null) === (other.removed_at || null);
   });
 }
 
@@ -304,28 +308,50 @@ function load(scope: string, force: boolean): Promise<boolean> {
   const p = (async () => {
     const epochAtStart = mutationEpoch;
     const notebookGenerationAtStart = notebookRestoreGeneration(scope);
+    type Response = { restore_generation: string; revision?: string; items?: CardLink[]; unchanged?: boolean };
+    const stale = () => epochAtStart !== mutationEpoch || notebookGenerationAtStart !== notebookRestoreGeneration(scope);
     let items: CardLink[];
+    let nextRevision: string | undefined;
     try {
-      // 이 탭의 계정을 싣는다 — 허브가 고정한 계정과 다르면 409(sceneBackup 과 같다, 81회차 F-A-02)
-      const r = await jsonFetch<{ restore_generation: string; items: CardLink[] }>(API, { headers: { [EXPECT_ACCOUNT_HEADER]: scope } });
-      if (ns() !== scope) return false;
-      if (epochAtStart !== mutationEpoch || notebookGenerationAtStart !== notebookRestoreGeneration(scope)) {
-        // 격리도 쓰기다 — 조작/공책 채택보다 먼저 출발한 응답은 대기열을 건드리기 전에 버린다.
-        reloadAfterMutation(scope);
-        return false;
+      let token = revision;
+      for (let attempt = 0; ; attempt++) {
+        const headers: Record<string, string> = { [EXPECT_ACCOUNT_HEADER]: scope };
+        if (token) headers["X-MVHub-Card-Revision"] = token;
+        const r = await jsonFetch<Response>(API, { headers });
+        if (ns() !== scope || curScope !== scope) return false;
+        if (stale()) {
+          reloadAfterMutation(scope);
+          return false;
+        }
+        if (r.unchanged) {
+          if (token && token === revision && token === r.revision && known && loadedGeneration &&
+              loadedGeneration === r.restore_generation) {
+            // 다른 탭이 보류 의도나 복구 기록만 바꿨을 수도 있다.
+            prepareGeneration(scope, loadedGeneration, serverLinks);
+            if (stale() && ns() === scope) reloadAfterMutation(scope);
+            return ns() === scope && !stale();
+          }
+          revision = token = undefined;
+          if (attempt) return false;
+          continue;
+        }
+        if (!Array.isArray(r.items)) return false;
+        items = r.items;
+        prepareGeneration(scope, r.restore_generation, items);
+        nextRevision = r.revision;
+        break;
       }
-      prepareGeneration(scope, r.restore_generation, r.items || []);
-      items = r.items || [];
     } catch {
       return false; // 오프라인·미로그인(401)·구백엔드 — 판정 미상. known 을 비워두면 백필이 안 돈다
     }
     if (ns() !== scope) return false; // 복구 알림 구독자가 계정을 바꿨을 수도 있다.
-    if (epochAtStart !== mutationEpoch) {
+    if (stale()) {
       reloadAfterMutation(scope);
       return false;
     }
     const changed = !sameLinks(serverLinks, items);
     serverLinks = items;
+    revision = nextRevision;
     known = new Set(items.map(keyOf)); // ★뺀 표시가 된 것도 넣는다(백필이 되살리지 않게)
     if (changed) loadedSubs.forEach((fn) => fn()); // 화면이 합치기를 돌리게
     return true;
@@ -453,7 +479,7 @@ async function send(
     if (ns() !== scope) throw new Error("account_changed");
     const confirmed = await jsonFetch<{ restore_generation: string }>(API, { headers: { [EXPECT_ACCOUNT_HEADER]: scope } });
     if (ns() !== scope || reply.restore_generation !== generation || confirmed.restore_generation !== generation || readCardRecovery()?.generation !== generation) {
-      if (ns() === scope) { loadedGeneration = null; known = null; }
+      if (ns() === scope) { loadedGeneration = null; known = null; revision = undefined; }
       throw new Error("card_generation_changed");
     }
   };
@@ -492,6 +518,7 @@ async function pushNew(): Promise<void> {
         scheduleRetry();
         return;
       }
+      revision = undefined;
       mutationEpoch += 1; // 이 쓰기와 겹쳐 진행 중이던 GET 응답은 낡은 것 — 폐기 대상(합의 C-3a)
       clearSentRemovals(scope, removals);
       clearSentRevives(scope, revives);
@@ -528,6 +555,8 @@ async function pushNew(): Promise<void> {
       return;
     }
     if (ns() !== scope || !known) return;
+    revision = undefined;
+    mutationEpoch++;
     for (const link of fresh) {
       known.add(keyOf(link));
       serverLinks.push(link);
@@ -616,6 +645,8 @@ export function queueCardRevivesFor(scope: string, restoreGeneration: string | n
 
 function scheduleRefresh(): void {
   if (refreshTimer) clearTimeout(refreshTimer);
+  refreshTimer = null;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
     const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
@@ -626,8 +657,8 @@ function scheduleRefresh(): void {
 
 function refreshOnReturn(): void {
   const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
-  if (!hidden) {
-    scheduleRefresh(); // 복귀 직후 읽었으면 다음 주기는 지금부터 30초 뒤 — 연속 GET 방지
+  scheduleRefresh();
+  if (!hidden) { // 복귀 직후 읽었으면 다음 주기는 지금부터 30초 뒤 — 연속 GET 방지
     void refreshSceneCardLinks().catch(() => false);
   }
 }

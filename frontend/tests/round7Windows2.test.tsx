@@ -63,14 +63,14 @@ describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
 
   it.each([[" ", "Space"], ["Enter", "Enter"]])("%s(%s)를 누르고 있는 동안만 2번을 보인다 — 떼면 돌아온다", (k) => {
     const { push } = open();
-    expect(shown()).toBe("A 1번");
+    expect(shown()).toBe("A 1번 · 2번 B");
     key("keydown", k, push);
     expect(shown()).toBe("B 2번");
     expect(push.classList.contains("on")).toBe(true);
     key("keydown", k, push); // 누르고 있으면 반복 입력이 온다 — 그대로다
     expect(shown()).toBe("B 2번");
     key("keyup", k, push);
-    expect(shown()).toBe("A 1번");
+    expect(shown()).toBe("A 1번 · 2번 B");
   });
 
   it("누른 채 초점이 단추를 떠나면 끝난다 — 뗌을 놓쳐 2번에 붙지 않는다", () => {
@@ -78,7 +78,7 @@ describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
     key("keydown", " ", push);
     expect(shown()).toBe("B 2번");
     act(() => ab.focus());
-    expect(shown()).toBe("A 1번");
+    expect(shown()).toBe("A 1번 · 2번 B");
   });
 
   it("push 의 누름 키는 뒤 화면으로 새지 않고, 그 밖의 키는 전처럼 창이 막는다", () => {
@@ -102,7 +102,7 @@ describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
     const { push } = open();
     key("keydown", "a", push);
     key("keydown", "ArrowRight", push);
-    expect(shown()).toBe("A 1번");
+    expect(shown()).toBe("A 1번 · 2번 B");
     key("keydown", "Escape", push);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -117,7 +117,7 @@ describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
     key("keydown", "Escape", push);
     expect(onUpperClose).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
-    expect(shown()).toBe("A 1번");
+    expect(shown()).toBe("A 1번 · 2번 B");
   });
 });
 

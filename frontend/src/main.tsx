@@ -3,7 +3,7 @@ import { StrictMode, Suspense, lazy, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { PromptProvider } from "./lib/prompt";
 import { installFileDropGuard } from "./lib/media";
-import { adoptCanvasCoordinator, announceCanvasWindow, claimCanvasWindow, claimSceneWriter, claimSceneWindow, currentSceneWindow, EMBED_MODES, findFloatingCanvas, findSceneWindows, isCanvasFollower, isCanvasWindow, isSceneWindow, openerSceneWritesSettled, rememberEmbedWindowRect, retireCanvasWindow, setCanvasFloatStart, setCanvasReturnRead, setSceneWriterRead, shareCanvasMemory, setSceneOwnershipChanged } from "./lib/popupWindows";
+import { adoptAssetsWindowName, adoptCanvasCoordinator, announceAssetsWindow, announceCanvasWindow, claimCanvasWindow, claimSceneWriter, claimSceneWindow, currentSceneWindow, EMBED_MODES, findFloatingCanvas, findSceneWindows, isCanvasFollower, isCanvasWindow, isSceneWindow, openerSceneWritesSettled, rememberEmbedWindowRect, retireCanvasWindow, setCanvasFloatStart, setCanvasReturnRead, setSceneWriterRead, shareCanvasMemory, setSceneOwnershipChanged } from "./lib/popupWindows";
 import { applyAccent, applyReduceMotion, loadAccent, loadLang, loadReduceMotion } from "./lib/theme";
 import { bootSceneStore, notifySceneUnloadRecovery, readLegacyScenesRaw, recoverSceneUnloadJournal, restoreUndoHistories, setSceneUnloadInputFlush } from "./lib/sceneBoot";
 import { readWorkingBucket, refreshSceneStore, setAsidePendingWrites, settleSceneWrites } from "./lib/sceneStore";
@@ -40,11 +40,13 @@ document.documentElement.setAttribute("lang", loadLang());
 applyReduceMotion(loadReduceMotion());
 installFileDropGuard(); // 받는 곳이 없는 자리에 놓인 파일을 브라우저가 새 탭으로 열지 않게(분리 창도 같다)
 installApiGate(); // 모든 fetch 앞 관문 — 다른 탭 로그아웃 뒤 멈춤·늦은 401 판정(Jay 결정 4B). 어떤 요청보다 먼저 건다
-rememberEmbedWindowRect(); // 별도 창(Assets·관리·캔버스·Agent)은 닫힐 때 자리·크기를 적어 다음에 그 자리로 뜬다 — 메인 창은 아무것도 안 한다
 
 // `/?embed=assets` 로 열면 Assets 만 독립 창으로 렌더(분리된 브라우저 창).
 const query = new URLSearchParams(window.location.search);
 const embed = query.get("embed");
+// 트레이 MV Assets 로 바로 연 어셋 창(본창이 연 창이 아니라 이름이 없다) — 본창에서 연 어셋 창과 같은 자리 기억을 쓴다(12-16)
+if (embed === EMBED_MODES.assets && !window.name && !window.opener) adoptAssetsWindowName();
+rememberEmbedWindowRect(); // 별도 창(Assets·관리·캔버스·Agent)은 닫힐 때 자리·크기를 적어 다음에 그 자리로 뜬다 — 메인 창은 아무것도 안 한다
 const cleanFeed = query.get("cleanfeed");
 
 const root = createRoot(document.getElementById("root")!);
@@ -119,6 +121,7 @@ if (cleanFeed) {
   render(<CleanFeedApp session={cleanFeed} keyValue={query.get("key") ?? ""} />);
 } else if (embed === EMBED_MODES.assets) {
   installPopupLogoutWatch(); // 분리 창에는 메인의 인증 훅이 없다 — 다른 탭 로그아웃을 여기서 본다(Jay 결정 4B). 창의 리스너보다 먼저
+  announceAssetsWindow(); // 본창의 [어셋] 단추가 이 창을 안다(트레이로 먼저 띄웠어도)
   render(<AssetsWindow />);
 } else if (embed === EMBED_MODES.manage) {
   installPopupLogoutWatch();

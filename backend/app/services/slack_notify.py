@@ -15,6 +15,7 @@ from .async_tools import to_thread_non_abandon
 log = logging.getLogger(__name__)
 # Slack's Retry-After applies to the whole deliverer (one token, one row at a time), not just the row that got 429.
 _send_pause_until = 0.0
+_IDLE_SECONDS = 60
 
 
 def message(target):
@@ -29,21 +30,32 @@ def message(target):
     return text, blocks
 
 
-def run_cycle():
-    global _send_pause_until
-    config = client.read_config()
+def _next_delay(config):
     if not client.available(config):
-        return
+        return _IDLE_SECONDS
+    pause = _send_pause_until - time.monotonic()
+    if pause > 0:
+        return min(_IDLE_SECONDS, pause)
+    due = repo.slack_notifications.next_due_at(config['team_id'], config['revision'])
+    return _IDLE_SECONDS if due is None else min(_IDLE_SECONDS, max(0, due - time.time()))
+
+
+def run_cycle():
+    """Return seconds to wait, including zero for immediately claimable backlog."""
+    global _send_pause_until
     store = repo.slack_notifications
-    now = time.time()
     with db.pinned_share_operation():
+        config = client.read_config()
+        if not client.available(config):
+            return _IDLE_SECONDS
+        now = time.time()
         generation, lower = store.scan_context(now)
         for comment_id, email in store.window_candidates(lower, now + 120, config.get('team_id')):
             target = store.delivery_target(comment_id, email)
             if target and target['slack_team_id'] == config.get('team_id'):
                 store.enqueue(comment_id, target, generation, now)
         if time.monotonic() < _send_pause_until:
-            return  # still inside Slack's Retry-After: keep queueing, send nothing
+            return _next_delay(config)  # Retry-After allows queueing, never claiming.
         # Bound one run so shutdown and coalesced wakeups are not starved.
         delivery_deadline = time.monotonic() + 5
         for _ in range(100):
@@ -82,6 +94,7 @@ def run_cycle():
                 store.settle(item, 'closed', 'unknown')
             else:
                 store.settle(item, 'sent')
+        return _next_delay(client.read_config())
 
 
 class SlackNotifier:
@@ -106,16 +119,23 @@ class SlackNotifier:
             log.warning('Slack wakeup unavailable')
 
     async def _run(self):
-        while True:
-            try:
-                await to_thread_non_abandon(run_cycle)
-            except Exception:
-                log.warning('Slack notification cycle unavailable')
-            try:
-                await asyncio.wait_for(self._event.wait(), timeout=5)
-            except TimeoutError:
-                pass
-            self._event.clear()
+        with client.worker_config_cache() as cache:
+            while True:
+                try:
+                    delay = await to_thread_non_abandon(run_cycle)
+                except db.DatabaseEpochChanged:
+                    cache.clear()
+                    continue  # Discard this cycle and capture the replacement DB.
+                except Exception:
+                    log.warning('Slack notification cycle unavailable')
+                    delay = 5
+                if delay > 0:
+                    try:
+                        await asyncio.wait_for(self._event.wait(), timeout=delay)
+                    except TimeoutError:
+                        pass
+                # Consume kicks only when committed to starting the next cycle.
+                self._event.clear()
 
     async def stop(self):
         if self._task:

@@ -212,3 +212,62 @@ def test_remote_config_keeps_account_key_override_priority(monkeypatch):
         )
     finally:
         active_account.reset_override(override_token)
+
+
+def test_watch_comparison_does_not_block_other_progress_or_wait_forever(monkeypatch):
+    from app.services import remote_realtime as rr
+    from app.ws import ConnectionManager
+
+    monkeypatch.setattr(rr, "_CONFIG_TIMEOUT", 0.1)
+    release = threading.Event()
+    entered = threading.Event()
+
+    def blocked():
+        entered.set()
+        release.wait(2)
+        raise RuntimeError("maintenance")
+
+    async def scenario():
+        bridge = RemoteRealtimeBridge(blocked, lambda _: None)
+        bridge._session = object()
+        bridge._confirmed = ("https://hub.test", "token")
+        result = asyncio.create_task(bridge.team_ready())
+        try:
+            while not entered.is_set():
+                await asyncio.sleep(0.001)
+            assert not result.done()
+            progress = asyncio.Event()
+
+            class Client:
+                async def accept(self):
+                    pass
+
+                async def send_json(self, data):
+                    progress.set()
+
+            manager = ConnectionManager()
+            socket = Client()
+            await manager.connect(socket, None)
+            await manager.broadcast({"type": "progress"})
+            await asyncio.wait_for(progress.wait(), 0.5)
+            await manager.disconnect(socket)
+            assert not await asyncio.wait_for(result, 0.5)
+            assert bridge._confirmed is None
+        finally:
+            release.set()
+
+    asyncio.run(scenario())
+
+
+def test_watch_config_exception_invalidates_confirmation():
+    def unavailable():
+        raise RuntimeError("maintenance")
+
+    async def scenario():
+        bridge = RemoteRealtimeBridge(unavailable, lambda _: None)
+        bridge._session = object()
+        bridge._confirmed = ("https://hub.test", "token")
+        assert not await bridge.team_ready()
+        assert bridge._confirmed is None
+
+    asyncio.run(scenario())

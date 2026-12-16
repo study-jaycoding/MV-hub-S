@@ -4,15 +4,17 @@ from __future__ import annotations
 from functools import lru_cache
 import importlib.util
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
 import threading
 import time
 
-from . import release_update, mvboard_connection
+from . import app_windows, release_update, mvboard_connection
 from .asset_registry_scan import _process_alive
 
+log = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[3]
 _verified_installation = None
 _verification_lock = threading.Lock()
@@ -64,11 +66,17 @@ def running_exes():
 
 
 def board_process_running(exe_name):
-    """Board 탭용 가벼운 확인: 이름이 exe_name 인 프로세스가 있는가(폴더 무관). 모르면 None.
+    """Board 자동 업데이트 직전 확인: 이름이 exe_name 인 프로세스가 있는가(폴더 무관). 모르면 None.
 
     PowerShell·NAS·파일 없이 Toolhelp 스냅샷만 본다(resolve_bridge._resolve_process_running 과 같은 방식).
     경로까지 보는 확인(다시 열기 필요 판정)은 running_exes 가 full 조회에서 맡는다.
     """
+    ids = process_ids(exe_name)
+    return None if ids is None else bool(ids)
+
+
+def process_ids(exe_name):
+    """이름이 exe_name 인 프로세스 id 집합. 모르면 None."""
     if os.name != "nt":
         return None
     import ctypes
@@ -93,13 +101,14 @@ def board_process_running(exe_name):
     handle = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
     if not handle or handle == ctypes.c_void_p(-1).value:
         return None
+    ids = set()
     try:
         found = kernel32.Process32FirstW(handle, ctypes.byref(entry))
         while found:
             if entry.szExeFile.casefold() == exe_name.casefold():
-                return True
+                ids.add(int(entry.th32ProcessID))
             found = kernel32.Process32NextW(handle, ctypes.byref(entry))
-        return False if ctypes.get_last_error() == 18 else None  # ERROR_NO_MORE_FILES 만 정상 끝
+        return ids if ids or ctypes.get_last_error() == 18 else None  # ERROR_NO_MORE_FILES 만 정상 끝
     finally:
         kernel32.CloseHandle(handle)
 
@@ -172,7 +181,7 @@ def source_status():
     return result
 
 
-def status(scope="full"):
+def status(scope="full", indicator=False):
     if scope == "source":
         return source_status()
     module = core()
@@ -191,7 +200,10 @@ def status(scope="full"):
         if ver:
             result["local"] = {"version": ver, "previous_version": None, "damaged": True}
     if scope == "local":
-        if result["state"] == "installed":
+        if indicator:
+            windows = app_windows.visible_windows_by_exe(module.EXE_NAME)
+            result["window_visible"] = None if windows is None else bool(windows)
+        elif result["state"] == "installed":
             result["running"] = board_process_running(module.EXE_NAME)
         return result
     active = module.installation_active(folder)
@@ -250,7 +262,28 @@ def rollback(expect_current, integration=None):
     return {"ok": True}
 
 
-def launch(spawn=None, *, hub_url, account=None):
+def bring_board_forward(exe_name):
+    """백엔드는 앞 창이 아니라 보드가 스스로 앞에 못 온다(작업 표시줄만 깜빡임) — 창이 뜨면 대신 올린다. 응답은 기다리지 않는다."""
+    try:
+        api = app_windows.Win32()
+        clicked = api.foreground()  # 방금 보드 탭을 누른 Hub 창
+    except Exception:  # 앞으로 올리기 실패는 실행 결과와 무관
+        log.warning("MV Board 창을 앞으로 올리지 못했습니다", exc_info=True)
+        return
+
+    def visible_pids():
+        return {pid for _, pid in app_windows.visible_windows_by_exe(exe_name, api) or []}
+
+    def run():
+        try:
+            log.info("MV Board 창 앞으로: %s", app_windows.bring_forward("MV Board", visible_pids, clicked, api=api))
+        except Exception:  # 앞으로 올리기 실패는 실행 결과와 무관
+            log.warning("MV Board 창을 앞으로 올리지 못했습니다", exc_info=True)
+
+    threading.Thread(target=run, name="mvboard-front", daemon=True).start()
+
+
+def launch(spawn=None, *, hub_url, account=None, front=None):
     module = core()
     folder = home()
     local = module.current(folder)
@@ -266,4 +299,6 @@ def launch(spawn=None, *, hub_url, account=None):
                                     creationflags=0x01000000 | 0x00000008 | 0x00000200 if os.name == "nt" else 0,
                                     close_fds=True, start_new_session=os.name != "nt")
     mvboard_connection.issue(hub_url, account, before_register=start)
+    if front or (spawn is None and os.name == "nt"):  # 시험(spawn 주입)은 실제 창을 건드리지 않는다
+        (front or bring_board_forward)(Path(local["exe"]).name)
     return {"ok": True}

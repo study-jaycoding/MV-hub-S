@@ -24,6 +24,8 @@ from .resolve_bridge import (
 RESULT_PREFIX = "MVHUB_RESOLVE_SELECTION="
 MAX_SELECTIONS = 200
 MAX_LINE_BYTES = 900 * 1024
+ACTIVE_SECONDS = 3.0
+IDLE_POLL_SECONDS = 0.25
 POLL_SECONDS = max(
     0.05, float(os.environ.get("CONTENT_HUB_RESOLVE_SELECTION_POLL_SECONDS", "0.05"))
 )
@@ -155,6 +157,7 @@ def main(gate: Any = None) -> int:
         gate.release()
     previous: tuple[str, ...] | None = None
     no_manager_count = 0
+    last_change = float("-inf")
     last_beat = float("-inf")
     while True:
         if time.monotonic() - last_beat >= BEAT_SECONDS:
@@ -172,7 +175,9 @@ def main(gate: Any = None) -> int:
             return 3
         finally:
             gate.release()
+        now = time.monotonic()
         if fingerprint != previous:
+            last_change = now
             print(
                 serialize_selection(payload),
                 flush=True,
@@ -185,7 +190,12 @@ def main(gate: Any = None) -> int:
         else:
             no_manager_count = 0
         # 연결/프로젝트가 없을 때는 기존 0.5초 대기와 약 10초 재연결 허용을 보존한다.
-        time.sleep(max(0.5, POLL_SECONDS) if payload.get("connection_state") else POLL_SECONDS)
+        interval = POLL_SECONDS
+        if payload.get("connection_state"):
+            interval = max(0.5, interval)
+        elif now - last_change >= ACTIVE_SECONDS:
+            interval = max(IDLE_POLL_SECONDS, interval)
+        time.sleep(interval)
 
 
 def _exit_when_stdin_closes(stream: Any = None, leave: Any = os._exit) -> threading.Thread | None:

@@ -164,6 +164,25 @@ def test_launch_offline_is_detached_and_has_no_browser_args(board, monkeypatch):
     assert kwargs["creationflags"] == 0x01000000 | 8 | 0x200 if os.name == "nt" else kwargs["start_new_session"]
 
 
+def test_launch_brings_board_forward_only_after_successful_spawn(board):
+    installed(board)
+    fronted = []
+    service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **k: None, front=fronted.append)
+    assert fronted == [Path(board.core.current(board.home)["exe"]).name]
+    with pytest.raises(OSError):
+        service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **k: (_ for _ in ()).throw(OSError("x")), front=fronted.append)
+    assert len(fronted) == 1
+
+
+def test_board_process_running_reads_process_ids(monkeypatch):
+    monkeypatch.setattr(service, "process_ids", lambda name: {4, 5})
+    assert service.board_process_running("MV Board.exe") is True
+    monkeypatch.setattr(service, "process_ids", lambda name: set())
+    assert service.board_process_running("MV Board.exe") is False
+    monkeypatch.setattr(service, "process_ids", lambda name: None)
+    assert service.board_process_running("MV Board.exe") is None
+
+
 def test_launch_escape_and_missing_binary_rejected(board, tmp_path):
     installed(board)
     path = board.home / "current.json"
@@ -857,3 +876,26 @@ def test_progress_cleanup_retries_and_done_is_ignored_by_other_hub(board, monkey
         monkeypatch.setattr(service, "_process_alive", lambda pid: pid == owner_pid)
     assert service.status()["state"] == "up_to_date"
     assert not board.core.installation_active(board.home)
+
+
+def test_indicator_never_takes_process_snapshot(board, monkeypatch):
+    monkeypatch.setattr(service, "process_ids", lambda *_: pytest.fail("Toolhelp"))
+    monkeypatch.setattr(service.app_windows, "visible_windows_by_exe", lambda _: [])
+    assert service.status("local", indicator=True)["window_visible"] is False
+    installed(board)
+    for windows, expected in ((None, None), ([(1, 2)], True), ([], False)):
+        monkeypatch.setattr(service.app_windows, "visible_windows_by_exe", lambda _: windows)
+        status = service.status("local", indicator=True)
+        assert status["window_visible"] is expected and status["running"] is None
+
+
+def test_front_uses_window_owners(monkeypatch):
+    from types import SimpleNamespace
+    seen = []
+    monkeypatch.setattr(service, "process_ids", lambda *_: pytest.fail("Toolhelp"))
+    monkeypatch.setattr(service.app_windows, "Win32", lambda: SimpleNamespace(foreground=lambda: 99))
+    monkeypatch.setattr(service.app_windows, "visible_windows_by_exe", lambda *_: [(10, 20)])
+    monkeypatch.setattr(service.app_windows, "bring_forward", lambda title, pids, clicked, api: seen.append((pids(), clicked)))
+    monkeypatch.setattr(service.threading, "Thread", lambda target, **kw: SimpleNamespace(start=target))
+    service.bring_board_forward("MV Board.exe")
+    assert seen == [({20}, 99)]

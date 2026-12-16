@@ -24,6 +24,7 @@ import {
   type ReleaseNotification,
 } from "../lib/notificationCenter";
 import {
+  getReleaseBellStatus,
   getReleaseUpdateStatus,
   isReleaseUpdateRunning,
   pollFailureMessage,
@@ -85,6 +86,7 @@ export function NotificationCenter({
   const commentsSupportedRef = useRef(true);
   const commentsLoadSeqRef = useRef(0);
   // 공지(시스템 알림) 조회 세대 — 읽음 처리가 세대를 올려 진행 중이던 조회 응답을 버린다(코덱스 레인B P2).
+  const bellSeq = useRef(0);
   const releaseLoadSeqRef = useRef(0);
   const updatePollRef = useRef<number | null>(null);
   // 세대 토큰 — 진행 중이던 fetch가 stop 이후 돌아와 타이머를 부활시키는 것을 막는다.
@@ -131,13 +133,19 @@ export function NotificationCenter({
     }
   }, [commentUnreadCount, t]);
 
-  // 시스템(로컬 업데이트 상태 + 관리자 업데이트 공지 + 공유 서버 이사)을 함께 갱신한다.
-  // 한쪽이 실패해도 다른 쪽 알림은 살린다(업데이트 실패 시엔 직전 목록을 유지).
+  const loadBell = useCallback(() => {
+    if (document.visibilityState === "hidden") return;
+    const seq = ++bellSeq.current;
+    void getReleaseBellStatus().then((status) => {
+      // sync는 저장소에도 쓰므로 응답 순번부터 검사한다.
+      if (seq !== bellSeq.current) return;
+      const items = syncReleaseNotifications(status, window.localStorage);
+      setReleaseItems((current) => [...current.filter((item) => item.kind !== "completed"), ...items]);
+    }).catch(() => {}); // 로컬 API를 쓸 수 없으면 직전 표시 유지
+  }, []);
+
   const loadReleaseItems = useCallback(() => {
     const seq = ++releaseLoadSeqRef.current;
-    const updates = getReleaseUpdateStatus(true)
-      .then((status) => ({ ok: true as const, value: syncReleaseNotifications(status, window.localStorage) }))
-      .catch(() => ({ ok: false as const })); // 공유 서버 직결·개발 설치본은 로컬 업데이트 API가 없다 — 직전값 유지
     const relocation = sharedApi
       .sharedServerRelocation()
       .then((info) => ({ ok: true as const, value: info }))
@@ -145,10 +153,10 @@ export function NotificationCenter({
     const announcements = updateNoticeApi.list()
       .then((items) => ({ ok: true as const, value: items }))
       .catch(() => ({ ok: false as const })); // 구 공유 서버는 기능 미지원 — 직전값 유지
-    void Promise.all([updates, relocation, announcements]).then(([localResult, moveResult, noticeResult]) => {
+    void Promise.all([relocation, announcements]).then(([moveResult, noticeResult]) => {
       if (seq !== releaseLoadSeqRef.current) return; // 그사이 읽음 처리·새 조회가 있었다 — 옛 응답
       setReleaseItems((current) => {
-        const localItems = localResult.ok ? localResult.value : current.filter(
+        const localItems = current.filter(
           (item) => item.kind !== "relocation" && item.kind !== "moved" && item.kind !== "announcement",
         );
         const serverNotices = noticeResult.ok ? noticeResult.value : current
@@ -182,6 +190,7 @@ export function NotificationCenter({
   // (props·다음 주기가 폴백). 상세 목록(notificationComments)은 여전히 열림 동안만.
   useEffect(() => {
     const refreshBadge = () => {
+      if (document.visibilityState === "hidden") return;
       loadReleaseItems();
       // 라이브러리가 10초 안에 받아 반영했고 벨 숫자가 그것과 같으면 같은 것을 다시 묻지 않는다(70회차).
       //  다르면(벨이 스스로 받은 수가 남았는데 라이브러리의 새 수가 props 와 같아 동기화가 안 돈 경우) 묻는다 — 낡은 수가 남지 않게(Codex 리뷰 P2).
@@ -199,17 +208,34 @@ export function NotificationCenter({
         })
         .catch(() => {});
     };
-    refreshBadge();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== "hidden") refreshBadge();
-    }, 60_000);
-    return () => window.clearInterval(timer);
-  }, [loadReleaseItems]);
+    let badgeTimer: number | undefined;
+    let versionTimer: number | undefined;
+    const stop = () => {
+      window.clearInterval(badgeTimer);
+      window.clearInterval(versionTimer);
+      bellSeq.current++;
+      releaseLoadSeqRef.current++;
+    };
+    const resume = () => {
+      stop();
+      if (document.visibilityState === "hidden") return;
+      refreshBadge();
+      loadBell();
+      badgeTimer = window.setInterval(refreshBadge, 60_000);
+      versionTimer = window.setInterval(loadBell, 300_000);
+    };
+    resume();
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [loadReleaseItems, loadBell]);
 
   // 코멘트 '상세 목록'(본문·썸네일 payload)은 패널이 열려 있을 때만 조회한다(R4 A-4).
   // 닫힌 동안의 벨 숫자는 ①stats props(라이브러리 리로드 — 단 compose·유휴 my 탭에선 안 돎)
   // ②위의 탭 무관 경량 stats 60초 폴링이 함께 담당한다(최장 60초 지연은 허용 계약 —
-  // 숨은 탭 복귀 시엔 다음 주기에 갱신). 열리는 순간의 최초 로드는 openPanel 의
+  // 숨은 탭 복귀 시엔 바로 갱신). 열리는 순간의 최초 로드는 openPanel 의
   // loadComments(true)가 담당하고, 이 효과는 '열린 동안'의 60초 재갱신만 맡는다.
   // ★타이머는 `open` 이 바뀔 때만 다시 만든다(2026-09-12, C-16). 종전에는 `loadComments` 도
   //  의존성이라, 그 함수의 의존성인 **미읽음 수가 바뀔 때마다 60초 타이머가 처음부터 다시**
@@ -220,10 +246,22 @@ export function NotificationCenter({
   loadCommentsRef.current = loadComments;
   useEffect(() => {
     if (!open) return;
-    const timer = window.setInterval(() => {
+    let timer: number | undefined;
+    const refresh = () => {
       if (document.visibilityState !== "hidden") void loadCommentsRef.current(false);
-    }, 60_000);
-    return () => window.clearInterval(timer);
+    };
+    const schedule = (event?: Event) => {
+      window.clearInterval(timer);
+      if (document.visibilityState === "hidden") return;
+      if (event) refresh();
+      timer = window.setInterval(refresh, 60_000);
+    };
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", schedule);
+    };
   }, [open]);
 
   const close = useCallback(() => {
@@ -335,6 +373,7 @@ export function NotificationCenter({
   };
 
   const openRelease = (item: ReleaseNotification) => {
+    if (item.kind === "completed") bellSeq.current++;
     setReleaseItems((current) =>
       current.map((candidate) =>
         candidate.id === item.id
@@ -463,6 +502,7 @@ export function NotificationCenter({
         return;
       }
     }
+    bellSeq.current++;
     setReleaseItems((current) =>
       markAllReleaseNotificationsRead(current, window.localStorage, window.sessionStorage),
     );

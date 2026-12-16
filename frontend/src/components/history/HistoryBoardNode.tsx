@@ -54,6 +54,7 @@ export interface HistoryBoardNodeActions {
   onTag?: (generation: Generation) => void; // T → 태그 편집(있을 때만 버튼 표시)
   onOpenComments?: (generation: Generation) => void; // C → 코멘트 스레드(있을 때만 버튼 표시)
   onOpenFolder?: (generation: Generation, button: number) => void; // 이름표가 붙은 노드의 우클릭 — 그 폴더의 창(button = contextmenu 의 것)
+  onItemMenu?: (generation: Generation, x: number, y: number, button: number) => void; // 이름표 없는 노드(더 들어갈 곳 없음)의 우클릭 — 메뉴(Jay 12-14)
 }
 const NOOP = () => {};
 // 읽기 형태 안에서만 쓰는 빈 값 — 공유(S)·태그·코멘트·재생성 단추를 그리지 않는다(받는 속성에는 변경 콜백이 없다)
@@ -66,7 +67,7 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
     generation, x, y, width, height, isRoot, isSelected, onLine, offLine, fill, disabled, typeFilter, colorFilter, tagFilter, sharedOnly,
     reviewFilter = "shared", commentOnly, finalOnly, folderSel, onPreview, onInfo, folderChip,
   } = props;
-  const { sConfirm, mayFinalize = true, onSClick, onSConfirmYes, onSConfirmNo, onRegenerate, onTag, onOpenComments, onOpenFolder } = read ? READ_ONLY : props;
+  const { sConfirm, mayFinalize = true, onSClick, onSConfirmYes, onSConfirmNo, onRegenerate, onTag, onOpenComments, onOpenFolder, onItemMenu } = read ? READ_ONLY : props;
   const t = useT();
   // 대체 S/★ 버튼이 없는 읽기 전용 배지는 호버 중에도 남기고, T/C 버튼 자리를 비킨다.
   const showShareAction = !read && generation.status === "done" && canShowShareAction(generation, mayFinalize);
@@ -133,10 +134,13 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
         }
       }}
       onMouseDown={(e) => e.button === 1 && e.preventDefault()}
-      // 폴더 이름표가 붙은 노드 위에서만 브라우저 메뉴를 막는다 — 이름표 없는 노드의 우클릭은 종전 그대로(브라우저 메뉴)
+      // 폴더 이름표가 붙은 노드 = 그 폴더 창, 이름표 없는 노드 = 메뉴(더 들어갈 곳이 없다 — Jay 12-14 시안 deepest_menu_v1). 둘 다 없으면 브라우저 메뉴
       onContextMenu={folderChip && onOpenFolder ? (e) => {
         e.preventDefault();
         onOpenFolder(generation, e.button);
+      } : onItemMenu ? (e) => {
+        e.preventDefault();
+        onItemMenu(generation, e.clientX, e.clientY, e.button);
       } : undefined}
     >
       <MediaThumbnail

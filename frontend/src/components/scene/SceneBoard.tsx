@@ -2,7 +2,7 @@ import type { MovePreviewSource, MovePreviewSnapshot } from "../../features/canv
 import { unifiedCardBox } from "../../lib/unifiedBoardStore";
 import { unifiedPorts, unifiedTargetAt, unifiedEdgesAt } from "../../lib/unifiedBoardGeometry";
 import { UnifiedCards } from "./UnifiedCards";
-import { useUnifiedBoard, unifiedBoardEnabled, type UnifiedHit, type UnifiedBox } from "../../lib/useUnifiedBoard";
+import { useUnifiedBoard, type UnifiedHit, type UnifiedBox } from "../../lib/useUnifiedBoard";
 import { useSceneAssetFolderCounts } from "../../lib/useSceneAssetFolderCounts";
 import { isSceneTrashed } from "../../lib/sceneTrash";
 import { TableCard, TablePlacementPreview, type TableGhost } from "./cards/TableCard";
@@ -31,7 +31,7 @@ import { SceneObjectToolbar } from "./SceneObjectToolbar";
 import { GroupFoldIcon, UngroupIcon, GroupFitIcon, GroupDeleteIcon, LockIcon, SearchIcon } from "../common/ViewIcons";
 import { readComfyEnvelope, exportComfyWorkflow } from "../../lib/comfyImportExport";
 import { stripComfyEnvelope, isComfyApiWorkflow } from "../../lib/comfyWorkflow";
-import { downloadText } from "../../lib/download";
+import { downloadText, type DownloadMode } from "../../lib/download";
 import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../lib/comfyWorkflow";
 import { useSceneCardRecovery } from "../../lib/useSceneCardRecovery";
 import { SceneRecoveryPanel } from "./SceneRecoveryPanel";
@@ -168,6 +168,8 @@ import { getLang, useT } from "../../lib/i18n";
 import type { Generation, InfoTarget, PreviewItem, PreviewTarget, Project, WorkspaceContext } from "../../types";
 import { normalizeSceneWorkspace } from "../../lib/sceneWorkspace";
 import { SceneMinimap, type MinimapBox } from "./SceneMinimap";
+import { GpuPrepPill } from "./GpuPrepPill";
+import { createGpuPrepStore } from "../../features/canvas/api";
 import { NodeTip } from "./NodeTip";
 import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneVariantPopup, type VariantDraftControls, type VariantResolveControls } from "./SceneVariantPopup";
@@ -210,7 +212,7 @@ import { BOARD_KINDS, boardItemSources, buildBoardItem, drawBoardItem, boardHasR
 import { folderChipLabel } from "../../lib/folderLabel";
 import { refTypeLabel } from "../../lib/sceneMedia";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
-import { useGpuBoard } from "../../lib/theme";
+import { useGpuBoard, useUnifiedBoardFlag } from "../../lib/theme";
 import { modelAllowed } from "../../lib/modelPolicyCore";
 import { currentModelPolicy } from "../../lib/modelPolicy";
 import higgsfieldLogo from "../../assets/higgsfield-logo.svg";
@@ -478,7 +480,7 @@ const setAndSync =
 // refMediaSrc·refMediaType·mediaFileName 은 순수 헬퍼라 sceneMedia.ts 로 분리(상단에서 import).
 
 // 단순 미디어 비교 아이템(레퍼런스 포함) — fallback=로드 실패 시 대체, full=크게 보기용 원본.
-type CompareMediaItem = { url: string; name: string; type: "image" | "video"; fallback?: string; full?: string };
+type CompareMediaItem = { url: string; name: string; type: "image" | "video"; fallback?: string; full?: string; thumb?: boolean };
 
 interface Props {
   scene: Scene;
@@ -530,7 +532,7 @@ interface Props {
   // 다중 결과 팝업의 액션바(라이브러리와 동일) — 선택 변형들에 대해 위임.
   projects?: Project[];
   onVariantShare?: (sel: Generation[]) => void;
-  onVariantDownload?: (sel: Generation[]) => void;
+  onVariantDownload?: (sel: Generation[], mode?: DownloadMode) => void;
   onVariantCompare?: (sel: Generation[]) => void;
   // 레퍼런스 등 비생성 미디어가 섞인 선택 → 상단 선택바가 '미디어 비교'를 띄우게 App 에 보고(없으면 null).
   onSelectionCompare?: (media: CompareMediaItem[] | null) => void;
@@ -631,6 +633,7 @@ interface Props {
   ) => Promise<boolean>;
   onOpenComments?: (g: Generation) => void; // C → 공유 코멘트 스레드 패널 열기(생성탭 카드와 동일)
   onOpenFolder?: (g: Generation) => void; // 폴더 이름표가 붙은 생성 카드의 우클릭 → 그 폴더의 '폴더 보기' 창(App)
+  onItemMenu?: (g: Generation, x: number, y: number, sceneId?: string, cardId?: string, group?: Generation[]) => void; // 이름표 없는 생성 카드(더 들어갈 곳 없음)·'생성 결과' 창 카드의 우클릭 → 메뉴(App, Jay 12-14)
   // ── '생성 결과' 창(라이브러리와 같은 격자·툴바, Jay 2026-10-07) ──
   libraryView?: { scale: number; layout: "grid" | "list"; groupByDate: boolean; masonry?: boolean }; // 카드 크기·레이아웃·날짜 구분·Layout(라이브러리와 공유하는 보기 설정)
   renderVariantToolbar?: (count: number) => ReactNode; // 창의 툴바 — 라이브러리 툴바를 이 창의 건수로
@@ -726,6 +729,7 @@ export function SceneBoard({
   onWorkspaceCommand,
   onOpenComments,
   onOpenFolder,
+  onItemMenu,
   libraryView,
   renderVariantToolbar,
   onVariantGradeStep,
@@ -789,7 +793,8 @@ export function SceneBoard({
   useSyncExternalStore(subscribeRecentDone, getRecentDoneVersion, getRecentDoneVersion);
   // 드래그 중인 카드 id — 컬링(keepIds)이 이동 중 카드를 마진 밖으로 나가도 언마운트하지 않게 유지한다.
   const [draggingIds, setDraggingIds] = useState<readonly string[]>([]);
-  const [resultDragHint, setResultDragHint] = useState<{ ids: string[]; active: boolean; count: number }>({ ids: [], active: false, count: 0 });
+  // 끄는 동안 판 테두리·'원본 복사' 알약은 띄우지 않는다(Jay 12-15 A) — 꺼낸 카드 흐리게만
+  const [resultDragHint, setResultDragHint] = useState<{ ids: string[]; active: boolean }>({ ids: [], active: false });
   const gpuResultExportIds = useMemo(() => new Set(resultDragHint.active ? resultDragHint.ids : []), [resultDragHint]);
   const [nativeResultAvailable, setNativeResultAvailable] = useState(nativeDragBrowserSupported);
   const resultDragRef = useRef<{ key: string; drag: ReturnType<typeof prepareNativeGenerationDrag> } | null>(null);
@@ -801,7 +806,7 @@ export function SceneBoard({
     return () => { alive = false; };
   }, []);
   useEffect(() => {
-    setResultDragHint({ ids: [], active: false, count: 0 });
+    setResultDragHint({ ids: [], active: false });
     return () => { resultDragRef.current?.drag.cancel(); resultDragRef.current = null; };
   }, [scene.id]);
   useEffect(() => {
@@ -917,8 +922,10 @@ export function SceneBoard({
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
   const [comfyInside, setComfyInside] = useState<{ sceneId: string; cardId: string } | null>(null);
   const gpuFlag = useGpuBoard();
-  const [unifiedFlag] = useState(unifiedBoardEnabled);
+  // 설정 'GPU 모드' ON 은 하나의 판 표식도 켠다 — 열린 캔버스가 바로 따른다. 끄기는 gpuFlag 만 내려 하나의 판 끄기 길을 탄다(Jay 12-14).
+  const unifiedFlag = useUnifiedBoardFlag();
   const unifiedEnabled = gpuFlag && unifiedFlag;
+  const [gpuPrep] = useState(createGpuPrepStore); // GPU 준비 알약 숫자 — 판 수명 동안 하나
   const metadataRevision = useSyncExternalStore(subscribeComfyMetadata, comfyMetadataRevision);
   const displayRevision = useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
   const metadataScope = comfyMetadataScope();
@@ -1403,7 +1410,7 @@ export function SceneBoard({
     pageJumpRef,
     pageJumpValid: (jump) => pageJumpOkRef.current(jump),
   });
-  // ── GPU 보기 모드(docs/status/캔버스_GPU판설계_2026-11-11.md) — 설정 ▸ 화면 '캔버스 보기 모드' ON 일 때만(바꾸면 바로 따른다). 꺼져 있으면 아래 훅은
+  // ── GPU 보기 모드(docs/status/캔버스_GPU판설계_2026-11-11.md) — 설정 ▸ 화면 'GPU 모드' ON 일 때만(바꾸면 바로 따른다). 꺼져 있으면 아래 훅은
   //  이벤트를 보내지 않아 상태가 그대로이고(phase dom), 그릴 모델도 만들지 않는다. 씬은 카드가 속한 씬(cardsSceneId) — 바꾸는 틈에 옛 씬의
   //  카드로 새 씬을 미지원으로 막지 않게.
   unifiedCameraRef.current = unifiedEnabled;
@@ -1887,6 +1894,11 @@ export function SceneBoard({
   const onNodeFolder = useCallback((g: Generation, button: number) => {
     if (!contextMenuCovered(button)) onOpenFolderRef.current?.(g);
   }, []);
+  const onItemMenuRef = useRef(onItemMenu);
+  onItemMenuRef.current = onItemMenu;
+  const onNodeItemMenu = useCallback((g: Generation, x: number, y: number, button: number, cardId: string) => {
+    if (!contextMenuCovered(button)) onItemMenuRef.current?.(g, x, y, cardsSceneIdRef.current, cardId);
+  }, []);
   // 미리보기 핸들러 — 카드별로 '안정 참조'를 캐시한다(같은 card.id → 같은 함수). HistoryBoardNode memo 를
   //  안 깨서 드래그·선택 중 전 노드 재렌더를 막고, 동시에 '렌더된 그 카드'(card.id)로 정확히 조회한다
   //  → 같은 gen 이 여러 카드에 있어도(중복 gid) 인라인 때처럼 정확한 카드의 변형 묶음을 방향키로 넘긴다.
@@ -1915,12 +1927,12 @@ export function SceneBoard({
                 genId: id,
                 thumb: thumbOf(gen), // 노드가 띄우는 것과 같은 URL(HistoryBoardNode)
                 // '마지막으로 본' 표시를 남길 묶음 — card_id 는 씬 간 유일하지 않아 씬과 짝으로 보낸다.
-                sceneId: sceneIdRef.current,
+                sceneId: cardsSceneIdRef.current,
                 cardId,
               });
           }
         }
-        const ctx = { sceneId: sceneIdRef.current, cardId };
+        const ctx = { sceneId: cardsSceneIdRef.current, cardId, viewOnlyCard: !!card && card.kind !== "generation" };
         if (items.length > 1) {
           const index = Math.max(0, items.findIndex((it) => it.genId === target.genId));
           op({ ...target, ...ctx, items, index });
@@ -3586,12 +3598,10 @@ export function SceneBoard({
         let drag = resultDragRef.current?.key === key && !resultDragRef.current.drag.cancelled ? resultDragRef.current.drag : null;
         if (!drag) {
           resultDragRef.current?.drag.cancel();
-          drag = prepareNativeGenerationDrag([], count => {
-            setResultDragHint(previous => ({ ...previous, count }));
-          }, { generationAssets, assets, urls, orderedItems });
+          drag = prepareNativeGenerationDrag([], undefined, { generationAssets, assets, urls, orderedItems });
           resultDragRef.current = { key, drag };
         }
-        setResultDragHint({ ids: eligible, active: false, count: drag.files ?? generationAssets.length + assets.length + urls.length });
+        setResultDragHint({ ids: eligible, active: false });
         return drag;
       },
       hint: (ids, active) => setResultDragHint(previous => ({ ...previous, ids: ids.length ? previous.ids : [], active })),
@@ -3944,7 +3954,9 @@ export function SceneBoard({
         const g = c.genId ? generationForCard(c, ownEntry(genData, c.genId)) : undefined;
         const a = g?.assets?.[0];
         if (!g || !a) return null; // 아직 결과 없는 생성카드 → 비교 불가
-        media.push({ url: a.file_path, name: g.prompt?.slice(0, 40) || "생성", type: a.type === "video" ? "video" : "image", full: a.file_path });
+        // 이미지는 같은 크기 썸네일을 대체로 둔다 — 레퍼런스가 썸네일이면 바뀐 픽셀을 썸네일끼리 잰다(재확인 지적 5)
+        media.push({ url: a.file_path, name: g.prompt?.slice(0, 40) || "생성", type: a.type === "video" ? "video" : "image", full: a.file_path,
+          fallback: a.type === "video" ? undefined : displayThumb(a.file_path, 1024) ?? undefined });
       } else if (c.kind === "reference") {
         hasRef = true;
         const r = c.refs?.[0];
@@ -3963,7 +3975,8 @@ export function SceneBoard({
           const url = displayThumb(r.file_path, 1024) ?? thumb ?? refMediaSrc(r);
           if (!url) return null;
           // 크게 보기(zoom)는 원본(refMediaSrc=assetFileUrl, 고해상도). 없으면 표시 URL.
-          media.push({ url, name: r.name || "레퍼런스", type: "image", fallback: thumb, full: refMediaSrc(r) ?? url });
+          const full = refMediaSrc(r);
+          media.push({ url, name: r.name || "레퍼런스", type: "image", fallback: thumb, full: full ?? url, thumb: url !== full });
         }
       } else {
         return null; // 모델·리스트·컨피 등은 비교 대상 아님
@@ -5008,7 +5021,8 @@ export function SceneBoard({
         const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
         const g = generationForCard(gc, gid ? ownEntry(genData, gid) : undefined);
         const a = g?.assets?.[0];
-        if (g && a) items.push({ url: a.file_path, type: a.type, name: g.prompt?.slice(0, 50) || "결과", genId: g.id, thumb: thumbOf(g) });
+        if (g && a) items.push({ url: a.file_path, type: a.type, name: g.prompt?.slice(0, 50) || "결과", genId: g.id, thumb: thumbOf(g),
+          ...(gc?.kind === "generation" ? { sceneId: cardsSceneId, cardId: gc.id } : {}) });
       };
       if (li.kind === "generation") for (const id of li.generationCardIds) pushGen(cardById(id));
       else if (li.kind === "reference")
@@ -5023,14 +5037,14 @@ export function SceneBoard({
             if (url) items.push({ url, type: refMediaType(r), name: r.name || "레퍼런스" });
           }
         }
-      if (items.length) onPreview?.({ ...items[0], items, index: 0 });
+      if (items.length) onPreview?.({ ...items[0], sceneId: undefined, cardId: undefined, items, index: 0 });
       return;
     }
     if (card.kind === "generation" && card.genId) {
       const g = generationForCard(card, ownEntry(genData, card.genId));
       const a = g?.assets?.[0];
       if (!g || String(g.status) !== "done") return;
-      if (what === "info") onInfo?.({ kind: "generation", gen: g, x: clientX, y: clientY });
+      if (what === "info") onInfo?.({ kind: "generation", gen: g, x: clientX, y: clientY, sceneId: cardsSceneId, cardId: card.id });
       else if (a) getNodePreview(card.id)({ url: a.file_path, type: a.type, name: g.prompt.slice(0, 50), genId: g.id });
     } else if (card.kind === "reference" && what === "preview") {
       const r = card.refs?.[0];
@@ -5667,6 +5681,7 @@ export function SceneBoard({
                   flushPending={cardFns.flushPending} onResizeDown={onResizeDown} onHeight={onMemoHeight} />
               ) : (
                 <GenerationCard
+                  sceneId={cardsSceneId}
                   card={inner}
                   sel={sel}
                   g={g}
@@ -5704,6 +5719,7 @@ export function SceneBoard({
                     onTag: onSetTags ? onNodeTag : undefined,
                     onOpenComments,
                     onOpenFolder: onOpenFolder ? onNodeFolder : undefined,
+                    onItemMenu: onItemMenu ? onNodeItemMenu : undefined,
                   }}
                   actions={{
                     setCardMenu,
@@ -5746,7 +5762,6 @@ export function SceneBoard({
       data-gpu={gpuActive ? gpu.mode.phase : undefined}
       data-unified-board={unifiedView ? "" : undefined}
       data-unified-enabled={unifiedEnabled ? "" : undefined}
-      data-result-drag={resultDragHint.ids.length && resultDragHint.count > 0 ? "" : undefined}
       // 필터 스포트라이트 — 바탕을 어둡게 하고 떠오른 카드의 테두리·빛 색(--spot)을 준다(scene.css)
       data-spot={spot ? "" : undefined}
       style={spot ? ({ "--spot": spot.color ?? "var(--accent)" } as CSSProperties) : undefined}
@@ -5881,9 +5896,6 @@ export function SceneBoard({
       {nativeDragTraceEnabled() && <NativeDropCommitProbe owner={canvasSession.target} cards={cards} />}
       <div className="scene-grid" ref={gridRef} />
       <QuickmarkToast notice={quickmarkNotice} />
-      {!!resultDragHint.ids.length && !!resultDragHint.count && !resultDragHint.active && <div className="scene-result-drag-hint" role="status">
-        {t("밖으로 끌어 놓으면 어셋·탐색기로 · 원본 복사 {n}장").replace("{n}", String(resultDragHint.count))}
-      </div>}
       <MemoPlacementPreview key={scene.id} enabled={railTool === "memo" && showObjectToolbar && !insideCard && !nodePicker} color={memoColor} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource} />
       <PagePlacementPreview enabled={railTool === "page" && showObjectToolbar && !insideCard && !nodePicker} boardRef={scrollRef} cameraSource={cameraSource} />
       <TablePlacementPreview ghost={railTool === "table" ? tableGhost : null} boardRef={scrollRef} cameraSource={cameraSource} />
@@ -5922,6 +5934,7 @@ export function SceneBoard({
             } : undefined}
             unified={unifiedEnabled}
             onAtlasFrame={unifiedEnabled ? unified.onAtlasFrame : undefined}
+            onPrepareProgress={unifiedEnabled ? gpuPrep.set : undefined}
             cameraSource={cameraSource}
             contentOffset={unifiedEnabled ? contentOffset : undefined}
             boardRef={scrollRef}
@@ -6253,6 +6266,7 @@ export function SceneBoard({
                   missingIds={missingIds} cardWidth={widthOf(card)} workspaceId={refWorkspaceId} getNodePreview={getNodePreview} />
               ) : card.kind === "generation" ? (
                 <GenerationCard
+                  sceneId={cardsSceneId}
                   mode="read"
                   card={card}
                   g={g}
@@ -6361,6 +6375,8 @@ export function SceneBoard({
           updateRef={mmUpdateRef}
           onNavigate={navigateTo}
           zoom={guardedZoom}
+          prepSlot={unifiedEnabled && (gpu.mode.phase === "preparing" || gpu.mode.phase === "probing")
+            ? <GpuPrepPill store={gpuPrep} token={gpu.mode.token} probing={gpu.mode.phase === "probing"} /> : null}
         />
       )}
       {/* 필터 칩 — 판 왼쪽 아래(Jay 2026-12-03 시안 A): 켠 필터 이름 + 맞는 카드 수 · 회색 점(비활성 숨김)은 숨긴 수 */}
@@ -6711,7 +6727,7 @@ export function SceneBoard({
           total={variantView.total}
           generations={variantView.shown}
           dimIds={variantView.dimIds}
-          sceneId={scene.id}
+          sceneId={cardsSceneId}
           viewedGenId={genViews.card[cardMenu] || null}
           disabledIds={disabledIds}
           projects={projects || []}
@@ -6738,6 +6754,7 @@ export function SceneBoard({
             onOpenComments,
             onRegenerate,
             onPreview,
+            onItemMenu,
             onSetTags: onSetTags ? applyCardTags : undefined,
             onSetAutoTags: onSetAutoTags ? applyCardAutoTags : undefined,
             onWorkspaceCommand: variantWorkspace,

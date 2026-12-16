@@ -26,6 +26,7 @@ from typing import Any
 
 
 MEDIA_POOL_ROOT = "MV Hub"
+ASSET_MEDIA_POOL_ROOT = "MV Hub 어셋"
 MVHUB_METADATA_KEY = "MV Hub"
 MVHUB_METADATA_VERSION = 1
 _SCRIPTING_RELATIVE_DIR = Path(
@@ -419,7 +420,9 @@ def _assert_expected_project(manifest: dict[str, Any], project: Any) -> None:
     name_fallback_mismatch = bool(
         expected_name and (not expected_id or not current_id) and expected_name != current_name
     )
-    if id_mismatch or name_fallback_mismatch:
+    # ID만 고정한 어셋 전송은 현재 ID를 못 읽으면 이름으로도 확인할 수 없다.
+    unverified_asset = not current_id and not expected_name and _media_pool_root(manifest) == ASSET_MEDIA_POOL_ROOT
+    if id_mismatch or name_fallback_mismatch or unverified_asset:
         expected_label = expected_name or expected_id
         current_label = current_name or current_id or "확인 불가"
         raise ResolveBridgeError(
@@ -505,6 +508,10 @@ def _folder_identity(value: str) -> str:
     return unicodedata.normalize("NFC", value).casefold()
 
 
+def _media_pool_root(manifest: dict[str, Any]) -> str:
+    return ASSET_MEDIA_POOL_ROOT if manifest.get("format") == "mvhub.resolve-asset-transfer" else MEDIA_POOL_ROOT
+
+
 def _project_labels(manifest: dict[str, Any]) -> list[str]:
     current = _folder_name(str(manifest.get("project_name") or ""), str(manifest.get("project_id") or "프로젝트"))
     labels = {_folder_identity(current): current}
@@ -533,7 +540,8 @@ def _select_project_bin(root: Any, manifest: dict[str, Any]) -> tuple[Any, str, 
             "프로젝트 빈이 여러 개라 대상 빈을 정할 수 없습니다: " + ", ".join(names)
             + ". 이번 전송의 Resolve 빈과 클립은 변경하지 않았습니다.", code="project_bin_ambiguous")
 
-    hubs = [row for row in children(root) if row[2] == _folder_identity(MEDIA_POOL_ROOT)]
+    hub_name = _media_pool_root(manifest)
+    hubs = [row for row in children(root) if row[2] == _folder_identity(hub_name)]
     if len(hubs) > 1:
         ambiguous([row[1] for row in hubs])
     if not hubs:
@@ -548,8 +556,8 @@ def _select_project_bin(root: Any, manifest: dict[str, Any]) -> tuple[Any, str, 
     current = found.get(_folder_identity(labels[0]))
     if current:
         old = [name for identity, (_folder, name) in found.items() if identity != _folder_identity(labels[0])]
-        warnings = ([f"현재 이름 빈 {MEDIA_POOL_ROOT}/{current[1]}를 사용했습니다. 이전 이름 빈 "
-                     + ", ".join(f"{MEDIA_POOL_ROOT}/{name}" for name in old)
+        warnings = ([f"현재 이름 빈 {hub_name}/{current[1]}를 사용했습니다. 이전 이름 빈 "
+                     + ", ".join(f"{hub_name}/{name}" for name in old)
                      + "도 남아 있습니다. 기존 빈은 자동으로 합치지 않았습니다."] if old else [])
         return *current, warnings
     if len(found) > 1:
@@ -806,7 +814,7 @@ def _import_groups(sources: list[str]) -> list[list[str]]:
     return groups
 
 
-def _import_media_items(media_pool: Any, sources: list[str]) -> list[Any]:
+def _import_media_items(media_pool: Any, sources: list[str], guard: Any = None) -> list[Any]:
     """원본을 Media Pool 로 가져온다. 한 묶음이 실패해도 나머지는 계속 넣는다.
 
     한 건의 예외로 루프를 끊으면 뒤 항목이 호출조차 안 된 채 전부 실패로 집계된다
@@ -818,8 +826,12 @@ def _import_media_items(media_pool: Any, sources: list[str]) -> list[Any]:
     imported: list[Any] = []
     last_error: BaseException | None = None
     for group in _import_groups(sources):
+        if guard:
+            guard()
         try:
             clips = media_pool.ImportMedia(list(group))
+        except _ProjectChanged:
+            raise
         except Exception as exc:  # noqa: BLE001 - 묶음별 실패를 격리한다
             last_error = exc
             continue
@@ -836,6 +848,7 @@ def _import_media_batch(
     entries: list[tuple[dict[str, Any], Path, str]],
     result: dict[str, Any],
     project_id: str = "",
+    guard: Any = None,
 ) -> bool:
     """한 Bin의 원본을 묶어 가져오고, 빠진 항목만 한 번 더 시도한다."""
     remaining = list(entries)
@@ -847,11 +860,13 @@ def _import_media_batch(
         returned_paths: set[str] = set()
         returned_by_path: dict[str, Any] = {}
         returned_all = False
+        if guard:
+            guard()  # 재시도에서 폴더를 다시 선택하기 전에도 확인한다.
         try:
             if not media_pool.SetCurrentFolder(target):
                 raise ResolveBridgeError("Resolve Media Pool 대상 폴더를 선택할 수 없습니다")
             imported = _import_media_items(
-                media_pool, [str(source) for _item, source, _path in remaining]
+                media_pool, [str(source) for _item, source, _path in remaining], guard
             )
             if not imported:
                 last_error = "Resolve가 원본 파일을 가져오지 못했습니다"
@@ -869,6 +884,8 @@ def _import_media_batch(
                 # 일부 Resolve 버전/파일 형식은 반환 객체의 File Path 속성이 즉시 비어
                 # 있어도 요청 수와 같은 객체를 돌려준다. 이 경우 기존 API 성공 계약을 믿는다.
                 returned_all = len(imported) == len(remaining) and not returned_paths
+        except _ProjectChanged:
+            raise
         except Exception as exc:  # noqa: BLE001 - 부분 성공 여부를 실제 Bin 경로로 다시 확인한다.
             last_error = str(exc)
 
@@ -994,7 +1011,7 @@ def _clip_identity(clip: Any) -> str:
 
 
 def _create_tree(
-    media_pool: Any, root: Any, paths: set[tuple[str, ...]], guard: Any
+    media_pool: Any, root: Any, paths: set[tuple[str, ...]], guard: Any, *, guard_after_lookup: bool = False
 ) -> dict[tuple[str, ...], Any]:
     """paths 의 Bin 을 (없으면) 만든다. guard() 는 Bin 하나마다 — 긴 조회 뒤의 첫 쓰기 앞과 만드는 사이사이에서 프로젝트를 다시 본다."""
     nodes: dict[tuple[str, ...], Any] = {(): root}
@@ -1007,8 +1024,11 @@ def _create_tree(
         all_nodes, key=lambda value: (len(value), _folder_path_sort_key(value))
     ):
         parent = nodes[parts[:-1]]
-        guard()
-        nodes[parts] = _subfolder(parent, _folder_name(parts[-1], "미분류"), media_pool)
+        if not guard_after_lookup:
+            guard()
+        nodes[parts] = _subfolder(
+            parent, _folder_name(parts[-1], "미분류"), media_pool, guard if guard_after_lookup else None
+        )
     return nodes
 
 
@@ -1046,6 +1066,8 @@ def _export_rebuild_backup(
     if not project_manager.SaveProject():
         raise ResolveBridgeError("Resolve 구조 변경 전 프로젝트를 저장하지 못했습니다")
     export_project = getattr(project_manager, "ExportProject", None)
+    if _media_pool_root(manifest) == ASSET_MEDIA_POOL_ROOT:
+        guard()
     if not callable(export_project) or not export_project(
         project_name, str(backup_path), False
     ):
@@ -1283,7 +1305,7 @@ def _recovery_record_names(manifest: dict[str, Any]) -> set[str]:
 def _settle_project_recovery(manifest, root, project_id, actual_paths=(), *, names=None):
     if names is None:
         names = _recovery_record_names(manifest)
-    identities = {_path_identity((MEDIA_POOL_ROOT, label)) for label in _project_labels(manifest)}
+    identities = {_path_identity((_media_pool_root(manifest), label)) for label in _project_labels(manifest)}
     identities.update(_path_identity(tuple(path[:2])) for path in actual_paths if len(path) >= 2)
     for identity in sorted(identities):
         _settle_recovery_record(manifest, root, project_id, identity, names=names)
@@ -1636,6 +1658,7 @@ def _reconcile_folder_tree_visible(
     guard() = 지금 열린 프로젝트가 시작한 그 프로젝트가 아니면 예외(_assert_still_current) — 저장 직전과, Bin 만들기·클립
     옮기기·Bin 지우기 **하나마다** 부른다(Codex 재검토 2026-10-13: 묶음 경계만 보면 그 사이의 여러 쓰기가 바뀐 프로젝트로 간다).
     다시 짓는 도중에 바뀌면 되돌리지도 저장하지도 않고, 남은 임시 Bin·백업을 담은 _ProjectChanged 로 끝낸다."""
+    is_asset = _media_pool_root(manifest) == ASSET_MEDIA_POOL_ROOT
     actual_nodes, actual_children = _scan_actual_tree(managed_root)
     requested_paths = set(desired_paths)
     # 과거 목록 파일은 읽지 않는다. Resolve에 이미 있는 Bin은 보존하고,
@@ -1664,7 +1687,7 @@ def _reconcile_folder_tree_visible(
             if _path_identity(tuple(_folder_name(part, "미분류") for part in path if part)) not in actual_nodes
         }
         if missing:
-            _create_tree(media_pool, managed_root, missing, guard)
+            _create_tree(media_pool, managed_root, missing, guard, guard_after_lookup=is_asset)
         return len(desired_nodes) > before_count, ""
 
     move_clips = getattr(media_pool, "MoveClips", None)
@@ -1681,7 +1704,7 @@ def _reconcile_folder_tree_visible(
     _journal("rebuild_backup_complete", drp_path=backup_path)
     guard()  # 백업을 내보내는 동안(프로젝트가 크면 길다) 바뀌었으면 옮기기를 시작하지 않는다
     if fast:
-        managed_identity = _path_identity((MEDIA_POOL_ROOT, project_label))
+        managed_identity = _path_identity((_media_pool_root(manifest), project_label))
         recovery_folder = _recovery_folder(manifest)
         if recovery_folder is None:  # 백업이 manifest_root 를 요구하므로 여기 오지 않는다
             raise ResolveBridgeError("Resolve 정렬 복구 기록 자리가 없습니다")
@@ -1716,7 +1739,7 @@ def _reconcile_folder_tree_visible(
                 if _path_identity(tuple(_folder_name(part, "미분류") for part in path if part)) not in nodes
             }
             if missing:  # 더 깊은 층의 없는 경로 — 새 Bin 아래라 끝에 붙어 순서가 맞다
-                _create_tree(media_pool, managed_root, missing, guard)
+                _create_tree(media_pool, managed_root, missing, guard, guard_after_lookup=is_asset)
             _nodes, final_children = _scan_actual_tree(managed_root)
             for parent_id, desired_rows in desired_children.items():
                 if [row[0] for row in final_children.get(parent_id, [])] != [row[0] for row in desired_rows]:
@@ -1733,6 +1756,8 @@ def _reconcile_folder_tree_visible(
             snapshots[desired_path] = (clips, Counter(map(_clip_identity, clips)))
 
     staging_name = f"__MVHUB_REBUILD_{uuid.uuid4().hex}__"
+    if is_asset:
+        guard()
     staging = media_pool.AddSubFolder(root, staging_name)
     if not staging or _folder_identity(str(staging.GetName() or "")) != _folder_identity(
         staging_name
@@ -1746,7 +1771,7 @@ def _reconcile_folder_tree_visible(
     staged_nodes: dict[tuple[str, ...], Any] = {(): staging}
     try:
         _journal("rebuild_to_staging", staging_bin=staging_name)
-        staged_nodes = _create_tree(media_pool, staging, set(snapshots), guard)
+        staged_nodes = _create_tree(media_pool, staging, set(snapshots), guard, guard_after_lookup=is_asset)
         for path, (clips, _identities) in snapshots.items():
             if clips:
                 guard()
@@ -1758,7 +1783,7 @@ def _reconcile_folder_tree_visible(
 
         _journal("rebuild_to_final", staging_bin=staging_name)
         _delete_empty_children(media_pool, managed_root, guard)
-        final_nodes = _create_tree(media_pool, managed_root, desired_paths, guard)
+        final_nodes = _create_tree(media_pool, managed_root, desired_paths, guard, guard_after_lookup=is_asset)
         for path, (_clips, expected) in snapshots.items():
             staged_clips = list(staged_nodes[path].GetClipList() or [])
             if staged_clips:
@@ -1798,7 +1823,7 @@ def _reconcile_folder_tree_visible(
                     if path and (clips := list(folder.GetClipList() or [])):
                         remaining[path] = clips
             if remaining:
-                recovery_nodes = _create_tree(media_pool, managed_root, set(remaining), guard)
+                recovery_nodes = _create_tree(media_pool, managed_root, set(remaining), guard, guard_after_lookup=is_asset)
                 for path, clips in remaining.items():
                     guard()
                     if clips and not move_clips(clips, recovery_nodes[path]):
@@ -1895,13 +1920,16 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
     previous_folder_path = (
         _folder_path_from_root(root, previous_folder) if previous_folder else None
     )
+    hub_name = _media_pool_root(manifest)
+    asset_guard = guard if hub_name == ASSET_MEDIA_POOL_ROOT else None
     managed_root, project_label, warnings = _select_project_bin(root, manifest)
+    managed_path = (hub_name, project_label)
     # 사전 보류는 finally의 SetCurrentFolder도 실행하지 않는다.
-    _settle_project_recovery(manifest, root, _current_id, [(MEDIA_POOL_ROOT, project_label)])
+    _settle_project_recovery(manifest, root, _current_id, [managed_path])
     result: dict[str, Any] = {
         "status": "pending",
         "project_name": str(project.GetName() or ""),
-        "target_root": f"{MEDIA_POOL_ROOT}/{project_label}",
+        "target_root": "/".join(managed_path),
         "total": 0,
         "imported": 0,
         "skipped": 0,
@@ -1920,9 +1948,9 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
         # 생길 수 있으므로, 이후 사망분은 자동 재실행이 아니라 복구 절차 대상이다.
         _journal("mutation_started", side_effects_started=True)
         if managed_root is None:
-            managed_root = _destination_folder(media_pool, root, [MEDIA_POOL_ROOT, project_label])
+            managed_root = _destination_folder(media_pool, root, list(managed_path), asset_guard)
         result["project_bin_id"] = _uid(managed_root)
-        result["target_root"] = "/".join(_folder_path_from_root(root, managed_root) or (MEDIA_POOL_ROOT, project_label))
+        result["target_root"] = "/".join(_folder_path_from_root(root, managed_root) or managed_path)
         source_items = [
             source_item
             for source_item in manifest.get("items") or []
@@ -1977,8 +2005,10 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
             guard()  # 아래 try 는 그 경로의 항목만 실패시키고 이어 간다 — 프로젝트 확인은 그 밖에서(Bin 을 만드는 일이다)
             try:
                 prepared_targets[parts_key] = _destination_folder(
-                    media_pool, managed_root, list(parts_key)
+                    media_pool, managed_root, list(parts_key), asset_guard
                 )
+            except _ProjectChanged:
+                raise
             except Exception as exc:  # noqa: BLE001 - 해당 경로 항목만 실패 처리한다.
                 folder_errors[parts_key] = str(exc)
 
@@ -2019,11 +2049,11 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
                     # 준비 검사와 실제 가져오기 사이에 파일 상태가 바뀐 경우에도
                     # 이전 동작처럼 해당 항목을 가져올 수 있게 한다.
                     prepared_targets[parts_key] = _destination_folder(
-                        media_pool, managed_root, parts
+                        media_pool, managed_root, parts, asset_guard
                     )
                 target = prepared_targets[parts_key]
                 item["media_pool_path"] = "/".join(
-                    [MEDIA_POOL_ROOT, project_label, *parts]
+                    [*managed_path, *parts]
                 )
                 normalized = _normal_path(str(source))
                 if parts_key not in existing_clips_by_folder:
@@ -2045,6 +2075,8 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
                     continue
                 queued.add(normalized)
                 import_batches.setdefault(parts_key, []).append((item, source, normalized))
+            except _ProjectChanged:
+                raise
             except Exception as exc:  # noqa: BLE001 - 항목별 실패를 격리한다.
                 item["status"] = "error"
                 item["error"] = str(exc)
@@ -2076,6 +2108,7 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
                     batch,
                     result,
                     str(manifest.get("project_id") or ""),
+                    asset_guard,
                 ) or metadata_changed
                 _journal(
                     "import_batch_verified",
@@ -2131,6 +2164,10 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
                 result.setdefault("warnings", []).append(
                     "Resolve 프로젝트 저장 확인 실패(선택 연결 메타데이터)"
                 )
+    except _ProjectChanged:
+        if asset_guard:
+            previous_folder = None  # 다른 프로젝트에 이전 빈을 복원하지 않는다.
+        raise
     finally:
         if previous_folder:
             try:
@@ -2140,7 +2177,11 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
                     if previous_folder_path is not None
                     else None
                 )
+                if asset_guard:
+                    asset_guard()
                 media_pool.SetCurrentFolder(restored or previous_folder)
+            except _ProjectChanged:
+                raise
             except Exception:  # noqa: BLE001 - 복원 실패가 원래 결과를 덮지 않게 한다.
                 pass
     return result

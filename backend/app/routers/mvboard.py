@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
 
 from ..mcp_models import StrictModel
-from ..services import mvboard_install, mvboard_connection
+from ..services import mvboard_install, mvboard_connection, mvboard_watch
 from ..services.async_tools import to_thread_non_abandon
 from ..services.request_guards import require_loopback_browser_request
 from .board_original import router as original_router
@@ -46,9 +46,10 @@ async def call(function, *args, mutate=False, cancelled=None):
 
 
 @router.get("/status")
-async def status(request: Request, scope: Literal["local", "source", "full"] = "full"):
+async def status(request: Request, scope: Literal["local", "source", "full"] = "full", indicator: bool = False):
     identity = await asyncio.to_thread(mvboard_connection.identity, getattr(request.state, "account", None))
-    return {**await call(mvboard_install.status, scope), **identity}
+    read = partial(mvboard_install.status, indicator=True) if indicator and scope == "local" else mvboard_install.status
+    return {**await call(read, scope), **identity}
 
 
 @router.post("/install")
@@ -69,4 +70,6 @@ async def launch(body: LaunchIn, request: Request):
     port = server[1] if server and server[1] else request.url.port or 80
     operation = partial(mvboard_install.launch, hub_url=f"http://127.0.0.1:{port}",
                         account=getattr(request.state, "account", None))
-    return await call(operation, mutate=True)
+    result = await call(operation, mutate=True)
+    mvboard_watch.watch.launched()
+    return result

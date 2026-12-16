@@ -110,6 +110,7 @@ def read_child_events(events, request_id=None):
     helper = object.__new__(native._Helper)
     helper.process = SimpleNamespace(stdout=io.StringIO(''.join(json.dumps(frame)+'\n' for frame in frames)))
     helper.closed, helper.ready = threading.Event(), threading.Event()
+    helper.wake = threading.Event()
     helper.messages = queue.Queue()
     helper._own_thread_handle = lambda:None
     helper._read()
@@ -1579,3 +1580,22 @@ def test_parent_receives_terminal_result_while_trace_sink_is_blocked(workers, mo
         operational_logging.stop_queued_logging(state)
     assert any('"stage":"child"' in record for record in records)
     assert any('stage=response ' in record for record in records)
+
+
+def test_supervisor_sleeps_until_ready_then_waits_for_pipe_or_poll(workers, monkeypatch):
+    waits = []
+    original = workers.manager.wake.wait
+    def observed(timeout):
+        waits.append(timeout)
+        return original(timeout)
+    monkeypatch.setattr(workers.manager.wake, "wait", observed)
+    monkeypatch.setattr(native, "READY_SECONDS", 2)
+    launch_ready(workers, "time.sleep(.08)\n" + _SUCCESS)
+    wait_until(lambda: 1.0 in waits)
+    assert waits[0] > 1 and waits[-1] == 1.0
+    count = len(waits)
+    time.sleep(.08)
+    assert len(waits) == count
+    workers.children[0].kill()
+    wait_until(lambda: len(workers.children) >= 2 and native.ready())
+    assert drag()

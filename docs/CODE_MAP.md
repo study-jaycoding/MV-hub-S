@@ -7,10 +7,14 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
+
+`backend/tests/test_remote_realtime_wake.py`는 원격 중계의 토큰 없는 대기·설정 변경 깨움·일시 오류 복구·정지와 재시작·유휴 300초의 설정 읽기 횟수를 확인한다.
+
+폴더 보관 대기 승낙: `backend/app/services/asset_destination.py`는 외부 놓기의 `held` 등록·줄 버전·문맥 검사와 승낙·목적지 변경·대기열 삭제를 맡고, `backend/app/routers/asset_sync.py`가 로컬 제어 API 3개를 제공한다. `LocalImportCards.tsx`는 저장된 전체 대기열의 선택·상태 알약·우클릭 메뉴를, `useAssetDropImport.ts`는 복원·관측한 완료의 1초 표시·제어 응답을, `AssetsSidebar.tsx`는 전용 끌기 표식의 재지정을 연결한다. 새 `backend/tests/test_asset_destination_controls.py`는 임대·계정/DB 문맥·합치기·501줄 복원·사본 보존을, `frontend/tests/localImportActions.test.tsx`는 카드 조작과 참조 끌기 유지·사이드바 우선 분기를 확인한다.
 
 MV Board 몸통 끌기: `services/windows_drag.py`는 상주 STA·가벼운 IDataObject·요청 번호·놓기 승인을 맡는다. `frontend/src/lib/mvhubDrop.ts`는 양방향 D 표시 검사·원래 파일 순서의 board_local 분리를, `tools/native_drag_resident_check.py`는 실제 제품 도우미 HWND 0의 화면 없는 왕복 선별 측정을 맡는다. [D4 Hub 구현 기록](status/MVBoard_D4_Hub몸통끌기_2026-12-14.md).
 
@@ -50,11 +54,15 @@ K4 주의: 카드 모습은 DOM과 GPU 두 곳이다. CSS·표시를 바꾸면 �
 
 MV Board 설치·팀 공개: `mvboard_update.py`는 ZIP·manifest 검증, 불변 버전 폴더, PC 설치 및 공개 포인터의 잠금·교체·되돌리기를 공유한다. `mvboard_install.py`는 기존 릴리스 원본 설정·사용자 설치 위치·Windows 바로가기/파일 연결·분리 실행을 담당하며 `routers/mvboard.py`는 작업 스레드와 loopback 브라우저 가드를 붙인다. `MvboardSettings.tsx`와 `lib/mvboard.ts`는 설정 상태·설치·업데이트·열기·PC 되돌리기를 연결하고 `TopBar.tsx`는 설치됐을 때만 Board 탭을 보인다. `mvboard_stage.py`와 `tools/server_console/ui.py`는 관리자 세션 재확인 뒤 검증된 후보의 팀 공개·공개 되돌리기를 수행한다. PC와 서버의 되돌리기는 별개다. 구현·시험 범위는 [MV Board 연동 기록](status/MVBoard_Hub_구현_2026-12-10.md)을 따른다.
 
+- `backend/app/services/mvboard_watch.py`는 로컬 구독자가 있을 때만 보이는 MV Board 창을 감시하고, `ws.py`가 구독 연결별 큐로 상태를 보낸다.
+- `backend/tests/test_mvboard_watch.py`는 여러 창·구독자, 조회 실패, 마지막 구독 해제와 실행 직후 감시를 확인한다.
+- `backend/tests/test_ws_mvboard_watch.py`는 로컬 브라우저 구독 범위와 연결·서버 종료 시 정리를 확인한다.
+
 MV Board 원본 받기: `services/mvboard_connection.py`는 메모리 열쇠 해시·Hub 실행 ID와 계정/연결/DB 문맥을 묶는다. `routers/board_original.py`의 `POST /api/board/original`은 loopback·전용 헤더 열쇠를 검사하고 `assets.py`의 기존 파일·권한·캐시 해석을 단일 항목으로 사용한다. `OriginalResponse`가 준비부터 마지막 바이트까지 기존 문맥 고정과 전송 감시를 유지한다. `test_board_original.py`는 인증 범위·항목 검사·바이트/머리·launch 교체·전송 중 변경을 격리 ASGI에서 확인한다. [D안 기록](status/MVBoard_Hub보드끌기_D안_2026-12-12.md)의 2단계 구현이며 기존 Windows 끌기 API는 유지한다.
 
 캔버스 결과 끌어내기: `useSceneCardMove.ts`는 판 밖 12px 전환 전에 기존 이동을 버리고, `SceneBoard.tsx`·`exportDrag.ts`는 현재 생성·Comfy 결과 준비와 Windows 끌기를 연결한다. `useSceneClipboardDrop.ts`는 같은 창의 결과 끌기를 판에서 받지 않는다. `routers/assets.py`의 `POST /api/assets/native-drag-generations`는 계정·DB·서버 연결과 공유 결과 권한을 다시 확인하고, `windows_drag.py`는 원본 파일과 생성물 형식 두 쌍을 작업자에게 전달한다. `useAssetDropImport.ts`는 대상 폴더를 기존 업로드에 넘기고 `sync_id`의 최종 이름을 알려 준다. `AssetFolderGrid.tsx`·`AssetsSidebar.tsx`·`FolderTree.tsx`·`FolderTreeView.tsx`·`AssetGraphView.tsx`가 폴더별 놓기를 받으며, 그래프는 확인된 경로의 카드를 놓은 자리에 고정한다. `test_native_generation_drag.py`·`canvasResultNativeDrag.test.tsx`·`assetFolderDrop.test.tsx` 및 기존 끌기·가져오기 시험이 이 경계를 확인한다.
 
-라이브러리 여러 장 끌기: `ThumbnailGrid.tsx`는 선택 전체를 화면 순서와 숨은 선택 순서로 싣는다. 어셋 받는 곳은 생성물 형식이 있으면 Files가 함께 와도 생성물을 먼저 받아 `assetsApi.ts`의 `POST /api/assets/import-generations`를 호출하고, `useAssetDropImport.ts`의 파일 가져오기와 같은 응답 처리로 연결한다. `routers/assets.py`는 결과 끌기의 권한·원본 해석을 재사용하고 원본을 imports 임시 사본으로 복사한 뒤 업로드와 같은 대상 해석·등록 함수를 쓴다. 합계 한도는 등록 전에 확인하고 같은 내용·대상은 재사용한다. `services/asset_sync.py`의 `wake()`는 등록 뒤 일꾼을 깨우고, 화면은 처음 10초 동안 0.5초 간격으로 확인한다. `LocalImportCards.tsx`는 5초 이상 걸리거나 재시도·등록 실패인 항목만 보여 준다. `test_asset_import_generations.py`·`libraryMultiDrag.test.tsx`·`assetGenerationDrop.test.tsx`가 원본 보존·업로드 공통 경로·깨움·놓기·대기 표시를 확인한다.
+라이브러리 여러 장 끌기: `ThumbnailGrid.tsx`는 선택 전체를 화면 순서와 숨은 선택 순서로 싣는다. 어셋 받는 곳은 생성물 형식이 있으면 Files가 함께 와도 생성물을 먼저 받아 `assetsApi.ts`의 `POST /api/assets/import-generations`를 호출하고, `useAssetDropImport.ts`의 파일 가져오기와 같은 응답 처리로 연결한다. `routers/assets.py`는 결과 끌기의 권한·원본 해석을 재사용하고 원본을 imports 임시 사본으로 복사한 뒤 업로드와 같은 대상 해석·등록 함수를 쓴다. 합계 한도는 등록 전에 확인하고 같은 내용·대상은 재사용한다. 외부 폴더 등록은 `held`이고 명시적 승낙 뒤 `services/asset_sync.py`의 `wake()`가 복사 일꾼을 깨운다. `LocalImportCards.tsx`는 대기열을 즉시 표시하며 화면은 처음 10초 동안 0.5초, 이후 2초 간격으로 확인한다. `test_asset_import_generations.py`·`libraryMultiDrag.test.tsx`·`assetGenerationDrop.test.tsx`가 원본 보존·업로드 공통 경로·깨움·놓기·대기 표시를 확인한다.
 
 라이브러리 Windows 끌기: `App.tsx`가 켠 `ThumbnailGrid.tsx`만 카드 누름에 캐시 확인을 하고, 준비된 묶음은 `dragstart`에서 Windows 끌기로 바꾼다. `exportDrag.ts`는 확인·실제 받기·실행 상태와 같은 묶음의 준비 재사용을 맡고, `peekDragOut.ts`의 끝 알림은 브라우저 dragend가 없는 경우에도 폴더 창을 복구한다. `routers/assets.py`의 캐시 확인은 받기·자물쇠·시작 시한을 거치지 않는다. 라이브러리 요청의 선택 ID와 집은 ID는 원본 파일의 유무·중복과 분리하며 실행 때 열람 권한을 다시 확인한다. 브라우저 대체 모양은 120px 회색 판·contain 그림·파란 장수 상자다. `libraryNativeDrag.test.tsx`·`libraryMultiDrag.test.tsx`·`test_native_generation_drag.py`가 클릭만 한 경우·재시도·종료 정리·배율·권한과 파일 목록 분리를 확인한다.
 
@@ -213,9 +221,13 @@ MV Agent 설치·연결: `backend/app/services/agent_chat_install.py`는 실행�
 |---|---|
 | 계정·서버 세대 | `frontend/src/app/operationContext.ts`: 비밀값을 DTO에 담지 않고 세대 변경을 감지하며 진행 중 제출·조회 적용을 차단 |
 | 생성 접수·목적지 반영 | `frontend/src/shared/contracts/generation.ts`(자료 계약), `frontend/src/features/generation/submit.ts`(접수 분류), feature의 `api.ts`(공개 입구). Spotlight·Scene·MCP는 입력·실행 순서를 소유 |
+| 수정 상태 저장 | `backend/app/services/edit_state.py` — 그리기·영상 참조 검사, 모델·옵션을 합친 로컬 저장 JSON |
+| 수정 상태 계약 | `frontend/src/shared/contracts/editState.ts` — 공통 그리기 타입, 제출·복원 형식과 업로드 전 수량·크기 검사 |
+| 수정 상태 저장 시험 | `backend/tests/test_edit_state.py` — 마이그레이션·롤백·예약·권한·비공개·휴지통 |
+| 수정 상태 복원 시험 | `frontend/tests/partialEditRestore.test.tsx` — 부모 위에 그림·프레임·참조·추출 복원, 재제출과 옛 허브 호환 |
 | 화면 간 조회 일치 | `frontend/src/features/library/readModel.ts`(필드 순서·늦은 응답), `frontend/src/features/library/readModels.ts`(계정/출처별 인스턴스), `frontend/src/features/library/changes.ts`(순수 변경 신호). 외부에서는 feature의 `api.ts` 사용 |
 | 캔버스 명령·세션 | `frontend/src/features/canvas/session.ts`(영속 대상/명령), `frontend/src/features/canvas/useCanvasSession.ts`(열린 문서·수신/flush/dispose), `frontend/src/features/canvas/edits.ts`(사용자·파생 명령 변환), `frontend/src/features/canvas/gestures.ts`(대상 세대에 묶인 이동·크기/취소·Undo), `frontend/src/features/canvas/comfyCommands.ts`(실행·저장·복구 결과의 현재 카드 병합), `frontend/src/features/canvas/references.ts`(연결 참조 계산), `frontend/src/features/canvas/assetRefs.ts`(순수 참조 교체). 외부는 feature의 `api.ts`; 기존 Undo/IDB 엔진 하나를 보존 |
-| 캔버스 GPU 보기 모드(개발 표식 `mvhub.canvas.gpuBoard`) | `frontend/src/features/canvas/gpu/gpuMode.ts`(dom→preparing→probing→gpu 상태기계·잠금/사용자/미지원/배율 상한 우선순위 + SceneBoard 쪽 모드 훅 `useGpuBoardMode`), `frontend/src/features/canvas/gpu/gpuScene.ts`(SceneBoard 자료 → 카드 굽기 요청·모습 열쇠·선/점/그룹 틀/이름표), `frontend/src/lib/boardCanvasDraw.ts`(카드 몸통 Canvas2D 그리기 — DOM 카드와 같은 정보), `frontend/src/features/canvas/gpu/cardAtlas.ts`(굽기 대기열·해상도 단계·예산·퇴출), `frontend/src/features/canvas/gpu/gpuRenderer.ts`(WebGL2 그리기·컨텍스트 상실·GPU 시간), `frontend/src/features/canvas/gpu/gpuHit.ts`(격자 색인·맨 앞·가림), `frontend/src/features/canvas/gpu/GpuBoard.tsx`(판 칸·프레임 루프·준비/검사/긴 프레임 알림·덧판 고르기 — `features/canvas/api` 가 `lazy` 로 켤 때만 불러온다. **api 포트에 무거운 모듈을 정적으로 내보내지 말 것**: sceneBackup 등 lib 모듈이 api 를 불러와, GPU 본체·boardCanvasDraw·lib/flash 를 정적으로 묶었을 때 공책 시험이 전체 시험에서 시간 초과했다 — 그리기 함수·알림은 SceneBoard 가 넘긴다), `frontend/src/features/canvas/gpu/GpuOverlayCard.tsx`(마우스 올린 카드 한 장 읽기 덧판), `frontend/src/features/canvas/gpu/GpuMeasure.tsx`(숨은 측정 칸). 편집 막기 = SceneBoard 입력 진입점 + `useCanvasSession` 실행점(`editAllowed`), 카드 7종 `mode:"read"` 갈래. 설계·계약 `docs/status/캔버스_GPU판설계_2026-11-11.md` |
+| 캔버스 GPU 보기 모드(개발 표식 `mvhub.canvas.gpuBoard`) | `frontend/src/features/canvas/gpu/gpuMode.ts`(dom→preparing→probing→gpu 상태기계·잠금/사용자/미지원/배율 상한 우선순위 + SceneBoard 쪽 모드 훅 `useGpuBoardMode`), `frontend/src/features/canvas/gpu/gpuScene.ts`(SceneBoard 자료 → 카드 굽기 요청·모습 열쇠·선/점/그룹 틀/이름표), `frontend/src/lib/boardCanvasDraw.ts`(카드 몸통 Canvas2D 그리기 — DOM 카드와 같은 정보), `frontend/src/features/canvas/gpu/cardAtlas.ts`(굽기 대기열·해상도 단계·예산·퇴출), `frontend/src/features/canvas/gpu/gpuRenderer.ts`(WebGL2 그리기·컨텍스트 상실·GPU 시간), `frontend/src/features/canvas/gpu/gpuHit.ts`(격자 색인·맨 앞·가림), `frontend/src/features/canvas/gpu/GpuBoard.tsx`(판 칸·프레임 루프·준비/검사/긴 프레임 알림·덧판 고르기 — `features/canvas/api` 가 `lazy` 로 켤 때만 불러온다. **api 포트에 무거운 모듈을 정적으로 내보내지 말 것**: sceneBackup 등 lib 모듈이 api 를 불러와, GPU 본체·boardCanvasDraw·lib/flash 를 정적으로 묶었을 때 공책 시험이 전체 시험에서 시간 초과했다 — 그리기 함수·알림은 SceneBoard 가 넘긴다), `frontend/src/features/canvas/gpu/GpuOverlayCard.tsx`(마우스 올린 카드 한 장 읽기 덧판), `frontend/src/features/canvas/gpu/GpuMeasure.tsx`(숨은 측정 칸), `frontend/src/features/canvas/gpu/gpuPrepProgress.ts`(준비 단계에서 보이는 카드 중 구워진 수 — GpuBoard 가 세어 작은 저장소로 알약에만 넘긴다, 12-16). 편집 막기 = SceneBoard 입력 진입점 + `useCanvasSession` 실행점(`editAllowed`), 카드 7종 `mode:"read"` 갈래. 설계·계약 `docs/status/캔버스_GPU판설계_2026-11-11.md` |
 | 타임라인 명령·세션 | `frontend/src/features/timeline/session.ts`: 문서 세대·명시 명령·닫기 전 수신 길이 flush. 외부는 feature의 `api.ts`; 기존 CAS/Undo 저장 엔진 유지 |
 | 공유 상태 명령 | `backend/app/usecases/share.py`(트랜잭션·권한·CAS·receipt), `backend/app/repo/share_commands.py`(원장 SQL), `backend/app/services/share_commands.py`(원격 capability/고정 재전송), `backend/app/routers/_share_authority.py`(HTTP 권한 어댑터), `backend/app/db_share_commands.py`(content v2 적용). 기존 share/publish 라우터가 입구 |
 | 자료 내용 ID·로컬 우선 자동 보관 | `backend/app/db_asset_sync.py`(추가 스키마), `backend/app/repo/asset_sync.py`(내용·위치·영속 대기열), `backend/app/services/asset_sync.py`(바이트 검증·전송), `backend/app/routers/asset_sync.py`(권한·스트리밍 API), `frontend/src/shared/contracts/assets.ts`(공유 자료 계약). 기존 캡처·반입 입구와 캔버스 공개 포트를 재사용 |
@@ -314,7 +326,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | 어셋/생성물 썸네일 | `components/MediaThumbnail.tsx` | `services/thumbs.py`, `routers/library.py`(media-thumb) | |
 | ComfyUI 실행(로컬/Cloud) | `lib/useSceneComfyExecution.ts`, `components/scene/cards/ComfyCard.tsx` | `routers/comfy.py`, `services/comfy_client.py`, `services/comfy_run_keys.py`(실행 요청표 접수 장부 — 다시 보낸 같은 요청은 처음 작업을 돌려준다, Jay 결정 2A) | |
 | 팀 Comfy 키(관리자가 서버에 한 번 등록) | `components/settings/ComfyConnectionSection.tsx`(키 출처 라디오·'지금 쓰는 키' 줄) | `routers/comfy_team_key.py`, `services/comfy_team_key.py`, `routers/comfy.py _raw_settings`(team 이면 받은 키) · 관리 창 `tools/server_console/comfy_key.py`·`ui.py` 'Comfy 키' | 실행 지문 v2 = 로컬은 종류+전체 주소(키 해시 없음) — 키 교체가 옛 실행 회수를 막지 않게. Cloud 는 v1 그대로 |
-| Slack 코멘트 DM·계정 연결·로컬 열기 | `components/settings/SlackNotificationSection.tsx`, `lib/useSlackSettings.ts`, `lib/slackApi.ts`, `lib/useOpenGeneration.ts`(앱 창이 먼저 받음 — 일반 탭은 0.5초 늦게, 허브가 알려 준 남은 시간 안에서만 연다), `lib/commentHighlight.ts`(열고 온 코멘트 3번 깜빡임) | `routers/slack.py`, `routers/open_generation.py`, `services/open_link.py`, `services/app_windows.py`(`find_marked`·`lift_marked` — 연 창을 찾아 올림, 옛 `raise_marked` 유지), `services/slack_client.py`, `services/slack_link.py`, `services/slack_notify.py`, `repo/slack_notifications.py`, `db_slack.py`, `tools/server_console/slack.py` | [설계·구현 기록](status/Slack알림_2026-11-05.md). 이름표 없는 추가 표, 실제 전송은 서버 또는 제한된 시험 모드만. 복원·사본 정제는 같은 기록 참조. |
+| Slack 코멘트 DM·계정 연결·로컬 열기 | `components/settings/SlackNotificationSection.tsx`, `lib/useSlackSettings.ts`, `lib/slackApi.ts`, `lib/useOpenGeneration.ts`(앱 창이 먼저 받음 — 일반 탭은 0.5초 늦게, 허브가 알려 준 남은 시간 안에서만 연다), `lib/commentHighlight.ts`(열고 온 코멘트 3번 깜빡임) | `routers/slack.py`, `routers/open_generation.py`, `services/open_link.py`, `services/app_windows.py`(`find_marked`·`lift_marked` — 연 창을 찾아 올림, 옛 `raise_marked` 유지), `services/slack_client.py`, `services/slack_link.py`, `services/slack_notify.py`, `repo/slack_notifications.py`, `db_slack.py`, `tools/server_console/slack.py` | [설계·구현 기록](status/Slack알림_2026-11-05.md). 이름표 없는 추가 표, 실제 전송은 서버 또는 제한된 시험 모드만. 복원·사본 정제는 같은 기록 참조. 작업자는 공개 생성물 코멘트 저장·휴지통 복원·번들 수신(일부 성공 포함)·계정 연결·설정 변경 때 깨어난다. 유휴 시 쓰기 잠금 없이 다음 처리 시각까지 최대 60초 대기하며, 같은 DB 문맥·풀 세대·설정 원문에서만 복호화 결과를 재사용한다. |
 | DaVinci Resolve 전송 | `lib/useResolveTransferActions.ts`·`lib/resolveTransfer.ts` | `routers/resolve_integration.py`, `services/resolve_transfer.py`·`services/resolve_bridge.py` | 정의의 이름·별칭 보강, 읽기 전용 프로젝트 빈 선택·복구 검사. 타임라인은 같은 실행에서 고른 빈 ID·경로를 이어받는다. 구현·미완료 범위는 [2단계 기록](status/프로젝트이름변경_리졸브_2026-11-25.md) |
 | Assets의 DaVinci 프로젝트 목록·열기 | `components/assets/ResolveProjectBrowser.tsx` | `routers/assets.py`, `services/resolve_project_library.py`, `services/resolve_project_open_worker.py` | `@davinci` 내부 DB 폴더는 일반 Assets 트리에 펼치지 않는다. 표시 설정은 Assets 유효 별칭으로 상속하고 첫 편집 때 최신 저장값에 내 변경만 병합한다 |
 | 앱 자동 업데이트·릴리스 절차 | `lib/releaseUpdate.ts`, `components/UpdateProgressOverlay.tsx`(진행 덮개), `components/admin/UpdateNoticesSection.tsx`(관리자 창 업데이트 탭 — NAS 모든 판·이 PC에 먼저 설치), `tools/server_console/release.py`(팀 `배포`) | `routers/release_update.py`, `services/release_update.py`, `update_release_worker.bat` | 릴리스는 후보(`candidate.json`)만, 서버 관리 창 [릴리스]의 `배포`가 알림과 팀 표지(`latest.json`) 교체를 수행한다. `공지`/`재공지`는 알림만 — [UPDATE_ANNOUNCEMENTS.md](UPDATE_ANNOUNCEMENTS.md). 배포 스크립트는 §4. 강제 업데이트는 **워커까지** 닿아야 재설치가 된다(`MVHUB_UPDATE_FORCE` → `-ForceReinstall`) |
@@ -337,7 +349,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | 관리 표(멤버·그룹·프로젝트 참여를 표에서 고치기) | `components/manage/MemberTable.tsx`, `lib/memberTable.ts` | `routers/manage.py`(`GET /api/manage/member-table`), `repo/manage_member_table.py` | 표에는 자기만의 쓰기 API 가 없다 — 칸마다 기존 API(`PUT credit-plan`·`PATCH/DELETE projects/{pid}/members`). 그룹 저장은 **받은 그룹을 전부** 되보내야 한다(빠진 그룹은 서버가 지운다). 가입·등급 칸은 서버의 마지막 admin 보호가 들어갈 때까지 보기만. 설계 `docs/MEMBER_TABLE_DESIGN.md` |
 | 워크스페이스 콘솔(서브스페이스 — 대시보드 '워크스페이스' 단추, 메인·서브) | `components/manage/console/WorkspaceConsole.tsx`(목록·메인 조율·만들기), `ConsoleSubView.tsx`(그룹·크레딧·참가자), `lib/workspaceConsole.ts`(`topupAddBody`) | `routers/workspace_console.py`(`/api/manage/console/*`), `repo/workspace_console.py`(시드·연결·메인 최초 지정(바꾸지 않음)·개요), `repo/console_guard.py`(보호 판정) | 설계 `docs/WORKSPACE_CONSOLE_DESIGN.md` · 앱은 힉스필드 워크스페이스를 **못 만든다** — '만들기'=보고된 것을 서브로 연결. 할당·그룹·참가자 쓰기는 기존 `PUT credit-plan` 뿐이고 **note·topups 전체를 되보내야** 한다(빼면 지운다) |
 | 알림 센터(코멘트·업데이트 공지) | `components/NotificationCenter.tsx` | `routers/notifications.py`, `routers/update_notices.py` | |
-| 부분 수정(마스크 편집 캔버스) | `components/edit/PartialEditModal.tsx` | — | 제출은 기존 생성 요청 경로 재사용(위 '생성 제출 흐름' 행 — `agent_push.py` 까지). `PartialEditHost`는 커스텀 이벤트로만 열림(§3.5) |
+| 부분 수정·수정 기록 | `components/edit/PartialEditModal.tsx`·`components/edit/EditHistoryPanel.tsx` | `routers/generation.py`(`/edit-history`)·`repo/history.py`·`repo/lineage.py` | 제출은 기존 생성 요청 경로 재사용(위 '생성 제출 흐름' 행 — `agent_push.py` 까지). `PartialEditHost`는 커스텀 이벤트로만 열림(§3.5) |
 | 업스케일(크게 보기 [⤢ Upscale] — 이미지 3·영상 3 모델) | `components/upscale/UpscaleModal.tsx`, `lib/upscaleModels.ts`(모델 표·보낼 값·카드 '⤢' 표시) | `models.py`(`UPSCALE_MODELS` — 원본 1개 검사), `services/cli_bridge.py`(견적: prompt 없음·가짜/실제 원본), `agent_push.py`(`UPSCALE_MODELS` — `--prompt` 빼기·원본 종류로 `--image-references`/`--video-references`) | 설계 [업스케일_크게보기_2026-11-20.md](status/업스케일_크게보기_2026-11-20.md). **모델 목록이 세 곳**(화면·서버·에이전트) — 같이 고친다(`test_upscale` 가 서버·에이전트를 대조). `UpscaleHost`는 커스텀 이벤트로만 열림(§3.5) |
 | 크게 보기 코멘트 그림(C 단추·코멘트 모드·그림 겹쳐 보기) | `components/MediaPreview.tsx`(C·`c`·겹쳐 보기), `App.tsx`(`openCardComment` — 카드 C 도 이 창), `components/comment/CommentDrawModal.tsx`, `components/edit/drawing/*`(수정 창과 같은 그리기 도구·획 v1 정규화/해시), `components/GenCommentPanel.tsx`(그림 줄·그림 불러오기) | `routers/generation.py`(`comments-v2`·그림 조회), `repo/comment_drawings.py`, `services/comment_strokes.py`(검증·해시·표 구조 검사), `repo/share.py`·`routers/publish.py`(발행 `publish-bundle-v2`), `repo/trash.py` | 설계·계약 [크게보기_코멘트그림_설계_2026-11-05.md](status/크게보기_코멘트그림_설계_2026-11-05.md) §10. 새 표 셋은 이름표(baseline)가 없다 — 구조는 시작·쓰기 전에 직접 본다. 프런트·서버가 **같은 바이트**로 정규화·해시한다(`strokes.ts` ↔ `comment_strokes.py`) |
 | 생성물 비교(Compare) | `components/CompareModal.tsx`, `VideoCompareModal.tsx` | — | |
@@ -416,7 +428,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | 파일 | URL·라우트 수 | 한 줄 책임 | 프록시 위임 |
 |---|---|---|---|
 | `library.py`(1178줄) | `GET /api/generations`·`/api/trash`·`/api/download`·`/api/media-thumb`·`POST /api/generations/batch`·`/locate`·`/api/download/names` (16) | 목록·단건·배치·휴지통·다운로드·썸네일·머지, 팀 응답에 로컬 개인메타 오버레이. `POST /api/download/names` = 카드 다운로드의 파일 이름(§7 — 생성물 id 만 받고, 권한을 확인해 다시 읽은 카드로 이름을 만든다. 번호는 렌더 폴더의 장부. 로컬 전용) | 10곳 |
-| `generation.py`(1314줄) | `PUT /generations/{id}/tags·color·source·comment`·`PUT /generations/workspace/batch` 등 (40) | 태그·색·소스·코멘트·히스토리·워크스페이스 배치·캐시 | 25곳 |
+| `generation.py`(1314줄) | `PUT /generations/{id}/tags·color·source·comment`·`PUT /generations/workspace/batch` 등 (46) | 태그·색·소스·코멘트·히스토리·워크스페이스 배치·캐시 | 25곳 |
 | `generation_views.py`(57줄) | `GET·PUT /api/generation-views` (2) | "마지막으로 크게 본" 배지 읽기/쓰기 | 0곳 |
 | `folder_cards.py`(약 75줄) | `GET /api/projects/{pid}/folder-cards`·`PUT /api/projects/{pid}/folder-cover` (2) | 공유 & 리뷰 탭의 폴더 카드(하위 폴더별 건수·표지)와 팀 공용 대표 지정. 가시성은 팀 목록과 같다 — 전체를 보는 계정도 '보는 계정 uid' 는 따로 넘긴다(개인 메타 가림). 표지 행은 목록과 같은 주소 규칙(`library._prefer_remote_source_urls`) | 2곳(둘 다) |
 | `share.py`(1009줄) | `POST /generations/{id}/{publish\|finalize\|final-review\|hold…}` (9) | publish/unpublish/finalize/hold — 원장 intent prepare → 서버 왕복 → 로컬 미러 | 9곳 |
@@ -676,6 +688,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | 파일 | 한 줄 책임 | 주 진입점 |
 |---|---|---|
 | `resolve_transfer.py`(759줄) | 생성물 원본을 `Render/<folder>` 로 모으고 manifest 기록 — 파일 이름 `<프로젝트>_<폴더 경로>_davinci_<작업자>_<번호>`(이름 장부 `export_names` v2 — 저장본·다운로드와 같은 번호), 같은 생성물은 있는 파일을 그대로 쓴다(옛 이름 `<폴더 경로>_davinci_<번호>` 로 보낸 것 포함) | `resolve_integration`·`release_update`·`selection_monitor` |
+| `resolve_asset_transfer.py` | `POST /api/resolve/asset-transfers`의 어셋 경로·파일 검사와 중복 제거, 원본을 복사하지 않고 `MV Hub 어셋` 빈에 가져올 메모리 장부 구성 | `resolve_integration` |
 | `resolve_bridge.py`(1418줄) | Media Pool 조작 계층 — 상대 import 0(자식 프로세스 겸용, §5-a) | `probe`·`import_worker`·`status_runner`·`selection_worker`·`diagnostics` |
 | `resolve_status_runner.py` | fusionscript 상태·가져오기·프로젝트 열기를 자식 프로세스로 격리·인터프리터 폴백. **켜기 창**: 앱이 Resolve 를 켜는 동안(최대 90초) 모든 Resolve API 호출을 `_select_interpreter` 한 곳에서 막고, 켤 때 받은 `launch_id` 를 가진 열기만 통과시킨다 — 새 Resolve 호출 경로도 반드시 여기를 지나야 관문이 적용된다 | `resolve_integration`·`diagnostics`·`selection_monitor`·`project_library`·`routers/assets` |
 | `resolve_probe.py` | 연결 상태 검사 자식 프로세스 진입점(`-m`, §2.6) | `resolve_status_runner` |
@@ -740,7 +753,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 |---|---|---|
 | `clean_feed_session.py`(약 1000줄) | 클린 피드 세션(허브당 하나) — 앱(main)·피드 창(feed) WS 중계(역할별 글 종류·최신만 대기·key 순서·보내기 1초 시한·보임 때 재동기 번호) · 계정 세대값·식별값이 open 때와 다르면 영구 종료(사유 32개 기억) · 장면의 같은 출처 미디어 주소에 번호 → 로컬 파일 직접 또는 서버 보존본만 세션 계정(pin)으로 중계 · 크롬을 띄우자마자 등록·응답(창 찾기는 `arm` 뒤 창 스레드 — 늦은 실패 `window-not-found`·`wrong-monitor` 는 세션 종료 사유) · 끝난 세션의 창을 대기 창으로 두는 대기 기록(`Standby` reserved→ready→assigned→delivered · 일회용 토큰은 피드 연결로만 · 대기 WS 에 `assign` 한 번 · 다시 쓴 창은 새 피드 ready 전엔 안 보임·3초) | `routers/clean_feed` |
 | `clean_feed_window.py`(약 690줄) | 클린 피드 창(윈도우 전용 ctypes) — 전용 프로필 키오스크 크롬을 멈춘 채 만들어 허브 Job 에 넣고 재개 · 두 단계(띄우기 → 허브의 `arm` 뒤 제목 창 찾기·맞춤·고른 모니터 = 나온 모니터·초점 되돌림, 창 탐색 중엔 0.02초 폴링) · 앱 active 또는 맨 앞이 피드일 때만 TOPMOST 보임, 아니면 숨김(0.15초 거둠) · 사람이 닫음 감지 · 대기 창(`release` 로 숨김 → `open(reuse=)` 로 숨긴 채 새 세션 · `ready` 뒤 보임 · 10분). Win32 호출과 폴링은 **전용 스레드 하나**에서만 | `clean_feed_session` |
-| `app_windows.py`(약 90줄) | 별도 창을 앱 창 위로(윈도우 전용 ctypes) — 맨 앞 창(제목 = 앱 창 제목)과 같은 프로세스의, 제목이 별도 창 제목(뒤 ` - Chrome` 허용)인 보이는·최소화 안 된 창을 아래 것부터 TOPMOST → NOTOPMOST(NOACTIVATE·ASYNC — 초점은 앱 창 그대로). 다른 프로세스의 HWND_TOP 은 맨 앞 창 밑에 놓여 못 쓴다(실측) | `routers/app_windows` |
+| `app_windows.py`(약 150줄) | 별도 창을 앱 창 위로(윈도우 전용 ctypes) — 맨 앞 창(제목 = 앱 창 제목)과 같은 프로세스의, 제목이 별도 창 제목(뒤 ` - Chrome` 허용)인 보이는·최소화 안 된 창을 아래 것부터 TOPMOST → NOTOPMOST(NOACTIVATE·ASYNC — 초점은 앱 창 그대로). 다른 프로세스의 HWND_TOP 은 맨 앞 창 밑에 놓여 못 쓴다(실측). `bring_forward` = 백엔드가 띄운 MV Board 창을 앞으로·초점(앞창 잠금이면 AttachThreadInput, 안 되면 위로만, 그새 다른 창으로 갔으면 안 건드림) — [기록](status/보드탭_앞으로_2026-12-15.md) | `routers/app_windows`, `mvboard_install.bring_board_forward` |
 | `final_export.py` | 완료 탭 저장 '대상 판정' 순수 정책 단일 출처 — 종류 `final`(최종) · `shared`(공유 중·최종 아님, 보류 포함). 두 집합은 겹치지 않는다 | `manage` |
 | `export_names.py` | 파일 이름 규칙과 렌더 폴더의 이름 장부. **v2(2026-10-13, `docs/EXPORT_SYNC_DESIGN.md` §7)** = `<프로젝트>_<폴더 마디>_<work\|share\|fin\|davinci>_<작업자>_<번호>` · 장부 `_mvhub_sync/names2`(`NameBook2` — n·g·d·r 항목): 번호는 '컷 폴더 × 작업자' 한 줄에서 이름을 처음 받은 순서, 종류와 무관하게 생성물마다 하나. 열쇠는 `job_id`·`id` 둘(`Ident` — 적을 때 `id` 먼저, 찾을 때 `job_id` 먼저), 같은 생성물이 두 번호를 받으면 `r` 로 잇는다. `allocate` 는 쓰기 직전에 장부가 바뀌었는지 보고(`refresh`) 다시 읽는다. 이름 읽기는 `parse_v2`·`saved_shape`(비교·미러의 '저장본 꼴'). **v1(§6)** = `<폴더 마디>_<share\|fin\|davinci>_<번호>` · 장부 `names`(`NameBook`) — 이미 있는 옛 파일을 알아보는 데 계속 쓴다. 번호의 권위는 서버가 아니라 이 장부다. 확정은 덮어쓰지 않는 이름 바꾸기(`commit_new`) | `manage`(저장·비교)·`resolve_transfer`·`library`(다운로드 이름) |
 
@@ -796,9 +809,11 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `scene/SceneKeepDialog.tsx` | 워크스페이스 보관 창 — 이름·프로젝트·설명, 같은 이름 보관본의 설명 채우기, 덮어쓰기 확인, 성공 뒤 탭 이름 변경 | 사본·요청은 `sceneKeep.ts` |
 | `scene/SceneKeepWindow.tsx` | 보관함 — 프로젝트 목록·개수·탭 표식, 이미지/리스트 전환, 카드 우클릭 메뉴(열기·삭제), 설명 두 줄·읽기 창 | 보기 선택은 `storageKeys.ts`, 열기는 `sceneKeep.ts` |
 | `scene/SceneBoardBoundary.tsx` | 지연 로딩·렌더 실패를 캔버스 영역 안에 가두고 수동 새로고침 안내 표시 | `App.tsx`가 `lazy`·`Suspense`와 함께 조립. 바깥 탭·도구 막대 유지 |
+| `scene/CanvasLoading.tsx` | 캔버스 본체 코드를 처음 불러오는 동안의 로고 + 얇은 막대(글자는 읽기 도구용만, 0.3초 넘을 때만) | `App.tsx` 의 `Suspense` 대체 화면 · `styles/scene.css` `.canvas-loading` · [12-16 기록](status/캔버스_GPU준비_로딩표시_2026-12-16.md) |
+| `scene/GpuPrepPill.tsx` | GPU 판 준비(preparing·probing) 동안 줌 막대 왼쪽 'GPU 준비 중 n/m' 알약(0.3초 넘을 때만) | `SceneMinimap` `prepSlot` · 숫자는 `features/canvas/api` `createGpuPrepStore` |
 | `scene/CanvasList.tsx` | 캔버스 목록 — 탭 순서·폴더 묶음·미니맵, 찾기·정렬·보기, 기존 선택·편집·창 관문 연결 | `CanvasList` · `styles/canvas-list.css` |
 | `scene/SceneBar.tsx`(286줄) | 씬 탭 바 — 전환·추가·이름변경·삭제·드래그 순서변경·우클릭 메뉴 | `SceneBar` |
-| `scene/SceneMinimap.tsx` | 우상단 줌 막대 [− 비율 + \| 맞춤 \| 지도](늘 보임) + 네비게이터 — 카드 축소도·뷰포트 박스, 클릭/드래그 이동 · 지도 단추로 켜고 끔(`mvhub.sceneMinimapOpen`) · 칸이 10px 이상이면 칸 안에 종류 아이콘 | `SceneMinimap` |
+| `scene/SceneMinimap.tsx` | 우상단 줌 막대 [− 비율 + \| 맞춤 \| 지도](늘 보임) + 네비게이터 — 카드 축소도·뷰포트 박스, 클릭/드래그 이동 · 지도 단추로 켜고 끔(`mvhub.sceneMinimapOpen`) · 칸이 10px 이상이면 칸 안에 종류 아이콘 · 막대 안 `prepSlot`(GPU 준비 알약) | `SceneMinimap` |
 | `scene/SceneNodeIcon.tsx` | 노드 종류 아이콘 — Tab 메뉴 색 칸과 네비게이터 칸이 같이 쓴다. 색은 currentColor, New 로고는 `scene.css` `.scene-node-logo` 마스크 | `SceneNodeIcon` |
 | `scene/sceneColors.ts` | `CARD_W/CARD_H`·`GROUP_COLORS`(타임라인)·`CANVAS_COLORS`(캔버스 색 펼침)·`HEAD_BG_COLORS` 상수 + `inkOn()`(색 바탕 위 검정/흰 글자) — 순환 import 회피용 분리 | 상수·`inkOn` |
 | `scene/SceneColorPalette.tsx` | 캔버스 색 펼침 한 모양 — 진한 11 + 옅은 10 + 직접 고르기(+ 없음). Head 글씨 색·그룹 색이 같이 쓴다. 모양은 `scene.css` `.scene-palette` | `SceneColorPalette` |
@@ -847,6 +862,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `spotlight/useSpotlightSubmit.ts`(293줄) | 제출 1건 — 검증·body 조립·배치 병렬 create·캔버스 링크 정산·히스토리 저장 | `useSpotlightSubmit`·`SPOTLIGHT_MAX_COUNT` |
 | `spotlight/ServerConsolePanel.tsx`(298줄) | 상태줄 + Host 콘솔 창(버전·CLI·로그 꼬리·앱 종료) | `ServerConsolePanel`·`LogTail` |
 | `spotlight/SpotlightRefTray.tsx`(226줄) | 확장(+) 레퍼런스 트레이 — 드롭·순서변경·역할 배지 · 개수가 모델 한도를 넘을 때만 오른쪽 아래 넘침 줄(`referenceOverLimit`) | `SpotlightRefTray` |
+| `common/CardMenu.tsx` | 더 들어갈 곳이 없는 카드의 우클릭 메뉴(Jay 12-14 시안 deepest_menu_v1) — 줄 모양은 어셋 그래프 카드 메뉴와 같고 다빈치 줄은 구분선 뒤 주황 ◆. 어셋 파일 메뉴는 `AssetsView`, 생성 카드 메뉴(`GenerationCardMenu` — 크게 보기·정보·다운로드·다빈치로 보내기)는 `App` 이 생성 탭·폴더 창·캔버스 몫을 한 곳에서 그린다. 폴더가 있는 카드는 종전처럼 폴더 창 | `CardMenu`·`GenerationCardMenu` · CSS `styles/assets.css` `.card-menu` |
 | `common/QuickmarkToast.tsx` | 퀵마크 알림(보드 안 위쪽 가운데·아이콘 원 + 영어 한 줄·1.4초 한 번 도는 애니메이션) — 캔버스 보드·어셋 그래프 판이 그린다 | `QuickmarkToast` · `styles/quickmark.css` |
 | `common/RefOverLine.tsx` | 레퍼런스 개수 넘침 줄("이미지 11/10 · 영상 0/5 · 오디오 0/5", 넘친 종류만 굵게) — 넘칠 때만 그린다(Jay 11-27). 하단 바 트레이·캔버스 생성 카드·Comfy 카드의 Generate 막대 밑 공용. 계산은 `spotlightPromptConfig.overLimitItems`, Comfy 칸 수는 `comfyWorkflow.comfyMediaSlotCounts`(서버 detect_slots 와 같은 규칙) | `RefOverLine` |
 | `spotlight/SpotlightMentionPicker.tsx`(152줄) | @/# 피커 목록(트레이 항목 + 소스 + 태그) | `SpotlightMentionPicker` |
@@ -879,6 +895,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `app/SelectionActionBar.tsx`(216줄) | 선택바 2종(`BoardSelectionActionBar`·`LibrarySelectionActionBar`) | 위 2개 |
 | `app/AppOverlays.tsx`(172줄) | App 이 띄우는 오버레이 모음(미리보기·정보·비교…) 배선. 코드를 늦게 받는 창의 **틀** `LazyModalShell`(막·겹 번호·Esc 를 여는 순간 쥐고 본문만 늦게 온다) | `AppOverlays`, `VideoCompareOverlay` |
 | `app/ResolveNotices.tsx` | Resolve 보내기 결과 가운데 확인이 필요한 것(부분 성공·실패·결과 불명) — 알림 바로 아래에 ✕ 로 닫을 때까지 남는 줄(세 줄까지). 겹이 아니다(Esc·뒤 화면의 키를 건드리지 않는다). 무엇을 남길지는 `lib/useResolveTransferActions` 가 정한다. 편집 탭 경고도 같은 줄의 위쪽에(2026-10-24 — `lib/useStateNotices`, 글자 단추·스스로 닫기) | `ResolveNotices` |
+| `generation/GenerationPending.tsx` | 카드와 수정 기록의 공용 생성 중 로고·상태 | `GenerationPending` |
 | `generation/GenerationCardStatusBar.tsx`(154줄) | 카드 하단 S/T/C 상태줄 + 태그 에디터 호스팅 | 〃 |
 | `generation/GenerationCardIcons.tsx`(57줄) | 카드용 SVG 4종 | `ModelIcon` 외 |
 | `generation/GenerationThumbOverlay.tsx`(122줄) | 썸네일 호버 오버레이(정보·미리보기·다운로드) | 〃 |
@@ -950,7 +967,10 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `compare/CompareInfoDrawer.tsx`(216줄) | 버전 비교의 생성 정보 서랍 — 다른 곳 개수·모델·참고 그림·프롬프트·값 줄, [다른 것만]·[글만 크게] | `CompareModal` |
 | `compare/CompareGenerationColumn.tsx`(103줄) | 서랍 칸 조각 — 프롬프트 칠하기(`renderPrompt`)·참고 그림 단추(`CompareRefButtons`) | 〃 |
 | `compare/CompareSourceLightbox.tsx`(29줄) | 비교 모달 위 원본 라이트박스 | 〃 |
-| `edit/PartialEditModal.tsx`(966줄) | 부분 수정 캔버스(펜·도형·마스크·A/B). 그리기 입력·도구 캡슐은 `edit/drawing/*` 를 쓴다 | `PartialEditModal` |
+| `edit/EditHistoryPanel.tsx` | 수정 기록·날짜/분기 정렬·보낸 그림·비교 선택 | `EditHistoryPanel` |
+| `edit/editPromptNotes.ts` | 영역·영상 수정 안내 생성과 기록 칸에서만 안내를 빼는 표시 처리 | `REGION_INTRO`·`frameNote`·`editHistoryPrompt` |
+| `edit/PartialEditModal.tsx` | 부분 수정 캔버스(펜·도형·영역·A/B)와 기록 칸 Edit 상태 복원. 그리기 입력·도구 캡슐은 `edit/drawing/*` 를 쓴다 | `PartialEditModal` |
+| `edit/RegionEditor.tsx` | 이미지 수정 영역 창·이름표·칩·지시문 조립 | `RegionEditor`·`RegionChips`·`regionPrompt` (`tests/partialEditRegion.test.tsx`) |
 | `edit/drawing/strokes.ts` | 그리기 획 형식·그리기 함수(수정 창·코멘트 그림 공용) + 코멘트 그림 '획 목록 v1' 정규화·해시(서버 `services/comment_strokes.py` 와 같은 바이트 — `tests/drawingStrokes.test.ts` 가 서버 값으로 고정) | `drawItem`·`renderStrokes`·`toStrokesV1`·`drawingHash` |
 | `edit/drawing/useDrawingInput.ts` | 획·되돌리기·도구·색·굵기·글자 입력·포인터 처리 훅(수정 창에서 그대로 떼어 냄) | `useDrawingInput` |
 | `edit/drawing/DrawDock.tsx` | 도구 캡슐(펜·지우개·도형·글자·색·굵기·되돌리기)과 무대 위 글자 입력칸 | `DrawDock`·`DrawTextInput` |
@@ -1000,6 +1020,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `assets/graph/GraphGroupControls.tsx` | 어셋 그래프 그룹 — 자료 계산(넣기·만들기·지우기·이름 검사·새 색 무작위) · 고른 그룹 알약 위 막대(색·이름·지우기) · 알약/줄 이름 칸 · 조절판 [그룹] 칸. 카드 넣기·빼기(알약에 끌어 놓기)는 `AssetGraphView` 가 맡는다 |
 | `assets/graph/GraphNotesLayer.tsx` | 그래프 노트 층 — 캔버스 부품 재사용, 입력 확정·그리기·이동·표 조작·키 경계 |
 | `assets/graph/assetGraphStore.ts` | 그래프 기억 — 자리마다(고른 점·화면·옮긴 자리, 최근 200곳)·전체(조절판 값) localStorage, 읽을 때 검사 |
+| `assets/graph/AssetGraphGpu.tsx` · `assets/graph/assetGraphGpuScene.ts` | 400장 초과 GPU 그래프 — WebGL·아틀라스 수명과 두 세대·클릭 색인·B8 측정 표식, DOM 카드와 같은 굽기 요청·카드 틀·선·상자. 조작과 한 장 DOM 덧카드는 `AssetGraphView.tsx`, 저장은 개수 제한 없이 JSON 길이 예산·쓰기 실패 알림 |
+| `frontend/src/features/canvas/gpu/gpuImage.ts` · `frontend/src/features/canvas/gpu/gpuKit.ts` | 캔버스·어셋 공용의 제한 크기 이미지 디코더·원본 비율 알림·파일 캐시와 가벼운 GPU 묶음. `features/canvas/api.ts`의 `loadGpuKit`으로 늦게 불러오며 React·GpuBoard를 끌어오지 않음 |
 | `AssetsWindow.tsx`(27줄) | `?embed=assets` 분리 창 껍데기(§3.5) |
 | `assets/AssetCell.tsx`(454줄) | 셀 1개(썸네일·호버 오버레이·상태줄) memo |
 | `assets/AssetsCrumbBar.tsx`(216줄) · `AssetsSidebar.tsx`(62줄) · `FolderTree.tsx`(69줄) | 경로 빵부스러기 / 좌측 패널(여닫기 = `AssetsView` 의 `treeOpen` — `ch.assets.treeOpen`, 이 창만의 기억) / 폴더 트리(`common/FolderTreeView.tsx` 와 다른 에셋 전용 트리, §5-b) |
@@ -1205,6 +1227,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneRecentDoneStore.ts` | store | '방금 생성됨' glow 상태(언마운트 생존, 버전 구독) |
 | `sceneZoomStore.ts` | store | 캔버스 확대 % — 툴바 % 글자만 구독(휠마다 App 전체 재렌더 방지) |
 | `sceneWorkspace.ts` | 순수 | 씬별 워크스페이스 지정·탭 순서 이동(연산 기반) |
+| `canvasResultSubmit.ts` | 제출 | 수정·업스케일 공용 캔버스 자리 표와 접수 불명 재시도 (`tests/partialEditCanvas.test.tsx`) |
 | `canvasGenerationRecovery.ts` | 순수 | create-first 링크(attempt_id) 생성·정착·재조정 |
 | `canvasDetached.ts` | 순수 | 카드에서 떨어진 생성물 판정 |
 
@@ -1629,6 +1652,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `tools/server_console/account_rows.py` | 관리 창 '계정 정리'의 글자(표 칸·판정·확인 창) — 화면과 떼어 시험한다. 호출은 `server_api.py` 의 `read_cleanup`·`delete_cleanup`·`block_account`, 판정은 서버가 한다 |
 | `tools/server_console/comfy_key.py` | 관리 창 'Comfy 키'의 글자(상태·확인 창 — 키 조각 없음). 호출은 `server_api.py` 의 `read_comfy_key`·`put_comfy_key`·`delete_comfy_key`(404 = 옛 서버 안내, 409 = 서버 사유) |
 | `tools/browser_measure/smoke.py` | 핵심 화면 41단계 시나리오(보기·검색·카드 단축키·미리보기·다중 선택·탭·도크·**처음 연 창의 Esc 1회**·분리 창). 종료 코드 0 통과 · 1 제품 확인 필요(실패·`/api/gen-requests` 요청 발생) · 2 시나리오만 낡음. `--shots`·`--verbose` 는 선택. 유료·외부 실행 단추는 누르지 않는다. → `walk.py` |
+| `tools/browser_measure/asset_graph_measure.py` | 어셋 그래프의 열기·썸네일 준비·줌·이동·끌기·놓기·미끄러짐 실측. 격리 허브·헤드리스 실제 GPU·CDP 입력으로 B8 표식과 시간을 읽는다. 도구와 기준 변경은 [GPU 계약](status/어셋그래프_한계없이GPU_2026-12-14.md)의 재합의 대상 |
 | `tools/browser_measure/corner_scan.py` | 겹친 층의 **모서리 반경 어긋남** 찾기(2026-11-06) — 그림·영상 모서리와 같은 자리에 모서리가 있는 색 있는 층의 실제 반경(자기 반경·같은 모서리를 자르는 조상 틀)을 비교해 그늘이 빠진 초승달·삐진 색을 잡는다. 워크스페이스·크게 보기(+Ctrl)·정보 창·코멘트 그림 창·공유 탭·캔버스·어셋 창을 돌고, 그림 없는 화면은 '미검사'로 따로 적는다. 종료 코드 0 없음 · 1 있음 · 3 격리 서버 아님. 격리 서버·작업 폴더에만 쓴다(카드 두 장 공유·씬 불러오기·시험 어셋 폴더) → `cdp.py`, `walk.py` |
 | `tools/credit_round_rules.py` | 옛 반올림 크레딧 **판정 규칙 한 곳**. 판별·보정·서버 집계가 모두 `scan()` 만 쓴다 — 따로 들고 있으면 "판별엔 안 나왔는데 보정이 건드리는" 행이 생긴다. `alive`(생성물 생존)·`has_local`(로컬 값 유무)까지 담는다 |
 | `tools/credit_round_repair.py` | 되살리기 실행. **기본은 예행연습**이고 `--apply` 로만 쓴다. 잠금(`BEGIN IMMEDIATE`) 뒤 재판정·CAS UPDATE·같은 트랜잭션에서 재전송 표시. 서버 팩트는 직접 안 고친다(`manage_db._UPSERT_SET` 의 COALESCE 때문에 되돌아온다) → `backend/tests/test_credit_round_repair.py` |

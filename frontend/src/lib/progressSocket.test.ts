@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { isStableConnection, progressReconnectDelayMs } from "./progressSocket";
-import { connectProgress } from "./progressSocket";
+import { connectProgress, resetProgressSocketForTests } from "./progressSocket";
+import { setAuthToken } from "./http";
 import { APP_EVENTS } from "./appEvents";
 
 it("screen wakes contain only routing IDs and never reach library progress consumers", () => {
@@ -13,6 +14,7 @@ it("screen wakes contain only routing IDs and never reach library progress consu
     close() {} send() {}
   }
   vi.stubGlobal("WebSocket", FakeSocket);
+  setAuthToken("test");
   const received = vi.fn(), progress = vi.fn();
   window.addEventListener(APP_EVENTS.mcpScreenAction, received);
   const stop = connectProgress(progress);
@@ -20,7 +22,13 @@ it("screen wakes contain only routing IDs and never reach library progress consu
     socket!.onmessage!({ data: JSON.stringify({ type: "mcp_screen_action", receiver_id: "r", action_id: "a", args: "never forwarded" }) });
     expect(received.mock.calls[0][0].detail).toEqual({ receiver_id: "r", action_id: "a" });
     expect(progress).not.toHaveBeenCalled();
-  } finally { stop(); window.removeEventListener(APP_EVENTS.mcpScreenAction, received); vi.unstubAllGlobals(); }
+  } finally {
+    stop();
+    resetProgressSocketForTests();
+    setAuthToken(null);
+    window.removeEventListener(APP_EVENTS.mcpScreenAction, received);
+    vi.unstubAllGlobals();
+  }
 });
 
 // R13-WS-1 — 유지보수 거부(1013)는 서버가 accept 한 뒤 곧바로 닫아 매번 onopen 이 뜬다.

@@ -93,6 +93,11 @@ it("디자인 토큰·입력층 순서의 CSS 계약을 유지한다", () => {
   expect(rule(".scene-group")).toContain("z-index: 0; pointer-events: none");
   expect(rule(".scene-group-edge")).toContain("z-index: 1; pointer-events: auto");
   expect(rule(".scene-group-resize")).toContain("z-index: 2");
+  // 모서리 삼각형(Jay 12-14 시안 v11) — 안 고름 회색(색 정한 그룹도) · 올림 그룹 색 60% · 고름 그룹 색
+  expect(rule(".scene-group-resize::after")).toContain("var(--border2) 45%");
+  expect(rule(".scene-group-resize::after")).not.toContain("--gc");
+  expect(rule(".scene-group-resize:hover::after")).toContain("color-mix(in srgb, var(--gc, var(--accent)) 60%, transparent) 45%");
+  expect(rule(".scene-group.selected .scene-group-resize::after")).toContain("var(--gc, var(--accent)) 45%");
   for (const side of ["top", "right", "bottom", "left"]) {
     const edge = rule(`.scene-group-edge.edge-${side}`), dimension = side === "top" || side === "bottom" ? "height" : "width";
     expect(edge).toContain(`${side}: calc(0px - var(--scene-group-edge-half, 12px))`);
