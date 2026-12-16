@@ -599,3 +599,12 @@ def test_context_lives_until_last_byte_and_aborts_blocked_send(hub, board, chang
         assert_error(fetch(hub), 401)
         hub.env = new_env
         assert fetch(hub).status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/media/missing.png", "/media/원본.png"])
+def test_multiple_media_require_pick_before_resolution(hub, path):
+    hub.rows["g"]["assets"].append({"file_path": path, "type": "image"})
+    assert fetch(hub).status_code == 409
+    hub.cache.assert_not_awaited()
+    hub.rows["g"]["creator_uid"] = "other"
+    assert fetch(hub).status_code == 403

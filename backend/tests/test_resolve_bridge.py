@@ -501,6 +501,19 @@ class PanelStagingTests(unittest.TestCase):
             self.assertEqual(managed.children.count(made["copy"]), 1)
             delete.assert_not_called()
 
+    def test_duplicate_cleanup_requires_both_lists(self):
+        for method in ("GetClipList", "GetSubFolderList"):
+            parent = FakeFolder("parent")
+            created = FakeFolder("item copy")
+            setattr(created, method, lambda: None)
+            def add(parent, name):
+                parent.children.extend([FakeFolder(name), created])
+                return created
+            with mock.patch.object(self.pool, "AddSubFolder", add), mock.patch.object(self.pool, "DeleteFolders") as delete:
+                with self.assertRaises(resolve_bridge._Unknown):
+                    resolve_bridge._subfolder(parent, "item", self.pool)
+                delete.assert_not_called()
+
     def test_non_panel_destination_still_cleans_duplicate_by_default(self):
         adding, made = self.duplicate_add("C99")
         with adding, mock.patch.object(self.pool, "DeleteFolders", wraps=self.pool.DeleteFolders) as delete:
@@ -2229,6 +2242,37 @@ class ResolveBridgeTests(unittest.TestCase):
             "items": items,
         }
 
+    def test_asset_folder_aliases_stop_before_mutation(self):
+        for pair in ((".ref", "ref"), (".ref/a", "ref/b"), ("A", "a"), ("é", "e\u0301")):
+            result = import_manifest_to_current_project(self._asset_manifest(*pair), resolve=self.resolve)
+            self.assertEqual(result["error_code"], "asset_bin_collision")
+            self.assertFalse(self.pool.root.children)
+        result = import_manifest_to_current_project(self._asset_manifest(".ref", ".ref"), resolve=self.resolve)
+        self.assertEqual([row["media_pool_path"] for row in result["items"]], ["MV Hub 어셋/소스/ref"] * 2)
+
+    def test_asset_long_path_checks_only_use_extended_form(self):
+        if os.name != "nt":
+            self.skipTest("Windows")
+        for prefix in ("D:\\", "\\\\host.invalid\\share\\"):
+            manifest = self._asset_manifest("a")
+            source = prefix + "deep\\" * 58 + "image.png"
+            manifest["items"][0]["local_path"] = source
+            seen = []
+            stat = Path.stat
+            info = stat(self.root / "asset-0.png")
+            def checked(path, *args, **kwargs):
+                if str(path).endswith("image.png"):
+                    seen.append(str(path))
+                    return info
+                return stat(path, *args, **kwargs)
+            with mock.patch.object(Path, "stat", checked), mock.patch.object(resolve_bridge, "_normal_path", str):
+                result = import_manifest_to_current_project(manifest, resolve=self.resolve)
+            self.assertEqual(result["imported"], 1)
+            from app.services.path_safety import extended_path
+            self.assertEqual(seen, [str(extended_path(Path(source)))] * 2)
+            self.assertEqual(result["items"][0]["local_path"], source)
+            self.assertIn(source, str(self.pool.import_calls[-1]).replace("\\\\", "\\"))
+
     def test_asset_bins_are_separate_reused_and_never_stamped(self):
         for name in ("소스", "어셋"):
             generated = {**self._manifest(), "project_name": name}
@@ -2851,6 +2895,45 @@ class ResolveBridgeTests(unittest.TestCase):
             {**manifest, "folder_paths": ["ep001/c0010"], "items": [second_item]},
         )
 
+    def test_unreadable_rebuild_lists_stop_all_later_writes(self):
+        for phase in ("tree", "snapshot", "before_delete", "staging", "recovery"):
+            for raises in (False, True):
+                with self.subTest(phase=phase, raises=raises):
+                    self.pool = FakeMediaPool()
+                    self.manager.project.media_pool = self.pool
+                    first, second = self._reorder_manifests()
+                    import_manifest_to_current_project(first, resolve=self.resolve)
+                    leaf = self.pool.root.children[0].children[0].children[0].children[0]
+                    failed = []
+                    def fail():
+                        failed.append((self.manager.saved, len(self.pool.import_calls), delete.call_count))
+                        if raises:
+                            raise RuntimeError("unavailable")
+                        return None
+                    add = self.pool.AddSubFolder
+                    def create(parent, name):
+                        child = add(parent, name)
+                        if name == "c0015" and phase in ("staging", "recovery"):
+                            child.GetClipList = fail
+                        return child
+                    self.pool.AddSubFolder = create
+                    if phase == "recovery":
+                        self.pool.MoveClips = lambda *args: False
+                    if phase == "tree":
+                        leaf.GetSubFolderList = fail
+                    if phase in ("snapshot", "before_delete"):
+                        read = leaf.GetClipList
+                        leaf.GetClipList = lambda: fail() if phase == "snapshot" or not leaf.clips else read()
+                    with mock.patch.object(self.pool, "DeleteFolders", wraps=self.pool.DeleteFolders) as delete:
+                        result = import_manifest_to_current_project(second, resolve=self.resolve)
+                    self.assertTrue(failed)
+                    self.assertEqual(failed[0], (self.manager.saved, len(self.pool.import_calls), delete.call_count))
+                    self.assertEqual(result["error_code"], "rebuild_recovery_needed")
+                    if phase != "tree":
+                        self.assertTrue(result["folder_order_backup"])
+                    if phase not in ("tree", "snapshot"):
+                        self.assertTrue(result["rebuild_staging_bin"])
+
     def test_switching_projects_during_the_reorder_backup_stops_before_moving_clips(self):
         first, second = self._reorder_manifests()
         import_manifest_to_current_project(first, resolve=self.resolve)
@@ -3193,7 +3276,7 @@ class FastBinSortTests(unittest.TestCase):
 
     def test_folder_list_that_answers_none_is_not_treated_as_empty(self):
         self.existing["c0040"].GetSubFolderList = lambda: None
-        self._assert_old_rebuild(self._send())
+        self.assertEqual(self._send()["error_code"], "rebuild_recovery_needed")
         self.assertEqual(self.pool.move_calls, [])
 
     # 실패 → 처음 상태로 돌아간 것을 확인 → 기존 다시 짓기

@@ -47,9 +47,11 @@ def by_text(text: str, exact: bool = True) -> str:
     return f"{BUTTONS}.find(b => {test} && b.getBoundingClientRect().width > 0)"
 
 
-async def login(pg: Page, base_url: str, creds: dict) -> str:
+async def login(pg: Page, base_url: str, creds: dict, *, verify=None) -> str:
     """AUTH-on 서버의 로그인 화면을 통과한다. 자격은 servers.py 가 만든 일회용 관리자(S/creds.json)만 쓴다."""
     await pg.goto(base_url, settle=3)
+    if verify:
+        await verify()
     if not await pg.eval("!!document.querySelector('.login-submit')"):
         return "already"
     await pg.click("document.querySelectorAll('input')[0]")

@@ -2957,8 +2957,13 @@ def _drag_project_files(items, request, check_context, *, strict=False, marker_i
     return found
 
 
+class OriginalSelectionRequired(HTTPException):
+    def __init__(self):
+        super().__init__(409, "원본 하나를 선택해 주세요")
+
+
 @windows_drag.traced_async("generation_files")
-async def _generation_drag_files(body, request, check_context, *, strict=False, marker_items=None, location_record=None, web_download=False):
+async def _generation_drag_files(body, request, check_context, *, strict=False, marker_items=None, location_record=None, web_download=False, single_original=False):
     from .. import active_account, config
     from ..deps import account_author_uids
     from ..services import media_cache, asset_sync
@@ -3131,6 +3136,10 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
             files = []
             wanted = picks.get(generation_id)
             if allowed:
+                if single_original and wanted is None and sum(
+                    asset.get("type") in ("image", "video", "audio") for asset in generation.get("assets") or []
+                ) > 1:
+                    raise OriginalSelectionRequired()
                 for media in [*(generation.get("assets") or []), *(generation.get("references") or [])]:
                     if media.get("type") in ("image", "video", "audio"):
                         for field in ("file_path", "source_url", "share_url"):

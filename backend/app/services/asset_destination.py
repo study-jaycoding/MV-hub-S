@@ -372,11 +372,18 @@ def control(*, owner, expected_context, items, action, destination=None):
                 'SELECT * FROM asset_destination_outbox WHERE sync_id=? AND owner_uid=? AND account_key=? AND server_origin=?',
                 (item['sync_id'], owner, account, origin)).fetchone() for item in items}
             roots = {sid: _current_root(conn, row) for sid, row in rows.items() if row is not None}
+        probes = {}
         for sid, row in rows.items():
             if row is None or row['state'] not in ('held', 'retrying'):
                 continue
+            current = roots[sid]
+            key = (current, row['root_path'], row['relative_dir'], row['destination_kind'],
+                   row['project_id'], row['project_name'], row['owner_uid'])
+            if key in probes:
+                if probes[key] is not None:
+                    failures[sid] = probes[key]
+                continue
             try:
-                current = roots[sid]
                 if current is None:
                     raise admission.DestinationError('asset_destination_changed', 409)
                 def probe(row=row):
@@ -388,6 +395,7 @@ def control(*, owner, expected_context, items, action, destination=None):
                 admission.check_filesystem(probe)
             except admission.DestinationError as exc:
                 failures[sid] = str(exc)
+            probes[key] = failures.get(sid)
     results = []
     with active_account.transition_lock, db.get_connection() as conn:
         conn.execute('BEGIN IMMEDIATE')

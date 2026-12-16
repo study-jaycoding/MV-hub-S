@@ -1599,3 +1599,31 @@ def test_supervisor_sleeps_until_ready_then_waits_for_pipe_or_poll(workers, monk
     workers.children[0].kill()
     wait_until(lambda: len(workers.children) >= 2 and native.ready())
     assert drag()
+
+
+@pytest.mark.parametrize("mode", ["hung", "progress", "responsive", "unknown"])
+def test_approved_drop_requires_confirmed_stall(workers, monkeypatch, mode):
+    monkeypatch.setattr(native, "DROP_STALL_SECONDS", .08, raising=False)
+    monkeypatch.setattr(native, "DROP_POLL_SECONDS", .02, raising=False)
+    samples = []
+    def sample(target):
+        samples.append(target)
+        if mode == "unknown":
+            return None
+        return mode != "responsive", len(samples) if mode == "progress" else 0
+    monkeypatch.setattr(native, "_drop_sample", sample)
+    monkeypatch.setattr(native, "_drop_target", lambda: (1, 2, 3))
+    slow = _SUCCESS.replace(
+        "    print(json.dumps({'event':'result'", "    time.sleep(.5)\n    print(json.dumps({'event':'result'")
+    workers.sources.extend([slow, _SUCCESS])
+    workers.manager.start()
+    wait_until(native.ready)
+    if mode == "hung":
+        with pytest.raises(OSError, match="uncertain"):
+            drag()
+        assert not workers.manager.drag_lock.locked()
+        wait_until(lambda: len(workers.children) > 1 and native.ready())
+        assert drag()
+    else:
+        assert drag()
+        assert len(samples) >= 2

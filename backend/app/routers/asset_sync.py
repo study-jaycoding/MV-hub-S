@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
@@ -349,7 +349,7 @@ def _status(request, project_id, view, ids=None):
                             'rescanning': asset_backfill.rescanning(owner,account_key,_proxy.base_url())}}
 
 
-def _destination_control(body, request, action):
+def _destination_control(body, request, action, workspace_id=None):
     from ..services import asset_destination, asset_destination_admission as admission, asset_paths
     from . import assets
     try:
@@ -364,7 +364,8 @@ def _destination_control(body, request, action):
                 else:
                     normalized = admission.normalize_request(body.project, body.dir, body.project_id)
                     target = assets.folder_destination(request, normalized['project'], normalized['dir'], owner,
-                        project_id=normalized.get('project_id'), strict=True)
+                        project_id=normalized.get('project_id'), strict=True,
+                        workspace={'scope': 'team', 'id': workspace_id} if workspace_id else None)
             results = asset_destination.control(owner=owner, expected_context=body.context,
                 items=[item.model_dump() for item in body.items], action=action, destination=target)
         if action == 'approve' and any(item['result'] == 'approved' for item in results):
@@ -382,8 +383,9 @@ def destination_approve(body: DestinationControl, request: Request):
 
 
 @local_router.post('/destinations/retarget')
-def destination_retarget(body: DestinationRetarget, request: Request):
-    return _destination_control(body, request, 'retarget')
+def destination_retarget(body: DestinationRetarget, request: Request,
+                         workspace_id: Annotated[str | None, Query(max_length=100)] = None):
+    return _destination_control(body, request, 'retarget', workspace_id)
 
 
 @local_router.post('/destinations/remove')
@@ -393,15 +395,42 @@ def destination_remove(body: DestinationControl, request: Request):
 
 @local_router.post('/resolve')
 def local_resolve(body: ResolveIn, request: Request, view: Literal['full', 'items'] = 'full'):
-    data = _status(request, body.project_id, view, body.asset_content_ids)
+    epoch = active_account.account_epoch()
+    try:
+        with db.pinned_share_operation(capture_local_operation(request)):
+            connection = shared_connection.PINNED_CONNECTION.get() or shared_connection.stored_connection()
+
+            def check():
+                db.require_share_operation_epoch()
+                if shared_connection.stored_connection() != connection or active_account.account_epoch() != epoch:
+                    raise HTTPException(409, 'asset_connection_changed')
+
+            with _proxy.pinned_connection(connection):
+                check()
+                data = _status(request, body.project_id, view, body.asset_content_ids)
+                check()
+                _resolve_missing(body, data, check)
+                check()
+                return data
+    except db.DatabaseEpochChanged:
+        raise HTTPException(409, 'asset_connection_changed') from None
+
+
+def _resolve_missing(body, data, check):
     ready={r['asset_content_id'] for r in data['items'] if r['state']=='ready' and r.get('server_origin')==_proxy.base_url()}
     missing=[cid for cid in body.asset_content_ids if cid not in ready or body.previous_location_ids.get(cid)]
     if missing and _proxy.proxying():
-        remote=_proxy.proxy_json('POST','/api/asset-sync/resolve',body={'project_id':body.project_id,'asset_content_ids':missing,'previous_location_ids':{cid:body.previous_location_ids[cid] for cid in missing if cid in body.previous_location_ids}})
+        check()
+        try:
+            remote = _proxy.proxy_json('POST', '/api/asset-sync/resolve', body={
+                'project_id': body.project_id, 'asset_content_ids': missing,
+                'previous_location_ids': {cid: body.previous_location_ids[cid] for cid in missing if cid in body.previous_location_ids},
+            })
+        finally:
+            check()
         for row in remote.get('items') or []:
             if row.get('asset_content_id') in missing and row.get('project_id')==body.project_id:
                 data['items'].append({**row,'server_origin':_proxy.base_url(),'server_file_path':row.get('file_path'),'target_project_id':body.project_id})
-    return data
 
 
 @local_router.post('/register')

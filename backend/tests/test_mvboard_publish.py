@@ -69,6 +69,7 @@ def console(board):
     app = ui.App.__new__(ui.App)
     app.inst = SimpleNamespace(root=service.ROOT)
     app.session = SimpleNamespace(server="http://127.0.0.1:1", token="fake", email="admin@test")
+    app.stop = ui.threading.Event()
     app._put = Mock()
     return app
 
@@ -175,3 +176,51 @@ def test_handoff_has_frontmatter_and_records_final_3d_decision():
     assert text.startswith("---\n") and "status: active\n" in text.split("---", 2)[1]
     assert "MV Hub로는 그림·영상·소리만, 3D는 넣지 않음" in text
     assert "Jay 결정 대기" not in text
+
+
+@pytest.mark.parametrize("closing", [False, True])
+def test_board_completion_retries_until_stopped(board, closing):
+    app = console(board)
+    def enqueue(item):
+        if closing:
+            app.stop.set()
+        return app._put.call_count == 3
+    app._put.side_effect = enqueue
+    app._mvboard_worker("view", None, {}, app.session)
+    assert app._put.call_count == (1 if closing else 3)
+    assert all(call.args == app._put.call_args.args for call in app._put.call_args_list)
+
+
+def test_zip_receipt_size_matches_installation(board, monkeypatch):
+    files = ["MV Board.exe", "폴더/" + "한글"*80 + ".txt"]
+    entries = [("./폴더/", b"")] + [("./"+name, b"file") for name in files]
+    selected = package(board, entries=entries)
+    size = len(board.core._io._bytes({name: "0"*64 for name in files}))
+    monkeypatch.setattr(board.core, "MAX_JSON", size-1)
+    with pytest.raises(ValueError, match="확인 정보"):
+        publish(board, selected)
+    monkeypatch.setattr(board.core, "MAX_JSON", size)
+    publish(board, selected)
+    service.install(selected["manifest_sha256"], None)
+    assert (board.home / "app/1.0.0/.mvboard-files.json").stat().st_size == size
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+def test_zip_receipt_one_mib_boundary(delta):
+    import zipfile
+    from app.services.mvboard_install import core
+    module = core()
+    names = {module.EXE_NAME: "0"*64}
+    for i in range(5000):
+        names[f"{i:05d}/" + "한"*40] = "0"*64
+    names["a"] = "0"*64
+    padding = module.MAX_JSON + delta - len(module._io._bytes(names))
+    names["a"*(padding+1)] = names.pop("a")
+    assert len(module._io._bytes(names)) == module.MAX_JSON + delta
+    entries = [zipfile.ZipInfo(name) for name in names]
+    archive = SimpleNamespace(infolist=lambda: entries)
+    if delta > 0:
+        with pytest.raises(ValueError, match="확인 정보"):
+            module.zip_entries(archive)
+    else:
+        assert len(module.zip_entries(archive)) == len(entries)

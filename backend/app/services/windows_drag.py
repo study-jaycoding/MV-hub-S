@@ -85,6 +85,8 @@ def _api():
         (api.user.GetSystemMetrics, [ct.c_int], ct.c_int),
         (api.user.GetCursorPos, [ct.POINTER(wintypes.POINT)], ct.c_int),
         (api.user.WindowFromPoint, [wintypes.POINT], PTR),
+        (api.user.IsHungAppWindow, [PTR], ct.c_int),
+        (api.kernel.GetProcessIoCounters, [PTR, ct.POINTER(ct.c_uint64)], ct.c_int),
         (api.user.GetCapture, [], PTR),
         (api.user.ScreenToClient, [PTR, ct.POINTER(wintypes.POINT)], ct.c_int),
         (api.user.PostMessageW, [PTR, ct.c_uint, ct.c_size_t, ct.c_ssize_t], ct.c_int),
@@ -877,6 +879,42 @@ MAX_RESPONSE_LINE = 128 * 1024
 RESTART_SECONDS = 1
 READY_SECONDS = 10
 BROKEN_DROP_SECONDS = 5
+DROP_STALL_SECONDS = 60
+DROP_POLL_SECONDS = 2
+
+
+def _drop_target():
+    api = _api()
+    point, pid = wintypes.POINT(), DWORD()
+    if api.user.GetCursorPos(ct.byref(point)):
+        window = api.user.WindowFromPoint(point)
+        thread = api.user.GetWindowThreadProcessId(window, ct.byref(pid)) if window else 0
+        if thread and pid.value:
+            return window, thread, pid.value
+    return None
+
+
+def _drop_sample(target):
+    """Only a hung window with unchanged read/write byte counts is evidence of a stall."""
+    api = _api()
+    window, thread, pid = target
+    current = DWORD()
+    if api.user.GetWindowThreadProcessId(window, ct.byref(current)) != thread or current.value != pid:
+        return None
+    if not api.user.IsHungAppWindow(window):
+        return False, None
+    handle = api.kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        counters = (ct.c_uint64 * 6)()  # IO_COUNTERS, ReadTransferCount and WriteTransferCount
+        if api.kernel.GetProcessIoCounters(handle, counters):
+            return True, (counters[3], counters[4])
+        return None
+    finally:
+        api.kernel.CloseHandle(handle)
+
+
 _log = logging.getLogger(__name__)
 _trace_request = ContextVar("native_drag_trace_request", default=0)
 _trace_parent = ContextVar("native_drag_trace_parent", default=0)
@@ -1150,6 +1188,8 @@ class Resident:
         if not self.drag_lock.acquire(blocking=False):
             raise OSError("Windows drag is busy")
         dropping, cancel_at, released_at, terminal = False, None, None, False
+        target = last_sample = stalled_since = None
+        next_poll = 0
         started = time.monotonic()
         try:
             # Recheck after acquiring the single-drag slot; no process is started here.
@@ -1168,6 +1208,17 @@ class Resident:
                                  **({"request_id": _trace_request.get()} if os.environ.get("MVHUB_DRAG_TRACE") == "1" else {})})
             trace("request")
             while True:
+                if dropping and target and time.monotonic() >= next_poll:
+                    sample = _drop_sample(target)
+                    now = time.monotonic()
+                    next_poll = now + DROP_POLL_SECONDS
+                    if not sample or not sample[0]:
+                        stalled_since = None
+                    elif sample != last_sample or stalled_since is None:
+                        stalled_since = now
+                    elif now - stalled_since >= DROP_STALL_SECONDS:
+                        raise OSError("Windows drop target stopped responding; copy result uncertain")
+                    last_sample = sample
                 if not dropping and cancel_at is None:
                     held, escape, valid = _gesture_state()
                     if not held and released_at is None:
@@ -1199,10 +1250,12 @@ class Resident:
                     if dropping:
                         continue
                     if cancel_at is None and not cancelled.is_set():
+                        target = _drop_target()
                         if before_drop is not None:
                             before_drop()
                         if not cancelled.is_set():
                             trace("drop_approved")
+                            next_poll = time.monotonic() + DROP_POLL_SECONDS
                             dropping = True
                             helper.dropping.set()
                             send("drop")

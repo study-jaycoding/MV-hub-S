@@ -362,7 +362,7 @@ def test_bad_previous_does_not_block_current_launch_or_update(board, tmp_path, b
     assert board.core.current(board.home)["previous"]["version"] == "1.1.0"
 
 
-@pytest.mark.parametrize("damage", ["missing_exe", "bad_bytes", "bad_pointer", "missing_manifest"])
+@pytest.mark.parametrize("damage", ["missing_exe", "bad_bytes", "bad_pointer", "missing_manifest", "corrupt_manifest"])
 def test_reinstall_repairs_in_new_immutable_folder(board, damage):
     selected = installed(board)
     folder = board.home / "app/1.0.0"
@@ -370,6 +370,8 @@ def test_reinstall_repairs_in_new_immutable_folder(board, damage):
         (folder / "MV Board.exe").unlink()
     elif damage == "bad_bytes":
         (folder / "MV Board.exe").write_bytes(b"quarantined")
+    elif damage == "corrupt_manifest":
+        (folder / ".mvboard-manifest.json").write_bytes(b"{")
     elif damage == "bad_pointer":
         (board.home / "current.json").write_bytes(b"{")
     else:
@@ -899,3 +901,111 @@ def test_front_uses_window_owners(monkeypatch):
     monkeypatch.setattr(service.threading, "Thread", lambda target, **kw: SimpleNamespace(start=target))
     service.bring_board_forward("MV Board.exe")
     assert seen == [({20}, 99)]
+
+
+@pytest.mark.parametrize("failure", ["shortcut", "registration", "cancel", "pointer", "interrupted", "committed"])
+def test_first_activation_restores_registration(board, monkeypatch, failure):
+    selected = package(board)
+    publish(board, selected)
+    old = {"shortcut": "other", "default": "other", "UserChoice": "untouched"}
+    state = dict(old)
+    class Registration:
+        def snapshot(self):
+            return dict(state)
+        def restore(self, before):
+            if failure in ("interrupted", "committed") and blocked:
+                raise OSError("interrupted cleanup")
+            state.clear()
+            state.update(before)
+        def __call__(self, entry):
+            state["shortcut"] = entry["exe"]
+            if failure == "shortcut":
+                raise OSError("shortcut")
+            state["command"] = entry["exe"]
+            if failure in ("registration", "interrupted"):
+                raise OSError("registration")
+    registration = Registration()
+    blocked = True
+    replace = board.core.replace_current
+    def pointer(home, value):
+        if failure == "committed":
+            replace(home, value)
+        raise OSError("pointer")
+    monkeypatch.setattr(board.core, "replace_current", pointer)
+    with pytest.raises((OSError, ValueError)):
+        service.install(selected["manifest_sha256"], None, integration=registration,
+                        cancelled=lambda: failure == "cancel" and "command" in state)
+    if failure in ("interrupted", "committed"):
+        blocked = False
+        with pytest.raises(ValueError):
+            service.install(selected["manifest_sha256"], "stale", integration=registration)
+    if failure == "committed":
+        assert state["command"] == board.core.current(board.home)["exe"]
+    else:
+        assert state == old
+        assert board.core.current(board.home) is None
+
+
+def test_damaged_manifest_cannot_authorize_different_release(board):
+    installed(board)
+    folder = board.home / "app/1.0.0"
+    (folder / ".mvboard-manifest.json").unlink()
+    changed = package(board, entries=[("MV Board.exe", b"changed")])
+    publish(board, changed)
+    with pytest.raises(ValueError):
+        service.install(changed["manifest_sha256"], "1.0.0")
+
+
+@pytest.mark.parametrize("failed_step", range(6))
+def test_windows_partial_registration_restores_original_values(board, monkeypatch, failed_step):
+    from contextlib import contextmanager
+
+    shortcut = board.home.parent / "test.lnk"
+    if failed_step % 2:
+        shortcut.write_bytes(b"previous")
+    monkeypatch.setattr(service, "_shortcut_path", lambda: shortcut)
+    original = {r"Software\Classes\MVBoard.Document": {"": ("old", 1), "extra": ("untouched", 1)},
+                r"Software\Classes\.mvboard\OpenWithProgids": {"MVBoard.Document": (b"old", 3)},
+                r"Software\Classes\.mvboard": {"other": ("untouched", 1)}}
+    values = {key: dict(row) for key, row in original.items()}
+    writes = []
+
+    @contextmanager
+    def create(root, key):
+        assert root == "user" and "UserChoice" not in key
+        values.setdefault(key, {})
+        yield key
+
+    @contextmanager
+    def opened(root, key, *args):
+        assert "UserChoice" not in key
+        if root == "merged" or key not in values:
+            raise FileNotFoundError()
+        yield key
+
+    def query(key, name):
+        if name not in values[key]:
+            raise FileNotFoundError()
+        return values[key][name]
+
+    def write(key, name, _, kind, data):
+        writes.append(key)
+        values[key][name] = (data, kind)
+        if len(writes) == failed_step:
+            raise OSError("interrupted")
+
+    registry = SimpleNamespace(HKEY_CURRENT_USER="user", HKEY_CLASSES_ROOT="merged", REG_SZ=1,
+        REG_NONE=0, KEY_READ=1, KEY_SET_VALUE=2, OpenKey=opened, CreateKey=create, QueryValueEx=query,
+        SetValueEx=write, DeleteValue=lambda key, name: values[key].pop(name, None),
+        QueryInfoKey=lambda key: (0, len(values[key]), 0), DeleteKey=lambda root, key: values.pop(key))
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    def link(*args, **kwargs):
+        shortcut.write_bytes(b"installed")
+        return SimpleNamespace(returncode=int(failed_step == 0))
+    monkeypatch.setattr(service.subprocess, "run", link)
+    selected = package(board)
+    publish(board, selected)
+    with pytest.raises((OSError, ValueError)):
+        service.install(selected["manifest_sha256"], None, integration=WINDOWS_INTEGRATE)
+    assert values == original
+    assert (shortcut.read_bytes() if shortcut.exists() else None) == (b"previous" if failed_step % 2 else None)

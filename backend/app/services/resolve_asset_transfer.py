@@ -11,6 +11,7 @@ from .asset_destination_admission import validate_relative
 from .asset_paths import COMBINED_INTERNAL_PROJECT, INTERNAL_FOLDERS
 from .media_types import asset_media_type
 from .path_safety import extended_path, path_comparison_key
+from .resolve_bridge import validate_asset_bins
 
 
 def build_asset_manifest(
@@ -27,6 +28,7 @@ def build_asset_manifest(
         raise ValueError("어셋 프로젝트 이름이 올바르지 않습니다")
     root = extended_path(project_dir(project))
     items = []
+    folders = set()
     seen = set()
     for raw in paths:
         # validate_relative는 끝의 구분자를 지우므로 원래 입력에서 먼저 확인한다.
@@ -34,6 +36,7 @@ def build_asset_manifest(
             raise ValueError("어셋 파일 이름이 비어 있습니다")
         relative = validate_relative(raw)
         folder, _, filename = relative.rpartition("/")
+        folders.add(folder)
         head = relative.partition("/")[0]
         if combined and (not folder or head not in INTERNAL_FOLDERS):
             raise ValueError("imp/cap은 imports 또는 captures 아래 파일만 보낼 수 있습니다")
@@ -59,6 +62,7 @@ def build_asset_manifest(
             "generation_id": "", "folder_path": folder, "filename": filename,
             "media_type": media_type, "local_path": str(key), "status": "skipped", "error": None,
         })
+    validate_asset_bins(folders)
     return {
         "format": "mvhub.resolve-asset-transfer",
         "version": 1,

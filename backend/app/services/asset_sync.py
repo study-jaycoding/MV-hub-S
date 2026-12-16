@@ -364,8 +364,9 @@ def process_one(changed=None):
     with db.pinned_share_operation():
         owner = active_account.active_uid()
         account_key = active_account.account_key() or ''
-        token = shared_connection.token()
-        origin = shared_connection.base_url()
+        with active_account.transition_lock:
+            token = shared_connection.token()
+            origin = shared_connection.base_url()
         if not owner or not token:
             return False
         with db.get_connection() as conn:
@@ -425,7 +426,8 @@ def verify_one(changed=None):
     with db.pinned_share_operation():
         owner = active_account.active_uid()
         account_key = active_account.account_key() or ''
-        token, origin = shared_connection.token(), shared_connection.base_url()
+        with active_account.transition_lock:
+            token, origin = shared_connection.token(), shared_connection.base_url()
         if not owner or not token:
             return False
         now = time.time()

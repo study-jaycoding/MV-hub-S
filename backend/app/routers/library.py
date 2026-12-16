@@ -814,6 +814,7 @@ async def merge_videos(req: MergeReq):
     # 응답 전송이 끝나면 임시 폴더 정리(BackgroundTask).
     return FileResponse(
         out, media_type="video/mp4", filename=f"{safe}.mp4",
+        headers={"X-MVHub-Merge-Timing": "1"} if timed else None,
         background=BackgroundTask(shutil.rmtree, workdir, ignore_errors=True),
     )
 

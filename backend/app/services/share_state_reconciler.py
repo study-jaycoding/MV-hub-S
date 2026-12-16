@@ -77,10 +77,11 @@ def _proxy_context() -> tuple[str, str] | None:
     """현재 계정에 저장된 권위 서버·토큰. SQLite 접근이라 호출자가 ``to_thread``로 감싼다."""
     if _proxy is None or not _proxy.proxying():
         return None
-    token = _proxy.token()
-    if not token:
-        return None
-    return repo.normalize_share_server_origin(_proxy.base_url()), token
+    with active_account.transition_lock:
+        token = _proxy.token()
+        if not token:
+            return None
+        return repo.normalize_share_server_origin(_proxy.base_url()), token
 
 
 def _observed_payload(intent: Mapping[str, Any]) -> dict[str, Any]:
