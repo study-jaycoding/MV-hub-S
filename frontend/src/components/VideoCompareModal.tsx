@@ -240,7 +240,7 @@ export function VideoCompareModal({
   const durs = videos.map((video, i) => measured[i]?.url === video.url ? measured[i].duration : 0);
   useLayoutEffect(() => {
     setMeasured(previous => previous.length ? previous.map((entry, i) =>
-      videos[i]?.type === "video" && entry.url === videos[i].url ? entry : { url: "", duration: 0 }) : previous);
+      videos[i]?.type === "video" && entry?.url === videos[i].url ? entry : { url: "", duration: 0 }) : previous);
   }, [srcKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const maxDur = Math.max(0, ...videoIdx.map((i) => durs[i] || 0));
   const [t, setT] = useState(0);
@@ -375,9 +375,8 @@ export function VideoCompareModal({
     const url = videos[i].url;
     setMeasured((prev) => {
       if (prev[i]?.url === url && prev[i].duration === d) return prev;
-      const next = [...prev];
-      next[i] = { url, duration: d };
-      return next;
+      // 뒤쪽 영상의 길이가 먼저 도착해도 앞자리를 비워 두지 않는다.
+      return videos.map((_, index) => index === i ? { url, duration: d } : prev[index] ?? { url: "", duration: 0 });
     });
     v.playbackRate = speed;
     v.muted = sound !== i;

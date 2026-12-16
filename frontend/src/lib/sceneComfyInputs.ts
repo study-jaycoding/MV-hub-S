@@ -482,11 +482,12 @@ function comfyMediaAssignmentLegacy(
     out.push({ ...(a ? assetIdentity(a) : {}), type, url: url || "", name: mediaFileName(url || "", type, out.length + 1),
       label: fileLabel(a?.file_path, url), source_gen_id: gid });
   };
-  const pushComfy = (card: SceneCard) => {
+  const pushComfy = (card: SceneCard, representative?: string) => {
     const outputs = overlay ? overlay[card.id] || [] : card.comfyCfg?.outputs || [];
     for (const output of outputs) {
       if (output.kind !== "image" && output.kind !== "video") continue;
       const gid = "saved_generation_id" in output ? output.saved_generation_id : undefined;
+      if (representative && gid && gid !== representative) continue;
       const asset = typeof gid === "string" ? ownEntry(genData, gid)?.assets?.[0] : undefined;
       const raw = asset?.asset_content_id ? asset.file_path : asset?.source_url || asset?.file_path;
       const url = output.url || (raw ? refMediaSrc({ file_path: raw, type: output.kind }) : undefined);
@@ -508,17 +509,20 @@ function comfyMediaAssignmentLegacy(
       pushComfy(s);
     else if (s.kind === "list") {
       const li = collectListInputs(s.id, cardsById, resolved, overlay);
-      // list 안의 생성물 항목 — comfy 는 실행 출력(overlay/결과)을 직접 미디어로(라이브러리 저장 전에도 동작), 그 밖은 결과물.
-      const pushGenItem = (gc?: SceneCard) => {
-        if (gc?.kind === "comfy") {
+      // 실행 중이거나 아직 저장하지 않은 출력은 저장된 대표가 사라져도 그대로 읽는다.
+      const useComfyOutput = (card: SceneCard) => !!overlay || !!card.comfyCfg?.outputs?.some(
+        output => (output.kind === "image" || output.kind === "video") && !output.saved_generation_id);
+      const pushGenItem = (gc: SceneCard) => {
+        if (gc.kind === "comfy") {
           const before = out.length;
-          pushComfy(gc);
-          if (bound && !e.comfyInput && out.length === before) fail("리스트에 연결된 Comfy 미디어를 아직 얻지 못했습니다", "missing-list-comfy", undefined, gc.id);
+          const representative = useComfyOutput(gc) ? undefined : gc.genId || undefined;
+          pushComfy(gc, representative);
+          if (!representative && bound && !e.comfyInput && out.length === before) fail("리스트에 연결된 Comfy 미디어를 아직 얻지 못했습니다", "missing-list-comfy", undefined, gc.id);
           if (out.length > before || overlay) return;
         }
         pushGen(gc);
       };
-      for (const item of listGenItems(li, cardsById, genData)) {
+      for (const item of listGenItems(li, cardsById, genData, undefined, useComfyOutput)) {
         if (item.kind === "reference") {
           if (bound && !e.comfyInput && !item.refs?.length) fail("리스트에 연결된 미디어를 아직 얻지 못했습니다", "missing-list-media", undefined, item.id);
           (item.refs || []).forEach(pushRef);

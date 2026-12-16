@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app import config, db, deps, repo
@@ -90,6 +90,49 @@ def test_migration_twice(client):
         assert rows("SELECT * FROM edit_state") == []
         assert rows("SELECT * FROM generation ORDER BY id") == before
         assert rows("PRAGMA integrity_check") == [("ok",)]
+
+
+def test_legacy_edit_history_checks_remote_target_before_omitting_state(client, monkeypatch):
+    target = dict(repo.get_generation("a"), id="remote", job_id="job-remote", parent_gen_id="derived")
+    proxy = Mock(side_effect=[HTTPException(404, "Not Found"), {"target": target}])
+    monkeypatch.setattr(generation._proxy, "proxying", lambda: True)
+    monkeypatch.setattr(generation._proxy, "proxy_get", proxy)
+
+    def edit(source):
+        history = client.get(f"/api/generations/{source}/edit-history")
+        data = body(source=source)
+        if history.is_success and history.json().get("local_source") is False:
+            del data["create"]["edit_state"]
+        return history, submit(client, data)
+
+    local, saved = edit("job-a")
+    assert local.json()["local_source"] is True
+    proxy.assert_not_called()
+    remote, unsaved = edit("job-remote")
+    assert remote.json()["local_source"] is False
+    assert remote.json()["focus_id"] == "remote"
+    assert [v["parent_gen_id"] for v in remote.json()["versions"]] == [None]
+    assert [c.args[0] for c in proxy.call_args_list] == [
+        "/api/generations/job-remote/edit-history", "/api/generations/job-remote/history"]
+    assert rows("SELECT gen_id FROM edit_state") == [(saved,)]
+    assert rows("SELECT child_gen_id FROM history WHERE is_edit=1") == [(saved,)]
+    assert saved != unsaved and rows("SELECT count(*) FROM gen_request") == [(2,)]
+
+
+@pytest.mark.parametrize("first, check, expected", [
+    (403, None, 403), (404, HTTPException(403), 403), (404, HTTPException(404), 404),
+    (404, {"target": {"id": "remote", "deleted": True}}, 404),
+    (404, {"target": {"id": "other"}}, 404),
+])
+def test_legacy_edit_history_denied_or_missing(client, monkeypatch, first, check, expected):
+    proxy = Mock(side_effect=[HTTPException(first), check])
+    monkeypatch.setattr(generation._proxy, "proxying", lambda: True)
+    monkeypatch.setattr(generation._proxy, "proxy_get", proxy)
+    history = client.get("/api/generations/remote/edit-history")
+    assert history.status_code == expected
+    assert proxy.call_count == (1 if first == 403 else 2)
+    assert client.post(URL, json=body(source="remote")).status_code == 404
+    assert not rows("SELECT * FROM gen_request")
 
 
 def test_atomic_create_and_rollback(client):

@@ -423,7 +423,21 @@ def get_edit_state(request: Request, ref: ResolvedGen = Depends(resolve_gen_ref)
 def get_edit_history(request: Request, ref: ResolvedGen = Depends(resolve_gen_ref)):
     if not ref.gen:
         if _proxy.proxying():
-            remote = _proxy.proxy_get(f"/api/generations/{ref.server_id}/edit-history", request)
+            path = f"/api/generations/{quote(ref.server_id, safe='')}"
+            try:
+                remote = _proxy.proxy_get(f"{path}/edit-history", request)
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+                # 옛 서버는 수정 기록이 없다. id·job_id 모두 열람을 검사하는 가계 조회로
+                # 원본을 확인하고, 일반 파생 관계는 수정 기록에 섞지 않는다.
+                history = _proxy.proxy_get(f"{path}/history", request)
+                target = history.get("target") if isinstance(history, dict) else None
+                if (not isinstance(target, dict) or not target.get("id") or target.get("deleted")
+                        or ref.server_id not in (target["id"], target.get("job_id"))):
+                    raise
+                remote = {"focus_id": target["id"], "truncated": False,
+                          "versions": [{**target, "parent_gen_id": None, "has_edit_state": False}]}
             return {**remote, "local_source": False}
         raise HTTPException(404, "수정 원본을 찾을 수 없습니다")
     require_view_generation(request, ref.gen)

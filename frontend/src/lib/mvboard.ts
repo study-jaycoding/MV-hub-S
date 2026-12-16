@@ -266,13 +266,14 @@ const idle = () => () => {};
 const getSnapshot = () => snapshot;
 export function useMvboardStatus(scope: "local" | "source" | "full" | null = "full", busy = false) {
   const key = identityScope();
-  const local = scope === "local" && isLocalWindows();
+  const available = isLocalWindows();
+  const local = scope === "local" && available;
   const shared = useSyncExternalStore(local ? subscribe : idle, getSnapshot);
   useEffect(() => { if (local) accountChanged(); }, [local, key]);
   const [result, setResult] = useState(empty);
   useEffect(() => { setResult(scope === "full" && scopeKey === key ? snapshot : empty); }, [scope, key]);
   useEffect(() => {
-    if (!scope || scope === "local") return;
+    if (!available || !scope || scope === "local") return;
     let timer: number | undefined;
     let request: AbortController | undefined;
     let initialController: AbortController | undefined;
@@ -313,7 +314,8 @@ export function useMvboardStatus(scope: "local" | "source" | "full" | null = "fu
       window.removeEventListener("mvboard-changed", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [scope, busy, key]);
+  }, [available, scope, busy, key]);
+  if (!available && scope) return { ...empty, error: "Windows 로컬 허브에서 확인할 수 있습니다" };
   if (scope === "local") return local && scopeKey === key ? shared : empty;
   return result;
 }
