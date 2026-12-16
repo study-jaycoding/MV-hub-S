@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS generation (
     workspace_name TEXT                              -- 현재 귀속 워크스페이스 표시 이름(생성 시 기본값, 수동 변경 가능)
 );
 
+-- 로컬 수정 창의 작업 상태. 부모는 history.is_edit 로만 연결한다.
+CREATE TABLE IF NOT EXISTS edit_state (
+    gen_id TEXT PRIMARY KEY NOT NULL REFERENCES generation(id) ON DELETE CASCADE,
+    state TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- 이 PC에서만 쓰는 생성물 표식. 공유 번들은 generation의 공개 필드만 직렬화하므로 이 값은
 -- 팀 서버로 나가지 않는다. 레퍼런스 검증에 실패했지만 이미 과금된 결과를 숨기지 않고 구분한다.
 CREATE TABLE IF NOT EXISTS generation_local_flag (
@@ -343,7 +350,8 @@ CREATE TABLE IF NOT EXISTS history (
     id            TEXT PRIMARY KEY,
     parent_gen_id TEXT NOT NULL REFERENCES generation(id),
     child_gen_id  TEXT NOT NULL REFERENCES generation(id),
-    relation      TEXT NOT NULL DEFAULT 'derived'
+    relation      TEXT NOT NULL DEFAULT 'derived',
+    is_edit       INTEGER NOT NULL DEFAULT 0
 );
 
 -- 로컬 실행 생성요청 큐 — 허브의 생성/재생성 버튼이 만든 요청을, 그 사람 PC의 에이전트가

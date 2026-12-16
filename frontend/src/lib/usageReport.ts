@@ -1,3 +1,5 @@
+import type { TeamUsageDetailRow } from "./manageApi";
+
 export interface UsageExportRowLike {
   date: string;
   user_email: string;
@@ -48,8 +50,8 @@ const OUTPUT_CATEGORY_META: Record<OutputCategoryKey, Pick<OutputCreditCategory,
   video: { label: "Video", color: "#8bdce5" },
   image: { label: "Image", color: "#bfff32" },
   text: { label: "Text/AI", color: "#8a8d91" },
-  audio: { label: "Audio/Speech", color: "#9b7525" },
-  other: { label: "Other", color: "#4a4d50" },
+  audio: { label: "Audio/Speech", color: "#d6a64c" }, // 어두우면 고리에서 안 보인다(12-16 시안)
+  other: { label: "Other", color: "#7b8089" },
 };
 
 const OUTPUT_CATEGORY_ORDER: OutputCategoryKey[] = ["video", "image", "text", "audio", "other"];
@@ -158,36 +160,23 @@ export function buildHfUsageCsv(
 
 export const HF_USAGE_REPORT_FILENAME = "team-members-usage.csv";
 
-export interface UsageDetailRowLike {
-  date: string | null;
-  created_local: string | null;
-  user_email: string;
-  user_id: string | null;
-  user_name: string | null;
-  workspace_name: string | null;
-  project_name: string | null;
-  folder_path: string | null;
-  model: string;
-  output_type: string | null;
-  status: string | null;
-  credits: number;
-  credit_basis: "real" | "est" | "unknown";
-  elapsed_seconds: number | null;
-  started_local: string | null;
-  completed_local: string | null;
-  is_final: number;
-  is_shared: number;
-  is_deleted: number;
-  job_id: string | null;
-}
+export type UsageDetailRowLike = TeamUsageDetailRow;
 
-const CREDIT_BASIS_LABEL: Record<UsageDetailRowLike["credit_basis"], string> = {
+const CREDIT_BASIS_LABEL: Record<NonNullable<UsageDetailRowLike["credit_basis"]>, string> = {
   real: "실제 차감",
   est: "견적",
   unknown: "미확인",
 };
 
-function yesNo(value: number): string {
+const HF_SOURCE_LABEL: Record<NonNullable<UsageDetailRowLike["hf_source"]>, string> = {
+  mv: "MV", web: "웹", claude_code: "Claude Code", mcp: "MCP", charge: "차감", other: "기타",
+};
+
+const HF_BASIS_LABEL: Record<NonNullable<UsageDetailRowLike["hf_basis"]>, string> = {
+  applied: "반영됨", pending: "집계 전", not_found: "찾지 못함", unavailable: "수집 안 됨", duplicate: "중복",
+};
+
+function yesNo(value: number | null): string {
   return value ? "예" : "";
 }
 
@@ -200,39 +189,48 @@ function safeText(value: unknown): string {
 
 // 프로젝트 상세 보고서 — 생성물 1건 = 1행. 폴더 경로는 관리 요약과 같은 규칙으로 에피소드/씬·컷을 쪼갠다.
 // 한글 머리글이라 Excel 이 바로 읽도록 UTF-8 BOM 을 앞에 붙인다(HF 호환 CSV 는 BOM 없음 — 그쪽 규격 유지).
-// 크레딧은 행별로 반올림하지 않는다 — 합계 대조용이라 원본 정밀도를 지킨다(코덱스 P3). 소요시간만 0.1초로.
+// 크레딧은 행별로 반올림하지 않는다 — 합계 대조용이라 원본 정밀도를 지킨다(코덱스 P3). 소요시간과 길이는 0.1초로.
 export function buildProjectDetailCsv(
   rows: UsageDetailRowLike[],
   modelDisplayName: (model: string) => string,
 ): string {
   const table: unknown[][] = [
     [
-      "날짜", "생성 시각", "워크스페이스", "프로젝트", "에피소드", "씬/컷", "폴더 경로",
+      "날짜", "생성 시각", "워크스페이스", "프로젝트", "프로젝트 ID", "에피소드", "씬/컷", "폴더 경로",
       "작성자", "이메일", "작성자 ID", "모델", "출력", "상태",
-      "크레딧", "크레딧 근거", "소요시간(초)", "시작", "완료",
+      "크레딧", "크레딧 근거", "만든 곳", "힉스필드 차감", "힉스필드 환불", "힉스필드 순사용", "힉스필드 기준",
+      "생성 소요시간(초)", "길이(초)", "결과 파일 수", "시작", "완료",
       "최종본", "공유", "삭제", "Job ID",
     ],
     ...(rows || []).map((row) => {
       const levels = splitUsageFolderPath(row.folder_path || "");
       return [
-        row.date || "",
-        row.created_local || "",
+        safeText(row.date),
+        safeText(row.created_local),
         safeText(row.workspace_name),
         safeText(row.project_name),
+        safeText(row.project_id),
         levels.episode === "—" ? "" : safeText(levels.episode),
         levels.scene === "—" ? "" : safeText(levels.scene),
         safeText(row.folder_path),
         safeText(row.user_name),
         safeText(row.user_email),
         safeText(row.user_id),
-        safeText(modelDisplayName(row.model)),
+        safeText(row.hf_source && row.hf_source !== "mv" ? row.model : modelDisplayName(row.model)),
         safeText(row.output_type),
         safeText(row.status),
-        Number(row.credits) || 0,
-        CREDIT_BASIS_LABEL[row.credit_basis] || safeText(row.credit_basis),
+        row.credits ?? "",
+        row.credit_basis ? safeText(CREDIT_BASIS_LABEL[row.credit_basis] ?? row.credit_basis) : "",
+        row.hf_source ? safeText(HF_SOURCE_LABEL[row.hf_source] ?? row.hf_source) : "",
+        row.hf_charged ?? "",
+        row.hf_refunded ?? "",
+        row.hf_net ?? "",
+        row.hf_basis ? safeText(HF_BASIS_LABEL[row.hf_basis] ?? row.hf_basis) : "",
         row.elapsed_seconds == null ? "" : Math.round(Number(row.elapsed_seconds) * 10) / 10,
-        row.started_local || "",
-        row.completed_local || "",
+        row.duration_seconds == null ? "" : Math.round(row.duration_seconds * 10) / 10,
+        row.result_count ?? "",
+        safeText(row.started_local),
+        safeText(row.completed_local),
         yesNo(row.is_final),
         yesNo(row.is_shared),
         yesNo(row.is_deleted),

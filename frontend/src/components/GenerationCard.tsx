@@ -18,7 +18,7 @@ import { isDraftGeneration } from "../lib/seedanceDraft";
 import { upscaleBadge } from "../lib/upscaleModels";
 import { MediaThumbnail } from "./MediaThumbnail";
 import comfyLogo from "../assets/comfy-logo.svg";
-import higgsfieldLogo from "../assets/higgsfield-logo.svg";
+import { GenerationPending } from "./generation/GenerationPending";
 import { useT } from "../lib/i18n";
 import { useModelDisplayName } from "../lib/modelCatalog";
 import {
@@ -431,12 +431,7 @@ function GenerationCardImpl({
             ) : gen.status === "running" || gen.status === "pending" ? (
               // 로고 아래에 캔버스 카드와 같은 단계 문구를 함께 보여준다(2026-09-15 Jay).
               // 더 자세한 것(힉스필드 상태·마지막/다음 확인·오류)은 위 title 툴팁과 정보창에 있다.
-              <span className="gen-generating gen-comfy-pending">
-                <img src={higgsfieldLogo} alt="Higgsfield" className="gen-comfy-logo" />
-                <span className="gen-generating-label">
-                  {generationStatusLabelFor(gen.status, gen.error, gen.execution_phase)}
-                </span>
-              </span>
+              <GenerationPending gen={gen} />
             ) : (
               generationStatusLabelFor(gen.status, gen.error, gen.execution_phase)
             )}

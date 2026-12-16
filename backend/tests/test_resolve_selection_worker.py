@@ -301,6 +301,43 @@ class ResolveSelectionWorkerTests(unittest.TestCase):
         self.assertTrue(lines[0].startswith(resolve_selection_worker.RESULT_PREFIX))
         self.assertEqual(sleep.call_args_list, [mock.call(0.05)] * 3)
 
+    def test_idle_minute_and_first_change_resume_fast_polling(self):
+        for fast in (0.05, 0.1, 0.5):
+            clip = FakeClip("one", "clip.mp4")
+            resolve = FakeResolve([clip])
+            pool = resolve.manager.project.pool
+            idle = max(fast, 0.25)
+            clock = [0.0]
+            waits = []
+
+            def nap(seconds):
+                waits.append(seconds)
+                if clock[0] == 63:
+                    pool.clips = []  # 이 조회 직후 해제
+                elif clock[0] > 63:
+                    raise StopIteration
+                clock[0] = round(clock[0] + seconds, 3)
+
+            with (
+                self.subTest(fast=fast),
+                mock.patch.object(resolve_selection_worker, "_connect_resolve", return_value=resolve),
+                mock.patch.object(resolve_selection_worker, "POLL_SECONDS", fast),
+                mock.patch.object(resolve_selection_worker.time, "sleep", side_effect=nap),
+                mock.patch.object(resolve_selection_worker.time, "monotonic", side_effect=lambda: clock[0]),
+                mock.patch.object(pool, "GetSelectedClips", wraps=pool.GetSelectedClips) as selected,
+                mock.patch("builtins.print"),
+                self.assertRaises(StopIteration),
+            ):
+                resolve_selection_worker.main()
+            active = round(3 / fast)
+            minute = round(60 / idle)
+            self.assertEqual(waits, [fast] * active + [idle] * (minute + 1) + [fast])
+            self.assertEqual(clock[0], 63 + idle)
+            self.assertEqual(selected.call_count - active - 2, minute)
+            self.assertLessEqual(minute, 240)
+            self.assertEqual(clip.media_id_calls, selected.call_count - 1)
+            self.assertEqual(clip.metadata_calls, 1)
+
     def test_missing_manager_keeps_twenty_attempts_and_half_second_waits(self):
         with (
             mock.patch.object(
@@ -430,7 +467,7 @@ class ResolveSelectionWorkerTests(unittest.TestCase):
     def test_poll_interval_defaults_to_fifty_ms_with_same_lower_bound(self):
         variable = "CONTENT_HUB_RESOLVE_SELECTION_POLL_SECONDS"
         try:
-            for configured, expected in ((None, 0.05), ("0.01", 0.05), ("0.1", 0.1), ("0.8", 0.8)):
+            for configured, expected in ((None, 0.05), ("0.01", 0.05), ("0.1", 0.1), ("0.5", 0.5), ("0.8", 0.8)):
                 with self.subTest(configured=configured), mock.patch.dict(os.environ):
                     if configured is None:
                         os.environ.pop(variable, None)

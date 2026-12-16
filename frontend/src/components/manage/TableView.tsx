@@ -379,12 +379,13 @@ export function TableView(props: WorkViewProps) {
             </tr>
             <tr className="work-calc-row">
               <td />
-              <td><Calc label="고유">{count(totals.projects)}</Calc></td>
-              <td><Calc label="개수">{count(totals.episodes)}</Calc></td>
-              <td><Calc label="개수">{count(totals.sequences)}</Calc></td>
+              {/* 합계 줄 이름은 무엇을 센 것인지로(통일 시안 2026-12-16 — 종전 고유·개수·합계는 칸마다 뜻을 다시 읽어야 했다) */}
+              <td><Calc label="프로젝트">{count(totals.projects)}</Calc></td>
+              <td><Calc label="에피소드">{count(totals.episodes)}</Calc></td>
+              <td><Calc label="시퀀스">{count(totals.sequences)}</Calc></td>
               <td>
                 {/* 행과 같은 모양 — 합계 위, 미공유 아래 줄(한 줄이면 이 글이 생성물 칸을 다시 넓힌다) */}
-                <Calc label="합계">{count(totals.gens)}</Calc>
+                <Calc label="생성">{count(totals.gens)}</Calc>
                 {totals.unshared > 0 && (
                   <div className="work-calc">
                     <small>미공유</small>
@@ -413,7 +414,7 @@ export function TableView(props: WorkViewProps) {
                 )}
               </td>
               <td />
-              <td><Calc label="개수">{count(totals.comments)}</Calc></td>
+              <td><Calc label="코멘트">{count(totals.comments)}</Calc></td>
             </tr>
           </tfoot>
         )}

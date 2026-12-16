@@ -36,6 +36,8 @@ _KEYS = {
     "shape": {"kind", "shape", "color", "size", "from", "to"},
     "text": {"kind", "text", "color", "size", "at"},
 }
+# 선택 칸 — 글자 기울기 rot(도, 화면 시계 방향, 축 = at). 0 이면 정규화본에서 빠져 옛 그림과 같은 바이트(12-10 글자 기울이기)
+_OPTIONAL = {"text": {"rot"}}
 
 
 class StrokeError(ValueError):
@@ -108,6 +110,26 @@ def _text(value: Any) -> str:
     return value
 
 
+def _rot(value: Any) -> int | float:
+    """글자 기울기 — −180~180 만 받고(접지 않는다) 소수 1자리, 180° 는 늘 180. 0 이면 0(칸을 뺀다)."""
+    rot = _finite(value, "bad_rot")
+    if not -180 <= rot <= 180:
+        raise StrokeError("bad_rot")
+    out = quantize(rot)
+    return 180 if out == -180 else out
+
+
+def strokes_have_text_rot(doc: Any) -> bool:
+    """획 문서의 글자에 rot 칸이 있나(값이 0 에 가까워도 칸만 보면 '있음')."""
+    items = doc.get("items") if isinstance(doc, dict) else None
+    return any(isinstance(it, dict) and it.get("kind") == "text" and "rot" in it for it in (items or []))
+
+
+def has_text_rot(drawings: Any) -> bool:
+    """그림들에 기울인 글자가 있나 — 원문·정규화본·발행 묶음 모두 {strokes: {items}} 모양. 옛 팀 서버(rot 을 모름)로 보내기 전에 본다."""
+    return any(isinstance(d, dict) and strokes_have_text_rot(d.get("strokes")) for d in (drawings or []))
+
+
 def normalize_strokes(doc: Any, width: int, height: int) -> dict[str, Any]:
     """받은 획 문서를 v1 규격으로 검사해 정규화본을 돌려준다."""
     if not isinstance(doc, dict) or set(doc) != {"v", "items"}:
@@ -121,7 +143,7 @@ def normalize_strokes(doc: Any, width: int, height: int) -> dict[str, Any]:
     out: list[dict[str, Any]] = []
     for raw in items:
         kind = raw.get("kind") if isinstance(raw, dict) else None
-        if kind not in _KEYS or set(raw) != _KEYS[kind]:
+        if kind not in _KEYS or not _KEYS[kind] <= set(raw) <= _KEYS[kind] | _OPTIONAL.get(kind, set()):
             raise StrokeError("bad_item")
         color, size = _common(raw, width, height)
         if kind == "pen":
@@ -141,8 +163,12 @@ def normalize_strokes(doc: Any, width: int, height: int) -> dict[str, Any]:
             out.append({"kind": "shape", "shape": raw["shape"], "color": color, "size": size,
                         "from": _point(raw["from"], width, height), "to": _point(raw["to"], width, height)})
         else:
-            out.append({"kind": "text", "text": _text(raw["text"]), "color": color, "size": size,
-                        "at": _point(raw["at"], width, height)})
+            item = {"kind": "text", "text": _text(raw["text"]), "color": color, "size": size,
+                    "at": _point(raw["at"], width, height)}
+            rot = _rot(raw["rot"]) if "rot" in raw else 0
+            if rot:
+                item["rot"] = rot
+            out.append(item)
     return {"v": 1, "items": out}
 
 

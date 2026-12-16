@@ -26,7 +26,7 @@ it.each(["board", "library"] as const)("%s switches all direct action labels/too
   for (const b of buttons()) { expect(b.textContent).not.toMatch(/[가-힣]/); expect(b.title).not.toMatch(/[가-힣]/); }
   expect(find("◆ Add to Resolve (3)").title).toContain("3");
   expect(find("↻ Import prepared sources again").title).toContain("Fixture");
-  act(() => { find("⤓ Download").click(); find("⊞ Compare").click(); find("🗑 Delete").click();
+  act(() => { find("⤓ Download").click(); find("Compare").click(); find("🗑 Delete").click();
     find("◆ Add to Resolve (3)").click(); find("↻ Import prepared sources again").click(); });
   expect(p.onDownload).toHaveBeenCalledExactlyOnceWith(selected);
   expect(p.onCompare).toHaveBeenCalledExactlyOnceWith(selected);

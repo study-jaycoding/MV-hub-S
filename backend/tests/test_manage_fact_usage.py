@@ -95,8 +95,8 @@ class FactUsageSummaryTests(unittest.TestCase):
         n, skipped = manage_db.upsert_facts(
             "a@x", "u_a",
             [
-                _fact("f1", real_credits=10, elapsed_seconds=30, is_final=True, created_at=_iso(0, "z")),
-                _fact("f2", est_credits=4, is_shared=True, created_at=_iso(-40, "plain")),
+                _fact("f1", real_credits=10, elapsed_seconds=30, duration_seconds=6, result_count=1, is_final=True, created_at=_iso(0, "z")),
+                _fact("f2", est_credits=4, duration_seconds=4, result_count=1, is_shared=True, created_at=_iso(-40, "plain")),
                 _fact("f3", folder_path="e001/c0020", model="nano", status="failed"),
                 _fact("f4", folder_path=None, real_credits=2),
                 _fact("f5", real_credits=6, is_deleted=True, deleted_at=_iso(0)),
@@ -108,7 +108,7 @@ class FactUsageSummaryTests(unittest.TestCase):
         # 계정 b(u_b): content creator 표에 없어 팩트 스냅샷 이름('리버')으로 표시돼야 한다.
         n, skipped = manage_db.upsert_facts(
             "b@x", "u_b",
-            [_fact("f8", creator_uid="u_b", creator_name="리버", real_credits=7, elapsed_seconds=10)],
+            [_fact("f8", creator_uid="u_b", creator_name="리버", real_credits=7, elapsed_seconds=10, duration_seconds=2, result_count=1)],
         )
         self.assertEqual((n, skipped), (1, []))
 
@@ -148,8 +148,13 @@ class FactUsageSummaryTests(unittest.TestCase):
         self.assertEqual(
             project["models"],
             [
-                {"model": "seedance", "count": 5, "credits": 29, "final_count": 1, "elapsed_seconds": 40},
-                {"model": "nano", "count": 1, "credits": 0, "final_count": 0, "elapsed_seconds": 0},
+                # 공유 = f2(견적 4), 최종 = f1(10) — 팩트 is_shared/is_final 기준(2026-12-16 대시보드 공유·최종 칸)
+                {"model": "seedance", "count": 5, "credits": 29, "final_count": 1, "elapsed_seconds": 40,
+                 "duration_seconds": 12, "shared_duration_seconds": 4,
+                 "shared_count": 1, "shared_credits": 4, "final_credits": 10, "output_type": "video"},
+                {"model": "nano", "count": 1, "credits": 0, "final_count": 0, "elapsed_seconds": 0,
+                 "duration_seconds": None, "shared_duration_seconds": None,
+                 "shared_count": 0, "shared_credits": 0, "final_credits": 0, "output_type": "video"},
             ],
         )
 
@@ -161,9 +166,15 @@ class FactUsageSummaryTests(unittest.TestCase):
             ["e001/c0010", "e001/c0020", "e001/c0090", "(폴더 미지정)"],
         )
         c0010 = folders["e001/c0010"]
+        for row in (c0010, c0010["models"][0]):
+            self.assertEqual((row["duration_seconds"], row["shared_duration_seconds"]), (12, 4))
+        for row in (folders["e001/c0020"], folders["e001/c0020"]["models"][0], folders["e001/c0090"]):
+            self.assertEqual((row["duration_seconds"], row["shared_duration_seconds"]), (None, None))
         self.assertEqual(
-            {k: c0010[k] for k in ("count", "final_count", "credits", "elapsed_seconds")},
-            {"count": 4, "final_count": 1, "credits": 10 + 4 + 6 + 7, "elapsed_seconds": 40},
+            {k: c0010[k] for k in ("count", "final_count", "credits", "elapsed_seconds",
+                                   "shared_count", "shared_credits", "final_credits")},
+            {"count": 4, "final_count": 1, "credits": 10 + 4 + 6 + 7, "elapsed_seconds": 40,
+             "shared_count": 1, "shared_credits": 4, "final_credits": 10},
         )
         # 기간: 40일 전(f2, '… …' 형식) ~ 오늘 — datetime(…,'localtime') 로 통일된 문자열
         self.assertLess(c0010["created_start"], c0010["created_end"])
@@ -172,12 +183,17 @@ class FactUsageSummaryTests(unittest.TestCase):
         self.assertEqual(
             c0010["members"],
             [
-                {"uid": "u_a", "name": "제이", "count": 3, "credits": 20, "final_count": 1},
-                {"uid": "u_b", "name": "리버", "count": 1, "credits": 7, "final_count": 0},
+                {"uid": "u_a", "name": "제이", "count": 3, "credits": 20, "final_count": 1, "shared_count": 1},
+                {"uid": "u_b", "name": "리버", "count": 1, "credits": 7, "final_count": 0, "shared_count": 0},
             ],
         )
         self.assertEqual(folders["e001/c0090"]["count"], 0)  # 빈 시퀀스 유지
         self.assertEqual(folders["e001/c0090"]["models"], [])
+        # 빈 시퀀스도 새 칸을 0 으로 갖는다 — 화면은 '없음'(옛 서버)과 0 을 필드 유무로 가른다
+        self.assertEqual(
+            {k: folders["e001/c0090"][k] for k in ("shared_count", "shared_credits", "final_credits")},
+            {"shared_count": 0, "shared_credits": 0, "final_credits": 0},
+        )
         self.assertEqual(folders["e001/c0020"]["credits"], 0)
         self.assertEqual(folders["(폴더 미지정)"]["credits"], 2)
 
@@ -212,6 +228,38 @@ class FactUsageSummaryTests(unittest.TestCase):
         self.assertEqual(rows_b["p1"]["credits"], 99)
         self.assertFalse(rows_b["p2"]["workspace_moved"])
         self.assertEqual(summary_b["totals"]["credits"], 99)
+
+    # ── 대시보드 공유·최종 칸(2026-12-16) — 팩트 is_shared/is_final 기준 ──────────────
+    def test_share_final_columns_use_fact_flags_not_share_ledger(self) -> None:
+        # 발행 원장에 없는 팩트 공유(f11, 그림 모델) · 공유·최종 표시가 남은 삭제 줄(f12)
+        manage_db.upsert_facts(
+            "a@x", "u_a",
+            [
+                _fact("f11", folder_path="e001/c0020", model="nb3", output_type="image", real_credits=5, is_shared=True),
+                _fact("f12", real_credits=3, is_shared=True, is_final=True, is_deleted=True, deleted_at=_iso(0)),
+            ],
+        )
+        (project,) = manage.dashboard_summary(workspace_id="ws1")["projects"]
+        # 프로젝트 shared_count 는 종전대로 발행 원장(content-only 1건) — 뜻을 바꾸지 않는다
+        self.assertEqual(project["shared_count"], 1)
+        models = {m["model"]: m for m in project["models"]}
+        # 새 칸은 팩트 기준: f2·f12(삭제 줄도 비용 이력처럼 센다)·f11
+        self.assertEqual(sum(m["shared_count"] for m in models.values()), 3)
+        self.assertEqual((models["seedance"]["shared_credits"], models["seedance"]["final_credits"]), (4 + 3, 10 + 3))
+        self.assertEqual(
+            (models["nb3"]["shared_count"], models["nb3"]["shared_credits"], models["nb3"]["output_type"]),
+            (1, 5, "image"),
+        )
+        folders = {f["folder_path"]: f for f in project["folders"]}
+        self.assertEqual((folders["e001/c0020"]["shared_count"], folders["e001/c0020"]["shared_credits"]), (1, 5))
+        nb3 = next(m for m in folders["e001/c0020"]["models"] if m["model"] == "nb3")
+        self.assertEqual(nb3["output_type"], "image")
+        # 폴더 줄 합 = 모델 줄 합 — 화면의 프로젝트 줄(모델 합)과 에피소드·시퀀스 줄 합이 같아야 한다
+        self.assertEqual(sum(f["shared_count"] for f in project["folders"]), 3)
+        self.assertEqual(
+            sum(f["final_credits"] for f in project["folders"]),
+            sum(m["final_credits"] for m in models.values()),
+        )
 
     # ── 삭제(tombstone) 비용 불변 — 삭제→복원→재삭제 ───────────────────────────
     def test_tombstone_cost_survives_delete_restore_delete(self) -> None:
@@ -259,6 +307,9 @@ class FactUsageSummaryTests(unittest.TestCase):
         self.assertEqual((project["gen_count"], project["credits"]), (5, 22))
         # 멤버 공유 수 = 내 팩트 is_shared(f2) — content 원장의 srv-f10(u_b)·content-only 는 안 센다(uid 위조 방어).
         self.assertEqual(project["shared_count"], 1)
+        # 대시보드 공유 칸(모델·폴더 합)도 내 것만 — 팀원 f9 의 공유는 안 섞인다(2026-12-16)
+        self.assertEqual(sum(m["shared_count"] for m in project["models"]), 1)
+        self.assertEqual(sum(f["shared_count"] for f in project["folders"]), 1)
         c0010 = next(f for f in project["folders"] if f["folder_path"] == "e001/c0010")
         self.assertEqual(
             [(m["uid"], m["count"], m["credits"]) for m in c0010["members"]],
@@ -268,6 +319,11 @@ class FactUsageSummaryTests(unittest.TestCase):
         out = manage.project_dashboard_summary(["p1"], "ws1", viewer=("u_a", "z@x"))
         self.assertEqual((out["projects"][0]["gen_count"], out["projects"][0]["credits"]), (0, 0))
         self.assertEqual(out["projects"][0]["shared_count"], 0)  # 공유 수도 새지 않는다(코덱스 코드 리뷰 P2)
+        self.assertEqual(out["projects"][0]["models"], [])
+        self.assertTrue(all(
+            (f["shared_count"], f["shared_credits"], f["final_credits"], f["members"]) == (0, 0, 0, [])
+            for f in out["projects"][0]["folders"]
+        ))
         # 아무 작업도 없는 멤버(u_zero): 0 — 팀원 공유분도 더는 안 보인다.
         out = manage.project_dashboard_summary(["p1"], "ws1", viewer=("u_zero", "zero@x"))
         self.assertEqual((out["projects"][0]["gen_count"], out["projects"][0]["credits"]), (0, 0))

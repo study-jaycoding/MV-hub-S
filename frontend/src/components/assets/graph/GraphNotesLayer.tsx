@@ -4,7 +4,7 @@ import type { GraphNotesData } from "../../../api";
 import type { SceneCard } from "../../../lib/scenes";
 import type { HeadStyle } from "../../../lib/sceneHead";
 import { MEMO_SIZE, MEMO_MIN_SIZE, cleanMemoStyle, normalizeMemoCard } from "../../../lib/sceneMemo";
-import { editTable, normalizeTableCard, tableCellStyle, tableSelectionCells, type TableAction, type TableSelection } from "../../../lib/sceneTable";
+import { editTable, normalizeTableCard, sizedTable, tableCellStyle, tableDragSize, tableSelectionCells, type TableAction, type TableSelection } from "../../../lib/sceneTable";
 import { useSceneDrawing } from "../../../lib/useSceneDrawing";
 import { useSceneDragSession } from "../../../lib/useSceneDragSession";
 import { useSceneTableResize } from "../../../lib/useSceneTableResize";
@@ -13,7 +13,7 @@ import { isKeyHandled, markKeyHandled } from "../../../lib/keyHandled";
 import { MemoCard } from "../../scene/cards/MemoCard";
 import { HeadCard } from "../../scene/cards/HeadCard";
 import { StrokeCard } from "../../scene/cards/StrokeCard";
-import { TableCard } from "../../scene/cards/TableCard";
+import { TableCard, TablePlacementPreview, type TableGhost } from "../../scene/cards/TableCard";
 import { SceneHeadToolbar } from "../../scene/SceneHeadToolbar";
 import { SceneObjectToolbar, type SceneObjectToolbarProps } from "../../scene/SceneObjectToolbar";
 import { SceneStrokeToolbar } from "../../scene/SceneStrokeToolbar";
@@ -50,7 +50,7 @@ interface Props {
 }
 const noop = () => {};
 type TableProps = ComponentProps<typeof TableCard>;
-type TableActions = { select: (id: string, value: TableSelection) => void; edit: (id: string, action: TableAction) => boolean; register: TableProps["registerInput"] };
+type TableActions = { select: (id: string, value: TableSelection) => void; edit: (id: string, action: TableAction) => ReturnType<TableProps["onEdit"]>; register: TableProps["registerInput"] };
 const NoteTable = memo(function NoteTable({ card, selected, selection, onDrag, actions }: Pick<TableProps, "card" | "selected" | "selection" | "onDrag"> & { actions: RefObject<TableActions> }) {
   const onSelection = useCallback((value: TableSelection) => actions.current!.select(card.id, value), [actions, card.id]);
   const onEdit = useCallback((action: TableAction) => actions.current!.edit(card.id, action), [actions, card.id]);
@@ -69,6 +69,10 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
   const tableFinish = useRef<(() => void) | null>(null), resizeFinish = useRef<(() => void) | null>(null);
   const elements = useRef(new Map<string, HTMLDivElement>());
   const drag = useSceneDragSession();
+  // 표 도구 미리보기(캔버스와 같음, Jay 12-10 시안 v5) — 끌어 정한 칸 수, 한 번 더 누르면 만든다. 도구·자리를 바꾸면 사라진다.
+  const [ghost, setGhost] = useState<TableGhost | null>(null), ghostRef = useRef(ghost);
+  const putGhost = (next: TableGhost | null) => { ghostRef.current = next; setGhost(next); };
+  useLayoutEffect(() => { ghostRef.current = null; setGhost(null); }, [tool, session, reset, disabled]);
   const change = (items: SceneCard[], chain?: string) => {
     if (state.current.disabled) return;
     const next = { ...state.current.data, items };
@@ -133,7 +137,10 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
   };
   const tableActions = useRef<TableActions>(null!);
   tableActions.current = { select: (id, value) => { if (freshTable.current !== id) selectPart(value); },
-    edit: commitTable, register: fn => { tableFinish.current = fn; } };
+    edit: (id, action) => {
+      const changed = commitTable(id, action), current = state.current.data.items.find(item => item.id === id);
+      return current && !state.current.disabled && (changed || (action.type === "text" && current.table?.cells[action.row]?.[action.col] === action.text)) ? current : false;
+    }, register: fn => { tableFinish.current = fn; } };
   // 서식 막대 — 캔버스 styleMemo·styleHead·editSelectedTable 과 같은 검사(features/canvas/edits.ts)
   const styleNote = (id: string, style: HeadStyle & Pick<SceneCard, "hideAuthor">) => {
     const items = state.current.data.items, card = items.find(item => item.id === id);
@@ -206,6 +213,27 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     window.addEventListener("mousedown", down, true); window.addEventListener("pointerup", up, true); window.addEventListener("pointercancel", up, true);
     return () => { window.removeEventListener("mousedown", down, true); window.removeEventListener("pointerup", up, true); window.removeEventListener("pointercancel", up, true); };
   }, []);
+  // 표 도구(캔버스 SceneBoard 와 같음) — 미리보기가 놓여 있으면 그 칸 수로 만든다. 아니면 누른 곳을 한 모서리로 끌어 칸 수를 정한다(누르기만 = 3×3).
+  const pressTable = (event: PointerEvent<HTMLDivElement>) => {
+    const placed = ghostRef.current?.placed ? ghostRef.current : null;
+    if (placed) {
+      event.preventDefault(); putGhost(null);
+      create(normalizeTableCard({ id: "", kind: "table", x: placed.x, y: placed.y, table: sizedTable(placed.rows, placed.cols) }));
+      onTool("select"); return;
+    }
+    drawPress.current = true; // 끌기는 mousemove·mouseup 을 듣는다 — 그리기처럼 pointerdown 대신 이 누름의 mousedown 을 막는다
+    const at = toWorld(event.clientX, event.clientY), sx = event.clientX, sy = event.clientY;
+    const place = () => { if (ghostRef.current) putGhost({ ...ghostRef.current, placed: true }); };
+    let moved = false;
+    putGhost({ x: Math.round(at.x), y: Math.round(at.y), rows: 3, cols: 3, placed: false });
+    drag.begin(m => {
+      const now = ghostRef.current;
+      if (!now || (!moved && Math.abs(m.clientX - sx) + Math.abs(m.clientY - sy) < 4)) return;
+      moved = true;
+      const next = tableDragSize(at, toWorld(m.clientX, m.clientY)); // 칸 수·자리가 그대로면 다시 그리지 않는다
+      if (next.rows !== now.rows || next.cols !== now.cols || next.x !== now.x || next.y !== now.y) putGhost({ ...next, placed: false });
+    }, place, place, undefined, () => putGhost(null)); // Esc(끄는 중) = 미리보기만 지운다
+  };
   useImperativeHandle(ref, () => ({
     finish, clear, blocksKeys,
     selection: () => state.current.selected.filter(id => state.current.data.items.some(item => item.id === id)),
@@ -225,12 +253,12 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
       finish();
       // pointerdown preventDefault stops Chrome's compat mousemove/mouseup, which drawing listens to — block this press's mousedown instead.
       if (tool === "draw") { drawPress.current = true; draw(event); }
+      else if (tool === "table") pressTable(event);
       else {
         event.preventDefault();
         const point = toWorld(event.clientX, event.clientY);
         if (tool === "memo") create(normalizeMemoCard({ id: "", kind: "memo", ...point, text: "", w: MEMO_SIZE, h: MEMO_SIZE, bg: memoColor }));
         if (tool === "head") create({ id: "", kind: "head", ...point, text: "", fontSize: 32 });
-        if (tool === "table") create(normalizeTableCard({ id: "", kind: "table", ...point }));
         onTool("select");
       }
       return true;
@@ -243,8 +271,11 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     const active = document.activeElement;
     if (active && active !== document.body && !root.current?.closest(".agv")?.contains(active)) return;
     if (event.key === "Escape" && (tool !== "select" || selected.length)) {
-      if (tool === "draw") drag.discard();
-      if (tool !== "select") onTool("select"); else clear();
+      if (tool === "table" && ghostRef.current) { drag.discard(); putGhost(null); } // 표 미리보기만 지우고 도구는 그대로(캔버스와 같음)
+      else {
+        if (tool === "draw") drag.discard();
+        if (tool !== "select") onTool("select"); else clear();
+      }
       event.preventDefault(); markKeyHandled(event); return;
     }
     if ((event.key === "Delete" || event.key === "Backspace") && selected.length) {
@@ -340,7 +371,7 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
       className={`scene-card scene-card-${card.kind} agv-note${selected.includes(card.id) ? " sel" : ""}${editing === card.id ? " editing" : ""}`}
       style={{ left: card.x, top: card.y, width: card.kind === "head" ? undefined : card.w, minHeight: card.h }}
       onPointerDown={event => {
-        if (tool === "hand" || tool === "draw") return;
+        if (tool === "hand" || tool === "draw" || tool === "table") return; // 표 도구 = 노트 위 누름도 판이 받는다(판 어디든 — 캔버스와 같게)
         skipMove.current = false;
         // 기준 = 누르기 전에 골라져 있었나(캔버스와 같음 — 여럿 중 하나로 골라져 있으면 첫 누름 아님)
         const wasSelected = state.current.selected.includes(card.id);
@@ -383,5 +414,6 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     </div>)}
     <svg className="agv-note-drawing"><path ref={path} fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
     {toolbar}
+    {ghost && board.current && createPortal(<TablePlacementPreview ghost={ghost} boardRef={board} cameraSource={camera} />, board.current)}
   </div>;
 }));

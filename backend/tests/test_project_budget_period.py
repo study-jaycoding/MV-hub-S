@@ -108,8 +108,12 @@ class ProjectBudgetPeriodTests(unittest.TestCase):
         self.assertEqual(
             project["models"],
             [
-                {"model": "seedance", "count": 1, "credits": 11, "final_count": 0, "elapsed_seconds": 60},
-                {"model": "nano", "count": 1, "credits": 5, "final_count": 1, "elapsed_seconds": 30},
+                {"model": "seedance", "count": 1, "credits": 11, "final_count": 0, "elapsed_seconds": 60,
+                 "duration_seconds": None, "shared_duration_seconds": None,
+                 "shared_count": 0, "shared_credits": 0, "final_credits": 0, "output_type": None},
+                {"model": "nano", "count": 1, "credits": 5, "final_count": 1, "elapsed_seconds": 30,
+                 "duration_seconds": None, "shared_duration_seconds": None,
+                 "shared_count": 0, "shared_credits": 0, "final_credits": 5, "output_type": None},
             ],
         )
         self.assertEqual(
@@ -127,11 +131,13 @@ class ProjectBudgetPeriodTests(unittest.TestCase):
         )
         self.assertEqual(
             today_folder["models"],
-            [{"model": "nano", "count": 1, "credits": 5, "final_count": 1, "elapsed_seconds": 30}],
+            [{"model": "nano", "count": 1, "credits": 5, "final_count": 1, "elapsed_seconds": 30,
+              "duration_seconds": None, "shared_duration_seconds": None,
+              "shared_count": 0, "shared_credits": 0, "final_credits": 5, "output_type": None}],
         )
         self.assertEqual(
             today_folder["members"],
-            [{"uid": "u_jay", "name": "제이", "count": 1, "credits": 5, "final_count": 1}],
+            [{"uid": "u_jay", "name": "제이", "count": 1, "credits": 5, "final_count": 1, "shared_count": 0}],
         )
         self.assertTrue(today_folder["created_start"])
         self.assertTrue(today_folder["created_end"])

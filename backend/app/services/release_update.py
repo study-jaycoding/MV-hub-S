@@ -178,7 +178,7 @@ def _install_marker(root: Path) -> tuple:
 
 
 def _installation_health_cached(root: Path, expected_cli_version: str = "") -> tuple[bool, str]:
-    """알림 종(60초마다 get_status)의 건강 검사 — 설치 파일 표식이 같으면 30분 안에는 Python·CLI 를 다시 실행하지 않는다.
+    """get_status의 건강 검사 — 설치 파일 표식이 같으면 30분 안에는 Python·CLI 를 다시 실행하지 않는다.
 
     매번 내장 Python 모듈 검사와 Node CLI version 을 실제로 띄웠다(2026-11-07 2-9). 건강할 때만 기억하고,
     미완료 설치는 매번 본다. 업데이트 시작(start_update)은 이것을 쓰지 않고 늘 새로 검사한다."""
@@ -1078,6 +1078,34 @@ def deploy_package(
             ) from exc
     rolled_back = published is not None and _newer_dated(published["version"], manifest["version"])
     return {"promoted": True, "already": False, "version": manifest["version"], "rolled_back": rolled_back}
+
+
+_bell_lock = threading.Lock()
+_bell_cache: tuple[tuple, float, dict[str, str]] | None = None
+
+
+def get_bell_status(root: Path = APP_ROOT) -> dict[str, str]:
+    """로컬 버전만 읽고 업데이트 검사나 상태 복구를 시작하지 않는다."""
+    global _bell_cache
+    with _bell_lock:
+        version = _read_version(root)
+        try:
+            info = state_path(root).stat()
+            marker = (info.st_mtime_ns, info.st_size, info.st_ino)
+        except FileNotFoundError:
+            marker = None
+        except OSError:
+            return {"current_version": version, "updated_at": _utc_now()}
+        key = (root, version, marker)
+        now = time.monotonic()
+        if _bell_cache and _bell_cache[0] == key and now < _bell_cache[1]:
+            return _bell_cache[2].copy()
+        kind, state = _load_state(root)
+        stamp = state.get("updated_at")
+        result = {"current_version": version, "updated_at": stamp if isinstance(stamp, str) else _utc_now()}
+        if version and kind in ("ok", "missing"):
+            _bell_cache = key, now + 300, result.copy()
+        return result
 
 
 def _base_status(root: Path) -> dict[str, Any]:

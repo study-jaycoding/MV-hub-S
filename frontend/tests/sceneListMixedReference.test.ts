@@ -2,8 +2,10 @@
 // 한 리스트에 넣으면 '잘못된 입력'이 떴다. 생성 카드에 바로 이으면 레퍼런스로 들어가는데). 생성물 항목은 그 저장된 결과물이 레퍼런스다.
 // 생성물만 모은 리스트는 지금처럼 생성물 리스트(View·렌더), 텍스트가 섞이면 지금처럼 쓸 수 없다. 'c' 자동 연결은 어느 방향이든
 // 섞인 리스트를 새로 만들지 않는다(섞기는 손으로만). 계약·결정: docs/status/캔버스_리스트_생성물레퍼런스_2026-10-22.md
-import { describe, expect, it } from "vitest";
-import { gatherCanvasReferences } from "../src/features/canvas/references";
+import { describe, expect, it, vi } from "vitest";
+import { gatherCanvasReferences, reconcileCanvasReferences, withCanvasReferences } from "../src/features/canvas/references";
+import * as sceneEdges from "../src/lib/sceneEdges";
+import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { planAutoConnections } from "../src/lib/sceneAutoConnect";
 import { gatherComfyMedia } from "../src/lib/sceneComfyInputs";
 import { collectGenRefs, collectListInputs, refLaneOrderIndex } from "../src/lib/sceneEdges";
@@ -130,4 +132,87 @@ describe("'c' 자동 연결 — 어느 방향이든 섞인 리스트를 새로 �
     const r2 = ref("R2", "b.png", 0);
     expect(planAutoConnections([r2, mixed[2]], byId([...mixed, r2]), mixedEdges)).toEqual([["R2", "L"]]);
   });
+});
+
+
+describe("U12 commit reference graph reuse", () => {
+  const legacy = (cards: SceneCard[], edges: SceneEdge[], data = generations) => cards.map(card => card.kind === "generation"
+    ? { ...card, refs: reconcileCanvasReferences(card.refs || [], card.id, cards, edges, data) } : card);
+
+  it("U21f keeps generation objects only when every reference field and order is unchanged", () => {
+    const edges = [edge("r", "g")];
+    const cards = withCanvasReferences([ref("r", "a.png"), n("g", "generation", { refs: [] })], edges, generations);
+    expect(withCanvasReferences(cards, edges, generations)[1]).toBe(cards[1]);
+    for (const patch of [{ name: "renamed" }, { thumb: "new-thumb.png" }, { from_card: false }, { file_path: "new.png" }]) {
+      const changed = cards.map(card => card.id === "r" ? { ...card, refs: card.refs!.map(item => ({ ...item, ...patch })) } : card);
+      const actual = withCanvasReferences(changed, edges, generations);
+      expect(actual).toEqual(legacy(changed, edges));
+      if (patch.from_card === undefined) expect(actual[1]).not.toBe(cards[1]);
+    }
+    expect(withCanvasReferences(cards, [], generations)[1]).not.toBe(cards[1]);
+    const manual = n("manual", "generation", { refs: [{ file_path: "m.png", type: "image" }] });
+    expect(withCanvasReferences([manual], [], generations)[0]).toBe(manual);
+  });
+
+  it("resolves a 2000-card graph once per commit, rather than once for each of 200 generation cards", () => {
+    const cards = [...Array.from({ length: 1800 }, (_, i) => ref("r" + i, "r" + i + ".png")),
+      ...Array.from({ length: 200 }, (_, i) => n("g" + i, "generation", { refs: [] }))];
+    const edges = Array.from({ length: 780 }, (_, i) => edge("r" + i, "g" + i % 200));
+    const expected = legacy(cards, edges);
+    const resolve = vi.spyOn(sceneEdges, "resolvePortEdges");
+    try {
+      const actual = withCanvasReferences(cards, edges, generations);
+      expect(actual).toEqual(expected);
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(actual[0]).toBe(cards[0]);
+      expect(actual[1800]).not.toBe(cards[1800]); // preserve the existing generation-card replacement contract
+    } finally { resolve.mockRestore(); }
+  });
+
+  it("keeps legacy manual refs, nested lists, wireless sources, duplicate links and coordinate ordering on each call", () => {
+    let cards = [ref("r1", "a.png", 20), ref("r2", "b.png", 10), genCard("g1", "g1"), genCard("g2", "g2"),
+      n("list", "list"), n("nested", "list"), n("render", "render"), n("out", "output"), n("in", "input", { channel: "out" }),
+      n("target", "generation", { refs: [{ file_path: "manual.png", type: "image" }, { file_path: "gone.png", type: "image", from_card: true }] })];
+    const edges = [edge("r1", "list", 1), edge("r2", "list", 0), edge("list", "nested"), edge("g1", "render"),
+      edge("r1", "out"), edge("in", "target"), edge("r1", "target"), edge("nested", "target"), edge("render", "target"), edge("g2", "target")];
+    expect(withCanvasReferences(cards, edges, generations)).toEqual(legacy(cards, edges));
+    cards = cards.map(card => card.id === "r1" ? { ...card, y: 100 } : card);
+    const changed = edges.filter(link => link.from !== "r2");
+    expect(withCanvasReferences(cards, changed, generations)).toEqual(legacy(cards, changed));
+    expect(withCanvasReferences(cards, [], generations)).toEqual(legacy(cards, []));
+    const withoutGenerations = cards.filter(card => card.kind !== "generation");
+    expect(withCanvasReferences(withoutGenerations, edges, generations)).toEqual(withoutGenerations);
+  });
+
+  it("connect, cut and move preserve the legacy saved refs and all unrelated card fields", () => {
+    const cards = [ref("r1", "a.png", 20), ref("r2", "b.png", 10), n("g", "generation", { refs: [] })];
+    const start = { cards, edges: [edge("r1", "g")], groups: [] };
+    const connect = applyCanvasEdit(start, { type: "connectCards", pairs: [["r2", "g"]] }, generations)!;
+    const move = applyCanvasEdit(connect.snapshot, { type: "arrangeCards", positions: { r1: { x: 20, y: 50 } } }, generations)!;
+    const cut = applyCanvasEdit(move.snapshot, { type: "disconnectEdges", edgeIds: [edge("r1", "g").id] }, generations)!;
+    for (const edit of [connect, move, cut]) {
+      expect(edit.snapshot.cards).toEqual(legacy(edit.snapshot.cards, edit.snapshot.edges));
+      expect(edit.policy).toBe("user");
+    }
+    expect(cut.snapshot.cards.find(card => card.id === "g")!.refs?.map(ref => ref.file_path)).toEqual(["b.png"]);
+  });
+});
+
+it.each([[["g1"]], [["g1", "g2"]], [[]]])("두 단계 혼합 리스트의 눈과 손 순서를 일반 생성과 Comfy가 함께 따른다 %j", (hidden: string[]) => {
+  const cards = [n("G", "generation", { genId: "g1", genIds: ["g1","g2"] }),
+    n("I", "list", { listSplit: ["G"], listResultOrder: ["g2","g1"], listHidden: hidden }),
+    ref("X", "x.png"), n("M", "list"), n("O", "list"), n("N", "generation"), n("C", "comfy", { comfyCfg: { status: "idle" } })];
+  const edges = [edge("G","I"), edge("I","M",0), edge("X","M",1), edge("M","O"), edge("O","N"), edge("O","C")];
+  const expected = [...["g2","g1"].filter(id => !hidden.includes(id)), undefined];
+  expect(gatherCanvasReferences("N", cards, edges, generations).map(r => r.source_gen_id)).toEqual(expected);
+  expect(gatherComfyMedia("C", cards, edges, generations).map(r => r.source_gen_id)).toEqual(expected);
+});
+
+it("혼합 행 순서 변경은 수동 참조와 다른 연결의 자리를 바꾸지 않는다", () => {
+  const linked = (file_path: string) => ({ file_path, type: "image", from_card: true });
+  const cards = [ref("A","a"), ref("B","b"), ref("X","x"), n("L","list"), n("N","generation", {
+    refs: [linked("a"), { file_path: "m", type: "image" }, linked("x"), linked("b")] })];
+  const edges = [edge("A","L",0), edge("B","L",1), edge("L","N"), edge("X","N")];
+  const edit = applyCanvasEdit({ cards, edges, groups: [] }, { type: "orderListItems", listId: "L", orderedIds: ["B","A"] }, generations)!;
+  expect(edit.snapshot.cards.find(c => c.id === "N")!.refs!.map(r => r.file_path)).toEqual(["b","m","x","a"]);
 });

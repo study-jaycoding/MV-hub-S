@@ -1,3 +1,4 @@
+import type { MovePreviewSource } from "../features/canvas/api";
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { SceneCamera } from "./sceneViewport";
 
@@ -17,7 +18,8 @@ export const groupLabelOpacity = (z: number) => Math.min(1, Math.max(0, (z - 0.2
  *  boxes·editingId = 렌더가 이미 아는 그룹 상자·이름 편집 중 그룹 — 알림마다 이름표에서 DOM 을 읽지 않는다(querySelector·스타일 읽기가
  *  화면 맞춤 배율의 이름표 160개에서 휠 한 칸에 실제 CPU 2~4ms였다 — 12-02 프로파일). 쓴 값은 원소별로 기억해 그것과 견준다. */
 export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, cameraSource: CameraSource, enabled = true, whole = false,
-  boxes?: ReadonlyMap<string, GroupLabelBox>, editingId: string | null = null) {
+  boxes?: ReadonlyMap<string, GroupLabelBox>, editingId: string | null = null, preview?: MovePreviewSource<ReadonlyMap<string, GroupLabelBox>>) {
+  const previewRef = useRef(preview); previewRef.current = preview;
   const labels = useRef(new Map<string, HTMLDivElement>());
   const frames = useRef(new Map<string, HTMLDivElement>());
   const placeRef = useRef<(force?: boolean) => void>(() => {});
@@ -27,7 +29,7 @@ export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, ca
     let frame = 0, until = 0, last = "";
     // 보드 크기는 ResizeObserver 로만 받는다 — 휠마다 clientWidth 를 읽으면 방금 쓴 변형 때문에 강제 배치가 돈다. 모르면(0) 전부 쓴다(옛 동작).
     let boardW = 0, boardH = 0;
-    // 원소마다 마지막으로 쓴 값 — 스타일을 다시 읽지 않고 이것과 견준다. reach = 마지막으로 쓴 이름표 위쪽 키·틀 띠 반폭(세계 px):
+    // 원소마다 마지막으로 쓴 값 — 스타일을 다시 읽지 않고 이것과 견준다. reach = 마지막으로 쓴 이름표 키(아래로)·틀 띠 반폭(세계 px):
     //  범위 판정은 지금 값과 이 값 중 큰 쪽으로 해 옛 크기로 남은 것이 화면에 걸치지 않게 한다. 처음 보는 원소만 인라인 값을 한 번 읽는다.
     type Applied = { transform: string; opacity: string; visibility: string; band: string; reach: number };
     const applied = new WeakMap<HTMLElement, Applied>();
@@ -54,21 +56,21 @@ export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, ca
       const known = !wholeRef.current && boardW > 0 && boardH > 0;
       const mx = boardW / 2 / z, my = boardH / 2 / z;
       const left = -x / z - mx, top = -y / z - my, right = (boardW - x) / z + mx, bottom = (boardH - y) / z + my;
-      // 높이 24px와 틀 위 간격 4px를 같은 배율로 — 이름표 아래가 틀에 붙는다.
-      const f = groupLabelFactor(z), opacity = groupLabelOpacity(z), up = 28 * f / z;
-      const transform = `translateY(${-up}px) scale(${f / z})`;
+      // 이름표는 틀 왼쪽 위 모서리 안쪽에 붙는다(Jay 12-11 — 전엔 28px 위로 띄워 틀 바깥) · down = 이름표 높이 24px 의 세계 키
+      const f = groupLabelFactor(z), opacity = groupLabelOpacity(z), down = 24 * f / z;
+      const transform = `scale(${f / z})`;
       const rounded = Math.round(opacity * 100) / 100;
-      const boxOf = boxesRef.current;
+      const boxOf = previewRef.current?.getSnapshot() ?? boxesRef.current;
       for (const [id, label] of labels.current) {
         // 이름 편집 중인 이름표는 늘 맞추고 멀리서도 다 보인다 — 숨기면 입력칸까지 사라졌다(Codex 리뷰). 편집이 끝나면 다음 그리기의 place(true) 가 다시 맞춘다.
         const editing = id === editingRef.current;
         const record = appliedOf(label);
-        // 이름표는 그룹 왼쪽 위에서 오른쪽·위로 뻗는다 — 폭 상한이 없어(scene.css) 왼쪽으로는 빼지 않는다. 상자를 모르면 쓴다.
+        // 이름표는 그룹 왼쪽 위에서 오른쪽·아래로 뻗는다 — 폭 상한이 없어(scene.css) 왼쪽으로는 빼지 않는다. 상자를 모르면 쓴다.
         const box = boxOf?.get(id);
-        if (known && box && !editing && (box.x > right || box.y < top || box.y - Math.max(up, record.reach) > bottom)) continue;
+        if (known && box && !editing && (box.x > right || box.y > bottom || box.y + Math.max(down, record.reach) < top)) continue;
         const hidden = !editing && rounded <= 0 ? "hidden" : "";
         // 안 보이는 이름표(반올림 0)엔 변형을 쓰지 않는다 — 다시 보이는 배율이 되면 그 알림에서 맞춘다
-        if (!hidden && record.transform !== transform) { label.style.transform = transform; record.transform = transform; record.reach = up; }
+        if (!hidden && record.transform !== transform) { label.style.transform = transform; record.transform = transform; record.reach = down; }
         const alpha = editing || rounded >= 1 ? "" : String(rounded);
         if (record.opacity !== alpha) { label.style.opacity = alpha; record.opacity = alpha; }
         if (record.visibility !== hidden) { label.style.visibility = hidden; record.visibility = hidden; } // 안 보이면(반올림 0) 누를 수도 없다
@@ -104,5 +106,6 @@ export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, ca
     return () => { off(); observer?.disconnect(); cancelAnimationFrame(frame); placeRef.current = () => {}; };
   }, [canvasRef, cameraSource, enabled]);
   useLayoutEffect(() => { wholeRef.current = whole; boxesRef.current = boxes; editingRef.current = editingId; placeRef.current(true); });
+  useLayoutEffect(() => preview?.subscribe(() => placeRef.current(true)), [preview]);
   return { labels, frames };
 }

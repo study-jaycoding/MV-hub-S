@@ -2,7 +2,8 @@
 // 후보만 보여준다. 고정된 예전 상태 목록을 노출하지 않는다.
 // 옵션 값은 현재 작업 목록에서 뽑는다. 전부 클라이언트 필터(백엔드 무관). 값 매칭은 '포함'(OR),
 // 서로 다른 칩끼리는 AND.
-import { useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { FunnelIcon } from "../common/ViewIcons";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { COLOR_OPTIONS, type ColorMap, colorKeyOf } from "./manageColors";
 import {
@@ -50,7 +51,7 @@ export function workFilterOptions(field: WorkFilterField, tasks: Task[]): Opt[] 
   return [...set].sort().map((v) => ({ value: v, label: v }));
 }
 
-// 검색 상자 — 작업 탭 머리글에서 보관 기록 단추 왼쪽에 놓인다(필터 막대에는 칩과 +필터만 남는다).
+// 검색 상자 — 작업 탭 머리글에서 보관 기록 단추 오른쪽에 놓인다(필터 막대에는 칩과 깔때기·내 작업만 아이콘).
 export function WorkSearchBox({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return (
     <div className="work-search">
@@ -71,12 +72,15 @@ export function WorkFilterBar({
   onChange,
   colorMap,
   onSetColor,
+  extra,
 }: {
   tasks: Task[];
   filters: WorkFilters;
   onChange: (f: WorkFilters) => void;
   colorMap: ColorMap;
   onSetColor: (field: string, value: string, key: string) => void;
+  /** 깔때기 오른쪽에 붙는 단추(작업 탭의 '내 작업만') */
+  extra?: ReactNode;
 }) {
   const [openField, setOpenField] = useState<WorkFilterField | null>(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -151,13 +155,20 @@ export function WorkFilterBar({
       })}
       </div>
 
-      {/* 필터 추가 — 우측 끝 */}
-      {inactive.length > 0 && (
-        <div className="work-chip-wrap work-add-wrap">
-          <button className="work-chip work-chip-add" onClick={() => setAddOpen((o) => !o)}>
-            + 필터
+      {/* 필터 추가 — 우측 끝 깔때기 아이콘(켜진 필터 수 표시), 그 옆에 extra(내 작업만) */}
+      <div className="work-chip-wrap work-add-wrap">
+          <button
+            type="button"
+            className={"work-icon-btn work-chip-add" + (filters.active.length ? " has" : "")}
+            onClick={() => setAddOpen((o) => !o)}
+            disabled={!inactive.length}
+            title={inactive.length ? "필터 추가" : "모든 필터를 쓰는 중"}
+            aria-label="필터 추가"
+          >
+            <FunnelIcon />
+            {filters.active.length ? <span className="work-icon-badge">{filters.active.length}</span> : null}
           </button>
-          {addOpen && (
+          {addOpen && inactive.length > 0 && (
             <>
               <div className="work-pop-backdrop" onClick={() => setAddOpen(false)} />
               <div className="work-pop work-pop-add work-pop-right">
@@ -170,8 +181,8 @@ export function WorkFilterBar({
               </div>
             </>
           )}
-        </div>
-      )}
+      </div>
+      {extra}
     </div>
   );
 }

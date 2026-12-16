@@ -1,11 +1,12 @@
 import { v3Fixture } from "./comfyDynamicFixture";
 import { comfyInputPorts, comfyPortDelta } from "../src/lib/sceneEdges";
 // GPU 판 그릴 모델(features/canvas/gpu/gpuScene) — 모습 열쇠·지원 판정·선 모양·단순화(docs/status/캔버스_GPU판설계_2026-11-11.md 계약 draw·geometry).
-import { describe, expect, it } from "vitest";
-import { buildGpuScene, edgeStyle, flattenPath, stableKey, type GpuSceneInput } from "../src/features/canvas/gpu/gpuScene";
+import { describe, expect, it, vi } from "vitest";
+import { buildGpuConnections, buildGpuScene, patchGpuSceneCards, gpuScenePatch, patchGpuSceneSelection, edgeStyle, flattenPath, stableKey, type GpuSceneInput } from "../src/features/canvas/gpu/gpuScene";
 import { BOARD_KINDS, boardItemSources, buildBoardItem, drawBoardItem, type BoardBuildContext } from "../src/lib/boardCanvasDraw";
 import { edgePathMerged } from "../src/lib/sceneEdges";
 import type { SceneCard } from "../src/lib/scenes";
+import { refreshHitIndex } from "../src/features/canvas/gpu/gpuHit";
 
 const build: BoardBuildContext = {
   workspaceId: "ws", fill: true, cardsById: new Map(), resolvedEdges: [], genData: {},
@@ -20,6 +21,88 @@ const input = (over: Partial<GpuSceneInput> = {}): GpuSceneInput => ({
   lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "Image", ...over, // variantCount = 배지에 띄울 수(0 = 없음, scenes.variantBadgeCount)
 });
 
+it("U23b different selection sets carry only changed fragments plus the new order", () => {
+  const cards = Array.from({ length: 2000 }, (_, i) => ({ card: text(`s${i}`, i * 300), w: 260, h: 120 }));
+  let options = input({ cards, reserveSelection: true, linkedPorts: () => "" });
+  let model = buildGpuScene(options);
+  for (const selected of [new Set(cards.slice(0, 14).map(c => c.card.id)), new Set(cards.slice(14, 28).map(c => c.card.id)), new Set<string>()]) {
+    const order = [...cards].sort((a, b) => Number(selected.has(a.card.id)) - Number(selected.has(b.card.id))).map(c => c.card.id);
+    const next = patchGpuSceneSelection(model, options, selected, order), delta = gpuScenePatch(next)!;
+    expect(delta).toBeDefined(); expect(delta.base).toBe(model.cards);
+    const changed = cards.filter(c => selected.has(c.card.id) !== options.selected.has(c.card.id)).map(c => c.card.id).sort();
+    expect(delta.cards.map(c => c.id).sort()).toEqual(changed);
+    expect(delta.order).toBe(next.cards);
+    expect(delta.rects.every(r => changed.includes(r.owner!))).toBe(true);
+    expect(delta.quads.every(q => changed.includes(q.owner!))).toBe(true);
+    const requestIds = new Set([...changed, ...delta.quads.map(q => q.id)]);
+    expect(delta.requests).toEqual(next.requests.filter(r => requestIds.has(r.id)));
+    for (const id of selected) expect(next.requests.some(r => r.id === `label:${id}`)).toBe(true);
+    expect(patchGpuSceneSelection(next, { ...options, selected }, selected, order)).toBe(next);
+    options = { ...options, selected }; model = next;
+  }
+});
+
+it.each([false, true])("U6 selection patch matches a full build, including ports, labels and spotlight (%s)", spotlight => {
+  const cards = ["text", "generation", "reference", "list", "comfy", "render", "view", "head"].map((kind, i) => ({
+    card: { ...text(`c${i}`, i * 300), kind, comfyCfg: kind === "comfy" ? { content: "{}", status: "idle" } : undefined } as SceneCard, w: 260, h: 180,
+  }));
+  const make = vi.fn(boardDraw.build);
+  let opts = input({ cards, boardDraw: { ...boardDraw, build: make }, linkedPorts: () => "in in-ref out",
+    spot: spotlight ? { color: "#ff0000", hit: new Set(["c1"]) } : null });
+  let model = buildGpuScene(opts);
+  let hit = refreshHitIndex(null, model.cards);
+  for (const selected of [new Set(["c1", "c0", "c4", "c5"]), new Set(["c2", "c3", "c6"]), new Set<string>()]) {
+    const rank = (id: string) => opts.spot?.hit.has(id) ? 3 : selected.has(id) ? 2 : 0;
+    const ordered = [...cards].sort((a, b) => rank(a.card.id) - rank(b.card.id));
+    make.mockClear();
+    const patch = patchGpuSceneSelection(model, opts, selected, ordered.map(({ card }) => card.id));
+    expect(make.mock.calls.map(([card]) => card.id).sort()).toEqual(cards.filter(({ card }) => selected.has(card.id) !== opts.selected.has(card.id)).map(({ card }) => card.id).sort());
+    const full = buildGpuScene({ ...opts, cards: ordered, selected });
+    const normalize = (value: typeof model) => ({ ...value,
+      requests: value.requests.map(({ draw: _draw, ...request }) => request).sort((a, b) => a.id.localeCompare(b.id)),
+      rects: [...value.rects].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+      quads: [...value.quads].sort((a, b) => a.id.localeCompare(b.id)),
+    });
+    expect(normalize(patch)).toEqual(normalize(full));
+    // U23: 선택 추가·교체·해제의 경량 색인도 전체 재구성과 같은 판정 자료를 갖는다.
+    hit = refreshHitIndex(hit, patch.cards);
+    expect(hit.boxes).toEqual(refreshHitIndex(null, full.cards).boxes);
+    const unchanged = model.requests.find(request => request.id === "c7")!;
+    expect(patch.requests.find(request => request.id === "c7")).toBe(unchanged);
+    model = patch; opts = { ...opts, selected };
+  }
+});
+
+it("U6 connection geometry reuses untouched lines/dots and invalidates role changes", () => {
+  const source = { lines: [{ d: "M 0 0 L 100 100", cls: "scene-edge" }, { d: "M 20 20 L 100 100", cls: "scene-edge text" }], dots: [{ x: 0, y: 0, cls: "idle" }] };
+  const before = buildGpuConnections(source);
+  const next = buildGpuConnections({ ...source, lines: [source.lines[0], { ...source.lines[1], d: "M 30 30 L 100 100" }] }, before);
+  expect(next.lines[0]).toBe(before.lines[0]); expect(next.lines[1]).not.toBe(before.lines[1]); expect(next.dots[0]).toBe(before.dots[0]);
+  const role = buildGpuConnections({ ...source, lines: [{ ...source.lines[0], cls: "scene-edge ref active" }, source.lines[1]] }, before);
+  expect(role.lines[0]).not.toBe(before.lines[0]);
+});
+
+it("U2 2000장 중 내용 한 장 확정은 그 카드의 굽기 키만 바꾼다", () => {
+  const cards = Array.from({ length: 2000 }, (_, i) => ({ card: text(`c${i}`, i * 300), w: 260, h: 120 }));
+  const original = buildGpuScene(input({ cards }));
+  const nextCards = cards.map((entry, i) => i === 999 ? { ...entry, card: { ...entry.card, text: "edited" } } : entry);
+  const next = buildGpuScene(input({ cards: nextCards }));
+  const keys = new Map(original.requests.map(request => [request.id, request.key]));
+  expect(next.requests.filter(request => request.key !== keys.get(request.id)).map(request => request.id)).toEqual(["c999"]);
+});
+
+it.each(["head", "stroke", "transparent"])("테두리 없는 %s는 선택 미리보기에도 몸통 테두리가 없다", kind => {
+  const card = { ...text("a", 0), kind: kind === "transparent" ? "text" : kind } as SceneCard;
+  const opts = input({ cards: [{ card, w: 200, h: 120 }], boardDraw: { ...boardDraw, build: () => ({
+    id: "a", kind: "registered", cardKind: card.kind, x: 0, y: 0, w: 200, h: 120, appearance: null, sources: [], paint() {},
+    rules: kind === "stroke" ? { border: "none" } : kind === "transparent" ? { transparentBody: true } : {},
+  }) as never } });
+  const model = buildGpuScene(opts), selected = buildGpuScene({ ...opts, selected: new Set(["a"]) });
+  expect(model.cards[0].previewBorder!.on).toEqual(selected.cards[0].border);
+  expect(model.cards[0].previewBorder!.on[3]).toBe(0);
+  expect(selected.cards[0].borderWidth).toBe(0);
+});
+
 it("그룹 이름표·잠금은 공통 DOM에 맡기고 GPU는 틀·접힌 막대만 그린다", () => {
   const group = { id: "g", x: 100, y: 200, w: 300, h: 200, name: "그룹", count: 2, color: null, collapsed: false, selected: false };
   const model = buildGpuScene(input({ groups: [{ ...group, locked: true }] }));
@@ -28,6 +111,16 @@ it("그룹 이름표·잠금은 공통 DOM에 맡기고 GPU는 틀·접힌 막�
   expect(model.rects[0]).toMatchObject({ x: 100, y: 200, w: 300, h: 200 });
   const collapsed = buildGpuScene(input({ groups: [{ ...group, collapsed: true }] }));
   expect(collapsed.quads.some(quad => quad.id === "group-folded:g")).toBe(true);
+});
+
+it("접힌 막대 글자는 오른쪽 끝 정렬 — 왼쪽은 안쪽 이름표 자리(Jay 12-11)", () => {
+  const group = { id: "g", x: 100, y: 200, w: 200, h: 26, name: "Group 1", count: 3, color: null, collapsed: true, selected: false };
+  const folded = buildGpuScene(input({ groups: [group] })).requests.find(request => request.id === "group-folded:g")!;
+  const calls: { align: string; x: number }[] = [];
+  const g = { textAlign: "left", font: "", fillStyle: "", textBaseline: "",
+    fillText(_text: string, x: number) { calls.push({ align: this.textAlign, x }); } };
+  folded.draw(g as never, () => undefined as never);
+  expect(calls).toEqual([{ align: "right", x: folded.w }]);
 });
 
 it("E: GPU New 이름표도 고를 때만 22px 로고를 굽고 글자는 그리지 않는다 — DOM 알약과 같은 30×26(묶음 리뷰 3 A3)", () => {
@@ -106,19 +199,23 @@ describe("모습 열쇠", () => {
 });
 
 describe("지원 판정", () => {
-  it("Comfy·View 같은 미지원 종류는 undrawable 로 알린다(그 씬은 GPU 판에 안 들어감) — 세트는 그린다", () => {
+  it("문맥 없는 View는 undrawable 로 알린다 — 세트·Comfy는 그린다", () => {
     const m = buildGpuScene(input({ cards: [
       { card: text("t", 0), w: 260, h: 120 },
       { card: { id: "s", kind: "set", x: 0, y: 0, setCfg: { tagsText: "#a, b" } } as unknown as SceneCard, w: 260, h: 120 },
       { card: { id: "c", kind: "comfy", x: 0, y: 0 } as unknown as SceneCard, w: 260, h: 120 },
       { card: { id: "v", kind: "view", x: 0, y: 0 } as unknown as SceneCard, w: 260, h: 120 },
     ] }));
-    expect(m.undrawable).toEqual(["c", "v"]);
-    expect(m.cards.map((c) => c.id)).toEqual(["t", "s"]);
+    expect(m.undrawable).toEqual(["v"]);
+    expect(m.cards.map((c) => c.id)).toEqual(["t", "s", "c"]);
   });
 });
 
 describe("연결선", () => {
+  it("무선 짝 Q 곡선도 끝과 가운데 굽힘을 그대로 편다", () => {
+    const points = flattenPath("M 0 0 Q 50 40 100 0", 2);
+    expect(points).toEqual([0, 0, 50, 20, 100, 0]);
+  });
   it("합쳐짐(m1·m2) path 를 펴면 양 끝과 곧은 줄 끝이 그대로다", () => {
     const pts = flattenPath(edgePathMerged(100, 50, 400, 250, true, true));
     expect(pts.slice(0, 4)).toEqual([100, 50, 100 + 28 / 3, 50]);
@@ -257,6 +354,7 @@ describe("필터 스포트라이트(Jay 12-03 시안 A · 1.35배+떠오름)", (
   it("맞는 카드는 필터 색 테두리 + 빛·그림자 + 가운데 기준 1.35배·위로 3px — 결과 수 배지도 같이 커지고 구운 크기는 그대로", () => {
     const m = buildGpuScene({ ...base, spot: { color: "#ff453a", hit: new Set(["g"]) } });
     const g = m.cards.find((c) => c.id === "g")!;
+    expect(g.previewBorder).toEqual({ on: g.border, off: g.border });
     expect(g.dim).toBeFalsy();
     expect(g.border.slice(0, 3).map((v) => Math.round(v * 255))).toEqual([0xff, 0x45, 0x3a]);
     // 가운데 (200,150) 기준 — 폭 270·높이 135, 위로 3
@@ -286,4 +384,54 @@ it("v3 GPU 포트 순서·자리·색은 DOM이 읽는 공통 포트와 같다",
   expect(ports.map(port => port.label)).toEqual(["Ref 1", "Ref 2", "Text 1", "Text 2", "SET"]);
   expect(rings.map(rect => rect.y + rect.h / 2)).toEqual(ports.map(port => card.y + card.h / 2 + comfyPortDelta(card, port.key)));
   expect(rings[0].border).toEqual(rings[1].border); expect(rings[2].border).toEqual(rings[3].border); expect(rings[0].border).not.toEqual(rings[2].border);
+});
+
+it("U8 unified drawing uses the precise curve while the legacy renderer keeps 16 segments", () => {
+  const input = { lines: [{ d: "M 284 440 C 5570 440, 5570 10520, 10856 10520", cls: "scene-edge" }], dots: [] };
+  const legacy = buildGpuConnections(input);
+  const precise = buildGpuConnections({ ...input, curveTolerance: .5 }, legacy);
+  expect(legacy.lines[0].points.length).toBe(34);
+  expect(precise.lines[0].points).toEqual(new Float32Array(flattenPath(input.lines[0].d, 16, .5)));
+  expect(buildGpuConnections({ ...input, curveTolerance: .5 }, precise).lines[0]).toBe(precise.lines[0]);
+});
+
+it("U8b non-finite adaptive cubic emits its endpoint without subdivision", () => {
+  expect(flattenPath("M 0 0 C NaN 1 2 3 4 5", 16, .5)).toEqual([0, 0, 4, 5]);
+  expect(flattenPath("M 0 0 Q Infinity 1 4 5", 16, .5)).toEqual([0, 0, 4, 5]);
+});
+
+it("U8b connection identities survive insertion and legacy no-id append stays valid", () => {
+  const a = { id: "a", d: "M 0 0 C 5 0 5 10 10 10", cls: "scene-edge" }, b = { ...a, id: "b", d: "M 0 20 L 10 20" };
+  const first = buildGpuConnections({ lines: [a], dots: [], curveTolerance: .5 });
+  const next = buildGpuConnections({ lines: [b, a], dots: [], curveTolerance: .5 }, first);
+  expect(next.lines[1]).toBe(first.lines[0]);
+  const old = buildGpuConnections({ lines: [{ d: a.d, cls: a.cls }], dots: [] });
+  expect(buildGpuConnections({ lines: [a, b].map(({ d, cls }) => ({ d, cls })), dots: [] }, old).lines).toHaveLength(2);
+});
+
+it("U18 2차: 닿는 선이 없으면 연결 배열도 그대로여서 renderer 전체 비교를 건너뛴다", () => {
+  const input = { curveTolerance: .5, lines: [{ id: "e", d: "M 0 0 L 100 100", cls: "scene-edge ref" }], dots: [{ x: 0, y: 0, cls: "scene-dot ref" }] };
+  const first = buildGpuConnections(input);
+  expect(buildGpuConnections({ ...input, lines: [...input.lines], dots: [...input.dots] }, first)).toBe(first);
+  const moved = buildGpuConnections({ ...input, lines: [{ ...input.lines[0], d: "M 10 0 L 100 100" }] }, first);
+  expect(moved).not.toBe(first); expect(moved.dots[0]).toBe(first.dots[0]);
+});
+
+it("U13 sparse model metadata identifies only edited cards and rejects reordered slots", () => {
+  const cards = Array.from({ length: 2000 }, (_, i) => ({ card: text("c" + i, i * 300), w: 200, h: 120 }));
+  const make = vi.fn(boardDraw.build), opts = input({ cards, boardDraw: { ...boardDraw, build: make } });
+  const original = buildGpuScene(opts);
+  const changed = { ...cards[999], card: { ...cards[999].card, text: "new content" }, h: 160 };
+  const nextInput = { ...opts, cards: cards.map((card, i) => i === 999 ? changed : card) };
+  make.mockClear();
+  const next = patchGpuSceneCards(original, nextInput, new Set(["c999"]), cards.map(c => c.card.id));
+  expect(make).toHaveBeenCalledTimes(1); expect(next.cards[0]).toBe(original.cards[0]);
+  expect(gpuScenePatch(next)?.base).toBe(original.cards);
+  expect(gpuScenePatch(next)?.cards.map(c => c.id)).toEqual(["c999"]);
+  expect(gpuScenePatch(next)?.requests.map(r => r.id)).toContain("c999");
+  const full = buildGpuScene(nextInput);
+  expect(next.cards).toEqual(full.cards);
+  expect(next.requests.map(r => [r.id, r.key]).sort()).toEqual(full.requests.map(r => [r.id, r.key]).sort());
+  const reordered = patchGpuSceneCards(original, nextInput, new Set(["c999"]), cards.map(c => c.card.id).reverse());
+  expect(gpuScenePatch(reordered)).toBeUndefined();
 });

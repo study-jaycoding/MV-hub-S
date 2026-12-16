@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS team_generation_fact (
     est_credits     REAL,
     credit_source   TEXT,
     elapsed_seconds REAL,
+    duration_seconds REAL,
+    result_count INTEGER,
     created_at      TEXT,                    -- 생성일
     task_activity_at TEXT,                   -- 작성자/명시 배치 활동. 수신 시각과 분리
     started_at      TEXT,
@@ -93,6 +95,10 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE team_generation_fact ADD COLUMN workspace_name TEXT")
     if "task_activity_at" not in columns:
         conn.execute("ALTER TABLE team_generation_fact ADD COLUMN task_activity_at TEXT")
+    if "duration_seconds" not in columns:
+        conn.execute("ALTER TABLE team_generation_fact ADD COLUMN duration_seconds REAL")
+    if "result_count" not in columns:
+        conn.execute("ALTER TABLE team_generation_fact ADD COLUMN result_count INTEGER")
     if "result_bytes" not in columns:
         conn.execute("ALTER TABLE team_generation_fact ADD COLUMN result_bytes INTEGER")
     if "result_head_sha" not in columns:
@@ -232,6 +238,9 @@ _UPSERT_SET = (
     "est_credits=COALESCE(excluded.est_credits, team_generation_fact.est_credits), "
     "credit_source=COALESCE(excluded.credit_source, team_generation_fact.credit_source), "
     "elapsed_seconds=excluded.elapsed_seconds, created_at=excluded.created_at, "
+    "result_count=COALESCE(excluded.result_count, team_generation_fact.result_count), "
+    "duration_seconds=CASE WHEN excluded.result_count IS NOT NULL THEN excluded.duration_seconds "
+    "ELSE COALESCE(excluded.duration_seconds, team_generation_fact.duration_seconds) END, "
     "task_activity_at=excluded.task_activity_at, "
     "started_at=excluded.started_at, completed_at=excluded.completed_at, sort_ts=excluded.sort_ts, "
     "is_final=excluded.is_final, is_shared=excluded.is_shared, is_deleted=excluded.is_deleted, "
@@ -250,7 +259,7 @@ _FACT_COLS = (
     "real_credits", "est_credits", "credit_source", "elapsed_seconds",
     "created_at", "task_activity_at", "started_at", "completed_at", "sort_ts",
     "is_final", "is_shared", "is_deleted", "deleted_at", "last_seen_at", "updated_at",
-    "result_bytes", "result_head_sha",
+    "result_bytes", "result_head_sha", "duration_seconds", "result_count",
 )
 
 _HEAD_SHA_RE = re.compile(r"[0-9a-f]{64}")
@@ -269,6 +278,30 @@ def fingerprint_pair(it: dict) -> tuple[Optional[int], Optional[str]]:
     return size, head
 
 
+def _result_values(
+    it: dict, existing_rows: list[sqlite3.Row], gid: str, jid: Optional[str],
+) -> tuple[float | None, int | None]:
+    duration, count = it.get("duration_seconds"), it.get("result_count")
+    if type(duration) not in (int, float) or not 0 < duration <= 86_400:
+        duration = None
+    if type(count) is int and 0 <= count <= 10_000:
+        return duration, count  # 새 PC는 영상이 없어졌을 때 길이도 지운다.
+
+    # 로컬 ID가 바뀌면 기존 행이 지워진다. 다른 job 행의 값과 조합하지 않는다.
+    if jid and any(row["local_gen_id"] != gid for row in existing_rows):
+        pairs = set()
+        for row in existing_rows:
+            pair = row["duration_seconds"], row["result_count"]
+            if pair == (None, None):
+                continue
+            if row["local_gen_id"] == gid:
+                return pair
+            pairs.add(pair)
+        if pairs:
+            return next(iter(pairs)) if len(pairs) == 1 else (None, None)
+    return duration, None
+
+
 def _fact_values(account_email: str, cu: Optional[str], gid: str, it: dict, now: str) -> tuple:
     """_FACT_COLS 순서에 맞춘 INSERT 값 튜플. 일반 upsert·tombstone 신규행이 공용."""
     from .workspace_context import workspace_columns
@@ -284,7 +317,7 @@ def _fact_values(account_email: str, cu: Optional[str], gid: str, it: dict, now:
         it.get("started_at"), it.get("completed_at"), it.get("sort_ts"),
         1 if it.get("is_final") else 0, 1 if it.get("is_shared") else 0,
         1 if it.get("is_deleted") else 0, it.get("deleted_at"), now, now,
-        *fingerprint_pair(it),
+        *fingerprint_pair(it), it["duration_seconds"], it["result_count"],
     )
 
 
@@ -351,6 +384,8 @@ def upsert_facts(
             prepared = merge_task_activity_location(existing, {
                 **it, "workspace_scope": scope, "workspace_id": wid, "workspace_name": name,
             })
+            duration, count = _result_values(it, existing_rows, gid, jid)
+            prepared.update(duration_seconds=duration, result_count=count)
             clear_pair = False
             if fingerprint_pair(prepared) == (None, None):
                 # 지워질 같은 job 의 다른 행이 지문을 갖고 있었으면 잃지 않게. 쌍이 여러 종류면 고르지 않고
@@ -365,13 +400,15 @@ def upsert_facts(
                     "AND local_gen_id<>?",
                     (account_email, jid, gid),
                 )
-            # tombstone(삭제 통보, T5): 기존 팩트가 있으면 is_deleted 만 세팅하고 차원(프로젝트·모델·크레딧)은
+            # tombstone(삭제 통보, T5): 기존 팩트가 있으면 삭제 상태·결과만 갱신하고 차원(프로젝트·모델·크레딧)은
             # 보존한다(전체 덮어쓰기 금지). 없으면 스냅샷 기반으로 신규행 삽입 → 미전송 삭제분도 비용 집계.
             if it.get("is_deleted"):
                 cur = conn.execute(
                     "UPDATE team_generation_fact SET is_deleted=1, deleted_at=?, "
+                    "duration_seconds=CASE WHEN ? IS NOT NULL THEN ? ELSE COALESCE(?, duration_seconds) END, "
+                    "result_count=COALESCE(?, result_count), "
                     "last_seen_at=?, updated_at=? WHERE account_email=? AND local_gen_id=?",
-                    (now, now, now, account_email, gid),
+                    (now, count, duration, duration, count, now, now, account_email, gid),
                 )
                 if cur.rowcount == 0:  # 팩트 없음 → 스냅샷으로 전체행 삽입(is_deleted=1 포함)
                     conn.execute(sql, _fact_values(account_email, cu, gid, prepared, now))
@@ -607,7 +644,7 @@ class _Bucket:
      이 앱의 크레딧은 실측 범위가 0~330 이고, 실데이터 22,392행에서 잰 차이는 **0.0** 이다.
     """
 
-    __slots__ = ("count", "_credits", "_elapsed", "final_count", "estimated_count",
+    __slots__ = ("count", "_credits", "_elapsed", "final_count", "shared_count", "estimated_count",
                  "creator_name", "project_name")
 
     def __init__(self) -> None:
@@ -615,6 +652,7 @@ class _Bucket:
         self._credits: list[float] = []
         self._elapsed: list[float] = []
         self.final_count = 0
+        self.shared_count = 0
         self.estimated_count = 0
         self.creator_name: Optional[str] = None
         self.project_name: Optional[str] = None
@@ -624,6 +662,7 @@ class _Bucket:
         self._credits.append(row["credits"])
         self._elapsed.append(row["elapsed_seconds"])
         self.final_count += row["final_count"]
+        self.shared_count += row["shared_count"]
         self.estimated_count += row["estimated_count"]
         self.creator_name = _max_name(self.creator_name, row["creator_name"])
         self.project_name = _max_name(self.project_name, row["project_name"])
@@ -673,6 +712,7 @@ _FOLD_COLUMNS = (
     "COUNT(*) AS count, COALESCE(SUM({credit}),0) AS credits, "
     "COALESCE(SUM(elapsed_seconds),0) AS elapsed_seconds, "
     "COALESCE(SUM(is_final),0) AS final_count, "
+    "COALESCE(SUM(is_shared),0) AS shared_count, "
     "COALESCE(SUM(CASE WHEN real_credits IS NULL THEN 1 ELSE 0 END),0) AS estimated_count"
 ).format(credit=_CREDIT)
 _FOLD_GROUP_BY = "GROUP BY creator_uid, project_id, model, output_type"
@@ -685,6 +725,7 @@ _FOLDER_SQL = (
     "SELECT project_id, MAX(project_name) AS project_name, "
     "COALESCE(NULLIF(folder_path,''),'(폴더 미지정)') AS folder_path, "
     "COUNT(*) AS count, COALESCE(SUM(is_final),0) AS final_count, "
+    "COALESCE(SUM(is_shared),0) AS shared_count, "
     "COALESCE(SUM({credit}),0) AS credits "
     "FROM team_generation_fact {{where}} "
     "GROUP BY project_id, COALESCE(NULLIF(folder_path,''),'(폴더 미지정)') "
@@ -744,6 +785,7 @@ def team_overview(
         "elapsed_seconds": total.elapsed_seconds,
         "estimated_count": total.estimated_count,
         "final_count": total.final_count,
+        "shared_count": total.shared_count,
         "workers": sum(1 for k in by_worker_map if k is not None),
         "projects": sum(1 for k in by_project_map if k is not None),
         "models": sum(1 for k in by_model_map if k is not None),
@@ -752,14 +794,16 @@ def team_overview(
 
     by_worker = [
         {"creator_uid": uid, "creator_name": b.creator_name, "count": b.count,
-         "credits": b.credits, "elapsed_seconds": b.elapsed_seconds, "final_count": b.final_count}
+         "credits": b.credits, "elapsed_seconds": b.elapsed_seconds, "final_count": b.final_count,
+         "shared_count": b.shared_count}
         for uid, b in sorted(
             by_worker_map.items(), key=lambda kv: (-kv[1].credits, _nulls_first(kv[0]))
         )
     ]
     by_project = [
         {"project_id": pid, "project_name": b.project_name, "count": b.count,
-         "credits": b.credits, "elapsed_seconds": b.elapsed_seconds, "final_count": b.final_count}
+         "credits": b.credits, "elapsed_seconds": b.elapsed_seconds, "final_count": b.final_count,
+         "shared_count": b.shared_count}
         for pid, b in sorted(
             by_project_map.items(), key=lambda kv: (-kv[1].credits, _nulls_first(kv[0]))
         )
@@ -918,6 +962,13 @@ def team_usage_export(
     return [dict(row) for row in rows]
 
 
+_DETAIL_ORDER = (
+    "(created_at IS NULL) ASC, julianday(created_at) ASC, "
+    "project_name COLLATE NOCASE ASC, folder_path COLLATE NOCASE ASC, "
+    "account_email COLLATE NOCASE ASC, id ASC"
+)
+
+
 def team_usage_detail_export(
     date_from: Optional[str] = None, date_to: Optional[str] = None,
     project_id: Optional[str] = None, creator_uid: Optional[str] = None,
@@ -934,31 +985,45 @@ def team_usage_detail_export(
     생성일이 없는 행(날짜 없는 tombstone 등)도 team_overview 합계엔 들어가므로 **빼지 않고 빈 날짜로 맨 뒤에**
     싣는다(코덱스 P2 — 기간 필터가 있으면 date() 비교에서 자연히 빠진다). 정렬은 원본 문자열이 아니라
     julianday 로 — 'YYYY-MM-DD HH:MM:SS' 와 'YYYY-MM-DDTHH:MM:SSZ' 가 섞이면 문자열 순서가 시간 순서와 어긋난다."""
+    with get_connection() as conn:
+        return _query_usage_detail_rows(
+            conn, date_from, date_to, project_id, creator_uid, workspace_id, model,
+            viewer, account_emails, time_from, time_to,
+        )
+
+
+def _query_usage_detail_rows(
+    conn: sqlite3.Connection,
+    date_from=None, date_to=None, project_id=None, creator_uid=None, workspace_id=None,
+    model=None, viewer=None, account_emails=None, time_from=None, time_to=None,
+    *, include_match_fields=False,
+) -> list[dict[str, Any]]:
     where, args = _agg_where(
         date_from, date_to, project_id, creator_uid, workspace_id, model, viewer,
         account_emails=account_emails, time_from=time_from, time_to=time_to,
     )
-    with get_connection() as conn:
-        rows = conn.execute(
-            f"SELECT date(created_at, 'localtime') AS date, "
-            f"datetime(created_at, 'localtime') AS created_local, "
-            f"account_email AS user_email, creator_uid AS user_id, creator_name AS user_name, "
-            f"workspace_name, project_id, project_name, folder_path, "
-            f"COALESCE(NULLIF(model,''),'알 수 없음') AS model, output_type, status, "
-            f"{_CREDIT} AS credits, "
-            f"CASE WHEN real_credits IS NOT NULL THEN 'real' "
-            f"WHEN est_credits IS NOT NULL THEN 'est' ELSE 'unknown' END AS credit_basis, "
-            f"elapsed_seconds, "
-            f"datetime(started_at, 'localtime') AS started_local, "
-            f"datetime(completed_at, 'localtime') AS completed_local, "
-            f"COALESCE(is_final,0) AS is_final, COALESCE(is_shared,0) AS is_shared, "
-            f"COALESCE(is_deleted,0) AS is_deleted, job_id "
-            f"FROM team_generation_fact {where} "
-            f"ORDER BY (created_at IS NULL) ASC, julianday(created_at) ASC, "
-            f"project_name COLLATE NOCASE ASC, folder_path COLLATE NOCASE ASC, "
-            f"account_email COLLATE NOCASE ASC, id ASC",
-            args,
-        ).fetchall()
+    match_fields = (
+        ", duration_seconds, result_count, id, workspace_scope, workspace_id, "
+        "CAST(ROUND((julianday(created_at)-2440587.5)*86400000) AS INTEGER) AS time_ms"
+        if include_match_fields else ""
+    )
+    rows = conn.execute(
+        "SELECT date(created_at, 'localtime') AS date, "
+        "datetime(created_at, 'localtime') AS created_local, "
+        "account_email AS user_email, creator_uid AS user_id, creator_name AS user_name, "
+        "workspace_name, project_id, project_name, folder_path, "
+        "COALESCE(NULLIF(model,''),'알 수 없음') AS model, output_type, status, "
+        f"{_CREDIT} AS credits, "
+        "CASE WHEN real_credits IS NOT NULL THEN 'real' "
+        "WHEN est_credits IS NOT NULL THEN 'est' ELSE 'unknown' END AS credit_basis, "
+        "elapsed_seconds, "
+        "datetime(started_at, 'localtime') AS started_local, "
+        "datetime(completed_at, 'localtime') AS completed_local, "
+        "COALESCE(is_final,0) AS is_final, COALESCE(is_shared,0) AS is_shared, "
+        f"COALESCE(is_deleted,0) AS is_deleted, job_id{match_fields} "
+        f"FROM team_generation_fact {where} ORDER BY {_DETAIL_ORDER}",
+        args,
+    )
     return [dict(row) for row in rows]
 
 
@@ -1082,10 +1147,12 @@ def fact_usage(
     반환:
       stats         {pid: gen_count·done_count·final_count·shared_count(PC 보고 is_shared 합)·real_credits·credits·
                      metric_count·credit_real_count·credit_est_count·credit_unknown_count·elapsed_total} — 미분류(None) 포함
-      models        {pid: [model·count·credits·final_count·elapsed_seconds]}
+      models        {pid: [model·count·credits·final_count·elapsed_seconds·shared_count·shared_credits·
+                     final_credits·output_type]}
       budget_models {pid: [model·count·credits·final_count]} — budget_periods={pid: day|week|month} 인 프로젝트만
-      folder_rows   [pid·folder_path·creator_uid·creator_name·model·count·final_count·credits·elapsed_seconds·
-                     created_start·created_end] — repo/manage.py 가 빈 시퀀스·표시이름과 합쳐 folders[] 로 조립
+      folder_rows   [pid·folder_path·creator_uid·creator_name·model·count·final_count·credits·shared_count·
+                     shared_credits·final_credits·output_type·elapsed_seconds·created_start·created_end]
+                     — repo/manage.py 가 빈 시퀀스·표시이름과 합쳐 folders[] 로 조립
       workers       [uid·name·gen_count·credits·elapsed_total]
     project_ids=None 이면 워크스페이스 전체(대시보드 — 이동 프로젝트·totals 판정에 전체가 필요), 목록이면
     그 프로젝트만(멤버용 project-summary — 허용된 것 밖은 SQL 에서부터 안 센다). viewer=(uid, email) 는
@@ -1113,6 +1180,16 @@ def fact_usage(
         f", SUM(CASE WHEN {cond} THEN is_final ELSE 0 END) AS {name}_final"
         for name, cond in _period_conditions(month_anchor_day).items()
         if name in wanted
+    )
+    # 대시보드 공유·최종 칸(2026-12-16) — 공유 수·공유/최종 크레딧과 개/장 단위용 결과물 종류.
+    # 종류는 모든 단계(여기·폴더 합치기·프런트 에피소드 합치기)에서 같은 규칙 = 빈 값을 뺀 MAX(Codex 설계 확인 2).
+    share_cols = (
+        "SUM(duration_seconds) AS duration_seconds, "
+        "SUM(CASE WHEN is_shared THEN duration_seconds END) AS shared_duration_seconds, "
+        "COALESCE(SUM(is_shared),0) AS shared_count, "
+        f"COALESCE(SUM(CASE WHEN is_shared THEN {_CREDIT} ELSE 0 END),0) AS shared_credits, "
+        f"COALESCE(SUM(CASE WHEN is_final THEN {_CREDIT} ELSE 0 END),0) AS final_credits, "
+        "MAX(NULLIF(output_type,'')) AS output_type, "
     )
     empty: dict[str, Any] = {
         "stats": {}, "models": {}, "budget_models": {}, "folder_rows": [], "workers": [],
@@ -1144,6 +1221,7 @@ def fact_usage(
         model_rows = conn.execute(
             f"SELECT project_id AS pid, {model_expr} AS model, COUNT(*) AS count, "
             f"COALESCE(SUM({_CREDIT}),0) AS credits, COALESCE(SUM(is_final),0) AS final_count, "
+            f"{share_cols}"
             f"COALESCE(SUM(elapsed_seconds),0) AS elapsed_seconds{period_cols} "
             f"FROM team_generation_fact {where} GROUP BY project_id, {model_expr} "
             f"ORDER BY credits DESC, count DESC, model COLLATE NOCASE",
@@ -1152,7 +1230,7 @@ def fact_usage(
         folder_rows = conn.execute(
             f"SELECT project_id AS pid, folder_path, creator_uid, MAX(creator_name) AS creator_name, "
             f"{model_expr} AS model, COUNT(*) AS count, COALESCE(SUM(is_final),0) AS final_count, "
-            f"COALESCE(SUM({_CREDIT}),0) AS credits, "
+            f"COALESCE(SUM({_CREDIT}),0) AS credits, {share_cols}"
             f"COALESCE(SUM(elapsed_seconds),0) AS elapsed_seconds, "
             f"MIN(datetime(created_at,'localtime')) AS created_start, "
             f"MAX(datetime(created_at,'localtime')) AS created_end "
@@ -1184,6 +1262,12 @@ def fact_usage(
                 "credits": r["credits"] or 0,
                 "final_count": r["final_count"] or 0,
                 "elapsed_seconds": r["elapsed_seconds"] or 0,
+                "duration_seconds": r["duration_seconds"],
+                "shared_duration_seconds": r["shared_duration_seconds"],
+                "shared_count": r["shared_count"] or 0,
+                "shared_credits": r["shared_credits"] or 0,
+                "final_credits": r["final_credits"] or 0,
+                "output_type": r["output_type"],
             }
         )
         period = periods.get(pid)

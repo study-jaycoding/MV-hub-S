@@ -79,18 +79,29 @@ def _verified(path, digest, size):
         return False
 
 
-def cached_file(info, *, account_key, owner_uid, server_origin, download, check_context):
+def _cache_location(digest, extension, account_key, owner_uid, server_origin):
+    scope = hashlib.sha256(json.dumps([account_key, owner_uid, server_origin]).encode()).hexdigest()
+    return config.DATA_DIR / 'asset-download-cache', scope + '/' + digest + extension
+
+
+def file_location(info, *, account_key, owner_uid, server_origin):
+    """Validated metadata locator only: no mkdir/stat/hash, lock, or permission cache."""
+    digest, size, _location, extension = _metadata(info)
+    root, relative = _cache_location(digest, extension, account_key, owner_uid, server_origin)
+    return root, relative, size
+
+
+def cached_file(info, *, account_key, owner_uid, server_origin, download, check_context, wait=True):
     """Call only after a fresh authenticated /locations response; never cache permission."""
     digest, size, location, extension = _metadata(info)
     check_context()
-    scope = hashlib.sha256(json.dumps([account_key, owner_uid, server_origin]).encode()).hexdigest()
-    root = config.DATA_DIR / 'asset-download-cache'
+    root, relative = _cache_location(digest, extension, account_key, owner_uid, server_origin)
     root.mkdir(parents=True, exist_ok=True)
-    path = safe_join(root, scope + '/' + digest + extension)
+    path = safe_join(root, relative)
     if path is None:
         raise HTTPException(status_code=409, detail='unsafe_asset_cache_path')
     path.parent.mkdir(parents=True, exist_ok=True)
-    path = safe_join(root, scope + '/' + digest + extension)
+    path = safe_join(root, relative)
     if path is None:
         raise HTTPException(status_code=409, detail='unsafe_asset_cache_path')
     with _locks_guard:
@@ -99,11 +110,17 @@ def cached_file(info, *, account_key, owner_uid, server_origin, download, check_
             lock = threading.Lock()
             _locks[str(path)] = lock
     # Keep a strong reference while waiting, but do not retain a lock for every old asset.
-    with lock:
+    if not lock.acquire(blocking=wait):
+        check_context()
+        return None
+    try:
         check_context()
         if _verified(path, digest, size):
             check_context()
             return path
+        if not wait:
+            check_context()
+            return None
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.download-', suffix='.part', delete=False) as handle:
             temporary = Path(handle.name)
         try:
@@ -126,3 +143,5 @@ def cached_file(info, *, account_key, owner_uid, server_origin, download, check_
             return path
         finally:
             temporary.unlink(missing_ok=True)
+    finally:
+        lock.release()

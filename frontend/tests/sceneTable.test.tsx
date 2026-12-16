@@ -5,8 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
-import { exportSceneText, exportSceneKeepText, parseSceneImport, readStoredScene, sceneExportVersion, type Scene, type SceneCard } from "../src/lib/scenes";
-import { cleanTableText, editTable, normalizeTableCard, normalizeTable, tableCellStyle, tableMeasureSig, selectTableCell, moveTableCell, tableSelectionCells, type SceneTable } from "../src/lib/sceneTable";
+import { exportSceneText, exportSceneKeepText, parseSceneImport, readStoredScene, sceneExportVersion, writeSceneSnapshot, type Scene, type SceneCard } from "../src/lib/scenes";
+import { getAccountNamespace } from "../src/lib/accountScope";
+import { cleanTableText, editTable, normalizeTableCard, normalizeTable, tableCellStyle, tableDragSize, tableMeasureSig, selectTableCell, moveTableCell, tableSelectionCells, type SceneTable } from "../src/lib/sceneTable";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { canConnect } from "../src/lib/sceneEdges";
 import { immovableSceneCardIds } from "../src/lib/sceneGroupSelection";
@@ -60,12 +61,86 @@ const frame = () => act(async () => { frames.splice(0).forEach(callback => callb
 const show = (scene = base()) => act(async () => root.render(<AppLike first={scene} />));
 const latest = () => saved.mock.calls.at(-1)![0].cards as SceneCard[];
 const table = () => latest().find(c => c.kind === "table")!.table!;
-const create = async () => { await click(button("표 놓기")); await mouse(q(".scene-board"), "mousedown", { clientX: 300, clientY: 200 }); await mouse(window, "mouseup"); };
+// 표 도구는 누르기만 하면 3×3 미리보기, 한 번 더 누르면 만든다(Jay 12-10 시안 v5)
+const press = async (clientX = 300, clientY = 200) => { await mouse(q(".scene-board"), "mousedown", { clientX, clientY }); await mouse(window, "mouseup"); };
+const create = async () => { await click(button("표 놓기")); await press(); await press(); };
 const openCell = async (index = 0) => { await mouse(host.querySelectorAll(".scene-table-cell")[index], "dblclick"); };
 const type = (text: string) => act(async () => {
   const area = q(".scene-table-edit");
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
   area.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+it.each([false, true])("늦게 돌아온 자기 저장본이 다음 글자를 지우지 않는다 (저장 복사=%s)", async copied => {
+  vi.useFakeTimers();
+  const first = { ...base(), cards: [card()] };
+  const render = (scene: Scene) => act(async () => root.render(<SceneBoard actionRef={actions} scene={scene} onChange={snapshot => {
+    if (copied) return writeSceneSnapshot({ accountNamespace: getAccountNamespace(), sceneId: first.id }, snapshot, (_id, value) => { saved(value); return true; });
+    saved(snapshot);
+  }} />));
+  await render(first); await click(q(".scene-card-table")); await openCell();
+  await type("가"); await act(async () => { vi.advanceTimersByTime(400); });
+  const echo = { ...first, ...saved.mock.calls.at(-1)![0] };
+  await type("가나");
+  await render(echo);
+  expect.soft((q("textarea") as HTMLTextAreaElement).value).toBe("가나");
+  await type((q("textarea") as HTMLTextAreaElement).value + "다");
+  await key("Escape", q("textarea"));
+  expect(table().cells[0][0]).toBe("가나다");
+  await key("z", undefined, { ctrlKey: true });
+  await openCell(); expect((q("textarea") as HTMLTextAreaElement).value).toBe("");
+});
+
+it("자기 옛 글과 같은 외부 변경도 반영하고 칸 이동·재진입 때 현재 값을 읽는다", async () => {
+  vi.useFakeTimers();
+  const first = { ...base(), cards: [card()] };
+  const render = (scene: Scene) => act(async () => root.render(<SceneBoard actionRef={actions} scene={scene} onChange={saved} />));
+  await render(first); await click(q(".scene-card-table")); await openCell();
+  await type("가"); await act(async () => { vi.advanceTimersByTime(400); });
+  const echo = { ...first, ...saved.mock.calls.at(-1)![0] };
+  await type("가나"); await render(echo);
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("가나");
+  const external = structuredClone(echo); external.cards[0].table!.cells[0][1] = "바깥 칸";
+  await render(external);
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("가");
+  await key("Tab", q("textarea"));
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("바깥 칸");
+  await key("Tab", q("textarea"), { shiftKey: true });
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("가");
+  await key("Escape", q("textarea")); await openCell();
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("가");
+});
+
+it("한글 조합 중 자기 저장본과 글이 그대로인 외부 서식은 조합 글을 덮지 않고 blur로 저장한다", async () => {
+  vi.useFakeTimers();
+  const first = { ...base(), cards: [card()] };
+  const render = (scene: Scene) => act(async () => root.render(<SceneBoard actionRef={actions} scene={scene} onChange={saved} />));
+  await render(first); await click(q(".scene-card-table")); await openCell();
+  await type("가"); await act(async () => { vi.advanceTimersByTime(400); });
+  const echo = { ...first, ...saved.mock.calls.at(-1)![0] };
+  await act(async () => q("textarea").dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+  await type("가나"); await render(echo);
+  const styled = structuredClone(echo); styled.cards[0].table!.style = { bold: true };
+  await render(styled);
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("가나");
+  expect(q(".scene-table-cell-text").textContent).toBe("가나\u200b");
+  const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  await act(async () => { q("textarea").dispatchEvent(tab); });
+  expect(tab.defaultPrevented).toBe(true); expect(q("textarea").getAttribute("aria-label")).toBe("표 1줄 1열 내용");
+  await act(async () => { q("textarea").blur(); });
+  expect(table().cells[0][0]).toBe("가나");
+});
+
+it("자기 저장본이 늦게 돌아온 뒤 그 값으로 지워도 입력을 거절하지 않는다", async () => {
+  vi.useFakeTimers();
+  const first = { ...base(), cards: [card()] };
+  const render = (scene: Scene) => act(async () => root.render(<SceneBoard actionRef={actions} scene={scene} onChange={saved} />));
+  await render(first); await click(q(".scene-card-table")); await openCell();
+  await type("가"); await act(async () => { vi.advanceTimersByTime(400); });
+  const echo = { ...first, ...saved.mock.calls.at(-1)![0] };
+  await type("가나"); await render(echo); await type("가");
+  expect((q("textarea") as HTMLTextAreaElement).value).toBe("가");
+  await key("Escape", q("textarea")); expect(table().cells[0][0]).toBe("가");
 });
 
 it("normalized_text_edit_copies_only_changed_row", () => {
@@ -145,7 +220,7 @@ it("파일·보관·원문 읽기는 표를 정리하며 v2 판정은 표 없는
   expect(tableMeasureSig(scene.cards[0])).toBe(tableMeasureSig({ ...scene.cards[0], x: 300, y: 500 }));
 });
 
-it("잠긴 표·잠긴 그룹 안 표의 변경을 명령에서도 막고 연결·GPU에서 제외한다", () => {
+it("잠긴 표·잠긴 그룹 안 표의 변경을 명령에서도 막고 연결은 막되 GPU 읽기는 허용한다", () => {
   const locked = { ...card(), locked: true }, snapshot = { cards: [locked], edges: [], groups: [] };
   expect(applyCanvasEdit(snapshot, { type: "editTable", cardId: locked.id, action: { type: "text", row: 0, col: 0, text: "막음" } }, {})).toBeNull();
   expect(applyCanvasEdit(snapshot, { type: "removeCards", cardIds: [locked.id] }, {})).toBeNull();
@@ -156,7 +231,7 @@ it("잠긴 표·잠긴 그룹 안 표의 변경을 명령에서도 막고 연결
   expect(applyCanvasEdit(grouped, { type: "setNodeColor", cardId: locked.id, color: "#ffffff" }, {})).toBeNull();
   expect(applyCanvasEdit(snapshot, { type: "editTable", cardId: locked.id, action: { type: "lock", locked: false } }, {})!.snapshot.cards[0].locked).toBe(false);
   const other: SceneCard = { id: "gen", kind: "generation", x: 0, y: 0 };
-  expect(canConnect(locked, other)).toBe(false); expect(canConnect(other, locked)).toBe(false); expect(BOARD_KINDS.has("table")).toBe(false);
+  expect(canConnect(locked, other)).toBe(false); expect(canConnect(other, locked)).toBe(false); expect(BOARD_KINDS.has("table")).toBe(true);
 });
 
 it("기존 색·크기 명령도 표 전체 스타일을 바꾸고 개별 칸의 다른 속성은 보존한다", () => {
@@ -180,6 +255,36 @@ it("막대에서 3×3 표를 놓고 선택 도구로 돌아오며 표 설정·�
   await click(label("2줄 앞에 넣기")); expect(table().rows).toHaveLength(4);
   await click(button("되돌리기 (Ctrl+Z)")); expect(table().rows).toHaveLength(3);
   await key("Tab"); expect([...host.querySelectorAll(".scene-node-picker button")].some(el => el.textContent === "표")).toBe(false);
+});
+
+it("표 도구 끌기 칸 수: 칸 단위 올림·1×1~30×12·왼쪽 위로 끌면 누른 곳이 오른쪽 아래 모서리", () => {
+  expect(tableDragSize({ x: 10, y: 20 }, { x: 10, y: 20 })).toEqual({ rows: 1, cols: 1, x: 10, y: 20 });
+  expect(tableDragSize({ x: 0, y: 0 }, { x: 401, y: 109 })).toEqual({ rows: 4, cols: 5, x: 0, y: 0 });
+  expect(tableDragSize({ x: 0, y: 0 }, { x: 99999, y: -99999 })).toEqual({ rows: 30, cols: 12, x: 0, y: -1080 });
+  expect(tableDragSize({ x: 500, y: 300 }, { x: 290, y: 250 })).toEqual({ rows: 2, cols: 3, x: 200, y: 228 });
+});
+
+it("표 도구: 끌어 4×5 미리보기 → Esc 는 미리보기만 → 누르기만 = 3×3 → 왼쪽 위로 끌어 2×3 → 한 번 더 눌러 만든다", async () => {
+  await show(); await click(button("표 놓기"));
+  const ghost = () => host.querySelector<HTMLElement>(".scene-table-ghost"), tag = () => q(".scene-table-ghost-label").textContent;
+  // 배율 .5 · 판 왼쪽 위 (100, 50) · 카메라 (20, 30) → 화면 (300, 200) = 캔버스 (360, 240). 화면 230 = 캔버스 460 → 5열, 화면 60 = 120 → 4줄
+  await mouse(q(".scene-board"), "mousedown", { clientX: 300, clientY: 200 });
+  await mouse(window, "mousemove", { clientX: 530, clientY: 260, buttons: 1 }); await frame();
+  expect(tag()).toBe("4행 × 5열"); expect(ghost()!.classList.contains("placed")).toBe(false); expect(ghost()!.querySelectorAll("i")).toHaveLength(20);
+  await mouse(window, "mouseup");
+  expect(ghost()!.classList.contains("placed")).toBe(true); expect(tag()).toBe("4행 × 5열한 번 더 누르면 만들기 · Esc 취소");
+  expect(host.querySelector(".scene-table-cell")).toBeNull();
+  await key("Escape");
+  expect(ghost()).toBeNull(); expect(button("표 놓기").getAttribute("aria-pressed")).toBe("true");
+  await press(); expect(tag()).toBe("3행 × 3열한 번 더 누르면 만들기 · Esc 취소"); expect(host.querySelector(".scene-table-cell")).toBeNull();
+  await key("Escape");
+  // 왼쪽 위로: 화면 -140 = 캔버스 -280 → 3열(x 360-300), 화면 -30 = -60 → 2줄(y 240-72)
+  await mouse(q(".scene-board"), "mousedown", { clientX: 300, clientY: 200 });
+  await mouse(window, "mousemove", { clientX: 160, clientY: 170, buttons: 1 }); await frame(); await mouse(window, "mouseup");
+  expect(tag()).toBe("2행 × 3열한 번 더 누르면 만들기 · Esc 취소");
+  await press(700, 500);
+  expect(latest()[0]).toMatchObject({ kind: "table", x: 60, y: 168, w: 300, h: 72 }); expect(table().rows).toHaveLength(2); expect(table().cols).toHaveLength(3);
+  expect(ghost()).toBeNull(); expect(button("선택").getAttribute("aria-pressed")).toBe("true");
 });
 
 it("칸 글쓰기와 Tab 이동은 칸마다 한 걸음이며 마지막 Tab의 줄 추가도 별도 한 걸음이다", async () => {
@@ -251,7 +356,7 @@ it("리뷰: 소수 폭 68.2를 최소까지 줄여도 39.999 오차로 거절하
   expect(editTable(original, { type: "resize", expected: original.table, cols: [almost, 100], rows: [28 - 1e-14] })?.table!.cols[0]).toBe(40);
   await show({ ...base(), cards: [original] }); await click(q(".scene-card-table"));
   await mouse(label("표 크기 조절 e"), "mousedown", { clientX: 300 });
-  await mouse(window, "mousemove", { buttons: 1, clientX: -1000 }); await frame(); await mouse(window, "mouseup");
+  await mouse(window, "mousemove", { buttons: 1, clientX: -1000 }); await frame(); await mouse(window, "mouseup", { clientX: -1000 });
   expect(table().cols[0]).toBe(40); expect(table().cols[1]).toBeCloseTo(100 * 40 / 68.2);
 });
 
@@ -262,7 +367,7 @@ it.each(["s", "n"])("리뷰: 넘친 표 전체 세로 크기는 실제 줄 비�
   expect(parseFloat(q(".scene-table-row").style.minHeight)).toBe(36);
   await mouse(window, "mousemove", { buttons: 1, clientY: edge === "s" ? 222 : 178 }); await frame();
   expect(parseFloat(q(".scene-table-row").style.minHeight)).toBeCloseTo(250 * 374 / 330);
-  await mouse(window, "mouseup"); expect(table().rows[0] / table().rows[1]).toBeCloseTo(250 / 36); expect(latest()[0].h).toBeCloseTo(374);
+  await mouse(window, "mouseup", { clientY: edge === "s" ? 222 : 178 }); expect(table().rows[0] / table().rows[1]).toBeCloseTo(250 / 36); expect(latest()[0].h).toBeCloseTo(374);
   expect(latest()[0].y).toBeCloseTo(edge === "n" ? 196 : 240);
 });
 
@@ -370,13 +475,13 @@ it("열 선 끌기와 표 전체 크기 조절은 DOM만 바꾸고 놓을 때 �
   await mouse(window, "mousemove", { buttons: 1, clientX: 230, clientY: 150 }); await frame();
   await act(async () => observers.forEach(callback => callback()));
   expect(q(".scene-card-table").style.width).toBe("360px"); expect(saved).not.toHaveBeenCalled(); expect(fixture.renders).not.toHaveBeenCalled();
-  await mouse(window, "mouseup"); expect(saved).toHaveBeenCalledTimes(1); expect(table().cols).toEqual([160, 100, 100]);
+  await mouse(window, "mouseup", { clientX: 230, clientY: 150 }); expect(saved).toHaveBeenCalledTimes(1); expect(table().cols).toEqual([160, 100, 100]);
   saved.mockClear();
   await mouse(label("표 크기 조절 se"), "mousedown", { clientX: 300, clientY: 250 });
   await mouse(window, "mousemove", { buttons: 1, clientX: 350, clientY: 280 }); await frame();
   await key("Escape"); expect(q(".scene-card-table").style.width).toBe("360px"); expect(saved).not.toHaveBeenCalled();
   await mouse(label("표 크기 조절 se"), "mousedown", { clientX: 300, clientY: 250 });
-  await mouse(window, "mousemove", { buttons: 1, clientX: 350, clientY: 280 }); await frame(); await mouse(window, "mouseup");
+  await mouse(window, "mousemove", { buttons: 1, clientX: 350, clientY: 280 }); await frame(); await mouse(window, "mouseup", { clientX: 350, clientY: 280 });
   expect(saved).toHaveBeenCalledTimes(1); expect(latest()[0].w! % 22).toBeCloseTo(0); expect(table().cols[0] / table().cols[1]).toBeCloseTo(1.6);
 });
 
@@ -385,16 +490,16 @@ it("그립 옮기기는 이동 중 저장·렌더 없이 놓을 때 내용·서�
   await click(q(".scene-card-table")); await frame(); await frame(); saved.mockClear();
   await mouse(label("1열 잡기"), "mousedown", { clientX: 200 }); fixture.renders.mockClear();
   await mouse(window, "mousemove", { buttons: 1, clientX: 260 }); await frame(); expect(fixture.renders).not.toHaveBeenCalled(); expect(saved).not.toHaveBeenCalled();
-  await mouse(window, "mouseup"); expect(table().cells).toEqual([["뒤", "앞"]]); expect(table().cellStyle!["0:1"].bold).toBe(true);
+  await mouse(window, "mouseup", { clientX: 260 }); expect(table().cells).toEqual([["뒤", "앞"]]); expect(table().cellStyle!["0:1"].bold).toBe(true);
 });
 
 it("넘친 줄의 선은 실제 줄 높이에서 끌고, 저장값은 사용자가 정한 최소 높이만 바꾼다", async () => {
   await show(); await create(); measuredHeight = 330; await act(async () => observers.forEach(callback => callback()));
   await mouse(label("1줄 높이 조절"), "mousedown", { clientY: 200 });
-  await mouse(window, "mousemove", { buttons: 1, clientY: 220 }); await frame(); await mouse(window, "mouseup");
+  await mouse(window, "mousemove", { buttons: 1, clientY: 220 }); await frame(); await mouse(window, "mouseup", { clientY: 220 });
   expect(table().rows).toEqual([150, 36, 36]);
   await mouse(label("1열 너비 조절"), "mousedown", { clientX: 200 });
-  await mouse(window, "mousemove", { buttons: 1, clientX: -500 }); await frame(); await mouse(window, "mouseup");
+  await mouse(window, "mousemove", { buttons: 1, clientX: -500 }); await frame(); await mouse(window, "mouseup", { clientX: -500 });
   expect(table().cols).toEqual([40, 100, 100]);
 });
 
@@ -625,7 +730,7 @@ it("옮기기·잠금·씬 전환 뒤 축 고름을 정리하고 이후 스타�
   }
   await act(async () => root.render(<Switchable />)); await click(q(".scene-card-table"));
   await mouse(label("1열 잡기"), "mousedown", { clientX: 200 });
-  await mouse(window, "mousemove", { buttons: 1, clientX: 280 }); await frame(); await mouse(window, "mouseup");
+  await mouse(window, "mousemove", { buttons: 1, clientX: 280 }); await frame(); await mouse(window, "mouseup", { clientX: 280 });
   expect(host.querySelector(".axis-chosen, .scene-table-axis-outline")).toBeNull();
   await click(button("굵게")); expect(table().style!.bold).toBe(true);
   await click(label("2줄 잡기")); await click(button("표 잠그기"));
@@ -864,4 +969,21 @@ it("고름 선은 표 가장자리에 딱 붙는다 — 표와 같은 6px 모서
   expect(css).toContain(".scene-card-table.sel { outline: 1.5px solid var(--accent); outline-offset: -1.5px; }");
   for (const edge of ["top", "bottom", "left", "right"]) expect(css).toMatch(new RegExp(`\\.scene-table-resize\\.[nsew]{1,2}[^{]*\\{ ${edge}: -4px; \\}`));
   expect(css).not.toMatch(/\.scene-table-resize[^{]*\{ (top|bottom|left|right): -5px; \}/);
+});
+
+it.each(["1열 잡기", "1줄 잡기", "1열 너비 조절", "1줄 높이 조절", "표 크기 조절 se", "표 크기 조절 e"])("표 원점 복귀는 변경을 남기지 않는다 %s", async handle => {
+  await show({ ...base(), cards: [card({ rows: [36, 36, 36], cols: [100, 100, 100], cells: [["a", "b", "c"], ["d", "e", "f"], ["g", "h", "i"]] })] });
+  await click(q(".scene-card-table")); await frame(); await frame(); saved.mockClear();
+  const origin = { clientX: 200, clientY: 150 };
+  await mouse(label(handle), "mousedown", origin);
+  await mouse(window, "mousemove", { buttons: 1, clientX: 280, clientY: 190 }); await frame();
+  const back = handle.endsWith(" e") ? { clientX: 200, clientY: 190 }
+    : handle === "1열 잡기" ? { clientX: 205, clientY: 150 } : origin;
+  if (!handle.includes("너비")) {
+    await mouse(window, "mousemove", { buttons: 1, ...back }); await frame();
+    expect(q(".scene-card-table").style.width).toBe("300px");
+    expect(host.querySelector('[style*="translateX("], [style*="translateY("]')).toBeNull();
+  }
+  await mouse(window, "mouseup", back);
+  expect(saved).not.toHaveBeenCalled();
 });

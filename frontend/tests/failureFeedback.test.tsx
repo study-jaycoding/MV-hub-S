@@ -665,9 +665,24 @@ it("캔버스에 놓은 여러 파일 — 들어가지 않은 파일은 수와 �
   await settle();
   expect(board.setCards).toHaveBeenCalledTimes(2); // 더 넣지 않았다
   expect(flashes.slice(2)).toEqual([
-    "1개 파일을 가져왔지만, 그사이 씬이 바뀌어 캔버스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요." +
+    "1개 파일을 가져왔지만, 그사이 캔버스가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요." +
       " · 1개 파일은 캔버스에 넣지 못했습니다(이미지·영상·오디오가 아니거나, 비었거나, 너무 큽니다) — empty.png",
   ]);
+});
+
+it("영어 설정에서 캔버스 전환과 건너뛴 파일을 수와 이름까지 함께 알린다", async () => {
+  const { setLang } = await import("../src/lib/i18n");
+  setLang("en");
+  try {
+    const board = mountBoardDrop();
+    mocks.uploadReferenceFiles.mockResolvedValueOnce({ saved: [{ name: "a.png" }, { name: "b.png" }], skipped: ["empty.png"] });
+    act(() => board.handlers().onDrop({ preventDefault() {}, stopPropagation() {}, clientX: 10, clientY: 10, shiftKey: false,
+      dataTransfer: { types: ["Files"], files: [png()], items: [] } } as never));
+    board.sceneIdRef().current = "other";
+    await settle();
+    expect(flashes).toEqual([expect.stringMatching(/^Imported 2 files\. The canvas changed.*1.*empty\.png$/)]);
+    expect(flashes[0]).not.toMatch(/[가-힣]/);
+  } finally { act(() => setLang("ko")); }
 });
 
 // 28회차(Jay 결정 — "…중" 표시): 큰 파일을 놓은 뒤 올라가는 동안 빈자리라 "안 됐나?" 싶어 또 놓았다 → 놓은 자리의 자리 표시(보드가 그린다 —

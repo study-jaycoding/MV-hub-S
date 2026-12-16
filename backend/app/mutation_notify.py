@@ -34,6 +34,12 @@ _NOTIFY_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 # 조회/백업→synced→전체 reload의 순환이 생기므로 본 서버와 프록시가 이 집합을 공유한다.
 _NOTIFY_NO_LIBRARY_CHANGE_PATHS = frozenset(
     {
+        "/api/board/original",
+        "/api/mvboard/install",
+        "/api/mvboard/rollback",
+        "/api/mvboard/launch",
+        "/api/local-asset-sync/resolve",
+        "/api/asset-sync/resolve",
         "/api/agent/reinspect",
         "/api/agent/sync",
         "/api/cost",

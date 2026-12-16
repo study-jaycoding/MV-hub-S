@@ -18,6 +18,7 @@ from . import comment_drawings, generation_sync, identity, tags
 from .asset_locations import project_generation_locations
 from .asset_sync import undeliverable_generations
 from .generation_references import _reference_copy_positions
+from .lineage import EditSourceDenied, _descendants, _edit_parent
 from .final_moves import FinalMoveActor, FinalMoveDenied, FinalProjectChanged, check_final_moves
 from ._common import (
     BUNDLE_FORMAT,
@@ -60,14 +61,14 @@ def _require_share_project(conn, gen_id: str) -> None:
 
 
 # ── 공유 / 가져오기 (Phase 5, 로컬) ──────────────────────────────────────
-def publish(gen_id: str, shared_by: str, visibility: str = "team") -> str:
+def publish(gen_id: str, shared_by: str, visibility: str = "team", *, changes=None) -> str:
     # UNIQUE(generation_id) + ON CONFLICT 로 동시 publish 중복을 막는다(예전 SELECT-후-INSERT 는
     # 두 요청이 같은 gen 을 동시에 보고 share 를 2개 만들 수 있었다). 삽입 후 실제 행 id 를 되읽어,
     # 내가 넣었든 남이 먼저 넣었든 항상 하나의 share id 를 돌려준다.
     with get_connection() as conn:
         _require_share_project(conn, gen_id)
         sid = new_id()
-        conn.execute(
+        inserted = conn.execute(
             "INSERT INTO share(id, generation_id, shared_by, visibility) VALUES(?,?,?,?) "
             "ON CONFLICT(generation_id) DO NOTHING",
             (sid, gen_id, shared_by, visibility),
@@ -75,6 +76,8 @@ def publish(gen_id: str, shared_by: str, visibility: str = "team") -> str:
         row = conn.execute(
             "SELECT id FROM share WHERE generation_id=?", (gen_id,)
         ).fetchone()
+    if changes is not None and inserted.rowcount:
+        changes.add("team_changed")
     return row["id"] if row else sid
 
 
@@ -140,16 +143,16 @@ class GenerationHoldStateError(RuntimeError):
         super().__init__(reason)
 
 
-def set_generation_hold(gen_id: str, held: bool) -> None:
+def set_generation_hold(gen_id: str, held: bool) -> bool:
     """일반 공유와 보류 사이를 전환한다. transaction-root 전용이다."""
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         return _set_generation_hold(conn, gen_id, held)
 
 
-def _set_generation_hold(conn, gen_id: str, held: bool) -> None:
+def _set_generation_hold(conn, gen_id: str, held: bool) -> bool:
     state = conn.execute(
-        "SELECT g.status, g.deleted_at, g.is_final, "
+        "SELECT g.status, g.deleted_at, g.is_final, g.is_held, "
         "EXISTS(SELECT 1 FROM share s WHERE s.generation_id=g.id) AS shared "
         "FROM generation g WHERE g.id=?", (gen_id,),
     ).fetchone()
@@ -166,6 +169,7 @@ def _set_generation_hold(conn, gen_id: str, held: bool) -> None:
     conn.execute(
         "UPDATE generation SET is_held=? WHERE id=?", (int(held), gen_id),
     )
+    return bool(state["is_held"]) != held
 
 
 _ANY_PROJECT = object()  # 귀속 프로젝트를 확인하지 않는다(옛 호출)
@@ -187,6 +191,7 @@ def finalize_generation_with_share(
     final_by: Optional[str] = None,
     visibility: str = "team",
     expect_project: Any = _ANY_PROJECT,
+    *, changes=None,
 ) -> bool:
     """공유를 보장하고 최종 지정까지 한 트랜잭션으로 반영한다.
 
@@ -196,7 +201,9 @@ def finalize_generation_with_share(
     """
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        return _finalize_generation_with_share(conn, gen_id, shared_by, final_by, visibility, expect_project)
+        return _finalize_generation_with_share(
+            conn, gen_id, shared_by, final_by, visibility, expect_project, changes=changes,
+        )
 
 
 def _finalize_generation_with_share(
@@ -206,6 +213,7 @@ def _finalize_generation_with_share(
     final_by: Optional[str] = None,
     visibility: str = "team",
     expect_project: Any = _ANY_PROJECT,
+    *, changes=None,
 ) -> bool:
     sid = new_id()
     _assert_project_unchanged(conn, gen_id, expect_project)
@@ -214,6 +222,10 @@ def _finalize_generation_with_share(
             "SELECT 1 FROM share WHERE generation_id=?", (gen_id,)
         ).fetchone()
     )
+    changed = not was_shared
+    if was_shared and changes is not None:
+        prior = conn.execute("SELECT is_final, final_by FROM generation WHERE id=?", (gen_id,)).fetchone()
+        changed = not prior["is_final"] or prior["final_by"] != final_by
     if not was_shared:
         _require_share_project(conn, gen_id)
         conn.execute(
@@ -227,6 +239,8 @@ def _finalize_generation_with_share(
         "held_before_final=CASE WHEN is_final=1 THEN held_before_final ELSE is_held END WHERE id=?",
         (final_by, gen_id),
     )
+    if changes is not None and changed:
+        changes.add("team_changed")
     return was_shared
 
 
@@ -282,7 +296,7 @@ def _transition_final_review(
     return previous
 
 
-def release_final(gen_id: str, *, restore_held: bool = False, expect_project: Any = _ANY_PROJECT) -> Optional[bool]:
+def release_final(gen_id: str, *, restore_held: bool = False, expect_project: Any = _ANY_PROJECT, changes=None) -> Optional[bool]:
     """최종을 해제한다(공유는 그대로). 반환: None = 바꾼 것이 없다 · True = 보류가 되살아났다 · False = 공유로 갔다.
 
     ``restore_held``(Jay 2026-10-14): 최종이 되던 순간에 보류였던 것(``held_before_final``)은 보류로 돌아온다. 이 길은
@@ -292,13 +306,13 @@ def release_final(gen_id: str, *, restore_held: bool = False, expect_project: An
     """
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        return _release_final(conn, gen_id, restore_held=restore_held, expect_project=expect_project)
+        return _release_final(conn, gen_id, restore_held=restore_held, expect_project=expect_project, changes=changes)
 
 
-def _release_final(conn, gen_id: str, *, restore_held: bool = False, expect_project: Any = _ANY_PROJECT) -> Optional[bool]:
+def _release_final(conn, gen_id: str, *, restore_held: bool = False, expect_project: Any = _ANY_PROJECT, changes=None) -> Optional[bool]:
     _assert_project_unchanged(conn, gen_id, expect_project)
     state = conn.execute(
-        "SELECT g.is_final, g.held_before_final, "
+        "SELECT g.is_final, g.is_held, g.held_before_final, "
         "EXISTS(SELECT 1 FROM share s WHERE s.generation_id=g.id) AS shared "
         "FROM generation g WHERE g.id=?", (gen_id,),
     ).fetchone()
@@ -309,6 +323,8 @@ def _release_final(conn, gen_id: str, *, restore_held: bool = False, expect_proj
         "UPDATE generation SET is_final=0, final_by=NULL, final_at=NULL, held_before_final=0, is_held=? "
         "WHERE id=?", (int(restored), gen_id),
     )
+    if changes is not None and state and state["shared"] and (state["is_final"] or state["is_held"] != restored):
+        changes.add("team_changed")
     return restored
 
 
@@ -548,7 +564,7 @@ def export_bundle(
         history_edges: list[dict[str, Any]] = []
         job_map = {g["id"]: (g["job_id"] or g["id"]) for g in gens}
         erows = conn.execute(
-            f"SELECT parent_gen_id, child_gen_id, relation FROM history "
+            f"SELECT parent_gen_id, child_gen_id, relation, is_edit FROM history "
             f"WHERE child_gen_id IN ({ph}) OR parent_gen_id IN ({ph})",
             [*ids, *ids],
         ).fetchall()
@@ -570,6 +586,7 @@ def export_bundle(
                     "parent": job_map.get(e["parent_gen_id"], e["parent_gen_id"]),
                     "child": job_map.get(e["child_gen_id"], e["child_gen_id"]),
                     "relation": e["relation"],
+                    "is_edit": e["is_edit"],
                 }
             )
         # ★브리지(간접) 엣지 — 공유물 사이에 '비공유' 파생 단계가 끼어 직접 엣지가 import 때 드롭되면
@@ -584,10 +601,13 @@ def export_bundle(
             if (p, c) in existing_pairs:
                 continue
             existing_pairs.add((p, c))
-            history_edges.append({"parent": p, "child": c, "relation": "derived"})
+            history_edges.append({"parent": p, "child": c, "relation": "derived", "is_edit": 0})
 
+    # 재전송은 동결된 자식 항목만 보낸다. 부모도 명령 해시 안에 두고 브리지에는 싣지 않는다.
+    edits = {e["child"]: e["parent"] for e in history_edges if e["is_edit"]}
     items: list[dict[str, Any]] = []
     for g in gens:
+        parent = edits.get(g["job_id"] or g["id"])
         params, references = public_comfy_copy(
             json.loads(g["params"]) if g["params"] else {}, g["_references"],
             is_comfy=g["generator"] == "comfy")
@@ -613,6 +633,7 @@ def export_bundle(
                     # 폴더 경로 — 받는 쪽 관리탭 자동 작업/시퀀스 파생·완료본 저장 경로에 필요.
                     "folder_path": g["folder_path"],
                 },
+                **({"edit_source_gen_id": parent} if parent else {}),
                 "asset": g["_asset"],
                 "references": references,
                 "tags": g["_tags"],
@@ -658,7 +679,7 @@ def collect_skipped_deleted() -> Iterator[list[str]]:
 
 
 def _merge_comments(
-    conn: sqlite3.Connection, gen_id: str, comments: Iterable[dict[str, Any]]
+    conn: sqlite3.Connection, gen_id: str, comments: Iterable[dict[str, Any]], *, changes=None
 ) -> list[str]:
     """코멘트 id 로 dedup append(작성자 표기 보존). 같은 id 는 무시(중복 방지).
     작성자 이름이 함께 오면 worker 행을 보장해 목록 join 에서 이름이 뜨게 한다.
@@ -683,6 +704,7 @@ def _merge_comments(
         aname = c.get("author_name")
         if aname:
             identity.ensure_worker(conn, author, aname, "team")
+        before = conn.total_changes  # worker 이름 보강은 코멘트 변경이 아니다
         conn.execute(
             "INSERT OR IGNORE INTO generation_comment"
             "(id, gen_id, author, text, created_at, parent_id, muted) "
@@ -693,6 +715,8 @@ def _merge_comments(
         if c.get("drawings"):
             comment_drawings.merge_drawings(conn, comment_id=cid, gen_id=gen_id, author=author,
                                             raw_drawings=c["drawings"])
+        if changes is not None and conn.total_changes != before:
+            changes.add("team_comments_changed")
     return skipped
 
 
@@ -700,6 +724,7 @@ def import_bundle_item(
     item: dict[str, Any], worker_id: str, shared_by: Optional[str] = None,
     final_actor: Optional[FinalMoveActor] = None,
     author_uids: Optional[set[str]] = None,
+    *, changes=None,
 ) -> str:
     """번들 항목 1건을 병합. 사실은 upsert(uuid 멱등), 오버레이는 union/append.
     shared_by(제공자 worker id)가 오면 '받은 공유' 표식으로 share 행을 1개 기록한다 —
@@ -711,14 +736,14 @@ def import_bundle_item(
     반환: 'inserted'|'updated'|'unchanged'|'skipped'|'blocked'(작성자 불일치·최종본 이동 권한 없음으로 미반영)."""
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        return _import_bundle_item(conn, item, worker_id, shared_by, final_actor, author_uids)
+        return _import_bundle_item(conn, item, worker_id, shared_by, final_actor, author_uids, changes=changes)
 
 
 def _import_bundle_item(conn,
     item: dict[str, Any], worker_id: str, shared_by: Optional[str] = None,
     final_actor: Optional[FinalMoveActor] = None,
     author_uids: Optional[set[str]] = None,
-    validate_target=None,
+    validate_target=None, changes=None,
 ) -> str:
     g = item.get("generation") or {}
     job_id = g.get("id")
@@ -758,7 +783,10 @@ def _import_bundle_item(conn,
     conn.execute("SAVEPOINT share_bundle_item")
     existing = conn.execute(
         "SELECT id, creator_uid, project_id, folder_path, workspace_scope, workspace_id, "
-        "workspace_name, task_activity_at FROM generation WHERE id=? OR job_id=? LIMIT 1",
+        "workspace_name, task_activity_at, display_prompt, params, sort_ts, job_id, "
+        "EXISTS(SELECT 1 FROM share WHERE generation_id=generation.id) AS shared, "
+        "EXISTS(SELECT 1 FROM gen_reference WHERE generation_id=generation.id) AS has_refs "
+        "FROM generation WHERE id=? OR job_id=? LIMIT 1",
         (job_id, job_id),
     ).fetchone()
     if author_uids is not None:
@@ -854,7 +882,8 @@ def _import_bundle_item(conn,
         tags._add_tags(conn, gid, item.get("tags") or [])
         tags._set_auto_tags(conn, gid, item.get("auto_tags") or [])
         try:
-            skipped = _merge_comments(conn, gid, item.get("comments") or [])
+            item_changes: set[str] = set()
+            skipped = _merge_comments(conn, gid, item.get("comments") or [], changes=item_changes)
         except (comment_drawings.CommentMergeError, StrokeError):
             conn.execute("ROLLBACK TO share_bundle_item")
             conn.execute("RELEASE share_bundle_item")  # 그림을 붙일 수 없는 항목은 통째로 되돌린다(다른 항목은 계속)
@@ -870,8 +899,45 @@ def _import_bundle_item(conn,
                 "VALUES(?,?,?,?) ON CONFLICT(generation_id) DO NOTHING",
                 (new_id(), gid, shared_by, "team"),
             )
+        if changes is not None:
+            # 같은 거래 안에서 공유·오버레이도 따로 확인한다. 항목 롤백은 여기 도달하지 않는다.
+            after = conn.execute(
+                "SELECT g.display_prompt, g.params, g.sort_ts, g.job_id, "
+                "EXISTS(SELECT 1 FROM gen_reference WHERE generation_id=g.id) AS has_refs "
+                "FROM generation g JOIN share s ON s.generation_id=g.id WHERE g.id=?", (gid,),
+            ).fetchone()
+            if after:
+                if (result in {"inserted", "updated"} or not existing or not existing["shared"]
+                        or any(existing[k] != merged.get(k) for k in fields)
+                        or any(existing[k] != after[k] for k in after.keys())):
+                    changes.add("team_changed")
+                changes.update(item_changes)
     conn.execute("RELEASE share_bundle_item")
     return result
+
+
+def _import_edit(conn, parent, child, authors, read_all):
+    """승인된 자식만 실제 행에서 다시 확인. 다른 수정 부모·순환이면 기존 줄도 건드리지 않는다."""
+    try:
+        pid = _edit_parent(conn, parent, authors, read_all)
+    except EditSourceDenied:
+        return
+    cid = _find_id_by_job(conn, child)
+    if not pid or not cid or pid == cid:
+        return
+    owner = conn.execute("SELECT creator_uid FROM generation WHERE id=?", (cid,)).fetchone()
+    if owner["creator_uid"] not in authors:
+        return
+    previous = conn.execute(
+        "SELECT parent_gen_id FROM history WHERE child_gen_id=? AND is_edit=1", (cid,),
+    ).fetchone()
+    if previous or pid in _descendants(conn, cid):
+        return
+    conn.execute(
+        "INSERT INTO history(id,parent_gen_id,child_gen_id,relation,is_edit) VALUES(?,?,?,'reference',1) "
+        "ON CONFLICT(parent_gen_id,child_gen_id,relation) DO UPDATE SET is_edit=1",
+        (new_id(), pid, cid),
+    )
 
 
 def import_bundle_payload(
@@ -879,6 +945,8 @@ def import_bundle_payload(
     final_actor: Optional[FinalMoveActor] = None,
     author_uids: Optional[set[str]] = None,
     command_handler=None,
+    edit_read_all: bool = False,
+    changes=None,
 ) -> dict[str, Any]:
     """번들 1개(provider + generations)를 통째로 병합. 항목별 결과를 카운트로 집계.
     provider.name 이 있으면 그 uid 의 creator 이름을 보강해 받은 작업물의 작성자가 표시되게.
@@ -909,14 +977,19 @@ def import_bundle_payload(
         "inserted": 0, "updated": 0, "unchanged": 0, "skipped": 0, "blocked": 0,
     }
     blocked_ids: list[str] = []
+    accepted = {}
     with collect_skipped_deleted() as skipped_deleted:
         for it in bundle.get("generations") or []:
             if not isinstance(it, dict):
                 counts["skipped"] += 1
                 continue
             result = (command_handler(it, worker_id, shared_by, final_actor, author_uids)
-                      if command_handler else import_bundle_item(it, worker_id, shared_by, final_actor, author_uids))
+                      if command_handler else import_bundle_item(it, worker_id, shared_by, final_actor, author_uids, changes=changes))
             counts[result] += 1
+            if result in {"inserted", "updated", "unchanged"}:
+                anchor = (it.get("generation") or {}).get("id")
+                if anchor:
+                    accepted[anchor] = it.get("edit_source_gen_id")
             if result == "blocked":
                 anchor = (it.get("generation") or {}).get("id")
                 if anchor:
@@ -926,12 +999,20 @@ def import_bundle_payload(
         counts["skipped_deleted"] = skipped_deleted
     # 계보 엣지 — 생성물 import 후에 넣는다. 양끝(parent·child)이 모두 서버에 실재할 때만(FK 보호,
     # 멱등). 공유된 조상끼리만 연결돼 팀원이 공유물 사이 계보를 본다(미공유 조상은 자동 생략).
+    # 명령 경로에서는 항목 해시 바깥의 history 로 수정 표식을 바꿀 수 없다.
+    # shortcut: 자식을 먼저 공유하면 부모가 와도 일반 참조만 생기고, 자식을 다시 공유해야 표식이 붙는다.
+    edits = {c: p for c, p in accepted.items() if isinstance(p, str) and p.strip()}
+    blocked = set(blocked_ids)
     for e in bundle.get("history") or []:
         if not isinstance(e, dict):
             continue
         p, c, rel = e.get("parent"), e.get("child"), e.get("relation") or "derived"
-        if not p or not c or p == c:
+        if not isinstance(p, str) or not isinstance(c, str) or not p or not c or p == c:
             continue
+        if (e.get("is_edit") == 1 and rel == "reference" and not command_handler
+                and c in accepted and not accepted[c]):
+            edits.setdefault(c, p)
+        # 일반 줄을 먼저 보존하고, 아래에서 승인된 수정만 같은 줄의 표식을 올린다.
         with get_connection() as conn:
             # 양끝을 실제 로컬 행 id 로 해석(id OR job_id) — sync 서버처럼 id≠job_id 인 행이어도
             # 엣지가 누락되지 않게. 둘 다 실재할 때만 넣는다(FK 보호, 멱등).
@@ -943,4 +1024,12 @@ def import_bundle_payload(
                     "VALUES(?,?,?,?)",
                     (new_id(), pid, cid, rel),
                 )
+    if edits and author_uids:
+        # 부모가 같은 번들의 뒤에 있어도 양쪽 항목의 승인 결과가 나온 뒤 처리한다.
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for child, parent in edits.items():
+                if child not in blocked and parent not in blocked:
+                    _import_edit(conn, parent, child, author_uids, edit_read_all)
+            conn.execute("COMMIT")
     return counts

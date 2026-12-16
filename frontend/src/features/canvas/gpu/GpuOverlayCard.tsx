@@ -14,6 +14,8 @@ export interface GpuOverlayCardProps {
   className: string;
   onPinChange: (pinned: boolean) => void;
   children: ReactNode;
+  /** 읽기 본문이 없으면 동작만 받는 투명 덧판. GPU 그림을 그대로 둔다. */
+  transparent?: boolean;
 }
 
 export const GpuOverlayCard = forwardRef<HTMLDivElement | null, GpuOverlayCardProps>(function GpuOverlayCard(props, ref) {
@@ -41,7 +43,8 @@ export const GpuOverlayCard = forwardRef<HTMLDivElement | null, GpuOverlayCardPr
       ref={el}
       className={"scene-card scene-gpu-overlay " + props.className}
       data-gpu-overlay=""
-      style={{ left: props.x, top: props.y, width: props.w, height: props.h }}
+      style={{ left: props.x, top: props.y, width: props.w, height: props.h,
+        ...(props.transparent ? { background: "transparent", borderColor: "transparent", boxShadow: "none", outline: "none" } : {}) }}
     >
       {props.children}
     </div>

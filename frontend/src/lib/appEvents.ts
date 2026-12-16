@@ -1,3 +1,4 @@
+import type { OperationContext } from "../shared/contracts/generation";
 import { generationChangeMatchesScope, generationChangeReceiver, readGenerationChange, type GenerationChange } from "../features/library/api";
 import { generationChangeScope, invalidateGenerationReadModels } from "../features/library/api";
 
@@ -8,6 +9,8 @@ export const APP_EVENTS = {
   accountUpdated: "ch:account-updated",
   creditsChanged: "ch:credits-changed",
   addReference: "ch:add-reference",
+  assetSyncDemand: "ch:asset-sync-demand",
+  assetSyncWake: "ch:asset-sync-wake",
   assetSyncReady: "ch:asset-sync-ready",
   authRequired: "ch:auth-required",
   disabledChanged: "ch:disabled-changed",
@@ -17,14 +20,18 @@ export const APP_EVENTS = {
   flash: "ch:flash",
   focusPrompt: "ch:focus-prompt",
   folderTreeThemeChanged: "ch:folder-tree-theme-changed", // 설정의 필터 테마(lib/theme)가 바뀌었다 — 열린 폴더 트리가 다시 그린다
+  gpuBoardChanged: "ch:gpu-board-changed", // 설정의 GPU 모드(lib/theme)를 켜거나 껐다 — 열린 캔버스가 바로 따른다
   // 태그 저장 묶음이 끝났다(성공·실패 모두, 마지막 저장 뒤 한 번) — 생성물 사본을 따로 든 화면(캔버스)이 서버 값으로 다시 읽는다.
   // libraryChanged 와 따로 둔다: 태그는 폴더 집계·생성자 목록을 바꾸지 않아 그 구독자들까지 깨울 이유가 없다.
   generationTagsSettled: "ch:generation-tags-settled",
   // 생성물 변경(담기/폴더·최종·공유·삭제·새 생성)의 같은 창(same-window) 알림 — 사이드바 폴더 카운트
   // 즉시 갱신 등. BroadcastChannel(ch-generations)은 창 간 전달용이라, 같은 창 갱신은 이 이벤트로 확실히.
   libraryChanged: "ch:library-changed",
-  // 수정 창(이미지·영상) 열기 — InfoPopup·MediaPreview → App 의 PartialEditHost. detail={genId, mode: "image"|"video"}
+  teamChanged: "ch:team-changed",
+  teamCommentsChanged: "ch:team-comments-changed",
+  // 수정 창(이미지·영상) 열기 — InfoPopup·MediaPreview → App 의 PartialEditHost. detail={genId, mode: "image"|"video", sceneId?, cardId?(캔버스 생성 카드)}
   partialEdit: "ch:partial-edit",
+  editHistoryChanged: "ch:edit-history-changed", // 진행 알림은 생성물 id, 재연결은 전체 보정
   // 업스케일 창 열기 — MediaPreview·선택 단추 줄 → App 의 UpscaleHost. detail={genId, mode: "image"|"video", sceneId?, cardId?(캔버스 카드)}
   upscale: "ch:upscale",
   // 코멘트 그림 겹쳐 보기 — 코멘트 창 → 떠 있는 크게 보기(그 생성물을 보고 있으면 preventDefault 로 받는다). detail=CommentDrawingView
@@ -96,3 +103,31 @@ export function dispatchAppEvent<T>(name: AppEventName, detail?: T): void {
   window.dispatchEvent(new CustomEvent(name, detail === undefined ? undefined : { detail }));
 }
 const receiveGenerationChange = generationChangeReceiver();
+
+export interface AssetSyncDemand {
+  source: "prompt";
+  operation: OperationContext;
+  fingerprint: string;
+  pending: boolean;
+  progress: boolean;
+}
+
+// 이벤트의 공개 데이터에는 콜백을 싣지 않는다. 같은 실행에 참여한 프롬프트도 끝날 때까지 기다린다.
+const assetRuns = new WeakMap<OperationContext, { current: () => boolean; tasks: Promise<void>[] }>();
+export function joinAssetSync(operation: OperationContext, work: (current: () => boolean) => Promise<void>) {
+  const run = assetRuns.get(operation);
+  const task = work(run?.current ?? (() => true));
+  if (run) run.tasks.push(task);
+  return task;
+}
+
+export async function notifyAssetSyncReady<T extends { operation: OperationContext }>(detail: T, current: () => boolean) {
+  const tasks: Promise<void>[] = [];
+  assetRuns.set(detail.operation, { current, tasks });
+  try {
+    dispatchAppEvent(APP_EVENTS.assetSyncReady, detail);
+    await Promise.all(tasks);
+  } finally {
+    assetRuns.delete(detail.operation);
+  }
+}

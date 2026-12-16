@@ -237,6 +237,7 @@ def test_release_archive_checks_compressed_asset_pairs(tmp_path: Path, assets: l
 
 @pytest.mark.skipif(os.name != "nt", reason="PowerShell archive validator")
 @pytest.mark.parametrize("name,allowed", [
+    ("tools/mvboard_update.py", True),
     ("tools/stop_local_hub_on_port.ps1", True),
     ("tools/mcp_adapter/site-packages/pywin32.pth", True),
     ("tools/mcp_adapter/site-packages/win32/win32api.pyd", True),
@@ -254,6 +255,12 @@ def test_release_mcp_tools_allowlist(tmp_path: Path, name: str, allowed: bool) -
     assert (result.returncode == 0) == allowed, result.stderr
     if not allowed:
         assert "forbidden local/test data" in result.stderr
+
+
+def test_release_copies_mvboard_updater_into_stage() -> None:
+    source = (Path(__file__).resolve().parents[2] / "release/make_release.ps1").read_text(encoding="utf-8-sig")
+    block = source.split('Write-Host "[3/8] Copying app files..."', 1)[1].split('Set-Content -LiteralPath (Join-Path $Stage "VERSION.txt")', 1)[0]
+    assert "Copy-Item -LiteralPath (Join-Path $ProjectRoot 'tools\\mvboard_update.py') -Destination (Join-Path $Stage 'tools\\mvboard_update.py')" in block
 
 
 @pytest.mark.skipif(os.name != "nt", reason="PowerShell archive validator")

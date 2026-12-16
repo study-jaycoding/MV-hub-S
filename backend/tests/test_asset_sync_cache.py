@@ -65,12 +65,43 @@ def test_repeated_reads_and_concurrent_first_reads_download_once(isolated_cache)
     assert not list(isolated_cache.rglob('*.part'))
 
 
+def test_file_location_reuses_cache_address_rules_without_file_io(isolated_cache,monkeypatch):
+    from pathlib import Path
+    with monkeypatch.context() as patch:
+        for name in ('stat','mkdir','resolve'):
+            patch.setattr(Path,name,lambda *_a,**_k:pytest.fail('metadata locator performed file IO'))
+        root,relative,size=cache.file_location(metadata(),account_key='account_a',owner_uid='user_a',server_origin=ORIGIN)
+    assert not root.exists()
+    path=get_cached()
+    assert cache.safe_join(root,relative)==path and size==len(PNG)
+
+
 def test_cache_is_separated_by_account_owner_and_server(isolated_cache):
     first = get_cached()
     paths = [first, get_cached(account_key='account_b'), get_cached(owner_uid='user_b'),
         get_cached(server_origin='http://other-server.invalid')]
     assert len(set(paths)) == 4
     assert len(list(isolated_cache.rglob('*.png'))) == 4
+
+
+def test_nonwaiting_read_skips_download_lock_and_only_returns_verified_bytes(isolated_cache):
+    started, release = threading.Event(), threading.Event()
+    def download(_url, path, **_kwargs):
+        started.set()
+        assert release.wait(5)
+        path.write_bytes(PNG)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(get_cached, download=download)
+        assert started.wait(3)
+        try:
+            assert get_cached(wait=False, download=lambda *_a, **_k:pytest.fail('start downloaded')) is None
+            assert not pending.done()
+        finally:
+            release.set()
+        path = pending.result(timeout=3)
+    assert get_cached(wait=False) == path
+    path.write_bytes(b'corrupted')
+    assert get_cached(wait=False, download=lambda *_a, **_k:pytest.fail('start downloaded')) is None
 
 
 def test_local_cache_reuses_hash_and_rechecks_changed_file(isolated_cache, monkeypatch):

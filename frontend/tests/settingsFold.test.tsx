@@ -61,7 +61,7 @@ it("설정 창 — 처음엔 두 묶음 + MV Hub Update, 묶음을 누르면 그
   await act(async () => root.render(<SettingsPanel onClose={() => {}} onOpenMcp={() => {}} />));
   expect([...float().querySelectorAll(".settings-group-title")].map((title) => title.textContent)).toEqual(["기본 설정", "외부 프로그램"]);
   expect([...float().querySelectorAll(".settings-group-summary")].map((line) => line.textContent))
-    .toEqual(["화면 · 작업 · 자료 관리", "Slack · ComfyUI · DaVinci Resolve · MCP"]);
+    .toEqual(["화면 · 작업 · 자료 관리", "Slack · ComfyUI · DaVinci Resolve · MV Board · MCP"]);
   expect([subOf("기본 설정").hidden, subOf("외부 프로그램").hidden]).toEqual([true, true]); // 처음엔 둘 다 접힘
   // 맨 아래 업데이트 — 제목 없이 단추 하나(새 버전 확인 전엔 회색 'MV Hub Update')
   expect(float().querySelectorAll(".admin-body > .settings-section > h4")).toHaveLength(0);
@@ -78,7 +78,7 @@ it("설정 창 — 처음엔 두 묶음 + MV Hub Update, 묶음을 누르면 그
   expect(items("기본 설정").map(titleOf)).toEqual(["화면", "작업", "자료 관리"]);
   expect(items("기본 설정").map((item) => panelOf(item).hidden)).toEqual([true, true, true]);
   expect(items("기본 설정").map(sectionsOf)).toEqual([
-    ["강조색", "언어 · Language", "모션", "필터 테마"],
+    ["강조색", "언어 · Language", "모션", "GPU 모드", "필터 테마"],
     ["다운로드 위치", "단축키"],
     [], // 자료 관리는 칸 제목 없이 숫자 요약부터(시안 v3)
   ]);
@@ -108,10 +108,10 @@ it("설정 창 — 처음엔 두 묶음 + MV Hub Update, 묶음을 누르면 그
   expect(groupOf("기본 설정").querySelector(".settings-group-summary")!.textContent).toBe("화면 · 작업 · 자료 관리");
 
   openGroup("외부 프로그램");
-  expect(items("외부 프로그램").map(titleOf)).toEqual(["Slack 알림", "ComfyUI", "DaVinci Resolve", "MV·MCP 연결"]);
-  expect(items("외부 프로그램").map((item) => panelOf(item).hidden)).toEqual([true, true, true, true]);
+  expect(items("외부 프로그램").map(titleOf)).toEqual(["Slack 알림", "ComfyUI", "DaVinci Resolve", "MV·MCP 연결", "MV Board"]);
+  expect(items("외부 프로그램").map((item) => panelOf(item).hidden)).toEqual([true, true, true, true, true]);
   expect(sectionsOf(items("외부 프로그램")[1])).toEqual(["ComfyUI", "미회수 실행"]); // ComfyUI 제목은 CSS 로 숨긴다(hide-first-title)
-  expect(items("외부 프로그램").map((item) => panelOf(item).classList.contains("hide-first-title"))).toEqual([true, true, true, true]);
+  expect(items("외부 프로그램").map((item) => panelOf(item).classList.contains("hide-first-title"))).toEqual([true, true, true, true, true]);
   // DaVinci = 연결 상자 → 설치 목록(MV Resolve 는 상태를 받은 뒤에, Script 는 늘) → 실시간 체크 스위치
   const resolve = panelOf(items("외부 프로그램")[2]);
   expect(resolve.querySelector(".settings-conn")).not.toBeNull();
@@ -132,9 +132,9 @@ it("설정 창 — 넘겨받은 자리(아바타 바로 밑, 프로필 메뉴와
 
 it("설정 창 — MV·MCP 연결을 넘겨받지 않은 창에는 그 항목이 없다", async () => {
   await act(async () => root.render(<SettingsPanel onClose={() => {}} />));
-  expect(float().querySelectorAll(".settings-group-summary")[1].textContent).toBe("Slack · ComfyUI · DaVinci Resolve");
+  expect(float().querySelectorAll(".settings-group-summary")[1].textContent).toBe("Slack · ComfyUI · DaVinci Resolve · MV Board");
   openGroup("외부 프로그램");
-  expect(items("외부 프로그램").map(titleOf)).toEqual(["Slack 알림", "ComfyUI", "DaVinci Resolve"]);
+  expect(items("외부 프로그램").map(titleOf)).toEqual(["Slack 알림", "ComfyUI", "DaVinci Resolve", "MV Board"]);
 });
 
 it("MV Hub Update — [다시 확인]은 새로 고침 아이콘 단추(이름은 title·aria-label), 단추 앞 그림 기호가 없다", async () => {

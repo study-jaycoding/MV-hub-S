@@ -22,6 +22,7 @@ from app.routers import _assets_access, _proxy, assets_metadata as am
 from app.services import comment_strokes as cs
 
 SERVER = "http://team.example:8010"
+_PIN_AWARE = (_proxy.base_url, _proxy.token)  # 고정 연결을 먼저 보는 진짜 함수 — RelayHubTests 가 바꿔 끼우기 전
 
 
 class _State:
@@ -316,6 +317,49 @@ class RelayHubTests(_DbCase):
         self.assertEqual((ctx.exception.status_code, ctx.exception.detail), (404, "코멘트 없음"))
         self.assertEqual(self.counts(), (0, 0, 0))
 
+    def _tilted(self, rot=30):
+        return _drawing(strokes={"v": 1, "items": [
+            {"kind": "text", "text": "기울임", "color": "#ffffff", "size": 40, "at": {"x": 100, "y": 50}, "rot": rot}]})
+
+    def _relay(self, drawings, caps):
+        calls = []
+        stored = {"url": SERVER, "token": "tok"}
+
+        def fake(method, path, body=None, **kw):
+            calls.append((path, _proxy.base_url(), _proxy.token()))
+            if path == "/api/share/capabilities":
+                stored.update(url="http://team-b:8010", token="tok-b")  # 조회 도중 연결 설정이 바뀌어도 저장은 같은 서버로
+                if isinstance(caps, Exception):
+                    raise caps
+                return caps
+            return {"id": body["id"], "result": "created", "drawings": []}
+
+        with mock.patch.object(_proxy, "base_url", _PIN_AWARE[0]), mock.patch.object(_proxy, "token", _PIN_AWARE[1]), \
+                mock.patch.object(_proxy, "_stored_base_url", side_effect=lambda: stored["url"]), \
+                mock.patch.object(_proxy, "_stored_token", side_effect=lambda: stored["token"]), \
+                mock.patch.object(_proxy, "proxy_json", side_effect=fake):
+            try:
+                return calls, self.post(self.shared(drawings=drawings)), None
+            except HTTPException as exc:
+                return calls, None, exc
+
+    def test_tilted_text_needs_the_team_server_feature(self):
+        calls, _, exc = self._relay([self._tilted()], {"comment_drawings": 1})
+        self.assertEqual(exc.status_code, 409)
+        self.assertEqual(exc.detail["code"], "server_update_needed")
+        self.assertIn("기울인 글자", exc.detail["message"])
+        self.assertEqual([c[0] for c in calls], ["/api/share/capabilities"])  # 저장은 보내지 않았다
+        calls, res, exc = self._relay([self._tilted(0.04)], {"comment_drawings": 1, "comment_text_rot": 1})
+        self.assertIsNone(exc)
+        self.assertEqual([c[0] for c in calls], ["/api/share/capabilities", "/api/assets/comments-v2"])
+        self.assertEqual({c[1:] for c in calls}, {(SERVER, "tok")})  # 조회와 저장이 처음 주소·토큰(같은 고정 연결)
+        calls, _, exc = self._relay([_drawing()], {"comment_drawings": 1})
+        self.assertIsNone(exc)
+        self.assertEqual([c[0] for c in calls], ["/api/assets/comments-v2"])  # rot 칸 없는 그림은 묻지 않는다
+        _, _, exc = self._relay([self._tilted()], HTTPException(401, "로그인 필요"))
+        self.assertEqual(exc.status_code, 401)  # 인증 오류는 옛 서버 409 로 바꾸지 않는다
+        self.assertEqual(self.counts(), (0, 0, 0))
+
     def test_server_url_change_is_context_changed(self):
         with mock.patch.object(_proxy, "proxy_json") as relay:
             with self.assertRaises(HTTPException) as ctx:
@@ -472,6 +516,8 @@ class FlagTests(_DbCase):
         self.assertIn("shared_team_server", config)
         with mock.patch.object(share._proxy, "proxying", return_value=False):
             self.assertEqual(share.share_capabilities()["asset_comment_drawings"], 1)
+            caps = share.share_capabilities()
+            self.assertEqual((caps["comment_drawings"], caps["comment_text_rot"]), (1, 1))  # 옛 앱이 보는 값은 그대로(12-10)
         # 토큰이 있어도 NO_PROXY 면 중계가 아니다 — has_token 이 아니라 실제 판정값을 싣는다
         repo.set_setting(publish._K_TOKEN, "tok")
         with mock.patch.object(publish, "_require_local_shared_connection"), \

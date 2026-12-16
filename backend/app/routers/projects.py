@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from . import _proxy
 from ._delivery import delivery_notice, require_hub_delivery
 from .. import active_account, rbac, repo
+from ..ws import team_changes
 from ..repo.asset_sync import UndeliverableMove
 from ..deps import (
     account_actor_uid,
@@ -412,14 +413,15 @@ def update_project(pid: str, body: ProjectUpdate, request: Request):
     try:
         if body.name is not None or body.archived is not None:
             # 이름과 보관 상태를 함께 보낸 PATCH 는 최종 상태 기준으로 한 트랜잭션에서 판정한다.
-            repo.update_project_identity(pid, name=body.name, archived=body.archived,
+            repo.update_project_identity(pid, name=body.name, archived=body.archived, changes=team_changes(request),
                 manual_names=() if _proxy.is_shared_team_server() else project_names.manual_names(actor_id(request)))
         if body.render_root_path is not None:
             repo.set_render_root(pid, body.render_root_path)  # 팀 공유 렌더 폴더 경로
         if body.asset_root_path is not None:
             repo.set_asset_root(pid, body.asset_root_path)
         if body.workspace is not None:
-            repo.set_project_workspace(pid, _validated_project_workspace(body.workspace, explicit=True))
+            repo.set_project_workspace(pid, _validated_project_workspace(body.workspace, explicit=True),
+                                       changes=team_changes(request))
     except repo.ProjectNameConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
@@ -457,6 +459,7 @@ def delete_project(pid: str, request: Request):
     if not removed:
         raise HTTPException(status_code=404, detail="없는 프로젝트")
     asset_watcher.unwatch(asset_watcher.auto_registration_id(pid))
+    team_changes(request).add("team_changed")
     journal_audit_event(
         "project.deleted",
         actor_uid=actor_id(request),
@@ -541,7 +544,7 @@ def assign_project(body: AssignProjectIn, request: Request, tab: str = "my"):
                     folder_path=body.folder_path,
                     resume_work=body.resume_work,
                     final_actor=final_move_actor(request),
-                    check_delivery=AUTH_ENABLED,
+                    check_delivery=AUTH_ENABLED, changes=team_changes(request),
                 )
             else:
                 # 내 작업: AUTH on 이면 내 생성물만 귀속(남의 작업물 이동 차단). 단독/AUTH off 는 None → 제약 없음.
@@ -550,7 +553,7 @@ def assign_project(body: AssignProjectIn, request: Request, tab: str = "my"):
                     account_uid=account_scope_uid(request), folder_path=body.folder_path,
                     resume_work=body.resume_work,
                     final_actor=final_move_actor(request),
-                    check_delivery=AUTH_ENABLED,
+                    check_delivery=AUTH_ENABLED, changes=team_changes(request),
                 )
         except (repo.FinalMoveDenied, UndeliverableMove) as e:
             raise HTTPException(status_code=403, detail=str(e))
@@ -640,7 +643,7 @@ def set_member_roles(pid: str, body: ProjectRolesIn, request: Request):
     if body.project_roles and not rbac.parse_project_roles(body.project_roles):
         raise HTTPException(status_code=400, detail=f"알 수 없는 프로젝트 역할: {body.project_roles}")
     try:
-        repo.set_project_roles(pid, body.creator_uid, body.project_roles)
+        repo.set_project_roles(pid, body.creator_uid, body.project_roles, changes=team_changes(request))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     journal_audit_event(
@@ -664,7 +667,8 @@ def remove_member(pid: str, uid: str, request: Request):
         raise HTTPException(status_code=404, detail="없는 프로젝트")
     if not _can_manage_members(request, pid):
         raise HTTPException(status_code=403, detail="멤버를 관리할 권한이 없습니다")
-    repo.remove_project_member(pid, uid)
+    if repo.remove_project_member(pid, uid):
+        team_changes(request).add("team_changed")
     journal_audit_event(
         "project.member_removed",
         actor_uid=actor_id(request),

@@ -89,3 +89,10 @@ def test_main_middleware_scopes_library_and_emits_asset_domain():
     assert library_response.headers[MUTATION_DOMAINS_HEADER] == "library"
     assert asset_response.headers[MUTATION_DOMAINS_HEADER] == "assets"
     assert asset_response.headers[MUTATION_ID_HEADER] == "mutation_test_123"
+
+
+def test_board_posts_do_not_broadcast_synced():
+    for path in ("board/original", "mvboard/install", "mvboard/rollback", "mvboard/launch"):
+        with mock.patch.object(main, "manager") as manager:
+            asyncio.run(main.mutation_notify(_request("POST", "/api/" + path), _success))
+            manager.notify_mutation.assert_not_called()

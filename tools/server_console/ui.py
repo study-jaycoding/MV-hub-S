@@ -27,6 +27,7 @@ from . import (account_rows, actions, activity, backup, comfy_key, console_stage
 from . import main as main_boot
 from .slack import SlackPage
 from .hf_org_usage import HfOrgUsagePage
+from . import mvboard_stage
 
 BG, BG2, PANEL, PANEL2 = "#08090a", "#0c0e10", "#121316", "#181a1e"
 TEXT, MUTED, MUTED2, LIME, INK = "#f3f4f6", "#8b909c", "#5f6573", "#c4e84a", "#131806"
@@ -44,7 +45,7 @@ SERVER_COLORS = {"ok": LIME, "switching": AMBER, "starting": AMBER, "maintenance
 JOB_TERMINAL = ("finished", "refused", "check_needed", "runner_error")
 NAV = (("status", "상태·로그"), ("intake", "생성 접수"), ("power", "켜기·끄기"), ("backup", "DB·백업"),
        ("accounts", "계정 정리"), ("comfykey", "Comfy 키"), ("hforg", "힉스필드 키"), ("slack", "Slack"), ("update", "업데이트"), ("release", "릴리스"), ("mcp", "MCP 관리"),
-       ("address", "서버 주소"), ("move", "서버 이사"))
+       ("mvboard", "MV Board"), ("address", "서버 주소"), ("move", "서버 이사"))
 # 로그 탭 위의 표(activity.read_activity 의 키·제목·칸). 칸 = (키, 머리글, 너비)
 TABLES = {
     "generation": ("generations", "최근 생성 — 작업자 PC 가 보낸 정보(프롬프트는 안 보임)",
@@ -180,6 +181,9 @@ class App:
         self.status: status.Status | None = None
         self.tasks: dict | None = None
         self.task_match = "unknown"
+        self._task_lock = threading.Lock()
+        self._task_refresh = threading.Event()
+        self._address_refresh = threading.Event()
         self.addresses: list[tuple[str, str]] | None = None
         self.copy_text = ""
         self.job_view = ("", 0)  # (따라가는 작업 ID, 바꾼 횟수) — 한 번에 바꿔 작업 스레드가 섞어 읽지 않게
@@ -209,6 +213,8 @@ class App:
         self.release_busy = False
         self.release_due = False
         self.mcp_busy = False
+        self.mvboard_busy = False
+        self.mvboard_view = {"rows": []}
         self.mcp_view: dict = {"rows": []}
         self.address_view: dict | None = None
         self.address_busy = False
@@ -291,7 +297,7 @@ class App:
                     "power": self._build_power_page, "backup": self._build_backup_page,
                     "accounts": self._build_accounts_page, "comfykey": self._build_comfy_key_page,
                     "address": self._build_address_page, "update": self._build_update_page,
-                    "release": self._build_release_page, "mcp": self._build_mcp_page, "move": self._build_move_page}
+                    "release": self._build_release_page, "mcp": self._build_mcp_page, "mvboard": self._build_mvboard_page, "move": self._build_move_page}
         for key, label in NAV:
             if key not in builders:  # 아직 만들지 않은 화면은 이름만
                 tk.Label(self.nav, text=f"{label}  · 다음 단계", bg=BG2, fg=MUTED2, font=("Malgun Gothic", 10),
@@ -324,6 +330,10 @@ class App:
         self.pages[key].pack(fill="both", expand=True)
         self.nav_items[key].configure(bg="#1b2010", fg=LIME)
         self.page = key
+        if key in ("power", "move"):
+            self._task_refresh.set()
+        if key in ("address", "move"):
+            self._address_refresh.set()
         if key == "backup":
             self.backup_due = True  # 열 때마다 새로 읽는다(작업 스레드)
         if key == "accounts":
@@ -342,6 +352,8 @@ class App:
             self._show_power()
         if key == "mcp":
             self._mcp_request("view")
+        if key == "mvboard":
+            self._mvboard_request("view")
 
     def _header(self, page: tk.Frame, title: str) -> tk.Frame:
         head = tk.Frame(page, bg=BG2)
@@ -1026,9 +1038,14 @@ class App:
     def request_autostart(self) -> None:
         self.request_power("server-autostart")
 
+    def _read_tasks(self) -> dict | None:
+        # 표시와 계획 조회를 직렬화하되 계획에는 항상 새 값을 쓴다.
+        with self._task_lock:
+            return install.task_states(self.runner)
+
     def _power_plan_worker(self, kind: str) -> None:
         try:
-            tasks = install.task_states(self.runner)
+            tasks = self._read_tasks()
             traces = status.update_traces(self.inst)
             unresolved = jobs.unresolved_jobs_or_repair(self.inst, self.runner)
             if kind == "server-autostart":
@@ -1123,9 +1140,12 @@ class App:
 
     def _move_plan_worker(self, kind: str, selection: dict | None) -> None:
         try:
-            tasks = install.task_states(self.runner)
+            tasks = self._read_tasks()
             unresolved = jobs.unresolved_jobs_or_repair(self.inst, self.runner)
-            stopped = power.stopped_problems(self.inst, self.runner) if kind == "move-restore" else None
+            stopped = None
+            if kind == "move-restore":
+                with self._task_lock:  # stopped_problems 도 예약 작업을 새로 읽는다.
+                    stopped = power.stopped_problems(self.inst, self.runner)
             plan = actions.plan_move(self.inst, kind, tasks, status.update_traces(self.inst), unresolved,
                                      selection, stopped)
         except Exception as exc:  # noqa: BLE001
@@ -1305,6 +1325,7 @@ class App:
             self.backup_note.configure(text=tail or "진행 중", fg=MUTED)
             return
         self.side_jobs.pop("backup", None)
+        self._task_refresh.set()
         self.backup_busy, self.backup_due = False, True
         text, color = backup_result_text(state)
         self.backup_note.configure(text=text, fg=color)
@@ -1415,6 +1436,8 @@ class App:
             note.configure(text=tail or "진행 중", fg=MUTED)
             return
         self.side_jobs.pop(area, None)
+        if area in ("power", "move"):
+            self._task_refresh.set()
         setattr(self, f"{area}_busy", False)
         # 릴리스 작업은 백업·이사 자료를 바꾸지 않는다 — 릴리스 목록만 요청하고 이미 서 있는 다른 요청은 그대로 둔다
         # (셋 다 세우면 _worker 가 백업·이사 화면을 먼저 읽느라 릴리스 목록이 늦게 바뀐다).
@@ -2060,6 +2083,111 @@ class App:
         self.mcp_note.configure(text=error or result["note"], fg=AMBER if error else LIME)
         self._mcp_selection()
 
+    def _build_mvboard_page(self, page: tk.Frame) -> None:
+        self._header(page, "MV Board — 버전 목록")
+        body = tk.Frame(page, bg=BG)
+        body.pack(fill="both", expand=True, padx=16, pady=12)
+        tk.Label(body, text="빌드 PC가 올린 후보 중 하나를 골라 팀에 공개합니다. 팀원은 설정 ▸ 외부 프로그램 ▸ MV Board에서 설치합니다.",
+                 bg=BG, fg=MUTED, font=FONT, wraplength=920, justify="left").pack(anchor="w")
+        self.mvboard_buttons = []
+        refresh = self._button(body, "목록 새로고침", lambda: self._mvboard_request("view"))
+        refresh.pack(anchor="w", pady=10)
+        self.mvboard_buttons.append(refresh)
+        self.mvboard_tree = ttk.Treeview(body, columns=("version", "uploaded_at", "size", "verified", "state"),
+                                        show="headings", selectmode="browse", style="Console.Treeview", height=10)
+        for name, label, width in (("version", "버전", 180), ("uploaded_at", "올린 날", 170), ("size", "크기", 110), ("verified", "설치 정보", 110), ("state", "상태", 120)):
+            self.mvboard_tree.heading(name, text=label)
+            self.mvboard_tree.column(name, width=width)
+        self.mvboard_tree.pack(fill="both", expand=True)
+        self.mvboard_tree.bind("<<TreeviewSelect>>", lambda _event: self._mvboard_selection())
+        self.mvboard_source = tk.Label(body, text="게시 위치: 미확인", bg=BG, fg=MUTED, font=FONT, wraplength=920, anchor="w")
+        self.mvboard_source.pack(fill="x", pady=8)
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x")
+        for label, action in (("선택 버전 팀에 공개", "publish"), ("직전 공개로 되돌리기", "rollback")):
+            button = self._button(row, label, lambda a=action: self._mvboard_request(a), primary=action == "publish")
+            button.pack(side="left", padx=(0, 8))
+            self.mvboard_buttons.append(button)
+        self.mvboard_note = tk.Label(body, text="", bg=BG, fg=MUTED, font=FONT, wraplength=920, anchor="w")
+        self.mvboard_note.pack(fill="x", pady=8)
+        tk.Label(body, text="서버 공개 되돌리기 ≠ PC 설치 되돌리기\n공개판을 바꿔도 이미 설치한 PC는 그대로입니다. PC에서 직접 설치·되돌리기를 선택하세요.\n"
+                           "목록은 설치 정보만 확인하고 ZIP은 공개 직전에 검사합니다. 올린 날은 설치 정보 파일의 수정 시각입니다.",
+                 bg=BG, fg=AMBER, font=FONT, justify="left", wraplength=920).pack(anchor="w")
+        self._mvboard_selection()
+
+    def _mvboard_selection(self):
+        selected = self.mvboard_tree.selection()
+        row = next((item for item in self.mvboard_view.get("rows", []) if selected and item["version"] == selected[0]), None)
+        enabled = not self.mvboard_busy and not self.mvboard_view.get("error")
+        self.mvboard_buttons[1].configure(state="normal" if enabled and row else "disabled")
+        self.mvboard_buttons[2].configure(state="normal" if enabled and self.mvboard_view.get("previous") else "disabled")
+        return row
+
+    def _mvboard_request(self, action):
+        if self.mvboard_busy:
+            return
+        if action != "view" and self.session is None:
+            self.require_login(lambda: self._mvboard_request(action))
+            return
+        row = self._mvboard_selection()
+        snapshot = dict(self.mvboard_view)
+        if action != "view":
+            if snapshot.get("error") or (action == "publish" and row is None) or (action == "rollback" and not snapshot.get("previous")):
+                return
+            text = f"{row['version']} 판을 팀에 공개합니다." if action == "publish" else "직전 팀 공개판으로 되돌립니다."
+            if not messagebox.askokcancel("MV Board 공개 확인", text + "\n이미 설치된 PC는 바뀌지 않습니다.", parent=self.root):
+                return
+        self.mvboard_busy = True
+        for button in self.mvboard_buttons:
+            button.configure(state="disabled")
+        self.mvboard_note.configure(text="파일 확인 중" if action == "view" else "공개 정보 변경 중", fg=BLUE)
+        threading.Thread(target=self._mvboard_worker, args=(action, row, snapshot, self.session), daemon=True).start()
+
+    def _mvboard_worker(self, action, row, snapshot, session):
+        result = {"view": None, "error": "", "note": "목록을 확인했습니다"}
+        try:
+            if action != "view":
+                if session is None or self.session is not session:
+                    raise ValueError("관리자 계정이 바뀌었습니다. 다시 실행하세요")
+                server_api.read_intake(session.server, session.token)
+                if self.session is not session:
+                    raise ValueError("관리자 계정이 바뀌었습니다. 다시 실행하세요")
+                def authorize():
+                    if self.session is not session:
+                        raise ValueError("관리자 계정이 바뀌었습니다. 다시 실행하세요")
+                    server_api.read_intake(session.server, session.token)
+                    if self.session is not session:
+                        raise ValueError("관리자 계정이 바뀌었습니다. 다시 실행하세요")
+                mvboard_stage.publish(self.inst, row, snapshot, session.email, rollback=action == "rollback", before_commit=authorize)
+                result["note"] = "팀 공개판을 바꿨습니다. 이미 설치된 PC는 그대로입니다"
+            result["view"] = mvboard_stage.view(self.inst)
+        except server_api.AuthExpired as exc:
+            result.update(error=str(exc), auth_expired=True)
+        except (OSError, ValueError, server_api.ServerError) as exc:
+            result["error"] = str(exc)
+        except Exception:
+            result["error"] = "MV Board 작업 결과를 확인하지 못했습니다. 목록을 다시 확인하세요"
+        while not self.stop.is_set():
+            if self._put(("mvboard_result", session, result)):
+                break
+
+    def _on_mvboard_result(self, session, result):
+        self.mvboard_busy = False
+        if result.get("auth_expired") and self.session is session:
+            self.logout()
+        # 다른 관리자 세션으로 바뀐 뒤 도착한 이전 응답은 적용하지 않는다.
+        if self.session is session:
+            if result.get("view") is not None:
+                self.mvboard_view = result["view"]
+                self.mvboard_tree.delete(*self.mvboard_tree.get_children())
+                for row in self.mvboard_view["rows"]:
+                    self.mvboard_tree.insert("", "end", iid=row["version"], values=(row["version"], row["uploaded_at"], f"{row['size'] / 1024 ** 2:.1f} MB", "통과", row["state"]))
+                self.mvboard_source.configure(text="게시 위치: " + (self.mvboard_view.get("source") or "릴리스 화면에서 폴더를 설정하세요"))
+            error = result.get("error") or self.mvboard_view.get("error")
+            self.mvboard_note.configure(text=error or result["note"], fg=AMBER if error else LIME)
+        self.mvboard_buttons[0].configure(state="normal")
+        self._mvboard_selection()
+
     def _build_update_page(self, page: tk.Frame) -> None:
         self._header(page, "업데이트(서버 Git)")
         body = tk.Frame(page, bg=BG)
@@ -2273,7 +2401,7 @@ class App:
                 plan = actions.plan_console_rollback(self.inst, console_stage.read_pointer(self.inst.root),
                                                      status.update_traces(self.inst), unresolved)
             else:
-                tasks = install.task_states(self.runner)
+                tasks = self._read_tasks()
                 plan = actions.plan_git_update(self.inst, install.server_task_matches(self.inst, tasks),
                                                status.update_traces(self.inst),
                                                install.untrusted_writers(self.inst, self.runner),
@@ -2364,23 +2492,36 @@ class App:
         if self._put(("job", view, new_lines, state)):
             offsets[view] = offset  # 못 넣었으면 다음에 같은 곳부터 다시 읽는다
 
+    def _refresh_tasks(self) -> None:
+        self._task_refresh.clear()  # 실행 도중 들어온 요청은 다음 차례에 한 번 더 읽는다.
+        self.tasks = self._read_tasks()
+        self.task_match = install.server_task_matches(self.inst, self.tasks)
+
     def _worker(self) -> None:
-        last_status = last_tasks = last_addr = last_backup = last_release = last_activity = 0.0
-        last_move = last_presence = 0.0
+        last_status = last_tasks = last_backup = last_release = last_activity = -math.inf
+        last_move = last_presence = next_addr = -math.inf
         last_hidden = -1
         server_ok = False
         while not self.stop.is_set():
-            now = time.time()
+            now = time.monotonic()
             try:
-                if now - last_tasks > 20:
-                    self.tasks = install.task_states(self.runner)
-                    self.task_match = install.server_task_matches(self.inst, self.tasks)
+                tasks_ok = self.tasks is not None and all(t.get("state") != "Error" for t in self.tasks.values())
+                if self._task_refresh.is_set() or now - last_tasks >= (120 if server_ok and tasks_ok else 20):
+                    self._refresh_tasks()
                     last_tasks = now
-                if now - last_addr > 60:
-                    self._put(("addresses", install.addresses(self.runner)))
-                    last_addr = now
+                if self._address_refresh.is_set() or now >= next_addr:
+                    self._address_refresh.clear()
+                    addresses = install.addresses(self.runner)
+                    self._put(("addresses", addresses))
+                    next_addr = now + (120 if addresses is not None else 60)
                 if now - last_status > 4:
                     current = status.collect_status(self.inst, self.tasks, self.task_match)
+                    if server_ok and current.server != "ok" and last_tasks != now:
+                        self._refresh_tasks()
+                        last_tasks = now
+                        # 연결 거부 때 '시작 중'과 '정지'를 새 예약 작업 상태로 다시 구분한다.
+                        current.tasks, current.task_match = self.tasks, self.task_match
+                        current.server = status.classify_server(current.ready, self.tasks, current.traces)
                     server_ok = current.server == "ok"
                     self._put(("status", current))
                     last_status = now
@@ -2485,6 +2626,8 @@ class App:
             self._on_login(item[1])
         elif kind == "mcp_result":
             self._on_mcp_result(item[1], item[2])
+        elif kind == "mvboard_result":
+            self._on_mvboard_result(item[1], item[2])
         elif kind == "intake_plan":
             self._on_intake_plan(item[1], item[2], item[3])
         elif kind == "side_refused":
@@ -2734,6 +2877,8 @@ class App:
                     self._set_start_buttons("normal")
             return
         self.job_closed = job_id  # 끝 처리는 작업마다 한 번만
+        if state.get("kind") in ("git-update", "backup-run", "backup-save", *actions.POWER_KINDS, *actions.MOVE_KINDS):
+            self._task_refresh.set()
         if jobs.needs_check(state) and not state.get("acknowledged"):
             self.busy = False  # 머리글 단추로 다시 눌러도 사전 검사가 이 작업 때문에 거절한다
             self._set_start_buttons("disabled")

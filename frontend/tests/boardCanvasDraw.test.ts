@@ -1,5 +1,6 @@
 // 판 한 장 그림판의 그릴 것 만들기·그리기(docs/status/캔버스_보드그림판_2026-11-10.md) — 기록하는 가짜 2D 문맥으로 종류별 호출을 본다.
 import { beforeEach, describe, expect, it } from "vitest";
+import { displayRefThumb, thumbOf } from "../src/lib/media";
 import { boardItemSources, buildBoardItem, drawBoardItem, type BoardBuildContext, type BoardItem } from "../src/lib/boardCanvasDraw";
 import type { SceneCard } from "../src/lib/scenes";
 
@@ -37,6 +38,18 @@ const gen = (id: string, patch: Record<string, unknown> = {}) => ({
 });
 const refCard = (id: string, refs: Array<Record<string, unknown>>) => ({ id, kind: "reference", x: 0, y: 0, refs }) as unknown as SceneCard;
 
+it("GPU Render uses the connected card's selected output instead of the generation's first asset", () => {
+  const source = { id:"source", kind:"generation", genId:"g", genIds:["g"], x:0, y:0,
+    selected_output:{ generation_id:"g", file_path:"/media/picked.mp4" } } as SceneCard;
+  const render = { id:"render", kind:"render", x:0, y:100 } as SceneCard;
+  const generation = gen("g", { assets:[{ type:"image", file_path:"/media/first.png" },
+    { type:"video", file_path:"/media/picked.mp4", thumbnail_path:"/media/picked-poster.jpg" }] });
+  const item = buildBoardItem(render, box("render"), ctx({ cardsById:new Map([[source.id,source],[render.id,render]]),
+    resolvedEdges:[{ from:source.id, to:render.id }], genData:{ g:generation } as never }))!;
+  expect(boardItemSources(item).join(" ")).toContain("picked-poster");
+  expect(boardItemSources(item).join(" ")).not.toContain("first.png");
+});
+
 beforeEach(() => {
   statuses.map = {};
 });
@@ -69,15 +82,24 @@ describe("레퍼런스", () => {
     expect(loading.count("stroke")).toBeGreaterThan(0); // 빗금
   });
 
-  it("영상·오디오 레퍼런스도 그린다 — 썸네일 위 ▶·♪ 표시(GPU 판, 재생은 덧판의 몫)", () => {
+  it("영상·오디오 레퍼런스도 그린다 — 영상은 썸네일 위 ▶, 오디오는 🎵 음표 타일(GPU 판, 재생은 덧판의 몫)", () => {
     const mixed = buildBoardItem(refCard("r", [{ type: "image", file_path: "asset:p|a.png" }, { type: "video", file_path: "asset:p|v.mp4" }]), box(), ctx())!;
     const r = recorder();
     drawBoardItem(r.g, mixed, () => img);
     expect(r.texts()).toContain("▶");
+    // 한 장 오디오 = 생성 노드처럼 🎵 + 가운데 ▶ — 그림 주소를 부르지도 그리지도 않는다(Jay 12-11)
     const audio = buildBoardItem(refCard("r", [{ type: "audio", file_path: "asset:p|s.mp3" }]), box(), ctx())!;
+    expect(boardItemSources(audio)).toEqual([]);
     const a = recorder();
-    drawBoardItem(a.g, audio, () => null);
-    expect(a.texts()).toContain("♪");
+    drawBoardItem(a.g, audio, () => img);
+    expect(a.texts()).toEqual(expect.arrayContaining(["🎵", "▶"]));
+    expect(a.count("drawImage")).toBe(0);
+    // 여러 장 칸 = 작은 🎵 + 오른쪽 아래 ♪
+    const grid = buildBoardItem(refCard("r", [{ type: "image", file_path: "asset:p|a.png" }, { type: "audio", file_path: "asset:p|s.mp3" }]), box(), ctx())!;
+    const gr = recorder();
+    drawBoardItem(gr.g, grid, () => img);
+    expect(gr.texts()).toEqual(expect.arrayContaining(["🎵", "♪"]));
+    expect(gr.count("drawImage")).toBe(1);
   });
 
   it("서버에 없음은 붉은 빗금·안내 글, '이 PC 에만'은 그림 위 마크 — 그림 주소를 부르지 않는다", () => {
@@ -217,6 +239,14 @@ describe("생성", () => {
     const v = recorder();
     drawBoardItem(v.g, vid, () => img);
     expect(v.texts()).toContain("▶");
+    // 오디오 생성 노드 = DOM(HistoryBoardNode)처럼 🎵 타일 + ▶ — 그림을 부르지 않는다
+    const aud = buildBoardItem(card({ genId: "x" }), box("g"), ctx({ genData: { x: gen("x", { assets: [{ type: "audio", file_path: "/s.mp3" }] }) } as never }))!;
+    expect(boardItemSources(aud)).toEqual([]);
+    const au = recorder();
+    drawBoardItem(au.g, aud, () => img);
+    expect(au.texts()).toEqual(expect.arrayContaining(["🎵", "▶"]));
+    expect(au.texts()).not.toContain("♪");
+    expect(au.count("drawImage")).toBe(0);
     const off = buildBoardItem(card({ genId: "x" }), box("g"), ctx({ genData: { x: gen("x") } as never, disabled: () => true }))!;
     expect(off).toMatchObject({ disabled: true, sel: false });
     const o = recorder();
@@ -287,4 +317,22 @@ describe("생성", () => {
     expect(r.texts().length).toBe(1);
     expect(boardItemSources(buildBoardItem(card(), box("g"), ctx())!)).toEqual(["/logo.svg"]);
   });
+});
+
+it("GPU 텍스트 @ 번호와 접힌 대표는 missing을 건너뛴다", () => {
+  const cards = [{ id: "g", kind: "generation", genId: "a", genIds: ["a","b","c"] },
+    { id: "l", kind: "list", listSplit: ["g"] }, { id: "t", kind: "text", text: "@image1 @video1" }] as SceneCard[];
+  const data = { b: gen("b"), c: gen("c", { assets: [{ type: "video", file_path: "/media/c.mp4" }] }) };
+  const context = ctx({ cardsById: new Map(cards.map(c => [c.id,c])), genMissing: id => id === "a", genData: data as never,
+    resolvedEdges: [{ from: "g", to: "l" }, { from: "l", to: "t" }] });
+  expect(buildBoardItem(cards[2], box(), context)).toMatchObject({ thumbs: { "@image1": thumbOf(data.b as never, 128), "@video1": thumbOf(data.c as never, 128) } });
+  expect(buildBoardItem(cards[1], box(), { ...context, genMissing: id => id !== "b" })).toMatchObject({ rows: [{ split: "none", src: thumbOf(data.b as never, 128) }] });
+});
+
+it("원격 영상 원본과 같은 저장 thumb만 무시하고 별도 포스터와 로컬 영상, 이미지는 표시한다", () => {
+  const fp = "https://fixture.invalid/movie.mp4";
+  expect(displayRefThumb({ type: "video", file_path: fp, thumb: fp })).toBeUndefined();
+  expect(displayRefThumb({ type: "video", file_path: fp, thumb: "/media/poster.jpg" })).toContain("poster");
+  expect(displayRefThumb({ type: "video", file_path: "/media/local.mp4" })).toContain("local");
+  expect(displayRefThumb({ type: "image", file_path: "https://fixture.invalid/pic.png" })).toContain("pic");
 });

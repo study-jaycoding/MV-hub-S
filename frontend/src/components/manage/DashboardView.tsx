@@ -19,16 +19,17 @@ import { PROJECT_STATUS_OPTIONS } from "./ProjectPlanningDialog";
 import {
   buildProjectUsageHierarchy,
   filterProjectUsage,
+  plusDuration,
   type ProjectEpisodeUsage,
   type ProjectSequenceUsage,
 } from "./projectUsageHierarchy";
-import { HoverMetric, WorkspaceUsageDashboard } from "./WorkspaceUsageDashboard";
+import { HoverDetail, HoverMetric, WorkspaceUsageDashboard } from "./WorkspaceUsageDashboard";
 import { MemberTable } from "./MemberTable";
-import type { ManageProject, ProjectFolderUsage } from "./types";
+import type { ManageProject, ProjectCreatorUsage, ProjectFolderUsage, ProjectModelUsage } from "./types";
 import { creditCoverageText, usageSourceLabel } from "./usageSource";
 
 import { fmtElapsed } from "../../lib/format";
-import { formatCredits } from "../../lib/formatCredits";
+import { formatCredits, roundCredits } from "../../lib/formatCredits";
 function fmtBudgetCr(n: number): string {
   return formatCredits(n || 0);
 }
@@ -82,50 +83,217 @@ function DashboardPagination({
   );
 }
 
-function generationPeriod(start?: string | null, end?: string | null): string {
+function generationPeriod(start?: string | null, end?: string | null): ReactNode {
   const first = start?.slice(0, 10);
   const last = end?.slice(0, 10);
   if (!first && !last) return "—";
   if (!first || !last || first === last) return first || last || "—";
-  return `${first} ~ ${last}`;
+  return <>{first} ~<br />{last}</>;
 }
 
-function UsageMetricCells({ row }: { row: ProjectFolderUsage }) {
-  const models = row.models || [];
-  const yieldPercent = row.count ? (row.final_count / row.count) * 100 : 0;
+// ── 안 C(Jay 2026-12-16): 값마다 칸 하나. 프로젝트 줄과 에피소드·시퀀스 줄이 같은 칸 묶음을 순서만 달리 쓴다.
+const NONE = <span className="dim">—</span>;
+
+interface UsageNumbers {
+  count: number;
+  shared?: number; // 옛 서버엔 없다 → '—'
+  final: number;
+  credits: number;
+  sharedCredits?: number;
+  finalCredits?: number;
+  elapsed: number;
+  duration?: number | null;
+  sharedDuration?: number | null;
+  models: ProjectModelUsage[];
+}
+
+// 옛 서버라 값이 없어도 생성이 0 이면 공유·최종 값은 확정 0 — 프로젝트 줄(modelSum)과 같은 규칙(Codex 리뷰 1)
+const known = (value: number | undefined, count: number) => value ?? (count ? undefined : 0);
+
+function folderNumbers(row: ProjectFolderUsage): UsageNumbers {
+  return {
+    count: row.count,
+    shared: known(row.shared_count, row.count),
+    final: row.final_count,
+    credits: row.credits,
+    sharedCredits: known(row.shared_credits, row.count),
+    finalCredits: known(row.final_credits, row.count),
+    elapsed: row.elapsed_seconds,
+    duration: row.duration_seconds,
+    sharedDuration: row.shared_duration_seconds,
+    models: row.models || [],
+  };
+}
+
+// 프로젝트 줄의 공유·공유/최종 크레딧 = 모델 줄 합(같은 팩트·정보 창과 같은 원천). 옛 서버면 undefined → '—'.
+// 생성이 있는데 모델 줄이 없으면(모델 집계 없는 옛 서버) 0 이 아니라 모름(Codex 설계 확인 3).
+function modelSum(
+  models: ProjectModelUsage[],
+  key: "shared_count" | "shared_credits" | "final_credits" | "duration_seconds" | "shared_duration_seconds",
+  count: number,
+): number | undefined {
+  if (key === "duration_seconds" || key === "shared_duration_seconds") {
+    return models.reduce<number | null | undefined>((sum, model) => plusDuration(sum, model[key]), null) ?? undefined;
+  }
+  if (!models.length) return count ? undefined : 0;
+  if (models.some((model) => model[key] === undefined)) return undefined;
+  return models.reduce((total, model) => total + (model[key] || 0), 0);
+}
+
+const percentOf = (part: number, total: number) => (total ? (part / total) * 100 : 0);
+
+// 칸 너비(%) — 머리글이 두 줄이라 th:nth-child 대신 colgroup 으로 준다(시안 v13 비율)
+const SUMMARY_COLS = [8, 4.5, 4, 6.5, 11.5, 7, 6, 6, 5, 4, 6, 6, 7.5, 6.5, 7.5];
+const SEQUENCE_COLS = [9.5, 10, 5, 5, 5, 6, 6, 7.5, 6.5, 5.5, 6, 6, 7.5, 10.5];
+
+const CREDIT_HEADS = <><th className="dash-gl">총</th><th>공유</th><th>최종</th></>;
+const COUNT_HEADS = <><th className="dash-gl">생성</th><th>공유</th><th>최종</th></>;
+const YIELD_HEADS = <><th className="dash-gl">공유</th><th>최종</th></>;
+const TIME_HEADS = <><th className="dash-gl">생성 길이</th><th>공유 길이</th><th>렌더</th></>;
+
+function GroupHead({ label, span }: { label: string; span: number }) {
+  return <th className="dash-group dash-gl" colSpan={span}>{label}</th>;
+}
+
+function CreditCells({ u, totalTitle = "모델별 크레딧 사용", totalExtra }: { u: UsageNumbers; totalTitle?: string; totalExtra?: ReactNode }) {
   return (
     <>
-      <td className="tnum">
-        <HoverMetric value={row.count} rows={models} metric="count" title="모델별 생성" />
-        <span className="dash-metric-divider"> / </span>
-        <HoverMetric value={row.final_count} rows={models} metric="final" title="모델별 최종 선택" />
+      <td className="tnum dash-gl">
+        <HoverMetric value={u.credits} rows={u.models} metric="credits" title={totalTitle} />
+        {totalExtra}
       </td>
       <td className="tnum">
-        <span className="usage-score">
-          <HoverMetric value={yieldPercent} rows={models} metric="yield" title="모델별 Yield" />
-        </span>
+        {u.sharedCredits === undefined ? NONE : <HoverMetric value={u.sharedCredits} rows={u.models} metric="shared_credits" title="모델별 공유 크레딧" />}
       </td>
       <td className="tnum">
-        <HoverMetric value={row.credits} rows={models} metric="credits" title="모델별 크레딧 사용" />
+        {u.finalCredits === undefined ? NONE : <HoverMetric value={u.finalCredits} rows={u.models} metric="final_credits" title="모델별 최종 크레딧" />}
       </td>
-      <td className="tnum">{fmtElapsed(row.elapsed_seconds)}</td>
-      <td className="tnum dash-generation-period">{generationPeriod(row.created_start, row.created_end)}</td>
     </>
   );
 }
 
+function CountCells({ u }: { u: UsageNumbers }) {
+  return (
+    <>
+      <td className="tnum dash-gl"><HoverMetric value={u.count} rows={u.models} metric="count" title="모델별 생성" /></td>
+      <td className="tnum">
+        {u.shared === undefined ? NONE : <HoverMetric value={u.shared} rows={u.models} metric="shared" title="모델별 공유" />}
+      </td>
+      <td className="tnum"><HoverMetric value={u.final} rows={u.models} metric="final" title="모델별 최종 선택" /></td>
+    </>
+  );
+}
+
+function YieldCells({ u }: { u: UsageNumbers }) {
+  return (
+    <>
+      <td className="tnum dash-gl">
+        {u.shared === undefined ? NONE : (
+          <span className="usage-score share">
+            <HoverMetric value={percentOf(u.shared, u.count)} rows={u.models} metric="share_yield" title="모델별 공유 YIELD" />
+          </span>
+        )}
+      </td>
+      <td className="tnum">
+        <span className="usage-score">
+          <HoverMetric value={percentOf(u.final, u.count)} rows={u.models} metric="yield" title="모델별 최종 YIELD" />
+        </span>
+      </td>
+    </>
+  );
+}
+
+function TimeCells({ u }: { u: UsageNumbers }) {
+  return (
+    <>
+      <td className="tnum dash-gl">
+        {u.duration == null ? NONE : <HoverMetric value={u.duration} rows={u.models} metric="duration" title="모델별 생성 길이" />}
+      </td>
+      <td className="tnum">
+        {u.duration == null ? NONE : <HoverMetric value={u.sharedDuration ?? 0} rows={u.models} metric="shared_duration" title="모델별 공유 길이" />}
+      </td>
+      <td className="tnum">{fmtElapsed(u.elapsed)}</td>
+    </>
+  );
+}
+
+function UsageMetricCells({ row }: { row: ProjectFolderUsage }) {
+  const u = folderNumbers(row);
+  return (
+    <>
+      <CountCells u={u} />
+      <YieldCells u={u} />
+      <CreditCells u={u} />
+      <TimeCells u={u} />
+      <td className="tnum dash-generation-period dash-gl">{generationPeriod(row.created_start, row.created_end)}</td>
+    </>
+  );
+}
+
+const memberNumber = (value: number) => Math.round(value || 0).toLocaleString();
+
+// 정보 창은 마우스를 따라가지 않아 안을 스크롤할 수 없다 — 줄이 넘치면 뒤쪽을 '외 N명' 한 줄로 묶어 합계 줄이 늘 보이게 한다.
+const MEMBER_DETAIL_ROWS = 12;
+
+function sumMembers(members: ProjectCreatorUsage[]) {
+  return members.reduce(
+    (sum, member) => ({
+      count: sum.count + (member.count || 0),
+      shared: sum.shared + (member.shared_count || 0),
+      final: sum.final + (member.final_count || 0),
+      credits: sum.credits + (member.credits || 0),
+    }),
+    { count: 0, shared: 0, final: 0, credits: 0 },
+  );
+}
+
+function MemberDetail({ members }: { members: ProjectCreatorUsage[] }) {
+  const sharedKnown = members.every((member) => member.shared_count !== undefined);
+  const overflow = members.length > MEMBER_DETAIL_ROWS;
+  const named = overflow ? members.slice(0, MEMBER_DETAIL_ROWS - 1) : members;
+  const rows = named.map((member) => ({
+    key: member.uid,
+    name: member.name || "팀원",
+    count: member.count || 0,
+    shared: member.shared_count || 0,
+    final: member.final_count || 0,
+    credits: member.credits || 0,
+  }));
+  if (overflow) rows.push({ key: "__rest", name: `외 ${members.length - named.length}명`, ...sumMembers(members.slice(named.length)) });
+  const total = sumMembers(members);
+  const cells = (row: { count: number; shared: number; final: number; credits: number }) => (
+    <>
+      <td>{memberNumber(row.count)}</td>
+      <td>{sharedKnown ? memberNumber(row.shared) : "—"}</td>
+      <td>{memberNumber(row.final)}</td>
+      <td>{formatCredits(roundCredits(row.credits))}</td>
+    </>
+  );
+  return (
+    <>
+      <strong className="usage-tooltip-title">멤버별 생성 · {members.length}명</strong>
+      <table className="dash-member-table">
+        <thead><tr><th /><th>생성</th><th>공유</th><th>최종</th><th>크레딧</th></tr></thead>
+        <tbody>
+          {rows.map((row) => <tr key={row.key}><td>{row.name}</td>{cells(row)}</tr>)}
+          <tr className="tot"><td>합계</td>{cells(total)}</tr>
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+// 멤버 = 옅은 알약 둘 + 나머지 '+N'. 올리면 멤버별 정보 창(지금까지의 title 말풍선을 대신한다).
 function CreatorCell({ row }: { row: ProjectFolderUsage }) {
   const members = row.members || [];
   if (!members.length) return <td className="dash-creator-cell dim">—</td>;
-  const names = [...new Set(members.map((member) => member.name || "팀원"))];
-  const details = members
-    .map((member) =>
-      `${member.name || "팀원"} · 생성 ${member.count} · 최종 ${member.final_count} · ${formatCredits(member.credits)} 크레딧`,
-    )
-    .join("\n");
+  const shown = members.slice(0, 2);
   return (
-    <td className="dash-creator-cell" title={details}>
-      <span>{names.join(", ")}</span>
+    <td className="dash-creator-cell">
+      <HoverDetail className="dash-member-pills" detail={<MemberDetail members={members} />}>
+        {shown.map((member) => <span key={member.uid} className="dash-member-pill">{member.name || "팀원"}</span>)}
+        {members.length > shown.length ? <span className="dash-member-pill more">+{members.length - shown.length}</span> : null}
+      </HoverDetail>
     </td>
   );
 }
@@ -159,9 +327,10 @@ function EpisodeUsageRow({
   );
 }
 
-function SequenceUsageRow({ row }: { row: ProjectSequenceUsage }) {
+// zebra = 폴더 아래 둘째·넷째… 줄(첫 줄은 어둡게, 다음부터 번갈아 회색 — Jay 2026-12-16)
+function SequenceUsageRow({ row, zebra }: { row: ProjectSequenceUsage; zebra: boolean }) {
   return (
-    <tr className="dash-sequence-usage-row">
+    <tr className={`dash-sequence-usage-row${zebra ? " dash-zebra" : ""}`}>
       <td className="l">
         <span className="dash-sequence-path" title={row.folder_path}>
           <span className="dash-tree-indent" aria-hidden="true" />
@@ -283,17 +452,19 @@ function ProjectDetail({
           </div>
           {folders.length ? (
             <div className="dash-tbl-scroll">
-              <table className="dash-tree dash-sequence-table">
+              <table className="dash-tree dash-sequence-table dash-grid">
+                <colgroup>{SEQUENCE_COLS.map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}</colgroup>
                 <thead>
                   <tr>
-                    <th className="l">이름</th>
-                    <th className="dash-member-header">멤버</th>
-                    <th>생성/최종</th>
-                    <th>Yield</th>
-                    <th>크레딧(사용)</th>
-                    <th>생성시간</th>
-                    <th>생성기간</th>
+                    <th className="c" rowSpan={2}>이름</th>
+                    <th className="c dash-member-header" rowSpan={2}>멤버</th>
+                    <GroupHead label="개수" span={3} />
+                    <GroupHead label="YIELD" span={2} />
+                    <GroupHead label="크레딧(사용)" span={3} />
+                    <GroupHead label="시간" span={3} />
+                    <th className="dash-gl" rowSpan={2}>생성기간</th>
                   </tr>
+                  <tr>{COUNT_HEADS}{YIELD_HEADS}{CREDIT_HEADS}{TIME_HEADS}</tr>
                 </thead>
                 <tbody>
                   {pagedEpisodes.items.map((episode) => {
@@ -306,14 +477,14 @@ function ProjectDetail({
                           onToggle={() => toggleEpisode(episode.episode_name)}
                         />
                         {!collapsed
-                          ? episode.sequences.map((sequence) => (
-                            <SequenceUsageRow key={sequence.folder_path} row={sequence} />
+                          ? episode.sequences.map((sequence, index) => (
+                            <SequenceUsageRow key={sequence.folder_path} row={sequence} zebra={index % 2 === 1} />
                           ))
                           : null}
                       </Fragment>
                     );
                   })}
-                  {!episodes.length ? <tr><td className="dash-part-empty" colSpan={7}>검색 결과가 없습니다.</td></tr> : null}
+                  {!episodes.length ? <tr><td className="dash-part-empty" colSpan={SEQUENCE_COLS.length}>검색 결과가 없습니다.</td></tr> : null}
                 </tbody>
               </table>
             </div>
@@ -322,6 +493,14 @@ function ProjectDetail({
               등록된 프로젝트 폴더나 폴더에 연결된 생성물이 없습니다.
             </div>
           )}
+          {folders.length ? (
+            <div className="dash-legend">
+              <span className="dim">
+                공유·최종 = 공유한 · 최종 고른 생성물 · YIELD = 생성 중 공유 % · 최종 % · 생성 길이 = 만든 결과물 길이 합,
+                공유 길이 = 그중 공유한 것(그림은 —) · 렌더 = 요청을 보낸 뒤 결과가 올 때까지 걸린 시간 합
+              </span>
+            </div>
+          ) : null}
           {folders.length ? (
             <DashboardPagination
               label="에피소드"
@@ -387,6 +566,19 @@ export function DashboardView({
   // 프로젝트 상세(프로젝트 표 + 에피소드·시퀀스)는 머리의 '상세' 단추를 눌렀을 때만(Jay 2026-09-30)
   const detailShown = panel === "detail";
   const tableShown = workspaceShown && panel === "table" && canOpenTable;
+  // 관리 표 단추 — 판 머리(서브 그룹 탭 앞·메인 머리 오른쪽·관리 표 검색칸 앞)에 그린다(Jay 2026-12-16). 머리가 없는 화면은 따로 한 줄.
+  const tableButton = canOpenTable ? (
+    <button
+      type="button"
+      className={"usage-icon-button" + (tableShown ? " on" : "")}
+      onClick={() => setPanel(tableShown ? "console" : "table")}
+      title={tableShown ? "서브스페이스로 돌아가기" : "관리 표 — 멤버·그룹·프로젝트·크레딧을 표로 보고 고친다"}
+      aria-label="관리 표"
+      aria-pressed={tableShown}
+    >
+      <TableIcon />
+    </button>
+  ) : null;
   // 매니저(read_all·인증 off)=팀 전체, 일반 멤버=내 사용량만(서버가 (uid, email) 로 강제 — Jay 2026-09-10).
   // 사용 현황 패널은 둘 다 보이고 범위·문구만 다르다. 전체 요약 API(summary) 는 매니저만.
   const readAll = caps.authOff || caps.readAll;
@@ -520,18 +712,20 @@ export function DashboardView({
         <span className="meta">전체 {rows.length}개</span>
       </div>
       <div className="dash-tbl-scroll">
-        <table className="dash-tree dash-summary">
+        <table className="dash-tree dash-summary dash-grid">
+          <colgroup>{SUMMARY_COLS.map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}</colgroup>
           <thead>
             <tr>
-              <th className="l">프로젝트</th>
-              <th>상태</th>
-              <th>멤버</th>
-              <th>크레딧(한도)</th>
-              <th>크레딧(사용)</th>
-              <th>생성</th>
-              <th>최종</th>
-              <th>Yield</th>
+              <th className="c" rowSpan={2}>프로젝트</th>
+              <th rowSpan={2}>상태</th>
+              <th rowSpan={2}>멤버</th>
+              <th rowSpan={2}>크레딧(한도)</th>
+              <GroupHead label="크레딧(사용)" span={3} />
+              <GroupHead label="개수" span={3} />
+              <GroupHead label="YIELD" span={2} />
+              <GroupHead label="시간" span={3} />
             </tr>
+            <tr>{CREDIT_HEADS}{COUNT_HEADS}{YIELD_HEADS}{TIME_HEADS}</tr>
           </thead>
           <tbody>
             {pagedSummaryRows.items.map(({ p, memberCount }) => {
@@ -559,15 +753,25 @@ export function DashboardView({
               const coverage = creditCoverageText(p); // 실제/견적/미상 — 구서버는 null
               const unknownCount = p.credit_unknown_count || 0;
               const generated = p.gen_count || 0;
-              const finals = p.final_count || 0;
-              const yieldPercent = generated ? (finals / generated) * 100 : 0;
+              const usage: UsageNumbers = {
+                count: generated,
+                shared: modelSum(models, "shared_count", generated),
+                final: p.final_count || 0,
+                credits: used,
+                sharedCredits: modelSum(models, "shared_credits", generated),
+                finalCredits: modelSum(models, "final_credits", generated),
+                elapsed: p.elapsed_total || 0,
+                duration: modelSum(models, "duration_seconds", generated),
+                sharedDuration: modelSum(models, "shared_duration_seconds", generated),
+                models,
+              };
               return (
                 <tr
                   key={p.pid ?? "none"}
                   className={`dash-row${shownPid === p.pid ? " sel" : ""}${p.pid ? " clickable" : ""}`}
                   onClick={() => p.pid && setSelectedPid(p.pid)}
                 >
-                  <td className="l" title="클릭하면 아래에서 프로젝트 상세를 확인합니다.">
+                  <td className="c" title="클릭하면 아래에서 프로젝트 상세를 확인합니다.">
                     <span className="dash-name">{p.name}</span>
                   </td>
                   <td>
@@ -595,36 +799,24 @@ export function DashboardView({
                     </span>
                     )}
                   </td>
-                  <td className="tnum">
-                    <HoverMetric
-                      value={used}
-                      rows={models}
-                      metric="credits"
-                      title={coverage ? `${usedTitle} · ${coverage}` : usedTitle}
-                    />
-                    {unknownCount > 0 && (
+                  <CreditCells
+                    u={usage}
+                    totalTitle={coverage ? `${usedTitle} · ${coverage}` : usedTitle}
+                    totalExtra={unknownCount > 0 ? (
                       <span className="dim" title="크레딧을 모르는 생성물 수 — 0원이 아니라 작업자 PC 의 거래 대조가 안 된 건">
                         {" "}· 미상 {unknownCount}
                       </span>
-                    )}
-                  </td>
-                  <td className="tnum">
-                    <HoverMetric value={generated} rows={models} metric="count" title="모델별 생성" />
-                  </td>
-                  <td className="tnum">
-                    <HoverMetric value={finals} rows={models} metric="final" title="모델별 최종 선택" />
-                  </td>
-                  <td className="tnum">
-                    <span className="usage-score">
-                      <HoverMetric value={yieldPercent} rows={models} metric="yield" title="모델별 Yield" />
-                    </span>
-                  </td>
+                    ) : null}
+                  />
+                  <CountCells u={usage} />
+                  <YieldCells u={usage} />
+                  <TimeCells u={usage} />
                 </tr>
               );
             })}
             {!rows.length && (
               <tr>
-                <td colSpan={8} className="dash-part-empty">
+                <td colSpan={SUMMARY_COLS.length} className="dash-part-empty">
                   {readAll
                     ? `프로젝트가 없습니다. ${canManageProjects ? "관리자 창의 프로젝트 탭에서 만드세요." : "관리자에게 생성을 요청하세요."}`
                     : "참여 중인 프로젝트가 없습니다."}
@@ -670,24 +862,10 @@ export function DashboardView({
         onToggleDetail={() => setPanel((open) => (open === "detail" ? null : "detail"))}
         tableSlot={workspaceShown ? (
           <div className="ws-panel">
-            {canOpenTable ? (
-              <div className="usage-actions ws-panel-bar">
-                <button
-                  type="button"
-                  className={"usage-icon-button" + (tableShown ? " on" : "")}
-                  onClick={() => setPanel(tableShown ? "console" : "table")}
-                  title={tableShown ? "서브스페이스로 돌아가기" : "관리 표 — 멤버·그룹·프로젝트·크레딧을 표로 보고 고친다"}
-                  aria-label="관리 표"
-                  aria-pressed={tableShown}
-                >
-                  <TableIcon />
-                </button>
-              </div>
-            ) : null}
             {tableShown
-              ? <MemberTable key={workspaceId || ""} workspaceId={workspaceId} reloadSignal={reloadSignal} />
+              ? <MemberTable key={workspaceId || ""} workspaceId={workspaceId} reloadSignal={reloadSignal} headAction={tableButton} />
               : <WorkspaceConsole caps={caps} reloadSignal={reloadSignal} selectedId={workspaceId} onSelectedChange={(id) => onWorkspaceIdChange?.(id)}
-                  workingId={loadManageWorkspaceScope().workspaceId} />}
+                  workingId={loadManageWorkspaceScope().workspaceId} headAction={tableButton} />}
           </div>
         ) : detailShown ? detailState ?? (
           <ProjectDetail

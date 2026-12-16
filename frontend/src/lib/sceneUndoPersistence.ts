@@ -300,25 +300,126 @@ interface Reservation {
   sceneId: string;
   deleteGeneration: number;
   historyRevision: number;
-  snapFp: string;
   history: SceneHistory;
   receipt: SceneWriteReceipt;
 }
 const generations = new Map<string, number>(); // 이 창이 아는 삭제 세대 — 예약 때 고정하고, 쓰기 직전(트랜잭션 안)·포인터 게시 직전에 다시 본다
 const lanes = new Map<string, { next: Reservation | null }>(); // 슬롯마다 진행 하나(이 맵에 있음)·최신 대기 하나(next)
 
-/** 편집·Undo·Redo·파생 저장 뒤에 부른다. 기록은 예약 때 모습으로 통째로 복제해 둔다(스택은 그 자리에서 바뀐다 — 안쪽 객체까지, B 리뷰 P2). */
+// 내부 기록은 항목/중첩 값을 교체하며 스택만 제자리에서 바꾼다. 공개·창 인계 입력에는 적용하지 않는다.
+let cloneAccount: string | null = null;
+const immutableClones = new Map<string, WeakMap<object, object>>();
+const nativeCloneRequired = Symbol("native-clone");
+let cloneWarmup: { key: string; cancel: () => void } | null = null;
+
+function cloneImmutableHistory(history: SceneHistory, cache: WeakMap<object, object>, seed?: { copy: SceneHistory; stacks: object[] }): SceneHistory {
+  const pending = new Map<object, object>();
+  const stacks = new Set<object>([history.undo, history.redo, ...(seed?.stacks ?? [])]);
+  const clone = (value: unknown, seeded?: unknown): unknown => {
+    if (typeof value === "function" || typeof value === "symbol") throw nativeCloneRequired;
+    if (value === null || typeof value !== "object") return value;
+    // 항목이 가변 스택을 가리키면 불변 계약 밖이다. 순환/공유를 native clone으로 보존한다.
+    if (stacks.has(value)) throw nativeCloneRequired;
+    if (pending.has(value)) return pending.get(value);
+    if (cache.has(value)) return cache.get(value);
+    const proto = Object.getPrototypeOf(value);
+    if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) throw nativeCloneRequired;
+    const copy: object = seed ? seeded as object : Array.isArray(value) ? new Array(value.length) : {};
+    pending.set(value, copy);
+    for (const name of Object.keys(value)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, name)!;
+      // getter를 두 번 읽거나 특수 객체의 내부 공유 관계를 끊지 않는다.
+      if (!("value" in descriptor)) throw nativeCloneRequired;
+      const child = clone(descriptor.value, seed ? (copy as Record<string, unknown>)[name] : undefined);
+      if (!seed) Object.defineProperty(copy, name, { value: child, enumerable: true, writable: true, configurable: true });
+    }
+    return copy;
+  };
+  let result: SceneHistory;
+  try {
+    const undo = history.undo.map((item, i) => clone(item, seed?.copy.undo[i]) as SceneHistory["lastCommit"]);
+    result = { undo, redo: history.redo === history.undo ? undo : history.redo.map((item, i) => clone(item, seed?.copy.redo[i]) as SceneHistory["lastCommit"]),
+      lastCommit: clone(history.lastCommit, seed?.copy.lastCommit) as SceneHistory["lastCommit"] };
+  } catch (error) {
+    if (error !== nativeCloneRequired) throw error;
+    // 특수 값/복제 불가 값은 기존 native 결과·예외를 유지하며 부분 캐시는 게시하지 않는다.
+    return seed?.copy ?? structuredClone({ undo: history.undo, redo: history.redo, lastCommit: history.lastCommit });
+  }
+  for (const [source, copy] of pending) {
+    if (import.meta.env.MODE === "test") Object.freeze(source);
+    cache.set(source, copy);
+  }
+  return seed?.copy ?? result;
+}
+
+function cancelCloneWarmup(): void {
+  cloneWarmup?.cancel();
+  cloneWarmup = null;
+}
+
+function reserveImmutableHistory(key: string, history: SceneHistory): SceneHistory {
+  const ready = immutableClones.get(key);
+  if (ready) return cloneImmutableHistory(history, ready);
+  cancelCloneWarmup();
+  // 첫 확정은 native 한 번만 쓴다. 가변 스택만 잡아 두고 원본→예약된 사본의 등록은 idle로 미룬다.
+  const copy = structuredClone({ undo: history.undo, redo: history.redo, lastCommit: history.lastCommit });
+  const undo = history.undo.slice();
+  const held = { undo, redo: history.redo === history.undo ? undo : history.redo.slice(), lastCommit: history.lastCommit };
+  const seed = { copy, stacks: [history.undo, history.redo] };
+  const cache = new WeakMap<object, object>();
+  if (import.meta.env.MODE === "test") cloneImmutableHistory(held, cache, seed); // 시험의 즉시 동결 계약은 유지한다.
+  const account = cloneAccount, generation = generations.get(key) ?? 0;
+  const job = { key, cancel: () => {} };
+  cloneWarmup = job;
+  const warm = () => {
+    if (cloneWarmup !== job) return;
+    cloneWarmup = null;
+    if (account !== getAccountNamespace() || generation !== (generations.get(key) ?? 0)) return;
+    try {
+      if (import.meta.env.MODE !== "test") cloneImmutableHistory(held, cache, seed);
+      if (cache.has(held.lastCommit)) immutableClones.set(key, cache);
+    } catch { /* 최적화 실패는 예약된 native 사본에 영향을 주지 않는다. 다음 예약도 native로 간다. */ }
+  };
+  if (typeof requestIdleCallback === "function") {
+    const id = requestIdleCallback(warm);
+    job.cancel = () => { if (typeof cancelIdleCallback === "function") cancelIdleCallback(id); };
+  } else {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => { timer = setTimeout(warm, 0); });
+    job.cancel = () => { cancelAnimationFrame(frame); clearTimeout(timer); };
+  }
+  return copy;
+}
+
+/** 공개 입력은 예약 때의 중첩 값까지 격리한다(B 리뷰 P2). */
 export function scheduleUndoCheckpoint(sceneId: string, history: SceneHistory, historyRevision: number, receipt: SceneWriteReceipt, keepEmpty = false): void {
+  reserveCheckpoint(sceneId, history, historyRevision, receipt, keepEmpty, false);
+}
+
+/** useSceneHistory 전용: 이미 예약한 항목과 그 안 객체는 변경하지 않고 새 객체로 교체한다. */
+export function scheduleImmutableUndoCheckpoint(sceneId: string, history: SceneHistory, historyRevision: number, receipt: SceneWriteReceipt, keepEmpty = false): void {
+  reserveCheckpoint(sceneId, history, historyRevision, receipt, keepEmpty, true);
+}
+
+function reserveCheckpoint(sceneId: string, history: SceneHistory, historyRevision: number, receipt: SceneWriteReceipt, keepEmpty: boolean, immutable: boolean): void {
   // 빈 기록은 쓰지 않는다 — 부팅 직후의 파생 저장이 빈 기록으로 포인터를 옮기면, 아직 들이지 못한 지난 기록을 잃는다(Codex 5차).
   //  keepEmpty: 사람이 끌기를 버려 기록을 비운 경우 — 이때는 옛 기록을 밀어내야 걷은 단계가 새로 고침 뒤 살아나지 않는다.
-  if (!keepEmpty && !history.undo.length && !history.redo.length) return;
+  if (!keepEmpty && !history.undo.length && !history.redo.length) {
+    if (immutable && cloneWarmup && cloneWarmup.key !== sceneKey(getAccountNamespace(), sceneId)) cancelCloneWarmup();
+    return;
+  }
   const account = getAccountNamespace();
+  if (cloneAccount !== account) {
+    cancelCloneWarmup();
+    immutableClones.clear();
+    cloneAccount = account;
+  }
   const key = sceneKey(account, sceneId);
+  if (cloneWarmup && cloneWarmup.key !== key) cancelCloneWarmup();
   const reservation: Reservation = {
     account, sceneId, historyRevision, receipt,
     deleteGeneration: generations.get(key) ?? 0, // 부팅 때 그 계정의 세대를 모두 읽어 둔다(readUndoSlots) — 기록에 없는 씬은 0
-    snapFp: snapFingerprint(history.lastCommit),
-    history: structuredClone({ undo: history.undo, redo: history.redo, lastCommit: history.lastCommit }), // 공유 객체는 복제 안에서도 공유(크기 그대로)
+    history: immutable ? reserveImmutableHistory(key, history) : structuredClone({ undo: history.undo, redo: history.redo, lastCommit: history.lastCommit }),
   };
   const lane = lanes.get(key);
   if (lane) lane.next = reservation; // 진행 중이면 대기만 최신으로 바꾼다
@@ -345,10 +446,12 @@ async function write(reservation: Reservation): Promise<void> {
   const live = () => account === getAccountNamespace() && (generations.get(key) ?? 0) === deleteGeneration;
   try {
     if (!(await (reservation.receipt.settled ?? reservation.receipt.confirmed)) || !live()) return;
-    if (savedSceneFingerprint(sceneId) !== reservation.snapFp) return; // 그 뒤 편집이 또 저장됐다 — 대기 중인 더 새 예약이 쓴다
+    // 예약 때 복제한 모습을 쓴다. 영수증 실패/새 예약으로 폐기된 기록은 지문 문자열도 만들지 않는다.
+    const snapFp = snapFingerprint(reservation.history.lastCommit);
+    if (savedSceneFingerprint(sceneId) !== snapFp) return; // 그 뒤 편집이 또 저장됐다 — 대기 중인 더 새 예약이 쓴다
     const slot: UndoSlot = {
       key: slotKey(account, sceneId), writerId, account, sceneId, deleteGeneration,
-      historyRevision: reservation.historyRevision, snapFp: reservation.snapFp, history: reservation.history,
+      historyRevision: reservation.historyRevision, snapFp, history: reservation.history,
       savedAt: Date.now(), size: 0,
     };
     slot.size = logicalSize(slot);
@@ -372,6 +475,8 @@ async function write(reservation: Reservation): Promise<void> {
 export function forgetSceneUndo(sceneId: string): void {
   const account = getAccountNamespace();
   const key = sceneKey(account, sceneId);
+  if (cloneWarmup?.key === key) cancelCloneWarmup();
+  immutableClones.delete(key);
   const generation = (generations.get(key) ?? 0) + 1;
   generations.set(key, generation);
   writePointer(key, null);

@@ -94,6 +94,7 @@ interface Props {
   onPreview: (t: PreviewTarget) => void;
   onShowHistory?: (g: Generation) => void; // 히스토리 뱃지 → 가계 패널
   onOpenFolder?: (g: Generation) => void; // 카드의 폴더 이름표 → 그 폴더의 생성물 창(안 주면 이름표 없음)
+  onItemMenu?: (g: Generation, x: number, y: number) => void; // 더 들어갈 폴더가 없는 카드(폴더 없음·폴더 창 안)의 우클릭 = 메뉴(Jay 12-14)
   openedFromId?: string | null; // 폴더 창을 연 카드 — 그 카드에 '방금 누른 카드' 표시
   cardMarks?: Readonly<Record<string, CardMark>>; // 편집 탭이 연 폴더 창 — 타임라인에 넣은 카드의 표(같은 자리)
   onCardMenu?: (g: Generation, x: number, y: number) => void; // 그 창 — 카드 휠 클릭(넣을 트랙 메뉴). 안 주면 휠 클릭 = 정보 그대로
@@ -130,7 +131,6 @@ export function ThumbnailGrid(props: Props) {
   const { generations, scale, layout, groupByDate, selectedIds } = props;
   const [nativeDragAvailable, setNativeDragAvailable] = useState(false);
   const nativeDragRef = useRef<{ key: string; drag: ReturnType<typeof prepareNativeGenerationDrag> } | null>(null);
-  const browserDragRef = useRef<ReturnType<typeof prepareNativeGenerationDrag> | null>(null);
   useEffect(() => {
     let alive = true;
     setNativeDragAvailable(false);
@@ -815,15 +815,20 @@ export function ThumbnailGrid(props: Props) {
   // 우클릭 = 그 카드가 속한 폴더의 창 — 카드의 폴더 이름표를 누른 것과 같다(Jay 2026-10-13: 작업 공간에서도. 공유 탭의 컷 카드 우클릭과 같은
   //  뜻이다). 폴더가 없는 카드·폴더 창을 열 수 없는 격자(onOpenFolder 없음 — 폴더 창 안·휴지통·캔버스)에서는 아무 일도 없다(브라우저 메뉴 그대로).
   //  위에 뜬 메뉴를 닫는 우클릭은 열지 않는다(lib/keyGate 의 contextMenuCovered — 누름의 시작에 문서가 적어 둔 가림).
+  //  더 들어갈 폴더가 없는 카드(폴더 없는 카드·폴더 창 안 카드)는 메뉴(onItemMenu, Jay 12-14 시안 deepest_menu_v1 — 안 주면 종전 그대로).
   const onGridContextMenu = (e: React.MouseEvent) => {
-    const open = props.onOpenFolder;
-    if (!open || props.selectLocked) return;
+    const open = props.onOpenFolder, menu = props.onItemMenu;
+    if ((!open && !menu) || props.selectLocked) return;
     if ((e.target as HTMLElement).closest("input, textarea, a, [contenteditable]")) return; // 글 칸·링크 위는 브라우저 메뉴
     const cellEl = (e.target as HTMLElement).closest(".gen-cell") as HTMLElement | null;
     const g = cellEl && opsRef.current.generations.find((x) => x.id === cellEl.dataset.id);
-    if (!g?.folder_path) return;
-    e.preventDefault(); // 폴더에 속한 카드 위에서만 브라우저 메뉴를 막는다
-    if (!contextMenuCovered(e.button)) open(g);
+    if (!g) return;
+    const folder = !!(open && g.folder_path);
+    if (!folder && !menu) return;
+    e.preventDefault();
+    if (contextMenuCovered(e.button)) return;
+    if (folder) open!(g);
+    else menu!(g, e.clientX, e.clientY);
   };
   const onGridMouseDown = (e: React.MouseEvent) => {
     if (e.button === 1) {
@@ -885,7 +890,6 @@ export function ThumbnailGrid(props: Props) {
     return [...visible, ...[...selectedIds].filter(selected => !shown.has(selected))];
   };
   const onGridPointerDown = (event: React.PointerEvent) => {
-    browserDragRef.current = null;
     if (!props.allowNativeDrag || !nativeDragAvailable || event.button !== 0) return;
     const target = event.target as HTMLElement;
     if (!target.closest(".card") || target.closest(".card-drag-grip")) {
@@ -907,17 +911,14 @@ export function ThumbnailGrid(props: Props) {
     const ids = id ? dragIds(id) : [], key = JSON.stringify([ids, id]);
     if (id && props.allowNativeDrag && nativeDragAvailable) {
       let checked = nativeDragRef.current;
-      if (checked?.key === key && !checked.drag.cancelled && checked.drag.status === "ready") {
-        event.preventDefault();
-        void checked.drag.start().finally(notifyGenerationDragEnd);
-        return;
-      }
       if (checked?.key !== key || checked.drag.cancelled) {
         checked?.drag.cancel();
         checked = { key, drag: prepareNativeGenerationDrag(ids, undefined, { grabbedId: id }) };
         nativeDragRef.current = checked;
       } else checked.drag.prepare();
-      browserDragRef.current = checked.drag;
+      event.preventDefault();
+      void checked.drag.start().finally(notifyGenerationDragEnd);
+      return;
     }
     if (id && selectedIds.size > 1 && selectedIds.has(id)) {
       event.dataTransfer.setData(DRAG_TYPES.generationList, ids.join(","));
@@ -965,10 +966,6 @@ export function ThumbnailGrid(props: Props) {
       } catch { /* Keep the browser's default image if drawing is unavailable. */ }
       finally { if (dragImage?.isConnected) setTimeout(() => dragImage?.remove(), 0); }
     }
-  };
-  const onGridDragEnd = (event: React.DragEvent) => {
-    if (browserDragRef.current && event.dataTransfer?.dropEffect === "none") browserDragRef.current.notifyUnavailable();
-    browserDragRef.current = null;
   };
 
   if (generations.length === 0) {
@@ -1079,7 +1076,6 @@ export function ThumbnailGrid(props: Props) {
         // onCardMenu 를 준 화면(편집 탭이 연 폴더 창)은 메뉴 키만 그 메뉴 · 그 밖은 우클릭 = 폴더 창. 두 속성은 겹치지 않는다(그 창에는 onOpenFolder 가 없다)
         onContextMenu={props.onCardMenu ? onGridCardMenu : onGridContextMenu}
         onDragStart={onGridDragStart}
-        onDragEnd={onGridDragEnd}
         onKeyDown={(e) => onGridKey(e.nativeEvent)}
         onScroll={onGridScroll}
         onWheelCapture={releaseResolveScrollGuard}

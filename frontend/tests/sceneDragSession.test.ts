@@ -47,6 +47,33 @@ function harness() {
 }
 
 describe("createSceneDragSession", () => {
+  it("놓친 mouseup 종료의 좌표를 취소에 넘기고 이동·OS 전환은 실행하지 않는다", () => {
+    const h = harness(); const cancelled: DragEvent[] = [], moved: DragEvent[] = [];
+    const ending = { id:"outside", buttons:0 } as DragEvent;
+    h.session.begin(e => moved.push(e), () => {}, e => { if (e) cancelled.push(e); }, undefined, undefined, e => moved.push(e));
+    h.emit("mousemove",ending);
+    expect(cancelled).toEqual([ending]); expect(moved).toEqual([]);
+  });
+  it("원본 걸음에서 OS로 넘기며 버리면 프레임·놓기·취소를 다시 실행하지 않는다", () => {
+    const h = harness(); const calls: string[] = [];
+    h.session.begin(() => calls.push("paint"), () => calls.push("up"), () => calls.push("cancel"), undefined,
+      () => calls.push("discard"), () => { calls.push("raw"); h.session.discard(); }, () => calls.push("dispose"));
+    h.emit("mousemove"); h.emit("mouseup"); h.emit("blur"); h.flushFrames();
+    expect(calls).toEqual(["raw","dispose","discard"]);
+    expect(h.frameCount()).toBe(0); expect(h.listenerCount()).toBe(0);
+  });
+  it.each(["up", "blur", "discard", "abort", "next", "lost"])("U18 3차: %s 종료는 자원 정리를 정확히 한 번 부른다", ending => {
+    const h = harness(); let released = 0;
+    h.session.begin(() => {}, () => {}, () => {}, undefined, () => {}, undefined, () => { released++; });
+    if (ending === "up") h.emit("mouseup");
+    else if (ending === "blur") h.emit("blur");
+    else if (ending === "discard") h.session.discard();
+    else if (ending === "next") h.session.begin(() => {}, () => {});
+    else if (ending === "lost") h.emit("mousemove", { id: "lost", buttons: 0 } as DragEvent);
+    else h.session.dispose();
+    h.session.dispose();
+    expect(released).toBe(1);
+  });
   it("그리기는 프레임 사이 원본 점을 모두 받고 DOM 걸음은 한 번만 받는다", () => {
     const h = harness(), points: string[] = [], paints: string[] = [];
     h.session.begin(e => paints.push(e.id), () => {}, undefined, undefined, () => {}, e => points.push(e.id));

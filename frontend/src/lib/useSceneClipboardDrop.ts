@@ -27,10 +27,15 @@ import type { useCanvasSession } from "../features/canvas/api";
 import { assetIdentityForProject, type AssetImportTarget } from "../shared/contracts/assets";
 import { captureOperationContext, isOperationContextCurrent } from "../app/operationContext";
 import { beginSceneWork, bringSceneForward, canvasSceneTarget, ownsScene, registerCanvasMemory } from "./popupWindows";
-import { getAccountNamespace } from "./accountScope";
+import { getAccountNamespace, getConnectionKey } from "./accountScope";
 import { isResultNativeDragActive } from "./useSceneCardMove";
+import { hasHubDrop, readHubDrop, type HubDropItem } from "./mvhubDrop";
+import { nativeDragTraceEnabled, beginNativeDropTrace, traceNativeDropSegment, type NativeDropTrace } from "./assetsApi";
+import { useMvboardDropIdentity } from "./mvboard";
+import { APP_EVENTS } from "./appEvents";
 
 type ClipboardDocument = Pick<ReturnType<typeof useCanvasSession>, "target" | "addReferences" | "pasteNodes">;
+export type SceneHubDropItem = Extract<HubDropItem, { kind: "generation" }> | { kind: "reference"; ref: SceneRef };
 
 interface UseSceneClipboardDropOptions {
   importTarget?: AssetImportTarget;
@@ -56,7 +61,10 @@ interface UseSceneClipboardDropOptions {
   // 복사해 둔 노드를 붙인 직후 — 붙인 카드들의 참조를 넘긴다. 다른 공간의 탭에서 온 카드면 이 공간의 옛 판정을 지우고 다시 묻게(2026-10-22).
   onNodesPasted?: (refs: SceneRef[]) => void;
   // 생성물 카드 끌기(폴더 창 등)를 놓았다 — 놓은 자리(캔버스 좌표)에 그 생성물의 생성물 카드를 만든다(Jay 2026-10-22).
-  onDropGenerations?: (generationIds: string[], point: { x: number; y: number }) => void;
+  onDropGenerations?: (generationIds: string[], point: { x: number; y: number }, picks?: Extract<HubDropItem, { kind: "generation" }>[],
+    positions?: { x: number; y: number }[]) => void | Promise<void>;
+  /** Already validated D items; one ordered document operation, including references. */
+  onDropHubItems?: (items: SceneHubDropItem[], point: { x: number; y: number }, positions: { x: number; y: number }[], skipped?: number, trace?: NativeDropTrace) => void | Promise<void>;
   cardWidth: number;
   cardHeight: number;
   // GPU 보기 모드(features/canvas/gpu) — 붙여넣기·끌어 놓기를 입구에서 거절한다. 세션에서 거절하면 늦다: 그 전에 파일이 서버에 올라갔다(11-11 리뷰).
@@ -74,6 +82,7 @@ export interface PendingSceneImport {
   count: number; // 올리는 파일 수(한 요청 — 파일별 진행은 모른다)
   names: string[];
   error: string | null;
+  loading?: boolean;
 }
 
 interface SceneClipboardDropHandlers {
@@ -168,6 +177,7 @@ export function useSceneClipboardDrop(
   options: UseSceneClipboardDropOptions,
 ): SceneClipboardDropHandlers {
   const optionsRef = useRef(options);
+  const readIdentity = useMvboardDropIdentity();
   optionsRef.current = options;
   const clipboardRef = useRef<SceneClipboard | null>(sceneClipboardSnapshot);
   const lastImageKeyRef = useRef<string | null>(null);
@@ -204,6 +214,35 @@ export function useSceneClipboardDrop(
     };
   }
 
+  const dropScene = options.sceneIdRef.current;
+  const dropAccount = getAccountNamespace();
+  const dropConnection = getConnectionKey();
+  useEffect(() => {
+    const clear = () => {
+      for (const entry of pendingRef.current) if (entry.loading) pendingOpsRef.current!.dismiss(entry.id);
+    };
+    window.addEventListener(APP_EVENTS.accountUpdated, clear);
+    window.addEventListener(APP_EVENTS.authRequired, clear);
+    return () => {
+      clear();
+      window.removeEventListener(APP_EVENTS.accountUpdated, clear);
+      window.removeEventListener(APP_EVENTS.authRequired, clear);
+    };
+  }, [dropScene, dropAccount, dropConnection, options.document.target]);
+
+  const watchDropCompletion = useCallback((completion: void | Promise<void>, point: { x: number; y: number }, count: number) => {
+    if (!completion) return;
+    const id = uid();
+    pendingOpsRef.current!.add({ id, sceneId: optionsRef.current.sceneIdRef.current, ...point, count, names: [], error: null, loading: true });
+    void completion.catch(() => flashMsg("생성물을 불러오지 못했습니다.")).finally(() => pendingOpsRef.current!.dismiss(id));
+  }, []);
+  const dropGenerationCards = useCallback((ids: string[], point: { x: number; y: number }, picks?: Extract<HubDropItem, { kind: "generation" }>[], positions?: { x: number; y: number }[]) => {
+    const current = optionsRef.current;
+    const completion = positions ? current.onDropGenerations?.(ids, point, picks, positions)
+      : picks ? current.onDropGenerations?.(ids, point, picks) : current.onDropGenerations?.(ids, point);
+    watchDropCompletion(completion, point, ids.length);
+  }, [watchDropCompletion]);
+
   const addReferenceCards = useCallback(
     (refs: SceneRef[], centerX: number, centerY: number, connectToGenerationIds?: string[], documentAtStart = optionsRef.current.document) => {
       if (!refs.length) return false;
@@ -227,9 +266,10 @@ export function useSceneClipboardDrop(
       const left = files.filter((file) => !accepted.includes(file)).map((file) => file.name);
       // 안내는 **한 번에** 낸다 — 토스트는 마지막 문구만 남긴다(lib/useAppToast). 둘로 내면 앞의 것이 곧바로 덮인다(Codex 코드 리뷰).
       const tell = (first = "") => {
-        const names = left.slice(0, 3).join(", ") + (left.length > 3 ? ` 외 ${left.length - 3}개` : "");
+        const names = left.slice(0, 3).join(", ") + (left.length > 3 ? t(" 외 {count}개").replace("{count}", String(left.length - 3)) : "");
         const leftNote = left.length
-          ? `${left.length}개 파일은 캔버스에 넣지 못했습니다(이미지·영상·오디오가 아니거나, 비었거나, 너무 큽니다) — ${names}`
+          ? t("{count}개 파일은 캔버스에 넣지 못했습니다(이미지·영상·오디오가 아니거나, 비었거나, 너무 큽니다) — {names}")
+            .replace("{count}", String(left.length)).replace("{names}", () => names)
           : "";
         const text = [first, leftNote].filter(Boolean).join(" · ");
         if (text) flashMsg(text);
@@ -237,7 +277,7 @@ export function useSceneClipboardDrop(
       if (!accepted.length) return tell();
       const sceneId = sceneAtDrop ?? optionsRef.current.sceneIdRef.current;
       const release = beginSceneWork(canvasSceneTarget(sceneId));
-      if (!release) { flashMsg("이 씬의 창에서 파일을 넣어 주세요."); return; }
+      if (!release) { flashMsg("이 캔버스가 열린 창에서 파일을 넣어 주세요."); return; }
       const pendingId = uid();
       pendingOpsRef.current!.add({ id: pendingId, sceneId, x: centerX, y: centerY, count: accepted.length, names: accepted.map((file) => file.name), error: null });
       try {
@@ -251,14 +291,14 @@ export function useSceneClipboardDrop(
         let switched = "";
         if (items.length) {
           if (!aliveRef.current) {
-            switched = `${items.length}개 파일을 가져왔지만, 그사이 캔버스를 떠나 넣지 않았습니다 — Assets 에서 끌어 넣으세요.`;
+            switched = t("{count}개 파일을 가져왔지만, 그사이 캔버스를 떠나 넣지 않았습니다 — Assets 에서 끌어 넣으세요.").replace("{count}", String(items.length));
           } else if (ownsScene(canvasSceneTarget(sceneId)) && optionsRef.current.document.target === documentAtDrop.target && optionsRef.current.sceneIdRef.current === sceneId) {
             const refs = items.map((item) => ({ ...assetItemToRef(item), origin: "upload" as const }));
             if (addReferenceCards(refs, centerX, centerY, undefined, documentAtDrop))
               optionsRef.current.onLocalRefsAdded?.(refs.map((ref) => ref.file_path));
           } else {
             // 올리는 사이 씬을 바꿨다 — 파일은 가져왔지만 떠난 씬에도 지금 씬에도 넣지 않는다. 그 사실을 알린다.
-            switched = `${items.length}개 파일을 가져왔지만, 그사이 씬이 바뀌어 캔버스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.`;
+            switched = t("{count}개 파일을 가져왔지만, 그사이 캔버스가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.").replace("{count}", String(items.length));
           }
           notifySpotlightAssetsChanged(items);
         }
@@ -315,7 +355,15 @@ export function useSceneClipboardDrop(
   }, [hideDropHint]);
 
   const onDragOver = useCallback((event: ReactDragEvent) => {
-    if (overSceneWindow(event)) return hideDropHint();
+    const hub = hasHubDrop(event.dataTransfer);
+    if (hub) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; }
+    if (overSceneWindow(event)) {
+      if (hub) event.dataTransfer.dropEffect = "none";
+      return hideDropHint();
+    }
+    const accepted = hasAssetDrag(event.dataTransfer) || dataTransferHasFiles(event.dataTransfer)
+      || (hasGenerationDrag(event.dataTransfer) && !!optionsRef.current.onDropGenerations);
+    if (accepted) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; }
     event.preventDefault();
     event.stopPropagation();
     if (isResultNativeDragActive()) { event.dataTransfer.dropEffect = "none"; hideDropHint(); return; }
@@ -323,15 +371,14 @@ export function useSceneClipboardDrop(
       event.dataTransfer.dropEffect = "none";
       return;
     }
-    if (hasAssetDrag(event.dataTransfer) || dataTransferHasFiles(event.dataTransfer)
-      || (hasGenerationDrag(event.dataTransfer) && !!optionsRef.current.onDropGenerations)) {
-      event.dataTransfer.dropEffect = "copy";
-    }
-    if (dataTransferHasFiles(event.dataTransfer) && !hasAssetDrag(event.dataTransfer)) showDropHint(event);
+    const hubGeneration = hub && event.dataTransfer.types.includes(DRAG_TYPES.hubOrigin)
+      && hasGenerationDrag(event.dataTransfer) && !!optionsRef.current.onDropGenerations;
+    if (hubGeneration || (dataTransferHasFiles(event.dataTransfer) && !hasAssetDrag(event.dataTransfer) && !hub)) showDropHint(event);
   }, [hideDropHint, showDropHint]);
 
   const onDrop = useCallback(
     (event: ReactDragEvent) => {
+      const trace = nativeDragTraceEnabled() && hasHubDrop(event.dataTransfer) ? beginNativeDropTrace(event.timeStamp) : undefined;
       hideDropHint();
       if (overSceneWindow(event)) return;
       event.preventDefault();
@@ -339,10 +386,56 @@ export function useSceneClipboardDrop(
       if (isResultNativeDragActive()) { event.dataTransfer.dropEffect = "none"; return; }
       const current = optionsRef.current;
       if (current.frozenRef.current) return;
-      if (!ownsScene(canvasSceneTarget(current.sceneIdRef.current))) { bringSceneForward(canvasSceneTarget(current.sceneIdRef.current)); flashMsg("이 씬의 창에서 넣어 주세요."); return; }
+      if (!ownsScene(canvasSceneTarget(current.sceneIdRef.current))) { bringSceneForward(canvasSceneTarget(current.sceneIdRef.current)); flashMsg("이 캔버스가 열린 창에서 넣어 주세요."); return; }
       if (current.isViewMode?.()) {
         current.onViewRefuse?.();
         return;
+      }
+      if (hasHubDrop(event.dataTransfer)) {
+        try {
+          const identity = readIdentity();
+          const legacyTypes = current.onDropGenerations ? [DRAG_TYPES.asset, DRAG_TYPES.generationList, DRAG_TYPES.generation] : [DRAG_TYPES.asset];
+          if (trace) traceNativeDropSegment(trace, "envelope_check_begin");
+          const { items, localFiles, skipped, fromHub } = readHubDrop(event.dataTransfer, identity, legacyTypes);
+          if (trace) traceNativeDropSegment(trace, "envelope_check_end", { count: items.length });
+          if (!fromHub) {
+            const point = current.toCanvas(event.clientX, event.clientY);
+            if (current.onDropHubItems && items.length) {
+              const placed: SceneHubDropItem[] = items.map(item => item.kind === "generation" ? item : {
+                kind: "reference", ref: item.kind === "asset"
+                  ? { ...assetItemToRef(item, current.importTarget), origin: "asset" }
+                  : { file_path: item.url, type: item.type, name: item.name, thumb: item.type === "image" ? item.url : "", origin: "asset" },
+              });
+              if (trace) traceNativeDropSegment(trace, "receiver_dispatch_begin", { count: placed.length });
+              watchDropCompletion(current.onDropHubItems(placed, point,
+                items.map((_, index) => ({ x: point.x + index * (current.cardWidth + 20), y: point.y })), skipped, trace), point, items.length);
+              if (trace) traceNativeDropSegment(trace, "receiver_dispatch_end");
+            } else if (items.length > 1 && items.every(item => item.kind === "generation")) {
+              // Keep D's original per-item centers, including repeated generations
+              // with different selected outputs, while committing one user operation.
+              dropGenerationCards(items.map(item => item.generation_id), point, items,
+                items.map((_, index) => ({ x: point.x + index * (current.cardWidth + 20), y: point.y })));
+            } else items.forEach((item, index) => {
+              const at = { x: point.x + index * (current.cardWidth + 20), y: point.y };
+              if (item.kind === "generation") dropGenerationCards([item.generation_id], at, [item]);
+              else {
+                const ref: SceneRef = item.kind === "asset"
+                  ? { ...assetItemToRef(item, current.importTarget), origin: "asset" }
+                  : { file_path: item.url, type: item.type, name: item.name, thumb: item.type === "image" ? item.url : "", origin: "asset" };
+                if (addReferenceCards([ref], at.x, at.y)) current.onLocalRefsAdded?.([ref.file_path]);
+              }
+            });
+            if (localFiles.length) void importExternalFiles(localFiles, point.x + items.length * (current.cardWidth + 20), point.y, current.sceneIdRef.current, current.document);
+            // The batch reports all skipped D items after its generation reads and command validation.
+            if (skipped && !(current.onDropHubItems && items.length)) flashMsg(t("{count}개는 이미지·영상·오디오가 아니라 넣지 않았어요.").replace("{count}", String(skipped)));
+            if (trace) traceNativeDropSegment(trace, "drop_handler_end");
+            return;
+          }
+          // Origin selects Hub's old gesture; D validation above still guards every drop.
+        } catch (error) {
+          if (trace) traceNativeDropSegment(trace, "drop_error");
+          flashMsg(error instanceof Error ? error.message : "Hub 항목을 넣지 못했습니다."); return;
+        }
       }
       if (hasAssetDrag(event.dataTransfer)) {
         const items = parseSpotlightAssetItems(readSpotlightAssetPayload(event.dataTransfer));
@@ -356,7 +449,7 @@ export function useSceneClipboardDrop(
       }
       if (hasGenerationDrag(event.dataTransfer) && current.onDropGenerations) {
         const ids = droppedGenerationIds(event.dataTransfer);
-        if (ids.length) current.onDropGenerations(ids, current.toCanvas(event.clientX, event.clientY));
+        if (ids.length) dropGenerationCards(ids, current.toCanvas(event.clientX, event.clientY));
         return;
       }
 
@@ -373,7 +466,7 @@ export function useSceneClipboardDrop(
         void importExternalFiles(mediaFiles, point.x, point.y);
       }
     },
-    [addReferenceCards, hideDropHint, importExternalFiles],
+    [addReferenceCards, hideDropHint, importExternalFiles, readIdentity, dropGenerationCards, watchDropCompletion],
   );
 
   const copySelectedNodes = useCallback(() => {

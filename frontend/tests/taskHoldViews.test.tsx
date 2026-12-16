@@ -57,15 +57,16 @@ it("puts an empty grid row and a calc row under the table, only when rows exist"
   expect(host.querySelectorAll("tfoot .work-gap-row td")).toHaveLength(12);
   const cells = [...host.querySelectorAll("tfoot .work-calc-row td")].map((td) => td.textContent);
   expect(cells).toHaveLength(12);
-  expect(cells[4]).toBe("합계2미공유1"); // 합계 위 · 미공유 아래 줄
+  expect(cells[4]).toBe("생성2미공유1"); // 생성 위 · 미공유 아래 줄
   expect(host.querySelectorAll("tfoot .work-calc-row td")[4].querySelectorAll(".work-calc")).toHaveLength(2);
   expect(cells[6]).toBe("보류1공유1"); // 상태는 한 줄에 하나
   expect(host.querySelectorAll("tfoot .work-calc-row td")[6].querySelectorAll(".work-calc")).toHaveLength(2);
   expect(cells[7]).toBe("합계1.62"); // 머리글이 크레딧 — cr 없이
   expect(cells[8]).toBe("합계1m30s");
   expect(cells[9]).toBe("범위9/17");
-  expect(cells[11]).toBe("개수1");
-  expect(cells.slice(1, 6)).toEqual(["고유0", "개수1", "개수1", "합계2미공유1", "인원1"]); // 프로젝트 이름 없는 시험 작업
+  expect(cells[11]).toBe("코멘트1");
+  // 합계 줄 이름은 센 대상으로(통일 시안 2026-12-16)
+  expect(cells.slice(1, 6)).toEqual(["프로젝트0", "에피소드1", "시퀀스1", "생성2미공유1", "인원1"]); // 프로젝트 이름 없는 시험 작업
   act(() => root.render(<TableView {...props} tasks={[]} />));
   expect(host.querySelector("tfoot")).toBeNull();
 });

@@ -1743,3 +1743,45 @@ def test_every_update_state_also_prints_a_clock_line(tmp_path: Path, with_state:
         assert json.loads(state.read_text(encoding="utf-8-sig"))["message"] == "Update failed: fixture"
     else:
         assert not state.exists()
+
+
+def test_bell_only_reads_local_version(tmp_path, monkeypatch):
+    root, _ = _release_root(tmp_path)
+    def forbidden(*args, **kwargs):
+        pytest.fail("expensive release check")
+    for name in ("fetch_latest", "_installation_health", "_installation_health_cached", "_base_status"):
+        monkeypatch.setattr(release_update, name, forbidden)
+    for name in ("_activity", "_admin_candidate_version"):
+        monkeypatch.setattr(release_update_router, name, forbidden)
+    monkeypatch.setattr(release_update_router, "get_bell_status", lambda: release_update.get_bell_status(root))
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "client": ("127.0.0.1", 5000)})
+    result = asyncio.run(release_update_router.release_update_status(request, refresh=True, view="bell"))
+    assert set(result) == {"current_version", "updated_at"}
+    assert result["current_version"] == "1.0.0"
+
+
+def test_bell_cache_expiry_changes_and_failures(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    root, _ = _release_root(tmp_path)
+    load = Mock(wraps=release_update._load_state)
+    monkeypatch.setattr(release_update, "_load_state", load)
+    now = 10
+    monkeypatch.setattr(release_update.time, "monotonic", lambda: now)
+    bell = lambda: release_update.get_bell_status(root)
+    bell()
+    now += 299
+    bell()
+    assert load.call_count == 1
+    now += 1
+    bell()
+    assert load.call_count == 2
+    (root / "VERSION.txt").write_text("2.0.0")
+    assert bell()["current_version"] == "2.0.0"
+    path = release_update.state_path(root)
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("broken")
+    bell()
+    bell()
+    assert load.call_count == 5
+    path.write_text('{"updated_at":"new"}')
+    assert bell()["updated_at"] == "new"

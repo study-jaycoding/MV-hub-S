@@ -1,4 +1,5 @@
 import { captureSubmissionScope, OperationContextChangedError } from "./app/operationContext";
+import type { SavedEditState } from "./shared/contracts/editState";
 import type { GenerationCreateBody, RegenerateBody, SubmissionCanvasLink } from "./shared/contracts/generation";
 import { createGeneration, regenerateGeneration, prepareCreateSubmission, prepareRegenerateSubmission } from "./features/generation/api";
 export type { GenerationCreateBody } from "./shared/contracts/generation";
@@ -10,11 +11,12 @@ import type {
   GenStats,
   Generation,
   History,
+  EditHistory,
   HistoryGraph,
   ModelInfo,
   WorkspaceContext,
 } from "./types";
-import { authApi } from "./lib/authApi";
+import { authApi, authContextRevision } from "./lib/authApi";
 import { assetsApi } from "./lib/assetsApi";
 import { chunked } from "./lib/batching";
 import {
@@ -27,6 +29,7 @@ import {
   isRouteMissing,
 } from "./lib/http";
 import { t } from "./lib/i18n";
+import { timedLibraryRequest } from "./lib/libraryRequestTimeout";
 import type { ReviewAction } from "./lib/generationReview";
 import { projectApi } from "./lib/projectApi";
 import { sharedApi } from "./lib/sharedApi";
@@ -321,21 +324,102 @@ function historyFetch(path: string, init?: RequestInit): Promise<History> {
 }
 
 // 코멘트 스레드 캐시(genId → 코멘트들) — 호버 prefetch + stale-while-revalidate.
-// 패널이 열릴 때 캐시를 즉시 그리고, 동시에 서버 재요청으로 최신화한다.
+// 패널을 열면 캐시를 즉시 그린다. 방금 끝난 호버만 한 번 재사용하고 나머지는 다시 읽는다.
 // ★상한 LRU — 긴 세션에서 카드 수천 개 호버 시 무한 적재 방지. Map 삽입순서로 오래된 것부터 제거.
 const GEN_COMMENTS_CACHE_MAX = 500;
-const genCommentsCache = new Map<string, import("./types").GenComment[]>();
+const COMMENT_HOVER_TTL_MS = 1000;
+type Comments = import("./types").GenComment[];
+type CachedComments = { comments: Comments; current: () => boolean; hoverAt?: number };
+const genCommentsCache = new Map<string, CachedComments>();
+const latestCommentRead = new Map<string, { current: () => boolean; promise: Promise<Comments>; hover: boolean }>();
 function genCommentsCacheKey(genId: string): string {
-  return `${getAccountNamespace()}\u0000${genId}`;
+  return JSON.stringify([getAccountNamespace(), getConnectionKey(), authContextRevision(), genId]);
 }
-function putGenComments(genId: string, comments: import("./types").GenComment[]) {
-  const key = genCommentsCacheKey(genId);
+function putGenComments(key: string, entry: CachedComments) {
   genCommentsCache.delete(key); // 최신 접근을 맨 뒤로(recency)
-  genCommentsCache.set(key, comments);
+  genCommentsCache.set(key, entry);
   if (genCommentsCache.size > GEN_COMMENTS_CACHE_MAX) {
     const oldest = genCommentsCache.keys().next().value;
     if (oldest !== undefined) genCommentsCache.delete(oldest);
   }
+}
+
+function readGenComments(genId: string, mode: "hover" | "open" | "refresh"): Promise<Comments> {
+  const key = genCommentsCacheKey(genId);
+  const current = captureShareRead();
+  const cached = genCommentsCache.get(key);
+  if (cached?.current === current && cached.hoverAt !== undefined) {
+    const age = Date.now() - cached.hoverAt;
+    delete cached.hoverAt;
+    if (mode === "open" && age >= 0 && age < COMMENT_HOVER_TTL_MS) return Promise.resolve(cached.comments);
+  }
+  const pending = latestCommentRead.get(key);
+  if (mode !== "refresh" && pending?.current === current) {
+    if (mode === "open") pending.hover = false;
+    return pending.promise;
+  }
+  const promise = jsonFetch<Comments>(`/api/generations/${pathPart(genId)}/comments`).then(comments => {
+    if (!current() || latestCommentRead.get(key) !== read || key !== genCommentsCacheKey(genId)) {
+      throw new OperationContextChangedError();
+    }
+    putGenComments(key, { comments, current, hoverAt: read.hover ? Date.now() : undefined });
+    return comments;
+  }).finally(() => {
+    if (latestCommentRead.get(key) === read) latestCommentRead.delete(key);
+  });
+  const read = { current, promise, hover: mode === "hover" };
+  latestCommentRead.set(key, read);
+  return promise;
+}
+
+export class MergeTimingUnsupportedError extends Error {
+  constructor() {
+    super(t("편집한 길이로 저장하려면 MV Hub를 업데이트해 주세요"));
+    this.name = "MergeTimingUnsupportedError";
+  }
+}
+
+// 공유 요청과 각 호출자의 대기 시간을 분리한다. 본문 읽기가 취소 신호에 반응하지 않아도 대기를 끝낸다.
+function waitForStats<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+// 벨과 목록 메타가 같은 창에서 조회를 공유한다. 변경 전에 시작한 응답은 새 요청을 대신할 수 없다.
+let statsRevision = 0;
+let statsRead: { current: () => boolean; revision: number; promise: Promise<GenStats>; completed?: number } | undefined;
+async function generationStats(signal?: AbortSignal): Promise<GenStats> {
+  signal?.throwIfAborted();
+  const current = captureShareRead();
+  const existing = statsRead;
+  if (existing?.current === current) {
+    const age = existing.completed === undefined ? 0 : Date.now() - existing.completed;
+    if (existing.revision === statsRevision && age >= 0 && age < 10_000) return waitForStats(existing.promise, signal);
+    if (existing.completed === undefined) {
+      // 동시 변경 여러 건도 선행 요청이 끝난 뒤 첫 호출만 새 HTTP를 시작한다.
+      await waitForStats(existing.promise.catch(() => {}), signal);
+      if (!current()) throw new OperationContextChangedError();
+      return generationStats(signal);
+    }
+  }
+  const revision = statsRevision;
+  const promise: Promise<GenStats> = timedLibraryRequest(timeout =>
+    waitForStats(jsonFetch<GenStats>("/api/generations-stats", { signal: timeout }), timeout),
+  ).then(stats => {
+    if (!current() || revision !== statsRevision) throw new OperationContextChangedError();
+    if (statsRead?.promise === promise) statsRead.completed = Date.now();
+    return stats;
+  }).catch(error => {
+    if (statsRead?.promise === promise) statsRead = undefined;
+    throw error;
+  });
+  statsRead = { current, revision, promise };
+  return waitForStats(promise, signal);
 }
 
 export const api = {
@@ -399,7 +483,8 @@ export const api = {
   },
 
   // 패널 파생값(내 실패 수·미확인 코멘트) — 클라이언트 전량 집계 대체.
-  generationStats: (signal?: AbortSignal) => jsonFetch<GenStats>("/api/generations-stats", { signal }),
+  generationStats,
+  invalidateGenerationStats: () => { statsRevision++; },
 
   notificationComments: (limit = 50) =>
     jsonFetch<import("./types").NotificationComment[]>(
@@ -450,6 +535,14 @@ export const api = {
   // 캔버스 카드용 일괄 조회 — 생성물 상태와 직접 레퍼런스 부모를 한 요청으로 받는다.
   getGenerationsBatch,
 
+  editState: (id: string) =>
+    jsonFetch<{ parent_gen_id: string; state: SavedEditState }>(`/api/generations/${pathPart(id)}/edit-state`, { cache: "no-store" }),
+
+  editHistory: async (id: string): Promise<EditHistory> => {
+    const isCurrent = captureShareRead();
+    const history = await jsonFetch<EditHistory>(`/api/generations/${pathPart(id)}/edit-history`);
+    return { ...history, versions: history.versions.map(g => normalizeGeneration(g, isCurrent)) };
+  },
   // 한 결과물의 가계(재료⬆/파생⬇/사용처/형제) — 레시피 씬('어떻게 만들었나' 노드) 구성용
   history: (id: string) => historyFetch(`/api/generations/${pathPart(id)}/history`),
 
@@ -508,16 +601,25 @@ export const api = {
     }),
 
   // View 타임라인 '합쳐진 영상' 다운로드 — 서버가 클립들을 ffmpeg 로 하나의 mp4 로 병합해 반환.
-  mergeVideos: async (srcs: string[], name: string): Promise<Blob> => {
+  //  timing = 재생 창에서 길이를 건드렸을 때만(클립 길이·Time·반복) — 없으면 원래 길이로 붙인다.
+  mergeVideos: async (
+    srcs: string[],
+    name: string,
+    timing?: { durs: (number | null)[]; total?: number; loop: boolean },
+  ): Promise<Blob> => {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     const t = getAuthToken();
     if (t) headers["Authorization"] = `Bearer ${t}`;
     const res = await fetch("/api/merge", {
       method: "POST",
       headers,
-      body: jsonBody({ srcs, name }),
+      body: jsonBody({ srcs, name, ...timing }),
     });
     if (!res.ok) await throwHttpError(res, "/api/merge");
+    if (timing && res.headers.get("X-MVHub-Merge-Timing") !== "1") {
+      void res.body?.cancel().catch(() => {});
+      throw new MergeTimingUnsupportedError();
+    }
     return res.blob();
   },
 
@@ -810,22 +912,17 @@ export const api = {
     }),
 
   // 생성본 코멘트 스레드(공유, 에셋과 별개) — 글·답글. 팀 공유 대상.
-  // 코멘트 스레드 — 캐시에 채우며 반환(호버 prefetch + stale-while-revalidate 용)
-  genComments: (genId: string) =>
-    jsonFetch<import("./types").GenComment[]>(
-      `/api/generations/${pathPart(genId)}/comments`,
-    ).then((c) => {
-      putGenComments(genId, c);
-      return c;
-    }),
+  genComments: (genId: string, mode: "open" | "refresh" = "open") => readGenComments(genId, mode),
   // 캐시된 코멘트(없으면 undefined) — 패널이 먼저 그려놓고 뒤에서 갱신해 체감 딜레이 제거
-  genCommentsCached: (genId: string): import("./types").GenComment[] | undefined =>
-    genCommentsCache.get(genCommentsCacheKey(genId)),
+  genCommentsCached: (genId: string): Comments | undefined => {
+    const cached = genCommentsCache.get(genCommentsCacheKey(genId));
+    return cached?.current() ? cached.comments : undefined;
+  },
   // 호버 시 미리 불러와 캐시를 채운다(에러 무시) — 클릭 전에 준비되게.
   // 이미 캐시에 있으면 재요청 안 함(호버 연타 방지) — 최신화는 패널이 열릴 때 한다.
   prefetchGenComments: (genId: string): void => {
-    if (genCommentsCache.has(genCommentsCacheKey(genId))) return;
-    void api.genComments(genId).catch(() => {});
+    if (api.genCommentsCached(genId)) return;
+    void readGenComments(genId, "hover").catch(() => {});
   },
   addGenComment: (
     genId: string,
@@ -875,15 +972,21 @@ export const api = {
     }),
   // 여러 카드의 코멘트 배지(수·미확인)만 배치로 가볍게 조회. 목록 전체 reload 없이 배지만
   // 주기 갱신할 때 쓴다(팀 코멘트 실시간 반영). 프록시 중이면 서버 스레드 기준으로 위임된다.
-  commentCounts: async (genIds: string[]) => {
+  commentCounts: async (genIds: string[], signal?: AbortSignal) => {
+    const current = captureShareRead();
+    const check = () => {
+      if (!current() || signal?.aborted) throw new OperationContextChangedError();
+    };
     // 서버 배치 상한(500)을 한 번이라도 넘기면 요청 전체가 422 로 거절돼 배지 폴이 영영 멈춘다
     // (폴 쪽 catch 가 삼킴) → 상한 이하 조각으로 나눠 물어보고 응답을 다시 합친다.
     const out: Record<string, { comment_count: number; has_unread: boolean }> = {};
     for (const chunk of chunked(genIds)) {
+      check();
       const page = await jsonFetch<Record<string, { comment_count: number; has_unread: boolean }>>(
         `/api/generations/comment-counts`,
-        { method: "POST", body: jsonBody({ gen_ids: chunk }) },
+        { method: "POST", body: jsonBody({ gen_ids: chunk }), signal },
       );
+      check();
       Object.assign(out, page);
     }
     return out;

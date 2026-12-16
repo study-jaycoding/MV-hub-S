@@ -3,6 +3,8 @@ export interface AtlasRequest {
   key: string;
   w: number;
   h: number;
+  scale?: number; // 스포트라이트처럼 카드 자체가 커진 비율
+  minScreenScale?: number;
   sources: string[];
   draw: (g: CanvasRenderingContext2D, imageOf: (src: string) => CanvasImageSource | null) => void;
 }
@@ -32,9 +34,12 @@ export interface AtlasRegion {
 }
 
 export interface CardAtlas {
-  sync(reqs: AtlasRequest[], visibleIds: ReadonlySet<string>, screenScale: number, generation: number): void;
-  tick(): { baked: number; uploadedPx: number; pending: number };
+  /** Only a settled, unchanged camera/tier can replace existing request ids without a full sync. */
+  patch(reqs: AtlasRequest[], removed: ReadonlySet<string>, visibleIds: ReadonlySet<string>, screenScale: number, generation: number, pixelRatio?: number): boolean;
+  sync(reqs: AtlasRequest[], visibleIds: ReadonlySet<string>, screenScale: number, generation: number, pixelRatio?: number): void;
+  tick(): { baked: number; uploadedPx: number; pending: number; waitingForDecode?: boolean };
   lookup(id: string): AtlasRegion | null;
+  isReady(request: Pick<AtlasRequest, "id" | "key" | "w" | "h" | "scale" | "minScreenScale">): boolean;
   textureBytes(): number;
   cpuBytes(): number;
   cpuPeak(): number;
@@ -51,6 +56,11 @@ type Job = {
   images: Map<string, ImageBitmap | null>; sources: string[]; next: number; loading: number;
 };
 
+/** 굽는 해상도 단계 — 화면 배율(배율 × 기기 배율) 0.5 이상은 그 값 그대로(기존 판 상한 2.5, G0은 예산으로 제한), 아래는 1/4·1/2.
+ *  확대는 배율 그대로 구워야 텍스처 1점이 화면 1점에 맞는다(12-10 실측 — 옛 {1/4,1/2,1,2} 는 125%·240% 에서 흐렸다).
+ *  하나의 판 축소는 tierOf에서 실측으로 맞춘 굽기 배율 하한 1을 먼저 적용한다. */
+export const atlasTier = (scale: number, physical = false) => scale >= 0.5 ? (physical ? scale : Math.min(scale, 2.5)) : scale <= 0.3125 ? 0.25 : 0.5;
+
 const MiB = 1024 * 1024;
 const defaults: AtlasBudgets = {
   textureBytes: 128 * MiB, cpuBytes: 64 * MiB, bakeMs: 4,
@@ -63,9 +73,12 @@ export function createCardAtlas(deps: {
   makeCanvas: (w: number, h: number) => HTMLCanvasElement | OffscreenCanvas;
   // 디코더는 원본 비트맵을 먼저 만들지 않고 두 상한 안으로 디코드해야 예약량이 실제 할당을 보장한다.
   //  "undrawable" = 원본 크기를 디코드 없이 알 수 없어 그리지 못하는 그림 — 지금 작업(취소·세대 검사를 통과)일 때만 onUndrawable 로 알린다.
+  onDecodeReady?: () => void;
   decode: (src: string, resizeWidth: number, resizeHeight: number) => Promise<ImageBitmap | null | "undrawable">;
   onUndrawable?: (requestId: string) => void;
   budgets?: Partial<AtlasBudgets>;
+  physicalScale?: boolean;
+  maxTextureSize?: number;
 }): CardAtlas {
   const budget = { ...defaults, ...deps.budgets };
   for (const name of Object.keys(defaults) as Array<keyof AtlasBudgets>) {
@@ -80,8 +93,12 @@ export function createCardAtlas(deps: {
   const prepared = new Map<string, Job>();
   const prefetchBlocked = new Set<string>();
   let requests: AtlasRequest[] = [];
-  let visible: ReadonlySet<string> = new Set();
+  let requestsById = new Map<string, AtlasRequest>();
+  let visible = new Set<string>();
+  let sparseRequests: AtlasRequest[] | null = null;
+  let requestIndices = new Map<string, number>();
   let scale = 1;
+  let dpr = 1;
   let generation = 0;
   let pageId = 0;
   let disposed = false;
@@ -98,8 +115,17 @@ export function createCardAtlas(deps: {
 
   const textureBytes = () => [...pages.values()].reduce((n, p) => n + p.width * p.height * 4, 0);
   const pixels = (r: AtlasRequest, tier: number) => ({ w: Math.max(1, Math.ceil(r.w * tier)), h: Math.max(1, Math.ceil(r.h * tier)) });
-  const tierOf = (r: AtlasRequest) => !visible.has(r.id) || (evicted.has(r.id) && !entries.has(r.id))
-    ? 0.25 : [0.25, 0.5, 1, 2].find((t) => scale <= t * 1.25) ?? 2;
+  const tierOf = (r: Pick<AtlasRequest, "id" | "w" | "h" | "scale" | "minScreenScale">) => {
+    const screen = Math.max(scale, (r.minScreenScale ?? 0) * dpr) * (r.scale ?? 1);
+    // 50% 실측의 DOM과 맞춘 하한은 기기 배율이 아니라 1이다. 25% 미만의 낮은 단계는 유지한다.
+    const raster = deps.physicalScale && screen >= dpr * .25 ? Math.max(screen, 1) : screen;
+    const requested = !visible.has(r.id) || (evicted.has(r.id) && !entries.has(r.id))
+      ? 0.25 : atlasTier(raster, deps.physicalScale);
+    if (!deps.physicalScale) return requested;
+    // 한 장 교체 때 옛 그림도 살아 있다. 두 페이지가 예산에 들어가는 변 길이까지만 굽는다.
+    const side = Math.min(deps.maxTextureSize ?? 4096, 2 ** Math.floor(Math.log2(Math.sqrt(budget.textureBytes / 8))));
+    return Math.min(requested, side / r.w, side / r.h);
+  };
   const matches = (r: AtlasRequest, tier: number, e?: Entry) => e && e.key === r.key && e.w === r.w && e.h === r.h && e.tier === tier;
 
   function release(slot: Slot) {
@@ -154,6 +180,7 @@ export function createCardAtlas(deps: {
       return take(p, w, h);
     };
     let slot = tryAllocate();
+    if (slot) return slot; // 빈 칸을 찾았으면 전체 요청의 퇴거 후보를 정렬할 필요가 없다.
     const victims = [...entries].filter(([id]) => !visible.has(id))
       .sort((a, b) => b[1].tier - a[1].tier || b[1].slot.w * b[1].slot.h - a[1].slot.w * a[1].slot.h);
     for (const [id, e] of victims) {
@@ -217,6 +244,8 @@ export function createCardAtlas(deps: {
         decodeCount--;
         decodeReservedBytes -= reserve;
         j.loading--;
+        // 취소된 작업도 자리를 돌려주면 다음 카드의 디코드를 시작할 수 있다.
+        if (!disposed && !settled) deps.onDecodeReady?.();
         const bytes = img ? img.width * img.height * 4 : 0;
         recordCpuPeak(bytes);
         if (disposed || j.cancelled || j.generation !== generation) { img?.close(); return; }
@@ -264,29 +293,50 @@ export function createCardAtlas(deps: {
     entries.clear();
     evicted.clear();
     prefetchBlocked.clear();
-    requests = [];
+    requests = []; sparseRequests = null; requestIndices.clear();
+    requestsById.clear();
     failure = null;
     generation = nextGeneration;
     settled = false;
   }
 
   const atlas: CardAtlas = {
-    sync(reqs, visibleIds, screenScale, nextGeneration) {
+    patch(reqs, removed, visibleIds, screenScale, nextGeneration, pixelRatio = 1) {
+      if (disposed || !settled || generation !== nextGeneration || scale !== screenScale || dpr !== pixelRatio) return false;
+      const ids = new Set<string>();
+      for (const r of reqs) {
+        if (ids.has(r.id) || !Number.isFinite(r.w) || !Number.isFinite(r.h) || r.w <= 0 || r.h <= 0
+          || (r.scale !== undefined && (!Number.isFinite(r.scale) || r.scale <= 0))) throw new RangeError("Invalid atlas request");
+        ids.add(r.id);
+      }
+      if (reqs.some(r => !requestsById.has(r.id)) || [...removed].some(id => requestsById.has(id) && !ids.has(id))) return false;
+      for (const r of reqs) {
+        requests[requestIndices.get(r.id)!] = r; requestsById.set(r.id, r);
+        if (visibleIds.has(r.id)) visible.add(r.id); else visible.delete(r.id);
+        prefetchBlocked.delete(r.id);
+      }
+      sparseRequests = reqs; settled = false;
+      return true;
+    },
+    sync(reqs, visibleIds, screenScale, nextGeneration, pixelRatio = 1) {
       if (disposed) return;
       if (generation !== nextGeneration) reset(nextGeneration);
       if (!Number.isFinite(screenScale) || screenScale <= 0) throw new RangeError("Invalid atlas scale");
       const ids = new Set<string>();
       for (const r of reqs) {
-        if (ids.has(r.id) || !Number.isFinite(r.w) || !Number.isFinite(r.h) || r.w <= 0 || r.h <= 0) throw new RangeError("Invalid atlas request");
+        if (ids.has(r.id) || !Number.isFinite(r.w) || !Number.isFinite(r.h) || r.w <= 0 || r.h <= 0
+          || (r.scale !== undefined && (!Number.isFinite(r.scale) || r.scale <= 0))) throw new RangeError("Invalid atlas request");
         ids.add(r.id);
       }
-      requests = reqs.slice();
+      requests = reqs.slice(); sparseRequests = null;
+      requestIndices = new Map(requests.map((r, i) => [r.id, i]));
       visible = new Set(visibleIds);
       scale = screenScale;
+      dpr = pixelRatio;
       settled = false;
-      const byId = new Map(requests.map((r) => [r.id, r]));
+      requestsById = new Map(requests.map((r) => [r.id, r]));
       for (const j of prepared.values()) {
-        const r = byId.get(j.req.id);
+        const r = requestsById.get(j.req.id);
         if (!r || r.key !== j.req.key || r.w !== j.req.w || r.h !== j.req.h || tierOf(r) !== j.tier) cancelJob(j);
       }
       prefetchBlocked.clear();
@@ -302,7 +352,7 @@ export function createCardAtlas(deps: {
       if (settled && !job) return { baked: 0, uploadedPx: 0, pending: 0 };
       const start = deps.now();
       let baked = 0, uploadedPx = 0;
-      const waiting = requests.filter((r) => !matches(r, tierOf(r), entries.get(r.id)) && (visible.has(r.id) || !evicted.has(r.id)))
+      const waiting = (sparseRequests ?? requests).filter((r) => !matches(r, tierOf(r), entries.get(r.id)) && (visible.has(r.id) || !evicted.has(r.id)))
         .sort((a, b) => Number(visible.has(b.id)) - Number(visible.has(a.id)));
       const bakedIds = new Set<string>();
       prepare(waiting);
@@ -363,7 +413,8 @@ export function createCardAtlas(deps: {
         const s = j.slot, { width, height } = s.page;
         entries.set(j.req.id, {
           key: j.req.key, w: j.req.w, h: j.req.h, tier: j.tier, slot: s,
-          region: { page: s.page.id, tier: j.tier, u0: (s.x + 0.5) / width, v0: (s.y + 0.5) / height, u1: (s.x + s.w - 0.5) / width, v1: (s.y + s.h - 0.5) / height },
+          // 들여쓰지 않고 그린 크기 그대로 — 반 텍셀 들여쓰면 w 점을 w−1 점에 펴 그려 흐리다. 옆 칸 번짐은 셰이더가 영역 안쪽으로 자른다
+          region: { page: s.page.id, tier: j.tier, u0: s.x / width, v0: s.y / height, u1: (s.x + j.req.w * j.tier) / width, v1: (s.y + j.req.h * j.tier) / height },
         });
         if (old) release(old.slot);
         evicted.delete(j.req.id);
@@ -376,9 +427,17 @@ export function createCardAtlas(deps: {
       }
       const pending = waiting.length;
       if (!pending) settled = true;
-      return { baked, uploadedPx, pending };
+      const waitingForDecode = pending > 0 && decodeCount > 0 && !failure &&
+        ![...prepared.values()].some(j => !j.loading && j.next === j.sources.length);
+      return waitingForDecode ? { baked, uploadedPx, pending, waitingForDecode } : { baked, uploadedPx, pending };
     },
     lookup: (id) => entries.get(id)?.region ?? null,
+    isReady: (r) => {
+      const current = requestsById.get(r.id);
+      return !!current && current.key === r.key && current.w === r.w && current.h === r.h
+        && (current.scale ?? 1) === (r.scale ?? 1) && (current.minScreenScale ?? 0) === (r.minScreenScale ?? 0)
+        && !!matches(current, tierOf(current), entries.get(r.id));
+    },
     textureBytes,
     cpuBytes: () => bitmapBytes + canvasBytes,
     cpuPeak: () => cpuPeakBytes,

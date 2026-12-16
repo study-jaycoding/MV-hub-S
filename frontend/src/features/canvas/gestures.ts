@@ -1,9 +1,12 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { rewindSceneMove } from "../../lib/sceneInteractions";
 import { immovableSceneCardIds } from "../../lib/sceneGroupSelection";
+import { collapsedMemberIds } from "../../lib/sceneDerive";
 import type { SceneCard, SceneEdge, SceneGroup } from "../../lib/scenes";
 import type { SceneSnap } from "../../lib/sceneUndoStore";
 import type { useSceneHistory } from "../../lib/useSceneHistory";
+
+import type { MovePreview } from "./movePreview";
 
 type Point = { x: number; y: number };
 export type CanvasGestureRect = Point & { w: number; h: number };
@@ -13,7 +16,9 @@ export interface CanvasMoveHandle {
   preview(geometry: {
     positions?: Readonly<Record<string, Point>>;
     rects?: Readonly<Record<string, CanvasGestureRect>>;
+    ejected?: ReadonlySet<string>;
   }): boolean;
+  materialize?(): void;
   finish(drop?: { startFrames?: readonly CanvasGroupFrame[]; ejected?: ReadonlySet<string> }): void;
   cancel(): void;
   rebase(): void;
@@ -31,8 +36,8 @@ export interface CanvasGroupResizeHandle {
   rebase(observedFrame?: CanvasGestureRect): void;
 }
 export interface CanvasGestures {
-  beginCardMove(cardIds: readonly string[], wholeGroupIds: readonly string[]): CanvasMoveHandle;
-  beginGroupMove(cardIds: readonly string[], groupIds: readonly string[]): CanvasMoveHandle;
+  beginCardMove(cardIds: readonly string[], wholeGroupIds: readonly string[], preview?: MovePreview): CanvasMoveHandle;
+  beginGroupMove(cardIds: readonly string[], groupIds: readonly string[], preview?: MovePreview): CanvasMoveHandle;
   beginCardResize(cardId: string): CanvasCardResizeHandle;
   beginGroupResize(groupId: string, observedFrame: CanvasGestureRect): CanvasGroupResizeHandle;
 }
@@ -97,7 +102,7 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
     history.persist(cardsRef.current, edgesRef.current, groupsRef.current, discard ? { discard: true } : undefined);
   };
 
-  const beginMove = (cardIds: readonly string[], groupIds: readonly string[], reassign: boolean): CanvasMoveHandle => {
+  const beginMove = (cardIds: readonly string[], groupIds: readonly string[], reassign: boolean, preview?: MovePreview): CanvasMoveHandle => {
     const locked = immovableSceneCardIds(cardsRef.current, groupsRef.current);
     cardIds = cardIds.filter(id => !locked.has(id));
     groupIds = groupIds.filter(id => !groupsRef.current.find(group => group.id === id)?.locked);
@@ -117,7 +122,16 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
     let positions = { ...origins };
     let rects = Object.fromEntries(originalRects);
     let touched = false;
-    const apply = (nextPositions: Readonly<Record<string, Point>>, nextRects: Readonly<Record<string, CanvasGestureRect>>) => {
+    const previewToken = {};
+    let publishedCards: SceneCard[] | null = null, publishedGroups: SceneGroup[] | null = null;
+    const publish = (ejected?: ReadonlySet<string>) => {
+      const locked = immovableSceneCardIds(cardsRef.current, groupsRef.current);
+      const visible = Object.fromEntries(cardsRef.current.filter(card => origins[card.id] && !locked.has(card.id)).map(card => [card.id, positions[card.id]]));
+      const frames = Object.fromEntries(groupsRef.current.filter(group => originalRects.has(group.id) && !group.locked).map(group => [group.id, rects[group.id]]));
+      preview?.update(previewToken, visible, frames, ejected);
+      publishedCards = cardsRef.current; publishedGroups = groupsRef.current;
+    };
+    const apply = (nextPositions: Readonly<Record<string, Point>>, nextRects: Readonly<Record<string, CanvasGestureRect>>, write = true) => {
       let changedCards = false, changedGroups = false;
       const locked = immovableSceneCardIds(cardsRef.current, groupsRef.current);
       const cards = cardsRef.current.map((card) => {
@@ -132,18 +146,23 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
         changedGroups = true;
         return { ...group, rect };
       });
-      if (changedCards) writeCards(cards);
-      if (changedGroups) writeGroups(groups);
-      return changedCards || changedGroups;
+      const result = { cards: changedCards ? cards : cardsRef.current, groups: changedGroups ? groups : groupsRef.current, changed: changedCards || changedGroups };
+      if (write) {
+        if (changedCards) writeCards(result.cards);
+        if (changedGroups) writeGroups(result.groups);
+      }
+      return result;
     };
-    const reassignGroups = (frames: readonly CanvasGroupFrame[], ejected: ReadonlySet<string>) => {
-      const liveFrames = frames.filter((frame) => !wholeGroups.has(frame.id) && groupsRef.current.some((group) => group.id === frame.id && !group.locked));
-      if (!liveFrames.length) return;
-      const next = groupsRef.current.map((group) => ({ ...group, cardIds: [...group.cardIds] }));
-      const locked = immovableSceneCardIds(cardsRef.current, groupsRef.current);
+    const reassignGroups = (frames: readonly CanvasGroupFrame[], ejected: ReadonlySet<string>, cards = cardsRef.current, groups = groupsRef.current) => {
+      // 접힌 그룹은 놓기로 받지 않는다 — 막대만 보이는데 펼친 틀 안에 놓았다고 편입되면 카드가 숨어 사라진 것처럼 보였다(12-11 Jay)
+      const liveFrames = frames.filter((frame) => !wholeGroups.has(frame.id) && groups.some((group) => group.id === frame.id && !group.locked && !group.collapsed));
+      if (!liveFrames.length) return groups;
+      const folded = collapsedMemberIds(groups);
+      const next = groups.map((group) => ({ ...group, cardIds: [...group.cardIds] }));
+      const locked = immovableSceneCardIds(cards, groups);
       let changed = false;
-      for (const card of cardsRef.current) {
-        if (locked.has(card.id) || !origins[card.id] || wholeMembers.has(card.id)) continue;
+      for (const card of cards) {
+        if (locked.has(card.id) || !origins[card.id] || wholeMembers.has(card.id) || folded.has(card.id)) continue;
         const size = options.cardSize(card);
         const cx = card.x + size.w / 2, cy = card.y + size.h / 2;
         let hitId: string | null = null;
@@ -158,29 +177,51 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
         if (hitId) next.find((group) => group.id === hitId)!.cardIds.push(card.id);
         changed = true;
       }
-      if (changed) writeGroups(next.filter((group) => group.cardIds.length > 0));
+      return changed ? next.filter((group) => group.cardIds.length > 0) : groups;
     };
     const handle: CanvasMoveHandle = {
       preview(geometry) {
         if (!held.current()) return false;
+        let geometryChanged = false;
         for (const [id, point] of Object.entries(geometry.positions ?? {})) {
-          if (origins[id] && finitePoint(point)) positions[id] = { x: point.x, y: point.y };
+          if (origins[id] && finitePoint(point)) {
+            if (preview) geometryChanged ||= positions[id].x !== point.x || positions[id].y !== point.y;
+            positions[id] = { x: point.x, y: point.y };
+          }
         }
         for (const [id, rect] of Object.entries(geometry.rects ?? {})) {
           const original = originalRects.get(id);
-          if (original && finitePoint(rect)) rects[id] = { ...original, x: rect.x, y: rect.y };
+          if (original && finitePoint(rect)) {
+            if (preview) geometryChanged ||= rects[id].x !== rect.x || rects[id].y !== rect.y;
+            rects[id] = { ...original, x: rect.x, y: rect.y };
+          }
         }
-        const changed = apply(positions, rects);
+        const changed = preview ? geometryChanged : apply(positions, rects).changed;
+        if (preview) publish(geometry.ejected);
         touched = touched || changed || Object.keys(origins).some((id) => positions[id].x !== origins[id].x || positions[id].y !== origins[id].y)
           || [...originalRects].some(([id, rect]) => !sameRect(rect, rects[id]));
         return changed;
       },
+      materialize() { if (held.current() && preview && touched) apply(positions, rects); },
       finish(drop = {}) {
         if (!held.current()) return;
+        let reusePreview = preview?.getSnapshot()?.token === previewToken
+          && cardsRef.current === publishedCards && groupsRef.current === publishedGroups;
         if (touched) {
-          if (reassign) reassignGroups(drop.startFrames ?? [], drop.ejected ?? new Set());
-          persist(false, true);
+          if (preview) {
+            const next = apply(positions, rects, false);
+            const groups = reassign ? reassignGroups(drop.startFrames ?? [], drop.ejected ?? new Set(), next.cards, next.groups) : next.groups;
+            const cards = options.withGenerationRefs(next.cards, edgesRef.current);
+            reusePreview = reusePreview && cards.length === next.cards.length
+              && cards.every((card, i) => card === next.cards[i]) && groups === publishedGroups;
+            writeCards(cards); writeGroups(groups);
+            persist();
+          } else {
+            if (reassign) writeGroups(reassignGroups(drop.startFrames ?? [], drop.ejected ?? new Set()));
+            persist(false, true);
+          }
         }
+        if (preview) { if (touched && !reusePreview) publish(); preview.close(previewToken, cardsRef.current, groupsRef.current); }
         held.end();
       },
       cancel() {
@@ -189,20 +230,23 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
           apply(origins, Object.fromEntries(originalRects));
           persist(true);
         }
+        if (preview) { positions = { ...origins }; rects = Object.fromEntries(originalRects); if (touched) publish(); preview.close(previewToken, cardsRef.current, groupsRef.current); }
         held.end();
       },
       rebase() {
         if (!held.current()) return;
-        touched = apply(positions, rects) || touched;
+        if (preview) { touched = apply(positions, rects, false).changed || touched; publish(); }
+        else touched = apply(positions, rects).changed || touched;
       },
     };
     held.start((snapshot) => rewindSceneMove(snapshot, origins, originalRects), handle.finish);
+    preview?.begin(previewToken);
     return handle;
   };
 
   return {
-    beginCardMove: (cardIds, wholeGroupIds) => beginMove(cardIds, wholeGroupIds, true),
-    beginGroupMove: (cardIds, groupIds) => beginMove(cardIds, groupIds, false),
+    beginCardMove: (cardIds, wholeGroupIds, preview) => beginMove(cardIds, wholeGroupIds, true, preview),
+    beginGroupMove: (cardIds, groupIds, preview) => beginMove(cardIds, groupIds, false, preview),
     beginCardResize(cardId) {
       if (!options.current() || immovableSceneCardIds(cardsRef.current, groupsRef.current).has(cardId) || !cardsRef.current.some((item) => item.id === cardId)) return inactive;
       if (!ready()) return inactive;
@@ -282,11 +326,13 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
           if (groupsRef.current.some((item) => item.id === groupId && !item.locked)) {
             const liveIds = new Set(cardsRef.current.map((card) => card.id));
             const locked = immovableSceneCardIds(cardsRef.current, groupsRef.current);
+            // 다른 접힌 그룹의 숨은 멤버는 틀에 들어와도 가져오지 않는다 — 보이지 않는 카드가 옮겨 오고 접힌 그룹이 비어 지워졌다
+            const folded = collapsedMemberIds(groupsRef.current, groupId);
             const contained = new Set((drop.containedIds ?? cardsRef.current.filter((card) => {
               const size = options.cardSize(card);
               const cx = card.x + size.w / 2, cy = card.y + size.h / 2;
               return cx >= last.x && cx <= last.x + last.w && cy >= last.y && cy <= last.y + last.h;
-            }).map((card) => card.id)).filter((id) => liveIds.has(id) && !locked.has(id)));
+            }).map((card) => card.id)).filter((id) => liveIds.has(id) && !locked.has(id) && !folded.has(id)));
             const previous = groupsRef.current;
             const groups = previous.map((item) => {
               if (item.id === groupId) return { ...item, rect: last, cardIds: [...new Set([...item.cardIds.filter((id) => liveIds.has(id)), ...contained])] };

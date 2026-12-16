@@ -210,13 +210,11 @@ export function GenCommentPanel({
   // (조회했다면 seq 를 올려 새 카드 응답을 이기고 새 제목 아래 옛 코멘트를 붙인다).
   const genIdRef = useRef(genId);
   genIdRef.current = genId;
-  const refresh = useCallback(() => {
+  const refresh = useCallback((mode: "open" | "refresh" = "refresh") => {
     if (genIdRef.current !== genId) return Promise.resolve();
     const my = ++seqRef.current;
-    const cached = api.genCommentsCached(genId);
-    if (cached) setComments(cached);
     return api
-      .genComments(genId)
+      .genComments(genId, mode)
       .then((c) => {
         if (my === seqRef.current) setComments(c);
       })
@@ -225,19 +223,19 @@ export function GenCommentPanel({
       .catch(() => {});
   }, [genId]);
 
+  const previous = useRef<{ genId: string; syncTick: number }>();
   useLayoutEffect(() => {
-    // 카드가 바뀌면 앞 카드의 코멘트를 바로 걷는다(캐시가 있으면 refresh 가 그것을 넣는다) — 전엔 응답이 올 때까지 새 제목 아래 앞 카드의
+    const last = previous.current;
+    previous.current = { genId, syncTick };
+    const opening = last?.genId !== genId;
+    // 카드가 바뀌면 앞 카드의 코멘트를 바로 걷는다 — 전엔 응답이 올 때까지 새 제목 아래 앞 카드의
     //  코멘트가 보였고, 거기에 단 답글은 새 카드에 앞 카드의 부모 id 로 나갔다. 그리기 전에 걷는다 — 그린 뒤로 밀리면 그 한 박자가 남는다(조작 규칙 46).
-    setComments([]);
-    refresh();
+    if (opening) setComments(api.genCommentsCached(genId) ?? []);
+    // 이미 누적된 동기화 횟수는 새 알림이 아니다. 카드 전환과 새 알림이 겹치면 한 번만 새로 읽는다.
+    if (last && syncTick && syncTick !== last.syncTick) refresh();
+    else if (opening) refresh("open");
     // 패널을 열어도 자동 전체 읽음 처리하지 않는다. 새 코멘트는 클릭 확인 때 seen 처리한다.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [genId]);
-
-  useEffect(() => {
-    if (syncTick) refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [syncTick]);
+  }, [genId, syncTick, refresh]);
 
   const confirmSeen = (c: GenComment) => {
     if (!c.unread) return;
@@ -285,7 +283,7 @@ export function GenCommentPanel({
 
   const delComment = (id: string) => {
     if (!window.confirm("이 코멘트를 삭제할까요?")) return;
-    api.deleteGenComment(id).then(refresh).then(onChanged).catch((e) => alert(String(e)));
+    api.deleteGenComment(id).then(() => refresh()).then(onChanged).catch((e) => alert(String(e)));
   };
 
   return (

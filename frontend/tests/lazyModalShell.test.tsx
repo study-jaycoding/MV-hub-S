@@ -91,6 +91,7 @@ const key = (name: string, target: EventTarget = document.activeElement ?? docum
 /** 코드를 보내고 본문이 그려질 때까지 기다린다. */
 async function arrive(name: keyof typeof gates, bodySelector: string) {
   open[name]();
+  if (name === "compare") open.video(); // 버전 비교는 미디어 비교 틀을 그대로 쓴다(Jay 12-11 B안) — 그 코드도 함께 와야 그려진다
   for (let i = 0; i < 4000 && !q(bodySelector); i++) await m.act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
   for (let i = 0; i < 5; i++) await m.act(async () => { await Promise.resolve(); });
   expect(q(bodySelector)).not.toBeNull();
@@ -258,7 +259,8 @@ it("미디어 비교 창: 코드가 오기 전 Esc 로 닫히고, 온 뒤에는 
   const wheelPress = new MouseEvent("mousedown", { button: 1, bubbles: true, cancelable: true });
   m.act(() => { win.querySelector<HTMLElement>(".cmp-body img")!.dispatchEvent(wheelPress); });
   expect(wheelPress.defaultPrevented).toBe(true);
-  m.act(() => win.querySelector<HTMLElement>(".fit-toggle")!.focus());
+  const opener = win.querySelector<HTMLElement>('.mcmp-head [aria-label="전체화면"]')!; // 머리 줄 [나란히] 왼쪽 보기 단추(Jay 12-11)
+  m.act(() => opener.focus());
   m.act(() => win.querySelector<HTMLElement>(".cmp-body img")!.click()); // 그림을 눌러 크게 본다(라이트박스)
   expect(q(".cmp-srcbox")).not.toBeNull();
   // 라이트박스는 비교 창의 바깥 형제다 — 떠 있는 동안은 그것이 맨 위 영역이라 Tab 이 아래 비교 창으로 돌아가지 않는다
@@ -268,7 +270,7 @@ it("미디어 비교 창: 코드가 오기 전 Esc 로 닫히고, 온 뒤에는 
   expect(active()).toBe(q(".cmp-srcbox-x"));
   key("Escape");
   expect(q(".cmp-srcbox")).toBeNull();
-  expect(active()).toBe(win.querySelector(".fit-toggle")); // 닫으면 비교 창의 연 자리로
+  expect(active()).toBe(opener); // 닫으면 비교 창의 연 자리로
   expect(closed.video).toHaveBeenCalledTimes(1);
   key("Escape");
   expect(closed.video).toHaveBeenCalledTimes(2);

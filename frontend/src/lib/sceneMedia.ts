@@ -6,6 +6,14 @@ import type { Generation } from "../types";
 import { ownEntry } from "./ownEntry";
 import { managedAssetUrl } from "../shared/contracts/assets";
 
+/** One card can point at a particular output without changing other cards for the same generation. */
+export function generationForCard(card: Pick<SceneCard, "genId" | "selected_output"> | undefined, generation: Generation | null | undefined): Generation | undefined {
+  if (!generation) return undefined;
+  if (card?.selected_output?.generation_id !== generation.id) return generation;
+  const chosen = generation.assets.find(asset => asset.file_path === card.selected_output?.file_path || asset.source_url === card.selected_output?.file_path);
+  return chosen ? { ...generation, assets: [chosen, ...generation.assets.filter(asset => asset !== chosen)] } : { ...generation, assets: [] };
+}
+
 // 레퍼런스 카드 썸네일 src — 프롬프트 계열(트레이·칩·토큰)과 동일한 공통 헬퍼(displayRefThumb)로 통일.
 // asset 소스면 file_path 로 재생성해 전역 버전 표의 최신 버전을 붙인다(원본이 바뀌면 새 썸네일).
 // 영상은 file_path(포스터), 오디오는 undefined(placeholder). 그 외(원격 URL 등)만 저장 thumb 폴백.
@@ -54,9 +62,9 @@ export function inputCountParts(kinds: ReadonlyArray<InputCountKind | null | und
 }
 
 // 생성 카드(·출력 저장한 Comfy) 한 장의 종류 = 대표 결과의 첫 자산 type(ListCard 줄과 같은 결과 id). 결과가 아직 없으면 null.
-export function generationInputKind(card: Pick<SceneCard, "genId" | "genIds"> | undefined, genData: Record<string, Generation>): InputCountKind | null {
+export function generationInputKind(card: Pick<SceneCard, "genId" | "genIds" | "selected_output"> | undefined, genData: Record<string, Generation>): InputCountKind | null {
   const gid = card ? card.genId || card.genIds?.find(Boolean) : undefined;
-  const a = ownEntry(genData, gid)?.assets?.[0];
+  const a = generationForCard(card, ownEntry(genData, gid))?.assets?.[0];
   if (!a) return null;
   return a.type === "video" ? "video" : a.type === "audio" ? "audio" : "image";
 }
@@ -66,4 +74,16 @@ export function mediaFileName(nameOrUrl: string, type: "image" | "video" | "audi
   const m = /\.([a-z0-9]{2,4})(?:\?|#|$)/i.exec(nameOrUrl);
   const ext = m ? m[1].toLowerCase() : type === "audio" ? "wav" : type === "video" ? "mp4" : "png";
   return `${type}${idx}.${ext}`;
+}
+
+export type ListReferenceTarget = { generation_id: string; file_path?: string };
+
+export function listReferenceTargets(items: readonly SceneCard[]): ListReferenceTarget[] {
+  return items.flatMap(card => {
+    const generation_id = card.genId || card.genIds?.find(Boolean);
+    if (!generation_id) return [];
+    return [card.selected_output?.generation_id === generation_id
+      ? { generation_id, file_path: card.selected_output.file_path }
+      : { generation_id }];
+  });
 }

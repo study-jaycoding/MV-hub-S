@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { jsonFetch } from "./http";
+import { flashMsg } from "./flash";
+import { t } from "./i18n";
 import type { SceneModelCfg } from "./scenes";
 import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
@@ -82,6 +84,19 @@ function offThisScreen(rect: WindowRect): boolean {
 function askScreens(): Promise<unknown> | null {
   const get = (window as Window & { getScreenDetails?: () => Promise<unknown> }).getScreenDetails;
   return get ? get.call(window) : null;
+}
+
+/** 트레이 MV Assets 로 바로 연 어셋 창 — 본창이 연 어셋 창의 이름을 받아 같은 자리 기억을 쓰고 그 자리로 옮긴다(12-16). */
+export function adoptAssetsWindowName(): void {
+  window.name = WINDOW_OPTIONS.assets.name;
+  const rect = savedRect(EMBED_MODES.assets);
+  if (!rect) return;
+  try {
+    window.moveTo(rect.left, rect.top);
+    window.resizeTo(rect.width, rect.height);
+  } catch {
+    /* 막혔다 — 뜬 자리 그대로 */
+  }
 }
 
 /** 별도 창 부팅 — 닫힐 때 자리·크기를 적어 둔다. 메인 창(이름이 별도 창 이름이 아님)은 아무것도 안 한다. */
@@ -167,23 +182,53 @@ export function openEmbedWindow(mode: EmbedMode, onElsewhere?: () => void): void
     } catch {
       /* same-origin defensive guard */
     }
+    if (mode === EMBED_MODES.assets) raiseWindows([existing], [], true); // 작게 내려 둔 창도 펼친다(12-16)
     return;
   }
   const url = `/?embed=${mode}&v=${Date.now()}`;
   const opts = WINDOW_OPTIONS[mode];
   if (window.name === opts.name) return; // 이 창이 그 창이다 — 같은 이름으로 열면 제 창을 다시 읽는다
+  // 로컬 트레이 창은 허브가 먼저 올린다. 원격·차단 후 재시도는 누른 순간에 이름으로 찾아야 팝업 차단을 피할 수 있다.
+  if (mode === EMBED_MODES.assets && assetsElsewhere && !retryAssetsOpen && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
+    if (raisingAssets) return;
+    raisingAssets = true;
+    void raiseAssetsWindow().then(handled => {
+      const current = openWindows[mode];
+      if (!handled && (!current || current.closed)) openBrowserWindow(mode, url);
+    }).finally(() => { raisingAssets = false; });
+    return;
+  }
+  openBrowserWindow(mode, url, onElsewhere);
+}
+
+function openBrowserWindow(mode: EmbedMode, url: string, onElsewhere?: () => void): void {
+  const opts = WINDOW_OPTIONS[mode];
   // 떠 있는 캔버스 창의 참조를 잃었다(이 창을 새로 고침) — 주소를 주면 그 창을 다시 읽으니 빈 주소로 그 창만 잡는다
   const reacquire = mode === EMBED_MODES.canvas && canvasWindowLive();
   if (mode === EMBED_MODES.canvas && !reacquire) beginCanvasHandoff(); // 열기 전에 — 새 창은 이 창의 sessionStorage 를 복사해 같은 인계 번호를 본다
-  // window.open 이 이미 url 로 내비게이션한다 — location.href 재대입은 같은 페이지를 두 번
-  // 로드시켜(번들 재평가 + 부팅 API 세트 2회) 창 열기를 늦추던 원인이라 제거.
+  // window.open 에 주소를 준 창은 location.href 로 다시 불러오지 않는다(번들 재평가 + 부팅 API 세트 2회).
   const rect = savedRect(mode);
   // 옆 모니터 자리면 먼저 묻는다(열기가 누른 흔적을 써 버리기 전에) — 끌려온 채 열렸다가 허락되면 그 자리로 옮긴다. 다음부터는 바로 그 자리에 뜬다.
   const ask = !reacquire && rect && offThisScreen(rect) ? askScreens() : null;
-  const w = window.open(reacquire ? "" : url, opts.name, windowFeatures(mode, rect));
+  // 어셋 창은 열림 신호가 아직 도착하지 않았을 수도 있다. 기존 창은 새로 읽지 않고 빈 창에만 주소를 준다.
+  const assets = mode === EMBED_MODES.assets;
+  const w = window.open(reacquire || assets ? "" : url, opts.name, windowFeatures(mode, rect));
+  const newAssets = assets && w && !w.closed && isBlankWindow(w);
   if (ask && rect) void ask.then(() => {
-    if (w && !w.closed) w.moveTo(rect.left, rect.top);
+    if (w && !w.closed && (!assets || newAssets)) w.moveTo(rect.left, rect.top);
   }).catch(() => {}); // 막았거나 못 옮기면 끌려온 자리 그대로
+  if (assets) {
+    if (!w || w.closed) {
+      retryAssetsOpen = true;
+      flashMsg(t("어셋 창을 열지 못했습니다. 팝업을 허용하고 다시 눌러 주세요."));
+      return;
+    }
+    retryAssetsOpen = false;
+    if (newAssets) {
+      setAssetsElsewhere(false);
+      w.location.href = url;
+    }
+  }
   if (reacquire && w && isBlankWindow(w)) void settleBlankCanvasWindow(w, url, onElsewhere);
   else trackEmbedWindow(mode, w);
 }
@@ -202,7 +247,14 @@ function noteBlur(): void {
   lastBlurAt = Date.now();
 }
 
-function raiseWindows(windows: Array<Window | null | undefined>, knownTitles: string[] = []): void {
+// restore = 단추로 부름 — 작게 내려 둔 창도 펼친다(앱으로 돌아올 때의 올리기는 내려 둔 창을 그대로 둔다)
+function requestRaise(titles: string[], restore: boolean) {
+  return jsonFetch<{ raised: number }>("/api/app-windows/raise", {
+    method: "POST", body: JSON.stringify({ main: document.title, titles, ...(restore ? { restore } : {}) }),
+  });
+}
+
+function raiseWindows(windows: Array<Window | null | undefined>, knownTitles: string[] = [], restore = false): void {
   const titles = [...new Set([...knownTitles, ...windows.flatMap((w) => {
     try {
       return w && !w.closed && w.document.title ? [w.document.title] : [];
@@ -212,8 +264,7 @@ function raiseWindows(windows: Array<Window | null | undefined>, knownTitles: st
   })])].filter(title => title.length <= 200);
   if (!titles.length) return;
   for (let start = 0; start < titles.length; start += 8) {
-    void jsonFetch("/api/app-windows/raise", { method: "POST", body: JSON.stringify({ main: document.title, titles: titles.slice(start, start + 8) }) })
-      .catch(() => {});
+    void requestRaise(titles.slice(start, start + 8), restore).catch(() => {});
   }
 }
 
@@ -224,14 +275,16 @@ function raisePopups(): void {
 }
 
 /** 떠 있는 캔버스 창을 앞으로 — 이 창에서 못 하는 일을 그 창에서 하도록 안내할 때. 창 참조가 없으면(이 창을 새로 고친 뒤) 안내만 남는다. */
-export function bringCanvasForward(): void {
+export function bringCanvasForward(): boolean {
   const w = openWindows[EMBED_MODES.canvas];
+  if (!w || w.closed) return false;
   try {
-    w?.focus();
+    w.focus();
   } catch {
     /* same-origin defensive guard */
   }
   raiseWindows([w]);
+  return true;
 }
 
 function followAppFocus(w: Window): void {
@@ -255,7 +308,7 @@ let openWatch: ReturnType<typeof setInterval> | null = null;
 
 function isEmbedWindowOpen(mode: EmbedMode): boolean {
   const w = openWindows[mode];
-  return !!w && !w.closed;
+  return (!!w && !w.closed) || (mode === EMBED_MODES.assets && assetsElsewhere);
 }
 
 function refreshOpen(): void {
@@ -281,6 +334,7 @@ function refreshOpen(): void {
 
 function subscribeOpen(listener: () => void): () => void {
   openListeners.add(listener);
+  watchAssetsElsewhere();
   refreshOpen();
   return () => {
     openListeners.delete(listener);
@@ -301,6 +355,116 @@ export function closeEmbedWindow(mode: EmbedMode): void {
 
 export function useEmbedWindowOpen(mode: EmbedMode): boolean {
   return useSyncExternalStore(subscribeOpen, () => !!lastOpen[mode]); // 확인해 둔 값 — 그리는 도중 .closed 가 바뀌어도 한 번의 그리기 안에서는 같다
+}
+
+// 어셋 창이 스스로 알린다(트레이 MV Assets, Jay 2026-12-16 — docs/status/어셋창_트레이입구_2026-12-16.md). 트레이로 먼저 띄운 어셋 창은
+//  이 창이 연 창이 아니라 참조가 없다. 떠 있는 동안 잠금을 쥐고(창이 어떻게 끝나든 브라우저가 푼다) 켜질 때·물으면 "open", 닫을 때 "closed".
+//  본창은 이것으로 [어셋] 단추를 켜고, 누르면 새로 열지 않고 그 창을 올린다.
+export const ASSETS_WINDOW_TITLE = "Millionvolt Hub — Assets (구성)";
+const ASSETS_CHANNEL = "mvhub-assets-window";
+let assetsElsewhere = false;
+let assetsWatch: BroadcastChannel | null = null;
+
+export function announceAssetsWindow(): void {
+  const announce = () => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(ASSETS_CHANNEL);
+    channel.onmessage = (event) => {
+      if (event.data === "ping") channel.postMessage("open");
+    };
+    channel.postMessage("open");
+    window.addEventListener("pagehide", () => channel.postMessage("closed"));
+  };
+  const locks = canvasLocks();
+  if (!locks) return announce();
+  // 쥔 뒤에만 알린다 — 먼저 알리면 본창이 이 잠금을 먼저 얻어 살아 있는 이 창을 닫혔다고 본다
+  void locks.request(ASSETS_CHANNEL, () => {
+    announce();
+    return new Promise<void>(() => {});
+  }).catch(announce);
+}
+
+function setAssetsElsewhere(next: boolean): void {
+  if (next === assetsElsewhere) return;
+  assetsElsewhere = next;
+  refreshOpen();
+}
+
+function watchAssetsElsewhere(): void {
+  if (assetsWatch || typeof BroadcastChannel === "undefined" || window.name === WINDOW_OPTIONS.assets.name) return;
+  assetsWatch = new BroadcastChannel(ASSETS_CHANNEL);
+  assetsWatch.onmessage = (event) => {
+    if (event.data === "open" || event.data === "closed") setAssetsElsewhere(event.data === "open");
+    if (event.data === "open") waitAssetsWindowEnd();
+  };
+  assetsWatch.postMessage("ping");
+}
+
+// 닫힘 알림이 안 닿아도(창을 강제로 끝냄 등, 12-16 실측: 탭 닫기에서 'closed' 가 안 왔다) 어셋 창이 쥔 잠금을 기다리다 얻으면 끝난 것이다 — 얻자마자 놓는다
+let assetsEndWait = false;
+function waitAssetsWindowEnd(): void {
+  const locks = canvasLocks();
+  if (!locks || assetsEndWait) return;
+  assetsEndWait = true;
+  void locks.request(ASSETS_CHANNEL, () => {
+    assetsEndWait = false;
+    setAssetsElsewhere(false);
+  }).catch(() => {
+    assetsEndWait = false;
+  });
+}
+
+let raisingAssets = false;
+let retryAssetsOpen = false;
+
+// 잠금이 없거나 조회하지 못하면 예전 열림 알림 대신 지금 보낸 ping의 답을 기다린다.
+async function assetsWindowAlive(): Promise<boolean> {
+  const locks = canvasLocks();
+  if (locks) {
+    try {
+      const state = await beforeDeadline(locks.query(), Date.now() + 500);
+      if (state) return !!state.held?.some(lock => lock.name === ASSETS_CHANNEL);
+    } catch { /* 채널로 확인 */ }
+  }
+  const channel = assetsWatch;
+  if (!channel) return false;
+  let receive: (event: MessageEvent) => void;
+  const reply = new Promise<boolean>(resolve => {
+    receive = event => {
+      if (event.data === "open" || event.data === "closed") resolve(event.data === "open");
+    };
+    channel.addEventListener("message", receive);
+    channel.postMessage("ping");
+  });
+  try {
+    return await beforeDeadline(reply, Date.now() + 500);
+  } finally {
+    channel.removeEventListener("message", receive!);
+  }
+}
+
+async function raiseAssetsWindow(): Promise<boolean> {
+  try {
+    if (!await assetsWindowAlive()) {
+      setAssetsElsewhere(false);
+      return false;
+    }
+    const result = await beforeDeadline(requestRaise([ASSETS_WINDOW_TITLE], true), Date.now() + 1500);
+    // 살아 있는 트레이 창은 브라우저가 이름으로 찾지 못해 중복으로 열릴 수 있다.
+    if (!result || result.raised === 0) flashMsg(t("어셋 창이 이미 열려 있습니다. 작업 표시줄에서 확인해 주세요."));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 본창이 떠 있나 — 본창은 평생 장면 쓰기 잠금을 쥔다. 못 읽으면 떠 있다고 본다(어셋 창의 공간 고르기를 숨겨 지금 동작 그대로). */
+export async function mainWindowPresent(): Promise<boolean> {
+  try {
+    return (await canvasLocks()?.query())?.held?.some((lock) => lock.name === WRITER_LOCK) ?? true;
+  } catch {
+    return true;
+  }
 }
 
 // 캔버스 창이 떠 있는가(Jay 2026-10-30, docs/status/캔버스_떠있는창_2026-10-30.md) — 떠 있는 동안 메인 창의 캔버스 자리는 알림만 보이고

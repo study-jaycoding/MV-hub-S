@@ -128,6 +128,10 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
     setIdx(target.index ?? 0);
   }, [target]);
   const cur = items && items[idx] ? items[idx] : target;
+  // 결과 목록은 창의 위치를 물려받고, 여러 노드를 넘기는 목록은 현재 항목의 위치를 쓴다.
+  const sceneId = cur.sceneId || target.sceneId;
+  const cardId = cur.cardId || target.cardId;
+  const canvas = sceneId && cardId && !sceneId.startsWith("@") && !target.viewOnlyCard ? { sceneId, cardId } : {};
 
   // '마지막으로 본' 표시 기록 — 미리보기에 그 항목이 실제로 표시된 순간에만.
   // ★target 이 막 바뀐 첫 패스에서는 위의 리셋 effect 가 아직 안 돌아 idx 가 옛 값이다.
@@ -555,7 +559,7 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
                 onClick={() => {
                   window.dispatchEvent(
                     new CustomEvent(APP_EVENTS.partialEdit, {
-                      detail: { genId: cur.genId, mode: isVideo ? "video" : "image" },
+                      detail: { genId: cur.genId, mode: isVideo ? "video" : "image", ...canvas },
                     }),
                   );
                   onClose();
@@ -571,9 +575,6 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
                 title={isVideo ? "영상을 더 높은 해상도로 — 결과는 새 카드" : "이미지를 더 큰 크기로 — 결과는 새 카드"}
                 onClick={() => {
                   // 캔버스에서 연 크게 보기면 그 카드도 싣는다 — 결과가 그 카드의 '생성 결과'에 쌓인다(Jay 11-20). 캔버스 밖 칸('' · @team)은 없음
-                  const sceneId = cur.sceneId || target.sceneId || "";
-                  const cardId = cur.cardId || target.cardId || "";
-                  const canvas = sceneId && cardId && !sceneId.startsWith("@") ? { sceneId, cardId } : {};
                   window.dispatchEvent(
                     new CustomEvent(APP_EVENTS.upscale, { detail: { genId: cur.genId, mode: isVideo ? "video" : "image", ...canvas } }),
                   );
@@ -687,7 +688,7 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
                     onEditDone={() => setCardTagging(false)}
                     // C = 작은 코멘트 창을 크게 보기 위 겹에(크게 보기는 둔다) — 그 창의 [편집] = 그림 창(Jay 11-09)
                     onOpenComments={(g) => cardActions.onOpenComments(g)}
-                    onInfo={cardActions.onInfo} // 크게 보기는 둔 채 정보 창을 위에(11-09 Jay)
+                    onInfo={(info) => cardActions.onInfo(info.kind === "generation" ? { ...info, ...canvas } : info)} // 크게 보기는 둔 채 정보 창을 위에(11-09 Jay)
                     menuScope="preview" // 뒤 격자의 같은 생성물 카드와 S 선택 창을 가른다(11-09 Jay: 워크스페이스·공유 탭 S 무반응)
                     onOpenFolder={cardActions.onOpenFolder && ((g) => leave(() => cardActions.onOpenFolder!(g)))}
                     onShowHistory={onOpenInBoard && ((g) => onOpenInBoard(g.id))} // 머리줄 [History] 와 같은 길

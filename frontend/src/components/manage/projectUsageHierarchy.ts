@@ -25,6 +25,25 @@ function emptyEpisode(episodeName: string): ProjectEpisodeUsage {
   };
 }
 
+// 공유·최종 값은 옛 서버에 없다 — 들어온 값이 없으면 '없음'(undefined)을 유지해 화면이 0 대신 '—' 를 보이게 한다.
+function plus(total: number | undefined, value: number | undefined): number | undefined {
+  return value === undefined ? total : (total || 0) + value;
+}
+
+// SQL SUM과 같이 아는 길이만 더한다. 둘 다 모르면 0을 만들지 않는다.
+export function plusDuration(total?: number | null, value?: number | null) {
+  if (total === undefined) return value;
+  if (value == null) return total;
+  return (total ?? 0) + value;
+}
+
+// 결과물 종류 = 빈 값을 뺀 MAX — 서버 fact_usage SQL·폴더 합치기와 같은 규칙(개/장 단위가 단계마다 같게)
+function maxType(a?: string | null, b?: string | null): string | null | undefined {
+  if (!a) return b || a;
+  if (!b) return a;
+  return a > b ? a : b;
+}
+
 function mergeMembers(
   target: ProjectCreatorUsage[],
   source: ProjectCreatorUsage[],
@@ -42,6 +61,7 @@ function mergeMembers(
     current.count += row.count || 0;
     current.credits += row.credits || 0;
     current.final_count += row.final_count || 0;
+    current.shared_count = plus(current.shared_count, row.shared_count);
     merged.set(row.uid, current);
   }
   return [...merged.values()].sort(
@@ -62,7 +82,13 @@ function mergeModels(target: ProjectModelUsage[], source: ProjectModelUsage[]): 
     current.count += row.count || 0;
     current.credits += row.credits || 0;
     current.final_count += row.final_count || 0;
+    current.duration_seconds = plusDuration(current.duration_seconds, row.duration_seconds);
+    current.shared_duration_seconds = plusDuration(current.shared_duration_seconds, row.shared_duration_seconds);
     current.elapsed_seconds = (current.elapsed_seconds || 0) + (row.elapsed_seconds || 0);
+    current.shared_count = plus(current.shared_count, row.shared_count);
+    current.shared_credits = plus(current.shared_credits, row.shared_credits);
+    current.final_credits = plus(current.final_credits, row.final_credits);
+    current.output_type = maxType(current.output_type, row.output_type);
     merged.set(row.model, current);
   }
   return [...merged.values()].sort(
@@ -74,6 +100,11 @@ function mergeFolderIntoEpisode(episode: ProjectEpisodeUsage, folder: ProjectFol
   episode.count += folder.count || 0;
   episode.final_count += folder.final_count || 0;
   episode.credits += folder.credits || 0;
+  episode.shared_count = plus(episode.shared_count, folder.shared_count);
+  episode.shared_credits = plus(episode.shared_credits, folder.shared_credits);
+  episode.final_credits = plus(episode.final_credits, folder.final_credits);
+  episode.duration_seconds = plusDuration(episode.duration_seconds, folder.duration_seconds);
+  episode.shared_duration_seconds = plusDuration(episode.shared_duration_seconds, folder.shared_duration_seconds);
   episode.elapsed_seconds += folder.elapsed_seconds || 0;
   episode.models = mergeModels(episode.models, folder.models || []);
   episode.members = mergeMembers(episode.members, folder.members || []);

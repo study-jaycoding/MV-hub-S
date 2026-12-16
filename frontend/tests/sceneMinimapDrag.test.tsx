@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // 미니맵 끌기의 끝 — 놓으면(mouseup) 그 자리로 확정하고, mouseup 을 놓치면(단추를 뗀 채 온 움직임·창을 떠남) 정리만 한다.
-import { act, createRef, StrictMode, useRef, type MutableRefObject } from "react";
+import { act, createRef, Profiler, StrictMode, useRef, type MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SceneMinimap } from "../src/components/scene/SceneMinimap";
@@ -31,6 +31,68 @@ const mouse = (type: string, target: EventTarget, init: MouseEventInit) =>
   act(() => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...init })); });
 const runFrames = () => act(() => { const pending = frames.splice(0); pending.forEach((callback) => callback(0)); });
 const commits = () => onNavigate.mock.calls.filter((call) => call[2] === true).length;
+
+it.each(["same", "position", "size", "kind", "stroke", "group", "bounds", "order"])("U21d: minimap closing %s avoids only an identical second render", change => {
+  const ref = <T,>(current: T) => ({ current }) as MutableRefObject<T>;
+  const boxes = [{ id: "a", x: 200, y: 0, w: 100, h: 100, kind: "text" as const },
+    { id: "b", x: 500, y: 0, w: 100, h: 100, kind: "text" as const }];
+  const bounds = { minX: 0, minY: 0, maxX: 2000, maxY: 1000 };
+  let snapshot: { boxes: typeof boxes; bounds: typeof bounds; groups: [] } | null = { boxes, bounds, groups: [] };
+  let listener = () => {};
+  const movePreview = { getSnapshot: () => snapshot, subscribe(fn: () => void) { listener = fn; return () => {}; } };
+  const drawn = vi.fn();
+  const finalBoxes = boxes.map(box => ({ ...box, ...(box.id === "a" ? {
+    ...(change === "position" ? { x: 400 } : {}), ...(change === "size" ? { w: 200 } : {}),
+    ...(change === "kind" ? { kind: "memo" as const } : {}), ...(change === "stroke" ? { stroke: { path: "M0 0L10 10", color: "red" } } : {}),
+  } : {}) }));
+  if (change === "order") finalBoxes.reverse();
+  act(() => root.render(<Profiler id="map" onRender={drawn}><SceneMinimap boxes={finalBoxes}
+    groups={change === "group" ? [{ id: "g", x: 0, y: 0, w: 800, h: 200 }] : []}
+    bounds={change === "bounds" ? { ...bounds, maxX: 3000 } : { ...bounds }} selected={new Set()}
+    scrollRef={ref<HTMLDivElement>(null!)} panRef={ref({ x: 0, y: 0 })} zoomRef={ref(1)}
+    updateRef={ref<(() => void) | null>(null)} onNavigate={onNavigate} movePreview={movePreview} /></Profiler>));
+  runFrames(); drawn.mockClear();
+  act(() => { snapshot = null; listener(); }); runFrames();
+  expect(drawn).toHaveBeenCalledTimes(change === "same" ? 0 : 1);
+});
+
+it("U18 2차: 이동 알림을 프레임당 한 번 합치고 정지 상자 JSX를 재사용하며 종료는 즉시 맞춘다", () => {
+  const ref = <T,>(current: T) => ({ current }) as MutableRefObject<T>;
+  const kind = vi.fn(() => "text" as const);
+  const still = { id: "still", x: 500, y: 0, w: 100, h: 100, get kind() { return kind(); } };
+  const start = { id: "moving", x: 0, y: 0, w: 100, h: 100, kind: "text" as const };
+  const bounds = { minX: 0, minY: 0, maxX: 2000, maxY: 1000 };
+  let snapshot: { boxes: typeof start[]; bounds: typeof bounds } | null = null;
+  let listener = () => {};
+  const movePreview = { getSnapshot: () => snapshot, subscribe(fn: () => void) { listener = fn; return () => { listener = () => {}; }; } };
+  const props = { boxes: [start, still], bounds, selected: new Set<string>(), scrollRef: ref<HTMLDivElement>(null!),
+    panRef: ref({ x: 0, y: 0 }), zoomRef: ref(1), updateRef: ref<(() => void) | null>(null), onNavigate, movePreview };
+  act(() => root.render(<SceneMinimap {...props} />)); runFrames(); kind.mockClear();
+  const before = host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left;
+  for (let n = 1; n <= 10; n++) act(() => { snapshot = { boxes: [{ ...start, x: n * 10 }, still], bounds }; listener(); });
+  expect(frames).toHaveLength(1);
+  expect(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left).toBe(before);
+  runFrames();
+  expect(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left).not.toBe(before);
+  expect(kind).not.toHaveBeenCalled();
+  act(() => { snapshot = { boxes: [{ ...start, x: 999 }, still], bounds }; listener(); });
+  act(() => { snapshot = null; listener(); });
+  expect(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left).toBe(before);
+  runFrames(); expect(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left).toBe(before);
+});
+
+it("U18 4차: preview 없는 미니맵 배치 변경은 WeakMap을 만들지 않는다", () => {
+  const created = vi.fn(), NativeWeakMap = WeakMap;
+  vi.stubGlobal("WeakMap", class extends NativeWeakMap { constructor() { super(); created(); } });
+  const ref = <T,>(current: T) => ({ current }) as MutableRefObject<T>;
+  const props = { selected: new Set<string>(), scrollRef: ref<HTMLDivElement>(null!), panRef: ref({ x: 0, y: 0 }), zoomRef: ref(1),
+    updateRef: ref<(() => void) | null>(null), onNavigate };
+  for (const x of [0, 200]) act(() => root.render(<SceneMinimap {...props}
+    boxes={[{ id: "a", kind: "text", x, y: 0, w: 100, h: 100 }]}
+    bounds={{ minX: 0, minY: 0, maxX: 1000 + x, maxY: 1000 }} />));
+  expect(host.querySelectorAll(".scene-minimap-card")).toHaveLength(1);
+  expect(created).not.toHaveBeenCalled();
+});
 
 it("놓으면 그 자리로 한 번 확정한다", () => {
   mouse("mousedown", map(), { clientX: 10, clientY: 10 });

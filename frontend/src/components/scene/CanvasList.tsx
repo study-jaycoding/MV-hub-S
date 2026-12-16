@@ -58,6 +58,13 @@ const Preview = memo(function Preview({ scene }: { scene: Scene }) {
   let preview = previews.get(scene);
   if (preview === undefined) { preview = buildSceneNodePreview(scene.cards, scene.edges); previews.set(scene, preview); }
   return <span className="canvas-list-minimap" aria-hidden="true">{preview && <SceneNodePreview preview={preview} />}</span>;
+}, ({ scene: a }, { scene: b }) => {
+  // buildSceneNodePreview는 앞 200장의 배치/종류와 선 양 끝만 읽는다. 이름·내용·개수 표시는 부모가 갱신한다.
+  const aa = a.cards.slice(0, 200), bb = b.cards.slice(0, 200);
+  return aa.length === bb.length && aa.every((c, i) => {
+    const next = bb[i];
+    return c === next || c.id === next.id && c.kind === next.kind && c.x === next.x && c.y === next.y && c.w === next.w && c.h === next.h;
+  }) && (a.edges === b.edges || a.edges.length === b.edges.length && a.edges.every((e, i) => e.from === b.edges[i].from && e.to === b.edges[i].to));
 });
 
 function NameInput({ scene, created, onSave, onOpen, onDone, canEdit }: {

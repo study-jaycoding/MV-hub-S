@@ -10,10 +10,15 @@ import type { SpotlightAssetDragItem } from "../../lib/spotlightAssetRefs";
 import { t } from "../../lib/i18n";
 import { getAccountNamespace } from "../../lib/accountScope";
 import { APP_EVENTS } from "../../lib/appEvents";
+import type { NativeGenerationDragOptions } from "../../lib/assetsApi";
+import { runLocalNativeDrag } from "../../lib/mvhubDrop";
 
 let nativeDragPending = false;
 // 서버 NativeDragIn.paths 상한과 같게 — 끌기 한 번이라 나눠 보낼 수 없다(넘으면 서버가 422 원문을 돌려줬다).
 const NATIVE_DRAG_MAX_FILES = 100;
+// The server location lease lasts 15s. Recreate an idle handle before that deadline.
+const NATIVE_DRAG_HANDLE_MAX_AGE_MS = 10_000;
+const NATIVE_DRAG_KEEP_ALIVE_MS = 5_000;
 
 export function nativeDragBrowserSupported(): boolean {
   return ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) &&
@@ -22,8 +27,14 @@ export function nativeDragBrowserSupported(): boolean {
 
 /** Resolve originals before Windows drag; library clicks only check cached files. */
 export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?: (files: number) => void,
-  options?: { cacheOnly?: boolean; grabbedId?: string }) {
+  options?: Pick<NativeGenerationDragOptions, "cacheOnly" | "grabbedId" | "generationAssets" | "assets" | "urls" | "orderedItems">) {
+  // 목록마다 서버 상한(100)만 미리 본다 — 합친 파일 수는 중복을 뺀 뒤 서버가 센다(넘으면 422 → overLimit)
+  const tooMany = [generationIds, options?.generationAssets, options?.assets, options?.urls]
+    .some(list => (list?.length ?? 0) > NATIVE_DRAG_MAX_FILES);
+  const inputs = { generationAssets: options?.generationAssets, assets: options?.assets, urls: options?.urls, orderedItems: options?.orderedItems };
+  let dragId = crypto.randomUUID();
   let controller = new AbortController();
+  let dragController: AbortController | null = null;
   const account = getAccountNamespace();
   let prepared: Awaited<ReturnType<typeof api.nativeGenerationDrag>> | null = null;
   let failed = false;
@@ -31,7 +42,26 @@ export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?
   let finished = false;
   let disposed = false;
   let receiving = !options?.cacheOnly;
-  const cancel = () => { disposed = true; controller.abort(); cleanup(); };
+  let preparing = false;
+  let downloading = false;
+  let registeredAt: number | null = null;
+  let preparation: Promise<void> | null = null;
+  let keepAliveFirstTimer: number | null = null;
+  let keepAliveTimer: number | null = null;
+  const stopKeepingAlive = () => {
+    if (keepAliveFirstTimer !== null) window.clearTimeout(keepAliveFirstTimer);
+    keepAliveFirstTimer = null;
+    if (keepAliveTimer !== null) window.clearInterval(keepAliveTimer);
+    keepAliveTimer = null;
+  };
+  const cancel = () => {
+    if (disposed) return;
+    disposed = true; stopKeepingAlive(); controller.abort(); dragController?.abort(); cleanup();
+    if (!tooMany && account === getAccountNamespace() && !getApiPause()) {
+      // A distinct signal fences even an already completed prepare; never open OLE.
+      void request(true, true, new AbortController().signal, true).catch(() => {});
+    }
+  };
   const accountChanged = () => { if (account !== getAccountNamespace()) cancel(); };
   const unsubscribe = subscribeApiPause(() => { if (getApiPause()) cancel(); });
   const cleanup = () => {
@@ -41,71 +71,115 @@ export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?
   };
   window.addEventListener(APP_EVENTS.accountUpdated, accountChanged);
   window.addEventListener("storage", accountChanged);
-  const request = (prepare: boolean, cacheOnly = false) => options
-    ? api.nativeGenerationDrag(generationIds, prepare, Date.now(), controller.signal, { grabbedId: options.grabbedId, cacheOnly })
-    : api.nativeGenerationDrag(generationIds, prepare, Date.now(), controller.signal);
-  const prepare = (cacheOnly: boolean) => {
-    if (generationIds.length > NATIVE_DRAG_MAX_FILES) return;
-    const signal = controller.signal;
-    void request(!cacheOnly, cacheOnly)
-      .then(result => { if (!signal.aborted) { prepared = result; onPrepared?.(result.files ?? 0); } })
-      .catch(error => { if (!signal.aborted) { failed = true; overLimit = error instanceof HttpError && error.status === 422; } });
+  const request = (prepare: boolean, cacheOnly = false, signal = controller.signal, discardPrepared = false) =>
+    api.nativeGenerationDrag(generationIds, prepare, Date.now(), signal,
+      { ...(options ? { grabbedId: options.grabbedId, ...inputs } : {}), cacheOnly, dragId,
+        ...(discardPrepared ? { discardPrepared: true, cacheOnly: true } : {}) });
+  const prepare = (cacheOnly: boolean, notifyUnchanged = true) => {
+    if (tooMany) return;
+    const signal = controller.signal, id = dragId;
+    // Use request time conservatively: a slow response must not extend the server lease.
+    registeredAt = Date.now();
+    if (!cacheOnly) downloading = true;
+    preparing = true;
+    const pending = request(!cacheOnly, cacheOnly)
+      .then(result => { if (!signal.aborted && id === dragId) {
+        const changed = result.files !== prepared?.files;
+        prepared = result;
+        if (notifyUnchanged || changed) onPrepared?.(result.files ?? 0);
+      } })
+      .catch(error => { if (!signal.aborted && id === dragId) { failed = true; overLimit = error instanceof HttpError && error.status === 422; } })
+      .finally(() => {
+        if (!cacheOnly) downloading = false;
+        if (preparation === pending) preparing = false;
+      });
+    preparation = pending;
   };
   prepare(!!options?.cacheOnly);
-  const status = () => generationIds.length > NATIVE_DRAG_MAX_FILES || overLimit ? "overLimit"
+  const status = () => tooMany || overLimit ? "overLimit"
     : failed ? "failed" : prepared ? prepared.ready ? "ready" : "unavailable" : "preparing";
-  const notifyUnavailable = () => flashMsg(t(status() === "overLimit" ? "한 번에 100개까지 끌어낼 수 있습니다"
-    : status() === "unavailable" ? "이 PC에 꺼낼 수 있는 원본이 없습니다"
-    : status() === "failed" ? "원본을 준비하지 못했습니다. 다시 끌어주세요."
-    : status() === "ready" ? "원본 준비에 시간이 걸려 시작하지 않았습니다. 다시 끌어주세요."
-    : "원본을 받는 중입니다 — 잠시 뒤 다시 끌어 주세요"));
   return {
     cancel,
+    /** Keep a held canvas move's id registered; never download or delay start. */
+    keepAlive() {
+      stopKeepingAlive();
+      const refresh = () => {
+        if (disposed || finished) { stopKeepingAlive(); return; }
+        // The server pins active downloads. Do not replace their pending promise.
+        const age = registeredAt === null ? 0 : Date.now() - registeredAt;
+        if (!downloading && !preparing && (age < 0 || age >= NATIVE_DRAG_KEEP_ALIVE_MS)) prepare(true, false);
+      };
+      if (!disposed && !finished) {
+        const age = registeredAt === null ? 0 : Date.now() - registeredAt;
+        // A quick repeat drag should not compete with an immediate cache probe.
+        const delay = age < 0 ? 0 : Math.max(0, NATIVE_DRAG_HANDLE_MAX_AGE_MS - age);
+        keepAliveFirstTimer = window.setTimeout(() => {
+          keepAliveFirstTimer = null;
+          refresh();
+          if (!disposed && !finished) keepAliveTimer = window.setInterval(refresh, NATIVE_DRAG_KEEP_ALIVE_MS);
+        }, delay);
+      }
+      return stopKeepingAlive;
+    },
     cancelCheck() { if (!receiving && !prepared) cancel(); },
     prepare() {
       if (disposed || receiving || prepared?.ready) return;
       receiving = true;
       controller.abort(); controller = new AbortController(); prepared = null; failed = false; overLimit = false;
+      dragId = crypto.randomUUID(); // Abort/late completion of the cache probe cannot poison this prepare.
       prepare(false);
     },
     get status() { return status(); },
-    notifyUnavailable,
-    get cancelled() { return controller.signal.aborted; },
+    get cancelled() {
+      if (controller.signal.aborted) return true;
+      if (downloading || finished || registeredAt === null) return false;
+      const age = Date.now() - registeredAt;
+      return age < 0 || age >= NATIVE_DRAG_HANDLE_MAX_AGE_MS;
+    },
     get files() { return prepared?.files; },
     async start() {
       if (finished) return;
+      stopKeepingAlive();
       finished = true;
-      let keepPreparing = false;
+      let requested = false;
       try {
         if (controller.signal.aborted || pausedExport()) return;
         if (nativeDragPending) {
           if (options) flashMsg(t("이미 파일을 끌고 있습니다. 먼저 놓거나 Esc로 취소해주세요."));
           return;
         }
-        if (generationIds.length > NATIVE_DRAG_MAX_FILES || overLimit) {
+        if (tooMany || overLimit) {
           flashMsg(t("한 번에 100개까지 끌어낼 수 있습니다")); return;
         }
-        if (!prepared?.ready) {
-          keepPreparing = !prepared && !failed;
-          flashMsg(t(failed ? "원본을 준비하지 못했습니다. 다시 끌어주세요."
-            : prepared ? "이 PC에 꺼낼 수 있는 원본이 없습니다"
-            : "원본을 받는 중입니다 — 잠시 뒤 다시 끌어 주세요"));
-          return;
-        }
-        const missing = prepared.items?.filter(item => !item.files).length ?? 0;
-        if (missing) flashMsg(t("이 PC에 원본이 없는 결과 {n}장은 빼고 끕니다").replace("{n}", String(missing)));
         nativeDragPending = true;
+        dragController = new AbortController();
+        const signal = dragController.signal;
         try {
-          const result = await request(false);
-          if (!controller.signal.aborted && result.reason) flashMsg(t(result.reason === "expired"
-            ? "원본 준비에 시간이 걸려 시작하지 않았습니다. 다시 끌어주세요."
-            : "이 PC에 꺼낼 수 있는 원본이 없습니다"));
+          const result = await runLocalNativeDrag(signal, () => {
+            requested = true;
+            return request(false, false, signal);
+          });
+          if (!signal.aborted) notifyDragResult(result);
         } finally { nativeDragPending = false; }
       } catch (error) {
         if (!controller.signal.aborted) flashMsg(String(error));
       } finally {
-        // The retry hint keeps this one preparation alive; explicit cancel and scene/account changes still abort it.
-        if (keepPreparing) finished = false;
+        dragController = null;
+        // A native drag never owns the in-progress download; selection cleanup does.
+        if (!disposed && (preparing || prepared?.ready)) {
+          finished = false;
+          if (requested) {
+            dragId = crypto.randomUUID();
+            const nextId = dragId;
+            const refresh = () => {
+              if (!disposed && !controller.signal.aborted && dragId === nextId) prepare(true, false);
+            };
+            // Preserve a running download. Its late completion cannot publish
+            // under the consumed id; register its locations once it finishes.
+            if (preparing && preparation) void preparation.then(refresh);
+            else refresh();
+          }
+        }
         else cancel();
       }
     },
@@ -130,11 +204,9 @@ export function beginNativeAssetDrag(project: string, items: SpotlightAssetDragI
   const controller = new AbortController();
   const cancel = () => controller.abort();
   const unsubscribePause = subscribeApiPause(() => { if (getApiPause()) cancel(); });
-  void api.nativeAssetDrag(project, items.map((item) => item.path), Date.now(), controller.signal)
+  void runLocalNativeDrag(controller.signal, () => api.nativeAssetDrag(project, items.map((item) => item.path), Date.now(), controller.signal))
     .then((result) => {
-      if (result.reason === "expired" && !controller.signal.aborted) {
-        flashMsg("원본 준비에 시간이 걸려 드래그를 시작하지 않았습니다. 다시 끌어주세요(여러 장이면 나눠서).");
-      }
+      if (!controller.signal.aborted) notifyDragResult(result, true);
     })
     .catch((error) => { if (!controller.signal.aborted) flashMsg(String(error)); })
     .finally(() => {
@@ -145,6 +217,19 @@ export function beginNativeAssetDrag(project: string, items: SpotlightAssetDragI
       } catch { /* storage unavailable */ }
     });
   return cancel;
+}
+
+function notifyDragResult(result: { reason?: string; missing?: number; files?: number; total?: number; message?: string }, localAssets = false) {
+  if (result.message) flashMsg(result.message);
+  else if (result.reason === "not_ready") flashMsg("끌기 도우미가 준비 중이에요 — 잠시 뒤 다시 끌어 주세요.");
+  else if (result.reason === "expired") flashMsg("끌기 시작 시간이 지나 취소했어요 — 다시 끌어 주세요.");
+  else if (result.reason === "unavailable") flashMsg("이 PC에 꺼낼 수 있는 원본이 없습니다.");
+  else if (result.missing) {
+    const files = result.files ?? 0, total = result.total ?? files + result.missing;
+    flashMsg(localAssets
+      ? `폴더용 파일은 ${files}/${total}개 준비됐어요. 나머지 ${result.missing}개는 Hub에서 원본 파일을 찾지 못했어요.`
+      : `폴더용 파일은 ${files}/${total}개 준비됐어요. 보드·Hub는 파일이 준비되지 않은 항목도 받아 원본을 가져옵니다.`);
+  }
 }
 
 // 단일 파일(영상·오디오) — OS/탐색기로 내보내기 + URL 을 받는 웹앱용.

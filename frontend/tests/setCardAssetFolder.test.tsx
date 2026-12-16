@@ -11,8 +11,13 @@ import { readStoredScene, type SceneCard } from "../src/lib/scenes";
 import { assetFolderCount, useSceneAssetFolderCounts } from "../src/lib/useSceneAssetFolderCounts";
 import type { AssetTree } from "../src/types";
 
-const progress = vi.hoisted(() => ({ receive: (_message: { type: string; projects?: string[] }) => {} }));
-vi.mock("../src/lib/progressSocket", () => ({ connectProgress: (receive: typeof progress.receive) => { progress.receive = receive; return () => {}; } }));
+const progress = vi.hoisted(() => ({ receive: (_message: { type: string; projects?: string[] }) => {}, recover: () => {} }));
+vi.mock("../src/lib/progressSocket", () => ({
+  connectProgress: (receive: typeof progress.receive, recover: () => void) => {
+    Object.assign(progress, { receive, recover });
+    return () => {};
+  },
+}));
 let host: HTMLDivElement, root: Root;
 const noop = () => {};
 const folder = { kind: "asset" as const, project: "영화", projectId: "p1", path: "shots" };
@@ -68,6 +73,15 @@ it("파일 수는 하위 이미지·영상·오디오 전체이고 실패·불�
   expect(assetFolderCount(tree, "missing")).toBeNull();
   expect(assetFolderCount({ ...tree, complete: false }, "shots")).toBeNull();
   expect(assetFolderCount({ ...tree, complete: undefined }, "shots")).toBeNull();
+});
+
+it("조회 대상이 없을 때 같은 빈 집계를 반환해 hover마다 GPU 문맥을 바꾸지 않는다", async () => {
+  const seen: unknown[] = [];
+  function Counts() { seen.push(useSceneAssetFolderCounts([])); return null; }
+  await act(async () => root.render(<Counts />));
+  await act(async () => root.render(<Counts />));
+  expect(seen.length).toBeGreaterThanOrEqual(2);
+  expect(seen.at(-1)).toBe(seen[0]);
 });
 
 it("같은 프로젝트 SET 여럿은 트리를 한 번 조회하고 실패하면 확인 불가다", async () => {
@@ -129,4 +143,27 @@ it("어셋 트리는 새 끌기 종류만 내보내 라이브러리 첨부로 �
   act(() => root.render(<SetCard card={card} setFolder={setFolder} setTagsText={noop} flushPending={noop} requestFit={noop} onOutPortDown={noop} onResizeDown={noop} />));
   act(() => host.querySelector(".scene-setnode-folder")!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true }), { dataTransfer: transfer })));
   expect(setFolder).toHaveBeenCalledWith("s", folder);
+});
+
+it.each(["same", "changed", "unmounted"])("coalesces recovery behind a pending tree read: %s", async mode => {
+  let finish!: (value: AssetTree) => void;
+  const fetch = vi.spyOn(assetsApi, "assetTree").mockResolvedValue(tree)
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  function Counts({ project }: { project: string }) {
+    const counts = useSceneAssetFolderCounts([{ ...card, setCfg: { folder: { ...folder, project } } }]);
+    return <output>{counts.s}</output>;
+  }
+  await act(async () => root.render(<Counts project="first" />));
+  const recover = progress.recover;
+  recover(); recover();
+  expect(fetch).toHaveBeenCalledOnce();
+  if (mode === "changed") await act(async () => root.render(<Counts project="second" />));
+  if (mode === "unmounted") await act(async () => root.render(null));
+  await act(async () => { finish({ ...tree, children: [] }); });
+  const projects = () => fetch.mock.calls.map(([project]) => project);
+  expect(projects()).toEqual(mode === "same" ? ["first", "first"] : mode === "changed" ? ["first", "second"] : ["first"]);
+  if (mode !== "unmounted") expect(host.textContent).toBe("3");
+  fetch.mockClear();
+  await act(async () => recover());
+  expect(projects()).toEqual(mode === "same" ? ["first"] : []);
 });

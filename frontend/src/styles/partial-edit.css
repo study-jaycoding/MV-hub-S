@@ -10,6 +10,11 @@
   justify-content: center;
 }
 
+/* 수정 창에서 띄우는 앱 확인 창(HostConfirm — 그린 표시 바꾸기)은 수정 창(1200) 위에 — 기본 겹(340)이면 창 뒤에 깔려
+   보이지 않고 Esc·단축키만 잡혀 멈춘 것처럼 보였다(Jay 12-15). 코멘트 그리기 창(comment-draw.css)과 같은 고침 */
+body:has(.partial-edit-modal) .scene-del-catcher { z-index: 1299; }
+body:has(.partial-edit-modal) .host-exit-confirm { z-index: 1300; }
+
 .partial-edit-modal {
   background: var(--panel, #16181d);
   border: 1px solid var(--border, #2a2e37);
@@ -21,6 +26,70 @@
   flex-direction: column;
   gap: 10px;
   overflow: auto;
+}
+
+/* 코멘트 그림 창도 같은 틀을 쓴다. 기록 칸이 있는 수정 창에서만 두 열로 나눈다. */
+.partial-edit-modal:has(> .pe-work) {
+  --history-width: clamp(210px, 18vw, 288px);
+  max-width: min(94vw, 1660px);
+  flex-direction: row;
+  gap: 16px;
+}
+.pe-work { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pe-history {
+  flex: 0 0 var(--history-width); min-width: 0; display: flex; flex-direction: column; min-height: 300px;
+  padding-left: 14px; border-left: 1px solid var(--border); box-sizing: border-box;
+}
+.pe-history-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 10px; }
+.pe-history-head .asort-menu { left: 0; right: auto; }
+.pe-history-head .cmp-open-btn { height: 28px; font-weight: 700; }
+.pe-history .cmp-open-btn:disabled { opacity: .45; cursor: default; }
+.pe-history-list { flex: 1 1 0; min-height: 0; overflow: auto; padding-right: 4px; }
+.pe-history-list p { font-size: 12px; line-height: 1.55; color: var(--muted); }
+.pe-version { position: relative; margin-bottom: 14px; --thumb-height: clamp(100px, 14vh, 160px); }
+.pe-version.branch::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: -8px; border-left: 2px solid var(--accent);
+}
+.pe-version-pick {
+  display: block; width: 100%; padding: 0; text-align: left; background: none; border: 0; color: inherit;
+}
+.pe-version-pick:disabled { opacity: 1; cursor: default; }
+.pe-version-pick:focus-visible { outline-offset: -2px; }
+.pe-version-thumb {
+  display: grid; place-items: center; height: var(--thumb-height); position: relative;
+  overflow: hidden; border-radius: 7px; background: #0c0d10;
+}
+.pe-version-thumb > img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.pe-version-thumb .thumb-placeholder { display: grid; place-items: center; }
+.pe-version-thumb .gen-generating { color: var(--accent); }
+.pe-version-thumb .gen-comfy-logo { max-width: 90px; }
+.pe-version-num, .pe-edit-ref, .pe-version-duration {
+  position: absolute; background: rgba(12, 13, 16, .86); color: white;
+  padding: 3px 7px; line-height: 15px; font-size: 11px; font-weight: 700; border-radius: 5px;
+}
+/* 이름표 = 비교용 고르기(첫 판 = 흰 Original), 카드 = 그 판 고치기(라임 테두리), Edit = 그 수정 되살리기(Jay 12-15 시안 v8) */
+.pe-version-duration { bottom: 6px; right: 6px; }
+.pe-version-duration:empty { visibility: hidden; }
+.pe-version-num { top: 6px; left: 6px; border: 1px solid #ffffff40; }
+.pe-version-num.original { color: #000; background: #fff; border-color: #fff; }
+.pe-version-num:hover:not(:disabled) { border-color: var(--accent); }
+.pe-version-num:disabled { cursor: default; }
+.pe-version-num[aria-pressed="true"], .pe-edit-ref[aria-pressed="true"] { color: #000; background: var(--accent); border-color: var(--accent); }
+.pe-version-thumb.open { outline: 2px solid var(--accent); outline-offset: -2px; box-shadow: 0 0 0 3px #c8ef402e; }
+.pe-edit-ref { top: 6px; right: 6px; border: 1px solid #ffffff50; }
+.pe-edit-ref:hover:not(:disabled) { border-color: var(--accent); }
+.pe-edit-ref:disabled { opacity: .4; cursor: default; }
+/* 되살린 수정 — 보낸 그림을 흐리게 깔아 상자 자리를 보인다(누름은 캔버스가 받는다) */
+.partial-edit-stagebox img.pe-underlay { opacity: .4; pointer-events: none; }
+.partial-edit-target { font-size: 12px; font-weight: 800; color: #fff; white-space: nowrap; }
+.pe-region-chip.warn { background: #2a2414; border-color: #ffd16699; color: #ffe39a; }
+.pe-comparison .cmp-backdrop { z-index: 1210; }
+.pe-comparison .cmp-modal { z-index: 1211; }
+.pe-comparison .cmp-srcbox { z-index: 1212; }
+@media (max-width: 800px) {
+  .partial-edit-modal:has(> .pe-work) { flex-direction: column; --history-width: 0px; }
+  .pe-work { flex: none; }
+  .pe-history { border: none; padding: 0; }
 }
 
 .partial-edit-head {
@@ -39,6 +108,29 @@
   font-size: 12px;
   flex: 1;
 }
+/* 수정 창 제목(Jay 12-14 시안 B) — 미디어 비교 .mcmp-title 과 같은 글자 + 종류 표. 코멘트 그리기 창의 .partial-edit-title 은 그대로. */
+.partial-edit-brand {
+  color: var(--accent);
+  font-weight: 800;
+  font-size: 13px;
+  letter-spacing: 0.14em;
+  font-style: italic;
+  white-space: nowrap;
+}
+.partial-edit-kind {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-style: normal;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  vertical-align: 1px;
+  color: #18220b;
+  background: var(--accent);
+}
+.partial-edit-kind.video { color: #0d1a2b; background: #83b8f7; }
+.partial-edit-count { margin-left: 8px; color: var(--muted, #8b93a3); font-style: normal; letter-spacing: 0; font-size: 12px; font-weight: 600; }
 
 .partial-edit-error {
   color: #ff8f8f;
@@ -311,6 +403,8 @@
   font: 600 11.5px ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; color: var(--text); text-align: center;
 }
 .pe-size-val:hover { border-color: var(--border2); }
+/* 치기 전엔 끌어서 바꾸는 칸 — 좌우 화살표 커서, 끌 때 화면이 따라 움직이지 않게 */
+.pe-size-val:not(:focus) { cursor: ew-resize; touch-action: none; user-select: none; }
 .pe-size-val:focus { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.08); }
 .pe-size input[type="range"] {
   -webkit-appearance: none; appearance: none; width: 90px; height: 4px; margin: 0; padding: 0; border-radius: 2px;
@@ -320,8 +414,31 @@
   -webkit-appearance: none; width: 13px; height: 13px; border-radius: 50%;
   background: var(--accent); box-shadow: 0 0 6px rgba(var(--accent-rgb), 0.5);
 }
+/* 선택 도구(Jay 12-10 시안) — 라임 점선 상자 + 손잡이 8개 + 'N개 고름'. 누름은 아래 캔버스가 받는다 */
+.pe-selbox, .pe-marquee, .pe-hoverbox { position: absolute; z-index: 2; pointer-events: none; box-sizing: border-box; }
+/* 마우스를 올린 고르지 않은 그림 — 어느 것이 눌릴지 미리(옅은 실선) */
+.pe-hoverbox { border: 1.3px solid var(--accent, #bef264); opacity: 0.7; }
+/* 회전 손잡이 — 상자 위 가운데 동그라미 + 상자까지 짧은 줄(위가 캔버스 밖이면 아래로) */
+.pe-sel-rot {
+  position: absolute; left: 50%; top: -22px; width: 11px; height: 11px; transform: translate(-50%, -50%); box-sizing: border-box;
+  background: #131416; border: 1.6px solid var(--accent, #bef264); border-radius: 50%;
+}
+.pe-sel-rot::after { content: ""; position: absolute; left: 50%; top: 100%; width: 1.6px; height: 16px; background: var(--accent, #bef264); transform: translateX(-50%); }
+.pe-sel-rot.below { top: calc(100% + 22px); }
+.pe-sel-rot.below::after { top: auto; bottom: 100%; }
+.pe-selbox { border: 1.6px dashed var(--accent, #bef264); background: rgba(var(--accent-rgb), 0.06); }
+.pe-marquee { border: 1px dashed var(--accent, #bef264); background: rgba(var(--accent-rgb), 0.1); }
+.pe-sel-handle {
+  position: absolute; width: 10px; height: 10px; transform: translate(-50%, -50%); box-sizing: border-box;
+  background: #131416; border: 1.6px solid var(--accent, #bef264); border-radius: 2px;
+}
+.pe-sel-tag {
+  position: absolute; left: 8px; bottom: calc(100% + 8px); padding: 2px 7px; border-radius: 5px; white-space: nowrap;
+  background: var(--accent, #bef264); color: var(--accent-ink, #131416); font-size: 11.5px; font-weight: 700; line-height: 16px;
+}
 /* 글자 도구 — 누른 자리에 뜨는 입력칸. 글꼴·굵기는 캔버스에 그리는 글자(TEXT_FONT)와 같게, 칸은 윤곽선만(자리 차이 없게) */
 .partial-edit-stagebox canvas.is-drawing.is-text { cursor: text; }
+.partial-edit-stagebox canvas.is-drawing.is-select { cursor: default; }
 .pe-text-input {
   position: absolute; z-index: 3; margin: 0; padding: 0; border: 0; line-height: 1;
   font-family: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; font-weight: 700;
@@ -335,6 +452,11 @@
 /* 지시문 @ 목록의 레퍼런스 작은 그림(생성창 목록은 글자 아이콘 자리라 크기만 맞춘다) */
 .pe-ref-pick-thumb { width: 28px; height: 28px; flex: none; border-radius: 6px; object-fit: cover; background: rgba(255, 255, 255, 0.06); }
 /* 영상 수정 레퍼런스 칸 — 생성창 트레이(.sl-reftray) 그대로, 안내 글만 항목 옆에 왼쪽 정렬로 늘 보인다(넣을 수 있는 수) */
+.pe-prompt button.sl-reftray-item { background: none; border: 0; padding: 0; color: inherit; cursor: pointer; }
+.pe-prompt button.sl-reftray-item:disabled { cursor: default; opacity: 1; }
+.pe-prompt button.sl-reftray-item:enabled:hover img, .pe-prompt button.sl-reftray-item:focus-visible img {
+  border-color: var(--accent);
+}
 .pe-prompt .pe-refhint { width: auto; flex: 1 1 auto; min-width: 220px; justify-content: flex-start; text-align: left; line-height: 1.5; }
 .pe-prompt .pe-refhint b { color: var(--accent); font-weight: 700; }
 /* 칩 아래 안내 줄 — 긴 글이 창 폭을 늘리지 않고 그 안에서 줄을 바꾼다(Kling 4.0 이어 늘리기 안내에서 창이 화면 끝까지 넓어졌다) */
@@ -372,3 +494,66 @@
 .upscale-hint { font-size: 12px; color: var(--muted, #8b93a3); min-width: 0; }
 .upscale-hint.warn { color: #f0b35a; }
 .upscale-gen { flex: none; }
+
+/* 영역 작업 — 그림 위 이름표와 프롬프트의 칩은 같은 내용이다. */
+.pe-region-float {
+  position: absolute; z-index: 3; width: max-content; max-width: min(260px, 100% - 8px);
+  max-height: calc(100% - 8px); overflow: auto; pointer-events: none;
+}
+.pe-region-float.panel { z-index: 4; width: 242px; pointer-events: auto; border-radius: 12px; box-shadow: 0 5px 20px #0006; }
+.pe-region-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.pe-prompt .pe-region-chips { padding: 8px 10px 0; max-height: 104px; overflow: auto; }
+.pe-region-float .pe-region-chips { flex-direction: column; align-items: flex-start; }
+.pe-region-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 5px 4px 9px; max-width: 100%; box-sizing: border-box;
+  border-radius: 7px; background: #24262a; border: 1px solid #ffffff30; color: white; font-weight: 600; font-size: 13px;
+}
+.pe-region-chip.red { background: #c5352b; }
+.pe-region-chip:not(.warn) { padding: 0 5px 0 0; gap: 0; pointer-events: auto; cursor: pointer; }
+.pe-region-chip:not(.warn):hover, .pe-region-chip:focus-within { border-color: var(--accent); }
+.pe-region-chip:hover .pe-region-edit span, .pe-region-edit:focus-visible span { text-decoration: underline; }
+.pe-region-chip > span, .pe-region-edit span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.pe-region-chip button {
+  display: grid; place-items: center; padding: 2px; background: transparent; border: none; color: inherit;
+  pointer-events: auto; cursor: pointer; opacity: .8;
+}
+.pe-region-chip button.pe-region-edit {
+  display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 6px 4px 9px; font: inherit; opacity: 1;
+}
+.pe-region-chip button:not(.pe-region-edit):hover { opacity: 1; background: #ffffff20; }
+.pe-region-chip svg { width: 14px; height: 14px; flex: none; }
+.pe-region-chip i, .pe-region-row i { width: 14px; height: 14px; border-radius: 4px; border: 1px solid #ffffff60; flex: none; }
+.pe-region-count { font-size: 12px; font-weight: 700; color: var(--accent); margin: 0 8px; }
+.pe-region-tools, .pe-region-row { display: flex; align-items: center; gap: 6px; }
+.pe-region-tools button, .pe-region-form button {
+  background: #292b2f; color: #f7f7f8; font-size: 13px; font-weight: 600; padding: 8px;
+  border: 1px solid #ffffff24; border-radius: 9px; cursor: pointer;
+}
+.pe-region-tools button { display: grid; place-items: center; flex: 1; }
+.pe-region-tools svg { height: 18px; width: 18px; stroke: currentColor; fill: none; stroke-width: 2; }
+.pe-region-tools button[aria-pressed=true], .pe-region-row button:last-child { background: white; color: #131416; }
+.pe-region-tools button:disabled, .pe-region-form button:disabled { opacity: .55; cursor: default; }
+.pe-region-float button:hover:enabled { border-color: var(--accent); }
+.pe-region-form {
+  background: #25272a; border: 1px solid #ffffff24; border-radius: 12px; padding: 10px; color: #d0d3d9;
+  display: flex; flex-direction: column; gap: 8px; margin-top: 6px;
+}
+.pe-region-row input {
+  flex: 1; min-width: 0; padding: 8px; font: inherit; font-size: 13px; background: #191a1e;
+  color: white; border: 1px solid #ffffff24; border-radius: 7px;
+}
+.pe-region-sv {
+  position: relative; height: 90px; border-radius: 7px; touch-action: none; cursor: crosshair;
+  background-image: linear-gradient(transparent, black), linear-gradient(to right, white, transparent);
+}
+.pe-region-sv i {
+  position: absolute; width: 11px; height: 11px; border: 2px solid white; border-radius: 4px;
+  box-shadow: 0 1px 4px #0008; transform: translate(-50%, -50%); pointer-events: none;
+}
+.pe-region-form input[type=range] {
+  appearance: none; height: 9px; border-radius: 6px; cursor: pointer; margin: 4px 0;
+  background: linear-gradient(to right, red, yellow, lime, cyan, blue, magenta, red);
+}
+.pe-region-form input[type=range]::-webkit-slider-thumb {
+  appearance: none; width: 15px; height: 15px; border: 2px solid white; border-radius: 50%; box-shadow: 0 1px 4px #0006;
+}

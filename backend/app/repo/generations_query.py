@@ -8,6 +8,7 @@ list_generations·get_generation·통계·코멘트수. 쓰기(생성·상태·�
 from __future__ import annotations
 
 import sqlite3
+from contextlib import ExitStack, nullcontext
 from typing import Sequence, Any, Optional
 
 from ..config import DEFAULT_WORKER_ID
@@ -19,6 +20,7 @@ from .generation_rows import (  # 조회 응답 보강·행 페치 — 단방향
     _fetch_gens,
 )
 from ._visibility import alert_comment_visibility_clause, team_generation_visibility_clause
+from .asset_locations import project_generation_locations
 
 # FTS5(generation_fts) 존재 여부 — 검색 경로 선택용. DB 경로별로 1회 확인 후 메모이즈.
 # ★경로로 키잉: 계정 전환·DB 이관으로 활성 DB 가 바뀌면 재확인한다(예전엔 전역 bool 로 1회만 확인해,
@@ -395,6 +397,75 @@ def get_generations_batch(
         return {}
     with get_connection() as conn:
         return _fetch_gens(conn, ids, viewer_uid=account_uid)
+
+
+def get_drag_generations_batch(gen_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Fresh local drag inputs; the caller retains ownership/team authorization decisions."""
+    from ..services import windows_drag
+
+    ids = list(dict.fromkeys(g for g in (gen_ids or []) if g))
+    if not ids:
+        return {}
+    span = windows_drag.trace_span if windows_drag.trace_enabled() else lambda _stage: nullcontext()
+    marks = ','.join('?' for _ in ids)
+    with ExitStack() as stack:
+        with span('lookup_connection'):
+            conn = stack.enter_context(get_connection())
+        with span('lookup_sql'):
+            rows = conn.execute(
+                f"SELECT g.id,g.creator_uid,g.deleted_at,g.project_id,g.workspace_scope,g.workspace_id,"
+                f"g.workspace_name,EXISTS(SELECT 1 FROM share s WHERE s.generation_id=g.id) AS shared "
+                f"FROM generation g WHERE g.id IN ({marks})", ids,
+            ).fetchall()
+            assets = conn.execute(
+                f"SELECT id,generation_id,type,file_path,source_url,asset_content_id "
+                f"FROM asset WHERE generation_id IN ({marks}) AND type IN ('image','video','audio')", ids,
+            ).fetchall()
+            references = conn.execute(
+                f"SELECT gr.generation_id,r.type,r.file_path,r.source_url,r.asset_content_id,r.content_sha,r.content_bytes "
+                f"FROM gen_reference gr JOIN reference r ON r.id=gr.reference_id "
+                f"WHERE gr.generation_id IN ({marks}) AND r.type IN ('image','video','audio') "
+                f"ORDER BY COALESCE(gr.position,gr.rowid),gr.rowid", ids,
+            ).fetchall()
+        with span('lookup_rows'):
+            result = {row['id']: {**dict(row), 'assets': [], 'references': []} for row in rows}
+            for row in assets:
+                if row['generation_id'] in result:
+                    result[row['generation_id']]['assets'].append(dict(row))
+            for row in references:
+                record = dict(row)
+                parent = record.pop('generation_id')
+                if parent in result:
+                    result[parent]['references'].append(record)
+        # This shared helper includes its own SQL and receipt validation; do not duplicate either.
+        with span('lookup_projection'):
+            project_generation_locations(conn, list(result.values()))
+    return result
+
+
+def get_owned_asset_url_types(urls: list[str], owners: set[str]) -> dict[str, str]:
+    """표시용 종류만 배치 조회한다. file_path/source_url 인덱스를 쓰고 참조 전체는 훑지 않는다."""
+    if not urls:
+        return {}
+    urls = list(dict.fromkeys(urls))
+    owners = {owner for owner in owners if owner}
+    wanted, kinds = set(urls), {}
+    placeholders = ",".join("?" for _ in urls)
+    owner_placeholders = ",".join("?" for _ in owners) or "NULL"
+    with get_connection() as conn:
+        rows = conn.execute(
+            f"SELECT a.type,a.file_path,a.source_url FROM asset a JOIN generation g ON g.id=a.generation_id "
+            f"WHERE g.deleted_at IS NULL AND (g.creator_uid IN ({owner_placeholders}) "
+            "OR (COALESCE(g.creator_uid,'')='' AND NOT EXISTS(SELECT 1 FROM share s WHERE s.generation_id=g.id))) "
+            f"AND (a.file_path IN ({placeholders}) OR a.source_url IN ({placeholders}))",
+            [*owners, *urls, *urls],
+        )
+        for row in rows:
+            if row["type"] in ("image", "video", "audio"):
+                for field in ("file_path", "source_url"):
+                    if row[field] in wanted:
+                        kinds.setdefault(row[field], set()).add(row["type"])
+    return {url: next(iter(values)) for url, values in kinds.items() if len(values) == 1}
 
 
 def get_generations_with_materials(

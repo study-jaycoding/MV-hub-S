@@ -27,6 +27,18 @@ export interface SceneGenerationAssignment {
   error?: string;
 }
 
+export function sceneAssignmentParams(assignment: SceneGenerationAssignment | undefined,
+  projectId: string | undefined, folderPath: string | undefined, armedAutoTags: Set<string>) {
+  return {
+    activeProjectId: assignment?.projectId ?? projectId,
+    folderPath: assignment?.folderPath ?? folderPath,
+    tags: assignment?.tags ?? [],
+    assetDestinations: assignment?.assetDestinations,
+    assignmentError: assignment?.error,
+    armedAutoTags: [...armedAutoTags],
+  };
+}
+
 // 모델 출처 — node: 연결 모델 노드(정확히 1개) / fallback: 하단 프롬프트에 보이던 모델(모델 노드 없는 카드).
 export type SceneGenerationModelSource = "node" | "fallback";
 

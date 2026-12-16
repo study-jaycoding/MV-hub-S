@@ -1496,7 +1496,7 @@ def _matches_submission_fingerprint(request: dict, job: dict) -> bool:
         isinstance(params, dict) and "prompt" not in params
         and fingerprint.get("prompt_sha256") == hashlib.sha256(b"").hexdigest()
         and (
-            model in UPSCALE_MODELS or model == "minimax_h3"
+            model in UPSCALE_MODELS or model in _PROMPT_OPTIONAL_MODELS
             or (model in _KLING_IMAGE_MODELS
                 and (fingerprint.get("params") or {}).get("mode") == "image-to-video")
         )
@@ -1939,6 +1939,9 @@ _NO_FRAME_MIX_MODELS = frozenset({"gemini_omni_flash_1_2", "wan3_0", "wan3_0_pri
 _FRAME_MODELS = _NO_FRAME_MIX_MODELS | {"kling4_0", "kling_4_0_flash"}
 #    · Happy Wan·Prime 은 끝 프레임만 넣어도 된다(힉스필드 설명 "end_image can be used alone" · 2026-12-08 견적 통과)
 _END_FRAME_ALONE_MODELS = frozenset({"happy_wan", "happy_wan_prime"})
+#    · Kling 4.5 Preview 는 시작·끝 프레임 그림만 받는다(CLI 1.2.2 `model get` 에 참조 칸 없음 · 2026-12-15 견적: --image-references 거부,
+#      끝 프레임 단독 통과, --image 는 start_image 로 1장만). 역할 없는 그림은 --image 로 나가므로 시작 자리로 센다(화면 FRAMES_ONLY 와 같음).
+_FRAMES_ONLY_MODELS = frozenset({"kling_4_5_preview"})
 
 
 # 레퍼런스 개수 한도(2026-11-19 generate cost·create 실측 — 화면 spotlightPromptConfig.REF_COUNT_LIMITS 와 같은 값). 시작·끝 프레임은 이미지로 센다.
@@ -1955,6 +1958,7 @@ _REF_COUNT_LIMITS = {
     "magi_2": {"image": 10, "video": 5, "audio": 5},  # 힉스필드 모델 목록 값(2026-11-27) — 견적은 개수를 안 재 실제 경계는 미확인
     # 힉스필드 모델 정보 값 · 2026-12-08 실제 생성으로 확인: 50+10+10 을 함께 넣어도 생성됨, 이미지 51·오디오 11 은 create 가 거절
     "happy_wan": {"image": 50, "video": 10, "audio": 10}, "happy_wan_prime": {"image": 50, "video": 10, "audio": 10},
+    "kling_4_5_preview": {"image": 2},  # 시작·끝 프레임뿐(영상·오디오는 _FRAMES_ONLY_MODELS 규칙이 막는다)
 }
 # 모든 모델 공통 레퍼런스 합계 상한 — 서버 제출 허가(models.MAX_SUBMITTED_REFS)와 같은 값. 넘으면 서버가 422 로 거절해 작업이 대기로 돌아간다.
 _MAX_TOTAL_REFS = 70
@@ -1985,6 +1989,10 @@ def _reference_rule_error(model: str, params: dict, refs: list) -> str | None:
     if count_error:
         return count_error
     media = [r for r in refs if isinstance(r, dict)]
+    if model in _FRAMES_ONLY_MODELS:
+        ends = sum(1 for r in media if _is_end_ref(r))
+        if any(_ref_kind(r) != "image" for r in media) or len(media) - ends > 1 or ends > 1:
+            return "이 모델은 시작 프레임 1장·끝 프레임 1장만 받습니다(영상·오디오 레퍼런스 없음, 역할 없는 그림은 시작 프레임으로 씁니다)"
     audio = [r for r in media if r.get("type") == "audio" or _role_key(r).startswith("@audio")]
     if audio and model in _NO_AUDIO_REFERENCE_MODELS:
         return "이 모델은 오디오 레퍼런스를 받지 않습니다"
@@ -2017,14 +2025,15 @@ _MIN_REF_IMAGE_SIDE = {"kling4_0": 300, "kling_4_0_flash": 300, "wan3_0": 240, "
 
 # 화면이 빈 프롬프트에 채우는 자리표시 "(no text)" 가 글자 그대로 모델에 가면 안 된다(예: 프레임만 쓴 Kling i2v).
 # CLI `model get` 이 프롬프트를 선택으로 받는 조합에서만 인자를 뺀다 — Kling·Flash 는 image-to-video 에서만(그 밖은 필수),
-# MiniMax H3 는 늘 선택. Gemini·Wan·H3 Max·Seedance 는 필수라 그대로 둔다. 미디어가 없는 글 생성도 그대로 둔다.
+# MiniMax H3·Kling 4.5 Preview 는 늘 선택. Gemini·Wan·H3 Max·Seedance 는 필수라 그대로 둔다. 미디어가 없는 글 생성도 그대로 둔다.
 _NO_TEXT_PLACEHOLDER = "(no text)"
+_PROMPT_OPTIONAL_MODELS = frozenset({"minimax_h3", "kling_4_5_preview"})  # 복구 대조(_matches_submission_fingerprint)도 같은 표
 
 
 def _placeholder_prompt_is_optional(model: str, params: dict, refs: list) -> bool:
     if not refs:
         return False
-    if model == "minimax_h3":
+    if model in _PROMPT_OPTIONAL_MODELS:
         return True
     return model in _KLING_IMAGE_MODELS and params.get("mode") == "image-to-video"
 

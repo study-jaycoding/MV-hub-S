@@ -1,3 +1,5 @@
+import { APP_EVENTS, dispatchAppEvent, type AssetSyncDemand } from "./appEvents";
+import { isOperationContextCurrent } from "../app/operationContext";
 import { pruneGroups } from "./sceneDerive";
 import { deleteTrashGroups, hasTrashMark, isSceneTrashed, liveScenes, matchesTrashSelection, movePagesToTrash, restoreTrashGroup, trashGroups, trashMoveMembers, incompleteTrashMessage, type TrashSelection } from "./sceneTrash";
 import { subscribeNotebookSyncResult } from "./sceneNotebook";
@@ -39,7 +41,7 @@ import {
   findSummaryText,
   forceSceneRefsAsk,
   relinkSceneAssetRefs,
-  syncSceneAssetReferences,
+  syncSceneAssetReferences, assetSyncScope, sceneAssetSyncFingerprint, type HistoryFingerprints,
   sceneRefWorkspaceId,
   type RelinkHooks,
   type RelinkTarget,
@@ -87,13 +89,13 @@ export function mergeExternalSceneList(prev: Scene[], latest: Scene[], activeId:
   const latestActive = activeId ? latest.find((s) => s.id === activeId) : undefined;
   if (myActive && !latestActive) {
     // 다른 탭이 내가 보던 씬을 삭제 — 비파괴: 내 상태 전체 유지, 알림만.
-    notify("다른 탭에서 이 씬이 삭제됐습니다 — 새로고침하면 반영됩니다.");
+    notify("다른 탭에서 이 캔버스가 삭제됐습니다 — 새로고침하면 반영됩니다.");
     return prev;
   }
   const merged = myActive ? latest.map((s) => (s.id === activeId ? withComfyState(myActive, s) : s)) : latest;
   // 같은 객체면 내용 비교(씬 두 벌을 통째로 글자로)를 건너뛴다 — 다르면 지금처럼 비교·안내
   if (myActive && latestActive && latestActive !== myActive && !sameSceneContent(latestActive, myActive)) {
-    notify("다른 탭에서 이 씬이 변경됐습니다 — 새로고침하면 반영됩니다.");
+    notify("다른 탭에서 이 캔버스가 변경됐습니다 — 새로고침하면 반영됩니다.");
   }
   return sameSceneList(prev, merged) ? prev : merged;
 }
@@ -246,7 +248,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   useEffect(() => {
     const unsubscribe = subscribeSceneRestore(() => {
       setScenes(listScenes(null));
-      flashRef.current?.("씬을 DB 백업에서 복구했습니다.");
+      flashRef.current?.("캔버스를 DB 백업에서 복구했습니다.");
     });
     // ★순서: 씬 복구 판정(initSceneBackup)이 먼저다. 카드 소속 백필이 앞서면 아직 복구 안 된
     //  빈 로컬을 기준으로 "올릴 게 없다"고 판단한다(멱등이라 사고는 아니지만 한 사이클 헛돈다).
@@ -312,6 +314,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     //  확정될 때마다 보내는 통지(subscribeSceneStoreExternal)를 받아 같은 일을 한다. localStorage
     //  `storage` 이벤트는 **옛 판 창**이 쓴 것을 알아채려고 그대로 둔다(흡수는 sceneBoot 가 한다).
     const applyExternal = () => {
+      dispatchAppEvent(APP_EVENTS.assetSyncWake, "check");
       recoverConflicts(); // 방금 보관된 충돌이 있으면 새 탭으로 살린다(끝나면 통지가 다시 와 목록에 나타난다)
       const latest = listScenes(null);
       const following = followStoreRef.current || !!activeSceneIdRef.current && !ownsScene(canvasSceneTarget(activeSceneIdRef.current));
@@ -336,7 +339,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
       subscribeSceneShapeRefused(({ name }) => {
         lastNotifyRef.current = Date.now();
         flashRef.current?.(
-          `'${name}' 씬의 이번 편집은 저장하지 않았습니다 — 연결선·묶음 칸에 모양이 틀린 값이 들어왔습니다. 저장본은 그대로이고, 방금 편집은 새로 고치면 사라집니다.`,
+          t("'{name}' 캔버스의 이번 편집은 저장하지 않았습니다 — 연결선·묶음 칸에 모양이 틀린 값이 들어왔습니다. 저장본은 그대로이고, 방금 편집은 새로 고치면 사라집니다.").replace("{name}", () => name),
         );
       }),
     [],
@@ -399,21 +402,12 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   const relinkAssets = (announce: boolean): Promise<void> => followStoreRef.current
     ? Promise.resolve() // 캔버스가 다른 창에 떠 있다 — 씬은 그 창만 쓴다(그 창도 같은 복구를 한다)
     : relinkSceneAssetRefs(relinkHooks).then((changed) => {
-      if (announce && changed) flashRef.current?.(`씬 그림 ${changed}개를 프로젝트 폴더의 원본으로 다시 이었습니다.`);
-    });
+      if (announce && changed) flashRef.current?.(t("캔버스 그림 {count}개를 프로젝트 폴더의 원본으로 다시 이었습니다.").replace("{count}", String(changed)));
+    }).finally(() => dispatchAppEvent(APP_EVENTS.assetSyncWake, "check"));
   const syncHooksRef = useRef(relinkHooks);
   syncHooksRef.current = relinkHooks;
-  useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const check = async () => {
-      // 캔버스가 다른 창에 떠 있는 동안은 쉰다 — 그 창이 같은 일을 하고, 두 창이 같은 씬에 쓰면 그 창이 모른 채 덮는다
-      try { if (!followStoreRef.current) await syncSceneAssetReferences(syncHooksRef.current, () => !stopped); } catch { /* 로컬 작업은 계속하고 다음 주기에 재시도한다. */ }
-      if (!stopped) timer = setTimeout(check, 5000);
-    };
-    void check();
-    return () => { stopped = true; clearTimeout(timer); };
-  }, []);
+  useEffect(() => startAssetSyncSchedule(() => syncHooksRef.current, () => followStoreRef.current), []);
+  useEffect(() => { dispatchAppEvent(APP_EVENTS.assetSyncWake, "scope"); }, [followStore]);
   // '레퍼런스 찾기' 단추(씬 패널) — 이 씬만, 저장된 판정과 무관하게 render 폴더까지 다시 찾고 결과를 한 줄로 알린다.
   const findSceneRefs = (sceneId: string, signal: AbortSignal): Promise<void> =>
     findSceneAssetRefs(sceneId, relinkHooks, signal).then(
@@ -487,6 +481,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   // 로컬 파일을 캔버스에 넣은 직후(끌어다 놓기·붙여넣기) — 자동 복구를 한 번 더 돌려 서버 판정을 받는다.
   //  같은 내용이 서버에 있으면 원본으로 잇고(씬 갱신), 없으면 '이 PC에만' 표시가 켜진다(Jay 2026-09-29).
   const relinkSceneRefsNow = () => {
+    dispatchAppEvent(APP_EVENTS.assetSyncWake);
     void relinkAssets(false);
   };
   const renameScene = (id: string, name: string) => {
@@ -618,7 +613,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
       }
       refreshScenes();
       flashRef.current?.(
-        added ? `DB 백업에서 씬 ${added}개를 가져왔습니다.` : "가져올 씬이 없습니다.",
+        added ? t("DB 백업에서 캔버스 {count}개를 가져왔습니다.").replace("{count}", String(added)) : "가져올 캔버스가 없습니다.",
       );
       // 가져온 씬의 '다른 PC 사본' 그림도 내 프로젝트 폴더의 같은 파일로 이어 준다(2026-09-28).
       //  새로 들어온 씬의 참조만 저장된 판정과 무관하게 한 번 묻는다 — 원래 있던 씬은 그대로(2026-09-29).
@@ -627,7 +622,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
         void relinkAssets(false);
       }
     } catch (e) {
-      flashRef.current?.(e instanceof Error ? e.message : "씬을 가져오지 못했습니다.");
+      flashRef.current?.(e instanceof Error ? e.message : "캔버스를 가져오지 못했습니다.");
     }
     // 성공·실패와 무관하게 남은 개수를 다시 센다(부분 실패·다른 프로필의 새 백업 반영).
     countBackupOnlyScenes().then(setBackupOnly, () => setBackupOnly(0));
@@ -647,7 +642,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     // 연달아 쓰면 매번 띄우게 되므로 씬이 바뀔 때만(적대 리뷰 P2).
     if (!result.ok && result.reason === "missing" && missingNotifiedRef.current !== sceneId) {
       missingNotifiedRef.current = sceneId;
-      flashRef.current?.("이 씬이 더 이상 없습니다 — 다른 창에서 지웠을 수 있습니다.");
+      flashRef.current?.("이 캔버스가 더 이상 없습니다 — 다른 창에서 지웠을 수 있습니다.");
     }
     if (result.ok) missingNotifiedRef.current = null;
     // 저장소가 받지 않았다 — 오래 막혀 밀린 편집이 상한에 닿은 경우다. 이 편집은 남지 않으므로 숨기지 않는다
@@ -808,5 +803,136 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     importBackupScenes,
     sceneSaveFailing,
     sceneBackupSkippedIds,
+  };
+}
+
+/** HTTP와 별도로 5초마다 로컬 참조만 확인한다. 실행 중 도착한 신호는 한 번만 보류한다. */
+export function startAssetSyncSchedule(hooks: () => RelinkHooks, following: () => boolean) {
+  const history: HistoryFingerprints = new Map();
+  let stopped = false, running = false, forced = false, recheck = false;
+  let generation = 0, promptRevision = 0, delay = 0, due = 0;
+  let scope = "", baseline = "", previousKey = "";
+  let prompt: AssetSyncDemand | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  const visible = () => !stopped && !document.hidden;
+  const fingerprint = () => sceneAssetSyncFingerprint(history, promptRevision, following());
+  const schedule = () => {
+    clearTimeout(timer);
+    if (visible()) timer = setTimeout(() => void check(), Math.min(5000, Math.max(0, due - Date.now())));
+  };
+  const check = async () => {
+    if (!visible()) return;
+    if (running) { recheck = true; return; }
+    clearTimeout(timer);
+    const promptOnly = following();
+    const { operation, key } = assetSyncScope(promptOnly);
+    if (key !== scope) {
+      scope = key;
+      history.clear();
+      previousKey = baseline = "";
+      delay = due = 0;
+    }
+    if (prompt && !isOperationContextCurrent(prompt.operation)) prompt = undefined;
+    if (!isOperationContextCurrent(operation) || (promptOnly && !prompt)) {
+      due = Date.now() + 5000;
+      schedule();
+      return;
+    }
+    let start = fingerprint();
+    if (!forced && start === baseline && Date.now() < due) { schedule(); return; }
+    clearTimeout(wakeTimer);
+    wakeTimer = undefined;
+    running = true;
+    forced = recheck = false;
+    const turn = generation;
+    const current = () => visible() && generation === turn && following() === promptOnly;
+    let edited = false;
+    if (prompt) prompt = { ...prompt, progress: false };
+    try {
+      const result = await syncSceneAssetReferences(hooks(), current, {
+        previousKey, promptOnly, promptDemand: !!prompt,
+        beforeApply: () => { edited ||= fingerprint() !== start; },
+        afterApply: () => { if (!edited) start = fingerprint(); },
+      });
+      if (!current() || result.stale) {
+        forced = true;
+        return;
+      }
+      baseline = start;
+      const pending = !result.saved || result.pendingRegistration || result.pendingResolve || result.transferring || prompt?.pending;
+      const progress = result.progress || prompt?.progress || result.pendingKey !== previousKey;
+      delay = !pending ? 0 : result.transferring || progress || !delay ? 5000 : Math.min(60000, delay * 2);
+      previousKey = result.pendingKey;
+      due = Date.now() + (delay || 120000);
+    } catch {
+      delay = 0;
+      due = Date.now() + 5000;
+    } finally {
+      running = false;
+      if (visible()) {
+        if (forced || recheck || edited || fingerprint() !== start) void check();
+        else schedule();
+      }
+    }
+  };
+  const wake = (event: Event) => {
+    const reason = (event as CustomEvent).detail;
+    if (reason === "workspace") forced = true;
+    if (reason === "scope" || reason === "workspace") {
+      if (scope !== assetSyncScope(following()).key || forced) {
+        generation++;
+        forced = true;
+        void check();
+      }
+      return;
+    }
+    if (!visible()) return;
+    if (reason !== "check") forced = true;
+    if (running) { recheck = true; return; }
+    if (wakeTimer === undefined) wakeTimer = setTimeout(() => {
+      wakeTimer = undefined;
+      void check();
+    }, 250);
+  };
+  const demand = (event: Event) => {
+    const next = (event as CustomEvent<AssetSyncDemand>).detail;
+    if (!isOperationContextCurrent(next.operation)) return;
+    const previous = prompt?.fingerprint ?? "";
+    prompt = next.fingerprint ? next : undefined;
+    if (previous !== next.fingerprint) {
+      promptRevision++;
+      delay = 0;
+      wake(event);
+    }
+  };
+  const visibility = (event: Event) => {
+    generation++;
+    clearTimeout(timer);
+    clearTimeout(wakeTimer);
+    wakeTimer = undefined;
+    if (visible()) wake(event);
+  };
+  const storage = (event: StorageEvent) => {
+    if (event.key === STORAGE_KEYS.workspaceContext || event.key === null)
+      wake(new CustomEvent(APP_EVENTS.assetSyncWake, { detail: "workspace" }));
+  };
+  const off = subscribeSceneWindows(() => wake(new CustomEvent(APP_EVENTS.assetSyncWake, { detail: "scope" })));
+  window.addEventListener(APP_EVENTS.assetSyncWake, wake);
+  window.addEventListener(APP_EVENTS.assetSyncDemand, demand);
+  window.addEventListener("focus", wake);
+  window.addEventListener("storage", storage);
+  document.addEventListener("visibilitychange", visibility);
+  void check();
+  return () => {
+    stopped = true;
+    off();
+    clearTimeout(timer);
+    clearTimeout(wakeTimer);
+    window.removeEventListener(APP_EVENTS.assetSyncWake, wake);
+    window.removeEventListener(APP_EVENTS.assetSyncDemand, demand);
+    window.removeEventListener("focus", wake);
+    window.removeEventListener("storage", storage);
+    document.removeEventListener("visibilitychange", visibility);
   };
 }

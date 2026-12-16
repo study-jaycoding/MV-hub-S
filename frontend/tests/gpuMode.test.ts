@@ -10,6 +10,47 @@ const gpu = () => {
 const shrink = (s: GpuModeState) => send(s,
   { type: "zoom", scale: 2, now: 1000, zooming: false }, { type: "tick", now: 1150, zooming: false });
 
+describe("U3 unified lifecycle", () => {
+  const unified = () => send(start(), { type: "flag", enabled: true, unified: true });
+  it("ignores user mode and permits editing through preparation and probing", () => {
+    let s = unified();
+    expect(reduce(s, { type: "user-mode", mode: "dom" })).toBe(s);
+    for (const phase of ["dom", "preparing", "probing", "gpu"] as const)
+      expect(userEditAllowed({ ...s, phase })).toBe(true);
+    s = reduce({ ...s, userDom: true }, { type: "idle", idle: true });
+    expect(s.phase).toBe("preparing");
+  });
+  it("resource failure is scene scoped, recoverable, and does not block kinds or unlock failures", () => {
+    let s = unified();
+    s = send(s, { type: "prepared", token: s.token }, { type: "probe", token: s.token, medianMs: 1 });
+    s = reduce(s, { type: "activate", token: s.token });
+    expect(s.phase).toBe("gpu");
+    expect(reduce(s, { type: "resource", sceneId: "old", failed: true })).toBe(s);
+    s = reduce(s, { type: "resource", sceneId: "a", failed: true });
+    expect(s).toMatchObject({ phase: "dom", reason: "resource", unsupported: false, locked: null });
+    expect(s.blockedScenes.size).toBe(0);
+    expect(reduce(s, { type: "resource", sceneId: "a", failed: false }).phase).toBe("preparing");
+    expect(reduce(s, { type: "scene", sceneId: "b", unsupported: false }).phase).toBe("preparing");
+    s = send(s, { type: "failure", reason: "memory" }, { type: "resource", sceneId: "a", failed: false });
+    expect(s).toMatchObject({ phase: "dom", reason: "locked", locked: "memory" });
+  });
+  it("a passed probe waits for the editing boundary without probing again", () => {
+    let s = unified();
+    s = send(s, { type: "prepared", token: s.token }, { type: "idle", idle: false }, { type: "probe", token: s.token, medianMs: 1 });
+    expect(s.phase).toBe("probing"); expect(userEditAllowed(s)).toBe(true);
+    expect(reduce(s, { type: "probe", token: s.token, medianMs: 100 })).toBe(s);
+    const token = s.token;
+    s = reduce(s, { type: "idle", idle: true });
+    expect(s.phase).toBe("probing"); expect(s.token).toBe(token);
+    expect(reduce(s, { type: "activate", token: token - 1 })).toBe(s);
+    expect(reduce({ ...s, idle: false }, { type: "activate", token }).phase).toBe("probing");
+    s = reduce(s, { type: "activate", token });
+    expect(s.phase).toBe("gpu");
+    const legacy = start();
+    expect(send(legacy, { type: "prepared", token: legacy.token }, { type: "idle", idle: false }, { type: "probe", token: legacy.token, medianMs: 1 }).phase).toBe("gpu");
+  });
+});
+
 describe("gpuMode 우선순위", () => {
   const cases = Array.from({ length: 32 }, (_, mask) => ({
     locked: !!(mask & 1), user: !!(mask & 2), unsupported: !!(mask & 4), zoom: !!(mask & 8), busy: !!(mask & 16),

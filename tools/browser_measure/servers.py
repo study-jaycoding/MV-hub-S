@@ -181,7 +181,9 @@ def start(work: Path, ports: dict[str, int], seed: bool, source: Path | None = N
         print(f"작업 폴더에 이 도구가 만들지 않은 것이 있다({', '.join(names)}) — 지우지 않고 끝낸다. 빈 폴더나 새 폴더를 --work 로 준다: {work}")
         return 1
     work.mkdir(parents=True, exist_ok=True)
-    (work / MARKER).touch()  # 여기부터 이 폴더는 내 것 — 아래에서 만드는 것과 나중에 실측이 남기는 것(크롬 프로필·결과)을 stop 이 치울 수 있다
+    identities = {name: {"nonce": secrets.token_hex(16), "port": port} for name, port in ports.items()}
+    marker = {"work": str(work.resolve()), "servers": identities}
+    (work / MARKER).write_text(json.dumps(marker), encoding="utf-8")  # 여기부터 이 폴더는 내 것 — 아래에서 만드는 것과 나중에 실측이 남기는 것(크롬 프로필·결과)을 stop 이 치울 수 있다
     pids: dict[str, int] = {}
     for name, port in ports.items():
         data = work / name
@@ -197,6 +199,7 @@ def start(work: Path, ports: dict[str, int], seed: bool, source: Path | None = N
             stop(work, keep=False)  # 복사하다 만 것을 치운다. S 차례였다면 H 가 이미 떠 있다
             return 1
         env = server_env(os.environ, name, port, data)
+        env["MVHUB_EXECUTION_NONCE"] = identities[name]["nonce"]
         if name == "S":
             creds = {"email": f"bm-{secrets.token_hex(4)}{ADMIN_DOMAIN}", "password": secrets.token_urlsafe(18)}
             env.update({"CONTENT_HUB_ADMIN_EMAIL": creds["email"], "CONTENT_HUB_ADMIN_PASSWORD": creds["password"],

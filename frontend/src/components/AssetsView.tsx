@@ -18,8 +18,12 @@ import { makeStore, saveString } from "../lib/storage";
 import { usePlaceView } from "../lib/usePlaceView";
 import { PLACE_VIEWS_KEY, parsePlaceViews } from "../lib/placeViews";
 import { loadManageWorkspaceScope } from "../lib/manageWorkspaceScope";
+import { saveStoredWorkspaceContext } from "../lib/workspaceContext";
 import { STORAGE_KEYS } from "../lib/storageKeys";
 import { flashMsg } from "../lib/flash";
+import { downloadOne } from "../lib/download";
+import { reportSourceLocationError } from "../lib/sourceLocationFeedback";
+import { CardMenu, CARD_MENU_ICON, type CardMenuRow } from "./common/CardMenu";
 import { useFloatingPanel } from "../lib/useFloatingPanel";
 import { addWindowMouseDrag, dragLost, removeWindowMouseDrag } from "../lib/windowDrag";
 import type { AssetComment, AssetNode, CommentDrawingView, InfoTarget, PreviewTarget } from "../types";
@@ -87,9 +91,10 @@ interface Props {
   onPreview: (t: PreviewTarget) => void;
   // 계정·연결 문맥(분리 창이 읽는다) — 코멘트 그림의 [편집] 표시·저장 대상·비공개 허용. null = 준비 안 됨
   writeContext?: CommentWriteContext | null;
+  onResolveAssets?: (project: string, paths: string[]) => void; // 파일 메뉴의 ◆ 다빈치로 보내기(Jay 12-14) — 안 주면 줄 없음
 }
 
-export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
+export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAssets }: Props) {
   const t = useT();
   // 내 신원(로그인 계정 creator_uid, 단독이면 'me') — 코멘트 '내 것' 판별용. 독립 창이라 자체 조회.
   const myId = useAssetViewerIdentity();
@@ -368,12 +373,14 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     [displayTree, dir, files, project, folderSortField, folderSortDir]);
   // 우클릭 폴더 창(Jay 12-04 시안 ⑱ ④) — path = 창의 폴더, here = 창을 연 파일('방금 누른 카드'). 창 안 = 그 폴더 아래 파일 전부(지금 필터 그대로)
   const [folderPeek, setFolderPeek] = useState<{ path: string; here: string | null } | null>(null);
+  // 더 들어갈 곳이 없는 파일 카드의 우클릭 메뉴(Jay 12-14 시안 deepest_menu_v1) — paths = 원본 복사 대상(고른 것에 들었으면 고른 것 전체)
+  const [fileMenu, setFileMenu] = useState<{ node: AssetNode; paths: string[]; x: number; y: number } | null>(null);
   const peekFiles = useMemo(() => folderPeek ? filterAssetFiles({
     tree: displayTree, dir: folderPeek.path, query, meta, searchActive, activeColors, sourceOnly, commentOnly, activeTags, typeFilter,
     grayOn, disabledAssets, groupByDate, sortField, sortDir,
   }) : [], [folderPeek, displayTree, query, meta, searchActive, activeColors, sourceOnly, commentOnly, activeTags, typeFilter,
     grayOn, disabledAssets, groupByDate, sortField, sortDir]);
-  useLayoutEffect(() => setFolderPeek(null), [project]);
+  useLayoutEffect(() => { setFolderPeek(null); setFileMenu(null); }, [project]);
   const canShowFolders =folderGroups.groups.length > 0 && !isResolveLibraryRoot;
   const rememberedFolderMode = parsePlaceViews(LS.loadJSON(PLACE_VIEWS_KEY))[place]?.folders;
   // 혼합 폴더의 기본은 전체지만, 사용자가 누른 폴더 보기는 현재 경로에서 우선한다.
@@ -712,6 +719,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   }, []);
   const graphInfo = useCallback((node: AssetNode, x: number, y: number) =>
     onInfo({ kind: "file", project: projectRef.current, node, meta: metaRef.current[node.path], x, y }), [onInfo]);
+  const openFileMenu = useCallback((node: AssetNode, x: number, y: number) => setFileMenu({ node, paths: [node.path], x, y }), []);
 
   const onAssetsImported = useCallback((targetProject: string) => refreshProjectData(targetProject, true), [refreshProjectData]);
   const {
@@ -720,6 +728,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     localImports,
     importFiles,
     importGenerations,
+    controlDestinations,
     onZoneDragEnter,
     onZoneDragLeave,
     onZoneDragOver,
@@ -727,9 +736,9 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   } = useAssetDropImport({
     dir,
     project,
+    workspaceId,
     onImported: onAssetsImported,
   });
-  const visibleLocalImports = localImports.filter(item => item.project === project && item.dir === dir);
 
   const onGridMouseDown = (e: React.MouseEvent) => {
     if (e.button === 1) {
@@ -1082,13 +1091,14 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     onAuxClick: onGridAux,
     onDoubleClick: onGridDblClick,
     onKeyDown: (e: React.KeyboardEvent) => onGridKey(e.nativeEvent),
-    onContextMenu: (e: React.MouseEvent) => { // 우클릭 = 그 파일의 폴더 창 + '방금 누른 카드'(시안 ⑱ ④)
+    onContextMenu: (e: React.MouseEvent) => { // 우클릭 = 파일 메뉴 — 파일은 더 들어갈 곳이 없다(Jay 12-14 시안 deepest_menu_v1)
       if (isTypingTarget(e.target)) return; // 셀 안 글 쓰는 칸(태그·코멘트)은 기본 메뉴(붙여넣기) 그대로(Codex 묶음 리뷰 10 [5])
       const cellEl = (e.target as HTMLElement).closest(".asset-cell") as HTMLElement | null;
       const f = cellEl ? filesRef.current[Number(cellEl.dataset.idx)] : undefined;
       if (!f) return;
       e.preventDefault();
-      setFolderPeek({ path: f.path.replace(/\\/g, "/").split("/").slice(0, -1).join("/"), here: f.path });
+      const { items } = assetDragItemsForPath({ project: projectRef.current, files: filesRef.current, selected: selectedRef.current, path: f.path });
+      setFileMenu({ node: f, paths: items.map((item) => item.path), x: e.clientX, y: e.clientY });
     },
   };
 
@@ -1231,13 +1241,30 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     return rowIdx == null ? undefined : [rowIdx];
   }, [tagEditPath, files, rowModel]);
 
+  const fileMenuRows: CardMenuRow[] = [];
+  if (fileMenu) {
+    const { node, paths, x, y } = fileMenu;
+    fileMenuRows.push({ key: "preview", label: t("크게 보기"), icon: CARD_MENU_ICON.open, run: () => openPreview(node) });
+    fileMenuRows.push({ key: "info", label: t("정보"), icon: CARD_MENU_ICON.info, run: () => graphInfo(node, x, y) });
+    fileMenuRows.push({ key: "copy", label: paths.length > 1 ? t("원본 복사 · {n}장").replace("{n}", String(paths.length)) : t("원본 복사"),
+      icon: CARD_MENU_ICON.copy, kbd: t("붙이기 Ctrl+V"), run: () => copyGraphFiles(paths) });
+    if (["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)) fileMenuRows.push({ key: "reveal", label: t("원본 위치 열기"),
+      icon: CARD_MENU_ICON.folder, run: () => { api.revealAsset(project, node.path).catch(reportSourceLocationError); } });
+    fileMenuRows.push({ key: "download", label: t("다운로드"), icon: CARD_MENU_ICON.download, run: () => { void downloadOne(assetFileUrl(project, node.path), node.name); } });
+    if (onResolveAssets) fileMenuRows.push({ key: "resolve", resolve: true, icon: CARD_MENU_ICON.resolve,
+      label: paths.length > 1 ? t("다빈치로 보내기 · {n}장").replace("{n}", String(paths.length)) : t("다빈치로 보내기"),
+      run: () => onResolveAssets(project, paths) });
+  }
+
   return (
     // 우클릭 폴더 창이 떠 있는 동안 뒤 화면은 inert — 마우스는 창의 막이, Tab·초점 잃은 키는 이것이 막는다(메인 폴더 창과 같다)
     <div className="assets-view" {...(folderPeek ? { inert: "" } : {})}>
       {folderPeek && <AssetFolderPeek key={`${folderPeek.path}|${folderPeek.here ?? ""}`} project={project} path={folderPeek.path}
         files={peekFiles} here={folderPeek.here} scale={folderScale} fit={folderFit}
         lastViewedPath={lastViewed.startsWith(`${project}|`) ? lastViewed.slice(project.length + 1) : undefined}
-        onPreview={openPreview} onClose={() => setFolderPeek(null)} />}
+        onPreview={openPreview} onFileMenu={openFileMenu} onClose={() => setFolderPeek(null)} />}
+      {fileMenu && <CardMenu x={fileMenu.x} y={fileMenu.y}
+        rows={fileMenuRows} onClose={() => setFileMenu(null)} onBlocked={flashMsg} />}
       <div className="assets-view-head">
         <button
           className="assets-title"
@@ -1335,7 +1362,21 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
           onSelectDir={enterFolder}
           onDropFiles={(files, folder) => { void importFiles(files, folder); }}
           onDropGenerations={(ids, folder) => { void importGenerations(ids, folder); }}
+          onDropDestinations={(context, items, folder) => {
+            const current = new Map(localImports.map(item => [item.syncId, item]));
+            if (!items.every(({ sync_id, revision }) => {
+              const row = current.get(sync_id);
+              return row?.current() && row.context === context && row.revision === revision && !row.doneAt;
+            })) { flashMsg(t("보관 대기를 바꾸지 못했어요. 목록을 다시 확인하세요")); return; }
+            void controlDestinations("retarget", items, { project, project_id: projectIds[project], dir: folder }, context);
+          }}
           onOpenTab={folderTabs.open}
+          workspaceId={workspaceId}
+          onPickWorkspace={(workspace) => {
+            // 본창의 전환과 같은 저장값 — 나중에 켠 본창도 이 공간으로 연다. 같은 창에는 storage 이벤트가 안 오니 직접 바꾼다
+            saveStoredWorkspaceContext({ scope: "team", id: workspace.id, name: workspace.name });
+            setWorkspaceId(workspace.id);
+          }}
         />}
 
         <main
@@ -1469,7 +1510,9 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
           )}
 
           {error && <div className="error" style={{ padding: 12 }}>{error}</div>}
-          <LocalImportCards items={visibleLocalImports} onPreview={onPreview} />
+          <LocalImportCards key={workspaceId ?? ""} workspaceId={workspaceId} items={localImports} onPreview={onPreview} onInfo={onInfo}
+            onControl={controlDestinations} project={project} projectId={projectIds[project]} tree={displayTree} projects={projects}
+          linkedProjects={linkedProjects} missingProjects={missingProjects} />
 
           {isResolveLibraryRoot && !loading ? (
             <ResolveProjectBrowser key={`${project}\u0000${dir}`} project={project} dir={dir} aliases={aliases} />
@@ -1488,6 +1531,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
               disabled={disabledAssets} onColor={colorAssets} onToggleDisabled={toggleDisabledAssets} onSource={sourceAssets}
               onToggleSource={cellOnS} onComment={cellOnC} treeKey={displayTree}
               onExportDrag={nativeDragAvailable ? exportGraphDrag : undefined} onInfo={graphInfo} onCopyFiles={copyGraphFiles}
+              onResolveFiles={onResolveAssets ? (paths) => onResolveAssets(project, paths) : undefined}
               onImportFiles={importFiles} importDir={dir}
               onImportGenerations={importGenerations}
               // 썸네일 폭 = 그 자리 격자와 같게(Jay 11-27 A안) — 모음 = AssetFolderGrid 표지·직접 파일의 512, 전체 = 격자 칸(AssetCell)과 같은 계산
@@ -1499,9 +1543,9 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
               directFiles={folderGroups.directFiles} initialSelected={backTo?.key === folderGridKey ? backTo.path : null}
               scale={folderScale} fit={folderFit} layout={folderLayout} lastViewedPath={lastViewed.startsWith(`${project}|`) ? lastViewed.slice(project.length + 1) : undefined} scrollRef={gridRef} onScroll={onContentScroll}
               onEnter={enterFolder} onOpenTab={folderTabs.open} onPreview={openPreview}
-              onIn={enterFolderIn} onOpenWindow={(path, here) => setFolderPeek({ path, here })} />
+              onIn={enterFolderIn} onOpenWindow={(path, here) => setFolderPeek({ path, here })} onFileMenu={openFileMenu} />
           ) : files.length === 0 && !loading ? (
-            isResolveLibraryRoot || visibleLocalImports.length ? null : (
+            isResolveLibraryRoot || localImports.some(item => item.project === project && item.dir === placeDir) ? null : (
               <div className="assets-empty">{t("이 폴더에 미디어가 없습니다.")}</div>
             )
           ) : (

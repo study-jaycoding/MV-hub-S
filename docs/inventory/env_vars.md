@@ -11,11 +11,12 @@
 - **설정하는 곳** = 코드가 읽는 이름을 `.bat`/`.ps1` 이 `set X=`·`$env:X =` 로 주는 자리와 파이썬의 `os.environ["X"] = …`.
 - 스캔 범위는 `backend/app`·`backend/*.py`(서버 기동기 `serve.py` 등)·루트 `*.py`(`agent_push.py` 등)·`tools`·`release`·`deploy`·`frontend/src` 다. **시험 폴더(`backend/tests`·`frontend/tests`)는 보지 않는다** — 시험 전용 변수는 여기 없다.
 
-제품 환경변수 172개.
+제품 환경변수 180개.
 
 | 이름 | 기본값 | 직접 읽는 파일 | 설정하는 곳 |
 | --- | --- | --- | --- |
 | `BACKEND` | — | `frontend/vite.config.ts` | `test_dev.bat` `tools/dev_hub.py` |
+| `BASE_URL` | — | `frontend/src/components/scene/CanvasLoading.tsx` | `release/MVHub_Install.bat` |
 | `CAMERA_ORIGINAL_WORKER` | `"1"` | `tools/browser_measure/camera_original.py` `tools/tests/test_camera_ab_check.py` | `tools/browser_measure/camera_original.py` |
 | `CAMERA_TEST_RETAINED_HOME` | — | `tools/tests/test_camera_original.py` | — |
 | `CLAUDE_CODE_SESSION_ID` | `""` | `tools/mcp_adapter/server.py` | — |
@@ -101,7 +102,7 @@
 | `CONTENT_HUB_PORT` | `"0"` `"8000"` `"8010"` | `backend/app/config.py` `run_agent_session.py` `tools/endurance_probe.py` `tools/server_watchdog.py` | `MV_agent.bat` `MV_server.bat` `test_dev_hub.bat` |
 | `CONTENT_HUB_PRESERVED_MEDIA_MAX_BYTES` | `str(50 * 1024 * 1024 * 1024)` | `backend/app/services/media_cache.py` | — |
 | `CONTENT_HUB_READ_ONLY` | `"0"` | `backend/app/config.py` | — |
-| `CONTENT_HUB_REMOTE_THUMB_CONCURRENCY` | `"4"` | `backend/app/services/thumbs.py` | — |
+| `CONTENT_HUB_REMOTE_THUMB_CONCURRENCY` | `"1"` | `backend/app/services/thumbs.py` | — |
 | `CONTENT_HUB_RESOLVE_CONNECT_ATTEMPTS` | `"3"` | `backend/app/services/resolve_bridge.py` | — |
 | `CONTENT_HUB_RESOLVE_CONNECT_RETRY_DELAY_SECONDS` | `"0.4"` | `backend/app/services/resolve_bridge.py` | — |
 | `CONTENT_HUB_RESOLVE_IMPORT_ATTEMPTS` | `"2"` | `backend/app/services/resolve_bridge.py` | — |
@@ -155,6 +156,7 @@
 | `HOME` | `None` | `tools/server_console/main.py` | `MV_console.bat` |
 | `HTTPS_PROXY` | `"http://127.0.0.1:1"` | `tools/tests/test_camera_original.py` | — |
 | `HTTP_PROXY` | `"http://127.0.0.1:1"` | `tools/tests/test_camera_original.py` | — |
+| `MODE` | — | `frontend/src/lib/sceneUndoPersistence.ts` `frontend/src/lib/theme.ts` | `task_launch.bat` |
 | `MVHUB_ACTIVATION_CONTROL` | `""` `''` | `backend/app/services/release_update.py` `backend/app/services/runtime_activation.py` `run_agent_session.py` | `MV_agent.bat` `update_release_worker.bat` |
 | `MVHUB_ACTIVATION_ROOT` | `""` `''` | `backend/app/services/release_update.py` `backend/app/services/runtime_activation.py` | `MV_agent.bat` `update_release_worker.bat` |
 | `MVHUB_APP_BROWSER` | `""` | `run_agent_session.py` | — |
@@ -165,11 +167,17 @@
 | `MVHUB_CLI_TRACK_BUDGET` | `10` | `agent_push.py` | — |
 | `MVHUB_CMDCMDLINE` | `""` | `run_agent_session.py` | `MV_agent.bat` |
 | `MVHUB_DEV_FRONTEND_PORT` | `""` | `backend/app/routers/clean_feed.py` | `test_dev.bat` |
+| `MVHUB_DRAG_DEFER` | — | `backend/app/services/windows_drag.py` | — |
+| `MVHUB_DRAG_DEFER_WAKE` | — | `backend/app/services/windows_drag.py` | — |
+| `MVHUB_DRAG_TRACE` | — | `backend/app/db.py` `backend/app/main.py` `backend/app/repo/identity.py` `backend/app/services/media_cache.py` `backend/app/services/operational_logging.py` `backend/app/services/windows_drag.py` | — |
 | `MVHUB_EXECUTION_NONCE` | `""` `''` | `backend/app/services/release_update.py` `backend/app/services/runtime_activation.py` `run_agent_session.py` | `MV_agent.bat` `update_release_worker.bat` |
 | `MVHUB_LOCAL_URLS` | `"http://127.0.0.1:8010,http://127.0.0.1:8012"` | `backend/app/resources/resolve/MVHub_Importer.py` | — |
+| `MVHUB_MVBOARD_HOME` | — | `backend/app/services/mvboard_install.py` | — |
+| `MVHUB_MVBOARD_SOURCE` | — | `backend/app/services/mvboard_install.py` `tools/server_console/mvboard_stage.py` | `test_dev.bat` |
 | `MVHUB_NAMES_READONLY` | — | `backend/app/routers/library.py` | `test_dev.bat` `test_dev_server.bat` |
 | `MVHUB_NO_BROWSER` | — | `tools/dev_hub.py` | `update_release_worker.bat` |
 | `MVHUB_OPEN_LINK` | — | `backend/app/routers/open_generation.py` `backend/app/services/open_link.py` | — |
+| `MVHUB_OPEN_URL` | `""` | `run_agent_session.py` | `MV_agent.bat` `test_dev.bat` |
 | `MVHUB_PROCESS_ROLE` | `"unknown"` | `backend/app/services/runtime_activation.py` | `MV_agent.bat` `update_release_worker.bat` |
 | `MVHUB_SERVER_TLS_DIR` | `''` | `tools/server_console/install.py` `tools/server_tls.py` | — |
 | `MVHUB_SESSION_GUARDED` | `None` | `run_agent_session.py` `tools/workroom.py` | `run_agent_session.py` |
@@ -212,7 +220,7 @@
 | `COMPUTERNAME` | `backend/app/routers/registry_helper.py` `backend/app/services/worker_backup.py` `tools/server_console/install.py` |
 | `HOMEDRIVE` | `tools/server_console/install.py` |
 | `HOMEPATH` | `tools/server_console/install.py` |
-| `LOCALAPPDATA` | `agent_push.py` `backend/app/config.py` `backend/app/routers/mcp.py` `backend/app/services/agent_chat_install.py` `backend/app/services/agent_chat_process.py` `backend/app/services/clean_feed_window.py` `backend/app/services/open_link.py` `backend/app/services/release_update.py` `open_link.py` `run_agent_session.py` `tools/mcp_adapter/local_setup.py` `tools/mcp_adapter/update.py` `tools/server_console/install.py` |
+| `LOCALAPPDATA` | `agent_push.py` `backend/app/config.py` `backend/app/routers/mcp.py` `backend/app/services/agent_chat_install.py` `backend/app/services/agent_chat_process.py` `backend/app/services/clean_feed_window.py` `backend/app/services/mvboard_install.py` `backend/app/services/open_link.py` `backend/app/services/release_update.py` `open_link.py` `run_agent_session.py` `tools/mcp_adapter/local_setup.py` `tools/mcp_adapter/update.py` `tools/server_console/install.py` |
 | `PATH` | `backend/app/services/agent_chat_process.py` |
 | `PROGRAMDATA` | `backend/app/services/resolve_bridge.py` `backend/app/services/resolve_script_installer.py` `tools/server_console/install.py` `tools/server_tls.py` |
 | `PROGRAMFILES` | `backend/app/services/resolve_bridge.py` `backend/app/services/resolve_diagnostics.py` |

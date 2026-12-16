@@ -21,6 +21,8 @@ import { audioModelBlocked, audioParamsError, isTtsModel, isVideoVoiceModel, req
 //        · 2026-11-27 Jay 추가: MAGI-2(magi_2, Sand AI — 1080p 하나·4~30초·소리, CLI 1.2.2 카탈로그)
 //        · 2026-11-27 Jay: 계열 순서 = Seedance·MAGI·MiniMax·Kling·Google(Gemini)·Wan — 타일은 이 목록에 처음 나오는 계열 순서로 선다(첫 자리 Seedance 2.5 = 기본 모델 그대로)
 //        · 2026-12-08 Jay 추가: Happy Wan(happy_wan)·Happy Wan Prime(happy_wan_prime, Falcon — 2~45초·소리·480p/720p/1080p, CLI 1.2.2 카탈로그) — Wan 과 따로 계열, 자리는 MAGI 오른쪽(Jay)
+//        · 2026-12-15 Jay 추가: Kling 4.5 Preview(kling_4_5_preview — 3~45초·480p/1080p·시작/끝 프레임만·소리 없음, CLI 1.2.2 카탈로그) — Kling 계열 맨 앞
+//        · 2026-12-16 Jay: Kling 계열을 Happy Wan 바로 다음으로 → 계열 순서 = Seedance·Happy Wan·Kling·MAGI·MiniMax·Google(Gemini)·Wan
 //   ※ Gemini Omni Flash(gemini_omni)는 2026-09-15 노출 제외(Jay 요청). CLI 카탈로그엔 남아 있고 이 목록에서만 뺐다 —
 //     이 모델로 만든 생성물은 0건이라 기존 카드 표시엔 영향 없다(DB 대조 확인).
 // 각 모델의 옵션은 CLI 스키마(get_model_params)로 동적 렌더 — 모델마다 다른 파라미터 자동 반영.
@@ -28,7 +30,7 @@ import { audioModelBlocked, audioParamsError, isTtsModel, isVideoVoiceModel, req
 //   ai_stylist/skin_enhancer/shots 변형도 표시명은 "Nano Banana Pro"지만 프리셋 전용(프롬프트 없음)이라 일반 드롭다운엔 제외.
 export const ALLOWED: Record<"image" | "video" | "audio", string[]> = {
   image: ["nano_banana_3", "nano_banana_2_1", "nano_banana_flash", "nano_banana_2_lite", "nano_banana_pro", "gpt_image_2_6", "gpt_image_2_6_flare", "gpt_image_2_5", "gpt_image_2", "seedream_5_5", "seedream_v5_pro", "seedream_5_0_flash", "seedream_v5_lite"],
-  video: ["seedance_2_5", "seedance_2_0", "seedance_2_0_mini", "happy_wan", "happy_wan_prime", "magi_2", "minimax_h3", "minimax_h3_max", "kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime"],
+  video: ["seedance_2_5", "seedance_2_0", "seedance_2_0_mini", "happy_wan", "happy_wan_prime", "kling_4_5_preview", "kling4_0", "kling_4_0_flash", "magi_2", "minimax_h3", "minimax_h3_max", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime"],
   audio: ["seed_audio", "elevenlabs_v4", "elevenlabs_v4_turbo", "text2speech_v2", "qwen_audio_tts"],
 };
 
@@ -80,6 +82,7 @@ export const MODEL_DISPLAY_NAMES: Record<string, string> = {
   seedance_2_5: "Seedance 2.5",
   seedance_2_0: "Seedance 2.0",
   seedance_2_0_mini: "Seedance 2.0 Mini",
+  kling_4_5_preview: "Kling 4.5 Preview",
   kling4_0: "Kling 4.0",
   kling_4_0_flash: "Kling 4.0 Flash",
   gemini_omni_flash_1_2: "Gemini Omni Flash 1.2",
@@ -105,7 +108,7 @@ export const HIDDEN_PARAMS = new Set([
   "prompt", "dialogue", "medias", "input_images", "folder_id", "batch_size",
   "image_references", "video_references", "audio_references", "start_image", "end_image",
   "video", "ref_image", "input_video",
-  "is_inpaint", "mask", "draft", "draft_job_id",
+  "is_inpaint", "mask", "draft", "draft_job_id", "draft_upscale_model", // Draft 완성용 내부 칸(Kling 4.5 Preview) — 첫 값이 자동으로 실리지 않게
 ]);
 
 // 모델별 숨김 파라미터 — 그 모델에서만 칸을 보이지 않는다(2026-11-19 R&D 제이/101 실측).
@@ -165,6 +168,11 @@ export const MODEL_DEFAULT_OVERRIDE: Record<string, Record<string, string>> = {
   minimax_h3: { duration: "5" },
 };
 
+// 기본값이 없는(null) 선택지를 enum 첫 값으로 채우지 않는 칸 — 고르기 전엔 보내지 않아 힉스필드 기본을 쓴다(고급 창에 'Default').
+//  · Kling 4.5 Preview prompt_mode(director·precision): CLI 기본 null, 공식 설명 없음 · 2026-12-15 견적은 두 값·없음 모두 같은 값.
+const NULL_DEFAULT_PARAMS: Record<string, ReadonlySet<string>> = { kling_4_5_preview: new Set(["prompt_mode"]) };
+export const keepsNullDefault = (model: string, name: string): boolean => NULL_DEFAULT_PARAMS[model]?.has(name) === true;
+
 // 파라미터의 '실효 기본값' — 오버라이드(enum 에 존재할 때) > 스키마 default > enum 첫값.
 export function effectiveDefault(p: {
   name: string;
@@ -174,7 +182,7 @@ export function effectiveDefault(p: {
   const ov = MODEL_DEFAULT_OVERRIDE[model]?.[p.name] ?? DEFAULT_OVERRIDE[p.name];
   if (ov != null && (!p.enum?.length || p.enum.includes(ov))) return ov;
   if (p.default != null) return p.default as string | number;
-  if (isTtsModel(model)) return undefined;
+  if (isTtsModel(model) || keepsNullDefault(model, p.name)) return undefined;
   if (p.enum?.length) return p.enum[0];
   return undefined;
 }
@@ -436,6 +444,16 @@ const paramsCache = new Map<string, ModelParamsOut>(); // 완료된 결과 — �
 const paramsInflight = new Map<string, Promise<ModelParamsOut>>(); // 진행 중 요청 — 중복 요청 흡수
 const costCache = new Map<string, CostEstimate>();
 const costInflight = new Map<string, Promise<CostEstimate>>();
+const warmQueue = new Map<string, () => Promise<void>>();
+const warming = new Set<string>();
+function drainWarmups(): void {
+  while (warming.size < 2 && warmQueue.size) {
+    const [model, run] = warmQueue.entries().next().value!;
+    warmQueue.delete(model);
+    warming.add(model);
+    void run().catch(() => {}).finally(() => { warming.delete(model); drainWarmups(); });
+  }
+}
 const PARAMS_TTL_SECONDS = 3600;
 const COST_TTL_SECONDS = 12 * 3600;
 // 구 서버의 메타데이터 없는 응답은 수신 시각으로 재조회만 예약하고, 서버 저장시각을 만들지 않는다.
@@ -814,7 +832,7 @@ export function useModels(
   useEffect(() => {
     if (!policyReady) return;
     // 기본옵션을 제약 보정까지 적용해 '정착' 상태로 만든 뒤 그 비용을 예열(모델 선택 시 cost effect 가 낼 키와 일치).
-    const warmCost = (m: string, params: ModelParam[]) => {
+    const warmCost = async (m: string, params: ModelParam[]) => {
       let opts = defaultOptions(params, m);
       for (let i = 0; i < 4; i++) {
         const c = correctedOptions(m, params, opts);
@@ -824,26 +842,28 @@ export function useModels(
       const key = costKey(m, opts);
       const cached = costCache.get(key);
       if (cached && cacheFresh(cached, COST_TTL_SECONDS)) return;
-      loadCost(key, m, normalizeSeedanceDraftParams(m, opts))
-        .then((r) => {
-          if (!cacheFresh(r, COST_TTL_SECONDS)) return loadCost(key, m, normalizeSeedanceDraftParams(m, opts), true);
-        })
-        .catch(() => {});
+      try {
+        const result = await loadCost(key, m, normalizeSeedanceDraftParams(m, opts));
+        if (!cacheFresh(result, COST_TTL_SECONDS)) await loadCost(key, m, normalizeSeedanceDraftParams(m, opts), true);
+      } catch { /* 비용 실패가 스키마 갱신을 막지 않는다. */ }
     };
     for (const m of [...ALLOWED.image, ...ALLOWED.video].filter((jt) => !blocked(jt))) {
-      const cached = paramsCache.get(m);
-      if (cached) {
-        warmCost(m, cached.params);
-        if (cacheFresh(cached, PARAMS_TTL_SECONDS)) continue;
-      }
-      if (!warmDue(m)) continue; // 잇달아 실패한 모델 — 기다리는 중(실제 선택은 위 모델 effect 가 바로 묻는다)
-      loadModelParams(m)
-        .then(async (r) => {
-          warmCost(m, r.params);
-          if (r.params.length && !cacheFresh(r, PARAMS_TTL_SECONDS)) warmCost(m, (await loadModelParams(m, true)).params);
-        })
-        .catch(() => {});
+      if (warming.has(m) || warmQueue.has(m)) continue;
+      // Queued models are not in paramsInflight: a user's selection can query immediately.
+      warmQueue.set(m, async () => {
+        if (!modelAllowed({ allowed: allowedRef.current }, m)) return;
+        const cached = paramsCache.get(m);
+        if (cached) {
+          await warmCost(m, cached.params);
+          if (cacheFresh(cached, PARAMS_TTL_SECONDS)) return;
+        }
+        if (!warmDue(m)) return;
+        const result = await loadModelParams(m);
+        await warmCost(m, result.params);
+        if (result.params.length && !cacheFresh(result, PARAMS_TTL_SECONDS)) await warmCost(m, (await loadModelParams(m, true)).params);
+      });
     }
+    drainWarmups();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [policyReady, allowed]);
 

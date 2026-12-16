@@ -16,8 +16,9 @@ vi.mock("../src/lib/assetBroadcast", () => ({ postAssetsUpdated: vi.fn() }));
 vi.mock("../src/lib/downloadDir", () => ({ saveToDownloadDir: mocks.saveToDownloadDir }));
 vi.mock("../src/lib/flash", () => ({ flashMsg: mocks.flashMsg }));
 
+import { invalidateOperationContext } from "../src/app/operationContext";
 import { useAssetDropImport } from "../src/components/assets/useAssetDropImport";
-import { downloadMany, downloadOne } from "../src/lib/download";
+import { downloadMany, downloadOne, generationDownloadNames, nameGenerationItems } from "../src/lib/download";
 import { useGenerationUtilityActions } from "../src/lib/useGenerationUtilityActions";
 import type { Generation } from "../src/types";
 
@@ -119,6 +120,57 @@ it("일괄 다운로드 — 도는 중에 다시 누르면 받지 않고 알린�
   expect(fetchMock).toHaveBeenCalledTimes(3);
 });
 
+// 12-15 묶음 리뷰 재확인 지적 2 — 파일 이름을 묻는 사이 계정·서버가 바뀌면 바뀐 계정으로 ZIP 을 받지 않는다
+it("일괄 다운로드 ZIP — 이름을 묻는 사이 계정이 바뀌면 하나도 받지 않고 멈춘 이유만 알린다", async () => {
+  const names = held<{ names: Record<string, unknown> }>();
+  mocks.jsonFetch.mockImplementation(() => names.next());
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const flash = vi.fn();
+  let actions!: ReturnType<typeof useGenerationUtilityActions>;
+  function Host() { actions = useGenerationUtilityActions({ flash, openRecipe: () => {} }); return null; }
+  act(() => root.render(<Host />));
+  const done = actions.bulkDownload([generation("g1"), generation("g2")], "zip");
+  await settle();
+  invalidateOperationContext(); // 이름 응답을 기다리는 사이 계정 바뀜
+  names.waiting[0].resolve({ names: {} });
+  await done;
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(mocks.saveToDownloadDir).not.toHaveBeenCalled();
+  expect(flash).toHaveBeenLastCalledWith("계정 또는 서버가 바뀌어 ZIP 받기를 멈췄습니다");
+});
+
+it("ZIP 이름 묻기 — 200장을 넘으면 묶음마다 계정을 다시 보고, 바뀌었으면 다음 묶음은 묻지 않는다(묻기만 해도 번호가 매겨진다)", async () => {
+  const names = held<{ names: Record<string, unknown> }>();
+  mocks.jsonFetch.mockImplementation(() => names.next());
+  let current = true;
+  const items = Array.from({ length: 201 }, (_, i) => ({ name: `g${i}.png`, genId: `g${i}` }));
+  const done = nameGenerationItems(items, () => current);
+  await settle();
+  expect(mocks.jsonFetch).toHaveBeenCalledTimes(1);
+  current = false;
+  names.waiting[0].resolve({ names: {} });
+  await done;
+  expect(mocks.jsonFetch).toHaveBeenCalledTimes(1);
+});
+it("이름 묻기 — 계정이 바뀐 뒤의 새 요청은 옛 계정이 기다리는 묶음에 합류하지 않고 따로 묻는다", async () => {
+  const names = held<{ names: Record<string, unknown> }>();
+  mocks.jsonFetch.mockImplementation(() => names.next());
+  let current = true;
+  const items = Array.from({ length: 201 }, (_, i) => ({ name: `g${i}.png`, genId: `g${i}` }));
+  const old = nameGenerationItems(items, () => current);
+  await settle();
+  expect(mocks.jsonFetch).toHaveBeenCalledTimes(1);
+  invalidateOperationContext();
+  current = false;
+  const fresh = generationDownloadNames(["g200"]); // 옛 계정의 둘째 묶음에 들어 있던 생성물
+  await settle();
+  expect(mocks.jsonFetch).toHaveBeenCalledTimes(2);
+  names.waiting[0].resolve({ names: {} });
+  names.waiting[1].resolve({ names: { g200: { name: "n.png", numbered: true } } });
+  expect(await fresh).toEqual({ g200: { name: "n.png", numbered: true } });
+  await old;
+});
 it("Assets 반입 — 올리는 중인 같은 파일을 다시 놓으면 올리지 않는다(서버가 _2 로 사본을 만든다). '가져오는 중' 표시는 겹친 반입이 다 끝나야 꺼진다", async () => {
   const uploads = held<{ saved: string[]; skipped: string[] }>();
   mocks.uploadAssets.mockImplementation(() => uploads.next());

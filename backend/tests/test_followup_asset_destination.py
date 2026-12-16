@@ -9,7 +9,7 @@ from test_asset_sync import PNG, storage
 from test_generation_asset_destinations import setup, worker
 
 
-def register(conn, base, monkeypatch, *, folder="selected", owner="user_a"):
+def register(conn, base, monkeypatch, *, folder="selected", owner="user_a", approved=True):
     root = base / "assets"
     (root / folder).mkdir(parents=True, exist_ok=True)
     source = base / "local.png"
@@ -17,10 +17,14 @@ def register(conn, base, monkeypatch, *, folder="selected", owner="user_a"):
     monkeypatch.setattr(destination.active_account, "active_uid", lambda: "user_a")
     monkeypatch.setattr(destination.active_account, "account_key", lambda: "")
     monkeypatch.setattr(destination.shared_connection, "base_url", lambda: "http://sync.invalid")
-    return destination.register(conn, path=source, file_path="asset:imports|local.png",
+    receipt = destination.register(conn, path=source, file_path="asset:imports|local.png",
         digest=hashlib.sha256(PNG).hexdigest(), size=len(PNG), media_type="image", owner=owner,
         destination={"kind": "project", "root_path": str(root), "project_name": "Project",
                      "project_id": "p", "relative_dir": folder}, name="original.png")
+    if approved:
+        # Worker fixtures explicitly represent a previously approved request.
+        conn.execute("UPDATE asset_destination_outbox SET state='queued' WHERE sync_id=?", (receipt['sync_id'],))
+    return receipt
 
 
 def test_folder_destination_is_distinct_from_imp_cap_and_idempotent(storage, monkeypatch):
@@ -159,7 +163,7 @@ def test_folder_upload_returns_local_receipt_before_touching_destination(storage
     result = asyncio.run(assets.upload_assets(request, project="Offline", dir="selected",
         files=[UploadFile(io.BytesIO(PNG), filename="input.png")]))
     assert result["saved"] == []
-    assert result["queued"][0]["sync_state"] == "queued"
+    assert result["queued"][0]["sync_state"] == "held"
     assert result["queued"][0]["asset_content_id"] == "sha256:" + hashlib.sha256(PNG).hexdigest()
     assert (base / "local-assets/imports/input.png").read_bytes() == PNG
     assert not (base / "unavailable").exists()
@@ -229,6 +233,7 @@ def test_upload_and_generation_commit_same_bytes_concurrently_without_overwrite(
     service, _, conn, base = worker
     finish(worker)
     queue_uploaded_result(worker)
+    conn.execute("UPDATE asset_destination_outbox SET state='queued'")
     barrier = threading.Barrier(2)
     original_link = destination.os.link
 

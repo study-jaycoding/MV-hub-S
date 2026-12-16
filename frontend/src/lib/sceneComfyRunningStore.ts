@@ -5,7 +5,12 @@
 //  → 인스턴스 밖 모듈 store 에 기록하면 탭을 오가도 실행중 표시가 살아있다. (glow 의 sceneRecentDoneStore 와 동형)
 import { shareWindowLive } from "./popupWindows";
 import { comfyCardRuntime } from "./comfyRunState";
-import type { Scene } from "./scenes";
+import type { Scene, SceneCard } from "./scenes";
+
+// 카드 본문과 산 카드 수명이 같은 실행 판정을 쓴다(runtime 의 false 도 권위가 있다).
+export function comfyCardRunning(card: SceneCard, scope: string, runtimeRunning: boolean | undefined, runningLocal: boolean): boolean {
+  return runtimeRunning ?? (isComfyRunning(card.id, scope) || runningLocal || card.comfyCfg?.status === "running");
+}
 
 const running = new Map<string, number>(); // cardId → 중첩 실행 카운트(같은 카드 여러 번 on 대비)
 // 이 창의 예약/전송(응답 대기 포함)이 끝나기 전에는 not_found로 정리하지 않는다.

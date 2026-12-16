@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from ..db import get_connection
 from ..emailnorm import norm_email
@@ -281,6 +281,63 @@ def account_emails_by_creator_uids(creator_uids: list[str]) -> dict[str, str]:
     return {uid: next(iter(emails)) for uid, emails in grouped.items() if len(emails) == 1}
 
 
+def register_duration_backfill(
+    origin: str, my_uid: Optional[str], current_origin: Callable[[], str] | None = None,
+) -> bool:
+    """계정 DB마다 마지막 등록 주소만 기억한다. 미전송·삭제·재시도 대기는 보존한다."""
+    isolated = origin == "isolated" and my_uid is None
+    if not origin or (not isolated and not (my_uid or "").strip()):
+        return False
+    key = "telemetry_duration_backfill_origin"
+    with get_connection() as conn:
+        _ensure_schema(conn)
+
+        def registered() -> bool:
+            saved = conn.execute("SELECT value FROM app_setting WHERE key=?", (key,)).fetchone()
+            return bool(saved and saved["value"] == origin)
+
+        # 대시보드 조회 때마다 쓰기 잠금을 잡지 않는다. 등록할 때만 잠근 뒤 재확인한다.
+        if registered():
+            return False
+        conn.execute("BEGIN IMMEDIATE")
+        if registered():
+            return False
+        conn.execute(
+            "INSERT INTO telemetry_outbox(local_gen_id, dirty_at, dirty_rev) "
+            "SELECT g.id, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1 FROM generation g "
+            "WHERE g.deleted_at IS NULL AND (? OR g.creator_uid=?) "
+            "ON CONFLICT(local_gen_id) DO UPDATE SET dirty_at=excluded.dirty_at, "
+            "dirty_rev=telemetry_outbox.dirty_rev+1, pushed_at=NULL "
+            "WHERE telemetry_outbox.pushed_at IS NOT NULL AND telemetry_outbox.is_tombstone=0",
+            (isolated, my_uid),
+        )
+        if current_origin is not None and current_origin() != origin:
+            conn.rollback()
+            return False
+        conn.execute(
+            "INSERT INTO app_setting(key,value) VALUES(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, origin),
+        )
+    return True
+
+
+def video_duration_seconds(params: str | None, videos: int) -> float | None:
+    """요청 길이는 영상 결과에만 적용한다. 파일을 열거나 params 원문을 보내지 않는다."""
+    if not videos:
+        return None
+    try:
+        data = json.loads(params) if params else None
+        value = data.get("duration") if isinstance(data, dict) else None
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            return None
+        seconds = float(value)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return None
+    if not 0 < seconds <= 3600 or seconds * videos > 86_400:
+        return None
+    return seconds * videos
+
+
 def build_telemetry_facts(
     gen_ids: Optional[list[str]] = None,
     my_uid: Optional[str] = None,
@@ -310,7 +367,8 @@ def build_telemetry_facts(
         # 결과 파일 부분 지문(docs/RESULT_FINGERPRINT.md) — 결과가 정확히 1개일 때만. 확인용 asset id 는
         # 같은 조회에서 잡되 서버로는 보내지 않는다(드레이너가 '_' 키를 떼고 보낸다).
         # (결과가 1개면 LIMIT 1 세 조회가 같은 행을 본다 — idx_asset_generation 으로 행마다 찾는다.)
-        "(SELECT COUNT(*) FROM asset a WHERE a.generation_id=g.id) AS _fp_asset_count, "
+        "g.params, (SELECT COUNT(*) FROM asset a WHERE a.generation_id=g.id) AS result_count, "
+        "(SELECT COUNT(*) FROM asset a WHERE a.generation_id=g.id AND a.type='video') AS _videos, "
         "(SELECT a.id FROM asset a WHERE a.generation_id=g.id LIMIT 1) AS _fp_asset_id, "
         "(SELECT a.result_bytes FROM asset a WHERE a.generation_id=g.id LIMIT 1) AS result_bytes, "
         "(SELECT a.result_head_sha FROM asset a WHERE a.generation_id=g.id LIMIT 1) AS result_head_sha "
@@ -330,7 +388,8 @@ def build_telemetry_facts(
         fact["is_shared"] = bool(fact.get("is_shared"))
         fact["is_deleted"] = False
         fact["deleted_at"] = None
-        if fact.pop("_fp_asset_count", None) != 1 or not (
+        fact["duration_seconds"] = video_duration_seconds(fact.pop("params"), fact.pop("_videos"))
+        if fact["result_count"] != 1 or not (
             fact.get("result_bytes") and fact.get("result_head_sha")
         ):
             fact["result_bytes"] = fact["result_head_sha"] = fact["_fp_asset_id"] = None

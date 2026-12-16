@@ -8,6 +8,9 @@
 //   카드를 판 밖으로 끌기 = 원본 끌어내기(캔버스·프롬프트·바탕화면) · 카드 우클릭 = 크게 보기·정보·원본 복사·원본 위치·다운로드 · Ctrl+A = 전부 고르기(Jay 11-27).
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { DragEvent } from "react";
+import { useGpuMode } from "../../../lib/theme";
+import type { AssetGraphGpuHandle, AssetGraphGpuProps } from "./AssetGraphGpu";
+import type { GraphGpuInput } from "./assetGraphGpuScene";
 import { filesFromDataTransfer } from "../../../lib/media";
 import { useDragEndReset } from "../../../lib/useDragEndReset";
 import { acceptsAssetFiles, acceptsAssetGenerations, assetDroppedGenerationIds, type AssetImportPlaced } from "../useAssetDropImport";
@@ -32,6 +35,7 @@ import { backgroundKeysBlocked, dropFocusAfterPress, isTypingTarget, useLooseKey
 import { isKeyHandled, markKeyHandled } from "../../../lib/keyHandled";
 import { boardShown, cameraAt, centerOf, readQuickmark, sameCamera, useQuickmarkKeys, writeQuickmark, type Quickmark, type QuickmarkArea, type QuickmarkCenter, type QuickmarkNotice } from "../../../lib/quickmarks";
 import { QuickmarkToast } from "../../common/QuickmarkToast";
+import { CARD_MENU_ICON } from "../../common/CardMenu";
 import { SceneToolRail, type DrawSettings, type SceneRailTool } from "../../scene/SceneToolRail";
 import { alignNodes, alignWayOf, type AlignWay } from "../../../lib/sceneLayout";
 import { minimapViewBox } from "../../../lib/sceneViewport";
@@ -46,7 +50,7 @@ import { FolderCardCoverContent } from "../../FolderCardVisuals";
 import { FolderIcon } from "../../FolderIcon";
 import { MediaThumbnail } from "../../MediaThumbnail";
 import { TagEditor } from "../../TagEditor";
-import { GRAPH_MAX_CARDS, NONE_ANCHOR_ID, keywordModel, litFrom, tagModel, groupModel, type GraphAnchor, type GraphCard, type GraphLink } from "./assetGraphModel";
+import { GRAPH_DOM_MAX_CARDS, NONE_ANCHOR_ID, keywordModel, litFrom, tagModel, groupModel, type GraphAnchor, type GraphCard, type GraphLink } from "./assetGraphModel";
 import { homeAnchors, layoutGraph, type GraphLayout, type Point } from "./assetGraphLayout";
 import {
   DEFAULT_GRAPH_SETTINGS, EMPTY_GRAPH_PLACE, KEYWORD_COUNT_MAX, readGraphPlace, readGraphSettings, writeGraphPlace, writeGraphSettings,
@@ -89,6 +93,7 @@ export interface AssetGraphViewProps {
   onExportDrag?: (items: SpotlightAssetDragItem[]) => void;
   onInfo?: (file: AssetNode, x: number, y: number) => void;
   onCopyFiles?: (paths: string[]) => void; // 원본 복사(허브 파일 클립보드) — 붙일 곳에서 Ctrl+V
+  onResolveFiles?: (paths: string[]) => void; // 파일 카드 메뉴의 ◆ 다빈치로 보내기(Jay 12-14) — 원본 복사와 같은 묶음
   /** 카드 썸네일 폭 = 그 자리 격자가 같은 파일에 쓰는 폭(Jay 11-27 A안) — 전엔 320 고정이라 격자(256/512)와 주소가 달라 서버가 새로 줄이고 캐시도 따로였다.
    *  없으면 256(서버가 미리 굽는 폭 — backend thumbs.THUMB_WIDTHS) */
   thumbPx?: number;
@@ -106,8 +111,8 @@ const PANEL_W = 258;
 const RAIL_W = 54; // 왼쪽 도구 막대 자리(scene.css .scene-tool-rail left 12 + 폭 42) — 판 가운데 기준 넷(맞추기·줌·지도·퀵마크)에서 뺀다
 const LAYOUT_ASPECT = 1.45; // 창 크기와 상관없이 같은 모양 — 다시 열 때 그대로여야 한다
 const DRAG_PX = 4;
-const ZOOM_MIN = 0.12, ZOOM_MAX = 2.6;
-const clampGraphZoom = (z: number) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
+const ZOOM_MAX = 2.6;
+export const graphZoomMin = (gpu: boolean) => gpu ? 0.02 : 0.12;
 const QUICKMARK_GLIDE_MS = 260; // 같은 폴더 퀵마크 이동 — 캔버스 맞춤(250ms)과 같은 느낌
 // 줌 막대·지도·점 격자(Jay 12-02 — 캔버스와 같은 모양·규칙). 지도 = 막대 폭 × 130 고정, 내용은 안쪽 여백 안 가로·세로 가운데
 //  (캔버스 SceneMinimap 의 MM_BAR_W·MM_BOX_H·MM_INSET·MM_TINY 와 같은 값 — 캔버스 12-03 ⑫ C, 어셋 지도는 Jay 12-04 맞춤)
@@ -253,14 +258,14 @@ function layoutMoved(a: GraphLayout, b: GraphLayout) {
 
 /** 카드·점은 브라우저 애니메이션(transform)으로 옛 자리 → 끝 자리(React 가 이미 그린 left/top). 합성기가 옮겨서 판을 다시 칠하지 않는다 —
  *  left/top 을 프레임마다 바꾸면 400장 판 전체를 다시 칠해 프레임마다 50~80ms 였다(실측 11-26, 합성기 쪽은 17ms). */
-function slideTo(root: HTMLElement, before: GraphLayout, now: GraphLayout): Animation[] {
+function slideTo(root: HTMLElement, before: GraphLayout, now: GraphLayout, skipCards = false): Animation[] {
   const out: Animation[] = [];
   const slide = (el: HTMLElement, from: Point | undefined, to: Point | undefined, tail: string) => {
     if (!from || !to || Math.abs(from.x - to.x) + Math.abs(from.y - to.y) < 0.5) return;
     out.push(el.animate([{ transform: `translate(${from.x - to.x}px, ${from.y - to.y}px)${tail}` }, { transform: tail.trim() || "none" }],
-      { duration: GLIDE_MS, easing: GLIDE_EASE }));
+      { duration: GLIDE_MS, easing: GLIDE_EASE, ...(skipCards ? { fill: "both" as const } : {}) }));
   };
-  for (const el of root.querySelectorAll<HTMLElement>("[data-graph-card]")) slide(el, before.cards.get(el.dataset.graphCard!), now.cards.get(el.dataset.graphCard!), "");
+  if (!skipCards) for (const el of root.querySelectorAll<HTMLElement>("[data-graph-card]")) slide(el, before.cards.get(el.dataset.graphCard!), now.cards.get(el.dataset.graphCard!), "");
   // 점은 CSS 가 가운데 맞춤(translate -50%)을 쓴다 — 덮지 않게 뒤에 붙인다
   for (const el of root.querySelectorAll<HTMLElement>("[data-graph-anchor]")) slide(el, before.anchors.get(el.dataset.graphAnchor!), now.anchors.get(el.dataset.graphAnchor!), " translate(-50%, -50%)");
   return out;
@@ -289,7 +294,7 @@ function paintEdges(root: HTMLElement, at: GraphLayout) {
 /** 끄는 동안 직접 옮긴 DOM(Jay 11-27 — 이동마다 판 전체를 다시 그리지 않게). saved = 처음 옮기기 전 값(카드·점 left/top, 선·상자 속성) —
  *  놓기·끌어내기·취소 때 되돌린 뒤 상태를 바꾼다. React 는 바뀐 값만 다시 쓰므로 그대로인 값(제자리로 돌아가는 카드)은 우리가 되돌려야 한다. */
 type DragDom = { cards: Map<string, HTMLElement>; anchors: Map<string, HTMLElement>; lines: SVGLineElement[]; rects: Map<string, SVGRectElement> };
-type DragPaint = { saved: Map<Element, Record<string, string>>; dom: DragDom | null };
+type DragPaint = { saved: Map<Element, Record<string, string>>; dom: DragDom | null; at?: GraphLayout; restoreGpu?: () => void };
 type Painted = Pick<GraphLayout, "cards" | "anchors" | "boxes">;
 
 function dragDom(root: HTMLElement): DragDom {
@@ -309,6 +314,7 @@ function restorePaint(paint: DragPaint | undefined) {
     }
   }
   paint.saved.clear();
+  paint.restoreGpu?.();
 }
 
 /** 카드 한 장 — 값이 같으면 다시 그리지 않는다(고르기·끌기·흐리게는 바뀐 카드만). */
@@ -360,7 +366,7 @@ const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, cell
     return () => el.removeEventListener("load", onLoad, true);
   }, [masonry, coverKey]);
   // 칸 안 모양 — Wide·폴더 = 16:9(CSS 기본), Square = 정사각, Masonry = 그림 비율(늘 그림 전체 = agv-whole, Fill 잠김이라 cover 면 4:1 넘는 그림이 잘렸다 — Codex 12-09 ①)
-  const { w: boxW, h: boxH, r } = cardFrame(card.kind, shape, w, cellH, ratio);
+  const { w: boxW, h: boxH, r } = cardFrame(card.kind, shape, w, cellH, graphCoverRatios.get(coverKey) ?? ratio);
   // 고른 카드는 태그 색 테두리를 쓰지 않는다 — 글자 위 style 이 .sel 의 라임 테두리를 덮어 태그 묶기에서 고른 표시가 안 보였다(Jay 11-26)
   return <article data-graph-card={card.id}
     className={"cut-card ep-card ep-grid assets-folder-card agv-card" + (masonry ? " agv-whole" : "") + (sel ? " sel" : "") + (dim ? " dim" : "") + (dragging ? " dragging" : "") + (off ? " deactivated" : "") + (fresh ? " fresh" : "")}
@@ -399,6 +405,32 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const { project, place, store, centerLabel, dirSegments, cards, meta, scale, fit, cardShape = "wide", tagResetSignal, thumbPx = 256 } = props;
   const t = useT();
   const boxRef = useRef<HTMLDivElement>(null);
+  const gpuMode = useGpuMode();
+  const gpuWanted = gpuMode && cards.length > GRAPH_DOM_MAX_CARDS;
+  const [gpuFailure, setGpuFailure] = useState<string | null>(null);
+  const [Gpu, setGpu] = useState<React.ComponentType<AssetGraphGpuProps> | null>(null);
+  const gpu = gpuWanted && !gpuFailure;
+  const zoomMin = graphZoomMin(gpu);
+  const clampGraphZoom = (z: number) => Math.max(zoomMin, Math.min(ZOOM_MAX, z));
+  const gpuRef = useRef<AssetGraphGpuHandle | null>(null);
+  const gestureBase = useRef<GraphLayout | null>(null);
+  const [overlay, setOverlay] = useState<string | null>(null);
+  const [undrawable, setUndrawable] = useState<ReadonlySet<string>>(() => new Set());
+  const [ratioVersion, setRatioVersion] = useState(0);
+  const overlayHeld = useRef(false), overlayBlocked = useRef(false), hoverFrame = useRef(0);
+  useEffect(() => {
+    if (!gpuWanted) { setGpuFailure(null); return; }
+    let alive = true;
+    void import("./AssetGraphGpu").then(module => { if (alive) setGpu(() => module.AssetGraphGpu); })
+      .catch(() => { if (alive) setGpuFailure("import"); });
+    return () => { alive = false; };
+  }, [gpuWanted]);
+  useEffect(() => {
+    const end = () => { overlayHeld.current = false; };
+    window.addEventListener("pointerup", end); window.addEventListener("pointercancel", end); window.addEventListener("dragend", end);
+    return () => { cancelAnimationFrame(hoverFrame.current); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end); window.removeEventListener("dragend", end); };
+  }, []);
+  const onGpuUndrawable = useCallback((id: string) => setUndrawable(previous => new Set([...previous, id])), []);
   const [savedSettings, setSettingsState] = useState<GraphSettings>(() => readGraphSettings(store));
   const restored = useRef<GraphPlaceState>(readGraphPlace(store, place));
   const [selected, setSelected] = useState<string[]>(restored.current.selected); // 고른 키워드·태그 점(Ctrl/Shift 로 여럿)
@@ -422,6 +454,16 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const [dropOn, setDropOn] = useState<{ id: string; text: string; x: number; y: number } | null>(null);
   const tipRef = useRef<HTMLDivElement>(null);
   const [groupNotice, setGroupNotice] = useState<{ text: string; seq: number } | null>(null);
+  const saveFailure = useRef<Set<string>>(new Set());
+  const savePlace = useCallback((state: GraphPlaceState) => {
+    const result = writeGraphPlace(store, place, state);
+    if (result === "ok") { saveFailure.current.clear(); return; }
+    if (saveFailure.current.has(result)) return;
+    saveFailure.current.add(result);
+    setGroupNotice({ seq: Date.now(), text: t(result === "budget"
+      ? "자리를 저장하지 못했습니다 — 옮기거나 고른 카드가 너무 많습니다"
+      : "자리를 저장하지 못했습니다 — 브라우저 저장 공간이 부족합니다") });
+  }, [store, place, t]);
   const account = getAccountNamespace();
   const notesKey = JSON.stringify(props.notesPlace ?? { workspace_id: "", project, dir: dirSegments.join("/"), view: "files" });
   const notesSession = useMemo(() => openGraphNotes(account, JSON.parse(notesKey) as GraphNotesPlace), [account, notesKey]);
@@ -484,15 +526,15 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     const box = boxRef.current?.getBoundingClientRect(), camera = lastShownRef.current;
     return { x: (x - (box?.left ?? 0) - (camera?.x ?? 0)) / (camera?.z ?? 1), y: (y - (box?.top ?? 0) - (camera?.y ?? 0)) / (camera?.z ?? 1) };
   }, []);
-  const glideRef = useRef<{ raf: number; from: GraphLayout; to: GraphLayout; anims: Animation[]; fromView: GraphView | null; toView: GraphView | null } | null>(null);
+  const glideRef = useRef<{ raf: number; from: GraphLayout; to: GraphLayout; anims: Animation[]; fromView: GraphView | null; toView: GraphView | null; progress?: number } | null>(null);
   const applySettings = useCallback((make: (prev: GraphSettings) => GraphSettings) => {
     const glide = glideRef.current;
-    if (glide) {
+    if (glide && !gpu) {
       glide.anims.forEach((a) => a.pause());
       requestAnimationFrame(() => { if (glideRef.current === glide) glide.anims.forEach((a) => a.play()); });
     }
     setSettingsState((prev) => { const next = make(prev); writeGraphSettings(store, next); return next; });
-  }, [store]);
+  }, [store, gpu]);
   /** chain = 막대 이름 — 같은 막대를 이어 움직이면 되돌리기 한 칸. 조절판 열기·접기는 되돌리기에 넣지 않는다. */
   const setSettings = useCallback((patch: Partial<GraphSettings>, chain?: string) => {
     const now = latest.current.settings;
@@ -534,7 +576,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     return () => window.clearTimeout(timer);
   }, [hint]);
 
-  const tooMany = cards.length > GRAPH_MAX_CARDS;
+  const tooMany = cards.length > GRAPH_DOM_MAX_CARDS && !gpu;
   const model = useMemo(() => {
     if (tooMany) return { cards: [], anchors: [], links: [] };
     return settings.groupBy === "group" ? groupModel(cards, notes.groups, notes.members)
@@ -603,34 +645,35 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   // 점을 끄는 동안 — 그 점과 그 점에 속한(주 이음) 카드·묶음 상자를 같이 민다. 놓으면 점 자리를 고정하고 배치를 다시 돈다.
   //  끄는 동안의 직접 그리기(paintDrag)와 놓을 때 '보이던 자리'(seenRef)도 같은 계산을 쓴다.
   const groupMoves = useCallback((ids: readonly string[], dx: number, dy: number): Record<string, Point> => Object.fromEntries(ids.flatMap((cardId) => {
-    const p = layout.cards.get(cardId);
+    const p = (gestureBase.current ?? layout).cards.get(cardId);
     return p ? [[cardId, { x: p.x + dx, y: p.y + dy }]] : [];
   })), [layout]);
   const previewOf = useCallback((moved: Record<string, Point> | null, dotMoves: Record<string, { dx: number; dy: number }>): GraphLayout => {
     // 줄 맞추기(A 끌기) 미리 보기 · 고른 카드 여러 장 끌기 — 그 카드들만 다른 자리에
+    const base = gpu && gestureBase.current ? gestureBase.current : layout;
     if (moved) {
-      const cards = new Map(layout.cards);
+      const cards = new Map(base.cards);
       for (const [cardId, point] of Object.entries(moved)) cards.set(cardId, point);
       // 태그 송이 상자도 옮긴 카드를 감싸게 — 배치와 같은 규칙(점 + 그 송이 카드 + 16)
-      const boxes = layout.boxes.map((box) => {
+      const boxes = base.boxes.map((box) => {
         const ids = model.cards.filter((c) => home.get(c.id) === box.anchor).map((c) => c.id);
-        const at = layout.anchors.get(box.anchor), a = anchorById.get(box.anchor);
+        const at = base.anchors.get(box.anchor), a = anchorById.get(box.anchor);
         if (!at || !a || !ids.some((id) => moved[id])) return box;
         const s = anchorSize(a.label, a.kind, a.count, textSize);
         const rects = [{ x: at.x, y: at.y, w: s.w, h: s.h }, ...ids.map((id) => ({ ...cards.get(id)!, w: cardW, h: cardH }))];
         return { anchor: box.anchor, x0: Math.min(...rects.map((r) => r.x - r.w / 2)) - 16, y0: Math.min(...rects.map((r) => r.y - r.h / 2)) - 16,
           x1: Math.max(...rects.map((r) => r.x + r.w / 2)) + 16, y1: Math.max(...rects.map((r) => r.y + r.h / 2)) + 16 };
       });
-      return { cards, anchors: layout.anchors, boxes };
+      return { cards, anchors: base.anchors, boxes };
     }
     // 점을 옮기는 미리 보기 — 점 끌기(하나) 또는 점 줄 세우기(가운데를 고른 A 끌기, 여럿). 그 점에 속한 카드·묶음 상자도 같은 만큼
     if (!Object.keys(dotMoves).length) return layout;
-    const cards = new Map(layout.cards), anchors = new Map(layout.anchors);
-    for (const [cardId, point] of layout.cards) { const d = dotMoves[home.get(cardId) ?? ""]; if (d) cards.set(cardId, { x: point.x + d.dx, y: point.y + d.dy }); }
-    for (const [id, d] of Object.entries(dotMoves)) { const at = layout.anchors.get(id); if (at) anchors.set(id, { x: at.x + d.dx, y: at.y + d.dy }); }
-    const boxes = layout.boxes.map((box) => { const d = dotMoves[box.anchor]; return d ? { ...box, x0: box.x0 + d.dx, x1: box.x1 + d.dx, y0: box.y0 + d.dy, y1: box.y1 + d.dy } : box; });
+    const cards = new Map(base.cards), anchors = new Map(base.anchors);
+    for (const [cardId, point] of base.cards) { const d = dotMoves[home.get(cardId) ?? ""]; if (d) cards.set(cardId, { x: point.x + d.dx, y: point.y + d.dy }); }
+    for (const [id, d] of Object.entries(dotMoves)) { const at = base.anchors.get(id); if (at) anchors.set(id, { x: at.x + d.dx, y: at.y + d.dy }); }
+    const boxes = base.boxes.map((box) => { const d = dotMoves[box.anchor]; return d ? { ...box, x0: box.x0 + d.dx, x1: box.x1 + d.dx, y0: box.y0 + d.dy, y1: box.y1 + d.dy } : box; });
     return { cards, anchors, boxes };
-  }, [layout, home, model, anchorById, cardW, cardH, textSize]);
+  }, [gpu, layout, home, model, anchorById, cardW, cardH, textSize]);
   const shownLayout = useMemo(() => previewOf(
     alignDrag ?? (groupDrag ? groupMoves(groupDrag.ids, groupDrag.dx, groupDrag.dy) : null),
     anchorDrag ? { [anchorDrag.id]: { dx: anchorDrag.dx, dy: anchorDrag.dy } }
@@ -655,11 +698,14 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     }
     const hidden = (panelShown ? Math.min(PANEL_W, size.w * 0.35) : 0) + RAIL_W;
     const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
-    const z = Math.max(ZOOM_MIN, Math.min(1.2, (size.w - hidden - 60) / Math.max(1, maxX - minX), (size.h - 60) / Math.max(1, maxY - minY)));
+    const z = Math.max(zoomMin, Math.min(1.2, (size.w - hidden - 60) / Math.max(1, maxX - minX), (size.h - 60) / Math.max(1, maxY - minY)));
     return { z, x: RAIL_W + (size.w - hidden) / 2 - ((minX + maxX) / 2) * z, y: size.h / 2 - ((minY + maxY) / 2) * z };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size.w, size.h, layout, cardW, cardH, anchorById, panelShown, centerLabel, textSize, notes, noteSizes]);
-  const shown = view ?? fitView();
+  }, [size.w, size.h, layout, cardW, cardH, anchorById, panelShown, centerLabel, textSize, notes, noteSizes, zoomMin]);
+  const rawView = view ?? fitView();
+  const shown = rawView && rawView.z < zoomMin ? { z: zoomMin,
+    x: size.w / 2 - (size.w / 2 - rawView.x) * zoomMin / rawView.z,
+    y: size.h / 2 - (size.h / 2 - rawView.y) * zoomMin / rawView.z } : rawView;
 
   // 기억 — 고른 점·카드·화면·옮긴 자리가 바뀌면 조금 뒤에 적는다(끄는 동안 매번 쓰지 않게). 고른 카드는 누른 차례, 마지막 = I 가 들어갈 카드.
   //  그 전에 자리를 떠나면(I·U 로 들어가고 나오기) 떠날 때 바로 적는다 — 기다리던 것이 지워져 방금 고른 카드를 잊었다.
@@ -669,21 +715,29 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   placeRef.current = placeNow;
   const pickedKey = placeNow.picked!.join("\n");
   useEffect(() => {
-    const timer = window.setTimeout(() => writeGraphPlace(store, place, placeRef.current), 300);
+    const timer = window.setTimeout(() => savePlace(placeRef.current), 300);
     return () => window.clearTimeout(timer);
-  }, [store, place, selected, view, pins, anchorPins, pickedKey]);
-  useEffect(() => () => writeGraphPlace(store, place, placeRef.current), [store, place]);
+  }, [savePlace, selected, view, pins, anchorPins, pickedKey]);
+  useEffect(() => () => savePlace(placeRef.current), [savePlace]);
 
   // 판 위 그림(선·점·카드)은 화면 이동·확대로는 다시 만들지 않는다 — 바뀌는 것은 판의 transform 뿐이다.
   //  다시 만들면 400장에서 한 걸음마다 메인 스레드 약 10ms 였다(실측 11-25). 끄는 동안도 다시 만들지 않는다 — 움직이는 것만 paintDrag 가 직접 옮긴다.
   const isTag = settings.groupBy !== "keyword";
-  const staticLinks = useMemo(() => model.links.map((link) => {
+  const staticLinks = useMemo(() => gpu ? [] : model.links.map((link) => {
     const from = shownLayout.cards.get(link.card), to = shownLayout.anchors.get(link.anchor), a = anchorById.get(link.anchor);
     return from && to && a ? linkLine(link, from, to, a, lit, isTag, settings.linkWidth) : null;
-  }), [model, shownLayout, anchorById, lit, isTag, settings.linkWidth]);
+  }), [model, shownLayout, anchorById, lit, isTag, settings.linkWidth, gpu]);
   /** 끄는 동안 — 움직이는 카드·점과 거기 이어진 선·바뀐 묶음 상자만 DOM 에서 직접 옮긴다(이동마다 React 커밋 없음, Jay 11-27).
    *  next = 미리 보기 자리(previewOf 와 같은 계산). 처음 옮기는 요소는 원래 값을 paint.saved 에 적는다. */
   const paintDrag = (paint: DragPaint, next: Painted, cardIds: readonly string[], anchorIds: readonly string[]) => {
+    if (gpu || paint.at) {
+      const current = paint.at ?? gpuRef.current?.read() ?? shownLayout;
+      const at = { ...current, cards: new Map([...current.cards, ...next.cards]), anchors: new Map([...current.anchors, ...next.anchors]),
+        boxes: next.boxes.length ? next.boxes : current.boxes };
+      paint.at = at;
+      gpuRef.current?.paint(at, new Set(cardIds), false);
+      paint.restoreGpu ??= () => gpuRef.current?.paint(layout, new Set(), false);
+    }
     const root = boxRef.current;
     if (!root) return;
     const probe = cardIds.length ? paint.dom?.cards.get(cardIds[0]) : paint.dom?.anchors.get(anchorIds[0]);
@@ -781,7 +835,68 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const onCardS = useCallback((id: string) => cardOps.current.s(id), []);
   const onCardT = useCallback((id: string) => cardOps.current.t(id), []);
   const onCardC = useCallback((id: string) => cardOps.current.c(id), []);
+  const [fileDrop, setFileDrop] = useState<{ folder?: string; name: string; x: number; y: number; count: number | null } | null>(null);
   const disabled = props.disabled;
+  const gpuCards = useMemo(() => !gpu ? [] : model.cards.map(card => {
+    const point = shownLayout.cards.get(card.id)!;
+    const frame = cardFrame(card.kind, cardShape, cardW, cardH, coverRatioOf(project, card));
+    const anchor = isTag ? anchorById.get(home.get(card.id) ?? "") : undefined;
+    return { card, box: { x: point.x - frame.w / 2, y: point.y - frame.h / 2, w: frame.w, h: frame.h + (card.kind === "file" && meta[card.id]?.color ? 14 : 0) },
+      meta: card.kind === "file" ? meta[card.id] ?? EMPTY_ASSET_META : undefined,
+      selected: picked.has(card.id), dim: !!lit && !lit.has(card.id), fresh: fresh.has(card.id), disabled: !!disabled?.has(card.id),
+      tone: anchor && anchor.id !== NONE_ANCHOR_ID ? anchor.color : undefined };
+  // ratioVersion is the decoder's original-size notification; layout itself does not change.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [gpu, model, shownLayout, cardShape, cardW, cardH, project, isTag, anchorById, home, meta, picked, lit, fresh, disabled, ratioVersion]);
+  const gpuInput = useMemo<GraphGpuInput>(() => ({ project, model, layout: shownLayout, cards: gpuCards, thumbPx,
+    contain: cardShape === "masonry" || fit === "contain", nameOn: settings.nameOn, stcOn: settings.stcOn, unit: t("건"),
+    isTag, lit, centerOn, linkWidth: settings.linkWidth, fileDrop: fileDrop?.folder,
+    accent: boxRef.current ? getComputedStyle(boxRef.current).getPropertyValue("--accent").trim() || "#c8f04a" : "#c8f04a" }),
+    [project, model, shownLayout, gpuCards, thumbPx, cardShape, fit, settings.nameOn, settings.stcOn, t, isTag, lit, centerOn, settings.linkWidth, fileDrop?.folder]);
+  const gpuHidden = useMemo(() => new Set([...undrawable, ...(overlay ? [overlay] : [])]), [undrawable, overlay]);
+  const gpuDragging = useMemo(() => new Set(groupDrag?.ids ?? (drag ? [drag.id] : anchorDrag ? model.cards.filter(c => home.get(c.id) === anchorDrag.id).map(c => c.id) : [])), [drag, groupDrag, anchorDrag, model, home]);
+  const livePress = press.current;
+  const displayLayout = livePress && "paint" in livePress ? livePress.paint?.at : undefined;
+  useLayoutEffect(() => {
+    const p = press.current;
+    if (p && "paint" in p && p.paint?.at) paintDrag(p.paint, p.paint.at, [...gpuDragging], anchorDrag ? [anchorDrag.id] : []);
+  // Only a new DOM/GPU surface needs restoring; movement paints directly.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gpu, model]);
+  const onGpuSize = useCallback((ratios: ReadonlyMap<string, number>) => {
+    if (cardShape !== "masonry") return;
+    let changed = false;
+    for (const [id, ratio] of ratios) {
+      const key = `${project}|${id}`;
+      if (graphCoverRatios.get(key) !== ratio) { graphCoverRatios.set(key, ratio); changed = true; }
+    }
+    if (changed) setRatioVersion(n => n + 1);
+  }, [cardShape, project]);
+  const eventCard = (event: { target: EventTarget | null; clientX: number; clientY: number }): string | null => {
+    const target = event.target;
+    if (railTool === "hand" || !(target instanceof Element)) return null;
+    const dom = target.closest<HTMLElement>("[data-graph-card]");
+    if (dom) return dom.dataset.graphCard ?? null;
+    if (!gpu || !(target === boxRef.current || target.matches(".agv-world, .agv-grid, [data-graph-gpu]"))) return null;
+    const point = noteToWorld(event.clientX, event.clientY);
+    return gpuRef.current?.hit(point.x, point.y) ?? null;
+  };
+  const queueHover = (event: { target: EventTarget | null; clientX: number; clientY: number }) => {
+    if (!gpu || overlayHeld.current || overlayBlocked.current || press.current) return;
+    const focused = document.activeElement?.closest<HTMLElement>("[data-graph-card]");
+    if (focused && focused.dataset.graphCard === overlay) return;
+    cancelAnimationFrame(hoverFrame.current);
+    const point = { target: event.target, clientX: event.clientX, clientY: event.clientY };
+    hoverFrame.current = requestAnimationFrame(() => {
+      if (!overlayHeld.current && !overlayBlocked.current && !press.current) setOverlay(eventCard(point));
+    });
+  };
+  useLayoutEffect(() => {
+    if (!gpu || !overlay) return;
+    const point = gpuRef.current?.read().cards.get(overlay);
+    const node = [...boxRef.current!.querySelectorAll<HTMLElement>("[data-graph-card]")].find(el => el.dataset.graphCard === overlay);
+    if (point && node) { node.style.left = `${point.x - cardW / 2}px`; node.style.top = `${point.y - cardH / 2}px`; }
+  });
   const groups = notes.groups ?? NO_GROUPS;
   // 조절판 [그룹] 칸 — 조절판은 memo 라 칸도 바뀐 것이 있을 때만 새로 만든다(끄는 중·확대 중에 조절판을 다시 그리지 않게)
   const groupCounts = useMemo(() => new Map(model.anchors.map((a) => [a.id, a.count])), [model]);
@@ -798,7 +913,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     const layout = shownLayout;
     const grouped = groupDrag ? new Set(groupDrag.ids) : null;
     return <>
-      <svg className="agv-edges" width="1" height="1" aria-hidden="true">
+      {!gpu && <svg className="agv-edges" width="1" height="1" aria-hidden="true">
         {layout.boxes.map((box) => {
           const a = anchorById.get(box.anchor);
           const on = !lit || lit.has(box.anchor);
@@ -818,7 +933,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
             strokeDasharray={a.id === NONE_ANCHOR_ID ? "5 5" : undefined} />;
         })}
         {staticLinks}
-      </svg>
+      </svg>}
       {model.anchors.map((a) => {
         const p = layout.anchors.get(a.id);
         if (!p) return null;
@@ -843,7 +958,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         style={{ left: -center.w / 2, top: -center.h / 2, width: center.w }}>
         <FolderIcon width={16 * textSize} height={13 * textSize} />{centerLabel}<small>{cards.length}</small>
       </div>
-      {model.cards.map((card) => {
+      {model.cards.filter(card => !gpu || card.id === overlay || undrawable.has(card.id)).map((card) => {
         const p = drag && drag.id === card.id ? drag : layout.cards.get(card.id);
         if (!p) return null;
         const anchor = isTag ? anchorById.get(home.get(card.id) ?? "") : undefined;
@@ -855,19 +970,26 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       })}
     </>;
   }, [model, shownLayout, anchorById, lit, liveSelected, centerOn, textSize, picked, drag, anchorDrag, groupDrag, staticLinks, home, isTag, settings.linkWidth, cardW, cardH, centerLabel, cards.length, project, t,
-    meta, disabled, onCardS, onCardT, onCardC, fresh, settings.stcOn, thumbPx, renameLive, groups, groupCalls, endRename, dropOn?.id, cardShape]);
+    meta, disabled, onCardS, onCardT, onCardC, fresh, settings.stcOn, thumbPx, renameLive, groups, groupCalls, endRename, dropOn?.id, cardShape, gpu, overlay, undrawable]);
 
   // 장력·정렬(H·A)·놓기·되돌리기로 배치가 바뀌면 지금 보이는 자리 → 새 자리로 미끄러진다. 끄는 중(미리 보기)엔 곧장 따라가고,
   //  미끄러지는 중에 끌기를 시작하거나 배치가 또 바뀌면 그 자리에서 이어 간다.
+  const glideLayoutRef = useRef<GraphLayout | null>(null);
   useLayoutEffect(() => {
+    const newResult = glideLayoutRef.current !== layout;
+    glideLayoutRef.current = layout;
+    // Drag/preview cleanup can commit before the new placement. Keep the visible
+    // release position until a new result has reached the child's layout effect.
+    // Metadata renders must also leave an already-running glide alone.
+    if (gpu && !newResult) return;
     const el = boxRef.current;
     const now = drag ? { ...shownLayout, cards: new Map(shownLayout.cards).set(drag.id, { x: drag.x, y: drag.y }) } : shownLayout;
-    const glide = glideRef.current, gone = glide ? glideProgress(glide.anims) ?? 1 : 1; // 하던 미끄러지기가 간 만큼
+    const glide = glideRef.current, gone = glide ? glide.progress ?? glideProgress(glide.anims) ?? 1 : 1; // 하던 미끄러지기가 간 만큼
     const before = glide ? mixLayout(glide.from, glide.to, gone) : seenRef.current;
     const viewBefore = glide?.fromView && glide.toView ? mixView(glide.fromView, glide.toView, gone) : lastShownRef.current;
     seenRef.current = now;
     lastShownRef.current = shown;
-    if (glide) { cancelAnimationFrame(glide.raf); glide.anims.forEach((a) => a.cancel()); glideRef.current = null; }
+    if (glide) { cancelAnimationFrame(glide.raf); glide.anims.forEach((a) => a.cancel()); glideRef.current = null; gpuRef.current?.requestFrame(); }
     const worldEl = el?.querySelector<HTMLElement>(".agv-world");
     const gridEl = el?.querySelector<HTMLElement>(".agv-grid") ?? null; // 점 격자도 판과 같이 미끄러진다(Jay 12-02)
     if (!el || !before || drag || shownLayout !== layout || !canGlide() || !layoutMoved(before, now)) {
@@ -876,35 +998,62 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       return;
     }
     let start = -1;
-    const anims = slideTo(el, before, now);
+    const anims = slideTo(el, before, now, gpu);
+    // GPU cards and DOM anchors share the same clock. Keep anchors at the old
+    // position too, until the first actual callback (RAF's timestamp may be stale).
+    if (gpu) for (const animation of anims) { animation.pause(); animation.currentTime = 0; }
+    const cardsMoving = [...now.cards].some(([id, p]) => { const q = before.cards.get(id); return q && Math.abs(q.x - p.x) + Math.abs(q.y - p.y) > .5; });
     // 화면 맞춤(아직 끌거나 확대하지 않음)이면 새 배치에 다시 맞춘 화면도 같이 미끄러진다 — 아니면 확대가 먼저 툭 바뀌고 카드만 갔다(11-26 찍은 화면).
     //  판은 선처럼 프레임마다 직접 바꾼다: 브라우저 애니메이션으로 판을 움직이면 400장에서 첫 프레임이 470~580ms 였다(직접은 최대 117ms, 실측 11-26).
     const fromView = worldEl && !view && shown && viewBefore && viewTransform(viewBefore) !== viewTransform(shown) ? viewBefore : null;
     const toView = fromView ? shown : null;
     const paintView = (progress: number | null) => {
       // 미끄러지는 중에 사용자가 화면을 움직였으면(지금 화면 ≠ 맞춘 화면) 판은 손대지 않는다
-      if (!worldEl || !fromView || !toView || viewTransform(lastShownRef.current ?? toView) !== viewTransform(toView)) return;
+      if (!worldEl || !fromView || !toView || viewTransform((gpu ? shownRef.current : lastShownRef.current) ?? toView) !== viewTransform(toView)) return;
       const v = progress === null ? toView : mixView(fromView, toView, progress);
       worldEl.style.transform = viewTransform(v);
       paintGrid(gridEl, v);
+      gpuRef.current?.camera(v);
+      if (gpu) lastShownRef.current = v;
+    };
+    const paintLayout = (at: GraphLayout, sliding: boolean) => {
+      paintEdges(el, at);
+      if (!gpu) return;
+      gpuRef.current?.paint(at, new Set(), sliding && cardsMoving);
+      seenRef.current = at;
+      for (const node of el.querySelectorAll<HTMLElement>("[data-graph-card]")) {
+        const point = at.cards.get(node.dataset.graphCard!);
+        if (point) { node.style.left = `${point.x - cardW / 2}px`; node.style.top = `${point.y - cardH / 2}px`; }
+      }
     };
     const step = (time: number) => {
-      if (start < 0) start = time;
+      const clock = gpu ? performance.now() : time;
+      if (start < 0) {
+        start = clock;
+        // Release the paused transform animations once. Seeking 55 paused
+        // animations every frame prevents their normal compositor progression.
+        // The default document timeline shares performance.now()'s origin.
+        if (gpu) for (const animation of anims) { animation.play(); animation.startTime = start; }
+      }
+      // RAF stamps can lag even on the second callback after a blocked commit.
+      // GPU progress must use the same live clock as its start.
+      const elapsed = Math.max(0, clock - start);
       // 선·판은 카드 애니메이션의 진행을 그대로 따른다. 3배가 지나도 안 끝나면 끝 자리로.
-      const progress = glideProgress(anims), finished = progress === null || time - start > GLIDE_MS * 3;
-      paintEdges(el, finished ? now : mixLayout(before, now, progress));
+      const progress = gpu ? Math.min(1, 1 - Math.pow(1 - Math.min(1, elapsed / GLIDE_MS), 3)) : glideProgress(anims);
+      const finished = progress === null || (gpu && progress >= 1) || elapsed > GLIDE_MS * 3;
+      paintLayout(finished ? now : mixLayout(before, now, progress!), !finished && (!gpu || progress! > 0));
       paintView(finished ? null : progress);
       if (finished) anims.forEach((a) => a.cancel());
-      glideRef.current = finished ? null : { raf: requestAnimationFrame(step), from: before, to: now, anims, fromView, toView };
+      glideRef.current = finished ? null : { raf: requestAnimationFrame(step), from: before, to: now, anims, fromView, toView, progress: progress ?? 1 };
     };
-    paintEdges(el, before); // 화면에 그리기 전에 옛 자리로 — 끝 자리가 한 번 번쩍이지 않게
+    paintLayout(before, !gpu); // GPU waits at the old position with glide=0 until movement starts.
     paintView(0);
-    glideRef.current = { raf: requestAnimationFrame(step), from: before, to: now, anims, fromView, toView };
+    glideRef.current = { raf: requestAnimationFrame(step), from: before, to: now, anims, fromView, toView, progress: 0 };
   // shown·view 는 배치가 바뀐 그 그림의 값을 읽기만 한다 — 화면 이동·확대만으로는 미끄러지기를 다시 시작하지 않는다
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shownLayout, layout, drag]);
   // 바로 앞 그림의 화면(lastShownRef) — 위 미끄러지기가 먼저 읽고 여기서 지금 값으로 바꾼다(효과는 적힌 차례대로 돈다)
-  useLayoutEffect(() => { lastShownRef.current = shown; });
+  useLayoutEffect(() => { if (!gpu || !glideRef.current?.fromView || view) lastShownRef.current = shown; });
   // 노트 서식 막대가 따라갈 판 화면 — 노트층은 화면 이동·확대에 다시 그리지 않으므로 값 대신 알림으로 넘긴다
   //  shortcut: 배치 미끄러지기(paintView)가 직접 바꾸는 판 움직임은 알리지 않음 — 막대가 끝에서 한 번 옮겨 간다, 거슬리면 paintView 에서도 알릴 것
   const cameraListeners = useRef(new Set<(ms: number) => void>());
@@ -933,22 +1082,21 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       const cx = e.clientX - rect.left, cy = e.clientY - rect.top;
-      const z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, current.z * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
+      const z = Math.max(zoomMin, Math.min(ZOOM_MAX, current.z * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
       const next = { z, x: cx - (cx - current.x) * (z / current.z), y: cy - (cy - current.y) * (z / current.z) };
       shownRef.current = next; // 다시 그리기 전에 휠이 또 와도 이어서 확대
       setView(next);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [drawn]);
+  }, [drawn, zoomMin]);
 
   const toWorld = (clientX: number, clientY: number) => {
-    const el = boxRef.current, current = shown;
+    const el = boxRef.current, current = gpu ? lastShownRef.current : shown;
     if (!el || !current) return { x: 0, y: 0 };
     const rect = el.getBoundingClientRect();
     return { x: (clientX - rect.left - current.x) / current.z, y: (clientY - rect.top - current.y) / current.z };
   };
-  const [fileDrop, setFileDrop] = useState<{ folder?: string; name: string; x: number; y: number; count: number | null } | null>(null);
   useDragEndReset(!!fileDrop, () => setFileDrop(null));
   const importAlive = useRef(true);
   useEffect(() => { importAlive.current = true; return () => { importAlive.current = false; }; }, []);
@@ -958,7 +1106,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     return () => { for (const node of nodes) node.removeAttribute("data-file-drop"); };
   }, [fileDrop]);
   const fileDropTarget = (event: DragEvent) => {
-    const id = (event.target as Element).closest<HTMLElement>("[data-graph-card]")?.dataset.graphCard;
+    const id = eventCard(event);
     const card = cards.find(card => card.id === id);
     return card?.kind === "folder" ? { folder: card.group.folder.path, name: card.name } : { name: centerLabel };
   };
@@ -1006,14 +1154,14 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     if (!same) changeNotes(assignCards(notes, ok, groupId), chain);
   };
   // 끌기를 시작하면 화면을 그 자리에 세운다 — '화면에 맞추기' 상태로 두면 놓은 뒤 다시 맞추느라 화면 전체가 확대·축소된다
-  const holdView = () => { if (!view && shown) setView(shown); };
+  const holdView = () => { const current = gpu ? lastShownRef.current : shown; if (!view && current) setView(current); };
 
   // 줌 막대·지도(Jay 12-02 — 캔버스와 같은 모양·규칙). 판 가운데 = 조절판이 가린 오른쪽을 뺀 가운데(화면 맞추기와 같은 기준).
   const hiddenW = panelShown ? Math.min(PANEL_W, size.w * 0.35) : 0;
   const boardMidX = RAIL_W + (size.w - hiddenW - RAIL_W) / 2; // 왼쪽 막대·오른쪽 조절판을 뺀 가운데
   const zoomStep = (dir: 1 | -1) => {
     if (!shown) return;
-    const z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, shown.z * (dir > 0 ? ZOOM_STEP : 1 / ZOOM_STEP)));
+    const z = Math.max(zoomMin, Math.min(ZOOM_MAX, shown.z * (dir > 0 ? ZOOM_STEP : 1 / ZOOM_STEP)));
     const cx = boardMidX, cy = size.h / 2;
     setView({ z, x: cx - (cx - shown.x) * (z / shown.z), y: cy - (cy - shown.y) * (z / shown.z) });
   };
@@ -1110,7 +1258,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   // 같이 끈 카드를 모두 그 자리에 고정(여러 장 끌기·노트와 같이 끌기)
   const pinMoved = (ids: readonly string[], dx: number, dy: number) => setPins((prev) => {
     const next = { ...prev };
-    for (const cardId of ids) { const at = layout.cards.get(cardId); if (at) next[cardId] = cardRef(cardId, { x: at.x + dx, y: at.y + dy }); }
+    for (const cardId of ids) { const at = (gestureBase.current ?? layout).cards.get(cardId); if (at) next[cardId] = cardRef(cardId, { x: at.x + dx, y: at.y + dy }); }
     return next;
   });
   // 가운데를 고른 화면(점만 또렷)에서는 A·H 가 점(키워드·태그)을 옮긴다 — 고른 카드가 2장 이상이면 전처럼 카드(Jay 11-26)
@@ -1271,23 +1419,41 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     },
   );
 
+  const finishGpuGlide = () => {
+    if (!gpu) return;
+    const glide = glideRef.current;
+    if (glide) {
+      cancelAnimationFrame(glide.raf); glide.anims.forEach(a => a.cancel()); glideRef.current = null; gpuRef.current?.requestFrame();
+      // Keep the displayed camera when taking over an automatic fit.
+      if (glide.fromView && lastShownRef.current) setView(lastShownRef.current);
+      seenRef.current = layout; gpuRef.current?.paint(layout, new Set(), false);
+      for (const node of boxRef.current?.querySelectorAll<HTMLElement>("[data-graph-card]") ?? []) {
+        const point = layout.cards.get(node.dataset.graphCard!);
+        if (point) { node.style.left = `${point.x - cardW / 2}px`; node.style.top = `${point.y - cardH / 2}px`; }
+      }
+    }
+    gestureBase.current = layout;
+  };
+
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     if (target.closest(".agv-panel, .agv-tagpop, .agv-groupbar, .agv-name-edit, .agv-zoom, .agv-open, .agv-mini, .scene-tool-rail, .scene-palette, .scene-draw-palette, .agv-notes-status")) return;
     stopQuickmarkGlide();
     if (notesRef.current?.press(e)) return;
+    gestureBase.current = null;
     // 고른 노트는 남긴다 — Ctrl/Shift 누르기·범위(더하기), 고른 노트를 잡은 누름(노트층이 넘김), 고른 카드를 잡은 누름(같이 끌 수 있다, 누르기만이면 놓을 때 푼다)
-    const noteEl = target.closest<HTMLElement>("[data-graph-note]"), pressedCard = target.closest<HTMLElement>("[data-graph-card]")?.dataset.graphCard;
+    const noteEl = target.closest<HTMLElement>("[data-graph-note]"), pressedCard = eventCard(e);
     const keepNotes = e.ctrlKey || e.metaKey || e.shiftKey || !!noteEl || (!!pressedCard && picked.has(pressedCard));
     if (railTool === "select") { if (!keepNotes) notesRef.current?.clear(); breakChain(); }
     boxRef.current?.focus({ preventScroll: true });
     if (e.button === 1 || (e.button === 0 && railTool === "hand")) {
       e.preventDefault();
-      const current = shown;
+      const current = gpu ? lastShownRef.current : shown;
       if (!current) return;
+      if (gpu) setView(current);
       press.current = { kind: "pan", id: e.pointerId, sx: e.clientX, sy: e.clientY, vx: current.x, vy: current.y };
     } else if (e.button === 0) {
-      const cardEl = target.closest<HTMLElement>("[data-graph-card]");
+      const cardId = eventCard(e);
       const anchorEl = target.closest<HTMLElement>("[data-graph-anchor]");
       const additive = e.ctrlKey || e.metaKey || e.shiftKey;
       const dots = alignHeld && dotMode();
@@ -1298,15 +1464,16 @@ export function AssetGraphView(props: AssetGraphViewProps) {
           cards: [...picked].filter((cardId) => layout.cards.has(cardId)), moved: false };
       } else if (targets.length >= 2) {
         // 기준 = 누른 카드·점(대상이면), 아니면 누른 곳에서 가장 가까운 대상
-        const world = toWorld(e.clientX, e.clientY), under = dots ? anchorEl?.dataset.graphAnchor : cardEl?.dataset.graphCard;
+        const world = toWorld(e.clientX, e.clientY), under = dots ? anchorEl?.dataset.graphAnchor : cardId;
         const at = dots ? layout.anchors : layout.cards;
         const far = (id: string) => { const p = at.get(id)!; return Math.hypot(p.x - world.x, p.y - world.y); };
         const ref = under && targets.includes(under) ? under : targets.reduce((best, id) => (far(id) < far(best) ? id : best));
         press.current = { kind: "align", id: e.pointerId, sx: e.clientX, sy: e.clientY, ref, targets, way: "", dots };
       } else if (target.closest("[data-graph-center]")) {
         press.current = { kind: "center", id: e.pointerId, sx: e.clientX, sy: e.clientY, additive };
-      } else if (cardEl) {
-        const id = cardEl.dataset.graphCard!, pos = layout.cards.get(id);
+      } else if (cardId) {
+        const id = cardId, pos = (gpuRef.current?.read() ?? layout).cards.get(id);
+        if (gpu) { overlayHeld.current = true; setOverlay(id); }
         if (!pos) return;
         const world = toWorld(e.clientX, e.clientY);
         // 고른 카드(2장 이상) 중 하나를 잡으면 고른 카드 전부를 같이 끈다(Jay 11-26 — 전에는 잡은 한 장만 움직였다). 고르지 않은 카드는 그 한 장만.
@@ -1330,6 +1497,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   };
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    queueHover(e);
     const p = press.current;
     if (!p || p.id !== e.pointerId) return;
     if (p.kind === "pan") {
@@ -1338,20 +1506,29 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     } else if (p.kind === "card" || p.kind === "anchor") {
       if (!p.moved && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < DRAG_PX) return;
       const starting = !p.moved;
-      if (starting) { e.currentTarget.setPointerCapture?.(e.pointerId); holdView(); }
+      if (starting) {
+        finishGpuGlide();
+        if (gpu && p.kind === "card") {
+          const end = layout.cards.get(p.cardId);
+          if (end) { p.ox += p.bx - end.x; p.oy += p.by - end.y; p.bx = end.x; p.by = end.y; }
+        }
+        e.currentTarget.setPointerCapture?.(e.pointerId); holdView();
+      }
       p.moved = true;
       if (p.kind === "card" && props.onExportDrag && outsideBox(p.box, e.clientX, e.clientY)) {
         const items = exportItems(p.group ?? [p.cardId]);
         if (items.length) {
           // 판 밖 = 끌어내기(Jay 11-27 J1) — 끄는 상태를 여기서 비우고 카드는 제자리(고정 안 함). 원본 끌기가 마우스를 가져가 pointerup 이
           //  안 올 수 있다 — 남겨 두면 놓은 뒤 마우스를 움직일 때 카드가 따라온다(마우스 pointerId 는 늘 같다).
-          press.current = null;
+          press.current = null; gpuRef.current?.requestFrame();
           restorePaint(p.paint); // 직접 옮긴 카드·선을 제자리로
           if (p.notes) notesRef.current?.cancelMove(); // 노트는 판 밖으로 나가지 않는다 — 제자리
           setDrag(null);
           setGroupDrag(null);
           setDropOn(null);
           e.currentTarget.releasePointerCapture?.(e.pointerId);
+          gpuRef.current?.paint(layout, new Set(), false);
+          overlayHeld.current = false;
           props.onExportDrag(items);
           return;
         }
@@ -1382,7 +1559,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     } else if (p.kind === "notes") {
       if (!p.moved && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < DRAG_PX) return;
       const starting = !p.moved;
-      if (starting) { e.currentTarget.setPointerCapture?.(e.pointerId); holdView(); }
+      if (starting) { finishGpuGlide(); e.currentTarget.setPointerCapture?.(e.pointerId); holdView(); }
       p.moved = true;
       const world = toWorld(e.clientX, e.clientY), dx = world.x - p.wx, dy = world.y - p.wy;
       if (p.cards.length) {
@@ -1395,7 +1572,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       const way: AlignWay | "" = alignWayOf(e.clientX - p.sx, e.clientY - p.sy, ALIGN_PX) ?? "";
       if (way === p.way) return;
       p.way = way;
-      if (way) holdView();
+      if (way) { finishGpuGlide(); holdView(); }
       if (p.dots) {
         // 점은 크기가 제각각이라 가장 큰 점 크기로 줄 세운다 — 가운데가 한 줄에 맞고 간격이 고르다(크기대로면 윗변만 맞아 들쭉날쭉)
         const box = { w: Math.max(...p.targets.map((id) => dotSize(id).w)), h: Math.max(...p.targets.map((id) => dotSize(id).h)) };
@@ -1410,9 +1587,10 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   };
 
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    overlayHeld.current = false;
     const p = press.current;
     if (!p || p.id !== e.pointerId) return;
-    press.current = null;
+    press.current = null; gpuRef.current?.requestFrame();
     if (p.kind === "card") {
       // 자리는 놓는 순간의 마우스로 정한다 — 끄는 상태(drag·groupDrag)는 마지막 이동을 아직 안 그렸을 수 있다. 빠르게 끌면 그 그림보다
       //  놓기가 먼저 와서 덜 간 자리에 고정되거나, 상태가 비어 '누르기'로 처리돼 고정 없이 끄는 자리만 남았다(Jay 11-27). 끌기 여부는 누르기 기록으로.
@@ -1485,7 +1663,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       // 점과 같이 끌려온 카드도 보이는 그 자리에 고정한다(카드를 끌어 놓을 때와 같다). 고정하지 않으면 배치를 다시 돌 때 키워드가 여럿인
       //  카드가 다른 키워드 쪽으로 끌려가 놓자마자 튀었다(격리 실측 11-26: CH 에서 평균 204px·최대 453px). 나머지 카드만 다시 놓인다.
       //  자리는 카드처럼 놓는 순간의 마우스로(anchorDrag 는 마지막 이동을 아직 안 그렸을 수 있다 — Jay 11-27).
-      const world = toWorld(e.clientX, e.clientY), id = p.anchorId, dx = world.x - p.wx, dy = world.y - p.wy, at = layout.anchors.get(id);
+      const base = gestureBase.current ?? layout;
+      const world = toWorld(e.clientX, e.clientY), id = p.anchorId, dx = world.x - p.wx, dy = world.y - p.wy, at = base.anchors.get(id);
       if (at && (dx || dy)) seenRef.current = previewOf(null, { [id]: { dx, dy } }); // 놓자마자 옛 자리에서 다시 미끄러져 오지 않게(카드와 같다)
       restorePaint(p.paint);
       setAnchorDrag(null);
@@ -1495,7 +1674,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       setAnchorPins((prev) => ({ ...prev, [pinPrefix + id]: dotRef(to) }));
       setPins((prev) => {
         const next = { ...prev };
-        for (const [cardId, point] of layout.cards) if (home.get(cardId) === id) next[cardId] = cardRef(cardId, { x: point.x + dx, y: point.y + dy }, to);
+        for (const [cardId, point] of base.cards) if (home.get(cardId) === id) next[cardId] = cardRef(cardId, { x: point.x + dx, y: point.y + dy }, to);
         return next;
       });
     } else if (p.kind === "center") {
@@ -1526,12 +1705,12 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       const x1 = e.clientX - rect.left, y1 = e.clientY - rect.top;
       const [ax, bx] = [Math.min(p.x, x1), Math.max(p.x, x1)], [ay, by] = [Math.min(p.y, y1), Math.max(p.y, y1)];
       const hit = model.cards.filter((c) => {
-        const pos = layout.cards.get(c.id);
+        const pos = (gpuRef.current?.read() ?? layout).cards.get(c.id);
         if (!pos) return false;
         // 칸이 아니라 보이는 카드 틀로 — Masonry·Square 폴더 카드는 칸보다 작다(Codex 12-09 ②)
         const frame = cardFrame(c.kind, cardShape, cardW, cardH, coverRatioOf(project, c));
         const cx = current.x + pos.x * current.z, cy = current.y + pos.y * current.z, hw = frame.w * current.z / 2, hh = frame.h * current.z / 2;
-        return cx + hw >= ax && cx - hw <= bx && cy + hh >= ay && cy - hh <= by;
+        return cx + hw >= ax && cx - hw <= bx && cy + hh + (gpu && c.kind === "file" && meta[c.id]?.color ? 14 * current.z : 0) >= ay && cy - hh <= by;
       }).map((c) => c.id);
       setPicked((prev) => new Set([...(p.additive ? prev : []), ...hit]));
       if (hit.length) setFocusCard(hit[hit.length - 1]);
@@ -1540,11 +1719,20 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     }
   };
 
+  const cancelPress = () => {
+    const p = press.current;
+    if (p?.kind === "card" || p?.kind === "anchor" || p?.kind === "notes") restorePaint(p.paint);
+    if (p && boxRef.current?.hasPointerCapture?.(p.id)) boxRef.current.releasePointerCapture(p.id);
+    notesRef.current?.cancelMove(); press.current = null; gpuRef.current?.requestFrame(); gestureBase.current = null; overlayHeld.current = false;
+    if (!glideRef.current) gpuRef.current?.paint(layout, new Set(), false);
+    setDrag(null); setGroupDrag(null); setAnchorDrag(null); setDropOn(null); setAlignDrag(null); setAlignDots(null); setMarquee(null);
+  };
+
   const onDoubleClick = (e: React.MouseEvent) => {
     const anchor = (e.target as HTMLElement).closest<HTMLElement>("[data-graph-anchor]")?.dataset.graphAnchor;
     if (groupMode && anchor?.startsWith("grp:")) { groupCalls.startRename(anchor.slice(4)); return; } // 그룹 알약 두 번 클릭 = 이름 고치기
-    const cardEl = (e.target as HTMLElement).closest<HTMLElement>("[data-graph-card]");
-    const card = cardEl && model.cards.find((c) => c.id === cardEl.dataset.graphCard);
+    const cardId = eventCard(e);
+    const card = model.cards.find((c) => c.id === cardId);
     if (!card) return;
     if (card.kind === "folder") props.onEnter(card.group.folder.path);
     else props.onPreview(card.file);
@@ -1553,6 +1741,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   // 카드 오른쪽 누르기 = 그 카드를 고르고 그 자리에 목록 메뉴(Jay 11-27 J4 — 격자 카드 단추 ⓘ·📋·📂·⤓ 를 모은 것, 크게 보기 우클릭 메뉴 모양).
   //  파일 = 크게 보기·정보·원본 복사(고른 파일 전부)·원본 위치 열기·다운로드, 폴더 = 들어가기·원본 위치 열기. 원본 위치는 이 PC 앱에서만. 점·빈 곳은 브라우저 메뉴.
   const [cardMenu, setCardMenu] = useState<{ card: GraphCard; copy: string[]; x: number; y: number } | null>(null);
+  overlayBlocked.current = !!tagging || !!renaming || !!cardMenu;
   const cardMenuRef = useRef<HTMLDivElement>(null);
   const closeCardMenu = (refocus: boolean) => {
     setCardMenu(null);
@@ -1566,9 +1755,10 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       e.preventDefault(); notesRef.current?.finish(); setTagging(null); setCardMenu(null);
       setSelected([anchor]); return;
     }
-    const cardEl = (e.target as HTMLElement).closest<HTMLElement>("[data-graph-card]");
-    const card = cardEl && model.cards.find((c) => c.id === cardEl.dataset.graphCard);
+    const cardId = eventCard(e);
+    const card = model.cards.find((c) => c.id === cardId);
     if (!card) return;
+    if (gpu) setOverlay(card.id);
     e.preventDefault();
     const group = picked.has(card.id) ? [...picked] : [card.id];
     if (!picked.has(card.id)) setPicked(new Set([card.id]));
@@ -1664,13 +1854,15 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     remember(); // 기본값으로 되돌린 것도 Ctrl+Z 로 되살린다(조절판 값·옮긴 자리)
     applySettings((prev) => ({ ...DEFAULT_GRAPH_SETTINGS, sections: { ...DEFAULT_GRAPH_SETTINGS.sections }, mapOpen: prev.mapOpen }));
     setPins({}); setAnchorPins({}); setSelected([]); setView(null);
-    writeGraphPlace(store, place, EMPTY_GRAPH_PLACE);
-  }, [store, place, remember, applySettings]);
+    savePlace(EMPTY_GRAPH_PLACE);
+  }, [savePlace, remember, applySettings]);
 
   if (tooMany) {
     return <div className="agv agv-empty" ref={boxRef}>
       <div className="agv-empty-card">
-        {t("카드 {n}장 — 그래프는 {max}장까지 그립니다. 폴더로 들어가거나 필터·검색으로 줄이세요.").replace("{n}", String(cards.length)).replace("{max}", String(GRAPH_MAX_CARDS))}
+        {t("카드 {n}장 — 그래프는 {max}장까지 그립니다. 폴더로 들어가거나 필터·검색으로 줄이세요.").replace("{n}", String(cards.length)).replace("{max}", String(GRAPH_DOM_MAX_CARDS))}
+        <p>{gpuFailure ? `${t("GPU로 그리지 못했습니다 — 400장까지만 그립니다")} (${gpuFailure})`
+          : t("설정 ▸ 화면 'GPU 모드'를 켜면 모두 그립니다")}</p>
       </div>
       <QuickmarkToast notice={quickmarkNotice} />
     </div>;
@@ -1687,7 +1879,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const barId = groupMode && liveSelected.length === 1 && liveSelected[0].startsWith("grp:") && anchorDrag?.id !== liveSelected[0] ? liveSelected[0] : null;
   const barGroup = barId ? groups.find((group) => `grp:${group.id}` === barId) : undefined;
   const barAt = barId ? shownLayout.anchors.get(barId) : undefined, barAnchor = barId ? anchorById.get(barId) : undefined;
-  const menuRows: { key: string; label: string; icon: ReactNode; kbd?: string; run: () => void }[] = [];
+  const menuRows: { key: string; label: string; icon: ReactNode; kbd?: string; run: () => void; resolve?: boolean }[] = [];
   if (cardMenu) {
     const { card, copy, x, y } = cardMenu;
     if (card.kind === "folder") menuRows.push({ key: "enter", label: t("들어가기"), icon: MENU_ICON.open, kbd: "I", run: () => props.onEnter(card.group.folder.path) });
@@ -1700,11 +1892,17 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     }
     if (canOpenFolder()) menuRows.push({ key: "reveal", label: t("원본 위치 열기"), icon: MENU_ICON.folder, run: () => { api.revealAsset(project, card.id).catch(reportSourceLocationError); } });
     if (card.kind === "file") menuRows.push({ key: "download", label: t("다운로드"), icon: MENU_ICON.download, run: () => { void downloadOne(api.assetFileUrl(project, card.file.path), card.file.name); } });
+    const { onResolveFiles } = props; // ◆ 다빈치로 보내기(Jay 12-14) — 원본 복사와 같은 묶음
+    if (card.kind === "file" && onResolveFiles && copy.length) menuRows.push({ key: "resolve", resolve: true, icon: CARD_MENU_ICON.resolve,
+      label: copy.length > 1 ? t("다빈치로 보내기 · {n}장").replace("{n}", String(copy.length)) : t("다빈치로 보내기"), run: () => onResolveFiles(copy) });
   }
   return (
     <div className={"agv" + (!cards.length && !notesEnabled ? " agv-empty" : "") + (labelsOn ? "" : " agv-nolabel") + (settings.nameOn ? "" : " agv-noname") + (fit === "contain" ? " agv-contain" : "") + (alignHeld ? " agv-align" : "") + (movingIds && exportable ? " agv-export" : "") + (railTool === "hand" ? " agv-hand" : "")} ref={boxRef} tabIndex={0}
       style={{ "--agv-text": textSize } as CSSProperties}
-      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { const p = press.current; if (p?.kind === "card" || p?.kind === "anchor" || p?.kind === "notes") restorePaint(p.paint); notesRef.current?.cancelMove(); press.current = null; setDrag(null); setGroupDrag(null); setAnchorDrag(null); setDropOn(null); setAlignDrag(null); setAlignDots(null); setMarquee(null); }}
+      onPointerDownCapture={e => { const id = (e.target as Element).closest<HTMLElement>("[data-graph-card]")?.dataset.graphCard;
+        if (gpu && id) { overlayHeld.current = true; setOverlay(id); } }}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={cancelPress}
+      onPointerLeave={() => { cancelAnimationFrame(hoverFrame.current); if (!overlayHeld.current && !overlayBlocked.current && !press.current && !document.activeElement?.closest("[data-graph-card]")) setOverlay(null); }}
       onDoubleClick={onDoubleClick} onContextMenu={onContextMenu} onKeyDown={(e) => onKey(e.nativeEvent)} onAuxClick={(e) => { if (e.button === 1) e.preventDefault(); }}
       onDragEnter={onFileOver} onDragOver={onFileOver} onDrop={onFileDrop}
       onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFileDrop(null); }}
@@ -1713,6 +1911,10 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       <div className="agv-grid" aria-hidden="true" style={shown ? { backgroundSize: `${GRID_PX * shown.z}px ${GRID_PX * shown.z}px`,
         transform: `translate(${gridShift(shown.x, GRID_PX * shown.z)}px, ${gridShift(shown.y, GRID_PX * shown.z)}px)` } : undefined} />
       {!cards.length && !notesEnabled && <div className="agv-empty-card">{t("이 폴더에 보이는 카드가 없습니다.")}</div>}
+      {gpu && Gpu && shown && <Gpu sceneId={JSON.stringify([project, place])} input={gpuInput} layoutResult={layout}
+        view={shown} width={size.w} height={size.h} hidden={gpuHidden} dragging={gpuDragging} handle={gpuRef} displayLayout={displayLayout}
+        interacting={() => !!press.current || !!glideRef.current}
+        onFailure={reason => { cancelPress(); setGpuFailure(reason); }} onUndrawable={onGpuUndrawable} onSize={onGpuSize} />}
       {fileDrop && <div className={fileDrop.folder === undefined ? "agv-file-drop-ghost" : "agv-file-drop-hint"}
         style={{ left: fileDrop.x + 12, top: fileDrop.y + 12 }} role="status">
         {fileDrop.folder === undefined
@@ -1815,8 +2017,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="12" r="3.2" /><path d="M12 2.5v2.2M12 19.3v2.2M21.5 12h-2.2M4.7 12H2.5M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6M18.7 18.7l-1.6-1.6M6.9 6.9L5.3 5.3" /></svg>
           </button>}
       {cardMenu && createPortal(
-        <div ref={cardMenuRef} className="preview-menu agv-card-menu" role="menu"
-          style={clampMenuPosition(cardMenu.x, cardMenu.y, window.innerWidth, window.innerHeight, CARD_MENU_W, 46 + menuRows.length * CARD_MENU_ROW_H)}
+        <div ref={cardMenuRef} className="preview-menu agv-card-menu card-menu" role="menu"
+          style={clampMenuPosition(cardMenu.x, cardMenu.y, window.innerWidth, window.innerHeight, CARD_MENU_W, 46 + menuRows.length * CARD_MENU_ROW_H + 9)}
           // 포털이라도 React 이벤트는 그래프 판으로 올라간다 — 단추를 누르면 판이 초점을 가져가 메뉴가 '초점이 밖으로'로 닫혀 클릭이 안 됐다(격리 크롬 실측)
           onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}>
@@ -1825,7 +2027,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
             {cardMenu.card.kind === "file" && cardMenu.copy.length > 1 ? <small> · {t("고른 파일 {n}장").replace("{n}", String(cardMenu.copy.length))}</small> : null}
           </div>
           {menuRows.map((row, index) => (
-            <button key={row.key} type="button" role="menuitem" autoFocus={index === 0} className="preview-menu-item" data-menu={row.key}
+            <button key={row.key} type="button" role="menuitem" autoFocus={index === 0} className={"preview-menu-item" + (row.resolve ? " card-menu-resolve" : "")} data-menu={row.key}
               onClick={() => { closeCardMenu(true); row.run(); }}>
               {row.icon}{row.label}{row.kbd ? <kbd>{row.kbd}</kbd> : null}
             </button>

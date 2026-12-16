@@ -17,8 +17,8 @@ export interface GraphLink { card: string; anchor: string; primary: boolean }
 export interface GraphModel { cards: GraphCard[]; anchors: GraphAnchor[]; links: GraphLink[] }
 export type GraphGroupBy = "keyword" | "tag" | "group";
 
-/** 이보다 많으면 그리지 않고 안내한다 — 배치 계산이 카드 수의 제곱이라(400장 ≈ 한 번 계산에 수십 ms). */
-export const GRAPH_MAX_CARDS = 400;
+/** DOM 판의 한도. 이보다 많으면 GPU 모드를 쓰거나 안내한다. */
+export const GRAPH_DOM_MAX_CARDS = 400;
 export const NONE_ANCHOR_ID = "@none";
 const NONE_COLOR = "#8a8f9a";
 const KEYWORD_COLOR = "#c2c5cf";

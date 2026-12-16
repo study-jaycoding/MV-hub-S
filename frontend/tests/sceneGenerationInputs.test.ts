@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   buildSceneGenerationJobInput,
   collectSceneGenerationAssignment,
+  collectSceneGenerationCardInput,
   captureSceneGenerationInputSnapshot,
   isSceneGenerationInputSnapshotCurrent,
   resolveSceneGenerationModel,
 } from "../src/lib/sceneGenerationInputs";
 import { resolvePortEdges } from "../src/lib/sceneEdges";
-import type { SceneCard, SceneEdge } from "../src/lib/scenes";
+import { withCanvasReferences } from "../src/features/canvas/references";
+import { missingGenerationIds, type SceneCard, type SceneEdge } from "../src/lib/scenes";
 
 const card = (
   id: string,
@@ -454,4 +456,33 @@ describe("sceneGenerationInputs — 모델 노드 없는 카드의 하단 프롬
       ]),
     ).toBe(false);
   });
+});
+
+it.each([["/media/v.mp4", "/media/v.mp4"], ["asset:v", "asset:v"], ["HTTPS://cdn/v.mp4", null]])(
+  "영상 포스터 입력은 로컬 경로만 유지한다 %s", (file_path, thumb) => {
+    const cards = [card("G", "generation", { genId: "v" }), card("N", "generation")];
+    const data = { v: { id: "v", assets: [{ type: "video", file_path, source_url: "https://cdn/v.mp4" }] } };
+    const synced = withCanvasReferences(cards, [edge("1","G","N")], data as never);
+    expect(synced[1].refs?.[0]).toMatchObject({ file_path: "https://cdn/v.mp4", thumb });
+  });
+
+it("직접 연결된 휴지통 결과는 빼고 다음 참조가 첫 번호를 받는다", () => {
+  const cards = [card("A","generation",{ genId: "a" }), card("B","generation",{ genId: "b" }), card("N","generation")];
+  const edges = [edge("1","A","N"), edge("2","B","N")];
+  const media = (id: string) => ({ id, deleted: id === "a", assets: [{ type: "image", file_path: "/media/" + id }] });
+  const synced = withCanvasReferences(cards, edges, { a: media("a"), b: media("b") } as never);
+  expect(collectSceneGenerationCardInput("N", byId(synced), edges)!.refs.map(r => r.source_gen_id)).toEqual(["b"]);
+});
+
+it("생성 입력은 조회에서 사라진 A를 빼고 B 영상, C 이미지 순서로 제출하며 복원하면 A도 포함한다", () => {
+  const cards = [card("G", "generation", { genId: "a", genIds: ["a","b","c"] }), card("L","list", { listSplit: ["G"] }), card("N","generation")];
+  const edges = [edge("1","G","L"), edge("2","L","N")];
+  const media = (id: string, type: string) => ({ id, assets: [{ type, file_path: "/media/" + id }] });
+  const data = { a: media("a","image"), b: media("b","video"), c: media("c","image") };
+  const inputs = (missing: string[]) => {
+    const synced = withCanvasReferences(cards, edges, { ...data, [missingGenerationIds]: new Set(missing) } as never);
+    return collectSceneGenerationCardInput("N", byId(synced), edges)!.refs.map(item => [item.source_gen_id, item.type]);
+  };
+  expect(inputs(["a"])).toEqual([["b","video"], ["c","image"]]);
+  expect(inputs([])).toEqual([["a","image"], ["b","video"], ["c","image"]]);
 });

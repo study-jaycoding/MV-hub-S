@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 import sqlite3
+import sys
+from contextlib import contextmanager
 from typing import Any, Literal, Optional
 
 from ..config import DEFAULT_WORKER_ID, DEFAULT_WORKER_NAME
-from ..db import get_connection
+from ..db import get_connection, _native_setting_trace, _native_setting_span, _flush_native_setting_trace
 from ..emailnorm import norm_email
 from ._common import _UID_RE, _email_localpart
 from ._visibility import team_generation_visibility_clause
@@ -805,9 +808,16 @@ def _remap_asset_sync(conn, table: str, old: str, new: str) -> int:
                     "UPDATE asset_sync_outbox SET state=?,last_error_code=?,lease_token=NULL,lease_until=NULL WHERE sync_id=?",
                     ("queued" if live else "deleted", None if live else "asset_deleted_in_app", existing["sync_id"]),
                 )
-            if table == "asset_destination_outbox" and existing["state"] != "ready" and row["state"] == "ready":
+            if table == "asset_destination_outbox" and {existing["state"], row["state"]} == {"held", "ready"}:
+                # A fresh drop still needs approval even when the other identity completed an earlier copy.
+                target_name = row["target_name"] if row["state"] == "ready" else existing["target_name"]
+                conn.execute("UPDATE asset_destination_outbox SET state='held',target_name=? WHERE sync_id=?",
+                             (target_name, existing["sync_id"]))
+            elif table == "asset_destination_outbox" and existing["state"] != "ready" and row["state"] == "ready":
                 conn.execute("UPDATE asset_destination_outbox SET target_name=?,state='ready',last_error_code=NULL WHERE sync_id=?",
                              (row["target_name"], existing["sync_id"]))
+            elif table == "asset_destination_outbox" and existing["state"] == "held" and row["state"] in ("queued", "retrying", "copying"):
+                conn.execute("UPDATE asset_destination_outbox SET state='queued' WHERE sync_id=?", (existing['sync_id'],))
             if table == "asset_location":
                 # 기존 location 토큰은 별칭으로 보존하고 NAS 원본은 이동하지 않는다.
                 conn.execute("UPDATE asset_sync_outbox SET local_location_id=? WHERE local_location_id=?",
@@ -827,7 +837,7 @@ def _remap_asset_sync(conn, table: str, old: str, new: str) -> int:
                      "WHEN project_id='' THEN 'project_required' ELSE 'queued' END, "
                      "storage_id='',root_revision='',lease_token=NULL,lease_until=NULL,next_retry_at=0 WHERE owner_uid=?", (new,))
     if table == "asset_destination_outbox" and rows:
-        conn.execute("UPDATE asset_destination_outbox SET state=CASE WHEN state='ready' THEN state ELSE 'queued' END, "
+        conn.execute("UPDATE asset_destination_outbox SET state=CASE WHEN state IN ('ready','held') THEN state ELSE 'queued' END, "
                      "lease_token=NULL,lease_until=NULL,next_retry_at=0 WHERE owner_uid=?", (new,))
     return len(rows)
 
@@ -976,7 +986,7 @@ def migrate_all_acct_to_creator_uid() -> int:
     return total
 
 
-def record_account_status(email: str, status: dict[str, Any]) -> bool:
+def record_account_status(email: str, status: dict[str, Any], *, notes=None) -> bool:
     """push 에이전트가 함께 보고한 그 계정의 힉스필드 상태(크레딧·워크스페이스)를 보관.
     원본 JSON은 계정 메뉴 하위호환용으로 보존하고, 팀 워크스페이스는 registry/member 테이블에
     정규화해 프로젝트 멤버 후보와 마지막 접근 확인 시각의 근거로 사용한다.
@@ -1109,6 +1119,8 @@ def record_account_status(email: str, status: dict[str, Any]) -> bool:
             # 놓친 편입을 다음 보고가 자가치유한다. PM 의 수동 제외(✕)는 leaf 규칙이 존중한다.
             if creator_uid:
                 added += enroll_uid_into_workspace_projects(conn, workspace_id, creator_uid) or 0
+        if notes is not None and added:
+            notes["member_added"] = True
         return added > 0 or _visible(conn) != before
 
 
@@ -1440,7 +1452,70 @@ def set_creator_name(uid: str, name: Optional[str], overwrite: bool = True) -> N
 
 
 # ── 앱 설정 / 제공자 신원 ─────────────────────────────────────────────────
+@contextmanager
+def _traced_setting_connection():
+    with _native_setting_span("setting_context_enter"):
+        manager = get_connection()
+        connection = manager.__enter__()
+    try:
+        yield connection
+    except BaseException:
+        with _native_setting_span("setting_context_exit"):
+            suppressed = manager.__exit__(*sys.exc_info())
+        if not suppressed:
+            raise
+    else:
+        with _native_setting_span("setting_context_exit"):
+            manager.__exit__(None, None, None)
+
+
+@contextmanager
+def _setting_read_connection(tracer):
+    token = _native_setting_trace.set((tracer, []))
+    try:
+        with _native_setting_span("setting_read"):
+            with _traced_setting_connection() as conn:
+                with _native_setting_span("setting_sql"):
+                    yield conn
+    finally:
+        try:
+            _flush_native_setting_trace()
+        finally:
+            _native_setting_trace.reset(token)
+
+
+def _get_setting_traced(key, default, tracer):
+    with _setting_read_connection(tracer) as conn:
+        row = conn.execute(
+            "SELECT value FROM app_setting WHERE key=?", (key,)
+        ).fetchone()
+    return row["value"] if row and row["value"] is not None else default
+
+
+def get_settings(keys: tuple[str, ...]) -> dict[str, Optional[str]]:
+    """Read related stored settings in one statement and connection, without caching."""
+    keys = tuple(dict.fromkeys(keys))
+    if not keys:
+        return {}
+    tracer = None
+    if os.environ.get("MVHUB_DRAG_TRACE") == "1":
+        from ..services import windows_drag
+        if windows_drag._trace_request.get() and _native_setting_trace.get() is None:
+            tracer = windows_drag
+    with (_setting_read_connection(tracer) if tracer is not None else get_connection()) as conn:
+        marks = ",".join("?" for _ in keys)
+        rows = conn.execute(
+            f"SELECT key,value FROM app_setting WHERE key IN ({marks})", keys
+        ).fetchall()
+    values = {row["key"]: row["value"] for row in rows}
+    return {key: values.get(key) for key in keys}
+
+
 def get_setting(key: str, default: Optional[str] = None) -> Optional[str]:
+    if os.environ.get("MVHUB_DRAG_TRACE") == "1":
+        from ..services import windows_drag
+        if windows_drag._trace_request.get() and _native_setting_trace.get() is None:
+            return _get_setting_traced(key, default, windows_drag)
     with get_connection() as conn:
         row = conn.execute(
             "SELECT value FROM app_setting WHERE key=?", (key,)

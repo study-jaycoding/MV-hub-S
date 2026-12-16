@@ -44,10 +44,7 @@ export const EMPTY_GRAPH_PLACE: GraphPlaceState = { selected: [], view: null, pi
 const SETTINGS_KEY = "graph.settings";
 const PLACES_KEY = "graph.places";
 export const GRAPH_PLACES_MAX = 200;
-const PINS_MAX = 800; // 한 자리에 모음 그래프(폴더 카드)·전체 그래프(파일 카드)가 함께 적는다 — 둘 다 400장까지(11-26 그래프가 모음/전체를 따름, Codex 리뷰)
-const ANCHOR_PINS_MAX = 200;
-const SELECTED_MAX = 100;
-const PICKED_MAX = 400; // 그래프가 그리는 카드 한도(GRAPH_MAX_CARDS)
+export const GRAPH_PLACES_BUDGET = 1_000_000; // JSON 문자열의 UTF-16 코드 단위
 
 const num = (value: unknown, min: number, max: number, fallback: number) =>
   typeof value === "number" && Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
@@ -88,10 +85,10 @@ export function parseGraphSettings(raw: unknown): GraphSettings {
 export const readGraphSettings = (store: Store) => parseGraphSettings(store.loadJSON<unknown>(SETTINGS_KEY));
 export const writeGraphSettings = (store: Store, settings: GraphSettings) => store.setJSON(SETTINGS_KEY, settings);
 
-function parsePoints(raw: unknown, max: number): Points {
+function parsePoints(raw: unknown): Points {
   const out: Points = {};
   if (isObject(raw)) {
-    for (const [id, point] of Object.entries(raw).slice(-max)) {
+    for (const [id, point] of Object.entries(raw)) {
       if (isObject(point) && Number.isFinite(point.x) && Number.isFinite(point.y)) out[id] = { x: point.x as number, y: point.y as number };
     }
   }
@@ -101,12 +98,12 @@ function parsePoints(raw: unknown, max: number): Points {
 function parsePlace(raw: unknown): GraphPlaceState {
   if (!isObject(raw)) return EMPTY_GRAPH_PLACE;
   const view = isObject(raw.view) && [raw.view.x, raw.view.y, raw.view.z].every((v) => typeof v === "number" && Number.isFinite(v))
-    ? { x: raw.view.x as number, y: raw.view.y as number, z: num(raw.view.z, 0.1, 4, 1) } : null;
+    ? { x: raw.view.x as number, y: raw.view.y as number, z: num(raw.view.z, 0.02, 4, 1) } : null;
   const picked = typeof raw.selected === "string" ? [raw.selected] : Array.isArray(raw.selected) ? raw.selected : [];
-  const selected = [...new Set(picked.filter((id): id is string => typeof id === "string" && !!id))].slice(0, SELECTED_MAX);
-  const cards = Array.isArray(raw.picked) ? [...new Set(raw.picked.filter((id): id is string => typeof id === "string" && !!id))].slice(-PICKED_MAX) : [];
+  const selected = [...new Set(picked.filter((id): id is string => typeof id === "string" && !!id))];
+  const cards = Array.isArray(raw.picked) ? [...new Set(raw.picked.filter((id): id is string => typeof id === "string" && !!id))] : [];
   return { selected, view,
-    pins: parsePoints(raw.pins, PINS_MAX), anchors: parsePoints(raw.anchors, ANCHOR_PINS_MAX), picked: cards };
+    pins: parsePoints(raw.pins), anchors: parsePoints(raw.anchors), picked: cards };
 }
 
 const readPlaces = (store: Store): Record<string, unknown> => {
@@ -117,13 +114,29 @@ const readPlaces = (store: Store): Record<string, unknown> => {
 export const readGraphPlace = (store: Store, place: string) => parsePlace(readPlaces(store)[place]);
 
 /** 그 자리의 상태를 적는다 — 저장된 목록을 그 자리에서 다시 읽고 이 자리만 고친다(다른 창이 적은 다른 자리를 덮지 않게). 적힌 자리는 맨 뒤(가장 새것). */
-export function writeGraphPlace(store: Store, place: string, state: GraphPlaceState) {
+export function writeGraphPlace(store: Store, place: string, state: GraphPlaceState): "ok" | "budget" | "storage" {
   const places = readPlaces(store);
-  const next: Record<string, unknown> = {};
+  const next: Record<string, unknown> = Object.create(null);
   for (const [key, value] of Object.entries(places)) if (key !== place) next[key] = value;
   const empty = !state.selected.length && !state.view && !Object.keys(state.pins).length && !Object.keys(state.anchors).length && !state.picked?.length;
   if (!empty) next[place] = state;
   const keys = Object.keys(next);
-  for (let index = 0; index < keys.length - GRAPH_PLACES_MAX; index++) delete next[keys[index]];
+  const others = keys.filter(key => key !== place);
+  for (let index = 0; index < keys.length - GRAPH_PLACES_MAX; index++) delete next[others[index]];
+  if (!empty && JSON.stringify({ [place]: state }).length > GRAPH_PLACES_BUDGET) return "budget";
+  // Count each JSON member once, including escaped keys, colons and commas.
+  // Undefined members serialize to {} and do not contribute a separator.
+  const sizes = Object.keys(next).map(key => [key, JSON.stringify({ [key]: next[key] }).length - 2] as const);
+  let count = sizes.filter(([, size]) => size > 0).length;
+  let length = 2 + Math.max(0, count - 1) + sizes.reduce((sum, [, size]) => sum + size, 0);
+  for (const [key, size] of sizes) {
+    if (length <= GRAPH_PLACES_BUDGET) break;
+    if (key !== place) {
+      delete next[key];
+      if (size > 0) { length -= size + (count > 1 ? 1 : 0); count--; }
+    }
+  }
+  if (store.trySetJSON) return store.trySetJSON(PLACES_KEY, next) ? "ok" : "storage";
   store.setJSON(PLACES_KEY, next);
+  return "ok";
 }

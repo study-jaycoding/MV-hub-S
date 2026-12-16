@@ -64,6 +64,13 @@ function pointDistance(px: number, py: number, ax: number, ay: number, bx: numbe
   return Math.hypot(px - ax - t * dx, py - ay - t * dy);
 }
 
+/** DOM 선과 GPU 선이 같은 펼친 경로·둥근 끝으로 점을 판정한다. */
+export function strokePointHit(segments: readonly number[], x: number, y: number, width: number): boolean {
+  for (let i = 0; i < segments.length; i += 4)
+    if (pointDistance(x, y, segments[i], segments[i + 1], segments[i + 2], segments[i + 3]) <= width / 2) return true;
+  return false;
+}
+
 export function strokeGeometry(card: SceneCard): StrokeGeometry {
   const original = card.stroke && geometries.get(card.stroke);
   if (original) return original;

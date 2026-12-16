@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -20,6 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from . import resolve_bridge, resolve_lock
 from .resolve_bridge import resolve_process_running
 from .resolve_import_worker import RESULT_PREFIX as IMPORT_RESULT_PREFIX
 from .resolve_library_list_worker import RESULT_PREFIX as LIBRARY_LIST_RESULT_PREFIX
@@ -56,6 +58,9 @@ _RESOLVE_MUTATION_LOCK = threading.Lock()
 _working_interpreter: str | None = None
 # 직전 선택 결과: (monotonic 시각, 인터프리터, 검사 결과, 실패 설명)
 _last_selection: tuple[float, str | None, dict[str, Any] | None, str] | None = None
+# 패널 읽기 전용. 프로젝트·빈은 매번 패널 자식이 새로 읽는다.
+_PANEL_REUSE_SECONDS = 15.0
+_panel_selection: tuple[float, str, tuple] | None = None
 
 # ── 앱이 Resolve 를 켜는 동안(켜기 창) ──
 # 켜지는 중인 Resolve 에는 스크립트 API 를 부르지 않는다 — 상태 조회·선택 감시·가져오기·라이브러리 목록·
@@ -295,30 +300,80 @@ def _probe_with(interpreter: str) -> tuple[dict[str, Any] | None, str]:
     return result, ""
 
 
+def _panel_interpreter_key(interpreter: str) -> tuple | None:
+    """같은 Resolve와 같은 API 후보 파일임을 확인할 수 있을 때만 비교할 값을 만든다."""
+    try:
+        pids = resolve_bridge.resolve_process_pids()
+        if not pids or len(pids) != 1:
+            return None
+        started = resolve_lock.process_started_at_filetime(pids[0])
+        if not started:
+            return None
+        env = tuple(os.environ.get(name) for name in (
+            "CONTENT_HUB_RESOLVE_SCRIPT_API", "RESOLVE_SCRIPT_API", "PROGRAMDATA",
+            "CONTENT_HUB_RESOLVE_SCRIPT_LIB", "RESOLVE_SCRIPT_LIB", "CONTENT_HUB_RESOLVE_INSTALL_DIR",
+            "ProgramW6432", "PROGRAMFILES", "PROGRAMFILES(X86)",
+        ))
+        api = resolve_bridge.resolve_api_environment()
+        # _prepare_resolve_api는 첫 후보 외에도 유효한 RESOLVE_SCRIPT_LIB를 그대로 쓸 수 있다.
+        modules = [Path(folder) / "DaVinciResolveScript.py" for folder in api["module_candidates"]]
+        files = {}
+        for path in [Path(interpreter), *modules, *map(Path, api["library_candidates"])]:
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue  # 설치되지 않은 선택 후보
+            if stat.S_ISREG(info.st_mode):
+                files[str(path)] = (info.st_size, info.st_mtime_ns)
+        required = [str(Path(interpreter)), *api["existing_module_paths"]]
+        if api["library_path"]:
+            required.append(api["library_path"])
+        if any(path not in files for path in required):
+            return None
+        return pids[0], started, env, api, files
+    except (OSError, ValueError, RuntimeError):
+        return None  # 접근 거절·잘못된 경로·홈 디렉터리 확인 실패 등은 재사용만 포기한다.
+
+
 def _select_interpreter(
-    *, launch_id: str = ""
+    *, launch_id: str = "", panel_read: bool = False
 ) -> tuple[str | None, dict[str, Any] | None, str]:
     """fusionscript 로드에 성공하는 인터프리터를 골라 (경로, 검사 결과, 실패 설명)을 반환한다.
 
     켜기 창 중이면 검사하지 않고 ResolveLaunching — 모든 Resolve API 호출이 여기를 지나므로 관문도 한 곳이다.
     창의 launch_id 를 가진 호출(그 켜기를 부른 열기)만 지나간다.
     """
-    global _working_interpreter, _last_selection
+    global _working_interpreter, _last_selection, _panel_selection
     failures: list[str] = []
     with _SELECT_LOCK:
         if _blocked_by_launch(launch_id):
             raise ResolveLaunching(LAUNCHING_MESSAGE)
-        last = _last_selection
+        # 공용 결과에는 검사 당시의 PID·파일 정보가 없다. 패널 기록을 버렸으면 1초 안에도 새로 검사한다.
+        if panel_read and _panel_selection is not None:
+            stamp, interpreter, key = _panel_selection
+            # 폴백 Python은 파일이 남아 있어도 등록이 해제되거나 다른 후보로 교체될 수 있다.
+            if (
+                interpreter == _working_interpreter
+                and (interpreter == sys.executable or interpreter in _candidate_interpreters())
+                and _panel_interpreter_key(interpreter) == key
+                and time.monotonic() - stamp < _PANEL_REUSE_SECONDS
+            ):
+                return interpreter, None, ""
+            _panel_selection = None
+        last = None if panel_read else _last_selection
         if last is not None and time.monotonic() - last[0] < _SELECT_REUSE_SECONDS:
             _stamp, interpreter, result, failure = last
             # 호출자가 결과를 변형해도 캐시가 오염되지 않게 복사본을 준다.
             return interpreter, (dict(result) if result is not None else None), failure
         for candidate in _candidate_interpreters():
+            key = _panel_interpreter_key(candidate) if panel_read else None
             result, failure = _probe_with(candidate)
             if result is not None:
                 _working_interpreter = candidate
                 result.setdefault("python_executable", candidate)
                 _last_selection = (time.monotonic(), candidate, dict(result), "")
+                if key is not None and result.get("connected") is True and _panel_interpreter_key(candidate) == key:
+                    _panel_selection = (_last_selection[0], candidate, key)
                 return candidate, result, ""
             failures.append(failure)
             if candidate == _working_interpreter:
@@ -571,9 +626,11 @@ _PANEL_ALIVE_SECONDS = 10.0
 _panel_alive_at: float | None = None
 
 
-def _note_panel_alive(result: dict[str, Any] | None) -> None:
-    global _panel_alive_at
+def _note_panel_alive(result: dict[str, Any] | None, *, failed: bool = False) -> None:
+    global _panel_alive_at, _panel_selection
     _panel_alive_at = time.monotonic() if result and result.get("resolve_project_id") else None
+    if failed or not result or result.get("state") in ("unavailable", "unknown"):
+        _panel_selection = None
 
 
 def panel_timing_on() -> bool:
@@ -614,6 +671,8 @@ def run_resolve_panel_isolated(payload: dict[str, Any], *, before_start=None) ->
 
 
 def _run_resolve_panel_isolated(payload: dict[str, Any], *, before_start=None, marks: dict[str, float]) -> dict[str, Any]:
+    global _panel_selection
+
     def measured(name, call):
         started = time.perf_counter()
         try:
@@ -634,9 +693,12 @@ def _run_resolve_panel_isolated(payload: dict[str, Any], *, before_start=None, m
                         return rejected
                 recent = reading and _panel_alive_at is not None and time.monotonic() - _panel_alive_at < _PANEL_ALIVE_SECONDS
                 if not recent and measured("closed", _resolve_is_closed):
-                    return {"state": "unavailable", "details": NOT_RUNNING_MESSAGE}
+                    _panel_selection = None
+                    message = LAUNCHING_MESSAGE if reading and launch_window_active() else NOT_RUNNING_MESSAGE
+                    return {"state": "unavailable", "details": message}
                 try:
-                    interpreter, _status, failure = measured("select", _select_interpreter)
+                    select = (lambda: _select_interpreter(panel_read=True)) if reading else _select_interpreter
+                    interpreter, _status, failure = measured("select", select)
                 except subprocess.TimeoutExpired as exc:
                     return {"state": "unavailable", "details": _timeout_message(exc=exc)}
                 except ResolveLaunching as exc:
@@ -667,9 +729,11 @@ def _run_resolve_panel_isolated(payload: dict[str, Any], *, before_start=None, m
                 finally:
                     marks["child_end"] = time.perf_counter()
                 if completed.returncode == MUTATION_BUSY_EXIT:
+                    _panel_selection = None
                     return {"state": "busy"}  # 다른 프로세스의 변경이 진행 중 — 이 변경은 시작하지 않았다
                 result = _parse_result(completed.stdout, "MVHUB_RESOLVE_PANEL=")
-                _note_panel_alive(result)
+                read_failed = reading and (result or {}).get("state") != "ok"
+                _note_panel_alive(result, failed=completed.returncode != 0 or read_failed)
                 return result or {"state": failed_state,
                                   "details": _tail_text(completed.stderr) or "자식 실행 결과를 확인하지 못했습니다"}
         if reading or time.monotonic() >= deadline:

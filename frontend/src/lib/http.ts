@@ -17,10 +17,18 @@ let authToken: string | null = (() => {
   return token || null;
 })();
 
+const tokenSubs = new Set<() => void>();
+export function subscribeAuthToken(fn: () => void): () => void {
+  tokenSubs.add(fn);
+  return () => tokenSubs.delete(fn);
+}
+
 export function setAuthToken(token: string | null): void {
+  const changed = authToken !== token;
   authToken = token;
   if (token) saveString(TOKEN_KEY, token);
   else removeStorage(TOKEN_KEY);
+  if (changed) tokenSubs.forEach(fn => fn());
 }
 
 export function getAuthToken(): string | null {
@@ -29,7 +37,9 @@ export function getAuthToken(): string | null {
 
 /** 다른 탭이 로그아웃했다 — 이 탭의 메모리 토큰만 비운다. 공유 저장소는 그 탭이 이미 비웠고, 그 뒤에 다른 탭의 새 로그인이 있을 수 있다(4B). */
 export function forgetAuthToken(): void {
+  if (authToken === null) return;
   authToken = null;
+  tokenSubs.forEach(fn => fn());
 }
 
 // ── 멈춤(Jay 결정 4B) — 다른 탭에서 로그아웃했는데 이 탭에 저장하지 못한 것이 있으면 화면은 남기고, 앱이 시작하는 /api 요청은
@@ -88,8 +98,8 @@ const sentTokens = new WeakMap<Response, string | null>();
  *  새 로그인을 옛 요청의 거부가 지우지 않게, 4B·D10). 지웠으면 true(부르는 쪽이 로그인 요구를 알린다). */
 export function dropAuthIfCurrent(sent: string | null): boolean {
   if (sent !== authToken) return false;
-  authToken = null;
   if ((loadString(TOKEN_KEY) || null) === sent) removeStorage(TOKEN_KEY);
+  forgetAuthToken();
   return true;
 }
 

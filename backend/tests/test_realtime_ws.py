@@ -793,5 +793,45 @@ class WsAccountIndexInvariantTests(unittest.TestCase):
         self.assertEqual(stats["connections"], 1)
 
 
+def test_team_watch_response_uses_subscription_queue(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main, deps
+
+    for direct in (False, True):
+        monkeypatch.setattr(main, "AUTH_ENABLED", direct)
+        monkeypatch.setattr(deps, "AUTH_ENABLED", direct)
+        monkeypatch.setattr(main, "manager", ConnectionManager())
+        monkeypatch.setattr(main.auth_svc, "verify_token", lambda *a, **kw: "a@example.test")
+        monkeypatch.setattr(main.repo, "get_account", lambda email: {"email": email, "status": "approved"})
+        client = TestClient(main.app, base_url="http://127.0.0.1", client=("127.0.0.1", 4000))
+        with client.websocket_connect("/ws", headers={"Authorization": "Bearer fake"}) as socket:
+            socket.send_json({"type": "team_watch", "version": 1})
+            assert socket.receive_json() == {"type": "team_watch_status", "version": 1, "ready": direct}
+
+
+def test_remote_status_changes_reach_open_subscribers_only():
+    async def run():
+        manager = ConnectionManager()
+        first, second, other = FakeWS(), FakeWS(), FakeWS()
+        for socket in (first, second, other):
+            await manager.connect(socket, None)
+        try:
+            await manager.team_watch_status(False, first)
+            await manager.team_watch_status(True)
+            await manager.team_watch_status(True, second)
+            await manager.team_watch_status(False)
+            await manager.broadcast_all({"type": "end"})
+            await wait_until(lambda: all(s.received and s.received[-1]["type"] == "end"
+                                         for s in (first, second, other)))
+            assert [m["ready"] for m in first.received[:-1]] == [False, True, False]
+            assert [m["ready"] for m in second.received[:-1]] == [True, False]
+            assert other.received == [{"type": "end"}]
+        finally:
+            for socket in (first, second, other):
+                await manager.disconnect(socket)
+
+    asyncio.run(run())
+
+
 if __name__ == "__main__":
     unittest.main()

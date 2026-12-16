@@ -82,6 +82,18 @@ class SuperAdminLocalBridgeTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 403)
         remote.assert_not_called()
 
+    def test_manual_revoke_invalid_saved_url_still_clears_local_elevation(self):
+        repo.set_setting(publish._K_URL, "http://example.invalid:bad")
+        keys = (publish._K_ELEV_TOKEN, publish._K_ELEV_EXPIRES, publish._K_ELEV_EMAIL, publish._K_ELEV_NAME)
+        for key, value in zip(keys, ("scoped-token", str(int(time.time()) + 600), "admin@example.com", "관리자")):
+            repo.set_setting(key, value)
+        with mock.patch.object(publish, "_http_json") as remote:
+            result = publish.shared_server_de_elevate(_local_request())
+        remote.assert_not_called()
+        self.assertFalse(result["super_admin_active"])
+        self.assertTrue(result["has_token"])
+        self.assertTrue(all(repo.get_setting(key) is None for key in keys))
+
     def test_manual_revoke_sends_both_tokens_and_clears_local_state(self):
         expires_at = int(time.time()) + 600
         repo.set_setting(shared_connection.K_ELEV_TOKEN, "scoped-token")

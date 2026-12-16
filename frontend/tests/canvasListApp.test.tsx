@@ -128,6 +128,20 @@ async function mount() {
   act(() => view.root.render(<StrictMode><App /></StrictMode>)); await settle();
 }
 
+it("영어 설정에서 실제 앱 알림을 번역하고 사전에 없는 문자열은 그대로 표시한다", async () => {
+  await mount();
+  const { setLang } = await import("../src/lib/i18n");
+  const { flashMsg } = await import("../src/lib/flash");
+  const toast = () => view.container.querySelector('[role="status"]')?.textContent;
+  act(() => setLang("en"));
+  act(() => flashMsg("캔버스를 DB 백업에서 복구했습니다."));
+  expect(toast()).toBe("Restored the canvas from a database backup.");
+  act(() => flashMsg("서버 상세 123"));
+  expect(toast()).toBe("서버 상세 123");
+  act(() => flashMsg("constructor"));
+  expect(toast()).toBe("constructor");
+});
+
 it.each([false, true])("메인/통째 창 whole=%s: 목록 전환은 판을 내리고 감시·프롬프트·화면 명령 문맥을 바꾼다", async floating => {
   whole = floating; await mount(); expect(view.container.querySelector("[data-board]")).not.toBeNull();
   const priorView = screen.viewKey; flushes.length = 0; list();

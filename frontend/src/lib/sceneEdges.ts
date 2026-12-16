@@ -8,6 +8,7 @@ import { comfyCutKeys, comfyRunContent, comfyCutGraph, comfyMediaInput, comfyPro
 import { refMediaType } from "./sceneMedia";
 import {
   variantIds,
+  shownVariantIds,
   type SceneCard,
   type SceneCardKind,
   type SceneEdge,
@@ -200,6 +201,53 @@ export interface ListInputs {
   //  카드의 kind 로 해석한다: reference = 그 refs, 그 밖 = 생성물 리스트와 같은 결과물(2026-10-22).
   referenceCardIds: string[];
   text: string; // text 수집일 때 합친 텍스트
+  // 생성물·혼합 리스트에서 ▼ 개별로 펼친 생성 카드 → 넘길 결과 차례(손 순서 반영·눈 끈 것 뺌). 이 리스트가 고른 것 + 중첩 리스트가 고른 것.
+  //  없으면 모두 대표 하나
+  splitResults?: Record<string, string[]>;
+}
+
+/** ▼ 개별로 펼친 생성 카드의 결과 차례 — 이 리스트에서 손으로 바꾼 순서(listResultOrder) 먼저, 그 밖(새 결과)은 원래 순서로 뒤에. */
+export function listResultIds(list: SceneCard | undefined, gc: SceneCard, all = variantIds(gc)): string[] {
+  const order = (list?.listResultOrder || []).filter((id) => all.includes(id));
+  return [...order, ...all.filter((id) => !order.includes(id))];
+}
+
+/** 목록의 대표가 사라져도 저장된 선택은 유지하고, 살아 있는 첫 결과를 표시한다. */
+export function listRepresentative(card: SceneCard, ids: readonly string[]): string | undefined {
+  return card.genId && ids.includes(card.genId) ? card.genId : ids[0];
+}
+
+/** 개별·혼합 리스트의 실제 전달 순서. 숨기기 전 두 개 이상일 때만 개별 설정을 적용한다. */
+export function listGenItems(li: ListInputs, cardsById: Map<string, SceneCard>, genData?: Record<string, { deleted?: boolean }>,
+  isGone?: (id: string) => boolean, useComfyOutput?: (card: SceneCard) => boolean): SceneCard[] {
+  const sources = li.kind === "reference" ? li.referenceCardIds : li.generationCardIds;
+  return sources.flatMap(id => {
+    const card = cardsById.get(id);
+    if (!card) return [];
+    if (card.kind !== "generation" && card.kind !== "comfy") return [card];
+    if (card.kind === "comfy" && useComfyOutput?.(card)) return [card];
+    // 아직 결과가 없는 카드는 Comfy가 빈 입력을 감지하도록 자리를 남긴다.
+    if (!card.genId && !card.genIds?.some(Boolean)) return [card];
+    const ids = shownVariantIds(card, genData ?? {}, isGone);
+    const split = ids.length > 1 && li.splitResults ? ownEntry(li.splitResults, id) : undefined;
+    if (split) {
+      const available = new Set(ids);
+      return split.filter(gid => available.has(gid)).map(genId => ({ ...card, genId }));
+    }
+    const genId = listRepresentative(card, ids);
+    return genId ? [genId === card.genId ? card : { ...card, genId }] : [];
+  });
+}
+
+// 혼합 리스트의 카드는 한 칸씩 정렬한다. 칸의 표지는 실제 전달되는 첫 결과다.
+export function listPreviewIds(items: readonly SceneCard[]): Map<string, string> {
+  const previews = new Map<string, string>();
+  for (const item of items) {
+    if (item.kind === "reference" || previews.has(item.id)) continue;
+    const gid = item.genId || item.genIds?.find(Boolean);
+    if (gid) previews.set(item.id, gid);
+  }
+  return previews;
 }
 
 // 입력 소스 정렬: edge.order 우선 → 소스 y → 소스 x → 기존 순서.
@@ -216,6 +264,27 @@ function sortByOrder(items: { e: SceneEdge; c: SceneCard }[]): { e: SceneEdge; c
       if (a.c.x !== b.c.x) return a.c.x - b.c.x;
       return a.i - b.i;
     });
+}
+
+// Position-dependent input order, including wireless source candidates; not absolute coordinates.
+export function edgeSourceOrderKey(cards: ReadonlyMap<string, SceneCard>, edges: readonly SceneEdge[]): string {
+  const incoming = new Map<string, string[]>();
+  for (const edge of edges) {
+    const ids = incoming.get(edge.to);
+    if (ids) ids.push(edge.from); else incoming.set(edge.to, [edge.from]);
+  }
+  const expand = (id: string, ids: Set<string>) => {
+    if (ids.has(id)) return;
+    ids.add(id);
+    const card = cards.get(id);
+    if (card?.kind === "input" && card.channel && cards.get(card.channel)?.kind === "output")
+      for (const source of incoming.get(card.channel) ?? []) expand(source, ids);
+  };
+  return JSON.stringify([...incoming.entries()].filter(([, ids]) => ids.length > 1).map(([target, sources]) => {
+    const ids = new Set<string>();
+    for (const source of sources) expand(source, ids);
+    return [target, [...ids].filter(id => cards.has(id)).sort((a, b) => cards.get(a)!.y - cards.get(b)!.y || cards.get(a)!.x - cards.get(b)!.x)];
+  }));
 }
 
 // 수집기(list·render) 전용 정렬: edge.order 우선 → 없으면 '연결한 순서'(엣지 배열 순서 = 연결 시각순).
@@ -976,6 +1045,11 @@ function collectListInputsIndexed(
     return [];
   };
 
+  const nestedResults = () => {
+    const results: Record<string, string[]> = Object.create(null);
+    for (const { c } of classified) if (c.kind === "list") Object.assign(results, nestedListInputsOf(c)?.splitResults);
+    return results;
+  };
   if (classified.every((s) => s.sourceKind === "generation")) {
     const generationCardIds: string[] = [];
     const seenGen = new Set<string>();
@@ -985,7 +1059,14 @@ function collectListInputsIndexed(
           seenGen.add(id);
           generationCardIds.push(id);
         }
-    return { kind: "generation", sourceIds, generationCardIds, referenceCardIds: [], setCardIds: [], text: "" };
+    // 개별로 펼친 것 — 중첩 리스트가 고른 것(그 리스트의 펼침·순서·눈을 따른다) + 이 리스트가 직접 이은 생성 카드 중 고른 것
+    const listCard = cardsById.get(listId);
+    const own = new Set(listCard?.listSplit || []);
+    const hidden = new Set(listCard?.listHidden || []);
+    const splitResults = nestedResults();
+    for (const s of classified)
+      if (s.c.kind === "generation" && own.has(s.c.id)) splitResults[s.c.id] = listResultIds(listCard, s.c).filter((id) => !hidden.has(id));
+    return { kind: "generation", sourceIds, generationCardIds, referenceCardIds: [], setCardIds: [], text: "", ...(Object.keys(splitResults).length ? { splitResults } : {}) };
   }
   if (classified.every((s) => s.sourceKind === "text"))
     return {
@@ -1031,8 +1112,10 @@ function collectListInputsIndexed(
       if (current.delete(id)) ordered.push(id);
     for (const id of referenceCardIds)
       if (current.delete(id)) ordered.push(id);
+    const splitResults = nestedResults();
     return {
       kind: "reference",
+      ...(Object.keys(splitResults).length ? { splitResults } : {}),
       sourceIds,
       generationCardIds: [],
       referenceCardIds: ordered, setCardIds: [],
@@ -1131,25 +1214,38 @@ export function collectViewGenCardIds(
   cardsById: Map<string, SceneCard>,
   edges: SceneEdge[],
 ): string[] {
+  return [...new Set(collectViewGenItems(viewId, cardsById, edges).map((c) => c.id))];
+}
+
+/** View 가 재생할 항목 — collectViewGenCardIds 와 같은 순서, 리스트에서 개별로 펼친 카드는 결과마다(listGenItems). 같은 결과는 한 번. */
+export function collectViewGenItems(
+  viewId: string,
+  cardsById: Map<string, SceneCard>,
+  edges: SceneEdge[],
+  genData?: Record<string, { deleted?: boolean }>,
+  isGone?: (id: string) => boolean,
+): SceneCard[] {
   const srcs = edges
     .filter((e) => e.to === viewId)
     .map((e) => cardsById.get(e.from))
     .filter((c): c is SceneCard => !!c)
     .sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
-  const out: string[] = [];
-  const push = (id: string) => {
-    if (!out.includes(id)) out.push(id);
+  const out: SceneCard[] = [];
+  const seen = new Set<string>();
+  const push = (c?: SceneCard) => {
+    const key = c && `${c.id}#${c.genId ?? ""}`;
+    if (c && key && !seen.has(key)) { seen.add(key); out.push(c); }
   };
   for (const c of srcs) {
     // comfy 직접 연결은 여기서 넣지 않는다 — 소비처(buildViewClips)가 comfyOutputMedia 로 따로 담아 중복 방지.
     //  단 list 경유 comfy 는 아래 generationCardIds 로 들어온다(그건 comfySrcs 가 안 잡으므로 중복 아님).
-    if (c.kind === "generation") push(c.id);
+    if (c.kind === "generation") push(c);
     else if (c.kind === "list") {
       const li = collectListInputs(c.id, cardsById, edges);
-      if (li.kind === "generation") li.generationCardIds.forEach(push);
+      if (li.kind === "generation") listGenItems(li, cardsById, genData, isGone).forEach(push);
     } else if (c.kind === "render") {
       // 렌더 노드도 리스트처럼 그 안의 생성 카드들을 펼쳐 넘긴다.
-      collectRenderGenCardIds(c.id, cardsById, edges).forEach(push);
+      collectRenderGenCardIds(c.id, cardsById, edges).forEach((id) => push(cardsById.get(id)));
     }
   }
   return out;
@@ -1693,6 +1789,9 @@ export interface EdgeGroupBridge {
 }
 export type EdgeLane = "model" | "ref" | "text" | "set";
 export interface EdgeGeometryInput {
+  // Unified only: renew for content, measured size, ports or transform changes; same key compares endpoint x/y/w/h.
+  cacheKey?: object;
+  transformPoint?: (card: SceneCard, point: { x: number; y: number }) => { x: number; y: number };
   edges: readonly SceneEdge[];
   cardsById: ReadonlyMap<string, SceneCard>;
   cardSize: (card: SceneCard) => { w: number; h: number };
@@ -1713,28 +1812,42 @@ export interface EdgeGeometry {
   cullEdgeBoxes: EdgeGeometryBox[];
 }
 
-export function buildEdgeGeometry(input: EdgeGeometryInput): EdgeGeometry {
+const geometryInputs = new WeakMap<EdgeGeometry, EdgeGeometryInput>();
+const geometryBoundCounts = new WeakMap<EdgeGeometry, Map<string, number>>();
+export function buildEdgeGeometry(input: EdgeGeometryInput, previous?: EdgeGeometry): EdgeGeometry {
+  const before = previous && geometryInputs.get(previous);
+  const reuse = !!input.cacheKey && before?.cacheKey === input.cacheKey;
+  const oldLines = reuse ? new Map(previous!.edges.map(line => [line.id, line])) : undefined;
+  const oldBridges = reuse ? new Map(previous!.bridges.map(line => [line.id, line])) : undefined;
+  const samePlace = (id: string) => {
+    const a = input.cardsById.get(id), b = before?.cardsById.get(id);
+    return !!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+  };
+  const transform = input.transformPoint ?? ((_card, point) => point);
   const { cardsById, cardSize, laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, portGap = 24 } = input;
   const edges: EdgeGeometryLine[] = [];
-  const boundCounts = new Map<string, number>();
-  for (const edge of input.edges) {
+  const cachedCounts = reuse && before.edges === input.edges && before.edgeRoles === input.edgeRoles ? geometryBoundCounts.get(previous!) : undefined;
+  const boundCounts = cachedCounts ?? new Map<string, number>();
+  if (!cachedCounts) for (const edge of input.edges) {
     const key = JSON.stringify([edge.to, edgeRoles.get(edge.id) === "set" ? COMFY_SET_PLACEHOLDER : edge.comfyInput ?? ""]);
     boundCounts.set(key, (boundCounts.get(key) || 0) + 1);
   }
   for (const e of input.edges) {
     const a = cardsById.get(e.from), b = cardsById.get(e.to);
     if (!a || !b) continue;
+    const old = oldLines?.get(e.id);
+    if (old && old.from === e.from && old.to === e.to && samePlace(e.from) && samePlace(e.to)) { edges.push(old); continue; }
     const role = edgeRoles.get(e.id) || "ref";
     const lane: EdgeLane = role === "model" ? "model" : role === "text" ? "text" : role === "set" ? "set" : "ref";
     const laned = b.kind === "generation" || b.kind === "comfy";
     const as = cardSize(a), bs = cardSize(b);
-    const x1 = Math.round(a.x + as.w + portGap), y1 = Math.round(a.y + as.h / 2);
+    const { x: x1, y: y1 } = transform(a, { x: Math.round(a.x + as.w + portGap), y: Math.round(a.y + as.h / 2) });
     const bound = b.kind === "comfy" && comfyBound(b.comfyCfg);
     const inputKey = role === "set" ? COMFY_SET_PLACEHOLDER : e.comfyInput ?? "";
     const metadata = input.comfyMetadata?.(b.comfyCfg?.content);
     const port = bound ? comfyInputPorts(b.comfyCfg, metadata).find(item => item.key === inputKey) : undefined;
     const invalid = bound && (!port || port.enabled === false);
-    const x2 = Math.round(b.x - portGap), y2 = Math.round(b.y + bs.h * 0.5 + (bound || (b.kind === "comfy" && lane === "set") ? comfyPortDelta(b, inputKey, metadata) : laned ? laneDelta(lane, b) : 0));
+    const { x: x2, y: y2 } = transform(b, { x: Math.round(b.x - portGap), y: Math.round(b.y + bs.h * 0.5 + (bound || (b.kind === "comfy" && lane === "set") ? comfyPortDelta(b, inputKey, metadata) : laned ? laneDelta(lane, b) : 0)) });
     const fanList = laned ? inEdgesLaned.get(b.id + ":" + lane) : inEdges.get(b.id);
     const m1 = (outEdges.get(a.id)?.length ?? 0) > 1, m2 = bound
       ? (boundCounts.get(JSON.stringify([b.id, inputKey])) || 0) > 1 : (fanList?.length ?? 0) > 1;
@@ -1746,12 +1859,22 @@ export function buildEdgeGeometry(input: EdgeGeometryInput): EdgeGeometry {
   for (const e of input.bridgeEdges ?? []) {
     const a = cardsById.get(e.from), b = cardsById.get(e.to);
     if (!a || !b) continue;
+    const old = oldBridges?.get(e.id);
+    if (old && old.from === e.from && old.to === e.to && samePlace(e.from) && samePlace(e.to)) { bridges.push(old); continue; }
     const as = cardSize(a), bs = cardSize(b);
-    bridges.push({ id: e.id, from: e.from, to: e.to, d: edgePathXY(a.x + as.w, a.y + as.h / 2, b.x, b.y + bs.h / 2) });
+    const p = transform(a, { x: a.x + as.w, y: a.y + as.h / 2 }), q = transform(b, { x: b.x, y: b.y + bs.h / 2 });
+    bridges.push({ id: e.id, from: e.from, to: e.to, d: edgePathXY(p.x, p.y, q.x, q.y) });
   }
-  return { edges, bridges,
-    groupBridges: (input.groupBridges ?? []).map((gb) => ({ ...gb, d: edgePathXY(gb.a.x, gb.a.y, gb.b.x, gb.b.y) })),
-    cullEdgeBoxes: edges.map((e) => e.box) };
+  const oldGroups = reuse ? new Map(previous!.groupBridges.map(line => [line.id, line])) : undefined;
+  const result = { edges, bridges,
+    groupBridges: (input.groupBridges ?? []).map(gb => {
+      const old = oldGroups?.get(gb.id);
+      return old && old.from === gb.from && old.to === gb.to && old.role === gb.role && old.ref === gb.ref && old.refg === gb.refg
+        && old.a.x === gb.a.x && old.a.y === gb.a.y && old.b.x === gb.b.x && old.b.y === gb.b.y
+        ? old : { ...gb, d: edgePathXY(gb.a.x, gb.a.y, gb.b.x, gb.b.y) };
+    }), cullEdgeBoxes: edges.map(e => e.box) };
+  if (input.cacheKey) { geometryInputs.set(result, input); geometryBoundCounts.set(result, boundCounts); }
+  return result;
 }
 
 // 무선 짝은 선택에 따라 달라져 일반선 위치의 메모를 무효화하지 않도록 따로 계산한다.

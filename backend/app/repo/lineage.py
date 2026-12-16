@@ -13,8 +13,30 @@ from ..db import get_connection
 from ._common import new_id
 
 
+class EditSourceDenied(PermissionError):
+    pass
+
+
+def _edit_parent(conn, source: str, viewers: set[str], read_all: bool) -> Optional[str]:
+    # id_resolve 와 같은 우선순위. 생성·공유의 쓰기 잠금 안에서 상세 열람 경계까지 확인.
+    placeholders = ",".join("?" * len(viewers)) or "NULL"
+    row = conn.execute(
+        "SELECT g.id, g.creator_uid, EXISTS (SELECT 1 FROM share s JOIN project_member m "
+        f"ON m.project_id=g.project_id WHERE s.generation_id=g.id AND m.creator_uid IN ({placeholders})) AS member_share "
+        "FROM generation g WHERE g.id=? OR g.job_id=? "
+        "ORDER BY (g.id=?) DESC, (g.origin='local') DESC LIMIT 1",
+        (*viewers, source, source, source),
+    ).fetchone()
+    if not row:
+        return None  # 팀 서버에만 있는 원본은 로컬 FK 를 만들 수 없다.
+    if not read_all and row["creator_uid"] not in viewers and not row["member_share"]:
+        raise EditSourceDenied()
+    return row["id"]
+
+
 def _record_history(
-    conn: sqlite3.Connection, parent_gen_id: str, child_gen_id: str, relation: str
+    conn: sqlite3.Connection, parent_gen_id: str, child_gen_id: str, relation: str,
+    *, is_edit: bool = False,
 ) -> bool:
     """히스토리 엣지 1개 기록(멱등) — (parent,child,relation) 유니크. 부모가 실재할 때만.
     relation: 'derived'(재생성/가져오기) | 'reference'(@소스로 생성)."""
@@ -25,9 +47,9 @@ def _record_history(
     ).fetchone():
         return False  # 소스가 우리 DB에 없으면(외부 등) 엣지 생략 — FK 위반 방지
     conn.execute(
-        "INSERT OR IGNORE INTO history(id, parent_gen_id, child_gen_id, relation) "
-        "VALUES(?,?,?,?)",
-        (new_id(), parent_gen_id, child_gen_id, relation),
+        "INSERT OR IGNORE INTO history(id, parent_gen_id, child_gen_id, relation, is_edit) "
+        "VALUES(?,?,?,?,?)",
+        (new_id(), parent_gen_id, child_gen_id, relation, int(is_edit)),
     )
     return True
 
@@ -243,13 +265,23 @@ def record_derived_parents(
         return kept
 
 
+class EditEdgeProtected(ValueError):
+    pass
+
+
 def remove_history_edge(parent_gen_id: str, child_gen_id: str) -> bool:
     """히스토리 엣지 제거(잘못 묶인 것 풀기). 멱등."""
     with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        pair = (parent_gen_id, child_gen_id)
         cur = conn.execute(
-            "DELETE FROM history WHERE parent_gen_id=? AND child_gen_id=?",
-            (parent_gen_id, child_gen_id),
+            "DELETE FROM history WHERE parent_gen_id=? AND child_gen_id=? AND is_edit=0", pair,
         )
+        if not cur.rowcount and conn.execute(
+            "SELECT 1 FROM history WHERE parent_gen_id=? AND child_gen_id=? AND is_edit=1", pair,
+        ).fetchone():
+            raise EditEdgeProtected("수정 기록은 풀 수 없습니다")
+        conn.execute("COMMIT")
         return cur.rowcount > 0
 
 

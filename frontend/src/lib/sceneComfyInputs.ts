@@ -1,3 +1,4 @@
+import { generationForCard } from "./sceneMedia";
 import { comfyGroupPlanError, comfyNodeBindings } from "./comfyWorkflow";
 import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeIdentity, comfyInputNodeName, comfyDisplayInputNodes, comfyInputNodeKey, comfyPhysicalInputKeys, comfyPromptKeys, comfySavedLayout, comfyContentKey, comfyPositionedNodes, layoutComfyWorkflow, comfyLayoutShape, COMFY_INPUT_NODE } from "./comfyWorkflow";
 // Comfy 노드 실행 입력(미디어·연결텍스트) 수집 — SceneBoard 에서 분리한 순수 로직(React·ref 무관, 인자만으로 계산).
@@ -20,10 +21,11 @@ import {
   comfyMultimodalSlots,
   comfyDeclaredKinds,
   resolveInputSourceId,
+  listGenItems,
   type ComfyOutputsById,
 } from "./sceneEdges";
 import { refMediaType, refMediaSrc, mediaFileName } from "./sceneMedia";
-import { variantIds, uid, type SceneCard, type SceneComfyCfg, type SceneEdge, type SceneRef } from "./scenes";
+import { isShownVariant, variantIds, uid, type SceneCard, type SceneComfyCfg, type SceneEdge, type SceneRef } from "./scenes";
 import type { Generation } from "../types";
 import { assetIdentity, isLiveProjectRef, type AssetReferenceIdentity } from "../shared/contracts/assets";
 import { sha256Js } from "./editShare";
@@ -182,7 +184,14 @@ function inputGraphFingerprint(
       if (card.kind === "text" || card.kind === "output")
         return { id, kind: card.kind, text: card.text || "" };
       if (card.kind === "input") return { id, kind: card.kind, channel: card.channel || null };
-      if (bound && card.kind === "list") return { id, kind: card.kind, listOrder: card.listOrder || [] };
+      // 리스트의 ▼ 개별 펼침·결과 손 순서·눈 끈 결과도 입력이다 — 비었을 때는 넣지 않아 옛 지문이 그대로다
+      const split = card.kind === "list" ? {
+        ...(card.listSplit?.length ? { listSplit: [...card.listSplit].sort() } : {}),
+        ...(card.listResultOrder?.length ? { listResultOrder: card.listResultOrder } : {}),
+        ...(card.listHidden?.length ? { listHidden: [...card.listHidden].sort() } : {}),
+      } : {};
+      if (card.kind === "list" && (bound || Object.keys(split).length))
+        return { id, kind: card.kind, ...(bound ? { listOrder: card.listOrder || [] } : {}), ...split };
       return { id, kind: card.kind };
     });
   // order가 없으면 실행 입력 수집과 같은 y→x 순서를 비교한다. 좌표값 자체가 아니라 순서만 반영한다.
@@ -464,7 +473,7 @@ function comfyMediaAssignmentLegacy(
   };
   const pushGen = (gc?: SceneCard) => {
     const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
-    const a = gid ? ownEntry(genData, gid)?.assets?.[0] : undefined;
+    const a = generationForCard(gc, gid ? ownEntry(genData, gid) : undefined)?.assets?.[0];
     const raw = a?.asset_content_id ? a.file_path : a?.source_url || a?.file_path;
     const url = raw ? refMediaSrc({ file_path: raw, type: a?.type || "image" }) : undefined;
     if (!url && strict && !bound) throw new Error("연결된 생성물 미디어를 아직 얻지 못했습니다");
@@ -473,11 +482,13 @@ function comfyMediaAssignmentLegacy(
     out.push({ ...(a ? assetIdentity(a) : {}), type, url: url || "", name: mediaFileName(url || "", type, out.length + 1),
       label: fileLabel(a?.file_path, url), source_gen_id: gid });
   };
-  const pushComfy = (card: SceneCard) => {
+  const pushComfy = (card: SceneCard, fromList = false) => {
     const outputs = overlay ? overlay[card.id] || [] : card.comfyCfg?.outputs || [];
     for (const output of outputs) {
       if (output.kind !== "image" && output.kind !== "video") continue;
       const gid = "saved_generation_id" in output ? output.saved_generation_id : undefined;
+      // Comfy 입력은 출력 순서대로 여러 장을 받는다. 리스트에서는 삭제가 확인된 저장분만 뺀다.
+      if (fromList && !overlay && typeof gid === "string" && !isShownVariant(gid, genData)) continue;
       const asset = typeof gid === "string" ? ownEntry(genData, gid)?.assets?.[0] : undefined;
       const raw = asset?.asset_content_id ? asset.file_path : asset?.source_url || asset?.file_path;
       const url = output.url || (raw ? refMediaSrc({ file_path: raw, type: output.kind }) : undefined);
@@ -499,28 +510,25 @@ function comfyMediaAssignmentLegacy(
       pushComfy(s);
     else if (s.kind === "list") {
       const li = collectListInputs(s.id, cardsById, resolved, overlay);
-      // list 안의 생성물 항목 — comfy 는 실행 출력(overlay/결과)을 직접 미디어로(라이브러리 저장 전에도 동작), 그 밖은 결과물.
-      const pushGenItem = (gc?: SceneCard) => {
-        if (gc?.kind === "comfy") {
+      // 실행 중이거나 아직 저장하지 않은 출력은 저장된 대표가 사라져도 그대로 읽는다.
+      const useComfyOutput = (card: SceneCard) => !!overlay || !!card.comfyCfg?.outputs?.some(
+        output => (output.kind === "image" || output.kind === "video") && !output.saved_generation_id);
+      const pushGenItem = (gc: SceneCard) => {
+        if (gc.kind === "comfy") {
           const before = out.length;
-          pushComfy(gc);
-          if (bound && !e.comfyInput && out.length === before) fail("리스트에 연결된 Comfy 미디어를 아직 얻지 못했습니다", "missing-list-comfy", undefined, gc.id);
+          pushComfy(gc, true);
+          if (bound && !e.comfyInput && out.length === before && (useComfyOutput(gc) || !gc.genId))
+            fail("리스트에 연결된 Comfy 미디어를 아직 얻지 못했습니다", "missing-list-comfy", undefined, gc.id);
           if (out.length > before || overlay) return;
         }
         pushGen(gc);
       };
-      if (li.kind === "reference")
-        for (const cid of li.referenceCardIds) {
-          const item = cardsById.get(cid);
-          // 레퍼런스 + 생성물로 섞인 리스트(2026-10-22) — 생성물 항목은 생성물 리스트와 같게
-          if (item?.kind === "reference") {
-            if (bound && !e.comfyInput && !item.refs?.length) fail("리스트에 연결된 미디어를 아직 얻지 못했습니다", "missing-list-media", undefined, item.id);
-            (item.refs || []).forEach(pushRef);
-          }
-          else pushGenItem(item);
-        }
-      else if (li.kind === "generation")
-        for (const cid of li.generationCardIds) pushGenItem(cardsById.get(cid));
+      for (const item of listGenItems(li, cardsById, genData, undefined, useComfyOutput)) {
+        if (item.kind === "reference") {
+          if (bound && !e.comfyInput && !item.refs?.length) fail("리스트에 연결된 미디어를 아직 얻지 못했습니다", "missing-list-media", undefined, item.id);
+          (item.refs || []).forEach(pushRef);
+        } else pushGenItem(item);
+      }
     }
     if (bound) {
       const items = out.splice(before);

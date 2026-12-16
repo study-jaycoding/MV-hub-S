@@ -24,7 +24,7 @@ const group: AssetFolderGroup = { folder: { name: "Target", path: "parent/target
   category: "CH", folderCount: 0, imageCount: 0, videoCount: 0, audioCount: 0 };
 type Mode = "zone" | "grid" | "tree" | "graph-folder" | "graph-empty";
 let host: HTMLDivElement, root: Root, zone: ReturnType<typeof useAssetDropImport>;
-const queued = (state = "queued"): AssetUploadResult => ({ saved: [], skipped: [], queued: [{ sync_id: "one", sync_state: state,
+const queued = (state = "held"): AssetUploadResult => ({ saved: [], skipped: [], queued: [{ sync_id: "one", sync_state: state,
   file_path: "asset:imports|one.png", name: "one.png", asset_content_id: "sha256:one" }] });
 function Host({ mode = "zone" }: { mode?: Mode }) {
   const [files, setFiles] = useState<string[]>([]), scrollRef = useRef<HTMLDivElement>(null);
@@ -52,7 +52,8 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
   localStorage.clear(); mocks.upload.mockReset(); mocks.generations.mockReset(); mocks.status.mockReset(); mocks.flash.mockReset();
   mocks.lastResult = { saved: [], skipped: [] }; mocks.generations.mockResolvedValue(queued()); mocks.upload.mockResolvedValue({ saved: [], skipped: [] });
-  mocks.status.mockResolvedValue({ destinations: [] }); host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  mocks.status.mockImplementation(async () => ({ destinations: [{ sync_id: "one", state: "held", project_name: "P", relative_dir: "current",
+    file_path: "asset:imports|one.png", original_name: "one.png", media_type: "image", asset_content_id: "sha256:one" }] })); host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 async function show(mode: Mode = "zone") { await act(async () => { root.render(<Host mode={mode} />); }); }
@@ -92,20 +93,23 @@ it("같은 생성물 묶음을 처리하는 동안 다시 놓기를 막는다", 
   expect(mocks.generations).toHaveBeenCalledTimes(1); expect(alert).toHaveBeenCalled();
   await act(async () => { finish(queued()); });
 });
-it("처음 10초는 500ms, 이후 2초마다 확인하고 긴 전송은 5초 뒤 줄을 보여준다", async () => {
-  await show(); await drag(target("zone"),"drop"); expect(mocks.status).toHaveBeenCalledTimes(1);
-  await act(async () => { await vi.advanceTimersByTimeAsync(4999); }); expect(host.querySelector(".asset-local-imports")).toBeNull();
+it("복사 중에만 처음 10초는 500ms, 이후 2초마다 확인한다", async () => {
+  mocks.status.mockResolvedValue({ destinations: [{ sync_id: "one", state: "copying", project_name: "P", relative_dir: "current",
+    file_path: "asset:imports|one.png", original_name: "one.png", media_type: "image", asset_content_id: "sha256:one" }] });
+  await show(); await drag(target("zone"),"drop"); expect(mocks.status).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(4999); }); expect(host.querySelector(".asset-local-imports")).not.toBeNull();
   await act(async () => { await vi.advanceTimersByTimeAsync(1); }); expect(host.querySelector(".asset-local-imports")).not.toBeNull();
-  await act(async () => { await vi.advanceTimersByTimeAsync(5000); }); expect(mocks.status).toHaveBeenCalledTimes(21);
-  await act(async () => { await vi.advanceTimersByTimeAsync(1999); }); expect(mocks.status).toHaveBeenCalledTimes(21);
-  await act(async () => { await vi.advanceTimersByTimeAsync(1); }); expect(mocks.status).toHaveBeenCalledTimes(22);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); }); expect(mocks.status).toHaveBeenCalledTimes(22);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1999); }); expect(mocks.status).toHaveBeenCalledTimes(22);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); }); expect(mocks.status).toHaveBeenCalledTimes(23);
 });
-it("5초 안에 끝나면 줄 없이 완료를 알리고 재시도 상태는 바로 보여준다", async () => {
+it("관측한 완료는 1초 보여주고 재시도 상태는 바로 보여준다", async () => {
   await show(); await drag(target("zone"),"drop");
   mocks.status.mockResolvedValue({ destinations: [{ sync_id: "one", state: "ready", project_name: "P", relative_dir: "current", target_name: "one.png" }] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-  expect(host.querySelector(".asset-local-imports")).toBeNull(); expect(mocks.flash).toHaveBeenCalledWith("1건 선택한 폴더에 보관 완료");
-  mocks.status.mockResolvedValue({ destinations: [] });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(host.textContent).toContain("보냄 ✓"); expect(mocks.flash).toHaveBeenCalledWith("보관했어요");
+  mocks.status.mockResolvedValue({ destinations: [{ sync_id: "one", state: "retrying", project_name: "P", relative_dir: "current",
+    file_path: "asset:imports|one.png", original_name: "one.png", media_type: "image", asset_content_id: "sha256:one" }] });
   mocks.generations.mockResolvedValue(queued("retrying")); await drag(target("zone"),"drop"); expect(host.querySelector(".asset-local-imports")).not.toBeNull();
 });
 it("등록에 실패한 줄은 바로 보여준다", async () => {
@@ -132,9 +136,11 @@ it("보관 응답은 sync_id의 최종 이름으로 그래프 자리와 완료 �
   await show("graph-empty"); await drag(target("graph-empty"),"drop");
   mocks.lastResult = { saved: ["current/actual_7.png"], skipped: [] };
   mocks.status.mockResolvedValue({ destinations: [{ sync_id: "one", state: "ready", project_name: "P", relative_dir: "current", target_name: "actual_7.png" }] });
-  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
   const card = host.querySelector<HTMLElement>('[data-graph-card="current/actual_7.png"]')!;
   expect(card.classList.contains("fresh")).toBe(true);
-  expect(mocks.flash).toHaveBeenCalledWith("1건 선택한 폴더에 보관 완료");
+  expect(mocks.flash).toHaveBeenCalledWith("보관했어요");
+  expect(host.textContent).toContain("보냄 ✓");
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(host.querySelector(".asset-local-imports")).toBeNull();
 });

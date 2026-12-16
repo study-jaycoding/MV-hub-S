@@ -184,6 +184,30 @@ def has_public_drawings(conn: sqlite3.Connection, gen_ids: Iterable[str]) -> set
     return found
 
 
+def has_public_text_rot(conn: sqlite3.Connection, gen_ids: Iterable[str]) -> set[str]:
+    """기울인 글자(text 의 rot 칸)가 든 공개 그림이 있는 생성물 — 발행을 '그림 / 기울인 글자 그림'으로 더 나눌 때(12-10).
+    읽을 수 없는 획은 '없음'으로 두고 그림 경로의 구조 검사에 맡긴다."""
+    ids = [i for i in dict.fromkeys(gen_ids) if i]
+    found: set[str] = set()
+    try:
+        for offset in range(0, len(ids), 500):
+            batch = ids[offset:offset + 500]
+            ph = ",".join("?" * len(batch))
+            for gen_id, strokes_json in conn.execute(
+                    f"SELECT c.gen_id, d.strokes_json FROM generation_comment c JOIN {DRAWING} d ON d.comment_id=c.id "
+                    f"WHERE c.is_private=0 AND c.gen_id IN ({ph})", batch):
+                if gen_id in found:
+                    continue
+                try:
+                    if comment_strokes.strokes_have_text_rot(json.loads(strokes_json)):
+                        found.add(gen_id)
+                except (TypeError, ValueError):
+                    continue
+    except sqlite3.OperationalError:
+        return set()
+    return found
+
+
 def _existing_pairs(conn: sqlite3.Connection, comment_id: str) -> list[tuple[str, str]]:
     return [(r["id"], r["content_hash"]) for r in conn.execute(
         f"SELECT id, content_hash FROM {DRAWING} WHERE comment_id=? ORDER BY idx", (comment_id,))]

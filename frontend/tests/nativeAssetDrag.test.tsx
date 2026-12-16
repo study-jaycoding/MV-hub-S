@@ -10,6 +10,8 @@ import { setApiPause } from "../src/lib/http";
 import { loadString, saveString } from "../src/lib/storage";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";
 import type { AssetMeta } from "../src/types";
+import { readHubDrop } from "../src/lib/mvhubDrop";
+import { DRAG_TYPES } from "../src/lib/dragTypes";
 
 vi.mock("../src/api", () => ({ api: {
   nativeAssetDrag: vi.fn(), assetFileUrl: () => "/original.png", assetThumbUrl: () => "/thumb.png",
@@ -19,6 +21,18 @@ vi.mock("../src/lib/modelCatalog", () => ({ useModelDisplayName: () => (name: st
 
 const items = ["c.png", "a.png", "b.png"].map((path) => ({ project: "P", path, name: path, type: "image" }));
 const noop = () => {};
+
+it("asset fallback reports originals not found on Hub without promising a download", async()=>{
+  vi.mocked(flashMsg).mockClear();
+  vi.mocked(api.nativeAssetDrag).mockResolvedValue({dropped:true,files:2,total:3,missing:1});
+  startNativeAssetDrag({preventDefault:noop} as unknown as React.DragEvent,"P",items);
+  await vi.waitFor(()=>expect(flashMsg).toHaveBeenCalledWith("폴더용 파일은 2/3개 준비됐어요. 나머지 1개는 Hub에서 원본 파일을 찾지 못했어요."));
+  await new Promise(resolve=>setTimeout(resolve,0));
+});
+const localDrop = () => readHubDrop({ types:[DRAG_TYPES.hubItems, DRAG_TYPES.hubOrigin, DRAG_TYPES.asset], files:[], items:[],
+  getData:(type:string) => type === DRAG_TYPES.hubItems ? JSON.stringify({ v:1, hub_id:"fixturehub", account_id:"", board_local:0,
+    items:[{ kind:"asset", ...items[0] }] }) : type === DRAG_TYPES.hubOrigin ? "fixturehub" : JSON.stringify(items),
+} as unknown as DataTransfer, null, [DRAG_TYPES.asset]);
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); setApiPause(null); localStorage.clear(); });
 
 it.each([
@@ -68,6 +82,19 @@ it("native transfer sends three original paths in order, without ZIP, then clear
   await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
+it.each(["result", "error", "cancel"])("this window's asset request owns the identity exception until %s", async ending => {
+  let finish!: (value: { dropped:boolean }) => void, fail!: (error: Error) => void;
+  vi.mocked(api.nativeAssetDrag).mockReturnValue(new Promise((resolve,reject) => { finish=resolve; fail=reject; }));
+  expect(localDrop).toThrow("아직 확인");
+  const cancel = startNativeAssetDrag({ preventDefault:noop } as unknown as React.DragEvent, "P", items)!;
+  expect(localDrop().fromHub).toBe(true);
+  if (ending === "cancel") { cancel(); expect(localDrop).toThrow("아직 확인"); }
+  if (ending === "error") fail(new Error("offline"));
+  else finish({ dropped:ending === "result" });
+  await vi.waitFor(() => expect(loadString(STORAGE_KEYS.assetsDrag)).toBe(""));
+  expect(localDrop).toThrow("아직 확인");
+});
+
 it("mouse release is handled by Windows without aborting its pending drop", async () => {
   let finish!: (value: { dropped: boolean }) => void;
   vi.mocked(api.nativeAssetDrag).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
@@ -96,8 +123,13 @@ it.each(["account pause", "owner cleanup"])("%s cancels the owned native request
 it("expired preparation asks to drag again instead of silently losing the gesture", async () => {
   vi.mocked(api.nativeAssetDrag).mockResolvedValue({ dropped: false, reason: "expired" });
   startNativeAssetDrag({ preventDefault: noop } as unknown as React.DragEvent, "P", items);
-  await vi.waitFor(() => expect(flashMsg).toHaveBeenCalledWith(expect.stringContaining("다시 끌어주세요")));
-  expect(flashMsg).toHaveBeenCalledWith(expect.stringContaining("나눠서"));
+  await vi.waitFor(() => expect(flashMsg).toHaveBeenCalledWith(expect.stringContaining("다시 끌어 주세요")));
+  await vi.waitFor(() => expect(loadString(STORAGE_KEYS.assetsDrag)).toBe(""));
+});
+it("an unavailable native result explains that there are no exportable originals", async () => {
+  vi.mocked(api.nativeAssetDrag).mockResolvedValue({ dropped:false, reason:"unavailable" });
+  startNativeAssetDrag({ preventDefault:noop } as unknown as React.DragEvent, "P", items);
+  await vi.waitFor(() => expect(flashMsg).toHaveBeenCalledWith("이 PC에 꺼낼 수 있는 원본이 없습니다."));
   await vi.waitFor(() => expect(loadString(STORAGE_KEYS.assetsDrag)).toBe(""));
 });
 

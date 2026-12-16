@@ -612,7 +612,10 @@ export function InfoPopup({
                   disabled={target.gen.status !== "done" || !target.gen.assets[0]?.file_path}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => {
-                    window.dispatchEvent(new CustomEvent(APP_EVENTS.partialEdit, { detail: { genId: target.gen.id, mode: editMode } }));
+                    window.dispatchEvent(new CustomEvent(APP_EVENTS.partialEdit, { detail: {
+                      genId: target.gen.id, mode: editMode,
+                      ...(target.sceneId && target.cardId && !target.sceneId.startsWith("@") ? { sceneId: target.sceneId, cardId: target.cardId } : {}),
+                    } }));
                     onClose();
                   }}
                 >

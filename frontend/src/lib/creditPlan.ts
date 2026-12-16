@@ -246,6 +246,40 @@ export function dayDiff(from: string, to: string): number {
   return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86_400_000);
 }
 
+/** 잔액 그래프에 마우스를 올린 날의 정보 — 확인한 날이면 그 값과 앞 확인 대비 변화·그 사이 추가·쓴 양,
+ *  확인이 없는 날이면 앞뒤 확인을 이은 값(observed=false). 첫 확인 전·마지막 확인 뒤는 null. */
+export interface BalanceTip {
+  day: string;
+  balance: number;
+  observed: boolean;
+  prevDay: string | null; // 앞 확인 날
+  change: number | null; // 앞 확인보다 늘어난(+)·줄어든(−) 양
+  topups: CreditTopup[]; // 앞 확인 다음날 ~ 이날의 추가 크레딧(확인 없는 날은 그날 것만)
+  spent: number | null; // 앞 잔액 + 그 사이 추가 − 이날 잔액 (음수면 기록 밖 증가라 모름)
+}
+
+export function balanceTip(history: BalancePoint[], topups: CreditTopup[], day: string): BalanceTip | null {
+  if (!history.length || dayDiff(history[0].day, day) < 0 || dayDiff(day, history[history.length - 1].day) < 0) return null;
+  const at = history.findIndex((point) => point.day === day);
+  if (at < 0) {
+    const next = history.findIndex((point) => dayDiff(day, point.day) > 0);
+    const prev = history[next - 1], after = history[next];
+    const ratio = dayDiff(prev.day, day) / dayDiff(prev.day, after.day);
+    return {
+      day, balance: prev.credits + (after.credits - prev.credits) * ratio, observed: false,
+      prevDay: prev.day, change: null, topups: topups.filter((topup) => topup.day === day), spent: null,
+    };
+  }
+  const now = history[at], prev = at > 0 ? history[at - 1] : null;
+  const between = prev ? topups.filter((topup) => dayDiff(prev.day, topup.day) > 0 && dayDiff(topup.day, day) >= 0) : topups.filter((topup) => topup.day === day);
+  const added = between.reduce((sum, topup) => sum + topup.credits, 0);
+  const spent = prev ? prev.credits + added - now.credits : null;
+  return {
+    day, balance: now.credits, observed: true, prevDay: prev?.day ?? null,
+    change: prev ? now.credits - prev.credits : null, topups: between, spent: spent != null && spent >= 0 ? spent : null,
+  };
+}
+
 /** 확인한 잔액 사이의 증가만 표시한다. 증가 원인은 이 값만으로 확정하지 않는다. */
 export function balanceIncreaseSteps(history: BalancePoint[]): { day: string; amount: number }[] {
   const steps: { day: string; amount: number }[] = [];
@@ -289,12 +323,18 @@ export function projectDepletion(history: BalancePoint[], lookbackDays = 7, toda
   return { perDay, daysLeft, depleteDay: addDays(last.day, Math.ceil(daysLeft)) };
 }
 
-/** 차트 세로축 최대값 — 값보다 살짝 큰 '깔끔한' 수. */
-export function niceCeil(value: number): number {
-  if (value <= 0) return 1000;
-  const magnitude = 10 ** Math.floor(Math.log10(value));
-  const unit = magnitude / 2;
-  return Math.ceil((value * 1.05) / unit) * unit;
+/** 차트 세로축 최대값 — 눈금 4칸이 1·2·2.5·5·10 단위가 되는 깔끔한 수(잔액·기간 그래프 공용, 0 이면 0). */
+export function chartScaleMax(value: number): number {
+  if (value <= 0) return 0;
+  const rawStep = value / 4;
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const normalized = rawStep / magnitude;
+  const niceStep = normalized <= 1 ? 1
+    : normalized <= 2 ? 2
+      : normalized <= 2.5 ? 2.5
+        : normalized <= 5 ? 5
+          : 10;
+  return niceStep * magnitude * 4;
 }
 
 // ── 숫자 입력(천 단위 구분) ────────────────────────────────────────────────

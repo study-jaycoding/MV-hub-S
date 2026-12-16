@@ -604,6 +604,12 @@ def _migrate(conn: sqlite3.Connection, *, schema_path: Path | None = None) -> No
     hist_cols = {row[1] for row in conn.execute("PRAGMA table_info(history)")}
     if hist_cols and "relation" not in hist_cols:
         conn.execute("ALTER TABLE history ADD COLUMN relation TEXT NOT NULL DEFAULT 'derived'")
+    if "is_edit" not in hist_cols:
+        conn.execute("ALTER TABLE history ADD COLUMN is_edit INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_history_edit_parent "
+        "ON history(child_gen_id) WHERE is_edit=1"
+    )
     # (parent,child,relation) 중복 방지 — INSERT OR IGNORE 멱등성의 근거
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_history_edge "
@@ -678,6 +684,11 @@ def _migrate(conn: sqlite3.Connection, *, schema_path: Path | None = None) -> No
             "WHERE canvas_scene_id IS NOT NULL"
         )
 
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS edit_state ("
+        "gen_id TEXT PRIMARY KEY NOT NULL REFERENCES generation(id) ON DELETE CASCADE, "
+        "state TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))"
+    )
     # 검증 실패 결과 표식은 개인 로컬 메타라 generation 본체에 넣지 않는다. 그래야 선택 공유
     # 번들이 이 내부 표식을 팀 서버 데이터로 직렬화할 여지가 없다.
     conn.execute(

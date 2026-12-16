@@ -45,6 +45,7 @@ export const STORAGE_KEYS = {
   canvasHandoff: "mvhub.canvasHandoff",
   // GPU 보기 모드 개발 표식(features/canvas/gpu) — "1" 이면 켬, 그 밖은 끔(기본). 이 브라우저만.
   canvasGpuBoard: "mvhub.canvas.gpuBoard",
+  canvasUnifiedBoard: "mvhub.canvas.unifiedBoard", // 관문 0 시제품 — GPU 판에서만, 기본 끔
   // GPU 판 잠금(실패·느린 GPU) — sessionStorage, 페이지 시작 시각과 함께(새로 고침하면 풀림)
   canvasGpuLock: "mvhub.canvas.gpuLock",
   historyPos: "ch.history.pos",
@@ -72,6 +73,8 @@ export const STORAGE_KEYS = {
   sceneKeepView: "mvhub.sceneKeepView", // 보관함 이미지/리스트 보기(내용은 저장하지 않는다)
   canvasListView: "mvhub.canvasListView",
   canvasListScale: "mvhub.canvasListScale", // 목록 격자 카드 크기(0.7~1.7, 보기 창 Card size — Jay 12-03)
+  canvasCardShape: "mvhub.canvasCardShape", // 캔버스 안 생성·레퍼런스 카드 Layout(square·masonry·wide) — 모든 캔버스 같이(Jay 12-10)
+  canvasCardScale: "mvhub.canvasCardScale", // 캔버스 안 그 카드들의 Card size(0.7~1.7)
   canvasFavorites: "mvhub.canvasFavorites", // 목록 화면 즐겨찾기 캔버스 id 목록 — `:<계정>` 을 붙인다(이 브라우저만, 캔버스에는 싣지 않음)
   sceneMinimapOpen: "mvhub.sceneMinimapOpen", // 캔버스 미니맵 켜고 끔("0" = 끔, 없으면 켬 — Jay 2026-12-01)
   sceneDrawSettings: "mvhub.canvas.drawSettings", // 이 PC의 마지막 펜·굵기·색

@@ -13,6 +13,7 @@ import time
 
 from .. import active_account, repo
 from ..config import MANAGE_ENABLED
+from ..services import shared_connection
 from ..services.operational_logging import log_event
 from ..emailnorm import norm_email
 from ..services.account_report_delivery import drain_remote_account_reports
@@ -55,7 +56,7 @@ def _drain_once() -> None:
             # 끝날 때까지 유지하되 transition_lock은 네트워크 전에 놓아 계정 전환을 막지 않는다.
             with active_account.transition_lock:
                 account_key = norm_email(active_account.account_key())
-                origin, captured_token = _proxy.base_url(), _proxy.token()
+                origin, captured_token = shared_connection.stored_connection()
                 epoch = active_account.account_epoch()
                 token = active_account.set_override(account_key or "")
                 try:
@@ -67,7 +68,12 @@ def _drain_once() -> None:
                 # 결과 파일 지문 전달 확인(docs/RESULT_FINGERPRINT.md) — 주소를 한 번 잡아 **그 주소로 보내고**
                 # 그 주소를 기록한다. 응답 때 설정 주소가 달라졌으면 정산하지 않는다.
                 from ..services.hf_balance_delivery import drain as drain_balances
-                from ..services import shared_connection
+
+                def current_origin() -> str:
+                    if shared_connection.stored_connection() != (origin, captured_token):
+                        return ""
+                    return origin if active_account.account_epoch() == epoch else ""
+
                 def balance_current():
                     if active_account.account_epoch() != epoch or shared_connection.token() != captured_token:
                         return None, None
@@ -80,14 +86,15 @@ def _drain_once() -> None:
                         )
                 except Exception as exc:
                     log_event(_logger, 'balance_delivery_failed', level=logging.WARNING, error_type=type(exc).__name__)
-                drain_remote_telemetry(
-                    lambda items: _proxy.proxy_json(
-                        "POST", "/api/manage/telemetry/push", body={"items": items}, base=origin
-                    ),
-                    my_uid=my_uid,
-                    target_origin=origin,
-                    current_origin=_proxy.base_url,
-                )
+                with _proxy.pinned_connection((origin, captured_token)):
+                    drain_remote_telemetry(
+                        lambda items: _proxy.proxy_json(
+                            "POST", "/api/manage/telemetry/push", body={"items": items}, base=origin
+                        ),
+                        my_uid=my_uid,
+                        target_origin=origin,
+                        current_origin=current_origin,
+                    )
                 # 계정 보고 outbox 도 MANAGE 사이드카다 — off 설치본에서 이 드레인이 돌면
                 # list_due_account_reports 의 _ensure_schema 가 "사이드카 테이블을 만들지 않는다"는
                 # 계약(ingest.py 의 레거시 인라인 경로 주석)을 깨고 테이블을 몰래 생성한다.

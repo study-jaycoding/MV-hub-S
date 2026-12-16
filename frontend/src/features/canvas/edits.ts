@@ -1,28 +1,30 @@
 import { comfyRoleBindings } from "../../lib/comfyWorkflow";
 import { PAGE_SIZE } from "../../lib/scenePages";
 import {
-  sceneRefFingerprint, uid, withoutVariants,
+  sceneRefFingerprint, uid, variantIds, withoutVariants,
   type SceneCard, type SceneCardKind, type SceneEdge, type SceneEdgeRole, type SceneGroup,
-  type SceneModelCfg, type SceneRef, type SceneSetFolder,
+  type SceneModelCfg, type SceneRef, type SceneSetFolder, type SceneViewTiming,
 } from "../../lib/scenes";
+import { cleanTiming } from "../../lib/viewTiming";
 import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder, sceneEdgeKey, selectComfyInput, comfyBound, comfyMinCardHeight } from "../../lib/sceneEdges";
 import { CARD_H, pruneGroups } from "../../lib/sceneDerive";
 import { buildSelectedConnections } from "../../lib/sceneInteractions";
 import type { Generation } from "../../types";
-import { gatherCanvasReferences, reconcileCanvasReferences, withCanvasReferences } from "./references";
+import { reconcileCanvasReferences, withCanvasReferences } from "./references";
 import { isComfySourceIndex } from "../../lib/comfyWorkflow";
 import { normalizeStrokeCard, restyleStroke } from "../../lib/sceneStroke";
 import { isLockedNote, type HeadStyle } from "../../lib/sceneHead";
 import { cleanMemoStyle, normalizeMemoCard, type MemoStyle } from "../../lib/sceneMemo";
 
-import { editTable, normalizeTableCard, type TableAction } from "../../lib/sceneTable";
+import { editTable, normalizeTableCard, sizedTable, type TableAction } from "../../lib/sceneTable";
 
 export interface CanvasSnapshot { cards: SceneCard[]; edges: SceneEdge[]; groups: SceneGroup[] }
 export type CanvasEditCommand =
   | { type: "createPage"; id: string; pageId: string; position: { x: number; y: number } }
   | { type: "createStroke"; card: SceneCard }
   | { type: "styleStroke"; cardId: string; style: { color?: string; width?: 2 | 6; locked?: boolean } }
-  | { type: "createTable"; id: string; position: { x: number; y: number } }
+  // rows·cols = 표 도구로 끌어 정한 칸 수(없으면 기본 3×3)
+  | { type: "createTable"; id: string; position: { x: number; y: number }; rows?: number; cols?: number }
   | { type: "editTable"; cardId: string; action: TableAction }
   | { type: "editCardPrompt"; cardId: string; prompt: string }
   | { type: "editNodeText"; cardId: string; text: string }
@@ -51,9 +53,16 @@ export type CanvasEditCommand =
   // 이미 있는 생성물을 결과 그대로(genId·genIds·상태) 카드로 놓는다 — 폴더 창에서 끌어 놓기(Jay 2026-10-22). 붙여넣기(pasteNodes)는
   //  복사해 둔 카드와 연결을 옮기는 길이라 따로 둔다(Codex 설계 검토 — 그때는 붙여넣기가 결과를 지웠다. 2026-11-23 부터 결과도 그대로 온다).
   | { type: "addGenerationCards"; cards: SceneCard[] }
+  // Validated D drops only: preserve mixed generation/asset/url order and exact positions.
+  | { type: "addDroppedCards"; cards: SceneCard[] }
   | { type: "setInputChannel"; cardId: string; channel: string }
   | { type: "orderListItems"; listId: string; orderedIds: string[] }
   | { type: "toggleRenderItems"; renderId: string; clickedId: string; targetIds: string[] }
+  | { type: "toggleListSplit"; listId: string; clickedId: string; targetIds: string[] }
+  | { type: "orderListResults"; listId: string; genCardId: string; orderedIds: string[] }
+  | { type: "toggleListResult"; listId: string; generationId: string }
+  // View 재생 창에서 정한 길이(Time·클립 길이·반복) — undefined 면 칸을 지운다(원래 길이로)
+  | { type: "setViewTiming"; cardId: string; timing?: SceneViewTiming }
   | { type: "selectCardVariant"; cardId: string; generationId: string }
   | { type: "removeCardVariants"; cardId: string; removedIds: string[] }
   | { type: "createGroup"; id: string; cardIds: string[]; rect: SceneGroup["rect"] }
@@ -70,6 +79,8 @@ export type CanvasEditCommand =
 interface CanvasEdit {
   snapshot: CanvasSnapshot;
   policy: "user" | "deferred" | "derived";
+  /** D-only result metadata, including an evaluated drop which accepted nothing. */
+  acceptedCards?: SceneCard[];
 }
 
 const newCard = (id: string, kind: SceneCardKind, position: { x: number; y: number }): SceneCard => {
@@ -98,6 +109,14 @@ function swapInPlace<T>(before: readonly T[], after: T[], key: (item: T) => stri
   return kept;
 }
 const refKey = (ref: SceneRef) => `${ref.file_path}#${ref.source_gen_id || ""}`; // reconcileRefs 와 같은 열쇠
+// 누른 줄의 반대 상태로 대상 줄 모두를 맞춘다(여러 줄 고름 = 같은 상태로) — 렌더 체크·리스트 펼침 공용. 없는 카드는 뺀다.
+function toggleIds(ids: string[] | undefined, command: { clickedId: string; targetIds: string[] }, cards: readonly SceneCard[]): string[] {
+  const existing = new Set(cards.map(card => card.id));
+  const set = new Set(ids || []);
+  const add = !set.has(command.clickedId);
+  for (const id of command.targetIds) if (existing.has(id)) add ? set.add(id) : set.delete(id);
+  return [...set];
+}
 
 // 현재 문서에 명령의 필드만 적용한다. 저장/Undo 정책은 화면에서 선택할 수 없다.
 export function applyCanvasEdit(
@@ -107,10 +126,10 @@ export function applyCanvasEdit(
 ): CanvasEdit | null {
   let { cards, edges, groups } = current;
   let policy: CanvasEdit["policy"] = "user";
+  let acceptedCards: SceneCard[] | undefined;
   const inLockedTableGroup = (id: string) => cards.some(card => card.id === id && (card.kind === "table" || card.kind === "stroke")) && groups.some(group => group.locked && group.cardIds.includes(id));
   if ("cardId" in command && inLockedTableGroup(command.cardId)) return null;
   const withRefs = (value: SceneCard[], links = edges) => withCanvasReferences(value, links, generations);
-  const references = (cardId: string, value = cards, links = edges) => gatherCanvasReferences(cardId, value, links, generations);
   const patchCard = (cardId: string, patch: (card: SceneCard) => SceneCard) => {
     if (!cards.some(card => card.id === cardId)) return false;
     cards = cards.map(card => card.id === cardId ? patch(card) : card);
@@ -137,7 +156,8 @@ export function applyCanvasEdit(
     }
     case "createTable": {
       if (cards.some(card => card.id === command.id)) return null;
-      cards = [...cards, normalizeTableCard({ id: command.id, kind: "table", ...command.position })];
+      const sized = command.rows && command.cols ? { table: sizedTable(command.rows, command.cols) } : {};
+      cards = [...cards, normalizeTableCard({ id: command.id, kind: "table", ...command.position, ...sized })];
       break;
     }
     case "editTable": {
@@ -332,6 +352,41 @@ export function applyCanvasEdit(
       if (!fresh.length) return null;
       cards = withRefs([...cards, ...fresh]); break;
     }
+    case "addDroppedCards": {
+      if (command.cards.length > 100) return { snapshot:current, policy, acceptedCards:[] }; // D envelope limit; not a general append API.
+      const seen = new Set(cards.map(card => card.id));
+      const fresh = command.cards.filter(card => {
+        if (!card || typeof card.id !== "string" || !card.id || seen.has(card.id)
+          || !Number.isFinite(card.x) || !Number.isFinite(card.y)) return false;
+        if (card.kind === "generation") {
+          if (Object.keys(card).some(key => !["id","kind","x","y","genId","genIds","selected_output","prompt","status"].includes(key))
+            || typeof card.genId !== "string" || !card.genId.trim() || card.genId.length > 256 || /[\x00-\x1f\x7f]/.test(card.genId)
+            || !Array.isArray(card.genIds) || card.genIds.length !== 1 || card.genIds[0] !== card.genId
+            || card.selected_output && (card.selected_output.generation_id !== card.genId
+              || typeof card.selected_output.file_path !== "string" || !card.selected_output.file_path)) return false;
+        } else if (card.kind === "reference") {
+          if (Object.keys(card).some(key => !["id","kind","x","y","refs"].includes(key))
+            || !Array.isArray(card.refs) || card.refs.length !== 1) return false;
+          const ref = card.refs[0];
+          if (!ref || ref.origin !== "asset" || !["image","video","audio"].includes(ref.type)
+            || typeof ref.name !== "string" || !ref.name || ref.name.length > 1024 || /[\x00-\x1f\x7f]/.test(ref.name) || typeof ref.file_path !== "string"
+            || /[\x00-\x1f\x7f]/.test(ref.file_path) || ref.source_gen_id || ref.from_card) return false;
+          const token = /^asset:([^|]+)\|(.+)$/.exec(ref.file_path);
+          if (token) {
+            if (/[:]|^[\\/]|(?:^|[\\/])\.\.(?:[\\/]|$)/.test(token[2])) return false;
+          } else {
+            try { if (!["http:","https:"].includes(new URL(ref.file_path).protocol)) return false; }
+            catch { return false; }
+          }
+        } else return false;
+        seen.add(card.id);
+        return true;
+      });
+      if (!fresh.length) return { snapshot:current, policy, acceptedCards:[] };
+      cards = withRefs([...cards, ...fresh]);
+      acceptedCards = cards.slice(cards.length-fresh.length);
+      break;
+    }
     case "setInputChannel":
       if (!patchCard(command.cardId, card => ({ ...card, channel: command.channel || undefined }))) return null;
       cards = withRefs(cards); break;
@@ -344,28 +399,39 @@ export function applyCanvasEdit(
         const index = command.orderedIds.indexOf(edge.from);
         return edge.to === command.listId && index >= 0 ? { ...edge, order: index } : edge;
       });
-      cards = withRefs(cards);
-      if (referenceList) {
-        const nextById = new Map(cards.map(card => [card.id, card]));
-        const targets = new Set(resolvePortEdges(nextById, edges)
-          .filter(edge => edge.from === command.listId && nextById.get(edge.to)?.kind === "generation").map(edge => edge.to));
-        cards = cards.map(card => {
-          if (card.kind !== "generation" || !targets.has(card.id)) return card;
-          const ordered = references(card.id);
-          const keys = new Set(ordered.map(ref => `${ref.file_path}#${ref.source_gen_id || ""}`));
-          return { ...card, refs: [...ordered, ...(card.refs || []).filter(ref => !keys.has(`${ref.file_path}#${ref.source_gen_id || ""}`))] };
-        });
-      }
+      cards = withCanvasReferences(cards, edges, generations, command.listId);
       break;
     }
     case "toggleRenderItems": {
-      const existing = new Set(cards.map(card => card.id));
-      if (!patchCard(command.renderId, card => {
-        const unchecked = new Set(card.unchecked || []);
-        const uncheck = !unchecked.has(command.clickedId);
-        for (const id of command.targetIds) if (existing.has(id)) uncheck ? unchecked.add(id) : unchecked.delete(id);
-        return { ...card, unchecked: [...unchecked] };
+      if (!patchCard(command.renderId, card => ({ ...card, unchecked: toggleIds(card.unchecked, command, cards) }))) return null;
+      break;
+    }
+    case "toggleListSplit": {
+      // 리스트 줄의 ▶ 묶음 / ▼ 개별 — 넘기는 결과가 바뀌니 받는 생성 카드의 레퍼런스도 다시 맞춘다
+      if (!patchCard(command.listId, card => ({ ...card, listSplit: toggleIds(card.listSplit, command, cards) }))) return null;
+      cards = withRefs(cards); break;
+    }
+    case "orderListResults": {
+      // ▼ 개별 결과 줄의 손 순서 — 이 카드 결과의 옛 차례를 빼고 새 차례를 붙인다(다른 카드 결과의 차례는 그대로)
+      const generation = cards.find(card => card.id === command.genCardId);
+      const mine = new Set(generation ? variantIds(generation) : []);
+      const ordered = command.orderedIds.filter(id => mine.has(id));
+      if (!ordered.length || !patchCard(command.listId, card =>
+        ({ ...card, listResultOrder: [...(card.listResultOrder || []).filter(id => !mine.has(id)), ...ordered] }))) return null;
+      cards = withCanvasReferences(cards, edges, generations, command.listId); break;
+    }
+    case "toggleListResult": {
+      // 결과 줄의 눈 — 끄면 다음 노드에 안 넘긴다
+      if (!patchCard(command.listId, card => {
+        const hidden = new Set(card.listHidden || []);
+        if (!hidden.delete(command.generationId)) hidden.add(command.generationId);
+        return { ...card, listHidden: [...hidden] };
       })) return null;
+      cards = withRefs(cards); break;
+    }
+    case "setViewTiming": {
+      const timing = cleanTiming(command.timing);
+      if (!patchCard(command.cardId, ({ viewTiming: _old, ...card }) => (timing ? { ...card, viewTiming: timing } : card))) return null;
       break;
     }
     case "selectCardVariant":
@@ -384,7 +450,7 @@ export function applyCanvasEdit(
       const ids = [...new Set(command.cardIds)].filter(id => existing.has(id));
       if (!ids.length || groups.some(group => group.id === command.id)) return null;
       groups = pruneGroups(groups, new Set(ids), existing);
-      groups = [...groups, { id: command.id, name: `그룹 ${groups.length + 1}`, cardIds: ids, rect: command.rect }];
+      groups = [...groups, { id: command.id, name: `Group ${groups.length + 1}`, cardIds: ids, rect: command.rect }]; // 새 그룹 이름은 영어(Jay 12-11)
       break;
     }
     case "lockGroups": {
@@ -439,5 +505,6 @@ export function applyCanvasEdit(
     case "arrangeCards":
       cards = withRefs(cards.map(card => !inLockedTableGroup(card.id) && !isLockedNote(card) && command.positions[card.id] ? { ...card, ...command.positions[card.id] } : card)); break;
   }
-  return { snapshot: { cards, edges, groups }, policy };
+  const snapshot = { cards, edges, groups };
+  return acceptedCards === undefined ? { snapshot, policy } : { snapshot, policy, acceptedCards };
 }

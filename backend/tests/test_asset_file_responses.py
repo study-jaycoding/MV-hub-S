@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -97,9 +98,9 @@ class AssetFileResponseTests(unittest.TestCase):
                 patch.object(assets.thumbs, "ensure_thumb", return_value=cached),
                 patch.object(assets.thumbs, "mark_thumb_used"),
             ):
-                response = assets.get_thumb(
+                response = asyncio.run(assets.get_thumb(
                     SimpleNamespace(), "project", target.name, 512, None
-                )
+                ))
 
         self.assertEqual(response.media_type, "image/jpeg")
         self.assertEqual(response.headers["x-content-type-options"], "nosniff")

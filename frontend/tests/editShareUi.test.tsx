@@ -612,3 +612,22 @@ it("따라가는 판은 배치의 끝 이상에서 비어 있다 — 꺼진 긴 
     vi.useRealTimers();
   }
 });
+
+it("목록 조회 중 숨김 복귀와 연속 focus는 한 번만 보류한다", async () => {
+  const slow = deferred<EditShareRow[]>();
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  try {
+    vi.mocked(api.listEditShares).mockImplementationOnce(() => slow.promise);
+    await choose("다른 편집 보기");
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await focusWindow();
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await focusWindow();
+    expect(api.listEditShares).toHaveBeenCalledTimes(1);
+    slow.resolve([]);
+    await settle();
+    expect(api.listEditShares).toHaveBeenCalledTimes(2);
+  } finally { visibility.mockRestore(); }
+});

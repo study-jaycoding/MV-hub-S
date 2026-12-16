@@ -3,6 +3,8 @@
 // 로컬 보관)는 불필요 → 제거. '구성(compose)' 탭도 숨김(기능은 유지, 진입만 비활성).
 import { useEffect, useId, useState } from "react";
 import { api } from "../api";
+import { launchLatest, useMvboardStatus } from "../lib/mvboard";
+import { APP_EVENTS, dispatchAppEvent } from "../lib/appEvents";
 import type { Filters, WorkspaceContext } from "../types";
 import type { ProviderIdentity } from "../lib/accountIdentity";
 import { AGENT_CHAT_FEATURE, hubHasFeature } from "../lib/hubFeatures";
@@ -27,6 +29,7 @@ interface Props {
   onOpenCanvas?: () => void; // 캔버스 탭 휠 클릭 → 캔버스를 새 창으로(Assets 같은 별도 창)
   canvasFloating?: boolean; // 그 창이 떠 있다 — 탭 글자 옆에 겹친 두 창(Jay 2026-10-30)
   canvasOtherTab?: boolean; // 떠 있는 창이 아니라 다른 메인 탭이 쓴다 — 설명 글자만 다르다
+  onRaiseCanvas?: () => boolean; // 거짓이면 이 창이 올릴 수 있는 창이 없어 탭으로 이동
   onOpenMcp?: () => void;
   onOpenManage?: () => void; // PM 대시보드(분리형) — 별도 창. 플래그 off 면 미전달(버튼 숨김)
   onOpenAdmin: () => void; // 좌측 상단 로고 클릭 → 관리자 창(로드맵 §4-5)
@@ -58,6 +61,7 @@ export function TopBar({
   onOpenCanvas,
   canvasFloating,
   canvasOtherTab,
+  onRaiseCanvas,
   onOpenMcp,
   onOpenManage,
   onOpenAdmin,
@@ -75,6 +79,16 @@ export function TopBar({
   onToggleAgent,
 }: Props) {
   const t = useT();
+  const { status: boardStatus, seen: boardSeen } = useMvboardStatus("local");
+  const [boardOpening, setBoardOpening] = useState(false); // 누른 뒤 열릴 때까지 다시 누르지 않게 · 그동안 탭은 미리 하늘색(Jay 12-11)
+  const [waitingSince, setWaitingSince] = useState<number | null>(null);
+  useEffect(() => {
+    if (waitingSince === null) return;
+    if (waitingSince !== boardSeen) { setWaitingSince(null); return; }
+    const timeout = window.setTimeout(() => setWaitingSince(null), 5000);
+    return () => window.clearTimeout(timeout);
+  }, [waitingSince, boardSeen]);
+  const [boardUpdating, setBoardUpdating] = useState<string | null>(null); // 새 판으로 바꾸는 중이면 그 판
   // 제공자 신원 — CLI account status 이메일에서 잡힌 표시이름(계정 메뉴 표시용).
   const [provider, setProvider] = useState<ProviderIdentity | null>(null);
   useEffect(() => {
@@ -116,15 +130,31 @@ export function TopBar({
           {t("공유 & 리뷰")}
         </button>
         <button
-          className={!editOpen && filters.tab === "compose" ? "on" : ""}
-          onClick={() => pickTab("compose")}
+          className={(!editOpen && filters.tab === "compose" ? "on" : "") + (canvasFloating ? " canvas-floating" : "")}
+          // 이 창이 띄운 캔버스 창이 떠 있으면 그 창을 앞으로 — 캔버스는 그 창에 있다(Jay 12-11). 다른 메인 탭이 띄운 창은 참조가 없어 탭만 바꾼다
+          onClick={() => {
+            if (!canvasFloating || canvasOtherTab || !onRaiseCanvas || onRaiseCanvas() === false) pickTab("compose");
+          }}
           // 휠 클릭 처리 안에서 창을 열면 크롬이 팝업 설정을 무시하고 같은 창의 새 탭으로 연다(실측) — 처리가 끝난 직후로 미룬다
           onAuxClick={(event) => { if (event.button === 1 && onOpenCanvas) { event.preventDefault(); setTimeout(onOpenCanvas, 0); } }}
-          title={canvasFloating ? t(canvasOtherTab ? CANVAS_OTHER_TAB : "캔버스가 별도 창에 떠 있습니다") : t("캔버스 — 씬 캔버스 · 히스토리 뷰")}
+          title={canvasFloating ? t(canvasOtherTab ? CANVAS_OTHER_TAB : "캔버스가 별도 창에 떠 있습니다") : t("캔버스 · 히스토리 뷰")}
         >
           {t("캔버스")}
-          {canvasFloating && <CanvasFloatIcon className="tab-float-ic" />}
         </button>
+        {boardStatus?.local && !boardStatus.local.damaged && <button className={boardStatus.window_visible || boardOpening || waitingSince === boardSeen ? "board-running" : ""}
+          title={boardUpdating ? `MV Board ${boardUpdating} 으로 바꾸는 중 — 끝나면 바로 열립니다`
+            : boardStatus.window_visible ? "MV Board 실행 중 — 따로 창 열기" : "MV Board — 따로 창 열기"} onClick={() => {
+          if (boardOpening) return;
+          setWaitingSince(null);
+          setBoardOpening(true);
+          void launchLatest(boardStatus, setBoardUpdating)
+            .then(result => {
+              if (!boardStatus.window_visible) setWaitingSince(boardSeen);
+              if (result === "kept") dispatchAppEvent(APP_EVENTS.flash, "새 판으로 바꾸지 못해 지금 판으로 열었습니다. 설정에서 설치 상태를 확인해 주세요");
+            })
+            .catch(() => dispatchAppEvent(APP_EVENTS.flash, "MV Board를 열지 못했습니다. 설정에서 설치 상태를 확인해 주세요"))
+            .finally(() => setBoardOpening(false));
+        }}>{t(boardUpdating ? "보드 업데이트 중" : "보드")}</button>}
       </nav>
 
       {/* 좌(로고·탭) ↔ 우(검색·Assets·계정) 분리 */}
@@ -174,7 +204,7 @@ export function TopBar({
         )}
         <button
           className={`top-ic-btn assets-btn${assetsOpen ? " lit" : ""}`}
-          onClick={assetsOpen ? () => closeEmbedWindow(EMBED_MODES.assets) : onOpenAssets}
+          onClick={onOpenAssets} // 켜져 있어도 닫지 않고 그 창을 위로(Jay 2026-12-16) — 닫기는 어셋 창의 X 로
           title={t("Assets (구성) — 별도 창")}
           aria-label="Assets"
           aria-pressed={assetsOpen}

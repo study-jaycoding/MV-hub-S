@@ -24,6 +24,7 @@ from . import _proxy, _telemetry
 from ._delivery import delivery_notice, require_hub_delivery
 from ..services.async_tools import to_thread_non_abandon
 from .. import active_account, rbac, repo
+from ..ws import team_changes
 from ..repo import comment_drawings
 from ..repo.asset_sync import UndeliverableMove
 from ..config import AUTH_ENABLED, DEFAULT_WORKER_ID, MEDIA_PRESERVATION_ENABLED
@@ -46,6 +47,7 @@ from ..models import (
     ColorIn,
     CommentIn,
     GenerationOut,
+    EditHistoryOut,
     HistoryEdgeIn,
     HistoryGraphOut,
     HistoryOut,
@@ -53,7 +55,7 @@ from ..models import (
     SourceIn,
     TagsIn,
 )
-from ..services import cli_bridge, comment_strokes, syncer
+from ..services import cli_bridge, comment_strokes, shared_connection, syncer
 from ..services.event_journal import journal_audit_event
 from ..services.media_preservation import preserve_generation_now
 from ..services.telemetry_drain import drain_isolated_telemetry
@@ -406,6 +408,46 @@ def resolve_gen_ref(gen_id: str) -> ResolvedGen:
     return ResolvedGen(gen_id, gen, local_id, server_id)
 
 
+@router.get("/generations/{gen_id}/edit-state")
+def get_edit_state(request: Request, ref: ResolvedGen = Depends(resolve_gen_ref)):
+    # 로컬 전용. 팀 서버와 원격 프록시에는 요청하지 않는다.
+    if ref.local_id and not shared_connection.is_shared_team_server():
+        _, read_all = _viewer_scope(request)
+        result = repo.get_edit_state(ref.local_id, account_actor_uid(request), read_all)
+        if result:
+            return result
+    raise HTTPException(404, "edit_source_not_found")
+
+
+@router.get("/generations/{gen_id}/edit-history", response_model=EditHistoryOut)
+def get_edit_history(request: Request, ref: ResolvedGen = Depends(resolve_gen_ref)):
+    if not ref.gen:
+        if _proxy.proxying():
+            path = f"/api/generations/{quote(ref.server_id, safe='')}"
+            try:
+                remote = _proxy.proxy_get(f"{path}/edit-history", request)
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+                # 옛 서버는 수정 기록이 없다. id·job_id 모두 열람을 검사하는 가계 조회로
+                # 원본을 확인하고, 일반 파생 관계는 수정 기록에 섞지 않는다.
+                history = _proxy.proxy_get(f"{path}/history", request)
+                target = history.get("target") if isinstance(history, dict) else None
+                if (not isinstance(target, dict) or not target.get("id") or target.get("deleted")
+                        or ref.server_id not in (target["id"], target.get("job_id"))):
+                    raise
+                remote = {"focus_id": target["id"], "truncated": False,
+                          "versions": [{**target, "parent_gen_id": None, "has_edit_state": False}]}
+            return {**remote, "local_source": False}
+        raise HTTPException(404, "수정 원본을 찾을 수 없습니다")
+    require_view_generation(request, ref.gen)
+    _, read_all = _viewer_scope(request)
+    data = repo.get_edit_history(ref.local_id, account_actor_uid(request), read_all)
+    if not data:
+        raise HTTPException(404, "수정 원본을 찾을 수 없습니다")
+    return data
+
+
 @router.get("/generations/{gen_id}/history", response_model=HistoryOut)
 def get_history(request: Request, ref: ResolvedGen = Depends(resolve_gen_ref)):
     """한 결과물의 가계(재료⬆/파생⬇/사용처/약한형제) — 카드 히스토리 뱃지 클릭 시 패널 표시용."""
@@ -469,7 +511,10 @@ def remove_history(parent_gen_id: str, request: Request, ref: ResolvedGen = Depe
     if not ref.gen:
         raise HTTPException(status_code=404, detail="generation 없음")
     require_edit_generation(request, ref.gen)  # 히스토리 수정은 본인/admin 만
-    repo.remove_history_edge(parent_gen_id, ref.local_id)
+    try:
+        repo.remove_history_edge(parent_gen_id, ref.local_id)
+    except repo.EditEdgeProtected as exc:
+        raise HTTPException(409, str(exc)) from exc
     return repo.get_history(ref.local_id)
 
 
@@ -553,7 +598,12 @@ def _set_meta(gen_id, request, apply, *, mirror_suffix: str | None = None, mirro
                 if e.status_code != 404:
                     raise
         apply(local_id)
-        return repo.get_generation(local_id)
+        updated = repo.get_generation(local_id)
+        if mirror_suffix and updated and updated.get("shared") and any(
+            gen.get(key) != updated.get(key) for key in ("comment", "is_source", "source_name")
+        ):
+            team_changes(request).add("team_changed")
+        return updated
 
 
 @router.put("/generations/{gen_id}/tags", response_model=GenerationOut)
@@ -717,6 +767,8 @@ def set_generation_workspace_batch(body: GenerationWorkspaceBatchIn, request: Re
                 updates.append(
                     {"requested_id": str(row["requested_id"]), "generation": generation}
                 )
+        if any(row.get("shared") for row in result["changed"]):
+            team_changes(request).add("team_changed")
         if super_claims:
             foreign_changed = [
                 str(row["requested_id"])
@@ -937,14 +989,19 @@ def restore_generation(gen_id: str, request: Request):
     gen_id = local_id or gen_id
     if gen:  # 드물게 메인에 있으면 기존 편집 가드
         require_edit_generation(request, gen)
-        return {"restored": repo.restore_generation(gen_id)}
-    # 휴지통 항목: AUTH off 또는 admin → 게이트 없음, 그 외엔 본인 것만(남의 삭제물 복구 차단).
-    is_admin = rbac.has_any_global_role(account_global_roles(request), rbac.ADMIN)
-    owner = None if (not AUTH_ENABLED or is_admin) else actor_id(request)
-    try:
-        return {"restored": repo.restore_generation(gen_id, account_uid=owner)}
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+        restored = repo.restore_generation(gen_id)
+    else:
+        # 휴지통 항목: AUTH off 또는 admin → 게이트 없음, 그 외엔 본인 것만(남의 삭제물 복구 차단).
+        is_admin = rbac.has_any_global_role(account_global_roles(request), rbac.ADMIN)
+        owner = None if (not AUTH_ENABLED or is_admin) else actor_id(request)
+        try:
+            restored = repo.restore_generation(gen_id, account_uid=owner)
+        except PermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e))
+    if restored:
+        from ..services.slack_notify import notifier
+        notifier.kick()
+    return {"restored": restored}
 
 
 def _my_uid(request: Request) -> Optional[str]:
@@ -1238,7 +1295,7 @@ def add_gen_comment(gen_id: str, body: GenCommentAddIn, request: Request):
         # 값을 더는 신뢰하지 않는다). AUTH off 면 actor_id 가 'me' 로 떨어져 기존 단독 동작 유지.
         try:
             cid = repo.add_generation_comment(
-                gen_id, actor_id(request), text, body.parent_id, body.muted
+                gen_id, actor_id(request), text, body.parent_id, body.muted, changes=team_changes(request)
             )
             from ..services.slack_notify import notifier
             notifier.kick()
@@ -1303,18 +1360,24 @@ def add_gen_comment_v2(gen_id: str, body: GenCommentV2In, request: Request):
         gen = repo.get_generation(gen_id)
         if not local_retry and _comments_on_server(gen):
             _, server_id = repo.finalize_id_map(gen_id)
-            try:
-                return _proxy.proxy_json("POST", f"/api/generations/{server_id}/comments-v2", body=body.model_dump())
-            except HTTPException as exc:
-                if _route_missing(exc):
-                    raise HTTPException(status_code=409, detail="팀 서버 업데이트 뒤 그림을 붙일 수 있습니다") from exc
-                raise
+            # 기능 조회와 저장을 같은 서버로(호출마다 주소·토큰을 다시 읽지 않게) — 기울인 글자는 옛 서버가 bad_item 으로 거절한다
+            with _proxy.pinned_connection((_proxy.base_url(), _proxy.token())):
+                if comment_strokes.has_text_rot(body.drawings) and not _proxy.server_has_feature("comment_text_rot"):
+                    raise HTTPException(status_code=409, detail="팀 서버 업데이트 뒤 기울인 글자를 붙일 수 있습니다")
+                try:
+                    return _proxy.proxy_json("POST", f"/api/generations/{server_id}/comments-v2", body=body.model_dump())
+                except HTTPException as exc:
+                    if _route_missing(exc):
+                        raise HTTPException(status_code=409, detail="팀 서버 업데이트 뒤 그림을 붙일 수 있습니다") from exc
+                    raise
         if not gen:
             raise HTTPException(status_code=404, detail="generation 없음")
         require_view_generation(request, gen)
         result = _create_v2(gen_id=gen_id, gen_key=gen_id, body=body, drawings=drawings, request=request,
                             private=False)
         from ..services.slack_notify import notifier
+        if result["result"] == "created" and repo.comment_gen_shared(body.id):
+            team_changes(request).add("team_comments_changed")
         notifier.kick()  # 옛 길(POST /comments)과 같이 저장 때 Slack 알림을 깨운다
         return result
 
@@ -1343,7 +1406,8 @@ def edit_gen_comment(comment_id: str, body: GenCommentEditIn, request: Request):
                 "PUT", f"/api/generation-comments/{comment_id}", body=body.model_dump()
             )
         try:
-            repo.edit_generation_comment(comment_id, actor_id(request), text)
+            if repo.edit_generation_comment(comment_id, actor_id(request), text):
+                team_changes(request).add("team_comments_changed")
         except PermissionError as e:
             raise HTTPException(status_code=403, detail=str(e))
         except ValueError as e:
@@ -1364,7 +1428,8 @@ def delete_gen_comment(comment_id: str, request: Request):
         if not _comment_local(comment_id):
             return _proxy.proxy_json("DELETE", f"/api/generation-comments/{comment_id}")
         try:
-            repo.delete_generation_comment(comment_id, actor_id(request))
+            if repo.delete_generation_comment(comment_id, actor_id(request)):
+                team_changes(request).add("team_comments_changed")
         except PermissionError as e:
             raise HTTPException(status_code=403, detail=str(e))
         except comment_strokes.StructureError as e:  # 삭제 기록 표를 믿을 수 없으면 지우기 전에 거절(C2)

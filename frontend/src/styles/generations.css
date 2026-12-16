@@ -1431,3 +1431,16 @@ svg.thumb-broken-ic { width: 24px; height: 24px; }
 .draft-finish-1080p { background: #c8ef40; color: #000; }
 .draft-finish-option:disabled { opacity: .5; cursor: not-allowed; }
 .draft-finish-option:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+/* 여러 장 다운로드 Files / ZIP 작은 창(Jay 12-14 시안 v4) — 두 칸은 계정 메뉴 Setting·Sign Out(.acct-action) 과 같은 크기 */
+.dl-pick { z-index: 1200; transform: translateX(-50%); padding: 6px; border: 1px solid #2f343c; border-radius: 10px; background: #17191d; box-shadow: 0 8px 24px #0009; color: var(--text); }
+.dl-pick-hd { display: flex; align-items: center; gap: 8px; padding: 2px 4px 6px; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.dl-pick-kind { display: inline-flex; align-items: center; gap: 4px; color: #e8eaee; font-weight: 600; }
+.dl-pick-kind svg { width: 12px; height: 12px; fill: none; stroke: #aeb4bf; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.dl-pick-dot { width: 3px; height: 3px; border-radius: 50%; background: #4a4f57; margin-right: 4px; }
+.dl-pick-acts { display: flex; gap: 4px; }
+.dl-pick-act { flex: 1; min-width: 92px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 9px; border: none; border-radius: 8px; background: #ffffff0a; color: var(--text); font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.dl-pick-act:hover { background: #ffffff14; }
+.dl-pick-act.last { color: var(--accent); background: #c8ef4012; }
+.dl-pick-act.last:hover { background: #c8ef4020; }
+.dl-pick-act svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.dl-pick-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

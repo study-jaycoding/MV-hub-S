@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from contextvars import copy_context
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal
 
 from .. import active_account, config, db
 from ..repo import agent_chat as store
@@ -235,7 +235,9 @@ class AgentChat:
         self._runtimes: dict[str, _Runtime] = {}
         self._by_client: dict[str, str] = {}
         self._waiters: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
-        self._engines: tuple[float, list[dict], tuple] | None = None  # (시각, 줄, 그때의 설치 표식 원본·보이는 상태)
+        self._engines: dict[str, tuple[float, dict, str]] = {}
+        self._engine_sequence = 0
+        self._engine_checks = {"claude": 0, "codex": 0}
         self._closing = False
         self._issuing: dict[str, int] = {}
         self._image_timer: asyncio.TimerHandle | None = None
@@ -307,28 +309,42 @@ class AgentChat:
         return found[0] if found else None
 
     # ── 엔진 ──
-    def engines(self, refresh: bool = False) -> list[dict]:
-        """화면 표시용(잠깐 캐시 — refresh 면 새로). 실제 실행 허용은 차례마다 engine_problem 으로 다시 본다.
-        Claude 는 상태(state)·구독 표시 이름도 싣는다 — 화면이 연결 안내를 고른다. available = 대화 허용 조건(CHAT_OK)."""
-        # 실행기의 공식 설치 표식 — 설치 중이면 캐시를 쓰지 않고, 표식 원본(성공 ok 포함)이나 보이는 상태(20분 만료)가 바뀌면
-        #  캐시를 버린다(설치 설계 2-v3-1b, 설치 독립 리뷰 P2)
-        raw = process.read_install_marker()
-        install = process.claude_install(data=raw)
+    def engines(self, refresh: bool = False, *, only: Literal["claude"] | None = None) -> list[dict]:
+        """화면 표시용. 대화 허용은 차례마다 engine_problem 으로 다시 본다."""
         from . import agent_chat_install as install_contract
         from . import agent_chat_install_service as installer
-        requests = {"claude": installer.verified_status("claude"),
-                    "codex": installer.verified_status("codex", probe=codex.marker() is not None)}
-        install = requests["claude"] or install
-        if (install or {}).get("state") == "skipped" and installer.eligibility() is None:
-            install = None
-        stamp = (json.dumps(raw, sort_keys=True, default=str), install, json.dumps(codex.marker(), sort_keys=True),
-                 json.dumps(requests, sort_keys=True), install_contract.launcher())
-        with self._lock:
-            if not refresh and self._engines and time.monotonic() - self._engines[0] < _ENGINE_CACHE_SECONDS \
-                    and self._engines[2] == stamp and (install or {}).get("state") != "running":
-                return self._engines[1]
+
         result = []
         for engine in ("claude", "codex"):
+            with self._lock:
+                self._engine_sequence += 1
+                check = self._engine_sequence
+            if engine == "claude":
+                raw = process.read_install_marker()
+                display = process.claude_install(data=raw)
+                request = installer.verified_status("claude")
+                install = request or display
+                if (install or {}).get("state") == "skipped" and installer.eligibility() is None:
+                    install = None
+                inputs = (raw, display, request, install)
+            else:
+                marker = codex.marker()
+                inputs = (marker, installer.codex_stamp())
+            stamp = json.dumps((inputs, install_contract.launcher()), sort_keys=True, default=str)
+            with self._lock:
+                cached = self._engines.get(engine)
+                # Claude 로그인 대기 중에는 Codex의 원래 검사 시각을 그대로 둔다.
+                reuse_codex = only == "claude" and engine == "codex"
+                running = engine == "claude" and (install or {}).get("state") == "running"
+                if cached and cached[2] == stamp and (reuse_codex or (
+                    not refresh and not running and time.monotonic() - cached[0] < _ENGINE_CACHE_SECONDS
+                )):
+                    result.append(cached[1])
+                    continue
+                # 캐시를 읽기만 한 요청은 진행 중인 강제 갱신을 무효화하지 않는다.
+                self._engine_checks[engine] = max(check, self._engine_checks[engine])
+            if engine == "codex":
+                install = installer.verified_status("codex", probe=marker is not None)
             prefix = process.engine_prefix(engine)
             row = {"id": engine, "models": MODELS[engine], "efforts": list(EFFORTS[engine]), "installed": prefix is not None}
             if engine == "claude":
@@ -344,11 +360,14 @@ class AgentChat:
                 row["subscription"] = codex.plan_name(prefix) if row["available"] else None
                 row["installed"] = prefix is not None
                 row["install_version"] = next(iter(process.CODEX_VERIFIED))
-                row["install"] = requests["codex"]
+                row["install"] = install
             row["install_blocked"] = installer.eligibility() if not prefix else None
+            with self._lock:
+                if self._engine_checks[engine] == check:
+                    self._engines[engine] = (time.monotonic(), row, stamp)
+                elif engine in self._engines:
+                    row = self._engines[engine][1]
             result.append(row)
-        with self._lock:
-            self._engines = (time.monotonic(), result, stamp)
         return result
 
     def engine_problem(self, engine: str) -> str | None:

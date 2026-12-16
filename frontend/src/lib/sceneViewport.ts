@@ -14,6 +14,21 @@ export interface SceneCamera {
   y: number;
 }
 
+/** 내용 층의 미확정 이동량. 카메라·격자·저장 좌표와 분리한다. */
+export function createSceneContentOffset() {
+  let point = { x: 0, y: 0 };
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => point,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    set: (x: number, y: number) => {
+      if (point.x === x && point.y === y) return;
+      point = { x, y }; listeners.forEach(listener => listener());
+    },
+  };
+}
+export type SceneContentOffset = ReturnType<typeof createSceneContentOffset>;
+
 export interface SceneViewportSize {
   width: number;
   height: number;

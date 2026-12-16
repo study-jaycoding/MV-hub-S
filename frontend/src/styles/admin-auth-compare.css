@@ -687,6 +687,241 @@ tr.row-dragover td { box-shadow: inset 0 2px 0 0 var(--accent); }
   font-size: 11px; color: #fff; background: rgba(0, 0, 0, 0.45);
   padding: 2px 10px; border-radius: 999px; pointer-events: none;
 }
+/* 겹쳐 비교의 영상 층 — 이미지 층과 같은 자리·같은 contain */
+.cmp-imgwipe video {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; display: block;
+}
+/* 선택 막대·편집 풀의 '비교' 단추 — 아이콘 + 글자(Jay 12-11 시안 A-2) */
+.cmp-open-btn { display: inline-flex; align-items: center; gap: 5px; }
+.cmp-open-btn > svg { display: block; flex: none; }
+/* 미디어 비교 새 디자인(Jay 12-11 시안 v2) — 재생 줄 단추는 View 재생 창(.vtl-*) 모양을 그대로 쓴다 */
+.mcmp { width: min(94vw, 1180px); }
+.mcmp-title { color: var(--accent); font-weight: 800; font-size: 13px; letter-spacing: 0.14em; font-style: italic; }
+.mcmp-count { margin-left: 8px; color: var(--muted); font-style: normal; letter-spacing: 0; font-size: 12px; }
+.mcmp-view { display: inline-flex; align-items: center; gap: 4px; margin-right: -8px; } /* 보기 단추 — 머리 줄 [나란히] 왼쪽(Jay 12-11) */
+.mcmp-seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 9px; background: rgba(255,255,255,0.06); }
+.mcmp-seg button {
+  height: 26px; padding: 0 10px; border: 0; border-radius: 7px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+  background: transparent; color: var(--muted); font-size: 12px; font-weight: 700;
+}
+.mcmp-seg button.on { background: rgba(255,255,255,0.12); color: var(--text); }
+.mcmp-seg button:disabled { opacity: 0.4; cursor: default; }
+.mcmp-seg button svg { display: block; flex: none; }
+.mcmp .cmp-body { padding: 10px 14px 6px; }
+.mcmp .cmp-cols { margin-bottom: 0; padding: 8px; gap: 8px; border-radius: 12px; background: #000; }
+.mcmp .cmp-col { border: 0; padding: 0; background: none; }
+.mcmp .cmp-thumb { max-height: 58vh; }
+.mcmp .cmp-thumb video { cursor: pointer; }
+.mcmp-num {
+  position: absolute; left: 8px; top: 8px; min-width: 22px; height: 22px; padding: 0 6px; box-sizing: border-box;
+  border-radius: 6px; background: rgba(12,14,18,0.78); color: #fff; font-size: 12px; font-weight: 800;
+  display: grid; place-items: center; pointer-events: none;
+}
+.mcmp-num.right { left: auto; right: 8px; }
+.mcmp-snd {
+  position: absolute; right: 8px; top: 8px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px;
+  display: grid; place-items: center; background: rgba(12,14,18,0.78); color: var(--muted); cursor: pointer;
+}
+.mcmp-snd:hover { color: var(--text); }
+.mcmp-snd.on { color: var(--accent); }
+.mcmp-res { margin-left: 6px; color: #9aa1ad; }
+.mcmp-name {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 10px 8px;
+  font-size: 11.5px; color: #d7dbe2; white-space: nowrap; overflow: hidden; pointer-events: none;
+  background: linear-gradient(transparent, rgba(0,0,0,0.75));
+}
+.mcmp-ended {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 5px 10px; border-radius: 7px;
+  background: rgba(12,14,18,0.85); color: #c9ced6; font-size: 12px; font-weight: 700; white-space: nowrap; pointer-events: none;
+}
+/* 겹쳐 비교 조작 — 머리 줄 가운데(Jay 12-11 시안 v6). 그림 위에 띄우지 않는다. */
+.mcmp-head { position: relative; }
+/* 가운데에는 단추 묶음만 둔다 — 이름표 글자(A 1번 → A 1번 · 2번 B → B 2번)가 바뀌어도 단추가 움직이지 않게 이름표는 그 왼쪽에 띄운다(Jay 12-11) */
+.mcmp-ovbar { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; align-items: center; }
+.mcmp-ovchip {
+  position: absolute; right: calc(100% + 6px); top: 50%; transform: translateY(-50%);
+  padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,0.08); color: var(--text); font-size: 11px; white-space: nowrap;
+}
+.mcmp-ovgrp { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: rgba(255,255,255,0.06); }
+.mcmp-ovbtn {
+  height: 28px; min-width: 30px; padding: 0 8px; border: 0; border-radius: 7px; cursor: pointer;
+  display: grid; place-items: center; background: transparent; color: var(--text);
+}
+.mcmp-ovbtn:hover { background: rgba(255,255,255,0.1); }
+.mcmp-ovbtn.on { background: var(--accent); color: #131416; }
+.mcmp-ovbtn svg { display: block; }
+.mcmp-ovbtn:disabled { opacity: 0.35; cursor: default; background: transparent; }
+.mcmp-ovchip b { color: var(--accent); }
+/* Show Changed Pixels — 그림 아래 줄 왼쪽, 민감도 바로 왼쪽(Jay 12-11 시안 v12). 바뀐 곳 그림은 다른 층과 같은 자리·같은 contain */
+.cmp-imgwipe canvas.mcmp-diff {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; display: block; background: #0e0f13;
+}
+.mcmp-pxbtn {
+  height: 28px; padding: 0 12px; border: 1px solid rgba(255,255,255,0.12); border-radius: 7px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
+  background: rgba(255,255,255,0.08); color: var(--text); font-size: 12px; font-weight: 800;
+}
+.mcmp-pxbtn:hover { background: rgba(255,255,255,0.14); }
+.mcmp-pxbtn.on { background: var(--px, var(--accent)); border-color: var(--px, var(--accent)); color: #131416; }
+.mcmp-pxbtn svg { display: block; flex: none; }
+/* 칠하는 색(Jay 12-11 C안) — 나눈 단추 본체 + 고른 색 동그라미 칸(시안 v16 D), 위로 뜨는 색 판. --px = 고른 색(.vtl-tot 에 둔다) */
+.mcmp-pxsplit { position: relative; display: inline-flex; }
+.mcmp-pxsplit .mcmp-pxbtn { border-radius: 7px 0 0 7px; }
+.mcmp-pxdot { width: 10px; height: 10px; border-radius: 50%; background: var(--px); box-shadow: 0 0 0 1.5px rgba(0,0,0,0.55); flex: none; }
+.mcmp-pxmore {
+  width: 26px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  border: 1px solid rgba(255,255,255,0.12); border-left-color: rgba(0,0,0,0.35); border-radius: 0 7px 7px 0;
+  background: rgba(255,255,255,0.08); color: var(--muted);
+}
+.mcmp-pxmore:hover { background: rgba(255,255,255,0.14); color: var(--text); }
+/* 켜도 동그라미 칸은 어둡게 — 같은 색 바탕에 동그라미가 묻히지 않게, 테만 고른 색 */
+.mcmp-pxsplit.on .mcmp-pxmore { background: #24262c; border-color: var(--px); border-left-color: rgba(0,0,0,0.35); }
+.mcmp-pxpal {
+  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 5; padding: 10px 12px 12px; border-radius: 10px;
+  background: #16171c; border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 10px 28px rgba(0,0,0,0.5);
+}
+.mcmp-pxpal-t { display: block; margin-bottom: 8px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.mcmp-pxpal-row { display: flex; gap: 8px; }
+.mcmp-sw {
+  position: relative; width: 24px; height: 24px; padding: 0; border-radius: 50%; cursor: pointer;
+  border: 2px solid transparent; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.35);
+}
+.mcmp-sw.on { border-color: #fff; box-shadow: inset 0 0 0 2px #16171c; }
+.mcmp-sw.add {
+  display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+  background: rgba(255,255,255,0.1); color: var(--text); font-size: 14px; font-weight: 700; line-height: 1;
+}
+.mcmp-sw.add input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; }
+/* 민감도 5칸(Jay 12-11 시안 v14 2번) — 고른 칸까지 고른 색 28%, 고른 칸은 고른 색(글자 검정) */
+.mcmp-sens { display: inline-flex; align-items: center; gap: 8px; margin-left: 6px; font-size: 12px; color: var(--muted); }
+.mcmp-sens b { color: var(--text); font-weight: 800; }
+.mcmp-sens-steps { display: inline-flex; gap: 3px; padding: 3px; border-radius: 8px; background: rgba(255,255,255,0.06); }
+.mcmp-sens-steps button {
+  width: 30px; height: 22px; padding: 0; border: 0; border-radius: 5px; cursor: pointer;
+  background: rgba(255,255,255,0.07); color: var(--muted); font: 700 11px Consolas, monospace;
+}
+.mcmp-sens-steps button.past { background: color-mix(in srgb, var(--px) 28%, transparent); color: var(--text); }
+.mcmp-sens-steps button.on { background: var(--px); color: #131416; }
+.mcmp-sens-steps button:disabled { opacity: 1; cursor: default; }
+.mcmp-sens.off { opacity: 0.4; }
+.mcmp-controls { margin: 6px 14px 0; height: 40px; }
+.mcmp-controls.slim { height: 34px; }
+/* 소리 고르기 — 선 아이콘 단추 + 작은 목록(한 번에 하나) */
+.mcmp-sound { position: relative; }
+.mcmp-sndbtn {
+  height: 28px; padding: 0 8px; border: 0; border-radius: 7px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+  background: rgba(255,255,255,0.08); color: var(--text); font-size: 12px; font-weight: 700;
+}
+.mcmp-sndbtn svg, .mcmp-sndmenu svg, .mcmp-snd svg { display: block; flex: none; }
+.mcmp-car { opacity: 0.7; font-size: 10px; }
+.mcmp-sndmenu {
+  position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 30; min-width: 92px; padding: 4px;
+  display: flex; flex-direction: column; gap: 2px; border-radius: 9px;
+  background: #15171d; border: 1px solid var(--border2); box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+}
+.mcmp-sndmenu button {
+  display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 8px; border: 0; border-radius: 6px; cursor: pointer;
+  background: transparent; color: var(--text); font-size: 12px; font-weight: 700; text-align: left;
+}
+.mcmp-sndmenu button:hover { background: rgba(255,255,255,0.08); }
+.mcmp-sndmenu button.on { color: var(--accent); }
+/* 재생바 — View 재생 창의 눈금 줄·재생 머리(.vtl-timeline) + 영상마다 한 줄 + A–B 깃발 */
+.mcmp-tl { margin: 18px 14px 0; touch-action: none; user-select: none; }
+.mcmp-clip {
+  position: absolute; left: 0; height: 32px; box-sizing: border-box; overflow: hidden; pointer-events: none;
+  display: flex; align-items: center; gap: 7px; padding: 0 8px 0 5px; white-space: nowrap;
+  border-radius: 6px; background: #3b6b9f; border: 1px solid #5d8dc2;
+}
+.mcmp-clip-n { font-size: 9px; font-weight: 800; background: rgba(0,0,0,0.6); color: #fff; padding: 0 4px; border-radius: 3px; }
+/* 순서 바꾸기(Jay 12-11 시안 v8) — 칸 번호표·재생바 줄의 ⠿ 를 끈다. 놓일 자리 = 라임 선 */
+.mcmp-cols { position: relative; }
+.mcmp-num.mcmp-grip { pointer-events: auto; cursor: grab; display: inline-flex; align-items: center; gap: 4px; padding: 0 7px 0 5px; }
+.mcmp-num.mcmp-grip svg, .mcmp-lane-grip svg { display: block; flex: none; opacity: 0.7; }
+.mcmp-num.mcmp-grip:hover svg, .mcmp-lane-grip:hover svg { opacity: 1; }
+.mcmp-tile.dragging, .mcmp-clip.dragging { opacity: 0.45; }
+.mcmp-dropline { position: absolute; top: 8px; bottom: 8px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--accent); pointer-events: none; z-index: 5; }
+.mcmp-lane-grip { pointer-events: auto; cursor: grab; display: grid; place-items: center; height: 100%; padding: 0 2px; color: #fff; }
+.mcmp-lane-drop { position: absolute; left: 0; right: 0; height: 2px; border-radius: 1px; background: var(--accent); pointer-events: none; z-index: 6; }
+.mcmp-ovlead { position: absolute; right: calc(100% + 6px); top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 4px; }
+.mcmp-ovlead .mcmp-ovchip { position: static; transform: none; }
+.mcmp-swap {
+  height: 18px; min-width: 20px; padding: 0 4px; border: 0; border-radius: 5px; cursor: pointer;
+  background: rgba(255,255,255,0.1); color: var(--text); font-size: 12px; line-height: 18px;
+}
+.mcmp-swap:hover { background: var(--accent); color: #131416; }
+/* 겹쳐 비교 2장 고르기(Jay 12-11 시안 v9) — 그림만 3장 이상. 고른 칸 = 라임 테두리 + A·B, 마우스 올린 칸 = 점선 */
+.mcmp-pickbar { gap: 8px; }
+.mcmp-pickmsg { padding: 4px 12px; border-radius: 999px; background: rgba(255,255,255,0.08); color: var(--text); font-size: 12px; white-space: nowrap; }
+.mcmp-pickmsg b { color: var(--accent); }
+.mcmp-pickn { font: 700 11px Consolas, monospace; color: var(--muted); }
+.mcmp-pickcancel {
+  height: 26px; padding: 0 10px; border: 0; border-radius: 7px; cursor: pointer;
+  background: rgba(255,255,255,0.08); color: var(--text); font-size: 12px; font-weight: 700;
+}
+.mcmp-pickcancel:hover { background: rgba(255,255,255,0.14); }
+.mcmp-cols.picking .cmp-thumb { outline: 2px dashed transparent; outline-offset: -2px; }
+.mcmp-cols.picking .mcmp-tile:hover .cmp-thumb { outline-color: color-mix(in srgb, var(--accent) 70%, transparent); }
+.mcmp-tile.picked .cmp-thumb { outline: 2px solid var(--accent); }
+.mcmp-pickmark {
+  position: absolute; right: 8px; top: 8px; min-width: 22px; height: 22px; border-radius: 6px; pointer-events: none;
+  display: grid; place-items: center; background: var(--accent); color: #131416; font-size: 12px; font-weight: 900;
+}
+/* 비교할 그림 줄 — 겹쳐 비교 아래(3장 이상일 때만). 다른 그림에 마우스를 올리면 'A 로 / B 로' */
+.cmp-imgwipe.tall.has-strip { height: 60vh; }
+.mcmp:fullscreen .cmp-imgwipe.tall.has-strip { height: calc(100vh - 310px); }
+.mcmp-strip { display: flex; align-items: center; gap: 8px; margin-top: 8px; overflow-x: auto; }
+.mcmp-strip-lb { font-size: 11px; color: var(--muted); white-space: nowrap; margin-right: 2px; }
+.mcmp-strip-it {
+  position: relative; flex: none; width: 128px; height: 72px; border-radius: 7px; overflow: hidden;
+  background: #000; outline: 1px solid rgba(255,255,255,0.1); outline-offset: -1px;
+}
+.mcmp-strip-it img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mcmp-strip-it.cur { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mcmp-strip-n {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 6px 3px; font-size: 10.5px; color: #d7dbe2;
+  white-space: nowrap; overflow: hidden; pointer-events: none; background: linear-gradient(transparent, rgba(0,0,0,0.8));
+}
+.mcmp-strip-role {
+  position: absolute; right: 4px; top: 4px; min-width: 18px; height: 18px; border-radius: 5px;
+  display: grid; place-items: center; background: var(--accent); color: #131416; font-size: 11px; font-weight: 900;
+}
+.mcmp-strip-put { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; gap: 4px; background: rgba(8,9,12,0.6); }
+.mcmp-strip-it:hover .mcmp-strip-put, .mcmp-strip-put:focus-within { display: flex; }
+.mcmp-strip-put button {
+  height: 22px; padding: 0 8px; border: 0; border-radius: 6px; cursor: pointer;
+  background: var(--accent); color: #131416; font-size: 11px; font-weight: 800;
+}
+.mcmp-clip-nm { font-size: 11px; font-weight: 700; color: #fff; overflow: hidden; }
+.mcmp-clip-du { font-size: 11px; color: rgba(255,255,255,0.75); }
+.mcmp-hold {
+  position: absolute; height: 32px; box-sizing: border-box; overflow: hidden; pointer-events: none;
+  display: grid; place-items: center; font-size: 11px; color: #aeb4bf; white-space: nowrap;
+  border: 1px dashed rgba(255,255,255,0.28); border-left: 0; border-radius: 0 6px 6px 0;
+  background: repeating-linear-gradient(45deg, rgba(255,255,255,0.06), rgba(255,255,255,0.06) 4px, transparent 4px, transparent 8px);
+}
+.mcmp-abband {
+  position: absolute; top: 0; height: 28px; box-sizing: border-box; pointer-events: none; z-index: 4;
+  border-left: 2px solid var(--accent); border-right: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.mcmp-abshade { position: absolute; top: 34px; bottom: 6px; background: rgba(5,6,9,0.55); pointer-events: none; z-index: 4; }
+/* 깃발은 구간 안쪽에 붙인다 — 끝(0·전체 길이)에 있어도 창 밖으로 나가지 않는다 */
+.mcmp-flag {
+  position: absolute; top: 2px; height: 18px; min-width: 18px; padding: 0 5px; box-sizing: border-box; z-index: 7; cursor: ew-resize;
+  background: var(--accent); color: #131416; font: 800 11px/18px Consolas, "Cascadia Mono", monospace; text-align: center;
+}
+.mcmp-flag.a { border-radius: 0 4px 4px 0; }
+.mcmp-flag.b { transform: translateX(-100%); border-radius: 4px 0 0 4px; }
+.mcmp-foot { margin: 4px 14px 10px; }
+/* 전체화면 — 창이 화면을 채우고 칸이 남는 높이를 쓴다 */
+.mcmp:fullscreen { inset: 0; width: 100vw; height: 100vh; max-height: none; transform: none; border-radius: 0; }
+.mcmp:fullscreen .cmp-body { flex: 1; min-height: 0; }
+.mcmp:fullscreen .cmp-thumb { aspect-ratio: auto; max-height: none; height: calc(100vh - 220px); }
+.mcmp:fullscreen .cmp-imgwipe.tall { height: calc(100vh - 220px); }
 .cmp-cols { display: grid; gap: 12px; margin-bottom: 16px; }
 .cmp-col { border: 1px solid var(--border); border-radius: 10px; padding: 8px; background: rgba(255,255,255,0.02); }
 .cmp-col.final { border-color: #e8b62c; box-shadow: 0 0 0 1px #e8b62c; }

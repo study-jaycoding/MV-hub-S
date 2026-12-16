@@ -13,6 +13,7 @@ import { cleanComfyCutLinks, cleanComfyInsideLayout, cleanComfyInputRoles, clean
 import { cleanComfyPublic, publicComfyConfig, COMFY_PUBLIC_INPUT_MESSAGE, type ComfyPublic } from "./comfyWorkflow";
 export { cleanSceneComfyBindings } from "./comfyWorkflow";
 import { normalizeTableCard, type SceneTable } from "./sceneTable";
+import { cleanTiming } from "./viewTiming";
 import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
 import { hubHasFeature } from "./hubFeatures";
@@ -152,6 +153,7 @@ export interface CanvasGenerationAttempt {
 }
 
 export interface SceneCard {
+  selected_output?: { generation_id: string; file_path: string };
   pageId?: string;
   stroke?: SceneStroke;
   table?: SceneTable;
@@ -184,9 +186,20 @@ export interface SceneCard {
   locked?: boolean;
   unchecked?: string[]; // render 노드: 체크 해제된(렌더 제외) 생성카드 id들. 없으면 전부 체크(=렌더 대상).
   listOrder?: string[]; // list 노드: 중첩/무선으로 펼쳐진 레퍼런스 카드 id의 이 리스트 전용 순서.
+  listSplit?: string[]; // list 노드: 결과마다 따로 넘기는(▼ 개별) 생성 카드 id들. 없으면 모두 묶음(대표 하나) — Jay 2026-12-10
+  listResultOrder?: string[]; // list 노드: ▼ 개별 결과 줄을 손으로 바꾼 차례(결과 id — 같은 카드 결과끼리의 상대 순서, 새 결과는 뒤에)
+  listHidden?: string[]; // list 노드: 눈을 꺼서 다음 노드에 안 넘기는 결과 id들(▼ 개별일 때만 쓴다)
   batchCount?: number; // 이 노드에서 한 번에 생성할 장수(배치). 노드마다 각자 관리(없으면 1). 실제 사용은 cardBatch().
   comfyCfg?: SceneComfyCfg; // comfy 노드: ComfyUI 워크플로우·파라미터·실행결과 스냅샷.
   setCfg?: SceneSetCfg; // set 노드: 생성 목적 폴더 + 생성물에 적용할 일반 등록 태그.
+  viewTiming?: SceneViewTiming; // view 노드: 재생 창에서 정한 길이(없으면 원래 길이·클립 합) — 규칙은 lib/viewTiming
+}
+
+// view 노드 재생 창의 길이 설정(Jay 2026-12-10 시안 v5). 다운로드 합치기도 이 길이를 쓴다(배속은 미리보기만이라 안 담는다).
+export interface SceneViewTiming {
+  total?: number; // Time(초). 없으면 클립 합
+  loop?: boolean; // 원래보다 늘린 영상: true = 처음부터 되풀이, 없음 = 마지막 장면 멈춤
+  durs?: Record<string, number>; // 클립 열쇠(결과 id · Comfy 출력 주소) → 길이(초). 없는 클립은 원래 길이
 }
 
 // 연결의 의미(입력 레인·색). 없으면 소스/타깃 kind 로 추론(resolveEdgeRole) — 기존 저장분 하위호환.
@@ -260,6 +273,16 @@ export interface Scene {
 // 계정×프로젝트 버킷 → 그 버킷의 씬 목록. 저장소 계층(sceneStore·sceneAbsorb)이 같은 모양을 쓴다.
 export type ScenesByProject = Record<string, Scene[]>;
 
+// 저장용 사본이 돌아와도 표 입력이 자기 편집을 알아본다. 출처는 직렬화·다른 창으로 보내지 않는다.
+const tableSnapshotSources = new WeakMap<SceneTable, SceneTable>();
+export const tableSnapshotSource = (table: SceneTable): SceneTable => tableSnapshotSources.get(table) ?? table;
+
+const sceneSnapshotSources = new WeakMap<object, Pick<Scene, "cards" | "edges" | "groups">>();
+export function sceneSnapshotSource(snapshot: SceneSnap): Pick<Scene, "cards" | "edges" | "groups"> | undefined {
+  const source = sceneSnapshotSources.get(snapshot.cards);
+  return source && sceneSnapshotSources.get(snapshot.edges) === source && sceneSnapshotSources.get(snapshot.groups) === source ? source : undefined;
+}
+
 /** 그 편집의 저장 영수증. 합쳐진 다른 편집의 성공을 이 스냅샷의 성공으로 읽지 않는다. */
 export function writeSceneSnapshot(
   target: CanvasTarget,
@@ -269,6 +292,11 @@ export function writeSceneSnapshot(
   const { accountNamespace, sceneId } = target;
   if (accountNamespace !== getAccountNamespace()) return { queued: false, confirmed: Promise.resolve(false) };
   const value = frozen({ cards: snapshot.cards, edges: snapshot.edges, groups: snapshot.groups || [] });
+  for (const items of [value.cards, value.edges, value.groups]) sceneSnapshotSources.set(items, snapshot);
+  value.cards.forEach((card, index) => {
+    const source = snapshot.cards[index].table;
+    if (card.table && source) tableSnapshotSources.set(card.table, tableSnapshotSource(source));
+  });
   const text = (snap: SceneSnap) => JSON.stringify(normalizeForUndo(snap));
   const expected = text(value);
   const result = confirmSceneWrite(() => write(sceneId, value));
@@ -328,12 +356,24 @@ export function variantIds(card: Pick<SceneCard, "genIds" | "genId">): string[] 
   return out;
 }
 
+// 생성물 조회 결과에만 붙는 삭제 정보. 문자열 ID와 충돌하지 않고 JSON 문서에 저장되지 않는다.
+export const missingGenerationIds = Symbol("missingGenerationIds");
+type VariantData = Record<string, { deleted?: boolean }> & { [missingGenerationIds]?: ReadonlySet<string> };
+
+export function isShownVariant(id: string, genData: VariantData, isGone?: (id: string) => boolean): boolean {
+  return !ownEntry(genData, id)?.deleted && !(isGone ? isGone(id) : genData[missingGenerationIds]?.has(id));
+}
+
+export function shownVariantIds(card: Pick<SceneCard, "genIds" | "genId">, genData: VariantData, isGone?: (id: string) => boolean): string[] {
+  return variantIds(card).filter(id => isShownVariant(id, genData, isGone));
+}
+
 /** 화면에 세는 결과 수 — 휴지통에 간 결과는 뺀다(Jay 2026-11-18). 카드 기록(genIds)에는 남는다 — 복구 후보.
  *  휴지통 결과 = 자료의 deleted, 또는 서버 조회가 '없음'으로 돌려줘 자료에서 지워진 것(isGone = missingIds — 보통 이쪽이다).
  *  isGone 은 필수다 — 빠뜨리면 휴지통 결과를 '아직 안 온 것'으로 셌다(Jay 11-18 '아직 9개'). 답을 아직 못 받은 id 는 센다(곧 보일 것). */
 export function shownVariantCount(card: Pick<SceneCard, "genIds" | "genId">, genData: Record<string, { deleted?: boolean }>,
   isGone: (id: string) => boolean): number {
-  return variantIds(card).filter((id) => !ownEntry(genData, id)?.deleted && !isGone(id)).length;
+  return shownVariantIds(card, genData, isGone).length;
 }
 
 /** 결과 수 배지(▤ n)에 띄울 수 — 0 이면 배지 없음. 보통은 2개 이상일 때만 띄우지만, 대표(genId)가 휴지통에 가고 하나가 남으면 1 —
@@ -1094,6 +1134,7 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
     h: isFiniteNum,
     refs: Array.isArray,
     genId: orNull(isSafeId),
+    selected_output: value => isPlain(value) && isSafeId(value.generation_id) && isStr(value.file_path),
     genIds: Array.isArray,
     pendingGenerationAttempts: Array.isArray,
     prompt: isStr,
@@ -1109,14 +1150,26 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
     bold: isBool, italic: isBool, underline: isBool, strike: isBool, locked: isBool,
     unchecked: Array.isArray,
     listOrder: Array.isArray,
+    listSplit: Array.isArray,
+    listResultOrder: Array.isArray,
+    listHidden: Array.isArray,
     batchCount: isFiniteNum,
     comfyCfg: isPlain,
     setCfg: isPlain,
+    viewTiming: isPlain,
   });
   if (Array.isArray(out.refs)) out.refs = cleanList(out.refs, cleanRef);
+  if (isPlain(out.viewTiming)) {
+    const timing = cleanTiming(out.viewTiming);
+    if (timing) out.viewTiming = timing;
+    else delete out.viewTiming;
+  }
   if (Array.isArray(out.genIds)) out.genIds = safeIds(out.genIds);
   if (Array.isArray(out.unchecked)) out.unchecked = safeIds(out.unchecked);
   if (Array.isArray(out.listOrder)) out.listOrder = safeIds(out.listOrder);
+  if (Array.isArray(out.listSplit)) out.listSplit = safeIds(out.listSplit);
+  if (Array.isArray(out.listResultOrder)) out.listResultOrder = safeIds(out.listResultOrder);
+  if (Array.isArray(out.listHidden)) out.listHidden = safeIds(out.listHidden);
   if (Array.isArray(out.pendingGenerationAttempts)) {
     out.pendingGenerationAttempts = cleanList(out.pendingGenerationAttempts, (item): CanvasGenerationAttempt | null =>
       isPlain(item) && isSafeId(item.attemptId) && isSafeId(item.generationId) && isFiniteNum(item.createdAt)

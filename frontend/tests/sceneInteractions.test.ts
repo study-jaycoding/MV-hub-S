@@ -438,6 +438,16 @@ describe("copySceneSelection / pasteSceneClipboard", () => {
     expect({ x: copied?.x, y: copied?.y }).toEqual({ x: 494, y: 314 });
   });
 
+  it("12-11 접힌 그룹의 숨은 멤버 자리는 겹침으로 치지 않는다 — 보이는 빈 자리에 그대로 붙는다", () => {
+    const cards = [card("hidden", "reference", 450, 270)];
+    const clipboard: ReturnType<typeof copySceneSelection> = { cards: [card("a", "reference", 0, 0)], edges: [], inEdges: [] };
+    const pasted = pasteSceneClipboard(cards, [], clipboard, idSequence("new-a"), undefined,
+      { x: 500, y: 300, cardWidth: 100, cardHeight: 60 }, new Set(["hidden"]));
+    expect(pasted.shift).toBe(0);
+    const copied = pasted.cards.find((item) => item.id === "new-a");
+    expect({ x: copied?.x, y: copied?.y }).toEqual({ x: 450, y: 270 });
+  });
+
   it("리스트와 레퍼런스를 함께 복사하면 리스트 전용 순서 id도 새 카드 id로 바꾼다", () => {
     const cards = [
       card("ref", "reference", 0, 0),

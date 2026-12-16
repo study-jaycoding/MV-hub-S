@@ -272,3 +272,54 @@ def test_corner_scan_writes_only_to_the_isolated_server_of_its_work_folder():
     assert scan.isolation_refusal({"status": 200, "body": None}, isolated, email)
     for health in ({"status": 200, "body": {"cli_available": True}}, {"status": 200, "body": {}}, {"status": 500, "body": None}):
         assert scan.isolation_refusal(me, health, email)  # CLI 가 켜졌거나 알 수 없으면 격리라고 보지 않는다
+
+
+def test_graph_measure_refuses_unverified_writes_even_optimized(tmp_path, monkeypatch):
+    import asyncio
+    import pytest
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    path = ROOT / "tools/browser_measure/asset_graph_measure.py"
+    monkeypatch.syspath_prepend(str(path.parent))
+    env = {"__file__": str(path), "__name__": "graph_test"}
+    source = path.read_text("utf-8")
+    exec(compile(source, str(path), "exec", optimize=1), env)
+    copy = Mock()
+    monkeypatch.setattr(env["shutil"], "copytree", copy)
+    base = "http://127.0.0.1:8561/"
+    work = tmp_path / "mvhub-t"
+    src = work / "H/assets/imports/scale1"
+    src.mkdir(parents=True)
+    marker = work / _load().MARKER
+    nonce = "a"*32
+    pid = 124
+    record = {"work": str(work.resolve()), "servers": {"H": {"nonce": nonce, "port": 8561}}}
+    (work / "pids.json").write_text(json.dumps({"H": pid}))
+    runtime = {"process_id": pid, "execution_nonce": nonce}
+    for fault in ("marker", "pid", "nonce", "wrong_h", "origin", "path"):
+        if fault != "marker":
+            marker.write_text(json.dumps(record))
+        actual = {**runtime}
+        if fault == "pid":
+            actual["process_id"] += 1
+        if fault == "nonce":
+            actual["execution_nonce"] = "b"*32
+        if fault == "path":
+            monkeypatch.setattr(Path, "is_junction", lambda self: self == src)
+        writes = []
+        async def evaluate(js):
+            if "method:'PUT'" in js:
+                writes.append(js)
+            if "location.origin" in js:
+                return "http://127.0.0.1:8562" if fault == "origin" else base[:-1]
+            if "/api/ready" in js:
+                return {"status": "ready", "runtime": actual}
+            if "performance.getEntries" in js:
+                return [base+"api/assets/tree?project=imports"]
+            return [{"path": "scale1t/file.jpg"}]
+        pg = SimpleNamespace(eval=AsyncMock(side_effect=evaluate))
+        with pytest.raises((ValueError, OSError)):
+            asyncio.run(env["prepare_tags"](pg, work, 1, base.replace("8561", "8562") if fault == "wrong_h" else base))
+        copy.assert_not_called()
+        assert not writes

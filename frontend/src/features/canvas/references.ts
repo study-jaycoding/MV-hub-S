@@ -1,8 +1,10 @@
 import type { Generation } from "../../types";
 import { assetIdentity } from "../../shared/contracts/assets";
 import { ownEntry } from "../../lib/ownEntry";
+import { generationForCard } from "../../lib/sceneMedia";
+import { referenceThumb } from "../../lib/media";
 import { reconcileRefs } from "../../lib/sceneDerive";
-import { collectListInputs, collectRenderGenCardIds, resolvePortEdges } from "../../lib/sceneEdges";
+import { collectListInputs, collectRenderGenCardIds, listGenItems, resolvePortEdges } from "../../lib/sceneEdges";
 import { variantIds, type SceneCard, type SceneEdge, type SceneRef } from "../../lib/scenes";
 
 export function gatherCanvasReferences(
@@ -14,7 +16,16 @@ export function gatherCanvasReferences(
 ): SceneRef[] {
   const byId = new Map(cards.map(card => [card.id, card] as const));
   const resolved = resolvePortEdges(byId, edges);
-  const sources = resolved.filter(edge => edge.to === cardId).map(edge => byId.get(edge.from))
+  return gatherResolvedReferences(byId, resolved, generations, resolved.filter(edge => edge.to === cardId), listed);
+}
+
+type ListReorder = { lists: Set<string>; items: Set<string>; refs: Set<SceneRef> };
+
+function gatherResolvedReferences(
+  byId: Map<string, SceneCard>, resolved: SceneEdge[], generations: Readonly<Record<string, Generation>>,
+  incoming: readonly SceneEdge[], listed?: Set<SceneRef>, reorder?: ListReorder,
+): SceneRef[] {
+  const sources = incoming.map(edge => byId.get(edge.from))
     .filter((card): card is SceneCard => !!card &&
       (card.kind === "reference" || card.kind === "generation" || card.kind === "list" || card.kind === "render"))
     .sort((a, b) => a.y !== b.y ? a.y - b.y : a.x - b.x);
@@ -23,16 +34,17 @@ export function gatherCanvasReferences(
   const tagged = (items: SceneRef[]) => items.map(ref => ({ ...ref, from_card: true as const }));
   const addGeneration = (card?: SceneCard) => {
     const id = card?.genId || (card ? variantIds(card)[0] : undefined);
-    const generation = id ? ownEntry(generations, id) : undefined;
+    const generation = generationForCard(card, id ? ownEntry(generations, id) : undefined);
     const asset = generation?.assets?.[0];
-    if (!id || !asset || seen.has(id)) return;
-    seen.add(id);
+    const key = `${id}\n${asset?.file_path}`;
+    if (!id || generation?.deleted || !asset || seen.has(key)) return;
+    seen.add(key);
     refs.push(...tagged([{
       ...assetIdentity(asset),
       file_path: asset.asset_content_id ? asset.file_path : asset.source_url || asset.file_path,
       type: asset.type,
       name: generation?.source_name || `${asset.type === "video" ? "vid" : "img"}-${id.slice(0, 8)}`,
-      thumb: asset.thumbnail_path || asset.file_path,
+      thumb: referenceThumb(asset),
       source_gen_id: id,
     }]));
   };
@@ -40,19 +52,16 @@ export function gatherCanvasReferences(
     if (source.kind === "reference" && source.refs) refs.push(...tagged(source.refs));
     else if (source.kind === "generation") addGeneration(source);
     else if (source.kind === "list") {
-      const start = refs.length;
       const inputs = collectListInputs(source.id, byId, resolved);
-      if (inputs.kind === "reference") {
-        for (const id of inputs.referenceCardIds) {
-          const card = byId.get(id);
-          // 섞인 리스트의 생성물 항목은 그 결과물 — 그 카드의 refs 는 그 카드가 받은 입력이다(2026-10-22)
-          if (card?.kind === "reference") { if (card.refs) refs.push(...tagged(card.refs)); }
-          else addGeneration(card);
+      for (const item of listGenItems(inputs, byId, generations)) {
+        const start = refs.length;
+        if (item.kind === "reference") refs.push(...tagged(item.refs || []));
+        else addGeneration(item);
+        for (let i = start; i < refs.length; i++) {
+          listed?.add(refs[i]);
+          if (reorder?.lists.has(source.id) && reorder.items.has(item.id)) reorder.refs.add(refs[i]);
         }
-      } else if (inputs.kind === "generation") {
-        for (const id of inputs.generationCardIds) addGeneration(byId.get(id));
       }
-      for (const ref of refs.slice(start)) listed?.add(ref);
     } else if (source.kind === "render") {
       for (const id of collectRenderGenCardIds(source.id, byId, resolved)) addGeneration(byId.get(id));
     }
@@ -69,9 +78,51 @@ export function reconcileCanvasReferences(
 }
 
 export function withCanvasReferences(
-  cards: SceneCard[], edges: SceneEdge[], generations: Readonly<Record<string, Generation>>,
+  cards: SceneCard[], edges: SceneEdge[], generations: Readonly<Record<string, Generation>>, orderedListId?: string,
 ): SceneCard[] {
-  return cards.map(card => card.kind === "generation"
-    ? { ...card, refs: reconcileCanvasReferences(card.refs || [], card.id, cards, edges, generations) }
-    : card);
+  if (!cards.some(card => card.kind === "generation")) return cards.slice();
+  // 한 확정의 같은 그래프를 생성 카드마다 다시 해석하지 않는다. 호출 사이에는 좌표/무선 입력/메타를 재사용하지 않는다.
+  const byId = new Map(cards.map(card => [card.id, card] as const));
+  const resolved = resolvePortEdges(byId, edges);
+  const incoming = new Map<string, SceneEdge[]>();
+  for (const edge of resolved) {
+    const group = incoming.get(edge.to);
+    if (group) group.push(edge);
+    else incoming.set(edge.to, [edge]);
+  }
+  // 명시적인 재정렬에만 적용. 중첩 경로의 바깥 리스트에서 들어온 다른 항목은 제외한다.
+  let reorder: ListReorder | undefined;
+  if (orderedListId) {
+    const inputs = collectListInputs(orderedListId, byId, resolved);
+    const lists = new Set([orderedListId]);
+    const parents = new Map<string, string[]>();
+    for (const edge of resolved) {
+      if (byId.get(edge.to)?.kind !== "list" || byId.get(edge.from)?.kind !== "list") continue;
+      const siblings = parents.get(edge.from);
+      if (siblings) siblings.push(edge.to);
+      else parents.set(edge.from, [edge.to]);
+    }
+    for (const id of lists) for (const parent of parents.get(id) ?? []) lists.add(parent);
+    reorder = { lists, items: new Set([...inputs.generationCardIds, ...inputs.referenceCardIds]), refs: new Set() };
+  }
+  return cards.map(card => {
+    if (card.kind !== "generation") return card;
+    const listed = new Set<SceneRef>();
+    reorder?.refs.clear();
+    const target = gatherResolvedReferences(byId, resolved, generations, incoming.get(card.id) ?? [], listed, reorder);
+    const refs = reconcileRefs(card.refs || [], target, listed);
+    // reconcileRefs는 연결 참조만 target 객체로 돌려준다. 같은 파일의 수동 참조도 제자리를 지킨다.
+    if (reorder?.refs.size) {
+      const placed = new Set(refs);
+      const sorted = [...reorder.refs].filter(ref => placed.has(ref));
+      let index = 0;
+      for (let i = 0; i < refs.length; i++) if (reorder.refs.has(refs[i])) refs[i] = sorted[index++];
+    }
+    // 값이 같은 참조 정리로 마지막 이동 미리보기를 무효화하지 않는다.
+    if (card.refs?.length === refs.length && refs.every((ref, i) => {
+      const before = card.refs![i];
+      return (Object.keys({ ...before, ...ref }) as (keyof SceneRef)[]).every(key => Object.is(before[key], ref[key]));
+    })) return card;
+    return { ...card, refs };
+  });
 }

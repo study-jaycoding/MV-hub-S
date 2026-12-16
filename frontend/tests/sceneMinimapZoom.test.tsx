@@ -121,15 +121,17 @@ it("미니맵 상자 = 막대 폭(205) × 130 고정 · 내용은 안쪽 여백 
   expect([bar(), map().style.width, map().classList.contains("has-zoom"), map().style.display]).toEqual([null, "40px", false, "block"]); // 막대 없으면 전처럼 내용 크기(최소 40)
 });
 
-it("원래 크기 90% — 미니맵이 열려 있으면 막대에 open(늘 또렷), 닫으면 빠진다(평소 작게·흐리게) · CSS 값(Jay 12-02 시안 v2)", () => {
+it("원래 크기 90% — 미니맵을 닫으면 막대는 0.75배(MV board 비율)·늘 또렷, 마우스·열림이면 0.9배(Jay 12-11)", () => {
   draw({ maxX: 3000, maxY: 1000, zoom: spies() });
   expect(bar()!.classList.contains("open")).toBe(true);
   act(() => bar()!.querySelector<HTMLButtonElement>(".scene-minimap-toggle")!.click());
   expect(bar()!.classList.contains("open")).toBe(false);
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
-  expect(css).toContain("transform: scale(0.72); transform-origin: right top; opacity: 0.45; transition: transform 0.14s ease, opacity 0.14s ease;");
-  expect(css).toContain(".scene-minimap-zoom:hover, .scene-minimap-zoom:focus-within, .scene-minimap-zoom.open { transform: scale(0.9); opacity: 1; }");
-  expect(css).toContain(".scene-minimap.has-zoom { top: 51.4px; transform: scale(0.9); transform-origin: right top; }"); // 10 + (40 + 6) × 0.9
+  const zoomRule = css.match(/\n\.scene-minimap-zoom \{[^}]*\}/)![0];
+  expect(zoomRule).toContain("transform: scale(0.75); transform-origin: right top; transition: transform 0.14s ease;");
+  expect(zoomRule).not.toContain("opacity"); // 흐림 없음
+  expect(css).toContain(".scene-minimap-zoom:hover, .scene-minimap-zoom:focus-within, .scene-minimap-zoom.open { transform: scale(0.9); }");
+  expect(css).toContain(".scene-minimap.has-zoom { top: 46px; transform: scale(0.9); transform-origin: right top; }"); // 10 + (34 + 6) × 0.9
   expect(css).toMatch(/\.scene-board\[data-switching\] \.scene-minimap-zoom \{ opacity: 0; transition: none;/); // 씬 전환 틈엔 바로 숨김
 });
 
@@ -243,4 +245,19 @@ it("판 미니맵 칸·보는 영역 CSS — 회색 상자 + 종류 색 테두�
   expect(css).toContain(".scene-minimap .k-table, .scene-minimap .k-memo { --mk: #8b95a8; }");
   expect(css).toContain("border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 1px; box-shadow: 0 0 0 240px rgba(8, 9, 10, 0.5);");
   expect(css).not.toContain("border: 1.5px solid var(--accent); background: rgba(var(--accent-rgb), 0.12)"); // 라임 상자는 없앴다
+});
+
+it("U14 stable map props avoid visiting every box; new callbacks and selection stay live", () => {
+  const read = vi.fn(() => 240), nav = vi.fn();
+  const boxes = Array.from({ length: 2000 }, (_, i) => ({ id: String(i), kind: "text" as const, x: i * 300, y: 0, get w() { return read(); }, h: 100 }));
+  const props = { boxes, edges: [], groups: [], bounds: { minX: 0, minY: 0, maxX: 600000, maxY: 100 }, selected: new Set<string>(),
+    scrollRef: ref(board()), panRef: ref({ x: 0, y: 0 }), zoomRef: ref(1), updateRef: ref<(() => void) | null>(null),
+    onNavigate: nav, zoom: spies() };
+  act(() => root.render(<SceneMinimap {...props} />)); read.mockClear();
+  act(() => root.render(<SceneMinimap {...props} />)); expect(read).not.toHaveBeenCalled();
+  const nextFit = vi.fn();
+  act(() => root.render(<SceneMinimap {...props} selected={new Set(["1"])} zoom={{ ...props.zoom, onFit: nextFit }} />));
+  expect(host.querySelectorAll(".scene-minimap-card.sel")).toHaveLength(1);
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="화면 맞춤"]')!.click());
+  expect(nextFit).toHaveBeenCalledTimes(1); expect(props.zoom.onFit).not.toHaveBeenCalled();
 });

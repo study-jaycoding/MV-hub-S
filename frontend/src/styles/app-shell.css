@@ -48,6 +48,11 @@
   transition: color 0.12s;
 }
 .tabs button:hover { color: var(--text); }
+/* Board 탭: MV Board 가 켜져 있을 때만 · 캔버스 탭: 캔버스가 별도 창에 떠 있을 때만 — 아이콘 없이 하늘색 글자.
+   라임은 지금 보고 있는 탭(.on)이라 떠 있음과 구분되게 하늘색(Jay 12-11 시안 A). 보드 탭은 .on 이면 라임이 이긴다.
+   캔버스는 보고 있던 탭을 띄워도 바로 하늘색 — 캔버스를 그 창이 가져가 이 창의 탭은 비어 있다(Jay 12-11, .on 보다 세게) */
+.tabs button.board-running:not(.on), .tabs button.board-running:not(.on):hover,
+.tabs button.canvas-floating, .tabs button.canvas-floating:hover, .tabs button.canvas-floating.on { color: #6fcfff; }
 .tabs button.on {
   color: var(--accent);
   background: transparent;
@@ -303,6 +308,12 @@
 .acct-action-icon { vertical-align: -2px; margin-right: 5px; }
 .acct-signout { color: #f87171; }
 .acct-signout:hover { background: rgba(248,113,113,0.12); }
+/* 이름 밑 한 줄 반반 칸(Jay 12-11 시안 B) — Sign Out 이 없으면 Setting 이 한 줄을 다 쓴다 */
+.acct-actions { display: flex; gap: 4px; margin-top: 2px; }
+.acct-actions .acct-action { flex: 1; width: auto; text-align: center; background: rgba(255,255,255,0.04); }
+.acct-actions .acct-action:hover { background: rgba(255,255,255,0.08); }
+.acct-actions .acct-signout { background: rgba(248,113,113,0.08); }
+.acct-actions .acct-signout:hover { background: rgba(248,113,113,0.14); }
 
 /* 플로팅 입력창 (네이티브 prompt 대체) */
 .fp-catcher { position: fixed; inset: 0; z-index: 300; }
@@ -700,8 +711,7 @@
 
 /* ── 본문 레이아웃 ── */
 .body { flex: 1; display: flex; min-height: 0; }
-/* 캔버스가 별도 창에 떠 있다(Jay 2026-10-30) — 탭 글자 옆 겹친 두 창 · 캔버스 자리는 박스 없이 회색 아이콘과 글씨만 */
-.tabs button .tab-float-ic { width: 15px; height: 15px; margin-left: 6px; vertical-align: -2px; }
+/* 캔버스가 별도 창에 떠 있다(Jay 2026-10-30) — 캔버스 자리는 박스 없이 회색 아이콘과 글씨만 */
 .canvas-away {
   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
   color: var(--muted); font-size: 15px; font-weight: 600; user-select: none;

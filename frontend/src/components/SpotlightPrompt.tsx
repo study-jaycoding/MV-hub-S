@@ -17,7 +17,7 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 import { api } from "../api";
-import { APP_EVENTS, ASSET_CHANNEL_MESSAGES } from "../lib/appEvents";
+import { APP_EVENTS, ASSET_CHANNEL_MESSAGES, dispatchAppEvent, joinAssetSync, type AssetSyncDemand } from "../lib/appEvents";
 import { openAssetBroadcast } from "../lib/assetBroadcast";
 import {
   assetVersionsSnapshot,
@@ -29,13 +29,17 @@ import {
   runAssetVersionRefresh,
 } from "../lib/assetVersionRefresh";
 import { DRAG_TYPES } from "../lib/dragTypes";
+import { hasHubDrop, readHubDrop } from "../lib/mvhubDrop";
+import { useMvboardDropIdentity } from "../lib/mvboard";
 import { buildPromptParts, refsToChips } from "../lib/promptParts";
 import { getAccountNamespace, getConnectionKey } from "../lib/accountScope";
 import {
   audioTagTrigger,
   insertAudioTag,
   unwrapTokenPill,
+  buildChipEl,
   countImageChips,
+  getCaretRange,
   detectMention,
   hasContent,
   hideChipDropBar,
@@ -54,11 +58,12 @@ import {
   wrapRefTokens,
 } from "../lib/promptEditor";
 import type { ChipRef, HistEntry, PromptPart } from "../lib/promptEditor";
+import { t as translate } from "../lib/i18n";
 import { copyText, flashMsg } from "../lib/flash";
 import { upscaleModel } from "../lib/upscaleModels";
 import { libraryDraftKey, readLibraryDraft, writeLibraryDraft, type LibraryPromptDraft } from "../lib/libraryPromptDraft";
 import { takeCanvasHandoff, type CanvasPromptDraft } from "../lib/popupWindows";
-import { dataTransferHasFiles, displayRefThumb, filesFromDataTransfer } from "../lib/media";
+import { dataTransferHasFiles, displayRefThumb, filesFromDataTransfer, referenceThumb } from "../lib/media";
 import {
   emptySeedanceTokenRoles,
   effectiveSeedanceMode,
@@ -111,9 +116,10 @@ import type {
   CanvasGenerationLink,
   CanvasGenerationTarget,
 } from "../lib/canvasGenerationRecovery";
+import type { ListReferenceTarget } from "../lib/sceneMedia";
 import type { Generation, PreviewTarget, WorkspaceContext } from "../types";
 import { captureOperationContext, isOperationContextCurrent } from "../app/operationContext";
-import { assetIdentityForProject, isLiveProjectRef, promoteAssetReference, type AssetSyncReceipt } from "../shared/contracts/assets";
+import { assetRefFields, usableReceipt, indexAssetReceipts, referenceContentId, assetIdentityForProject, isLiveProjectRef, promoteAssetReference, type AssetSyncReceipt } from "../shared/contracts/assets";
 import type { OperationContext } from "../shared/contracts/generation";
 import { chunked } from "../lib/batching";
 
@@ -268,6 +274,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importingRefs, setImportingRefs] = useState(0); // 올리는 중인 레퍼런스(놓은 파일·붙여 넣은 그림) — 끝날 때까지 제출하지 않는다(규칙 52)
+  const readDropIdentity = useMvboardDropIdentity();
   // 오류를 밖(App)에도 알린다 — 프롬프트가 숨겨져 있으면 여기 .sl-error 는 안 보이기 때문이다.
   //  콜백은 ref 로 잡아 두어 부모가 익명 함수를 넘겨도 매 렌더마다 다시 돌지 않게 한다.
   const errorChangeRef = useRef(onErrorChange);
@@ -395,96 +402,137 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   const trayRefsRef = useRef(trayRefs);
   trayRefsRef.current = trayRefs;
   const registeringRefs = useRef(new Set<string>());
-  useCustomEvent(APP_EVENTS.assetSyncReady, async (event) => {
+  const demandFingerprint = useRef("");
+  const demandEpoch = useRef(0);
+  const promptReferences = () => {
+    // Library 편집 중에는 0.5초 늦게 저장되는 초안보다 현재 편집기가 우선이다.
+    const stored = bindingKeyRef.current === null ? null : readLibraryDraft(libraryDraftStoreKey);
+    return [...localTrayRefs, ...(editorRef.current ? serialize(editorRef.current).refs : []),
+      ...(stored?.trayRefs || []), ...(stored?.parts.flatMap(part => part?.t === "chip" ? [part.ref] : []) || [])]
+      .filter(ref => !!ref.target_project_id && !isLiveProjectRef(ref));
+  };
+  const reportDemand = (operation: OperationContext, fingerprint: string, pending: boolean, progress: boolean) =>
+    dispatchAppEvent<AssetSyncDemand>(APP_EVENTS.assetSyncDemand, { source: "prompt", operation, fingerprint, pending, progress });
+  const readDemand = () => {
+    const op = captureOperationContext(workspace);
+    const refs = libraryDraftStoreKey === libraryDraftKey() ? promptReferences() : [];
+    const fingerprint = refs.length ? JSON.stringify([bindingKey, op.sessionEpoch, refs.map(assetRefFields)]) : "";
+    return { op, fingerprint };
+  };
+  useCustomEvent(APP_EVENTS.assetSyncReady, (event) => {
     const detail = (event as CustomEvent<{ receipts: AssetSyncReceipt[]; items: AssetSyncReceipt[]; operation: OperationContext }>).detail;
-    if (!detail || !isOperationContextCurrent(detail.operation)) return;
-    const receipts = [...detail.receipts];
-    // 타 PC의 대기열·캔버스에는 없는 Library 전용 참조도 현재 루트를 검증받는다.
-    const stored = readLibraryDraft(libraryDraftStoreKey);
-    const references = [...localTrayRefs, ...(editorRef.current ? serialize(editorRef.current).refs : []),
-      ...(stored?.trayRefs || []), ...(stored?.parts.flatMap(part => part?.t === "chip" ? [part.ref] : []) || [])];
-    const byProject = new Map<string, Map<string, Set<string>>>();
-    for (const ref of references) {
-      if (!ref.asset_content_id || !ref.target_project_id || isLiveProjectRef(ref) || receipts.some(receipt =>
-        receipt.asset_content_id === ref.asset_content_id && receipt.project_id === ref.target_project_id
-        && (promoteAssetReference(ref, receipt) !== ref || ref.file_path === receipt.file_path))) continue;
-      let ids = byProject.get(ref.target_project_id);
-      if (!ids) byProject.set(ref.target_project_id, ids = new Map());
-      let previous = ids.get(ref.asset_content_id);
-      if (!previous) ids.set(ref.asset_content_id, previous = new Set());
-      if (ref.server_location) previous.add(ref.server_location.location_id);
-    }
-    for (const [project, ids] of byProject) for (const batch of chunked([...ids.keys()])) {
-      if (!isOperationContextCurrent(detail.operation)) return;
-      const previous = Object.fromEntries(batch.filter(cid => ids.get(cid)!.size).map(cid => [cid, [...ids.get(cid)!]]));
-      try {
-        const resolved = await api.resolveManagedAssets(batch, project, previous);
-        if (!isOperationContextCurrent(detail.operation)) return;
-        receipts.push(...resolved.items.filter(receipt => receipt.state === "ready" && !!receipt.owner_uid && !!receipt.storage_id
-          && receipt.server_origin?.replace(/\/$/, "") === detail.operation.serverOrigin.replace(/\/$/, "")));
-      } catch { /* 서버가 끊겼으면 기존 참조를 유지하고 다음 상태 확인에서 다시 묻는다. */ }
-    }
-    if (!isOperationContextCurrent(detail.operation)) return;
-    const promote = <T extends ChipRef>(ref: T): T => receipts.reduce((next, receipt) => promoteAssetReference(next, receipt), ref);
-    setLocalTrayRefs(previous => {
-      if (!isOperationContextCurrent(detail.operation)) return previous;
-      const next = previous.map(promote);
-      return next.some((ref, index) => ref !== previous[index]) ? next : previous;
-    });
-    let changed = false;
-    for (const node of editorRef.current?.querySelectorAll<HTMLElement>(".inline-ref[data-ref]") || []) {
-      try {
-        const before = JSON.parse(node.dataset.ref!) as ChipRef;
-        const after = promote(before);
-        if (after !== before) { node.dataset.ref = JSON.stringify(after); changed = true; }
-      } catch { /* 손상된 칩은 기존 편집 복구 경로로 남긴다. */ }
-    }
-    if (changed) setPromptTick(tick => tick + 1);
-    if (bindingKeyRef.current !== null) {
-      const stored = readLibraryDraft(libraryDraftStoreKey);
-      if (stored) {
-        const draft = { parts: stored.parts.map(part => part.t === "chip" ? { ...part, ref: promote(part.ref) } : part),
-          trayRefs: stored.trayRefs.map(promote) };
-        if (JSON.stringify(draft) !== JSON.stringify(stored)) writeLibraryDraft(libraryDraftStoreKey, draft);
+    if (!detail) return;
+    const turn = demandEpoch.current;
+    const initial = demandFingerprint.current;
+    const sync = async (active: () => boolean) => {
+      const current = () => active() && !document.hidden && turn === demandEpoch.current
+        && isOperationContextCurrent(detail.operation) && libraryDraftStoreKey === libraryDraftKey();
+      if (!current()) return;
+      const references = promptReferences();
+      if (!references.length) return;
+      const local = indexAssetReceipts(detail.items, detail.operation.serverOrigin);
+      const receipts = [...detail.receipts];
+      let indexed = indexAssetReceipts(receipts, detail.operation.serverOrigin);
+      // 타 PC의 대기열·캔버스에는 없는 Library 전용 참조도 현재 루트를 검증받는다.
+      const byProject = new Map<string, Map<string, Set<string>>>();
+      for (const ref of references) {
+        const cid = referenceContentId(ref);
+        if (!cid || !ref.target_project_id || isLiveProjectRef(ref) || indexed(ref).ready.some(receipt =>
+          usableReceipt(ref, receipt))) continue;
+        let ids = byProject.get(ref.target_project_id);
+        if (!ids) byProject.set(ref.target_project_id, ids = new Map());
+        let previous = ids.get(cid);
+        if (!previous) ids.set(cid, previous = new Set());
+        if (ref.server_location) previous.add(ref.server_location.location_id);
       }
-      const parts = draftParse(libraryDraftRef.current);
-      const promoted = parts.map(part => part.t === "chip" ? { ...part, ref: promote(part.ref) } : part);
-      if (JSON.stringify(parts) !== JSON.stringify(promoted)) libraryDraftRef.current = JSON.stringify(promoted);
-    }
-    const sources = [...localTrayRefs, ...(editorRef.current ? serialize(editorRef.current).refs : [])]
-      .filter(ref => !!ref.target_project_id && !isLiveProjectRef(ref) && (!ref.asset_content_id || (!ref.server_location
-        && !detail.items.some(item => item.asset_content_id === ref.asset_content_id && item.project_id === ref.target_project_id
-          && item.server_origin?.replace(/\/$/, "") === detail.operation.serverOrigin.replace(/\/$/, "")))));
-    const unique = new Map(sources.map(ref => [`${ref.target_project_id}\u0000${ref.file_path}`, ref]));
-    void (async () => {
-      for (const ref of unique.values()) {
-        if (!isOperationContextCurrent(detail.operation)) return;
-        const key = `${detail.operation.sessionEpoch}\u0000${ref.target_project_id}\u0000${ref.file_path}`;
+      for (const [project, ids] of byProject) for (const batch of chunked([...ids.keys()])) {
+        if (!current()) return;
+        const previous = Object.fromEntries(batch.filter(cid => ids.get(cid)!.size).map(cid => [cid, [...ids.get(cid)!]]));
+        try {
+          const resolved = await api.resolveManagedAssets(batch, project, previous);
+          if (!current()) return;
+          receipts.push(...resolved.items.filter(receipt => receipt.state === "ready" && !!receipt.owner_uid && !!receipt.storage_id
+            && receipt.server_origin?.replace(/\/$/, "") === detail.operation.serverOrigin.replace(/\/$/, "")));
+        } catch { /* 서버가 끊겼으면 기존 참조를 유지하고 다음 상태 확인에서 다시 묻는다. */ }
+      }
+      if (!current()) return;
+      indexed = indexAssetReceipts(receipts, detail.operation.serverOrigin);
+      const missing = references.filter(ref => !indexed(ref).ready.some(row => usableReceipt(ref, row)));
+      const sources = missing.filter(ref => !ref.asset_content_id || (!ref.server_location && !local(ref).all.length));
+      const keyOf = (ref: ChipRef) => JSON.stringify([ref.target_project_id, ref.file_path, referenceContentId(ref)]);
+      const unique = new Map(sources.map(ref => [keyOf(ref), ref]));
+      const registeredIds = new Map<string, string>();
+      for (const [id, ref] of unique) {
+        if (!current()) return;
+        if (initial !== demandFingerprint.current) break;
+        const key = detail.operation.sessionEpoch + "/" + id;
         if (registeringRefs.current.has(key)) continue;
         registeringRefs.current.add(key);
         try {
           const registered = await api.registerAssetReference(ref.file_path, { target_project_id: ref.target_project_id,
             target_workspace_id: detail.operation.workspaceId || undefined }, ref.asset_content_id);
-          if (!isOperationContextCurrent(detail.operation)) return;
-          if (!registered.asset_content_id) continue;
-          const attach = <T extends ChipRef>(candidate: T): T => candidate.file_path === ref.file_path
-            && candidate.target_project_id === ref.target_project_id && !candidate.asset_content_id
-            ? { ...candidate, asset_content_id: registered.asset_content_id } : candidate;
-          setLocalTrayRefs(previous => {
-            const next = previous.map(attach);
-            return next.some((item, index) => item !== previous[index]) ? next : previous;
-          });
-          let attached = false;
-          for (const node of editorRef.current?.querySelectorAll<HTMLElement>(".inline-ref[data-ref]") || []) {
-            const before = JSON.parse(node.dataset.ref!) as ChipRef;
-            const after = attach(before);
-            if (before !== after) { node.dataset.ref = JSON.stringify(after); attached = true; }
-          }
-          if (attached) setPromptTick(tick => tick + 1);
-        } catch { /* 로컬 파일은 그대로 쓰고 다음 보관 상태 확인에서 재시도한다. */ }
+          if (!current()) return;
+          if (!ref.asset_content_id && registered.asset_content_id
+            && (!referenceContentId(ref) || referenceContentId(ref) === registered.asset_content_id))
+            registeredIds.set(id, registered.asset_content_id);
+        } catch { /* 다음 확인에서 다시 등록한다. */ }
         finally { registeringRefs.current.delete(key); }
       }
-    })();
+      if (!current()) return;
+      const promote = <T extends ChipRef>(ref: T): T => {
+        if (isLiveProjectRef(ref)) return ref;
+        const id = registeredIds.get(keyOf(ref));
+        const next = id && !ref.asset_content_id ? { ...ref, asset_content_id: id } : ref;
+        return indexed(next).ready.reduce<T>((value, receipt) => promoteAssetReference(value, receipt), next);
+      };
+      setLocalTrayRefs(previous => {
+        if (!current()) return previous;
+        const next = previous.map(promote);
+        return next.some((ref, index) => ref !== previous[index]) ? next : previous;
+      });
+      let changed = false;
+      for (const node of editorRef.current?.querySelectorAll<HTMLElement>(".inline-ref[data-ref]") || []) {
+        try {
+          const before = JSON.parse(node.dataset.ref!) as ChipRef;
+          const after = promote(before);
+          if (after !== before) { node.dataset.ref = JSON.stringify(after); changed = true; }
+        } catch { /* 손상된 칩은 기존 편집 복구 경로로 남긴다. */ }
+      }
+      if (changed) setPromptTick(tick => tick + 1);
+      if (bindingKeyRef.current !== null) {
+        const stored = readLibraryDraft(libraryDraftStoreKey);
+        if (stored) {
+          const draft = { parts: stored.parts.map(part => part.t === "chip" ? { ...part, ref: promote(part.ref) } : part),
+            trayRefs: stored.trayRefs.map(promote) };
+          if (JSON.stringify(draft) !== JSON.stringify(stored)) {
+            writeLibraryDraft(libraryDraftStoreKey, draft);
+            setPromptTick(tick => tick + 1);
+          }
+        }
+        const parts = draftParse(libraryDraftRef.current);
+        const promoted = parts.map(part => part.t === "chip" ? { ...part, ref: promote(part.ref) } : part);
+        if (JSON.stringify(parts) !== JSON.stringify(promoted)) libraryDraftRef.current = JSON.stringify(promoted);
+      }
+      const transferring = references.some(ref => local(ref).all.some(row => ["queued", "uploading"].includes(row.state)));
+      return { pending: !!missing.length || transferring, progress: transferring || references.some(ref => promote(ref) !== ref) };
+    };
+    return joinAssetSync(detail.operation, async active => {
+      let result;
+      try {
+        result = await sync(active);
+      } finally {
+        // 새 편집·언마운트가 이미 보고한 수요는 이전 응답으로 덮지 않는다.
+        if (turn === demandEpoch.current && initial === demandFingerprint.current) {
+          if (result) reportDemand(detail.operation, initial, result.pending, result.progress);
+          else {
+            // 중단된 실행의 대기는 풀되, 표시 복귀 때 다시 확인할 트레이는 유지한다.
+            const { op, fingerprint } = readDemand();
+            demandFingerprint.current = fingerprint;
+            reportDemand(op, fingerprint, !!fingerprint && fingerprint !== initial, false);
+          }
+        }
+      }
+    });
   });
   const promptAssetProjectsKey = useMemo(() => {
     const projects = new Set<string>();
@@ -615,13 +663,18 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   const bindingPromptKey = trayBinding?.promptKey ?? null; // 연결 텍스트 변경 감지(같은 카드에서 파생 반영)
   // 지금의 묶임 — 응답을 기다린 뒤에 레퍼런스·프롬프트를 넣는 길(외부 파일 가져오기·'레퍼런스로 사용'·프롬프트 재사용)이 본다.
   //  기다리는 사이 고른 카드가 바뀌었으면 넣지 않는다: 트레이·입력칸은 이미 새 카드의 것이라, 넣으면 **새 카드에 저장**된다(Codex 검토).
-  //  레퍼런스를 **더하는** 길은 묶임이 같은지만 본다(A → B → A 로 돌아왔으면 A 에 넣는 것이 맞다). 입력칸을 **갈아 치우는** 프롬프트
-  //  재사용은 묶임이 한 번이라도 바뀌었으면(bindingTurnRef) 버린다 — 돌아온 A 에서 새로 친 글을 옛 응답이 덮지 않게.
+  //  재사용과 드롭은 돌아온 카드에 옛 응답이 섞이지 않게 중간 전환도 감지한다.
   const bindingKeyRef = useRef(bindingKey);
   const bindingTurnRef = useRef(0);
   if (bindingKeyRef.current !== bindingKey) bindingTurnRef.current += 1;
   bindingKeyRef.current = bindingKey;
   const reuseSeqRef = useRef(0); // 프롬프트 재사용 요청의 순번 — 나중에 누른 것이 이긴다(응답이 뒤바뀌어 와도)
+  // 교체만 순번을 올린다. 연속 @ 추가와 파일 가져오기는 서로를 취소하지 않는다.
+  const startPromptWork = (replace = false) => {
+    const turn = bindingTurnRef.current;
+    const seq = replace ? ++reuseSeqRef.current : reuseSeqRef.current;
+    return () => bindingTurnRef.current === turn && reuseSeqRef.current === seq;
+  };
   const roleMenu = useSeedanceRoleMenu({
     scope: JSON.stringify([bindingKey, bindingPromptKey, model]),
     model, mode: optionValues.mode,
@@ -856,6 +909,35 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [promptTick, localTrayRefs, bindingKey]);
   useEffect(() => {
+    const announce = () => {
+      const { op, fingerprint } = readDemand();
+      if (demandFingerprint.current === fingerprint) return;
+      demandFingerprint.current = fingerprint;
+      const turn = demandEpoch.current;
+      // 자식이 먼저 마운트돼도 부모의 예약기가 수요를 받게 한다.
+      queueMicrotask(() => {
+        if (turn === demandEpoch.current && fingerprint === demandFingerprint.current) reportDemand(op, fingerprint, !!fingerprint, false);
+      });
+    };
+    announce();
+    const scopeChanged = (event: Event) => {
+      if ((event as CustomEvent).detail === "scope" || event.type === APP_EVENTS.accountUpdated) announce();
+    };
+    window.addEventListener(APP_EVENTS.assetSyncWake, scopeChanged);
+    window.addEventListener(APP_EVENTS.accountUpdated, scopeChanged);
+    return () => {
+      window.removeEventListener(APP_EVENTS.assetSyncWake, scopeChanged);
+      window.removeEventListener(APP_EVENTS.accountUpdated, scopeChanged);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [promptTick, localTrayRefs, bindingKey, workspace.scope, workspace.id]);
+  useEffect(() => () => {
+    demandEpoch.current++;
+    if (demandFingerprint.current) reportDemand(captureOperationContext(workspace), "", false, false);
+    demandFingerprint.current = "";
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
     window.addEventListener("pagehide", flushLibraryDraft);
     return () => {
       window.removeEventListener("pagehide", flushLibraryDraft);
@@ -864,10 +946,10 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   }, [flushLibraryDraft]);
 
   // 카드의 '레퍼런스로 사용'(@) 버튼 → 그 생성물을 레퍼런스로 추가(확장이면 트레이, 아니면 인라인 칩).
-  // useCustomEvent 가 항상 최신 addRefFromGen(최신 expanded)을 호출 → stale 분기 버그 없음.
   useCustomEvent(APP_EVENTS.addReference, (e) => {
-    const id = (e as CustomEvent<string>).detail;
-    if (id) void addRefFromGen(id);
+    const detail = (e as CustomEvent<string | ListReferenceTarget[]>).detail;
+    if (typeof detail === "string" && detail) void addGenerationRefs([{ generation_id: detail }]);
+    else if (Array.isArray(detail) && detail.length) void addGenerationRefs(detail);
   });
 
   // 에셋 파트(분리창) 프로젝트 변경 알림 → 컨텍스트 갱신.
@@ -993,7 +1075,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
         if (!isOperationContextCurrent(operation)) return;
         // 올리는 사이 고른 카드가 바뀌었으면 지금 카드의 레퍼런스에는 넣지 않는다(아래 importExternalFilesAsRefs 와 같다) — 넣으면 A 에서
         //  붙여 넣은 그림이 B 의 레퍼런스로 저장된다(조작 규칙 48). 그림은 가져왔다(Assets 에 있다).
-        if (bindingKeyRef.current !== startedFor) setError("붙여 넣은 그림을 가져왔지만, 그사이 고른 카드가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.");
+        if (bindingKeyRef.current !== startedFor) setError(translate("붙여 넣은 그림을 가져왔지만, 그사이 고른 카드가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요."));
         else addAssetRefs(JSON.stringify([{ ...r, type: "image" }]));
         // 임포트와 동일하게 에셋창에 변경 신호 — 캡쳐도 실시간 반영되도록.
         notifySpotlightAssetsChanged([{ project: r.project, path: r.path, name: r.name, type: r.type || "image" }]);
@@ -1098,7 +1180,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
       type: a.type,
       role: isVid ? "@Video" : `@Image${countImageChips(ed) + 1}`,
       name: s.source_name || "source",
-      thumb: a.thumbnail_path || a.file_path,
+      thumb: referenceThumb(a) ?? "",
       source_gen_id: s.id, // 출처 generation → 히스토리 reference 엣지 기록용
     };
     insertChip(ed, ref);
@@ -1144,19 +1226,21 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
 
   // ── 프롬프트 재사용(명시적): 그 생성의 프롬프트+옵션을 입력바로 그대로 불러옴 ──
   //    카드 오버레이의 '프롬프트 재사용' 버튼(ch:reuse-prompt 이벤트)이 호출. 드래그와 분리.
-  const reusePromptFromGen = async (id: string) => {
+  const reusePromptFromGen = async (id: string, filePath?: string, hubDrop = false, current = startPromptWork(true)) => {
     // 재사용은 명시적 사용자 행동(카드 재사용 버튼·끌어내림) → 캔버스에서도 프롬프트 포커스 허용.
     allowFocusRef.current = true;
-    const startedTurn = bindingTurnRef.current;
-    const mine = ++reuseSeqRef.current;
     try {
-      const g = await api.getGeneration(id);
+      const original = await api.getGeneration(id);
+      if (hubDrop && !filePath && original.assets.filter(asset => ["image", "video", "audio"].includes(asset.type)).length !== 1) throw new Error(translate("고른 생성물 파일을 확인하지 못했습니다."));
+      const selected = filePath ? original.assets.find(asset => asset.file_path === filePath || asset.source_url === filePath) : undefined;
+      if (filePath && (!selected || !["image", "video", "audio"].includes(selected.type))) throw new Error(translate("고른 생성물 파일을 확인하지 못했습니다."));
+      const g = selected ? { ...original, assets: [selected] } : original;
       // 기다리는 사이 고른 카드가 바뀌었거나(다녀온 것 포함) 더 나중의 재사용이 눌렸다 — 입력칸을 갈아 치우지 않는다
-      if (bindingTurnRef.current !== startedTurn || reuseSeqRef.current !== mine) return;
+      if (!current()) return false;
       // 업스케일 카드는 생성창 모델로 옮기면 다른 유료 생성이 된다(Codex 설계 확인 P2-4) — 입력칸을 바꾸지 않고 안내만
       if (upscaleModel(g.model || "")) {
         flashMsg("업스케일 결과는 재사용하지 않습니다 — 크게 보기의 [⤢ Upscale] 로 다시 업스케일하세요.");
-        return;
+        return false;
       }
       // 재사용 원본 → 다음 생성의 자동 히스토리 부모(원본→파생).
       dragParentRef.current = id;
@@ -1262,8 +1346,10 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
       }
       setMention(null);
       histIdxRef.current = -1;
+      return true;
     } catch (err) {
-      setError(String(err));
+      if (current()) setError(String(err));
+      return false;
     }
   };
 
@@ -1274,66 +1360,84 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
   const onPanelDragOver = (e: React.DragEvent) => {
     const tps = e.dataTransfer.types;
     // 카드(x-ch-gen)=재사용 · 에셋/외부 파일=레퍼런스 추가. 둘 다 프롬프트로 끌어내려 받는다.
-    if (tps.includes(DRAG_TYPES.generation) || tps.includes(DRAG_TYPES.asset) || dataTransferHasFiles(e.dataTransfer)) {
+    if (hasHubDrop(e.dataTransfer) || tps.includes(DRAG_TYPES.generation) || tps.includes(DRAG_TYPES.asset) || dataTransferHasFiles(e.dataTransfer)) {
       e.preventDefault(); // drop 허용 + contentEditable 기본 삽입 차단
       e.dataTransfer.dropEffect = "copy";
     }
   };
-  const addRefFromGen = async (id: string) => {
-    const startedFor = bindingKeyRef.current;
-    setImportingRefs((n) => n + 1); // 받아 오는 동안은 제출하지 않는다(놓은 파일과 같다 — 규칙 52, Codex 코드 리뷰)
+  const addGenerationRefs = async (targets: ListReferenceTarget[], hubDrop = false, current = startPromptWork()) => {
+    setImportingRefs(n => n + 1);
     try {
-      const g = await api.getGeneration(id);
-      if (bindingKeyRef.current !== startedFor) return; // 기다리는 사이 고른 카드가 바뀌었다 — 그 카드의 레퍼런스에 넣지 않는다
-      const a = g.assets[0];
+      // 같은 생성물의 서로 다른 파일도 한 번만 조회한다. 모두 확인한 뒤 요청 순서대로 한꺼번에 반영한다.
+      const requests = new Map<string, Promise<Generation>>();
+      const generations = await Promise.all(targets.map(({ generation_id: id }) => {
+        if (!requests.has(id)) requests.set(id, api.getGeneration(id));
+        return requests.get(id)!;
+      }));
       const ed = editorRef.current;
-      if (!ed) return;
-      if (!a) {
-        // 생성중·실패·NSFW 등 미디어 없는 카드 → 조용히 무시하지 말고 이유를 알린다.
-        setError("이 항목엔 사용할 미디어가 없습니다 (생성중/실패).");
-        return;
-      }
-      const isVid = a.type === "video";
-      const ref: ChipRef = {
-        ...assetIdentityForProject(a, importTarget.target_project_id),
-        file_path: a.asset_content_id ? a.file_path : a.source_url || a.file_path,
-        type: a.type,
-        role: isVid ? "@Video" : `@Image${countImageChips(ed) + 1}`,
-        // 칩 이름: 소스명(등록 시) 우선, 없으면 고유 ID(앞 8자리 — 4자리는 충돌 가능)
-        name: g.source_name || `${isVid ? "vid" : "img"}-${g.id.slice(0, 8)}`,
-        thumb: a.thumbnail_path || a.file_path,
-        source_gen_id: g.id, // 출처 generation → 히스토리 reference 엣지
-      };
+      if (!current() || !ed) return false;
+      let images = countImageChips(ed);
+      const refs = generations.map((g, index): ChipRef => {
+        const path = targets[index].file_path;
+        if (hubDrop && !path && g.assets.filter(asset => ["image", "video", "audio"].includes(asset.type)).length !== 1)
+          throw new Error(translate("고른 생성물 파일을 확인하지 못했습니다."));
+        const a = path == null ? g.assets[0] : g.assets.find(asset => asset.file_path === path || asset.source_url === path);
+        if (g.deleted || !a || !["image", "video", "audio"].includes(a.type))
+          throw new Error(translate("이 항목엔 사용할 미디어가 없습니다 (생성중/실패)."));
+        const isVid = a.type === "video";
+        return {
+          ...assetIdentityForProject(a, importTarget.target_project_id),
+          file_path: a.asset_content_id ? a.file_path : a.source_url || a.file_path,
+          type: a.type,
+          role: isVid ? "@Video" : trayMode ? "@Image" : `@Image${++images}`,
+          name: g.source_name || `${isVid ? "vid" : "img"}-${g.id.slice(0, 8)}`,
+          thumb: referenceThumb(a) ?? "",
+          source_gen_id: g.id,
+        };
+      });
       if (trayMode) {
-        // 확장(+) 상태 = 위 트레이에 레퍼런스로 추가(번호순). 중복 허용 — 같은 생성물도 여러 번.
-        // role 은 트레이용(@Video/@Image)으로 먼저 조정한 뒤 uid 부여(role 조정은 호출부 책임).
-        const [trayRef] = withFreshTrayUids([{ ...ref, role: isVid ? "@Video" : "@Image" }]);
-        setTrayRefs((prev) => [...prev, trayRef]);
+        const fresh = withFreshTrayUids(refs);
+        setTrayRefs(prev => [...prev, ...fresh]);
       } else {
-        // 접힘 = 인라인 칩으로 누적. 중복 허용 — '레퍼런스로 사용'을 누를 때마다 같은 생성물도 다시 추가.
-        insertChip(ed, ref);
+        if (refs.length === 1) insertChip(ed, refs[0]);
+        else {
+          // 칩마다 포커스를 다시 잡으면 커서가 앞으로 이동할 수 있다. 같은 위치에 묶어서 한 번만 넣는다.
+          ed.focus();
+          stripQuery(ed, "@");
+          if (!getCaretRange(ed)) placeCaretAtEnd(ed);
+          const range = getCaretRange(ed);
+          if (!range) return false;
+          const fragment = document.createDocumentFragment();
+          for (const ref of refs) fragment.append(buildChipEl(ref), " ");
+          const last = fragment.lastChild!;
+          range.insertNode(fragment);
+          range.setStartAfter(last);
+          range.collapse(true);
+        }
         updatePlaceholder();
-        setPromptTick((n) => n + 1);
+        setPromptTick(n => n + 1);
         ed.focus();
       }
+      return true;
     } catch (err) {
-      setError(String(err));
+      if (current()) setError(String(err));
+      return false;
     } finally {
-      setImportingRefs((n) => n - 1);
+      setImportingRefs(n => n - 1);
     }
   };
 
-  const importExternalFilesAsRefs = async (files: File[]) => {
+  const importExternalFilesAsRefs = async (files: File[], current = startPromptWork()) => {
     const operation = captureOperationContext(workspace);
     const target = { ...importTarget };
     const accepted = files.filter((f) => referenceDropTypeFromFile(f));
     const ignored = files.length - accepted.length;
     if (!accepted.length) {
-      setError("이미지/영상/오디오 파일만 레퍼런스로 추가할 수 있습니다.");
+      setError(translate("이미지/영상/오디오 파일만 레퍼런스로 추가할 수 있습니다."));
       return;
     }
     setError(null);
-    const startedFor = bindingKeyRef.current;
+    const startedSeq = reuseSeqRef.current;
     setImportingRefs((n) => n + 1);
     try {
       // 로컬 파일은 이 PC 설치 폴더(imports)에 저장한다(Jay 2026-09-29 옛 방식).
@@ -1341,11 +1445,12 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
       if (!isOperationContextCurrent(operation)) return;
       const items: SpotlightAssetDragItem[] = res.saved || [];
       const skipped = res.skipped || [];
-      if (items.length && bindingKeyRef.current !== startedFor) {
+      if (!current()) {
+        if (!items.length) return;
         // 올리는 사이 고른 카드가 바뀌었다 — 파일은 가져왔지만(Assets 에 있다) 지금 카드의 레퍼런스에는 넣지 않는다.
         //  넣으면 A 에 놓은 파일이 B 의 레퍼런스로 저장된다(큰 영상은 올리는 데 몇 초 걸린다).
         notifySpotlightAssetsChanged(items);
-        setError(`${items.length}개 파일을 가져왔지만, 그사이 고른 카드가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.`);
+        if (startedSeq === reuseSeqRef.current) setError(translate("{count}개 파일을 가져왔지만, 그사이 고른 카드가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.").replace("{count}", String(items.length)));
         return;
       }
       const skippedCount = ignored + skipped.length;
@@ -1354,30 +1459,78 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
         const reused = (res.saved || []).filter((item) => item.reused).length;
         const imported = items.length - reused;
         const label = reused && imported
-          ? `${imported}개 가져오고 ${reused}개 재사용했습니다`
+          ? translate("{imported}개 가져오고 {reused}개 재사용했습니다").replace("{reused}", String(reused)).replace("{imported}", String(imported))
           : reused
-            ? `${reused}개 기존 파일을 재사용했습니다`
-            : `${items.length}개 외부 파일을 레퍼런스로 추가했습니다`;
+            ? translate("{reused}개 기존 파일을 재사용했습니다").replace("{reused}", String(reused))
+            : translate("{count}개 외부 파일을 레퍼런스로 추가했습니다").replace("{count}", String(items.length));
         // 섞어 놓은 것 중 빠진 것도 알린다 — 전엔 하나라도 들어가면 빠진 파일은 말없이 사라졌다(48회차).
-        flashMsg(skippedCount ? `${label} · ${skippedCount}개는 넣지 못했습니다(이미지·영상·오디오가 아니거나 빈 파일)` : label);
+        flashMsg(skippedCount ? translate("{label} · {count}개는 넣지 못했습니다(이미지·영상·오디오가 아니거나 빈 파일)").replace("{count}", String(skippedCount)).replace("{label}", () => label) : label);
         notifySpotlightAssetsChanged(items);
       }
       if (!items.length && skippedCount > 0) {
-        setError("이미지/영상/오디오 파일만 레퍼런스로 추가할 수 있습니다.");
+        setError(translate("이미지/영상/오디오 파일만 레퍼런스로 추가할 수 있습니다."));
       }
     } catch (err) {
-      setError("외부 파일 가져오기 실패: " + String(err));
+      if (current() && isOperationContextCurrent(operation)) setError(translate("외부 파일 가져오기 실패: ") + String(err));
     } finally {
       setImportingRefs((n) => n - 1);
     }
   };
 
   const onPanelDrop = (e: React.DragEvent) => {
+    if (hasHubDrop(e.dataTransfer)) {
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        const identity = readDropIdentity();
+        const { items, localFiles, skipped, fromHub, hub_id } = readHubDrop(e.dataTransfer, identity, [DRAG_TYPES.generation, DRAG_TYPES.asset]);
+        // Only the prompt distinguishes canvas bodies; other Hub receivers keep legacy routing.
+        const canvasCards = (!fromHub || e.dataTransfer.types.includes(DRAG_TYPES.canvasDrag))
+          && e.dataTransfer.types.includes(DRAG_TYPES.hubOrigin) && e.dataTransfer.getData(DRAG_TYPES.hubOrigin) === hub_id;
+        if (!fromHub || canvasCards) {
+          // 같은 Hub의 캔버스 표지(또는 예전 형식 없는 몸통 끌기)는 카드마다 레퍼런스로(신원은 readHubDrop이 이미 확인) —
+          //  사본을 올리지 않고 생성물 파일을 가리킨다(Jay 12-15 "캔버스에서 잡고 프롬프트에 넣으면 들어가졌는데").
+          const generations = items.filter(item => item.kind === "generation");
+          const replace = !canvasCards && !isVideoVoiceModel(model) && generations.length > 0;
+          const currentDrop = startPromptWork(replace);
+          const notices = [skipped ? translate("{count}개는 이미지·영상·오디오가 아니라 넣지 않았어요.").replace("{count}", String(skipped)) : "",
+            generations.length > 1 && !canvasCards ? translate("프롬프트는 첫 생성물 한 개만 불러왔어요. 나머지 {count}개는 넣지 않았어요.").replace("{count}", String(generations.length - 1)) : ""].filter(Boolean);
+          void (async () => {
+            // Reuse replaces the tray, so complete it before adding this drop's references.
+            const ordered = canvasCards ? items : [...generations.slice(0, 1), ...items.filter(item => item.kind !== "generation")];
+            for (const item of ordered) {
+              if (!currentDrop()) return;
+              if (item.kind === "generation") {
+                const applied = replace
+                  ? await reusePromptFromGen(item.generation_id, item.file_path, true, currentDrop)
+                  : await addGenerationRefs([item], true, currentDrop);
+                if (!applied) return;
+              } else if (item.kind === "asset") addAssetRefs(JSON.stringify([item]));
+              else {
+                const ed = editorRef.current;
+                if (!ed) continue;
+                const ref = { file_path: item.url, type: item.type, name: item.name, thumb: item.type === "image" ? item.url : "",
+                  role: item.type === "video" ? "@Video" : `@Image${countImageChips(ed) + 1}` };
+                if (trayMode) setTrayRefs(previous => [...previous, ...withFreshTrayUids([{ ...ref, role: item.type === "video" ? "@Video" : "@Image" }])]);
+                else { insertChip(ed, ref); updatePlaceholder(); setPromptTick(n => n + 1); }
+              }
+            }
+            // Local files keep their own import; Hub-origin files never enter that path.
+            if (localFiles.length && currentDrop()) await importExternalFilesAsRefs(localFiles, currentDrop);
+          })().catch(error => { if (currentDrop()) setError(String(error)); }).finally(() => {
+            if (currentDrop() && notices.length) {
+              setError(previous => [...new Set([previous, ...notices].filter(Boolean))].join(" "));
+            }
+          });
+          return;
+        }
+      } catch (error) { setError(error instanceof Error ? error.message : "Hub 항목을 넣지 못했습니다."); return; }
+    }
     const gen = e.dataTransfer.getData(DRAG_TYPES.generation);
     if (gen) {
       e.preventDefault();
       // 카드 끌어내림 = 프롬프트 재사용(불러오기). 보이스 체인지·번역에서는 그 카드의 영상을 입력으로 넣는다.
-      void (isVideoVoiceModel(model) ? addRefFromGen(gen) : reusePromptFromGen(gen));
+      void (isVideoVoiceModel(model) ? addGenerationRefs([{ generation_id: gen }]) : reusePromptFromGen(gen));
       return;
     }
     if (e.dataTransfer.types.includes(DRAG_TYPES.asset)) {
@@ -1733,6 +1886,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
         <div
           className={"sl-panel" + (trayMode ? " expanded" : "") + (isVideoVoiceModel(model) ? " sl-video-voice" : "") + (svgRefBlocked ? " has-band" : "")}
           onDragOver={onPanelDragOver}
+          onDragEnter={onPanelDragOver}
           onDrop={onPanelDrop}
         >
           {/* @/# 피커 드롭다운 */}

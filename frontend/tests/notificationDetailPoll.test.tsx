@@ -24,9 +24,9 @@ vi.mock("../src/api", () => ({
     generationStats: (...args: unknown[]) => generationStats(...args),
   },
 }));
-vi.mock("../src/lib/releaseUpdate", () => ({ getReleaseUpdateStatus: vi.fn(() => Promise.reject(new Error("없음"))) }));
+vi.mock("../src/lib/releaseUpdate", () => ({ getReleaseBellStatus: vi.fn(() => Promise.reject(new Error("없음"))) }));
 vi.mock("../src/lib/sharedApi", () => ({ sharedApi: { sharedServerRelocation: vi.fn(() => Promise.reject(new Error("없음"))) } }));
-vi.mock("../src/lib/updateNoticeApi", () => ({ updateNoticeApi: { list: vi.fn(() => Promise.reject(new Error("없음"))) } }));
+vi.mock("../src/lib/updateNotices", () => ({ updateNoticeApi: { list: vi.fn(() => Promise.reject(new Error("없음"))) } }));
 
 const { NotificationCenter } = await import("../src/components/NotificationCenter");
 const { markLibraryStatsApplied } = await import("../src/lib/statsFreshness");
@@ -145,4 +145,40 @@ describe("열린 알림 패널의 상세 폴", () => {
     act(() => vi.advanceTimersByTime(180_000));
     expect(notificationComments).not.toHaveBeenCalled();
   });
+});
+
+it("버전은 300초, 공지는 60초마다 확인하고 숨김 복귀 때 한 번 갱신한다", async () => {
+  const { getReleaseBellStatus } = await import("../src/lib/releaseUpdate");
+  const { updateNoticeApi } = await import("../src/lib/updateNotices");
+  vi.clearAllMocks();
+  render({});
+  act(() => vi.advanceTimersByTime(60_000));
+  expect(getReleaseBellStatus).toHaveBeenCalledTimes(1);
+  expect(updateNoticeApi.list).toHaveBeenCalledTimes(2);
+  act(() => vi.advanceTimersByTime(240_000));
+  expect(getReleaseBellStatus).toHaveBeenCalledTimes(2);
+  function visibility(value: string) {
+    Object.defineProperty(document, "visibilityState", { value, configurable: true });
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  }
+  visibility("hidden");
+  act(() => vi.advanceTimersByTime(300_000));
+  expect(updateNoticeApi.list).toHaveBeenCalledTimes(6);
+  visibility("visible");
+  expect(getReleaseBellStatus).toHaveBeenCalledTimes(3);
+  expect(updateNoticeApi.list).toHaveBeenCalledTimes(7);
+});
+
+it("늦게 도착한 이전 버전은 로컬 읽음 기록을 쓰지 않는다", async () => {
+  const { getReleaseBellStatus } = await import("../src/lib/releaseUpdate");
+  const { STORAGE_KEYS } = await import("../src/lib/storageKeys");
+  let finish!: (status: { current_version: string; updated_at: string }) => void;
+  vi.mocked(getReleaseBellStatus)
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ current_version: "new", updated_at: "now" });
+  render({});
+  await act(async () => { await vi.advanceTimersByTimeAsync(300000); });
+  await act(async () => { finish({ current_version: "old", updated_at: "before" }); });
+  expect(localStorage.getItem(STORAGE_KEYS.notificationCurrentVersion)).toBe("new");
+  localStorage.removeItem(STORAGE_KEYS.notificationCurrentVersion);
 });

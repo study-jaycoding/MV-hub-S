@@ -128,12 +128,16 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     """커넥션을 만들고 로컬-우선 워크로드에 맞는 PRAGMA 를 적용한다."""
     if Path(str(db_path) + "-journal").is_file():
         _recover_hot_database(db_path, "content")
-    conn = sqlite3.connect(
-        db_path,
-        # 파이썬이 BEGIN 을 자동 삽입하지 않게 해 명시적 트랜잭션 제어를 가능케 한다.
-        isolation_level=None,
-        check_same_thread=False,
-    )
+    if _native_setting_trace.get() is not None and os.environ.get("MVHUB_DRAG_TRACE") == "1":
+        with _setting_sample("setting_connect_open"):
+            conn = sqlite3.connect(db_path, isolation_level=None, check_same_thread=False)
+    else:
+        conn = sqlite3.connect(
+            db_path,
+            # 파이썬이 BEGIN 을 자동 삽입하지 않게 해 명시적 트랜잭션 제어를 가능케 한다.
+            isolation_level=None,
+            check_same_thread=False,
+        )
     conn.row_factory = sqlite3.Row
     from .services import trash_transfer
     trash_transfer.register_connection(conn, protocol=1)
@@ -141,7 +145,11 @@ def _connect(db_path: Path) -> sqlite3.Connection:
         # Also guard direct repo/tool connections, before any write PRAGMA.
         # Full boundary validation happens at initialization/restore; the cheap
         # metadata check here avoids rewalking all indexes on every connection.
-        schema_compat.inspect_schema(conn, "content", validate_structure=False)
+        if _native_setting_trace.get() is not None and os.environ.get("MVHUB_DRAG_TRACE") == "1":
+            with _setting_sample("setting_connect_schema"):
+                schema_compat.inspect_schema(conn, "content", validate_structure=False)
+        else:
+            schema_compat.inspect_schema(conn, "content", validate_structure=False)
     except BaseException:
         conn.close()
         raise
@@ -150,7 +158,11 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     # WAL 과 함께 쓰는 권장 동기화 레벨 — 내구성과 속도의 균형
     conn.execute("PRAGMA synchronous = NORMAL;")
     try:
-        trash_transfer.configure_connection(conn)
+        if _native_setting_trace.get() is not None and os.environ.get("MVHUB_DRAG_TRACE") == "1":
+            with _setting_sample("setting_connect_transfer"):
+                trash_transfer.configure_connection(conn)
+        else:
+            trash_transfer.configure_connection(conn)
     except BaseException:
         conn.close()
         raise
@@ -219,6 +231,8 @@ _active_connection_contexts = 0
 _share_operation: ContextVar[tuple[tuple[str, Optional[str]], int] | None] = ContextVar(
     "share_operation", default=None
 )
+# The caller supplies the optional tracer; this layer never imports windows_drag.
+_native_setting_trace: ContextVar[object | None] = ContextVar("native_setting_trace", default=None)
 # 복원은 오래 열린 요청을 강제로 닫지 않는다. 이 시간 안에 끝나지 않으면 교체를 취소해 원본을
 # 지키고, 게이트를 풀어 해당 요청이 계속 처리되게 한다.
 _MAINTENANCE_DRAIN_SECONDS = 5.0
@@ -240,10 +254,69 @@ def _check_share_epoch_locked() -> None:
         raise DatabaseEpochChanged(DatabaseEpochChanged.code)
 
 
+@contextmanager
+def _native_setting_span(stage):
+    tracer = _native_setting_trace.get()[0]
+    span = None
+    try:
+        span = tracer.trace_span(stage)
+        span.__enter__()
+    except Exception:
+        span = None  # A diagnostic sink must not prevent DB admission or cleanup.
+    try:
+        yield
+    finally:
+        if span is not None:
+            try:
+                span.__exit__(*sys.exc_info())
+            except Exception:
+                pass  # Preserve the DB body's result/exception if output fails.
+
+
+@contextmanager
+def _setting_pool_lock(stage):
+    tracer, samples = _native_setting_trace.get()
+    parent = tracer._trace_parent.get()
+    started = time.perf_counter_ns()
+    acquired = None
+    try:
+        with _pool_condition:
+            acquired = time.perf_counter_ns()
+            yield
+    finally:
+        if acquired is not None:
+            # Buffered until get_setting has left every shared lock. No logging,
+            # formatting or settings reads happen in the protected section.
+            samples.append((stage, acquired, (acquired - started) / 1_000_000, parent))
+
+
+@contextmanager
+def _setting_sample(stage):
+    tracer, samples = _native_setting_trace.get()
+    parent = tracer._trace_parent.get()
+    started = time.perf_counter_ns()
+    try:
+        yield
+    finally:
+        ended = time.perf_counter_ns()
+        samples.append((stage, ended, (ended - started) / 1_000_000, parent))
+
+
+def _flush_native_setting_trace():
+    tracer, samples = _native_setting_trace.get()
+    pending, samples[:] = sorted(samples, key=lambda sample: sample[1]), []
+    for stage, at, elapsed, parent in pending:
+        try:
+            tracer.trace(stage, elapsed_ms=elapsed, parent_id=parent, at_ns=at)
+        except Exception:
+            pass
+
+
 def require_share_operation_epoch(*, wait: bool = False) -> None:
     if _share_operation.get() is None:
         return
-    with _pool_condition:
+    with (_setting_pool_lock("setting_epoch_pool_wait") if _native_setting_trace.get() is not None
+          and os.environ.get("MVHUB_DRAG_TRACE") == "1" else _pool_condition):
         if wait:
             while _maintenance_active and not getattr(_tls, "maintenance_owner", False):
                 _pool_condition.wait()
@@ -311,7 +384,8 @@ def _thread_pooled_holder() -> _PooledConnectionHolder:
         holder = _PooledConnectionHolder()
         _tls.holder = holder
         # 등록과 레지스트리 순회/플러시는 같은 락으로 직렬화한다.
-        with _pool_condition:
+        with (_setting_pool_lock("setting_holder_pool_wait") if _native_setting_trace.get() is not None
+              and os.environ.get("MVHUB_DRAG_TRACE") == "1" else _pool_condition):
             _pooled_holders.add(holder)
     return holder
 
@@ -321,7 +395,8 @@ def _pooled_conn(db_path: Path) -> sqlite3.Connection:
     # 에폭 읽기·holder 교체·전역 flush 는 한 락 규율로 묶는다. 유지보수 게이트가 올라간
     # 뒤에는 새 get_connection() 이 여기까지 오지 않으므로, close 뒤 옛 파일을 다시 여는
     # 경합도 없다.
-    with _pool_condition:
+    with (_setting_pool_lock("setting_connection_pool_wait") if _native_setting_trace.get() is not None
+          and os.environ.get("MVHUB_DRAG_TRACE") == "1" else _pool_condition):
         key = (str(db_path), _pool_epoch)
         if holder.conn is not None and holder.path == key:
             return holder.conn
@@ -330,7 +405,11 @@ def _pooled_conn(db_path: Path) -> sqlite3.Connection:
                 holder.conn.close()
             except sqlite3.Error:
                 pass
-        conn = _connect(db_path)
+        if _native_setting_trace.get() is not None and os.environ.get("MVHUB_DRAG_TRACE") == "1":
+            with _setting_sample("setting_new_connection"):
+                conn = _connect(db_path)
+        else:
+            conn = _connect(db_path)
         holder.conn = conn
         holder.path = key
         return conn
@@ -379,7 +458,8 @@ def _discard_pooled_conn() -> None:
     holder = getattr(_tls, "holder", None)
     if holder is None:
         return
-    with _pool_condition:
+    with (_setting_pool_lock("setting_discard_pool_wait") if _native_setting_trace.get() is not None
+          and os.environ.get("MVHUB_DRAG_TRACE") == "1" else _pool_condition):
         conn = holder.conn
         holder.conn = None
         holder.path = None
@@ -393,7 +473,8 @@ def _discard_pooled_conn() -> None:
 def _enter_connection_context() -> None:
     """유지보수 중에는 새 DB 요청을 멈추고, 아니면 활성 요청 수를 기록한다."""
     global _active_connection_contexts
-    with _pool_condition:
+    with (_setting_pool_lock("setting_admission_pool_wait") if _native_setting_trace.get() is not None
+          and os.environ.get("MVHUB_DRAG_TRACE") == "1" else _pool_condition):
         while _maintenance_active:
             _pool_condition.wait()
         _check_share_epoch_locked()
@@ -402,7 +483,8 @@ def _enter_connection_context() -> None:
 
 def _leave_connection_context() -> None:
     global _active_connection_contexts
-    with _pool_condition:
+    with (_setting_pool_lock("setting_leave_pool_wait") if _native_setting_trace.get() is not None
+          and os.environ.get("MVHUB_DRAG_TRACE") == "1" else _pool_condition):
         _active_connection_contexts -= 1
         if _active_connection_contexts == 0:
             _pool_condition.notify_all()
@@ -476,23 +558,41 @@ def _get_connection_sqlite(db_path: Path | None = None) -> Iterator[sqlite3.Conn
     요청 경로(db_path=None)면 스레드별 풀 커넥션을 재사용(닫지 않음, 예외 시 폐기). 명시 경로나
     풀 비활성(CONTENT_HUB_DB_POOL=0)이면 1회용으로 열고 항상 닫는다. 정상 종료=commit, 예외=rollback.
     """
-    require_share_operation_epoch(wait=True)
-    _recover_hot_database(db_path or get_db_path(), "content")
-    _enter_connection_context()
+    if _native_setting_trace.get() is not None and os.environ.get("MVHUB_DRAG_TRACE") == "1":
+        with _native_setting_span("setting_epoch_check"):
+            require_share_operation_epoch(wait=True)
+        with _native_setting_span("setting_recovery"):
+            _recover_hot_database(db_path or get_db_path(), "content")
+        with _native_setting_span("setting_admission"):
+            _enter_connection_context()
+    else:
+        require_share_operation_epoch(wait=True)
+        _recover_hot_database(db_path or get_db_path(), "content")
+        _enter_connection_context()
     pooled = db_path is None and _POOL_ENABLED
     conn: sqlite3.Connection | None = None
     owns = True
     try:
-        conn = _pooled_conn(get_db_path()) if pooled else _connect(db_path or get_db_path())
+        if _native_setting_trace.get() is not None and os.environ.get("MVHUB_DRAG_TRACE") == "1":
+            with _native_setting_span("setting_connection"):
+                conn = _pooled_conn(get_db_path()) if pooled else _connect(db_path or get_db_path())
+        else:
+            conn = _pooled_conn(get_db_path()) if pooled else _connect(db_path or get_db_path())
         # 바깥 문맥이 같은 풀 연결로 이미 연 트랜잭션은 바깥이 끝낸다 — 안쪽(설정 읽기 등)이 나가며
         # COMMIT 하면 바깥 BEGIN IMMEDIATE 뒤의 확인·쓰기가 잠금 없이 문장마다 커밋된다(2026-11-07 2-12).
         owns = not (pooled and conn.in_transaction)
         if pooled:
             # A long-lived connection must not keep writing after another
             # supported process raises the writer floor in the same file.
-            schema_compat.inspect_schema(conn, "content", validate_structure=False)
-            from .services import trash_transfer
-            trash_transfer.configure_connection(conn)
+            if _native_setting_trace.get() is not None and os.environ.get("MVHUB_DRAG_TRACE") == "1":
+                with _native_setting_span("setting_security"):
+                    schema_compat.inspect_schema(conn, "content", validate_structure=False)
+                    from .services import trash_transfer
+                    trash_transfer.configure_connection(conn)
+            else:
+                schema_compat.inspect_schema(conn, "content", validate_structure=False)
+                from .services import trash_transfer
+                trash_transfer.configure_connection(conn)
         yield conn
         if owns and conn.in_transaction:
             conn.execute("COMMIT;")

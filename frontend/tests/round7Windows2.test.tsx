@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // 조작 점검 7회차(2026-10-11) — R19 비교 창의 push 단추(누르고 있는 동안만 2번을 보인다)를 키보드로 누를 수 없었다.
 //  포인터 처리만 있었고, 창이 window 의 잡는 단계에서 단추에서 난 키까지 멈춰 단추에 닿지도 않았다.
-//  두 창(버전 비교 · 미디어 비교)이 같은 단추를 따로 갖고 있어 같은 시험을 둘 다에 돌린다.
+//  두 창(버전 비교 · 미디어 비교)에 같은 시험을 돌린다 — 지금은 버전 비교도 미디어 비교 틀을 쓴다(Jay 12-11 B안).
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -40,33 +40,37 @@ const windows: [string, (onClose: () => void) => ReactElement][] = [
 
 describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
   const onClose = vi.fn();
-  /** 창을 띄우고 '이미지 비교'를 켠다 → push 단추와 그 옆 A/B 단추. */
+  /** 창을 띄우고 겹쳐 비교를 켠다 → push 단추와 그 옆 A/B 단추. */
   function open() {
     onClose.mockClear();
     act(() => root.render(render(onClose)));
-    const toggle = [...host.querySelectorAll("label")].find((label) => label.textContent?.includes("이미지 비교"))!.querySelector("input")!;
-    act(() => toggle.click());
-    const [push, ab] = [...host.querySelectorAll<HTMLButtonElement>(".cmp-abbtns button")];
+    act(() => overlayToggle().click());
+    const { push, ab } = buttons();
     act(() => push.focus()); // Tab 으로 단추에 왔다
     return { push, ab };
   }
+  /** 머리 줄 아이콘 단추(Jay 12-11 시안 v6 — 버전 비교도 같은 틀, B안) — 이름표로 찾는다. */
+  const buttons = () => ({
+    push: host.querySelector<HTMLButtonElement>('[aria-label="비교 push"]')!,
+    ab: host.querySelector<HTMLButtonElement>('[aria-label="비교 A/B"]')!,
+  });
   const key = (type: "keydown" | "keyup", k: string, target: EventTarget) => {
     const event = new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true });
     act(() => { target.dispatchEvent(event); });
     return event;
   };
-  const shown = () => host.querySelector(".cmp-ablabel")?.textContent;
+  const shown = () => host.querySelector(".cmp-ablabel, .mcmp-ovchip")?.textContent;
 
   it.each([[" ", "Space"], ["Enter", "Enter"]])("%s(%s)를 누르고 있는 동안만 2번을 보인다 — 떼면 돌아온다", (k) => {
     const { push } = open();
-    expect(shown()).toBe("A 1번");
+    expect(shown()).toBe("A 1번 · 2번 B");
     key("keydown", k, push);
     expect(shown()).toBe("B 2번");
-    expect(push.className).toBe("on");
+    expect(push.classList.contains("on")).toBe(true);
     key("keydown", k, push); // 누르고 있으면 반복 입력이 온다 — 그대로다
     expect(shown()).toBe("B 2번");
     key("keyup", k, push);
-    expect(shown()).toBe("A 1번");
+    expect(shown()).toBe("A 1번 · 2번 B");
   });
 
   it("누른 채 초점이 단추를 떠나면 끝난다 — 뗌을 놓쳐 2번에 붙지 않는다", () => {
@@ -74,7 +78,7 @@ describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
     key("keydown", " ", push);
     expect(shown()).toBe("B 2번");
     act(() => ab.focus());
-    expect(shown()).toBe("A 1번");
+    expect(shown()).toBe("A 1번 · 2번 B");
   });
 
   it("push 의 누름 키는 뒤 화면으로 새지 않고, 그 밖의 키는 전처럼 창이 막는다", () => {
@@ -98,7 +102,7 @@ describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
     const { push } = open();
     key("keydown", "a", push);
     key("keydown", "ArrowRight", push);
-    expect(shown()).toBe("A 1번");
+    expect(shown()).toBe("A 1번 · 2번 B");
     key("keydown", "Escape", push);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -108,15 +112,19 @@ describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
     onClose.mockClear();
     // 비교 창보다 나중에 뜬 겹(확인 창 등 — 버블 단계에서 듣는다). 창의 가로채기는 Esc 를 막지 않아 단추까지 온다.
     act(() => root.render(<>{render(onClose)}<Upper onClose={onUpperClose} /></>));
-    const toggle = [...host.querySelectorAll("label")].find((label) => label.textContent?.includes("이미지 비교"))!.querySelector("input")!;
-    act(() => toggle.click());
-    const push = host.querySelector<HTMLButtonElement>(".cmp-abbtns button")!;
+    act(() => overlayToggle().click());
+    const { push } = buttons();
     key("keydown", "Escape", push);
     expect(onUpperClose).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
-    expect(shown()).toBe("A 1번");
+    expect(shown()).toBe("A 1번 · 2번 B");
   });
 });
+
+/** 겹쳐 보기 켜기 — 두 창 모두 머리 줄 '겹쳐 비교' 단추(Jay 12-11 시안 v2 · 버전 비교 B안). */
+function overlayToggle(): HTMLElement {
+  return [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("겹쳐 비교"))!;
+}
 
 function Upper({ onClose }: { onClose: () => void }) {
   useEscapeClose(onClose);

@@ -10,20 +10,24 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from app.services import resolve_selection_monitor
+from app.services import app_windows, resolve_selection_monitor, resolve_status_runner
 from app.services.resolve_selection_monitor import ResolveSelectionMonitor
 from app.services.resolve_selection_worker import RESULT_PREFIX
 
 
 _NO_JOB = mock.patch.object(resolve_selection_monitor, "_new_job", return_value=None)
+_visible_windows = app_windows.visible_windows_by_exe
+_NO_WINDOWS = mock.patch.object(app_windows, "visible_windows_by_exe", return_value=[])
 
 
 def setUpModule():
     # 대역 프로세스에는 OS 프로세스가 없다 — 기본은 Job 없는 길로 본다. Job 길은 아래 JobReapTests(대역 Job)와 test_win_job(실제 프로세스)이 본다.
     _NO_JOB.start()
+    _NO_WINDOWS.start()
 
 
 def tearDownModule():
+    _NO_WINDOWS.stop()
     _NO_JOB.stop()
 
 
@@ -526,6 +530,7 @@ class ResolveSelectionMonitorTests(unittest.IsolatedAsyncioTestCase):
                         self.monitor._stopping = True
 
                 with (
+                    mock.patch.object(app_windows, "visible_windows_by_exe", return_value=[(1, 2)]),
                     mock.patch.object(self.monitor, "_launch_process", side_effect=launch),
                     mock.patch.object(resolve_selection_monitor.manager, "stats", new=mock.AsyncMock(return_value={"connections": 1})),
                     mock.patch.object(resolve_selection_monitor.asyncio, "sleep", side_effect=sleep),
@@ -1349,3 +1354,131 @@ class ParentStdinCloseTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(resolve_selection_monitor.os.name == "nt", "Win32")
+class WindowHintTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.monitor = ResolveSelectionMonitor()
+        self.clock = 0.0
+        self.visible = False
+        self.failed = False
+        self.probes = []
+        self.api = mock.Mock()
+        self.api.WNDENUMPROC.side_effect = lambda callback: callback
+        self.api.user32.EnumWindows.side_effect = lambda callback, _: not self.failed and callback(7, 0)
+        self.api.user32.IsWindowVisible.side_effect = lambda _: self.visible
+        self.api.user32.IsIconic.return_value = True
+        self.api.owner.return_value = 42
+        self.api.image_name.return_value = "RESOLVE.EXE"
+        for patch in (
+            mock.patch.object(app_windows, "visible_windows_by_exe", side_effect=lambda exe: _visible_windows(exe, self.api)),
+            mock.patch.object(resolve_selection_monitor.manager, "stats", return_value={"connections": 1}),
+            mock.patch.object(resolve_selection_monitor, "time", monotonic=lambda: self.clock),
+            mock.patch.object(resolve_status_runner, "resolve_process_running",
+                              side_effect=lambda: self.probes.append(self.clock) or False),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    async def test_hidden_window_full_probe_only_at_start_and_every_two_minutes(self):
+        async def sleep(delay):
+            self.assertEqual(delay, 5)
+            self.clock += delay
+            if self.clock > 240:
+                self.monitor._stopping = True
+
+        with mock.patch.object(asyncio, "sleep", side_effect=sleep):
+            await self.monitor._run()
+        self.assertEqual(self.probes, [0, 120, 240])
+        self.assertEqual(self.api.user32.EnumWindows.call_count, 49)
+
+    async def test_hidden_running_resolve_restarts_dead_workers_with_normal_backoff(self):
+        waits = []
+
+        async def spawn(*args, **kwargs):
+            process = FakeProcess()
+            process.stdout.feed_eof()
+            return process
+
+        async def sleep(delay):
+            waits.append(delay)
+            self.clock += delay
+            if len(waits) == 3:
+                self.monitor._stopping = True
+
+        with (
+            mock.patch.object(resolve_selection_monitor, "resolve_compatible_interpreter", return_value=("fake-python", "")),
+            mock.patch.object(asyncio, "create_subprocess_exec", side_effect=spawn) as launches,
+            mock.patch.object(asyncio, "sleep", side_effect=sleep),
+        ):
+            await self.monitor._run()
+        self.assertEqual(waits, [2, 5, 30])
+        self.assertEqual(launches.call_count, 3)
+
+    async def test_hidden_connection_failure_then_closed_returns_to_window_checks(self):
+        waits = []
+
+        async def sleep(delay):
+            waits.append(delay)
+            self.clock += delay
+            if self.clock > 122:
+                self.monitor._stopping = True
+
+        resolve_status_runner.resolve_process_running.side_effect = lambda: self.probes.append(self.clock) or len(self.probes) == 1
+        with (
+            mock.patch.object(resolve_status_runner, "_select_interpreter", return_value=(None, None, "incompatible")),
+            mock.patch.object(asyncio, "sleep", side_effect=sleep),
+        ):
+            await self.monitor._run()
+        self.assertEqual(waits, [2] + [5] * 25)
+        self.assertEqual(self.probes, [0, 2, 122])
+        self.assertEqual(self.api.user32.EnumWindows.call_count, len(waits))
+
+    async def test_late_minimized_window_and_enum_failure_use_normal_backoff(self):
+        waits = []
+
+        async def sleep(delay):
+            waits.append(delay)
+            self.clock += delay
+            self.visible = self.clock >= 10
+            self.failed = self.clock >= 12
+            if len(waits) == 5:
+                self.monitor._stopping = True
+
+        with mock.patch.object(asyncio, "sleep", side_effect=sleep):
+            await self.monitor._run()
+        self.assertEqual(waits, [5, 5, 2, 5, 30])
+        self.assertEqual(self.probes, [0, 10, 12, 17])
+
+    async def test_suspend_during_window_enumeration_prevents_start(self):
+        started = threading.Event()
+        release = threading.Event()
+        def enum(callback, _):
+            started.set()
+            release.wait(2)
+            return callback(7, 0)
+        self.visible = True
+        self.api.user32.EnumWindows.side_effect = enum
+        async def sleep(delay):
+            self.monitor._stopping = True
+        with mock.patch.object(asyncio, "sleep", side_effect=sleep):
+            task = asyncio.create_task(self.monitor._run())
+            self.assertTrue(await asyncio.to_thread(started.wait, 1))
+            async with self.monitor.suspended():
+                release.set()
+                await asyncio.wait_for(task, 2)
+        self.assertEqual(self.probes, [])
+
+    async def test_running_worker_does_not_depend_on_window_visibility(self):
+        process = FakeProcess()
+        self.monitor._process = process
+        self.monitor._reader_closed = False
+
+        async def wait():
+            self.monitor._stopping = True
+        with mock.patch.object(self.monitor._selection_ready, "wait", side_effect=wait):
+            await self.monitor._run()
+        self.api.user32.EnumWindows.assert_not_called()
+        self.assertIs(self.monitor._process, process)
+        self.assertIsNone(process.returncode)

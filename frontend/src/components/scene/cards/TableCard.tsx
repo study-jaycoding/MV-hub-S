@@ -1,19 +1,53 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
-import type { SceneCard } from "../../../lib/scenes";
-import { cleanTableText, normalizeTableCard, selectTableCell, tableSelectionCells, tableCellStyle, tableMeasureSig, tableTextStyle, type TableAction, type TableSelection } from "../../../lib/sceneTable";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { SceneTableRead, TableCellText } from "../../../shared/ui/SceneTableRead";
+import { tableSnapshotSource, type SceneCard } from "../../../lib/scenes";
+import { cleanTableText, normalizeTableCard, selectTableCell, tableSelectionCells, tableCellStyle, tableMeasureSig, tableTextStyle, TABLE_CELL, type TableAction, type TableSelection } from "../../../lib/sceneTable";
 import { useSceneCardMeasure } from "../../../lib/useSceneCardMeasure";
 import type { TableDrag } from "../../../lib/useSceneTableResize";
 import { LockIcon } from "../../common/ViewIcons";
+import { useT } from "../../../lib/i18n";
+import type { SceneObjectToolbarProps } from "../SceneObjectToolbar";
+
+export interface TableGhost { x: number; y: number; rows: number; cols: number; placed: boolean }
+// 표 도구 미리보기(Jay 12-10 시안 v5, MV board 와 같음) — 끄는 중 실선, 놓으면 점선 + '한 번 더 누르면 만들기'.
+//  카메라가 움직이면 판 위 두 장만 옮긴다(PagePlacementPreview 와 같은 방식 — 카드 렌더를 건드리지 않음).
+export function TablePlacementPreview({ ghost, boardRef, cameraSource }: Pick<SceneObjectToolbarProps, "boardRef" | "cameraSource"> & { ghost: TableGhost | null }) {
+  const gridRef = useRef<HTMLDivElement>(null), labelRef = useRef<HTMLDivElement>(null), t = useT();
+  useLayoutEffect(() => {
+    const grid = gridRef.current, label = labelRef.current;
+    if (!ghost || !boardRef.current || !grid || !label) return;
+    const place = () => {
+      const { x, y, z } = cameraSource.getSnapshot();
+      grid.style.transform = `translate(${ghost.x * z + x}px, ${ghost.y * z + y}px) scale(${z})`;
+      grid.style.setProperty("--z", String(z));
+      label.style.transform = `translate(${ghost.x * z + x}px, ${(ghost.y + ghost.rows * TABLE_CELL.h) * z + y + 8}px)`;
+    };
+    place();
+    return cameraSource.subscribe(place);
+  }, [ghost, boardRef, cameraSource]);
+  if (!ghost) return null;
+  return <>
+    <div ref={gridRef} className={"scene-table-ghost" + (ghost.placed ? " placed" : "")} aria-hidden="true"
+      style={{ gridTemplateColumns: `repeat(${ghost.cols}, ${TABLE_CELL.w}px)`, gridTemplateRows: `repeat(${ghost.rows}, ${TABLE_CELL.h}px)` }}>
+      {Array.from({ length: ghost.rows * ghost.cols }, (_, i) => <i key={i} />)}
+    </div>
+    <div ref={labelRef} className="scene-table-ghost-label">
+      {t("{rows}행 × {cols}열").replace("{rows}", String(ghost.rows)).replace("{cols}", String(ghost.cols))}
+      {ghost.placed && <small>{t("한 번 더 누르면 만들기 · Esc 취소")}</small>}
+    </div>
+  </>;
+}
 
 export const TableCard = memo(function TableCard({ card, selected, selection, onSelection, onEdit, onDrag, onHeight, flushPending, registerInput }: {
   card: SceneCard; selected: boolean; selection: TableSelection | null;
-  onSelection: (value: TableSelection) => void; onEdit: (action: TableAction) => boolean;
+  onSelection: (value: TableSelection) => void; onEdit: (action: TableAction) => SceneCard | false;
   onDrag: (event: MouseEvent, cardId: string, drag: TableDrag) => void;
   onHeight: (id: string, height: number) => void; flushPending: () => void;
   registerInput: (finish: (() => void) | null) => void;
 }) {
   const safe = useMemo(() => normalizeTableCard(card), [card]), table = safe.table;
   const root = useRef<HTMLDivElement>(null), composing = useRef(false), draftRef = useRef("");
+  const ownTables = useRef(new WeakSet<NonNullable<SceneCard["table"]>>()), acceptedText = useRef("");
   const [draft, setDraft] = useState("");
   const active = selection?.cardId === card.id ? selection : null;
   const chosenCells = useMemo(() => new Set(tableSelectionCells(active).map(cell => `${cell.row}:${cell.col}`)), [active]);
@@ -33,11 +67,15 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
     onSelection({ cardId: card.id, row: r, col: c, editing: false });
   };
   const finishRef = useRef(finish); finishRef.current = finish;
+  useLayoutEffect(() => { ownTables.current = new WeakSet(); }, [editing, card.id, r, c]);
   useLayoutEffect(() => {
     if (!editing) return;
+    // 자기 편집의 옛 객체가 돌아와도 초안을 되감지 않는다. 외부 변경은 글이 같아도 별도 객체다.
+    if (card.table && ownTables.current.has(tableSnapshotSource(card.table))) return;
     const text = table.cells[r]?.[c] ?? "";
-    draftRef.current = text; setDraft(text);
-  }, [editing, r, c, table.cells[r]?.[c]]);
+    if (composing.current && text === acceptedText.current) return;
+    acceptedText.current = text; draftRef.current = text; setDraft(text);
+  }, [editing, card.id, r, c, card.table, table.cells[r]?.[c]]);
   useLayoutEffect(() => {
     if (!editing) return;
     // 첫/끝 칸에서 Tab으로 제자리에 남아도 종료 손잡이를 다시 건다.
@@ -56,14 +94,13 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
     draftRef.current = value; setDraft(value);
     if (composing.current) return;
     const text = cleanTableText(value);
-    const accepted = text === table.cells[r]?.[c] || onEdit({ type: "text", row: r, col: c, text });
-    draftRef.current = accepted ? text : table.cells[r]?.[c] ?? ""; setDraft(draftRef.current);
+    const updated = onEdit({ type: "text", row: r, col: c, text });
+    if (updated && updated.table) { ownTables.current.add(tableSnapshotSource(updated.table)); acceptedText.current = text; }
+    draftRef.current = acceptedText.current; setDraft(draftRef.current);
   };
   const axis = (axis: "row" | "col", index: number, operation: "insert" | "delete") => { finishRef.current(); flushPending(); if (onEdit({ type: "axis", axis, operation, index })) choose({}); };
-  return <div ref={root} className="scene-tablenode" role="table" aria-label="캔버스 표"
-    onClick={event => { if (event.target === event.currentTarget) choose({}); }}
-    data-inside={table.opts!.inside} data-outline={table.opts!.outline} data-inner-fill={table.opts!.innerFill} data-outer-fill={table.opts!.outerFill}
-    style={{ "--table-cols": table.cols.map(width => `${width}px`).join(" ") } as CSSProperties}>
+  return <SceneTableRead ref={root} table={table}
+    onClick={event => { if (event.target === event.currentTarget) choose({}); }}>
     {table.rows.map((height, row) => <div className={"scene-table-row" + (selectedOnly && active?.axis === "row" && active.index === row ? " axis-chosen" : "")} role="row" data-last-row={row === table.rows.length - 1} key={row} style={{ minHeight: height }}>
       {table.cols.map((_, col) => {
         const current = editing && r === row && c === col, chosen = selectedOnly && chosenCells.has(`${row}:${col}`);
@@ -75,7 +112,7 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
             if (event.button === 0 && (event.shiftKey || event.ctrlKey || event.metaKey)) { event.preventDefault(); event.stopPropagation(); }
           }} onClick={event => { event.stopPropagation(); if (!safe.locked) onSelection(selectTableCell(active, card.id, { row, col }, event)); }}
           onDoubleClick={event => { event.stopPropagation(); choose({ row, col, editing: true }); }}>
-          <div className="scene-table-cell-text" style={current ? { visibility: "hidden" } : undefined}>{(current ? draft : table.cells[row][col]) + "\u200b"}</div>
+          <TableCellText text={current ? draft : table.cells[row][col]} hidden={current} />
           {current && !draft && <span className="scene-table-placeholder">Add text</span>}
           {current && <textarea autoFocus className="scene-table-edit" aria-label={`표 ${row + 1}줄 ${col + 1}열 내용`} value={draft} style={style}
             onMouseDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
@@ -115,5 +152,5 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
       {["n", "ne", "e", "se", "s", "sw", "w", "nw"].map(edge => <div key={edge} className={`scene-table-resize ${edge}`} aria-label={`표 크기 조절 ${edge}`} onMouseDown={event => onDrag(event, card.id, { type: "whole", edge })} />)}
     </>}
     {safe.locked && <span className="scene-table-lock" aria-label="잠긴 표"><LockIcon locked /></span>}
-  </div>;
+  </SceneTableRead>;
 });

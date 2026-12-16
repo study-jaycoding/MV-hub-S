@@ -10,11 +10,100 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { CAMERA_IDLE_SAVE_MS } from "../src/lib/useSceneViewport";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
+import { applyCanvasEdit } from "../src/features/canvas/edits";
+import { useCanvasSession } from "../src/features/canvas/api";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
 
 const noop = () => {};
+const droppedGeneration = (id = "new") => ({ id, kind:"generation", x:11,y:17,genId:"g",genIds:["g"],status:"completed" });
+const droppedReference = (id = "ref") => ({ id,kind:"reference",x:22,y:44,
+  refs:[{ origin:"asset",type:"image",file_path:"asset:P|a.png",name:"a" }] });
+
+it("D-only mixed append removes existing and batch duplicate IDs while preserving order and positions", () => {
+  const current = { cards:[{ id:"existing",kind:"text",x:0,y:0,text:"keep" }],edges:[],groups:[] };
+  const result = applyCanvasEdit(current as never, { type:"addDroppedCards", cards:[
+    droppedGeneration("existing"), {...droppedGeneration("first"),prompt:"accepted first"}, droppedReference("first"),
+    droppedReference("second"), { ...droppedReference("third"),refs:[{ origin:"asset",type:"audio",file_path:"https://fixture.invalid/a.wav",name:"audio" }] },
+  ] } as never, {})!;
+  expect(result.policy).toBe("user");
+  expect(result.snapshot.cards.map(card => [card.id,card.kind,card.x,card.y])).toEqual([
+    ["existing","text",0,0],["first","generation",11,17],["second","reference",22,44],["third","reference",22,44],
+  ]);
+  expect(current.cards).toHaveLength(1);
+  expect(result.acceptedCards?.map(card => card.id)).toEqual(["first","second","third"]);
+  expect(result.acceptedCards?.[0]).toBe(result.snapshot.cards[1]);
+  expect(result.acceptedCards?.[0].prompt).toBe("accepted first");
+});
+it("D-only append retains the D envelope's 100 item limit", () => {
+  const cards = Array.from({length:101}, (_,index) => droppedGeneration(`g${index}`));
+  expect(applyCanvasEdit({cards:[],edges:[],groups:[]}, {type:"addDroppedCards",cards} as never, {})?.acceptedCards).toEqual([]);
+});
+
+const invalidDroppedCards = [
+  ...["stroke","table","page","comfy","text","set"].map(kind => ({ ...droppedGeneration(),kind })),
+  { ...droppedGeneration(),genId:undefined }, { ...droppedGeneration(),genId:" " },
+  { ...droppedGeneration(),genId:"g".repeat(257),genIds:["g".repeat(257)] },
+  { ...droppedGeneration(),genIds:["other"] },
+  { ...droppedGeneration(),selected_output:{ generation_id:"other",file_path:"/media/a.png" } },
+  { ...droppedGeneration(),pendingGenerationAttempts:[] },
+  { ...droppedReference(),refs:[] },
+  { ...droppedReference(),refs:[...droppedReference().refs,...droppedReference().refs] },
+  { ...droppedReference(),refs:[{ ...droppedReference().refs[0],origin:undefined }] },
+  { ...droppedReference(),refs:[{ ...droppedReference().refs[0],origin:"upload" }] },
+  { ...droppedReference(),refs:[{ ...droppedReference().refs[0],type:"text" }] },
+  { ...droppedReference(),refs:[{ ...droppedReference().refs[0],name:"bad\nname" }] },
+  ...["/media/a.png","javascript:alert(1)","file:///C:/a.png","asset:P|../escape.png","asset:P|C:/a.png","asset:P|/a.png","https://"].map(file_path => ({
+    ...droppedReference(),refs:[{ ...droppedReference().refs[0],file_path }],
+  })),
+  { ...droppedReference(),refs:[{ ...droppedReference().refs[0],source_gen_id:"g" }] },
+  { ...droppedReference(),refs:[{ ...droppedReference().refs[0],from_card:true }] },
+];
+it.each(invalidDroppedCards.map((card,index) => ({card,index})))("D-only append rejects non-D or malformed card #$index", ({card}) => {
+  const snapshot = {cards:[],edges:[],groups:[]};
+  const result = applyCanvasEdit(snapshot, {type:"addDroppedCards",cards:[card]} as never, {});
+  expect(result?.acceptedCards).toEqual([]); expect(result?.snapshot).toBe(snapshot);
+});
+
+it("D receipts distinguish guard stops from evaluated rejections and keep commit boolean", () => {
+  let session!: ReturnType<typeof useCanvasSession>;
+  const written = vi.fn(), frozen = {current:false};
+  function Document() {
+    const initial = useRef({cards:[],edges:[],groups:[]}).current;
+    const [cards,setCards] = useState<any[]>([]), [edges,setEdges] = useState<any[]>([]), [groups,setGroups] = useState<any[]>([]);
+    const cardsRef = useRef(cards), edgesRef = useRef(edges), groupsRef = useRef(groups);
+    session = useCanvasSession({sceneId:"receipt-session",initialSnapshot:initial,sceneIdRef:useRef("receipt-session"),
+      cardsRef,edgesRef,groupsRef,setCards,setEdges,setGroups,clearSelection:noop,onChange:written,
+      frozenRef:frozen,layerMoveRef:useRef(null)});
+    return null;
+  }
+  act(() => root.render(<Document />));
+  let legacy!: boolean;
+  act(() => { legacy = session.commit({type:"createNode",id:"old",kind:"text",position:{x:0,y:0}}); });
+  expect(legacy).toBe(true); expect(typeof legacy).toBe("boolean");
+  const command = [droppedGeneration("new"),droppedReference("new"),droppedReference("ref")];
+  const original = JSON.stringify(command);
+  let receipt!: ReturnType<typeof session.commitDroppedCards>;
+  act(() => { receipt = session.commitDroppedCards(command as never); });
+  expect(JSON.stringify(command)).toBe(original);
+  expect(receipt?.acceptedCards.map(card => [card.id,card.kind])).toEqual([["new","generation"],["ref","reference"]]);
+  expect(receipt?.acceptedCards[0]).toBe(session.snapshot()?.cards[1]);
+  expect(written).toHaveBeenCalledTimes(2);
+  act(() => { receipt = session.commitDroppedCards([{...droppedReference("bad"),refs:[]}] as never); });
+  expect(receipt).toEqual({acceptedCards:[]}); expect(written).toHaveBeenCalledTimes(2);
+  act(() => { legacy = session.commit({type:"addDroppedCards",cards:[{...droppedGeneration(),genId:""}]} as never); });
+  expect(legacy).toBe(false); expect(typeof legacy).toBe("boolean");
+  expect(written).toHaveBeenCalledTimes(2);
+  act(() => { legacy = session.commit({type:"addDroppedCards",cards:[droppedGeneration("boolean-success")]} as never); });
+  expect(legacy).toBe(true); expect(typeof legacy).toBe("boolean");
+  expect(written).toHaveBeenCalledTimes(3);
+  frozen.current = true;
+  act(() => { receipt = session.commitDroppedCards([droppedGeneration("stopped")] as never); });
+  expect(receipt).toBeNull(); expect(session.snapshot()).toBeUndefined();
+  act(() => { legacy = session.commit({type:"addDroppedCards",cards:[droppedGeneration("stopped")]} as never); });
+  expect(legacy).toBe(false); expect(written).toHaveBeenCalledTimes(3);
+});
 let host: HTMLDivElement;
 let root: Root;
 let frames: FrameRequestCallback[] = [];
@@ -110,6 +199,41 @@ const key = (init: KeyboardEventInit) => act(async () => {
   document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
 });
 
+it("컬링된 화면 밖 생성 카드도 선택된 여러 장 이동과 그룹·Undo에 같은 좌표로 참여한다", async () => {
+  const read = vi.mocked(HTMLElement.prototype.getBoundingClientRect).getMockImplementation()!;
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
+    return this.matches(".scene-board")
+      ? { x: 0, y: 0, left: 0, top: 0, right: 1000, bottom: 600, width: 1000, height: 600, toJSON: noop }
+      : read.call(this);
+  });
+  const cards = [
+    { id: "near-gen", kind: "generation", x: 110, y: 110, w: 152, h: 130 },
+    { id: "far-gen", kind: "generation", x: 9000, y: 110, w: 152, h: 130 },
+  ];
+  const initialGroups = [
+    { id: "near-group", name: "near", cardIds: ["near-gen"], rect: { x: 66, y: 44, w: 330, h: 330 } },
+    { id: "far-group", name: "far", cardIds: ["far-gen"], rect: { x: 8956, y: 44, w: 330, h: 330 } },
+  ];
+  await show(cards, initialGroups);
+  for (let i = 0; i < 6; i++) await act(async () => frames.splice(0).forEach(callback => callback(0)));
+  await selectAll();
+  expect(card("near-gen")).not.toBeNull(); expect(card("far-gen")).toBeNull();
+  await grab("near-gen", 150, 150);
+  await dragTo(370, 150, 1000);
+  expect(card("far-gen")).not.toBeNull(); // the active drag is a mount exception
+  await release(370, 150);
+  expect(savedCards().map(item => [item.id, item.x, item.y])).toEqual([
+    ["near-gen", 330, 110], ["far-gen", 9220, 110],
+  ]);
+  expect(members()).toEqual({ "near-group": ["near-gen"], "far-group": ["far-gen"] });
+  expect([rectX("near-group"), rectX("far-group")]).toEqual([286, 9176]);
+  expect(card("far-gen")).toBeNull();
+  await key({ key: "z", code: "KeyZ", ctrlKey: true });
+  expect(savedCards().map(item => [item.id, item.x, item.y])).toEqual(cards.map(item => [item.id, item.x, item.y]));
+  expect([rectX("near-group"), rectX("far-group")]).toEqual([66, 8956]);
+  expect(card("far-gen")).toBeNull();
+});
+
 it("전부 고르고 천천히 끌어 옆 그룹의 옛 자리에 놓아도 소속이 바뀌지 않는다 — 그룹의 네모도 카드와 같은 만큼 간다", async () => {
   await twoGroups();
   await selectAll();
@@ -147,6 +271,81 @@ it("한 장만 끌 때는 전과 같다 — 다른 그룹 안에 놓으면 그 �
   await dragTo(150, 590, 40);
   await release(150, 590);
   expect(members()).toEqual({ gB: ["b1"] });
+});
+
+it("12-11 접힌 그룹의 펼친 틀 자리에 카드를 놓아도 그 그룹에 들어가지 않고 보인다(Jay: 접힌 그룹 근처에 놓으면 사라짐)", async () => {
+  await show(
+    [textCard("a1", 110), textCard("b1", 660), textCard("x", 1200)],
+    [
+      { id: "gA", name: "A", cardIds: ["a1"], rect: { x: 66, y: 44, w: 330, h: 330 } },
+      { id: "gB", name: "B", cardIds: ["b1"], rect: { x: 616, y: 44, w: 330, h: 330 }, collapsed: true },
+    ],
+  );
+  expect(host.querySelector('.scene-card[data-id="b1"]')).toBeNull(); // 접힌 그룹의 멤버는 숨는다
+  await grab("x", 1240, 150);
+  await dragTo(700, 150, 2000); // x 의 중심이 gB 의 펼친 틀(616..946) 안 — 막대(폭 200) 밖
+  await release(700, 150);
+  expect(card("x")).not.toBeNull();
+  const saved = [...patches].reverse().find((patch) => "groups" in patch)?.groups as Group[] | undefined;
+  if (saved) expect(Object.fromEntries(saved.map((group) => [group.id, group.cardIds]))).toEqual({ gA: ["a1"], gB: ["b1"] });
+  // 한 장을 빠르게 튕겨 낸 카드가 접힌 그룹 틀에 떨어져도 숨지 않고 그냥 빠진다
+  await grab("a1", 150, 150);
+  await dragTo(400, 150, 40);
+  await dragTo(700, 150, 40);
+  await release(700, 150);
+  expect(card("a1")).not.toBeNull();
+  expect(members()).toEqual({ gB: ["b1"] });
+});
+
+it("12-11 Ctrl+A 뒤 자동 정렬(H)은 접힌 그룹의 숨은 멤버 자리를 바꾸지 않는다", async () => {
+  await show(
+    [textCard("p", 110), textCard("q", 660, 500), textCard("b1", 1200, 900)],
+    [{ id: "gB", name: "B", cardIds: ["b1"], collapsed: true }],
+  );
+  await selectAll();
+  await key({ key: "h", code: "KeyH" });
+  const moved = savedCards();
+  expect(moved.length).toBeGreaterThan(0); // 보이는 두 장은 정렬된다
+  const hidden = moved.find((item) => item.id === "b1");
+  expect([hidden?.x, hidden?.y]).toEqual([1200, 900]);
+});
+
+it("12-11 보이는 카드 한 장 + 접힌 그룹을 Ctrl+A 하고 A 를 누른 채 끌어도 숨은 멤버가 끌려가지 않는다(Codex 리뷰)", async () => {
+  await show(
+    [textCard("x", 110), textCard("b1", 660, 330)],
+    [{ id: "gB", name: "B", cardIds: ["b1"], collapsed: true }],
+  );
+  await selectAll();
+  await key({ key: "a", code: "KeyA" }); // 누르고 있다
+  await grab("x", 150, 150);
+  await dragTo(370, 150, 2000);
+  await release(370, 150);
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "a", code: "KeyA" })); });
+  const at = (id: string) => savedCards().find((item) => item.id === id);
+  const b1 = at("b1");
+  if (b1) expect([b1.x, b1.y]).toEqual([660, 330]); // 저장이 있었다면 숨은 멤버는 그 자리
+  expect(card("x").style.left).toBe("110px"); // 정렬할 두 장이 없으니 아무것도 안 옮긴다
+});
+
+it("12-11 접힌 자동 그룹을 다른 카드와 같이 골라 끌면 그룹도 같이 간다", async () => {
+  await show(
+    [textCard("x", 110), textCard("b1", 660)],
+    [{ id: "gB", name: "B", cardIds: ["b1"], collapsed: true }],
+  );
+  // 빈 곳에서 범위를 끌어 x 와 접힌 막대를 함께 감싼다 — 카드와 그룹을 같이 고르는 길(숨은 멤버 b1 은 고르지 않는다)
+  await act(async () => {
+    host.querySelector(".scene-board")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 20, clientY: 20 }));
+  });
+  await dragTo(1000, 400, 300);
+  await release(1000, 400);
+  expect(host.querySelector('.scene-group[data-group-id="gB"]')?.classList.contains("selected")).toBe(true);
+  expect(card("x").classList.contains("sel")).toBe(true);
+  await grab("x", 150, 150);
+  await dragTo(150, 370, 2000);
+  await release(150, 370);
+  expect([savedX("x"), savedX("b1")]).toEqual([110, 660]); // 가로는 그대로
+  const y = (id: string) => savedCards().find((item) => item.id === id)?.y;
+  expect([y("x"), y("b1")]).toEqual([330, 330]); // 둘 다 +220
 });
 
 it("그룹의 카드를 전부 골라 가만히 있는 다른 그룹 안에 놓으면 합쳐지지 않고 그룹째 옮겨진다 — 헤더를 잡고 끌 때와 같다", async () => {

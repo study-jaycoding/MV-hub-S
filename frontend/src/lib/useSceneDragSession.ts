@@ -13,6 +13,7 @@ export type BeginSceneDrag = (
   /** Esc 로 끌기를 버릴 때 — 끌기가 옮긴 자리·늘린 크기를 끌기 전으로 되돌린다(lib/sceneDragSession 의 discard). 거는 끌기만 Esc 로 버려진다. */
   onDiscard?: () => void,
   onRawMove?: (event: MouseEvent) => void,
+  onDispose?: () => void,
 ) => void;
 
 /** begin = 끌기 시작. abort = 도는 끌기를 **마지막 움직임을 반영하지 않고** 버린다(up·취소 콜백도 안 부른다) —
@@ -21,11 +22,12 @@ export type BeginSceneDrag = (
  *  rebase = 도는 끌기의 onRebase 를 부른다(lib/sceneDragSession) — 씬 동기화가 같은 씬의 값을 갈아 끼운 직후에.
  *  discard = Esc — 도는 끌기의 onDiscard 를 부르고 끝낸다(밀린 걸음은 버린다). 버렸으면 true. */
 export function useSceneDragSession(): {
+  isActive: () => boolean;
   begin: BeginSceneDrag; abort: () => void; settle: () => void; rebase: () => void; discard: () => boolean;
 } {
   const sessionRef = useRef<SceneDragSession<MouseEvent> | null>(null);
 
-  const begin = useCallback<BeginSceneDrag>((move, up, onCancel, onRebase, onDiscard, onRawMove) => {
+  const begin = useCallback<BeginSceneDrag>((move, up, onCancel, onRebase, onDiscard, onRawMove, onDispose) => {
     if (!sessionRef.current) {
       sessionRef.current = createSceneDragSession<MouseEvent>({
         addListener: (type, listener) =>
@@ -36,12 +38,13 @@ export function useSceneDragSession(): {
         cancelFrame: (id) => cancelAnimationFrame(id),
       });
     }
-    sessionRef.current.begin(move, up, onCancel, onRebase, onDiscard, onRawMove);
+    sessionRef.current.begin(move, up, onCancel, onRebase, onDiscard, onRawMove, onDispose);
   }, []);
   const abort = useCallback(() => sessionRef.current?.dispose(), []);
   const settle = useCallback(() => sessionRef.current?.settle(), []);
   const rebase = useCallback(() => sessionRef.current?.rebase(), []);
   const discard = useCallback(() => sessionRef.current?.discard() ?? false, []);
+  const isActive = useCallback(() => sessionRef.current?.isActive() ?? false, []);
 
   useEffect(
     () => () => {
@@ -51,5 +54,5 @@ export function useSceneDragSession(): {
     [],
   );
 
-  return { begin, abort, settle, rebase, discard };
+  return { begin, abort, settle, rebase, discard, isActive };
 }

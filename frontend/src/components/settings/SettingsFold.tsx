@@ -1,5 +1,6 @@
 import {
   useCallback,
+  createContext,
   useContext,
   useEffect,
   useId,
@@ -20,6 +21,7 @@ const VIEWPORT_MARGIN = 8;
 
 // 한 번에 옆 창 하나 — 다른 항목을 누르는 순간 앞 옆 창을 닫아 두 창이 겹치지 않게 한다.
 let closeActiveFlyout: (() => void) | null = null;
+export const SettingsFoldOpen = createContext(true);
 
 // 설정 창 묶음 안의 한 줄(Jay 2026-11-16 시안 v3 '묶음은 밑으로 펼치고 항목은 옆 창') — 누르면 그 항목 칸만 담은 옆 창을 설정 창 옆에 연다.
 //  제목 밑 summary 는 늘 보인다("실시간 정보는 접기 밖" 규칙, Jay 08-20).
@@ -139,7 +141,9 @@ export function SettingsFold({
               <CloseIcon />
             </button>
           </header>
-          <div className="settings-group-content">{children}</div>
+          <div className="settings-group-content">
+            <SettingsFoldOpen.Provider value={open && groupOpen}>{children}</SettingsFoldOpen.Provider>
+          </div>
         </aside>,
         document.body,
       )

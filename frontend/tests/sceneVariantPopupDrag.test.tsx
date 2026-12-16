@@ -164,3 +164,26 @@ it("전부 지운 창은 닫힌다 — 기다리는 사이 다른 카드의 창�
   await act(async () => { finish(["a", "b", "c"]); });
   expect(open).toBeNull();
 });
+
+// 12-15 묶음 리뷰 R1·R4 — 생성 결과 창 선택 막대의 ZIP 이 Files 로 바뀌던 것, 썸네일 지정 단추 위 우클릭이 대표를 바꾸던 것
+it("선택 막대 다운로드에서 ZIP 을 고르면 ZIP 방식이 그대로 넘어간다", () => {
+  const onVariantDownload = vi.fn();
+  const base = props(["a", "b"]);
+  act(() => root.render(<SceneVariantPopup {...base} actions={{ ...base.actions, onVariantDownload }} />));
+  const download = [...host.querySelectorAll<HTMLButtonElement>(".scene-varwin button")].find((b) => b.textContent?.includes("다운로드"))!;
+  act(() => download.click());
+  act(() => [...document.querySelectorAll<HTMLButtonElement>(".dl-pick-act")].find((b) => b.textContent?.includes("ZIP"))!.click());
+  expect(onVariantDownload).toHaveBeenCalledWith([gens[0], gens[1]], "zip");
+});
+
+it("썸네일 지정 단추는 왼쪽 누름으로만 대표를 바꾼다 — 우클릭(메뉴 열기)은 바꾸지 않는다", () => {
+  const setCardVariant = vi.fn();
+  const base = props([]);
+  act(() => root.render(<SceneVariantPopup {...base} actions={{ ...base.actions, setCardVariant }} />));
+  const rep = host.querySelector<HTMLButtonElement>(".scene-varpop-rep")!;
+  act(() => { rep.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 2 })); });
+  act(() => { rep.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 })); });
+  expect(setCardVariant).not.toHaveBeenCalled();
+  act(() => { rep.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 })); });
+  expect(setCardVariant).toHaveBeenCalledWith("card", expect.any(String));
+});

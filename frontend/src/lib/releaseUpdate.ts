@@ -183,6 +183,12 @@ export function isReleaseUpdateRunning(state: ReleaseUpdateState | undefined): b
     || state === "restarting";
 }
 
+export type ReleaseBellStatus = Pick<ReleaseUpdateStatus, "current_version" | "updated_at">;
+
+export function getReleaseBellStatus() {
+  return jsonFetch<ReleaseBellStatus>("/api/release-update/status?view=bell");
+}
+
 export function getReleaseUpdateStatus(refresh = false): Promise<ReleaseUpdateStatus> {
   return jsonFetch<ReleaseUpdateStatus>(
     `/api/release-update/status${refresh ? "?refresh=true" : ""}`,

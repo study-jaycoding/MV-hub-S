@@ -128,7 +128,7 @@
 .scene-gpu-board { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
 .scene-gpu-board[data-phase="preparing"], .scene-gpu-board[data-phase="probing"], .scene-board[data-switching] .scene-gpu-board { visibility: hidden; }
 /* 검사 중 보이는 DOM 카드는 보기 모드라 누를 수 없다 — 누름·클릭이 보드 자신에게 가 거절된다(카드 단추의 click 이 Generate 등을 실행하던 틈, 11-11 리뷰 2차) */
-.scene-board[data-gpu="probing"] > .scene-canvas { pointer-events: none; }
+.scene-board[data-gpu="probing"]:not([data-unified-enabled]) > .scene-canvas { pointer-events: none; }
 .scene-gpu-overlay { z-index: 20; }
 /* 숨은 측정 칸 — 화면 밖에 읽기 형태 카드를 붙여 크기만 잰다(카메라 층 밖이라 배율과 무관한 레이아웃 크기) */
 .scene-gpu-measure { position: absolute; left: -100000px; top: 0; visibility: hidden; pointer-events: none; contain: layout style; }
@@ -238,31 +238,63 @@
 }
 /* 줌 막대 [− 비율 + | 맞춤 지도](Jay 2026-12-01 — 힉스필드식 둥근 막대 하나. 전엔 미니맵 위에 붙어 같이 숨었다). 늘 보이고, 미니맵은 그 밑에
    떨어져 뜬다. 지도 단추가 켜져 있으면 라임. */
-/* 원래 크기 = 지금의 90%(Jay 12-02 시안 v2) — 막대와 같은 0.9배·오른쪽 위 기준이라 폭 = 막대 폭. top = 10 + (막대 40 + 사이 6) × 0.9 */
-.scene-minimap.has-zoom { top: 51.4px; transform: scale(0.9); transform-origin: right top; }
+/* 원래 크기 = 지금의 90%(Jay 12-02 시안 v2) — 막대와 같은 0.9배·오른쪽 위 기준이라 폭 = 막대 폭. top = 10 + (막대 34 + 사이 6) × 0.9 */
+.scene-minimap.has-zoom { top: 46px; transform: scale(0.9); transform-origin: right top; }
 .scene-minimap-zoom, .scene-object-toolbar {
   box-sizing: border-box; height: 40px; display: flex; align-items: center; gap: 2px; padding: 4px;
   background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 12px;
   box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
 }
-/* 원래 크기 = 지금의 90% · 미니맵이 닫혀 있으면 평소 그 80%(= 0.72)·흐리게, 마우스·초점이 들어오면 원래 크기 · 미니맵이 열려 있으면(.open)
-   늘 원래 크기·또렷(Jay 12-02 시안 v2). 기준점 = 오른쪽 위 모서리(줄어도 화면 끝에 붙음) · 왼쪽 세로 막대와 같은 0.14초·0.45 */
+/* 늘 또렷(흐림 없음, Jay 12-11) · 미니맵을 끄면 0.75배(= 0.9 ÷ 1.2), 마우스·초점이 오거나 미니맵이 열리면(.open) 원래 크기(지금의 90%)
+   — MV board 줌 막대와 같은 비율(Jay 12-11). 기준점 = 오른쪽 위 모서리 */
+/* 높이 34px(단추 28px·위아래 여백 2px, Jay 12-11 시안 A) — 폭·단추 폭은 그대로. 그룹 도구 막대는 위 공용 규칙의 40px 그대로 */
 .scene-minimap-zoom {
+  height: 34px; padding: 2px 4px;
   position: absolute; top: 10px; right: 10px; z-index: 20;
-  transform: scale(0.72); transform-origin: right top; opacity: 0.45; transition: transform 0.14s ease, opacity 0.14s ease;
+  transform: scale(0.75); transform-origin: right top; transition: transform 0.14s ease;
 }
-.scene-minimap-zoom:hover, .scene-minimap-zoom:focus-within, .scene-minimap-zoom.open { transform: scale(0.9); opacity: 1; }
+.scene-minimap-zoom:hover, .scene-minimap-zoom:focus-within, .scene-minimap-zoom.open { transform: scale(0.9); }
 @media (prefers-reduced-motion: reduce) { .scene-minimap-zoom { transition: none; } }
+/* GPU 준비 알약 — 줌 막대 왼쪽 바깥(Jay 12-16 시안 D). 막대 안 자식이라 막대와 같이 0.75·0.9배. 누름·올림은 받지 않는다 */
+.scene-gpu-prep {
+  position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%);
+  height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 7px; padding: 0 11px 0 9px; white-space: nowrap;
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 10px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+  font-size: 12px; color: var(--text); overflow: hidden; pointer-events: none;
+}
+.scene-gpu-prep-num { color: var(--muted); font-variant-numeric: tabular-nums; }
+.scene-gpu-prep-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); transform-origin: left center; transition: transform 0.2s ease; }
+.scene-gpu-prep-spin {
+  flex: none; width: 12px; height: 12px; box-sizing: border-box; border-radius: 50%;
+  border: 2px solid rgba(var(--accent-rgb), 0.25); border-top-color: var(--accent); animation: scene-gpu-prep-spin 0.8s steps(8) infinite;
+}
+@keyframes scene-gpu-prep-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .scene-gpu-prep-spin { animation: none; } .scene-gpu-prep-bar { transition: none; } }
+/* 캔버스 본체 코드를 처음 불러오는 동안(Jay 12-16 시안 D-1) — 가운데 로고 + 얇은 막대, 글자는 읽기 도구용만. 0.3초 넘을 때만 보인다.
+   로고·막대는 opacity·transform 애니메이션이라 본체 첫 렌더로 바쁜 동안에도 돈다. 끝없는 애니메이션은 steps()(idleCssAnimations 규칙) */
+.canvas-loading {
+  flex: 1; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: #121316; animation: canvas-loading-in 0.15s ease 0.3s both;
+}
+.canvas-loading-logo { width: 46px; height: 46px; filter: drop-shadow(0 0 10px rgba(var(--accent-rgb), 0.35)); animation: canvas-loading-pulse 1.2s steps(6) infinite; }
+.canvas-loading-track { position: relative; margin-top: 34px; width: 240px; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.canvas-loading-track > i { position: absolute; top: 0; bottom: 0; left: 0; width: 35%; border-radius: 2px; background: var(--accent); animation: canvas-loading-slide 1.2s steps(12) infinite; }
+.canvas-loading-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@keyframes canvas-loading-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes canvas-loading-pulse { 50% { opacity: 0.55; } }
+@keyframes canvas-loading-slide { from { transform: translateX(-100%); } to { transform: translateX(286%); } }
+@media (prefers-reduced-motion: reduce) { .canvas-loading-logo, .canvas-loading-track > i { animation: none; } }
 .scene-object-toolbar { position: absolute; top: 0; left: 0; z-index: 60; }
 .scene-minimap-zoom button, .scene-object-toolbar > button, .scene-object-toolbar .scene-group-color {
   flex: none; width: 32px; height: 32px; margin: 0; padding: 0; border: 0; border-radius: 10px; background: transparent;
   color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; font: inherit;
 }
+.scene-minimap-zoom button { height: 28px; border-radius: 9px; }
 .scene-minimap-zoom button:hover, .scene-object-toolbar button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
 .scene-minimap-zoom button:active, .scene-object-toolbar button:active { transform: none; }
 .scene-minimap-zoom .scene-minimap-toggle[aria-pressed="true"], .scene-object-toolbar > .on { color: var(--accent); background: rgba(var(--accent-rgb), 0.1); }
 .scene-object-toolbar > .danger { color: #e5484d; }
-.scene-object-toolbar > .scene-group-fit, .scene-object-toolbar > .scene-group-ungroup, .scene-object-toolbar .scene-group-color { width: auto; padding: 0 8px; gap: 4px; }
+.scene-object-toolbar > .scene-group-fold, .scene-object-toolbar > .scene-group-fit, .scene-object-toolbar > .scene-group-ungroup, .scene-object-toolbar .scene-group-color { width: auto; padding: 0 8px; gap: 4px; }
 .scene-group-color > span { width: 14px; height: 14px; border-radius: 50%; }
 .scene-minimap-pct { flex: none; width: 48px; text-align: center; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
 .scene-minimap-sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: rgba(255, 255, 255, 0.1); }
@@ -361,16 +393,18 @@
 .scene-group.collapsed { pointer-events: auto; background: rgba(20, 22, 26, 0.92); border-radius: 10px; overflow: visible; }
 .scene-group.collapsed.selected { border-color: var(--g-lit); }
 /* 이름표 — 힉스필드 'Group' 알약처럼 600·줄 높이 1. 글꼴 위·아래 여백 차이로 글자가 1px 아래에 앉아(4배 실측) 아래 여백 2px 로 올린다(Jay 12-01).
-   글자 색은 그룹 색 밝기에 맞춰 SceneBoard 가 인라인으로(sceneColors.inkOn — 라임 위 검정, 진한 색 위 흰색) */
+   글자 색은 그룹 색 밝기에 맞춰 SceneBoard 가 인라인으로(sceneColors.inkOn — 라임 위 검정, 진한 색 위 흰색)
+   자리 = 틀 왼쪽 위 모서리 안쪽(Jay 12-11) — 왼쪽 위만 틀과 같은 8px 둥글기라 모서리에 딱 맞는다 */
 .scene-group-hd {
   position: absolute; z-index: 11; height: 24px; pointer-events: auto;
   display: flex; align-items: center; gap: 6px; padding: 0 8px 2px; cursor: grab;
   font-size: 13px; font-weight: 600; line-height: 1; color: #131416; transform-origin: 0 0;
-  background: var(--gc, var(--accent)); border-radius: 6px; box-sizing: border-box;
+  background: var(--gc, var(--accent)); border-radius: 8px 6px 6px 6px; box-sizing: border-box;
 }
 .scene-group-hd:active { cursor: grabbing; }
 .scene-group-hd > svg { flex: none; width: 12px; height: 12px; }
-.scene-group-folded { display: flex; align-items: center; height: 100%; padding: 0 10px; font-size: 12px; color: var(--muted); }
+/* 접힌 막대 — 왼쪽은 안쪽 이름표 자리라 글자는 오른쪽 끝(Jay 12-11, GPU gpuScene group-folded 와 같게) */
+.scene-group-folded { display: flex; align-items: center; justify-content: flex-end; height: 100%; padding: 0 10px; font-size: 12px; color: var(--muted); }
 .scene-group-lock-shield { position: absolute; z-index: 10; background: transparent; }
 /* 안쪽 빈 곳은 클릭을 통과시키고, 테두리 안팎 화면 12px 띠만 그룹 선택·이동을 받는다. */
 .scene-group-edge {
@@ -402,12 +436,16 @@
   z-index: 2;
 }
 .scene-group-resize::after {
-  /* 보이는 삼각형은 종전 자리 그대로 — 테두리에서 3px 만 걸치게(잡는 상자만 커졌다). */
+  /* 보이는 삼각형은 종전 자리 그대로 — 테두리에서 3px 만 걸치게(잡는 상자만 커졌다).
+     색(Jay 12-14 시안 v11, MV board 와 같음) = 안 고름 옅은 회색(색 정한 그룹도) · 올림 그룹 색 60% · 고름 그룹 색 */
   content: ""; position: absolute; right: 17px; bottom: 17px; width: 20px; height: 20px;
   border-radius: 0 0 10px 0;
-  background: linear-gradient(135deg, transparent 45%, var(--gc, var(--border2)) 45%);
+  background: linear-gradient(135deg, transparent 45%, var(--border2) 45%);
 }
 .scene-group-resize:hover::after {
+  background: linear-gradient(135deg, transparent 45%, color-mix(in srgb, var(--gc, var(--accent)) 60%, transparent) 45%);
+}
+.scene-group.selected .scene-group-resize::after {
   background: linear-gradient(135deg, transparent 45%, var(--gc, var(--accent)) 45%);
 }
 /* 씬 카드 — 레퍼런스/생성 공용 뼈대 */
@@ -518,6 +556,9 @@
 .scene-card-body.fit-contain .scene-refthumb { background: #050608; }
 .scene-card-body.fit-contain .scene-refthumb img,
 .scene-card-body.fit-contain .scene-refthumb video { object-fit: contain; }
+/* 오디오 = 🎵 음표 타일(MediaThumbnail) — 칸(4:3·1:1)을 꽉 채우고, 여러 장 칸에서는 음표를 작게(GPU 판 boardCanvasDraw 와 같은 22px) */
+.scene-refthumb .audio-tile { height: 100%; aspect-ratio: auto; }
+.scene-card-body:not(.single) .scene-refthumb .audio-glyph { font-size: 22px; }
 .scene-refthumb-ph {
   display: block; width: 100%; height: 100%;
   background: repeating-linear-gradient(45deg, #15171d, #15171d 4px, #0f1116 4px, #0f1116 8px);
@@ -817,6 +858,22 @@
 .scene-listrow-empty { font-size: 10.5px; color: var(--muted); }
 /* 렌더 행 체크박스(그립 옆, 왼쪽) — 체크된 카드만 Render 대상 */
 .scene-listrow-check { flex: none; width: 15px; height: 15px; accent-color: var(--pc); cursor: pointer; }
+/* 생성물 리스트 줄 앞 ▶ 묶음 / ▼ 개별(렌더 체크 자리·같은 15px, Jay 2026-12-10) — 결과가 하나뿐이면 흐리게·안 눌림 */
+.scene-listrow-split { flex: none; width: 15px; height: 15px; display: grid; place-items: center; border-radius: 3px; color: var(--pc); cursor: pointer; }
+.scene-listrow-split:hover { background: color-mix(in srgb, var(--pc) 18%, transparent); }
+.scene-listrow-split.scene-listrow-split-none { color: var(--muted); opacity: 0.4; cursor: default; background: none; }
+/* ▼ 개별로 펼친 결과 줄 — 들여쓰고 번호를 붙인다. 순서 끌기 대상이 아니다(data-reid 없음) */
+.scene-listrow-sub { margin-left: 18px; }
+.scene-listrow-sub .scene-listrow-view { margin-right: auto; }
+.scene-listrow-subn { flex: none; width: 15px; text-align: center; font-size: 10px; font-weight: 800; color: var(--pc); }
+.scene-listrow-subs { display: flex; flex-direction: column; gap: 3px; }
+/* 결과 줄 오른쪽 눈 — 켜짐 = 라임(다음 노드에 넘김) · 꺼짐 = 회색 빗금 + 줄 흐림(안 넘김, Jay 2026-12-10 시안 v2) */
+.scene-listrow-eye { flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 4px; color: var(--pc); cursor: pointer; }
+.scene-listrow-eye:hover { background: color-mix(in srgb, var(--pc) 18%, transparent); }
+.scene-listrow-sub.scene-listrow-hidden { opacity: 0.45; }
+.scene-listrow-sub.scene-listrow-hidden .scene-listrow-thumb { filter: grayscale(1); }
+.scene-listrow-sub.scene-listrow-hidden .scene-listrow-subn,
+.scene-listrow-sub.scene-listrow-hidden .scene-listrow-eye { color: #6b7280; }
 /* 대표 썸네일(가운데) — 클릭하면 그 카드 결과를 크게 보기(라이트박스).
    썸네일·배지 둘 다 margin-left:auto 라 남는 공간이 반씩 나뉘어 썸네일=가운데, 배지=맨 우측이 된다. */
 .scene-listrow-view { margin-left: auto; flex: none; display: flex; align-items: center; cursor: pointer; }
@@ -1861,6 +1918,13 @@
 .scene-memo-palette { z-index: 72; }
 .scene-memo-preview { position: absolute; left: 0; top: 0; width: 176px; height: 176px; border-radius: 4px; opacity: .4; pointer-events: none; z-index: 8; transform-origin: 0 0; }
 .scene-memo-preview[hidden] { display: none; }
+/* 표 도구로 끌어 정하는 중인 표(Jay 12-10 시안 v5, MV board 와 같음) — 끄는 동안 실선, 놓으면 점선. 선 굵기는 배율과 무관하게 화면에서 같게 */
+.scene-table-ghost { position: absolute; left: 0; top: 0; z-index: 8; display: grid; transform-origin: 0 0; border: calc(1.5px / var(--z, 1)) solid var(--accent); border-radius: 3px; background: rgba(var(--accent-rgb), .06); pointer-events: none; }
+.scene-table-ghost.placed { border-style: dashed; }
+.scene-table-ghost i { border-right: calc(1px / var(--z, 1)) solid rgba(var(--accent-rgb), .35); border-bottom: calc(1px / var(--z, 1)) solid rgba(var(--accent-rgb), .35); }
+.scene-table-ghost-label { position: absolute; left: 0; top: 0; z-index: 10; padding: 3px 8px; border-radius: 6px; background: #26282c; box-shadow: 0 2px 6px rgba(0, 0, 0, .4);
+  font-size: 11.5px; font-weight: 700; color: var(--accent); white-space: nowrap; pointer-events: none; }
+.scene-table-ghost-label small { display: block; margin-top: 3px; font-size: 11px; font-weight: 500; color: var(--muted); }
 .scene-toolbar-control { position: relative; flex: none; }
 .scene-object-toolbar .scene-toolbar-control > button { height: 32px; width: auto; padding: 0 8px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
 .scene-head-menu { position: absolute; top: calc(100% + 8px); left: 0; width: 150px; padding: 6px; border: 1px solid var(--border2); border-radius: 10px; background: #1c1e21; display: flex; flex-direction: column; gap: 2px; }
@@ -2031,17 +2095,19 @@
 .vtl-hd { display: flex; align-items: center; justify-content: space-between; flex: none; }
 .vtl-title { color: var(--accent); font-weight: 800; font-size: 13px; letter-spacing: 0.14em; font-style: italic; }
 .vtl-hd-actions { display: flex; align-items: center; gap: 8px; }
-.vtl-dl {
+.vtl-dl, .vtl-retry {
   height: 30px; padding: 0 12px; border: 0; border-radius: 8px; cursor: pointer;
   background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 800;
 }
-.vtl-dl:hover:not(:disabled) { filter: brightness(1.08); }
-.vtl-dl:disabled { opacity: 0.5; cursor: default; }
+.vtl-dl:hover:not(:disabled), .vtl-retry:hover:not(:disabled) { filter: brightness(1.08); }
+.vtl-dl:disabled, .vtl-retry:disabled { opacity: 0.5; cursor: default; }
+/* padding 0 — 안 쓰면 전역 button 여백(6px 12px)이 글자 칸을 6px 로 줄여 아이콘이 오른쪽으로 밀렸다(2026-12-10 실측 3~5px) */
 .vtl-icon, .vtl-close {
-  width: 30px; height: 30px; border: 0; border-radius: 8px; cursor: pointer;
-  background: rgba(255, 255, 255, 0.08); color: var(--text); font-size: 15px;
+  width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; cursor: pointer;
+  display: grid; place-items: center;
+  background: rgba(255, 255, 255, 0.08); color: var(--text);
 }
-.vtl-icon { font-size: 14px; }
+.vtl-icon svg, .vtl-close svg { display: block; }
 .vtl-icon:hover, .vtl-close:hover { background: rgba(255, 255, 255, 0.16); }
 /* 전체화면 — .vtl 이 화면을 꽉 채우고 무대가 남는 공간을 차지 */
 .vtl:fullscreen, .vtl:-webkit-full-screen {
@@ -2063,40 +2129,133 @@
 .vtl-controls { position: relative; flex: none; display: flex; align-items: center; justify-content: center; }
 .vtl-center { display: flex; align-items: center; gap: 16px; }
 .vtl-play {
-  width: 38px; height: 38px; flex: none; border: 0; border-radius: 50%; cursor: pointer;
-  background: var(--accent); color: var(--accent-ink); font-size: 14px; font-weight: 800;
+  width: 38px; height: 38px; flex: none; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+  background: var(--accent); color: var(--accent-ink);
   display: flex; align-items: center; justify-content: center;
 }
+.vtl-play svg { display: block; }
 .vtl-play:hover { filter: brightness(1.08); }
 .vtl-time { font-size: 14px; font-variant-numeric: tabular-nums; font-weight: 700; letter-spacing: 0.02em; }
 .vtl-time.cur { color: var(--text); }
 .vtl-time.total { color: var(--muted); }
-.vtl-vol { position: absolute; right: 0; top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: 8px; }
+.vtl-vol { position: absolute; right: 0; top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: 6px; }
 .vtl-mute { border: 0; background: transparent; color: var(--text); font-size: 15px; cursor: pointer; }
 .vtl-vol input[type="range"] { width: 90px; accent-color: var(--accent); cursor: pointer; }
-/* 타임라인 = 줄자 + 트랙 + 재생헤드(전체 높이 관통). */
-.vtl-timeline { position: relative; flex: none; }
-/* 타임 눈금 — 큰 눈금(라벨)과 촘촘한 작은 눈금. */
-.vtl-ruler { position: relative; height: 18px; }
-.vtl-ruler-tick { position: absolute; bottom: 0; height: 5px; border-left: 1px solid rgba(255, 255, 255, 0.14); }
-.vtl-ruler-tick.major { height: 10px; border-left-color: rgba(255, 255, 255, 0.3); }
-.vtl-ruler-label { position: absolute; left: 3px; bottom: 8px; font-size: 9px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-/* 오른쪽 끝 눈금은 라벨을 왼쪽으로 정렬해 창 밖으로 넘치지 않게 */
-.vtl-ruler-tick.end .vtl-ruler-label { left: auto; right: 2px; }
-/* 클립 트랙 — 각 클립을 길이 비례 너비로, 대표 썸네일 배경. 빨간 재생헤드가 가상 시간을 가리킨다. */
-.vtl-track {
-  position: relative; flex: none; height: 56px; border-radius: 8px; overflow: hidden;
-  display: flex; background: #0c0e13; border: 1px solid var(--border2); cursor: pointer; user-select: none;
+/* 소리 왼쪽 — ↻ 반복(켬 = 라임) · 배속(1x 아니면 라임). 단추마다 padding 을 정한다(전역 button 여백 함정). */
+.vtl-pb {
+  height: 28px; min-width: 30px; padding: 0 6px; border: 0; border-radius: 7px; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 800; font-variant-numeric: tabular-nums;
 }
-.vtl-clip { position: relative; min-width: 8px; height: 100%; border-right: 1px solid rgba(0, 0, 0, 0.5); overflow: hidden; }
-.vtl-clip:last-child { border-right: 0; }
-.vtl-clip img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0.7; }
-.vtl-clip.cur img { opacity: 1; }
-.vtl-clip.cur { box-shadow: inset 0 0 0 2px var(--accent); }
-.vtl-clip-ph { width: 100%; height: 100%; background: repeating-linear-gradient(45deg, #15171d, #15171d 5px, #0f1116 5px, #0f1116 10px); }
-.vtl-clip-n { position: absolute; left: 3px; top: 2px; font-size: 9px; font-weight: 800; background: rgba(0, 0, 0, 0.6); color: #fff; padding: 0 4px; border-radius: 3px; }
-.vtl-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #ff3b3b; box-shadow: 0 0 6px rgba(255, 59, 59, 0.8); pointer-events: none; z-index: 3; }
-.vtl-playhead::before { content: ""; position: absolute; top: -1px; left: -4px; border: 5px solid transparent; border-top-color: #ff3b3b; }
+.vtl-pb svg { display: block; }
+/* 켜짐 = 아이콘·글자만 라임(바탕 없음, Jay 2026-12-10). 올려도 바탕은 그대로 — 누른 뒤 커서가 남아 있어도 상자로 안 보이게 */
+.vtl-pb:hover { color: var(--text); }
+.vtl-pb.on, .vtl-pb.on:hover { color: var(--accent); }
+.vtl-speed { position: relative; }
+.vtl-speed-menu {
+  position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 5;
+  display: flex; flex-direction: column; padding: 4px; gap: 2px; border-radius: 9px;
+  background: #15171d; border: 1px solid var(--border2); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+}
+.vtl-speed-menu button {
+  padding: 4px 12px; border: 0; border-radius: 6px; cursor: pointer; background: transparent;
+  color: var(--text); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; text-align: center;
+}
+.vtl-speed-menu button:hover { background: rgba(255, 255, 255, 0.08); }
+.vtl-speed-menu button.on { color: var(--accent); }
+.vtl-vsep { width: 1px; height: 16px; background: rgba(255, 255, 255, 0.14); margin: 0 2px; }
+/* 재생 줄 왼쪽 — Time(총 길이). 비우면 클립 합(흐린 글자). 안 맞을 때만 빈 칸/넘침 + [맞추기]. */
+.vtl-tot { position: absolute; left: 0; top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: 7px; }
+.vtl-tot-lab { font-size: 12px; font-weight: 800; color: var(--text); opacity: 0.85; }
+.vtl-tot-in {
+  width: 104px; height: 28px; padding: 0 8px; box-sizing: border-box; border-radius: 7px;
+  border: 1.5px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--text); font-size: 13.5px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: center; outline: none;
+}
+.vtl-tot-in.auto { border-color: var(--border2); background: rgba(255, 255, 255, 0.04); color: var(--muted); }
+.vtl-tot-in:focus { border-color: var(--accent); color: var(--text); }
+.vtl-chip {
+  flex: none; white-space: nowrap; padding: 3px 8px; border-radius: 99px; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums;
+  color: #d9dde5; border: 1px dashed rgba(255, 255, 255, 0.3); background: rgba(255, 255, 255, 0.06);
+}
+.vtl-chip.over { color: #ffd3d3; border-color: rgba(255, 90, 90, 0.6); background: rgba(255, 70, 70, 0.12); }
+.vtl-fit {
+  flex: none; height: 26px; padding: 0 10px; border: 1px solid var(--border2); border-radius: 7px; cursor: pointer; white-space: nowrap;
+  background: rgba(255, 255, 255, 0.08); color: var(--text); font-size: 11.5px; font-weight: 800;
+}
+.vtl-fit:hover { background: rgba(255, 255, 255, 0.16); }
+/* 타임라인 = 눈금 줄 + 트랙 + 재생헤드(전체 높이 관통, 위에 지금 시각 — 그 자리만큼 위를 띄운다). */
+.vtl-timeline { position: relative; flex: none; margin-top: 14px; border: 1px solid var(--border2); border-radius: 10px; background: #0e1014; padding-bottom: 6px; }
+/* 눈금 줄 — 진한 띠 + 큰 밝은 타임코드(고정폭) · 큰 눈금은 띠 전체 높이 · 중간 · 작은 눈금(Jay 2026-12-10 시안 v5). */
+.vtl-ruler {
+  position: relative; height: 28px; overflow: hidden; cursor: pointer; user-select: none;
+  background: #191b21; border-bottom: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px 10px 0 0;
+}
+.vtl-ruler-tick { position: absolute; top: 0; height: 7px; border-left: 1px solid rgba(255, 255, 255, 0.28); }
+.vtl-ruler-tick.mid { height: 11px; border-left-color: rgba(255, 255, 255, 0.38); }
+.vtl-ruler-tick.major { height: 28px; border-left-color: rgba(255, 255, 255, 0.55); }
+.vtl-ruler-label {
+  position: absolute; left: 5px; bottom: 4px; white-space: nowrap; letter-spacing: 0.02em;
+  font: 600 12px/1 Consolas, "Cascadia Mono", monospace; color: #dfe2e8;
+}
+/* 클립 트랙 — 클립 상자를 길이 비례로(썸네일 + 종류·이름·길이). 오른쪽 끝 손잡이를 끌면 길이. */
+/* 눈금 줄·트랙·재생헤드가 같은 폭을 써야 % 자리가 맞는다 — 트랙에 가로 여백을 주지 않는다 */
+.vtl-track { position: relative; height: 78px; margin-top: 6px; background: #0c0e13; cursor: pointer; user-select: none; }
+.vtl-clip {
+  position: absolute; top: 3px; bottom: 3px; box-sizing: border-box; overflow: hidden; border-radius: 6px;
+  background: #3b6b9f; border: 1px solid #5d8dc2; border-left-width: 1px; margin-left: 1px;
+}
+.vtl-clip.cur { border-color: #8db8e6; }
+.vtl-clip.sel { outline: 2px solid var(--accent); outline-offset: -2px; z-index: 2; }
+.vtl-clip-body, .vtl-clip-ext { position: absolute; left: 0; top: 2px; height: 44px; overflow: hidden; }
+.vtl-clip-body { padding: 0 2px; box-sizing: border-box; }
+.vtl-clip-body img, .vtl-clip-ext img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 4px; }
+.vtl-clip-ph { width: 100%; height: 100%; border-radius: 4px; background: repeating-linear-gradient(45deg, #2a4a6e, #2a4a6e 5px, #22344a 5px, #22344a 10px); }
+.vtl-clip-ext { right: 0; top: 0; bottom: 0; height: auto; border-left: 2px dashed rgba(255, 255, 255, 0.85); }
+.vtl-clip-ext.hold { background: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.1) 6px, transparent 6px, transparent 12px); }
+.vtl-clip-ext.loop { background-repeat: repeat-x; background-position: 0 2px; }
+/* 늘린 칸 글자는 썸네일 줄 가운데 — 아래 이름 줄과 겹치지 않게 */
+.vtl-clip-ext span {
+  position: absolute; left: 50%; top: 14px; transform: translateX(-50%); max-width: 100%; box-sizing: border-box;
+  padding: 1px 6px; border-radius: 4px; background: rgba(0, 0, 0, 0.6); white-space: nowrap; overflow: hidden;
+  color: #fff; font-size: 11px; font-weight: 800;
+}
+.vtl-clip-n { position: absolute; left: 5px; top: 5px; font-size: 9px; font-weight: 800; background: rgba(0, 0, 0, 0.6); color: #fff; padding: 0 4px; border-radius: 3px; }
+.vtl-clip-lb { position: absolute; left: 6px; right: 10px; bottom: 5px; display: flex; gap: 6px; align-items: baseline; white-space: nowrap; overflow: hidden; }
+.vtl-clip-ext ~ .vtl-clip-lb { right: auto; max-width: calc(100% - 16px); }
+.vtl-clip-ty { flex: none; position: relative; top: -1px; padding: 0 4px; border-radius: 3px; background: #a9c8ea; color: #0f2236; font-size: 9.5px; font-weight: 800; }
+.vtl-clip-nm { overflow: hidden; color: #fff; font-size: 12px; font-weight: 800; }
+.vtl-clip-du { flex: none; color: #dce8f6; font-size: 12px; font-variant-numeric: tabular-nums; }
+.vtl-clip-hdl { position: absolute; right: 0; top: 0; bottom: 0; width: 8px; cursor: ew-resize; background: rgba(255, 255, 255, 0.18); z-index: 3; }
+.vtl-clip-hdl::after {
+  content: ""; position: absolute; left: 2px; top: 50%; width: 1px; height: 16px; margin-top: -8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.75); border-right: 1px solid rgba(255, 255, 255, 0.75);
+}
+.vtl-clip-hdl:hover, .vtl-clip.sel .vtl-clip-hdl { background: var(--accent); }
+.vtl-gap {
+  position: absolute; top: 3px; bottom: 3px; box-sizing: border-box; border-radius: 6px; border: 1px dashed rgba(255, 255, 255, 0.28);
+  background: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.05) 6px, transparent 6px, transparent 12px);
+  display: flex; align-items: center; justify-content: center; overflow: hidden; white-space: nowrap; color: #b9bdc6; font-size: 11.5px; font-weight: 700;
+}
+.vtl-over { position: absolute; top: 0; bottom: 0; background: rgba(255, 50, 50, 0.22); pointer-events: none; z-index: 2; }
+.vtl-endline { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px dashed var(--accent); pointer-events: none; z-index: 4; }
+.vtl-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ff3b3b; box-shadow: 0 0 6px rgba(255, 59, 59, 0.7); pointer-events: none; z-index: 6; }
+.vtl-playhead::before { content: ""; position: absolute; top: 0; left: -6px; width: 14px; height: 14px; background: #ff3b3b; clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%); }
+.vtl-now {
+  position: absolute; top: -21px; left: 50%; transform: translateX(-50%); padding: 3px 5px; border-radius: 4px; white-space: nowrap;
+  background: #ff3b3b; color: #fff; font: 700 11px/1 Consolas, "Cascadia Mono", monospace;
+}
+/* 아래 줄 — 안내 · 고른 클립의 길이 칸 */
+.vtl-foot { display: flex; align-items: center; gap: 14px; min-height: 26px; font-size: 11.5px; color: var(--muted); }
+.vtl-insp { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; color: var(--text); font-size: 12px; }
+.vtl-insp-nm { max-width: 260px; overflow: hidden; white-space: nowrap; }
+.vtl-num {
+  width: 56px; height: 24px; padding: 0 6px; box-sizing: border-box; border-radius: 6px; outline: none;
+  border: 1px solid var(--border2); background: rgba(255, 255, 255, 0.05);
+  color: var(--text); font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: center;
+}
+.vtl-num:focus { border-color: var(--accent); }
+.vtl-dim { color: var(--muted); white-space: nowrap; }
 
 /* ── 마지막으로 확인한 결과 배지 ────────────────────────────────────────────
    ★.thumb-overlay 안에 넣지 않는다 — 그 부모는 평소 숨어 있다가 호버·선택 때 나타나므로
@@ -2396,7 +2555,8 @@
 .scene-tabstrip .scene-tab-wrap.away .scene-tab { color: var(--muted2); }
 .scene-tabstrip .scene-tab-wrap.on { z-index: 1; height: 35px; margin: 0 9px -1px; padding-bottom: 3px; border-radius: 10px 10px 0 0; }
 .scene-tabstrip .scene-tab-wrap.on .scene-tab { background: transparent; padding: 0 2px 0 13px; }
-.scene-tabstrip .scene-tab-wrap.on::before, .scene-tabstrip .scene-tab-wrap.on::after { content: ""; position: absolute; bottom: -1px; width: 10px; height: 10px; pointer-events: none; }
+/* 휜 모서리 조각은 11px — 탭 1px 테두리(같은 라임) 안으로 1px 겹친다. 10px 로 맞닿기만 하면 크롬 확대(소수 배율)에서 반올림이 갈려 1px 틈이 보였다(Jay 12-11) */
+.scene-tabstrip .scene-tab-wrap.on::before, .scene-tabstrip .scene-tab-wrap.on::after { content: ""; position: absolute; bottom: -1px; width: 11px; height: 10px; pointer-events: none; }
 .scene-tabstrip .scene-tab-wrap.on::before { left: -11px; background: radial-gradient(circle at 0 0, transparent 9.5px, var(--accent) 10px); }
 .scene-tabstrip .scene-tab-wrap.on::after { right: -11px; background: radial-gradient(circle at 100% 0, transparent 9.5px, var(--accent) 10px); }
 .scene-tabstrip .scene-tab-folder { position: relative; height: 24px; margin-bottom: 6px; border-color: transparent; border-radius: 8px; background: rgba(255, 255, 255, 0.07); }
@@ -2575,10 +2735,4 @@
 }
 .scene-spot-chip > i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .scene-spot-chip.off > i { background: #5d636e; }
-.scene-board[data-result-drag] { box-shadow: inset 0 0 0 2px var(--accent, #c8f04a); }
 .scene-card[data-result-export] { opacity: .4; }
-.scene-result-drag-hint {
-  position: absolute; z-index: 100; left: 50%; bottom: 56px; transform: translateX(-50%);
-  pointer-events: none; padding: 8px 14px; border: 1px solid var(--accent, #c8f04a);
-  border-radius: 24px; background: #222; color: var(--accent, #c8f04a); font-size: 12px;
-}

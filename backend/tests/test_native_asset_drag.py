@@ -41,6 +41,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("app.active_account.capture_account_pin", lambda: ("", None))
     monkeypatch.setattr(assets, "_safe_project_dir", lambda project, req: tmp_path if project == "P" else None)
     monkeypatch.setattr(native, "available", lambda: True)
+    monkeypatch.setattr(native, "ready", lambda: True)
+    monkeypatch.setattr("app.services.mvboard_connection.identity", lambda account=None: {"hub_id": "fixturehub", "account_id": ""})
     monkeypatch.setattr(native, "capture_source", lambda: (1, 2, 3))
     with patch.object(native, "drag_files", return_value=True) as drag:
         yield tmp_path, drag
@@ -58,17 +60,74 @@ def test_three_files_are_ordered_and_not_zipped(env):
     assert result == {"dropped": True}
     paths, payload, _ = drag.call_args.args[:3]
     assert [Path(path).name for path in paths] == ["third.png", "first.png", "second.jpg"]
-    assert [item["path"] for item in json.loads(payload)] == ["third.png", "first.png", "second.jpg"]
+    assert [item["path"] for item in json.loads(dict(payload)[native.ASSET_MIME])] == ["third.png", "first.png", "second.jpg"]
+    assert [item['path'] for item in json.loads(dict(payload)['application/x-mvhub-items'])['items']] == ['third.png', 'first.png', 'second.jpg']
+    assert [kind for kind, _ in payload] == [native.ASSET_MIME, 'application/x-mvhub-items', 'application/x-mvhub-drag-origin']
+    assert dict(payload)['application/x-mvhub-drag-origin'] == 'fixturehub'
+    assert struct.unpack_from('<II', native.custom_data(payload))[1] == 3
     assert sorted(p.name for p in folder.iterdir()) == ["first.png", "second.jpg", "third.png"]
 
 
-@pytest.mark.parametrize("bad", ["missing.png", "../escape.png", "not-media.txt"])
+@pytest.mark.parametrize("bad", ["../escape.png", "not-media.txt"])
 def test_invalid_member_rejects_whole_selection(env, bad):
     folder, drag = env
     (folder / "ok.png").write_bytes(b"original")
     (folder / "not-media.txt").write_bytes(b"text")
     with pytest.raises(HTTPException):
         asyncio.run(assets.native_drag(body(["ok.png", bad]), request()))
+    drag.assert_not_called()
+
+
+def test_missing_file_uses_marker_without_hdrop_and_reports_count(env):
+    _, drag = env
+    result = asyncio.run(assets.native_drag(body(['missing.png']), request()))
+    assert result['dropped'] and result['missing'] == 1
+    assert result['message'] == '폴더용 파일은 0/1개 준비됐어요. 나머지 1개는 Hub에서 원본 파일을 찾지 못했어요.'
+    assert drag.call_args.args[0] == []
+    assert json.loads(dict(drag.call_args.args[1])['application/x-mvhub-items'])['items'][0]['path'] == 'missing.png'
+
+
+def test_notice_counts_ready_items_without_claiming_local_absence(env):
+    folder,drag=env
+    (folder/'ready.png').write_bytes(b'original')
+    result=asyncio.run(assets.native_drag(body(['ready.png','unconfirmed.png']),request()))
+    assert (result['files'],result['total'],result['missing'])==(1,2,1)
+    assert result['message']=='폴더용 파일은 1/2개 준비됐어요. 나머지 1개는 Hub에서 원본 파일을 찾지 못했어요.'
+    assert len(drag.call_args.args[0])==1
+
+
+@pytest.mark.parametrize('local_assets',[False,True])
+@pytest.mark.parametrize('has_marker',[False,True])
+def test_notice_joins_sentences_without_duplicate_periods(local_assets,has_marker):
+    notice=assets._drag_notice(1,'Hub 식별자를 확인하지 못했어요.',total=2,local_assets=local_assets,has_marker=has_marker)
+    assert '. .' not in notice['message'] and '..' not in notice['message']
+    assert notice['message'].endswith('확인하지 못했어요.')
+    assert notice['message'].count('Hub 식별자')==1
+    assert notice['message'].startswith('폴더용 파일은 1/2개 준비됐어요.')
+    assert ('원본을 가져옵니다' in notice['message']) is (has_marker and not local_assets)
+    assert ('원본 파일을 찾지 못했어요' in notice['message']) is (has_marker and local_assets)
+
+
+def test_media_named_folder_is_not_a_missing_media_file(env):
+    folder, drag = env
+    (folder / 'folder.png').mkdir()
+    with pytest.raises(HTTPException):
+        asyncio.run(assets.native_drag(body(['folder.png']), request()))
+    drag.assert_not_called()
+
+
+def test_ready_helper_dying_before_dispatch_gets_short_retry_notice(env):
+    folder, drag = env
+    (folder / 'one.png').write_bytes(b'one')
+    drag.side_effect = native.NotReadyError('not ready')
+    assert asyncio.run(assets.native_drag(body(['one.png']), request()))['reason'] == 'not_ready'
+
+
+def test_not_ready_does_not_resolve_assets(env, monkeypatch):
+    _, drag = env
+    monkeypatch.setattr(native, 'ready', lambda: False)
+    monkeypatch.setattr(assets, '_safe_project_dir', lambda *args: pytest.fail('preparation before ready'))
+    assert asyncio.run(assets.native_drag(body(['a.png']), request()))['reason'] == 'not_ready'
     drag.assert_not_called()
 
 
@@ -255,25 +314,17 @@ def test_cancelled_file_preparation_keeps_lock_and_skips_next_file(env, monkeypa
     drag.assert_not_called()
 
 
-def test_cancelled_shell_preparation_skips_next_pidl_and_releases_allocations(monkeypatch):
-    event = threading.Event()
-    parsed, freed, uninitialized = [], [], []
-    def parse(path, _bind, output, _flags, _attrs):
-        parsed.append(path)
-        output._obj.value = 123
-        event.set()
-        return 0
-    api = SimpleNamespace(
-        ole=SimpleNamespace(OleInitialize=lambda _reserved: 0,
-                            OleUninitialize=lambda: uninitialized.append(True),
-                            CoTaskMemFree=lambda pidl: freed.append(pidl.value)),
-        shell=SimpleNamespace(SHParseDisplayName=parse),
-    )
-    monkeypatch.setattr(native, "_api", lambda: api)
+def test_cancelled_data_preparation_does_not_build_object_and_uninitializes(monkeypatch):
+    event = threading.Event(); event.set()
+    uninitialized = []
+    api = SimpleNamespace(ole=SimpleNamespace(OleInitialize=lambda _:0,
+        OleUninitialize=lambda:uninitialized.append(True)))
+    monkeypatch.setattr(native, "_api", lambda:api)
+    monkeypatch.setattr(native, "DataObject", lambda *_:pytest.fail("cancelled preparation built object"))
     with pytest.raises(InterruptedError):
-        with native.data_object(["first.png", "second.png"], "[]", event):
+        with native.data_object(["first.png"], "[]", event):
             pytest.fail("cancelled preparation produced an IDataObject")
-    assert parsed == ["first.png"] and freed == [123] and uninitialized == [True]
+    assert uninitialized == [True]
 
 
 @pytest.mark.parametrize("cancelled,escape,keys,expected", [
@@ -322,7 +373,7 @@ def test_cancel_after_ole_entry_uses_owned_drop_source_and_copy_only(monkeypatch
         assert source and effects == 1
         event.set()
         return native._method(source, 3, native.HR, ct.c_int, native.DWORD)(source, False, 1)
-    api = SimpleNamespace(user=SimpleNamespace(GetAsyncKeyState=lambda _key: 0x8000,
+    api = SimpleNamespace(user=SimpleNamespace(GetAsyncKeyState=lambda key: 0x8000 if key == 1 else 0,
                           GetSystemMetrics=lambda _key: 0, GetCursorPos=lambda _point: True),
                           shell=SimpleNamespace(SHDoDragDrop=do_drag))
     @contextmanager
@@ -339,7 +390,7 @@ def test_cancel_after_ole_entry_uses_owned_drop_source_and_copy_only(monkeypatch
 @pytest.mark.parametrize("condition", ["cancelled", "expired", "released"])
 def test_gesture_ending_during_shell_preparation_never_starts_drag(monkeypatch, condition):
     cancelled = threading.Event()
-    api = SimpleNamespace(user=SimpleNamespace(GetAsyncKeyState=lambda _key: 0 if condition == "released" else 0x8000,
+    api = SimpleNamespace(user=SimpleNamespace(GetAsyncKeyState=lambda key: 0x8000 if key == 1 and condition != "released" else 0,
                           GetSystemMetrics=lambda _key: 0, GetCursorPos=lambda _point: True),
                           shell=SimpleNamespace(SHDoDragDrop=lambda *_args: pytest.fail("late native drag")))
 
@@ -370,7 +421,7 @@ def test_physical_button_and_input_desktop_guard_prevent_early_drop(monkeypatch,
 
     def key_state(key):
         pressed_keys.append(key)
-        return 0x8000 if held[0] else 0
+        return 0x8000 if held[0] and key == (2 if swapped else 1) else 0
 
     def do_drag(_window, _data, source, effects, effect):
         continuation = native._method(source, 3, native.HR, ct.c_int, native.DWORD)
@@ -399,7 +450,8 @@ def test_physical_button_and_input_desktop_guard_prevent_early_drop(monkeypatch,
     result = native._drag_files_on_thread(["a.png"], "[]", int(time.time() * 1000), cancelled,
                                           (1, 2, 3), lambda: dropped.append("approved") or True)
     assert result is cursor_available
-    assert set(pressed_keys) == ({2} if swapped else {1})
+    expected_keys = {2 if swapped else 1} | ({27} if cursor_available else set())
+    assert set(pressed_keys) == expected_keys
     assert dropped == (["detached", "approved"] if cursor_available else [])
 
 
@@ -466,8 +518,9 @@ def test_actual_windows_object_contains_three_files_and_internal_payload(tmp_pat
         hdrop = read_format(15)
         assert struct.unpack_from("<I", hdrop)[0] == 20
         assert hdrop[20:].decode("utf-16-le").rstrip("\0").split("\0") == paths
-        shell_ids = read_format(api.user.RegisterClipboardFormatW("Shell IDList Array"))
-        assert struct.unpack_from("<I", shell_ids)[0] == 3
+        # No implicit Shell formats or PIDLs: only CF_HDROP and one custom bundle.
+        fmt = native.FormatEtc(api.user.RegisterClipboardFormatW("Shell IDList Array"), None, 1, -1, 1)
+        assert native._method(obj, 5, native.HR, ct.POINTER(native.FormatEtc))(obj, ct.byref(fmt)) < 0
         custom = read_format(api.user.RegisterClipboardFormatW(native.CUSTOM_FORMAT))
         assert custom == native.custom_data(payload)
     assert all(Path(path).read_bytes() == b"fixture-not-uploaded" for path in paths)

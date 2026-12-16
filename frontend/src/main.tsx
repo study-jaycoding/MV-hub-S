@@ -3,7 +3,7 @@ import { StrictMode, Suspense, lazy, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { PromptProvider } from "./lib/prompt";
 import { installFileDropGuard } from "./lib/media";
-import { adoptCanvasCoordinator, announceCanvasWindow, claimCanvasWindow, claimSceneWriter, claimSceneWindow, currentSceneWindow, EMBED_MODES, findFloatingCanvas, findSceneWindows, isCanvasFollower, isCanvasWindow, isSceneWindow, openerSceneWritesSettled, rememberEmbedWindowRect, retireCanvasWindow, setCanvasFloatStart, setCanvasReturnRead, setSceneWriterRead, shareCanvasMemory, setSceneOwnershipChanged } from "./lib/popupWindows";
+import { adoptAssetsWindowName, adoptCanvasCoordinator, announceAssetsWindow, announceCanvasWindow, claimCanvasWindow, claimSceneWriter, claimSceneWindow, currentSceneWindow, EMBED_MODES, findFloatingCanvas, findSceneWindows, isCanvasFollower, isCanvasWindow, isSceneWindow, openerSceneWritesSettled, rememberEmbedWindowRect, retireCanvasWindow, setCanvasFloatStart, setCanvasReturnRead, setSceneWriterRead, shareCanvasMemory, setSceneOwnershipChanged } from "./lib/popupWindows";
 import { applyAccent, applyReduceMotion, loadAccent, loadLang, loadReduceMotion } from "./lib/theme";
 import { bootSceneStore, notifySceneUnloadRecovery, readLegacyScenesRaw, recoverSceneUnloadJournal, restoreUndoHistories, setSceneUnloadInputFlush } from "./lib/sceneBoot";
 import { readWorkingBucket, refreshSceneStore, setAsidePendingWrites, settleSceneWrites } from "./lib/sceneStore";
@@ -40,11 +40,13 @@ document.documentElement.setAttribute("lang", loadLang());
 applyReduceMotion(loadReduceMotion());
 installFileDropGuard(); // 받는 곳이 없는 자리에 놓인 파일을 브라우저가 새 탭으로 열지 않게(분리 창도 같다)
 installApiGate(); // 모든 fetch 앞 관문 — 다른 탭 로그아웃 뒤 멈춤·늦은 401 판정(Jay 결정 4B). 어떤 요청보다 먼저 건다
-rememberEmbedWindowRect(); // 별도 창(Assets·관리·캔버스·Agent)은 닫힐 때 자리·크기를 적어 다음에 그 자리로 뜬다 — 메인 창은 아무것도 안 한다
 
 // `/?embed=assets` 로 열면 Assets 만 독립 창으로 렌더(분리된 브라우저 창).
 const query = new URLSearchParams(window.location.search);
 const embed = query.get("embed");
+// 트레이 MV Assets 로 바로 연 어셋 창(본창이 연 창이 아니라 이름이 없다) — 본창에서 연 어셋 창과 같은 자리 기억을 쓴다(12-16)
+if (embed === EMBED_MODES.assets && !window.name && !window.opener) adoptAssetsWindowName();
+rememberEmbedWindowRect(); // 별도 창(Assets·관리·캔버스·Agent)은 닫힐 때 자리·크기를 적어 다음에 그 자리로 뜬다 — 메인 창은 아무것도 안 한다
 const cleanFeed = query.get("cleanfeed");
 
 const root = createRoot(document.getElementById("root")!);
@@ -76,19 +78,17 @@ function renderStoreError(message: string) {
     "background:#1a1316;color:#cdd3dc;font:14px/1.7 'Malgun Gothic',system-ui,sans-serif";
   const title = document.createElement("b");
   title.style.cssText = "display:block;margin-bottom:8px;font-size:16px;color:#ff9b9b";
-  title.textContent = "캔버스 저장소를 열지 못했습니다";
+  title.textContent = t("캔버스 저장소를 열지 못했습니다");
   const body = document.createElement("p");
   body.style.cssText = "margin:0 0 14px";
-  body.textContent =
-    "작업물은 그대로 있습니다. 브라우저가 저장소를 막고 있거나(시크릿 창·사이트 데이터 차단) " +
-    "다른 창이 쓰고 있을 수 있습니다. 다른 창을 닫고 다시 시도하세요.";
+  body.textContent = t("작업물은 그대로 있습니다. 브라우저가 저장소를 막고 있거나(시크릿 창·사이트 데이터 차단) 다른 창이 쓰고 있을 수 있습니다. 다른 창을 닫고 다시 시도하세요.");
   const detail = document.createElement("p");
   detail.style.cssText = "margin:0 0 14px;font-size:12px;color:#8a93a2";
   detail.textContent = message;
   const buttonCss =
     "padding:7px 16px;border-radius:8px;font-weight:700;cursor:pointer;margin-right:8px;";
   const retry = document.createElement("button");
-  retry.textContent = "다시 시도";
+  retry.textContent = t("다시 시도");
   retry.style.cssText = buttonCss + "border:1px solid #3c4a2e;background:#2f3a24;color:#c4e84a";
   retry.onclick = () => window.location.reload();
   box.append(title, body, detail, retry);
@@ -97,7 +97,7 @@ function renderStoreError(message: string) {
   const raw = readLegacyScenesRaw();
   if (raw) {
     const rescue = document.createElement("button");
-    rescue.textContent = "옛 캔버스 자료 내려받기";
+    rescue.textContent = t("옛 캔버스 자료 내려받기");
     rescue.style.cssText = buttonCss + "border:1px solid #3a4150;background:#1f242d;color:#cdd3dc";
     rescue.onclick = () => {
       const url = URL.createObjectURL(new Blob([raw], { type: "application/json" }));
@@ -119,6 +119,7 @@ if (cleanFeed) {
   render(<CleanFeedApp session={cleanFeed} keyValue={query.get("key") ?? ""} />);
 } else if (embed === EMBED_MODES.assets) {
   installPopupLogoutWatch(); // 분리 창에는 메인의 인증 훅이 없다 — 다른 탭 로그아웃을 여기서 본다(Jay 결정 4B). 창의 리스너보다 먼저
+  announceAssetsWindow(); // 본창의 [어셋] 단추가 이 창을 안다(트레이로 먼저 띄웠어도)
   render(<AssetsWindow />);
 } else if (embed === EMBED_MODES.manage) {
   installPopupLogoutWatch();
@@ -167,7 +168,7 @@ if (cleanFeed) {
   const claimThenSettle = async () => {
     const claimed = isSceneWindow() ? await claimSceneWindow() : await claimCanvasWindow();
     if (!claimed) {
-      document.body.textContent = "캔버스가 이미 다른 창에 떠 있거나 창 상태를 확인하지 못했습니다.";
+      document.body.textContent = t("캔버스가 이미 다른 창에 떠 있거나 창 상태를 확인하지 못했습니다.");
       return false;
     }
     announceCanvasWindow(); // 메인 창의 되돌리기 기록·복사한 노드도 이때 받아 온다
@@ -190,7 +191,7 @@ if (cleanFeed) {
       if (!isCanvasFollower()) return renderStoreError(error instanceof Error ? error.message : String(error));
     }
     const context = currentSceneWindow();
-    if (isSceneWindow() && (!context || !readWorkingBucket(context.bucket).some(scene => scene.id === context.sceneId))) return renderStoreError("대상 씬을 읽지 못했습니다.");
+    if (isSceneWindow() && (!context || !readWorkingBucket(context.bucket).some(scene => scene.id === context.sceneId))) return renderStoreError(t("대상 캔버스를 읽지 못했습니다."));
     await restoreUndoHistories(); // 새로 고치기 전의 되돌리기 기록 — 보드가 처음 열릴 때 바로 쓰게(늦으면 기다리지 않고 띄운다)
     render(<><App /><SceneBootNotice onReady={() => { appReady = true; notifySceneUnloadRecovery(); }} /></>);
     startSceneWriter();

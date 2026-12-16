@@ -79,17 +79,25 @@ it("디자인 토큰·입력층 순서의 CSS 계약을 유지한다", () => {
   expect(rule(".scene-grid")).toContain("rgba(255, 255, 255, 0.09)"); expect(rule(".scene-grid")).toContain("22px 22px");
   const bar = rule(".scene-minimap-zoom, .scene-object-toolbar");
   for (const token of ["height: 40px", "gap: 2px", "padding: 4px", "background: #1c1e21", "border-radius: 12px", "0 4px 8px rgba(0, 0, 0, 0.2)"]) expect(bar).toContain(token);
-  expect(rule(".scene-minimap.has-zoom")).toContain("top: 51.4px"); // 원래 크기 90%(Jay 12-02) — 10 + (40 + 6) × 0.9
+  // 줌 막대만 34px(Jay 12-11 시안 A) — 공용 규칙(그룹 도구 막대)은 위 40px 그대로
+  for (const token of ["height: 34px", "padding: 2px 4px"]) expect(rule(".scene-minimap-zoom")).toContain(token);
+  expect(rule(".scene-minimap-zoom button")).toContain("height: 28px");
+  expect(rule(".scene-minimap.has-zoom")).toContain("top: 46px"); // 원래 크기 90%(Jay 12-02) — 10 + (34 + 6) × 0.9
   const picker = rule(".scene-nodepick");
   for (const token of ["width: 200px", "padding: 8px", "blur(16px)", "border-radius: 16px", "overflow-y: auto"]) expect(picker).toContain(token);
   expect(rule(".scene-nodepick-item")).toContain("height: 36px");
   expect(rule(".scene-group-lock-shield")).toContain("z-index: 10"); expect(rule(".scene-group-hd")).toContain("z-index: 11");
-  for (const token of ["height: 24px", "font-size: 13px", "font-weight: 600", "line-height: 1", "padding: 0 8px 2px", "border-radius: 6px", "transform-origin: 0 0"]) expect(rule(".scene-group-hd")).toContain(token);
+  for (const token of ["height: 24px", "font-size: 13px", "font-weight: 600", "line-height: 1", "padding: 0 8px 2px", "border-radius: 8px 6px 6px 6px", "transform-origin: 0 0"]) expect(rule(".scene-group-hd")).toContain(token); // 왼쪽 위 8px = 틀 모서리(12-11 안쪽)
   expect(rule(".scene-group-name-input")).toContain("font-size: 13px");
   expect(css).not.toMatch(/\.scene-group-count\s*\{/);
   expect(rule(".scene-group")).toContain("z-index: 0; pointer-events: none");
   expect(rule(".scene-group-edge")).toContain("z-index: 1; pointer-events: auto");
   expect(rule(".scene-group-resize")).toContain("z-index: 2");
+  // 모서리 삼각형(Jay 12-14 시안 v11) — 안 고름 회색(색 정한 그룹도) · 올림 그룹 색 60% · 고름 그룹 색
+  expect(rule(".scene-group-resize::after")).toContain("var(--border2) 45%");
+  expect(rule(".scene-group-resize::after")).not.toContain("--gc");
+  expect(rule(".scene-group-resize:hover::after")).toContain("color-mix(in srgb, var(--gc, var(--accent)) 60%, transparent) 45%");
+  expect(rule(".scene-group.selected .scene-group-resize::after")).toContain("var(--gc, var(--accent)) 45%");
   for (const side of ["top", "right", "bottom", "left"]) {
     const edge = rule(`.scene-group-edge.edge-${side}`), dimension = side === "top" || side === "bottom" ? "height" : "width";
     expect(edge).toContain(`${side}: calc(0px - var(--scene-group-edge-half, 12px))`);

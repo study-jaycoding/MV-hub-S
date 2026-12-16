@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SceneHeadToolbar } from "../src/components/scene/SceneHeadToolbar";
 import { SceneToolRail } from "../src/components/scene/SceneToolRail";
-import { setLang } from "../src/lib/i18n";
+import { setLang, t } from "../src/lib/i18n";
 import type { SceneCard } from "../src/lib/scenes";
 
 vi.mock("../src/components/scene/SceneObjectToolbar", () => ({ SceneObjectToolbar: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
@@ -23,6 +23,24 @@ function head(card: SceneCard, tableTarget?: ComponentProps<typeof SceneHeadTool
     cameraSource: { subscribe: () => noop, getSnapshot: () => ({ x: 0, y: 0, z: 1 }) } } as ComponentProps<typeof SceneHeadToolbar>;
   act(() => root.render(<SceneHeadToolbar {...anchor} card={card} tableTarget={tableTarget} onStyle={noop} onDelete={noop} />));
 }
+
+it("translates canvas import, storage and window notices", () => {
+  const messages = [
+    "대상 캔버스를 읽지 못했습니다.", "새 캔버스는 메인 창에서 열어 주세요.",
+    "캔버스를 이 창으로 가져오지 못했습니다", "캔버스 가져오기에 실패했습니다.",
+    "캔버스가 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다",
+    "캔버스를 찾을 수 없습니다.", "캔버스 저장소를 열지 못했습니다",
+    "편집한 길이로 저장하려면 MV Hub를 업데이트해 주세요",
+    "다른 탭에서 이 캔버스가 변경됐습니다 — 새로고침하면 반영됩니다.",
+    "이 PC에 원본이 없어 새 수정은 기록에 연결되지 않으며 수정 상태를 저장하지 않습니다",
+  ];
+  expect(messages.map(t)).toEqual(messages);
+  setLang("en");
+  for (const message of messages) expect(t(message)).not.toMatch(/[가-힣]|\bscene\b/i);
+  expect(t("{n}개 복사 · {m}개 제외")).toBe("{n} copied · {m} skipped");
+  expect(t("성공 {ok} · 거절 {no} · 변경 없음 {same} · 미처리 또는 미확인 {left}"))
+    .toBe("{ok} succeeded · {no} rejected · {same} unchanged · {left} pending or unconfirmed");
+});
 
 it("localizes_head_toolbar_and_open_menus_when_language_changes", () => {
   head({ id: "h", kind: "head", x: 0, y: 0, bg: "#ffffff" });

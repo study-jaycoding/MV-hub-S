@@ -46,7 +46,7 @@ def local_owner(request, actor):
     return actor(request) if account else (active_account.active_uid() or actor(request))
 
 
-def remote_cached_file(location_id,request, *, proxy, owner_for, prepare=True, check_operation=None):
+def remote_cached_file(location_id,request, *, proxy, owner_for, prepare=True, check_operation=None, wait_for_cache=True, metadata_only=False):
     from fastapi import HTTPException
     connection=(proxy.base_url(),proxy.token())
     owner=owner_for(request)
@@ -61,13 +61,26 @@ def remote_cached_file(location_id,request, *, proxy, owner_for, prepare=True, c
     check_context()
     # The server repeats its project ACL check even when this PC already has the bytes.
     info=proxy.proxy_json('GET','/api/asset-sync/locations/'+location_id)
+    if metadata_only:
+        locator = asset_sync_cache.file_location(info,account_key=account_key,owner_uid=owner,server_origin=connection[0])
+        if info['location_id'] != location_id:
+            raise HTTPException(status_code=502,detail='asset_metadata_mismatch')
+        check_context()
+        return locator, info['name']
     def download(*args, **kwargs):
         check_context()
         if not prepare:
             raise HTTPException(status_code=409,detail='asset_bytes_not_prepared')
         return proxy.stream_download(*args, **kwargs)
-    path=asset_sync_cache.cached_file(info,account_key=account_key,owner_uid=owner,
-        server_origin=connection[0],download=download,check_context=check_context)
+    try:
+        path=asset_sync_cache.cached_file(info,account_key=account_key,owner_uid=owner,
+            server_origin=connection[0],download=download,check_context=check_context,
+            **({"wait": False} if not wait_for_cache else {}))
+    except HTTPException as exc:
+        if prepare or exc.status_code != 409 or exc.detail != 'asset_bytes_not_prepared':
+            raise
+        check_context()
+        path=None  # The permitted name is already known; missing bytes do not require a download.
     return path,info['name']
 
 
@@ -346,13 +359,14 @@ def _transfer_error(exc):
     return 'asset_transfer_failed'
 
 
-def process_one():
+def process_one(changed=None):
     # Capture account and DB epoch before any IO; account switches cannot settle into the new account.
     with db.pinned_share_operation():
         owner = active_account.active_uid()
         account_key = active_account.account_key() or ''
-        token = shared_connection.token()
-        origin = shared_connection.base_url()
+        with active_account.transition_lock:
+            token = shared_connection.token()
+            origin = shared_connection.base_url()
         if not owner or not token:
             return False
         with db.get_connection() as conn:
@@ -393,28 +407,44 @@ def process_one():
         if shared_connection.base_url() != origin or shared_connection.token() != token:
             receipt, error = None,'asset_connection_changed'
         with db.get_connection() as conn:
-            ledger.settle(conn,row,receipt=receipt,error=error)
-        return True
+            updated = ledger.settle(conn,row,receipt=receipt,error=error)
+        operation = db.capture_share_operation()
+    if updated and receipt and changed is not None:
+        _mark_if_current(changed, operation, origin, token)
+    return True
 
 
-def verify_one():
+def _mark_if_current(changed, operation, origin, token):
+    # 고정 구간을 벗어나 실제 활성 계정과 다시 대조한다.
+    if (operation == db.capture_share_operation() and origin == shared_connection.base_url()
+            and token == shared_connection.token()):
+        changed.append(True)
+
+
+def verify_one(changed=None):
     """Check one due receipt and repair confirmed loss from a verified, non-deleted local copy."""
     with db.pinned_share_operation():
         owner = active_account.active_uid()
         account_key = active_account.account_key() or ''
-        token, origin = shared_connection.token(), shared_connection.base_url()
+        with active_account.transition_lock:
+            token, origin = shared_connection.token(), shared_connection.base_url()
         if not owner or not token:
             return False
         now = time.time()
         with db.get_connection() as conn:
-            conn.execute('BEGIN IMMEDIATE')
-            row = conn.execute(
-                "SELECT o.*,l.path,l.state local_state,b.sha256,b.bytes FROM asset_sync_outbox o "
+            due = (
+                " FROM asset_sync_outbox o "
                 "JOIN asset_location l ON l.location_id=o.local_location_id "
                 "JOIN asset_blob b ON b.asset_content_id=o.asset_content_id "
                 "WHERE o.owner_uid=? AND o.account_key=? AND o.server_origin=? "
-                "AND o.state='ready' AND o.next_retry_at<=? ORDER BY o.next_retry_at LIMIT 1",
-                (owner, account_key, origin, now)).fetchone()
+                "AND o.state='ready' AND o.next_retry_at<=?")
+            params = (owner, account_key, origin, now)
+            if conn.execute("SELECT 1" + due + " LIMIT 1", params).fetchone() is None:
+                return False
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute(
+                "SELECT o.*,l.path,l.state local_state,b.sha256,b.bytes"
+                + due + " ORDER BY o.next_retry_at LIMIT 1", params).fetchone()
             if row is None:
                 return False
             row = dict(row)
@@ -444,13 +474,16 @@ def verify_one():
         if shared_connection.base_url() != origin or shared_connection.token() != token:
             return True
         with db.get_connection() as conn:
-            conn.execute(
+            updated = conn.execute(
                 "UPDATE asset_sync_outbox SET state=?,last_error_code=?,next_retry_at=? "
                 "WHERE sync_id=? AND state='ready' AND receipt_json=? AND owner_uid=? AND account_key=? "
                 "AND server_origin=? AND storage_id=? AND root_revision=?",
                 (next_state, error, now if next_state == 'queued' else now + 3600,
                  row['sync_id'], row['receipt_json'], owner, account_key, origin, row['storage_id'], row['root_revision']))
-        return True
+        operation = db.capture_share_operation()
+    if updated.rowcount == 1 and next_state != 'ready' and changed is not None:
+        _mark_if_current(changed, operation, origin, token)
+    return True
 
 
 async def run_backfill():
@@ -462,6 +495,16 @@ async def run_backfill():
         await asyncio.sleep(5)
 
 
+async def _run_local_step(step):
+    from ..ws import manager
+    changed = []
+    worked = await to_thread_non_abandon(step, changed)
+    if changed and not config.AUTH_ENABLED:
+        with suppress(Exception):  # 알림 실패가 전송·재검증 주기를 바꾸지 않는다.
+            await manager.broadcast({"type": "asset_sync_changed"})
+    return worked
+
+
 async def run_worker():
     from . import asset_destination
     while True:
@@ -470,8 +513,8 @@ async def run_worker():
         try:
             more = False
             if not config.AUTH_ENABLED:
-                more = await to_thread_non_abandon(process_one)
-                await to_thread_non_abandon(verify_one)
+                more = await _run_local_step(process_one)
+                await _run_local_step(verify_one)
             more = await to_thread_non_abandon(asset_destination.process_one) or more
         except Exception:
             more = False
@@ -520,6 +563,12 @@ def wake():
         if event is not None:
             with suppress(RuntimeError):
                 loop.call_soon_threadsafe(event.set)
+
+
+def destination_worker_status():
+    reason = ('read_only' if config.READ_ONLY else 'no_proxy' if os.getenv('CONTENT_HUB_NO_PROXY','0') == '1'
+              else 'stopping' if _stopping else 'not_running' if _task is None or _task.done() else None)
+    return {'enabled': reason is None, 'reason': reason}
 
 
 def start():

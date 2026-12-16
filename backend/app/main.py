@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import logging
 import os
@@ -17,7 +18,7 @@ import re
 import sqlite3
 import sys
 import warnings
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, suppress, nullcontext
 
 # Windows 함정: CLI 브리지(asyncio subprocess)는 Proactor 이벤트 루프가 필요하다.
 # 아래처럼 import 시점에 Proactor 정책을 박아두면 일반 실행(uvicorn app.main:app)에서는
@@ -102,6 +103,7 @@ from .routers import (
     mcp,
     mcp_adapter,
     mcp_v2,
+    mvboard,
     notifications,
     projects,
     publish,
@@ -120,6 +122,7 @@ from .routers import (
 )
 from .services import auth as auth_svc
 from .services import cli_bridge
+from .services import windows_drag
 from .services import server_relocation
 from .services.agent_signals import agent_signals
 from .services.async_tools import to_thread_non_abandon
@@ -143,6 +146,8 @@ from .services.operational_logging import (
     configure_operational_logging,
     log_event,
     should_log_http_request,
+    start_queued_logging,
+    stop_queued_logging,
 )
 from .services.operational_health import (
     OperationalAlertTracker,
@@ -155,11 +160,11 @@ from .services.upload_limits import UploadBodyLimitMiddleware
 from .services.runtime_metrics import metrics as runtime_metrics
 from .services.runtime_activation import ActivationAdmissionMiddleware, runtime_identity
 from .services.path_safety import safe_join
-from .services.remote_realtime import RemoteRealtimeBridge, relay_event
+from .services.remote_realtime import ConfigResult, ConfigStatus, RemoteRealtimeBridge, relay_event
 from .services.resolve_selection_monitor import selection_monitor as resolve_selection_monitor
 from .services.syncer import periodic_sync
 from .usecases.gen_requests import shutdown_request_estimates
-from .ws import manager
+from .ws import TEAM_EVENTS, manager
 
 _runtime_log = logging.getLogger("mvhub.runtime")
 _SLOW_REQUEST_MS = float(os.environ.get("CONTENT_HUB_SLOW_REQUEST_MS", "1000"))
@@ -173,27 +178,27 @@ _operational_alerts = OperationalAlertTracker()
 _THUMB_PREWARM_JOIN_TIMEOUT = 3.0
 
 
-def _remote_realtime_config() -> tuple[str, str] | None:
+def _remote_realtime_config() -> ConfigResult:
     """현재 활성 로컬 계정의 공유 서버 연결값. 로그인·계정전환 때 자동으로 달라진다."""
     if not _proxy.is_worker_hub():
         return None
 
-    # 이 함수는 브리지의 이벤트 루프에서 동기로 호출된다. 계정 전환을 기다리면 loop 전체를
-    # 막으므로 즉시 획득할 때만 URL·token을 같은 계정 DB에서 짧게 읽고, 연결 전에는 놓는다.
+    # 잠금 경합은 토큰 부재와 구분해 곧 다시 읽는다. URL·token은 같은 계정 DB에서 읽는다.
     if not active_account.transition_lock.acquire(blocking=False):
         return None
     try:
         token = _proxy.token()
-        if not token:
-            return None
+        if token is None or token == "":
+            return ConfigStatus.NO_TOKEN
         return _proxy.base_url(), token
     finally:
         active_account.transition_lock.release()
 
 
 remote_realtime_bridge = RemoteRealtimeBridge(
-    _remote_realtime_config,
+    lambda: _remote_realtime_config(),
     lambda event: relay_event(event, manager),
+    on_team_status=lambda ready: manager.team_watch_status(ready),
 )
 
 
@@ -782,11 +787,72 @@ async def _stop_clean_feed() -> None:
         logging.getLogger(__name__).warning("클린 피드 종료 정리 실패", exc_info=True)
 
 
+_native_drag_heartbeats: dict[asyncio.AbstractEventLoop, tuple[asyncio.Task, int]] = {}
+
+
+async def _native_drag_loop_heartbeat() -> None:
+    """Best-effort 10ms diagnostic pulse; gaps also include OS timer scheduling."""
+    from .services import windows_drag
+    previous = time.perf_counter_ns()
+    while True:
+        await asyncio.sleep(.01)
+        now = time.perf_counter_ns()
+        interval_ms = (now-previous)/1_000_000
+        previous = now
+        try:
+            windows_drag.trace("loop_heartbeat", [{"interval_ms": interval_ms,
+                "delay_ms": max(0, interval_ms-10)}], request_id=0, at_ns=now, elapsed_ms=interval_ms)
+        except Exception:
+            pass  # Diagnostic output failure must not alter the running application.
+
+
+def _start_native_drag_heartbeat():
+    if os.environ.get("MVHUB_DRAG_TRACE") != "1":
+        return None
+    loop = asyncio.get_running_loop()
+    state = _native_drag_heartbeats.get(loop)
+    if state is not None and not state[0].done():
+        _native_drag_heartbeats[loop] = (state[0], state[1]+1)
+        return state[0]
+    heartbeat = _native_drag_loop_heartbeat()
+    try:
+        task = asyncio.create_task(heartbeat, name="native-drag-loop-heartbeat")
+    except BaseException:
+        heartbeat.close()
+        raise
+    _native_drag_heartbeats[loop] = (task, 1)
+    return task
+
+
+async def _stop_native_drag_heartbeat(task) -> None:
+    loop = task.get_loop()
+    state = _native_drag_heartbeats.get(loop)
+    if state is None or state[0] is not task:
+        return
+    if state[1] > 1:
+        _native_drag_heartbeats[loop] = (task, state[1]-1)
+        return
+    del _native_drag_heartbeats[loop]
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """시작·종료 어느 단계에서 실패해도 원인을 구조화 로그에 남긴다."""
+    from .services import windows_drag, async_tools
+
     phase = "startup"
+    queued_output = start_queued_logging()
+    heartbeat = None
     try:
+        heartbeat = _start_native_drag_heartbeat()
+        import mimetypes
+        if not mimetypes.inited:
+            await async_tools.to_thread_non_abandon(mimetypes.init)
+        windows_drag.start_background()
+        async_tools.native_drag_executor()
         async with _application_lifespan(app):
             phase = "running"
             try:
@@ -804,9 +870,59 @@ async def lifespan(app: FastAPI):
                 exc_info=True,
             )
         raise
+    finally:
+        try:
+            if heartbeat is not None:
+                await _stop_native_drag_heartbeat(heartbeat)
+        finally:
+            try:
+                await asyncio.to_thread(windows_drag.stop)
+            finally:
+                try:
+                    await async_tools.to_thread_non_abandon(async_tools.stop_native_drag_executor)
+                finally:
+                    from .services import media_cache, thumbs
+                    try:
+                        try:
+                            await async_tools.to_thread_non_abandon(media_cache.stop_remote_downloads)
+                        finally:
+                            await async_tools.to_thread_non_abandon(thumbs.stop_web_thumb_executor)
+                    finally:
+                        await async_tools.to_thread_non_abandon(stop_queued_logging, queued_output)
 
 
-app = FastAPI(title="Millionvolt Hub", version="0.1.0", lifespan=lifespan)
+class _NativeDragTraceMiddleware:
+    def __init__(self, app, *, stage, root=False):
+        self.app, self.stage, self.root = app, stage, root
+
+    async def __call__(self, scope, receive, send):
+        if (scope["type"] != "http" or scope.get("method") != "POST"
+                or scope.get("path") not in {"/api/assets/native-drag-generations", "/api/assets/native-drag"}
+                or os.environ.get("MVHUB_DRAG_TRACE") != "1"):
+            return await self.app(scope, receive, send)
+        async def measured_receive():
+            with windows_drag.trace_span("body_receive"):
+                return await receive()
+        async def measured_send(message):
+            with windows_drag.trace_span("response_send"):
+                await send(message)
+        with windows_drag.trace_request() if self.root else nullcontext():
+            with windows_drag.trace_span(self.stage):
+                if self.root:
+                    frontend = next((value for name, value in scope.get("headers", ())
+                                     if name == b"x-mvhub-drag-trace-request"), b"")
+                    if re.fullmatch(rb"[0-9]{1,16}:[0-9]{1,9}", frontend):
+                        windows_drag.trace("frontend_request", [{"frontend_request_id": frontend.decode("ascii")}])
+                await self.app(scope, measured_receive if self.root else receive, measured_send if self.root else send)
+
+
+class _TracedFastAPI(FastAPI):
+    def build_middleware_stack(self):
+        # Preserve middleware ordering and wrap the complete ASGI request, including body parsing.
+        return _NativeDragTraceMiddleware(super().build_middleware_stack(), stage="http", root=True)
+
+
+app = _TracedFastAPI(title="Millionvolt Hub", version="0.1.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -824,6 +940,7 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=[MUTATION_ID_HEADER, MUTATION_DOMAINS_HEADER],
 )
+app.add_middleware(_NativeDragTraceMiddleware, stage="cors")
 
 app.include_router(library.router)
 app.include_router(generation_views.router)  # 개인 '마지막으로 본' 표시(고정 경로 — /generations/{id} 와 안 겹침)
@@ -863,6 +980,8 @@ app.include_router(clean_feed.router)  # 편집 탭 클린 피드 전용 창(로
 app.include_router(app_windows.router)  # 별도 창(Assets·관리)을 앱 창 위로(로컬 허브 — 이 PC 만)
 app.include_router(mcp.router)
 app.include_router(mcp_adapter.router)
+app.include_router(mvboard.router)
+app.include_router(mvboard.original_router)
 app.include_router(mcp_v2.router)
 from .services.agent_chat import enabled as agent_chat_enabled  # noqa: E402 - 라우터 등록 바로 앞에서만 쓴다
 
@@ -919,6 +1038,7 @@ _CLEAN_FEED_MEDIA = re.compile(r"/api/clean-feed/media/[0-9a-f]{32}/[0-9]{1,10}"
 
 
 @app.middleware("http")
+@windows_drag.traced_async("auth")
 async def auth_enforcement(request: Request, call_next):
     request.state.account = None
     path = request.url.path
@@ -937,6 +1057,9 @@ async def auth_enforcement(request: Request, call_next):
     # UI 까지 닫는 계약). /api/auth/me 처럼 공개지만 계정을 읽는 API 는 그대로 아래를 탄다.
     if not (path.startswith("/api/") or path.startswith("/media")):
         return await call_next(request)
+    # Board의 전용 열쇠는 정확히 이 POST 라우터에서만 검사한다(쿠키·Bearer를 쓰지 않는다).
+    if request.method == "POST" and path == "/api/board/original":
+        return await call_next(request)
     # 토큰(헤더 또는 쿠키)이 있으면 모드와 무관하게 계정을 실어둔다(/me·관리자 검증·표시에).
     # ★'무효 토큰'과 '지금은 검증 불가(DB 교체로 서명 시크릿을 못 읽음)'는 결과가 같아도 원인이
     # 다르다 — 전자만 로그아웃(401)이고 후자는 일시 거부(503)다. 검증한 그 순간의 원인을 표식으로
@@ -954,7 +1077,11 @@ async def auth_enforcement(request: Request, call_next):
         if email:
             # SQLite busy_timeout 대기는 이벤트 루프가 아니라 워커 스레드에서 기다린다.
             # 계정 상태는 즉시 반영해야 하므로 여기서는 TTL 캐시를 두지 않는다.
-            acc = await asyncio.to_thread(repo.get_account, email)
+            if request.method == "POST" and path == "/api/assets/native-drag-generations":
+                from .services.async_tools import to_native_drag_thread
+                acc = await to_native_drag_thread("lookup", repo.get_account, email)
+            else:
+                acc = await asyncio.to_thread(repo.get_account, email)
             if acc and acc["status"] == "approved":
                 # 비번 변경/리셋 후엔 그 이전 발급 토큰을 거부(탈취 대응). 스탬프 없는 계정
                 # (한 번도 안 바꿈)은 검사 생략 → 배포 시 기존 세션 일괄 로그아웃 방지.
@@ -1019,6 +1146,7 @@ async def auth_enforcement(request: Request, call_next):
 # library 는 같은 계정에, Assets·PM은 데이터 없는 전역 신호로 보내며 디바운스는 ws.manager가 담당한다.
 # 본 서버와 위임 프록시는 mutation_notify의 같은 판정 계약을 사용한다.
 @app.middleware("http")
+@windows_drag.traced_async("mutation_notify")
 async def mutation_notify(request: Request, call_next):
     response = await call_next(request)
     try:
@@ -1027,6 +1155,12 @@ async def mutation_notify(request: Request, call_next):
             await manager.broadcast({'type': 'scene_writer_changed'})
         if not AUTH_ENABLED and response.headers.get('X-MVHub-Scene-Writer-Want') == '1':
             await manager.broadcast({'type': 'scene_writer_want'})
+        if not AUTH_ENABLED and getattr(request.state, "remote_config_changed", False):
+            await remote_realtime_bridge.invalidate()
+        if AUTH_ENABLED and 200 <= response.status_code < 300:
+            for event in TEAM_EVENTS:
+                if event in getattr(request.state, "team_changes", ()):
+                    manager.notify_domain(event)
         domains = without_unchanged_library(
             notification_domains(request.method, path, response.status_code),
             bool(getattr(request.state, "library_unchanged", False)),
@@ -1061,6 +1195,7 @@ async def mutation_notify(request: Request, call_next):
 # 최외곽에서 먼저 돌며, 데이터 경로면 로컬 라우터에 닿기 전에 단락(서버 응답 verbatim).
 # 서버 본체(AUTH on)·미로그인 허브는 통과해 자기 라우터로 처리.
 @app.middleware("http")
+@windows_drag.traced_async("proxy")
 async def data_proxy(request: Request, call_next):
     return await _proxy.data_proxy_middleware(request, call_next)
 
@@ -1069,12 +1204,15 @@ async def data_proxy(request: Request, call_next):
 # 실측 1,664,434 B → 85,501 B(5.1%). 경로·메서드를 좁혀 미디어·스트리밍·Range 에는 닿지 않는다.
 # 허브(AUTH off)는 같은 PC 브라우저(루프백)에는 압축하지 않고, 공유 서버(AUTH on)는 레벨 2 — list_gzip.py 머리말.
 app.add_middleware(ListGzipMiddleware, **list_gzip_options(AUTH_ENABLED))
+app.add_middleware(_NativeDragTraceMiddleware, stage="gzip")
 
 
 # multipart 파싱·로컬→공유서버 프록시가 본문을 읽기 전에 전체 바이트 상한을 강제한다.
 # AUTH off 원격 가드는 이 뒤에 등록되어 더 바깥에서 불필요한 원격 본문을 먼저 거부한다.
 app.add_middleware(UploadBodyLimitMiddleware)
+app.add_middleware(_NativeDragTraceMiddleware, stage="body_limit")
 app.add_middleware(ActivationAdmissionMiddleware)
+app.add_middleware(_NativeDragTraceMiddleware, stage="admission")
 
 
 # 사본 서버(서버 이사 연습·복원 드릴) — 로그인 외 업무 변경 요청을 막는다. 저장·미러(렌더 폴더 쓰기·이동)·
@@ -1088,6 +1226,7 @@ _READ_ONLY_ALLOWED = {
 
 
 @app.middleware("http")
+@windows_drag.traced_async("read_only_guard")
 async def read_only_guard(request: Request, call_next):
     if (
         READ_ONLY
@@ -1102,6 +1241,7 @@ async def read_only_guard(request: Request, call_next):
 # 가 데이터 경로를 서버로 단락시키기 전에 원격 요청을 전부 차단한다. 프록시보다 바깥에 있어야
 # 프록시 데이터 GET(팀 목록 등)까지 막힌다(안쪽에 두면 프록시 단락에 가려져 새던 허점 정정).
 @app.middleware("http")
+@windows_drag.traced_async("remote_guard")
 async def auth_off_remote_guard(request: Request, call_next):
     if not AUTH_ENABLED and not ALLOW_REMOTE_AUTH_OFF:
         host = (request.client.host if request.client else "") or ""
@@ -1115,6 +1255,7 @@ async def auth_off_remote_guard(request: Request, call_next):
 
 # 가장 바깥쪽 운영 관측 — 인증 거부·프록시 단락까지 포함한 실제 사용자 요청을 센다.
 @app.middleware("http")
+@windows_drag.traced_async("runtime_observation")
 async def runtime_observation(request: Request, call_next):
     started = runtime_metrics.request_begin()
     status = 500
@@ -1475,7 +1616,7 @@ async def websocket_endpoint(ws: WebSocket):
         while True:
             got_message = False
             try:
-                await asyncio.wait_for(ws.receive_text(), timeout=_WS_RECV_TIMEOUT_SECONDS)
+                text = await asyncio.wait_for(ws.receive_text(), timeout=_WS_RECV_TIMEOUT_SECONDS)
                 got_message = True
             except asyncio.TimeoutError:
                 pass
@@ -1524,6 +1665,16 @@ async def websocket_endpoint(ws: WebSocket):
                     if stamp2 is not auth_svc.SECRET_UNAVAILABLE and stamp2 != pcat2:
                         await ws.close(code=1008, reason=_WS_REASON_AUTH_REQUIRED)
                         return
+            if got_message and isinstance(text, str) and len(text) <= 256 and text.lstrip().startswith("{"):
+                try:
+                    message = json.loads(text)
+                except ValueError:
+                    continue
+                if message.get("type") == "team_watch" and type(message.get("version")) is int and message["version"] == 1:
+                    ready = AUTH_ENABLED or await remote_realtime_bridge.team_ready()
+                    await manager.team_watch_status(ready, ws)
+                if message.get("type") == "mvboard_watch" and isinstance(message.get("enabled"), bool):
+                    manager.watch_board(ws, message["enabled"])
     except WebSocketDisconnect:
         pass
     except Exception:

@@ -172,6 +172,7 @@ def test_merge_valid_order_and_response_cleanup(tmp_path, png, monkeypatch):
         result = await library.merge_videos(library.MergeReq(srcs=["/media/2.png", "/media/1.png"]))
         assert result.status_code == 200
         assert result.media_type == "video/mp4"
+        assert "X-MVHub-Merge-Timing" not in result.headers
         assert result.background is not None
         await result.background()
 
@@ -187,3 +188,73 @@ def test_merge_limit_keeps_413_without_resolving(monkeypatch):
         asyncio.run(library.merge_videos(library.MergeReq(srcs=["a"] * (library.MERGE_MAX_CLIPS + 1))))
     assert raised.value.status_code == 413
     resolver.assert_not_called()
+
+
+# ── View 재생 창 길이(2026-12-10): 클립 길이·Time·반복이 오면 그 길이대로, 안 오면 지금과 같은 합치기 ──
+def test_merge_timing_plan_matches_screen_rule():
+    assert library._merge_timing(None, None) == (None, 0.0)
+    assert library._merge_timing([2.0, None], 10.0) == ([2.0, None], 0.0)  # 원래 길이를 모르는 칸이 있으면 Time 은 안 쓴다
+    assert library._merge_timing([2.0, 2.0, 2.0], 3.0) == ([2.0, 1.0, 0.0], 0.0)  # Time 을 넘친 뒤는 잘린다
+    lens, gap = library._merge_timing([2.0, 2.0], 5.5)
+    assert lens == [2.0, 2.0] and gap == pytest.approx(1.5)  # 남으면 끝에 검은 화면
+
+
+@pytest.mark.parametrize("extra", [
+    {"durs": [1.0]}, {"durs": [1.0, 0.0]}, {"durs": [1.0, float("nan")]}, {"durs": [1.0, 99999.0]},
+    {"total": 0.0}, {"total": float("inf")},
+])
+def test_merge_rejects_bad_timing_before_resolving(monkeypatch, extra):
+    resolver = AsyncMock()
+    monkeypatch.setattr(library, "_resolve_local_media", resolver)
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(library.merge_videos(library.MergeReq(srcs=["a", "b"], **extra)))
+    assert raised.value.status_code == 400
+    resolver.assert_not_called()
+
+
+def test_merge_passes_timing_and_drops_clips_past_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(library, "_resolve_local_media", AsyncMock(side_effect=[(tmp_path / f"{i}.png", True) for i in range(3)]))
+    original_mkdtemp = library.tempfile.mkdtemp
+    monkeypatch.setattr(library.tempfile, "mkdtemp", lambda *args, **kwargs: original_mkdtemp(*args, dir=tmp_path, **kwargs))
+    seen = {}
+
+    def encode(items, workdir, **timed):
+        seen.update(names=[p.name for p, _ in items], **timed)
+        output = workdir / "merged.mp4"
+        output.write_bytes(b"synthetic output")
+        return output
+
+    monkeypatch.setattr(library, "_merge_clips_sync", encode)
+
+    async def run():
+        result = await library.merge_videos(library.MergeReq(srcs=["a", "b", "c"], durs=[2.0, 2.0, 2.0], total=3.0, loop=True))
+        await result.background()
+        assert result.headers.get("X-MVHub-Merge-Timing") == "1"
+
+    asyncio.run(run())
+    assert seen == {"names": ["0.png", "1.png"], "durs": [2.0, 1.0], "gap": 0.0, "loop": True}
+
+
+def test_merge_real_ffmpeg_lengths_hold_loop_and_gap(tmp_path, png):
+    import re
+    import subprocess
+
+    ff = library.thumbs._ffmpeg_bin()
+    if not ff:
+        pytest.skip("ffmpeg 없음")
+    image = tmp_path / "a.png"
+    image.write_bytes(png)
+    video = tmp_path / "v.mp4"
+    subprocess.run([ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=160x90:r=30",
+                    "-pix_fmt", "yuv420p", str(video)], check=True, timeout=60)
+
+    def length(path):  # ffprobe 가 없는 PC 도 있다(이 PC) — ffmpeg -i 의 Duration 줄을 읽는다
+        err = subprocess.run([ff, "-hide_banner", "-i", str(path)], capture_output=True, text=True, errors="replace", timeout=30).stderr
+        h, m, s = re.search(r"Duration: (\d+):(\d+):([\d.]+)", err).groups()
+        return int(h) * 3600 + int(m) * 60 + float(s)
+
+    for loop in (False, True):  # 1초 영상을 2초로 — 멈춤·되풀이 둘 다 + 이미지 0.5초 + 끝 검은 화면 0.5초 = 3초
+        work = tmp_path / f"work-{loop}"
+        work.mkdir()
+        merged = library._merge_clips_sync([(image, True), (video, False)], work, durs=[0.5, 2.0], gap=0.5, loop=loop)
+        assert length(merged) == pytest.approx(3.0, abs=0.15)

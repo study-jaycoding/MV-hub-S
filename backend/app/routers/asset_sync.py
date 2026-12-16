@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
@@ -63,6 +63,24 @@ class RegisterIn(BaseModel):
     target_project_id: str | None = Field(default=None,max_length=100)
     target_workspace_id: str | None = Field(default=None,max_length=100)
     expected_asset_content_id: str | None = Field(default=None,pattern='^sha256:[a-f0-9]{64}$')
+
+
+class DestinationItem(BaseModel):
+    model_config = {'extra': 'forbid'}
+    sync_id: str = Field(pattern='^[a-f0-9]{32}$')
+    revision: str = Field(pattern='^[a-f0-9]{64}$')
+
+
+class DestinationControl(BaseModel):
+    model_config = {'extra': 'forbid'}
+    context: str = Field(pattern='^[a-f0-9]{64}$')
+    items: list[DestinationItem] = Field(min_length=1, max_length=2000)
+
+
+class DestinationRetarget(DestinationControl):
+    project: str = Field(min_length=1, max_length=255)
+    project_id: str | None = Field(default=None, max_length=100)
+    dir: str = Field(default='', max_length=2048)
 
 
 def _local_owner(request):
@@ -304,13 +322,26 @@ def location_info(location_id: str,request: Request):
 
 
 @local_router.get('/receipts')
+def local_receipts(request: Request, project_id: str | None = None):
+    return local_status(request, project_id)
+
+
 @local_router.get('/status')
-def local_status(request: Request,project_id: str | None=None):
+def local_status(request: Request, project_id: str | None = None, view: Literal['full', 'items'] = 'full'):
+    return _status(request, project_id, view)
+
+
+def _status(request, project_id, view, ids=None):
     from ..services import asset_destination, generation_asset_destinations
-    owner=_local_owner(request)
-    account_key=active_account.account_key() or ''
-    with db.get_connection() as conn:
-        return {'items':ledger.status_rows(conn,owner,project_id),
+    with db.pinned_share_operation(capture_local_operation(request)):
+        owner=_local_owner(request)
+        with db.get_connection() as conn:
+            items = ledger.status_rows(conn, owner, project_id, asset_content_ids=ids)
+            if view == 'items':
+                return {'items': items}
+            account_key=active_account.account_key() or ''
+            return {'context': asset_destination.context(owner), 'worker': sync.destination_worker_status(),
+                'items':items,
                 'destinations': asset_destination.status(conn, owner),
                 'generation_destinations': generation_asset_destinations.status(conn, owner),
                 'summary': {**ledger.transfer_summary(conn,owner,account_key,_proxy.base_url()),
@@ -318,18 +349,91 @@ def local_status(request: Request,project_id: str | None=None):
                             'rescanning': asset_backfill.rescanning(owner,account_key,_proxy.base_url())}}
 
 
+def _destination_control(body, request, action, workspace_id=None):
+    from ..services import asset_destination, asset_destination_admission as admission, asset_paths
+    from . import assets
+    try:
+        with db.pinned_share_operation(capture_local_operation(request)):
+            owner = _local_owner(request)
+            if asset_destination.context(owner) != body.context:
+                raise HTTPException(409, 'asset_destination_context_changed')
+            target = None
+            if action == 'retarget':
+                if body.project in (*asset_paths.INTERNAL_FOLDERS, asset_paths.COMBINED_INTERNAL_PROJECT):
+                    target = {'kind': 'internal'}
+                else:
+                    normalized = admission.normalize_request(body.project, body.dir, body.project_id)
+                    target = assets.folder_destination(request, normalized['project'], normalized['dir'], owner,
+                        project_id=normalized.get('project_id'), strict=True,
+                        workspace={'scope': 'team', 'id': workspace_id} if workspace_id else None)
+            results = asset_destination.control(owner=owner, expected_context=body.context,
+                items=[item.model_dump() for item in body.items], action=action, destination=target)
+        if action == 'approve' and any(item['result'] == 'approved' for item in results):
+            sync.wake()
+        return {'results': results, 'worker': sync.destination_worker_status()}
+    except db.DatabaseEpochChanged:
+        raise HTTPException(409, 'asset_destination_context_changed') from None
+    except admission.DestinationError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+@local_router.post('/destinations/approve')
+def destination_approve(body: DestinationControl, request: Request):
+    return _destination_control(body, request, 'approve')
+
+
+@local_router.post('/destinations/retarget')
+def destination_retarget(body: DestinationRetarget, request: Request,
+                         workspace_id: Annotated[str | None, Query(max_length=100)] = None):
+    return _destination_control(body, request, 'retarget', workspace_id)
+
+
+@local_router.post('/destinations/remove')
+def destination_remove(body: DestinationControl, request: Request):
+    return _destination_control(body, request, 'remove')
+
+
 @local_router.post('/resolve')
-def local_resolve(body: ResolveIn,request: Request):
-    data=local_status(request,body.project_id)
-    data['items']=[r for r in data['items'] if r['asset_content_id'] in body.asset_content_ids]
+def local_resolve(body: ResolveIn, request: Request, view: Literal['full', 'items'] = 'full'):
+    epoch = active_account.account_epoch()
+    try:
+        with db.pinned_share_operation(capture_local_operation(request)):
+            connection = shared_connection.PINNED_CONNECTION.get() or shared_connection.stored_connection()
+
+            def check():
+                db.require_share_operation_epoch()
+                if shared_connection.stored_connection() != connection or active_account.account_epoch() != epoch:
+                    raise HTTPException(409, 'asset_connection_changed')
+
+            with _proxy.pinned_connection(connection):
+                check()
+                data = _status(request, body.project_id, view, body.asset_content_ids)
+                check()
+                _resolve_missing(body, data, check)
+                check()
+                return data
+    except db.DatabaseEpochChanged:
+        raise HTTPException(409, 'asset_connection_changed') from None
+
+
+def _resolve_missing(body, data, check):
     ready={r['asset_content_id'] for r in data['items'] if r['state']=='ready' and r.get('server_origin')==_proxy.base_url()}
     missing=[cid for cid in body.asset_content_ids if cid not in ready or body.previous_location_ids.get(cid)]
     if missing and _proxy.proxying():
-        remote=_proxy.proxy_json('POST','/api/asset-sync/resolve',body={'project_id':body.project_id,'asset_content_ids':missing,'previous_location_ids':{cid:body.previous_location_ids[cid] for cid in missing if cid in body.previous_location_ids}})
+        check()
+        try:
+            remote = _proxy.proxy_json('POST', '/api/asset-sync/resolve', body={
+                'project_id': body.project_id, 'asset_content_ids': missing,
+                'previous_location_ids': {cid: body.previous_location_ids[cid] for cid in missing if cid in body.previous_location_ids},
+            })
+        except HTTPException as exc:
+            if exc.status_code != 401:  # 만료된 토큰은 프록시가 직접 지운다.
+                check()
+            raise
+        check()
         for row in remote.get('items') or []:
             if row.get('asset_content_id') in missing and row.get('project_id')==body.project_id:
                 data['items'].append({**row,'server_origin':_proxy.base_url(),'server_file_path':row.get('file_path'),'target_project_id':body.project_id})
-    return data
 
 
 @local_router.post('/register')
@@ -396,6 +500,11 @@ def _registration_source(file_path,request):
     return path,False
 
 
+def _wake_if_queued(result):
+    if result['sync_state'] == 'queued' and not sync._stopping:
+        sync.wake()
+
+
 def _snapshot_registration(body,request,path):
     media_type=asset_io.media_type(path.name)
     if not media_type:
@@ -423,6 +532,7 @@ def _snapshot_registration(body,request,path):
             raise HTTPException(status_code=403,detail='asset_local_ownership_required')
         saved,_=asset_io.find_or_commit_media(tmp,dest,path.name,digest.hexdigest(),media_type,size)
         result=sync.register_local(saved,body.file_path,digest.hexdigest(),size,media_type,_local_owner(request),body.target_project_id,original_name=path.name)
+        _wake_if_queued(result)
         return result
     finally:
         tmp.unlink(missing_ok=True)
@@ -455,8 +565,10 @@ async def _local_ingest(request,file,original_file_path,target_project_id,target
             raise HTTPException(status_code=400,detail='asset_empty')
         def commit_and_register():
             saved,_=asset_io.find_or_commit_media(tmp,dest,name,digest,media_type,size)
-            return sync.register_local(saved,original_file_path,digest,size,media_type,
+            result=sync.register_local(saved,original_file_path,digest,size,media_type,
                 owner,target_project_id or None,original_name=name)
+            _wake_if_queued(result)
+            return result
         return await to_thread_non_abandon(commit_and_register)
     finally:
         await to_thread_non_abandon(tmp.unlink,missing_ok=True)
@@ -468,5 +580,7 @@ def retry(request: Request):
     with db.get_connection() as conn:
         ledger.retry_failed(conn,_local_owner(request),active_account.account_key() or '',_proxy.base_url())
         generation_asset_destinations.retry(conn, _local_owner(request))
+    if not sync._stopping:
+        sync.wake()
     asset_backfill.request_rescan()
     return local_status(request)

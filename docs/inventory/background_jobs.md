@@ -39,6 +39,9 @@
 | `balance_retry_loop() (name=balance-retry)` | create_task | _proxy.is_worker_hub() and balance_delivery_enabled() | `backend/app/routers/_telemetry.py` |
 | `_runtime_report_loop(_METRICS_LOG_INTERVAL) (name=runtime-metrics-log)` | create_task | _METRICS_LOG_INTERVAL > 0 | `backend/app/main.py` |
 | `agent_chat.service.start_image_cleanup` | 호출 | agent_chat_enabled() and not READ_ONLY | `backend/app/routers/agent_chat.py` |
+| `start_queued_logging` | 호출 | 항상 | `backend/app/services/operational_logging.py` |
+| `_start_native_drag_heartbeat` | 호출 | 항상 | `backend/app/main.py` |
+| `windows_drag.start_background` | 호출 | 항상 | `backend/app/services/windows_drag.py` |
 
 ## ② 응답 뒤에 도는 것 (BackgroundTasks)
 
@@ -58,13 +61,17 @@
 | 파일 | 함수 | 방식 | 대상 |
 | --- | --- | --- | --- |
 | `agent_push.py` | `_run_with_tree_kill` | Thread | `_read_pipe` |
+| `backend/app/main.py` | `_start_native_drag_heartbeat` | create_task | `heartbeat (name=native-drag-loop-heartbeat)` |
 | `backend/app/main.py` | `_start_worker_backup_bootstrap` | create_task | `_worker_backup_bootstrap() (name=worker-backup-bootstrap)` |
 | `backend/app/repo/share_state_intents.py` | `async_share_state_action_locks` | create_task | `asyncio.to_thread(_hold_sync_gate) (name=share-state-identity-gate)` |
 | `backend/app/routers/_telemetry.py` | `_schedule_on_loop` | create_task | `_drain_soon() (name=telemetry-drain)` |
 | `backend/app/routers/assets.py` | `_generation_drag_files` | create_task | `resolve(asset, own)` |
-| `backend/app/routers/assets.py` | `_generation_request` | create_task | `watch_connection()` |
-| `backend/app/routers/assets.py` | `_generation_request` | create_task | `watch_context()` |
+| `backend/app/routers/assets.py` | `_generation_drag_files` | create_task | `resolve({"file_path": url}, False)` |
+| `backend/app/routers/assets.py` | `_generation_request` | create_task | `watch_connection()` ×2 |
+| `backend/app/routers/assets.py` | `_generation_request` | create_task | `watch_context()` ×2 |
 | `backend/app/routers/assets.py` | `_native_drag_pinned` | create_task | `watch_disconnect()` |
+| `backend/app/routers/board_original.py` | `OriginalResponse.__call__` | create_task | `monitor()` |
+| `backend/app/routers/board_original.py` | `OriginalResponse.__call__` | create_task | `response(response_scope, receive, guarded_send)` |
 | `backend/app/routers/comfy.py` | `_start_run` | Thread | `_run_comfy_job_worker` |
 | `backend/app/routers/comfy.py` | `collect_unresolved_run` | Thread | `_collect_run_worker` |
 | `backend/app/routers/gen_requests.py` | `_release_claim_on_abort` | create_task | `release_claim(acc["email"], realtime_scope(acc), rid, agent_id)` |
@@ -104,6 +111,9 @@
 | `backend/app/services/history_autofill.py` | `schedule_history_auto_start._spawn` | create_task | `auto_start_history_import(account_email, reason="gap") (name=history-gap-auto-start)` |
 | `backend/app/services/media_preservation.py` | `PeriodicMediaPreservation.start` | create_task | `self._run() (name=media-preservation)` |
 | `backend/app/services/media_preservation.py` | `_claim_and_process_non_abandon` | create_task | `process()` |
+| `backend/app/services/mvboard_install.py` | `bring_board_forward` | Thread | `run (name=mvboard-front)` |
+| `backend/app/services/mvboard_watch.py` | `BoardWatch.subscribe` | Thread | `self._run (name=mvboard-watch)` |
+| `backend/app/services/operational_logging.py` | `_QueuedLogOutput.__init__` | Thread | `self._consume (name=native-drag-log-output)` |
 | `backend/app/services/remote_realtime.py` | `RemoteRealtimeBridge._consume` | create_task | `websocket.recv()` |
 | `backend/app/services/remote_realtime.py` | `RemoteRealtimeBridge.start` | create_task | `self._run() (name=remote-realtime-bridge)` |
 | `backend/app/services/resolve_panel.py` | `cache` | create_task | `worker()` |
@@ -122,10 +132,12 @@
 | `backend/app/services/win_job.py` | `_Pump.__init__` | Thread | `self._read (name=resolve-child-stdout)` |
 | `backend/app/services/win_job.py` | `_Pump.__init__` | Thread | `self._write (name=resolve-child-stdin)` |
 | `backend/app/services/win_job.py` | `_adopt` | Thread | `work (name=resolve-child-adopt)` |
-| `backend/app/services/windows_drag.py` | `_run_worker` | Thread | `commands` |
-| `backend/app/services/windows_drag.py` | `_run_worker` | Thread | `watch_owner` |
-| `backend/app/services/windows_drag.py` | `drag_files` | Thread | `read_messages` |
-| `backend/app/services/windows_drag.py` | `drag_files` | Thread | `write_messages` |
+| `backend/app/services/windows_drag.py` | `Resident.start` | Thread | `self._supervise` |
+| `backend/app/services/windows_drag.py` | `_Helper.__init__` | Thread | `self._read` |
+| `backend/app/services/windows_drag.py` | `_Helper.__init__` | Thread | `self._write` |
+| `backend/app/services/windows_drag.py` | `_run_worker` | Thread | `read_commands` |
+| `backend/app/services/windows_drag.py` | `_run_worker` | Thread | `watch_parent` |
+| `backend/app/services/windows_drag.py` | `_run_worker` | Thread | `watch_tracking` |
 | `backend/app/services/worker_backup.py` | `PeriodicWorkerBackupUpload.start` | create_task | `self._run() (name=periodic-worker-backup)` |
 | `backend/app/usecases/comfy_usage.py` | `schedule_initial` | Thread | `_initial_worker` |
 | `backend/app/usecases/gen_requests.py` | `_schedule_request_estimate` | create_task | `_record_request_estimate(gen_id, account_email, payload)` |
@@ -134,6 +146,7 @@
 | `backend/app/ws.py` | `ConnectionManager._deliver` | create_task | `self._collect(client, "overflow")` |
 | `backend/app/ws.py` | `ConnectionManager._schedule_notify` | create_task | `self._debounced_notify()` |
 | `backend/app/ws.py` | `ConnectionManager.connect` | create_task | `self._sender_loop(client)` |
+| `backend/app/ws.py` | `ConnectionManager.watch_board.deliver` | create_task | `self._collect(client, "overflow")` |
 | `open_link.py` | `run` | Thread | `request` |
 | `run_agent_session.py` | `_claude_version` | Thread | `lambda: out.append(proc.stdout.read(cap + 1))` |
 | `run_agent_session.py` | `_start_claude_install` | Thread | `_claude_install_after_commit (name=claude-install-after-commit)` |

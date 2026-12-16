@@ -40,12 +40,28 @@ import {
 import type { WorkspaceOption } from "../../types";
 import { UsagePeriodPicker } from "./UsagePeriodPicker";
 import { CreditPoolSection } from "./CreditPoolSection";
+import { chartScaleMax } from "../../lib/creditPlan";
 
 type Metric = "credits" | "count";
-type TooltipMetric = Metric | "both" | "final" | "yield";
+type TooltipMetric = Metric | "both" | "final" | "yield" | "shared" | "share_yield" | "shared_credits" | "final_credits" | "duration" | "shared_duration";
 type ModelTooltipRow = Pick<TeamModelRow, "model" | "count" | "credits"> & {
   final_count?: number;
+  shared_count?: number;
+  shared_credits?: number;
+  final_credits?: number;
+  duration_seconds?: number | null;
+  shared_duration_seconds?: number | null;
+  output_type?: string | null;
 };
+
+// 영상·소리는 '개', 그림은 '장'(대시보드 정보 창 — Jay 2026-12-16)
+function unit(row: ModelTooltipRow): string {
+  return row.output_type === "image" ? "장" : "개";
+}
+
+function percent(part: number | undefined, total: number): string {
+  return total ? (((part || 0) / total) * 100).toFixed(1) : "0.0";
+}
 
 function n(value: number): string {
   return Math.round(value || 0).toLocaleString();
@@ -56,35 +72,43 @@ function credits(value: number): string {
   return formatCredits(roundCredits(value || 0));
 }
 
-function chartScaleMax(value: number): number {
-  if (value <= 0) return 0;
-  const rawStep = value / 4;
-  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
-  const normalized = rawStep / magnitude;
-  const niceStep = normalized <= 1 ? 1
-    : normalized <= 2 ? 2
-      : normalized <= 2.5 ? 2.5
-        : normalized <= 5 ? 5
-          : 10;
-  return niceStep * magnitude * 4;
+// 공유 칸 — 옛 서버(shared_count 없음)는 '—', 있으면 수(0 포함)
+function sharedText(value: number | undefined): string {
+  return value == null ? "—" : n(value);
+}
+
+// 생성 대비 비율 칸 — 0% 는 회색(.zero)으로 흐리게
+function RatePill({ part, total, kind, rate }: { part: number | undefined; total: number; kind: "share" | "final"; rate?: number }) {
+  if (part == null) return <span className="usage-score zero">—</span>;
+  const value = rate ?? (total ? (part / total) * 100 : 0);
+  return <span className={`usage-score${kind === "share" ? " share" : ""}${value ? "" : " zero"}`}>{value.toFixed(1)}%</span>;
+}
+
+const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
+// 하루 단위 막대(주·달 보기)의 요일·오늘·앞날 — 시각 단위 막대는 날짜가 아니라 비워 둔다
+function dayInfo(bucket: string): { weekday: string; today: boolean; future: boolean } | null {
+  if (bucket.includes("T") || bucket.length < 10) return null;
+  const date = new Date(Number(bucket.slice(0, 4)), Number(bucket.slice(5, 7)) - 1, Number(bucket.slice(8, 10)));
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return { weekday: WEEKDAYS[date.getDay()], today: date.getTime() === today.getTime(), future: date > today };
 }
 
 function shortName(value: string | null | undefined, fallback: string): string {
   return (value || "").trim() || fallback;
 }
 
-function ModelTooltip({
+// 마우스를 올린 칸 위(자리가 없으면 아래)에 띄우는 정보 창 틀 — 모델별·멤버별 정보 창이 같이 쓴다.
+function TooltipPortal({
   id,
-  rows,
-  metric,
   triggerRect,
-  title,
+  layoutKey = 0,
+  children,
 }: {
   id: string;
-  rows: ModelTooltipRow[];
-  metric: TooltipMetric;
   triggerRect: DOMRect;
-  title?: string;
+  layoutKey?: number; // 열린 채 내용 줄 수가 바뀌면 위치를 다시 잰다
+  children: ReactNode;
 }) {
   const tooltipRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: 0, top: 0, ready: false });
@@ -103,7 +127,7 @@ function ModelTooltip({
       ? above
       : Math.min(triggerRect.bottom + margin, window.innerHeight - bounds.height - margin);
     setPosition({ left, top: Math.max(margin, top), ready: true });
-  }, [rows.length, triggerRect]);
+  }, [layoutKey, triggerRect]);
 
   if (typeof document === "undefined") return null;
   return createPortal(
@@ -114,25 +138,104 @@ function ModelTooltip({
       role="tooltip"
       style={{ left: position.left, top: position.top, visibility: position.ready ? "visible" : "hidden" }}
     >
-      {title && <strong className="usage-tooltip-title">{title}</strong>}
-      {rows.length ? rows.map((row) => (
-        <span key={row.model}>
-          <b>{modelLabel(row.model)}</b>
-          <em>
-            {metric === "both"
-              ? `${n(row.count)}개 · ${credits(row.credits)} 크레딧`
-              : metric === "credits"
-                ? `${credits(row.credits)} 크레딧`
-                : metric === "final"
-                  ? `${n(row.final_count || 0)}개`
-                  : metric === "yield"
-                    ? `${n(row.final_count || 0)} / ${n(row.count)} · ${row.count ? (((row.final_count || 0) / row.count) * 100).toFixed(1) : "0.0"}%`
-                    : `${n(row.count)}개`}
-          </em>
-        </span>
-      )) : <span>모델 세부정보 없음</span>}
+      {children}
     </div>,
     document.body,
+  );
+}
+
+function modelTooltipValue(row: ModelTooltipRow, metric: TooltipMetric): string {
+  switch (metric) {
+    case "both": return `${n(row.count)}${unit(row)} · ${credits(row.credits)} 크레딧`;
+    case "credits": return `${credits(row.credits)} 크레딧`;
+    case "shared_credits": return `${credits(row.shared_credits || 0)} 크레딧`;
+    case "final_credits": return `${credits(row.final_credits || 0)} 크레딧`;
+    case "final": return `${n(row.final_count || 0)}${unit(row)}`;
+    case "shared": return `${n(row.shared_count || 0)}${unit(row)}`;
+    case "yield": return `${n(row.final_count || 0)} / ${n(row.count)} · ${percent(row.final_count, row.count)}%`;
+    case "share_yield": return `${n(row.shared_count || 0)} / ${n(row.count)} · ${percent(row.shared_count, row.count)}%`;
+    default: return `${n(row.count)}${unit(row)}`;
+  }
+}
+
+function durationText(seconds: number) {
+  return seconds === 0 ? "0s" : fmtElapsed(seconds);
+}
+
+function DurationTable({ rows, shared }: { rows: ModelTooltipRow[]; shared: boolean }) {
+  return (
+    <table className="usage-duration-table">
+      <thead><tr><th>모델</th><th>{shared ? "공유 개수" : "개수"}</th><th>{shared ? "공유 길이" : "길이"}</th></tr></thead>
+      <tbody>
+        {rows.map((row) => {
+          const duration = row.duration_seconds == null ? null : shared ? row.shared_duration_seconds ?? 0 : row.duration_seconds;
+          return (
+            <tr key={row.model}>
+              <th scope="row">{modelLabel(row.model)}</th>
+              <td>{modelTooltipValue(row, shared ? "shared" : "count")}</td>
+              <td className={duration == null ? "dim" : undefined}>{duration == null ? "—" : durationText(duration)}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function ModelTooltip({
+  id,
+  rows,
+  metric,
+  triggerRect,
+  title,
+}: {
+  id: string;
+  rows: ModelTooltipRow[];
+  metric: TooltipMetric;
+  triggerRect: DOMRect;
+  title?: string;
+}) {
+  return (
+    <TooltipPortal id={id} triggerRect={triggerRect} layoutKey={rows.length}>
+      {title && <strong className="usage-tooltip-title">{title}</strong>}
+      {metric === "duration" || metric === "shared_duration" ? (
+        <DurationTable rows={rows} shared={metric === "shared_duration"} />
+      ) : rows.length ? rows.map((row) => (
+        <span key={row.model}>
+          <b>{modelLabel(row.model)}</b>
+          <em>{modelTooltipValue(row, metric)}</em>
+        </span>
+      )) : <span>모델 세부정보 없음</span>}
+    </TooltipPortal>
+  );
+}
+
+/** 글자·알약 같은 아무 내용에 마우스를 올리면 detail 정보 창을 띄운다(대시보드 멤버 칸). */
+export function HoverDetail({
+  children,
+  detail,
+  className = "",
+}: {
+  children: ReactNode;
+  detail: ReactNode;
+  className?: string;
+}) {
+  const tooltipId = useId();
+  const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
+  const showTooltip = (element: HTMLElement) => setTriggerRect(element.getBoundingClientRect());
+  return (
+    <span
+      className={className}
+      tabIndex={0}
+      aria-describedby={triggerRect ? tooltipId : undefined}
+      onMouseEnter={(event) => showTooltip(event.currentTarget)}
+      onMouseLeave={() => setTriggerRect(null)}
+      onFocus={(event) => showTooltip(event.currentTarget)}
+      onBlur={() => setTriggerRect(null)}
+    >
+      {children}
+      {triggerRect && <TooltipPortal id={tooltipId} triggerRect={triggerRect}>{detail}</TooltipPortal>}
+    </span>
   );
 }
 
@@ -152,11 +255,11 @@ export function HoverMetric({
   const tooltipId = useId();
   const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
   const showTooltip = (element: HTMLElement) => setTriggerRect(element.getBoundingClientRect());
-  const formattedValue = metric === "credits" || metric === "both"
+  const formattedValue = metric === "credits" || metric === "both" || metric === "shared_credits" || metric === "final_credits"
     ? credits(value)
-    : metric === "yield"
+    : metric === "yield" || metric === "share_yield"
       ? `${value.toFixed(1)}%`
-      : n(value);
+      : metric === "duration" || metric === "shared_duration" ? durationText(value) : n(value);
   const displayValue = `${formattedValue}${suffix}`;
   if (!rows.length) {
     return <span className="usage-hover-metric no-detail">{displayValue}</span>;
@@ -179,18 +282,24 @@ export function HoverMetric({
   );
 }
 
+// 고리 아래 유형 표의 한 줄 — 점·이름·크레딧·비율. 올리면 고리의 다른 조각이 흐려지고 모델별 정보 창이 뜬다.
 function OutputLegendButton({
   row,
   models,
   ringActive,
+  share,
+  onActive,
 }: {
   row: OutputCreditCategory;
   models: OutputModelUsage[];
   ringActive: boolean;
+  share: number;
+  onActive: (key: OutputCreditCategory["key"] | null) => void;
 }) {
   const tooltipId = useId();
   const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
-  const showTooltip = (element: HTMLElement) => setTriggerRect(element.getBoundingClientRect());
+  const showTooltip = (element: HTMLElement) => { setTriggerRect(element.getBoundingClientRect()); onActive(row.key); };
+  const hideTooltip = () => { setTriggerRect(null); onActive(null); };
 
   return (
     <button
@@ -199,11 +308,11 @@ function OutputLegendButton({
       aria-label={`${row.label} 모델별 상세 · 총 ${n(row.count)}개 · ${credits(row.credits)} 크레딧`}
       aria-describedby={triggerRect ? tooltipId : undefined}
       onMouseEnter={(event) => showTooltip(event.currentTarget)}
-      onMouseLeave={() => setTriggerRect(null)}
+      onMouseLeave={hideTooltip}
       onFocus={(event) => showTooltip(event.currentTarget)}
-      onBlur={() => setTriggerRect(null)}
+      onBlur={hideTooltip}
     >
-      <i style={{ background: row.color }} />{row.label}
+      <i style={{ background: row.color }} /><span>{row.label}</span><b>{credits(row.credits)}</b><em>{(share * 100).toFixed(1)}%</em>
       {triggerRect && (
         <ModelTooltip
           id={tooltipId}
@@ -282,16 +391,18 @@ function UsageCreditRing({
         </svg>
         <div className="usage-ring-center">
           <strong>{credits(active ? active.credits : totalCredits)}</strong>
-          <span className={active ? "active" : ""}>{active ? `${activeShare.toFixed(1)}%` : "Credits spent"}</span>
+          <span className={active ? "active" : ""}>{active ? `${active.label} ${activeShare.toFixed(1)}%` : "사용 크레딧"}</span>
         </div>
       </div>
       <div className="usage-type-legend">
-        {categories.map((row) => (
+        {segments.map(({ row, share }) => (
           <OutputLegendButton
             key={row.key}
             row={row}
             models={modelsByCategory[row.key]}
             ringActive={activeKey === row.key}
+            share={share}
+            onActive={setActiveKey}
           />
         ))}
       </div>
@@ -612,6 +723,7 @@ export function WorkspaceUsageDashboard({
   const scopedModels = scopedOverview?.by_model || [];
   const scopedFolders = scopedOverview?.folder_efficiency || [];
   const maxModelCredits = Math.max(1, ...scopedModels.map((row) => row.credits));
+  const modelCreditTotal = scopedModels.reduce((sum, row) => sum + row.credits, 0);
   // ★상단 통계도 드릴을 따라간다(2026-09-23, Codex 코드 리뷰): 멤버를 골랐는데 위 숫자만 팀 전체면
   //  같은 화면에서 두 범위가 섞여 읽힌다. 드릴 결과가 아직 없으면(조회 중) 이전 값을 그대로 둔다.
   const totals = (drillTargetKey ? scopedOverview?.totals : overview?.totals) ?? overview?.totals;
@@ -685,28 +797,29 @@ export function WorkspaceUsageDashboard({
     void runExport(kind);
   };
 
-  const consoleButton = onToggleConsole ? (
-    <button
-      type="button"
-      className={"usage-ws-button" + (consoleOpen ? " on" : "")}
-      onClick={onToggleConsole}
-      title="워크스페이스 — 메인과 서브스페이스의 크레딧을 조율합니다"
-      aria-pressed={consoleOpen}
-    >
-      워크스페이스
-    </button>
-  ) : null;
-
-  const detailButton = onToggleDetail ? (
-    <button
-      type="button"
-      className={"usage-ws-button" + (detailOpen ? " on" : "")}
-      onClick={onToggleDetail}
-      title="프로젝트 상세 — 프로젝트 표와 에피소드·시퀀스"
-      aria-pressed={detailOpen}
-    >
-      상세
-    </button>
+  // 머리 고르기 [사용량 | 워크스페이스 | 상세] — 한 번에 하나(통일 시안, Jay 2026-12-16). 판을 여닫는 일은 종전 토글을 그대로 쓴다.
+  const usageOn = !consoleOpen && !detailOpen;
+  const viewSwitch = onToggleConsole || onToggleDetail ? (
+    <div className="usage-view-switch" role="group" aria-label="보기">
+      <button type="button" className={usageOn ? "on" : ""} aria-pressed={usageOn}
+        onClick={() => { if (consoleOpen) onToggleConsole?.(); else if (detailOpen) onToggleDetail?.(); }}>
+        사용량
+      </button>
+      {onToggleConsole ? (
+        <button type="button" className={consoleOpen ? "on" : ""} aria-pressed={consoleOpen}
+          title="워크스페이스 — 메인과 서브스페이스의 크레딧을 조율합니다"
+          onClick={() => { if (!consoleOpen) onToggleConsole(); }}>
+          워크스페이스
+        </button>
+      ) : null}
+      {onToggleDetail ? (
+        <button type="button" className={detailOpen ? "on" : ""} aria-pressed={detailOpen}
+          title="프로젝트 상세 — 프로젝트 표와 에피소드·시퀀스"
+          onClick={() => { if (!detailOpen) onToggleDetail(); }}>
+          상세
+        </button>
+      ) : null}
+    </div>
   ) : null;
 
   if (!loading && !workspaces.length && !overview) {
@@ -714,7 +827,7 @@ export function WorkspaceUsageDashboard({
       <section className="usage-dashboard usage-empty">
         <header className="usage-head">
           <h2>{mine ? "내 사용 현황" : "워크스페이스 사용 현황"}</h2>
-          <div className="usage-actions">{consoleButton}{detailButton}</div>
+          <div className="usage-actions">{viewSwitch}</div>
         </header>
         {/* 워크스페이스가 아직 하나도 보고되지 않았어도 관리 표는 전체 계정을 보여 준다 */}
         {showTable ? tableSlot : error ? (
@@ -748,23 +861,24 @@ export function WorkspaceUsageDashboard({
               }}
             />
             <p>
-              {`${mine ? "내 기록" : `${selectedWorkspace?.member_count ?? totals?.workers ?? 0} members`} · ${periodAppliesToAll ? chartRange.label : "전체 기간"}`}
+              {`${mine ? "내 기록" : `멤버 ${n(selectedWorkspace?.member_count ?? totals?.workers ?? 0)}명`} · ${periodAppliesToAll ? chartRange.label : "전체 기간"}`}
               {selectedWorker ? ` · 인원: ${selectedWorker.creator_name || "이름 없는 멤버"}` : selectedProject ? ` · 프로젝트: ${selectedProject.project_name || "미분류"}` : ""}
             </p>
-            <p className="work-source-label">
-              {t("생성 기록 분석 · 프로젝트·모델 차트는 MV 기록 기준")} ·
-              {mine ? "출처 · 에이전트 자동 보고(내 기록만 · 삭제분 포함)" : "출처 · 에이전트 자동 보고(팀 텔레메트리 집계)"}
-              {totals?.estimated_count ? (
-                <span title="실제 차감액이 확인되지 않은 생성물 수 — 견적값이 있으면 그 값으로 합산됩니다">
-                  {` · 실제 크레딧 미매칭 ${n(totals.estimated_count)}건`}
-                </span>
-              ) : null}
-            </p>
+            {/* 워크스페이스 판은 생성 기록이 아니라 크레딧 조율이라 출처 줄을 숨긴다 */}
+            {consoleOpen ? null : (
+              <p className="work-source-label">
+                {`${t("MV 생성 기록 기준")} · ${mine ? "내 기록만 · 삭제분 포함" : "팀 에이전트 자동 보고"}`}
+                {totals?.estimated_count ? (
+                  <span title="실제 차감액이 확인되지 않은 생성물 수 — 견적값이 있으면 그 값으로 합산됩니다">
+                    {` · 실제 크레딧 미확인 ${n(totals.estimated_count)}건`}
+                  </span>
+                ) : null}
+              </p>
+            )}
           </div>
         </div>
         <div className="usage-actions">
-          {consoleButton}
-          {detailButton}
+          {viewSwitch}
           <div className="usage-export-wrap">
             <button
               type="button"
@@ -814,7 +928,7 @@ export function WorkspaceUsageDashboard({
         <div className="usage-scope-note">아직 보고된 내 기록이 없습니다. 에이전트가 연결·동기화되면 표시됩니다.</div>
       ) : null}
       {!showTable && overview && totals ? (
-        <>
+        <div className="usage-body">
           <div className="usage-overview">
             <UsageCreditRing
               rows={overview.by_output_type || []}
@@ -823,15 +937,29 @@ export function WorkspaceUsageDashboard({
               totalCredits={totals.credits}
             />
             <div className="usage-stat-grid">
-              <div><span>총 생성</span><strong>{n(totals.count)}</strong></div>
+              <div>
+                <span>총 생성</span><strong>{n(totals.count)}</strong>
+                {mine ? <em>생성 시간 합 {fmtElapsed(totals.elapsed_seconds)}</em> : null}
+              </div>
+              <div className="share">
+                <span>공유</span><strong>{sharedText(totals.shared_count)}</strong>
+                {totals.shared_count != null ? <em>생성의 {percent(totals.shared_count, totals.count)}%</em> : null}
+              </div>
+              <div>
+                <span>최종 선택</span><strong>{n(totals.final_count)}</strong>
+                <em>생성의 {percent(totals.final_count, totals.count)}%</em>
+              </div>
               {mine
                 ? <div><span>프로젝트</span><strong>{n(totals.projects)}</strong></div>
-                : <div><span>멤버</span><strong>{n(totals.workers)}</strong></div>}
+                : (
+                  // 머리의 '멤버 N명'은 공간 멤버, 여기는 생성 기록이 있는 사람 — 두 수가 달라 보이던 혼동을 한 칸에 함께 적는다
+                  <div>
+                    <span>생성한 멤버</span>
+                    <strong>{n(totals.workers)}{selectedWorkspace?.member_count ? <small> / {n(selectedWorkspace.member_count)}명</small> : null}</strong>
+                    <em>1인 평균 {totals.workers ? n(totals.count / totals.workers) : "0"}개</em>
+                  </div>
+                )}
               <div><span>사용 모델</span><strong>{n(totals.models)}</strong></div>
-              <div><span>최종 선택</span><strong>{n(totals.final_count)}</strong></div>
-              {mine
-                ? <div><span>생성 시간 합</span><strong>{fmtElapsed(totals.elapsed_seconds)}</strong></div>
-                : <div><span>인원당 평균 생성</span><strong>{totals.workers ? n(totals.count / totals.workers) : "0"}</strong></div>}
               <div><span>생성당 평균 크레딧</span><strong>{totals.count ? credits(totals.credits / totals.count) : "0"}</strong></div>
             </div>
           </div>
@@ -848,22 +976,24 @@ export function WorkspaceUsageDashboard({
                 <h3>{mine ? "내 거래" : "팀 거래"} 사용 현황</h3>
                 <span>수집된 거래 기준</span>
               </div>
-              <div className="usage-stat-grid">
+              {/* 공간을 몰라 합계에 못 넣은 거래는 넷째 칸으로 — 그 공간 것이라는 뜻이 아니라 '위 합계에 안 듦'을 함께 적는다 */}
+              <div className={`usage-stat-grid usage-ledger-grid${overview.ledger.unknown_workspace?.count ? " cols-4" : ""}`}>
                 <div><span>크레딧 사용</span><strong>{credits(overview.ledger.spend)}</strong></div>
                 <div>
                   <span>크레딧 환불</span>
                   <strong>{overview.ledger.refund ? `−${credits(overview.ledger.refund)}` : "0"}</strong>
                 </div>
                 <div><span>크레딧 순사용</span><strong>{credits(overview.ledger.net)}</strong></div>
+                {overview.ledger.unknown_workspace && overview.ledger.unknown_workspace.count > 0 ? (
+                  <div className="warn">
+                    <span>공간 미확인 거래</span>
+                    <strong>{credits(overview.ledger.unknown_workspace.spend)}</strong>
+                    <em>
+                      {n(overview.ledger.unknown_workspace.count)}건 · 환불 {credits(overview.ledger.unknown_workspace.refund)} · 위 합계에 안 듦
+                    </em>
+                  </div>
+                ) : null}
               </div>
-              {overview.ledger.unknown_workspace && overview.ledger.unknown_workspace.count > 0 ? (
-                <p className="usage-ledger-note">
-                  공간이 확인되지 않아 이 합계에 넣지 않은 거래{" "}
-                  {n(overview.ledger.unknown_workspace.count)}건 · 크레딧 사용{" "}
-                  {credits(overview.ledger.unknown_workspace.spend)} · 환불{" "}
-                  {credits(overview.ledger.unknown_workspace.refund)}
-                </p>
-              ) : null}
             </div>
           ) : null}
 
@@ -886,13 +1016,14 @@ export function WorkspaceUsageDashboard({
               </div>
               <div className="usage-table-scroll">
                 <table className="usage-table">
-                  <thead><tr><th>멤버</th><th>생성 수</th><th>크레딧</th><th>최종</th></tr></thead>
+                  <thead><tr><th>멤버</th><th>생성</th><th className="share">공유</th><th>최종</th><th className="group-left">크레딧</th></tr></thead>
                   <tbody>{memberPage.items.map((row) => (
                     <tr key={row.creator_uid || "unknown"} onClick={() => { setSelectedWorker(row); setSelectedProject(null); }}>
                       <td>{shortName(row.creator_name, "이름 없는 멤버")}</td>
                       <td><HoverMetric value={row.count} rows={workerModels(row.creator_uid)} metric="count" /></td>
-                      <td><HoverMetric value={row.credits} rows={workerModels(row.creator_uid)} metric="credits" /></td>
-                      <td>{n(row.final_count)}</td>
+                      <td className="share">{sharedText(row.shared_count)}{row.shared_count ? <small>{percent(row.shared_count, row.count)}%</small> : null}</td>
+                      <td className={row.final_count ? "" : "zero"}>{n(row.final_count)}</td>
+                      <td className="group-left"><HoverMetric value={row.credits} rows={workerModels(row.creator_uid)} metric="credits" /></td>
                     </tr>
                   ))}</tbody>
                 </table>
@@ -915,9 +1046,22 @@ export function WorkspaceUsageDashboard({
                 {drillPending && <div className="usage-inline-state">선택한 사용량 계산 중</div>}
                 {drillFailed && <div className="usage-inline-state error">선택한 사용량을 불러오지 못했습니다.</div>}
                 {!drillPending && !drillFailed && modelPage.items.map((row) => (
-                  <div key={row.model} title={`${row.model} · ${n(row.count)}개 · ${credits(row.credits)} 크레딧`}>
-                    <span>{modelDisplayName(row.model)}</span><i><b style={{ width: `${(row.credits / maxModelCredits) * 100}%` }} /></i><em>{credits(row.credits)}</em>
-                  </div>
+                  <HoverDetail
+                    key={row.model}
+                    className="usage-model-row"
+                    detail={(
+                      <>
+                        <strong className="usage-tooltip-title">{modelDisplayName(row.model)}</strong>
+                        <span><b>크레딧</b><em>{credits(row.credits)}</em></span>
+                        <span><b>전체의</b><em>{percent(row.credits, modelCreditTotal)}%</em></span>
+                        <span><b>생성 수</b><em>{n(row.count)}개</em></span>
+                        <span><b>생성당</b><em>{row.count ? credits(row.credits / row.count) : "0"} 크레딧</em></span>
+                      </>
+                    )}
+                  >
+                    <span>{modelDisplayName(row.model)}</span><i><b style={{ width: `${(row.credits / maxModelCredits) * 100}%` }} /></i>
+                    <em>{credits(row.credits)}</em><small>{percent(row.credits, modelCreditTotal)}%</small>
+                  </HoverDetail>
                 ))}
                 {!drillPending && !drillFailed && !modelPage.items.length && (
                   <div className="usage-inline-state">표시할 모델 사용량이 없습니다.</div>
@@ -943,13 +1087,14 @@ export function WorkspaceUsageDashboard({
               </div>
               <div className="usage-table-scroll">
                 <table className="usage-table">
-                  <thead><tr><th>프로젝트</th><th>생성 수</th><th>크레딧</th><th>최종</th></tr></thead>
+                  <thead><tr><th>프로젝트</th><th>생성</th><th className="share">공유</th><th>최종</th><th className="group-left">크레딧</th></tr></thead>
                   <tbody>{projectPage.items.map((row) => (
                     <tr key={row.project_id || "none"} onClick={() => { setSelectedProject(row); setSelectedWorker(null); }}>
                       <td>{shortName(row.project_name, "미분류")}</td>
                       <td><HoverMetric value={row.count} rows={projectModels(row.project_id)} metric="count" /></td>
-                      <td><HoverMetric value={row.credits} rows={projectModels(row.project_id)} metric="credits" /></td>
-                      <td>{n(row.final_count)}</td>
+                      <td className="share">{sharedText(row.shared_count)}{row.shared_count ? <small>{percent(row.shared_count, row.count)}%</small> : null}</td>
+                      <td className={row.final_count ? "" : "zero"}>{n(row.final_count)}</td>
+                      <td className="group-left"><HoverMetric value={row.credits} rows={projectModels(row.project_id)} metric="credits" /></td>
                     </tr>
                   ))}</tbody>
                 </table>
@@ -969,10 +1114,13 @@ export function WorkspaceUsageDashboard({
               </div>
               <div className="usage-table-scroll">
                 <table className="usage-table usage-folder-table">
-                  <thead><tr><th>프로젝트</th><th>에피소드</th><th>씬</th><th>생성/최종</th><th>Yield</th></tr></thead>
+                  <thead><tr>
+                    <th>프로젝트</th><th>에피소드</th><th>시퀀스</th><th>생성</th><th className="share">공유</th><th>최종</th>
+                    <th className="group-left share">공유 %</th><th>최종 %</th>
+                  </tr></thead>
                   <tbody>
-                    {drillPending && <tr><td colSpan={5} className="usage-inline-state">선택한 사용량 계산 중</td></tr>}
-                    {drillFailed && <tr><td colSpan={5} className="usage-inline-state error">선택한 사용량을 불러오지 못했습니다.</td></tr>}
+                    {drillPending && <tr><td colSpan={8} className="usage-inline-state">선택한 사용량 계산 중</td></tr>}
+                    {drillFailed && <tr><td colSpan={8} className="usage-inline-state error">선택한 사용량을 불러오지 못했습니다.</td></tr>}
                     {!drillPending && !drillFailed && folderPage.items.map((row) => {
                       const levels = splitUsageFolderPath(row.folder_path);
                       return (
@@ -980,13 +1128,16 @@ export function WorkspaceUsageDashboard({
                           <td>{shortName(row.project_name, "미분류")}</td>
                           <td>{shortName(row.episode, levels.episode)}</td>
                           <td>{shortName(row.scene, levels.scene)}</td>
-                          <td>{n(row.count)} / {n(row.final_count)}</td>
-                          <td><span className="usage-score">{(row.yield_percent ?? row.final_rate_tenths * 10).toFixed(1)}%</span></td>
+                          <td>{n(row.count)}</td>
+                          <td className="share">{sharedText(row.shared_count)}</td>
+                          <td className={row.final_count ? "" : "zero"}>{n(row.final_count)}</td>
+                          <td className="group-left"><RatePill part={row.shared_count} total={row.count} kind="share" /></td>
+                          <td><RatePill part={row.final_count} total={row.count} kind="final" rate={row.yield_percent ?? row.final_rate_tenths * 10} /></td>
                         </tr>
                       );
                     })}
                     {!drillPending && !drillFailed && !folderPage.items.length && (
-                      <tr><td colSpan={5} className="usage-inline-state">표시할 Yield 데이터가 없습니다.</td></tr>
+                      <tr><td colSpan={8} className="usage-inline-state">표시할 Yield 데이터가 없습니다.</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -1047,12 +1198,31 @@ export function WorkspaceUsageDashboard({
               <div className="usage-chart-bars">
                 {displayedTrend.map((row, index) => {
                   const value = row[chartMetric] || 0;
+                  const day = dayInfo(row.bucket);
+                  const label = formatUsageTrendBucket(row.bucket, chartPeriodUnit);
+                  // 막대 하나 = 한 칸 — 값은 늘 보이고, 올리면 크레딧·생성 수·생성당·기간 누적
+                  const running = displayedTrend.slice(0, index + 1).reduce((sum, item) => sum + (item.credits || 0), 0);
                   return (
-                    <div className="usage-chart-col" key={row.bucket} title={`${row.bucket} · ${chartMetric === "credits" ? `${credits(value)} 크레딧` : `${n(value)}개`}`}>
+                    <HoverDetail
+                      key={row.bucket}
+                      className={`usage-chart-col${day?.today ? " today" : ""}${day?.future ? " future" : ""}`}
+                      detail={(
+                        <>
+                          <strong className="usage-tooltip-title">{day ? `${row.bucket.slice(5, 7).replace(/^0/, "")}월 ${row.bucket.slice(8, 10).replace(/^0/, "")}일 (${day.weekday})` : label}{day?.today ? " · 오늘" : ""}</strong>
+                          <span><b>크레딧</b><em>{credits(row.credits || 0)}</em></span>
+                          <span><b>생성 수</b><em>{n(row.count || 0)}개</em></span>
+                          <span><b>생성당 크레딧</b><em>{row.count ? credits((row.credits || 0) / row.count) : "—"}</em></span>
+                          <span><b>기간 누적</b><em>{credits(running)} 크레딧</em></span>
+                        </>
+                      )}
+                    >
                       <span>{value ? (chartMetric === "credits" ? credits(value) : n(value)) : ""}</span>
                       <i style={{ height: `${trendScaleMax ? Math.max(value ? 3 : 0, (value / trendScaleMax) * 100) : 0}%` }} />
-                      <em>{showUsageTrendLabel(chartPeriodUnit, index, displayedTrend.length) ? formatUsageTrendBucket(row.bucket, chartPeriodUnit) : ""}</em>
-                    </div>
+                      <em>
+                        {showUsageTrendLabel(chartPeriodUnit, index, displayedTrend.length) ? label : ""}
+                        {day && chartPeriodUnit === "week" ? <small>{day.today ? "오늘" : day.weekday}</small> : null}
+                      </em>
+                    </HoverDetail>
                   );
                 })}
                 {!trend.length && <div className="usage-no-data">선택 기간에 사용 기록이 없습니다.</div>}
@@ -1060,7 +1230,7 @@ export function WorkspaceUsageDashboard({
             </div>
           </div>
 
-        </>
+        </div>
       ) : null}
     </section>
   );

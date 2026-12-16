@@ -57,6 +57,26 @@ export const SPEECH_TEXT_LIMITS: Record<string, number> = {
   elevenlabs: 5000, minimax: 10000, seed_speech: 15000, vibe_voice: 5000, cozy_voice: 5000,
 };
 
+type AssignmentParams = Pick<Params, "assignmentError" | "assetDestinations" | "tags" | "armedAutoTags" | "activeProjectId" | "folderPath">;
+
+export function editDestination(params: AssignmentParams) {
+  const problem = assignmentProblem(params);
+  if (problem) throw new Error(problem);
+  return {
+    project_id: params.activeProjectId, folder_path: params.folderPath,
+    tags: params.tags?.length ? params.tags : undefined, auto_tags: params.armedAutoTags,
+    ...(params.assetDestinations?.length ? { asset_destinations: params.assetDestinations } : {}),
+  };
+}
+
+function assignmentProblem({ assignmentError, assetDestinations, tags }: Pick<Params, "assignmentError" | "assetDestinations" | "tags">) {
+  if (assignmentError) return assignmentError;
+  if (assetDestinations?.length && !hubHasFeature(ASSET_DESTINATIONS_FEATURE))
+    return "이 허브는 어셋 폴더 저장을 지원하지 않습니다. 허브를 업데이트하세요.";
+  const problem = tagsProblem(tags ?? []);
+  return problem ? `${problem} — Set 카드의 태그를 고친 뒤 생성하세요.` : null;
+}
+
 interface Params {
   assetDestinations?: GenerationAssetDestination[];
   assignmentError?: string;
@@ -130,12 +150,8 @@ export function buildSpotlightCreateBody({
   folderPath,
   costContext,
 }: Params): { body: SpotlightCreateBody | null; error: string | null } {
-  if (assignmentError) return { body: null, error: assignmentError };
-  if (assetDestinations?.length && !hubHasFeature(ASSET_DESTINATIONS_FEATURE))
-    return { body: null, error: "이 허브는 어셋 폴더 저장을 지원하지 않습니다. 허브를 업데이트하세요." };
-  // Set 카드의 태그는 검사 없이 여기로 온다 — 주소 한 칸에 못 들어가는 이름(/ · . ..)은 생성 전에 막는다(조작 규칙 53 — lib/nameGuard). 조용히 빼지 않는다.
-  const tagProblem = tagsProblem(tags ?? []);
-  if (tagProblem) return { body: null, error: `${tagProblem} — Set 카드의 태그를 고친 뒤 생성하세요.` };
+  const problem = assignmentProblem({ assignmentError, assetDestinations, tags });
+  if (problem) return { body: null, error: problem };
   const featureError = audioModelBlocked(model);
   if (featureError) return { body: null, error: featureError };
   if (isVideoVoiceModel(model)) {

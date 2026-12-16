@@ -14,7 +14,7 @@ import hashlib
 import os
 import re
 from pathlib import Path, PurePath, PureWindowsPath
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
 
 def asset_storage_context(raw: str, drives: str = "") -> Optional[tuple[Path, str]]:
@@ -110,12 +110,79 @@ def path_comparison_key(path: PurePath) -> PurePath:
     return path
 
 
-def safe_join(base: Path, rel: Union[str, Path]) -> Optional[Path]:
+class SafeJoinContext:
+    """One request's root proof; candidate links are still resolved on every join."""
+
+    def __init__(self, base: Path):
+        self._source = Path(base)
+        self._attempted = False
+        self._resolved: Optional[tuple[Path, PurePath]] = None
+
+    def _root(self, base: Path) -> Optional[tuple[Path, PurePath]]:
+        # A proof for another configured root is never a shortcut to that root.
+        if Path(base) != self._source:
+            return None
+        if not self._attempted:
+            self._attempted = True
+            try:
+                resolved = base.resolve()
+                key = path_comparison_key(resolved)
+                if ".." not in key.parts:
+                    self._resolved = resolved, key
+            except (ValueError, OSError):
+                pass
+        return self._resolved
+
+
+def probe_relative_absence(
+    base: Path, rel: Union[str, Path], *, context: Optional[SafeJoinContext] = None,
+    stat_file: Optional[Callable[[Path], object]] = None,
+) -> bool:
+    """Only a confirmed missing clean relative path may skip full link resolution.
+
+    False is not a path proof: present files, errors and unusual Windows syntax
+    still require safe_join and a fresh stat of its final canonical target.
+    """
+    raw = str(rel)
+    relative = PureWindowsPath(raw)
+    if (not raw or not base.is_absolute() or relative.drive or relative.root
+            or any(character in raw for character in ':<>"|?*')
+            or any(ord(character) < 32 for character in raw)):
+        return False
+    for part in re.split(r"[\\/]", raw):
+        # Win32 trims these spellings; never probe device names or parent aliases.
+        if not part or part in {".", ".."} or part != part.rstrip(" ."):
+            return False
+        stem = part.split(".", 1)[0].rstrip(" ")
+        if re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\$|CONOUT\$|CLOCK\$)", stem):
+            return False
+    try:
+        if context is not None:
+            root = context._root(base)
+            if root is None:
+                return False
+            base = root[0]
+        target = base / rel
+        target.stat() if stat_file is None else stat_file(target)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def safe_join(base: Path, rel: Union[str, Path], *, context: Optional[SafeJoinContext] = None) -> Optional[Path]:
     """base 아래로 안전하게 결합한 절대경로. 최종 해석 경로가 base 밖이면 None."""
     try:
-        base = base.resolve()
+        if context is None:
+            base = base.resolve()
+            base_key = path_comparison_key(base)
+        else:
+            root = context._root(base)
+            if root is None:
+                return None
+            base, base_key = root
         cand = (base / rel).resolve()
-        base_key = path_comparison_key(base)
         cand_key = path_comparison_key(cand)
         # resolve가 완전히 해석하지 못한 상위 이동은 비교로 추측하지 않는다.
         if ".." in base_key.parts or ".." in cand_key.parts:

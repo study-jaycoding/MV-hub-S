@@ -2,6 +2,7 @@
 // 프리셋 hex 하나로 --accent / --accent-ink / --grad / --grad-soft / --glow 를 파생 생성한다.
 import { useSyncExternalStore } from "react";
 import { APP_EVENTS, dispatchAppEvent } from "./appEvents";
+import { STORAGE_KEYS } from "./storageKeys";
 
 export interface AccentPreset {
   key: string;
@@ -185,4 +186,83 @@ function subscribeFolderTreeTheme(onChange: () => void): () => void {
 
 export function useFolderTreeTheme(): FolderTreeTheme {
   return useSyncExternalStore(subscribeFolderTreeTheme, loadFolderTreeTheme, (): FolderTreeTheme => "base");
+}
+
+// ── 캔버스 GPU 모드(GPU 판) ─────────────────────────────────────────────
+// 옛 개발 표식 키 그대로. 표식이 없는 PC 는 기본 ON(Jay 12-14 "5173 확인 뒤 기본 ON"), OFF 는 "0" 으로 기억한다
+// (docs/status/캔버스_GPU모드_기본ON_2026-12-14.md).
+// 시험은 대부분 옛 기본(OFF)을 전제로 쓰였다 — vi.resetModules 로 다시 불러와도 OFF 로 시작하게 MODE 로 정한다.
+let gpuModeDefault = import.meta.env.MODE !== "test";
+
+/** 시험 전용 — 기본 ON 을 볼 시험이 켠다. tests/setupSceneStore.ts 가 시험마다 OFF 로 돌린다. */
+export function setGpuModeDefaultForTest(on: boolean): void {
+  gpuModeDefault = on;
+}
+
+function loadFlag(key: string): boolean {
+  try {
+    const value = localStorage.getItem(key);
+    return value === null ? gpuModeDefault : value === "1";
+  } catch {
+    return false;
+  }
+}
+
+function loadGpuBoard(): boolean {
+  return loadFlag(STORAGE_KEYS.canvasGpuBoard);
+}
+
+export function saveGpuBoard(on: boolean): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.canvasGpuBoard, on ? "1" : "0");
+  } catch {
+    /* noop */
+  }
+  dispatchAppEvent(APP_EVENTS.gpuBoardChanged);
+}
+
+function subscribeGpuBoard(onChange: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === STORAGE_KEYS.canvasGpuBoard) onChange();
+  };
+  window.addEventListener(APP_EVENTS.gpuBoardChanged, onChange);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(APP_EVENTS.gpuBoardChanged, onChange);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+// 설정 ▸ 화면 'GPU 모드'(Jay 12-14) — ON = 하나의 판(두 표식), OFF = gpuBoard 만 끈다. 하나의 판 표식을 남겨야
+//  열린 캔버스가 이미 시험된 '하나의 판 끄기' 길로 한 번에 DOM 으로 돌아간다(docs/status/캔버스_GPU모드_설정_하나의판_2026-12-14.md).
+function loadUnifiedBoard(): boolean {
+  return loadFlag(STORAGE_KEYS.canvasUnifiedBoard);
+}
+
+function loadGpuMode(): boolean {
+  return loadGpuBoard() && loadUnifiedBoard();
+}
+
+/** 하나의 판 표식 — 설정을 바꿀 때마다 다시 읽는다(saveGpuMode 가 두 표식을 쓴 뒤 같은 알림을 보낸다). */
+export function useUnifiedBoardFlag(): boolean {
+  return useSyncExternalStore(subscribeGpuBoard, loadUnifiedBoard, () => false);
+}
+
+export function saveGpuMode(on: boolean): void {
+  if (on) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.canvasUnifiedBoard, "1");
+    } catch {
+      /* noop */
+    }
+  }
+  saveGpuBoard(on);
+}
+
+export function useGpuMode(): boolean {
+  return useSyncExternalStore(subscribeGpuBoard, loadGpuMode, () => false);
+}
+
+export function useGpuBoard(): boolean {
+  return useSyncExternalStore(subscribeGpuBoard, loadGpuBoard, () => false);
 }

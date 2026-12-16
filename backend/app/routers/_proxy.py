@@ -70,6 +70,23 @@ def pinned_connection(connection):
         _PINNED_CONNECTION.reset(marker)
 
 
+def server_has_feature(key: str) -> bool:
+    """팀 서버 기능 표시(/api/share/capabilities 의 key == 1) — 옛 서버가 모르는 칸을 400 으로 거절하기 전에 묻는다.
+    404·405(그 경로가 없는 옛 서버)만 '없음', 인증 오류·연결 실패는 그대로 올린다. 고정 연결 안에서 부를 것."""
+    try:
+        caps = proxy_json("GET", "/api/share/capabilities")
+    except HTTPException as exc:
+        if exc.status_code in {404, 405}:
+            return False
+        raise
+    return isinstance(caps, dict) and caps.get(key) == 1
+
+
+def _connection_pair():
+    with active_account.transition_lock:
+        return base_url(), token()
+
+
 def base_url():
     pin = _PINNED_CONNECTION.get()
     return pin[0] if pin else _stored_base_url()
@@ -311,7 +328,7 @@ def raw_request(
             db.require_share_operation_epoch()
 
 
-def _probe_token_state(tok: Optional[str]) -> str:
+def _probe_token_state(tok: Optional[str], server: Optional[str] = None) -> str:
     """같은 토큰의 `/api/auth/me`로 세션 상태를 확정한다.
 
     401만 `invalid`다. 2xx는 `valid`, 연결 실패·5xx·예상 밖 응답은 `unknown`으로 보존한다.
@@ -319,7 +336,7 @@ def _probe_token_state(tok: Optional[str]) -> str:
     """
     if not tok:
         return AUTH_STATE_INVALID
-    server = base_url()
+    server = server or base_url()
     key = (server, tok)
     now = time.monotonic()
     with _AUTH_PROBE_LOCK:
@@ -365,7 +382,7 @@ def _probe_token_state(tok: Optional[str]) -> str:
     return state
 
 
-def _handle_auth_failure(setting_key: str, sent_token: Optional[str], path: str) -> str:
+def _handle_auth_failure(setting_key: str, sent_token: Optional[str], path: str, server: Optional[str] = None) -> str:
     """401을 확정 만료와 요청별 거부로 분류하고, 확정 만료 토큰만 지운다.
 
     `/api/auth/me` 자체의 401은 이미 권위 확인 결과라 재조회하지 않는다. 다른 경로는 같은
@@ -374,7 +391,7 @@ def _handle_auth_failure(setting_key: str, sent_token: Optional[str], path: str)
     state = (
         AUTH_STATE_INVALID
         if path.rstrip("/") == "/api/auth/me"
-        else _probe_token_state(sent_token)
+        else _probe_token_state(sent_token, server)
     )
     if state != AUTH_STATE_INVALID:
         return AUTH_STATE_PRESERVED
@@ -413,12 +430,16 @@ def proxy_json(
     - 연결 실패는 502.
     - raw_query: 원 요청의 쿼리스트링을 그대로 붙일 때(다중값 colors/tags 보존). params 보다 우선.
     """
-    tok = token()
+    with active_account.transition_lock:
+        server, tok = base_url(), token()
+        elevated = elevation_token() if use_super_admin else None
+        if base and base.rstrip("/") != server.rstrip("/"):
+            raise HTTPException(409, "공유 서버 연결이 바뀌었습니다")
     if require_token and not tok:
         raise HTTPException(status_code=401, detail="공유 서버 로그인이 필요합니다")
 
     qs = ("?" + raw_query) if raw_query else _qs(params)
-    url = (base or base_url()) + path + qs
+    url = (base or server) + path + qs
     review_options = (
         {"required_review_filter": required_review_filter}
         if required_review_filter is not None else {}
@@ -430,7 +451,7 @@ def proxy_json(
         body=body,
         timeout=timeout,
         mutation_origin=_REQUEST_MUTATION_ORIGIN.get(),
-        super_token=elevation_token() if use_super_admin else None,
+        super_token=elevated,
         **review_options,
     )
     if 200 <= status < 300:
@@ -447,7 +468,7 @@ def proxy_json(
         return parsed
     detail = parsed.get("detail") if isinstance(parsed, dict) and "detail" in parsed else parsed
     if status == 401:
-        auth_state = _handle_auth_failure(_K_TOKEN, tok, path)
+        auth_state = _handle_auth_failure(_K_TOKEN, tok, path, server)
         if auth_state == AUTH_STATE_INVALID:
             detail = "공유 서버 로그인이 만료됐습니다(다시 로그인)"
         raise HTTPException(
@@ -482,14 +503,14 @@ def stream_download(
     raw_request 는 본문 전체를 read() 하므로 대용량(영상 최종본)에 금지 — 이 헬퍼가 유일한
     스트리밍 경로다. 상한·Content-Length 대조·디스크 여유 확인·실패 시 부분파일 정리까지 책임.
     동기(blocking) — 호출측이 asyncio.to_thread 로 오프로딩한다. 반환: 저장한 바이트 수."""
-    tok = token()
+    server, tok = _connection_pair()
     if not tok:
         raise HTTPException(status_code=401, detail="공유 서버 로그인이 필요합니다")
     # ★`identity` 를 **명시**한다(2026-09-12, C-14). 이 경로는 바이트를 그대로 파일에 쓰므로
     #  압축된 본문을 받으면 그대로 저장돼 파일이 깨진다. urllib 기본값도 identity 지만,
     #  나중에 누가 기본값을 바꿔도 여기는 안 바뀌게 못 박는다.
     req = urllib.request.Request(
-        base_url() + path,
+        server + path,
         headers={"Authorization": f"Bearer {tok}", "Accept-Encoding": "identity"},
     )
     dest = os.fspath(dest_tmp)
@@ -533,7 +554,7 @@ def stream_download(
             raise HTTPException(status_code=404, detail="서버에 원본이 없습니다")
         headers = None
         if e.code == 401:
-            headers = {AUTH_STATE_HEADER: _handle_auth_failure(_K_TOKEN, tok, path)}
+            headers = {AUTH_STATE_HEADER: _handle_auth_failure(_K_TOKEN, tok, path, server)}
         raise HTTPException(
             status_code=e.code,
             detail=f"서버 다운로드 실패({e.code})",
@@ -548,11 +569,11 @@ def proxy_bytes(path: str, *, max_bytes: int = 256 * 1024, timeout: int = 30) ->
     """서버 {base}{path} 의 작은 바이트 응답(코멘트 그림 미리보기 등)을 메모리로 받는다 — 성공·오류 본문 모두 상한.
 
     stream_download 와 같은 헤더·인증 실패 규칙. 반환: (본문, Content-Type)."""
-    tok = token()
+    server, tok = _connection_pair()
     if not tok:
         raise HTTPException(status_code=401, detail="공유 서버 로그인이 필요합니다")
     req = urllib.request.Request(
-        base_url() + path,
+        server + path,
         headers={"Authorization": f"Bearer {tok}", "Accept-Encoding": "identity"},
     )
     try:
@@ -572,7 +593,7 @@ def proxy_bytes(path: str, *, max_bytes: int = 256 * 1024, timeout: int = 30) ->
         detail = parsed.get("detail") if isinstance(parsed, dict) and "detail" in parsed else f"서버 응답 실패({e.code})"
         headers = None
         if e.code == 401:
-            headers = {AUTH_STATE_HEADER: _handle_auth_failure(_K_TOKEN, tok, path)}
+            headers = {AUTH_STATE_HEADER: _handle_auth_failure(_K_TOKEN, tok, path, server)}
         raise HTTPException(status_code=e.code, detail=detail, headers=headers)
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise HTTPException(status_code=502, detail=f"공유 서버 연결 실패: {e}")
@@ -609,6 +630,7 @@ _LOCAL_PREFIXES = (
     "/api/comfy",          # ComfyUI 연결·파싱·실행(이 PC 의 로컬/Cloud 자원 — 서버 위임 금지)
     "/api/resolve/",       # Render 원본·@davinci 기록 저장 및 Resolve 제어(이 PC 디스크/앱 대상)
     "/api/release-update/",  # 작업자 설치본·프로세스를 교체하는 이 PC 전용 업데이트
+    "/api/mvboard/",  # MV Board 설치·실행은 이 PC에서만 처리한다
     "/api/console/",       # 서버 콘솔 패널(버전·CLI 경로·에이전트/허브 로그) — 이 PC 정보라 서버 위임 금지
     "/api/workspaces",     # CLI 워크스페이스
     "/api/stamp/",         # 끌어다 놓은 로컬 파일의 각인 읽기 — 파일이 이 PC 에 있으므로 로컬 처리
@@ -646,6 +668,7 @@ _LOCAL_PREFIXES = (
 )
 _LOCAL_EXACT = frozenset(
     {
+        "/api/board/original",  # Board 전용 열쇠는 이 허브에서만 검사한다.
         "/api/manage/local-task-previews",  # 본인 미공유 컷 — 원격 폴백 금지
         "/api/health",
         "/api/ready",         # 이 허브의 준비 상태 — 업데이터가 설치 확인에 쓴다(서버 것이 아니다)
@@ -709,6 +732,7 @@ async def _forward(request: Request) -> Response:
     # 일반 API는 항상 현재 로그인 계정으로 수행한다. 슈퍼 관리자 토큰은 일반 로그인 토큰을
     # 대체하지 않으며 workspace 전용 명시 경로에서만 별도 헤더로 전달한다.
     tok: Optional[str] = None
+    server = None
 
     def _relay(headers) -> None:
         for name in ("ETag", "Cache-Control", "Vary", "Content-Encoding"):
@@ -717,10 +741,10 @@ async def _forward(request: Request) -> Response:
                 relayed[name] = value
 
     def _do() -> tuple[int, bytes, str]:
-        nonlocal tok
+        nonlocal tok, server
         # 설정(주소·토큰)은 DB 를 읽는다 — DB 유지보수 대기에 걸려도 이벤트 루프가 서지 않게 이 스레드에서(2-13).
-        url = base_url() + path + (("?" + qs) if qs else "")
-        tok = token()
+        server, tok = _connection_pair()
+        url = server + path + (("?" + qs) if qs else "")
         req = urllib.request.Request(url, data=body if body else None, method=method)
         req.add_header(HUB_RELAY_HEADER, "1")
         if ctype:
@@ -758,6 +782,7 @@ async def _forward(request: Request) -> Response:
             _K_TOKEN,
             tok,
             request.url.path,
+            server,
         )
     response = Response(content=raw, status_code=status, media_type=resp_ctype, headers=relayed)
     if auth_state:
@@ -828,7 +853,7 @@ async def _forward_stream(request: Request) -> Response:
     path = raw.decode("latin-1") if raw else request.url.path
     qs = request.url.query
     # 설정 DB 읽기는 스레드에서 — DB 유지보수 대기에 걸려도 이벤트 루프가 서지 않게(2026-11-07 2-13).
-    base, tok = await asyncio.to_thread(lambda: (base_url(), token()))
+    base, tok = await asyncio.to_thread(_connection_pair)
     url = base + path + (("?" + qs) if qs else "")
     req = urllib.request.Request(url, method=request.method)
     if tok:
@@ -917,6 +942,10 @@ async def data_proxy_middleware(request: Request, call_next):
         )
     )
     try:
+        if request.method == "POST" and request.url.path in {
+            "/api/assets/native-drag-generations", "/api/assets/native-drag",
+        }:
+            return await call_next(request)
         # 생존·준비 점검은 이 PC 허브 자신의 상태다 — 위임 판정(DB 토큰 조회)보다 먼저 로컬로 보낸다.
         # 업데이터가 설치 뒤 /api/ready 를 2초 제한으로 묻는데, 서버로 중계되면 서버가 꺼졌거나 느릴 때
         # 새 판이 멀쩡히 떠도 '업데이트 실패'가 됐다(2026-10-03). 유지보수 중에도 maintenance 응답에 닿는다.

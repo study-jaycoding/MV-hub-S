@@ -31,6 +31,7 @@ type ReferenceCardView = {
   getGen: (id: string) => Generation | undefined;
   onInfo?: (target: InfoTarget) => void;
   onPreview?: (t: PreviewTarget) => void;
+  thumbRatio?: number; // 한 장짜리 썸네일 비율(가로÷세로) — 보기 창 Layout 을 따를 때(Jay 12-10). 없으면 4:3(CSS)
 };
 // 읽기 형태(mode "read") — GPU 보기 모드의 덧판·숨은 측정 칸. 미리보기·정보만, 포트·다시 묻기(onBroken — 참조를 고칠 수 있다)는 없다.
 type ReferenceCardProps =
@@ -42,7 +43,7 @@ type ReferenceCardProps =
   | (ReferenceCardView & { mode: "read" });
 
 export const ReferenceCard = memo(function ReferenceCard(props: ReferenceCardProps) {
-  const { card, fill, workspaceId, getGen, onInfo, onPreview } = props;
+  const { card, fill, workspaceId, getGen, onInfo, onPreview, thumbRatio } = props;
   const edit = props.mode === "read" ? null : props;
   // 그릴 때 읽는 두 저장소를 카드가 직접 듣는다 — 서버 판정(refServerStatus·refJudged: 빨간 빗금·'이 PC 에만' 표시)과 어셋 버전
   //  (refThumbSrc: 썸네일 주소). 전엔 보드가 듣고 통째로 다시 그려 줘서 따라 그려졌다 — memo 가 된 뒤에는 그 길이 끊긴다.
@@ -58,6 +59,7 @@ export const ReferenceCard = memo(function ReferenceCard(props: ReferenceCardPro
         <div className={"scene-card-body" + (single ? " single" : "") + (fill ? "" : " fit-contain")}>
           {(card.refs || []).map((r, i) => {
             const isVid = refMediaType(r) === "video";
+            const isAud = refMediaType(r) === "audio";
             // missing = 서버 어디에도 없음(받은 사람) · local = 이 PC 안 사본에만 있음(가진 사람)
             const status = refServerStatus(workspaceId, r);
             const missing = status === "missing";
@@ -68,6 +70,7 @@ export const ReferenceCard = memo(function ReferenceCard(props: ReferenceCardPro
               <div
                 className="scene-refthumb"
                 key={i}
+                style={single && thumbRatio ? { aspectRatio: String(thumbRatio) } : undefined}
                 // 줄마다 한 가지 — 이름 · 상태 · 해결 · 덧말 · 조작(캔버스의 설명 창 NodeTip 이 이 줄로 나눠 그린다, Jay 2026-10-30)
                 title={
                   (r.name || `레퍼런스 ${i + 1}`) +
@@ -189,6 +192,9 @@ export const ReferenceCard = memo(function ReferenceCard(props: ReferenceCardPro
                   <MediaThumbnail
                     thumb={refThumbSrc(r)}
                     isVideo={isVid}
+                    // 오디오 = 생성 노드·어셋 탭과 같은 🎵 음표 타일(Jay 12-11) — 그림 썸네일을 부르다 빗금이 되지 않게
+                    isAudio={isAud}
+                    alt={isAud ? refFileName(r) : undefined}
                     src={refMediaSrc(r)}
                     keep // 씬을 다시 열 때 그림이 늦게 차지 않게(lib/keptThumbs)
                     fallback={
@@ -212,8 +218,9 @@ export const ReferenceCard = memo(function ReferenceCard(props: ReferenceCardPro
                 )}
                 {unlinked ? null : isVid ? (
                   <span className="scene-refthumb-vid vid">▶</span>
-                ) : refMediaType(r) === "audio" ? (
-                  <span className="scene-refthumb-vid aud">♪</span>
+                ) : isAud ? (
+                  // 한 장 = 생성 노드처럼 가운데 흰 ▶ · 여러 장 칸 = 작은 ♪ 칩
+                  single ? <span className="play-badge">▶</span> : <span className="scene-refthumb-vid aud">♪</span>
                 ) : null}
                 {status === "local" && (
                   <span

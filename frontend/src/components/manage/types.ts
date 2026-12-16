@@ -32,12 +32,22 @@ export interface Workspace {
   user_role?: string | null;
 }
 
-export interface ProjectModelUsage {
+interface UsageDuration {
+  duration_seconds?: number | null;
+  shared_duration_seconds?: number | null;
+}
+
+export interface ProjectModelUsage extends UsageDuration {
   model: string;
   count: number;
   credits: number;
   final_count: number;
   elapsed_seconds?: number;
+  // 공유·최종 칸(2026-12-16) — 팩트 is_shared/is_final 기준. 옛 서버는 없음 → 화면 '—'
+  shared_count?: number;
+  shared_credits?: number;
+  final_credits?: number;
+  output_type?: string | null; // image 면 '장', 그 밖은 '개'
 }
 
 export interface ProjectCreatorUsage {
@@ -46,13 +56,17 @@ export interface ProjectCreatorUsage {
   count: number;
   credits: number;
   final_count: number;
+  shared_count?: number;
 }
 
-export interface ProjectFolderUsage {
+export interface ProjectFolderUsage extends UsageDuration {
   folder_path: string;
   count: number;
   final_count: number;
   credits: number;
+  shared_count?: number;
+  shared_credits?: number;
+  final_credits?: number;
   elapsed_seconds: number;
   created_start?: string | null;
   created_end?: string | null;

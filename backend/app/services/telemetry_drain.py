@@ -18,8 +18,11 @@ from ..config import MANAGE_ENABLED
 from ..emailnorm import norm_email
 from ..manage_db import init_manage_db, upsert_facts
 from ..repo import manage as repo_manage
+from ..repo.manage_telemetry import register_duration_backfill
 from ..repo import result_fingerprint as repo_fp
 
+_BATCH_SIZE = 500
+_MAX_BATCHES = 20
 _LOCAL_DRAIN_LOCK = threading.Lock()
 _NO_PROXY_TRUE = {"1", "true", "yes", "on"}
 
@@ -30,7 +33,7 @@ def isolated_local_telemetry_enabled() -> bool:
 
 
 def _prepare_batch(*, filter_uid: str | None, include_all_creators: bool) -> dict[str, Any]:
-    dirty = repo_manage.list_dirty_telemetry(500)
+    dirty = repo_manage.list_dirty_telemetry(_BATCH_SIZE)
     if not dirty:
         return {"dirty": [], "facts": [], "sent": [], "non_sent": []}
 
@@ -142,45 +145,60 @@ def _drain_remote_telemetry(
     """명시된 계정 범위 안에서 prepare·push·settle을 모두 끝낸다."""
     token = active_account.set_override(account_key or "")
     try:
-        batch = _prepare_batch(filter_uid=my_uid, include_all_creators=False)
-        # 현재 계정 소유가 아니거나 로컬 원본이 없어 큐에서만 치우는 행이다. 서버 반영 성공으로
-        # 기록하면 마지막 성공 시각이 거짓으로 갱신되므로 관측값에서는 제외한다.
-        repo_manage.mark_telemetry_pushed(batch["non_sent"], record_success=False)
-        facts = batch["facts"]
-        if not facts:
-            return {"target": "remote", "upserted": 0, "failed": 0}
-        fp_rows = _fingerprint_rows(facts)
-        # '_' 로 시작하는 키는 로컬 정산용(확인용 asset id 등) — 서버로 보내지 않는다.
-        payload = [{k: v for k, v in fact.items() if not k.startswith("_")} for fact in facts]
-        try:
-            response = push(payload)
-            response = response if isinstance(response, dict) else {}
-            if "skipped" in response:
-                skipped_ids = set(response.get("skipped") or [])
-            else:
-                upserted = int(response.get("upserted") or 0)
-                skipped_ids = (
-                    set() if upserted >= len(facts)
-                    else {row["local_gen_id"] for row in batch["sent"]}
+        total = failed = 0
+        backfill_checked = False
+        for index in range(_MAX_BATCHES):
+            if index and current_origin and current_origin() != target_origin:
+                break
+            batch = _prepare_batch(filter_uid=my_uid, include_all_creators=False)
+            # 현재 계정 소유가 아니거나 로컬 원본이 없어 큐에서만 치우는 행이다. 서버 반영 성공으로
+            # 기록하면 마지막 성공 시각이 거짓으로 갱신되므로 관측값에서는 제외한다.
+            repo_manage.mark_telemetry_pushed(batch["non_sent"], record_success=False)
+            facts = batch["facts"]
+            if not facts:
+                if len(batch["dirty"]) < _BATCH_SIZE:
+                    break
+                continue
+            fp_rows = _fingerprint_rows(facts)
+            # '_' 로 시작하는 키는 로컬 정산용(확인용 asset id 등) — 서버로 보내지 않는다.
+            payload = [{k: v for k, v in fact.items() if not k.startswith("_")} for fact in facts]
+            try:
+                response = push(payload)
+                response = response if isinstance(response, dict) else {}
+                if "skipped" in response:
+                    skipped_ids = set(response.get("skipped") or [])
+                else:
+                    upserted = int(response.get("upserted") or 0)
+                    skipped_ids = (
+                        set() if upserted >= len(facts)
+                        else {row["local_gen_id"] for row in batch["sent"]}
+                    )
+                pushed, failed = _settle(
+                    batch,
+                    skipped_ids,
+                    "server skipped (unlinked/foreign)"
+                    if "skipped" in response
+                    else f"server upserted {response.get('upserted', 0)}/{len(facts)}",
                 )
-            pushed, failed = _settle(
-                batch,
-                skipped_ids,
-                "server skipped (unlinked/foreign)"
-                if "skipped" in response
-                else f"server upserted {response.get('upserted', 0)}/{len(facts)}",
-            )
-            _settle_fingerprints(fp_rows, skipped_ids, response, target_origin, current_origin)
-            return {"target": "remote", "upserted": pushed, "failed": failed}
-        except Exception as exc:  # noqa: BLE001 - 오프라인 큐로 남겨 다음 동기화 때 재시도
-            rows = list(batch["sent"])
-            repo_manage.mark_telemetry_failed(rows, str(exc))
-            return {
-                "target": "remote",
-                "upserted": 0,
-                "failed": len(rows),
-                "error": str(exc),
-            }
+                _settle_fingerprints(fp_rows, skipped_ids, response, target_origin, current_origin)
+            except Exception as exc:  # noqa: BLE001 - 오프라인 큐로 남겨 다음 동기화 때 재시도
+                repo_manage.mark_telemetry_failed(batch["sent"], str(exc))
+                return {
+                    "target": "remote", "upserted": total,
+                    "failed": len(batch["sent"]), "error": str(exc),
+                }
+
+            total += pushed
+            if current_origin and current_origin() != target_origin:
+                break
+            just_registered = False
+            if (not backfill_checked and response.get("fact_duration") == 1 and pushed and my_uid
+                    and target_origin and current_origin):
+                just_registered = register_duration_backfill(target_origin, my_uid, current_origin)
+                backfill_checked = True
+            if failed or (not just_registered and len(batch["dirty"]) < _BATCH_SIZE):
+                break
+        return {"target": "remote", "upserted": total, "failed": failed}
     finally:
         active_account.reset_override(token)
 
@@ -223,71 +241,82 @@ def _drain_isolated_telemetry(
             return {"target": "disabled", "upserted": 0, "failed": 0}
 
         with _LOCAL_DRAIN_LOCK:
-            batch = _prepare_batch(filter_uid=None, include_all_creators=True)
-            repo_manage.mark_telemetry_pushed(batch["non_sent"], record_success=False)
-            facts: list[dict[str, Any]] = batch["facts"]
-            if not facts:
-                return {"target": "local", "upserted": 0, "failed": 0}
-
-            init_manage_db()
-            uids = sorted({str(fact.get("creator_uid") or "").strip() for fact in facts} - {""})
-            email_by_uid = repo_manage.account_emails_by_creator_uids(uids)
-            provider = repo.get_provider()
-            provider_uid = (
-                repo.get_my_uid() or my_uid or provider.get("uid") or ""
-            ).strip()
-            provider_email = norm_email(provider.get("email"))
-            if provider_uid and provider_email and provider_uid not in email_by_uid:
-                email_by_uid[provider_uid] = provider_email
-
-            groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-            unresolved: set[str] = set()
-            for fact in facts:
-                uid = str(fact.get("creator_uid") or "").strip()
-                email = email_by_uid.get(uid)
-                local_id = str(fact.get("local_gen_id") or "")
-                if not uid or not email:
-                    if local_id:
-                        unresolved.add(local_id)
-                    continue
-                groups[(email, uid)].append(fact)
-
-            success_ids: set[str] = set()
-            failed_ids = set(unresolved)
-            errors: list[str] = []
-            for (email, uid), items in groups.items():
-                try:
-                    _count, skipped = upsert_facts(email, uid, items)
-                    skipped_set = set(skipped)
-                    failed_ids.update(skipped_set)
-                    success_ids.update(
-                        str(item["local_gen_id"])
-                        for item in items
-                        if item.get("local_gen_id") and item["local_gen_id"] not in skipped_set
-                    )
-                except Exception as exc:  # noqa: BLE001 - 성공 그룹은 보존하고 실패 그룹만 재시도
-                    errors.append(str(exc))
-                    failed_ids.update(
-                        str(item["local_gen_id"])
-                        for item in items
-                        if item.get("local_gen_id")
-                    )
-
-            sent_by_id = {row["local_gen_id"]: row for row in batch["sent"]}
-            pushed_rows = [sent_by_id[gid] for gid in success_ids if gid in sent_by_id]
-            if pushed_rows:
-                repo_manage.mark_telemetry_pushed(pushed_rows)
-            if failed_ids:
-                error = "; ".join(errors) or "local telemetry identity unavailable"
-                failed_rows = [sent_by_id.get(gid) or gid for gid in sorted(failed_ids)]
-                repo_manage.mark_telemetry_failed(failed_rows, error)
-            return {
-                "target": "local",
-                "upserted": len(pushed_rows),
-                "failed": len(failed_ids),
-            }
+            epoch = active_account.account_epoch()
+            register_duration_backfill("isolated", None)
+            total = failed = 0
+            initialized = False
+            for _ in range(_MAX_BATCHES):
+                if active_account.account_epoch() != epoch:
+                    break
+                batch = _prepare_batch(filter_uid=None, include_all_creators=True)
+                repo_manage.mark_telemetry_pushed(batch["non_sent"], record_success=False)
+                if batch["facts"]:
+                    if not initialized:
+                        init_manage_db()
+                        initialized = True
+                    pushed, failed = _store_isolated_batch(batch, my_uid)
+                    total += pushed
+                if failed or len(batch["dirty"]) < _BATCH_SIZE:
+                    break
+            return {"target": "local", "upserted": total, "failed": failed}
     finally:
         active_account.reset_override(token)
+
+
+def _store_isolated_batch(batch: dict[str, Any], my_uid: str | None) -> tuple[int, int]:
+    facts = batch["facts"]
+    uids = sorted({str(fact.get("creator_uid") or "").strip() for fact in facts} - {""})
+    email_by_uid = repo_manage.account_emails_by_creator_uids(uids)
+    provider = repo.get_provider()
+    provider_uid = (
+        repo.get_my_uid() or my_uid or provider.get("uid") or ""
+    ).strip()
+    provider_email = norm_email(provider.get("email"))
+    if provider_uid and provider_email and provider_uid not in email_by_uid:
+        email_by_uid[provider_uid] = provider_email
+
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    unresolved: set[str] = set()
+    for fact in facts:
+        uid = str(fact.get("creator_uid") or "").strip()
+        email = email_by_uid.get(uid)
+        local_id = str(fact.get("local_gen_id") or "")
+        if not uid or not email:
+            if local_id:
+                unresolved.add(local_id)
+            continue
+        groups[(email, uid)].append(fact)
+
+    success_ids: set[str] = set()
+    failed_ids = set(unresolved)
+    errors: list[str] = []
+    for (email, uid), items in groups.items():
+        try:
+            _count, skipped = upsert_facts(email, uid, items)
+            skipped_set = set(skipped)
+            failed_ids.update(skipped_set)
+            success_ids.update(
+                str(item["local_gen_id"])
+                for item in items
+                if item.get("local_gen_id") and item["local_gen_id"] not in skipped_set
+            )
+        except Exception as exc:  # noqa: BLE001 - 성공 그룹은 보존하고 실패 그룹만 재시도
+            errors.append(str(exc))
+            failed_ids.update(
+                str(item["local_gen_id"])
+                for item in items
+                if item.get("local_gen_id")
+            )
+
+    sent_by_id = {row["local_gen_id"]: row for row in batch["sent"]}
+    pushed_rows = [sent_by_id[gid] for gid in success_ids if gid in sent_by_id]
+    if pushed_rows:
+        repo_manage.mark_telemetry_pushed(pushed_rows)
+    if failed_ids:
+        error = "; ".join(errors) or "local telemetry identity unavailable"
+        failed_rows = [sent_by_id.get(gid) or gid for gid in sorted(failed_ids)]
+        repo_manage.mark_telemetry_failed(failed_rows, error)
+    return len(pushed_rows), len(failed_ids)
 
 
 def drain_isolated_telemetry() -> dict[str, Any]:

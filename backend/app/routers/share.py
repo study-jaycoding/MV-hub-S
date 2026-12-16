@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from . import _proxy
 from ._share_authority import authority, http_call
 from .. import active_account, db, rbac, repo
+from ..ws import team_changes
 from ..config import DEFAULT_WORKER_ID, MEDIA_PRESERVATION_ENABLED
 from ._telemetry import touch_generation_telemetry
 from ..db import get_connection
@@ -436,7 +437,7 @@ def publish(gen_id: str, body: PublishIn, request: Request, expected_revision: A
     shared_by = actor_id(request)
     was_shared = bool(gen.get("shared"))
     try:
-        repo.publish(gen_id, shared_by, body.visibility)
+        repo.publish(gen_id, shared_by, body.visibility, changes=team_changes(request))
     except ShareProjectRequired:
         raise HTTPException(status_code=409, detail=SHARE_PROJECT_REQUIRED) from None
     if MEDIA_PRESERVATION_ENABLED:
@@ -526,6 +527,8 @@ def unpublish(gen_id: str, request: Request, expected_revision: Annotated[int | 
         raise HTTPException(status_code=409, detail=_FINAL_UNPUBLISH_DETAIL) from exc
     _touch_telemetry(gen_id)
     out = repo.get_generation(gen_id)
+    if was_shared:
+        team_changes(request).add("team_changed")
     if out and was_shared and not out.get("shared"):
         _journal_share_change(request, out, shared=False)
     return out
@@ -693,6 +696,7 @@ def finalize(gen_id: str, request: Request, background: BackgroundTasks, expecte
     try:
         repo.finalize_generation_with_share(
             gen_id, actor_id(request), _finalizer_uid(request), "team", expect_project=gen.get("project_id"),
+            changes=team_changes(request),
         )
     except repo.FinalProjectChanged:
         raise HTTPException(status_code=409, detail=_FINAL_PROJECT_CHANGED) from None
@@ -774,7 +778,8 @@ def unfinalize(gen_id: str, request: Request, restore_held: bool = False, expect
     else:
         require_edit_generation(request, gen)  # 미배정 → 본인/admin 만
     try:
-        restored = repo.release_final(gen_id, restore_held=restore_held, expect_project=gen.get("project_id"))
+        restored = repo.release_final(gen_id, restore_held=restore_held, expect_project=gen.get("project_id"),
+                                      changes=team_changes(request))
     except repo.FinalProjectChanged:
         raise HTTPException(status_code=409, detail=_FINAL_PROJECT_CHANGED) from None
     _touch_telemetry(gen_id)
@@ -873,6 +878,8 @@ def final_review(gen_id: str, body: FinalReviewIn, request: Request, expected_re
         "generation.unfinalized", actor_uid=actor_id(request), target_type="generation", target_id=gen_id,
         project_id=gen.get("project_id"), fields=["is_final", "final_by", "final_at"], details={"is_final": False},
     )
+    if previous["shared"] or target != "unshared":
+        team_changes(request).add("team_changed")
     if previous["shared"] != (target != "unshared"):
         _journal_share_change(request, gen, shared=target != "unshared")
     if bool(previous["is_held"]) != (target == "held"):
@@ -936,7 +943,8 @@ def _change_generation_hold(gen_id: str, request: Request, *, held: bool, expect
     else:
         require_edit_generation(request, gen)
     try:
-        repo.set_generation_hold(gen_id, held)
+        if repo.set_generation_hold(gen_id, held):
+            team_changes(request).add("team_changed")
     except repo.GenerationHoldStateError as exc:
         messages = {
             "not_found": "generation 없음",
@@ -1124,6 +1132,7 @@ def share_capabilities():
         return {"share_command": 1, "receipt_replay": True, "content_schema": 2,
                 "backup_set_format": 3,
                 "comment_drawings": 1,  # publish-bundle-v2 를 받는다(C3 사전 확인)
+                "comment_text_rot": 1,  # 그림 글자의 rot(기울기) 칸을 받는다 — comment_drawings 는 옛 앱이 == 1 로 봐서 따로 둔다(12-10)
                 "asset_comment_drawings": 1,  # /api/assets/comments-v2 를 받는다(어셋 그림 §3.2 — 화면의 [편집] 표시 조건)
                 "db_generation": commands.database_generation(conn)}
 
@@ -1145,7 +1154,7 @@ def share_command(body: ShareCommandIn, request: Request):
     from ..usecases import share as share_usecase
     if body.command_kind == "publish_bundle":
         raise HTTPException(400, "번들 명령은 publish-bundle 입구를 사용하세요")
-    result = http_call(share_usecase.execute, authority(request), body.as_command())
+    result = http_call(share_usecase.execute, authority(request), body.as_command(), changes=team_changes(request))
     if not result["replayed"]:
         _touch_telemetry(result["current"]["id"])
         current = result["current"]

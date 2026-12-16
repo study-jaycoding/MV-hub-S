@@ -8,9 +8,10 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, AsyncIterator, Literal
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import _proxy
+from . import _assets_access, _proxy, assets
 from .. import active_account, config, repo
 from ..services import resolve_panel_installer
 from ..deps import (
@@ -19,6 +20,8 @@ from ..deps import (
     can_view_generation_with_member_projects,
 )
 from ..services import resolve_lock, resolve_queue
+from ..services.resolve_asset_transfer import build_asset_manifest
+from ..services.resolve_bridge import AssetBinCollision
 from ..services.resolve_status_runner import (
     LAUNCHING_MESSAGE,
     launch_window_active,
@@ -57,6 +60,14 @@ router = APIRouter(prefix="/api/resolve", tags=["resolve"])
 
 class ResolveTransferIn(BaseModel):
     gen_ids: list[str] = Field(min_length=1, max_length=500)
+    resolve_project_id: str = Field(default="", max_length=200)
+    resolve_project_name: str = Field(default="", max_length=500)
+
+
+class ResolveAssetTransferIn(BaseModel):
+    project: str = Field(min_length=1, max_length=200)
+    # 빈 문자열은 잘못된 파일 경로(400)로 분류한다.
+    paths: list[Annotated[str, Field(max_length=4096)]] = Field(min_length=1, max_length=500)
     resolve_project_id: str = Field(default="", max_length=200)
     resolve_project_name: str = Field(default="", max_length=500)
 
@@ -230,6 +241,53 @@ async def create_resolve_transfer(body: ResolveTransferIn, request: Request):
         await asyncio.to_thread(_reject_if_update_in_progress)
         async with _pinned_account_scope():
             return await _create_resolve_transfer_pinned(body, request)
+
+
+@router.post("/asset-transfers")
+async def create_resolve_asset_transfer(body: ResolveAssetTransferIn, request: Request):
+    """선택한 어셋 파일을 복사 없이 지금 열린 Resolve 프로젝트로 가져온다."""
+    _require_local_resolve(request)
+    _reject_while_launching()
+
+    def project_dir(project: str):
+        root = assets._safe_project_dir(project, request)
+        if root is None:
+            raise HTTPException(status_code=404, detail="어셋 프로젝트를 찾을 수 없습니다")
+        return root
+
+    async def prepare_and_import() -> dict | JSONResponse:
+        target = {
+            "project_id": body.resolve_project_id.strip(),
+            "project_name": body.resolve_project_name.strip(),
+        }
+        if not any(target.values()):
+            raise HTTPException(status_code=400, detail="대상 Resolve 프로젝트를 확인하세요")
+        try:
+            manifest = await asyncio.to_thread(
+                build_asset_manifest, body.project, body.paths, target,
+                project_dir=project_dir, resolve_path=assets._safe_project_resolve,
+            )
+        except repo.ProjectNameConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except AssetBinCollision as exc:
+            return JSONResponse(status_code=400, content={"detail": str(exc), "error_code": exc.code})
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        async with resolve_selection_monitor.suspended():
+            result = await asyncio.to_thread(run_resolve_import_isolated, manifest)
+        if result.get("status") == "unavailable":
+            code = result.get("error_code")
+            if code == "update_in_progress":
+                raise HTTPException(status_code=409, detail=result["error"])
+            if code in {"resolve_busy", "launching", "transfer_guard_failed"}:
+                raise HTTPException(status_code=503, detail=result["error"])
+        return {**manifest, "resolve_import": result}
+
+    async with _tracked_resolve_transfer():
+        await asyncio.to_thread(_reject_if_update_in_progress)
+        _assets_access.require_local_assets(request)
+        async with _pinned_account_scope():
+            return await resolve_queue.run_non_abandon(prepare_and_import())
 
 
 def _clean_gen_ids(gen_ids: list[str]) -> list[str]:

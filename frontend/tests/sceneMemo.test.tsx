@@ -292,10 +292,10 @@ it("글자 묶음 분할기가 없는 환경도 480코드포인트 이하이고 
   expect(Array.from(long ?? "").length).toBeLessThanOrEqual(480); expect(clean(long)).toBe(long);
 });
 
-it("메모 연결 거절·복사 작성자 보존·잠금 명령 방어·GPU 제외", () => {
+it("메모 연결 거절·복사 작성자 보존·잠금 명령 방어·GPU 지원", () => {
   const memo = normalizeMemoCard({ id: "m", kind: "memo", x: 0, y: 0, text: "글", author: "원래 이름", hideAuthor: true, locked: true });
   const other: SceneCard = { id: "t", kind: "text", x: 0, y: 0 };
-  expect(canConnect(memo, other)).toBe(false); expect(canConnect(other, memo)).toBe(false); expect(BOARD_KINDS.has("memo")).toBe(false);
+  expect(canConnect(memo, other)).toBe(false); expect(canConnect(other, memo)).toBe(false); expect(BOARD_KINDS.has("memo")).toBe(true);
   const copied = pasteSceneClipboard([], [], copySceneSelection([memo], [], ["m"]), () => "copy");
   expect(copied.cards[0]).toMatchObject({ author: "원래 이름", hideAuthor: true, locked: true });
   const snapshot = { cards: [memo], edges: [], groups: [{ id: "g", name: "그룹", cardIds: ["m"] }] };

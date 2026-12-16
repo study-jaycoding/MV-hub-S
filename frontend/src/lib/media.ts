@@ -2,7 +2,7 @@
 import type { SyntheticEvent } from "react";
 import { api } from "../api";
 import { getAssetVersion } from "./assetVersions";
-import type { Generation } from "../types";
+import type { Asset, Generation } from "../types";
 import { managedAssetUrl } from "../shared/contracts/assets";
 
 // 썸네일 로드 실패 시 공용 폴백 — 깨진 이미지 아이콘 대신 조용히 숨겨 컨테이너 배경(플레이스홀더)이 보이게.
@@ -160,6 +160,11 @@ export function displayThumb(pathOrToken: string | null | undefined, size = 256)
   return thumbUrl(pathOrToken, size); // /media·http → 썸네일 프록시, /api/assets/thumb → 버전표 재생성
 }
 
+// 로컬 영상은 원본에서 포스터를 만들 수 있다. 원격 영상은 별도 썸네일만 쓴다.
+export function referenceThumb(asset: Asset): string | null {
+  return asset.thumbnail_path || (asset.type === "video" && /^https?:\/\//i.test(asset.file_path) ? null : asset.file_path);
+}
+
 // 레퍼런스(캔버스 카드·프롬프트 트레이·인라인 칩·토큰 알약) 썸네일 URL — 저장된 thumb(버전 고정 URL)
 // 대신 asset 소스면 file_path 로 재생성해 전역 버전 표의 최신 버전(v)을 붙인다(원본이 바뀌면 새 썸네일).
 // asset: 토큰뿐 아니라 옛 저장분의 /api/assets/file 형태도 asset 원본으로 본다. 그 외(원격 URL 등)만
@@ -176,7 +181,7 @@ export function displayRefThumb(
   // 에셋 영상은 서버가 로컬 파일에서 포스터를 싸게 만들 수 있으므로 원본 경로를 썸네일 입력으로 쓴다.
   const videoFallback = fp.startsWith("/media/") || isAssetSrc ? fp : "";
   const raw = ref.type === "video"
-    ? ref.thumb || videoFallback
+    ? (ref.thumb === fp && /^https?:\/\//i.test(fp) ? "" : ref.thumb) || videoFallback
     : isAssetSrc
       ? fp
       : ref.thumb || fp;

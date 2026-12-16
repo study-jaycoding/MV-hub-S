@@ -3,6 +3,7 @@ import type { Generation } from "../types";
 import { HttpError } from "./http";
 import {
   checkResolveSelection,
+  createResolveAssetTransfer,
   createResolveTimeline,
   createResolveTransfer,
   getResolveConnectionStatus,
@@ -16,6 +17,11 @@ import {
   type ResolveTransferResult,
 } from "./resolveTransfer";
 import { SerialTaskQueue, type SerialTaskQueueState } from "./serialTaskQueue";
+import { captureOperationContext, isOperationContextCurrent } from "../app/operationContext";
+import type { OperationContext } from "../shared/contracts/generation";
+
+// 누른 때의 계정·서버 — 줄 서 있는 사이 바뀌면 보내지 않는다(묶음 리뷰 R10). 공간은 이 비교에 쓰이지 않는다.
+const pressedContext = () => captureOperationContext({ scope: "unknown", id: null, name: null });
 
 interface UseResolveTransferActionsArgs {
   flash: (message: string) => void;
@@ -26,11 +32,15 @@ function readableError(error: unknown): string {
   return message.replace(/^\d+:\s*/, "") || "Resolve 전송에 실패했습니다";
 }
 
-type ResolveQueueTask =
-  | { kind: "transfer"; genIds: string[]; target: ResolveProjectTarget }
+type SourceTask =
+  | { kind: "transfer"; genIds: string[] }
+  | { kind: "asset"; project: string; paths: string[] };
+
+type ResolveQueueTask = { context: OperationContext } & (
+  | (SourceTask & { target: ResolveProjectTarget })
   | { kind: "retry"; projectId: string; transferId: string; target: ResolveProjectTarget }
   // 편집 탭의 타임라인 보내기 — 같은 줄에 선다(Resolve API 를 동시에 부르지 않는다). done 은 끝났을 때(실패는 null) 한 번.
-  | { kind: "timeline"; genIds: string[]; target: ResolveProjectTarget; plan: unknown; done: (result: ResolveTimelineResult | null) => void };
+  | { kind: "timeline"; genIds: string[]; target: ResolveProjectTarget; plan: unknown; done: (result: ResolveTimelineResult | null) => void });
 
 export interface RetryableResolveTransfer {
   projectId: string;
@@ -88,6 +98,27 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
   if (!queueRef.current) {
     queueRef.current = new SerialTaskQueue(
       async (task) => {
+        if (!isOperationContextCurrent(task.context)) {
+          report("계정 또는 서버가 바뀌어 Resolve 로 보내지 않았습니다 — 다시 보내 주세요", true);
+          if (task.kind === "timeline") task.done(null);
+          return;
+        }
+        if (task.kind === "asset") {
+          flashRef.current(`Resolve 어셋 ${task.paths.length}개 처리 중 · ${task.target.project_name}`);
+          const result = await createResolveAssetTransfer(task.project, task.paths, task.target);
+          const imported = result.resolve_import;
+          if (imported.error_code === "project_changed") {
+            // 정렬 도중 멈춘 경우 임시 빈과 백업 위치를 포함한 복구 안내를 보존한다.
+            report(imported.folder_order_backup && imported.error
+              ? imported.error
+              : `Resolve 프로젝트가 바뀌어 어셋 전송을 멈췄습니다. ${task.target.project_name || task.target.project_id} 프로젝트를 다시 열고 어셋을 보내세요.`, true);
+            return;
+          }
+          const note = imported.imported || imported.skipped
+            ? " · 원본을 옮기거나 삭제하면 Resolve 연결이 끊깁니다." : "";
+          report(resolveTransferSummary(result) + note, resolveTransferNeedsCheck(result));
+          return;
+        }
         if (task.kind === "timeline") {
           flashRef.current(`Resolve 로 타임라인 보내는 중 · ${task.target.project_name}`);
           let result: ResolveTimelineResult | null = null;
@@ -134,14 +165,9 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
     );
   }
 
-  const sendToResolve = useCallback(
-    (selected: Generation[]) => {
-      const checked = checkResolveSelection(selected);
-      if (!checked.ok) {
-        flash(checked.message);
-        return;
-      }
-
+  const enqueueSources = useCallback(
+    (task: SourceTask) => {
+      const context = pressedContext();
       setConnectionChecks((count) => count + 1);
       flash("DaVinci Resolve 연결과 현재 프로젝트를 확인하는 중");
       void getResolveConnectionStatus()
@@ -155,12 +181,13 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
             project_name: status.project_name,
           };
           const ahead = queueRef.current!.snapshot().total;
+          const label = task.kind === "asset" ? `어셋 ${task.paths.length}개` : `원본 ${task.genIds.length}개`;
           flash(
             ahead
-              ? `Resolve 원본 ${checked.genIds.length}개를 대기열에 추가했습니다 · ${status.project_name} · 앞 작업 ${ahead}건`
-              : `Resolve 원본 ${checked.genIds.length}개 전송 시작 · ${status.project_name}`,
+              ? `Resolve ${label}를 대기열에 추가했습니다 · ${status.project_name} · 앞 작업 ${ahead}건`
+              : `Resolve ${label} 전송 시작 · ${status.project_name}`,
           );
-          queueRef.current!.enqueue({ kind: "transfer", genIds: checked.genIds, target });
+          queueRef.current!.enqueue({ ...task, target, context });
         })
         .catch((error) => {
           flash(`Resolve 연결 확인 실패: ${readableError(error)}`);
@@ -170,8 +197,26 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
     [flash],
   );
 
+  const sendToResolve = useCallback((selected: Generation[]) => {
+    const checked = checkResolveSelection(selected);
+    if (!checked.ok) {
+      flash(checked.message);
+      return;
+    }
+    enqueueSources({ kind: "transfer", genIds: checked.genIds });
+  }, [enqueueSources, flash]);
+
+  const sendAssetsToResolve = useCallback((project: string, paths: string[]) => {
+    if (!paths.length || paths.length > 500) {
+      flash("Resolve로 보낼 어셋 파일을 1~500개 선택하세요.");
+      return;
+    }
+    enqueueSources({ kind: "asset", project, paths: [...paths] });
+  }, [enqueueSources, flash]);
+
   const retryPreparedTransfer = useCallback(() => {
     if (!retryable) return;
+    const context = pressedContext();
     setConnectionChecks((count) => count + 1);
     flash(`DaVinci Resolve 연결 확인 중 · 예정 프로젝트 ${retryable.target.project_name}`);
     void getResolveConnectionStatus()
@@ -198,6 +243,7 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
           projectId: retryable.projectId,
           transferId: retryable.transferId,
           target: retryable.target,
+          context,
         });
       })
       .catch((error) => {
@@ -219,7 +265,7 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
       }
       setTimelinePending((count) => count + 1);
       return new Promise<ResolveTimelineResult | null>((done) => {
-        queueRef.current!.enqueue({ kind: "timeline", genIds: checked.genIds, target, plan, done });
+        queueRef.current!.enqueue({ kind: "timeline", genIds: checked.genIds, target, plan, done, context: pressedContext() });
       }).finally(() => setTimelinePending((count) => Math.max(0, count - 1)));
     },
     [flash],
@@ -232,6 +278,7 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
     pendingCount: queueState.total + connectionChecks,
     retryable,
     retryPreparedTransfer,
+    sendAssetsToResolve,
     sendToResolve,
     sendTimelineToResolve,
     timelineBusy: timelinePending > 0,

@@ -9,14 +9,17 @@ export interface SceneDragEnvironment<Event> {
 }
 
 export interface SceneDragSession<Event> {
+  isActive: () => boolean;
   begin: (
     move: SceneDragListener<Event>,
     up: SceneDragListener<Event>,
-    onCancel?: () => void,
+    onCancel?: (event?: Event) => void,
     onRebase?: () => void,
     /** Esc 로 끌기를 **버릴** 때(아래 discard) — 이동을 되돌리는 일은 끌기가 한다. 없는 끌기는 Esc 로 버릴 수 없다(범위 선택·판 밀기·가위). */
     onDiscard?: () => void,
     onRawMove?: SceneDragListener<Event>,
+    /** 상태 쓰기 없는 자원 해제. abort를 포함한 모든 종료에서 한 번 호출한다. */
+    onDispose?: () => void,
   ) => void;
   /** 도는 끌기를 이동을 **버리고** 끝낸다(Esc — 29회차, Jay 안 A) — 밀린 걸음도 버리고 onDiscard 만 부른다(up·onCancel 은 안 부른다).
    *  버렸으면 true. 끌기가 없거나 onDiscard 가 없는 끌기면 아무 일도 없이 false — 그 Esc 는 평소대로 간다(선택 해제 등). */
@@ -40,7 +43,7 @@ export function createSceneDragSession<Event>(
   let rebaseActive: (() => void) | null = null;
   let discardActive: (() => boolean) | null = null;
 
-  const begin: SceneDragSession<Event>["begin"] = (move, up, onCancel, onRebase, onDiscard, onRawMove) => {
+  const begin: SceneDragSession<Event>["begin"] = (move, up, onCancel, onRebase, onDiscard, onRawMove, onDispose) => {
     // mouseup을 놓친 이전 세션이 있으면 마지막 이동을 반영하고 취소한 뒤 새 세션을 연다.
     cancelActive?.();
 
@@ -62,10 +65,11 @@ export function createSceneDragSession<Event>(
       //  판정은 '눌린 단추가 하나도 없다'다. 왼쪽 단추 비트만 보지 않는다 — 이 세션은 가운데 단추의 화면 이동(buttons 4)도 맡고,
       //  어느 단추로 시작했는지 모른다(mouseup 도 단추를 가리지 않고 끝낸다). buttons 가 없는 이벤트(마우스가 아닌 환경)는 건드리지 않는다.
       if ((event as { buttons?: unknown }).buttons === 0) {
-        cancel();
+        cancel(event);
         return;
       }
       onRawMove?.(event); // 그리기는 프레임 사이의 중간 점도 보존한다.
+      if (closed) return; // 원본 걸음에서 OS 끌기로 넘기며 세션을 버렸을 수 있다.
       pendingEvent = event;
       if (frameId === null) frameId = environment.requestFrame(runPending);
     };
@@ -94,15 +98,18 @@ export function createSceneDragSession<Event>(
       if (cancelActive === cancel) cancelActive = null;
       if (rebaseActive === rebase) rebaseActive = null;
       if (discardActive === discard) discardActive = null;
+      onDispose?.();
       return true;
     };
     const onUp = (event: Event) => {
       flush();
+      if (closed) return;
       if (teardown()) up(event);
     };
-    const cancel = () => {
+    const cancel = (event?: Event) => {
       flush();
-      if (teardown()) onCancel?.();
+      if (closed) return;
+      if (teardown()) onCancel?.(event);
     };
     // 밀린 걸음은 반영하지 않는다(teardown 이 버린다) — 버리는 끌기의 마지막 걸음이 화면에 들어갔다 되돌아오지 않게.
     const discard = () => {
@@ -123,6 +130,7 @@ export function createSceneDragSession<Event>(
   };
 
   return {
+    isActive: () => cleanupActive !== null,
     begin,
     settle: () => cancelActive?.(),
     rebase: () => rebaseActive?.(),

@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
+import { setHubFeatures } from "../src/lib/hubFeatures";
+import { frameNote } from "../src/components/edit/editPromptNotes";
+import type { SavedEditState } from "../src/shared/contracts/editState";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { Generation, WorkspaceContext } from "../src/types";
-const mocks = vi.hoisted(() => ({ prepareCreate: vi.fn(), uploadCapture: vi.fn(), getGeneration: vi.fn(), fetchBlob: vi.fn(),
+const mocks = vi.hoisted(() => ({ prepareCreate: vi.fn(), uploadCapture: vi.fn(), getGeneration: vi.fn(), fetchBlob: vi.fn(), editHistory: vi.fn(),
   cost: vi.fn(), queued: vi.fn(), setModel: vi.fn(), uploadRefs: vi.fn(), accountHf: vi.fn(), probe: vi.fn(), discard: vi.fn(),
-  current: true, blocked: null as string | null, model: null as string | null }));
+  current: true, blocked: null as string | null, model: null as string | null, denied: new Set<string>() }));
 vi.mock("../src/api", () => ({ api: { prepareCreate: mocks.prepareCreate, uploadCapture: mocks.uploadCapture,
   getGeneration: mocks.getGeneration, assetThumbUrl: () => "thumb", thumbOrRaw: (path: string) => `/thumb/${path}`, discardCapture: mocks.discard, uploadReferenceFiles: mocks.uploadRefs,
-  accountHf: mocks.accountHf } }));
+  accountHf: mocks.accountHf,
+  // 기록 칸 — 이 시험이 정해 주지 않으면 전처럼 못 읽은 것으로(다른 시험의 화면을 바꾸지 않게)
+  editHistory: (id: string) => mocks.editHistory(id) ?? Promise.reject(new Error("no history")) } }));
 // 원본 머리 읽기만 가짜로 — 판별 규칙(klingVideoVerdict)·대상 모델은 실제 것(videoFormat.test.ts 가 머리 읽기를 본다)
 vi.mock("../src/lib/videoFormat", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/videoFormat")>()), probeVideoFormat: mocks.probe }));
@@ -21,7 +28,8 @@ vi.mock("../src/lib/useModels", () => ({ sharedCostEstimate: mocks.cost,
       { name: "bitrate_mode", enum: ["standard", "high"], default: "standard" }, { name: "generate_audio", type: "boolean", default: true },
     ] }) }));
 vi.mock("../src/lib/modelPolicy", () => ({ useModelPolicy: () => ({ allowed: new Set(), status: "ready" }) }));
-vi.mock("../src/lib/modelPolicyCore", () => ({ submitBlockMessage: () => mocks.blocked, modelAllowed: () => true }));
+vi.mock("../src/lib/modelPolicyCore", () => ({ submitBlockMessage: () => mocks.blocked,
+  modelAllowed: (_state: unknown, id: string) => !mocks.denied.has(id) }));
 vi.mock("../src/app/operationContext", () => ({ captureOperationContext: (workspace: WorkspaceContext) => ({ workspaceId: workspace.id }),
   isOperationContextCurrent: () => mocks.current }));
 vi.mock("../src/lib/unloadGuard", () => ({ holdUnload: vi.fn() }));
@@ -65,7 +73,7 @@ async function generate() {
 }
 beforeEach(() => {
   vi.useFakeTimers();
-  mocks.current = true; mocks.blocked = null; mocks.model = null; nextUrl = 0;
+  mocks.current = true; mocks.blocked = null; mocks.model = null; mocks.denied = new Set(); nextUrl = 0;
   for (const fn of [mocks.prepareCreate, mocks.uploadCapture, mocks.getGeneration, mocks.fetchBlob, mocks.cost, mocks.queued, mocks.setModel,
     mocks.uploadRefs, mocks.accountHf, mocks.probe, mocks.discard]) fn.mockReset();
   mocks.probe.mockResolvedValue(null);
@@ -88,7 +96,7 @@ beforeEach(() => {
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ save: vi.fn(), restore: vi.fn(),
-    clearRect: vi.fn(), drawImage: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(),
+    clearRect: vi.fn(), drawImage: vi.fn(), ellipse: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(),
     moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), fillText: vi.fn(), strokeText: vi.fn(),
     getImageData: () => ({ data: [] }) } as unknown as CanvasRenderingContext2D);
   vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 1280, height: 720 } as DOMRect);
@@ -99,10 +107,11 @@ beforeEach(() => {
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 });
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(async () => { await act(async () => root.unmount()); setHubFeatures([]); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("video edit reuses annotation UI", () => {
-  it("sends the original video and exactly one flattened frame with time in the prompt (Kling 3.0 Omni Edit default)", async () => {
+  it("sends the original video and exactly one flattened frame with time in the prompt (Kling 3.0 Omni Edit)", async () => {
+    mocks.model = "kling_video_edit"; // 12-10 까지 기본 — 지금 기본은 Seedance 2.5
     await render(); await prompt();
     await scrubTo(30);
     expect(scrub().getAttribute("aria-valuenow")).toBe("1.5");
@@ -125,25 +134,40 @@ describe("video edit reuses annotation UI", () => {
     await act(async () => button("한 프레임 뒤로").click());
     expect(scrub().getAttribute("aria-valuenow")).toBe("0");
   });
-  it("keeps the default image model and original-image path when there are no marks", async () => {
+  it("keeps the default image model (Nano Banana 3) and original-image path when there are no marks", async () => {
     await render(generation("image")); await prompt();
     await act(async () => (container.querySelector(".partial-edit-gen") as HTMLButtonElement).click());
-    expect(mocks.prepareCreate.mock.calls[0][0]).toMatchObject({ model: "seedream_v5_pro", params: { aspect_ratio: "16:9" },
+    expect(mocks.prepareCreate.mock.calls[0][0]).toMatchObject({ model: "nano_banana_3", params: { aspect_ratio: "16:9" },
       references: [{ type: "image", file_path: "source.png" }] });
     expect(mocks.uploadCapture).not.toHaveBeenCalled();
   });
-  it("lists only the chosen edit models and switches through the model chip", async () => {
+  it("groups the edit models by company like the prompt bar — Nano Banana 3 and Seedance 2.5 are the defaults (Jay 12-10)", async () => {
+    const tabs = () => [...container.querySelectorAll('[role="tab"]')].map((tab) => tab.getAttribute("aria-label"));
+    const names = () => [...container.querySelectorAll('[role="option"]')].map((option) => option.textContent);
     await render(generation("image"));
+    expect(button("수정 모델").textContent).toBe("Nano Banana 3›");
     await act(async () => button("수정 모델").click());
-    const names = [...container.querySelectorAll('[role="option"]')].map((option) => option.textContent);
-    expect(names).toEqual(["Seedream 5.0 Pro기본", "Nano Banana Pro", "Nano Banana 2", "Nano Banana 2.1", "GPT Image 2", "GPT Image 2.5"]);
+    expect(tabs()).toEqual(["Nano Banana", "GPT Image", "Seedream"]); // 생성 탭과 같은 순서
+    expect(names()).toEqual(["Nano Banana 3기본", "Nano Banana 2.1", "Nano Banana 2", "Nano Banana Pro"]);
+    await act(async () => button("GPT Image").click());
+    expect(names()).toEqual(["GPT Image 2.5", "GPT Image 2"]);
     await act(async () => (container.querySelectorAll<HTMLButtonElement>('[role="option"]')[1]).click());
-    expect(mocks.setModel).toHaveBeenCalledWith("nano_banana_pro");
+    expect(mocks.setModel).toHaveBeenCalledWith("gpt_image_2");
     await act(async () => root.render(<></>));
     await render();
+    expect(button("수정 모델").textContent).toBe("Seedance 2.5 · Edit video›");
     await act(async () => button("수정 모델").click());
-    expect([...container.querySelectorAll('[role="option"]')].map((option) => option.textContent))
-      .toEqual(["Kling 3.0 Omni Edit기본", "Kling 4.0 · Edit video", "Seedance 2.5 · Edit video"]);
+    expect(tabs()).toEqual(["Seedance", "Happy Wan", "Kling"]);
+    expect(names()).toEqual(["Seedance 2.5 · Edit video기본"]);
+    await act(async () => button("Happy Wan").click());
+    expect(names()).toEqual(["Happy Wan · Edit video"]);
+    await act(async () => button("Kling").click());
+    expect(names()).toEqual(["Kling 4.0 · Edit video", "Kling 3.0 Omni Edit"]);
+  });
+  it("opens on the first usable model when the group cannot use the default", async () => {
+    mocks.denied = new Set(["nano_banana_3", "nano_banana_2_1"]);
+    await render(generation("image"));
+    expect(button("수정 모델").textContent).toBe("Nano Banana 2›");
   });
   it("blocks a changed workspace and policy restriction without submitting", async () => {
     await render(); await prompt();
@@ -225,6 +249,7 @@ describe("video edit reuses annotation UI", () => {
     expect(button("다시").disabled).toBe(true); // 전체 지우기는 다시로 되살리지 않는다
   });
   it("sends every drawn frame in time order as its own image reference with each time in the prompt; limits count them", async () => {
+    mocks.model = "kling_video_edit";
     await render(); await prompt(); // Kling 3.0 Omni Edit — 그린 프레임 포함 4장
     const canvas = container.querySelector("canvas")!;
     const stroke = () => act(async () => { for (const type of ["pointerdown", "pointerup"]) pointer(canvas, type, 10); });
@@ -293,11 +318,76 @@ describe("video edit reuses annotation UI", () => {
     await act(async () => button("되돌리기").click());
     expect(button("전체 지우기").disabled).toBe(true);
   });
-  it("shows the thickness slider in the tool capsule and lets the number be typed (clamped to 4–120)", async () => {
+  it("V picks the select tool, Delete removes what is selected, undo brings it back, Ctrl+C/V copies, Ctrl+X cuts, arrows nudge, Esc deselects, Ctrl+A selects all (Jay 12-10)", async () => {
+    localStorage.removeItem("ch.partialEdit.tool"); // 앞 시험이 남긴 도구(글자) 대신 기본 펜으로
+    await render(generation("image"));
+    const canvas = container.querySelector("canvas")!;
+    const key = (k: string) => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); });
+    for (let i = 0; i < 4; i += 1) await act(async () => {}); // 그림을 다 읽어 그릴 판이 생길 때까지
+    try {
+      await act(async () => { pointer(canvas, "pointerdown", 10); pointer(canvas, "pointerup", 10); }); // 펜 점 하나
+      expect(button("전체 지우기").disabled).toBe(false);
+      await key("v");
+      expect(button("선택").getAttribute("aria-pressed")).toBe("true");
+      await key("Delete"); // 고른 것이 없으면 아무 일도 없다
+      expect(button("전체 지우기").disabled).toBe(false);
+      await act(async () => { pointer(canvas, "pointerdown", 10); pointer(canvas, "pointerup", 10); });
+      expect(container.querySelector(".pe-sel-tag")?.textContent).toBe("1개 고름");
+      await key("Delete");
+      expect(button("전체 지우기").disabled).toBe(true); // 지워졌다
+      expect(container.querySelector(".pe-selbox")).toBeNull();
+      expect(button("되돌리기").disabled).toBe(false); // 다 지운 뒤에도 되돌릴 수 있다
+      await act(async () => button("되돌리기").click());
+      expect(button("전체 지우기").disabled).toBe(false);
+      // Ctrl+C·V — 고른 것을 복사해 옆에 붙이고, 붙인 것만 지우면 원래 것은 남는다
+      const ctrl = (k: string) => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: k, ctrlKey: true, bubbles: true, cancelable: true })); });
+      await act(async () => { pointer(canvas, "pointerdown", 10); pointer(canvas, "pointerup", 10); });
+      await ctrl("c");
+      await ctrl("v");
+      expect(container.querySelector(".pe-sel-tag")?.textContent).toBe("1개 고름");
+      await key("Delete");
+      expect(button("전체 지우기").disabled).toBe(false); // 원래 점은 남았다
+      // Ctrl+X — 남은 점을 잘라내면 그림이 비고, Ctrl+V 로 다시 붙는다
+      await act(async () => { pointer(canvas, "pointerdown", 10); pointer(canvas, "pointerup", 10); });
+      await ctrl("x");
+      expect(button("전체 지우기").disabled).toBe(true);
+      await ctrl("v");
+      expect(button("전체 지우기").disabled).toBe(false);
+      expect(container.querySelector(".pe-sel-tag")?.textContent).toBe("1개 고름");
+      // 화살표 = 고른 것 옮기기(상자가 따라간다) · Esc = 선택만 풀기(창은 그대로) · Ctrl+A = 모두 고르기(8차)
+      const left = () => (container.querySelector(".pe-selbox") as HTMLElement).style.left;
+      const before = left();
+      await key("ArrowRight");
+      expect(left()).not.toBe(before);
+      await key("Escape");
+      expect(container.querySelector(".pe-selbox")).toBeNull();
+      expect(container.querySelector(".partial-edit-modal")).not.toBeNull();
+      await ctrl("a");
+      expect(container.querySelector(".pe-sel-tag")?.textContent).toBe("1개 고름");
+    } finally {
+      localStorage.removeItem("ch.partialEdit.tool"); // 다음 시험은 기본 펜으로
+    }
+  });
+  it("shows the thickness slider in the tool capsule and lets the number be typed or dragged (default 5, clamped to 4–120)", async () => {
     await render(generation("image"));
     const slider = container.querySelector<HTMLInputElement>('.pe-dock input[aria-label="굵기"]')!;
     const number = () => container.querySelector<HTMLInputElement>('.pe-dock input[aria-label="굵기 숫자"]')!;
     expect(slider).not.toBeNull();
+    expect(number().value).toBe("5"); // 기본 5(Jay 12-10)
+    const drag = (type: string, x: number, y: number) => number().dispatchEvent(Object.assign(
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }), { pointerId: 1 }));
+    await act(async () => { drag("pointerdown", 100, 100); drag("pointermove", 140, 100); }); // 오른쪽 40px = +20
+    expect(number().value).toBe("25");
+    await act(async () => { drag("pointermove", 140, 60); }); // 위로도 40px 더 = +40
+    expect(slider.value).toBe("45");
+    await act(async () => { drag("pointerup", 140, 60); });
+    expect(document.activeElement).not.toBe(number()); // 끌었으면 치기 칸으로 바뀌지 않는다
+    await act(async () => { drag("pointerdown", 0, 0); drag("pointermove", -1000, 0); drag("pointerup", -1000, 0); });
+    expect(number().value).toBe("4"); // 아래 끝 고정
+    expect(number().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false); // 누를 때 바로 초점·선택 안 함
+    await act(async () => { drag("pointerdown", 10, 10); drag("pointerup", 11, 10); }); // 안 끌고 누르면
+    expect(document.activeElement).toBe(number()); // 지금처럼 직접 친다
+    await act(async () => { number().blur(); });
     const type = async (input: HTMLInputElement, value: string) => act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -331,6 +421,7 @@ describe("video edit reuses annotation UI", () => {
     let resolve!: (value: object) => void;
     mocks.cost.mockImplementation((_model, params) => params.mode === "4k"
       ? new Promise((yes) => { resolve = yes; }) : Promise.resolve({ credits: 8 }));
+    mocks.model = "kling_video_edit"; // 품질(mode) 칩은 Kling 3.0 Omni Edit 만
     await render(); await prompt();
     const generate = container.querySelector<HTMLButtonElement>(".partial-edit-gen")!;
     expect(generate.disabled).toBe(false);
@@ -408,6 +499,7 @@ describe("video edit reuses annotation UI", () => {
     expect(mocks.prepareCreate.mock.calls[0][0].params).toEqual({ mode: "video-edit", aspect_ratio: "auto", resolution: "720p", duration: 8 });
   });
   it("adds dropped images after the drawn frame up to the model's limit and sends them in order", async () => {
+    mocks.model = "kling_video_edit";
     await render(); await prompt(); // Kling 3.0 Omni Edit — 그린 프레임 포함 4장
     const items = ["a", "b", "c", "d"].map((name) => ({ project: "project", path: `${name}.png`, name: `${name}.png`, type: "image" }));
     const payload = JSON.stringify([...items, { project: "project", path: "v.mp4", name: "v.mp4", type: "video" }]);
@@ -430,6 +522,7 @@ describe("video edit reuses annotation UI", () => {
     expect(body.prompt).toContain("첫 번째 참고 이미지는 원본 영상");
   });
   it.each([false,true])("a late upload counts room by the model and accepts mixed generation+Files (%s)", async mixed => {
+    mocks.model = "kling_video_edit";
     await render(); await prompt(); // Kling 3.0 Omni Edit — 4장
     let finishUpload!: (value: unknown) => void;
     mocks.uploadRefs.mockReturnValue(new Promise((resolve) => { finishUpload = resolve; }));
@@ -472,6 +565,7 @@ describe("video edit reuses annotation UI", () => {
   it("tells ahead that Kling may not take this video and it will be converted — never says it will stop, never locks Generate", async () => {
     mocks.probe.mockResolvedValue({ codec: "hvc1", width: 854, height: 480, profile: 2, bitDepth: 10 }); // 앱의 Seedance 2.5 결과
     const notice = () => container.querySelector(".pe-kling-convert")?.textContent ?? "";
+    mocks.model = "kling_video_edit";
     for (const [report, extra] of [[false, "마지막 보고에는 H.264 변환용 ffmpeg 가 없습니다"], [undefined, "확인할 수 없습니다"], [true, ""]] as const) {
       mocks.accountHf.mockResolvedValue({ reported: true, credits: 1, workspaces: [], ...(report === undefined ? {} : { ffmpeg_h264: report }) });
       await render(); await prompt();
@@ -487,6 +581,7 @@ describe("video edit reuses annotation UI", () => {
   });
   it("shows no Kling notice for an acceptable H.264 720p source or for Seedance 2.5", async () => {
     mocks.probe.mockResolvedValue({ codec: "avc1", width: 1280, height: 720, profile: 100, bitDepth: null });
+    mocks.model = "kling_video_edit";
     await render();
     await act(async () => {});
     expect(container.querySelector(".pe-kling-convert")).toBeNull();
@@ -513,15 +608,21 @@ describe("video edit reuses annotation UI", () => {
     await act(async () => { space(document.body); });
     expect(play).toHaveBeenCalledTimes(1); // 단추 밖이면 전처럼 재생
   });
-  it("closes once the request is queued and hands the new card to the list; a failed request keeps it open", async () => {
+  it("stays open once the request is queued (Jay 12-10) and hands the new card to the list; a failed request shows the error", async () => {
     const onClose = vi.fn();
     const show = (gen: Generation) => act(async () => root.render(<PartialEditModal gen={gen} mode="image" workspace={workspace}
       onQueued={mocks.queued} onClose={onClose} />));
     await show(generation("image")); await prompt();
-    await act(async () => (container.querySelector(".partial-edit-gen") as HTMLButtonElement).click());
+    const gen = () => container.querySelector(".partial-edit-gen") as HTMLButtonElement;
+    await act(async () => gen().click());
     expect(mocks.queued).toHaveBeenCalledWith(expect.objectContaining({ id: "result" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled(); // 창은 그대로 — 이어서 고쳐 다시 보낸다
     expect(mocks.getGeneration).not.toHaveBeenCalled(); // 창 안에서 결과를 기다리지 않는다
+    expect(container.querySelector('[aria-label="수정 지시"]')?.textContent).toBe("옷 색을 바꿔 주세요"); // 지시문 유지
+    expect(gen().disabled).toBe(false);
+    await act(async () => gen().click()); // 다시 보내면 새 요청 하나 더
+    expect(mocks.prepareCreate).toHaveBeenCalledTimes(2);
+    expect(mocks.queued).toHaveBeenCalledTimes(2);
     await act(async () => root.render(<></>));
     onClose.mockReset(); mocks.queued.mockReset();
     mocks.prepareCreate.mockReturnValue(async () => { throw new Error("offline"); });
@@ -530,5 +631,107 @@ describe("video edit reuses annotation UI", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(mocks.queued).not.toHaveBeenCalled();
     expect(container.textContent).toContain("생성 요청 실패");
+  });
+});
+
+// Jay 12-14 시안 B — 제목은 미디어 비교 COMPARE 와 같은 글자의 EDIT + 종류 표(이미지 IMAGE · 영상 VIDEO). 그린 프레임이 없으면 숫자 없음.
+it("수정 창 제목 = EDIT + 종류 표(IMAGE·VIDEO), 아이콘·한글 제목 없음", async () => {
+  await render();
+  const brand = () => container.querySelector(".partial-edit-head .partial-edit-brand")!;
+  expect(brand().textContent).toBe("EDITVIDEO");
+  expect(brand().querySelector(".partial-edit-kind.video")).not.toBeNull();
+  expect(container.querySelector(".partial-edit-count")).toBeNull();
+  expect(container.querySelector(".partial-edit-head .partial-edit-title")).toBeNull(); // 옛 아이콘 + 한글 제목 칸은 없다(닫기 ✕ 아이콘은 그대로)
+  expect(brand().querySelector("svg")).toBeNull();
+  expect(container.querySelector('[role="dialog"]')!.getAttribute("aria-label")).toBe("영상 수정");
+  await render(generation("image"));
+  expect(brand().textContent).toBe("EDITIMAGE");
+  expect(brand().querySelector(".partial-edit-kind.image")).not.toBeNull();
+});
+it.each([true, false])("영상 Edit는 글·모델 설정을 열고 저장된 프레임만 되살려 이어 그린다 (저장 %s)", async saved => {
+  setHubFeatures(["edit_state_v1"]);
+  localStorage.clear();
+  const params = { resolution: "1080p", aspect_ratio: "auto", mode: "video_edit", duration: 5,
+    bitrate_mode: "standard", generate_audio: false };
+  const shape = { kind: "shape", shape: "ellipse", color: "#0000ff", size: 3,
+    from: { x: 10, y: 20 }, to: { x: 100, y: 150 } } as const;
+  const state: SavedEditState = { kind: "video", v: 1, model: "seedance_2_5", params, w: 1280, h: 720,
+    frameTime: 1.5, prompt: "달을 지워", sheets: [
+      { timeSec: 0.5, items: [shape, { ...shape, shape: "arrow" }] },
+      { timeSec: 1.5, items: [{ kind: "text", at: { x: 10, y: 20 }, text: "달", color: "#ff0000", size: 16 }] },
+    ] };
+  const from = { ...generation(), id: "child", model: state.model, params,
+    prompt: state.prompt + "\n" + frameNote([0.5, 1.5], true),
+    references: ["source.mp4", "first.png", "second.png", "moon.png"].map((file_path, i) => ({
+      file_path, type: i ? "image" : "video", role: i ? "image_references" : "video", source: file_path,
+    })) } as Generation;
+  await act(async () => root.render(<PartialEditModal gen={generation()} mode="video" workspace={workspace}
+    restore={{ from, state: saved ? state : undefined }} onQueued={mocks.queued} onClose={vi.fn()} />));
+  expect(container.querySelector('[aria-label="수정 지시"]')?.textContent).toBe(state.prompt);
+  expect(button("수정 모델").textContent).toContain("Seedance 2.5");
+  expect(button("영상 수정 해상도").textContent).toContain("1080p");
+  expect(button("비트레이트").textContent).toContain("Standard");
+  expect(button("소리 꺼짐 · 눌러서 켜기").getAttribute("aria-pressed")).toBe("false");
+  const names = () => [...container.querySelectorAll(".pe-prompt .sl-reftray-name")].map(node => node.textContent);
+  const marks = () => [...container.querySelectorAll(".cm-mark")].map(node => node.getAttribute("aria-label"));
+  if (!saved) {
+    expect(names()).toEqual(["그린 프레임"]);
+    expect(marks()).toEqual([]);
+    expect(scrub().getAttribute("aria-valuenow")).toBe("0");
+    expect(mocks.fetchBlob).toHaveBeenCalledTimes(1);
+    return;
+  }
+  expect(marks()).toEqual(["그린 프레임 0.50초", "그린 프레임 1.50초"]);
+  expect(names()).toEqual(["0.50초", "1.50초", "moon.png"]);
+  const canvas = container.querySelector("canvas")!;
+  const ctx = canvas.getContext("2d")!;
+  expect(ctx.fillText).toHaveBeenCalledWith("달", 10, 20);
+  const styles = readFileSync(new NodeURL("../src/styles/partial-edit.css", import.meta.url), "utf8");
+  expect(styles).toMatch(/\.pe-prompt button\.sl-reftray-item:enabled:hover img[^{]*\{[^}]*border-color: var\(--accent\)/);
+  expect(container.querySelectorAll(".pe-prompt button.sl-reftray-item")).toHaveLength(2);
+  const seek = async (time: string) => {
+    await act(async () => button(time + "초 프레임으로 이동").click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(scrub().getAttribute("aria-valuenow")).toBe(String(Number(time)));
+    expect(container.querySelector(".cm-mark.cur")?.getAttribute("aria-label")).toBe("그린 프레임 " + time + "초");
+  };
+  await seek("0.50");
+  expect(ctx.ellipse).toHaveBeenCalled();
+  expect(ctx.lineTo).toHaveBeenCalledWith(100, 150);
+  await act(async () => { for (const event of ["pointerdown", "pointerup"]) pointer(canvas, event, 30); });
+  await seek("1.50");
+  await act(async () => button("전체 지우기").click());
+  expect(marks()).toEqual(["그린 프레임 0.50초"]);
+  expect(names()).toEqual(["0.50초", "moon.png"]);
+  await generate();
+  expect(mocks.queued).toHaveBeenCalledWith(expect.objectContaining({ id: "result" }));
+  const body = mocks.prepareCreate.mock.calls[0][0];
+  expect(body).toMatchObject({ edit_source_gen_id: "source", params, model: state.model });
+  expect(body.edit_state.sheets).toHaveLength(1);
+  expect(body.edit_state.sheets[0].items).toEqual([...state.sheets[0].items, expect.objectContaining({ kind: "pen" })]);
+  expect(body.references[2].file_path).toBe("moon.png");
+});
+
+// 12-15 묶음 리뷰 R9 — 영상 수정에 참고 그림만 넣고 다른 기록 카드를 누르면 묻지 않고 바뀌어 넣은 그림이 사라졌다
+describe("기록 카드로 판 바꾸기", () => {
+  it("참고 그림만 넣은 뒤 다른 판을 누르면 먼저 묻는다", async () => {
+    mocks.model = "kling_video_edit";
+    const source = generation();
+    const child = { ...source, id: "child", parent_gen_id: "source", prompt: "영상 수정" } as Generation;
+    mocks.editHistory.mockResolvedValue({ focus_id: "source", versions: [source, child], truncated: false, local_source: true });
+    const onOpenVersion = vi.fn();
+    await act(async () => root.render(<PartialEditModal gen={source} mode="video" workspace={workspace} onQueued={mocks.queued}
+      onClose={vi.fn()} onOpenVersion={onOpenVersion} />));
+    for (let i = 0; i < 4; i += 1) await act(async () => {});
+    const payload = JSON.stringify([{ project: "project", path: "a.png", name: "a.png", type: "image" }]);
+    await act(async () => {
+      container.querySelector(".sl-reftray")!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), {
+        dataTransfer: { types: [DRAG_TYPES.asset], getData: (type: string) => type === DRAG_TYPES.asset ? payload : "", files: [], items: [] },
+      }));
+    });
+    expect([...container.querySelectorAll(".sl-reftray-item .sl-reftray-name")].map((n) => n.textContent)).toContain("a.png");
+    await act(async () => button("v1 고치기").click());
+    expect(onOpenVersion).not.toHaveBeenCalled();
+    expect(document.querySelector(".host-exit-confirm")?.textContent).toContain("그린 표시를 바꿀까요?");
   });
 });

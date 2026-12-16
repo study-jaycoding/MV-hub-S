@@ -1,3 +1,4 @@
+import { generationForCard } from "../../../lib/sceneMedia";
 // 렌더(배치 생성) 카드 본문 — SceneBoard 렌더 분할(R2). 셸은 부모 소유, Fragment 만 반환(규칙은 OutputCard 참고).
 //  순서변경(startReorder)이 쓰는 data-reorder / data-reid 속성은 반드시 보존한다.
 import { ownEntry } from "../../../lib/ownEntry";
@@ -81,7 +82,7 @@ export function RenderCard({
               {gcids.map((cid) => {
                 const gc = cardsById.get(cid);
                 const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
-                const gen = gid ? ownEntry(genData, gid) : undefined;
+                const gen = generationForCard(gc, gid ? ownEntry(genData, gid) : undefined);
                 const src = gen ? thumbOf(gen, 128) : null;
                 const n = gc ? shownVariantCount(gc, genData, (id) => missingIds.has(id)) : 0; // 휴지통 결과는 뺀다(ListCard 와 같은 수)
                 const off = !!gid && disabledIds.has(gid); // 비활성(회색) 결과
@@ -154,44 +155,7 @@ export function RenderCard({
           )}
         </div>
   );
-  const bar = sel && showRenderBar && (
-        <div className="scene-cardgen-bar" onMouseDown={(e) => e.stopPropagation()}>
-          <button
-            className="scene-cardgen-step"
-            title="배치 줄이기"
-            onClick={(e) => {
-              e.stopPropagation();
-              setCardBatch(card.id, cardBatch(card) - 1);
-            }}
-          >
-            <StepIcon />
-          </button>
-          <span className="scene-cardgen-n" title="각 카드에서 생성할 장수(배치)">
-            {cardBatch(card)}
-          </span>
-          <button
-            className="scene-cardgen-step"
-            title="배치 늘리기"
-            onClick={(e) => {
-              e.stopPropagation();
-              setCardBatch(card.id, cardBatch(card) + 1);
-            }}
-          >
-            <StepIcon plus />
-          </button>
-          <button
-            className="scene-cardgen-go"
-            title={"렌더\n연결된 Comfy 를 먼저 실행하고, 체크된 생성 카드를 각자 생성\n모델 노드가 없으면 아래 프롬프트의 모델로"}
-            disabled={!renderCount}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (renderCount) void orchestrateRender(card.id);
-            }}
-          >
-            Render ▶ {renderCount}
-          </button>
-        </div>
-  );
+  const bar = sel && showRenderBar && <RenderBar card={card} renderCount={renderCount} setCardBatch={setCardBatch} orchestrateRender={orchestrateRender} />;
   return (
     <>
       <div className="scene-card-hd render scene-card-hd-float">Render</div>
@@ -219,5 +183,48 @@ export function RenderCard({
         title="드래그 = 크기 조절"
       />
     </>
+  );
+}
+
+export function RenderBar({ card, renderCount, setCardBatch, orchestrateRender }: {
+  card: SceneCard; renderCount: number; setCardBatch: (id: string, n: number) => void; orchestrateRender: (id: string) => Promise<void>;
+}) {
+  return (
+    <div className="scene-cardgen-bar" onMouseDown={(e) => e.stopPropagation()}>
+      <button
+        className="scene-cardgen-step"
+        title="배치 줄이기"
+        onClick={(e) => {
+          e.stopPropagation();
+          setCardBatch(card.id, cardBatch(card) - 1);
+        }}
+      >
+        <StepIcon />
+      </button>
+      <span className="scene-cardgen-n" title="각 카드에서 생성할 장수(배치)">
+        {cardBatch(card)}
+      </span>
+      <button
+        className="scene-cardgen-step"
+        title="배치 늘리기"
+        onClick={(e) => {
+          e.stopPropagation();
+          setCardBatch(card.id, cardBatch(card) + 1);
+        }}
+      >
+        <StepIcon plus />
+      </button>
+      <button
+        className="scene-cardgen-go"
+        title={"렌더\n연결된 Comfy 를 먼저 실행하고, 체크된 생성 카드를 각자 생성\n모델 노드가 없으면 아래 프롬프트의 모델로"}
+        disabled={!renderCount}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (renderCount) void orchestrateRender(card.id);
+        }}
+      >
+        Render ▶ {renderCount}
+      </button>
+    </div>
   );
 }

@@ -518,3 +518,54 @@ class SharedServerUrlEscapeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_manual_server_change_clears_both_scopes_or_rolls_back(account_hub, monkeypatch, fail):
+    hub = account_hub
+    db.init_db(db.DEFAULT_DB_PATH)
+    hub.login()
+    repo.set_setting(publish._K_ELEV_TOKEN, "temporary")
+    repo.set_setting(publish._K_RELOCATION_SEEN, "unchanged")
+    request = _request()
+    url = "http://127.0.0.1:18098"
+    original = repo.set_setting
+    def write(key, value):
+        if key == publish._K_URL and value == url:
+            assert not repo.get_setting(publish._K_TOKEN)
+            if fail and not active_account.account_key():
+                raise RuntimeError("write failed")
+        original(key, value)
+    monkeypatch.setattr(repo, "set_setting", write)
+    if fail:
+        with pytest.raises(publish.HTTPException) as error:
+            publish.set_shared_url(publish.SetUrlIn(url=url), request)
+        assert error.value.status_code == 500
+        assert active_account.account_key() == hub.b
+        assert shared_connection.base_url() == hub.original
+        assert shared_connection.token() and shared_connection.elevation_token()
+    else:
+        out = publish.set_shared_url(publish.SetUrlIn(url=url), request)
+        assert not active_account.account_key() and not out["has_token"] and out["url"] == url
+        assert request.state.remote_config_changed
+        with active_account.pinned_account_scope((hub.b, "batch3-uid")):
+            assert not any(repo.get_setting(key) for key in publish._SESSION_KEYS)
+            assert not shared_connection.elevation_token()
+            assert repo.get_setting(publish._K_RELOCATION_SEEN) == "unchanged"
+
+
+def test_late_unauthorized_probe_never_relays_old_token_to_new_server(account_hub, monkeypatch):
+    from app.routers import _proxy
+    account_hub.login()
+    calls = []
+    def relay(method, url, **kwargs):
+        calls.append(url)
+        if len(calls) == 1:
+            publish.set_shared_url(publish.SetUrlIn(url="http://127.0.0.1:18099"), _request())
+            return 401, {}
+        return 200, {}
+    monkeypatch.setattr(_proxy, "raw_request", relay)
+    with pytest.raises(publish.HTTPException):
+        _proxy.proxy_json("GET", "/api/manage/summary")
+    assert calls and all(url.startswith(account_hub.original + "/") for url in calls)
+    assert not shared_connection.token()
