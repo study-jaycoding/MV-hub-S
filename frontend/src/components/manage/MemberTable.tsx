@@ -4,7 +4,7 @@ import { UsageBasis } from "../common/UsageBasis";
 // 저장은 직렬 큐 하나로 줄 세우고, 큐가 비면 성공·실패와 관계없이 표를 다시 읽는다(다른 창·다른 사람의 변경은 큐 밖이다).
 // 재조회는 서버 표시만 갱신한다. 편집 기준과 실패한 저장 의도는 성공할 때까지 보존한다.
 import { useEscapeClose } from "../../lib/useEscapeClose";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { api } from "../../api";
 import {
   acceptDecimal,
@@ -339,7 +339,8 @@ const emptyFilters = (): TableFilters => ({
   credits: { group: "", usage: "", sub: "" },
 });
 
-export function MemberTable({ workspaceId = "", reloadSignal = 0 }: { workspaceId?: string; reloadSignal?: number }) {
+// headAction = 관리 표 단추(켜짐) — 머리의 검색칸 앞에, 불러오는 중·오류에는 따로 한 줄로 둔다(서브스페이스로 돌아갈 길).
+export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: { workspaceId?: string; reloadSignal?: number; headAction?: ReactNode }) {
   const t = useT();
   const conflict = useManageEditConflict();
   const [data, setData] = useState<MemberTableData | null>(null);
@@ -1063,8 +1064,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0 }: { workspaceI
     });
   });
 
-  if (error) return <div className="usage-error">{error}</div>;
-  if (!data) return <div className="usage-loading">관리 표를 불러오는 중</div>;
+  const headBar = headAction ? <div className="usage-actions ws-panel-bar">{headAction}</div> : null;
+  if (error) return <>{headBar}<div className="usage-error">{error}</div></>;
+  if (!data) return <>{headBar}<div className="usage-loading">관리 표를 불러오는 중</div></>;
 
   const groupById = new Map(data.groups.map((group) => [group.id, group]));
   // 그룹 배정 칸 — 그룹 시트·크레딧 시트가 같은 칸(같은 `groupAssignBody` 저장, §16)
@@ -1274,6 +1276,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0 }: { workspaceI
         </span>
         <span className="mtable-gap" />
         {notice ? <span className={"mtable-notice " + notice.tone} role="status">{notice.tone === "ok" ? "✓ " : "⚠ "}{notice.text}</span> : null}
+        {headAction ? <div className="usage-actions wc-head-tools">{headAction}<span className="wc-head-split" aria-hidden="true" /></div> : null}
         <div className="work-search">
           <span className="work-search-ic">🔍</span>
           <input value={query} placeholder="이름·이메일·프로젝트 검색" onChange={(event) => setQuery(event.target.value)} />

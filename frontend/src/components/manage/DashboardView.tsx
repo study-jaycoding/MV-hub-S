@@ -387,6 +387,19 @@ export function DashboardView({
   // 프로젝트 상세(프로젝트 표 + 에피소드·시퀀스)는 머리의 '상세' 단추를 눌렀을 때만(Jay 2026-09-30)
   const detailShown = panel === "detail";
   const tableShown = workspaceShown && panel === "table" && canOpenTable;
+  // 관리 표 단추 — 판 머리(서브 그룹 탭 앞·메인 머리 오른쪽·관리 표 검색칸 앞)에 그린다(Jay 2026-12-16). 머리가 없는 화면은 따로 한 줄.
+  const tableButton = canOpenTable ? (
+    <button
+      type="button"
+      className={"usage-icon-button" + (tableShown ? " on" : "")}
+      onClick={() => setPanel(tableShown ? "console" : "table")}
+      title={tableShown ? "서브스페이스로 돌아가기" : "관리 표 — 멤버·그룹·프로젝트·크레딧을 표로 보고 고친다"}
+      aria-label="관리 표"
+      aria-pressed={tableShown}
+    >
+      <TableIcon />
+    </button>
+  ) : null;
   // 매니저(read_all·인증 off)=팀 전체, 일반 멤버=내 사용량만(서버가 (uid, email) 로 강제 — Jay 2026-09-10).
   // 사용 현황 패널은 둘 다 보이고 범위·문구만 다르다. 전체 요약 API(summary) 는 매니저만.
   const readAll = caps.authOff || caps.readAll;
@@ -670,24 +683,10 @@ export function DashboardView({
         onToggleDetail={() => setPanel((open) => (open === "detail" ? null : "detail"))}
         tableSlot={workspaceShown ? (
           <div className="ws-panel">
-            {canOpenTable ? (
-              <div className="usage-actions ws-panel-bar">
-                <button
-                  type="button"
-                  className={"usage-icon-button" + (tableShown ? " on" : "")}
-                  onClick={() => setPanel(tableShown ? "console" : "table")}
-                  title={tableShown ? "서브스페이스로 돌아가기" : "관리 표 — 멤버·그룹·프로젝트·크레딧을 표로 보고 고친다"}
-                  aria-label="관리 표"
-                  aria-pressed={tableShown}
-                >
-                  <TableIcon />
-                </button>
-              </div>
-            ) : null}
             {tableShown
-              ? <MemberTable key={workspaceId || ""} workspaceId={workspaceId} reloadSignal={reloadSignal} />
+              ? <MemberTable key={workspaceId || ""} workspaceId={workspaceId} reloadSignal={reloadSignal} headAction={tableButton} />
               : <WorkspaceConsole caps={caps} reloadSignal={reloadSignal} selectedId={workspaceId} onSelectedChange={(id) => onWorkspaceIdChange?.(id)}
-                  workingId={loadManageWorkspaceScope().workspaceId} />}
+                  workingId={loadManageWorkspaceScope().workspaceId} headAction={tableButton} />}
           </div>
         ) : detailShown ? detailState ?? (
           <ProjectDetail

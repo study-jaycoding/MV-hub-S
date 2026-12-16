@@ -934,6 +934,9 @@ table.dash-tree td.l { text-align: left; }
 .usage-actions .usage-ws-button.on { border-color: var(--accent); background: var(--accent); color: var(--accent-ink, #14210a); }
 /* 워크스페이스 판 머리 — 관리 표 단추(관리 표는 워크스페이스 안에서만). 누르면 서브스페이스 ↔ 관리 표 */
 .usage-actions.ws-panel-bar { display: flex; margin: 0 0 10px; }
+/* 판 머리의 관리 표 단추 — 탭·검색칸 앞에 가는 세로줄로 나눠 조금 띄운다(Jay 2026-12-16) */
+.usage-actions.wc-head-tools { flex-wrap: nowrap; }
+.wc-head-split { flex: 0 0 auto; width: 1px; height: 22px; margin: 0 6px; background: rgba(255,255,255,.12); }
 /* 머리글 아이콘 단추(관리 표 · 보고서 내려받기) — 전역 button padding 이 폭 하한을 만들므로 0 으로 고정하고 정중앙에 둔다 */
 .usage-actions .usage-icon-button { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; }
 .usage-actions .usage-icon-button.on {
