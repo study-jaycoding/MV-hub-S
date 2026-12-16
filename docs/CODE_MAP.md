@@ -12,6 +12,8 @@ updated: 2026-12-16
 
 # CODE_MAP — 파일 단위 코드 지도
 
+`backend/tests/test_remote_realtime_wake.py`는 원격 중계의 토큰 없는 대기·설정 변경 깨움·일시 오류 복구·정지와 재시작·유휴 300초의 설정 읽기 횟수를 확인한다.
+
 폴더 보관 대기 승낙: `backend/app/services/asset_destination.py`는 외부 놓기의 `held` 등록·줄 버전·문맥 검사와 승낙·목적지 변경·대기열 삭제를 맡고, `backend/app/routers/asset_sync.py`가 로컬 제어 API 3개를 제공한다. `LocalImportCards.tsx`는 저장된 전체 대기열의 선택·상태 알약·우클릭 메뉴를, `useAssetDropImport.ts`는 복원·관측한 완료의 1초 표시·제어 응답을, `AssetsSidebar.tsx`는 전용 끌기 표식의 재지정을 연결한다. 새 `backend/tests/test_asset_destination_controls.py`는 임대·계정/DB 문맥·합치기·501줄 복원·사본 보존을, `frontend/tests/localImportActions.test.tsx`는 카드 조작과 참조 끌기 유지·사이드바 우선 분기를 확인한다.
 
 MV Board 몸통 끌기: `services/windows_drag.py`는 상주 STA·가벼운 IDataObject·요청 번호·놓기 승인을 맡는다. `frontend/src/lib/mvhubDrop.ts`는 양방향 D 표시 검사·원래 파일 순서의 board_local 분리를, `tools/native_drag_resident_check.py`는 실제 제품 도우미 HWND 0의 화면 없는 왕복 선별 측정을 맡는다. [D4 Hub 구현 기록](status/MVBoard_D4_Hub몸통끌기_2026-12-14.md).

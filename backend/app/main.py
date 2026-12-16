@@ -157,7 +157,7 @@ from .services.upload_limits import UploadBodyLimitMiddleware
 from .services.runtime_metrics import metrics as runtime_metrics
 from .services.runtime_activation import ActivationAdmissionMiddleware, runtime_identity
 from .services.path_safety import safe_join
-from .services.remote_realtime import RemoteRealtimeBridge, relay_event
+from .services.remote_realtime import ConfigResult, ConfigStatus, RemoteRealtimeBridge, relay_event
 from .services.resolve_selection_monitor import selection_monitor as resolve_selection_monitor
 from .services.syncer import periodic_sync
 from .usecases.gen_requests import shutdown_request_estimates
@@ -175,19 +175,18 @@ _operational_alerts = OperationalAlertTracker()
 _THUMB_PREWARM_JOIN_TIMEOUT = 3.0
 
 
-def _remote_realtime_config() -> tuple[str, str] | None:
+def _remote_realtime_config() -> ConfigResult:
     """현재 활성 로컬 계정의 공유 서버 연결값. 로그인·계정전환 때 자동으로 달라진다."""
     if not _proxy.is_worker_hub():
         return None
 
-    # 이 함수는 브리지의 이벤트 루프에서 동기로 호출된다. 계정 전환을 기다리면 loop 전체를
-    # 막으므로 즉시 획득할 때만 URL·token을 같은 계정 DB에서 짧게 읽고, 연결 전에는 놓는다.
+    # 잠금 경합은 토큰 부재와 구분해 곧 다시 읽는다. URL·token은 같은 계정 DB에서 읽는다.
     if not active_account.transition_lock.acquire(blocking=False):
         return None
     try:
         token = _proxy.token()
-        if not token:
-            return None
+        if token is None or token == "":
+            return ConfigStatus.NO_TOKEN
         return _proxy.base_url(), token
     finally:
         active_account.transition_lock.release()
