@@ -918,6 +918,13 @@ def team_usage_export(
     return [dict(row) for row in rows]
 
 
+_DETAIL_ORDER = (
+    "(created_at IS NULL) ASC, julianday(created_at) ASC, "
+    "project_name COLLATE NOCASE ASC, folder_path COLLATE NOCASE ASC, "
+    "account_email COLLATE NOCASE ASC, id ASC"
+)
+
+
 def team_usage_detail_export(
     date_from: Optional[str] = None, date_to: Optional[str] = None,
     project_id: Optional[str] = None, creator_uid: Optional[str] = None,
@@ -934,31 +941,45 @@ def team_usage_detail_export(
     생성일이 없는 행(날짜 없는 tombstone 등)도 team_overview 합계엔 들어가므로 **빼지 않고 빈 날짜로 맨 뒤에**
     싣는다(코덱스 P2 — 기간 필터가 있으면 date() 비교에서 자연히 빠진다). 정렬은 원본 문자열이 아니라
     julianday 로 — 'YYYY-MM-DD HH:MM:SS' 와 'YYYY-MM-DDTHH:MM:SSZ' 가 섞이면 문자열 순서가 시간 순서와 어긋난다."""
+    with get_connection() as conn:
+        return _query_usage_detail_rows(
+            conn, date_from, date_to, project_id, creator_uid, workspace_id, model,
+            viewer, account_emails, time_from, time_to,
+        )
+
+
+def _query_usage_detail_rows(
+    conn: sqlite3.Connection,
+    date_from=None, date_to=None, project_id=None, creator_uid=None, workspace_id=None,
+    model=None, viewer=None, account_emails=None, time_from=None, time_to=None,
+    *, include_match_fields=False,
+) -> list[dict[str, Any]]:
     where, args = _agg_where(
         date_from, date_to, project_id, creator_uid, workspace_id, model, viewer,
         account_emails=account_emails, time_from=time_from, time_to=time_to,
     )
-    with get_connection() as conn:
-        rows = conn.execute(
-            f"SELECT date(created_at, 'localtime') AS date, "
-            f"datetime(created_at, 'localtime') AS created_local, "
-            f"account_email AS user_email, creator_uid AS user_id, creator_name AS user_name, "
-            f"workspace_name, project_id, project_name, folder_path, "
-            f"COALESCE(NULLIF(model,''),'알 수 없음') AS model, output_type, status, "
-            f"{_CREDIT} AS credits, "
-            f"CASE WHEN real_credits IS NOT NULL THEN 'real' "
-            f"WHEN est_credits IS NOT NULL THEN 'est' ELSE 'unknown' END AS credit_basis, "
-            f"elapsed_seconds, "
-            f"datetime(started_at, 'localtime') AS started_local, "
-            f"datetime(completed_at, 'localtime') AS completed_local, "
-            f"COALESCE(is_final,0) AS is_final, COALESCE(is_shared,0) AS is_shared, "
-            f"COALESCE(is_deleted,0) AS is_deleted, job_id "
-            f"FROM team_generation_fact {where} "
-            f"ORDER BY (created_at IS NULL) ASC, julianday(created_at) ASC, "
-            f"project_name COLLATE NOCASE ASC, folder_path COLLATE NOCASE ASC, "
-            f"account_email COLLATE NOCASE ASC, id ASC",
-            args,
-        ).fetchall()
+    match_fields = (
+        ", id, workspace_scope, workspace_id, "
+        "CAST(ROUND((julianday(created_at)-2440587.5)*86400000) AS INTEGER) AS time_ms"
+        if include_match_fields else ""
+    )
+    rows = conn.execute(
+        "SELECT date(created_at, 'localtime') AS date, "
+        "datetime(created_at, 'localtime') AS created_local, "
+        "account_email AS user_email, creator_uid AS user_id, creator_name AS user_name, "
+        "workspace_name, project_id, project_name, folder_path, "
+        "COALESCE(NULLIF(model,''),'알 수 없음') AS model, output_type, status, "
+        f"{_CREDIT} AS credits, "
+        "CASE WHEN real_credits IS NOT NULL THEN 'real' "
+        "WHEN est_credits IS NOT NULL THEN 'est' ELSE 'unknown' END AS credit_basis, "
+        "elapsed_seconds, "
+        "datetime(started_at, 'localtime') AS started_local, "
+        "datetime(completed_at, 'localtime') AS completed_local, "
+        "COALESCE(is_final,0) AS is_final, COALESCE(is_shared,0) AS is_shared, "
+        f"COALESCE(is_deleted,0) AS is_deleted, job_id{match_fields} "
+        f"FROM team_generation_fact {where} ORDER BY {_DETAIL_ORDER}",
+        args,
+    )
     return [dict(row) for row in rows]
 
 

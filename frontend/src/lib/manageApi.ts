@@ -245,6 +245,7 @@ export const manageApi = {
   usageDetailExport: (f: TeamFilters = {}) =>
     jsonFetch<{ rows: TeamUsageDetailRow[] }>(
       withQuery("/api/manage/usage-detail-export", {
+        include_hf: 1,
         date_from: f.dateFrom,
         date_to: f.dateTo,
         time_from: f.timeFrom,
@@ -350,7 +351,7 @@ export interface TeamUsageExportRow {
 export interface TeamUsageDetailRow {
   date: string | null; // 생성일 없는 행(날짜 없는 tombstone)도 실린다 — 합계 대조용
   created_local: string | null;
-  user_email: string;
+  user_email: string | null;
   user_id: string | null;
   user_name: string | null;
   workspace_name: string | null;
@@ -360,14 +361,19 @@ export interface TeamUsageDetailRow {
   model: string;
   output_type: string | null;
   status: string | null;
-  credits: number;
-  credit_basis: "real" | "est" | "unknown";
+  credits: number | null;
+  credit_basis: "real" | "est" | "unknown" | null;
+  hf_source?: "mv" | "web" | "claude_code" | "mcp" | "charge" | "other";
+  hf_charged?: number | null;
+  hf_refunded?: number | null;
+  hf_net?: number | null;
+  hf_basis?: "applied" | "pending" | "not_found" | "unavailable" | "duplicate";
   elapsed_seconds: number | null;
   started_local: string | null;
   completed_local: string | null;
-  is_final: number;
-  is_shared: number;
-  is_deleted: number;
+  is_final: number | null;
+  is_shared: number | null;
+  is_deleted: number | null;
   job_id: string | null;
 }
 

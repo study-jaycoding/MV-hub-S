@@ -648,3 +648,245 @@ class CreditUsageSnapshot:
                                            if self.actor_identities[r['actor_user_id']][1])/100)
         self.cache[key] = result
         return result
+
+
+_API_START = 1769958000000  # 2026-02-02 KST
+_HOUR_MS = 3_600_000
+
+
+def _detail_bounds(conn, at, date_from, date_to, time_from, time_to):
+    """Mirror _agg_where's local date and inclusive final second, including invalid input."""
+    bounds = conn.execute(
+        "SELECT unixepoch(?, 'utc'), unixepoch(?, '+1 day', 'utc'), "
+        "unixepoch(datetime(?), 'utc'), unixepoch(datetime(?), '+1 second', 'utc')",
+        (date_from, date_to, time_from, time_to),
+    ).fetchone()
+    start, end = _API_START, at + 1
+    for i, value in enumerate((date_from, date_to, time_from, time_to)):
+        if value:
+            if bounds[i] is None:
+                return 0, 0
+            if i % 2:
+                end = min(end, bounds[i] * 1000)
+            else:
+                start = max(start, bounds[i] * 1000)
+    return start, end
+
+
+def _detail_day_coverage(conn, org, start, end, at):
+    """KST day -> (window id, coverage end). Check duplicates before any person/space filter."""
+    if start >= end:
+        return {}
+    windows = conn.execute(
+        "SELECT w.* FROM hf_org_usage_window w WHERE org_id=? AND kind='day' "
+        "AND start_ms>=? AND start_ms<? AND snapshot_version>0 "
+        "AND actual_end_ms>=MIN(end_ms,?) "
+        "AND NOT EXISTS(SELECT 1 FROM hf_org_usage_check c WHERE c.org_id=w.org_id "
+        "AND c.start_ms<w.end_ms AND c.end_ms>w.start_ms AND c.state IN ('mismatch','duplicate'))",
+        (org, today_start(start), end, at - _HOUR_MS),
+    )
+    days = {}
+    for window in windows:
+        day = window['start_ms']
+        if day != today_start(day):
+            continue
+        selected, reason = usage_days([dict(window)], day, day + DAY_MS, at)
+        if selected and not reason:
+            days[day] = (window['id'], min(window['actual_end_ms'], day + DAY_MS, at))
+    if len(days) > 1:
+        by_id = {wid: day for day, (wid, _) in days.items()}
+        for row in conn.execute(
+            "SELECT json_group_array(window_id) FROM hf_org_usage_row "
+            "WHERE window_id IN (SELECT value FROM json_each(?)) GROUP BY row_id HAVING COUNT(*)>1",
+            (json.dumps(list(by_id)),),
+        ):
+            for wid in json.loads(row[0]):
+                days.pop(by_id[wid], None)
+    return days
+
+
+def _detail_accounts(conn, org):
+    from ..db import get_connection as content_connection
+
+    by_actor = {}
+    with content_connection() as content:
+        for account in content.execute("SELECT email,creator_uid,status,name FROM account"):
+            by_actor.setdefault(account['creator_uid'], []).append(account)
+    links = {r['actor_user_id']: r for r in conn.execute(
+        "SELECT actor_user_id,state,account_email FROM hf_org_identity_link WHERE org_id=?", (org,))}
+    return {actor: matches[0] for actor, matches in by_actor.items()
+            if _actor_identity(actor, matches, links.get(actor))[0]}
+
+
+def _detail_job_matches(conn, org, jobs, days, start, end, at):
+    """Look beyond the filters for ownership and observations, never for report amounts."""
+    owners, representatives, observed, amounts = {}, {}, {}, {}
+    first_day = today_start(start)
+    ordered = sorted(jobs)
+    for offset in range(0, len(ordered), 800):
+        chunk = ordered[offset:offset + 800]
+        marks = ','.join('?' for _ in chunk)
+        observed_spaces = set()
+        for r in conn.execute(
+            "SELECT r.generation_id,r.actor_user_id,r.workspace_id,r.created_at,"
+            "r.charged_c,r.refunded_c,r.credits_c,w.start_ms "
+            "FROM hf_org_usage_row r INDEXED BY idx_hf_org_generation "
+            "CROSS JOIN hf_org_usage_window w ON w.id=r.window_id "
+            f"WHERE r.generation_id IN ({marks}) AND r.type='generation' AND w.org_id=? "
+            "AND w.kind='day' AND w.contract_version=1 AND w.success_complete=1 AND w.snapshot_version>0 "
+            "AND w.end_ms=w.start_ms+? AND w.start_ms<? AND w.start_ms>=? "
+            "AND w.actual_start_ms=w.start_ms AND w.actual_end_ms>=MIN(w.end_ms,?) "
+            "AND NOT EXISTS(SELECT 1 FROM hf_org_usage_check c WHERE c.org_id=w.org_id "
+            "AND c.start_ms<w.end_ms AND c.end_ms>w.start_ms AND c.state IN ('mismatch','duplicate'))",
+            (*chunk, org, DAY_MS, at, _API_START, at - _HOUR_MS),
+        ):
+            day = r['start_ms']
+            if day != today_start(day) or (first_day <= day < end and day not in days):
+                continue
+            job = r['generation_id']
+            observed.setdefault(job, set()).add(r['actor_user_id'])
+            key = (job, r['workspace_id'])
+            observed_spaces.add(key)
+            if day not in days or not start <= r['created_at'] < end:
+                continue
+            charged, refunded, net = amounts.get(key, (0, 0, 0))
+            amounts[key] = charged + r['charged_c'], refunded + r['refunded_c'], net + r['credits_c']
+
+        # Space qualifies the fact, but must not create another representative for the same owner/job.
+        for f in conn.execute(
+            "SELECT id,job_id,account_email,creator_uid,workspace_scope,workspace_id "
+            f"FROM team_generation_fact INDEXED BY idx_tgf_job WHERE job_id IN ({marks}) "
+            f"ORDER BY {manage_db._DETAIL_ORDER}", chunk,
+        ):
+            job = f['job_id']
+            owner = (f['creator_uid'], f['account_email'])
+            owners.setdefault(job, set()).add(owner)
+            if f['workspace_scope'] == 'team' and (job, f['workspace_id']) in observed_spaces:
+                representatives.setdefault((job, owner), f['id'])
+    return owners, representatives, observed, amounts
+
+
+def _detail_api_rows(conn, org, days, start, end, accounts, spaces, viewer, creator_uid, emails):
+    from ..services.hf_org_usage_key import hashed
+
+    args = [json.dumps([wid for wid, _ in days.values()]), start, end]
+    filters = ""
+    if spaces is not None:
+        filters += " AND workspace_id IN (SELECT value FROM json_each(?))"
+        args.append(json.dumps(sorted(spaces)))
+    if viewer or creator_uid:
+        filters += " AND actor_user_id=?"
+        args.append(viewer[0] if viewer else creator_uid)
+
+    # Anti-join against *all* facts, even when their creator, date or workspace was filtered out.
+    rows = conn.execute(
+        "SELECT row_id,type,created_at,workspace_name,actor_user_id,model,model_name,output_type,status,"
+        "generation_id,surface,charged_c,refunded_c,credits_c,"
+        "datetime(created_at/1000,'unixepoch','localtime') AS created_local "
+        "FROM hf_org_usage_row r INDEXED BY idx_hf_org_workspace_actor "
+        "WHERE window_id IN (SELECT value FROM json_each(?)) AND created_at>=? AND created_at<? "
+        "AND (type='charge' OR (type='generation' AND (NULLIF(generation_id,'') IS NULL OR NOT EXISTS("
+        "SELECT 1 FROM team_generation_fact f WHERE f.job_id=r.generation_id))))" + filters, args,
+    )
+    for r in rows:
+        actor = r['actor_user_id']
+        account = accounts.get(actor)
+        if account:
+            email, uid, name = account['email'], actor, account['name']
+            if (viewer and viewer != (uid, email)) or (emails is not None and email not in emails):
+                continue
+        elif viewer or creator_uid or emails is not None:
+            continue
+        else:
+            email, uid, name = None, None, '미연결 #' + hashed(org + ':' + (actor or ''))
+        charge = r['type'] == 'charge'
+        source = ('charge' if charge else 'web' if not r['surface'] else
+                  r['surface'] if r['surface'] in ('claude_code', 'mcp') else 'other')
+        local = r['created_local']
+        yield r['created_at'], r['row_id'], dict(
+            date=local[:10], created_local=local, workspace_name=r['workspace_name'],
+            project_id=None, project_name=None, folder_path=None,
+            user_email=email, user_id=uid, user_name=name, model=r['model_name'] or r['model'] or '',
+            output_type=r['output_type'], status=r['status'], credits=None, credit_basis=None,
+            elapsed_seconds=None, started_local=None, completed_local=None,
+            is_final=None, is_shared=None, is_deleted=None, job_id=None if charge else r['generation_id'],
+            hf_source=source, hf_basis='applied', hf_charged=r['charged_c'] / 100,
+            hf_refunded=r['refunded_c'] / 100, hf_net=r['credits_c'] / 100,
+        )
+
+
+def usage_detail_export_with_hf(
+    *, allowed_spaces: set[str] | None, viewer=None, account_emails=None,
+    date_from=None, date_to=None, time_from=None, time_to=None,
+    project_id=None, creator_uid=None, workspace_id=None, model=None,
+):
+    """Read one manage DB snapshot. Only authenticated read_all passes unrestricted spaces."""
+    at = now_ms()
+    spaces = allowed_spaces
+    if workspace_id:
+        spaces = {workspace_id} if spaces is None else spaces & {workspace_id}
+    with manage_db.get_connection() as conn:
+        conn.execute("BEGIN")
+        facts = manage_db._query_usage_detail_rows(
+            conn, date_from, date_to, project_id, creator_uid, workspace_id, model,
+            viewer, account_emails, time_from, time_to, include_match_fields=True,
+        )
+        if account_emails == []:
+            return []
+        days = {}
+        if spaces is None or spaces:
+            try:
+                config = read_config(conn)
+            except UsageError as exc:
+                if exc.code != 'not_initialized':
+                    raise
+                config = {}
+            org = config.get('org_id')
+            if org and config['enabled'] and not config['restore_paused']:
+                start, end = _detail_bounds(conn, at, date_from, date_to, time_from, time_to)
+                days = _detail_day_coverage(conn, org, start, end, at)
+
+        result = []
+        candidates = []
+        for row in facts:
+            fid, scope = row.pop('id'), row.pop('workspace_scope')
+            space, stamp = row.pop('workspace_id'), row.pop('time_ms')
+            row.update(hf_source='mv', hf_basis='unavailable', hf_charged=None, hf_refunded=None, hf_net=None)
+            result.append((stamp, '', row))
+            if stamp is None or stamp > at or today_start(stamp) not in days:
+                continue
+            if spaces is not None and space not in spaces:
+                continue
+            row['hf_basis'] = 'not_found'
+            if scope == 'team' and space and row['job_id']:
+                candidates.append((row, fid, space, stamp))
+
+        include_api = not project_id and not model and creator_uid != '__none__'
+        if not days or not (candidates or include_api):
+            return facts
+        accounts = _detail_accounts(conn, org)
+        jobs = {row['job_id'] for row, *_ in candidates}
+        owners, representatives, observed, amounts = _detail_job_matches(conn, org, jobs, days, start, end, at)
+        for row, fid, space, stamp in candidates:
+            job, actor, email = row['job_id'], row['user_id'], row['user_email']
+            owner = (actor, email)
+            if actor not in accounts or accounts[actor]['email'] != email:
+                continue
+            if job in observed:
+                if observed[job] != {actor} or (job, space) not in amounts:
+                    continue
+                if representatives.get((job, owner)) != fid:
+                    row['hf_basis'] = 'duplicate'
+                    continue
+                charged, refunded, net = amounts[job, space]
+                row.update(hf_basis='applied', hf_charged=charged / 100, hf_refunded=refunded / 100, hf_net=net / 100)
+            elif (owners.get(job) == {owner} and row['status'] not in ('failed', 'nsfw')
+                  and days[today_start(stamp)][1] <= stamp and at - stamp <= _HOUR_MS):
+                row['hf_basis'] = 'pending'
+
+        if include_api:
+            emails = None if account_emails is None else set(account_emails)
+            result.extend(_detail_api_rows(conn, org, days, start, end, accounts, spaces, viewer, creator_uid, emails))
+    # Stable sort keeps the original MV order at a tie. Undated tombstones stay last.
+    result.sort(key=lambda item: (item[0] is None, item[0], item[1]))
+    return [row for _, _, row in result]

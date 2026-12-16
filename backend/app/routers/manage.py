@@ -660,6 +660,7 @@ def usage_detail_export(
     time_to: Optional[str] = None,
     group_id: Optional[str] = None,
     account_email: Optional[str] = None,
+    include_hf: bool = False,
 ):
     """'프로젝트 상세 보고서' — 생성물 1건 = 1행(프로젝트·폴더·작성자·크레딧·소요시간). HF 호환 usage-export 와
     별도 단추(Jay 결정 2026-09-10, 2안). 권한 규칙은 usage-export 와 동일(멤버=본인 강제)."""
@@ -668,16 +669,27 @@ def usage_detail_export(
     viewer = _usage_viewer(request)
     if viewer is not None:
         creator_uid = None
-    _refresh_isolated_telemetry()
-    from ..manage_db import team_usage_detail_export as _export
+    if not include_hf or not AUTH_ENABLED:
+        _refresh_isolated_telemetry()
+    filters = dict(
+        date_from=date_from, date_to=date_to, project_id=project_id, creator_uid=creator_uid,
+        workspace_id=workspace_id, model=model, viewer=viewer,
+        account_emails=_usage_emails(viewer, workspace_id, group_id, account_email),
+        time_from=time_from, time_to=time_to,
+    )
+    if not include_hf:
+        from ..manage_db import team_usage_detail_export
+        return {"rows": team_usage_detail_export(**filters)}
 
-    return {
-        "rows": _export(
-            date_from, date_to, project_id, creator_uid, workspace_id, model, viewer=viewer,
-            account_emails=_usage_emails(viewer, workspace_id, group_id, account_email),
-            time_from=time_from, time_to=time_to,
-        )
-    }
+    from ..repo.hf_org_usage import usage_detail_export_with_hf
+    # AUTH-off도 viewer=None이다. 조직 전체 열람은 인증된 read_all에만 허용한다.
+    spaces = set()
+    if AUTH_ENABLED:
+        if viewer is None:
+            spaces = None
+        elif viewer[1] != "\x00":
+            spaces = {w["id"] for w in repo.list_workspace_options(member_email=viewer[1])}
+    return {"rows": usage_detail_export_with_hf(allowed_spaces=spaces, **filters)}
 
 
 # ── 서버 공유본 HF 삭제 검토(서버가 CLI 없이, 로컬이 검증 결과를 올린다) ──────────────
