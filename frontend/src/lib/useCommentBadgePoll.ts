@@ -35,6 +35,7 @@ export function useCommentBadgePoll(args: UseCommentBadgePollArgs) {
     let retry = false;
     let pending = false;
     let deferredBadge = false;
+    let canRetryBadge = false;
     let waitingForList = false;
     let coverage: ReturnType<NonNullable<UseCommentBadgePollArgs["captureCoverage"]>> | undefined;
     let panelSeen: PanelSeen | null = null;
@@ -61,6 +62,8 @@ export function useCommentBadgePoll(args: UseCommentBadgePollArgs) {
       clearTimeout(timer);
       const refreshStats = pending;
       const signaled = pending || deferredBadge;
+      const retryOnReplacement = canRetryBadge;
+      canRetryBadge = false;
       deferredBadge = false;
       pending = false;
       waitingForList = false;
@@ -84,6 +87,7 @@ export function useCommentBadgePoll(args: UseCommentBadgePollArgs) {
         if (refreshStats) latest.current.onRefreshStats?.();
         // 격자와 패널이 모두 닫혔으면 통계만 받고, 다시 열릴 때 배지를 확인한다.
         deferredBadge = signaled && !gridVisible && !panel;
+        if (deferredBadge && retryOnReplacement) canRetryBadge = true;
         if (!targets.length) return;
 
         const ids = confirmed ? targets.filter(id => !confirmed.has(id)) : targets;
@@ -98,7 +102,10 @@ export function useCommentBadgePoll(args: UseCommentBadgePollArgs) {
           latest.current.onRefreshPanel?.();
         }
         if (latest.current.generations !== generations) {
-          if (signaled && gridVisible && ids.length) pending = true;
+          // 조회 중 새 알림이 왔다면 그 알림의 기회는 남긴다. 목록 교체만으로 통계를 다시 받지 않는다.
+          if (retryOnReplacement && !pending && gridVisible && ids.length) {
+            deferredBadge = true;
+          }
           return;
         }
         if (!signaled && (decision.anyChange || decision.notifyPanel)) {
@@ -129,6 +136,7 @@ export function useCommentBadgePoll(args: UseCommentBadgePollArgs) {
     const changed = (event: Event) => {
       const first = !pending;
       pending = true;
+      canRetryBadge = true;
       coverage = latest.current.captureCoverage?.();
       api.invalidateGenerationStats();
       if ((event as CustomEvent).detail?.reconnect) void tick();

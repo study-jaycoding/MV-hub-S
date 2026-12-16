@@ -24,6 +24,24 @@ afterEach(() => {
 });
 
 describe("목록 요청 30초 제한", () => {
+  it.each([false, true])("알림 선행 통계가 멈추면 30초 뒤 공유 요청을 끊고 다시 조회한다 (본문 %s)", async body => {
+    api.invalidateGenerationStats();
+    if (body) vi.mocked(fetch).mockImplementationOnce(async (_url, init) => {
+      seen = init;
+      return { ok: true, json: () => new Promise(() => {}) } as Response;
+    });
+    const bell = api.generationStats().catch(error => error.message);
+    await vi.advanceTimersByTimeAsync(1000);
+    const library = timedLibraryRequest(signal => api.generationStats(signal)).catch(error => error.message);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(seen?.signal?.aborted).toBe(true);
+    await expect(Promise.all([bell, library])).resolves.toEqual(Array(2).fill(LIBRARY_LIST_TIMEOUT_MESSAGE));
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('{"unread_count":3}'));
+    await expect(api.generationStats()).resolves.toMatchObject({ unread_count: 3 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    api.invalidateGenerationStats();
+  });
+
   it.each([
     ["목록", (signal: AbortSignal) => api.listGenerations({ tab: "my" } as never, null, GEN_PAGE, { signal })],
     ["휴지통", (signal: AbortSignal) => api.listTrash("", 0, GEN_PAGE, signal)],

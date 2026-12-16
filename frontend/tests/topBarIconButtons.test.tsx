@@ -19,8 +19,8 @@ vi.mock("../src/lib/sharedApi", () => ({ sharedApi: { sharedServerRelocation: vi
 vi.mock("../src/lib/updateNoticeApi", () => ({ updateNoticeApi: { list: vi.fn(() => Promise.reject(new Error("없음"))) } }));
 
 import { TopBar } from "../src/components/TopBar";
-import { t } from "../src/lib/i18n";
-import { EMBED_MODES, openEmbedWindow } from "../src/lib/popupWindows";
+import { setLang, t } from "../src/lib/i18n";
+import { bringCanvasForward, EMBED_MODES, isCanvasFloating, openEmbedWindow, setHubCanvasPaused } from "../src/lib/popupWindows";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const noop = () => {};
@@ -53,6 +53,44 @@ const bell = () => host.querySelector<HTMLButtonElement>(".topbar .top-ic-group 
 const lit = () => iconButtons().map((b) => b.classList.contains("lit"));
 
 describe("머리줄 아이콘 단추", () => {
+  it("캔버스 도움말은 두 언어에서 캔버스와 히스토리를 안내한다", () => {
+    act(() => root.render(bar()));
+    const tab = host.querySelector<HTMLButtonElement>(".tabs button:nth-child(3)")!;
+    try {
+      expect(tab.title).toBe("캔버스 · 히스토리 뷰");
+      act(() => setLang("en"));
+      expect(tab.title).toBe("Canvas & History view");
+    } finally { act(() => setLang("ko")); }
+  });
+
+  it("다른 브라우저가 편집 중이거나 창이 닫히면 탭 이동, 이 창이 연 살아 있는 창만 앞으로", () => {
+    const onTab = vi.fn();
+    const popup = { closed: false, focus: vi.fn(), addEventListener: vi.fn() };
+    vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
+    Object.defineProperty(navigator, "locks", { configurable: true, value: {} });
+    try {
+      setHubCanvasPaused(true);
+      act(() => root.render(bar({ canvasFloating: isCanvasFloating(), onRaiseCanvas: bringCanvasForward, onTab })));
+      const tab = host.querySelector<HTMLButtonElement>(".tabs button:nth-child(3)")!;
+      act(() => tab.click());
+      expect(onTab.mock.calls).toEqual([["compose"]]);
+      expect(isCanvasFloating()).toBe(true);
+      setHubCanvasPaused(false);
+      act(() => openEmbedWindow(EMBED_MODES.canvas));
+      popup.focus.mockClear();
+      act(() => tab.click());
+      expect(popup.focus).toHaveBeenCalledOnce();
+      popup.closed = true;
+      act(() => tab.click());
+      expect(onTab.mock.calls).toEqual([["compose"], ["compose"]]);
+      expect(popup.focus).toHaveBeenCalledOnce();
+    } finally {
+      popup.closed = true;
+      setHubCanvasPaused(false);
+      Reflect.deleteProperty(navigator, "locks");
+    }
+  });
+
   it("선 그림 색은 탭 글자와 같다 — 평소 회색(--muted) · 마우스를 올리면 밝게(--text), 따로 흐리게 하지 않는다", () => {
     const css = readFileSync(new NodeURL("../src/styles/app-shell.css", import.meta.url), "utf8");
     expect(css).toMatch(/\.tabs button \{[^}]*color: var\(--muted\)/);
@@ -202,6 +240,7 @@ describe("머리줄 아이콘 단추", () => {
       ? Promise.resolve(new Response("{\"raised\":1}", { headers: { "content-type": "application/json" } }))
       : new Promise(() => {})) as never); // 나머지(알림 등)는 응답 없음
     const trayAssets = new BroadcastChannel("mvhub-assets-window");
+    trayAssets.onmessage = event => { if (event.data === "ping") trayAssets.postMessage("open"); };
     try {
       act(() => root.render(bar({ onOpenAssets: () => openEmbedWindow(EMBED_MODES.assets) })));
       expect(lit()).toEqual([false]);

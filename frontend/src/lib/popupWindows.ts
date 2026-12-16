@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { jsonFetch } from "./http";
+import { flashMsg } from "./flash";
+import { t } from "./i18n";
 import type { SceneModelCfg } from "./scenes";
 import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
@@ -183,31 +185,50 @@ export function openEmbedWindow(mode: EmbedMode, onElsewhere?: () => void): void
     if (mode === EMBED_MODES.assets) raiseWindows([existing], [], true); // 작게 내려 둔 창도 펼친다(12-16)
     return;
   }
-  if (mode === EMBED_MODES.assets && assetsElsewhere) { // 이 창이 열지 않은 어셋 창(트레이 MV Assets) — 새로 열지 않고 그 창을 올린다
-    void assetsWindowAlive().then((alive) => {
-      if (alive) raiseWindows([], [ASSETS_WINDOW_TITLE], true);
-      else {
-        setAssetsElsewhere(false); // 닫힘을 못 알리고 끝난 창 — 새로 연다
-        openEmbedWindow(mode, onElsewhere);
-      }
-    });
-    return;
-  }
   const url = `/?embed=${mode}&v=${Date.now()}`;
   const opts = WINDOW_OPTIONS[mode];
   if (window.name === opts.name) return; // 이 창이 그 창이다 — 같은 이름으로 열면 제 창을 다시 읽는다
+  // 로컬 트레이 창은 허브가 먼저 올린다. 원격·차단 후 재시도는 누른 순간에 이름으로 찾아야 팝업 차단을 피할 수 있다.
+  if (mode === EMBED_MODES.assets && assetsElsewhere && !retryAssetsOpen && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
+    if (raisingAssets) return;
+    raisingAssets = true;
+    void raiseAssetsWindow().then(raised => {
+      const current = openWindows[mode];
+      if (!raised && (!current || current.closed)) openBrowserWindow(mode, url);
+    }).finally(() => { raisingAssets = false; });
+    return;
+  }
+  openBrowserWindow(mode, url, onElsewhere);
+}
+
+function openBrowserWindow(mode: EmbedMode, url: string, onElsewhere?: () => void): void {
+  const opts = WINDOW_OPTIONS[mode];
   // 떠 있는 캔버스 창의 참조를 잃었다(이 창을 새로 고침) — 주소를 주면 그 창을 다시 읽으니 빈 주소로 그 창만 잡는다
   const reacquire = mode === EMBED_MODES.canvas && canvasWindowLive();
   if (mode === EMBED_MODES.canvas && !reacquire) beginCanvasHandoff(); // 열기 전에 — 새 창은 이 창의 sessionStorage 를 복사해 같은 인계 번호를 본다
-  // window.open 이 이미 url 로 내비게이션한다 — location.href 재대입은 같은 페이지를 두 번
-  // 로드시켜(번들 재평가 + 부팅 API 세트 2회) 창 열기를 늦추던 원인이라 제거.
+  // window.open 에 주소를 준 창은 location.href 로 다시 불러오지 않는다(번들 재평가 + 부팅 API 세트 2회).
   const rect = savedRect(mode);
   // 옆 모니터 자리면 먼저 묻는다(열기가 누른 흔적을 써 버리기 전에) — 끌려온 채 열렸다가 허락되면 그 자리로 옮긴다. 다음부터는 바로 그 자리에 뜬다.
   const ask = !reacquire && rect && offThisScreen(rect) ? askScreens() : null;
-  const w = window.open(reacquire ? "" : url, opts.name, windowFeatures(mode, rect));
+  // 어셋 창은 열림 신호가 아직 도착하지 않았을 수도 있다. 기존 창은 새로 읽지 않고 빈 창에만 주소를 준다.
+  const assets = mode === EMBED_MODES.assets;
+  const w = window.open(reacquire || assets ? "" : url, opts.name, windowFeatures(mode, rect));
+  const newAssets = assets && w && !w.closed && isBlankWindow(w);
   if (ask && rect) void ask.then(() => {
-    if (w && !w.closed) w.moveTo(rect.left, rect.top);
+    if (w && !w.closed && (!assets || newAssets)) w.moveTo(rect.left, rect.top);
   }).catch(() => {}); // 막았거나 못 옮기면 끌려온 자리 그대로
+  if (assets) {
+    if (!w || w.closed) {
+      retryAssetsOpen = true;
+      flashMsg(t("어셋 창을 열지 못했습니다. 팝업을 허용하고 다시 눌러 주세요."));
+      return;
+    }
+    retryAssetsOpen = false;
+    if (newAssets) {
+      setAssetsElsewhere(false);
+      w.location.href = url;
+    }
+  }
   if (reacquire && w && isBlankWindow(w)) void settleBlankCanvasWindow(w, url, onElsewhere);
   else trackEmbedWindow(mode, w);
 }
@@ -227,6 +248,12 @@ function noteBlur(): void {
 }
 
 // restore = 단추로 부름 — 작게 내려 둔 창도 펼친다(앱으로 돌아올 때의 올리기는 내려 둔 창을 그대로 둔다)
+function requestRaise(titles: string[], restore: boolean) {
+  return jsonFetch<{ raised: number }>("/api/app-windows/raise", {
+    method: "POST", body: JSON.stringify({ main: document.title, titles, ...(restore ? { restore } : {}) }),
+  });
+}
+
 function raiseWindows(windows: Array<Window | null | undefined>, knownTitles: string[] = [], restore = false): void {
   const titles = [...new Set([...knownTitles, ...windows.flatMap((w) => {
     try {
@@ -237,8 +264,7 @@ function raiseWindows(windows: Array<Window | null | undefined>, knownTitles: st
   })])].filter(title => title.length <= 200);
   if (!titles.length) return;
   for (let start = 0; start < titles.length; start += 8) {
-    void jsonFetch("/api/app-windows/raise", { method: "POST", body: JSON.stringify({ main: document.title, titles: titles.slice(start, start + 8), ...(restore ? { restore } : {}) }) })
-      .catch(() => {});
+    void requestRaise(titles.slice(start, start + 8), restore).catch(() => {});
   }
 }
 
@@ -249,14 +275,16 @@ function raisePopups(): void {
 }
 
 /** 떠 있는 캔버스 창을 앞으로 — 이 창에서 못 하는 일을 그 창에서 하도록 안내할 때. 창 참조가 없으면(이 창을 새로 고친 뒤) 안내만 남는다. */
-export function bringCanvasForward(): void {
+export function bringCanvasForward(): boolean {
   const w = openWindows[EMBED_MODES.canvas];
+  if (!w || w.closed) return false;
   try {
-    w?.focus();
+    w.focus();
   } catch {
     /* same-origin defensive guard */
   }
   raiseWindows([w]);
+  return true;
 }
 
 function followAppFocus(w: Window): void {
@@ -386,12 +414,45 @@ function waitAssetsWindowEnd(): void {
   });
 }
 
-// 잠금을 못 읽으면(보안 문맥이 아닌 주소) 알림을 믿는다
+let raisingAssets = false;
+let retryAssetsOpen = false;
+
+// 잠금이 없거나 조회하지 못하면 예전 열림 알림 대신 지금 보낸 ping의 답을 기다린다.
 async function assetsWindowAlive(): Promise<boolean> {
+  const locks = canvasLocks();
+  if (locks) {
+    try {
+      const state = await beforeDeadline(locks.query(), Date.now() + 500);
+      if (state) return !!state.held?.some(lock => lock.name === ASSETS_CHANNEL);
+    } catch { /* 채널로 확인 */ }
+  }
+  const channel = assetsWatch;
+  if (!channel) return false;
+  let receive: (event: MessageEvent) => void;
+  const reply = new Promise<boolean>(resolve => {
+    receive = event => {
+      if (event.data === "open" || event.data === "closed") resolve(event.data === "open");
+    };
+    channel.addEventListener("message", receive);
+    channel.postMessage("ping");
+  });
   try {
-    return (await canvasLocks()?.query())?.held?.some((lock) => lock.name === ASSETS_CHANNEL) ?? true;
+    return await beforeDeadline(reply, Date.now() + 500);
+  } finally {
+    channel.removeEventListener("message", receive!);
+  }
+}
+
+async function raiseAssetsWindow(): Promise<boolean> {
+  try {
+    if (!await assetsWindowAlive()) {
+      setAssetsElsewhere(false);
+      return false;
+    }
+    const result = await beforeDeadline(requestRaise([ASSETS_WINDOW_TITLE], true), Date.now() + 1500);
+    return !!result && result.raised > 0;
   } catch {
-    return true;
+    return false;
   }
 }
 

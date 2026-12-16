@@ -1,9 +1,38 @@
-import { jsonBody, jsonFetch } from "./http";
+import { captureOperationContext } from "../app/operationContext";
+import type { AuthConfig } from "../types";
+import { subscribeAccountContext } from "./accountScope";
+import { jsonBody, jsonFetch, subscribeApiPause, subscribeAuthToken } from "./http";
 import { pathPart } from "./url";
+
+// 조회 사이에 계정·연결·인증이 A→B→A로 돌아와도 이전 요청을 공유하지 않는다.
+let revision = 0;
+export function authContextRevision(): number {
+  if (!revision) {
+    const changed = () => { revision++; };
+    subscribeAccountContext(changed);
+    subscribeAuthToken(changed);
+    subscribeApiPause(changed);
+    changed();
+  }
+  return revision;
+}
+
+let configRead: { revision: number; sessionEpoch: number; promise: Promise<AuthConfig> } | undefined;
+function authConfig(): Promise<AuthConfig> {
+  // 어셋 창은 이 조회로 연결을 준비하므로 ready 전에도 같은 세대의 요청을 공유한다.
+  const revision = authContextRevision();
+  const { sessionEpoch } = captureOperationContext({ scope: "unknown", id: null, name: null });
+  if (configRead?.revision === revision && configRead.sessionEpoch === sessionEpoch) return configRead.promise;
+  const promise = jsonFetch<AuthConfig>("/api/auth/config").finally(() => {
+    if (configRead?.promise === promise) configRead = undefined;
+  });
+  configRead = { revision, sessionEpoch, promise };
+  return promise;
+}
 
 export const authApi = {
   // 인증/계정(보안)
-  authConfig: () => jsonFetch<import("../types").AuthConfig>("/api/auth/config"),
+  authConfig,
   access: (email: string, password: string) =>
     jsonFetch<{ account: import("../types").Account; token: string | null; pending: boolean }>(
       "/api/auth/access",
