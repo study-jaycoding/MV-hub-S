@@ -356,12 +356,20 @@ export function variantIds(card: Pick<SceneCard, "genIds" | "genId">): string[] 
   return out;
 }
 
+// 생성물 조회 결과에만 붙는 삭제 정보. 문자열 ID와 충돌하지 않고 JSON 문서에 저장되지 않는다.
+export const missingGenerationIds = Symbol("missingGenerationIds");
+type VariantData = Record<string, { deleted?: boolean }> & { [missingGenerationIds]?: ReadonlySet<string> };
+
+export function shownVariantIds(card: Pick<SceneCard, "genIds" | "genId">, genData: VariantData, isGone?: (id: string) => boolean): string[] {
+  return variantIds(card).filter(id => !ownEntry(genData, id)?.deleted && !(isGone ? isGone(id) : genData[missingGenerationIds]?.has(id)));
+}
+
 /** 화면에 세는 결과 수 — 휴지통에 간 결과는 뺀다(Jay 2026-11-18). 카드 기록(genIds)에는 남는다 — 복구 후보.
  *  휴지통 결과 = 자료의 deleted, 또는 서버 조회가 '없음'으로 돌려줘 자료에서 지워진 것(isGone = missingIds — 보통 이쪽이다).
  *  isGone 은 필수다 — 빠뜨리면 휴지통 결과를 '아직 안 온 것'으로 셌다(Jay 11-18 '아직 9개'). 답을 아직 못 받은 id 는 센다(곧 보일 것). */
 export function shownVariantCount(card: Pick<SceneCard, "genIds" | "genId">, genData: Record<string, { deleted?: boolean }>,
   isGone: (id: string) => boolean): number {
-  return variantIds(card).filter((id) => !ownEntry(genData, id)?.deleted && !isGone(id)).length;
+  return shownVariantIds(card, genData, isGone).length;
 }
 
 /** 결과 수 배지(▤ n)에 띄울 수 — 0 이면 배지 없음. 보통은 2개 이상일 때만 띄우지만, 대표(genId)가 휴지통에 가고 하나가 남으면 1 —

@@ -7,9 +7,9 @@ import type { CSSProperties } from "react";
 import { Fragment, memo, useSyncExternalStore } from "react";
 import { assetVersionsSnapshot, subscribeAssetVersions } from "../../../lib/assetVersions";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
-import { shownVariantCount, variantIds } from "../../../lib/scenes";
+import { shownVariantIds } from "../../../lib/scenes";
 import type { Generation, PreviewTarget } from "../../../types";
-import { collectListInputs, collectRenderGenCardIds, effectiveTextOf, listGenItems, listResultIds } from "../../../lib/sceneEdges";
+import { collectListInputs, collectRenderGenCardIds, effectiveTextOf, listGenItems, listPreviewIds, listRepresentative, listResultIds } from "../../../lib/sceneEdges";
 import { generationInputKind, inputCountParts, refMediaType, refThumbSrc, type InputCountKind } from "../../../lib/sceneMedia";
 import { useExpandedFloat } from "./useExpandedFloat";
 import { getRefServerStatusVersion, refServerStatus, subscribeRefServerStatus } from "../../../lib/sceneAssetRelink";
@@ -119,18 +119,16 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
   const moveTip = reorderable ? "\n드래그 = 순서 바꾸기" : "\n더블클릭 = 크게 보고 순서 바꾸기";
   // 동종 수집기 — 생성카드들(→View 재생) 또는 텍스트들(→합친 텍스트). input(무선)은 실제 소스로 해석.
   const li = collectListInputs(card.id, cardsById, resolvedEdges);
+  const isGone = (id: string) => missingIds.has(id);
+  const items = listGenItems(li, cardsById, genData, isGone);
+  const previews = li.kind === "reference" ? listPreviewIds(items) : undefined;
   const sets = li.kind === "set" ? sceneSetListRows(li.setCardIds.map((id) => cardsById.get(id)!).filter(Boolean)) : null;
   // 입력 개수 — 장수로(생성물 = 중첩 list·render 를 펼친 목록, 레퍼런스 카드 = 장마다, 텍스트 = 줄마다), SET = SET 종류별. 혼합·빈 리스트는 안 셈.
   const inputKinds: (InputCountKind | null)[] =
     li.kind === "set"
       ? li.setCardIds.map((id) => setInputKind(cardsById.get(id)))
-      : li.kind === "generation"
-      ? listGenItems(li, cardsById, genData).map((item) => generationInputKind(item, genData)) // ▼ 개별은 결과마다 센다
-      : li.kind === "reference"
-        ? li.referenceCardIds.flatMap((id) => {
-            const rc = cardsById.get(id);
-            return rc?.kind === "reference" ? (rc.refs || []).map(refMediaType) : [generationInputKind(rc, genData)];
-          })
+      : li.kind === "generation" || li.kind === "reference"
+        ? items.flatMap(item => item.kind === "reference" ? (item.refs || []).map(refMediaType) : [generationInputKind(item, genData)])
         : li.kind === "text"
           ? li.sourceIds.map(() => "text" as const)
           : [];
@@ -222,16 +220,17 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
                     </div>
                   );
                 }
-                const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
+                const ids = gc ? shownVariantIds(gc, genData, isGone) : [];
+                const gid = gc && listRepresentative(gc, ids);
                 const gen = generationForCard(gc, gid ? ownEntry(genData, gid) : undefined);
                 const src = gen ? thumbOf(gen, 128) : null;
-                const n = gc ? shownVariantCount(gc, genData, (id) => missingIds.has(id)) : 0; // 이 카드에 생성된 결과 수 — 휴지통 결과는 뺀다
+                const n = ids.length; // 이 카드에 생성된 결과 수 — 휴지통 결과는 뺀다
                 const off = !!gid && disabledIds.has(gid); // 비활성(회색) 결과
                 const rsel = rowSel.listId === card.id && rowSel.cids.has(cid);
                 // ▶ 묶음 / ▼ 개별 — 결과가 둘 이상인 생성 카드만 고른다(Comfy·결과 하나는 흐리게)
                 const canSplit = gc?.kind === "generation" && n > 1;
                 const split = canSplit && !!card.listSplit?.includes(cid);
-                const subIds = split && gc ? listResultIds(card, gc).filter((id) => !ownEntry(genData, id)?.deleted && !missingIds.has(id)) : [];
+                const subIds = split && gc ? listResultIds(card, gc, ids) : [];
                 const hidden = new Set(card.listHidden || []);
                 let shownNo = 0; // 번호 = 넘기는 차례(눈 끈 결과는 '–')
                 return (
@@ -387,7 +386,7 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
                 const rc = cardsById.get(cid);
                 if (rc && rc.kind !== "reference") {
                   // 레퍼런스 + 생성물로 섞인 리스트의 생성물 항목(2026-10-22) — 그 결과물 한 장(장수 배지·서버 판정 없음)
-                  const gid = rc.genId || variantIds(rc)[0];
+                  const gid = previews?.get(cid);
                   const gen = generationForCard(rc, gid ? ownEntry(genData, gid) : undefined);
                   const genSrc = gen ? thumbOf(gen, 128) : null;
                   const genKind = kindOf(gen?.assets?.[0]?.type);
@@ -505,7 +504,7 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
-            addListAsReference(listGenItems(li, cardsById, genData));
+            addListAsReference(items);
           }}
         >
           @

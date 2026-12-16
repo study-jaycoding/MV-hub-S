@@ -8,6 +8,7 @@ import { comfyCutKeys, comfyRunContent, comfyCutGraph, comfyMediaInput, comfyPro
 import { refMediaType } from "./sceneMedia";
 import {
   variantIds,
+  shownVariantIds,
   type SceneCard,
   type SceneCardKind,
   type SceneEdge,
@@ -200,28 +201,52 @@ export interface ListInputs {
   //  카드의 kind 로 해석한다: reference = 그 refs, 그 밖 = 생성물 리스트와 같은 결과물(2026-10-22).
   referenceCardIds: string[];
   text: string; // text 수집일 때 합친 텍스트
-  // generation 수집일 때 ▼ 개별로 펼친 생성 카드 → 넘길 결과 차례(손 순서 반영·눈 끈 것 뺌). 이 리스트가 고른 것 + 중첩 리스트가 고른 것.
+  // 생성물·혼합 리스트에서 ▼ 개별로 펼친 생성 카드 → 넘길 결과 차례(손 순서 반영·눈 끈 것 뺌). 이 리스트가 고른 것 + 중첩 리스트가 고른 것.
   //  없으면 모두 대표 하나
   splitResults?: Record<string, string[]>;
 }
 
 /** ▼ 개별로 펼친 생성 카드의 결과 차례 — 이 리스트에서 손으로 바꾼 순서(listResultOrder) 먼저, 그 밖(새 결과)은 원래 순서로 뒤에. */
-export function listResultIds(list: SceneCard | undefined, gc: SceneCard): string[] {
-  const all = variantIds(gc);
+export function listResultIds(list: SceneCard | undefined, gc: SceneCard, all = variantIds(gc)): string[] {
   const order = (list?.listResultOrder || []).filter((id) => all.includes(id));
   return [...order, ...all.filter((id) => !order.includes(id))];
 }
 
-/** 생성물 리스트가 다음 노드에 넘기는 항목 — 개별로 펼친 카드는 결과마다 '그 결과를 대표로 둔 사본'(휴지통 결과는 뺀다, 모두 끄면 없음),
- *  그 밖은 카드 그대로. 소비처(레퍼런스·@·Comfy 입력·View 재생)는 지금처럼 card.genId 를 읽는다. */
-export function listGenItems(li: ListInputs, cardsById: Map<string, SceneCard>, genData?: Record<string, { deleted?: boolean }>): SceneCard[] {
-  return li.generationCardIds.flatMap((id) => {
+/** 목록의 대표가 사라져도 저장된 선택은 유지하고, 살아 있는 첫 결과를 표시한다. */
+export function listRepresentative(card: SceneCard, ids: readonly string[]): string | undefined {
+  return card.genId && ids.includes(card.genId) ? card.genId : ids[0];
+}
+
+/** 개별·혼합 리스트의 실제 전달 순서. 숨기기 전 두 개 이상일 때만 개별 설정을 적용한다. */
+export function listGenItems(li: ListInputs, cardsById: Map<string, SceneCard>, genData?: Record<string, { deleted?: boolean }>,
+  isGone?: (id: string) => boolean): SceneCard[] {
+  const sources = li.kind === "reference" ? li.referenceCardIds : li.generationCardIds;
+  return sources.flatMap(id => {
     const card = cardsById.get(id);
     if (!card) return [];
-    const ids = card.kind === "generation" && li.splitResults ? ownEntry(li.splitResults, id) : undefined;
-    if (!ids) return [card];
-    return ids.filter((gid) => !genData || !ownEntry(genData, gid)?.deleted).map((genId) => ({ ...card, genId }));
+    if (card.kind !== "generation") return [card]; // Comfy는 이번 실행 출력도 사용한다
+    // 자료 없이 연결 카드 ID만 모으는 collectViewGenCardIds는 빈 카드도 포함한다.
+    if (!genData && !isGone && !card.genId && !card.genIds?.length) return [card];
+    const ids = shownVariantIds(card, genData ?? {}, isGone);
+    const split = ids.length > 1 && li.splitResults ? ownEntry(li.splitResults, id) : undefined;
+    if (split) {
+      const available = new Set(ids);
+      return split.filter(gid => available.has(gid)).map(genId => ({ ...card, genId }));
+    }
+    const genId = listRepresentative(card, ids);
+    return genId ? [genId === card.genId ? card : { ...card, genId }] : [];
   });
+}
+
+// 혼합 리스트의 카드는 한 칸씩 정렬한다. 칸의 표지는 실제 전달되는 첫 결과다.
+export function listPreviewIds(items: readonly SceneCard[]): Map<string, string> {
+  const previews = new Map<string, string>();
+  for (const item of items) {
+    if (item.kind === "reference" || previews.has(item.id)) continue;
+    const gid = item.genId || item.genIds?.find(Boolean);
+    if (gid) previews.set(item.id, gid);
+  }
+  return previews;
 }
 
 // 입력 소스 정렬: edge.order 우선 → 소스 y → 소스 x → 기존 순서.
@@ -1019,6 +1044,11 @@ function collectListInputsIndexed(
     return [];
   };
 
+  const nestedResults = () => {
+    const results: Record<string, string[]> = Object.create(null);
+    for (const { c } of classified) if (c.kind === "list") Object.assign(results, nestedListInputsOf(c)?.splitResults);
+    return results;
+  };
   if (classified.every((s) => s.sourceKind === "generation")) {
     const generationCardIds: string[] = [];
     const seenGen = new Set<string>();
@@ -1032,8 +1062,7 @@ function collectListInputsIndexed(
     const listCard = cardsById.get(listId);
     const own = new Set(listCard?.listSplit || []);
     const hidden = new Set(listCard?.listHidden || []);
-    const splitResults: Record<string, string[]> = {};
-    for (const s of classified) if (s.c.kind === "list") Object.assign(splitResults, nestedListInputsOf(s.c)?.splitResults);
+    const splitResults = nestedResults();
     for (const s of classified)
       if (s.c.kind === "generation" && own.has(s.c.id)) splitResults[s.c.id] = listResultIds(listCard, s.c).filter((id) => !hidden.has(id));
     return { kind: "generation", sourceIds, generationCardIds, referenceCardIds: [], setCardIds: [], text: "", ...(Object.keys(splitResults).length ? { splitResults } : {}) };
@@ -1082,8 +1111,10 @@ function collectListInputsIndexed(
       if (current.delete(id)) ordered.push(id);
     for (const id of referenceCardIds)
       if (current.delete(id)) ordered.push(id);
+    const splitResults = nestedResults();
     return {
       kind: "reference",
+      ...(Object.keys(splitResults).length ? { splitResults } : {}),
       sourceIds,
       generationCardIds: [],
       referenceCardIds: ordered, setCardIds: [],
@@ -1191,6 +1222,7 @@ export function collectViewGenItems(
   cardsById: Map<string, SceneCard>,
   edges: SceneEdge[],
   genData?: Record<string, { deleted?: boolean }>,
+  isGone?: (id: string) => boolean,
 ): SceneCard[] {
   const srcs = edges
     .filter((e) => e.to === viewId)
@@ -1209,7 +1241,7 @@ export function collectViewGenItems(
     if (c.kind === "generation") push(c);
     else if (c.kind === "list") {
       const li = collectListInputs(c.id, cardsById, edges);
-      if (li.kind === "generation") listGenItems(li, cardsById, genData).forEach(push);
+      if (li.kind === "generation") listGenItems(li, cardsById, genData, isGone).forEach(push);
     } else if (c.kind === "render") {
       // 렌더 노드도 리스트처럼 그 안의 생성 카드들을 펼쳐 넘긴다.
       collectRenderGenCardIds(c.id, cardsById, edges).forEach((id) => push(cardsById.get(id)));

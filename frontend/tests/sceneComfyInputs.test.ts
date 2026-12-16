@@ -380,3 +380,17 @@ it("a_marked_full_group_reports_quantity_overflow_instead_of_a_missing_role", ()
   f.card.comfyCfg!.content = JSON.stringify(raw); cacheComfyMetadata(f.card.comfyCfg!.content, f.metadata);
   expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card, f.ref], f.edges, {}, {})).toThrow("2/0");
 });
+
+it("혼합 리스트에서 펼친 결과의 눈과 이번 실행의 Comfy 출력을 함께 반영한다", () => {
+  const cards = [{ id: "g", kind: "generation", genId: "a", genIds: ["a","b"] },
+    { id: "inner", kind: "list", listSplit: ["g"], listHidden: ["a"] }, { id: "outer", kind: "list" },
+    { id: "ref", kind: "reference", refs: [{ file_path: "/media/x.png", type: "image" }] },
+    { id: "src", kind: "comfy", genId: "old", comfyCfg: { status: "idle" } },
+    { id: "dst", kind: "comfy", comfyCfg: { status: "idle" } }] as SceneCard[];
+  const edges = [["g","inner"], ["inner","outer"], ["src","outer"], ["ref","outer"], ["outer","dst"]]
+    .map(([from,to],order) => ({ from, to, order, id: from + to }));
+  const media = (id: string) => ({ id, assets: [{ type: "image", file_path: "/media/" + id + ".png" }] });
+  const data = { a: media("a"), b: media("b"), old: media("old") } as unknown as Record<string, Generation>;
+  const overlay = { src: [{ kind: "image" as const, url: "/media/new.png" }] };
+  expect(gatherComfyMedia("dst", cards, edges, data, overlay).map(item => item.url)).toEqual(["/media/b.png", "/media/new.png", "/media/x.png"]);
+});

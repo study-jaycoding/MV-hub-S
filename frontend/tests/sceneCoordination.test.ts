@@ -50,3 +50,10 @@ it("active in-memory edits keep the latest Trash marks on external and backgroun
     expect("trashBatch" in restored[0]).toBe(false); expect(restored[0].name).toBe("unsaved");
   }
 });
+
+it("다른 탭의 변경과 삭제는 캔버스로 알린다", () => {
+  const notices: string[] = [];
+  for (const latest of [[scene("a","new")], []])
+    mergeExternalSceneList([scene("a","old")], latest, "a", false, message => notices.push(message));
+  expect(notices).toEqual(["다른 탭에서 이 캔버스가 변경됐습니다 — 새로고침하면 반영됩니다.", "다른 탭에서 이 캔버스가 삭제됐습니다 — 새로고침하면 반영됩니다."]);
+});

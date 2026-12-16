@@ -197,3 +197,22 @@ describe("U12 commit reference graph reuse", () => {
     expect(cut.snapshot.cards.find(card => card.id === "g")!.refs?.map(ref => ref.file_path)).toEqual(["b.png"]);
   });
 });
+
+it.each([[["g1"]], [["g1", "g2"]], [[]]])("두 단계 혼합 리스트의 눈과 손 순서를 일반 생성과 Comfy가 함께 따른다 %j", (hidden: string[]) => {
+  const cards = [n("G", "generation", { genId: "g1", genIds: ["g1","g2"] }),
+    n("I", "list", { listSplit: ["G"], listResultOrder: ["g2","g1"], listHidden: hidden }),
+    ref("X", "x.png"), n("M", "list"), n("O", "list"), n("N", "generation"), n("C", "comfy", { comfyCfg: { status: "idle" } })];
+  const edges = [edge("G","I"), edge("I","M",0), edge("X","M",1), edge("M","O"), edge("O","N"), edge("O","C")];
+  const expected = [...["g2","g1"].filter(id => !hidden.includes(id)), undefined];
+  expect(gatherCanvasReferences("N", cards, edges, generations).map(r => r.source_gen_id)).toEqual(expected);
+  expect(gatherComfyMedia("C", cards, edges, generations).map(r => r.source_gen_id)).toEqual(expected);
+});
+
+it("혼합 행 순서 변경은 수동 참조와 다른 연결의 자리를 바꾸지 않는다", () => {
+  const linked = (file_path: string) => ({ file_path, type: "image", from_card: true });
+  const cards = [ref("A","a"), ref("B","b"), ref("X","x"), n("L","list"), n("N","generation", {
+    refs: [linked("a"), { file_path: "m", type: "image" }, linked("x"), linked("b")] })];
+  const edges = [edge("A","L",0), edge("B","L",1), edge("L","N"), edge("X","N")];
+  const edit = applyCanvasEdit({ cards, edges, groups: [] }, { type: "orderListItems", listId: "L", orderedIds: ["B","A"] }, generations)!;
+  expect(edit.snapshot.cards.find(c => c.id === "N")!.refs!.map(r => r.file_path)).toEqual(["b","m","x","a"]);
+});

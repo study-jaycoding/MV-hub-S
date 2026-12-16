@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setAccountScope } from "../src/lib/accountScope";
 import {
+  applyFound,
   applyRelink,
   findSceneAssetRefs,
   findSummaryText,
@@ -320,6 +321,21 @@ describe("서버에 묻고 갈아끼우기", () => {
       "asset:P|CH/a.png",
       "asset:P|CH/a.png",
     ]);
+  });
+
+  it("자동 등록은 참조가 실제로 바뀐 이력만 갱신한다 · 되돌릴 항목에만 남은 참조도 포함", async () => {
+    const a = { ...scene([]), id: "register-history-only" };
+    const b = { ...scene([]), id: "register-unrelated" };
+    await saveScenes(null, [a,b]);
+    const snap = { cards: a.cards, edges: a.edges, groups: [] };
+    const ref = { type: "image", file_path: "asset:P|x.png", target_project_id: "project" };
+    saveSceneHistory(a.id, { undo: [{ ...snap, cards: [{ ...a.cards[0], refs: [ref] }] }], redo: [], lastCommit: snap });
+    const unchanged = { undo: [snap], redo: [], lastCommit: snap };
+    saveSceneHistory(b.id, unchanged);
+    const registration = { asset_content_id: "sha256:" + "c".repeat(64), target_project_id: "project" };
+    await applyFound(new Map([[relinkKey("", ref.file_path, undefined, "project"), { project: "", path: "", registration }]]), {});
+    expect(loadSceneHistory(a.id)!.undo[0].cards[0].refs![0].asset_content_id).toBe(registration.asset_content_id);
+    expect(loadSceneHistory(b.id)).toBe(unchanged);
   });
 
   it("비활성 씬의 실행 취소 기록에도 입힌다 — 돌아가도 Ctrl+Z 가 남고 전이 메타도 그대로(2026-10-03 점검 CXF-5)", async () => {

@@ -5,7 +5,9 @@
 // 실제 SpotlightPrompt·트레이 훅을 통과한다. 업로드·생성물 조회만 가짜 응답이다.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act } from "react";
+import { DRAG_TYPES } from "../src/lib/dragTypes";
 import {
+  click,
   deferred,
   installPromptBoundaryMocks,
   mountPrompt,
@@ -199,4 +201,95 @@ it("'레퍼런스로 사용'도 같다 — 생성물을 받아 오는 사이 고
   act(() => { window.dispatchEvent(new CustomEvent("ch:add-reference", { detail: "reference-fixture" })); }); // 그대로면 넣는다
   await settle();
   expect(trayCount()).toBe(3);
+});
+
+const addReferences = (detail: unknown) => act(() => { window.dispatchEvent(new CustomEvent("ch:add-reference", { detail })); });
+const media = (id: string) => ({ ...promptGen(id, id), assets: ["1","2"].map(n => ({ type: "image", file_path: "/media/" + id + n + ".png" })) });
+const batch = [{ generation_id: "a", file_path: "/media/a2.png" }, { generation_id: "b" }, { generation_id: "a", file_path: "/media/a1.png" }, { generation_id: "a", file_path: "/media/a2.png" }];
+
+it.each([true, false])("리스트 @ 역순 응답에도 선택한 파일과 순서, 중복을 한 번에 반영한다 expanded=%s", async expanded => {
+  const a = deferred<unknown>();
+  boundary.api.getGeneration.mockImplementation((id: string) => id === "a" ? a.promise : Promise.resolve(media(id)));
+  const changed = vi.fn();
+  view = await mountPrompt({ expanded, ...(expanded ? { trayBinding: binding("a", 0), onTrayBindingRefsChange: changed } : {}) });
+  changed.mockClear();
+  addReferences(batch);
+  await settle();
+  expect(trayCount()).toBe(0);
+  expect(editor().querySelectorAll(".inline-ref")).toHaveLength(0);
+  await act(async () => { a.resolve(media("a")); });
+  await settle();
+  const refs = expanded ? changed.mock.calls.at(-1)?.[0] :
+    Array.from(editor().querySelectorAll<HTMLElement>(".inline-ref")).map(node => JSON.parse(node.dataset.ref!));
+  expect(refs?.map((ref: { file_path: string }) => ref.file_path)).toEqual(["/media/a2.png", "/media/b1.png", "/media/a1.png", "/media/a2.png"]);
+  if (expanded) expect(changed).toHaveBeenCalledTimes(1);
+  expect(boundary.api.getGeneration).toHaveBeenCalledTimes(2);
+});
+
+it("리스트 @ 선택 파일이 사라지면 첫 파일로 대체하지 않는다 · 단일 @ 연속 추가도 보존한다", async () => {
+  boundary.api.getGeneration.mockImplementation((id: string) => Promise.resolve(media(id)));
+  view = await mountPrompt();
+  addReferences([{ generation_id: "a", file_path: "gone.png" }]);
+  await settle();
+  expect(trayCount()).toBe(0);
+  addReferences("a"); addReferences("b");
+  await settle();
+  expect(trayCount()).toBe(2);
+});
+
+it("리스트 @ 조회 중 A→B→A 전환하면 전체를 무시한다", async () => {
+  const a = deferred<unknown>();
+  boundary.api.getGeneration.mockImplementation(() => a.promise);
+  view = await mountPrompt({ trayBinding: binding("a", 0) });
+  addReferences(batch);
+  await view.render({ trayBinding: binding("b", 0) });
+  await view.render({ trayBinding: binding("a", 0) });
+  await act(async () => { a.resolve(media("a")); });
+  await settle();
+  expect(trayCount()).toBe(0);
+});
+
+it.each(["reuse", "failure"])("묶음 드롭의 첫 생성물 취소·실패 뒤 어셋, URL, 파일을 추가하지 않는다 %s", async mode => {
+  const identity = { hub_id: "fixturehub", account_id: "" };
+  vi.doMock("../src/lib/mvboard", () => ({ useMvboardDropIdentity: () => () => identity }));
+  const a = deferred<unknown>();
+  const upload = vi.fn().mockResolvedValue(saved());
+  Object.assign(boundary.api, { uploadReferenceFiles: upload });
+  boundary.api.getGeneration.mockImplementation((id: string) => id === "a" ? a.promise : Promise.resolve(media(id)));
+  view = await mountPrompt();
+  const items = [{ kind: "generation", generation_id: "a", file_path: "/media/a1.png", name: "a", type: "image" },
+    { kind: "asset", project: "P", path: "hub.png", name: "Hub", type: "image" },
+    { kind: "url", url: "https://fixture.invalid/movie.mp4", name: "movie", type: "video" }];
+  const raw = JSON.stringify({ v: 1, ...identity, items, board_local: 1 });
+  const event = Object.assign(new Event("drop", { bubbles: true, cancelable: true }), {
+    dataTransfer: { types: [DRAG_TYPES.hubItems, "Files"], files: [new File(["x"], "file.png", { type: "image/png" })], items: [], getData: () => raw },
+  });
+  act(() => { required(view!.container, ".sl-panel").dispatchEvent(event); });
+  expect(boundary.api.getGeneration).toHaveBeenCalledWith("a");
+  if (mode === "reuse") { reuse("b"); await settle(); }
+  await act(async () => { a.resolve(mode === "failure" ? promptGen("a", "") : media("a")); });
+  await settle();
+  expect(upload).not.toHaveBeenCalled();
+  expect(trayCount()).toBe(0);
+  if (mode === "reuse") {
+    expect(editor().textContent).toBe("b");
+    boundary.api.prepareCreate.mockImplementation(() => async () => media("mock") as never);
+    click(required(view.container, "button.sl-gen"));
+    await settle();
+    expect(boundary.api.prepareCreate.mock.calls[0][0]).toMatchObject({ prompt: "b", references: [] });
+  }
+});
+
+it("파일 업로드 중 재사용하면 늦은 파일은 새 프롬프트에 붙지 않는다", async () => {
+  const upload = deferred<Saved>();
+  Object.assign(boundary.api, { uploadReferenceFiles: vi.fn(() => upload.promise) });
+  boundary.api.getGeneration.mockResolvedValue(media("b"));
+  view = await mountPrompt();
+  dropFile();
+  reuse("b");
+  await settle();
+  await act(async () => { upload.resolve(saved()); });
+  await settle();
+  expect(trayCount()).toBe(0);
+  expect(editor().textContent).toBe("b");
 });
