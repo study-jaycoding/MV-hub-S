@@ -267,5 +267,10 @@ def test_asset_parent_aliases_rejected_before_bridge(api):
     for path in paths:
         (root/path).parent.mkdir(parents=True)
         (root/path).write_bytes(b"data")
-    assert client.post(URL, json={**BODY, "paths": paths}).status_code == 400
+    response = client.post(URL, json={**BODY, "paths": paths})
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "asset_bin_collision" not in detail
+    assert "‘.ref’" in detail and "‘ref’" in detail
+    assert response.json()["error_code"] == "asset_bin_collision"
     bridge.assert_not_called()

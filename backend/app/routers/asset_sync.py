@@ -426,8 +426,11 @@ def _resolve_missing(body, data, check):
                 'project_id': body.project_id, 'asset_content_ids': missing,
                 'previous_location_ids': {cid: body.previous_location_ids[cid] for cid in missing if cid in body.previous_location_ids},
             })
-        finally:
-            check()
+        except HTTPException as exc:
+            if exc.status_code != 401:  # 만료된 토큰은 프록시가 직접 지운다.
+                check()
+            raise
+        check()
         for row in remote.get('items') or []:
             if row.get('asset_content_id') in missing and row.get('project_id')==body.project_id:
                 data['items'].append({**row,'server_origin':_proxy.base_url(),'server_file_path':row.get('file_path'),'target_project_id':body.project_id})

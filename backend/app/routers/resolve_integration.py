@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, AsyncIterator, Literal
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import _assets_access, _proxy, assets
@@ -20,6 +21,7 @@ from ..deps import (
 )
 from ..services import resolve_lock, resolve_queue
 from ..services.resolve_asset_transfer import build_asset_manifest
+from ..services.resolve_bridge import AssetBinCollision
 from ..services.resolve_status_runner import (
     LAUNCHING_MESSAGE,
     launch_window_active,
@@ -253,7 +255,7 @@ async def create_resolve_asset_transfer(body: ResolveAssetTransferIn, request: R
             raise HTTPException(status_code=404, detail="어셋 프로젝트를 찾을 수 없습니다")
         return root
 
-    async def prepare_and_import() -> dict:
+    async def prepare_and_import() -> dict | JSONResponse:
         target = {
             "project_id": body.resolve_project_id.strip(),
             "project_name": body.resolve_project_name.strip(),
@@ -267,6 +269,8 @@ async def create_resolve_asset_transfer(body: ResolveAssetTransferIn, request: R
             )
         except repo.ProjectNameConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except AssetBinCollision as exc:
+            return JSONResponse(status_code=400, content={"detail": str(exc), "error_code": exc.code})
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         async with resolve_selection_monitor.suspended():

@@ -104,6 +104,13 @@ def pointer_token(base):
 def manifest(base, ver, expected=None):
     folder = plain(Path(base) / "versions" / version(ver))
     raw = read(folder / "manifest.json")
+    value = _manifest_value(raw, ver)
+    if expected is not None and digest(raw) != sha(expected):
+        raise Error("공개된 설치 정보와 파일이 다릅니다. 다시 확인하세요")
+    return value, raw
+
+
+def _manifest_value(raw, ver):
     value = decode(raw)
     if (value.get("schema") != 1 or value.get("app") != "mvboard" or value.get("version") != ver
             or value.get("os") != "win" or value.get("arch") != "x64"
@@ -111,9 +118,7 @@ def manifest(base, ver, expected=None):
             or type(value.get("size")) is not int or not 0 < value["size"] <= MAX_ZIP):
         raise Error("MV Board 설치 정보가 올바르지 않습니다")
     sha(value.get("sha256"))
-    if expected is not None and digest(raw) != sha(expected):
-        raise Error("공개된 설치 정보와 파일이 다릅니다. 다시 확인하세요")
-    return value, raw
+    return value
 
 
 def file_hash(path):
@@ -454,8 +459,15 @@ def install(base, home, expected_manifest, expect_current, integrate, cancelled=
         if folder.exists():
             entry = {**target, "exe": str(folder / EXE_NAME), "icon": str(folder / EXE_NAME)}
             marker = folder / ".mvboard-manifest.json"
-            if not same_version and (not marker.is_file() or digest(read(marker)) != expected_manifest):
-                raise Error("같은 버전의 다른 내용으로 덮을 수 없습니다")
+            if not same_version:
+                try:
+                    local_raw = read(marker)
+                    _manifest_value(local_raw, target["version"])
+                except (OSError, ValueError):
+                    pass  # 신원을 모르면 아래 검증 실패 시 원본을 남기고 복구 폴더를 쓴다.
+                else:
+                    if digest(local_raw) != expected_manifest:
+                        raise Error("같은 버전의 다른 내용으로 덮을 수 없습니다")
             try:
                 local_entry(home, entry, True)
             except (OSError, ValueError):
