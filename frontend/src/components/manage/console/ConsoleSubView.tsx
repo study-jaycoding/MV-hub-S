@@ -8,7 +8,7 @@ import { formatBalanceTime, timestampMs } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { getAccountNamespace, getConnectionKey } from "../../../lib/accountScope";
 import { getAuthToken } from "../../../lib/http";
-import { unknownUsageLabel } from "../../../lib/creditUsage";
+import { unknownUsageLabel, usageBasisText, usagePeriodText } from "../../../lib/creditUsage";
 import { manageApi } from "../../../lib/manageApi";
 import {
   draftFromSettings,
@@ -417,6 +417,13 @@ export function ConsoleSubView({ workspaceId, name, tier, sub, today, canEdit, c
   const q = memberQuery.trim().toLowerCase();
   const shownMembers = members.filter((m) =>
     (!q || m.name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q)) && passesChipFilters(m, memberFilters, memberValue));
+  // 이번 주기 사용 막대 — 기준 = 정기 크레딧 + 이번 주기 추가 크레딧(없으면 막대 없음)
+  const cycleUsed = sub?.used_cycle ?? pool?.used_month ?? null;
+  const cycleBase = (sub?.monthly_topup ?? pool?.monthly_topup ?? 0) + (sub?.topups_cycle.credits ?? pool?.topups_month.credits ?? 0);
+  const cyclePercent = cycleBase > 0 && cycleUsed != null ? (cycleUsed / cycleBase) * 100 : null;
+  // 참가자 표의 '이번 기간 사용' 기준 — 모두 같으면 카드 머리에 한 번만, 다르면 줄마다
+  const memberBasisTexts = [...new Set(members.filter((m) => m.usage?.basis).map((m) => `${usageBasisText(m.usage, t)}${usagePeriodText(m.usage) ? ` · ${usagePeriodText(m.usage)}` : ""}`))];
+  const peopleBasis = memberBasisTexts.length === 1 ? memberBasisTexts[0] : null;
 
   return (
     <div className="usage-dashboard">
@@ -440,13 +447,23 @@ export function ConsoleSubView({ workspaceId, name, tier, sub, today, canEdit, c
       {error ? <div className="wc-error">{error}</div> : null}
       {notice ? <div className="wc-notice">{notice}</div> : null}
 
+      <div className="usage-body">
       <div className="usage-card credit-card">
         <div className="credit-pool-grid">
           <div><span>잔액</span><strong>{formatCredits(pool?.balance)}</strong><em>{t("잔액은 {time}").replace("{time}", formatBalanceTime(pool?.balance_meta ?? { basis: "legacy_snapshot", received_at_ms: pool?.balance_seen_at ? timestampMs(pool.balance_seen_at) : null }))}</em></div>
           <div><span>크레딧 / {unit}</span><strong>{sub?.monthly_topup ? formatCredits(sub.monthly_topup) : sub ? "없음" : formatCredits(pool?.monthly_topup)}</strong><em>{sub ? scheduleLabel(sub) : ""}</em></div>
           <div><span>추가 크레딧(이번 주기)</span><strong>{formatCredits(sub?.topups_cycle.credits ?? pool?.topups_month.credits ?? 0)}</strong><em>{sub?.topups_cycle.count ?? pool?.topups_month.count ?? 0}건</em></div>
-          <div><span>이번 주기 사용</span><strong>{formatCredits(sub?.used_cycle ?? pool?.used_month)}</strong><UsageBasis value={sub?.cycle_usage ?? pool?.month_usage} /><em>{cycleText}{(sub?.unknown_cycle ?? pool?.unknown_month) ? ` · ${unknownUsageLabel(sub?.cycle_usage ?? pool?.month_usage)} ${sub?.unknown_cycle ?? pool?.unknown_month}건` : ""}</em></div>
-          <div><span>그룹 할당 크레딧 합계</span><strong>{formatCredits(quotaTotal)}</strong><em>{groups.some((g) => g.quota_total == null) ? "∞ 그룹 제외" : `그룹 ${groups.length}개`}</em></div>
+          <div>
+            <span>이번 주기 사용</span><strong>{formatCredits(cycleUsed)}</strong>
+            {cyclePercent != null ? <span className="credit-mini wide"><i className={`tone-${cyclePercent >= 100 ? "bad" : cyclePercent >= 80 ? "warn" : "ok"}`} style={{ width: `${Math.min(100, cyclePercent)}%` }} /></span> : null}
+            <UsageBasis value={sub?.cycle_usage ?? pool?.month_usage} short />
+            <em>{cyclePercent != null ? `${formatCredits(cycleBase)} 중 ${cyclePercent.toFixed(1)}% · ` : ""}{cycleText}{(sub?.unknown_cycle ?? pool?.unknown_month) ? ` · ${unknownUsageLabel(sub?.cycle_usage ?? pool?.month_usage)} ${sub?.unknown_cycle ?? pool?.unknown_month}건` : ""}</em>
+          </div>
+          <div>
+            <span>그룹 할당 크레딧 합계</span>
+            <strong>{groups.length ? formatCredits(quotaTotal) : "—"}</strong>
+            <em>{!groups.length ? "그룹 없음" : groups.some((g) => g.quota_total == null) ? "∞ 그룹 제외" : `그룹 ${groups.length}개`}</em>
+          </div>
         </div>
       </div>
 
@@ -487,7 +504,7 @@ export function ConsoleSubView({ workspaceId, name, tier, sub, today, canEdit, c
                   <td>{g.monthly_limit == null ? "∞" : formatCredits(g.monthly_limit)}</td>
                   <td>{periodSuffix(g.limit_period).slice(1)}</td>
                   <td>{g.member_count}</td>
-                  <td>{formatCredits(g.used_period ?? g.used_month)}<UsageBasis value={g.period_usage} /></td>
+                  <td>{formatCredits(g.used_period ?? g.used_month)}<UsageBasis value={g.period_usage} short /></td>
                   <td>{g.remaining == null ? "—" : <span className={`credit-pct tone-${remainingTone(g.remaining, g.quota_total ?? null)}`}>{formatCredits(g.remaining)}</span>}</td>
                 </tr>
               ))}
@@ -542,6 +559,7 @@ export function ConsoleSubView({ workspaceId, name, tier, sub, today, canEdit, c
                   </select>
                 </label>
               ) : roleTable && roleTable.projects.length === 1 ? <span className="credit-est">역할 = {roleTable.projects[0].name}</span> : null}
+              {peopleBasis ? <span className="credit-est">{`이번 기간 사용 = ${peopleBasis}`}</span> : null}
             </div>
             <div className="wc-people-head">
               <WorkSearchBox value={memberQuery} onChange={setMemberQuery} />
@@ -591,9 +609,9 @@ export function ConsoleSubView({ workspaceId, name, tier, sub, today, canEdit, c
                         )}
                       </PillMenu>
                     </td>
-                    <td>{!m.group_id ? "—" : m.quota_effective == null ? "∞" : formatCredits(m.quota_effective)}</td>
-                    <td>{formatCredits(m.used_period)}<UsageBasis value={m.usage} /></td>
-                    <td className={m.remaining != null && m.remaining < 0 ? "mtable-over" : ""}>{formatCredits(m.remaining)}</td>
+                    <td className={m.group_id ? "" : "zero"}>{!m.group_id ? "—" : m.quota_effective == null ? "∞" : formatCredits(m.quota_effective)}</td>
+                    <td className={m.used_period ? "" : "zero"}>{formatCredits(m.used_period)}{peopleBasis ? null : <UsageBasis value={m.usage} short />}</td>
+                    <td className={m.remaining != null && m.remaining < 0 ? "mtable-over" : m.remaining == null ? "zero" : ""}>{formatCredits(m.remaining)}</td>
                     <td><span className={`wc-chip${m.is_available ? " ok" : " pend"}`}>{m.is_available ? "확인" : "확인 전"}</span></td>
                   </tr>
                 ))}
@@ -604,6 +622,7 @@ export function ConsoleSubView({ workspaceId, name, tier, sub, today, canEdit, c
           <div className="wc-note">'확인 전' = 그룹에는 넣었지만 그 사람의 앱이 아직 이 워크스페이스를 보고하지 않음 · 초과해도 막지 않고 경고만(실제 한도는 힉스필드)</div>
         </div>
       )}
+      </div>
 
       {editor ? (
         <GroupEditor

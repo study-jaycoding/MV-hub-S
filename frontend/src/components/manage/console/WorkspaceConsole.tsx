@@ -187,6 +187,7 @@ export function WorkspaceConsole({ caps, reloadSignal, selectedId, onSelectedCha
         ) : null}
         {(Object.keys(STATUS_LABEL) as ConsoleStatus[]).map((status) => {
           const items = data.subs.filter((x) => (x.status ?? "active") === status);
+          if (!items.length) return null; // 빈 상태는 아래 한 줄로 접는다(통일 시안 2026-12-16)
           return (
             <div key={status} className="wc-rail-group">
               <div className="wc-rail-status"><span className={`wc-status ${status}`}>{STATUS_LABEL[status]}</span><small>{items.length}</small></div>
@@ -200,10 +201,13 @@ export function WorkspaceConsole({ caps, reloadSignal, selectedId, onSelectedCha
                   <span>{x.name}</span><small>{x.participants.reported + x.participants.unconfirmed}명</small>
                 </button>
               ))}
-              {!items.length ? <div className="wc-rail-empty">—</div> : null}
             </div>
           );
         })}
+        {(() => {
+          const empty = (Object.keys(STATUS_LABEL) as ConsoleStatus[]).filter((status) => !data.subs.some((x) => (x.status ?? "active") === status));
+          return empty.length ? <div className="wc-rail-empty">{empty.map((status) => `${STATUS_LABEL[status]} 0`).join(" · ")}</div> : null;
+        })()}
         {!main && !data.main_orphan && canSetMain && data.pending.length + data.subs.length ? (
           <label className="wc-pending">메인 지정
             <select id="wc-set-main" value="" disabled={busy} onChange={(e) => {

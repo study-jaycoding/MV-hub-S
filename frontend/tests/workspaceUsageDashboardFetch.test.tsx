@@ -55,7 +55,7 @@ it("출처는 크레딧 카드별로 표시하고 기존 생성 분석은 MV 기
   await settle();
   expect(host.querySelector(".credit-card")?.textContent).toContain("힉스필드 기준");
   expect(host.querySelector(".credit-card")?.textContent).toContain("일부 MV 기록 기준");
-  expect(host.querySelector(".work-source-label")?.textContent).toContain("생성 기록 분석 · 프로젝트·모델 차트는 MV 기록 기준");
+  expect(host.querySelector(".work-source-label")?.textContent).toContain("MV 생성 기록 기준 · 내 기록만");
 });
 
 it.each(["api", "facts", "mixed", undefined] as const)("풀 머리글과 미확인 안내가 %s 출처를 따른다", async basis => {

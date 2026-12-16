@@ -1,0 +1,170 @@
+// @vitest-environment jsdom
+// 대시보드 시인성·정보 갱신(Jay 2026-12-16 시안) — 공유 칸(옛 서버 '—'), 생성한 멤버 / 공간 멤버, 공간 미확인 넷째 칸,
+// 시퀀스 머리·0% 회색, 머리 고르기, 기간 막대 정보 상자, 빈 그룹 한 줄·인당 크레딧, 잔액 그래프 정보 상자.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { WorkspaceUsageDashboard } from "../src/components/manage/WorkspaceUsageDashboard";
+import { CreditPoolSection } from "../src/components/manage/CreditPoolSection";
+import { UsageBasis } from "../src/components/common/UsageBasis";
+import { addDays, balanceTip, todayLocal } from "../src/lib/creditPlan";
+import { setLang } from "../src/lib/i18n";
+
+const mocks = vi.hoisted(() => ({ workspaces: vi.fn(), teamOverview: vi.fn(), teamTimeseries: vi.fn(), creditPlan: vi.fn() }));
+vi.mock("../src/lib/manageApi", () => ({ manageApi: mocks }));
+vi.mock("../src/lib/modelCatalog", async (original) => ({
+  ...(await original<typeof import("../src/lib/modelCatalog")>()),
+  useModelDisplayName: () => (code?: string | null) => code ?? "",
+}));
+
+const OVERVIEW = {
+  totals: { count: 10, credits: 100, workers: 2, projects: 1, models: 1, final_count: 2, shared_count: 4, estimated_count: 0, elapsed_seconds: 0, features: 0 },
+  by_worker: [
+    { creator_uid: "u1", creator_name: "제이", count: 6, credits: 60, elapsed_seconds: 0, final_count: 0, shared_count: 3 },
+    { creator_uid: "u2", creator_name: "리버", count: 4, credits: 40, elapsed_seconds: 0, final_count: 2 }, // 옛 서버 — 공유 없음
+  ],
+  by_project: [{ project_id: "p", project_name: "P", count: 10, credits: 100, elapsed_seconds: 0, final_count: 2, shared_count: 0 }],
+  by_model: [{ model: "m1", count: 10, credits: 100, final_count: 2 }],
+  by_output_type: [], output_models: [], worker_models: [], project_models: [], matrix: [],
+  folder_efficiency: [{ project_id: "p", project_name: "P", folder_path: "e001/c0010", episode: "e001", scene: "c0010", count: 10,
+    final_count: 0, shared_count: 4, credits: 100, yield_percent: 0, final_rate_tenths: 0, attempts_per_final: null }],
+  ledger: { spend: 100, refund: 5, net: 95, unknown_workspace: { count: 3, spend: 12, refund: 1 } },
+};
+
+let root: Root, host: HTMLDivElement;
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  setLang("ko");
+  Object.values(mocks).forEach((mock) => mock.mockReset());
+  mocks.workspaces.mockResolvedValue({ workspaces: [{ id: "a", name: "A", member_count: 14 }] });
+  mocks.teamOverview.mockResolvedValue(OVERVIEW);
+  mocks.teamTimeseries.mockResolvedValue({ buckets: [{ bucket: todayLocal(), count: 2, credits: 30 }] });
+  mocks.creditPlan.mockReturnValue(new Promise(() => {}));
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+
+const settle = async () => { for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); }); };
+const text = (selector: string) => host.querySelector(selector)?.textContent ?? "";
+const cells = (row: Element) => [...row.children].map((cell) => cell.textContent);
+
+it("머리 '멤버 N명'·출처 줄, 공유·최종 비율, 생성한 멤버 / 공간 멤버, 공간 미확인 넷째 칸", async () => {
+  await act(async () => root.render(<WorkspaceUsageDashboard workspaceId="a" />));
+  await settle();
+  expect(text(".usage-title p")).toContain("멤버 14명");
+  expect(text(".work-source-label")).toContain("MV 생성 기록 기준 · 팀 에이전트 자동 보고");
+  const stats = [...host.querySelectorAll(".usage-overview .usage-stat-grid > div")].map((cell) => cell.textContent);
+  expect(stats).toContain("공유4생성의 40.0%");
+  expect(stats).toContain("최종 선택2생성의 20.0%");
+  expect(stats).toContain("생성한 멤버2 / 14명1인 평균 5개");
+  const ledger = host.querySelector(".usage-ledger-grid")!;
+  expect(ledger.classList.contains("cols-4")).toBe(true);
+  expect(ledger.querySelector(".warn")!.textContent).toBe("공간 미확인 거래123건 · 환불 1 · 위 합계에 안 듦");
+});
+
+it("멤버 표 생성·공유·최종·크레딧 — 옛 서버 공유는 '—', 최종 0 은 흐리게 · Yield 는 시퀀스·공유 %·최종 % (0% 회색)", async () => {
+  await act(async () => root.render(<WorkspaceUsageDashboard workspaceId="a" />));
+  await settle();
+  const memberTable = host.querySelectorAll(".usage-two-columns")[0].querySelector("table")!;
+  expect(cells(memberTable.querySelector("thead tr")!)).toEqual(["멤버", "생성", "공유", "최종", "크레딧"]);
+  const [jay, river] = [...memberTable.querySelectorAll("tbody tr")];
+  expect(cells(jay)).toEqual(["제이", "6", "350.0%", "0", "60"]);
+  expect(jay.children[3].classList.contains("zero")).toBe(true);
+  expect(cells(river)[2]).toBe("—");
+  const yieldTable = host.querySelector(".usage-folder-table")!;
+  expect(cells(yieldTable.querySelector("thead tr")!)).toEqual(["프로젝트", "에피소드", "시퀀스", "생성", "공유", "최종", "공유 %", "최종 %"]);
+  const pills = yieldTable.querySelectorAll("tbody .usage-score");
+  expect([pills[0].textContent, pills[0].className]).toEqual(["40.0%", "usage-score share"]);
+  expect([pills[1].textContent, pills[1].className]).toEqual(["0.0%", "usage-score zero"]);
+});
+
+it("머리 고르기 — 사용량을 누르면 열린 판을 닫고, 워크스페이스는 닫혀 있을 때만 연다 · 워크스페이스 판에선 출처 줄을 숨긴다", async () => {
+  const toggle = vi.fn();
+  const render = async (consoleOpen: boolean) => {
+    await act(async () => root.render(<WorkspaceUsageDashboard workspaceId="a" consoleOpen={consoleOpen} onToggleConsole={toggle} tableSlot={<div data-slot />} />));
+    await settle();
+  };
+  const press = async (label: string) => {
+    const button = [...host.querySelectorAll<HTMLButtonElement>(".usage-view-switch button")].find((b) => b.textContent === label)!;
+    await act(async () => button.click());
+  };
+  await render(false);
+  expect([...host.querySelectorAll(".usage-view-switch button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")]))
+    .toEqual([["사용량", "true"], ["워크스페이스", "false"]]);
+  await press("사용량");
+  expect(toggle).not.toHaveBeenCalled();
+  await press("워크스페이스");
+  expect(toggle).toHaveBeenCalledTimes(1);
+  await render(true);
+  expect(host.querySelector(".work-source-label")).toBeNull();
+  await press("워크스페이스");
+  expect(toggle).toHaveBeenCalledTimes(1);
+  await press("사용량");
+  expect(toggle).toHaveBeenCalledTimes(2);
+});
+
+it("기간 막대 — 오늘 칸 표시, 올리면 크레딧·생성 수·생성당·기간 누적 정보 상자", async () => {
+  await act(async () => root.render(<WorkspaceUsageDashboard workspaceId="a" />));
+  await settle();
+  const today = host.querySelector<HTMLElement>(".usage-chart-col.today")!;
+  expect(today.querySelector("span")!.textContent).toBe("30");
+  expect(today.querySelector("em small")!.textContent).toBe("오늘");
+  await act(async () => today.focus());
+  const lines = [...document.querySelectorAll('[role="tooltip"] > span')].map((line) => line.textContent);
+  expect(lines).toEqual(["크레딧30", "생성 수2개", "생성당 크레딧15", "기간 누적30 크레딧"]);
+});
+
+const day = (offset: number) => addDays(todayLocal(), offset);
+const HISTORY = [
+  { day: day(-6), credits: 10000 }, { day: day(-5), credits: 9000 }, // -4 은 확인 없음
+  { day: day(-3), credits: 7000 }, { day: day(-2), credits: 6000 }, { day: day(0), credits: 5000 },
+];
+const TOPUPS = [{ id: "t1", day: day(-3), credits: 1000, note: "급히" }];
+const group = (id: string, members: number, used: number) => ({
+  id, name: id, monthly_limit: 100, limit_period: "month" as const, member_count: members, used_month: used, used_period: used,
+  unknown_month: 0, remaining: 100 - used, unknown_since_base: 0, estimated: false, quota_total: 100,
+});
+
+it("잔액 정보 — 확인한 날은 앞 확인 대비·그 사이 추가·쓴 양, 확인 없는 날은 이은 값", () => {
+  expect(balanceTip(HISTORY, TOPUPS, day(-3))).toEqual({
+    day: day(-3), balance: 7000, observed: true, prevDay: day(-5), change: -2000, topups: TOPUPS, spent: 3000,
+  });
+  expect(balanceTip(HISTORY, TOPUPS, day(-4))).toMatchObject({ balance: 8000, observed: false, change: null, spent: null });
+  expect(balanceTip(HISTORY, TOPUPS, day(-7))).toBeNull();
+  expect(balanceTip(HISTORY, TOPUPS, day(1))).toBeNull();
+});
+
+it("크레딧 풀 — 빈 그룹은 한 줄·인당 크레딧 머리, 소진 알약, 잔액 그래프에 올리면 그날 정보 상자", async () => {
+  mocks.creditPlan.mockResolvedValue({
+    month: todayLocal().slice(0, 7), configured: true, topups: TOPUPS, history: HISTORY,
+    groups: [group("RnD", 2, 10), group("빈1", 0, 0), group("빈2", 0, 0)],
+    pool: { monthly_topup: 100, used_month: 10, unknown_month: 0, balance: 5000, balance_seen_at: null, month_start_balance: null,
+      month_start_day: null, topups_month: { count: 1, credits: 1000 }, note: null },
+  });
+  await act(async () => root.render(<CreditPoolSection workspaceId="a" scope="all" />));
+  await settle();
+  const table = host.querySelector(".credit-group-table")!;
+  expect(cells(table.querySelector("thead tr")!)).toEqual(["그룹", "인원", "인당 크레딧", "할당 합계", "이번 기간 사용", "남음", "사용률"]);
+  const rows = [...table.querySelectorAll("tbody tr")];
+  expect(rows).toHaveLength(2);
+  expect(rows[1].textContent).toContain("빈 그룹 2개 · 빈1, 빈2");
+  expect([...host.querySelectorAll(".credit-warn-pill")].map((pill) => pill.textContent)).toEqual([
+    expect.stringMatching(/^이 속도면 \d+\/\d+ 소진$/), expect.stringMatching(/^이 속도면 \d+\/\d+ 소진 · 하루 /),
+  ]);
+  const hit = host.querySelector<SVGRectElement>(".credit-chart rect.hit")!;
+  hit.getBoundingClientRect = () => ({ left: 0, width: 60, top: 0, height: 10, right: 60, bottom: 10, x: 0, y: 0, toJSON: () => ({}) });
+  const move = async (clientX: number) => { await act(async () => hit.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX }))); };
+  await move(30); // 6일 중 3일째 = day(-3)
+  const tip = () => [...host.querySelectorAll(".credit-chart-tip > span")].map((line) => line.textContent);
+  expect(tip()).toEqual(["잔액7,000", `${Number(day(-5).slice(5, 7))}/${Number(day(-5).slice(8, 10))} 확인보다−2,000`, "추가 크레딧 · 1회+1,000", "그 사이 쓴 크레딧≈ 3,000"]);
+  expect(host.querySelector(".credit-chart-tip")!.textContent).toContain("메모 · 급히");
+  await move(20); // day(-4) — 확인 없음
+  expect(tip()[0]).toBe("잔액≈ 8,000");
+  expect(host.querySelector(".credit-chart-tip")!.textContent).toContain("이날은 잔액 확인이 없어 앞뒤 확인을 이은 선입니다");
+});
+
+it("기준 글 짧은 꼴 — 기준 · M/D HH:MM 수집(기간은 카드 머리에)", async () => {
+  const at = new Date(2026, 11, 16, 17, 5).getTime();
+  await act(async () => root.render(<UsageBasis short value={{ basis: "api", collected_at_ms: at, period_start_ms: 0, period_end_ms: 86_400_000 }} />));
+  expect(host.textContent).toBe("힉스필드 기준 · 12/16 17:05 수집");
+});

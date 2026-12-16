@@ -200,15 +200,18 @@ def test_shared_count_is_the_is_shared_sum_on_every_axis(overview):
         _fact(1, creator_uid="a", project_id="p1", folder_path="EP01/S01", is_shared=1),
         _fact(2, creator_uid="a", project_id="p2", folder_path="EP01/S02", is_shared=1, is_final=1),
         _fact(3, creator_uid="b", project_id="p1", folder_path="EP01/S01"),
+        # 같은 폴더 공유 두 건(SUM 이 MAX 로 바뀌면 잡힌다) · is_shared 가 전부 NULL 인 그룹(COALESCE 가 빠지면 잡힌다) — Codex 리뷰 낮음 2건
+        _fact(4, creator_uid="b", project_id="p1", folder_path="EP01/S01", is_shared=1),
+        _fact(5, creator_uid="c", project_id="p3", folder_path="EP02/S01", is_shared=None),
     ])
-    assert data["totals"]["shared_count"] == 2
-    assert {r["creator_uid"]: r["shared_count"] for r in data["by_worker"]} == {"a": 2, "b": 0}
-    assert {r["project_id"]: r["shared_count"] for r in data["by_project"]} == {"p1": 1, "p2": 1}
-    assert {r["folder_path"]: r["shared_count"] for r in data["folder_efficiency"]} == {"EP01/S01": 1, "EP01/S02": 1}
+    assert data["totals"]["shared_count"] == 3
+    assert {r["creator_uid"]: r["shared_count"] for r in data["by_worker"]} == {"a": 2, "b": 1, "c": 0}
+    assert {r["project_id"]: r["shared_count"] for r in data["by_project"]} == {"p1": 2, "p2": 1, "p3": 0}
+    assert {r["folder_path"]: r["shared_count"] for r in data["folder_efficiency"]} == {"EP01/S01": 2, "EP01/S02": 1, "EP02/S01": 0}
     assert data["totals"]["final_count"] == 1  # 최종은 그대로
     mine = overview([], viewer=("b", "me@example.com"))
-    assert mine["totals"]["shared_count"] == 0
-    assert [r["shared_count"] for r in mine["folder_efficiency"]] == [0]
+    assert mine["totals"]["shared_count"] == 1
+    assert [r["shared_count"] for r in mine["folder_efficiency"]] == [1]
 
 
 # ── 권한 ──────────────────────────────────────────────────────────────────

@@ -63,6 +63,23 @@ export function ArchiveHistoryIcon() {
     </svg>
   );
 }
+// 필터 — 깔때기(작업 탭 필터 줄 오른쪽)
+export function FunnelIcon() {
+  return (
+    <svg {...TOGGLE_ICON}>
+      <path d="M4 5h16l-6.2 7.4V19l-3.6-1.8v-4.8z" />
+    </svg>
+  );
+}
+// 내 작업만 — 사람(작업 탭 필터 줄 오른쪽)
+export function PersonIcon() {
+  return (
+    <svg {...TOGGLE_ICON}>
+      <circle cx="12" cy="8" r="3.6" />
+      <path d="M5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6" />
+    </svg>
+  );
+}
 // 꽉 채우기(속 찬 네모)·전체 보기(빈 네모). 글자 ▣ 는 기준선 탓에 1.6px 아래였다(2026-09-22 픽셀 실측).
 // 틀은 다른 토글(리스트·그리드)과 같은 18 칸, 채움은 그 안을 거의 메운다 — 5.3px 점은 '꽉 참'으로
 // 읽히지 않았다(Jay 2026-09-28).

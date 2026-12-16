@@ -44,8 +44,6 @@
 .my-usage-pill.mv { border-color:var(--accent,#c8f03c); color:var(--accent,#c8f03c); }
 .my-usage-pill.web { border-color:var(--mu-web); color:var(--mu-web); }
 .my-usage-pill.cc { border-color:var(--mu-cc); color:var(--mu-cc); }
-/* 관리 화면(MemberTable·CreditPoolSection·ConsoleSubView)의 UsageBasis 기준 줄 — 이 파일에만 있던 규칙이라 그대로 둔다 */
-.credit-usage-basis { display:block; font-size:12px; font-weight:normal; color:var(--muted); white-space:normal; }
 .my-usage-empty { padding:14px 4px 4px; font-size:13.5px; line-height:1.6; display:flex; flex-direction:column; gap:2px; }
 .my-usage-empty span { color:var(--muted); font-size:12.5px; }
 @media(max-width:650px) { .my-usage-backdrop { padding:8px; } .my-usage-bars>div { grid-template-columns:110px minmax(0,1fr) 60px; font-size:12px; } .my-usage-tools { flex-wrap:wrap; } }

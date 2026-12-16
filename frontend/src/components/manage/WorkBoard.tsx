@@ -22,7 +22,7 @@ import {
   type KeyedMutationQueue,
 } from "../../lib/mutationQueue";
 import { reconcileArrayState } from "../../lib/stateReconciliation";
-import { ArchiveHistoryIcon } from "../common/ViewIcons";
+import { ArchiveHistoryIcon, PersonIcon } from "../common/ViewIcons";
 import { CalendarView } from "./CalendarView";
 import { BoardView } from "./KanbanBoard";
 import { type ColorMap, loadColorMap, saveColorMap } from "./manageColors";
@@ -861,7 +861,7 @@ export function WorkBoard({
           </p>
         </div>
         <div className="work-head-ctl">
-          <WorkSearchBox value={filters.search} onChange={(search) => setFilters((f) => ({ ...f, search }))} />
+          {/* 보관 기록 단추는 검색 앞(통일 시안 2026-12-16) — 필터·My 는 아래 필터 줄 오른쪽 아이콘으로 */}
           <button
             className={"work-history-toggle" + (showHistory ? " on" : "")}
             onClick={() => setShowHistory((value) => !value)}
@@ -871,16 +871,8 @@ export function WorkBoard({
           >
             <ArchiveHistoryIcon />
           </button>
-          {/* 실제로 만든 생성물을 현재 작업자 기준으로 표시한다. */}
-          {myUid ? (
-            <button
-              className={"work-mine-toggle" + (mineOnly ? " on" : "")}
-              onClick={() => setMineOnly((v) => !v)}
-              title="내가 만든 작업만 보기"
-            >
-              My
-            </button>
-          ) : null}
+          <WorkSearchBox value={filters.search} onChange={(search) => setFilters((f) => ({ ...f, search }))} />
+          <span className="work-head-split" aria-hidden="true" />
           <div className="manage-toggles">
             <button className={view === "table" ? "on" : ""} onClick={() => setView("table")}>
               테이블
@@ -904,6 +896,19 @@ export function WorkBoard({
         onChange={setFilters}
         colorMap={colorMap}
         onSetColor={setColor}
+        extra={myUid ? (
+          // 실제로 만든 생성물을 현재 작업자 기준으로 표시한다 — 켜짐 = 라임 채움, 꺼짐 = 테두리만
+          <button
+            type="button"
+            className={"work-icon-btn work-mine-toggle" + (mineOnly ? " on" : "")}
+            onClick={() => setMineOnly((v) => !v)}
+            title={mineOnly ? "내 작업만 보는 중 — 누르면 모두 보기" : "내 작업만 보기"}
+            aria-label="내 작업만 보기"
+            aria-pressed={mineOnly}
+          >
+            <PersonIcon />
+          </button>
+        ) : null}
       />
 
       {showHistory && (

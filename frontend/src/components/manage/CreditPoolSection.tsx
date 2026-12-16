@@ -1,12 +1,12 @@
 import { UsageBasis } from "../common/UsageBasis";
 import { useT } from "../../lib/i18n";
-import { usageBasisText } from "../../lib/creditUsage";
+import { usageBasisText, usagePeriodText } from "../../lib/creditUsage";
 // 대시보드 '워크스페이스 사용 현황' 패널 안, 고리·통계 격자 바로 아래의 크레딧 풀 구역(Jay 2026-09-10).
 // 매니저: 풀 카드(월 충전·이번 달 사용·현재 잔액·월초 잔액) → 그룹별 한도 표 → 잔액 추이(관측값).
 // 일반 멤버: '내 그룹' 카드 하나(그룹 합계는 보이되 팀원 개인 내역은 없음).
 // 힉스필드가 한도를 강제하므로 여기서는 보여주고 경고만 한다. 구서버(라우트 없음)·권한 없음이면 조용히 숨긴다.
 // ★그룹 한도 = **인당** 한도(Jay 2026-09-29) — 그룹 남은 양·사용률은 몫 합계(quota_total) 기준이고 이월은 없다.
-import { useEffect, useState } from "react";
+import { type MouseEvent, useEffect, useState } from "react";
 import { isHttpStatus, isRouteMissing } from "../../lib/http";
 import { manageApi } from "../../lib/manageApi";
 import { formatCredits } from "../../lib/formatCredits";
@@ -15,7 +15,9 @@ import { getAccountNamespace, getConnectionKey } from "../../lib/accountScope";
 import { getAuthToken } from "../../lib/http";
 import { scheduleLabel } from "../../lib/workspaceConsole";
 import {
+  addDays,
   autoShareLabel,
+  balanceTip,
   cycleLabel,
   chartScaleMax,
   limitTotal,
@@ -24,7 +26,6 @@ import {
   projectDepletion,
   usagePercentLabel,
   remainingTone,
-  balanceIncreaseSteps,
   usagePercent,
   type BalancePoint,
   type CreditGroupSummary,
@@ -80,63 +81,146 @@ function BalanceChart({ history, month, cycleStart, topups }: {
       </div>
     );
   }
+  return <BalanceChartBody history={history} month={month} cycleStart={cycleStart} topups={topups} />;
+}
+
+const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
+function weekday(day: string): string {
+  const [y, m, d] = day.split("-").map(Number);
+  return WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+}
+
+// 잔액 선 — 확인 사이 하루 넘게 빈 곳은 점선(앞뒤 확인을 이은 선), 추가 크레딧은 날마다 한 알약으로 묶고(가까우면 두 줄),
+// 오늘·소진 예상은 알약, 마우스를 올리면 그날 정보 상자(Jay 2026-12-16 그래프 시안).
+function BalanceChartBody({ history, month, cycleStart, topups }: {
+  history: BalancePoint[];
+  month: string;
+  cycleStart?: string;
+  topups: CreditTopup[];
+}) {
+  const [hoverDay, setHoverDay] = useState<string | null>(null);
   const width = 1000;
-  const height = 240;
-  const pad = { l: 56, r: 24, t: 18, b: 28 };
+  const height = 300;
+  const pad = { l: 60, r: 84, t: 52, b: 44 };
   const projection = projectDepletion(history);
-  const steps = balanceIncreaseSteps(history);
   const firstDay = history[0].day;
-  const lastDay = projection ? projection.depleteDay : history[history.length - 1].day;
+  const last = history[history.length - 1];
+  const lastDay = projection ? projection.depleteDay : last.day;
   const spanDays = Math.max(1, dayIndex(firstDay, lastDay));
   const maxValue = chartScaleMax(Math.max(...history.map((point) => point.credits))) || 1000;
-  const x = (day: string) => pad.l + (dayIndex(firstDay, day) / spanDays) * (width - pad.l - pad.r);
+  const plotW = width - pad.l - pad.r;
+  const x = (day: string) => pad.l + (dayIndex(firstDay, day) / spanDays) * plotW;
   const y = (value: number) => pad.t + (1 - Math.max(0, value) / maxValue) * (height - pad.t - pad.b);
   const points = history.map((point) => `${x(point.day).toFixed(1)},${y(point.credits).toFixed(1)}`);
-  const last = history[history.length - 1];
   const area = `M${x(firstDay).toFixed(1)},${y(0).toFixed(1)} L${points.join(" L")} L${x(last.day).toFixed(1)},${y(0).toFixed(1)} Z`;
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => maxValue * ratio);
   // ★세로선은 달력 1일이 아니라 **충전 기준일**에 긋는다(2026-09-23) — 기준일이 15일이면 9/15 가 달의 시작이다.
   const monthStartDay = cycleStart || `${month}-01`;
+  const gaps = history.slice(1).map((point, index) => ({ from: history[index], to: point }))
+    .filter(({ from, to }) => dayIndex(from.day, to.day) > 1);
+  // 추가 크레딧 — 같은 날은 합쳐 한 알약, 앞 알약과 70px 안이면 아랫줄
+  const topupDays = [...new Set(topups.map((topup) => topup.day))]
+    .filter((day) => dayIndex(firstDay, day) >= 0 && dayIndex(day, last.day) >= 0)
+    .sort()
+    .map((day) => ({ day, credits: topups.filter((topup) => topup.day === day).reduce((sum, topup) => sum + topup.credits, 0) }));
+  let prevX = -Infinity, prevRow = 1;
+  const pills = topupDays.map((item) => {
+    const px = x(item.day);
+    const row = px - prevX < 70 ? 1 - prevRow : 0;
+    prevX = px; prevRow = row;
+    return { ...item, px, row };
+  });
+  // 주 눈금 — 첫날부터 7일마다
+  const weekTicks = Array.from({ length: Math.floor(spanDays / 7) + 1 }, (_, i) => addDays(firstDay, i * 7));
+  const tip = hoverDay ? balanceTip(history, topups, hoverDay) : null;
+  const onMove = (event: MouseEvent<SVGRectElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const ratio = rect.width ? (event.clientX - rect.left) / rect.width : 0;
+    const offset = Math.round(Math.max(0, Math.min(1, ratio)) * dayIndex(firstDay, last.day));
+    setHoverDay(addDays(firstDay, offset));
+  };
+  const tipLeft = hoverDay ? (x(hoverDay) / width) * 100 : 0;
   return (
-    <svg className="credit-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="워크스페이스 잔액 추이">
-      {ticks.map((tick) => (
-        <g key={tick}>
-          <line x1={pad.l} x2={width - pad.r} y1={y(tick)} y2={y(tick)} className="grid" />
-          <text x={pad.l - 8} y={y(tick) + 4} textAnchor="end">{n(tick)}</text>
-        </g>
-      ))}
-      {dayIndex(firstDay, monthStartDay) > 0 && dayIndex(firstDay, monthStartDay) <= spanDays ? (
-        <line x1={x(monthStartDay)} x2={x(monthStartDay)} y1={pad.t} y2={height - pad.b} className="month-line" />
-      ) : null}
-      <path d={area} className="area" />
-      <polyline points={points.join(" ")} className="line" />
-      {steps.map((step) => (
-        <g key={step.day}>
-          <circle cx={x(step.day)} cy={y(history.find((point) => point.day === step.day)!.credits)} r={4} className="dot" />
-          <text x={x(step.day) + 6} y={y(history.find((point) => point.day === step.day)!.credits) - 6}>{`${dayLabel(step.day)} ${t("잔액 증가")} +${n(step.amount)}`}</text>
-        </g>
-      ))}
-      {topups
-        .filter((topup) => dayIndex(firstDay, topup.day) >= 0 && dayIndex(firstDay, topup.day) <= spanDays)
-        .map((topup) => (
-          <g key={`topup-${topup.id}`} className="topup-mark">
-            <line x1={x(topup.day)} x2={x(topup.day)} y1={pad.t} y2={height - pad.b} />
-            <text x={x(topup.day) + 4} y={pad.t + 12}>{`추가 +${n(topup.credits)}`}</text>
+    <div className="credit-chart-wrap">
+      <svg className="credit-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="워크스페이스 잔액 추이">
+        {ticks.map((tick) => (
+          <g key={tick}>
+            <line x1={pad.l} x2={width - pad.r} y1={y(tick)} y2={y(tick)} className="grid" />
+            <text x={pad.l - 10} y={y(tick) + 4} textAnchor="end" className="axis">{n(tick)}</text>
           </g>
         ))}
-      <circle cx={x(last.day)} cy={y(last.credits)} r={5} className="dot now" />
-      <text x={Math.min(x(last.day) + 8, width - 130)} y={y(last.credits) - 8}>{`${dayLabel(last.day)} 잔액 ${n(last.credits)}`}</text>
-      {projection ? (
-        <>
-          <line x1={x(last.day)} y1={y(last.credits)} x2={x(projection.depleteDay)} y2={y(0)} className="projection" />
-          <text x={Math.min(x(projection.depleteDay), width - pad.r) - 4} y={y(0) - 6} textAnchor="end" className="warn">
-            {`이 속도면 ${dayLabel(projection.depleteDay)} 소진 (하루 ${n(projection.perDay)} 크레딧)`}
-          </text>
-        </>
+        {weekTicks.map((day) => (
+          <text key={day} x={x(day)} y={height - pad.b + 20} textAnchor="middle" className="axis">{dayLabel(day)}</text>
+        ))}
+        {dayIndex(firstDay, monthStartDay) > 0 && dayIndex(firstDay, monthStartDay) <= spanDays ? (
+          <g>
+            <line x1={x(monthStartDay)} x2={x(monthStartDay)} y1={pad.t - 8} y2={height - pad.b} className="month-line" />
+            <text x={x(monthStartDay) + 5} y={height - pad.b + 36} className="axis month">{`${dayLabel(monthStartDay)} 충전일`}</text>
+          </g>
+        ) : null}
+        <path d={area} className="area" />
+        <polyline points={points.join(" ")} className="line" />
+        {gaps.map(({ from, to }) => (
+          <line key={from.day} x1={x(from.day)} y1={y(from.credits)} x2={x(to.day)} y2={y(to.credits)} className="gapline" />
+        ))}
+        {pills.map((pill) => (
+          <g key={pill.day} className="topup-mark">
+            <line x1={pill.px} x2={pill.px} y1={pad.t - 30 + pill.row * 18 + 8} y2={height - pad.b} />
+            <rect x={pill.px - 34} y={pad.t - 44 + pill.row * 18} width={68} height={16} rx={8} />
+            <text x={pill.px} y={pad.t - 32 + pill.row * 18} textAnchor="middle">{`+${n(pill.credits)}`}</text>
+          </g>
+        ))}
+        {history.map((point) => <circle key={point.day} cx={x(point.day)} cy={y(point.credits)} r={2.5} className="tdot" />)}
+        <circle cx={x(last.day)} cy={y(last.credits)} r={5} className="dot now" />
+        <g className="pill now">
+          <rect x={Math.min(x(last.day) + 8, width - 150)} y={y(last.credits) - 26} width={110} height={18} rx={9} />
+          <text x={Math.min(x(last.day) + 8, width - 150) + 55} y={y(last.credits) - 13} textAnchor="middle">{`오늘 ${n(last.credits)}`}</text>
+        </g>
+        {projection ? (
+          <>
+            <line x1={x(last.day)} y1={y(last.credits)} x2={x(projection.depleteDay)} y2={y(0)} className="projection" />
+            <g className="pill warn">
+              <rect x={x(projection.depleteDay) - 46} y={y(0) - 26} width={92} height={18} rx={9} />
+              <text x={x(projection.depleteDay)} y={y(0) - 13} textAnchor="middle">{`${dayLabel(projection.depleteDay)} 소진`}</text>
+            </g>
+          </>
+        ) : null}
+        {hoverDay && tip ? (
+          <g className="hover">
+            <line x1={x(hoverDay)} x2={x(hoverDay)} y1={pad.t} y2={height - pad.b} />
+            <circle cx={x(hoverDay)} cy={y(tip.balance)} r={5} />
+          </g>
+        ) : null}
+        <rect x={x(firstDay)} y={pad.t} width={Math.max(1, x(last.day) - x(firstDay))} height={height - pad.t - pad.b}
+          className="hit" onMouseMove={onMove} onMouseLeave={() => setHoverDay(null)} />
+      </svg>
+      {hoverDay && tip ? (
+        <div className={`usage-tooltip credit-chart-tip${tipLeft > 60 ? " left" : ""}`} role="tooltip" style={{ left: `${tipLeft}%` }}>
+          <strong className="usage-tooltip-title">{`${Number(hoverDay.slice(5, 7))}월 ${Number(hoverDay.slice(8, 10))}일 (${weekday(hoverDay)})`}{hoverDay === last.day ? " · 마지막 확인" : ""}</strong>
+          <span><b>잔액</b><em>{tip.observed ? n(tip.balance) : `≈ ${n(Math.round(tip.balance))}`}</em></span>
+          {tip.change != null && tip.prevDay ? (
+            <span>
+              <b>{dayIndex(tip.prevDay, hoverDay) === 1 ? "전날보다" : `${dayLabel(tip.prevDay)} 확인보다`}</b>
+              <em className={tip.change > 0 ? "up" : tip.change < 0 ? "down" : ""}>{`${tip.change > 0 ? "+" : tip.change < 0 ? "−" : ""}${n(Math.abs(tip.change))}`}</em>
+            </span>
+          ) : null}
+          {tip.topups.length ? (
+            <span>
+              <b>{`추가 크레딧 · ${tip.topups.length}회`}</b>
+              <em className="up">{`+${n(tip.topups.reduce((sum, topup) => sum + topup.credits, 0))}`}</em>
+            </span>
+          ) : null}
+          {tip.topups.filter((topup) => topup.note).map((topup) => <small key={topup.id}>{`${dayLabel(topup.day)} 메모 · ${topup.note}`}</small>)}
+          {tip.spent != null && tip.prevDay ? (
+            <span><b>{dayIndex(tip.prevDay, hoverDay) === 1 ? "그날 쓴 크레딧" : "그 사이 쓴 크레딧"}</b><em>{`≈ ${n(tip.spent)}`}</em></span>
+          ) : null}
+          {!tip.observed ? <small>이날은 잔액 확인이 없어 앞뒤 확인을 이은 선입니다</small> : null}
+          {hoverDay === last.day && projection ? (
+            <small className="warn">{`이 속도면 ${dayLabel(projection.depleteDay)} 소진 · 하루 ${n(projection.perDay)}`}</small>
+          ) : null}
+        </div>
       ) : null}
-      <text x={x(firstDay)} y={height - 8}>{dayLabel(firstDay)}</text>
-      <text x={x(last.day)} y={height - 8} textAnchor="middle">{dayLabel(last.day)}</text>
-    </svg>
+    </div>
   );
 }
 
@@ -269,6 +353,12 @@ export function CreditPoolSection({
   const topups = view.topups || [];
   // 인당 규칙 서버가 아니면(quota_total 없음) 몫·남음·사용률을 옛 뜻으로 잘못 그리게 된다 — 비우고 안내한다.
   const perPersonServer = groups.every((group) => group.quota_total !== undefined);
+  // 사람도 사용도 없는 그룹은 한 줄로 접는다(통일 시안 — 빈 그룹이 표를 길게 만들었다)
+  const isEmptyGroup = (group: CreditGroupSummary) => group.member_count === 0 && !(group.used_period ?? group.used_month);
+  const shownGroups = groups.filter((group) => !isEmptyGroup(group));
+  const emptyGroups = groups.filter(isEmptyGroup);
+  const projection = projectDepletion(view.history || []);
+  const groupBasis = groups.find((group) => group.period_usage?.basis)?.period_usage;
   return (
     <>
       <div className="usage-card credit-card">
@@ -300,7 +390,7 @@ export function CreditPoolSection({
             <div>
               <span>{cycleLabel(view, pool.topup_day)} 사용{!pool.month_usage?.basis && ` (${t("팀 기록 장부")})`}</span>
               <strong>{n(pool.used_month)}</strong>
-              <UsageBasis value={pool.month_usage} />
+              <UsageBasis value={pool.month_usage} short />
               {!!pool.month_usage?.unlinked_api && <small>{t("사람을 연결하지 못한 사용")} {n(pool.month_usage.unlinked_api)}</small>}
               <em>{pool.unknown_month ? pool.month_usage?.basis === "api"
                 ? t("합계에 안 든 기록 {count}건").replace("{count}", String(pool.unknown_month))
@@ -310,6 +400,7 @@ export function CreditPoolSection({
               <span>{t("잔액")}</span>
               <strong>{n(pool.balance)}</strong>
               <em>{t("잔액은 {time}").replace("{time}", formatBalanceTime(pool.balance_meta ?? { basis: "legacy_snapshot", received_at_ms: pool.balance_seen_at ? timestampMs(pool.balance_seen_at) : null }))}</em>
+              {projection ? <span className="credit-warn-pill">{`이 속도면 ${dayLabel(projection.depleteDay)} 소진`}</span> : null}
             </div>
             <div>
               <span>{t("월초 확인 잔액")}</span>
@@ -335,17 +426,18 @@ export function CreditPoolSection({
           <div><h3>그룹별 한도</h3></div>
           <span>
             {groups.length
-              ? perPersonServer ? `${groups.length}그룹 · 매월 그룹 할당 크레딧 합 ${n(total)}` : `${groups.length}그룹 · 서버 업데이트 뒤 몫 표시`
+              ? perPersonServer ? `${groups.length}그룹 · 할당 합 ${n(total)} /월` : `${groups.length}그룹 · 서버 업데이트 뒤 몫 표시`
               : "그룹 없음"}
+            {groupBasis ? ` · 사용 = ${usageBasisText(groupBasis, t)}${usagePeriodText(groupBasis) ? ` · ${usagePeriodText(groupBasis)}` : ""}` : ""}
           </span>
         </div>
         <div className="usage-table-scroll">
           <table className="usage-table credit-group-table">
             <thead>
-              <tr><th>그룹</th><th>인원</th><th>그룹 크레딧</th><th>할당 크레딧 합계</th><th>이번 기간 사용</th><th>남음</th><th>사용률</th></tr>
+              <tr><th>그룹</th><th>인원</th><th>인당 크레딧</th><th>할당 합계</th><th>이번 기간 사용</th><th>남음</th><th>사용률</th></tr>
             </thead>
             <tbody>
-              {groups.map((group) => (
+              {shownGroups.map((group) => (
                 <tr key={group.id}>
                   <td><b>{group.name}</b></td>
                   <td className="tnum">{group.member_count}</td>
@@ -359,19 +451,28 @@ export function CreditPoolSection({
                   </td>
                   <td className="tnum">
                     {n(group.used_period ?? group.used_month)}
-                    <UsageBasis value={group.period_usage} />
+                    <UsageBasis value={group.period_usage} short />
                     <span className="credit-est"> {periodUsageLabel(group.limit_period)}{(group.unknown_period ?? group.unknown_month) ? ` · 미상 ${group.unknown_period ?? group.unknown_month}` : ""}</span>
                   </td>
                   {perPersonServer ? <GroupRemaining group={group} /> : <><td className="tnum">—</td><td>—</td></>}
                 </tr>
               ))}
+              {emptyGroups.length ? (
+                <tr className="credit-empty-groups">
+                  <td colSpan={6}>
+                    <b>{`빈 그룹 ${emptyGroups.length}개`}</b>
+                    <span className="credit-est">{` · ${emptyGroups.map((group) => group.name).join(", ")} — 인원 0명 · 사용 0`}</span>
+                  </td>
+                  <td><span className="credit-pct">비어 있음</span></td>
+                </tr>
+              ) : null}
               {unassigned && (unassigned.member_count > 0 || unassigned.used_month > 0) ? (
                 <tr className="credit-unassigned">
                   <td><b>그룹 없음</b> <span className="credit-est bad">배정 안 됨 — 힉스필드 그룹과 대조 필요</span></td>
                   <td className="tnum">{unassigned.member_count}</td>
                   <td className="tnum">—</td>
                   <td className="tnum">—</td>
-                  <td className="tnum">{n(unassigned.used_month)}<UsageBasis value={unassigned.month_usage} />{unassigned.unknown_month ? <span className="credit-est"> · 미상 {unassigned.unknown_month}</span> : null}</td>
+                  <td className="tnum">{n(unassigned.used_month)}<UsageBasis value={unassigned.month_usage} short />{unassigned.unknown_month ? <span className="credit-est"> · 미상 {unassigned.unknown_month}</span> : null}</td>
                   <td className="tnum">—</td>
                   <td><span className="credit-pct tone-bad">!</span></td>
                 </tr>
@@ -387,8 +488,11 @@ export function CreditPoolSection({
 
       <div className="usage-card credit-card usage-chart-card">
         <div className="usage-card-head">
-          <div><h3>잔액 추이 · 최근 60일</h3></div>
-          <span>{t("잔액 확인 {count}일 · 충전일 세로선 · 늘어난 곳=잔액 증가 · 점선=최근 7일 속도 예상").replace("{count}", String(view.history?.length || 0))}</span>
+          <div>
+            <h3>잔액 추이 · 최근 60일</h3>
+            {projection ? <span className="credit-warn-pill">{`이 속도면 ${dayLabel(projection.depleteDay)} 소진 · 하루 ${n(projection.perDay)}`}</span> : null}
+          </div>
+          <span>{`잔액 확인 ${view.history?.length || 0}일 · 마우스를 올리면 그날 정보 · 점선=확인 없는 날·최근 7일 속도 예상`}</span>
         </div>
         <BalanceChart history={view.history || []} month={view.month} cycleStart={view.cycle_start} topups={topups} />
       </div>
