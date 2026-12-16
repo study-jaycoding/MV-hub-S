@@ -150,7 +150,11 @@ def _shortcut_path():
     path = ctypes.create_unicode_buffer(260)
     if ctypes.windll.shell32.SHGetFolderPathW(None, 2, None, 0, path):  # CSIDL_PROGRAMS
         raise OSError("시작 메뉴 위치를 확인할 수 없습니다")
-    return core().plain(Path(path.value) / "MV Board.lnk")
+    # Windows가 지정한 Programs 폴더의 리디렉션만 허용한다. 바로가기 자체의 링크는 거부한다.
+    programs = Path(path.value)
+    if not programs.is_absolute():
+        raise OSError("시작 메뉴 위치를 확인할 수 없습니다")
+    return core().plain(programs.resolve(strict=True) / "MV Board.lnk")
 
 
 class _WindowsRegistration:

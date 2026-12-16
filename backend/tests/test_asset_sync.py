@@ -1438,6 +1438,24 @@ def test_origin_resolve_filters_and_forwards_previous_even_with_local_ready(stor
         assert requests[-1] == body.model_dump()
 
 
+def test_local_resolve_keeps_remote_401_after_token_removal(storage, monkeypatch):
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+
+    proxy = api._proxy
+    proxy.repo.set_setting(proxy._K_TOKEN, "expired")
+    monkeypatch.setattr(api, "_status", lambda *args: {"items": []})
+    monkeypatch.setattr(proxy, "proxying", lambda: True)
+    monkeypatch.setattr(proxy, "raw_request", lambda *args, **kwargs: (401, {}))
+    monkeypatch.setattr(proxy, "_probe_token_state", lambda *args: "invalid")
+    body = api.ResolveIn(project_id="p", asset_content_ids=["sha256:" + "a" * 64])
+    with pytest.raises(HTTPException) as error:
+        api.local_resolve(body, SimpleNamespace())
+    assert not proxy.repo.get_setting(proxy._K_TOKEN)
+    assert error.value.status_code == 401
+    assert error.value.headers["X-MVHub-Auth-State"] == "invalid"
+
+
 @pytest.mark.parametrize("stage", ["before", "during", "local"])
 @pytest.mark.parametrize("change", ["aba", "db", "server", "token"])
 def test_local_resolve_rejects_changed_context(storage, monkeypatch, stage, change):

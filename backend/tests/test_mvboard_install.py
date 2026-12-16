@@ -362,7 +362,8 @@ def test_bad_previous_does_not_block_current_launch_or_update(board, tmp_path, b
     assert board.core.current(board.home)["previous"]["version"] == "1.1.0"
 
 
-@pytest.mark.parametrize("damage", ["missing_exe", "bad_bytes", "bad_pointer", "missing_manifest", "corrupt_manifest"])
+@pytest.mark.parametrize("damage", ["missing_exe", "bad_bytes", "bad_pointer", "missing_manifest", "corrupt_manifest",
+                                    "bad_pointer_missing_manifest", "bad_pointer_corrupt_manifest"])
 def test_reinstall_repairs_in_new_immutable_folder(board, damage):
     selected = installed(board)
     folder = board.home / "app/1.0.0"
@@ -370,12 +371,15 @@ def test_reinstall_repairs_in_new_immutable_folder(board, damage):
         (folder / "MV Board.exe").unlink()
     elif damage == "bad_bytes":
         (folder / "MV Board.exe").write_bytes(b"quarantined")
-    elif damage == "corrupt_manifest":
+    elif damage.endswith("corrupt_manifest"):
         (folder / ".mvboard-manifest.json").write_bytes(b"{")
     elif damage == "bad_pointer":
         (board.home / "current.json").write_bytes(b"{")
     else:
         (folder / ".mvboard-manifest.json").unlink()
+    if damage.startswith("bad_pointer_"):
+        (board.home / "current.json").write_bytes(b"{")
+        before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
     status = service.status()
     assert status["state"] == "damaged"
     baseline = (status["local"] or {}).get("version")
@@ -383,6 +387,8 @@ def test_reinstall_repairs_in_new_immutable_folder(board, damage):
     repaired = board.core.current(board.home, True)
     assert repaired["version"] == "1.0.0" and repaired["previous"] is None
     assert folder.is_dir()
+    if damage.startswith("bad_pointer_"):
+        assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == before
     if damage != "bad_pointer":
         assert Path(repaired["exe"]).parent.name.startswith("1.0.0-repair-")
     assert service.launch(hub_url="http://127.0.0.1:8030", spawn=lambda *a, **k: None) == {"ok": True}
@@ -946,14 +952,37 @@ def test_first_activation_restores_registration(board, monkeypatch, failure):
         assert board.core.current(board.home) is None
 
 
-def test_damaged_manifest_cannot_authorize_different_release(board):
+@pytest.mark.parametrize("missing", ["manifest", "pointer"])
+def test_one_remaining_identity_cannot_authorize_different_release(board, missing):
     installed(board)
     folder = board.home / "app/1.0.0"
-    (folder / ".mvboard-manifest.json").unlink()
+    if missing == "manifest":
+        (folder / ".mvboard-manifest.json").unlink()
+    else:
+        (board.home / "current.json").unlink()
     changed = package(board, entries=[("MV Board.exe", b"changed")])
     publish(board, changed)
     with pytest.raises(ValueError):
-        service.install(changed["manifest_sha256"], "1.0.0")
+        service.install(changed["manifest_sha256"], "1.0.0" if missing == "manifest" else None)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows")
+def test_shortcut_allows_redirected_programs_but_not_linked_file(tmp_path, monkeypatch):
+    import ctypes
+    programs = tmp_path / "Programs"
+    programs.mkdir()
+    redirected = tmp_path / "Redirected"
+    subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(redirected), str(programs)], check=True)
+    def locate(_window, _folder, _token, _flags, path):
+        path.value = str(redirected)
+        return 0
+    monkeypatch.setattr(ctypes.windll.shell32, "SHGetFolderPathW", locate)
+    shortcut = programs / "MV Board.lnk"
+    shortcut.write_bytes(b"previous")
+    assert service.core().read(service._shortcut_path()) == b"previous"
+    monkeypatch.setattr(Path, "is_symlink", lambda path: path == shortcut)
+    with pytest.raises(ValueError, match="링크"):
+        service._shortcut_path()
 
 
 @pytest.mark.parametrize("failed_step", range(6))

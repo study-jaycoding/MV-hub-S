@@ -2250,6 +2250,56 @@ class ResolveBridgeTests(unittest.TestCase):
         result = import_manifest_to_current_project(self._asset_manifest(".ref", ".ref"), resolve=self.resolve)
         self.assertEqual([row["media_pool_path"] for row in result["items"]], ["MV Hub 어셋/소스/ref"] * 2)
 
+    def test_asset_existing_bin_rejects_different_source_folder(self):
+        for first, second in (("ref", ".ref"), (".art/ref", "art/ref")):
+            with self.subTest(first=first):
+                def send(folder, name):
+                    path = self.root / folder / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"image")
+                    manifest = self._asset_manifest(folder)
+                    manifest["items"][0]["local_path"] = str(path)
+                    return import_manifest_to_current_project(manifest, resolve=self.resolve)
+
+                self.assertEqual(send(first, "a.png")["status"], "complete")
+                self.assertEqual(send(first, "b.png")["status"], "complete")
+                with mock.patch.object(self.pool, "ImportMedia", wraps=self.pool.ImportMedia) as send_media:
+                    result = send(second, "c.png")
+                self.assertEqual(result["error_code"], "asset_bin_collision")
+                send_media.assert_not_called()
+
+    def test_existing_asset_collision_precedes_reordering_other_folders(self):
+        first = self._asset_manifest("ref")
+        second = self._asset_manifest(".ref", "a")
+        for item in (first["items"][0], second["items"][0]):
+            path = self.root / item["folder_path"] / "one.png"
+            path.parent.mkdir()
+            path.write_bytes(b"image")
+            item["local_path"] = str(path)
+        self.assertEqual(import_manifest_to_current_project(first, resolve=self.resolve)["status"], "complete")
+        with mock.patch.object(self.pool, "AddSubFolder", wraps=self.pool.AddSubFolder) as add:
+            result = import_manifest_to_current_project(second, resolve=self.resolve)
+        self.assertEqual(result["error_code"], "asset_bin_collision")
+        add.assert_not_called()
+
+    def test_import_accepts_none_for_empty_bin_lists(self):
+        unrelated = self.pool.AddSubFolder(self.pool.root, "other")
+        self.pool.current = self.pool.AddSubFolder(self.pool.root, "selected")
+        with mock.patch.object(FakeFolder, "GetSubFolderList", lambda folder: folder.children or None), \
+                mock.patch.object(FakeFolder, "GetClipList", lambda folder: folder.clips or None):
+            result = import_manifest_to_current_project(self._manifest(), resolve=self.resolve)
+        self.assertEqual((result["status"], result["imported"]), ("complete", 2))
+        self.assertFalse(unrelated.children)
+        self.assertEqual(self.pool.current.name, "selected")
+
+    def test_unknown_after_rebuild_keeps_backup_path(self):
+        first, second = self._reorder_manifests()
+        import_manifest_to_current_project(first, resolve=self.resolve)
+        with mock.patch.object(resolve_bridge, "_clips_by_path", side_effect=resolve_bridge._Unknown("offline")):
+            result = import_manifest_to_current_project(second, resolve=self.resolve)
+        self.assertEqual(result["error_code"], "api_unavailable")
+        self.assertTrue(Path(result["folder_order_backup"]).is_file())
+
     def test_asset_long_path_checks_only_use_extended_form(self):
         if os.name != "nt":
             self.skipTest("Windows")
