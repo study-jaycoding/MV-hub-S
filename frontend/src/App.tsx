@@ -40,6 +40,7 @@ const McpConnection = lazy(() => import("./components/mcp/McpConnection").then((
 const AgentPanel = lazy(() => import("./components/agent-chat/AgentPanel").then((m) => ({ default: m.AgentPanel })));
 import { SceneBar } from "./components/scene/SceneBar";
 import { CanvasList } from "./components/scene/CanvasList";
+import { CanvasLoading } from "./components/scene/CanvasLoading";
 import type { SceneIoAction } from "./components/scene/SceneIoButtons";
 import { SceneKeepDialog } from "./components/scene/SceneKeepDialog";
 import { SceneKeepWindow } from "./components/scene/SceneKeepWindow";
@@ -3242,11 +3243,7 @@ export default function App() {
                   <button type="button" onClick={() => window.location.reload()}>{t("새로고침")}</button>
                 </div>
               }>
-              <Suspense fallback={
-                <div role="status" style={{ flex: 1, display: "grid", placeContent: "center" }}>
-                  {t("캔버스를 불러오는 중")}
-                </div>
-              }>
+              <Suspense fallback={<CanvasLoading label={t("캔버스를 불러오는 중")} />}>
               <SceneBoard
                 memoAuthor={hubAccount?.name}
                 workspaceContext={workspaceContext}

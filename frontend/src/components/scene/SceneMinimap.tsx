@@ -87,6 +87,8 @@ interface Props {
   onNavigate: (worldX: number, worldY: number, commit: boolean) => void;
   // 미니맵 위에 떠 있는 줌 막대 [− 비율 + | 맞춤 | 지도](Jay 2026-12-01 힉스필드식 — 전엔 미니맵에 붙어 같이 숨었다). 늘 보인다.
   zoom?: { onFit: () => void; onStep: (dir: 1 | -1) => void };
+  // 줌 막대 왼쪽 바깥에 붙는 것(GPU 준비 알약, Jay 12-16) — 막대 안 자식이라 막대 배율을 같이 따른다
+  prepSlot?: ReactNode;
 }
 
 export function SceneMinimap({
@@ -102,6 +104,7 @@ export function SceneMinimap({
   updateRef,
   onNavigate,
   zoom,
+  prepSlot,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
@@ -396,6 +399,7 @@ export function SceneMinimap({
         // 누름은 보드(범위 선택·팬)와 미니맵 이동으로 보내지 않고, 초점도 옮기지 않는다(보드 단축키가 그대로 듣게)
         // 미니맵이 열려 있으면(.open) 막대는 늘 원래 크기·또렷, 닫혀 있으면 평소 작게·흐리게(scene.css, Jay 12-02)
         <div className={"scene-minimap-zoom" + (open ? " open" : "")} style={{ width: MM_BAR_W }} onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); }}>
+          {prepSlot}
           <button type="button" title="축소" aria-label="축소" onClick={() => zoom.onStep(-1)}>
             <StepIcon size={12} stroke={2.4} />
           </button>

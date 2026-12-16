@@ -167,6 +167,8 @@ import { getLang, useT } from "../../lib/i18n";
 import type { Generation, InfoTarget, PreviewItem, PreviewTarget, Project, WorkspaceContext } from "../../types";
 import { normalizeSceneWorkspace } from "../../lib/sceneWorkspace";
 import { SceneMinimap, type MinimapBox } from "./SceneMinimap";
+import { GpuPrepPill } from "./GpuPrepPill";
+import { createGpuPrepStore } from "../../features/canvas/api";
 import { NodeTip } from "./NodeTip";
 import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneVariantPopup, type VariantDraftControls, type VariantResolveControls } from "./SceneVariantPopup";
@@ -911,6 +913,7 @@ export function SceneBoard({
   // 설정 'GPU 모드' ON 은 하나의 판 표식도 켠다 — 열린 캔버스가 바로 따른다. 끄기는 gpuFlag 만 내려 하나의 판 끄기 길을 탄다(Jay 12-14).
   const unifiedFlag = useUnifiedBoardFlag();
   const unifiedEnabled = gpuFlag && unifiedFlag;
+  const [gpuPrep] = useState(createGpuPrepStore); // GPU 준비 알약 숫자 — 판 수명 동안 하나
   const metadataRevision = useSyncExternalStore(subscribeComfyMetadata, comfyMetadataRevision);
   const displayRevision = useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
   const metadataScope = comfyMetadataScope();
@@ -5751,6 +5754,7 @@ export function SceneBoard({
             } : undefined}
             unified={unifiedEnabled}
             onAtlasFrame={unifiedEnabled ? unified.onAtlasFrame : undefined}
+            onPrepareProgress={unifiedEnabled ? gpuPrep.set : undefined}
             cameraSource={cameraSource}
             contentOffset={unifiedEnabled ? contentOffset : undefined}
             boardRef={scrollRef}
@@ -6191,6 +6195,8 @@ export function SceneBoard({
           updateRef={mmUpdateRef}
           onNavigate={navigateTo}
           zoom={guardedZoom}
+          prepSlot={unifiedEnabled && (gpu.mode.phase === "preparing" || gpu.mode.phase === "probing")
+            ? <GpuPrepPill store={gpuPrep} token={gpu.mode.token} probing={gpu.mode.phase === "probing"} /> : null}
         />
       )}
       {/* 필터 칩 — 판 왼쪽 아래(Jay 2026-12-03 시안 A): 켠 필터 이름 + 맞는 카드 수 · 회색 점(비활성 숨김)은 숨긴 수 */}
