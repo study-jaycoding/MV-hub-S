@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../src/api";
 import { GenCommentPanel } from "../src/components/GenCommentPanel";
+import { useCommentBadgePoll } from "../src/lib/useCommentBadgePoll";
+import type { Generation } from "../src/types";
 
 let host: HTMLDivElement, root: Root;
 const reply = (text: string) => ({ ok: true, json: async () => [
@@ -22,8 +24,42 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+function PolledPanel({ open }: { open: boolean }) {
+  const [generations, setGens] = useState([{ id: "g", shared: true, comment_count: 1, has_unread: false } as Generation]);
+  const [tick, setTick] = useState(0);
+  useCommentBadgePoll({ generations, setGens, teamReady: true, openCommentGenId: open ? "g" : null,
+    onRefreshPanel: () => setTick(t => t + 1) });
+  return open ? <GenCommentPanel genId="g" label="g" myId="me" syncTick={tick}
+    onClose={() => {}} onChanged={() => {}} /> : null;
+}
+
+it("reads once on open and reopen with unchanged counts, but refreshes edits at 10s", async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn().mockResolvedValueOnce(reply("initial")).mockResolvedValue(reply("edited"));
+  vi.stubGlobal("fetch", fetch);
+  const counts = vi.spyOn(api, "commentCounts").mockResolvedValue({ g: { comment_count: 1, has_unread: false } });
+  const render = (open: boolean) => act(async () => root.render(<PolledPanel open={open} />));
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await render(false);
+  await pass(11000);
+  await render(true);
+  await pass(0);
+  expect(counts).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await pass(10000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toContain("edited");
+  await render(false);
+  await pass(11000);
+  await render(true);
+  await pass(0);
+  expect(counts).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenCalledTimes(3);
 });
 
 it("opens once with an existing sync tick, then reloads on a new tick", async () => {

@@ -39,6 +39,37 @@ afterEach(() => {
   vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals();
 });
 
+it.each([
+  { comment_count: 0, has_unread: false },
+  { comment_count: 2, has_unread: false },
+  { comment_count: 1, has_unread: true },
+])("refreshes on the opening check for a changed count or new unread: %o", async badge => {
+  counts.mockResolvedValue({ g: badge });
+  show();
+  await pass(11000);
+  show({ id: "g" });
+  await pass(0);
+  expect(panel).toHaveBeenCalledOnce();
+});
+
+it("refreshes a same-count edit signaled before the first periodic check", async () => {
+  counts.mockResolvedValue({ g: { comment_count: 1, has_unread: false } });
+  show({ id: "g" });
+  signal(); await pass(400);
+  expect(panel).toHaveBeenCalledOnce();
+});
+
+it("skips only the opening check when the grid is due a second later", async () => {
+  counts.mockResolvedValue({ g: { comment_count: 1, has_unread: false } });
+  show();
+  await pass(59000);
+  show({ id: "g" });
+  await pass(0);
+  expect(panel).not.toHaveBeenCalled();
+  await pass(1000);
+  expect(panel).toHaveBeenCalledOnce();
+});
+
 it("uses a 60s grid and 10s single off-grid panel without duplicate targets", async () => {
   show({ id: "outside" });
   await pass(60000);

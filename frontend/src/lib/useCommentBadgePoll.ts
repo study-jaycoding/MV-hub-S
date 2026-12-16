@@ -25,9 +25,9 @@ export function useCommentBadgePoll(args: UseCommentBadgePollArgs) {
   const { scopeKey, teamReady, intervalMs = 10_000, gridVisible = true, openCommentGenId = null } = args;
   const latest = useRef(args);
   const schedule = useRef<() => void>(() => {});
-  const panelEpoch = useRef(0);
+  const panelEpoch = useRef({ openedAt: 0, checked: false });
   useLayoutEffect(() => { latest.current = args; });
-  useLayoutEffect(() => { panelEpoch.current++; }, [openCommentGenId]);
+  useLayoutEffect(() => { panelEpoch.current = { openedAt: Date.now(), checked: false }; }, [openCommentGenId]);
 
   useLayoutEffect(() => {
     let alive = true;
@@ -98,8 +98,12 @@ export function useCommentBadgePoll(args: UseCommentBadgePollArgs) {
         const decision = decideCommentBadgeUpdate(generations, counts, panel, panelSeen);
         if (panel && epoch === panelEpoch.current && latest.current.openCommentGenId === panel) {
           panelSeen = decision.nextPanelSeen;
-          // 개수가 같은 수정도 본문에 반영한다. 목록 밖 패널도 10초마다 확인한다.
-          latest.current.onRefreshPanel?.();
+          // 열면서 본문을 읽으므로 밀린 첫 확인만 걸러낸다. 동기화 신호와 10초 주기는 같은 개수의 수정도 반영한다.
+          const opening = !epoch.checked && !signaled && started < epoch.openedAt + intervalMs;
+          epoch.checked = true;
+          const countChanged = opening && counts[panel] &&
+            generations.some(g => g.id === panel && g.comment_count !== counts[panel].comment_count);
+          if (!opening || decision.notifyPanel || countChanged) latest.current.onRefreshPanel?.();
         }
         if (latest.current.generations !== generations) {
           // 조회 중 새 알림이 왔다면 그 알림의 기회는 남긴다. 목록 교체만으로 통계를 다시 받지 않는다.
