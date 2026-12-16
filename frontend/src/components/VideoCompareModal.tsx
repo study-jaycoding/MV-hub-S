@@ -5,7 +5,7 @@
 // 틀은 View 재생 창과 같다(Jay 12-11 시안 v6·v7): 같은 눈금 줄·빨간 재생 머리, 재생 줄 가운데·오른쪽 단추 자리,
 //  겹쳐 비교 단추는 머리 줄 가운데, A–B 는 눈금 줄의 깃발을 끌어 정한다. 그림만 고르면 재생 줄·재생바 없이 보기 단추만.
 import { useWindowEscape } from "../lib/useEscapeClose";
-import { Fragment, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type SyntheticEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type SyntheticEvent } from "react";
 import { FRAME_SECONDS, rulerTicks, timecode as tc } from "../lib/viewTiming";
 import {
   CloseIcon, CompareIcon, ExpandIcon, FitBandsIcon, FrameStepIcon, LoopIcon, OverlayCompareIcon, PlayPauseIcon, PushSecondIcon,
@@ -43,7 +43,9 @@ export interface CompareExtras {
 const isPushKey = (key: string) => key === " " || key === "Enter";
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
 // 끝 장면 = 길이보다 조금 앞 — 길이 그 자리로 보내면 검은 화면을 그리는 브라우저가 있다.
-const END_EPS = 0.05;
+const LAST_FRAME_OFFSET = 0.001;
+const END_EPS = 0.0001;
+const validDuration = (duration: number) => Number.isFinite(duration) && duration > 0 ? duration : 0;
 // 재생 중 이만큼 어긋날 때만 시계 자리로 다시 맞춘다(작게 잡으면 자꾸 되감겨 끊겨 보인다).
 const DRIFT = 0.25;
 const AB_FIRST = 4; // A–B 를 켜면 지금 위치부터 이만큼(초)
@@ -124,7 +126,7 @@ const ChangedPixelsIcon = () => (
 
 /** 시계 t 에서 길이 dur 인 영상이 보일 자리 — 끝난 영상은 마지막 장면에 멈춰 있다. */
 export function mediaTimeAt(t: number, dur: number): number {
-  return Math.max(0, Math.min(t, dur - END_EPS));
+  return Math.max(0, Math.min(t, validDuration(dur) - LAST_FRAME_OFFSET));
 }
 
 /** 시계를 dt 초 진행 — 끝(end)에 닿으면 반복이면 start 로 돌아가고, 아니면 끝에서 멈춘다. */
@@ -159,7 +161,7 @@ export function VideoCompareModal({
   const canOverlay = (videos.length === 2 && videos[0].type === videos[1].type) || multiPick;
   // 보이는 순서(Jay 12-11 시안 v8) — 원래 순번을 자리 순으로. 길이·크기·소리·영상 요소는 원래 순번에 묶여 있어 순서만 바뀐다.
   //  저장하지 않는다(창을 다시 열면 처음 순서). 고른 미디어가 바뀌면 처음 순서로.
-  const srcKey = videos.map((v) => v.url).join("\n");
+  const srcKey = JSON.stringify(videos.map(v => [v.type, v.url]));
   const [orderState, setOrderState] = useState(() => ({ key: srcKey, order: videos.map((_, i) => i) }));
   const order = orderState.key === srcKey && orderState.order.length === videos.length ? orderState.order : videos.map((_, i) => i);
   const setOrder = (next: number[]) => setOrderState({ key: srcKey, order: next });
@@ -233,7 +235,12 @@ export function VideoCompareModal({
   // 재생 — 창 안 시계(t) 하나. 모든 영상은 이 시계를 따라간다(이미지는 그대로 보인다).
   const videoIdx = order.filter((i) => videos[i].type === "video"); // 재생바 줄·소리 목록 = 보이는 순서
   const hasVideo = videoIdx.length > 0;
-  const [durs, setDurs] = useState<number[]>([]);
+  const [measured, setMeasured] = useState<{ url: string; duration: number }[]>([]);
+  const durs = videos.map((video, i) => measured[i]?.url === video.url ? measured[i].duration : 0);
+  useLayoutEffect(() => {
+    setMeasured(previous => previous.length ? previous.map((entry, i) =>
+      videos[i]?.type === "video" && entry.url === videos[i].url ? entry : { url: "", duration: 0 }) : previous);
+  }, [srcKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const maxDur = Math.max(0, ...videoIdx.map((i) => durs[i] || 0));
   const [t, setT] = useState(0);
   const tRef = useRef(0);
@@ -249,14 +256,24 @@ export function VideoCompareModal({
   const [isFs, setIsFs] = useState(false);
   const range = { start: ab ? ab.a : 0, end: ab ? ab.b : maxDur };
 
+  useLayoutEffect(() => {
+    if (ab && ab.b > maxDur) setAb(null);
+    if (tRef.current > maxDur) {
+      tRef.current = maxDur;
+      setT(maxDur);
+    }
+    if (!maxDur) setPlaying(false);
+  }, [maxDur, ab]);
+
   /** 모든 영상을 시계 time 에 맞춘다. run = 재생 중(아직 안 끝난 영상은 재생), hard = 어긋남이 작아도 자리를 맞춘다. */
   const syncVideos = (time: number, run: boolean, hard: boolean) => {
     videoRefs.current.forEach((v, i) => {
       // 길이를 아직 모르면 건너뛴다 — 읽히면 onLoadedMetadata 가 시계 자리로 보낸다
-      if (!v || videos[i]?.type !== "video" || !(v.duration > 0)) return;
+      if (!v || videos[i]?.type !== "video" || v.error || !validDuration(v.duration)) return;
       const target = mediaTimeAt(time, v.duration);
       const live = run && time < v.duration - END_EPS;
-      if (Math.abs(v.currentTime - target) > (live && !hard ? DRIFT : 0.02)) v.currentTime = target;
+      const tolerance = live && !hard ? DRIFT : 0;
+      if (Math.abs(v.currentTime - target) > tolerance) v.currentTime = target;
       if (live) {
         if (v.paused) void Promise.resolve(v.play()).catch(() => {}); // 막히면(자동 재생 정책 등) 그 영상만 멈춘 채로 둔다
       } else if (!v.paused) v.pause();
@@ -275,7 +292,7 @@ export function VideoCompareModal({
       return;
     }
     // 끝(또는 구간 밖)에서 누르면 처음(구간 시작)부터
-    if (range.end > 0 && (tRef.current >= range.end - 0.01 || tRef.current < range.start)) seek(range.start, false);
+    if (range.end > 0 && (tRef.current >= range.end - END_EPS || tRef.current < range.start)) seek(range.start, false);
     setPlaying(true);
   };
   const stepFrame = (dir: 1 | -1) => {
@@ -338,7 +355,7 @@ export function VideoCompareModal({
     syncVideos(tRef.current, true, true);
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
-  }, [playing, speed, loop, ab, maxDur]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playing, speed, loop, ab, maxDur, srcKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 배속·소리 — 보기를 바꾸면 영상 요소가 새로 생기므로 그때도 다시 건다.
   useEffect(() => {
@@ -351,11 +368,12 @@ export function VideoCompareModal({
   }, [speed, sound, volume, showOverlay, videos]);
   const onMeta = (i: number) => (e: SyntheticEvent<HTMLVideoElement>) => {
     const v = e.currentTarget;
-    const d = v.duration;
-    setDurs((prev) => {
-      if (prev[i] === d) return prev;
+    const d = e.type === "error" || v.error ? 0 : validDuration(v.duration);
+    const url = videos[i].url;
+    setMeasured((prev) => {
+      if (prev[i]?.url === url && prev[i].duration === d) return prev;
       const next = [...prev];
-      next[i] = d;
+      next[i] = { url, duration: d };
       return next;
     });
     v.playbackRate = speed;
@@ -434,6 +452,7 @@ export function VideoCompareModal({
   useWindowEscape(() => (zoom ? setZoom(null) : colorOpen && canDiff ? setColorOpen(false) : picking ? setPickState(null) : onClose()), true, true);
 
   // 와이프용 이미지 로드 실패 → 검증된 대체(썸네일)로 1회만 교체(컬럼 표시와 동일 규칙).
+  const imageKey = (v: CompareVideo) => JSON.stringify([v.url, v.fallback]);
   const wipeFallback = (v: CompareVideo) => (e: SyntheticEvent<HTMLImageElement>) => {
     const img = e.currentTarget;
     if (v.fallback && !img.dataset.fellback) {
@@ -648,6 +667,7 @@ export function VideoCompareModal({
 
   const videoEl = (v: CompareVideo, i: number, onClick?: () => void) => (
     <video
+      key={v.url}
       ref={(el) => {
         videoRefs.current[i] = el;
       }}
@@ -656,11 +676,13 @@ export function VideoCompareModal({
       playsInline
       preload="metadata"
       onLoadedMetadata={onMeta(i)}
+      onDurationChange={onMeta(i)}
+      onError={onMeta(i)}
       onClick={onClick}
     />
   );
   const wipeMedia = (v: CompareVideo, i: number) =>
-    v.type === "video" ? videoEl(v, i) : <img src={v.url} alt="" draggable={false} onError={wipeFallback(v)} />;
+    v.type === "video" ? videoEl(v, i) : <img key={imageKey(v)} src={v.url} alt="" draggable={false} onError={wipeFallback(v)} />;
   const clip = pushHeld ? "inset(0 100% 0 0)" : abOn ? `inset(0 ${(100 - splitX * 100).toFixed(2)}% 0 0)` : "none";
   // 재생 줄 오른쪽 끝 보기 단추 — 영상이 없어도 같은 자리(겹쳐 비교에서는 꽉 채우기가 뜻이 없어 전체화면만).
   const viewButtons = (
@@ -844,7 +866,7 @@ export function VideoCompareModal({
                   const role = i === pair.a ? "A" : i === pair.b ? "B" : null;
                   return (
                     <div key={i} className={"mcmp-strip-it" + (role ? " cur" : "")}>
-                      <img src={v.url} alt={v.name} draggable={false} onError={wipeFallback(v)} />
+                      <img key={imageKey(v)} src={v.url} alt={v.name} draggable={false} onError={wipeFallback(v)} />
                       <span className="mcmp-strip-n">
                         {slot(i)} · {v.name}
                       </span>
@@ -883,6 +905,7 @@ export function VideoCompareModal({
                         videoEl(v, i, togglePlay)
                       ) : (
                         <img
+                          key={imageKey(v)}
                           src={v.url}
                           alt={v.name}
                           style={{ cursor: picking ? "pointer" : "zoom-in" }}
@@ -898,16 +921,7 @@ export function VideoCompareModal({
                             const size = `${img.naturalWidth}×${img.naturalHeight}`;
                             setDims((prev) => (prev[i] === size ? prev : { ...prev, [i]: size }));
                           }}
-                          onError={(e) => {
-                            // 고해상도 URL 로드 실패 → 검증된 대체(썸네일)로 '한 번만' 교체. img.src 는 절대 URL 로
-                            //  정규화되고 v.fallback 은 상대 /api 라 문자열 비교가 항상 달라, fallback 도 404 면
-                            //  무한 재요청이 났다 → dataset 플래그로 1회 적용 보장.
-                            const img = e.currentTarget;
-                            if (v.fallback && !img.dataset.fellback) {
-                              img.dataset.fellback = "1";
-                              img.src = v.fallback;
-                            }
-                          }}
+                          onError={wipeFallback(v)}
                         />
                       )}
                       <span className="mcmp-num mcmp-grip" title="끌어서 순서 바꾸기" {...tileGrip(p)}>

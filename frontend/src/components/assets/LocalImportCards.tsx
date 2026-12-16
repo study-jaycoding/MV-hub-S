@@ -29,18 +29,18 @@ const sourceProject = (item: LocalAssetImport) => item.sourceProject ?? "imports
 const selection = (items: LocalAssetImport[]) => items.flatMap(item => item.syncId && item.revision ? [{ sync_id: item.syncId, revision: item.revision }] : []);
 const editable = (item: LocalAssetImport) => item.state === "held" || item.state === "retrying";
 
-export function LocalImportCards({ items, onPreview, onInfo, onControl, project = "", projectId, tree = [], projects = [], linkedProjects = NO_LINKED, missingProjects = [] }: {
+export function LocalImportCards({ items, workspaceId, onPreview, onInfo, onControl, project = "", projectId, tree = [], projects = [], linkedProjects = NO_LINKED, missingProjects = [] }: {
   items: LocalAssetImport[]; onPreview: (target: PreviewTarget) => void; onInfo?: (target: InfoTarget) => void;
-  onControl?: Control; project?: string; projectId?: string; tree?: AssetNode[]; projects?: string[];
+  workspaceId?: string; onControl?: Control; project?: string; projectId?: string; tree?: AssetNode[]; projects?: string[];
   linkedProjects?: Set<string>; missingProjects?: string[];
 }) {
   const t = useT();
   const box = useRef<HTMLElement>(null);
   const [focused, setFocused] = useState(false);
   useKeyOwner(focused && items.some(item => item.current()));
-  const [picked, setPicked] = useState(new Set<string>());
+  const [picked, setPicked] = useState(new Map<string, LocalAssetImport>());
   const anchor = useRef<string>();
-  const [menu, setMenu] = useState<{ id: string; ids: string[]; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ id: string; rows: LocalAssetImport[]; x: number; y: number } | null>(null);
   const [sub, setSub] = useState(false);
   // 폴더 바꾸기(Jay 시안 v3 B): 프로젝트 고르기 칸 + 그 프로젝트의 폴더 트리.
   const [pickProject, setPickProject] = useState("");
@@ -66,8 +66,22 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
   useOutsideMouseDown(menuRef, () => closeMenu(false), !!menu, undefined, true);
   const visible = items.filter(item => item.current());
   const context = visible.find(item => item.context)?.context;
-  useEffect(() => { setPicked(new Set()); closeMenu(false); setRecent([]); }, [context]);
-  useEffect(() => { setPicked(previous => new Set([...previous].filter(id => visible.some(item => item.id === id && !item.doneAt)))); }, [items]);
+  useLayoutEffect(() => { setPicked(new Map()); closeMenu(false); setRecent([]); anchor.current = undefined; }, [context]);
+  // 목록이 갱신돼도 선택한 당시의 목적지와 버전만 사용한다.
+  useLayoutEffect(() => {
+    const live = new Map(visible.map(item => [item.id, item]));
+    const unchanged = (row: LocalAssetImport) => {
+      const next = live.get(row.id);
+      return row.current() && next && !next.doneAt && row.syncId === next.syncId && row.context === next.context
+        && row.revision === next.revision && row.project === next.project && row.dir === next.dir
+        && row.destinationValid === next.destinationValid && row.state === next.state;
+    };
+    if (menu && !menu.rows.every(unchanged)) closeMenu(false);
+    if (![...picked.values()].every(unchanged)) {
+      setPicked(new Map([...picked].filter(([, row]) => unchanged(row))));
+      anchor.current = undefined;
+    }
+  }, [items, picked, menu]);
   const dragPayload = useRef<string | null>(null);
   const clearDrag = useCallback(() => {
     if (dragPayload.current && loadString(STORAGE_KEYS.assetsDrag) === dragPayload.current) removeStorage(STORAGE_KEYS.assetsDrag);
@@ -77,8 +91,8 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
   useEffect(() => { clearDrag(); }, [context, clearDrag]);
   useEffect(() => { if (!visible.length) clearDrag(); }, [items, clearDrag]);
   if (!visible.length) return null;
-  const chosen = visible.filter(item => picked.has(item.id) && !item.doneAt);
-  const menuItems = menu ? visible.filter(item => menu.ids.includes(item.id) && !item.doneAt) : chosen;
+  const chosen = visible.flatMap(item => picked.has(item.id) && !item.doneAt ? [picked.get(item.id)!] : []);
+  const menuItems = menu?.rows ?? chosen;
   const focusItem = visible.find(item => item.id === menu?.id) ?? chosen[0];
   const preview = (item: LocalAssetImport) => {
     if (!item.current()) return;
@@ -106,10 +120,12 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
   const copy = async () => {
     closeMenu(true);
     try {
-      for (const name of new Set(menuItems.map(sourceProject))) {
-        if (!menuItems.every(item => item.current())) return;
-        await api.clipboardCopyFiles(name, menuItems.filter(item => sourceProject(item) === name).map(item => item.localPath));
-      }
+      if (!menuItems.every(item => item.current())) return;
+      const projects = new Set(menuItems.map(sourceProject));
+      if (projects.size !== 1) { flashMsg(t("원본은 프로젝트별로 나눠 복사하세요")); return; }
+      const { count } = await api.clipboardCopyFiles(sourceProject(menuItems[0]), menuItems.map(item => item.localPath));
+      if (menuItems.every(item => item.current())) flashMsg(t("{n}개 복사 · {m}개 제외")
+        .replace("{n}", String(count)).replace("{m}", String(menuItems.length - count)));
     } catch (error) { if (menuItems.every(item => item.current())) flashMsg(String(error)); }
   };
   const download = async () => {
@@ -173,8 +189,8 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
       const key = event.key.toLowerCase();
       if (!["escape", "a", "enter", "delete", "i"].includes(key)) return;
       markKeyHandled(event.nativeEvent);
-      if (key === "a" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); setPicked(new Set(visible.filter(item => !item.doneAt).map(item => item.id))); }
-      else if (key === "escape") { event.preventDefault(); setPicked(new Set()); }
+      if (key === "a" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); setPicked(new Map(visible.filter(item => !item.doneAt).map(item => [item.id, item]))); }
+      else if (key === "escape") { event.preventDefault(); setPicked(new Map()); }
       else if (key === "enter") { event.preventDefault(); void control("approve", chosen.filter(editable)); }
       else if (key === "delete") { event.preventDefault(); void control("remove", chosen.filter(item => ["held", "queued", "retrying"].includes(item.state))); }
       else if (key === "i" && chosen[0]) { event.preventDefault(); preview(chosen[0]); }
@@ -194,17 +210,17 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
           if (item.doneAt) return;
           if (event.shiftKey && anchor.current) {
             const start = visible.findIndex(row => row.id === anchor.current), end = visible.indexOf(item);
-            const range = visible.slice(Math.max(0, Math.min(start, end)), Math.max(start, end) + 1).filter(row => !row.doneAt).map(row => row.id);
-            setPicked(previous => new Set(event.ctrlKey || event.metaKey ? [...previous, ...range] : range));
-          } else if (event.ctrlKey || event.metaKey) setPicked(previous => { const next = new Set(previous); if (next.has(item.id)) next.delete(item.id); else next.add(item.id); return next; });
-          else setPicked(new Set([item.id]));
+            const range = visible.slice(Math.max(0, Math.min(start, end)), Math.max(start, end) + 1).filter(row => !row.doneAt).map(row => [row.id, row] as const);
+            setPicked(previous => new Map(event.ctrlKey || event.metaKey ? [...previous, ...range] : range));
+          } else if (event.ctrlKey || event.metaKey) setPicked(previous => { const next = new Map(previous); if (next.has(item.id)) next.delete(item.id); else next.set(item.id, item); return next; });
+          else setPicked(new Map([[item.id, item]]));
           if (!event.shiftKey) anchor.current = item.id;
         }}
         onDoubleClick={() => preview(item)} onContextMenu={event => {
           event.preventDefault(); event.stopPropagation();
           if (item.doneAt) return;
-          const ids = picked.has(item.id) ? chosen.map(row => row.id) : [item.id];
-          setPicked(new Set(ids)); setMenu({ id: item.id, ids, x: event.clientX, y: event.clientY });
+          const rows = picked.has(item.id) ? chosen : [item];
+          setPicked(new Map(rows.map(row => [row.id, row]))); setMenu({ id: item.id, rows, x: event.clientX, y: event.clientY });
         }} onDragStart={event => {
           event.stopPropagation();
           if (!item.current()) { event.preventDefault(); return; }
@@ -214,7 +230,7 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
             type: row.type, file_path: `asset:${sourceProject(row)}|${row.localPath}`, asset_content_id: row.assetContentId })));
           event.dataTransfer.effectAllowed = "copyMove";
           event.dataTransfer.setData(DRAG_TYPES.asset, payload);
-          if (item.context && selection(dragging).length) event.dataTransfer.setData(DRAG_TYPES.assetDestination, JSON.stringify({ context: item.context, items: selection(dragging) }));
+          if (item.context && selection(dragging).length) event.dataTransfer.setData(DRAG_TYPES.assetDestination, JSON.stringify({ context: item.context, workspaceId, items: selection(dragging) }));
           try { saveString(STORAGE_KEYS.assetsDrag, payload); dragPayload.current = payload; } catch { /* Custom drag still works. */ }
         }}>
         <div className="asset-local-thumb">
@@ -237,7 +253,7 @@ export function LocalImportCards({ items, onPreview, onInfo, onControl, project 
       <div className="folder-ctx-name">{focusItem.name}</div>
       <button type="button" role="menuitem" autoFocus className="preview-menu-item" onClick={() => { closeMenu(true); preview(focusItem); }}>{t("크게 보기")}<kbd>I</kbd></button>
       <button type="button" role="menuitem" className="preview-menu-item" disabled={!onInfo} onClick={() => { closeMenu(true); if (focusItem.current()) onInfo?.({ kind: "file", project: sourceProject(focusItem), node: { path: focusItem.localPath, name: focusItem.name, type: focusItem.type }, x: menu.x, y: menu.y }); }}>{t("정보")}</button>
-      <button type="button" role="menuitem" className="preview-menu-item" onClick={() => void copy()}>{menuItems.length > 1 ? count("원본 복사", menuItems.length) : t("원본 복사")}<kbd>{t("붙이기 Ctrl+V")}</kbd></button>
+      <button type="button" role="menuitem" className="preview-menu-item" onClick={() => void copy()}>{menuItems.length > 1 ? count("원본 복사", menuItems.length) : t("원본 복사")} · {t("최대 20개")}<kbd>{t("붙이기 Ctrl+V")}</kbd></button>
       {menuItems.length === 1 && <button type="button" role="menuitem" className="preview-menu-item" onClick={() => { closeMenu(true); if (focusItem.current()) api.revealAsset(sourceProject(focusItem), focusItem.localPath).catch(reportSourceLocationError); }}>{t("원본 위치 열기")}</button>}
       <button type="button" role="menuitem" className="preview-menu-item" onClick={() => void download()}>{menuItems.length > 1 ? count("다운로드", menuItems.length) : t("다운로드")}</button>
       <hr />

@@ -456,17 +456,20 @@ export function downloadItemsForGenerations(
 // 아니라 배치 끝에 1회만(스팸·부하 방지).
 export async function downloadMany(
   items: { url: string; name: string; genId?: string }[],
+  scope?: DownloadScope,
 ): Promise<{ ok: number; failed: number }> {
   let ok = 0;
   let failed = 0;
   let anySaved = false;
   for (const it of items) {
-    const r = await _download(it.url, it.name, it.genId);
+    const r = await _download(it.url, it.name, it.genId, scope);
+    scope?.assertCurrent();
     if (r.ok) ok++;
     else failed++;
     if (r.savedToDir) anySaved = true;
     await new Promise((r) => setTimeout(r, 250));
   }
-  if (anySaved) notifyAssetsMaybeChanged();
+  scope?.assertCurrent();
+  if (anySaved) notifyAssetsMaybeChanged(scope);
   return { ok, failed };
 }

@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { api } from "../api";
 import type { Generation, History } from "../types";
 import { downloadItemsForGenerations, downloadMany, downloadZip, nameGenerationItems, type DownloadMode } from "./download";
-import { captureOperationContext, isOperationContextCurrent } from "../app/operationContext";
+import { assertOperationContextCurrent, captureOperationContext, isOperationContextCurrent, OperationContextChangedError } from "../app/operationContext";
 import { EMBED_MODES, openEmbedWindow } from "./popupWindows";
 
 // ZIP 이름 = 고른 것이 모두 한 폴더면 그 폴더 이름, 아니면 MVHub + '_N개'
@@ -40,10 +40,10 @@ export function useGenerationUtilityActions({
     bulkBusyRef.current = true;
     try {
       flash(`${items.length}개 다운로드 시작`);
-      // 누른 때의 계정·서버 — 이름을 묻는 사이에 바뀌어도 ZIP 은 바뀐 계정으로 받지 않는다(재확인 지적 2)
+      // 누른 때의 계정·서버 — 이름을 묻는 동안부터 Files와 ZIP 모두 같은 문맥을 확인한다(재확인 지적 2)
       const context = captureOperationContext({ scope: "unknown", id: null, name: null });
       // 파일 이름은 허브가 정한다(프로젝트_폴더_종류_작업자_번호) — 받기 직전에 한 번에 받는다.
-      const named = await nameGenerationItems(items, mode === "zip" ? () => isOperationContextCurrent(context) : undefined);
+      const named = await nameGenerationItems(items, () => isOperationContextCurrent(context));
       if (mode === "zip" && items.length > 1) {
         const { ok, failed, reason } = await downloadZip(named.items, zipNameFor(list, items.length),
           (done, total) => { if (done < total) flash(`ZIP 묶는 중 ${done + 1} / ${total}`); }, context);
@@ -55,9 +55,14 @@ export function useGenerationUtilityActions({
         else flash(named.notice ?? `ZIP 에 ${ok}개 담았습니다`);
         return;
       }
-      const { ok, failed } = await downloadMany(named.items);
+      const assertCurrent = () => assertOperationContextCurrent(context);
+      const { ok, failed } = await downloadMany(named.items, { context, assertCurrent });
+      assertCurrent();
       if (failed) flash(`다운로드 완료 ${ok}개 · 직접 저장 실패 ${failed}개(새 탭)`);
       else if (named.notice) flash(named.notice);
+    } catch (error) {
+      if (!(error instanceof OperationContextChangedError)) throw error;
+      flash("계정 또는 서버가 바뀌어 파일 받기를 멈췄습니다");
     } finally {
       bulkBusyRef.current = false;
     }

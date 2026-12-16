@@ -106,3 +106,25 @@ describe("버전 비교 서랍(Jay 12-11 B안)", () => {
     expect(q(".cmp-dr-title").getAttribute("aria-expanded")).toBe("false");
   });
 });
+
+it.each([
+  ["단어 순서", "blue car red boat", ["a", "b"], "프롬프트"],
+  ["단어 수", "red car blue boat boat", ["a", "b"], "프롬프트"],
+  ["엘리먼트 위치", "red <<<cat>>> car blue boat", ["a", "b"], "프롬프트"],
+  ["참조 순서", "", ["b", "a"], "참고 그림"],
+  ["참조 중복", "", ["a", "b", "a"], "참고 그림"],
+  ["참조 역할", "", ["a", "b"], "참고 그림"],
+  ["참조 신원", "", ["a", "b"], "참고 그림"],
+  ["같음", "RED  car blue boat", ["a", "b"], ""],
+] as const)("%s 차이와 다른 것만 표시가 일치한다", (kind, prompt, refs, changed) => {
+  const base = "red car blue boat" + (kind === "엘리먼트 위치" ? " <<<cat>>>" : "");
+  const other = gen("y", prompt || base, 1, [...refs]);
+  if (kind === "참조 역할") other.references[1].role = "end";
+  if (kind === "참조 신원") other.references[1].asset_content_id = "hash";
+  other.references.forEach((r, i) => { r.id = "row" + i; });
+  act(() => root.render(<CompareModal gens={[gen("x", base, 1, ["a", "b"]), other]} onClose={() => {}} />));
+  expect(q(".cmp-dr-sum").textContent === "다른 곳 없음").toBe(!changed);
+  act(() => button("다른 것만").click());
+  expect(all(".cmp-dr-row")).toHaveLength(changed ? 1 : 0);
+  if (changed) expect(q(".cmp-dr-lbl").textContent).toContain(changed);
+});

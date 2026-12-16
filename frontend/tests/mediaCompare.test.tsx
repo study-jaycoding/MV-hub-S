@@ -12,7 +12,7 @@ import { timecode } from "../src/lib/viewTiming";
 describe("시계", () => {
   it("짧은 영상은 시계가 길이를 넘으면 마지막 장면(길이 바로 앞)에 머문다", () => {
     expect(mediaTimeAt(3, 6)).toBe(3);
-    expect(mediaTimeAt(7, 6)).toBeCloseTo(5.95);
+    expect(mediaTimeAt(7, 6)).toBeCloseTo(5.999, 4);
     expect(mediaTimeAt(-1, 6)).toBe(0);
   });
   it("끝에 닿으면 반복은 시작으로, 아니면 끝에서 멈춘다 — A–B 구간도 같은 규칙", () => {
@@ -88,7 +88,7 @@ describe("미디어 비교 창 — 공용 재생바", () => {
     const [a, b] = open([clip("a"), clip("b")], [8, 6]);
     pressBar(700); // 7초
     expect(a.fake.time).toBeCloseTo(7);
-    expect(b.fake.time).toBeCloseTo(5.95);
+    expect(b.fake.time).toBeCloseTo(5.999, 4);
     expect(q(".vtl-time.cur").textContent).toBe(timecode(7));
     expect(host.querySelectorAll(".mcmp-ended")).toHaveLength(1);
     pressBar(200); // 2초 — 둘 다 그 자리, '끝' 사라짐
@@ -592,4 +592,50 @@ describe("그림 3장 이상 — 겹쳐 비교 2장 고르기(Jay 12-11 시안 v
     expect(q(".mcmp-ovchip").textContent).toBe("1번이 3번과 다른 곳 50.0%");
     expect(q(".cmp-imgwipe .mcmp-num.right").textContent).toBe("1번 · 바뀐 곳");
   });
+});
+
+it("길이 변경·오류·교체 때 유한한 길이만 눈금에 반영한다", () => {
+  const [a] = open([clip("a"), clip("b")], [NaN, 2]);
+  const change = (value: number) => {
+    Object.defineProperty(a, "duration", { configurable: true, value });
+    act(() => { a.dispatchEvent(new Event("durationchange")); });
+  };
+  const total = () => q(".vtl-time.total").textContent;
+  change(8); expect(total()).toBe(timecode(8));
+  change(Infinity); expect(total()).toBe(timecode(2));
+  change(6); expect(total()).toBe(timecode(6));
+  act(() => { a.dispatchEvent(new Event("error")); });
+  expect(total()).toBe(timecode(2));
+  change(9);
+  pressBar(700);
+  act(() => root.render(<VideoCompareModal videos={[clip("new"), clip("b")]} onClose={() => {}} />));
+  expect(total()).toBe(timecode(2));
+  expect(q(".vtl-time.cur").textContent).toBe(timecode(2));
+});
+
+it.each([24, 60])("%ifps 짧은 영상은 오차 범위 안에서도 끝 프레임으로 이동하고 다시 돌아온다", fps => {
+  const [a, b] = open([clip("short"), clip("long")], [1, 4]);
+  a.fake.time = 0.981;
+  pressBar(400);
+  expect(a.fake.time).toBeGreaterThan(1 - 1 / fps);
+  expect(a.fake.time).toBeLessThan(1);
+  expect(b.fake.time).toBe(2);
+  pressBar(197);
+  expect(a.fake.time).toBeCloseTo(0.985);
+  expect(q(".mcmp-ended")).toBeNull();
+});
+
+it("겹친 그림을 바꿔도 주소마다 대체 그림으로 한 번만 전환한다", () => {
+  const items = ["a", "b"].map(name => ({ url: "/" + name, name, type: "image" as const, fallback: "/thumb-" + name }));
+  open(items, []);
+  act(() => [...host.querySelectorAll("button")].find(b => b.textContent === "겹쳐 비교")!.click());
+  for (const name of ["a", "b"]) {
+    const img = q<HTMLImageElement>(".cmp-wipetop img");
+    const setter = vi.spyOn(img, "src", "set");
+    act(() => { img.dispatchEvent(new Event("error")); img.dispatchEvent(new Event("error")); });
+    expect(img.getAttribute("src")).toBe("/thumb-" + name);
+    expect(setter).toHaveBeenCalledTimes(1);
+    setter.mockRestore();
+    act(() => q<HTMLButtonElement>('[aria-label="1번·2번 바꾸기"]').click());
+  }
 });

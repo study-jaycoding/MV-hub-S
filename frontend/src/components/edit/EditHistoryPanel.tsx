@@ -77,7 +77,7 @@ export function versionLabels(versions: Version[]) {
   return new Map(versions.map(v => [v.id, v.parent_gen_id || v.parent_hidden ? `v${++n}` : "Original"]));
 }
 
-export function EditHistoryPanel({ source, refresh, context, restoredId, submitting, queuedId, sourceDuration, onCompare, onOpen, onRestore, onCurrentLabel }: {
+export function EditHistoryPanel({ source, refresh, context, restoredId, submitting, queuedId, sourceDuration, onCompare, onOpen, onRestore, onCurrentLabel, onSourceCheck }: {
   source: Generation;
   refresh: number;
   submitting?: boolean;
@@ -88,6 +88,7 @@ export function EditHistoryPanel({ source, refresh, context, restoredId, submitt
   onCompare?: (gens: Generation[]) => void;
   onOpen?: (gen: Generation) => void; // 카드 누름 = 그 판을 고친다(없으면 누를 수 없음)
   onRestore?: (version: Generation, base: Generation, state?: SavedEditState) => void; // Edit — base = 그 수정을 한 판
+  onSourceCheck?: (check: { id: string; sharedOnly: boolean } | null) => void;
   onCurrentLabel?: (label: string) => void; // 창 위 'vN 고치는 중'
 }) {
   const t = useT();
@@ -130,21 +131,27 @@ export function EditHistoryPanel({ source, refresh, context, restoredId, submitt
     let active = true;
     async function load() {
       if (!isOperationContextCurrent(context)) return;
+      onSourceCheck?.(null);
       try {
         const data = await api.editHistory(source.id);
         if (!active || !isOperationContextCurrent(context)) return;
+        // 요청한 원본으로 묶는다. 팀 서버가 돌려주는 focus_id는 서버 쪽 ID일 수 있다.
+        onSourceCheck?.({ id: source.id, sharedOnly: data.local_source === false });
         setHistory(data);
         setUnlisted(ids => data.local_source && !data.truncated
           ? ids.filter(id => !data.versions.some(v => v.id === id)) : []);
         setPicked(ids => ids.filter(id => data.versions.some(v => v.id === id && comparable(v))));
         setFailed(false);
       } catch {
-        if (active && isOperationContextCurrent(context)) setFailed(true);
+        if (active && isOperationContextCurrent(context)) {
+          onSourceCheck?.({ id: source.id, sharedOnly: false });
+          setFailed(true);
+        }
       }
     }
     void load();
     return () => { active = false; };
-  }, [source.id, context, refresh, tick]);
+  }, [source.id, context, refresh, tick, onSourceCheck]);
   const waiting = versions.some(pending);
   useEffect(() => {
     if (!waiting) return;
@@ -193,7 +200,7 @@ export function EditHistoryPanel({ source, refresh, context, restoredId, submitt
       </div>
       <div className="pe-history-list">
         {restoreError && <p role="alert">{restoreError}</p>}
-        {history?.local_source === false && <p>이 PC에 원본이 없어 새 수정은 기록에 연결되지 않습니다</p>}
+        {!failed && history?.local_source === false && <p>{t("이 PC에 원본이 없어 새 수정은 기록에 연결되지 않으며 수정 상태를 저장하지 않습니다")}</p>}
         {history?.truncated && <p>현재 판을 포함해 최대 200개까지 표시합니다</p>}
         {ordered(versions, field, dir, submitting ? SUBMITTING_ID : queuedId).map(({ gen, depth }) => {
           const label = labels.get(gen.id)!;

@@ -736,6 +736,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
   } = useAssetDropImport({
     dir,
     project,
+    workspaceId,
     onImported: onAssetsImported,
   });
 
@@ -1361,7 +1362,14 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
           onSelectDir={enterFolder}
           onDropFiles={(files, folder) => { void importFiles(files, folder); }}
           onDropGenerations={(ids, folder) => { void importGenerations(ids, folder); }}
-          onDropDestinations={(context, items, folder) => { void controlDestinations("retarget", items, { project, project_id: projectIds[project], dir: folder }, context); }}
+          onDropDestinations={(context, items, folder) => {
+            const current = new Map(localImports.map(item => [item.syncId, item]));
+            if (!items.every(({ sync_id, revision }) => {
+              const row = current.get(sync_id);
+              return row?.current() && row.context === context && row.revision === revision && !row.doneAt;
+            })) { flashMsg(t("보관 대기를 바꾸지 못했어요. 목록을 다시 확인하세요")); return; }
+            void controlDestinations("retarget", items, { project, project_id: projectIds[project], dir: folder }, context);
+          }}
           onOpenTab={folderTabs.open}
           workspaceId={workspaceId}
           onPickWorkspace={(workspace) => {
@@ -1502,7 +1510,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
           )}
 
           {error && <div className="error" style={{ padding: 12 }}>{error}</div>}
-          <LocalImportCards items={localImports} onPreview={onPreview} onInfo={onInfo}
+          <LocalImportCards key={workspaceId ?? ""} workspaceId={workspaceId} items={localImports} onPreview={onPreview} onInfo={onInfo}
             onControl={controlDestinations} project={project} projectId={projectIds[project]} tree={displayTree} projects={projects}
           linkedProjects={linkedProjects} missingProjects={missingProjects} />
 

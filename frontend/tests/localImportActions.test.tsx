@@ -299,3 +299,105 @@ it("폴더 바꾸기를 펼쳐 메뉴가 길어지면 실제 높이로 다시 �
     tall.mockRestore();
   }
 });
+it("선택과 메뉴를 연 뒤 목적지가 바뀌면 새 버전으로 승낙하지 않는다", async () => {
+  await render(); await click("one"); await context();
+  await render([{ ...item("one"), revision: "new", dir: "new" }]);
+  await key("Enter");
+  expect(mocks.control).not.toHaveBeenCalled();
+  expect(menuButton("폴더에 넣기")).toBeUndefined();
+  expect(card("one").getAttribute("aria-selected")).toBe("false");
+  await click("one"); await key("Enter");
+  expect(mocks.control.mock.calls[0][1][0].revision).toBe("new");
+});
+
+it("원본 복사는 20개 제한과 실제 제외 수를 알리고 프로젝트 간 덮어쓰기를 막는다", async () => {
+  for (const n of [20, 21]) {
+    await render(Array.from({ length: n }, (_, i) => item(String(i))));
+    await key("a", true); await context("0");
+    expect(menuButton("원본 복사").textContent).toContain("20개");
+    mocks.copy.mockResolvedValueOnce({ count: n === 20 ? 20 : 19, skipped: 1 });
+    await menuClick("원본 복사");
+    expect(mocks.flash).toHaveBeenLastCalledWith(expect.stringMatching(n === 20 ? /20개.*0개/ : /19개.*2개/));
+  }
+  await render([item("one"), { ...item("two"), sourceProject: "captures" }]);
+  await key("a", true); await context(); await menuClick("원본 복사");
+  expect(mocks.copy).toHaveBeenCalledTimes(2);
+  expect(mocks.flash).toHaveBeenLastCalledWith(expect.stringContaining("프로젝트"));
+  mocks.copy.mockRejectedValueOnce(new Error("failed"));
+  await click("one"); await context(); await menuClick("원본 복사");
+  expect(mocks.flash).toHaveBeenLastCalledWith(expect.stringContaining("failed"));
+});
+
+let zoneUnderTest: ReturnType<typeof useAssetDropImport>;
+function BatchHost({ id = "team" }) {
+  zoneUnderTest = useAssetDropImport({ project: "P", dir: "", workspaceId: id, onImported: () => {} });
+  return null;
+}
+const selections = (n: number) => Array.from({ length: n }, (_, i) => ({ sync_id: String(i), revision: "r" + i }));
+it.each([["approve", 2000], ["remove", 2001], ["retarget", 4001]] as const)(
+  "%s %i건은 2000개씩 보내고 버전과 합쳐진 ID를 보존한다", async (action, n) => {
+    const items = selections(n);
+    mocks.status.mockResolvedValue({ context: "ctx", destinations: [] });
+    await act(async () => root.render(<BatchHost />));
+    mocks.control.mockImplementation(async (_, __, batch) => ({
+      results: batch.map(({ sync_id }: { sync_id: string }) => ({ sync_id, result: action + (action === "retarget" ? "ed" : "d"), canonical_sync_id: "kept" })),
+      worker: { enabled: true },
+    }));
+    await act(async () => {
+      const result = await zoneUnderTest.controlDestinations(action, items, action === "retarget" ? { project: "P", dir: "next" } : undefined);
+      expect(result?.results).toHaveLength(n);
+      expect(result?.results.at(-1)?.canonical_sync_id).toBe("kept");
+    });
+    expect(mocks.control.mock.calls.map(call => call[2].length)).toEqual(n === 2000 ? [2000] : n === 2001 ? [2000, 1] : [2000, 2000, 1]);
+    expect(mocks.control.mock.calls.flatMap(call => call[2])).toEqual(items);
+    if (action === "retarget") expect(mocks.control.mock.calls[0][4]).toBe("team");
+  });
+
+it.each(["failure", "account", "workspace"])("분할 중 %s 발생 시 재시도와 후속 요청을 멈춘다", async mode => {
+  const items = selections(4001);
+  mocks.status.mockResolvedValue({ context: "ctx", destinations: [] });
+  await act(async () => root.render(<BatchHost />));
+  let resolve!: (result: unknown) => void;
+  mocks.control.mockImplementationOnce(() => new Promise(done => { resolve = done; })).mockRejectedValueOnce(new Error("fail"));
+  const pending = zoneUnderTest.controlDestinations("retarget", items, { project: "P", dir: "" });
+  if (mode === "account") mocks.epoch++;
+  if (mode === "workspace") await act(async () => root.render(<BatchHost id="other" />));
+  await act(async () => {
+    resolve({ results: items.slice(0, 2000).map(({ sync_id }, i) => ({ sync_id, result: i ? "retargeted" : "rejected" })), worker: { enabled: true } });
+    await pending;
+  });
+  expect(mocks.control).toHaveBeenCalledTimes(mode === "failure" ? 2 : 1);
+  expect(mocks.control.mock.calls[0][2]).toHaveLength(2000);
+  if (mode === "failure") expect(mocks.flash).toHaveBeenCalledWith(expect.stringMatching(/1999.*1.*2001/));
+});
+
+it("AssetsView 메뉴와 사이드바는 팀 ID를 보내고 끌기 뒤 버전·작업공간 변경을 거절한다", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("Unexpected network"))));
+  const workspace = (id: string) => localStorage.setItem(STORAGE_KEYS.workspaceContext, JSON.stringify({ scope: "team", id }));
+  workspace("team");
+  const status = (revision: string) => ({ context: "ctx", destinations: [{ sync_id: "one", state: "held", project_name: "P",
+    relative_dir: "elsewhere", original_name: "one.png", file_path: "asset:imports|one.png", media_type: "image", asset_content_id: "sha256:one", revision }] });
+  mocks.status.mockResolvedValue(status("r1"));
+  mocks.control.mockResolvedValue({ results: [{ sync_id: "one", result: "retargeted" }], worker: { enabled: true } });
+  await act(async () => root.render(<AssetsView onInfo={info} onPreview={preview} />));
+  await context(); await menuClick("폴더 바꾸기"); await menuClick("최상위 폴더");
+  const data = new Map<string, string>();
+  const dataTransfer = { setData: (k: string, v: string) => data.set(k, v), getData: (k: string) => data.get(k), get types() { return [...data.keys()]; } };
+  const drag = () => act(() => { card("one").dispatchEvent(Object.assign(new Event("dragstart", { bubbles: true }), { dataTransfer })); });
+  const drop = () => act(async () => { host.querySelector(".assets-root-row")!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true }), { dataTransfer })); });
+  drag(); await drop();
+  expect(mocks.control.mock.calls.map(call => [call[0], call[1], call[2][0].revision, call[4]])).toEqual([
+    ["retarget", "ctx", "r1", "team"], ["retarget", "ctx", "r1", "team"],
+  ]);
+  drag();
+  mocks.status.mockResolvedValue(status("r2"));
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await drop();
+  drag(); workspace("new");
+  await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEYS.workspaceContext })); });
+  await drop();
+  expect(mocks.control).toHaveBeenCalledTimes(2);
+});

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { DRAG_TYPES } from "../src/lib/dragTypes";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -212,10 +213,11 @@ it.each(["account", "close"])("ignores_stale_restore_after_account_change", asyn
   expect(host.textContent).not.toContain("자유 글");
 });
 
-it("누락된 추가 참조는 제외해 알려 주고 그림 장이 없으면 지금 프레임을 보낸다", async () => {
+it("누락된 추가 참조를 직접 빼고 그림 장이 없으면 지금 프레임을 보낸다", async () => {
   media.fetchBlob.mockImplementation(async url => url === "/other" ? null : new Blob(["media"]));
   await open({ ...video, sheets: [] });
-  expect(host.textContent).toContain("읽을 수 없어 제외한 추가 참조 · 달");
+  expect(el(".partial-edit-gen").disabled).toBe(true);
+  await click('[aria-label="3번 레퍼런스 빼기"]');
   const body = await generate();
   expect(body.references).toHaveLength(3);
   expect(body.references[2].file_path).toBe("/extra");
@@ -307,4 +309,87 @@ it.each([image, video])("기록 카드로 큰 칸의 원본과 라임 테두리�
   expect(el('[aria-label="Original 고치기"] .pe-version-thumb.open')).toBeTruthy();
   expect(el('[aria-label="v1 고치기"] .pe-version-thumb.open')).toBeNull();
   expect(api.editState).not.toHaveBeenCalled();
+});
+
+it.each(["parent", "server-id"])("공유 전용 확인 전에는 제출을 막고 확인 뒤 상태만 생략한다 %s", async focus_id => {
+  let finish!: () => void;
+  await open(image, { edit: false });
+  api.editHistory.mockImplementationOnce(() => new Promise(done => {
+    finish = () => done({ focus_id, local_source: false, versions: [] });
+  }));
+  await click(".pe-edit-ref");
+  expect(el(".partial-edit-gen").disabled).toBe(true);
+  await act(async () => finish());
+  expect(host.textContent).toContain("수정 상태를 저장하지");
+  const body = await generate();
+  expect(body.edit_state).toBeUndefined();
+  expect(body.edit_source_gen_id).toBe("parent");
+  expect(api.prepareCreate).toHaveBeenCalledTimes(1);
+});
+
+it.each([403, 404])("기록 조회 %i 때 상태를 빼거나 재제출하지 않는다", async status => {
+  await open(image, { edit: false });
+  api.editHistory.mockRejectedValueOnce(new Error(String(status)));
+  await click(".pe-edit-ref");
+  const { HttpError } = await import("../src/lib/http");
+  api.prepareCreate.mockReturnValueOnce(async () => { throw new HttpError(status, "denied"); });
+  expect((await generate()).edit_state).toBeDefined();
+  expect(api.prepareCreate).toHaveBeenCalledTimes(1);
+});
+
+it.each(["remove", "replace"])("누락 A의 빈칸을 보존하고 B 토큰과 전송 순서를 맞춘다 %s", async action => {
+  media.fetchBlob.mockImplementation(async url => url === "/extra" ? null : new Blob(["media"]));
+  await open({ ...video, sheets: [], prompt: "@image2 @image3 @image3" });
+  expect(el(".partial-edit-gen").disabled).toBe(true);
+  expect(el('[aria-label="3번 레퍼런스 빼기"]')).toBeTruthy();
+  if (action === "remove") await click('[aria-label="2번 레퍼런스 빼기"]');
+  else await act(async () => {
+    el(".sl-reftray").dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), {
+      dataTransfer: { types: [DRAG_TYPES.asset], getData: () => JSON.stringify([{ project: "p", path: "a.png", name: "a.png", type: "image" }]) },
+    }));
+  });
+  const body = await generate();
+  expect(body.edit_state.prompt).toBe(action === "remove" ? " @image2 @image2" : "@image2 @image3 @image3");
+  expect(body.references.slice(2).map((r: { file_path: string }) => r.file_path)).toEqual(action === "remove" ? ["/other"] : ["asset:p|a.png", "/other"]);
+});
+
+it("빈 프레임 로딩 중 붙여넣기를 막고 완료 후 그린 장과 추가 참조 번호를 맞춘다", async () => {
+  await open({ ...video, prompt: "@image1 @image2 @image3 @image4" });
+  const key = (key: string) => act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true })); });
+  key("a"); key("c");
+  vi.useFakeTimers();
+  try {
+    await click('[aria-label="처음으로"]');
+    key("v");
+    expect(el(".partial-edit-count").textContent).toBe("2");
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    key("v");
+    expect(el(".partial-edit-count").textContent).toBe("3");
+  } finally { vi.useRealTimers(); }
+  await click('[aria-label="5번 레퍼런스 빼기"]');
+  const body = await generate();
+  expect(body.edit_state.prompt).toBe("@image2 @image3 @image4 ");
+  expect(body.edit_state.sheets.map((s: { timeSec: number }) => s.timeSec)).toEqual([0, 0.5, 1.5]);
+});
+
+it("구버전 응답에 local_source가 없으면 상태를 유지한다", async () => {
+  await open(image, { edit: false });
+  api.editHistory.mockResolvedValueOnce({ focus_id: "parent", versions: [] });
+  await click(".pe-edit-ref");
+  expect((await generate()).edit_state).toBeDefined();
+});
+
+it("첫 참조와 두 자리 번호를 구분해 제거한 자리만 당긴다", async () => {
+  const sheets = Array.from({ length: 8 }, (_, i) => ({ ...video.sheets[0], timeSec: (i + 1) / 2 }));
+  await open({ ...video, sheets, prompt: "@image1 @image9 @image10 <<<image_10>>> @image10x" });
+  await click('[aria-label="9번 레퍼런스 빼기"]');
+  const body = await generate();
+  expect(body.edit_state.prompt).toBe("@image1  @image9 @image9 @image10x");
+  expect(body.references[9].file_path).toBe("/other");
+});
+
+it("복원한 프롬프트에 대응하는 이미지가 없으면 제출하지 않는다", async () => {
+  await open({ ...video, prompt: "missing @image10" });
+  expect(el(".partial-edit-gen").disabled).toBe(true);
+  expect(host.textContent).toContain("참조 번호");
 });

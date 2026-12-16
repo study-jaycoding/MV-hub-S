@@ -863,16 +863,15 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   // Only a new DOM/GPU surface needs restoring; movement paints directly.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gpu, model]);
-  const onGpuSize = useCallback((src: string, size: { w: number; h: number }) => {
+  const onGpuSize = useCallback((ratios: ReadonlyMap<string, number>) => {
     if (cardShape !== "masonry") return;
-    const ratio = Math.max(.25, Math.min(4, size.w / size.h));
     let changed = false;
-    for (const card of model.cards) if (card.kind === "file" && api.assetThumbUrl(project, card.file.path, thumbPx, card.file.version) === src) {
-      const key = `${project}|${card.file.path}`;
+    for (const [id, ratio] of ratios) {
+      const key = `${project}|${id}`;
       if (graphCoverRatios.get(key) !== ratio) { graphCoverRatios.set(key, ratio); changed = true; }
     }
     if (changed) setRatioVersion(n => n + 1);
-  }, [cardShape, model, project, thumbPx]);
+  }, [cardShape, project]);
   const eventCard = (event: { target: EventTarget | null; clientX: number; clientY: number }): string | null => {
     const target = event.target;
     if (railTool === "hand" || !(target instanceof Element)) return null;

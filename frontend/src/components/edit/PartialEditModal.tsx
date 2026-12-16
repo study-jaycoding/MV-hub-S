@@ -20,7 +20,8 @@ import { HostConfirm } from "../common/HostConfirm";
 import { refSrc } from "../../lib/promptParts";
 import { isTopLayer, useModalFocus } from "../../lib/keyGate";
 import { useEscapeClose } from "../../lib/useEscapeClose";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { SEEDANCE_TOKEN_SRC, seedanceTokenRoles } from "../../lib/seedancePrompt";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { EDIT_STATE_FEATURE, hubHasFeature, subscribeHubFeatures } from "../../lib/hubFeatures";
 import { useT } from "../../lib/i18n";
 import { exceedsEditLimits, type EditStateV1, type SavedEditState } from "../../shared/contracts/editState";
@@ -164,6 +165,8 @@ export function PartialEditModal({
 }) {
   const t = useT();
   const supportsState = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(EDIT_STATE_FEATURE));
+  const [sourceCheck, setSourceCheck] = useState<{ id: string; sharedOnly: boolean } | null>(null);
+  const sharedOnly = sourceCheck?.id === gen.id && sourceCheck.sharedOnly;
   const saved = restore?.state;
   const asset = gen.assets?.[0];
   const isVideo = mode === "video";
@@ -294,7 +297,6 @@ export function PartialEditModal({
             }
             const extras = restore.from.references.slice(1 + Math.max(1, saved.sheets.length));
             const restored: ExtraRef[] = [];
-            const missing: string[] = [];
             for (const ref of extras) {
               const url = refSrc(ref.file_path);
               const name = ref.source || ref.file_path;
@@ -306,11 +308,10 @@ export function PartialEditModal({
                 restored.push({ ...assetIdentity(ref), uid: `ref-${++refUid.current}`, file_path: ref.file_path,
                   name, thumb: refSrc(ref.thumbnail_path) || url });
               } catch {
-                missing.push(name);
+                restored.push({ uid: `ref-${++refUid.current}`, file_path: "", name, thumb: "" });
               }
               if (!alive || !stillOpen()) return;
             }
-            if (missing.length) setNote(t("읽을 수 없어 제외한 추가 참조") + " · " + missing.join(", "));
             setExtraRefs(restored);
             const key = frameOf(saved.frameTime);
             curKeyRef.current = key;
@@ -436,9 +437,10 @@ export function PartialEditModal({
       return false;
     }
     const key = curKeyRef.current;
+    if (frameLoading) return false;
     if (sheetsRef.current.has(key)) return true;
     const blob = srcBlobRef.current;
-    if (key < 0 || frameLoading || !src || !blob) return false;
+    if (key < 0 || !src || !blob) return false;
     sheetsRef.current.set(key, { key, timeSec: frameTime, items: [], blob, url: URL.createObjectURL(blob), w: src.w, h: src.h });
     setSheetsTick((n) => n + 1);
     return true;
@@ -682,10 +684,31 @@ export function PartialEditModal({
     ...extraRefs.map((ref, index) => ({ token: `@image${index + frameSlots.length + 1}`, kind: "image" as const, name: ref.name, thumb: ref.thumb })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
   ] : []), [isVideo, frameSlotsKey, extraRefs]);
+  // 복원 중에는 일부 장만 준비돼 있다. 전부 열린 뒤부터 같은 장·참조의 번호를 따라간다.
+  const previousSlots = useRef<string[]>();
+  useLayoutEffect(() => {
+    if (!isVideo || stage !== "draw") return;
+    const next = [...frameSlots.map(slot => slot.key), ...extraRefs.map(ref => ref.uid)];
+    const before = previousSlots.current;
+    previousSlots.current = next;
+    if (!before || before.every((key, i) => key === next[i])) return;
+    setPrompt(text => text.replace(new RegExp(SEEDANCE_TOKEN_SRC, "gi"), (token, k1, n1, k2, n2) => {
+      if ((k1 || k2).toLowerCase() !== "image") return token;
+      const index = Number(n1 || n2) - 1;
+      const key = before[index];
+      if (!key || key === "now" || (index === 0 && next[0] === "now")) return token;
+      const newIndex = next.indexOf(key);
+      return newIndex < 0 ? "" : newIndex === index ? token : `@image${newIndex + 1}`;
+    }));
+  }, [stage, isVideo, frameSlotsKey, extraRefs]);
+  const missingRefs = extraRefs.filter(ref => !ref.file_path);
+  const missingNumber = useMemo(() => isVideo && [...seedanceTokenRoles(prompt).image.keys()]
+    .some(n => n > promptRefs.length), [isVideo, prompt, promptRefs.length]);
   const refsEditable = isVideo && stage === "draw" && !submitting;
   // 탐색기 파일은 올린 뒤에 칸에 넣는다 — 그사이 모델·그린 프레임 수가 바뀌면 그 함수가 쥔 한도·목록은 옛 것이라 지금 값을 여기서 읽는다(Codex D-①)
-  const refRoomRef = useRef({ max: maxImages, frames: frameRefCount, count: extraRefs.length, model: m.model });
-  useEffect(() => { refRoomRef.current = { max: maxImages, frames: frameRefCount, count: extraRefs.length, model: m.model }; });
+  const refRoom = { max: maxImages, frames: frameRefCount, count: extraRefs.length, missing: missingRefs.length, model: m.model };
+  const refRoomRef = useRef(refRoom);
+  refRoomRef.current = refRoom;
   const destination = () => {
     if (!stillOpen())
       throw new Error("계정·작업 공간이 바뀌었습니다. 수정 창을 다시 여세요.");
@@ -694,16 +717,20 @@ export function PartialEditModal({
     return canvas.destination(canvasTarget, gen);
   };
   const addImageRefs = (items: SpotlightAssetDragItem[], dropped = items.length, projectId = gen.project_id || undefined) => {
-    const { max, frames, count, model } = refRoomRef.current;
+    const { max, frames, count, missing, model } = refRoomRef.current;
     const images = items.filter((item) => item.type === "image");
-    const room = Math.max(0, max - frames - count);
+    const room = missing + Math.max(0, max - frames - count);
     const added = images.slice(0, room).map((item): ExtraRef => {
       const base = spotlightAssetRefBase(item);
       return { ...assetIdentityForProject(base, projectId), uid: `ref-${++refUid.current}`,
         file_path: base.file_path, name: base.name, thumb: base.thumb };
     });
     // 넣을 수만 센다 — 이미 있는 레퍼런스는 자르지 않는다(한도를 넘으면 tooManyRefs 가 제출만 막는다)
-    if (added.length) setExtraRefs((prev) => [...prev, ...added.slice(0, Math.max(0, max - frames - prev.length))]);
+    if (added.length) setExtraRefs(prev => {
+      let i = 0;
+      const filled = prev.map(ref => !ref.file_path && i < added.length ? { ...added[i++], uid: ref.uid } : ref);
+      return [...filled, ...added.slice(i, i + Math.max(0, max - frames - prev.length))];
+    });
     const left = dropped - added.length;
     if (left > 0) {
       flashMsg(images.length > added.length
@@ -774,6 +801,7 @@ export function PartialEditModal({
   const readyToSend =
     stage === "draw" &&
     !submitting &&
+    (!supportsState || !!uncertain || sourceCheck?.id === gen.id) &&
     !frameLoading &&
     !playing &&
     !!src &&
@@ -782,7 +810,7 @@ export function PartialEditModal({
     (isVideo || !!aspect) &&
     (!isVideo || videoDuration > 0 && (!optionName || optionValues.includes(option))) &&
     (!isVideo || successfulCostKey === editCostKey && cost !== null && Number.isFinite(cost)) &&
-    importingRefs === 0 && !tooManyRefs &&
+    importingRefs === 0 && !tooManyRefs && (!!uncertain || (!missingRefs.length && !missingNumber)) &&
     !blockedMessage &&
     workspaceReady && stillOpen();
 
@@ -977,7 +1005,7 @@ export function PartialEditModal({
     if (!src || !(extract ? readyToSend && background && !uncertain : canSubmit)) return;
     const params = extract ? { ...editParams, background: "transparent", output_format: "png" } : editParams;
     let editState: EditStateV1 | undefined;
-    if (supportsState && !uncertain) {
+    if (supportsState && !sharedOnly && !uncertain) {
       const base = { v: 1 as const, w: src.w, h: src.h, prompt };
       editState = isVideo
         ? { ...base, kind: "video", frameTime, sheets: sheets.map(({ timeSec, items }) => ({ timeSec, items })) }
@@ -1199,9 +1227,12 @@ export function PartialEditModal({
   // key 로 유료 요청이 이중 생성, 코덱스 BLOCK) + 그리기 단축키(Ctrl+Z 실행취소·Ctrl+Shift+Z/Ctrl+Y 다시,
   // [ ] 크기, D 펜 / E 지우개 / R 도형 — 웹 편집기와 동일 키) + 영상 프레임(←→ 한 프레임·Space 재생·Home End).
   // 입력창에 포커스가 있으면 그리기 단축키는 양보한다(텍스트 undo·괄호 입력 보존).
+  const currentDraw = useRef(draw);
+  useLayoutEffect(() => { currentDraw.current = draw; });
   const closable = stage !== "wait" && !submitting;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const draw = currentDraw.current;
       if (!isTopLayer(editLayer) || e.key === "Escape") return; // 아래 useEscapeClose 가 맡는다
       const t = e.target instanceof Element ? e.target : null;
       if (t?.closest("textarea, input, select, [contenteditable]")) return;
@@ -1339,7 +1370,9 @@ export function PartialEditModal({
 
         {error && <div className="partial-edit-error">{error}</div>}
         {note && <div className="partial-edit-note">{note}</div>}
-        {!supportsState && <div className="partial-edit-note">{t("이 허브는 상자 위치를 저장하지 않아요")}</div>}
+        {supportsState && !sourceCheck && !uncertain && <div className="partial-edit-note">{t("원본의 수정 기록을 확인하고 있습니다")}</div>}
+        {sharedOnly && <div className="partial-edit-note">{t("이 PC에 원본이 없어 새 수정은 기록에 연결되지 않으며 수정 상태를 저장하지 않습니다")}</div>}
+        {!supportsState && !sharedOnly && <div className="partial-edit-note">{t("이 허브는 상자 위치를 저장하지 않아요")}</div>}
         {missingModel && <div className="partial-edit-note">{t("저장한 모델을 쓸 수 없습니다. 모델을 다시 선택해 주세요")}</div>}
         {restoredExtract && stage === "draw" && <div className="partial-edit-note">
           {t("이 영역만 투명 PNG로 추출합니다")} · {restoredExtract.n}
@@ -1546,7 +1579,7 @@ export function PartialEditModal({
                         {extraRefs.map((ref, index) => (
                           <div key={ref.uid} className="sl-reftray-item" title={`${index + frameSlots.length + 1}. ${ref.name}`}>
                             <span className="sl-reftray-num">{index + frameSlots.length + 1}</span>
-                            <img src={ref.thumb} alt="" draggable={false} />
+                            {ref.thumb ? <img src={ref.thumb} alt="" draggable={false} /> : <span className="sl-reftray-ph" />}
                             <span className="sl-reftray-name">{ref.name}</span>
                             <button type="button" className="sl-reftray-x" title="빼기" aria-label={`${index + frameSlots.length + 1}번 레퍼런스 빼기`}
                               disabled={!refsEditable} onMouseDown={(e) => e.preventDefault()}
@@ -1744,6 +1777,10 @@ export function PartialEditModal({
                   <div className="partial-edit-hint">워크스페이스 확인 후 생성할 수 있습니다.</div>
                 )}
                 {blockedMessage && <div className="partial-edit-hint">{blockedMessage}</div>}
+                {missingNumber && !uncertain && <div className="partial-edit-hint">{t("이미지가 없는 참조 번호를 확인해 주세요")}</div>}
+                {missingRefs.length > 0 && <div className="partial-edit-note">
+                  {t("읽지 못한 참조를 빼거나 이미지를 놓아 빈칸부터 채워 주세요")} · {missingRefs.map(ref => ref.name).join(", ")}
+                </div>}
                 {tooManyRefs && (
                   <div className="partial-edit-hint">
                     {modelLabel(m.model)} 는 그린 프레임 포함 이미지 {maxImages}장까지입니다 — 레퍼런스나 그린 프레임을 {frameRefCount + extraRefs.length - maxImages}개 빼세요.
@@ -1867,7 +1904,7 @@ export function PartialEditModal({
           submitting={submitting} queuedId={queuedId} sourceDuration={videoDuration}
           onOpen={stage === "draw" && !submitting && onOpenVersion ? (next) => switchTo(next) : undefined}
           onRestore={stage === "draw" && !submitting && onOpenVersion ? (from, base, state) => switchTo(base, { from, state }) : undefined}
-          onCurrentLabel={setTargetLabel} />
+          onSourceCheck={setSourceCheck} onCurrentLabel={setTargetLabel} />
       </div>
       {askSwitch && (
         <HostConfirm label="그린 표시 바꾸기" title="그린 표시를 바꿀까요?" confirmLabel="바꾸기"

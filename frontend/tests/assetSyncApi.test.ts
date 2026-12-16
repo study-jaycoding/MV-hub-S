@@ -50,3 +50,14 @@ it("keeps every proof for a SHA-only reference", () => {
   const index = indexAssetReceipts([...rows, { ...row, server_origin: "https://b" }], "https://a");
   expect(index({ content_sha: "x", target_project_id: "p" }).ready).toEqual(rows);
 });
+
+it("팀 재지정만 workspace_id 쿼리를 추가하고 기존 본문을 보존한다", async () => {
+  const fetcher = vi.fn(async (_url: string, _init: RequestInit) => ok());
+  vi.stubGlobal("fetch", fetcher);
+  const target = { project: "P", dir: "a" };
+  await api.controlAssetDestinations("retarget", "ctx", [], target, "a/b");
+  await api.controlAssetDestinations("retarget", "ctx", [], target);
+  await api.controlAssetDestinations("approve", "ctx", [], undefined, "team");
+  expect(fetcher.mock.calls.map(([url]) => url.split("/").pop())).toEqual(["retarget?workspace_id=a%2Fb", "retarget", "approve"]);
+  expect(JSON.parse(String(fetcher.mock.calls[0][1].body))).toEqual({ context: "ctx", items: [], ...target });
+});
