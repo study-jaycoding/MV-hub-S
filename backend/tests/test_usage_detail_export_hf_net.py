@@ -22,7 +22,7 @@ from test_manage_my_usage import _account, auth_on
 TODAY = START + repo.DAY_MS
 HOUR = 3_600_000
 PATH = '/api/manage/usage-detail-export'
-HF = {'hf_source', 'hf_charged', 'hf_refunded', 'hf_net', 'hf_basis'}
+HF = {'duration_seconds', 'result_count', 'hf_source', 'hf_charged', 'hf_refunded', 'hf_net', 'hf_basis'}
 LEGACY = ('date created_local user_email user_id user_name workspace_name project_id project_name '
           'folder_path model output_type status credits credit_basis elapsed_seconds started_local '
           'completed_local is_final is_shared is_deleted job_id').split()
@@ -73,12 +73,13 @@ def test_refund_zero_and_signed_net(usage_world):
 
 
 def test_fact_columns_and_dashboard_totals_unchanged(usage_world):
-    fact(real_credits=0, elapsed_seconds=2.345, project_id='p')
+    fact(real_credits=0, elapsed_seconds=2.345, duration_seconds=6, result_count=2, project_id='p')
     fact('b', job='j', email='b@x', est_credits=.005, status='failed', is_deleted=True)
     fact('c', job=None, est_credits=None, created_at=None, is_deleted=True)
     store_day(TODAY, [api_row(), api_row('match', generation_id='job-f')])
     before = manage_db.team_overview()['totals']
     rows = export()
+    assert [(r['duration_seconds'], r['result_count']) for r in rows if r['project_id'] == 'p'] == [(6, 2)]
     mv = [{k: v for k, v in row.items() if k not in HF} for row in rows if row['hf_source'] == 'mv']
     assert mv == manage_db.team_usage_detail_export()
     assert len(mv) == before['count'] == 3
@@ -262,7 +263,7 @@ def test_api_only_generation_and_charge_sources(usage_world):
         assert r['hf_basis'] == 'applied' and amounts(r) == (1.5, .25, 1.25)
         assert all(r[key] is None for key in (
             'project_name', 'project_id', 'folder_path', 'credits', 'credit_basis', 'elapsed_seconds',
-            'started_local', 'completed_local', 'is_final', 'is_shared', 'is_deleted'))
+            'duration_seconds', 'result_count', 'started_local', 'completed_local', 'is_final', 'is_shared', 'is_deleted'))
 
 
 def test_filtered_fact_is_not_api_only(usage_world):

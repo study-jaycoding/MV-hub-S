@@ -300,10 +300,12 @@ class ManageTelemetryTests(unittest.TestCase):
                     "VALUES(?, 'me','p','done','2026-08-02',2,?,'team','ws1','Workspace 1')",
                     (gid, uid),
                 )
-        manage.mark_telemetry_dirty(["g1", "g2", "g3"])
+        # 첫 격리 드레인이 모든 작성자를 한 번 등록한다.
         result = drain_isolated_telemetry()
         self.assertEqual(result["upserted"], 2)
         self.assertEqual(result["failed"], 1)
+        self.assertEqual(repo.get_setting("telemetry_duration_backfill_origin"), "isolated")
+        self.assertEqual(drain_isolated_telemetry()["upserted"], 0)
         with manage_db.get_connection() as conn:
             rows = conn.execute(
                 "SELECT local_gen_id,account_email FROM team_generation_fact ORDER BY local_gen_id"

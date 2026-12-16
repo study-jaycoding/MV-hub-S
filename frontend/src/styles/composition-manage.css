@@ -1218,6 +1218,11 @@ table.dash-tree td.c { text-align: center; }
 .usage-tooltip > span { display: flex; justify-content: space-between; gap: 14px; color: var(--text); font-size: 13px; }
 .usage-tooltip > span b { font-weight: 600; }
 .usage-tooltip-title { padding-bottom: 8px; border-bottom: 1px solid rgba(255,255,255,.09); font-size: 13.5px; }
+.usage-duration-table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.usage-duration-table th { text-align: left; font-weight: 600; overflow-wrap: anywhere; }
+.usage-duration-table td, .usage-duration-table thead th + th { padding-left: 14px; text-align: right; white-space: nowrap; }
+.usage-duration-table thead th, .usage-duration-table td.dim { color: var(--muted); }
+.usage-duration-table tbody th, .usage-duration-table td { padding-top: 8px; }
 .usage-tooltip em { color: #d4d7dd; font-style: normal; font-weight: 600; }
 .usage-model-list { display: grid; align-content: start; flex: 1 1 auto; gap: 10px; padding: 14px; }
 .usage-model-list > div { display: grid; grid-template-columns: minmax(90px, 150px) 1fr auto; gap: 10px; font-size: 10px; }

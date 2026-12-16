@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS team_generation_fact (
     est_credits     REAL,
     credit_source   TEXT,
     elapsed_seconds REAL,
+    duration_seconds REAL,
+    result_count INTEGER,
     created_at      TEXT,                    -- 생성일
     task_activity_at TEXT,                   -- 작성자/명시 배치 활동. 수신 시각과 분리
     started_at      TEXT,
@@ -93,6 +95,10 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE team_generation_fact ADD COLUMN workspace_name TEXT")
     if "task_activity_at" not in columns:
         conn.execute("ALTER TABLE team_generation_fact ADD COLUMN task_activity_at TEXT")
+    if "duration_seconds" not in columns:
+        conn.execute("ALTER TABLE team_generation_fact ADD COLUMN duration_seconds REAL")
+    if "result_count" not in columns:
+        conn.execute("ALTER TABLE team_generation_fact ADD COLUMN result_count INTEGER")
     if "result_bytes" not in columns:
         conn.execute("ALTER TABLE team_generation_fact ADD COLUMN result_bytes INTEGER")
     if "result_head_sha" not in columns:
@@ -232,6 +238,9 @@ _UPSERT_SET = (
     "est_credits=COALESCE(excluded.est_credits, team_generation_fact.est_credits), "
     "credit_source=COALESCE(excluded.credit_source, team_generation_fact.credit_source), "
     "elapsed_seconds=excluded.elapsed_seconds, created_at=excluded.created_at, "
+    "result_count=COALESCE(excluded.result_count, team_generation_fact.result_count), "
+    "duration_seconds=CASE WHEN excluded.result_count IS NOT NULL THEN excluded.duration_seconds "
+    "ELSE COALESCE(excluded.duration_seconds, team_generation_fact.duration_seconds) END, "
     "task_activity_at=excluded.task_activity_at, "
     "started_at=excluded.started_at, completed_at=excluded.completed_at, sort_ts=excluded.sort_ts, "
     "is_final=excluded.is_final, is_shared=excluded.is_shared, is_deleted=excluded.is_deleted, "
@@ -250,7 +259,7 @@ _FACT_COLS = (
     "real_credits", "est_credits", "credit_source", "elapsed_seconds",
     "created_at", "task_activity_at", "started_at", "completed_at", "sort_ts",
     "is_final", "is_shared", "is_deleted", "deleted_at", "last_seen_at", "updated_at",
-    "result_bytes", "result_head_sha",
+    "result_bytes", "result_head_sha", "duration_seconds", "result_count",
 )
 
 _HEAD_SHA_RE = re.compile(r"[0-9a-f]{64}")
@@ -269,6 +278,30 @@ def fingerprint_pair(it: dict) -> tuple[Optional[int], Optional[str]]:
     return size, head
 
 
+def _result_values(
+    it: dict, existing_rows: list[sqlite3.Row], gid: str, jid: Optional[str],
+) -> tuple[float | None, int | None]:
+    duration, count = it.get("duration_seconds"), it.get("result_count")
+    if type(duration) not in (int, float) or not 0 < duration <= 86_400:
+        duration = None
+    if type(count) is int and 0 <= count <= 10_000:
+        return duration, count  # 새 PC는 영상이 없어졌을 때 길이도 지운다.
+
+    # 로컬 ID가 바뀌면 기존 행이 지워진다. 다른 job 행의 값과 조합하지 않는다.
+    if jid and any(row["local_gen_id"] != gid for row in existing_rows):
+        pairs = set()
+        for row in existing_rows:
+            pair = row["duration_seconds"], row["result_count"]
+            if pair == (None, None):
+                continue
+            if row["local_gen_id"] == gid:
+                return pair
+            pairs.add(pair)
+        if pairs:
+            return next(iter(pairs)) if len(pairs) == 1 else (None, None)
+    return duration, None
+
+
 def _fact_values(account_email: str, cu: Optional[str], gid: str, it: dict, now: str) -> tuple:
     """_FACT_COLS 순서에 맞춘 INSERT 값 튜플. 일반 upsert·tombstone 신규행이 공용."""
     from .workspace_context import workspace_columns
@@ -284,7 +317,7 @@ def _fact_values(account_email: str, cu: Optional[str], gid: str, it: dict, now:
         it.get("started_at"), it.get("completed_at"), it.get("sort_ts"),
         1 if it.get("is_final") else 0, 1 if it.get("is_shared") else 0,
         1 if it.get("is_deleted") else 0, it.get("deleted_at"), now, now,
-        *fingerprint_pair(it),
+        *fingerprint_pair(it), it["duration_seconds"], it["result_count"],
     )
 
 
@@ -351,6 +384,8 @@ def upsert_facts(
             prepared = merge_task_activity_location(existing, {
                 **it, "workspace_scope": scope, "workspace_id": wid, "workspace_name": name,
             })
+            duration, count = _result_values(it, existing_rows, gid, jid)
+            prepared.update(duration_seconds=duration, result_count=count)
             clear_pair = False
             if fingerprint_pair(prepared) == (None, None):
                 # 지워질 같은 job 의 다른 행이 지문을 갖고 있었으면 잃지 않게. 쌍이 여러 종류면 고르지 않고
@@ -365,13 +400,15 @@ def upsert_facts(
                     "AND local_gen_id<>?",
                     (account_email, jid, gid),
                 )
-            # tombstone(삭제 통보, T5): 기존 팩트가 있으면 is_deleted 만 세팅하고 차원(프로젝트·모델·크레딧)은
+            # tombstone(삭제 통보, T5): 기존 팩트가 있으면 삭제 상태·결과만 갱신하고 차원(프로젝트·모델·크레딧)은
             # 보존한다(전체 덮어쓰기 금지). 없으면 스냅샷 기반으로 신규행 삽입 → 미전송 삭제분도 비용 집계.
             if it.get("is_deleted"):
                 cur = conn.execute(
                     "UPDATE team_generation_fact SET is_deleted=1, deleted_at=?, "
+                    "duration_seconds=CASE WHEN ? IS NOT NULL THEN ? ELSE COALESCE(?, duration_seconds) END, "
+                    "result_count=COALESCE(?, result_count), "
                     "last_seen_at=?, updated_at=? WHERE account_email=? AND local_gen_id=?",
-                    (now, now, now, account_email, gid),
+                    (now, count, duration, duration, count, now, now, account_email, gid),
                 )
                 if cur.rowcount == 0:  # 팩트 없음 → 스냅샷으로 전체행 삽입(is_deleted=1 포함)
                     conn.execute(sql, _fact_values(account_email, cu, gid, prepared, now))
@@ -966,7 +1003,7 @@ def _query_usage_detail_rows(
         account_emails=account_emails, time_from=time_from, time_to=time_to,
     )
     match_fields = (
-        ", id, workspace_scope, workspace_id, "
+        ", duration_seconds, result_count, id, workspace_scope, workspace_id, "
         "CAST(ROUND((julianday(created_at)-2440587.5)*86400000) AS INTEGER) AS time_ms"
         if include_match_fields else ""
     )
@@ -1147,6 +1184,8 @@ def fact_usage(
     # 대시보드 공유·최종 칸(2026-12-16) — 공유 수·공유/최종 크레딧과 개/장 단위용 결과물 종류.
     # 종류는 모든 단계(여기·폴더 합치기·프런트 에피소드 합치기)에서 같은 규칙 = 빈 값을 뺀 MAX(Codex 설계 확인 2).
     share_cols = (
+        "SUM(duration_seconds) AS duration_seconds, "
+        "SUM(CASE WHEN is_shared THEN duration_seconds END) AS shared_duration_seconds, "
         "COALESCE(SUM(is_shared),0) AS shared_count, "
         f"COALESCE(SUM(CASE WHEN is_shared THEN {_CREDIT} ELSE 0 END),0) AS shared_credits, "
         f"COALESCE(SUM(CASE WHEN is_final THEN {_CREDIT} ELSE 0 END),0) AS final_credits, "
@@ -1223,6 +1262,8 @@ def fact_usage(
                 "credits": r["credits"] or 0,
                 "final_count": r["final_count"] or 0,
                 "elapsed_seconds": r["elapsed_seconds"] or 0,
+                "duration_seconds": r["duration_seconds"],
+                "shared_duration_seconds": r["shared_duration_seconds"],
                 "shared_count": r["shared_count"] or 0,
                 "shared_credits": r["shared_credits"] or 0,
                 "final_credits": r["final_credits"] or 0,

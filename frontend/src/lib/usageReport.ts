@@ -189,7 +189,7 @@ function safeText(value: unknown): string {
 
 // 프로젝트 상세 보고서 — 생성물 1건 = 1행. 폴더 경로는 관리 요약과 같은 규칙으로 에피소드/씬·컷을 쪼갠다.
 // 한글 머리글이라 Excel 이 바로 읽도록 UTF-8 BOM 을 앞에 붙인다(HF 호환 CSV 는 BOM 없음 — 그쪽 규격 유지).
-// 크레딧은 행별로 반올림하지 않는다 — 합계 대조용이라 원본 정밀도를 지킨다(코덱스 P3). 소요시간만 0.1초로.
+// 크레딧은 행별로 반올림하지 않는다 — 합계 대조용이라 원본 정밀도를 지킨다(코덱스 P3). 소요시간과 길이는 0.1초로.
 export function buildProjectDetailCsv(
   rows: UsageDetailRowLike[],
   modelDisplayName: (model: string) => string,
@@ -199,7 +199,7 @@ export function buildProjectDetailCsv(
       "날짜", "생성 시각", "워크스페이스", "프로젝트", "프로젝트 ID", "에피소드", "씬/컷", "폴더 경로",
       "작성자", "이메일", "작성자 ID", "모델", "출력", "상태",
       "크레딧", "크레딧 근거", "만든 곳", "힉스필드 차감", "힉스필드 환불", "힉스필드 순사용", "힉스필드 기준",
-      "생성 소요시간(초)", "시작", "완료",
+      "생성 소요시간(초)", "길이(초)", "결과 파일 수", "시작", "완료",
       "최종본", "공유", "삭제", "Job ID",
     ],
     ...(rows || []).map((row) => {
@@ -227,6 +227,8 @@ export function buildProjectDetailCsv(
         row.hf_net ?? "",
         row.hf_basis ? safeText(HF_BASIS_LABEL[row.hf_basis] ?? row.hf_basis) : "",
         row.elapsed_seconds == null ? "" : Math.round(Number(row.elapsed_seconds) * 10) / 10,
+        row.duration_seconds == null ? "" : Math.round(row.duration_seconds * 10) / 10,
+        row.result_count ?? "",
         safeText(row.started_local),
         safeText(row.completed_local),
         yesNo(row.is_final),

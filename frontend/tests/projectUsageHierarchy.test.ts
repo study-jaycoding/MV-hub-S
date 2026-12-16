@@ -37,6 +37,23 @@ function folder(
 }
 
 describe("project usage hierarchy", () => {
+  it("에피소드와 모델은 알려진 길이만 더하고 모두 모르면 null을 유지한다", () => {
+    const sequence = (path: string, duration: number | null, shared: number | null) => {
+      const row = folder(path, 1, 0, 1, 5, "", "");
+      const lengths = { duration_seconds: duration, shared_duration_seconds: shared };
+      return { ...row, ...lengths, models: row.models.map((model) => ({ ...model, ...lengths })) };
+    };
+    const [empty, mixed] = buildProjectUsageHierarchy([
+      sequence("a/1", null, null), sequence("a/2", null, null),
+      sequence("b/1", null, null), sequence("b/2", 10, null), sequence("b/3", 4, 4),
+    ]);
+    for (const row of [empty, empty.models[0]]) {
+      expect([row.duration_seconds, row.shared_duration_seconds]).toEqual([null, null]);
+    }
+    for (const row of [mixed, mixed.models[0]]) {
+      expect([row.duration_seconds, row.shared_duration_seconds]).toEqual([14, 4]);
+    }
+  });
   it("에피소드 아래 시퀀스를 묶고 각 단계의 사용량을 합산한다", () => {
     const result = buildProjectUsageHierarchy([
       folder("ep002/c0010", 1, 0, 2, 60, "2026-08-04", "2026-08-04"),

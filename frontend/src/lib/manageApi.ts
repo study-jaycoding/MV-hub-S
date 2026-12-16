@@ -370,6 +370,8 @@ export interface TeamUsageDetailRow {
   hf_net?: number | null;
   hf_basis?: "applied" | "pending" | "not_found" | "unavailable" | "duplicate";
   elapsed_seconds: number | null;
+  duration_seconds?: number | null;
+  result_count?: number | null;
   started_local: string | null;
   completed_local: string | null;
   is_final: number | null;

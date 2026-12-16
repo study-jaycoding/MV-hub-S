@@ -520,11 +520,14 @@ def _telemetry_snapshot(conn, gen_id: str, gen) -> dict[str, Any]:
         if gen["creator_uid"]:
             cr = conn.execute("SELECT name FROM creator WHERE uid=?", (gen["creator_uid"],)).fetchone()
             snap["creator_name"] = cr["name"] if cr else None
-        at = conn.execute("SELECT type FROM asset WHERE generation_id=? LIMIT 1", (gen_id,)).fetchone()
-        snap["output_type"] = at["type"] if at else None
         fp_rows = conn.execute(
-            "SELECT result_bytes, result_head_sha FROM asset WHERE generation_id=?", (gen_id,)
+            "SELECT type, result_bytes, result_head_sha FROM asset WHERE generation_id=?", (gen_id,)
         ).fetchall()
+        snap["output_type"] = fp_rows[0]["type"] if fp_rows else None
+        snap["result_count"] = len(fp_rows)
+        snap["duration_seconds"] = _manage_telemetry.video_duration_seconds(
+            gen["params"], sum(row["type"] == "video" for row in fp_rows),
+        )
         if len(fp_rows) == 1 and fp_rows[0]["result_bytes"] and fp_rows[0]["result_head_sha"]:
             snap["result_bytes"] = fp_rows[0]["result_bytes"]
             snap["result_head_sha"] = fp_rows[0]["result_head_sha"]

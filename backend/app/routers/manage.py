@@ -418,6 +418,8 @@ class TelemetryFactIn(BaseModel):
     est_credits: Optional[float] = None
     credit_source: Optional[str] = None
     elapsed_seconds: Optional[float] = None
+    duration_seconds: Optional[Any] = None
+    result_count: Optional[Any] = None
     created_at: Optional[str] = None
     task_activity_at: Optional[str] = None
     started_at: Optional[str] = None
@@ -484,7 +486,7 @@ def telemetry_push(body: TelemetryPushIn, request: Request):
     # skipped = 서버가 반영 안 한 항목(미링크 전체·남의 것). 클라가 이것만 재시도로 남기고 나머지는 정리.
     # result_fingerprint = 이 서버는 결과 파일 지문 칸을 저장한다 — 로컬은 이 표식이 있는 응답에서만
     # '지문 전달 완료'로 친다(옛 서버는 필드를 버리고도 성공을 돌려주기 때문).
-    return {"upserted": n, "skipped": skipped, "result_fingerprint": 1}
+    return {"upserted": n, "skipped": skipped, "result_fingerprint": 1, "fact_duration": 1}
 
 
 def _usage_emails(

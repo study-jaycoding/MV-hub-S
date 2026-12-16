@@ -13,7 +13,8 @@ const mocks = vi.hoisted(() => ({ summary: vi.fn(), projectSummary: vi.fn(), all
 vi.mock("../src/lib/manageApi", () => ({ manageApi: { summary: mocks.summary, projectSummary: mocks.projectSummary } }));
 vi.mock("../src/lib/projectApi", () => ({ projectApi: { allProjectMembers: mocks.allProjectMembers, visibleProjectMembers: mocks.visibleProjectMembers } }));
 vi.mock("../src/components/manage/WorkspaceUsageDashboard", () => ({
-  HoverMetric: ({ value }: { value: number }) => <span>{Number(value.toFixed(1))}</span>, // 숫자만 — 정보 창은 usageHoverTooltip 시험
+  HoverMetric: ({ value, metric }: { value: number; metric: string }) =>
+    <span>{Number(value.toFixed(1))}{metric.endsWith("duration") ? "s" : ""}</span>,
   HoverDetail: ({ children, detail }: { children: React.ReactNode; detail: React.ReactNode }) => <span>{children}<span data-hover-detail>{detail}</span></span>,
   WorkspaceUsageDashboard: ({ tableSlot, onToggleConsole, onToggleDetail }: { tableSlot?: React.ReactNode; onToggleConsole?: () => void; onToggleDetail?: () => void }) => (
     <div><button type="button" data-console onClick={onToggleConsole} /><button type="button" data-detail onClick={onToggleDetail} />{tableSlot}</div>
@@ -147,7 +148,7 @@ it("안 C 표 — 묶음 머리글 · 멤버 알약 둘 + '+N' · 번갈아 회�
   expect(sequences.map((row) => row.classList.contains("dash-zebra"))).toEqual([false, true, false]); // 폴더 아래 첫 줄은 어둡게
   const cells = (row: Element) => [...row.children].map((td) => td.textContent); // 바로 아래 칸만(멤버 정보 창 표의 칸 제외)
   // 0 이름 · 1 멤버 · 2~4 개수 · 5~6 YIELD(%) · 7~9 크레딧 · 10~12 시간 · 13 기간
-  // 생성·공유 길이는 2단계 전까지 '—', 렌더 = 지금 '생성시간'
+  // 길이 필드가 없는 옛 서버의 렌더 값은 그대로 표시한다.
   expect(cells(sequences[0]).slice(2, 13)).toEqual(["3", "3", "1", "100", "33.3", "3", "3", "1", "—", "—", "1m30s"]);
   expect(cells(sequences[1]).slice(2, 13)).toEqual(["1", "—", "0", "—", "0", "1", "—", "—", "—", "—", "—"]);
   expect(cells(sequences[2]).slice(2, 13)).toEqual(["0", "0", "0", "0", "0", "0", "0", "0", "—", "—", "—"]);
@@ -190,4 +191,24 @@ it("L3-4 상세 판이 닫혀 있으면 요약을 읽지 않고, 열면 읽고 �
   await click("[data-detail]"); // 닫기
   await render("a", 2);
   expect(mocks.summary).toHaveBeenCalledTimes(1);
+});
+
+
+it("생성·공유 길이는 알려진 모델 합이며 생성 길이를 알 때만 공유 0s를 표시한다", async () => {
+  const video = { model: "v", count: 2, credits: 2, duration_seconds: 10, shared_count: 0, shared_duration_seconds: null };
+  const image = { model: "i", count: 1, credits: 1, duration_seconds: null, shared_count: 1, shared_duration_seconds: null };
+  const sets = [[image], [video], [video, image], [video, { ...video, model: "v2", duration_seconds: 4, shared_count: 1, shared_duration_seconds: 4 }], [{ model: "old", count: 1, credits: 1 }]];
+  mocks.summary.mockResolvedValue({ projects: sets.map((models, i) => ({
+    pid: String(i), name: "p" + i, gen_count: models.reduce((sum, m) => sum + m.count, 0),
+    final_count: 0, credits: 1, elapsed_total: 90, models, folders: [],
+  })) });
+  await render("a");
+  await click("[data-detail]");
+  const times = Object.fromEntries([...host.querySelectorAll(".dash-summary tbody tr.dash-row")].map((row) => [
+    row.querySelector(".dash-name")!.textContent, [...row.children].slice(12).map((td) => td.textContent),
+  ]));
+  expect(times).toEqual({
+    p0: ["—", "—", "1m30s"], p1: ["10s", "0s", "1m30s"], p2: ["10s", "0s", "1m30s"],
+    p3: ["14s", "4s", "1m30s"], p4: ["—", "—", "1m30s"],
+  });
 });

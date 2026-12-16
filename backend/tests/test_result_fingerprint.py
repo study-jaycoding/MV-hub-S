@@ -364,12 +364,14 @@ class DrainOriginTests(unittest.TestCase):
     def test_push_goes_to_the_captured_origin(self):
         from app.routers import _proxy, _telemetry
 
-        addresses = iter(["http://A:8010", "http://B:8010", "http://A:8010"])
+        addresses = iter(["http://A:8010", "http://B:8010"])
         seen = {}
 
         def fake_drain(push, *, my_uid, target_origin, current_origin):
             push([{"local_gen_id": "g1"}])  # 이 사이 설정 주소가 B 로 바뀌어도
             seen["target"] = target_origin
+            self.assertNotEqual(current_origin(), target_origin)
+            self.assertEqual((_proxy.base_url(), _proxy.token()), (target_origin, "t"))
 
         def fake_proxy_json(method, path, *, body=None, base=None, **_):
             seen["base"] = base
@@ -377,9 +379,9 @@ class DrainOriginTests(unittest.TestCase):
 
         with patch.object(_telemetry, "MANAGE_ENABLED", True), patch.object(
             _proxy, "proxying", lambda: True
-        ), patch.object(_proxy, "base_url", lambda: next(addresses)), patch.object(
+        ), patch.object(_telemetry.shared_connection, "stored_connection", lambda: (next(addresses), "t")), patch.object(
             _proxy, "proxy_json", fake_proxy_json
-        ), patch.object(_proxy, "token", lambda: "t"), patch.object(  # 토큰은 이 시험의 뜻 밖 — 기본 DB 를 읽지 않게
+        ), patch.object(
             _telemetry, "drain_remote_telemetry", fake_drain
         ), patch.object(
             _telemetry, "drain_remote_account_reports", lambda *a, **k: None

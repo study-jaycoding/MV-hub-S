@@ -32,7 +32,12 @@ export interface Workspace {
   user_role?: string | null;
 }
 
-export interface ProjectModelUsage {
+interface UsageDuration {
+  duration_seconds?: number | null;
+  shared_duration_seconds?: number | null;
+}
+
+export interface ProjectModelUsage extends UsageDuration {
   model: string;
   count: number;
   credits: number;
@@ -54,7 +59,7 @@ export interface ProjectCreatorUsage {
   shared_count?: number;
 }
 
-export interface ProjectFolderUsage {
+export interface ProjectFolderUsage extends UsageDuration {
   folder_path: string;
   count: number;
   final_count: number;

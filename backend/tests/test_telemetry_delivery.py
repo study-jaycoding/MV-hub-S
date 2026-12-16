@@ -202,3 +202,39 @@ def test_manage_off_proxy_drain_does_not_touch_account_report_sidecar():
     telemetry_drain.assert_not_called()
     report_drain.assert_not_called()
     _reset_scheduler()
+
+
+@pytest.mark.parametrize("change", ["address", "token", "account"])
+def test_change_during_push_stops_next_batch_and_backfill(isolated_content_db, monkeypatch, change):
+    from app.services import telemetry_drain, hf_balance_delivery
+
+    stored = ["https://a.invalid", "first"]
+    epoch = [1]
+    sent = []
+    rows = [{"local_gen_id": "one", "dirty_rev": 1}]
+    monkeypatch.setattr(_telemetry, "MANAGE_ENABLED", True)
+    monkeypatch.setattr(_telemetry._proxy, "proxying", lambda: True)
+    monkeypatch.setattr(_telemetry.repo, "get_my_uid", lambda: "me")
+    monkeypatch.setattr(_telemetry.shared_connection, "stored_connection", lambda: tuple(stored))
+    monkeypatch.setattr(_telemetry.active_account, "account_epoch", lambda: epoch[0])
+    monkeypatch.setattr(_telemetry, "drain_remote_account_reports", lambda *a, **k: None)
+    monkeypatch.setattr(hf_balance_delivery, "drain", lambda *a, **k: None)
+    monkeypatch.setattr(telemetry_drain, "_prepare_batch", lambda **_: {
+        "dirty": [{}] * 500, "facts": rows, "sent": rows, "non_sent": [],
+    })
+
+    def push(method, path, *, base, body):
+        sent.append(base)
+        if change == "account":
+            epoch[0] += 1
+        elif change == "address":
+            stored[0] = "https://b.invalid"
+        else:
+            stored[1] = "second"
+        assert _telemetry._proxy.token() == "first"
+        return {"fact_duration": 1, "upserted": 1, "skipped": []}
+
+    monkeypatch.setattr(_telemetry._proxy, "proxy_json", push)
+    _telemetry._drain_once()
+    assert sent == ["https://a.invalid"]
+    assert not _telemetry.repo.get_setting("telemetry_duration_backfill_origin")

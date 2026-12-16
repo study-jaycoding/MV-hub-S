@@ -22,7 +22,7 @@ const apiRow: UsageDetailRowLike = {
 };
 
 describe("usage report", () => {
-  it("builds the 28-column project detail CSV with BOM and original credit precision", () => {
+  it("builds the 30-column project detail CSV with BOM and original credit precision", () => {
     const csv = buildProjectDetailCsv([
       {
         date: "2026-09-01",
@@ -45,6 +45,8 @@ describe("usage report", () => {
         hf_net: 12.34,
         hf_basis: "applied",
         elapsed_seconds: 83.26,
+        duration_seconds: 9.95,
+        result_count: 2,
         started_local: "2026-09-01 09:00:05",
         completed_local: "2026-09-01 09:01:28",
         is_final: 1,
@@ -79,17 +81,17 @@ describe("usage report", () => {
 
     const lines = csv.split("\r\n");
     expect(csv.charCodeAt(0)).toBe(0xfeff);
-    expect(lines[0].split(",")).toHaveLength(28);
+    expect(lines[0].split(",")).toHaveLength(30);
     expect(lines[0].slice(1)).toBe(
       "날짜,생성 시각,워크스페이스,프로젝트,프로젝트 ID,에피소드,씬/컷,폴더 경로,작성자,이메일,작성자 ID,모델,출력,상태," +
-      "크레딧,크레딧 근거,만든 곳,힉스필드 차감,힉스필드 환불,힉스필드 순사용,힉스필드 기준,생성 소요시간(초),시작,완료,최종본,공유,삭제,Job ID",
+      "크레딧,크레딧 근거,만든 곳,힉스필드 차감,힉스필드 환불,힉스필드 순사용,힉스필드 기준,생성 소요시간(초),길이(초),결과 파일 수,시작,완료,최종본,공유,삭제,Job ID",
     );
     expect(lines[1]).toBe(
       '2026-09-01,2026-09-01 09:00:00,뻘뻘뻘,"Project, A",p1,e001,s02/c0010,e001/s02/c0010,아티스트,artist@example.com,' +
-      "user_1,Seedance 2.5,video,done,12.346,실제 차감,MV,12.34,0,12.34,반영됨,83.3,2026-09-01 09:00:05,2026-09-01 09:01:28,예,,,job-1",
+      "user_1,Seedance 2.5,video,done,12.346,실제 차감,MV,12.34,0,12.34,반영됨,83.3,10,2,2026-09-01 09:00:05,2026-09-01 09:01:28,예,,,job-1",
     );
     // 날짜 없는 행도 실리고, 수식 시작 글자(= - @)는 작은따옴표로 글자 고정(CSV 주입 방지).
-    expect(lines[2]).toBe(",,,'=1+1,,'-e001,'@c0010,'-e001/@c0010,,b@example.com,,알 수 없음,,,0,미확인,,,,,,,,,,,예,");
+    expect(lines[2]).toBe(",,,'=1+1,,'-e001,'@c0010,'-e001/@c0010,,b@example.com,,알 수 없음,,,0,미확인,,,,,,,,,,,,,예,");
     expect(PROJECT_DETAIL_REPORT_FILENAME).toBe("project-detail-report.csv");
   });
 
@@ -102,7 +104,17 @@ describe("usage report", () => {
     }], () => "Old");
     const cells = csv.split("\r\n")[1].split(",");
     expect(cells[4]).toBe("old");
+    expect(cells.slice(22, 24)).toEqual(["", ""]);
     expect(cells.slice(11, 22)).toEqual(["Old", "", "", "0.001", "견적", "", "", "", "", "", "0"]);
+  });
+
+  it("그림과 결과 없음은 길이를 비우고 파일 수 0은 보존한다", () => {
+    const lines = buildProjectDetailCsv([
+      { ...apiRow, hf_source: "mv", duration_seconds: null, result_count: 3 },
+      { ...apiRow, hf_source: "mv", duration_seconds: null, result_count: 0 },
+      { ...apiRow, hf_source: "mv", duration_seconds: 4.24, result_count: 1 },
+    ], (m) => m).split("\r\n");
+    expect(lines.slice(1).map((line) => line.split(",").slice(22, 24))).toEqual([["", "3"], ["", "0"], ["4.2", "1"]]);
   });
 
   it("renders API-only generations and charges with numeric zero and signed net", () => {
@@ -112,10 +124,10 @@ describe("usage report", () => {
     ], () => "MV model").split("\r\n");
     expect(lines[1].split(",")).toEqual([
       "2026-11-17", "2026-11-17 09:00:00", "Space", "", "", "", "", "", "A", "a@x", "uid-a",
-      "API model", "image", "done", "", "", "웹", "1.25", "1.25", "0", "반영됨", "", "", "", "", "", "", "job-a",
+      "API model", "image", "done", "", "", "웹", "1.25", "1.25", "0", "반영됨", "", "", "", "", "", "", "", "", "job-a",
     ]);
     expect(lines[2].split(",").slice(14)).toEqual([
-      "", "", "차감", "0", "1", "-1", "반영됨", "", "", "", "", "", "", "",
+      "", "", "차감", "0", "1", "-1", "반영됨", "", "", "", "", "", "", "", "", "",
     ]);
   });
 

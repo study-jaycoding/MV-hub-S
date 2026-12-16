@@ -95,8 +95,8 @@ class FactUsageSummaryTests(unittest.TestCase):
         n, skipped = manage_db.upsert_facts(
             "a@x", "u_a",
             [
-                _fact("f1", real_credits=10, elapsed_seconds=30, is_final=True, created_at=_iso(0, "z")),
-                _fact("f2", est_credits=4, is_shared=True, created_at=_iso(-40, "plain")),
+                _fact("f1", real_credits=10, elapsed_seconds=30, duration_seconds=6, result_count=1, is_final=True, created_at=_iso(0, "z")),
+                _fact("f2", est_credits=4, duration_seconds=4, result_count=1, is_shared=True, created_at=_iso(-40, "plain")),
                 _fact("f3", folder_path="e001/c0020", model="nano", status="failed"),
                 _fact("f4", folder_path=None, real_credits=2),
                 _fact("f5", real_credits=6, is_deleted=True, deleted_at=_iso(0)),
@@ -108,7 +108,7 @@ class FactUsageSummaryTests(unittest.TestCase):
         # 계정 b(u_b): content creator 표에 없어 팩트 스냅샷 이름('리버')으로 표시돼야 한다.
         n, skipped = manage_db.upsert_facts(
             "b@x", "u_b",
-            [_fact("f8", creator_uid="u_b", creator_name="리버", real_credits=7, elapsed_seconds=10)],
+            [_fact("f8", creator_uid="u_b", creator_name="리버", real_credits=7, elapsed_seconds=10, duration_seconds=2, result_count=1)],
         )
         self.assertEqual((n, skipped), (1, []))
 
@@ -150,8 +150,10 @@ class FactUsageSummaryTests(unittest.TestCase):
             [
                 # 공유 = f2(견적 4), 최종 = f1(10) — 팩트 is_shared/is_final 기준(2026-12-16 대시보드 공유·최종 칸)
                 {"model": "seedance", "count": 5, "credits": 29, "final_count": 1, "elapsed_seconds": 40,
+                 "duration_seconds": 12, "shared_duration_seconds": 4,
                  "shared_count": 1, "shared_credits": 4, "final_credits": 10, "output_type": "video"},
                 {"model": "nano", "count": 1, "credits": 0, "final_count": 0, "elapsed_seconds": 0,
+                 "duration_seconds": None, "shared_duration_seconds": None,
                  "shared_count": 0, "shared_credits": 0, "final_credits": 0, "output_type": "video"},
             ],
         )
@@ -164,6 +166,10 @@ class FactUsageSummaryTests(unittest.TestCase):
             ["e001/c0010", "e001/c0020", "e001/c0090", "(폴더 미지정)"],
         )
         c0010 = folders["e001/c0010"]
+        for row in (c0010, c0010["models"][0]):
+            self.assertEqual((row["duration_seconds"], row["shared_duration_seconds"]), (12, 4))
+        for row in (folders["e001/c0020"], folders["e001/c0020"]["models"][0], folders["e001/c0090"]):
+            self.assertEqual((row["duration_seconds"], row["shared_duration_seconds"]), (None, None))
         self.assertEqual(
             {k: c0010[k] for k in ("count", "final_count", "credits", "elapsed_seconds",
                                    "shared_count", "shared_credits", "final_credits")},

@@ -58,3 +58,27 @@ it("HoverDetail — 올리면 받은 내용을 정보 창으로 띄우고, 내�
   await act(async () => { (trigger as HTMLElement).blur(); });
   expect(document.querySelector('[role="tooltip"]')).toBeNull();
 });
+
+
+it("길이 창은 모델·개수·길이를 나란히 표시하고 모르는 길이는 흐리게 둔다", async () => {
+  const models = [
+    { ...rows[0], duration_seconds: 65, shared_duration_seconds: 4 },
+    { ...rows[1], duration_seconds: null, shared_duration_seconds: null },
+    { ...rows[2], duration_seconds: 5, shared_count: 0, shared_duration_seconds: null },
+  ];
+  await act(async () => { root.render(<>
+    <HoverMetric value={70} rows={models} metric="duration" />
+    <HoverMetric value={4} rows={models} metric="shared_duration" />
+    <HoverMetric value={0} rows={models} metric="shared_duration" />
+  </>); });
+  const metrics = [...host.querySelectorAll(".usage-hover-metric")];
+  expect(metrics.map((metric) => metric.textContent)).toEqual(["1m10s", "4s", "0s"]);
+  const cells = (selector: string) => [...document.querySelectorAll(".usage-duration-table " + selector)].map((cell) => cell.textContent);
+  await hover(metrics[0]);
+  expect(cells("thead th")).toEqual(["모델", "개수", "길이"]);
+  expect(cells("tbody td")).toEqual(["10개", "1m5s", "4장", "—", "1개", "5s"]);
+  expect(cells("td.dim")).toEqual(["—"]);
+  await hover(metrics[1]);
+  expect(cells("thead th")).toEqual(["모델", "공유 개수", "공유 길이"]);
+  expect(cells("tbody td")).toEqual(["2개", "4s", "2장", "—", "0개", "0s"]);
+});

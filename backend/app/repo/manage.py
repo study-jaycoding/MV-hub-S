@@ -194,6 +194,8 @@ def _project_folder_breakdowns(
             "shared_credits": 0,
             "final_credits": 0,
             "elapsed_seconds": 0,
+            "duration_seconds": None,
+            "shared_duration_seconds": None,
             "created_start": None,
             "created_end": None,
             "_models": {},
@@ -267,6 +269,14 @@ def _project_folder_breakdowns(
         model["credits"] += credits
         model["final_count"] += final_count
         model["elapsed_seconds"] += elapsed
+        for key in ("duration_seconds", "shared_duration_seconds"):
+            value = row.get(key)
+            for target in (folder, model):
+                previous = target.get(key)
+                if previous is None:
+                    target[key] = value
+                elif value is not None:
+                    target[key] += value
         model["shared_count"] += shared
         model["shared_credits"] += shared_credits
         model["final_credits"] += final_credits

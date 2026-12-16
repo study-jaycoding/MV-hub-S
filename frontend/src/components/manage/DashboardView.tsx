@@ -19,6 +19,7 @@ import { PROJECT_STATUS_OPTIONS } from "./ProjectPlanningDialog";
 import {
   buildProjectUsageHierarchy,
   filterProjectUsage,
+  plusDuration,
   type ProjectEpisodeUsage,
   type ProjectSequenceUsage,
 } from "./projectUsageHierarchy";
@@ -101,6 +102,8 @@ interface UsageNumbers {
   sharedCredits?: number;
   finalCredits?: number;
   elapsed: number;
+  duration?: number | null;
+  sharedDuration?: number | null;
   models: ProjectModelUsage[];
 }
 
@@ -116,13 +119,22 @@ function folderNumbers(row: ProjectFolderUsage): UsageNumbers {
     sharedCredits: known(row.shared_credits, row.count),
     finalCredits: known(row.final_credits, row.count),
     elapsed: row.elapsed_seconds,
+    duration: row.duration_seconds,
+    sharedDuration: row.shared_duration_seconds,
     models: row.models || [],
   };
 }
 
 // 프로젝트 줄의 공유·공유/최종 크레딧 = 모델 줄 합(같은 팩트·정보 창과 같은 원천). 옛 서버면 undefined → '—'.
 // 생성이 있는데 모델 줄이 없으면(모델 집계 없는 옛 서버) 0 이 아니라 모름(Codex 설계 확인 3).
-function modelSum(models: ProjectModelUsage[], key: "shared_count" | "shared_credits" | "final_credits", count: number): number | undefined {
+function modelSum(
+  models: ProjectModelUsage[],
+  key: "shared_count" | "shared_credits" | "final_credits" | "duration_seconds" | "shared_duration_seconds",
+  count: number,
+): number | undefined {
+  if (key === "duration_seconds" || key === "shared_duration_seconds") {
+    return models.reduce<number | null | undefined>((sum, model) => plusDuration(sum, model[key]), null) ?? undefined;
+  }
   if (!models.length) return count ? undefined : 0;
   if (models.some((model) => model[key] === undefined)) return undefined;
   return models.reduce((total, model) => total + (model[key] || 0), 0);
@@ -191,12 +203,15 @@ function YieldCells({ u }: { u: UsageNumbers }) {
   );
 }
 
-// 생성·공유 길이는 2단계(장부에 결과물 길이 칸)부터 채운다 — 지금은 '—'.
 function TimeCells({ u }: { u: UsageNumbers }) {
   return (
     <>
-      <td className="tnum dash-gl">{NONE}</td>
-      <td className="tnum">{NONE}</td>
+      <td className="tnum dash-gl">
+        {u.duration == null ? NONE : <HoverMetric value={u.duration} rows={u.models} metric="duration" title="모델별 생성 길이" />}
+      </td>
+      <td className="tnum">
+        {u.duration == null ? NONE : <HoverMetric value={u.sharedDuration ?? 0} rows={u.models} metric="shared_duration" title="모델별 공유 길이" />}
+      </td>
       <td className="tnum">{fmtElapsed(u.elapsed)}</td>
     </>
   );
@@ -746,6 +761,8 @@ export function DashboardView({
                 sharedCredits: modelSum(models, "shared_credits", generated),
                 finalCredits: modelSum(models, "final_credits", generated),
                 elapsed: p.elapsed_total || 0,
+                duration: modelSum(models, "duration_seconds", generated),
+                sharedDuration: modelSum(models, "shared_duration_seconds", generated),
                 models,
               };
               return (

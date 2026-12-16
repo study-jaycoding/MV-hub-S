@@ -43,12 +43,14 @@ import { CreditPoolSection } from "./CreditPoolSection";
 import { chartScaleMax } from "../../lib/creditPlan";
 
 type Metric = "credits" | "count";
-type TooltipMetric = Metric | "both" | "final" | "yield" | "shared" | "share_yield" | "shared_credits" | "final_credits";
+type TooltipMetric = Metric | "both" | "final" | "yield" | "shared" | "share_yield" | "shared_credits" | "final_credits" | "duration" | "shared_duration";
 type ModelTooltipRow = Pick<TeamModelRow, "model" | "count" | "credits"> & {
   final_count?: number;
   shared_count?: number;
   shared_credits?: number;
   final_credits?: number;
+  duration_seconds?: number | null;
+  shared_duration_seconds?: number | null;
   output_type?: string | null;
 };
 
@@ -156,6 +158,30 @@ function modelTooltipValue(row: ModelTooltipRow, metric: TooltipMetric): string 
   }
 }
 
+function durationText(seconds: number) {
+  return seconds === 0 ? "0s" : fmtElapsed(seconds);
+}
+
+function DurationTable({ rows, shared }: { rows: ModelTooltipRow[]; shared: boolean }) {
+  return (
+    <table className="usage-duration-table">
+      <thead><tr><th>모델</th><th>{shared ? "공유 개수" : "개수"}</th><th>{shared ? "공유 길이" : "길이"}</th></tr></thead>
+      <tbody>
+        {rows.map((row) => {
+          const duration = row.duration_seconds == null ? null : shared ? row.shared_duration_seconds ?? 0 : row.duration_seconds;
+          return (
+            <tr key={row.model}>
+              <th scope="row">{modelLabel(row.model)}</th>
+              <td>{modelTooltipValue(row, shared ? "shared" : "count")}</td>
+              <td className={duration == null ? "dim" : undefined}>{duration == null ? "—" : durationText(duration)}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
 function ModelTooltip({
   id,
   rows,
@@ -172,7 +198,9 @@ function ModelTooltip({
   return (
     <TooltipPortal id={id} triggerRect={triggerRect} layoutKey={rows.length}>
       {title && <strong className="usage-tooltip-title">{title}</strong>}
-      {rows.length ? rows.map((row) => (
+      {metric === "duration" || metric === "shared_duration" ? (
+        <DurationTable rows={rows} shared={metric === "shared_duration"} />
+      ) : rows.length ? rows.map((row) => (
         <span key={row.model}>
           <b>{modelLabel(row.model)}</b>
           <em>{modelTooltipValue(row, metric)}</em>
@@ -231,7 +259,7 @@ export function HoverMetric({
     ? credits(value)
     : metric === "yield" || metric === "share_yield"
       ? `${value.toFixed(1)}%`
-      : n(value);
+      : metric === "duration" || metric === "shared_duration" ? durationText(value) : n(value);
   const displayValue = `${formattedValue}${suffix}`;
   if (!rows.length) {
     return <span className="usage-hover-metric no-detail">{displayValue}</span>;
