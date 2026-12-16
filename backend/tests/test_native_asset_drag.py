@@ -81,9 +81,31 @@ def test_invalid_member_rejects_whole_selection(env, bad):
 def test_missing_file_uses_marker_without_hdrop_and_reports_count(env):
     _, drag = env
     result = asyncio.run(assets.native_drag(body(['missing.png']), request()))
-    assert result['dropped'] and result['missing'] == 1 and '폴더로는' in result['message']
+    assert result['dropped'] and result['missing'] == 1
+    assert result['message'] == '폴더용 파일은 0/1개 준비됐어요. 나머지 1개는 Hub에서 원본 파일을 찾지 못했어요.'
     assert drag.call_args.args[0] == []
     assert json.loads(dict(drag.call_args.args[1])['application/x-mvhub-items'])['items'][0]['path'] == 'missing.png'
+
+
+def test_notice_counts_ready_items_without_claiming_local_absence(env):
+    folder,drag=env
+    (folder/'ready.png').write_bytes(b'original')
+    result=asyncio.run(assets.native_drag(body(['ready.png','unconfirmed.png']),request()))
+    assert (result['files'],result['total'],result['missing'])==(1,2,1)
+    assert result['message']=='폴더용 파일은 1/2개 준비됐어요. 나머지 1개는 Hub에서 원본 파일을 찾지 못했어요.'
+    assert len(drag.call_args.args[0])==1
+
+
+@pytest.mark.parametrize('local_assets',[False,True])
+@pytest.mark.parametrize('has_marker',[False,True])
+def test_notice_joins_sentences_without_duplicate_periods(local_assets,has_marker):
+    notice=assets._drag_notice(1,'Hub 식별자를 확인하지 못했어요.',total=2,local_assets=local_assets,has_marker=has_marker)
+    assert '. .' not in notice['message'] and '..' not in notice['message']
+    assert notice['message'].endswith('확인하지 못했어요.')
+    assert notice['message'].count('Hub 식별자')==1
+    assert notice['message'].startswith('폴더용 파일은 1/2개 준비됐어요.')
+    assert ('원본을 가져옵니다' in notice['message']) is (has_marker and not local_assets)
+    assert ('원본 파일을 찾지 못했어요' in notice['message']) is (has_marker and local_assets)
 
 
 def test_media_named_folder_is_not_a_missing_media_file(env):
@@ -351,7 +373,7 @@ def test_cancel_after_ole_entry_uses_owned_drop_source_and_copy_only(monkeypatch
         assert source and effects == 1
         event.set()
         return native._method(source, 3, native.HR, ct.c_int, native.DWORD)(source, False, 1)
-    api = SimpleNamespace(user=SimpleNamespace(GetAsyncKeyState=lambda _key: 0x8000,
+    api = SimpleNamespace(user=SimpleNamespace(GetAsyncKeyState=lambda key: 0x8000 if key == 1 else 0,
                           GetSystemMetrics=lambda _key: 0, GetCursorPos=lambda _point: True),
                           shell=SimpleNamespace(SHDoDragDrop=do_drag))
     @contextmanager
@@ -368,7 +390,7 @@ def test_cancel_after_ole_entry_uses_owned_drop_source_and_copy_only(monkeypatch
 @pytest.mark.parametrize("condition", ["cancelled", "expired", "released"])
 def test_gesture_ending_during_shell_preparation_never_starts_drag(monkeypatch, condition):
     cancelled = threading.Event()
-    api = SimpleNamespace(user=SimpleNamespace(GetAsyncKeyState=lambda _key: 0 if condition == "released" else 0x8000,
+    api = SimpleNamespace(user=SimpleNamespace(GetAsyncKeyState=lambda key: 0x8000 if key == 1 and condition != "released" else 0,
                           GetSystemMetrics=lambda _key: 0, GetCursorPos=lambda _point: True),
                           shell=SimpleNamespace(SHDoDragDrop=lambda *_args: pytest.fail("late native drag")))
 
@@ -399,7 +421,7 @@ def test_physical_button_and_input_desktop_guard_prevent_early_drop(monkeypatch,
 
     def key_state(key):
         pressed_keys.append(key)
-        return 0x8000 if held[0] else 0
+        return 0x8000 if held[0] and key == (2 if swapped else 1) else 0
 
     def do_drag(_window, _data, source, effects, effect):
         continuation = native._method(source, 3, native.HR, ct.c_int, native.DWORD)
@@ -428,7 +450,8 @@ def test_physical_button_and_input_desktop_guard_prevent_early_drop(monkeypatch,
     result = native._drag_files_on_thread(["a.png"], "[]", int(time.time() * 1000), cancelled,
                                           (1, 2, 3), lambda: dropped.append("approved") or True)
     assert result is cursor_available
-    assert set(pressed_keys) == ({2} if swapped else {1})
+    expected_keys = {2 if swapped else 1} | ({27} if cursor_available else set())
+    assert set(pressed_keys) == expected_keys
     assert dropped == (["detached", "approved"] if cursor_available else [])
 
 

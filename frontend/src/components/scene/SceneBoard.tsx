@@ -144,6 +144,7 @@ import { paramAspectRatio } from "../../lib/gridVirtualRows";
 import { generationForCard, refMediaSrc, refMediaType, refThumbSrc } from "../../lib/sceneMedia";
 import {
   SCENE_GRID as GRID,
+  snapSceneGrid,
   shouldStartListReorder,
 } from "../../lib/sceneInteractions";
 import { immovableSceneCardIds, lockedSceneCardIds, selectableSceneCards, sceneGroupClickSelection, sceneGroupControlTargetIds, sceneGroupDragTargetIds } from "../../lib/sceneGroupSelection";
@@ -227,8 +228,10 @@ import { boardShown, readQuickmark, useQuickmarkKeys, writeQuickmark, type Quick
 import { QuickmarkToast } from "../common/QuickmarkToast";
 import { getSceneZoomPct, subscribeSceneZoomPct } from "../../lib/sceneZoomStore";
 import type { HubDropItem } from "../../lib/mvhubDrop";
-import type { NativeGenerationDragOptions } from "../../lib/assetsApi";
-import { useSceneClipboardDrop } from "../../lib/useSceneClipboardDrop";
+import { nativeDragTraceEnabled, traceNativeDropSegment, registerNativeDropTrace, finishNativeDropTrace,
+  traceNativeDropDom, traceNativeDropReactCommit, traceNativeDropReactBegin, clearNativeDropTraces,
+  hasNativeDropTrace, needsNativeDropRenderCounts, traceNativeDropObservation, type NativeGenerationDragOptions, type NativeDropTrace } from "../../lib/assetsApi";
+import { useSceneClipboardDrop, type SceneHubDropItem } from "../../lib/useSceneClipboardDrop";
 import { useSceneCardResize } from "../../lib/useSceneCardResize";
 import { releaseSceneDragPointer, useSceneCardMove, sceneCardMoveTargets } from "../../lib/useSceneCardMove";
 import { nativeDragBrowserSupported, prepareNativeGenerationDrag } from "../assets/exportDrag";
@@ -640,6 +643,14 @@ interface Props {
   topCenterOverlay?: ReactNode;
 }
 
+// Present only in diagnostic runs. The first child layout effect precedes the
+// board's height-measurement effects; it creates no DOM or product state.
+function NativeDropCommitProbe({ owner, cards }: { owner: object; cards: readonly SceneCard[] }) {
+  useLayoutEffect(() => { traceNativeDropReactBegin(owner, cards); });
+  useLayoutEffect(() => () => clearNativeDropTraces(owner), [owner]);
+  return null;
+}
+
 export function SceneBoard({
   scene,
   pageScenes,
@@ -785,12 +796,13 @@ export function SceneBoard({
   // 끄는 동안 판 테두리·'원본 복사' 알약은 띄우지 않는다(Jay 12-15 A) — 꺼낸 카드 흐리게만
   const [resultDragHint, setResultDragHint] = useState<{ ids: string[]; active: boolean }>({ ids: [], active: false });
   const gpuResultExportIds = useMemo(() => new Set(resultDragHint.active ? resultDragHint.ids : []), [resultDragHint]);
-  const [nativeResultAvailable, setNativeResultAvailable] = useState(false);
+  const [nativeResultAvailable, setNativeResultAvailable] = useState(nativeDragBrowserSupported);
   const resultDragRef = useRef<{ key: string; drag: ReturnType<typeof prepareNativeGenerationDrag> } | null>(null);
   useEffect(() => {
     if (!nativeDragBrowserSupported()) return;
     let alive = true;
-    void api.nativeAssetDragCapabilities().then(result => { if (alive) setNativeResultAvailable(result.supported); }).catch(() => {});
+    void api.nativeAssetDragCapabilities().then(result => { if (alive) setNativeResultAvailable(result.supported); })
+      .catch(() => { if (alive) setNativeResultAvailable(false); });
     return () => { alive = false; };
   }, []);
   useEffect(() => {
@@ -855,7 +867,7 @@ export function SceneBoard({
   // genId→실제 생성물 바인딩·폴링·계보(refParents)·비활성/삭제 상태는 useSceneGenData 훅으로 추출(동작 보존).
   //  각 생성물이 '레퍼런스로 쓴' 부모 gen id(refParents)는 수동 연결선 색(레퍼런스 점선 vs 계보 실선) 판정 근거.
   const { genData, setGenData, genDataRef, missingIds, disabledIds, refParents, answeredIds, colors, refreshGenerationAfter } = useSceneGenData(cards,
-    { sceneKey: cardsSceneId, authKey, authReady });
+    { sceneKey: cardsSceneId, authKey, authReady }, nativeDragTraceEnabled() ? (): object => canvasSession.target : undefined);
   // 서버가 '없음'으로 돌려준 결과(휴지통) — 결과 수 세기(scenes.shownVariantCount)가 같이 쓴다
   const isGenGone = useCallback((gid: string) => missingIds.has(gid), [missingIds]);
   const { applyColorToGids } = useSceneColorActions(colors, genDataRef);
@@ -1647,17 +1659,23 @@ export function SceneBoard({
   }).join("|"), [cards, structParts]);
 
   useLayoutEffect(() => {
+    const tracing = nativeDragTraceEnabled() && hasNativeDropTrace(canvasSession.target);
+    const measuredAt = tracing ? performance.now() : 0;
+    let heightReads = 0, widthReads = 0;
     let changed = false;
     const nextH: Record<string, number> = {};
     const nextW: Record<string, number> = {};
     for (const c of cardsRef.current) {
       if (c.kind === "stroke") continue;
       const el = cardEls.current[c.id];
+      if (tracing && el) heightReads++;
       if (el?.offsetHeight) measuredSigRef.current[c.id] = measureSig(c);
+      if (tracing && el) heightReads++;
       const h = el?.offsetHeight || heightsRef.current[c.id];
       if (h) nextH[c.id] = h;
       if (h && h !== heightsRef.current[c.id]) changed = true;
       if (c.kind === "head") {
+        if (tracing && el) widthReads++;
         const w = el?.offsetWidth || widthsRef.current[c.id];
         if (w) nextW[c.id] = w;
         if (w && w !== widthsRef.current[c.id]) changed = true;
@@ -1668,6 +1686,9 @@ export function SceneBoard({
       widthsRef.current = nextW; // head 만 담김 — widthOf 는 head 에서만 이 값을 참조
       bumpHeights((n) => n + 1);
     }
+    if (tracing) traceNativeDropObservation(canvasSession.target, "height_measure", {
+      height_reads: heightReads, width_reads: widthReads, count: cardsRef.current.length, elapsed_work_ms: performance.now() - measuredAt,
+    }, cardsRef.current);
   }, [structSig]);
   // 보기 창 Masonry 의 실제 비율 — 결과 카드·한 장짜리 레퍼런스 속 그림·영상이 뜨면 잰다(Jay 12-10). load 는 거품이 없어 잡기 단계로 받고,
   //  열 때 한꺼번에 떠도 다시 그리기는 프레임마다 한 번(카드 부품은 그대로 둔다)
@@ -1935,40 +1956,147 @@ export function SceneBoard({
   // 폴더 창 등에서 끌어 놓은 생성물 → 놓은 자리에 생성물 카드(Draft 소스 카드와 같은 종류, Jay 2026-10-22). 생성물을 실제로 읽어
   //  상태를 정하고 genData 를 먼저 채운다 — 새 카드에 연결하자마자 레퍼런스가 잡혀 '레퍼런스가 빠진 생성'이 나지 않게(Codex 설계 검토).
   //  미디어가 없는 생성물(생성 중·실패)은 레퍼런스가 될 수 없어 넣지 않고 알린다. 읽는 사이 씬·보드가 바뀌었으면 넣지 않는다.
-  const dropGenerations = async (ids: string[], point: { x: number; y: number }, picks?: Extract<HubDropItem, { kind: "generation" }>[]) => {
+  const dropAliveRef = useRef(true);
+  const dropTargetRef = useRef(canvasSession.target);
+  dropTargetRef.current = canvasSession.target;
+  const dropCacheContextRef = useRef<ReturnType<typeof captureOperationContext> | null>(null);
+  useEffect(() => {
+    dropCacheContextRef.current = captureOperationContext({ scope: "personal", id: null, name: null });
+  }, [genData]);
+  useEffect(() => { dropAliveRef.current = true; return () => { dropAliveRef.current = false; }; }, []);
+  type DropEntry = { kind: "generation"; generation_id: string; file_path?: string; requirePick: boolean }
+    | Extract<SceneHubDropItem, { kind: "reference" }>;
+  const registerDroppedReferences = (tokens: string[]) => {
+    forceRefsAsk(refWorkspaceId, tokens);
+    onLocalRefsAdded?.();
+  };
+  const dropCards = (entries: DropEntry[], point: { x: number; y: number }, positions: { x: number; y: number }[] | undefined, fromD: boolean, earlierSkipped = 0, trace?: NativeDropTrace) => {
+    if (trace) traceNativeDropSegment(trace, "receiver_begin");
     const target = canvasSession.target;
     const sceneAtDrop = sceneIdRef.current;
-    const results = await Promise.allSettled(ids.map((id) => picks ? api.getGeneration(id) : ownEntry(genDataRef.current, id) ?? api.getGeneration(id)));
-    if (canvasSession.target !== target || sceneIdRef.current !== sceneAtDrop || switchingRef.current) return;
-    const usable = results.flatMap((result, index) => {
-      if (result.status !== "fulfilled") return [];
-      const picked = picks?.[index]?.file_path;
-      const media = result.value.assets.filter(asset => ["image", "video", "audio"].includes(asset.type));
-      if (picks && (!picked && media.length !== 1 || picked && !media.some(asset => asset.file_path === picked || asset.source_url === picked))) return [];
-      return media.length ? [result.value] : [];
+    const operation = captureOperationContext({ scope: "personal", id: null, name: null });
+    const validRow = (generation: Generation | undefined, id: string): generation is Generation =>
+      !!generation && generation.id === id && Array.isArray(generation.assets)
+      && generation.assets.every(asset => !!asset && typeof asset === "object" && typeof asset.type === "string");
+    const accepts = (generation: Generation | undefined, index: number) => {
+      const entry = entries[index];
+      if (entry.kind !== "generation" || !validRow(generation, entry.generation_id)) return false;
+      const picked = entry.file_path;
+      const media = generation.assets.filter(asset => ["image", "video", "audio"].includes(asset.type));
+      return !!media.length && (!entry.requirePick || (picked ? media.some(asset => asset.file_path === picked || asset.source_url === picked) : media.length === 1));
+    };
+    const cacheContext = dropCacheContextRef.current;
+    const cacheCurrent = cacheContext && isOperationContextCurrent(cacheContext);
+    if (trace) traceNativeDropSegment(trace, "cache_check_begin");
+    const cached = entries.map((entry, index) => {
+      const generation = entry.kind === "generation" && cacheCurrent ? ownEntry(genDataRef.current, entry.generation_id) : undefined;
+      return accepts(generation, index) ? generation : undefined;
     });
-    const skipped = ids.length - usable.length;
-    if (!usable.length) {
-      flashMsg("놓은 생성물을 캔버스에 넣지 못했습니다 — 미디어가 없거나(생성 중·실패) 불러오지 못했습니다.");
-      return;
-    }
-    const step = CARD_W + 30;
-    const cards: SceneCard[] = usable.map((generation, index) => ({
-      id: uid(), kind: "generation",
-      x: Math.round(point.x - CARD_W / 2 + (index - (usable.length - 1) / 2) * step), y: Math.round(point.y - CARD_H / 2),
-      genId: generation.id, genIds: [generation.id],
-      ...(picks?.find(pick => pick.generation_id === generation.id)?.file_path ? { selected_output: { generation_id: generation.id, file_path: picks.find(pick => pick.generation_id === generation.id)!.file_path! } } : {}),
-      prompt: generation.display_prompt || generation.prompt,
-      status: generation.status === "nsfw" ? "failed" : generation.status,
-    }));
-    const loaded = Object.fromEntries(usable.map((generation) => [generation.id, generation]));
-    genDataRef.current = { ...genDataRef.current, ...loaded }; // 다음 렌더 전에 연결해도 레퍼런스가 잡히게(미러를 먼저)
-    setGenData((prev) => ({ ...prev, ...loaded }));
-    if (!commitDocument({ type: "addGenerationCards", cards })) return;
-    setSelected(new Set(cards.map((card) => card.id)));
-    notifyPeekDropAdded();
-    if (skipped) flashMsg(`${skipped}개는 미디어가 없거나 불러오지 못해 넣지 않았습니다.`);
+    if (trace) traceNativeDropSegment(trace, "cache_check_end");
+    const dropCurrent = () => dropAliveRef.current && isOperationContextCurrent(operation)
+      && dropTargetRef.current === target && sceneIdRef.current === sceneAtDrop && !switchingRef.current;
+    const add = (usable: { generation?: Generation; index: number }[]) => {
+      if (!dropCurrent()) return;
+      if (!usable.length) {
+        if (fromD) flashMsg(`${earlierSkipped + entries.length}개는 미디어가 없거나 불러오지 못해 넣지 않았습니다.`);
+        else flashMsg("놓은 생성물을 캔버스에 넣지 못했습니다 — 미디어가 없거나(생성 중·실패) 불러오지 못했습니다.");
+        return;
+      }
+      const step = CARD_W + 30;
+      const cards: SceneCard[] = usable.map(({ generation, index }, order) => {
+        const entry = entries[index];
+        const x = (positions?.[index]?.x ?? point.x + (order - (usable.length - 1) / 2) * step) - CARD_W / 2;
+        const y = (positions?.[index]?.y ?? point.y) - CARD_H / 2;
+        if (entry.kind === "reference") return { id:uid(), kind:"reference", x:snapSceneGrid(x), y:snapSceneGrid(y), refs:[entry.ref] };
+        const picked = entry.file_path;
+        return {
+          id:uid(), kind:"generation", x:Math.round(x), y:Math.round(y),
+          genId:generation!.id, genIds:[generation!.id],
+          ...(picked ? { selected_output: { generation_id:generation!.id, file_path:picked } } : {}),
+          prompt:generation!.display_prompt || generation!.prompt,
+          status:generation!.status === "nsfw" ? "failed" : generation!.status,
+        };
+      });
+      const generations = usable.flatMap(({ generation }) => generation ? [generation] : []);
+      if (trace) registerNativeDropTrace(target, trace, cards.map(card => card.id), cardsRef.current, { sceneKey: sceneAtDrop, authKey });
+      if (trace) traceNativeDropSegment(trace, "gen_data_merge_begin", { count: generations.length });
+      if (generations.length) {
+        const loaded = Object.fromEntries(generations.map(generation => [generation.id, generation]));
+        genDataRef.current = { ...genDataRef.current, ...loaded }; // 다음 렌더 전에 연결해도 레퍼런스가 잡히게(미러를 먼저)
+        setGenData((prev) => {
+          if (trace) traceNativeDropSegment(trace, "gen_data_state_begin");
+          const next = { ...prev, ...loaded };
+          if (trace) traceNativeDropSegment(trace, "gen_data_state_end");
+          return next;
+        });
+      }
+      if (trace) traceNativeDropSegment(trace, "gen_data_merge_end");
+      let acceptedCards: SceneCard[];
+      if (fromD) {
+        if (trace) {
+          traceNativeDropSegment(trace, "commit_begin");
+        }
+        let receipt;
+        try { receipt = canvasSession.commitDroppedCards(cards, trace); }
+        catch (error) {
+          if (trace) { traceNativeDropSegment(trace, "commit_error"); finishNativeDropTrace(target, trace, []); }
+          throw error;
+        }
+        if (trace) {
+          traceNativeDropSegment(trace, "commit_end");
+          finishNativeDropTrace(target, trace, receipt?.acceptedCards.map(card => card.id) ?? []);
+        }
+        if (!receipt) return;
+        acceptedCards = receipt.acceptedCards;
+      } else {
+        if (!commitDocument({ type:"addGenerationCards", cards })) return;
+        acceptedCards = cards;
+      }
+      // onChange is synchronous and can hand off/unmount the scene or change credentials.
+      // Never deliver selection or reference notifications into a different document.
+      if (!dropCurrent()) return;
+      const skipped = earlierSkipped+entries.length-acceptedCards.length;
+      if (trace) traceNativeDropSegment(trace, "selection_begin", { count: acceptedCards.length });
+      if (acceptedCards.length) setSelected(new Set(acceptedCards.map(card => card.id)));
+      if (trace) traceNativeDropSegment(trace, "selection_end");
+      if (acceptedCards.some(card => card.kind === "generation")) notifyPeekDropAdded();
+      const tokens = acceptedCards.flatMap(card => card.kind === "reference" ? card.refs!.map(ref => ref.file_path) : []);
+      if (tokens.length) registerDroppedReferences(tokens);
+      if (skipped) flashMsg(`${skipped}개는 미디어가 없거나 불러오지 못해 넣지 않았습니다.`);
+    };
+    if (entries.every((entry, index) => entry.kind === "reference" || cached[index])) return add(cached.map((generation, index) => ({ generation, index })));
+    if (trace) traceNativeDropSegment(trace, "generation_reads_begin");
+    const reads = new Map<string, Promise<Generation>>();
+    return Promise.allSettled(entries.map((entry, index) => {
+      if (entry.kind === "reference") return undefined;
+      if (cached[index]) return cached[index];
+      if (!reads.has(entry.generation_id)) reads.set(entry.generation_id, api.getGeneration(entry.generation_id));
+      return reads.get(entry.generation_id)!;
+    })).then(results => {
+      if (trace) traceNativeDropSegment(trace, "generation_reads_end");
+      // One fresh row owns every output choice of the same generation. Mixing a
+      // cached hit with a newer miss result would make the loaded row disagree
+      // with an earlier card's selected output when that output was removed.
+      const fresh = new Map<string, Generation>();
+      results.forEach((result, index) => {
+        const entry = entries[index];
+        if (entry.kind === "generation" && !cached[index] && result.status === "fulfilled"
+          && validRow(result.value, entry.generation_id)) fresh.set(entry.generation_id, result.value);
+      });
+      if (trace) traceNativeDropSegment(trace, "fresh_check_begin");
+      const usable = entries.flatMap((entry, index) => {
+        if (entry.kind === "reference") return [{ index }];
+        const generation = fresh.get(entry.generation_id) ?? cached[index];
+        return accepts(generation, index) ? [{ generation, index }] : [];
+      });
+      if (trace) traceNativeDropSegment(trace, "fresh_check_end");
+      add(usable);
+    });
   };
+  const dropGenerations = (ids: string[], point: { x: number; y: number }, picks?: Extract<HubDropItem, { kind: "generation" }>[], positions?: { x: number; y: number }[]) =>
+    dropCards(ids.map((generation_id, index) => ({ kind:"generation", generation_id, file_path:picks?.[index]?.file_path, requirePick:!!picks })), point, positions, false);
+  const dropHubItems = (items: SceneHubDropItem[], point: { x: number; y: number }, positions: { x: number; y: number }[], skipped = 0, trace?: NativeDropTrace) =>
+    dropCards(items.map(item => item.kind === "generation" ? { ...item, requirePick:true } : item), point, positions, true, skipped, trace);
 
   const dropHintRef = useRef<HTMLDivElement | null>(null);
   const { copySelectedNodes, onDragOver, onDrop, pendingImports, dismissPendingImport } = useSceneClipboardDrop({
@@ -1988,14 +2116,14 @@ export function SceneBoard({
     // 이 PC 설치 폴더에만 있는 새 참조 — 저장된 판정과 무관하게 한 번 묻게 하고 자동 복구를 부른다(같은 파일을 다시
     //  넣으면 같은 사본 토큰이다). '이 PC에만' 표시는 서버 답으로만 켠다.
     onLocalRefsAdded: (tokens) => {
-      forceRefsAsk(refWorkspaceId, tokens);
-      onLocalRefsAdded?.();
+      registerDroppedReferences(tokens);
     },
     // 붙여 넣은 카드 — 다른 공간의 탭에서 복사했으면 이 공간에 남은 옛 판정이 먼저 보인다. 지우고 한 번 다시 묻는다(Jay 2026-10-22).
     onNodesPasted: (refs) => {
       if (recheckPastedRefs(refWorkspaceId, refs)) onLocalRefsAdded?.();
     },
-    onDropGenerations: (ids, point, picks) => void dropGenerations(ids, point, picks),
+    onDropGenerations: dropGenerations,
+    onDropHubItems: dropHubItems,
     cardWidth: CARD_W,
     cardHeight: CARD_H,
     ...(gpuFlag ? { isViewMode: () => !gpuEditRef.current, onViewRefuse: gpu.refuse } : {}),
@@ -3430,7 +3558,8 @@ export function SceneBoard({
       (card) => ({ w: widthOf(card), h: heightOf(card) }),
     ).map(({ g, frame }) => ({ id: g.id, frame }));
   const nativeResultDrag: SceneNativeResultDrag | undefined = nativeResultAvailable && (!gpuView || unifiedView) ? {
-      discard: () => { const discarded = discardDrag(); if (discarded && unifiedView) unified.cancel(); return discarded; },
+      discard: discardDrag,
+      finishDiscard: () => { if (unifiedView) unified.cancel(); },
       prepare: targets => {
         // 생성 카드는 카드가 보이는 파일 하나(Jay 12-11 — 썸네일로 지정된 것), 레퍼런스 카드는 담긴 레퍼런스
         const isMedia = (type: string) => ["image", "video", "audio"].includes(type);
@@ -3440,8 +3569,8 @@ export function SceneBoard({
         for (const card of targets) {
           if ((card.kind === "generation" || card.kind === "comfy") && card.genId) {
             const shown = generationForCard(card, ownEntry(genDataRef.current, card.genId))?.assets?.find(asset => isMedia(asset.type));
-            if (!shown?.file_path) continue;
-            const filePath = card.selected_output?.generation_id === card.genId ? card.selected_output.file_path : shown.file_path;
+            const filePath = (card.selected_output?.generation_id === card.genId && card.selected_output.file_path) || shown?.file_path;
+            if (!filePath) continue;
             generationAssets.push({ generation_id: card.genId, file_path: filePath });
             orderedItems.push({ kind: "generation", generation_id: card.genId, file_path: filePath });
             eligible.push(card.id);
@@ -3968,20 +4097,34 @@ export function SceneBoard({
     ? { typeFilter: "all" as const, colorFilter: NO_FILTER, tagFilter: NO_FILTER, sharedOnly: false, reviewFilter, commentOnly: false, finalOnly: false, hideFailed: false, folderSel: null }
     : { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel },
   [spotOn, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel]);
-  // 컬링돼도 반드시 렌더할 카드 — 선택/편집/Comfy 대기/아직 높이 미측정(오프스크린 생성 시 엣지·미니맵
-  // 오배치 방지). heightsRef 는 언마운트에도 안 지워져 한 번 측정되면 컬링 대상이 됨.
+  const cullFocusedCard = document.activeElement?.closest<HTMLElement>(".scene-card[data-id]");
+  const cullFocusedId = cullFocusedCard && scrollRef.current?.contains(cullFocusedCard) ? cullFocusedCard.dataset.id : undefined;
+  const cullFitId = fitCardIdRef.current;
+  // 생성 카드는 DOM과 cardRect가 같은 고정 프레임을 쓴다. 선택/미측정만으로 화면 밖 DOM을
+  // 붙이지 않는다. Masonry의 미측정 비율은 잠정 크기이므로 먼저 붙여 잰다.
+  // 자동 높이 카드와 입력·팝업·끌기·대기 중인 카드는 기존처럼 유지한다.
   const keepIds = useMemo(() => {
     const ids = new Set<string>(selected);
-    if (editTextId) ids.add(editTextId);
-    for (const id of comfyWaitingIds) ids.add(id);
-    for (const id of draggingIds) ids.add(id); // 드래그 중 카드는 마진 밖으로 나가도 유지(언마운트 방지)
     for (const c of cards) {
       if (c.kind === "stroke") continue;
+      if (c.kind === "generation" && (cardShape !== "masonry" || !followsCanvasCardShape(c) || canvasMediaRatios.has(c.id))) {
+        const w = widthOf(c), h = heightOf(c);
+        if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
+          ids.delete(c.id);
+          if (c.pendingGenerationAttempts?.length) ids.add(c.id);
+          continue;
+        }
+      }
       if (!Object.prototype.hasOwnProperty.call(heightsRef.current, c.id) || ((c.kind === "memo" || c.kind === "table") && measuredSigRef.current[c.id] !== measureSig(c))) ids.add(c.id);
     }
+    for (const id of [editTextId, cullFocusedId, cardMenu, tagEditCardId, cullFitId, tempWire?.fromId]) if (id) ids.add(id);
+    for (const id of comfyWaitingIds) ids.add(id);
+    for (const id of genWaitingFromComfy) ids.add(id);
+    for (const id of draggingIds) ids.add(id); // 드래그 중 카드는 마진 밖으로 나가도 유지(언마운트 방지)
     return ids;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, editTextId, comfyWaitingIds, draggingIds, cards, heightTick, gpuMeasurementTick]);
+  }, [selected, editTextId, cullFocusedId, cardMenu, tagEditCardId, cullFitId, tempWire?.fromId, comfyWaitingIds,
+    genWaitingFromComfy, draggingIds, cards, heightTick, gpuMeasurementTick, cardShape, cardScale, canvasMediaRatios, genData]);
   // 실제 렌더 대상 — 플래그 off/뷰포트 미측정이면 전체(visibleCards). on 이면 뷰포트+마진 교차 || keepIds.
   // 확장 뷰포트(뷰포트 ± 마진) — 카드·연결선 컬링이 공유하는 단 하나의 기준 사각형. 컬링 꺼졌거나
   // 뷰포트 미측정이면 null → 전부 렌더(무동작). viewRect 는 팬/줌 시 rAF 로, 네 변 중 하나가 SCENE_CULL_REFRESH_DISTANCE 넘게 움직일 때만 갱신됨.
@@ -4021,8 +4164,43 @@ export function SceneBoard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibleCards, cullRect, keepIds, heightTick]);
   const renderCards = culled.cards;
+  // Snapshot the reasons from this render, before layout effects update measurement refs.
+  // The diagnostic-only branch allocates nothing when the product flag is off.
+  const nativeDropRenderDetails = nativeDragTraceEnabled() && hasNativeDropTrace(canvasSession.target) ? (() => {
+        const countedAt = performance.now();
+        if (!needsNativeDropRenderCounts(canvasSession.target, cards)) return undefined;
+        const kinds: Record<string, number> = {}, reasons: Record<string, number> = {};
+        let unknownRatio = 0;
+        for (const card of cards) {
+          kinds[card.kind] = (kinds[card.kind] ?? 0) + 1;
+          const missingRatio = cardShape === "masonry" && followsCanvasCardShape(card) && !canvasMediaRatios.has(card.id);
+          if (missingRatio) unknownRatio++;
+          const unknown = card.kind === "generation" && missingRatio;
+          if (!keepIds.has(card.id)) continue;
+          const fixed = card.kind === "generation" && !unknown && Number.isFinite(widthOf(card)) && widthOf(card) > 0 && Number.isFinite(heightOf(card)) && heightOf(card) > 0;
+          const keptFor = {
+            selected: selected.has(card.id) && !fixed,
+            masonry_ratio: unknown && selected.has(card.id),
+            unmeasured: !fixed && card.kind !== "stroke" && !Object.prototype.hasOwnProperty.call(heightsRef.current, card.id),
+            auto_changed: (card.kind === "memo" || card.kind === "table") && measuredSigRef.current[card.id] !== measureSig(card),
+            pending: !!card.pendingGenerationAttempts?.length,
+            editing: card.id === editTextId, focus: card.id === cullFocusedId,
+            popup: card.id === cardMenu || card.id === tagEditCardId, fit: card.id === cullFitId,
+            wire: card.id === tempWire?.fromId, waiting: comfyWaitingIds.has(card.id) || genWaitingFromComfy.has(card.id),
+            dragging: draggingIds.includes(card.id),
+          };
+          for (const [reason, kept] of Object.entries(keptFor)) if (kept) reasons[reason] = (reasons[reason] ?? 0) + 1;
+        }
+        return { count: cards.length, rendered: renderCards.length,
+          shape: cardShape ?? "legacy", ratio_unmeasured: unknownRatio, kind_counts: kinds, keep_reasons: reasons,
+          elapsed_work_ms: performance.now() - countedAt };
+  })() : undefined;
   useLayoutEffect(() => {
     culledInRef.current = { sceneId: cardsSceneId, view: viewRect, viewScene: culled.viewScene, ids: culled.inside ?? new Set() };
+    if (nativeDragTraceEnabled()) {
+      if (nativeDropRenderDetails) traceNativeDropObservation(canvasSession.target, "render_counts", nativeDropRenderDetails, cards);
+      traceNativeDropReactCommit(canvasSession.target, cards);
+    }
   }, [culled, cardsSceneId, viewRect]);
   // 컬링 다시 확정 판정의 자료 — 늘 그리는 카드를 뺀 카드 사각형과 같은 렌더의 일반선 끝점 상자를 쓴다.
   const cullCardRects = useMemo(
@@ -5239,6 +5417,7 @@ export function SceneBoard({
               key={card.id}
               ref={(el) => {
                 cardEls.current[card.id] = el;
+                if (el && nativeDragTraceEnabled()) traceNativeDropDom(canvasSession.target, card.id);
               }}
               className={
                 "scene-card " +
@@ -5714,6 +5893,7 @@ export function SceneBoard({
         if (!(e.target as HTMLElement).closest?.('[draggable="true"]')) e.preventDefault();
       }}
     >
+      {nativeDragTraceEnabled() && <NativeDropCommitProbe owner={canvasSession.target} cards={cards} />}
       <div className="scene-grid" ref={gridRef} />
       <QuickmarkToast notice={quickmarkNotice} />
       <MemoPlacementPreview key={scene.id} enabled={railTool === "memo" && showObjectToolbar && !insideCard && !nodePicker} color={memoColor} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource} />
@@ -5778,7 +5958,7 @@ export function SceneBoard({
               style={{ left: p.x - width / 2, top: p.y - CARD_H / 2, width, height: CARD_H }}
             >
               {!p.error && <i className="busy-ring lg" aria-hidden="true" />}
-              <b>{p.error ? p.error : p.count > 1 ? `가져오는 중 ${p.count}개` : "가져오는 중"}</b>
+              <b>{p.error ? p.error : p.loading ? "불러오는 중" : p.count > 1 ? `가져오는 중 ${p.count}개` : "가져오는 중"}</b>
               <small>{p.names[0]}{p.names.length > 1 ? ` 외 ${p.names.length - 1}` : ""}</small>
               {p.error && (
                 <button

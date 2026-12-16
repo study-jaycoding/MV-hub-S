@@ -113,7 +113,7 @@ class OriginalResponse(Response):
                         check_context()
 
                     paths, _, _, _ = await assets._generation_drag_files(
-                        _drag_input(self.item), self.request, check, strict=True)
+                        _drag_input(self.item), self.request, check, strict=True, web_download=True)
                     await to_thread_non_abandon(check)
                     if not paths:
                         raise HTTPException(404, "원본 파일을 찾을 수 없습니다")

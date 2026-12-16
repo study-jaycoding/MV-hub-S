@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+from concurrent.futures import ThreadPoolExecutor
 import gc
 import threading
 import unittest
@@ -16,6 +17,172 @@ from app.services.async_tools import to_thread_non_abandon
 
 
 class ToThreadNonAbandonTests(unittest.TestCase):
+    def test_native_trace_off_collects_no_timing_or_new_stage(self):
+        from app.services import windows_drag
+        with patch.dict('os.environ', {'MVHUB_DRAG_TRACE':'0'}), \
+                patch.object(async_tools.time, 'perf_counter_ns', side_effect=AssertionError('clock while disabled')), \
+                patch.object(windows_drag, 'trace', side_effect=AssertionError('stage while disabled')), \
+                patch.object(windows_drag, 'trace_span', side_effect=AssertionError('span while disabled')):
+            self.assertEqual(asyncio.run(async_tools.to_native_drag_thread('lookup', lambda: 7)), 7)
+
+    def test_completion_callback_observes_finished_future_off_the_loop_with_context(self):
+        marker = contextvars.ContextVar('future-callback-context', default=None)
+        async def scenario():
+            owner = threading.get_ident()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                for _ in range(30):
+                    calls = []
+                    def work():
+                        calls.append('work')
+                        return 17
+                    def done(future):
+                        self.assertTrue(future.done())
+                        self.assertEqual(future.result(), 17)
+                        self.assertNotEqual(threading.get_ident(), owner)
+                        self.assertEqual(marker.get(), 'copied')
+                        calls.append('done')
+                    token = marker.set('copied')
+                    try:
+                        self.assertEqual(await to_thread_non_abandon(work, executor=pool, on_done=done), 17)
+                        calls.append('resume')
+                        self.assertEqual(calls, ['work', 'done', 'resume'])
+                    finally:
+                        marker.reset(token)
+        asyncio.run(scenario())
+
+    def test_native_trace_orders_future_done_and_caller_resume_on_success_error_and_cancel(self):
+        from app.services import windows_drag
+        for mode in ('success', 'error', 'cancel'):
+            with self.subTest(mode=mode):
+                records = []
+                entered, release = threading.Event(), threading.Event()
+                def trace(stage, events=None, **fields):
+                    records.append((stage, fields, threading.get_ident(), windows_drag._trace_request.get(),
+                                    windows_drag._trace_parent.get()))
+                def work():
+                    entered.set()
+                    if mode == 'cancel':
+                        assert release.wait(3)
+                    if mode == 'error':
+                        raise ValueError('fixture failure')
+                    return 3
+                async def scenario():
+                    owner = threading.get_ident()
+                    task = asyncio.create_task(async_tools.to_native_drag_thread('lookup', work))
+                    try:
+                        if mode == 'cancel':
+                            while not entered.is_set():
+                                await asyncio.sleep(.001)
+                            task.cancel()
+                            await asyncio.sleep(.01)
+                            self.assertFalse(task.done())
+                            release.set()
+                            with self.assertRaises(asyncio.CancelledError):
+                                await task
+                        elif mode == 'error':
+                            with self.assertRaises(ValueError):
+                                await task
+                        else:
+                            self.assertEqual(await task, 3)
+                    finally:
+                        release.set()
+                    future = next(row for row in records if row[0] == 'worker_future_done')
+                    resumed = next(row for row in records if row[0] == 'worker_caller_resumed')
+                    self.assertLessEqual(future[1]['at_ns'], resumed[1]['at_ns'])
+                    self.assertNotEqual(future[2], owner)
+                    self.assertEqual(resumed[2], owner)
+                    self.assertEqual(future[3:], resumed[3:])
+                    self.assertGreater(future[3], 0)
+                    self.assertGreater(future[4], 0)
+                with patch.dict('os.environ', {'MVHUB_DRAG_TRACE':'1'}), patch.object(windows_drag, 'trace', trace):
+                    with windows_drag.trace_request():
+                        asyncio.run(scenario())
+
+    def test_native_pool_bypasses_blocked_default_and_occupied_drag_worker(self):
+        default_busy, drag_busy, release = threading.Event(), threading.Event(), threading.Event()
+        def block(entered):
+            entered.set()
+            assert release.wait(4)
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+            blocked = loop.run_in_executor(None, block, default_busy)
+            drag = asyncio.create_task(async_tools.to_native_drag_thread('helper', block, drag_busy))
+            try:
+                async def ready():
+                    while not (default_busy.is_set() and drag_busy.is_set()): await asyncio.sleep(.001)
+                await asyncio.wait_for(ready(), 2)
+                thread = await asyncio.wait_for(async_tools.to_native_drag_thread('lookup', lambda:threading.current_thread().name), 1)
+                self.assertTrue(thread.startswith('native-drag'))
+            finally:
+                release.set()
+                await asyncio.gather(blocked,drag)
+        asyncio.run(scenario())
+
+    def test_executor_variant_copies_actual_account_database_and_connection_context(self):
+        from app import active_account, db
+        from app.services import shared_connection
+        variables = [active_account._override, active_account._uid_override, db._share_operation, shared_connection.PINNED_CONNECTION]
+        values = ['account_a', ('uid_a',), (('account_a','uid_a'),7), ('http://fixture.invalid','test-only')]
+        async def scenario():
+            tokens = [variable.set(value) for variable,value in zip(variables,values)]
+            try:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    result = await to_thread_non_abandon(lambda:[variable.get() for variable in variables], executor=pool)
+                    self.assertEqual(result,values)
+                    self.assertEqual(pool.submit(lambda:[variable.get() for variable in variables]).result(),[None]*4)
+            finally:
+                for variable,token in reversed(list(zip(variables,tokens))): variable.reset(token)
+        asyncio.run(scenario())
+
+    def test_executor_variant_repeated_cancel_waits_and_notifies_before_cleanup(self):
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+        notified = []
+        def work():
+            entered.set(); assert release.wait(4); finished.set()
+        async def scenario():
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                task = asyncio.create_task(to_thread_non_abandon(work, executor=pool, on_cancel=lambda:notified.append(True)))
+                try:
+                    while not entered.is_set(): await asyncio.sleep(.001)
+                    task.cancel(); await asyncio.sleep(.01); task.cancel(); await asyncio.sleep(.01)
+                    self.assertFalse(task.done())
+                    self.assertEqual(notified,[True])
+                finally:
+                    release.set()
+                    with self.assertRaises(asyncio.CancelledError): await task
+                self.assertTrue(finished.is_set())
+        asyncio.run(scenario())
+
+    def test_native_executor_anyio_cancellation_waits_for_thread_before_scope_closes(self):
+        entered,release,finished = threading.Event(),threading.Event(),threading.Event()
+        scopes = []
+        def work():
+            entered.set(); assert release.wait(4); finished.set()
+        async def target():
+            with anyio.CancelScope() as scope:
+                scopes.append(scope)
+                await async_tools.to_native_drag_thread('lookup',work)
+            self.assertTrue(finished.is_set())
+        async def scenario():
+            task = asyncio.create_task(target())
+            try:
+                while not entered.is_set(): await asyncio.sleep(.001)
+                scopes[0].cancel(); await asyncio.sleep(.03)
+                self.assertFalse(task.done())
+            finally:
+                release.set(); await asyncio.wait_for(task,2)
+            self.assertTrue(scopes[0].cancelled_caught)
+        anyio.run(scenario)
+
+    def test_native_executor_shutdown_joins_and_next_lifespan_can_recreate(self):
+        first = async_tools.native_drag_executor()
+        first.submit(lambda:None).result()
+        async_tools.stop_native_drag_executor()
+        self.assertTrue(all(not thread.is_alive() for thread in first._threads))
+        second = async_tools.native_drag_executor()
+        self.assertIsNot(first,second)
+        self.assertEqual(second.submit(lambda:42).result(),42)
     def test_cancel_callback_failure_still_waits_for_worker(self):
         started, release, finished = threading.Event(), threading.Event(), threading.Event()
         def worker():

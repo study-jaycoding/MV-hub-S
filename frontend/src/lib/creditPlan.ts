@@ -289,12 +289,18 @@ export function projectDepletion(history: BalancePoint[], lookbackDays = 7, toda
   return { perDay, daysLeft, depleteDay: addDays(last.day, Math.ceil(daysLeft)) };
 }
 
-/** 차트 세로축 최대값 — 값보다 살짝 큰 '깔끔한' 수. */
-export function niceCeil(value: number): number {
-  if (value <= 0) return 1000;
-  const magnitude = 10 ** Math.floor(Math.log10(value));
-  const unit = magnitude / 2;
-  return Math.ceil((value * 1.05) / unit) * unit;
+/** 차트 세로축 최대값 — 눈금 4칸이 1·2·2.5·5·10 단위가 되는 깔끔한 수(잔액·기간 그래프 공용, 0 이면 0). */
+export function chartScaleMax(value: number): number {
+  if (value <= 0) return 0;
+  const rawStep = value / 4;
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const normalized = rawStep / magnitude;
+  const niceStep = normalized <= 1 ? 1
+    : normalized <= 2 ? 2
+      : normalized <= 2.5 ? 2.5
+        : normalized <= 5 ? 5
+          : 10;
+  return niceStep * magnitude * 4;
 }
 
 // ── 숫자 입력(천 단위 구분) ────────────────────────────────────────────────

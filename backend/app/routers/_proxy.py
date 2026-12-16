@@ -931,6 +931,10 @@ async def data_proxy_middleware(request: Request, call_next):
         )
     )
     try:
+        if request.method == "POST" and request.url.path in {
+            "/api/assets/native-drag-generations", "/api/assets/native-drag",
+        }:
+            return await call_next(request)
         # 생존·준비 점검은 이 PC 허브 자신의 상태다 — 위임 판정(DB 토큰 조회)보다 먼저 로컬로 보낸다.
         # 업데이터가 설치 뒤 /api/ready 를 2초 제한으로 묻는데, 서버로 중계되면 서버가 꺼졌거나 느릴 때
         # 새 판이 멀쩡히 떠도 '업데이트 실패'가 됐다(2026-10-03). 유지보수 중에도 maintenance 응답에 닿는다.

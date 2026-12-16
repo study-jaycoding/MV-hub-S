@@ -17,8 +17,8 @@ import { scheduleLabel } from "../../lib/workspaceConsole";
 import {
   autoShareLabel,
   cycleLabel,
+  chartScaleMax,
   limitTotal,
-  niceCeil,
   periodSuffix,
   periodUsageLabel,
   projectDepletion,
@@ -88,7 +88,7 @@ function BalanceChart({ history, month, cycleStart, topups }: {
   const firstDay = history[0].day;
   const lastDay = projection ? projection.depleteDay : history[history.length - 1].day;
   const spanDays = Math.max(1, dayIndex(firstDay, lastDay));
-  const maxValue = niceCeil(Math.max(...history.map((point) => point.credits)));
+  const maxValue = chartScaleMax(Math.max(...history.map((point) => point.credits))) || 1000;
   const x = (day: string) => pad.l + (dayIndex(firstDay, day) / spanDays) * (width - pad.l - pad.r);
   const y = (value: number) => pad.t + (1 - Math.max(0, value) / maxValue) * (height - pad.t - pad.b);
   const points = history.map((point) => `${x(point.day).toFixed(1)},${y(point.credits).toFixed(1)}`);

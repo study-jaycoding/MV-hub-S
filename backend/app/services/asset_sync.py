@@ -46,7 +46,7 @@ def local_owner(request, actor):
     return actor(request) if account else (active_account.active_uid() or actor(request))
 
 
-def remote_cached_file(location_id,request, *, proxy, owner_for, prepare=True, check_operation=None):
+def remote_cached_file(location_id,request, *, proxy, owner_for, prepare=True, check_operation=None, wait_for_cache=True, metadata_only=False):
     from fastapi import HTTPException
     connection=(proxy.base_url(),proxy.token())
     owner=owner_for(request)
@@ -61,6 +61,12 @@ def remote_cached_file(location_id,request, *, proxy, owner_for, prepare=True, c
     check_context()
     # The server repeats its project ACL check even when this PC already has the bytes.
     info=proxy.proxy_json('GET','/api/asset-sync/locations/'+location_id)
+    if metadata_only:
+        locator = asset_sync_cache.file_location(info,account_key=account_key,owner_uid=owner,server_origin=connection[0])
+        if info['location_id'] != location_id:
+            raise HTTPException(status_code=502,detail='asset_metadata_mismatch')
+        check_context()
+        return locator, info['name']
     def download(*args, **kwargs):
         check_context()
         if not prepare:
@@ -68,7 +74,8 @@ def remote_cached_file(location_id,request, *, proxy, owner_for, prepare=True, c
         return proxy.stream_download(*args, **kwargs)
     try:
         path=asset_sync_cache.cached_file(info,account_key=account_key,owner_uid=owner,
-            server_origin=connection[0],download=download,check_context=check_context)
+            server_origin=connection[0],download=download,check_context=check_context,
+            **({"wait": False} if not wait_for_cache else {}))
     except HTTPException as exc:
         if prepare or exc.status_code != 409 or exc.detail != 'asset_bytes_not_prepared':
             raise

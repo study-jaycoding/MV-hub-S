@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 import unittest
+from contextlib import contextmanager
 
 import pytest
 
@@ -46,6 +48,161 @@ def test_identical_legacy_url_short_circuits_validation(monkeypatch):
 
     monkeypatch.setattr(shared_connection, "_shared_server_key", unexpected_validation)
     assert shared_connection.same_shared_server(" http://legacy:0/ ", "http://legacy:0")
+
+
+@pytest.fixture
+def stored_pair_db(tmp_path, monkeypatch):
+    from app.repo import identity
+
+    path = db.init_db(tmp_path / "stored-pair.db")
+    monkeypatch.setattr(db, "get_db_path", lambda: path)
+    monkeypatch.setattr(db, "_tls", threading.local())
+    monkeypatch.setattr(identity, "get_connection", db.get_connection)
+    monkeypatch.setenv("MVHUB_DRAG_TRACE", "0")
+    yield identity, path
+    holder = getattr(db._tls, "holder", None)
+    if holder is not None and holder.conn is not None:
+        holder.conn.close()
+        holder.conn = None
+
+
+def test_get_settings_preserves_requested_missing_null_empty_and_fresh_values(stored_pair_db):
+    identity, _ = stored_pair_db
+    repo.set_setting("batch-null", None)
+    repo.set_setting("batch-empty", "")
+    repo.set_setting("batch-value", "first")
+    keys = ("batch-missing", "batch-null", "batch-empty", "batch-value", "batch-value")
+    expected = {"batch-missing": None, "batch-null": None, "batch-empty": "", "batch-value": "first"}
+    assert repo.get_settings(keys) == identity.get_settings(keys) == expected
+    repo.set_setting("batch-value", "second")
+    assert repo.get_settings(keys)["batch-value"] == "second"
+    assert repo.get_settings(()) == {}
+
+
+@pytest.mark.parametrize("stored_url", [None, "", "  ", "http://pair.invalid/", "http://pair.invalid///", " http://pair.invalid/ "])
+@pytest.mark.parametrize("stored_token", [None, "", "pair-private-token"])
+def test_stored_connection_matches_existing_normalization(stored_pair_db, stored_url, stored_token):
+    repo.set_setting(shared_connection.K_URL, stored_url)
+    repo.set_setting(shared_connection.K_TOKEN, stored_token)
+    assert shared_connection.stored_connection() == (shared_connection.base_url(), shared_connection.token())
+
+
+def test_stored_connection_missing_rows_and_pinned_connection_are_independent(stored_pair_db):
+    assert shared_connection.stored_connection() == (shared_connection.DEFAULT_SHARED_URL.rstrip("/"), None)
+    pin = shared_connection.PINNED_CONNECTION.set(("http://pinned.invalid", "pinned-private-token"))
+    try:
+        repo.set_setting(shared_connection.K_URL, "http://stored.invalid/")
+        repo.set_setting(shared_connection.K_TOKEN, "stored-private-token")
+        assert shared_connection.pinned_base_url() == "http://pinned.invalid"
+        assert shared_connection.stored_connection() == ("http://stored.invalid", "stored-private-token")
+        repo.set_setting(shared_connection.K_TOKEN, "changed-private-token")
+        assert shared_connection.stored_connection() == ("http://stored.invalid", "changed-private-token")
+    finally:
+        shared_connection.PINNED_CONNECTION.reset(pin)
+
+
+@pytest.mark.parametrize("tracing", [False, True])
+def test_stored_connection_uses_one_statement_and_connection_per_fresh_call(stored_pair_db, monkeypatch, tracing):
+    from app.services import windows_drag
+
+    identity, _ = stored_pair_db
+    repo.set_setting(shared_connection.K_URL, "http://count.invalid/")
+    repo.set_setting(shared_connection.K_TOKEN, "private-count-token")
+    counts = {"connections": 0, "queries": 0}
+
+    class CountedConnection:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def execute(self, *args, **kwargs):
+            counts["queries"] += 1
+            return self.connection.execute(*args, **kwargs)
+
+    @contextmanager
+    def counted_connection():
+        counts["connections"] += 1
+        with db.get_connection() as connection:
+            yield CountedConnection(connection)
+
+    monkeypatch.setattr(identity, "get_connection", counted_connection)
+    monkeypatch.setenv("MVHUB_DRAG_TRACE", "1" if tracing else "0")
+    monkeypatch.setattr(windows_drag, "trace", lambda *args, **kwargs: None)
+    request = windows_drag._trace_request.set(905)
+    try:
+        for number in (1, 2):
+            assert shared_connection.stored_connection() == ("http://count.invalid", "private-count-token")
+            assert counts == {"connections": number, "queries": number}
+    finally:
+        windows_drag._trace_request.reset(request)
+
+
+def test_stored_connection_follows_account_db_pins_without_cache(stored_pair_db, monkeypatch, tmp_path):
+    from app import active_account, config, db_paths
+
+    _, default_path = stored_pair_db
+    paths = {"synthetic-a": default_path, "synthetic-b": db.init_db(tmp_path / "other-pair.db")}
+    for account, path in paths.items():
+        with db.get_connection(path) as connection:
+            connection.executemany("INSERT OR REPLACE INTO app_setting(key,value) VALUES(?,?)", [
+                (shared_connection.K_URL, f"http://{account}.invalid/"),
+                (shared_connection.K_TOKEN, f"private-{account}"),
+            ])
+    monkeypatch.setenv("CONTENT_HUB_DB", "")
+    monkeypatch.setattr(config, "AUTH_ENABLED", False)
+    monkeypatch.setattr(active_account, "account_db_path", lambda account: paths[account])
+    monkeypatch.setattr(db, "get_db_path", db_paths.get_db_path)
+    with active_account.pinned_account_scope(("synthetic-a", "uid-a")):
+        assert shared_connection.stored_connection() == ("http://synthetic-a.invalid", "private-synthetic-a")
+        with active_account.pinned_account_scope(("synthetic-b", "uid-b")):
+            assert shared_connection.stored_connection() == ("http://synthetic-b.invalid", "private-synthetic-b")
+            repo.set_setting(shared_connection.K_TOKEN, "private-b-updated")
+            assert shared_connection.stored_connection()[1] == "private-b-updated"
+        assert shared_connection.stored_connection()[1] == "private-synthetic-a"
+    # An explicit DB pin takes precedence over the account's DB selector.
+    monkeypatch.setenv("CONTENT_HUB_DB", str(paths["synthetic-b"]))
+    with active_account.pinned_account_scope(("synthetic-a", "uid-a")):
+        assert shared_connection.stored_connection()[1] == "private-b-updated"
+
+
+def test_stored_pair_trace_keeps_setting_stages_and_excludes_private_values(stored_pair_db, monkeypatch):
+    from app.services import windows_drag
+
+    _, path = stored_pair_db
+    repo.set_setting(shared_connection.K_URL, "http://private-pair.invalid")
+    repo.set_setting(shared_connection.K_TOKEN, "private-pair-token")
+    monkeypatch.setenv("MVHUB_DRAG_TRACE", "1")
+    events = []
+    monkeypatch.setattr(windows_drag, "trace", lambda stage, *args, **fields: events.append(
+        (stage, args, fields, windows_drag._trace_request.get(), db._pool_condition._is_owned())))
+    request = windows_drag._trace_request.set(906)
+    try:
+        assert shared_connection.stored_connection() == ("http://private-pair.invalid", "private-pair-token")
+    finally:
+        windows_drag._trace_request.reset(request)
+    stages = [event[0] for event in events]
+    assert {"setting_read_enter", "setting_context_enter", "setting_connection", "setting_sql", "setting_context_exit"} <= set(stages)
+    assert stages.count("setting_read_enter") == stages.count("setting_sql") == 1
+    assert all(request_id == 906 and not locked for _, _, _, request_id, locked in events)
+    assert db._native_setting_trace.get() is None
+    assert not any(secret in repr(events) for secret in (
+        shared_connection.K_URL, shared_connection.K_TOKEN, "private-pair.invalid", "private-pair-token", str(path)))
+
+
+def test_stored_pair_trace_off_calls_no_diagnostic_helpers_or_clocks(stored_pair_db, monkeypatch):
+    from app.services import windows_drag
+
+    identity, _ = stored_pair_db
+    assert shared_connection.stored_connection()[1] is None  # Open the pooled connection before clock guards.
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("disabled batch diagnostics performed work")
+
+    for name in ("_native_setting_span", "_setting_pool_lock", "_setting_sample", "_flush_native_setting_trace"):
+        monkeypatch.setattr(db, name, forbidden)
+    monkeypatch.setattr(identity, "_setting_read_connection", forbidden)
+    monkeypatch.setattr(windows_drag, "trace_span", forbidden)
+    monkeypatch.setattr(db.time, "perf_counter_ns", forbidden)
+    assert shared_connection.stored_connection() == (shared_connection.DEFAULT_SHARED_URL.rstrip("/"), None)
 
 
 class SharedConnectionContractTests(unittest.TestCase):

@@ -225,10 +225,12 @@ def cli_argv() -> list[str]:
     for node in (
         os.path.join(base, "node.exe"),
         os.path.join(os.path.dirname(base), "node", "node.exe"),
-        shutil.which("node.exe"),
     ):
         if node and os.path.isfile(node):
             return [node, js]
+    node = shutil.which("node.exe")
+    if node and os.path.isfile(node):
+        return [node, js]
     raise CLIError("node.exe 를 찾을 수 없음 (셰임 .cmd 는 실행하지 않음)")
 
 
@@ -256,7 +258,8 @@ def _require_model_id(value: Any) -> None:
 
 async def _run(*args: str, timeout: float = 60.0) -> str:
     """CLI 를 실행하고 stdout(텍스트)을 반환. 절대경로로 실행."""
-    argv = [*cli_argv(), *args]
+    # PATH 검색은 루프 밖에서 한다. 이 단계에는 취소 시 정리할 프로세스·자원이 없다.
+    argv = [*(await asyncio.to_thread(cli_argv)), *args]
     try:
         job = win_job.new_process_job()
     except OSError:

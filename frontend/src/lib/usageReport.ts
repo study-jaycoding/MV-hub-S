@@ -50,8 +50,8 @@ const OUTPUT_CATEGORY_META: Record<OutputCategoryKey, Pick<OutputCreditCategory,
   video: { label: "Video", color: "#8bdce5" },
   image: { label: "Image", color: "#bfff32" },
   text: { label: "Text/AI", color: "#8a8d91" },
-  audio: { label: "Audio/Speech", color: "#9b7525" },
-  other: { label: "Other", color: "#4a4d50" },
+  audio: { label: "Audio/Speech", color: "#d6a64c" }, // 어두우면 고리에서 안 보인다(12-16 시안)
+  other: { label: "Other", color: "#7b8089" },
 };
 
 const OUTPUT_CATEGORY_ORDER: OutputCategoryKey[] = ["video", "image", "text", "audio", "other"];

@@ -4,6 +4,7 @@
 //  · 각 생성물의 레퍼런스 부모(materials)는 새 id 만 1회 조회(계보는 생성 시 확정·불변).
 // 미러 ref(genDataRef)는 렌더 중 대입해야 한다(useEffect 로 옮기면 한 렌더 늦음).
 import { ownEntry } from "./ownEntry";
+import { nativeDragTraceEnabled, nativeDropScopeTraces, traceNativeDropSegment } from "./assetsApi";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { APP_EVENTS, isCurrentGenerationEvent, isLibraryPollTick, readGenerationTagsSettled, type GenerationTagsSettledDetail } from "./appEvents";
@@ -85,7 +86,7 @@ const addIds = (prev: Set<string>, ids: Iterable<string>) => {
   return next ?? prev;
 };
 
-export function useSceneGenData(cards: SceneCard[], scope = DEFAULT_COLOR_SCOPE): SceneGenDataApi & {
+export function useSceneGenData(cards: SceneCard[], scope = DEFAULT_COLOR_SCOPE, traceOwner?: () => object): SceneGenDataApi & {
   colors: SceneColorLedger;
   refreshGenerationAfter(gid: string, settled: unknown): void;
 } {
@@ -131,11 +132,11 @@ export function useSceneGenData(cards: SceneCard[], scope = DEFAULT_COLOR_SCOPE)
     () => expandDisabledGenerationIds(Object.values(genData), loadDisabledGen(), loadDisabledFolders()),
     [genData, disabledTick],
   );
-  const genIdSig = cards
+  // 조회·복원은 ID 집합만 의존한다. 실제 카드와 variant 순서는 건드리지 않는다.
+  const genIdSig = [...new Set(cards
     // 생성 카드 + Comfy 노드(출력을 생성물로 저장해 genIds 를 가진 것) 모두 생성물 데이터를 조회한다.
     .filter((c) => c.kind === "generation" || (c.kind === "comfy" && (c.genIds?.length || c.genId)))
-    .flatMap((c) => variantIds(c))
-    .join(",");
+    .flatMap((c) => variantIds(c)))].sort().join(",");
   const pendingAttemptSig = cards
     .flatMap((card) => card.pendingGenerationAttempts || [])
     .map((attempt) => attempt.generationId)
@@ -289,6 +290,8 @@ export function useSceneGenData(cards: SceneCard[], scope = DEFAULT_COLOR_SCOPE)
   useEffect(() => () => { if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current); }, []);
   useEffect(() => {
     const ids = Array.from(new Set(genIdSig.split(",").filter(Boolean)));
+    const dropTraces = nativeDragTraceEnabled() ? nativeDropScopeTraces(scope.sceneKey, scope.authKey, traceOwner?.()) : undefined;
+    if (dropTraces) for (const trace of dropTraces) traceNativeDropSegment(trace, "generation_query_effect", { count: ids.length });
     const pendingAttemptIds = new Set(pendingAttemptSig.split(",").filter(Boolean));
     if (!ids.length || !scope.authReady) {
       refreshSceneDataRef.current = () => {};
@@ -330,8 +333,11 @@ export function useSceneGenData(cards: SceneCard[], scope = DEFAULT_COLOR_SCOPE)
       const current = () => live() && seq === requestSeq;
       const assertCurrent = () => { if (!current()) throw new ColorScopeChangedError(); };
       tagsInFlight = true;
+      const batchTraces = nativeDragTraceEnabled() ? nativeDropScopeTraces(scope.sceneKey, scope.authKey, traceOwner?.()) : undefined;
       try {
+        if (batchTraces) for (const trace of batchTraces) traceNativeDropSegment(trace, "generation_tags_batch_begin", { count: tagIds.length });
         const batch = await api.getGenerationsBatch(tagIds, assertCurrent, { allowPartial: true });
+        if (batchTraces) for (const trace of batchTraces) traceNativeDropSegment(trace, "generation_tags_batch_end");
         if (!current()) { if (live()) queueTags(captured); return; }
         // 태그 조회는 상태·색·계보·삭제 판정과 일반 poll 주기를 소유하지 않는다.
         const patches = new Map<string, Partial<Pick<Generation, "tags" | "auto_tags">>>();
@@ -396,10 +402,14 @@ export function useSceneGenData(cards: SceneCard[], scope = DEFAULT_COLOR_SCOPE)
         }
         // 생성물 상태와 직접 레퍼런스 부모를 한 번에 조회 — 카드별 generation/history N+1 제거.
         let batch: Awaited<ReturnType<typeof api.getGenerationsBatch>>;
+        const batchTraces = nativeDragTraceEnabled() ? nativeDropScopeTraces(scope.sceneKey, scope.authKey, traceOwner?.()) : undefined;
         try {
           // 서버 장애 때도 내 로컬 카드 상태는 받는다 — 못 물어본 팀 카드는 unavailable(삭제 아님, 2026-10-03).
+          if (batchTraces) for (const trace of batchTraces) traceNativeDropSegment(trace, "generation_batch_begin", { count: pollIds.length });
           batch = await api.getGenerationsBatch(pollIds, assertCurrent, { allowPartial: true });
+          if (batchTraces) for (const trace of batchTraces) traceNativeDropSegment(trace, "generation_batch_end");
         } catch (error) {
+          if (batchTraces) for (const trace of batchTraces) traceNativeDropSegment(trace, "generation_batch_error");
           if (error instanceof ColorScopeChangedError || !current()) return;
           setAnsweredIds((prev) => (current() ? addIds(prev, pollIds) : prev)); // 물었는데 못 받았다 — 다시 묻는 동안은 전처럼 '생성 중'
           // 일시 오류는 기존 캐시를 유지하고 같은 묶음을 다시 시도한다. 캔버스가 열려 있는 동안은
@@ -510,6 +520,8 @@ export function useSceneGenData(cards: SceneCard[], scope = DEFAULT_COLOR_SCOPE)
   useLayoutEffect(() => {
     const ids = genIdSig.split(",").filter(Boolean);
     if (!ids.length) return;
+    const dropTraces = nativeDragTraceEnabled() ? nativeDropScopeTraces(scope.sceneKey, scope.authKey, traceOwner?.()) : undefined;
+    if (dropTraces) for (const trace of dropTraces) traceNativeDropSegment(trace, "generation_restore_begin", { count: ids.length });
     const g = hydrateGen(ids, records);
     const p = hydrateParents(ids, records);
     const m = hydrateMissing(ids, records);
@@ -528,6 +540,7 @@ export function useSceneGenData(cards: SceneCard[], scope = DEFAULT_COLOR_SCOPE)
         for (const id of m) if (!next.has(id)) { next.add(id); changed = true; }
         return changed ? next : prev;
       });
+    if (dropTraces) for (const trace of dropTraces) traceNativeDropSegment(trace, "generation_restore_end");
   }, [genIdSig, records]);
 
   // 장기 누적 방지 — 현재 카드가 더 이상 참조하지 않는 id 의 캐시(genData/refParents/missingIds)를 정리.

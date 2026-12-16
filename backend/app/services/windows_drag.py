@@ -6,6 +6,9 @@ import ctypes as ct
 from ctypes import wintypes
 from contextlib import contextmanager, suppress
 from functools import lru_cache
+from functools import wraps
+from contextvars import ContextVar
+from itertools import count
 import json
 import logging
 import os
@@ -81,6 +84,13 @@ def _api():
         (api.user.GetAsyncKeyState, [ct.c_int], ct.c_int16),
         (api.user.GetSystemMetrics, [ct.c_int], ct.c_int),
         (api.user.GetCursorPos, [ct.POINTER(wintypes.POINT)], ct.c_int),
+        (api.user.WindowFromPoint, [wintypes.POINT], PTR),
+        (api.user.GetCapture, [], PTR),
+        (api.user.ScreenToClient, [PTR, ct.POINTER(wintypes.POINT)], ct.c_int),
+        (api.user.PostMessageW, [PTR, ct.c_uint, ct.c_size_t, ct.c_ssize_t], ct.c_int),
+        (api.user.SetTimer, [PTR, ct.c_size_t, ct.c_uint, PTR], ct.c_size_t),
+        (api.user.KillTimer, [PTR, ct.c_size_t], ct.c_int),
+        (api.kernel.GetTickCount, [], DWORD),
         (api.user.GetForegroundWindow, [], PTR),
         (api.user.GetWindowThreadProcessId, [PTR, ct.POINTER(DWORD)], DWORD),
         (api.user.GetClassNameW, [PTR, ct.c_wchar_p, ct.c_int], ct.c_int),
@@ -128,9 +138,251 @@ def _continue_drag(escape_pressed: bool, key_state: int, cancelled: threading.Ev
     return 0 if key_state & 1 else DRAGDROP_S_DROP  # MK_LBUTTON
 
 
+# F2 is experimental and isolated here; the ordinary path never constructs it.
+def _deferred_release(release, now_ms, held, cancelled, effect, position, target):
+    """Pure release decision; release=(first-up time, position, receiving window)."""
+    if cancelled or position is None or not target:
+        return DRAGDROP_S_CANCEL, release
+    if release is not None:
+        started, origin, window = release
+        if (held or target != window or (position[0]-origin[0])**2 + (position[1]-origin[1])**2 > 4
+                or now_ms - started >= 150):
+            return DRAGDROP_S_CANCEL, release
+    elif held:
+        return 0, None
+    else:
+        release = (now_ms, position, target)
+    return (DRAGDROP_S_DROP if effect & 1 else 0), release
+
+
+def _deferred_cancel_reason(release, now_ms, held, escape, cancelled, position, target):
+    """Explain an already-made CANCEL using its original samples; trace-only."""
+    if escape: return "escape"
+    if cancelled: return "cancelled"
+    if position is None: return "cursor_unavailable"
+    if not target: return "target_missing"
+    if release is not None:
+        started, origin, window = release
+        if held: return "repressed"
+        if target != window: return "window_changed"
+        if (position[0]-origin[0])**2 + (position[1]-origin[1])**2 > 4: return "cursor_moved"
+        if now_ms - started >= 150: return "deadline"
+    return "cancelled"
+
+
+_wake_targets = {}
+_wake_callback = None
+_wake_sequence = 0
+
+
+def _dispatch_defer_wake(window, _message, timer, tick):
+    entry = _wake_targets.get((window or 0, timer))
+    # KillTimer does not remove queued WM_TIMERs; never invoke an old drag.
+    if entry is not None and ((tick - entry[0]) & 0xffffffff) < 0x80000000:
+        entry[1]()
+
+
+class _DeferredDrop:
+    def __init__(self, api, cancelled, primary_down, escape_down, events=None):
+        self.api, self.cancelled = api, cancelled
+        self.primary_down, self.escape_down = primary_down, escape_down
+        self.release, self.feedback = None, (0, 0)
+        self.timer, self.capture, self.closed = 0, 0, False
+        self.cleanup_failed = False
+        self.events = events
+        self.wake_enabled = os.environ.get("MVHUB_DRAG_DEFER_WAKE") == "1"
+
+    def snapshot(self):
+        point = wintypes.POINT()
+        if not self.api.user.GetCursorPos(ct.byref(point)):
+            return None, 0
+        window = self.api.user.WindowFromPoint(point)
+        return (point.x, point.y), window or 0
+
+    def give_feedback(self, effect):
+        _, target = self.snapshot()
+        self.feedback = (target, effect)
+
+    def query(self, held, escape):
+        if self.closed:
+            return DRAGDROP_S_CANCEL
+        position, target = self.snapshot()
+        effect = self.feedback[1] if target == self.feedback[0] else 0
+        now = time.monotonic_ns()/1e6
+        stopped = escape or self.cancelled.is_set()
+        previous = self.release
+        result, self.release = _deferred_release(previous, now, held, stopped, effect, position, target)
+        if result == DRAGDROP_S_CANCEL and self.events is not None:
+            _record_drag(self.events, "DeferredCancel", reason=_deferred_cancel_reason(
+                previous, now, held, escape, stopped, position, target))
+        if result:
+            self.close()
+            if self.cleanup_failed:
+                if self.events is not None:
+                    _record_drag(self.events, "DeferredCancel", reason="timer_cleanup_error")
+                return DRAGDROP_S_CANCEL
+        elif self.release is not None and self.wake_enabled and not self.timer:
+            try:
+                self.start_timer()
+            except BaseException:
+                if self.events is not None:
+                    _record_drag(self.events, "DeferredCancel", reason="timer_error")
+                raise
+        return result
+
+    def start_timer(self):
+        global _wake_callback, _wake_sequence
+        api = self.api
+        capture = api.user.GetCapture()
+        if capture and api.user.GetWindowThreadProcessId(capture, None) == api.kernel.GetCurrentThreadId():
+            self.capture = capture
+        if _wake_callback is None:
+            _wake_callback = ct.WINFUNCTYPE(None, PTR, ct.c_uint, ct.c_size_t, DWORD)(_dispatch_defer_wake)
+        _wake_sequence += 1
+        tick = api.kernel.GetTickCount()
+        ident = 0x4d560000 + _wake_sequence
+        result = api.user.SetTimer(self.capture, ident, 10, ct.cast(_wake_callback, PTR))
+        if not result:
+            raise ct.WinError(ct.get_last_error())
+        self.timer = ident if self.capture else result
+        _wake_targets[(self.capture, self.timer)] = (tick, self.wake)
+
+    def wake(self):
+        if self.closed or not self.timer:
+            return
+        try:
+            # This only wakes OLE; QueryContinueDrag remains the sole Drop path.
+            position, target = self.snapshot()
+            now, held = time.monotonic_ns()/1e6, self.primary_down()
+            escape = self.escape_down()
+            stopped = escape or self.cancelled.is_set()
+            result, _ = _deferred_release(self.release, now, held, stopped, 0, position, target)
+            if result == DRAGDROP_S_CANCEL:
+                if self.events is not None:
+                    _record_drag(self.events, "DeferredCancel", reason=_deferred_cancel_reason(
+                        self.release, now, held, escape, stopped, position, target))
+                self.cancelled.set()
+            if self.capture and self.api.user.GetCapture() == self.capture:
+                point = wintypes.POINT(*position) if position is not None else None
+                if point is None or not self.api.user.ScreenToClient(self.capture, ct.byref(point)):
+                    raise OSError("Drag cursor unavailable")
+                if not self.api.user.PostMessageW(self.capture, 0x200, 0, (point.x & 0xffff) | ((point.y & 0xffff) << 16)):
+                    raise OSError("Drag wake failed")
+        except BaseException:
+            if self.events is not None:
+                _record_drag(self.events, "DeferredCancel", reason="timer_error")
+            self.cancelled.set()
+            self.close()
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.timer:
+            timer, self.timer = self.timer, 0
+            _wake_targets.pop((self.capture, timer), None)
+            try:
+                self.cleanup_failed = not bool(self.api.user.KillTimer(self.capture, timer))
+            except BaseException:
+                self.cleanup_failed = True
+        try:
+            if self.capture:
+                message = wintypes.MSG()
+                while self.api.user.PeekMessageW(ct.byref(message), self.capture, 0x200, 0x200, 1):
+                    pass  # Remove our queued wake moves before this resident STA handles another drag.
+        except BaseException:
+            self.cleanup_failed = True
+
+
+_DATA_OBJECT_SAMPLES = frozenset({"DataObjectGetData", "DataObjectEnumFormatEtc"})
+_DATA_OBJECT_SUMMARIES = frozenset({"DataObjectGetDataSummary", "DataObjectEnumFormatEtcSummary"})
+_CHILD_STAGES = frozenset({"WorkerReceived", "DataObjectBegin", "DataObjectReady", "DataObjectEnd",
+    "QueueBegin", "AttachBegin", "AttachReady", "QueueReady", "DetachBegin", "DetachReady", "QueueEnd",
+    "ButtonBegin", "ButtonChecked", "InputChecked", "EarlyEnd", "DeferredCancel", "OLEBegin", "OLEEnd", "CancelReceived"}) | _DATA_OBJECT_SAMPLES | _DATA_OBJECT_SUMMARIES
+
+_CHILD_REASONS = frozenset({"escape", "cancelled", "cursor_unavailable", "target_missing", "repressed",
+    "window_changed", "cursor_moved", "deadline", "timer_error", "timer_cleanup_error", "drop_not_approved",
+    "query_error", "expired", "button_up", "source_changed", "ole_error", "dropped", "no_copy", "ole_cancelled", "failed"})
+
+
+def _valid_child_trace(entry):
+    if (not isinstance(entry, dict) or type(entry.get("event")) is not str
+            or entry["event"] not in {"QueryContinueDrag", "GiveFeedback"} | _CHILD_STAGES):
+        return False
+    if entry["event"] in _DATA_OBJECT_SAMPLES | _DATA_OBJECT_SUMMARIES:
+        summary = entry["event"] in _DATA_OBJECT_SUMMARIES
+        required = {"event", "at_ms", "format", "count", "elapsed_ms", "clone_ms"}
+        allowed = required | ({"max_ms", "clone_max_ms", "first_ms", "failures"} if summary else {"since_ole_ms", "result"})
+        if not required <= entry.keys() or not entry.keys() <= allowed:
+            return False
+        if summary and not {"max_ms", "clone_max_ms", "failures"} <= entry.keys():
+            return False
+        for key, value in entry.items():
+            if key == "event": continue
+            if type(value) not in {int, float} or not (-float("inf") < value < float("inf")):
+                return False
+            if key in {"format", "count", "failures", "result"} and type(value) is not int:
+                return False
+            if key not in {"first_ms", "since_ole_ms", "result"} and value < 0:
+                return False
+        return (entry["format"] <= 65535 and entry["count"] >= 1
+                and (summary or entry["count"] <= 4)
+                and (not summary or entry["failures"] <= entry["count"]))
+    numeric = {"at_ms", "buttons", "ole_buttons", "ole_escape", "result", "effect"}
+    for key, value in entry.items():
+        if key == "event":
+            continue
+        if key == "phase":
+            if type(value) is not str or value not in {"queue", "ole"}: return False
+        elif key == "reason":
+            if type(value) is not str or value not in _CHILD_REASONS: return False
+        elif key in {"cursor_valid", "physical_escape", "cancelled"}:
+            if value is not None and type(value) is not bool: return False
+        elif key not in numeric or type(value) not in {int, float, bool}:
+            return False
+    return True
+
+
+class _DragTrace(list):
+    def __init__(self, progress):
+        super().__init__()
+        self.progress, self.lock = progress, threading.Lock()
+        self.dropped = 0
+        self.ole_begin_ms = None
+
+    def append(self, entry):
+        with self.lock:
+            if entry["event"] == "OLEBegin":
+                self.ole_begin_ms = entry["at_ms"]
+            if len(self) >= 400:
+                del self[0]
+                self.dropped += 1
+            super().append(entry)
+        if entry["event"] in _CHILD_STAGES:
+            try:
+                self.progress(entry)
+            except BaseException:
+                # Tracing must never change OLE decisions or escape a COM callback
+                # when the parent has closed its stdout reader.
+                pass
+
+    def snapshot(self):
+        with self.lock:
+            return list(self), self.dropped
+
+
+def _record_drag(events, event, **values):
+    if events is not None:
+        if not isinstance(events, _DragTrace) and len(events) >= 400:
+            del events[0]
+        events.append({"at_ms": time.time_ns()/1_000_000, "event": event, **values})
+
+
 @contextmanager
-def _drop_source(cancelled: threading.Event, primary_down=None, before_drop=None):
+def _drop_source(cancelled: threading.Event, primary_down=None, before_drop=None, escape_down=None, *, api=None, events=None):
     references = [1]
+    deferred = (_DeferredDrop(api or _api(), cancelled, primary_down, escape_down, events)
+                if os.environ.get("MVHUB_DRAG_DEFER") == "1" else None)
 
     def add_ref(_this):
         references[0] += 1
@@ -157,15 +409,45 @@ def _drop_source(cancelled: threading.Event, primary_down=None, before_drop=None
             return -2147418113  # E_UNEXPECTED; never let Python escape a COM callback.
 
     def query_continue(_this, escape_pressed, key_state):
+        called_ms = time.time_ns()/1_000_000 if events is not None else None
+        ole_buttons = int(key_state)
+        result, physical_escape = DRAGDROP_S_CANCEL, False
         try:
             # AttachThreadInput resets queued key state; use the physical button.
             if primary_down is not None:
                 key_state = 1 if primary_down() else 0
-            result = _continue_drag(bool(escape_pressed), key_state, cancelled)
+            physical_escape = (escape_down() if escape_down is not None
+                               else bool(_api().user.GetAsyncKeyState(27) & 0x8000))
+            result = _continue_drag(bool(escape_pressed) or physical_escape, key_state, cancelled)
+            if deferred is not None:
+                result = deferred.query(bool(key_state & 1), bool(escape_pressed) or physical_escape)
             if result == DRAGDROP_S_DROP and before_drop is not None:
-                return result if before_drop() else DRAGDROP_S_CANCEL
+                if not before_drop():
+                    result = DRAGDROP_S_CANCEL
+                    if events is not None:
+                        _record_drag(events, "EarlyEnd", reason="drop_not_approved")
             return result
         except BaseException:
+            if events is not None:
+                _record_drag(events, "EarlyEnd", reason="query_error")
+            result = DRAGDROP_S_CANCEL
+            return DRAGDROP_S_CANCEL
+        finally:
+            if result and deferred is not None:
+                deferred.close()
+            _record_drag(events, "QueryContinueDrag", at_ms=called_ms, buttons=int(key_state), ole_buttons=ole_buttons, ole_escape=bool(escape_pressed),
+                         physical_escape=bool(physical_escape), cancelled=cancelled.is_set(), result=result)
+
+    def give_feedback(_this, effect):
+        try:
+            _record_drag(events, "GiveFeedback", effect=int(effect))
+            if deferred is not None:
+                deferred.give_feedback(effect)
+            return DRAGDROP_S_USEDEFAULTCURSORS
+        except BaseException:
+            cancelled.set()
+            if deferred is not None:
+                deferred.close()
             return DRAGDROP_S_CANCEL
 
     callbacks = (
@@ -173,7 +455,7 @@ def _drop_source(cancelled: threading.Event, primary_down=None, before_drop=None
         ct.WINFUNCTYPE(DWORD, PTR)(add_ref),
         ct.WINFUNCTYPE(DWORD, PTR)(release),
         ct.WINFUNCTYPE(HR, PTR, ct.c_int, DWORD)(query_continue),
-        ct.WINFUNCTYPE(HR, PTR, DWORD)(lambda _this, _effect: DRAGDROP_S_USEDEFAULTCURSORS),
+        ct.WINFUNCTYPE(HR, PTR, DWORD)(give_feedback),
     )
     table = (PTR * len(callbacks))(*(ct.cast(callback, PTR).value for callback in callbacks))
     instance = (PTR * 1)(ct.cast(table, PTR).value)
@@ -182,7 +464,11 @@ def _drop_source(cancelled: threading.Event, primary_down=None, before_drop=None
         # The generator retains callbacks/table/instance until SHDoDragDrop returns.
         yield source
     finally:
+        if deferred is not None:
+            deferred.close()
         release(source)
+        if deferred is not None and deferred.cleanup_failed:
+            raise RuntimeError("Windows drag timer cleanup failed")
 
 
 def _set_data(api, obj, format_id: int, data: bytes) -> None:
@@ -310,8 +596,101 @@ class DataObject:
         self.handles.clear()
 
 
+class _TracedDataObject(DataObject):
+    """Diagnostic-only callbacks; the ordinary IDataObject is unchanged."""
+    def __init__(self, api, pairs, paths, events):
+        self.events, self.totals, self.samples, self.clone_ms = events, {}, [], 0.0
+        self.original_api = api
+        super().__init__(api, pairs, paths)
+        # Only this diagnostic instance wraps cloning. GetData and SetData keep
+        # their original validation, ownership, HRESULT and exception behavior.
+        self.api = SimpleNamespace(kernel=api.kernel, shell=api.shell, user=api.user,
+                                   ole=SimpleNamespace(OleDuplicateData=self._duplicate))
+
+    @staticmethod
+    def _clock():
+        try:
+            return time.perf_counter_ns()
+        except BaseException:
+            return None
+
+    def _duplicate(self, *arguments):
+        started = self._clock()
+        try:
+            return self.original_api.ole.OleDuplicateData(*arguments)
+        finally:
+            try:
+                ended = self._clock()
+                if started is not None and ended is not None:
+                    self.clone_ms += max(0, ended - started) / 1_000_000
+            except BaseException:
+                pass
+
+    def _ole_begin(self):
+        if isinstance(self.events, _DragTrace):
+            return self.events.ole_begin_ms
+        return next((entry["at_ms"] for entry in reversed(self.events) if entry["event"] == "OLEBegin"), None)
+
+    def _call(self, event, format_id, operation, arguments):
+        try:
+            started, at_ms = time.perf_counter_ns(), time.time_ns() / 1_000_000
+        except BaseException:
+            return operation(*arguments)
+        cloned, result = self.clone_ms, None
+        try:
+            result = operation(*arguments)
+            return result
+        finally:
+            # No tracing failure may cross a COM callback or replace its result.
+            try:
+                elapsed = max(0, time.perf_counter_ns() - started) / 1_000_000
+                clone = max(0, self.clone_ms - cloned)
+                total = self.totals.setdefault((event, format_id), [0, 0.0, 0.0, 0.0, 0.0, at_ms, 0])
+                total[0] += 1
+                total[1] += elapsed
+                total[2] = max(total[2], elapsed)
+                total[3] += clone
+                total[4] = max(total[4], clone)
+                total[6] += int(result is None or result < 0)
+                if total[0] <= 4:
+                    begin = self._ole_begin()
+                    fields = {"format": format_id, "count": total[0], "elapsed_ms": elapsed, "clone_ms": clone}
+                    if result is not None: fields["result"] = int(result)
+                    if begin is not None: fields["since_ole_ms"] = at_ms - begin
+                    # Keep COM callbacks off the pipe. Preserve the observation
+                    # time now; flush_trace sends the bounded samples after OLE.
+                    fields["at_ms"] = time.time_ns() / 1_000_000
+                    self.samples.append((event, fields))
+            except BaseException:
+                pass
+
+    def get(self, this, fmt, out):
+        # Unknown/invalid formats share bucket 0: no unbounded dictionary growth
+        # from arbitrary receiving applications, and no format names are logged.
+        format_id = fmt.contents.format if fmt and out else 0
+        return self._call("DataObjectGetData", format_id if format_id in self.handles else 0,
+                          super().get, (this, fmt, out))
+
+    def enum(self, this, direction, out):
+        return self._call("DataObjectEnumFormatEtc", 0, super().enum, (this, direction, out))
+
+    def flush_trace(self):
+        try:
+            samples, self.samples = self.samples, []
+            for event, fields in samples:
+                _record_drag(self.events, event, **fields)
+            begin = self._ole_begin()
+            for (event, format_id), total in self.totals.items():
+                fields = {"format": format_id, "count": total[0], "elapsed_ms": total[1], "max_ms": total[2],
+                          "clone_ms": total[3], "clone_max_ms": total[4], "failures": total[6]}
+                if begin is not None: fields["first_ms"] = total[5] - begin
+                _record_drag(self.events, event + "Summary", **fields)
+        except BaseException:
+            pass
+
+
 @contextmanager
-def data_object(paths: list[str], payload: str | list[tuple[str, str]], cancelled: threading.Event | None = None):
+def data_object(paths: list[str], payload: str | list[tuple[str, str]], cancelled: threading.Event | None = None, *, events=None):
     api = _api()
     _check(api.ole.OleInitialize(None))
     obj = None
@@ -321,14 +700,18 @@ def data_object(paths: list[str], payload: str | list[tuple[str, str]], cancelle
         pairs = [(ASSET_MIME, payload)] if isinstance(payload, str) else payload
         if len({pair[0] for pair in pairs}) != len(pairs):
             raise ValueError("Duplicate custom format")
-        obj = DataObject(api, pairs, paths)
+        obj = DataObject(api, pairs, paths) if events is None else _TracedDataObject(api, pairs, paths, events)
         yield api, obj.ptr
     finally:
         try:
             if obj is not None:
                 # The resident STA must not dispatch a late proxy call into freed callbacks.
-                if api.ole.CoDisconnectObject(obj.ptr, 0) < 0:
-                    raise RuntimeError("Windows drag COM disconnect failed")
+                try:
+                    if api.ole.CoDisconnectObject(obj.ptr, 0) < 0:
+                        raise RuntimeError("Windows drag COM disconnect failed")
+                finally:
+                    if events is not None:
+                        obj.flush_trace()
                 obj.close()
         finally:
             api.ole.OleUninitialize()
@@ -361,80 +744,220 @@ def _gesture_state():
 
 
 @contextmanager
-def _input_queue(api, expected):
-    message = wintypes.MSG()
-    api.user.PeekMessageW(ct.byref(message), None, 0, 0, 0)
-    current = api.kernel.GetCurrentThreadId()
-    if _source_window(api) != tuple(expected):
-        raise InterruptedError("Drag source changed")
-    if not api.user.AttachThreadInput(current, expected[1], True):
-        raise ct.WinError(ct.get_last_error())
-    attached = True
-
-    def detach():
-        nonlocal attached
-        if attached:
-            if not api.user.AttachThreadInput(current, expected[1], False):
-                raise ct.WinError(ct.get_last_error())
-            attached = False
-
+def _input_queue(api, expected, events=None):
+    _record_drag(events, "QueueBegin")
     try:
+        message = wintypes.MSG()
+        api.user.PeekMessageW(ct.byref(message), None, 0, 0, 0)
+        current = api.kernel.GetCurrentThreadId()
         if _source_window(api) != tuple(expected):
             raise InterruptedError("Drag source changed")
-        yield detach
+        _record_drag(events, "AttachBegin")
+        if not api.user.AttachThreadInput(current, expected[1], True):
+            raise ct.WinError(ct.get_last_error())
+        _record_drag(events, "AttachReady")
+        attached = True
+
+        def detach():
+            nonlocal attached
+            if attached:
+                _record_drag(events, "DetachBegin")
+                if not api.user.AttachThreadInput(current, expected[1], False):
+                    raise ct.WinError(ct.get_last_error())
+                attached = False
+                _record_drag(events, "DetachReady")
+
+        try:
+            if _source_window(api) != tuple(expected):
+                raise InterruptedError("Drag source changed")
+            if events is not None:
+                _record_drag(events, "QueueReady")
+            yield detach
+        finally:
+            detach()
     finally:
-        detach()
+        _record_drag(events, "QueueEnd")
 
 
-def _drag_files_on_thread(paths, payload, started_at_ms, cancelled, source_window, approve_drop):
+def _drag_files_on_thread(paths, payload, started_at_ms, cancelled, source_window, approve_drop, events=None):
     if cancelled.is_set():
+        if events is not None:
+            _record_drag(events, "EarlyEnd", reason="cancelled")
         return False
     if not start_is_current(started_at_ms):
+        if events is not None:
+            _record_drag(events, "EarlyEnd", reason="expired")
         raise TimeoutError("Drag gesture expired")
+    _record_drag(events, "DataObjectBegin")
     try:
-        with data_object(paths, payload, cancelled) as (api, obj):
+        object_context = (data_object(paths, payload, cancelled, events=events) if events is not None
+                          else data_object(paths, payload, cancelled))
+        with object_context as (api, obj):
+            _record_drag(events, "DataObjectReady")
+            if cancelled.is_set():
+                if events is not None:
+                    _record_drag(events, "EarlyEnd", reason="cancelled")
+                return False
             button = 2 if api.user.GetSystemMetrics(23) else 1  # SM_SWAPBUTTON
+            escape_down = lambda: bool(api.user.GetAsyncKeyState(27) & 0x8000)
 
+            cursor_valid = None
             def primary_down():
+                nonlocal cursor_valid
                 point = wintypes.POINT()
-                if not api.user.GetCursorPos(ct.byref(point)):
+                valid = bool(api.user.GetCursorPos(ct.byref(point)))
+                if not valid:
                     cancelled.set()  # A different input desktop is not a release.
-                return bool(api.user.GetAsyncKeyState(button) & 0x8000)
+                held = bool(api.user.GetAsyncKeyState(button) & 0x8000)
+                if events is not None:
+                    cursor_valid = valid
+                return held
 
-            with _input_queue(api, source_window) as detach:
+            queue_context = _input_queue(api, source_window, events) if events is not None else _input_queue(api, source_window)
+            with queue_context as detach:
+                _record_drag(events, "ButtonBegin")
                 held = primary_down()
-                if cancelled.is_set() or not held:
+                _record_drag(events, "ButtonChecked", buttons=int(held))
+                escaped = None
+                stopped = cancelled.is_set()
+                if stopped or not held or (escaped := escape_down()):
+                    if events is not None:
+                        _record_drag(events, "InputChecked", phase="queue", buttons=int(held), physical_escape=escaped,
+                                     cursor_valid=cursor_valid, cancelled=stopped)
+                        _record_drag(events, "EarlyEnd", reason=("cursor_unavailable" if not cursor_valid else
+                            "cancelled" if stopped else "button_up" if not held else "escape"))
                     return False
+                if events is not None:
+                    _record_drag(events, "InputChecked", phase="queue", buttons=int(held), physical_escape=escaped,
+                                 cursor_valid=cursor_valid, cancelled=stopped)
                 if not start_is_current(started_at_ms):
+                    if events is not None:
+                        _record_drag(events, "EarlyEnd", reason="expired")
                     raise TimeoutError("Drag gesture expired")
 
                 def before_drop():
                     detach()  # Do not tie browser input to a slow external Drop handler.
                     return approve_drop()
 
-                with _drop_source(cancelled, primary_down, before_drop) as source:
+                with _drop_source(cancelled, primary_down, before_drop, escape_down, api=api, events=events) as source:
                     effect = DWORD()
+                    _record_drag(events, "ButtonBegin")
+                    held = primary_down()
+                    _record_drag(events, "ButtonChecked", buttons=int(held))
+                    stopped = None
+                    escaped = escape_down()
+                    if escaped or (stopped := cancelled.is_set()) or not held:
+                        if events is not None:
+                            _record_drag(events, "InputChecked", phase="ole", buttons=int(held), physical_escape=escaped,
+                                         cursor_valid=cursor_valid, cancelled=stopped)
+                            _record_drag(events, "EarlyEnd", reason=("escape" if escaped else
+                                "cursor_unavailable" if not cursor_valid else "cancelled" if stopped else "button_up"))
+                        return False
+                    if events is not None:
+                        _record_drag(events, "InputChecked", phase="ole", buttons=int(held), physical_escape=escaped,
+                                     cursor_valid=cursor_valid, cancelled=stopped)
+                    _record_drag(events, "OLEBegin")
                     result = api.shell.SHDoDragDrop(None, obj, source, 1, ct.byref(effect))
+                    if events is not None:
+                        _record_drag(events, "OLEEnd", result=int(result), effect=int(effect.value), reason=(
+                            "ole_error" if result < 0 else "dropped" if result == DRAGDROP_S_DROP and effect.value & 1
+                            else "no_copy" if result == DRAGDROP_S_DROP else "ole_cancelled"))
                     _check(result)
                     return result == DRAGDROP_S_DROP and bool(effect.value & 1)
     except InterruptedError:
+        if events is not None:
+            _record_drag(events, "EarlyEnd", reason="source_changed")
         return False
+    finally:
+        _record_drag(events, "DataObjectEnd")
 
 
 MAX_LINE = 2 * 1024 * 1024
+MAX_RESPONSE_LINE = 128 * 1024
 RESTART_SECONDS = 1
 READY_SECONDS = 10
 BROKEN_DROP_SECONDS = 5
 _log = logging.getLogger(__name__)
+_trace_request = ContextVar("native_drag_trace_request", default=0)
+_trace_parent = ContextVar("native_drag_trace_parent", default=0)
+_trace_sequence = count(1)
+_span_sequence = count(1)
+
+
+@contextmanager
+def trace_request():
+    if os.environ.get("MVHUB_DRAG_TRACE") != "1":
+        yield 0
+        return
+    request = _trace_request.set(next(_trace_sequence))
+    parent = _trace_parent.set(0)
+    try:
+        qpc_before = time.perf_counter_ns()
+        epoch = time.time_ns()
+        qpc_after = time.perf_counter_ns()
+        trace("clock_sync", [{"qpc_before_ns": qpc_before, "epoch_ns": epoch, "qpc_after_ns": qpc_after}])
+        yield _trace_request.get()
+    finally:
+        _trace_parent.reset(parent)
+        _trace_request.reset(request)
+
+
+def trace_enabled():
+    return os.environ.get("MVHUB_DRAG_TRACE") == "1"
+
+
+@contextmanager
+def trace_span(stage):
+    if os.environ.get("MVHUB_DRAG_TRACE") != "1":
+        yield
+        return
+    span, parent = next(_span_sequence), _trace_parent.get()
+    started = time.perf_counter_ns()
+    trace(stage + "_enter", span_id=span, parent_id=parent)
+    token = _trace_parent.set(span)
+    try:
+        yield
+    finally:
+        _trace_parent.reset(token)
+        trace(stage, elapsed_ms=(time.perf_counter_ns()-started)/1_000_000, span_id=span, parent_id=parent)
+
+
+def traced_async(stage, *, trace_result=False):
+    def decorate(func):
+        @wraps(func)
+        async def call(*args, **kwargs):
+            if not _trace_request.get():
+                return await func(*args, **kwargs)
+            with trace_span(stage):
+                result = await func(*args, **kwargs)
+                if trace_result and isinstance(result, dict) and "dropped" in result:
+                    trace("start_response", [{"reason": result.get("reason"), "dropped": result["dropped"]}])
+                return result
+        return call
+    return decorate
 
 
 class NotReadyError(OSError):
     """No request reached a ready helper; the gesture can be retried safely."""
 
 
-def trace(stage):
+def trace(stage, events=None, *, elapsed_ms=None, span_id=0, parent_id=None, request_id=None, trace_dropped=None, at_ns=None):
     if os.environ.get("MVHUB_DRAG_TRACE") == "1":
-        _log.info("native_drag stage=%s at_ns=%d", stage, time.perf_counter_ns())
+        explicit_request = request_id is not None
+        request_id = _trace_request.get() if request_id is None else request_id
+        if events is None:
+            _log.info("native_drag stage=%s at_ns=%d request_id=%d span_id=%d parent_id=%d%s", stage,
+                      time.perf_counter_ns() if at_ns is None else at_ns, request_id, span_id, _trace_parent.get() if parent_id is None else parent_id,
+                      "" if elapsed_ms is None else f" elapsed_ms={elapsed_ms:.3f}")
+        else:
+            payload = {"stage": stage, **({"request_id":request_id} if request_id or explicit_request else {}),
+                       **({"trace_dropped": trace_dropped} if trace_dropped is not None else {}),
+                       **({"at_ns": at_ns} if at_ns is not None else {}),
+                       **({"elapsed_ms": elapsed_ms} if elapsed_ms is not None else {}), "events": events}
+            # Keep the legacy message for readers, but let the common formatter
+            # mask the structured tree without its 2000-character string limit.
+            _log.info("native_drag %s", json.dumps(payload, separators=(",", ":")),
+                      extra={"event_fields": {"drag_trace": payload}})
 
 
 class _Helper:
@@ -452,8 +975,8 @@ class _Helper:
     def _read(self):
         try:
             self.reader_handle = self._own_thread_handle()
-            while not self.closed.is_set() and (line := self.process.stdout.readline(513)):
-                if len(line) > 512:
+            while not self.closed.is_set() and (line := self.process.stdout.readline(MAX_RESPONSE_LINE + 1)):
+                if len(line) > MAX_RESPONSE_LINE:
                     break
                 message = json.loads(line)
                 if not isinstance(message, dict):
@@ -463,9 +986,20 @@ class _Helper:
                     self.ready.set()
                     self.wake.set()
                     continue
-                if (not self.ready.is_set() or event not in {"drop", "result"}
+                if (not self.ready.is_set() or event not in {"drop", "result", "trace"}
                         or type(message.get("id")) is not int
                         or event == "result" and type(message.get("dropped")) is not bool):
+                    break
+                if "trace" in message:
+                    events = message["trace"]
+                    if (not isinstance(events, list) or len(events) > 400
+                            or any(not _valid_child_trace(entry) for entry in events)):
+                        break
+                if event == "trace" and ("trace" not in message or len(message["trace"]) != 1):
+                    break
+                if "request_id" in message and (type(message["request_id"]) is not int or message["request_id"] < 0):
+                    break
+                if "trace_dropped" in message and (type(message["trace_dropped"]) is not int or message["trace_dropped"] < 0):
                     break
                 self.messages.put(message)
         except (OSError, ValueError):
@@ -628,18 +1162,25 @@ class Resident:
                 return False
             def send(event):
                 helper.outgoing.put({"event": event, "id": sequence})
+                if event == "cancel": trace("cancel_sent")
             helper.outgoing.put({"event": "drag", "id": sequence, "paths": paths, "payload": payload,
-                                 "started": started_at_ms, "source": source})
+                                 "started": started_at_ms, "source": source,
+                                 **({"request_id": _trace_request.get()} if os.environ.get("MVHUB_DRAG_TRACE") == "1" else {})})
             trace("request")
             while True:
                 if not dropping and cancel_at is None:
                     held, escape, valid = _gesture_state()
                     if not held and released_at is None:
                         released_at = time.monotonic()
-                    if (cancelled.is_set() or escape or not valid or time.monotonic() - started >= TRACKING_SECONDS
+                    if ((signal_cancelled := cancelled.is_set()) or escape or not valid
+                            or (tracking_expired := time.monotonic() - started >= TRACKING_SECONDS)
                             or released_at is not None and held
                             or released_at is not None and time.monotonic() - released_at >= RELEASE_SECONDS):
                         cancel_at = time.monotonic()
+                        if trace_enabled():
+                            trace("parent_cancel", [{"reason": "cancelled" if signal_cancelled else "escape" if escape
+                                else "cursor_unavailable" if not valid else "tracking_deadline" if tracking_expired
+                                else "repressed" if held else "release_deadline"}])
                         send("cancel")
                 if not dropping and cancel_at is not None and time.monotonic() - cancel_at >= CANCEL_SECONDS:
                     raise OSError("Windows drag did not finish cancellation")
@@ -651,6 +1192,9 @@ class Resident:
                     raise OSError("Windows drag helper failed: missing result")
                 if message.get("id") != sequence:
                     raise OSError("Windows drag helper failed: unexpected request id")
+                if message["event"] == "trace":
+                    trace("child", message["trace"], request_id=message.get("request_id", _trace_request.get()))
+                    continue
                 if message["event"] == "drop":
                     if dropping:
                         continue
@@ -669,6 +1213,8 @@ class Resident:
                         raise OSError("Windows drag helper failed: unapproved drop result")
                     terminal = True
                     trace("response")
+                    if "trace" in message:
+                        trace("ole", message["trace"], trace_dropped=message.get("trace_dropped", 0))
                     if message.get("reason") == "expired":
                         raise TimeoutError("Drag gesture expired")
                     if message.get("reason") in {"failed", "busy"}:
@@ -721,7 +1267,8 @@ def drag_files(paths: list[str], payload: str | list[tuple[str, str]], started_a
 def _validate_request(request):
     if (not isinstance(request, dict) or request.get("event") != "drag"
             or type(request.get("id")) is not int or request["id"] < 1
-            or type(request.get("started")) is not int):
+            or type(request.get("started")) is not int
+            or "request_id" in request and (type(request["request_id"]) is not int or request["request_id"] < 0)):
         raise ValueError("Invalid drag request")
     paths, payload, source = request.get("paths"), request.get("payload"), request.get("source")
     if (not isinstance(paths, list) or len(paths) > 100
@@ -766,6 +1313,8 @@ def _run_worker(parent_pid):
                         current = active[0]
                         if current is not None and request.get("id") == current["id"]:
                             current["approved" if request["event"] == "drop" else "cancelled"].set()
+                            if request["event"] == "cancel":
+                                _record_drag(current.get("events"), "CancelReceived")
                         continue
                     _validate_request(request)
                     old = request["id"] <= latest[0]
@@ -819,6 +1368,11 @@ def _run_worker(parent_pid):
             while not requests.empty():
                 request, old, state = requests.get()
                 response = {"event": "result", "id": request["id"], "dropped": False}
+                events = (_DragTrace(lambda entry: emit({"event":"trace", "id":request["id"],
+                    "request_id":request.get("request_id",0), "trace":[entry]}))
+                    if os.environ.get("MVHUB_DRAG_TRACE") == "1" else None)
+                state["events"] = events
+                _record_drag(events, "WorkerReceived")
                 def approve_drop():
                     if state["cancelled"].is_set():
                         return False
@@ -834,19 +1388,27 @@ def _run_worker(parent_pid):
                 try:
                     if old or not start_is_current(request["started"]):
                         response["reason"] = "expired"
+                        if events is not None:
+                            _record_drag(events, "EarlyEnd", reason="expired")
                     else:
-                        response["dropped"] = _drag_files_on_thread(
-                            request["paths"], request["payload"], request["started"], state["cancelled"],
-                            request["source"], approve_drop)
+                        arguments = (request["paths"], request["payload"], request["started"], state["cancelled"],
+                                     request["source"], approve_drop)
+                        response["dropped"] = (_drag_files_on_thread(*arguments, events=events) if events is not None
+                                               else _drag_files_on_thread(*arguments))
                 except TimeoutError:
                     response["reason"] = "expired"
                 except (OSError, ValueError, KeyError):
                     response["reason"] = "failed"
+                    if events is not None:
+                        _record_drag(events, "EarlyEnd", reason="failed")
                 except RuntimeError:
                     response["reason"] = "failed"
                     raise
                 finally:
                     with lock:
+                        if events is not None:
+                            snapshot, response["trace_dropped"] = events.snapshot()
+                            response["trace"] = [entry for entry in snapshot if entry["event"] not in _CHILD_STAGES]
                         active[0] = None
                     emit(response)
             message = wintypes.MSG()

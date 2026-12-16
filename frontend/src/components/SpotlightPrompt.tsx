@@ -1457,13 +1457,15 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
       try {
         const identity = readDropIdentity();
         const { items, localFiles, skipped, fromHub, hub_id } = readHubDrop(e.dataTransfer, identity, [DRAG_TYPES.generation, DRAG_TYPES.asset]);
-        if (!fromHub) {
+        // Only the prompt distinguishes canvas bodies; other Hub receivers keep legacy routing.
+        const canvasCards = (!fromHub || e.dataTransfer.types.includes(DRAG_TYPES.canvasDrag))
+          && e.dataTransfer.types.includes(DRAG_TYPES.hubOrigin) && e.dataTransfer.getData(DRAG_TYPES.hubOrigin) === hub_id;
+        if (!fromHub || canvasCards) {
           const startedFor = bindingKeyRef.current;
           const startedTurn = bindingTurnRef.current;
           const currentDrop = () => bindingKeyRef.current === startedFor && bindingTurnRef.current === startedTurn;
-          // 이 Hub 표시는 있는데 예전 형식이 없다 = 캔버스 몸통 끌기(신원은 readHubDrop 이 이미 확인). 12-14 전처럼 카드마다 레퍼런스로 —
+          // 같은 Hub의 캔버스 표지(또는 예전 형식 없는 몸통 끌기)는 카드마다 레퍼런스로(신원은 readHubDrop이 이미 확인) —
           //  사본을 올리지 않고 생성물 파일을 가리킨다(Jay 12-15 "캔버스에서 잡고 프롬프트에 넣으면 들어가졌는데").
-          const canvasCards = e.dataTransfer.types.includes(DRAG_TYPES.hubOrigin) && e.dataTransfer.getData(DRAG_TYPES.hubOrigin) === hub_id;
           const generations = items.filter(item => item.kind === "generation");
           const notices = [skipped ? `${skipped}개는 이미지·영상·오디오가 아니라 넣지 않았어요.` : "",
             generations.length > 1 && !canvasCards ? `프롬프트는 첫 생성물 한 개만 불러왔어요. 나머지 ${generations.length - 1}개는 넣지 않았어요.` : ""].filter(Boolean);

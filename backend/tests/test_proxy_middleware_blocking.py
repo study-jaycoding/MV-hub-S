@@ -39,6 +39,38 @@ def _request(path: str = "/api/generations", method: str = "GET", *, origin=True
 
 
 class ProxyDecisionDoesNotStallTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_drag_paths_skip_slow_decision_and_preserve_mutation_context(self):
+        import time
+        for path in ('/api/assets/native-drag-generations','/api/assets/native-drag'):
+            for fail in (False,True):
+                before = _proxy._REQUEST_MUTATION_ORIGIN.get()
+                def slow():
+                    time.sleep(.3)
+                    return True
+                async def next_handler(req):
+                    self.assertTrue(_proxy.is_local_path(path))
+                    self.assertEqual(_proxy._REQUEST_MUTATION_ORIGIN.get(),('client-aaaaaaaa','mutation-bbbbbbbb'))
+                    if fail: raise RuntimeError('handler failed')
+                    return 'local'
+                with (patch.object(_proxy,'proxying',side_effect=slow) as decision,
+                      patch.object(_proxy,'_needs_shared_media_fallback') as media,
+                      patch.object(_proxy,'_forward') as forward,
+                      patch.object(_proxy,'require_local_browser_context') as csrf):
+                    if fail:
+                        with self.assertRaises(RuntimeError):
+                            await asyncio.wait_for(_proxy.data_proxy_middleware(_request(path,'POST'),next_handler),.15)
+                    else:
+                        self.assertEqual(await asyncio.wait_for(_proxy.data_proxy_middleware(_request(path,'POST'),next_handler),.15),'local')
+                    decision.assert_not_called(); media.assert_not_called(); forward.assert_not_called(); csrf.assert_not_called()
+                self.assertEqual(_proxy._REQUEST_MUTATION_ORIGIN.get(),before)
+
+    async def test_other_local_post_and_native_get_still_make_the_proxy_decision(self):
+        for path,method in [('/api/assets/tree','POST'),('/api/assets/native-drag-generations','GET')]:
+            async def next_handler(_): return 'local'
+            with patch.object(_proxy,'proxying',return_value=False) as decision:
+                self.assertEqual(await _proxy.data_proxy_middleware(_request(path,method),next_handler),'local')
+                decision.assert_called_once_with()
+
     async def _run(self, *, proxying_seconds: float, decision: bool = False):
         import time as _time
 

@@ -607,7 +607,7 @@ class _Bucket:
      이 앱의 크레딧은 실측 범위가 0~330 이고, 실데이터 22,392행에서 잰 차이는 **0.0** 이다.
     """
 
-    __slots__ = ("count", "_credits", "_elapsed", "final_count", "estimated_count",
+    __slots__ = ("count", "_credits", "_elapsed", "final_count", "shared_count", "estimated_count",
                  "creator_name", "project_name")
 
     def __init__(self) -> None:
@@ -615,6 +615,7 @@ class _Bucket:
         self._credits: list[float] = []
         self._elapsed: list[float] = []
         self.final_count = 0
+        self.shared_count = 0
         self.estimated_count = 0
         self.creator_name: Optional[str] = None
         self.project_name: Optional[str] = None
@@ -624,6 +625,7 @@ class _Bucket:
         self._credits.append(row["credits"])
         self._elapsed.append(row["elapsed_seconds"])
         self.final_count += row["final_count"]
+        self.shared_count += row["shared_count"]
         self.estimated_count += row["estimated_count"]
         self.creator_name = _max_name(self.creator_name, row["creator_name"])
         self.project_name = _max_name(self.project_name, row["project_name"])
@@ -673,6 +675,7 @@ _FOLD_COLUMNS = (
     "COUNT(*) AS count, COALESCE(SUM({credit}),0) AS credits, "
     "COALESCE(SUM(elapsed_seconds),0) AS elapsed_seconds, "
     "COALESCE(SUM(is_final),0) AS final_count, "
+    "COALESCE(SUM(is_shared),0) AS shared_count, "
     "COALESCE(SUM(CASE WHEN real_credits IS NULL THEN 1 ELSE 0 END),0) AS estimated_count"
 ).format(credit=_CREDIT)
 _FOLD_GROUP_BY = "GROUP BY creator_uid, project_id, model, output_type"
@@ -685,6 +688,7 @@ _FOLDER_SQL = (
     "SELECT project_id, MAX(project_name) AS project_name, "
     "COALESCE(NULLIF(folder_path,''),'(폴더 미지정)') AS folder_path, "
     "COUNT(*) AS count, COALESCE(SUM(is_final),0) AS final_count, "
+    "COALESCE(SUM(is_shared),0) AS shared_count, "
     "COALESCE(SUM({credit}),0) AS credits "
     "FROM team_generation_fact {{where}} "
     "GROUP BY project_id, COALESCE(NULLIF(folder_path,''),'(폴더 미지정)') "
@@ -744,6 +748,7 @@ def team_overview(
         "elapsed_seconds": total.elapsed_seconds,
         "estimated_count": total.estimated_count,
         "final_count": total.final_count,
+        "shared_count": total.shared_count,
         "workers": sum(1 for k in by_worker_map if k is not None),
         "projects": sum(1 for k in by_project_map if k is not None),
         "models": sum(1 for k in by_model_map if k is not None),
@@ -752,14 +757,16 @@ def team_overview(
 
     by_worker = [
         {"creator_uid": uid, "creator_name": b.creator_name, "count": b.count,
-         "credits": b.credits, "elapsed_seconds": b.elapsed_seconds, "final_count": b.final_count}
+         "credits": b.credits, "elapsed_seconds": b.elapsed_seconds, "final_count": b.final_count,
+         "shared_count": b.shared_count}
         for uid, b in sorted(
             by_worker_map.items(), key=lambda kv: (-kv[1].credits, _nulls_first(kv[0]))
         )
     ]
     by_project = [
         {"project_id": pid, "project_name": b.project_name, "count": b.count,
-         "credits": b.credits, "elapsed_seconds": b.elapsed_seconds, "final_count": b.final_count}
+         "credits": b.credits, "elapsed_seconds": b.elapsed_seconds, "final_count": b.final_count,
+         "shared_count": b.shared_count}
         for pid, b in sorted(
             by_project_map.items(), key=lambda kv: (-kv[1].credits, _nulls_first(kv[0]))
         )

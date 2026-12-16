@@ -20,6 +20,67 @@ from test_shared_transport import certificates, required_tls, transport_server
 from test_shared_server_url_escape import account_hub
 
 
+@pytest.mark.parametrize('prepare,wait',[(False,False),(False,True),(True,True)])
+def test_remote_cached_file_keeps_fresh_acl_and_only_start_skips_cache_wait(monkeypatch,prepare,wait):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    calls, operations = [], []
+    monkeypatch.setattr(sync.shared_connection,'base_url',lambda:'http://fixture.invalid')
+    monkeypatch.setattr(sync.shared_connection,'token',lambda:'test-only')
+    monkeypatch.setattr(sync.active_account,'account_key',lambda:'fixture')
+    monkeypatch.setattr(sync.db,'require_share_operation_epoch',lambda:None)
+    def metadata(*args):
+        calls.append(args)
+        return {'name':'original.png','sha256':'b'*64,'bytes':10,'location_id':'a'*32,'state':'ready',
+                'asset_content_id':'sha256:'+'b'*64,'file_path':'asset-sync:'+'a'*32,
+                'url':'/api/asset-sync/files/'+'a'*32,'owner_uid':'owner','project_id':'project',
+                'storage_id':'storage','root_revision':'revision'}
+    proxy = SimpleNamespace(base_url=sync.shared_connection.base_url,token=sync.shared_connection.token,
+        proxy_json=metadata,stream_download=lambda *_a,**_k:pytest.fail('unexpected download'))
+    def cached(info,**kwargs):
+        assert kwargs.get('wait',True) is wait
+        kwargs['check_context']()
+        return None
+    monkeypatch.setattr(sync.asset_sync_cache,'cached_file',cached)
+    for _ in range(2):
+        assert sync.remote_cached_file('a'*32,None,proxy=proxy,owner_for=lambda _:'owner',prepare=prepare,
+            wait_for_cache=wait,check_operation=lambda:operations.append(True)) == (None,'original.png')
+    assert len(calls) == 2 and operations
+    def forbidden(*_): raise HTTPException(403,'permission revoked')
+    proxy.proxy_json = forbidden
+    monkeypatch.setattr(sync.asset_sync_cache,'cached_file',lambda *_a,**_k:pytest.fail('cached permission'))
+    with pytest.raises(HTTPException) as caught:
+        sync.remote_cached_file('a'*32,None,proxy=proxy,owner_for=lambda _:'owner',prepare=prepare,wait_for_cache=wait)
+    assert caught.value.status_code == 403
+
+
+def test_drag_metadata_only_rechecks_acl_without_cache_file_or_lock(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    monkeypatch.setattr(sync.shared_connection,'base_url',lambda:'http://fixture.invalid')
+    monkeypatch.setattr(sync.shared_connection,'token',lambda:'fixture-token')
+    monkeypatch.setattr(sync.active_account,'account_key',lambda:'fixture')
+    monkeypatch.setattr(sync.db,'require_share_operation_epoch',lambda:None)
+    calls=[]
+    def metadata(*args):
+        calls.append(args)
+        return {'name':'original.png','sha256':'b'*64,'bytes':10,'location_id':'a'*32,'state':'ready',
+                'asset_content_id':'sha256:'+'b'*64,'file_path':'asset-sync:'+'a'*32,
+                'url':'/api/asset-sync/files/'+'a'*32,'owner_uid':'owner','project_id':'project',
+                'storage_id':'storage','root_revision':'revision'}
+    proxy=SimpleNamespace(base_url=sync.shared_connection.base_url,token=sync.shared_connection.token,proxy_json=metadata)
+    monkeypatch.setattr(sync.asset_sync_cache,'cached_file',lambda *_a,**_k:pytest.fail('file discovery during D start'))
+    for _ in range(2):
+        locator,name=sync.remote_cached_file('a'*32,None,proxy=proxy,owner_for=lambda _:'owner',prepare=False,
+            metadata_only=True)
+        assert name=='original.png' and locator[1].endswith('/'+'b'*64+'.png') and locator[2]==10
+    assert len(calls)==2
+    proxy.proxy_json=lambda *_:(_ for _ in ()).throw(HTTPException(403,'revoked'))
+    with pytest.raises(HTTPException) as caught:
+        sync.remote_cached_file('a'*32,None,proxy=proxy,owner_for=lambda _:'owner',prepare=False,metadata_only=True)
+    assert caught.value.status_code==403
+
+
 @pytest.mark.parametrize('route', ['register', 'ingest', 'retry'])
 def test_local_routes_wake_idle_workers_after_commit_only(storage, monkeypatch, route):
     from io import BytesIO
