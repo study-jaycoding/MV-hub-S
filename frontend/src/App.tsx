@@ -285,7 +285,7 @@ export default function App() {
   const [videoCompare, setVideoCompare] = useState<CompareMedia[] | null>(null);
   const [sceneCompareMedia, setSceneCompareMedia] = useState<CompareMedia[] | null>(null);
   const { flash, toast: rawToast } = useAppToast();
-  const toast = rawToast === CANVAS_OTHER_TAB ? t(CANVAS_OTHER_TAB) : rawToast;
+  const toast = typeof rawToast === "string" ? t(rawToast) : rawToast;
   // 앱 창 X 닫기는 확인 없이 조용히 닫힌다(Jay 결정 — 크롬 기본 확인창 디자인을 못 바꾸므로 제거).
   // 확인이 필요한 종료는 Host 콘솔의 '앱 종료' 버튼(우리 디자인 확인창) 경로가 담당한다.
   // 캔버스 탭을 휠 클릭해 띄운 창이 떠 있다(Jay 2026-10-30) — 그동안 이 창의 캔버스 자리는 알림만 보이고 씬은 저장본을 따른다
@@ -414,14 +414,13 @@ export default function App() {
       flash(
         name ? (
           <>
-            워크스페이스 <b className="toast-ws-name">{name}</b> — 이후 생성 크레딧은 이 공간에서
-            차감됩니다.
+            {t("워크스페이스")} <b className="toast-ws-name">{name}</b> {t("— 이후 생성 크레딧은 이 공간에서 차감됩니다.")}
           </>
         ) : (
           "워크스페이스 전환 — 이후 생성 크레딧은 이 공간에서 차감됩니다."
         ),
       ),
-    [flash],
+    [flash, t],
   );
   const sceneViewMemoryRef = useRef(new Map<string, CanvasHandoff>());
   // 사람이 고른 캔버스 이동(목록↔캔버스·캔버스/페이지 열기) — 다음 캔버스 보기 동기화가 뒤로가기 기록을 한 칸 쌓는다(Jay 12-02, 아래 syncCanvas effect)
@@ -1998,7 +1997,7 @@ export default function App() {
   const exportAllScenes = () => {
     if (activeScene) flushScenePending(activeScene.id);
     void downloadSceneArchive().then(
-      (count) => flash(`캔버스 ${count}개를 파일로 내려받았습니다.`),
+      (count) => flash(t("캔버스 {count}개를 파일로 내려받았습니다.").replace("{count}", String(count))),
       (error) => flash(error instanceof Error ? error.message : "내려받지 못했습니다."),
     );
   };

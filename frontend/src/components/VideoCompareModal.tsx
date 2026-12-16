@@ -43,7 +43,8 @@ export interface CompareExtras {
 const isPushKey = (key: string) => key === " " || key === "Enter";
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
 // 끝 장면 = 길이보다 조금 앞 — 길이 그 자리로 보내면 검은 화면을 그리는 브라우저가 있다.
-const LAST_FRAME_OFFSET = 0.001;
+const LAST_FRAME_OFFSET = 0.005;
+const SEEK_TOLERANCE = 0.005;
 const END_EPS = 0.0001;
 const validDuration = (duration: number) => Number.isFinite(duration) && duration > 0 ? duration : 0;
 // 재생 중 이만큼 어긋날 때만 시계 자리로 다시 맞춘다(작게 잡으면 자꾸 되감겨 끊겨 보인다).
@@ -270,11 +271,13 @@ export function VideoCompareModal({
     videoRefs.current.forEach((v, i) => {
       // 길이를 아직 모르면 건너뛴다 — 읽히면 onLoadedMetadata 가 시계 자리로 보낸다
       if (!v || videos[i]?.type !== "video" || v.error || !validDuration(v.duration)) return;
-      const target = mediaTimeAt(time, v.duration);
-      const live = run && time < v.duration - END_EPS;
-      const tolerance = live && !hard ? DRIFT : 0;
-      if (Math.abs(v.currentTime - target) > tolerance) v.currentTime = target;
-      if (live) {
+      // 영상이 공용 시계보다 먼저 끝나도 다음 틱의 play()로 처음부터 돌지 않게 한다.
+      const hold = run && !hard && v.paused && (v.ended || v.currentTime >= v.duration - LAST_FRAME_OFFSET - SEEK_TOLERANCE);
+      const target = mediaTimeAt(hold ? v.duration : time, v.duration);
+      const live = run && !hold && time < v.duration - END_EPS;
+      const tolerance = live && !hard ? DRIFT : SEEK_TOLERANCE;
+      if ((v.ended && !v.seeking) || Math.abs(v.currentTime - target) > tolerance) v.currentTime = target;
+      if (live && !v.ended) {
         if (v.paused) void Promise.resolve(v.play()).catch(() => {}); // 막히면(자동 재생 정책 등) 그 영상만 멈춘 채로 둔다
       } else if (!v.paused) v.pause();
     });

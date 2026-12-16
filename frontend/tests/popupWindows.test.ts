@@ -4,6 +4,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { flashMsg } from "../src/lib/flash";
+vi.mock("../src/lib/flash", () => ({ flashMsg: vi.fn() }));
 
 const { jsonFetch } = vi.hoisted(() => ({
   jsonFetch: vi.fn((_url: string, _init?: RequestInit): Promise<unknown> => Promise.resolve({ raised: 1 })),
@@ -136,7 +138,8 @@ describe("어셋 창 참조 복구", () => {
   });
   afterAll(() => { act(() => root.unmount()); vi.unstubAllGlobals(); });
 
-  it.each(["no signal", "no reply", "denied", "not raised", "timeout", "LAN"])("잠금 없이 같은 이름 창 재확보 — %s", async kind => {
+  it.each(["no signal", "no reply", "denied", "not raised", "timeout", "LAN"])("잠금 없이 어셋 창 생존 여부에 따라 열기 — %s", async kind => {
+    vi.mocked(flashMsg).mockClear();
     const remote = kind === "LAN";
     vi.stubGlobal("location", { hostname: remote ? "hub.lan" : "localhost" });
     answer = kind !== "no reply" && kind !== "no signal";
@@ -153,6 +156,11 @@ describe("어셋 창 참조 복구", () => {
       act(() => openEmbedWindow(EMBED_MODES.assets));
       if (remote) expect(open).toHaveBeenCalledOnce();
       await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      if (kind === "not raised" || kind === "timeout") {
+        expect(open).not.toHaveBeenCalled();
+        expect(flashMsg).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("어셋 창"));
+        return;
+      }
       expect(open).toHaveBeenCalledExactlyOnceWith("", "contenthub-assets", expect.any(String));
       if (kind === "no reply") expect(popup.location.href).toMatch(/^\/\?embed=assets&v=/);
       else expect(popup.location.href).toBe(href);
@@ -167,7 +175,7 @@ describe("어셋 창 참조 복구", () => {
   it("어셋 올리기 실패 뒤 팝업이 차단되면 다음 누름에서 즉시 다시 연다", async () => {
     vi.stubGlobal("location", { hostname: "localhost" });
     answer = true;
-    jsonFetch.mockReset().mockResolvedValue({ raised: 0 });
+    jsonFetch.mockReset().mockRejectedValue(new Error("403"));
     const popup = Object.assign(fakePopup("assets", ASSETS), { location: { href: "about:blank" } });
     const open = vi.mocked(window.open).mockClear().mockReturnValueOnce(null).mockReturnValue(popup as unknown as Window);
     notify("open");

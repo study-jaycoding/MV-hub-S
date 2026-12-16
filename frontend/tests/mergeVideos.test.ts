@@ -6,11 +6,13 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 it.each([null, "0"])("rejects edited video without timing confirmation (%s) before reading the blob", async value => {
   const response = new Response("old", { headers: value ? { "X-MVHub-Merge-Timing": value } : {} });
+  const cancel = vi.spyOn(response.body!, "cancel");
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
   const result = api.mergeVideos(["a", "b"], "cut", timing);
   await expect(result).rejects.toMatchObject({ name: "MergeTimingUnsupportedError" });
   await expect(result).rejects.toBeInstanceOf(MergeTimingUnsupportedError);
-  expect(response.bodyUsed).toBe(false);
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(response.bodyUsed).toBe(true);
 });
 
 it("accepts confirmed edits and unmarked plain merges", async () => {

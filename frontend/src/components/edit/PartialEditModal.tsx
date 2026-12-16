@@ -686,24 +686,33 @@ export function PartialEditModal({
   ] : []), [isVideo, frameSlotsKey, extraRefs]);
   // 복원 중에는 일부 장만 준비돼 있다. 전부 열린 뒤부터 같은 장·참조의 번호를 따라간다.
   const previousSlots = useRef<string[]>();
+  const imageNumbers = useMemo(() => isVideo ? seedanceTokenRoles(prompt).image : null, [isVideo, prompt]);
   useLayoutEffect(() => {
     if (!isVideo || stage !== "draw") return;
     const next = [...frameSlots.map(slot => slot.key), ...extraRefs.map(ref => ref.uid)];
     const before = previousSlots.current;
     previousSlots.current = next;
-    if (!before || before.every((key, i) => key === next[i])) return;
+    if (!before || !imageNumbers) return;
+    // 획을 되돌려 비어 있는 장은 실제 참조 뒤에 미해결 번호로 남긴다.
+    // 번호가 이미 없는 토큰과 겹치지 않도록 하고, 같은 프레임이 돌아오면 원래 키로 찾는다.
+    before.forEach((key, i) => {
+      if (!key || key === "now" || key.startsWith("ref-") || !imageNumbers.has(i + 1) || next.includes(key)) return;
+      while (imageNumbers.has(next.length + 1) && !before[next.length]) next.push("");
+      next.push(key);
+    });
+    if (before.every((key, i) => key === next[i])) return;
     setPrompt(text => text.replace(new RegExp(SEEDANCE_TOKEN_SRC, "gi"), (token, k1, n1, k2, n2) => {
       if ((k1 || k2).toLowerCase() !== "image") return token;
       const index = Number(n1 || n2) - 1;
       const key = before[index];
-      if (!key || key === "now" || (index === 0 && next[0] === "now")) return token;
+      if (!key || key === "now") return token;
       const newIndex = next.indexOf(key);
-      return newIndex < 0 ? "" : newIndex === index ? token : `@image${newIndex + 1}`;
+      if (newIndex < 0) return key.startsWith("ref-") ? "" : token;
+      return newIndex === index ? token : `@image${newIndex + 1}`;
     }));
-  }, [stage, isVideo, frameSlotsKey, extraRefs]);
+  }, [stage, isVideo, frameSlotsKey, extraRefs, imageNumbers]);
   const missingRefs = extraRefs.filter(ref => !ref.file_path);
-  const missingNumber = useMemo(() => isVideo && [...seedanceTokenRoles(prompt).image.keys()]
-    .some(n => n > promptRefs.length), [isVideo, prompt, promptRefs.length]);
+  const missingNumber = imageNumbers && [...imageNumbers.keys()].some(n => n > promptRefs.length);
   const refsEditable = isVideo && stage === "draw" && !submitting;
   // 탐색기 파일은 올린 뒤에 칸에 넣는다 — 그사이 모델·그린 프레임 수가 바뀌면 그 함수가 쥔 한도·목록은 옛 것이라 지금 값을 여기서 읽는다(Codex D-①)
   const refRoom = { max: maxImages, frames: frameRefCount, count: extraRefs.length, missing: missingRefs.length, model: m.model };

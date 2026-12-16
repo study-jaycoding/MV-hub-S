@@ -2,6 +2,7 @@ import type { Generation } from "../../types";
 import { assetIdentity } from "../../shared/contracts/assets";
 import { ownEntry } from "../../lib/ownEntry";
 import { generationForCard } from "../../lib/sceneMedia";
+import { referenceThumb } from "../../lib/media";
 import { reconcileRefs } from "../../lib/sceneDerive";
 import { collectListInputs, collectRenderGenCardIds, listGenItems, resolvePortEdges } from "../../lib/sceneEdges";
 import { variantIds, type SceneCard, type SceneEdge, type SceneRef } from "../../lib/scenes";
@@ -36,14 +37,14 @@ function gatherResolvedReferences(
     const generation = generationForCard(card, id ? ownEntry(generations, id) : undefined);
     const asset = generation?.assets?.[0];
     const key = `${id}\n${asset?.file_path}`;
-    if (!id || !asset || seen.has(key)) return;
+    if (!id || generation?.deleted || !asset || seen.has(key)) return;
     seen.add(key);
     refs.push(...tagged([{
       ...assetIdentity(asset),
       file_path: asset.asset_content_id ? asset.file_path : asset.source_url || asset.file_path,
       type: asset.type,
       name: generation?.source_name || `${asset.type === "video" ? "vid" : "img"}-${id.slice(0, 8)}`,
-      thumb: asset.thumbnail_path || (asset.type === "video" ? null : asset.file_path),
+      thumb: referenceThumb(asset),
       source_gen_id: id,
     }]));
   };

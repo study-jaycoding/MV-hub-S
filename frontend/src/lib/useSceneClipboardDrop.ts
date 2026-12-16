@@ -266,9 +266,10 @@ export function useSceneClipboardDrop(
       const left = files.filter((file) => !accepted.includes(file)).map((file) => file.name);
       // 안내는 **한 번에** 낸다 — 토스트는 마지막 문구만 남긴다(lib/useAppToast). 둘로 내면 앞의 것이 곧바로 덮인다(Codex 코드 리뷰).
       const tell = (first = "") => {
-        const names = left.slice(0, 3).join(", ") + (left.length > 3 ? ` 외 ${left.length - 3}개` : "");
+        const names = left.slice(0, 3).join(", ") + (left.length > 3 ? t(" 외 {count}개").replace("{count}", String(left.length - 3)) : "");
         const leftNote = left.length
-          ? `${left.length}개 파일은 캔버스에 넣지 못했습니다(이미지·영상·오디오가 아니거나, 비었거나, 너무 큽니다) — ${names}`
+          ? t("{count}개 파일은 캔버스에 넣지 못했습니다(이미지·영상·오디오가 아니거나, 비었거나, 너무 큽니다) — {names}")
+            .replace("{count}", String(left.length)).replace("{names}", () => names)
           : "";
         const text = [first, leftNote].filter(Boolean).join(" · ");
         if (text) flashMsg(text);
@@ -290,14 +291,14 @@ export function useSceneClipboardDrop(
         let switched = "";
         if (items.length) {
           if (!aliveRef.current) {
-            switched = `${items.length}개 파일을 가져왔지만, 그사이 캔버스를 떠나 넣지 않았습니다 — Assets 에서 끌어 넣으세요.`;
+            switched = t("{count}개 파일을 가져왔지만, 그사이 캔버스를 떠나 넣지 않았습니다 — Assets 에서 끌어 넣으세요.").replace("{count}", String(items.length));
           } else if (ownsScene(canvasSceneTarget(sceneId)) && optionsRef.current.document.target === documentAtDrop.target && optionsRef.current.sceneIdRef.current === sceneId) {
             const refs = items.map((item) => ({ ...assetItemToRef(item), origin: "upload" as const }));
             if (addReferenceCards(refs, centerX, centerY, undefined, documentAtDrop))
               optionsRef.current.onLocalRefsAdded?.(refs.map((ref) => ref.file_path));
           } else {
             // 올리는 사이 씬을 바꿨다 — 파일은 가져왔지만 떠난 씬에도 지금 씬에도 넣지 않는다. 그 사실을 알린다.
-            switched = `${items.length}개 파일을 가져왔지만, 그사이 캔버스가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.`;
+            switched = t("{count}개 파일을 가져왔지만, 그사이 캔버스가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.").replace("{count}", String(items.length));
           }
           notifySpotlightAssetsChanged(items);
         }
@@ -426,7 +427,7 @@ export function useSceneClipboardDrop(
             });
             if (localFiles.length) void importExternalFiles(localFiles, point.x + items.length * (current.cardWidth + 20), point.y, current.sceneIdRef.current, current.document);
             // The batch reports all skipped D items after its generation reads and command validation.
-            if (skipped && !(current.onDropHubItems && items.length)) flashMsg(`${skipped}개는 이미지·영상·오디오가 아니라 넣지 않았어요.`);
+            if (skipped && !(current.onDropHubItems && items.length)) flashMsg(t("{count}개는 이미지·영상·오디오가 아니라 넣지 않았어요.").replace("{count}", String(skipped)));
             if (trace) traceNativeDropSegment(trace, "drop_handler_end");
             return;
           }

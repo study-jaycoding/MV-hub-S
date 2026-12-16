@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setLang } from "../src/lib/i18n";
 import * as timing from "../src/lib/viewTiming";
 import { ViewTimeline } from "../src/components/scene/ViewTimeline";
 import { flashMsg } from "../src/lib/flash";
@@ -169,6 +170,17 @@ function watchMetadata() {
   const create = vi.spyOn(document, "createElement");
   return () => create.mock.results.map(r => r.value).filter(el => el instanceof HTMLVideoElement && el !== host.querySelector("video")).at(-1) as HTMLVideoElement;
 }
+it("영어 설정에서 길이 확인과 재시도 버튼을 번역한다", () => {
+  const probe = watchMetadata();
+  act(() => root.render(<ViewTimeline clips={movie} onClose={vi.fn()} onDownload={vi.fn()} timing={{ total: 8 }} />));
+  act(() => setLang("en"));
+  try {
+    expect.soft(button().textContent).toBe("Checking duration");
+    act(() => { probe().dispatchEvent(new Event("error")); });
+    expect(host.querySelector(".vtl-retry")?.textContent).toBe("Could not read duration · Retry");
+  } finally { act(() => setLang("ko")); }
+});
+
 it.each(["error", "infinite"])("Time 측정 대기·실패·재시도 후 확정값으로 병합 %s", async mode => {
   const probe = watchMetadata(), download = vi.fn();
   act(() => root.render(<ViewTimeline clips={movie} onClose={vi.fn()} onDownload={download} timing={{ total: 8 }} />));

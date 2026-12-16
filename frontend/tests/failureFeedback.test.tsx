@@ -670,6 +670,21 @@ it("캔버스에 놓은 여러 파일 — 들어가지 않은 파일은 수와 �
   ]);
 });
 
+it("영어 설정에서 캔버스 전환과 건너뛴 파일을 수와 이름까지 함께 알린다", async () => {
+  const { setLang } = await import("../src/lib/i18n");
+  setLang("en");
+  try {
+    const board = mountBoardDrop();
+    mocks.uploadReferenceFiles.mockResolvedValueOnce({ saved: [{ name: "a.png" }, { name: "b.png" }], skipped: ["empty.png"] });
+    act(() => board.handlers().onDrop({ preventDefault() {}, stopPropagation() {}, clientX: 10, clientY: 10, shiftKey: false,
+      dataTransfer: { types: ["Files"], files: [png()], items: [] } } as never));
+    board.sceneIdRef().current = "other";
+    await settle();
+    expect(flashes).toEqual([expect.stringMatching(/^Imported 2 files\. The canvas changed.*1.*empty\.png$/)]);
+    expect(flashes[0]).not.toMatch(/[가-힣]/);
+  } finally { act(() => setLang("ko")); }
+});
+
 // 28회차(Jay 결정 — "…중" 표시): 큰 파일을 놓은 뒤 올라가는 동안 빈자리라 "안 됐나?" 싶어 또 놓았다 → 놓은 자리의 자리 표시(보드가 그린다 —
 //  tests/busyIndicators). 여기서는 훅의 상태: 시작에 생기고, 응답(성공·씬 바뀜)에 사라지고, 실패엔 까닭을 든 채 남아 ✕ 로 치운다.
 it("캔버스에 놓은 파일 — 올라가는 동안 놓은 자리의 자리 표시가 있고, 끝나면(성공·씬 바뀜) 사라지며, 실패하면 까닭을 든 채 남아 ✕ 로 치운다", async () => {

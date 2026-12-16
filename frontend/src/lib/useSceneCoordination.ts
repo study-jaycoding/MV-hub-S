@@ -339,7 +339,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
       subscribeSceneShapeRefused(({ name }) => {
         lastNotifyRef.current = Date.now();
         flashRef.current?.(
-          `'${name}' 캔버스의 이번 편집은 저장하지 않았습니다 — 연결선·묶음 칸에 모양이 틀린 값이 들어왔습니다. 저장본은 그대로이고, 방금 편집은 새로 고치면 사라집니다.`,
+          t("'{name}' 캔버스의 이번 편집은 저장하지 않았습니다 — 연결선·묶음 칸에 모양이 틀린 값이 들어왔습니다. 저장본은 그대로이고, 방금 편집은 새로 고치면 사라집니다.").replace("{name}", () => name),
         );
       }),
     [],
@@ -402,7 +402,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   const relinkAssets = (announce: boolean): Promise<void> => followStoreRef.current
     ? Promise.resolve() // 캔버스가 다른 창에 떠 있다 — 씬은 그 창만 쓴다(그 창도 같은 복구를 한다)
     : relinkSceneAssetRefs(relinkHooks).then((changed) => {
-      if (announce && changed) flashRef.current?.(`캔버스 그림 ${changed}개를 프로젝트 폴더의 원본으로 다시 이었습니다.`);
+      if (announce && changed) flashRef.current?.(t("캔버스 그림 {count}개를 프로젝트 폴더의 원본으로 다시 이었습니다.").replace("{count}", String(changed)));
     }).finally(() => dispatchAppEvent(APP_EVENTS.assetSyncWake, "check"));
   const syncHooksRef = useRef(relinkHooks);
   syncHooksRef.current = relinkHooks;
@@ -613,7 +613,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
       }
       refreshScenes();
       flashRef.current?.(
-        added ? `DB 백업에서 캔버스 ${added}개를 가져왔습니다.` : "가져올 캔버스가 없습니다.",
+        added ? t("DB 백업에서 캔버스 {count}개를 가져왔습니다.").replace("{count}", String(added)) : "가져올 캔버스가 없습니다.",
       );
       // 가져온 씬의 '다른 PC 사본' 그림도 내 프로젝트 폴더의 같은 파일로 이어 준다(2026-09-28).
       //  새로 들어온 씬의 참조만 저장된 판정과 무관하게 한 번 묻는다 — 원래 있던 씬은 그대로(2026-09-29).

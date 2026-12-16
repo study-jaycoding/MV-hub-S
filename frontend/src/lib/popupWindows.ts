@@ -192,9 +192,9 @@ export function openEmbedWindow(mode: EmbedMode, onElsewhere?: () => void): void
   if (mode === EMBED_MODES.assets && assetsElsewhere && !retryAssetsOpen && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
     if (raisingAssets) return;
     raisingAssets = true;
-    void raiseAssetsWindow().then(raised => {
+    void raiseAssetsWindow().then(handled => {
       const current = openWindows[mode];
-      if (!raised && (!current || current.closed)) openBrowserWindow(mode, url);
+      if (!handled && (!current || current.closed)) openBrowserWindow(mode, url);
     }).finally(() => { raisingAssets = false; });
     return;
   }
@@ -450,7 +450,9 @@ async function raiseAssetsWindow(): Promise<boolean> {
       return false;
     }
     const result = await beforeDeadline(requestRaise([ASSETS_WINDOW_TITLE], true), Date.now() + 1500);
-    return !!result && result.raised > 0;
+    // 살아 있는 트레이 창은 브라우저가 이름으로 찾지 못해 중복으로 열릴 수 있다.
+    if (!result || result.raised === 0) flashMsg(t("어셋 창이 이미 열려 있습니다. 작업 표시줄에서 확인해 주세요."));
+    return true;
   } catch {
     return false;
   }

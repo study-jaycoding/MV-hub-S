@@ -225,8 +225,8 @@ export function listGenItems(li: ListInputs, cardsById: Map<string, SceneCard>, 
     const card = cardsById.get(id);
     if (!card) return [];
     if (card.kind !== "generation") return [card]; // Comfy는 이번 실행 출력도 사용한다
-    // 자료 없이 연결 카드 ID만 모으는 collectViewGenCardIds는 빈 카드도 포함한다.
-    if (!genData && !isGone && !card.genId && !card.genIds?.length) return [card];
+    // 아직 결과가 없는 카드는 Comfy가 빈 입력을 감지하도록 자리를 남긴다.
+    if (!card.genId && !card.genIds?.some(Boolean)) return [card];
     const ids = shownVariantIds(card, genData ?? {}, isGone);
     const split = ids.length > 1 && li.splitResults ? ownEntry(li.splitResults, id) : undefined;
     if (split) {

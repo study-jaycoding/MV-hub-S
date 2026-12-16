@@ -158,6 +158,7 @@ export function useCommentBadgePoll(args: UseCommentBadgePollArgs) {
       if (Date.now() - lastFocus < 5000) return;
       lastFocus = Date.now();
       pending = true;
+      canRetryBadge = true;
       void tick();
     };
     document.addEventListener("visibilitychange", resume);

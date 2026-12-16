@@ -12,7 +12,7 @@ import { timecode } from "../src/lib/viewTiming";
 describe("시계", () => {
   it("짧은 영상은 시계가 길이를 넘으면 마지막 장면(길이 바로 앞)에 머문다", () => {
     expect(mediaTimeAt(3, 6)).toBe(3);
-    expect(mediaTimeAt(7, 6)).toBeCloseTo(5.999, 4);
+    expect(mediaTimeAt(7, 6)).toBeCloseTo(5.995, 4);
     expect(mediaTimeAt(-1, 6)).toBe(0);
   });
   it("끝에 닿으면 반복은 시작으로, 아니면 끝에서 멈춘다 — A–B 구간도 같은 규칙", () => {
@@ -88,7 +88,7 @@ describe("미디어 비교 창 — 공용 재생바", () => {
     const [a, b] = open([clip("a"), clip("b")], [8, 6]);
     pressBar(700); // 7초
     expect(a.fake.time).toBeCloseTo(7);
-    expect(b.fake.time).toBeCloseTo(5.999, 4);
+    expect(b.fake.time).toBeCloseTo(5.995, 4);
     expect(q(".vtl-time.cur").textContent).toBe(timecode(7));
     expect(host.querySelectorAll(".mcmp-ended")).toHaveLength(1);
     pressBar(200); // 2초 — 둘 다 그 자리, '끝' 사라짐
@@ -611,6 +611,35 @@ it("길이 변경·오류·교체 때 유한한 길이만 눈금에 반영한다
   act(() => root.render(<VideoCompareModal videos={[clip("new"), clip("b")]} onClose={() => {}} />));
   expect(total()).toBe(timecode(2));
   expect(q(".vtl-time.cur").textContent).toBe(timecode(2));
+});
+
+it("짧은 영상 끝에서 반올림된 위치를 매 틱 다시 탐색하지 않는다", () => {
+  let tick!: FrameRequestCallback;
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { tick = cb; return 1; });
+  const [a] = open([clip("short"), clip("long")], [1, 4]);
+  pressBar(400);
+  const seek = vi.spyOn(a, "currentTime", "set").mockImplementation(t => { a.fake.time = t + 0.000001; });
+  a.fake.time += 0.000001;
+  key(" ");
+  const now = performance.now();
+  act(() => { tick(now + 16); tick(now + 32); });
+  expect(seek).not.toHaveBeenCalled();
+});
+
+it("재생 시계가 조금 늦어도 끝난 짧은 영상은 play로 처음부터 돌리지 않는다", () => {
+  let tick!: FrameRequestCallback;
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { tick = cb; return 1; });
+  const [a] = open([clip("short"), clip("long")], [1, 4]);
+  pressBar(190);
+  key(" ");
+  a.fake.paused = true;
+  a.fake.time = 1;
+  Object.defineProperty(a, "ended", { get: () => a.fake.time >= 1 });
+  const play = vi.spyOn(a, "play");
+  const now = performance.now();
+  act(() => { tick(now + 10); tick(now + 20); });
+  expect(play).not.toHaveBeenCalled();
+  expect(a.fake.time).toBeLessThan(1);
 });
 
 it.each([24, 60])("%ifps 짧은 영상은 오차 범위 안에서도 끝 프레임으로 이동하고 다시 돌아온다", fps => {

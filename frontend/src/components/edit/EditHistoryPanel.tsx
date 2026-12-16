@@ -98,6 +98,7 @@ export function EditHistoryPanel({ source, refresh, context, restoredId, submitt
   restoreHandler.current = onRestore;
   useEffect(() => () => { restoreTicket.current++; }, [context, source.id]);
   const [history, setHistory] = useState<EditHistory | null>(null);
+  const checkedSource = useRef<{ id: string; context: OperationContext; confirmed: boolean }>();
   const [failed, setFailed] = useState(false);
   const [tick, setTick] = useState(0);
   const [field, setField] = useState<Order>("date");
@@ -131,11 +132,15 @@ export function EditHistoryPanel({ source, refresh, context, restoredId, submitt
     let active = true;
     async function load() {
       if (!isOperationContextCurrent(context)) return;
-      onSourceCheck?.(null);
+      if (checkedSource.current?.id !== source.id || checkedSource.current.context !== context) {
+        checkedSource.current = { id: source.id, context, confirmed: false };
+        onSourceCheck?.(null);
+      }
       try {
         const data = await api.editHistory(source.id);
         if (!active || !isOperationContextCurrent(context)) return;
         // 요청한 원본으로 묶는다. 팀 서버가 돌려주는 focus_id는 서버 쪽 ID일 수 있다.
+        checkedSource.current.confirmed = true;
         onSourceCheck?.({ id: source.id, sharedOnly: data.local_source === false });
         setHistory(data);
         setUnlisted(ids => data.local_source && !data.truncated
@@ -144,7 +149,7 @@ export function EditHistoryPanel({ source, refresh, context, restoredId, submitt
         setFailed(false);
       } catch {
         if (active && isOperationContextCurrent(context)) {
-          onSourceCheck?.({ id: source.id, sharedOnly: false });
+          if (!checkedSource.current.confirmed) onSourceCheck?.({ id: source.id, sharedOnly: false });
           setFailed(true);
         }
       }

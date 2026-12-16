@@ -11,6 +11,7 @@ vi.mock("../src/lib/modelCatalog", async (orig) => ({
   useModelDisplayName: () => (code?: string | null) => code ?? "",
 }));
 
+import { setLang } from "../src/lib/i18n";
 import { CompareModal } from "../src/components/CompareModal";
 import type { Generation } from "../src/types";
 
@@ -105,6 +106,15 @@ describe("버전 비교 서랍(Jay 12-11 B안)", () => {
     open();
     expect(q(".cmp-dr-title").getAttribute("aria-expanded")).toBe("false");
   });
+});
+
+it("영어 설정에서 단어와 참고 그림 순서 차이를 표시한다", () => {
+  const versions = [gen("a", "red car", 1, ["a", "b"]), gen("b", "car red", 1, ["b", "a"])];
+  act(() => root.render(<CompareModal gens={versions} onClose={() => {}} />));
+  act(() => setLang("en"));
+  try {
+    expect(text(".cmp-dr-sum .cmp-dr-pill")).toEqual(["Prompt order or count", "References differ"]);
+  } finally { act(() => setLang("ko")); }
 });
 
 it.each([

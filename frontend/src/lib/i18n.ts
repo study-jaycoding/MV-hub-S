@@ -348,6 +348,7 @@ const EN: Record<string, string> = {
   "캔버스가 이미 다른 창에 떠 있거나 창 상태를 확인하지 못했습니다.": "Canvas is already open in another window or the window status could not be verified.",
   "대상 캔버스를 읽지 못했습니다.": "Could not read the selected canvas.",
   "어셋 창을 열지 못했습니다. 팝업을 허용하고 다시 눌러 주세요.": "Could not open Assets. Allow pop-ups and try again.",
+  "어셋 창이 이미 열려 있습니다. 작업 표시줄에서 확인해 주세요.": "Assets is already open. Check your taskbar.",
   "편집한 길이로 저장하려면 MV Hub를 업데이트해 주세요": "Update MV Hub to save the video with the edited durations.",
   "클립마다 최소 0.1초가 필요합니다. Time을 늘려 주세요": "Each clip needs at least 0.1 seconds. Increase Time.",
   "영상 병합에 실패했습니다": "Could not merge the videos.",
@@ -368,6 +369,41 @@ const EN: Record<string, string> = {
   "이 캔버스가 열린 창에서 넣어 주세요.": "Add items in the window where this canvas is open.",
   "{count}개 파일을 가져왔지만, 그사이 캔버스가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.": "Imported {count} files. The canvas changed, so they were not added as references. Drag them from Assets.",
   "{count}개 파일을 가져왔지만, 그사이 고른 카드가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.": "Imported {count} files. The selected card changed, so they were not added as references. Drag them from Assets.",
+  "— 이후 생성 크레딧은 이 공간에서 차감됩니다.": "— Future generations will use credits from this workspace.",
+  "워크스페이스 전환 — 이후 생성 크레딧은 이 공간에서 차감됩니다.": "Workspace switched. Future generations will use credits from this workspace.",
+  "{count}개 파일을 가져왔지만, 그사이 캔버스를 떠나 넣지 않았습니다 — Assets 에서 끌어 넣으세요.": "Imported {count} files. You left the canvas, so they were not added. Drag them from Assets.",
+  " 외 {count}개": " and {count} more",
+  "{count}개 파일은 캔버스에 넣지 못했습니다(이미지·영상·오디오가 아니거나, 비었거나, 너무 큽니다) — {names}": "Files not added to the canvas (unsupported, empty or too large) · {count} — {names}",
+  "이 항목엔 사용할 미디어가 없습니다 (생성중/실패).": "No media is available for this item (in progress or failed).",
+  "붙여 넣은 그림을 가져왔지만, 그사이 고른 카드가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.": "The pasted image was imported, but the selected card changed. Drag it from Assets to add it as a reference.",
+  "이미지/영상/오디오 파일만 레퍼런스로 추가할 수 있습니다.": "Only image, video and audio files can be added as references.",
+  "외부 파일 가져오기 실패: ": "Could not import external files: ",
+  "{count}개는 이미지·영상·오디오가 아니라 넣지 않았어요.": "Skipped {count} files that were not images, videos or audio.",
+  "프롬프트는 첫 생성물 한 개만 불러왔어요. 나머지 {count}개는 넣지 않았어요.": "Loaded only the first prompt. Skipped the other {count} items.",
+  "프롬프트 순서·개수": "Prompt order or count",
+  "참고 그림 다름": "References differ",
+  "엘리먼트 {count}": "Elements {count}",
+  "단어 {count}": "Words {count}",
+  "값 {count}": "Values {count}",
+  "참고 그림 {count}": "References {count}",
+  "계정 또는 서버가 바뀌어 ZIP 받기를 멈췄습니다": "ZIP download stopped because the account or server changed.",
+  "{count}개 다운로드 시작": "Starting download of {count} files",
+  "합쳐진 영상 다운로드(mp4)": "Download merged video (MP4)",
+  "{imported}개 가져오고 {reused}개 재사용했습니다": "Imported {imported} files and reused {reused}.",
+  "{reused}개 기존 파일을 재사용했습니다": "Reused {reused} existing files.",
+  "{count}개 외부 파일을 레퍼런스로 추가했습니다": "Added {count} external files as references.",
+  "{label} · {count}개는 넣지 못했습니다(이미지·영상·오디오가 아니거나 빈 파일)": "{label} · Skipped {count} unsupported or empty files.",
+  "ZIP 묶는 중 {current} / {total}": "Creating ZIP {current} / {total}",
+  "ZIP 에 {ok}개 담음 · 받지 못한 {failed}개는 빠짐": "Added {ok} files to the ZIP · Skipped {failed} unavailable files",
+  "ZIP 에 {ok}개 담았습니다": "Added {ok} files to the ZIP",
+  "다운로드 완료 {ok}개 · 직접 저장 실패 {failed}개(새 탭)": "Downloaded {ok} files · Opened {failed} in new tabs because saving failed",
+  "파일을 캔버스에 넣지 못했습니다 — 다시 놓아 주세요.": "Could not add files to the canvas. Drop them again.",
+  "붙여 넣은 그림을 가져왔지만, 그사이 캔버스를 떠나 넣지 않았습니다 — Assets 에서 끌어 넣으세요.": "The pasted image was imported, but you left the canvas. Drag it from Assets.",
+  "붙여 넣은 그림을 캔버스에 넣지 못했습니다 — 다시 붙여 넣어 주세요.": "Could not add the image to the canvas. Paste it again.",
+  "ZIP 은 4GB 까지입니다 — Files 로 받으세요": "ZIP downloads are limited to 4 GB. Choose Files instead.",
+  "ZIP 을 만들지 못했습니다 — 파일을 받지 못했습니다": "Could not create the ZIP. No files were downloaded.",
+  "다운로드할 미디어가 없습니다(생성중/실패 제외).": "No media to download. Pending and failed generations are excluded.",
+  "다운로드가 진행 중입니다 — 끝난 뒤에 다시 누르세요.": "A download is in progress. Try again when it finishes.",
   "고른 생성물 파일을 확인하지 못했습니다.": "Could not verify the selected output file.",
   "가려진 동안 바깥 앱이 화면을 {count}번 바꿨어요": "External apps changed this screen {count} times while it was hidden",
   "화면 동작 기한이 지나 실행하지 않았어요": "The screen action expired and was not executed",
@@ -2098,7 +2134,7 @@ export function getLang(): Lang {
 
 /** 한국어 원문 → 현재 언어 문자열. 영어 매핑 없으면 한국어 그대로. */
 export function t(ko: string): string {
-  return _lang === "en" ? EN[ko] ?? ko : ko;
+  return _lang === "en" && Object.prototype.hasOwnProperty.call(EN, ko) ? EN[ko] : ko;
 }
 
 function subscribe(cb: () => void): () => void {

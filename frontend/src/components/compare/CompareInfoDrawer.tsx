@@ -14,6 +14,7 @@ import {
   promptTextTokens,
   refKey,
 } from "../../lib/compareDiff";
+import { useT } from "../../lib/i18n";
 import { ChevronIcon } from "../common/ViewIcons";
 import { CompareRefButtons, renderPrompt } from "./CompareGenerationColumn";
 import type { CompareSourcePreview } from "./CompareSourceLightbox";
@@ -52,6 +53,7 @@ export function CompareInfoDrawer({
   onBig: (on: boolean) => void;
   onSourcePreview: (preview: CompareSourcePreview) => void;
 }) {
+  const t = useT();
   const prompts = gens.map(comparePromptText);
   const common = commonPromptTokens(prompts);
   const commonElems = commonPromptElements(prompts);
@@ -78,13 +80,13 @@ export function CompareInfoDrawer({
   const shown = open || big; // 글만 크게면 서랍이 창을 채운다 — 접힘과 무관하게 편다
 
   const pills: [string, string][] = [];
-  if (modelDiff) pills.push(["y", "모델"]);
-  if (elemDiff) pills.push(["g", `엘리먼트 ${elemDiff}`]);
-  if (wordDiff) pills.push(["y", `단어 ${wordDiff}`]);
-  if (promptChanged && !wordDiff && !elemDiff) pills.push(["y", "프롬프트 순서·개수"]);
-  if (diffKeys.length) pills.push(["y", `값 ${diffKeys.length}`]);
-  if (refDiff) pills.push(["y", `참고 그림 ${refDiff}`]);
-  else if (refsChanged) pills.push(["y", "참고 그림 다름"]);
+  if (modelDiff) pills.push(["y", t("모델")]);
+  if (elemDiff) pills.push(["g", t("엘리먼트 {count}").replace("{count}", String(elemDiff))]);
+  if (wordDiff) pills.push(["y", t("단어 {count}").replace("{count}", String(wordDiff))]);
+  if (promptChanged && !wordDiff && !elemDiff) pills.push(["y", t("프롬프트 순서·개수")]);
+  if (diffKeys.length) pills.push(["y", t("값 {count}").replace("{count}", String(diffKeys.length))]);
+  if (refDiff) pills.push(["y", t("참고 그림 {count}").replace("{count}", String(refDiff))]);
+  else if (refsChanged) pills.push(["y", t("참고 그림 다름")]);
 
   // [다른 것만]이면 모든 버전이 같은 줄은 '같아서 숨긴 줄' 한 줄로 접는다
   const hidden: string[] = [];

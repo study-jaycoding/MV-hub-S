@@ -381,6 +381,19 @@ it("a_marked_full_group_reports_quantity_overflow_instead_of_a_missing_role", ()
   expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card, f.ref], f.edges, {}, {})).toThrow("2/0");
 });
 
+it("리스트에서 결과 ID가 없는 생성 카드도 실행을 막고 바인딩에 경고한다", () => {
+  const cards = [{ id: "g1", kind: "generation", genId: "a" }, { id: "g2", kind: "generation" },
+    { id: "l", kind: "list" }, { id: "c", kind: "comfy" }] as SceneCard[];
+  const edges = [["g1","l"], ["g2","l"], ["l","c"]].map(([from,to], order) => ({ from, to, order, id: from + to }));
+  const data = { a: { id: "a", assets: [{ type: "image", file_path: "/media/a.png" }] } } as Record<string, Generation>;
+  const run = () => gatherComfyMedia("c", cards, edges, data, undefined, true);
+  expect.soft(run).toThrow("연결된 생성물 미디어를 아직 얻지 못했습니다");
+  cards[3].comfyCfg = v3ImageRefsFixture().card.comfyCfg;
+  Object.assign(edges[2], { comfyInput: "$ref|r2" });
+  expect(comfyMediaAssignment("c", cards, edges, data).issues).toContainEqual(expect.objectContaining({ kind: "missing-media" }));
+  expect(run).toThrow("연결된 미디어를 아직 얻지 못했습니다");
+});
+
 it("혼합 리스트에서 펼친 결과의 눈과 이번 실행의 Comfy 출력을 함께 반영한다", () => {
   const cards = [{ id: "g", kind: "generation", genId: "a", genIds: ["a","b"] },
     { id: "inner", kind: "list", listSplit: ["g"], listHidden: ["a"] }, { id: "outer", kind: "list" },

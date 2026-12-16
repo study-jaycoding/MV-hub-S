@@ -327,6 +327,20 @@ it.each(["parent", "server-id"])("공유 전용 확인 전에는 제출을 막�
   expect(api.prepareCreate).toHaveBeenCalledTimes(1);
 });
 
+it("공유 전용 원본을 다시 읽는 중이나 실패한 뒤에도 확인한 판정을 유지한다", async () => {
+  await open(image, { edit: false });
+  api.editHistory.mockResolvedValueOnce({ focus_id: "server-id", local_source: false, versions: [] });
+  await click(".pe-edit-ref");
+  let fail!: () => void;
+  api.editHistory.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error("offline")); }));
+  await act(async () => dispatchAppEvent(APP_EVENTS.editHistoryChanged, ""));
+  expect.soft(el(".partial-edit-gen").disabled).toBe(false);
+  expect.soft(host.textContent).toContain("수정 상태를 저장하지");
+  await act(async () => fail());
+  expect.soft(host.textContent).toContain("수정 상태를 저장하지");
+  expect((await generate()).edit_state).toBeUndefined();
+});
+
 it.each([403, 404])("기록 조회 %i 때 상태를 빼거나 재제출하지 않는다", async status => {
   await open(image, { edit: false });
   api.editHistory.mockRejectedValueOnce(new Error(String(status)));
@@ -370,6 +384,20 @@ it("빈 프레임 로딩 중 붙여넣기를 막고 완료 후 그린 장과 추
   const body = await generate();
   expect(body.edit_state.prompt).toBe("@image2 @image3 @image4 ");
   expect(body.edit_state.sheets.map((s: { timeSec: number }) => s.timeSec)).toEqual([0, 0.5, 1.5]);
+});
+
+it.each([2, 1])("Ctrl+Z로 사라진 그림 장 토큰은 제출을 막고 Ctrl+Y로 같은 장에 다시 연결한다 (%i장)", async count => {
+  const prompt = `@image${count} 나무 지우기 @image${count + 1} 스타일`;
+  await open({ ...video, sheets: video.sheets.slice(-count), prompt });
+  const key = (key: string) => act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true })); });
+  key("z");
+  expect.soft(el(".partial-edit-gen").disabled).toBe(true);
+  expect.soft(host.textContent).toContain("참조 번호");
+  key("y");
+  const body = await generate();
+  expect(body.edit_state.prompt).toBe(prompt);
+  expect(body.edit_state.sheets).toHaveLength(count);
+  expect(body.references[count + 1].file_path).toBe("/extra");
 });
 
 it("구버전 응답에 local_source가 없으면 상태를 유지한다", async () => {

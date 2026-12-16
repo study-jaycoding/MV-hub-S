@@ -58,11 +58,12 @@ import {
   wrapRefTokens,
 } from "../lib/promptEditor";
 import type { ChipRef, HistEntry, PromptPart } from "../lib/promptEditor";
+import { t as translate } from "../lib/i18n";
 import { copyText, flashMsg } from "../lib/flash";
 import { upscaleModel } from "../lib/upscaleModels";
 import { libraryDraftKey, readLibraryDraft, writeLibraryDraft, type LibraryPromptDraft } from "../lib/libraryPromptDraft";
 import { takeCanvasHandoff, type CanvasPromptDraft } from "../lib/popupWindows";
-import { dataTransferHasFiles, displayRefThumb, filesFromDataTransfer } from "../lib/media";
+import { dataTransferHasFiles, displayRefThumb, filesFromDataTransfer, referenceThumb } from "../lib/media";
 import {
   emptySeedanceTokenRoles,
   effectiveSeedanceMode,
@@ -1074,7 +1075,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
         if (!isOperationContextCurrent(operation)) return;
         // 올리는 사이 고른 카드가 바뀌었으면 지금 카드의 레퍼런스에는 넣지 않는다(아래 importExternalFilesAsRefs 와 같다) — 넣으면 A 에서
         //  붙여 넣은 그림이 B 의 레퍼런스로 저장된다(조작 규칙 48). 그림은 가져왔다(Assets 에 있다).
-        if (bindingKeyRef.current !== startedFor) setError("붙여 넣은 그림을 가져왔지만, 그사이 고른 카드가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.");
+        if (bindingKeyRef.current !== startedFor) setError(translate("붙여 넣은 그림을 가져왔지만, 그사이 고른 카드가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요."));
         else addAssetRefs(JSON.stringify([{ ...r, type: "image" }]));
         // 임포트와 동일하게 에셋창에 변경 신호 — 캡쳐도 실시간 반영되도록.
         notifySpotlightAssetsChanged([{ project: r.project, path: r.path, name: r.name, type: r.type || "image" }]);
@@ -1179,7 +1180,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
       type: a.type,
       role: isVid ? "@Video" : `@Image${countImageChips(ed) + 1}`,
       name: s.source_name || "source",
-      thumb: a.thumbnail_path || (isVid ? "" : a.file_path),
+      thumb: referenceThumb(a) ?? "",
       source_gen_id: s.id, // 출처 generation → 히스토리 reference 엣지 기록용
     };
     insertChip(ed, ref);
@@ -1230,9 +1231,9 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
     allowFocusRef.current = true;
     try {
       const original = await api.getGeneration(id);
-      if (hubDrop && !filePath && original.assets.filter(asset => ["image", "video", "audio"].includes(asset.type)).length !== 1) throw new Error("고른 생성물 파일을 확인하지 못했습니다.");
+      if (hubDrop && !filePath && original.assets.filter(asset => ["image", "video", "audio"].includes(asset.type)).length !== 1) throw new Error(translate("고른 생성물 파일을 확인하지 못했습니다."));
       const selected = filePath ? original.assets.find(asset => asset.file_path === filePath || asset.source_url === filePath) : undefined;
-      if (filePath && (!selected || !["image", "video", "audio"].includes(selected.type))) throw new Error("고른 생성물 파일을 확인하지 못했습니다.");
+      if (filePath && (!selected || !["image", "video", "audio"].includes(selected.type))) throw new Error(translate("고른 생성물 파일을 확인하지 못했습니다."));
       const g = selected ? { ...original, assets: [selected] } : original;
       // 기다리는 사이 고른 카드가 바뀌었거나(다녀온 것 포함) 더 나중의 재사용이 눌렸다 — 입력칸을 갈아 치우지 않는다
       if (!current()) return false;
@@ -1379,10 +1380,10 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
       const refs = generations.map((g, index): ChipRef => {
         const path = targets[index].file_path;
         if (hubDrop && !path && g.assets.filter(asset => ["image", "video", "audio"].includes(asset.type)).length !== 1)
-          throw new Error("고른 생성물 파일을 확인하지 못했습니다.");
+          throw new Error(translate("고른 생성물 파일을 확인하지 못했습니다."));
         const a = path == null ? g.assets[0] : g.assets.find(asset => asset.file_path === path || asset.source_url === path);
         if (g.deleted || !a || !["image", "video", "audio"].includes(a.type))
-          throw new Error("이 항목엔 사용할 미디어가 없습니다 (생성중/실패).");
+          throw new Error(translate("이 항목엔 사용할 미디어가 없습니다 (생성중/실패)."));
         const isVid = a.type === "video";
         return {
           ...assetIdentityForProject(a, importTarget.target_project_id),
@@ -1390,7 +1391,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
           type: a.type,
           role: isVid ? "@Video" : trayMode ? "@Image" : `@Image${++images}`,
           name: g.source_name || `${isVid ? "vid" : "img"}-${g.id.slice(0, 8)}`,
-          thumb: a.thumbnail_path || (isVid ? "" : a.file_path),
+          thumb: referenceThumb(a) ?? "",
           source_gen_id: g.id,
         };
       });
@@ -1432,7 +1433,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
     const accepted = files.filter((f) => referenceDropTypeFromFile(f));
     const ignored = files.length - accepted.length;
     if (!accepted.length) {
-      setError("이미지/영상/오디오 파일만 레퍼런스로 추가할 수 있습니다.");
+      setError(translate("이미지/영상/오디오 파일만 레퍼런스로 추가할 수 있습니다."));
       return;
     }
     setError(null);
@@ -1449,7 +1450,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
         // 올리는 사이 고른 카드가 바뀌었다 — 파일은 가져왔지만(Assets 에 있다) 지금 카드의 레퍼런스에는 넣지 않는다.
         //  넣으면 A 에 놓은 파일이 B 의 레퍼런스로 저장된다(큰 영상은 올리는 데 몇 초 걸린다).
         notifySpotlightAssetsChanged(items);
-        if (startedSeq === reuseSeqRef.current) setError(`${items.length}개 파일을 가져왔지만, 그사이 고른 카드가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.`);
+        if (startedSeq === reuseSeqRef.current) setError(translate("{count}개 파일을 가져왔지만, 그사이 고른 카드가 바뀌어 레퍼런스에는 넣지 않았습니다 — Assets 에서 끌어 넣으세요.").replace("{count}", String(items.length)));
         return;
       }
       const skippedCount = ignored + skipped.length;
@@ -1458,19 +1459,19 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
         const reused = (res.saved || []).filter((item) => item.reused).length;
         const imported = items.length - reused;
         const label = reused && imported
-          ? `${imported}개 가져오고 ${reused}개 재사용했습니다`
+          ? translate("{imported}개 가져오고 {reused}개 재사용했습니다").replace("{reused}", String(reused)).replace("{imported}", String(imported))
           : reused
-            ? `${reused}개 기존 파일을 재사용했습니다`
-            : `${items.length}개 외부 파일을 레퍼런스로 추가했습니다`;
+            ? translate("{reused}개 기존 파일을 재사용했습니다").replace("{reused}", String(reused))
+            : translate("{count}개 외부 파일을 레퍼런스로 추가했습니다").replace("{count}", String(items.length));
         // 섞어 놓은 것 중 빠진 것도 알린다 — 전엔 하나라도 들어가면 빠진 파일은 말없이 사라졌다(48회차).
-        flashMsg(skippedCount ? `${label} · ${skippedCount}개는 넣지 못했습니다(이미지·영상·오디오가 아니거나 빈 파일)` : label);
+        flashMsg(skippedCount ? translate("{label} · {count}개는 넣지 못했습니다(이미지·영상·오디오가 아니거나 빈 파일)").replace("{count}", String(skippedCount)).replace("{label}", () => label) : label);
         notifySpotlightAssetsChanged(items);
       }
       if (!items.length && skippedCount > 0) {
-        setError("이미지/영상/오디오 파일만 레퍼런스로 추가할 수 있습니다.");
+        setError(translate("이미지/영상/오디오 파일만 레퍼런스로 추가할 수 있습니다."));
       }
     } catch (err) {
-      if (current() && isOperationContextCurrent(operation)) setError("외부 파일 가져오기 실패: " + String(err));
+      if (current() && isOperationContextCurrent(operation)) setError(translate("외부 파일 가져오기 실패: ") + String(err));
     } finally {
       setImportingRefs((n) => n - 1);
     }
@@ -1492,8 +1493,8 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
           const generations = items.filter(item => item.kind === "generation");
           const replace = !canvasCards && !isVideoVoiceModel(model) && generations.length > 0;
           const currentDrop = startPromptWork(replace);
-          const notices = [skipped ? `${skipped}개는 이미지·영상·오디오가 아니라 넣지 않았어요.` : "",
-            generations.length > 1 && !canvasCards ? `프롬프트는 첫 생성물 한 개만 불러왔어요. 나머지 ${generations.length - 1}개는 넣지 않았어요.` : ""].filter(Boolean);
+          const notices = [skipped ? translate("{count}개는 이미지·영상·오디오가 아니라 넣지 않았어요.").replace("{count}", String(skipped)) : "",
+            generations.length > 1 && !canvasCards ? translate("프롬프트는 첫 생성물 한 개만 불러왔어요. 나머지 {count}개는 넣지 않았어요.").replace("{count}", String(generations.length - 1)) : ""].filter(Boolean);
           void (async () => {
             // Reuse replaces the tray, so complete it before adding this drop's references.
             const ordered = canvasCards ? items : [...generations.slice(0, 1), ...items.filter(item => item.kind !== "generation")];

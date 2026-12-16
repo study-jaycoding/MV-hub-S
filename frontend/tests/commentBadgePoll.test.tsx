@@ -99,6 +99,23 @@ it("limits list replacement retries to one per external change, including a sign
   expect(host.textContent).toBe("1");
 });
 
+it.each(["focus", "visibilitychange"])("retries a replaced list once on %s without refreshing stats twice", async event => {
+  show();
+  let finish!: (value: unknown) => void;
+  counts.mockImplementation(() => new Promise(done => { finish = done; }));
+  (event === "focus" ? window : document).dispatchEvent(new Event(event));
+  await pass(0);
+  for (const attempt of [1, 2]) {
+    expect(counts).toHaveBeenCalledTimes(attempt);
+    show({ replace: true });
+    await act(async () => finish(result(99)));
+    await pass(400);
+  }
+  await pass(59000);
+  expect(counts).toHaveBeenCalledTimes(2);
+  expect(stats).toHaveBeenCalledOnce();
+});
+
 it("coalesces signals and asks again after changes during a request", async () => {
   show({ id: "g" });
   let finish!: (value: unknown) => void;

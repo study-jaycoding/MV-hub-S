@@ -7,6 +7,7 @@ import { activationKeyOwned, useModalFocus } from "../../lib/keyGate";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { addWindowMouseDrag, removeWindowMouseDrag } from "../../lib/windowDrag";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useT } from "../../lib/i18n";
 import { flashMsg } from "../../lib/flash";
 import { CloseIcon, ExpandIcon, FrameStepIcon, LoopIcon, PlayPauseIcon, SpeakerIcon, ToStartIcon } from "../common/ViewIcons";
 import { HttpError } from "../../lib/http";
@@ -47,6 +48,7 @@ export function ViewTimeline({
   timing?: SceneViewTiming; // 처음 값 — 창 안에서 바꾼 값은 onTimingChange 로 카드에 남긴다
   onTimingChange?: (timing: SceneViewTiming | undefined) => void;
 }) {
+  const t = useT();
   const [retry, setRetry] = useState(0);
   const [measured, setMeasured] = useState<number[]>(() => clips.map((c) => (c.type === "image" ? IMG_DUR : 0)));
   const [timing, setTiming] = useState<SceneViewTiming>(() => cleanTiming(savedTiming) || {});
@@ -455,7 +457,7 @@ export function ViewTimeline({
     if (!canFit || timing.total == null) return;
     const fitted = fitLengths(lens, timing.total);
     if (!fitted.length) {
-      flashMsg("클립마다 최소 0.1초가 필요합니다. Time을 늘려 주세요");
+      flashMsg(t("클립마다 최소 0.1초가 필요합니다. Time을 늘려 주세요"));
       return;
     }
     saveTiming({ ...timing, durs: { ...timing.durs, ...Object.fromEntries(keys.map((k, i) => [k, fitted[i]])) } });
@@ -483,8 +485,8 @@ export function ViewTimeline({
       } else await onDownload(srcs, "timeline");
     } catch (e) {
       if (e instanceof Error && (e.name === "MergeTimingUnsupportedError" || e.constructor.name === "MergeTimingUnsupportedError")) {
-        flashMsg("편집한 길이로 저장하려면 MV Hub를 업데이트해 주세요");
-      } else flashMsg(e instanceof HttpError ? e.detail : "영상 병합에 실패했습니다");
+        flashMsg(t("편집한 길이로 저장하려면 MV Hub를 업데이트해 주세요"));
+      } else flashMsg(e instanceof HttpError ? e.detail : t("영상 병합에 실패했습니다"));
     } finally {
       setDownloading(false);
     }
@@ -562,16 +564,16 @@ export function ViewTimeline({
               <button className="vtl-retry" onClick={() => {
                 setMeasured(prev => prev.map(d => d < 0 ? 0 : d));
                 setRetry(n => n + 1);
-              }}>길이 확인 실패 · 다시 시도</button>
+              }}>{t("길이 확인 실패 · 다시 시도")}</button>
             )}
             {onDownload && (
               <button
                 className="vtl-dl"
-                title="합쳐진 영상 다운로드(mp4)"
+                title={t("합쳐진 영상 다운로드(mp4)")}
                 disabled={downloading || needsLength}
                 onClick={download}
               >
-                {downloading ? "병합 중" : needsLength && !failed ? "길이 확인 중" : "⬇ 다운로드"}
+                {t(downloading ? "병합 중" : needsLength && !failed ? "길이 확인 중" : "⬇ 다운로드")}
               </button>
             )}
             <button className="vtl-close" title="닫기 (Esc)" onClick={onClose}>

@@ -616,7 +616,10 @@ export const api = {
       body: jsonBody({ srcs, name, ...timing }),
     });
     if (!res.ok) await throwHttpError(res, "/api/merge");
-    if (timing && res.headers.get("X-MVHub-Merge-Timing") !== "1") throw new MergeTimingUnsupportedError();
+    if (timing && res.headers.get("X-MVHub-Merge-Timing") !== "1") {
+      void res.body?.cancel();
+      throw new MergeTimingUnsupportedError();
+    }
     return res.blob();
   },
 
