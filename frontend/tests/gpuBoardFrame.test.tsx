@@ -7,6 +7,7 @@ import { act, createRef, StrictMode, Suspense, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { blobOf, GPU_BLOB_CACHE_BYTES } from "../src/features/canvas/gpu/gpuImage";
+import { getAccountScope, getConnectionKey, setAccountScope, setConnectionKey } from "../src/lib/accountScope";
 import { useUnifiedBoard } from "../src/lib/useUnifiedBoard";
 import { UnifiedCards } from "../src/components/scene/UnifiedCards";
 import { createUnifiedBoardStore } from "../src/lib/unifiedBoardStore";
@@ -1029,6 +1030,66 @@ describe("그림 파일 머리 크기(imageSizeOf)", () => {
 });
 
 describe("compressed GPU thumbnail cache", () => {
+  it("동시 요청은 공유하고 같은 URL의 404만 1초 유예한 뒤 200으로 복구한다", async () => {
+    const blob = new Blob(["ok"]);
+    const fetcher = vi.fn().mockResolvedValueOnce({ ok: false, status: 404 })
+      .mockResolvedValue({ ok: true, blob: async () => blob });
+    vi.stubGlobal("fetch", fetcher);
+    const url = "/retry/404";
+    const first = blobOf(url);
+    expect(blobOf(url)).toBe(first);
+    expect(await first).toBeNull();
+    now += 999;
+    expect(await blobOf(url)).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(await blobOf(url + "?v=2")).toBe(blob);
+    now++;
+    expect(await blobOf(url)).toBe(blob);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it("계정·연결 변경 시 404와 진행 중 요청, 성공한 이미지도 재사용하지 않는다", async () => {
+    const account = getAccountScope(), connection = getConnectionKey();
+    const gone = { ok: false, status: 404 };
+    const blob = new Blob(["ok"]);
+    const fetcher = vi.fn().mockResolvedValue(gone);
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const url = "/retry/context";
+      await blobOf(url);
+      setAccountScope("gpu-other");
+      await blobOf(url);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      setConnectionKey("gpu-other-hub");
+      const pending = blobOf(url);
+      setConnectionKey(connection);
+      fetcher.mockResolvedValueOnce({ ok: true, blob: async () => blob });
+      const fresh = blobOf(url);
+      expect(fresh).not.toBe(pending);
+      await pending;
+      expect(await fresh).toBe(blob);
+      expect(await blobOf(url)).toBe(blob);
+      setAccountScope(account);
+      expect(await blobOf(url)).toBeNull();
+      expect(fetcher).toHaveBeenCalledTimes(5);
+    } finally { setAccountScope(account); setConnectionKey(connection); }
+  });
+
+  it("404 유예는 최근 512건까지만 보관하고 인증·서버 오류는 즉시 재시도한다", async () => {
+    const fetcher = vi.fn().mockResolvedValue({ ok: false, status: 404 });
+    vi.stubGlobal("fetch", fetcher);
+    for (let i = 0; i <= 512; i++) await blobOf("/missing/" + i);
+    await blobOf("/missing/512");
+    expect(fetcher).toHaveBeenCalledTimes(513);
+    await blobOf("/missing/0");
+    expect(fetcher).toHaveBeenCalledTimes(514);
+    for (const status of [401, 403, 500]) {
+      fetcher.mockResolvedValue({ ok: false, status });
+      await blobOf("/retry/" + status); await blobOf("/retry/" + status);
+    }
+    expect(fetcher).toHaveBeenCalledTimes(520);
+  });
+
   it("reopening 2000 thumbnails and decoding another tier share the fetched blobs", async () => {
     const bytes = new Uint8Array(24); bytes.set([0x89, 0x50, 0x4e, 0x47]);
     bytes.set([0, 0, 1, 0], 16); bytes.set([0, 0, 1, 0], 20);

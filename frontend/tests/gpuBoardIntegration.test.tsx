@@ -15,6 +15,9 @@ import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
 import { defineBoardKind, registerBoardKind } from "../src/lib/boardDraw/registry";
 import { registerGpuMeasure } from "../src/features/canvas/api";
 import type { Scene, SceneCard } from "../src/lib/scenes";
+import { missingGenerationIds } from "../src/lib/scenes";
+import { collectSceneGenerationCardInput } from "../src/lib/sceneGenerationInputs";
+import { mountPrompt, settle } from "./seedanceRenderHarness";
 import { recorder } from "./boardDrawFixture";
 import { buildGpuConnections, flattenPath, patchGpuSceneCards, gpuScenePatch } from "../src/features/canvas/gpu/gpuScene";
 import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit";
@@ -3385,6 +3388,79 @@ it("400장 판의 반복 위치 검색은 포트를 다시 만들지 않는다",
     expect(fixture.hit!(30, 30)).toMatchObject({ id: "c0", part: "card" });
   }
   expect(vi.mocked(unifiedPorts).mock.calls.length).toBe(0);
+});
+
+const listGeneration = (id: string) => ({
+  id, prompt: id, status: "done", assets: [1, 2].map(n => ({ type: "image", file_path: "/media/" + id + n + ".png" })),
+});
+
+it("리스트 @ 버튼 한 번으로 프롬프트에 고른 파일을 리스트 순서대로 넣는다", async () => {
+  const data = { a: listGeneration("a"), b: listGeneration("b") };
+  fixture.data = { ...fixture.data, genData: data, genDataRef: { current: data } } as unknown as SceneGenDataApi;
+  vi.spyOn(api, "getGeneration").mockImplementation(async id => listGeneration(id) as never);
+  const prompt = await mountPrompt({ expanded: false });
+  const received = vi.fn();
+  window.addEventListener("ch:add-reference", received);
+  try {
+    await show([
+      { id: "A", kind: "generation", genId: "a", x: 0, y: 0 },
+      { id: "B", kind: "generation", genId: "b", x: 0, y: 300, selected_output: { generation_id: "b", file_path: "/media/b2.png" } },
+      { id: "L", kind: "list", x: 400, y: 0 },
+    ], "batch", { edges: [{ id: "a", from: "A", to: "L", order: 2 }, { id: "b", from: "B", to: "L", order: 1 }] });
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('button[title="모든 생성물을 레퍼런스로 사용"]')!.click());
+    await settle();
+    const refs = [...prompt.container.querySelectorAll<HTMLElement>(".inline-ref")].map(el => JSON.parse(el.dataset.ref!).file_path);
+    expect.soft(refs).toEqual(["/media/b2.png", "/media/a1.png"]);
+    expect(received).toHaveBeenCalledTimes(1);
+  } finally {
+    window.removeEventListener("ch:add-reference", received);
+    prompt.dispose();
+  }
+});
+
+it("대표 결과 삭제만으로 선택 카드·생성 입력·텍스트·View와 GPU가 남은 한 장으로 바뀐다", async () => {
+  const data = { first: listGeneration("first"), next: listGeneration("next") };
+  fixture.data = { ...fixture.data, genData: data, genDataRef: { current: data } } as unknown as SceneGenDataApi;
+  const binding = vi.fn();
+  const scene: Scene = { ...(sceneOf([
+    { id: "G", kind: "generation", genId: "first", genIds: ["first", "next"], x: 0, y: 0 },
+    { id: "L", kind: "list", listSplit: ["G"], listHidden: ["next"], x: 300, y: 0 },
+    { id: "out", kind: "generation", refs: [], x: 600, y: 0 },
+    { id: "other", kind: "generation", refs: [], x: 600, y: 300 },
+    { id: "view", kind: "view", x: 900, y: 0 },
+    { ...textCard("text", 900, 300), text: "@image1" },
+  ]) as Scene), edges: [{ id: "in", from: "G", to: "L" }, ...["out", "other", "view", "text"].map(to => ({ id: to, from: "L", to }))] };
+  const render = async () => {
+    await act(async () => root.render(<SceneBoard scene={scene} onChange={onChange} onBindingChange={binding} />));
+    await flush();
+  };
+  await render();
+  await bodyEvent(host.querySelector<HTMLElement>('.scene-card[data-id="out"]')!, "mousedown");
+  await bodyEvent(window, "mouseup"); await flush();
+  expect(binding.mock.calls.at(-1)?.[0]?.refs[0].file_path).toBe("/media/first1.png");
+  // 조회 자료는 유지하고 삭제 집합과 명령용 미러만 바꿔 의존성 누락을 잡는다.
+  const missingIds = new Set(["first"]);
+  fixture.data.genDataRef.current = { ...fixture.data.genData, [missingGenerationIds]: missingIds };
+  fixture.data = { ...fixture.data, missingIds };
+  await render();
+  expect.soft(binding.mock.calls.at(-1)?.[0]?.refs[0].file_path).toBe("/media/next1.png");
+  const saved = onChange.mock.calls.at(-1)![0].cards as SceneCard[];
+  const byId = new Map(saved.map(c => [c.id, c]));
+  for (const id of ["out", "other"]) {
+    const input = collectSceneGenerationCardInput(id, byId, resolvePortEdges(byId, scene.edges!));
+    expect.soft(input?.refs.map(ref => ref.file_path)).toEqual(["/media/next1.png"]);
+  }
+  for (const selector of [".scene-inlinetok img", ".scene-viewseq img"])
+    expect.soft(host.querySelector(selector)?.getAttribute("src")).toContain("next1");
+  await act(async () => saveGpuBoard(true)); await flush(); await atlasReady();
+  for (const id of ["view", "text", "L"]) {
+    const sources = fixture.props!.model.requests.find(r => r.id === id)!.sources.join();
+    expect.soft(sources).toContain("next1");
+    expect.soft(sources).not.toContain("first1");
+  }
+  await act(async () => fixture.props!.onHover("text"));
+  expect(host.querySelector(".scene-gpu-overlay .scene-inlinetok img")?.getAttribute("src")).toContain("next1");
 });
 
 it.each(["text", "generation"])("좌표만 역전하면 GPU View의 첫 입력을 바꾼다 %s", async kind => {

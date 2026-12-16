@@ -1,9 +1,23 @@
+import { subscribeAccountContext } from "../../../lib/accountScope";
+
 // Retain compressed thumbnails across boards and atlas tiers. 64 MiB holds 2000
 // thumbnails averaging <= 32 KiB; decoded pixels remain under the atlas budgets.
 export const GPU_BLOB_CACHE_BYTES = 64 * 1024 * 1024;
 const blobCache = new Map<string, { promise: Promise<Blob | null>; bytes: number }>();
+const missingUntil = new Map<string, number>();
 let blobBytes = 0;
+subscribeAccountContext(() => {
+  blobCache.clear();
+  missingUntil.clear();
+  blobBytes = 0;
+});
+
 export function blobOf(src: string): Promise<Blob | null> {
+  const retryAt = missingUntil.get(src);
+  if (retryAt !== undefined) {
+    if (performance.now() < retryAt) return Promise.resolve(null);
+    missingUntil.delete(src);
+  }
   const hit = blobCache.get(src);
   if (hit) {
     blobCache.delete(src);
@@ -16,8 +30,10 @@ export function blobOf(src: string): Promise<Blob | null> {
   const timeout = new Promise<null>(resolve => {
     timer = setTimeout(() => { controller.abort(); resolve(null); }, 30_000);
   });
+  let missing = false;
   const load = async () => {
     const res = await fetch(src, { signal: controller.signal });
+    missing = res.status === 404 && !controller.signal.aborted;
     return res.ok && !controller.signal.aborted ? res.blob() : null;
   };
   const p = Promise.race([load(), timeout]).catch(() => null).finally(() => clearTimeout(timer));
@@ -25,6 +41,11 @@ export function blobOf(src: string): Promise<Blob | null> {
   blobCache.set(src, entry);
   void p.then((b) => {
     if (blobCache.get(src) !== entry) return;
+    // 계정·연결 전환이나 시간 초과 뒤의 늦은 응답은 새 요청을 막지 않는다.
+    if (missing) {
+      missingUntil.set(src, performance.now() + 1000);
+      if (missingUntil.size > 512) missingUntil.delete(missingUntil.keys().next().value!);
+    }
     // Charge metadata too, so zero-byte responses and long URLs cannot grow without bound.
     const bytes = b ? b.size + src.length * 2 + 256 : 0;
     if (!b || bytes > GPU_BLOB_CACHE_BYTES) { blobCache.delete(src); return; }

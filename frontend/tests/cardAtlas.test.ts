@@ -648,7 +648,8 @@ function fakeGl(options: { compile?: boolean; link?: boolean; timer?: boolean } 
       const fn = vi.fn((...args: unknown[]) => {
         if (key.startsWith("create") || key === "getUniformLocation") return {};
         if (key === "getShaderParameter") return options.compile !== false;
-        if (key === "getProgramParameter") return options.link !== false;
+        // WebGL은 부착한 셰이더가 컴파일되지 않았을 때도 링크에 실패한다.
+        if (key === "getProgramParameter") return options.compile !== false && options.link !== false;
         if (key === "getParameter") return args[0] === gl.MAX_TEXTURE_SIZE ? 8192 : false;
         if (key === "getExtension") return args[0] === "WEBGL_lose_context" ? { loseContext }
           : options.timer ? { TIME_ELAPSED_EXT: 900, GPU_DISJOINT_EXT: 901 } : null;
@@ -1106,14 +1107,66 @@ describe("gpuRenderer (기록하는 GL)", () => {
     expect(h.call("deleteProgram")).toHaveBeenCalledTimes(3);
   });
 
-  it("destroy는 상실 듣기를 먼저 떼고 컨텍스트를 한 번 놓는다", () => {
+  it("destroy 즉시 작업·콜백을 막고 다음 그리기 뒤 별도 작업에서 한 번만 놓는다", () => {
+    vi.useFakeTimers();
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
     const h = fakeGl();
     const onContextLost = vi.fn();
     const renderer = createGpuRenderer(h.canvas, { onContextLost })!;
-    renderer.destroy(); renderer.destroy();
-    expect(h.loseContext).toHaveBeenCalledTimes(1);
-    expect(onContextLost).not.toHaveBeenCalled();
-    expect(renderer.lost()).toBe(false);
+    try {
+      renderer.destroy(); renderer.destroy();
+      h.canvas.dispatchEvent(new Event("webglcontextlost"));
+      renderer.ensurePage(1, 64);
+      expect(h.call("createTexture")).toBeUndefined();
+      expect(h.call("deleteProgram")).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(0);
+      expect(h.loseContext).not.toHaveBeenCalled();
+      frames.forEach(cb => cb(0));
+      expect(h.loseContext).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(0);
+      expect(h.loseContext).toHaveBeenCalledTimes(1);
+      vi.runAllTimers();
+      expect(h.loseContext).toHaveBeenCalledTimes(1);
+      expect(onContextLost).not.toHaveBeenCalled();
+      expect(renderer.lost()).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("그리기가 멎어도 빠른 반복 종료의 해제 대기는 제한되고 재진입한 컨텍스트는 지킨다", () => {
+    vi.useFakeTimers();
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    try {
+      const boards = Array.from({ length: 20 }, () => fakeGl());
+      for (const h of boards) createGpuRenderer(h.canvas)!.destroy();
+      const waiting = boards.filter(h => !h.loseContext.mock.calls.length);
+      expect(waiting.length).toBeGreaterThan(0);
+      expect(waiting.length).toBeLessThanOrEqual(4);
+      const last = boards.at(-1)!;
+      const active = createGpuRenderer(last.canvas)!;
+      frames.at(-1)!(0); // 취소된 프레임이 늦게 와도 새 렌더러는 살아 있어야 한다.
+      vi.runAllTimers();
+      expect(last.loseContext).not.toHaveBeenCalled();
+      active.destroy();
+      vi.runAllTimers();
+      for (const h of boards) expect(h.loseContext).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("링크 성공 시 개별 조회 없이 텍스처 한도는 한 번, 할당 오류는 매번 검사한다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!;
+    renderer.ensurePage(1, 64);
+    renderer.ensurePage(2, 128);
+    expect(h.call("getShaderParameter")).toBeUndefined();
+    expect(h.call("getProgramParameter")).toHaveBeenCalledTimes(3);
+    expect(h.call("getParameter")).toHaveBeenCalledTimes(1);
+    expect(() => renderer.ensurePage(3, 32, 8193)).toThrow(RangeError);
+    h.call("getError").mockReturnValueOnce(h.gl.OUT_OF_MEMORY);
+    expect(() => renderer.ensurePage(3, 32)).toThrow("GPU texture allocation failed");
+    expect(h.call("deleteTexture")).toHaveBeenCalledTimes(1);
+    expect(h.call("getError")).toHaveBeenCalledTimes(3);
+    renderer.destroy();
   });
 
   it("투명 몸통은 텍스처 자리를 남기고 채움·테두리만 없앤다", () => {
@@ -1296,6 +1349,12 @@ describe("gpuRenderer (기록하는 GL)", () => {
       }
     }
     await rejected;
+    if (failure === "destroy") {
+      expect(callbacks.size).toBe(1); // 컨텍스트 해제 예약만 남고 측정은 중단됐다.
+      const samples = h.call("createQuery").mock.calls.length;
+      step();
+      expect(h.call("createQuery")).toHaveBeenCalledTimes(samples);
+    }
     expect(callbacks.size).toBe(0);
     expect(h.call("deleteQuery")).toHaveBeenCalledTimes(h.call("createQuery").mock.calls.length);
   });

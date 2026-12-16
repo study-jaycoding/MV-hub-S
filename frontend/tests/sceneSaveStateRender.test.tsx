@@ -174,7 +174,7 @@ it("재생에서 거절된 편집은 다시 그린 뒤에도 거절 경고가 �
   await settle();
   const messages = flashed();
   expect(messages.at(-1)).toContain("저장하지 않았습니다");
-  expect(messages.some((message) => message.includes("다른 탭에서 이 씬이 변경됐습니다"))).toBe(false);
+  expect(messages.some((message) => message.includes("다른 탭에서 이 캔버스가 변경됐습니다"))).toBe(false);
   expect(listPersistedScenes(null)[0].edges).toEqual([]);
 });
 

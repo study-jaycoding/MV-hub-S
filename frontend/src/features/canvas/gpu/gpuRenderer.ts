@@ -175,12 +175,38 @@ type Range = { start: number; count: number };
 type Batch = Range & { pages: number[] };
 type TimerExtension = { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number };
 
+const pendingReleases = new Map<WebGL2RenderingContext, { cancel: () => void; release: () => void }>();
+const textureLimits = new WeakMap<WebGL2RenderingContext, number>();
+
+// 다음 화면을 먼저 그린다. 숨긴 탭에서 프레임이 멎거나 전환이 몰려도 이전 컨텍스트를 쌓아 두지 않는다.
+function deferContextRelease(gl: WebGL2RenderingContext) {
+  if (pendingReleases.size >= 4) pendingReleases.values().next().value!.release();
+  const cancel = () => {
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    pendingReleases.delete(gl);
+  };
+  const release = () => {
+    if (pendingReleases.get(gl)?.release !== release) return;
+    cancel();
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+  };
+  let timer = setTimeout(release, 1000);
+  const frame = requestAnimationFrame(() => {
+    if (pendingReleases.get(gl)?.release !== release) return;
+    clearTimeout(timer);
+    timer = setTimeout(release, 0);
+  });
+  pendingReleases.set(gl, { cancel, release });
+}
+
 export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLost?: () => void; dimAlpha?: number; dragAlpha?: number; streamLines?: boolean } = {}): GpuRenderer | null {
   let gl: WebGL2RenderingContext | null;
   try { gl = canvas.getContext("webgl2", { alpha: true, antialias: true, premultipliedAlpha: true }); }
   catch { return null; }
   if (!gl) return null;
   const g = gl;
+  pendingReleases.get(g)?.cancel(); // 같은 canvas가 다시 마운트되면 이전 종료 예약을 취소한다.
   const programs: WebGLProgram[] = [];
   const shaders: WebGLShader[] = [];
   const buffers: WebGLBuffer[] = [];
@@ -205,11 +231,6 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
     last = null;
   }
 
-  function releaseContext() {
-    canvas.removeEventListener("webglcontextlost", onLost);
-    g.getExtension("WEBGL_lose_context")?.loseContext();
-  }
-
   function onLost(event: Event) {
     event.preventDefault();
     if (contextLost || dead) return;
@@ -229,10 +250,10 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         shaders.push(s);
         g.shaderSource(s, source);
         g.compileShader(s);
-        if (!g.getShaderParameter(s, g.COMPILE_STATUS)) throw new Error("GPU shader compilation failed");
         g.attachShader(p, s);
       }
       g.linkProgram(p);
+      // 컴파일 실패도 링크 실패에 포함된다.
       if (!g.getProgramParameter(p, g.LINK_STATUS)) throw new Error("GPU program link failed");
       return { value: p, uniforms: new Map() };
     }
@@ -430,7 +451,12 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         if (dead || contextLost) return;
         const old = textures.get(page);
         if (old) { if (old.width !== width || old.height !== height) throw new Error("Atlas page size changed"); return; }
-        if ([width, height].some((size) => !Number.isInteger(size) || size < 1 || size > g.getParameter(g.MAX_TEXTURE_SIZE))) throw new RangeError("GPU texture size unsupported");
+        let limit = textureLimits.get(g);
+        if (limit === undefined) {
+          limit = g.getParameter(g.MAX_TEXTURE_SIZE) as number;
+          textureLimits.set(g, limit);
+        }
+        if ([width, height].some((size) => !Number.isInteger(size) || size < 1 || size > limit)) throw new RangeError("GPU texture size unsupported");
         const bytes = renderer.textureBytes() + width * height * 4;
         if (bytes > 128 * 1024 * 1024) throw new RangeError("GPU texture budget exhausted");
         const t = g.createTexture();
@@ -1058,14 +1084,14 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         dead = true;
         canvas.removeEventListener("webglcontextlost", onLost);
         cleanup();
-        releaseContext();
+        deferContextRelease(g);
       },
     };
     canvas.addEventListener("webglcontextlost", onLost);
     return renderer;
   } catch {
     cleanup();
-    releaseContext();
+    deferContextRelease(g);
     return null;
   }
 }

@@ -181,10 +181,10 @@ describe("R5 applyExternal 합치기 — 같은 목록이면 이전 목록 그�
     const merged = mergeExternalSceneList([mine, b], [scene("a", "다른 탭"), scene("b", "새 b")], "a", false, notify);
     expect(merged[0]).toBe(mine);
     expect(merged[1].name).toBe("새 b");
-    expect(notify).toHaveBeenCalledWith("다른 탭에서 이 씬이 변경됐습니다 — 새로고침하면 반영됩니다.");
+    expect(notify).toHaveBeenCalledWith("다른 탭에서 이 캔버스가 변경됐습니다 — 새로고침하면 반영됩니다.");
     const deleted = vi.fn();
     const prev = [mine, b];
     expect(mergeExternalSceneList(prev, [b], "a", false, deleted)).toBe(prev);
-    expect(deleted).toHaveBeenCalledWith("다른 탭에서 이 씬이 삭제됐습니다 — 새로고침하면 반영됩니다.");
+    expect(deleted).toHaveBeenCalledWith("다른 탭에서 이 캔버스가 삭제됐습니다 — 새로고침하면 반영됩니다.");
   });
 });

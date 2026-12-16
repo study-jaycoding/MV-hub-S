@@ -141,7 +141,7 @@ import {
   type CanvasCardShape,
 } from "../../lib/sceneDerive";
 import { paramAspectRatio } from "../../lib/gridVirtualRows";
-import { generationForCard, refMediaSrc, refMediaType, refThumbSrc } from "../../lib/sceneMedia";
+import { generationForCard, listReferenceTargets, refMediaSrc, refMediaType, refThumbSrc } from "../../lib/sceneMedia";
 import {
   SCENE_GRID as GRID,
   snapSceneGrid,
@@ -1878,7 +1878,7 @@ export function SceneBoard({
     if (sig === lastEmitRef.current) return;
     lastEmitRef.current = sig;
     onBindingRef.current?.(payload);
-  }, [selected, cards, edges, cardEditAllowed]);
+  }, [selected, cards, edges, cardEditAllowed, missingIds]);
   useEffect(() => () => onBindingRef.current?.(null), []); // 언마운트(탭·씬 이탈) → 바인딩 해제
 
   const { tagEditCardId, setTagEditCardId, tagEditNodeGenId, setTagEditNodeGenId, applyCardTags, applyCardAutoTags,
@@ -2158,7 +2158,7 @@ export function SceneBoard({
   useEffect(() => {
     syncGenRefs();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [genRefSourceSig, refTopologySig, genData]);
+  }, [genRefSourceSig, refTopologySig, genData, missingIds]);
   // 되돌리기·다시 하기 뒤에도 맞춘다(조작 규칙 44) — 되살린 스냅샷이 '생성 결과가 오기 전'의 것이면 그 안의 연결 레퍼런스는 그때의
   //  것(비어 있다)인데, 위 effect 의 재료(카드의 결과 id·연결·생성물)는 그대로라 다시 돌지 않는다. 그대로 두면 그 카드를 고르는 순간
   //  선택 쪽의 정규화가 그것을 '사용자 저장'으로 고쳐, 고르기만 했는데 다시 하기가 지워졌다.
@@ -2847,7 +2847,7 @@ export function SceneBoard({
     es: SceneEdge[],
   ): TimelineClip[] => {
     const clips: TimelineClip[] = [];
-    for (const card of collectViewGenItems(viewId, byId, es, genDataRef.current)) {
+    for (const card of collectViewGenItems(viewId, byId, es, genDataRef.current, isGenGone)) {
       const gid = card.genId || variantIds(card)[0];
       if (gid && disabledIds.has(gid)) continue; // 비활성(회색) 결과는 View 재생·미리보기에서 제외
       const gen = generationForCard(card, gid ? ownEntry(genDataRef.current, gid) : undefined);
@@ -2881,10 +2881,8 @@ export function SceneBoard({
   // 생성물 리스트 → 연결된 생성물 전부를 레퍼런스로 추가(하단 프롬프트 트레이). 단일 카드 @ 버튼과 동일 경로.
   //  items = 리스트가 넘기는 항목(listGenItems — ▼ 개별로 펼친 카드는 결과마다)
   const addListAsReference = (items: SceneCard[]) => {
-    for (const gc of items) {
-      const gid = gc.genId || variantIds(gc)[0];
-      if (gid) dispatchAppEvent(APP_EVENTS.addReference, gid);
-    }
+    const targets = listReferenceTargets(items);
+    if (targets.length) dispatchAppEvent(APP_EVENTS.addReference, targets);
   };
   // 리스트 줄의 ▶ 묶음 / ▼ 개별 — 여러 줄을 고른 채 누르면 고른 줄 모두 같은 상태로(렌더 체크와 같은 규칙)
   const toggleListSplit = (listId: string, genCardId: string) => {
@@ -5510,6 +5508,7 @@ export function SceneBoard({
                   cardsById={cardsById}
                   resolvedEdges={resolvedEdges}
                   genData={genData}
+                  missingIds={missingIds}
                   editing={editTextId === card.id}
                   caretPosRef={caretPosRef}
                   setEditTextId={setEditTextId}
@@ -6272,7 +6271,7 @@ export function SceneBoard({
               {card.kind === "reference" ? (
                 <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} onInfo={onInfo} onPreview={onPreview} thumbRatio={refThumbRatio(card)} />
               ) : card.kind === "text" ? (
-                <TextCard mode="read" card={card} cardsById={cardsById} resolvedEdges={resolvedEdges} genData={genData} />
+                <TextCard mode="read" card={card} cardsById={cardsById} resolvedEdges={resolvedEdges} genData={genData} missingIds={missingIds} />
               ) : card.kind === "model" ? (
                 <ModelCard mode="read" card={card} />
               ) : card.kind === "head" ? (
