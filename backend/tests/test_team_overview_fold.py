@@ -25,7 +25,7 @@ from app import manage_db
 _COLUMNS = (
     "id, account_email, creator_uid, creator_name, local_gen_id, workspace_scope, "
     "workspace_id, project_id, project_name, folder_path, model, output_type, "
-    "real_credits, est_credits, elapsed_seconds, created_at, is_final"
+    "real_credits, est_credits, elapsed_seconds, created_at, is_final, is_shared"
 )
 _FIELDS = [c.strip() for c in _COLUMNS.split(",")]
 
@@ -49,6 +49,7 @@ def _fact(index: int, **overrides):
         elapsed_seconds=1.5,
         created_at="2026-09-05T03:00:00Z",
         is_final=0,
+        is_shared=0,
     )
     row.update(overrides)
     return tuple(row[f] for f in _FIELDS)
@@ -186,11 +187,28 @@ def test_an_empty_table_gives_zeroes_and_empty_arrays(overview):
     data = overview([])
     assert data["totals"] == {
         "count": 0, "credits": 0, "elapsed_seconds": 0, "estimated_count": 0,
-        "final_count": 0, "workers": 0, "projects": 0, "models": 0, "features": 0,
+        "final_count": 0, "shared_count": 0, "workers": 0, "projects": 0, "models": 0, "features": 0,
     }
     for key, value in data.items():
         if key != "totals":
             assert value == [], key
+
+
+def test_shared_count_is_the_is_shared_sum_on_every_axis(overview):
+    """대시보드 공유 칸(2026-12-16) — 합계·멤버·프로젝트·폴더가 모두 팩트 `is_shared` 합이고, 일반 멤버는 내 것만."""
+    data = overview([
+        _fact(1, creator_uid="a", project_id="p1", folder_path="EP01/S01", is_shared=1),
+        _fact(2, creator_uid="a", project_id="p2", folder_path="EP01/S02", is_shared=1, is_final=1),
+        _fact(3, creator_uid="b", project_id="p1", folder_path="EP01/S01"),
+    ])
+    assert data["totals"]["shared_count"] == 2
+    assert {r["creator_uid"]: r["shared_count"] for r in data["by_worker"]} == {"a": 2, "b": 0}
+    assert {r["project_id"]: r["shared_count"] for r in data["by_project"]} == {"p1": 1, "p2": 1}
+    assert {r["folder_path"]: r["shared_count"] for r in data["folder_efficiency"]} == {"EP01/S01": 1, "EP01/S02": 1}
+    assert data["totals"]["final_count"] == 1  # 최종은 그대로
+    mine = overview([], viewer=("b", "me@example.com"))
+    assert mine["totals"]["shared_count"] == 0
+    assert [r["shared_count"] for r in mine["folder_efficiency"]] == [0]
 
 
 # ── 권한 ──────────────────────────────────────────────────────────────────

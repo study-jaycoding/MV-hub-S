@@ -314,6 +314,7 @@ export interface TeamTotals {
   elapsed_seconds: number;
   estimated_count: number; // 실제크레딧 미매칭(견적으로 대체된) 건수
   final_count: number;
+  shared_count?: number; // 팩트 is_shared 합(12-16 서버부터) — 없으면 옛 서버
   workers: number;
   projects: number;
   models: number;
@@ -387,6 +388,7 @@ export interface FolderEfficiencyRow {
   scene?: string | null;
   count: number;
   final_count: number;
+  shared_count?: number;
   credits: number;
   yield_percent?: number;
   final_rate_tenths: number;
@@ -400,6 +402,7 @@ export interface TeamWorkerRow {
   credits: number;
   elapsed_seconds: number;
   final_count: number;
+  shared_count?: number;
 }
 
 export interface TeamProjectRow {
@@ -409,6 +412,7 @@ export interface TeamProjectRow {
   credits: number;
   elapsed_seconds: number;
   final_count: number;
+  shared_count?: number;
 }
 
 export interface TeamMatrixCell {

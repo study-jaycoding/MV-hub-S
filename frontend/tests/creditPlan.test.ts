@@ -11,7 +11,7 @@ import {
   mergeTopupsFromServer,
   newGroupId,
   autoShareLabel,
-  niceCeil,
+  chartScaleMax,
   stripDecimal,
   periodSuffix,
   periodUsageLabel,
@@ -87,10 +87,11 @@ describe("잔액 추이 — 충전 계단과 예상 소진", () => {
     expect(projectDepletion(falling, 7, day(40))).toBeNull();
     expect(projectDepletion(falling, 7, day(13))).not.toBeNull();
   });
-  it("세로축 최대값은 값보다 살짝 큰 깔끔한 수", () => {
-    expect(niceCeil(28058)).toBe(30000);
-    expect(niceCeil(7865)).toBe(8500);
-    expect(niceCeil(0)).toBe(1000);
+  it("세로축 최대값은 눈금 4칸이 1·2·2.5·5 단위인 깔끔한 수(12-16 — 18,750 같은 눈금을 없앤다)", () => {
+    expect(chartScaleMax(69023.5)).toBe(80000); // 눈금 20,000
+    expect(chartScaleMax(28058)).toBe(40000);
+    expect(chartScaleMax(7865)).toBe(8000);
+    expect(chartScaleMax(0)).toBe(0);
   });
 });
 
