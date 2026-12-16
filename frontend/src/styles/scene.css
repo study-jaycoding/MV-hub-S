@@ -266,19 +266,19 @@
 .scene-gpu-prep-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); transform-origin: left center; transition: transform 0.2s ease; }
 .scene-gpu-prep-spin {
   flex: none; width: 12px; height: 12px; box-sizing: border-box; border-radius: 50%;
-  border: 2px solid rgba(var(--accent-rgb), 0.25); border-top-color: var(--accent); animation: scene-gpu-prep-spin 0.8s linear infinite;
+  border: 2px solid rgba(var(--accent-rgb), 0.25); border-top-color: var(--accent); animation: scene-gpu-prep-spin 0.8s steps(8) infinite;
 }
 @keyframes scene-gpu-prep-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .scene-gpu-prep-spin { animation: none; } .scene-gpu-prep-bar { transition: none; } }
 /* 캔버스 본체 코드를 처음 불러오는 동안(Jay 12-16 시안 D-1) — 가운데 로고 + 얇은 막대, 글자는 읽기 도구용만. 0.3초 넘을 때만 보인다.
-   로고·막대는 opacity·transform 애니메이션이라 본체 첫 렌더로 바쁜 동안에도 돈다 */
+   로고·막대는 opacity·transform 애니메이션이라 본체 첫 렌더로 바쁜 동안에도 돈다. 끝없는 애니메이션은 steps()(idleCssAnimations 규칙) */
 .canvas-loading {
   flex: 1; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
   background: #121316; animation: canvas-loading-in 0.15s ease 0.3s both;
 }
-.canvas-loading-logo { width: 46px; height: 46px; filter: drop-shadow(0 0 10px rgba(var(--accent-rgb), 0.35)); animation: canvas-loading-pulse 1.2s ease-in-out infinite; }
+.canvas-loading-logo { width: 46px; height: 46px; filter: drop-shadow(0 0 10px rgba(var(--accent-rgb), 0.35)); animation: canvas-loading-pulse 1.2s steps(6) infinite; }
 .canvas-loading-track { position: relative; margin-top: 34px; width: 240px; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
-.canvas-loading-track > i { position: absolute; top: 0; bottom: 0; left: 0; width: 35%; border-radius: 2px; background: var(--accent); animation: canvas-loading-slide 1.2s ease-in-out infinite; }
+.canvas-loading-track > i { position: absolute; top: 0; bottom: 0; left: 0; width: 35%; border-radius: 2px; background: var(--accent); animation: canvas-loading-slide 1.2s steps(12) infinite; }
 .canvas-loading-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @keyframes canvas-loading-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes canvas-loading-pulse { 50% { opacity: 0.55; } }
