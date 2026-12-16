@@ -25,10 +25,12 @@ import type { SceneSnap } from "../../lib/sceneUndoStore";
 import { createCanvasGestures, type CanvasGestureActive } from "./gestures";
 
 import { createMovePreview } from "./movePreview";
+import { activeNativeDropTrace, traceNativeDropSegment, withNativeDropTrace, type NativeDropTrace } from "../../lib/assetsApi";
 
 let lastOpenEpoch = 0;
 
 export type CanvasInputCommand = CanvasEditCommand | CanvasComfyCommand;
+interface CanvasDropReceipt { acceptedCards: SceneCard[] }
 
 // 기존 history/input 엔진은 이 세션의 내부다. 화면의 좌표/선택/패널 상태는 Board에 남긴다.
 // GPU 보기 모드에서도 받는 명령 — 실행 결과 반영(승인된 비동기)·파생뿐(features/canvas/gpu, 계약 readonly 허용 목록)
@@ -53,6 +55,12 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   const ownSnapshots = useMemo(() => new WeakSet<object>(), [account, options.sceneId]);
   // 발신 객체를 기억하되 history에는 이 편집의 영수증을 그대로 돌려준다.
   const history = useSceneHistory({ ...options, onChange: snapshot => {
+    if (activeNativeDropTrace) {
+      const trace = activeNativeDropTrace;
+      traceNativeDropSegment(trace, "sync_store_begin");
+      try { ownSnapshots.add(snapshot); return options.onChange(snapshot); }
+      finally { traceNativeDropSegment(trace, "sync_store_end"); }
+    }
     ownSnapshots.add(snapshot);
     return options.onChange(snapshot);
   } });
@@ -124,7 +132,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     const edit = applyCanvasEdit(snapshot(), { type: "synchronizeReferences" }, generations());
     if (edit) input.applyCards(edit.snapshot.cards, "persistDerived");
   };
-  const commit = useCallback((command: CanvasInputCommand): boolean => {
+  const execute = useCallback((command: CanvasInputCommand): boolean | CanvasDropReceipt => {
     if (!current()) return false;
     // 실행 결과 반영(승인된 비동기 — Comfy 진행·결과·메타 갱신)·참조 동기화(파생)는 보기 모드에서도 받는다. 그 밖은 사용자 변경이다 —
     //  Comfy 라도 설정 바꾸기·워크플로 교체·결과 되찾기(recoverCardGeneration)는 사용자가 누른 것이라 거절한다(11-11 리뷰: 되찾기 창이 보기 모드에 남았다).
@@ -404,7 +412,10 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     } else {
       if (command.type === "selectCardVariant") input.flushPending();
       else if (command.type === "synchronizeReferences" || command.type === "removeCardVariants") input.confirmPendingInput();
+      const dropTrace = command.type === "addDroppedCards" ? activeNativeDropTrace : undefined;
+      if (dropTrace) traceNativeDropSegment(dropTrace, "reducer_begin");
       const edit = applyCanvasEdit(snapshot(), command, generations());
+      if (dropTrace) traceNativeDropSegment(dropTrace, "reducer_end");
       if (!edit) {
         if (command.type === "createMemo") finishMemo();
         if (command.type === "connectCards" || command.type === "connectSelectedCards") {
@@ -414,6 +425,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         }
         return false;
       }
+      if (edit.acceptedCards?.length === 0) return { acceptedCards:edit.acceptedCards };
       if (command.type === "createStroke" || command.type === "styleStroke" || command.type === "createTable" || command.type === "editTable" || (command.type === "createNode" && command.kind === "table")
         || ("cardId" in command && options.cardsRef.current.some(card => card.id === command.cardId && card.kind === "table"))) {
         // 큰 옛 씬도 잠금을 풀어 내용을 줄일 수 있어야 한다(false가 true보다 한 바이트 길다).
@@ -426,10 +438,22 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
       }
       reflect(edit.snapshot);
       if (command.type === "removeCardVariants") history.pruneGenIdsFromHistory(command.cardId, new Set(command.removedIds)); // 저장보다 먼저 — 저장이 기록을 복제해 보존 슬롯에 예약한다
+      if (dropTrace) traceNativeDropSegment(dropTrace, "apply_begin");
       input.applyCards(edit.snapshot.cards, edit.policy === "deferred" ? "deferUser" : edit.policy === "derived" ? "persistDerived" : "persistUser");
+      if (dropTrace) traceNativeDropSegment(dropTrace, "apply_end");
+      if (edit.acceptedCards) return { acceptedCards:edit.acceptedCards };
     }
     return true;
   }, [target, input.applyCards, history.propagateGenIdsToHistory]);
+  const commit = useCallback((command: CanvasInputCommand): boolean => {
+    const result = execute(command);
+    return typeof result === "boolean" ? result : result.acceptedCards.length > 0;
+  }, [execute]);
+  /** null: guards stopped execution; []: D command ran and rejected every item. */
+  const commitDroppedCards = useCallback((cards: SceneCard[], trace?: NativeDropTrace): CanvasDropReceipt | null => {
+    const result = trace ? withNativeDropTrace(trace, () => execute({type:"addDroppedCards",cards})) : execute({type:"addDroppedCards",cards});
+    return typeof result === "boolean" ? null : result;
+  }, [execute]);
   const flush = (): CanvasWriteReceipt => {
     if (!current()) return { queued: false, confirmed: Promise.resolve(false) };
     options.beforeFlush?.();
@@ -570,6 +594,6 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     finishMemo(); input.flushPending(); history.beginGesture(); strokeStyleRef.current = id;
   };
   const endStrokeStyle = () => { if (strokeStyleRef.current) finishMemo(); };
-  return { target, commit, flush, dispose, gestures, movePreview, beginStrokeStyle, endStrokeStyle,
+  return { target, commit, commitDroppedCards, flush, dispose, gestures, movePreview, beginStrokeStyle, endStrokeStyle,
     snapshot: () => current() ? snapshot() : undefined, addReferences, pasteNodes, relinkAssets, undo, redo };
 }

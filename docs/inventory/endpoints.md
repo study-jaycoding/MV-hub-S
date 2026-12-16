@@ -129,8 +129,8 @@
 | `GET` | `/api/assets/mounts` | `list_mounts` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `POST` | `/api/assets/mounts` | `add_mount` | 로컬 예외 | `_assets_access.project_name_errors` `_require_mount_manager` |
 | `GET` | `/api/assets/native-drag-capabilities` | `native_drag_capabilities` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
-| `POST` | `/api/assets/native-drag-generations` | `native_drag_generations` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
-| `POST` | `/api/assets/native-drag` | `native_drag` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/native-drag-generations` | `native_drag_generations` | 로컬 예외 | `_assets_access.project_name_errors` `_require_native_drag_local_assets` |
+| `POST` | `/api/assets/native-drag` | `native_drag` | 로컬 예외 | `_assets_access.project_name_errors` `_require_native_drag_local_assets` |
 | `GET` | `/api/assets/projects` | `list_projects` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `POST` | `/api/assets/reference-import` | `upload_reference_import` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `POST` | `/api/assets/resolve-library/connect-dialog` | `open_resolve_library_connect_dialog` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |

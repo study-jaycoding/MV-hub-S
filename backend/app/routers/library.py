@@ -22,6 +22,7 @@ from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, Requ
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool, ValidationError, model_serializer
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from . import _proxy
 from .. import active_account, deps, rbac, repo
@@ -650,7 +651,8 @@ async def _resolve_local_media(src: str) -> Optional[tuple[Path, bool]]:
     if not isinstance(src, str) or not src:
         return None
     if src.startswith(("http://", "https://")):
-        rel = await media_cache.cache_url(src)  # 원격은 로컬로 캐시(SSRF 가드 내장)
+        with media_cache.web_download_request():
+            rel = await media_cache.cache_url(src)  # 원격은 로컬로 캐시(SSRF 가드 내장)
         target = thumbs._media_target(rel) if rel else None
     elif src.startswith("/media/"):
         target = thumbs._media_target(src)  # 경로 이탈 차단
@@ -841,28 +843,32 @@ async def media_thumb(src: str = Query(...), w: int = Query(512, ge=64, le=1024)
             return RedirectResponse(src, status_code=307, headers={"Cache-Control": "no-store"})
         # 썸네일 생성용 원본은 영구 보존 media와 분리된 bounded LRU 캐시에만 둔다.
         # 비디오 원본은 호출부에서 제외하고 이미지·포스터만 이 경로로 들어온다.
-        rel = await media_cache.cache_thumb_source(src)
+        with media_cache.web_download_request():
+            rel = await media_cache.cache_thumb_source(src)
         if not rel:
             raise HTTPException(status_code=502, detail="원격 미디어를 가져오지 못했습니다")
-        target = thumbs._media_target(rel)
     else:
-        target = thumbs._media_target(src)
-    if not target:
-        raise HTTPException(status_code=400, detail="로컬 /media 경로 또는 http(s) URL만 지원")
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail="파일 없음")
+        rel = src
+    def resolve_target():
+        target = thumbs._media_target(rel)
+        if not target:
+            raise HTTPException(status_code=400, detail="로컬 /media 경로 또는 http(s) URL만 지원")
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="파일 없음")
+        return target
+    target = await run_in_threadpool(resolve_target)
     # PIL/ffmpeg 는 동기 CPU 작업 — async 라우트에서 직접 부르면 캐시 미스마다 이벤트 루프가 멈춘다
     # (prewarm 경로와 동일하게 스레드로 오프로딩). 이미지=리사이즈, 비디오=ffmpeg 첫 프레임 포스터.
     # 비디오 포스터 지원으로 캔버스 레퍼런스 등 <img> 로 그리던 곳(포스터 없는 원격 영상)도 커버된다.
     if target.suffix.lower() in VIDEO_EXTENSIONS:
-        cache = await asyncio.to_thread(thumbs.ensure_video_poster, target, w)
+        cache = await thumbs.ensure_video_poster_async(target, w)
     else:
-        cache = await asyncio.to_thread(thumbs.ensure_thumb, target, w)
+        cache = await thumbs.ensure_thumb_async(target, w)
     if not cache:
         if is_remote:
             raise HTTPException(status_code=502, detail="원격 미디어 썸네일 생성 실패")
         raise HTTPException(status_code=415, detail="썸네일 생성 불가")
-    thumbs.mark_thumb_used(cache)  # 실서빙 히트만 LRU 갱신(프리워밍 스윕은 제외)
+    await run_in_threadpool(thumbs.mark_thumb_used, cache)  # 실서빙 히트만 LRU 갱신
     return FileResponse(
         cache, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=2592000"}
     )

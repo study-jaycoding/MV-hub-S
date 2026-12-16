@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
+import ntpath
 import os
 import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -25,7 +28,7 @@ import time
 import zipfile
 from collections import OrderedDict
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Annotated, Any, Optional
 from urllib.parse import unquote, urlsplit
 
@@ -33,6 +36,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, model_validator
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from . import _assets_access, assets_metadata
 from . import asset_registry as _asset_registry_api
@@ -61,7 +65,7 @@ from ..services.media_types import (
     asset_content_type,
     media_type_from_url,
 )
-from ..services.async_tools import to_thread_non_abandon
+from ..services.async_tools import to_thread_non_abandon, to_native_drag_thread as _drag_start_thread, to_traced_thread
 from ..services.request_guards import (
     require_local_machine_request,
     require_loopback_browser_request,
@@ -1116,7 +1120,7 @@ def get_file(request: Request, project: str = Query(...), path: str = Query(...)
 
 
 @router.get("/thumb", dependencies=[Depends(_require_local_assets)])
-def get_thumb(
+async def get_thumb(
     request: Request,
     project: str = Query(...),
     path: str = Query(...),
@@ -1126,20 +1130,23 @@ def get_thumb(
     """이미지 썸네일(리사이즈+디스크 캐시) — 그리드/리스트 스크롤 성능용.
     원본 풀해상도(수 MP) 대신 작은 이미지를 디코딩하게 해 렉을 없앤다.
     v(파일 버전)는 캐시 정책 분기용 — 붙어 있으면 그 URL 은 특정 내용에 1:1 대응이라 영구 캐시한다."""
-    proj_dir = _safe_project_dir(project, request)
-    if not proj_dir:
-        raise HTTPException(status_code=404, detail=f"프로젝트 없음: {project}")
-    target = _safe_project_resolve(project, proj_dir, path)
-    if not target or not target.is_file():
-        raise HTTPException(status_code=404, detail="파일 없음")
+    def resolve_target():
+        proj_dir = _safe_project_dir(project, request)
+        if not proj_dir:
+            raise HTTPException(status_code=404, detail=f"프로젝트 없음: {project}")
+        target = _safe_project_resolve(project, proj_dir, path)
+        if not target or not target.is_file():
+            raise HTTPException(status_code=404, detail="파일 없음")
+        return target
+    target = await run_in_threadpool(resolve_target)
     # 썸네일 생성·캐시키는 thumbs 서비스로 단일화 — 엔드포인트와 pre-warm 이 같은 키를 써야
     # 미리 구운 캐시를 엔드포인트가 읽는다(예전엔 여기서 별도 재구현해 계약이 갈릴 위험이 있었다).
     # 이미지=리사이즈, 비디오=ffmpeg 첫 프레임 포스터(내 작업 라이브러리처럼 poster 로 씀).
     mt = _media_type(target.name)
     if mt == "image":
-        cache = thumbs.ensure_thumb(target, w)
+        cache = await thumbs.ensure_thumb_async(target, w)
     elif mt == "video":
-        cache = thumbs.ensure_video_poster(target, w)
+        cache = await thumbs.ensure_video_poster_async(target, w)
     else:
         raise HTTPException(status_code=415, detail="썸네일은 이미지·영상만 지원")
     if not cache:
@@ -1147,7 +1154,7 @@ def get_thumb(
         # 하나가 그리드 스크롤마다 에러 로그 폭탄을 만든다. 이미지·비디오 모두 404 로 통일
         # (그 타일만 조용히 비고, 배포·서버 상태 경보를 오염시키지 않는다).
         raise HTTPException(status_code=404, detail="썸네일 생성 실패(손상되었거나 열 수 없는 파일)")
-    thumbs.mark_thumb_used(cache)  # 실서빙 히트만 LRU 갱신(프리워밍 스윕은 제외)
+    await run_in_threadpool(thumbs.mark_thumb_used, cache)  # 실서빙 히트만 LRU 갱신
     # v(파일 버전)가 붙은 URL 은 그 내용에 1:1 대응 → 영구·immutable 캐시로 다음부턴 요청 없이 즉시 표시.
     # v 가 없으면(옛 저장 URL·직접 호출) 매번 재검증(no-cache)해, 원본을 같은 이름으로 덮어써도
     # 브라우저가 옛 썸네일로 굳지 않게 한다. (버전 캐시버스터가 붙은 새 경로가 정상 경로다.)
@@ -2575,15 +2582,148 @@ class NativeGenerationDragIn(BaseModel):
     prepare: bool = False
     cache_only: bool = False
     grabbed_id: Optional[Annotated[str, Field(min_length=1, max_length=200)]] = None
+    drag_id: Optional[Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{16,80}$")]] = None
+    discard_prepared: bool = False
 
     @model_validator(mode="after")
     def _one_input(self):
         if not (self.generation_ids or self.generation_assets or self.assets or self.urls):
             raise ValueError("끌어낼 것이 없습니다")
+        if self.discard_prepared and (not self.drag_id or not (self.prepare or self.cache_only)):
+            raise ValueError("준비 취소에는 끌기 식별자와 준비 요청이 필요합니다")
         return self
 
 
 _native_drag_lock = threading.Lock()
+_drag_locations_lock = threading.Lock()
+_drag_locations = OrderedDict()
+_DRAG_LOCATION_TTL = 15.0
+_drag_file_slots = threading.BoundedSemaphore(2)
+
+
+def _drag_location_key(body, check_context):
+    if not body.drag_id:
+        return None
+    from .. import config
+    selection = body.model_dump(exclude={"prepare", "cache_only", "started_at_ms", "discard_prepared"})
+    return (body.drag_id, check_context.file_scope, str(config.MEDIA_DIR), str(ASSETS_ROOT),
+            json.dumps(selection, sort_keys=True, separators=(",", ":")))
+
+
+def _drag_location_record(key, *, consume=False, preparing=False):
+    """Bounded, short-lived locations only. Closing also fences late publishers."""
+    now = time.monotonic()
+    with _drag_locations_lock:
+        for old_key, record in list(_drag_locations.items()):
+            if not record.get("preparing", 0) and record["expires"] <= now:
+                record["closed"] = True
+                del _drag_locations[old_key]
+        record = _drag_locations.get(key)
+        if consume:
+            if record is None:
+                # A start can precede prepare arrival: consume that identity too.
+                record = {"expires": now + _DRAG_LOCATION_TTL, "closed": True, "files": {}}
+                _drag_locations[key] = record
+                files = {}
+            else:
+                files = dict(record["files"]) if not record["closed"] else {}
+                record["closed"] = True
+                record["files"].clear()
+            while len(_drag_locations) > 128:
+                _, removed = _drag_locations.popitem(last=False)
+                removed["closed"] = True
+            return files
+        if record is None:
+            record = {"expires": now + _DRAG_LOCATION_TTL, "closed": False, "files": {}}
+            _drag_locations[key] = record
+        while len(_drag_locations) > 128:
+            _, removed = _drag_locations.popitem(last=False)
+            removed["closed"] = True
+        if preparing:
+            record["preparing"] = record.get("preparing", 0) + 1
+        return record
+
+
+def _finish_drag_location_record(record):
+    if record is None:
+        return
+    with _drag_locations_lock:
+        record["preparing"] -= 1
+        if not record["preparing"]:
+            record["expires"] = time.monotonic() + _DRAG_LOCATION_TTL
+
+
+def _drag_file_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _publish_drag_location(record, key, root, relative, target):
+    if record is None or target is None:
+        return
+    # No negative observation is retained. Capture the lexical root/relative too,
+    # so a later junction change cannot be hidden by the old canonical path.
+    try:
+        info = Path(target).stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
+            return
+        location = (Path(root), str(relative), str(path_comparison_key(Path(target))), _drag_file_identity(info))
+    except OSError:
+        return
+    with _drag_locations_lock:
+        if not record["closed"] and (record.get("preparing", 0) or record["expires"] > time.monotonic()):
+            record["files"][key] = location
+            record["expires"] = time.monotonic() + _DRAG_LOCATION_TTL
+
+
+class _DragFileRecheck:
+    def __init__(self):
+        self._ready = ()
+        self.future = None
+
+    def publish(self, key, path):
+        # One writer publishes immutable prefixes. The start reads a reference
+        # without waiting for a file check or competing for its lock.
+        self._ready = (*self._ready, (key, path))
+
+    def snapshot(self):
+        return dict(self._ready)
+
+
+def _recheck_drag_locations(locations, *, on_checked=None):
+    """Pure file IO: no DB/pinned contexts, locks, or request-owned resources."""
+    checked = {}
+    for key, (root, relative, canonical, identity) in locations.items():
+        try:
+            target = safe_join(root, relative)
+            if target is None or str(path_comparison_key(target)) != canonical:
+                continue
+            info = target.stat()
+            if stat.S_ISREG(info.st_mode) and _drag_file_identity(info) == identity:
+                checked[key] = canonical
+                if on_checked is not None:
+                    on_checked(key, canonical)
+        except OSError:
+            continue
+    return checked
+
+
+def _start_drag_file_recheck(locations):
+    if not locations or not _drag_file_slots.acquire(blocking=False):
+        return None
+    from ..services.async_tools import native_drag_file_executor
+    try:
+        # Deliberately do not inherit a request's DB/permission context: this
+        # bounded optional worker only owns immutable paths and stat identities.
+        checks = _DragFileRecheck()
+        checks.future = native_drag_file_executor().submit(_recheck_drag_locations, locations, on_checked=checks.publish)
+        checks.future.add_done_callback(lambda _future: _drag_file_slots.release())
+        return checks
+    except (RuntimeError, OSError):
+        _drag_file_slots.release()
+        return None
+    except BaseException:
+        _drag_file_slots.release()
+        raise
 _HUB_ITEMS_MIME = "application/x-mvhub-items"
 _HUB_DRAG_ORIGIN_MIME = "application/x-mvhub-drag-origin"
 
@@ -2607,11 +2747,19 @@ def _drag_marker_formats(marker):
     return [marker, (_HUB_DRAG_ORIGIN_MIME, json.loads(marker[1])["hub_id"])] if marker else []
 
 
-def _drag_notice(missing, message=None):
-    notices = ([f"{missing}개는 아직 이 PC에 없어 폴더로는 못 넣어요"] if missing else [])
+def _drag_notice(missing, message=None, *, total=None, local_assets=False, has_marker=False):
+    notices = []
+    if missing and total is not None:
+        notice = f"폴더용 파일은 {total - missing}/{total}개 준비됐어요."
+        if has_marker:
+            notice += " " + (f"나머지 {missing}개는 Hub에서 원본 파일을 찾지 못했어요." if local_assets else
+                             "보드·Hub는 파일이 준비되지 않은 항목도 받아 원본을 가져옵니다.")
+        notices.append(notice)
     if message:
         notices.append(message)
-    return {**({"missing": missing} if missing else {}), **({"message": ". ".join(notices)} if notices else {})}
+    return {**({"missing": missing, "files": total - missing, "total": total} if missing and total is not None else {}),
+            **({"message": ". ".join(part.rstrip().rstrip(".") for part in notices)
+                + ("." if notices[-1].rstrip().endswith(".") else "")} if notices else {})}
 
 
 def _drag_display(source, kind, name=None):
@@ -2646,8 +2794,11 @@ def _ordered_drag_items(items, order):
     remaining = list(items)
     for hint in order:
         matched = [item for item in remaining if matches(item, hint)]
+        if hint.get("kind") != "generation" or hint.get("file_path"):
+            matched = matched[:1]
         result.extend(matched)
-        remaining = [item for item in remaining if item not in matched]
+        for item in matched:
+            remaining.remove(item)
     return result + remaining
 
 
@@ -2691,7 +2842,13 @@ def _native_drag_files(body: NativeDragIn, request: Request, cancelled: threadin
     return paths, json.dumps(items, ensure_ascii=False)
 
 
-@router.post("/native-drag", dependencies=[Depends(_require_local_assets)])
+async def _require_native_drag_local_assets(request: Request):
+    # This guard only checks request addresses; avoid the shared AnyIO worker queue.
+    with windows_drag.trace_span("local_guard"):
+        _require_local_assets(request)
+
+
+@router.post("/native-drag", dependencies=[Depends(_require_native_drag_local_assets)])
 async def native_drag(body: NativeDragIn, request: Request):
     require_loopback_browser_request(request, "원본 파일 드래그는 이 PC의 로컬 허브에서만 가능합니다")
     windows_drag.trace("arrival")
@@ -2741,7 +2898,7 @@ async def _native_drag_pinned(body: NativeDragIn, request: Request):
             items = json.loads(payload)
             marker, message = await to_thread_non_abandon(_drag_marker, [{"kind": "asset", **item} for item in items], request)
             formats = [(windows_drag.ASSET_MIME, payload)] + _drag_marker_formats(marker)
-            notice = _drag_notice(len(items) - len(paths), message)
+            notice = _drag_notice(len(items) - len(paths), message, total=len(items), local_assets=True, has_marker=marker is not None)
             if not paths and not marker:
                 return {"dropped": False, "reason": "unavailable", **notice}
             dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, formats, body.started_at_ms, cancelled, source_window)
@@ -2761,7 +2918,7 @@ async def _native_drag_pinned(body: NativeDragIn, request: Request):
         _native_drag_lock.release()
 
 
-def _drag_project_files(items, request, check_context, *, strict=False, marker_items=None):
+def _drag_project_files(items, request, check_context, *, strict=False, marker_items=None, location_record=None):
     """레퍼런스의 어셋 — 기존 native-drag 와 같은 프로젝트 루트·확장자 검사. 못 쓰는 항목만 뺀다."""
     found = []
     for item in items:
@@ -2788,6 +2945,7 @@ def _drag_project_files(items, request, check_context, *, strict=False, marker_i
                     marker_items.append(marker)
             if not present:
                 continue
+            _publish_drag_location(location_record, ("asset", item.project, item.path), directory, item.path, target)
             found.append((str(path_comparison_key(target)),
                           {"project": item.project, "path": item.path, "name": target.name, "type": kind}))
         except (OSError, HTTPException):
@@ -2798,7 +2956,8 @@ def _drag_project_files(items, request, check_context, *, strict=False, marker_i
     return found
 
 
-async def _generation_drag_files(body, request, check_context, *, strict=False, marker_items=None):
+@windows_drag.traced_async("generation_files")
+async def _generation_drag_files(body, request, check_context, *, strict=False, marker_items=None, location_record=None):
     from .. import active_account, config
     from ..deps import account_author_uids
     from ..services import media_cache, asset_sync
@@ -2808,35 +2967,49 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
     asset_items = []
     library = body.grabbed_id is not None
     prepare = body.prepare and not body.cache_only
+    thread = to_thread_non_abandon
+    tracing = windows_drag.trace_enabled() and windows_drag._trace_request.get() != 0
+    if tracing:
+        thread = functools.partial(to_traced_thread, "resolve_thread")
+    # Wrapped guards (e.g. Board originals) retain their full checks unchanged.
+    check_simple = getattr(check_context, "memory_check", check_context) if prepare else check_context
+    async def check_iteration():
+        if check_simple is check_context:
+            await thread(check_context)
+        else:
+            check_simple()
     account = getattr(request.state, "account", None) or {}
-    owners = set(account_author_uids(account)) | {active_account.active_uid(), repo.get_my_uid()}
+    def read_owners():
+        return set(account_author_uids(account)) | {active_account.active_uid(), repo.get_my_uid()}
+    owners = await thread(read_owners)
     owners.discard(None)
     # generation_assets 로 고른 결과는 그 파일만, generation_ids 로만 온 결과는 미디어 전부(격자)
     picks = {}
     for pick in body.generation_assets:
         picks.setdefault(pick.generation_id, set()).add(pick.file_path)
     ids = list(dict.fromkeys([*body.generation_ids, *picks]))
-    check_context()
-    local = await to_thread_non_abandon(repo.get_generations_batch, ids) if ids else {}
+    await thread(check_context)
+    local = await thread(repo.get_generations_batch, ids) if ids else {}
     def is_own(generation):
         own = bool(generation and generation.get("creator_uid") in owners)
         # Unattributed, private legacy rows belong only to this account's local DB.
         return own or bool(generation and not generation.get("creator_uid") and not generation.get("shared"))
     remote_ids = [key for key in ids if not is_own(local.get(key))]
     remote = {}
-    if remote_ids and _proxy.proxying():
+    proxying = await thread(_proxy.proxying) if remote_ids else False
+    if remote_ids and proxying:
         try:
-            response = await to_thread_non_abandon(_proxy.proxy_json, "POST", "/api/generations/batch",
+            response = await thread(_proxy.proxy_json, "POST", "/api/generations/batch",
                                                   body={"gen_ids": remote_ids, "authority": "team"})
             remote = response.get("items", {}) if isinstance(response, dict) else {}
             if not isinstance(remote, dict):
                 remote = {}
         except HTTPException as exc:
-            check_context()
+            await thread(check_context)
             if strict:
                 code = 403 if exc.status_code in (401, 403) else 404 if exc.status_code == 404 else 502
                 raise HTTPException(code, "원본을 읽을 수 없습니다") from None
-    check_context()
+    await thread(check_context)
     semaphore = asyncio.Semaphore(8)
     jobs = {}
     completed_paths = set()
@@ -2844,68 +3017,111 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
     url_types = {}
     if marker_items is not None and body.urls:
         try:
-            url_types = await to_thread_non_abandon(repo.get_owned_asset_url_types, body.urls, owners)
+            url_types = await thread(repo.get_owned_asset_url_types, body.urls, owners)
         except sqlite3.Error:
             pass  # 선택적인 표시 보강 실패는 기존 URL 끌기를 막지 않는다.
     wanted_urls, selected_url_kinds = set(body.urls), {}
-    check_context()
-
+    await thread(check_context)
     async def resolve(asset, own):
-        async with semaphore:
-            if len(completed_paths) > 100:
-                raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
-            check_context()
-            source = asset.get("file_path") or ""
-            target = None
-            try:
-                if source.startswith("asset-sync:"):
-                    import re
-                    location_id = source[len("asset-sync:"):]
-                    if not re.fullmatch("[a-f0-9]{32}", location_id):
-                        return None
-                    target, original_name = await to_thread_non_abandon(
-                        asset_sync.remote_cached_file, location_id, request,
-                        proxy=_proxy, owner_for=lambda req: asset_sync.local_owner(req, actor_id),
-                        prepare=prepare, check_operation=check_context)
-                    if original_name:
-                        original_names[source] = original_name
-                else:
-                    if own and source.startswith("/media/"):
-                        target = safe_join(config.MEDIA_DIR, source[len("/media/"):])
-                        if strict and target is None:
-                            raise HTTPException(403, "미디어 루트 밖의 원본은 읽을 수 없습니다")
-                    if target is None or not target.is_file() or target.stat().st_size == 0:
-                        url = source if source.startswith(("http://", "https://")) else asset.get("source_url")
-                        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-                            return None
-                        relative = (await media_cache.cache_url(url, before_download=check_context) if prepare
-                                    else await to_thread_non_abandon(media_cache.cached_rel_for, url))
+        with windows_drag.trace_span("resolve_slot"):
+            if tracing:
+                semaphore_at = time.perf_counter_ns()
+                windows_drag.trace("resolve_semaphore_enter")
+            async with semaphore:
+                if tracing:
+                    windows_drag.trace("resolve_semaphore", elapsed_ms=(time.perf_counter_ns()-semaphore_at)/1_000_000)
+                if len(completed_paths) > 100:
+                    raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
+                await check_iteration()
+                source = asset.get("file_path") or ""
+                try:
+                    def validated_target(target, relative_path=None):
                         check_context()
-                        if strict and not relative:
-                            raise HTTPException(502, "Hub가 원본을 받지 못했습니다")
-                        target = safe_join(config.MEDIA_DIR, relative[len("/media/"):]) if relative and relative.startswith("/media/") else None
-                check_context()
-                if (target is None or not target.is_file() or target.stat().st_size <= 0
-                        or target.suffix.lower() not in IMAGE_EXTENSIONS + VIDEO_EXTENSIONS + AUDIO_EXTENSIONS):
+                        if (target is None or not target.is_file() or target.stat().st_size <= 0
+                                or target.suffix.lower() not in IMAGE_EXTENSIONS + VIDEO_EXTENSIONS + AUDIO_EXTENSIONS):
+                            return None
+                        canonical = str(path_comparison_key(target))
+                        if location_record is not None:
+                            root = config.DATA_DIR / 'asset-download-cache' if source.startswith('asset-sync:') else config.MEDIA_DIR
+                            try:
+                                relative = relative_path or (source[len('/media/'):] if own and source.startswith('/media/')
+                                            and safe_join(config.MEDIA_DIR, source[len('/media/'):]) == target
+                                            else str(target.relative_to(root.resolve())))
+                                candidate = (source,) if source.startswith('asset-sync:') else (source, asset.get('source_url'), own)
+                                _publish_drag_location(location_record, candidate, root, relative, target)
+                            except ValueError:
+                                pass
+                        return canonical
+                    if source.startswith("asset-sync:"):
+                        import re
+                        location_id = source[len("asset-sync:"):]
+                        if not re.fullmatch("[a-f0-9]{32}", location_id):
+                            return None
+                        def remote_target():
+                            target, name = asset_sync.remote_cached_file(
+                                location_id, request, proxy=_proxy,
+                                owner_for=lambda req: asset_sync.local_owner(req, actor_id),
+                                prepare=prepare, check_operation=check_context)
+                            return validated_target(target), name
+                        if tracing:
+                            with windows_drag.trace_span("resolve_asset_sync"):
+                                key, original_name = await thread(remote_target)
+                        else:
+                            key, original_name = await thread(remote_target)
+                        if original_name:
+                            original_names[source] = original_name
+                    else:
+                        def existing_target():
+                            if own and source.startswith("/media/"):
+                                path = safe_join(config.MEDIA_DIR, source[len("/media/"):])
+                                if strict and path is None:
+                                    raise HTTPException(403, "미디어 루트 밖의 원본은 읽을 수 없습니다")
+                                if path is not None and path.is_file() and path.stat().st_size > 0:
+                                    return True, validated_target(path)
+                            return False, None
+                        if tracing:
+                            with windows_drag.trace_span("resolve_file_check"):
+                                found, key = await thread(existing_target)
+                        else:
+                            found, key = await thread(existing_target)
+                        if not found:
+                            url = source if source.startswith(("http://", "https://")) else asset.get("source_url")
+                            if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+                                return None
+                            if prepare:
+                                with media_cache.background_download_request():
+                                    relative = await media_cache.cache_url(url, before_download=check_context)
+                            else:
+                                relative = await to_thread_non_abandon(media_cache.cached_rel_for, url)
+                            def validate_relative():
+                                check_simple()
+                                if strict and not relative:
+                                    raise HTTPException(502, "Hub가 원본을 받지 못했습니다")
+                                target = safe_join(config.MEDIA_DIR, relative[len("/media/"):]) if relative and relative.startswith("/media/") else None
+                                return validated_target(target, relative[len('/media/'):] if relative else None)
+                            if tracing:
+                                with windows_drag.trace_span("resolve_final_check"):
+                                    key = await thread(validate_relative)
+                            else:
+                                key = await thread(validate_relative)
+                    if key is None:
+                        return None
+                except (OSError, HTTPException):
+                    await thread(check_context)
+                    if strict:
+                        raise
                     return None
-                key = str(path_comparison_key(target))
-            except (OSError, HTTPException):
-                check_context()
-                if strict:
-                    raise
-                return None
-            completed_paths.add(key.casefold())
-            if len(completed_paths) > 100:
-                raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
-            return key
-
+                completed_paths.add(key.casefold())
+                if len(completed_paths) > 100:
+                    raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
+                return key
     rows, marked_jobs = [], []
     try:
         for generation_id in ids:
             generation = local.get(generation_id)
             own = is_own(generation)
             if not own:
-                if strict and generation and not _proxy.proxying():
+                if strict and generation and not proxying:
                     raise HTTPException(403, "원본을 읽을 권한이 없습니다")
                 generation = remote.get(generation_id)
                 if not isinstance(generation, dict) or generation.get("id") != generation_id or not generation.get("shared"):
@@ -2952,12 +3168,14 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
                 marker_items.append(marker)
                 marked_jobs.append((marker, jobs[key]))
             url_jobs.append(jobs[key])
-        await asyncio.gather(*jobs.values())
+        with windows_drag.trace_span("resolve_gather"):
+            await asyncio.gather(*jobs.values())
     finally:
         for job in jobs.values():
             if not job.done():
                 job.cancel()
-        await asyncio.gather(*jobs.values(), return_exceptions=True)
+        with windows_drag.trace_span("resolve_cleanup"):
+            await asyncio.gather(*jobs.values(), return_exceptions=True)
     for marker, job in marked_jobs:
         marker["_file"] = job.result()
         if marker["kind"] == "url" and marker["url"] not in url_types and marker["_file"]:
@@ -2965,11 +3183,12 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
         original_name = original_names.get(marker.get("file_path"))
         if original_name:
             marker.update(_drag_display(marker["file_path"], marker["type"], original_name))
-    picked_assets = await to_thread_non_abandon(_drag_project_files, body.assets, request, check_context,
-                                               strict=strict, marker_items=marker_items) if body.assets else []
+    picked_assets = await thread(_drag_project_files, body.assets, request, check_context,
+                                               strict=strict, marker_items=marker_items,
+                                               location_record=location_record) if body.assets else []
 
     for generation_id, allowed, files in rows:
-        check_context()
+        await check_iteration()
         count = 0
         for job in files:
             key = job.result()
@@ -3004,12 +3223,200 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
     return paths, generation_ids, states, asset_items
 
 
+def _generation_start_files(body, request, check_cancelled):
+    """Fresh authority and D items; optional positive file rechecks never delay OLE."""
+    from .. import active_account, config
+    from ..deps import account_author_uids
+    from ..services import media_cache, asset_sync
+    from . import _proxy
+
+    key = _drag_location_key(body, check_cancelled) if body.drag_id else None
+    locations = _drag_location_record(key, consume=True) if key is not None else {}
+    rechecking = _start_drag_file_recheck(locations)
+    with windows_drag.trace_span("lookup"):
+        with windows_drag.trace_span("lookup_owner"):
+            owners = set(account_author_uids(getattr(request.state, "account", None) or {})) | {active_account.active_uid(), repo.get_my_uid()}
+        owners.discard(None)
+        picks = {}
+        for pick in body.generation_assets:
+            picks.setdefault(pick.generation_id, set()).add(pick.file_path)
+        ids = list(dict.fromkeys([*body.generation_ids, *picks]))
+        local = repo.get_drag_generations_batch(ids) if ids else {}
+        def is_own(row):
+            return bool(row and (row.get("creator_uid") in owners or not row.get("creator_uid") and not row.get("shared")))
+        remote_ids = [key for key in ids if not is_own(local.get(key))]
+        remote = {}
+        if remote_ids and _proxy.proxying():
+            try:
+                with windows_drag.trace_span("lookup_team"):
+                    response = _proxy.proxy_json("POST", "/api/generations/batch", body={"gen_ids": remote_ids, "authority": "team"})
+                remote = response.get("items", {}) if isinstance(response, dict) else {}
+                if not isinstance(remote, dict):
+                    remote = {}
+            except HTTPException:
+                check_cancelled()
+        url_types = {}
+        if body.urls:
+            try:
+                with windows_drag.trace_span("lookup_url_types"):
+                    url_types = repo.get_owned_asset_url_types(body.urls, owners)
+            except sqlite3.Error:
+                pass
+    candidates, rows, marker_items, links = {}, [], [], []
+    marked_assets = set()
+    location_names = {}
+    wanted_urls, selected_kinds = set(body.urls), {}
+    for generation_id in ids:
+        check_cancelled()
+        row = local.get(generation_id)
+        own = is_own(row)
+        if not own:
+            row = remote.get(generation_id)
+            if not isinstance(row, dict) or row.get("id") != generation_id or not row.get("shared"):
+                row = None
+        allowed = bool(row and not row.get("deleted") and not row.get("deleted_at"))
+        keys = []
+        if allowed:
+            for media in [*(row.get("assets") or []), *(row.get("references") or [])]:
+                if media.get("type") in ("image", "video", "audio"):
+                    for field in ("file_path", "source_url", "share_url"):
+                        if media.get(field) in wanted_urls:
+                            selected_kinds.setdefault(media[field], set()).add(media["type"])
+            for asset in row.get("assets") or []:
+                if asset.get("type") not in ("image", "video", "audio"):
+                    continue
+                source = asset.get("file_path") or ""
+                if generation_id in picks and not ({source, asset.get("source_url")} & picks[generation_id]):
+                    continue
+                key = (source,) if source.startswith("asset-sync:") else (source, asset.get("source_url"), own)
+                candidates.setdefault(key, (asset, own))
+                keys.append(key)
+                original_name = None
+                if source.startswith("asset-sync:"):
+                    import re
+                    location = source[len("asset-sync:"):]
+                    if re.fullmatch("[a-f0-9]{32}", location):
+                        if location not in location_names:
+                            try:
+                                locator, name = asset_sync.remote_cached_file(location, request, proxy=_proxy,
+                                    owner_for=lambda req: asset_sync.local_owner(req, actor_id), prepare=False,
+                                    check_operation=check_cancelled, metadata_only=True)
+                                location_names[location] = (name, locator)
+                            except HTTPException:
+                                check_cancelled()
+                                location_names[location] = None
+                        if location_names[location] is None:
+                            continue
+                        original_name = location_names[location][0]
+                marker_key = (generation_id, key)
+                if marker_key not in marked_assets:
+                    marked_assets.add(marker_key)
+                    selected = [pick.file_path for pick in body.generation_assets if pick.generation_id == generation_id
+                                and pick.file_path in {source, asset.get("source_url")}]
+                    if not selected:
+                        selected = [source] * max(1, body.generation_ids.count(generation_id))
+                    for picked in selected:
+                        if _drag_generation_source(picked):
+                            marker = {"kind": "generation", "generation_id": generation_id, "file_path": picked,
+                                      **_drag_display(picked, asset["type"], original_name)}
+                            marker_items.append(marker)
+                            links.append((marker, key))
+        rows.append((generation_id, allowed, keys))
+    url_keys = []
+    for url in body.urls:
+        key = (url, None, False)
+        candidates.setdefault(key, ({"file_path": url}, False))
+        url_keys.append(key)
+        kinds = selected_kinds.get(url, set())
+        if len(kinds) == 1:
+            url_types[url] = next(iter(kinds))
+        if _drag_generation_source(url):
+            marker = {"kind": "url", "url": url, **_drag_display(url, url_types.get(url) or media_type_from_url(url))}
+            marker_items.append(marker)
+            links.append((marker, key))
+    # D is independent of disk discovery. Only previously published positive
+    # locations may be checked, in bounded workers, concurrently with fresh ACLs.
+    with windows_drag.trace_span("cache"):
+        resolved = rechecking.snapshot() if rechecking is not None else {}
+        for key in candidates:
+            resolved.setdefault(key, None)
+            if key[0].startswith('asset-sync:') and resolved[key] is not None:
+                current = location_names.get(key[0][len('asset-sync:'):])
+                locator = current[1] if current is not None else None
+                proof = locations.get(key)
+                if (not isinstance(locator, tuple) or len(locator) != 3 or proof is None
+                        or proof[0] != locator[0] or PureWindowsPath(proof[1]) != PureWindowsPath(locator[1])
+                        or proof[3][2] != locator[2]):
+                    resolved[key] = None
+        for marker, key in links:
+            marker["_file"] = resolved.get(key)
+            if marker["kind"] == "url" and marker["url"] not in url_types and marker["_file"]:
+                marker["type"] = _media_type(marker["_file"]) or marker["type"]
+        picked_assets = []
+        for item in body.assets:
+            check_cancelled()
+            # Keep the existing project access boundary. Candidate file IO is
+            # optional; a project reference never waits for per-file discovery.
+            try:
+                directory = _safe_project_dir(item.project, request)
+            except (OSError, HTTPException):
+                check_cancelled()
+                continue
+            relative = PureWindowsPath(item.path)
+            reserved = (ntpath.isreserved(item.path) if hasattr(ntpath, "isreserved") else relative.is_reserved())
+            if (directory is None or not relative.parts or reserved or relative.is_absolute() or relative.drive or relative.root
+                    or ".." in relative.parts or ":" in item.path
+                    or any(ord(c) < 32 for c in item.path)):
+                continue
+            if item.project == _COMBINED_INTERNAL and relative.parts[0] not in _INTERNAL_FOLDERS:
+                continue
+            kind = _media_type(item.path)
+            if kind not in ("image", "video", "audio"):
+                continue
+            path = resolved.get(("asset", item.project, item.path))
+            location = locations.get(("asset", item.project, item.path))
+            if location is not None and location[0] != directory:
+                path = None  # Mount permissions/root are fresh; an old mount cannot lend its path.
+            marker = {"kind": "asset", "project": item.project, "path": item.path,
+                      "name": relative.name, "type": kind, "_file": path}
+            marker_items.append(marker)
+            if path:
+                picked_assets.append((path, {k:v for k,v in marker.items() if k not in {"kind", "_file"}}))
+    paths, generation_ids, asset_items, seen = [], [], [], set()
+    for generation_id, allowed, keys in rows:
+        count = 0
+        for key in keys:
+            path = resolved[key]
+            if path is not None and path.casefold() not in seen:
+                seen.add(path.casefold())
+                paths.append(path)
+                count += 1
+        if allowed and (keys or body.grabbed_id is not None):
+            generation_ids.append(generation_id)
+    for key in url_keys:
+        path = resolved[key]
+        if path is not None and path.casefold() not in seen:
+            seen.add(path.casefold())
+            paths.append(path)
+    for path, item in picked_assets:
+        if path.casefold() not in seen:
+            seen.add(path.casefold())
+            paths.append(path)
+            asset_items.append(item)
+    if len(paths) > 100:
+        raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
+    return paths, generation_ids, asset_items, marker_items
+
+
 @contextlib.asynccontextmanager
-async def _generation_request(request):
+async def _generation_request(request, *, start=False, prepare_start=None, paired_settings=False):
     from .. import active_account, db
     from ..services import shared_connection, asset_sync
     from . import _proxy
 
+    # Preparation keeps all its guards, but reads each stored pair in one context too.
+    paired_settings = start or paired_settings
+    windows_drag.trace("generation_request_enter")
     require_loopback_browser_request(request, "원본 파일 가져오기는 이 PC의 로컬 허브에서만 가능합니다")
     if shared_connection.is_shared_team_server():
         raise HTTPException(403, "원본 파일 가져오기는 이 PC의 로컬 허브에서만 가능합니다")
@@ -3021,8 +3428,15 @@ async def _generation_request(request):
         with active_account.transition_lock:
             operation = asset_sync.capture_local_operation(request)
             with db.pinned_share_operation(operation):
-                return operation, active_account.account_epoch(), (shared_connection.base_url(), shared_connection.token())
-    operation, epoch, connection = await to_thread_non_abandon(capture_context)
+                connection = (shared_connection.stored_connection() if paired_settings else
+                              (shared_connection.base_url(), shared_connection.token()))
+                return operation, active_account.account_epoch(), connection
+    thread = functools.partial(_drag_start_thread, "lookup") if start else to_thread_non_abandon
+    operation, epoch, connection = None, None, None
+    account = getattr(request.state, "account", None) or {}
+    file_identity = (account.get("email"), account.get("uid"), account.get("creator_uid"),
+                     request.headers.get(EXPECT_ACCOUNT_HEADER))
+    context_ready = threading.Event()
     cancelled = threading.Event()
     owner_task = asyncio.current_task()
 
@@ -3032,15 +3446,42 @@ async def _generation_request(request):
             raise HTTPException(409, "계정 또는 연결이 바뀌었습니다. 다시 시도해주세요.")
 
     def check_context():
-        check_memory_context()
-        if (shared_connection.base_url(), shared_connection.token()) != connection:
-            raise HTTPException(409, "계정 또는 연결이 바뀌었습니다. 다시 시도해주세요.")
-        check_memory_context()
+        with windows_drag.trace_span("check_context"):
+            tracing = windows_drag.trace_enabled() and windows_drag._trace_request.get() != 0
+            if tracing:
+                with windows_drag.trace_span("check_memory_before"):
+                    check_memory_context()
+                if paired_settings:
+                    with windows_drag.trace_span("check_connection_pair"):
+                        current_connection = shared_connection.stored_connection()
+                else:
+                    with windows_drag.trace_span("check_connection_url"):
+                        url = shared_connection.base_url()
+                    with windows_drag.trace_span("check_connection_token"):
+                        token = shared_connection.token()
+                    current_connection = (url, token)
+            else:
+                check_memory_context()
+                current_connection = (shared_connection.stored_connection() if paired_settings else
+                                      (shared_connection.base_url(), shared_connection.token()))
+            if current_connection != connection:
+                raise HTTPException(409, "계정 또는 연결이 바뀌었습니다. 다시 시도해주세요.")
+            if tracing:
+                with windows_drag.trace_span("check_memory_after"):
+                    check_memory_context()
+            else:
+                check_memory_context()
+
+    check_context.memory_check = check_memory_context
 
     async def watch_context():
         while not cancelled.is_set():
             try:
-                check_memory_context()
+                if not start:
+                    check_memory_context()
+                elif context_ready.is_set():
+                    with db.pinned_share_operation(operation):
+                        check_memory_context()
                 if owner_task.cancelling() or await request.is_disconnected():
                     cancelled.set()
                     return
@@ -3053,23 +3494,66 @@ async def _generation_request(request):
         while not cancelled.is_set():
             await asyncio.sleep(0.25)
             try:
-                await to_thread_non_abandon(check_context)
+                if not start:
+                    await thread(check_context)
+                elif context_ready.is_set():
+                    def check_pinned_context():
+                        with db.pinned_share_operation(operation), _proxy.pinned_connection(connection):
+                            # This full 250ms connection check is not a cache-loop iteration.
+                            with windows_drag.trace_span("watch_connection_check"):
+                                check_context()
+                    await thread(check_pinned_context)
             except (HTTPException, db.DatabaseEpochChanged):
                 cancelled.set()
                 return
 
     try:
-        with db.pinned_share_operation(operation), _proxy.pinned_connection(connection):
-            check_context()
+        if start:
+            def capture_and_prepare():
+                nonlocal operation, epoch, connection
+                with windows_drag.trace_span("capture_context"):
+                    operation, epoch, connection = capture_context()
+                check_context.file_scope = check_memory_context.file_scope = (operation, epoch, connection, file_identity)
+                with db.pinned_share_operation(operation), _proxy.pinned_connection(connection):
+                    check_context()
+                    context_ready.set()
+                    prepared = prepare_start(cancelled, check_memory_context)
+                    check_context()
+                    return prepared
             watcher = asyncio.create_task(watch_context())
             connection_watcher = asyncio.create_task(watch_connection())
             try:
+                prepared = await _drag_start_thread("prepare", capture_and_prepare, on_cancel=cancelled.set)
+                with db.pinned_share_operation(operation), _proxy.pinned_connection(connection):
+                    windows_drag.trace("generation_request_ready")
+                    yield cancelled, check_context, prepared
+            finally:
+                cancelled.set()
+                watcher.cancel()
+                connection_watcher.cancel()
+                with windows_drag.trace_span("watch_cleanup"):
+                    await asyncio.gather(watcher, connection_watcher, return_exceptions=True)
+                windows_drag.trace("generation_request_exit")
+            return
+        with windows_drag.trace_span("capture_context"):
+            operation, epoch, connection = await thread(capture_context)
+        check_context.file_scope = check_memory_context.file_scope = (operation, epoch, connection, file_identity)
+        windows_drag.trace("pin_enter")
+        with db.pinned_share_operation(operation), _proxy.pinned_connection(connection):
+            windows_drag.trace("pin_ready")
+            await thread(check_context)
+            watcher = asyncio.create_task(watch_context())
+            connection_watcher = asyncio.create_task(watch_connection())
+            try:
+                windows_drag.trace("generation_request_ready")
                 yield cancelled, check_context
             finally:
                 cancelled.set()
                 watcher.cancel()
                 connection_watcher.cancel()
-                await asyncio.gather(watcher, connection_watcher, return_exceptions=True)
+                with windows_drag.trace_span("watch_cleanup"):
+                    await asyncio.gather(watcher, connection_watcher, return_exceptions=True)
+                windows_drag.trace("generation_request_exit")
     except db.DatabaseEpochChanged:
         raise HTTPException(409, "자료가 바뀌었습니다. 다시 시도해주세요.") from None
     except TimeoutError:
@@ -3089,34 +3573,55 @@ def _native_drag_payload(body, ids, asset_items):
     return []
 
 
-@router.post("/native-drag-generations", dependencies=[Depends(_require_local_assets)])
+@router.post("/native-drag-generations", dependencies=[Depends(_require_native_drag_local_assets)])
+@windows_drag.traced_async("handler", trace_result=True)
 async def native_drag_generations(body: NativeGenerationDragIn, request: Request):
     locked = False
-    if not (body.prepare or body.cache_only):
-        windows_drag.trace("arrival")
-    try:
-        async with _generation_request(request) as (cancelled, check_context):
-            if not body.cache_only and not windows_drag.available():
-                raise HTTPException(400, "원본 파일 드래그는 Windows 로컬 허브에서만 지원됩니다")
-            planning = body.prepare or body.cache_only
-            if not planning:
-                if not windows_drag.ready():
-                    return {"dropped": False, "reason": "not_ready", "message": "끌기 도우미를 준비 중이에요. 잠시 뒤 다시 끌어주세요"}
-                locked = _native_drag_lock.acquire(blocking=False)
-                if not locked:
-                    raise HTTPException(409, "이미 파일을 끌고 있습니다. 먼저 놓거나 Esc로 취소해주세요.")
-                if not windows_drag.start_is_current(body.started_at_ms):
-                    return {"dropped": False, "reason": "expired"}
-            source_window = None if planning else windows_drag.capture_source()
-            if not planning and source_window is None:
-                return {"dropped": False}
-            marker_items = [] if not planning else None
-            paths, ids, states, asset_items = await _generation_drag_files(body, request, check_context, marker_items=marker_items)
-            check_context()
-            if planning:
+    if body.prepare or body.cache_only:
+        windows_drag.trace("planning")
+        try:
+            async with _generation_request(request, paired_settings=body.prepare and not body.cache_only) as (cancelled, check_context):
+                if not body.cache_only and not windows_drag.available():
+                    raise HTTPException(400, "원본 파일 드래그는 Windows 로컬 허브에서만 지원됩니다")
+                key = _drag_location_key(body, check_context)
+                if body.discard_prepared:
+                    if key is not None:
+                        _drag_location_record(key, consume=True)
+                    return {"ready": False, "files": 0}
+                record = _drag_location_record(key, preparing=True) if key is not None else None
+                try:
+                    paths, ids, states, _asset_items = await _generation_drag_files(
+                        body, request, check_context, location_record=record)
+                    await to_thread_non_abandon(check_context)
+                except BaseException:
+                    if key is not None:
+                        _drag_location_record(key, consume=True)
+                    raise
+                finally:
+                    _finish_drag_location_record(record)
                 return {"ready": bool(paths), "items": states, "generation_ids": ids, "files": len(paths)}
-            if not windows_drag.start_is_current(body.started_at_ms):
-                return {"dropped": False, "reason": "expired"}
+        except TimeoutError:
+            return {"dropped": False, "reason": "expired"}
+    windows_drag.trace("arrival")
+    def prepare_start(cancelled, check_cancelled):
+        nonlocal locked
+        if not windows_drag.available():
+            raise HTTPException(400, "원본 파일 드래그는 Windows 로컬 허브에서만 지원됩니다")
+        if not windows_drag.ready():
+            return {"dropped": False, "reason": "not_ready", "message": "끌기 도우미를 준비 중이에요. 잠시 뒤 다시 끌어주세요"}
+        if not windows_drag.start_is_current(body.started_at_ms):
+            return {"dropped": False, "reason": "expired"}
+        with windows_drag.trace_span("drag_lock"):
+            locked = _native_drag_lock.acquire(blocking=False)
+        if not locked:
+            raise HTTPException(409, "이미 파일을 끌고 있습니다. 먼저 놓거나 Esc로 취소해주세요.")
+        with windows_drag.trace_span("capture_source"):
+            source_window = windows_drag.capture_source()
+        if source_window is None:
+            return {"dropped": False}
+        with windows_drag.trace_span("generation_files"):
+            paths, ids, asset_items, marker_items = _generation_start_files(body, request, check_cancelled)
+        with windows_drag.trace_span("marker"):
             marker_items = _ordered_drag_items(marker_items, body.ordered_items)
             files = [item.pop("_file") for item in marker_items]
             missing = files.count(None)
@@ -3125,19 +3630,28 @@ async def native_drag_generations(body: NativeGenerationDragIn, request: Request
                 if path.casefold() not in seen:
                     ordered_paths.append(path)
                     seen.add(path.casefold())
-            paths = ordered_paths
-            marker, message = await to_thread_non_abandon(_drag_marker, marker_items, request)
-            notice = _drag_notice(missing, message)
-            if not paths and not marker:
+            marker, message = _drag_marker(marker_items, request)
+            notice = _drag_notice(missing, message, total=len(marker_items), has_marker=marker is not None)
+            if not ordered_paths and not marker:
                 return {"dropped": False, "reason": "unavailable", **notice}
             formats = _native_drag_payload(body, ids, asset_items) + _drag_marker_formats(marker)
+        if not windows_drag.start_is_current(body.started_at_ms):
+            return {"dropped": False, "reason": "expired"}
+        check_cancelled()
+        return ordered_paths, formats, source_window, notice
+    try:
+        async with _generation_request(request, start=True, prepare_start=prepare_start) as (cancelled, check_context, prepared):
+            if isinstance(prepared, dict):
+                return prepared
+            paths, formats, source_window, notice = prepared
             try:
-                dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, formats,
+                dropped = await _drag_start_thread("helper", windows_drag.drag_files, paths, formats,
                                                        body.started_at_ms, cancelled, source_window,
                                                        before_drop=check_context)
             except windows_drag.NotReadyError:
                 return {"dropped": False, "reason": "not_ready", "message": "끌기 도우미를 준비 중이에요. 잠시 뒤 다시 끌어주세요"}
-            check_context()
+            if cancelled.is_set():
+                raise HTTPException(409, "계정 또는 연결이 바뀌었습니다. 다시 시도해주세요.")
             return {"dropped": dropped, **notice}
     except TimeoutError:
         return {"dropped": False, "reason": "expired"}

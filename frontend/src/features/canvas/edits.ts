@@ -53,6 +53,8 @@ export type CanvasEditCommand =
   // 이미 있는 생성물을 결과 그대로(genId·genIds·상태) 카드로 놓는다 — 폴더 창에서 끌어 놓기(Jay 2026-10-22). 붙여넣기(pasteNodes)는
   //  복사해 둔 카드와 연결을 옮기는 길이라 따로 둔다(Codex 설계 검토 — 그때는 붙여넣기가 결과를 지웠다. 2026-11-23 부터 결과도 그대로 온다).
   | { type: "addGenerationCards"; cards: SceneCard[] }
+  // Validated D drops only: preserve mixed generation/asset/url order and exact positions.
+  | { type: "addDroppedCards"; cards: SceneCard[] }
   | { type: "setInputChannel"; cardId: string; channel: string }
   | { type: "orderListItems"; listId: string; orderedIds: string[] }
   | { type: "toggleRenderItems"; renderId: string; clickedId: string; targetIds: string[] }
@@ -77,6 +79,8 @@ export type CanvasEditCommand =
 interface CanvasEdit {
   snapshot: CanvasSnapshot;
   policy: "user" | "deferred" | "derived";
+  /** D-only result metadata, including an evaluated drop which accepted nothing. */
+  acceptedCards?: SceneCard[];
 }
 
 const newCard = (id: string, kind: SceneCardKind, position: { x: number; y: number }): SceneCard => {
@@ -122,6 +126,7 @@ export function applyCanvasEdit(
 ): CanvasEdit | null {
   let { cards, edges, groups } = current;
   let policy: CanvasEdit["policy"] = "user";
+  let acceptedCards: SceneCard[] | undefined;
   const inLockedTableGroup = (id: string) => cards.some(card => card.id === id && (card.kind === "table" || card.kind === "stroke")) && groups.some(group => group.locked && group.cardIds.includes(id));
   if ("cardId" in command && inLockedTableGroup(command.cardId)) return null;
   const withRefs = (value: SceneCard[], links = edges) => withCanvasReferences(value, links, generations);
@@ -348,6 +353,41 @@ export function applyCanvasEdit(
       if (!fresh.length) return null;
       cards = withRefs([...cards, ...fresh]); break;
     }
+    case "addDroppedCards": {
+      if (command.cards.length > 100) return { snapshot:current, policy, acceptedCards:[] }; // D envelope limit; not a general append API.
+      const seen = new Set(cards.map(card => card.id));
+      const fresh = command.cards.filter(card => {
+        if (!card || typeof card.id !== "string" || !card.id || seen.has(card.id)
+          || !Number.isFinite(card.x) || !Number.isFinite(card.y)) return false;
+        if (card.kind === "generation") {
+          if (Object.keys(card).some(key => !["id","kind","x","y","genId","genIds","selected_output","prompt","status"].includes(key))
+            || typeof card.genId !== "string" || !card.genId.trim() || card.genId.length > 256 || /[\x00-\x1f\x7f]/.test(card.genId)
+            || !Array.isArray(card.genIds) || card.genIds.length !== 1 || card.genIds[0] !== card.genId
+            || card.selected_output && (card.selected_output.generation_id !== card.genId
+              || typeof card.selected_output.file_path !== "string" || !card.selected_output.file_path)) return false;
+        } else if (card.kind === "reference") {
+          if (Object.keys(card).some(key => !["id","kind","x","y","refs"].includes(key))
+            || !Array.isArray(card.refs) || card.refs.length !== 1) return false;
+          const ref = card.refs[0];
+          if (!ref || ref.origin !== "asset" || !["image","video","audio"].includes(ref.type)
+            || typeof ref.name !== "string" || !ref.name || ref.name.length > 1024 || /[\x00-\x1f\x7f]/.test(ref.name) || typeof ref.file_path !== "string"
+            || /[\x00-\x1f\x7f]/.test(ref.file_path) || ref.source_gen_id || ref.from_card) return false;
+          const token = /^asset:([^|]+)\|(.+)$/.exec(ref.file_path);
+          if (token) {
+            if (/[:]|^[\\/]|(?:^|[\\/])\.\.(?:[\\/]|$)/.test(token[2])) return false;
+          } else {
+            try { if (!["http:","https:"].includes(new URL(ref.file_path).protocol)) return false; }
+            catch { return false; }
+          }
+        } else return false;
+        seen.add(card.id);
+        return true;
+      });
+      if (!fresh.length) return { snapshot:current, policy, acceptedCards:[] };
+      cards = withRefs([...cards, ...fresh]);
+      acceptedCards = cards.slice(cards.length-fresh.length);
+      break;
+    }
     case "setInputChannel":
       if (!patchCard(command.cardId, card => ({ ...card, channel: command.channel || undefined }))) return null;
       cards = withRefs(cards); break;
@@ -477,5 +517,6 @@ export function applyCanvasEdit(
     case "arrangeCards":
       cards = withRefs(cards.map(card => !inLockedTableGroup(card.id) && !isLockedNote(card) && command.positions[card.id] ? { ...card, ...command.positions[card.id] } : card)); break;
   }
-  return { snapshot: { cards, edges, groups }, policy };
+  const snapshot = { cards, edges, groups };
+  return acceptedCards === undefined ? { snapshot, policy } : { snapshot, policy, acceptedCards };
 }

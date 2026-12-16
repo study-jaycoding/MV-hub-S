@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import copy
+import queue
 import re
+import sys
+import threading
 import uuid
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
@@ -16,6 +20,8 @@ from ..config import DATA_DIR
 
 _HANDLER_MARK = "_mvhub_operational_handler"
 _RUN_ID = uuid.uuid4().hex[:12]
+_QUEUED_OUTPUT = None
+_QUEUED_OUTPUT_LOCK = threading.Lock()
 _SENSITIVE_KEYS = {
     "authorization",
     "cookie",
@@ -151,23 +157,126 @@ def _redact(value: Any, *, key: str = "") -> Any:
 
 class JsonLineFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
+        fields = getattr(record, "event_fields", None)
+        safe_fields = (_redact({key: value for key, value in fields.items() if key not in _RESERVED_FIELDS})
+                       if isinstance(fields, dict) else None)
+        message = record.getMessage()
+        if safe_fields is not None and isinstance(safe_fields.get("drag_trace"), dict) and message.startswith("native_drag {"):
+            # Keep legacy readers masked too: field-name redaction cannot inspect
+            # values once the same tree has been encoded into a plain string.
+            message = "native_drag " + json.dumps(safe_fields["drag_trace"], separators=(",", ":"))
         payload: dict[str, Any] = {
-            "ts": datetime.now(timezone.utc).isoformat(),
+            "ts": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "service": os.environ.get("CONTENT_HUB_SERVICE_NAME", "mvhub-backend"),
             "run_id": _RUN_ID,
             "pid": os.getpid(),
-            "message": _redact(record.getMessage()),
+            "message": _redact(message),
         }
-        fields = getattr(record, "event_fields", None)
-        if isinstance(fields, dict):
-            payload.update(
-                _redact({key: value for key, value in fields.items() if key not in _RESERVED_FIELDS})
-            )
+        if safe_fields is not None:
+            payload.update(safe_fields)
         if record.exc_info:
             payload["exception"] = _redact(self.formatException(record.exc_info))
         return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+class _QueuedHandler(logging.Handler):
+    def __init__(self, output, original):
+        super().__init__(original.level)
+        self.output, self.original = output, original
+        setattr(self, _HANDLER_MARK, getattr(original, _HANDLER_MARK, False))
+
+    def emit(self, record):
+        # Same-process queue: retain exc_info and leave formatting/redaction to the sink.
+        self.output.enqueue(self.original, copy.copy(record))
+
+
+class _QueuedLogOutput:
+    def __init__(self):
+        self.queue = queue.SimpleQueue()
+        self.routes = []
+        self.gate = threading.Lock()
+        self.stopped = False
+        self.closing = False
+        self.users = 1
+        self.thread = threading.Thread(target=self._consume, name="native-drag-log-output", daemon=True)
+
+    def wrap(self, logger, original):
+        wrapper = _QueuedHandler(self, original)
+        self.routes.append((logger, original, wrapper))
+        return wrapper
+
+    def enqueue(self, original, record):
+        with self.gate:
+            if not self.stopped:
+                self.queue.put((original, record))
+                return
+        # A producer may already hold the old wrapper when lifespan restores handlers.
+        original.handle(record)
+
+    def _consume(self):
+        while True:
+            entry = self.queue.get()
+            if entry is None:
+                with self.gate:
+                    if not self.queue.empty():
+                        self.queue.put(None)
+                        continue
+                    self.stopped = True
+                    for logger, original, wrapper in self.routes:
+                        logger.handlers = [original if item is wrapper else item for item in logger.handlers]
+                return
+            original, record = entry
+            try:
+                original.handle(record)
+            except Exception:
+                # A broken sink must not strand later records or expose raw exception arguments.
+                try:
+                    sys.stderr.write("MV Hub log output failed\n")
+                except Exception:
+                    pass
+
+    def stop(self):
+        with self.gate:
+            if not self.closing:
+                self.closing = True
+                self.queue.put(None)
+        self.thread.join()
+
+
+def start_queued_logging():
+    """Move only existing outputs off request/helper threads while drag tracing is enabled."""
+    global _QUEUED_OUTPUT
+    if os.environ.get("MVHUB_DRAG_TRACE") != "1":
+        return None
+    with _QUEUED_OUTPUT_LOCK:
+        if _QUEUED_OUTPUT is not None:
+            _QUEUED_OUTPUT.users += 1
+            return _QUEUED_OUTPUT
+        output = _QueuedLogOutput()
+        output.thread.start()
+        try:
+            for logger in (logging.getLogger(), logging.getLogger("uvicorn.access")):
+                logger.handlers = [output.wrap(logger, handler) for handler in logger.handlers]
+        except BaseException:
+            output.stop()
+            raise
+        _QUEUED_OUTPUT = output
+        return output
+
+
+def stop_queued_logging(output):
+    global _QUEUED_OUTPUT
+    if output is None:
+        return
+    with _QUEUED_OUTPUT_LOCK:
+        if _QUEUED_OUTPUT is not output:
+            return
+        output.users -= 1
+        if output.users == 0:
+            output.stop()
+            _QUEUED_OUTPUT = None
 
 
 def configure_operational_logging() -> Path:
@@ -175,17 +284,18 @@ def configure_operational_logging() -> Path:
     log_dir.mkdir(parents=True, exist_ok=True)
     path = log_dir / "mvhub-runtime.jsonl"
     root = logging.getLogger()
-    if not any(getattr(handler, _HANDLER_MARK, False) for handler in root.handlers):
-        handler = RotatingFileHandler(
-            path,
-            maxBytes=int(os.environ.get("CONTENT_HUB_LOG_MAX_BYTES", str(10 * 1024 * 1024))),
-            backupCount=int(os.environ.get("CONTENT_HUB_LOG_KEEP", "5")),
-            encoding="utf-8",
-        )
-        setattr(handler, _HANDLER_MARK, True)
-        handler.setFormatter(JsonLineFormatter())
-        root.addHandler(handler)
-        root.setLevel(logging.INFO)
+    with _QUEUED_OUTPUT_LOCK:
+        if not any(getattr(handler, _HANDLER_MARK, False) for handler in root.handlers):
+            handler = RotatingFileHandler(
+                path,
+                maxBytes=int(os.environ.get("CONTENT_HUB_LOG_MAX_BYTES", str(10 * 1024 * 1024))),
+                backupCount=int(os.environ.get("CONTENT_HUB_LOG_KEEP", "5")),
+                encoding="utf-8",
+            )
+            setattr(handler, _HANDLER_MARK, True)
+            handler.setFormatter(JsonLineFormatter())
+            root.addHandler(_QUEUED_OUTPUT.wrap(root, handler) if _QUEUED_OUTPUT else handler)
+            root.setLevel(logging.INFO)
     return path
 
 

@@ -14,13 +14,19 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Callable, Optional
+from fastapi import HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from ..config import MEDIA_DIR
 from .media_types import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from .path_safety import path_comparison_key, safe_join
 from .video_convert import find_ffmpeg
+from .async_tools import to_thread_non_abandon
 
 THUMB_DIR = MEDIA_DIR / ".thumbs"  # 에셋 썸네일과 같은 디스크 캐시 폴더
 
@@ -40,14 +46,160 @@ GENERATION_VIDEO_PREWARM_LIMIT = max(
 # 원본(특히 최종본 보존본)은 절대 건드리지 않는다. 기본 1GB(≈ 3만 장), 런처 환경변수로 조절.
 THUMB_CACHE_MAX_BYTES = int(os.environ.get("CONTENT_HUB_THUMB_CACHE_MAX_BYTES", str(1024 * 1024 * 1024)))
 REMOTE_THUMB_CONCURRENCY = max(
-    1, int(os.environ.get("CONTENT_HUB_REMOTE_THUMB_CONCURRENCY", "4"))
+    1, int(os.environ.get("CONTENT_HUB_REMOTE_THUMB_CONCURRENCY", "1"))
 )
-# 요청마다 Semaphore를 만들면 100명이 동시에 팀 목록을 열 때 4×100개까지 늘어난다. 프로세스
+# 요청마다 Semaphore를 만들면 동시 목록 요청 수만큼 설정 상한이 늘어난다. 프로세스
 # 전체가 하나를 공유해 원격 다운로드+PIL 작업의 실제 동시 실행을 설정값 이하로 고정한다.
 _REMOTE_PREWARM_SEM = asyncio.Semaphore(REMOTE_THUMB_CONCURRENCY)
 _THUMB_LOCKS: dict[str, threading.Lock] = {}
 _THUMB_LOCK_REFS: dict[str, int] = {}
 _THUMB_LOCKS_GUARD = threading.Lock()
+_WEB_IMAGE_REQUEST = ContextVar("web_image_request", default=None)
+
+
+class _ImageThumbSlots:
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.available, self.web_waiters = 2, 0
+
+    @contextmanager
+    def web_request(self):
+        waiting = [True]
+        with self.condition:
+            self.web_waiters += 1
+        token = _WEB_IMAGE_REQUEST.set(waiting)
+        try:
+            yield
+        finally:
+            with self.condition:
+                if waiting[0]:
+                    waiting[0] = False
+                    self.web_waiters -= 1
+                    self.condition.notify_all()
+            _WEB_IMAGE_REQUEST.reset(token)
+
+    def acquire(self, blocking=True):
+        waiting = _WEB_IMAGE_REQUEST.get()
+        with self.condition:
+            def ready():
+                return self.available > 0 and (waiting is not None or self.web_waiters == 0)
+            if not blocking and not ready():
+                return False
+            self.condition.wait_for(ready)
+            self.available -= 1
+            if waiting is not None and waiting[0]:
+                waiting[0] = False
+                self.web_waiters -= 1
+                self.condition.notify_all()
+            return True
+
+    def release(self):
+        with self.condition:
+            if self.available >= 2:
+                raise ValueError("Thumbnail slot released twice")
+            self.available += 1
+            self.condition.notify_all()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *_):
+        self.release()
+
+
+_IMAGE_THUMB_SLOTS = _ImageThumbSlots()
+_WEB_THUMB_EXECUTOR = None
+_WEB_VIDEO_EXECUTOR = None
+_WEB_THUMB_EXECUTOR_GUARD = threading.Lock()
+_WEB_THUMB_STOPPING = False
+
+
+def _web_thumb_executor():
+    global _WEB_THUMB_EXECUTOR
+    with _WEB_THUMB_EXECUTOR_GUARD:
+        if _WEB_THUMB_STOPPING:
+            raise _thumb_shutdown_error()
+        if _WEB_THUMB_EXECUTOR is None:
+            _WEB_THUMB_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="thumb-image")
+        return _WEB_THUMB_EXECUTOR
+
+
+def stop_web_thumb_executor():
+    global _WEB_THUMB_EXECUTOR, _WEB_VIDEO_EXECUTOR, _WEB_THUMB_STOPPING
+    with _WEB_THUMB_EXECUTOR_GUARD:
+        _WEB_THUMB_STOPPING = True
+        executors = (_WEB_THUMB_EXECUTOR, _WEB_VIDEO_EXECUTOR)
+        _WEB_THUMB_EXECUTOR = _WEB_VIDEO_EXECUTOR = None
+    try:
+        # Stop both queues before waiting for either pool's running work.
+        for executor in executors:
+            if executor is not None:
+                executor.shutdown(wait=False, cancel_futures=True)
+        for executor in executors:
+            if executor is not None:
+                executor.shutdown(wait=True)
+    finally:
+        with _WEB_THUMB_EXECUTOR_GUARD:
+            _WEB_THUMB_STOPPING = False
+
+
+def _web_video_executor():
+    global _WEB_VIDEO_EXECUTOR
+    with _WEB_THUMB_EXECUTOR_GUARD:
+        if _WEB_THUMB_STOPPING:
+            raise _thumb_shutdown_error()
+        if _WEB_VIDEO_EXECUTOR is None:
+            _WEB_VIDEO_EXECUTOR = ThreadPoolExecutor(max_workers=3, thread_name_prefix="thumb-video")
+        return _WEB_VIDEO_EXECUTOR
+
+
+def _thumb_shutdown_error():
+    return HTTPException(503, "서버 종료로 썸네일 작업이 취소되었습니다", headers={"Retry-After": "1"})
+
+
+async def _run_web_thumb(func, target, w, executor):
+    try:
+        return await to_thread_non_abandon(func, target, w, executor=executor)
+    except asyncio.CancelledError:
+        if asyncio.current_task().cancelling():
+            raise
+        raise _thumb_shutdown_error() from None
+    except RuntimeError:
+        with _WEB_THUMB_EXECUTOR_GUARD:
+            retired = executor not in (_WEB_THUMB_EXECUTOR, _WEB_VIDEO_EXECUTOR)
+        if retired:
+            raise _thumb_shutdown_error() from None
+        raise
+
+
+def _cached_thumb(target: Path, w: int, video=False) -> Optional[Path]:
+    try:
+        if target.suffix.lower() in (VIDEO_EXTENSIONS if video else IMAGE_EXTENSIONS) and target.is_file():
+            if video and not _ffmpeg_bin():
+                return None
+            cache = cache_path(target, w)
+            if _is_complete_file(cache):
+                return cache
+    except OSError:
+        pass
+    return None
+
+
+async def ensure_thumb_async(target: Path, w: int) -> Optional[Path]:
+    cache = await run_in_threadpool(_cached_thumb, target, w)
+    if cache is not None:
+        return cache
+    # Web misses wait on dedicated threads; MCP/prewarm keep their bounded caller threads.
+    with _IMAGE_THUMB_SLOTS.web_request():
+        return await _run_web_thumb(ensure_thumb, target, w, _web_thumb_executor())
+
+
+async def ensure_video_poster_async(target: Path, w: int) -> Optional[Path]:
+    cache = await run_in_threadpool(_cached_thumb, target, w, True)
+    if cache is not None:
+        return cache
+    return await _run_web_thumb(ensure_video_poster, target, w, _web_video_executor())
 
 
 def _is_complete_file(path: Path) -> bool:
@@ -100,39 +252,40 @@ def ensure_thumb(target: Path, w: int) -> Optional[Path]:
         return None
     if _is_complete_file(cache):
         return cache
-    lock_key, lock = _acquire_thumb_lock(cache)
-    try:
-        with lock:
-            if _is_complete_file(cache):
-                return cache
-            from PIL import Image, ImageOps  # 지연 import
-
-            # 임시파일 → 원자적 교체: 같은 캐시 미스가 동시에 들어와도(요청 스레드 + prewarm)
-            # 반쯤 쓰인 .jpg 를 다른 쪽이 읽는 일이 없다. 파일명에 고유 접미사.
-            tmp = cache.with_suffix(f".{threading.get_ident()}.{uuid.uuid4().hex}.tmp")
-            try:
-                with Image.open(target) as im:
-                    # EXIF 방향(세로로 찍은 사진)을 먼저 적용한다 — 브라우저는 원본을 돌려 보여 주는데 썸네일만 누워 있었다(48회차).
-                    # shortcut: 이미 구운 썸네일은 원본이 바뀌기 전까지 그대로다(캐시 열쇠에 판이 없다) — 문제가 되면 썸네일 캐시를 비운다.
-                    try:
-                        im = ImageOps.exif_transpose(im)
-                    except Exception:  # noqa: BLE001 — EXIF 가 깨진 그림도 전처럼 썸네일은 만든다(방향만 못 바로잡는다)
-                        pass
-                    im = im.convert("RGB")  # JPEG: 알파 제거(어두운 카드 배경이라 무방)
-                    im.thumbnail((w, w), Image.LANCZOS)
-                    im.save(tmp, "JPEG", quality=82)
-                tmp.replace(cache)
-                return cache
-            except Exception:
+    with _IMAGE_THUMB_SLOTS:
+        lock_key, lock = _acquire_thumb_lock(cache)
+        try:
+            with lock:
                 if _is_complete_file(cache):
                     return cache
+                from PIL import Image, ImageOps  # 지연 import
+
+                # 임시파일 → 원자적 교체: 같은 캐시 미스가 동시에 들어와도(요청 스레드 + prewarm)
+                # 반쯤 쓰인 .jpg 를 다른 쪽이 읽는 일이 없다. 파일명에 고유 접미사.
+                tmp = cache.with_suffix(f".{threading.get_ident()}.{uuid.uuid4().hex}.tmp")
                 try:
-                    tmp.unlink(missing_ok=True)  # 실패 잔재 정리(없으면 무시)
-                except OSError:
-                    pass
-                return None
-    finally:
-        _release_thumb_lock(lock_key)
+                    with Image.open(target) as im:
+                        # EXIF 방향(세로로 찍은 사진)을 먼저 적용한다 — 브라우저는 원본을 돌려 보여 주는데 썸네일만 누워 있었다(48회차).
+                        # shortcut: 이미 구운 썸네일은 원본이 바뀌기 전까지 그대로다(캐시 열쇠에 판이 없다) — 문제가 되면 썸네일 캐시를 비운다.
+                        try:
+                            im = ImageOps.exif_transpose(im)
+                        except Exception:  # noqa: BLE001 — EXIF 가 깨진 그림도 전처럼 썸네일은 만든다(방향만 못 바로잡는다)
+                            pass
+                        im = im.convert("RGB")  # JPEG: 알파 제거(어두운 카드 배경이라 무방)
+                        im.thumbnail((w, w), Image.LANCZOS)
+                        im.save(tmp, "JPEG", quality=82)
+                    tmp.replace(cache)
+                    return cache
+                except Exception:
+                    if _is_complete_file(cache):
+                        return cache
+                    try:
+                        tmp.unlink(missing_ok=True)  # 실패 잔재 정리(없으면 무시)
+                    except OSError:
+                        pass
+                    return None
+        finally:
+            _release_thumb_lock(lock_key)
 
 
 _FFMPEG_BIN: Optional[str] = None
@@ -463,12 +616,14 @@ async def prewarm_remote_thumbs(
                 # 썸네일 최적화용 원본은 영구 MEDIA와 분리된 bounded LRU 캐시에 둔다. 목록만 본 원격
                 # 이미지가 실제 작업 원본처럼 무기한 쌓여 디스크를 채우지 않게 한다.
                 rel = await media_cache.cache_thumb_source(url)  # 이미 캐시면 즉시 반환
-                target = _media_target(rel) if rel else None
+                target = await to_thread_non_abandon(_media_target, rel) if rel else None
                 if not target:
                     return
                 for width in [*claimed, *passthrough]:  # 그리드가 쓰는 두 버킷 모두 — 어느 배율에서도 캐시 히트
-                    existed = cache_path(target, width).exists()  # 이미 있으면 새로 만든 게 아님
-                    cache = await asyncio.to_thread(ensure_thumb, target, width)  # PIL=동기 → 스레드로
+                    def warm_width():
+                        existed = cache_path(target, width).exists()  # 이미 있으면 새로 만든 게 아님
+                        return existed, ensure_thumb(target, width)
+                    existed, cache = await to_thread_non_abandon(warm_width)
                     if width in claimed:
                         _warm_settle(url, width, cache)  # 성공만 warm 기록(실패는 선점 해제만)
                         settled.add(width)
@@ -480,7 +635,7 @@ async def prewarm_remote_thumbs(
                 if width not in settled:
                     _warm_settle(url, width, None)
 
-    # URL마다 대기 Task를 만들면 100명×페이지 2,000건에서 실행은 4개뿐이어도 Task가 20만 개
+    # URL마다 대기 Task를 만들면 100명×페이지 2,000건에서 실행은 설정 상한 이하여도 Task가 20만 개
     # 생길 수 있다. 고정 수 worker가 iterator를 나눠 소비해 실제 실행과 대기 객체를 모두 제한한다.
     unique_urls = list(dict.fromkeys(urls))
     url_iter = iter(unique_urls)

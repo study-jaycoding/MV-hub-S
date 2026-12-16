@@ -60,6 +60,12 @@ def base_url() -> str:
     return (repo.get_setting(K_URL) or DEFAULT_SHARED_URL).rstrip("/")
 
 
+def stored_connection() -> tuple[str, Optional[str]]:
+    """Read the stored pair freshly; a request's pinned connection is not a recheck."""
+    values = repo.get_settings((K_URL, K_TOKEN))
+    return (values[K_URL] or DEFAULT_SHARED_URL).rstrip("/"), values[K_TOKEN]
+
+
 def _shared_server_key(url: str) -> Optional[tuple[str, int, str]]:
     url = (url or "").strip()
     if any(character.isspace() or ord(character) < 32 for character in url):

@@ -21,6 +21,14 @@ vi.mock("../src/lib/modelCatalog", () => ({ useModelDisplayName: () => (name: st
 
 const items = ["c.png", "a.png", "b.png"].map((path) => ({ project: "P", path, name: path, type: "image" }));
 const noop = () => {};
+
+it("asset fallback reports originals not found on Hub without promising a download", async()=>{
+  vi.mocked(flashMsg).mockClear();
+  vi.mocked(api.nativeAssetDrag).mockResolvedValue({dropped:true,files:2,total:3,missing:1});
+  startNativeAssetDrag({preventDefault:noop} as unknown as React.DragEvent,"P",items);
+  await vi.waitFor(()=>expect(flashMsg).toHaveBeenCalledWith("폴더용 파일은 2/3개 준비됐어요. 나머지 1개는 Hub에서 원본 파일을 찾지 못했어요."));
+  await new Promise(resolve=>setTimeout(resolve,0));
+});
 const localDrop = () => readHubDrop({ types:[DRAG_TYPES.hubItems, DRAG_TYPES.hubOrigin, DRAG_TYPES.asset], files:[], items:[],
   getData:(type:string) => type === DRAG_TYPES.hubItems ? JSON.stringify({ v:1, hub_id:"fixturehub", account_id:"", board_local:0,
     items:[{ kind:"asset", ...items[0] }] }) : type === DRAG_TYPES.hubOrigin ? "fixturehub" : JSON.stringify(items),

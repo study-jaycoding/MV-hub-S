@@ -7,6 +7,7 @@ import { DRAG_TYPES } from "../src/lib/dragTypes";
 import { api } from "../src/api";
 import { flashMsg } from "../src/lib/flash";
 import { runLocalNativeDrag } from "../src/lib/mvhubDrop";
+import * as dragTrace from "../src/lib/assetsApi";
 
 const fixture = vi.hoisted(() => ({ identity: { hub_id: "fixturehub", account_id: "" } as { hub_id: string; account_id: string } | null }));
 vi.mock("../src/lib/mvboard", () => ({ useMvboardDropIdentity: () => () => fixture.identity }));
@@ -19,13 +20,17 @@ const url = { kind: "url", url: "https://fixture.invalid/sound.wav", name: "soun
 let root: Root, host: HTMLDivElement, handlers: ReturnType<typeof useSceneClipboardDrop>;
 const additions = vi.fn(() => ({ createdCardIds: ["new"], connectedTargetIds: [] }));
 const generations = vi.fn();
+const mixedDrops = vi.fn();
 const selected = vi.fn();
 const localRefs = vi.fn();
-function Host() {
-  handlers = useSceneClipboardDrop({ document: { target: {}, addReferences: additions, pasteNodes: vi.fn() } as never,
-    frozenRef: useRef(false), sceneIdRef: useRef("s"), cardsRef: useRef([]), edgesRef: useRef([]), selectedRef: useRef(new Set<string>()),
+function Host({ sceneId = "s", grouped = false }: { sceneId?: string; grouped?: boolean }) {
+  const target = useRef({}).current;
+  const sceneIdRef = useRef(sceneId); sceneIdRef.current = sceneId;
+  handlers = useSceneClipboardDrop({ document: { target, addReferences: additions, pasteNodes: vi.fn() } as never,
+    frozenRef: useRef(false), sceneIdRef, cardsRef: useRef([]), edgesRef: useRef([]), selectedRef: useRef(new Set<string>()),
     lastMouseRef: useRef({ x: 0, y: 0, over: true }), scrollRef: useRef(null), setSelected: selected,
-    toCanvas: (x, y) => ({ x, y }), cardWidth: 100, cardHeight: 100, onDropGenerations: generations, onLocalRefsAdded: localRefs });
+    toCanvas: (x, y) => ({ x, y }), cardWidth: 100, cardHeight: 100, onDropGenerations: generations,
+    onDropHubItems: grouped ? mixedDrops : undefined, onLocalRefsAdded: localRefs });
   return null;
 }
 function event(raw: string, files: File[] = [], others: Record<string, string> = {}) {
@@ -45,7 +50,7 @@ function localDrag() {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   fixture.identity = { hub_id: "fixturehub", account_id: "" };
-  additions.mockClear(); generations.mockClear(); selected.mockClear(); localRefs.mockClear(); vi.mocked(flashMsg).mockClear();
+  additions.mockClear(); generations.mockClear(); mixedDrops.mockReset(); selected.mockClear(); localRefs.mockClear(); vi.mocked(flashMsg).mockClear();
   vi.mocked(api.uploadReferenceFiles).mockReset().mockResolvedValue({ saved: [], skipped: [] });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host); act(() => root.render(<Host />));
 });
@@ -89,6 +94,16 @@ it("unsupported media is skipped with a count", () => {
   act(() => handlers.onDrop(event(marker([{ ...asset, type: "text" }]))));
   expect(additions).not.toHaveBeenCalled(); expect(flashMsg).toHaveBeenCalledWith(expect.stringContaining("1개는 이미지"));
 });
+it("disabled D diagnostics do not read the event timestamp or call trace producers", () => {
+  const begin = vi.spyOn(dragTrace,"beginNativeDropTrace");
+  const segment = vi.spyOn(dragTrace,"traceNativeDropSegment");
+  const output = vi.spyOn(console,"info").mockImplementation(() => {});
+  const drop = event(marker());
+  Object.defineProperty(drop,"timeStamp",{get:() => {throw new Error("trace-only timestamp read");}});
+  act(() => handlers.onDrop(drop));
+  expect(begin).not.toHaveBeenCalled(); expect(segment).not.toHaveBeenCalled(); expect(output).not.toHaveBeenCalled();
+  expect(additions).toHaveBeenCalledTimes(1);
+});
 it("local import placeholders appear after the Hub-reference slots", async () => {
   let finish!: (value: { saved: []; skipped: [] }) => void;
   vi.mocked(api.uploadReferenceFiles).mockReturnValue(new Promise(resolve => { finish=resolve; }));
@@ -96,6 +111,21 @@ it("local import placeholders appear after the Hub-reference slots", async () =>
   act(() => handlers.onDrop(drop));
   expect(handlers.pendingImports[0].x).toBe(130);
   await act(async () => { finish({ saved:[], skipped:[] }); });
+});
+
+it.each(["resolve","reject","scene"])("generation completion clears its transient placeholder (%s)", async ending => {
+  let resolve!: () => void, reject!: (error: Error) => void;
+  generations.mockReturnValueOnce(new Promise<void>((yes,no) => { resolve=yes; reject=no; }));
+  act(() => handlers.onDrop(event(marker([generation] as never))));
+  expect(handlers.pendingImports).toEqual([expect.objectContaining({ sceneId:"s",x:10,y:20,loading:true,error:null })]);
+  expect(additions).not.toHaveBeenCalled();
+  if (ending === "scene") {
+    act(() => root.render(<Host sceneId="other" />));
+    expect(handlers.pendingImports).toHaveLength(0);
+  }
+  await act(async () => ending === "reject" ? reject(new Error("fixture failure")) : resolve());
+  expect(handlers.pendingImports).toHaveLength(0);
+  expect(additions).not.toHaveBeenCalled();
 });
 
 it("validated same-Hub native generations use one legacy genlist callback despite multi-output D", () => {
@@ -131,8 +161,49 @@ it.each(["no-origin", "wrong-origin", "no-legacy"])("%s retains D item semantics
   const others = mode === "no-legacy" ? { [DRAG_TYPES.hubOrigin]:"fixturehub" }
     : { ...(mode === "wrong-origin" ? { [DRAG_TYPES.hubOrigin]:"otherhub" } : {}), [DRAG_TYPES.generation]:"g2" };
   act(() => handlers.onDrop(event(marker(items as never), [], others)));
-  expect(generations).toHaveBeenCalledTimes(2);
-  expect(generations.mock.calls.map(call => call[2][0].file_path)).toEqual(items.map(item => item.file_path));
+  expect(generations).toHaveBeenCalledExactlyOnceWith(["g","g"], { x:10, y:20 }, items,
+    [{ x:10, y:20 }, { x:130, y:20 }]);
+});
+
+it("100 generation D items keep their original centers and enter the document callback once", () => {
+  const items = Array.from({ length:100 }, (_, index) => ({ ...generation, generation_id:`g${index}` }));
+  act(() => handlers.onDrop(event(marker(items as never))));
+  expect(generations).toHaveBeenCalledExactlyOnceWith(items.map(item => item.generation_id), { x:10, y:20 }, items,
+    items.map((_, index) => ({ x:10 + index*120, y:20 })));
+  expect(additions).not.toHaveBeenCalled(); expect(api.uploadReferenceFiles).not.toHaveBeenCalled();
+});
+
+it("a grouped receiver receives mixed D entries once after validation without legacy document calls", () => {
+  act(() => root.render(<Host grouped />));
+  act(() => handlers.onDrop(event(marker([generation,asset,url] as never))));
+  expect(mixedDrops).toHaveBeenCalledTimes(1);
+  const [items, point, positions] = mixedDrops.mock.calls[0];
+  expect(items).toEqual([generation,
+    {kind:"reference",ref:expect.objectContaining({file_path:"asset:P|hub.png",origin:"asset",type:"image"})},
+    {kind:"reference",ref:expect.objectContaining({file_path:url.url,origin:"asset",type:"audio"})},
+  ]);
+  expect(point).toEqual({x:10,y:20}); expect(positions).toEqual([10,130,250].map(x => ({x,y:20})));
+  expect(generations).not.toHaveBeenCalled(); expect(additions).not.toHaveBeenCalled();
+  expect(selected).not.toHaveBeenCalled(); expect(localRefs).not.toHaveBeenCalled();
+});
+
+it("a grouped mixed drop tracks one transient placeholder until the whole operation completes", async () => {
+  let finish!: () => void;
+  mixedDrops.mockReturnValue(new Promise<void>(resolve => { finish=resolve; }));
+  act(() => root.render(<Host grouped />));
+  act(() => handlers.onDrop(event(marker([asset,generation,url] as never))));
+  expect(handlers.pendingImports).toEqual([expect.objectContaining({sceneId:"s",x:10,y:20,count:3,loading:true})]);
+  expect(additions).not.toHaveBeenCalled(); expect(generations).not.toHaveBeenCalled();
+  await act(async () => finish()); expect(handlers.pendingImports).toHaveLength(0);
+});
+
+it.each(["malformed","foreign","account"])("grouped receiver cannot bypass %s D validation", reason => {
+  act(() => root.render(<Host grouped />));
+  const raw = reason === "malformed" ? "{" : marker([generation,asset] as never,
+    reason === "foreign" ? {hub_id:"otherhub"} : {account_id:"other@fixture.invalid"});
+  act(() => handlers.onDrop(event(raw)));
+  expect(mixedDrops).not.toHaveBeenCalled(); expect(generations).not.toHaveBeenCalled(); expect(additions).not.toHaveBeenCalled();
+  expect(flashMsg).toHaveBeenCalled();
 });
 it("origin without D leaves the existing generation gesture unchanged", () => {
   const drop = event("", [], { [DRAG_TYPES.hubOrigin]:"fixturehub", [DRAG_TYPES.generation]:"g2" });

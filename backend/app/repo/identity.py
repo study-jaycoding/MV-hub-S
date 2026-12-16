@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 import sqlite3
+import sys
+from contextlib import contextmanager
 from typing import Any, Literal, Optional
 
 from ..config import DEFAULT_WORKER_ID, DEFAULT_WORKER_NAME
-from ..db import get_connection
+from ..db import get_connection, _native_setting_trace, _native_setting_span, _flush_native_setting_trace
 from ..emailnorm import norm_email
 from ._common import _UID_RE, _email_localpart
 from ._visibility import team_generation_visibility_clause
@@ -1440,7 +1443,70 @@ def set_creator_name(uid: str, name: Optional[str], overwrite: bool = True) -> N
 
 
 # ── 앱 설정 / 제공자 신원 ─────────────────────────────────────────────────
+@contextmanager
+def _traced_setting_connection():
+    with _native_setting_span("setting_context_enter"):
+        manager = get_connection()
+        connection = manager.__enter__()
+    try:
+        yield connection
+    except BaseException:
+        with _native_setting_span("setting_context_exit"):
+            suppressed = manager.__exit__(*sys.exc_info())
+        if not suppressed:
+            raise
+    else:
+        with _native_setting_span("setting_context_exit"):
+            manager.__exit__(None, None, None)
+
+
+@contextmanager
+def _setting_read_connection(tracer):
+    token = _native_setting_trace.set((tracer, []))
+    try:
+        with _native_setting_span("setting_read"):
+            with _traced_setting_connection() as conn:
+                with _native_setting_span("setting_sql"):
+                    yield conn
+    finally:
+        try:
+            _flush_native_setting_trace()
+        finally:
+            _native_setting_trace.reset(token)
+
+
+def _get_setting_traced(key, default, tracer):
+    with _setting_read_connection(tracer) as conn:
+        row = conn.execute(
+            "SELECT value FROM app_setting WHERE key=?", (key,)
+        ).fetchone()
+    return row["value"] if row and row["value"] is not None else default
+
+
+def get_settings(keys: tuple[str, ...]) -> dict[str, Optional[str]]:
+    """Read related stored settings in one statement and connection, without caching."""
+    keys = tuple(dict.fromkeys(keys))
+    if not keys:
+        return {}
+    tracer = None
+    if os.environ.get("MVHUB_DRAG_TRACE") == "1":
+        from ..services import windows_drag
+        if windows_drag._trace_request.get() and _native_setting_trace.get() is None:
+            tracer = windows_drag
+    with (_setting_read_connection(tracer) if tracer is not None else get_connection()) as conn:
+        marks = ",".join("?" for _ in keys)
+        rows = conn.execute(
+            f"SELECT key,value FROM app_setting WHERE key IN ({marks})", keys
+        ).fetchall()
+    values = {row["key"]: row["value"] for row in rows}
+    return {key: values.get(key) for key in keys}
+
+
 def get_setting(key: str, default: Optional[str] = None) -> Optional[str]:
+    if os.environ.get("MVHUB_DRAG_TRACE") == "1":
+        from ..services import windows_drag
+        if windows_drag._trace_request.get() and _native_setting_trace.get() is None:
+            return _get_setting_traced(key, default, windows_drag)
     with get_connection() as conn:
         row = conn.execute(
             "SELECT value FROM app_setting WHERE key=?", (key,)

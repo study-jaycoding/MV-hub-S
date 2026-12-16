@@ -436,6 +436,16 @@ const paramsCache = new Map<string, ModelParamsOut>(); // 완료된 결과 — �
 const paramsInflight = new Map<string, Promise<ModelParamsOut>>(); // 진행 중 요청 — 중복 요청 흡수
 const costCache = new Map<string, CostEstimate>();
 const costInflight = new Map<string, Promise<CostEstimate>>();
+const warmQueue = new Map<string, () => Promise<void>>();
+const warming = new Set<string>();
+function drainWarmups(): void {
+  while (warming.size < 2 && warmQueue.size) {
+    const [model, run] = warmQueue.entries().next().value!;
+    warmQueue.delete(model);
+    warming.add(model);
+    void run().catch(() => {}).finally(() => { warming.delete(model); drainWarmups(); });
+  }
+}
 const PARAMS_TTL_SECONDS = 3600;
 const COST_TTL_SECONDS = 12 * 3600;
 // 구 서버의 메타데이터 없는 응답은 수신 시각으로 재조회만 예약하고, 서버 저장시각을 만들지 않는다.
@@ -814,7 +824,7 @@ export function useModels(
   useEffect(() => {
     if (!policyReady) return;
     // 기본옵션을 제약 보정까지 적용해 '정착' 상태로 만든 뒤 그 비용을 예열(모델 선택 시 cost effect 가 낼 키와 일치).
-    const warmCost = (m: string, params: ModelParam[]) => {
+    const warmCost = async (m: string, params: ModelParam[]) => {
       let opts = defaultOptions(params, m);
       for (let i = 0; i < 4; i++) {
         const c = correctedOptions(m, params, opts);
@@ -824,26 +834,28 @@ export function useModels(
       const key = costKey(m, opts);
       const cached = costCache.get(key);
       if (cached && cacheFresh(cached, COST_TTL_SECONDS)) return;
-      loadCost(key, m, normalizeSeedanceDraftParams(m, opts))
-        .then((r) => {
-          if (!cacheFresh(r, COST_TTL_SECONDS)) return loadCost(key, m, normalizeSeedanceDraftParams(m, opts), true);
-        })
-        .catch(() => {});
+      try {
+        const result = await loadCost(key, m, normalizeSeedanceDraftParams(m, opts));
+        if (!cacheFresh(result, COST_TTL_SECONDS)) await loadCost(key, m, normalizeSeedanceDraftParams(m, opts), true);
+      } catch { /* 비용 실패가 스키마 갱신을 막지 않는다. */ }
     };
     for (const m of [...ALLOWED.image, ...ALLOWED.video].filter((jt) => !blocked(jt))) {
-      const cached = paramsCache.get(m);
-      if (cached) {
-        warmCost(m, cached.params);
-        if (cacheFresh(cached, PARAMS_TTL_SECONDS)) continue;
-      }
-      if (!warmDue(m)) continue; // 잇달아 실패한 모델 — 기다리는 중(실제 선택은 위 모델 effect 가 바로 묻는다)
-      loadModelParams(m)
-        .then(async (r) => {
-          warmCost(m, r.params);
-          if (r.params.length && !cacheFresh(r, PARAMS_TTL_SECONDS)) warmCost(m, (await loadModelParams(m, true)).params);
-        })
-        .catch(() => {});
+      if (warming.has(m) || warmQueue.has(m)) continue;
+      // Queued models are not in paramsInflight: a user's selection can query immediately.
+      warmQueue.set(m, async () => {
+        if (!modelAllowed({ allowed: allowedRef.current }, m)) return;
+        const cached = paramsCache.get(m);
+        if (cached) {
+          await warmCost(m, cached.params);
+          if (cacheFresh(cached, PARAMS_TTL_SECONDS)) return;
+        }
+        if (!warmDue(m)) return;
+        const result = await loadModelParams(m);
+        await warmCost(m, result.params);
+        if (result.params.length && !cacheFresh(result, PARAMS_TTL_SECONDS)) await warmCost(m, (await loadModelParams(m, true)).params);
+      });
     }
+    drainWarmups();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [policyReady, allowed]);
 

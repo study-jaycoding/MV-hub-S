@@ -38,7 +38,7 @@ beforeEach(() => {
   mocks.capabilities.mockReset().mockResolvedValue({ supported: true }); mocks.flash.mockReset(); mocks.dropped.mockReset();
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); setApiPause(null); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { act(() => root.unmount()); host.remove(); setApiPause(null); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 async function show(ids = ["g2","g1"], allow = true, all = ["g1","g2"]) {
   const props: ComponentProps<typeof ThumbnailGrid> = { generations: gens(all), selectedIds: new Set(ids), tab: "my", scale: 1, fill: true,
     layout: "grid", groupByDate: false, dimDeleted: false, allowNativeDrag: allow, onSelectedChange: noop, onToggleSelect: noop, onSetSource: noop, onSetTags: noop,
@@ -61,13 +61,53 @@ async function end(effect = "none") {
   const event = new Event("dragend",{ bubbles:true }); Object.defineProperty(event,"dataTransfer",{ value:{ dropEffect:effect } });
   await act(async () => { host.querySelector(".gen-grid")!.dispatchEvent(event); });
 }
-const downloads = () => mocks.native.mock.calls.filter(call => call[1] === true);
+const downloads = () => mocks.native.mock.calls.filter(call => call[1] === true && !call[4]?.discardPrepared);
 const executions = () => mocks.native.mock.calls.filter(call => call[1] === false && !call[4]?.cacheOnly);
 const localDrop = () => readHubDrop({ types:[DRAG_TYPES.hubItems, DRAG_TYPES.hubOrigin, DRAG_TYPES.generation], files:[], items:[],
   getData:(type:string) => type === DRAG_TYPES.hubItems ? JSON.stringify({ v:1, hub_id:"fixturehub", account_id:"", board_local:0,
     items:[{ kind:"generation", generation_id:"g1", file_path:"/media/g1.png", name:"picked", type:"image" }] })
     : type === DRAG_TYPES.hubOrigin ? "fixturehub" : "g1",
 } as unknown as DataTransfer, null, [DRAG_TYPES.generation]);
+
+it("links prepare and start with one gesture id and fences cancellation separately", async () => {
+  const drag = prepareNativeGenerationDrag(["g1"]);
+  await Promise.resolve();
+  await drag.start();
+  const prepareCall = mocks.native.mock.calls.find(call => call[1] && !call[4]?.discardPrepared)!;
+  const startCall = executions()[0];
+  expect(prepareCall[4].dragId).toBe(startCall[4].dragId);
+  expect(startCall[4].dragId).toMatch(/^[a-f0-9-]{36}$/);
+  await vi.waitFor(() => expect(mocks.native.mock.calls.some(call => call[4]?.cacheOnly && call[4].dragId !== startCall[4].dragId)).toBe(true));
+  const nextId=mocks.native.mock.lastCall![4].dragId;
+  drag.cancel(); drag.cancel();
+  const discarded = mocks.native.mock.calls.filter(call => call[4]?.discardPrepared);
+  expect(discarded).toHaveLength(1);
+  expect(discarded[0][4].dragId).toBe(nextId);
+  expect(discarded[0][4].cacheOnly).toBe(true);
+  expect(discarded[0][3].aborted).toBe(false);
+  const next = prepareNativeGenerationDrag(["g1"]);
+  expect(mocks.native.mock.lastCall![4].dragId).not.toBe(startCall[4].dragId);
+  next.cancel();
+});
+
+it("rotates the id when an aborted cache probe becomes a download prepare", () => {
+  const drag = prepareNativeGenerationDrag(["g1"], undefined, {cacheOnly:true});
+  const first = mocks.native.mock.lastCall!;
+  drag.prepare();
+  const second = mocks.native.mock.lastCall!;
+  expect(first[3].aborted).toBe(true);
+  expect(second[4].dragId).not.toBe(first[4].dragId);
+  expect(second[1]).toBe(true);
+  drag.cancel();
+});
+
+it("uses ready/total counts in the fallback notice without claiming missing local originals", async () => {
+  mocks.native.mockImplementation(async (_ids,prepare) => prepare ? ready : {dropped:true,missing:2,files:3,total:5});
+  const drag=prepareNativeGenerationDrag(["g1"]);
+  await Promise.resolve(); await drag.start();
+  expect(mocks.flash).toHaveBeenCalledWith("폴더용 파일은 3/5개 준비됐어요. 보드·Hub는 파일이 준비되지 않은 항목도 받아 원본을 가져옵니다.");
+  drag.cancel();
+});
 
 it.each(["result", "error", "cancel"])("only the executing generation request owns the local identity exception until %s", async ending => {
   let finish!: (value: { dropped:boolean }) => void, fail!: (error: Error) => void;
@@ -87,7 +127,7 @@ it.each(["result", "error", "cancel"])("only the executing generation request ow
 it("클릭만으로 받지 않고 같은 묶음의 끝난 캐시 확인을 재사용한다", async () => {
   await show(); await pointer(); window.dispatchEvent(new Event("pointerup")); await pointer();
   expect(mocks.native).toHaveBeenCalledTimes(1); expect(downloads()).toHaveLength(0);
-  expect(mocks.native.mock.calls[0][4]).toEqual({ cacheOnly:true, grabbedId:"g2" });
+  expect(mocks.native.mock.calls[0][4]).toMatchObject({ cacheOnly:true, grabbedId:"g2", dragId:expect.any(String) });
 });
 it("클릭으로 끝난 미완료 확인과 다른 카드의 확인은 취소한다", async () => {
   mocks.native.mockReturnValue(new Promise(() => {})); await show(); await pointer();
@@ -100,7 +140,7 @@ it("준비된 선택 순서와 집은 id로 Windows 끌기 한 번, finally 끝 
   try {
     await show(); await pointer(); const { event } = await drag(); expect(event.defaultPrevented).toBe(true);
     expect(executions()).toHaveLength(1); expect(executions()[0][0]).toEqual(["g1","g2"]);
-    expect(executions()[0][4]).toEqual({ grabbedId:"g2", cacheOnly:false });
+    expect(executions()[0][4]).toMatchObject({ grabbedId:"g2", cacheOnly:false, dragId:expect.any(String) });
     expect(ended).toHaveBeenCalledTimes(1); expect(isResultNativeDragActive()).toBe(false);
     const data: Record<string,string> = { [DRAG_TYPES.generationList]:"g1,g2",[DRAG_TYPES.generation]:"g2" };
     const drop = new Event("drop",{ bubbles:true,cancelable:true }); Object.defineProperty(drop,"dataTransfer",{ value:{ types:[...Object.keys(data),"Files"], getData:(key:string)=>data[key] ?? "", dropEffect:"none" } });
@@ -114,7 +154,7 @@ it("캐시 원본이 없어도 기다림 없이 Windows 표시 끌기를 요청�
     ? { ready:false,files:0 } : { dropped:true,missing:2 });
   await show(); await pointer(); const first = await drag();
   expect(first.event.defaultPrevented).toBe(true); expect(downloads()).toHaveLength(1); expect(executions()).toHaveLength(1);
-  expect(mocks.flash).toHaveBeenCalledWith(expect.stringContaining("2개는 아직 이 PC"));
+  expect(mocks.flash).toHaveBeenCalledWith(expect.stringContaining("폴더용 파일은 0/2개 준비됐어요"));
 });
 it("준비 조회가 끝나지 않아도 실제 끌기는 즉시 요청한다", async () => {
   mocks.native.mockImplementation((_ids, prepare, _time, _signal, options) => options?.cacheOnly || prepare
@@ -126,18 +166,225 @@ it("준비 조회가 끝나지 않아도 실제 끌기는 즉시 요청한다", 
 it("첫 표시 끌기가 끝나도 사전 받기는 남고, 완료 뒤 두 번째 끌기는 파일을 쓴다", async () => {
   let prepared!: (value: typeof ready) => void;
   let cached = false;
-  mocks.native.mockImplementation((_ids, prepare, _time, _signal, options) => options?.cacheOnly
-    ? Promise.resolve({ ready:cached, files:cached ? 2 : 0 })
-    : prepare ? new Promise(resolve => { prepared = value => { cached = true; resolve(value); }; })
-    : Promise.resolve({ dropped:true, files:cached ? 2 : 0, missing:cached ? 0 : 2 }));
+  const registered=new Set<string>(), consumed=new Set<string>(), fileCounts:number[]=[];
+  mocks.native.mockImplementation((_ids, prepare, _time, _signal, options) => {
+    const id=options!.dragId!;
+    if(options?.discardPrepared) { registered.delete(id); consumed.add(id); return Promise.resolve({ready:false,files:0}); }
+    if(options?.cacheOnly) {
+      if(cached && !consumed.has(id)) registered.add(id);
+      return Promise.resolve({ready:registered.has(id),files:registered.has(id) ? 2 : 0});
+    }
+    if(prepare) return new Promise(resolve => { prepared=value => {
+      cached=true; if(!consumed.has(id)) registered.add(id); resolve(value);
+    }; });
+    const files=registered.has(id) && !consumed.has(id) ? 2 : 0;
+    consumed.add(id); registered.delete(id); fileCounts.push(files);
+    return Promise.resolve({dropped:true,files,missing:2-files});
+  });
   await show(); await pointer(); await drag();
   const prepSignal = downloads()[0][3] as AbortSignal;
   expect(prepSignal.aborted).toBe(false); expect(executions()).toHaveLength(1);
   await act(async () => { prepared(ready); });
   await pointer(); await drag();
   expect(downloads()).toHaveLength(1); expect(executions()).toHaveLength(2);
+  expect(fileCounts).toEqual([0,2]);
+  const second=executions()[1], first=executions()[0];
+  expect(second[4].dragId).not.toBe(first[4].dragId);
+  const check=mocks.native.mock.calls.findIndex(call=>call[4]?.cacheOnly && call[4].dragId===second[4].dragId);
+  expect(check).toBeGreaterThan(-1);
+  expect(check).toBeLessThan(mocks.native.mock.calls.indexOf(second));
   expect(mocks.flash).toHaveBeenCalledTimes(1);
   expect(prepSignal.aborted).toBe(false);
+});
+
+it.each(["dropped","button_up","expired"])("same handle renews a consumed id after %s without another download",async outcome=>{
+  const registered=new Set<string>(), consumed=new Set<string>(), files:number[]=[];
+  mocks.native.mockImplementation(async (_ids,prepare,_time,_signal,options)=>{
+    const id=options!.dragId!;
+    if(options?.discardPrepared) { consumed.add(id); registered.delete(id); return {ready:false,files:0}; }
+    if(prepare || options?.cacheOnly) {
+      if(!consumed.has(id)) registered.add(id);
+      return {ready:registered.has(id),files:registered.has(id) ? 1 : 0};
+    }
+    files.push(registered.has(id) && !consumed.has(id) ? 1 : 0);
+    consumed.add(id); registered.delete(id);
+    return {dropped:outcome==="dropped",reason:outcome};
+  });
+  const onPrepared=vi.fn();
+  const handle=prepareNativeGenerationDrag(["g1"],onPrepared);
+  await vi.waitFor(()=>expect(handle.status).toBe("ready"));
+  await handle.start();
+  const first=executions()[0][4].dragId;
+  await vi.waitFor(()=>expect(mocks.native.mock.calls.some(call=>call[4]?.cacheOnly && call[4].dragId!==first)).toBe(true));
+  await handle.start();
+  expect(files).toEqual([1,1]);
+  expect(executions()[1][4].dragId).not.toBe(first);
+  expect(downloads()).toHaveLength(1);
+  expect(onPrepared).toHaveBeenCalledTimes(1); // Re-registering the same files does not repaint the hint.
+  handle.cancel();
+});
+
+it.each([11_000,16_000,30_000])("recreates the same idle selection after %ims before reusing a 15s server lease",async idle=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  vi.setSystemTime(new Date("2026-12-16T00:00:00Z"));
+  const registered=new Map<string,number>(), consumed=new Set<string>(), files:number[]=[];
+  mocks.native.mockImplementation(async (_ids,prepare,_time,_signal,options)=>{
+    const id=options!.dragId!;
+    if(options?.discardPrepared) { consumed.add(id); registered.delete(id); return {ready:false,files:0}; }
+    if(prepare || options?.cacheOnly) {
+      if(!consumed.has(id)) registered.set(id,Date.now()+15_000);
+      return {ready:registered.has(id),files:registered.has(id) ? 1 : 0};
+    }
+    files.push(!consumed.has(id) && (registered.get(id) ?? 0)>Date.now() ? 1 : 0);
+    consumed.add(id); registered.delete(id);
+    return {dropped:true,files:files.at(-1),missing:1-files.at(-1)!};
+  });
+  await show(["g1"],true,["g1"]); await pointer("g1"); await drag("g1");
+  const first=executions()[0];
+  vi.setSystemTime(Date.now()+idle);
+  await pointer("g1"); await drag("g1");
+  const second=executions()[1];
+  expect(files).toEqual([1,1]);
+  expect(second[4].dragId).not.toBe(first[4].dragId);
+  const probe=mocks.native.mock.calls.findIndex(call=>call[4]?.cacheOnly && call[4].dragId===second[4].dragId);
+  expect(probe).toBeGreaterThan(-1);
+  expect(probe).toBeLessThan(mocks.native.mock.calls.indexOf(second));
+  expect(downloads()).toHaveLength(0);
+});
+
+it("keeps an old handle while downloading and renews its lease after completion",async()=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  vi.setSystemTime(new Date("2026-12-16T00:00:00Z"));
+  let receive!: (value:typeof ready)=>void;
+  let available=1;
+  const active=new Set<string>(), leases=new Map<string,number>(), consumed=new Set<string>(), files:number[]=[];
+  mocks.native.mockImplementation((_ids,prepare,_time,_signal,options)=>{
+    const id=options!.dragId!;
+    if(options?.discardPrepared) { consumed.add(id); leases.delete(id); return Promise.resolve({ready:false,files:0}); }
+    if(prepare) {
+      active.add(id); // The first file is published while the second still downloads.
+      leases.set(id,Date.now()+15_000);
+      return new Promise(resolve=>{receive=value=>{available=2; active.delete(id); resolve(value);};});
+    }
+    if(options?.cacheOnly) {
+      if(!consumed.has(id)) leases.set(id,Date.now()+15_000);
+      return Promise.resolve({...ready,files:available});
+    }
+    const count=!consumed.has(id) && (active.has(id) || (leases.get(id) ?? 0)>Date.now()) ? available : 0;
+    consumed.add(id); leases.delete(id); files.push(count);
+    return Promise.resolve({dropped:true,files:count,missing:2-count});
+  });
+  const handle=prepareNativeGenerationDrag(["g1"]);
+  const downloadSignal=downloads()[0][3] as AbortSignal;
+  vi.setSystemTime(Date.now()+20_000);
+  expect(handle.cancelled).toBe(false);
+  await handle.start();
+  expect(handle.cancelled).toBe(false);
+  expect(downloadSignal.aborted).toBe(false);
+  receive(ready);
+  await vi.waitFor(()=>expect(mocks.native.mock.calls.some(call=>call[4]?.cacheOnly)).toBe(true));
+  expect(handle.cancelled).toBe(false);
+  await handle.start();
+  expect(files).toEqual([1,2]);
+  expect(downloads()).toHaveLength(1);
+  vi.setSystemTime(Date.now()+10_000);
+  expect(handle.cancelled).toBe(true);
+  handle.cancel();
+});
+
+it("does not extend the lease when a cache response arrives after expiry",async()=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  vi.setSystemTime(new Date("2026-12-16T00:00:00Z"));
+  let finish!: (value:typeof ready)=>void;
+  mocks.native.mockReturnValue(new Promise(resolve=>{finish=resolve;}));
+  const handle=prepareNativeGenerationDrag(["g1"],undefined,{cacheOnly:true});
+  vi.setSystemTime(Date.now()+16_000);
+  finish(ready);
+  await vi.waitFor(()=>expect(handle.status).toBe("ready"));
+  expect(handle.cancelled).toBe(true);
+  handle.cancel();
+});
+
+it.each([0,6_000,9_000])("held registration aged %ims first renews at 10s, then every 5s",async age=>{
+  vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout","setInterval","clearInterval"]});
+  vi.setSystemTime(new Date("2026-12-16T00:00:00Z"));
+  const handle=prepareNativeGenerationDrag(["g1"]);
+  await vi.waitFor(()=>expect(handle.status).toBe("ready"));
+  const registered=mocks.native.mock.calls[0][2];
+  vi.setSystemTime(registered+age);
+  const stop=handle.keepAlive();
+  const checks=()=>mocks.native.mock.calls.filter(call=>call[4]?.cacheOnly && !call[4]?.discardPrepared);
+  expect(checks()).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(10_000-age-1);
+  expect(checks()).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(checks()).toHaveLength(1);
+  expect(checks()[0][2]-registered).toBe(10_000);
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(checks()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(checks()).toHaveLength(2);
+  expect(checks()[1][2]-checks()[0][2]).toBe(5_000);
+  stop(); handle.cancel();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(["release","cancel","start"].flatMap(ending=>[0,21_000].map(elapsed=>({ending,elapsed}))))(
+  "held-handle cache-only renewal stops on $ending after $elapsed ms",async ({ending,elapsed})=>{
+  vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout","setInterval","clearInterval"]});
+  vi.setSystemTime(new Date("2026-12-16T00:00:00Z"));
+  const handle=prepareNativeGenerationDrag(["g1"]);
+  await vi.waitFor(()=>expect(handle.status).toBe("ready"));
+  await vi.advanceTimersByTimeAsync(9_000);
+  const stop=handle.keepAlive();
+  await vi.advanceTimersByTimeAsync(elapsed);
+  expect(handle.cancelled).toBe(false);
+  const checks=mocks.native.mock.calls.filter(call=>call[4]?.cacheOnly && !call[4]?.discardPrepared);
+  expect(checks).toHaveLength(elapsed ? 5 : 0); // First renewal at 10s, then 15/20/25/30s.
+  if(elapsed) expect(new Set(checks.map(call=>call[4].dragId))).toEqual(new Set([downloads()[0][4].dragId]));
+  expect(downloads()).toHaveLength(1);
+  if(ending==="release") stop();
+  else if(ending==="cancel") handle.cancel();
+  else await handle.start();
+  await Promise.resolve();
+  expect(vi.getTimerCount()).toBe(0);
+  const calls=mocks.native.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(mocks.native.mock.calls).toHaveLength(calls);
+  handle.cancel();
+});
+
+it("held cache probes do not overlap or delay the native start",async()=>{
+  vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout","setInterval","clearInterval"]});
+  vi.setSystemTime(new Date("2026-12-16T00:00:00Z"));
+  const handle=prepareNativeGenerationDrag(["g1"]);
+  await vi.waitFor(()=>expect(handle.status).toBe("ready"));
+  mocks.native.mockImplementation(async (_ids,prepare,_time,_signal,options)=>options?.cacheOnly && !options?.discardPrepared
+    ? new Promise(()=>{}) : prepare ? ready : {dropped:true});
+  await vi.advanceTimersByTimeAsync(9_000);
+  handle.keepAlive();
+  await vi.advanceTimersByTimeAsync(21_000);
+  expect(mocks.native.mock.calls.filter(call=>call[4]?.cacheOnly)).toHaveLength(1);
+  await handle.start();
+  expect(executions()).toHaveLength(1);
+  expect(vi.getTimerCount()).toBe(0);
+  handle.cancel();
+});
+
+it("does not expire a handle in the middle of an OS drag",async()=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  vi.setSystemTime(new Date("2026-12-16T00:00:00Z"));
+  let finish!: (value:{dropped:boolean})=>void;
+  mocks.native.mockImplementation((_ids,prepare,_time,_signal,options)=>prepare || options?.cacheOnly
+    ? Promise.resolve(ready) : new Promise(resolve=>{finish=resolve;}));
+  const handle=prepareNativeGenerationDrag(["g1"]);
+  await vi.waitFor(()=>expect(handle.status).toBe("ready"));
+  const pending=handle.start();
+  vi.setSystemTime(Date.now()+20_000);
+  expect(handle.cancelled).toBe(false);
+  finish({dropped:true}); await pending;
+  expect(handle.cancelled).toBe(false);
+  handle.cancel();
 });
 it("실제 끌기의 선택은 누른 뒤 바뀐 현재 묶음이다", async () => {
   await show(); await pointer(); await show(["g2"]); const result = await drag();

@@ -28,14 +28,183 @@ import {
   assetThumbUrl as buildAssetThumbUrl,
   assetTreeUrl,
 } from "./assetUrls";
-import { authFormHeaders, jsonBody, jsonFetch, throwHttpError } from "./http";
+import { authFormHeaders, getAuthToken, jsonBody, jsonFetch, throwHttpError } from "./http";
 import { pathPart, withQuery } from "./url";
 import { getAccountNamespace } from "./accountScope";
 import { EXPECT_ACCOUNT_HEADER } from "./hubFeatures";
 import type { AssetImportTarget, AssetReferenceIdentity, AssetSyncReceipt } from "../shared/contracts/assets";
 
+// The diagnostic harness sets this only for MVHUB_DRAG_TRACE=1 runs, before page load.
+// No server API or persistent browser setting is changed by this diagnostic switch.
+export const nativeDragTraceEnabled = () =>
+  (window as Window & { __MVHUB_DRAG_TRACE__?: boolean }).__MVHUB_DRAG_TRACE__ === true;
+type NativeDragSegment = { stage: string; at_ms: number; elapsed_ms: number };
+let nativeDragTraceSequence = 0;
+let nativeDragEdge: { at: number; cards: number; request_id: string; segments: NativeDragSegment[]; sent: boolean } | null = null;
+function emitNativeDragTrace(entry: object): void {
+  queueMicrotask(() => {
+    try { console.info("native_drag", entry); }
+    catch { /* Diagnostic output must not affect input ownership or transmission. */ }
+  });
+}
+export function traceNativeDragSegment(stage: string, at?: number): void {
+  if (!nativeDragEdge) return;
+  const time = at ?? performance.now();
+  nativeDragEdge.segments.push({ stage, at_ms: time, elapsed_ms: time - nativeDragEdge.at });
+}
+export function traceNativeDragEdge(at: number, cards: number, pointerTimeStamp?: number): () => void {
+  const edge = { at, cards, request_id: `${Math.trunc(performance.timeOrigin)}:${++nativeDragTraceSequence}`,
+    segments: [] as NativeDragSegment[], sent: false };
+  nativeDragEdge = edge;
+  if (pointerTimeStamp !== undefined) traceNativeDragSegment("pointer_event", pointerTimeStamp);
+  traceNativeDragSegment("callback_enter", at);
+  return () => {
+    if (nativeDragEdge === edge) nativeDragEdge = null;
+    if (!edge.sent) emitNativeDragTrace({ stage: "frontend_segments", request_id: edge.request_id, time_origin_ms: performance.timeOrigin,
+      cards: edge.cards, outcome: "not_sent", segments: edge.segments });
+  };
+}
+
+export interface NativeDropTrace {
+  request_id: string;
+  time_origin_ms: number;
+  at: number;
+  segments: (NativeDragSegment & NativeDropDetails)[];
+  queued: boolean;
+}
+// Only synchronous D command execution owns this slot; nested commands restore it.
+export let activeNativeDropTrace: NativeDropTrace | undefined;
+export interface NativeDropDetails {
+  card_id?: string; card_ids?: string[]; count?: number; elapsed_work_ms?: number;
+  height_reads?: number; width_reads?: number; dom_count?: number; shape?: string;
+  ratio_unmeasured?: number; rendered?: number; kind_counts?: Record<string, number>; keep_reasons?: Record<string, number>;
+}
+interface NativeDropObservation {
+  owner: object; trace: NativeDropTrace; ids: Set<string>; remaining: Set<string>;
+  scope?: { sceneKey: string; authKey: string }; layoutStarted?: boolean; committed?: boolean; frame?: number;
+}
+let nativeDropOwners: WeakMap<object, NativeDropObservation[]> | undefined;
+let nativeDropScopes: Set<NativeDropObservation> | undefined;
+
+/** Callers check nativeDragTraceEnabled before allocating trace-only arguments. */
+export function traceNativeDropSegment(trace: NativeDropTrace, stage: string,
+  details?: NativeDropDetails, at?: number): void {
+  const time = at ?? performance.now();
+  trace.segments.push({ stage, at_ms: time, elapsed_ms: time - trace.at, ...details });
+  if (trace.queued) return;
+  trace.queued = true;
+  queueMicrotask(() => {
+    trace.queued = false;
+    const segments = trace.segments.splice(0);
+    try { console.info("native_drag", { stage: "frontend_drop", request_id: trace.request_id,
+      time_origin_ms: trace.time_origin_ms, segments }); }
+    catch { /* Diagnostic output must not affect the drop. */ }
+  });
+}
+export function beginNativeDropTrace(pointerTimeStamp: number): NativeDropTrace {
+  const at = performance.now();
+  const trace: NativeDropTrace = { request_id: `${Math.trunc(performance.timeOrigin)}:${++nativeDragTraceSequence}`,
+    time_origin_ms: performance.timeOrigin, at, segments: [], queued: false };
+  traceNativeDropSegment(trace, "drop_event", undefined, pointerTimeStamp);
+  traceNativeDropSegment(trace, "drop_begin", undefined, at);
+  return trace;
+}
+export function withNativeDropTrace<T>(trace: NativeDropTrace, run: () => T): T {
+  const previous = activeNativeDropTrace;
+  activeNativeDropTrace = trace;
+  try { return run(); }
+  finally { activeNativeDropTrace = previous; }
+}
+export function registerNativeDropTrace(owner: object, trace: NativeDropTrace, cardIds: string[], currentCards: readonly { id: string }[],
+  scope?: { sceneKey: string; authKey: string }): void {
+  nativeDropOwners ??= new WeakMap();
+  const pending = nativeDropOwners.get(owner) ?? [];
+  const existing = new Set(currentCards.map(card => card.id));
+  const ids = new Set(cardIds.filter(id => !existing.has(id)));
+  const entry: NativeDropObservation = { owner, trace, ids, remaining: new Set(ids), scope };
+  pending.push(entry);
+  if (scope) { nativeDropScopes ??= new Set(); nativeDropScopes.add(entry); }
+  nativeDropOwners.set(owner, pending);
+  traceNativeDropSegment(trace, "cards_prepared", { card_ids: cardIds });
+}
+export function finishNativeDropTrace(owner: object, trace: NativeDropTrace, acceptedIds: string[]): void {
+  traceNativeDropSegment(trace, "command_result", { card_ids: acceptedIds });
+  const pending = nativeDropOwners?.get(owner);
+  if (!pending) return;
+  for (const entry of pending) if (entry.trace === trace) {
+    const accepted = new Set(acceptedIds);
+    for (const id of entry.remaining) if (!accepted.has(id)) entry.remaining.delete(id);
+    for (const id of entry.ids) if (!accepted.has(id)) entry.ids.delete(id);
+  }
+  if (!acceptedIds.length) {
+    for (const entry of pending) if (entry.trace === trace) removeNativeDropObservation(owner, entry);
+  }
+}
+function removeNativeDropObservation(owner: object, entry: NativeDropObservation): void {
+  if (entry.frame !== undefined) cancelAnimationFrame(entry.frame);
+  nativeDropScopes?.delete(entry);
+  const next = nativeDropOwners?.get(owner)?.filter(item => item !== entry);
+  if (next?.length) nativeDropOwners!.set(owner, next);
+  else nativeDropOwners?.delete(owner);
+}
+export function clearNativeDropTraces(owner: object): void {
+  for (const entry of nativeDropOwners?.get(owner) ?? []) removeNativeDropObservation(owner, entry);
+}
+export function hasNativeDropTrace(owner: object): boolean { return !!nativeDropOwners?.get(owner)?.length; }
+export function needsNativeDropRenderCounts(owner: object, currentCards: readonly { id: string }[]): boolean {
+  return nativeDropOwners?.get(owner)?.some(entry => !entry.committed && currentCards.some(card => entry.ids.has(card.id))) ?? false;
+}
+export function nativeDropScopeTraces(sceneKey: string, authKey: string, owner?: object): NativeDropTrace[] {
+  return [...(nativeDropScopes ?? [])].filter(entry => entry.owner === owner && entry.scope?.sceneKey === sceneKey && entry.scope.authKey === authKey).map(entry => entry.trace);
+}
+export function traceNativeDropObservation(owner: object, stage: string, details?: NativeDropDetails, currentCards?: readonly { id: string }[]): void {
+  for (const entry of nativeDropOwners?.get(owner) ?? []) {
+    if (stage === "render_counts" && entry.committed) continue;
+    if (currentCards && !currentCards.some(card => entry.ids.has(card.id))) continue;
+    traceNativeDropSegment(entry.trace, stage, details);
+  }
+}
+export function traceNativeDropReactBegin(owner: object, currentCards: readonly { id: string }[]): void {
+  for (const entry of nativeDropOwners?.get(owner) ?? []) {
+    if (entry.layoutStarted || !currentCards.some(card => entry.ids.has(card.id))) continue;
+    entry.layoutStarted = true;
+    traceNativeDropSegment(entry.trace, "react_layout_begin");
+  }
+}
+export function traceNativeDropDom(owner: object, cardId: string): void {
+  for (const entry of nativeDropOwners?.get(owner) ?? []) {
+    if (!entry.remaining.delete(cardId)) continue;
+    traceNativeDropSegment(entry.trace, "dom_attached", { card_id: cardId });
+  }
+}
+export function traceNativeDropReactCommit(owner: object, currentCards: readonly { id: string }[]): void {
+  const pending = nativeDropOwners?.get(owner);
+  if (!pending) return;
+  const present = new Set(currentCards.map(card => card.id));
+  for (const entry of pending) {
+    if (entry.committed) continue;
+    // A synchronous flush of an older edit must not consume the D observation.
+    if (![...entry.ids].some(id => present.has(id))) continue;
+    // The applied snapshot, including culled cards, excludes command rejections.
+    for (const id of entry.remaining) if (!present.has(id)) entry.remaining.delete(id);
+    entry.committed = true;
+    traceNativeDropSegment(entry.trace, "react_layout_commit", { count: entry.remaining.size });
+    traceNativeDropSegment(entry.trace, "dom_summary", { dom_count: entry.ids.size - entry.remaining.size });
+    entry.frame = requestAnimationFrame(at => {
+      if (!nativeDragTraceEnabled()) { removeNativeDropObservation(owner, entry); return; }
+      traceNativeDropSegment(entry.trace, "next_frame", { dom_count: entry.ids.size - entry.remaining.size }, at);
+      entry.frame = requestAnimationFrame(second => {
+        if (nativeDragTraceEnabled()) traceNativeDropSegment(entry.trace, "next_frame_2", { dom_count: entry.ids.size - entry.remaining.size }, second);
+        removeNativeDropObservation(owner, entry);
+      });
+    });
+  }
+}
+
 /** 결과·레퍼런스를 Windows 끌기로 꺼낼 때 — generationAssets 는 그 결과의 그 파일만(캔버스 대표·레퍼런스), assets·urls 는 레퍼런스의 어셋·원격 파일. */
 export interface NativeGenerationDragOptions {
+  dragId?: string;
+  discardPrepared?: boolean;
   cacheOnly?: boolean;
   grabbedId?: string;
   generationAssets?: { generation_id: string; file_path: string }[];
@@ -517,21 +686,38 @@ export const assetsApi = {
   nativeAssetDragCapabilities: () =>
     jsonFetch<{ supported: boolean }>("/api/assets/native-drag-capabilities"),
   nativeGenerationDrag: (generationIds: string[], prepare: boolean, startedAtMs: number, signal: AbortSignal,
-    options?: NativeGenerationDragOptions) =>
-    jsonFetch<{ ready?: boolean; files?: number; generation_ids?: string[]; items?: { generation_id: string; files: number; state: string }[]; dropped?: boolean; reason?: string; missing?: number; message?: string }>("/api/assets/native-drag-generations", {
-      method: "POST",
-      headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
-      body: jsonBody({ generation_ids: generationIds, prepare, started_at_ms: startedAtMs,
+    options?: NativeGenerationDragOptions) => {
+    const edge = !prepare ? nativeDragEdge : null;
+    if (edge) traceNativeDragSegment("json_begin");
+    const body = jsonBody({ generation_ids: generationIds, prepare, started_at_ms: startedAtMs,
+          ...(options?.dragId ? { drag_id: options.dragId } : {}),
+          ...(options?.discardPrepared ? { discard_prepared: true } : {}),
         ...(options ? { cache_only: !!options.cacheOnly, grabbed_id: options.grabbedId } : {}),
         ...(options?.generationAssets?.length ? { generation_assets: options.generationAssets } : {}),
         ...(options?.assets?.length ? { assets: options.assets } : {}),
         ...(options?.urls?.length ? { urls: options.urls } : {}),
-        ...(options?.orderedItems?.length ? { ordered_items: options.orderedItems } : {}) }),
-      signal,
-    }),
-  nativeAssetDrag: (project: string, paths: string[], startedAtMs: number, signal: AbortSignal) =>
-    jsonFetch<{ dropped: boolean; reason?: string; missing?: number; message?: string }>("/api/assets/native-drag", {
+        ...(options?.orderedItems?.length ? { ordered_items: options.orderedItems } : {}) });
+    if (edge) traceNativeDragSegment("json_end");
+    const headers: Record<string, string> = { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() };
+    if (edge) headers["X-MVHub-Drag-Trace-Request"] = edge.request_id;
+      return jsonFetch<{ ready?: boolean; files?: number; total?: number; generation_ids?: string[]; items?: { generation_id: string; files: number; state: string }[]; dropped?: boolean; reason?: string; missing?: number; message?: string }>("/api/assets/native-drag-generations", {
       method: "POST",
+      ...(getAuthToken() ? { credentials: "omit" as const } : {}),
+      headers,
+      body,
+      signal,
+    }, undefined, edge ? { beforeAttempt: () => {
+      traceNativeDragSegment("fetch");
+      edge.sent = true;
+      emitNativeDragTrace({ stage: "frontend_edge_to_fetch", request_id: edge.request_id, cards: edge.cards, time_origin_ms: performance.timeOrigin,
+        started_at_ms: startedAtMs, elapsed_ms: edge.segments[edge.segments.length - 1].elapsed_ms,
+        segments: edge.segments });
+    } } : undefined);
+  },
+  nativeAssetDrag: (project: string, paths: string[], startedAtMs: number, signal: AbortSignal) =>
+      jsonFetch<{ dropped: boolean; reason?: string; missing?: number; files?: number; total?: number; message?: string }>("/api/assets/native-drag", {
+      method: "POST",
+      ...(getAuthToken() ? { credentials: "omit" as const } : {}),
       headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
       body: jsonBody({ project, paths, started_at_ms: startedAtMs }),
       signal,

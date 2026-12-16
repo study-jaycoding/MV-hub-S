@@ -198,6 +198,209 @@ def test_safe_join_preserves_long_extended_io_path(tmp_path):
     assert result.read_bytes() == b"long-path-content"
 
 
+def test_request_join_context_resolves_root_once_and_matches_uncached_join(tmp_path, monkeypatch):
+    base = tmp_path / "base"
+    base.mkdir()
+    relatives = [f"out/{index}.mp4" for index in range(100)]
+    expected = [path_safety.safe_join(base, relative) for relative in relatives]
+    original = Path.resolve
+    calls = []
+
+    def resolve(path, *args, **kwargs):
+        calls.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    context = path_safety.SafeJoinContext(base)
+    assert [path_safety.safe_join(base, relative, context=context) for relative in relatives] == expected
+    assert calls.count(base) == 1
+    assert len(calls) == 101  # One root proof plus every candidate's real link resolution.
+
+
+@pytest.mark.parametrize("relative", ["inside/../file.mp4", "../outside.mp4", "../../outside.mp4"])
+def test_request_join_context_retains_parent_traversal_decisions(tmp_path, relative):
+    base = tmp_path / "base"
+    (base / "inside").mkdir(parents=True)
+    assert path_safety.safe_join(base, relative, context=path_safety.SafeJoinContext(base)) == (
+        path_safety.safe_join(base, relative)
+    )
+
+
+def test_request_join_context_rejects_another_configured_root_before_io(tmp_path):
+    base, other = tmp_path / "base", tmp_path / "other"
+    context = path_safety.SafeJoinContext(base)
+    assert path_safety.safe_join(base, "one.mp4", context=context) == base / "one.mp4"
+    with mock.patch.object(Path, "resolve", side_effect=AssertionError("wrong root proof reached IO")):
+        assert path_safety.safe_join(other, "one.mp4", context=context) is None
+    assert path_safety.safe_join(other, "one.mp4", context=path_safety.SafeJoinContext(other)) == other / "one.mp4"
+
+
+@pytest.mark.parametrize("failure", [OSError("unavailable"), ValueError("bad root")])
+def test_request_join_context_keeps_failed_root_denied_without_repeated_io(tmp_path, failure):
+    context = path_safety.SafeJoinContext(tmp_path)
+    with mock.patch.object(Path, "resolve", side_effect=failure) as resolve:
+        assert path_safety.safe_join(tmp_path, "one.mp4", context=context) is None
+        assert path_safety.safe_join(tmp_path, "two.mp4", context=context) is None
+    assert resolve.call_count == 1
+
+
+@pytest.mark.parametrize("failure", [OSError("unavailable"), ValueError("bad candidate")])
+def test_request_join_context_candidate_failure_does_not_poison_valid_root(tmp_path, failure):
+    context = path_safety.SafeJoinContext(tmp_path)
+    candidate = tmp_path / "two.mp4"
+    with mock.patch.object(Path, "resolve", side_effect=[tmp_path, failure, candidate]) as resolve:
+        assert path_safety.safe_join(tmp_path, "one.mp4", context=context) is None
+        assert path_safety.safe_join(tmp_path, "two.mp4", context=context) is candidate
+    assert resolve.call_count == 3
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows incomplete resolution proof")
+@pytest.mark.parametrize("on_root", [False, True])
+def test_request_join_context_rejects_unresolved_parent_components(on_root):
+    source = Path(r"C:\base")
+    root = Path(r"C:\base\missing\..") if on_root else source
+    candidate = source / r"missing\..\..\outside.mp4"
+    context = path_safety.SafeJoinContext(source)
+    with mock.patch.object(Path, "resolve", side_effect=[root, candidate]):
+        assert path_safety.safe_join(source, "file.mp4", context=context) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows UNC/extended root proof")
+@pytest.mark.parametrize("unc", [False, True])
+@pytest.mark.parametrize("extended_root", [False, True])
+def test_request_join_context_preserves_unc_prefix_decisions_and_io_path(unc, extended_root):
+    plain = r"\\server\share\base" if unc else r"C:\base"
+    extended = "\\\\?\\UNC\\" + plain[2:] if unc else "\\\\?\\" + plain
+    base = Path(plain)
+    root = Path(extended if extended_root else plain)
+    inside = Path(plain) / "one.mp4"
+    second = Path(extended) / "two.mp4"
+    outside = Path(r"\\server\other\one.mp4" if unc else r"C:\outside\one.mp4")
+    context = path_safety.SafeJoinContext(base)
+    with mock.patch.object(Path, "resolve", side_effect=[root, inside, second, outside]) as resolve:
+        assert path_safety.safe_join(base, "one.mp4", context=context) is inside
+        assert path_safety.safe_join(base, "two.mp4", context=context) is second
+        assert path_safety.safe_join(base, "escape/one.mp4", context=context) is None
+    assert resolve.call_count == 4
+
+
+@pytest.mark.parametrize("junction", [False, True])
+def test_request_join_context_resolves_changed_candidate_links_each_time(tmp_path, junction):
+    if junction and os.name != "nt":
+        pytest.skip("Windows junction proof")
+    base, inside, outside = tmp_path / "base", tmp_path / "base" / "inside", tmp_path / "outside"
+    inside.mkdir(parents=True)
+    outside.mkdir()
+    link = base / "link"
+
+    def point_at(target):
+        if junction:
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            try:
+                link.symlink_to(target, target_is_directory=True)
+            except OSError as exc:
+                if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                    pytest.skip("Windows symbolic-link creation privilege is unavailable")
+                raise
+
+    point_at(inside)
+    context = path_safety.SafeJoinContext(base)
+    assert path_safety.safe_join(base, "link/file.mp4", context=context) == path_safety.safe_join(base, "link/file.mp4")
+    if junction:
+        link.rmdir()
+    else:
+        link.unlink()
+    point_at(outside)
+    assert path_safety.safe_join(base, "link/file.mp4", context=context) is None
+    assert path_safety.safe_join(base, "link/file.mp4") is None
+
+
+@pytest.mark.parametrize("kind", ["missing", "missing-parent", "file-as-parent"])
+def test_absence_probe_uses_one_stat_without_resolve(tmp_path, kind):
+    relative = "missing.png" if kind == "missing" else "parent/child.png"
+    if kind == "file-as-parent":
+        (tmp_path / "parent").write_bytes(b'not-a-directory')
+    seen = []
+    def stat(path):
+        seen.append(path)
+        return path.stat()
+    with mock.patch.object(Path, "resolve", side_effect=AssertionError("missing candidate resolved")):
+        assert path_safety.probe_relative_absence(tmp_path, relative, stat_file=stat)
+    assert seen == [tmp_path / relative]
+
+
+@pytest.mark.parametrize("kind", ["regular", "zero", "directory"])
+def test_absence_probe_never_shortcuts_existing_or_nonregular_candidates(tmp_path, kind):
+    target = tmp_path / "target.png"
+    if kind == "directory":
+        target.mkdir()
+    else:
+        target.write_bytes(b'fixture' if kind == "regular" else b'')
+    assert not path_safety.probe_relative_absence(tmp_path, "target.png")
+
+
+@pytest.mark.parametrize("error", [PermissionError("denied"), OSError("unknown IO"), ValueError("bad path")])
+def test_absence_probe_other_errors_require_the_original_guard(tmp_path, error):
+    stat = mock.Mock(side_effect=error)
+    assert not path_safety.probe_relative_absence(tmp_path, "candidate.png", stat_file=stat)
+    stat.assert_called_once_with(tmp_path / "candidate.png")
+
+
+@pytest.mark.parametrize("relative", [
+    "", ".", "..", "../escape.png", "nested/../escape.png", "nested\\..\\escape.png",
+    "/absolute.png", "\\absolute.png", r"C:\absolute.png", "C:relative.png",
+    r"\\server\share\file.png", r"\\?\C:\file.png", r"\\.\NUL",
+    "image.png:stream", "folder:stream/image.png", "file\x00.png", "file?.png", "folder/../NUL.png",
+])
+def test_absence_probe_excludes_nonclean_paths_before_stat(tmp_path, relative):
+    stat = mock.Mock(side_effect=AssertionError("unsafe syntax reached raw stat"))
+    assert not path_safety.probe_relative_absence(tmp_path, relative, stat_file=stat)
+    stat.assert_not_called()
+
+
+@pytest.mark.parametrize("device", ["CON", "NUL", "AUX", "PRN", *[f"COM{i}" for i in range(1, 10)],
+    *[f"LPT{i}" for i in range(1, 10)], "COM¹", "LPT²", "CONIN$", "CONOUT$", "CLOCK$"])
+@pytest.mark.parametrize("tail", ["", ".png", ".", " ", " .png", ".png. "])
+def test_absence_probe_excludes_windows_devices_and_spelling_variants(tmp_path, device, tail):
+    stat = mock.Mock(side_effect=AssertionError("device reached raw stat"))
+    assert not path_safety.probe_relative_absence(tmp_path, f"nested/{device.lower()}{tail}", stat_file=stat)
+    stat.assert_not_called()
+
+
+@pytest.mark.parametrize("relative", ["console.png", "NULish.png", "COM10.png", "LPT10.png", "nested/file.png"])
+def test_absence_probe_allows_regular_relative_names(tmp_path, relative):
+    stat = mock.Mock(side_effect=FileNotFoundError("missing"))
+    assert path_safety.probe_relative_absence(tmp_path, relative, stat_file=stat)
+    stat.assert_called_once_with(tmp_path / relative)
+
+
+def test_absence_probe_context_rejects_another_root_without_stat(tmp_path):
+    stat = mock.Mock(side_effect=AssertionError("different root was probed"))
+    context = path_safety.SafeJoinContext(tmp_path / "first")
+    assert not path_safety.probe_relative_absence(tmp_path / "second", "file.png", context=context, stat_file=stat)
+    stat.assert_not_called()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows configured-root junction")
+def test_absence_probe_uses_the_same_pinned_root_as_its_later_join(tmp_path):
+    import _winapi
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    (first / "kept.png").write_bytes(b'existing')
+    root = tmp_path / "root"
+    _winapi.CreateJunction(str(first), str(root))
+    context = path_safety.SafeJoinContext(root)
+    assert path_safety.safe_join(root, "kept.png", context=context) == first / "kept.png"
+    root.rmdir()
+    _winapi.CreateJunction(str(second), str(root))
+    assert not path_safety.probe_relative_absence(root, "kept.png", context=context)
+    assert path_safety.probe_relative_absence(root, "kept.png")
+    assert path_safety.safe_join(root, "kept.png", context=context) == first / "kept.png"
+
+
 def _fake_windll(wnet_code: int, unc: str = "", drive_type: int = 3):
     calls = []
 

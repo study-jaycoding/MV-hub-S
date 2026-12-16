@@ -10,6 +10,8 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, patch
@@ -38,6 +40,115 @@ if (argv[0] === 'spawn-tree') {
 _SYSTEM_NODE = shutil.which("node.exe") if os.name == "nt" else None
 
 
+class CliPathOffLoopTests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        from app.services import cli_bridge
+        self.bridge = cli_bridge
+        self.proc = AsyncMock(returncode=0)
+        self.proc.communicate.return_value = (b"fixture-output", b"")
+        self.spawn = patch.object(cli_bridge.asyncio, "create_subprocess_exec", new=AsyncMock(return_value=self.proc))
+        self.job = patch.object(cli_bridge.win_job, "new_process_job", return_value=None)
+        self.spawned = self.spawn.start()
+        self.created_job = self.job.start()
+        self.addCleanup(self.spawn.stop)
+        self.addCleanup(self.job.stop)
+
+    async def wait_event(self, event):
+        async with asyncio.timeout(1):
+            while not event.is_set():
+                await asyncio.sleep(.001)
+
+    async def test_run_resolves_argv_off_loop_and_preserves_arguments(self):
+        threads = []
+        def resolve():
+            threads.append(threading.get_ident())
+            return ["fixture-node", "fixture-cli.js"]
+        with patch.object(self.bridge, "cli_argv", side_effect=resolve):
+            self.assertEqual(await self.bridge._run("model", "list"), "fixture-output")
+        self.assertEqual(len(threads), 1)
+        self.assertNotEqual(threads[0], threading.get_ident())
+        self.assertEqual(self.spawned.await_args.args, ("fixture-node", "fixture-cli.js", "model", "list"))
+
+    async def test_resolution_cli_error_is_the_same_error_and_never_spawns(self):
+        error = self.bridge.CLIError("fixture CLI unavailable")
+        with patch.object(self.bridge, "cli_argv", side_effect=error):
+            with self.assertRaises(self.bridge.CLIError) as caught:
+                await self.bridge._run("model", "list")
+        self.assertIs(caught.exception, error)
+        self.created_job.assert_not_called()
+        self.spawned.assert_not_awaited()
+
+    async def test_loop_timer_runs_while_slow_resolution_is_pending(self):
+        entered, release = threading.Event(), threading.Event()
+        def resolve():
+            entered.set()
+            assert release.wait(2)
+            return ["fixture-cli"]
+        with patch.object(self.bridge, "cli_argv", side_effect=resolve):
+            task = asyncio.create_task(self.bridge._run("model", "list"))
+            try:
+                await self.wait_event(entered)
+                started = asyncio.get_running_loop().time()
+                await asyncio.sleep(.01)
+                self.assertLess(asyncio.get_running_loop().time()-started, .1)
+                self.assertFalse(task.done())
+            finally:
+                release.set()
+                await task
+
+    async def test_saturated_default_pool_does_not_block_the_loop(self):
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        entered, release = threading.Event(), threading.Event()
+        def block():
+            entered.set()
+            assert release.wait(2)
+        blocker = loop.run_in_executor(None, block)
+        task = None
+        with patch.object(self.bridge, "cli_argv", return_value=["fixture-cli"]) as resolve:
+            try:
+                await self.wait_event(entered)
+                task = asyncio.create_task(self.bridge._run("model", "list"))
+                started = loop.time()
+                await asyncio.sleep(.01)
+                self.assertLess(loop.time()-started, .1)
+                self.assertFalse(task.done())
+                resolve.assert_not_called()
+            finally:
+                release.set()
+                await blocker
+                if task is not None:
+                    await task
+
+    async def test_cancel_discards_resolution_result_without_spawning_or_losing_success_cache(self):
+        entered, release, finished = [threading.Event() for _ in range(3)]
+        resolve_argv = self.bridge.cli_argv
+        def resolve():
+            entered.set()
+            assert release.wait(2)
+            try:
+                return resolve_argv()
+            finally:
+                finished.set()
+        with (patch.object(self.bridge, "_CLI_PATH", None),
+              patch.object(self.bridge.shutil, "which", return_value="fixture-cli.exe"),
+              patch.object(self.bridge, "cli_argv", side_effect=resolve)):
+            task = asyncio.create_task(self.bridge._run("model", "list"))
+            try:
+                await self.wait_event(entered)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertFalse(finished.is_set())
+                self.created_job.assert_not_called()
+                self.spawned.assert_not_awaited()
+            finally:
+                release.set()
+                await self.wait_event(finished)
+            self.assertEqual(self.bridge._CLI_PATH, "fixture-cli.exe")
+            self.spawned.assert_not_awaited()
+
+
 def _make_npm_dir(root: Path, *, shim: str = "higgsfield.cmd", with_js: bool = True) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     shim_path = root / shim
@@ -63,6 +174,31 @@ class CliWindowsShimTests(IsolatedAsyncioTestCase):
     def tearDown(self):
         self.bridge._CLI_PATH = self._saved_cli
         self._tmp.cleanup()
+
+    async def test_run_retries_missing_cli_and_rechecks_node_after_caching_cli_path(self):
+        bridge = self.bridge
+        bridge._CLI_PATH = None
+        proc = AsyncMock(returncode=0)
+        proc.communicate.return_value = (b"fixture-output", b"")
+        with (patch.object(bridge.asyncio, "create_subprocess_exec", return_value=proc) as spawn,
+              patch.object(bridge.win_job, "new_process_job", return_value=None)):
+            with patch.object(bridge.shutil, "which", return_value=None) as which:
+                for _ in range(2):
+                    with self.assertRaises(bridge.CLIError):
+                        await bridge._run("model", "list")
+                self.assertEqual([call.args[0] for call in which.call_args_list], ["higgsfield", "hf"]*2)
+                self.assertIsNone(bridge._CLI_PATH)
+                spawn.assert_not_called()
+            shim = _make_npm_dir(self.root / "npm-cached-cli")
+            node = self.root / "path-node.exe"
+            node.write_bytes(b"")
+            def discover(name):
+                return str(node if name == "node.exe" else shim)
+            with patch.object(bridge.shutil, "which", side_effect=discover) as which:
+                for _ in range(2):
+                    self.assertEqual(await bridge._run("model", "list"), "fixture-output")
+                self.assertEqual([call.args[0] for call in which.call_args_list], ["higgsfield", "node.exe", "node.exe"])
+                self.assertEqual(bridge._CLI_PATH, str(shim))
 
     @skipUnless(_SYSTEM_NODE, "이 PC 에 node.exe 가 없다")
     async def test_windows_cli_arguments_are_literal(self):
@@ -122,6 +258,24 @@ class CliWindowsShimTests(IsolatedAsyncioTestCase):
                 with self.assertRaises(bridge.CLIError):
                     await bridge._run("model", "list", "--json", timeout=5)
                 spawn.assert_not_called()
+
+    async def test_cli_argv_searches_path_only_when_both_local_nodes_are_missing(self):
+        bridge = self.bridge
+        for location in ("shim", "bundle", "path"):
+            with self.subTest(location=location):
+                shim = _make_npm_dir(self.root / location / "higgsfield")
+                node = (shim.parent / "node.exe" if location == "shim" else
+                        shim.parent.parent / "node" / "node.exe" if location == "bundle" else
+                        self.root / "path-node.exe")
+                node.parent.mkdir(parents=True, exist_ok=True)
+                node.write_bytes(b"")
+                bridge._CLI_PATH = str(shim)
+                with patch.object(bridge.shutil, "which", return_value=str(node)) as which:
+                    self.assertEqual(bridge.cli_argv(), [str(node), str(shim.parent / _JS_REL)])
+                if location == "path":
+                    which.assert_called_once_with("node.exe")
+                else:
+                    which.assert_not_called()
 
     async def test_cli_argv_prefers_shim_node_then_bundle_runtime_then_path(self):
         bridge = self.bridge

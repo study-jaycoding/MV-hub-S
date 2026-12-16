@@ -11,7 +11,7 @@
 - **설정하는 곳** = 코드가 읽는 이름을 `.bat`/`.ps1` 이 `set X=`·`$env:X =` 로 주는 자리와 파이썬의 `os.environ["X"] = …`.
 - 스캔 범위는 `backend/app`·`backend/*.py`(서버 기동기 `serve.py` 등)·루트 `*.py`(`agent_push.py` 등)·`tools`·`release`·`deploy`·`frontend/src` 다. **시험 폴더(`backend/tests`·`frontend/tests`)는 보지 않는다** — 시험 전용 변수는 여기 없다.
 
-제품 환경변수 176개.
+제품 환경변수 178개.
 
 | 이름 | 기본값 | 직접 읽는 파일 | 설정하는 곳 |
 | --- | --- | --- | --- |
@@ -101,7 +101,7 @@
 | `CONTENT_HUB_PORT` | `"0"` `"8000"` `"8010"` | `backend/app/config.py` `run_agent_session.py` `tools/endurance_probe.py` `tools/server_watchdog.py` | `MV_agent.bat` `MV_server.bat` `test_dev_hub.bat` |
 | `CONTENT_HUB_PRESERVED_MEDIA_MAX_BYTES` | `str(50 * 1024 * 1024 * 1024)` | `backend/app/services/media_cache.py` | — |
 | `CONTENT_HUB_READ_ONLY` | `"0"` | `backend/app/config.py` | — |
-| `CONTENT_HUB_REMOTE_THUMB_CONCURRENCY` | `"4"` | `backend/app/services/thumbs.py` | — |
+| `CONTENT_HUB_REMOTE_THUMB_CONCURRENCY` | `"1"` | `backend/app/services/thumbs.py` | — |
 | `CONTENT_HUB_RESOLVE_CONNECT_ATTEMPTS` | `"3"` | `backend/app/services/resolve_bridge.py` | — |
 | `CONTENT_HUB_RESOLVE_CONNECT_RETRY_DELAY_SECONDS` | `"0.4"` | `backend/app/services/resolve_bridge.py` | — |
 | `CONTENT_HUB_RESOLVE_IMPORT_ATTEMPTS` | `"2"` | `backend/app/services/resolve_bridge.py` | — |
@@ -166,7 +166,9 @@
 | `MVHUB_CLI_TRACK_BUDGET` | `10` | `agent_push.py` | — |
 | `MVHUB_CMDCMDLINE` | `""` | `run_agent_session.py` | `MV_agent.bat` |
 | `MVHUB_DEV_FRONTEND_PORT` | `""` | `backend/app/routers/clean_feed.py` | `test_dev.bat` |
-| `MVHUB_DRAG_TRACE` | — | `backend/app/services/windows_drag.py` | — |
+| `MVHUB_DRAG_DEFER` | — | `backend/app/services/windows_drag.py` | — |
+| `MVHUB_DRAG_DEFER_WAKE` | — | `backend/app/services/windows_drag.py` | — |
+| `MVHUB_DRAG_TRACE` | — | `backend/app/db.py` `backend/app/main.py` `backend/app/repo/identity.py` `backend/app/services/media_cache.py` `backend/app/services/operational_logging.py` `backend/app/services/windows_drag.py` | — |
 | `MVHUB_EXECUTION_NONCE` | `""` `''` | `backend/app/services/release_update.py` `backend/app/services/runtime_activation.py` `run_agent_session.py` | `MV_agent.bat` `update_release_worker.bat` |
 | `MVHUB_LOCAL_URLS` | `"http://127.0.0.1:8010,http://127.0.0.1:8012"` | `backend/app/resources/resolve/MVHub_Importer.py` | — |
 | `MVHUB_MVBOARD_HOME` | — | `backend/app/services/mvboard_install.py` | — |
