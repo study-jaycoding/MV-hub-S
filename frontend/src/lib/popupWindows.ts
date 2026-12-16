@@ -338,14 +338,22 @@ let assetsElsewhere = false;
 let assetsWatch: BroadcastChannel | null = null;
 
 export function announceAssetsWindow(): void {
-  void canvasLocks()?.request(ASSETS_CHANNEL, () => new Promise<void>(() => {})).catch(() => {});
-  if (typeof BroadcastChannel === "undefined") return;
-  const channel = new BroadcastChannel(ASSETS_CHANNEL);
-  channel.onmessage = (event) => {
-    if (event.data === "ping") channel.postMessage("open");
+  const announce = () => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(ASSETS_CHANNEL);
+    channel.onmessage = (event) => {
+      if (event.data === "ping") channel.postMessage("open");
+    };
+    channel.postMessage("open");
+    window.addEventListener("pagehide", () => channel.postMessage("closed"));
   };
-  channel.postMessage("open");
-  window.addEventListener("pagehide", () => channel.postMessage("closed"));
+  const locks = canvasLocks();
+  if (!locks) return announce();
+  // 쥔 뒤에만 알린다 — 먼저 알리면 본창이 이 잠금을 먼저 얻어 살아 있는 이 창을 닫혔다고 본다
+  void locks.request(ASSETS_CHANNEL, () => {
+    announce();
+    return new Promise<void>(() => {});
+  }).catch(announce);
 }
 
 function setAssetsElsewhere(next: boolean): void {
@@ -359,8 +367,23 @@ function watchAssetsElsewhere(): void {
   assetsWatch = new BroadcastChannel(ASSETS_CHANNEL);
   assetsWatch.onmessage = (event) => {
     if (event.data === "open" || event.data === "closed") setAssetsElsewhere(event.data === "open");
+    if (event.data === "open") waitAssetsWindowEnd();
   };
   assetsWatch.postMessage("ping");
+}
+
+// 닫힘 알림이 안 닿아도(창을 강제로 끝냄 등, 12-16 실측: 탭 닫기에서 'closed' 가 안 왔다) 어셋 창이 쥔 잠금을 기다리다 얻으면 끝난 것이다 — 얻자마자 놓는다
+let assetsEndWait = false;
+function waitAssetsWindowEnd(): void {
+  const locks = canvasLocks();
+  if (!locks || assetsEndWait) return;
+  assetsEndWait = true;
+  void locks.request(ASSETS_CHANNEL, () => {
+    assetsEndWait = false;
+    setAssetsElsewhere(false);
+  }).catch(() => {
+    assetsEndWait = false;
+  });
 }
 
 // 잠금을 못 읽으면(보안 문맥이 아닌 주소) 알림을 믿는다

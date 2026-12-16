@@ -219,4 +219,30 @@ describe("머리줄 아이콘 단추", () => {
       trayAssets.close();
     }
   });
+
+  it("닫힘 알림 없이 끝나도 어셋 창이 쥔 잠금이 풀리면 꺼진다(12-16 실측: 탭 닫기에서 'closed' 가 안 왔다)", async () => {
+    const waiting: Array<() => void> = [];
+    let held = true; // 트레이로 띄운 어셋 창이 쥐고 있다
+    Object.defineProperty(navigator, "locks", { configurable: true, value: {
+      query: async () => ({ held: held ? [{ name: "mvhub-assets-window" }] : [] }),
+      request: (_name: string, run: () => unknown) => new Promise((done) => {
+        const go = () => done(run());
+        if (held) waiting.push(go);
+        else go();
+      }),
+    } });
+    const trayAssets = new BroadcastChannel("mvhub-assets-window");
+    try {
+      act(() => root.render(bar({ onOpenAssets: () => openEmbedWindow(EMBED_MODES.assets) })));
+      trayAssets.postMessage("open");
+      await vi.waitFor(() => expect(lit()).toEqual([true]));
+      expect(waiting).toHaveLength(1); // 본창이 그 잠금을 기다린다
+      held = false; // 어셋 창이 끝났다 — 'closed' 는 오지 않는다
+      act(() => waiting.splice(0).forEach((go) => go()));
+      await vi.waitFor(() => expect(lit()).toEqual([false]));
+    } finally {
+      trayAssets.close();
+      Reflect.deleteProperty(navigator, "locks");
+    }
+  });
 });
