@@ -6,9 +6,11 @@ import type { PreviewTarget } from "../../types";
 import { watchPopupOperationContext } from "../../app/operationContext";
 import type { AgentContext } from "../../lib/agentChatApi";
 import { useCommentWriteContext } from "../../lib/commentTarget";
+import { useT } from "../../lib/i18n";
 import { usePageSelectAllGuard } from "../../lib/keyGate";
 import { loadJSON, saveString } from "../../lib/storage";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
+import { useAppToast } from "../../lib/useAppToast";
 import { MediaPreview } from "../MediaPreview";
 import { PopupAuthPauseBanner } from "../app/AuthPauseBanner";
 import { AgentPanel } from "./AgentPanel";
@@ -31,6 +33,8 @@ export function AgentWindow() {
   usePageSelectAllGuard(); // 분리 창은 App 밖에서 뜬다 — 조합 중 Enter·입력칸 밖 Ctrl+A 지킴이(lib/keyGate)
   const [screen, setScreen] = useState(readScreen);
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
+  const { toast } = useAppToast();
+  const tr = useT();
   const writeContext = useCommentWriteContext(); // 크게 보기의 코멘트 저장 문맥 — Assets 창과 같다
   useLayoutEffect(() => watchPopupOperationContext(writeContext), [writeContext]);
 
@@ -54,6 +58,7 @@ export function AgentWindow() {
       <AgentPanel popout context={screen.context} contextLabel={screen.label} onClose={() => window.close()} onDock={dock}
         projectName={(id) => screen.projects[id]} onPreview={setPreview} />
       {preview && <MediaPreview target={preview} onClose={() => setPreview(null)} localHub={writeContext ? writeContext.allowPrivate : false} />}
+      {toast && <div className="toast">{typeof toast === "string" ? tr(toast) : toast}</div>}
       <PopupAuthPauseBanner />
     </div>
   );
