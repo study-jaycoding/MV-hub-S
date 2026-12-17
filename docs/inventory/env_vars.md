@@ -16,7 +16,7 @@
 | 이름 | 기본값 | 직접 읽는 파일 | 설정하는 곳 |
 | --- | --- | --- | --- |
 | `BACKEND` | — | `frontend/vite.config.ts` | `test_dev.bat` `tools/dev_hub.py` |
-| `BASE_URL` | — | `frontend/src/components/scene/CanvasLoading.tsx` | `release/MVHub_Install.bat` |
+| `BASE_URL` | — | `frontend/src/components/scene/CanvasLoading.tsx` `frontend/src/components/scene/GpuPrepPill.tsx` | `release/MVHub_Install.bat` |
 | `CAMERA_ORIGINAL_WORKER` | `"1"` | `tools/browser_measure/camera_original.py` `tools/tests/test_camera_ab_check.py` | `tools/browser_measure/camera_original.py` |
 | `CAMERA_TEST_RETAINED_HOME` | — | `tools/tests/test_camera_original.py` | — |
 | `CLAUDE_CODE_SESSION_ID` | `""` | `tools/mcp_adapter/server.py` | — |
