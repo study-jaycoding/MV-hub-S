@@ -68,6 +68,8 @@ export interface GpuBoardProps {
   overlayPinned: boolean;
   /** 그 카드의 그림을 GPU 판이 그릴 수 없다(원본 크기를 디코드 없이 알 수 없음) — 그 카드가 있는 동안 DOM 판에 둔다 */
   onUndrawable?: (cardId: string, sceneId: string) => void;
+  /** 굽기 디코드가 안 그림 원본 크기(요청 id = 카드 id) — DOM 판이 그림이 뜰 때 재던 비율을 GPU 판에서도 배운다 */
+  onImageSize?: (cardId: string, size: { w: number; h: number }) => void;
 }
 
 const median = (xs: number[]) => {
@@ -522,7 +524,8 @@ export function GpuBoard(props: GpuBoardProps) {
     s.renderer = renderer;
     // 그릴 수 없는 그림 — 아틀라스가 지금 작업(취소·세대 검사 통과)일 때만 알린다. 어느 카드인지는 SceneBoard 가 카드 단위로 기억한다(그 카드가 바뀌면 풀림)
     s.atlas = createCardAtlas({ uploader: renderer, now: () => performance.now(), makeCanvas, decode: decodeImage, onDecodeReady: kick, physicalScale: props.unified,
-      onUndrawable: (id) => { if (!s.failed) live.current.onUndrawable?.(id, s.sceneId); } });
+      onUndrawable: (id) => { if (!s.failed) live.current.onUndrawable?.(id, s.sceneId); },
+      onImageSize: (id, size) => { if (!s.failed) live.current.onImageSize?.(id, size); } });
     s.lowLod = Math.round(live.current.cameraSource.getSnapshot().z * 100) <= SCENE_LOD_PCT;
     const board = live.current.boardRef.current;
     const measure = () => {

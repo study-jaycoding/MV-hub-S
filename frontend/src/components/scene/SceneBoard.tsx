@@ -1428,6 +1428,12 @@ export function SceneBoard({
       setGpuUndrawable(m => m.get(id)?.card === card && m.get(id)?.sceneId === sceneId ? m : new Map(m).set(id, { card, sceneId }));
     }
   }, []);
+  // GPU 판 굽기가 디코드하며 안 그림 원본 크기 — 한 장짜리 레퍼런스만 진짜 카드가 그림을 띄울 때와 같은 비율을 배운다(처음 마우스를 올릴 때
+  //  카드 크기가 바뀌지 않게, 12-17). 생성 카드는 생성 설정 비율이 있고 생성 중엔 원천이 로고라 배우지 않는다
+  const onGpuImageSize = useCallback((id: string, size: { w: number; h: number }) => {
+    const card = cardsRef.current.find((c) => c.id === id);
+    if (card?.kind === "reference" && followsCanvasCardShape(card)) learnMediaRatioRef.current?.(id, size.w, size.h);
+  }, []);
   const gpuKindsUnsupported = useMemo(() => gpuFlag && cards.some((c) => !BOARD_KINDS.has(c.kind)), [gpuFlag, cards]);
   const gpuDecodeFailed = gpuFlag && cards.some(c => {
     const failed = gpuUndrawable.get(c.id);
@@ -1692,25 +1698,32 @@ export function SceneBoard({
   }, [structSig]);
   // 보기 창 Masonry 의 실제 비율 — 결과 카드·한 장짜리 레퍼런스 속 그림·영상이 뜨면 잰다(Jay 12-10). load 는 거품이 없어 잡기 단계로 받고,
   //  열 때 한꺼번에 떠도 다시 그리기는 프레임마다 한 번(카드 부품은 그대로 둔다)
+  //  GPU 판이 그리는 카드는 DOM 그림이 없다 — 굽기 디코드가 안 원본 크기로 같은 길(learnMediaRatioRef)을 쓴다(onGpuImageSize)
+  const learnMediaRatioRef = useRef<((id: string, w: number, h: number) => void) | null>(null);
   useLayoutEffect(() => {
     const root = scrollRef.current;
     if (!root) return;
     let frame = 0;
+    const learn = (id: string, w: number, h: number) => {
+      if (!w || !h || Math.abs((canvasMediaRatios.get(id) ?? 0) - w / h) < 0.01) return;
+      canvasMediaRatios.set(id, w / h);
+      if (cardShape === "masonry" && !frame) frame = requestAnimationFrame(() => { frame = 0; bumpHeights((n) => n + 1); });
+    };
+    learnMediaRatioRef.current = learn;
     const onMedia = (event: Event) => {
       const media = event.target;
       const [w, h] = media instanceof HTMLImageElement ? [media.naturalWidth, media.naturalHeight]
         : media instanceof HTMLVideoElement ? [media.videoWidth, media.videoHeight] : [0, 0];
       if (!w || !h || !(media as Element).closest(".linb-node, .scene-card-body.single .scene-refthumb")) return;
       const id = (media as Element).closest<HTMLElement>(".scene-card[data-id]")?.dataset.id;
-      if (!id || Math.abs((canvasMediaRatios.get(id) ?? 0) - w / h) < 0.01) return;
-      canvasMediaRatios.set(id, w / h);
-      if (cardShape === "masonry" && !frame) frame = requestAnimationFrame(() => { frame = 0; bumpHeights((n) => n + 1); });
+      if (id) learn(id, w, h);
     };
     root.addEventListener("load", onMedia, true);
     root.addEventListener("loadedmetadata", onMedia, true);
     return () => {
       root.removeEventListener("load", onMedia, true);
       root.removeEventListener("loadedmetadata", onMedia, true);
+      if (learnMediaRatioRef.current === learn) learnMediaRatioRef.current = null;
       cancelAnimationFrame(frame);
     };
   }, [cardShape]);
@@ -4695,6 +4708,7 @@ export function SceneBoard({
       isSelected: (id) => (gpuPositionOnly ? selectedRef.current : selected).has(id),
       refStatus: refServerStatus,
       refHeldTitle: (ws, r) => { const h = refHeldInfo(ws, r); return h ? heldText(h).title : undefined; },
+      refThumbRatio, // 진짜 카드(ReferenceCard thumbRatio)와 같은 그림 칸 비율
     };
     context.kinds = {
       sceneId: cardsSceneId, cards, edges, refParents, translate: t,
@@ -5959,6 +5973,7 @@ export function SceneBoard({
             onHover={unifiedEnabled ? unified.hover : onGpuHover}
             overlayPinned={unifiedEnabled ? false : gpuOverlayPinned}
             onUndrawable={onGpuUndrawable}
+            onImageSize={onGpuImageSize}
           />
         </Suspense>
       )}
