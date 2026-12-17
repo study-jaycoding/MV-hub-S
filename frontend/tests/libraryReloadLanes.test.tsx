@@ -799,6 +799,36 @@ afterEach(() => {
   clock = null;
 });
 
+const panelReload = () => data.autoReload(false, false, "invalidate", "panel");
+it("칸 변경은 목록 없는 캔버스 메타 성공을 인정하고 15초 안에 돌아간 탭도 다시 읽는다", async () => {
+  await mount();
+  await mount({ query: { tab: "compose" } });
+  await act(async () => { expect(await panelReload()).toBe(true); });
+  expect(calls().list).toBe(1);
+  await mount();
+  expect(calls().list).toBe(2);
+});
+
+it("칸 변경의 메타 전체 실패·화면 전환으로 버린 응답은 성공이 아니다", async () => {
+  await mount({ query: { tab: "compose" }, auto: false });
+  vi.mocked(api.projects).mockRejectedValueOnce(new Error());
+  vi.mocked(api.facets).mockRejectedValueOnce(new Error());
+  await act(async () => { expect(await panelReload()).toBe(false); });
+  const wait = hold(api.projects);
+  let result!: Promise<boolean>;
+  act(() => { result = panelReload(); });
+  show({ query: MAIN, auto: false });
+  await act(async () => { wait.resolve(folders(0)); expect(await result).toBe(false); });
+});
+
+it("칸 변경도 컷 주인이 적용한 경우만 성공이다", async () => {
+  await mount();
+  const request = vi.fn().mockResolvedValueOnce({ status: "reused", key: "k" }).mockResolvedValueOnce({ status: "applied", key: "k" });
+  ownerNow = { kind: "cut", sig: JSON.stringify([false, MAIN]), key: "k", request };
+  await act(async () => { expect(await panelReload()).toBe(false); expect(await panelReload()).toBe(true); });
+  expect(request.mock.calls).toEqual([["invalidate"], ["invalidate"]]);
+});
+
 it("목록과 메타는 같은 순간에 출발한다 — 메타 줄이 비어 있으면 목록 왕복을 기다리지 않는다", async () => {
   await mount();
   const list = hold<Generation[]>(api.listGenerations);

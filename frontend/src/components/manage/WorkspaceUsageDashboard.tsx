@@ -4,10 +4,12 @@ import { WorkspacePicker } from "./WorkspacePicker";
 import { createPortal } from "react-dom";
 import { fmtElapsed } from "../../lib/format";
 import { formatCredits, roundCredits } from "../../lib/formatCredits";
-import { isHttpStatus } from "../../lib/http";
+import { isHttpStatus, subscribeAuthToken } from "../../lib/http";
+import { getAccountNamespace, getConnectionKey, subscribeAccountContext } from "../../lib/accountScope";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import {
   manageApi,
+  type TeamBucket,
   type TeamModelRow,
   type TeamOverview,
   type TeamProjectRow,
@@ -28,7 +30,7 @@ import {
 } from "../../lib/usageReport";
 import { paginateUsageItems, USAGE_PAGE_SIZES } from "../../lib/usagePagination";
 import { groupModelRows } from "../../lib/usageModelIndex";
-import { reconcileArrayState, reconcileValueState } from "../../lib/stateReconciliation";
+import { reconcileValueState } from "../../lib/stateReconciliation";
 import { workspaceCommandLabels } from "../../lib/workspaceCommand";
 import {
   fillUsageTrendBuckets,
@@ -43,6 +45,7 @@ import { CreditPoolSection } from "./CreditPoolSection";
 import { chartScaleMax } from "../../lib/creditPlan";
 
 type Metric = "credits" | "count";
+// 오류는 출처별로 둔다 — 사용량 성공이 목록·보고서 실패 안내를 지우지 않고, 각자 자기 성공 때만 지운다(2026-12-17)
 type TooltipMetric = Metric | "both" | "final" | "yield" | "shared" | "share_yield" | "shared_credits" | "final_credits" | "duration" | "shared_duration";
 type ModelTooltipRow = Pick<TeamModelRow, "model" | "count" | "credits"> & {
   final_count?: number;
@@ -506,11 +509,25 @@ function DrillLabel({
   );
 }
 
+// 재조회 중에는 같은 조건의 마지막 성공값과 오류를 함께 둔다. 조건이 바뀐 첫 렌더부터 이전 값은 쓰지 않는다.
+type UsageError = string | { reason: string };
+function useUsageResult<T>(key: string) {
+  const [result, setResult] = useState<{ key: string; data: T | null; error: UsageError } | null>(null);
+  const matching = result?.key === key ? result : null;
+  if (result && !matching) setResult(null);
+  const success = (data: T) => setResult(prev => reconcileValueState(prev, { key, data, error: "" }));
+  const fail = (error: UsageError, discard: boolean) => setResult(prev => ({
+    key, data: !discard && prev?.key === key ? prev.data : null, error,
+  }));
+  return { data: matching?.data, error: matching?.error, success, fail };
+}
+
 export function WorkspaceUsageDashboard({
   reloadSignal = 0,
   workspaceId = "",
   onWorkspaceIdChange,
   scope = "all",
+  contextKey,
   tableSlot,
   consoleOpen = false,
   onToggleConsole,
@@ -522,6 +539,7 @@ export function WorkspaceUsageDashboard({
   onWorkspaceIdChange?: (workspaceId?: string) => void;
   /** all=매니저(팀 전체) · mine=일반 멤버 — 서버가 본인 기록으로 강제하므로 여기서는 문구·카드만 바꾼다. */
   scope?: "all" | "mine";
+  contextKey?: string;
   /** 워크스페이스 — onToggleConsole 이 있으면 머리에 워크스페이스 단추를 그리고, 열려 있으면 머리글 아래에 tableSlot 만 그린다.
    *  tableSlot = 워크스페이스 판(서브스페이스 ↔ 관리 표 — 관리 표는 워크스페이스 안에서만, Jay 2026-09-30). */
   tableSlot?: ReactNode;
@@ -538,8 +556,22 @@ export function WorkspaceUsageDashboard({
   const describeUsageError = (reason: unknown) =>
     mine && isHttpStatus(reason, 403)
       ? "이 서버 버전은 개인 사용량 조회를 지원하지 않습니다. 서버 업데이트 뒤 표시됩니다."
-      : `사용량을 불러오지 못했습니다. ${String(reason)}`;
-  const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
+      : { reason: String(reason) };
+  const errorText = (error?: UsageError) => typeof error === "object"
+    ? `${t("사용량을 불러오지 못했습니다.")} ${error.reason}` : error && t(error);
+  const [generation, setGeneration] = useState(0);
+  const exportId = useRef(0);
+  useLayoutEffect(() => {
+    const changed = () => { exportId.current++; setGeneration(n => n + 1); };
+    const offAuth = subscribeAuthToken(changed);
+    const offAccount = subscribeAccountContext(changed);
+    return () => { offAccount(); offAuth(); };
+  }, []);
+  const accountKey = JSON.stringify([getAccountNamespace(), getConnectionKey(), generation, contextKey, scope]);
+  const baseScopeKey = JSON.stringify([accountKey, workspaceId]);
+  const workspaceResult = useUsageResult<WorkspaceOption[]>(accountKey);
+  const workspaces = workspaceResult.data ?? [];
+  useLayoutEffect(() => () => { exportId.current++; }, [baseScopeKey]);
   const [chartPeriodUnit, setChartPeriodUnit] = useState<UsagePeriodUnit>("week");
   // ★기간을 표·통계·CSV 에도 적용할지(2026-09-23). 기본은 꺼짐 = 종전처럼 표는 전 기간, 차트만 기간별.
   //  켜면 상단 통계·멤버·프로젝트·모델·Yield·내보내기가 **차트와 같은 범위**를 본다.
@@ -547,16 +579,22 @@ export function WorkspaceUsageDashboard({
   const [chartAnchorDate, setChartAnchorDate] = useState(() => new Date());
   const [chartMetric, setChartMetric] = useState<Metric>("credits");
   const [chartModel, setChartModel] = useState("");
-  const [overview, setOverview] = useState<TeamOverview | null>(null);
-  const [drillSnapshot, setDrillSnapshot] = useState<{ key: string; data: TeamOverview } | null>(null);
-  const [drillErrorKey, setDrillErrorKey] = useState("");
-  const [trend, setTrend] = useState<{ bucket: string; count: number; credits: number }[]>([]);
+  // 필터는 같은 권한·공간 안에서 유지한다. 이전 조회의 수치는 보관하지 않는다.
+  const [filterModels, setFilterModels] = useState<string[] | null>(null);
   const [selectedWorker, setSelectedWorker] = useState<TeamWorkerRow | null>(null);
   const [selectedProject, setSelectedProject] = useState<TeamProjectRow | null>(null);
   const [loading, setLoading] = useState(true);
   // "" | "hf"(HF 호환 CSV) | "detail"(프로젝트 상세 보고서) — 한 번에 하나만 내려받는다.
   const [exporting, setExporting] = useState<"" | "hf" | "detail">("");
-  const [error, setError] = useState("");
+  const [exportError, setExportError] = useState("");
+  // 머리 선택기·왼쪽 목록 모두 부모가 확정한 공간을 따른다. 기간과 판 내부 편집은 유지한다.
+  const [selectionScope, setSelectionScope] = useState(baseScopeKey);
+  if (selectionScope !== baseScopeKey) {
+    setSelectionScope(baseScopeKey);
+    setSelectedWorker(null); setSelectedProject(null); setChartModel("");
+    setFilterModels(null);
+    setExporting(""); setExportError("");
+  }
   const modelDisplayName = useModelDisplayName();
 
   const chartRange = useMemo(
@@ -587,74 +625,78 @@ export function WorkspaceUsageDashboard({
     : undefined;
   // 표시·페이지네이션 scope 에는 reloadSignal 을 넣지 않는다 — 30초 안전망 갱신마다
   // 페이지가 1로 튕기고 드릴 스냅샷이 무효화되던 문제. 조회(fetch) effect 만 reloadSignal 로 재실행.
-  const baseScopeKey = `${workspaceId}`;
+  const overviewKey = JSON.stringify([baseScopeKey, panelFilters]);
+  const base = useUsageResult<TeamOverview>(overviewKey);
+  const overview = base.data;
   const drillTargetKey = selectedWorker
     ? `worker:${selectedCreatorFilter}`
     : selectedProject
       ? `project:${selectedProjectFilter}`
       : "";
-  const drillDisplayKey = drillTargetKey ? `${baseScopeKey}:${drillTargetKey}` : "";
+  const drillDisplayKey = JSON.stringify([overviewKey, drillTargetKey]);
+  const drill = useUsageResult<TeamOverview>(drillDisplayKey);
+  const denied = (reason: unknown) => isHttpStatus(reason, 401, 403, 404);
+  const mismatch = (data: TeamOverview) => data.usage_scope !== undefined && data.usage_scope !== scope;
+  const scopeError = "사용량 조회 범위가 바뀌었습니다. 다시 확인해 주세요.";
 
   useEffect(() => {
     let active = true;
     manageApi.workspaces()
       .then((response) => {
         if (!active) return;
-        const items = response.workspaces || [];
-        // 30초 안전망 재조회의 동일 응답이 참조만 새로 와도 하위 트리를 다시 그리지 않게
-        // 구조 동일이면 이전 상태를 유지한다(실측 hotspot — 하위 렌더 40% 낭비 차단).
-        setWorkspaces((prev) => reconcileArrayState(prev, items));
+        workspaceResult.success(response.workspaces || []);
       })
-      .catch((reason) => active && setError(describeUsageError(reason)));
+      .catch(reason => { if (active) workspaceResult.fail(describeUsageError(reason), denied(reason)); });
     // loading 은 overview 조회만 소유한다 — 가벼운 workspaces 응답이 먼저 와서 로딩을 끄면
     // 아직 수치가 없는 빈 패널("팀 워크스페이스 없음")이 잠깐 떠 오안내가 된다.
     return () => { active = false; };
-  }, [reloadSignal]);
+  }, [reloadSignal, accountKey]);
 
-  // 워크스페이스가 실제로 바뀔 때만 이전 공간 수치를 비운다 — 헤더는 새 공간인데 표는
-  // 이전 공간이던 오표시 방지. 첫 마운트·30초 주기 재조회는 유지해 깜빡이지 않게.
-  const overviewScopeRef = useRef(workspaceId);
   useEffect(() => {
     let active = true;
-    if (overviewScopeRef.current !== workspaceId) {
-      overviewScopeRef.current = workspaceId;
-      setOverview(null);
-    }
     // 판(워크스페이스·관리 표·상세)에 가려진 동안은 overview·드릴·timeseries 를 읽지 않는다 — 30초 안전망·변경 신호마다 안 보이는
     // 수치를 읽었다. 판을 닫으면 그때 읽는다. 머리글이 쓰는 workspaces 는 계속 읽는다(2026-10-03 점검 L3-4).
     if (showTable) return;
     setLoading(true);
-    setError("");
+    // 오류는 성공 때만 지운다 — 재조회 시작마다 지우면 실패가 반복될 때 배너가 빠졌다 끼어든다(2026-12-17)
     manageApi.teamOverview(panelFilters)
       .then((nextOverview) => {
         if (!active) return;
-        setOverview((prev) => reconcileValueState(prev, nextOverview));
+        if (mismatch(nextOverview)) {
+          setFilterModels(null);
+          base.fail(scopeError, true);
+          return;
+        }
+        base.success(nextOverview);
+        const models = (nextOverview.by_model || []).map(row => row.model).filter(model => model !== "알 수 없음");
+        setFilterModels(previous => panelFilters.model && previous ? previous : reconcileValueState(previous, models));
       })
-      .catch((reason) => active && setError(describeUsageError(reason)))
+      .catch(reason => {
+        if (!active) return;
+        if (denied(reason)) setFilterModels(null);
+        base.fail(describeUsageError(reason), denied(reason));
+      })
       .finally(() => active && setLoading(false));
     return () => { active = false; };
     // panelFilters: 기간을 '전체 적용'으로 켜거나 범위를 바꾸면 표·통계도 다시 읽는다.
-  }, [panelFilters, reloadSignal, workspaceId, showTable]);
+  }, [overviewKey, panelFilters, reloadSignal, showTable]);
 
   useEffect(() => {
-    if (!drillTargetKey) {
-      setDrillSnapshot(null);
-      setDrillErrorKey("");
-      return;
-    }
+    if (!drillTargetKey) return;
     if (showTable) return; // 판에 가려진 동안은 읽지 않는다(L3-4)
     let active = true;
-    setDrillErrorKey("");
     manageApi.teamOverview({
       ...panelFilters,
       creatorUid: selectedCreatorFilter,
       projectId: selectedProjectFilter,
     })
       .then((response) => {
-        if (active) setDrillSnapshot({ key: drillDisplayKey, data: response });
+        if (!active) return;
+        if (mismatch(response)) drill.fail(scopeError, true);
+        else drill.success(response);
       })
-      .catch(() => {
-        if (active) setDrillErrorKey(drillDisplayKey);
+      .catch(reason => {
+        if (active) drill.fail("선택한 사용량을 불러오지 못했습니다.", denied(reason));
       });
     return () => { active = false; };
     // reloadSignal: 같은 드릴 대상을 주기 재조회 — 성공 시 같은 표시 키로 교체되므로
@@ -664,17 +706,17 @@ export function WorkspaceUsageDashboard({
   // 기간·필터·워크스페이스가 바뀌면 이전 차트가 잘못된 데이터라 비우고 다시 그린다.
   // 반면 reloadSignal(30초 안전망)만 바뀐 재조회는 이전 데이터를 유지한 채 성공 시 교체 —
   // 매 주기 공백→재표시로 깜빡이던 문제 방지. 실패 시에도 이전 데이터 유지.
-  const trendDisplayKey = [
-    workspaceId, chartModel, chartRange.bucket, chartRange.dateFrom, chartRange.dateTo,
+  const trendDisplayKey = JSON.stringify([
+    baseScopeKey, chartModel, chartRange.bucket, chartRange.dateFrom, chartRange.dateTo,
     chartRange.timeFrom, chartRange.timeTo, selectedCreatorFilter, selectedProjectFilter,
-  ].join("|");
-  const trendKeyRef = useRef("");
+  ]);
+  const chart = useUsageResult<TeamBucket[]>(trendDisplayKey);
+  const trend = chart.data;
+  const drillError = drillTargetKey && errorText(drill.error);
+  const error = [...new Set([errorText(base.error), errorText(workspaceResult.error), exportError,
+    drillError, errorText(chart.error)].filter(Boolean))].join(" · ");
   useEffect(() => {
-    if (showTable) return; // 판에 가려진 동안은 읽지 않는다 — 닫으면 키를 비교해 비우고 읽는다(L3-4)
-    if (trendKeyRef.current !== trendDisplayKey) {
-      trendKeyRef.current = trendDisplayKey;
-      setTrend([]);
-    }
+    if (showTable) return;
     let active = true;
     manageApi.teamTimeseries(chartRange.bucket, {
       workspaceId: workspaceId || undefined,
@@ -686,25 +728,31 @@ export function WorkspaceUsageDashboard({
       creatorUid: selectedCreatorFilter,
       projectId: selectedProjectFilter,
     })
-      .then((response) =>
-        active && setTrend((prev) => reconcileArrayState(prev, response.buckets || [])))
-      .catch(() => {});
+      .then(response => {
+        if (!active) return;
+        if ("usage_scope" in response && response.usage_scope !== undefined && response.usage_scope !== scope) chart.fail(scopeError, true);
+        else chart.success(response.buckets || []);
+      })
+      .catch(reason => { if (active) chart.fail("사용량 추이를 불러오지 못했습니다.", denied(reason)); });
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadSignal, trendDisplayKey, showTable]);
 
+  const scopedOverview = overview && drillTargetKey ? drill.data : overview;
+  const workerBreakdown = selectedProject ? scopedOverview : overview;
+  const projectBreakdown = selectedWorker ? scopedOverview : overview;
   const workerModelIndex = useMemo(
-    () => groupModelRows(overview?.worker_models, (row) => row.creator_uid),
-    [overview?.worker_models],
+    () => groupModelRows(workerBreakdown?.worker_models, (row) => row.creator_uid),
+    [workerBreakdown?.worker_models],
   );
   const projectModelIndex = useMemo(
-    () => groupModelRows(overview?.project_models, (row) => row.project_id),
-    [overview?.project_models],
+    () => groupModelRows(projectBreakdown?.project_models, (row) => row.project_id),
+    [projectBreakdown?.project_models],
   );
   const workerModels = (uid: string | null) => workerModelIndex.get(uid) || [];
   const projectModels = (pid: string | null) => projectModelIndex.get(pid) || [];
   const displayedTrend = useMemo(
-    () => fillUsageTrendBuckets(trend, chartRange),
+    () => trend ? fillUsageTrendBuckets(trend, chartRange) : [],
     [chartRange, trend],
   );
   const maxTrend = Math.max(0, ...displayedTrend.map((row) => row[chartMetric] || 0));
@@ -712,30 +760,22 @@ export function WorkspaceUsageDashboard({
   const trendScaleTicks = Array.from({ length: 5 }, (_, index) => (
     (trendScaleMax * (4 - index)) / 4
   ));
-  const scopedOverview = !drillTargetKey
-    ? overview
-    : drillSnapshot?.key === drillDisplayKey
-      ? drillSnapshot.data
-      : null;
-  // 데이터가 이미 있으면 주기 재조회 실패를 실패 화면으로 승격하지 않는다(이전 데이터 유지).
-  const drillFailed = Boolean(drillTargetKey && drillErrorKey === drillDisplayKey && !scopedOverview);
+  const drillFailed = Boolean(drillError && !scopedOverview);
   const drillPending = Boolean(drillTargetKey && !scopedOverview && !drillFailed);
   const scopedModels = scopedOverview?.by_model || [];
   const scopedFolders = scopedOverview?.folder_efficiency || [];
   const maxModelCredits = Math.max(1, ...scopedModels.map((row) => row.credits));
   const modelCreditTotal = scopedModels.reduce((sum, row) => sum + row.credits, 0);
-  // ★상단 통계도 드릴을 따라간다(2026-09-23, Codex 코드 리뷰): 멤버를 골랐는데 위 숫자만 팀 전체면
-  //  같은 화면에서 두 범위가 섞여 읽힌다. 드릴 결과가 아직 없으면(조회 중) 이전 값을 그대로 둔다.
-  const totals = (drillTargetKey ? scopedOverview?.totals : overview?.totals) ?? overview?.totals;
+  const totals = scopedOverview?.totals;
   const selectedWorkspace = workspaces.find((item) => item.id === workspaceId);
   const workspaceLabels = workspaceCommandLabels(workspaces);
   const paginationScope = baseScopeKey;
-  const detailPaginationScope = drillDisplayKey || baseScopeKey;
+  const detailPaginationScope = JSON.stringify([baseScopeKey, drillTargetKey]);
   // ★고른 축의 목록은 그대로 두고 **다른 축만 좁힌다**(2026-09-23, Jay 요청).
   //  멤버를 고르면 '프로젝트 사용량'이 그 멤버의 프로젝트별 사용량이 되고, 프로젝트를 고르면
   //  '멤버 사용량'이 그 프로젝트에 쓴 사람만 남는다. 고른 쪽 목록을 좁히면 다른 대상으로 갈아탈 수 없다.
-  const memberRows = selectedProject ? scopedOverview?.by_worker || [] : overview?.by_worker || [];
-  const projectRows = selectedWorker ? scopedOverview?.by_project || [] : overview?.by_project || [];
+  const memberRows = workerBreakdown?.by_worker || [];
+  const projectRows = projectBreakdown?.by_project || [];
   const memberPage = useUsagePagination(memberRows, selectedProject ? detailPaginationScope : paginationScope);
   const projectPage = useUsagePagination(projectRows, selectedWorker ? detailPaginationScope : paginationScope);
   const modelPage = useUsagePagination(scopedModels, detailPaginationScope);
@@ -760,9 +800,10 @@ export function WorkspaceUsageDashboard({
   };
 
   const runExport = async (kind: "hf" | "detail") => {
-    if (!overview || exporting) return;
+    // 요약(overview)은 안 쓴다 — 화면 조건만 보낸다. 판이 열린 동안 요약을 안 읽어도(L3-4) 받을 수 있게(2026-12-17).
+    if (exporting) return;
+    const id = ++exportId.current;
     setExporting(kind);
-    setError("");
     try {
       // ★화면에 보이는 조건 그대로 내보낸다(2026-09-23). 종전엔 워크스페이스만 보내
       //  기간·드릴·모델을 고르고 받은 CSV 가 화면 숫자와 달랐다.
@@ -773,20 +814,24 @@ export function WorkspaceUsageDashboard({
       };
       if (kind === "hf") {
         const response = await manageApi.usageExport(filters);
+        if (id !== exportId.current) return;
         downloadCsv(buildHfUsageCsv(response.rows || [], modelDisplayName), HF_USAGE_REPORT_FILENAME);
       } else {
         const response = await manageApi.usageDetailExport(filters);
+        if (id !== exportId.current) return;
         downloadCsv(
           buildProjectDetailCsv(response.rows || [], modelDisplayName),
           PROJECT_DETAIL_REPORT_FILENAME,
         );
       }
+      setExportError(""); // 보고서 실패 안내는 다시 받기에 성공한 뒤에만 지운다
     } catch (reason) {
-      setError(
+      if (id !== exportId.current) return;
+      setExportError(
         `${kind === "hf" ? "사용량 보고서" : "프로젝트 상세 보고서"}를 만들지 못했습니다. ${String(reason)}`,
       );
     } finally {
-      setExporting("");
+      if (id === exportId.current) setExporting("");
     }
   };
   // 다운로드 메뉴 — 보고서 2종을 아이콘 하나에서 고른다(한 번에 하나만 내려받는다).
@@ -822,15 +867,14 @@ export function WorkspaceUsageDashboard({
     </div>
   ) : null;
 
-  if (!loading && !workspaces.length && !overview) {
+  if (!showTable && !loading && !workspaces.length && !overview && !drillTargetKey && !periodAppliesToAll) {
     return (
       <section className="usage-dashboard usage-empty">
         <header className="usage-head">
           <h2>{mine ? "내 사용 현황" : "워크스페이스 사용 현황"}</h2>
           <div className="usage-actions">{viewSwitch}</div>
         </header>
-        {/* 워크스페이스가 아직 하나도 보고되지 않았어도 관리 표는 전체 계정을 보여 준다 */}
-        {showTable ? tableSlot : error ? (
+        {error ? (
           // 조회 실패(권한·구버전 서버 404 등)를 "워크스페이스 없음"으로 위장하지 않는다.
           <p className="usage-error">{error}</p>
         ) : (
@@ -854,11 +898,7 @@ export function WorkspaceUsageDashboard({
               workspaces={workspaces}
               labels={workspaceLabels}
               value={workspaceId}
-              onChange={(id) => {
-                onWorkspaceIdChange?.(id);
-                setChartModel("");
-                clearDrill();
-              }}
+              onChange={(id) => onWorkspaceIdChange?.(id)}
             />
             <p>
               {`${mine ? "내 기록" : `멤버 ${n(selectedWorkspace?.member_count ?? totals?.workers ?? 0)}명`} · ${periodAppliesToAll ? chartRange.label : "전체 기간"}`}
@@ -884,7 +924,7 @@ export function WorkspaceUsageDashboard({
               type="button"
               className={"usage-icon-button" + (exportMenuOpen ? " on" : "")}
               onClick={() => setExportMenuOpen((open) => !open)}
-              disabled={!overview || Boolean(exporting)}
+              disabled={Boolean(exporting)}
               title={exporting ? "내려받는 중" : "보고서 내려받기"}
               aria-label="보고서 내려받기"
               aria-haspopup="menu"
@@ -927,13 +967,17 @@ export function WorkspaceUsageDashboard({
       {!showTable && mine && overview && totals && !totals.count ? (
         <div className="usage-scope-note">아직 보고된 내 기록이 없습니다. 에이전트가 연결·동기화되면 표시됩니다.</div>
       ) : null}
-      {!showTable && overview && totals ? (
+      {!showTable && !overview && base.error && periodAppliesToAll ? (
+        <button type="button" onClick={() => setPeriodAppliesToAll(false)}>{t("전체 적용 해제")}</button>
+      ) : null}
+      {!showTable && !filterModels && drillTargetKey ? <DrillLabel project={selectedProject} worker={selectedWorker} onClear={clearDrill} /> : null}
+      {!showTable && filterModels ? (
         <div className="usage-body">
-          <div className="usage-overview">
+          {totals && scopedOverview ? <div className="usage-overview">
             <UsageCreditRing
-              rows={overview.by_output_type || []}
-              outputModels={overview.output_models || []}
-              fallbackModels={overview.by_model || []}
+              rows={scopedOverview.by_output_type || []}
+              outputModels={scopedOverview.output_models || []}
+              fallbackModels={scopedOverview.by_model || []}
               totalCredits={totals.credits}
             />
             <div className="usage-stat-grid">
@@ -962,7 +1006,7 @@ export function WorkspaceUsageDashboard({
               <div><span>사용 모델</span><strong>{n(totals.models)}</strong></div>
               <div><span>생성당 평균 크레딧</span><strong>{totals.count ? credits(totals.credits / totals.count) : "0"}</strong></div>
             </div>
-          </div>
+          </div> : null}
 
           {/* 거래 원장 — 실제로 오간 크레딧. ★위 고리·격자(생성물 집계)와 **더하면 안 된다**:
               저쪽은 생성물별 실제 또는 견적이고 이쪽은 거래 기록이다. **환불은 여기서만 반영된다**
@@ -970,7 +1014,7 @@ export function WorkspaceUsageDashboard({
               후보가 하나뿐인 환불이 97크레딧어치였다 — 거래 후보 분석 기준). 프로젝트·작업자를 고르면 **선택 즉시** 숨긴다:
               상단 카드는 드릴 응답이 아니라 기본 overview 를 읽어서, 서버가 주는 null 만으로는
               안 사라진다(코덱스 리뷰). */}
-          {!drillTargetKey && overview.ledger ? (
+          {!drillTargetKey && overview?.ledger ? (
             <div className="usage-card">
               <div className="usage-card-head">
                 <h3>{mine ? "내 거래" : "팀 거래"} 사용 현황</h3>
@@ -1005,7 +1049,7 @@ export function WorkspaceUsageDashboard({
             focusMember={selectedWorker ? { uid: selectedWorker.creator_uid, name: selectedWorker.creator_name } : null}
           />
 
-          <div className={`usage-two-columns${mine ? " single" : ""}`}>
+          {overview && <div className={`usage-two-columns${mine ? " single" : ""}`}>
             {/* 일반 멤버는 본인 한 명뿐이라 멤버 카드를 빼고 모델 카드를 한 줄 전체로 */}
             {!mine && (
             <div className="usage-card">
@@ -1044,7 +1088,7 @@ export function WorkspaceUsageDashboard({
               </div>
               <div className="usage-model-list">
                 {drillPending && <div className="usage-inline-state">선택한 사용량 계산 중</div>}
-                {drillFailed && <div className="usage-inline-state error">선택한 사용량을 불러오지 못했습니다.</div>}
+                {drillFailed && <div className="usage-inline-state error">{drillError}</div>}
                 {!drillPending && !drillFailed && modelPage.items.map((row) => (
                   <HoverDetail
                     key={row.model}
@@ -1076,9 +1120,9 @@ export function WorkspaceUsageDashboard({
                 onPageSizeChange={modelPage.setPageSize}
               />
             </div>
-          </div>
+          </div>}
 
-          <div className="usage-two-columns">
+          {overview && <div className="usage-two-columns">
             <div className="usage-card">
               <div className="usage-card-head">
                 <h3>프로젝트 사용량</h3>
@@ -1120,7 +1164,7 @@ export function WorkspaceUsageDashboard({
                   </tr></thead>
                   <tbody>
                     {drillPending && <tr><td colSpan={8} className="usage-inline-state">선택한 사용량 계산 중</td></tr>}
-                    {drillFailed && <tr><td colSpan={8} className="usage-inline-state error">선택한 사용량을 불러오지 못했습니다.</td></tr>}
+                    {drillFailed && <tr><td colSpan={8} className="usage-inline-state error">{drillError}</td></tr>}
                     {!drillPending && !drillFailed && folderPage.items.map((row) => {
                       const levels = splitUsageFolderPath(row.folder_path);
                       return (
@@ -1151,7 +1195,7 @@ export function WorkspaceUsageDashboard({
                 onPageSizeChange={folderPage.setPageSize}
               />
             </div>
-          </div>
+          </div>}
 
           <div className="usage-card usage-chart-card">
             <div className="usage-card-head">
@@ -1174,8 +1218,8 @@ export function WorkspaceUsageDashboard({
                 </label>
                 <select value={chartModel} onChange={(event) => setChartModel(event.target.value)} aria-label="그래프 모델 필터">
                   <option value="">모든 모델</option>
-                  {(overview.by_model || []).filter((row) => row.model !== "알 수 없음").map((row) => (
-                    <option key={row.model} value={row.model}>{modelDisplayName(row.model)}</option>
+                  {filterModels.map((model) => (
+                    <option key={model} value={model}>{modelDisplayName(model)}</option>
                   ))}
                 </select>
                 <div className="usage-segmented">
@@ -1225,7 +1269,7 @@ export function WorkspaceUsageDashboard({
                     </HoverDetail>
                   );
                 })}
-                {!trend.length && <div className="usage-no-data">선택 기간에 사용 기록이 없습니다.</div>}
+                {trend && !trend.length && <div className="usage-no-data">선택 기간에 사용 기록이 없습니다.</div>}
               </div>
             </div>
           </div>

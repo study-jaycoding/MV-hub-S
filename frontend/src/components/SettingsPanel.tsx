@@ -3,7 +3,9 @@
 //  · 언어 한글/English (선택 영속 — 전체 번역은 단계 적용)
 //  · 단축키(변경은 별도 플로팅 창 ShortcutsWindow)
 //  · 생성물 점검(HF 최신분 동기화·삭제물 확인) + 100건 밖 과거 전체 MCP 백필
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { subscribeAccountContext } from "../lib/accountScope";
+import { downloadDirectoryKey } from "../app/operationContext";
 import { MvboardSettings } from "./settings/MvboardSettings";
 import {
   FOLDER_TREE_THEMES,
@@ -139,7 +141,10 @@ export function SettingsPanel({
   const [syncMsg, setSyncMsg] = useState("");
   const [reinspectMsg, setReinspectMsg] = useState("");
   const [hfMsg, setHfMsg] = useState("");
-  const [dlDir, setDlDir] = useState<string | null>(null);
+  const dirKey = useSyncExternalStore(subscribeAccountContext, downloadDirectoryKey);
+  const [directory, setDirectory] = useState<{ key: string; name: string | null }>();
+  const dlDir = directory?.key === dirKey ? directory.name : null;
+  const dirRequest = useRef(0);
   const [dlErr, setDlErr] = useState("");
   const [resolveScriptStatus, setResolveScriptStatus] = useState<ResolveScriptStatus | null>(null);
   const [panelPluginStatus, setPanelPluginStatus] = useState<ResolvePanelPluginStatus | null>(null);
@@ -177,7 +182,14 @@ export function SettingsPanel({
   };
 
   useEffect(() => {
-    downloadDirName().then(setDlDir).catch(() => {});
+    const request = ++dirRequest.current;
+    setDlErr("");
+    void downloadDirName().then(name => {
+      if (request === dirRequest.current) setDirectory({ key: dirKey, name });
+    });
+  }, [dirKey]);
+
+  useEffect(() => {
     getResolvePanelPluginStatus().then(setPanelPluginStatus).catch(error => {
       setPanelPluginError(error instanceof Error ? error.message : String(error));
     });
@@ -450,17 +462,20 @@ export function SettingsPanel({
   };
 
   const pickDir = async () => {
+    const request = ++dirRequest.current;
     setDlErr("");
     try {
-      setDlDir(await pickDownloadDir());
+      const name = await pickDownloadDir();
+      if (request === dirRequest.current) setDirectory({ key: dirKey, name });
     } catch (e) {
-      if ((e as DOMException)?.name !== "AbortError") setDlErr(String((e as Error)?.message || e));
+      if (request === dirRequest.current && (e as DOMException)?.name !== "AbortError") setDlErr(String((e as Error)?.message || e));
     }
   };
 
   const clearDir = async () => {
+    const request = ++dirRequest.current;
     await clearDownloadDir().catch(() => {});
-    setDlDir(null);
+    if (request === dirRequest.current) setDirectory({ key: dirKey, name: null });
   };
 
   // 'HF 생성물 체크' — 내 에이전트를 깨워 허브 밖(HF 웹·CLI)에서 만든 결과물을 push.

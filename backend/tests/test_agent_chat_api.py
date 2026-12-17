@@ -29,6 +29,8 @@ windows = pytest.mark.skipif(os.name != "nt", reason="Windows Job Object")
 
 @pytest.fixture
 def hub(tmp_path, monkeypatch):
+    from agent_chat_fake_cli import setup_codex
+    setup_codex(monkeypatch, tmp_path)
     monkeypatch.setenv("CONTENT_HUB_DB", str(tmp_path / "hub.db"))
     monkeypatch.setenv("CONTENT_HUB_NO_PROXY", "1")
     db.flush_pool()
@@ -267,7 +269,7 @@ def test_turn_plan_card_and_human_execute_once(hub, monkeypatch):
     # 칸 연결은 그림을 CLI 로 보내는 조회 도구를 못 쓴다(실행·기다림·캔버스는 요리 2-A 에서 열림 — 아래 다른 시험)
     for method, args in (("get_result", {"plan_id": plan_id, "item_index": 0}),
                          ("show_results", {"plan_id": plan_id, "item_indexes": [0]}),
-                         ("get_generation", {"generation_id": "g", "workspace_scope": "personal"})):
+                         ("import_reference", {}), ("request_execution", {}), ("read_display_results", {})):
         assert adapter_action(client, secret, method, args).status_code == 403, method
     # 사람의 [실행] — 한 번만 제출된다
     calls = []
@@ -481,6 +483,50 @@ def test_agent_execute_survives_snapshot_failure(hub, monkeypatch):
 
 
 @windows
+@pytest.mark.parametrize("status", [409, 422])
+def test_resend_after_model_unavailable(hub, monkeypatch, status):
+    client, profiles, _ = hub
+    headers = panel_headers(client)
+    key = uuid4().hex
+    first = start_turn(client, headers, idempotency_key=key).json()
+
+    def unavailable(engine):
+        if status == 409:
+            raise codex.CodexError("model cache unavailable")
+        return []
+
+    monkeypatch.setattr(chat, "engine_models", unavailable)
+    try:
+        repeated = start_turn(client, headers, idempotency_key=key)
+        assert repeated.status_code == 200 and repeated.json()["turn_id"] == first["turn_id"]
+        assert start_turn(client, headers).status_code == status
+        assert len(profiles) == 1
+    finally:
+        client.post(f"/api/agent-chat/turns/{first['turn_id']}/cancel", headers=headers)
+        wait_status(client, headers, first["turn_id"], ("cancelled",))
+
+
+@windows
+def test_codex_preflight_version_reused_by_execution(hub, monkeypatch, tmp_path):
+    client, profiles, _ = hub
+    headers = panel_headers(client)
+    other = tmp_path / "other.py"
+    other.write_bytes(FAKE.read_bytes())
+    paths = [[sys.executable, str(script), "--fake-engine=codex"] for script in (FAKE, other)]
+    seen = []
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", "codex_ok")
+    monkeypatch.setattr(process, "_codex_candidates", lambda: paths)
+    monkeypatch.setattr(process, "engine_prefix", lambda engine: process.find_codex())
+    monkeypatch.setattr(process, "cli_version", lambda prefix: seen.append(prefix) or process.CODEX_MIN_VERSION)
+    args = dict(engine="codex", model="gpt-6-astra", idempotency_key=uuid4().hex)
+    turn = start_turn(client, headers, **args).json()
+    assert wait_status(client, headers, turn["turn_id"], ("done", "failed"))["status"] == "done"
+    (codex.install.codex_home() / "models_cache.json").unlink()
+    assert start_turn(client, headers, **args).json()["turn_id"] == turn["turn_id"]
+    assert len(profiles) == 1 and sorted(seen) == sorted(paths)
+
+
+@windows
 def test_idempotent_resend_and_foreign_plan_rejected(hub):
     client, profiles, _ = hub
     headers = panel_headers(client)
@@ -684,3 +730,33 @@ def test_turn_validates_fast_mode_and_effort(hub):
     assert start_turn(client, headers, fast=True).status_code == 422  # haiku 는 빠른 모드 없음
     assert start_turn(client, headers, engine="codex", model="gpt-6-astra", effort="xhigh").status_code == 422
     assert start_turn(client, headers, effort="ultra").status_code == 422
+
+
+@windows
+def test_panel_get_generation_metadata_only(hub, monkeypatch):
+    client, profiles, _ = hub
+    headers = panel_headers(client)
+    body = start_turn(client, headers).json()
+    secret = profiles[-1]["secret"]
+    gid = str(uuid4())
+    creator = mcp_store.client_by_id(profiles[-1]["client_id"])["owner_uid"]
+    row = {"id": gid, "workspace_scope": "personal", "creator_uid": creator, "status": "done",
+           "model": "test_model", "folder_path": "outside", "assets": [{"type": "image", "file_path": "outside"}]}
+    monkeypatch.setattr(api, "_generation_row", lambda *args: row)
+    monkeypatch.setattr(api, "account_actor_uid", lambda *args: creator)
+    response = adapter_action(client, secret, "get_generation", {"generation_id": gid, "workspace_scope": "personal"})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"generation_id": gid, "generation_status": "done", "model": "test_model",
+                               "asset_count": 1, "asset_index": 0, "asset_type": "image", "queue_status": None}
+    row["creator_uid"] = "other"
+    assert adapter_action(client, secret, "get_generation", {"generation_id": gid, "workspace_scope": "personal"}).status_code == 404
+    client.post(f"/api/agent-chat/turns/{body['turn_id']}/cancel", headers=headers)
+    wait_status(client, headers, body["turn_id"], ("cancelled",))
+
+
+def test_removed_model_requires_new_choice(hub, monkeypatch):
+    client, _, _ = hub
+    headers = panel_headers(client)
+    monkeypatch.setattr(chat, "engine_models", lambda engine: [{"id": "gpt-new", "label": "New"}])
+    result = start_turn(client, headers, engine="codex", model="gpt-6-astra")
+    assert result.status_code == 422 and result.json()["detail"] == "모델을 다시 고르세요."

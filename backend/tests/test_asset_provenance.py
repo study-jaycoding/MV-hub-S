@@ -794,3 +794,35 @@ def test_workspace_tag_refused_for_a_final_leaves_no_line(content):
     with pytest.raises(repo.FinalMoveDenied):
         repo.set_generation_workspace_batch([gid], 'assign', TEAM, final_actor=repo.FinalMoveActor(uid='user_c', admin=False))
     assert set(_lines(cid)) == {''}
+
+
+def test_panel_move_only_exact_owned_local_outputs(content, destination):
+    project = projects.create_project('Panel', created_by='user_a')['id']
+    gid, cid = _local_output('panel')
+    other, other_cid = _local_output('collision')
+    shared, shared_cid = _local_output('shared')
+    with db.get_connection() as conn:
+        conn.execute("UPDATE project SET workspace_scope='personal' WHERE id=?", (project,))
+        conn.execute("UPDATE generation SET workspace_scope='personal'")
+        conn.execute("UPDATE generation SET job_id=? WHERE id=?", (gid, other))
+        conn.execute("INSERT INTO share(id,generation_id,shared_by,visibility) VALUES('sp',?,?,'team')", (shared, 'me'))
+    result = {}
+    options = dict(panel_workspace={'scope': 'personal', 'id': None}, panel_results=result, account_uid='user_a')
+    repo.assign_to_project([gid], project, **options)
+    assert result[gid] == 'skipped' and project not in _lines(cid)
+    options['expected_locations'] = {gid: (None, None), shared: (None, None)}
+    repo.assign_to_project([gid, shared], project, folder_path='s/cut', resume_work=True, **options)
+    assert result == {gid: 'done', shared: 'shared'}
+    repo.assign_to_project([gid], None, **options)
+    assert result[gid] == 'skipped'
+    options['expected_locations'][gid] = (project, 's/cut')
+    repo.assign_to_project([gid], project, **options)
+    assert result[gid] == 'unchanged'
+    assert _lines(cid)[project]['state'] == 'queued'
+    assert project not in _lines(other_cid) and project not in _lines(shared_cid)
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT folder_path FROM generation WHERE id=?", (gid,)).fetchone()[0] == 's/cut'
+        assert not conn.execute("SELECT 1 FROM generation WHERE id<>? AND project_id=?", (gid, project)).fetchone()
+    repo.assign_to_project([gid], None, **options)
+    with db.get_connection() as conn:
+        assert tuple(conn.execute("SELECT project_id,folder_path FROM generation WHERE id=?", (gid,)).fetchone()) == (None, None)

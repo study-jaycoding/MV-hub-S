@@ -12,11 +12,14 @@ import shutil
 import subprocess
 import threading
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from ctypes import wintypes
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from .. import config
+from .agent_chat_install import CODEX_MIN_VERSION, codex_supported, codex_version_key
 from .agent_chat_parse import CLAUDE_ALLOWED, MAX_LINE, PANEL_SERVER, PANEL_TOOLS
 
 CREATE_SUSPENDED, CREATE_NO_WINDOW = 0x00000004, 0x08000000
@@ -24,12 +27,7 @@ _KILL_ON_JOB_CLOSE, _EXT_INFO, _PID_LIST = 0x00002000, 9, 3
 # 자식이 구독 로그인이 아닌 요금 경로로 새지 않게 — API 키·제공자 전환·중첩 실행 표식을 뺀다(0단계 6-1 '인증').
 _STRIP = {"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "ELECTRON_RUN_AS_NODE", "CLAUDECODE"}
 _STRIP_PREFIX = ("CLAUDE_CODE_", "ANTHROPIC_")  # ANTHROPIC_* 는 전부 — 키·제공자 전환 변수가 늘어도 막히게(첫 연결 설계 4절)
-CODEX_POLICY = "2026-11-14"
-# 0단계를 통과한 Codex 판 — 새 판은 기본으로 켜지는 기능(연결 앱 등)이 늘 수 있어 다시 점검하기 전엔 잠근다.
-CODEX_VERIFIED = frozenset({"0.162.0-alpha.17.2"})
-CODEX_FEATURES_OFF = ("apps", "multi_agent", "image_generation", "unified_exec", "shell_tool", "plugins", "remote_plugin",
-                      "goals", "sleep_tool", "tool_suggest", "browser_use", "computer_use", "hooks",
-                      "skill_mcp_dependency_install", "skill_search", "view_image")
+CODEX_POLICY = "2026-12-17"
 MAX_STDERR = 64 * 1024
 MAX_TOTAL = 32 * 1024 * 1024  # 한 차례 stdout 전체 상한 — 넘으면 끈다
 CODEX_NOT_SUBSCRIPTION = "구독 로그인이 아닙니다(API 키 방식은 쓰지 않습니다)"
@@ -149,46 +147,99 @@ def _codex_candidates() -> list[list[str]]:
     if node:
         for folder in os.environ.get("PATH", "").split(os.pathsep):
             folder = Path(folder.strip('"'))
+            if not folder.is_absolute():
+                continue
             script = folder / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
             if any((folder / name).is_file() for name in ("codex", "codex.cmd", "codex.ps1")) and script.is_file():
                 candidate = [node, str(script)]
                 if candidate not in candidates:
                     candidates.append(candidate)
     official = install.official_codex()
-    if official.is_file() and (install.status("codex") or {}).get("state") != "running":
+    installing = (install.status("codex") or {}).get("state") == "running"
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        exe = Path(folder.strip('"')) / "codex.exe"
+        if exe.is_absolute() and exe.is_file() and not _same_file(exe, official) and [str(exe)] not in candidates:
+            candidates.append([str(exe)])
+    if official.is_file() and not installing:
         candidates.append([str(official)])
     return candidates
 
 
 def find_codex() -> list[str] | None:
     candidates = _codex_candidates()
-    saved = codex_marker()
     if not candidates:
         return None
-    if saved is None:
-        return candidates[0]  # 꺼져 있으면 파일 존재만 본다. 판 선택은 사람이 연결할 때 한다.
-    if saved:
-        for candidate in candidates:
-            if codex_target_matches(saved, candidate) and saved["policy"] == CODEX_POLICY \
-                    and saved["version"] in CODEX_VERIFIED and cli_version(candidate) == saved["version"]:
-                return candidate
+    if len(candidates) == 1 or codex_marker() is None:
+        return candidates[0]  # 꺼진 목록에서는 실행하지 않는다. 연결·로그인 때 판을 고른다.
+    return _newest(candidates)[0]
+
+
+_CODEX_COMPARE_SECONDS = 1.0
+
+
+def _newest(candidates: list[list[str]]) -> tuple[list[str], str]:
     if len(candidates) == 1:
-        return candidates[0]
-    return next((candidate for candidate in candidates if cli_version(candidate) in CODEX_VERIFIED), candidates[0])
+        return candidates[0], cli_version(candidates[0])
+    saved = codex_marker() or {}
+    pool = ThreadPoolExecutor(max_workers=min(8, len(candidates)))
+    try:
+        jobs = [pool.submit(cli_version, candidate) for candidate in candidates]
+        done, pending = wait(jobs, timeout=_CODEX_COMPARE_SECONDS)
+        # 지원 판이 아직 없으면 첫 지원 판까지 기다린다. 개별 실행의 20초 제한은 유지한다.
+        while pending and not any(codex_supported(job.result()) for job in done):
+            ready, pending = wait(pending, return_when=FIRST_COMPLETED)
+            done.update(ready)
+        return max(((candidate, job.result()) for candidate, job in zip(candidates, jobs) if job in done),
+                   key=lambda pair: (codex_version_key(pair[1]), codex_target_matches(saved, pair[0])))
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def codex_file_stamp(path):
+    stat = Path(path).stat()
+    return os.path.normcase(os.path.abspath(path)), stat.st_size, stat.st_mtime_ns, stat.st_ino
+
+
+def _candidate_stamp(candidates):
+    stamps = []
+    for prefix in candidates:
+        try:
+            # npm은 node와 codex.js가 모두 실행 대상이다.
+            stamps.append(tuple(codex_file_stamp(path) for path in prefix[:2]))
+        except OSError:
+            stamps.append((tuple(prefix), None))
+    return tuple(stamps)
+
+
+@dataclass(frozen=True)
+class CodexSelection:
+    prefix: list[str]
+    version: str
+    stamp: tuple
+
+    def current(self):
+        return self.stamp == _candidate_stamp(_codex_candidates())
+
+
+def select_codex(previous: CodexSelection | None = None) -> CodexSelection | None:
+    """차례 안에서만 재사용한다. 판을 읽는 도중 교체되면 한 번 다시 고른다."""
+    for _ in range(2):
+        candidates = _codex_candidates()
+        if not candidates:
+            return None
+        stamp = _candidate_stamp(candidates)
+        if previous and previous.stamp == stamp:
+            return previous
+        prefix, version = _newest(candidates)
+        selected = CodexSelection(prefix, version, stamp)
+        if selected.current():
+            return selected
+    raise ProbeError("점검 중 Codex 실행 파일이 바뀌었어요")
 
 
 def verified_codex(prefix: list[str]) -> tuple[list[str], str]:
-    """명시적 연결/켜기에서만 판을 고른다. 평소 꺼진 엔진 목록은 CLI 를 실행하지 않는다."""
-    version = cli_version(prefix)
-    if version not in CODEX_VERIFIED:
-        candidates = _codex_candidates()
-        if prefix in candidates:
-            for candidate in candidates:
-                if candidate != prefix:
-                    other = cli_version(candidate)
-                    if other in CODEX_VERIFIED:
-                        return candidate, other
-    return prefix, version
+    candidates = _codex_candidates()
+    return _newest(candidates) if prefix in candidates else (prefix, cli_version(prefix))
 
 
 def codex_target(prefix: list[str]) -> dict:
@@ -222,7 +273,7 @@ def codex_marker() -> dict | None:
 def codex_target_matches(saved: dict, prefix: list[str]) -> bool:
     target = codex_target(prefix)
     if "target" not in saved:
-        return target["kind"] == "npm" and saved.get("version") in CODEX_VERIFIED and saved.get("policy") == CODEX_POLICY
+        return target["kind"] == "npm" and codex_supported(saved.get("version")) and saved.get("policy") == CODEX_POLICY
     return saved["target"] == target
 
 
@@ -273,15 +324,44 @@ def auth_problem(prefix: list[str]) -> str | None:
     return CODEX_NOT_SUBSCRIPTION if "Logged in" in text else "로그인되어 있지 않습니다"
 
 
+class ProbeError(RuntimeError):
+    """Codex 격리 점검 실패 — 점검 모듈(agent_chat_codex_probe)이 같은 클래스를 다시 내보낸다(명령 조립도 던져 여기 둔다)."""
+
+
+class IsolationFailure(ProbeError):
+    """격리 위반이나 증거 형식 불일치가 확인돼 다시 연결할 때까지 기억할 실패."""
+
+
+def cmdline_fits(command) -> bool:
+    """Windows 명령줄 한도(32,767자) 안인가 — 점검(agent_chat_codex_probe)도 이것을 쓴다(점검을 거꾸로 부르면 import 순환)."""
+    return len(subprocess.list2cmdline(command).encode("utf-16-le")) // 2 < 32767
+
+
 def _toml_literal(value: str) -> str:
     if "'" in value or "\n" in value:
         raise ValueError("MCP 실행 경로에 쓸 수 없는 글자가 있습니다.")
     return "'" + value + "'"
 
 
+@dataclass(frozen=True)
+class CodexCommand:
+    """첨부·MCP 경로는 차례를 넘기기 전에 검사한다. 격리 확인 전에는 실행할 수 없는 명령이다."""
+    model: str
+    options: list[str]
+    tail: list[str]
+
+    def bind(self, prefix: list[str], catalog: Path, flags: tuple[str, ...]) -> list[str]:
+        if not catalog or not flags:
+            raise ValueError("Codex 격리 설정이 없습니다.")
+        command = [*prefix, "exec", *self.options, *flags, "-c", f"model_catalog_json={_toml_literal(str(catalog))}", *self.tail]
+        if not cmdline_fits(command):
+            raise IsolationFailure("Codex 명령이 너무 길어 격리를 확인할 수 없어요")
+        return command
+
+
 def build_command(engine: str, prefix: list[str], *, model: str, effort: str, resume: str | None,
                   mcp_entry: dict, mcp_file: Path, work: Path, fast: bool = False, fork: bool = False,
-                  images=()) -> list[str]:
+                  images=(), catalog: Path | None = None, flags: tuple[str, ...] = ()) -> list[str] | CodexCommand:
     if engine == "claude":
         mcp_file.parent.mkdir(parents=True, exist_ok=True)
         mcp_file.write_text(json.dumps({"mcpServers": {PANEL_SERVER: mcp_entry}}, ensure_ascii=False), encoding="utf-8")
@@ -297,17 +377,15 @@ def build_command(engine: str, prefix: list[str], *, model: str, effort: str, re
     server = f"mcp_servers.{PANEL_SERVER}"
     options = ["--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only",
                "-m", model, "-c", f"model_reasoning_effort={effort}"]
-    for feature in CODEX_FEATURES_OFF:
-        options += ["--disable", feature]
     options += ["-c", 'web_search="disabled"', "-c", "agents.enabled=false", "-c", "apps._default.enabled=false",
                 "-c", f"{server}.command={_toml_literal(mcp_entry['command'])}",
                 "-c", f"{server}.args=[{','.join(_toml_literal(str(arg)) for arg in mcp_entry['args'])}]",
                 "-c", f"{server}.enabled_tools={json.dumps(list(PANEL_TOOLS))}",
                 "-c", f'{server}.default_tools_approval_mode="approve"', "-c", f"{server}.tool_timeout_sec=150"]
     image_args = [part for image in images for part in ("--image", str(image))]
-    if resume:
-        return [*prefix, "exec", *options, "resume", *image_args, *(["--"] if images else []), resume, "-"]
-    return [*prefix, "exec", *options, *image_args, "-C", str(work), "-"]
+    tail = ["resume", *image_args, *(["--"] if images else []), resume, "-"] if resume else [*image_args, "-C", str(work), "-"]
+    prepared = CodexCommand(model, options, tail)
+    return prepared if catalog is None and not flags else prepared.bind(prefix, catalog, flags)
 
 
 class _Basic(ctypes.Structure):

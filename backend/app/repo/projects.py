@@ -771,6 +771,10 @@ def assign_to_project(
     check_only: bool = False,
     check_delivery: bool = False,
     changes=None,
+    panel_workspace=None,
+    panel_results=None,
+    check_current=None,
+    expected_locations=None,
 ) -> int:
     """결과물들을 프로젝트에 귀속(또는 project_id=None 으로 미분류 해제). 변경 행수 반환.
     final_actor(공유 서버의 요청자) — 최종본의 프로젝트가 바뀌면 양쪽 검수자만(하나라도 걸리면 아무것도 안 바꾸고 FinalMoveDenied, Jay 결정 3A).
@@ -795,6 +799,8 @@ def assign_to_project(
         # 조회 전에 연다(코덱스 계약). ★transaction-root 전용(중첩 호출 금지).
         # 검증 실패(ValueError)·오류 시 컨텍스트가 ROLLBACK, 정상 종료 시 COMMIT 한다.
         conn.execute("BEGIN IMMEDIATE")
+        if check_current:
+            check_current()
         project = None
         if project_id is not None:
             project = conn.execute(
@@ -803,41 +809,55 @@ def assign_to_project(
             ).fetchone()
             if not project:
                 raise ValueError(f"없는 프로젝트: {project_id}")
+            if panel_workspace and (project["workspace_scope"], project["workspace_id"] or None) != (
+                    panel_workspace["scope"], panel_workspace["id"]):
+                raise ValueError("다른 공간의 프로젝트입니다")
         # id 또는 job_id 로 매칭 — 팀 공유 탭의 카드 id 는 서버 앵커(=로컬 job_id)라 로컬 primary id
         # 와 다르다. 둘 다 받아야 어느 탭에서 골랐든 같은 로컬 행에 귀속된다.
         placeholders = ",".join("?" for _ in generation_ids)
         scope = " AND creator_uid = ?" if account_uid is not None else ""
         if shared_only:
             scope += " AND EXISTS (SELECT 1 FROM share s WHERE s.generation_id = generation.id)"
-        if project and project["workspace_scope"] == "team" and project["workspace_id"]:
-            mismatch_params: list[Any] = [*generation_ids, *generation_ids]
-            if account_uid is not None:
-                mismatch_params.append(account_uid)
-            mismatch_params.append(project["workspace_id"])
-            mismatch = conn.execute(
-                f"SELECT 1 FROM generation WHERE "
-                f"(id IN ({placeholders}) OR job_id IN ({placeholders})){scope} "
-                "AND workspace_scope <> 'unknown' "
-                "AND NOT (workspace_scope='team' AND workspace_id=?) LIMIT 1",
-                mismatch_params,
-            ).fetchone()
-            if mismatch:
-                raise ValueError("다른 워크스페이스의 생성물은 이 프로젝트에 담을 수 없습니다")
         # 폴더 처리(안전한 tri-state):
         #  · 미분류로 빼기(project_id=None) → 폴더도 함께 해제(NULL).
         #  · 폴더를 명시 선택(folder_path 있음) → 그 폴더로 갱신.
         #  · 프로젝트명만 담기(folder_path 없음) → 기존 폴더 보존(건드리지 않음).
         fpath = _clean_folder_path(folder_path)
-        params: list[Any] = [*generation_ids, *generation_ids]
+        match = f"id IN ({placeholders})"
+        params: list[Any] = list(generation_ids)
+        if panel_workspace is None:
+            match = f"({match} OR job_id IN ({placeholders}))"
+            params.extend(generation_ids)
+        else:
+            if not account_uid or panel_results is None:
+                raise ValueError("칸의 소유자를 확인할 수 없습니다")
+            scope += " AND workspace_scope=? AND NULLIF(workspace_id,'') IS ? AND deleted_at IS NULL"
         if account_uid is not None:
             params.append(account_uid)
+        if panel_workspace is not None:
+            params.extend([panel_workspace["scope"], panel_workspace["id"]])
+            panel_results.update(dict.fromkeys(generation_ids, "skipped"))
+        if project and project["workspace_scope"] == "team" and project["workspace_id"]:
+            mismatch = conn.execute(
+                f"SELECT 1 FROM generation WHERE {match}{scope} "
+                "AND workspace_scope <> 'unknown' "
+                "AND NOT (workspace_scope='team' AND workspace_id=?) LIMIT 1",
+                [*params, project["workspace_id"]],
+            ).fetchone()
+            if mismatch:
+                raise ValueError("다른 워크스페이스의 생성물은 이 프로젝트에 담을 수 없습니다")
         rows = conn.execute(
             "SELECT id, project_id, folder_path, workspace_scope, workspace_id, workspace_name, "
             "task_activity_at, is_final, EXISTS(SELECT 1 FROM share WHERE generation_id=generation.id) AS shared "
             "FROM generation "
-            f"WHERE (id IN ({placeholders}) OR job_id IN ({placeholders})){scope}",
+            f"WHERE {match}{scope}",
             params,
         ).fetchall()
+        if panel_workspace is not None:
+            panel_results.update({r["id"]: "shared" for r in rows if r["shared"]})
+            # 전달 확인을 기다리는 사이 다른 창에서 옮긴 행은 전송 줄에도 넣지 않는다.
+            rows = [r for r in rows if not r["shared"] and
+                    (expected_locations or {}).get(r["id"]) == (r["project_id"], r["folder_path"])]
         check_final_moves(conn, final_actor, ((bool(r["is_final"]), r["project_id"], project_id) for r in rows))
         if check_delivery and project_id is not None and undeliverable_generations(
                 conn, [r["id"] for r in rows if r["project_id"] != project_id], project_id):
@@ -882,6 +902,9 @@ def assign_to_project(
         if MANAGE_ENABLED:
             # 요청이 job_id 앵커여도 outbox에는 반드시 정식 로컬 id를 넣는다.
             mark_telemetry_dirty_in_connection(conn, dirty_ids)
+        if panel_workspace is not None:
+            panel_results.update({r["id"]: "unchanged" for r in rows})
+            panel_results.update(dict.fromkeys(dirty_ids, "done"))
         return len(rows)
 
 

@@ -73,7 +73,7 @@ const FIELDS: { key: keyof BackupPolicyValues; unit: string }[] = [
 const BACKUP_ROLE_LABELS = {
   content: "작업 기록(생성물·캔버스·편집)",
   trash: "휴지통",
-  agent_chat: "MV Agent 대화",
+  agent_chat: "MV Side 대화",
   asset_mounts: "폴더 등록",
 };
 

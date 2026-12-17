@@ -1934,14 +1934,11 @@ def _run_requested_install(contract, request: dict) -> None:
                 else:
                     env = contract.installer_env()
                     exe = contract.official_codex()
-                    version = _claude_version([str(exe)], codex=True)
-                    update = contract.codex_home() / "packages" / "standalone" / "auto-update-version"
-                    if version != env["CODEX_RELEASE"] or update.exists():
-                        code, problem = _run_claude_installer(_codex_install_command(), env=env)
-                        if code != 0 and problem is None:
-                            problem = "install_failed"
-                        version = _claude_version([str(exe)], codex=True) if code == 0 and not problem else None
-                    if version != env["CODEX_RELEASE"] or update.exists():
+                    code, problem = _run_claude_installer(_codex_install_command(), env=env)
+                    if code != 0 and problem is None:
+                        problem = "install_failed"
+                    version = _claude_version([str(exe)], codex=True) if code == 0 and not problem else None
+                    if not contract.codex_supported(version):
                         version = None
                 result.update(state="ok" if version else "failed", reason=None if version else problem or "version_check")
     except (OSError, ValueError):

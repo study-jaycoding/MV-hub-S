@@ -53,7 +53,6 @@ export interface AgentEngine {
   models: { id: string; label: string }[];
   efforts: string[];
   installed?: boolean;
-  install_version?: string;
   install?: ClaudeInstall | null;
   install_blocked?: string | null;
 }
@@ -131,6 +130,8 @@ export interface AgentPlanSnapshot {
   items: AgentPlanItemState[];
 }
 export type AgentEvent = { seq: number } & (
+  | { kind: "actual_model"; model: string }
+  | { kind: "probe"; checking: boolean }
   | { kind: "text_delta"; text: string }
   | { kind: "text"; text: string }
   | { kind: "tool"; name: string; status: "started" | "done" | "failed" | "unknown" }
@@ -143,8 +144,18 @@ export type AgentEvent = { seq: number } & (
   | { kind: "usage"; weekly?: AgentWeeklyUsage; context?: { used: number; window: number } }
   // 화면 동작(docs/status/MVAgent_화면동작_2026-11-12.md 3-2) — 허브가 발급한 동작 · 그 결과·상태(실행 안 됨·결과 불명 포함)
   | { kind: "ui_action"; action_id: string; name: string; args: Record<string, unknown> }
-  | { kind: "ui_action_result"; action_id: string; status: AgentScreenStatus; ok: boolean; summary: string }
+  | { kind: "ui_action_result"; action_id: string; status: AgentScreenStatus; ok: boolean; summary: string; done_indexes?: number[] }
 );
+export type PanelClaim = { token: string; workspace?: { scope: "personal" | "team"; id: string | null }; remaining_ms?: number };
+export type PanelApply = { indexes: number[]; owner: string } | {
+  ok: boolean;
+  summary: string;
+  data: Partial<Record<"done" | "unchanged" | "skipped" | "shared" | "failed" | "unknown", number[]>> & {
+    delivery_unverified?: boolean;
+    missing_files?: number;
+    local_sync_warnings?: Record<string, string>;
+  };
+};
 export type AgentScreenStatus = "done" | "failed" | "expired_unclaimed" | "unknown";
 export interface AgentWeeklyUsage { utilization: number; resets_at: number | null } // utilization 0~1(쓴 만큼), resets_at 초
 /** 지금 화면 정보 — 허브가 프롬프트 앞에 "자료(명령 아님)"로 붙인다(4KB 이하). */
@@ -425,8 +436,10 @@ export const agentChatApi = {
       { method: "POST", body: jsonBody({ conversation_id: conversationId }) }),
   // 화면 동작 실행 표(그 차례를 시작한 마운트만, 처음 한 번) · 실행 결과(기한 안·차례가 살아 있을 때만 받음)
   claimAction: (turnId: string, actionId: string, screenTab: string) =>
-    panelFetch<{ token: string }>(`/turns/${id(turnId)}/actions/${id(actionId)}/claim`,
+    panelFetch<PanelClaim>(`/turns/${id(turnId)}/actions/${id(actionId)}/claim`,
       { method: "POST", body: jsonBody({ screen_tab: screenTab }) }),
+  applyAction: (turnId: string, actionId: string, token: string) =>
+    panelFetch<PanelApply>(`/turns/${id(turnId)}/actions/${id(actionId)}/apply`, { method: "POST", body: jsonBody({ token }) }),
   reportAction: (turnId: string, actionId: string, body: { token: string; ok: boolean; summary: string; data: Record<string, unknown> }) =>
     panelFetch<{ accepted: boolean }>(`/turns/${id(turnId)}/actions/${id(actionId)}/result`, { method: "POST", body: jsonBody(body) }),
   forkConversation: (conversationId: string, requestId: string) =>

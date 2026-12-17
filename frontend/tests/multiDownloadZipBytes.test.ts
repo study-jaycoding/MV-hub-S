@@ -1,7 +1,7 @@
 // @vitest-environment node
 // 여러 장 다운로드 ZIP(Jay 12-14 시안 v4) — 브라우저에서 압축 없이(STORE) 묶는 바이트 구조·이름 겹침·받기 실패 처리.
 // node 환경 = 진짜 Blob(arrayBuffer) — jsdom 의 Blob 은 node fetch 가 준 Blob 을 부품으로 못 받는다.
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
   class Changed extends Error {}
@@ -30,6 +30,7 @@ async function readZip(blob: Blob) {
   expect(view.getUint32(end, true)).toBe(0x06054b50);
   const count = view.getUint16(end + 10, true);
   let at = view.getUint32(end + 16, true);
+  expect(at + view.getUint32(end + 12, true)).toBe(end);
   const out: { name: string; size: number; crc: number; text: string; utf8: boolean }[] = [];
   for (let i = 0; i < count; i++) {
     expect(view.getUint32(at, true)).toBe(0x02014b50);
@@ -38,11 +39,14 @@ async function readZip(blob: Blob) {
     const local = view.getUint32(at + 42, true);
     const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength));
     expect(view.getUint32(local, true)).toBe(0x04034b50);
+    expect(view.getUint32(local + 14, true)).toBe(view.getUint32(at + 16, true));
+    expect(view.getUint32(local + 18, true)).toBe(size);
     const dataAt = local + 30 + view.getUint16(local + 26, true);
     out.push({ name, size, crc: view.getUint32(at + 16, true), utf8: (view.getUint16(at + 8, true) & 0x0800) !== 0,
       text: new TextDecoder().decode(bytes.subarray(dataAt, dataAt + size)) });
     at += 46 + nameLength;
   }
+  expect(at).toBe(end);
   return out;
 }
 
@@ -52,6 +56,7 @@ beforeEach(() => {
   mocks.current.value = true;
   mocks.saveToDownloadDir.mockResolvedValue(true);
 });
+afterEach(() => vi.unstubAllGlobals());
 
 it("STORE ZIP — 한글 이름(UTF-8 표시)·크기·CRC32·내용이 그대로 들어간다", async () => {
   const zip = await buildStoreZip([
@@ -85,53 +90,95 @@ it("downloadZip — 받은 것만 담고 못 받은 수를 돌려준다, 저장�
     { url: "/media/bad.png", name: "y.png", genId: "g2" },
     { url: "/media/c.png", name: "x.png", genId: "g3" },
   ], "제이102_3개.zip", (done, total) => progress.push(`${done}/${total}`));
-  expect(result).toEqual({ ok: 2, failed: 1 });
+  expect(result).toEqual({ ok: 2, failed: 1, parts: 1, oversized: 0 });
   expect(progress).toEqual(["0/3", "1/3", "2/3", "3/3"]);
   expect(mocks.saveToDownloadDir).toHaveBeenCalledTimes(1);
   const [name, blob] = mocks.saveToDownloadDir.mock.calls[0] as [string, Blob];
   expect(name).toBe("제이102_3개.zip");
   expect((await readZip(blob)).map((entry) => [entry.name, entry.text])).toEqual([["x.png", "A"], ["x_2.png", "B"]]);
-  vi.unstubAllGlobals();
 });
 
-// 12-15 묶음 리뷰 R6·R7·R10 — 큰 묶음은 넘는 순간 멈추고, 크기는 머리말·이름까지 세고, 안내는 부르는 쪽이 한 번만 한다
+// 머리말·목록·UTF-8 이름까지 합친 크기로 나눈다. 안내는 부르는 쪽이 한 번만 한다.
 const okFetch = (blob: () => Blob) => vi.fn(async () => ({ ok: true, headers: new Headers(), blob: async () => blob() }));
 const three = [{ url: "/media/a.png", name: "a.png" }, { url: "/media/b.png", name: "b.png" }, { url: "/media/c.png", name: "c.png" }];
 
-it("downloadZip — 4GB 를 넘는 순간 남은 파일은 받지 않고 too_big 을 돌려준다(안내는 여기서 띄우지 않는다)", async () => {
-  const fetchMock = okFetch(() => ({ size: 3_000_000_000 }) as Blob);
-  vi.stubGlobal("fetch", fetchMock);
-  expect(await downloadZip(three, "z.zip")).toEqual({ ok: 0, failed: 3, reason: "too_big" });
-  expect(fetchMock).toHaveBeenCalledTimes(2);
-  expect(mocks.saveToDownloadDir).not.toHaveBeenCalled();
+it("downloadZip — 65535개까지 첫 ZIP, 65536번째는 다음 ZIP", async () => {
+  const empty = new Blob();
+  vi.stubGlobal("fetch", async () => ({ ok: true, blob: async () => empty }));
+  const items = Array.from({ length: 65536 }, (_, i) => ({ url: "/x", name: String(i) }));
+  expect(await downloadZip(items, "z.zip")).toEqual({ ok: 65536, failed: 0, parts: 2, oversized: 0 });
+  const [first, second] = mocks.saveToDownloadDir.mock.calls;
+  expect([first[0], second[0]]).toEqual(["z_1.zip", "z_2.zip"]);
+  const end = new DataView(await first[1].slice(-22).arrayBuffer());
+  expect(end.getUint16(10, true)).toBe(65535);
+  expect(await readZip(second[1])).toMatchObject([{ name: "65535" }]);
+}, 30000);
+
+it.each([0, -1])("downloadZip — 중복 이름 _2까지 정확히 맞거나 1바이트 넘을 때 조각마다 독립 ZIP (차이 %i)", async delta => {
+  const contents = ["A", "B", "C", "D", "E"];
+  vi.stubGlobal("fetch", okFetch(() => new Blob([contents.shift()!])));
+  const items = ["가", "가", "c", "d", "e"].map(name => ({ url: "/x", name }));
+  const limit = 22 + (76 + 3 * 2 + 1) + (76 + 5 * 2 + 1) + delta;
+  expect(await downloadZip(items, "z.zip", undefined, undefined, undefined, limit))
+    .toEqual({ ok: 5, failed: 0, parts: 3, oversized: 0 });
+  const saves = mocks.saveToDownloadDir.mock.calls;
+  expect(saves.map(([name]) => name)).toEqual(["z_1.zip", "z_2.zip", "z_3.zip"]);
+  const entries = await Promise.all(saves.map(async ([, blob]) => {
+    expect(blob.size).toBeLessThanOrEqual(limit);
+    return (await readZip(blob)).map(file => [file.name, file.text]);
+  }));
+  expect(entries).toEqual(delta === 0
+    ? [[["가", "A"], ["가_2", "B"]], [["c", "C"], ["d", "D"]], [["e", "E"]]]
+    : [[["가", "A"]], [["가_2", "B"], ["c", "C"]], [["d", "D"], ["e", "E"]]]);
   expect(mocks.flashMsg).not.toHaveBeenCalled();
-  vi.unstubAllGlobals();
 });
 
-it("downloadZip — 내용만으로는 4GB 아래여도 머리말·목록·이름을 더해 넘으면 만들지 않는다", async () => {
-  const size = 0xffffffff - 22 - 76 - 2 * "x.png".length + 1;
+it("downloadZip — 혼자 큰 파일은 실패로 한 번만 보고하고 앞뒤 파일은 원래 이름의 ZIP 하나에 담는다", async () => {
+  const blobs = [new Blob(["A"]), new Blob(["x".repeat(100)]), new Blob(["C"])];
+  vi.stubGlobal("fetch", okFetch(() => blobs.shift()!));
+  const onOutcome = vi.fn();
+  const scope = { context: {} as never, assertCurrent: vi.fn(), onOutcome };
+  const items = three.map(item => ({ ...item, genId: item.name }));
+  expect(await downloadZip(items, "z.zip", undefined, scope.context, scope, 196))
+    .toEqual({ ok: 2, failed: 1, parts: 1, oversized: 1 });
+  expect(onOutcome.mock.calls).toEqual([["b.png", "failed"], ["a.png", "saved"], ["c.png", "saved"]]);
+  expect(mocks.saveToDownloadDir).toHaveBeenCalledOnce();
+  const [name, zip] = mocks.saveToDownloadDir.mock.calls[0];
+  expect(name).toBe("z.zip");
+  expect(await readZip(zip)).toMatchObject([{ text: "A" }, { text: "C" }]);
+});
+
+it("downloadZip — 큰 파일을 뺀 뒤 같은 이름의 파일이 한도에 딱 맞으면 번호 없이 담는다", async () => {
+  const blobs = [new Blob(["XX"]), new Blob(["Y"])];
+  vi.stubGlobal("fetch", okFetch(() => blobs.shift()!));
+  const items = [{ url: "/big", name: "x" }, { url: "/small", name: "x" }];
+  expect(await downloadZip(items, "z.zip", undefined, undefined, undefined, 101))
+    .toEqual({ ok: 1, failed: 1, parts: 1, oversized: 1 });
+  expect(await readZip(mocks.saveToDownloadDir.mock.calls[0][1])).toMatchObject([{ name: "x", text: "Y" }]);
+});
+
+it("downloadZip — 2 GiB 미만이라도 헤더를 더해 한도를 1바이트 넘으면 빈 ZIP을 만들지 않는다", async () => {
+  const size = 0x7fffffff - 22 - 76 - 2 * "x.png".length + 1;
   vi.stubGlobal("fetch", okFetch(() => ({ size }) as Blob));
-  expect(await downloadZip([{ url: "/media/x.png", name: "x.png" }], "z.zip")).toMatchObject({ reason: "too_big" });
-  vi.unstubAllGlobals();
+  expect(await downloadZip([{ url: "/media/x.png", name: "x.png" }], "z.zip")).toEqual({ ok: 0, failed: 1, parts: 0, oversized: 1 });
+  expect(mocks.saveToDownloadDir).not.toHaveBeenCalled();
 });
 
 it("downloadZip — 받는 사이 계정·서버가 바뀌면 다음 파일을 받지 않고 저장하지 않는다", async () => {
   const fetchMock = okFetch(() => new Blob(["A"]));
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockImplementationOnce(async () => { mocks.current.value = false; return { ok: true, headers: new Headers(), blob: async () => new Blob(["A"]) }; });
-  expect(await downloadZip(three, "z.zip")).toEqual({ ok: 0, failed: 3, reason: "context_changed" });
+  expect(await downloadZip(three, "z.zip")).toEqual({ ok: 0, failed: 3, parts: 0, oversized: 0, reason: "context_changed" });
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(mocks.saveToDownloadDir).not.toHaveBeenCalled();
-  vi.unstubAllGlobals();
 });
 
 // 12-15 재확인 지적 2 — 이름을 묻는 사이·저장 권한을 기다리는 사이에 바뀐 것도 잡는다
 it("downloadZip — 부르는 쪽이 넘긴(이름 묻기 전의) 문맥이 낡았으면 하나도 받지 않는다", async () => {
   const fetchMock = okFetch(() => new Blob(["A"]));
   vi.stubGlobal("fetch", fetchMock);
-  expect(await downloadZip(three, "z.zip", undefined, { old: true } as never)).toEqual({ ok: 0, failed: 3, reason: "context_changed" });
+  expect(await downloadZip(three, "z.zip", undefined, { old: true } as never)).toMatchObject({ ok: 0, failed: 3, reason: "context_changed" });
   expect(fetchMock).not.toHaveBeenCalled();
-  vi.unstubAllGlobals();
 });
 
 it("downloadZip — 저장 폴더 권한을 기다리는 사이 바뀌면 브라우저 다운로드로 우회하지 않고 멈춘다", async () => {
@@ -142,8 +189,7 @@ it("downloadZip — 저장 폴더 권한을 기다리는 사이 바뀌면 브라
     return true;
   });
   // 우회하면 document 가 없는 이 환경에서 터진다 — context_changed 로 끝나야 한다
-  expect(await downloadZip(three, "z.zip")).toEqual({ ok: 0, failed: 3, reason: "context_changed" });
-  vi.unstubAllGlobals();
+  expect(await downloadZip(three, "z.zip")).toMatchObject({ ok: 0, failed: 3, reason: "context_changed" });
 });
 
 it("buildStoreZip — 8MB 를 넘는 파일도 조각으로 읽은 CRC 가 통째로 센 것과 같다", async () => {

@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("install_launcher_test", ROOT / "run_agent_session.py")
 launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launcher)
-VERSION = next(iter(process.CODEX_VERIFIED))
+VERSION = process.CODEX_MIN_VERSION
 
 
 @pytest.fixture
@@ -63,12 +63,12 @@ def test_launcher_loads_real_contract_without_backend_imports(isolated):
         spec.loader.exec_module(launcher)
         contract = launcher._install_contract()
         for name in ("directory", "process_start", "read", "write", "file_lock", "ENGINES",
-                     "official_codex", "codex_home", "installer_env", "codex_release"):
+                     "official_codex", "codex_home", "installer_env", "codex_supported"):
             assert hasattr(contract, name), name
-        assert contract.codex_release() == sys.argv[2]
+        assert contract.codex_supported(sys.argv[2]) and contract.codex_supported("0.177.4")
         os.environ.update(CODEX_INSTALL_DIR="ignored", CODEX_RELEASE="latest", CODEX_NON_INTERACTIVE="0")
         env = contract.installer_env()
-        assert env["CODEX_RELEASE"] == sys.argv[2]
+        assert "CODEX_RELEASE" not in env
         assert env["CODEX_NON_INTERACTIVE"] == "1"
         assert "CODEX_INSTALL_DIR" not in env
         assert env["CODEX_HOME"] == os.environ["CODEX_HOME"]
@@ -96,7 +96,7 @@ def test_codex_marker_write_and_disable_are_seen_by_process(isolated, monkeypatc
              "target": process.codex_target(official)}
     codex._write("codex_enabled.json", saved)
     assert process.codex_marker() == codex.marker() == saved
-    assert process.find_codex() == official and seen == [official]
+    assert process.find_codex() == official and sorted(seen) == sorted([npm, official])
     codex.disable()
     seen.clear()
     assert process.codex_marker() is None
@@ -143,7 +143,7 @@ def test_generation_change_interrupts_running_and_old_ok_is_not_new_success(isol
     assert first["id"] != "f" * 32
 
 
-def test_forged_ok_needs_exact_exe_version_and_no_update_marker(isolated, monkeypatch):
+def test_forged_ok_needs_supported_exe_and_auto_update_is_allowed(isolated, monkeypatch):
     installer.request("codex")
     path = install.directory() / "codex.json"
     install.write(path, {**install.read(path), "state": "ok"})
@@ -158,12 +158,12 @@ def test_forged_ok_needs_exact_exe_version_and_no_update_marker(isolated, monkey
     update = install.codex_home() / "packages" / "standalone" / "auto-update-version"
     update.parent.mkdir(parents=True)
     update.touch()
-    assert installer.verified_status("codex")["reason"] == "version_check"
+    assert installer.verified_status("codex")["state"] == "ok"
 
 
-def test_installer_env_is_product_code_with_pinned_release_and_shared_home(isolated, monkeypatch):
+def test_installer_env_is_product_code_with_latest_release_and_shared_home(isolated, monkeypatch):
     env = install.installer_env({"CODEX_INSTALL_DIR": "ignored", "CODEX_RELEASE": "latest", "CODEX_HOME": "same-home", "PATH": "unchanged"})
-    assert env == {"CODEX_RELEASE": VERSION, "CODEX_NON_INTERACTIVE": "1", "CODEX_HOME": "same-home", "PATH": "unchanged"}
+    assert env == {"CODEX_NON_INTERACTIVE": "1", "CODEX_HOME": "same-home", "PATH": "unchanged"}
     assert "https://chatgpt.com/codex/install.ps1" in launcher._codex_install_command()[1]
 
 
@@ -182,7 +182,7 @@ def test_requested_install_bypasses_wait_and_revalidates_result(isolated, monkey
     monkeypatch.setattr(launcher, "_run_claude_installer", run)
     launcher._run_requested_install(install, request)
     assert install.status(engine)["state"] == "ok" and len(calls) == 1
-    if engine == "codex": assert calls[0]["env"]["CODEX_RELEASE"] == VERSION
+    if engine == "codex": assert "CODEX_RELEASE" not in calls[0]["env"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows 파일 잠금")
@@ -332,7 +332,7 @@ def test_real_installer_driver_closes_input_and_passes_environment(isolated, mon
     # 고정물의 실제 설치 방지 대역을 거치지 않고, 보존한 함수에 가짜 명령만 준다.
     result = REAL_DRIVER(command, timeout=5, env=install.installer_env())
     assert result == (0, None), (result, output.read_text() if output.exists() else "no output")
-    assert json.loads(output.read_text()) == [VERSION, True]
+    assert json.loads(output.read_text()) == [None, True]
 
 
 REAL_DRIVER = launcher._run_claude_installer
@@ -448,5 +448,40 @@ def test_claude_only_notices_codex_request_and_verification_files(isolated, monk
     update = install.codex_home() / "packages" / "standalone" / "auto-update-version"
     update.parent.mkdir(parents=True)
     update.touch()
-    assert check() == "failed"
-    assert calls.count("codex") == 4
+    assert check() == "ok"
+    assert calls.count("codex") == 3  # 자동 업데이트 표식은 허용 판 판정에 쓰지 않는다.
+
+
+def test_codex_slow_candidate_does_not_block_supported_one(isolated, monkeypatch):
+    slow, fast = ["slow.exe"], ["fast.exe"]
+    release = threading.Event()
+    started = threading.Event()
+
+    def version(prefix):
+        if prefix == slow:
+            started.set()
+            release.wait(5)
+            return "0.200.0"
+        assert started.wait(2)
+        return VERSION
+
+    monkeypatch.setattr(process, "_codex_candidates", lambda: [slow, fast])
+    monkeypatch.setattr(process, "cli_version", version)
+    codex._write("codex_enabled.json", {"version": VERSION, "policy": codex.CODEX_POLICY, "at": "2026-11-20"})
+    try:
+        assert process.find_codex() == fast
+    finally:
+        release.set()
+
+
+def test_codex_version_key_and_latest_candidate(isolated, monkeypatch):
+    versions = ["bad", "0.162.0-alpha.17.1", VERSION, "0.162.0-alpha.17.10", "0.162.0-beta.1", "0.162.0", "0.177.4"]
+    assert sorted(reversed(versions), key=process.codex_version_key) == versions
+    assert not any(map(process.codex_supported, versions[:2]))
+    assert all(map(process.codex_supported, versions[2:]))
+    paths = [["node", "codex.js"], ["official.exe"], ["path.exe"]]
+    monkeypatch.setattr(process, "_codex_candidates", lambda: paths)
+    monkeypatch.setattr(process, "cli_version", lambda prefix: versions[paths.index(prefix) + 4])
+    codex._write("codex_enabled.json", {"version": VERSION, "policy": codex.CODEX_POLICY, "at": "2026-11-20"})
+    assert process.find_codex() == paths[-1]
+    assert process.verified_codex(paths[0]) == (paths[-1], versions[-1])

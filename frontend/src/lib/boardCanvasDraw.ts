@@ -33,7 +33,7 @@ interface ListRow { src: string | null; text: string; media?: Media; badge?: str
   hidden?: boolean;
   setRow?: { asset: boolean; number: number; parent: string; tags: string } }
 export type BoardItem = RegisteredBoardItem | Box & (
-  | { kind: "reference"; single: boolean; fill: boolean; tiles: Tile[] }
+  | { kind: "reference"; single: boolean; fill: boolean; tiles: Tile[]; ratio?: number }
   | { kind: "text"; text: string; thumbs: Record<string, string | null> }
   | { kind: "model"; name: string | null; type: string; blocked: boolean; params: Array<[string, string, boolean]> }
   | { kind: "list"; mode: "thumbs" | "rows" | "label"; label: string; thumbPx: number; tiles: Tile[]; color: string;
@@ -74,6 +74,8 @@ export interface BoardBuildContext {
    *  canvas api → gpuScene → 이 파일 → sceneAssetRelink → canvas api 로 순환한다 */
   refStatus: typeof refServerStatus;
   refHeldTitle: (workspaceId: string, ref: RefOf) => string | undefined;
+  /** 한 장짜리 레퍼런스 썸네일 비율(가로÷세로) — ReferenceCard 의 thumbRatio 와 같은 값(보기 창 Layout). 없으면 4:3 */
+  refThumbRatio?: (card: SceneCard) => number | undefined;
 }
 type RefOf = Parameters<typeof refServerStatus>[1];
 
@@ -131,7 +133,8 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
       }
       tiles.push({ src: media === "audio" ? null : refThumbSrc(r) || null, status, name, media }); // 오디오는 🎵 타일 — 그림을 부르지 않는다
     }
-    return { ...box, kind: "reference", single: refs.length <= 1, fill: ctx.fill, tiles };
+    const ratio = refs.length <= 1 ? ctx.refThumbRatio?.(card) : undefined;
+    return { ...box, kind: "reference", single: refs.length <= 1, fill: ctx.fill, tiles, ...(ratio ? { ratio } : {}) };
   }
   if (card.kind === "text") return { ...box, kind: "text", ...textView(card, ctx) };
   if (card.kind === "head") return { ...box, kind: "head", text: card.text || "제목", color: card.color || "#e8c341", bg: card.bg, fontSize: card.fontSize ?? 32, fontFamily: card.fontFamily, align: card.align, bold: card.bold, italic: card.italic, underline: card.underline, strike: card.strike };
@@ -347,16 +350,42 @@ function text(g: Ctx2D, s: string, x: number, y: number, size: number, color: st
   g.fillText(s, x, y);
 }
 
-function offMark(g: Ctx2D, x: number, y: number, size: number): void {
-  roundRect(g, x, y, size, size, size * 0.25);
+/** '이 PC 에만 있음' 표시(.scene-ref-offmark) — 붉은 빗금 네모(그림자) + 가운데 구름 빗금(CloudOffIcon, 24 단위 SVG 를 icon 크기로) */
+function offMark(g: Ctx2D, x: number, y: number, size: number, r: number, icon: number): void {
   g.save();
+  g.shadowColor = "rgba(0,0,0,0.55)"; // box-shadow: 0 1px 4px
+  g.shadowBlur = 4;
+  g.shadowOffsetY = 1;
+  roundRect(g, x, y, size, size, r);
+  g.fillStyle = HATCH_OFF[0];
+  g.fill();
+  g.restore();
+  g.save();
+  roundRect(g, x, y, size, size, r);
   g.clip();
   hatch(g, x, y, size, size, HATCH_OFF, 3);
   g.restore();
+  g.save();
+  g.translate(x + (size - icon) / 2, y + (size - icon) / 2);
+  g.scale(icon / 24, icon / 24);
   g.strokeStyle = "#ff6b6b";
-  g.lineWidth = 1.2;
-  roundRect(g, x + size * 0.25, y + size * 0.3, size * 0.5, size * 0.4, size * 0.15);
+  g.lineWidth = 2;
+  g.lineCap = "round";
+  g.lineJoin = "round";
+  // ViewIcons CloudOffIcon 의 세 경로 — SVG 호(A)를 같은 중심·반지름의 arc 로 옮김(왼쪽 큰 원 (9,12) r7, 오른쪽 작은 원 (17.5,14.5) r4.5)
+  g.beginPath();
+  g.moveTo(2, 2);
+  g.lineTo(22, 22);
+  g.moveTo(5.782, 5.782);
+  g.arc(9, 12, 7, Math.atan2(-6.218, -3.218), Math.PI / 2, true);
+  g.lineTo(17.5, 19);
+  g.arc(17.5, 14.5, 4.5, Math.PI / 2, Math.atan2(4.307, 1.307), true);
+  g.moveTo(21.532, 16.5);
+  g.arc(17.5, 14.5, 4.5, Math.atan2(2, 4.032), -Math.PI / 2, true);
+  g.lineTo(15.71, 10);
+  g.arc(9, 12, 7, Math.atan2(-2, 6.71), Math.atan2(-6.93, 1), true);
   g.stroke();
+  g.restore();
 }
 
 /** 오디오 음표 타일(.audio-tile·.audio-glyph) — 그림 대신 어두운 그라데이션 + 🎵(Jay 12-11, 생성 노드·어셋 탭과 같은 모양) */
@@ -513,7 +542,7 @@ export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void
     // 빈 레퍼런스(refs: [])는 DOM 처럼 빈 몸통 — 아래 칸 갈래가 그릴 칸이 없어 배경만 남는다
     if (item.single && item.tiles.length) {
       const t = item.tiles[0];
-      const th = iw * 0.75;
+      const th = item.ratio ? iw / item.ratio : iw * 0.75; // .scene-refthumb 의 aspect-ratio(thumbRatio, 없으면 CSS 4:3)
       const off = t.status === "missing" || t.status === "held" || t.status === "incomplete";
       if (!off && t.media === "audio") {
         // 한 장 오디오 = 🎵 타일 + 가운데 흰 ▶(DOM .play-badge — 생성 노드와 같다)
@@ -541,7 +570,7 @@ export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void
         text(g, t.title || "", ix + iw / 2, iy + th / 2, 13, t.status === "incomplete" ? MUTED : "#ff6b6b", 700, "center");
         text(g, t.name || "", ix + iw / 2, iy + th / 2 + 18, 10, MUTED, 400, "center");
       }
-      if (t.status === "local") offMark(g, ix + iw - 27, iy + 5, 22);
+      if (t.status === "local") offMark(g, ix + iw - 27, iy + 5, 22, 5, 14);
     } else {
       const pad = 4, gap = 3, cols = 3;
       const cell = (iw - pad * 2 - gap * (cols - 1)) / cols;
@@ -562,7 +591,7 @@ export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void
           g.fillRect(cx + cell - 14, cy + cell - 13, 12, 12);
           text(g, t.media === "audio" ? "♪" : "▶", cx + cell - 8, cy + cell - 4, 8, "#fff", 400, "center");
         }
-        if (t.status === "local") offMark(g, cx + cell - 19, cy + 3, 16);
+        if (t.status === "local") offMark(g, cx + cell - 19, cy + 3, 16, 4, 10);
       });
     }
   } else if (item.kind === "text") {
@@ -626,7 +655,7 @@ export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void
           g.fillRect(cx + cell - cw - 2, cy + cell - fs * 1.4 - 1, cw, fs * 1.4);
           text(g, String(t.count), cx + cell - 2 - cw / 2, cy + cell - fs * 0.35 - 1, fs, "#06101f", 800, "center");
         }
-        if (t.mark) offMark(g, cx + cell - fs - 10, cy + 2, fs + 8);
+        if (t.mark) offMark(g, cx + cell - fs - 10, cy + 2, fs + 8, 4, fs + 2);
         // .scene-listthumb-n — 칸 왼쪽 위 밖으로 걸친 번호 알약(이미지 파랑·영상 라임·오디오 보라)
         const n = String(i + 1);
         g.font = `900 ${fs}px ${FONT}`;

@@ -9,10 +9,17 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { flashMsg } from "./flash";
+import { assertOperationContextCurrent, captureOperationContext, downloadDirectoryKey } from "../app/operationContext";
 
 const DB_NAME = "ch-fsa";
 const STORE = "handles";
-const KEY = "downloadDir";
+
+function directoryScope() {
+  const context = captureOperationContext({ scope: "unknown", id: null, name: null });
+  const assertCurrent = () => assertOperationContextCurrent(context);
+  assertCurrent();
+  return { key: downloadDirectoryKey(), assertCurrent };
+}
 
 export function fsaSupported(): boolean {
   return typeof (window as any).showDirectoryPicker === "function";
@@ -36,8 +43,9 @@ async function _idbGet(key: string): Promise<any> {
   });
 }
 
-async function _idbSet(key: string, val: any): Promise<void> {
+async function _idbSet(key: string, val: any, assertCurrent: () => void): Promise<void> {
   const db = await _idb();
+  assertCurrent();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, "readwrite");
     tx.objectStore(STORE).put(val, key);
@@ -60,19 +68,24 @@ async function _idbDel(key: string): Promise<void> {
 export async function pickDownloadDir(): Promise<string> {
   if (!fsaSupported())
     throw new Error("이 접속(보안 컨텍스트 아님)에서는 폴더 자동저장을 쓸 수 없습니다. localhost 또는 HTTPS 로 접속하세요.");
+  const { key, assertCurrent } = directoryScope();
   const handle = await (window as any).showDirectoryPicker({ mode: "readwrite", id: "ch-download" });
-  await _idbSet(KEY, handle);
+  assertCurrent();
+  await _idbSet(key, handle, assertCurrent);
+  assertCurrent();
   return handle.name;
 }
 
 export async function clearDownloadDir(): Promise<void> {
-  await _idbDel(KEY);
+  await _idbDel(directoryScope().key);
 }
 
 // 저장된 폴더명(표시용, 권한 재요청 없음). 없으면 null.
 export async function downloadDirName(): Promise<string | null> {
   try {
-    const h = await _idbGet(KEY);
+    const { key, assertCurrent } = directoryScope();
+    const h = await _idbGet(key);
+    assertCurrent();
     return h ? h.name : null;
   } catch {
     return null;
@@ -156,20 +169,23 @@ export async function writeIntoDir(dir: any, name: string, blob: Blob, assertCur
 
 // 지정 폴더에 직접 저장(프롬프트 없음). 성공 true. 핸들/권한 없거나 실패하면 false(호출측이 일반
 // 다운로드로 폴백). 권한이 풀렸으면 requestPermission 으로 1회 재허용 시도(다운로드 클릭=제스처).
-export async function saveToDownloadDir(name: string, blob: Blob, assertCurrent?: () => void): Promise<boolean> {
+export async function saveToDownloadDir(name: string, blob: Blob, checkCaller?: () => void): Promise<boolean> {
+  checkCaller?.();
+  const dir = directoryScope();
+  const assertCurrent = () => { dir.assertCurrent(); checkCaller?.(); };
   let h: any = null;
   try {
-    h = await _idbGet(KEY);
-    assertCurrent?.();
+    h = await _idbGet(dir.key);
+    assertCurrent();
     if (!h) return false;
     let perm = await h.queryPermission({ mode: "readwrite" });
-    assertCurrent?.();
+    assertCurrent();
     if (perm !== "granted") perm = await h.requestPermission({ mode: "readwrite" });
-    assertCurrent?.();
+    assertCurrent();
     if (perm !== "granted") return false;
     return await writeIntoDir(h, name, blob, assertCurrent);
   } catch {
-    assertCurrent?.(); // 문맥 중단은 일반 다운로드로 우회하지 않는다.
+    assertCurrent(); // 문맥 중단은 일반 다운로드로 우회하지 않는다.
     // 핸들 무효·쓰기 실패 등 → 일반 다운로드 폴백. 폴더를 정해 둔 사람에게는 거기에 안 들어간 것을 알린다
     //  (47회차 — 전엔 말없이 다른 곳에 받았다). 폴더를 읽지도 못했으면(정한 적 없을 수 있다) 조용히 넘어간다.
     if (h) flashMsg(`다운로드 폴더에 저장하지 못해 브라우저 다운로드로 받습니다: ${name}`);

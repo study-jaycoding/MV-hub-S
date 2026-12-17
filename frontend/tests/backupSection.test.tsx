@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
 vi.mock("../src/api", () => ({ api, GEN_PAGE: 200 }));
 
 import { HttpError } from "../src/lib/http";
+import { setLang } from "../src/lib/i18n";
 import { BackupSection, backupSummary, backupWarnings } from "../src/components/settings/BackupSection";
 import type { BackupContinuityStatus, BackupRetentionStatus } from "../src/lib/assetsApi";
 
@@ -100,11 +101,17 @@ describe("백업 칸", () => {
     current.shared = { ...current.shared, state, pending: 1, unsent_roles: ["content", "trash", "agent_chat", "asset_mounts"] };
     await mount(current);
     const warning = host.querySelector(".settings-backup-warn")!;
-    expect(warning.textContent).toContain("서버에 안 간 것: 작업 기록(생성물·캔버스·편집) · 휴지통 · MV Agent 대화 · 폴더 등록");
+    expect(warning.textContent).toContain("서버에 안 간 것: 작업 기록(생성물·캔버스·편집) · 휴지통 · MV Side 대화 · 폴더 등록");
     expect(warning.textContent).toContain("앱이 실행 중이면 자동으로 다시 확인합니다");
     expect(warning.textContent).not.toContain("1시간");
     expect(warning.textContent).not.toMatch(/[…\.]\s*$/);
     expect(warning.getAttribute("aria-live")).toBe("polite");
+    try {
+      act(() => setLang("en"));
+      expect(warning.textContent).toContain("MV Side conversations");
+      expect(warning.textContent).not.toMatch(/[가-힣]/);
+    } finally { act(() => setLang("ko")); }
+    expect(warning.textContent).toContain("MV Side 대화");
   });
 
   it.each(["pending", "uploading", "success"])("status: %s에는 추가 경고가 없음", async (state) => {

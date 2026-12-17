@@ -1,6 +1,52 @@
+// @vitest-environment jsdom
 // MV Agent 지금 화면(docs/status/MVAgent_화면읽기_2026-11-10.md 3-1) — 캔버스 탭이면 열린 씬(id·이름)까지 싣는다.
-import { describe, expect, it } from "vitest";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vitest";
+import { AgentWindow } from "../src/components/agent-chat/AgentWindow";
+import { downloadDirectoryKey } from "../src/app/operationContext";
 import { buildAgentContext } from "../src/lib/agentChatApi";
+import { downloadGeneration } from "../src/lib/download";
+import { getLang, setLang } from "../src/lib/i18n";
+
+const write = vi.hoisted(() => vi.fn());
+vi.mock("../src/lib/commentTarget", () => ({ useCommentWriteContext: write }));
+vi.mock("../src/components/agent-chat/AgentPanel", () => ({ AgentPanel: () => null }));
+vi.mock("../src/components/MediaPreview", () => ({ MediaPreview: () => null }));
+
+it("분리한 칸은 중계 서버 계정이 탭과 일치할 때만 내려받기를 준비한다", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const render = (serverAccount: string | null) => {
+    write.mockReturnValue({ key: "hub", mode: "hub", proxying: true, serverUrl: "https://one.test",
+      expectAccount: "acct:a@example.test", serverAccount });
+    act(() => root.render(<AgentWindow />));
+    return downloadDirectoryKey();
+  };
+  try {
+    expect(render("b@example.test")).toBe("");
+    expect(render(null)).toBe("");
+    expect(render("a@example.test")).not.toBe("");
+  } finally { act(() => root.unmount()); vi.unstubAllGlobals(); }
+});
+
+it("분리한 칸에서 서버 계정 불일치로 내려받기가 막히면 현재 언어로 안내한다", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", vi.fn());
+  const lang = getLang();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  write.mockReturnValue({ key: "hub", mode: "hub", proxying: true, serverUrl: "https://one.test",
+    expectAccount: "acct:a@example.test", serverAccount: "b@example.test" });
+  try {
+    act(() => { setLang("ko"); root.render(<AgentWindow />); });
+    await act(async () => { expect(await downloadGeneration("/media/a.png", "g1", "a.png")).toBe(false); });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(host.querySelector(".toast")?.textContent).toBe("계정 또는 서버가 바뀌어 파일 받기를 멈췄습니다");
+    act(() => setLang("en"));
+    expect(host.querySelector(".toast")?.textContent).toBe("Download stopped because the account or server changed.");
+  } finally { act(() => root.unmount()); setLang(lang); vi.unstubAllGlobals(); }
+});
 
 const ws = { scope: "team", id: "team-a", name: "MUD MUD MUD" };
 

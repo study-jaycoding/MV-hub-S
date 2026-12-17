@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentPanel } from "../src/components/agent-chat/AgentPanel";
+import { agentReason, getLang, setLang } from "../src/lib/i18n";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,7 +22,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const engines = () => [
   { id: "claude", installed: phase !== "missing", available: false, state: phase === "missing" ? "not_installed" : "not_logged_in", version: "", subscription: null,
     install_blocked: blocked, install, models: [{ id: "opus", label: "Opus" }], efforts: ["low", "medium", "high"] },
-  { id: "codex", installed: phase !== "missing", available: phase === "connected", enabled: phase === "connected", install_version: "0.162.0-alpha.17.2", version: phase === "missing" ? "" : "0.162.0-alpha.17.2",
+  { id: "codex", installed: phase !== "missing", available: phase === "connected", enabled: phase === "connected", version: phase === "missing" ? "" : "0.162.0-alpha.17.2",
     install_blocked: blocked, install, reason: "연결 필요", models: [{ id: "gpt-6.1-sol", label: "GPT" }], efforts: ["low", "medium", "high"] },
 ];
 beforeEach(() => {
@@ -132,7 +133,7 @@ it.each(["timeout", "interrupted"])("설치 실패 %s 는 까닭·다시 시도�
   expect(group("codex").textContent).toContain("설치하지 못했어요");
   expect(group("codex").textContent).toContain("다시 시도");
   expect(group("codex").querySelector<HTMLDetailsElement>("details")!.open).toBe(false);
-  expect(group("codex").querySelector(".cn-code")!.textContent).toContain("$env:CODEX_RELEASE='0.162.0-alpha.17.2'");
+  expect(group("codex").querySelector(".cn-code")!.textContent).toContain("$env:CODEX_RELEASE=$null");
 });
 
 it("설치할 수 없는 환경은 까닭만 표시", async () => {
@@ -153,6 +154,27 @@ it.each(["version_check", "interrupted"])("실패 %s 뒤 직접 설치되면 두
   expect(settings.querySelector('button[aria-label="Codex 연결"]')!.textContent).toBe("연결");
   expect(settings.textContent).not.toContain("설치하지 못했어요");
   expect(calls.some((c) => /^POST \/(claude|codex)\/install/.test(c))).toBe(false);
+});
+
+it("켠 Codex는 끄거나 로그인 창을 열지 않고 다시 연결해 잠금을 확인한다", async () => {
+  phase = "connected";
+  await mount();
+  act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Codex 다시 연결"]')!.click());
+  await flush();
+  expect(calls.filter(c => c.startsWith("POST /codex/"))).toEqual(["POST /codex/enable"]);
+});
+
+it("잠긴 이유와 다시 연결 안내를 함께 번역한다", () => {
+  const lang = getLang();
+  try {
+    setLang("en");
+    expect(agentReason("허용하지 않은 도구 browser · 설정에서 다시 연결하면 다시 확인해요"))
+      .toBe("Unexpected tool browser · Reconnect in Settings to run the check again.");
+    expect(agentReason("연결 점검 응답이 일치하지 않아요 · 설정에서 다시 연결하면 다시 확인해요"))
+      .toBe("The connection check response did not match. · Reconnect in Settings to run the check again.");
+  } finally {
+    setLang(lang);
+  }
 });
 
 it("API 키 로그인은 공유 로그인 변경 안내 뒤 다시 연결에서만 창 요청", async () => {

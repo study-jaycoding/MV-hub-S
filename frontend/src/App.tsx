@@ -570,6 +570,7 @@ export default function App() {
     loggedOutElsewhere,
     logout,
     onProxyConnected,
+    operationServerOrigin,
     setAccount,
     sharedSrv,
   } = useHubAuth();
@@ -597,11 +598,11 @@ export default function App() {
   useEffect(() => { setKeepDialog(null); setKeepWindow(null); }, [libraryAuthKey]);
   useLayoutEffect(() => {
     configureOperationContext({ key: libraryAuthKey, ready: authReady && !apiPause && (!hubAccount?.email || getAccountNamespace() === `acct:${hubAccount.email}`),
-      serverOrigin: sharedSrv?.url || window.location.origin,
+      serverOrigin: operationServerOrigin,
       authority: authConfig?.auth_enabled ? "team" : "local" });
     dispatchAppEvent(APP_EVENTS.assetSyncWake, "scope");
     return watchOperationContext();
-  }, [libraryAuthKey, authReady, apiPause, sharedSrv?.url, authConfig?.auth_enabled]);
+  }, [libraryAuthKey, authReady, apiPause, operationServerOrigin, authConfig?.auth_enabled]);
   useMcpCanvasTasks({ authReady, authKey: libraryAuthKey, workspace: workspaceContext, flushScenePending, refreshSceneById });
   // 보는 자리의 문맥(계정·서버·공간 범위) — 브라우저 기록(lib/useAppNavigation)과 공유 탭의 마지막 자리 기억이 같은 문맥의 자리만 되살린다.
   //  탭마다 센다 — 기록의 자리는 **그 기록의 탭**이 지금 갖게 될 문맥과 견준다(공유 탭의 폴더 → 작업 공간 탭 → 뒤로 가기).
@@ -2604,7 +2605,7 @@ export default function App() {
         projectName={(id) => projects.find((p) => p.id === id)?.name}
         findGeneration={findGeneration}
         onPreview={openPreview}
-        screen={agentScreenHost}
+        screen={{ ...agentScreenHost, library: { workspace: workspaceContext, reload: () => autoReload(false, false, "invalidate", "panel"), bumpBoard } }}
       />
     </Suspense>
   ) : null;

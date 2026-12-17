@@ -162,6 +162,28 @@ describe("cardAtlas", () => {
     for (let i = 0; i < 3; i++) atlas.tick();
     expect(atlas.lookup("b")).not.toBeNull(); // 그림 없이 구웠다(그 카드는 SceneBoard 가 미지원으로 센다)
   });
+  it("그림 원본 크기는 지금 작업일 때만 onImageSize 로 알린다 — 취소된 작업의 늦은 크기는 버린다(Layout 비율 배우기)", () => {
+    const onImageSize = vi.fn();
+    const sizes = new Map<string, (size: { w: number; h: number }) => void>();
+    const g = { save: vi.fn(), restore: vi.fn(), setTransform: vi.fn(), beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn() };
+    const atlas = createCardAtlas({
+      now: () => 0, makeCanvas: (width, height) => ({ width, height, getContext: () => g }) as unknown as HTMLCanvasElement,
+      uploader: { ensurePage: vi.fn(), upload: vi.fn(), deletePage: vi.fn() },
+      decode: (src, _w, _h, onSize) => { sizes.set(src, onSize!); return new Promise(() => {}); },
+      onImageSize,
+    });
+    const req = (id: string, src: string): AtlasRequest => ({ id, key: id, w: 40, h: 20, sources: [src], draw: vi.fn() });
+    atlas.sync([req("a", "/a")], new Set(["a"]), 1, 1);
+    atlas.tick();
+    atlas.sync([req("b", "/b")], new Set(["b"]), 1, 1);
+    atlas.tick(); // a 를 취소하고 b 시작
+    sizes.get("/a")!({ w: 300, h: 100 });
+    sizes.get("/b")!({ w: 200, h: 100 });
+    atlas.sync([req("b", "/next")], new Set(["b"]), 1, 2);
+    sizes.get("/b")!({ w: 500, h: 250 }); // 같은 id, 이전 세대
+    expect(onImageSize.mock.calls).toEqual([["b", { w: 200, h: 100 }]]);
+    atlas.dispose();
+  });
 
   it("열쇠 불변·위치만 변경은 굽기 0, 열쇠 변경은 그 카드만", () => {
     const h = harness();

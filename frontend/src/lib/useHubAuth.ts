@@ -55,6 +55,7 @@ async function hubLogout(): Promise<boolean> {
 export interface SharedServerState {
   configured: boolean;
   has_token: boolean;
+  proxying?: boolean;
   url: string | null;
   display_url?: string | null;
   transport_error?: string | null;
@@ -143,6 +144,7 @@ export function useHubAuth() {
         getApiPause() ? undefined : setSharedSrv({
           configured: s.configured,
           has_token: s.has_token,
+          proxying: s.proxying,
           url: s.url,
           display_url: s.display_url,
           transport_error: s.transport_error,
@@ -438,6 +440,8 @@ export function useHubAuth() {
     loggedOutElsewhere,
     logout,
     onProxyConnected,
+    // 분리 창과 같이 실제 중계 주소만 쓴다. 옛 허브에서만 토큰 유무로 판정한다.
+    operationServerOrigin: (sharedSrv?.proxying ?? sharedSrv?.has_token) && sharedSrv?.url ? sharedSrv.url : window.location.origin,
     setAccount,
     sharedSrv,
   };

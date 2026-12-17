@@ -3,12 +3,14 @@
 //  [옆 칸으로 붙이기] = 새 창 모드를 끄고 옆 칸을 연다고 적은 뒤 창을 닫는다 — 메인 창이 storage 알림으로 옆 칸을 연다(docs/status/MVAgent_서랍_새창_2026-11-10.md).
 import { useEffect, useLayoutEffect, useState } from "react";
 import type { PreviewTarget } from "../../types";
-import { configureOperationContext, watchOperationContext } from "../../app/operationContext";
+import { watchPopupOperationContext } from "../../app/operationContext";
 import type { AgentContext } from "../../lib/agentChatApi";
 import { useCommentWriteContext } from "../../lib/commentTarget";
+import { useT } from "../../lib/i18n";
 import { usePageSelectAllGuard } from "../../lib/keyGate";
 import { loadJSON, saveString } from "../../lib/storage";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
+import { useAppToast } from "../../lib/useAppToast";
 import { MediaPreview } from "../MediaPreview";
 import { PopupAuthPauseBanner } from "../app/AuthPauseBanner";
 import { AgentPanel } from "./AgentPanel";
@@ -31,19 +33,13 @@ export function AgentWindow() {
   usePageSelectAllGuard(); // 분리 창은 App 밖에서 뜬다 — 조합 중 Enter·입력칸 밖 Ctrl+A 지킴이(lib/keyGate)
   const [screen, setScreen] = useState(readScreen);
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
+  const { toast } = useAppToast();
+  const tr = useT();
   const writeContext = useCommentWriteContext(); // 크게 보기의 코멘트 저장 문맥 — Assets 창과 같다
-  useLayoutEffect(() => {
-    configureOperationContext({
-      key: writeContext?.key ?? "",
-      serverOrigin: writeContext?.serverUrl || window.location.origin,
-      authority: writeContext?.mode === "hub" ? "local" : "team",
-      ready: !!writeContext,
-    });
-    return watchOperationContext();
-  }, [writeContext]);
+  useLayoutEffect(() => watchPopupOperationContext(writeContext), [writeContext]);
 
   useEffect(() => {
-    document.title = "Millionvolt Hub — MV Agent";
+    document.title = "Millionvolt Hub — MV Side";
     const onStorage = (event: StorageEvent) => {
       if (event.key === STORAGE_KEYS.agentPanelScreen) setScreen(readScreen());
     };
@@ -62,6 +58,7 @@ export function AgentWindow() {
       <AgentPanel popout context={screen.context} contextLabel={screen.label} onClose={() => window.close()} onDock={dock}
         projectName={(id) => screen.projects[id]} onPreview={setPreview} />
       {preview && <MediaPreview target={preview} onClose={() => setPreview(null)} localHub={writeContext ? writeContext.allowPrivate : false} />}
+      {toast && <div className="toast">{typeof toast === "string" ? tr(toast) : toast}</div>}
       <PopupAuthPauseBanner />
     </div>
   );

@@ -1294,6 +1294,8 @@ async def _result_once(ctx, args, *, preview=True, plan=None):
         if row.get("status") == "done":
             result["note"] = ("완료되었지만 선택한 미디어가 없습니다. 앱에서 결과를 확인하세요." if preview else
                               "생성이 완료되었습니다. show_results로 결과를 확인하세요.")
+        if direct and not preview and args.asset_index < len(assets_list):
+            result["asset_type"] = assets_list[args.asset_index].get("type")
         if preview and row.get("status") == "done" and args.asset_index < len(assets_list):
             asset = assets_list[args.asset_index]
             result["asset_type"] = asset.get("type")
@@ -1592,9 +1594,9 @@ _LIBRARY_READ_METHODS = frozenset({
 
 
 # MV Agent 칸 연결이 허브에서 부를 수 있는 동작 — 어댑터의 패널 모드·CLI 허용 목록과 별개로 허브도 막는다.
-# 실행은 can_execute=0 그대로 두고 칸 실행 문(_panel_execute)으로만 — get_result·show_results·get_generation 은 그림을 CLI 로 보내 뺀다.
+# 실행은 can_execute=0 그대로 두고 칸 실행 문(_panel_execute)으로만 — get_result·show_results 는 그림을 CLI 로 보내 뺀다.
 _PANEL_METHODS = frozenset({"read_context", "prepare_generation_plan", "estimate_plan", "get_plan",
-                            "execute_generation_plan", "wait_results", "add_to_canvas", "screen_action"})
+                            "execute_generation_plan", "wait_results", "get_generation", "add_to_canvas", "screen_action"})
 
 
 # ── 화면 동작(docs/status/MVAgent_화면동작_2026-11-12.md 3-1) — 허브가 모양·한도·대상을 보고 실행 표를 발급, 옆 칸이 실행 ──
@@ -1628,9 +1630,72 @@ _SCREEN_ARGS = {"canvas.read_selection": _SceneArgs, "canvas.create_nodes": _Cre
                 "library.set_hidden": _HiddenArgs}
 
 
+class _LibraryArgs(StrictModel):
+    generation_ids: list[Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")]] = Field(
+        min_length=1, max_length=50)
+
+
+class _MoveArgs(_LibraryArgs):
+    project_id: Annotated[str, Field(min_length=1, max_length=200)] | None
+    folder_path: str | None = Field(None, min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def relative_path(self):
+        if "folder_path" in self.model_fields_set:
+            path = (self.folder_path or "").replace("\\", "/")
+            if not self.project_id or re.search(r"[:\x00-\x1f\x7f]", path) or any(
+                    part.strip() != part or part in ("", ".", "..") for part in path.split("/")):
+                raise ValueError("프로젝트의 상대 폴더 경로를 지정하세요")
+            self.folder_path = path
+        return self
+
+
+class _TagArgs(_LibraryArgs):
+    add: list[str] = Field(default_factory=list, max_length=10)
+    remove: list[str] = Field(default_factory=list, max_length=10)
+
+    @model_validator(mode="after")
+    def clean_tags(self):
+        for names in (self.add, self.remove):
+            if any(not 1 <= len(name.strip()) <= 40 or re.search(r"[,\x00-\x1f\x7f-\x9f]", name) for name in names):
+                raise ValueError("잘못된 태그")
+            names[:] = dict.fromkeys(name.strip() for name in names)
+        if not (self.add or self.remove) or set(self.add).intersection(self.remove):
+            raise ValueError("추가·제거할 태그를 구분하세요")
+        return self
+
+
+class _ColorArgs(_LibraryArgs):
+    color: Literal["r", "g", "b"] | None
+
+
+class _DownloadArgs(_LibraryArgs):
+    format: Literal["files", "zip"]
+
+
+_LIBRARY_ARGS = {"library.move": _MoveArgs, "library.set_tags": _TagArgs, "library.set_color": _ColorArgs,
+                 "library.trash": _LibraryArgs, "library.restore": _LibraryArgs, "library.download": _DownloadArgs}
+
+
 class ScreenActionIn(StrictModel):
     name: Literal["canvas.read_selection", "canvas.create_nodes", "canvas.connect", "library.set_hidden"]
     args: dict
+
+
+class PanelScreenActionIn(ScreenActionIn):
+    name: Literal["canvas.read_selection", "canvas.create_nodes", "canvas.connect", "library.set_hidden",
+                  "library.move", "library.set_tags", "library.set_color", "library.trash", "library.restore", "library.download"]
+
+
+class _TrashRead(StrictModel):
+    kind: Literal["trash"]
+    search: str | None = Field(None, max_length=500)
+    offset: int = Field(0, ge=0, le=100000, strict=True)
+    limit: int = Field(20, ge=1, le=50, strict=True)
+    workspace_scope: Literal["personal", "team"] | None = None
+    workspace_id: str | None = Field(None, max_length=200)
+    generation_ids: list[Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")]] | None = Field(
+        None, min_length=1, max_length=50)
 
 
 def _owner_uid(ctx):
@@ -1655,16 +1720,78 @@ async def _owned_generation_ids(ctx, workspace, ids):
     return keep, skipped
 
 
-async def _panel_screen_action(ctx, turn, body: ScreenActionIn):
+def _panel_workspace(ctx, turn):
+    fixed = turn.screen_workspace if turn and turn.screen_tab else None
+    if not isinstance(fixed, dict) or fixed.get("scope") not in ("personal", "team"):
+        raise HTTPException(409, "옆 칸에서 작업할 공간을 확인하세요.")
+    return _workspace_identity(_request_workspace(ctx, fixed["scope"], fixed.get("id") or None))
+
+
+def _panel_read_trash(ctx, turn, args):
+    ws = _panel_workspace(ctx, turn)
+    if (args.workspace_scope and args.workspace_scope != ws["scope"]) or (
+            args.workspace_id and args.workspace_id != ws["id"]):
+        raise HTTPException(409, "이 차례의 공간과 다릅니다.")
+    rows = repo.panel_trash_rows(_owner_uid(ctx), ws, ids=args.generation_ids, search=args.search,
+                                 offset=args.offset, limit=args.limit + 1)
+    more = not args.generation_ids and len(rows) > args.limit
+    return {"trash": rows[:args.limit] if more else rows, "next_offset": args.offset + args.limit if more else None}
+
+
+def _check_destination(ctx, ws, args):
+    pid, path = args["project_id"], args.get("folder_path")
+    if pid is not None and pid not in {p["id"] for p in _projects(ctx, ws)}:
+        raise HTTPException(422, "이 공간의 프로젝트를 지정하세요.")
+    if path and not _folder_exists(_folder_tree(ctx, pid), path):
+        raise HTTPException(422, "프로젝트의 컷 폴더를 다시 조회하세요.")
+
+
+def _library_rows(ctx, name, ids, owner, ws):
+    if not owner:
+        return {}
+    if name == "library.restore":
+        return {row["id"]: row for row in repo.panel_trash_rows(owner, ws, ids=ids)}
+    batch = library.get_generations_batch(library.GenerationBatchIn(gen_ids=ids, authority="local"),
+                                          _internal(ctx, "/api/generations/batch"))
+    return {gid: row for gid, row in batch["items"].items()
+            if gid in ids and row.get("id") == gid and row.get("creator_uid") == owner
+            and not row.get("deleted") and _matches(row, ws)}
+
+
+def _prepare_library(ctx, turn, name, payload):
+    ws, owner = _panel_workspace(ctx, turn), _owner_uid(ctx)
+    if name == "library.move":
+        _check_destination(ctx, ws, payload)
+    ids = list(dict.fromkeys(payload["generation_ids"]))
+    rows = _library_rows(ctx, name, ids, owner, ws)
+    keep, skipped, shared = [], [], []
+    for gid in ids:
+        row = rows.get(gid)
+        if not row or (name == "library.trash" and row.get("status") in ("pending", "running")):
+            skipped.append(gid)
+        elif row.get("shared") and name in ("library.move", "library.trash"):
+            shared.append(gid)
+        else:
+            keep.append(gid)
+    target = {"owner": owner, "workspace": ws, "epoch": ctx.account_epoch,
+              "excluded": {"skipped": len(skipped), "shared": len(shared)},
+              "locations": {gid: (rows[gid].get("project_id"), rows[gid].get("folder_path")) for gid in keep}}
+    if name == "library.trash":
+        target["statuses"] = {gid: rows[gid].get("status") for gid in keep}
+    return keep, skipped, shared, target
+
+
+async def _panel_screen_action(ctx, turn, body: PanelScreenActionIn):
     if turn is None:
         raise HTTPException(409, "MV Agent 칸에 진행 중인 차례가 없어 화면을 바꾸지 않았습니다.")
     if not turn.screen_tab:
         raise HTTPException(409, "화면 동작은 옆 칸이 열린 MV Hub 화면에서만 할 수 있어요(새 창·화면 정보를 뺀 차례는 안 돼요).")
     try:
-        args = _SCREEN_ARGS[body.name].model_validate(body.args)
+        args = (_LIBRARY_ARGS.get(body.name) or _SCREEN_ARGS[body.name]).model_validate(body.args)
     except ValidationError as exc:
         raise HTTPException(422, "화면 동작의 값이 올바르지 않아요.") from exc
     skipped: list[str] = []
+    shared, target = [], None
     if body.name.startswith("canvas."):
         if not turn.screen_scene:
             raise HTTPException(409, "캔버스가 이 창에 없어요 — 캔버스를 별도 창에 띄웠다면 본창으로 돌려 주세요.")
@@ -1674,6 +1801,13 @@ async def _panel_screen_action(ctx, turn, body: ScreenActionIn):
         payload.pop("scene_id", None)
         payload = {"scene_id": args.scene_id, **payload}
         cost = len(args.nodes) if body.name == "canvas.create_nodes" else len(args.pairs) if body.name == "canvas.connect" else 0
+    elif body.name in _LIBRARY_ARGS:
+        payload = args.model_dump(exclude_unset=True)
+        keep, skipped, shared, target = await asyncio.to_thread(_prepare_library, ctx, turn, body.name, payload)
+        if not keep:
+            return {"status": "skipped", "ok": False, "summary": "실행할 내 생성물이 없어요",
+                    "data": {"skipped": skipped, "shared": shared}, "skipped": skipped}
+        payload["generation_ids"], cost = keep, len(keep)
     else:
         keep, skipped = await _owned_generation_ids(ctx, turn.screen_workspace, args.generation_ids)
         if not keep:
@@ -1682,7 +1816,7 @@ async def _panel_screen_action(ctx, turn, body: ScreenActionIn):
     if body.name == "canvas.connect":
         payload["pairs"] = [list(pair) for pair in args.pairs]
     try:
-        action = await asyncio.to_thread(agent_chat.service.issue_action, turn, ctx.client["id"], body.name, payload, cost)
+        action = await asyncio.to_thread(agent_chat.service.issue_action, turn, ctx.client["id"], body.name, payload, cost, target=target)
     except agent_chat.TurnGone as exc:
         raise HTTPException(409, "MV Agent 칸의 차례가 끝나 화면을 바꾸지 않았습니다.") from exc
     except agent_chat.ScreenLimit as exc:
@@ -1690,6 +1824,14 @@ async def _panel_screen_action(ctx, turn, body: ScreenActionIn):
     if not await asyncio.to_thread(action.settled.wait, agent_chat.SCREEN_ACTION_SECONDS):
         await asyncio.to_thread(agent_chat.service.expire_action, turn, action)  # 기한 — 결과와 먼저 온 하나(잠금 안)
     result = action.result or {"status": "unknown", "ok": False, "summary": agent_chat.SCREEN_STATUS_TEXT["unknown"], "data": {}}
+    if target:
+        data = dict(result["data"])
+        if result["status"] == "unknown":
+            data["unknown"] = keep
+        for key, extra in (("skipped", skipped), ("shared", shared)):
+            if extra:
+                data[key] = [*data.get(key, []), *extra]
+        result = {**result, "data": data}
     return {**result, "skipped": skipped}
 
 
@@ -1717,11 +1859,13 @@ async def action(body: mcp.ActionIn, ctx=Depends(_client_context)):
         # 요청이 들어온 때의 차례를 고정한다 — 같은 대화의 새 차례 권한을 빌리거나 새 차례에 옛 결과를 남기지 않게(설계 A2-2a)
         turn = agent_chat.service.turn_for_client(ctx.client["id"]) if panel else None
         if body.method == "read_context":
+            if panel and body.args.get("kind") == "trash":
+                return await asyncio.to_thread(_panel_read_trash, ctx, turn, _TrashRead.model_validate(body.args))
             return await _read(ctx, ReadIn.model_validate(body.args))
         if body.method == "screen_action":
             if not panel:
                 return await _external_screen_action(ctx, ExternalScreenActionIn.model_validate(body.args))
-            return await _panel_screen_action(ctx, turn, ScreenActionIn.model_validate(body.args))
+            return await _panel_screen_action(ctx, turn, PanelScreenActionIn.model_validate(body.args))
         if body.method == "prepare_generation_plan":
             data = PlanIn.model_validate(body.args)
             items = [item.model_dump() for item in data.items]
@@ -1735,7 +1879,11 @@ async def action(body: mcp.ActionIn, ctx=Depends(_client_context)):
         if body.method == "get_result":
             return await _result(ctx, ResultIn.model_validate(body.args))
         if body.method == "get_generation":
-            return await _result_once(ctx, GenerationIn.model_validate(body.args))
+            result = await _result_once(ctx, GenerationIn.model_validate(body.args), preview=not panel)
+            if panel:
+                return {key: result[key] for key in ("generation_id", "generation_status", "queue_status",
+                                                     "asset_count", "asset_index", "asset_type", "model")}
+            return result
         if body.method == "wait_results":
             args = WaitResultsIn.model_validate(body.args)
             result = await _selected_results(ctx, args)

@@ -48,7 +48,7 @@ def test_claude_extra_tool_or_failed_mcp_is_reported():
     violations = [event for event in events if event["kind"] == "violation"]
     assert violations[0]["detail"] == ["Bash", "mcp__claude_ai_Higgsfield__generate_image"]
     assert violations[1]["detail"] == ["Bash"]
-    assert any(event["kind"] == "error" for event in events)
+    assert not any(event["kind"] == "session" for event in events)
 
 
 def test_claude_error_result_subagent_and_garbage_are_safe():
@@ -163,4 +163,19 @@ def test_panel_tool_lists_agree():
     assert CLAUDE_ALLOWED == {f"mcp__mvhub_panel__{name}" for name in PANEL_TOOLS} == set(agent_chat_fake_cli.ALLOWED)
     assert set(_PANEL_METHODS) == set(PANEL_TOOLS) - {"check_connection", "connect"}  # 이 둘은 어댑터 안에서 끝난다
     assert {"execute_generation_plan", "wait_results", "add_to_canvas"} <= set(PANEL_TOOLS)
-    assert not {"get_result", "show_results", "get_generation"} & set(PANEL_TOOLS)  # 그림을 CLI 로 보내는 도구는 칸에 없다
+    assert len(PANEL_TOOLS) == 11 and "get_generation" in PANEL_TOOLS
+    assert not {"import_reference", "get_result", "show_results", "read_display_results", "request_execution"} & set(PANEL_TOOLS)
+
+
+@pytest.mark.parametrize("servers", [None, [], [{"name": "other", "status": "connected"}],
+    [{"name": "mvhub_panel", "status": "failed"}], [{"name": "mvhub_panel", "status": "connected"}] * 2])
+def test_claude_init_requires_panel_server_connected(servers):
+    events = feed(ClaudeParser(), [{"type": "system", "subtype": "init", "tools": sorted(CLAUDE_ALLOWED), "mcp_servers": servers}])
+    assert len(events) == 1 and events[0]["kind"] == "violation" and events[0]["message"]
+
+
+@pytest.mark.parametrize("fields", [{}, {"tools": None}, {"tools": []}, {"tools": "bad"}])
+def test_claude_init_rejects_missing_tools(fields):
+    events = feed(ClaudeParser(), [{"type": "system", "subtype": "init", **fields,
+                                  "mcp_servers": [{"name": "mvhub_panel", "status": "connected"}]}])
+    assert len(events) == 1 and events[0]["kind"] == "violation" and events[0]["message"]

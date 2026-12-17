@@ -730,6 +730,31 @@ def apply_local_failure(
     return True
 
 
+def patch_owned_metadata(ids, owner, workspace, args, *, check):
+    """칸에서 지정한 로컬 행만 잠금 안에서 읽고 바꾼다. 자동 태그와 팀 사본은 건드리지 않는다."""
+    result = {}
+    with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        check()
+        for gid in ids:
+            row = conn.execute(
+                "SELECT color FROM generation WHERE id=? AND creator_uid=? AND workspace_scope=? "
+                "AND NULLIF(workspace_id,'') IS ? AND deleted_at IS NULL",
+                (gid, owner, workspace["scope"], workspace["id"]),
+            ).fetchone()
+            if not row or not owner:
+                result[gid] = "skipped"
+                continue
+            before = conn.total_changes
+            if "color" in args:
+                if row["color"] != args["color"]:
+                    conn.execute("UPDATE generation SET color=? WHERE id=?", (args["color"], gid))
+            else:
+                tags.patch_generation_tags(conn, gid, args.get("add", []), args.get("remove", []))
+            result[gid] = "done" if conn.total_changes != before else "unchanged"
+    return result
+
+
 def set_color(gen_id: str, color: Optional[str]) -> None:
     set_generation_colors_batch([(gen_id, color)])
 

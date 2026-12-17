@@ -22,21 +22,24 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from PIL import Image
 from pydantic import AfterValidator, Field, StrictBool, StrictInt, ValidationError, field_validator, model_validator
 
-from .. import active_account, config
+from .. import active_account, config, repo
+from ..models import AssignProjectIn
+from ..services.slack_notify import notifier
 from ..deps import expected_account_differs
 from ..emailnorm import norm_email
 from ..mcp_models import StrictModel
 from ..repo import agent_chat as chat_store
 from ..repo import mcp_v2 as mcp_store
+from ..repo.asset_sync import UNDELIVERABLE_MESSAGE, UndeliverableMove
 from ..services import agent_chat as chat
 from ..services import agent_chat_claude as claude
 from ..services import agent_chat_codex as codex
 from ..services import agent_chat_codex_login as codex_login
 from ..services import agent_chat_install_service as installer
-from ..services.agent_chat import EFFORTS, MODELS, Identity, service
+from ..services.agent_chat import EFFORTS, Identity, service
 from ..services.async_tools import to_thread_non_abandon
 from ..services.request_guards import require_loopback_browser_request
-from . import _proxy, mcp, mcp_v2
+from . import _proxy, mcp, mcp_v2, projects
 
 router = APIRouter(prefix="/api/agent-chat", tags=["agent-chat"])
 _log = logging.getLogger(__name__)
@@ -241,9 +244,9 @@ async def codex_enable(chain_id: str | None = Query(None, pattern=r"^[a-f0-9]{32
     try:
         with anyio.CancelScope(shield=True):
             if chain_id is None:
-                await to_thread_non_abandon(codex.enable, MODELS["codex"][0]["id"], lambda: mcp_v2._still_current(ctx))
+                await to_thread_non_abandon(codex.enable, None, lambda: mcp_v2._still_current(ctx))
             else:
-                await to_thread_non_abandon(codex.enable, MODELS["codex"][0]["id"], lambda: mcp_v2._still_current(ctx), chain_id)
+                await to_thread_non_abandon(codex.enable, None, lambda: mcp_v2._still_current(ctx), chain_id)
     except codex.CodexError as exc:
         raise HTTPException(409, str(exc)) from exc
     except OSError as exc:
@@ -595,7 +598,7 @@ class TurnIn(StrictModel):
     conversation_id: UUID | None = None
     source_conversation_id: UUID | None = None
     engine: Literal["claude", "codex"]
-    model: str = Field(min_length=1, max_length=40)
+    model: str = Field(min_length=1, max_length=256)
     effort: Literal["low", "medium", "high", "xhigh", "max"]
     fast: bool = False  # 빠른 모드 — Opus 만, 매 차례 켬/끔을 CLI 에 적는다(Claude 추가 사용 크레딧)
     # 칸 설정 '먼저 쓸 생성 모델'(앱 모델 코드) — 프롬프트 한 줄로만 쓴다(docs/status/MVAgent_모델설정사용량_2026-11-12.md)
@@ -635,8 +638,11 @@ class ClaimIn(StrictModel):
     screen_tab: UUID
 
 
-class ActionResultIn(StrictModel):
+class ApplyIn(StrictModel):
     token: str = Field(min_length=16, max_length=100)
+
+
+class ActionResultIn(ApplyIn):
     ok: StrictBool
     summary: str = Field(max_length=300)
     data: dict = Field(default_factory=dict)
@@ -657,14 +663,131 @@ async def claim_action(turn_id: UUID, action_id: _ACTION_ID, body: ClaimIn, pane
     """화면 동작 실행 표 — 그 차례를 시작한 칸 마운트(screen_tab)만, 처음 한 번(docs/status/MVAgent_화면동작_2026-11-12.md 3-2)."""
     _, identity = panel
     try:
-        token = await asyncio.to_thread(service.claim_action, identity, str(turn_id), action_id, str(body.screen_tab))
+        return await asyncio.to_thread(service.claim_action, identity, str(turn_id), action_id, str(body.screen_tab), details=True)
     except LookupError as exc:
         raise HTTPException(404, "그 화면 동작을 찾을 수 없어요.") from exc
     except PermissionError as exc:
         raise HTTPException(403, "이 칸이 시작한 차례가 아니에요.") from exc
     except chat.ActionClosed as exc:
         raise HTTPException(409, "이미 처리됐거나 기한이 지난 화면 동작이에요.") from exc
-    return {"token": token}
+
+
+_ACTION_LABELS = {"library.move": "옮기기", "library.set_tags": "태그 변경", "library.set_color": "색 변경",
+                  "library.trash": "휴지통 이동", "library.restore": "복원", "library.download": "다운로드"}
+_RESULT_LABELS = {"done": "완료", "unchanged": "바뀐 것 없음", "skipped": "건너뜀", "shared": "공유 중",
+                  "failed": "실패", "unknown": "결과 불명"}
+
+
+def _apply_library(ctx, identity, turn_id, action_id, token):
+    runtime, action = service.begin_apply(identity, turn_id, action_id, token)
+    name, args, target = action.name, action.args, action.target
+    ids = args["generation_ids"]
+    owner, ws = target["owner"], target["workspace"]
+    locations = target.get("locations", {})
+    statuses = target.get("statuses", {})
+    outcomes = {}
+    notice = {}
+    notes = []
+
+    def check():
+        # 트랜잭션 안에서는 DB·네트워크를 재진입하지 않는다. 계정 전환은 세대로 감지한다.
+        service.require_live(runtime, action)
+        if action.state != "applying" or active_account.account_epoch() != target["epoch"]:
+            raise chat.ActionClosed
+
+    try:
+        check()
+        ctx.client = _panel_client(ctx, identity, runtime.client_id)
+        if not ctx.client or mcp_v2._owner_uid(ctx) != owner or mcp_v2._panel_workspace(ctx, runtime) != ws:
+            raise chat.ActionClosed
+        runtime.still_current()
+        mcp_v2._still_current(ctx)
+        check()
+        rows = mcp_v2._library_rows(ctx, name, ids, owner, ws)
+        for gid in ids:
+            row = rows.get(gid)
+            if not row:
+                outcomes[gid] = "skipped"
+            elif name in ("library.move", "library.trash"):
+                if row.get("shared"):
+                    outcomes[gid] = "shared"
+                elif (row.get("project_id"), row.get("folder_path")) != locations.get(gid):
+                    outcomes[gid] = "skipped"
+                elif name == "library.trash" and (not statuses.get(gid) or row.get("status") != statuses[gid]):
+                    outcomes[gid] = "skipped"
+        keep = [gid for gid in ids if gid not in outcomes]
+        check()
+        if name == "library.download":
+            indexes = [i for i, gid in enumerate(ids) if gid in rows]
+            service.allow_download(runtime, action, indexes)
+            return {"indexes": indexes, "owner": owner}
+        if keep and name == "library.move":
+            mcp_v2._check_destination(ctx, ws, args)
+            check()
+            body = AssignProjectIn(**{**args, "generation_ids": keep}, resume_work=bool(args.get("folder_path")))
+            moved, notice = projects.assign_panel_project(body, ctx.request, owner, ws, check,
+                                                          expected_locations=locations)
+            outcomes.update(moved)
+            if notice.get("delivery_unverified"):
+                notes.append("파일 전달을 확인하지 못했습니다")
+            if notice.get("missing_files"):
+                notes.append("이 PC에 없어 보낼 수 없는 파일이 있습니다")
+            if notice.get("local_sync_warnings"):
+                notes.append("프로젝트 이름을 이 PC에 반영하지 못했습니다")
+        elif keep and name in ("library.set_tags", "library.set_color"):
+            outcomes.update(repo.patch_owned_metadata(keep, owner, ws, args, check=check))
+        elif name in ("library.trash", "library.restore"):
+            for gid in keep:
+                check()
+                try:
+                    if name == "library.trash":
+                        changed = repo.trash_owned_generation(gid, owner, ws, check=check,
+                                                              expected_location=locations[gid], expected_status=statuses[gid])
+                    else:
+                        changed = repo.restore_from_trash(gid, owner, workspace=ws, check=check)
+                    outcomes[gid] = "done" if changed else "skipped"
+                    if changed and name == "library.restore":
+                        notifier.kick()
+                except PermissionError:
+                    outcomes[gid] = "skipped"
+                except chat.ActionClosed:
+                    raise
+                except Exception:
+                    # 두 DB 중 첫 커밋 뒤일 수도 있다. 확인되지 않은 변경을 실패로 단정하지 않는다.
+                    outcomes.setdefault(gid, "unknown")
+    except chat.ActionClosed:
+        raise
+    except (HTTPException, ValueError, repo.FinalMoveDenied, UndeliverableMove) as exc:
+        if isinstance(exc, UndeliverableMove) or (
+                isinstance(exc, HTTPException) and exc.status_code == 403 and exc.detail == UNDELIVERABLE_MESSAGE):
+            notes.append(UNDELIVERABLE_MESSAGE)
+        for gid in ids:
+            outcomes.setdefault(gid, "failed")
+    except Exception:
+        for gid in ids:
+            outcomes.setdefault(gid, "unknown")
+
+    data = {}
+    for index, gid in enumerate(ids):
+        data.setdefault(outcomes.get(gid, "failed"), []).append(index)
+    ok = bool(data.get("done") or data.get("unchanged")) and not ("failed" in data or "unknown" in data)
+    counts = {key: len(data.get(key, [])) + target["excluded"].get(key, 0) for key in _RESULT_LABELS}
+    summary = _ACTION_LABELS[name] + " · " + " · ".join(
+        f"{_RESULT_LABELS[key]} {count}개" for key, count in counts.items() if count)
+    summary = " · ".join([summary, *notes])
+    service.finish_apply(runtime, action, ok, summary, data, notice)
+    return {"ok": ok, "summary": summary, "data": {**data, **notice}}
+
+
+@router.post("/turns/{turn_id}/actions/{action_id}/apply")
+async def apply_action(turn_id: UUID, action_id: _ACTION_ID, body: ApplyIn, panel=Depends(_panel)):
+    ctx, identity = panel
+    with active_account.pinned_account_scope(ctx.pin):
+        await _still(ctx)
+        try:
+            return await to_thread_non_abandon(_apply_library, ctx, identity, str(turn_id), action_id, body.token)
+        except chat.ActionClosed as exc:
+            raise HTTPException(409, "이미 처리됐거나 실행 조건이 바뀐 화면 동작이에요.") from exc
 
 
 @router.post("/turns/{turn_id}/actions/{action_id}/result")
@@ -742,12 +865,10 @@ async def _read_turn(request: Request):
 async def start_turn(request: Request, panel=Depends(_panel)):
     ctx, identity = panel
     body, images = await _read_turn(request)
-    if body.model not in {row["id"] for row in MODELS[body.engine]}:
-        raise HTTPException(422, "모델을 다시 고르세요.")
     if body.effort not in EFFORTS[body.engine]:
         raise HTTPException(422, "생각 깊이를 다시 고르세요.")
     if body.fast and (body.engine != "claude" or body.model not in claude.FAST_MODELS):
-        raise HTTPException(422, "빠른 모드는 Opus 5.5 에서만 쓸 수 있어요.")
+        raise HTTPException(422, "빠른 모드는 Opus에서만 쓸 수 있어요.")
     if len(json.dumps(body.context, ensure_ascii=False)) > _MAX_CONTEXT:
         raise HTTPException(422, "화면 정보가 너무 큽니다.")
     async with _turn_lock(identity):
@@ -759,10 +880,16 @@ async def _start_turn_locked(body: TurnIn, request: Request, ctx, identity: Iden
     existing = await asyncio.to_thread(chat_store.turn_by_key, path, body.idempotency_key)
     if existing:  # 응답을 잃고 다시 보낸 같은 요청 — 새로 실행하지 않는다
         return {"turn_id": existing["id"], "conversation_id": existing["conversation_id"], "status": existing["status"]}
+    try:
+        models = await asyncio.to_thread(chat.engine_models, body.engine)
+    except codex.CodexError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if body.model not in {row["id"] for row in models}:
+        raise HTTPException(422, "모델을 다시 고르세요.")
     if await asyncio.to_thread(chat_store.has_active, path):
         raise HTTPException(409, "앞 차례가 아직 진행 중입니다.")
     # 새 대화든 이어 가기든 지금 설치된 판을 다시 본다(실행 직전에도 한 번 더 — 서비스)
-    problem = await asyncio.to_thread(service.engine_problem, body.engine)
+    problem, codex_selection = await asyncio.to_thread(service.prepare_turn, body.engine)
     if problem:
         raise HTTPException(409, f"이 AI 는 지금 쓸 수 없습니다 — {problem}")
     if body.engine == "claude":  # 다른 허브 대화 중·로그인 창 — 빠른 확인(실제 잠금은 차례 스레드가 잡는다)
@@ -827,7 +954,8 @@ async def _start_turn_locked(body: TurnIn, request: Request, ctx, identity: Iden
                     service.start_turn(identity, conversation=current, turn=turn, model=body.model, effort=body.effort,
                                        text=body.text, context=body.context, still_current=lambda: mcp_v2._still_current(ctx),
                                        fast=body.fast, attachments=body.stored_attachments(), gen_model=body.gen_model,
-                                       screen_tab=str(body.screen_tab) if body.screen_tab else None, images=images)
+                                       screen_tab=str(body.screen_tab) if body.screen_tab else None, images=images,
+                                       codex_selection=codex_selection)
                 except chat_store.StaleRequest:
                     raise
                 except Exception as exc:

@@ -69,18 +69,15 @@ def _file_stamp(path: Path) -> tuple | None:
 def codex_stamp() -> tuple:
     """실행 없이 설치 요청과 검증 파일 변경만 확인한다."""
     exe = install.official_codex()
-    update = install.codex_home() / "packages" / "standalone" / "auto-update-version"
     return (str(install.directory()), install.status("codex"), str(exe), _file_stamp(exe),
-            str(update), _file_stamp(update))
+            _file_stamp(install.codex_home() / "models_cache.json"))
 
 
 def verified_status(engine: str, *, probe: bool = True) -> dict | None:
     result = install.status(engine)
     if result and result["state"] == "ok":
         exe = install.official_codex() if engine == "codex" else process.official_claude()
-        update = install.codex_home() / "packages" / "standalone" / "auto-update-version"
-        fingerprint = (str(install.directory()), json.dumps(result, sort_keys=True), str(exe), _file_stamp(exe),
-                       str(update), _file_stamp(update) if engine == "codex" else None)
+        fingerprint = (str(install.directory()), json.dumps(result, sort_keys=True), str(exe), _file_stamp(exe))
         with _verify_lock:
             cached = _verified.get(engine)
             if cached and cached[0] == fingerprint:
@@ -89,9 +86,7 @@ def verified_status(engine: str, *, probe: bool = True) -> dict | None:
                 return None  # 꺼진 Codex 목록은 성공 표식을 검증하려고 CLI 를 띄우지 않는다.
             else:
                 version = process.cli_version([str(exe)]) if exe.is_file() else ""
-                valid = version in process.CODEX_VERIFIED if engine == "codex" else bool(version)
-                if engine == "codex" and update.exists():
-                    valid = False
+                valid = process.codex_supported(version) if engine == "codex" else bool(version)
                 _verified[engine] = fingerprint, valid
         if not valid:
             return {**result, "state": "failed", "reason": "version_check"}

@@ -6,6 +6,8 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from app import db, repo
+
 from app.routers import mcp_v2 as mcp_api
 from app.services import agent_chat as chat
 from test_agent_chat_api import adapter_action, hub, panel_headers, start_turn, wait_status, windows  # noqa: F401 - hub 는 fixture
@@ -334,3 +336,372 @@ def test_same_idempotency_key_keeps_the_first_screen_tab(hub):  # noqa: F811
     assert _claim(client, headers, turn["turn_id"], action["action_id"], first).status_code == 200
     _stop(client, headers, turn["turn_id"])
     thread.join(40)
+
+def _seed_library():
+    from test_agent_chat_api import EMAIL
+    repo.ensure_default_worker()
+    owner = repo.get_account(EMAIL)["creator_uid"] or "acct:" + EMAIL
+    with db.get_connection() as conn:
+        conn.executemany(
+            "INSERT INTO generation(id,worker_id,prompt,status,created_at,creator_uid,workspace_scope) "
+            "VALUES(?,'me','test','done','2026-12-17',?,?)",
+            [("mine", owner, "personal"), ("theirs", "u2", "personal"), ("unknown", None, "personal"),
+             ("away", owner, "team"), ("also", owner, "personal")])
+    return owner
+
+
+def _library_claim(hub, headers, turn, tab, name, args, count=1):
+    client, profiles, _ = hub
+    thread, box = _act_async(client, profiles[-1]["secret"], "library." + name, args)
+    event = _wait_action(client, headers, turn, count)
+    aid = event["action_id"]
+    response = _claim(client, headers, turn, aid, tab).json()
+    assert response["workspace"] == {"scope": "personal", "id": None} and response["remaining_ms"] > 0
+    return thread, box, event, response["token"], f"/api/agent-chat/turns/{turn}/actions/{aid}/apply"
+
+
+@windows
+def test_library_validation_and_owned_batch(hub):
+    client, profiles, _ = hub
+    headers, tab = panel_headers(client), str(uuid4())
+    turn = _turn(client, headers, tab)["turn_id"]
+    _seed_library()
+
+    def send(name, **args):
+        return adapter_action(client, profiles[-1]["secret"], "screen_action",
+                              {"name": "library." + name, "args": {"generation_ids": ["mine"], **args}})
+
+    assert len(mcp_api._PANEL_METHODS) == 9
+    for ids in ([], ["x"] * 51, ["x" * 81], ["a/b"], [""]):
+        assert send("trash", generation_ids=ids).status_code == 422
+    for tags in ([], [""], [" "], ["a,b"], ["x" * 41], ["a\n"], ["a"] * 11):
+        assert send("set_tags", add=tags).status_code == 422
+    assert send("set_tags", add=[" a "], remove=["a"]).status_code == 422
+    for path in ("/abs", "C:/root", "a//b", "a/../b", ".", "", None, "a" * 501):
+        assert send("move", project_id="p", folder_path=path).status_code == 422
+    assert send("move", project_id="p" * 201).status_code == 422
+    assert send("download", format="raw").status_code == 422
+    assert send("set_color", color="red").status_code == 422
+    assert send("set_color").status_code == 422
+    assert send("trash", purge=True).status_code == 422
+    assert send("restore", generation_ids=["absent"]).json()["status"] == "skipped"
+    assert send("trash", generation_ids=["theirs", "away", "unknown", "absent"]).json()["status"] == "skipped"
+    assert not _events(client, headers, turn, "ui_action")
+    _stop(client, headers, turn)
+
+
+@windows
+def test_library_apply_once_and_metadata(hub):
+    client, _, _ = hub
+    headers, tab = panel_headers(client), str(uuid4())
+    turn = _turn(client, headers, tab)["turn_id"]
+    _seed_library()
+    ids = ["mine", "mine", "away", "theirs", "also"]
+    thread, box, ev, token, path = _library_claim(hub, headers, turn, tab, "set_tags",
+                                                {"generation_ids": ids, "add": [" x "], "remove": ["y"]})
+    assert ev["args"]["generation_ids"] == ["mine", "also"]
+    repo.set_tags("mine", ["keep", "y"])
+    repo.set_tags("also", ["x"])
+    assert client.post(path, headers=headers, json={"token": token, "args": {}}).status_code == 422
+    assert client.post(path, headers=headers, json={"token": "x" * 32}).status_code == 409
+    assert not _result(client, headers, turn, ev["action_id"], token).json()["accepted"]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(2) as pool:
+        codes = list(pool.map(lambda _: client.post(path, headers=headers, json={"token": token}).status_code, range(2)))
+    assert sorted(codes) == [200, 409]
+    thread.join(10)
+    assert box["response"].json()["data"] == {"done": ["mine"], "unchanged": ["also"], "skipped": ["away", "theirs"]}
+    assert _events(client, headers, turn, "ui_action_result")[-1]["done_indexes"] == [0]
+    assert set(repo.get_generation("mine")["tags"]) == {"keep", "x"}
+    for n, color in enumerate(("g", None, None), 2):
+        thread, box, ev, token, path = _library_claim(hub, headers, turn, tab, "set_color",
+                                                    {"generation_ids": ["mine"], "color": color}, n)
+        assert ev["args"]["color"] == color
+        key = "unchanged" if n == 4 else "done"
+        assert client.post(path, headers=headers, json={"token": token}).json()["data"] == {key: [0]}
+        thread.join(10)
+        assert _events(client, headers, turn, "ui_action_result")[-1]["done_indexes"] == ([] if n == 4 else [0])
+        assert repo.get_generation("mine")["color"] == color
+    _stop(client, headers, turn)
+
+
+@windows
+def test_library_trash_search_restore_and_download(hub, monkeypatch):
+    client, profiles, _ = hub
+    headers, tab = panel_headers(client), str(uuid4())
+    turn = _turn(client, headers, tab)["turn_id"]
+    _seed_library()
+    kicks = []
+    monkeypatch.setattr("app.routers.agent_chat.notifier.kick", lambda: kicks.append(True))
+    for n, name in enumerate(("trash", "restore", "download"), 1):
+        args = {"generation_ids": ["mine"]}
+        if name == "download":
+            args["format"] = "zip"
+        thread, box, ev, token, path = _library_claim(hub, headers, turn, tab, name, args, n)
+        reply = client.post(path, headers=headers, json={"token": token})
+        assert reply.status_code == 200
+        if name == "download":
+            assert reply.json()["indexes"] == [0]
+            for data in ({"saved": [-1]}, {"saved": [True]}, {"requested": [0], "saved": [0]}, {"done": [0]}):
+                assert not _result(client, headers, turn, ev["action_id"], token, data=data).json()["accepted"]
+            assert _result(client, headers, turn, ev["action_id"], token, data={"requested": [0]}).json()["accepted"]
+        thread.join(10)
+        assert box["response"].json()["data"] == {("requested" if name == "download" else "done"): ["mine"]}
+        result = _events(client, headers, turn, "ui_action_result")[-1]
+        if name == "download":
+            assert "done_indexes" not in result
+        else:
+            assert result["done_indexes"] == [0]
+        if name == "trash":
+            result = adapter_action(client, profiles[-1]["secret"], "read_context", {"kind": "trash", "search": "test"})
+            assert [r["id"] for r in result.json()["trash"]] == ["mine"]
+    assert kicks == [True]
+    _stop(client, headers, turn)
+
+
+@windows
+def test_library_switch_before_write_and_expiry(hub, monkeypatch):
+    client, _, service = hub
+    headers, tab = panel_headers(client), str(uuid4())
+    turn = _turn(client, headers, tab)["turn_id"]
+    _seed_library()
+    thread, box, ev, token, path = _library_claim(hub, headers, turn, tab, "set_color",
+                                                {"generation_ids": ["mine"], "color": "b"})
+    original = repo.patch_owned_metadata
+    def switched(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(mcp_api.active_account, "account_epoch", lambda: -1)
+            return original(*args, **kwargs)
+    monkeypatch.setattr(repo, "patch_owned_metadata", switched)
+    assert client.post(path, headers=headers, json={"token": token}).status_code == 409
+    assert repo.get_generation("mine")["color"] is None
+    runtime = service._runtimes[turn]
+    action = runtime.actions[ev["action_id"]]
+    service.expire_action(runtime, action)
+    thread.join(10)
+    assert box["response"].json()["status"] == "unknown"
+    assert "done_indexes" not in _events(client, headers, turn, "ui_action_result")[-1]
+    _stop(client, headers, turn)
+
+
+def test_library_limits_and_maximum_receipt():
+    for name, limit in (("move", 200), ("set_tags", 200), ("set_color", 200), ("trash", 50), ("restore", 50), ("download", 50)):
+        assert chat.SCREEN_LIMITS["library." + name] == limit
+    ids = [str(i).zfill(80) for i in range(50)]
+    action = chat._Action("a", "library.download", {"generation_ids": ids}, 1, downloadable=set(range(50)))
+    from app.routers.agent_chat import ActionResultIn
+    report = ActionResultIn(token="t" * 32, ok=True, summary="a" * 300, data={"requested": list(range(50))})
+    assert chat.AgentChat._valid_download(action, report.data, True)
+    assert chat.AgentChat._library_result(action, report.data)["requested"] == ids
+
+def test_library_trash_alias_exact_page_and_pending(hub):
+    from test_agent_chat_api import EMAIL
+    owner = _seed_library()
+    ws = {"scope": "personal", "id": None}
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO gen_request(id,account_email,gen_id,status) VALUES('req',?,'mine','claimed')", (EMAIL,))
+    options = dict(check=lambda: None, expected_location=(None, None), expected_status="done")
+    assert not repo.trash_owned_generation("mine", owner, ws, **options)
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT status FROM gen_request WHERE id='req'").fetchone()[0] == "claimed"
+        conn.execute("UPDATE gen_request SET status='done' WHERE id='req'")
+    for gid in ("mine", "also"):
+        assert repo.trash_owned_generation(gid, owner, ws, **options)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE account SET creator_uid='user_panel' WHERE email=?", (EMAIL,))
+    top = repo.panel_trash_rows("user_panel", ws, limit=1)[0]["id"]
+    other = "also" if top == "mine" else "mine"
+    assert repo.panel_trash_rows("user_panel", ws, ids=[other], limit=1)[0]["id"] == other
+    assert not repo.restore_from_trash(other, "user_panel", workspace={"scope": "team", "id": "w"})
+    assert repo.restore_from_trash(other, "user_panel", workspace=ws)
+    assert repo.get_generation(other)["creator_uid"] == "user_panel"
+    assert not repo.restore_from_trash(other, "user_panel", workspace=ws)
+
+
+@windows
+def test_library_move_reuses_screen_checks_and_skips_shared(hub, monkeypatch):
+    client, profiles, _ = hub
+    headers, tab = panel_headers(client), str(uuid4())
+    turn = _turn(client, headers, tab)["turn_id"]
+    owner = _seed_library()
+    pid = repo.create_project("Panel", created_by=owner)["id"]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE project SET workspace_scope='personal' WHERE id=?", (pid,))
+        conn.execute("INSERT INTO share(id,generation_id,shared_by,visibility) VALUES('s','also','me','team')")
+    calls = []
+    monkeypatch.setattr(mcp_api, "_folder_tree", lambda *_: {"path": "cut"})
+    monkeypatch.setattr(mcp_api.projects, "_require_assign_target", lambda request, pid: calls.append(pid))
+    monkeypatch.setattr(mcp_api.projects, "require_hub_delivery", lambda ids, pid: calls.append(ids) or True)
+    args = {"generation_ids": ["mine", "also"], "project_id": pid, "folder_path": "cut"}
+    assert adapter_action(client, profiles[-1]["secret"], "screen_action",
+                          {"name": "library.move", "args": {**args, "folder_path": "missing"}}).status_code == 422
+    thread, box, ev, token, path = _library_claim(hub, headers, turn, tab, "move", args)
+    assert ev["args"]["generation_ids"] == ["mine"]
+    response = client.post(path, headers=headers, json={"token": token})
+    assert response.json()["data"] == {"done": [0]}
+    assert "공유 중 1개" in response.json()["summary"]
+    thread.join(10)
+    assert box["response"].json()["data"] == {"done": ["mine"], "shared": ["also"]}
+    assert calls == [pid, ["mine"]]
+    assert repo.get_generation("mine")["folder_path"] == "cut"
+    assert not repo.get_generation("also")["project_id"]
+    _stop(client, headers, turn)
+
+
+@windows
+def test_library_move_race_during_delivery(hub, monkeypatch):
+    client, _, _ = hub
+    headers, tab = panel_headers(client), str(uuid4())
+    turn = _turn(client, headers, tab)["turn_id"]
+    owner = _seed_library()
+    pid = repo.create_project("Target", created_by=owner)["id"]
+    other = repo.create_project("Other", created_by=owner)["id"]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE project SET workspace_scope='personal' WHERE id IN (?,?)", (pid, other))
+
+    def move_elsewhere(ids, destination):
+        with db.get_connection() as conn:
+            conn.execute("UPDATE generation SET project_id=?, folder_path='elsewhere' WHERE id='mine'", (other,))
+        return True
+
+    queued = []
+    monkeypatch.setattr(mcp_api.projects, "require_hub_delivery", move_elsewhere)
+    monkeypatch.setattr("app.repo.projects.queue_moved_outputs", lambda conn, ids, dest: queued.extend(ids))
+    thread, _, _, token, path = _library_claim(hub, headers, turn, tab, "move",
+                                              {"generation_ids": ["mine", "also"], "project_id": pid})
+    receipt = client.post(path, headers=headers, json={"token": token}).json()
+    thread.join(10)
+    result = _events(client, headers, turn, "ui_action_result")[-1]
+    _stop(client, headers, turn)
+    assert receipt["data"] == {"skipped": [0], "done": [1]}
+    assert queued == ["also"] and repo.get_generation("mine")["folder_path"] == "elsewhere"
+    assert repo.get_generation("mine")["project_id"] == other
+    assert result["done_indexes"] == [1]
+
+
+@windows
+def test_library_trash_race_skips_changed_status(hub, monkeypatch):
+    client, _, _ = hub
+    headers, tab = panel_headers(client), str(uuid4())
+    turn = _turn(client, headers, tab)["turn_id"]
+    _seed_library()
+    original = repo.trash_owned_generation
+
+    def concurrent_change(gid, *args, **kwargs):
+        if gid == "mine":
+            with db.get_connection() as conn:
+                conn.execute("UPDATE generation SET status='failed' WHERE id='mine'")
+        return original(gid, *args, **kwargs)
+
+    monkeypatch.setattr(repo, "trash_owned_generation", concurrent_change)
+    thread, _, _, token, path = _library_claim(hub, headers, turn, tab, "trash", {"generation_ids": ["mine", "also"]})
+    receipt = client.post(path, headers=headers, json={"token": token}).json()
+    thread.join(10)
+    _stop(client, headers, turn)
+    assert receipt["data"] == {"skipped": [0], "done": [1]}
+    assert repo.get_generation("mine")["status"] == "failed"
+
+
+def test_library_failed_apply_event_keeps_only_done_indexes(monkeypatch):
+    service = chat.AgentChat()
+    events = []
+    monkeypatch.setattr(service, "_emit", lambda runtime, kind, event: events.append(event))
+    monkeypatch.setattr(service, "require_live", lambda *args: None)
+    from types import SimpleNamespace
+    runtime = SimpleNamespace(emit_lock=threading.Lock())
+    for done in ([1], []):
+        action = chat._Action("a", "library.trash", {"generation_ids": ["mine", "also"]}, 1, state="applying")
+        data = {"unknown": [0], "done": done} if done else {"failed": [0, 1]}
+        service.finish_apply(runtime, action, False, "실패", data, {})
+        assert events[-1]["done_indexes"] == done and not events[-1]["ok"]
+
+
+def _panel_move(hub):
+    client, _, _ = hub
+    headers, tab = panel_headers(client), str(uuid4())
+    turn = _turn(client, headers, tab)["turn_id"]
+    pid = repo.create_project("Delivery", created_by=_seed_library())["id"]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE project SET workspace_scope='personal' WHERE id=?", (pid,))
+    args = {"generation_ids": ["mine"], "project_id": pid}
+    thread, box, _, token, path = _library_claim(hub, headers, turn, tab, "move", args)
+    response = client.post(path, headers=headers, json={"token": token})
+    thread.join(10)
+    _stop(client, headers, turn)
+    return pid, response.json(), box["response"].json()
+
+
+@windows
+def test_library_move_undeliverable_is_failed(hub, monkeypatch):
+    from app.repo.asset_sync import UNDELIVERABLE_MESSAGE
+
+    monkeypatch.setattr(mcp_api.projects, "AUTH_ENABLED", True)
+    monkeypatch.setattr("app.repo.projects.undeliverable_generations", lambda conn, ids, pid: ids)
+    _, receipt, result = _panel_move(hub)
+    assert not repo.get_generation("mine")["project_id"]
+    assert receipt["data"] == {"failed": [0]}
+    assert result["status"] == "failed" and result["data"] == {"failed": ["mine"]}
+    assert UNDELIVERABLE_MESSAGE in result["summary"] == receipt["summary"]
+
+
+@windows
+def test_library_move_keeps_delivery_notice(hub, monkeypatch):
+    def notice(ids, pid, verified):
+        assert ids == ["mine"] and not verified
+        return {"delivery_unverified": True, "missing_files": 2}
+
+    monkeypatch.setattr(mcp_api.projects, "_prepare_assignment",
+                        lambda body, request, tab: ({body.project_id: "충돌", "other": "제외"}, False))
+    monkeypatch.setattr(mcp_api.projects, "delivery_notice", notice)
+    pid, receipt, result = _panel_move(hub)
+    assert repo.get_generation("mine")["project_id"] == pid
+    warnings = {"delivery_unverified": True, "missing_files": 2, "local_sync_warnings": {pid: "충돌"}}
+    assert receipt["data"] == {"done": [0], **warnings}
+    assert result["status"] == "done" and result["data"] == {"done": ["mine"], **warnings}
+    assert "파일 전달을 확인하지 못했습니다" in result["summary"] == receipt["summary"]
+    assert len(result["summary"]) <= 300
+
+
+def test_library_auth_off_local_only_and_ownership_rechecked(hub, monkeypatch):
+    from types import SimpleNamespace
+    owner = _seed_library()
+    monkeypatch.setattr(mcp_api.config, "AUTH_ENABLED", False)
+    ctx = SimpleNamespace(account={"creator_uid": owner})
+    monkeypatch.setattr(mcp_api, "_internal", lambda *_: None)
+    ws = {"scope": "personal", "id": None}
+    ids = ["mine", "alias", "unknown", "theirs", "away"]
+    def batch(body, request):
+        assert body.authority == "local" and body.gen_ids == ids
+        rows = {gid: repo.get_generation(gid) for gid in ids}
+        rows["alias"] = rows["mine"]
+        return {"items": rows}
+    monkeypatch.setattr(mcp_api.library, "get_generations_batch", batch)
+    assert list(mcp_api._library_rows(ctx, "library.set_color", ids, mcp_api._owner_uid(ctx), ws)) == ["mine"]
+    assert not mcp_api._library_rows(ctx, "library.set_color", ids, None, ws)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET creator_uid='u2' WHERE id='mine'")
+    assert repo.patch_owned_metadata(ids, owner, ws, {"color": "r"}, check=lambda: None) == dict.fromkeys(ids, "skipped")
+
+@windows
+def test_library_concurrent_budget_and_cancelled_claim(hub):
+    from concurrent.futures import ThreadPoolExecutor
+    client, _, service = hub
+    headers, tab = panel_headers(client), str(uuid4())
+    turn = _turn(client, headers, tab)["turn_id"]
+    _seed_library()
+    thread, box, _, token, path = _library_claim(hub, headers, turn, tab, "trash", {"generation_ids": ["mine"]})
+    runtime = service._runtimes[turn]
+    def reserve(_):
+        try:
+            service.issue_action(runtime, runtime.client_id, "library.trash", {"generation_ids": ["also"]}, 49)
+            return True
+        except chat.ScreenLimit:
+            return False
+    with ThreadPoolExecutor(3) as pool:
+        assert sum(pool.map(reserve, range(3))) == 1
+    assert runtime.action_used["library.trash"] == 50
+    _stop(client, headers, turn)
+    assert client.post(path, headers=headers, json={"token": token}).status_code == 409
+    thread.join(10)
+    assert box["response"].json()["status"] == "closed"
+    assert repo.get_generation("mine") is not None

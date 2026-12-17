@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { t } from "./i18n";
+import { API_PAUSED_MESSAGE, getApiPause } from "./http";
 import { api } from "../api";
 import type { Generation, History } from "../types";
 import { downloadItemsForGenerations, downloadMany, downloadZip, nameGenerationItems, type DownloadMode } from "./download";
@@ -46,14 +47,16 @@ export function useGenerationUtilityActions({
       // 파일 이름은 허브가 정한다(프로젝트_폴더_종류_작업자_번호) — 받기 직전에 한 번에 받는다.
       const named = await nameGenerationItems(items, () => isOperationContextCurrent(context));
       if (mode === "zip" && items.length > 1) {
-        const { ok, failed, reason } = await downloadZip(named.items, zipNameFor(list, items.length),
+        const { ok, failed, parts, oversized, reason } = await downloadZip(named.items, zipNameFor(list, items.length),
           (done, total) => { if (done < total) flash(t("ZIP 묶는 중 {current} / {total}").replace("{total}", String(total)).replace("{current}", String(done + 1))); }, context);
-        // 이유가 있는 실패는 그 이유만 알린다 — 일반 실패 글이 덮으면 4GB 안내를 못 본다(묶음 리뷰 R7)
-        if (reason === "too_big") flash("ZIP 은 4GB 까지입니다 — Files 로 받으세요");
-        else if (reason === "context_changed") flash(t("계정 또는 서버가 바뀌어 ZIP 받기를 멈췄습니다"));
-        else if (!ok) flash("ZIP 을 만들지 못했습니다 — 파일을 받지 못했습니다");
-        else if (failed) flash(t("ZIP 에 {ok}개 담음 · 받지 못한 {failed}개는 빠짐").replace("{failed}", String(failed)).replace("{ok}", String(ok)));
-        else flash(named.notice ?? t("ZIP 에 {ok}개 담았습니다").replace("{ok}", String(ok)));
+        const notes: string[] = [];
+        if (reason === "context_changed") notes.push(t(getApiPause() ? API_PAUSED_MESSAGE : "계정 또는 서버가 바뀌어 ZIP 받기를 멈췄습니다"));
+        if (parts > 1) notes.push(t("{ok}개를 ZIP {parts}개로 나눠 담았습니다").replace("{ok}", String(ok)).replace("{parts}", String(parts)));
+        else if (ok) notes.push(t("ZIP 에 {ok}개 담았습니다").replace("{ok}", String(ok)));
+        if (failed > oversized && (ok || oversized)) notes.push(t("받지 못한 파일 {count}개").replace("{count}", String(failed - oversized)));
+        if (oversized) notes.push(t("용량 초과로 {count}개 제외 — Files 로 받으세요").replace("{count}", String(oversized)));
+        if (ok && named.notice && !reason) notes.push(named.notice);
+        flash(notes.join(" · ") || t("ZIP 을 만들지 못했습니다 — 파일을 받지 못했습니다"));
         return;
       }
       const assertCurrent = () => assertOperationContextCurrent(context);
@@ -63,7 +66,7 @@ export function useGenerationUtilityActions({
       else if (named.notice) flash(named.notice);
     } catch (error) {
       if (!(error instanceof OperationContextChangedError)) throw error;
-      flash(t("계정 또는 서버가 바뀌어 파일 받기를 멈췄습니다"));
+      flash(t(getApiPause() ? API_PAUSED_MESSAGE : "계정 또는 서버가 바뀌어 파일 받기를 멈췄습니다"));
     } finally {
       bulkBusyRef.current = false;
     }

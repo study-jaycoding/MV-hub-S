@@ -10,7 +10,23 @@ vi.mock("../src/lib/assetBroadcast", () => ({ postAssetsUpdated: vi.fn() }));
 vi.mock("../src/lib/downloadDir", () => ({ saveToDownloadDir: mocks.saveToDownloadDir }));
 vi.mock("../src/lib/flash", () => ({ flashMsg: mocks.flashMsg }));
 
-import { downloadGeneration, downloadMany, generationDownloadNames, nameGenerationItems } from "../src/lib/download";
+import { downloadGeneration, downloadMany, downloadOne, generationDownloadNames, nameGenerationItems } from "../src/lib/download";
+import { configureOperationContext } from "../src/app/operationContext";
+import { API_PAUSED_MESSAGE, setApiPause } from "../src/lib/http";
+import { setAccountScope } from "../src/lib/accountScope";
+
+it("단건 이름 대기 중 계정을 바꾸면 새 이름만 저장한다", async () => {
+  let finish!: (value: unknown) => void;
+  mocks.jsonFetch.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ names: { g1: { name: "new.png", numbered: true } } });
+  setAccountScope("one");
+  const first = downloadGeneration("/a", "g1", "a");
+  setAccountScope("two");
+  const next = downloadGeneration("/a", "g1", "a");
+  finish({ names: { g1: { name: "old.png", numbered: true } } });
+  expect(await Promise.all([first, next])).toEqual([false, true]);
+  expect(saved()).toEqual(["new.png"]);
+});
 
 const NAME = "뻘뻘뻘_e035_C0050_share_리버_001.mp4";
 const flashes = () => mocks.flashMsg.mock.calls.map((call) => String(call[0]));
@@ -23,6 +39,26 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, blob: async () => new Blob(["x"]) })));
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it("저장 문맥이 준비되지 않으면 단건 번호를 요청하지 않는다", async () => {
+  const context = { key: "", serverOrigin: "", authority: "local" as const };
+  configureOperationContext({ ...context, ready: false });
+  mocks.jsonFetch.mockResolvedValue({ names: {} });
+  try {
+    expect(await downloadGeneration("/media/a.mp4", "g1", "a.mp4")).toBe(false);
+    expect(mocks.jsonFetch).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally { configureOperationContext({ ...context, ready: true }); }
+});
+
+it("다른 탭 로그아웃 중에는 CDN 손 내려받기도 멈추고 API 멈춤을 안내한다", async () => {
+  setApiPause("hub");
+  try {
+    expect(await downloadOne("https://cdn.example.test/a.png", "a.png")).toBe(false);
+    expect(flashes()).toEqual([API_PAUSED_MESSAGE]);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally { setApiPause(null); }
+});
 
 it("카드 다운로드 — 허브가 정한 이름으로 받고, 이름을 묻는 동안 다시 눌러도 요청도 파일도 하나다", async () => {
   let answer!: (value: unknown) => void;

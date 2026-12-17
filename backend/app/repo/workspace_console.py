@@ -546,17 +546,22 @@ def overview(backfill_projects: bool = False) -> dict[str, Any]:
         reported = {
             r["workspace_id"]: r["n"]
             for r in conn.execute(
-                "SELECT workspace_id, COUNT(*) AS n FROM workspace_member WHERE is_available=1 GROUP BY workspace_id"
+                "SELECT m.workspace_id, COUNT(*) AS n FROM workspace_member m "
+                "LEFT JOIN workspace_hf_member h USING(workspace_id, account_email) "
+                "WHERE m.is_available=1 AND h.hidden_at IS NULL GROUP BY m.workspace_id"
             ).fetchall()
         }
-        # 그룹에는 넣었지만 그 사람의 에이전트가 이 워크스페이스를 아직 보고하지 않은 사람('확인 전')
+        # 배정·힉스필드 명단에만 있는 사람은 에이전트 보고 전까지 한 번만 '확인 전'으로 센다.
         unconfirmed = {
             r["workspace_id"]: r["n"]
             for r in conn.execute(
-                "SELECT gm.workspace_id, COUNT(*) AS n FROM workspace_credit_group_member gm "
+                "SELECT gm.workspace_id, COUNT(*) AS n FROM ("
+                "SELECT workspace_id, account_email FROM workspace_credit_group_member UNION "
+                "SELECT workspace_id, account_email FROM workspace_hf_member) gm "
+                "LEFT JOIN workspace_hf_member h USING(workspace_id, account_email) "
                 "LEFT JOIN workspace_member m ON m.workspace_id=gm.workspace_id "
                 "AND m.account_email=gm.account_email AND m.is_available=1 "
-                "WHERE m.account_email IS NULL GROUP BY gm.workspace_id"
+                "WHERE m.account_email IS NULL AND h.hidden_at IS NULL GROUP BY gm.workspace_id"
             ).fetchall()
         }
         # 서브마다 프로젝트 기간(이름·시작일·종료일만 — 달력 '기간'·서브 표 '기간' 열). 보관된 프로젝트는 뺀다.

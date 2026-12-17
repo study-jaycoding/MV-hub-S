@@ -132,6 +132,14 @@ describe("머리줄 아이콘 단추", () => {
     expect([...group.children].map((el) => el.className.trim())).toEqual(["assets-search topbar-search", "top-ic-btn assets-btn", "notification-center"]);
   });
 
+  it("릴리스 빌드(개발 서버 아님)에서는 편집 단추를 숨긴다 — Assets·관리는 그대로(Jay 12-17)", () => {
+    vi.stubEnv("DEV", false);
+    try {
+      act(() => root.render(bar({ onOpenEdit: noop, onOpenManage: noop })));
+      expect(iconButtons().map((b) => b.getAttribute("aria-label"))).toEqual(["Assets", t("프로젝트 관리 — 별도 창")]);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("캡슐 첫 칸 검색칸에 치면 검색한다(0.3초 뒤 · Enter 는 바로)", () => {
     vi.useFakeTimers();
     const onSearch = vi.fn();

@@ -5,14 +5,30 @@ import { chunked } from "./batching";
 import { saveToDownloadDir } from "./downloadDir";
 import { flashMsg } from "./flash";
 import { API_PAUSED_MESSAGE, getApiPause, isApiRequest, jsonBody, jsonFetch } from "./http";
+import { t } from "./i18n";
 import { withQuery } from "./url";
 import { managedAssetUrl } from "../shared/contracts/assets";
 import { OperationContextChangedError, assertOperationContextCurrent, captureOperationContext } from "../app/operationContext";
 import type { OperationContext } from "../shared/contracts/generation";
 
+type DownloadOutcome = (id: string, result: "saved" | "requested" | "failed") => void;
+
 export interface DownloadScope {
   context: Readonly<OperationContext>;
   assertCurrent: () => void;
+  executionId?: string;
+  onOutcome?: DownloadOutcome;
+}
+
+function manualScope(): DownloadScope {
+  const context = captureOperationContext({ scope: "unknown", id: null, name: null });
+  return { context, assertCurrent: () => assertOperationContextCurrent(context), executionId: "manual" };
+}
+
+function stopManualDownload(error: unknown): false {
+  if (!(error instanceof OperationContextChangedError)) throw error;
+  flashMsg(getApiPause() ? API_PAUSED_MESSAGE : "계정 또는 서버가 바뀌어 파일 받기를 멈췄습니다");
+  return false;
 }
 
 // 다운로드 — bytes 를 받아 blob 으로 저장한다(파일명 보장 + 크롬 다운로드 목록 표시). 원격 URL
@@ -114,12 +130,11 @@ export async function fetchBlob(
 // 이름만 다른 같은 파일을 또 받는다(Codex 통합 검토 P2, 2026-10-13).
 type DownloadResult = { ok: boolean; savedToDir: boolean };
 const inFlight = new Map<string, Promise<DownloadResult>>();
-const fileKey = (url: string, name: string, genId?: string, scope?: DownloadScope) => JSON.stringify([
-  genId ? [url, "gen", genId] : [url, name], !!scope,
-  scope?.context ?? captureOperationContext({ scope: "unknown", id: null, name: null }),
+const fileKey = (url: string, name: string, genId: string | undefined, scope: DownloadScope) => JSON.stringify([
+  genId ? [url, "gen", genId] : [url, name], scope.executionId, scope.context,
 ]);
-function _download(url: string, name: string, genId?: string, scope?: DownloadScope): Promise<DownloadResult> {
-  scope?.assertCurrent();
+function _download(url: string, name: string, genId: string | undefined, scope: DownloadScope): Promise<DownloadResult> {
+  scope.assertCurrent();
   const key = fileKey(url, name, genId, scope);
   const running = inFlight.get(key);
   if (running) return running;
@@ -133,16 +148,16 @@ function _download(url: string, name: string, genId?: string, scope?: DownloadSc
 async function _downloadNow(
   url: string,
   name: string,
-  genId?: string,
-  scope?: DownloadScope,
+  genId: string | undefined,
+  scope: DownloadScope,
 ): Promise<DownloadResult> {
-  scope?.assertCurrent();
-  const blob = await fetchBlob(url, name, genId, scope ? { assertCurrent: scope.assertCurrent } : undefined);
-  scope?.assertCurrent();
+  scope.assertCurrent();
+  const blob = await fetchBlob(url, name, genId, { assertCurrent: scope.assertCurrent });
+  scope.assertCurrent();
   if (blob) {
     // 지정 다운로드 폴더가 있으면 프롬프트 없이 그곳에 직접 저장. 없거나 실패하면 일반 다운로드.
-    const saved = await (scope ? saveToDownloadDir(name, blob, scope.assertCurrent) : saveToDownloadDir(name, blob));
-    scope?.assertCurrent();
+    const saved = await saveToDownloadDir(name, blob, scope.assertCurrent);
+    scope.assertCurrent();
     if (saved) return { ok: true, savedToDir: true };
     const blobUrl = URL.createObjectURL(blob);
     _anchor(blobUrl, name);
@@ -152,7 +167,7 @@ async function _downloadNow(
   // bytes 를 못 받음 — 로컬(/...)은 a[download] 가 동작하므로 저장 성공, 원격은 새 탭(저장 보장
   // 안 됨)이라 '실패'로 보고해 호출측·사용자가 알게 한다.
   if (url.startsWith("/")) {
-    scope?.assertCurrent();
+    scope.assertCurrent();
     // 멈춤(다른 탭 로그아웃 — 4B) 때문에 못 받은 /api 주소를 링크로 다시 부르지 않는다 — 링크는 관문을 지나지 않는다(Codex E9)
     if (getApiPause() && isApiRequest(url)) {
       flashMsg(API_PAUSED_MESSAGE);
@@ -161,9 +176,9 @@ async function _downloadNow(
     _anchor(url, name);
     return { ok: true, savedToDir: false };
   }
-  scope?.assertCurrent();
+  scope.assertCurrent();
   _anchor(url, undefined, true);
-  flashMsg(`다운로드 직접 저장 실패 — 새 탭에서 열었습니다: ${name}`);
+  flashMsg(t("다운로드 직접 저장 실패 — 새 탭에서 열었습니다: {name}").replace("{name}", () => name));
   return { ok: false, savedToDir: false };
 }
 
@@ -181,7 +196,8 @@ function notifyAssetsMaybeChanged(scope?: DownloadScope): void {
 // true = 파일명대로 디스크에 깔끔히 저장됨. false = 직접 저장 실패 → 새 탭 폴백(파일명 미적용·에러
 // 페이지/팝업차단 가능). 예전엔 fire-and-forget 라 실패해도 사용자가 '저장됨'으로 오인했다.
 export async function download(url: string, name: string, genId?: string): Promise<boolean> {
-  return (await _download(url, name, genId)).ok;
+  try { return (await _download(url, name, genId, manualScope())).ok; }
+  catch (error) { return stopManualDownload(error); }
 }
 
 // 단건 다운로드(카드·보드·에셋 호버 버튼 공용) — 클릭 즉시 '1개 다운로드 시작…' 토스트로
@@ -191,11 +207,12 @@ export async function download(url: string, name: string, genId?: string): Promi
 // 고른 외부 파일처럼 생성물이 아닌 것은 genId 없이 부르면 된다.
 // announced = 시작 토스트를 부르는 쪽이 이미 띄웠다(downloadGeneration — 이름을 받기 전에 먼저 알린다).
 export async function downloadOne(url: string, name: string, genId?: string, announced = false, scope?: DownloadScope): Promise<boolean> {
-  scope?.assertCurrent();
+  if (!scope) return downloadOne(url, name, genId, announced, manualScope()).catch(stopManualDownload);
+  scope.assertCurrent();
   const joined = inFlight.has(fileKey(url, name, genId, scope)); // 같은 파일·문맥의 요청만 합류
-  if (joined || !announced) flashMsg(joined ? "이미 받는 중입니다" : "1개 다운로드 시작");
+  if (joined || !announced) flashMsg(joined ? t("이미 받는 중입니다") : t("1개 다운로드 시작"));
   const { ok, savedToDir } = await _download(url, name, genId, scope);
-  scope?.assertCurrent();
+  scope.assertCurrent();
   if (savedToDir && !joined) notifyAssetsMaybeChanged(scope);
   return ok;
 }
@@ -206,8 +223,9 @@ export async function downloadOne(url: string, name: string, genId?: string, ann
 // numbered=false = 번호를 받지 못해(렌더 폴더 미연결 등) 같은 꼴의 임시 이름을 받았다.
 export type DownloadNameInfo = { name: string; numbered: boolean };
 const DOWNLOAD_NAMES_LIMIT = 200; // 백엔드 /api/download/names 계약 상한
-const noNumberNotice = (count: number, total: number) =>
-  `${total > 1 ? `${count}개는 ` : ""}번호를 받지 못해 임시 이름으로 받았습니다 — 계속되면 프로젝트의 렌더 폴더 연결을 확인하세요`;
+const noNumberNotice = (count: number, total: number) => total > 1
+  ? t("{count}개는 번호를 받지 못해 임시 이름으로 받았습니다 — 계속되면 프로젝트의 렌더 폴더 연결을 확인하세요").replace("{count}", String(count))
+  : t("번호를 받지 못해 임시 이름으로 받았습니다 — 계속되면 프로젝트의 렌더 폴더 연결을 확인하세요");
 
 // 이름을 묻는 중인 생성물 → 그 답. 단건과 일괄이 같은 생성물을 동시에 물으면 한 답을 같이 쓴다 — 따로 물어 한쪽만 번호를 못
 // 받으면 같은 파일을 두 이름으로 받는다(주소·이름으로 거르는 중복 방지를 빠져나간다, Codex 코드 리뷰).
@@ -259,19 +277,22 @@ export async function generationDownloadNames(genIds: string[], isCurrent?: () =
 // 이름을 받는 동안 다시 누르면 받던 것을 같이 기다린다(조작 규칙 39 — 이름 요청도, 번호도 하나만).
 const naming = new Map<string, Promise<boolean>>();
 export function downloadGeneration(url: string, genId: string, fallbackName: string): Promise<boolean> {
-  const running = naming.get(genId);
+  const scope = manualScope();
+  const key = JSON.stringify([scope.context, genId]);
+  const running = naming.get(key);
   if (running) {
-    flashMsg("이미 받는 중입니다");
+    flashMsg(t("이미 받는 중입니다"));
     return running;
   }
-  flashMsg("1개 다운로드 시작");
+  flashMsg(t("1개 다운로드 시작"));
   const task = (async () => {
+    scope.assertCurrent(); // 이름 요청만으로도 번호가 발급된다.
     const named = (await generationDownloadNames([genId]))[genId];
-    const ok = await downloadOne(url, named?.name ?? fallbackName, genId, true);
+    const ok = await downloadOne(url, named?.name ?? fallbackName, genId, true, scope);
     if (ok && !named?.numbered) flashMsg(noNumberNotice(1, 1));
     return ok;
-  })().finally(() => naming.delete(genId));
-  naming.set(genId, task);
+  })().catch(stopManualDownload).finally(() => naming.delete(key));
+  naming.set(key, task);
   return task;
 }
 
@@ -289,12 +310,12 @@ export async function nameGenerationItems<T extends { name: string; genId: strin
   };
 }
 
-// ── ZIP 한 파일로 받기(Jay 12-14 시안 v4 'Files / ZIP') ──────────────────────────────────────────
+// ── ZIP 으로 받기 ──────────────────────────────────────────
 // 각 파일은 하나씩 받을 때와 같은 길(fetchBlob — 허브 각인 포함)로 받아 압축 없이(STORE) 담는다 — 그림·영상은 이미 압축돼 다시 줄지 않는다.
 // 파일 바이트는 CRC 를 셀 때만 잠깐 읽고 Blob 그대로 이어 붙인다(묶음 전체를 메모리에 한꺼번에 올리지 않는다).
-// shortcut: zip64 없음 — 묶음 전체가 4GB 를 넘으면 만들지 않고 Files 로 받으라고 알린다. 큰 묶음이 필요해지면 zip64 로.
-const ZIP_LIMIT = 0xffffffff;
-/** 여러 장 받기 방식 — 선택 막대의 Files(하나씩) / ZIP(한 파일). */
+// ZIP32 위치는 부호 없는 32비트지만, 도구 호환성과 브라우저 Blob 부담을 고려해 한 조각을 2 GiB 미만으로 제한한다.
+const ZIP_LIMIT = 0x7fffffff;
+/** 여러 장 받기 방식 — 선택 막대의 Files(하나씩) / ZIP(묶음). */
 export type DownloadMode = "files" | "zip";
 let crcTable: Uint32Array | null = null;
 // CRC 는 8MB 조각씩 읽는다 — 큰 영상 하나를 통째로 메모리에 올리지 않고, 조각 사이마다 화면에 차례를 돌려준다(묶음 리뷰 R6).
@@ -319,18 +340,30 @@ async function blobCrc32(blob: Blob): Promise<number> {
 // 묶은 ZIP 전체 크기 = 파일마다 머리말 30 + 목록 줄 46 + 이름 두 번 + 내용, 끝 기록 22 — 위치값이 32비트를 넘으면 못 만든다(R7)
 const zipEntryBytes = (nameBytes: number, size: number) => 76 + nameBytes * 2 + size;
 
-// 같은 이름은 _2, _3 … (어셋 /api/assets/zip 과 같은 규칙)
-export function uniqueZipNames(names: string[]): string[] {
-  const used = new Set<string>();
-  return names.map((name) => {
+// 한 폴더에 풀어도 겹치지 않도록 조각을 넘어 같은 이름은 _2, _3 … 으로 이어 간다.
+function zipNameAllocator() {
+  const next = new Map<string, number>();
+  return (name: string) => {
+    const key = name.toLowerCase();
+    let i = next.get(key) ?? 2;
     let candidate = name;
-    for (let i = 2; used.has(candidate.toLowerCase()); i++) {
-      const dot = name.lastIndexOf(".");
+    const dot = name.lastIndexOf(".");
+    while (next.has(candidate.toLowerCase())) {
       candidate = dot > 0 ? `${name.slice(0, dot)}_${i}${name.slice(dot)}` : `${name}_${i}`;
+      i++;
     }
-    used.add(candidate.toLowerCase());
-    return candidate;
-  });
+    // 용량 초과로 빠진 파일은 이름을 차지하지 않는다.
+    return { name: candidate, reserve() {
+      next.set(key, i);
+      next.set(candidate.toLowerCase(), 2);
+      return candidate;
+    } };
+  };
+}
+
+export function uniqueZipNames(names: string[]): string[] {
+  const allocate = zipNameAllocator();
+  return names.map(name => allocate(name).reserve());
 }
 
 export async function buildStoreZip(files: { name: string; blob: Blob }[]): Promise<Blob> {
@@ -374,8 +407,8 @@ export async function buildStoreZip(files: { name: string; blob: Blob }[]): Prom
   return new Blob([...parts, ...(central as BlobPart[]), end.buffer], { type: "application/zip" });
 }
 
-/** too_big = 4GB(또는 65535개)를 넘어 만들지 않음 · context_changed = 받는 사이 계정·서버가 바뀌어 멈춤. 안내는 부르는 쪽이 한다. */
-export type ZipResult = { ok: number; failed: number; reason?: "too_big" | "context_changed" };
+/** ok·parts는 폴더 저장 또는 브라우저 요청까지 끝낸 파일·ZIP 수. oversized는 failed에 포함된다. */
+export type ZipResult = { ok: number; failed: number; parts: number; oversized: number; reason?: "context_changed" };
 
 export async function downloadZip(
   items: { url: string; name: string; genId?: string }[],
@@ -383,43 +416,73 @@ export async function downloadZip(
   onProgress?: (done: number, total: number) => void,
   // 누른 때의 계정·서버 — 부르는 쪽이 이름을 묻기 전에 잡아 넘긴다(재확인 지적 2). 받는 사이·저장 권한을 기다리는 사이에 바뀌면 멈춘다
   context: OperationContext = captureOperationContext({ scope: "unknown", id: null, name: null }),
+  scope?: DownloadScope,
+  maxBytes = ZIP_LIMIT,
 ): Promise<ZipResult> {
-  const assertCurrent = () => assertOperationContextCurrent(context);
-  const changed = (): ZipResult => ({ ok: 0, failed: items.length, reason: "context_changed" });
-  const tooBig: ZipResult = { ok: 0, failed: items.length, reason: "too_big" };
+  const assertCurrent = () => {
+    assertOperationContextCurrent(context);
+    scope?.assertCurrent();
+  };
+  const limit = Math.min(maxBytes, ZIP_LIMIT);
   const encoder = new TextEncoder();
-  const got: { name: string; blob: Blob }[] = [];
-  let failed = 0;
+  const got: { name: string; blob: Blob; genId?: string }[] = [];
+  const allocateName = zipNameAllocator();
+  let ok = 0, parts = 0, oversized = 0;
   let bytes = 22;
+  const result = (): ZipResult => ({ ok, failed: items.length - ok, parts, oversized });
+  const savePart = async (last: boolean) => {
+    assertCurrent();
+    const name = last && !parts ? zipName : `${zipName.replace(/\.zip$/i, "")}_${parts + 1}.zip`;
+    const zip = await buildStoreZip(got);
+    assertCurrent();
+    const saved = await saveToDownloadDir(name, zip, assertCurrent);
+    // 칸의 마지막 저장은 기존처럼 문맥까지 확인한다. 중간 저장은 성공을 기록한 뒤 다음 조각 전에 확인한다.
+    if (!saved || (scope && last)) assertCurrent();
+    if (saved) notifyAssetsMaybeChanged(scope);
+    else {
+      const blobUrl = URL.createObjectURL(zip);
+      _anchor(blobUrl, name);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    }
+    parts++;
+    ok += got.length;
+    for (const file of got) if (file.genId) scope?.onOutcome?.(file.genId, saved ? "saved" : "requested");
+    got.length = 0;
+    bytes = 22;
+  };
   try {
     for (const [index, item] of items.entries()) {
       assertCurrent();
       onProgress?.(index, items.length);
       const blob = await fetchBlob(item.url, item.name, item.genId, { assertCurrent });
-      if (!blob) { failed++; continue; }
-      got.push({ name: item.name, blob });
-      // 넘는 순간 멈춘다 — 다 받은 뒤에 알면 큰 묶음을 끝까지 받고서야 실패한다(R6)
-      bytes += zipEntryBytes(encoder.encode(item.name).length, blob.size);
-      if (bytes > ZIP_LIMIT || got.length > 0xffff) return tooBig;
+      assertCurrent();
+      // 혼자서도 안 들어가면 건너뛴다. 다음 조각에 넣을 파일이 확실할 때만 첫 ZIP에 번호를 붙인다.
+      if (!blob) {
+        if (item.genId) scope?.onOutcome?.(item.genId, "failed");
+        continue;
+      }
+      const candidate = allocateName(item.name);
+      const nameBytes = encoder.encode(candidate.name).length;
+      const entryBytes = zipEntryBytes(nameBytes, blob.size);
+      if (22 + entryBytes > limit || nameBytes > 0xffff) {
+        oversized++;
+        if (item.genId) scope?.onOutcome?.(item.genId, "failed");
+        continue;
+      }
+      if (got.length === 0xffff || bytes + entryBytes > limit) {
+        await savePart(false);
+        assertCurrent();
+      }
+      got.push({ name: candidate.reserve(), blob, genId: item.genId });
+      bytes += entryBytes;
     }
     onProgress?.(items.length, items.length);
-    if (!got.length) return { ok: 0, failed };
-    const names = uniqueZipNames(got.map((file) => file.name));
-    // 겹친 이름에 붙은 _2 까지 넣은 실제 크기로 한 번 더
-    if (got.reduce((sum, file, index) => sum + zipEntryBytes(encoder.encode(names[index]).length, file.blob.size), 22) > ZIP_LIMIT) return tooBig;
-    const zip = await buildStoreZip(got.map((file, index) => ({ name: names[index], blob: file.blob })));
-    assertCurrent();
-    if (await saveToDownloadDir(zipName, zip, assertCurrent)) notifyAssetsMaybeChanged();
-    else {
-      const blobUrl = URL.createObjectURL(zip);
-      _anchor(blobUrl, zipName);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
-    }
+    if (got.length) await savePart(true);
   } catch (error) {
-    if (error instanceof OperationContextChangedError) return changed();
+    if (error instanceof OperationContextChangedError) return { ...result(), reason: "context_changed" };
     throw error;
   }
-  return { ok: got.length, failed };
+  return result();
 }
 
 // 메모리에서 만든 텍스트(예: .md 지시문)를 파일로 저장 — Blob+object URL(_anchor 재사용).
@@ -456,20 +519,21 @@ export function downloadItemsForGenerations(
 // 아니라 배치 끝에 1회만(스팸·부하 방지).
 export async function downloadMany(
   items: { url: string; name: string; genId?: string }[],
-  scope?: DownloadScope,
+  scope: DownloadScope = manualScope(),
 ): Promise<{ ok: number; failed: number }> {
   let ok = 0;
   let failed = 0;
   let anySaved = false;
   for (const it of items) {
     const r = await _download(it.url, it.name, it.genId, scope);
-    scope?.assertCurrent();
+    scope.assertCurrent();
+    if (it.genId) scope.onOutcome?.(it.genId, !r.ok ? "failed" : r.savedToDir ? "saved" : "requested");
     if (r.ok) ok++;
     else failed++;
     if (r.savedToDir) anySaved = true;
     await new Promise((r) => setTimeout(r, 250));
   }
-  scope?.assertCurrent();
+  scope.assertCurrent();
   if (anySaved) notifyAssetsMaybeChanged(scope);
   return { ok, failed };
 }

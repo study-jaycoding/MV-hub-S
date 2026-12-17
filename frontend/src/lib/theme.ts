@@ -94,7 +94,7 @@ export function saveAccent(rawHex: string): void {
 // ── 언어(i18n 토대) ────────────────────────────────────────────────────
 // 전체 UI 영어화는 단계적 — 우선 선택값을 영속하고 <html lang>을 갱신한다.
 export type Lang = "ko" | "en";
-const LANG_KEY = "ch_lang";
+export const LANG_KEY = "ch_lang";
 
 export function loadLang(): Lang {
   try {

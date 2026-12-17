@@ -15,8 +15,8 @@ export function subscribeAccountContext(fn: () => void): () => void {
 }
 
 export const getConnectionKey = (): string => connectionKey;
-export function setConnectionKey(key: string): void {
-  if (key === connectionKey) return;
+export function setConnectionKey(key: string, contextChanged = false): void {
+  if (key === connectionKey && !contextChanged) return;
   connectionKey = key;
   contextSubs.forEach(fn => fn());
 }

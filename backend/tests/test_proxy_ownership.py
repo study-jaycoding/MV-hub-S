@@ -114,6 +114,7 @@ EXPECTED_SERVER_ROUTES = frozenset(
         "/api/manage/console/overview",
         "/api/manage/console/workspaces",
         "/api/manage/console/workspaces/{workspace_id}",
+        "/api/manage/console/workspaces/{workspace_id}/hf-sync",
         "/api/members",
         "/api/members/{uid}/global-roles",
         "/api/notifications/comments",

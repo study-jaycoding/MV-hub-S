@@ -178,20 +178,21 @@ export function TopBar({
           value={filters.search}
           onSearch={onSearch}
         />
-        {/* MV Agent — 검색칸 바로 뒤 번개 아이콘 칸(Jay 11-10 시안 자리 1·I 번개, 옛 글자 알약 대체). 칸이 열린 동안 라임 투톤, 다시 누르면 닫기 */}
+        {/* MV Side(옛 MV Agent, 12-17 Jay 이름) — 검색칸 바로 뒤 두 말풍선 아이콘 칸(자리는 11-10 시안 1, 그림은 12-17 F2 — 옛 번개·글자 알약 대체). 칸이 열린 동안 라임 투톤, 다시 누르면 닫기 */}
         {onToggleAgent && hubHasFeature(AGENT_CHAT_FEATURE) && (
           <button
             type="button"
             className={`top-ic-btn agent-btn${agentOpen ? " lit" : ""}`}
             onClick={onToggleAgent}
-            title={t(agentOpen ? "MV Agent 옆 칸 닫기" : "MV Agent — 오른쪽에 대화칸 열기")}
-            aria-label="MV Agent"
+            title={t(agentOpen ? "MV Side 옆 칸 닫기" : "MV Side — 오른쪽에 대화칸 열기")}
+            aria-label="MV Side"
             aria-pressed={!!agentOpen}
           >
             <AgentIcon />
           </button>
         )}
-        {onOpenEdit && (
+        {/* 편집 — 개발 서버(test_dev 5173)에서만. 릴리스 빌드에선 단추를 숨긴다(Jay 12-17) */}
+        {onOpenEdit && import.meta.env.DEV && (
           <button
             className={`top-ic-btn${editOpen ? " lit" : ""}`}
             onClick={editOpen ? () => pickTab(filters.tab) : onOpenEdit}
@@ -310,19 +311,40 @@ function AssetsIcon() {
   );
 }
 
-// MV Agent = 번개(Millionvolt 의 볼트, Jay 2026-11-10 시안 I). 그림 가운데 = 24 격자 한가운데(12, 12) — 선 상자 4.8~19.2 × 2.2~21.8,
-//  투톤은 뒤판(+0.8, +0.65)·앞면(-0.8, -0.65)을 같은 만큼 반대로 밀어 합친 상자도 가운데.
-const BOLT = "M13.5 2.2L4.8 13.4h6.4l-1 8.4 9-11.4h-6.3l.6-8.2Z";
+// MV Side = 두 둥근 말풍선(Jay 12-17 시안 F2 — 옛 번개 대신). 큰 말풍선(왼쪽 위)이 뒤, 작은 말풍선(오른쪽 아래)이 앞에서 답하는 모양 —
+//  큰 말풍선은 작은 말풍선 둘레에서 끊긴다(가림판 mask). 합친 상자 2.1~21.6 × 3.2~20.8 ≈ 24 격자 한가운데.
+//  켜짐 = 큰 말풍선 어두운 라임 · 작은 말풍선 밝은 라임(옛 번개와 같은 그라데이션).
+const SIDE_BIG = "M9.6 3.2c4.14 0 7.5 2.82 7.5 6.3s-3.36 6.3-7.5 6.3c-.9 0-1.76-.13-2.56-.37L3.2 17.2l.95-3.05C2.85 13 2.1 11.3 2.1 9.5c0-3.48 3.36-6.3 7.5-6.3Z";
+const SIDE_SMALL = "M16.6 11.4c2.76 0 5 1.88 5 4.2 0 1.2-.6 2.28-1.55 3.05l.7 2.35-2.75-1.25c-.45.08-.92.12-1.4.12-2.76 0-5-1.88-5-4.2s2.24-4.27 5-4.27Z";
+function SideCut({ id, width }: { id: string; width: number }) {
+  return (
+    <mask id={id} maskUnits="userSpaceOnUse" x="-2" y="-2" width="28" height="28">
+      <rect x="-2" y="-2" width="28" height="28" fill="#fff" />
+      <path d={SIDE_SMALL} fill="#000" stroke="#000" strokeWidth={width} strokeLinejoin="round" />
+    </mask>
+  );
+}
 function AgentIcon() {
-  const g = useId();
+  const g = useId(), lineCut = useId(), litCut = useId();
   return (
     <TopIcon
-      line={<path d={BOLT} />}
+      line={
+        <>
+          <defs><SideCut id={lineCut} width={4.2} /></defs>
+          <path d={SIDE_BIG} mask={`url(#${lineCut})`} />
+          <path d={SIDE_SMALL} />
+        </>
+      }
       lit={
         <>
-          <Grad id={g} top="#f1fbb8" bottom="#b4dc36" y1={2.2} y2={21.8} />
-          <path d={BOLT} fill="#6c8c1e" transform="translate(0.8 0.65)" />
-          <path d={BOLT} fill={`url(#${g})`} transform="translate(-0.8 -0.65)" />
+          <Grad id={g} top="#f1fbb8" bottom="#b4dc36" y1={11.2} y2={20.9} />
+          <defs><SideCut id={litCut} width={3.2} /></defs>
+          <g mask={`url(#${litCut})`}>
+            <path d={SIDE_BIG} fill="#4f6b14" transform="translate(0.7 0.6)" />
+            <path d={SIDE_BIG} fill="#8fb52a" transform="translate(-0.5 -0.4)" />
+          </g>
+          <path d={SIDE_SMALL} fill="#6c8c1e" transform="translate(0.8 0.65)" />
+          <path d={SIDE_SMALL} fill={`url(#${g})`} transform="translate(-0.8 -0.65)" />
         </>
       }
     />

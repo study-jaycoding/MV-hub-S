@@ -51,9 +51,8 @@ const INSTALL_REASONS: Record<string, string> = {
   marker_failed: "설치 요청을 저장하지 못했어요", release_unavailable: "필요한 Codex 판을 받을 수 없어요",
 };
 
-export function InstallControls({ engine, install, blocked, version, onInstall, onRecheck }: {
+export function InstallControls({ engine, install, blocked, onInstall, onRecheck }: {
   engine: "claude" | "codex"; install?: ClaudeInstall | null; blocked?: string | null;
-  version?: string;
   onInstall: () => void; onRecheck: () => void;
 }) {
   const t = useT();
@@ -69,7 +68,7 @@ export function InstallControls({ engine, install, blocked, version, onInstall, 
         <button type="button" className="cn-go" onClick={onInstall}>{t(failed ? "다시 시도" : "설치하고 연결")}</button>
         {engine === "codex" && <p className="cn-note agent-install-path">{t("설치하면 사용자 PATH 에 공식 Codex 가 더해져 터미널의 codex 가 바뀔 수 있어요")}</p>}
         {failed && <details className="cn-more"><summary>{t("직접 설치하려면")}</summary>
-          {engine === "claude" ? <ManualInstall onRecheck={onRecheck} /> : <>{version && <CopyLine command={`$env:CODEX_RELEASE='${version}'; $env:CODEX_NON_INTERACTIVE='1'; $env:CODEX_INSTALL_DIR=$null; irm https://chatgpt.com/codex/install.ps1 | iex`} />}<button type="button" className="cn-ghost" onClick={onRecheck}>{t("다시 확인")}</button></>}
+          {engine === "claude" ? <ManualInstall onRecheck={onRecheck} /> : <><CopyLine command={`$env:CODEX_RELEASE=$null; $env:CODEX_NON_INTERACTIVE='1'; $env:CODEX_INSTALL_DIR=$null; irm https://chatgpt.com/codex/install.ps1 | iex`} /><button type="button" className="cn-ghost" onClick={onRecheck}>{t("다시 확인")}</button></>}
         </details>}
       </>}
   </div>;

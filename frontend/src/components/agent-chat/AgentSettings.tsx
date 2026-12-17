@@ -5,7 +5,7 @@ import { McpScreenControl } from "../mcp/McpScreenNotice";
 import { useEffect, useState } from "react";
 import { getAccountNamespace } from "../../lib/accountScope";
 import { mcpAccessMessage, type AgentEngine } from "../../lib/agentChatApi";
-import { useT } from "../../lib/i18n";
+import { agentReason, useT } from "../../lib/i18n";
 import { fetchModelCatalog } from "../../lib/modelCatalogCache";
 import { saveJSON } from "../../lib/storage";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
@@ -195,19 +195,23 @@ export function AgentSettings({ engines, usage, connection, codexConnection, ext
                   : codexLoginFailed ? <span className="warn">{t(codexConnection.login?.reason === "login_unfinished" ? "로그인을 마치지 못했어요" : "로그인 창을 열지 못했어요")}</span>
                   : codexReconnect ? <span className="warn">{t("구독 로그인이 아니에요")}</span>
                   : codex?.available ? <span className="ok">{t("연결됨")}</span>
-                  : codex?.installed !== false && !codexInstalling ? <span className="warn">{codex?.reason || t("쓸 수 없음")}</span> : null}
-              </small>{codexError && <small className="agent-codex-error" role="alert">{codexError}</small>}</span>
+                  : codex?.installed !== false && !codexInstalling ? <span className="warn">{agentReason(codex?.reason || "쓸 수 없음")}</span> : null}
+              </small>{codexError && <small className="agent-codex-error" role="alert">{agentReason(codexError)}</small>}</span>
+              {codex?.enabled && !codexManual && !codexNeedsInstall && !codexWaiting && (
+                <button type="button" className="agent-settings-btn" aria-label={t("Codex 다시 연결")} disabled={codexBusy}
+                  onClick={() => onSetCodexEnabled(true)}>{codexBusy ? t("새 판 확인 중") : t("다시 연결")}</button>
+              )}
               {!codexManual && (!codexNeedsInstall || codexWaiting || codexInstalling || codexLoginFailed) && <button type="button" className="agent-settings-btn" disabled={codexBusy && !codex?.enabled && !codexWaiting && !codexInstalling}
                 aria-label={codex?.enabled ? t("Codex 끄기") : t("Codex 연결")}
                 onClick={() => codex?.enabled || codexWaiting || codexInstalling || codexBusy ? onSetCodexEnabled(false)
                   : codex?.installed === true || codexLoginFailed ? void codexConnection.connect(undefined, codexReconnect) : onSetCodexEnabled(true)}>
-                {codex?.enabled || codexWaiting || codexInstalling ? t("끄기") : codexBusy ? t("확인하는 중") : codexLoginFailed ? t("다시 시도") : codexReconnect ? t("다시 연결") : t("연결")}
+                {codex?.enabled || codexWaiting || codexInstalling ? t("끄기") : codexBusy ? t("새 판 확인 중") : codexLoginFailed ? t("다시 시도") : codexReconnect ? t("다시 연결") : t("연결")}
               </button>}
             </div>
             {codexReconnect && <p className="cn-note">{t("이 PC 에서 Codex 를 쓰는 다른 곳(터미널 등)의 로그인도 함께 바뀌어요")}</p>}
             {codexManual && <div className="agent-settings-connect"><p>{t("터미널(PowerShell)에서 아래 명령을 실행해 브라우저로 로그인하세요. 끝나면 [다시 확인].")}</p>
               <CopyLine command="codex login" /><button type="button" className="cn-ghost" onClick={() => { void codexConnection.recheck(); }}>{t("다시 확인")}</button></div>}
-            {codexNeedsInstall && !codexWaiting && !codexLoginFailed && <InstallControls engine="codex" install={codexInstall} version={codex?.install_version}
+            {codexNeedsInstall && !codexWaiting && !codexLoginFailed && <InstallControls engine="codex" install={codexInstall}
               blocked={codex?.install_blocked} onInstall={() => { void connection.installEngine("codex"); }} onRecheck={recheck} />}
             {codexWaiting && <div className="agent-settings-connect"><button type="button" className="cn-ghost" onClick={() => { void codexConnection.recheck(); }}>{t("다시 확인")}</button>
               <button type="button" className="cn-text" onClick={codexConnection.stopWaiting}>{t("그만두기")}</button><small className="cn-note">{t("자동 확인만 멈춰요 · 로그인 창은 직접 닫아 주세요")}</small></div>}

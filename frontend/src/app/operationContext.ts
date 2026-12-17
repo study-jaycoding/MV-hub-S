@@ -1,4 +1,5 @@
 import { APP_EVENTS } from "../lib/appEvents";
+import type { CommentWriteContext } from "../lib/commentTarget";
 import { getAccountNamespace, setConnectionKey } from "../lib/accountScope";
 import { getApiPause, getAuthToken } from "../lib/http";
 import { STORAGE_KEYS } from "../lib/storageKeys";
@@ -21,9 +22,27 @@ export function invalidateOperationContext(): void { epoch++; clearGenerationRea
 export function configureOperationContext(next: {
   key: string; serverOrigin: string; authority: "local" | "team"; ready: boolean;
 }): void {
-  setConnectionKey(next.key);
-  if (JSON.stringify(next) !== JSON.stringify(scope)) { scope = { ...next }; invalidateOperationContext(); }
+  const changed = JSON.stringify(next) !== JSON.stringify(scope);
+  if (changed) { scope = { ...next }; invalidateOperationContext(); }
   synchronizeCredentials();
+  setConnectionKey(next.key, changed);
+}
+
+// 본창과 분리 창의 연결 key 형식은 다르다. 폴더에는 공통 서버 주소와 계정만 사용한다.
+export function downloadDirectoryKey(): string {
+  if (!scope.ready) return "";
+  const url = new URL(scope.serverOrigin || window.location.origin, window.location.origin);
+  return JSON.stringify(["downloadDir", getAccountNamespace(), scope.authority, url.origin, url.pathname.replace(/\/+$/, "")]);
+}
+
+export function watchPopupOperationContext(ctx: CommentWriteContext | null): () => void {
+  configureOperationContext({
+    key: ctx?.key ?? "",
+    serverOrigin: ctx?.serverUrl || window.location.origin,
+    authority: ctx?.mode === "hub" ? "local" : "team",
+    ready: !!ctx && (!ctx.proxying || (!!ctx.serverAccount && ctx.expectAccount.toLowerCase() === `acct:${ctx.serverAccount}`)),
+  });
+  return watchOperationContext();
 }
 
 export function watchOperationContext(): () => void {

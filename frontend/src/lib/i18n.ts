@@ -3,7 +3,7 @@
 //  · 영어 표현은 짧고 직관적인 UI 용어로(장황한 직역 금지).
 //  · 언어 변경은 useSyncExternalStore 로 즉시 리렌더(새로고침 불필요).
 import { useSyncExternalStore } from "react";
-import { type Lang, loadLang, saveLang } from "./theme";
+import { type Lang, LANG_KEY, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
@@ -49,6 +49,7 @@ const EN: Record<string, string> = {
   "원본은 프로젝트별로 나눠 복사하세요": "Copy originals one project at a time.",
   "{n}개 복사 · {m}개 제외": "{n} copied · {m} skipped",
   "최대 20개": "Up to 20",
+  "다른 탭에서 로그아웃해 이 탭의 서버 요청을 멈췄습니다 — 위의 띠를 보세요": "You signed out in another tab. Server requests here are paused. See the banner above.",
   "계정 또는 서버가 바뀌어 파일 받기를 멈췄습니다": "Download stopped because the account or server changed.",
   "원본 복사 · {n}장": "Copy originals · {n}",
   "고른 파일 {n}장": "{n} selected",
@@ -387,6 +388,14 @@ const EN: Record<string, string> = {
   "값 {count}": "Values {count}",
   "참고 그림 {count}": "References {count}",
   "계정 또는 서버가 바뀌어 ZIP 받기를 멈췄습니다": "ZIP download stopped because the account or server changed.",
+  "ZIP 받기가 중단됐어요": "ZIP download stopped.",
+  "번호를 받지 못해 임시 이름으로 받았습니다 — 계속되면 프로젝트의 렌더 폴더 연결을 확인하세요":
+    "This file was given a temporary name because no number was available. If this continues, check the project's render folder connection.",
+  "{count}개는 번호를 받지 못해 임시 이름으로 받았습니다 — 계속되면 프로젝트의 렌더 폴더 연결을 확인하세요":
+    "Files given temporary names because no number was available: {count}. If this continues, check the project's render folder connection.",
+  "1개 다운로드 시작": "Starting download of 1 file",
+  "이미 받는 중입니다": "Already downloading this file",
+  "다운로드 직접 저장 실패 — 새 탭에서 열었습니다: {name}": "Could not save {name} directly. Opened it in a new tab.",
   "{count}개 다운로드 시작": "Starting download of {count} files",
   "합쳐진 영상 다운로드(mp4)": "Download merged video (MP4)",
   "{imported}개 가져오고 {reused}개 재사용했습니다": "Imported {imported} files and reused {reused}.",
@@ -394,22 +403,61 @@ const EN: Record<string, string> = {
   "{count}개 외부 파일을 레퍼런스로 추가했습니다": "Added {count} external files as references.",
   "{label} · {count}개는 넣지 못했습니다(이미지·영상·오디오가 아니거나 빈 파일)": "{label} · Skipped {count} unsupported or empty files.",
   "ZIP 묶는 중 {current} / {total}": "Creating ZIP {current} / {total}",
-  "ZIP 에 {ok}개 담음 · 받지 못한 {failed}개는 빠짐": "Added {ok} files to the ZIP · Skipped {failed} unavailable files",
-  "ZIP 에 {ok}개 담았습니다": "Added {ok} files to the ZIP",
+  "{ok}개를 ZIP {parts}개로 나눠 담았습니다": "Split {ok} files into {parts} ZIPs",
+  "ZIP 에 {ok}개 담았습니다": "Files added to the ZIP: {ok}",
+  "받지 못한 파일 {count}개": "Files not downloaded: {count}",
+  "용량 초과로 {count}개 제외 — Files 로 받으세요": "Skipped due to size: {count} — choose Files to download separately",
   "다운로드 완료 {ok}개 · 직접 저장 실패 {failed}개(새 탭)": "Downloaded {ok} files · Opened {failed} in new tabs because saving failed",
   "파일을 캔버스에 넣지 못했습니다 — 다시 놓아 주세요.": "Could not add files to the canvas. Drop them again.",
   "붙여 넣은 그림을 가져왔지만, 그사이 캔버스를 떠나 넣지 않았습니다 — Assets 에서 끌어 넣으세요.": "The pasted image was imported, but you left the canvas. Drag it from Assets.",
   "붙여 넣은 그림을 캔버스에 넣지 못했습니다 — 다시 붙여 넣어 주세요.": "Could not add the image to the canvas. Paste it again.",
-  "ZIP 은 4GB 까지입니다 — Files 로 받으세요": "ZIP downloads are limited to 4 GB. Choose Files instead.",
   "ZIP 을 만들지 못했습니다 — 파일을 받지 못했습니다": "Could not create the ZIP. No files were downloaded.",
   "다운로드할 미디어가 없습니다(생성중/실패 제외).": "No media to download. Pending and failed generations are excluded.",
   "다운로드가 진행 중입니다 — 끝난 뒤에 다시 누르세요.": "A download is in progress. Try again when it finishes.",
   "고른 생성물 파일을 확인하지 못했습니다.": "Could not verify the selected output file.",
   "가려진 동안 바깥 앱이 화면을 {count}번 바꿨어요": "External apps changed this screen {count} times while it was hidden",
+  "옮기기": "Move",
+  "태그 변경": "Edit tags",
+  "색 변경": "Change color",
+  "휴지통 이동": "Move to trash",
+  "복원": "Restore",
+  "바뀐 것 없음": "Unchanged",
+  "공유 중": "Shared",
+  "결과 불명": "Unknown",
+  "폴더 저장": "Saved to folder",
+  "브라우저 요청": "Requested in browser",
+  "번호를 받지 못한 파일이 있어요": "Some files did not receive a number",
+  "나눠 담은 ZIP": "Split into ZIPs:",
+  "용량 초과로 제외": "Skipped due to size:",
+  "큰 파일은 Files 로 받으세요": "Choose Files to download large files separately",
+  "브라우저가 다운로드를 차단할 수 있어요": "The browser may block downloads",
+  "휴지통 이동을 취소했어요": "Move to trash cancelled",
+  "저장했지만 목록을 새로 고치지 못했어요": "Saved, but the list could not be refreshed",
+  "허브가 결과를 받았는지 확인하지 못했어요": "Could not confirm that the hub received the result",
+  "결과를 확인하지 못했어요 — 화면에서 확인해 주세요": "Could not confirm the result. Check the screen.",
   "화면 동작 기한이 지나 실행하지 않았어요": "The screen action expired and was not executed",
   "MV Hub 본창에서 허브 연결을 확인한 뒤 켜 주세요": "Enable this in the main MV Hub window after verifying the hub connection",
   "바깥 앱": "External app",
-  "그 씬을 이 창의 캔버스에서 열어 주세요": "Open that scene in this window",
+  "옆 칸 닫기": "Close side panel",
+  "옆 칸으로 붙이기": "Dock as side panel",
+  "새 창으로 띄우기": "Open in new window",
+  "열린 캔버스": "Open canvas",
+  "그 캔버스를 이 창에서 열어 주세요": "Open that canvas in this window",
+  "그 씬을 이 창의 캔버스에서 열어 주세요": "Open that canvas in this window",
+  "선택한 {count}개를 휴지통으로 보낼까요?": "Move {count} selected items to the trash?",
+  "메인 라이브러리에서 빠지고 별도 휴지통 DB로 이동합니다(힉스필드 원본엔 영향 없음).":
+    "Items will move from the main library to a separate trash database. The Higgsfield originals will stay unchanged.",
+  "사이드바 '휴지통 보기'에서 검색·복원할 수 있습니다.": "You can search for and restore them in the sidebar’s trash view.",
+  "공유 서버가 이 백업을 아직 받지 못하는 버전입니다": "The shared server needs an update to receive this backup",
+  "로그인하면 보냅니다": "The backup will be sent when you sign in",
+  "서버 전송을 다시 시도합니다": "Retrying the transfer to the server",
+  "서버에 안 간 것": "Not sent to the server",
+  "앱이 실행 중이면 자동으로 다시 확인합니다": "The app checks again automatically while running",
+  "작업 기록(생성물·캔버스·편집)": "Work history (generations, canvases and edits)",
+  "MV Side 대화": "MV Side conversations",
+  "폴더 등록": "Registered folders",
+  "Codex 모델 목록(models_cache.json)을 찾지 못했어요. 터미널에서 codex 를 한 번 실행해 로그인한 뒤 다시 연결해 주세요.":
+    "Couldn't find the Codex model list (models_cache.json). Run codex once in a terminal, sign in, then reconnect.",
   "보기 모드라 바꿀 수 없어요": "This canvas is read-only",
   "고른 카드가 없어요": "No cards selected",
   "새 노드를 만들지 못했어요": "Could not create cards",
@@ -444,7 +492,7 @@ const EN: Record<string, string> = {
   "등록·허용 설정 완료": "Registration and permissions configured",
   "바깥 앱 연결": "External app connection",
   "연결 다시 확인": "Recheck connections",
-  "MV Agent 를 연결하면 Claude Code·Codex 는 저절로 연결돼요": "Connecting MV Agent also connects Claude Code and Codex",
+  "MV Side 를 연결하면 Claude Code·Codex 는 저절로 연결돼요": "Connecting MV Side also connects Claude Code and Codex",
   "연결하면 이 PC 의 Claude Code·Codex 에서도 MV Hub 를 바로 쓰고 생성해요(생성마다 묻지 않음 · 요청한 생성은 크레딧)": "Connecting also enables MV Hub in Claude Code and Codex on this PC (no per-generation prompts; requested generation uses credits)",
   "대화는 내 Claude 구독 사용량을 써요(한도를 넘으면 내 Claude 추가 사용 설정대로) · 요청한 생성은 MV 크레딧 · 이 PC 의 MV 계정은 같은 Claude 로그인을 써요": "Chat uses your Claude subscription (and your extra usage settings beyond its limit). Requested generation uses MV credits. MV accounts on this PC share the Claude sign-in.",
 
@@ -622,6 +670,92 @@ const EN: Record<string, string> = {
   "합계에 안 든 기록 {count}건": "{count} records not in the total",
   "미연결 API 사용": "Unlinked API usage",
   "생성 기록 분석 · 프로젝트·모델 차트는 MV 기록 기준": "Generation analysis and project/model charts use MV records",
+  // 워크스페이스 콘솔 — 힉스필드 명단 맞춤·사용량
+  "힉스필드": "Higgsfield",
+  "확인 전": "Not verified",
+  "초대 대기": "Invitation pending",
+  "지금 맞추기": "Sync now",
+  "숨긴 사람": "Hidden members",
+  "마지막 맞춤": "Last sync",
+  "기록 없음": "No record",
+  "마지막 변경": "Last change",
+  "편집이 끝나면 맞춥니다.": "Sync will start when editing is finished.",
+  "힉스필드 명단을 읽고 있습니다.": "Reading the Higgsfield member list.",
+  "참가자와 그룹을 맞추고 있습니다.": "Syncing members and groups.",
+  "힉스필드와 맞췄습니다": "Synced with Higgsfield",
+  "일부 명단만 맞췄습니다": "Synced a partial member list",
+  "그룹 바뀜": "Group changes",
+  "새로 들어옴": "New members",
+  "복귀": "Restored",
+  "그룹 짝 정하기": "Match groups",
+  "보류한 변경 확인": "Review pending changes",
+  "전체 인원을 확인하지 못해 숨김·배정 해제·제한 해제·그룹 짝 선택을 보류했습니다.": "The full member list could not be verified. Hiding members, removing assignments, relaxing restrictions and matching groups are on hold.",
+  "새 그룹 {names} · 그룹 탭에서 한도를 넣어 주세요.": "New groups {names} · Set limits in the Groups tab.",
+  "바뀐 내용": "Changes",
+  "그룹 이름 맞춤": "Group renamed",
+  "힉스필드 명단 정보를 갱신했습니다.": "Updated the Higgsfield member list.",
+  "힉스필드 그룹과 잇기": "Link to Higgsfield groups",
+  "같은 그룹을 고르면 MV 그룹 이름만 바뀝니다. 한도·기간·허용 모델과 직접 입력한 몫은 유지됩니다.": "Matching an existing group only renames the MV group. Its limits, period, allowed models and manually assigned quotas are preserved.",
+  "{n}명": "{n} members",
+  "그룹을 선택해 주세요": "Select a group",
+  "MV ‘{name}’과 같은 그룹": "Same group as MV ‘{name}’",
+  "새 그룹으로 만들기": "Create a new group",
+  "아래 변경을 함께 적용합니다. 숨기면 그룹 배정이 풀립니다. 사용 기록과 보고서는 남습니다.": "These changes will be applied together. Hiding members removes their group assignments. Usage history and reports are retained.",
+  "힉스필드에서 빠진 사람 숨기기": "Hide members no longer in Higgsfield",
+  "모델 제한이 풀리거나 넓어짐": "Model restrictions removed or relaxed",
+  "직접 입력한 몫 삭제": "Remove manually assigned quotas",
+  "몫": "Quota",
+  "이대로 맞추기": "Sync with these settings",
+  "확인하고 적용": "Confirm and apply",
+  "새로": "New",
+  "이름 맞춤": "Renamed",
+  "한도를 넣어 주세요": "Set a limit",
+  "바뀜": "Changed",
+  "힉스필드에서 나간 사람의 사용 기록과 보고서는 남습니다. 다시 참여하면 자동으로 표시됩니다.": "Usage history and reports are retained for members who leave Higgsfield. They reappear automatically when they rejoin.",
+  "이름 · 이메일": "Name · Email",
+  "마지막 그룹": "Last group",
+  "숨긴 시각": "Hidden at",
+  "숨긴 사람이 없습니다.": "No hidden members.",
+  "'확인 전' = 그룹에는 넣었지만 그 사람의 앱이 아직 이 워크스페이스를 보고하지 않음 · 초과해도 막지 않고 경고만(실제 한도는 힉스필드)": "‘Not verified’ means the member has been assigned to a group, but their app has not reported this workspace yet. Exceeding a limit only triggers a warning. Higgsfield enforces the actual limits.",
+  "힉스필드 MCP가 지금 ‘{name}’을 고르고 있어 이 공간은 맞추지 않았습니다. 힉스필드에서 이 공간을 선택해 주세요.": "Higgsfield MCP currently has ‘{name}’ selected, so this workspace was not synced. Select this workspace in Higgsfield.",
+  "힉스필드에서 본인의 Owner 또는 Admin 권한을 확인할 수 없어 맞추지 않았습니다.": "Sync was skipped because your Owner or Admin role in Higgsfield could not be verified.",
+  "로그인 계정과 연결 서버를 확인한 뒤 다시 맞춰 주세요.": "Check your signed-in account and connected server, then sync again.",
+  "힉스필드 명단이 바뀌었습니다. 지금 맞추기를 눌러 새 명단으로 다시 진행해 주세요.": "The Higgsfield member list has changed. Select Sync now to continue with the updated list.",
+  "서버에 로그인한 뒤 맞춰 주세요.": "Sign in to the server before syncing.",
+  "참가자를 맞출 서버 권한이 없습니다. 프로젝트 생성 권한이 필요합니다.": "You need permission to create projects on the server to sync members.",
+  "서버 업데이트 뒤에 맞출 수 있습니다": "Update the server to sync",
+  "작업자 PC의 최신 로컬 앱에서 맞춰 주세요.": "Sync using the latest local app on the worker PC.",
+  "다른 저장과 겹쳐 맞추지 못했습니다. 다시 맞춰 주세요.": "Another save conflicted with the sync. Please sync again.",
+  "조회 중 계정이나 선택 공간이 바뀌었습니다. 다시 맞춰 주세요.": "The account or selected workspace changed during the request. Please sync again.",
+  "맞춤 결과를 확인하지 못했습니다. 명단을 다시 확인해 주세요.": "Could not verify the sync result. Check the member list again.",
+  "힉스필드 명단을 읽지 못했습니다. CLI 로그인을 확인해 주세요.": "Could not read the Higgsfield member list. Check your CLI sign-in.",
+  "사용량을 불러오지 못했습니다.": "Could not load usage data.",
+  "이 서버 버전은 개인 사용량 조회를 지원하지 않습니다. 서버 업데이트 뒤 표시됩니다.": "This server version does not support personal usage data. Update the server to view it.",
+  "사용량 조회 범위가 바뀌었습니다. 다시 확인해 주세요.": "The usage scope has changed. Please check again.",
+  "선택한 사용량을 불러오지 못했습니다.": "Could not load the selected usage data.",
+  "사용량 추이를 불러오지 못했습니다.": "Could not load usage trends.",
+  "전체 적용 해제": "Turn off Apply to all",
+  "힉스필드 명단 형식을 확인할 수 없습니다.": "Could not verify the Higgsfield member list format.",
+  "힉스필드에 연결하지 못했습니다. CLI 로그인을 확인해 주세요.": "Could not connect to Higgsfield. Check your CLI sign-in.",
+  "힉스필드에서 정보를 읽지 못했습니다.": "Could not read information from Higgsfield.",
+  "힉스필드 MCP에서 선택한 워크스페이스를 확인해 주세요.": "Check the workspace selected in Higgsfield MCP.",
+  "힉스필드 CLI 로그인을 확인해 주세요.": "Check your Higgsfield CLI sign-in.",
+  "힉스필드 명단은 1~500명이어야 합니다": "The Higgsfield list must contain 1 to 500 members",
+  "참가자 이메일이 필요합니다": "A member email address is required",
+  "참가자 이메일 형식이 올바르지 않습니다": "Invalid member email address",
+  "참가자 이메일이 겹칩니다": "Duplicate member email addresses",
+  "힉스필드 역할 또는 초대 상태를 확인해 주세요": "Check the Higgsfield role or invitation status",
+  "그룹이 없으면 group_name에 null을 보내 주세요": "Send null for group_name when there is no group",
+  "그룹 이름은 1~64자로 적어 주세요": "Group names must contain 1 to 64 characters",
+  "대소문자만 다른 그룹 이름이 겹칩니다": "Group names differ only in capitalization",
+  "워크스페이스 그룹 이름이 겹칩니다": "Duplicate workspace group names",
+  "이 공간의 짝이 없는 그룹을 한 번씩만 선택해 주세요": "Select each unmatched group in this workspace only once",
+  "짝을 정할 그룹 이름이 겹칩니다": "Duplicate group names in the matching list",
+  "힉스필드 그룹마다 기존 그룹 또는 새 그룹을 선택해 주세요": "Select an existing or new group for each Higgsfield group",
+  "힉스필드에서 선택한 워크스페이스가 다릅니다": "A different workspace is selected in Higgsfield",
+  "힉스필드 Owner 또는 Admin만 명단을 맞출 수 있습니다": "Only Higgsfield Owners or Admins can sync the member list",
+  "명단의 완전성을 확인해 주세요": "Verify that the member list is complete",
+  "콘솔에 연결된 서브 워크스페이스만 맞출 수 있습니다": "Only sub-workspaces linked to the console can be synced",
   // '내 사용량' 창 — Jay 2026-11-17 고른 시안대로 맞춘 글
   "실제 사용(환불 뺀 값)": "Actual usage (net of refunds)",
   "환불된 크레딧 · 실패 {count}건": "Refunded credits · {count} failed",
@@ -1308,6 +1442,10 @@ const EN: Record<string, string> = {
   "캔버스는 다른 탭에서 열려 있습니다. 그 탭을 닫으면 여기서 이어집니다": "Canvas is open in another tab. Close that tab to continue here",
   "다시 시도하지 못했습니다.": "Could not retry.",
   "자료 전송": "File transfer",
+  "작성자가 이 프로젝트의 구성원이 아니라 파일을 보낼 수 없습니다. 작성자를 프로젝트 구성원으로 먼저 추가해 주세요.": "The creator cannot send files because they are not a project member. Add them to the project first.",
+  "파일 전달을 확인하지 못했습니다": "File delivery could not be verified",
+  "이 PC에 없어 보낼 수 없는 파일이 있습니다": "Some files are missing from this PC and cannot be sent",
+  "프로젝트 이름을 이 PC에 반영하지 못했습니다": "The project name could not be synced to this PC",
   "대기 {n}": "{n} waiting",
   "실패 {n}": "{n} failed",
   "확인 필요 {n}": "{n} need attention",
@@ -1383,8 +1521,8 @@ const EN: Record<string, string> = {
   "계속 사용하는 MCP 연결": "Persistent MCP connection",
   "LLM 프로그램 연결": "Connect an LLM app",
   "한 번 연결하면 Codex·Claude Code·Claude 데스크톱 채팅에서 MV Hub의 자료를 조회하고 생성할 수 있습니다.": "Connect once and Codex, Claude Code or Claude desktop chat can browse MV Hub and generate.",
-  "현재 계정이 접근 가능한 모든 공간의 자료와 MV Agent 대화 기록 조회, 사용자 요청에 따른 크레딧 사용을 허용합니다. 이후 생성마다 앱 승인을 누르지 않습니다.":
-    "Allows browsing every space this account can access and your MV Agent chat history, and spending credits on your requests. You won't need to approve each generation in the app.",
+  "현재 계정이 접근 가능한 모든 공간의 자료와 MV Side 대화 기록 조회, 사용자 요청에 따른 크레딧 사용을 허용합니다. 이후 생성마다 앱 승인을 누르지 않습니다.":
+    "Allows browsing every space this account can access and your MV Side chat history, and spending credits on your requests. You won't need to approve each generation in the app.",
   "Codex·Claude 연결 허용": "Allow Codex · Claude",
   "다른 MCP 프로그램 설정": "Set up another MCP app",
   "저장된 연결 확인": "Check saved connections",
@@ -1614,6 +1752,67 @@ const EN: Record<string, string> = {
   "로컬 백업 {n}세트": "{n} local backup sets",
   "서버": "Server",
   "확인하는 중": "Checking",
+  "Codex 기능 목록에 code_mode_host가 없어요": "code_mode_host is missing from the Codex feature list.",
+  "Codex 기능 목록을 확인하지 못했어요": "Could not verify the Codex feature list.",
+  "Codex 명령이 너무 길어 격리를 확인할 수 없어요": "The Codex command is too long to verify isolation.",
+  "Codex 모델 이름을 확인하지 못했어요": "Could not verify the Codex model name.",
+  "code_mode_host를 켜지 못했어요": "Could not enable code_mode_host.",
+  "모델 점검 요청 한 건을 확인하지 못했어요": "Expected one model check request.",
+  "예상하지 않은 공급자 요청이에요": "Unexpected provider request.",
+  "이번 점검 실행 기록을 찾지 못했어요": "Could not find the record for this check.",
+  "읽기 전용과 네트워크 제한을 확인하지 못했어요": "Could not verify read-only access and network restrictions.",
+  "점검 실행의 모델이 달라요": "The runtime model did not match.",
+  "점검 실행의 세션·공급자·판이 달라요": "The check session, provider or version did not match.",
+  "점검 요청 본문을 확인하지 못했어요": "Could not verify the check request body.",
+  "점검 요청에 exec 도구 선언이 없어요": "The check request did not declare exec.",
+  "점검 요청을 읽지 못했어요": "Could not read the check request.",
+  "점검 요청의 모델이 달라요": "The request model did not match.",
+  "점검 중 Codex 기능 목록이 바뀌었어요": "The Codex feature list changed during the check.",
+  "점검 차례가 중단됐어요": "The check was interrupted.",
+  "점검한 모델 목록이 바뀌었어요": "The verified model list has changed.",
+  "중첩 도구 선언이 일치하지 않아요": "The nested tool declarations do not match.",
+  "끄지 못한 Codex 기능": "Could not disable Codex features",
+  "예상하지 않은 점검 항목": "Unexpected check item",
+  "다시 연결": "Reconnect",
+  "Codex 다시 연결": "Reconnect Codex",
+  "설정에서 다시 연결하면 다시 확인해요": "Reconnect in Settings to run the check again.",
+  "점검 요청에 알 수 없는 도구 항목이 있어요": "The check request contains an unknown tool field.",
+  "허용하지 않은 도구 이름 공간": "Unexpected tool namespace",
+  "허용하지 않은 중첩 도구": "Unexpected nested tool",
+  "허용하지 않은 도구": "Unexpected tool",
+  "연결 점검 시간이 초과됐어요": "The connection check timed out.",
+  "연결 점검 중 꺼졌어요": "Disabled during the connection check.",
+  "연결 점검에서 허용하지 않은 동작이 나왔어요": "The connection check detected a disallowed action.",
+  "연결 점검을 실행하지 못했어요": "Could not run the connection check.",
+  "연결 점검을 통과하지 못했어요": "The connection check failed.",
+  "연결 점검의 실행 묶음을 회수하지 못했어요": "Could not stop all connection check processes.",
+  "연결이 취소됐어요": "Connection canceled.",
+  "점검 뒤 연결 상태가 바뀌었어요": "Connection status changed after the check.",
+  "점검 사건을 읽지 못했어요": "Could not read the check event.",
+  "점검 세션이 둘 이상이에요": "Multiple check sessions detected.",
+  "점검 중 Codex 실행 파일이 바뀌었어요": "The Codex executable changed during the check.",
+  "점검 중 Codex 판이나 모델 목록이 바뀌었어요": "The Codex version or model list changed during the check.",
+  "점검 중 계정이나 연결이 바뀌었어요": "The account or connection changed during the check.",
+  "점검 차례 완료를 확인하지 못했어요": "Could not verify that the check finished.",
+  "이상이 필요해요": "or later is required.",
+  "빠른 모드는 Opus에서만 쓸 수 있어요.": "Fast mode is only available for Opus.",
+  "새 판 확인 중": "Checking the new version",
+  "실제 모델": "Actual model",
+  "모델을 다시 고르세요.": "Choose a model again.",
+  "Claude 시작 도구 목록을 확인하지 못했어요.": "Could not verify the Claude startup tools.",
+  "Claude가 MV Hub 칸 서버 하나에만 연결됐는지 확인하지 못했어요.": "Could not verify that Claude is connected only to the MV Hub panel server.",
+  "Codex 모델 목록을 확인하지 못했어요": "Could not verify the Codex model list.",
+  "Codex 모델 목록을 읽거나 저장하지 못했어요": "Could not read or save the Codex model list.",
+  "Codex에서 고를 수 있는 모델이 없어요": "No selectable Codex models.",
+  "격리 점검 자료가 없거나 형식이 달라요": "Isolation evidence is missing or malformed.",
+  "격리 점검 자료를 읽지 못했어요": "Could not read the isolation evidence.",
+  "연결 점검 응답이 일치하지 않아요": "The connection check response did not match.",
+  "점검 코드가 다르거나 다른 도구를 호출했어요": "The check code changed or another tool was called.",
+  "실행 도구 목록이 일치하지 않아요": "The runtime tool lists do not match.",
+  "점검 실행 기록이 완전하지 않아요": "The check record is incomplete.",
+  "Codex 기능 목록 형식이 달라요": "The Codex feature list format has changed.",
+  "Codex 기능 목록을 읽지 못했어요": "Could not read the Codex feature list.",
+  "점검 요청에 인증 또는 계정 머리글이 있어요": "The check request included authentication or account headers.",
   "사이드바 폴더 트리 모양을 고릅니다.": "Choose how the sidebar folder tree looks.",
   "기본": "Default",
   "폴더 아이콘": "Folder icons",
@@ -2115,6 +2314,47 @@ const EN: Record<string, string> = {
   // `기본값이 지금 "Y"에 쓰이고 있습니다 — …` → `The default is currently used by "Y" — change that one first.`
   "기본값이 지금": "The default is currently used by",
   "에 쓰이고 있습니다 — 그쪽을 먼저 바꾸세요.": " — change that one first.",
+  // 어셋 창 알림·툴팁(12-17 — 영어 화면에서 한국어로 나오던 것)
+  "이 폴더의 태그·색을 아직 받지 못했습니다 — 받은 뒤에 고칠 수 있습니다.": "This folder's tags and colors haven't loaded yet — you can edit them once they load.",
+  "변경 적용 실패 — 서버 상태로 되돌렸습니다": "Change failed — restored the server state",
+  "변경 적용 실패 — 서버에 닿지 않아 되돌리지도 못했습니다. 화면의 값은 저장되지 않았습니다(다시 열면 서버 값이 보입니다).":
+    "Change failed — couldn't reach the server to restore it either. The value on screen wasn't saved (reopen to see the server value).",
+  "코멘트 전송 실패 — 다시 시도하세요": "Comment failed to send — please try again",
+  "끌기 도우미가 준비 중이에요 — 잠시 뒤 다시 끌어 주세요.": "The drag helper is getting ready — try dragging again in a moment.",
+  "끌기 시작 시간이 지나 취소했어요 — 다시 끌어 주세요.": "The drag timed out and was cancelled — please drag again.",
+  "이 PC에 꺼낼 수 있는 원본이 없습니다.": "No originals on this PC to drag out.",
+  "폴더용 파일은 {files}/{total}개 준비됐어요. 나머지 {missing}개는 Hub에서 원본 파일을 찾지 못했어요.":
+    "{files}/{total} files are ready for folders. Hub couldn't find the originals for the other {missing}.",
+  "폴더용 파일은 {files}/{total}개 준비됐어요. 보드·Hub는 파일이 준비되지 않은 항목도 받아 원본을 가져옵니다.":
+    "{files}/{total} files are ready for folders. Board and Hub still accept the rest and fetch the originals.",
+  "한 번에 {max}장까지 끌어낼 수 있습니다(지금 {n}장). 나눠서 끌어주세요.": "You can drag out up to {max} at a time (now {n}). Please drag in smaller batches.",
+  "{asked}개 중 {copied}개만 복사했습니다 — 한 번에 올릴 수 있는 수를 넘었거나, 올릴 수 없는 파일이 섞였습니다.":
+    "Copied only {copied} of {asked} — over the per-upload limit, or some files can't be uploaded.",
+  "{n}건 로컬 저장됨 · 폴더 보관 예약 실패": "{n} saved locally · couldn't schedule folder storage",
+  "이미 가져오는 중인 파일입니다.": "This file is already being imported.",
+  "더블클릭: 폴더 열기": "Double-click: open folder",
+  "미들클릭: 새 탭으로 열기": "Middle-click: open in a new tab",
+  "파일": "Files",
+  "폴더 묶음 보기": "Group by folder",
+  "하위 폴더의 파일까지 한 장씩 보기": "Show every file, including subfolders",
+  "카드 {n}장 — 그래프는 {max}장까지 그립니다. 폴더로 들어가거나 필터·검색으로 줄이세요.":
+    "{n} cards — the graph draws up to {max}. Open a folder or narrow it with filters or search.",
+  "들어가기": "Open",
+  "다시": "Retry",
+  "이 창에서는 그래프 밖으로 끌어낼 수 없습니다 — 격자 보기에서 끌어 주세요": "Can't drag out of the graph in this window — drag from the grid view",
+  "폴더 카드는 끌어낼 수 없습니다 — 폴더로 들어가 파일을 끌어 주세요": "Folder cards can't be dragged out — open the folder and drag the files",
+  "밖으로 끌어 놓으면 캔버스·프롬프트·바탕화면으로": "Drop outside to send to the canvas, prompt or desktop",
+  "원본 복사 · 파일 {n}장": "Copy originals · {n} files",
+  "기본값으로 되돌리기 — 이 폴더에서 옮긴 카드 자리도": "Reset to defaults — including cards you moved in this folder",
+  "함께 쓰는 카드가 많은 키워드부터 몇 개를 점으로 둘지 — 오른쪽 끝 = 전부": "How many keywords to show as dots, most shared first — far right = all",
+  "파일명": "File name",
+  "S·T·C 표시": "Show S·T·C",
+  "끄면 카드의 S·T·C 단추 대신 왼쪽 위 작은 원 — 켜진 것만 색": "When off, a small dot at the top left replaces the S·T·C buttons — colored only when on",
+  "{label} — 카드 {n}장이 함께 씀 · 누르면 이어진 카드만": "{label} — shared by {n} cards · click to show only linked cards",
+  // MV Side(옛 MV Agent) 칸
+  "MV Side 옆 칸 닫기": "Close the MV Side panel",
+  "MV Side — 오른쪽에 대화칸 열기": "MV Side — open the chat panel on the right",
+  "MV Side 칸 너비 조절": "Resize the MV Side panel",
 };
 
 let _lang: Lang = loadLang();
@@ -2132,9 +2372,37 @@ export function getLang(): Lang {
   return _lang;
 }
 
+// 다른 창(본창·어셋·관리 창)에서 언어를 바꾸면 이미 열린 이 창도 따라간다 — storage 알림은 바꾼 창이 아닌 다른 창에만 온다(12-17).
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== LANG_KEY && event.key !== null) return;
+    const next = loadLang();
+    if (next === _lang) return;
+    _lang = next;
+    document.documentElement.setAttribute("lang", next);
+    _subs.forEach((f) => f());
+  });
+}
+
 /** 한국어 원문 → 현재 언어 문자열. 영어 매핑 없으면 한국어 그대로. */
 export function t(ko: string): string {
   return _lang === "en" && Object.prototype.hasOwnProperty.call(EN, ko) ? EN[ko] : ko;
+}
+
+/** 점검에서 찾은 CLI 이름은 유지하고 원인만 번역한다. */
+export function agentReason(message: string): string {
+  const hint = "설정에서 다시 연결하면 다시 확인해요";
+  const suffix = " · " + hint;
+  if (message.endsWith(suffix)) return translateAgentReason(message.slice(0, -suffix.length)) + " · " + t(hint);
+  return translateAgentReason(message);
+}
+
+function translateAgentReason(message: string): string {
+  for (const key of ["허용하지 않은 도구 이름 공간", "허용하지 않은 도구", "허용하지 않은 중첩 도구", "예상하지 않은 점검 항목", "끄지 못한 Codex 기능"]) {
+    if (message.startsWith(key + " ")) return t(key) + message.slice(key.length);
+  }
+  if (message.startsWith("Codex ") && message.includes("이상이 필요해요")) return message.replace("이상이 필요해요", t("이상이 필요해요"));
+  return t(message);
 }
 
 function subscribe(cb: () => void): () => void {

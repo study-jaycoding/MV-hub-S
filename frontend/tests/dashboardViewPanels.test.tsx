@@ -16,12 +16,15 @@ vi.mock("../src/components/manage/WorkspaceUsageDashboard", () => ({
   HoverMetric: ({ value, metric }: { value: number; metric: string }) =>
     <span>{Number(value.toFixed(1))}{metric.endsWith("duration") ? "s" : ""}</span>,
   HoverDetail: ({ children, detail }: { children: React.ReactNode; detail: React.ReactNode }) => <span>{children}<span data-hover-detail>{detail}</span></span>,
-  WorkspaceUsageDashboard: ({ tableSlot, onToggleConsole, onToggleDetail }: { tableSlot?: React.ReactNode; onToggleConsole?: () => void; onToggleDetail?: () => void }) => (
-    <div><button type="button" data-console onClick={onToggleConsole} /><button type="button" data-detail onClick={onToggleDetail} />{tableSlot}</div>
+  WorkspaceUsageDashboard: ({ contextKey, scope, tableSlot, onToggleConsole, onToggleDetail }: { contextKey?: string; scope: string; tableSlot?: React.ReactNode; onToggleConsole?: () => void; onToggleDetail?: () => void }) => (
+    <div data-context={contextKey} data-scope={scope}><button type="button" data-console onClick={onToggleConsole} /><button type="button" data-detail onClick={onToggleDetail} />{tableSlot}</div>
   ),
 }));
 vi.mock("../src/components/manage/console/WorkspaceConsole", () => ({
-  WorkspaceConsole: () => { useEffect(() => { mocks.mounts.count += 1; }, []); return <div data-console-view />; },
+  WorkspaceConsole: ({ onSelectedChange }: { onSelectedChange: (id: string) => void }) => {
+    useEffect(() => { mocks.mounts.count += 1; }, []);
+    return <button data-console-view onClick={() => onSelectedChange("b")} />;
+  },
 }));
 vi.mock("../src/components/manage/MemberTable", () => ({ MemberTable: () => null }));
 
@@ -211,4 +214,17 @@ it("생성·공유 길이는 알려진 모델 합이며 생성 길이를 알 때
     p0: ["—", "—", "1m30s"], p1: ["10s", "0s", "1m30s"], p2: ["10s", "0s", "1m30s"],
     p3: ["14s", "4s", "1m30s"], p4: ["—", "—", "1m30s"],
   });
+});
+
+it("사용량에 실제 권한 범위와 문맥을 함께 전달한다", async () => {
+  await act(async () => root.render(<DashboardView workspaceId="a" caps={{ ...caps, readAll: false, authOff: false, contextKey: "personal" }} />));
+  expect(host.querySelector('[data-scope="mine"]')?.getAttribute("data-context")).toBe("personal");
+});
+
+it("왼쪽 목록의 선택도 부모의 공간 변경 경로로 보낸다", async () => {
+  const changed = vi.fn();
+  await act(async () => root.render(<DashboardView workspaceId="a" caps={caps} onWorkspaceIdChange={changed} />));
+  await click("[data-console]");
+  await click("[data-console-view]");
+  expect(changed).toHaveBeenCalledExactlyOnceWith("b");
 });

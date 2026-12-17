@@ -1,7 +1,6 @@
 """설치 요청/결과 파일 계약. 실행기도 이 파일을 읽으므로 최상위 import 는 표준 라이브러리만 쓴다."""
 from __future__ import annotations
 
-import ast
 import contextlib
 import ctypes
 import json
@@ -140,15 +139,23 @@ def status(engine: str) -> dict | None:
     return {"id": req["id"], "state": state, "reason": reason, "at": data.get("at", 0)}
 
 
-def codex_release(source: Path | None = None) -> str:
-    # 실행기는 staged 허브를 import 하지 않는다. 허용 판 상수만 원본 문법 트리에서 읽는다.
-    tree = ast.parse((source or Path(__file__).with_name("agent_chat_process.py")).read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "CODEX_VERIFIED" for t in node.targets):
-            versions = ast.literal_eval(node.value.args[0])
-            if len(versions) == 1:
-                return next(iter(versions))
-    raise ValueError("Codex release is not singular")
+CODEX_MIN_VERSION = "0.162.0-alpha.17.2"
+
+
+def codex_version_key(version: str | None) -> tuple:
+    """정식 > 같은 숫자의 시험판. alpha.10 과 alpha.9 등 숫자 조각은 숫자로 비교한다."""
+    if not isinstance(version, str) or len(version) > 256:
+        return ()
+    match = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?(?:\+[a-zA-Z0-9.-]+)?", version)
+    if not match:
+        return ()
+    major, minor, patch, preview = match.groups()
+    parts = tuple((0, int(part)) if part.isdigit() else (1, part) for part in (preview or "").split("."))
+    return int(major), int(minor), int(patch), not preview, parts
+
+
+def codex_supported(version: str | None) -> bool:
+    return codex_version_key(version) >= codex_version_key(CODEX_MIN_VERSION)
 
 
 def installer_env(base: dict | None = None) -> dict:
@@ -156,7 +163,7 @@ def installer_env(base: dict | None = None) -> dict:
     for key in list(env):
         if key.upper() in {"CODEX_INSTALL_DIR", "CODEX_RELEASE", "CODEX_NON_INTERACTIVE"}:
             env.pop(key)
-    env.update(CODEX_RELEASE=codex_release(), CODEX_NON_INTERACTIVE="1")
+    env.update(CODEX_NON_INTERACTIVE="1")  # 판을 지정하지 않으면 공식 설치기가 최신 판을 받는다.
     return env
 
 

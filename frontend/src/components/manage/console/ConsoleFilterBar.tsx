@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useEscapeClose } from "../../../lib/useEscapeClose";
 
-export interface FilterField { key: string; label: string; options: string[] }
+export interface FilterField { key: string; label: string; options: string[]; display?: (value: string) => string }
 export interface ChipFilters { active: string[]; values: Record<string, string[]> }
 
 export const emptyChipFilters = (): ChipFilters => ({ active: [], values: {} });
@@ -51,7 +51,7 @@ export function ConsoleFilterBar({ fields, filters, onChange }: { fields: Filter
                         <div key={opt} className="work-pop-optrow">
                           <label className="work-pop-opt">
                             <input type="checkbox" checked={sel.includes(opt)} onChange={() => toggle(key, opt)} />
-                            <span className="work-pop-opt-txt">{opt}</span>
+                            <span className="work-pop-opt-txt">{field.display?.(opt) ?? opt}</span>
                           </label>
                         </div>
                       ))}

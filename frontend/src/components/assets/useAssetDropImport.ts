@@ -338,7 +338,7 @@ export function useAssetDropImport({
       await onImported(project); // 트리·메타 새로고침을 가드된 경로로 위임(직접 setter 로 stale 반영/캐시 오염 방지)
       if (!scope.isCurrent?.()) return;
       const failed = queued.filter(item => item.sync_state === "registration_failed");
-      if (failed.length) flashMsg(`${failed.length}건 로컬 저장됨 · 폴더 보관 예약 실패`);
+      if (failed.length) flashMsg(t("{n}건 로컬 저장됨 · 폴더 보관 예약 실패").replace("{n}", String(failed.length)));
       if (result.excluded_generations) flashMsg(t("{n}장은 이 PC에 원본이 없어 뺐습니다").replace("{n}", String(result.excluded_generations)));
       if (result.skipped.length) {
         alert(

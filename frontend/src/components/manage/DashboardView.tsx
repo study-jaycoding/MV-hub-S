@@ -856,6 +856,7 @@ export function DashboardView({
         workspaceId={workspaceId}
         onWorkspaceIdChange={onWorkspaceIdChange}
         scope={mine ? "mine" : "all"}
+        contextKey={caps.contextKey}
         consoleOpen={workspaceShown}
         onToggleConsole={canOpenConsole ? () => setPanel((open) => (open === "console" || open === "table" ? null : "console")) : undefined}
         detailOpen={detailShown}

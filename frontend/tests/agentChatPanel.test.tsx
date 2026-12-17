@@ -14,6 +14,8 @@ import type { AgentConversationSummary, AgentEvent, AgentTurnRecord } from "../s
 import type { ScreenHost } from "../src/lib/agentScreenActions";
 import type { SceneCard, SceneEdge, SceneGroup } from "../src/lib/scenes";
 import { getAccountNamespace } from "../src/lib/accountScope";
+import { setLang } from "../src/lib/i18n";
+import * as broadcast from "../src/lib/libraryBroadcast";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";
 import { getAuthToken, setAuthToken } from "../src/lib/http";
 import { applyAgentEvent, type AgentMessage } from "../src/lib/useAgentChat";
@@ -35,7 +37,7 @@ function deferred<T>() {
 
 const ENGINES = [
   { id: "claude", available: true, version: "2.1.296", reason: null, state: "ready", subscription: "Max", efforts: ["low", "medium", "high", "xhigh", "max"],
-    models: [{ id: "opus", label: "Opus 5.5" }, { id: "sonnet", label: "Sonnet 5.5" }, { id: "haiku", label: "Haiku 5.5" }, { id: "fable", label: "Fable 5.1" }] },
+    models: [{ id: "opus", label: "Opus" }, { id: "sonnet", label: "Sonnet" }, { id: "haiku", label: "Haiku" }, { id: "fable", label: "Fable" }] },
   { id: "codex", enabled: true, available: true, version: "0.162.0-alpha.17.2", reason: null, efforts: ["low", "medium", "high"],
     models: [{ id: "gpt-6.1-sol", label: "GPT-6.1 Sol" }, { id: "gpt-6-astra", label: "GPT-6 Astra" }] },
 ];
@@ -236,7 +238,7 @@ describe("Ask Agent 옆 칸", () => {
     act(() => button("Codex 연결")!.click());
     await flush();
     expect(button("Codex 연결")!.disabled).toBe(true);
-    expect(host.textContent).toContain("확인하는 중");
+    expect(host.textContent).toContain("새 판 확인 중");
     checking.resolve(json({ detail: "연결 점검을 통과하지 못했어요" }, 409));
     await flush();
     expect(host.querySelector('[role="alert"]')!.textContent).toContain("연결 점검을 통과하지 못했어요");
@@ -914,6 +916,70 @@ describe("Ask Agent 옆 칸", () => {
     expect(host.querySelector(".agent-user")).toBeNull();
   });
 
+  it("사라진 Codex 모델을 임의로 바꾸지 않고 새 모델을 고르게 한다", async () => {
+    localStorage.setItem(STORAGE_KEYS.agentPanelModel, JSON.stringify({ engine: "codex", model: "gpt-removed", effort: "medium" }));
+    await mount();
+    expect(host.textContent).toContain("모델을 다시 고르세요.");
+    expect(turnCalls()).toHaveLength(0);
+    pickModel("GPT-6 Astra");
+    expect(host.textContent).not.toContain("모델을 다시 고르세요.");
+  });
+
+  it("Claude 시작 사건의 실제 모델을 칩에 표시한다", async () => {
+    route = (c) => c.path === "/session" ? session() : c.path === "/turns" ? started()
+      : json({ events: [{ seq: 1, kind: "actual_model", model: "claude-opus-next" }], status: "done", last_seq: 1 });
+    await mount();
+    type("안녕"); enter(); await flush();
+    expect(host.querySelector(".agent-model-btn")!.textContent).toContain("claude-opus-next");
+    expect(host.querySelector(".agent-model-btn")!.textContent).not.toContain("5.5");
+  });
+
+  it("Claude 실제 모델은 재조회한 마지막 일반 차례와 선택이 맞을 때만 표시한다", async () => {
+    const events = [{ seq: 1, kind: "actual_model", model: "claude-opus-next" }];
+    const turns = [{ id: "t1", status: "done", text: "첫 질문", events }];
+    route = c => c.path === "/session" ? session() : c.path === "/turns" ? started()
+      : c.path === "/conversations/c1" ? json({ conversation: { id: "c1", engine: "claude", model: "opus", effort: "medium" }, turns })
+      : json({ events, status: "done", last_seq: 1 });
+    await mount();
+    type("첫 질문"); enter(); await flush();
+    const chip = () => host.querySelector(".agent-model-btn")!.textContent;
+    const focus = async () => { act(() => window.dispatchEvent(new Event("focus"))); await flush(); };
+    expect(chip()).toContain("claude-opus-next");
+    pickModel("Sonnet"); await focus();
+    expect(chip()).toContain("Sonnet");
+    expect(chip()).not.toContain("claude-opus-next");
+    pickModel("Opus"); await focus();
+    expect(chip()).toContain("claude-opus-next");
+    turns.push({ id: "t2", status: "done", text: "둘째 질문", events: [] });
+    await focus();
+    expect(chip()).not.toContain("claude-opus-next");
+  });
+
+  it("동적 Codex 모델의 새 판 확인 상태와 잠긴 이유를 보인다", async () => {
+    const pending = deferred<Response>();
+    let first = true;
+    route = (c) => {
+      if (c.path === "/session") return json({ secret: "s1", account_email: "jay@example.com", identity_key: "id-1",
+        engines: [ENGINES[0], { ...ENGINES[1], models: [{ id: "gpt-next", label: "Next" }] }] });
+      if (c.path === "/turns") return started();
+      if (c.path.startsWith("/turns/t1/events")) {
+        if (!first) return pending.promise;
+        first = false;
+        return json({ events: [{ seq: 1, kind: "probe", checking: true }], status: "running", last_seq: 1 });
+      }
+      return json({});
+    };
+    await mount();
+    pickModel("Next");
+    type("안녕"); enter(); await flush();
+    expect(turnCalls()[0].body?.model).toBe("gpt-next");
+    expect(host.textContent).toContain("새 판 확인 중");
+    pending.resolve(json({ events: [{ seq: 2, kind: "error", message: "허용하지 않은 도구 browser" }], status: "failed", last_seq: 2 }));
+    await flush();
+    expect(host.textContent).toContain("허용하지 않은 도구 browser");
+    expect(host.textContent).not.toContain("새 판 확인 중");
+  });
+
   it("엔진을 바꾸면 새 대화 — 같은 엔진의 다른 모델은 대화를 잇는다", async () => {
     let n = 0;
     route = (c) => {
@@ -925,7 +991,7 @@ describe("Ask Agent 옆 칸", () => {
     type("하나");
     enter();
     await flush();
-    pickModel("Sonnet 5.5");
+    pickModel("Sonnet");
     expect(texts(".agent-user")).toEqual(["하나"]);
     type("둘");
     enter();
@@ -954,18 +1020,18 @@ describe("Ask Agent 옆 칸", () => {
     };
     await mount();
     const btn = () => host.querySelector<HTMLButtonElement>(".agent-model-btn")!;
-    expect([btn().textContent, effortBtn().textContent]).toEqual(["✳Opus 5.5", "Medium"]); // 두 칩
+    expect([btn().textContent, effortBtn().textContent]).toEqual(["✳Opus", "Medium"]); // 두 칩
     act(() => btn().click());
     expect(texts(".agent-model-row")).toEqual(["✳ClaudeMax 구독", "ChatGPT미연결"]); // 긴 까닭 대신 한 단어
     expect(host.querySelectorAll(".agent-model-row")[1].querySelector(".agent-model-ic svg")).not.toBeNull(); // GPT 아이콘
     const rows = host.querySelectorAll<HTMLButtonElement>(".agent-model-row");
     act(() => { rows[0].dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); }); // 올리면 옆에
-    expect(texts('.agent-model-sub[aria-label="Claude"] .agent-model-item')).toEqual(["✳Opus 5.5✓", "✳Sonnet 5.5", "✳Haiku 5.5", "✳Fable 5.1"]);
+    expect(texts('.agent-model-sub[aria-label="Claude"] .agent-model-item')).toEqual(["✳Opus✓", "✳Sonnet", "✳Haiku", "✳Fable"]);
     act(() => { rows[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
     expect([host.querySelector('.agent-model-sub[aria-label="Claude"]'),
       [...host.querySelectorAll<HTMLButtonElement>('.agent-model-sub[aria-label="ChatGPT"] .agent-model-item')].map((b) => b.disabled)]).toEqual([null, [true, true]]);
     searchModel("son");
-    expect([texts(".agent-model-menu .agent-model-item[aria-pressed]"), host.querySelector(".agent-model-row")]).toEqual([["✳Sonnet 5.5"], null]); // 찾기는 모델 바로
+    expect([texts(".agent-model-menu .agent-model-item[aria-pressed]"), host.querySelector(".agent-model-row")]).toEqual([["✳Sonnet"], null]); // 찾기는 모델 바로
     act(() => btn().click());
     act(() => effortBtn().click());
     expect(menuRadios("생각 깊이").map((b) => b.textContent)).toEqual(["Low", "Medium✓", "High", "Extra High", "Max"]);
@@ -981,7 +1047,7 @@ describe("Ask Agent 옆 칸", () => {
     expect(turnCalls()[0].body).toMatchObject({ model: "opus", effort: "max", fast: true });
     expect(turnCalls()[0].body).not.toHaveProperty("gen_model");
     expect(JSON.parse(localStorage.getItem("mvhub.agentPanel.model")!)).toEqual({ engine: "claude", model: "opus", effort: "max" }); // 빠른 모드는 기억 안 함
-    pickModel("Sonnet 5.5");
+    pickModel("Sonnet");
     act(() => effortBtn().click());
     expect(fast()).toBeNull(); // Opus 가 아니면 빠른 모드가 없다
     expect(effortBtn().textContent).not.toContain("빠름");
@@ -1050,9 +1116,9 @@ describe("Ask Agent 옆 칸", () => {
       .toEqual({ model: { engine: "claude", model: "sonnet" }, effort: "high", gen_model: "nano_banana_flash" });
     act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(host.querySelector(".agent-settings")).toBeNull();
-    expect(host.querySelector(".agent-model-btn")!.textContent).toBe("✳Opus 5.5"); // 지금 대화는 그대로
+    expect(host.querySelector(".agent-model-btn")!.textContent).toBe("✳Opus"); // 지금 대화는 그대로
     act(() => button("새 대화")!.click()); // 새 대화부터 기본값
-    expect([host.querySelector(".agent-model-btn")!.textContent, effortBtn().textContent]).toEqual(["✳Sonnet 5.5", "High"]);
+    expect([host.querySelector(".agent-model-btn")!.textContent, effortBtn().textContent]).toEqual(["✳Sonnet", "High"]);
     type("사과 그려");
     enter();
     await flush();
@@ -1278,7 +1344,8 @@ describe("MV Agent 칸 폭·서랍·새 창", () => {
     render(true);
     await flush();
     expect([panel().classList.contains("popout"), host.querySelector(".agent-resize")]).toEqual([true, null]);
-    expect(heads()).toEqual(["대화 목록", "옆 칸으로 붙이기", "새 대화", "정보"]);
+    // 새 창 머리 = 붙이기가 띄우기와 같은 오른쪽 끝 자리 · 왼쪽 [옆 칸 닫기] 없음(Jay 12-17 A안)
+    expect(heads()).toEqual(["대화 목록", "새 대화", "정보", "옆 칸으로 붙이기"]);
     act(() => button("옆 칸으로 붙이기")!.click());
     expect(docked).toBe(1);
   });
@@ -2197,6 +2264,151 @@ describe("MV Agent 화면 동작", () => {
     await flush();
   }
 
+  it.each([
+    ["사건 먼저 · 부분 성공", [1], true, false, ["b"]],
+    ["응답 먼저", [1], false, false, ["b"]],
+    ["사건 먼저 · 응답 유실", [1], true, true, ["b"]],
+    ["사건 먼저 · 응답 유실 · 갱신 실패", [1], true, true, ["b"], false],
+    ["유실 먼저 · 뒤늦은 사건 · 갱신 실패", [1], false, true, ["b"], false],
+    ["응답 유실 · 무변경", [], false, true, []],
+    ["옛 서버 · 정상 응답", undefined, true, false, ["b"]],
+    ["옛 서버 · 뒤늦은 유실", undefined, true, true, ["a", "b"]],
+    ["옛 서버 · 유실 뒤 사건", undefined, false, true, ["a", "b"]],
+  ] as const)("태그 변경 단일 갱신 — %s", async (_label, indexes, eventFirst, lost, expected, reloaded = true) => {
+    const aid = "a".repeat(32);
+    const workspace = { scope: "personal" as const, id: null, name: null };
+    const library = { workspace, reload: vi.fn().mockResolvedValue(reloaded), bumpBoard: vi.fn() };
+    const apply = deferred<Response>(), event = deferred<Response>();
+    const posted = vi.spyOn(broadcast, "postGenerationTagsSettled").mockImplementation(() => {});
+    const result = { kind: "ui_action_result", action_id: aid, ok: !indexes?.length, status: indexes?.length ? "failed" : "done",
+      summary: "서버에서 확인", done_indexes: indexes };
+    route = c => {
+      if (c.path === "/session") return session();
+      if (c.path === "/turns") return started();
+      if (c.path.endsWith("events?after=0")) return json({ events: [{ seq: 1, kind: "ui_action", action_id: aid,
+        name: "library.set_tags", args: { generation_ids: ["a", "b"] } }], status: "running", last_seq: 1 });
+      if (c.path.endsWith("/claim")) return json({ token: "tok", workspace, remaining_ms: 30000 });
+      if (c.path.endsWith("/apply")) return apply.promise;
+      if (c.path.endsWith("events?after=1")) return event.promise;
+      return json({}, 404);
+    };
+    const sendEvent = () => event.resolve(json({ events: [{ ...result, seq: 2 }, { ...result, seq: 3 }], status: "done", last_seq: 3 }));
+    const reply = () => apply.resolve(lost ? json({}, 503) : json({ ...result, data: { done: [1] } }));
+    try {
+      await render({ ...board().host, library });
+      type("태그"); enter(); await flush();
+      (eventFirst ? sendEvent : reply)(); await flush();
+      expect(library.reload).toHaveBeenCalledTimes(eventFirst ? (indexes?.length ?? 0) : lost ? 0 : 1);
+      (eventFirst ? reply : sendEvent)(); await flush();
+      expect(calls.filter(c => c.path.endsWith("/apply"))).toHaveLength(1);
+      expect(library.reload).toHaveBeenCalledTimes(expected.length ? 1 : 0);
+      expect(posted.mock.calls.map(([change]) => change.ids)).toEqual(expected.length ? [expected] : []);
+      expect(texts(".agent-action-text")).toEqual(["서버에서 확인"]);
+      expect(texts(".agent-action-note")).toEqual(reloaded ? [] : ["저장했지만 목록을 새로 고치지 못했어요"]);
+    } finally { posted.mockRestore(); }
+  });
+
+  it.each([[true, true], [true, false], [false, true], [false, false]])("다운로드 서버 확정 보존 (사건 선착=%s, 성공=%s)", async (eventFirst, ok) => {
+    const aid = "b".repeat(32);
+    const workspace = { scope: "personal" as const, id: null, name: null };
+    const library = { workspace, reload: vi.fn(), bumpBoard: vi.fn() };
+    const report = deferred<Response>(), event = deferred<Response>();
+    route = c => {
+      if (c.path === "/session") return session();
+      if (c.path === "/turns") return started();
+      if (c.path.endsWith("events?after=0")) return json({ events: [{ seq: 1, kind: "ui_action", action_id: aid,
+        name: "library.download", args: { generation_ids: ["a"] } }], status: "running", last_seq: 1 });
+      if (c.path.endsWith("/claim")) return json({ token: "tok", workspace, remaining_ms: 30000 });
+      if (c.path.endsWith("/apply")) return json({ indexes: [0], owner: "u" });
+      if (c.path === "/api/generations/batch") return json({ authority: "local", items: { a: { id: "a", status: "done",
+        creator_uid: "u", workspace_scope: "personal", assets: [{ type: "image", file_path: "/a" }] } } });
+      if (c.path === "/api/download/names") return json({ names: { a: { name: "a.png", numbered: true } } });
+      if (c.path.endsWith("/result")) return report.promise;
+      if (c.path.endsWith("events?after=1")) return event.promise;
+      return json({}, 404);
+    };
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      await render({ ...board().host, library });
+      type("받기"); enter();
+      await act(async () => {
+        await vi.waitFor(() => expect(calls.some(c => c.path.endsWith("/result"))).toBe(true), { timeout: 3000 });
+      });
+      expect(host.querySelector(".agent-action.is-ok")).toBeTruthy();
+      const done = () => event.resolve(json({ events: [{ seq: 2, kind: "ui_action_result", action_id: aid, status: ok ? "done" : "failed",
+        ok, summary: "서버에서 확인" }], status: "done", last_seq: 2 }));
+      const lost = () => report.resolve(json({}, 503));
+      (eventFirst ? done : lost)(); await flush();
+      if (!eventFirst) expect(host.querySelector(".agent-action.is-unknown")).toBeTruthy();
+      (eventFirst ? lost : done)(); await flush();
+      expect(texts(".agent-action-text")).toEqual(["서버에서 확인"]);
+      expect(host.querySelector(ok ? ".agent-action.is-ok" : ".agent-action.is-failed")).toBeTruthy();
+      expect(texts(".agent-action-note")).toEqual([]);
+      expect(library.reload).not.toHaveBeenCalled();
+    } finally { click.mockRestore(); }
+  });
+
+  it("ZIP 조각·제외 수와 중단을 칸 영수증에서 한영으로 표시한다", async () => {
+    const summary = "다운로드 · 폴더 저장 2개 · 실패 1개 · 결과 불명 1개 · 나눠 담은 ZIP 2개 · 용량 초과로 제외 1개 · 큰 파일은 Files 로 받으세요 · ZIP 받기가 중단됐어요";
+    route = c => c.path === "/session" ? session() : c.path === "/turns" ? started()
+      : json({ events: [{ seq: 1, kind: "ui_action_result", action_id: "a", status: "failed", ok: false, summary }], status: "done", last_seq: 1 });
+    await render(board().host);
+    type("받기"); enter(); await flush();
+    expect(texts(".agent-action-text")).toEqual([summary]);
+    try {
+      act(() => setLang("en"));
+      const [message] = texts(".agent-action-text");
+      expect(message).toMatch(/Saved to folder 2.*Failed 1.*Unknown 1.*ZIPs: 2.*size: 1.*Files.*ZIP download stopped/);
+      expect(message).not.toMatch(/[가-힣]/);
+    } finally { act(() => setLang("ko")); }
+  });
+
+  it("칸 단추·열린 캔버스·결과 문장을 영어로 바꾸고 복귀한다", async () => {
+    route = c => c.path === "/session" ? session() : c.path === "/turns" ? started()
+      : json({ events: [{ seq: 1, kind: "ui_action_result", action_id: "a", status: "done", ok: true,
+        summary: "바뀐 생성물이 없어요 · 이 브라우저 기준" }], status: "done", last_seq: 1 });
+    await render(board().host, { onPopOut: vi.fn() });
+    type("보기"); enter(); await flush();
+    act(() => button("정보")!.click());
+    try {
+      act(() => setLang("en"));
+      expect(button("Close side panel")).toBeTruthy();
+      expect(button("Open in new window")).toBeTruthy();
+      expect(host.textContent).toContain("Open canvas");
+      expect(texts(".agent-action-text")).toEqual(["No generations changed · This browser"]);
+      await render(board().host, { popout: true, onDock: vi.fn() });
+      expect(button("Dock as side panel")).toBeTruthy();
+    } finally { act(() => setLang("ko")); }
+    expect(button("옆 칸으로 붙이기")).toBeTruthy();
+    expect(host.textContent).toContain("열린 캔버스");
+  });
+
+  it("직접 보낸 칸의 이동은 토큰만 한 번 apply하고 서버 사건과 영수증을 합친다", async () => {
+    const fake = board();
+    const aid = "a".repeat(32);
+    const workspace = { scope: "personal" as const, id: null, name: null };
+    const library = { workspace, reload: vi.fn(), bumpBoard: vi.fn() };
+    const summary = "옮기기 · 완료 1개";
+    route = c => {
+      if (c.path === "/session") return session();
+      if (c.path === "/turns" && c.method === "POST") return started();
+      if (c.path === "/turns/t1/events?after=0") return json({ events: [{ seq: 1, kind: "ui_action", action_id: aid,
+        name: "library.move", args: { generation_ids: ["g"], project_id: null } }], status: "running", last_seq: 1 });
+      if (c.path.endsWith("/claim")) return json({ token: "tok-123456789012345", workspace, remaining_ms: 30000 });
+      if (c.path.endsWith("/apply")) return json({ ok: true, summary, data: { done: [0] } });
+      if (c.path.endsWith("events?after=1")) return json({ events: [{ seq: 2, kind: "ui_action_result", action_id: aid,
+        status: "done", ok: true, summary }], status: "done", last_seq: 2 });
+      return json({ detail: "Not Found" }, 404);
+    };
+    await render({ ...fake.host, library });
+    type("옮겨"); enter(); await flush(20);
+    expect(calls.filter(c => c.path.endsWith("/apply")).map(c => c.body)).toEqual([{ token: "tok-123456789012345" }]);
+    expect(calls.some(c => c.path.endsWith("/result"))).toBe(false);
+    expect(texts(".agent-action-text")).toEqual([summary]);
+    expect(host.querySelector(".agent-action-undo")).toBeNull();
+    expect(library.reload).toHaveBeenCalledOnce();
+  });
+
   it("보낸 차례의 동작 — 실행 창 번호로 claim → 실행 → 영수증 카드(되돌리기) → 결과 보고 · 허브 결과 사건은 카드를 겹치지 않음 · 되돌리기 한 번", async () => {
     const fake = board();
     let tab = "";
@@ -2324,7 +2536,7 @@ describe("MV Agent 화면 동작", () => {
     claims[1].resolve(json({ token: "tok-bbbbbbbbbbbbbbbb" }));
     await flush(10);
     expect(fake.doc().cards).toEqual([]);
-    expect(texts(".agent-action-text")).toEqual(["그 씬을 이 창의 캔버스에서 열어 주세요"]);
+    expect(texts(".agent-action-text")).toEqual(["그 캔버스를 이 창에서 열어 주세요"]);
     expect(calls.find((c) => c.path === `/turns/t2/actions/${"a".repeat(32)}/result`)!.body).toMatchObject({ ok: false });
   });
 

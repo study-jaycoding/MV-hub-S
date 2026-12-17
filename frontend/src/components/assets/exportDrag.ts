@@ -195,7 +195,8 @@ export function startNativeAssetDrag(event: React.DragEvent, project: string, it
 export function beginNativeAssetDrag(project: string, items: SpotlightAssetDragItem[]): (() => void) | null {
   if (pausedExport() || nativeDragPending) return null;
   if (items.length > NATIVE_DRAG_MAX_FILES) {
-    flashMsg(`한 번에 ${NATIVE_DRAG_MAX_FILES}장까지 끌어낼 수 있습니다(지금 ${items.length}장). 나눠서 끌어주세요.`);
+    flashMsg(t("한 번에 {max}장까지 끌어낼 수 있습니다(지금 {n}장). 나눠서 끌어주세요.")
+      .replace("{max}", String(NATIVE_DRAG_MAX_FILES)).replace("{n}", String(items.length)));
     return null;
   }
   nativeDragPending = true;
@@ -226,9 +227,10 @@ function notifyDragResult(result: { reason?: string; missing?: number; files?: n
   else if (result.reason === "unavailable") flashMsg("이 PC에 꺼낼 수 있는 원본이 없습니다.");
   else if (result.missing) {
     const files = result.files ?? 0, total = result.total ?? files + result.missing;
-    flashMsg(localAssets
-      ? `폴더용 파일은 ${files}/${total}개 준비됐어요. 나머지 ${result.missing}개는 Hub에서 원본 파일을 찾지 못했어요.`
-      : `폴더용 파일은 ${files}/${total}개 준비됐어요. 보드·Hub는 파일이 준비되지 않은 항목도 받아 원본을 가져옵니다.`);
+    flashMsg(t(localAssets
+      ? "폴더용 파일은 {files}/{total}개 준비됐어요. 나머지 {missing}개는 Hub에서 원본 파일을 찾지 못했어요."
+      : "폴더용 파일은 {files}/{total}개 준비됐어요. 보드·Hub는 파일이 준비되지 않은 항목도 받아 원본을 가져옵니다.")
+      .replace("{files}", String(files)).replace("{total}", String(total)).replace("{missing}", String(result.missing)));
   }
 }
 

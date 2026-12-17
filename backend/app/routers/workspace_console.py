@@ -1,7 +1,7 @@
 """워크스페이스 콘솔(서브스페이스 탭) — 메인·서브 표식과 메인 조율 개요. 설계: docs/WORKSPACE_CONSOLE_DESIGN.md.
 
 서버 권위: 로컬 허브에서는 프록시 미들웨어가 `/api/manage/console/*` 를 공유 서버로 넘긴다(로컬 목록에 없음).
-할당·그룹·참가자 쓰기는 여기 없다 — 기존 `PUT /api/manage/credit-plan/{ws}` 를 그대로 쓴다.
+힉스필드 명단 맞춤은 서버에서 처리하고 손 편집은 기존 `PUT /api/manage/credit-plan/{ws}` 를 쓴다.
 """
 
 from typing import Optional
@@ -11,8 +11,9 @@ from pydantic import BaseModel, Field
 
 from .. import rbac
 from ..config import AUTH_ENABLED
-from ..deps import account_global_roles, actor_id, require_global_cap
-from ..repo import workspace_console as repo_console
+from ..deps import account_global_roles, actor_id, current_account, require_global_cap
+from ..repo import hf_roster_sync, manage_credit_plan, workspace_console as repo_console
+from ..services.shared_connection import is_shared_team_server
 from ..services.telemetry_drain import drain_isolated_telemetry
 
 router = APIRouter()
@@ -25,6 +26,30 @@ class ConsoleLinkIn(BaseModel):
 class ConsolePatchIn(BaseModel):
     archived: Optional[bool] = None
     status: Optional[str] = Field(default=None, max_length=16)  # active | inactive | done (표시용)
+
+
+class HfSyncIn(BaseModel):
+    revision: int = Field(strict=True, ge=0)
+    snapshot: dict
+    confirm: dict[str, str] = Field(default_factory=dict)
+    group_map: dict[str, Optional[str]] = Field(default_factory=dict)  # 이름 → 기존 id / null(새 그룹)
+    mapping_fingerprint: Optional[str] = None
+
+
+@router.post("/console/workspaces/{workspace_id}/hf-sync")
+def console_hf_sync(workspace_id: str, body: HfSyncIn, request: Request):
+    # 로그인한 워커의 POST는 프록시에서 끝난다. 격리 test_dev는 인증 세션으로만 직접 저장한다.
+    if not current_account(request) or (not is_shared_team_server() and not AUTH_ENABLED):
+        raise HTTPException(status_code=401, detail="서버에 로그인한 뒤 명단을 맞춰 주세요")
+    require_global_cap(request, "create_project")
+    try:
+        return hf_roster_sync.sync_roster(workspace_id, actor_uid=actor_id(request), **body.model_dump())
+    except manage_credit_plan.CreditPlanConflict as exc:
+        raise HTTPException(status_code=409, detail="설정이 바뀌었습니다. 다시 읽고 맞춰 주세요") from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="확인되지 않은 워크스페이스") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _run(fn, *args):

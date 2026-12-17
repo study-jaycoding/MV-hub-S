@@ -24,7 +24,7 @@ import {
 import type { ScreenHost } from "../../lib/agentScreenActions";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
-import { useT } from "../../lib/i18n";
+import { agentReason, useT } from "../../lib/i18n";
 import { loadJSON, saveJSON } from "../../lib/storage";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
 import type { Generation, PreviewTarget } from "../../types";
@@ -62,7 +62,7 @@ const showWidth = (w: number) => document.documentElement.style.setProperty("--a
 
 const GROUP: Record<AgentEngineId, string> = { claude: "Claude", codex: "ChatGPT" };
 const EFFORT: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max" };
-const FAST_MODEL = "opus"; // 빠른 모드 = Opus 5.5 만
+const FAST_MODEL = "opus"; // 빠른 모드 = Opus 만
 // 허브 MCP 도구 이름 → 칸에 보이는 한 줄(MV Hub · 계획 저장)
 const TOOL: Record<string, string> = {
   check_connection: "연결 확인",
@@ -644,12 +644,13 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
   const engines = chat.session?.engines ?? [];
   const engine = engines.find((e) => e.id === chat.choice?.engine);
   const modelLabel = engine?.models.find((m) => m.id === chat.choice?.model)?.label ?? chat.choice?.model ?? t("모델 없음");
+  const missingModel = engine?.id === "codex" && engine.available && !engine.models.some((m) => m.id === chat.choice?.model);
   const blocked = chat.running || chat.sending;
   // Claude 를 아직 못 쓰면 연결 안내 + 입력칸 잠금(허브의 차례 허용 조건과 같다 — available)
   const needsConnect = chat.connect.supported && !chat.connect.allowed && chat.choice?.engine !== "codex";
   // 아직 갈라지지 않은 포크 — 대화를 열 때 받은 응답 기준(목록 줄이 아니라). 원래가 이어졌거나 지워졌으면 보내기 잠금
   const forkState = chat.current && chat.current.id === chat.conversationId ? chat.current.fork_state ?? null : null;
-  const locked = appLocked || restored || chat.current?.resumable === false || needsConnect || !chat.choice || (!!forkState && forkState !== "ready");
+  const locked = missingModel || appLocked || restored || chat.current?.resumable === false || needsConnect || !chat.choice || (!!forkState && forkState !== "ready");
   // 머리글 메뉴 — 보고 있는 대화의 요약(목록에 있으면 그것, 없으면 열 때·허브 응답에서 받은 것) · 맨 위 줄은 옆 칸 = 새 창에서 열기, 새 창 = 옆 칸으로 붙이기
   const summary = (chat.current && chat.current.id === chat.conversationId ? chat.current : undefined)
     ?? chat.conversations?.find((c) => c.id === chat.conversationId);
@@ -661,7 +662,7 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
     };
 
   return (
-    <aside className={`agent-panel${popout ? " popout" : ""}${chat.running ? " is-running" : ""}`} aria-label="MV Agent" {...dropHandlers}>
+    <aside className={`agent-panel${popout ? " popout" : ""}${chat.running ? " is-running" : ""}`} aria-label="MV Side" {...dropHandlers}>
       {dropping && (
         <div className={`agent-drop${dropping === "blocked" ? " blocked" : ""}`} aria-hidden="true">
           <span className="agent-drop-ic">{dropping === "blocked" ? "!" : "＋"}</span>
@@ -671,7 +672,7 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
       )}
       {!popout && (
         <div className="agent-resize" role="separator" tabIndex={0} aria-orientation="vertical"
-          aria-label={t("MV Agent 칸 너비 조절")} aria-valuemin={MIN_W} aria-valuemax={maxWidth()} aria-valuenow={clampWidth(width)}
+          aria-label={t("MV Side 칸 너비 조절")} aria-valuemin={MIN_W} aria-valuemax={maxWidth()} aria-valuenow={clampWidth(width)}
           title={t("드래그하여 너비 조절 · 더블클릭하여 기본 너비로 복원")}
           onPointerDown={(event) => {
             if (event.button !== 0 || !event.isPrimary || drag.current) return;
@@ -705,13 +706,8 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
             aria-expanded={drawer} title={t("대화 목록")} aria-label={t("대화 목록")}>
             <MenuIcon />
           </button>
-          {popout ? (
-            onDock && (
-              <button type="button" className="agent-ic" onClick={onDock} title={t("옆 칸으로 붙이기")} aria-label={t("옆 칸으로 붙이기")}>
-                <SidePanelIcon />
-              </button>
-            )
-          ) : (
+          {/* 옆 칸에서만 [옆 칸 닫기] — 새 창은 창의 X 로 닫고, 붙이기는 오른쪽 끝 띄우기 자리(Jay 12-17 A안) */}
+          {!popout && (
             <button type="button" className="agent-ic" onClick={onClose} title={t("옆 칸 닫기")} aria-label={t("옆 칸 닫기")}>
               <SidePanelIcon />
             </button>
@@ -734,10 +730,19 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
             <InfoIcon />
             {!screenOn && <span className="agent-info-dot" aria-hidden="true" />}
           </button>
-          {!popout && onPopOut && (
-            <button type="button" className="agent-ic" onClick={onPopOut} title={t("새 창으로 띄우기")} aria-label={t("새 창으로 띄우기")}>
-              <PopOutIcon />
-            </button>
+          {/* 오른쪽 끝 한 자리 = 옆 칸 ⇄ 새 창(Jay 12-17 A안) — 옆 칸에선 띄우기, 새 창에선 붙이기 */}
+          {popout ? (
+            onDock && (
+              <button type="button" className="agent-ic" onClick={onDock} title={t("옆 칸으로 붙이기")} aria-label={t("옆 칸으로 붙이기")}>
+                <DockIcon />
+              </button>
+            )
+          ) : (
+            onPopOut && (
+              <button type="button" className="agent-ic" onClick={onPopOut} title={t("새 창으로 띄우기")} aria-label={t("새 창으로 띄우기")}>
+                <PopOutIcon />
+              </button>
+            )
           )}
         </div>
       </header>
@@ -789,12 +794,13 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
         <div className="agent-float" role="status">
           <button type="button" className="agent-working" onClick={scrollToEnd} title={t("맨 아래로")}>
             <span className="agent-dots" aria-hidden="true"><i /><i /><i /></span>
-            {chat.turn?.status === "cancelling" ? t("멈추는 중") : t("일하는 중")}
+            {chat.turn?.status === "cancelling" ? t("멈추는 중") : chat.checkingVersion ? t("새 판 확인 중") : t("일하는 중")}
           </button>
         </div>
       )}
 
-      {chat.error && <p className="agent-error" role="alert">{chat.error}</p>}
+      {missingModel && <p className="agent-error" role="alert">{t("모델을 다시 고르세요.")}</p>}
+      {chat.error && !missingModel && <p className="agent-error" role="alert">{agentReason(chat.error)}</p>}
       {chat.notice && <p className="agent-notice" role="status">{chat.notice}</p>}
       {headNote && <p className="agent-notice" role="status">{headNote}</p>}
       {attachNote && <p className="agent-notice" role="status">{attachNote}</p>}
@@ -893,6 +899,8 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
                 aria-label={t("모델 고르기")}>
                 <span className="agent-co" aria-hidden="true">{chat.choice?.engine === "codex" ? <OpenAIIcon /> : "✳"}</span>
                 <span>{modelLabel}</span>
+                {chat.choice?.engine === "claude" && chat.actualModel &&
+                  <small title={t("실제 모델")}>{chat.actualModel}</small>}
                 <Chevron />
               </button>
               {menu === "model" && (
@@ -954,7 +962,7 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
               {context.project && <><dt>{t("프로젝트")}</dt><dd>{projectName?.(context.project) ?? context.project}</dd></>}
               {context.folder && <><dt>{t("폴더")}</dt><dd>{context.folder}</dd></>}
               <dt>{t("고른 카드")}</dt><dd>{`${context.selected_ids?.length ?? 0}${t("장")}`}</dd>
-              {(context.tab === "compose" || context.scene) && <><dt>{t("열린 씬")}</dt><dd>{context.scene?.name ?? t("없음")}</dd></>}
+              {(context.tab === "compose" || context.scene) && <><dt>{t("열린 캔버스")}</dt><dd>{context.scene?.name ?? t("없음")}</dd></>}
             </dl>
             <p className="agent-info-note">{screenOn ? t("보내면 AI 가 '여기·이 폴더'를 이 위치로 알아들어요.")
               : t("안 보내는 중 — '여기'라고 하면 AI 가 어디인지 먼저 물어요.")}</p>
@@ -1046,7 +1054,7 @@ function Message({ message: m, onExecute, onRevise, onReuse, onUndo, findGenerat
     case "notice":
       return <div className="agent-notice" role="status">{m.text}</div>;
     case "error":
-      return <div className="agent-msg agent-msg-error" role="alert">{m.message}</div>;
+      return <div className="agent-msg agent-msg-error" role="alert">{agentReason(m.message)}</div>;
     case "action":
       return <ActionCard card={readOnly ? { ...m, undo: undefined } : m} onUndo={onUndo} />;
   }
@@ -1055,13 +1063,18 @@ function Message({ message: m, onExecute, onRevise, onReuse, onUndo, findGenerat
 /** 화면 동작의 '한 일' 카드 — 실패·실행 안 됨·결과 불명도 카드로. 되돌리기는 이 칸이 실행한 것만(한 번, 뒤에 손댄 것이 없을 때). */
 function ActionCard({ card, onUndo }: { card: Extract<AgentMessage, { kind: "action" }>; onUndo: (actionId: string) => void }) {
   const t = useT();
+  const translated = t(card.summary);
+  const summary = translated !== card.summary ? translated : card.summary.split(" · ").map(part => {
+    const count = /^(.+) (\d+)개$/.exec(part);
+    return count && t(count[1]) !== count[1] ? `${t(count[1])} ${count[2]}` : t(part);
+  }).join(" · ");
   const tone = card.ok ? "is-ok" : card.status === "failed" ? "is-failed" : "is-unknown";
   return (
     <div className={`agent-action ${tone}`} role="status">
       <span className="agent-action-mark" aria-hidden="true" />
-      <span className="agent-action-text">{card.summary}{card.undone ? ` · ${t("되돌림")}` : ""}</span>
+      <span className="agent-action-text">{summary}{card.undone ? ` · ${t("되돌림")}` : ""}</span>
       {card.undo && !card.undone && <button type="button" className="agent-action-undo" onClick={() => onUndo(card.actionId)}>{t("되돌리기")}</button>}
-      {card.note && !card.undone && <small className="agent-action-note">{card.note}</small>}
+      {card.note && !card.undone && <small className="agent-action-note">{t(card.note)}</small>}
     </div>
   );
 }
@@ -1921,7 +1934,7 @@ function FolderIcon() { return <MenuGlyph><path d="M2 4.5c0-.8.6-1.5 1.5-1.5h3l1
 function ArchiveIcon() { return <MenuGlyph><rect x="2" y="3" width="12" height="3" rx="1" /><path d="M3 6v6c0 .6.4 1 1 1h8c.6 0 1-.4 1-1V6M6.5 8.5h3" /></MenuGlyph>; }
 function TrashIcon() { return <MenuGlyph><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.2c0 .5.5.8 1 .8h3.8c.5 0 .9-.3 1-.8l.6-8.2" /></MenuGlyph>; }
 
-/** 옆 칸 닫기(새 창에서는 옆 칸으로 붙이기) — 오른쪽 칸이 채워진 창(Jay 11-10 시안 — 이미지의 사이드바 단추를 오른쪽 칸으로) */
+/** 옆 칸 닫기 — 오른쪽 칸이 채워진 창(Jay 11-10 시안 — 이미지의 사이드바 단추를 오른쪽 칸으로) */
 function SidePanelIcon() {
   return (
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth={1.7}
@@ -1957,6 +1970,18 @@ function MenuIcon() {
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth={1.7}
       strokeLinecap="round" aria-hidden="true">
       <path d="M4 6.5h16M4 12h11M4 17.5h7" />
+    </svg>
+  );
+}
+
+/** 옆 칸으로 붙이기 — 오른쪽 칸이 채워진 창 + 그 칸으로 들어가는 화살표(Jay 12-17 시안 A) */
+function DockIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth={1.7}
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M15.5 4.5h2.5a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5h-2.5Z" fill="currentColor" />
+      <path d="M6.5 12h5.5M9.5 9.5 12 12l-2.5 2.5" />
     </svg>
   );
 }

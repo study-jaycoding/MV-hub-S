@@ -277,13 +277,22 @@
   background: #121316; animation: canvas-loading-in 0.15s ease 0.3s both;
 }
 .canvas-loading-logo { width: 46px; height: 46px; filter: drop-shadow(0 0 10px rgba(var(--accent-rgb), 0.35)); animation: canvas-loading-pulse 1.2s steps(6) infinite; }
-.canvas-loading-track { position: relative; margin-top: 34px; width: 240px; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.canvas-loading-track { position: relative; margin-top: 34px; width: 100px; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
 .canvas-loading-track > i { position: absolute; top: 0; bottom: 0; left: 0; width: 35%; border-radius: 2px; background: var(--accent); animation: canvas-loading-slide 1.2s steps(12) infinite; }
 .canvas-loading-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @keyframes canvas-loading-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes canvas-loading-pulse { 50% { opacity: 0.55; } }
 @keyframes canvas-loading-slide { from { transform: translateX(-100%); } to { transform: translateX(286%); } }
-@media (prefers-reduced-motion: reduce) { .canvas-loading-logo, .canvas-loading-track > i { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .canvas-loading-logo, .canvas-loading-track > i { animation: none; } .canvas-loading-track > b { transition: none; } }
+/* GPU 준비 막(Jay 12-17 시안 B) — 판 위 흐림 + 가운데 로고·막대. 카드·끌기 덮개(9) 위, 줌 막대·필터 칩(20) 아래. 누름은 받지 않는다(누르면 그 카드가 반응하고
+   준비가 다시 시작돼 막이 걷힌다). 0.3초 안에 끝나면 안 보인다(D-1 과 같은 나타남) */
+.scene-gpu-veil {
+  position: absolute; inset: 0; z-index: 15; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: rgba(8, 9, 10, 0.4); backdrop-filter: blur(6px);
+  animation: canvas-loading-in 0.15s ease 0.3s both;
+}
+.canvas-loading-track > b { position: absolute; inset: 0; border-radius: 2px; background: var(--accent); transform-origin: left center; transition: transform 0.2s ease; }
 .scene-object-toolbar { position: absolute; top: 0; left: 0; z-index: 60; }
 .scene-minimap-zoom button, .scene-object-toolbar > button, .scene-object-toolbar .scene-group-color {
   flex: none; width: 32px; height: 32px; margin: 0; padding: 0; border: 0; border-radius: 10px; background: transparent;

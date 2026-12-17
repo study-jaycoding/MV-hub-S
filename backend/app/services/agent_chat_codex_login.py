@@ -78,8 +78,8 @@ def open_login_window(still_current=lambda: None, chain_id: str | None = None, r
         if not prefix:
             raise codex.CodexError("이 PC 에 Codex 가 없어요")
         prefix, version = process.verified_codex(prefix)
-        if version not in process.CODEX_VERIFIED:
-            raise codex.CodexError(f"점검 필요 — 확인하지 않은 판입니다({version})" if version else "Codex 판을 확인하지 못했어요")
+        if not process.codex_supported(version):
+            raise codex.CodexError(f"Codex {process.CODEX_MIN_VERSION} 이상이 필요해요({version})" if version else "Codex 판을 확인하지 못했어요")
         auth = process.auth_problem(prefix)
         warning = auth == process.CODEX_NOT_SUBSCRIPTION and not reconnect
         # 이미 로그인된 PC 는 창 권한/스위치/오래된 창 기록과 무관하게 기존 켜기 점검으로 간다.
@@ -156,7 +156,7 @@ def status(chain_id: str | None = None) -> dict:
         else:
             version = ""
         valid = prefix and process.codex_target(prefix) == record.get("target") \
-            and version in process.CODEX_VERIFIED
+            and process.codex_supported(version)
         # 이미 종료 코드 0 으로 끝났어도 로그인 성공부터 다시 본다. 표식의 ok 는 성공 근거가 아니다.
         if valid and process.auth_problem(prefix) is None:
             return {"id": record["id"], "state": "ok", "reason": None}

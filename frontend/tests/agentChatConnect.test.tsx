@@ -18,7 +18,8 @@ let route: (call: Call) => Response | Promise<Response>;
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 
-const MODELS = [{ id: "opus", label: "Opus 5.5" }, { id: "sonnet", label: "Sonnet 5.5" }];
+import { setLang } from "../src/lib/i18n";
+const MODELS = [{ id: "opus", label: "Opus" }, { id: "sonnet", label: "Sonnet" }];
 const claudeEngine = (state: string, available = false, subscription: string | null = null) => ({
   id: "claude", available, version: "2.1.296", state, subscription, reason: available ? null : "연결 필요",
   models: MODELS, efforts: ["low", "medium", "high", "xhigh", "max"],
@@ -76,6 +77,19 @@ function openSettings() {
   act(() => [...host.querySelectorAll<HTMLButtonElement>(".agent-model-item")].find((b) => b.textContent === "설정")!.click());
 }
 const settings = () => host.querySelector<HTMLElement>(".agent-settings")!;
+it("Codex 목록 누락 안내를 설정에서 번역하고 한국어로 복귀한다", async () => {
+  const reason = "Codex 모델 목록(models_cache.json)을 찾지 못했어요. 터미널에서 codex 를 한 번 실행해 로그인한 뒤 다시 연결해 주세요.";
+  route = c => c.path === "/session" ? json({ secret: "s1", account_email: "jay@example.com", identity_key: "id-1",
+    engines: [claudeEngine("ready", true), { ...CODEX, reason }] }) : json({}, 404);
+  await mount();
+  openSettings();
+  expect(settings().textContent).toContain(reason);
+  try {
+    act(() => setLang("en"));
+    expect(settings().textContent).toContain("Couldn't find the Codex model list (models_cache.json). Run codex once in a terminal, sign in, then reconnect.");
+  } finally { act(() => setLang("ko")); }
+  expect(settings().textContent).toContain(reason);
+});
 const settingsButton = (text: string) => [...settings().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!;
 const back = () => act(() => settings().querySelector<HTMLButtonElement>('button[aria-label="돌아가기"]')!.click());
 

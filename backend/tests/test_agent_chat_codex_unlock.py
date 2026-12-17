@@ -79,6 +79,8 @@ class FakeJob:
 
 @pytest.fixture
 def isolated(tmp_path, monkeypatch):
+    from agent_chat_fake_cli import setup_codex
+    setup_codex(monkeypatch, tmp_path)
     monkeypatch.setattr(config, "AGENT_CHAT_DIR", tmp_path / "agent_chat")
     monkeypatch.setattr(process, "engine_prefix", lambda engine: [sys.executable, str(FAKE), f"--fake-engine={engine}"])
     monkeypatch.setattr(process, "cli_version", lambda prefix: VERSION)
@@ -108,11 +110,11 @@ def test_disabled_never_checks_cli_even_for_engine_listing(isolated, monkeypatch
 
 
 @pytest.mark.parametrize("changes", [{"version": "old"}, {"policy": "old"}])
-def test_changed_version_or_policy_stays_locked(isolated, monkeypatch, changes):
+def test_changed_version_or_policy_requires_new_probe(isolated, monkeypatch, changes):
     codex._write("codex_enabled.json", saved(**changes))
-    monkeypatch.setattr(process, "auth_problem", lambda prefix: pytest.fail("stale marker must not check login"))
-    assert "다시 연결" in chat.engine_problem("codex", process.engine_prefix("codex"))
-    assert codex.state(process.engine_prefix("codex"))["enabled"] is False
+    assert chat.engine_problem("codex", process.engine_prefix("codex")) is None
+    codex.enable(MODEL, automatic=True)
+    assert len(FakeJob.instances) == 1 and codex.marker()["policy"] == codex.CODEX_POLICY
 
 
 @pytest.mark.parametrize("name,directory,parent", [
@@ -136,7 +138,7 @@ def test_work_instructions_block_enable_and_turn(isolated, monkeypatch, name, di
 @pytest.mark.parametrize("check", ["install", "version", "login"])
 def test_preflight_failure_does_not_write_marker(isolated, monkeypatch, check):
     if check == "install":
-        monkeypatch.setattr(process, "engine_prefix", lambda engine: None)
+        monkeypatch.setattr(process, "_codex_candidates", lambda: [])
     elif check == "version":
         monkeypatch.setattr(process, "cli_version", lambda prefix: "unverified")
     else:
@@ -157,7 +159,7 @@ def test_success_uses_panel_command_and_disable_removes_marker(isolated):
     assert job.closed and job.cwd == isolated / "work"
     assert job.command[job.command.index("--sandbox") + 1] == "read-only"
     assert "--ignore-user-config" in job.command and "--ignore-rules" in job.command
-    assert set(process.CODEX_FEATURES_OFF) <= {job.command[i + 1] for i, arg in enumerate(job.command) if arg == "--disable"}
+    assert {"apps", "hooks", "unified_exec"} <= {job.command[i + 1] for i, arg in enumerate(job.command) if arg == "--disable"}
     assert any("agent_chat_probe_mcp.py" in arg for arg in job.command)
     assert not (isolated / "codex_pending.json").exists()
     codex.disable()
@@ -368,3 +370,106 @@ def test_engine_list_shows_plan_only_when_usable(isolated, monkeypatch):
 
 
 REAL_JOB = process.JobProcess
+
+
+def test_previous_npm_failure_still_needs_reconnect(isolated):
+    prefix = process.engine_prefix("codex")
+    identity = codex.probe.fingerprint(prefix, VERSION, codex.CODEX_POLICY, legacy=True)
+    key = codex.probe.combination(identity, MODEL, codex.probe.catalog())
+    codex._write("codex_enabled.json", saved(checks={key: "blocked"}))
+    with pytest.raises(codex.CodexError, match="blocked"):
+        codex.enable(MODEL, automatic=True)
+    assert not FakeJob.instances
+    codex.enable(MODEL)
+    assert len(FakeJob.instances) == 1
+
+
+def test_candidate_reselected_before_probe_and_checked_before_start(isolated, monkeypatch):
+    paths = [process.engine_prefix("codex")]
+    monkeypatch.setattr(process, "_codex_candidates", lambda: paths)
+    selected = process.select_codex()
+    other = isolated.parent / "new.py"
+    other.write_bytes(FAKE.read_bytes())
+    paths.append([sys.executable, str(other), "--fake-engine=codex"])
+    monkeypatch.setattr(process, "cli_version", lambda prefix: VERSION if prefix == paths[1] else "0.150.0")
+    checked = codex.enable(MODEL, selection=selected)
+    assert checked.prefix == paths[1]
+    paths.pop(0)
+    with pytest.raises(codex.CodexError):
+        with codex.before_turn(checked, MODEL, lambda: None, lambda: False):
+            pytest.fail("changed candidate set launched")
+
+
+@pytest.mark.parametrize("change", ["node", "script", "add", "remove"])
+def test_probe_rejects_candidate_set_change(isolated, monkeypatch, change):
+    node, script, other = [isolated.parent / name for name in ("node.exe", "codex.js", "other.exe")]
+    for path in (node, script, other):
+        path.touch()
+    candidates = [[str(node), str(script)]]
+    if change == "remove":
+        candidates.append([str(other)])
+    monkeypatch.setattr(process, "_codex_candidates", lambda: candidates)
+    monkeypatch.setattr(process, "engine_prefix", lambda engine: process.find_codex())
+    monkeypatch.setattr(codex.probe, "feature_flags", lambda *args: ())
+
+    def replace(*args):
+        if change == "add":
+            candidates.append([str(other)])
+        elif change == "remove":
+            candidates.pop()
+        else:
+            (node if change == "node" else script).write_bytes(b"changed")
+
+    monkeypatch.setattr(codex, "_probe", replace)
+    with pytest.raises(codex.CodexError):
+        codex.enable(MODEL)
+    assert not codex.marker()
+
+
+@pytest.mark.parametrize("change", ["account", "executable", "chain", "caller"])
+def test_probe_result_does_not_survive_change(isolated, monkeypatch, change):
+    script = isolated.parent / "fake.py"
+    script.write_bytes(FAKE.read_bytes())
+    monkeypatch.setattr(process, "_codex_candidates", lambda: [[sys.executable, str(script), "--fake-engine=codex"]])
+    stale = False
+
+    def probe(*args):
+        nonlocal stale
+        if change == "account":
+            (codex.install.codex_home() / "auth.json").write_bytes(b"{}")
+        elif change == "executable":
+            script.write_bytes(b"changed")
+        elif change == "chain":
+            codex.start_chain("changed")
+        else:
+            stale = True
+
+    def still_current():
+        if stale:
+            raise RuntimeError("changed")
+
+    monkeypatch.setattr(codex, "_probe", probe)
+    with pytest.raises(RuntimeError):
+        codex.enable(MODEL, still_current)
+    assert codex.marker() is None and not (isolated / "codex_pending.json").exists()
+
+
+def test_disable_stops_unresponsive_probe(isolated, monkeypatch):
+    ready = threading.Event()
+
+    class Silent(FakeJob):
+        def feed(self, data):
+            ready.set()
+
+        def lines(self):
+            assert self.terminated.wait(5)
+            return iter(())
+
+    monkeypatch.setattr(process, "JobProcess", Silent)
+    with ThreadPoolExecutor() as pool:
+        running = pool.submit(codex.enable, MODEL)
+        assert ready.wait(5)
+        codex.disable()
+        with pytest.raises(codex.CodexError, match="꺼졌어요"):
+            running.result(5)
+    assert codex.marker() is None and FakeJob.instances[-1].closed

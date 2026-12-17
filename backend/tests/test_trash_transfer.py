@@ -486,3 +486,38 @@ def test_scene_keep_b1_pending_delete_is_not_admitted_after_reconciliation(scene
     assert response.json() == {'id_map': {'g2': 'g2', 'g3': 'g3'}, 'rejected': ['g1'], 'restored': 1}
     main, _, trashed, pending, prepared, _ = _scene_keep_b1_state()
     assert 'g1' not in main and trashed == {'g1'} and pending == prepared == 0
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("field", ["project_id", "folder_path", "status"])
+def test_panel_trash_rechecks_issue_state(tmp_path, monkeypatch, split, field):
+    path = tmp_path / "content_hub.db"
+    monkeypatch.setenv("CONTENT_HUB_DB", str(path))
+    db.init_db()
+    repo.ensure_default_worker()
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO generation(id,worker_id,prompt,status,created_at,creator_uid,workspace_scope) "
+                     "VALUES('g1','me','kept','done','2026-10-18','u','personal')")
+    if split:
+        trash.activate_transfer(path, storage_evidence="fixture-only-full-commit", writer_evidence="fixture-only-trigger-matrix")
+    ws = {"scope": "personal", "id": None}
+    assert not trash.trash_owned_generation("g1", "u", ws, check=lambda: None)
+    value = repo.create_project("Changed", created_by="u")["id"] if field == "project_id" else "failed"
+    with db.get_connection() as conn:
+        conn.execute(f"UPDATE generation SET {field}=? WHERE id='g1'", (value,))
+    assert not trash.trash_owned_generation("g1", "u", ws, check=lambda: None,
+                                            expected_location=(None, None), expected_status="done")
+    assert counts() == (1, 0)
+
+
+def test_panel_transfer_checks_workspace_inside_restore(enabled_db):
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET creator_uid='u',workspace_scope='team',workspace_id='w'")
+    ws = {"scope": "team", "id": "w"}
+    assert trash.trash_owned_generation("g1", "u", ws, check=lambda: None,
+                                        expected_location=(None, None), expected_status="done")
+    assert not trash.panel_trash_rows("other", ws, ids=["g1"])
+    assert not trash.restore_from_trash("g1", "u", workspace={**ws, "id": "wrong"})
+    assert counts() == (0, 1)
+    assert trash.restore_from_trash("g1", "u", workspace=ws)
+    assert counts() == (1, 0)

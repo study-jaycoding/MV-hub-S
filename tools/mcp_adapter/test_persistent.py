@@ -216,7 +216,28 @@ class PersistentTests(unittest.TestCase):
                 panel = adapter.create_server(self.url, "isolated-profile", "native", panel=True)
                 plain = adapter.create_server(self.url, "isolated-profile", "native")
                 names = {tool.name for tool in await plain.list_tools()}
-                described = next(tool.description for tool in await panel.list_tools() if tool.name == "screen_action")
+                tools = await panel.list_tools()
+                self.assertEqual(len(tools), len(adapter.PANEL_TOOLS))
+                self.assertEqual(len(tools), 11)
+                generation = next(tool for tool in tools if tool.name == "get_generation")
+                self.assertNotIn("display_directory", generation.input_schema["properties"])
+                self.assertNotIn("mv_preview", generation.input_schema["properties"])
+                with patch.object(adapter.Broker, "action", return_value={"generation_status": "done", "asset_count": 1,
+                                  "media": "outside", "folder_path": "outside", "display_context": {"preview_key": "outside"}}):
+                    info = await panel.call_tool("get_generation", {"generation_id": str(uuid4()), "workspace_scope": "personal"})
+                    self.assertIn("generation_status", str(info))
+                    self.assertNotIn("outside", str(info))
+                with patch.object(adapter.Broker, "connect", return_value={}):
+                    connection = await panel.call_tool("connect", {})
+                    self.assertIn(str(len(adapter.PANEL_TOOLS)), str(connection))
+                with patch.object(adapter.Broker, "action", return_value={}) as dispatch:
+                    for name, key in (("library.move", "project_id"), ("library.set_color", "color")):
+                        body = {"name": name, "args": {"generation_ids": ["mine"], key: None}}
+                        await panel.call_tool("screen_action", body)
+                        dispatch.assert_called_with("screen_action", body)
+                    await panel.call_tool("read_context", {"kind": "trash", "offset": 25})
+                    dispatch.assert_called_with("read_context", {"kind": "trash", "offset": 25, "limit": 20})
+                described = next(tool.description for tool in tools if tool.name == "screen_action")
                 await panel.call_tool("screen_action", {"name": "canvas.read_selection", "args": {"scene_id": "s1"}})
                 return names, described
         names, described = anyio.run(exercise)
@@ -1361,7 +1382,7 @@ assert.ok(!html.includes('innerHTML') && !html.includes('fetch('));
     def test_general_guidance_and_panel_isolation(self):
         from unittest.mock import patch
         import server
-        self.assertEqual(server.ADAPTER_VERSION, "2026.11.20.3")
+        self.assertEqual(server.ADAPTER_VERSION, "2026.12.17.1")
         credential = {"url": self.url, "hub_id": "b" * 64, "client_id": str(uuid4()), "secret": "x" * 43}
         async def exercise():
             with patch.object(server, "profile_settings", return_value=credential):
@@ -1372,8 +1393,19 @@ assert.ok(!html.includes('innerHTML') && !html.includes('fetch('));
             self.assertEqual(hashlib.sha256(surface.encode()).hexdigest(), CONVERSATION_SURFACE_SHA256)
             self.assertIn("둘 다 응답하면", general.instructions)
             panel_tools = sorted((tool.model_dump(mode="json", exclude_none=True) for tool in await panel.list_tools()), key=lambda tool: tool["name"])
+            self.assertEqual(len(panel_tools), 11)
+            def actions(surface):
+                tool = next(t for t in surface if t["name"] == "screen_action")
+                return set(tool["input_schema"]["properties"]["name"]["enum"])
+            basic = {"canvas.read_selection", "canvas.create_nodes", "canvas.connect", "library.set_hidden"}
+            self.assertEqual(actions(tools), basic)
+            self.assertEqual(actions(panel_tools), basic | {"library.move", "library.set_tags", "library.set_color",
+                                                            "library.trash", "library.restore", "library.download"})
+            for surface, allowed in ((tools, False), (panel_tools, True)):
+                read = next(t for t in surface if t["name"] == "read_context")
+                self.assertEqual("trash" in str(read["input_schema"]["properties"]["kind"]), allowed)
             panel_surface = json.dumps({"instructions": panel.instructions, "tools": panel_tools}, ensure_ascii=False, sort_keys=True)
-            self.assertEqual(hashlib.sha256(panel_surface.encode()).hexdigest(), "e4040268d6903053562ce2860317662dfaea0a19c5f72995788e1cabc8ce4b73")
+            self.assertEqual(hashlib.sha256(panel_surface.encode()).hexdigest(), "d66e33a95ff7b1e4bba6b32760d52f6b0abefaee715e0b665f2a7918b1235fe5")
             external = next(t for t in tools if t["name"] == "screen_action")
             self.assertIn("screen_context", external["input_schema"]["required"])
             self.assertIn("30초·일회용", external["description"])

@@ -37,6 +37,8 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
   const [caps, setCaps] = useState<ManageCaps>(NONE);
   const [accountRevision, setAccountRevision] = useState(0);
   const sequence = useRef(0);
+  // 별도 관리 창은 본창의 연결 키가 없다. 주소·이메일은 화면 키에 넣지 않고 변경 횟수만 전달한다.
+  const connection = useRef({ identity: "", revision: 0 });
   useEffect(() => {
     const invalidate = () => {
       if (getApiPause()) return; // 멈춘 중(Jay 결정 4B) — 권한·화면을 그대로 둔다(작업표가 다시 그려져 초안을 잃지 않게, Codex 4B 2차)
@@ -76,9 +78,13 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
     const account = loadString(STORAGE_KEYS.activeAccount);
     const current = () => alive && request === sequence.current && token === getAuthToken() &&
       account === loadString(STORAGE_KEYS.activeAccount);
+    let identity = "";
     const accept = (next: ManageCaps) => {
       if (!current() || getApiPause()) return; // 멈춘 중의 재조회(막힌 요청의 실패 포함)는 권한을 바꾸지 않는다
-      const contextKey = JSON.stringify([accountRevision, next.viewerUid, next.authOff,
+      if (connection.current.identity !== identity) {
+        connection.current = { identity, revision: connection.current.revision + 1 };
+      }
+      const contextKey = JSON.stringify([accountRevision, connection.current.revision, next.viewerUid, next.authOff,
         next.system, next.readAll, next.createProject, next.grantRole]);
       setCaps((previous) => previous.contextKey === contextKey && previous.loaded
         ? previous : { ...next, contextKey });
@@ -89,6 +95,7 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
         if (!cfg.auth_enabled) {
           // 프록시 모드면 서버 역할로 판정 — read_all 전용 API 를 자격 없이 부르지 않게.
           const status = await sharedApi.sharedServerStatus();
+          if (status.configured) identity = JSON.stringify([status.url, status.email]);
           if (status.configured && !status.has_token) {
             accept({ ...NONE, loaded: true });
             return;
