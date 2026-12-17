@@ -538,6 +538,52 @@ def test_library_move_reuses_screen_checks_and_skips_shared(hub, monkeypatch):
     _stop(client, headers, turn)
 
 
+def _panel_move(hub):
+    client, _, _ = hub
+    headers, tab = panel_headers(client), str(uuid4())
+    turn = _turn(client, headers, tab)["turn_id"]
+    pid = repo.create_project("Delivery", created_by=_seed_library())["id"]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE project SET workspace_scope='personal' WHERE id=?", (pid,))
+    args = {"generation_ids": ["mine"], "project_id": pid}
+    thread, box, _, token, path = _library_claim(hub, headers, turn, tab, "move", args)
+    response = client.post(path, headers=headers, json={"token": token})
+    thread.join(10)
+    _stop(client, headers, turn)
+    return pid, response.json(), box["response"].json()
+
+
+@windows
+def test_library_move_undeliverable_is_failed(hub, monkeypatch):
+    from app.repo.asset_sync import UNDELIVERABLE_MESSAGE
+
+    monkeypatch.setattr(mcp_api.projects, "AUTH_ENABLED", True)
+    monkeypatch.setattr("app.repo.projects.undeliverable_generations", lambda conn, ids, pid: ids)
+    _, receipt, result = _panel_move(hub)
+    assert not repo.get_generation("mine")["project_id"]
+    assert receipt["data"] == {"failed": [0]}
+    assert result["status"] == "failed" and result["data"] == {"failed": ["mine"]}
+    assert UNDELIVERABLE_MESSAGE in result["summary"] == receipt["summary"]
+
+
+@windows
+def test_library_move_keeps_delivery_notice(hub, monkeypatch):
+    def notice(ids, pid, verified):
+        assert ids == ["mine"] and not verified
+        return {"delivery_unverified": True, "missing_files": 2}
+
+    monkeypatch.setattr(mcp_api.projects, "_prepare_assignment",
+                        lambda body, request, tab: ({body.project_id: "충돌", "other": "제외"}, False))
+    monkeypatch.setattr(mcp_api.projects, "delivery_notice", notice)
+    pid, receipt, result = _panel_move(hub)
+    assert repo.get_generation("mine")["project_id"] == pid
+    warnings = {"delivery_unverified": True, "missing_files": 2, "local_sync_warnings": {pid: "충돌"}}
+    assert receipt["data"] == {"done": [0], **warnings}
+    assert result["status"] == "done" and result["data"] == {"done": ["mine"], **warnings}
+    assert "파일 전달을 확인하지 못했습니다" in result["summary"] == receipt["summary"]
+    assert len(result["summary"]) <= 300
+
+
 def test_library_auth_off_local_only_and_ownership_rechecked(hub, monkeypatch):
     from types import SimpleNamespace
     owner = _seed_library()

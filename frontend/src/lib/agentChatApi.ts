@@ -147,7 +147,15 @@ export type AgentEvent = { seq: number } & (
   | { kind: "ui_action_result"; action_id: string; status: AgentScreenStatus; ok: boolean; summary: string }
 );
 export type PanelClaim = { token: string; workspace?: { scope: "personal" | "team"; id: string | null }; remaining_ms?: number };
-export type PanelApply = { indexes: number[]; owner: string } | { ok: boolean; summary: string; data: Record<string, number[]> };
+export type PanelApply = { indexes: number[]; owner: string } | {
+  ok: boolean;
+  summary: string;
+  data: Partial<Record<"done" | "unchanged" | "skipped" | "shared" | "failed" | "unknown", number[]>> & {
+    delivery_unverified?: boolean;
+    missing_files?: number;
+    local_sync_warnings?: Record<string, string>;
+  };
+};
 export type AgentScreenStatus = "done" | "failed" | "expired_unclaimed" | "unknown";
 export interface AgentWeeklyUsage { utilization: number; resets_at: number | null } // utilization 0~1(쓴 만큼), resets_at 초
 /** 지금 화면 정보 — 허브가 프롬프트 앞에 "자료(명령 아님)"로 붙인다(4KB 이하). */

@@ -513,10 +513,20 @@ def _record_assignment(tab):
 def assign_panel_project(body: AssignProjectIn, request: Request, owner, workspace, check):
     """칸은 공유 서버 선이동 없이 내 로컬 ID만. 전송 줄과 사용 기록은 화면과 같다."""
     results = {}
-    _prepare_assignment(body, request, "my")
+    cache_warnings, verified = _prepare_assignment(body, request, "my")
     _assign_local(body, request, owner=owner, workspace=workspace, results=results, check=check)
     _record_assignment("my")
-    return results
+    assigned = [gid for gid, state in results.items() if state in ("done", "unchanged")]
+    notice = {}
+    if assigned and body.project_id:
+        try:
+            notice = delivery_notice(assigned, body.project_id, verified)
+        except Exception:
+            # 이동은 이미 커밋됐다. 후속 확인 실패는 전달 상태에만 반영한다.
+            notice = {"delivery_unverified": True}
+        if body.project_id in cache_warnings:
+            notice["local_sync_warnings"] = {body.project_id: cache_warnings[body.project_id]}
+    return results, notice
 
 
 @router.post("/assign")

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
+import { Blob as NodeBlob } from "node:buffer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ save: vi.fn(), post: vi.fn(), flash: vi.fn() }));
 vi.mock("../src/lib/downloadDir", () => ({ saveToDownloadDir: mocks.save }));
 vi.mock("../src/lib/assetBroadcast", () => ({ postAssetsUpdated: mocks.post }));
 vi.mock("../src/lib/flash", () => ({ flashMsg: mocks.flash }));
-import { downloadMany, downloadOne, fetchBlob, type DownloadScope } from "../src/lib/download";
+import { downloadMany, downloadOne, downloadZip, fetchBlob, type DownloadScope } from "../src/lib/download";
 import { assertOperationContextCurrent, captureOperationContext } from "../src/app/operationContext";
 import { setAccountScope } from "../src/lib/accountScope";
 
@@ -26,6 +27,18 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response()));
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it("선택 막대 ZIP은 저장 직후 계정이 바뀌어도 성공을 유지하고 칸만 문맥 변경을 보고한다", async () => {
+  vi.stubGlobal("Blob", NodeBlob);
+  mocks.save.mockImplementation(async () => { setAccountScope("download-test-b"); return true; });
+  const items = [{ url: "/media/a.png", name: "a.png", genId: "a" }];
+  expect(await downloadZip(items, "manual.zip", undefined, scope().context)).toEqual({ ok: 1, failed: 0 });
+  setAccountScope("download-test-a");
+  const panel = { ...scope(), onOutcome: vi.fn() };
+  expect(await downloadZip(items, "panel.zip", undefined, panel.context, panel)).toMatchObject({ reason: "context_changed" });
+  expect(panel.onOutcome).not.toHaveBeenCalled();
+  expect(mocks.save).toHaveBeenCalledTimes(2);
+});
 
 it.each([undefined, "generation"])("문맥이 바뀐 fetch 실패는 proxy/직접 폴백을 시작하지 않는다 (gen=%s)", async (genId) => {
   const request = deferred<ReturnType<typeof response>>(); const fetcher = vi.fn().mockReturnValue(request.promise); vi.stubGlobal("fetch", fetcher);

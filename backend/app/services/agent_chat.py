@@ -961,12 +961,13 @@ class AgentChat:
         ids = action.args["generation_ids"]
         return {key: [ids[i] for i in indexes] for key, indexes in data.items()}
 
-    def finish_apply(self, runtime, action, ok, summary, data):
+    def finish_apply(self, runtime, action, ok, summary, data, notice):
         with runtime.emit_lock:
             self.require_live(runtime, action)
             if action.state != "applying":
                 raise ActionClosed
-            self._settle_action(runtime, action, ok, summary, self._library_result(action, data))
+            # 전달 안내는 인덱스가 아니다. 대상 ID를 복원한 뒤 합친다.
+            self._settle_action(runtime, action, ok, summary, {**self._library_result(action, data), **notice})
 
     def _settle_action(self, runtime, action, ok, summary, data):
         action.state = "done" if ok else "failed"

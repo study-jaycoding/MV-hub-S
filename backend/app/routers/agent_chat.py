@@ -30,6 +30,7 @@ from ..emailnorm import norm_email
 from ..mcp_models import StrictModel
 from ..repo import agent_chat as chat_store
 from ..repo import mcp_v2 as mcp_store
+from ..repo.asset_sync import UNDELIVERABLE_MESSAGE, UndeliverableMove
 from ..services import agent_chat as chat
 from ..services import agent_chat_claude as claude
 from ..services import agent_chat_codex as codex
@@ -683,6 +684,8 @@ def _apply_library(ctx, identity, turn_id, action_id, token):
     ids = args["generation_ids"]
     owner, ws = target["owner"], target["workspace"]
     outcomes = {}
+    notice = {}
+    notes = []
 
     def check():
         # 트랜잭션 안에서는 DB·네트워크를 재진입하지 않는다. 계정 전환은 세대로 감지한다.
@@ -718,7 +721,14 @@ def _apply_library(ctx, identity, turn_id, action_id, token):
             mcp_v2._check_destination(ctx, ws, args)
             check()
             body = AssignProjectIn(**{**args, "generation_ids": keep}, resume_work=bool(args.get("folder_path")))
-            outcomes.update(projects.assign_panel_project(body, ctx.request, owner, ws, check))
+            moved, notice = projects.assign_panel_project(body, ctx.request, owner, ws, check)
+            outcomes.update(moved)
+            if notice.get("delivery_unverified"):
+                notes.append("파일 전달을 확인하지 못했습니다")
+            if notice.get("missing_files"):
+                notes.append("이 PC에 없어 보낼 수 없는 파일이 있습니다")
+            if notice.get("local_sync_warnings"):
+                notes.append("프로젝트 이름을 이 PC에 반영하지 못했습니다")
         elif keep and name in ("library.set_tags", "library.set_color"):
             outcomes.update(repo.patch_owned_metadata(keep, owner, ws, args, check=check))
         elif name in ("library.trash", "library.restore"):
@@ -741,7 +751,10 @@ def _apply_library(ctx, identity, turn_id, action_id, token):
                     outcomes.setdefault(gid, "unknown")
     except chat.ActionClosed:
         raise
-    except (HTTPException, ValueError, repo.FinalMoveDenied):
+    except (HTTPException, ValueError, repo.FinalMoveDenied, UndeliverableMove) as exc:
+        if isinstance(exc, UndeliverableMove) or (
+                isinstance(exc, HTTPException) and exc.status_code == 403 and exc.detail == UNDELIVERABLE_MESSAGE):
+            notes.append(UNDELIVERABLE_MESSAGE)
         for gid in ids:
             outcomes.setdefault(gid, "failed")
     except Exception:
@@ -755,8 +768,9 @@ def _apply_library(ctx, identity, turn_id, action_id, token):
     counts = {key: len(data.get(key, [])) + target["excluded"].get(key, 0) for key in _RESULT_LABELS}
     summary = _ACTION_LABELS[name] + " · " + " · ".join(
         f"{_RESULT_LABELS[key]} {count}개" for key, count in counts.items() if count)
-    service.finish_apply(runtime, action, ok, summary, data)
-    return {"ok": ok, "summary": summary, "data": data}
+    summary = " · ".join([summary, *notes])
+    service.finish_apply(runtime, action, ok, summary, data, notice)
+    return {"ok": ok, "summary": summary, "data": {**data, **notice}}
 
 
 @router.post("/turns/{turn_id}/actions/{action_id}/apply")

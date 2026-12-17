@@ -421,7 +421,7 @@ export async function downloadZip(
     const zip = await buildStoreZip(got.map((file, index) => ({ name: names[index], blob: file.blob })));
     assertCurrent();
     const saved = await saveToDownloadDir(zipName, zip, assertCurrent);
-    assertCurrent();
+    if (scope) assertCurrent(); // 칸 영수증만 재확인한다. 선택 막대는 이미 끝난 저장을 성공으로 센다.
     if (saved) notifyAssetsMaybeChanged(scope);
     else {
       const blobUrl = URL.createObjectURL(zip);
