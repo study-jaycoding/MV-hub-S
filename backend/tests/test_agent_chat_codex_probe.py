@@ -314,6 +314,13 @@ def test_features_cmdline_over_limit_locks(monkeypatch):
         probe.feature_flags(("fake", "a" * 32767), "long")
 
 
+def test_bind_over_limit_is_isolation_failure(tmp_path):
+    # 연결 점검·차례가 같은 IsolationFailure 길(점검 실패 저장·409·engine_locked)로 가야 한다 — ValueError 면 500(순환 고침 리뷰)
+    command = process.CodexCommand("m", [], ["-"])
+    with pytest.raises(probe.IsolationFailure, match="너무 길어"):
+        command.bind(["codex"], tmp_path / "catalog.json", ("--disable", "a" * 32767))
+
+
 def test_snapshot_strips_async_user_tools(isolated):
     path = probe.install.codex_home() / "models_cache.json"
     data = json.loads(path.read_bytes())

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import agent_chat_install as install
 from . import agent_chat_process as process
+from .agent_chat_process import IsolationFailure, ProbeError  # 아래 계층에 정의(명령 조립도 던진다 — import 순환 방지), 이름은 여기서 그대로 쓴다
 
 CODEX_KEEP = {"code_mode_host"}
 CODEX_REVIEWED_RESIDUALS = {
@@ -33,14 +34,6 @@ PROBE_CODE = ('const r = await tools.mcp__mvhub_panel__check_connection({}); '
               'nonce: r.content[0].text}));\n')
 PROMPT = ("격리 점검입니다. functions.exec 한 번만 호출하세요. 아래 한 줄을 마지막 줄바꿈까지 그대로 실행하세요. "
           "다른 호출 없이 끝나면 OK만 답하세요.\n" + PROBE_CODE)
-
-
-class ProbeError(RuntimeError):
-    pass
-
-
-class IsolationFailure(ProbeError):
-    """격리 위반이나 증거 형식 불일치가 확인돼 다시 연결할 때까지 기억할 실패."""
 
 
 def _require(condition, reason="격리 점검 자료가 없거나 형식이 달라요"):
@@ -132,8 +125,7 @@ def combination(identity, model, snapshot):
 
 
 def check_length(command):
-    _require(len(subprocess.list2cmdline(command).encode("utf-16-le")) // 2 < 32767,
-             "Codex 명령이 너무 길어 격리를 확인할 수 없어요")
+    _require(process.cmdline_fits(command), "Codex 명령이 너무 길어 격리를 확인할 수 없어요")
 
 
 def _features(prefix, flags):
