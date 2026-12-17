@@ -80,6 +80,11 @@ function sharedText(value: number | undefined): string {
   return value == null ? "—" : n(value);
 }
 
+// 멤버·프로젝트 표의 생성·공유·최종 칸 — '숫자 | 고정 폭 % 자리'라 숫자 끝·% 끝이 세로로 맞는다(Jay 12-18 시안 A-2)
+function Metric({ children, pct }: { children: ReactNode; pct?: string | null }) {
+  return <span className="usage-metric"><span>{children}</span><small>{pct ? `${pct}%` : ""}</small></span>;
+}
+
 // 생성 대비 비율 칸 — 0% 는 회색(.zero)으로 흐리게
 function RatePill({ part, total, kind, rate }: { part: number | undefined; total: number; kind: "share" | "final"; rate?: number }) {
   if (part == null) return <span className="usage-score zero">—</span>;
@@ -1059,14 +1064,14 @@ export function WorkspaceUsageDashboard({
                 <span>{memberRows.length}명</span>
               </div>
               <div className="usage-table-scroll">
-                <table className="usage-table">
-                  <thead><tr><th>멤버</th><th>생성</th><th className="share">공유</th><th>최종</th><th className="group-left">크레딧</th></tr></thead>
+                <table className="usage-table usage-metrics">
+                  <thead><tr><th>멤버</th><th><Metric>생성</Metric></th><th className="share"><Metric>공유</Metric></th><th><Metric>최종</Metric></th><th className="group-left">크레딧</th></tr></thead>
                   <tbody>{memberPage.items.map((row) => (
                     <tr key={row.creator_uid || "unknown"} onClick={() => { setSelectedWorker(row); setSelectedProject(null); }}>
                       <td>{shortName(row.creator_name, "이름 없는 멤버")}</td>
-                      <td><HoverMetric value={row.count} rows={workerModels(row.creator_uid)} metric="count" /></td>
-                      <td className="share">{sharedText(row.shared_count)}{row.shared_count ? <small>{percent(row.shared_count, row.count)}%</small> : null}</td>
-                      <td className={row.final_count ? "" : "zero"}>{n(row.final_count)}</td>
+                      <td><Metric><HoverMetric value={row.count} rows={workerModels(row.creator_uid)} metric="count" /></Metric></td>
+                      <td className="share"><Metric pct={row.shared_count ? percent(row.shared_count, row.count) : null}>{sharedText(row.shared_count)}</Metric></td>
+                      <td className={row.final_count ? "final" : "zero"}><Metric pct={row.final_count ? percent(row.final_count, row.count) : null}>{n(row.final_count)}</Metric></td>
                       <td className="group-left"><HoverMetric value={row.credits} rows={workerModels(row.creator_uid)} metric="credits" /></td>
                     </tr>
                   ))}</tbody>
@@ -1130,14 +1135,14 @@ export function WorkspaceUsageDashboard({
                 <span>{projectRows.length}개</span>
               </div>
               <div className="usage-table-scroll">
-                <table className="usage-table">
-                  <thead><tr><th>프로젝트</th><th>생성</th><th className="share">공유</th><th>최종</th><th className="group-left">크레딧</th></tr></thead>
+                <table className="usage-table usage-metrics">
+                  <thead><tr><th>프로젝트</th><th><Metric>생성</Metric></th><th className="share"><Metric>공유</Metric></th><th><Metric>최종</Metric></th><th className="group-left">크레딧</th></tr></thead>
                   <tbody>{projectPage.items.map((row) => (
                     <tr key={row.project_id || "none"} onClick={() => { setSelectedProject(row); setSelectedWorker(null); }}>
                       <td>{shortName(row.project_name, "미분류")}</td>
-                      <td><HoverMetric value={row.count} rows={projectModels(row.project_id)} metric="count" /></td>
-                      <td className="share">{sharedText(row.shared_count)}{row.shared_count ? <small>{percent(row.shared_count, row.count)}%</small> : null}</td>
-                      <td className={row.final_count ? "" : "zero"}>{n(row.final_count)}</td>
+                      <td><Metric><HoverMetric value={row.count} rows={projectModels(row.project_id)} metric="count" /></Metric></td>
+                      <td className="share"><Metric pct={row.shared_count ? percent(row.shared_count, row.count) : null}>{sharedText(row.shared_count)}</Metric></td>
+                      <td className={row.final_count ? "final" : "zero"}><Metric pct={row.final_count ? percent(row.final_count, row.count) : null}>{n(row.final_count)}</Metric></td>
                       <td className="group-left"><HoverMetric value={row.credits} rows={projectModels(row.project_id)} metric="credits" /></td>
                     </tr>
                   ))}</tbody>

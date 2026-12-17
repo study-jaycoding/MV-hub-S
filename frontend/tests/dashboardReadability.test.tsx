@@ -71,6 +71,11 @@ it("멤버 표 생성·공유·최종·크레딧 — 옛 서버 공유는 '—',
   expect(cells(jay)).toEqual(["제이", "6", "350.0%", "0", "60"]);
   expect(jay.children[3].classList.contains("zero")).toBe(true);
   expect(cells(river)[2]).toBe("—");
+  // 시안 A-2 — 생성·공유·최종 칸은 '숫자 | % 자리' 두 칸(머리도 같은 짜임이라 머리 끝 = 숫자 끝)
+  expect(memberTable.classList.contains("usage-metrics")).toBe(true);
+  const slots = (cell: Element) => [...cell.querySelector(".usage-metric")!.children].map((part) => part.textContent);
+  expect([1, 2, 3].map((i) => slots(memberTable.querySelector("thead tr")!.children[i]))).toEqual([["생성", ""], ["공유", ""], ["최종", ""]]);
+  expect([1, 2, 3].map((i) => slots(jay.children[i]))).toEqual([["6", ""], ["3", "50.0%"], ["0", ""]]);
   const yieldTable = host.querySelector(".usage-folder-table")!;
   expect(cells(yieldTable.querySelector("thead tr")!)).toEqual(["프로젝트", "에피소드", "시퀀스", "생성", "공유", "최종", "공유 %", "최종 %"]);
   const pills = yieldTable.querySelectorAll("tbody .usage-score");

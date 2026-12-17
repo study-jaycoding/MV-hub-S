@@ -1338,6 +1338,21 @@ table.dash-tree td.c { text-align: center; }
 .usage-body .usage-table td.share small { margin-left: 5px; font-size: 11px; opacity: .75; }
 .usage-body .usage-table .group-left { border-left: 1px solid var(--usage-line); }
 .usage-body .usage-table td.zero { color: rgba(255,255,255,.32); }
+/* 멤버·프로젝트 표 — 두 표 같은 칸 폭, 생성·공유·최종 칸 안은 '숫자 | 고정 폭 % 자리'(Jay 12-18 시안 A-2) */
+.usage-table.usage-metrics { min-width: 560px; table-layout: fixed; }
+.usage-table.usage-metrics th:nth-child(1) { width: 22%; }
+.usage-table.usage-metrics th:nth-child(2),
+.usage-table.usage-metrics th:nth-child(3),
+.usage-table.usage-metrics th:nth-child(4) { width: 19%; }
+.usage-table.usage-metrics th:nth-child(5) { width: 21%; }
+.usage-table.usage-metrics td:first-child { overflow-wrap: anywhere; } /* 긴 이름이 생성 칸을 덮지 않게 줄바꿈 */
+.usage-metric { display: inline-grid; grid-template-columns: auto 42px; column-gap: 5px; align-items: baseline; }
+.usage-metric > span { text-align: right; }
+.usage-metric > small { text-align: left; }
+.usage-body .usage-table td .usage-metric > span { font-size: 14px; font-weight: 700; }
+.usage-body .usage-table td.zero .usage-metric > span { font-weight: 400; }
+.usage-body .usage-table td .usage-metric > small { margin-left: 0; font-size: 11px; opacity: .75; }
+.usage-body .usage-table td.final .usage-metric > small { color: var(--accent); }
 .usage-body .usage-score { min-width: 56px; padding: 3px 8px; font-size: 12.5px; text-align: center; }
 .usage-body .usage-score.zero { background: rgba(255,255,255,.05); color: rgba(255,255,255,.38); }
 .usage-body .usage-folder-table { min-width: 720px; }
