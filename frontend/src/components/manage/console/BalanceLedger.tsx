@@ -81,7 +81,8 @@ export function BalanceLedger({ caps, spaces, selectedId, reloadSignal = 0 }: { 
   const [help, setHelp] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [result, setResult] = useState<{ key: string; data: BalanceLedgerResponse; balance: BalanceMeta | null } | null>(null);
-  const [busy, setBusy] = useState(false);
+  // "first" = 첫 페이지(처음·재조회), "more" = 더 보기 — 재조회 중에 '더 보기' 단추 글자가 바뀌지 않게 나눈다
+  const [busy, setBusy] = useState<"" | "first" | "more">("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const requestId = useRef(0);
@@ -89,8 +90,12 @@ export function BalanceLedger({ caps, spaces, selectedId, reloadSignal = 0 }: { 
   const [start, end] = dates(range);
   const accountKey = identity();
   const spacesKey = JSON.stringify(spaces.map((s) => s.id));
-  const key = JSON.stringify([caps.contextKey, accountKey, caps.viewerUid, caps.system, caps.authOff, spacesKey, selectedId, space, start, end, reloadSignal]);
+  // 표시 범위 키 — reloadSignal 은 넣지 않는다(재조회마다 표·그래프·펼친 행이 비워지던 깜빡임, 2026-12-17)
+  const key = JSON.stringify([caps.contextKey, accountKey, caps.viewerUid, caps.system, caps.authOff, spacesKey, selectedId, space, start, end]);
   const liveKey = useRef(key); liveKey.current = key;
+  const shownKey = useRef("");
+  const moreAfterReload = useRef(false); // 재조회 중 누른 '더 보기' — 재조회를 끊지 않고 새 첫 페이지의 커서로 잇는다
+  const loadingMore = useRef(false); // '더 보기' 요청 중 — 같은 범위의 재조회가 오면 예약으로 바꿔 새 첫 페이지의 커서로 다시 잇는다
   const sync = useSyncStatus(allowed, key);
   const data = result?.key === key ? result.data : null;
   const balance = result?.key === key ? result.balance : null;
@@ -104,7 +109,8 @@ export function BalanceLedger({ caps, spaces, selectedId, reloadSignal = 0 }: { 
     const sequence = ++requestId.current;
     abort.current?.abort();
     const controller = new AbortController(); abort.current = controller;
-    setBusy(true); setError("");
+    loadingMore.current = Boolean(cursor);
+    setBusy(cursor || moreAfterReload.current ? "more" : "first"); // 오류는 성공 때만 지운다 — 실패가 반복될 때 배너가 빠졌다 끼어들지 않게
     const current = () => sequence === requestId.current && liveKey.current === key && identity() === accountKey && !controller.signal.aborted;
     try {
       const [page, snapshot] = await Promise.all([
@@ -112,25 +118,43 @@ export function BalanceLedger({ caps, spaces, selectedId, reloadSignal = 0 }: { 
         getBalances(space, controller.signal).catch(() => null),
       ]);
       if (!current()) return;
-      setResult((before) => ({ key, balance: snapshot?.balances.find((b) => b.workspace_id === space) || null,
+      setError("");
+      // 첫 페이지(재조회 포함)는 페이지·'더 보기' 커서를 함께 통째로 바꾼다 — 옛 분석의 뒤 페이지를 새 첫 페이지에 잇지 않는다
+      // 잔액 요청만 실패하면 같은 범위의 마지막 잔액을 둔다
+      setResult((before) => ({ key, balance: snapshot ? snapshot.balances.find((b) => b.workspace_id === space) || null : before?.key === key ? before.balance : null,
         data: cursor && before?.key === key ? { ...page, intervals: [...before.data.intervals, ...page.intervals] } : page }));
+      if (!cursor && moreAfterReload.current) {
+        moreAfterReload.current = false;
+        if (page.has_more) { void load(page.next_cursor); return; }
+      }
     } catch (reason) {
       if (!current()) return;
+      moreAfterReload.current = false;
+      // 접근·라우트를 잃으면(401·403·404) 이전 장부를 바로 숨긴다 — 일시 실패만 마지막 값을 둔다
+      if ([401, 403, 404].some((status) => isHttpStatus(reason, status))) { setResult(null); setExpanded(new Set()); }
       if (isHttpStatus(reason, 409) && cursor && !restarting) {
         setResult(null); setExpanded(new Set()); setNotice(translate("내용이 바뀌어 처음부터 다시 불러왔습니다"));
         await load(null, true); return;
       }
       setError(isHttpStatus(reason, 404) ? translate("서버 업데이트가 필요합니다") : translate("연결 실패"));
-    } finally { if (current()) setBusy(false); }
+    } finally { if (current()) { setBusy(""); loadingMore.current = false; } }
   };
 
+  useEffect(() => () => { requestId.current += 1; abort.current?.abort(); }, []); // 닫힐 때 요청을 끊는다
+
   useEffect(() => {
-    setResult(null); setExpanded(new Set()); setNotice(""); setError("");
+    // 범위가 바뀌면 옛 요청을 끊고 비운다. 같은 범위의 재조회(reloadSignal)는 표·그래프·펼친 행을 둔 채 성공 응답으로만 바꾸고,
+    // 사용자가 누른 '더 보기'는 잃지 않는다 — 요청 중이면 예약으로 바꿔(멈춘 요청도 여기서 끊긴다) 새 첫 페이지의 커서로 다시 잇는다.
+    if (shownKey.current !== key) {
+      shownKey.current = key;
+      requestId.current += 1; abort.current?.abort(); loadingMore.current = false; moreAfterReload.current = false;
+      setResult(null); setExpanded(new Set()); setError("");
+    } else if (loadingMore.current) moreAfterReload.current = true;
+    setNotice("");
     if (allowed && space) void load();
-    return () => { requestId.current += 1; abort.current?.abort(); };
     // Request scope includes account, server, permission, workspace and period.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, allowed]);
+  }, [key, allowed, reloadSignal]);
 
   if (!allowed) return null;
   const knownIntervals = data?.intervals.filter((i) => i.residual_c != null) ?? [];
@@ -176,7 +200,7 @@ export function BalanceLedger({ caps, spaces, selectedId, reloadSignal = 0 }: { 
         })}
       </tbody></table></div>
       <footer className="bl-foot"><span>{translate("설명 안 된 차이가 있는 구간만 펼쳐 보임 · 클릭하면 그날 구간 전체")}</span><span>{translate("마지막 잔액 확인")} {formatBalanceAbsolute(balance?.observed_at_ms ?? null)} · {text("서버에 아직 안 온 확인 {건수}건", { 건수: sync?.balance_pending ?? '—' })}</span></footer>
-      {data.has_more && <button className="bl-more" type="button" disabled={busy} onClick={() => void load(data.next_cursor)}>{busy ? translate("불러오는 중") : translate("더 보기")}</button>}
+      {data.has_more && <button className="bl-more" type="button" disabled={busy === "more"} onClick={() => { if (busy === "first") { moreAfterReload.current = true; setBusy("more"); } else void load(data.next_cursor); }}>{busy === "more" ? translate("불러오는 중") : translate("더 보기")}</button>}
     </>}
   </section>;
 }
