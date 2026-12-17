@@ -6,9 +6,10 @@ import { usageBasisText, usagePeriodText } from "../../lib/creditUsage";
 // 일반 멤버: '내 그룹' 카드 하나(그룹 합계는 보이되 팀원 개인 내역은 없음).
 // 힉스필드가 한도를 강제하므로 여기서는 보여주고 경고만 한다. 구서버(라우트 없음)·권한 없음이면 조용히 숨긴다.
 // ★그룹 한도 = **인당** 한도(Jay 2026-09-29) — 그룹 남은 양·사용률은 몫 합계(quota_total) 기준이고 이월은 없다.
-import { type MouseEvent, useEffect, useState } from "react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { isHttpStatus, isRouteMissing } from "../../lib/http";
 import { manageApi } from "../../lib/manageApi";
+import { reconcileValueState } from "../../lib/stateReconciliation";
 import { formatCredits } from "../../lib/formatCredits";
 import { formatBalanceTime, timestampMs } from "../../lib/format";
 import { getAccountNamespace, getConnectionKey } from "../../lib/accountScope";
@@ -247,20 +248,23 @@ export function CreditPoolSection({
   const [view, setView] = useState<CreditPlanView | null>(null);
   const [error, setError] = useState("");
   const [hidden, setHidden] = useState(false);
+  const scopeRef = useRef("");
+  // 공간·계정·연결이 바뀔 때만 비운다 — 같은 범위의 주기 재조회는 카드를 둔 채 성공 응답으로만 바꾼다(깜빡임, 2026-12-17).
+  const fetchScope = JSON.stringify([workspaceId, getAccountNamespace(), getConnectionKey(), getAuthToken()]);
 
   useEffect(() => {
-    setView(null); setError(""); setHidden(false);
-    if (!workspaceId) {
-      setView(null);
-      return;
-    }
-    let active = true;
     const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
+    if (scopeRef.current !== fetchScope) {
+      scopeRef.current = fetchScope;
+      setView(null); setError(""); setHidden(false);
+    }
+    if (!workspaceId) return;
+    let active = true;
     const current = () => active && account === getAccountNamespace() && connection === getConnectionKey() && token === getAuthToken();
     manageApi.creditPlan(workspaceId)
       .then((next) => {
         if (!current()) return;
-        setView(next);
+        setView((previous) => reconcileValueState(previous, next));
         setError("");
         setHidden(false);
       })
@@ -268,17 +272,20 @@ export function CreditPoolSection({
         if (!current()) return;
         // 구서버(라우트 없음)·소속 아님(403)은 구역 자체를 숨긴다 — 오류 배너로 대시보드를 어지럽히지 않는다.
         if (isRouteMissing(reason) || isHttpStatus(reason, 403)) {
+          setView(null);
           setHidden(true);
           return;
         }
         setError(`크레딧 풀을 불러오지 못했습니다. ${String(reason)}`);
       });
     return () => { active = false; };
-  }, [workspaceId, reloadSignal]);
+  }, [fetchScope, workspaceId, reloadSignal]);
 
-  if (!workspaceId || hidden) return null;
-  if (error) return <div className="usage-error">{error}</div>;
-  if (!view) return null;
+  // 범위가 바뀐 첫 렌더(아직 effect 전)에도 옛 범위의 카드를 그리지 않는다
+  if (!workspaceId || hidden || scopeRef.current !== fetchScope) return null;
+  if (!view) return error ? <div className="usage-error">{error}</div> : null;
+  // 일시 실패 — 마지막 성공 값을 둔 채 카드 안에 알린다
+  const staleNote = error ? <div className="usage-error">{error}</div> : null;
 
   if (scope === "mine") {
     const mine = view.my_group;
@@ -291,6 +298,7 @@ export function CreditPoolSection({
           <div><h3>내 크레딧 · {monthLabel(view.month)}</h3></div>
           <span>할당 크레딧은 이번 기간 기준 · 이월 없음</span>
         </div>
+        {staleNote}
         {!mine ? (
           <div className="credit-scope-note">
             {view.configured ? "아직 그룹에 배정되지 않았습니다. 매니저에게 요청하세요." : "이 워크스페이스에는 아직 크레딧 그룹이 설정되지 않았습니다."}
@@ -373,6 +381,7 @@ export function CreditPoolSection({
           </div>
           <span>{view.configured ? `${recurringSchedule ?? `충전일 매월 ${pool?.topup_day ?? 1}일`} · ${pool?.month_usage?.basis ? t("잔액은 힉스필드 보고 · 사용은 {basis}").replace("{basis}", usageBasisText(pool.month_usage, t)) : "잔액은 힉스필드 보고 · 사용은 팀 기록 장부"}` : "프로젝트 설정에서 예산 한도(매월)와 그룹을 적으면 채워집니다"}</span>
         </div>
+        {staleNote}
         {pool ? (
           <div className="credit-pool-grid">
             <div>

@@ -43,6 +43,10 @@ import { CreditPoolSection } from "./CreditPoolSection";
 import { chartScaleMax } from "../../lib/creditPlan";
 
 type Metric = "credits" | "count";
+// 오류는 출처별로 둔다 — 사용량 성공이 목록·보고서 실패 안내를 지우지 않고, 각자 자기 성공 때만 지운다(2026-12-17)
+type ErrorSource = "workspaces" | "overview" | "export";
+const withError = (source: ErrorSource, message: string) => (previous: Record<ErrorSource, string>) =>
+  previous[source] === message ? previous : { ...previous, [source]: message };
 type TooltipMetric = Metric | "both" | "final" | "yield" | "shared" | "share_yield" | "shared_credits" | "final_credits" | "duration" | "shared_duration";
 type ModelTooltipRow = Pick<TeamModelRow, "model" | "count" | "credits"> & {
   final_count?: number;
@@ -556,7 +560,9 @@ export function WorkspaceUsageDashboard({
   const [loading, setLoading] = useState(true);
   // "" | "hf"(HF 호환 CSV) | "detail"(프로젝트 상세 보고서) — 한 번에 하나만 내려받는다.
   const [exporting, setExporting] = useState<"" | "hf" | "detail">("");
-  const [error, setError] = useState("");
+  const [errors, setErrors] = useState<Record<ErrorSource, string>>({ workspaces: "", overview: "", export: "" });
+  // 한 출처의 오류가 다른 출처를 가리지 않게 모두 보인다(같은 문구는 한 번)
+  const error = [...new Set([errors.overview, errors.workspaces, errors.export].filter(Boolean))].join(" · ");
   const modelDisplayName = useModelDisplayName();
 
   const chartRange = useMemo(
@@ -604,8 +610,9 @@ export function WorkspaceUsageDashboard({
         // 30초 안전망 재조회의 동일 응답이 참조만 새로 와도 하위 트리를 다시 그리지 않게
         // 구조 동일이면 이전 상태를 유지한다(실측 hotspot — 하위 렌더 40% 낭비 차단).
         setWorkspaces((prev) => reconcileArrayState(prev, items));
+        setErrors(withError("workspaces", ""));
       })
-      .catch((reason) => active && setError(describeUsageError(reason)));
+      .catch((reason) => active && setErrors(withError("workspaces", describeUsageError(reason))));
     // loading 은 overview 조회만 소유한다 — 가벼운 workspaces 응답이 먼저 와서 로딩을 끄면
     // 아직 수치가 없는 빈 패널("팀 워크스페이스 없음")이 잠깐 떠 오안내가 된다.
     return () => { active = false; };
@@ -619,18 +626,20 @@ export function WorkspaceUsageDashboard({
     if (overviewScopeRef.current !== workspaceId) {
       overviewScopeRef.current = workspaceId;
       setOverview(null);
+      setErrors(withError("overview", ""));
     }
     // 판(워크스페이스·관리 표·상세)에 가려진 동안은 overview·드릴·timeseries 를 읽지 않는다 — 30초 안전망·변경 신호마다 안 보이는
     // 수치를 읽었다. 판을 닫으면 그때 읽는다. 머리글이 쓰는 workspaces 는 계속 읽는다(2026-10-03 점검 L3-4).
     if (showTable) return;
     setLoading(true);
-    setError("");
+    // 오류는 성공 때만 지운다 — 재조회 시작마다 지우면 실패가 반복될 때 배너가 빠졌다 끼어든다(2026-12-17)
     manageApi.teamOverview(panelFilters)
       .then((nextOverview) => {
         if (!active) return;
         setOverview((prev) => reconcileValueState(prev, nextOverview));
+        setErrors(withError("overview", ""));
       })
-      .catch((reason) => active && setError(describeUsageError(reason)))
+      .catch((reason) => active && setErrors(withError("overview", describeUsageError(reason))))
       .finally(() => active && setLoading(false));
     return () => { active = false; };
     // panelFilters: 기간을 '전체 적용'으로 켜거나 범위를 바꾸면 표·통계도 다시 읽는다.
@@ -763,7 +772,6 @@ export function WorkspaceUsageDashboard({
     // 요약(overview)은 안 쓴다 — 화면 조건만 보낸다. 판이 열린 동안 요약을 안 읽어도(L3-4) 받을 수 있게(2026-12-17).
     if (exporting) return;
     setExporting(kind);
-    setError("");
     try {
       // ★화면에 보이는 조건 그대로 내보낸다(2026-09-23). 종전엔 워크스페이스만 보내
       //  기간·드릴·모델을 고르고 받은 CSV 가 화면 숫자와 달랐다.
@@ -782,10 +790,11 @@ export function WorkspaceUsageDashboard({
           PROJECT_DETAIL_REPORT_FILENAME,
         );
       }
+      setErrors(withError("export", "")); // 보고서 실패 안내는 다시 받기에 성공한 뒤에만 지운다
     } catch (reason) {
-      setError(
+      setErrors(withError("export",
         `${kind === "hf" ? "사용량 보고서" : "프로젝트 상세 보고서"}를 만들지 못했습니다. ${String(reason)}`,
-      );
+      ));
     } finally {
       setExporting("");
     }
