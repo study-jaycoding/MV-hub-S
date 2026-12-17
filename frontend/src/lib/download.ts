@@ -5,6 +5,7 @@ import { chunked } from "./batching";
 import { saveToDownloadDir } from "./downloadDir";
 import { flashMsg } from "./flash";
 import { API_PAUSED_MESSAGE, getApiPause, isApiRequest, jsonBody, jsonFetch } from "./http";
+import { t } from "./i18n";
 import { withQuery } from "./url";
 import { managedAssetUrl } from "../shared/contracts/assets";
 import { OperationContextChangedError, assertOperationContextCurrent, captureOperationContext } from "../app/operationContext";
@@ -222,8 +223,9 @@ export async function downloadOne(url: string, name: string, genId?: string, ann
 // numbered=false = 번호를 받지 못해(렌더 폴더 미연결 등) 같은 꼴의 임시 이름을 받았다.
 export type DownloadNameInfo = { name: string; numbered: boolean };
 const DOWNLOAD_NAMES_LIMIT = 200; // 백엔드 /api/download/names 계약 상한
-const noNumberNotice = (count: number, total: number) =>
-  `${total > 1 ? `${count}개는 ` : ""}번호를 받지 못해 임시 이름으로 받았습니다 — 계속되면 프로젝트의 렌더 폴더 연결을 확인하세요`;
+const noNumberNotice = (count: number, total: number) => total > 1
+  ? t("{count}개는 번호를 받지 못해 임시 이름으로 받았습니다 — 계속되면 프로젝트의 렌더 폴더 연결을 확인하세요").replace("{count}", String(count))
+  : "번호를 받지 못해 임시 이름으로 받았습니다 — 계속되면 프로젝트의 렌더 폴더 연결을 확인하세요";
 
 // 이름을 묻는 중인 생성물 → 그 답. 단건과 일괄이 같은 생성물을 동시에 물으면 한 답을 같이 쓴다 — 따로 물어 한쪽만 번호를 못
 // 받으면 같은 파일을 두 이름으로 받는다(주소·이름으로 거르는 중복 방지를 빠져나간다, Codex 코드 리뷰).

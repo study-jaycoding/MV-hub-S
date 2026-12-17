@@ -3,10 +3,12 @@ import { v3Fixture } from "./comfyDynamicFixture";
 // MV Agent 화면 동작 실행기(docs/status/MVAgent_화면동작_2026-11-12.md 3-2·3-3·3-3b) — 진짜 캔버스 편집 규칙(applyCanvasEdit)을 쓰는
 //  가짜 보드 손잡이로 명령 전후 비교·되돌리기 조건을 본다. 회색은 진짜 저장(localStorage)으로.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Blob as NodeBlob } from "node:buffer";
 import type { CanvasInputCommand } from "../src/features/canvas/api";
 import { applyCanvasEdit, type CanvasEditCommand, type CanvasSnapshot } from "../src/features/canvas/edits";
 import { api } from "../src/api";
 import * as download from "../src/lib/download";
+import * as downloadDir from "../src/lib/downloadDir";
 import * as broadcast from "../src/lib/libraryBroadcast";
 import { setLang, t } from "../src/lib/i18n";
 import { trashConfirmText } from "../src/lib/bulkGenerationActions";
@@ -415,7 +417,7 @@ describe("MV Side 라이브러리", () => {
     expect(zip).toHaveBeenCalledTimes(2);
   });
 
-  it("ZIP 중단 시 앞 조각은 saved, 남은 파일은 failed, 대상 밖은 skipped", async () => {
+  it("ZIP 중단 시 앞 조각은 saved, 미확정 파일은 unknown, 대상 밖은 skipped", async () => {
     rows(true);
     vi.spyOn(download, "downloadZip").mockImplementationOnce(async (_items, _name, _progress, _ctx, scope) => {
       scope!.onOutcome!("a", "saved");
@@ -423,8 +425,30 @@ describe("MV Side 라이브러리", () => {
     });
     const receipt = await run("download", grant);
     expect(receipt.ok).toBe(false);
-    expect(receipt.data).toEqual({ saved: [0], failed: [1], skipped: [2] });
-    expect(receipt.summary).toMatch(/폴더 저장 1개.*실패 1개.*ZIP 받기를 멈췄/);
+    expect(receipt.data).toEqual({ saved: [0], unknown: [1], skipped: [2] });
+    expect(receipt.summary).toMatch(/폴더 저장 1개.*결과 불명 1개.*ZIP 받기가 중단/);
+  });
+
+  it("ZIP 마지막 조각을 폴더에 저장한 직후 화면이 바뀌면 결과 불명으로 보고한다", async () => {
+    rows(true);
+    let live = true;
+    vi.stubGlobal("Blob", NodeBlob);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("image")));
+    const save = vi.spyOn(downloadDir, "saveToDownloadDir").mockImplementation(async () => {
+      live = false;
+      return true;
+    });
+    try {
+      const receipt = await run("download", grant, () => live);
+      expect(save).toHaveBeenCalledExactlyOnceWith("C1_2개.zip", expect.any(NodeBlob), expect.any(Function));
+      const zip = save.mock.calls[0][1];
+      expect(zip.type).toBe("application/zip");
+      expect(new DataView(await zip.slice(-22).arrayBuffer()).getUint16(10, true)).toBe(2);
+      expect(receipt.ok).toBe(false);
+      expect(receipt.data).toEqual({ unknown: [0, 1], skipped: [2] });
+      expect(receipt.summary).toContain("결과 불명 2개");
+      expect(receipt.summary).not.toMatch(/실패|계정|서버/);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("번호 발급 도중 공간 변경 후 저장·재요청을 시작하지 않는다", async () => {

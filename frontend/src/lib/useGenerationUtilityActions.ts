@@ -55,7 +55,7 @@ export function useGenerationUtilityActions({
         else if (ok) notes.push(t("ZIP 에 {ok}개 담았습니다").replace("{ok}", String(ok)));
         if (failed > oversized && (ok || oversized)) notes.push(t("받지 못한 파일 {count}개").replace("{count}", String(failed - oversized)));
         if (oversized) notes.push(t("용량 초과로 {count}개 제외 — Files 로 받으세요").replace("{count}", String(oversized)));
-        if (ok && named.notice && !reason) notes.push(t("번호를 받지 못한 파일이 있어요"));
+        if (ok && named.notice && !reason) notes.push(named.notice);
         flash(notes.join(" · ") || t("ZIP 을 만들지 못했습니다 — 파일을 받지 못했습니다"));
         return;
       }

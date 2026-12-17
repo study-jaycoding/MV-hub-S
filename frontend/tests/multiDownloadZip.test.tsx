@@ -102,6 +102,24 @@ it.each(["ko", "en"] as const)("선택 막대 ZIP — 분할·큰 파일·일반
   if (lang === "en") expect(flash.mock.calls.flat().join(" ")).not.toMatch(/[가-힣]/);
 });
 
+it.each(["ko", "en"] as const)("선택 막대 ZIP — 번호가 없는 파일은 Files와 같은 렌더 폴더 안내를 붙인다 (%s)", async lang => {
+  setLang(lang);
+  const flash = vi.fn();
+  let actions!: ReturnType<typeof useGenerationUtilityActions>;
+  function Host() { actions = useGenerationUtilityActions({ flash, openRecipe: noop }); return null; }
+  act(() => root.render(<Host />));
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ names: { a: { name: "a.png", numbered: true } } })));
+  vi.spyOn(download, "downloadMany").mockResolvedValue({ ok: 2, failed: 0 });
+  vi.spyOn(download, "downloadZip").mockResolvedValue({ ok: 2, failed: 0, parts: 2, oversized: 0 });
+  const list = [gen("a", "image"), gen("b", "image")];
+  await actions.bulkDownload(list, "files");
+  const notice = flash.mock.lastCall![0];
+  expect(notice).toMatch(lang === "ko" ? /1개는 번호.*렌더 폴더 연결을 확인하세요/ : /1.*render folder/i);
+  await actions.bulkDownload(list, "zip");
+  expect(flash.mock.lastCall![0]).toContain(notice);
+  expect(flash.mock.lastCall![0]).toMatch(lang === "ko" ? /ZIP 2개/ : /2 ZIPs/);
+});
+
 it.each(["files", "zip"] as const)("로그아웃으로 중단한 %s도 API 멈춤 안내를 쓴다", async mode => {
   const flash = vi.fn();
   let actions!: ReturnType<typeof useGenerationUtilityActions>;

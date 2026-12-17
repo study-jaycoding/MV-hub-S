@@ -260,8 +260,11 @@ async function downloadPanelItems(executionId: string, ids: string[], format: un
         const zip = await downloadZip(named.items, zipNameFor(list, items.length), undefined, context, scope);
         if (zip.parts > 1) notes.push(`나눠 담은 ZIP ${zip.parts}개`);
         if (zip.oversized) notes.push(`용량 초과로 제외 ${zip.oversized}개`, "큰 파일은 Files 로 받으세요");
-        // 이미 확정한 영수증은 유지하고, 남은 항목은 아래에서 failed로 채운다.
-        if (zip.reason === "context_changed") notes.push("계정 또는 서버가 바뀌어 ZIP 받기를 멈췄습니다");
+        if (zip.reason === "context_changed") {
+          notes.push("ZIP 받기가 중단됐어요");
+          // 저장 직후에 멈췄을 수도 있다. Files와 같이 아래 catch에서 미확정 항목만 unknown으로 남긴다.
+          throw new OperationContextChangedError();
+        }
       } else {
         await downloadMany(named.items, scope);
       }
