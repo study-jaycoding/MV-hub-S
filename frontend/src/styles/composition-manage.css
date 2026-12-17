@@ -1889,6 +1889,11 @@ button.wc-status span { font-size: 9px; opacity: .8; }
 .wc-people-head .work-filterbar { margin: 0; border: 0; padding: 0; background: transparent; } /* 작업 탭의 위4·아래14 여백이 칩을 5px 띄웠다 */
 .wc-people-head .work-search, .wc-people-head .work-chip, .wc-people-head .wc-btn { box-sizing: border-box; height: 30px; }
 .wc-people-head .wc-btn { display: inline-flex; align-items: center; }
+/* 머리 오른쪽 묶음(검색·필터·참가시키기)은 접혀도 오른쪽 끝을 맞춘다. 맞춤 단추는 띠 안·'마지막 맞춤' 줄 오른쪽 끝 */
+.wc-people-head.wc-people-tools { justify-content: flex-end; }
+.wc-hf-summary .wc-people-head .wc-btn { height: 26px; }
+.wc-hf-actions { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.wc-hf-actions .wc-btn { display: inline-flex; align-items: center; box-sizing: border-box; height: 26px; }
 .wc-hf-status { display: grid; gap: 6px; margin: 0 14px 10px; font-size: 12px; }
 .wc-hf-clock { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); font-size: 11px; }
 .wc-hf-summary { padding: 8px 12px; background: rgba(var(--accent-rgb),.07); border: 1px solid rgba(var(--accent-rgb),.28); border-radius: 9px; line-height: 1.6; overflow-wrap: anywhere; }

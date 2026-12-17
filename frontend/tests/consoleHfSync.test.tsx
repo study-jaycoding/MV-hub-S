@@ -108,6 +108,22 @@ it("한 번만 맞추고 상태·결과·변경 내용·숨긴 명단과 새 그
   expect(api.syncHfRoster).toHaveBeenCalledTimes(1);
 });
 
+it("맞춤 단추는 머리가 아니라 맞춤 띠 안에 있고, 띠가 없을 땐 '마지막 맞춤' 줄에 있다", async () => {
+  const names = (el: Element | null) => [...(el?.querySelectorAll("button") ?? [])].map(b => b.textContent);
+  const read = deferred<typeof local>();
+  api.hfWorkspaceMembers.mockReturnValueOnce(read.promise);
+  await render();
+  const head = () => host.querySelector(".usage-card-head");
+  expect(host.querySelector(".wc-hf-summary")).toBeNull();
+  expect(names(host.querySelector(".wc-hf-clock"))).toEqual(["숨긴 사람 1", "지금 맞추기"]);
+  expect(names(head())).not.toContain("지금 맞추기");
+  await act(async () => { read.resolve(local); });
+  expect(names(host.querySelector(".wc-hf-summary"))).toEqual(expect.arrayContaining(["숨긴 사람 1", "지금 맞추기"]));
+  expect(names(host.querySelector(".wc-hf-clock"))).toEqual([]);
+  expect(names(head())).toEqual(expect.not.arrayContaining(["숨긴 사람 1", "지금 맞추기"]));
+  expect(names(head())).toContain("＋ 참가시키기");
+});
+
 it("변경 0도 성공 시각을 쓴다. 30초 재조회는 시작하지 않고 5분 뒤 탭 재진입과 수동 실행만 다시 맞춘다", async () => {
   const now = Date.parse("2026-12-17T05:00:00Z");
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
