@@ -36,7 +36,7 @@ vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
 vi.mock("../src/features/canvas/gpu/cardAtlas", () => ({
   atlasTier: (scale: number) => scale,
   createCardAtlas: (deps: { onDecodeReady?: () => void; decode: (src: string, w: number, h: number) => Promise<unknown> }) => (fx.decode = deps.decode, fx.wake = deps.onDecodeReady, {
-    sync: fx.sync, patch: fx.patch, tick: () => { fx.tick(); if (fx.notReady.size) fx.allocate(); return { uploadedPx: 0, pending: fx.waiting ? 1 : 0, baked: 0, waitingForDecode: fx.waiting }; }, lookup: () => fx.waiting ? null : ({ page: 0 }), isReady: (r: { id: string }) => { fx.ready(r.id); return !fx.notReady.has(r.id); },
+    sync: fx.sync, patch: fx.patch, tick: () => { fx.tick(); if (fx.notReady.size) fx.allocate(); return { uploadedPx: 0, pending: fx.waiting ? 1 : 0, baked: 0, waitingForDecode: fx.waiting }; }, lookup: () => fx.waiting ? null : ({ page: 0 }), isReady: (r: { id: string }) => { fx.ready(r.id); return !fx.waiting && !fx.notReady.has(r.id); },
     textureBytes: () => 0, cpuBytes: () => 0, cpuPeak: () => 0, reset() {}, dispose() {},
   }),
 }));
@@ -1424,4 +1424,22 @@ it("준비 중 썸네일 대기만 남으면 프레임을 멈추고 완료 신�
   expect(frames).toHaveLength(1);
   await frameAt(2016);
   expect(dispatch).toHaveBeenCalledWith({ type: "prepared", token: 2 });
+});
+
+it("추가 측정 중에는 프레임을 쉬고 최신 그림이 구워진 뒤에만 준비를 알린다", async () => {
+  const dispatch = vi.fn(), ref = createRef<HTMLDivElement>();
+  const measured = { ...model, requests: [{ id: "a", key: "latest", w: 100, h: 100, sources: [], draw() {} }] };
+  const render = (pending: boolean) => act(() => root.render(<div ref={ref}><GpuBoard phase="preparing" token={2} sceneId="s"
+    model={measured} measurementsPending={pending} hiddenId={null} cameraSource={source} boardRef={ref}
+    dispatch={dispatch} onHover={() => {}} overlayPinned={false} /></div>));
+  render(true); await frameAt(2000);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(frames).toHaveLength(0);
+  fx.notReady.add("a");
+  render(false); await frameAt(2016);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(fx.ready).toHaveBeenCalledWith("a");
+  fx.notReady.clear(); await frameAt(2032);
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "prepared", token: 2 });
+  expect(fx.destroyed).toBe(0);
 });

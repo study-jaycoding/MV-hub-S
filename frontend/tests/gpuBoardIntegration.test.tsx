@@ -33,7 +33,7 @@ import { comfyDisplayMetadataFor } from "../src/lib/comfyDisplayMetadata";
 import { parseComfyWorkflow } from "../src/lib/comfyWorkflow";
 import { driveTextParams } from "../src/lib/sceneComfyInputs";
 
-const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
+const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0, unmounts: 0,
   holdMeasurements: false, measurement: null as null | Parameters<typeof import("../src/features/canvas/gpu/GpuMeasure").GpuMeasure>[0],
   acknowledge: vi.fn(), moveReads: vi.fn(), moveWrites: vi.fn(), groupMoveWrites: vi.fn(), renders: 0, builds: vi.fn(), uploads: vi.fn(), preview: vi.fn(),
   props: null as null | GpuBoardProps, boxes: [] as readonly UnifiedBox[], moveBoxes: undefined as Parameters<typeof import("../src/lib/useUnifiedBoard").useUnifiedBoard>[0]["moveBoxes"], hit: null as null | ((x: number, y: number) => UnifiedHit | null) }));
@@ -103,7 +103,7 @@ vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
     fixture.models.push(props.model.cards.length);
     fixture.props = props;
     if (props.selectionPreviewRef) props.selectionPreviewRef.current = fixture.preview;
-    useEffect(() => { fixture.mounts++; }, []);
+    useEffect(() => { fixture.mounts++; return () => { fixture.unmounts++; }; }, []);
     // 실제 GpuBoard의 setScene 효과와 같은 의존값이다. GL 쓰기 자체는 gpuBoardFrame에서 센다.
     useEffect(() => { fixture.uploads(); }, [props.model]);
     useEffect(() => {
@@ -164,7 +164,7 @@ beforeEach(() => {
   fixture.probe = 1;
   fixture.hold = null;
   fixture.holdMeasurements = false; fixture.measurement = null;
-  fixture.mounts = 0;
+  fixture.mounts = 0; fixture.unmounts = 0;
   fixture.data = {
     genData: {}, genDataRef: { current: {} }, setGenData: noop, missingIds: new Set(), disabledIds: new Set(), refParents: {},
   } as unknown as SceneGenDataApi;
@@ -3511,4 +3511,71 @@ it("길이 미지원 오류는 View에서 저장을 막고 지원 응답만 저�
   expect(create).not.toHaveBeenCalled(); expect(save).not.toHaveBeenCalled();
   await download();
   expect(create).toHaveBeenCalledTimes(1); expect(save).toHaveBeenCalledTimes(1);
+});
+
+const referenceCard = (id: string) => ({ ...textCard(id, 0, 0), kind: "reference",
+  refs: [{ type: "image", file_path: "/media/" + id + ".png", name: id }] });
+
+it("Masonry 비율이 여러 프레임에 걸쳐 도착해도 같은 준비 차례에 GPU 판을 유지한다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  fixture.hold = "preparing"; fixture.holdMeasurements = true;
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(0);
+  const cards = [referenceCard("ratioA"), referenceCard("ratioB")];
+  await act(async () => root.render(<SceneBoard scene={sceneOf(cards, "ratios")} cardShape="masonry" onChange={onChange} />));
+  await flush();
+  expect(fixture.mounts).toBe(0);
+  const finish = async (h: number) => {
+    const m = fixture.measurement!;
+    expect(m.items.length).toBeGreaterThan(0);
+    await act(async () => m.onMeasured(m.sceneId, m.items.map(i => ({ id: i.id, sig: i.sig, h, w: 152 })), true));
+    await flush();
+  };
+  await finish(130);
+  expect(fixture.mounts).toBe(1);
+  const token = fixture.props!.token;
+  for (const [index, card] of cards.entries()) {
+    await act(async () => fixture.props!.onImageSize!(card.id, { w: 300, h: 150 + index * 40 }));
+    await flush();
+    expect(fixture.unmounts).toBe(0);
+    expect(fixture.props!.measurementsPending).toBe(true);
+    await finish(200 + index);
+    expect(fixture.props!.model.cards.find(c => c.id === card.id)?.h).toBe(200 + index);
+    expect(fixture.props!.token).toBe(token);
+    expect(fixture.props!.measurementsPending).toBe(false);
+  }
+  expect(fixture.mounts).toBe(1);
+  fixture.hold = "probing";
+  await act(async () => fixture.props!.dispatch({ type: "prepared", token }));
+  expect(fixture.props!.phase).toBe("probing");
+  await act(async () => fixture.props!.dispatch({ type: "failure", reason: "memory" }));
+  await flush();
+  expect(fixture.unmounts).toBe(1);
+});
+
+it("그림 크기 알림은 최신 카드만 직접 찾아 삭제·교체·이전 캔버스 알림을 버린다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  fixture.hold = "preparing";
+  const cards = Array.from({ length: 150 }, (_, i) => textCard("card" + i, i * 180, 0));
+  const ref = referenceCard("late-ratio");
+  const render = async (items: object[], scene: string) => {
+    await act(async () => root.render(<SceneBoard scene={sceneOf(items, scene)} cardShape="masonry" onChange={onChange} />));
+    await flush();
+  };
+  await render([...cards, ref], "old");
+  const notify = fixture.props!.onImageSize!;
+  const find = vi.spyOn(Array.prototype, "find");
+  for (const card of cards) notify(card.id, { w: 300, h: 100 });
+  const calls = find.mock.calls.length;
+  find.mockRestore();
+  expect(calls).toBe(0);
+  await render(cards, "old");
+  const ignore = async () => {
+    const count = fixture.renders;
+    await act(async () => notify(ref.id, { w: 510, h: 250 }));
+    await flush();
+    expect(fixture.renders).toBe(count);
+  };
+  await ignore();
+  await render([{ ...ref, refs: [...ref.refs, ...ref.refs] }], "old"); await ignore();
+  await render([ref], "new"); await ignore();
 });

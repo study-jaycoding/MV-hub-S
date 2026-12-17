@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConsoleSubView } from "../src/components/manage/console/ConsoleSubView";
 import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
+import { setLang } from "../src/lib/i18n";
 import { formatBalanceAbsolute } from "../src/lib/format";
 import { HttpError, setAuthToken } from "../src/lib/http";
 
@@ -77,7 +78,7 @@ beforeEach(() => {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => {
-  act(() => root.unmount()); host.remove(); sessionStorage.clear(); setConnectionKey(""); setAuthToken(null);
+  act(() => root.unmount()); setLang("ko"); host.remove(); sessionStorage.clear(); setConnectionKey(""); setAuthToken(null);
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
@@ -243,6 +244,7 @@ it.each([false, true])("서버 409만 최신 설정으로 한 번 재시도하�
   if (twice) api.syncHfRoster.mockRejectedValue(new HttpError(409, "conflict"));
   await render();
   expect(api.syncHfRoster).toHaveBeenCalledTimes(2);
+  expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(2);
   expect(api.syncHfRoster).toHaveBeenLastCalledWith("a", { revision: 8, snapshot });
   expect(api.saveCredit).not.toHaveBeenCalled();
   expect(times()).toHaveLength(twice ? 0 : 1);
@@ -275,6 +277,7 @@ it("손 저장이 끝나기 전에는 쓰지 않고 저장한 revision으로 맞
   await act(async () => { read.resolve(local); });
   expect(api.syncHfRoster).not.toHaveBeenCalled();
   await act(async () => { save.resolve(settings(7)); });
+  expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(2);
   expect(api.syncHfRoster).toHaveBeenCalledExactlyOnceWith("a", { revision: 7, snapshot });
 });
 
@@ -317,7 +320,7 @@ it("부분 적용 뒤 revision과 짝 지문을 보내고 다음 확인은 갱�
   expect(api.syncHfRoster).toHaveBeenLastCalledWith("a", { revision: 2, snapshot,
     group_map: { Practice: "old", New: null }, mapping_fingerprint: mapping.fingerprint });
   await click("보류한 변경 확인");
-  expect(text()).toContain("허용 모델 제한 해제");
+  expect(text()).toContain("모델 제한이 풀리거나 넓어짐");
   expect(text()).toContain("직접 입력한 몫 삭제");
   expect(text()).toContain("빠진 사람 숨기기");
   await click("확인하고 적용");
@@ -342,4 +345,136 @@ it("불완전한 명단이면 부분 적용을 알리고 짝 선택을 잠근다
   await render();
   expect(text()).toContain("일부 명단만 맞췄습니다");
   expect(text()).not.toContain("그룹 짝 정하기");
+});
+
+it.each([
+  { ...local, members: local.members.slice(1) },
+  { ...local, members: local.members.map(m => ({ ...m, group_name: "Other" })) },
+  { ...local, complete: false },
+  { ...local, caller_role: "Member" },
+  { ...local, caller_ok: false },
+  { ...local, selected_workspace: { id: "b", name: "B" } },
+])("409 뒤 명단·완전성·권한·공간이 바뀌면 재전송하지 않는다 %#", async fresh => {
+  api.hfWorkspaceMembers.mockResolvedValueOnce(local).mockResolvedValue(fresh);
+  api.syncHfRoster.mockRejectedValueOnce(new HttpError(409, "conflict"));
+  await render();
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(1);
+  expect(times()).toHaveLength(0);
+  expect(host.querySelector(".wc-hf-status [role=status]")).toBeTruthy();
+  await click("지금 맞추기");
+  expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(3);
+});
+
+it("409 뒤 순서만 바뀌면 새 명단으로 한 번 재시도한다", async () => {
+  const reversed = [...local.members].reverse();
+  api.hfWorkspaceMembers.mockResolvedValueOnce(local).mockResolvedValue({ ...local, members: reversed });
+  api.syncHfRoster.mockRejectedValueOnce(new HttpError(409, "conflict"));
+  await render();
+  expect(api.syncHfRoster).toHaveBeenLastCalledWith("a", { revision: 1, snapshot: { ...snapshot, members: reversed } });
+});
+
+function visibility() {
+  const hidden = vi.spyOn(document, "hidden", "get");
+  return async (value: boolean) => {
+    hidden.mockReturnValue(value);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  };
+}
+
+it("처음부터 숨긴 창은 복귀할 때 한 번만 읽는다", async () => {
+  const hide = visibility();
+  await hide(true); await render();
+  expect(api.hfWorkspaceMembers).not.toHaveBeenCalled();
+  await hide(false); await hide(false);
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(1);
+});
+
+it.each(["GET", "편집", "409"])("%s 대기 중 숨기면 복귀 시 명단부터 다시 읽는다", async stage => {
+  const hide = visibility();
+  const read = deferred<typeof local>();
+  if (stage === "409") {
+    api.syncHfRoster.mockRejectedValueOnce(new HttpError(409, "conflict"));
+    api.hfWorkspaceMembers.mockResolvedValueOnce(local);
+  }
+  api.hfWorkspaceMembers.mockReturnValueOnce(read.promise);
+  await render();
+  if (stage === "편집") {
+    await click("＋ 참가시키기");
+    await act(async () => { read.resolve(local); });
+  }
+  await hide(true);
+  if (stage === "편집") await click("취소");
+  else await act(async () => { read.resolve(local); });
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(stage === "409" ? 1 : 0);
+  expect(times()).toHaveLength(0);
+  await hide(false);
+  expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(stage === "409" ? 3 : 2);
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(stage === "409" ? 2 : 1);
+});
+
+it("이미 전송된 저장은 복귀해도 중복 실행하지 않는다", async () => {
+  const hide = visibility(), saving = deferred<typeof done>();
+  api.syncHfRoster.mockReturnValueOnce(saving.promise);
+  await render(); await hide(true); await hide(false);
+  await act(async () => { saving.resolve(done); });
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(1);
+  expect(times()).toHaveLength(1);
+});
+
+// 사전은 통합 단계에서 반영한다. 이 시험은 화면이 번역 함수를 거치는지 확인한다.
+vi.mock("../src/lib/i18n", async importOriginal => {
+  const original = await importOriginal<typeof import("../src/lib/i18n")>();
+  const labels: Record<string, string> = {
+    "초대 대기": "Invitation pending", "숨긴 시각": "Hidden at", "힉스필드와 맞췄습니다": "Synced with Higgsfield",
+    "확인하고 적용": "Confirm and apply", "지금 맞추기": "Sync now", "서버 업데이트 뒤에 맞출 수 있습니다": "Update the server to sync",
+  };
+  const translate = (s: string) => original.getLang() === "en" && original.t(s) === s ? labels[s] ?? s : original.t(s);
+  return { ...original, t: translate, useT: () => { original.useT(); return translate; } };
+});
+
+it("언어를 바꿔도 필터를 유지하고 요약·숨김·확인·오류를 다시 번역한다", async () => {
+  api.syncHfRoster.mockResolvedValueOnce({ ...done, needs_confirm: confirm });
+  await render(); await click("+ 필터"); await click("힉스필드");
+  await act(async () => { host.querySelectorAll<HTMLInputElement>(".work-pop-opt input")[2].click(); });
+  await click("숨긴 사람 1"); await click("보류한 변경 확인");
+  await act(async () => { setLang("en"); });
+  for (const label of ["Invitation pending", "Hidden at", "Synced with Higgsfield", "Confirm and apply", "Sync now"]) {
+    expect(text()).toContain(label);
+  }
+  expect(host.querySelectorAll(".usage-table tbody tr.wc-hf-added")).toHaveLength(1);
+  expect(host.querySelector(".wc-hf-moved")).toBeNull();
+  await act(async () => { setLang("ko"); });
+  await click("나중에");
+  api.syncHfRoster.mockRejectedValueOnce(new HttpError(404, "raw"));
+  await click("지금 맞추기");
+  await act(async () => { setLang("en"); });
+  expect(text()).toContain("Update the server to sync");
+});
+
+it("409로 변경된 명단은 탭에 다시 들어와도 지금 맞추기를 기다린다", async () => {
+  const changed = { ...local, members: local.members.slice(0, 2) };
+  api.hfWorkspaceMembers.mockResolvedValueOnce(local).mockResolvedValue(changed);
+  api.syncHfRoster.mockImplementationOnce(async () => {
+    api.creditPlanSettings.mockResolvedValue(settings(9));
+    throw new HttpError(409, "conflict");
+  });
+  await render();
+  await click("그룹"); await click("참가자");
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(1);
+  await click("지금 맞추기");
+  expect(api.syncHfRoster).toHaveBeenLastCalledWith("a", { revision: 9, snapshot: { ...snapshot, members: changed.members } });
+});
+
+it("409 뒤 설정을 읽는 중 숨기면 명단 조회를 복귀까지 미룬다", async () => {
+  const hide = visibility(), settingsRead = deferred<ReturnType<typeof settings>>();
+  api.syncHfRoster.mockImplementationOnce(async () => {
+    api.creditPlanSettings.mockReturnValueOnce(settingsRead.promise);
+    throw new HttpError(409, "conflict");
+  });
+  await render(); await hide(true);
+  await act(async () => settingsRead.resolve(settings(4)));
+  expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(1);
+  await hide(false);
+  expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(2);
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(2);
 });

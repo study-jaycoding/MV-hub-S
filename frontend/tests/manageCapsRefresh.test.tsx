@@ -83,3 +83,20 @@ it("does not mistake a failed or logged-out shared connection for unrestricted l
   vi.mocked(sharedApi.sharedServerStatus).mockResolvedValue({ configured: true, has_token: false } as never);
   render(1); await settle(); expect(host.textContent).toBe("null:false:false");
 });
+
+it("별도 창에서 같은 권한·사용자 ID라도 중계 서버나 계정이 바뀌면 표시 문맥을 바꾼다", async () => {
+  let previous: string | null = null;
+  for (const [i, [url, email]] of [
+    ["https://one.invalid", "a@example.test"],
+    ["https://two.invalid", "a@example.test"],
+    ["https://two.invalid", "b@example.test"],
+  ].entries()) {
+    vi.mocked(sharedApi.sharedServerStatus).mockResolvedValue({ configured: true, has_token: true, roles: ["admin"], url, email } as never);
+    render(i); await settle();
+    const key = host.firstElementChild!.getAttribute("data-key");
+    expect(key).not.toBe(previous);
+    expect(key).not.toContain(url);
+    expect(key).not.toContain(email);
+    previous = key;
+  }
+});

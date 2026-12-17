@@ -9,7 +9,7 @@ import { WorkspaceUsageDashboard } from "../src/components/manage/WorkspaceUsage
 import { BalanceLedger } from "../src/components/manage/console/BalanceLedger";
 import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
 import { formatCredits } from "../src/lib/formatCredits";
-import { HttpError } from "../src/lib/http";
+import { HttpError, setAuthToken } from "../src/lib/http";
 import { setLang } from "../src/lib/i18n";
 import type { ManageCaps } from "../src/lib/useManageCaps";
 import type { BalanceLedgerResponse } from "../src/shared/contracts/hfBalance";
@@ -85,7 +85,7 @@ it.each(["workspace", "account", "connection"] as const)("크레딧 카드: %s �
   expect(host.querySelector(".credit-card")).toBeNull();
 });
 
-it("크레딧 카드: 실패가 반복돼도 마지막 값을 둔 채 카드 안에 알리고, 접근을 잃으면(403) 숨긴다", async () => {
+it.each([401, 403])("크레딧 카드: 반복 실패는 유지하고 접근을 잃으면(%i) 숨긴다", async code => {
   mocks.manage.creditPlan.mockResolvedValueOnce(plan(1111));
   await renderPool();
   mocks.manage.creditPlan.mockRejectedValueOnce(new Error("down"));
@@ -96,7 +96,7 @@ it("크레딧 카드: 실패가 반복돼도 마지막 값을 둔 채 카드 안
   await renderPool({ reloadSignal: 2 }); // 응답 없는 재조회 — 알림이 빠지지 않는다
   expect(host.querySelector(".credit-card .usage-error")).toBe(note);
   expect(poolBalance()).toBe(formatCredits(1111));
-  mocks.manage.creditPlan.mockRejectedValueOnce(new HttpError(403, "forbidden"));
+  mocks.manage.creditPlan.mockRejectedValueOnce(new HttpError(code, "forbidden"));
   await renderPool({ reloadSignal: 3 });
   expect(host.querySelector(".credit-card")).toBeNull();
 });
@@ -311,4 +311,34 @@ it("사용량: 사용량 오류가 보고서 실패 안내를 가리지 않는�
   await exportDetail();
   expect(banner()).toContain(usageError);
   expect(banner()).toContain("프로젝트 상세 보고서를 만들지 못했습니다");
+});
+
+it.each(["scope", "context", "account", "server", "auth", "403", "mismatch", "transient"])("사용량 표시와 복구 · %s", async kind => {
+  const api = mocks.manage;
+  api.workspaces.mockResolvedValue({ workspaces: [{ id: "a", name: "A", member_count: 1 }] });
+  api.teamTimeseries.mockResolvedValue({ buckets: [] });
+  api.teamOverview.mockResolvedValue(OVERVIEW);
+  const show = async (n: number) => {
+    await act(async () => root.render(<WorkspaceUsageDashboard workspaceId="a" reloadSignal={n}
+      contextKey={n && kind === "context" ? "changed" : "initial"} scope={n && kind === "scope" ? "mine" : "all"} />));
+  };
+  await show(0);
+  expect(host.querySelector(".usage-overview")).not.toBeNull();
+  if (kind === "mismatch") api.teamOverview.mockResolvedValue({ ...OVERVIEW, usage_scope: "mine" });
+  else api.teamOverview.mockRejectedValue(kind === "403" ? new HttpError(403, "denied") : new Error("offline"));
+  await act(async () => {
+    if (kind === "account") setAccountScope("next@example.test");
+    if (kind === "server") setConnectionKey("new-server");
+    if (kind === "auth") setAuthToken("test-only");
+  });
+  for (const n of [1, 2]) {
+    await show(n);
+    expect(!!host.querySelector(".usage-overview")).toBe(kind === "transient");
+    expect(banner()).not.toBe("");
+  }
+  api.teamOverview.mockResolvedValue(OVERVIEW);
+  await show(3);
+  expect(host.querySelector(".usage-overview")).not.toBeNull();
+  expect(banner()).toBe("");
+  if (kind === "auth") await act(async () => setAuthToken(null));
 });
