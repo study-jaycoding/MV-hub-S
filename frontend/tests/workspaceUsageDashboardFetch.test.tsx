@@ -10,7 +10,7 @@ import { WorkspaceUsageDashboard } from "../src/components/manage/WorkspaceUsage
 import { CreditPoolSection } from "../src/components/manage/CreditPoolSection";
 import { setLang } from "../src/lib/i18n";
 
-const mocks = vi.hoisted(() => ({ workspaces: vi.fn(), teamOverview: vi.fn(), teamTimeseries: vi.fn(), creditPlan: vi.fn() }));
+const mocks = vi.hoisted(() => ({ workspaces: vi.fn(), teamOverview: vi.fn(), teamTimeseries: vi.fn(), creditPlan: vi.fn(), usageDetailExport: vi.fn() }));
 vi.mock("../src/lib/manageApi", () => ({ manageApi: mocks }));
 vi.mock("../src/lib/modelCatalog", async (original) => ({
   ...(await original<typeof import("../src/lib/modelCatalog")>()),
@@ -110,4 +110,26 @@ it("L3-4 판에 가려진 동안은 사용량을 읽지 않고(머리글 workspa
   await render({ consoleOpen: false, reloadSignal: 1 });
   expect(mocks.teamOverview).toHaveBeenCalledTimes(1);
   expect(mocks.teamTimeseries).toHaveBeenCalledTimes(1);
+});
+
+it("판이 열려 사용량을 안 읽어도 보고서 내려받기 단추가 켜지고 상세 보고서를 받는다(2026-12-17)", async () => {
+  mocks.usageDetailExport.mockResolvedValue({ rows: [] });
+  const createObjectURL = vi.fn(() => "blob:report");
+  vi.stubGlobal("URL", Object.assign(Object.create(URL), { createObjectURL, revokeObjectURL: vi.fn() }));
+  const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {}); // jsdom 은 이동을 못 한다
+  await render({ consoleOpen: true });
+  expect(mocks.teamOverview).not.toHaveBeenCalled(); // L3-4 그대로
+  const button = host.querySelector<HTMLButtonElement>('button[aria-label="보고서 내려받기"]')!;
+  expect(button.disabled).toBe(false);
+  await act(async () => button.click());
+  const detail = [...host.querySelectorAll<HTMLButtonElement>('.usage-export-menu [role="menuitem"]')]
+    .find((item) => item.textContent?.includes("프로젝트 상세 보고서"))!;
+  await act(async () => detail.click());
+  await settle();
+  expect(mocks.usageDetailExport).toHaveBeenCalledTimes(1);
+  expect(mocks.usageDetailExport.mock.calls[0][0]).toMatchObject({ workspaceId: "a" });
+  expect(createObjectURL).toHaveBeenCalledTimes(1);
+  expect(anchorClick).toHaveBeenCalledTimes(1);
+  expect(mocks.teamOverview).not.toHaveBeenCalled();
+  anchorClick.mockRestore();
 });

@@ -760,7 +760,8 @@ export function WorkspaceUsageDashboard({
   };
 
   const runExport = async (kind: "hf" | "detail") => {
-    if (!overview || exporting) return;
+    // 요약(overview)은 안 쓴다 — 화면 조건만 보낸다. 판이 열린 동안 요약을 안 읽어도(L3-4) 받을 수 있게(2026-12-17).
+    if (exporting) return;
     setExporting(kind);
     setError("");
     try {
@@ -884,7 +885,7 @@ export function WorkspaceUsageDashboard({
               type="button"
               className={"usage-icon-button" + (exportMenuOpen ? " on" : "")}
               onClick={() => setExportMenuOpen((open) => !open)}
-              disabled={!overview || Boolean(exporting)}
+              disabled={Boolean(exporting)}
               title={exporting ? "내려받는 중" : "보고서 내려받기"}
               aria-label="보고서 내려받기"
               aria-haspopup="menu"
