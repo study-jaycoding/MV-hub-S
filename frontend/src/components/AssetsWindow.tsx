@@ -6,7 +6,7 @@ import type { InfoTarget, PreviewTarget } from "../types";
 import { api } from "../api";
 import { ASSETS_WINDOW_TITLE } from "../lib/popupWindows";
 import { ServerLoginScreen } from "./ServerLoginScreen";
-import { configureOperationContext, watchOperationContext } from "../app/operationContext";
+import { watchPopupOperationContext } from "../app/operationContext";
 import { useCommentWriteContext } from "../lib/commentTarget";
 import { usePageSelectAllGuard } from "../lib/keyGate";
 import { useAppToast } from "../lib/useAppToast";
@@ -30,16 +30,7 @@ export function AssetsWindow() {
   // 계정·연결 문맥 — 이 창은 App 을 거치지 않아 허브 기능 표식·작업 문맥이 비어 있었다(기본값 = 준비됨·로컬). 메인 앱과 같은 근거
   //  (/api/auth/config + 허브 상태)로 읽고, 바뀌면 다시 읽는다. 읽기 전·실패 = 준비 안 됨(코멘트 그림의 [편집]·전송을 막는다 — 어셋 그림 §4)
   const writeContext = useCommentWriteContext();
-  useLayoutEffect(() => {
-    configureOperationContext({
-      key: writeContext?.key ?? "",
-      serverOrigin: writeContext?.serverUrl || window.location.origin,
-      authority: writeContext?.mode === "hub" ? "local" : "team",
-      ready: !!writeContext && (!writeContext.proxying || (!!writeContext.serverAccount
-        && writeContext.expectAccount.toLowerCase() === `acct:${writeContext.serverAccount}`)),
-    });
-    return watchOperationContext();
-  }, [writeContext]);
+  useLayoutEffect(() => watchPopupOperationContext(writeContext), [writeContext]);
 
   useEffect(() => {
     document.title = ASSETS_WINDOW_TITLE; // 허브가 이 제목으로 창을 찾아 올린다

@@ -282,7 +282,7 @@ async function downloadPanelItems(executionId: string, ids: string[], format: un
 export type PanelConfirmation = (indexes?: number[]) => void;
 export async function runPanelScreenAction(name: string, args: Record<string, unknown>, host: ScreenHost, claim: PanelClaim,
   started: number, operation: ReturnType<typeof panelOperation>, live: () => boolean, apply: () => Promise<PanelApply>,
-  actionId?: string, onApplying?: (confirm: PanelConfirmation) => void): Promise<PanelReceipt> {
+  actionId?: string, onApplying?: (confirm: PanelConfirmation) => void, onRefreshFailed?: (note: string) => void): Promise<PanelReceipt> {
   const ids = args.generation_ids as string[];
   const library = host.library;
   const ws = claim.workspace;
@@ -303,7 +303,12 @@ export async function runPanelScreenAction(name: string, args: Record<string, un
     if (indexes === undefined && !(lost && confirmed)) return;
     const changed = indexes === undefined ? ids : indexes.map(i => ids[i]).filter(Boolean);
     return refresh ??= refreshLibrary(library, name, changed, current)
-      .then(() => undefined, () => "저장했지만 목록을 새로 고치지 못했어요");
+      .then(() => undefined, () => {
+        const note = "저장했지만 목록을 새로 고치지 못했어요";
+        // 응답 유실 때는 영수증을 기다리지 않는 완료 사건의 카드에도 알린다.
+        if (confirmed && current()) onRefreshFailed?.(note);
+        return note;
+      });
   };
   if (name !== "library.download") onApplying?.(indexes => {
     confirmed = true;

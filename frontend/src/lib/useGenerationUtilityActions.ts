@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { t } from "./i18n";
+import { API_PAUSED_MESSAGE, getApiPause } from "./http";
 import { api } from "../api";
 import type { Generation, History } from "../types";
 import { downloadItemsForGenerations, downloadMany, downloadZip, nameGenerationItems, type DownloadMode } from "./download";
@@ -50,7 +51,7 @@ export function useGenerationUtilityActions({
           (done, total) => { if (done < total) flash(t("ZIP 묶는 중 {current} / {total}").replace("{total}", String(total)).replace("{current}", String(done + 1))); }, context);
         // 이유가 있는 실패는 그 이유만 알린다 — 일반 실패 글이 덮으면 4GB 안내를 못 본다(묶음 리뷰 R7)
         if (reason === "too_big") flash("ZIP 은 4GB 까지입니다 — Files 로 받으세요");
-        else if (reason === "context_changed") flash(t("계정 또는 서버가 바뀌어 ZIP 받기를 멈췄습니다"));
+        else if (reason === "context_changed") flash(t(getApiPause() ? API_PAUSED_MESSAGE : "계정 또는 서버가 바뀌어 ZIP 받기를 멈췄습니다"));
         else if (!ok) flash("ZIP 을 만들지 못했습니다 — 파일을 받지 못했습니다");
         else if (failed) flash(t("ZIP 에 {ok}개 담음 · 받지 못한 {failed}개는 빠짐").replace("{failed}", String(failed)).replace("{ok}", String(ok)));
         else flash(named.notice ?? t("ZIP 에 {ok}개 담았습니다").replace("{ok}", String(ok)));
@@ -63,7 +64,7 @@ export function useGenerationUtilityActions({
       else if (named.notice) flash(named.notice);
     } catch (error) {
       if (!(error instanceof OperationContextChangedError)) throw error;
-      flash(t("계정 또는 서버가 바뀌어 파일 받기를 멈췄습니다"));
+      flash(t(getApiPause() ? API_PAUSED_MESSAGE : "계정 또는 서버가 바뀌어 파일 받기를 멈췄습니다"));
     } finally {
       bulkBusyRef.current = false;
     }

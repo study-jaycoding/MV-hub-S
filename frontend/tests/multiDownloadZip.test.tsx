@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // 여러 장 다운로드 Files / ZIP 고르기(Jay 12-14 시안 v4) — 선택 막대 ⤓ 다운로드의 작은 창.
 import { invalidateOperationContext } from "../src/app/operationContext";
+import { API_PAUSED_MESSAGE, setApiPause } from "../src/lib/http";
 import { useGenerationUtilityActions } from "../src/lib/useGenerationUtilityActions";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -75,6 +76,20 @@ it("Esc 는 받지 않고 닫는다 · 라이브러리 막대도 같은 창 · �
   act(() => setLang("en"));
   act(() => [...host.querySelectorAll<HTMLButtonElement>(".select-bar > button")].find((b) => b.textContent === "⤓ Download")!.click());
   expect(pop()!.textContent).not.toMatch(/[가-힣]/);
+});
+
+it.each(["files", "zip"] as const)("로그아웃으로 중단한 %s도 API 멈춤 안내를 쓴다", async mode => {
+  const flash = vi.fn();
+  let actions!: ReturnType<typeof useGenerationUtilityActions>;
+  function Host() { actions = useGenerationUtilityActions({ flash, openRecipe: noop }); return null; }
+  act(() => root.render(<Host />));
+  vi.stubGlobal("fetch", vi.fn());
+  setApiPause("hub");
+  try {
+    await actions.bulkDownload([gen("a", "image"), gen("b", "image")], mode);
+    expect(flash).toHaveBeenLastCalledWith(API_PAUSED_MESSAGE);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally { setApiPause(null); }
 });
 
 it("Files 이름 조회 중 전환하면 다음 이름 묶음과 파일 요청 없이 중단을 알린다", async () => {

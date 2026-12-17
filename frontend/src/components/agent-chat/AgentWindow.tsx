@@ -3,7 +3,7 @@
 //  [옆 칸으로 붙이기] = 새 창 모드를 끄고 옆 칸을 연다고 적은 뒤 창을 닫는다 — 메인 창이 storage 알림으로 옆 칸을 연다(docs/status/MVAgent_서랍_새창_2026-11-10.md).
 import { useEffect, useLayoutEffect, useState } from "react";
 import type { PreviewTarget } from "../../types";
-import { configureOperationContext, watchOperationContext } from "../../app/operationContext";
+import { watchPopupOperationContext } from "../../app/operationContext";
 import type { AgentContext } from "../../lib/agentChatApi";
 import { useCommentWriteContext } from "../../lib/commentTarget";
 import { usePageSelectAllGuard } from "../../lib/keyGate";
@@ -32,15 +32,7 @@ export function AgentWindow() {
   const [screen, setScreen] = useState(readScreen);
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
   const writeContext = useCommentWriteContext(); // 크게 보기의 코멘트 저장 문맥 — Assets 창과 같다
-  useLayoutEffect(() => {
-    configureOperationContext({
-      key: writeContext?.key ?? "",
-      serverOrigin: writeContext?.serverUrl || window.location.origin,
-      authority: writeContext?.mode === "hub" ? "local" : "team",
-      ready: !!writeContext,
-    });
-    return watchOperationContext();
-  }, [writeContext]);
+  useLayoutEffect(() => watchPopupOperationContext(writeContext), [writeContext]);
 
   useEffect(() => {
     document.title = "Millionvolt Hub — MV Side";

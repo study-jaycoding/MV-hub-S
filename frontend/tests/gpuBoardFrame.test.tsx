@@ -22,6 +22,7 @@ const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, timing: null as 
   notReady: new Set<string>(), camera: vi.fn(), sync: vi.fn(), patch: vi.fn((..._args: unknown[]) => false), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(), setHovered: vi.fn((_id: string | null) => false),
   setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setErasing: vi.fn(() => 1), setResultExport: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
   waiting: false, wake: undefined as undefined | (() => void),
+  imageSize: undefined as undefined | ((id: string, size: { w: number; h: number }) => void),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
@@ -35,7 +36,7 @@ vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
 }));
 vi.mock("../src/features/canvas/gpu/cardAtlas", () => ({
   atlasTier: (scale: number) => scale,
-  createCardAtlas: (deps: { onDecodeReady?: () => void; decode: (src: string, w: number, h: number) => Promise<unknown> }) => (fx.decode = deps.decode, fx.wake = deps.onDecodeReady, {
+  createCardAtlas: (deps: { onDecodeReady?: () => void; onImageSize?: typeof fx.imageSize; decode: (src: string, w: number, h: number) => Promise<unknown> }) => (fx.decode = deps.decode, fx.wake = deps.onDecodeReady, fx.imageSize = deps.onImageSize, {
     sync: fx.sync, patch: fx.patch, tick: () => { fx.tick(); if (fx.notReady.size) fx.allocate(); return { uploadedPx: 0, pending: fx.waiting ? 1 : 0, baked: 0, waitingForDecode: fx.waiting }; }, lookup: () => fx.waiting ? null : ({ page: 0 }), isReady: (r: { id: string }) => { fx.ready(r.id); return !fx.waiting && !fx.notReady.has(r.id); },
     textureBytes: () => 0, cpuBytes: () => 0, cpuPeak: () => 0, reset() {}, dispose() {},
   }),
@@ -1424,6 +1425,36 @@ it("준비 중 썸네일 대기만 남으면 프레임을 멈추고 완료 신�
   expect(frames).toHaveLength(1);
   await frameAt(2016);
   expect(dispatch).toHaveBeenCalledWith({ type: "prepared", token: 2 });
+});
+
+it.each([300, 150])("Masonry 마지막 300×%i 그림의 굽기가 비율 반영보다 먼저 끝나도 준비에서 검사로 넘어간다", async height => {
+  const { SceneBoard } = await import("../src/components/scene/SceneBoard");
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(130);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 600));
+  const card = { id: "square", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "/media/square.png", name: "square" }] };
+  const scene = { id: "ratio", name: "ratio", created_at: 0, groups: [], edges: [], cards: [card], camera: { z: 0.5, x: 0, y: 0 } };
+  try {
+    fx.waiting = true;
+    await act(async () => root.render(<SceneBoard scene={scene as never} cardShape="masonry" onChange={vi.fn()} />));
+    for (let i = 0; i < 6; i++) await frameAt(2000 + i * 16);
+    const phase = () => host.querySelector(".scene-board")?.getAttribute("data-gpu");
+    expect(phase()).toBe("preparing");
+    fx.waiting = false;
+    fx.tick.mockImplementationOnce(() => fx.imageSize!("square", { w: 300, h: height }));
+    fx.wake!();
+    await frameAt(2200);
+    expect(phase()).toBe("preparing");
+    for (let i = 1; i <= 5; i++) await frameAt(2200 + i * 16);
+    expect(fx.timed).toBe(1);
+    expect(phase()).toBe("gpu");
+    expect(fx.destroyed).toBe(0);
+  } finally {
+    localStorage.removeItem("mvhub.canvas.gpuBoard");
+    localStorage.removeItem("mvhub.canvas.unifiedBoard");
+  }
 });
 
 it("추가 측정 중에는 프레임을 쉬고 최신 그림이 구워진 뒤에만 준비를 알린다", async () => {

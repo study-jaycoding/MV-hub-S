@@ -1,10 +1,38 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { useHubAuth } from "../src/lib/useHubAuth";
 import { clearDownloadDir, downloadDirName, pickDownloadDir, saveToDownloadDir, writeIntoDir } from "../src/lib/downloadDir";
-import { configureOperationContext } from "../src/app/operationContext";
+import { configureOperationContext, downloadDirectoryKey, watchPopupOperationContext } from "../src/app/operationContext";
+import { loadCommentWriteContext } from "../src/lib/commentTarget";
 import { setAccountScope } from "../src/lib/accountScope";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([[false, true], [false, false], [true, true], [undefined, true]] as const)(
+  "본창은 중계할 때만 서버 주소를 쓴다 (proxying=%s, token=%s)", async (proxying, has_token) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const url = "https://one.test";
+    const email = "worker@example.test";
+    setAccountScope(email);
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => Response.json(
+      path === "/api/auth/config" ? { auth_enabled: false } :
+      path === "/api/shared-server/status" ? { configured: true, url, has_token, proxying, email } : { project_ids: [] })));
+    const root = createRoot(document.createElement("div"));
+    let auth!: ReturnType<typeof useHubAuth>;
+    function Probe() { auth = useHubAuth(); return null; }
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      expect(auth.sharedSrv?.url).toBe(url);
+      expect(auth.sharedSrv?.proxying).toBe(proxying);
+      expect(auth.operationServerOrigin).toBe((proxying ?? has_token) ? url : window.location.origin);
+      configureOperationContext({ key: "main", authority: "local", serverOrigin: auth.operationServerOrigin, ready: true });
+      const mainKey = downloadDirectoryKey();
+      const stop = watchPopupOperationContext(await loadCommentWriteContext());
+      try { expect(downloadDirectoryKey()).toBe(mainKey); } finally { stop(); }
+    } finally { act(() => root.unmount()); }
+  });
 
 function folders() {
   const handles = new Map<string, unknown>([["downloadDir", { name: "legacy" }]]);

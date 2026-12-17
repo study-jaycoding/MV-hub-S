@@ -26,7 +26,7 @@ function manualScope(): DownloadScope {
 
 function stopManualDownload(error: unknown): false {
   if (!(error instanceof OperationContextChangedError)) throw error;
-  flashMsg("계정 또는 서버가 바뀌어 파일 받기를 멈췄습니다");
+  flashMsg(getApiPause() ? API_PAUSED_MESSAGE : "계정 또는 서버가 바뀌어 파일 받기를 멈췄습니다");
   return false;
 }
 
@@ -284,6 +284,7 @@ export function downloadGeneration(url: string, genId: string, fallbackName: str
   }
   flashMsg("1개 다운로드 시작");
   const task = (async () => {
+    scope.assertCurrent(); // 이름 요청만으로도 번호가 발급된다.
     const named = (await generationDownloadNames([genId]))[genId];
     const ok = await downloadOne(url, named?.name ?? fallbackName, genId, true, scope);
     if (ok && !named?.numbered) flashMsg(noNumberNotice(1, 1));

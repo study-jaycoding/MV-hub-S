@@ -1,4 +1,5 @@
 import { APP_EVENTS } from "../lib/appEvents";
+import type { CommentWriteContext } from "../lib/commentTarget";
 import { getAccountNamespace, setConnectionKey } from "../lib/accountScope";
 import { getApiPause, getAuthToken } from "../lib/http";
 import { STORAGE_KEYS } from "../lib/storageKeys";
@@ -32,6 +33,16 @@ export function downloadDirectoryKey(): string {
   if (!scope.ready) return "";
   const url = new URL(scope.serverOrigin || window.location.origin, window.location.origin);
   return JSON.stringify(["downloadDir", getAccountNamespace(), scope.authority, url.origin, url.pathname.replace(/\/+$/, "")]);
+}
+
+export function watchPopupOperationContext(ctx: CommentWriteContext | null): () => void {
+  configureOperationContext({
+    key: ctx?.key ?? "",
+    serverOrigin: ctx?.serverUrl || window.location.origin,
+    authority: ctx?.mode === "hub" ? "local" : "team",
+    ready: !!ctx && (!ctx.proxying || (!!ctx.serverAccount && ctx.expectAccount.toLowerCase() === `acct:${ctx.serverAccount}`)),
+  });
+  return watchOperationContext();
 }
 
 export function watchOperationContext(): () => void {

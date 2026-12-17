@@ -2268,14 +2268,16 @@ describe("MV Agent 화면 동작", () => {
     ["사건 먼저 · 부분 성공", [1], true, false, ["b"]],
     ["응답 먼저", [1], false, false, ["b"]],
     ["사건 먼저 · 응답 유실", [1], true, true, ["b"]],
+    ["사건 먼저 · 응답 유실 · 갱신 실패", [1], true, true, ["b"], false],
+    ["유실 먼저 · 뒤늦은 사건 · 갱신 실패", [1], false, true, ["b"], false],
     ["응답 유실 · 무변경", [], false, true, []],
     ["옛 서버 · 정상 응답", undefined, true, false, ["b"]],
     ["옛 서버 · 뒤늦은 유실", undefined, true, true, ["a", "b"]],
     ["옛 서버 · 유실 뒤 사건", undefined, false, true, ["a", "b"]],
-  ] as const)("태그 변경 단일 갱신 — %s", async (_label, indexes, eventFirst, lost, expected) => {
+  ] as const)("태그 변경 단일 갱신 — %s", async (_label, indexes, eventFirst, lost, expected, reloaded = true) => {
     const aid = "a".repeat(32);
     const workspace = { scope: "personal" as const, id: null, name: null };
-    const library = { workspace, reload: vi.fn().mockResolvedValue(true), bumpBoard: vi.fn() };
+    const library = { workspace, reload: vi.fn().mockResolvedValue(reloaded), bumpBoard: vi.fn() };
     const apply = deferred<Response>(), event = deferred<Response>();
     const posted = vi.spyOn(broadcast, "postGenerationTagsSettled").mockImplementation(() => {});
     const result = { kind: "ui_action_result", action_id: aid, ok: !indexes?.length, status: indexes?.length ? "failed" : "done",
@@ -2302,7 +2304,7 @@ describe("MV Agent 화면 동작", () => {
       expect(library.reload).toHaveBeenCalledTimes(expected.length ? 1 : 0);
       expect(posted.mock.calls.map(([change]) => change.ids)).toEqual(expected.length ? [expected] : []);
       expect(texts(".agent-action-text")).toEqual(["서버에서 확인"]);
-      expect(texts(".agent-action-note")).toEqual([]);
+      expect(texts(".agent-action-note")).toEqual(reloaded ? [] : ["저장했지만 목록을 새로 고치지 못했어요"]);
     } finally { posted.mockRestore(); }
   });
 

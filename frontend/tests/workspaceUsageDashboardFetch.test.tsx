@@ -183,6 +183,46 @@ it.each(["usageExport", "usageDetailExport"] as const)("공간 전환 중 도착
   expect(createObjectURL).not.toHaveBeenCalled();
 });
 
+it("전체 적용 모델 조회 중 필터와 같은 공간 크레딧 풀은 유지하고 수치만 숨긴다", async () => {
+  mocks.creditPlan.mockResolvedValue({ month: "2026-11", configured: true, groups: [], topups: [], history: [],
+    pool: { monthly_topup: 100, used_month: 1, balance: 10, balance_seen_at: null } });
+  await render({});
+  const pool = host.querySelector(".credit-card");
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="그래프 모델 필터"]')!;
+  expect(pool).not.toBeNull();
+  await click(".usage-period-all input");
+  let finish!: (value: typeof OVERVIEW) => void;
+  mocks.teamOverview.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await chooseModel();
+  expect(host.querySelector(".usage-overview")).toBeNull();
+  expect(host.querySelector(".usage-two-columns")).toBeNull();
+  expect(host.querySelector(".credit-card")).toBe(pool);
+  expect(host.querySelector('select[aria-label="그래프 모델 필터"]')).toBe(select);
+  expect(select.value).toBe("m1");
+  expect(host.querySelector<HTMLInputElement>(".usage-period-all input")?.checked).toBe(true);
+  await act(async () => finish(OVERVIEW));
+  expect(host.querySelector(".usage-overview")).not.toBeNull();
+  mocks.teamOverview.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await click(".usage-period-trigger");
+  await click(".usage-period-units button:last-child");
+  expect(host.querySelector(".usage-overview")).toBeNull();
+  expect(host.querySelector(".usage-period-popover")).not.toBeNull();
+  expect(host.querySelector(".credit-card")).toBe(pool);
+  await click(".usage-period-all input");
+  await act(async () => finish({ ...OVERVIEW, totals: { ...OVERVIEW.totals, count: 999 } }));
+  expect(host.querySelector(".usage-stat-grid strong")?.textContent).toBe("1");
+  expect(mocks.creditPlan).toHaveBeenCalledTimes(1);
+});
+
+it("기본 사용량 오류는 언어를 바꿔도 원인만 그대로 남긴다", async () => {
+  mocks.teamOverview.mockRejectedValue(new Error("offline"));
+  await render({});
+  await act(async () => { setLang("en"); });
+  expect(host.querySelector(".usage-error")!.textContent).toBe("Could not load usage data. Error: offline");
+  await act(async () => { setLang("ko"); });
+  expect(host.querySelector(".usage-error")!.textContent).toBe("사용량을 불러오지 못했습니다. Error: offline");
+});
+
 it("전체 적용·모델 변경 뒤 실패하면 이전 합계를 숨긴다", async () => {
   await render({});
   await click(".usage-period-all input");

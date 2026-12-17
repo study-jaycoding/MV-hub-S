@@ -399,6 +399,9 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // ë
           () => agentChatApi.applyAction(turnId, ev.action_id, token), ev.action_id, confirm => {
             if (action.result) confirm(action.result.done_indexes);
             else action.confirm = confirm;
+          }, note => {
+            setMessages(messages => messages.map(m => m.kind === "action" && m.actionId === ev.action_id
+              ? { ...m, note } : m));
           })
       : runScreenAction(ev.name, ev.args, host);
     if (!receipt.unknown) action.confirm = undefined;

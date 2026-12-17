@@ -510,12 +510,13 @@ function DrillLabel({
 }
 
 // 재조회 중에는 같은 조건의 마지막 성공값과 오류를 함께 둔다. 조건이 바뀐 첫 렌더부터 이전 값은 쓰지 않는다.
+type UsageError = string | { reason: string };
 function useUsageResult<T>(key: string) {
-  const [result, setResult] = useState<{ key: string; data: T | null; error: string } | null>(null);
+  const [result, setResult] = useState<{ key: string; data: T | null; error: UsageError } | null>(null);
   const matching = result?.key === key ? result : null;
   if (result && !matching) setResult(null);
   const success = (data: T) => setResult(prev => reconcileValueState(prev, { key, data, error: "" }));
-  const fail = (error: string, discard: boolean) => setResult(prev => ({
+  const fail = (error: UsageError, discard: boolean) => setResult(prev => ({
     key, data: !discard && prev?.key === key ? prev.data : null, error,
   }));
   return { data: matching?.data, error: matching?.error, success, fail };
@@ -555,7 +556,9 @@ export function WorkspaceUsageDashboard({
   const describeUsageError = (reason: unknown) =>
     mine && isHttpStatus(reason, 403)
       ? "이 서버 버전은 개인 사용량 조회를 지원하지 않습니다. 서버 업데이트 뒤 표시됩니다."
-      : `사용량을 불러오지 못했습니다. ${String(reason)}`;
+      : { reason: String(reason) };
+  const errorText = (error?: UsageError) => typeof error === "object"
+    ? `${t("사용량을 불러오지 못했습니다.")} ${error.reason}` : error && t(error);
   const [generation, setGeneration] = useState(0);
   const exportId = useRef(0);
   useLayoutEffect(() => {
@@ -576,6 +579,8 @@ export function WorkspaceUsageDashboard({
   const [chartAnchorDate, setChartAnchorDate] = useState(() => new Date());
   const [chartMetric, setChartMetric] = useState<Metric>("credits");
   const [chartModel, setChartModel] = useState("");
+  // 필터는 같은 권한·공간 안에서 유지한다. 이전 조회의 수치는 보관하지 않는다.
+  const [filterModels, setFilterModels] = useState<string[] | null>(null);
   const [selectedWorker, setSelectedWorker] = useState<TeamWorkerRow | null>(null);
   const [selectedProject, setSelectedProject] = useState<TeamProjectRow | null>(null);
   const [loading, setLoading] = useState(true);
@@ -587,6 +592,7 @@ export function WorkspaceUsageDashboard({
   if (selectionScope !== baseScopeKey) {
     setSelectionScope(baseScopeKey);
     setSelectedWorker(null); setSelectedProject(null); setChartModel("");
+    setFilterModels(null);
     setExporting(""); setExportError("");
   }
   const modelDisplayName = useModelDisplayName();
@@ -656,10 +662,20 @@ export function WorkspaceUsageDashboard({
     manageApi.teamOverview(panelFilters)
       .then((nextOverview) => {
         if (!active) return;
-        if (mismatch(nextOverview)) base.fail(scopeError, true);
-        else base.success(nextOverview);
+        if (mismatch(nextOverview)) {
+          setFilterModels(null);
+          base.fail(scopeError, true);
+          return;
+        }
+        base.success(nextOverview);
+        const models = (nextOverview.by_model || []).map(row => row.model).filter(model => model !== "알 수 없음");
+        setFilterModels(previous => panelFilters.model && previous ? previous : reconcileValueState(previous, models));
       })
-      .catch(reason => { if (active) base.fail(describeUsageError(reason), denied(reason)); })
+      .catch(reason => {
+        if (!active) return;
+        if (denied(reason)) setFilterModels(null);
+        base.fail(describeUsageError(reason), denied(reason));
+      })
       .finally(() => active && setLoading(false));
     return () => { active = false; };
     // panelFilters: 기간을 '전체 적용'으로 켜거나 범위를 바꾸면 표·통계도 다시 읽는다.
@@ -696,9 +712,9 @@ export function WorkspaceUsageDashboard({
   ]);
   const chart = useUsageResult<TeamBucket[]>(trendDisplayKey);
   const trend = chart.data;
-  const drillError = drillTargetKey && drill.error && t(drill.error);
-  const error = [...new Set([base.error && t(base.error), workspaceResult.error, exportError,
-    drillError, chart.error && t(chart.error)].filter(Boolean))].join(" · ");
+  const drillError = drillTargetKey && errorText(drill.error);
+  const error = [...new Set([errorText(base.error), errorText(workspaceResult.error), exportError,
+    drillError, errorText(chart.error)].filter(Boolean))].join(" · ");
   useEffect(() => {
     if (showTable) return;
     let active = true;
@@ -954,8 +970,8 @@ export function WorkspaceUsageDashboard({
       {!showTable && !overview && base.error && periodAppliesToAll ? (
         <button type="button" onClick={() => setPeriodAppliesToAll(false)}>{t("전체 적용 해제")}</button>
       ) : null}
-      {!showTable && !overview && drillTargetKey ? <DrillLabel project={selectedProject} worker={selectedWorker} onClear={clearDrill} /> : null}
-      {!showTable && overview ? (
+      {!showTable && !filterModels && drillTargetKey ? <DrillLabel project={selectedProject} worker={selectedWorker} onClear={clearDrill} /> : null}
+      {!showTable && filterModels ? (
         <div className="usage-body">
           {totals && scopedOverview ? <div className="usage-overview">
             <UsageCreditRing
@@ -998,7 +1014,7 @@ export function WorkspaceUsageDashboard({
               후보가 하나뿐인 환불이 97크레딧어치였다 — 거래 후보 분석 기준). 프로젝트·작업자를 고르면 **선택 즉시** 숨긴다:
               상단 카드는 드릴 응답이 아니라 기본 overview 를 읽어서, 서버가 주는 null 만으로는
               안 사라진다(코덱스 리뷰). */}
-          {!drillTargetKey && overview.ledger ? (
+          {!drillTargetKey && overview?.ledger ? (
             <div className="usage-card">
               <div className="usage-card-head">
                 <h3>{mine ? "내 거래" : "팀 거래"} 사용 현황</h3>
@@ -1033,7 +1049,7 @@ export function WorkspaceUsageDashboard({
             focusMember={selectedWorker ? { uid: selectedWorker.creator_uid, name: selectedWorker.creator_name } : null}
           />
 
-          <div className={`usage-two-columns${mine ? " single" : ""}`}>
+          {overview && <div className={`usage-two-columns${mine ? " single" : ""}`}>
             {/* 일반 멤버는 본인 한 명뿐이라 멤버 카드를 빼고 모델 카드를 한 줄 전체로 */}
             {!mine && (
             <div className="usage-card">
@@ -1104,9 +1120,9 @@ export function WorkspaceUsageDashboard({
                 onPageSizeChange={modelPage.setPageSize}
               />
             </div>
-          </div>
+          </div>}
 
-          <div className="usage-two-columns">
+          {overview && <div className="usage-two-columns">
             <div className="usage-card">
               <div className="usage-card-head">
                 <h3>프로젝트 사용량</h3>
@@ -1179,7 +1195,7 @@ export function WorkspaceUsageDashboard({
                 onPageSizeChange={folderPage.setPageSize}
               />
             </div>
-          </div>
+          </div>}
 
           <div className="usage-card usage-chart-card">
             <div className="usage-card-head">
@@ -1202,8 +1218,8 @@ export function WorkspaceUsageDashboard({
                 </label>
                 <select value={chartModel} onChange={(event) => setChartModel(event.target.value)} aria-label="그래프 모델 필터">
                   <option value="">모든 모델</option>
-                  {(overview.by_model || []).filter((row) => row.model !== "알 수 없음").map((row) => (
-                    <option key={row.model} value={row.model}>{modelDisplayName(row.model)}</option>
+                  {filterModels.map((model) => (
+                    <option key={model} value={model}>{modelDisplayName(model)}</option>
                   ))}
                 </select>
                 <div className="usage-segmented">

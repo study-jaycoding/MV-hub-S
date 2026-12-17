@@ -5966,6 +5966,7 @@ export function SceneBoard({
             phase={gpu.mode.phase}
             measurementsPending={gpuMeasureItems.length > 0}
             ratioPending={ratioPending}
+            measurementTick={gpu.mode.phase === "preparing" ? heightTick : undefined}
             token={gpu.mode.token}
             sceneId={cardsSceneId}
             model={gpuModel}

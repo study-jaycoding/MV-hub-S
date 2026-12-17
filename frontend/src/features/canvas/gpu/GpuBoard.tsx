@@ -52,6 +52,7 @@ export interface GpuBoardProps {
   activationPending?: boolean;
   measurementsPending?: boolean;
   ratioPending?: RefObject<boolean>;
+  measurementTick?: number;
   /** 덧판이 덮는 카드 — 그 카드의 GPU 그림을 감춘다(덧판이 준비된 같은 프레임) */
   hiddenId: string | null;
   hiddenIds?: ReadonlySet<string>;
@@ -725,13 +726,13 @@ export function GpuBoard(props: GpuBoardProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.model, props.positions, props.geometry, props.moveDrawing]);
 
-  // 단계가 바뀌면(준비 → 검사 → 그리기) 다시 돈다
+  // 1:1 비율을 배워도 모델 크기는 그대로일 수 있다. 측정 반영 뒤 준비 여부를 한 프레임 다시 본다.
   useEffect(() => {
     st.current.dirty = true;
     if (props.unified && props.phase === "gpu") notifyReady(); // 준비 단계에 끝난 굽기도 처음 켤 때 전달한다
     kick();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.phase, props.token, props.activationPending, props.measurementsPending]);
+  }, [props.phase, props.token, props.activationPending, props.measurementsPending, props.measurementTick]);
 
   const interactionWasActive = useRef(false);
   const clearInteractionHover = (paint = true) => {
