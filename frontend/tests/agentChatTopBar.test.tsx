@@ -55,7 +55,7 @@ describe("MV Agent 머리줄 번개 칸", () => {
     const button = agent()!;
     expect(button.previousElementSibling).toBe(host.querySelector(".topbar .top-ic-group > .topbar-search"));
     expect(button.nextElementSibling!.getAttribute("aria-label")).toBe("편집");
-    expect([button.getAttribute("aria-label"), button.textContent]).toEqual(["MV Agent", ""]);
+    expect([button.getAttribute("aria-label"), button.textContent]).toEqual(["MV Side", ""]); // 화면 이름 = MV Side(Jay 12-17)
     expect([button.querySelectorAll(".top-ic-line").length, button.querySelectorAll(".top-ic-lit").length]).toEqual([1, 1]);
     expect(host.querySelector(".agent-pill")).toBeNull(); // 옛 글자 알약은 없다
     expect([button.getAttribute("aria-pressed"), button.classList.contains("lit")]).toEqual(["false", false]);

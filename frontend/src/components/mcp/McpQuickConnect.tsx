@@ -121,7 +121,7 @@ export function McpQuickConnect({ onSummary, onOpenWindow }: { onSummary?: (text
       <h4>{t("MV·MCP 연결")}</h4>
       <McpScreenControl />
       <p className="settings-lead">
-        {t("내 PC 의 Codex·Claude 앱에서 MV Hub 자료를 쓰고 생성하게 합니다.")} <b>{t("MV Agent 를 연결하면 Claude Code·Codex 는 저절로 연결돼요")}</b>
+        {t("내 PC 의 Codex·Claude 앱에서 MV Hub 자료를 쓰고 생성하게 합니다.")} <b>{t("MV Side 를 연결하면 Claude Code·Codex 는 저절로 연결돼요")}</b>
       </p>
       <div className="settings-install-list">
         {APPS.map((app) => {

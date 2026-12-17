@@ -222,7 +222,8 @@ export const AssetCell = memo(function AssetCell({
           // 고른 수보다 적게 올라갔으면 알린다(조작 규칙 42) — 서버는 한 번에 올리는 수에 상한이 있고(20개) 미디어가 아닌 파일은 건너뛴다.
           //  전엔 그 수를 버리고 '고른 수만큼 복사됨'이라고 했다(21개를 고르면 20개만 올라가고 21개 복사됨).
           if (result.copied < result.asked) {
-            flashMsg(`${result.asked}개 중 ${result.copied}개만 복사했습니다 — 한 번에 올릴 수 있는 수를 넘었거나, 올릴 수 없는 파일이 섞였습니다.`);
+            flashMsg(t("{asked}개 중 {copied}개만 복사했습니다 — 한 번에 올릴 수 있는 수를 넘었거나, 올릴 수 없는 파일이 섞였습니다.")
+              .replace("{asked}", String(result.asked)).replace("{copied}", String(result.copied)));
           }
         })
         .catch((err) => {

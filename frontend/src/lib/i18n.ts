@@ -3,7 +3,7 @@
 //  · 영어 표현은 짧고 직관적인 UI 용어로(장황한 직역 금지).
 //  · 언어 변경은 useSyncExternalStore 로 즉시 리렌더(새로고침 불필요).
 import { useSyncExternalStore } from "react";
-import { type Lang, loadLang, saveLang } from "./theme";
+import { type Lang, LANG_KEY, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
@@ -444,7 +444,7 @@ const EN: Record<string, string> = {
   "등록·허용 설정 완료": "Registration and permissions configured",
   "바깥 앱 연결": "External app connection",
   "연결 다시 확인": "Recheck connections",
-  "MV Agent 를 연결하면 Claude Code·Codex 는 저절로 연결돼요": "Connecting MV Agent also connects Claude Code and Codex",
+  "MV Side 를 연결하면 Claude Code·Codex 는 저절로 연결돼요": "Connecting MV Side also connects Claude Code and Codex",
   "연결하면 이 PC 의 Claude Code·Codex 에서도 MV Hub 를 바로 쓰고 생성해요(생성마다 묻지 않음 · 요청한 생성은 크레딧)": "Connecting also enables MV Hub in Claude Code and Codex on this PC (no per-generation prompts; requested generation uses credits)",
   "대화는 내 Claude 구독 사용량을 써요(한도를 넘으면 내 Claude 추가 사용 설정대로) · 요청한 생성은 MV 크레딧 · 이 PC 의 MV 계정은 같은 Claude 로그인을 써요": "Chat uses your Claude subscription (and your extra usage settings beyond its limit). Requested generation uses MV credits. MV accounts on this PC share the Claude sign-in.",
 
@@ -1383,8 +1383,8 @@ const EN: Record<string, string> = {
   "계속 사용하는 MCP 연결": "Persistent MCP connection",
   "LLM 프로그램 연결": "Connect an LLM app",
   "한 번 연결하면 Codex·Claude Code·Claude 데스크톱 채팅에서 MV Hub의 자료를 조회하고 생성할 수 있습니다.": "Connect once and Codex, Claude Code or Claude desktop chat can browse MV Hub and generate.",
-  "현재 계정이 접근 가능한 모든 공간의 자료와 MV Agent 대화 기록 조회, 사용자 요청에 따른 크레딧 사용을 허용합니다. 이후 생성마다 앱 승인을 누르지 않습니다.":
-    "Allows browsing every space this account can access and your MV Agent chat history, and spending credits on your requests. You won't need to approve each generation in the app.",
+  "현재 계정이 접근 가능한 모든 공간의 자료와 MV Side 대화 기록 조회, 사용자 요청에 따른 크레딧 사용을 허용합니다. 이후 생성마다 앱 승인을 누르지 않습니다.":
+    "Allows browsing every space this account can access and your MV Side chat history, and spending credits on your requests. You won't need to approve each generation in the app.",
   "Codex·Claude 연결 허용": "Allow Codex · Claude",
   "다른 MCP 프로그램 설정": "Set up another MCP app",
   "저장된 연결 확인": "Check saved connections",
@@ -2115,6 +2115,47 @@ const EN: Record<string, string> = {
   // `기본값이 지금 "Y"에 쓰이고 있습니다 — …` → `The default is currently used by "Y" — change that one first.`
   "기본값이 지금": "The default is currently used by",
   "에 쓰이고 있습니다 — 그쪽을 먼저 바꾸세요.": " — change that one first.",
+  // 어셋 창 알림·툴팁(12-17 — 영어 화면에서 한국어로 나오던 것)
+  "이 폴더의 태그·색을 아직 받지 못했습니다 — 받은 뒤에 고칠 수 있습니다.": "This folder's tags and colors haven't loaded yet — you can edit them once they load.",
+  "변경 적용 실패 — 서버 상태로 되돌렸습니다": "Change failed — restored the server state",
+  "변경 적용 실패 — 서버에 닿지 않아 되돌리지도 못했습니다. 화면의 값은 저장되지 않았습니다(다시 열면 서버 값이 보입니다).":
+    "Change failed — couldn't reach the server to restore it either. The value on screen wasn't saved (reopen to see the server value).",
+  "코멘트 전송 실패 — 다시 시도하세요": "Comment failed to send — please try again",
+  "끌기 도우미가 준비 중이에요 — 잠시 뒤 다시 끌어 주세요.": "The drag helper is getting ready — try dragging again in a moment.",
+  "끌기 시작 시간이 지나 취소했어요 — 다시 끌어 주세요.": "The drag timed out and was cancelled — please drag again.",
+  "이 PC에 꺼낼 수 있는 원본이 없습니다.": "No originals on this PC to drag out.",
+  "폴더용 파일은 {files}/{total}개 준비됐어요. 나머지 {missing}개는 Hub에서 원본 파일을 찾지 못했어요.":
+    "{files}/{total} files are ready for folders. Hub couldn't find the originals for the other {missing}.",
+  "폴더용 파일은 {files}/{total}개 준비됐어요. 보드·Hub는 파일이 준비되지 않은 항목도 받아 원본을 가져옵니다.":
+    "{files}/{total} files are ready for folders. Board and Hub still accept the rest and fetch the originals.",
+  "한 번에 {max}장까지 끌어낼 수 있습니다(지금 {n}장). 나눠서 끌어주세요.": "You can drag out up to {max} at a time (now {n}). Please drag in smaller batches.",
+  "{asked}개 중 {copied}개만 복사했습니다 — 한 번에 올릴 수 있는 수를 넘었거나, 올릴 수 없는 파일이 섞였습니다.":
+    "Copied only {copied} of {asked} — over the per-upload limit, or some files can't be uploaded.",
+  "{n}건 로컬 저장됨 · 폴더 보관 예약 실패": "{n} saved locally · couldn't schedule folder storage",
+  "이미 가져오는 중인 파일입니다.": "This file is already being imported.",
+  "더블클릭: 폴더 열기": "Double-click: open folder",
+  "미들클릭: 새 탭으로 열기": "Middle-click: open in a new tab",
+  "파일": "Files",
+  "폴더 묶음 보기": "Group by folder",
+  "하위 폴더의 파일까지 한 장씩 보기": "Show every file, including subfolders",
+  "카드 {n}장 — 그래프는 {max}장까지 그립니다. 폴더로 들어가거나 필터·검색으로 줄이세요.":
+    "{n} cards — the graph draws up to {max}. Open a folder or narrow it with filters or search.",
+  "들어가기": "Open",
+  "다시": "Retry",
+  "이 창에서는 그래프 밖으로 끌어낼 수 없습니다 — 격자 보기에서 끌어 주세요": "Can't drag out of the graph in this window — drag from the grid view",
+  "폴더 카드는 끌어낼 수 없습니다 — 폴더로 들어가 파일을 끌어 주세요": "Folder cards can't be dragged out — open the folder and drag the files",
+  "밖으로 끌어 놓으면 캔버스·프롬프트·바탕화면으로": "Drop outside to send to the canvas, prompt or desktop",
+  "원본 복사 · 파일 {n}장": "Copy originals · {n} files",
+  "기본값으로 되돌리기 — 이 폴더에서 옮긴 카드 자리도": "Reset to defaults — including cards you moved in this folder",
+  "함께 쓰는 카드가 많은 키워드부터 몇 개를 점으로 둘지 — 오른쪽 끝 = 전부": "How many keywords to show as dots, most shared first — far right = all",
+  "파일명": "File name",
+  "S·T·C 표시": "Show S·T·C",
+  "끄면 카드의 S·T·C 단추 대신 왼쪽 위 작은 원 — 켜진 것만 색": "When off, a small dot at the top left replaces the S·T·C buttons — colored only when on",
+  "{label} — 카드 {n}장이 함께 씀 · 누르면 이어진 카드만": "{label} — shared by {n} cards · click to show only linked cards",
+  // MV Side(옛 MV Agent) 칸
+  "MV Side 옆 칸 닫기": "Close the MV Side panel",
+  "MV Side — 오른쪽에 대화칸 열기": "MV Side — open the chat panel on the right",
+  "MV Side 칸 너비 조절": "Resize the MV Side panel",
 };
 
 let _lang: Lang = loadLang();
@@ -2130,6 +2171,18 @@ export function setLang(lang: Lang): void {
 
 export function getLang(): Lang {
   return _lang;
+}
+
+// 다른 창(본창·어셋·관리 창)에서 언어를 바꾸면 이미 열린 이 창도 따라간다 — storage 알림은 바꾼 창이 아닌 다른 창에만 온다(12-17).
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== LANG_KEY && event.key !== null) return;
+    const next = loadLang();
+    if (next === _lang) return;
+    _lang = next;
+    document.documentElement.setAttribute("lang", next);
+    _subs.forEach((f) => f());
+  });
 }
 
 /** 한국어 원문 → 현재 언어 문자열. 영어 매핑 없으면 한국어 그대로. */

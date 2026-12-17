@@ -1278,7 +1278,8 @@ describe("MV Agent 칸 폭·서랍·새 창", () => {
     render(true);
     await flush();
     expect([panel().classList.contains("popout"), host.querySelector(".agent-resize")]).toEqual([true, null]);
-    expect(heads()).toEqual(["대화 목록", "옆 칸으로 붙이기", "새 대화", "정보"]);
+    // 새 창 머리 = 붙이기가 띄우기와 같은 오른쪽 끝 자리 · 왼쪽 [옆 칸 닫기] 없음(Jay 12-17 A안)
+    expect(heads()).toEqual(["대화 목록", "새 대화", "정보", "옆 칸으로 붙이기"]);
     act(() => button("옆 칸으로 붙이기")!.click());
     expect(docked).toBe(1);
   });

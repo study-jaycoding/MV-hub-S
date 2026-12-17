@@ -88,7 +88,7 @@ it("처음 — 목록을 읽어 앱마다 상태(해제된 연결은 안 셈)·�
   expect(host.querySelectorAll(".mcp-screen-control input")).toHaveLength(1);
   expect(host.querySelector<HTMLInputElement>(".mcp-screen-control input")!.checked).toBe(false);
   expect(onSummary).toHaveBeenLastCalledWith("연결됨 · Codex");
-  expect(host.textContent).toContain("MV Agent 를 연결하면 Claude Code·Codex 는 저절로 연결돼요");
+  expect(host.textContent).toContain("MV Side 를 연결하면 Claude Code·Codex 는 저절로 연결돼요");
 });
 
 it("[한 번에 연결] — 세 앱을 계정 기준·생성 허용으로 한 번에 등록, 건너뛴 앱은 까닭과 [다시 연결]", async () => {

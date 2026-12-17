@@ -100,7 +100,7 @@ describe("백업 칸", () => {
     current.shared = { ...current.shared, state, pending: 1, unsent_roles: ["content", "trash", "agent_chat", "asset_mounts"] };
     await mount(current);
     const warning = host.querySelector(".settings-backup-warn")!;
-    expect(warning.textContent).toContain("서버에 안 간 것: 작업 기록(생성물·캔버스·편집) · 휴지통 · MV Agent 대화 · 폴더 등록");
+    expect(warning.textContent).toContain("서버에 안 간 것: 작업 기록(생성물·캔버스·편집) · 휴지통 · MV Side 대화 · 폴더 등록");
     expect(warning.textContent).toContain("앱이 실행 중이면 자동으로 다시 확인합니다");
     expect(warning.textContent).not.toContain("1시간");
     expect(warning.textContent).not.toMatch(/[…\.]\s*$/);

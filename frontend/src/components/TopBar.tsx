@@ -178,20 +178,21 @@ export function TopBar({
           value={filters.search}
           onSearch={onSearch}
         />
-        {/* MV Agent — 검색칸 바로 뒤 번개 아이콘 칸(Jay 11-10 시안 자리 1·I 번개, 옛 글자 알약 대체). 칸이 열린 동안 라임 투톤, 다시 누르면 닫기 */}
+        {/* MV Side(옛 MV Agent, 12-17 Jay 이름) — 검색칸 바로 뒤 번개 아이콘 칸(Jay 11-10 시안 자리 1·I 번개, 옛 글자 알약 대체). 칸이 열린 동안 라임 투톤, 다시 누르면 닫기 */}
         {onToggleAgent && hubHasFeature(AGENT_CHAT_FEATURE) && (
           <button
             type="button"
             className={`top-ic-btn agent-btn${agentOpen ? " lit" : ""}`}
             onClick={onToggleAgent}
-            title={t(agentOpen ? "MV Agent 옆 칸 닫기" : "MV Agent — 오른쪽에 대화칸 열기")}
-            aria-label="MV Agent"
+            title={t(agentOpen ? "MV Side 옆 칸 닫기" : "MV Side — 오른쪽에 대화칸 열기")}
+            aria-label="MV Side"
             aria-pressed={!!agentOpen}
           >
             <AgentIcon />
           </button>
         )}
-        {onOpenEdit && (
+        {/* 편집 — 개발 서버(test_dev 5173)에서만. 릴리스 빌드에선 단추를 숨긴다(Jay 12-17) */}
+        {onOpenEdit && import.meta.env.DEV && (
           <button
             className={`top-ic-btn${editOpen ? " lit" : ""}`}
             onClick={editOpen ? () => pickTab(filters.tab) : onOpenEdit}

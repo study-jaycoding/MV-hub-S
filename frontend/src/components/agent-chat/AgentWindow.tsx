@@ -43,7 +43,7 @@ export function AgentWindow() {
   }, [writeContext]);
 
   useEffect(() => {
-    document.title = "Millionvolt Hub — MV Agent";
+    document.title = "Millionvolt Hub — MV Side";
     const onStorage = (event: StorageEvent) => {
       if (event.key === STORAGE_KEYS.agentPanelScreen) setScreen(readScreen());
     };

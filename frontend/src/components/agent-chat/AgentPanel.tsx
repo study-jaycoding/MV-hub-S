@@ -661,7 +661,7 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
     };
 
   return (
-    <aside className={`agent-panel${popout ? " popout" : ""}${chat.running ? " is-running" : ""}`} aria-label="MV Agent" {...dropHandlers}>
+    <aside className={`agent-panel${popout ? " popout" : ""}${chat.running ? " is-running" : ""}`} aria-label="MV Side" {...dropHandlers}>
       {dropping && (
         <div className={`agent-drop${dropping === "blocked" ? " blocked" : ""}`} aria-hidden="true">
           <span className="agent-drop-ic">{dropping === "blocked" ? "!" : "＋"}</span>
@@ -671,7 +671,7 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
       )}
       {!popout && (
         <div className="agent-resize" role="separator" tabIndex={0} aria-orientation="vertical"
-          aria-label={t("MV Agent 칸 너비 조절")} aria-valuemin={MIN_W} aria-valuemax={maxWidth()} aria-valuenow={clampWidth(width)}
+          aria-label={t("MV Side 칸 너비 조절")} aria-valuemin={MIN_W} aria-valuemax={maxWidth()} aria-valuenow={clampWidth(width)}
           title={t("드래그하여 너비 조절 · 더블클릭하여 기본 너비로 복원")}
           onPointerDown={(event) => {
             if (event.button !== 0 || !event.isPrimary || drag.current) return;
@@ -705,13 +705,8 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
             aria-expanded={drawer} title={t("대화 목록")} aria-label={t("대화 목록")}>
             <MenuIcon />
           </button>
-          {popout ? (
-            onDock && (
-              <button type="button" className="agent-ic" onClick={onDock} title={t("옆 칸으로 붙이기")} aria-label={t("옆 칸으로 붙이기")}>
-                <SidePanelIcon />
-              </button>
-            )
-          ) : (
+          {/* 옆 칸에서만 [옆 칸 닫기] — 새 창은 창의 X 로 닫고, 붙이기는 오른쪽 끝 띄우기 자리(Jay 12-17 A안) */}
+          {!popout && (
             <button type="button" className="agent-ic" onClick={onClose} title={t("옆 칸 닫기")} aria-label={t("옆 칸 닫기")}>
               <SidePanelIcon />
             </button>
@@ -734,10 +729,19 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
             <InfoIcon />
             {!screenOn && <span className="agent-info-dot" aria-hidden="true" />}
           </button>
-          {!popout && onPopOut && (
-            <button type="button" className="agent-ic" onClick={onPopOut} title={t("새 창으로 띄우기")} aria-label={t("새 창으로 띄우기")}>
-              <PopOutIcon />
-            </button>
+          {/* 오른쪽 끝 한 자리 = 옆 칸 ⇄ 새 창(Jay 12-17 A안) — 옆 칸에선 띄우기, 새 창에선 붙이기 */}
+          {popout ? (
+            onDock && (
+              <button type="button" className="agent-ic" onClick={onDock} title={t("옆 칸으로 붙이기")} aria-label={t("옆 칸으로 붙이기")}>
+                <DockIcon />
+              </button>
+            )
+          ) : (
+            onPopOut && (
+              <button type="button" className="agent-ic" onClick={onPopOut} title={t("새 창으로 띄우기")} aria-label={t("새 창으로 띄우기")}>
+                <PopOutIcon />
+              </button>
+            )
           )}
         </div>
       </header>
@@ -1921,7 +1925,7 @@ function FolderIcon() { return <MenuGlyph><path d="M2 4.5c0-.8.6-1.5 1.5-1.5h3l1
 function ArchiveIcon() { return <MenuGlyph><rect x="2" y="3" width="12" height="3" rx="1" /><path d="M3 6v6c0 .6.4 1 1 1h8c.6 0 1-.4 1-1V6M6.5 8.5h3" /></MenuGlyph>; }
 function TrashIcon() { return <MenuGlyph><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.2c0 .5.5.8 1 .8h3.8c.5 0 .9-.3 1-.8l.6-8.2" /></MenuGlyph>; }
 
-/** 옆 칸 닫기(새 창에서는 옆 칸으로 붙이기) — 오른쪽 칸이 채워진 창(Jay 11-10 시안 — 이미지의 사이드바 단추를 오른쪽 칸으로) */
+/** 옆 칸 닫기 — 오른쪽 칸이 채워진 창(Jay 11-10 시안 — 이미지의 사이드바 단추를 오른쪽 칸으로) */
 function SidePanelIcon() {
   return (
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth={1.7}
@@ -1957,6 +1961,18 @@ function MenuIcon() {
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth={1.7}
       strokeLinecap="round" aria-hidden="true">
       <path d="M4 6.5h16M4 12h11M4 17.5h7" />
+    </svg>
+  );
+}
+
+/** 옆 칸으로 붙이기 — 오른쪽 칸이 채워진 창 + 그 칸으로 들어가는 화살표(Jay 12-17 시안 A) */
+function DockIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth={1.7}
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M15.5 4.5h2.5a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5h-2.5Z" fill="currentColor" />
+      <path d="M6.5 12h5.5M9.5 9.5 12 12l-2.5 2.5" />
     </svg>
   );
 }
