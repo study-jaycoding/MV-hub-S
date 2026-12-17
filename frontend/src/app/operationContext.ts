@@ -21,9 +21,17 @@ export function invalidateOperationContext(): void { epoch++; clearGenerationRea
 export function configureOperationContext(next: {
   key: string; serverOrigin: string; authority: "local" | "team"; ready: boolean;
 }): void {
-  setConnectionKey(next.key);
-  if (JSON.stringify(next) !== JSON.stringify(scope)) { scope = { ...next }; invalidateOperationContext(); }
+  const changed = JSON.stringify(next) !== JSON.stringify(scope);
+  if (changed) { scope = { ...next }; invalidateOperationContext(); }
   synchronizeCredentials();
+  setConnectionKey(next.key, changed);
+}
+
+// 본창과 분리 창의 연결 key 형식은 다르다. 폴더에는 공통 서버 주소와 계정만 사용한다.
+export function downloadDirectoryKey(): string {
+  if (!scope.ready) return "";
+  const url = new URL(scope.serverOrigin || window.location.origin, window.location.origin);
+  return JSON.stringify(["downloadDir", getAccountNamespace(), scope.authority, url.origin, url.pathname.replace(/\/+$/, "")]);
 }
 
 export function watchOperationContext(): () => void {

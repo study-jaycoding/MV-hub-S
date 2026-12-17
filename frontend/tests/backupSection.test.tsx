@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
 vi.mock("../src/api", () => ({ api, GEN_PAGE: 200 }));
 
 import { HttpError } from "../src/lib/http";
+import { setLang } from "../src/lib/i18n";
 import { BackupSection, backupSummary, backupWarnings } from "../src/components/settings/BackupSection";
 import type { BackupContinuityStatus, BackupRetentionStatus } from "../src/lib/assetsApi";
 
@@ -105,6 +106,12 @@ describe("백업 칸", () => {
     expect(warning.textContent).not.toContain("1시간");
     expect(warning.textContent).not.toMatch(/[…\.]\s*$/);
     expect(warning.getAttribute("aria-live")).toBe("polite");
+    try {
+      act(() => setLang("en"));
+      expect(warning.textContent).toContain("MV Side conversations");
+      expect(warning.textContent).not.toMatch(/[가-힣]/);
+    } finally { act(() => setLang("ko")); }
+    expect(warning.textContent).toContain("MV Side 대화");
   });
 
   it.each(["pending", "uploading", "success"])("status: %s에는 추가 경고가 없음", async (state) => {

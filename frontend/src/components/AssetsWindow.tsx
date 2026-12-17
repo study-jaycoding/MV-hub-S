@@ -35,7 +35,8 @@ export function AssetsWindow() {
       key: writeContext?.key ?? "",
       serverOrigin: writeContext?.serverUrl || window.location.origin,
       authority: writeContext?.mode === "hub" ? "local" : "team",
-      ready: !!writeContext,
+      ready: !!writeContext && (!writeContext.proxying || (!!writeContext.serverAccount
+        && writeContext.expectAccount.toLowerCase() === `acct:${writeContext.serverAccount}`)),
     });
     return watchOperationContext();
   }, [writeContext]);

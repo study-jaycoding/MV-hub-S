@@ -64,7 +64,7 @@ const fail = (summary: string): ScreenReceipt => ({ ok: false, summary, data: {}
 
 function board(host: ScreenHost, sceneId: unknown, edit: boolean): SceneScreenHandle | ScreenReceipt {
   const scene = host.scene();
-  if (!scene || typeof sceneId !== "string" || scene.sceneId !== sceneId) return fail("그 씬을 이 창의 캔버스에서 열어 주세요");
+  if (!scene || typeof sceneId !== "string" || scene.sceneId !== sceneId) return fail("그 캔버스를 이 창에서 열어 주세요");
   if (edit && scene.insideComfy?.()) return fail("Comfy 안쪽을 보고 있어요 — 밖으로 나온 뒤 캔버스를 바꿔 주세요");
   if (edit && !scene.canEdit()) return fail("보기 모드라 바꿀 수 없어요");
   return scene;
@@ -184,7 +184,7 @@ export function undoScreenAction(undo: ScreenUndo, host: ScreenHost, later: stri
     return { ok: false, message: "그 뒤 회색 표시가 바뀌어 되돌릴 수 없어요" };
   }
   const scene = host.scene();
-  if (!scene || scene.sceneId !== undo.sceneId) return { ok: false, message: "그 씬을 이 창의 캔버스에서 열어 주세요" };
+  if (!scene || scene.sceneId !== undo.sceneId) return { ok: false, message: "그 캔버스를 이 창에서 열어 주세요" };
   if (scene.insideComfy?.()) return { ok: false, message: "Comfy 안쪽을 보고 있어요 — 밖으로 나온 뒤 되돌려 주세요" };
   if (!scene.canEdit()) return { ok: false, message: "보기 모드라 바꿀 수 없어요" };
   const now = sceneFingerprint(scene.snapshot()); // 확인과 명령 사이에 다른 편집이 끼지 않게 한 처리 안에서
@@ -231,12 +231,12 @@ async function refreshLibrary(host: LibraryHost, name: string, ids: string[], cu
   }
 }
 
-async function downloadPanelItems(ids: string[], format: unknown, grant: { indexes: number[]; owner: string },
+async function downloadPanelItems(executionId: string, ids: string[], format: unknown, grant: { indexes: number[]; owner: string },
   workspace: LibraryHost["workspace"], context: DownloadScope["context"], current: () => boolean): Promise<PanelReceipt> {
   const outcomes = new Map<string, string>();
   const allowed = grant.indexes.map(i => ids[i]);
   const assertCurrent = () => { if (!current()) throw new OperationContextChangedError(); };
-  const scope: DownloadScope = { context, assertCurrent, onOutcome: (id, state) => { outcomes.set(id, state); } };
+  const scope: DownloadScope = { context, executionId, assertCurrent, onOutcome: (id, state) => { outcomes.set(id, state); } };
   const notes: string[] = [];
   let started = false;
   try {
@@ -278,9 +278,11 @@ async function downloadPanelItems(ids: string[], format: unknown, grant: { index
   return { ok: !!(data.saved || data.requested) && !data.failed && !data.unknown, data, summary };
 }
 
-/** 칸 전용. 서버 쓰기는 apply 응답으로 확정한다. 다운로드만 브라우저가 결과를 낸다. */
+/** 이 창에서 실제로 apply를 시작한 쓰기만 완료 사건으로도 갱신한다. */
+export type PanelConfirmation = (indexes?: number[]) => void;
 export async function runPanelScreenAction(name: string, args: Record<string, unknown>, host: ScreenHost, claim: PanelClaim,
-  started: number, operation: ReturnType<typeof panelOperation>, live: () => boolean, apply: () => Promise<PanelApply>): Promise<PanelReceipt> {
+  started: number, operation: ReturnType<typeof panelOperation>, live: () => boolean, apply: () => Promise<PanelApply>,
+  actionId?: string, onApplying?: (confirm: PanelConfirmation) => void): Promise<PanelReceipt> {
   const ids = args.generation_ids as string[];
   const library = host.library;
   const ws = claim.workspace;
@@ -294,20 +296,31 @@ export async function runPanelScreenAction(name: string, args: Record<string, un
     if (!current() || expired()) return stopped();
     if (!confirmed) return fail("휴지통 이동을 취소했어요");
   }
+  let refresh: Promise<string | undefined> | undefined;
+  let lost = false, confirmed = false;
+  const reloadOnce = (indexes?: number[]) => {
+    // 구버전 사건에는 인덱스가 없다. 응답까지 잃었을 때만 발급 범위 전체를 다시 읽는다.
+    if (indexes === undefined && !(lost && confirmed)) return;
+    const changed = indexes === undefined ? ids : indexes.map(i => ids[i]).filter(Boolean);
+    return refresh ??= refreshLibrary(library, name, changed, current)
+      .then(() => undefined, () => "저장했지만 목록을 새로 고치지 못했어요");
+  };
+  if (name !== "library.download") onApplying?.(indexes => {
+    confirmed = true;
+    void reloadOnce(indexes);
+  });
   let result: PanelApply;
   try {
     result = await apply();
   } catch {
+    lost = true;
+    if (confirmed) await reloadOnce();
     return { ...fail("결과를 확인하지 못했어요 — 화면에서 확인해 주세요"), settled: true, unknown: true };
   }
   if ("indexes" in result) {
-    return downloadPanelItems(ids, args.format, result, library.workspace, operation, () => current() && !expired());
+    return downloadPanelItems(`panel:${actionId ?? crypto.randomUUID()}`, ids, args.format, result, library.workspace, operation, () => current() && !expired());
   }
   const receipt: PanelReceipt = { ...result, settled: true };
-  try {
-    await refreshLibrary(library, name, (result.data.done ?? []).map(i => ids[i]), current);
-  } catch {
-    receipt.note = "저장했지만 목록을 새로 고치지 못했어요";
-  }
+  receipt.note = await reloadOnce(result.data.done ?? []);
   return receipt;
 }
