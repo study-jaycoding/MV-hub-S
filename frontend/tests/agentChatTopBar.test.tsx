@@ -57,6 +57,12 @@ describe("MV Agent 머리줄 번개 칸", () => {
     expect(button.nextElementSibling!.getAttribute("aria-label")).toBe("편집");
     expect([button.getAttribute("aria-label"), button.textContent]).toEqual(["MV Side", ""]); // 화면 이름 = MV Side(Jay 12-17)
     expect([button.querySelectorAll(".top-ic-line").length, button.querySelectorAll(".top-ic-lit").length]).toEqual([1, 1]);
+    // 그림 = 두 말풍선(Jay 12-17 F2) — 큰 말풍선은 작은 말풍선 둘레에서 끊긴다(가림판). 가림판·그라데이션 id 는 서로 달라야 엉뚱하게 가려지지 않는다
+    const line = button.querySelector(".top-ic-line")!, lit = button.querySelector(".top-ic-lit")!;
+    expect([line.querySelectorAll(":scope > path").length, line.querySelectorAll(":scope > path[mask]").length]).toEqual([2, 1]);
+    const ids = [...button.querySelectorAll("mask, linearGradient")].map((el) => el.id);
+    expect([ids.length, new Set(ids).size]).toEqual([3, 3]);
+    expect(lit.querySelector("g[mask]")!.getAttribute("mask")).toBe(`url(#${lit.querySelector("mask")!.id})`);
     expect(host.querySelector(".agent-pill")).toBeNull(); // 옛 글자 알약은 없다
     expect([button.getAttribute("aria-pressed"), button.classList.contains("lit")]).toEqual(["false", false]);
     act(() => button.click());
