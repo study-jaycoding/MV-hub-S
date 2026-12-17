@@ -39,9 +39,13 @@ class ProbeError(RuntimeError):
     pass
 
 
+class IsolationFailure(ProbeError):
+    """격리 위반이나 증거 형식 불일치가 확인돼 다시 연결할 때까지 기억할 실패."""
+
+
 def _require(condition, reason="격리 점검 자료가 없거나 형식이 달라요"):
     if not condition:
-        raise ProbeError(reason)
+        raise IsolationFailure(reason)
 
 
 def _object(pairs):
@@ -54,7 +58,7 @@ def _loads(data):
     try:
         return json.loads(data, object_pairs_hook=_object)
     except (ValueError, RecursionError, TypeError):
-        raise ProbeError("격리 점검 자료를 읽지 못했어요") from None
+        raise IsolationFailure("격리 점검 자료를 읽지 못했어요") from None
 
 
 def _bytes(data):
@@ -138,7 +142,8 @@ def _features(prefix, flags):
     try:
         result = subprocess.run(command, env=process.child_env(), stdin=subprocess.DEVNULL, capture_output=True,
                                 creationflags=process.CREATE_NO_WINDOW if os.name == "nt" else 0, timeout=60)
-        _require(result.returncode == 0, "Codex 기능 목록을 확인하지 못했어요")
+        if result.returncode:
+            raise ProbeError("Codex 기능 목록을 확인하지 못했어요")
         rows = {}
         for line in result.stdout.decode("utf-8").splitlines():
             match = re.fullmatch(r"([A-Za-z0-9_][A-Za-z0-9_.-]*)\s+([a-zA-Z][a-zA-Z _-]*)\s+(true|false)", line.strip())
@@ -146,7 +151,9 @@ def _features(prefix, flags):
             rows[match[1]] = match[3] == "true"
         _require(CODEX_KEEP <= rows.keys(), "Codex 기능 목록에 code_mode_host가 없어요")
         return rows
-    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+    except UnicodeError:
+        raise IsolationFailure("Codex 기능 목록 형식이 달라요") from None
+    except (OSError, subprocess.TimeoutExpired):
         raise ProbeError("Codex 기능 목록을 읽지 못했어요") from None
 
 
@@ -187,13 +194,28 @@ def _declarations(description):
     _require(_names(headings) == _names(declared), "중첩 도구 선언이 일치하지 않아요")
 
 
+def _check_tool_fields(value, inspected=()):
+    # 별도로 검사하는 도구 목록 외에는 중첩된 새 도구 필드도 허용하지 않는다.
+    if isinstance(value, list):
+        for entry in value:
+            _check_tool_fields(entry)
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            if key not in inspected:
+                _require("tool" not in key.lower(), "점검 요청에 알 수 없는 도구 항목이 있어요")
+                _check_tool_fields(child)
+
+
 def validate_request(body, model):
     _require(isinstance(body, dict) and "additional_tools" not in body and body.get("model") == model, "점검 요청의 모델이 달라요")
+    _require(body.get("tool_choice", "auto") == "auto" and isinstance(body.get("parallel_tool_calls", False), bool))
+    _check_tool_fields(body, ("input", "tools", "tool_choice", "parallel_tool_calls"))
     sources = [body["tools"]] if "tools" in body else []
     inputs = body.get("input", [])
     _require(isinstance(inputs, list))
     for entry in inputs:
         _require(isinstance(entry, dict))
+        _check_tool_fields(entry, ("tools", "additional_tools"))
         if entry.get("type") == "additional_tools":
             _require("tools" in entry or "additional_tools" in entry)
         for key in ("tools", "additional_tools"):
@@ -206,8 +228,10 @@ def validate_request(body, model):
             _require(isinstance(group, dict) and "additional_tools" not in group and group.get("type") == "namespace" and
                      group.get("name") == "functions" and isinstance(group.get("tools"), list) and group["tools"],
                      "허용하지 않은 도구 이름 공간 " + str(group.get("name", "") if isinstance(group, dict) else "")[:100])
+            _check_tool_fields(group, ("tools",))
             for tool in group["tools"]:
                 _require(isinstance(tool, dict) and "tools" not in tool and "additional_tools" not in tool)
+                _check_tool_fields(tool)
                 name, kind = tool.get("name"), tool.get("type")
                 _require(tool.get("namespace", group["name"]) == group["name"],
                          "허용하지 않은 도구 이름 공간 " + str(tool.get("namespace", ""))[:100])
@@ -248,22 +272,25 @@ def capture(command, model, run):
             super().handle()
 
         def send_error(self, *args, **kwargs):
-            results.append("예상하지 않은 공급자 요청이에요")
+            results.append(IsolationFailure("예상하지 않은 공급자 요청이에요"))
             self.close_connection = True
 
         def do_POST(self):
-            reason = "점검 요청 본문을 확인하지 못했어요"
+            reason = ProbeError("점검 요청 본문을 확인하지 못했어요")
             try:
                 validate_headers(self.headers)
                 size = int(self.headers.get("Content-Length", "0"))
                 _require(self.path == "/v1/responses" and 0 < size <= 8 * 1024 * 1024)
                 data = self.rfile.read(size)
-                _require(len(data) == size)
+                if len(data) != size:
+                    raise ProbeError("점검 요청 본문을 확인하지 못했어요")
                 validate_request(_loads(data), model)
                 reason = None
             except ProbeError as exc:
-                reason = str(exc)
-            except (ValueError, OSError):
+                reason = type(exc)(str(exc))  # 원문을 참조하는 예외의 traceback은 보관하지 않는다.
+            except ValueError:
+                reason = IsolationFailure("점검 요청 본문을 확인하지 못했어요")
+            except OSError:
                 pass
             finally:
                 results.append(reason)
@@ -272,7 +299,7 @@ def capture(command, model, run):
 
     class Server(HTTPServer):
         def handle_error(self, *args):
-            results.append("점검 요청을 읽지 못했어요")
+            results.append(ProbeError("점검 요청을 읽지 못했어요"))
 
     with Server(("127.0.0.1", 0), Handler) as server:
         port = server.server_address[1]
@@ -291,9 +318,11 @@ def capture(command, model, run):
         finally:
             server.shutdown()
             thread.join()
+    if not results:
+        raise ProbeError("모델 점검 요청 한 건을 확인하지 못했어요")
     _require(len(results) == 1, "모델 점검 요청 한 건을 확인하지 못했어요")
     if results[0]:
-        raise ProbeError(results[0])
+        raise results[0]
 
 
 def validate_rollout(records, thread, model, nonce, version, expected_turn=None):
@@ -361,6 +390,8 @@ def validate_rollout(records, thread, model, nonce, version, expected_turn=None)
 def check_rollout(thread, model, nonce, version, expected_turn=None):
     _require(isinstance(thread, str) and re.fullmatch(r"[0-9a-fA-F-]{36}", thread))
     paths = list((install.codex_home() / "sessions").rglob(f"rollout-*-{thread}.jsonl"))
+    if not paths:
+        raise ProbeError("이번 점검 실행 기록을 찾지 못했어요")
     _require(len(paths) == 1, "이번 점검 실행 기록을 찾지 못했어요")
     with paths[0].open("rb") as stream:
         validate_rollout((_loads(raw) for raw in stream), thread, model, nonce, version, expected_turn)

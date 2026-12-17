@@ -197,6 +197,10 @@ export function AgentSettings({ engines, usage, connection, codexConnection, ext
                   : codex?.available ? <span className="ok">{t("연결됨")}</span>
                   : codex?.installed !== false && !codexInstalling ? <span className="warn">{agentReason(codex?.reason || "쓸 수 없음")}</span> : null}
               </small>{codexError && <small className="agent-codex-error" role="alert">{agentReason(codexError)}</small>}</span>
+              {codex?.enabled && !codexManual && !codexNeedsInstall && !codexWaiting && (
+                <button type="button" className="agent-settings-btn" aria-label={t("Codex 다시 연결")} disabled={codexBusy}
+                  onClick={() => onSetCodexEnabled(true)}>{codexBusy ? t("새 판 확인 중") : t("다시 연결")}</button>
+              )}
               {!codexManual && (!codexNeedsInstall || codexWaiting || codexInstalling || codexLoginFailed) && <button type="button" className="agent-settings-btn" disabled={codexBusy && !codex?.enabled && !codexWaiting && !codexInstalling}
                 aria-label={codex?.enabled ? t("Codex 끄기") : t("Codex 연결")}
                 onClick={() => codex?.enabled || codexWaiting || codexInstalling || codexBusy ? onSetCodexEnabled(false)

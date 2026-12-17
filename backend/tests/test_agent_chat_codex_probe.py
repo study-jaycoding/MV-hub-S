@@ -152,7 +152,7 @@ def test_capture_is_loopback_only_and_ephemeral(monkeypatch, tmp_path):
     monkeypatch.setattr(probe, "HTTPServer", Server)
     REAL_CAPTURE(["fake", "exec"], MODEL, run)
     headers["authorization"] = "secret"
-    with pytest.raises(probe.ProbeError) as caught:
+    with pytest.raises(probe.IsolationFailure) as caught:
         REAL_CAPTURE(["fake", "exec"], MODEL, run)
     assert "secret" not in str(caught.value) and not list(tmp_path.iterdir())
     assert seen == ["shutdown", "closed"] * 2
@@ -226,6 +226,70 @@ def test_probe_failure_is_scoped_to_model_combination(isolated, monkeypatch):
     monkeypatch.setenv("FAKE_AGENT_SCENARIO", "codex_probe_ok")
     codex.enable(OTHER, automatic=True)
     assert len(FakeJob.instances) == 2 and codex.marker()
+
+
+@pytest.mark.parametrize("scenario", ["failed", "timeout", "missing_rollout", "reap"])
+def test_transient_probe_failure_retries_next_turn(isolated, monkeypatch, scenario):
+    codex.enable(MODEL)
+    previous = codex.marker()["checks"]
+    with monkeypatch.context() as patch:
+        if scenario == "missing_rollout":
+            patch.setattr(probe.Path, "rglob", lambda *args: iter(()))
+        elif scenario == "reap":
+            attempts = iter([False, True])
+            patch.setattr(FakeJob, "reap", lambda self: next(attempts))
+        else:
+            patch.setenv("FAKE_AGENT_SCENARIO", "codex_probe_" + scenario)
+            if scenario == "timeout":
+                patch.setattr(codex, "PROBE_TIMEOUT", 0.03)
+        with pytest.raises(codex.CodexError) as error:
+            codex.enable(OTHER, automatic=True)
+        assert "다시 연결" not in str(error.value)
+    assert codex.marker()["checks"] == previous
+    codex.enable(OTHER, automatic=True)
+    assert len(FakeJob.instances) == 3
+    assert list(codex.marker()["checks"].values()) == [True, True]
+
+
+@pytest.mark.parametrize("reconnect", [None, OTHER])
+def test_reconnect_clears_confirmed_failure_for_nondefault_model(isolated, monkeypatch, reconnect):
+    codex.enable(MODEL)
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", "codex_probe_wrong_nonce")
+    for _ in range(2):
+        with pytest.raises(codex.CodexError, match="응답.*다시 연결"):
+            codex.enable(OTHER, automatic=True)
+    assert len(FakeJob.instances) == 2
+    assert any(value is not True for value in codex.marker()["checks"].values())
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", "codex_probe_ok")
+    codex.enable(reconnect)
+    assert all(value is True for value in codex.marker()["checks"].values())
+    assert len(FakeJob.instances) == 3
+    codex.enable(OTHER, automatic=True)
+    assert len(FakeJob.instances) == (4 if reconnect is None else 3)
+
+
+@pytest.mark.parametrize("where", ["root", "input", "nested"])
+def test_probe_rejects_unknown_tool_fields(where):
+    body = request_body()
+    body.update(tool_choice="auto", parallel_tool_calls=False)
+    probe.validate_request(body, MODEL)
+    target = {"root": body, "input": body["input"][0], "nested": body["input"][0]["tools"][0]}[where]
+    target["extraTools"] = [{"name": "browser"}]
+    with pytest.raises(probe.ProbeError):
+        probe.validate_request(body, MODEL)
+
+
+def test_transient_reconnect_drops_stale_success_and_preserves_other_models(isolated, monkeypatch):
+    codex.enable(MODEL)
+    codex.enable(OTHER, automatic=True)
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", "codex_probe_failed")
+    with pytest.raises(codex.CodexError):
+        codex.enable(None)
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", "codex_probe_ok")
+    codex.enable(OTHER, automatic=True)
+    assert len(FakeJob.instances) == 3
+    codex.enable(MODEL, automatic=True)
+    assert len(FakeJob.instances) == 4
 
 
 def test_features_disable_all_names_regardless_of_user_config(isolated):

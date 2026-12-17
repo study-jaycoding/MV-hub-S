@@ -1635,6 +1635,10 @@ const EN: Record<string, string> = {
   "중첩 도구 선언이 일치하지 않아요": "The nested tool declarations do not match.",
   "끄지 못한 Codex 기능": "Could not disable Codex features",
   "예상하지 않은 점검 항목": "Unexpected check item",
+  "다시 연결": "Reconnect",
+  "Codex 다시 연결": "Reconnect Codex",
+  "설정에서 다시 연결하면 다시 확인해요": "Reconnect in Settings to run the check again.",
+  "점검 요청에 알 수 없는 도구 항목이 있어요": "The check request contains an unknown tool field.",
   "허용하지 않은 도구 이름 공간": "Unexpected tool namespace",
   "허용하지 않은 중첩 도구": "Unexpected nested tool",
   "허용하지 않은 도구": "Unexpected tool",
@@ -2249,6 +2253,13 @@ export function t(ko: string): string {
 
 /** 점검에서 찾은 CLI 이름은 유지하고 원인만 번역한다. */
 export function agentReason(message: string): string {
+  const hint = "설정에서 다시 연결하면 다시 확인해요";
+  const suffix = " · " + hint;
+  if (message.endsWith(suffix)) return translateAgentReason(message.slice(0, -suffix.length)) + " · " + t(hint);
+  return translateAgentReason(message);
+}
+
+function translateAgentReason(message: string): string {
   for (const key of ["허용하지 않은 도구 이름 공간", "허용하지 않은 도구", "허용하지 않은 중첩 도구", "예상하지 않은 점검 항목", "끄지 못한 Codex 기능"]) {
     if (message.startsWith(key + " ")) return t(key) + message.slice(key.length);
   }

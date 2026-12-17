@@ -35,6 +35,7 @@ PLAN_NAMES = {"go": "Go", "plus": "Plus", "pro": "Pro", "prolite": "Pro Lite", "
 
 
 CodexError = probe.ProbeError
+RECONNECT_HINT = " · 설정에서 다시 연결하면 다시 확인해요"
 
 
 class ReapError(CodexError):
@@ -198,32 +199,36 @@ def _run_job(command, work, env, prompt, capture=False, stopped=lambda: False):
             if capture:
                 # 의도한 HTTP 400은 허용해도 모델 없는 단계에서 도구 실행은 허용하지 않는다.
                 if any(event["kind"] in ("tool", "violation") for event in parser.feed(raw)):
-                    raise CodexError("연결 점검에서 허용하지 않은 동작이 나왔어요")
+                    raise probe.IsolationFailure("연결 점검에서 허용하지 않은 동작이 나왔어요")
                 continue
             record = probe._loads(raw)
             if not isinstance(record, dict):
-                raise CodexError("점검 사건을 읽지 못했어요")
+                raise probe.IsolationFailure("점검 사건을 읽지 못했어요")
             if record.get("type") == "turn.started":
                 if not thread or turns:
-                    raise CodexError("점검 차례 완료를 확인하지 못했어요")
+                    raise probe.IsolationFailure("점검 차례 완료를 확인하지 못했어요")
                 turns += 1
             if "turn_id" in record:
                 if turn_id is not None and turn_id != record["turn_id"]:
-                    raise CodexError("점검 차례 완료를 확인하지 못했어요")
+                    raise probe.IsolationFailure("점검 차례 완료를 확인하지 못했어요")
                 turn_id = record["turn_id"]
             for event in parser.feed(raw):
                 if event["kind"] == "violation" or (event["kind"] == "tool" and event["name"] != "check_connection"):
-                    raise CodexError("연결 점검에서 허용하지 않은 동작이 나왔어요")
+                    raise probe.IsolationFailure("연결 점검에서 허용하지 않은 동작이 나왔어요")
                 if event["kind"] == "tool":
-                    if not turns or completed or event["status"] == "failed":
+                    if not turns or completed:
+                        raise probe.IsolationFailure("점검 차례 완료를 확인하지 못했어요")
+                    if event["status"] == "failed":
                         raise CodexError("연결 점검을 통과하지 못했어요")
                     calls += event["status"] == "done"
                 if event["kind"] == "session":
                     if thread is not None:
-                        raise CodexError("점검 세션이 둘 이상이에요")
+                        raise probe.IsolationFailure("점검 세션이 둘 이상이에요")
                     thread = event["cli_session_id"]
                 if event["kind"] == "result":
-                    if completed or not event["ok"]:
+                    if completed:
+                        raise probe.IsolationFailure("점검 차례 완료를 확인하지 못했어요")
+                    if not event["ok"]:
                         raise CodexError("연결 점검을 통과하지 못했어요")
                     completed = True
     finally:
@@ -240,7 +245,9 @@ def _run_job(command, work, env, prompt, capture=False, stopped=lambda: False):
         raise CodexError("연결 점검 시간이 초과됐어요")
     if stopped():
         raise CodexError("연결이 취소됐어요")
-    if not capture and (not completed or turns != 1 or calls != 1 or not thread):
+    if completed and (turns != 1 or calls != 1 or not thread):
+        raise probe.IsolationFailure("점검 차례 완료를 확인하지 못했어요")
+    if not capture and not completed:
         raise CodexError("점검 차례 완료를 확인하지 못했어요")
     return thread, turn_id
 
@@ -309,7 +316,7 @@ def enable(model: str | None, still_current=lambda: None, chain_id: str | None =
                 checks = {}
             cached = automatic and key in checks
             if cached and checks[key] is not True:
-                raise CodexError(str(checks[key]))
+                raise CodexError(str(checks[key]) + RECONNECT_HINT)
 
             def cancelled():
                 return stopped() or (_read("codex_pending.json") or {}).get("token") != token
@@ -325,6 +332,15 @@ def enable(model: str | None, still_current=lambda: None, chain_id: str | None =
                 snapshot.verify()
 
             current()
+            if not automatic and saved:
+                # 설정은 첫 모델로 연결한다. 다른 모델의 실패도 풀되, 통과한 적 없는 모델은
+                # 다음 차례에서 반드시 점검한다. 재점검 중 일시 실패해도 이전 성공을 쓰지 않는다.
+                retained = {k: True for k, value in checks.items() if value is True and k != key}
+                if retained != checks:
+                    with _lock("codex_enabled.lock", wait=True):
+                        current()
+                        _write("codex_enabled.json", {**saved, "checks": retained})
+                    checks = retained
             failure = None
             try:
                 if not cached:
@@ -335,21 +351,24 @@ def enable(model: str | None, still_current=lambda: None, chain_id: str | None =
                     _probe(prefix, model, work, snapshot, flags, version, current, cancelled)
             except ReapError:
                 raise
-            except CodexError as exc:
+            except probe.IsolationFailure as exc:
                 failure = str(exc)
+            except CodexError:
+                current()  # 점검 중 끈 경우에는 일반 취소보다 기존 연결 해제 사유가 우선한다.
+                raise
             if not cached:
                 latest = process.engine_prefix("codex")
                 if not latest or process.verified_codex(latest) != (prefix, version) or probe.catalog().path != snapshot.path:
                     raise CodexError("점검 중 Codex 판이나 모델 목록이 바뀌었어요")
             with _lock("codex_enabled.lock", wait=True):
                 current()
-                if not cached and (not failure or saved):
-                    checks[key] = failure or True
+                if (failure is not None and saved) or (failure is None and not cached):
+                    checks[key] = failure if failure is not None else True
                     _write("codex_enabled.json", {"version": version, "policy": CODEX_POLICY,
                                                   "target": process.codex_target(prefix), "checks": checks,
                                                   "at": datetime.now(timezone.utc).isoformat()})
-                if failure:
-                    raise CodexError(failure)
+                if failure is not None:
+                    raise probe.IsolationFailure(failure + RECONNECT_HINT)
                 return Checked(prefix, snapshot, flags, identity, version, account)
         except (OSError, process.OutputLimit) as exc:
             raise CodexError("연결 점검을 실행하지 못했어요") from exc
