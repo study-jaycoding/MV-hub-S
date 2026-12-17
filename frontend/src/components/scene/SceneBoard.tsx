@@ -168,7 +168,7 @@ import { getLang, useT } from "../../lib/i18n";
 import type { Generation, InfoTarget, PreviewItem, PreviewTarget, Project, WorkspaceContext } from "../../types";
 import { normalizeSceneWorkspace } from "../../lib/sceneWorkspace";
 import { SceneMinimap, type MinimapBox } from "./SceneMinimap";
-import { GpuPrepPill } from "./GpuPrepPill";
+import { GpuPrepPill, GpuPrepVeil, firstPrepVeil } from "./GpuPrepPill";
 import { createGpuPrepStore } from "../../features/canvas/api";
 import { NodeTip } from "./NodeTip";
 import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
@@ -1454,6 +1454,10 @@ export function SceneBoard({
   // 하나의 판을 끄는 렌더에서도 DOM을 잇는다. flag effect를 기다리면 빈 옛 덧판 경로를 한 번 거친다.
   const gpuView = gpu.mode.phase === "gpu" && (!unifiedFlag || gpuFlag);
   const unifiedView = unifiedEnabled && gpuView;
+  // GPU 준비 표시 — 장면을 연 뒤 첫 준비는 판 위 흐린 막(Jay 12-17 시안 B), 그 뒤 다시 하는 준비는 줌 막대 옆 알약(12-16)
+  const gpuPreparing = unifiedEnabled && (gpu.mode.phase === "preparing" || gpu.mode.phase === "probing");
+  const prepVeilMemo = useRef({ sceneId: "", token: -1 });
+  const gpuPrepVeil = firstPrepVeil(prepVeilMemo.current, gpuPreparing, gpu.mode.sceneId, gpu.mode.token, gpu.mode.idle);
   const cardEditAllowed = gpu.editAllowed || unifiedEnabled;
   // 결과 수 배지도 줌과 함께 0.75~1.5 배(Jay 12-01) — 결과가 하나라도 있는 New·Comfy 카드가 있을 때만 카메라를 듣는다.
   //  배지 조건(variantBadgeCount — 둘 이상, 또는 대표가 휴지통에 가고 하나 남음 = '1')을 모두 덮는 넓은 조건이라 배지를 놓치지 않는다(Codex 리뷰)
@@ -6393,6 +6397,7 @@ export function SceneBoard({
       )}
       {/* 캔버스 ref가 붙은 뒤 한 곳에서 배율을 듣는다. */}
       <DrawOverlay key={`draw:${scene.id}`} enabled={railTool === "draw" || cards.some(card => card.kind === "stroke")} pathRef={drawingPathRef} canvasRef={canvasRef} cameraSource={cameraSource} />
+      {gpuPrepVeil && <GpuPrepVeil store={gpuPrep} token={gpu.mode.token} probing={gpu.mode.phase === "probing"} />}
       {mmBounds && mmBoxes.length > 0 && (
         <SceneMinimap
           movePreview={unifiedView ? moveMinimap : undefined}
@@ -6407,7 +6412,7 @@ export function SceneBoard({
           updateRef={mmUpdateRef}
           onNavigate={navigateTo}
           zoom={guardedZoom}
-          prepSlot={unifiedEnabled && (gpu.mode.phase === "preparing" || gpu.mode.phase === "probing")
+          prepSlot={gpuPreparing && !gpuPrepVeil
             ? <GpuPrepPill store={gpuPrep} token={gpu.mode.token} probing={gpu.mode.phase === "probing"} /> : null}
         />
       )}
