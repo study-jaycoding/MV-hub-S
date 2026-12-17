@@ -179,6 +179,8 @@ describe("cardAtlas", () => {
     atlas.tick(); // a 를 취소하고 b 시작
     sizes.get("/a")!({ w: 300, h: 100 });
     sizes.get("/b")!({ w: 200, h: 100 });
+    atlas.sync([req("b", "/next")], new Set(["b"]), 1, 2);
+    sizes.get("/b")!({ w: 500, h: 250 }); // 같은 id, 이전 세대
     expect(onImageSize.mock.calls).toEqual([["b", { w: 200, h: 100 }]]);
     atlas.dispose();
   });

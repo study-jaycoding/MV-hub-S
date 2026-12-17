@@ -50,6 +50,8 @@ export interface GpuBoardProps {
   bodyMoving?: () => boolean;
   interacting?: () => boolean;
   activationPending?: boolean;
+  measurementsPending?: boolean;
+  ratioPending?: RefObject<boolean>;
   /** 덧판이 덮는 카드 — 그 카드의 GPU 그림을 감춘다(덧판이 준비된 같은 프레임) */
   hiddenId: string | null;
   hiddenIds?: ReadonlySet<string>;
@@ -254,7 +256,7 @@ export function GpuBoard(props: GpuBoardProps) {
     const s = st.current;
     if (!s.atlas) return false;
     const ids = visibleIds(camera(), live.current.model);
-    for (const r of live.current.model.requests) if (ids.has(r.id) && !s.atlas.lookup(r.id)) return false;
+    for (const r of preparedRef.current.requests) if (ids.has(r.id) && !s.atlas.isReady(r)) return false;
     return true;
   };
 
@@ -470,7 +472,8 @@ export function GpuBoard(props: GpuBoardProps) {
       drawNow();
     }
     const resting = now - s.lastCameraAt >= REST_MS;
-    if (p.phase === "preparing" && s.preparedSent !== p.token && resting && allVisibleBaked()) {
+    const measuring = p.measurementsPending || p.ratioPending?.current;
+    if (p.phase === "preparing" && !measuring && s.preparedSent !== p.token && resting && allVisibleBaked()) {
       s.preparedSent = p.token;
       p.dispatch({ type: "prepared", token: p.token });
     }
@@ -504,7 +507,7 @@ export function GpuBoard(props: GpuBoardProps) {
     s.bakedPrev = baked > 0 || uploaded > 0;
     // 준비 단계에서는 아직 그릴 수 없는 화면의 dirty 표시로 프레임을 반복하지 않는다.
     const preparing = p.phase === "preparing";
-    const atlasWork = !waitingForDecode && (pending > 0 || (preparing && s.preparedSent !== p.token));
+    const atlasWork = !waitingForDecode && (pending > 0 || (preparing && !measuring && s.preparedSent !== p.token));
     const busy = atlasWork || (s.dirty && !preparing) || !!s.slide || !!s.probe ||
       (p.phase === "probing" && p.activationPending) || s.longCandidates.length > 0 || now - s.lastCameraAt < INTERACT_WINDOW_MS;
     if (busy) kick();
@@ -525,7 +528,7 @@ export function GpuBoard(props: GpuBoardProps) {
     // 그릴 수 없는 그림 — 아틀라스가 지금 작업(취소·세대 검사 통과)일 때만 알린다. 어느 카드인지는 SceneBoard 가 카드 단위로 기억한다(그 카드가 바뀌면 풀림)
     s.atlas = createCardAtlas({ uploader: renderer, now: () => performance.now(), makeCanvas, decode: decodeImage, onDecodeReady: kick, physicalScale: props.unified,
       onUndrawable: (id) => { if (!s.failed) live.current.onUndrawable?.(id, s.sceneId); },
-      onImageSize: (id, size) => { if (!s.failed) live.current.onImageSize?.(id, size); } });
+      onImageSize: (id, size) => { if (!s.failed && live.current.sceneId === s.sceneId) live.current.onImageSize?.(id, size); } });
     s.lowLod = Math.round(live.current.cameraSource.getSnapshot().z * 100) <= SCENE_LOD_PCT;
     const board = live.current.boardRef.current;
     const measure = () => {
@@ -728,7 +731,7 @@ export function GpuBoard(props: GpuBoardProps) {
     if (props.unified && props.phase === "gpu") notifyReady(); // 준비 단계에 끝난 굽기도 처음 켤 때 전달한다
     kick();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.phase, props.token, props.activationPending]);
+  }, [props.phase, props.token, props.activationPending, props.measurementsPending]);
 
   const interactionWasActive = useRef(false);
   const clearInteractionHover = (paint = true) => {

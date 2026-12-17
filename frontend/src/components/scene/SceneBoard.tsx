@@ -947,6 +947,8 @@ export function SceneBoard({
     }
   }, [metadataContentsKey, metadataScope]);
   const cardsById = useMemo(() => new Map(cards.map((c) => [c.id, displayStrokeCard(c)] as const)), [cards]);
+  const cardsByIdRef = useRef(cardsById);
+  cardsByIdRef.current = cardsById;
   // U8: 위치·크기 대신 내용·입력 순서를 의존값으로 쓴다. 표시 기하는 아래 live map에서 합친다.
   // Display values ignore position/size, but connected source order still invalidates them. Legacy GPU view stays unchanged.
   const cacheComfyDisplay = !gpuFlag || unifiedEnabled;
@@ -1431,9 +1433,10 @@ export function SceneBoard({
   // GPU 판 굽기가 디코드하며 안 그림 원본 크기 — 한 장짜리 레퍼런스만 진짜 카드가 그림을 띄울 때와 같은 비율을 배운다(처음 마우스를 올릴 때
   //  카드 크기가 바뀌지 않게, 12-17). 생성 카드는 생성 설정 비율이 있고 생성 중엔 원천이 로고라 배우지 않는다
   const onGpuImageSize = useCallback((id: string, size: { w: number; h: number }) => {
-    const card = cardsRef.current.find((c) => c.id === id);
-    if (card?.kind === "reference" && followsCanvasCardShape(card)) learnMediaRatioRef.current?.(id, size.w, size.h);
-  }, []);
+    if (cardsSceneIdRef.current !== cardsSceneId) return;
+    const card = cardsByIdRef.current.get(id);
+    if (card?.kind === "reference" && card.refs?.length === 1) learnMediaRatioRef.current?.(id, size.w, size.h);
+  }, [cardsSceneId]);
   const gpuKindsUnsupported = useMemo(() => gpuFlag && cards.some((c) => !BOARD_KINDS.has(c.kind)), [gpuFlag, cards]);
   const gpuDecodeFailed = gpuFlag && cards.some(c => {
     const failed = gpuUndrawable.get(c.id);
@@ -1703,6 +1706,9 @@ export function SceneBoard({
   // 보기 창 Masonry 의 실제 비율 — 결과 카드·한 장짜리 레퍼런스 속 그림·영상이 뜨면 잰다(Jay 12-10). load 는 거품이 없어 잡기 단계로 받고,
   //  열 때 한꺼번에 떠도 다시 그리기는 프레임마다 한 번(카드 부품은 그대로 둔다)
   //  GPU 판이 그리는 카드는 DOM 그림이 없다 — 굽기 디코드가 안 원본 크기로 같은 길(learnMediaRatioRef)을 쓴다(onGpuImageSize)
+  // 디코드 알림부터 다음 크기 반영까지, 이전 모델로 준비 완료를 알리지 않는다.
+  const ratioPending = useRef(false);
+  useLayoutEffect(() => { ratioPending.current = false; }, [heightTick, cardShape]);
   const learnMediaRatioRef = useRef<((id: string, w: number, h: number) => void) | null>(null);
   useLayoutEffect(() => {
     const root = scrollRef.current;
@@ -1711,7 +1717,10 @@ export function SceneBoard({
     const learn = (id: string, w: number, h: number) => {
       if (!w || !h || Math.abs((canvasMediaRatios.get(id) ?? 0) - w / h) < 0.01) return;
       canvasMediaRatios.set(id, w / h);
-      if (cardShape === "masonry" && !frame) frame = requestAnimationFrame(() => { frame = 0; bumpHeights((n) => n + 1); });
+      if (cardShape === "masonry" && !frame) {
+        ratioPending.current = true;
+        frame = requestAnimationFrame(() => { frame = 0; bumpHeights((n) => n + 1); });
+      }
     };
     learnMediaRatioRef.current = learn;
     const onMedia = (event: Event) => {
@@ -2350,11 +2359,9 @@ export function SceneBoard({
     return { el, id: hit?.part !== "edge" ? hit?.id : undefined,
       role: hit?.part === "in" ? hit.role : undefined, comfyInput: hit?.part === "in" ? hit.comfyInput : undefined };
   };
-  const wireCards = useRef(cardsById);
-  wireCards.current = cardsById;
   const comfyWireHint = (sourceId: string, drop: ReturnType<typeof wireTargetAt>, links: SceneEdge[]) => {
     const toId = drop.id;
-    const byId = wireCards.current;
+    const byId = cardsByIdRef.current;
     const source = byId.get(sourceId), to = toId && !lockedCardIdsRef.current.has(toId) ? byId.get(toId) : undefined;
     if (!source || to?.kind !== "comfy" || source === to) return { hint: undefined, rejected: false };
     const key = drop.comfyInput;
@@ -4962,6 +4969,13 @@ export function SceneBoard({
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gpuActive, gpuTemporaryDom, cardsSceneId, gpuAppearance, heightTick, gpuBuildContext, fill, refWorkspaceId, cardShape, cardScale]);
+  // 첫 측정은 기다리되, 같은 준비 차례에서 추가 측정이 생겨도 이미 올린 아틀라스는 유지한다.
+  const mountedGpu = useRef<{ sceneId: string; token: number } | null>(null);
+  const keepGpu = mountedGpu.current?.sceneId === cardsSceneId && mountedGpu.current.token === gpu.mode.token;
+  const showGpu = !!gpuModel && gpu.mode.phase !== "dom" && (gpu.mode.phase !== "preparing" || !gpuMeasureItems.length || keepGpu);
+  useLayoutEffect(() => {
+    mountedGpu.current = showGpu ? { sceneId: cardsSceneId, token: gpu.mode.token } : null;
+  }, [showGpu, cardsSceneId, gpu.mode.token]);
   /** 측정 결과 반영 — 최신 요청(같은 씬·카드가 있고 지문이 그대로)일 때만. 늦은 결과는 버린다. 저장은 하지 않는다(화면 크기 값만). */
   const onGpuMeasured = (sceneId: string, results: GpuMeasureResult[], complete = true) => {
     if (sceneId !== cardsSceneId) return;
@@ -5945,11 +5959,13 @@ export function SceneBoard({
         <b>놓을 자리</b>
         <span className="scene-drop-hint-pill" />
       </div>
-      {gpuModel && gpu.mode.phase !== "dom" && (gpu.mode.phase !== "preparing" || !gpuMeasureItems.length) && (
+      {showGpu && gpuModel && gpu.mode.phase !== "dom" && (
         // 본체는 처음 켤 때 불러온다(lazy) — 불러오는 동안은 준비 단계라 DOM 판이 그대로 보인다
         <Suspense fallback={null}>
           <GpuBoard
             phase={gpu.mode.phase}
+            measurementsPending={gpuMeasureItems.length > 0}
+            ratioPending={ratioPending}
             token={gpu.mode.token}
             sceneId={cardsSceneId}
             model={gpuModel}

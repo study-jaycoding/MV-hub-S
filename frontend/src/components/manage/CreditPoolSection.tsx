@@ -250,7 +250,7 @@ export function CreditPoolSection({
   const [hidden, setHidden] = useState(false);
   const scopeRef = useRef("");
   // 공간·계정·연결이 바뀔 때만 비운다 — 같은 범위의 주기 재조회는 카드를 둔 채 성공 응답으로만 바꾼다(깜빡임, 2026-12-17).
-  const fetchScope = JSON.stringify([workspaceId, getAccountNamespace(), getConnectionKey(), getAuthToken()]);
+  const fetchScope = JSON.stringify([scope, workspaceId, getAccountNamespace(), getConnectionKey(), getAuthToken()]);
 
   useEffect(() => {
     const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
@@ -270,8 +270,8 @@ export function CreditPoolSection({
       })
       .catch((reason) => {
         if (!current()) return;
-        // 구서버(라우트 없음)·소속 아님(403)은 구역 자체를 숨긴다 — 오류 배너로 대시보드를 어지럽히지 않는다.
-        if (isRouteMissing(reason) || isHttpStatus(reason, 403)) {
+        // 구서버(라우트 없음)·로그인 또는 권한 상실(401·403)은 구역 자체를 숨긴다 — 오류 배너로 대시보드를 어지럽히지 않는다.
+        if (isRouteMissing(reason) || isHttpStatus(reason, 401, 403)) {
           setView(null);
           setHidden(true);
           return;
