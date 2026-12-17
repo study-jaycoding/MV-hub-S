@@ -35,7 +35,7 @@ function deferred<T>() {
 
 const ENGINES = [
   { id: "claude", available: true, version: "2.1.296", reason: null, state: "ready", subscription: "Max", efforts: ["low", "medium", "high", "xhigh", "max"],
-    models: [{ id: "opus", label: "Opus 5.5" }, { id: "sonnet", label: "Sonnet 5.5" }, { id: "haiku", label: "Haiku 5.5" }, { id: "fable", label: "Fable 5.1" }] },
+    models: [{ id: "opus", label: "Opus" }, { id: "sonnet", label: "Sonnet" }, { id: "haiku", label: "Haiku" }, { id: "fable", label: "Fable" }] },
   { id: "codex", enabled: true, available: true, version: "0.162.0-alpha.17.2", reason: null, efforts: ["low", "medium", "high"],
     models: [{ id: "gpt-6.1-sol", label: "GPT-6.1 Sol" }, { id: "gpt-6-astra", label: "GPT-6 Astra" }] },
 ];
@@ -236,7 +236,7 @@ describe("Ask Agent 옆 칸", () => {
     act(() => button("Codex 연결")!.click());
     await flush();
     expect(button("Codex 연결")!.disabled).toBe(true);
-    expect(host.textContent).toContain("확인하는 중");
+    expect(host.textContent).toContain("새 판 확인 중");
     checking.resolve(json({ detail: "연결 점검을 통과하지 못했어요" }, 409));
     await flush();
     expect(host.querySelector('[role="alert"]')!.textContent).toContain("연결 점검을 통과하지 못했어요");
@@ -914,6 +914,49 @@ describe("Ask Agent 옆 칸", () => {
     expect(host.querySelector(".agent-user")).toBeNull();
   });
 
+  it("사라진 Codex 모델을 임의로 바꾸지 않고 새 모델을 고르게 한다", async () => {
+    localStorage.setItem(STORAGE_KEYS.agentPanelModel, JSON.stringify({ engine: "codex", model: "gpt-removed", effort: "medium" }));
+    await mount();
+    expect(host.textContent).toContain("모델을 다시 고르세요.");
+    expect(turnCalls()).toHaveLength(0);
+    pickModel("GPT-6 Astra");
+    expect(host.textContent).not.toContain("모델을 다시 고르세요.");
+  });
+
+  it("Claude 시작 사건의 실제 모델을 칩에 표시한다", async () => {
+    route = (c) => c.path === "/session" ? session() : c.path === "/turns" ? started()
+      : json({ events: [{ seq: 1, kind: "actual_model", model: "claude-opus-next" }], status: "done", last_seq: 1 });
+    await mount();
+    type("안녕"); enter(); await flush();
+    expect(host.querySelector(".agent-model-btn")!.textContent).toContain("claude-opus-next");
+    expect(host.querySelector(".agent-model-btn")!.textContent).not.toContain("5.5");
+  });
+
+  it("동적 Codex 모델의 새 판 확인 상태와 잠긴 이유를 보인다", async () => {
+    const pending = deferred<Response>();
+    let first = true;
+    route = (c) => {
+      if (c.path === "/session") return json({ secret: "s1", account_email: "jay@example.com", identity_key: "id-1",
+        engines: [ENGINES[0], { ...ENGINES[1], models: [{ id: "gpt-next", label: "Next" }] }] });
+      if (c.path === "/turns") return started();
+      if (c.path.startsWith("/turns/t1/events")) {
+        if (!first) return pending.promise;
+        first = false;
+        return json({ events: [{ seq: 1, kind: "probe", checking: true }], status: "running", last_seq: 1 });
+      }
+      return json({});
+    };
+    await mount();
+    pickModel("Next");
+    type("안녕"); enter(); await flush();
+    expect(turnCalls()[0].body?.model).toBe("gpt-next");
+    expect(host.textContent).toContain("새 판 확인 중");
+    pending.resolve(json({ events: [{ seq: 2, kind: "error", message: "허용하지 않은 도구 browser" }], status: "failed", last_seq: 2 }));
+    await flush();
+    expect(host.textContent).toContain("허용하지 않은 도구 browser");
+    expect(host.textContent).not.toContain("새 판 확인 중");
+  });
+
   it("엔진을 바꾸면 새 대화 — 같은 엔진의 다른 모델은 대화를 잇는다", async () => {
     let n = 0;
     route = (c) => {
@@ -925,7 +968,7 @@ describe("Ask Agent 옆 칸", () => {
     type("하나");
     enter();
     await flush();
-    pickModel("Sonnet 5.5");
+    pickModel("Sonnet");
     expect(texts(".agent-user")).toEqual(["하나"]);
     type("둘");
     enter();
@@ -954,18 +997,18 @@ describe("Ask Agent 옆 칸", () => {
     };
     await mount();
     const btn = () => host.querySelector<HTMLButtonElement>(".agent-model-btn")!;
-    expect([btn().textContent, effortBtn().textContent]).toEqual(["✳Opus 5.5", "Medium"]); // 두 칩
+    expect([btn().textContent, effortBtn().textContent]).toEqual(["✳Opus", "Medium"]); // 두 칩
     act(() => btn().click());
     expect(texts(".agent-model-row")).toEqual(["✳ClaudeMax 구독", "ChatGPT미연결"]); // 긴 까닭 대신 한 단어
     expect(host.querySelectorAll(".agent-model-row")[1].querySelector(".agent-model-ic svg")).not.toBeNull(); // GPT 아이콘
     const rows = host.querySelectorAll<HTMLButtonElement>(".agent-model-row");
     act(() => { rows[0].dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); }); // 올리면 옆에
-    expect(texts('.agent-model-sub[aria-label="Claude"] .agent-model-item')).toEqual(["✳Opus 5.5✓", "✳Sonnet 5.5", "✳Haiku 5.5", "✳Fable 5.1"]);
+    expect(texts('.agent-model-sub[aria-label="Claude"] .agent-model-item')).toEqual(["✳Opus✓", "✳Sonnet", "✳Haiku", "✳Fable"]);
     act(() => { rows[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
     expect([host.querySelector('.agent-model-sub[aria-label="Claude"]'),
       [...host.querySelectorAll<HTMLButtonElement>('.agent-model-sub[aria-label="ChatGPT"] .agent-model-item')].map((b) => b.disabled)]).toEqual([null, [true, true]]);
     searchModel("son");
-    expect([texts(".agent-model-menu .agent-model-item[aria-pressed]"), host.querySelector(".agent-model-row")]).toEqual([["✳Sonnet 5.5"], null]); // 찾기는 모델 바로
+    expect([texts(".agent-model-menu .agent-model-item[aria-pressed]"), host.querySelector(".agent-model-row")]).toEqual([["✳Sonnet"], null]); // 찾기는 모델 바로
     act(() => btn().click());
     act(() => effortBtn().click());
     expect(menuRadios("생각 깊이").map((b) => b.textContent)).toEqual(["Low", "Medium✓", "High", "Extra High", "Max"]);
@@ -981,7 +1024,7 @@ describe("Ask Agent 옆 칸", () => {
     expect(turnCalls()[0].body).toMatchObject({ model: "opus", effort: "max", fast: true });
     expect(turnCalls()[0].body).not.toHaveProperty("gen_model");
     expect(JSON.parse(localStorage.getItem("mvhub.agentPanel.model")!)).toEqual({ engine: "claude", model: "opus", effort: "max" }); // 빠른 모드는 기억 안 함
-    pickModel("Sonnet 5.5");
+    pickModel("Sonnet");
     act(() => effortBtn().click());
     expect(fast()).toBeNull(); // Opus 가 아니면 빠른 모드가 없다
     expect(effortBtn().textContent).not.toContain("빠름");
@@ -1050,9 +1093,9 @@ describe("Ask Agent 옆 칸", () => {
       .toEqual({ model: { engine: "claude", model: "sonnet" }, effort: "high", gen_model: "nano_banana_flash" });
     act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(host.querySelector(".agent-settings")).toBeNull();
-    expect(host.querySelector(".agent-model-btn")!.textContent).toBe("✳Opus 5.5"); // 지금 대화는 그대로
+    expect(host.querySelector(".agent-model-btn")!.textContent).toBe("✳Opus"); // 지금 대화는 그대로
     act(() => button("새 대화")!.click()); // 새 대화부터 기본값
-    expect([host.querySelector(".agent-model-btn")!.textContent, effortBtn().textContent]).toEqual(["✳Sonnet 5.5", "High"]);
+    expect([host.querySelector(".agent-model-btn")!.textContent, effortBtn().textContent]).toEqual(["✳Sonnet", "High"]);
     type("사과 그려");
     enter();
     await flush();

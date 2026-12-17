@@ -25,7 +25,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(claude, "_resume", lambda proc: None)
     monkeypatch.setattr(claude, "process_start", lambda pid: 123)
     monkeypatch.setattr(process, "engine_prefix", lambda _: [str(tmp_path / "codex.exe")])
-    monkeypatch.setattr(process, "cli_version", lambda _: next(iter(process.CODEX_VERIFIED)))
+    monkeypatch.setattr(process, "cli_version", lambda _: process.CODEX_MIN_VERSION)
     monkeypatch.setattr(process, "auth_problem", lambda _: "not logged in")
     monkeypatch.setattr(login, "ports_busy", lambda: False)
     proc = SimpleNamespace(pid=42, _handle=42, poll=lambda: None, kill=lambda: None, wait=lambda **kw: 0)
@@ -135,6 +135,10 @@ REAL_PORTS_BUSY = login.ports_busy
 @pytest.mark.parametrize("problem", ["elevated", "unknown"])
 @pytest.mark.parametrize("window_enabled", [False, True])
 def test_authenticated_can_enable_without_window_permission(isolated, monkeypatch, problem, window_enabled):
+    from agent_chat_fake_cli import setup_codex
+    setup_codex(monkeypatch, config.AGENT_CHAT_DIR.parent)
+    (config.AGENT_CHAT_DIR.parent / "codex.exe").touch()
+    monkeypatch.setattr(codex.probe, "feature_flags", lambda *args: ("--enable", "code_mode_host"))
     checked = []
     monkeypatch.setattr(config, "AGENT_CHAT_LOGIN_WINDOW", window_enabled)
     monkeypatch.setattr(claude, "_login_token_problem", lambda: checked.append(problem) or problem)
@@ -175,9 +179,9 @@ def test_api_key_requires_explicit_reconnect_before_opening_window(isolated, mon
     assert confirmed["state"] == "running" and len(isolated[1]) == 1
 
 
-def test_unverified_version_keeps_existing_check_needed_message(isolated, monkeypatch):
+def test_too_old_version_is_refused(isolated, monkeypatch):
     monkeypatch.setattr(process, "cli_version", lambda _: "0.1.0")
-    with pytest.raises(codex.CodexError, match=r"점검 필요 — 확인하지 않은 판입니다\(0.1.0\)"):
+    with pytest.raises(codex.CodexError, match=r"이상이 필요해요"):
         login.open_login_window()
     assert isolated[1] == []
 
@@ -186,7 +190,7 @@ def test_login_rechecks_selected_allowed_candidate_when_disabled(isolated, monke
     npm, official = ["node", "codex.js"], ["codex.exe"]
     monkeypatch.setattr(process, "engine_prefix", lambda _: npm)
     monkeypatch.setattr(process, "_codex_candidates", lambda: [npm, official])
-    monkeypatch.setattr(process, "cli_version", lambda prefix: next(iter(process.CODEX_VERIFIED)) if prefix == official else "old")
+    monkeypatch.setattr(process, "cli_version", lambda prefix: "0.177.4" if prefix == official else process.CODEX_MIN_VERSION)
     opened = login.open_login_window()
     assert isolated[1] == [official]
     monkeypatch.setattr(process, "auth_problem", lambda _: None)

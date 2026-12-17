@@ -1614,6 +1614,63 @@ const EN: Record<string, string> = {
   "로컬 백업 {n}세트": "{n} local backup sets",
   "서버": "Server",
   "확인하는 중": "Checking",
+  "Codex 기능 목록에 code_mode_host가 없어요": "code_mode_host is missing from the Codex feature list.",
+  "Codex 기능 목록을 확인하지 못했어요": "Could not verify the Codex feature list.",
+  "Codex 명령이 너무 길어 격리를 확인할 수 없어요": "The Codex command is too long to verify isolation.",
+  "Codex 모델 이름을 확인하지 못했어요": "Could not verify the Codex model name.",
+  "code_mode_host를 켜지 못했어요": "Could not enable code_mode_host.",
+  "모델 점검 요청 한 건을 확인하지 못했어요": "Expected one model check request.",
+  "예상하지 않은 공급자 요청이에요": "Unexpected provider request.",
+  "이번 점검 실행 기록을 찾지 못했어요": "Could not find the record for this check.",
+  "읽기 전용과 네트워크 제한을 확인하지 못했어요": "Could not verify read-only access and network restrictions.",
+  "점검 실행의 모델이 달라요": "The runtime model did not match.",
+  "점검 실행의 세션·공급자·판이 달라요": "The check session, provider or version did not match.",
+  "점검 요청 본문을 확인하지 못했어요": "Could not verify the check request body.",
+  "점검 요청에 exec 도구 선언이 없어요": "The check request did not declare exec.",
+  "점검 요청을 읽지 못했어요": "Could not read the check request.",
+  "점검 요청의 모델이 달라요": "The request model did not match.",
+  "점검 중 Codex 기능 목록이 바뀌었어요": "The Codex feature list changed during the check.",
+  "점검 차례가 중단됐어요": "The check was interrupted.",
+  "점검한 모델 목록이 바뀌었어요": "The verified model list has changed.",
+  "중첩 도구 선언이 일치하지 않아요": "The nested tool declarations do not match.",
+  "끄지 못한 Codex 기능": "Could not disable Codex features",
+  "예상하지 않은 점검 항목": "Unexpected check item",
+  "허용하지 않은 도구 이름 공간": "Unexpected tool namespace",
+  "허용하지 않은 중첩 도구": "Unexpected nested tool",
+  "허용하지 않은 도구": "Unexpected tool",
+  "연결 점검 시간이 초과됐어요": "The connection check timed out.",
+  "연결 점검 중 꺼졌어요": "Disabled during the connection check.",
+  "연결 점검에서 허용하지 않은 동작이 나왔어요": "The connection check detected a disallowed action.",
+  "연결 점검을 실행하지 못했어요": "Could not run the connection check.",
+  "연결 점검을 통과하지 못했어요": "The connection check failed.",
+  "연결 점검의 실행 묶음을 회수하지 못했어요": "Could not stop all connection check processes.",
+  "연결이 취소됐어요": "Connection canceled.",
+  "점검 뒤 연결 상태가 바뀌었어요": "Connection status changed after the check.",
+  "점검 사건을 읽지 못했어요": "Could not read the check event.",
+  "점검 세션이 둘 이상이에요": "Multiple check sessions detected.",
+  "점검 중 Codex 실행 파일이 바뀌었어요": "The Codex executable changed during the check.",
+  "점검 중 Codex 판이나 모델 목록이 바뀌었어요": "The Codex version or model list changed during the check.",
+  "점검 중 계정이나 연결이 바뀌었어요": "The account or connection changed during the check.",
+  "점검 차례 완료를 확인하지 못했어요": "Could not verify that the check finished.",
+  "이상이 필요해요": "or later is required.",
+  "빠른 모드는 Opus에서만 쓸 수 있어요.": "Fast mode is only available for Opus.",
+  "새 판 확인 중": "Checking the new version",
+  "실제 모델": "Actual model",
+  "모델을 다시 고르세요.": "Choose a model again.",
+  "Claude 시작 도구 목록을 확인하지 못했어요.": "Could not verify the Claude startup tools.",
+  "Claude가 MV Hub 칸 서버 하나에만 연결됐는지 확인하지 못했어요.": "Could not verify that Claude is connected only to the MV Hub panel server.",
+  "Codex 모델 목록을 확인하지 못했어요": "Could not verify the Codex model list.",
+  "Codex 모델 목록을 읽거나 저장하지 못했어요": "Could not read or save the Codex model list.",
+  "Codex에서 고를 수 있는 모델이 없어요": "No selectable Codex models.",
+  "격리 점검 자료가 없거나 형식이 달라요": "Isolation evidence is missing or malformed.",
+  "격리 점검 자료를 읽지 못했어요": "Could not read the isolation evidence.",
+  "연결 점검 응답이 일치하지 않아요": "The connection check response did not match.",
+  "점검 코드가 다르거나 다른 도구를 호출했어요": "The check code changed or another tool was called.",
+  "실행 도구 목록이 일치하지 않아요": "The runtime tool lists do not match.",
+  "점검 실행 기록이 완전하지 않아요": "The check record is incomplete.",
+  "Codex 기능 목록 형식이 달라요": "The Codex feature list format has changed.",
+  "Codex 기능 목록을 읽지 못했어요": "Could not read the Codex feature list.",
+  "점검 요청에 인증 또는 계정 머리글이 있어요": "The check request included authentication or account headers.",
   "사이드바 폴더 트리 모양을 고릅니다.": "Choose how the sidebar folder tree looks.",
   "기본": "Default",
   "폴더 아이콘": "Folder icons",
@@ -2188,6 +2245,15 @@ if (typeof window !== "undefined") {
 /** 한국어 원문 → 현재 언어 문자열. 영어 매핑 없으면 한국어 그대로. */
 export function t(ko: string): string {
   return _lang === "en" && Object.prototype.hasOwnProperty.call(EN, ko) ? EN[ko] : ko;
+}
+
+/** 점검에서 찾은 CLI 이름은 유지하고 원인만 번역한다. */
+export function agentReason(message: string): string {
+  for (const key of ["허용하지 않은 도구 이름 공간", "허용하지 않은 도구", "허용하지 않은 중첩 도구", "예상하지 않은 점검 항목", "끄지 못한 Codex 기능"]) {
+    if (message.startsWith(key + " ")) return t(key) + message.slice(key.length);
+  }
+  if (message.startsWith("Codex ") && message.includes("이상이 필요해요")) return message.replace("이상이 필요해요", t("이상이 필요해요"));
+  return t(message);
 }
 
 function subscribe(cb: () => void): () => void {

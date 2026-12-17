@@ -895,7 +895,7 @@ class Broker:
 
 # 백엔드 agent_chat_parse.PANEL_TOOLS·허브 mcp_v2._PANEL_METHODS 와 같은 뜻(따로 설치되는 파일이라 import 대신 백엔드 시험이 대조)
 PANEL_TOOLS = frozenset({"check_connection", "connect", "read_context", "prepare_generation_plan", "get_plan", "estimate_plan",
-                         "execute_generation_plan", "wait_results", "add_to_canvas", "screen_action"})
+                         "execute_generation_plan", "wait_results", "get_generation", "add_to_canvas", "screen_action"})
 PANEL_INSTRUCTIONS = (
     "MV Hub 앱의 MV Agent 칸 전용 연결입니다. "
     "먼저 read_context(kind='workspaces')로 공간을 조회하고, 이름이 겹치거나 대상이 불명확하면 사용자에게 확인하세요. "
@@ -940,7 +940,7 @@ def create_server(url: str = "http://127.0.0.1:8010", profile: str | None = None
     broker = Broker(url, profile)
     model_names = {}
     native = display_mode == "native"
-    tool_count = (15 if native else 14) if panel else (16 if native else 15) if profile else 7
+    tool_count = len(PANEL_TOOLS) if panel else (16 if native else 15) if profile else 7
     display_instructions = (
         "이 연결은 conversation 표시 모드입니다. 결과 조회에는 display_directory로 이미 존재하는 이 작업 소유 로컬 폴더의 절대경로를 지정하세요. "
         "설치본·backend/data·NAS 폴더를 쓰지 마세요. display.status=ready인 display.reference만 최종 답변에 한 번씩 그대로 넣으세요. "
@@ -1219,7 +1219,20 @@ def create_server(url: str = "http://127.0.0.1:8010", profile: str | None = None
                 single_display(result, "get_generation", args, mv_preview)
             return render_result(result, directory)
 
-        if native:
+        if panel:
+            @tool(annotations=read_only)
+            def get_generation(
+                generation_id: UUID,
+                workspace_scope: Literal["personal", "team"],
+                workspace_id: Annotated[str | None, Field(min_length=1, max_length=200)] = None,
+                asset_index: Annotated[int, Field(ge=0, lt=100)] = 0,
+            ) -> dict[str, Any]:
+                """내 생성물의 상태·모델·결과 개수와 종류만 확인합니다. 그림이나 파일을 열지 않습니다."""
+                result = broker.action("get_generation", {"generation_id": str(generation_id), "workspace_scope": workspace_scope,
+                                                          "workspace_id": workspace_id, "asset_index": asset_index})
+                return {key: result.get(key) for key in ("generation_id", "generation_status", "queue_status",
+                                                        "asset_count", "asset_index", "asset_type", "model")}
+        elif native:
             @tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False),
                   **native_description("get_result"))
             def get_result(

@@ -1294,6 +1294,8 @@ async def _result_once(ctx, args, *, preview=True, plan=None):
         if row.get("status") == "done":
             result["note"] = ("완료되었지만 선택한 미디어가 없습니다. 앱에서 결과를 확인하세요." if preview else
                               "생성이 완료되었습니다. show_results로 결과를 확인하세요.")
+        if direct and not preview and args.asset_index < len(assets_list):
+            result["asset_type"] = assets_list[args.asset_index].get("type")
         if preview and row.get("status") == "done" and args.asset_index < len(assets_list):
             asset = assets_list[args.asset_index]
             result["asset_type"] = asset.get("type")
@@ -1592,9 +1594,9 @@ _LIBRARY_READ_METHODS = frozenset({
 
 
 # MV Agent 칸 연결이 허브에서 부를 수 있는 동작 — 어댑터의 패널 모드·CLI 허용 목록과 별개로 허브도 막는다.
-# 실행은 can_execute=0 그대로 두고 칸 실행 문(_panel_execute)으로만 — get_result·show_results·get_generation 은 그림을 CLI 로 보내 뺀다.
+# 실행은 can_execute=0 그대로 두고 칸 실행 문(_panel_execute)으로만 — get_result·show_results 는 그림을 CLI 로 보내 뺀다.
 _PANEL_METHODS = frozenset({"read_context", "prepare_generation_plan", "estimate_plan", "get_plan",
-                            "execute_generation_plan", "wait_results", "add_to_canvas", "screen_action"})
+                            "execute_generation_plan", "wait_results", "get_generation", "add_to_canvas", "screen_action"})
 
 
 # ── 화면 동작(docs/status/MVAgent_화면동작_2026-11-12.md 3-1) — 허브가 모양·한도·대상을 보고 실행 표를 발급, 옆 칸이 실행 ──
@@ -1735,7 +1737,11 @@ async def action(body: mcp.ActionIn, ctx=Depends(_client_context)):
         if body.method == "get_result":
             return await _result(ctx, ResultIn.model_validate(body.args))
         if body.method == "get_generation":
-            return await _result_once(ctx, GenerationIn.model_validate(body.args))
+            result = await _result_once(ctx, GenerationIn.model_validate(body.args), preview=not panel)
+            if panel:
+                return {key: result[key] for key in ("generation_id", "generation_status", "queue_status",
+                                                     "asset_count", "asset_index", "asset_type", "model")}
+            return result
         if body.method == "wait_results":
             args = WaitResultsIn.model_validate(body.args)
             result = await _selected_results(ctx, args)

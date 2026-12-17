@@ -24,7 +24,7 @@ import {
 import type { ScreenHost } from "../../lib/agentScreenActions";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
-import { useT } from "../../lib/i18n";
+import { agentReason, useT } from "../../lib/i18n";
 import { loadJSON, saveJSON } from "../../lib/storage";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
 import type { Generation, PreviewTarget } from "../../types";
@@ -62,7 +62,7 @@ const showWidth = (w: number) => document.documentElement.style.setProperty("--a
 
 const GROUP: Record<AgentEngineId, string> = { claude: "Claude", codex: "ChatGPT" };
 const EFFORT: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max" };
-const FAST_MODEL = "opus"; // 빠른 모드 = Opus 5.5 만
+const FAST_MODEL = "opus"; // 빠른 모드 = Opus 만
 // 허브 MCP 도구 이름 → 칸에 보이는 한 줄(MV Hub · 계획 저장)
 const TOOL: Record<string, string> = {
   check_connection: "연결 확인",
@@ -644,12 +644,13 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
   const engines = chat.session?.engines ?? [];
   const engine = engines.find((e) => e.id === chat.choice?.engine);
   const modelLabel = engine?.models.find((m) => m.id === chat.choice?.model)?.label ?? chat.choice?.model ?? t("모델 없음");
+  const missingModel = engine?.id === "codex" && engine.available && !engine.models.some((m) => m.id === chat.choice?.model);
   const blocked = chat.running || chat.sending;
   // Claude 를 아직 못 쓰면 연결 안내 + 입력칸 잠금(허브의 차례 허용 조건과 같다 — available)
   const needsConnect = chat.connect.supported && !chat.connect.allowed && chat.choice?.engine !== "codex";
   // 아직 갈라지지 않은 포크 — 대화를 열 때 받은 응답 기준(목록 줄이 아니라). 원래가 이어졌거나 지워졌으면 보내기 잠금
   const forkState = chat.current && chat.current.id === chat.conversationId ? chat.current.fork_state ?? null : null;
-  const locked = appLocked || restored || chat.current?.resumable === false || needsConnect || !chat.choice || (!!forkState && forkState !== "ready");
+  const locked = missingModel || appLocked || restored || chat.current?.resumable === false || needsConnect || !chat.choice || (!!forkState && forkState !== "ready");
   // 머리글 메뉴 — 보고 있는 대화의 요약(목록에 있으면 그것, 없으면 열 때·허브 응답에서 받은 것) · 맨 위 줄은 옆 칸 = 새 창에서 열기, 새 창 = 옆 칸으로 붙이기
   const summary = (chat.current && chat.current.id === chat.conversationId ? chat.current : undefined)
     ?? chat.conversations?.find((c) => c.id === chat.conversationId);
@@ -793,12 +794,13 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
         <div className="agent-float" role="status">
           <button type="button" className="agent-working" onClick={scrollToEnd} title={t("맨 아래로")}>
             <span className="agent-dots" aria-hidden="true"><i /><i /><i /></span>
-            {chat.turn?.status === "cancelling" ? t("멈추는 중") : t("일하는 중")}
+            {chat.turn?.status === "cancelling" ? t("멈추는 중") : chat.checkingVersion ? t("새 판 확인 중") : t("일하는 중")}
           </button>
         </div>
       )}
 
-      {chat.error && <p className="agent-error" role="alert">{chat.error}</p>}
+      {missingModel && <p className="agent-error" role="alert">{t("모델을 다시 고르세요.")}</p>}
+      {chat.error && !missingModel && <p className="agent-error" role="alert">{agentReason(chat.error)}</p>}
       {chat.notice && <p className="agent-notice" role="status">{chat.notice}</p>}
       {headNote && <p className="agent-notice" role="status">{headNote}</p>}
       {attachNote && <p className="agent-notice" role="status">{attachNote}</p>}
@@ -897,6 +899,8 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
                 aria-label={t("모델 고르기")}>
                 <span className="agent-co" aria-hidden="true">{chat.choice?.engine === "codex" ? <OpenAIIcon /> : "✳"}</span>
                 <span>{modelLabel}</span>
+                {chat.choice?.engine === "claude" && chat.actualModel &&
+                  <small title={t("실제 모델")}>{chat.actualModel}</small>}
                 <Chevron />
               </button>
               {menu === "model" && (
@@ -1050,7 +1054,7 @@ function Message({ message: m, onExecute, onRevise, onReuse, onUndo, findGenerat
     case "notice":
       return <div className="agent-notice" role="status">{m.text}</div>;
     case "error":
-      return <div className="agent-msg agent-msg-error" role="alert">{m.message}</div>;
+      return <div className="agent-msg agent-msg-error" role="alert">{agentReason(m.message)}</div>;
     case "action":
       return <ActionCard card={readOnly ? { ...m, undo: undefined } : m} onUndo={onUndo} />;
   }

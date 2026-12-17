@@ -12,7 +12,7 @@ import time
 ALLOWED = ["mcp__mvhub_panel__check_connection", "mcp__mvhub_panel__connect", "mcp__mvhub_panel__read_context",
            "mcp__mvhub_panel__prepare_generation_plan", "mcp__mvhub_panel__get_plan", "mcp__mvhub_panel__estimate_plan",
            "mcp__mvhub_panel__execute_generation_plan", "mcp__mvhub_panel__wait_results", "mcp__mvhub_panel__add_to_canvas",
-           "mcp__mvhub_panel__screen_action"]
+           "mcp__mvhub_panel__get_generation", "mcp__mvhub_panel__screen_action"]
 
 
 def out(value):
@@ -22,9 +22,16 @@ def out(value):
 
 def init(tools=ALLOWED, session=None):
     session = session or os.environ.get("FAKE_AGENT_SESSION", "S-claude-1")  # 포크 시험 — 차례마다 다른 세션 id
-    out({"type": "system", "subtype": "init", "session_id": session, "tools": tools,
-         "mcp_servers": [{"name": "mvhub_panel", "status": "connected"}],
-         "apiKeySource": os.environ.get("FAKE_AGENT_INIT_AUTH", "none")})
+    scenario = os.environ.get("FAKE_AGENT_SCENARIO")
+    status = "failed" if scenario == "claude_bad_server" else "connected"
+    event = {"type": "system", "subtype": "init", "session_id": session, "tools": tools,
+             "mcp_servers": [{"name": "mvhub_panel", "status": status}],
+             "apiKeySource": os.environ.get("FAKE_AGENT_INIT_AUTH", "none")}
+    if scenario == "claude_no_tools":
+        del event["tools"]
+    if os.environ.get("FAKE_AGENT_MODEL"):
+        event["model"] = os.environ["FAKE_AGENT_MODEL"]
+    out(event)
 
 
 def grandchild_and_wait():
@@ -51,6 +58,37 @@ CLAUDE_STATUS = {
 }
 
 
+def setup_codex(monkeypatch, tmp_path):
+    from app.services import agent_chat_codex_probe as probe
+    home = tmp_path / "fake-codex"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    models = [{"slug": slug, "display_name": slug.title(), "visibility": "list", "experimental_supported_tools": []}
+              for slug in ("gpt-6.1-sol", "gpt-6-astra")]
+    (home / "models_cache.json").write_text(json.dumps({"models": models}), encoding="utf-8")
+    # HTTP 대신 메모리에서 검사한다. 공급자 요청 형식·머리글은 별도 시험.
+    monkeypatch.setattr(probe, "capture", lambda command, model, run: None)
+    probe.feature_flags.cache_clear()
+    return home
+
+
+def fake_records(thread, model, nonce, code, count=1):
+    def record(kind, **payload):
+        return {"type": kind, "payload": payload}
+    names = ["apply_patch", "mcp__mvhub_panel__check_connection"]
+    result = json.dumps({"all": names, "keys": names, "nonce": nonce})
+    yield record("session_meta", id=thread, model_provider="openai", cli_version=os.environ.get("FAKE_AGENT_VERSION", "0.162.0-alpha.17.2"))
+    yield record("event_msg", type="task_started", turn_id="turn")
+    yield record("turn_context", turn_id="turn", model=model, sandbox_policy={"type": "read-only"},
+                 permission_profile={"network": "restricted", "file_system": {"type": "restricted", "entries": [{"access": "read"}]}})
+    for index in range(count):
+        yield record("response_item", type="custom_tool_call", call_id=str(index), name="exec", input=code, status="completed")
+        yield record("response_item", type="custom_tool_call_output", call_id=str(index), output=[
+            {"type": "input_text", "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"},
+            {"type": "input_text", "text": result}])
+    yield record("event_msg", type="task_complete", turn_id="turn")
+
+
 def main():
     args = sys.argv[1:]
     if "--desktop" in args:
@@ -61,6 +99,11 @@ def main():
             time.sleep(60)
         sys.exit(int(os.environ.get("FAKE_AGENT_DESKTOP_EXIT", "0")))
     claude = "--fake-engine=claude" in args  # 시험의 실행기 앞부분이 엔진을 알려 준다(판이 엔진마다 다르다)
+    if "features" in args:
+        for name in ("apps", "hooks", "code_mode_host", "unified_exec"):
+            enabled = name == "unified_exec" or (name == "code_mode_host" and "--enable" in args)
+            print(name, "stable", str(enabled).lower())
+        return
     if "--version" in args:
         default = "2.1.296 (Claude Code)" if claude else "0.162.0-alpha.17.2"
         print(os.environ.get("FAKE_CLAUDE_VERSION" if claude else "FAKE_AGENT_VERSION", default))
@@ -110,13 +153,17 @@ def main():
         prompt = json.loads(prompt)["message"]["content"][0]["text"]
     user = prompt.rsplit("[사용자]\n", 1)[-1].strip()
     scenario = os.environ.get("FAKE_AGENT_SCENARIO", "claude_ok")
-    if scenario.startswith("codex_probe_"):
+    if any("agent_chat_probe_mcp.py" in arg for arg in args):
+        from pathlib import Path
+        from uuid import uuid4
         import tomllib
         setting = next(value for value in args if value.startswith("mcp_servers.mvhub_panel.args="))
         nonce = tomllib.loads("args=" + setting.split("=", 1)[1])["args"][-1]
         if scenario == "codex_probe_timeout":
             time.sleep(120)
-        out({"type": "thread.started", "thread_id": "probe-fake"})
+        thread = str(uuid4())
+        out({"type": "thread.started", "thread_id": thread})
+        out({"type": "turn.started"})
         if scenario in ("codex_probe_violation", "codex_probe_unknown"):
             out({"type": "item.updated", "item": {"type": "command_execution" if scenario.endswith("violation") else "image_view"}})
         count = 0 if scenario == "codex_probe_zero" else 2 if scenario == "codex_probe_two" else 1
@@ -124,11 +171,15 @@ def main():
             out({"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "mvhub_panel",
                  "tool": "check_connection", "status": "completed"}})
         text = "" if scenario == "codex_probe_missing_nonce" else "wrong nonce" if scenario == "codex_probe_wrong_nonce" else nonce
-        out({"type": "item.completed", "item": {"type": "agent_message", "text": text}})
+        records = fake_records(thread, args[args.index("-m") + 1], text, prompt.splitlines(keepends=True)[-1], count)
+        path = Path(os.environ["CODEX_HOME"]) / "sessions" / f"rollout-test-{thread}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+        out({"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}})
         if scenario != "codex_probe_no_result":
             out({"type": "turn.failed" if scenario == "codex_probe_failed" else "turn.completed"})
         return
-    if scenario == "claude_ok":
+    if scenario in ("claude_ok", "claude_bad_server", "claude_no_tools"):
         init()
         for piece in ("받은 ", "말: "):
             out({"type": "stream_event", "parent_tool_use_id": None,

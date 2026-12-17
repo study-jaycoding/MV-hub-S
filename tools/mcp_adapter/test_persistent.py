@@ -216,7 +216,21 @@ class PersistentTests(unittest.TestCase):
                 panel = adapter.create_server(self.url, "isolated-profile", "native", panel=True)
                 plain = adapter.create_server(self.url, "isolated-profile", "native")
                 names = {tool.name for tool in await plain.list_tools()}
-                described = next(tool.description for tool in await panel.list_tools() if tool.name == "screen_action")
+                tools = await panel.list_tools()
+                self.assertEqual(len(tools), len(adapter.PANEL_TOOLS))
+                self.assertEqual(len(tools), 11)
+                generation = next(tool for tool in tools if tool.name == "get_generation")
+                self.assertNotIn("display_directory", generation.input_schema["properties"])
+                self.assertNotIn("mv_preview", generation.input_schema["properties"])
+                with patch.object(adapter.Broker, "action", return_value={"generation_status": "done", "asset_count": 1,
+                                  "media": "outside", "folder_path": "outside", "display_context": {"preview_key": "outside"}}):
+                    info = await panel.call_tool("get_generation", {"generation_id": str(uuid4()), "workspace_scope": "personal"})
+                    self.assertIn("generation_status", str(info))
+                    self.assertNotIn("outside", str(info))
+                with patch.object(adapter.Broker, "connect", return_value={}):
+                    connection = await panel.call_tool("connect", {})
+                    self.assertIn(str(len(adapter.PANEL_TOOLS)), str(connection))
+                described = next(tool.description for tool in tools if tool.name == "screen_action")
                 await panel.call_tool("screen_action", {"name": "canvas.read_selection", "args": {"scene_id": "s1"}})
                 return names, described
         names, described = anyio.run(exercise)
@@ -1373,7 +1387,7 @@ assert.ok(!html.includes('innerHTML') && !html.includes('fetch('));
             self.assertIn("둘 다 응답하면", general.instructions)
             panel_tools = sorted((tool.model_dump(mode="json", exclude_none=True) for tool in await panel.list_tools()), key=lambda tool: tool["name"])
             panel_surface = json.dumps({"instructions": panel.instructions, "tools": panel_tools}, ensure_ascii=False, sort_keys=True)
-            self.assertEqual(hashlib.sha256(panel_surface.encode()).hexdigest(), "e4040268d6903053562ce2860317662dfaea0a19c5f72995788e1cabc8ce4b73")
+            self.assertEqual(hashlib.sha256(panel_surface.encode()).hexdigest(), "3858feadc554ccabb77851c7a1b8aedb1bc82ec746317b080cd212a985811223")
             external = next(t for t in tools if t["name"] == "screen_action")
             self.assertIn("screen_context", external["input_schema"]["required"])
             self.assertIn("30초·일회용", external["description"])

@@ -33,7 +33,7 @@ from ..services import agent_chat_claude as claude
 from ..services import agent_chat_codex as codex
 from ..services import agent_chat_codex_login as codex_login
 from ..services import agent_chat_install_service as installer
-from ..services.agent_chat import EFFORTS, MODELS, Identity, service
+from ..services.agent_chat import EFFORTS, Identity, service
 from ..services.async_tools import to_thread_non_abandon
 from ..services.request_guards import require_loopback_browser_request
 from . import _proxy, mcp, mcp_v2
@@ -241,9 +241,9 @@ async def codex_enable(chain_id: str | None = Query(None, pattern=r"^[a-f0-9]{32
     try:
         with anyio.CancelScope(shield=True):
             if chain_id is None:
-                await to_thread_non_abandon(codex.enable, MODELS["codex"][0]["id"], lambda: mcp_v2._still_current(ctx))
+                await to_thread_non_abandon(codex.enable, None, lambda: mcp_v2._still_current(ctx))
             else:
-                await to_thread_non_abandon(codex.enable, MODELS["codex"][0]["id"], lambda: mcp_v2._still_current(ctx), chain_id)
+                await to_thread_non_abandon(codex.enable, None, lambda: mcp_v2._still_current(ctx), chain_id)
     except codex.CodexError as exc:
         raise HTTPException(409, str(exc)) from exc
     except OSError as exc:
@@ -595,7 +595,7 @@ class TurnIn(StrictModel):
     conversation_id: UUID | None = None
     source_conversation_id: UUID | None = None
     engine: Literal["claude", "codex"]
-    model: str = Field(min_length=1, max_length=40)
+    model: str = Field(min_length=1, max_length=256)
     effort: Literal["low", "medium", "high", "xhigh", "max"]
     fast: bool = False  # 빠른 모드 — Opus 만, 매 차례 켬/끔을 CLI 에 적는다(Claude 추가 사용 크레딧)
     # 칸 설정 '먼저 쓸 생성 모델'(앱 모델 코드) — 프롬프트 한 줄로만 쓴다(docs/status/MVAgent_모델설정사용량_2026-11-12.md)
@@ -742,12 +742,16 @@ async def _read_turn(request: Request):
 async def start_turn(request: Request, panel=Depends(_panel)):
     ctx, identity = panel
     body, images = await _read_turn(request)
-    if body.model not in {row["id"] for row in MODELS[body.engine]}:
+    try:
+        models = await asyncio.to_thread(chat.engine_models, body.engine)
+    except codex.CodexError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if body.model not in {row["id"] for row in models}:
         raise HTTPException(422, "모델을 다시 고르세요.")
     if body.effort not in EFFORTS[body.engine]:
         raise HTTPException(422, "생각 깊이를 다시 고르세요.")
     if body.fast and (body.engine != "claude" or body.model not in claude.FAST_MODELS):
-        raise HTTPException(422, "빠른 모드는 Opus 5.5 에서만 쓸 수 있어요.")
+        raise HTTPException(422, "빠른 모드는 Opus에서만 쓸 수 있어요.")
     if len(json.dumps(body.context, ensure_ascii=False)) > _MAX_CONTEXT:
         raise HTTPException(422, "화면 정보가 너무 큽니다.")
     async with _turn_lock(identity):

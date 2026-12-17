@@ -29,6 +29,7 @@ windows = pytest.mark.skipif(os.name != "nt", reason="Windows 뮤텍스·프로�
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "fake-codex"))
     monkeypatch.setattr(config, "AGENT_CHAT_DIR", tmp_path / "agent_chat")
     monkeypatch.setattr(config, "AGENT_CHAT_CLAUDE_DIR", tmp_path / "claude")
     monkeypatch.setattr(config, "AGENT_CHAT_LOGIN_WINDOW", True)
@@ -851,7 +852,8 @@ def test_parser_turns_system_notices_into_events():
     assert parser.feed(json.dumps({"type": "system", "subtype": "notice", "message": "Fast mode unavailable — using standard"})) == [
         {"kind": "notice", "text": "Fast mode unavailable — using standard"}]
     assert parser.feed(json.dumps({"type": "system", "subtype": "compact_boundary"})) == []
-    init = parser.feed(json.dumps({"type": "system", "subtype": "init", "session_id": "S", "tools": [], "apiKeySource": "none"}))
+    init = parser.feed(json.dumps({"type": "system", "subtype": "init", "session_id": "S", "tools": sorted(parse.CLAUDE_ALLOWED),
+                                   "mcp_servers": [{"name": "mvhub_panel", "status": "connected"}], "apiKeySource": "none"}))
     assert init[0]["kind"] == "session"
 
 
@@ -882,7 +884,9 @@ def test_enabled_by_default_and_off_with_zero(monkeypatch):
     assert config.AGENT_CHAT_LOGIN_WINDOW is (("1" if saved_login_window is None else saved_login_window).lower() in ("1", "true", "yes", "on"))
 
 
-def test_claude_poll_does_not_probe_or_extend_codex(monkeypatch):
+def test_claude_poll_does_not_probe_or_extend_codex(monkeypatch, tmp_path):
+    from agent_chat_fake_cli import setup_codex
+    setup_codex(monkeypatch, tmp_path)
     service = chat.AgentChat()
     calls = []
     clock = [0]
@@ -934,3 +938,15 @@ def test_display_cache_hit_during_forced_refresh_does_not_cancel_refresh(monkeyp
     monkeypatch.setattr(claude, "claude_state", probe)
     assert service.engines(True, only="claude")[0]["version"] == "new"
     assert service.engines()[0]["version"] == "new"
+
+
+def test_dynamic_codex_menu_uses_visible_models(tmp_path, monkeypatch):
+    import json
+
+    home = tmp_path / "fake-codex"
+    home.mkdir()
+    data = {"models": [{"slug": "gpt-next", "display_name": "Next", "visibility": "list"},
+                       {"slug": "hidden", "display_name": "Hidden", "visibility": "hide"}]}
+    (home / "models_cache.json").write_text(json.dumps(data))
+    assert chat.engine_models("codex") == [{"id": "gpt-next", "label": "Next"}]
+    assert [m["label"] for m in chat.engine_models("claude")] == ["Opus", "Sonnet", "Haiku", "Fable"]

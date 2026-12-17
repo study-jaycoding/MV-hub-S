@@ -79,8 +79,9 @@
 | `backend/app/services/agent_chat.py` | `AgentChat._run` | Thread | `copy_context().run` |
 | `backend/app/services/agent_chat.py` | `AgentChat._run` | Timer | `self._timeout` |
 | `backend/app/services/agent_chat.py` | `AgentChat.start_turn` | Thread | `copy_context().run` |
-| `backend/app/services/agent_chat_codex.py` | `_probe` | Timer | `timeout` |
+| `backend/app/services/agent_chat_codex.py` | `_run_job` | Thread | `watch` |
 | `backend/app/services/agent_chat_codex.py` | `plan_name` | Timer | `job.terminate` |
+| `backend/app/services/agent_chat_codex_probe.py` | `capture` | Thread | `server.serve_forever` |
 | `backend/app/services/agent_chat_process.py` | `JobProcess.feed` | Thread | `write` |
 | `backend/app/services/agent_chat_process.py` | `JobProcess.start` | Thread | `self._drain_stderr` |
 | `backend/app/services/asset_destination.py` | `root_reachable` | Thread | `probe (name=asset-root-check)` |

@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -297,6 +297,7 @@ HTTP 입구 `backend/app/routers/agent_chat.py`(신원 = `mcp_v2._capture`·`_st
 (루트 런처 import 금지 — 옵션은 0단계 실측값), 출력 해석 `backend/app/services/agent_chat_parse.py`(순수), 신원별 기록 DB `backend/app/repo/agent_chat.py`.
 Claude 앱 기록의 앵커·분기·압축 검사와 읽기 전용 변환은 `backend/app/services/agent_chat_transcript.py`(SDK 0.2.184 읽기 로직 이식·MIT, 합성 자료 시험)다.
 Codex의 PC별 활성화 표식·두 파일 잠금·작업 폴더 검사·연결 점검은 `backend/app/services/agent_chat_codex.py`.
+모델 카탈로그 고정본·기능·루프백 요청·실행 기록 검사는 `backend/app/services/agent_chat_codex_probe.py`, 가짜 CLI 경계 시험은 `backend/tests/test_agent_chat_codex_probe.py`다.
 점검 전용 stdio MCP 서버는 `backend/app/services/agent_chat_probe_mcp.py`(표준 라이브러리만, check_connection·nonce, MV 권한 없음).
 칸 전용 MCP 연결은 `mcp_v2.issue_panel_client`(실행권 영구 끔 — `repo/mcp_v2.create_client` 도 강제)·`local_setup.write_panel_profile`(전역 설정 안 건드림)·어댑터 `--panel`(도구 6개만).
 화면은 `frontend/src/components/agent-chat/AgentPanel.tsx`(≡ 대화 서랍 포함)·`AgentPlanCard.tsx`·연결 안내 `AgentConnect.tsx`·사용량 원·설정 쪽 `AgentSettings.tsx`·답 글 마크다운 `AgentMarkdown.tsx`(http/https 링크만)·새 창 껍데기 `AgentWindow.tsx`(`?embed=agent` — 지금 화면은 메인 창이 저장소 `mvhub.agentPanel.screen` 에 적는다), 상태 `frontend/src/lib/useAgentChat.ts`, 호출 `frontend/src/lib/agentChatApi.ts`, 화면 동작 실행기(빈 노드·잇기·회색 — 허브가 발급한 동작만, 명령 전후 비교·되돌리기) `frontend/src/lib/agentScreenActions.ts`

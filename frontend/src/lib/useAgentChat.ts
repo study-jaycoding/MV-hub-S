@@ -215,7 +215,9 @@ function pickChoice(engines: AgentEngine[], saved: AgentChoice | null): AgentCho
   const preferred = engines.find((e) => e.id === saved?.engine);
   const engine = usable(preferred) ? preferred! : engines.find(usable);
   if (!engine) return null;
-  const model = engine.models.find((m) => m.id === saved?.model)?.id ?? engine.models[0].id;
+  // 사라진 Codex 모델을 다른 모델로 자동 변경해 보내지 않는다.
+  const model = engine.id === "codex" && saved?.engine === "codex" && saved.model ? saved.model
+    : engine.models.find((m) => m.id === saved?.model)?.id ?? engine.models[0].id;
   const effort = saved && engine.efforts.includes(saved.effort) ? saved.effort
     : engine.efforts.includes("medium") ? "medium" : engine.efforts[0] ?? "medium";
   return { engine: engine.id, model, effort, fast: false };
@@ -303,12 +305,21 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
   const appUnverified = useRef(new Set<string>());
   const [appError, setAppError] = useState<{ id: string; message: string; canUnlock: boolean; needsRead?: boolean } | null>(null);
   const snapshotSeq = useRef(0);
+  const [actualModel, setActualModel] = useState<string | null>(null);
+  const [checkingVersion, setCheckingVersion] = useState(false);
   const [usage, setUsage] = useState<AgentUsage>(() => ({ weekly: savedWeekly() }));
   // 사건 속 사용량 — 대화 찬 정도는 마지막 값, 주간은 지금 받은 사건(live)만(복원한 옛 차례 값이 새 값을 덮지 않게)
   const noteUsage = (events: AgentEvent[], live: boolean) => {
+    if (!live) {
+      setActualModel(null);
+      setCheckingVersion(false);
+    }
     let context: AgentUsage["context"];
     let weekly: AgentWeeklyUsage | undefined;
     for (const ev of events) {
+      if (ev.kind === "actual_model") setActualModel(ev.model);
+      if (ev.kind === "probe") setCheckingVersion(ev.checking);
+      if (ev.kind === "state" && TERMINAL_TURN.has(ev.status)) setCheckingVersion(false);
       if (ev.kind !== "usage") continue;
       if (ev.context) context = ev.context;
       if (ev.weekly && live) weekly = ev.weekly;
@@ -421,6 +432,8 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
     setRestoreReference(null);
     setRestoreSource(null);
     setMessages([]);
+    setActualModel(null);
+    setCheckingVersion(false);
     setTurn(null);
     setSending(false);
     setUsage((u) => ({ weekly: u.weekly })); // 대화 찬 정도는 그 대화의 것
@@ -936,6 +949,7 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
   const choose = useCallback((next: AgentChoice) => {
     if (choice && next.engine !== choice.engine && busy.current) return;
     if (choice && next.engine !== choice.engine && (conversationId || messages.length)) newConversation();
+    if (choice?.model !== next.model) setActualModel(null);
     const fixed = { ...next, fast: next.engine === "claude" && next.model === "opus" ? !!next.fast : false };
     setChoice(fixed);
     // 빠른 모드는 기억하지 않는다(돈이 드니 칸을 열 때마다 꺼짐)
@@ -950,6 +964,10 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
     if (!body || !choice || busy.current || current?.restored_from || current?.resumable === false || current?.app_handoff
       || (conversationId && (appInFlight.current === conversationId || appUnverified.current.has(conversationId)
         || changedAt.current.get(conversationId)?.summary?.app_handoff))) return false;
+    if (choice.engine === "codex" && !session?.engines.find(e => e.id === "codex")?.models.some(m => m.id === choice.model)) {
+      setError("모델을 다시 고르세요.");
+      return false;
+    }
     if (restoreSource && restoreSource.account !== getAccountNamespace()) {
       removeRestoreSource();
       setError(ACCOUNT_CHANGED_MESSAGE);
@@ -1024,6 +1042,8 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
       if (pendingSend?.key === key) pendingSend = null; // 받아들인 답을 화면에 붙였다
       setRestoreSource(null);
       setMessages((m) => [...m, { kind: "user", id: `${r.turn_id}:user`, text: body, ...(attached ? { attachments: attached.items } : {}) }]);
+      setActualModel(null);
+      setCheckingVersion(false);
       setConversationId(r.conversation_id);
       currentId.current = r.conversation_id; // 다시 그리기 전에 끝남이 와도 읽음이 이 대화로 가게
       remember(r.conversation_id);
@@ -1034,6 +1054,7 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
     } catch (e) {
       if (stale()) return false;
       busy.current = false;
+      if (choice.engine === "codex" && isHttpStatus(e, 422)) void recheck();
       if (isHttpStatus(e, 404) && sourceId) {
         setRestoreSource(null);
         setNotice("참고 기록을 찾을 수 없어요 — 작성한 말은 남겨 두었어요");
@@ -1053,7 +1074,7 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
     } finally {
       if (!stale()) setSending(false);
     }
-  }, [choice, conversationId, current, restoreSource, removeRestoreSource, session, openConversation, fail, follow, forget]);
+  }, [choice, conversationId, current, restoreSource, removeRestoreSource, session, openConversation, fail, follow, forget, recheck]);
 
   const cancel = useCallback(async () => {
     if (!turn || TERMINAL_TURN.has(turn.status)) return;
@@ -1332,7 +1353,7 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
   const claudeEngine = session?.engines.find((e) => e.id === "claude");
   const claudeState = claude?.state ?? claudeEngine?.state ?? null;
   return {
-    session, choice, choose, conversationId, title, current, messages, turn, running, sending, error, usage,
+    session, choice, choose, conversationId, title, current, messages, turn, running, sending, error, usage, actualModel, checkingVersion,
     external: { results: externalResults, busy: externalBusy, recheck: recheckExternal },
     claudeApp, appBusy, appError,
     codex: { busy: codexBusy, error: codexError, setEnabled: setCodexEnabled, login: codexLogin, connect: loginCodex,

@@ -53,7 +53,6 @@ export interface AgentEngine {
   models: { id: string; label: string }[];
   efforts: string[];
   installed?: boolean;
-  install_version?: string;
   install?: ClaudeInstall | null;
   install_blocked?: string | null;
 }
@@ -131,6 +130,8 @@ export interface AgentPlanSnapshot {
   items: AgentPlanItemState[];
 }
 export type AgentEvent = { seq: number } & (
+  | { kind: "actual_model"; model: string }
+  | { kind: "probe"; checking: boolean }
   | { kind: "text_delta"; text: string }
   | { kind: "text"; text: string }
   | { kind: "tool"; name: string; status: "started" | "done" | "failed" | "unknown" }

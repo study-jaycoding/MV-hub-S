@@ -18,7 +18,7 @@ let route: (call: Call) => Response | Promise<Response>;
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 
-const MODELS = [{ id: "opus", label: "Opus 5.5" }, { id: "sonnet", label: "Sonnet 5.5" }];
+const MODELS = [{ id: "opus", label: "Opus" }, { id: "sonnet", label: "Sonnet" }];
 const claudeEngine = (state: string, available = false, subscription: string | null = null) => ({
   id: "claude", available, version: "2.1.296", state, subscription, reason: available ? null : "연결 필요",
   models: MODELS, efforts: ["low", "medium", "high", "xhigh", "max"],

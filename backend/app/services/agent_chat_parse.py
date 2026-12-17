@@ -10,7 +10,7 @@ import json
 
 PANEL_SERVER = "mvhub_panel"
 PANEL_TOOLS = ("check_connection", "connect", "read_context", "prepare_generation_plan", "get_plan", "estimate_plan",
-               "execute_generation_plan", "wait_results", "add_to_canvas",
+               "execute_generation_plan", "wait_results", "get_generation", "add_to_canvas",
                "screen_action")  # 어댑터 --panel·허브 _PANEL_METHODS 와 같은 뜻(시험이 대조). screen_action = 화면 동작(옆 칸이 실행)
 CLAUDE_ALLOWED = frozenset(f"mcp__{PANEL_SERVER}__{name}" for name in PANEL_TOOLS)
 MAX_TEXT = 20_000
@@ -67,15 +67,20 @@ class ClaudeParser:
         if data.get("parent_tool_use_id") is not None:
             return []  # 하위 에이전트 사건 — 칸에는 보이지 않는다(도구가 잠겨 생기지도 않는다)
         if kind == "system" and data.get("subtype") == "init":
-            tools = [str(name) for name in data.get("tools") or []]
-            out = [{"kind": "session", "cli_session_id": _text(data.get("session_id")), "auth": data.get("apiKeySource")}]
+            tools = data.get("tools")
+            if not isinstance(tools, list) or not tools or not all(isinstance(name, str) for name in tools):
+                return [{"kind": "violation", "what": "init", "message": "Claude 시작 도구 목록을 확인하지 못했어요."}]
             extra = sorted(set(tools) - CLAUDE_ALLOWED)
             if extra:
-                out.append({"kind": "violation", "what": "tools", "detail": extra[:20]})
-            failed = [str(s.get("name")) for s in data.get("mcp_servers") or [] if isinstance(s, dict) and s.get("status") != "connected"]
-            if failed:
-                out.append({"kind": "error", "message": "MV Hub 연결을 열지 못했습니다. 허브를 다시 켠 뒤 새 대화로 시도하세요."})
-            return out
+                return [{"kind": "violation", "what": "tools", "detail": extra[:20]}]
+            servers = data.get("mcp_servers")
+            if not (isinstance(servers, list) and len(servers) == 1 and isinstance(servers[0], dict)
+                    and servers[0].get("name") == PANEL_SERVER and servers[0].get("status") == "connected"):
+                return [{"kind": "violation", "what": "init", "message": "Claude가 MV Hub 칸 서버 하나에만 연결됐는지 확인하지 못했어요."}]
+            event = {"kind": "session", "cli_session_id": _text(data.get("session_id")), "auth": data.get("apiKeySource")}
+            if isinstance(data.get("model"), str) and data["model"].strip():
+                event["model"] = data["model"].strip()[:256]
+            return [event]
         if kind == "system":
             # init 밖 시스템 알림(예: 빠른 모드를 쓸 수 없어 표준 모드로 돌렸다) — 사람이 읽을 글이 있으면 칸에 그대로 보인다.
             # shortcut: 알림 줄 모양을 0단계에서 아직 못 잡아 message/text/content 글만 본다 — 실제 모양을 잡으면 좁힌다

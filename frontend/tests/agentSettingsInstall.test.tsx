@@ -21,7 +21,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const engines = () => [
   { id: "claude", installed: phase !== "missing", available: false, state: phase === "missing" ? "not_installed" : "not_logged_in", version: "", subscription: null,
     install_blocked: blocked, install, models: [{ id: "opus", label: "Opus" }], efforts: ["low", "medium", "high"] },
-  { id: "codex", installed: phase !== "missing", available: phase === "connected", enabled: phase === "connected", install_version: "0.162.0-alpha.17.2", version: phase === "missing" ? "" : "0.162.0-alpha.17.2",
+  { id: "codex", installed: phase !== "missing", available: phase === "connected", enabled: phase === "connected", version: phase === "missing" ? "" : "0.162.0-alpha.17.2",
     install_blocked: blocked, install, reason: "연결 필요", models: [{ id: "gpt-6.1-sol", label: "GPT" }], efforts: ["low", "medium", "high"] },
 ];
 beforeEach(() => {
@@ -132,7 +132,7 @@ it.each(["timeout", "interrupted"])("설치 실패 %s 는 까닭·다시 시도�
   expect(group("codex").textContent).toContain("설치하지 못했어요");
   expect(group("codex").textContent).toContain("다시 시도");
   expect(group("codex").querySelector<HTMLDetailsElement>("details")!.open).toBe(false);
-  expect(group("codex").querySelector(".cn-code")!.textContent).toContain("$env:CODEX_RELEASE='0.162.0-alpha.17.2'");
+  expect(group("codex").querySelector(".cn-code")!.textContent).toContain("$env:CODEX_RELEASE=$null");
 });
 
 it("설치할 수 없는 환경은 까닭만 표시", async () => {
