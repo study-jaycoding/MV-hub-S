@@ -74,8 +74,10 @@ export function createCardAtlas(deps: {
   // 디코더는 원본 비트맵을 먼저 만들지 않고 두 상한 안으로 디코드해야 예약량이 실제 할당을 보장한다.
   //  "undrawable" = 원본 크기를 디코드 없이 알 수 없어 그리지 못하는 그림 — 지금 작업(취소·세대 검사를 통과)일 때만 onUndrawable 로 알린다.
   onDecodeReady?: () => void;
-  decode: (src: string, resizeWidth: number, resizeHeight: number) => Promise<ImageBitmap | null | "undrawable">;
+  decode: (src: string, resizeWidth: number, resizeHeight: number, onSize?: (size: { w: number; h: number }) => void) => Promise<ImageBitmap | null | "undrawable">;
   onUndrawable?: (requestId: string) => void;
+  /** 디코드가 안 원본 크기 — 지금 작업(취소·세대 검사 통과)일 때만 */
+  onImageSize?: (requestId: string, size: { w: number; h: number }) => void;
   budgets?: Partial<AtlasBudgets>;
   physicalScale?: boolean;
   maxTextureSize?: number;
@@ -259,8 +261,11 @@ export function createCardAtlas(deps: {
           j.images.set(src, img);
         }
       };
+      const onSize = deps.onImageSize && ((size: { w: number; h: number }) => {
+        if (!disposed && !j.cancelled && j.generation === generation) deps.onImageSize!(j.req.id, size);
+      });
       // 동기 예외도 실패 이미지로 처리해 다른 그림의 준비를 막지 않는다.
-      try { Promise.resolve(deps.decode(src, side, side)).then(accept, () => accept(null)); }
+      try { Promise.resolve(onSize ? deps.decode(src, side, side, onSize) : deps.decode(src, side, side)).then(accept, () => accept(null)); }
       catch { accept(null); }
     }
   }

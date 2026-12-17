@@ -114,6 +114,20 @@ describe("레퍼런스", () => {
     const m = recorder();
     drawBoardItem(m.g, mine, () => img);
     expect(m.calls.some((c) => c[0] === "stroke" && m.calls.indexOf(c) > m.calls.findIndex((x) => x[0] === "drawImage"))).toBe(true); // 그림 뒤에 마크
+    expect(m.calls.slice(m.calls.findIndex((x) => x[0] === "drawImage")).filter((c) => c[0] === "arc")).toHaveLength(4); // 진짜 카드의 구름 빗금(CloudOffIcon) 원호 넷
+  });
+
+  it("한 장 그림 칸 높이 = 진짜 카드의 thumbRatio(보기 창 Layout), 없으면 4:3 — 비율이 바뀌면 자료(굽기 열쇠)도 바뀐다", () => {
+    const one = refCard("r", [{ type: "image", file_path: "asset:p|a.png" }]);
+    const clipOf = (item: BoardItem) => { const r = recorder(); drawBoardItem(r.g, item, () => img); return r.calls.find((c) => c[0] === "rect"); };
+    const wide = buildBoardItem(one, box("r"), ctx({ refThumbRatio: () => 2 }))!;
+    expect(wide).toMatchObject({ ratio: 2 });
+    expect(clipOf(wide)).toEqual(["rect", 2, 2, 256, 128]); // 260-2×2 = 256 폭, 256/2
+    const plain = buildBoardItem(one, box("r"), ctx())!;
+    expect(clipOf(plain)).toEqual(["rect", 2, 2, 256, 192]); // CSS 기본 4:3
+    expect(plain).not.toEqual(wide);
+    const many = buildBoardItem(refCard("r", [{ type: "image", file_path: "asset:p|a.png" }, { type: "image", file_path: "asset:p|b.png" }]), box("r"), ctx({ refThumbRatio: () => 2 }))!;
+    expect(many).not.toHaveProperty("ratio"); // 여러 장 격자는 비율을 따르지 않는다(ReferenceCard 의 single 갈래와 같게)
   });
 
   it("여러 장은 3열 격자로 장마다 그린다", () => {

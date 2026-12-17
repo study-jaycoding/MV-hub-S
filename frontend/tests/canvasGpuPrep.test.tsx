@@ -9,7 +9,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { countPrepared, createGpuPrepStore } from "../src/features/canvas/gpu/gpuPrepProgress";
-import { GpuPrepPill, GPU_PREP_SHOW_DELAY_MS } from "../src/components/scene/GpuPrepPill";
+import { GpuPrepPill, GpuPrepVeil, firstPrepVeil, GPU_PREP_SHOW_DELAY_MS } from "../src/components/scene/GpuPrepPill";
 import { CanvasLoading } from "../src/components/scene/CanvasLoading";
 
 let host: HTMLDivElement;
@@ -88,4 +88,33 @@ it("로딩 화면은 로고+막대이고 글자는 읽기 도구용으로만 남
   const file = logo.getAttribute("src")!.split("/").pop()!;
   expect(existsSync(new NodeURL(`../public/${file}`, import.meta.url))).toBe(true);
   expect(status.querySelector(".canvas-loading-track > i")).not.toBeNull();
+});
+
+// GPU 준비 막(Jay 12-17 시안 B) — 기록: docs/status/캔버스_GPU준비_흐림막_2026-12-17.md
+it("막의 막대: 수를 모르면 미끄러짐, 알면 비율, 검사(probing)면 가득 — 글자는 읽기 도구용", () => {
+  const store = createGpuPrepStore();
+  store.set(3, 50, 100); // 앞 차례 값은 쓰지 않는다
+  act(() => root.render(<GpuPrepVeil store={store} token={4} probing={false} />));
+  const veil = host.querySelector<HTMLElement>(".scene-gpu-veil")!;
+  expect(veil.getAttribute("role")).toBe("status");
+  expect(veil.textContent).toBe("GPU 준비 중");
+  expect(veil.querySelector("img.canvas-loading-logo")!.getAttribute("alt")).toBe("");
+  expect(veil.querySelector(".canvas-loading-track > i")).not.toBeNull();
+  act(() => { store.set(4, 1, 4); });
+  expect(veil.querySelector(".canvas-loading-track > i")).toBeNull();
+  expect(veil.querySelector<HTMLElement>(".canvas-loading-track > b")!.style.transform).toBe("scaleX(0.25)");
+  act(() => root.render(<GpuPrepVeil store={store} token={4} probing />));
+  expect(host.querySelector<HTMLElement>(".canvas-loading-track > b")!.style.transform).toBe("scaleX(1)");
+});
+
+it("막은 장면마다 첫 준비에만 — 다시 시작한 준비·검사 중 입력 뒤엔 알약, 새 장면이면 다시 막", () => {
+  const memo = { sceneId: "", token: -1 };
+  expect(firstPrepVeil(memo, false, "a", 1, true)).toBe(false);
+  expect(firstPrepVeil(memo, true, "a", 2, true)).toBe(true); // 장면 a 첫 준비
+  expect(firstPrepVeil(memo, true, "a", 2, true)).toBe(true); // 같은 차례(preparing → probing)
+  expect(firstPrepVeil(memo, true, "a", 3, true)).toBe(false); // 입력으로 다시 시작한 준비
+  expect(firstPrepVeil(memo, true, "b", 5, true)).toBe(true); // 다른 장면을 열면 다시 막
+  expect(firstPrepVeil(memo, true, "b", 5, false)).toBe(false); // 검사 중 입력(한가하지 않음)
+  expect(firstPrepVeil(memo, true, "b", 5, true)).toBe(false); // 다시 한가해져도 그 장면은 알약
+  expect(firstPrepVeil(memo, true, "a", 6, true)).toBe(true); // a 로 돌아오면 다시 첫 준비
 });
