@@ -631,7 +631,7 @@ export function WorkspaceUsageDashboard({
   const drill = useUsageResult<TeamOverview>(drillDisplayKey);
   const denied = (reason: unknown) => isHttpStatus(reason, 401, 403, 404);
   const mismatch = (data: TeamOverview) => data.usage_scope !== undefined && data.usage_scope !== scope;
-  const scopeError = t("사용량 조회 범위가 바뀌었습니다. 다시 확인해 주세요.");
+  const scopeError = "사용량 조회 범위가 바뀌었습니다. 다시 확인해 주세요.";
 
   useEffect(() => {
     let active = true;
@@ -680,7 +680,7 @@ export function WorkspaceUsageDashboard({
         else drill.success(response);
       })
       .catch(reason => {
-        if (active) drill.fail(t("선택한 사용량을 불러오지 못했습니다."), denied(reason));
+        if (active) drill.fail("선택한 사용량을 불러오지 못했습니다.", denied(reason));
       });
     return () => { active = false; };
     // reloadSignal: 같은 드릴 대상을 주기 재조회 — 성공 시 같은 표시 키로 교체되므로
@@ -696,8 +696,9 @@ export function WorkspaceUsageDashboard({
   ]);
   const chart = useUsageResult<TeamBucket[]>(trendDisplayKey);
   const trend = chart.data;
-  const error = [...new Set([base.error, workspaceResult.error, exportError,
-    drillTargetKey && drill.error, chart.error].filter(Boolean))].join(" · ");
+  const drillError = drillTargetKey && drill.error && t(drill.error);
+  const error = [...new Set([base.error && t(base.error), workspaceResult.error, exportError,
+    drillError, chart.error && t(chart.error)].filter(Boolean))].join(" · ");
   useEffect(() => {
     if (showTable) return;
     let active = true;
@@ -716,7 +717,7 @@ export function WorkspaceUsageDashboard({
         if ("usage_scope" in response && response.usage_scope !== undefined && response.usage_scope !== scope) chart.fail(scopeError, true);
         else chart.success(response.buckets || []);
       })
-      .catch(reason => { if (active) chart.fail(t("사용량 추이를 불러오지 못했습니다."), denied(reason)); });
+      .catch(reason => { if (active) chart.fail("사용량 추이를 불러오지 못했습니다.", denied(reason)); });
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadSignal, trendDisplayKey, showTable]);
@@ -743,7 +744,7 @@ export function WorkspaceUsageDashboard({
   const trendScaleTicks = Array.from({ length: 5 }, (_, index) => (
     (trendScaleMax * (4 - index)) / 4
   ));
-  const drillFailed = Boolean(drillTargetKey && drill.error && !scopedOverview);
+  const drillFailed = Boolean(drillError && !scopedOverview);
   const drillPending = Boolean(drillTargetKey && !scopedOverview && !drillFailed);
   const scopedModels = scopedOverview?.by_model || [];
   const scopedFolders = scopedOverview?.folder_efficiency || [];
@@ -1071,7 +1072,7 @@ export function WorkspaceUsageDashboard({
               </div>
               <div className="usage-model-list">
                 {drillPending && <div className="usage-inline-state">선택한 사용량 계산 중</div>}
-                {drillFailed && <div className="usage-inline-state error">선택한 사용량을 불러오지 못했습니다.</div>}
+                {drillFailed && <div className="usage-inline-state error">{drillError}</div>}
                 {!drillPending && !drillFailed && modelPage.items.map((row) => (
                   <HoverDetail
                     key={row.model}
@@ -1147,7 +1148,7 @@ export function WorkspaceUsageDashboard({
                   </tr></thead>
                   <tbody>
                     {drillPending && <tr><td colSpan={8} className="usage-inline-state">선택한 사용량 계산 중</td></tr>}
-                    {drillFailed && <tr><td colSpan={8} className="usage-inline-state error">선택한 사용량을 불러오지 못했습니다.</td></tr>}
+                    {drillFailed && <tr><td colSpan={8} className="usage-inline-state error">{drillError}</td></tr>}
                     {!drillPending && !drillFailed && folderPage.items.map((row) => {
                       const levels = splitUsageFolderPath(row.folder_path);
                       return (

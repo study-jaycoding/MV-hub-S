@@ -203,6 +203,14 @@ it("상세와 추이가 실패하면 전체 고리·합계를 대신 표시하�
   expect(host.querySelector(".usage-overview")).toBeNull();
   expect(host.textContent).toContain("선택한 사용량을 불러오지 못했습니다");
   expect(host.textContent).toContain("추이");
+  await act(async () => { setLang("en"); });
+  expect(host.querySelector(".usage-error")!.textContent).toContain("Could not load usage trends.");
+  for (const selector of [".usage-error", ".usage-model-list .error", ".usage-folder-table .error"]) {
+    const message = host.querySelector(selector)!.textContent;
+    expect(message).toContain("Could not load the selected usage data.");
+    expect(message).not.toMatch(/[가-힣]/);
+  }
+  await act(async () => { setLang("ko"); });
   await click(".usage-drill-chip");
   expect(host.querySelector(".usage-overview")).not.toBeNull();
 });

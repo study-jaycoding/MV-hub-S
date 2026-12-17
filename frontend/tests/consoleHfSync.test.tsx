@@ -421,25 +421,22 @@ it("이미 전송된 저장은 복귀해도 중복 실행하지 않는다", asyn
   expect(times()).toHaveLength(1);
 });
 
-// 사전은 통합 단계에서 반영한다. 이 시험은 화면이 번역 함수를 거치는지 확인한다.
-vi.mock("../src/lib/i18n", async importOriginal => {
-  const original = await importOriginal<typeof import("../src/lib/i18n")>();
-  const labels: Record<string, string> = {
-    "초대 대기": "Invitation pending", "숨긴 시각": "Hidden at", "힉스필드와 맞췄습니다": "Synced with Higgsfield",
-    "확인하고 적용": "Confirm and apply", "지금 맞추기": "Sync now", "서버 업데이트 뒤에 맞출 수 있습니다": "Update the server to sync",
-  };
-  const translate = (s: string) => original.getLang() === "en" && original.t(s) === s ? labels[s] ?? s : original.t(s);
-  return { ...original, t: translate, useT: () => { original.useT(); return translate; } };
-});
-
 it("언어를 바꿔도 필터를 유지하고 요약·숨김·확인·오류를 다시 번역한다", async () => {
+  const data = settings();
+  data.hidden_members[0].name = "Former member";
+  api.creditPlanSettings.mockResolvedValue(data);
   api.syncHfRoster.mockResolvedValueOnce({ ...done, needs_confirm: confirm });
   await render(); await click("+ 필터"); await click("힉스필드");
   await act(async () => { host.querySelectorAll<HTMLInputElement>(".work-pop-opt input")[2].click(); });
   await click("숨긴 사람 1"); await click("보류한 변경 확인");
   await act(async () => { setLang("en"); });
-  for (const label of ["Invitation pending", "Hidden at", "Synced with Higgsfield", "Confirm and apply", "Sync now"]) {
+  for (const label of ["Invitation pending", "Hidden at", "Synced with Higgsfield", "Confirm and apply", "Sync now",
+    "New groups Practice · Set limits in the Groups tab.", "Model restrictions removed or relaxed"]) {
     expect(text()).toContain(label);
+  }
+  for (const selector of [".wc-hf-status", ".wc-hf-hidden", ".wc-hf-dialog", ".work-chip-label", ".work-pop-list",
+    ".wc-hf-added td:last-child", ".wc-hf-new"]) {
+    expect(host.querySelector(selector)!.textContent).not.toMatch(/[가-힣]|\{\w+\}/);
   }
   expect(host.querySelectorAll(".usage-table tbody tr.wc-hf-added")).toHaveLength(1);
   expect(host.querySelector(".wc-hf-moved")).toBeNull();
@@ -449,6 +446,33 @@ it("언어를 바꿔도 필터를 유지하고 요약·숨김·확인·오류를
   await click("지금 맞추기");
   await act(async () => { setLang("en"); });
   expect(text()).toContain("Update the server to sync");
+  expect(host.querySelector(".wc-hf-status")!.textContent).not.toMatch(/[가-힣]/);
+});
+
+it("영어 그룹 짝 창과 선택 공간 안내에 실제 이름과 인원수를 넣는다", async () => {
+  setLang("en");
+  const groups = { Practice: [members[1].email, members[2].email] };
+  api.syncHfRoster.mockResolvedValueOnce({ ...done, needs_mapping: { ...mapping, groups } });
+  await render();
+  await click("Match groups");
+  const dialog = host.querySelector(".wc-hf-dialog")!.textContent;
+  expect(dialog).toContain("Practice · 2 members");
+  expect(dialog).toContain("Same group as MV ‘Old’");
+  expect(dialog).not.toMatch(/[가-힣]|\{\w+\}/);
+  await click("Later");
+  api.hfWorkspaceMembers.mockResolvedValueOnce({ ...local, selected_workspace: { id: "b", name: "Other" } });
+  await click("Sync now");
+  expect(text()).toContain("Higgsfield MCP currently has ‘Other’ selected");
+});
+
+it("로컬 502와 서버 400의 맞춤 오류 원문을 영어로 표시한다", async () => {
+  setLang("en");
+  api.hfWorkspaceMembers.mockRejectedValueOnce(new HttpError(502, "raw", "힉스필드 CLI 로그인을 확인해 주세요.", { code: "login" }));
+  await render();
+  expect(text()).toContain("Check your Higgsfield CLI sign-in.");
+  api.syncHfRoster.mockRejectedValueOnce(new HttpError(400, "raw", "참가자 이메일이 겹칩니다"));
+  await click("Sync now");
+  expect(text()).toContain("Duplicate member email addresses");
 });
 
 it("409로 변경된 명단은 탭에 다시 들어와도 지금 맞추기를 기다린다", async () => {
