@@ -277,7 +277,7 @@
   background: #121316; animation: canvas-loading-in 0.15s ease 0.3s both;
 }
 .canvas-loading-logo { width: 46px; height: 46px; filter: drop-shadow(0 0 10px rgba(var(--accent-rgb), 0.35)); animation: canvas-loading-pulse 1.2s steps(6) infinite; }
-.canvas-loading-track { position: relative; margin-top: 34px; width: 240px; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.canvas-loading-track { position: relative; margin-top: 34px; width: 100px; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
 .canvas-loading-track > i { position: absolute; top: 0; bottom: 0; left: 0; width: 35%; border-radius: 2px; background: var(--accent); animation: canvas-loading-slide 1.2s steps(12) infinite; }
 .canvas-loading-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @keyframes canvas-loading-in { from { opacity: 0; } to { opacity: 1; } }
@@ -292,7 +292,6 @@
   background: rgba(8, 9, 10, 0.4); backdrop-filter: blur(6px);
   animation: canvas-loading-in 0.15s ease 0.3s both;
 }
-.scene-gpu-veil .canvas-loading-track { width: 100px; } /* Jay 12-17 길이 비교 시안 ② — 240px 는 로고보다 막대가 먼저 보였다 */
 .canvas-loading-track > b { position: absolute; inset: 0; border-radius: 2px; background: var(--accent); transform-origin: left center; transition: transform 0.2s ease; }
 .scene-object-toolbar { position: absolute; top: 0; left: 0; z-index: 60; }
 .scene-minimap-zoom button, .scene-object-toolbar > button, .scene-object-toolbar .scene-group-color {
