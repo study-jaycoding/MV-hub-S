@@ -138,7 +138,7 @@ def test_work_instructions_block_enable_and_turn(isolated, monkeypatch, name, di
 @pytest.mark.parametrize("check", ["install", "version", "login"])
 def test_preflight_failure_does_not_write_marker(isolated, monkeypatch, check):
     if check == "install":
-        monkeypatch.setattr(process, "engine_prefix", lambda engine: None)
+        monkeypatch.setattr(process, "_codex_candidates", lambda: [])
     elif check == "version":
         monkeypatch.setattr(process, "cli_version", lambda prefix: "unverified")
     else:
@@ -372,11 +372,65 @@ def test_engine_list_shows_plan_only_when_usable(isolated, monkeypatch):
 REAL_JOB = process.JobProcess
 
 
+def test_previous_npm_failure_still_needs_reconnect(isolated):
+    prefix = process.engine_prefix("codex")
+    identity = codex.probe.fingerprint(prefix, VERSION, codex.CODEX_POLICY, legacy=True)
+    key = codex.probe.combination(identity, MODEL, codex.probe.catalog())
+    codex._write("codex_enabled.json", saved(checks={key: "blocked"}))
+    with pytest.raises(codex.CodexError, match="blocked"):
+        codex.enable(MODEL, automatic=True)
+    assert not FakeJob.instances
+    codex.enable(MODEL)
+    assert len(FakeJob.instances) == 1
+
+
+def test_candidate_reselected_before_probe_and_checked_before_start(isolated, monkeypatch):
+    paths = [process.engine_prefix("codex")]
+    monkeypatch.setattr(process, "_codex_candidates", lambda: paths)
+    selected = process.select_codex()
+    other = isolated.parent / "new.py"
+    other.write_bytes(FAKE.read_bytes())
+    paths.append([sys.executable, str(other), "--fake-engine=codex"])
+    monkeypatch.setattr(process, "cli_version", lambda prefix: VERSION if prefix == paths[1] else "0.150.0")
+    checked = codex.enable(MODEL, selection=selected)
+    assert checked.prefix == paths[1]
+    paths.pop(0)
+    with pytest.raises(codex.CodexError):
+        with codex.before_turn(checked, MODEL, lambda: None, lambda: False):
+            pytest.fail("changed candidate set launched")
+
+
+@pytest.mark.parametrize("change", ["node", "script", "add", "remove"])
+def test_probe_rejects_candidate_set_change(isolated, monkeypatch, change):
+    node, script, other = [isolated.parent / name for name in ("node.exe", "codex.js", "other.exe")]
+    for path in (node, script, other):
+        path.touch()
+    candidates = [[str(node), str(script)]]
+    if change == "remove":
+        candidates.append([str(other)])
+    monkeypatch.setattr(process, "_codex_candidates", lambda: candidates)
+    monkeypatch.setattr(process, "engine_prefix", lambda engine: process.find_codex())
+    monkeypatch.setattr(codex.probe, "feature_flags", lambda *args: ())
+
+    def replace(*args):
+        if change == "add":
+            candidates.append([str(other)])
+        elif change == "remove":
+            candidates.pop()
+        else:
+            (node if change == "node" else script).write_bytes(b"changed")
+
+    monkeypatch.setattr(codex, "_probe", replace)
+    with pytest.raises(codex.CodexError):
+        codex.enable(MODEL)
+    assert not codex.marker()
+
+
 @pytest.mark.parametrize("change", ["account", "executable", "chain", "caller"])
 def test_probe_result_does_not_survive_change(isolated, monkeypatch, change):
     script = isolated.parent / "fake.py"
     script.write_bytes(FAKE.read_bytes())
-    monkeypatch.setattr(process, "engine_prefix", lambda engine: [sys.executable, str(script), "--fake-engine=codex"])
+    monkeypatch.setattr(process, "_codex_candidates", lambda: [[sys.executable, str(script), "--fake-engine=codex"]])
     stale = False
 
     def probe(*args):

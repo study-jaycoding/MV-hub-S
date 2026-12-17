@@ -808,8 +808,14 @@ def test_panel_move_only_exact_owned_local_outputs(content, destination):
         conn.execute("INSERT INTO share(id,generation_id,shared_by,visibility) VALUES('sp',?,?,'team')", (shared, 'me'))
     result = {}
     options = dict(panel_workspace={'scope': 'personal', 'id': None}, panel_results=result, account_uid='user_a')
+    repo.assign_to_project([gid], project, **options)
+    assert result[gid] == 'skipped' and project not in _lines(cid)
+    options['expected_locations'] = {gid: (None, None), shared: (None, None)}
     repo.assign_to_project([gid, shared], project, folder_path='s/cut', resume_work=True, **options)
     assert result == {gid: 'done', shared: 'shared'}
+    repo.assign_to_project([gid], None, **options)
+    assert result[gid] == 'skipped'
+    options['expected_locations'][gid] = (project, 's/cut')
     repo.assign_to_project([gid], project, **options)
     assert result[gid] == 'unchanged'
     assert _lines(cid)[project]['state'] == 'queued'

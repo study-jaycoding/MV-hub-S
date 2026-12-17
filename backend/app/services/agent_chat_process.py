@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import threading
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from ctypes import wintypes
 from dataclasses import dataclass
 from datetime import datetime
@@ -173,10 +174,67 @@ def find_codex() -> list[str] | None:
     return _newest(candidates)[0]
 
 
+_CODEX_COMPARE_SECONDS = 1.0
+
+
 def _newest(candidates: list[list[str]]) -> tuple[list[str], str]:
+    if len(candidates) == 1:
+        return candidates[0], cli_version(candidates[0])
     saved = codex_marker() or {}
-    return max(((candidate, cli_version(candidate)) for candidate in candidates),
-               key=lambda pair: (codex_version_key(pair[1]), codex_target_matches(saved, pair[0])))
+    pool = ThreadPoolExecutor(max_workers=min(8, len(candidates)))
+    try:
+        jobs = [pool.submit(cli_version, candidate) for candidate in candidates]
+        done, pending = wait(jobs, timeout=_CODEX_COMPARE_SECONDS)
+        # 지원 판이 아직 없으면 첫 지원 판까지 기다린다. 개별 실행의 20초 제한은 유지한다.
+        while pending and not any(codex_supported(job.result()) for job in done):
+            ready, pending = wait(pending, return_when=FIRST_COMPLETED)
+            done.update(ready)
+        return max(((candidate, job.result()) for candidate, job in zip(candidates, jobs) if job in done),
+                   key=lambda pair: (codex_version_key(pair[1]), codex_target_matches(saved, pair[0])))
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def codex_file_stamp(path):
+    stat = Path(path).stat()
+    return os.path.normcase(os.path.abspath(path)), stat.st_size, stat.st_mtime_ns, stat.st_ino
+
+
+def _candidate_stamp(candidates):
+    stamps = []
+    for prefix in candidates:
+        try:
+            # npm은 node와 codex.js가 모두 실행 대상이다.
+            stamps.append(tuple(codex_file_stamp(path) for path in prefix[:2]))
+        except OSError:
+            stamps.append((tuple(prefix), None))
+    return tuple(stamps)
+
+
+@dataclass(frozen=True)
+class CodexSelection:
+    prefix: list[str]
+    version: str
+    stamp: tuple
+
+    def current(self):
+        return self.stamp == _candidate_stamp(_codex_candidates())
+
+
+def select_codex(previous: CodexSelection | None = None) -> CodexSelection | None:
+    """차례 안에서만 재사용한다. 판을 읽는 도중 교체되면 한 번 다시 고른다."""
+    for _ in range(2):
+        candidates = _codex_candidates()
+        if not candidates:
+            return None
+        stamp = _candidate_stamp(candidates)
+        if previous and previous.stamp == stamp:
+            return previous
+        prefix, version = _newest(candidates)
+        selected = CodexSelection(prefix, version, stamp)
+        if selected.current():
+            return selected
+    raise ProbeError("점검 중 Codex 실행 파일이 바뀌었어요")
 
 
 def verified_codex(prefix: list[str]) -> tuple[list[str], str]:

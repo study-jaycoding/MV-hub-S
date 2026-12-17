@@ -1776,6 +1776,8 @@ def _prepare_library(ctx, turn, name, payload):
     target = {"owner": owner, "workspace": ws, "epoch": ctx.account_epoch,
               "excluded": {"skipped": len(skipped), "shared": len(shared)},
               "locations": {gid: (rows[gid].get("project_id"), rows[gid].get("folder_path")) for gid in keep}}
+    if name == "library.trash":
+        target["statuses"] = {gid: rows[gid].get("status") for gid in keep}
     return keep, skipped, shared, target
 
 

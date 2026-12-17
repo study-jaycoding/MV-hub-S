@@ -129,7 +129,9 @@ def calculate_diff(*, ws, revision, groups, assigned, quotas, visible, hf, peopl
         kinds = []
         if hide and bulk:
             kinds.append("bulk_hide")
-        if old.get("allowed_models") and not new.get("allowed_models"):
+        old_allowed = set(old.get("allowed_models") or [])
+        new_allowed = set(new.get("allowed_models") or [])
+        if old_allowed and (not new_allowed or not new_allowed.issubset(old_allowed)):
             kinds.append("model_release")
         if not new and email in quotas:
             kinds.append("quota_loss")
@@ -274,5 +276,4 @@ def sync_roster(workspace_id: str, *, revision: int, snapshot: dict, actor_uid: 
             sync_roster=lambda: _write_roster(conn, workspace_id, people, result["hidden_emails"], previous, actor_uid),
         )
         _audit(conn, workspace_id, result, actor_uid)
-        result["revision"] = credit._get_settings(conn, workspace_id)["plan"]["revision"]
         return result

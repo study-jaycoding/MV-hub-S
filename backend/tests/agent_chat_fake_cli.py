@@ -60,6 +60,7 @@ CLAUDE_STATUS = {
 
 def setup_codex(monkeypatch, tmp_path):
     from app.services import agent_chat_codex_probe as probe
+    monkeypatch.setattr(probe.process, "_codex_candidates", lambda: [[sys.executable, __file__, "--fake-engine=codex"]])
     home = tmp_path / "fake-codex"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("CODEX_HOME", str(home))

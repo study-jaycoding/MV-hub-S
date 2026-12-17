@@ -75,7 +75,13 @@ class Catalog:
 
 def catalog() -> Catalog:
     try:
-        source = _loads((install.codex_home() / "models_cache.json").read_bytes())
+        path = install.codex_home() / "models_cache.json"
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            raise ProbeError("Codex 모델 목록(models_cache.json)을 찾지 못했어요. "
+                             "터미널에서 codex 를 한 번 실행해 로그인한 뒤 다시 연결해 주세요.") from None
+        source = _loads(raw)
         models = source.get("models") if isinstance(source, dict) else None
         _require(isinstance(models, list) and models, "Codex 모델 목록을 확인하지 못했어요")
         menu, hashes = [], {}
@@ -113,10 +119,13 @@ def catalog() -> Catalog:
         raise ProbeError("Codex 모델 목록을 읽거나 저장하지 못했어요") from None
 
 
-def fingerprint(prefix, version, policy):
+def fingerprint(prefix, version, policy, *, legacy=False):
     target = process.codex_target(prefix)
     stat = Path(target["path"]).stat()
-    return _digest([target, stat.st_size, stat.st_mtime_ns, version, policy])
+    parts = [target, stat.st_size, stat.st_mtime_ns, version, policy]
+    if not legacy and target["kind"] == "npm":
+        parts.append(process.codex_file_stamp(prefix[0]))
+    return _digest(parts)
 
 
 def combination(identity, model, snapshot):

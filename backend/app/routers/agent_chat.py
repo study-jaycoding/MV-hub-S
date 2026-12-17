@@ -683,6 +683,8 @@ def _apply_library(ctx, identity, turn_id, action_id, token):
     name, args, target = action.name, action.args, action.target
     ids = args["generation_ids"]
     owner, ws = target["owner"], target["workspace"]
+    locations = target.get("locations", {})
+    statuses = target.get("statuses", {})
     outcomes = {}
     notice = {}
     notes = []
@@ -709,7 +711,9 @@ def _apply_library(ctx, identity, turn_id, action_id, token):
             elif name in ("library.move", "library.trash"):
                 if row.get("shared"):
                     outcomes[gid] = "shared"
-                elif (row.get("project_id"), row.get("folder_path")) != target["locations"][gid]:
+                elif (row.get("project_id"), row.get("folder_path")) != locations.get(gid):
+                    outcomes[gid] = "skipped"
+                elif name == "library.trash" and (not statuses.get(gid) or row.get("status") != statuses[gid]):
                     outcomes[gid] = "skipped"
         keep = [gid for gid in ids if gid not in outcomes]
         check()
@@ -721,7 +725,8 @@ def _apply_library(ctx, identity, turn_id, action_id, token):
             mcp_v2._check_destination(ctx, ws, args)
             check()
             body = AssignProjectIn(**{**args, "generation_ids": keep}, resume_work=bool(args.get("folder_path")))
-            moved, notice = projects.assign_panel_project(body, ctx.request, owner, ws, check)
+            moved, notice = projects.assign_panel_project(body, ctx.request, owner, ws, check,
+                                                          expected_locations=locations)
             outcomes.update(moved)
             if notice.get("delivery_unverified"):
                 notes.append("파일 전달을 확인하지 못했습니다")
@@ -736,7 +741,8 @@ def _apply_library(ctx, identity, turn_id, action_id, token):
                 check()
                 try:
                     if name == "library.trash":
-                        changed = repo.trash_owned_generation(gid, owner, ws, check=check)
+                        changed = repo.trash_owned_generation(gid, owner, ws, check=check,
+                                                              expected_location=locations[gid], expected_status=statuses[gid])
                     else:
                         changed = repo.restore_from_trash(gid, owner, workspace=ws, check=check)
                     outcomes[gid] = "done" if changed else "skipped"
@@ -859,12 +865,6 @@ async def _read_turn(request: Request):
 async def start_turn(request: Request, panel=Depends(_panel)):
     ctx, identity = panel
     body, images = await _read_turn(request)
-    try:
-        models = await asyncio.to_thread(chat.engine_models, body.engine)
-    except codex.CodexError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    if body.model not in {row["id"] for row in models}:
-        raise HTTPException(422, "모델을 다시 고르세요.")
     if body.effort not in EFFORTS[body.engine]:
         raise HTTPException(422, "생각 깊이를 다시 고르세요.")
     if body.fast and (body.engine != "claude" or body.model not in claude.FAST_MODELS):
@@ -880,10 +880,16 @@ async def _start_turn_locked(body: TurnIn, request: Request, ctx, identity: Iden
     existing = await asyncio.to_thread(chat_store.turn_by_key, path, body.idempotency_key)
     if existing:  # 응답을 잃고 다시 보낸 같은 요청 — 새로 실행하지 않는다
         return {"turn_id": existing["id"], "conversation_id": existing["conversation_id"], "status": existing["status"]}
+    try:
+        models = await asyncio.to_thread(chat.engine_models, body.engine)
+    except codex.CodexError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if body.model not in {row["id"] for row in models}:
+        raise HTTPException(422, "모델을 다시 고르세요.")
     if await asyncio.to_thread(chat_store.has_active, path):
         raise HTTPException(409, "앞 차례가 아직 진행 중입니다.")
     # 새 대화든 이어 가기든 지금 설치된 판을 다시 본다(실행 직전에도 한 번 더 — 서비스)
-    problem = await asyncio.to_thread(service.engine_problem, body.engine)
+    problem, codex_selection = await asyncio.to_thread(service.prepare_turn, body.engine)
     if problem:
         raise HTTPException(409, f"이 AI 는 지금 쓸 수 없습니다 — {problem}")
     if body.engine == "claude":  # 다른 허브 대화 중·로그인 창 — 빠른 확인(실제 잠금은 차례 스레드가 잡는다)
@@ -948,7 +954,8 @@ async def _start_turn_locked(body: TurnIn, request: Request, ctx, identity: Iden
                     service.start_turn(identity, conversation=current, turn=turn, model=body.model, effort=body.effort,
                                        text=body.text, context=body.context, still_current=lambda: mcp_v2._still_current(ctx),
                                        fast=body.fast, attachments=body.stored_attachments(), gen_model=body.gen_model,
-                                       screen_tab=str(body.screen_tab) if body.screen_tab else None, images=images)
+                                       screen_tab=str(body.screen_tab) if body.screen_tab else None, images=images,
+                                       codex_selection=codex_selection)
                 except chat_store.StaleRequest:
                     raise
                 except Exception as exc:

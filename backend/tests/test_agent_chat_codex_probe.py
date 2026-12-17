@@ -32,6 +32,27 @@ def validate(items):
     probe.validate_rollout(items, "thread", MODEL, "nonce", VERSION)
 
 
+def test_missing_catalog_reconnects_only_after_recovery(isolated, monkeypatch):
+    path = probe.install.codex_home() / "models_cache.json"
+    data = path.read_bytes()
+    path.unlink()
+    with pytest.raises(codex.CodexError, match="models_cache.json"):
+        codex.enable(MODEL)
+    path.write_bytes(b"{")
+    with pytest.raises(probe.IsolationFailure):
+        codex.enable(MODEL)
+    assert not FakeJob.instances and not codex.marker()
+    path.write_bytes(data)
+    with monkeypatch.context() as patch:
+        def missing_destination(*args):
+            raise FileNotFoundError()
+        patch.setattr(probe.os, "replace", missing_destination)
+        with pytest.raises(probe.ProbeError, match="저장하지 못했어요"):
+            probe.catalog()
+    codex.enable(MODEL)
+    assert len(FakeJob.instances) == 1
+
+
 def test_probe_cache_is_model_and_policy_scoped(isolated, monkeypatch):
     codex.enable(MODEL)
     codex.enable(MODEL, automatic=True)

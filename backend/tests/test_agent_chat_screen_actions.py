@@ -411,13 +411,16 @@ def test_library_apply_once_and_metadata(hub):
     assert sorted(codes) == [200, 409]
     thread.join(10)
     assert box["response"].json()["data"] == {"done": ["mine"], "unchanged": ["also"], "skipped": ["away", "theirs"]}
+    assert _events(client, headers, turn, "ui_action_result")[-1]["done_indexes"] == [0]
     assert set(repo.get_generation("mine")["tags"]) == {"keep", "x"}
-    for n, color in enumerate(("g", None), 2):
+    for n, color in enumerate(("g", None, None), 2):
         thread, box, ev, token, path = _library_claim(hub, headers, turn, tab, "set_color",
                                                     {"generation_ids": ["mine"], "color": color}, n)
         assert ev["args"]["color"] == color
-        assert client.post(path, headers=headers, json={"token": token}).json()["data"] == {"done": [0]}
+        key = "unchanged" if n == 4 else "done"
+        assert client.post(path, headers=headers, json={"token": token}).json()["data"] == {key: [0]}
         thread.join(10)
+        assert _events(client, headers, turn, "ui_action_result")[-1]["done_indexes"] == ([] if n == 4 else [0])
         assert repo.get_generation("mine")["color"] == color
     _stop(client, headers, turn)
 
@@ -444,6 +447,11 @@ def test_library_trash_search_restore_and_download(hub, monkeypatch):
             assert _result(client, headers, turn, ev["action_id"], token, data={"requested": [0]}).json()["accepted"]
         thread.join(10)
         assert box["response"].json()["data"] == {("requested" if name == "download" else "done"): ["mine"]}
+        result = _events(client, headers, turn, "ui_action_result")[-1]
+        if name == "download":
+            assert "done_indexes" not in result
+        else:
+            assert result["done_indexes"] == [0]
         if name == "trash":
             result = adapter_action(client, profiles[-1]["secret"], "read_context", {"kind": "trash", "search": "test"})
             assert [r["id"] for r in result.json()["trash"]] == ["mine"]
@@ -472,6 +480,7 @@ def test_library_switch_before_write_and_expiry(hub, monkeypatch):
     service.expire_action(runtime, action)
     thread.join(10)
     assert box["response"].json()["status"] == "unknown"
+    assert "done_indexes" not in _events(client, headers, turn, "ui_action_result")[-1]
     _stop(client, headers, turn)
 
 
@@ -491,12 +500,13 @@ def test_library_trash_alias_exact_page_and_pending(hub):
     ws = {"scope": "personal", "id": None}
     with db.get_connection() as conn:
         conn.execute("INSERT INTO gen_request(id,account_email,gen_id,status) VALUES('req',?,'mine','claimed')", (EMAIL,))
-    assert not repo.trash_owned_generation("mine", owner, ws, check=lambda: None)
+    options = dict(check=lambda: None, expected_location=(None, None), expected_status="done")
+    assert not repo.trash_owned_generation("mine", owner, ws, **options)
     with db.get_connection() as conn:
         assert conn.execute("SELECT status FROM gen_request WHERE id='req'").fetchone()[0] == "claimed"
         conn.execute("UPDATE gen_request SET status='done' WHERE id='req'")
     for gid in ("mine", "also"):
-        assert repo.trash_owned_generation(gid, owner, ws, check=lambda: None)
+        assert repo.trash_owned_generation(gid, owner, ws, **options)
     with db.get_connection() as conn:
         conn.execute("UPDATE account SET creator_uid='user_panel' WHERE email=?", (EMAIL,))
     top = repo.panel_trash_rows("user_panel", ws, limit=1)[0]["id"]
@@ -536,6 +546,74 @@ def test_library_move_reuses_screen_checks_and_skips_shared(hub, monkeypatch):
     assert repo.get_generation("mine")["folder_path"] == "cut"
     assert not repo.get_generation("also")["project_id"]
     _stop(client, headers, turn)
+
+
+@windows
+def test_library_move_race_during_delivery(hub, monkeypatch):
+    client, _, _ = hub
+    headers, tab = panel_headers(client), str(uuid4())
+    turn = _turn(client, headers, tab)["turn_id"]
+    owner = _seed_library()
+    pid = repo.create_project("Target", created_by=owner)["id"]
+    other = repo.create_project("Other", created_by=owner)["id"]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE project SET workspace_scope='personal' WHERE id IN (?,?)", (pid, other))
+
+    def move_elsewhere(ids, destination):
+        with db.get_connection() as conn:
+            conn.execute("UPDATE generation SET project_id=?, folder_path='elsewhere' WHERE id='mine'", (other,))
+        return True
+
+    queued = []
+    monkeypatch.setattr(mcp_api.projects, "require_hub_delivery", move_elsewhere)
+    monkeypatch.setattr("app.repo.projects.queue_moved_outputs", lambda conn, ids, dest: queued.extend(ids))
+    thread, _, _, token, path = _library_claim(hub, headers, turn, tab, "move",
+                                              {"generation_ids": ["mine", "also"], "project_id": pid})
+    receipt = client.post(path, headers=headers, json={"token": token}).json()
+    thread.join(10)
+    result = _events(client, headers, turn, "ui_action_result")[-1]
+    _stop(client, headers, turn)
+    assert receipt["data"] == {"skipped": [0], "done": [1]}
+    assert queued == ["also"] and repo.get_generation("mine")["folder_path"] == "elsewhere"
+    assert repo.get_generation("mine")["project_id"] == other
+    assert result["done_indexes"] == [1]
+
+
+@windows
+def test_library_trash_race_skips_changed_status(hub, monkeypatch):
+    client, _, _ = hub
+    headers, tab = panel_headers(client), str(uuid4())
+    turn = _turn(client, headers, tab)["turn_id"]
+    _seed_library()
+    original = repo.trash_owned_generation
+
+    def concurrent_change(gid, *args, **kwargs):
+        if gid == "mine":
+            with db.get_connection() as conn:
+                conn.execute("UPDATE generation SET status='failed' WHERE id='mine'")
+        return original(gid, *args, **kwargs)
+
+    monkeypatch.setattr(repo, "trash_owned_generation", concurrent_change)
+    thread, _, _, token, path = _library_claim(hub, headers, turn, tab, "trash", {"generation_ids": ["mine", "also"]})
+    receipt = client.post(path, headers=headers, json={"token": token}).json()
+    thread.join(10)
+    _stop(client, headers, turn)
+    assert receipt["data"] == {"skipped": [0], "done": [1]}
+    assert repo.get_generation("mine")["status"] == "failed"
+
+
+def test_library_failed_apply_event_keeps_only_done_indexes(monkeypatch):
+    service = chat.AgentChat()
+    events = []
+    monkeypatch.setattr(service, "_emit", lambda runtime, kind, event: events.append(event))
+    monkeypatch.setattr(service, "require_live", lambda *args: None)
+    from types import SimpleNamespace
+    runtime = SimpleNamespace(emit_lock=threading.Lock())
+    for done in ([1], []):
+        action = chat._Action("a", "library.trash", {"generation_ids": ["mine", "also"]}, 1, state="applying")
+        data = {"unknown": [0], "done": done} if done else {"failed": [0, 1]}
+        service.finish_apply(runtime, action, False, "실패", data, {})
+        assert events[-1]["done_indexes"] == done and not events[-1]["ok"]
 
 
 def _panel_move(hub):

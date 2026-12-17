@@ -943,6 +943,10 @@ def test_display_cache_hit_during_forced_refresh_does_not_cancel_refresh(monkeyp
 def test_dynamic_codex_menu_uses_visible_models(tmp_path, monkeypatch):
     import json
 
+    with pytest.raises(codex.CodexError) as missing:
+        chat.engine_models("codex")
+    assert str(missing.value) == ("Codex 모델 목록(models_cache.json)을 찾지 못했어요. "
+                                  "터미널에서 codex 를 한 번 실행해 로그인한 뒤 다시 연결해 주세요.")
     home = tmp_path / "fake-codex"
     home.mkdir()
     data = {"models": [{"slug": "gpt-next", "display_name": "Next", "visibility": "list"},

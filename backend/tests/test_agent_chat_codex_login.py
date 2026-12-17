@@ -137,6 +137,7 @@ REAL_PORTS_BUSY = login.ports_busy
 def test_authenticated_can_enable_without_window_permission(isolated, monkeypatch, problem, window_enabled):
     from agent_chat_fake_cli import setup_codex
     setup_codex(monkeypatch, config.AGENT_CHAT_DIR.parent)
+    monkeypatch.setattr(process, "_codex_candidates", lambda: [process.engine_prefix("codex")])
     (config.AGENT_CHAT_DIR.parent / "codex.exe").touch()
     monkeypatch.setattr(codex.probe, "feature_flags", lambda *args: ("--enable", "code_mode_host"))
     checked = []

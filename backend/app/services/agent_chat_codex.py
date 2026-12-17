@@ -96,7 +96,7 @@ def work_problem() -> str | None:
     return None
 
 
-def state(prefix: list[str] | None) -> dict:
+def state(prefix: list[str] | None, *, version: str | None = None) -> dict:
     saved = marker()
     result = {"enabled": False, "version": saved["version"] if saved else "", "reason": None}
     if not prefix:
@@ -104,7 +104,8 @@ def state(prefix: list[str] | None) -> dict:
     elif saved is None:
         result["reason"] = DISABLED
     else:
-        version = process.cli_version(prefix)
+        if version is None:
+            version = process.cli_version(prefix)
         result["version"] = version
         # 표식은 이 PC의 사용 의사다. 조합별 점검은 첫 차례를 맡은 실행 스레드에서 한다.
         result["enabled"] = True
@@ -280,10 +281,11 @@ class Checked(NamedTuple):
     identity: str
     version: str
     account: tuple
+    selection: process.CodexSelection
 
 
 def enable(model: str | None, still_current=lambda: None, chain_id: str | None = None, *,
-           automatic=False, checking=lambda: None, stopped=lambda: False) -> Checked:
+           automatic=False, checking=lambda: None, stopped=lambda: False, selection=None) -> Checked:
     """명시적 연결과 첫 차례가 같은 실행 잠금·취소 표식을 쓴다. 끄면 자동 점검으로 되살릴 수 없다."""
     with _lock("codex_probe.lock"):
         token = secrets.token_hex(32)
@@ -295,10 +297,10 @@ def enable(model: str | None, still_current=lambda: None, chain_id: str | None =
             chain = _read("codex_chain.json")
             _write("codex_pending.json", {"token": token, "at": datetime.now(timezone.utc).isoformat()})
         try:
-            prefix = process.engine_prefix("codex")
-            if not prefix:
+            selection = process.select_codex(selection)
+            if not selection:
                 raise CodexError("이 PC 에 설치되어 있지 않습니다")
-            prefix, version = (prefix, process.cli_version(prefix)) if saved else process.verified_codex(prefix)
+            prefix, version = selection.prefix, selection.version
             if not process.codex_supported(version):
                 raise CodexError(f"Codex {process.CODEX_MIN_VERSION} 이상이 필요해요")
             problem = process.auth_problem(prefix) or work_problem()
@@ -317,6 +319,12 @@ def enable(model: str | None, still_current=lambda: None, chain_id: str | None =
             cached = automatic and key in checks
             if cached and checks[key] is not True:
                 raise CodexError(str(checks[key]) + RECONNECT_HINT)
+            if automatic and not cached and len(prefix) > 1:
+                # node를 지문에 넣기 전의 실패도 명시적 재연결 전까지 유지한다.
+                old_identity = probe.fingerprint(prefix, version, CODEX_POLICY, legacy=True)
+                old_key = probe.combination(old_identity, model, snapshot)
+                if old_key in checks and checks[old_key] is not True:
+                    raise CodexError(str(checks[old_key]) + RECONNECT_HINT)
 
             def cancelled():
                 return stopped() or (_read("codex_pending.json") or {}).get("token") != token
@@ -356,12 +364,12 @@ def enable(model: str | None, still_current=lambda: None, chain_id: str | None =
             except CodexError:
                 current()  # 점검 중 끈 경우에는 일반 취소보다 기존 연결 해제 사유가 우선한다.
                 raise
-            if not cached:
-                latest = process.engine_prefix("codex")
-                if not latest or process.verified_codex(latest) != (prefix, version) or probe.catalog().path != snapshot.path:
-                    raise CodexError("점검 중 Codex 판이나 모델 목록이 바뀌었어요")
+            if not cached and probe.catalog().path != snapshot.path:
+                raise CodexError("점검 중 Codex 판이나 모델 목록이 바뀌었어요")
             with _lock("codex_enabled.lock", wait=True):
                 current()
+                if not selection.current():
+                    raise CodexError("점검 중 Codex 실행 파일이 바뀌었어요")
                 if (failure is not None and saved) or (failure is None and not cached):
                     checks[key] = failure if failure is not None else True
                     _write("codex_enabled.json", {"version": version, "policy": CODEX_POLICY,
@@ -369,7 +377,7 @@ def enable(model: str | None, still_current=lambda: None, chain_id: str | None =
                                                   "at": datetime.now(timezone.utc).isoformat()})
                 if failure is not None:
                     raise probe.IsolationFailure(failure + RECONNECT_HINT)
-                return Checked(prefix, snapshot, flags, identity, version, account)
+                return Checked(prefix, snapshot, flags, identity, version, account, selection)
         except (OSError, process.OutputLimit) as exc:
             raise CodexError("연결 점검을 실행하지 못했어요") from exc
         finally:
@@ -380,13 +388,13 @@ def enable(model: str | None, still_current=lambda: None, chain_id: str | None =
 
 @contextmanager
 def before_turn(checked: Checked, model, still_current, stopped):
-    prefix, snapshot, _, identity, version, account = checked
+    prefix, snapshot, _, identity, version, account, selection = checked
     with _lock("codex_enabled.lock", wait=True):
         saved = marker() or {}
         key = probe.combination(identity, model, snapshot)
         if (stopped() or saved.get("policy") != CODEX_POLICY or saved.get("checks", {}).get(key) is not True
                 or account != _account_stamp() or identity != probe.fingerprint(prefix, version, CODEX_POLICY)
-                or work_problem()):
+                or not selection.current() or work_problem()):
             raise CodexError("점검 뒤 연결 상태가 바뀌었어요")
         snapshot.verify()
         still_current()

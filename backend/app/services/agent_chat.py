@@ -161,6 +161,7 @@ class _Runtime:
     stdin: bytes
     resume: bool
     still_current: Callable[[], None]
+    codex_selection: process.CodexSelection | None = None
     job: process.JobProcess | None = None
     cancelled: bool = False
     timed_out: bool = False
@@ -387,7 +388,20 @@ class AgentChat:
         return result
 
     def engine_problem(self, engine: str) -> str | None:
-        return engine_problem(engine, process.engine_prefix(engine))
+        return self.prepare_turn(engine)[0]
+
+    def prepare_turn(self, engine: str):
+        if engine != "codex":
+            return engine_problem(engine, process.engine_prefix(engine)), None
+        if not codex.marker():
+            return codex.DISABLED, None
+        try:
+            selected = process.select_codex()
+        except codex.CodexError as exc:
+            return str(exc), None
+        if not selected:
+            return codex.state(None)["reason"], None
+        return codex.state(selected.prefix, version=selected.version)["reason"], selected
 
     def claude_app(self, identity, conversation_id, request, action, still_current):
         """라우터의 _turn_lock 안에서 호출한다: issuance → 짧은 DB 거래 → 외부 작업 → DB 거래."""
@@ -498,14 +512,16 @@ class AgentChat:
     def start_turn(self, identity: Identity, *, conversation: dict, turn: dict, model: str, effort: str,
                    text: str, context: dict, still_current: Callable[[], None], fast: bool = False,
                    attachments: dict | None = None, gen_model: str | None = None, screen_tab: str | None = None,
-                   images=()) -> None:
+                   images=(), codex_selection=None) -> None:
         if self._closing:
             raise RuntimeError("허브가 종료 중입니다.")
         path = identity.db_file()
         if conversation.get("restored_from"):
             raise store.StaleRequest()
         engine = conversation["engine"]
-        prefix = process.engine_prefix(engine)
+        if engine == "codex" and codex_selection is None and codex.marker():
+            codex_selection = process.select_codex()
+        prefix = codex_selection.prefix if codex_selection else process.engine_prefix(engine)
         if not prefix:
             raise EngineUnavailable("AI 프로그램을 찾지 못했습니다.")
         # 포크(docs/status/MVAgent_포크_2026-11-12.md 2-2) — 아직 갈라지지 않았으면 원래 세션을 --fork-session 으로 가른다
@@ -544,7 +560,7 @@ class AgentChat:
                                                                "data": base64.b64encode(raw).decode("ascii")}}])
                 stdin = (json.dumps({"type": "user", "message": {"role": "user", "content": content}}, ensure_ascii=False) + "\n").encode("utf-8")
             runtime = _Runtime(identity, path, turn["id"], conversation["id"], conversation["client_id"], engine, prefix, command,
-                               stdin, bool(resume), still_current, env=env, image_dir=image_dir,
+                               stdin, bool(resume), still_current, env=env, image_dir=image_dir, codex_selection=codex_selection,
                                cli_home=claude.claude_home(env, work) if engine == "claude" else None,
                                cli_cwd=os.path.normpath(str(work)) if engine == "claude" else None, fork_source=fork_source)
             if screen_tab and context:
@@ -692,7 +708,7 @@ class AgentChat:
                         self._emit(runtime, "probe", {"checking": True})
 
                     checked = codex.enable(prepared.model, runtime.still_current, automatic=True,
-                                           checking=checking, stopped=runtime.stopped)
+                                           checking=checking, stopped=runtime.stopped, selection=runtime.codex_selection)
                     if probing and not runtime.stopped():
                         self._emit(runtime, "probe", {"checking": False})
                     runtime.command = prepared.bind(checked.prefix, checked.snapshot.path, checked.flags)
@@ -967,13 +983,17 @@ class AgentChat:
             if action.state != "applying":
                 raise ActionClosed
             # 전달 안내는 인덱스가 아니다. 대상 ID를 복원한 뒤 합친다.
-            self._settle_action(runtime, action, ok, summary, {**self._library_result(action, data), **notice})
+            done_indexes = list(data.get("done", ())) if action.name != "library.download" else None
+            self._settle_action(runtime, action, ok, summary, {**self._library_result(action, data), **notice},
+                                done_indexes=done_indexes)
 
-    def _settle_action(self, runtime, action, ok, summary, data):
+    def _settle_action(self, runtime, action, ok, summary, data, *, done_indexes=None):
         action.state = "done" if ok else "failed"
         action.result = {"status": action.state, "ok": ok, "summary": summary, "data": data}
-        self._emit(runtime, "ui_action_result", {"action_id": action.action_id, "status": action.state,
-                                                "ok": ok, "summary": summary})
+        event = {"action_id": action.action_id, "status": action.state, "ok": ok, "summary": summary}
+        if done_indexes is not None:
+            event["done_indexes"] = done_indexes
+        self._emit(runtime, "ui_action_result", event)
         action.settled.set()
 
     def finish_action(self, identity: Identity, turn_id: str, action_id: str, token: str, ok: bool, summary: str, data: dict) -> bool:

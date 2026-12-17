@@ -486,9 +486,10 @@ def _prepare_assignment(body, request, tab):
     return cache_warnings, verified
 
 
-def _assign_local(body, request, *, owner=None, workspace=None, results=None, check=None):
+def _assign_local(body, request, *, owner=None, workspace=None, results=None, check=None, expected_locations=None):
     options = {} if workspace is None else {
         "panel_workspace": workspace, "panel_results": results, "check_current": check,
+        "expected_locations": expected_locations,
     }
     # 내 작업: AUTH on 이면 내 생성물만 귀속(남의 작업물 이동 차단). 단독/AUTH off 는 None → 제약 없음.
     return repo.assign_to_project(
@@ -510,11 +511,12 @@ def _record_assignment(tab):
             pass
 
 
-def assign_panel_project(body: AssignProjectIn, request: Request, owner, workspace, check):
+def assign_panel_project(body: AssignProjectIn, request: Request, owner, workspace, check, *, expected_locations):
     """칸은 공유 서버 선이동 없이 내 로컬 ID만. 전송 줄과 사용 기록은 화면과 같다."""
     results = {}
     cache_warnings, verified = _prepare_assignment(body, request, "my")
-    _assign_local(body, request, owner=owner, workspace=workspace, results=results, check=check)
+    _assign_local(body, request, owner=owner, workspace=workspace, results=results, check=check,
+                  expected_locations=expected_locations)
     _record_assignment("my")
     assigned = [gid for gid, state in results.items() if state in ("done", "unchanged")]
     notice = {}

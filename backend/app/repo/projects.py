@@ -774,6 +774,7 @@ def assign_to_project(
     panel_workspace=None,
     panel_results=None,
     check_current=None,
+    expected_locations=None,
 ) -> int:
     """결과물들을 프로젝트에 귀속(또는 project_id=None 으로 미분류 해제). 변경 행수 반환.
     final_actor(공유 서버의 요청자) — 최종본의 프로젝트가 바뀌면 양쪽 검수자만(하나라도 걸리면 아무것도 안 바꾸고 FinalMoveDenied, Jay 결정 3A).
@@ -854,7 +855,9 @@ def assign_to_project(
         ).fetchall()
         if panel_workspace is not None:
             panel_results.update({r["id"]: "shared" for r in rows if r["shared"]})
-            rows = [r for r in rows if not r["shared"]]
+            # 전달 확인을 기다리는 사이 다른 창에서 옮긴 행은 전송 줄에도 넣지 않는다.
+            rows = [r for r in rows if not r["shared"] and
+                    (expected_locations or {}).get(r["id"]) == (r["project_id"], r["folder_path"])]
         check_final_moves(conn, final_actor, ((bool(r["is_final"]), r["project_id"], project_id) for r in rows))
         if check_delivery and project_id is not None and undeliverable_generations(
                 conn, [r["id"] for r in rows if r["project_id"] != project_id], project_id):

@@ -96,7 +96,7 @@ def test_codex_marker_write_and_disable_are_seen_by_process(isolated, monkeypatc
              "target": process.codex_target(official)}
     codex._write("codex_enabled.json", saved)
     assert process.codex_marker() == codex.marker() == saved
-    assert process.find_codex() == official and seen == [npm, official]
+    assert process.find_codex() == official and sorted(seen) == sorted([npm, official])
     codex.disable()
     seen.clear()
     assert process.codex_marker() is None
@@ -450,6 +450,28 @@ def test_claude_only_notices_codex_request_and_verification_files(isolated, monk
     update.touch()
     assert check() == "ok"
     assert calls.count("codex") == 3  # 자동 업데이트 표식은 허용 판 판정에 쓰지 않는다.
+
+
+def test_codex_slow_candidate_does_not_block_supported_one(isolated, monkeypatch):
+    slow, fast = ["slow.exe"], ["fast.exe"]
+    release = threading.Event()
+    started = threading.Event()
+
+    def version(prefix):
+        if prefix == slow:
+            started.set()
+            release.wait(5)
+            return "0.200.0"
+        assert started.wait(2)
+        return VERSION
+
+    monkeypatch.setattr(process, "_codex_candidates", lambda: [slow, fast])
+    monkeypatch.setattr(process, "cli_version", version)
+    codex._write("codex_enabled.json", {"version": VERSION, "policy": codex.CODEX_POLICY, "at": "2026-11-20"})
+    try:
+        assert process.find_codex() == fast
+    finally:
+        release.set()
 
 
 def test_codex_version_key_and_latest_candidate(isolated, monkeypatch):

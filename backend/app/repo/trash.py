@@ -408,9 +408,12 @@ def move_to_trash_if_stuck_synced(
     return True
 
 
-def trash_owned_generation(gen_id, account_uid, workspace, *, check):
+def trash_owned_generation(gen_id, account_uid, workspace, *, check, expected_location=None, expected_status=None):
+    if workspace is None:
+        return False
     return _move_to_trash_guarded(gen_id, excluded_statuses=("pending", "running"),
-                                  account_uid=account_uid, workspace=workspace, check=check)
+                                  account_uid=account_uid, workspace=workspace, check=check,
+                                  expected_location=expected_location, expected_status=expected_status)
 
 
 def _move_to_trash_guarded(
@@ -420,6 +423,8 @@ def _move_to_trash_guarded(
     account_uid: Optional[str],
     workspace=None,
     check=None,
+    expected_location=None,
+    expected_status=None,
 ) -> bool:
     def selector(conn):
         if check:
@@ -430,6 +435,9 @@ def _move_to_trash_guarded(
         if account_uid is not None and gen["creator_uid"] != account_uid:
             return None
         if workspace is not None:
+            if (expected_location != (gen["project_id"], gen["folder_path"])
+                    or not expected_status or expected_status != gen["status"]):
+                return None
             if not account_uid or gen["deleted_at"] or (gen["workspace_scope"], gen["workspace_id"] or None) != (
                     workspace["scope"], workspace["id"]):
                 return None

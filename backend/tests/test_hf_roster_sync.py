@@ -214,6 +214,36 @@ def test_plan_and_group_raw_values_survive_sync():
     assert credit.get_settings(WS)["plan"]["note"] == "  옛 메모  "
 
 
+@pytest.mark.parametrize("old,new,risky", [
+    (["a"], ["a", "b"], True), (["a"], [], True), (["a", "b"], ["b", "c"], True),
+    (["a", "b"], ["b"], False), (["a", "b"], ["b", "a"], False), ([], ["a"], False),
+])
+def test_model_release_on_group_change(old, new, risky):
+    report(0)
+    save([group(allowed_models=old), group(B, "Next", allowed_models=new)],
+         [{"email": mail(0), "group_id": A}])
+    rows = [member(0, "Next")]
+    result = apply(rows, 1)
+    assert bool(result["needs_confirm"]) == risky
+    if risky:
+        confirm = {"model_release": result["needs_confirm"]["model_release"]["fingerprint"]}
+        partial = apply(rows, 2, complete=False, confirm=confirm)
+        assert not partial["needs_confirm"] and not partial["changed"]
+        assert not apply(rows, 2, confirm={"model_release": "stale"})["changed"]
+        assert assignments()[mail(0)][0] == A
+        assert apply(rows, 2, confirm=confirm)["changed"]
+    assert assignments()[mail(0)][0] == B
+
+
+def test_sync_revision_without_usage_read(monkeypatch):
+    monkeypatch.setattr(credit, "_get_settings", lambda *args: pytest.fail("full usage read"))
+    for revision, name, expected in [(0, "One", 1), (1, "One", 1), (1, "Two", 2)]:
+        result = apply([member(0, name)], revision)
+        with db.get_connection() as conn:
+            stored = conn.execute("SELECT revision FROM workspace_credit_plan WHERE workspace_id=?", (WS,)).fetchone()
+        assert result["revision"] == stored[0] == expected
+
+
 def test_incomplete_and_sensitive_moves():
     report(*range(6))
     save([group(), group(B, "Open", allowed_models=[])], [

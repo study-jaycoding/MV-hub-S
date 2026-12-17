@@ -316,6 +316,24 @@ def test_claude_turn_streams_and_passes_korean_stdin(runtime, monkeypatch):
 
 
 @windows
+def test_codex_versions_once_per_candidate_per_turn(runtime, monkeypatch):
+    service, identity, tmp = runtime
+    other = tmp / "other.py"
+    other.write_bytes(FAKE.read_bytes())
+    paths = [[sys.executable, str(script), "--fake-engine=codex"] for script in (FAKE, other)]
+    seen = []
+    monkeypatch.setattr(process, "_codex_candidates", lambda: paths)
+    monkeypatch.setattr(process, "engine_prefix", lambda engine: process.find_codex())
+    monkeypatch.setattr(process, "cli_version", lambda prefix: seen.append(prefix) or process.CODEX_MIN_VERSION)
+    for checking in (True, False):
+        path, _, turn = start(service, identity, monkeypatch, "codex_ok", engine="codex")
+        assert finish(path, turn["id"])["status"] == "done"
+        assert any(e["kind"] == "probe" for e in store.events_after(path, turn["id"])) == checking
+        assert sorted(seen) == sorted(paths)
+        seen.clear()
+
+
+@windows
 def test_codex_turn(runtime, monkeypatch):
     service, identity, _ = runtime
     path, conv, turn = start(service, identity, monkeypatch, "codex_ok", engine="codex")

@@ -483,6 +483,50 @@ def test_agent_execute_survives_snapshot_failure(hub, monkeypatch):
 
 
 @windows
+@pytest.mark.parametrize("status", [409, 422])
+def test_resend_after_model_unavailable(hub, monkeypatch, status):
+    client, profiles, _ = hub
+    headers = panel_headers(client)
+    key = uuid4().hex
+    first = start_turn(client, headers, idempotency_key=key).json()
+
+    def unavailable(engine):
+        if status == 409:
+            raise codex.CodexError("model cache unavailable")
+        return []
+
+    monkeypatch.setattr(chat, "engine_models", unavailable)
+    try:
+        repeated = start_turn(client, headers, idempotency_key=key)
+        assert repeated.status_code == 200 and repeated.json()["turn_id"] == first["turn_id"]
+        assert start_turn(client, headers).status_code == status
+        assert len(profiles) == 1
+    finally:
+        client.post(f"/api/agent-chat/turns/{first['turn_id']}/cancel", headers=headers)
+        wait_status(client, headers, first["turn_id"], ("cancelled",))
+
+
+@windows
+def test_codex_preflight_version_reused_by_execution(hub, monkeypatch, tmp_path):
+    client, profiles, _ = hub
+    headers = panel_headers(client)
+    other = tmp_path / "other.py"
+    other.write_bytes(FAKE.read_bytes())
+    paths = [[sys.executable, str(script), "--fake-engine=codex"] for script in (FAKE, other)]
+    seen = []
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", "codex_ok")
+    monkeypatch.setattr(process, "_codex_candidates", lambda: paths)
+    monkeypatch.setattr(process, "engine_prefix", lambda engine: process.find_codex())
+    monkeypatch.setattr(process, "cli_version", lambda prefix: seen.append(prefix) or process.CODEX_MIN_VERSION)
+    args = dict(engine="codex", model="gpt-6-astra", idempotency_key=uuid4().hex)
+    turn = start_turn(client, headers, **args).json()
+    assert wait_status(client, headers, turn["turn_id"], ("done", "failed"))["status"] == "done"
+    (codex.install.codex_home() / "models_cache.json").unlink()
+    assert start_turn(client, headers, **args).json()["turn_id"] == turn["turn_id"]
+    assert len(profiles) == 1 and sorted(seen) == sorted(paths)
+
+
+@windows
 def test_idempotent_resend_and_foreign_plan_rejected(hub):
     client, profiles, _ = hub
     headers = panel_headers(client)
