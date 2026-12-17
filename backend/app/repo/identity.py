@@ -635,6 +635,8 @@ _REMAP_PLAN: tuple[tuple[str, str, str], ...] = (
 # ※ 별도 DB(휴지통 trash.trashed·매니징 manage_hub.db team_generation_fact)는 content DB 스코프 밖이라
 #   이 registry 대상이 아니다(각자 alias 인식·restore rewrite / 별도 관리로 정합).
 _REMAP_EXEMPT: dict[tuple[str, str], str] = {
+    ("workspace_hf_member", "account_email"): "힉스필드 명단의 정규 이메일 키 — creator uid가 아님",
+    ("workspace_hf_member", "synced_by"): "맞춤 당시 감사 신원 — 이메일은 지문으로 보존",
     ("hf_balance_obs", "reporter_uid"): "불변 관측 당시 신원 스냅샷 — 접근 권한에 사용하지 않음",
     ("generation", "worker_id"): "PC/워크스테이션 축(사용자 actor 아님) — remap 제외",
     ("account", "creator_uid"): "remap authority/소스 — 이 값 기준으로 acct:<email>→user_ 매핑을 만든다",
@@ -1161,9 +1163,14 @@ def list_workspace_options(member_email: Optional[str] = None) -> list[dict[str,
         )
         params.append(norm_email(member_email))
     with get_connection() as conn:
+        # 관리 스키마가 없는 DB도 지원한다. 숨김은 표시 인원만 바꾸고 접근 필터는 유지한다.
+        visible = ""
+        if _col_exists(conn, "workspace_hf_member", "hidden_at"):
+            visible = (" AND NOT EXISTS (SELECT 1 FROM workspace_hf_member h WHERE h.workspace_id=m.workspace_id "
+                       "AND h.account_email=m.account_email AND h.hidden_at IS NOT NULL)")
         rows = conn.execute(
             "SELECT w.id, w.name, w.plan_type, w.credits, w.last_seen_at, "
-            "COUNT(DISTINCT CASE WHEN m.is_available=1 THEN m.account_email END) AS member_count "
+            f"COUNT(DISTINCT CASE WHEN m.is_available=1{visible} THEN m.account_email END) AS member_count "
             "FROM workspace_registry w "
             "LEFT JOIN workspace_member m ON m.workspace_id=w.id"
             f"{member_filter} "

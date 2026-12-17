@@ -117,6 +117,14 @@ class MemberTableTests(unittest.TestCase):
         b = {r["email"]: r for r in table_repo.member_table("ws1", with_credit=True)["rows"]}["b@x"]
         self.assertEqual((b["uid"], b["project_editable"], b["project_lock"]), ("u_b", False, "uid_conflict"))
 
+    def test_hidden_project_only_account_stays_out_of_this_workspace(self) -> None:
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO workspace_hf_member(workspace_id, account_email, hidden_at) "
+                         "VALUES('ws1','d@x',datetime('now'))")
+        rows = table_repo.member_table("ws1", with_credit=False)["rows"]
+        self.assertNotIn("d@x", {r["email"] for r in rows})
+        self.assertIn("d@x", {r["email"] for r in table_repo.member_table(None, with_credit=False)["rows"]})
+
     def test_without_workspace_lists_all_visible_accounts(self) -> None:
         out = table_repo.member_table(None, with_credit=True)
         self.assertEqual({r["email"] for r in out["rows"]}, {"a@x", "a2@x", "b@x", "c@x", "d@x"})

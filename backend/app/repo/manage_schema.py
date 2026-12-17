@@ -207,6 +207,17 @@ _SCHEMA = (
     )""",
     "CREATE INDEX IF NOT EXISTS idx_wcg_workspace ON workspace_credit_group(workspace_id, sort_order)",
     "CREATE INDEX IF NOT EXISTS idx_wcgm_group ON workspace_credit_group_member(group_id)",
+    """CREATE TABLE IF NOT EXISTS workspace_hf_member (
+        workspace_id TEXT NOT NULL,
+        account_email TEXT NOT NULL,
+        hf_role TEXT,
+        hf_status TEXT,
+        hf_group TEXT,
+        seen_at TEXT,
+        hidden_at TEXT,
+        synced_by TEXT,
+        PRIMARY KEY (workspace_id, account_email)
+    )""",
     # ── 워크스페이스 콘솔(메인 1 · 서브 N — repo/workspace_console.py, docs/WORKSPACE_CONSOLE_DESIGN.md) ──
     """CREATE TABLE IF NOT EXISTS workspace_console (
         workspace_id TEXT PRIMARY KEY,

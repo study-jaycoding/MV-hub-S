@@ -472,6 +472,15 @@ def settings_conflict_detail(workspace_id: str, expected_revision: int) -> dict[
         )
 
 
+def _hf_members(conn, workspace_id: str) -> dict[str, dict]:
+    return {r["account_email"]: dict(r) for r in conn.execute(
+        "SELECT h.*, COALESCE(NULLIF(c.name,''), NULLIF(a.name,'')) AS name "
+        "FROM workspace_hf_member h LEFT JOIN account a ON a.email=h.account_email "
+        "LEFT JOIN creator c ON c.uid=a.creator_uid WHERE h.workspace_id=? ORDER BY h.account_email",
+        (workspace_id,),
+    )}
+
+
 def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str, Any]:
     """All editable fields share the caller's snapshot; usage lives in a separate DB."""
     today = today_local()
@@ -495,6 +504,9 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
         for email in emails:
             assigned[email] = gid
     group_by_id = {g["id"]: g for g in groups}
+    hf = _hf_members(conn, workspace_id)
+    reported_names = {r["email"]: r["name"] for r in rows}
+    hidden = {email for email, row in hf.items() if row["hidden_at"] is not None}
 
     def _member_row(email: str, name: Optional[str], role: Optional[str], available: bool) -> dict[str, Any]:
         gid = assigned.get(email)
@@ -507,6 +519,8 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
             "email": email,
             "name": name or _email_localpart(email),
             "workspace_role": role,
+            "hf_role": hf.get(email, {}).get("hf_role"),
+            "hf_status": hf.get(email, {}).get("hf_status"),
             "is_available": available,
             "group_id": gid,
             "quota": quotas.get(email),  # 손으로 덮어쓴 값(없으면 null = 자동)
@@ -521,14 +535,13 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
         }
 
     member_list: list[dict[str, Any]] = []
-    seen: set[str] = set()
     for r in rows:
         email = r["email"]
-        seen.add(email)
-        member_list.append(_member_row(email, r["name"], r["user_role"], bool(r["is_available"])))
-    for email, gid in sorted(assigned.items()):
-        if email not in seen:  # 등록부에서 사라진 과거 배정 — 화면에 남겨 전체 교체 때 지워지지 않게(코덱스 P2)
-            member_list.append(_member_row(email, None, None, False))
+        if email not in hidden:
+            member_list.append(_member_row(email, r["name"], r["user_role"], bool(r["is_available"])))
+    # 보고 전 배정·무그룹·초대 대기도 편집 명단에 한 번만 싣는다.
+    for email in sorted((assigned.keys() | hf.keys()) - reported_names.keys() - hidden):
+        member_list.append(_member_row(email, hf.get(email, {}).get("name"), None, False))
     account_usage = {}
     if extra_usage_emails:
         # Extra table rows share this snapshot without entering the editable member register.
@@ -559,6 +572,12 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
         },
         "groups": [_group_summary(g, members.get(g["id"], set()), usage, today, anchor, quotas) for g in groups],
         "members": member_list,
+        "hf_synced_at": max((r["seen_at"] for r in hf.values() if r["seen_at"]), default=None),
+        "hidden_members": [
+            {"email": email, "name": reported_names.get(email) or hf[email]["name"] or _email_localpart(email),
+             "last_group": hf[email]["hf_group"], "hidden_at": hf[email]["hidden_at"]}
+            for email in sorted(hidden)
+        ],
         "topups": [{"id": t["id"], "day": t["day"], "credits": int(t["credits"] or 0), "note": t["note"]} for t in topups],
     }
 
@@ -634,6 +653,36 @@ def save_settings(
     topups: [{id?, day, credits, note?}] — 긴급 충전 기록 전체 교체(None 이면 그대로 둔다).
     그룹 이월 폐기(2026-09-29): base_start·base_balance 는 **동결** — 기존 그룹은 쓰지 않고, 새 그룹만 NOT NULL 을
     채우려고 이번 기간 시작·0 을 넣는다. remaining_override 는 받아서 무시한다(구버전 앱 저장 호환)."""
+    with get_connection() as conn:
+        _ensure_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        _save_settings(
+            conn, workspace_id, revision=revision, note=(note or "").strip() or None,
+            groups=groups, members=members, topups=topups,
+            topup_day=topup_day, recurring_topup=recurring_topup, actor_uid=actor_uid, recurring_auto=recurring_auto,
+            recurring_period=recurring_period, recurring_anchor=recurring_anchor,
+        )
+        return _get_settings(conn, workspace_id)
+
+
+def _save_settings(
+    conn,
+    workspace_id: str,
+    *,
+    revision: int,
+    note: Optional[str],
+    groups: Optional[list[dict[str, Any]]],
+    members: Optional[list[dict[str, Any]]] = None,
+    topups: Optional[list[dict[str, Any]]] = None,
+    topup_day: Optional[int] = None,
+    recurring_topup: Any = KEEP,
+    actor_uid: Optional[str] = None,
+    recurring_auto: Any = KEEP,
+    recurring_period: Any = KEEP,
+    recurring_anchor: Any = KEEP,
+    sync_roster=None,
+) -> None:
+    """호출자가 연 쓰기 트랜잭션 안에서 배정 → 선택적 HF 명단 → revision·감사 순서로 저장한다."""
     today = today_local()
     if recurring_period is not KEEP and recurring_period not in _PERIODS:
         raise ValueError("충전 주기는 month/week/day 중 하나여야 합니다")
@@ -646,35 +695,27 @@ def save_settings(
         except ValueError:
             raise ValueError("충전 기준 날짜는 YYYY-MM-DD 로 적어 주세요") from None
     schedule = {"recurring_auto": recurring_auto, "recurring_period": recurring_period, "recurring_anchor": recurring_anchor}
-    with get_connection() as conn:
-        _ensure_schema(conn)
-        conn.execute("BEGIN IMMEDIATE")
-        plan, old_groups, old_members, old_topups, old_quotas = _load(conn, workspace_id)
-        before = (plan, old_groups, old_members, old_topups, old_quotas)
-        cur_rev = int(plan["revision"]) if plan else 0
-        if int(revision or 0) != cur_rev:
-            raise CreditPlanConflict(revision)
-        old_anchor = _plan_anchor(plan)
-        new_anchor = old_anchor if topup_day is None else _clamp_anchor(topup_day)
-        if topup_day is not None and not 1 <= int(topup_day) <= 31:
-            raise ValueError("충전 기준일은 1~31 사이여야 합니다")
-        old_by_id = {g["id"]: g for g in old_groups}
-        prepared_topups = (
-            None if topups is None else _prepare_topups(topups, {t["id"] for t in old_topups})
-        )
-        if groups is None:  # 충전 기록·note·기준일만 — 그룹·배정은 손대지 않는다
-            _write_topups_and_plan(
-                conn, workspace_id, prepared_topups, note, cur_rev, new_anchor, recurring_topup, actor_uid, schedule
-            )
-            _record_settings_edit(conn, workspace_id, before, revision, actor_uid)
-            return _get_settings(conn, workspace_id)
-
+    plan, old_groups, old_members, old_topups, old_quotas = _load(conn, workspace_id)
+    before = (plan, old_groups, old_members, old_topups, old_quotas)
+    cur_rev = int(plan["revision"]) if plan else 0
+    if int(revision or 0) != cur_rev:
+        raise CreditPlanConflict(revision)
+    old_anchor = _plan_anchor(plan)
+    new_anchor = old_anchor if topup_day is None else _clamp_anchor(topup_day)
+    if topup_day is not None and not 1 <= int(topup_day) <= 31:
+        raise ValueError("충전 기준일은 1~31 사이여야 합니다")
+    old_by_id = {g["id"]: g for g in old_groups}
+    prepared_topups = (
+        None if topups is None else _prepare_topups(topups, {t["id"] for t in old_topups})
+    )
+    if groups is not None:
         # 1) 새 소속표 = 기존 배정에 요청의 변경만 덮는다.
         new_assign: dict[str, str] = {}
         for gid, emails in old_members.items():
             for email in emails:
                 new_assign[email] = gid
         prepared: list[dict[str, Any]] = []
+        next_order = max((g["sort_order"] for g in old_groups), default=-1) + 1
         for order, g in enumerate(groups):
             name = str(g.get("name") or "").strip()
             if not name:
@@ -695,6 +736,9 @@ def save_settings(
             if period not in _PERIODS:
                 raise ValueError("한도 주기는 day·week·month 중 하나여야 합니다")
             old_row = old_by_id.get(gid)
+            if sync_roster is not None and not old_row:
+                order = next_order
+                next_order += 1
             if g.get("allowed_models") is None:  # 키 없음 = 기존값 유지(새 그룹은 빈 목록)
                 allowed = list(old_row.get("allowed_models") or []) if old_row else []
             else:
@@ -706,9 +750,12 @@ def save_settings(
                  "allowed_json": json.dumps(allowed, ensure_ascii=False), "color": color}
             )
         valid_ids = {p["id"] for p in prepared}
+        if sync_roster is not None and not old_by_id.keys() <= valid_ids:
+            raise ValueError("명단 맞춤으로 기존 그룹을 삭제할 수 없습니다")
         if len({p["name"] for p in prepared}) != len(prepared):
             raise ValueError("그룹 이름이 겹칩니다")
         new_quota: dict[str, Optional[float]] = dict(old_quotas)  # 본문에 없는 몫은 그대로 되넣는다
+        hidden = _hidden_emails(conn, workspace_id) if members and sync_roster is None else set()
         for m in members or []:
             email = norm_email(str(m.get("email") or ""))
             if not email:
@@ -728,6 +775,8 @@ def save_settings(
                 continue
             if str(gid) not in valid_ids:
                 raise ValueError("이 워크스페이스의 그룹이 아닙니다")
+            if email in hidden:
+                raise ValueError("힉스필드에서 숨긴 참가자에게는 그룹을 배정할 수 없습니다")
             new_assign[email] = str(gid)
         # 삭제되는 그룹의 배정은 함께 사라진다(그 사람의 몫도).
         for email in [e for e, gid in new_assign.items() if gid not in valid_ids]:
@@ -740,8 +789,9 @@ def save_settings(
         #    삭제 뒤 같은 이름으로 다시 만들기·두 그룹 이름 맞바꾸기가 500 으로 죽지 않게(코덱스 P2).
         for gid in set(old_by_id) - valid_ids:
             conn.execute("DELETE FROM workspace_credit_group WHERE id=?", (gid,))
-        for gid in valid_ids & set(old_by_id):
-            conn.execute("UPDATE workspace_credit_group SET name=? WHERE id=?", (f"\x00{gid}", gid))
+        if sync_roster is None:
+            for gid in valid_ids & set(old_by_id):
+                conn.execute("UPDATE workspace_credit_group SET name=? WHERE id=?", (f"\x00{gid}", gid))
         # 3) 그룹 upsert — base_start·base_balance 는 동결(2026-09-29 그룹 이월 폐기). 새 그룹만 NOT NULL 을 채운다.
         for p in prepared:
             gid = p["id"]
@@ -753,6 +803,10 @@ def save_settings(
                     (gid, workspace_id, p["name"], p["monthly_limit"], p["limit_period"], cur_start, cur_start[:7],
                      p["sort_order"], p["allowed_json"], p["color"]),
                 )
+            elif sync_roster is not None:
+                # 짝 선택은 기존 이름과 겹치지 않는 새 이름으로만 바꾼다. 나머지 칸은 원문까지 보존한다.
+                if old_by_id[gid]["name"] != p["name"]:
+                    conn.execute("UPDATE workspace_credit_group SET name=? WHERE id=?", (p["name"], gid))
             else:
                 conn.execute(
                     "UPDATE workspace_credit_group SET name=?, monthly_limit=?, limit_period=?, sort_order=?, "
@@ -765,12 +819,13 @@ def save_settings(
             "INSERT INTO workspace_credit_group_member(workspace_id, account_email, group_id, quota) VALUES(?,?,?,?)",
             [(workspace_id, email, gid, new_quota.get(email)) for email, gid in sorted(new_assign.items())],
         )
-        # 5) 긴급 충전 기록 전체 교체(요청에 있을 때만) + 6) 플랜·revision
-        _write_topups_and_plan(
-            conn, workspace_id, prepared_topups, note, cur_rev, new_anchor, recurring_topup, actor_uid, schedule
-        )
-        _record_settings_edit(conn, workspace_id, before, revision, actor_uid)
-        return _get_settings(conn, workspace_id)
+    if sync_roster is not None:
+        sync_roster()
+    # 5) 긴급 충전 기록 전체 교체(요청에 있을 때만) + 6) 플랜·revision
+    _write_topups_and_plan(
+        conn, workspace_id, prepared_topups, note, cur_rev, new_anchor, recurring_topup, actor_uid, schedule
+    )
+    _record_settings_edit(conn, workspace_id, before, revision, actor_uid)
 
 
 def _record_settings_edit(conn, workspace_id, before, expected_revision, actor_uid) -> None:
@@ -856,13 +911,20 @@ def _write_topups_and_plan(
         "VALUES(?,?,?,?,?,?,?,?,?,datetime('now')) "
         "ON CONFLICT(workspace_id) DO UPDATE SET note=excluded.note, topup_day=excluded.topup_day"
         f"{recurring_sql}{extra_sql}, revision=workspace_credit_plan.revision+1, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
-        (workspace_id, (note or "").strip() or None, topup_day, recurring_value,
+        (workspace_id, note, topup_day, recurring_value,
          1 if auto is KEEP else int(bool(auto)), "month" if period is KEEP else period,
          None if anchor is KEEP else anchor, cur_rev + 1, safe_identity(actor_uid)),
     )
 
 
 # ── 대시보드 읽기 ─────────────────────────────────────────────────────────────
+def _hidden_emails(conn, workspace_id: str) -> set[str]:
+    return {r[0] for r in conn.execute(
+        "SELECT account_email FROM workspace_hf_member WHERE workspace_id=? AND hidden_at IS NOT NULL",
+        (workspace_id,),
+    )}
+
+
 def plan_view(workspace_id: str, viewer: Optional[tuple[str, str]] = None) -> dict[str, Any]:
     """대시보드 카드. viewer=None(매니저): 풀·그룹 전체·미배정·긴급 충전·잔액 이력·revision(추정 맞추기 저장용).
     viewer=(uid, email)(일반 멤버): 자기 그룹 하나(합계·그중 내 사용)만 — 다른 그룹·이메일·풀 잔액·충전·이력은 주지 않는다."""
@@ -875,6 +937,7 @@ def plan_view(workspace_id: str, viewer: Optional[tuple[str, str]] = None) -> di
         monthly_topup = _monthly_budget(conn, workspace_id) if viewer is None else None
         from .hf_balance import balance_snapshot, observed_iso
         balance = balance_snapshot(conn, [workspace_id])[workspace_id]
+        hidden = _hidden_emails(conn, workspace_id) if viewer is None else set()
         available = {
             r["account_email"]
             for r in conn.execute(
@@ -964,7 +1027,7 @@ def plan_view(workspace_id: str, viewer: Optional[tuple[str, str]] = None) -> di
         },
         "groups": [_group_summary(g, members.get(g["id"], set()), usage, today, anchor, quotas) for g in groups],
         "unassigned": {
-            "member_count": len([e for e in available if e not in assigned_emails]),
+            "member_count": len(available - assigned_emails - hidden),
             "used_month": _shown(un_used),
             "unknown_month": un_unknown,
             "month_usage": usage_metadata(un_usage),

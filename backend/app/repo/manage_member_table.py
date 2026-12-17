@@ -124,6 +124,7 @@ def member_table(workspace_id: Optional[str], *, with_credit: bool) -> dict[str,
 
     if settings:
         base = list(settings["members"])
+        hidden_emails = {m["email"] for m in settings["hidden_members"]}
         base_uids: set[str] = set()
         for member in base:
             account = accounts.get(member["email"])
@@ -135,7 +136,7 @@ def member_table(workspace_id: Optional[str], *, with_credit: bool) -> dict[str,
         # 관리 표에 남긴다. 같은 uid의 복수 계정은 한 줄만 보강한다.
         for account in accounts.values():
             uid = _real_uid(account["creator_uid"])
-            if account["hidden"] or not uid or uid in base_uids or uid not in roles_by_uid:
+            if account["hidden"] or account["email"] in hidden_emails or not uid or uid in base_uids or uid not in roles_by_uid:
                 continue
             base.append({
                 "email": account["email"],
@@ -147,7 +148,7 @@ def member_table(workspace_id: Optional[str], *, with_credit: bool) -> dict[str,
             base_uids.add(uid)
         if main_row:
             # 메인 = 전체 보기(Jay 2026-10-02) — 메인 보고가 없는 가입 계정(서브에만 있거나 아직 보고 전)도 모두 싣는다
-            listed = {m["email"] for m in base}
+            listed = {m["email"] for m in base} | hidden_emails
             base += sorted(
                 (
                     {"email": a["email"], "name": a["name"], "workspace_role": None, "is_available": False, "group_id": None}

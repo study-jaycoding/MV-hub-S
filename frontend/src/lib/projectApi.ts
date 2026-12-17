@@ -10,6 +10,7 @@ import type {
   WorkspaceOption,
 } from "../types";
 import { HttpError, jsonBody, jsonFetch } from "./http";
+import type { HfLocalMembers } from "./workspaceConsole";
 import { hasWorkspaceFilter, workspaceFilterOf, type LibraryWorkspaceFilter } from "./libraryWorkspaceScope";
 import { pathPart } from "./url";
 
@@ -297,4 +298,6 @@ export const projectApi = {
   //  2026-09-11 에 폐기(410)했다 — 허브가 CLI 전역을 바꾸면 에이전트와 그 상태를 나눠 쓰게 돼
   //  '확인 뒤 제출 전' 에 끼어드는 과금 경합이 생긴다. 래퍼도 같이 지운다(다시 쓰는 실수 방지).
   workspaces: () => jsonFetch<Workspace[]>("/api/workspaces"),
+  hfWorkspaceMembers: (signal?: AbortSignal) =>
+    jsonFetch<HfLocalMembers>("/api/workspaces/hf-members", { cache: "no-store", signal }),
 };
