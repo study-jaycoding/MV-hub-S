@@ -179,6 +179,7 @@ export function useGenerationLibraryData({
   const projectsLoadedRef = useRef(false);
   const reloadSeqRef = useRef(0);
   const appliedSeqRef = useRef(0);
+  const canvasMetaSeqRef = useRef(0);
   const coveredRef = useRef<{ seq: number; ids: Set<string> } | null>(null);
   const lastStatsAtRef = useRef(0); // stats(전역 집계) 마지막 조회 시각 — light 폴링 스로틀용
   const lastLoadedTabRef = useRef<string | null>(null); // 현재 gens 가 어느 탭 데이터인지
@@ -575,12 +576,15 @@ export function useGenerationLibraryData({
         setLoading(false);
         // 캔버스는 그리드를 안 그리지만 좌측 폴더(projects)와 등록 태그 패널(facets)을 직접 사용한다.
         // 둘 다 여기서 채워야 새로고침 직후에도 다른 탭 왕복 없이 폴더·태그가 바로 보인다(무엇을 받는지는 sendMeta 의 bare).
-        ++reloadSeqRef.current;
+        const seq = ++reloadSeqRef.current;
         const metaDone = requestMeta(light);
         // 목록이 없으니 목록 줄은 바로 넘긴다 — 연달아 온 요청을 하나로 합치는 일은 메타 줄이 한다.
         listSettled();
         // 반드시 await — 호출자의 `await reload()` 는 맡긴 메타가 처리된 뒤에 풀려야 한다.
-        if (await metaDone) finishSync(true);
+        if (await metaDone && seq === reloadSeqRef.current && filtersRef.current.tab === "compose" && !composeListEnabledRef.current) {
+          canvasMetaSeqRef.current = seq;
+          finishSync(true);
+        }
         return;
       }
       if (!silent) {
@@ -823,9 +827,17 @@ export function useGenerationLibraryData({
     },
     [launch, requestMeta, runCut],
   );
-  const autoReload = useCallback(async (silent = true, light = true, intent: LibraryIntent = "check") => {
+  const autoReload = useCallback(async (silent = true, light = true, intent: LibraryIntent = "check", source?: "panel") => {
+    // 칸의 apply는 일반 변경 추적을 거치지 않는다. 목록이 안 보이는 탭도 다음 진입 때 다시 읽는다.
+    if (source === "panel") staleOtherTabs(tabCacheRef.current, null);
+    const canvas = source === "panel" && filtersRef.current.tab === "compose" && !composeListEnabledRef.current;
     const before = reloadSeqRef.current;
-    await reload(silent, light, intent);
+    const pending = reload(silent, light, intent);
+    const started = reloadSeqRef.current;
+    const queued = !!pendingArgsRef.current;
+    await pending;
+    if (canvas) return (queued || started === reloadSeqRef.current) && canvasMetaSeqRef.current > before && canvasMetaSeqRef.current === reloadSeqRef.current
+      && filtersRef.current.tab === "compose" && !composeListEnabledRef.current;
     return appliedSeqRef.current > before && appliedSeqRef.current === reloadSeqRef.current && !loadErrorRef.current;
   }, [reload]);
   recheckRetiredRef.current = () => { void reload(true, true, "check", true); };

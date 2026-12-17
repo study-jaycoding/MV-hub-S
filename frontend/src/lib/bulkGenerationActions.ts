@@ -1,4 +1,5 @@
 import { isHttpStatus } from "./http";
+import { t } from "./i18n";
 
 export async function runGenerationBulk(
   ids: string[],
@@ -46,9 +47,9 @@ export function trashResultText(total: number, shared: number, failed: number): 
 
 export function trashConfirmText(count: number, includeRestoreHint: boolean): string {
   return (
-    `선택한 ${count}개를 휴지통으로 보낼까요?\n` +
-    `메인 라이브러리에서 빠지고 별도 휴지통 DB로 이동합니다(힉스필드 원본엔 영향 없음).` +
-    (includeRestoreHint ? `\n사이드바 '휴지통 보기'에서 검색·복원할 수 있습니다.` : "")
+    t("선택한 {count}개를 휴지통으로 보낼까요?").replace("{count}", String(count)) + "\n" +
+    t("메인 라이브러리에서 빠지고 별도 휴지통 DB로 이동합니다(힉스필드 원본엔 영향 없음).") +
+    (includeRestoreHint ? "\n" + t("사이드바 '휴지통 보기'에서 검색·복원할 수 있습니다.") : "")
   );
 }
 

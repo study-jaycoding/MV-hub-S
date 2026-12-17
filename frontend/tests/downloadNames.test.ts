@@ -11,6 +11,20 @@ vi.mock("../src/lib/downloadDir", () => ({ saveToDownloadDir: mocks.saveToDownlo
 vi.mock("../src/lib/flash", () => ({ flashMsg: mocks.flashMsg }));
 
 import { downloadGeneration, downloadMany, generationDownloadNames, nameGenerationItems } from "../src/lib/download";
+import { setAccountScope } from "../src/lib/accountScope";
+
+it("단건 이름 대기 중 계정을 바꾸면 새 이름만 저장한다", async () => {
+  let finish!: (value: unknown) => void;
+  mocks.jsonFetch.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ names: { g1: { name: "new.png", numbered: true } } });
+  setAccountScope("one");
+  const first = downloadGeneration("/a", "g1", "a");
+  setAccountScope("two");
+  const next = downloadGeneration("/a", "g1", "a");
+  finish({ names: { g1: { name: "old.png", numbered: true } } });
+  expect(await Promise.all([first, next])).toEqual([false, true]);
+  expect(saved()).toEqual(["new.png"]);
+});
 
 const NAME = "뻘뻘뻘_e035_C0050_share_리버_001.mp4";
 const flashes = () => mocks.flashMsg.mock.calls.map((call) => String(call[0]));

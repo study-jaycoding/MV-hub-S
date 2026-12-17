@@ -34,7 +34,7 @@ import {
   type ClaudeInstall,
   type CodexLogin,
 } from "./agentChatApi";
-import { panelOperation, runPanelScreenAction, runScreenAction, undoScreenAction, type ScreenHost, type ScreenUndo } from "./agentScreenActions";
+import { panelOperation, runPanelScreenAction, runScreenAction, undoScreenAction, type PanelConfirmation, type ScreenHost, type ScreenUndo } from "./agentScreenActions";
 import { AGENT_CHAT_CONNECT_FEATURE, hubHasFeature } from "./hubFeatures";
 import { errorDetail, isHttpStatus, getAuthToken } from "./http";
 import { loadJSON, loadString, saveJSON, saveString } from "./storage";
@@ -174,12 +174,11 @@ export function applyAgentEvent(messages: AgentMessage[], event: AgentEvent, tur
     case "notice":
       return [...messages, { kind: "notice", id, text: event.text }];
     case "ui_action_result":
-      // 이 칸이 실행했으면 그 영수증 카드가 먼저다(되돌리기 자료가 있다) — 허브 사건은 다른 칸·복원·실행 안 됨·결과 불명일 때만 카드가 된다
+      // 확정된 허브 결과를 반영하되 이 칸의 되돌리기 자료와 갱신 안내는 남긴다.
       if (messages.some((m) => m.kind === "action" && m.actionId === event.action_id)) {
-        // apply 응답을 잃어 만든 임시 카드만, 나중에 온 확정 결과로 갱신한다.
-        return messages.map(m => m.kind === "action" && m.actionId === event.action_id && m.status === "unknown"
+        return messages.map(m => m.kind === "action" && m.actionId === event.action_id
           && (event.status === "done" || event.status === "failed")
-          ? { ...m, ok: event.ok, summary: event.summary, status: event.status, note: undefined } : m);
+          ? { ...m, ok: event.ok, summary: event.summary, status: event.status, note: m.status === "unknown" ? undefined : m.note } : m);
       }
       return [...messages, { kind: "action", id, actionId: event.action_id, ok: event.ok, summary: event.summary, status: event.status }];
     default:
@@ -310,19 +309,18 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
   const appUnverified = useRef(new Set<string>());
   const [appError, setAppError] = useState<{ id: string; message: string; canUnlock: boolean; needsRead?: boolean } | null>(null);
   const snapshotSeq = useRef(0);
-  const [actualModel, setActualModel] = useState<string | null>(null);
+  const [reportedModel, setReportedModel] = useState<{ requested: string; actual: string } | null>(null);
+  const actualModel = choice?.engine === "claude" && reportedModel?.requested === choice.model ? reportedModel.actual : null;
   const [checkingVersion, setCheckingVersion] = useState(false);
   const [usage, setUsage] = useState<AgentUsage>(() => ({ weekly: savedWeekly() }));
   // 사건 속 사용량 — 대화 찬 정도는 마지막 값, 주간은 지금 받은 사건(live)만(복원한 옛 차례 값이 새 값을 덮지 않게)
   const noteUsage = (events: AgentEvent[], live: boolean) => {
     if (!live) {
-      setActualModel(null);
       setCheckingVersion(false);
     }
     let context: AgentUsage["context"];
     let weekly: AgentWeeklyUsage | undefined;
     for (const ev of events) {
-      if (ev.kind === "actual_model") setActualModel(ev.model);
       if (ev.kind === "probe") setCheckingVersion(ev.checking);
       if (ev.kind === "state" && TERMINAL_TURN.has(ev.status)) setCheckingVersion(false);
       if (ev.kind !== "usage") continue;
@@ -365,7 +363,8 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
   const screenTab = useRef<string | null>(null);
   if (screenTab.current === null && !options.popout && options.screen) screenTab.current = crypto.randomUUID();
   const sentTurns = useRef(new Set<string>());
-  const handledActions = useRef(new Set<string>());
+  type ActionState = { result?: Extract<AgentEvent, { kind: "ui_action_result" }>; confirm?: PanelConfirmation };
+  const handledActions = useRef(new Map<string, ActionState>());
   const endedTurns = useRef(new Set<string>());
   const messagesRef = useRef<AgentMessage[]>([]);
   messagesRef.current = messages; // 되돌리기가 지금 카드 순서를 읽는다(상태 갱신 함수 안에서 화면을 바꾸지 않게)
@@ -374,7 +373,8 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
   const runAction = useCallback(async (turnId: string, ev: Extract<AgentEvent, { kind: "ui_action" }>) => {
     const host = screenRef.current, tab = screenTab.current;
     if (!host || !tab || !sentTurns.current.has(turnId) || handledActions.current.has(ev.action_id)) return;
-    handledActions.current.add(ev.action_id); // 이미 처리한 동작은 다시 청하지 않는다
+    const action: ActionState = {};
+    handledActions.current.set(ev.action_id, action); // 이미 처리한 동작은 다시 청하지 않는다
     const account = getAccountNamespace();
     const library = ev.name.startsWith("library.") && ev.name !== "library.set_hidden";
     const operation = library ? panelOperation(host) : undefined;
@@ -396,15 +396,23 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
       && screenRef.current?.library?.workspace.id === claim.workspace?.id;
     const receipt: Awaited<ReturnType<typeof runPanelScreenAction>> = library
       ? await runPanelScreenAction(ev.name, ev.args, host, claim, started, operation, live,
-          () => agentChatApi.applyAction(turnId, ev.action_id, token))
+          () => agentChatApi.applyAction(turnId, ev.action_id, token), ev.action_id, confirm => {
+            if (action.result) confirm(action.result.done_indexes);
+            else action.confirm = confirm;
+          })
       : runScreenAction(ev.name, ev.args, host);
+    if (!receipt.unknown) action.confirm = undefined;
     if (library && !active()) return;
     const card: AgentMessage = { kind: "action", id: `${turnId}:action:${ev.action_id}`, actionId: ev.action_id, ok: receipt.ok,
       summary: receipt.summary, status: receipt.unknown ? "unknown" : receipt.ok ? "done" : "failed",
       undo: receipt.undo, note: receipt.note, account };
     // 같은 동작에는 카드 한 장. apply 응답을 잃어도 이미 받은 서버 결과를 덮지 않는다.
+    const confirmed = action.result;
     setMessages((m) => (m.some((x) => x.kind === "action" && x.actionId === ev.action_id)
-      ? m.map((x) => (x.kind === "action" && x.actionId === ev.action_id && !receipt.unknown ? card : x)) : [...m, card]));
+      ? m.map((x) => {
+        if (x.kind !== "action" || x.actionId !== ev.action_id || receipt.unknown) return x;
+        return confirmed ? { ...x, undo: receipt.undo, note: receipt.note, account } : card;
+      }) : [...m, card]));
     if (receipt.settled) return;
     let accepted = false;
     try {
@@ -414,7 +422,7 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
     } catch {
       // 이미 실행한 화면 동작은 로컬 영수증으로 남긴다.
     }
-    if (library && !accepted && active() && receipt.ok) {
+    if (library && !accepted && active() && receipt.ok && !action.result) {
       setMessages(m => m.map(x => x.kind === "action" && x.actionId === ev.action_id
         ? { ...x, ok: false, status: "unknown", note: "허브가 결과를 받았는지 확인하지 못했어요" } : x));
     }
@@ -452,6 +460,7 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
     executing.current.clear();
     estimating.current.clear();
     endedTurns.current.clear();
+    handledActions.current.clear();
     sentTurns.current.clear(); // 대화를 바꾸거나 다시 열면 그 전 차례의 화면 동작은 실행하지 않는다
     setConversationId(null);
     setTitle(null);
@@ -460,7 +469,7 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
     setRestoreReference(null);
     setRestoreSource(null);
     setMessages([]);
-    setActualModel(null);
+    setReportedModel(null);
     setCheckingVersion(false);
     setTurn(null);
     setSending(false);
@@ -516,7 +525,7 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
   }, []);
 
   // 차례의 사건을 끝날 때까지 받는다. 답이 없으면(망·허브 재시작) 2초 뒤 다시, 세 번 연달아 안 되면 멈추고 알린다.
-  const follow = useCallback(async (turnId: string, after: number) => {
+  const follow = useCallback(async (turnId: string, after: number, requested?: string) => {
     poll.current?.abort();
     const controller = new AbortController();
     poll.current = controller;
@@ -531,7 +540,16 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
         failures = 0;
         if (TERMINAL_TURN.has(r.status)) endedTurns.current.add(turnId);
         if (r.events.length) setMessages((m) => r.events.reduce((acc, ev) => applyAgentEvent(acc, ev, turnId), m));
-        for (const ev of r.events) if (ev.kind === "ui_action") void runAction(turnId, ev); // 살아서 받은 사건만(복원은 실행 안 함)
+        for (const ev of r.events) {
+          if (ev.kind === "actual_model" && requested) setReportedModel({ requested, actual: ev.model });
+          if (ev.kind === "ui_action") void runAction(turnId, ev);
+          if (ev.kind !== "ui_action_result" || (ev.status !== "done" && ev.status !== "failed")) continue;
+          const action = handledActions.current.get(ev.action_id);
+          if (!action || action.result || !sentTurns.current.has(turnId)) continue;
+          action.result = ev;
+          action.confirm?.(ev.done_indexes);
+          action.confirm = undefined;
+        }
         noteUsage(r.events, true);
         seq = Math.max(seq, r.last_seq);
         setTurn({ id: turnId, status: r.status });
@@ -605,6 +623,10 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
       setMessages(r.conversation.restored_from ? rebuilt : r.plans ? restorePlans(rebuilt, r.plans) : rebuilt);
       setRestoreReference(r.conversation.restored_from ? r.restore_reference ?? null : null);
       noteUsage(r.turns.flatMap((t) => t.events), false);
+      const latest = [...r.turns].reverse().find(t => !t.unlock_only && !t.supplement);
+      const requested = r.conversation.engine === "claude" && latest?.origin !== "claude_app" ? r.conversation.model : undefined;
+      const report = latest && [...latest.events].reverse().find(ev => ev.kind === "actual_model");
+      setReportedModel(requested && report?.kind === "actual_model" ? { requested, actual: report.model } : null);
       setConversationId(id);
       currentId.current = id;
       setTitle(r.conversation.title);
@@ -620,7 +642,7 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
       if (!r.conversation.restored_from && last && !TERMINAL_TURN.has(last.status)) {
         busy.current = true;
         setTurn({ id: last.id, status: last.status });
-        void follow(last.id, last.events.length ? last.events[last.events.length - 1].seq : 0);
+        void follow(last.id, last.events.length ? last.events[last.events.length - 1].seq : 0, last === latest ? requested : undefined);
       }
       return true;
     } catch (e) {
@@ -978,7 +1000,6 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
   const choose = useCallback((next: AgentChoice) => {
     if (choice && next.engine !== choice.engine && busy.current) return;
     if (choice && next.engine !== choice.engine && (conversationId || messages.length)) newConversation();
-    if (choice?.model !== next.model) setActualModel(null);
     const fixed = { ...next, fast: next.engine === "claude" && next.model === "opus" ? !!next.fast : false };
     setChoice(fixed);
     // 빠른 모드는 기억하지 않는다(돈이 드니 칸을 열 때마다 꺼짐)
@@ -1071,14 +1092,14 @@ export function useAgentChat(context: AgentContext | Record<string, never>, // �
       if (pendingSend?.key === key) pendingSend = null; // 받아들인 답을 화면에 붙였다
       setRestoreSource(null);
       setMessages((m) => [...m, { kind: "user", id: `${r.turn_id}:user`, text: body, ...(attached ? { attachments: attached.items } : {}) }]);
-      setActualModel(null);
+      setReportedModel(null);
       setCheckingVersion(false);
       setConversationId(r.conversation_id);
       currentId.current = r.conversation_id; // 다시 그리기 전에 끝남이 와도 읽음이 이 대화로 가게
       remember(r.conversation_id);
       setTurn({ id: r.turn_id, status: r.status });
       sentTurns.current.add(r.turn_id); // 이 마운트가 직접 보낸 차례 — 그 화면 동작만 실행한다
-      void follow(r.turn_id, 0);
+      void follow(r.turn_id, 0, choice.engine === "claude" ? choice.model : undefined);
       return true;
     } catch (e) {
       if (stale()) return false;

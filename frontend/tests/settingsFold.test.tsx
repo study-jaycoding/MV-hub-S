@@ -14,6 +14,23 @@ vi.mock("../src/api", () => {
 
 import { SettingsFold } from "../src/components/settings/SettingsFold";
 import { SettingsPanel } from "../src/components/SettingsPanel";
+import * as downloadDir from "../src/lib/downloadDir";
+import { setAccountScope } from "../src/lib/accountScope";
+import { configureOperationContext } from "../src/app/operationContext";
+
+it("설정이 열린 채 계정이 달라지면 이전 폴더명을 지운다", async () => {
+  setAccountScope("a");
+  const read = vi.spyOn(downloadDir, "downloadDirName").mockResolvedValueOnce("folder-A").mockResolvedValueOnce("folder-B").mockResolvedValue(null);
+  try {
+    await act(async () => root.render(<SettingsPanel onClose={() => {}} onOpenMcp={() => {}} />));
+    expect(float().textContent).toContain("folder-A");
+    await act(async () => { setAccountScope("b"); });
+    expect(float().textContent).not.toContain("folder-A");
+    expect(float().textContent).toContain("folder-B");
+    await act(async () => { configureOperationContext({ key: "", serverOrigin: "https://other.test", ready: true, authority: "local" }); });
+    expect(float().textContent).not.toContain("folder-B");
+  } finally { read.mockRestore(); }
+});
 
 let host: HTMLDivElement;
 let root: Root;

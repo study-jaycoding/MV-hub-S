@@ -962,7 +962,7 @@ export function AgentPanel({ context, contextLabel, onClose, popout = false, onP
               {context.project && <><dt>{t("프로젝트")}</dt><dd>{projectName?.(context.project) ?? context.project}</dd></>}
               {context.folder && <><dt>{t("폴더")}</dt><dd>{context.folder}</dd></>}
               <dt>{t("고른 카드")}</dt><dd>{`${context.selected_ids?.length ?? 0}${t("장")}`}</dd>
-              {(context.tab === "compose" || context.scene) && <><dt>{t("열린 씬")}</dt><dd>{context.scene?.name ?? t("없음")}</dd></>}
+              {(context.tab === "compose" || context.scene) && <><dt>{t("열린 캔버스")}</dt><dd>{context.scene?.name ?? t("없음")}</dd></>}
             </dl>
             <p className="agent-info-note">{screenOn ? t("보내면 AI 가 '여기·이 폴더'를 이 위치로 알아들어요.")
               : t("안 보내는 중 — '여기'라고 하면 AI 가 어디인지 먼저 물어요.")}</p>
@@ -1063,7 +1063,8 @@ function Message({ message: m, onExecute, onRevise, onReuse, onUndo, findGenerat
 /** 화면 동작의 '한 일' 카드 — 실패·실행 안 됨·결과 불명도 카드로. 되돌리기는 이 칸이 실행한 것만(한 번, 뒤에 손댄 것이 없을 때). */
 function ActionCard({ card, onUndo }: { card: Extract<AgentMessage, { kind: "action" }>; onUndo: (actionId: string) => void }) {
   const t = useT();
-  const summary = card.summary.split(" · ").map(part => {
+  const translated = t(card.summary);
+  const summary = translated !== card.summary ? translated : card.summary.split(" · ").map(part => {
     const count = /^(.+) (\d+)개$/.exec(part);
     return count && t(count[1]) !== count[1] ? `${t(count[1])} ${count[2]}` : t(part);
   }).join(" · ");

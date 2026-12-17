@@ -144,7 +144,7 @@ export type AgentEvent = { seq: number } & (
   | { kind: "usage"; weekly?: AgentWeeklyUsage; context?: { used: number; window: number } }
   // 화면 동작(docs/status/MVAgent_화면동작_2026-11-12.md 3-2) — 허브가 발급한 동작 · 그 결과·상태(실행 안 됨·결과 불명 포함)
   | { kind: "ui_action"; action_id: string; name: string; args: Record<string, unknown> }
-  | { kind: "ui_action_result"; action_id: string; status: AgentScreenStatus; ok: boolean; summary: string }
+  | { kind: "ui_action_result"; action_id: string; status: AgentScreenStatus; ok: boolean; summary: string; done_indexes?: number[] }
 );
 export type PanelClaim = { token: string; workspace?: { scope: "personal" | "team"; id: string | null }; remaining_ms?: number };
 export type PanelApply = { indexes: number[]; owner: string } | {

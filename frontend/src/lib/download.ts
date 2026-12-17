@@ -15,7 +15,19 @@ type DownloadOutcome = (id: string, result: "saved" | "requested" | "failed") =>
 export interface DownloadScope {
   context: Readonly<OperationContext>;
   assertCurrent: () => void;
+  executionId?: string;
   onOutcome?: DownloadOutcome;
+}
+
+function manualScope(): DownloadScope {
+  const context = captureOperationContext({ scope: "unknown", id: null, name: null });
+  return { context, assertCurrent: () => assertOperationContextCurrent(context), executionId: "manual" };
+}
+
+function stopManualDownload(error: unknown): false {
+  if (!(error instanceof OperationContextChangedError)) throw error;
+  flashMsg("계정 또는 서버가 바뀌어 파일 받기를 멈췄습니다");
+  return false;
 }
 
 // 다운로드 — bytes 를 받아 blob 으로 저장한다(파일명 보장 + 크롬 다운로드 목록 표시). 원격 URL
@@ -117,12 +129,11 @@ export async function fetchBlob(
 // 이름만 다른 같은 파일을 또 받는다(Codex 통합 검토 P2, 2026-10-13).
 type DownloadResult = { ok: boolean; savedToDir: boolean };
 const inFlight = new Map<string, Promise<DownloadResult>>();
-const fileKey = (url: string, name: string, genId?: string, scope?: DownloadScope) => JSON.stringify([
-  genId ? [url, "gen", genId] : [url, name], !!scope,
-  scope?.context ?? captureOperationContext({ scope: "unknown", id: null, name: null }),
+const fileKey = (url: string, name: string, genId: string | undefined, scope: DownloadScope) => JSON.stringify([
+  genId ? [url, "gen", genId] : [url, name], scope.executionId, scope.context,
 ]);
-function _download(url: string, name: string, genId?: string, scope?: DownloadScope): Promise<DownloadResult> {
-  scope?.assertCurrent();
+function _download(url: string, name: string, genId: string | undefined, scope: DownloadScope): Promise<DownloadResult> {
+  scope.assertCurrent();
   const key = fileKey(url, name, genId, scope);
   const running = inFlight.get(key);
   if (running) return running;
@@ -136,16 +147,16 @@ function _download(url: string, name: string, genId?: string, scope?: DownloadSc
 async function _downloadNow(
   url: string,
   name: string,
-  genId?: string,
-  scope?: DownloadScope,
+  genId: string | undefined,
+  scope: DownloadScope,
 ): Promise<DownloadResult> {
-  scope?.assertCurrent();
-  const blob = await fetchBlob(url, name, genId, scope ? { assertCurrent: scope.assertCurrent } : undefined);
-  scope?.assertCurrent();
+  scope.assertCurrent();
+  const blob = await fetchBlob(url, name, genId, { assertCurrent: scope.assertCurrent });
+  scope.assertCurrent();
   if (blob) {
     // 지정 다운로드 폴더가 있으면 프롬프트 없이 그곳에 직접 저장. 없거나 실패하면 일반 다운로드.
-    const saved = await (scope ? saveToDownloadDir(name, blob, scope.assertCurrent) : saveToDownloadDir(name, blob));
-    scope?.assertCurrent();
+    const saved = await saveToDownloadDir(name, blob, scope.assertCurrent);
+    scope.assertCurrent();
     if (saved) return { ok: true, savedToDir: true };
     const blobUrl = URL.createObjectURL(blob);
     _anchor(blobUrl, name);
@@ -155,7 +166,7 @@ async function _downloadNow(
   // bytes 를 못 받음 — 로컬(/...)은 a[download] 가 동작하므로 저장 성공, 원격은 새 탭(저장 보장
   // 안 됨)이라 '실패'로 보고해 호출측·사용자가 알게 한다.
   if (url.startsWith("/")) {
-    scope?.assertCurrent();
+    scope.assertCurrent();
     // 멈춤(다른 탭 로그아웃 — 4B) 때문에 못 받은 /api 주소를 링크로 다시 부르지 않는다 — 링크는 관문을 지나지 않는다(Codex E9)
     if (getApiPause() && isApiRequest(url)) {
       flashMsg(API_PAUSED_MESSAGE);
@@ -164,7 +175,7 @@ async function _downloadNow(
     _anchor(url, name);
     return { ok: true, savedToDir: false };
   }
-  scope?.assertCurrent();
+  scope.assertCurrent();
   _anchor(url, undefined, true);
   flashMsg(`다운로드 직접 저장 실패 — 새 탭에서 열었습니다: ${name}`);
   return { ok: false, savedToDir: false };
@@ -184,7 +195,8 @@ function notifyAssetsMaybeChanged(scope?: DownloadScope): void {
 // true = 파일명대로 디스크에 깔끔히 저장됨. false = 직접 저장 실패 → 새 탭 폴백(파일명 미적용·에러
 // 페이지/팝업차단 가능). 예전엔 fire-and-forget 라 실패해도 사용자가 '저장됨'으로 오인했다.
 export async function download(url: string, name: string, genId?: string): Promise<boolean> {
-  return (await _download(url, name, genId)).ok;
+  try { return (await _download(url, name, genId, manualScope())).ok; }
+  catch (error) { return stopManualDownload(error); }
 }
 
 // 단건 다운로드(카드·보드·에셋 호버 버튼 공용) — 클릭 즉시 '1개 다운로드 시작…' 토스트로
@@ -194,11 +206,12 @@ export async function download(url: string, name: string, genId?: string): Promi
 // 고른 외부 파일처럼 생성물이 아닌 것은 genId 없이 부르면 된다.
 // announced = 시작 토스트를 부르는 쪽이 이미 띄웠다(downloadGeneration — 이름을 받기 전에 먼저 알린다).
 export async function downloadOne(url: string, name: string, genId?: string, announced = false, scope?: DownloadScope): Promise<boolean> {
-  scope?.assertCurrent();
+  if (!scope) return downloadOne(url, name, genId, announced, manualScope()).catch(stopManualDownload);
+  scope.assertCurrent();
   const joined = inFlight.has(fileKey(url, name, genId, scope)); // 같은 파일·문맥의 요청만 합류
   if (joined || !announced) flashMsg(joined ? "이미 받는 중입니다" : "1개 다운로드 시작");
   const { ok, savedToDir } = await _download(url, name, genId, scope);
-  scope?.assertCurrent();
+  scope.assertCurrent();
   if (savedToDir && !joined) notifyAssetsMaybeChanged(scope);
   return ok;
 }
@@ -262,7 +275,9 @@ export async function generationDownloadNames(genIds: string[], isCurrent?: () =
 // 이름을 받는 동안 다시 누르면 받던 것을 같이 기다린다(조작 규칙 39 — 이름 요청도, 번호도 하나만).
 const naming = new Map<string, Promise<boolean>>();
 export function downloadGeneration(url: string, genId: string, fallbackName: string): Promise<boolean> {
-  const running = naming.get(genId);
+  const scope = manualScope();
+  const key = JSON.stringify([scope.context, genId]);
+  const running = naming.get(key);
   if (running) {
     flashMsg("이미 받는 중입니다");
     return running;
@@ -270,11 +285,11 @@ export function downloadGeneration(url: string, genId: string, fallbackName: str
   flashMsg("1개 다운로드 시작");
   const task = (async () => {
     const named = (await generationDownloadNames([genId]))[genId];
-    const ok = await downloadOne(url, named?.name ?? fallbackName, genId, true);
+    const ok = await downloadOne(url, named?.name ?? fallbackName, genId, true, scope);
     if (ok && !named?.numbered) flashMsg(noNumberNotice(1, 1));
     return ok;
-  })().finally(() => naming.delete(genId));
-  naming.set(genId, task);
+  })().catch(stopManualDownload).finally(() => naming.delete(key));
+  naming.set(key, task);
   return task;
 }
 
@@ -421,7 +436,7 @@ export async function downloadZip(
     const zip = await buildStoreZip(got.map((file, index) => ({ name: names[index], blob: file.blob })));
     assertCurrent();
     const saved = await saveToDownloadDir(zipName, zip, assertCurrent);
-    if (scope) assertCurrent(); // 칸 영수증만 재확인한다. 선택 막대는 이미 끝난 저장을 성공으로 센다.
+    if (scope || !saved) assertCurrent(); // 선택 막대는 이미 끝난 저장을 성공으로 센다.
     if (saved) notifyAssetsMaybeChanged(scope);
     else {
       const blobUrl = URL.createObjectURL(zip);
@@ -470,21 +485,21 @@ export function downloadItemsForGenerations(
 // 아니라 배치 끝에 1회만(스팸·부하 방지).
 export async function downloadMany(
   items: { url: string; name: string; genId?: string }[],
-  scope?: DownloadScope,
+  scope: DownloadScope = manualScope(),
 ): Promise<{ ok: number; failed: number }> {
   let ok = 0;
   let failed = 0;
   let anySaved = false;
   for (const it of items) {
     const r = await _download(it.url, it.name, it.genId, scope);
-    scope?.assertCurrent();
-    if (it.genId) scope?.onOutcome?.(it.genId, !r.ok ? "failed" : r.savedToDir ? "saved" : "requested");
+    scope.assertCurrent();
+    if (it.genId) scope.onOutcome?.(it.genId, !r.ok ? "failed" : r.savedToDir ? "saved" : "requested");
     if (r.ok) ok++;
     else failed++;
     if (r.savedToDir) anySaved = true;
     await new Promise((r) => setTimeout(r, 250));
   }
-  scope?.assertCurrent();
+  scope.assertCurrent();
   if (anySaved) notifyAssetsMaybeChanged(scope);
   return { ok, failed };
 }

@@ -97,7 +97,23 @@ it("같은 문맥의 같은 파일은 합류하지만 scoped/unscoped 및 다른
   const results = Promise.allSettled([first, same, unscoped, otherAccount]);
   expect(fetcher).toHaveBeenCalledTimes(3);
   requests.forEach(item => item.resolve(response()));
-  expect((await results).map(item => item.status)).toEqual(["rejected", "rejected", "fulfilled", "fulfilled"]);
+  expect(await results).toMatchObject([{ status: "rejected" }, { status: "rejected" }, { value: false }, { value: true }]);
+  expect(mocks.save).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])("칸과 막대·다른 칸의 실행 수명은 독립적이다 (칸 선착=%s)", async panelFirst => {
+  const request = deferred<ReturnType<typeof response>>();
+  vi.mocked(fetch).mockReturnValue(request.promise as Promise<Response>);
+  let cancelled = false;
+  const panel = { ...scope(), executionId: "one", assertCurrent: () => { if (cancelled) throw new Error("stop"); } };
+  const runs = [panel, scope(), { ...scope(), executionId: "two" }];
+  if (!panelFirst) runs.reverse();
+  const results = Promise.allSettled([...runs, panel].map(run => downloadOne("/a", "a", "a", false, run)));
+  cancelled = true;
+  request.resolve(response());
+  const states = (await results).map(x => x.status);
+  expect(states.filter(x => x === "fulfilled")).toHaveLength(2);
+  expect(fetch).toHaveBeenCalledTimes(3);
   expect(mocks.save).toHaveBeenCalledTimes(2);
 });
 

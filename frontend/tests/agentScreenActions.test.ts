@@ -8,6 +8,8 @@ import { applyCanvasEdit, type CanvasEditCommand, type CanvasSnapshot } from "..
 import { api } from "../src/api";
 import * as download from "../src/lib/download";
 import * as broadcast from "../src/lib/libraryBroadcast";
+import { setLang, t } from "../src/lib/i18n";
+import { trashConfirmText } from "../src/lib/bulkGenerationActions";
 import { panelOperation, runPanelScreenAction, runScreenAction, sceneFingerprint, undoScreenAction, type SceneScreenHandle, type ScreenHost } from "../src/lib/agentScreenActions";
 import { disabledGenRev, loadDisabledGen, saveDisabledGen } from "../src/lib/deactivated";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";
@@ -68,8 +70,13 @@ describe("MV Agent 화면 동작 실행기", () => {
     const board = fakeBoard();
     expect(runScreenAction("library.delete", {}, board.host)).toMatchObject({ ok: false, summary: "모르는 화면 동작이에요" });
     expect(runScreenAction("canvas.create_nodes", { scene_id: "other", nodes: [{ kind: "text" }] }, board.host).ok).toBe(false);
-    expect(runScreenAction("canvas.read_selection", { scene_id: "s1" }, { scene: () => null }).summary).toBe("그 씬을 이 창의 캔버스에서 열어 주세요");
+    expect(runScreenAction("canvas.read_selection", { scene_id: "s1" }, { scene: () => null }).summary).toBe("그 캔버스를 이 창에서 열어 주세요");
     expect(board.commits).toEqual([]);
+    const made = runScreenAction("canvas.create_nodes", { scene_id: "s1", nodes: [{ kind: "text" }] }, board.host);
+    const denied = undoScreenAction(made.undo!, { scene: () => null }, []);
+    expect(denied.message).toBe("그 캔버스를 이 창에서 열어 주세요");
+    try { setLang("en"); expect(t(denied.message)).toBe("Open that canvas in this window"); }
+    finally { setLang("ko"); }
   });
 
   it("보기 모드면 거절(바뀐 것 없음과 가름) · 고른 카드 읽기는 보기 모드에서도", () => {
@@ -304,6 +311,18 @@ describe("MV Side 라이브러리", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
+  it("휴지통 확인은 숫자와 복원 안내를 구분해 번역한다", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      setLang("en");
+      await run("trash", vi.fn());
+      expect(confirm.mock.calls[0][0]).toContain("Move 3 selected items to the trash?");
+      expect(confirm.mock.calls[0][0]).not.toMatch(/[가-힣]|restore/);
+      expect(trashConfirmText(12, true)).toMatch(/12[\s\S]*restore/);
+    } finally { setLang("ko"); }
+    expect(trashConfirmText(3, false)).toContain("선택한 3개를 휴지통으로 보낼까요?");
+  });
+
   it("휴지통 취소·기한·대화 전환 뒤에는 실행하지 않는다", async () => {
     const apply = vi.fn();
     vi.useFakeTimers();
@@ -328,6 +347,26 @@ describe("MV Side 라이브러리", () => {
     }));
     await run("set_color", async () => ({ ok: true, summary: "유지", data: { unchanged: [0] } }));
     expect(library.reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("복원 응답을 잃어도 완료 사건은 한 번만 갱신하고 실행 문맥을 벗어나면 무시한다", async () => {
+    let current = true;
+    let complete!: (indexes?: number[]) => void;
+    const apply = vi.fn().mockRejectedValue(new Error("lost"));
+    const restore = () => runPanelScreenAction("library.restore", { generation_ids: ["a"] },
+      host, claim, Date.now(), panelOperation(host), () => current, apply, "restore", confirm => { complete = confirm; });
+    await restore();
+    expect(library.reload).not.toHaveBeenCalled();
+    complete([0]); complete([0]);
+    await Promise.resolve();
+    expect(library.reload).toHaveBeenCalledOnce();
+    expect(library.bumpBoard).toHaveBeenCalledOnce();
+    expect(broadcast.postLibraryChanged).toHaveBeenCalledOnce();
+    expect(apply).toHaveBeenCalledOnce();
+    await restore();
+    current = false;
+    complete([0]);
+    expect(library.reload).toHaveBeenCalledOnce();
   });
 
   function rows(two: boolean) {
