@@ -190,6 +190,15 @@ def delete_auto_tag(name: str, owner_uid: Optional[str] = None) -> int:
         return cur.rowcount
 
 
+def patch_generation_tags(conn: sqlite3.Connection, gen_id: str, add: list[str], remove: list[str]) -> None:
+    """호출자가 잠근 생성물의 일반 태그만 변경한다."""
+    conn.executemany(
+        "DELETE FROM gen_tag WHERE generation_id=? AND tag_id IN (SELECT id FROM tag WHERE name=?)",
+        [(gen_id, name) for name in remove],
+    )
+    _add_tags(conn, gen_id, add)
+
+
 def set_tags(gen_id: str, tags: Iterable[str]) -> None:
     set_generation_tags_batch([(gen_id, list(tags))])
 

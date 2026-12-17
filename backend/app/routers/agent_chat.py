@@ -22,7 +22,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from PIL import Image
 from pydantic import AfterValidator, Field, StrictBool, StrictInt, ValidationError, field_validator, model_validator
 
-from .. import active_account, config
+from .. import active_account, config, repo
+from ..models import AssignProjectIn
+from ..services.slack_notify import notifier
 from ..deps import expected_account_differs
 from ..emailnorm import norm_email
 from ..mcp_models import StrictModel
@@ -36,7 +38,7 @@ from ..services import agent_chat_install_service as installer
 from ..services.agent_chat import EFFORTS, Identity, service
 from ..services.async_tools import to_thread_non_abandon
 from ..services.request_guards import require_loopback_browser_request
-from . import _proxy, mcp, mcp_v2
+from . import _proxy, mcp, mcp_v2, projects
 
 router = APIRouter(prefix="/api/agent-chat", tags=["agent-chat"])
 _log = logging.getLogger(__name__)
@@ -635,8 +637,11 @@ class ClaimIn(StrictModel):
     screen_tab: UUID
 
 
-class ActionResultIn(StrictModel):
+class ApplyIn(StrictModel):
     token: str = Field(min_length=16, max_length=100)
+
+
+class ActionResultIn(ApplyIn):
     ok: StrictBool
     summary: str = Field(max_length=300)
     data: dict = Field(default_factory=dict)
@@ -657,14 +662,112 @@ async def claim_action(turn_id: UUID, action_id: _ACTION_ID, body: ClaimIn, pane
     """화면 동작 실행 표 — 그 차례를 시작한 칸 마운트(screen_tab)만, 처음 한 번(docs/status/MVAgent_화면동작_2026-11-12.md 3-2)."""
     _, identity = panel
     try:
-        token = await asyncio.to_thread(service.claim_action, identity, str(turn_id), action_id, str(body.screen_tab))
+        return await asyncio.to_thread(service.claim_action, identity, str(turn_id), action_id, str(body.screen_tab), details=True)
     except LookupError as exc:
         raise HTTPException(404, "그 화면 동작을 찾을 수 없어요.") from exc
     except PermissionError as exc:
         raise HTTPException(403, "이 칸이 시작한 차례가 아니에요.") from exc
     except chat.ActionClosed as exc:
         raise HTTPException(409, "이미 처리됐거나 기한이 지난 화면 동작이에요.") from exc
-    return {"token": token}
+
+
+_ACTION_LABELS = {"library.move": "옮기기", "library.set_tags": "태그 변경", "library.set_color": "색 변경",
+                  "library.trash": "휴지통 이동", "library.restore": "복원", "library.download": "다운로드"}
+_RESULT_LABELS = {"done": "완료", "unchanged": "바뀐 것 없음", "skipped": "건너뜀", "shared": "공유 중",
+                  "failed": "실패", "unknown": "결과 불명"}
+
+
+def _apply_library(ctx, identity, turn_id, action_id, token):
+    runtime, action = service.begin_apply(identity, turn_id, action_id, token)
+    name, args, target = action.name, action.args, action.target
+    ids = args["generation_ids"]
+    owner, ws = target["owner"], target["workspace"]
+    outcomes = {}
+
+    def check():
+        # 트랜잭션 안에서는 DB·네트워크를 재진입하지 않는다. 계정 전환은 세대로 감지한다.
+        service.require_live(runtime, action)
+        if action.state != "applying" or active_account.account_epoch() != target["epoch"]:
+            raise chat.ActionClosed
+
+    try:
+        check()
+        ctx.client = _panel_client(ctx, identity, runtime.client_id)
+        if not ctx.client or mcp_v2._owner_uid(ctx) != owner or mcp_v2._panel_workspace(ctx, runtime) != ws:
+            raise chat.ActionClosed
+        runtime.still_current()
+        mcp_v2._still_current(ctx)
+        check()
+        rows = mcp_v2._library_rows(ctx, name, ids, owner, ws)
+        for gid in ids:
+            row = rows.get(gid)
+            if not row:
+                outcomes[gid] = "skipped"
+            elif name in ("library.move", "library.trash"):
+                if row.get("shared"):
+                    outcomes[gid] = "shared"
+                elif (row.get("project_id"), row.get("folder_path")) != target["locations"][gid]:
+                    outcomes[gid] = "skipped"
+        keep = [gid for gid in ids if gid not in outcomes]
+        check()
+        if name == "library.download":
+            indexes = [i for i, gid in enumerate(ids) if gid in rows]
+            service.allow_download(runtime, action, indexes)
+            return {"indexes": indexes, "owner": owner}
+        if keep and name == "library.move":
+            mcp_v2._check_destination(ctx, ws, args)
+            check()
+            body = AssignProjectIn(**{**args, "generation_ids": keep}, resume_work=bool(args.get("folder_path")))
+            outcomes.update(projects.assign_panel_project(body, ctx.request, owner, ws, check))
+        elif keep and name in ("library.set_tags", "library.set_color"):
+            outcomes.update(repo.patch_owned_metadata(keep, owner, ws, args, check=check))
+        elif name in ("library.trash", "library.restore"):
+            for gid in keep:
+                check()
+                try:
+                    if name == "library.trash":
+                        changed = repo.trash_owned_generation(gid, owner, ws, check=check)
+                    else:
+                        changed = repo.restore_from_trash(gid, owner, workspace=ws, check=check)
+                    outcomes[gid] = "done" if changed else "skipped"
+                    if changed and name == "library.restore":
+                        notifier.kick()
+                except PermissionError:
+                    outcomes[gid] = "skipped"
+                except chat.ActionClosed:
+                    raise
+                except Exception:
+                    # 두 DB 중 첫 커밋 뒤일 수도 있다. 확인되지 않은 변경을 실패로 단정하지 않는다.
+                    outcomes.setdefault(gid, "unknown")
+    except chat.ActionClosed:
+        raise
+    except (HTTPException, ValueError, repo.FinalMoveDenied):
+        for gid in ids:
+            outcomes.setdefault(gid, "failed")
+    except Exception:
+        for gid in ids:
+            outcomes.setdefault(gid, "unknown")
+
+    data = {}
+    for index, gid in enumerate(ids):
+        data.setdefault(outcomes.get(gid, "failed"), []).append(index)
+    ok = bool(data.get("done") or data.get("unchanged")) and not ("failed" in data or "unknown" in data)
+    counts = {key: len(data.get(key, [])) + target["excluded"].get(key, 0) for key in _RESULT_LABELS}
+    summary = _ACTION_LABELS[name] + " · " + " · ".join(
+        f"{_RESULT_LABELS[key]} {count}개" for key, count in counts.items() if count)
+    service.finish_apply(runtime, action, ok, summary, data)
+    return {"ok": ok, "summary": summary, "data": data}
+
+
+@router.post("/turns/{turn_id}/actions/{action_id}/apply")
+async def apply_action(turn_id: UUID, action_id: _ACTION_ID, body: ApplyIn, panel=Depends(_panel)):
+    ctx, identity = panel
+    with active_account.pinned_account_scope(ctx.pin):
+        await _still(ctx)
+        try:
+            return await to_thread_non_abandon(_apply_library, ctx, identity, str(turn_id), action_id, body.token)
+        except chat.ActionClosed as exc:
+            raise HTTPException(409, "이미 처리됐거나 실행 조건이 바뀐 화면 동작이에요.") from exc
 
 
 @router.post("/turns/{turn_id}/actions/{action_id}/result")

@@ -737,3 +737,11 @@ def test_authority_and_screen_rechecked_after_slow_lookup(screen, monkeypatch, c
         with pytest.raises(HTTPException):
             check.result(5)
     assert not committed
+
+
+def test_external_has_no_panel_library_actions_or_trash(screen):
+    token = ticket(screen)
+    for name in ("move", "set_tags", "set_color", "trash", "restore", "download"):
+        response = action(screen[0], "screen_action", {"name": "library." + name, "args": {}, "screen_context": token})
+        assert response.status_code == 422
+    assert action(screen[0], "read_context", {"kind": "trash"}).status_code == 422

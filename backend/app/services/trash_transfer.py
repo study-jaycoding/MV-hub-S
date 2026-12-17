@@ -312,7 +312,7 @@ def move(gen_id, selector, *, open_connections, payload_port):
         return True
 
 
-def restore(gen_id, account_uid, *, open_connections, payload_port):
+def restore(gen_id, account_uid, *, open_connections, payload_port, allowed=None):
     with open_connections() as (main, other, mid, tid):
         telemetry = payload_port.prepare_telemetry(main)
         main.execute("BEGIN IMMEDIATE")
@@ -325,6 +325,8 @@ def restore(gen_id, account_uid, *, open_connections, payload_port):
         if main.execute("SELECT 1 FROM generation WHERE id=?", (gen_id,)).fetchone():
             raise TransferRecoveryRequired("transfer_restore_target_conflict")
         payload = json.loads(row["payload"])
+        if allowed and not allowed(main, payload):
+            return False
         operation_id = _prepare(main, other, mid, tid, "restore", gen_id, payload)
         payload_port.restore_payload(main, gen_id, payload, telemetry)
         main.execute("COMMIT")

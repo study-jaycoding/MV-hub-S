@@ -10,9 +10,12 @@ import { managedAssetUrl } from "../shared/contracts/assets";
 import { OperationContextChangedError, assertOperationContextCurrent, captureOperationContext } from "../app/operationContext";
 import type { OperationContext } from "../shared/contracts/generation";
 
+type DownloadOutcome = (id: string, result: "saved" | "requested" | "failed") => void;
+
 export interface DownloadScope {
   context: Readonly<OperationContext>;
   assertCurrent: () => void;
+  onOutcome?: DownloadOutcome;
 }
 
 // 다운로드 — bytes 를 받아 blob 으로 저장한다(파일명 보장 + 크롬 다운로드 목록 표시). 원격 URL
@@ -383,12 +386,16 @@ export async function downloadZip(
   onProgress?: (done: number, total: number) => void,
   // 누른 때의 계정·서버 — 부르는 쪽이 이름을 묻기 전에 잡아 넘긴다(재확인 지적 2). 받는 사이·저장 권한을 기다리는 사이에 바뀌면 멈춘다
   context: OperationContext = captureOperationContext({ scope: "unknown", id: null, name: null }),
+  scope?: DownloadScope,
 ): Promise<ZipResult> {
-  const assertCurrent = () => assertOperationContextCurrent(context);
+  const assertCurrent = () => {
+    assertOperationContextCurrent(context);
+    scope?.assertCurrent();
+  };
   const changed = (): ZipResult => ({ ok: 0, failed: items.length, reason: "context_changed" });
   const tooBig: ZipResult = { ok: 0, failed: items.length, reason: "too_big" };
   const encoder = new TextEncoder();
-  const got: { name: string; blob: Blob }[] = [];
+  const got: { name: string; blob: Blob; genId?: string }[] = [];
   let failed = 0;
   let bytes = 22;
   try {
@@ -396,8 +403,12 @@ export async function downloadZip(
       assertCurrent();
       onProgress?.(index, items.length);
       const blob = await fetchBlob(item.url, item.name, item.genId, { assertCurrent });
-      if (!blob) { failed++; continue; }
-      got.push({ name: item.name, blob });
+      if (!blob) {
+        if (item.genId) scope?.onOutcome?.(item.genId, "failed");
+        failed++;
+        continue;
+      }
+      got.push({ name: item.name, blob, genId: item.genId });
       // 넘는 순간 멈춘다 — 다 받은 뒤에 알면 큰 묶음을 끝까지 받고서야 실패한다(R6)
       bytes += zipEntryBytes(encoder.encode(item.name).length, blob.size);
       if (bytes > ZIP_LIMIT || got.length > 0xffff) return tooBig;
@@ -409,12 +420,15 @@ export async function downloadZip(
     if (got.reduce((sum, file, index) => sum + zipEntryBytes(encoder.encode(names[index]).length, file.blob.size), 22) > ZIP_LIMIT) return tooBig;
     const zip = await buildStoreZip(got.map((file, index) => ({ name: names[index], blob: file.blob })));
     assertCurrent();
-    if (await saveToDownloadDir(zipName, zip, assertCurrent)) notifyAssetsMaybeChanged();
+    const saved = await saveToDownloadDir(zipName, zip, assertCurrent);
+    assertCurrent();
+    if (saved) notifyAssetsMaybeChanged(scope);
     else {
       const blobUrl = URL.createObjectURL(zip);
       _anchor(blobUrl, zipName);
       setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
     }
+    for (const file of got) if (file.genId) scope?.onOutcome?.(file.genId, saved ? "saved" : "requested");
   } catch (error) {
     if (error instanceof OperationContextChangedError) return changed();
     throw error;
@@ -464,6 +478,7 @@ export async function downloadMany(
   for (const it of items) {
     const r = await _download(it.url, it.name, it.genId, scope);
     scope?.assertCurrent();
+    if (it.genId) scope?.onOutcome?.(it.genId, !r.ok ? "failed" : r.savedToDir ? "saved" : "requested");
     if (r.ok) ok++;
     else failed++;
     if (r.savedToDir) anySaved = true;

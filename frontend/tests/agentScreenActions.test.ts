@@ -2,10 +2,13 @@ import { v3Fixture } from "./comfyDynamicFixture";
 // @vitest-environment jsdom
 // MV Agent 화면 동작 실행기(docs/status/MVAgent_화면동작_2026-11-12.md 3-2·3-3·3-3b) — 진짜 캔버스 편집 규칙(applyCanvasEdit)을 쓰는
 //  가짜 보드 손잡이로 명령 전후 비교·되돌리기 조건을 본다. 회색은 진짜 저장(localStorage)으로.
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CanvasInputCommand } from "../src/features/canvas/api";
 import { applyCanvasEdit, type CanvasEditCommand, type CanvasSnapshot } from "../src/features/canvas/edits";
-import { runScreenAction, sceneFingerprint, undoScreenAction, type SceneScreenHandle, type ScreenHost } from "../src/lib/agentScreenActions";
+import { api } from "../src/api";
+import * as download from "../src/lib/download";
+import * as broadcast from "../src/lib/libraryBroadcast";
+import { panelOperation, runPanelScreenAction, runScreenAction, sceneFingerprint, undoScreenAction, type SceneScreenHandle, type ScreenHost } from "../src/lib/agentScreenActions";
 import { disabledGenRev, loadDisabledGen, saveDisabledGen } from "../src/lib/deactivated";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";
 
@@ -283,4 +286,93 @@ it("v3 MCP 목적 없는 연결은 같은 종류 점이 여러 개면 이유와 
   delete f.card.comfyCfg!.inputRoles!["7|model.reference_videos"]; delete f.card.comfyCfg!.inputNodeOf!["7|model.reference_videos"];
   expect(runScreenAction("canvas.connect", { scene_id: "s1", pairs: [[f.ref.id, f.card.id]] }, board.host).ok).toBe(true);
   expect(board.doc().edges[0].comfyInput).toBe("$ref|r1");
+});
+
+describe("MV Side 라이브러리", () => {
+  const workspace = { scope: "personal" as const, id: null, name: null };
+  const claim = { token: "test", workspace, remaining_ms: 30000 };
+  const library = { workspace, reload: vi.fn(), bumpBoard: vi.fn() };
+  const host = { scene: () => null, library };
+  const run = (name: string, apply: () => Promise<any>, live = () => true, format = "zip") =>
+    runPanelScreenAction("library." + name, { generation_ids: ["a", "b", "c"], format },
+      host, claim, Date.now(), panelOperation(host), live, apply);
+  beforeEach(() => {
+    vi.spyOn(broadcast, "postLibraryChanged").mockImplementation(() => {});
+    vi.spyOn(broadcast, "postGenerationTagsSettled").mockImplementation(() => {});
+    library.reload.mockReset();
+    library.bumpBoard.mockReset();
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it("휴지통 취소·기한·대화 전환 뒤에는 실행하지 않는다", async () => {
+    const apply = vi.fn();
+    vi.useFakeTimers();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    expect((await run("trash", apply)).summary).toContain("취소");
+    confirm.mockImplementation(() => { vi.advanceTimersByTime(31000); return true; });
+    expect((await run("trash", apply)).summary).toContain("기한");
+    expect((await run("move", apply, () => false)).ok).toBe(false);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it("실제 변경만 목록·보드·다른 창에 알리고 태그 갱신 실패는 저장과 구별한다", async () => {
+    const apply = async () => ({ ok: true, summary: "완료", data: { done: [1], unchanged: [0] } });
+    await run("move", apply);
+    expect(library.bumpBoard).toHaveBeenCalledOnce();
+    expect(broadcast.postLibraryChanged).toHaveBeenCalledOnce();
+    library.reload.mockResolvedValueOnce(false);
+    const receipt = await run("set_tags", apply);
+    expect(receipt).toMatchObject({ ok: true, settled: true, note: expect.stringContaining("저장했지만") });
+    expect(broadcast.postGenerationTagsSettled).toHaveBeenCalledWith(expect.objectContaining({
+      ids: ["b"], fields: ["tags"], change: expect.objectContaining({ resourceIds: ["b"], affectsMembership: false }),
+    }));
+    await run("set_color", async () => ({ ok: true, summary: "유지", data: { unchanged: [0] } }));
+    expect(library.reload).toHaveBeenCalledTimes(2);
+  });
+
+  function rows(two: boolean) {
+    const gen = { creator_uid: "u", workspace_scope: "personal", workspace_id: null, status: "done",
+      assets: [{ type: "image", file_path: "/media/a.png" }], folder_path: "scene/C1" };
+    vi.spyOn(api, "getGenerationsBatch").mockResolvedValue({ items: {
+      a: { ...gen, id: "a" }, b: { ...gen, id: "b", status: two ? "done" : "running" },
+      c: { ...gen, id: "c", creator_uid: "other" },
+    } } as never);
+    return vi.spyOn(download, "nameGenerationItems").mockImplementation(async items => ({ items, notice: "unnumbered" }));
+  }
+  const grant = async () => ({ indexes: [0, 1, 2], owner: "u" });
+
+  it("완료된 본인 파일 하나만 번호 발급 후 Files로 요청하고 브라우저 차단 가능성을 알린다", async () => {
+    const names = rows(false);
+    vi.spyOn(download, "downloadMany").mockImplementation(async (items, scope) => {
+      scope!.onOutcome!(items[0].genId!, "requested");
+      return { ok: 1, failed: 0 };
+    });
+    const receipt = await run("download", grant);
+    expect(api.getGenerationsBatch).toHaveBeenCalledWith(["a", "b", "c"], expect.any(Function), { authority: "local" });
+    expect(names.mock.calls[0][0].map(x => x.genId)).toEqual(["a"]);
+    expect(receipt.data).toEqual({ requested: [0], skipped: [1, 2] });
+    expect(receipt.summary).toMatch(/번호.*차단/);
+  });
+
+  it("ZIP 이름과 부분 실패·4GB 한도를 보고하고 재시도하지 않는다", async () => {
+    const names = rows(true);
+    const zip = vi.spyOn(download, "downloadZip").mockImplementationOnce(async (_items, name, _progress, _ctx, scope) => {
+      expect(name).toBe("C1_2개.zip");
+      scope!.onOutcome!("a", "saved"); scope!.onOutcome!("b", "failed");
+      return { ok: 1, failed: 1 };
+    }).mockResolvedValueOnce({ ok: 0, failed: 2, reason: "too_big" });
+    expect(await run("download", grant)).toMatchObject({ ok: false, data: { saved: [0], failed: [1], skipped: [2] } });
+    expect((await run("download", grant)).summary).toContain("4GB");
+    expect(names).toHaveBeenCalledTimes(2);
+    expect(zip).toHaveBeenCalledTimes(2);
+  });
+
+  it("번호 발급 도중 공간 변경 후 저장·재요청을 시작하지 않는다", async () => {
+    let current = true;
+    const names = rows(true).mockImplementation(async items => { current = false; return { items, notice: null }; });
+    const zip = vi.spyOn(download, "downloadZip");
+    expect((await run("download", grant, () => current)).ok).toBe(false);
+    expect(zip).not.toHaveBeenCalled();
+    expect(names).toHaveBeenCalledOnce();
+  });
 });

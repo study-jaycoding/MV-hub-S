@@ -471,6 +471,54 @@ def delete_project(pid: str, request: Request):
     return {"ok": True}
 
 
+def _prepare_assignment(body, request, tab):
+    # 내 작업(로컬) 귀속 — 프로젝트 정의는 서버에 있으므로 검증 통과를 위해 먼저 미러(캐시).
+    cache_warnings = {}
+    if _proxy.proxying() and body.project_id:
+        try:
+            with _proxy.pinned_connection((_proxy.base_url(), _proxy.token())):
+                data = _proxy.proxy_json("GET", "/api/projects")
+                cache_warnings = project_names.cache_projects(data.get("projects") or [] if isinstance(data, dict) else [], actor_id(request))
+        except Exception:  # noqa: BLE001
+            pass
+    _require_assign_target(request, body.project_id)
+    verified = require_hub_delivery(body.generation_ids, body.project_id) if tab != "team" else True
+    return cache_warnings, verified
+
+
+def _assign_local(body, request, *, owner=None, workspace=None, results=None, check=None):
+    options = {} if workspace is None else {
+        "panel_workspace": workspace, "panel_results": results, "check_current": check,
+    }
+    # 내 작업: AUTH on 이면 내 생성물만 귀속(남의 작업물 이동 차단). 단독/AUTH off 는 None → 제약 없음.
+    return repo.assign_to_project(
+        body.generation_ids, body.project_id,
+        account_uid=owner if workspace is not None else account_scope_uid(request), folder_path=body.folder_path,
+        resume_work=body.resume_work,
+        final_actor=final_move_actor(request),
+        check_delivery=AUTH_ENABLED, changes=team_changes(request), **options,
+    )
+
+
+def _record_assignment(tab):
+    # 팀 매니징: 귀속(프로젝트·폴더)이 바뀐 내 생성물을 텔레메트리 dirty 표시 → 다음 drain 에 반영.
+    if MANAGE_ENABLED and tab != "team":
+        try:
+            # 이동과 outbox 기록은 repo의 같은 트랜잭션에서 완료했다.
+            drain_isolated_telemetry()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def assign_panel_project(body: AssignProjectIn, request: Request, owner, workspace, check):
+    """칸은 공유 서버 선이동 없이 내 로컬 ID만. 전송 줄과 사용 기록은 화면과 같다."""
+    results = {}
+    _prepare_assignment(body, request, "my")
+    _assign_local(body, request, owner=owner, workspace=workspace, results=results, check=check)
+    _record_assignment("my")
+    return results
+
+
 @router.post("/assign")
 def assign_project(body: AssignProjectIn, request: Request, tab: str = "my"):
     """결과물들을 프로젝트에 귀속(project_id=None 이면 미분류로 해제).
@@ -483,17 +531,7 @@ def assign_project(body: AssignProjectIn, request: Request, tab: str = "my"):
             return _proxy.proxy_json(
                 "POST", "/api/projects/assign", params={"tab": "team"}, body=body.model_dump()
             )
-        # 내 작업(로컬) 귀속 — 프로젝트 정의는 서버에 있으므로 검증 통과를 위해 먼저 미러(캐시).
-        cache_warnings = {}
-        if _proxy.proxying() and body.project_id:
-            try:
-                with _proxy.pinned_connection((_proxy.base_url(), _proxy.token())):
-                    data = _proxy.proxy_json("GET", "/api/projects")
-                    cache_warnings = project_names.cache_projects(data.get("projects") or [] if isinstance(data, dict) else [], actor_id(request))
-            except Exception:  # noqa: BLE001
-                pass
-        _require_assign_target(request, body.project_id)
-        verified = require_hub_delivery(body.generation_ids, body.project_id) if tab != "team" else True
+        cache_warnings, verified = _prepare_assignment(body, request, tab)
         # 이동 양방향 동기(#2 Phase3): 내 작업에서 옮길 것 가운데 이미 공유된 것은 **서버 먼저** 옮긴다(Jay 결정 3A·C11) — 최종본 이동은
         #  서버가 양쪽 검수자를 보고 403 으로 거절할 수 있고, 로컬의 최종 표식은 늦거나 틀릴 수 있다. 403 이면 로컬도 바꾸지 않는다.
         #  서버 미연결·그 밖의 실패는 지금처럼 로컬만 반영한다(team_synced=False — 추후 재동기).
@@ -547,14 +585,7 @@ def assign_project(body: AssignProjectIn, request: Request, tab: str = "my"):
                     check_delivery=AUTH_ENABLED, changes=team_changes(request),
                 )
             else:
-                # 내 작업: AUTH on 이면 내 생성물만 귀속(남의 작업물 이동 차단). 단독/AUTH off 는 None → 제약 없음.
-                n = repo.assign_to_project(
-                    body.generation_ids, body.project_id,
-                    account_uid=account_scope_uid(request), folder_path=body.folder_path,
-                    resume_work=body.resume_work,
-                    final_actor=final_move_actor(request),
-                    check_delivery=AUTH_ENABLED, changes=team_changes(request),
-                )
+                n = _assign_local(body, request)
         except (repo.FinalMoveDenied, UndeliverableMove) as e:
             raise HTTPException(status_code=403, detail=str(e))
         except Exception as e:  # noqa: BLE001 — 서버가 이미 옮겼으면 어떤 로컬 실패든 '서버만 옮겨짐'으로 알린다(Codex 3A 재검토 P2 — DB 잠금 등)
@@ -564,13 +595,7 @@ def assign_project(body: AssignProjectIn, request: Request, tab: str = "my"):
             if isinstance(e, ValueError):
                 raise HTTPException(status_code=400, detail=str(e)) from e
             raise
-        # 팀 매니징: 귀속(프로젝트·폴더)이 바뀐 내 생성물을 텔레메트리 dirty 표시 → 다음 drain 에 반영.
-        if MANAGE_ENABLED and tab != "team":
-            try:
-                # 이동과 outbox 기록은 repo의 같은 트랜잭션에서 완료했다.
-                drain_isolated_telemetry()
-            except Exception:  # noqa: BLE001
-                pass
+        _record_assignment(tab)
         notice = delivery_notice(body.generation_ids, body.project_id, verified) if tab != "team" else {}
         return {"ok": True, "updated": n, "team_synced": team_synced, **notice,
                 **({"local_sync_warnings": cache_warnings} if cache_warnings else {})}

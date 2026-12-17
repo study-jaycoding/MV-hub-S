@@ -112,3 +112,14 @@ it.each(["between", "saving", "fallback"])("Files %s 전환 후 다음 파일·�
   expect(anchor).not.toHaveBeenCalled();
   expect(mocks.post).not.toHaveBeenCalled();
 });
+
+it("Files는 지정 폴더 저장과 브라우저 전달을 ID별로 구분한다", async () => {
+  const onOutcome = vi.fn();
+  mocks.save.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = () => "blob:a"; static revokeObjectURL = () => {}; });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const result = downloadMany(["a", "b"].map(genId => ({ genId, name: genId, url: "/media/" + genId })), { ...scope(), onOutcome });
+  await vi.advanceTimersByTimeAsync(600);
+  await result;
+  expect(onOutcome.mock.calls).toEqual([["a", "saved"], ["b", "requested"]]);
+});

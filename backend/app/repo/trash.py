@@ -408,32 +408,51 @@ def move_to_trash_if_stuck_synced(
     return True
 
 
+def trash_owned_generation(gen_id, account_uid, workspace, *, check):
+    return _move_to_trash_guarded(gen_id, excluded_statuses=("pending", "running"),
+                                  account_uid=account_uid, workspace=workspace, check=check)
+
+
 def _move_to_trash_guarded(
     gen_id: str,
     *,
     excluded_statuses: Optional[tuple[str, ...]],
     account_uid: Optional[str],
+    workspace=None,
+    check=None,
 ) -> bool:
+    def selector(conn):
+        if check:
+            check()
+        gen = conn.execute("SELECT * FROM generation WHERE id=?", (gen_id,)).fetchone()
+        if not gen or (excluded_statuses and gen["status"] in excluded_statuses):
+            return None
+        if account_uid is not None and gen["creator_uid"] != account_uid:
+            return None
+        if workspace is not None:
+            if not account_uid or gen["deleted_at"] or (gen["workspace_scope"], gen["workspace_id"] or None) != (
+                    workspace["scope"], workspace["id"]):
+                return None
+            if conn.execute("SELECT 1 FROM share WHERE generation_id=?", (gen_id,)).fetchone():
+                return None
+            if conn.execute(
+                "SELECT 1 FROM gen_request WHERE gen_id=? "
+                f"AND status IN ({','.join('?' for _ in _NONTERMINAL_REQUEST_PHASES)})",
+                (gen_id, *_NONTERMINAL_REQUEST_PHASES),
+            ).fetchone():
+                return None
+        return gen
+
     with get_connection() as probe:
         if trash_transfer.enabled(probe):
-            def selector(conn):
-                gen = conn.execute("SELECT * FROM generation WHERE id=?", (gen_id,)).fetchone()
-                if gen is None or (excluded_statuses is not None and gen["status"] in excluded_statuses) or (account_uid is not None and gen["creator_uid"] != account_uid):
-                    return None
-                return gen
             return trash_transfer.move(gen_id, selector, open_connections=open_transfer_connections, payload_port=_transfer_payload_port())
     with _with_trash() as conn:
         telemetry_enabled = _prepare_telemetry_outbox(conn)
         # ★스냅샷(_gather)과 삭제를 같은 트랜잭션으로 — BEGIN 을 스냅샷 뒤에 열면
         # 그 사이 끼어든 변경(태그·코멘트 등)이 스냅샷에 빠진 채 삭제돼 복구 시 유실된다.
         conn.execute("BEGIN IMMEDIATE")
-        gen = conn.execute("SELECT * FROM generation WHERE id=?", (gen_id,)).fetchone()
+        gen = selector(conn)
         if not gen:
-            return False
-        # 잠금 안 재검증(2-0) — 선별 시점과 상태·소유자가 달라졌으면 이동하지 않는다.
-        if excluded_statuses is not None and gen["status"] in excluded_statuses:
-            return False
-        if account_uid is not None and gen["creator_uid"] != account_uid:
             return False
         _move_to_trash_on_conn(conn, gen_id, gen, telemetry_enabled=telemetry_enabled)
         conn.execute("COMMIT")
@@ -744,12 +763,58 @@ def _restore_payload(conn, gen_id, p, telemetry_enabled):
     return request_marker_applied
 
 
-def restore_from_trash(gen_id: str, account_uid: Optional[str] = None) -> bool:
+def _panel_trash_match(payload, gen_id, aliases, workspace):
+    gen = payload["generation"]
+    return (gen["id"] == gen_id and gen.get("creator_uid") in aliases and not payload.get("shares")
+            and gen.get("workspace_scope") == workspace["scope"]
+            and (gen.get("workspace_id") or None) == workspace["id"])
+
+
+def panel_trash_rows(account_uid, workspace, *, ids=None, search=None, limit=50, offset=0):
+    """직접 조회는 페이지와 무관하다. 검색도 소유자·공간을 먼저 좁힌다."""
+    if not account_uid or ids == []:
+        return []
+    with _with_trash() as conn:
+        aliases = _account_alias_uids(conn, account_uid)
+        marks = ",".join("?" for _ in aliases)
+        where = [f"creator_uid IN ({marks})", f"json_extract(payload,'$.generation.creator_uid') IN ({marks})",
+                 "json_extract(payload,'$.generation.id')=id", "json_extract(payload,'$.generation.workspace_scope')=?",
+                 "NULLIF(json_extract(payload,'$.generation.workspace_id'),'') IS ?",
+                 "COALESCE(json_array_length(payload,'$.shares'),0)=0"]
+        args = [*aliases, *aliases, workspace["scope"], workspace["id"]]
+        if ids:
+            where.append(f"id IN ({','.join('?' for _ in ids)})")
+            args.extend(ids)
+            limit, offset = len(ids), 0
+        if search:
+            where.append("(prompt LIKE ? OR source_name LIKE ? OR id=?)")
+            args.extend([f"%{search}%", f"%{search}%", search])
+        rows = conn.execute(
+            f"SELECT id,payload FROM trash.trashed WHERE {' AND '.join(where)} "
+            "ORDER BY trashed_at DESC,id DESC LIMIT ? OFFSET ?", [*args, limit, offset],
+        )
+        result = []
+        for row in rows:
+            payload = json.loads(row["payload"])
+            if _panel_trash_match(payload, row["id"], aliases, workspace):
+                gen = payload["generation"]
+                result.append({k: gen.get(k) for k in ("id", "prompt", "model", "status", "project_id", "folder_path")})
+        return result
+
+
+def restore_from_trash(gen_id: str, account_uid: Optional[str] = None, *, workspace=None, check=None) -> bool:
     """휴지통 항목을 메인 DB 에 그대로 재생성 + 휴지통에서 제거(원자). 없으면 False.
     account_uid 가 주어지면(AUTH on) 본인 것만 복구 — 남의 삭제물 복구·재노출 차단."""
+    def allowed(conn, payload):
+        if check:
+            check()
+        return workspace is None or (account_uid and _panel_trash_match(
+            payload, gen_id, _account_alias_uids(conn, account_uid), workspace))
+
     with get_connection() as probe:
         if trash_transfer.enabled(probe):
-            return trash_transfer.restore(gen_id, account_uid, open_connections=open_transfer_connections, payload_port=_transfer_payload_port())
+            return trash_transfer.restore(gen_id, account_uid, open_connections=open_transfer_connections,
+                                          payload_port=_transfer_payload_port(), allowed=allowed)
     with _with_trash() as conn:
         telemetry_enabled = _prepare_telemetry_outbox(conn)
         # ★잠금을 휴지통 SELECT '전'에 연다(코덱스 P1) — payload 를 읽은 뒤 purge 가
@@ -771,6 +836,8 @@ def restore_from_trash(gen_id: str, account_uid: Optional[str] = None) -> bool:
         ):
             raise PermissionError("본인 휴지통 항목만 복구할 수 있습니다")
         p = json.loads(row["payload"])
+        if not allowed(conn, p):
+            return False
         request_marker_applied = _restore_payload(conn, gen_id, p, telemetry_enabled)
         trash_transfer.keep_history_for_peer(conn, p, attached=True)
         conn.execute("DELETE FROM trash.trashed WHERE id=?", (gen_id,))

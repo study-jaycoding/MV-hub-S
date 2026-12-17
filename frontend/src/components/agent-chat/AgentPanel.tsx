@@ -1063,13 +1063,17 @@ function Message({ message: m, onExecute, onRevise, onReuse, onUndo, findGenerat
 /** 화면 동작의 '한 일' 카드 — 실패·실행 안 됨·결과 불명도 카드로. 되돌리기는 이 칸이 실행한 것만(한 번, 뒤에 손댄 것이 없을 때). */
 function ActionCard({ card, onUndo }: { card: Extract<AgentMessage, { kind: "action" }>; onUndo: (actionId: string) => void }) {
   const t = useT();
+  const summary = card.summary.split(" · ").map(part => {
+    const count = /^(.+) (\d+)개$/.exec(part);
+    return count && t(count[1]) !== count[1] ? `${t(count[1])} ${count[2]}` : t(part);
+  }).join(" · ");
   const tone = card.ok ? "is-ok" : card.status === "failed" ? "is-failed" : "is-unknown";
   return (
     <div className={`agent-action ${tone}`} role="status">
       <span className="agent-action-mark" aria-hidden="true" />
-      <span className="agent-action-text">{card.summary}{card.undone ? ` · ${t("되돌림")}` : ""}</span>
+      <span className="agent-action-text">{summary}{card.undone ? ` · ${t("되돌림")}` : ""}</span>
       {card.undo && !card.undone && <button type="button" className="agent-action-undo" onClick={() => onUndo(card.actionId)}>{t("되돌리기")}</button>}
-      {card.note && !card.undone && <small className="agent-action-note">{card.note}</small>}
+      {card.note && !card.undone && <small className="agent-action-note">{t(card.note)}</small>}
     </div>
   );
 }

@@ -2604,7 +2604,7 @@ export default function App() {
         projectName={(id) => projects.find((p) => p.id === id)?.name}
         findGeneration={findGeneration}
         onPreview={openPreview}
-        screen={agentScreenHost}
+        screen={{ ...agentScreenHost, library: { workspace: workspaceContext, reload: () => autoReload(false, false, "invalidate"), bumpBoard } }}
       />
     </Suspense>
   ) : null;

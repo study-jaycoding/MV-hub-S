@@ -486,3 +486,15 @@ def test_scene_keep_b1_pending_delete_is_not_admitted_after_reconciliation(scene
     assert response.json() == {'id_map': {'g2': 'g2', 'g3': 'g3'}, 'rejected': ['g1'], 'restored': 1}
     main, _, trashed, pending, prepared, _ = _scene_keep_b1_state()
     assert 'g1' not in main and trashed == {'g1'} and pending == prepared == 0
+
+
+def test_panel_transfer_checks_workspace_inside_restore(enabled_db):
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET creator_uid='u',workspace_scope='team',workspace_id='w'")
+    ws = {"scope": "team", "id": "w"}
+    assert trash.trash_owned_generation("g1", "u", ws, check=lambda: None)
+    assert not trash.panel_trash_rows("other", ws, ids=["g1"])
+    assert not trash.restore_from_trash("g1", "u", workspace={**ws, "id": "wrong"})
+    assert counts() == (0, 1)
+    assert trash.restore_from_trash("g1", "u", workspace=ws)
+    assert counts() == (1, 0)

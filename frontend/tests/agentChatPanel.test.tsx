@@ -2241,6 +2241,32 @@ describe("MV Agent 화면 동작", () => {
     await flush();
   }
 
+  it("직접 보낸 칸의 이동은 토큰만 한 번 apply하고 서버 사건과 영수증을 합친다", async () => {
+    const fake = board();
+    const aid = "a".repeat(32);
+    const workspace = { scope: "personal" as const, id: null, name: null };
+    const library = { workspace, reload: vi.fn(), bumpBoard: vi.fn() };
+    const summary = "옮기기 · 완료 1개";
+    route = c => {
+      if (c.path === "/session") return session();
+      if (c.path === "/turns" && c.method === "POST") return started();
+      if (c.path === "/turns/t1/events?after=0") return json({ events: [{ seq: 1, kind: "ui_action", action_id: aid,
+        name: "library.move", args: { generation_ids: ["g"], project_id: null } }], status: "running", last_seq: 1 });
+      if (c.path.endsWith("/claim")) return json({ token: "tok-123456789012345", workspace, remaining_ms: 30000 });
+      if (c.path.endsWith("/apply")) return json({ ok: true, summary, data: { done: [0] } });
+      if (c.path.endsWith("events?after=1")) return json({ events: [{ seq: 2, kind: "ui_action_result", action_id: aid,
+        status: "done", ok: true, summary }], status: "done", last_seq: 2 });
+      return json({ detail: "Not Found" }, 404);
+    };
+    await render({ ...fake.host, library });
+    type("옮겨"); enter(); await flush(20);
+    expect(calls.filter(c => c.path.endsWith("/apply")).map(c => c.body)).toEqual([{ token: "tok-123456789012345" }]);
+    expect(calls.some(c => c.path.endsWith("/result"))).toBe(false);
+    expect(texts(".agent-action-text")).toEqual([summary]);
+    expect(host.querySelector(".agent-action-undo")).toBeNull();
+    expect(library.reload).toHaveBeenCalledOnce();
+  });
+
   it("보낸 차례의 동작 — 실행 창 번호로 claim → 실행 → 영수증 카드(되돌리기) → 결과 보고 · 허브 결과 사건은 카드를 겹치지 않음 · 되돌리기 한 번", async () => {
     const fake = board();
     let tab = "";
