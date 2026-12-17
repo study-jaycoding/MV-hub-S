@@ -497,29 +497,25 @@ function HfReviewDialog({ mode, run, close, apply }: {
   );
 }
 
-function HfSummary({ sync, disabled, lastChange, actions }: {
-  sync: ReturnType<typeof useRosterSync>; disabled: boolean; lastChange?: string | null; actions?: ReactNode;
+function HfSummary({ sync, disabled, lastChange }: {
+  sync: ReturnType<typeof useRosterSync>; disabled: boolean; lastChange?: string | null;
 }) {
   const { run, message, time, stage } = sync;
   const result = run?.result;
   const waiting = stage === "waiting";
-  const band = Boolean(result && stage === "idle");
   return <div className="wc-hf-status">
     <div className="wc-hf-clock">
       <span>마지막 맞춤 {time ? formatBalanceAbsolute(time) : "기록 없음"}</span>
       {lastChange ? <span>마지막 변경 {formatBalanceAbsolute(lastChange)}</span> : null}
-      {/* 맞춤 단추 — 띠가 있으면 띠 안 오른쪽, 결과 전·읽는 중엔 이 줄 오른쪽(사라지지 않게) */}
-      {actions && !band ? <span className="wc-hf-actions">{actions}</span> : null}
     </div>
     {stage !== "idle" ? <div role="status" className="wc-notice">{waiting ? "편집이 끝나면 맞춥니다." :
       stage === "reading" ? "힉스필드 명단을 읽고 있습니다." : "참가자와 그룹을 맞추고 있습니다."}</div> : null}
     {message ? <div className="wc-notice" role="status">{message}</div> : null}
-    {band && result ? <div className="wc-hf-summary">
+    {result && stage === "idle" ? <div className="wc-hf-summary">
       <div className="wc-people-head">
         <strong role="status">{run.snapshot.complete ? "힉스필드와 맞췄습니다" : "일부 명단만 맞췄습니다"} · 그룹 바뀜 {result.group_changed} · 새로 들어옴 {result.added} · 숨김 {result.hidden} · 복귀 {result.restored}</strong>
         {result.needs_mapping && run.snapshot.complete ? <button type="button" disabled={disabled} className="wc-btn" onClick={() => sync.setReview("mapping")}>그룹 짝 정하기</button> : null}
         {Object.keys(result.needs_confirm).length ? <button type="button" disabled={disabled} className="wc-btn" onClick={() => sync.setReview("confirm")}>보류한 변경 확인</button> : null}
-        {actions}
       </div>
       {!run.snapshot.complete ? <p>전체 인원을 확인하지 못해 숨김·배정 해제·제한 해제·그룹 짝 선택을 보류했습니다.</p> : null}
       {result.new_groups.length ? <p>새 그룹 {result.new_groups.join(", ")} · 그룹 탭에서 한도를 넣어 주세요.</p> : null}
@@ -856,16 +852,23 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
               ) : roleTable && roleTable.projects.length === 1 ? <span className="credit-est">역할 = {roleTable.projects[0].name}</span> : null}
               {peopleBasis ? <span className="credit-est">{`이번 기간 사용 = ${peopleBasis}`}</span> : null}
             </div>
-            <div className="wc-people-head wc-people-tools">
-              <WorkSearchBox value={memberQuery} onChange={setMemberQuery} />
-              <ConsoleFilterBar fields={memberFilterFields} filters={memberFilters} onChange={setMemberFilters} />
-              {canEdit && settings ? <button type="button" className="wc-btn" disabled={busy} onClick={() => setAddOpen(settings)}>＋ 참가시키기</button> : null}
+            {/* 두 줄 고정·오른쪽 끝 맞춤 — 1줄 찾기(필터·검색), 2줄 동작(맞춤 단추 | 참가시키기) */}
+            <div className="wc-people-tools">
+              <div className="wc-people-head">
+                <ConsoleFilterBar fields={memberFilterFields} filters={memberFilters} onChange={setMemberFilters} />
+                <WorkSearchBox value={memberQuery} onChange={setMemberQuery} />
+              </div>
+              {canEdit && settings ? <div className="wc-people-head">
+                {canSync ? <>
+                  <button type="button" className="wc-btn" aria-expanded={showHidden} onClick={() => setShowHidden(!showHidden)}>숨긴 사람 {hidden.length}</button>
+                  <button type="button" className="wc-btn" disabled={editing || hf.stage !== "idle"} onClick={() => void hf.read(true)}>지금 맞추기</button>
+                  <span className="wc-people-sep" aria-hidden="true" />
+                </> : null}
+                <button type="button" className="wc-btn" disabled={busy} onClick={() => setAddOpen(settings)}>＋ 참가시키기</button>
+              </div> : null}
             </div>
           </div>
-          {canSync && settings ? <HfSummary sync={hf} disabled={editing} lastChange={settings.hf_synced_at} actions={<>
-            <button type="button" className="wc-btn" aria-expanded={showHidden} onClick={() => setShowHidden(!showHidden)}>숨긴 사람 {hidden.length}</button>
-            <button type="button" className="wc-btn" disabled={editing || hf.stage !== "idle"} onClick={() => void hf.read(true)}>지금 맞추기</button>
-          </>} /> : null}
+          {canSync && settings ? <HfSummary sync={hf} disabled={editing} lastChange={settings.hf_synced_at} /> : null}
           {canSync && showHidden ? <section className="wc-hf-hidden" aria-label="숨긴 사람">
             <div className="wc-note">힉스필드에서 나간 사람의 사용 기록과 보고서는 남습니다. 다시 참여하면 자동으로 표시됩니다.</div>
             {hidden.length ? <table className="usage-table">

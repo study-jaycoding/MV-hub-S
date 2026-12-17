@@ -108,20 +108,25 @@ it("한 번만 맞추고 상태·결과·변경 내용·숨긴 명단과 새 그
   expect(api.syncHfRoster).toHaveBeenCalledTimes(1);
 });
 
-it("맞춤 단추는 머리가 아니라 맞춤 띠 안에 있고, 띠가 없을 땐 '마지막 맞춤' 줄에 있다", async () => {
+it("참가자 머리는 두 줄 — 1줄 필터·검색, 2줄 숨긴 사람·지금 맞추기·참가시키기. 맞춤 띠·마지막 맞춤 줄엔 단추가 없다", async () => {
   const names = (el: Element | null) => [...(el?.querySelectorAll("button") ?? [])].map(b => b.textContent);
   const read = deferred<typeof local>();
   api.hfWorkspaceMembers.mockReturnValueOnce(read.promise);
   await render();
-  const head = () => host.querySelector(".usage-card-head");
+  const rows = () => [...host.querySelectorAll(".usage-card-head .wc-people-tools > .wc-people-head")];
+  const check = () => {
+    const [find, act2] = rows();
+    expect(rows()).toHaveLength(2);
+    const filter = find.querySelector(".work-filterbar")!, search = find.querySelector(".work-search")!;
+    expect(filter.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(names(act2)).toEqual(["숨긴 사람 1", "지금 맞추기", "＋ 참가시키기"]);
+    expect(names(host.querySelector(".wc-hf-clock"))).toEqual([]);
+  };
+  check();
   expect(host.querySelector(".wc-hf-summary")).toBeNull();
-  expect(names(host.querySelector(".wc-hf-clock"))).toEqual(["숨긴 사람 1", "지금 맞추기"]);
-  expect(names(head())).not.toContain("지금 맞추기");
   await act(async () => { read.resolve(local); });
-  expect(names(host.querySelector(".wc-hf-summary"))).toEqual(expect.arrayContaining(["숨긴 사람 1", "지금 맞추기"]));
-  expect(names(host.querySelector(".wc-hf-clock"))).toEqual([]);
-  expect(names(head())).toEqual(expect.not.arrayContaining(["숨긴 사람 1", "지금 맞추기"]));
-  expect(names(head())).toContain("＋ 참가시키기");
+  check();
+  expect(names(host.querySelector(".wc-hf-summary"))).not.toContain("지금 맞추기");
 });
 
 it("변경 0도 성공 시각을 쓴다. 30초 재조회는 시작하지 않고 5분 뒤 탭 재진입과 수동 실행만 다시 맞춘다", async () => {
