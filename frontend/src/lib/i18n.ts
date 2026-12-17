@@ -389,8 +389,13 @@ const EN: Record<string, string> = {
   "참고 그림 {count}": "References {count}",
   "계정 또는 서버가 바뀌어 ZIP 받기를 멈췄습니다": "ZIP download stopped because the account or server changed.",
   "ZIP 받기가 중단됐어요": "ZIP download stopped.",
+  "번호를 받지 못해 임시 이름으로 받았습니다 — 계속되면 프로젝트의 렌더 폴더 연결을 확인하세요":
+    "This file was given a temporary name because no number was available. If this continues, check the project's render folder connection.",
   "{count}개는 번호를 받지 못해 임시 이름으로 받았습니다 — 계속되면 프로젝트의 렌더 폴더 연결을 확인하세요":
     "Files given temporary names because no number was available: {count}. If this continues, check the project's render folder connection.",
+  "1개 다운로드 시작": "Starting download of 1 file",
+  "이미 받는 중입니다": "Already downloading this file",
+  "다운로드 직접 저장 실패 — 새 탭에서 열었습니다: {name}": "Could not save {name} directly. Opened it in a new tab.",
   "{count}개 다운로드 시작": "Starting download of {count} files",
   "합쳐진 영상 다운로드(mp4)": "Download merged video (MP4)",
   "{imported}개 가져오고 {reused}개 재사용했습니다": "Imported {imported} files and reused {reused}.",

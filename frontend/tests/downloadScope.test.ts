@@ -5,7 +5,8 @@ const mocks = vi.hoisted(() => ({ save: vi.fn(), post: vi.fn(), flash: vi.fn() }
 vi.mock("../src/lib/downloadDir", () => ({ saveToDownloadDir: mocks.save }));
 vi.mock("../src/lib/assetBroadcast", () => ({ postAssetsUpdated: mocks.post }));
 vi.mock("../src/lib/flash", () => ({ flashMsg: mocks.flash }));
-import { downloadMany, downloadOne, downloadZip, fetchBlob, type DownloadScope } from "../src/lib/download";
+import { downloadGeneration, downloadMany, downloadOne, downloadZip, fetchBlob, type DownloadScope } from "../src/lib/download";
+import { setLang } from "../src/lib/i18n";
 import { assertOperationContextCurrent, captureOperationContext } from "../src/app/operationContext";
 import { setAccountScope } from "../src/lib/accountScope";
 
@@ -27,6 +28,33 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response()));
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it.each(["ko", "en"] as const)("단일 파일의 다운로드 시작·중복·임시 이름 안내를 번역한다 (%s)", async lang => {
+  setLang(lang);
+  try {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ names: {} }));
+    const run = () => downloadGeneration("/media/a.png", "a", "a.png");
+    expect(await Promise.all([run(), run()])).toEqual([true, true]);
+    expect(mocks.save).toHaveBeenCalledOnce();
+    expect(mocks.flash.mock.calls.map(([message]) => message)).toEqual(lang === "ko" ? [
+      "1개 다운로드 시작", "이미 받는 중입니다",
+      "번호를 받지 못해 임시 이름으로 받았습니다 — 계속되면 프로젝트의 렌더 폴더 연결을 확인하세요",
+    ] : [
+      "Starting download of 1 file", "Already downloading this file",
+      "This file was given a temporary name because no number was available. If this continues, check the project's render folder connection.",
+    ]);
+  } finally { setLang("ko"); }
+});
+
+it("직접 저장 실패 안내를 영어로 표시하고 파일 이름은 그대로 둔다", async () => {
+  setLang("en");
+  try {
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 404 }));
+    expect(await downloadOne("https://example.invalid/a.png", "a$&b.png")).toBe(false);
+    expect(mocks.flash).toHaveBeenLastCalledWith("Could not save a$&b.png directly. Opened it in a new tab.");
+  } finally { setLang("ko"); }
+});
 
 it("선택 막대 ZIP은 저장 직후 계정이 바뀌어도 성공을 유지하고 칸만 문맥 변경을 보고한다", async () => {
   vi.stubGlobal("Blob", NodeBlob);
