@@ -292,6 +292,7 @@
   background: rgba(8, 9, 10, 0.4); backdrop-filter: blur(6px);
   animation: canvas-loading-in 0.15s ease 0.3s both;
 }
+.scene-gpu-veil .canvas-loading-track { width: 100px; } /* Jay 12-17 길이 비교 시안 ② — 240px 는 로고보다 막대가 먼저 보였다 */
 .canvas-loading-track > b { position: absolute; inset: 0; border-radius: 2px; background: var(--accent); transform-origin: left center; transition: transform 0.2s ease; }
 .scene-object-toolbar { position: absolute; top: 0; left: 0; z-index: 60; }
 .scene-minimap-zoom button, .scene-object-toolbar > button, .scene-object-toolbar .scene-group-color {
