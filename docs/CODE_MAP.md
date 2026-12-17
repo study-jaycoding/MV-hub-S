@@ -349,7 +349,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | 크레딧 풀·그룹 한도 설정 | `components/manage/CreditPoolSection.tsx`, `CreditPlanFields.tsx` | `routers/manage.py`(`/api/manage/credit-plan*` — 권한·API 계약), `repo/manage_credit_plan.py` | |
 | 사람별 몫(할당량)·정기 충전 손 입력 | `components/manage/MemberTable.tsx`(크레딧 시트 '몫' 칸), `CreditPoolSection.tsx`(내 몫 카드), `lib/memberTable.ts`(`memberQuotaBody`) | `repo/manage_credit_plan.py`(`_quota_split`·`_member_quota`·`save_settings` 의 몫 보존), `routers/manage.py`(3상태 `exclude_unset`) | 설계 `docs/CREDIT_QUOTA_DESIGN.md` · **본문에 `quota` 키가 없으면 유지**(배정을 통째로 다시 쓰므로 안 그러면 사라진다) |
 | 관리 표(멤버·그룹·프로젝트 참여를 표에서 고치기) | `components/manage/MemberTable.tsx`, `lib/memberTable.ts` | `routers/manage.py`(`GET /api/manage/member-table`), `repo/manage_member_table.py` | 표에는 자기만의 쓰기 API 가 없다 — 칸마다 기존 API(`PUT credit-plan`·`PATCH/DELETE projects/{pid}/members`). 그룹 저장은 **받은 그룹을 전부** 되보내야 한다(빠진 그룹은 서버가 지운다). 가입·등급 칸은 서버의 마지막 admin 보호가 들어갈 때까지 보기만. 설계 `docs/MEMBER_TABLE_DESIGN.md` |
-| 워크스페이스 콘솔(서브스페이스 — 대시보드 '워크스페이스' 단추, 메인·서브) | `components/manage/console/WorkspaceConsole.tsx`(목록·메인 조율·만들기), `ConsoleSubView.tsx`(그룹·크레딧·참가자), `lib/workspaceConsole.ts`(`topupAddBody`) | `routers/workspace_console.py`(`/api/manage/console/*`), `repo/workspace_console.py`(시드·연결·메인 최초 지정(바꾸지 않음)·개요), `repo/console_guard.py`(보호 판정) | 설계 `docs/WORKSPACE_CONSOLE_DESIGN.md` · 앱은 힉스필드 워크스페이스를 **못 만든다** — '만들기'=보고된 것을 서브로 연결. 할당·그룹·참가자 쓰기는 기존 `PUT credit-plan` 뿐이고 **note·topups 전체를 되보내야** 한다(빼면 지운다) |
+| 워크스페이스 콘솔(서브스페이스 — 대시보드 '워크스페이스' 단추, 메인·서브) | `components/manage/console/WorkspaceConsole.tsx`(목록·메인 조율·만들기), `ConsoleSubView.tsx`(그룹·크레딧·참가자), `lib/workspaceConsole.ts`(`topupAddBody`) | `routers/workspace_console.py`(`/api/manage/console/*`), `repo/workspace_console.py`(시드·연결·메인 최초 지정(바꾸지 않음)·개요), `repo/console_guard.py`(보호 판정) | 설계 `docs/WORKSPACE_CONSOLE_DESIGN.md` · 앱은 힉스필드 워크스페이스를 **못 만든다** — '만들기'=보고된 것을 서브로 연결. 손 편집은 `PUT credit-plan`, 서브 참가자 맞춤은 `services/hf_workspace_members.py`가 로컬에서 읽고 `POST /console/workspaces/{workspace_id}/hf-sync`와 `repo/hf_roster_sync.py`에서 처리한다 |
 | 알림 센터(코멘트·업데이트 공지) | `components/NotificationCenter.tsx` | `routers/notifications.py`, `routers/update_notices.py` | |
 | 부분 수정·수정 기록 | `components/edit/PartialEditModal.tsx`·`components/edit/EditHistoryPanel.tsx` | `routers/generation.py`(`/edit-history`)·`repo/history.py`·`repo/lineage.py` | 제출은 기존 생성 요청 경로 재사용(위 '생성 제출 흐름' 행 — `agent_push.py` 까지). `PartialEditHost`는 커스텀 이벤트로만 열림(§3.5) |
 | 업스케일(크게 보기 [⤢ Upscale] — 이미지 3·영상 3 모델) | `components/upscale/UpscaleModal.tsx`, `lib/upscaleModels.ts`(모델 표·보낼 값·카드 '⤢' 표시) | `models.py`(`UPSCALE_MODELS` — 원본 1개 검사), `services/cli_bridge.py`(견적: prompt 없음·가짜/실제 원본), `agent_push.py`(`UPSCALE_MODELS` — `--prompt` 빼기·원본 종류로 `--image-references`/`--video-references`) | 설계 [업스케일_크게보기_2026-11-20.md](status/업스케일_크게보기_2026-11-20.md). **모델 목록이 세 곳**(화면·서버·에이전트) — 같이 고친다(`test_upscale` 가 서버·에이전트를 대조). `UpscaleHost`는 커스텀 이벤트로만 열림(§3.5) |
@@ -430,7 +430,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | 파일 | URL·라우트 수 | 한 줄 책임 | 프록시 위임 |
 |---|---|---|---|
 | `library.py`(1178줄) | `GET /api/generations`·`/api/trash`·`/api/download`·`/api/media-thumb`·`POST /api/generations/batch`·`/locate`·`/api/download/names` (16) | 목록·단건·배치·휴지통·다운로드·썸네일·머지, 팀 응답에 로컬 개인메타 오버레이. `POST /api/download/names` = 카드 다운로드의 파일 이름(§7 — 생성물 id 만 받고, 권한을 확인해 다시 읽은 카드로 이름을 만든다. 번호는 렌더 폴더의 장부. 로컬 전용) | 10곳 |
-| `generation.py`(1314줄) | `PUT /generations/{id}/tags·color·source·comment`·`PUT /generations/workspace/batch` 등 (46) | 태그·색·소스·코멘트·히스토리·워크스페이스 배치·캐시 | 25곳 |
+| `generation.py`(1609줄) | `PUT /generations/{id}/tags·color·source·comment`·`PUT /generations/workspace/batch`·`GET /api/workspaces/hf-members` 등 (48) | 태그·색·소스·코멘트·히스토리·워크스페이스 배치·캐시·힉스필드 명단 조회 | 힉스필드 명단은 로컬 전용, 워커는 서버에서 권한만 확인 |
 | `generation_views.py`(57줄) | `GET·PUT /api/generation-views` (2) | "마지막으로 크게 본" 배지 읽기/쓰기 | 0곳 |
 | `folder_cards.py`(약 75줄) | `GET /api/projects/{pid}/folder-cards`·`PUT /api/projects/{pid}/folder-cover` (2) | 공유 & 리뷰 탭의 폴더 카드(하위 폴더별 건수·표지)와 팀 공용 대표 지정. 가시성은 팀 목록과 같다 — 전체를 보는 계정도 '보는 계정 uid' 는 따로 넘긴다(개인 메타 가림). 표지 행은 목록과 같은 주소 규칙(`library._prefer_remote_source_urls`) | 2곳(둘 다) |
 | `share.py`(1009줄) | `POST /generations/{id}/{publish\|finalize\|final-review\|hold…}` (9) | publish/unpublish/finalize/hold — 원장 intent prepare → 서버 왕복 → 로컬 미러 | 9곳 |
@@ -453,7 +453,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `members.py`(65줄) | `GET /api/members`·`PATCH /members/{uid}/global-roles` (2) | 전역 멤버 목록·전역역할 변경 | 0곳 |
 | `projects.py`(622줄) | `GET /api/projects`·`POST /assign`·`GET /{pid}/folder-counts` 등 (17) | 프로젝트 CRUD·배정·멤버 역할·폴더 카운트 | 19곳 |
 | `manage.py`(2508줄) | `POST /telemetry/push`·`GET /team-overview`·`GET /tasks[-batch]`·`POST /save-finals`·`GET /save-finals/progress`·`POST /save-finals/cancel` (47) | PM 대시보드: 텔레메트리 수신·팀 집계·크레딧 플랜·작업 CRUD·골드 저장 | 11곳. 서로 무관한 5개 도메인이 한 파일(§5) |
-| `workspace_console.py`(102줄) | `GET /console/overview`·`POST /console/workspaces`·`PATCH /console/workspaces/{id}`·`PUT /console/allocation-base`·`PUT /console/main` (5) | 워크스페이스 콘솔(서브스페이스) — `manage.py` 가 include(접두 `/api/manage`) | 없음(서버 권위, 미들웨어가 위임) |
+| `workspace_console.py`(127줄) | `GET /console/overview`·`POST /console/workspaces`·`PATCH /console/workspaces/{id}`·`PUT /console/allocation-base`·`PUT /console/main`·`POST /console/workspaces/{workspace_id}/hf-sync` (6) | 워크스페이스 콘솔(서브스페이스) — `manage.py` 가 include(접두 `/api/manage`) | 없음(서버 권위, 미들웨어가 위임) |
 | `manage_quota.py`(33줄) | `GET /api/manage/credit-plan/my-quota` (1) | 내 크레딧 몫·이번 기간 사용·남은 몫 조회 — 공유 서버 위임·본인 워크스페이스 멤버만. **표시 전용**(생성은 이 값을 확인하지 않는다, 2026-09-30) | 0곳 |
 | `update_notices.py`(약 205줄) | `GET /api/update-notices`·`POST /admin/register`·`GET /admin/item`·`DELETE /admin/{id}` (9) | 릴리스 공지 등록·고정·공표·읽음·후보 단건 조회(promote 확인용)·`해제`(멱등) | 0곳(쓰기는 서버 Admin 역할 게이트로 제한 — 프록시 위임과는 다른 종류의 서버 제약) |
 
@@ -597,6 +597,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `manage.py` | 1023 | PM 파사드 — 폴더·대시보드 요약·기획·완료본 export·생성물 링크 | `manage.dashboard_summary`·`link_generations` |
 | `manage_tasks.py` | 1297 | 작업 조회·자동 폴더 작업·담당자 배정·CRUD·순서·배치삭제 | `manage.list_tasks`·`sync_folder_tasks` |
 | `manage_schema.py` | 733 | 사이드카 테이블·멱등 마이그레이션 경계(모든 manage 모듈이 먼저 부름) | `ensure_manage_schema` |
+| `hf_roster_sync.py` | 278 | 서브의 힉스필드 명단 대조·그룹 짝 선택·변경 확인·숨김과 복귀를 크레딧 배정과 함께 저장 | `hf_roster_sync.calculate_diff`·`sync_roster` |
 | `manage_credit_plan.py` | 756 | 크레딧 풀·그룹 한도·긴급충전·기간 계산 + 대시보드 읽기 모델 | `manage_credit_plan.get_settings`·`plan_view` |
 | `manage_member_table.py` | 133 | 관리 표 읽기 — 계정(이메일) 한 줄에 그룹·프로젝트 역할·HF 플랜·사용량 조인. **쓰기 없음**. uid 없는·어긋난 계정은 `project_lock` | `member_table` |
 | `workspace_console.py` | 616 | 워크스페이스 콘솔(서브스페이스) — 메인 1·서브 N 표식(`workspace_console` 표), 첫 사용 시드(MILLIONVOLT), 연결·내리기·메인 최초 지정(한 번 정하면 바꾸지 않음 — 409, 등록부에서 사라지면 `main_orphan`), 메인 조율 개요(서브마다 `plan_view` 숫자만) | `workspace_console.overview`·`link_sub`·`set_main` |
@@ -644,6 +645,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `cli_bridge.py`(1129줄) | `higgsfield` CLI asyncio subprocess 경계·필드 매핑·모델/비용 캐시 | `main`·`generation`·`ingest`·`manage`·`sync`·usecases |
 | `syncer.py` | 주기 `generate list` 끌어오기 + 유령 카드 정리 + WS push | `main`·`generation`·`ingest`·`sync` |
 | `mcp_ingest.py` | MCP `show_generations` → CLI list 형태 변환 | `ingest`·`history_autofill`·`backfill_import` |
+| `hf_workspace_members.py` | 로컬 CLI 계정의 MCP 선택 공간을 앞뒤로 확인하고 참가자·그룹·초대 상태를 읽는다 | `GET /api/workspaces/hf-members` · `generation.hf_members` |
 | `higgsfield_history.py` | MCP 커서 기반 과거 이력 페이지 조회(HTTP/SSE) | `history_autofill` |
 | `history_autofill.py` | 이력 보충 오케스트레이션(gap·쿨다운·startup audit·잠금) | `main`·`ingest`(hook 주입) |
 | `agent_signals.py` | 계정별 롱폴 이벤트 레지스트리(`/api/agent/wait`) | `main`·`auth`·`gen_requests`·`ingest`·`publish` |

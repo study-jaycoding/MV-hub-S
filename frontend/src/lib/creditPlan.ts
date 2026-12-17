@@ -142,6 +142,8 @@ export interface CreditPlanView {
 }
 
 export interface CreditPlanMember {
+  hf_role?: "Owner" | "Admin" | "Member" | null;
+  hf_status?: "active" | "pending" | null;
   usage?: UsageBasis;
   email: string;
   name: string;
@@ -158,6 +160,8 @@ export interface CreditPlanMember {
 }
 
 export interface CreditPlanSettings {
+  hf_synced_at?: string | null;
+  hidden_members?: { email: string; name: string; last_group: string | null; hidden_at: string }[];
   workspace_id: string;
   month: string;
   today?: string;

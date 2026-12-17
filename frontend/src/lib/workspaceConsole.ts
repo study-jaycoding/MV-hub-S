@@ -1,10 +1,50 @@
 // 워크스페이스 콘솔(서브스페이스 — 대시보드의 워크스페이스 판) — 응답 모양과 새 저장 본문(설계: docs/WORKSPACE_CONSOLE_DESIGN.md).
-// 할당·그룹·참가자 쓰기는 기존 PUT credit-plan 을 쓴다 — 본문 헬퍼도 lib/memberTable.ts 것을 그대로 쓴다.
+// 손 편집은 기존 PUT credit-plan, 힉스필드 명단 맞춤은 별도 POST를 쓴다.
 import { newGroupId, type CreditPlanSaveBody, type CreditPlanSettings, type LimitPeriod } from "./creditPlan";
 import { formatCredits } from "./formatCredits";
 import type { Planning } from "../components/manage/types";
 import type { UsageBasis } from "./creditUsage";
 import type { BalanceMeta, BalancePartialTotals } from "../shared/contracts/hfBalance";
+
+type HfRole = "Owner" | "Admin" | "Member";
+export interface HfSnapshot {
+  workspace_id: string;
+  complete: boolean;
+  caller_role: HfRole | null;
+  members: { email: string; group_name: string | null; hf_role: HfRole; hf_status: "active" | "pending" | null; you: boolean }[];
+}
+export interface HfLocalMembers extends HfSnapshot {
+  selected_workspace: { id: string; name: string };
+  caller_ok: boolean;
+}
+export type HfRisk = "bulk_hide" | "model_release" | "quota_loss";
+export interface HfChoices {
+  confirm?: Partial<Record<HfRisk, string>>;
+  group_map?: Record<string, string | null>;
+  mapping_fingerprint?: string;
+}
+export interface HfSyncBody extends HfChoices { revision: number; snapshot: HfSnapshot }
+type HfChange = { email: string; before: string | null; after: string | null; hide: boolean; quota?: number };
+export interface HfSyncResult {
+  changed: boolean;
+  revision: number;
+  group_changed: number;
+  added: number;
+  hidden: number;
+  restored: number;
+  new_groups: string[];
+  renamed_groups: Record<string, string>;
+  changes: HfChange[];
+  added_emails: string[];
+  hidden_emails: string[];
+  restored_emails: string[];
+  needs_confirm: Partial<Record<HfRisk, { targets: HfChange[]; fingerprint: string }>>;
+  needs_mapping: {
+    groups: Record<string, string[]>;
+    candidates: { id: string; name: string }[];
+    fingerprint: string;
+  } | null;
+}
 
 export interface ConsoleSub {
   cycle_usage?: UsageBasis;

@@ -1,0 +1,324 @@
+// @vitest-environment jsdom
+import { act, StrictMode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ConsoleSubView } from "../src/components/manage/console/ConsoleSubView";
+import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
+import { formatBalanceAbsolute } from "../src/lib/format";
+import { HttpError, setAuthToken } from "../src/lib/http";
+
+const api = vi.hoisted(() => ({
+  creditPlan: vi.fn(), creditPlanSettings: vi.fn(), memberTable: vi.fn(), syncHfRoster: vi.fn(),
+  hfWorkspaceMembers: vi.fn(), saveCredit: vi.fn(), changed: vi.fn(), sharedServerStatus: vi.fn(),
+}));
+vi.mock("../src/lib/manageApi", () => ({ manageApi: api }));
+vi.mock("../src/api", () => ({ api }));
+vi.mock("../src/lib/sharedApi", () => ({ sharedApi: api }));
+
+const group = { name: "Practice", id: "g", monthly_limit: null, member_count: 3, limit_period: "month" };
+const members = ["Owner", "Admin", "Member", null].map((hf_role, i) => ({
+  email: `artist${i}@example.test`, name: `작업자${i}`, hf_role, hf_status: i === 2 ? "pending" : i === 3 ? null : "active",
+  is_available: i !== 3, group_id: i ? "g" : null,
+}));
+const settings = (revision = 1, workspace_id = "a") => ({
+  workspace_id, members, groups: [group], topups: [], plan: { revision, monthly_topup: 0, note: null },
+  hf_synced_at: "2025-04-01T00:00:00Z",
+  hidden_members: [{ email: "left@example.test", name: "떠난 사람", last_group: "Old", hidden_at: "2026-09-01T00:00:00Z" }],
+});
+const snapshot = {
+  workspace_id: "a", caller_role: "Owner", complete: true,
+  members: members.slice(0, 3).map((m, i) => ({
+    email: m.email, hf_role: m.hf_role, hf_status: m.hf_status, group_name: i ? "Practice" : null, you: i === 0,
+  })),
+};
+const local = { ...snapshot, selected_workspace: { id: "a", name: "Studio" }, caller_ok: true };
+const target = { email: members[1].email, before: "Old", after: "Practice", hide: false };
+const done = {
+  revision: 2, changed: true, group_changed: 1, added: 1, restored: 0, hidden: 0, changes: [target],
+  added_emails: [members[2].email], hidden_emails: [], restored_emails: [],
+  new_groups: ["Practice"], renamed_groups: {}, needs_confirm: {}, needs_mapping: null,
+};
+const noChange = { ...done, revision: 1, changed: false, group_changed: 0, added: 0, changes: [], added_emails: [], new_groups: [] };
+const mapping = { groups: { Practice: [members[1].email], New: [members[2].email] },
+  candidates: [{ id: "old", name: "Old" }], fingerprint: "pair-fingerprint" };
+const confirm = {
+  bulk_hide: { targets: [{ ...target, hide: true }], fingerprint: "bulk" },
+  quota_loss: { targets: [{ ...target, quota: 100, after: null }], fingerprint: "quota" },
+  model_release: { targets: [target], fingerprint: "model" },
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(r => { resolve = r; });
+  return { resolve, promise };
+}
+let root: Root, host: HTMLDivElement;
+const times = () => Object.keys(sessionStorage).filter(key => key.startsWith("wc.hfSync."));
+const text = () => host.textContent ?? "";
+const button = (label: string) => [...host.querySelectorAll("button")].find(b => b.textContent === label)!;
+const click = async (label: string) => { await act(async () => { button(label).click(); }); };
+const render = async ({ ws = "a", canEdit = true, tier = "sub" as "main" | "sub", signal = 0, conflict = false, contextKey = "account" } = {}) => {
+  await act(async () => {
+    root.render(<StrictMode><ConsoleSubView workspaceId={ws} name="Studio" tier={tier} today="2026-12-17"
+      canEdit={canEdit} conflict={{ active: conflict, dialog: null, saveCredit: api.saveCredit, savePlanning: vi.fn() }}
+      reloadSignal={signal} contextKey={contextKey} onChanged={api.changed} /></StrictMode>);
+  });
+};
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  sessionStorage.clear(); setAccountScope("pm@example.test"); setConnectionKey("one");
+  Object.values(api).forEach(mock => mock.mockReset());
+  api.creditPlan.mockResolvedValue({ groups: [], topups: [] });
+  api.creditPlanSettings.mockImplementation(async (ws) => settings(1, ws));
+  api.memberTable.mockResolvedValue({ caps: { project_roles: false }, projects: [], rows: [] });
+  api.hfWorkspaceMembers.mockResolvedValue(local);
+  api.syncHfRoster.mockResolvedValue(done);
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount()); host.remove(); sessionStorage.clear(); setConnectionKey(""); setAuthToken(null);
+  vi.restoreAllMocks(); vi.unstubAllGlobals();
+});
+
+it("한 번만 맞추고 상태·결과·변경 내용·숨긴 명단과 새 그룹 한도를 표시한다", async () => {
+  await render();
+  expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(1);
+  expect(api.syncHfRoster).toHaveBeenCalledExactlyOnceWith("a", { revision: 1, snapshot });
+  expect(api.changed).toHaveBeenCalledTimes(1);
+  expect(text()).toContain("그룹 바뀜 1 · 새로 들어옴 1 · 숨김 0");
+  expect(text()).toContain("마지막 변경 4/1 09:00");
+  expect([...host.querySelectorAll(".usage-table tbody tr")].map(tr => tr.lastElementChild?.textContent))
+    .toEqual(["Owner", "Active", "초대 대기", "확인 전"]);
+  expect(host.querySelector(".wc-hf-moved")?.textContent).toContain("바뀜");
+  expect(host.querySelector(".wc-hf-added")?.textContent).toContain("새로");
+  const details = host.querySelector("details")!;
+  await act(async () => { details.querySelector("summary")!.click(); });
+  expect(details.open).toBe(true);
+  expect(details.textContent).toContain("Old → Practice");
+  expect(text()).not.toContain("left@example.test");
+  await click("숨긴 사람 1");
+  expect(text()).toContain("left@example.test");
+  expect(text()).not.toContain("다시 보이기");
+  await click("그룹");
+  expect(host.querySelector(".usage-table tbody")?.textContent).toContain("한도를 넣어 주세요");
+  await click("참가자");
+  await render({ signal: 30 });
+  expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(1);
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(1);
+});
+
+it("변경 0도 성공 시각을 쓴다. 30초 재조회는 시작하지 않고 5분 뒤 탭 재진입과 수동 실행만 다시 맞춘다", async () => {
+  const now = Date.parse("2026-12-17T05:00:00Z");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  api.syncHfRoster.mockResolvedValue(noChange);
+  await render();
+  expect(api.changed).not.toHaveBeenCalled();
+  expect(text()).toContain("마지막 맞춤 " + formatBalanceAbsolute(now));
+  expect(sessionStorage.getItem(times()[0])).toBe(String(now));
+  clock.mockReturnValue(now + 299999);
+  await click("그룹"); await click("참가자");
+  clock.mockReturnValue(now + 300000);
+  await render({ signal: 30 });
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(1);
+  await click("그룹"); await click("참가자"); await click("지금 맞추기");
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(3);
+});
+
+it("기록은 계정·서버·공간별로 나뉘며 이전 범위에 돌아오면 중복 실행하지 않는다", async () => {
+  await render();
+  await act(async () => { setConnectionKey("two"); });
+  await act(async () => { setAccountScope("other@example.test"); });
+  api.hfWorkspaceMembers.mockResolvedValue({ ...local, selected_workspace: { id: "b", name: "B" }, workspace_id: "b" });
+  await render({ ws: "b" });
+  expect(times()).toHaveLength(4);
+  expect(times().join()).not.toContain("@");
+  await render();
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(4);
+  expect(text()).not.toContain("그룹 바뀜");
+});
+
+it("메인과 편집 권한 없는 서브에서는 읽거나 쓰지 않는다", async () => {
+  await render({ tier: "main" }); await render({ canEdit: false });
+  expect(api.hfWorkspaceMembers).not.toHaveBeenCalled();
+  expect(api.syncHfRoster).not.toHaveBeenCalled();
+  expect(text()).toContain("편집 권한");
+});
+
+it("별도 관리 창은 연결 키가 없어도 서버별로 시간을 기록하고 조회 중 서버 변경을 차단한다", async () => {
+  setConnectionKey("");
+  api.sharedServerStatus.mockResolvedValue({ url: "https://one.invalid", email: "pm@example.test" });
+  await render();
+  await click("그룹"); await click("참가자");
+  expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(1);
+  expect(text()).toContain("그룹 바뀜 1");
+  api.sharedServerStatus.mockResolvedValue({ url: "https://two.invalid", email: "pm@example.test" });
+  await click("그룹"); await click("참가자");
+  expect(times()).toHaveLength(2);
+  api.sharedServerStatus.mockResolvedValueOnce({ url: "https://three.invalid", email: "pm@example.test" });
+  await click("지금 맞추기");
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(2);
+  expect(times()).toHaveLength(2);
+  expect(text()).toContain("연결 서버를 확인");
+});
+
+it("로그인이 바뀌면 편집 중 대기하던 명단도 버린다", async () => {
+  const read = deferred<typeof local>();
+  api.hfWorkspaceMembers.mockReturnValueOnce(read.promise);
+  await render(); await click("＋ 참가시키기");
+  await act(async () => { read.resolve(local); });
+  await act(async () => { setAuthToken("fake"); });
+  await click("취소");
+  expect(api.syncHfRoster).not.toHaveBeenCalled();
+  expect(times()).toHaveLength(0);
+});
+
+it("다른 탭에서 오래 기다린 명단은 그대로 쓰지 않고 다시 읽는다", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1);
+  const read = deferred<typeof local>();
+  api.hfWorkspaceMembers.mockReturnValueOnce(read.promise).mockResolvedValue({ ...local, caller_ok: false });
+  await render(); await click("그룹");
+  await act(async () => { read.resolve(local); });
+  clock.mockReturnValue(300_001);
+  await click("참가자");
+  expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(2);
+  expect(api.syncHfRoster).not.toHaveBeenCalled();
+});
+
+it.each([
+  [{ ...local, selected_workspace: { id: "b", name: "Other" } }, "Other"],
+  [{ ...local, caller_ok: false }, "Owner 또는 Admin"],
+  [{ ...local, caller_role: "Member" }, "Owner 또는 Admin"],
+] as const)("맞출 수 없는 명단이면 쓰기와 성공 기록 없이 안내한다 %s", async (data, message) => {
+  api.hfWorkspaceMembers.mockResolvedValue(data);
+  await render();
+  expect(text()).toContain(message);
+  expect(api.syncHfRoster).not.toHaveBeenCalled();
+  expect(times()).toEqual([]);
+});
+
+it.each([[403, "서버 권한"], [404, "서버 업데이트 뒤에 맞출 수 있습니다"]] as const)("서버 %i는 안내만 하고 재시도하지 않는다", async (code, message) => {
+  api.syncHfRoster.mockRejectedValue(new HttpError(code, "raw"));
+  await render(); await render({ signal: 30 });
+  expect(text()).toContain(message);
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(1);
+  expect(api.changed).not.toHaveBeenCalled();
+  expect(times()).toEqual([]);
+});
+
+it("선택이 바뀐 로컬 409는 POST 재시도와 구별한다", async () => {
+  api.hfWorkspaceMembers.mockRejectedValue(new HttpError(409, "raw"));
+  await render();
+  expect(text()).toContain("선택 공간이 바뀌었습니다");
+  expect(api.syncHfRoster).not.toHaveBeenCalled();
+  expect(times()).toEqual([]);
+});
+
+it.each([false, true])("서버 409만 최신 설정으로 한 번 재시도하고 병합 창을 열지 않는다 · 재충돌 %s", async twice => {
+  api.syncHfRoster.mockImplementationOnce(async () => {
+    api.creditPlanSettings.mockResolvedValue(settings(8));
+    throw new HttpError(409, "conflict");
+  });
+  if (twice) api.syncHfRoster.mockRejectedValue(new HttpError(409, "conflict"));
+  await render();
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(2);
+  expect(api.syncHfRoster).toHaveBeenLastCalledWith("a", { revision: 8, snapshot });
+  expect(api.saveCredit).not.toHaveBeenCalled();
+  expect(times()).toHaveLength(twice ? 0 : 1);
+  if (twice) expect(text()).toContain("다른 저장과 겹쳐");
+});
+
+it("충돌 중이면 조회부터 미루고, 조회 중 참가 창을 열면 닫을 때까지 POST를 미룬다", async () => {
+  const read = deferred<typeof local>();
+  api.hfWorkspaceMembers.mockReturnValueOnce(read.promise);
+  await render({ conflict: true });
+  expect(api.hfWorkspaceMembers).not.toHaveBeenCalled();
+  await render();
+  await click("그룹"); await click("참가자"); await render({ signal: 30 });
+  expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(1);
+  await click("＋ 참가시키기");
+  await act(async () => { read.resolve(local); });
+  expect(api.syncHfRoster).not.toHaveBeenCalled();
+  await click("취소");
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(1);
+});
+
+it("손 저장이 끝나기 전에는 쓰지 않고 저장한 revision으로 맞춘다", async () => {
+  const read = deferred<typeof local>(), save = deferred<ReturnType<typeof settings>>();
+  api.hfWorkspaceMembers.mockReturnValueOnce(read.promise);
+  api.saveCredit.mockReturnValueOnce(save.promise);
+  await render();
+  await act(async () => { host.querySelector<HTMLButtonElement>(".wc-pill-btn")!.click(); });
+  await act(async () => { host.querySelector<HTMLButtonElement>('[role="menuitemradio"]')!.click(); });
+  expect(api.saveCredit).toHaveBeenCalledTimes(1);
+  await act(async () => { read.resolve(local); });
+  expect(api.syncHfRoster).not.toHaveBeenCalled();
+  await act(async () => { save.resolve(settings(7)); });
+  expect(api.syncHfRoster).toHaveBeenCalledExactlyOnceWith("a", { revision: 7, snapshot });
+});
+
+it("계정이 바뀌면 이전 GET의 응답은 쓰지 않는다", async () => {
+  const old = deferred<typeof local>();
+  api.hfWorkspaceMembers.mockReturnValueOnce(old.promise).mockResolvedValue({ ...local, caller_ok: false });
+  await render();
+  await act(async () => { setAccountScope("another@example.test"); });
+  await act(async () => { old.resolve(local); });
+  expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(2);
+  expect(api.syncHfRoster).not.toHaveBeenCalled();
+  expect(text()).toContain("Owner 또는 Admin");
+  expect(times()).toEqual([]);
+});
+
+it("공간이 바뀐 뒤 도착한 POST는 결과·시각·다시 읽기를 남기지 않는다", async () => {
+  const old = deferred<typeof done>();
+  api.syncHfRoster.mockReturnValueOnce(old.promise);
+  await render(); await render({ ws: "b" });
+  await act(async () => { old.resolve(done); });
+  expect(api.changed).not.toHaveBeenCalled();
+  expect(text()).not.toContain("그룹 바뀜");
+  expect(times()).toEqual([]);
+});
+
+it("부분 적용 뒤 revision과 짝 지문을 보내고 다음 확인은 갱신된 revision과 종류별 지문으로 보낸다", async () => {
+  api.syncHfRoster.mockResolvedValueOnce({ ...done, needs_mapping: mapping })
+    .mockResolvedValueOnce({ ...done, revision: 3, needs_confirm: confirm });
+  await render();
+  await click("그룹 짝 정하기");
+  expect(button("이대로 맞추기").disabled).toBe(true);
+  const [first, second] = host.querySelectorAll("select");
+  const choose = async (select: HTMLSelectElement, value: string) => {
+    await act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  };
+  await choose(first, "id:old");
+  expect(second.options[1].disabled).toBe(true);
+  await choose(second, "new");
+  await click("이대로 맞추기");
+  expect(api.syncHfRoster).toHaveBeenLastCalledWith("a", { revision: 2, snapshot,
+    group_map: { Practice: "old", New: null }, mapping_fingerprint: mapping.fingerprint });
+  await click("보류한 변경 확인");
+  expect(text()).toContain("허용 모델 제한 해제");
+  expect(text()).toContain("직접 입력한 몫 삭제");
+  expect(text()).toContain("빠진 사람 숨기기");
+  await click("확인하고 적용");
+  expect(api.syncHfRoster).toHaveBeenLastCalledWith("a", { revision: 3, snapshot,
+    confirm: { bulk_hide: "bulk", model_release: "model", quota_loss: "quota" } });
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("보류를 취소하면 쓰지 않고 확인 도중 충돌하면 이전 지문을 재사용하지 않는다", async () => {
+  api.syncHfRoster.mockResolvedValueOnce({ ...done, needs_confirm: confirm })
+    .mockRejectedValueOnce(new HttpError(409, "conflict"));
+  await render(); await click("보류한 변경 확인"); await click("나중에");
+  expect(api.syncHfRoster).toHaveBeenCalledTimes(1);
+  api.creditPlanSettings.mockResolvedValue(settings(9));
+  await click("보류한 변경 확인"); await click("확인하고 적용");
+  expect(api.syncHfRoster).toHaveBeenLastCalledWith("a", { revision: 9, snapshot });
+});
+
+it("불완전한 명단이면 부분 적용을 알리고 짝 선택을 잠근다", async () => {
+  api.hfWorkspaceMembers.mockResolvedValue({ ...local, complete: false });
+  api.syncHfRoster.mockResolvedValue({ ...done, needs_mapping: mapping });
+  await render();
+  expect(text()).toContain("일부 명단만 맞췄습니다");
+  expect(text()).not.toContain("그룹 짝 정하기");
+});

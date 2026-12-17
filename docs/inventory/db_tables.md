@@ -10,7 +10,7 @@
 - **쓰는 모듈** = 리터럴 안의 `INSERT INTO`·`REPLACE INTO`·`UPDATE`·`DELETE FROM <테이블>`, **읽는 모듈** = `FROM`·`JOIN <테이블>`. 테이블 이름 자체를 `{}` 로 끼워 조립한 SQL 과 `FROM a, b` 의 둘째 이름은 못 잡는다 — **빈칸이 '아무도 안 쓴다'는 뜻은 아니다.** 경로는 `backend/app/` 을 뗀 것이다.
 - 컬럼은 싣지 않는다. 정의 파일의 `CREATE TABLE` 과 그 뒤 `ALTER TABLE … ADD COLUMN` 마이그레이션을 본다.
 
-테이블 132개.
+테이블 133개.
 
 | 테이블 | DB | 정의 파일 | 쓰는 모듈 | 읽는 모듈 |
 | --- | --- | --- | --- | --- |
@@ -41,7 +41,7 @@
 | `asset_registry_scan` | content DB | `backend/schema.sql` | `repo/asset_registry.py` | `repo/asset_registry.py` `routers/asset_registry.py` `services/asset_registry.py` |
 | `asset_sync_outbox` | content DB | `db_asset_sync.py` | `repo/asset_sync.py` `repo/identity.py` `repo/projects.py` `services/asset_sync.py` | `repo/asset_locations.py` `repo/asset_sync.py` `routers/asset_sync.py` `routers/assets.py` `services/asset_backfill.py` `services/asset_sync.py` |
 | `asset_upload_token` | content DB | `db_asset_sync.py` | `repo/identity.py` `services/asset_sync.py` `services/db_scrub.py` | `routers/asset_sync.py` `services/asset_sync.py` |
-| `audit_event` | content DB | `backend/schema.sql` | `repo/event_journal.py` | `db_migrations.py` `repo/event_journal.py` `services/operational_health.py` |
+| `audit_event` | content DB | `backend/schema.sql` | `repo/event_journal.py` | `db_migrations.py` `repo/event_journal.py` `repo/hf_roster_sync.py` `services/operational_health.py` |
 | `auto_tag` | content DB | `backend/schema.sql` | `repo/identity.py` `repo/tags.py` | `db_migrations.py` `repo/facets.py` `repo/generation_rows.py` `repo/generations.py` `repo/generations_query.py` `repo/id_resolve.py` `repo/identity.py` `repo/manage_tasks.py` `repo/share.py` `repo/tags.py` `repo/trash.py` |
 | `balance_observation_outbox` | agent_state.db (작업자 PC) | `agent_push.py` | `agent_push.py` | `agent_push.py` |
 | `comfy_canvas_output` | content DB | `backend/schema.sql` `db_migrations.py` | `repo/comfy_canvas_runs.py` | `repo/comfy_canvas_runs.py` `repo/generation_sync.py` |
@@ -139,12 +139,13 @@
 | `worker_backup_outbox` | worker_backup_state.db | `services/worker_backup.py` | `services/worker_backup.py` | `services/worker_backup.py` |
 | `worker_backup_source_state` | worker_backup_state.db | `services/worker_backup.py` | `services/worker_backup.py` | `services/worker_backup.py` |
 | `workspace_balance_daily` | content DB | `backend/schema.sql` | `repo/hf_balance.py` `repo/identity.py` | `repo/manage_credit_plan.py` |
-| `workspace_console` | content DB | `repo/manage_schema.py` | `repo/workspace_console.py` | `repo/console_guard.py` `repo/hf_balance_ledger.py` `repo/identity.py` `repo/manage_member_table.py` `repo/workspace_console.py` |
+| `workspace_console` | content DB | `repo/manage_schema.py` | `repo/workspace_console.py` | `repo/console_guard.py` `repo/hf_balance_ledger.py` `repo/hf_roster_sync.py` `repo/identity.py` `repo/manage_member_table.py` `repo/workspace_console.py` |
 | `workspace_credit_group` | content DB | `repo/manage_schema.py` | `repo/manage_credit_plan.py` `repo/manage_schema.py` | `repo/manage_credit_plan.py` |
 | `workspace_credit_group_member` | content DB | `repo/manage_schema.py` | `repo/manage_credit_plan.py` | `repo/manage_credit_plan.py` `repo/workspace_console.py` |
 | `workspace_credit_plan` | content DB | `repo/manage_schema.py` | `repo/manage_credit_plan.py` `repo/workspace_console.py` | `repo/hf_balance_ledger.py` `repo/manage.py` `repo/manage_credit_plan.py` `repo/workspace_console.py` |
 | `workspace_credit_topup` | content DB | `repo/manage_schema.py` | `repo/manage_credit_plan.py` | `repo/hf_balance_ledger.py` `repo/manage_credit_plan.py` `repo/workspace_console.py` |
-| `workspace_member` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/identity.py` | `repo/identity.py` `repo/manage_credit_plan.py` `repo/manage_member_table.py` `repo/project_membership.py` `repo/workspace_assignments.py` `repo/workspace_console.py` `usecases/hf_balance.py` |
+| `workspace_hf_member` | content DB | `repo/manage_schema.py` | `repo/hf_roster_sync.py` | `repo/identity.py` `repo/manage_credit_plan.py` `repo/workspace_console.py` |
+| `workspace_member` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/identity.py` | `repo/hf_roster_sync.py` `repo/identity.py` `repo/manage_credit_plan.py` `repo/manage_member_table.py` `repo/project_membership.py` `repo/workspace_assignments.py` `repo/workspace_console.py` `usecases/hf_balance.py` |
 | `workspace_registry` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/hf_balance.py` `repo/identity.py` | `db_migrations.py` `repo/hf_balance.py` `repo/identity.py` `repo/manage_credit_plan.py` `repo/manage_member_table.py` `repo/workspace_assignments.py` `repo/workspace_console.py` `usecases/hf_balance.py` |
 
 ## 재구축용 임시 테이블

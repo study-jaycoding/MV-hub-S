@@ -9,6 +9,9 @@ import { useManageEditConflict } from "../src/components/manage/useManageEditCon
 
 const mocks = vi.hoisted(() => ({ creditPlan: vi.fn(), creditPlanSettings: vi.fn(), memberTable: vi.fn(), saveCreditPlan: vi.fn() }));
 vi.mock("../src/lib/manageApi", () => ({ manageApi: mocks }));
+vi.mock("../src/api", () => ({ api: { hfWorkspaceMembers: async () => ({
+  selected_workspace: { id: "a", name: "A" }, workspace_id: "a", caller_ok: false,
+}) } }));
 
 const member = (email: string) => ({ email, name: email.split("@")[0], group_id: "g1", quota: null, quota_effective: null, used_period: 0, remaining: null, is_available: true });
 const settings = (revision: number, emails: string[], auto = true) => ({ workspace_id: "a", month: "2026-11",

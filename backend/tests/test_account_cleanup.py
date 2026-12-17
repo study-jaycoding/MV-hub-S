@@ -75,6 +75,8 @@ def test_signup_only_blocked_account_goes_away_with_its_side_rows(world):
         conn.execute("INSERT INTO project(id, name, kind) VALUES('p1','P','team')")
         conn.execute("INSERT INTO project_member(project_id, creator_uid, project_role) VALUES('p1',?, 'creator')", (uid,))
         conn.execute("INSERT INTO app_setting(key, value) VALUES(?, '{}')", (f"hf_status:{GHOST}",))
+        conn.execute("INSERT INTO workspace_hf_member(workspace_id, account_email) VALUES('w', ?)", (GHOST,))
+        conn.execute("INSERT INTO workspace_hf_member(workspace_id, account_email, synced_by) VALUES('w', ?, ?)", (ADMIN, uid))
     assert rows()[GHOST]["verdict"] == "deletable"
     assert rows()[GHOST]["project_memberships"] == 1
     assert delete() == {"email": GHOST, "project_memberships": 1}
@@ -84,6 +86,7 @@ def test_signup_only_blocked_account_goes_away_with_its_side_rows(world):
                            ("SELECT 1 FROM app_setting WHERE key=?", f"hf_status:{GHOST}")):
             assert conn.execute(sql, (value,)).fetchone() is None
         assert GHOST not in str([tuple(r) for r in conn.execute("SELECT * FROM worker").fetchall()])
+        assert [tuple(r) for r in conn.execute("SELECT account_email, synced_by FROM workspace_hf_member")] == [(ADMIN, uid)]
         audit = conn.execute("SELECT * FROM audit_event WHERE action='account.deleted'").fetchone()
         assert audit is not None and GHOST not in str(tuple(audit))  # 원문 이메일을 남기지 않는다
         assert not conn.in_transaction
@@ -359,6 +362,7 @@ _OWNERISH = re.compile(r"(uid|email|creator|owner|author|actor|assign|member|acc
                        r"sender|viewer|reader|reviewer|requester|holder|worker_id|user)", re.I)
 _SUBJECT = {"account": "email", "creator": "uid", "worker": "id"}
 KEPT = {
+    ("workspace_hf_member", "synced_by"): "명단 맞춤 당시 감사 신원",
     ("hf_org_usage_config", "registered_by"): "조직 키 등록 감사 스냅샷 — 삭제 후에도 보존",
     ("audit_event", "actor_uid"): "append-only 감사 — 이메일은 지문으로 저장",
     ("generation_event", "actor_uid"): "append-only 장애 이력",

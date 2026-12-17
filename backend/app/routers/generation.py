@@ -55,7 +55,9 @@ from ..models import (
     SourceIn,
     TagsIn,
 )
-from ..services import cli_bridge, comment_strokes, shared_connection, syncer
+from ..emailnorm import norm_email
+from ..services import cli_bridge, comment_strokes, hf_workspace_members, shared_connection, syncer
+from ..services.request_guards import require_loopback_browser_request
 from ..services.event_journal import journal_audit_event
 from ..services.media_preservation import preserve_generation_now
 from ..services.telemetry_drain import drain_isolated_telemetry
@@ -198,6 +200,48 @@ def list_creators(
             return {"items": items, "workspace_filter_applied": True} if scoped else items
         finally:
             active_account.reset_uid_override(uid_token)
+
+
+def _require_hf_roster_editor(request: Request) -> None:
+    if AUTH_ENABLED:  # 격리 개발 모드의 로그인 세션
+        account = current_account(request)
+    else:
+        email = norm_email(active_account.account_key())
+        if not email or not _proxy.proxying():
+            raise HTTPException(401, "공유 서버에 로그인해 주세요.")
+        # 로컬 허브에서는 세션·권한만 서버에서 확인한다. 명단 조회 자체는 중계하지 않는다.
+        try:
+            account = _proxy.proxy_json("GET", "/api/auth/me", timeout=5)
+        except HTTPException as exc:
+            code = exc.status_code if exc.status_code in (401, 403) else 502
+            raise HTTPException(code, "공유 서버 로그인을 확인하지 못했습니다.") from None
+        if (not isinstance(account, dict) or not isinstance(account.get("email"), str)
+                or norm_email(account["email"]) != email):
+            raise HTTPException(403, "현재 앱의 로그인 계정을 확인해 주세요.")
+    if not account or not account.get("email"):
+        raise HTTPException(401, "로그인해 주세요.")
+    if (account.get("status") != "approved" or account.get("hidden")
+            or not rbac.has_global_cap(account.get("global_role") or account.get("global_roles"), "create_project")):
+        raise HTTPException(403, "참가자 편집 권한이 필요합니다.")
+
+
+@router.get("/workspaces/hf-members")
+async def hf_members(request: Request):
+    if shared_connection.is_shared_team_server():
+        raise HTTPException(404, "Not Found")
+    require_loopback_browser_request(request, "이 PC의 앱에서만 명단을 읽을 수 있습니다.")
+    epoch = active_account.account_epoch()
+    await asyncio.to_thread(_require_hf_roster_editor, request)
+    if active_account.account_epoch() != epoch:
+        raise HTTPException(409, "로그인 계정이 바뀌었습니다.")
+    try:
+        snapshot = await hf_workspace_members.read_members()
+    except hf_workspace_members.MembersError as exc:
+        raise HTTPException(409 if exc.code == "changed" else 502,
+                            {"code": exc.code, "message": str(exc)}) from None
+    if active_account.account_epoch() != epoch:
+        raise HTTPException(409, "로그인 계정이 바뀌었습니다.")
+    return JSONResponse(snapshot, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/workspaces")

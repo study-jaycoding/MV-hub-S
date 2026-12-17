@@ -13,7 +13,7 @@ import { withKstDerived } from "../components/manage/personalWork";
 import type { WorkspaceOption } from "../types";
 import type { CreditPlanSaveBody, CreditPlanSettings, CreditPlanView, MyModelPolicy } from "./creditPlan";
 import type { MemberTableData } from "./memberTable";
-import type { ConsoleOverview } from "./workspaceConsole";
+import type { ConsoleOverview, HfSyncBody, HfSyncResult } from "./workspaceConsole";
 
 // 구서버(배치 라우트 없음) 판별 — 404/405 만 폴백 사유다. 400/401/403/5xx 를 폴백하면
 // 권한·서버 장애가 "구버전"으로 오인돼 조용히 다른 경로로 재시도된다(합의 설계).
@@ -75,6 +75,10 @@ export const manageApi = {
     }),
   // 워크스페이스 콘솔(서브스페이스 — 대시보드의 워크스페이스 판) — 메인·서브 표식과 조율 개요. 구서버는 404.
   consoleOverview: () => jsonFetch<ConsoleOverview>("/api/manage/console/overview"),
+  syncHfRoster: (workspaceId: string, body: HfSyncBody) =>
+    jsonFetch<HfSyncResult>(`/api/manage/console/workspaces/${pathPart(workspaceId)}/hf-sync`, {
+      method: "POST", body: jsonBody(body),
+    }),
   consoleLink: (workspaceId: string) =>
     jsonFetch<{ workspace_id: string; changed: boolean }>("/api/manage/console/workspaces", {
       method: "POST", body: jsonBody({ workspace_id: workspaceId }),
