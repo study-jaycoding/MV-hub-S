@@ -266,6 +266,19 @@ def auth_problem(prefix: list[str]) -> str | None:
     return CODEX_NOT_SUBSCRIPTION if "Logged in" in text else "로그인되어 있지 않습니다"
 
 
+class ProbeError(RuntimeError):
+    """Codex 격리 점검 실패 — 점검 모듈(agent_chat_codex_probe)이 같은 클래스를 다시 내보낸다(명령 조립도 던져 여기 둔다)."""
+
+
+class IsolationFailure(ProbeError):
+    """격리 위반이나 증거 형식 불일치가 확인돼 다시 연결할 때까지 기억할 실패."""
+
+
+def cmdline_fits(command) -> bool:
+    """Windows 명령줄 한도(32,767자) 안인가 — 점검(agent_chat_codex_probe)도 이것을 쓴다(점검을 거꾸로 부르면 import 순환)."""
+    return len(subprocess.list2cmdline(command).encode("utf-16-le")) // 2 < 32767
+
+
 def _toml_literal(value: str) -> str:
     if "'" in value or "\n" in value:
         raise ValueError("MCP 실행 경로에 쓸 수 없는 글자가 있습니다.")
@@ -280,12 +293,11 @@ class CodexCommand:
     tail: list[str]
 
     def bind(self, prefix: list[str], catalog: Path, flags: tuple[str, ...]) -> list[str]:
-        from .agent_chat_codex_probe import check_length
-
         if not catalog or not flags:
             raise ValueError("Codex 격리 설정이 없습니다.")
         command = [*prefix, "exec", *self.options, *flags, "-c", f"model_catalog_json={_toml_literal(str(catalog))}", *self.tail]
-        check_length(command)
+        if not cmdline_fits(command):
+            raise IsolationFailure("Codex 명령이 너무 길어 격리를 확인할 수 없어요")
         return command
 
 
