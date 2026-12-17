@@ -308,12 +308,12 @@ export async function nameGenerationItems<T extends { name: string; genId: strin
   };
 }
 
-// ── ZIP 한 파일로 받기(Jay 12-14 시안 v4 'Files / ZIP') ──────────────────────────────────────────
+// ── ZIP 으로 받기 ──────────────────────────────────────────
 // 각 파일은 하나씩 받을 때와 같은 길(fetchBlob — 허브 각인 포함)로 받아 압축 없이(STORE) 담는다 — 그림·영상은 이미 압축돼 다시 줄지 않는다.
 // 파일 바이트는 CRC 를 셀 때만 잠깐 읽고 Blob 그대로 이어 붙인다(묶음 전체를 메모리에 한꺼번에 올리지 않는다).
-// shortcut: zip64 없음 — 묶음 전체가 4GB 를 넘으면 만들지 않고 Files 로 받으라고 알린다. 큰 묶음이 필요해지면 zip64 로.
-const ZIP_LIMIT = 0xffffffff;
-/** 여러 장 받기 방식 — 선택 막대의 Files(하나씩) / ZIP(한 파일). */
+// ZIP32 위치는 부호 없는 32비트지만, 도구 호환성과 브라우저 Blob 부담을 고려해 한 조각을 2 GiB 미만으로 제한한다.
+const ZIP_LIMIT = 0x7fffffff;
+/** 여러 장 받기 방식 — 선택 막대의 Files(하나씩) / ZIP(묶음). */
 export type DownloadMode = "files" | "zip";
 let crcTable: Uint32Array | null = null;
 // CRC 는 8MB 조각씩 읽는다 — 큰 영상 하나를 통째로 메모리에 올리지 않고, 조각 사이마다 화면에 차례를 돌려준다(묶음 리뷰 R6).
@@ -338,18 +338,30 @@ async function blobCrc32(blob: Blob): Promise<number> {
 // 묶은 ZIP 전체 크기 = 파일마다 머리말 30 + 목록 줄 46 + 이름 두 번 + 내용, 끝 기록 22 — 위치값이 32비트를 넘으면 못 만든다(R7)
 const zipEntryBytes = (nameBytes: number, size: number) => 76 + nameBytes * 2 + size;
 
-// 같은 이름은 _2, _3 … (어셋 /api/assets/zip 과 같은 규칙)
-export function uniqueZipNames(names: string[]): string[] {
-  const used = new Set<string>();
-  return names.map((name) => {
+// 한 폴더에 풀어도 겹치지 않도록 조각을 넘어 같은 이름은 _2, _3 … 으로 이어 간다.
+function zipNameAllocator() {
+  const next = new Map<string, number>();
+  return (name: string) => {
+    const key = name.toLowerCase();
+    let i = next.get(key) ?? 2;
     let candidate = name;
-    for (let i = 2; used.has(candidate.toLowerCase()); i++) {
-      const dot = name.lastIndexOf(".");
+    const dot = name.lastIndexOf(".");
+    while (next.has(candidate.toLowerCase())) {
       candidate = dot > 0 ? `${name.slice(0, dot)}_${i}${name.slice(dot)}` : `${name}_${i}`;
+      i++;
     }
-    used.add(candidate.toLowerCase());
-    return candidate;
-  });
+    // 용량 초과로 빠진 파일은 이름을 차지하지 않는다.
+    return { name: candidate, reserve() {
+      next.set(key, i);
+      next.set(candidate.toLowerCase(), 2);
+      return candidate;
+    } };
+  };
+}
+
+export function uniqueZipNames(names: string[]): string[] {
+  const allocate = zipNameAllocator();
+  return names.map(name => allocate(name).reserve());
 }
 
 export async function buildStoreZip(files: { name: string; blob: Blob }[]): Promise<Blob> {
@@ -393,8 +405,8 @@ export async function buildStoreZip(files: { name: string; blob: Blob }[]): Prom
   return new Blob([...parts, ...(central as BlobPart[]), end.buffer], { type: "application/zip" });
 }
 
-/** too_big = 4GB(또는 65535개)를 넘어 만들지 않음 · context_changed = 받는 사이 계정·서버가 바뀌어 멈춤. 안내는 부르는 쪽이 한다. */
-export type ZipResult = { ok: number; failed: number; reason?: "too_big" | "context_changed" };
+/** ok·parts는 폴더 저장 또는 브라우저 요청까지 끝낸 파일·ZIP 수. oversized는 failed에 포함된다. */
+export type ZipResult = { ok: number; failed: number; parts: number; oversized: number; reason?: "context_changed" };
 
 export async function downloadZip(
   items: { url: string; name: string; genId?: string }[],
@@ -403,53 +415,72 @@ export async function downloadZip(
   // 누른 때의 계정·서버 — 부르는 쪽이 이름을 묻기 전에 잡아 넘긴다(재확인 지적 2). 받는 사이·저장 권한을 기다리는 사이에 바뀌면 멈춘다
   context: OperationContext = captureOperationContext({ scope: "unknown", id: null, name: null }),
   scope?: DownloadScope,
+  maxBytes = ZIP_LIMIT,
 ): Promise<ZipResult> {
   const assertCurrent = () => {
     assertOperationContextCurrent(context);
     scope?.assertCurrent();
   };
-  const changed = (): ZipResult => ({ ok: 0, failed: items.length, reason: "context_changed" });
-  const tooBig: ZipResult = { ok: 0, failed: items.length, reason: "too_big" };
+  const limit = Math.min(maxBytes, ZIP_LIMIT);
   const encoder = new TextEncoder();
   const got: { name: string; blob: Blob; genId?: string }[] = [];
-  let failed = 0;
+  const allocateName = zipNameAllocator();
+  let ok = 0, parts = 0, oversized = 0;
   let bytes = 22;
+  const result = (): ZipResult => ({ ok, failed: items.length - ok, parts, oversized });
+  const savePart = async (last: boolean) => {
+    assertCurrent();
+    const name = last && !parts ? zipName : `${zipName.replace(/\.zip$/i, "")}_${parts + 1}.zip`;
+    const zip = await buildStoreZip(got);
+    assertCurrent();
+    const saved = await saveToDownloadDir(name, zip, assertCurrent);
+    // 칸의 마지막 저장은 기존처럼 문맥까지 확인한다. 중간 저장은 성공을 기록한 뒤 다음 조각 전에 확인한다.
+    if (!saved || (scope && last)) assertCurrent();
+    if (saved) notifyAssetsMaybeChanged(scope);
+    else {
+      const blobUrl = URL.createObjectURL(zip);
+      _anchor(blobUrl, name);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    }
+    parts++;
+    ok += got.length;
+    for (const file of got) if (file.genId) scope?.onOutcome?.(file.genId, saved ? "saved" : "requested");
+    got.length = 0;
+    bytes = 22;
+  };
   try {
     for (const [index, item] of items.entries()) {
       assertCurrent();
       onProgress?.(index, items.length);
       const blob = await fetchBlob(item.url, item.name, item.genId, { assertCurrent });
+      assertCurrent();
+      // 혼자서도 안 들어가면 건너뛴다. 다음 조각에 넣을 파일이 확실할 때만 첫 ZIP에 번호를 붙인다.
       if (!blob) {
         if (item.genId) scope?.onOutcome?.(item.genId, "failed");
-        failed++;
         continue;
       }
-      got.push({ name: item.name, blob, genId: item.genId });
-      // 넘는 순간 멈춘다 — 다 받은 뒤에 알면 큰 묶음을 끝까지 받고서야 실패한다(R6)
-      bytes += zipEntryBytes(encoder.encode(item.name).length, blob.size);
-      if (bytes > ZIP_LIMIT || got.length > 0xffff) return tooBig;
+      const candidate = allocateName(item.name);
+      const nameBytes = encoder.encode(candidate.name).length;
+      const entryBytes = zipEntryBytes(nameBytes, blob.size);
+      if (22 + entryBytes > limit || nameBytes > 0xffff) {
+        oversized++;
+        if (item.genId) scope?.onOutcome?.(item.genId, "failed");
+        continue;
+      }
+      if (got.length === 0xffff || bytes + entryBytes > limit) {
+        await savePart(false);
+        assertCurrent();
+      }
+      got.push({ name: candidate.reserve(), blob, genId: item.genId });
+      bytes += entryBytes;
     }
     onProgress?.(items.length, items.length);
-    if (!got.length) return { ok: 0, failed };
-    const names = uniqueZipNames(got.map((file) => file.name));
-    // 겹친 이름에 붙은 _2 까지 넣은 실제 크기로 한 번 더
-    if (got.reduce((sum, file, index) => sum + zipEntryBytes(encoder.encode(names[index]).length, file.blob.size), 22) > ZIP_LIMIT) return tooBig;
-    const zip = await buildStoreZip(got.map((file, index) => ({ name: names[index], blob: file.blob })));
-    assertCurrent();
-    const saved = await saveToDownloadDir(zipName, zip, assertCurrent);
-    if (scope || !saved) assertCurrent(); // 선택 막대는 이미 끝난 저장을 성공으로 센다.
-    if (saved) notifyAssetsMaybeChanged(scope);
-    else {
-      const blobUrl = URL.createObjectURL(zip);
-      _anchor(blobUrl, zipName);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
-    }
-    for (const file of got) if (file.genId) scope?.onOutcome?.(file.genId, saved ? "saved" : "requested");
+    if (got.length) await savePart(true);
   } catch (error) {
-    if (error instanceof OperationContextChangedError) return changed();
+    if (error instanceof OperationContextChangedError) return { ...result(), reason: "context_changed" };
     throw error;
   }
-  return { ok: got.length, failed };
+  return result();
 }
 
 // 메모리에서 만든 텍스트(예: .md 지시문)를 파일로 저장 — Blob+object URL(_anchor 재사용).

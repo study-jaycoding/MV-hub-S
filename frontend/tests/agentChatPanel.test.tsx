@@ -2348,6 +2348,21 @@ describe("MV Agent 화면 동작", () => {
     } finally { click.mockRestore(); }
   });
 
+  it("ZIP 조각·제외 수와 중단을 칸 영수증에서 한영으로 표시한다", async () => {
+    const summary = "다운로드 · 폴더 저장 2개 · 실패 2개 · 나눠 담은 ZIP 2개 · 용량 초과로 제외 1개 · 큰 파일은 Files 로 받으세요 · 계정 또는 서버가 바뀌어 ZIP 받기를 멈췄습니다";
+    route = c => c.path === "/session" ? session() : c.path === "/turns" ? started()
+      : json({ events: [{ seq: 1, kind: "ui_action_result", action_id: "a", status: "failed", ok: false, summary }], status: "done", last_seq: 1 });
+    await render(board().host);
+    type("받기"); enter(); await flush();
+    expect(texts(".agent-action-text")).toEqual([summary]);
+    try {
+      act(() => setLang("en"));
+      const [message] = texts(".agent-action-text");
+      expect(message).toMatch(/Saved to folder 2.*Failed 2.*ZIPs: 2.*size: 1.*Files.*account or server changed/);
+      expect(message).not.toMatch(/[가-힣]/);
+    } finally { act(() => setLang("ko")); }
+  });
+
   it("칸 단추·열린 캔버스·결과 문장을 영어로 바꾸고 복귀한다", async () => {
     route = c => c.path === "/session" ? session() : c.path === "/turns" ? started()
       : json({ events: [{ seq: 1, kind: "ui_action_result", action_id: "a", status: "done", ok: true,

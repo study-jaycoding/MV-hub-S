@@ -32,12 +32,45 @@ it("선택 막대 ZIP은 저장 직후 계정이 바뀌어도 성공을 유지�
   vi.stubGlobal("Blob", NodeBlob);
   mocks.save.mockImplementation(async () => { setAccountScope("download-test-b"); return true; });
   const items = [{ url: "/media/a.png", name: "a.png", genId: "a" }];
-  expect(await downloadZip(items, "manual.zip", undefined, scope().context)).toEqual({ ok: 1, failed: 0 });
+  expect(await downloadZip(items, "manual.zip", undefined, scope().context)).toEqual({ ok: 1, failed: 0, parts: 1, oversized: 0 });
   setAccountScope("download-test-a");
   const panel = { ...scope(), onOutcome: vi.fn() };
   expect(await downloadZip(items, "panel.zip", undefined, panel.context, panel)).toMatchObject({ reason: "context_changed" });
   expect(panel.onOutcome).not.toHaveBeenCalled();
   expect(mocks.save).toHaveBeenCalledTimes(2);
+});
+
+const zipItems = ["a", "b", "c", "d"].map(genId => ({ url: "/" + genId, name: genId, genId }));
+
+it.each(["save", "progress"])("ZIP 첫 조각을 저장한 뒤 계정이 바뀌면 앞 조각만 성공으로 남긴다 (%s)", async when => {
+  vi.stubGlobal("Blob", NodeBlob);
+  const panel = { ...scope(), onOutcome: vi.fn() };
+  if (when === "save") mocks.save.mockImplementationOnce(async () => { setAccountScope("download-test-b"); return true; });
+  const progress = (done: number) => { if (when === "progress" && done === 2) setAccountScope("download-test-b"); };
+  const result = await downloadZip(zipItems, "z.zip", progress, panel.context, panel, 110);
+  expect(result).toEqual({ ok: 1, failed: 3, parts: 1, oversized: 0, reason: "context_changed" });
+  expect(panel.onOutcome.mock.calls).toEqual([["a", "saved"]]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(mocks.save).toHaveBeenCalledExactlyOnceWith("z_1.zip", expect.any(NodeBlob), expect.any(Function));
+});
+
+it("ZIP 조각마다 폴더가 없으면 브라우저에 요청하고 주소를 해제한다", async () => {
+  vi.stubGlobal("Blob", NodeBlob);
+  mocks.save.mockResolvedValue(false);
+  const panel = { ...scope(), onOutcome: vi.fn() };
+  const createObjectURL = vi.fn().mockReturnValueOnce("blob:first").mockReturnValueOnce("blob:second");
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
+  const names: string[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
+  expect(await downloadZip(zipItems.slice(0, 2), "z.zip", undefined, panel.context, panel, 110))
+    .toEqual({ ok: 2, failed: 0, parts: 2, oversized: 0 });
+  expect(names).toEqual(["z_1.zip", "z_2.zip"]);
+  expect(mocks.save.mock.calls.map(([name]) => name)).toEqual(names);
+  expect(panel.onOutcome.mock.calls).toEqual([["a", "requested"], ["b", "requested"]]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(revokeObjectURL.mock.calls).toEqual([["blob:first"], ["blob:second"]]);
+  expect(mocks.post).not.toHaveBeenCalled();
 });
 
 it.each([undefined, "generation"])("문맥이 바뀐 fetch 실패는 proxy/직접 폴백을 시작하지 않는다 (gen=%s)", async (genId) => {

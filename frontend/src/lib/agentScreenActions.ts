@@ -258,8 +258,10 @@ async function downloadPanelItems(executionId: string, ids: string[], format: un
       started = true;
       if (format === "zip" && items.length > 1) {
         const zip = await downloadZip(named.items, zipNameFor(list, items.length), undefined, context, scope);
-        if (zip.reason === "too_big") notes.push("ZIP 4GB 한도를 넘었어요");
-        if (zip.reason === "context_changed") throw new OperationContextChangedError();
+        if (zip.parts > 1) notes.push(`나눠 담은 ZIP ${zip.parts}개`);
+        if (zip.oversized) notes.push(`용량 초과로 제외 ${zip.oversized}개`, "큰 파일은 Files 로 받으세요");
+        // 이미 확정한 영수증은 유지하고, 남은 항목은 아래에서 failed로 채운다.
+        if (zip.reason === "context_changed") notes.push("계정 또는 서버가 바뀌어 ZIP 받기를 멈췄습니다");
       } else {
         await downloadMany(named.items, scope);
       }

@@ -2,6 +2,7 @@
 // 여러 장 다운로드 Files / ZIP 고르기(Jay 12-14 시안 v4) — 선택 막대 ⤓ 다운로드의 작은 창.
 import { invalidateOperationContext } from "../src/app/operationContext";
 import { API_PAUSED_MESSAGE, setApiPause } from "../src/lib/http";
+import * as download from "../src/lib/download";
 import { useGenerationUtilityActions } from "../src/lib/useGenerationUtilityActions";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -14,7 +15,7 @@ let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); localStorage.clear(); setLang("ko");
   host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
-afterEach(() => { act(() => root.unmount()); host.remove(); setLang("ko"); vi.unstubAllGlobals(); });
+afterEach(() => { act(() => root.unmount()); host.remove(); setLang("ko"); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const gen = (id: string, type?: "image" | "video" | "audio") =>
   ({ id, deleted: false, status: type ? "done" : "running", assets: type ? [{ type, file_path: `/media/${id}` }] : [] }) as unknown as Generation;
@@ -76,6 +77,29 @@ it("Esc 는 받지 않고 닫는다 · 라이브러리 막대도 같은 창 · �
   act(() => setLang("en"));
   act(() => [...host.querySelectorAll<HTMLButtonElement>(".select-bar > button")].find((b) => b.textContent === "⤓ Download")!.click());
   expect(pop()!.textContent).not.toMatch(/[가-힣]/);
+});
+
+it.each(["ko", "en"] as const)("선택 막대 ZIP — 분할·큰 파일·일반 실패·문맥 변경을 구분한다 (%s)", async lang => {
+  setLang(lang);
+  const flash = vi.fn();
+  let actions!: ReturnType<typeof useGenerationUtilityActions>;
+  function Host() { actions = useGenerationUtilityActions({ flash, openRecipe: noop }); return null; }
+  act(() => root.render(<Host />));
+  vi.spyOn(download, "nameGenerationItems").mockImplementation(async items => ({ items, notice: null }));
+  vi.spyOn(download, "downloadZip")
+    .mockResolvedValueOnce({ ok: 2, failed: 2, parts: 2, oversized: 1 })
+    .mockResolvedValueOnce({ ok: 1, failed: 3, parts: 1, oversized: 0, reason: "context_changed" })
+    .mockResolvedValueOnce({ ok: 0, failed: 4, parts: 0, oversized: 4 });
+  const run = () => actions.bulkDownload(["a", "b", "c", "d"].map(id => gen(id, "video")), "zip");
+  await run();
+  expect(flash).toHaveBeenLastCalledWith(expect.stringMatching(lang === "ko"
+    ? /ZIP 2개.*받지 못한 파일 1개.*용량 초과로 1개.*Files/ : /2 ZIPs.*not downloaded: 1.*size: 1.*Files/));
+  await run();
+  expect(flash).toHaveBeenLastCalledWith(expect.stringMatching(lang === "ko"
+    ? /계정.*서버.*멈췄.*1개.*3개/ : /account or server changed.*ZIP: 1.*not downloaded: 3/));
+  await run();
+  expect(flash).toHaveBeenLastCalledWith(expect.stringMatching(lang === "ko" ? /용량 초과로 4개.*Files/ : /size: 4.*Files/));
+  if (lang === "en") expect(flash.mock.calls.flat().join(" ")).not.toMatch(/[가-힣]/);
 });
 
 it.each(["files", "zip"] as const)("로그아웃으로 중단한 %s도 API 멈춤 안내를 쓴다", async mode => {

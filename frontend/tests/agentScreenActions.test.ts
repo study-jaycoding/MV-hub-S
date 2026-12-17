@@ -393,17 +393,38 @@ describe("MV Side 라이브러리", () => {
     expect(receipt.summary).toMatch(/번호.*차단/);
   });
 
-  it("ZIP 이름과 부분 실패·4GB 한도를 보고하고 재시도하지 않는다", async () => {
+  it("ZIP 분할·큰 파일 제외를 알리고 영수증에는 기존 결과만 넣는다", async () => {
     const names = rows(true);
     const zip = vi.spyOn(download, "downloadZip").mockImplementationOnce(async (_items, name, _progress, _ctx, scope) => {
       expect(name).toBe("C1_2개.zip");
       scope!.onOutcome!("a", "saved"); scope!.onOutcome!("b", "failed");
-      return { ok: 1, failed: 1 };
-    }).mockResolvedValueOnce({ ok: 0, failed: 2, reason: "too_big" });
-    expect(await run("download", grant)).toMatchObject({ ok: false, data: { saved: [0], failed: [1], skipped: [2] } });
-    expect((await run("download", grant)).summary).toContain("4GB");
+      return { ok: 1, failed: 1, parts: 1, oversized: 1 };
+    }).mockImplementationOnce(async (_items, _name, _progress, _ctx, scope) => {
+      scope!.onOutcome!("a", "requested"); scope!.onOutcome!("b", "requested");
+      return { ok: 2, failed: 0, parts: 2, oversized: 0 };
+    });
+    const partial = await run("download", grant);
+    expect(partial.ok).toBe(false);
+    expect(partial.data).toEqual({ saved: [0], failed: [1], skipped: [2] });
+    expect(partial.summary).toMatch(/용량 초과로 제외 1개.*Files/);
+    const split = await run("download", grant);
+    expect(split.ok).toBe(true);
+    expect(split.data).toEqual({ requested: [0, 1], skipped: [2] });
+    expect(split.summary).toMatch(/나눠 담은 ZIP 2개.*차단/);
     expect(names).toHaveBeenCalledTimes(2);
     expect(zip).toHaveBeenCalledTimes(2);
+  });
+
+  it("ZIP 중단 시 앞 조각은 saved, 남은 파일은 failed, 대상 밖은 skipped", async () => {
+    rows(true);
+    vi.spyOn(download, "downloadZip").mockImplementationOnce(async (_items, _name, _progress, _ctx, scope) => {
+      scope!.onOutcome!("a", "saved");
+      return { ok: 1, failed: 1, parts: 1, oversized: 0, reason: "context_changed" };
+    });
+    const receipt = await run("download", grant);
+    expect(receipt.ok).toBe(false);
+    expect(receipt.data).toEqual({ saved: [0], failed: [1], skipped: [2] });
+    expect(receipt.summary).toMatch(/폴더 저장 1개.*실패 1개.*ZIP 받기를 멈췄/);
   });
 
   it("번호 발급 도중 공간 변경 후 저장·재요청을 시작하지 않는다", async () => {
