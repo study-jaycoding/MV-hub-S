@@ -85,6 +85,28 @@ def test_caller_and_counts_are_independent(index, ok):
         assert not hf.parse_card({**data, "tag": tag})["complete"]
 
 
+def test_real_shape_no_group_and_no_pending():
+    # 12-18 실제 MCP: 소유자 줄 'Owner · No group', 대기가 없으면 머리는 '21 members' 뿐
+    data = card()
+    people = data["blocks"][0]["people"]
+    people[0]["meta"] = "Owner · No group"
+    people[3]["meta"] = "Member · No group"
+    for person in people:
+        person["tag"] = {"label": "Active"}
+    data["tag"] = "21 members"
+    out = hf.parse_card(data)
+    assert out["complete"] and out["caller_ok"] and out["caller_role"] == "Owner"
+    assert [m["group_name"] for m in out["members"][:4]] == [None, "Practice", "Practice", None]
+    assert not hf.parse_card({**data, "tag": "20 members"})["complete"]
+    assert not hf.parse_card({**data, "tag": "21 member"})["complete"]  # 단수는 1명일 때만
+    # 머리 '21 members' 인데 줄 하나가 Pending — 관리자 응답은 상태별 수가 맞아야 전체 명단
+    people[20]["tag"] = {"label": "Pending"}
+    assert not hf.parse_card(data)["complete"]
+    assert hf.parse_card({**data, "tag": "20 members · 1 pending"})["complete"]
+    one = {"tag": "1 member", "blocks": [{"type": "people", "people": [people[0]]}]}
+    assert hf.parse_card(one)["complete"]
+
+
 @pytest.mark.parametrize("bad", [{}, {"blocks": []}, {"blocks": [{"type": "people", "people": []}]}])
 def test_people_required(bad):
     with pytest.raises(hf.MembersError):
@@ -93,7 +115,8 @@ def test_people_required(bad):
 
 @pytest.mark.parametrize("patch", [
     {"email": None}, {"email": "broken"}, {"email": "a..b@example.test"}, {"email": "artist1@example.test"},
-    {"meta": "Owner · ???"}, {"meta": "Owner · “ ” user group"}, {"meta": RAW}, {"tag": None},
+    {"meta": "Owner · ???"}, {"meta": "Owner · “ ” user group"}, {"meta": "Owner · No group user group"},
+    {"meta": RAW}, {"tag": None},
 ])
 def test_bad_member_rejected(patch):
     data = card()

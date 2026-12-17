@@ -8,8 +8,9 @@ from ..emailnorm import norm_email
 from ..repo.hf_roster_sync import valid_member_email
 from . import cli_bridge, higgsfield_history
 
-_META = re.compile(r'(Owner|Admin|Member)(?:\s*·\s*(?:“([^”]+)”|"([^"]+)")\s+user group)?')
-_COUNT = re.compile(r"(\d{1,4}) members?\s*·\s*(\d{1,4}) pending")
+# 실제 소유자 줄은 'Owner · No group', 대기가 없으면 머리는 '21 members' 뿐이다(12-18 실측).
+_META = re.compile(r'(Owner|Admin|Member)(?:\s*·\s*(?:(?:“([^”]+)”|"([^"]+)")\s+user group|No group))?')
+_COUNT = re.compile(r"(\d{1,4}) (members?)(?:\s*·\s*(\d{1,4}) pending)?")
 _INVALID = "힉스필드 명단 형식을 확인할 수 없습니다."
 
 
@@ -88,8 +89,15 @@ def parse_card(card: dict) -> dict:
         raise MembersError()
     tag = _label(card.get("tag"))
     counts = _COUNT.fullmatch(tag.strip()) if isinstance(tag, str) else None
-    return {"members": members, "caller_role": caller, "caller_ok": caller_ok,
-            "complete": bool(counts and sum(map(int, counts.groups())) == len(members))}
+    complete = False
+    if counts and (counts.group(2) == "member") == (counts.group(1) == "1"):  # 단수는 1명일 때만
+        active, pending = int(counts.group(1)), int(counts.group(3) or 0)
+        if caller_ok:  # 관리자 응답은 머리 수가 줄마다의 상태 수와 맞아야 전체 명단이다
+            complete = (active == sum(m["hf_status"] == "active" for m in members)
+                        and pending == sum(m["hf_status"] == "pending" for m in members))
+        else:
+            complete = active + pending == len(members)
+    return {"members": members, "caller_role": caller, "caller_ok": caller_ok, "complete": complete}
 
 
 async def read_members() -> dict:
