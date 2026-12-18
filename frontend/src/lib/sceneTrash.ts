@@ -37,6 +37,19 @@ export function trashGroups(scenes: readonly Scene[]): TrashGroup[] {
   }).sort((a, b) => trashMark(b.root)!.trashedAt - trashMark(a.root)!.trashedAt);
 }
 export const freezeTrashGroup = (group: TrashSelection): TrashSelection => ({ batch: group.batch, ids: [...group.ids] });
+// 캔버스 카드 빨간 칩(Jay 12-18 G2) — 표시가 있는 휴지통 페이지를 조상마다 센다(휴지통 창 'Pages n' 과 같은 셈, 사본은 조상이 없어 안 셈)
+export function trashCountsByAncestor(scenes: readonly Scene[]): Map<string, number> {
+  const counts = new Map<string, number>(), { rawPaths } = pageRelations(scenes);
+  for (const scene of scenes) if (hasTrashMark(scene)) for (const parent of rawPaths.get(scene.id) ?? []) counts.set(parent.id, (counts.get(parent.id) ?? 0) + 1);
+  return counts;
+}
+// 고른 캔버스(또는 페이지) 밑에서 지운 묶음을 맨 위로 — 나머지 순서(최근 지운 것부터)는 그대로
+export function trashGroupsFirst(scenes: readonly Scene[], first: string | null | undefined): TrashGroup[] {
+  const groups = trashGroups(scenes);
+  if (!first) return groups;
+  const under = (group: TrashGroup) => !!pageRelations(scenes).rawPaths.get(group.root.id)?.some(parent => parent.id === first);
+  return [...groups.filter(under), ...groups.filter(group => !under(group))];
+}
 export function matchesTrashSelection(scenes: readonly Scene[], selection: TrashSelection): boolean {
   const ids = scenes.filter(scene => trashMark(scene)?.trashBatch === selection.batch).map(scene => scene.id);
   return ids.length === selection.ids.length && ids.every(id => selection.ids.includes(id));

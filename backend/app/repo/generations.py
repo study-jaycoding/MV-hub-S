@@ -14,7 +14,7 @@ from typing import Any, Callable, Literal, Optional, Sequence
 from ..db import get_connection
 from ..generation_result import ACTIVE_STATUSES, stored_error
 from ..workspace_context import workspace_columns
-from ..services.seedance_draft import DraftFinishConflict, finish_params, fresh_params
+from ..services.seedance_draft import DRAFT_MODELS, DraftFinishConflict, DraftSourceUnavailable, finish_params, fresh_params
 from . import identity, tags
 from .generation_references import _link_reference, _reference_copy_positions, _upsert_reference
 from .generation_delete import delete_generation_rows as _delete_generation
@@ -837,13 +837,24 @@ def override_prompt_model(
     무효 → NULL 로 비운다. 응답이 `display_prompt || prompt` 로 렌더되므로, 비우지 않으면
     CLI 엔 새 텍스트가 가도 화면·내보내기엔 옛 프롬프트가 남는다. 모델만 바꿀 땐 보존."""
     with get_connection() as conn:
-        conn.execute(
-            "UPDATE generation SET prompt=COALESCE(?,prompt), "
-            "model=COALESCE(?,model), "
-            "display_prompt=CASE WHEN ? IS NOT NULL THEN NULL ELSE display_prompt END "
-            "WHERE id=?",
-            (prompt, model, prompt, gen_id),
-        )
+        conn.execute("BEGIN IMMEDIATE")
+        _override_prompt_model(conn, gen_id, prompt, model)
+
+
+def _override_prompt_model(conn, gen_id, prompt, model):
+    """일반 재생성과 캔버스 복구에서 같은 최종 모델로 카드·요청 옵션을 맞춘다."""
+    params = None
+    if model:
+        row = conn.execute("SELECT params FROM generation WHERE id=?", (gen_id,)).fetchone()
+        if row:
+            params = fresh_params(model, json.loads(row["params"] or "{}"))
+    conn.execute(
+        "UPDATE generation SET prompt=COALESCE(?,prompt), model=COALESCE(?,model), "
+        "params=COALESCE(?,params), "
+        "display_prompt=CASE WHEN ? IS NOT NULL THEN NULL ELSE display_prompt END WHERE id=?",
+        (prompt, model, json.dumps(params, ensure_ascii=False) if params is not None else None, prompt, gen_id),
+    )
+    return params
 
 
 def delete_generation(gen_id: str) -> bool:
@@ -1071,9 +1082,9 @@ def _reserve_draft_finish(conn, creator_uid, remote_job_id, resolution, child_id
         confirmed_terminal.add(row["gen_id"])
     children = conn.execute(
         "SELECT id, status, params FROM generation WHERE creator_uid=? AND id<>? "
-        "AND model='seedance_2_5' AND json_valid(params) "
+        f"AND model IN ({','.join('?' for _ in DRAFT_MODELS)}) AND json_valid(params) "
         "AND json_extract(params,'$.draft_job_id')=?",
-        (creator_uid, child_id, remote_job_id),
+        (creator_uid, child_id, *DRAFT_MODELS, remote_job_id),
     ).fetchall()
     for row in children:
         previous_resolution = json.loads(row["params"]).get("resolution")
@@ -1092,6 +1103,32 @@ def _reserve_draft_finish(conn, creator_uid, remote_job_id, resolution, child_id
         "WHERE gen_id=? AND creator_uid=? AND status='preparing' AND json_valid(payload)",
         (remote_job_id, resolution, child_id, creator_uid),
     )
+
+
+def _original_draft_options(conn, source, params, creator_uid):
+    """완성 카드에서 일반 생성으로 돌아갈 때 공급자가 이어받았던 옵션만 복원한다."""
+    rule = DRAFT_MODELS.get(source["model"])
+    draft_id = params.get("draft_job_id")
+    if not rule or not rule.remote_options or not draft_id:
+        return {}
+    originals = []
+    if (isinstance(draft_id, str) and draft_id.strip()
+            and creator_uid and source["creator_uid"] == creator_uid):
+        originals = conn.execute(
+            "SELECT params FROM generation WHERE job_id=? AND creator_uid=? AND model=? "
+            "AND status='done' AND deleted_at IS NULL AND json_valid(params) "
+            "AND json_type(params,'$.draft')='true' AND json_extract(params,'$.draft_job_id') IS NULL "
+            "LIMIT 2",
+            (draft_id, creator_uid, source["model"]),
+        ).fetchall()
+    # 완료 카드는 동기화된 결과 옵션을 쓴다. 완료 전에는 원본이 하나일 때만 재생성한다.
+    if len(originals) != 1:
+        if source["status"] == "done":
+            return {}
+        raise DraftSourceUnavailable()
+    original = json.loads(originals[0]["params"])
+    return {key: value for key, value in original.items()
+            if key not in ("resolution", "draft", "draft_job_id") and value is not None}
 
 
 def import_generation(
@@ -1136,12 +1173,16 @@ def import_generation(
                 source_params = {}
             if not isinstance(source_params, dict):
                 source_params = {}
-            if src["model"] == "seedance_2_5" and source_params.get("draft") is True:
-                source_params["resolution"] = "480p"
-            params = (
-                finish_params({**dict(src), "params": source_params}, finish_resolution)
-                if finish_draft else fresh_params(src["model"], source_params)
-            )
+            rule = DRAFT_MODELS.get(src["model"])
+            if rule and source_params.get("draft") is True:
+                source_params["resolution"] = rule.resolution
+            if finish_draft:
+                params = finish_params({**dict(src), "params": source_params}, finish_resolution)
+            else:
+                defaults = _original_draft_options(conn, src, source_params, my_uid)
+                # None·"" 은 없는 값 — 원본 옵션을 덮지 않는다(False·0 은 값이라 그대로, 배포 1218d 리뷰 B-07)
+                params = fresh_params(src["model"], {**defaults, **{
+                    key: value for key, value in source_params.items() if not (key in defaults and value in (None, ""))}})
             child_id = generation_id or new_id()
             if finish_draft:
                 _reserve_draft_finish(conn, my_uid, params["draft_job_id"], finish_resolution, child_id)

@@ -9,7 +9,9 @@ import { captureOperationContext } from "../src/app/operationContext";
 import type { Generation } from "../src/types";
 
 const mocks = vi.hoisted(() => ({ cost: vi.fn(), history: vi.fn(), estimate: vi.fn() }));
-vi.mock("../src/lib/useModels", () => ({ sharedCostEstimate: mocks.cost }));
+vi.mock("../src/lib/useModels", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/lib/useModels")>(), sharedCostEstimate: mocks.cost,
+}));
 vi.mock("../src/api", async () => {
   const actual = await vi.importActual<typeof import("../src/api")>("../src/api");
   return { ...actual, api: { ...actual.api, history: mocks.history, estimateCost: mocks.estimate } };
@@ -49,6 +51,42 @@ function mount(library = false) {
   render();
   return { host, finish, render, button: () => host.querySelector<HTMLButtonElement>(".sb-draft")! };
 }
+
+it("Kling Quality 칩은 480p에만 Draft를 붙인다", async () => {
+  const { SpotlightOptionsBar } = await import("../src/components/spotlight/SpotlightOptionsBar");
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  dispose = () => act(() => root.unmount());
+  for (const resolution of ["480p", "1080p"]) {
+    act(() => root.render(<SpotlightOptionsBar type="video" setType={noop} model="kling_4_5_preview"
+      setModel={noop} onPickModel={noop} modelName="Kling" typeModels={[]} constraints={{}}
+      optionValues={{ resolution }} setOptionValues={noop} setOpt={noop} open={null} setOpen={noop}
+      tunable={[{ name: "resolution", type: "string", enum: ["480p", "1080p"] }] as never} />));
+    expect(host.querySelector(".sl-draft-pill")?.textContent).toBe(resolution === "480p" ? "Draft" : undefined);
+  }
+});
+
+it.each([false, true])("Kling 완성은 원본 번호를 넣은 1080p 견적 한 건만 쓴다 (실패=%s)", async failed => {
+  const view = mount(); await settle();
+  const kling = { ...draft, model: "kling_4_5_preview", params: { draft: true, duration: 5, prompt_mode: "director" } };
+  mocks.cost.mockReset();
+  if (failed) mocks.cost.mockRejectedValue(new Error("unknown"));
+  else mocks.cost.mockResolvedValue({ credits: 17 });
+  mocks.history.mockResolvedValue({ children: [
+    { ...kling, id: "k", params: { draft_job_id: "job", resolution: "1080p" } },
+    { ...draft, id: "s", params: { draft_job_id: "job", resolution: "1080p" } },
+  ] });
+  view.render([kling]); await settle();
+  expect(mocks.cost).toHaveBeenCalledExactlyOnceWith(kling.model,
+    { draft: false, draft_job_id: "job", resolution: "1080p", prompt_mode: "director" });
+  expect(view.button().textContent).toBe(failed ? "Draft 1080p ✦ ⌃" : "Draft 1080p ✦17 ⌃");
+  act(() => view.button().click()); await settle();
+  expect(dialog().textContent).toContain("이 드래프트로 만든 것: 1080p 1");
+  expect(dialog().textContent).not.toContain("4K");
+  expect(dialog().querySelectorAll("button")).toHaveLength(1);
+  act(() => option("1080p").click());
+  expect(view.finish).toHaveBeenCalledExactlyOnceWith(kling, "1080p");
+});
 
 it.each([false, true])("막대는 창만 열고 4초 견적·위쪽 순서·화질별 제출을 제공한다 (library=%s)", async (library) => {
   const view = mount(library); await settle();
@@ -242,6 +280,8 @@ it("격자 카드에 Draft 생성물 표시 — Draft 만, 남의 카드는 작�
     render(base);
     expect(badge()?.textContent).toBe("Draft");
     expect(badge()?.classList.contains("below-creator")).toBe(false);
+    render({ ...base, model: "kling_4_5_preview" });
+    expect(badge()?.textContent).toBe("Draft");
     render({ ...base, is_mine: false, creator_name: "리버" } as Generation);
     expect(badge()?.classList.contains("below-creator")).toBe(true); // 작성자 배지(오른쪽 위)와 겹치지 않게
     render({ ...base, params: { draft: true, draft_job_id: "done-job" } } as Generation); // 1080p 로 완성된 결과는 Draft 가 아니다

@@ -1,11 +1,12 @@
 // buildSpotlightCreateBody 특성화 — 생성 요청 body 의 마지막 관문(크레딧 낭비 직결).
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   buildSpotlightCreateBody,
   normalizeSpotlightBatch,
 } from "../src/lib/spotlightSubmit";
 import type { ChipRef } from "../src/lib/promptEditor";
 import { setHubFeatures } from "../src/lib/hubFeatures";
+import { setLang, t } from "../src/lib/i18n";
 
 const img = (over: Partial<ChipRef> = {}): ChipRef => ({
   file_path: "asset:p|a.png",
@@ -32,6 +33,14 @@ it.each(["nano", "seed_audio", "text2speech_v2"])("%s 요청 분기는 어셋 �
     expect(result.error).toBeNull();
     expect(result.body?.asset_destinations).toEqual(assetDestinations);
   } finally { setHubFeatures([]); }
+});
+
+it.each(["480p", "1080p"])("Kling %s 신규 생성은 화질로만 Draft를 결정한다", resolution => {
+  const { body, error } = buildSpotlightCreateBody({ ...base, model: "kling_4_5_preview", text: "새 영상",
+    inlineRefs: [], trayRefs: [], optionValues: { resolution, draft: resolution !== "480p", draft_job_id: "old" } });
+  expect(error).toBeNull();
+  expect(body?.params?.draft).toBe(resolution === "480p" ? true : undefined);
+  expect(body?.params).not.toHaveProperty("draft_job_id");
 });
 
 describe("buildSpotlightCreateBody — Seedance 2.5 모드 계약", () => {
@@ -226,11 +235,19 @@ describe("buildSpotlightCreateBody — 시작·끝 프레임(@simage·@eimage)�
       expect(body).toBeNull();
       expect(error).toContain("프롬프트 글이 있어야 합니다");
     }
-    for (const model of ["kling4_0", "minimax_h3"]) {
+    for (const model of ["kling4_0", "minimax_h3", "kling_4_5_preview"]) {
       const { body, error } = frames(model, "@simage1 @eimage2", [img(), img()]);
       expect(error).toBeNull();
       expect(body!.prompt).toBe("(no text)");
     }
+  });
+  it("Kling 4.5 Preview 는 참고 이미지(역할 없는 그림)를 쓰면 글이 필수 — 프레임만이면 선택(2026-12-18 힉스필드 설명)", () => {
+    const empty = frames("kling_4_5_preview", "", [img(), img()]);
+    expect(empty.body).toBeNull();
+    expect(empty.error).toContain("참고 이미지를 쓰면 프롬프트 글이 필요합니다");
+    const ok = frames("kling_4_5_preview", "@image1 이 @image2 쪽으로 걷는다", [img(), img()]);
+    expect(ok.error).toBeNull();
+    expect(ok.body!.references!.map((r) => r.role)).toEqual(["@Image1", "@Image2"]);
   });
   it("프레임이 아닌 이미지는 번호가 이어진다(@Image1), Kling 은 프레임+참조를 함께 보낸다", () => {
     const { body, error } = frames("kling4_0", "@simage1 에서 시작해 @image2 의 인물처럼", [img(), img()]);
@@ -336,5 +353,54 @@ describe("buildSpotlightCreateBody — 태그 이름", () => {
     const { body, error } = buildSpotlightCreateBody({ ...plain, tags: ["hero", "v.2"] }); // 점이 섞인 이름은 괜찮다
     expect(error).toBeNull();
     expect(body?.tags).toEqual(["hero", "v.2"]);
+  });
+});
+
+describe("배포 1218d 리뷰 고침 — Muse 글 필수·Kling prompt_mode·프레임 한 장·영어 문구", () => {
+  const build = (model: string, text: string, tray: ChipRef[] = [], optionValues: Record<string, unknown> = {}) =>
+    buildSpotlightCreateBody({ ...base, model, text, inlineRefs: [], trayRefs: tray, optionValues } as never);
+
+  it("Muse 두 모델은 참고만으로 만들 수 없다 — 글이 없으면 이유를 알리고, 글이 있으면 보낸다(F-03)", () => {
+    for (const model of ["muse_image_2_0", "muse_video_2_0"]) {
+      for (const text of ["", "(no text)"]) { // 자리표시 글을 그대로 쳐도 서버에 가기 전에 막는다
+        const empty = build(model, text, [img()], model === "muse_video_2_0" ? { duration: 5 } : {});
+        expect(empty.body, text).toBeNull();
+        expect(empty.error, text).toBe("이 모델은 프롬프트 글이 있어야 합니다");
+      }
+      const ok = build(model, "a cat", [img()], model === "muse_video_2_0" ? { duration: 5 } : {});
+      expect(ok.error).toBeNull();
+      expect(ok.body!.prompt).toBe("a cat");
+    }
+  });
+
+  it("옛 Kling 카드처럼 Generation mode 가 없으면 director 를 싣고, 고른 precision 은 그대로 — 다른 모델은 건드리지 않는다(F-04)", () => {
+    expect(build("kling_4_5_preview", "go", [], { resolution: "1080p" }).body!.params!.prompt_mode).toBe("director");
+    expect(build("kling_4_5_preview", "go", [], { resolution: "1080p", prompt_mode: "" }).body!.params!.prompt_mode).toBe("director");
+    expect(build("kling_4_5_preview", "go", [], { resolution: "1080p", prompt_mode: "precision" }).body!.params!.prompt_mode).toBe("precision");
+    for (const model of ["seedance_2_5", "minimax_h3", "text2speech_v2"]) {
+      const options: Record<string, unknown> = model === "text2speech_v2" ? { variant: "elevenlabs", voice_id: "voice", voice_type: "preset" } : { duration: 6 };
+      const result = build(model, "go", [], options);
+      expect(result.error, model).toBeNull();
+      expect(result.body!.params, model).not.toHaveProperty("prompt_mode");
+      expect(result.body!.params, model).toMatchObject(options); // 고른 값 그대로
+    }
+  });
+
+  it("Kling 4.5 Preview 는 시작·끝 프레임을 한 장씩만 받는다 — 영어 화면에선 영어로 알린다(B-05·F-08)", () => {
+    const two = build("kling_4_5_preview", "@simage1 @simage2 걷는다", [img(), img()], { duration: 5 });
+    expect(two.body).toBeNull(); // 글 토큰으로 두 장을 고르면 앞선 토큰 검사가 먼저 막는다(기존 문구)
+    expect(two.error).toBe("시작 프레임은 1장만 지정할 수 있습니다.");
+    // setLang 은 <html lang> 도 바꾼다 — 이 파일은 node 환경이라 document 를 잠깐 세운다
+    vi.stubGlobal("document", { documentElement: { setAttribute: () => {} } });
+    try {
+      setLang("en");
+      expect(build("kling_4_5_preview", "@simage1 @simage2 walk", [img(), img()], { duration: 5 }).error).toBe("Only one start frame can be set.");
+      expect(build("kling_4_5_preview", "@eimage1 @eimage2 walk", [img(), img()], { duration: 5 }).error).toBe("Only one end frame can be set.");
+      expect(t("시작·끝 프레임은 한 장씩만 넣을 수 있습니다.")).toBe("Use only one start frame and one end frame.");
+      expect(build("kling_4_5_preview", "", [img()], { duration: 5 }).error).toBe("Reference images need a text prompt");
+      expect(build("muse_image_2_0", "", [img()]).error).toBe("This model needs a text prompt");
+      expect(build("kling_4_5_preview", "go", [img({ type: "video", file_path: "asset:p|a.mp4" })], { duration: 5 }).error)
+        .toBe("This model doesn't accept video or audio references. Use images only.");
+    } finally { setLang("ko"); vi.unstubAllGlobals(); }
   });
 });

@@ -56,7 +56,7 @@ from ..models import (
     AUDIO_MODELS_V1, MEDIA_V2_MODELS, SEEDANCE_AUDIO_LIMITED_MODELS, UPSCALE_MODELS, VIDEO_VOICE_MODELS,
     seedance_audio_reference_error,
 )
-from ..services.seedance_draft import DraftFinishConflict, finish_params, fresh_params
+from ..services.seedance_draft import DraftFinishConflict, DraftResolutionError, DraftSourceUnavailable, finish_params, fresh_params
 from ..services.operational_logging import log_event
 from ..services.release_update import update_in_progress
 from ..services.update_activity import UpdateActivityBusy, list_checkpoint
@@ -416,6 +416,8 @@ async def create_gen_request(body: SubmissionIn, request: Request):
                 raise HTTPException(status_code=400, detail="Draft 고화질 생성에서는 원본 옵션을 변경할 수 없습니다")
             try:
                 finish_params(parent, reg.finish_resolution or "1080p")
+            except DraftResolutionError as exc:
+                raise HTTPException(status_code=422, detail=str(exc), headers=dict(NOT_STARTED)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc), headers=dict(NOT_STARTED)) from exc
         # worker_id 는 parent 기준으로 라우터가 계산(usecase 가 parent 를 다시 읽으면 동작이 달라짐).
@@ -444,7 +446,7 @@ async def create_gen_request(body: SubmissionIn, request: Request):
 
     try:
         gen = await submit_gen_request(cmd)
-    except DraftFinishConflict as exc:
+    except (DraftFinishConflict, DraftSourceUnavailable) as exc:
         # shortcut: 빈 preparing 예약은 남는다. retention 연결 시 placeholder·완성 표식 없는 행만 정리한다.
         raise HTTPException(status_code=409, detail=str(exc), headers=dict(NOT_STARTED)) from exc
     except repo.EditSourceDenied as exc:
@@ -623,6 +625,7 @@ async def pending_gen_requests_exist(
             media_v2_capable="media-v2" in caps,
             audio_models_v1_capable="audio-models-v1" in caps,
             video_voice_v1_capable="video-voice-v1" in caps,
+            kling_45_v2_capable="kling-45-v2" in caps,
         )
     }
 
@@ -664,6 +667,7 @@ async def pending_gen_requests(
         media_v2_capable="media-v2" in caps,
         audio_models_v1_capable="audio-models-v1" in caps,
         video_voice_v1_capable="video-voice-v1" in caps,
+        kling_45_v2_capable="kling-45-v2" in caps,
     )
     if claimed:
         schedule_telemetry_drain()
@@ -705,6 +709,9 @@ async def begin_gen_request_submission(
             raise HTTPException(409, "이 생성 요청에는 최신 보이스 체인지·번역 작업자가 필요합니다")
         if (payload.get("media_protocol") == "media-v2" or payload.get("model") in MEDIA_V2_MODELS) and "media-v2" not in {item.strip() for item in capability.split(",")}:
             raise HTTPException(409, "이 생성 요청에는 최신 미디어 작업자가 필요합니다")
+        # 집기에서 이미 거르지만(_KLING_45_V2_GATE) 유료 제출 직전에 한 번 더 막는다(배포 1218d 리뷰 B-01)
+        if payload.get("model") == "kling_4_5_preview" and "kling-45-v2" not in {item.strip() for item in capability.split(",")}:
+            raise HTTPException(409, "이 생성 요청에는 최신 Kling 작업자가 필요합니다")
     applied = await begin_submission(
         acc["email"],
         realtime_scope(acc),
@@ -741,15 +748,16 @@ async def begin_gen_request_submission(
 
 
 @router.get("/gen-requests/recovery-probes")
-def recovery_probe_requests(request: Request, limit: int = 16):
+def recovery_probe_requests(request: Request, limit: int = 16, capability: str = ""):
     """에이전트가 최신 HF 목록과 대조할 자기 계정의 모호한 제출 지문."""
     acc = _require_account(request)
     agent_signals.touch(acc["email"])
-    return {"requests": repo.list_recovery_probe_requests(acc["email"], limit=limit)}
+    capable = "kling-45-v2" in {item.strip() for item in capability.split(",")}
+    return {"requests": repo.list_recovery_probe_requests(acc["email"], limit=limit, kling_45_v2_capable=capable)}
 
 
 @router.post("/gen-requests/{rid}/recovery-probe")
-def record_recovery_probe(rid: str, body: RecoveryProbeResultIn, request: Request):
+def record_recovery_probe(rid: str, body: RecoveryProbeResultIn, request: Request, capability: str = ""):
     """읽기 전용 자동 조사의 후보 수를 ledger에 반영한다. 생성 호출은 이 경로에 없다."""
     acc = _require_account(request)
     if body.outcome == "unique" and (body.candidate_count != 1 or not body.job_id):
@@ -759,7 +767,8 @@ def record_recovery_probe(rid: str, body: RecoveryProbeResultIn, request: Reques
     if body.outcome == "multiple" and body.candidate_count < 2:
         raise HTTPException(status_code=400, detail="복수 후보 결과의 개수가 올바르지 않습니다")
     recorded = repo.record_recovery_probe_result(
-        rid, acc["email"], body.outcome, body.candidate_count, body.job_id
+        rid, acc["email"], body.outcome, body.candidate_count, body.job_id,
+        kling_45_v2_capable="kling-45-v2" in {item.strip() for item in capability.split(",")},
     )
     if not recorded:
         raise HTTPException(status_code=409, detail="조사 결과를 반영할 복구 보류 요청이 없습니다")

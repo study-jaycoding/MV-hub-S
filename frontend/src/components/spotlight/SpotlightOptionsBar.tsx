@@ -5,7 +5,7 @@ import { getAuthToken } from "../../lib/http";
 import type { VoiceInfo } from "../../types";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import type { MediaType, ModelInfo, ModelParam } from "../../types";
-import { GIF_FIXED_SIZE_LABEL, effectiveDefault, isGifFixedSize, keepsNullDefault, numericRange, paramGateAllows } from "../../lib/useModels";
+import { GIF_FIXED_SIZE_LABEL, effectiveDefault, isGifFixedSize, numericRange, paramGateAllows } from "../../lib/useModels";
 import {
   SPOTLIGHT_PRIMARY_PARAMS,
   DUBBING_LANGUAGES,
@@ -76,7 +76,7 @@ const ADVANCED_HELP: Record<string, string> = {
   volume: "소리 크기입니다.",
   format: "오디오 파일 형식입니다.",
   sample_rate: "오디오 품질(Hz) — 높을수록 고음질입니다.",
-  prompt_mode: "프롬프트를 읽는 방식입니다. Default 면 힉스필드가 정합니다.",
+  prompt_mode: "director = 아이디어만 주면 모델이 알아서 연출(힉스필드 기본) · precision = 쓴 글 그대로 따름",
 };
 const ADVANCED_VALUE_HELP: Record<string, Record<string, string>> = {
   mode: { t2v: "글만으로 만들기", omni_reference: "넣은 이미지·영상·오디오를 참고해 만들기", video_edit: "넣은 영상 1개를 고치기",
@@ -543,7 +543,7 @@ export function SpotlightOptionsBar({
           <span className="sl-caret">›</span>
         </button>
         {open === "model" && (
-          <div className={"sl-dropdown" + (type === "audio" ? " sl-dd-wide" : "")} /* 오디오는 줄마다 설명이 있어 넓힌다(Jay 2026-11-19 A안) */>
+          <div className={"sl-dropdown" + (type === "audio" ? " sl-dd-wide" : "") + (activeFamily ? " sl-dd-fams" : "")} /* 오디오는 줄마다 설명이 있어 넓힌다(Jay 2026-11-19 A안) */>
             <div className="sl-dd-title">{type === "video" ? "Video" : type === "audio" ? "Audio" : "Image"} Model</div>
             {modelBlocked ? (
               <div className="sl-dd-note">{blockedNote || "지금 고른 모델은 이 그룹에서 쓸 수 없습니다. 다른 모델을 고르세요."}</div>
@@ -555,9 +555,10 @@ export function SpotlightOptionsBar({
             {activeFamily && (
               <div className="sl-fam-tabs" role="tablist" aria-label="모델 계열">
                 {families.map((f) => (
-                  <button key={f} type="button" role="tab" aria-selected={f === activeFamily} aria-label={FAMILY_NAMES[f]} title={FAMILY_NAMES[f]}
+                  <button key={f} type="button" role="tab" aria-selected={f === activeFamily} aria-label={FAMILY_NAMES[f]}
                     className={"sl-fam-tab" + (f === activeFamily ? " on" : "")} onClick={() => setFamPick(f)}>
                     <ModelFamilyIcon family={f} />
+                    <span className="sl-fam-tip" aria-hidden="true">{FAMILY_NAMES[f]}</span>
                   </button>
                 ))}
               </div>
@@ -833,7 +834,7 @@ export function SpotlightOptionsBar({
                     </div>
                     {p.enum?.length ? (
                       <div className="sl-adv-opts">
-                        {(isTtsModel(model) && p.name !== "language" || keepsNullDefault(model, p.name)) && p.default == null && <button
+                        {isTtsModel(model) && p.name !== "language" && p.default == null && <button
                           className={"sl-adv-opt" + (cur === "" ? " sel" : "")}
                           onClick={() => setOptionValues((prev) => { const next = { ...prev }; delete next[p.name]; return next; })}
                         >Default</button>}

@@ -31,12 +31,12 @@ from ..db_paths import get_db_path
 from ..deps import account_actor_uid, actor_id, current_account, resolve_agent_account, expected_account_differs, session_token, realtime_scope
 from ..emailnorm import norm_email
 from ..mcp_models import StrictModel
-from ..models import GenRequestIn, WorkspaceContext, seedance_audio_reference_error
+from ..models import GenRequestIn, WorkspaceContext, prompt_reference_rule_error, seedance_audio_reference_error
 from ..repo import mcp_v2 as store
 from ..services import agent_chat, auth, cli_bridge, thumbs, reference_match, upload_limits, asset_tree
 from ..services import mcp_screen
 from ..services.auth import hub_id  # main·시험은 mcp_v2.hub_id 로 부른다
-from ..services.seedance_draft import fresh_params
+from ..services.seedance_draft import DRAFT_MODELS, fresh_params
 from ..services.async_tools import to_thread_non_abandon
 from ..services.path_safety import safe_join
 from . import _proxy, asset_sync, assets, gen_requests, generation, library, manage, mcp, projects
@@ -1015,6 +1015,11 @@ class PlanIn(StrictModel):
     items: list[PlanItem] = Field(min_length=1, max_length=20)
 
 
+# 값을 안 주면 채우는 모델 옵션 — 화면 useModels.MODEL_DEFAULT_OVERRIDE 와 같은 값. Kling 4.5 Preview Generation mode 는
+#  'Default(아무것도 안 보냄)' 없이 늘 보낸다(Jay 2026-12-18 · 힉스필드 웹 기본 Director).
+_PARAM_DEFAULTS = {"kling_4_5_preview": {"prompt_mode": "director"}}
+
+
 def _validate_params(params, schema):
     fields = {p["name"]: p for p in schema.get("params", []) if isinstance(p, dict) and p.get("name")}
     for name, value in params.items():
@@ -1045,12 +1050,18 @@ async def _validate_items(ctx, items, ws):
             raise HTTPException(422, "Draft 완성은 앱에서 원본 생성물을 선택해 실행하세요.",
                                 headers={"X-MVHub-MCP-Error": "invalid_option"})
         schema = await generation.model_params(item["model"])
-        if item["model"] == "seedance_2_5" and not any(
+        if item["model"] in DRAFT_MODELS and not any(
             field.get("name") == "draft" for field in schema.get("params", []) if isinstance(field, dict)
         ):
             schema = {**schema, "params": [*schema.get("params", []), {"name": "draft", "type": "boolean"}]}
+        # 준비 때 채운 prompt_mode 가 실행 때 다시 검증된다 — 스키마에 칸이 없어도 같은 결과가 나게 보강한다(배포 1218d 리뷰 B-04)
+        if "prompt_mode" in _PARAM_DEFAULTS.get(item["model"], {}) and not any(
+            field.get("name") == "prompt_mode" for field in schema.get("params", []) if isinstance(field, dict)
+        ):
+            schema = {**schema, "params": [*schema.get("params", []),
+                                           {"name": "prompt_mode", "type": "string", "enum": ["director", "precision"]}]}
         _validate_params(item["params"], schema)
-        item["params"] = fresh_params(item["model"], item["params"])
+        item["params"] = {**_PARAM_DEFAULTS.get(item["model"], {}), **fresh_params(item["model"], item["params"])}
         if item.get("project_id") and item["project_id"] not in {p["id"] for p in available}:
             raise HTTPException(404, "선택한 워크스페이스의 프로젝트를 찾을 수 없습니다.")
         if item.get("folder_path"):
@@ -1061,6 +1072,9 @@ async def _validate_items(ctx, items, ws):
         seedance_error = seedance_audio_reference_error(item["model"], item["references"])
         if seedance_error:
             raise HTTPException(422, seedance_error, headers={"X-MVHub-MCP-Error": "invalid_input"})
+        rule_error = prompt_reference_rule_error(item["model"], item.get("prompt") or "", item["references"])
+        if rule_error:
+            raise HTTPException(422, rule_error, headers={"X-MVHub-MCP-Error": "invalid_input"})
     await asyncio.to_thread(_still_current, ctx)
     return ws
 

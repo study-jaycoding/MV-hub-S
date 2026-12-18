@@ -15,6 +15,25 @@ from unittest.mock import AsyncMock, Mock, patch
 
 
 class CliBridgeContractTests(IsolatedAsyncioTestCase):
+    async def test_kling_cost_preserves_draft_identity_with_stale_schema(self):
+        from app.services import cli_bridge
+
+        model = "kling_4_5_preview"
+        with patch.object(cli_bridge, "_allowed_param_names", return_value={"duration", "resolution"}), \
+             patch.object(cli_bridge, "_COST_CACHE", {}), patch.object(cli_bridge, "_cost_loaded", True), \
+             patch.object(cli_bridge, "_write_cost_cache"), \
+             patch.object(cli_bridge, "_run_json", return_value={"credits_exact": 5}) as run:
+            await cli_bridge.estimate_cost(model, {"resolution": "480p", "duration": 5})
+            await cli_bridge.estimate_cost(model, {"resolution": "1080p"})
+            await cli_bridge.estimate_cost(model, {"resolution": "1080p", "duration": 5,
+                                                   "draft_job_id": "remote", "draft": False})
+        draft, normal, finish = [call.args for call in run.await_args_list]
+        self.assertEqual(draft[draft.index("--draft") + 1], "true")
+        self.assertNotIn("--draft", normal)
+        self.assertNotIn("--duration", finish)
+        self.assertEqual(finish[finish.index("--draft") + 1], "false")
+        self.assertEqual(finish[finish.index("--draft_job_id") + 1], "remote")
+
     async def test_waiting_status_is_treated_as_pending(self):
         from app.services import cli_bridge
 

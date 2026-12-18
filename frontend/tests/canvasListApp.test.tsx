@@ -10,6 +10,7 @@ type ScreenArgs = Parameters<typeof import("../src/lib/useMcpScreenActions").use
 type PromptProps = ComponentProps<typeof import("../src/components/SpotlightPrompt").SpotlightPrompt>;
 let view: ReturnType<typeof createRenderRoot>;
 let rows: Scene[];
+let trashRows: Scene[]; // 휴지통 페이지(코디네이션의 allScenes·trashedScenes 에만 — Jay 12-18 G2 칩)
 let away: Set<string>;
 let whole: boolean;
 let canvasFloating: boolean;
@@ -45,6 +46,7 @@ beforeEach(async () => {
   vi.resetModules(); localStorage.clear(); sessionStorage.clear(); window.name = "";
   window.history.replaceState(null, ""); // 앞 시험의 기록이 새로 고침처럼 이어지지 않게(App 이 처음에 지금 기록의 캔버스 보기를 읽는다)
   rows = [makeScene("A"), { ...makeScene("B"), workspace: { id: "team-b", name: "Team B" } }];
+  trashRows = [];
   away = new Set(); whole = false; canvasFloating = false; fixed = false; running = false; rejectSelect = false; deferIo = false; authEmail = "fixture@example.invalid";
   board = null; flushes.length = 0; forwarded.mockClear(); ioRuns.mockClear(); sceneWindowOpen.mockClear();
   installPromptBoundaryMocks();
@@ -69,7 +71,7 @@ beforeEach(async () => {
       const [, bump] = useState(0); refresh = () => bump(v => v + 1); select = setId;
       const actionRef = useRef(null);
       const flush = () => { beforeSelect(); flushes.push("before", "camera", "pending"); };
-      return { scenes: rows, activeSceneId: id, activeScene: rows.find(row => row.id === id), detachedIds: away, sceneAway: !!id && away.has(id),
+      return { scenes: rows, allScenes: [...rows, ...trashRows], trashedScenes: trashRows, activeSceneId: id, activeScene: rows.find(row => row.id === id), detachedIds: away, sceneAway: !!id && away.has(id),
         sceneBinding: null, setSceneBinding: noop, sceneSelGens: [], setSceneSelGens: noop, sceneActionRef: actionRef,
         flushScenePending: noop, flushBeforeSceneLeave: flush, canvasDocument: createCanvasDocumentPort({ flushPending: noop, write: () => true }),
         selectScene: (next: string | null) => { if (rejectSelect) return false; flush(); setId(next); return true; },
@@ -199,6 +201,18 @@ it("툴바에는 [목록 | 캔버스]가 없고 단추는 탭 줄의 첫 탭보�
   const firstTab = bar.querySelector(".scene-tab-wrap, .scene-tab-folder")!;
   expect(listButton().compareDocumentPosition(firstTab) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
+it("목록 카드 빨간 휴지통 칩을 누르면 목록 화면에서 휴지통 창이 열리고 × 로 닫힌다(Jay 12-18 G2)", async () => {
+  trashRows = [{ ...makeScene("P"), name: "Page 3", pageOf: { parentId: "A" }, trashedAt: 5, trashBatch: "b1", trashRoot: "P" }];
+  await mount(); list(); await settle();
+  expect(view.container.querySelector(".page-trash-panel")).toBeNull();
+  const chip = view.container.querySelector<HTMLButtonElement>('[data-canvas-id="A"] .canvas-list-trash-btn')!;
+  expect(chip.getAttribute("aria-label")).toBe("Trash · 1 page"); expect(view.container.querySelector('[data-canvas-id="B"] .canvas-list-trash-btn')).toBeNull();
+  click(chip); await settle();
+  const panel = view.container.querySelector(".page-trash-panel")!;
+  expect(panel.textContent).toContain("Trash · Pages 1"); expect(panel.querySelector(".page-trash-detail > strong")!.textContent).toBe("Page 3");
+  click(button("Close Trash")); await settle(); expect(view.container.querySelector(".page-trash-panel")).toBeNull();
+});
+
 it("씬별 창에는 목록 전환을 제공하지 않는다", async () => { fixed = true; await mount(); expect(listButton()).toBeUndefined(); });
 // 새로 고침(F5) — 브라우저는 지금 기록의 state 를 지킨다. 목록에서 F5 하면 열려 있던 캔버스로 가 버렸다(Jay 12-03)
 const reloadFrom = (cv: object) => window.history.replaceState({ chv: { tab: "compose", focusId: null, ov: null, key: 0, cv } }, "");

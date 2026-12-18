@@ -46,6 +46,7 @@ from . import win_job
 from .atomic_io import atomic_write_text
 from .media_types import media_type_from_url
 from .operational_logging import log_event
+from .seedance_draft import DRAFT_MODELS, fresh_params
 
 # ── CLI 경로 해석 (셰임 함정 회피) ────────────────────────────────────────
 _CLI_PATH: Optional[str] = None
@@ -917,7 +918,7 @@ async def _param_args(
     엉뚱하게 생성(크레딧 소모)되는 것보다 기존 동작 유지가 안전(advisor)."""
     allowed = (await _allowed_param_names(model, allow_stale=True) if allow_stale
                else await _allowed_param_names(model))
-    if model == "seedance_2_5" and allowed:
+    if model in DRAFT_MODELS and allowed:
         # A cached pre-Draft schema must not change the quoted or submitted mode.
         allowed = allowed | {"draft", "draft_job_id"}
     from ..models import audio_cli_params
@@ -1202,9 +1203,12 @@ async def estimate_cost(
         params = {key: value for key, value in (params or {}).items() if key in {"duration", "resolution"}}
     if _model_refresh_state().stopping:
         raise CLIError("Model metadata is shutting down")
-    if model == "seedance_2_5" and not (params or {}).get("draft_job_id"):
-        from .seedance_draft import fresh_params
-        params = fresh_params(model, params)
+    draft_rule = DRAFT_MODELS.get(model)
+    if draft_rule:
+        if (params or {}).get("draft_job_id"):
+            params = {key: value for key, value in params.items() if key not in draft_rule.omit}
+        else:
+            params = fresh_params(model, params)
     _load_cost_cache()
     now = time.monotonic()
     cached_names = model in _PARAM_NAMES_CACHE and (

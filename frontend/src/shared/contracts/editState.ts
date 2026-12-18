@@ -46,6 +46,9 @@ export type EditStateV1 = {
 
 export type SavedEditState = EditStateV1 & { model: string; params: Record<string, unknown> };
 
+// 공통 계약은 lib를 불러올 수 없어 초안 화질을 여기서 seedanceDraft와 공유한다.
+export const draftResolutions = { seedance_2_5: "480p", kling_4_5_preview: "480p" } as const;
+
 export function exceedsEditLimits(state: SavedEditState): boolean {
   const items = state.kind === "image" ? state.items : state.sheets.flatMap(s => s.items);
   if (items.length > 500) return true;
@@ -55,8 +58,8 @@ export function exceedsEditLimits(state: SavedEditState): boolean {
     points += item.points.length;
     if (item.points.length > 5000 || points > 20000) return true;
   }
-  // fresh_params 가 Seedance 480p 에 붙이는 값까지 계산한다.
-  const params = state.model === "seedance_2_5" && state.params.resolution === "480p"
+  const draft = draftResolutions[state.model as keyof typeof draftResolutions];
+  const params = draft && state.params.resolution === draft
     ? { ...state.params, draft: true } : state.params;
   return new TextEncoder().encode(JSON.stringify({ ...state, params })).length > 256 * 1024;
 }

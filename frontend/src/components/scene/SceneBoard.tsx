@@ -4,6 +4,8 @@ import { unifiedPorts, unifiedTargetAt, unifiedEdgesAt } from "../../lib/unified
 import { UnifiedCards } from "./UnifiedCards";
 import { useUnifiedBoard, type UnifiedHit, type UnifiedBox } from "../../lib/useUnifiedBoard";
 import { useSceneAssetFolderCounts } from "../../lib/useSceneAssetFolderCounts";
+import { DRAG_TYPES } from "../../lib/dragTypes";
+import { parseSceneFolderDrag } from "../../lib/sceneSet";
 import { isSceneTrashed } from "../../lib/sceneTrash";
 import { TableCard, TablePlacementPreview, type TableGhost } from "./cards/TableCard";
 import { PageCard, PagePlacementPreview } from "./cards/PageCard";
@@ -58,7 +60,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { CSSProperties, MutableRefObject, ReactNode, SetStateAction } from "react";
+import type { CSSProperties, DragEvent as ReactDragEvent, MutableRefObject, ReactNode, SetStateAction } from "react";
 import { api } from "../../api";
 import type { CanvasDocumentPort, CanvasTarget } from "../../features/canvas/api";
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../../lib/workspaceCommand";
@@ -223,7 +225,7 @@ import { SCENE_NODE_CATALOG } from "../../lib/sceneNodeCatalog";
 import { SceneNodeIcon } from "./SceneNodeIcon";
 import { useSceneDragSession } from "../../lib/useSceneDragSession";
 import type { SceneLayerMove, SceneNativeResultDrag } from "../../lib/useSceneCardMove";
-import { useSceneViewport, type ScenePageJump } from "../../lib/useSceneViewport";
+import { SCENE_WINDOW_SELECTOR, useSceneViewport, type ScenePageJump } from "../../lib/useSceneViewport";
 import { boardShown, readQuickmark, useQuickmarkKeys, writeQuickmark, type QuickmarkNotice } from "../../lib/quickmarks";
 import { QuickmarkToast } from "../common/QuickmarkToast";
 import { getSceneZoomPct, subscribeSceneZoomPct } from "../../lib/sceneZoomStore";
@@ -233,7 +235,7 @@ import { nativeDragTraceEnabled, traceNativeDropSegment, registerNativeDropTrace
   hasNativeDropTrace, needsNativeDropRenderCounts, traceNativeDropObservation, type NativeGenerationDragOptions, type NativeDropTrace } from "../../lib/assetsApi";
 import { useSceneClipboardDrop, type SceneHubDropItem } from "../../lib/useSceneClipboardDrop";
 import { useSceneCardResize } from "../../lib/useSceneCardResize";
-import { releaseSceneDragPointer, useSceneCardMove, sceneCardMoveTargets } from "../../lib/useSceneCardMove";
+import { isResultNativeDragActive, releaseSceneDragPointer, useSceneCardMove, sceneCardMoveTargets } from "../../lib/useSceneCardMove";
 import { nativeDragBrowserSupported, prepareNativeGenerationDrag } from "../assets/exportDrag";
 import { useSceneGroupMove } from "../../lib/useSceneGroupMove";
 import { useSceneMarqueeSelection } from "../../lib/useSceneMarqueeSelection";
@@ -5797,6 +5799,35 @@ export function SceneBoard({
           );
   };
 
+  // GPU 판의 SET 카드는 읽기 그림이라 폴더를 못 받는다 — 판이 손가락 아래 SET 을 찾아 편집 형태(SetCard)와 같게 넣는다(Jay 2026-12-18).
+  //  undefined = 폴더 끌기가 아니거나 판 위 창(기존 놓기), null = SET 이 아닌 곳.
+  const folderDropSet = (e: ReactDragEvent) => {
+    if (!unifiedView || ![DRAG_TYPES.folder, DRAG_TYPES.assetFolder].some((type) => e.dataTransfer.types.includes(type))) return undefined;
+    const target = e.target as Element;
+    if (target.closest?.(SCENE_WINDOW_SELECTOR) || !e.currentTarget.contains(target)) return undefined;
+    // 바꾸는 중·결과 창 끌기·보기 모드·다른 창이 연 캔버스는 기존 놓기가 거절·안내한다(Codex 리뷰)
+    if (switchingRef.current || isResultNativeDragActive() || (gpuFlag && !gpuEditRef.current) || !ownsScene(canvasSceneTarget(sceneIdRef.current))) return undefined;
+    const id = unifiedHit(e.clientX, e.clientY)?.id;
+    return id && cardsById.get(id)?.kind === "set" ? id : null;
+  };
+  const onBoardDragOver = (e: ReactDragEvent) => {
+    const setId = folderDropSet(e);
+    if (setId === undefined) return onDragOver(e);
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = setId ? "copy" : "none";
+  };
+  const onBoardDrop = (e: ReactDragEvent) => {
+    const setId = folderDropSet(e);
+    if (setId === undefined) return onDrop(e);
+    e.preventDefault();
+    e.stopPropagation();
+    const folder = setId && parseSceneFolderDrag(e.dataTransfer.getData(DRAG_TYPES.assetFolder) || e.dataTransfer.getData(DRAG_TYPES.folder));
+    if (!setId || !folder) return;
+    cardFns.setNodeSetFolder(setId, folder);
+    cardFns.requestFit(setId);
+  };
+
   return (
     <div
       className={"scene-board" + (cutHeld ? " cutting" : "") + (tempWire ? (tempWire.rev ? " wiring wiring-src" : " wiring") : "") + (railTool === "select" ? "" : ` tool-${railTool}`)}
@@ -5933,9 +5964,9 @@ export function SceneBoard({
         lastMouseRef.current.over = false;
         hideGrabRing();
       }}
-      onDragEnter={onDragOver}
-      onDragOver={onDragOver}
-      onDrop={onDrop}
+      onDragEnter={onBoardDragOver}
+      onDragOver={onBoardDragOver}
+      onDrop={onBoardDrop}
       // 보드 안에서 시작한 브라우저의 끌기(선택한 글자·그림)는 받지 않는다 — 끌 수 있게 만든 것(draggable: 결과 창의 카드)만 예외.
       //  받으면 mousemove·mouseup 이 끊겨 카드가 끌기 상태에 갇힌다(위 onBoardMouseDownCapture 주석과 한 쌍).
       onDragStart={(e) => {

@@ -336,6 +336,27 @@ class CanvasGenerationRecoveryTests(unittest.TestCase):
                 1,
             )
 
+    def test_restart_repair_normalizes_kling_draft(self):
+        source = repo.create_local_generation(
+            {"prompt": "source", "model": "old-model", "params": {"resolution": "480p"}},
+            "me", creator_uid="artist")
+        link = self._link("kling-repair")
+        contract = {
+            "kind": "regenerate", "worker_id": "me", "source_gen_id": source,
+            "workspace": {"scope": "unknown", "id": None, "name": None}, "create": None,
+            "regenerate": RegenerateIn(model="kling_4_5_preview").model_dump(),
+        }
+        email = "artist@example.com"
+        repo.reserve_canvas_gen_request(email, "artist", link["generation_id"], "regenerate", link, contract)
+        repo.import_generation(source, "me", creator_uid="artist", generation_id=link["generation_id"],
+                               workspace={"scope": "personal", "id": None, "name": None})
+        with mock.patch("app.usecases.gen_requests.agent_signals.signal"):
+            repair_canvas_generation_links(email, "artist", [link])
+        claimed = repo.claim_pending_requests(email, 1, workspace_capable=True)[0]
+        for data in (claimed, repo.get_generation(link["generation_id"])):
+            self.assertEqual(data["model"], "kling_4_5_preview")
+            self.assertEqual(data["params"], {"resolution": "480p", "draft": True})
+
     def test_restart_repair_applies_regenerate_options_missed_before_crash(self):
         source_id = repo.create_local_generation(
             {"prompt": "source", "model": "old-model", "params": {}},

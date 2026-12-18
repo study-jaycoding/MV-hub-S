@@ -1,5 +1,5 @@
 import { PageTrashPanel } from "./components/scene/PageTrashPanel";
-import { isSceneTrashed } from "./lib/sceneTrash";
+import { isSceneTrashed, trashCountsByAncestor } from "./lib/sceneTrash";
 import { useMcpScreenActions } from "./lib/useMcpScreenActions";
 import { McpScreenNotice } from "./components/mcp/McpScreenNotice";
 import { CanvasWriterStatus } from "./components/CanvasWriterStatus";
@@ -309,6 +309,9 @@ export default function App() {
     sceneSaveFailing, sceneBackupSkippedIds,
   } = useSceneCoordination(flash, canvasFloating, () => captureCanvasViewRef.current());
   const [pageTrashOpen, setPageTrashOpen] = useState(false);
+  // 목록 카드 빨간 칩(Jay 12-18 G2)으로 열면 그 캔버스 밑 묶음을 맨 위로 — 사이드바 '휴지통'으로 열면 null
+  const [pageTrashFirst, setPageTrashFirst] = useState<string | null>(null);
+  const trashCounts = useMemo(() => trashCountsByAncestor(allScenes), [allScenes]);
   const fixedCanvasScene = currentSceneWindow();
   // 새로 고침해도 목록 화면·들어간 폴더에 남는다(Jay 12-03, 편집 탭과 같이 지금 기록에서) — 캔버스 창엔 목록이 없다
   const [canvasListOpen, setCanvasListOpen] = useState(() => !fixedCanvasScene && !!reloadedCanvasView()?.list);
@@ -3102,7 +3105,7 @@ export default function App() {
           <>
             {showFilters && !sceneCanvasAway && !atCanvasList && (
               <CanvasFolderSidebar
-                pageTrash={{ open: pageTrashOpen, count: trashedScenes.length, onToggle: () => setPageTrashOpen(open => !open) }}
+                pageTrash={{ open: pageTrashOpen, count: trashedScenes.length, onToggle: () => { setPageTrashFirst(null); setPageTrashOpen(open => !open); } }}
                 filters={filters}
                 onChange={patch}
                 projects={projects}
@@ -3139,7 +3142,9 @@ export default function App() {
             }}>
             {/* 첫 공책 전환 복구 알림 — 공책 켬·본 창에서만 스스로 그린다(components/scene/CanvasRestoreNotice) */}
             <CanvasRestoreNotice />
-            {pageTrashOpen && !atCanvasList && <PageTrashPanel scenes={allScenes} onClose={() => setPageTrashOpen(false)} onRestore={restorePages} onDelete={deletePagesForever} />}
+            {/* 목록 화면에서도 그린다 — 목록 카드 빨간 칩이 입구(Jay 12-18 G2) */}
+            {pageTrashOpen && <PageTrashPanel scenes={allScenes} first={pageTrashFirst} onClose={() => { setPageTrashOpen(false); setPageTrashFirst(null); }}
+              onRestore={restorePages} onDelete={deletePagesForever} />}
             {/* 구성탭에도 라이브러리 툴바 — 타입/컬러/태그/공유/코멘트 필터(노드 dim) +
                 fill(블랙바↔꽉채우기) + scale(보드 확대)을 히스토리 보드에 그대로 적용. */}
             {(!sceneCanvasAway || !fixedCanvasScene) && <LibraryToolbar
@@ -3233,7 +3238,8 @@ export default function App() {
               onAction={runTabAction} allowKeep={hubHasFeature("scene_keep_v1")}
               onTabFolder={fixedCanvasScene ? undefined : changeTabFolder} treeSlot={showFilters ? canvasTreeSlot : null}
               openFolder={canvasListFolder} onOpenFolder={openCanvasListFolder} cardScale={canvasListScale}
-              view={canvasListView} onViewChange={setCanvasListView} /> : sceneCanvasAway ? (
+              view={canvasListView} onViewChange={setCanvasListView}
+              trashCounts={trashCounts} onOpenTrash={id => { setPageTrashFirst(id); setPageTrashOpen(true); }} /> : sceneCanvasAway ? (
               <div className="canvas-away" role="status"><CanvasFloatIcon />
                 <span>{t("캔버스가 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")}</span>
               </div>

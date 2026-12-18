@@ -155,6 +155,11 @@ export function generationIssueFor(
   if (executionPhase && ACTIVE_EXECUTION_PHASES.has(executionPhase)) return null;
   if (status !== "failed" && !["failed", "blocked", "recovery_required"].includes(executionPhase || "")) return null;
   // 공용 분류와 같은 기준으로 뽑은 오류 줄의 맨 앞에서만 찾는다 — 명령 인자·부분 응답·JSON 의 사용자 글·프롬프트 경계 뒤는 원인으로 보지 않는다.
+  if (generationErrorMatches(error, /^Completed Kling 4\.5 Preview draft not found(?:$|[\s.!?;:—])/)) {
+    return { code: "invalid_input", title: t("드래프트를 찾을 수 없습니다"),
+      detail: t("Higgsfield에서 원본 드래프트를 찾을 수 없습니다"),
+      action: t("다시 요청하기 전에 Higgsfield에서 제출 내역을 확인하세요") };
+  }
   if (isDraftExpiredError(error)) {
     return { code: "invalid_input", title: t("드래프트 만료"), detail: t("드래프트 만료 · 새 드래프트를 만드세요"), action: t("새 드래프트를 만드세요") };
   }

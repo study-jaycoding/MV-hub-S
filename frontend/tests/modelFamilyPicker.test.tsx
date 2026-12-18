@@ -46,6 +46,8 @@ it("계열 판정은 모델 코드 앞부분으로, 모르는 모델은 null", (
   expect(modelFamily("happy_wan")).toBe("happywan"); // Wan 3.0 과 따로(Jay 12-08)
   expect(modelFamily("happy_wan_prime")).toBe("happywan");
   expect(modelFamily("kling_4_5_preview")).toBe("kling");
+  expect(modelFamily("muse_image_2_0")).toBe("muse"); // Meta Muse(Jay 12-18)
+  expect(modelFamily("muse_video_2_0")).toBe("muse");
   expect(modelFamily("flux_kontext")).toBeNull();
   expect(modelFamily("")).toBeNull();
 });
@@ -53,7 +55,10 @@ it("계열 판정은 모델 코드 앞부분으로, 모르는 모델은 null", (
 it("이미지: 타일 2개(글씨 없음)·고른 모델 계열이 먼저 열리고, 타일을 누르면 그 계열 줄만 보이며, 줄을 누르면 그 모델이 골라진다", () => {
   const onPick = bar("image", "nano_banana_flash", IMAGE_MODELS);
   expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Nano Banana", "GPT Image"]);
-  expect(tabs().every((t) => t.textContent === "")).toBe(true); // 아이콘만 — 글씨 없음
+  // 아이콘만 — 이름은 마우스를 올리면 뜨는 앱 말풍선 하나뿐. 브라우저 기본 title 말풍선은 글자가 잘려 뺐다(Jay 12-18 A안)
+  expect(tabs().every((t) => !t.hasAttribute("title") && t.textContent === t.getAttribute("aria-label")
+    && t.querySelector(".sl-fam-tip")?.getAttribute("aria-hidden") === "true")).toBe(true);
+  expect(host.querySelector(".sl-dropdown")!.classList.contains("sl-dd-fams")).toBe(true); // 탭이 있으면 창이 탭에 맞게 넓어진다
   expect(tabs()[0].classList.contains("on")).toBe(true);
   expect(rowNames()).toEqual(["Nano Banana 2", "Nano Banana 2.1", "Nano Banana 2 Lite", "Nano Banana Pro"]);
   expect(host.querySelectorAll(".sl-dropdown .sl-dd-item.has-ic svg.sl-fam-ic")).toHaveLength(4);
@@ -99,19 +104,21 @@ it("이미지 목록은 넓히지 않는다(설명이 없는 줄)", () => {
   expect(host.querySelector(".sl-dropdown")!.classList.contains("sl-dd-wide")).toBe(false);
 });
 
-it("이미지 목록(ALLOWED): GPT 2.6·Flare·Seedream 5.5·Pro·Flash·Lite 가 들어 있고, 타일은 3계열", () => {
+it("이미지 목록(ALLOWED): GPT 2.6·Flare·Seedream 5.5·Pro·Flash·Lite·Muse Image 2.0 이 들어 있고, 타일은 4계열", () => {
   expect(ALLOWED.image).toEqual(expect.arrayContaining(["gpt_image_2_6", "gpt_image_2_6_flare", "seedream_5_5", "seedream_v5_pro", "seedream_5_0_flash", "seedream_v5_lite"]));
   expect(ALLOWED.image[0]).toBe("nano_banana_3"); // 기본 모델 — Jay 12-09 Nano Banana 2 와 순서를 바꿈
   expect(inferModelType("seedream_v5_pro")).toBe("image");
   expect(inferModelType("seedream_5_5")).toBe("image");
   bar("image", "seedream_5_5", ALLOWED.image.map((code) => m(code, MODEL_DISPLAY_NAMES[code] ?? code)));
-  expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Nano Banana", "GPT Image", "Seedream"]);
+  expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Nano Banana", "GPT Image", "Seedream", "Muse"]); // Muse 는 맨 뒤(12-18)
   expect(tabs()[2].classList.contains("on")).toBe(true); // 고른 모델의 계열
   expect(rowNames()).toEqual(["Seedream 5.5", "Seedream 5.0 Pro", "Seedream 5.0 Flash", "Seedream 5.0 Lite"]);
   act(() => tabs()[1].click());
   expect(rowNames()).toEqual(["GPT Image 2.6", "GPT Image 2.6 Flare", "GPT Image 2.5", "GPT Image 2"]);
   act(() => tabs()[0].click());
   expect(rowNames()).toEqual(["Nano Banana 3", "Nano Banana 2.1", "Nano Banana 2", "Nano Banana 2 Lite", "Nano Banana Pro"]);
+  act(() => tabs()[3].click());
+  expect(rowNames()).toEqual(["Muse Image 2.0"]);
 });
 
 it("이미지: 고른 모델이 GPT 계열이면 GPT 타일이 먼저 열린다", () => {
@@ -129,24 +136,26 @@ it("영상: 계열이 하나(Seedance)면 타일 없이 줄 아이콘만, 모델
   expect(rowNames()).toContain("Seedance 2.0 Mini");
 });
 
-it("영상 목록(ALLOWED): Jay 가 고른 11개가 들어 있고 타일은 7계열, 계열마다 그 모델만 보인다", () => {
+it("영상 목록(ALLOWED): Jay 가 고른 12개가 들어 있고 타일은 8계열, 계열마다 그 모델만 보인다", () => {
   const added = ["kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2",
-    "happy_wan", "happy_wan_prime", "kling_4_5_preview"];
+    "happy_wan", "happy_wan_prime", "kling_4_5_preview", "muse_video_2_0"];
   expect(ALLOWED.video).toEqual(expect.arrayContaining(added));
   expect(ALLOWED.video.slice(0, 3)).toEqual(["seedance_2_5", "seedance_2_0", "seedance_2_0_mini"]); // 기본 모델은 그대로
   for (const code of added) expect(inferModelType(code)).toBe("video");
   bar("video", "seedance_2_5", ALLOWED.video.map((code) => m(code, MODEL_DISPLAY_NAMES[code] ?? code)));
   // 계열 순서 = Jay 11-27 시안(Seedance·MAGI·MiniMax·Kling·Google·Wan) + 12-08 Happy Wan 추가 → 12-09 Jay 가 MAGI 와 자리 바꿈 → 12-16 Kling 을 Happy Wan 다음으로
-  expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Seedance", "Happy Wan", "Kling", "MAGI", "MiniMax", "Gemini Omni", "Wan"]);
+  //  → 12-18 Muse 를 Kling 바로 뒤에
+  expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Seedance", "Happy Wan", "Kling", "Muse", "MAGI", "MiniMax", "Gemini Omni", "Wan"]);
   expect(rowNames()).toEqual(["Seedance 2.5", "Seedance 2.0", "Seedance 2.0 Fast", "Seedance 2.0 Mini"]); // 2.0 은 Fast 변형 줄이 따로
   const rowsOf = (i: number) => { act(() => tabs()[i].click()); return rowNames(); };
   expect(rowsOf(1)).toEqual(["Happy Wan", "Happy Wan Prime"]);
   expect(host.querySelectorAll(".sl-dropdown .sl-dd-item.has-ic svg.sl-fam-ic")).toHaveLength(2); // 줄마다 Happy Wan 아이콘
   expect(rowsOf(2)).toEqual(["Kling 4.5 Preview", "Kling 4.0", "Kling 4.0 Flash"]); // 계열 안 새 판이 먼저(12-15)
-  expect(rowsOf(3)).toEqual(["MAGI-2"]);
-  expect(rowsOf(4)).toEqual(["MiniMax H3", "MiniMax H3 Max"]);
-  expect(rowsOf(5)).toEqual(["Gemini Omni Flash 1.2"]);
-  expect(rowsOf(6)).toEqual(["Wan 3.0", "Wan 3.0 Prime"]);
+  expect(rowsOf(3)).toEqual(["Muse Video 2.0"]);
+  expect(rowsOf(4)).toEqual(["MAGI-2"]);
+  expect(rowsOf(5)).toEqual(["MiniMax H3", "MiniMax H3 Max"]);
+  expect(rowsOf(6)).toEqual(["Gemini Omni Flash 1.2"]);
+  expect(rowsOf(7)).toEqual(["Wan 3.0", "Wan 3.0 Prime"]);
 });
 
 it("계열을 모르는 모델이 섞이면 기존 평평한 목록(타일·아이콘 없음)", () => {

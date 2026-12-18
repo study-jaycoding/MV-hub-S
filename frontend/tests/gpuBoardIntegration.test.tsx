@@ -24,6 +24,7 @@ import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit
 import { strokeFromPoints } from "../src/lib/sceneStroke";
 import { api } from "../src/api";
 import { DRAG_TYPES } from "../src/lib/dragTypes";
+import { encodeSceneFolderDrag } from "../src/lib/sceneSet";
 import { v3Fixture, v3ImageRefsFixture } from "./comfyDynamicFixture";
 import { comfyInputPorts, comfyPortDelta, collectListInputs, resolvePortEdges, buildEdgeGeometry, edgeClassName } from "../src/lib/sceneEdges";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
@@ -3388,6 +3389,38 @@ it("400장 판의 반복 위치 검색은 포트를 다시 만들지 않는다",
     expect(fixture.hit!(30, 30)).toMatchObject({ id: "c0", part: "card" });
   }
   expect(vi.mocked(unifiedPorts).mock.calls.length).toBe(0);
+});
+
+// Jay 2026-12-18: GPU 판의 SET 카드는 읽기 그림이라 폴더 끌어 놓기가 안 들어갔다 — 판이 손가락 아래 SET 에 넣는다.
+it.each([DRAG_TYPES.folder, DRAG_TYPES.assetFolder])("GPU 판에서 폴더(%s)를 SET 위에 놓으면 그 SET 에 들어가고, 다른 곳은 받지 않는다", async type => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show([{ id: "set", kind: "set", x: 0, y: 0, w: 152, h: 130, setCfg: {} }, textCard("t", 300, 0),
+    { id: "set2", kind: "set", x: 600, y: 0, w: 152, h: 130, setCfg: {} }], "gpu-set-drop"); await flush(); await atlasReady();
+  expect(phase()).toBe("gpu");
+  expect(host.querySelector('.scene-card[data-id="set"] .scene-setnode-folder')).toBeNull(); // 편집 형태가 아니라 GPU 그림
+  expect(fixture.hit!(30, 30)?.id).toBe("set"); expect(fixture.hit!(180, 30)?.id).toBe("t");
+  expect(fixture.hit!(330, 30)?.id).toBe("set2"); expect(fixture.hit!(900, 500)).toBeNull();
+  const folder = { projectId: "p1", projectName: "Proj", path: "shots/a" };
+  const drag = async (name: string, clientX: number, clientY: number) => {
+    const dataTransfer = { types: [type], files: [], items: [], dropEffect: "", getData: (t: string) => t === type ? encodeSceneFolderDrag(folder) : "" };
+    const event = Object.assign(new MouseEvent(name, { bubbles: true, cancelable: true, clientX, clientY }), { dataTransfer });
+    await act(async () => { board().dispatchEvent(event); });
+    return { prevented: event.defaultPrevented, effect: dataTransfer.dropEffect };
+  };
+  // SET 아닌 카드·빈 곳: 받지 않고 저장도 없다
+  expect(await drag("dragover", 180, 30)).toEqual({ prevented: true, effect: "none" });
+  await drag("drop", 180, 30); await drag("drop", 900, 500); await flush();
+  expect(onChange).not.toHaveBeenCalled();
+  // SET 위: 받는 커서, 놓으면 SET 폴더 저장
+  expect(await drag("dragover", 30, 30)).toEqual({ prevented: true, effect: "copy" });
+  await drag("drop", 30, 30); await flush();
+  expect(onChange).toHaveBeenCalled();
+  const saved = onChange.mock.calls.at(-1)![0].cards as SceneCard[];
+  expect(saved.find(card => card.id === "set")?.setCfg?.folder).toEqual(folder);
+  expect(saved.find(card => card.id === "set2")?.setCfg?.folder).toBeUndefined(); // 손가락 아래 SET 하나만
+  expect(saved.find(card => card.id === "t")).not.toHaveProperty("setCfg");
+  await drag("drop", 330, 30); await flush(); // 두 번째 SET 위 — 늘 첫 SET 을 고르는 구현이면 여기서 틀린다
+  expect((onChange.mock.calls.at(-1)![0].cards as SceneCard[]).find(card => card.id === "set2")?.setCfg?.folder).toEqual(folder);
 });
 
 const listGeneration = (id: string) => ({

@@ -464,6 +464,7 @@ async def claim_gen_requests(
     media_v2_capable: bool = False,
     audio_models_v1_capable: bool = False,
     video_voice_v1_capable: bool = False,
+    kling_45_v2_capable: bool = True,
 ) -> list[dict]:
     """에이전트의 빈 슬롯만큼 대기 요청을 claim하고 카드 상태·알림을 함께 갱신한다."""
     agent_signals.touch(email)
@@ -507,6 +508,7 @@ async def claim_gen_requests(
         **({"media_v2_capable": True} if media_v2_capable else {}),
         **({"audio_models_v1_capable": True} if audio_models_v1_capable else {}),
         **({"video_voice_v1_capable": True} if video_voice_v1_capable else {}),
+        **({} if kling_45_v2_capable else {"kling_45_v2_capable": False}),
         sweep_expired=False,
     )
     claimed_needs_refresh = False

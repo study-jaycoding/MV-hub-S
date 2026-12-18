@@ -1020,7 +1020,7 @@ def test_gen_request_adapter_builds_claim_url_in_one_place():
     # submission-stage: 신 서버에서는 CLI 호출 전/후 상태를 분리한다.
     assert parse_qs(parsed.query) == {
         "limit": ["16"],
-        "capability": ["workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1"],
+        "capability": ["workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1,kling-45-v2"],
         "agent_id": ["agent-1"],
     }
     assert call.kwargs == {"token": "token-1"}
@@ -1038,7 +1038,7 @@ def test_agent_pending_exists_uses_read_only_workspace_capable_route():
     assert call.args[0] == "GET"
     assert parsed.path == "/api/gen-requests/pending-exists"
     assert parse_qs(parsed.query) == {
-        "capability": ["workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1"],
+        "capability": ["workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1,kling-45-v2"],
         "agent_id": ["agent-1"],
     }
     assert call.kwargs == {"token": "token-1"}
@@ -2029,6 +2029,112 @@ def test_seedance_finish_keeps_draft_flags_and_original_mode_before_submission(r
     assert fingerprint["params"] == request["params"]
 
 
+@pytest.mark.parametrize("options,invalid", [
+    ({"draft": True, "resolution": "480p"}, [{"draft": False}, {"draft_job_id": "other"}, {"resolution": "1080p"}]),
+    ({"draft": False, "draft_job_id": "Job-A", "resolution": "1080p"},
+     [{"draft_job_id": "Job-B"}, {"resolution": "4k"}, {"draft": True}]),
+])
+def test_kling_recovery_identity(options, invalid):
+    agent = _load_agent()
+    model = "kling_4_5_preview"
+    request = {"submission_started_at": "2026-12-18 00:00:00",
+               "fingerprint": agent._submission_fingerprint(model, "same", options, set(options), [])}
+    job = {"id": "candidate", "job_type": model, "created_at": "2026-12-18T00:00:01Z"}
+
+    def matches(params):
+        return agent._matches_submission_fingerprint(request, {**job, "params": {"prompt": "same", **params}})
+
+    assert matches(options) is True
+    assert matches({}) is None
+    for key in ("resolution", "draft_job_id" if options.get("draft_job_id") else "draft"):
+        assert matches({k: v for k, v in options.items() if k != key}) is None
+    for changes in invalid:
+        assert matches({**options, **changes}) is False
+
+
+@pytest.mark.parametrize("change", [{"resolution": "1080P"}, {"draft_job_id": "job-a"}])
+def test_kling_recovery_case_only_is_inconclusive(change):
+    agent = _load_agent()
+    model = "kling_4_5_preview"
+    options = {"draft": False, "draft_job_id": "Job-A", "resolution": "1080p"}
+    request = {"submission_started_at": "2026-12-18 00:00:00",
+               "fingerprint": agent._submission_fingerprint(model, "same", options, set(options), [])}
+    job = {"id": "candidate", "job_type": model, "created_at": "2026-12-18T00:00:01Z",
+           "params": {"prompt": "same", **options, **change}}
+    assert agent._matches_submission_fingerprint(request, job) is None
+
+
+def test_seedance_recovery_still_accepts_omitted_defaults():
+    agent = _load_agent()
+    options = {"draft": True, "resolution": "480p"}
+    request = {"submission_started_at": "2026-12-18 00:00:00",
+               "fingerprint": agent._submission_fingerprint("seedance_2_5", "same", options, set(options), [])}
+    job = {"id": "candidate", "job_type": "seedance_2_5", "created_at": "2026-12-18T00:00:01Z",
+           "params": {"prompt": "same", "resolution": "480p"}}
+    assert agent._matches_submission_fingerprint(request, job)
+
+
+def test_kling_fresh_keeps_draft_in_stale_schema():
+    agent = _load_agent()
+    params = {"resolution": "480p", "draft": True}
+    request = {**_submission_request(), "model": "kling_4_5_preview", "params": params}
+    with patch.object(agent, "_allowed_params", return_value={"resolution"}), \
+         patch.object(agent, "_ensure_request_workspace", return_value=("ws-test", None)), \
+         patch.object(agent, "_begin_submission", return_value=False) as begin, \
+         patch.object(agent, "_release_claim"), patch.object(agent, "_run_cli_json") as create:
+        agent._submit_one("hub", "token", "fake-cli", "user@example.invalid", request,
+                          {}, {}, agent.Lock(), agent.Lock(), "agent")
+    assert begin.call_args.args[-1]["params"] == params
+    create.assert_not_called()
+
+
+def _kling_finish_submission(agent, params, prompt="test prompt"):
+    request = {**_submission_request(), "model": "kling_4_5_preview", "params": params, "prompt": prompt,
+               "references": [{"file_path": "ref", "type": "image", "role": "@Image1"}]}
+    with patch.object(agent, "_allowed_params", return_value={"resolution", "prompt_mode"}), \
+         patch.object(agent, "_ensure_request_workspace", return_value=("ws-test", None)), \
+         patch.object(agent, "_begin_submission", return_value=True) as begin, \
+         patch.object(agent, "_seedance_mode_for_refs", return_value=(params, None)) as first, \
+         patch.object(agent, "_reference_mode_for_refs", return_value=(params, None)) as second, \
+         patch.object(agent, "_run_cli_json", return_value=(["12345678-1234-1234-1234-123456789abc"], None)) as create, \
+         patch.object(agent, "_anchor_tracked_safe"), patch.object(agent, "_fail") as fail:
+        tracked = agent._submit_one("hub", "token", "fake-cli", "user@example.invalid", request,
+                                    {"ref": "https://example.invalid/input.png"}, {}, agent.Lock(), agent.Lock(), "agent")
+    fail.assert_not_called()
+    first.assert_not_called()
+    second.assert_not_called()
+    return request, tracked, begin.call_args.args[-1], create.call_args.args
+
+
+@pytest.mark.parametrize("extra", [{}, {"prompt_mode": "director", "duration": 3, "aspect_ratio": "16:9"}])
+def test_kling_finish_only_sends_original_and_resolution(extra):
+    agent = _load_agent()
+    params = {"draft": False, "draft_job_id": "remote", "resolution": "1080p"}
+    request, tracked, fingerprint, args = _kling_finish_submission(agent, {**params, **extra})
+    assert args == ("fake-cli", "generate", "create", request["model"], "--draft_job_id", "remote", "--resolution", "1080p")
+    assert fingerprint["params"] == params
+    assert fingerprint["prompt_sha256"] == hashlib.sha256(request["prompt"].encode()).hexdigest()
+    assert fingerprint["submitted_refs"] == fingerprint["arg_order"] == fingerprint["reference_roles"] == []
+    with patch.object(agent, "_resolve_ref") as resolve:
+        agent._resolve_refs_for("hub", "token", [request])
+    resolve.assert_not_called()
+    assert tracked["expected_image_inputs"] == 0
+
+
+def test_kling_finish_empty_medias_is_not_a_missing_image():
+    agent = _load_agent()
+    params = {"draft": False, "draft_job_id": "remote", "resolution": "1080p"}
+    request, tracked, fingerprint, _ = _kling_finish_submission(agent, params)
+    job = {"id": tracked["job_id"], "status": "completed", "job_type": request["model"],
+           "result_url": "https://example.invalid/done.mp4", "params": {**params, "medias": []}}
+    with patch.object(agent, "_report_reconcile", return_value=(200, {"outcome": "applied", "asset_saved": True})) as report, \
+         patch.object(agent, "_suppress_job"):
+        assert agent._finalize_tracked_job("hub", "token", "fake-cli", tracked, job, detailed=True)
+        assert "force_fail_reason" not in report.call_args.kwargs
+    from app.repo.gen_requests import _reference_delivery_check
+    assert _reference_delivery_check(fingerprint["submitted_refs"], job)["status"] == "matched"
+
+
 def test_agent_rejects_conflicting_draft_options_before_submission():
     agent = _load_agent()
     request = {**_submission_request(), "model": "seedance_2_5",
@@ -2248,7 +2354,7 @@ def test_agent_submission_stage_adapters_match_server_contract():
     begin_call, release_call, recovery_call = http.call_args_list
     begin_url = urlsplit(begin_call.args[1])
     assert begin_url.path == "/api/gen-requests/request-1/begin-submission"
-    assert parse_qs(begin_url.query) == {"agent_id": ["agent-1"], "capability": ["media-v2,audio-models-v1,video-voice-v1"]}
+    assert parse_qs(begin_url.query) == {"agent_id": ["agent-1"], "capability": ["media-v2,audio-models-v1,video-voice-v1,kling-45-v2"]}
     release_url = urlsplit(release_call.args[1])
     assert release_url.path == "/api/gen-requests/request-1/release-claim"
     assert parse_qs(release_url.query) == {"agent_id": ["agent-1"]}
@@ -3086,12 +3192,17 @@ def test_reference_rule_error_blocks_combinations_the_cli_rejects():
         assert agent._reference_rule_error(model, {}, [image, video, audio]) is None
         assert agent._reference_rule_error(model, {}, [start, image])
         assert agent._reference_rule_error(model, {}, [end, audio])
-    # Kling 4.5 Preview(2026-12-15 CLI·견적): 시작·끝 프레임 그림만 · 역할 없는 그림 1장은 --image(=시작 프레임) · 끝 프레임 단독 가능
+    # Kling 4.5 Preview(2026-12-18 힉스필드 설명·견적): 참고 이미지 여러 장 · 프레임과 못 섞음 · 끝 프레임 단독 가능 · 영상·오디오 없음
     k45 = "kling_4_5_preview"
-    for ok in ([start], [end], [start, end], [image], [image, end], []):
+    for ok in ([start], [end], [start, end], [image], [image, {**image, "file_path": "b.png"}], []):
         assert agent._reference_rule_error(k45, {}, ok) is None, ok
-    for bad in ([start, image], [image, {**image, "file_path": "b.png"}], [end, end], [video], [start, audio]):
-        assert "시작 프레임 1장·끝 프레임 1장" in agent._reference_rule_error(k45, {}, bad), bad
+    for bad in ([start, image], [image, end]):
+        assert "다른 레퍼런스와 함께 쓸 수 없습니다" in agent._reference_rule_error(k45, {}, bad), bad
+    for bad in ([video], [image, audio]):
+        assert "영상·오디오 레퍼런스를 받지 않습니다" in agent._reference_rule_error(k45, {}, bad), bad
+    # 배포 1218d 리뷰 B-05 — 시작·끝 프레임은 한 장씩(끝 단독은 위에서 허용 그대로)
+    for bad in ([start, {**start, "file_path": "b.png"}], [end, {**end, "file_path": "b.png"}], [start, end, {**end, "file_path": "b.png"}]):
+        assert "한 장씩만" in agent._reference_rule_error(k45, {}, bad), bad
 
 
 def test_reference_count_error_follows_the_measured_per_model_limits():
@@ -3117,7 +3228,11 @@ def test_reference_count_error_follows_the_measured_per_model_limits():
         ("magi_2", refs(image=10, video=5, audio=5), False), ("magi_2", refs(image=11), True), ("magi_2", refs(audio=6, image=1), True),
         ("happy_wan", refs(image=50, video=10, audio=10), False), ("happy_wan", refs(image=51), True),
         ("happy_wan_prime", refs(video=11), True), ("happy_wan_prime", refs(audio=11, image=1), True),
-        ("kling_4_5_preview", refs(start=1, end=1), False), ("kling_4_5_preview", refs(image=1, start=1, end=1), True),
+        ("kling_4_5_preview", refs(image=10), False), ("kling_4_5_preview", refs(image=11), True),
+        # Muse 2.0(2026-12-18 힉스필드 설명 값) — 화면 REF_COUNT_LIMITS 와 같다
+        ("muse_image_2_0", refs(image=10), False), ("muse_image_2_0", refs(image=11), True),
+        ("muse_video_2_0", refs(image=20, video=5, audio=5), False), ("muse_video_2_0", refs(image=21), True),
+        ("muse_video_2_0", refs(video=6), True), ("muse_video_2_0", refs(audio=6, image=1), True),
         # 모든 모델 공통 합계 70(서버 제출 허가 상한) — 한도 표에 없는 모델·종류 제한 없는 칸도
         ("gpt_image_2_6", refs(image=70), False), ("gpt_image_2_6", refs(image=71), True),
         ("seedance_2_5", refs(image=30, video=40), False), ("seedance_2_5", refs(image=30, video=41), True),
@@ -3234,7 +3349,7 @@ def test_submit_one_rejects_small_kling_images_before_the_cli(tmp_path, model, s
     assert fail.called is fails
 
 
-def _frame_submit(agent, tmp_path, model, roles, params, enum=None, prompt=None):
+def _frame_submit(agent, tmp_path, model, roles, params, enum=None, prompt=None, allowed=None, on_fail=None):
     """@Start·@End 역할 제출의 CLI 인자·실패 수·실제 begin 지문을 돌려준다."""
     refs, cache = [], {}
     for index, role in enumerate(roles):
@@ -3246,11 +3361,11 @@ def _frame_submit(agent, tmp_path, model, roles, params, enum=None, prompt=None)
     if prompt is not None:
         request["prompt"] = prompt
     enum = enum or {"text-to-video", "image-to-video", "reference-to-video", "video-edit"}
-    with patch.object(agent, "_allowed_params", return_value={"mode", "duration"}), \
+    with patch.object(agent, "_allowed_params", return_value={"mode", "duration"} if allowed is None else allowed), \
          patch.object(agent, "_param_enum", return_value=enum), \
          patch.object(agent, "_ensure_request_workspace", return_value=("ws", None)), \
          patch.object(agent, "_begin_submission", return_value=True) as begin, \
-         patch.object(agent, "_fail") as fail, \
+         patch.object(agent, "_fail", side_effect=on_fail) as fail, \
          patch.object(agent, "_run_cli_json", return_value=(["12345678-1234-1234-1234-123456789abc"], None)) as run, \
          patch.object(agent, "_anchor_tracked_safe"):
         agent._submit_one("http://hub", "token", "hf", "artist@example.com", request, cache, {}, agent.Lock(), agent.Lock(), "agent")
@@ -3313,8 +3428,8 @@ def test_submit_one_drops_the_no_text_placeholder_only_where_the_cli_makes_the_p
 
 
 def test_submit_one_kling_4_5_preview_sends_frames_without_mode_and_drops_the_placeholder(tmp_path):
-    """Kling 4.5 Preview(CLI 1.2.2: mode 칸 없음·프롬프트 선택·참조 칸 없음) — 프레임은 --start-image·--end-image, 역할 없는 그림은 --image(=시작),
-    글 없이 그림만이면 "(no text)" 를 빼고 복구 대조도 빈 프롬프트를 받는다."""
+    """Kling 4.5 Preview(CLI 1.2.2: mode 칸 없음) — 프레임은 --start-image·--end-image, 역할 없는 그림은 --image(=참고 이미지, 12-18),
+    프레임만이면 "(no text)" 를 빼고 복구 대조도 빈 프롬프트를 받는다. 참고 이미지가 있는데 글이 없으면 CLI 를 부르기 전에 막는다."""
     agent = _load_agent()
     no_mode = {"none"}  # 실제 스키마엔 mode 가 없어 _param_enum 이 mode 값을 못 준다 — Kling 4.0 식 모드 보정이 끼지 않게
     args, failed, fingerprint = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Start", "@End"], {"duration": 5}, no_mode, "(no text)")
@@ -3327,8 +3442,59 @@ def test_submit_one_kling_4_5_preview_sends_frames_without_mode_and_drops_the_pl
     args, failed, _ = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Image1"], {"duration": 5}, no_mode, "a cat walks")
     assert failed == 0 and args[args.index("--prompt") + 1] == "a cat walks"
     assert "--image" in args and "--start-image" not in args
+    args, failed, _ = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Image1", "@Image2"], {"duration": 5}, no_mode, "a cat walks")
+    assert failed == 0 and args.count("--image") == 2 and "--start-image" not in args  # 참고 이미지 여러 장
     args, failed, _ = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Start", "@Image1"], {"duration": 5}, no_mode, "a cat walks")
-    assert failed == 1 and args is None  # 시작 프레임이 둘(CLI: start_image 하나만) — CLI 를 부르기 전에 막는다
+    assert failed == 1 and args is None  # 프레임과 참고 이미지를 섞음(힉스필드 거절) — CLI 를 부르기 전에 막는다
+    for prompt in ("(no text)", ""):
+        args, failed, _ = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Image1"], {"duration": 5}, no_mode, prompt)
+        assert failed == 1 and args is None, prompt  # 참고 이미지에 글 없음
+    assert agent._reference_prompt_error("kling_4_5_preview", "(no text)", [{"role": "@Image1"}]) == "참고 이미지를 쓰면 프롬프트 글이 필요합니다"
+    assert agent._reference_prompt_error("kling_4_5_preview", "(no text)", [{"role": "@Start"}]) is None
+    assert agent._reference_prompt_error("kling4_0", "(no text)", [{"role": "@Image1"}]) is None
+    # 배포 1218d 리뷰 F-03 — Muse 두 모델은 글이 늘 필수(참고만으로는 못 만든다)
+    for model in ("muse_image_2_0", "muse_video_2_0"):
+        for prompt in ("", "(no text)", "  "):
+            assert agent._reference_prompt_error(model, prompt, [{"role": "@Image1"}]) == "이 모델은 프롬프트 글이 있어야 합니다", (model, prompt)
+        assert agent._reference_prompt_error(model, "a cat", [{"role": "@Image1"}]) is None
+
+
+def test_submit_one_kling_4_5_preview_prompt_mode_missing_from_schema_fails_before_begin(tmp_path):
+    """배포 1218d 리뷰 B-04 — 받은 스키마에 prompt_mode 가 없는데 값이 있으면 조용히 빼지도(다른 모드로 과금) 억지로 보내지도
+    (CLI 가 begin 뒤 거절 → '제출 여부 미확인') 않고 begin 전에 사유와 함께 끝낸다. 스키마에 있으면 --prompt_mode 로 나간다."""
+    agent = _load_agent()
+    no_mode = {"none"}
+    params = {"duration": 5, "prompt_mode": "precision"}
+    reasons = []
+    args, failed, begun = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Image1"], params, no_mode, "a cat walks",
+                                        on_fail=lambda *call: reasons.append(call[3]))
+    assert failed == 1 and args is None and begun is None
+    assert reasons == ["이 모델이 Generation mode 를 더는 받지 않습니다 — 업데이트가 필요합니다"]
+    args, failed, begun = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Image1"], params, no_mode, "a cat walks",
+                                        allowed={"mode", "duration", "prompt_mode"})
+    assert failed == 0 and args[args.index("--prompt_mode") + 1] == "precision" and begun is not None
+    # 스키마를 받지 못했으면(빈 집합) 거르지 않는 지금 규칙 그대로 — 막지 않고 보낸다
+    args, failed, begun = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Image1"], params, no_mode, "a cat walks", allowed=set())
+    assert failed == 0 and args[args.index("--prompt_mode") + 1] == "precision" and begun is not None
+    # 완성은 원본 번호·화질만 보낸다 — 남은 prompt_mode 때문에 막히지 않는다
+    finish = {"draft_job_id": "12345678-1234-1234-1234-123456789abc", "resolution": "1080p", "draft": False, "prompt_mode": "precision"}
+    args, failed, begun = _frame_submit(agent, tmp_path, "kling_4_5_preview", [], finish, no_mode, "fixed")
+    assert failed == 0 and "--prompt_mode" not in args and args[args.index("--draft_job_id") + 1] == finish["draft_job_id"]
+
+
+def test_agent_recovery_probe_calls_declare_kling_capability():
+    """배포 1218d 리뷰 B-01 — 복구 조사 목록·보고에 kling-45-v2 를 실어 새 Kling 완성 대조를 아는 에이전트임을 알린다."""
+    agent = _load_agent()
+    with patch.object(agent, "_http", return_value=(200, {"requests": []})) as http:
+        agent._list_recovery_probes("http://hub", "token-1")
+    parsed = urlsplit(http.call_args.args[1])
+    assert parsed.path == "/api/gen-requests/recovery-probes"
+    assert parse_qs(parsed.query) == {"capability": ["kling-45-v2"]}
+    with patch.object(agent, "_http", return_value=(200, {"applied": True})) as http:
+        agent._report_recovery_probe("http://hub", "token-1", "rid", "unreachable", 0)
+    parsed = urlsplit(http.call_args.args[1])
+    assert parsed.path == "/api/gen-requests/rid/recovery-probe"
+    assert parse_qs(parsed.query) == {"capability": ["kling-45-v2"]}
 
 
 @pytest.mark.parametrize("model, params", [
@@ -3634,6 +3800,8 @@ def test_k2_submit_recovery_http_body_masks_url_once_through_real_product_path()
 
 
 @pytest.mark.parametrize("model,draft_job,error,created,expired", [
+    ("kling_4_5_preview", "draft", "CLI 실패: Error: Completed Kling 4.5 Preview draft not found", None, False),
+    ("kling_4_5_preview", "draft", "CLI 실패: Error: Completed Kling 4.5 Preview draft not found", ["12345678-1234-1234-1234-123456789abc"], False),
     ("seedance_2_5", "draft", "CLI 실패: Error: Seedance 2.5 draft has expired — cmd: generate create seedance_2_5", None, True),
     ("seedance_2_5", "draft", "CLI 실패: Seedance 2.5 draft has expired.", None, True),
     ("other", "draft", "CLI 실패: Error: Seedance 2.5 draft has expired", None, False),
@@ -3648,7 +3816,8 @@ def test_k2_submit_recovery_http_body_masks_url_once_through_real_product_path()
 ])
 def test_only_direct_draft_expiry_without_job_is_failed(model, draft_job, error, created, expired):
     agent = _load_agent()
-    request = {**_submission_request(), "model": model, "params": {"draft": False, "resolution": "4k"}}
+    resolution = "1080p" if model == "kling_4_5_preview" else "4k"
+    request = {**_submission_request(), "model": model, "params": {"draft": False, "resolution": resolution}}
     if draft_job:
         request["params"]["draft_job_id"] = draft_job
     with patch.object(agent, "_allowed_params", return_value={"resolution"}), \

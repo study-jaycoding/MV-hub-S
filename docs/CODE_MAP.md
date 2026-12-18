@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -237,7 +237,7 @@ MV Agent 설치·연결: `backend/app/services/agent_chat_install.py`는 실행�
 | 폴더 드롭의 로컬 우선 보관 | `backend/app/db_asset_destination.py`(지정 폴더용 대기열), `backend/app/services/asset_destination.py`(등록 루트·권한 재확인 후 비덮어쓰기 전송·공용 `copy_one`), `frontend/src/components/assets/useAssetDropImport.ts`(로컬 저장 응답·보관 완료 목록 갱신), `frontend/src/components/assets/LocalImportCards.tsx`(실제 imports 원본으로 즉시 미리보기·참조 사용). 캡처의 imp_cap 목적지와 구분 |
 | SET·List의 생성 결과 폴더 배정 | `backend/app/repo/generation_asset_destinations.py`(placeholder와 같은 트랜잭션의 목적지 표·구조 검사), `backend/app/services/asset_destination_admission.py`(상대경로·존재 검사·루트 지문), `backend/app/services/generation_asset_destinations.py`(완료 결과 확보·공용 `copy_one`으로 직접 복사·자기 표의 결과별 완료 및 재시도). 절대경로를 저장하지 않고 현재 루트 지문·요청 신원을 재검사한다. 기존 업로드 대기열은 사용하지 않는다. `asset_sync.py`의 별도 예약 복사 루프에서 실행하며 목적지 수는 생성 횟수를 늘리지 않는다. `sceneGenerationInputs.ts`는 라이브러리 한 곳·어셋 여러 곳을 배정하고 SET이 섞인 List의 충돌만 자료로 반환한다 |
 | 생성 결과와 실제 참조 원본 묶음 | `backend/app/services/asset_bundle.py`(내용 ID·해시 확인 후 ZIP/manifest), `frontend/src/lib/generationBundle.ts`(계정 문맥을 고정한 다운로드), `frontend/src/components/GenerationBundleButton.tsx`(누락 경고·명시적인 부분 다운로드), `backend/app/routers/asset_sync.py`(기존 조회 권한 적용) |
-| Seedance 2.5 Draft 생성·원본 완성 | `backend/app/services/seedance_draft.py`(새 생성과 원격 작업 완성의 순수 규칙), `frontend/src/lib/seedanceDraft.ts`(실제 Draft 판별·완성 요청), `frontend/src/lib/useDraftRequests.ts`(중복 제출 잠금과 확정 실패 해제). 기존 생성 요청·견적·MCP 계획·worker ACK 경계를 재사용 |
+| Seedance 2.5·Kling 4.5 Preview Draft 생성·원본 완성 | `backend/app/services/seedance_draft.py`(모델별 초안·완성 규칙), `frontend/src/lib/seedanceDraft.ts`(실제 Draft 판별·완성 요청), `frontend/src/lib/useDraftRequests.ts`(중복 제출 잠금과 확정 실패 해제). `backend/tests/test_kling_draft.py`에서 Kling 완성 옵션·예약 충돌·제출 전 대조를 검증한다. |
 | Comfy 실제 입력 보존 | `backend/app/services/comfy_asset_provenance.py`(입력 바이트 스냅샷·내용 ID·자격증명 제외), `backend/app/routers/comfy.py`(제출 직전 기록·보호된 입력 조회·결과 연결). 실행 장부를 재사용하고 StaticFiles 밖에 입력 보관 |
 | DB 호환·휴지통 이동 | `backend/app/schema_compat.py`(지원 범위·baseline·검사), `backend/app/services/trash_transfer.py`(전달받은 연결/payload 포트로 단계별 이동/복원). 연결 수명은 db, 기존 payload 의미는 repo.trash가 소유 |
 | 공유·DB 복원 세대 | `backend/app/db.py`의 `capture_share_operation`/`pinned_share_operation`: account/UID+pool epoch를 함께 캡처하고 SQL 진입과 교체를 직렬화. `_proxy.py`·`share_state_reconciler.py`·선택 미디어 보존은 늦은 I/O의 추가 요청·새 DB 정산을 거절 |

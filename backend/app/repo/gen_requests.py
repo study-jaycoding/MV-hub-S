@@ -20,7 +20,8 @@ from ..emailnorm import norm_email
 from ..models import MAX_SUBMITTED_REFS, reference_submit_path
 from ..workspace_context import normalize_workspace_context
 from . import tags
-from .generations import RECOVERY_REQUIRED_NOTE
+from .generations import RECOVERY_REQUIRED_NOTE, _original_draft_options, _override_prompt_model
+from ..services.seedance_draft import DRAFT_MODELS, DraftSourceUnavailable
 
 # protocol=1 remains on no-reference requests; only actual/uncertain references need preservation.
 _ASSET_CONTENT_REFERENCE_GATE = (
@@ -370,7 +371,7 @@ def begin_request_submission(
             return None
         payload = json.loads(row["payload"] or "{}")
         expected = payload.get("params") or {}
-        if payload.get("model") == "seedance_2_5" and (expected.get("draft") is True or expected.get("draft_job_id")):
+        if payload.get("model") in DRAFT_MODELS and (expected.get("draft") is True or expected.get("draft_job_id")):
             actual = (submission_fingerprint or {}).get("params") or {}
             if (
                 not isinstance(actual, dict)
@@ -518,7 +519,7 @@ def get_recovery_request_id_for_generation(
 
 
 def list_recovery_probe_requests(
-    account_email: str, limit: int = 16
+    account_email: str, limit: int = 16, *, kling_45_v2_capable: bool = True
 ) -> list[dict[str, Any]]:
     """같은 계정 에이전트가 읽기 전용으로 조사할 지문 보유 복구 요청 목록."""
     with get_connection() as conn:
@@ -532,8 +533,10 @@ def list_recovery_probe_requests(
             # multiple 은 영구 보류, unreachable 은 지금 조회 범위로 자동 확인 불가 — 둘 다 다시 묻지 않는다.
             "AND COALESCE(r.recovery_probe_status,'') NOT IN ('multiple','unreachable') "
             "AND (g.job_id IS NULL OR g.job_id='') "
+            # 새 Kling 4.5 완성 대조를 모르는 에이전트에는 그 복구를 맡기지 않는다(배포 1218d 리뷰 B-01)
+            "AND (? OR coalesce(g.model,'')<>'kling_4_5_preview') "
             "ORDER BY r.updated_at, r.id LIMIT ?",
-            (norm_email(account_email), max(1, min(limit, 100))),
+            (norm_email(account_email), int(kling_45_v2_capable), max(1, min(limit, 100))),
         ).fetchall()
     out: list[dict[str, Any]] = []
     for row in rows:
@@ -563,6 +566,8 @@ def record_recovery_probe_result(
     outcome: str,
     candidate_count: int,
     job_id: str | None = None,
+    *,
+    kling_45_v2_capable: bool = True,
 ) -> Optional[dict[str, Any]]:
     """읽기 전용 조사 결론만 ledger에 기록한다. job 앵커는 기존 CAS API가 따로 맡는다."""
     if outcome not in {"unique", "multiple", "no_match", "unreachable"}:
@@ -578,8 +583,9 @@ def record_recovery_probe_result(
             "SELECT recovery_probe_status, COALESCE(recovery_probe_matches,0) matches, "
             "recovery_probe_job_id FROM gen_request WHERE id=? AND account_email=? "
             "AND status='recovery_required' AND EXISTS (SELECT 1 FROM generation g "
-            "WHERE g.id=gen_request.gen_id AND (g.job_id IS NULL OR g.job_id=''))",
-            (rid, norm_email(account_email)),
+            "WHERE g.id=gen_request.gen_id AND (g.job_id IS NULL OR g.job_id='') "
+            "AND (? OR coalesce(g.model,'')<>'kling_4_5_preview'))",
+            (rid, norm_email(account_email), int(kling_45_v2_capable)),
         ).fetchone()
         if not current:
             conn.execute("ROLLBACK")
@@ -814,6 +820,38 @@ def reserve_idempotent_gen_request(
     }
 
 
+def _restore_regeneration_options(conn, gen_id, payload):
+    """구버전이 일반 재생성 자식만 저장하고 중단한 경우에도 원본 옵션을 확인한다."""
+    if (payload.get("params") or {}).get("draft_job_id"):
+        return  # 완성 자체의 제출은 세 칸을 그대로 유지한다.
+    source_id = payload.get("source_gen_id")
+    sources = conn.execute(
+        "SELECT p.model, p.creator_uid, p.params, p.status, c.creator_uid AS child_owner "
+        "FROM history h JOIN generation p ON p.id=h.parent_gen_id "
+        "JOIN generation c ON c.id=h.child_gen_id "
+        "WHERE h.child_gen_id=? AND h.relation='derived' AND h.is_edit=0 "
+        "AND (? IS NULL OR h.parent_gen_id=?) "
+        "AND json_valid(p.params) AND json_extract(p.params,'$.draft_job_id') IS NOT NULL",
+        (gen_id, source_id, source_id),
+    ).fetchall()
+    sources = [row for row in sources if (rule := DRAFT_MODELS.get(row["model"])) and rule.remote_options]
+    if not sources:
+        return
+    if len(sources) != 1:
+        if all(row["status"] == "done" for row in sources):
+            return
+        raise DraftSourceUnavailable()
+    source = sources[0]
+    defaults = _original_draft_options(conn, source, json.loads(source["params"]), source["child_owner"])
+    params = payload.get("params") or {}
+    # None·"" 은 없는 값으로 본다 — 원본 옵션으로 채운다(False·0 은 값이라 그대로, 배포 1218d 리뷰 B-07)
+    missing = {key: value for key, value in defaults.items() if params.get(key) in (None, "")}
+    if missing:
+        payload["params"] = {**params, **missing}
+        conn.execute("UPDATE generation SET params=? WHERE id=?",
+                     (json.dumps(payload["params"], ensure_ascii=False), gen_id))
+
+
 def activate_idempotent_gen_request(
     account_email: str,
     idempotency_key: str,
@@ -824,7 +862,6 @@ def activate_idempotent_gen_request(
     """placeholder 준비가 끝난 일반 요청 예약을 한 번만 pending으로 활성화한다."""
     encoded_payload = dict(payload)
     encoded_payload["_idempotency_contract"] = contract
-    encoded = json.dumps(encoded_payload, ensure_ascii=False, sort_keys=True)
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -838,6 +875,9 @@ def activate_idempotent_gen_request(
                 return None
             activated = False
             if row["status"] == "preparing":
+                if payload.get("source_gen_id"):
+                    _restore_regeneration_options(conn, gen_id, encoded_payload)
+                encoded = json.dumps(encoded_payload, ensure_ascii=False, sort_keys=True)
                 cur = conn.execute(
                     "UPDATE gen_request SET payload=?, status='pending', "
                     "updated_at=datetime('now') WHERE id=? AND status='preparing'",
@@ -1001,7 +1041,6 @@ def activate_canvas_gen_request(
     # 활성화 뒤 재시도도 처음 요청과 같은 명령인지 확인할 수 있게 내부 계약을 보존한다.
     # 에이전트 claim 응답은 필요한 키만 골라 내보내므로 이 내부 키는 외부 실행에 전달되지 않는다.
     final_payload["_canvas_contract"] = contract
-    encoded = json.dumps(final_payload, ensure_ascii=False, sort_keys=True)
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -1015,6 +1054,9 @@ def activate_canvas_gen_request(
                 return None
             activated = False
             if row["status"] == "preparing":
+                if payload.get("source_gen_id"):
+                    _restore_regeneration_options(conn, gen_id, final_payload)
+                encoded = json.dumps(final_payload, ensure_ascii=False, sort_keys=True)
                 cur = conn.execute(
                     "UPDATE gen_request SET payload=?, status='pending', "
                     "updated_at=datetime('now') WHERE id=? AND status='preparing'",
@@ -1547,6 +1589,7 @@ def repair_orphaned_canvas_generation(
                     if not lineage:
                         conn.execute("ROLLBACK")
                         return False
+                    _restore_regeneration_options(conn, canvas_link["generation_id"], final_payload)
                     # import_generation 직후, 옵션 덮어쓰기 전에 종료된 경우도 최초 명령대로
                     # 복구한다. 이 보정과 pending 활성화를 같은 쓰기 트랜잭션에 둔다.
                     regenerate = (contract or {}).get("regenerate") or {}
@@ -1559,17 +1602,12 @@ def repair_orphaned_canvas_generation(
                             (color, canvas_link["generation_id"]),
                         )
                     if prompt or model:
-                        conn.execute(
-                            "UPDATE generation SET prompt=COALESCE(?,prompt), "
-                            "model=COALESCE(?,model), "
-                            "display_prompt=CASE WHEN ? IS NOT NULL "
-                            "THEN NULL ELSE display_prompt END WHERE id=?",
-                            (prompt, model, prompt, canvas_link["generation_id"]),
-                        )
+                        params = _override_prompt_model(conn, canvas_link["generation_id"], prompt, model)
                         if prompt:
                             final_payload["prompt"] = prompt
                         if model:
                             final_payload["model"] = model
+                            final_payload["params"] = params
                     if regenerate.get("auto_tags"):
                         tags._set_auto_tags(
                             conn,
@@ -1588,6 +1626,7 @@ def repair_orphaned_canvas_generation(
                 )
                 conn.execute("COMMIT")
                 return True
+            _restore_regeneration_options(conn, canvas_link["generation_id"], payload)
             if finalize_payload:
                 finalize_payload(payload)
             conn.execute(
@@ -1609,6 +1648,15 @@ def repair_orphaned_canvas_generation(
             )
             conn.execute("COMMIT")
             return True
+        except DraftSourceUnavailable as exc:
+            # 같은 준비 요청이 다음 복구에서 기본 옵션으로 활성화되지 않게 둘을 함께 종결한다.
+            conn.execute("UPDATE generation SET status='failed', error=? WHERE id=?",
+                         (str(exc), canvas_link["generation_id"]))
+            if existing:
+                conn.execute("UPDATE gen_request SET status='failed', error=?, terminal_at=datetime('now'), "
+                             "updated_at=datetime('now') WHERE id=?", (str(exc), existing["id"]))
+            conn.execute("COMMIT")
+            return False
         except Exception:
             conn.execute("ROLLBACK")
             raise
@@ -1622,6 +1670,7 @@ def has_pending_requests(
     media_v2_capable: bool = False,
     audio_models_v1_capable: bool = False,
     video_voice_v1_capable: bool = False,
+    kling_45_v2_capable: bool = True,
 ) -> bool:
     """쓰기 상태를 바꾸지 않고 이 계정에서 실행 가능한 대기 요청 존재만 확인한다."""
     ws_gate = (
@@ -1633,6 +1682,7 @@ def has_pending_requests(
     media_gate = "" if media_v2_capable else _MEDIA_V2_GATE
     media_gate += "" if audio_models_v1_capable else _AUDIO_MODELS_V1_GATE
     media_gate += "" if video_voice_v1_capable else _VIDEO_VOICE_V1_GATE
+    media_gate += "" if kling_45_v2_capable else _KLING_45_V2_GATE
     with get_connection() as conn:
         row = conn.execute(
             "SELECT 1 FROM gen_request "
@@ -1662,6 +1712,12 @@ _VIDEO_VOICE_V1_GATE = (
     "coalesce(json_extract(payload, '$.model'), '') IN ('voice_change','dubbing')))"
 )
 
+# Kling 4.5 Preview(참고 10장·Draft 완성·새 복구 대조, 배포 1218d 리뷰 B-01·F-02) — 이 표시를 알리지 않는 에이전트는 목록·claim 에서 받지 못한다.
+#  직접 DB 호출은 현행 호환을 위해 기본 True, HTTP 경계(라우터)는 미광고 시 False 를 명시한다.
+_KLING_45_V2_GATE = (
+    " AND NOT (json_valid(payload) AND coalesce(json_extract(payload, '$.model'), '')='kling_4_5_preview')"
+)
+
 
 def claim_pending_requests(
     account_email: str,
@@ -1674,6 +1730,7 @@ def claim_pending_requests(
     media_v2_capable: bool = False,
     audio_models_v1_capable: bool = False,
     video_voice_v1_capable: bool = False,
+    kling_45_v2_capable: bool = True,
     sweep_expired: bool = True,
 ) -> list[dict[str, Any]]:
     """이 계정의 대기 요청을 원자적으로 claim한다.
@@ -1709,6 +1766,7 @@ def claim_pending_requests(
     media_gate = "" if media_v2_capable else _MEDIA_V2_GATE
     media_gate += "" if audio_models_v1_capable else _AUDIO_MODELS_V1_GATE
     media_gate += "" if video_voice_v1_capable else _VIDEO_VOICE_V1_GATE
+    media_gate += "" if kling_45_v2_capable else _KLING_45_V2_GATE
     with get_connection() as conn:
         # 빈 폴은 가장 흔한 경로다. 먼저 읽기로 claim 가능한 pending 존재만 확인해, 0건이면
         # BEGIN IMMEDIATE(전역 쓰기락)를 잡지 않고 끝낸다. 이 읽기와 실제 claim 사이의 레이스는

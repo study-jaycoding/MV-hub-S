@@ -1295,7 +1295,7 @@ def _claim_pending(server: str, token: str, limit: int, agent_id: str | None = N
     # submission-stage: claim과 실제 유료 CLI 호출 사이를 서버 상태로 분리한다. 신 서버는 claimed로
     # 내려주고 begin-submission ACK 뒤에만 submitting으로 올린다. 구 서버는 capability를 무시하고
     # 기존 submitting 응답(새 필드 없음)을 주므로 혼합 업데이트 중에도 하위호환된다.
-    query = {"limit": limit, "capability": "workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1"}
+    query = {"limit": limit, "capability": "workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1,kling-45-v2"}
     if agent_id:
         query["agent_id"] = agent_id
     return _http(
@@ -1314,7 +1314,7 @@ def _pending_exists(server: str, token: str) -> bool:
             server,
             action="pending-exists",
             query={
-                "capability": "workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1",
+                "capability": "workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1,kling-45-v2",
                 "agent_id": _agent_instance_id(),
             },
         ),
@@ -1349,7 +1349,7 @@ def _begin_submission(
         server,
         rid,
         "begin-submission",
-        {"agent_id": agent_id, "capability": "media-v2,audio-models-v1,video-voice-v1"},
+        {"agent_id": agent_id, "capability": "media-v2,audio-models-v1,video-voice-v1,kling-45-v2"},
     )
     for attempt in range(3):
         kwargs = {"token": token, "timeout": 15}
@@ -1406,7 +1406,8 @@ def _list_reconcile_candidates(server: str, token: str):
 
 
 def _list_recovery_probes(server: str, token: str):
-    return _http("GET", _gen_request_url(server, action="recovery-probes"), token=token)
+    # kling-45-v2: 새 Kling 4.5 완성 대조를 아는 에이전트만 그 복구를 조사한다(배포 1218d 리뷰 B-01 — 옛 서버는 모르는 query 를 무시)
+    return _http("GET", _gen_request_url(server, action="recovery-probes", query={"capability": "kling-45-v2"}), token=token)
 
 
 def _report_recovery_probe(
@@ -1422,7 +1423,7 @@ def _report_recovery_probe(
         body["job_id"] = job_id
     status, data = _http(
         "POST",
-        _gen_request_url(server, rid, "recovery-probe"),
+        _gen_request_url(server, rid, "recovery-probe", {"capability": "kling-45-v2"}),
         token=token,
         body=body,
     )
@@ -1481,13 +1482,57 @@ def _job_reference_roles(medias) -> list[str]:
     return sorted(roles)
 
 
-def _matches_submission_fingerprint(request: dict, job: dict) -> bool:
-    """계정 범위 최신 목록에서 제출 시각·모델·프롬프트·옵션·레퍼런스를 보수적으로 대조한다."""
+# 단일 파일로 배포하므로 서버 seedance_draft.DRAFT_MODELS와 같은 값을 둔다.
+_DRAFT_MODELS = {
+    "seedance_2_5": {"resolution": "480p", "finishes": ("1080p", "4k"), "remote_options": False,
+                     "expiry": "Seedance 2.5 draft has expired", "strict_recovery": False},
+    "kling_4_5_preview": {"resolution": "480p", "finishes": ("1080p",), "remote_options": True,
+                          "expiry": None, "strict_recovery": True},
+}
+
+
+def _uses_remote_draft_options(request: dict) -> bool:
+    rule = _DRAFT_MODELS.get(request.get("model"))
+    return bool(rule and rule["remote_options"] and (request.get("params") or {}).get("draft_job_id"))
+
+
+def _draft_identity_match(rule: dict, options: dict, params: dict) -> bool | None:
+    """충돌은 False, 식별값 누락·대소문자 차이는 None. 완성의 기본값 draft=False는 생략될 수 있다."""
+    original = options.get("draft_job_id")
+    candidate = params.get("draft_job_id")
+    resolution = params.get("resolution")
+    draft = params.get("draft")
+    case_only = False
+    for actual, expected in ((resolution, options.get("resolution")), (candidate, original)):
+        if isinstance(actual, str) and actual.strip() and actual != expected:
+            if not isinstance(expected, str) or actual.casefold() != expected.casefold():
+                return False
+            case_only = True
+    if isinstance(draft, bool) and draft is not options.get("draft"):
+        return False
+    if case_only:
+        return None
+    if original:
+        if resolution not in rule["finishes"] or candidate != original or draft not in (False, None):
+            return None
+    elif resolution != rule["resolution"] or draft is not True:
+        return None
+    return True
+
+
+def _matches_submission_fingerprint(request: dict, job: dict) -> bool | None:
+    """None은 대조 불충분이다. 후보 없음으로 보고하면 재큐가 열리므로 구분한다."""
     fingerprint = request.get("fingerprint")
-    if not isinstance(fingerprint, dict) or not job.get("id"):
+    if not isinstance(fingerprint, dict):
         return False
     model = job.get("job_set_type") or job.get("job_type")
     if str(model or "") != str(fingerprint.get("model") or ""):
+        return False
+    options = fingerprint.get("params") or {}
+    rule = _DRAFT_MODELS.get(model)
+    strict = rule and rule["strict_recovery"]
+    draft_request = strict and (options.get("draft") is True or options.get("draft_job_id"))
+    if not job.get("id") and not draft_request:
         return False
     params = job.get("params")
     if isinstance(params, dict):
@@ -1502,29 +1547,36 @@ def _matches_submission_fingerprint(request: dict, job: dict) -> bool:
         )
     ):
         params = {**params, "prompt": ""}  # prompt 생략 조합만 허용해 음성 대사의 의도적 제거를 보존한다.
-    if not isinstance(params, dict) or not isinstance(params.get("prompt"), str):
+    created_at = _probe_epoch(job.get("created_at"))
+    submitted_at = _probe_epoch(request.get("submission_started_at"))
+    recovery_at = _probe_epoch(request.get("recovery_required_at"))
+    # 서버 begin 직전/CLI 시계 오차 2분을 허용하되, 복구 격리 뒤 생긴 동명 작업은 후보에서 뺀다.
+    if created_at is not None and submitted_at is not None and created_at < submitted_at - 120:
         return False
+    if created_at is not None and recovery_at is not None and created_at > recovery_at + 120:
+        return False
+    if not isinstance(params, dict):
+        return None if draft_request else False
+    identity = _draft_identity_match(rule, options, params) if draft_request else None
+    finish = draft_request and options.get("draft_job_id")
+    if finish and identity is False:
+        return False
+    # 완성은 초안 제출 때 바뀐 글·참고 역할을 이어받을 수 있다. 같은 원본·화질이거나 식별값이 빠져 판정할 수 없으면(None)
+    #  글·역할 차이로 False(no_match → 재큐)를 내지 않는다(배포 1218d 리뷰 B-02). 충돌(False)은 위에서 이미 끝났다.
+    same_finish = finish and identity is not False
+    if not isinstance(params.get("prompt"), str):
+        return None if draft_request else False
     candidate_prompt = re.sub(r"\s+", " ", params["prompt"].lstrip(_ZWSP)).strip()
     if hashlib.sha256(candidate_prompt.encode("utf-8")).hexdigest() != fingerprint.get(
         "prompt_sha256"
     ):
-        return False
+        return None if same_finish else False
 
-    created_at = _probe_epoch(job.get("created_at"))
-    submitted_at = _probe_epoch(request.get("submission_started_at"))
-    recovery_at = _probe_epoch(request.get("recovery_required_at"))
-    if created_at is None or submitted_at is None:
-        return False
-    # 서버 begin 직전/CLI 시계 오차 2분을 허용하되, 복구 격리 뒤 생긴 동명 작업은 후보에서 뺀다.
-    if created_at < submitted_at - 120:
-        return False
-    if recovery_at is not None and created_at > recovery_at + 120:
-        return False
-
-    candidate_options = params
-    for key, expected in (fingerprint.get("params") or {}).items():
+    for key, expected in options.items():
+        if draft_request and key in ("draft", "resolution", "draft_job_id"):
+            continue  # 식별값은 위에서 누락과 충돌을 구분했다.
         # HF 목록이 기본값을 생략할 수 있어 없는 키는 중립으로 둔다. 명시된 값의 충돌은 제외한다.
-        if key in candidate_options and _probe_value(candidate_options[key]) != _probe_value(expected):
+        if key in params and _probe_value(params[key]) != _probe_value(expected):
             return False
 
     expected_roles = sorted(str(role) for role in (fingerprint.get("reference_roles") or []))
@@ -1534,8 +1586,12 @@ def _matches_submission_fingerprint(request: dict, job: dict) -> bool:
         candidate_roles = sorted(_upscale_role(role) for role in candidate_roles)
     # 공급자가 입력 메타를 통째로 누락한 검증실패 결과도 찾을 수 있게 빈 목록은 중립으로 둔다.
     if candidate_roles and candidate_roles != expected_roles:
-        return False
-    if not expected_roles and candidate_roles:
+        return None if same_finish else False
+    if created_at is None or submitted_at is None or not job.get("id"):
+        return None if draft_request else False
+    if draft_request:
+        return identity
+    if strict and (params.get("draft_job_id") or params.get("draft") is True):
         return False
     return True
 
@@ -1644,13 +1700,22 @@ def recovery_probe_pass(
             # 'unreachable' 은 받은 잡 **전부**의 시각을 읽었을 때만 — 일부만 읽으면 창이 실제보다 짧게
             # 잡혀 덮는데도 창 밖으로 판정할 수 있다(Claude 합의 검토 낮음 1). 그때는 보류로 둔다.
             all_listed_dated = len(listed_epochs) == sum(1 for job in jobs if isinstance(job, dict))
-        matches_by_id = {
-            str(job["id"]): job
-            for job in jobs
-            if isinstance(job, dict) and _matches_submission_fingerprint(request, job)
-        }
+        matches_by_id = {}
+        incomplete = False
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            match = _matches_submission_fingerprint(request, job)
+            if match is None:
+                incomplete = True
+            elif match:
+                matches_by_id[str(job["id"])] = job
         matches = list(matches_by_id.values())
-        if len(matches) == 1:
+        if incomplete:
+            # 다른 후보의 원격 번호가 빠졌다면 일치 1건도 유일하다고 볼 수 없다.
+            matches = []
+            outcome = "unreachable"
+        elif len(matches) == 1:
             outcome = "unique"
         elif matches:
             outcome = "multiple"
@@ -1699,7 +1764,7 @@ def recovery_probe_pass(
             continue
         effective_outcome = recorded.get("outcome", outcome)
         if effective_outcome == "unreachable":
-            print("  ⚠ 모호한 제출 자동 확인 불가 — 현재 최신 100건 조회 범위가 제출 확인 구간을 포함하지 않음(카드 정보에서 정리)")
+            print("  ⚠ 모호한 제출 자동 확인 불가 — 조회 범위 또는 작업 식별 정보 부족(카드 정보에서 정리)")
         effective_job_id = recorded.get("job_id") if effective_outcome == "unique" else None
         anchor_done = False
         if effective_job_id:
@@ -1934,14 +1999,15 @@ _AUDIO_NEEDS_VISUAL_MODELS = frozenset({"minimax_h3", "minimax_h3_max"})
 #    · Gemini 의 시작+끝(image-to-video)은 10초까지(시작만이면 15초까지)
 _REFERENCE_MAX_SECONDS = {"gemini_omni_flash_1_2": (10, frozenset({"reference-to-video", "extend"}))}
 #    · MAGI-2 도 프레임과 다른 참조를 못 섞는다(CLI 1.2.2 `model get magi_2` 규칙, 2026-11-27)
+#    · Kling 4.5 Preview 도 프레임과 참고 이미지를 못 섞는다(힉스필드 설명 "Cannot be combined with start_image or end_image", 2026-12-18)
 _NO_FRAME_MIX_MODELS = frozenset({"gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2",
-                                  "happy_wan", "happy_wan_prime"})
+                                  "happy_wan", "happy_wan_prime", "kling_4_5_preview"})
 _FRAME_MODELS = _NO_FRAME_MIX_MODELS | {"kling4_0", "kling_4_0_flash"}
-#    · Happy Wan·Prime 은 끝 프레임만 넣어도 된다(힉스필드 설명 "end_image can be used alone" · 2026-12-08 견적 통과)
-_END_FRAME_ALONE_MODELS = frozenset({"happy_wan", "happy_wan_prime"})
-#    · Kling 4.5 Preview 는 시작·끝 프레임 그림만 받는다(CLI 1.2.2 `model get` 에 참조 칸 없음 · 2026-12-15 견적: --image-references 거부,
-#      끝 프레임 단독 통과, --image 는 start_image 로 1장만). 역할 없는 그림은 --image 로 나가므로 시작 자리로 센다(화면 FRAMES_ONLY 와 같음).
-_FRAMES_ONLY_MODELS = frozenset({"kling_4_5_preview"})
+#    · Happy Wan·Prime 은 끝 프레임만 넣어도 된다(힉스필드 설명 "end_image can be used alone" · 2026-12-08 견적 통과) · Kling 4.5 Preview 도(2026-12-15 견적)
+_END_FRAME_ALONE_MODELS = frozenset({"happy_wan", "happy_wan_prime", "kling_4_5_preview"})
+#    · 이미지만 받는 영상 모델 — Kling 4.5 Preview(2026-12-18 견적: --video-references 거부). 역할 없는 그림은 --image 로 나가 CLI 가
+#      image_references(최대 10장)에 넣는다(12-18 견적: --image 2·11장 통과). 화면 IMAGE_REFS_ONLY 와 같은 표.
+_IMAGE_REFS_ONLY_MODELS = frozenset({"kling_4_5_preview"})
 
 
 # 레퍼런스 개수 한도(2026-11-19 generate cost·create 실측 — 화면 spotlightPromptConfig.REF_COUNT_LIMITS 와 같은 값). 시작·끝 프레임은 이미지로 센다.
@@ -1958,7 +2024,9 @@ _REF_COUNT_LIMITS = {
     "magi_2": {"image": 10, "video": 5, "audio": 5},  # 힉스필드 모델 목록 값(2026-11-27) — 견적은 개수를 안 재 실제 경계는 미확인
     # 힉스필드 모델 정보 값 · 2026-12-08 실제 생성으로 확인: 50+10+10 을 함께 넣어도 생성됨, 이미지 51·오디오 11 은 create 가 거절
     "happy_wan": {"image": 50, "video": 10, "audio": 10}, "happy_wan_prime": {"image": 50, "video": 10, "audio": 10},
-    "kling_4_5_preview": {"image": 2},  # 시작·끝 프레임뿐(영상·오디오는 _FRAMES_ONLY_MODELS 규칙이 막는다)
+    "kling_4_5_preview": {"image": 10},  # 힉스필드 설명 "Up to 10 reference images"(2026-12-18) · 영상·오디오는 _IMAGE_REFS_ONLY_MODELS
+    # Muse(Meta) 2.0 — 힉스필드 모델 설명 값(2026-12-18). 실제 거절 경계는 재지 않았다.
+    "muse_image_2_0": {"image": 10}, "muse_video_2_0": {"image": 20, "video": 5, "audio": 5},
 }
 # 모든 모델 공통 레퍼런스 합계 상한 — 서버 제출 허가(models.MAX_SUBMITTED_REFS)와 같은 값. 넘으면 서버가 422 로 거절해 작업이 대기로 돌아간다.
 _MAX_TOTAL_REFS = 70
@@ -1989,10 +2057,8 @@ def _reference_rule_error(model: str, params: dict, refs: list) -> str | None:
     if count_error:
         return count_error
     media = [r for r in refs if isinstance(r, dict)]
-    if model in _FRAMES_ONLY_MODELS:
-        ends = sum(1 for r in media if _is_end_ref(r))
-        if any(_ref_kind(r) != "image" for r in media) or len(media) - ends > 1 or ends > 1:
-            return "이 모델은 시작 프레임 1장·끝 프레임 1장만 받습니다(영상·오디오 레퍼런스 없음, 역할 없는 그림은 시작 프레임으로 씁니다)"
+    if model in _IMAGE_REFS_ONLY_MODELS and any(_ref_kind(r) != "image" for r in media):
+        return "이 모델은 영상·오디오 레퍼런스를 받지 않습니다"
     audio = [r for r in media if r.get("type") == "audio" or _role_key(r).startswith("@audio")]
     if audio and model in _NO_AUDIO_REFERENCE_MODELS:
         return "이 모델은 오디오 레퍼런스를 받지 않습니다"
@@ -2007,6 +2073,9 @@ def _reference_rule_error(model: str, params: dict, refs: list) -> str | None:
             return "Kling 4.0 Flash 는 끝 프레임을 받지 않습니다"
         if model in _NO_FRAME_MIX_MODELS and any(not (_is_start_ref(r) or _is_end_ref(r)) for r in media):
             return "시작·끝 프레임은 다른 레퍼런스와 함께 쓸 수 없습니다"
+        # Kling 4.5 Preview 는 start_image·end_image 를 한 장씩만 받는다(배포 1218d 리뷰 B-05) — 둘째 장은 CLI 가 begin 뒤에 거절한다
+        if model in _IMAGE_REFS_ONLY_MODELS and (sum(map(_is_start_ref, media)) > 1 or sum(map(_is_end_ref, media)) > 1):
+            return "시작·끝 프레임은 한 장씩만 넣을 수 있습니다"
     cap = _REFERENCE_MAX_SECONDS.get(model)
     duration = params.get("duration")
     mode = params.get("mode")
@@ -2025,7 +2094,7 @@ _MIN_REF_IMAGE_SIDE = {"kling4_0": 300, "kling_4_0_flash": 300, "wan3_0": 240, "
 
 # 화면이 빈 프롬프트에 채우는 자리표시 "(no text)" 가 글자 그대로 모델에 가면 안 된다(예: 프레임만 쓴 Kling i2v).
 # CLI `model get` 이 프롬프트를 선택으로 받는 조합에서만 인자를 뺀다 — Kling·Flash 는 image-to-video 에서만(그 밖은 필수),
-# MiniMax H3·Kling 4.5 Preview 는 늘 선택. Gemini·Wan·H3 Max·Seedance 는 필수라 그대로 둔다. 미디어가 없는 글 생성도 그대로 둔다.
+# MiniMax H3 는 늘 선택, Kling 4.5 Preview 는 프레임만일 때 선택(참고 이미지가 있으면 필수 — 2026-12-18). Gemini·Wan·H3 Max·Seedance 는 필수라 그대로 둔다. 미디어가 없는 글 생성도 그대로 둔다.
 _NO_TEXT_PLACEHOLDER = "(no text)"
 _PROMPT_OPTIONAL_MODELS = frozenset({"minimax_h3", "kling_4_5_preview"})  # 복구 대조(_matches_submission_fingerprint)도 같은 표
 
@@ -2033,9 +2102,28 @@ _PROMPT_OPTIONAL_MODELS = frozenset({"minimax_h3", "kling_4_5_preview"})  # 복�
 def _placeholder_prompt_is_optional(model: str, params: dict, refs: list) -> bool:
     if not refs:
         return False
+    if model in _IMAGE_REFS_ONLY_MODELS:  # Kling 4.5 Preview — 프레임만일 때만 글 선택(참고 이미지가 있으면 필수, 2026-12-18)
+        return all(_is_start_ref(r) or _is_end_ref(r) for r in refs if isinstance(r, dict))
     if model in _PROMPT_OPTIONAL_MODELS:
         return True
     return model in _KLING_IMAGE_MODELS and params.get("mode") == "image-to-video"
+
+
+_PROMPT_REQUIRED_MODELS = frozenset({"muse_image_2_0", "muse_video_2_0"})  # 글이 늘 필수(화면 spotlightSubmit·서버 models 와 같은 표)
+
+
+def _reference_prompt_error(model: str, prompt: str, refs: list) -> str | None:
+    """Kling 4.5 Preview 는 참고 이미지(역할 없는 그림)를 쓰면 글이 필수다(힉스필드 설명) — 화면 spotlightSubmit 과 같은 검사.
+    Muse 두 모델은 참고만으로는 만들 수 없다 — 글이 늘 필수(배포 1218d 리뷰 F-03)."""
+    if (prompt or "").strip() not in ("", _NO_TEXT_PLACEHOLDER):
+        return None
+    if model in _PROMPT_REQUIRED_MODELS:
+        return "이 모델은 프롬프트 글이 있어야 합니다"
+    if model not in _IMAGE_REFS_ONLY_MODELS:
+        return None
+    if any(not (_is_start_ref(r) or _is_end_ref(r)) for r in refs if isinstance(r, dict)):
+        return "참고 이미지를 쓰면 프롬프트 글이 필요합니다"
+    return None
 
 
 def _image_size(path: str) -> tuple[int, int] | None:
@@ -2465,7 +2553,7 @@ def _param_flags(params: dict, allowed: set) -> list[str]:
 
 
 def _fingerprint_params(params: dict, allowed: set) -> dict:
-    """CLI에 실제 플래그로 전달되는 스칼라 옵션만 제출 지문에 남긴다."""
+    """제출 옵션 중 복구 대조에 사용할 스칼라 값만 남긴다."""
     return {
         str(key): value
         for key, value in (params or {}).items()
@@ -3545,7 +3633,11 @@ def _submit_one_attempt(
     # ★create-first: --wait 없이 제출해 job_id 를 즉시 확보한다. 긴 대기(15~30분)를 시작하기 전에
     #  job_id 를 서버에 앵커해두어, 대기 중 프로그램이 꺼져도 재조정이 반드시 이어받아 완료시킨다.
     args = ["generate", "workflow" if model == "draw_to_video" or model in VIDEO_VOICE_MODELS else "create", model]
-    if model not in {"elevenlabs_v4", "elevenlabs_v4_turbo"} and model not in VIDEO_VOICE_MODELS and model not in UPSCALE_MODELS:
+    remote_options = _uses_remote_draft_options(r)
+    if remote_options:
+        # 원본 프롬프트는 복구 지문에만 쓴다. 완성에 다시 보내면 공급자가 거절한다.
+        prompt = r.get("prompt") or ""
+    elif model not in {"elevenlabs_v4", "elevenlabs_v4_turbo"} and model not in VIDEO_VOICE_MODELS and model not in UPSCALE_MODELS:
         args += ["--prompt", prompt]
     # ★batch_size 는 1 로 강제 — create-first 는 잡 1개(=카드 1개)를 앵커·대기하므로, N>1 이면 나머지
     #  잡이 앵커·검증 없이 나중에 synced 독립 카드로 새어 나온다(프론트 배치는 요청 N개 복제 방식이라 무영향).
@@ -3553,7 +3645,7 @@ def _submit_one_attempt(
     if str(params.get("batch_size", "1")) != "1":
         print(f"  ⚠ batch_size={params.get('batch_size')} → 1 강제(카드 1개=잡 1개 원칙)")
         params["batch_size"] = 1
-    allowed_params = _allowed_params(cli, model)
+    allowed_params = {"resolution", "draft_job_id", "draft"} if remote_options else _allowed_params(cli, model)
     if model in AUDIO_MODELS_V1:
         try:
             _validate_audio_request(model, r.get("prompt") or "", params, r.get("references") or [])
@@ -3602,7 +3694,8 @@ def _submit_one_attempt(
             if not limit or len(r.get("prompt") or "") > limit or params.get("voice_type") != "preset" or not params.get("voice_id"):
                 _fail(server, token, rid, "내레이션 모델 또는 목소리 설정을 확인하세요")
                 return None
-    if model == "seedance_2_5" and allowed_params:
+    draft_rule = _DRAFT_MODELS.get(model)
+    if draft_rule and allowed_params:
         allowed_params = allowed_params | {"draft", "draft_job_id"}
     if params.get("draft_job_id") and params.get("draft") is True:
         _fail(server, token, rid, "Draft 생성과 기존 Draft 완성은 동시에 요청할 수 없습니다")
@@ -3611,21 +3704,30 @@ def _submit_one_attempt(
         # 옵션에 넣은 미디어는 아래 레퍼런스 고리(형식 판별·변환)를 건너뛰어 --video 로 나간다 — 레퍼런스로만 받는다
         _fail(server, token, rid, "Kling 영상 수정의 영상·이미지는 레퍼런스로만 받습니다(옵션에 넣은 미디어는 보내지 않았습니다)")
         return None
-    refs, ref_error = _refs_for_cli(model, r.get("references") or [])
+    refs, ref_error = _refs_for_cli(model, [] if remote_options else r.get("references") or [])
     if ref_error:
         _fail(server, token, rid, ref_error)
         print(f"  ✗ {model}: {ref_error}")
         return None
     # ★mode 는 레퍼런스 유무에 맞춰 제출 직전에 보정(_seedance_mode_for_refs) — 플래그·제출 지문 모두 보정값 기준.
-    params, mode_note = (
-        (params, None) if model == "seedance_2_5" and params.get("draft_job_id")
-        else _seedance_mode_for_refs(model, params, refs, _param_enum(model, "mode"))
-    )
-    if not mode_note and not _uses_single_start_image(model):
-        params, mode_note = _reference_mode_for_refs(params, refs, _param_enum(model, "mode"))
-    if mode_note:
-        print(f"  ⚠ {model}: {mode_note}")
-    rule_error = _reference_rule_error(model, params, refs)
+    if remote_options:
+        if (not isinstance(params["draft_job_id"], str) or not params["draft_job_id"].strip()
+                or params.get("resolution") not in draft_rule["finishes"]):
+            _fail(server, token, rid, "드래프트를 찾을 수 없습니다")
+            return None
+        params = {"draft_job_id": params["draft_job_id"], "resolution": params["resolution"], "draft": False}
+    elif not (draft_rule and params.get("draft_job_id")):
+        params, mode_note = _seedance_mode_for_refs(model, params, refs, _param_enum(model, "mode"))
+        if not mode_note and not _uses_single_start_image(model):
+            params, mode_note = _reference_mode_for_refs(params, refs, _param_enum(model, "mode"))
+        if mode_note:
+            print(f"  ⚠ {model}: {mode_note}")
+    rule_error = _reference_rule_error(model, params, refs) or _reference_prompt_error(model, prompt, refs)
+    # 스키마(받은 것)에서 prompt_mode 가 빠졌는데 값이 있으면 조용히 빼지도(다른 모드로 과금), 억지로 보내지도(CLI 가 begin 뒤 거절 →
+    #  '제출 여부 미확인') 않고 begin 전에 끝낸다(배포 1218d 리뷰 B-04). 완성은 위에서 원본 번호·화질만 남아 해당 없음.
+    if (not rule_error and model in _IMAGE_REFS_ONLY_MODELS and not remote_options and allowed_params
+            and "prompt_mode" not in allowed_params and params.get("prompt_mode") not in (None, "")):
+        rule_error = "이 모델이 Generation mode 를 더는 받지 않습니다 — 업데이트가 필요합니다"
     if rule_error:
         _fail(server, token, rid, rule_error)
         print(f"  ✗ {model}: {rule_error}")
@@ -3634,7 +3736,9 @@ def _submit_one_attempt(
         at = args.index("--prompt")
         del args[at:at + 2]
         prompt = ""
-    if model in {"elevenlabs_v4", "elevenlabs_v4_turbo"}:
+    if remote_options:
+        args += ["--draft_job_id", params["draft_job_id"], "--resolution", params["resolution"]]
+    elif model in {"elevenlabs_v4", "elevenlabs_v4_turbo"}:
         wire_params = audio_cli_params(model, r.get("prompt") or "", params)
         args += ["--dialogue", json.dumps(wire_params.pop("dialogue"), ensure_ascii=False)]
         args += _param_flags(wire_params, allowed_params)
@@ -3799,9 +3903,10 @@ def _submit_one_attempt(
         if error_body.startswith("CLI 실패:"):
             error_body = error_body.removeprefix("CLI 실패:").strip()
             error_body = error_body.removeprefix("Error:").strip()
-            if (model == "seedance_2_5" and params.get("draft_job_id")
+            expiry = draft_rule and draft_rule["expiry"]
+            if (expiry and params.get("draft_job_id")
                     and params.get("draft") is False and created is None
-                    and re.match(r"^Seedance 2\.5 draft has expired(?:$|[\s.!?;:—])", error_body)):
+                    and re.match(re.escape(expiry) + r"(?:$|[\s.!?;:—])", error_body)):
                 _fail(server, token, rid, _sanitize_diagnostic(cli_error).strip()[:700])
                 return None
         # generate create를 호출한 뒤에는 exit code·타임아웃만으로 외부 미제출을 증명할 수 없다.
@@ -4031,6 +4136,7 @@ def _resolve_refs_for(server: str, token: str, reqs: list, ref_cache: dict | Non
     for val in {
         ref.get("file_path")
         for r in reqs
+        if not _uses_remote_draft_options(r)
         for ref in (r.get("references") or [])
         if ref.get("file_path")
     }:
