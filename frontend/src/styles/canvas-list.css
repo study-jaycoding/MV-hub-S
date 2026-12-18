@@ -47,7 +47,7 @@
 .canvas-list-stat { display: inline-flex; align-items: center; gap: 4px; }
 .canvas-list-stat svg { flex: none; width: 13px; height: 13px; }
 .canvas-list-stat b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
-.canvas-list-stat-pages { display: none; }
+.canvas-list-stat-pages, .canvas-list-stat-trash { display: none; }
 /* 격자 카드 수는 아이콘 + 숫자만 — 이름은 마우스를 올리면(title) (Jay 12-02 A안 + 아이콘·숫자 줄) */
 .canvas-list-grid .canvas-list-stat-label { display: none; }
 /* 페이지 칩의 떨어진 수 = 주황 둥근 배지 */
@@ -246,15 +246,22 @@
 .canvas-list-list .canvas-list-folder { display: inline-flex; align-items: center; gap: 4px; font-size: inherit; overflow-wrap: normal; }
 .canvas-list-list .canvas-list-folder::before { content: "·"; margin-right: 4px; color: var(--muted2); }
 .canvas-list-list .canvas-list-folder svg { flex: none; width: 13px; height: 13px; color: #6c717b; }
-/* 큰 숫자 칸 셋 — 숫자 위·이름 밑(아이콘 없음), 0 은 흐리게. 페이지가 있으면 그 칸 자리에 페이지 칩이 얹힌다 */
+/* 큰 숫자 칸 넷(노드·생성·페이지·휴지통 — 휴지통 칸 Jay 12-18 L1) — 숫자 위·이름 밑(아이콘 없음), 0 은 흐리게. 페이지·휴지통 수가 있으면 그 칸 자리에 칩 단추가 얹힌다 */
 .canvas-list-list .canvas-list-stats { flex: none; align-self: stretch; display: flex; flex-wrap: nowrap; align-items: stretch; gap: 0; margin: 6px 0; }
-.canvas-list-list :is(.canvas-list-stat, .canvas-list-stat-pages) { width: var(--row-cell); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-left: 1px solid rgba(255, 255, 255, .07); color: var(--muted); font-size: 11px; }
+.canvas-list-list :is(.canvas-list-stat, .canvas-list-stat-pages, .canvas-list-stat-trash) { width: var(--row-cell); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-left: 1px solid rgba(255, 255, 255, .07); color: var(--muted); font-size: 11px; }
 .canvas-list-list .canvas-list-stat svg { display: none; }
-.canvas-list-list :is(.canvas-list-stat, .canvas-list-stat-pages) b { order: -1; color: var(--text); font-size: var(--row-num); font-weight: 800; font-variant-numeric: tabular-nums; }
-.canvas-list-list .canvas-list-stat b.zero, .canvas-list-list .canvas-list-stat-pages b { color: var(--muted2); }
+.canvas-list-list :is(.canvas-list-stat, .canvas-list-stat-pages, .canvas-list-stat-trash) b { order: -1; color: var(--text); font-size: var(--row-num); font-weight: 800; font-variant-numeric: tabular-nums; }
+.canvas-list-list .canvas-list-stat b.zero, .canvas-list-list :is(.canvas-list-stat-pages, .canvas-list-stat-trash) b { color: var(--muted2); }
 /* 페이지 칸(페이지가 있을 때) = 라임 큰 수 + 떨어진 수 '+N' 주황 배지 + '페이지 ▾' — 여는 단추 밖이라 숫자 칸 셋째 자리에 얹는다(여는 단추 위아래 8 + 칸 6 = 14) */
-.canvas-list-list .canvas-list-pages-btn { position: absolute; top: 14px; bottom: 14px; right: calc(var(--row-end) + 44px); width: var(--row-cell); height: auto; flex-direction: column; justify-content: center; gap: 2px; padding: 0;
+.canvas-list-list .canvas-list-pages-btn { position: absolute; top: 14px; bottom: 14px; right: calc(var(--row-end) + 44px + var(--row-cell)); width: var(--row-cell); height: auto; flex-direction: column; justify-content: center; gap: 2px; padding: 0;
+  border: 0; border-left: 1px solid rgba(255, 255, 255, .07); border-radius: 0; background: transparent; } /* 셋째 칸 — 넷째 = 휴지통(Jay 12-18 L1) */
+/* 휴지통 칸(수가 있을 때, Jay 12-18 L1) = 빨간 큰 수 + '휴지통' — 페이지 칸과 같은 방식으로 넷째 칸 자리에 얹는다 */
+.canvas-list-list .canvas-list-trash-btn { top: 14px; bottom: 14px; right: calc(var(--row-end) + 44px); width: var(--row-cell); height: auto; flex-direction: column; justify-content: center; gap: 2px; padding: 0;
   border: 0; border-left: 1px solid rgba(255, 255, 255, .07); border-radius: 0 8px 8px 0; background: transparent; }
+.canvas-list-list .canvas-list-trash-btn:hover { background: rgba(255, 107, 107, .08); }
+.canvas-list-list .canvas-list-trash-btn > :is(svg, span[aria-hidden]) { display: none; }
+.canvas-list-list .canvas-list-trash-btn b { flex: none; text-align: center; font-size: var(--row-num); font-weight: 800; }
+.canvas-list-list .canvas-list-trash-word { font-size: 11px; font-weight: 700; }
 .canvas-list-list .canvas-list-pages-btn:hover, .canvas-list-list .canvas-list-pages-btn[aria-expanded="true"] { background: rgba(var(--accent-rgb), .08); }
 .canvas-list-list .canvas-list-pages-btn > svg { display: none; }
 .canvas-list-list .canvas-list-pages-num b { font-size: var(--row-num); font-weight: 800; }

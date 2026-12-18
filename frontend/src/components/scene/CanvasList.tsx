@@ -605,12 +605,14 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
           </span>}
         </span>
         {/* 카드 정보(시안 ③) — 노드 = 카드 전체 수 · 생성 = New + Comfy 카드 수. 격자는 아이콘 + 숫자만(이름은 마우스를 올리면, Jay 12-02 A안 +
-            아이콘·숫자 줄). 리스트 보기(A4)는 큰 숫자 칸 셋 — 페이지 칸은 페이지가 있으면 페이지 칩이 그 자리에 얹힌다 */}
+            아이콘·숫자 줄). 리스트 보기(A4)는 큰 숫자 칸 넷 — 페이지·휴지통 칸은 수가 있으면 칩 단추가 그 자리에 얹힌다 */}
         <span className="canvas-list-stats">
           <span className="canvas-list-stat" title={t("노드")}><NodeCountIcon /><span className="canvas-list-stat-label">{t("노드")}</span><b className={scene.cards.length ? undefined : "zero"}>{scene.cards.length}</b></span>
           <span className="canvas-list-stat" title={t("생성 = New {a} + Comfy {b}").replace("{a}", String(news)).replace("{b}", String(comfy))}>
             <GenCountIcon /><span className="canvas-list-stat-label">{pick("생성", "Generations")}</span><b className={news + comfy ? undefined : "zero"}>{news + comfy}</b></span>
           <span className="canvas-list-stat-pages" aria-hidden="true">{list && !pages.length && <><b>—</b><span>{t("페이지")}</span></>}</span>
+          {/* 리스트 보기 넷째 칸 '휴지통'(Jay 12-18 L1) — 수가 있으면 빨간 칩 단추가 이 자리에 얹힌다 */}
+          <span className="canvas-list-stat-trash" aria-hidden="true">{list && !trashed && <><b>—</b><span>{t("휴지통")}</span></>}</span>
         </span>
       </CardBody>
       {isOrphan(scenes, scene.id) && <span>{t("부모 없음")}</span>}
@@ -628,9 +630,9 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
         <span className="canvas-list-pages-label">{list && <span className="canvas-list-pages-word">{t("페이지")}</span>}<span aria-hidden="true">▾</span></span></button>}
       {/* 빨간 휴지통 칩(Jay 12-18 G2) — 늘 라임 칩 위 칸(라임 칩이 없어도 내려오지 않는다)·같은 폭, ▾ 자리는 비워 숫자 끝을 맞춘다.
           빨강은 이 칩만 Jay 지시로 예외(휴지통 창 안은 '빨강 = 영영 지우기' 그대로) */}
-      {!!trashed && !list && <button type="button" className="canvas-list-trash-btn" aria-label={`Trash · ${trashed} ${trashed === 1 ? "page" : "pages"}`}
+      {!!trashed && <button type="button" className="canvas-list-trash-btn" aria-label={`Trash · ${trashed} ${trashed === 1 ? "page" : "pages"}`}
         title={`Trash · ${trashed} ${trashed === 1 ? "page" : "pages"}`} onClick={() => onOpenTrash?.(scene.id)}>
-        <TrashIcon /><b>{chipCount(trashed)}</b><span aria-hidden="true">▾</span></button>}
+        <TrashIcon /><b>{chipCount(trashed)}</b>{list && <span className="canvas-list-trash-word">{t("휴지통")}</span>}<span aria-hidden="true">▾</span></button>}
       <button type="button" className="canvas-list-more" aria-label={t("캔버스 메뉴")} aria-haspopup="menu"
         onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); openMenu(scene, rect.left, rect.bottom); }}><Dots /></button>
     </article>;
