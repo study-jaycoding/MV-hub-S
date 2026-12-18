@@ -553,7 +553,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     };
     // 리스트 보기 A4(Jay 12-03) — 왼쪽 띠·공간 이름 색 = 워크스페이스 표식과 같은 색상환 각도(--ws-h)
     const lit = selected === null ? current : selected === scene.id;
-    return <article key={scene.id} className={`canvas-list-card${current ? " canvas-list-current" : ""}${lit ? " canvas-list-sel" : ""}${pages.length ? " has-pages" : ""}${trashed ? " has-trash" : ""}${workspace ? " has-ws" : ""}`}
+    return <article key={scene.id} className={`canvas-list-card${current ? " canvas-list-current" : ""}${lit ? " canvas-list-sel" : ""}${pages.length ? " has-pages" : ""}${loose.size ? " has-loose" : ""}${trashed ? " has-trash" : ""}${workspace ? " has-ws" : ""}`}
       data-canvas-id={scene.id} style={workspace ? { "--ws-h": workspaceMarkHue(workspace.id) } as CSSProperties : undefined} onFocus={() => setSelected(scene.id)}
       onContextMenu={event => { event.preventDefault(); openMenu(scene, event.clientX, event.clientY); }}>
       {/* 두 번 눌러 연다(Jay 12-03 — 한 번 누름 = 카드에 초점·테두리만) · 키보드 Enter = 열기 · F2 = 이름 바꾸기 */}

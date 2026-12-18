@@ -282,6 +282,9 @@ it("페이지 칩(아이콘·수·떨어진 수 주황·▾)이 Pages 목록을 
   expect(toggle.querySelector("b")!.textContent).toBe("1"); expect(toggle.querySelector("svg")).not.toBeNull();
   expect([...toggle.querySelectorAll(".canvas-list-count-badge")].map(el => `${el.className}:${el.textContent}`)).toEqual(["canvas-list-count-badge loose:1"]);
   expect(host.querySelector(".canvas-list-stat.pages")).toBeNull();
+  // 떨어진 페이지가 있는 카드만 has-loose — 격자에선 '+N' 알약이 칩 왼쪽 바깥이라 정보 줄 자리를 더 비운다(Jay 12-18 P2)
+  expect(host.querySelector('[data-canvas-id="A"]')!.classList.contains("has-loose")).toBe(true);
+  expect(host.querySelector('[data-canvas-id="B"]')!.classList.contains("has-loose")).toBe(false);
   expect(host.querySelector("details")).toBeNull(); // 펼쳐서 격자를 밀던 방식은 없다
   click(toggle); expect(toggle.getAttribute("aria-expanded")).toBe("true");
   expect([...document.querySelectorAll(".canvas-list-menu-head")].map(el => el.textContent)).toEqual(["Pages in ANodes", "Detached"]);
