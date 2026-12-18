@@ -56,7 +56,7 @@ from ..models import (
     AUDIO_MODELS_V1, MEDIA_V2_MODELS, SEEDANCE_AUDIO_LIMITED_MODELS, UPSCALE_MODELS, VIDEO_VOICE_MODELS,
     seedance_audio_reference_error,
 )
-from ..services.seedance_draft import DraftFinishConflict, finish_params, fresh_params
+from ..services.seedance_draft import DraftFinishConflict, DraftResolutionError, finish_params, fresh_params
 from ..services.operational_logging import log_event
 from ..services.release_update import update_in_progress
 from ..services.update_activity import UpdateActivityBusy, list_checkpoint
@@ -416,6 +416,8 @@ async def create_gen_request(body: SubmissionIn, request: Request):
                 raise HTTPException(status_code=400, detail="Draft 고화질 생성에서는 원본 옵션을 변경할 수 없습니다")
             try:
                 finish_params(parent, reg.finish_resolution or "1080p")
+            except DraftResolutionError as exc:
+                raise HTTPException(status_code=422, detail=str(exc), headers=dict(NOT_STARTED)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc), headers=dict(NOT_STARTED)) from exc
         # worker_id 는 parent 기준으로 라우터가 계산(usecase 가 parent 를 다시 읽으면 동작이 달라짐).

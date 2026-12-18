@@ -34,6 +34,14 @@ it.each(["nano", "seed_audio", "text2speech_v2"])("%s 요청 분기는 어셋 �
   } finally { setHubFeatures([]); }
 });
 
+it.each(["480p", "1080p"])("Kling %s 신규 생성은 화질로만 Draft를 결정한다", resolution => {
+  const { body, error } = buildSpotlightCreateBody({ ...base, model: "kling_4_5_preview", text: "새 영상",
+    inlineRefs: [], trayRefs: [], optionValues: { resolution, draft: resolution !== "480p", draft_job_id: "old" } });
+  expect(error).toBeNull();
+  expect(body?.params?.draft).toBe(resolution === "480p" ? true : undefined);
+  expect(body?.params).not.toHaveProperty("draft_job_id");
+});
+
 describe("buildSpotlightCreateBody — Seedance 2.5 모드 계약", () => {
   const seedance = {
     ...base, model: "seedance_2_5", text: "장면 생성", inlineRefs: [], trayRefs: [],

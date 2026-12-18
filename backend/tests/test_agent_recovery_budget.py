@@ -27,6 +27,26 @@ from test_agent_contracts import _load_agent
 from test_agent_tracking_budget import FakeClock
 
 
+def test_kling_incomplete_probe_reports_unreachable_even_with_exact_candidate():
+    agent = _load_agent()
+    model = "kling_4_5_preview"
+    options = {"draft_job_id": "original", "resolution": "1080p", "draft": False}
+    request = {"id": "rid", "submission_started_at": "2026-12-18 00:00:00",
+               "fingerprint": agent._submission_fingerprint(model, "same", options, set(options), [])}
+    job = {"id": "maybe", "job_type": model, "created_at": "2026-12-18T00:00:01Z",
+           "params": {"prompt": "same", "resolution": "1080p"}}
+    exact = {**job, "id": "exact", "params": {"prompt": "same", **options}}
+    blank = {**job, "params": {**job["params"], "draft_job_id": None}}
+    for jobs in ([job], [exact, job], [blank], [{**exact, "id": None}],
+                 [{**exact, "params": {}}], [{**exact, "created_at": None}]):
+        with patch.object(agent, "_read_generate_json", return_value=jobs), \
+             patch.object(agent, "_report_recovery_probe", return_value={"outcome": "unreachable"}) as report, \
+             patch.object(agent, "_anchor") as anchor:
+            agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]}))
+        report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None)
+        anchor.assert_not_called()
+
+
 class RecoveryProbeHarness:
     """제품 `recovery_probe_pass` 를 돌리고 **외부 호출만** 가로챈다.
 

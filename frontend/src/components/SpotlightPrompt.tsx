@@ -62,6 +62,7 @@ import { t as translate } from "../lib/i18n";
 import { copyText, flashMsg } from "../lib/flash";
 import { upscaleModel } from "../lib/upscaleModels";
 import { libraryDraftKey, readLibraryDraft, writeLibraryDraft, type LibraryPromptDraft } from "../lib/libraryPromptDraft";
+import { draftRule } from "../lib/seedanceDraft";
 import { takeCanvasHandoff, type CanvasPromptDraft } from "../lib/popupWindows";
 import { dataTransferHasFiles, displayRefThumb, filesFromDataTransfer, referenceThumb } from "../lib/media";
 import {
@@ -1276,8 +1277,9 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
           opts[k] = v;
         }
       }
-      if (g.model === "seedance_2_5" && g.params?.draft === true && !g.params.draft_job_id) {
-        opts.resolution = "480p";
+      const draft = draftRule(g.model);
+      if (draft && g.params?.draft === true && !g.params.draft_job_id) {
+        opts.resolution = draft.resolution;
       }
       setType(t);
       // 비교는 **응답이 도착한 지금**의 모델로 한다 — 요청 중에 정책이 바뀌어 모델이 교체됐을 수 있다(코덱스 P1).

@@ -2029,6 +2029,85 @@ def test_seedance_finish_keeps_draft_flags_and_original_mode_before_submission(r
     assert fingerprint["params"] == request["params"]
 
 
+@pytest.mark.parametrize("options,invalid", [
+    ({"draft": True, "resolution": "480p"}, [{}, {"draft": False}, {"draft_job_id": "other"}]),
+    ({"draft": False, "draft_job_id": "Job-A", "resolution": "1080p"},
+     [{}, {"draft_job_id": "job-a"}, {"resolution": "4k"}, {"draft": True}]),
+])
+def test_kling_recovery_identity(options, invalid):
+    agent = _load_agent()
+    model = "kling_4_5_preview"
+    request = {"submission_started_at": "2026-12-18 00:00:00",
+               "fingerprint": agent._submission_fingerprint(model, "same", options, set(options), [])}
+    job = {"id": "candidate", "job_type": model, "created_at": "2026-12-18T00:00:01Z"}
+
+    def matches(params):
+        return agent._matches_submission_fingerprint(request, {**job, "params": {"prompt": "same", **params}})
+
+    assert matches(options)
+    for key in ("resolution", "draft_job_id" if options.get("draft_job_id") else "draft"):
+        assert not matches({k: v for k, v in options.items() if k != key})
+    for changes in invalid:
+        assert not matches({**options, **changes} if changes else {})
+
+
+def test_seedance_recovery_still_accepts_omitted_defaults():
+    agent = _load_agent()
+    options = {"draft": True, "resolution": "480p"}
+    request = {"submission_started_at": "2026-12-18 00:00:00",
+               "fingerprint": agent._submission_fingerprint("seedance_2_5", "same", options, set(options), [])}
+    job = {"id": "candidate", "job_type": "seedance_2_5", "created_at": "2026-12-18T00:00:01Z",
+           "params": {"prompt": "same", "resolution": "480p"}}
+    assert agent._matches_submission_fingerprint(request, job)
+
+
+def test_kling_fresh_keeps_draft_in_stale_schema():
+    agent = _load_agent()
+    params = {"resolution": "480p", "draft": True}
+    request = {**_submission_request(), "model": "kling_4_5_preview", "params": params}
+    with patch.object(agent, "_allowed_params", return_value={"resolution"}), \
+         patch.object(agent, "_ensure_request_workspace", return_value=("ws-test", None)), \
+         patch.object(agent, "_begin_submission", return_value=False) as begin, \
+         patch.object(agent, "_release_claim"), patch.object(agent, "_run_cli_json") as create:
+        agent._submit_one("hub", "token", "fake-cli", "user@example.invalid", request,
+                          {}, {}, agent.Lock(), agent.Lock(), "agent")
+    assert begin.call_args.args[-1]["params"] == params
+    create.assert_not_called()
+
+
+def test_kling_finish_preserves_flags_mode_and_image_check(tmp_path):
+    agent = _load_agent()
+    params = {"draft": False, "draft_job_id": "remote", "resolution": "1080p", "prompt_mode": "director"}
+    request = {**_submission_request(), "model": "kling_4_5_preview", "params": params,
+               "references": [{"file_path": "ref", "type": "image", "role": "@Image1"}]}
+    ref = tmp_path / "input.png"
+    ref.write_bytes(b"fake")
+    with patch.object(agent, "_allowed_params", return_value={"resolution", "prompt_mode"}), \
+         patch.object(agent, "_ensure_request_workspace", return_value=("ws-test", None)), \
+         patch.object(agent, "_begin_submission", return_value=True) as begin, \
+         patch.object(agent, "_seedance_mode_for_refs", return_value=(params, None)) as first, \
+         patch.object(agent, "_reference_mode_for_refs", return_value=(params, None)) as second, \
+         patch.object(agent, "_run_cli_json", return_value=(["12345678-1234-1234-1234-123456789abc"], None)) as create, \
+         patch.object(agent, "_anchor_tracked_safe"), patch.object(agent, "_fail") as fail:
+        tracked = agent._submit_one("hub", "token", "fake-cli", "user@example.invalid", request,
+                                    {"ref": str(ref)}, {}, agent.Lock(), agent.Lock(), "agent")
+    fail.assert_not_called()
+    first.assert_not_called()
+    second.assert_not_called()
+    assert begin.call_args.args[-1]["params"] == params
+    assert "--draft_job_id" in create.call_args.args and "--image" in create.call_args.args
+    assert tracked["expected_image_inputs"] == 1
+    job = {"id": tracked["job_id"], "status": "completed", "job_type": request["model"],
+           "result_url": "https://example.invalid/done.mp4", "params": {**params, "medias": []}}
+    with patch.object(agent, "_report_reconcile", return_value=(200, {"outcome": "applied", "asset_saved": True})) as report, \
+         patch.object(agent, "_suppress_job"):
+        assert agent._finalize_tracked_job("hub", "token", "fake-cli", tracked, job, detailed=True)
+        assert "미부착" in report.call_args.kwargs["force_fail_reason"]
+        # 응답에 입력 이미지 칸 자체가 없으면 0장이라고 단정하지 않는다.
+        assert agent._finalize_tracked_job("hub", "token", "fake-cli", tracked, {**job, "params": params}, detailed=True)
+        assert "force_fail_reason" not in report.call_args.kwargs
+
+
 def test_agent_rejects_conflicting_draft_options_before_submission():
     agent = _load_agent()
     request = {**_submission_request(), "model": "seedance_2_5",
@@ -3644,6 +3723,8 @@ def test_k2_submit_recovery_http_body_masks_url_once_through_real_product_path()
 
 
 @pytest.mark.parametrize("model,draft_job,error,created,expired", [
+    ("kling_4_5_preview", "draft", "CLI 실패: Error: Completed Kling 4.5 Preview draft not found", None, False),
+    ("kling_4_5_preview", "draft", "CLI 실패: Error: Completed Kling 4.5 Preview draft not found", ["12345678-1234-1234-1234-123456789abc"], False),
     ("seedance_2_5", "draft", "CLI 실패: Error: Seedance 2.5 draft has expired — cmd: generate create seedance_2_5", None, True),
     ("seedance_2_5", "draft", "CLI 실패: Seedance 2.5 draft has expired.", None, True),
     ("other", "draft", "CLI 실패: Error: Seedance 2.5 draft has expired", None, False),
@@ -3658,7 +3739,8 @@ def test_k2_submit_recovery_http_body_masks_url_once_through_real_product_path()
 ])
 def test_only_direct_draft_expiry_without_job_is_failed(model, draft_job, error, created, expired):
     agent = _load_agent()
-    request = {**_submission_request(), "model": model, "params": {"draft": False, "resolution": "4k"}}
+    resolution = "1080p" if model == "kling_4_5_preview" else "4k"
+    request = {**_submission_request(), "model": model, "params": {"draft": False, "resolution": resolution}}
     if draft_job:
         request["params"]["draft_job_id"] = draft_job
     with patch.object(agent, "_allowed_params", return_value={"resolution"}), \

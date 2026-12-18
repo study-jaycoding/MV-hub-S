@@ -2,6 +2,15 @@
 import { describe, it, expect } from "vitest";
 import { buildRecipeScene } from "../src/lib/recipeScene";
 import type { Generation, History } from "../src/types";
+import { exceedsEditLimits } from "../src/shared/contracts/editState";
+
+it("Kling 편집 상태는 480p에 붙는 draft 값까지 용량에 포함한다", () => {
+  const state = { v: 1, kind: "image", w: 1, h: 1, items: [], prompt: "",
+    model: "kling_4_5_preview", params: { resolution: "480p" } } as const;
+  const prompt = "x".repeat(256 * 1024 - JSON.stringify(state).length - 2);
+  expect(exceedsEditLimits({ ...state, prompt, items: [] })).toBe(true);
+  expect(exceedsEditLimits({ ...state, prompt, items: [], params: { resolution: "1080p" } })).toBe(false);
+});
 
 function gen(overrides: Partial<Generation>): Generation {
   return {

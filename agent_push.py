@@ -1481,13 +1481,48 @@ def _job_reference_roles(medias) -> list[str]:
     return sorted(roles)
 
 
-def _matches_submission_fingerprint(request: dict, job: dict) -> bool:
-    """계정 범위 최신 목록에서 제출 시각·모델·프롬프트·옵션·레퍼런스를 보수적으로 대조한다."""
+# 단일 파일로 배포하므로 서버 seedance_draft.DRAFT_MODELS와 같은 값을 둔다.
+_DRAFT_MODELS = {
+    "seedance_2_5": {"resolution": "480p", "finishes": ("1080p", "4k"), "omit": (),
+                     "expiry": "Seedance 2.5 draft has expired", "strict_recovery": False},
+    "kling_4_5_preview": {"resolution": "480p", "finishes": ("1080p",), "omit": ("duration",),
+                          "expiry": None, "strict_recovery": True},
+}
+
+
+def _draft_identity_match(rule: dict, options: dict, params: dict) -> bool | None:
+    """충돌은 False, 생략된 식별값은 None. 완성의 기본값 draft=False는 생략될 수 있다."""
+    original = options.get("draft_job_id")
+    candidate = params.get("draft_job_id")
+    resolution = params.get("resolution")
+    draft = params.get("draft")
+    if isinstance(resolution, str) and resolution.strip() and resolution != options.get("resolution"):
+        return False
+    if isinstance(candidate, str) and candidate.strip() and candidate != original:
+        return False  # 원격 번호는 대소문자도 같아야 한다.
+    if isinstance(draft, bool) and draft is not options.get("draft"):
+        return False
+    if original:
+        if resolution not in rule["finishes"] or candidate != original or draft not in (False, None):
+            return None
+    elif resolution != rule["resolution"] or draft is not True:
+        return None
+    return True
+
+
+def _matches_submission_fingerprint(request: dict, job: dict) -> bool | None:
+    """None은 대조 불충분이다. 후보 없음으로 보고하면 재큐가 열리므로 구분한다."""
     fingerprint = request.get("fingerprint")
-    if not isinstance(fingerprint, dict) or not job.get("id"):
+    if not isinstance(fingerprint, dict):
         return False
     model = job.get("job_set_type") or job.get("job_type")
     if str(model or "") != str(fingerprint.get("model") or ""):
+        return False
+    options = fingerprint.get("params") or {}
+    rule = _DRAFT_MODELS.get(model)
+    strict = rule and rule["strict_recovery"]
+    draft_request = strict and (options.get("draft") is True or options.get("draft_job_id"))
+    if not job.get("id") and not draft_request:
         return False
     params = job.get("params")
     if isinstance(params, dict):
@@ -1502,29 +1537,27 @@ def _matches_submission_fingerprint(request: dict, job: dict) -> bool:
         )
     ):
         params = {**params, "prompt": ""}  # prompt 생략 조합만 허용해 음성 대사의 의도적 제거를 보존한다.
-    if not isinstance(params, dict) or not isinstance(params.get("prompt"), str):
+    created_at = _probe_epoch(job.get("created_at"))
+    submitted_at = _probe_epoch(request.get("submission_started_at"))
+    recovery_at = _probe_epoch(request.get("recovery_required_at"))
+    # 서버 begin 직전/CLI 시계 오차 2분을 허용하되, 복구 격리 뒤 생긴 동명 작업은 후보에서 뺀다.
+    if created_at is not None and submitted_at is not None and created_at < submitted_at - 120:
         return False
+    if created_at is not None and recovery_at is not None and created_at > recovery_at + 120:
+        return False
+    if not isinstance(params, dict) or not isinstance(params.get("prompt"), str):
+        return None if draft_request else False
     candidate_prompt = re.sub(r"\s+", " ", params["prompt"].lstrip(_ZWSP)).strip()
     if hashlib.sha256(candidate_prompt.encode("utf-8")).hexdigest() != fingerprint.get(
         "prompt_sha256"
     ):
         return False
 
-    created_at = _probe_epoch(job.get("created_at"))
-    submitted_at = _probe_epoch(request.get("submission_started_at"))
-    recovery_at = _probe_epoch(request.get("recovery_required_at"))
-    if created_at is None or submitted_at is None:
-        return False
-    # 서버 begin 직전/CLI 시계 오차 2분을 허용하되, 복구 격리 뒤 생긴 동명 작업은 후보에서 뺀다.
-    if created_at < submitted_at - 120:
-        return False
-    if recovery_at is not None and created_at > recovery_at + 120:
-        return False
-
-    candidate_options = params
-    for key, expected in (fingerprint.get("params") or {}).items():
+    for key, expected in options.items():
+        if draft_request and key in ("draft", "resolution", "draft_job_id"):
+            continue  # 식별값은 아래에서 누락과 충돌을 구분한다.
         # HF 목록이 기본값을 생략할 수 있어 없는 키는 중립으로 둔다. 명시된 값의 충돌은 제외한다.
-        if key in candidate_options and _probe_value(candidate_options[key]) != _probe_value(expected):
+        if key in params and _probe_value(params[key]) != _probe_value(expected):
             return False
 
     expected_roles = sorted(str(role) for role in (fingerprint.get("reference_roles") or []))
@@ -1536,6 +1569,12 @@ def _matches_submission_fingerprint(request: dict, job: dict) -> bool:
     if candidate_roles and candidate_roles != expected_roles:
         return False
     if not expected_roles and candidate_roles:
+        return False
+    if created_at is None or submitted_at is None or not job.get("id"):
+        return None if draft_request else False
+    if draft_request:
+        return _draft_identity_match(rule, options, params)
+    if strict and (params.get("draft_job_id") or params.get("draft") is True):
         return False
     return True
 
@@ -1644,13 +1683,22 @@ def recovery_probe_pass(
             # 'unreachable' 은 받은 잡 **전부**의 시각을 읽었을 때만 — 일부만 읽으면 창이 실제보다 짧게
             # 잡혀 덮는데도 창 밖으로 판정할 수 있다(Claude 합의 검토 낮음 1). 그때는 보류로 둔다.
             all_listed_dated = len(listed_epochs) == sum(1 for job in jobs if isinstance(job, dict))
-        matches_by_id = {
-            str(job["id"]): job
-            for job in jobs
-            if isinstance(job, dict) and _matches_submission_fingerprint(request, job)
-        }
+        matches_by_id = {}
+        incomplete = False
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            match = _matches_submission_fingerprint(request, job)
+            if match is None:
+                incomplete = True
+            elif match:
+                matches_by_id[str(job["id"])] = job
         matches = list(matches_by_id.values())
-        if len(matches) == 1:
+        if incomplete:
+            # 다른 후보의 원격 번호가 빠졌다면 일치 1건도 유일하다고 볼 수 없다.
+            matches = []
+            outcome = "unreachable"
+        elif len(matches) == 1:
             outcome = "unique"
         elif matches:
             outcome = "multiple"
@@ -1699,7 +1747,7 @@ def recovery_probe_pass(
             continue
         effective_outcome = recorded.get("outcome", outcome)
         if effective_outcome == "unreachable":
-            print("  ⚠ 모호한 제출 자동 확인 불가 — 현재 최신 100건 조회 범위가 제출 확인 구간을 포함하지 않음(카드 정보에서 정리)")
+            print("  ⚠ 모호한 제출 자동 확인 불가 — 조회 범위 또는 작업 식별 정보 부족(카드 정보에서 정리)")
         effective_job_id = recorded.get("job_id") if effective_outcome == "unique" else None
         anchor_done = False
         if effective_job_id:
@@ -3612,7 +3660,8 @@ def _submit_one_attempt(
             if not limit or len(r.get("prompt") or "") > limit or params.get("voice_type") != "preset" or not params.get("voice_id"):
                 _fail(server, token, rid, "내레이션 모델 또는 목소리 설정을 확인하세요")
                 return None
-    if model == "seedance_2_5" and allowed_params:
+    draft_rule = _DRAFT_MODELS.get(model)
+    if draft_rule and allowed_params:
         allowed_params = allowed_params | {"draft", "draft_job_id"}
     if params.get("draft_job_id") and params.get("draft") is True:
         _fail(server, token, rid, "Draft 생성과 기존 Draft 완성은 동시에 요청할 수 없습니다")
@@ -3627,14 +3676,14 @@ def _submit_one_attempt(
         print(f"  ✗ {model}: {ref_error}")
         return None
     # ★mode 는 레퍼런스 유무에 맞춰 제출 직전에 보정(_seedance_mode_for_refs) — 플래그·제출 지문 모두 보정값 기준.
-    params, mode_note = (
-        (params, None) if model == "seedance_2_5" and params.get("draft_job_id")
-        else _seedance_mode_for_refs(model, params, refs, _param_enum(model, "mode"))
-    )
-    if not mode_note and not _uses_single_start_image(model):
-        params, mode_note = _reference_mode_for_refs(params, refs, _param_enum(model, "mode"))
-    if mode_note:
-        print(f"  ⚠ {model}: {mode_note}")
+    if draft_rule and params.get("draft_job_id"):
+        params = {key: value for key, value in params.items() if key not in draft_rule["omit"]}
+    else:
+        params, mode_note = _seedance_mode_for_refs(model, params, refs, _param_enum(model, "mode"))
+        if not mode_note and not _uses_single_start_image(model):
+            params, mode_note = _reference_mode_for_refs(params, refs, _param_enum(model, "mode"))
+        if mode_note:
+            print(f"  ⚠ {model}: {mode_note}")
     rule_error = _reference_rule_error(model, params, refs) or _reference_prompt_error(model, prompt, refs)
     if rule_error:
         _fail(server, token, rid, rule_error)
@@ -3809,9 +3858,10 @@ def _submit_one_attempt(
         if error_body.startswith("CLI 실패:"):
             error_body = error_body.removeprefix("CLI 실패:").strip()
             error_body = error_body.removeprefix("Error:").strip()
-            if (model == "seedance_2_5" and params.get("draft_job_id")
+            expiry = draft_rule and draft_rule["expiry"]
+            if (expiry and params.get("draft_job_id")
                     and params.get("draft") is False and created is None
-                    and re.match(r"^Seedance 2\.5 draft has expired(?:$|[\s.!?;:—])", error_body)):
+                    and re.match(re.escape(expiry) + r"(?:$|[\s.!?;:—])", error_body)):
                 _fail(server, token, rid, _sanitize_diagnostic(cli_error).strip()[:700])
                 return None
         # generate create를 호출한 뒤에는 exit code·타임아웃만으로 외부 미제출을 증명할 수 없다.

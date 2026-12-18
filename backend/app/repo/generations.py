@@ -14,7 +14,7 @@ from typing import Any, Callable, Literal, Optional, Sequence
 from ..db import get_connection
 from ..generation_result import ACTIVE_STATUSES, stored_error
 from ..workspace_context import workspace_columns
-from ..services.seedance_draft import DraftFinishConflict, finish_params, fresh_params
+from ..services.seedance_draft import DRAFT_MODELS, DraftFinishConflict, finish_params, fresh_params
 from . import identity, tags
 from .generation_references import _link_reference, _reference_copy_positions, _upsert_reference
 from .generation_delete import delete_generation_rows as _delete_generation
@@ -837,13 +837,24 @@ def override_prompt_model(
     무효 → NULL 로 비운다. 응답이 `display_prompt || prompt` 로 렌더되므로, 비우지 않으면
     CLI 엔 새 텍스트가 가도 화면·내보내기엔 옛 프롬프트가 남는다. 모델만 바꿀 땐 보존."""
     with get_connection() as conn:
-        conn.execute(
-            "UPDATE generation SET prompt=COALESCE(?,prompt), "
-            "model=COALESCE(?,model), "
-            "display_prompt=CASE WHEN ? IS NOT NULL THEN NULL ELSE display_prompt END "
-            "WHERE id=?",
-            (prompt, model, prompt, gen_id),
-        )
+        conn.execute("BEGIN IMMEDIATE")
+        _override_prompt_model(conn, gen_id, prompt, model)
+
+
+def _override_prompt_model(conn, gen_id, prompt, model):
+    """일반 재생성과 캔버스 복구에서 같은 최종 모델로 카드·요청 옵션을 맞춘다."""
+    params = None
+    if model:
+        row = conn.execute("SELECT params FROM generation WHERE id=?", (gen_id,)).fetchone()
+        if row:
+            params = fresh_params(model, json.loads(row["params"] or "{}"))
+    conn.execute(
+        "UPDATE generation SET prompt=COALESCE(?,prompt), model=COALESCE(?,model), "
+        "params=COALESCE(?,params), "
+        "display_prompt=CASE WHEN ? IS NOT NULL THEN NULL ELSE display_prompt END WHERE id=?",
+        (prompt, model, json.dumps(params, ensure_ascii=False) if params is not None else None, prompt, gen_id),
+    )
+    return params
 
 
 def delete_generation(gen_id: str) -> bool:
@@ -1071,9 +1082,9 @@ def _reserve_draft_finish(conn, creator_uid, remote_job_id, resolution, child_id
         confirmed_terminal.add(row["gen_id"])
     children = conn.execute(
         "SELECT id, status, params FROM generation WHERE creator_uid=? AND id<>? "
-        "AND model='seedance_2_5' AND json_valid(params) "
+        f"AND model IN ({','.join('?' for _ in DRAFT_MODELS)}) AND json_valid(params) "
         "AND json_extract(params,'$.draft_job_id')=?",
-        (creator_uid, child_id, remote_job_id),
+        (creator_uid, child_id, *DRAFT_MODELS, remote_job_id),
     ).fetchall()
     for row in children:
         previous_resolution = json.loads(row["params"]).get("resolution")
@@ -1136,8 +1147,9 @@ def import_generation(
                 source_params = {}
             if not isinstance(source_params, dict):
                 source_params = {}
-            if src["model"] == "seedance_2_5" and source_params.get("draft") is True:
-                source_params["resolution"] = "480p"
+            rule = DRAFT_MODELS.get(src["model"])
+            if rule and source_params.get("draft") is True:
+                source_params["resolution"] = rule.resolution
             params = (
                 finish_params({**dict(src), "params": source_params}, finish_resolution)
                 if finish_draft else fresh_params(src["model"], source_params)

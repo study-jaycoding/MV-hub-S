@@ -20,7 +20,8 @@ from ..emailnorm import norm_email
 from ..models import MAX_SUBMITTED_REFS, reference_submit_path
 from ..workspace_context import normalize_workspace_context
 from . import tags
-from .generations import RECOVERY_REQUIRED_NOTE
+from .generations import RECOVERY_REQUIRED_NOTE, _override_prompt_model
+from ..services.seedance_draft import DRAFT_MODELS
 
 # protocol=1 remains on no-reference requests; only actual/uncertain references need preservation.
 _ASSET_CONTENT_REFERENCE_GATE = (
@@ -370,7 +371,7 @@ def begin_request_submission(
             return None
         payload = json.loads(row["payload"] or "{}")
         expected = payload.get("params") or {}
-        if payload.get("model") == "seedance_2_5" and (expected.get("draft") is True or expected.get("draft_job_id")):
+        if payload.get("model") in DRAFT_MODELS and (expected.get("draft") is True or expected.get("draft_job_id")):
             actual = (submission_fingerprint or {}).get("params") or {}
             if (
                 not isinstance(actual, dict)
@@ -1559,17 +1560,12 @@ def repair_orphaned_canvas_generation(
                             (color, canvas_link["generation_id"]),
                         )
                     if prompt or model:
-                        conn.execute(
-                            "UPDATE generation SET prompt=COALESCE(?,prompt), "
-                            "model=COALESCE(?,model), "
-                            "display_prompt=CASE WHEN ? IS NOT NULL "
-                            "THEN NULL ELSE display_prompt END WHERE id=?",
-                            (prompt, model, prompt, canvas_link["generation_id"]),
-                        )
+                        params = _override_prompt_model(conn, canvas_link["generation_id"], prompt, model)
                         if prompt:
                             final_payload["prompt"] = prompt
                         if model:
                             final_payload["model"] = model
+                            final_payload["params"] = params
                     if regenerate.get("auto_tags"):
                         tags._set_auto_tags(
                             conn,

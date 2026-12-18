@@ -270,6 +270,14 @@ describe("오류 원인 안내는 상태를 바꾸지 않고 필요한 카드에
 });
 
 
+it("Kling 원본을 찾지 못한 진단을 만료와 구분한다", () => {
+  const message = "Completed Kling 4.5 Preview draft not found";
+  const error = "제출 확인 필요\n제출 진단: CLI 실패: Error: " + message;
+  expect(generationIssueFor("running", error, "recovery_required")?.title).toBe("드래프트를 찾을 수 없습니다");
+  expect(generationIssueFor("failed", "CLI 실패: other — cmd: --prompt " + message)?.title)
+    .not.toBe("드래프트를 찾을 수 없습니다");
+});
+
 it("실제 저장 만료 사유를 새 실패·옛 복구 보류에 표시하며 부분 출력과 인자는 제외한다", () => {
   const reason = "CLI 실패: Error: Seedance 2.5 draft has expired — cmd: generate create seedance_2_5";
   expect(generationIssueFor("failed", reason, "failed")?.title).toBe("드래프트 만료");

@@ -1,4 +1,24 @@
-"""Seedance Draft의 일반 재사용과 원본 작업 완성을 구분하는 순수 규칙."""
+"""Draft의 일반 재사용과 원본 작업 완성을 구분하는 순수 규칙."""
+from typing import NamedTuple
+
+
+class DraftRule(NamedTuple):
+    resolution: str
+    finishes: tuple[str, ...]
+    omit: tuple[str, ...]
+    expiry: str | None
+
+
+# 독립 설치되는 agent_push.py와 화면 seedanceDraft.ts도 같은 표를 사용한다.
+DRAFT_MODELS = {
+    "seedance_2_5": DraftRule("480p", ("1080p", "4k"), (), "Seedance 2.5 draft has expired"),
+    "kling_4_5_preview": DraftRule("480p", ("1080p",), ("duration",), None),
+}
+
+
+class DraftResolutionError(ValueError):
+    pass
+
 
 class DraftFinishConflict(ValueError):
     def __init__(self, generation_id: str, resolution: str = "1080p"):
@@ -9,7 +29,8 @@ class DraftFinishConflict(ValueError):
 def fresh_params(model: str | None, params: dict | None) -> dict:
     result = dict(params or {})
     result.pop("draft_job_id", None)
-    if model == "seedance_2_5" and result.get("resolution") == "480p":
+    rule = DRAFT_MODELS.get(model)
+    if rule and result.get("resolution") == rule.resolution:
         result["draft"] = True
     else:
         result.pop("draft", None)
@@ -17,12 +38,13 @@ def fresh_params(model: str | None, params: dict | None) -> dict:
 
 
 def finish_params(generation: dict, resolution: str = "1080p") -> dict:
-    if resolution not in ("1080p", "4k"):
-        raise ValueError("Draft 완성 화질은 1080p 또는 4k여야 합니다")
+    rule = DRAFT_MODELS.get(generation.get("model"))
+    if rule and resolution not in rule.finishes:
+        raise DraftResolutionError(f"Draft 완성 화질은 {' 또는 '.join(rule.finishes)}여야 합니다")
     params = generation.get("params") or {}
     job_id = generation.get("job_id")
     if (
-        generation.get("model") != "seedance_2_5"
+        not rule
         or generation.get("status") != "done"
         or not isinstance(params, dict)
         or params.get("draft") is not True
@@ -33,4 +55,5 @@ def finish_params(generation: dict, resolution: str = "1080p") -> dict:
         or generation.get("deleted_at")
     ):
         raise ValueError("원격 작업 번호가 확인된 완료 Draft만 고화질로 생성할 수 있습니다")
-    return {**params, "resolution": resolution, "draft": False, "draft_job_id": job_id}
+    result = {key: value for key, value in params.items() if key not in rule.omit}
+    return {**result, "resolution": resolution, "draft": False, "draft_job_id": job_id}

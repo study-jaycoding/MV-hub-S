@@ -10,7 +10,7 @@ from app.routers import mcp_v2 as api
 @pytest.fixture
 def validate(monkeypatch):
     async def models(*_args):
-        return [{"job_set_type": "seedance_2_5"}]
+        return [{"job_set_type": name} for name in ("seedance_2_5", "kling_4_5_preview")]
 
     async def schema(_model):
         return {"params": [{"name": "resolution", "type": "string", "enum": ["480p", "1080p"]}]}
@@ -21,12 +21,23 @@ def validate(monkeypatch):
     monkeypatch.setattr(api, "_references", lambda *_args: [])
     monkeypatch.setattr(api, "_still_current", lambda *_args: None)
 
-    def run(params):
-        item = {"model": "seedance_2_5", "params": params, "reference_ids": []}
+    def run(params, model="seedance_2_5"):
+        item = {"model": model, "params": params, "reference_ids": []}
         asyncio.run(api._validate_items(None, [item], {}))
         return item["params"]
 
     return run
+
+
+def test_kling_plan_fresh_only_with_stale_schema(validate):
+    model = "kling_4_5_preview"
+    assert validate({"resolution": "480p", "draft": False}, model) == {
+        "resolution": "480p", "draft": True, "prompt_mode": "director"}
+    assert validate({"resolution": "1080p", "draft": True}, model) == {
+        "resolution": "1080p", "prompt_mode": "director"}
+    with pytest.raises(HTTPException) as failure:
+        validate({"resolution": "1080p", "draft_job_id": "old"}, model)
+    assert failure.value.status_code == 422
 
 
 def test_plan_marks_480p_as_draft_without_mutating_caller(validate):

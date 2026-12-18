@@ -36,7 +36,7 @@ from ..repo import mcp_v2 as store
 from ..services import agent_chat, auth, cli_bridge, thumbs, reference_match, upload_limits, asset_tree
 from ..services import mcp_screen
 from ..services.auth import hub_id  # main·시험은 mcp_v2.hub_id 로 부른다
-from ..services.seedance_draft import fresh_params
+from ..services.seedance_draft import DRAFT_MODELS, fresh_params
 from ..services.async_tools import to_thread_non_abandon
 from ..services.path_safety import safe_join
 from . import _proxy, asset_sync, assets, gen_requests, generation, library, manage, mcp, projects
@@ -1050,7 +1050,7 @@ async def _validate_items(ctx, items, ws):
             raise HTTPException(422, "Draft 완성은 앱에서 원본 생성물을 선택해 실행하세요.",
                                 headers={"X-MVHub-MCP-Error": "invalid_option"})
         schema = await generation.model_params(item["model"])
-        if item["model"] == "seedance_2_5" and not any(
+        if item["model"] in DRAFT_MODELS and not any(
             field.get("name") == "draft" for field in schema.get("params", []) if isinstance(field, dict)
         ):
             schema = {**schema, "params": [*schema.get("params", []), {"name": "draft", "type": "boolean"}]}

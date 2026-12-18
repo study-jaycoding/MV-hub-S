@@ -12,7 +12,7 @@ import { useT } from "../../lib/i18n";
 import { APP_EVENTS } from "../../lib/appEvents";
 import type { GradeMode } from "../../lib/gradeStep";
 import type { Generation, Project } from "../../types";
-import { canFinishDraft, isDraftGeneration, normalizeSeedanceDraftParams, summarizeDraftChildren, type DraftResolution } from "../../lib/seedanceDraft";
+import { canFinishDraft, draftRule, isDraftGeneration, normalizeSeedanceDraftParams, summarizeDraftChildren, type DraftResolution } from "../../lib/seedanceDraft";
 
 type AssignHandlers = {
   projects: Project[];
@@ -29,7 +29,7 @@ type DraftHandlers = {
 function DraftFinishButton({ selected, draftContextKey, ...handlers }: { selected: Generation[] } & DraftHandlers) {
   if (!handlers.onFinishDraft || selected.length !== 1 || !isDraftGeneration(selected[0])) return null;
   const generation = selected[0];
-  return <DraftFinishPicker key={JSON.stringify([generation.id, generation.job_id, draftContextKey])} generation={generation} {...handlers} />;
+  return <DraftFinishPicker key={JSON.stringify([generation.id, generation.job_id, generation.model, draftContextKey])} generation={generation} {...handlers} />;
 }
 
 function DraftFinishPicker({ generation, onFinishDraft, draftBusy, draftRevision }: { generation: Generation } & DraftHandlers) {
@@ -42,29 +42,40 @@ function DraftFinishPicker({ generation, onFinishDraft, draftBusy, draftRevision
   const focusedOptionRef = useRef<HTMLButtonElement | null>(null);
   const menuId = useId();
   const [placement, setPlacement] = useState({ left: 0, bottom: 0, maxHeight: 360 });
+  const model = generation.model!;
+  const rule = draftRule(model)!; // DraftFinishButton에서 지원 모델만 통과한다.
   const busy1080 = draftBusy?.("1080p") ?? false;
-  const busy4k = draftBusy?.("4k") ?? false;
+  const busy4k = rule.finishes.includes("4k") && (draftBusy?.("4k") ?? false);
   const optionsKey = JSON.stringify(generation.params || {});
   useEffect(() => {
     let active = true;
     const scope = captureSubmissionScope({ scope: generation.workspace_scope || "unknown", id: generation.workspace_id, name: null });
-    for (const resolution of ["1080p", "4k"] as const) {
-      const opts = normalizeSeedanceDraftParams("seedance_2_5", { ...JSON.parse(optionsKey), resolution });
-      void sharedCostEstimate("seedance_2_5", opts).then((value) => {
+    if (rule.quoteWithJob && !generation.job_id?.trim()) return;
+    for (const resolution of rule.finishes) {
+      const opts = normalizeSeedanceDraftParams(model, { ...JSON.parse(optionsKey), resolution });
+      // Seedance는 기존 길이별 견적을 유지한다. Kling은 원본을 지정한 완성 견적만 쓴다.
+      if (rule.quoteWithJob) {
+        for (const key of rule.omit) delete opts[key];
+        opts.draft = false;
+        opts.draft_job_id = generation.job_id;
+      }
+      void sharedCostEstimate(model, opts).then((value) => {
         if (active && scope.isCurrent!()) setCosts((previous) => ({ ...previous, [resolution]: value.credits }));
-      }).catch(() => {});
+      }).catch(() => {
+        if (active && scope.isCurrent!()) setCosts(previous => ({ ...previous, [resolution]: undefined }));
+      });
     }
     return () => { active = false; };
-  }, [optionsKey, generation.workspace_scope, generation.workspace_id]);
+  }, [model, rule, optionsKey, generation.job_id, generation.workspace_scope, generation.workspace_id]);
   useEffect(() => {
     if (!open) return;
     let active = true;
     const scope = captureSubmissionScope({ scope: generation.workspace_scope || "unknown", id: generation.workspace_id, name: null });
     void api.history(generation.id).then((history) => {
-      if (active && scope.isCurrent!()) setSummary(summarizeDraftChildren(generation.job_id!, history.children));
+      if (active && scope.isCurrent!()) setSummary(summarizeDraftChildren(generation.job_id!, history.children, model));
     }).catch(() => {});
     return () => { active = false; };
-  }, [open, generation.id, generation.job_id, generation.workspace_scope, generation.workspace_id, busy1080, busy4k, draftRevision]);
+  }, [open, model, generation.id, generation.job_id, generation.workspace_scope, generation.workspace_id, busy1080, busy4k, draftRevision]);
   useLayoutEffect(() => {
     if (!open) return;
     const position = () => {
@@ -90,7 +101,7 @@ function DraftFinishPicker({ generation, onFinishDraft, draftBusy, draftRevision
   useOutsideMouseDown(buttonRef, () => setOpen(false), open, menuRef, true);
   useEscapeClose(() => { setOpen(false); buttonRef.current?.focus(); }, open, true, true);
   const credit = (resolution: DraftResolution) => `✦${costs[resolution] ?? ""}`;
-  const counts = summary ? (["1080p", "4k"] as const).filter((resolution) => summary.done[resolution] > 0)
+  const counts = summary ? rule.finishes.filter((resolution) => summary.done[resolution] > 0)
     .map((resolution) => `${resolution === "4k" ? "4K" : resolution} ${summary.done[resolution]}`).join(" · ") : "";
   return <>
     <button ref={buttonRef} type="button" className="sb-draft" disabled={!canFinishDraft(generation)}
@@ -105,7 +116,7 @@ function DraftFinishPicker({ generation, onFinishDraft, draftBusy, draftRevision
         {counts && <><br />{t("이 드래프트로 만든 것")}: {counts}</>}
       </p>
       {summary?.expired && <p role="status">{t("드래프트 만료 · 새 드래프트를 만드세요")}</p>}
-      {(["4k", "1080p"] as const).map((resolution) => {
+      {[...rule.finishes].reverse().map((resolution) => {
         const busy = resolution === "4k" ? busy4k : busy1080;
         const inProgress = busy === true || (busy !== "uncertain" && summary?.pending[resolution]);
         const disabled = !canFinishDraft(generation) || summary?.expired || inProgress;
