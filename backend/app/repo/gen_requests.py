@@ -20,8 +20,8 @@ from ..emailnorm import norm_email
 from ..models import MAX_SUBMITTED_REFS, reference_submit_path
 from ..workspace_context import normalize_workspace_context
 from . import tags
-from .generations import RECOVERY_REQUIRED_NOTE, _override_prompt_model
-from ..services.seedance_draft import DRAFT_MODELS
+from .generations import RECOVERY_REQUIRED_NOTE, _original_draft_options, _override_prompt_model
+from ..services.seedance_draft import DRAFT_MODELS, DraftSourceUnavailable
 
 # protocol=1 remains on no-reference requests; only actual/uncertain references need preservation.
 _ASSET_CONTENT_REFERENCE_GATE = (
@@ -815,6 +815,34 @@ def reserve_idempotent_gen_request(
     }
 
 
+def _restore_regeneration_options(conn, gen_id, payload):
+    """구버전이 일반 재생성 자식만 저장하고 중단한 경우에도 원본 옵션을 확인한다."""
+    if (payload.get("params") or {}).get("draft_job_id"):
+        return  # 완성 자체의 제출은 세 칸을 그대로 유지한다.
+    source_id = payload.get("source_gen_id")
+    sources = conn.execute(
+        "SELECT p.model, p.creator_uid, p.params, c.creator_uid AS child_owner "
+        "FROM history h JOIN generation p ON p.id=h.parent_gen_id "
+        "JOIN generation c ON c.id=h.child_gen_id "
+        "WHERE h.child_gen_id=? AND h.relation='derived' AND h.is_edit=0 "
+        "AND (? IS NULL OR h.parent_gen_id=?) "
+        "AND json_valid(p.params) AND json_extract(p.params,'$.draft_job_id') IS NOT NULL",
+        (gen_id, source_id, source_id),
+    ).fetchall()
+    sources = [row for row in sources if (rule := DRAFT_MODELS.get(row["model"])) and rule.remote_options]
+    if not sources:
+        return
+    if len(sources) != 1:
+        raise DraftSourceUnavailable()
+    source = sources[0]
+    defaults = _original_draft_options(conn, source, json.loads(source["params"]), source["child_owner"])
+    params = payload.get("params") or {}
+    if defaults.keys() - params.keys():
+        payload["params"] = {**defaults, **params}
+        conn.execute("UPDATE generation SET params=? WHERE id=?",
+                     (json.dumps(payload["params"], ensure_ascii=False), gen_id))
+
+
 def activate_idempotent_gen_request(
     account_email: str,
     idempotency_key: str,
@@ -825,7 +853,6 @@ def activate_idempotent_gen_request(
     """placeholder 준비가 끝난 일반 요청 예약을 한 번만 pending으로 활성화한다."""
     encoded_payload = dict(payload)
     encoded_payload["_idempotency_contract"] = contract
-    encoded = json.dumps(encoded_payload, ensure_ascii=False, sort_keys=True)
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -839,6 +866,9 @@ def activate_idempotent_gen_request(
                 return None
             activated = False
             if row["status"] == "preparing":
+                if payload.get("source_gen_id"):
+                    _restore_regeneration_options(conn, gen_id, encoded_payload)
+                encoded = json.dumps(encoded_payload, ensure_ascii=False, sort_keys=True)
                 cur = conn.execute(
                     "UPDATE gen_request SET payload=?, status='pending', "
                     "updated_at=datetime('now') WHERE id=? AND status='preparing'",
@@ -1002,7 +1032,6 @@ def activate_canvas_gen_request(
     # 활성화 뒤 재시도도 처음 요청과 같은 명령인지 확인할 수 있게 내부 계약을 보존한다.
     # 에이전트 claim 응답은 필요한 키만 골라 내보내므로 이 내부 키는 외부 실행에 전달되지 않는다.
     final_payload["_canvas_contract"] = contract
-    encoded = json.dumps(final_payload, ensure_ascii=False, sort_keys=True)
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -1016,6 +1045,9 @@ def activate_canvas_gen_request(
                 return None
             activated = False
             if row["status"] == "preparing":
+                if payload.get("source_gen_id"):
+                    _restore_regeneration_options(conn, gen_id, final_payload)
+                encoded = json.dumps(final_payload, ensure_ascii=False, sort_keys=True)
                 cur = conn.execute(
                     "UPDATE gen_request SET payload=?, status='pending', "
                     "updated_at=datetime('now') WHERE id=? AND status='preparing'",
@@ -1548,6 +1580,7 @@ def repair_orphaned_canvas_generation(
                     if not lineage:
                         conn.execute("ROLLBACK")
                         return False
+                    _restore_regeneration_options(conn, canvas_link["generation_id"], final_payload)
                     # import_generation 직후, 옵션 덮어쓰기 전에 종료된 경우도 최초 명령대로
                     # 복구한다. 이 보정과 pending 활성화를 같은 쓰기 트랜잭션에 둔다.
                     regenerate = (contract or {}).get("regenerate") or {}
@@ -1584,6 +1617,7 @@ def repair_orphaned_canvas_generation(
                 )
                 conn.execute("COMMIT")
                 return True
+            _restore_regeneration_options(conn, canvas_link["generation_id"], payload)
             if finalize_payload:
                 finalize_payload(payload)
             conn.execute(
@@ -1605,6 +1639,15 @@ def repair_orphaned_canvas_generation(
             )
             conn.execute("COMMIT")
             return True
+        except DraftSourceUnavailable as exc:
+            # 같은 준비 요청이 다음 복구에서 기본 옵션으로 활성화되지 않게 둘을 함께 종결한다.
+            conn.execute("UPDATE generation SET status='failed', error=? WHERE id=?",
+                         (str(exc), canvas_link["generation_id"]))
+            if existing:
+                conn.execute("UPDATE gen_request SET status='failed', error=?, terminal_at=datetime('now'), "
+                             "updated_at=datetime('now') WHERE id=?", (str(exc), existing["id"]))
+            conn.execute("COMMIT")
+            return False
         except Exception:
             conn.execute("ROLLBACK")
             raise

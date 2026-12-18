@@ -56,7 +56,7 @@ from ..models import (
     AUDIO_MODELS_V1, MEDIA_V2_MODELS, SEEDANCE_AUDIO_LIMITED_MODELS, UPSCALE_MODELS, VIDEO_VOICE_MODELS,
     seedance_audio_reference_error,
 )
-from ..services.seedance_draft import DraftFinishConflict, DraftResolutionError, finish_params, fresh_params
+from ..services.seedance_draft import DraftFinishConflict, DraftResolutionError, DraftSourceUnavailable, finish_params, fresh_params
 from ..services.operational_logging import log_event
 from ..services.release_update import update_in_progress
 from ..services.update_activity import UpdateActivityBusy, list_checkpoint
@@ -446,7 +446,7 @@ async def create_gen_request(body: SubmissionIn, request: Request):
 
     try:
         gen = await submit_gen_request(cmd)
-    except DraftFinishConflict as exc:
+    except (DraftFinishConflict, DraftSourceUnavailable) as exc:
         # shortcut: 빈 preparing 예약은 남는다. retention 연결 시 placeholder·완성 표식 없는 행만 정리한다.
         raise HTTPException(status_code=409, detail=str(exc), headers=dict(NOT_STARTED)) from exc
     except repo.EditSourceDenied as exc:

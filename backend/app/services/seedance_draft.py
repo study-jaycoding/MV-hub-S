@@ -5,19 +5,25 @@ from typing import NamedTuple
 class DraftRule(NamedTuple):
     resolution: str
     finishes: tuple[str, ...]
-    omit: tuple[str, ...]
+    omit: tuple[str, ...]  # 무료 견적에서만 제외하는 옵션
     expiry: str | None
+    remote_options: bool  # 완성 시 공급자가 원본 옵션을 이어받는다.
 
 
 # 독립 설치되는 agent_push.py와 화면 seedanceDraft.ts도 같은 표를 사용한다.
 DRAFT_MODELS = {
-    "seedance_2_5": DraftRule("480p", ("1080p", "4k"), (), "Seedance 2.5 draft has expired"),
-    "kling_4_5_preview": DraftRule("480p", ("1080p",), ("duration",), None),
+    "seedance_2_5": DraftRule("480p", ("1080p", "4k"), (), "Seedance 2.5 draft has expired", False),
+    "kling_4_5_preview": DraftRule("480p", ("1080p",), ("duration",), None, True),
 }
 
 
 class DraftResolutionError(ValueError):
     pass
+
+
+class DraftSourceUnavailable(ValueError):
+    def __init__(self):
+        super().__init__("드래프트를 찾을 수 없습니다")
 
 
 class DraftFinishConflict(ValueError):
@@ -55,5 +61,5 @@ def finish_params(generation: dict, resolution: str = "1080p") -> dict:
         or generation.get("deleted_at")
     ):
         raise ValueError("원격 작업 번호가 확인된 완료 Draft만 고화질로 생성할 수 있습니다")
-    result = {key: value for key, value in params.items() if key not in rule.omit}
+    result = {} if rule.remote_options else params
     return {**result, "resolution": resolution, "draft": False, "draft_job_id": job_id}

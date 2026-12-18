@@ -14,7 +14,7 @@ from typing import Any, Callable, Literal, Optional, Sequence
 from ..db import get_connection
 from ..generation_result import ACTIVE_STATUSES, stored_error
 from ..workspace_context import workspace_columns
-from ..services.seedance_draft import DRAFT_MODELS, DraftFinishConflict, finish_params, fresh_params
+from ..services.seedance_draft import DRAFT_MODELS, DraftFinishConflict, DraftSourceUnavailable, finish_params, fresh_params
 from . import identity, tags
 from .generation_references import _link_reference, _reference_copy_positions, _upsert_reference
 from .generation_delete import delete_generation_rows as _delete_generation
@@ -1105,6 +1105,30 @@ def _reserve_draft_finish(conn, creator_uid, remote_job_id, resolution, child_id
     )
 
 
+def _original_draft_options(conn, source, params, creator_uid):
+    """완성 카드에서 일반 생성으로 돌아갈 때 공급자가 이어받았던 옵션만 복원한다."""
+    rule = DRAFT_MODELS.get(source["model"])
+    draft_id = params.get("draft_job_id")
+    if not rule or not rule.remote_options or not draft_id:
+        return {}
+    if (not isinstance(draft_id, str) or not draft_id.strip()
+            or not creator_uid or source["creator_uid"] != creator_uid):
+        raise DraftSourceUnavailable()
+    originals = conn.execute(
+        "SELECT params FROM generation WHERE job_id=? AND creator_uid=? AND model=? "
+        "AND status='done' AND deleted_at IS NULL AND json_valid(params) "
+        "AND json_type(params,'$.draft')='true' AND json_extract(params,'$.draft_job_id') IS NULL "
+        "LIMIT 2",
+        (draft_id, creator_uid, source["model"]),
+    ).fetchall()
+    # job_id 인덱스는 UNIQUE가 아니다. 원본이 모호하면 기본값으로 유료 제출하지 않는다.
+    if len(originals) != 1:
+        raise DraftSourceUnavailable()
+    original = json.loads(originals[0]["params"])
+    return {key: value for key, value in original.items()
+            if key not in ("resolution", "draft", "draft_job_id") and value is not None}
+
+
 def import_generation(
     source_gen_id: str, worker_id: str, creator_uid: Optional[str] = None,
     workspace: Optional[dict[str, Any]] = None,
@@ -1150,27 +1174,11 @@ def import_generation(
             rule = DRAFT_MODELS.get(src["model"])
             if rule and source_params.get("draft") is True:
                 source_params["resolution"] = rule.resolution
-            # 완성 때 생략한 옵션은 일반 재생성에만 복원한다. 캔버스 복구도 이 자식의 params를 읽는다.
-            draft_id = source_params.get("draft_job_id")
-            if (not finish_draft and rule and rule.omit and isinstance(draft_id, str) and draft_id.strip()
-                    and my_uid and src["creator_uid"] == my_uid):
-                originals = conn.execute(
-                    "SELECT params FROM generation WHERE job_id=? AND creator_uid=? AND model=? "
-                    "AND status='done' AND deleted_at IS NULL AND json_valid(params) "
-                    "AND json_type(params,'$.draft')='true' AND json_extract(params,'$.draft_job_id') IS NULL "
-                    "LIMIT 2",
-                    (draft_id, my_uid, src["model"]),
-                ).fetchall()
-                # job_id 인덱스는 UNIQUE가 아니다. 원본을 특정할 수 없으면 값을 추측하지 않는다.
-                if len(originals) == 1:
-                    original = json.loads(originals[0]["params"])
-                    for key in rule.omit:
-                        if key not in source_params and original.get(key) is not None:
-                            source_params[key] = original[key]
-            params = (
-                finish_params({**dict(src), "params": source_params}, finish_resolution)
-                if finish_draft else fresh_params(src["model"], source_params)
-            )
+            if finish_draft:
+                params = finish_params({**dict(src), "params": source_params}, finish_resolution)
+            else:
+                defaults = _original_draft_options(conn, src, source_params, my_uid)
+                params = fresh_params(src["model"], {**defaults, **source_params})
             child_id = generation_id or new_id()
             if finish_draft:
                 _reserve_draft_finish(conn, my_uid, params["draft_job_id"], finish_resolution, child_id)

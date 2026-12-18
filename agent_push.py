@@ -1483,11 +1483,16 @@ def _job_reference_roles(medias) -> list[str]:
 
 # 단일 파일로 배포하므로 서버 seedance_draft.DRAFT_MODELS와 같은 값을 둔다.
 _DRAFT_MODELS = {
-    "seedance_2_5": {"resolution": "480p", "finishes": ("1080p", "4k"), "omit": (),
+    "seedance_2_5": {"resolution": "480p", "finishes": ("1080p", "4k"), "remote_options": False,
                      "expiry": "Seedance 2.5 draft has expired", "strict_recovery": False},
-    "kling_4_5_preview": {"resolution": "480p", "finishes": ("1080p",), "omit": ("duration",),
+    "kling_4_5_preview": {"resolution": "480p", "finishes": ("1080p",), "remote_options": True,
                           "expiry": None, "strict_recovery": True},
 }
+
+
+def _uses_remote_draft_options(request: dict) -> bool:
+    rule = _DRAFT_MODELS.get(request.get("model"))
+    return bool(rule and rule["remote_options"] and (request.get("params") or {}).get("draft_job_id"))
 
 
 def _draft_identity_match(rule: dict, options: dict, params: dict) -> bool | None:
@@ -2527,7 +2532,7 @@ def _param_flags(params: dict, allowed: set) -> list[str]:
 
 
 def _fingerprint_params(params: dict, allowed: set) -> dict:
-    """CLI에 실제 플래그로 전달되는 스칼라 옵션만 제출 지문에 남긴다."""
+    """제출 옵션 중 복구 대조에 사용할 스칼라 값만 남긴다."""
     return {
         str(key): value
         for key, value in (params or {}).items()
@@ -3607,7 +3612,11 @@ def _submit_one_attempt(
     # ★create-first: --wait 없이 제출해 job_id 를 즉시 확보한다. 긴 대기(15~30분)를 시작하기 전에
     #  job_id 를 서버에 앵커해두어, 대기 중 프로그램이 꺼져도 재조정이 반드시 이어받아 완료시킨다.
     args = ["generate", "workflow" if model == "draw_to_video" or model in VIDEO_VOICE_MODELS else "create", model]
-    if model not in {"elevenlabs_v4", "elevenlabs_v4_turbo"} and model not in VIDEO_VOICE_MODELS and model not in UPSCALE_MODELS:
+    remote_options = _uses_remote_draft_options(r)
+    if remote_options:
+        # 원본 프롬프트는 복구 지문에만 쓴다. 완성에 다시 보내면 공급자가 거절한다.
+        prompt = r.get("prompt") or ""
+    elif model not in {"elevenlabs_v4", "elevenlabs_v4_turbo"} and model not in VIDEO_VOICE_MODELS and model not in UPSCALE_MODELS:
         args += ["--prompt", prompt]
     # ★batch_size 는 1 로 강제 — create-first 는 잡 1개(=카드 1개)를 앵커·대기하므로, N>1 이면 나머지
     #  잡이 앵커·검증 없이 나중에 synced 독립 카드로 새어 나온다(프론트 배치는 요청 N개 복제 방식이라 무영향).
@@ -3615,7 +3624,7 @@ def _submit_one_attempt(
     if str(params.get("batch_size", "1")) != "1":
         print(f"  ⚠ batch_size={params.get('batch_size')} → 1 강제(카드 1개=잡 1개 원칙)")
         params["batch_size"] = 1
-    allowed_params = _allowed_params(cli, model)
+    allowed_params = {"resolution", "draft_job_id", "draft"} if remote_options else _allowed_params(cli, model)
     if model in AUDIO_MODELS_V1:
         try:
             _validate_audio_request(model, r.get("prompt") or "", params, r.get("references") or [])
@@ -3674,15 +3683,19 @@ def _submit_one_attempt(
         # 옵션에 넣은 미디어는 아래 레퍼런스 고리(형식 판별·변환)를 건너뛰어 --video 로 나간다 — 레퍼런스로만 받는다
         _fail(server, token, rid, "Kling 영상 수정의 영상·이미지는 레퍼런스로만 받습니다(옵션에 넣은 미디어는 보내지 않았습니다)")
         return None
-    refs, ref_error = _refs_for_cli(model, r.get("references") or [])
+    refs, ref_error = _refs_for_cli(model, [] if remote_options else r.get("references") or [])
     if ref_error:
         _fail(server, token, rid, ref_error)
         print(f"  ✗ {model}: {ref_error}")
         return None
     # ★mode 는 레퍼런스 유무에 맞춰 제출 직전에 보정(_seedance_mode_for_refs) — 플래그·제출 지문 모두 보정값 기준.
-    if draft_rule and params.get("draft_job_id"):
-        params = {key: value for key, value in params.items() if key not in draft_rule["omit"]}
-    else:
+    if remote_options:
+        if (not isinstance(params["draft_job_id"], str) or not params["draft_job_id"].strip()
+                or params.get("resolution") not in draft_rule["finishes"]):
+            _fail(server, token, rid, "드래프트를 찾을 수 없습니다")
+            return None
+        params = {"draft_job_id": params["draft_job_id"], "resolution": params["resolution"], "draft": False}
+    elif not (draft_rule and params.get("draft_job_id")):
         params, mode_note = _seedance_mode_for_refs(model, params, refs, _param_enum(model, "mode"))
         if not mode_note and not _uses_single_start_image(model):
             params, mode_note = _reference_mode_for_refs(params, refs, _param_enum(model, "mode"))
@@ -3697,7 +3710,9 @@ def _submit_one_attempt(
         at = args.index("--prompt")
         del args[at:at + 2]
         prompt = ""
-    if model in {"elevenlabs_v4", "elevenlabs_v4_turbo"}:
+    if remote_options:
+        args += ["--draft_job_id", params["draft_job_id"], "--resolution", params["resolution"]]
+    elif model in {"elevenlabs_v4", "elevenlabs_v4_turbo"}:
         wire_params = audio_cli_params(model, r.get("prompt") or "", params)
         args += ["--dialogue", json.dumps(wire_params.pop("dialogue"), ensure_ascii=False)]
         args += _param_flags(wire_params, allowed_params)
@@ -4095,6 +4110,7 @@ def _resolve_refs_for(server: str, token: str, reqs: list, ref_cache: dict | Non
     for val in {
         ref.get("file_path")
         for r in reqs
+        if not _uses_remote_draft_options(r)
         for ref in (r.get("references") or [])
         if ref.get("file_path")
     }:

@@ -19,7 +19,7 @@ MODEL = "kling_4_5_preview"
 EMAIL = "artist@example.invalid"
 WORKSPACE = {"scope": "personal", "id": None, "name": None}
 DRAFT = {"resolution": "480p", "draft": True, "duration": 5, "prompt_mode": "director", "aspect_ratio": "16:9"}
-FINISH = {"resolution": "1080p", "draft": False, "draft_job_id": "remote", "prompt_mode": "director", "aspect_ratio": "16:9"}
+FINISH = {"resolution": "1080p", "draft": False, "draft_job_id": "remote"}
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def parent(model=MODEL, params=DRAFT):
 
 def test_fresh_params():
     assert fresh_params(MODEL, {"resolution": "480p", "draft_job_id": "old"}) == {"resolution": "480p", "draft": True}
-    assert fresh_params(MODEL, FINISH) == {"resolution": "1080p", "prompt_mode": "director", "aspect_ratio": "16:9"}
+    assert fresh_params(MODEL, FINISH) == {"resolution": "1080p"}
 
 
 @pytest.mark.parametrize("params,expected", [
@@ -74,6 +74,36 @@ def test_finish_recipe(content):
     assert repo.gen_recipe(gid)["params"] == DRAFT
     with pytest.raises(ValueError):
         finish_params(repo.get_generation(gid), "4k")
+
+
+def test_finish_agent_fingerprint_is_accepted_and_recovers_unique_result(content):
+    from test_agent_contracts import _kling_finish_submission, _load_agent
+
+    agent = _load_agent()
+    gid = repo.import_generation(parent(), "me", creator_uid="artist", workspace=WORKSPACE, finish_draft=True)
+    recipe = repo.gen_recipe(gid)
+    rid = repo.create_gen_request(EMAIL, "artist", gid, "regenerate", recipe)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE gen_request SET status='claimed', lease_owner='agent', "
+                     "lease_expires_at=datetime('now','+5 minutes') WHERE id=?", (rid,))
+    request, tracked, fingerprint, _ = _kling_finish_submission(agent, recipe["params"], recipe["prompt"])
+    assert repo.begin_request_submission(rid, EMAIL, "agent", fingerprint)["transitioned"]
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT submission_fingerprint FROM gen_request WHERE id=?", (rid,)).fetchone()
+    probe = {"id": rid, "submission_started_at": "2026-12-18 00:00:00",
+             "fingerprint": json.loads(row["submission_fingerprint"])}
+    job = {"id": tracked["job_id"], "job_type": MODEL, "created_at": "2026-12-18T00:00:01Z",
+           "params": {**FINISH, "aspect_ratio": "16:9", "duration": 3, "height": 1080, "width": 1920,
+                      "medias": [], "prompt": request["prompt"], "prompt_mode": "director"}}
+    with patch.object(agent, "_read_generate_json", return_value=[job]), \
+         patch.object(agent, "_report_recovery_probe", return_value={"outcome": "unique", "job_id": job["id"]}) as report, \
+         patch.object(agent, "_anchor") as anchor:
+        agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [probe]}))
+    report.assert_called_once_with("hub", "token", rid, "unique", 1, job["id"])
+    anchor.assert_called_once()
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET job_id=? WHERE id=?", (job["id"], gid))
+    assert repo.record_reference_observation(rid, job, account_email=EMAIL)["status"] == "matched"
 
 
 @pytest.mark.parametrize("resolution,status,expected", [("4k", "done", 422), ("1080p", "running", 409)])
@@ -158,11 +188,23 @@ def test_regenerate_finished_card_keeps_duration(content, model):
     child = regenerate(finished)
     expected = {"resolution": "1080p", "duration": 10, "prompt_mode": "director", "aspect_ratio": "16:9"}
     assert submitted_params(child["id"]) == child["params"] == expected
-    assert repo.gen_recipe(finished)["params"] == (FINISH if model == MODEL else {**FINISH, "duration": 10})
+    assert repo.gen_recipe(finished)["params"] == (FINISH if model == MODEL else {**DRAFT, **FINISH, "duration": 10})
 
 
-@pytest.mark.parametrize("case", ["missing", "other_owner", "other_model", "not_draft", "ambiguous", "already_set"])
-def test_regenerate_does_not_guess_or_replace_duration(content, case):
+@pytest.mark.parametrize("existing", [{}, {"duration": 7}])
+def test_regenerate_failed_finish_restores_only_missing_options(content, existing):
+    parent(params={**DRAFT, "generate_audio": False})
+    finished = parent(params={**FINISH, **existing})
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET status='failed', job_id=NULL WHERE id=?", (finished,))
+    child = regenerate(finished)
+    assert submitted_params(child["id"]) == child["params"] == {
+        "resolution": "1080p", "duration": 5, "aspect_ratio": "16:9", "prompt_mode": "director",
+        "generate_audio": False, **existing}
+
+
+@pytest.mark.parametrize("case", ["missing", "other_owner", "other_model", "not_draft", "ambiguous"])
+def test_regenerate_without_unique_draft_is_not_started(content, case):
     if case != "missing":
         gid = parent("seedance_2_5" if case == "other_model" else MODEL,
                      {**DRAFT, "draft": case != "not_draft"})
@@ -171,28 +213,76 @@ def test_regenerate_does_not_guess_or_replace_duration(content, case):
                 conn.execute("UPDATE generation SET creator_uid='other' WHERE id=?", (gid,))
         elif case == "ambiguous":
             parent(params={**DRAFT, "duration": 9})
-    params = {**FINISH, "duration": 7} if case == "already_set" else FINISH
-    finished = parent(params=params)
+    finished = parent(params=FINISH)
     with db.get_connection() as conn:
-        conn.execute("UPDATE generation SET job_id='completed' WHERE id=?", (finished,))
-    child = regenerate(finished)
-    assert submitted_params(child["id"]) == fresh_params(MODEL, params)
+        conn.execute("UPDATE generation SET status='failed', job_id=NULL WHERE id=?", (finished,))
+    body = GenRequestIn(kind="regenerate", source_gen_id=finished, workspace=WORKSPACE)
+    with patch.object(routes, "update_in_progress", return_value=False), \
+         patch.object(routes, "_require_account", return_value={"email": EMAIL, "creator_uid": "artist"}), \
+         patch.object(routes, "expected_account_differs", return_value=False), \
+         patch.object(routes, "AUTH_ENABLED", False), patch.object(routes, "require_view_generation"), \
+         patch.object(routes, "_require_generation_deployment_open", AsyncMock()), \
+         patch.object(routes, "schedule_telemetry_drain"), \
+         patch("app.usecases.gen_requests.MANAGE_ENABLED", False), \
+         patch("app.usecases.gen_requests.agent_signals.signal"), \
+         patch("app.usecases.gen_requests.journal_generation_event"), \
+         patch("app.usecases.gen_requests._schedule_request_estimate"), pytest.raises(HTTPException) as error:
+        asyncio.run(routes.create_gen_request(body, SimpleNamespace()))
+    assert error.value.status_code == 409
+    assert error.value.headers["X-MVHub-Submission"] == "not-started"
+    with db.get_connection() as conn:
+        assert not conn.execute("SELECT 1 FROM gen_request WHERE status='pending'").fetchone()
 
 
-def test_canvas_repair_keeps_regenerated_duration(content):
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("reserved", [False, True])
+def test_canvas_repair_requires_original_draft_options(content, missing, reserved):
     original = parent()
     finished = repo.import_generation(original, "me", creator_uid="artist", workspace=WORKSPACE, finish_draft=True)
     with db.get_connection() as conn:
-        conn.execute("UPDATE generation SET status='done', job_id='completed' WHERE id=?", (finished,))
+        conn.execute("UPDATE generation SET status='failed', job_id=NULL, params=? WHERE id=?", (json.dumps(FINISH), finished))
     link = {"generation_id": "generation_1234567890", "attempt_id": "attempt_1234567890",
             "scene_id": "canvas", "card_id": "card"}
     contract = {"kind": "regenerate", "worker_id": "me", "source_gen_id": finished, "workspace": WORKSPACE,
                 "create": None, "regenerate": RegenerateIn(model=MODEL).model_dump()}
     child = link["generation_id"]
-    repo.reserve_canvas_gen_request(EMAIL, "artist", child, "regenerate", link, contract)
+    if reserved:
+        repo.reserve_canvas_gen_request(EMAIL, "artist", child, "regenerate", link, contract)
     repo.import_generation(finished, "me", creator_uid="artist", workspace=WORKSPACE, generation_id=child)
+    with db.get_connection() as conn:
+        # 이전 버전이 옵션 복원 전에 남긴 자식으로 복구한다.
+        conn.execute("UPDATE generation SET params=? WHERE id=?", (json.dumps({"resolution": "1080p"}), child))
+        if missing:
+            conn.execute("UPDATE generation SET job_id=NULL WHERE id=?", (original,))
     with patch("app.usecases.gen_requests.agent_signals.signal"):
         repair_canvas_generation_links(EMAIL, "artist", [link])
+    if missing:
+        assert repo.get_generation(child)["status"] == "failed"
+        assert not repo.claim_pending_requests(EMAIL, workspace_capable=True)
+        return
+    assert submitted_params(child) == repo.gen_recipe(child)["params"] == {
+        "resolution": "1080p", "duration": 5, "prompt_mode": "director", "aspect_ratio": "16:9"}
+
+
+@pytest.mark.parametrize("canvas", [False, True])
+def test_reserved_regenerate_retry_restores_options_before_activation(content, canvas):
+    parent()
+    finished = parent(params=FINISH)
+    contract = {"kind": "regenerate", "source_gen_id": finished, "regenerate": {}}
+    key = "attempt_1234567890"
+    if canvas:
+        child = "generation_1234567890"
+        link = {"generation_id": child, "attempt_id": key, "scene_id": "canvas", "card_id": "card"}
+        repo.reserve_canvas_gen_request(EMAIL, "artist", child, "regenerate", link, contract)
+        activate = repo.activate_canvas_gen_request
+    else:
+        child = repo.reserve_idempotent_gen_request(EMAIL, "artist", "regenerate", key, contract)["gen_id"]
+        activate = repo.activate_idempotent_gen_request
+    repo.import_generation(finished, "me", creator_uid="artist", workspace=WORKSPACE, generation_id=child)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET params=? WHERE id=?", (json.dumps({"resolution": "1080p"}), child))
+    payload = {**repo.gen_recipe(child), "source_gen_id": finished}
+    assert activate(EMAIL, key, child, payload, contract)["activated"]
     assert submitted_params(child) == repo.gen_recipe(child)["params"] == {
         "resolution": "1080p", "duration": 5, "prompt_mode": "director", "aspect_ratio": "16:9"}
 

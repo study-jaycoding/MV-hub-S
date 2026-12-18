@@ -2088,13 +2088,9 @@ def test_kling_fresh_keeps_draft_in_stale_schema():
     create.assert_not_called()
 
 
-def test_kling_finish_preserves_flags_mode_and_image_check(tmp_path):
-    agent = _load_agent()
-    params = {"draft": False, "draft_job_id": "remote", "resolution": "1080p", "prompt_mode": "director"}
-    request = {**_submission_request(), "model": "kling_4_5_preview", "params": params,
+def _kling_finish_submission(agent, params, prompt="test prompt"):
+    request = {**_submission_request(), "model": "kling_4_5_preview", "params": params, "prompt": prompt,
                "references": [{"file_path": "ref", "type": "image", "role": "@Image1"}]}
-    ref = tmp_path / "input.png"
-    ref.write_bytes(b"fake")
     with patch.object(agent, "_allowed_params", return_value={"resolution", "prompt_mode"}), \
          patch.object(agent, "_ensure_request_workspace", return_value=("ws-test", None)), \
          patch.object(agent, "_begin_submission", return_value=True) as begin, \
@@ -2103,22 +2099,40 @@ def test_kling_finish_preserves_flags_mode_and_image_check(tmp_path):
          patch.object(agent, "_run_cli_json", return_value=(["12345678-1234-1234-1234-123456789abc"], None)) as create, \
          patch.object(agent, "_anchor_tracked_safe"), patch.object(agent, "_fail") as fail:
         tracked = agent._submit_one("hub", "token", "fake-cli", "user@example.invalid", request,
-                                    {"ref": str(ref)}, {}, agent.Lock(), agent.Lock(), "agent")
+                                    {"ref": "https://example.invalid/input.png"}, {}, agent.Lock(), agent.Lock(), "agent")
     fail.assert_not_called()
     first.assert_not_called()
     second.assert_not_called()
-    assert begin.call_args.args[-1]["params"] == params
-    assert "--draft_job_id" in create.call_args.args and "--image" in create.call_args.args
-    assert tracked["expected_image_inputs"] == 1
+    return request, tracked, begin.call_args.args[-1], create.call_args.args
+
+
+@pytest.mark.parametrize("extra", [{}, {"prompt_mode": "director", "duration": 3, "aspect_ratio": "16:9"}])
+def test_kling_finish_only_sends_original_and_resolution(extra):
+    agent = _load_agent()
+    params = {"draft": False, "draft_job_id": "remote", "resolution": "1080p"}
+    request, tracked, fingerprint, args = _kling_finish_submission(agent, {**params, **extra})
+    assert args == ("fake-cli", "generate", "create", request["model"], "--draft_job_id", "remote", "--resolution", "1080p")
+    assert fingerprint["params"] == params
+    assert fingerprint["prompt_sha256"] == hashlib.sha256(request["prompt"].encode()).hexdigest()
+    assert fingerprint["submitted_refs"] == fingerprint["arg_order"] == fingerprint["reference_roles"] == []
+    with patch.object(agent, "_resolve_ref") as resolve:
+        agent._resolve_refs_for("hub", "token", [request])
+    resolve.assert_not_called()
+    assert tracked["expected_image_inputs"] == 0
+
+
+def test_kling_finish_empty_medias_is_not_a_missing_image():
+    agent = _load_agent()
+    params = {"draft": False, "draft_job_id": "remote", "resolution": "1080p"}
+    request, tracked, fingerprint, _ = _kling_finish_submission(agent, params)
     job = {"id": tracked["job_id"], "status": "completed", "job_type": request["model"],
            "result_url": "https://example.invalid/done.mp4", "params": {**params, "medias": []}}
     with patch.object(agent, "_report_reconcile", return_value=(200, {"outcome": "applied", "asset_saved": True})) as report, \
          patch.object(agent, "_suppress_job"):
         assert agent._finalize_tracked_job("hub", "token", "fake-cli", tracked, job, detailed=True)
-        assert "미부착" in report.call_args.kwargs["force_fail_reason"]
-        # 응답에 입력 이미지 칸 자체가 없으면 0장이라고 단정하지 않는다.
-        assert agent._finalize_tracked_job("hub", "token", "fake-cli", tracked, {**job, "params": params}, detailed=True)
         assert "force_fail_reason" not in report.call_args.kwargs
+    from app.repo.gen_requests import _reference_delivery_check
+    assert _reference_delivery_check(fingerprint["submitted_refs"], job)["status"] == "matched"
 
 
 def test_agent_rejects_conflicting_draft_options_before_submission():
