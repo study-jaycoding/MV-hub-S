@@ -1491,17 +1491,21 @@ _DRAFT_MODELS = {
 
 
 def _draft_identity_match(rule: dict, options: dict, params: dict) -> bool | None:
-    """충돌은 False, 생략된 식별값은 None. 완성의 기본값 draft=False는 생략될 수 있다."""
+    """충돌은 False, 식별값 누락·대소문자 차이는 None. 완성의 기본값 draft=False는 생략될 수 있다."""
     original = options.get("draft_job_id")
     candidate = params.get("draft_job_id")
     resolution = params.get("resolution")
     draft = params.get("draft")
-    if isinstance(resolution, str) and resolution.strip() and resolution != options.get("resolution"):
-        return False
-    if isinstance(candidate, str) and candidate.strip() and candidate != original:
-        return False  # 원격 번호는 대소문자도 같아야 한다.
+    case_only = False
+    for actual, expected in ((resolution, options.get("resolution")), (candidate, original)):
+        if isinstance(actual, str) and actual.strip() and actual != expected:
+            if not isinstance(expected, str) or actual.casefold() != expected.casefold():
+                return False
+            case_only = True
     if isinstance(draft, bool) and draft is not options.get("draft"):
         return False
+    if case_only:
+        return None
     if original:
         if resolution not in rule["finishes"] or candidate != original or draft not in (False, None):
             return None

@@ -1,5 +1,6 @@
 """Kling Draft — 격리 DB와 가짜 제출 경계만 사용한다."""
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from app import db, repo
 from app.models import GenRequestIn, RegenerateIn
 from app.routers import gen_requests as routes
 from app.services.seedance_draft import DraftFinishConflict, finish_params, fresh_params
-from app.usecases.gen_requests import GenRequestCommand, submit_gen_request
+from app.usecases.gen_requests import GenRequestCommand, repair_canvas_generation_links, submit_gen_request
 
 MODEL = "kling_4_5_preview"
 EMAIL = "artist@example.invalid"
@@ -123,19 +124,77 @@ def test_orphan_child_blocks_finish(content):
     assert error.value.generation_id == child
 
 
-@pytest.mark.parametrize("source,target", [("other", MODEL), (MODEL, "other")])
-def test_regenerate_model_change(content, source, target):
-    gid = parent(source, DRAFT if source == MODEL else {"resolution": "480p"})
+def regenerate(gid, target=None):
     cmd = GenRequestCommand(kind="regenerate", email=EMAIL, creator_uid="artist", worker_id="me",
                             source_gen_id=gid, workspace=WORKSPACE, regenerate=RegenerateIn(model=target))
     with patch("app.usecases.gen_requests.MANAGE_ENABLED", False), \
          patch("app.usecases.gen_requests.agent_signals.signal"), \
          patch("app.usecases.gen_requests.journal_generation_event"), \
          patch("app.usecases.gen_requests._schedule_request_estimate"):
-        child = asyncio.run(submit_gen_request(cmd))
+        return asyncio.run(submit_gen_request(cmd))
+
+
+def submitted_params(gid):
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT payload FROM gen_request WHERE gen_id=? AND status='pending'", (gid,)).fetchone()
+    return json.loads(row["payload"])["params"]
+
+
+@pytest.mark.parametrize("source,target", [("other", MODEL), (MODEL, "other")])
+def test_regenerate_model_change(content, source, target):
+    gid = parent(source, DRAFT if source == MODEL else {"resolution": "480p"})
+    child = regenerate(gid, target)
     expected = True if target == MODEL else None
     assert child["params"].get("draft") is expected
     assert repo.claim_pending_requests(EMAIL, workspace_capable=True)[0]["params"].get("draft") is expected
+
+
+@pytest.mark.parametrize("model", [MODEL, "seedance_2_5"])
+def test_regenerate_finished_card_keeps_duration(content, model):
+    original = parent(model, {**DRAFT, "duration": 10})
+    finished = repo.import_generation(original, "me", creator_uid="artist", workspace=WORKSPACE, finish_draft=True)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET status='done', job_id='completed' WHERE id=?", (finished,))
+    child = regenerate(finished)
+    expected = {"resolution": "1080p", "duration": 10, "prompt_mode": "director", "aspect_ratio": "16:9"}
+    assert submitted_params(child["id"]) == child["params"] == expected
+    assert repo.gen_recipe(finished)["params"] == (FINISH if model == MODEL else {**FINISH, "duration": 10})
+
+
+@pytest.mark.parametrize("case", ["missing", "other_owner", "other_model", "not_draft", "ambiguous", "already_set"])
+def test_regenerate_does_not_guess_or_replace_duration(content, case):
+    if case != "missing":
+        gid = parent("seedance_2_5" if case == "other_model" else MODEL,
+                     {**DRAFT, "draft": case != "not_draft"})
+        if case == "other_owner":
+            with db.get_connection() as conn:
+                conn.execute("UPDATE generation SET creator_uid='other' WHERE id=?", (gid,))
+        elif case == "ambiguous":
+            parent(params={**DRAFT, "duration": 9})
+    params = {**FINISH, "duration": 7} if case == "already_set" else FINISH
+    finished = parent(params=params)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET job_id='completed' WHERE id=?", (finished,))
+    child = regenerate(finished)
+    assert submitted_params(child["id"]) == fresh_params(MODEL, params)
+
+
+def test_canvas_repair_keeps_regenerated_duration(content):
+    original = parent()
+    finished = repo.import_generation(original, "me", creator_uid="artist", workspace=WORKSPACE, finish_draft=True)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET status='done', job_id='completed' WHERE id=?", (finished,))
+    link = {"generation_id": "generation_1234567890", "attempt_id": "attempt_1234567890",
+            "scene_id": "canvas", "card_id": "card"}
+    contract = {"kind": "regenerate", "worker_id": "me", "source_gen_id": finished, "workspace": WORKSPACE,
+                "create": None, "regenerate": RegenerateIn(model=MODEL).model_dump()}
+    child = link["generation_id"]
+    repo.reserve_canvas_gen_request(EMAIL, "artist", child, "regenerate", link, contract)
+    repo.import_generation(finished, "me", creator_uid="artist", workspace=WORKSPACE, generation_id=child)
+    with patch("app.usecases.gen_requests.agent_signals.signal"):
+        repair_canvas_generation_links(EMAIL, "artist", [link])
+    assert submitted_params(child) == repo.gen_recipe(child)["params"] == {
+        "resolution": "1080p", "duration": 5, "prompt_mode": "director", "aspect_ratio": "16:9"}
 
 
 @pytest.mark.parametrize("params,key,bad", [

@@ -2030,9 +2030,9 @@ def test_seedance_finish_keeps_draft_flags_and_original_mode_before_submission(r
 
 
 @pytest.mark.parametrize("options,invalid", [
-    ({"draft": True, "resolution": "480p"}, [{}, {"draft": False}, {"draft_job_id": "other"}]),
+    ({"draft": True, "resolution": "480p"}, [{"draft": False}, {"draft_job_id": "other"}, {"resolution": "1080p"}]),
     ({"draft": False, "draft_job_id": "Job-A", "resolution": "1080p"},
-     [{}, {"draft_job_id": "job-a"}, {"resolution": "4k"}, {"draft": True}]),
+     [{"draft_job_id": "Job-B"}, {"resolution": "4k"}, {"draft": True}]),
 ])
 def test_kling_recovery_identity(options, invalid):
     agent = _load_agent()
@@ -2044,11 +2044,24 @@ def test_kling_recovery_identity(options, invalid):
     def matches(params):
         return agent._matches_submission_fingerprint(request, {**job, "params": {"prompt": "same", **params}})
 
-    assert matches(options)
+    assert matches(options) is True
+    assert matches({}) is None
     for key in ("resolution", "draft_job_id" if options.get("draft_job_id") else "draft"):
-        assert not matches({k: v for k, v in options.items() if k != key})
+        assert matches({k: v for k, v in options.items() if k != key}) is None
     for changes in invalid:
-        assert not matches({**options, **changes} if changes else {})
+        assert matches({**options, **changes}) is False
+
+
+@pytest.mark.parametrize("change", [{"resolution": "1080P"}, {"draft_job_id": "job-a"}])
+def test_kling_recovery_case_only_is_inconclusive(change):
+    agent = _load_agent()
+    model = "kling_4_5_preview"
+    options = {"draft": False, "draft_job_id": "Job-A", "resolution": "1080p"}
+    request = {"submission_started_at": "2026-12-18 00:00:00",
+               "fingerprint": agent._submission_fingerprint(model, "same", options, set(options), [])}
+    job = {"id": "candidate", "job_type": model, "created_at": "2026-12-18T00:00:01Z",
+           "params": {"prompt": "same", **options, **change}}
+    assert agent._matches_submission_fingerprint(request, job) is None
 
 
 def test_seedance_recovery_still_accepts_omitted_defaults():

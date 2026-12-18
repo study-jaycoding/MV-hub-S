@@ -1150,6 +1150,23 @@ def import_generation(
             rule = DRAFT_MODELS.get(src["model"])
             if rule and source_params.get("draft") is True:
                 source_params["resolution"] = rule.resolution
+            # 완성 때 생략한 옵션은 일반 재생성에만 복원한다. 캔버스 복구도 이 자식의 params를 읽는다.
+            draft_id = source_params.get("draft_job_id")
+            if (not finish_draft and rule and rule.omit and isinstance(draft_id, str) and draft_id.strip()
+                    and my_uid and src["creator_uid"] == my_uid):
+                originals = conn.execute(
+                    "SELECT params FROM generation WHERE job_id=? AND creator_uid=? AND model=? "
+                    "AND status='done' AND deleted_at IS NULL AND json_valid(params) "
+                    "AND json_type(params,'$.draft')='true' AND json_extract(params,'$.draft_job_id') IS NULL "
+                    "LIMIT 2",
+                    (draft_id, my_uid, src["model"]),
+                ).fetchall()
+                # job_id 인덱스는 UNIQUE가 아니다. 원본을 특정할 수 없으면 값을 추측하지 않는다.
+                if len(originals) == 1:
+                    original = json.loads(originals[0]["params"])
+                    for key in rule.omit:
+                        if key not in source_params and original.get(key) is not None:
+                            source_params[key] = original[key]
             params = (
                 finish_params({**dict(src), "params": source_params}, finish_resolution)
                 if finish_draft else fresh_params(src["model"], source_params)

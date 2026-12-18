@@ -27,6 +27,22 @@ from test_agent_contracts import _load_agent
 from test_agent_tracking_budget import FakeClock
 
 
+def test_kling_fresh_probe_missing_draft_flag_is_unreachable():
+    agent = _load_agent()
+    model = "kling_4_5_preview"
+    options = {"draft": True, "resolution": "480p"}
+    request = {"id": "rid", "submission_started_at": "2026-12-18 00:00:00",
+               "fingerprint": agent._submission_fingerprint(model, "same", options, set(options), [])}
+    job = {"id": "maybe", "job_type": model, "created_at": "2026-12-18T00:00:01Z",
+           "params": {"prompt": "same", "resolution": "480p"}}
+    with patch.object(agent, "_read_generate_json", return_value=[job]), \
+         patch.object(agent, "_report_recovery_probe", return_value={"outcome": "unreachable"}) as report, \
+         patch.object(agent, "_anchor") as anchor:
+        agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]}))
+    report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None)
+    anchor.assert_not_called()
+
+
 def test_kling_incomplete_probe_reports_unreachable_even_with_exact_candidate():
     agent = _load_agent()
     model = "kling_4_5_preview"
