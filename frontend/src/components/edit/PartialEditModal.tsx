@@ -1649,9 +1649,10 @@ export function PartialEditModal({
                             <div className="sl-dd-title">{isVideo ? "Video" : "Image"} Model</div>
                             <div className="sl-fam-tabs" role="tablist" aria-label="모델 계열">
                               {families.map((f) => (
-                                <button key={f} type="button" role="tab" aria-selected={f === activeFamily} aria-label={FAMILY_NAMES[f]} title={FAMILY_NAMES[f]}
+                                <button key={f} type="button" role="tab" aria-selected={f === activeFamily} aria-label={FAMILY_NAMES[f]}
                                   className={"sl-fam-tab" + (f === activeFamily ? " on" : "")} onClick={() => setFamPick(f)}>
                                   <ModelFamilyIcon family={f} />
+                                  <span className="sl-fam-tip" aria-hidden="true">{FAMILY_NAMES[f]}</span>
                                 </button>
                               ))}
                             </div>

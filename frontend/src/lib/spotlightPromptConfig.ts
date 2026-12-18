@@ -130,6 +130,7 @@ const DURATION_RANGE: Record<string, { min: number; max: number }> = {
   happy_wan: { min: 2, max: 45 }, // 2026-12-08 견적: 1·46 거부, 2·45 허용(정수)
   happy_wan_prime: { min: 2, max: 45 }, // 같은 날 견적: 1·46 거부, 2·45 허용
   kling_4_5_preview: { min: 3, max: 45 }, // 2026-12-15 견적: 1·2·60 거부, 3·45 허용(힉스필드 설명도 3~45)
+  muse_video_2_0: { min: 4, max: 30 }, // 2026-12-18 견적: 1·2·3·31 거부, 4·30 허용(힉스필드 설명도 4~30, 늘리기는 새 구간 길이)
 };
 
 // 참조가 붙으면 길이 상한이 더 낮은 모델 — CLI 가 "References, first/last frames and extensions support at most 10 seconds" 로 거절한다
@@ -218,6 +219,8 @@ const REF_COUNT_LIMITS: Record<string, { image?: number; video?: number; audio?:
   // Happy Wan·Prime — 힉스필드 모델 정보 값(이미지 50·영상 10(합계 45초)·오디오 10). 2026-12-08 실제 생성으로 확인: 50+10+10 을 함께 넣어도 생성됨, 이미지 51·오디오 11 은 거절.
   happy_wan: { image: 50, video: 10, audio: 10 }, happy_wan_prime: { image: 50, video: 10, audio: 10 },
   kling_4_5_preview: { image: 10 }, // 힉스필드 설명 "Up to 10 reference images"(2026-12-18) — 견적은 개수를 안 재 실제 경계는 미확인 · 영상·오디오는 videoReferenceError
+  // Muse(Meta) 2.0 — 힉스필드 모델 설명 값(2026-12-18): 이미지 2.0 = 참고 이미지 10 · 영상 2.0 = 이미지 20·영상 5(각 4초 이상·합계 30초)·오디오 5. 실제 거절 경계는 재지 않았다.
+  muse_image_2_0: { image: 10 }, muse_video_2_0: { image: 20, video: 5, audio: 5 },
 };
 // 모든 모델 공통 레퍼런스 합계 상한 — 서버 제출 허가(models.MAX_SUBMITTED_REFS)·에이전트 _MAX_TOTAL_REFS 와 같은 값.
 const MAX_TOTAL_REFS = 70;

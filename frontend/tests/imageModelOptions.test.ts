@@ -207,6 +207,25 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
     expect(referenceCountError(k, [...tenRefs, ref(11)])).toContain("10개까지");
   });
 
+  it("Muse 2.0(2026-12-18 CLI·견적·힉스필드 설명): 영상 4~30초, 참고 한도 이미지 2.0 = 10 · 영상 2.0 = 이미지 20·영상 5·오디오 5", () => {
+    expect(ALLOWED.image[ALLOWED.image.length - 1]).toBe("muse_image_2_0"); // 이미지 계열 맨 뒤
+    expect(ALLOWED.video.indexOf("muse_video_2_0")).toBe(ALLOWED.video.indexOf("kling_4_0_flash") + 1); // Kling 바로 뒤(Jay)
+    expect(MODEL_DISPLAY_NAMES.muse_image_2_0).toBe("Muse Image 2.0");
+    expect(MODEL_DISPLAY_NAMES.muse_video_2_0).toBe("Muse Video 2.0");
+    expect(inferModelType("muse_image_2_0")).toBe("image");
+    expect(inferModelType("muse_video_2_0")).toBe("video");
+    expect(durationRange("muse_video_2_0", 5)).toEqual({ min: 4, max: 30 }); // 견적: 3·31 거부
+    const of = (type: string, n: number) => Array.from({ length: n }, () => ({ type }));
+    expect(referenceCountError("muse_image_2_0", of("image", 10))).toBeNull();
+    expect(referenceCountError("muse_image_2_0", of("image", 11))).toContain("10개까지");
+    const v = "muse_video_2_0";
+    expect(referenceCountError(v, [...of("image", 20), ...of("video", 5), ...of("audio", 5)])).toBeNull();
+    expect(referenceCountError(v, of("image", 21))).toContain("20개까지");
+    expect(referenceCountError(v, of("video", 6))).toContain("영상");
+    expect(referenceCountError(v, of("audio", 6))).toContain("오디오");
+    for (const ok of [of("image", 3), of("video", 1), [...of("image", 1), ...of("audio", 1)]]) expect(videoReferenceError(v, ok)).toBeNull();
+  });
+
   it("Kling 4.0·Flash·Gemini Omni: 시작 이미지 칸이 없어 image-to-video 모드는 늘 막고, 나머지 모드는 연다", () => {
     for (const model of ["kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2"]) {
       const mode = activeConstraints(model, { mode: "text-to-video" }).mode;

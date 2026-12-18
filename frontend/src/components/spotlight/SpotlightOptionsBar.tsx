@@ -543,7 +543,7 @@ export function SpotlightOptionsBar({
           <span className="sl-caret">›</span>
         </button>
         {open === "model" && (
-          <div className={"sl-dropdown" + (type === "audio" ? " sl-dd-wide" : "")} /* 오디오는 줄마다 설명이 있어 넓힌다(Jay 2026-11-19 A안) */>
+          <div className={"sl-dropdown" + (type === "audio" ? " sl-dd-wide" : "") + (activeFamily ? " sl-dd-fams" : "")} /* 오디오는 줄마다 설명이 있어 넓힌다(Jay 2026-11-19 A안) */>
             <div className="sl-dd-title">{type === "video" ? "Video" : type === "audio" ? "Audio" : "Image"} Model</div>
             {modelBlocked ? (
               <div className="sl-dd-note">{blockedNote || "지금 고른 모델은 이 그룹에서 쓸 수 없습니다. 다른 모델을 고르세요."}</div>
@@ -555,9 +555,10 @@ export function SpotlightOptionsBar({
             {activeFamily && (
               <div className="sl-fam-tabs" role="tablist" aria-label="모델 계열">
                 {families.map((f) => (
-                  <button key={f} type="button" role="tab" aria-selected={f === activeFamily} aria-label={FAMILY_NAMES[f]} title={FAMILY_NAMES[f]}
+                  <button key={f} type="button" role="tab" aria-selected={f === activeFamily} aria-label={FAMILY_NAMES[f]}
                     className={"sl-fam-tab" + (f === activeFamily ? " on" : "")} onClick={() => setFamPick(f)}>
                     <ModelFamilyIcon family={f} />
+                    <span className="sl-fam-tip" aria-hidden="true">{FAMILY_NAMES[f]}</span>
                   </button>
                 ))}
               </div>

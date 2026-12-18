@@ -2023,6 +2023,8 @@ _REF_COUNT_LIMITS = {
     # 힉스필드 모델 정보 값 · 2026-12-08 실제 생성으로 확인: 50+10+10 을 함께 넣어도 생성됨, 이미지 51·오디오 11 은 create 가 거절
     "happy_wan": {"image": 50, "video": 10, "audio": 10}, "happy_wan_prime": {"image": 50, "video": 10, "audio": 10},
     "kling_4_5_preview": {"image": 10},  # 힉스필드 설명 "Up to 10 reference images"(2026-12-18) · 영상·오디오는 _IMAGE_REFS_ONLY_MODELS
+    # Muse(Meta) 2.0 — 힉스필드 모델 설명 값(2026-12-18). 실제 거절 경계는 재지 않았다.
+    "muse_image_2_0": {"image": 10}, "muse_video_2_0": {"image": 20, "video": 5, "audio": 5},
 }
 # 모든 모델 공통 레퍼런스 합계 상한 — 서버 제출 허가(models.MAX_SUBMITTED_REFS)와 같은 값. 넘으면 서버가 422 로 거절해 작업이 대기로 돌아간다.
 _MAX_TOTAL_REFS = 70

@@ -552,6 +552,21 @@
 .sl-fam-tab:hover { background: rgba(255, 255, 255, 0.06); }
 .sl-fam-tab.on { color: var(--accent); border-color: var(--accent); background: rgba(var(--accent-rgb), 0.12); }
 .sl-fam-tab .sl-fam-ic { width: 20px; height: 20px; }
+/* 계열 탭은 40px 그대로 — 계열이 많으면(영상 8계열) 창이 탭에 맞게 넓어진다. 280px 창에 눌려 27px 로 가늘어졌다(Jay 2026-12-18 A안). */
+.sl-dropdown.sl-dd-fams { max-width: none; }
+.sl-fam-tab { flex: none; position: relative; }
+/* 앱이 그리는 계열 이름 말풍선 — 브라우저 기본 title 말풍선은 Windows 가 그려 글자가 틀에 붙어 잘려 보였다(Jay 2026-12-18 A안) */
+.sl-fam-tip {
+  position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 5;
+  padding: 4px 9px; font-size: 12px; line-height: 16px; font-weight: 600; white-space: nowrap; color: #fff;
+  background: #111113; border: 1px solid var(--border2); border-radius: 7px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+  pointer-events: none; opacity: 0;
+}
+.sl-fam-tip::before {
+  content: ""; position: absolute; top: -5px; left: 50%; width: 8px; height: 8px; transform: translateX(-50%) rotate(45deg);
+  background: #111113; border-left: 1px solid var(--border2); border-top: 1px solid var(--border2);
+}
+.sl-fam-tab:hover .sl-fam-tip, .sl-fam-tab:focus-visible .sl-fam-tip { opacity: 1; }
 .sl-dd-item.has-ic { display: flex; align-items: center; gap: 12px; padding-left: 12px; }
 .sl-dd-item.has-ic::before { display: none; }
 .sl-dd-item.has-ic .sl-fam-ic { width: 18px; height: 18px; flex: none; color: #fff; }
