@@ -1180,7 +1180,9 @@ def import_generation(
                 params = finish_params({**dict(src), "params": source_params}, finish_resolution)
             else:
                 defaults = _original_draft_options(conn, src, source_params, my_uid)
-                params = fresh_params(src["model"], {**defaults, **source_params})
+                # None·"" 은 없는 값 — 원본 옵션을 덮지 않는다(False·0 은 값이라 그대로, 배포 1218d 리뷰 B-07)
+                params = fresh_params(src["model"], {**defaults, **{
+                    key: value for key, value in source_params.items() if not (key in defaults and value in (None, ""))}})
             child_id = generation_id or new_id()
             if finish_draft:
                 _reserve_draft_finish(conn, my_uid, params["draft_job_id"], finish_resolution, child_id)

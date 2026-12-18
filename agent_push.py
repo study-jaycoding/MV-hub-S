@@ -1295,7 +1295,7 @@ def _claim_pending(server: str, token: str, limit: int, agent_id: str | None = N
     # submission-stage: claim과 실제 유료 CLI 호출 사이를 서버 상태로 분리한다. 신 서버는 claimed로
     # 내려주고 begin-submission ACK 뒤에만 submitting으로 올린다. 구 서버는 capability를 무시하고
     # 기존 submitting 응답(새 필드 없음)을 주므로 혼합 업데이트 중에도 하위호환된다.
-    query = {"limit": limit, "capability": "workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1"}
+    query = {"limit": limit, "capability": "workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1,kling-45-v2"}
     if agent_id:
         query["agent_id"] = agent_id
     return _http(
@@ -1314,7 +1314,7 @@ def _pending_exists(server: str, token: str) -> bool:
             server,
             action="pending-exists",
             query={
-                "capability": "workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1",
+                "capability": "workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1,kling-45-v2",
                 "agent_id": _agent_instance_id(),
             },
         ),
@@ -1349,7 +1349,7 @@ def _begin_submission(
         server,
         rid,
         "begin-submission",
-        {"agent_id": agent_id, "capability": "media-v2,audio-models-v1,video-voice-v1"},
+        {"agent_id": agent_id, "capability": "media-v2,audio-models-v1,video-voice-v1,kling-45-v2"},
     )
     for attempt in range(3):
         kwargs = {"token": token, "timeout": 15}
@@ -1406,7 +1406,8 @@ def _list_reconcile_candidates(server: str, token: str):
 
 
 def _list_recovery_probes(server: str, token: str):
-    return _http("GET", _gen_request_url(server, action="recovery-probes"), token=token)
+    # kling-45-v2: 새 Kling 4.5 완성 대조를 아는 에이전트만 그 복구를 조사한다(배포 1218d 리뷰 B-01 — 옛 서버는 모르는 query 를 무시)
+    return _http("GET", _gen_request_url(server, action="recovery-probes", query={"capability": "kling-45-v2"}), token=token)
 
 
 def _report_recovery_probe(
@@ -1422,7 +1423,7 @@ def _report_recovery_probe(
         body["job_id"] = job_id
     status, data = _http(
         "POST",
-        _gen_request_url(server, rid, "recovery-probe"),
+        _gen_request_url(server, rid, "recovery-probe", {"capability": "kling-45-v2"}),
         token=token,
         body=body,
     )
@@ -1560,8 +1561,9 @@ def _matches_submission_fingerprint(request: dict, job: dict) -> bool | None:
     finish = draft_request and options.get("draft_job_id")
     if finish and identity is False:
         return False
-    # 완성은 초안 제출 때 바뀐 글·참고 역할을 이어받을 수 있다. 같은 원본·화질이면 재큐를 열지 않는다.
-    same_finish = finish and identity is True
+    # 완성은 초안 제출 때 바뀐 글·참고 역할을 이어받을 수 있다. 같은 원본·화질이거나 식별값이 빠져 판정할 수 없으면(None)
+    #  글·역할 차이로 False(no_match → 재큐)를 내지 않는다(배포 1218d 리뷰 B-02). 충돌(False)은 위에서 이미 끝났다.
+    same_finish = finish and identity is not False
     if not isinstance(params.get("prompt"), str):
         return None if draft_request else False
     candidate_prompt = re.sub(r"\s+", " ", params["prompt"].lstrip(_ZWSP)).strip()
@@ -2071,6 +2073,9 @@ def _reference_rule_error(model: str, params: dict, refs: list) -> str | None:
             return "Kling 4.0 Flash 는 끝 프레임을 받지 않습니다"
         if model in _NO_FRAME_MIX_MODELS and any(not (_is_start_ref(r) or _is_end_ref(r)) for r in media):
             return "시작·끝 프레임은 다른 레퍼런스와 함께 쓸 수 없습니다"
+        # Kling 4.5 Preview 는 start_image·end_image 를 한 장씩만 받는다(배포 1218d 리뷰 B-05) — 둘째 장은 CLI 가 begin 뒤에 거절한다
+        if model in _IMAGE_REFS_ONLY_MODELS and (sum(map(_is_start_ref, media)) > 1 or sum(map(_is_end_ref, media)) > 1):
+            return "시작·끝 프레임은 한 장씩만 넣을 수 있습니다"
     cap = _REFERENCE_MAX_SECONDS.get(model)
     duration = params.get("duration")
     mode = params.get("mode")
@@ -2104,9 +2109,17 @@ def _placeholder_prompt_is_optional(model: str, params: dict, refs: list) -> boo
     return model in _KLING_IMAGE_MODELS and params.get("mode") == "image-to-video"
 
 
+_PROMPT_REQUIRED_MODELS = frozenset({"muse_image_2_0", "muse_video_2_0"})  # 글이 늘 필수(화면 spotlightSubmit·서버 models 와 같은 표)
+
+
 def _reference_prompt_error(model: str, prompt: str, refs: list) -> str | None:
-    """Kling 4.5 Preview 는 참고 이미지(역할 없는 그림)를 쓰면 글이 필수다(힉스필드 설명) — 화면 spotlightSubmit 과 같은 검사."""
-    if model not in _IMAGE_REFS_ONLY_MODELS or (prompt or "").strip() not in ("", _NO_TEXT_PLACEHOLDER):
+    """Kling 4.5 Preview 는 참고 이미지(역할 없는 그림)를 쓰면 글이 필수다(힉스필드 설명) — 화면 spotlightSubmit 과 같은 검사.
+    Muse 두 모델은 참고만으로는 만들 수 없다 — 글이 늘 필수(배포 1218d 리뷰 F-03)."""
+    if (prompt or "").strip() not in ("", _NO_TEXT_PLACEHOLDER):
+        return None
+    if model in _PROMPT_REQUIRED_MODELS:
+        return "이 모델은 프롬프트 글이 있어야 합니다"
+    if model not in _IMAGE_REFS_ONLY_MODELS:
         return None
     if any(not (_is_start_ref(r) or _is_end_ref(r)) for r in refs if isinstance(r, dict)):
         return "참고 이미지를 쓰면 프롬프트 글이 필요합니다"
@@ -3710,6 +3723,11 @@ def _submit_one_attempt(
         if mode_note:
             print(f"  ⚠ {model}: {mode_note}")
     rule_error = _reference_rule_error(model, params, refs) or _reference_prompt_error(model, prompt, refs)
+    # 스키마(받은 것)에서 prompt_mode 가 빠졌는데 값이 있으면 조용히 빼지도(다른 모드로 과금), 억지로 보내지도(CLI 가 begin 뒤 거절 →
+    #  '제출 여부 미확인') 않고 begin 전에 끝낸다(배포 1218d 리뷰 B-04). 완성은 위에서 원본 번호·화질만 남아 해당 없음.
+    if (not rule_error and model in _IMAGE_REFS_ONLY_MODELS and not remote_options and allowed_params
+            and "prompt_mode" not in allowed_params and params.get("prompt_mode") not in (None, "")):
+        rule_error = "이 모델이 Generation mode 를 더는 받지 않습니다 — 업데이트가 필요합니다"
     if rule_error:
         _fail(server, token, rid, rule_error)
         print(f"  ✗ {model}: {rule_error}")

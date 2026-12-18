@@ -31,7 +31,7 @@ from ..db_paths import get_db_path
 from ..deps import account_actor_uid, actor_id, current_account, resolve_agent_account, expected_account_differs, session_token, realtime_scope
 from ..emailnorm import norm_email
 from ..mcp_models import StrictModel
-from ..models import GenRequestIn, WorkspaceContext, seedance_audio_reference_error
+from ..models import GenRequestIn, WorkspaceContext, prompt_reference_rule_error, seedance_audio_reference_error
 from ..repo import mcp_v2 as store
 from ..services import agent_chat, auth, cli_bridge, thumbs, reference_match, upload_limits, asset_tree
 from ..services import mcp_screen
@@ -1054,6 +1054,12 @@ async def _validate_items(ctx, items, ws):
             field.get("name") == "draft" for field in schema.get("params", []) if isinstance(field, dict)
         ):
             schema = {**schema, "params": [*schema.get("params", []), {"name": "draft", "type": "boolean"}]}
+        # 준비 때 채운 prompt_mode 가 실행 때 다시 검증된다 — 스키마에 칸이 없어도 같은 결과가 나게 보강한다(배포 1218d 리뷰 B-04)
+        if "prompt_mode" in _PARAM_DEFAULTS.get(item["model"], {}) and not any(
+            field.get("name") == "prompt_mode" for field in schema.get("params", []) if isinstance(field, dict)
+        ):
+            schema = {**schema, "params": [*schema.get("params", []),
+                                           {"name": "prompt_mode", "type": "string", "enum": ["director", "precision"]}]}
         _validate_params(item["params"], schema)
         item["params"] = {**_PARAM_DEFAULTS.get(item["model"], {}), **fresh_params(item["model"], item["params"])}
         if item.get("project_id") and item["project_id"] not in {p["id"] for p in available}:
@@ -1066,6 +1072,9 @@ async def _validate_items(ctx, items, ws):
         seedance_error = seedance_audio_reference_error(item["model"], item["references"])
         if seedance_error:
             raise HTTPException(422, seedance_error, headers={"X-MVHub-MCP-Error": "invalid_input"})
+        rule_error = prompt_reference_rule_error(item["model"], item.get("prompt") or "", item["references"])
+        if rule_error:
+            raise HTTPException(422, rule_error, headers={"X-MVHub-MCP-Error": "invalid_input"})
     await asyncio.to_thread(_still_current, ctx)
     return ws
 

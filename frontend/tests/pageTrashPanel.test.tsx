@@ -12,6 +12,13 @@ import { CanvasFolderSidebar } from "../src/components/sidebar/CanvasFolderSideb
 import { ProjectSection } from "../src/components/sidebar/ProjectSection";
 import { movePagesToTrash } from "../src/lib/sceneTrash";
 import type { Scene } from "../src/lib/scenes";
+import { trashGroupsFirst } from "../src/lib/sceneTrash";
+
+// 묶음 계산 횟수를 세려고 원래 함수를 감싼다(동작은 그대로)
+vi.mock("../src/lib/sceneTrash", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/lib/sceneTrash")>();
+  return { ...actual, trashGroupsFirst: vi.fn(actual.trashGroupsFirst) };
+});
 
 let host: HTMLDivElement, root: Root;
 const scene = (id: string, parentId?: string): Scene => ({ id, name: id, created_at: 1, cards: [], edges: [], ...(parentId ? { pageOf: { parentId } } : {}) });
@@ -127,4 +134,21 @@ it("canvas sidebar toggles page Trash; the library still calls its original filt
   await act(async () => root.render(<ProjectSection projects={[]} unassignedCount={0} archivedCount={0} deletedOnly={false} onFilter={() => {}} onViewDeleted={library} />));
   await act(async () => host.querySelector<HTMLButtonElement>(".proj-trash")!.click());
   expect(library).toHaveBeenCalledOnce(); expect(host.querySelector(".proj-trash .proj-count")).toBeNull();
+});
+
+it("re-renders without recomputing groups and scrolls to the top when another canvas chip opens it (release 1218d F-06/F-07)", async () => {
+  const scenes = movePagesToTrash([...trashed(), scene("other"), scene("q", "other")], "q", "later", 999)!;
+  const render = (first?: string) => root.render(<PageTrashPanel scenes={scenes} first={first} onClose={() => {}} onRestore={() => {}} onDelete={() => {}} />);
+  const groupsFirst = vi.mocked(trashGroupsFirst);
+  await act(async () => render("canvas"));
+  const calls = groupsFirst.mock.calls.length;
+  await click("Restore all 2"); // 확인 창 상태만 바뀐다
+  await act(async () => render("canvas")); // 같은 목록·같은 칩
+  expect(groupsFirst.mock.calls.length).toBe(calls);
+  const list = host.querySelector<HTMLDivElement>(".page-trash-list")!;
+  list.scrollTop = 40;
+  expect(list.scrollTop).toBe(40);
+  await act(async () => render("other"));
+  expect(groupsFirst.mock.calls.length).toBe(calls + 1);
+  expect(list.scrollTop).toBe(0);
 });

@@ -91,6 +91,43 @@ def test_kling_incomplete_probe_reports_unreachable_even_with_exact_candidate():
         anchor.assert_not_called()
 
 
+@pytest.mark.parametrize("result", [
+    {"prompt": "different"},  # 글이 다름
+    {"prompt": "same", "medias": [{"role": "@Image1"}]},  # 참고 역할이 다름
+])
+def test_kling_finish_missing_identity_with_other_inputs_is_unreachable(result):
+    # 배포 1218d 리뷰 B-02 — 식별값(draft_job_id)이 빠진 응답은 글·역할이 달라도 no_match(재큐)가 아니라 판정 불가다
+    agent = _load_agent()
+    model = "kling_4_5_preview"
+    options = {"draft_job_id": "original", "resolution": "1080p", "draft": False}
+    request = {"id": "rid", "submission_started_at": "2026-12-18 00:00:00",
+               "fingerprint": agent._submission_fingerprint(model, "same", options, set(options), [])}
+    job = {"id": "maybe", "job_type": model, "created_at": "2026-12-18T00:00:01Z",
+           "params": {"resolution": "1080p", **result}}
+    assert agent._matches_submission_fingerprint(request, job) is None
+    with patch.object(agent, "_read_generate_json", return_value=[job]), \
+         patch.object(agent, "_report_recovery_probe", return_value={"outcome": "unreachable"}) as report, \
+         patch.object(agent, "_anchor") as anchor:
+        agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]}))
+    report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None)
+    anchor.assert_not_called()
+    # 식별값 충돌은 그대로 False
+    other = {**job, "params": {**job["params"], "draft_job_id": "other"}}
+    assert agent._matches_submission_fingerprint(request, other) is False
+
+
+def test_seedance_finish_prompt_mismatch_stays_false():
+    # Seedance 는 strict_recovery 가 아니라 완성 대조를 타지 않는다 — 글이 다르면 지금처럼 False(B-02 는 Kling 만)
+    agent = _load_agent()
+    model = "seedance_2_5"
+    options = {"draft_job_id": "original", "resolution": "1080p", "draft": False}
+    request = {"id": "rid", "submission_started_at": "2026-12-18 00:00:00",
+               "fingerprint": agent._submission_fingerprint(model, "same", options, set(options), [])}
+    job = {"id": "maybe", "job_type": model, "created_at": "2026-12-18T00:00:01Z",
+           "params": {"prompt": "different", **options}}
+    assert agent._matches_submission_fingerprint(request, job) is False
+
+
 class RecoveryProbeHarness:
     """제품 `recovery_probe_pass` 를 돌리고 **외부 호출만** 가로챈다.
 

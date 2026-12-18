@@ -341,3 +341,126 @@ def test_unreachable_supersedes_recent_no_match(content):
     assert repo.record_recovery_probe_result(rid, EMAIL, "unreachable", 0)["outcome"] == "unreachable"
     assert repo.record_recovery_probe_result(rid, EMAIL, "no_match", 0)["outcome"] == "unreachable"
     assert repo.prepare_recovery_requeue(rid, EMAIL)["status"] == "probe_unreachable"
+
+
+OLD_CAPS = "workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1"
+
+
+def _agent_routes():
+    from contextlib import ExitStack
+    stack = ExitStack()
+    stack.enter_context(patch.object(routes, "_require_account", return_value={"email": EMAIL, "creator_uid": "artist"}))
+    stack.enter_context(patch.object(routes, "realtime_scope", return_value="acct:" + EMAIL))
+    stack.enter_context(patch.object(routes, "schedule_telemetry_drain"))
+    stack.enter_context(patch.object(routes.manager, "broadcast", new_callable=AsyncMock))
+    return stack
+
+
+def test_kling_requests_need_kling_agent_capability(content):
+    """배포 1218d 리뷰 B-01·F-02 — kling-45-v2 를 알리지 않는 에이전트는 Kling 4.5 요청을 대기 확인·집기에서 못 보고,
+    begin 에서도 409. 다른 모델 요청은 그대로 받는다."""
+    payload = {"model": MODEL, "prompt": "fixed", "params": {"resolution": "1080p", "duration": 5}}  # Draft 는 begin 에 지문이 따로 필요하다
+    rid = repo.create_gen_request(EMAIL, "artist", repo.create_local_generation(payload, "me", creator_uid="artist"), "create", payload)
+    with _agent_routes():
+        assert asyncio.run(routes.pending_gen_requests_exist(object(), capability=OLD_CAPS, agent_id="old")) == {"pending": False}
+        assert asyncio.run(routes.pending_gen_requests(object(), capability=OLD_CAPS, agent_id="old")) == []
+        # Kling 과 다른 모델이 함께 대기하면 옛 에이전트는 다른 모델만 집고 Kling 은 대기로 남는다
+        mixed = {"model": "seedance_2_5", "prompt": "fixed", "params": {"resolution": "1080p"}}
+        mixed_rid = repo.create_gen_request(EMAIL, "artist", repo.create_local_generation(mixed, "me", creator_uid="artist"), "create", mixed)
+        assert asyncio.run(routes.pending_gen_requests_exist(object(), capability=OLD_CAPS, agent_id="old")) == {"pending": True}
+        assert [item["id"] for item in asyncio.run(routes.pending_gen_requests(object(), capability=OLD_CAPS, agent_id="old"))] == [mixed_rid]
+        assert repo.get_gen_request(rid)["status"] == "pending"
+        new_caps = OLD_CAPS + ",kling-45-v2"
+        assert asyncio.run(routes.pending_gen_requests_exist(object(), capability=new_caps, agent_id="new")) == {"pending": True}
+        assert [item["id"] for item in asyncio.run(routes.pending_gen_requests(object(), capability=new_caps, agent_id="new"))] == [rid]
+        # 정상으로 집은 같은 소유자라도 begin 에 표식이 없으면 막는다(상태 검사가 아니라 표식 검사로 409)
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(routes.begin_gen_request_submission(rid, object(), agent_id="new", capability=OLD_CAPS))
+        assert error.value.status_code == 409 and "Kling" in error.value.detail
+        assert repo.get_gen_request(rid)["status"] == "claimed"
+        assert asyncio.run(routes.begin_gen_request_submission(rid, object(), agent_id="new", capability=new_caps))["applied"] is True
+        # 다른 모델 요청은 표식 없는 에이전트도 그대로 받는다
+        other = {"model": "seedance_2_5", "prompt": "fixed", "params": {"resolution": "1080p"}}
+        other_rid = repo.create_gen_request(EMAIL, "artist", repo.create_local_generation(other, "me", creator_uid="artist"), "create", other)
+        assert [item["id"] for item in asyncio.run(routes.pending_gen_requests(object(), capability=OLD_CAPS, agent_id="new"))] == [other_rid]
+
+
+def test_kling_recovery_probe_needs_kling_agent_capability(content):
+    """배포 1218d 리뷰 B-01 — 옛 대조 규칙의 no_match 로 재제출 문이 열리지 않게, 표식 없는 에이전트에는 Kling 4.5 복구를 맡기지 않는다."""
+    payload = {"model": MODEL, "prompt": "fixed", "params": FINISH}
+    gid = repo.create_local_generation(payload, "me", creator_uid="artist")
+    rid = repo.create_gen_request(EMAIL, "artist", gid, "create", payload)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE gen_request SET status='recovery_required', submission_fingerprint=? WHERE id=?",
+                     (json.dumps({"model": MODEL, "params": FINISH}), rid))
+    with _agent_routes():
+        assert routes.recovery_probe_requests(object())["requests"] == []
+        assert routes.recovery_probe_requests(object(), capability="other")["requests"] == []
+        with pytest.raises(HTTPException) as error:
+            routes.record_recovery_probe(rid, routes.RecoveryProbeResultIn(outcome="no_match", candidate_count=0), object())
+        assert error.value.status_code == 409
+        assert repo.get_gen_request(rid)["status"] == "recovery_required"
+        assert [item["id"] for item in routes.recovery_probe_requests(object(), capability="kling-45-v2")["requests"]] == [rid]
+        recorded = routes.record_recovery_probe(rid, routes.RecoveryProbeResultIn(outcome="unreachable", candidate_count=0),
+                                                object(), capability="kling-45-v2")
+        assert recorded["applied"] is True
+
+
+def _image(role):
+    return {"file_path": "https://example.invalid/a.png", "type": "image", "role": role}
+
+
+@pytest.mark.parametrize("model,prompt,refs,message", [
+    (MODEL, "go", [{"file_path": "https://example.invalid/a.mp4", "type": "video", "role": "@Video1"}], "영상·오디오"),
+    (MODEL, "go", [{"file_path": "https://example.invalid/a.mp4", "role": "@Video1"}], "영상·오디오"),  # type 없이 역할만(에이전트와 같은 판정)
+    (MODEL, "go", [{"file_path": "https://example.invalid/a.mp3", "role": "@Audio1"}], "영상·오디오"),
+    (MODEL, "(no text)", [_image("@Image1")], "참고 이미지"),
+    (MODEL, "go", [_image("@Start"), _image("@Start")], "한 장씩"),
+    (MODEL, "go", [_image("@End"), _image("@End")], "한 장씩"),
+    ("muse_image_2_0", "(no text)", [_image("@Image1")], "프롬프트 글"),
+    ("muse_video_2_0", "(no text)", [], "프롬프트 글"),
+])
+def test_create_rejects_kling_and_muse_rule_breaks(model, prompt, refs, message):
+    """배포 1218d 리뷰 B-06·F-03 — 새 생성 접수(화면·캔버스·MCP 실행)가 에이전트와 같은 규칙으로 422."""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError, match=message):
+        GenRequestIn(kind="create", workspace=WORKSPACE, create={"model": model, "prompt": prompt, "params": {}, "references": refs})
+    for ok_refs in ([_image("@Start"), _image("@End")], [_image("@End")]):  # 프레임만이면 글 선택·끝 단독 허용
+        GenRequestIn(kind="create", workspace=WORKSPACE, create={"model": MODEL, "prompt": "(no text)", "params": {}, "references": ok_refs})
+
+
+@pytest.mark.parametrize("status", ["failed", "done"])
+@pytest.mark.parametrize("blank", [None, ""])
+def test_regenerate_blank_options_do_not_override_original(content, status, blank):
+    """배포 1218d 리뷰 B-07 — 완성 카드의 None·"" 옵션은 없는 값이라 원본 Draft 값으로 채우고, False 는 값이라 그대로 둔다."""
+    parent(params={**DRAFT, "generate_audio": True})
+    finished = parent(params={**FINISH, "duration": blank, "generate_audio": False})
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET status=?, job_id=? WHERE id=?",
+                     (status, "completed" if status == "done" else None, finished))
+    child = regenerate(finished)
+    assert submitted_params(child["id"])["duration"] == child["params"]["duration"] == 5
+    assert child["params"]["generate_audio"] is False
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_worker_refill_fills_only_blank_options_and_keeps_false_and_zero(content, reserved):
+    """배포 1218d 리뷰 B-07 — 작업자 되채우기(_restore_regeneration_options)는 자식의 None·"" 만 원본 값으로 채우고 False·0 은 그대로 둔다."""
+    original = parent(params={**DRAFT, "generate_audio": True, "seed": 15})
+    finished = repo.import_generation(original, "me", creator_uid="artist", workspace=WORKSPACE, finish_draft=True)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET status='failed', job_id=NULL, params=? WHERE id=?", (json.dumps(FINISH), finished))
+    link = {"generation_id": "generation_1234567890", "attempt_id": "attempt_1234567890", "scene_id": "canvas", "card_id": "card"}
+    contract = {"kind": "regenerate", "worker_id": "me", "source_gen_id": finished, "workspace": WORKSPACE,
+                "create": None, "regenerate": RegenerateIn(model=MODEL).model_dump()}
+    child = link["generation_id"]
+    if reserved:
+        repo.reserve_canvas_gen_request(EMAIL, "artist", child, "regenerate", link, contract)
+    repo.import_generation(finished, "me", creator_uid="artist", workspace=WORKSPACE, generation_id=child)
+    blank = {"resolution": "1080p", "duration": None, "aspect_ratio": "", "generate_audio": False, "seed": 0}
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET params=? WHERE id=?", (json.dumps(blank), child))
+    with patch("app.usecases.gen_requests.agent_signals.signal"):
+        repair_canvas_generation_links(EMAIL, "artist", [link])
+    assert submitted_params(child) == repo.gen_recipe(child)["params"] == {
+        "resolution": "1080p", "duration": 5, "aspect_ratio": "16:9", "prompt_mode": "director",
+        "generate_audio": False, "seed": 0}

@@ -1020,7 +1020,7 @@ def test_gen_request_adapter_builds_claim_url_in_one_place():
     # submission-stage: 신 서버에서는 CLI 호출 전/후 상태를 분리한다.
     assert parse_qs(parsed.query) == {
         "limit": ["16"],
-        "capability": ["workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1"],
+        "capability": ["workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1,kling-45-v2"],
         "agent_id": ["agent-1"],
     }
     assert call.kwargs == {"token": "token-1"}
@@ -1038,7 +1038,7 @@ def test_agent_pending_exists_uses_read_only_workspace_capable_route():
     assert call.args[0] == "GET"
     assert parsed.path == "/api/gen-requests/pending-exists"
     assert parse_qs(parsed.query) == {
-        "capability": ["workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1"],
+        "capability": ["workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1,kling-45-v2"],
         "agent_id": ["agent-1"],
     }
     assert call.kwargs == {"token": "token-1"}
@@ -2354,7 +2354,7 @@ def test_agent_submission_stage_adapters_match_server_contract():
     begin_call, release_call, recovery_call = http.call_args_list
     begin_url = urlsplit(begin_call.args[1])
     assert begin_url.path == "/api/gen-requests/request-1/begin-submission"
-    assert parse_qs(begin_url.query) == {"agent_id": ["agent-1"], "capability": ["media-v2,audio-models-v1,video-voice-v1"]}
+    assert parse_qs(begin_url.query) == {"agent_id": ["agent-1"], "capability": ["media-v2,audio-models-v1,video-voice-v1,kling-45-v2"]}
     release_url = urlsplit(release_call.args[1])
     assert release_url.path == "/api/gen-requests/request-1/release-claim"
     assert parse_qs(release_url.query) == {"agent_id": ["agent-1"]}
@@ -3200,6 +3200,9 @@ def test_reference_rule_error_blocks_combinations_the_cli_rejects():
         assert "다른 레퍼런스와 함께 쓸 수 없습니다" in agent._reference_rule_error(k45, {}, bad), bad
     for bad in ([video], [image, audio]):
         assert "영상·오디오 레퍼런스를 받지 않습니다" in agent._reference_rule_error(k45, {}, bad), bad
+    # 배포 1218d 리뷰 B-05 — 시작·끝 프레임은 한 장씩(끝 단독은 위에서 허용 그대로)
+    for bad in ([start, {**start, "file_path": "b.png"}], [end, {**end, "file_path": "b.png"}], [start, end, {**end, "file_path": "b.png"}]):
+        assert "한 장씩만" in agent._reference_rule_error(k45, {}, bad), bad
 
 
 def test_reference_count_error_follows_the_measured_per_model_limits():
@@ -3346,7 +3349,7 @@ def test_submit_one_rejects_small_kling_images_before_the_cli(tmp_path, model, s
     assert fail.called is fails
 
 
-def _frame_submit(agent, tmp_path, model, roles, params, enum=None, prompt=None):
+def _frame_submit(agent, tmp_path, model, roles, params, enum=None, prompt=None, allowed=None, on_fail=None):
     """@Start·@End 역할 제출의 CLI 인자·실패 수·실제 begin 지문을 돌려준다."""
     refs, cache = [], {}
     for index, role in enumerate(roles):
@@ -3358,11 +3361,11 @@ def _frame_submit(agent, tmp_path, model, roles, params, enum=None, prompt=None)
     if prompt is not None:
         request["prompt"] = prompt
     enum = enum or {"text-to-video", "image-to-video", "reference-to-video", "video-edit"}
-    with patch.object(agent, "_allowed_params", return_value={"mode", "duration"}), \
+    with patch.object(agent, "_allowed_params", return_value={"mode", "duration"} if allowed is None else allowed), \
          patch.object(agent, "_param_enum", return_value=enum), \
          patch.object(agent, "_ensure_request_workspace", return_value=("ws", None)), \
          patch.object(agent, "_begin_submission", return_value=True) as begin, \
-         patch.object(agent, "_fail") as fail, \
+         patch.object(agent, "_fail", side_effect=on_fail) as fail, \
          patch.object(agent, "_run_cli_json", return_value=(["12345678-1234-1234-1234-123456789abc"], None)) as run, \
          patch.object(agent, "_anchor_tracked_safe"):
         agent._submit_one("http://hub", "token", "hf", "artist@example.com", request, cache, {}, agent.Lock(), agent.Lock(), "agent")
@@ -3449,6 +3452,49 @@ def test_submit_one_kling_4_5_preview_sends_frames_without_mode_and_drops_the_pl
     assert agent._reference_prompt_error("kling_4_5_preview", "(no text)", [{"role": "@Image1"}]) == "참고 이미지를 쓰면 프롬프트 글이 필요합니다"
     assert agent._reference_prompt_error("kling_4_5_preview", "(no text)", [{"role": "@Start"}]) is None
     assert agent._reference_prompt_error("kling4_0", "(no text)", [{"role": "@Image1"}]) is None
+    # 배포 1218d 리뷰 F-03 — Muse 두 모델은 글이 늘 필수(참고만으로는 못 만든다)
+    for model in ("muse_image_2_0", "muse_video_2_0"):
+        for prompt in ("", "(no text)", "  "):
+            assert agent._reference_prompt_error(model, prompt, [{"role": "@Image1"}]) == "이 모델은 프롬프트 글이 있어야 합니다", (model, prompt)
+        assert agent._reference_prompt_error(model, "a cat", [{"role": "@Image1"}]) is None
+
+
+def test_submit_one_kling_4_5_preview_prompt_mode_missing_from_schema_fails_before_begin(tmp_path):
+    """배포 1218d 리뷰 B-04 — 받은 스키마에 prompt_mode 가 없는데 값이 있으면 조용히 빼지도(다른 모드로 과금) 억지로 보내지도
+    (CLI 가 begin 뒤 거절 → '제출 여부 미확인') 않고 begin 전에 사유와 함께 끝낸다. 스키마에 있으면 --prompt_mode 로 나간다."""
+    agent = _load_agent()
+    no_mode = {"none"}
+    params = {"duration": 5, "prompt_mode": "precision"}
+    reasons = []
+    args, failed, begun = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Image1"], params, no_mode, "a cat walks",
+                                        on_fail=lambda *call: reasons.append(call[3]))
+    assert failed == 1 and args is None and begun is None
+    assert reasons == ["이 모델이 Generation mode 를 더는 받지 않습니다 — 업데이트가 필요합니다"]
+    args, failed, begun = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Image1"], params, no_mode, "a cat walks",
+                                        allowed={"mode", "duration", "prompt_mode"})
+    assert failed == 0 and args[args.index("--prompt_mode") + 1] == "precision" and begun is not None
+    # 스키마를 받지 못했으면(빈 집합) 거르지 않는 지금 규칙 그대로 — 막지 않고 보낸다
+    args, failed, begun = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Image1"], params, no_mode, "a cat walks", allowed=set())
+    assert failed == 0 and args[args.index("--prompt_mode") + 1] == "precision" and begun is not None
+    # 완성은 원본 번호·화질만 보낸다 — 남은 prompt_mode 때문에 막히지 않는다
+    finish = {"draft_job_id": "12345678-1234-1234-1234-123456789abc", "resolution": "1080p", "draft": False, "prompt_mode": "precision"}
+    args, failed, begun = _frame_submit(agent, tmp_path, "kling_4_5_preview", [], finish, no_mode, "fixed")
+    assert failed == 0 and "--prompt_mode" not in args and args[args.index("--draft_job_id") + 1] == finish["draft_job_id"]
+
+
+def test_agent_recovery_probe_calls_declare_kling_capability():
+    """배포 1218d 리뷰 B-01 — 복구 조사 목록·보고에 kling-45-v2 를 실어 새 Kling 완성 대조를 아는 에이전트임을 알린다."""
+    agent = _load_agent()
+    with patch.object(agent, "_http", return_value=(200, {"requests": []})) as http:
+        agent._list_recovery_probes("http://hub", "token-1")
+    parsed = urlsplit(http.call_args.args[1])
+    assert parsed.path == "/api/gen-requests/recovery-probes"
+    assert parse_qs(parsed.query) == {"capability": ["kling-45-v2"]}
+    with patch.object(agent, "_http", return_value=(200, {"applied": True})) as http:
+        agent._report_recovery_probe("http://hub", "token-1", "rid", "unreachable", 0)
+    parsed = urlsplit(http.call_args.args[1])
+    assert parsed.path == "/api/gen-requests/rid/recovery-probe"
+    assert parse_qs(parsed.query) == {"capability": ["kling-45-v2"]}
 
 
 @pytest.mark.parametrize("model, params", [

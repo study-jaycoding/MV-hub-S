@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Scene } from "../../lib/scenes";
 import { ancestors, pageParentId } from "../../lib/scenePages";
 import { freezeTrashGroup, incompleteTrashMessage, trashGroupsFirst, trashMark, type TrashSelection } from "../../lib/sceneTrash";
@@ -12,7 +12,16 @@ export function PageTrashPanel({ scenes, first, onClose, onRestore, onDelete }: 
   onRestore: (selection: TrashSelection) => void;
   onDelete: (selections: TrashSelection[], empty: boolean) => void;
 }) {
-  const groups = trashGroupsFirst(scenes, first), members = groups.flatMap(group => group.members);
+  // 묶음·경로·미리보기는 scenes·first 가 바뀔 때만 다시 계산한다 — 다른 상태(확인 창)로 다시 그릴 때마다 돌지 않게(배포 1218d 리뷰 F-06)
+  const groups = useMemo(() => trashGroupsFirst(scenes, first).map(group => {
+    const parent = scenes.find(scene => scene.id === pageParentId(group.root));
+    return { ...group, path: parent ? [...ancestors(scenes, parent.id), parent].map(scene => scene.name).join(" / ") : "No parent",
+      preview: buildSceneKeepPreview(group.root.cards) };
+  }), [scenes, first]);
+  const members = groups.flatMap(group => group.members);
+  // 다른 캔버스 칩으로 다시 열면(first 바뀜) 그 묶음이 맨 위라 목록도 맨 위에서 시작한다(F-07)
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (listRef.current) listRef.current.scrollTop = 0; }, [first]);
   const [confirm, setConfirm] = useState<{ selections: TrashSelection[]; action: "restore" | "delete" | "empty" } | null>(null);
   const count = confirm?.selections.reduce((sum, selection) => sum + selection.ids.length, 0) ?? 0;
   const label = confirm?.action === "restore" ? "Restore" : confirm?.action === "empty" ? "Empty trash" : "Delete forever";
@@ -27,17 +36,15 @@ export function PageTrashPanel({ scenes, first, onClose, onRestore, onDelete }: 
   return <div className="page-trash-panel" role="dialog" aria-label="Trash · Pages" tabIndex={-1} data-own-keys onKeyDown={onKeyDown} onMouseDown={event => event.stopPropagation()}>
     <header><TrashIcon /><strong>Trash · Pages {members.length}</strong><button aria-label="Close Trash" onClick={onClose}>×</button></header>
     <p>Deleted pages stay here until you empty the trash. Restore puts a page back where it was.</p>
-    <div className="page-trash-list">
+    <div className="page-trash-list" ref={listRef}>
       {!groups.length && <p>Trash is empty.</p>}
       {groups.map(group => {
-        const parent = scenes.find(scene => scene.id === pageParentId(group.root));
-        const path = parent ? [...ancestors(scenes, parent.id), parent].map(scene => scene.name).join(" / ") : "No parent";
         const reason = group.incomplete.length ? incompleteTrashMessage(group.incomplete.length) : undefined;
         return <section className="page-trash-item" key={group.batch}>
-          <span className="scene-page-detached-preview" aria-hidden="true">{buildSceneKeepPreview(group.root.cards).map(([kind, x, y, w, h], i) =>
+          <span className="scene-page-detached-preview" aria-hidden="true">{group.preview.map(([kind, x, y, w, h], i) =>
             <span key={i} className={`scene-minimap-card k-${kind}`} style={{ position: "absolute", left: `${x / 10}%`, top: `${y / 10}%`, width: `${w / 10}%`, height: `${h / 10}%` }} />)}</span>
           <div className="page-trash-detail"><strong>{group.root.name}</strong>
-            <small>{path} · {new Date(trashMark(group.root)!.trashedAt).toLocaleString()} · {group.members.reduce((sum, scene) => sum + scene.cards.length, 0)} nodes</small>
+            <small>{group.path} · {new Date(trashMark(group.root)!.trashedAt).toLocaleString()} · {group.members.reduce((sum, scene) => sum + scene.cards.length, 0)} nodes</small>
             {group.members.length > 1 && <ul>{group.members.filter(scene => scene.id !== group.root.id).map(scene => <li key={scene.id}>{scene.name} · {scene.cards.length} nodes</li>)}</ul>}
             <div className="page-trash-actions"><button className="page-trash-restore" onClick={() => setConfirm({ selections: [freezeTrashGroup(group)], action: "restore" })}>{group.ids.length > 1 ? `Restore all ${group.ids.length}` : "Restore"}</button>
               <button className="page-trash-delete" aria-label={`Delete forever: ${group.root.name}`} title={reason ?? "Delete forever"} disabled={!!reason} onClick={() => setConfirm({ selections: [freezeTrashGroup(group)], action: "delete" })}><TrashIcon /></button></div>

@@ -185,6 +185,9 @@ const END_FRAME_ALONE: ReadonlySet<string> = new Set(["happy_wan", "happy_wan_pr
 const IMAGE_REFS_ONLY: ReadonlySet<string> = new Set(["kling_4_5_preview"]);
 export function videoReferenceError(model: string, refs: readonly { type: string; role?: string }[]): string | null {
   if (IMAGE_REFS_ONLY.has(model) && refs.some((r) => r.type !== "image")) return "이 모델은 영상·오디오 레퍼런스를 받지 않습니다. 이미지만 넣으세요.";
+  // Kling 4.5 Preview 는 start_image·end_image 를 한 장씩만 받는다(배포 1218d 리뷰 B-05 — 에이전트·서버와 같은 규칙)
+  if (IMAGE_REFS_ONLY.has(model) && (refs.filter((r) => roleOf(r, "@start")).length > 1 || refs.filter((r) => roleOf(r, "@end")).length > 1))
+    return "시작·끝 프레임은 한 장씩만 넣을 수 있습니다.";
   const audio = refs.filter((r) => r.type === "audio").length;
   if (audio && NO_AUDIO_REFERENCE.has(model)) return "이 모델은 오디오 레퍼런스를 받지 않습니다. 오디오를 빼고 생성하세요.";
   if (audio && AUDIO_NEEDS_VISUAL.has(model) && audio === refs.length) return "오디오 레퍼런스는 이미지나 영상 레퍼런스와 함께 넣어야 합니다.";

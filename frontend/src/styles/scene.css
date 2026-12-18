@@ -1142,6 +1142,8 @@
 /* 위쪽 줄의 목록(모델·목소리·언어)은 아래로 편다 — 위로 펴면 창 위로 넘쳐 화면 밖에 걸린다. Set 창은 맨 아래 줄이라 위로 그대로. */
 .sl-rows .sl-dropdown:not(.sl-adv-pop) { top: calc(100% + 6px); bottom: auto; }
 .sl-row-model .sl-dropdown { right: 0; max-width: none; }
+/* 캔버스 모델 창은 폭이 정해져 있어 계열 탭(8개 · 384px)이 넘친다 — 이 창에서만 줄바꿈(생성 바는 한 줄 그대로, 배포 1218d 리뷰 F-05) */
+.sl-row-model .sl-fam-tabs { flex-wrap: wrap; }
 /* 목소리 창은 검색·거르기 머리(약 140px)가 커서 아래로 펴면 화면 밖까지 갔다(900px 화면 실측 963) — 목록 높이를 화면 높이에 맞춘다.
    창은 화면 가운데라 목소리 줄 ≈ 화면 절반 + 50px, 그 아래 머리 140px 를 뺀 만큼(최소 140px · 최대 생성창과 같은 320px) */
 .sl-rows .sl-voice-pop .sl-dd-scroll { max-height: clamp(140px, calc(50vh - 210px), 320px); }

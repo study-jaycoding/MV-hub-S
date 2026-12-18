@@ -203,6 +203,9 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
     for (const ok of [[start], [end], [start, end], [ref(1)], tenRefs, []]) expect(videoReferenceError(k, ok)).toBeNull();
     for (const bad of [[start, ref(1)], [ref(1), end]]) expect(videoReferenceError(k, bad)).toContain("다른 레퍼런스와 함께 쓸 수 없습니다");
     for (const bad of [[{ type: "video" }], [ref(1), { type: "audio" }]]) expect(videoReferenceError(k, bad)).toContain("영상·오디오 레퍼런스를 받지 않습니다");
+    // 배포 1218d 리뷰 B-05 — 시작·끝 프레임은 한 장씩(Kling 4.5 만 · 다른 모델은 그대로)
+    for (const bad of [[start, start], [end, end], [start, end, end]]) expect(videoReferenceError(k, bad)).toContain("한 장씩만");
+    expect(videoReferenceError("kling4_0", [start, start])).toBeNull();
     expect(referenceCountError(k, tenRefs)).toBeNull();
     expect(referenceCountError(k, [...tenRefs, ref(11)])).toContain("10개까지");
   });

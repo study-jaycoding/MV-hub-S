@@ -131,6 +131,32 @@ DUBBING_LANGUAGES = frozenset({"eng", "cmn", "fra", "hin", "ita", "jpn", "kor", 
                                "tur", "spa", "deu", "ara", "pol", "ind", "fil", "swe", "fin"})
 
 
+# Kling 4.5 Preview·Muse 입력 규칙 — 화면 spotlightSubmit·에이전트 _reference_rule_error/_reference_prompt_error 와 같은 표(배포 1218d 리뷰 B-06·F-03).
+#  새 생성 접수(GenerationCreate)와 MCP 계획 준비가 같이 부른다. 견적은 빈 글로도 불리므로 부르지 않는다.
+IMAGE_REFS_ONLY_MODELS = frozenset({"kling_4_5_preview"})
+PROMPT_REQUIRED_MODELS = frozenset({"muse_image_2_0", "muse_video_2_0"})
+
+
+def prompt_reference_rule_error(model: str, prompt: str, references: list) -> str | None:
+    empty = (prompt or "").strip() in ("", "(no text)")
+    if model in PROMPT_REQUIRED_MODELS:
+        return "이 모델은 프롬프트 글이 있어야 합니다" if empty else None
+    if model not in IMAGE_REFS_ONLY_MODELS:
+        return None
+    roles = [str(ref.get("role") or "").lower() for ref in references]
+    # 종류는 에이전트 _ref_kind 처럼 type 과 역할(@Video·@Audio)을 함께 본다 — type 을 빼고 역할만 준 요청도 같은 판정
+    if any(ref.get("type") in ("video", "audio") or role.startswith(("@video", "@audio"))
+           for ref, role in zip(references, roles)):
+        return "이 모델은 영상·오디오 레퍼런스를 받지 않습니다"
+    starts = sum(role.startswith("@start") for role in roles)
+    ends = sum(role.startswith("@end") for role in roles)
+    if starts > 1 or ends > 1:
+        return "시작·끝 프레임은 한 장씩만 넣을 수 있습니다"
+    if empty and len(roles) > starts + ends:
+        return "참고 이미지를 쓰면 프롬프트 글이 필요합니다"
+    return None
+
+
 def _positive_number(value) -> bool:
     return (not isinstance(value, bool) and isinstance(value, (int, float))
             and math.isfinite(value) and value > 0)
@@ -491,6 +517,9 @@ class GenerationCreate(BaseModel):
             raise ValueError("프롬프트를 입력하세요")
         references = [r.model_dump() for r in self.references]
         validate_media_request(self.model, self.prompt, self.params, references)
+        rule_error = prompt_reference_rule_error(self.model, self.prompt, references)
+        if rule_error:
+            raise ValueError(rule_error)
         if self.model in VIDEO_VOICE_MODELS and video_voice_input_mismatch(self.model, self.params, references):
             raise ValueError("영상 길이 정보가 지금 넣은 영상과 다릅니다")
         return self

@@ -4,6 +4,7 @@ import { tagsProblem } from "./nameGuard";
 import { measureImageSize } from "./aspectAuto";
 import { refSrc } from "./promptParts";
 import { normalizeSeedanceDraftParams } from "./seedanceDraft";
+import { t } from "./i18n";
 import { audioModelBlocked, audioParamsError, audioReferenceError, DUBBING_LANGUAGES, durationForReferences, isTtsModel, isVideoVoiceModel,
   referenceCountError, summarizeRefs, videoReferenceError, videoVoiceInputRef, videoVoiceReferenceError, type VideoCostContext } from "./spotlightPromptConfig";
 import type { ChipRef, PromptPart } from "./promptEditor";
@@ -239,13 +240,15 @@ export function buildSpotlightCreateBody({
   const countError = referenceCountError(model, refs.map((ref) => ({ type: String(ref.type) })));
   if (countError) return { body: null, error: countError };
   const params = normalizeSeedanceDraftParams(model, optionValues);
+  // 옛 Kling 카드(Generation mode 없이 저장)도 힉스필드 기본 Director 로 보낸다 — 다른 모델의 기본값은 건드리지 않는다(배포 1218d 리뷰 F-04)
+  if (model === "kling_4_5_preview" && (params.prompt_mode == null || params.prompt_mode === "")) params.prompt_mode = "director";
   const effectiveMode = effectiveSeedanceMode(model, params.mode, refs.length);
   if (effectiveMode !== params.mode) params.mode = effectiveMode;
 
   if (seedanceMode) {
     // 기존 토큰 번호의 기준은 트레이다. 인라인은 모드 판정·영상 개수에만 합산한다.
     const tokenError = validateSeedanceTokenRoles(trayRefs, tokenRoles);
-    if (tokenError) return { body: null, error: tokenError };
+    if (tokenError) return { body: null, error: t(tokenError) };
   }
   const modeError = validateSeedanceMode(model, effectiveMode, refs, tokenRoles, params.extension_mode);
   if (modeError) return { body: null, error: modeError };
@@ -253,7 +256,7 @@ export function buildSpotlightCreateBody({
   if (!usesSeedanceMediaRefs(model)) {
     // Kling·Gemini·Wan·MiniMax 의 레퍼런스·프레임 규칙(CLI 거절) — 못 받는 조합은 이유를 알리고, 참조가 있으면 길이 상한은 칸이 보여 준 값으로 맞춘다
     const refError = videoReferenceError(model, refs.map((ref) => ({ type: String(ref.type), role: ref.role })));
-    if (refError) return { body: null, error: refError };
+    if (refError) return { body: null, error: t(refError) };
     if (params.duration != null) params.duration = durationForReferences(model, params.mode, params.duration, summarizeRefs(refs)) as typeof params.duration;
   }
 
@@ -287,7 +290,11 @@ export function buildSpotlightCreateBody({
   }
   // Kling 4.5 Preview 는 참고 이미지(역할 없는 그림)를 쓰면 글이 필수다(힉스필드 설명 2026-12-18) — 프레임만이면 지금처럼 선택. 에이전트 _reference_prompt_error 와 같다.
   if (!cliPrompt && model === "kling_4_5_preview" && refs.some((ref) => ref.role !== "@Start" && ref.role !== "@End")) {
-    return { body: null, error: "참고 이미지를 쓰면 프롬프트 글이 필요합니다" };
+    return { body: null, error: t("참고 이미지를 쓰면 프롬프트 글이 필요합니다") };
+  }
+  // Muse 두 모델은 참고만으로 만들 수 없다 — 글이 늘 필수(배포 1218d 리뷰 F-03, 에이전트 _PROMPT_REQUIRED_MODELS·서버 models 와 같은 표)
+  if ((!cliPrompt || cliPrompt === "(no text)") && (model === "muse_image_2_0" || model === "muse_video_2_0")) {
+    return { body: null, error: t("이 모델은 프롬프트 글이 있어야 합니다") };
   }
 
   return {

@@ -74,3 +74,44 @@ def test_plan_rejects_raw_finish_id_or_invalid_options(validate, extra):
     with pytest.raises(HTTPException) as failure:
         validate({"resolution": "480p", **extra})
     assert failure.value.status_code == 422
+
+
+def test_kling_plan_revalidates_with_schema_missing_generation_mode(validate):
+    """배포 1218d 리뷰 B-04 — 준비 때 채운 prompt_mode 가 실행 때 다시 검증돼도 스키마에 칸이 없다고 거절되지 않고, 허용값 밖은 거절한다."""
+    model = "kling_4_5_preview"
+    prepared = validate({"resolution": "480p"}, model)
+    assert prepared == {"resolution": "480p", "draft": True, "prompt_mode": "director"}
+    assert validate(dict(prepared), model) == prepared  # 실행 때 두 번째 검증
+    assert validate({"resolution": "480p", "prompt_mode": "precision"}, model)["prompt_mode"] == "precision"
+    with pytest.raises(HTTPException) as failure:
+        validate({"resolution": "480p", "prompt_mode": "bogus"}, model)
+    assert failure.value.status_code == 422
+
+
+def _image(role):
+    return {"file_path": "asset:p|a.png", "type": "image", "role": role}
+
+
+@pytest.mark.parametrize("model,prompt,refs,message", [
+    ("kling_4_5_preview", "go", [{"file_path": "asset:p|a.mp4", "type": "video", "role": "@Video1"}], "영상·오디오"),
+    ("kling_4_5_preview", "(no text)", [_image("@Image1")], "참고 이미지"),
+    ("kling_4_5_preview", "go", [_image("@Start"), _image("@Start")], "한 장씩"),
+    ("muse_image_2_0", "(no text)", [_image("@Image1")], "프롬프트 글"),
+    ("muse_video_2_0", "  ", [], "프롬프트 글"),
+])
+def test_plan_rejects_kling_and_muse_rule_breaks(validate, monkeypatch, model, prompt, refs, message):
+    """배포 1218d 리뷰 B-06 — MCP 준비도 화면·에이전트·새 생성 접수와 같은 규칙으로 막는다(실행 때 처음 거절되면 '불명확'으로 남는다)."""
+    async def models(*_args):
+        return [{"job_set_type": model}]
+
+    monkeypatch.setattr(api, "_models", models)
+    monkeypatch.setattr(api, "_references", lambda *_args: refs)
+    item = {"model": model, "prompt": prompt, "params": {}, "reference_ids": []}
+    with pytest.raises(HTTPException) as failure:
+        asyncio.run(api._validate_items(None, [item], {}))
+    assert failure.value.status_code == 422 and message in failure.value.detail
+    assert failure.value.headers["X-MVHub-MCP-Error"] == "invalid_input"
+    ok = {"model": "kling_4_5_preview", "prompt": "(no text)", "params": {}, "reference_ids": []}
+    monkeypatch.setattr(api, "_models", lambda *_a: asyncio.sleep(0, [{"job_set_type": "kling_4_5_preview"}]))
+    monkeypatch.setattr(api, "_references", lambda *_args: [_image("@Start"), _image("@End")])
+    asyncio.run(api._validate_items(None, [ok], {}))  # 프레임만이면 글 선택 그대로
