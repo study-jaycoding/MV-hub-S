@@ -1111,18 +1111,20 @@ def _original_draft_options(conn, source, params, creator_uid):
     draft_id = params.get("draft_job_id")
     if not rule or not rule.remote_options or not draft_id:
         return {}
-    if (not isinstance(draft_id, str) or not draft_id.strip()
-            or not creator_uid or source["creator_uid"] != creator_uid):
-        raise DraftSourceUnavailable()
-    originals = conn.execute(
-        "SELECT params FROM generation WHERE job_id=? AND creator_uid=? AND model=? "
-        "AND status='done' AND deleted_at IS NULL AND json_valid(params) "
-        "AND json_type(params,'$.draft')='true' AND json_extract(params,'$.draft_job_id') IS NULL "
-        "LIMIT 2",
-        (draft_id, creator_uid, source["model"]),
-    ).fetchall()
-    # job_id 인덱스는 UNIQUE가 아니다. 원본이 모호하면 기본값으로 유료 제출하지 않는다.
+    originals = []
+    if (isinstance(draft_id, str) and draft_id.strip()
+            and creator_uid and source["creator_uid"] == creator_uid):
+        originals = conn.execute(
+            "SELECT params FROM generation WHERE job_id=? AND creator_uid=? AND model=? "
+            "AND status='done' AND deleted_at IS NULL AND json_valid(params) "
+            "AND json_type(params,'$.draft')='true' AND json_extract(params,'$.draft_job_id') IS NULL "
+            "LIMIT 2",
+            (draft_id, creator_uid, source["model"]),
+        ).fetchall()
+    # 완료 카드는 동기화된 결과 옵션을 쓴다. 완료 전에는 원본이 하나일 때만 재생성한다.
     if len(originals) != 1:
+        if source["status"] == "done":
+            return {}
         raise DraftSourceUnavailable()
     original = json.loads(originals[0]["params"])
     return {key: value for key, value in original.items()

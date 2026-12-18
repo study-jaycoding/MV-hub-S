@@ -191,6 +191,37 @@ def test_regenerate_finished_card_keeps_duration(content, model):
     assert repo.gen_recipe(finished)["params"] == (FINISH if model == MODEL else {**DRAFT, **FINISH, "duration": 10})
 
 
+@pytest.mark.parametrize("canvas", [False, True])
+def test_completed_finish_reuses_synced_options_after_draft_deletion(content, canvas):
+    from app.repo.generation_delete import delete_generation_rows
+
+    original = parent()
+    finished = repo.import_generation(original, "me", creator_uid="artist", workspace=WORKSPACE, finish_draft=True)
+    synced = {**FINISH, "duration": 3, "aspect_ratio": "16:9", "prompt_mode": "director"}
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET status='done', job_id='completed', params=? WHERE id=?",
+                     (json.dumps(synced), finished))
+    if canvas:
+        # 자식 저장과 캔버스 복구 사이에 원본만 사라진 경우를 따로 검증한다.
+        child = "generation_1234567890"
+        link = {"generation_id": child, "attempt_id": "attempt_1234567890",
+                "scene_id": "canvas", "card_id": "card"}
+        contract = {"kind": "regenerate", "source_gen_id": finished, "regenerate": {}}
+        repo.reserve_canvas_gen_request(EMAIL, "artist", child, "regenerate", link, contract)
+        repo.import_generation(finished, "me", creator_uid="artist", workspace=WORKSPACE, generation_id=child)
+    with db.get_connection() as conn:
+        delete_generation_rows(conn, original)
+    assert not repo.get_generation(original)
+    if canvas:
+        with patch("app.usecases.gen_requests.agent_signals.signal"):
+            repair_canvas_generation_links(EMAIL, "artist", [link])
+        assert repo.get_generation(child)["status"] == "pending"
+    else:
+        child = regenerate(finished)["id"]
+    assert submitted_params(child) == repo.gen_recipe(child)["params"] == {
+        "resolution": "1080p", "duration": 3, "aspect_ratio": "16:9", "prompt_mode": "director"}
+
+
 @pytest.mark.parametrize("existing", [{}, {"duration": 7}])
 def test_regenerate_failed_finish_restores_only_missing_options(content, existing):
     parent(params={**DRAFT, "generate_audio": False})

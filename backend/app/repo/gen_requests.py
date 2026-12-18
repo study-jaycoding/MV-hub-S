@@ -821,7 +821,7 @@ def _restore_regeneration_options(conn, gen_id, payload):
         return  # 완성 자체의 제출은 세 칸을 그대로 유지한다.
     source_id = payload.get("source_gen_id")
     sources = conn.execute(
-        "SELECT p.model, p.creator_uid, p.params, c.creator_uid AS child_owner "
+        "SELECT p.model, p.creator_uid, p.params, p.status, c.creator_uid AS child_owner "
         "FROM history h JOIN generation p ON p.id=h.parent_gen_id "
         "JOIN generation c ON c.id=h.child_gen_id "
         "WHERE h.child_gen_id=? AND h.relation='derived' AND h.is_edit=0 "
@@ -833,6 +833,8 @@ def _restore_regeneration_options(conn, gen_id, payload):
     if not sources:
         return
     if len(sources) != 1:
+        if all(row["status"] == "done" for row in sources):
+            return
         raise DraftSourceUnavailable()
     source = sources[0]
     defaults = _original_draft_options(conn, source, json.loads(source["params"]), source["child_owner"])

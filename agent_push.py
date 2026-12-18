@@ -1554,17 +1554,25 @@ def _matches_submission_fingerprint(request: dict, job: dict) -> bool | None:
         return False
     if created_at is not None and recovery_at is not None and created_at > recovery_at + 120:
         return False
-    if not isinstance(params, dict) or not isinstance(params.get("prompt"), str):
+    if not isinstance(params, dict):
+        return None if draft_request else False
+    identity = _draft_identity_match(rule, options, params) if draft_request else None
+    finish = draft_request and options.get("draft_job_id")
+    if finish and identity is False:
+        return False
+    # 완성은 초안 제출 때 바뀐 글·참고 역할을 이어받을 수 있다. 같은 원본·화질이면 재큐를 열지 않는다.
+    same_finish = finish and identity is True
+    if not isinstance(params.get("prompt"), str):
         return None if draft_request else False
     candidate_prompt = re.sub(r"\s+", " ", params["prompt"].lstrip(_ZWSP)).strip()
     if hashlib.sha256(candidate_prompt.encode("utf-8")).hexdigest() != fingerprint.get(
         "prompt_sha256"
     ):
-        return False
+        return None if same_finish else False
 
     for key, expected in options.items():
         if draft_request and key in ("draft", "resolution", "draft_job_id"):
-            continue  # 식별값은 아래에서 누락과 충돌을 구분한다.
+            continue  # 식별값은 위에서 누락과 충돌을 구분했다.
         # HF 목록이 기본값을 생략할 수 있어 없는 키는 중립으로 둔다. 명시된 값의 충돌은 제외한다.
         if key in params and _probe_value(params[key]) != _probe_value(expected):
             return False
@@ -1576,13 +1584,11 @@ def _matches_submission_fingerprint(request: dict, job: dict) -> bool | None:
         candidate_roles = sorted(_upscale_role(role) for role in candidate_roles)
     # 공급자가 입력 메타를 통째로 누락한 검증실패 결과도 찾을 수 있게 빈 목록은 중립으로 둔다.
     if candidate_roles and candidate_roles != expected_roles:
-        return False
-    if not expected_roles and candidate_roles:
-        return False
+        return None if same_finish else False
     if created_at is None or submitted_at is None or not job.get("id"):
         return None if draft_request else False
     if draft_request:
-        return _draft_identity_match(rule, options, params)
+        return identity
     if strict and (params.get("draft_job_id") or params.get("draft") is True):
         return False
     return True

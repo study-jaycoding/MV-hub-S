@@ -23,6 +23,8 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 from test_agent_contracts import _load_agent
 from test_agent_tracking_budget import FakeClock
 
@@ -41,6 +43,32 @@ def test_kling_fresh_probe_missing_draft_flag_is_unreachable():
         agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]}))
     report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None)
     anchor.assert_not_called()
+
+
+@pytest.mark.parametrize("prompt,result", [
+    ("(no text)", {"prompt": ""}),
+    ("(no text)", {}),
+    ("move @image1", {"prompt": "move <<<image1>>>"}),
+    ("same", {"prompt": "same", "medias": [{"role": "@Image1"}]}),
+])
+def test_kling_finish_inherited_inputs_block_requeue(prompt, result):
+    agent = _load_agent()
+    model = "kling_4_5_preview"
+    options = {"draft_job_id": "original", "resolution": "1080p", "draft": False}
+    request = {"id": "rid", "submission_started_at": "2026-12-18 00:00:00",
+               "fingerprint": agent._submission_fingerprint(model, prompt, options, set(options), [])}
+    job = {"id": "finish", "job_type": model, "created_at": "2026-12-18T00:00:01Z",
+           "params": {**options, **result}}
+    with patch.object(agent, "_read_generate_json", return_value=[job]), \
+         patch.object(agent, "_report_recovery_probe", return_value={"outcome": "unreachable"}) as report, \
+         patch.object(agent, "_anchor") as anchor:
+        agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]}))
+    report.assert_called_once_with("hub", "token", "rid", "unreachable", 0, None)
+    anchor.assert_not_called()
+    assert agent._matches_submission_fingerprint(request, job) is None
+    for change in ({"draft_job_id": "other"}, {"resolution": "4k"}):
+        other = {**job, "params": {**job["params"], **change}}
+        assert agent._matches_submission_fingerprint(request, other) is False
 
 
 def test_kling_incomplete_probe_reports_unreachable_even_with_exact_candidate():
