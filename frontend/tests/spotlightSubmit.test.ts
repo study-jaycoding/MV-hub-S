@@ -226,11 +226,19 @@ describe("buildSpotlightCreateBody — 시작·끝 프레임(@simage·@eimage)�
       expect(body).toBeNull();
       expect(error).toContain("프롬프트 글이 있어야 합니다");
     }
-    for (const model of ["kling4_0", "minimax_h3"]) {
+    for (const model of ["kling4_0", "minimax_h3", "kling_4_5_preview"]) {
       const { body, error } = frames(model, "@simage1 @eimage2", [img(), img()]);
       expect(error).toBeNull();
       expect(body!.prompt).toBe("(no text)");
     }
+  });
+  it("Kling 4.5 Preview 는 참고 이미지(역할 없는 그림)를 쓰면 글이 필수 — 프레임만이면 선택(2026-12-18 힉스필드 설명)", () => {
+    const empty = frames("kling_4_5_preview", "", [img(), img()]);
+    expect(empty.body).toBeNull();
+    expect(empty.error).toContain("참고 이미지를 쓰면 프롬프트 글이 필요합니다");
+    const ok = frames("kling_4_5_preview", "@image1 이 @image2 쪽으로 걷는다", [img(), img()]);
+    expect(ok.error).toBeNull();
+    expect(ok.body!.references!.map((r) => r.role)).toEqual(["@Image1", "@Image2"]);
   });
   it("프레임이 아닌 이미지는 번호가 이어진다(@Image1), Kling 은 프레임+참조를 함께 보낸다", () => {
     const { body, error } = frames("kling4_0", "@simage1 에서 시작해 @image2 의 인물처럼", [img(), img()]);

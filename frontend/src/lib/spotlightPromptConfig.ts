@@ -173,27 +173,24 @@ const NO_AUDIO_REFERENCE: ReadonlySet<string> = new Set(["kling4_0", "kling_4_0_
 const AUDIO_NEEDS_VISUAL: ReadonlySet<string> = new Set(["minimax_h3", "minimax_h3_max"]);
 // 시작·끝 프레임(2026-11-19 generate cost 실측): Kling 4.0·Flash 는 프레임과 다른 참조를 함께 쓸 수 있지만(Flash 는 끝 프레임 없음),
 //  Gemini·Wan·MiniMax 는 프레임을 다른 참조와 못 섞는다("cannot be mixed/combined with reference media"). 끝 프레임은 시작 프레임이 있어야 한다.
+//  Kling 4.5 Preview 도 프레임과 참고 이미지를 못 섞는다(힉스필드 설명 "Cannot be combined with start_image or end_image", 2026-12-18).
 const NO_FRAME_MIX: ReadonlySet<string> = new Set(["gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2",
-  "happy_wan", "happy_wan_prime"]);
+  "happy_wan", "happy_wan_prime", "kling_4_5_preview"]);
 // Happy Wan·Prime 은 끝 프레임만 넣어도 된다(힉스필드 설명 "end_image can be used alone" · 2026-12-08 견적 통과) — '끝은 시작과 함께' 검사에서 뺀다.
-const END_FRAME_ALONE: ReadonlySet<string> = new Set(["happy_wan", "happy_wan_prime"]);
-// Kling 4.5 Preview 는 시작·끝 프레임 그림만 받는다(CLI `model get` 에 참조 칸 없음 · 2026-12-15 견적: --image-references 거부, 끝 프레임 단독 통과).
-//  역할 없는 그림은 에이전트가 --image(=시작 프레임, 1장만)로 보내 시작 자리로 센다. 에이전트 _FRAMES_ONLY_MODELS 와 같은 규칙.
-const FRAMES_ONLY: ReadonlySet<string> = new Set(["kling_4_5_preview"]);
+//  Kling 4.5 Preview 도 끝 프레임 단독 견적 통과(2026-12-15).
+const END_FRAME_ALONE: ReadonlySet<string> = new Set(["happy_wan", "happy_wan_prime", "kling_4_5_preview"]);
+// 이미지만 받는 영상 모델 — Kling 4.5 Preview(2026-12-18 견적: --video-references "Model does not accept video media inputs").
+//  에이전트 _IMAGE_REFS_ONLY_MODELS 와 같은 규칙.
+const IMAGE_REFS_ONLY: ReadonlySet<string> = new Set(["kling_4_5_preview"]);
 export function videoReferenceError(model: string, refs: readonly { type: string; role?: string }[]): string | null {
-  if (FRAMES_ONLY.has(model)) {
-    const ends = refs.filter((r) => roleOf(r, "@end")).length;
-    if (refs.some((r) => r.type !== "image") || refs.length - ends > 1 || ends > 1) {
-      return "이 모델은 시작 프레임 1장·끝 프레임 1장만 받습니다(영상·오디오 레퍼런스 없음, 역할 없는 그림은 시작 프레임으로 씁니다).";
-    }
-  }
+  if (IMAGE_REFS_ONLY.has(model) && refs.some((r) => r.type !== "image")) return "이 모델은 영상·오디오 레퍼런스를 받지 않습니다. 이미지만 넣으세요.";
   const audio = refs.filter((r) => r.type === "audio").length;
   if (audio && NO_AUDIO_REFERENCE.has(model)) return "이 모델은 오디오 레퍼런스를 받지 않습니다. 오디오를 빼고 생성하세요.";
   if (audio && AUDIO_NEEDS_VISUAL.has(model) && audio === refs.length) return "오디오 레퍼런스는 이미지나 영상 레퍼런스와 함께 넣어야 합니다.";
   const start = refs.some((r) => roleOf(r, "@start"));
   const end = refs.some((r) => roleOf(r, "@end"));
   const others = refs.filter((r) => !roleOf(r, "@start") && !roleOf(r, "@end")).length;
-  if (NO_FRAME_MIX.has(model) || model === "kling4_0" || model === "kling_4_0_flash") {
+  if (NO_FRAME_MIX.has(model) || model === "kling4_0" || model === "kling_4_0_flash") { // NO_FRAME_MIX 에 Kling 4.5 Preview 포함
     if (end && !start && !END_FRAME_ALONE.has(model)) return "끝 프레임(@eimage)은 시작 프레임(@simage)과 함께 넣어야 합니다.";
     if (end && model === "kling_4_0_flash") return "Kling 4.0 Flash 는 끝 프레임을 받지 않습니다. 시작 프레임만 쓰세요.";
     if ((start || end) && others && NO_FRAME_MIX.has(model)) return "이 모델은 시작·끝 프레임을 다른 레퍼런스와 함께 쓸 수 없습니다. 프레임만 남기거나 레퍼런스만 쓰세요.";
@@ -220,7 +217,7 @@ const REF_COUNT_LIMITS: Record<string, { image?: number; video?: number; audio?:
   magi_2: { image: 10, video: 5, audio: 5 },
   // Happy Wan·Prime — 힉스필드 모델 정보 값(이미지 50·영상 10(합계 45초)·오디오 10). 2026-12-08 실제 생성으로 확인: 50+10+10 을 함께 넣어도 생성됨, 이미지 51·오디오 11 은 거절.
   happy_wan: { image: 50, video: 10, audio: 10 }, happy_wan_prime: { image: 50, video: 10, audio: 10 },
-  kling_4_5_preview: { image: 2 }, // 시작·끝 프레임뿐(영상·오디오는 videoReferenceError 가 막는다)
+  kling_4_5_preview: { image: 10 }, // 힉스필드 설명 "Up to 10 reference images"(2026-12-18) — 견적은 개수를 안 재 실제 경계는 미확인 · 영상·오디오는 videoReferenceError
 };
 // 모든 모델 공통 레퍼런스 합계 상한 — 서버 제출 허가(models.MAX_SUBMITTED_REFS)·에이전트 _MAX_TOTAL_REFS 와 같은 값.
 const MAX_TOTAL_REFS = 70;

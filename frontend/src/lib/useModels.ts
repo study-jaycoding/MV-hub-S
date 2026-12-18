@@ -166,12 +166,9 @@ export const MODEL_DEFAULT_OVERRIDE: Record<string, Record<string, string>> = {
   minimax_h3_max: { duration: "5" },
   // MiniMax H3 는 4초가 견적엔 통과하지만 **실제 생성이 세 번 모두 실패**했다(2K, 2026-11-19 R&D) — 5초는 정상. 기본을 5초로.
   minimax_h3: { duration: "5" },
+  // Kling 4.5 Preview Generation mode — 힉스필드 웹 기본 Director(✓). 'Default(아무것도 안 보냄)' 없이 늘 보낸다(Jay 2026-12-18 M2). MCP 계획(_PARAM_DEFAULTS)도 같은 값.
+  kling_4_5_preview: { prompt_mode: "director" },
 };
-
-// 기본값이 없는(null) 선택지를 enum 첫 값으로 채우지 않는 칸 — 고르기 전엔 보내지 않아 힉스필드 기본을 쓴다(고급 창에 'Default').
-//  · Kling 4.5 Preview prompt_mode(director·precision): CLI 기본 null, 공식 설명 없음 · 2026-12-15 견적은 두 값·없음 모두 같은 값.
-const NULL_DEFAULT_PARAMS: Record<string, ReadonlySet<string>> = { kling_4_5_preview: new Set(["prompt_mode"]) };
-export const keepsNullDefault = (model: string, name: string): boolean => NULL_DEFAULT_PARAMS[model]?.has(name) === true;
 
 // 파라미터의 '실효 기본값' — 오버라이드(enum 에 존재할 때) > 스키마 default > enum 첫값.
 export function effectiveDefault(p: {
@@ -182,7 +179,7 @@ export function effectiveDefault(p: {
   const ov = MODEL_DEFAULT_OVERRIDE[model]?.[p.name] ?? DEFAULT_OVERRIDE[p.name];
   if (ov != null && (!p.enum?.length || p.enum.includes(ov))) return ov;
   if (p.default != null) return p.default as string | number;
-  if (isTtsModel(model) || keepsNullDefault(model, p.name)) return undefined;
+  if (isTtsModel(model)) return undefined;
   if (p.enum?.length) return p.enum[0];
   return undefined;
 }

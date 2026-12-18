@@ -1015,6 +1015,11 @@ class PlanIn(StrictModel):
     items: list[PlanItem] = Field(min_length=1, max_length=20)
 
 
+# 값을 안 주면 채우는 모델 옵션 — 화면 useModels.MODEL_DEFAULT_OVERRIDE 와 같은 값. Kling 4.5 Preview Generation mode 는
+#  'Default(아무것도 안 보냄)' 없이 늘 보낸다(Jay 2026-12-18 · 힉스필드 웹 기본 Director).
+_PARAM_DEFAULTS = {"kling_4_5_preview": {"prompt_mode": "director"}}
+
+
 def _validate_params(params, schema):
     fields = {p["name"]: p for p in schema.get("params", []) if isinstance(p, dict) and p.get("name")}
     for name, value in params.items():
@@ -1050,7 +1055,7 @@ async def _validate_items(ctx, items, ws):
         ):
             schema = {**schema, "params": [*schema.get("params", []), {"name": "draft", "type": "boolean"}]}
         _validate_params(item["params"], schema)
-        item["params"] = fresh_params(item["model"], item["params"])
+        item["params"] = {**_PARAM_DEFAULTS.get(item["model"], {}), **fresh_params(item["model"], item["params"])}
         if item.get("project_id") and item["project_id"] not in {p["id"] for p in available}:
             raise HTTPException(404, "선택한 워크스페이스의 프로젝트를 찾을 수 없습니다.")
         if item.get("folder_path"):

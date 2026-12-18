@@ -285,6 +285,10 @@ export function buildSpotlightCreateBody({
   if (!cliPrompt && text.trim() && FRAME_PROMPT_REQUIRED_MODELS.has(model)) {
     return { body: null, error: "이 모델은 프롬프트 글이 있어야 합니다 — 첫·끝 프레임 표시만으로는 만들 수 없습니다" };
   }
+  // Kling 4.5 Preview 는 참고 이미지(역할 없는 그림)를 쓰면 글이 필수다(힉스필드 설명 2026-12-18) — 프레임만이면 지금처럼 선택. 에이전트 _reference_prompt_error 와 같다.
+  if (!cliPrompt && model === "kling_4_5_preview" && refs.some((ref) => ref.role !== "@Start" && ref.role !== "@End")) {
+    return { body: null, error: "참고 이미지를 쓰면 프롬프트 글이 필요합니다" };
+  }
 
   return {
     error: null,

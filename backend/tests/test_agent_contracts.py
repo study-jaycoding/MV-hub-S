@@ -3086,12 +3086,14 @@ def test_reference_rule_error_blocks_combinations_the_cli_rejects():
         assert agent._reference_rule_error(model, {}, [image, video, audio]) is None
         assert agent._reference_rule_error(model, {}, [start, image])
         assert agent._reference_rule_error(model, {}, [end, audio])
-    # Kling 4.5 Preview(2026-12-15 CLI·견적): 시작·끝 프레임 그림만 · 역할 없는 그림 1장은 --image(=시작 프레임) · 끝 프레임 단독 가능
+    # Kling 4.5 Preview(2026-12-18 힉스필드 설명·견적): 참고 이미지 여러 장 · 프레임과 못 섞음 · 끝 프레임 단독 가능 · 영상·오디오 없음
     k45 = "kling_4_5_preview"
-    for ok in ([start], [end], [start, end], [image], [image, end], []):
+    for ok in ([start], [end], [start, end], [image], [image, {**image, "file_path": "b.png"}], []):
         assert agent._reference_rule_error(k45, {}, ok) is None, ok
-    for bad in ([start, image], [image, {**image, "file_path": "b.png"}], [end, end], [video], [start, audio]):
-        assert "시작 프레임 1장·끝 프레임 1장" in agent._reference_rule_error(k45, {}, bad), bad
+    for bad in ([start, image], [image, end]):
+        assert "다른 레퍼런스와 함께 쓸 수 없습니다" in agent._reference_rule_error(k45, {}, bad), bad
+    for bad in ([video], [image, audio]):
+        assert "영상·오디오 레퍼런스를 받지 않습니다" in agent._reference_rule_error(k45, {}, bad), bad
 
 
 def test_reference_count_error_follows_the_measured_per_model_limits():
@@ -3117,7 +3119,7 @@ def test_reference_count_error_follows_the_measured_per_model_limits():
         ("magi_2", refs(image=10, video=5, audio=5), False), ("magi_2", refs(image=11), True), ("magi_2", refs(audio=6, image=1), True),
         ("happy_wan", refs(image=50, video=10, audio=10), False), ("happy_wan", refs(image=51), True),
         ("happy_wan_prime", refs(video=11), True), ("happy_wan_prime", refs(audio=11, image=1), True),
-        ("kling_4_5_preview", refs(start=1, end=1), False), ("kling_4_5_preview", refs(image=1, start=1, end=1), True),
+        ("kling_4_5_preview", refs(image=10), False), ("kling_4_5_preview", refs(image=11), True),
         # 모든 모델 공통 합계 70(서버 제출 허가 상한) — 한도 표에 없는 모델·종류 제한 없는 칸도
         ("gpt_image_2_6", refs(image=70), False), ("gpt_image_2_6", refs(image=71), True),
         ("seedance_2_5", refs(image=30, video=40), False), ("seedance_2_5", refs(image=30, video=41), True),
@@ -3313,8 +3315,8 @@ def test_submit_one_drops_the_no_text_placeholder_only_where_the_cli_makes_the_p
 
 
 def test_submit_one_kling_4_5_preview_sends_frames_without_mode_and_drops_the_placeholder(tmp_path):
-    """Kling 4.5 Preview(CLI 1.2.2: mode 칸 없음·프롬프트 선택·참조 칸 없음) — 프레임은 --start-image·--end-image, 역할 없는 그림은 --image(=시작),
-    글 없이 그림만이면 "(no text)" 를 빼고 복구 대조도 빈 프롬프트를 받는다."""
+    """Kling 4.5 Preview(CLI 1.2.2: mode 칸 없음) — 프레임은 --start-image·--end-image, 역할 없는 그림은 --image(=참고 이미지, 12-18),
+    프레임만이면 "(no text)" 를 빼고 복구 대조도 빈 프롬프트를 받는다. 참고 이미지가 있는데 글이 없으면 CLI 를 부르기 전에 막는다."""
     agent = _load_agent()
     no_mode = {"none"}  # 실제 스키마엔 mode 가 없어 _param_enum 이 mode 값을 못 준다 — Kling 4.0 식 모드 보정이 끼지 않게
     args, failed, fingerprint = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Start", "@End"], {"duration": 5}, no_mode, "(no text)")
@@ -3327,8 +3329,16 @@ def test_submit_one_kling_4_5_preview_sends_frames_without_mode_and_drops_the_pl
     args, failed, _ = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Image1"], {"duration": 5}, no_mode, "a cat walks")
     assert failed == 0 and args[args.index("--prompt") + 1] == "a cat walks"
     assert "--image" in args and "--start-image" not in args
+    args, failed, _ = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Image1", "@Image2"], {"duration": 5}, no_mode, "a cat walks")
+    assert failed == 0 and args.count("--image") == 2 and "--start-image" not in args  # 참고 이미지 여러 장
     args, failed, _ = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Start", "@Image1"], {"duration": 5}, no_mode, "a cat walks")
-    assert failed == 1 and args is None  # 시작 프레임이 둘(CLI: start_image 하나만) — CLI 를 부르기 전에 막는다
+    assert failed == 1 and args is None  # 프레임과 참고 이미지를 섞음(힉스필드 거절) — CLI 를 부르기 전에 막는다
+    for prompt in ("(no text)", ""):
+        args, failed, _ = _frame_submit(agent, tmp_path, "kling_4_5_preview", ["@Image1"], {"duration": 5}, no_mode, prompt)
+        assert failed == 1 and args is None, prompt  # 참고 이미지에 글 없음
+    assert agent._reference_prompt_error("kling_4_5_preview", "(no text)", [{"role": "@Image1"}]) == "참고 이미지를 쓰면 프롬프트 글이 필요합니다"
+    assert agent._reference_prompt_error("kling_4_5_preview", "(no text)", [{"role": "@Start"}]) is None
+    assert agent._reference_prompt_error("kling4_0", "(no text)", [{"role": "@Image1"}]) is None
 
 
 @pytest.mark.parametrize("model, params", [
