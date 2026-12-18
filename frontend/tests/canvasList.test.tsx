@@ -251,6 +251,20 @@ it("카드 별 단추로 바로 즐겨찾기 — 누르면 체크(꽉 찬 별·F
   expect(props.onOpen).not.toHaveBeenCalled();
 });
 
+it("빨간 휴지통 칩(Jay 12-18 G2) — 지운 페이지 수가 있는 격자 카드만, 999+, 누르면 그 캔버스로 휴지통 열기 · 리스트 보기엔 없음", () => {
+  const onOpenTrash = vi.fn();
+  props = { ...props, scenes: [scene("A"), scene("C"), scene("D"), scene("E")], trashCounts: new Map([["A", 1], ["C", 1200], ["E", 0]]), onOpenTrash }; draw();
+  const chip = (id: string) => host.querySelector<HTMLButtonElement>(`[data-canvas-id="${id}"] .canvas-list-trash-btn`);
+  expect(chip("A")!.textContent).toBe("1▾"); expect(chip("A")!.getAttribute("aria-label")).toBe("Trash · 1 page");
+  expect(chip("A")!.querySelector("svg")).not.toBeNull();
+  expect(chip("C")!.querySelector("b")!.textContent).toBe("999+"); expect(chip("C")!.title).toBe("Trash · 1200 pages");
+  expect(host.querySelector('[data-canvas-id="E"]')).not.toBeNull(); expect(chip("D")).toBeNull(); expect(chip("E")).toBeNull(); // 0·없음 = 칩 없음
+  expect(host.querySelector('[data-canvas-id="A"]')!.classList.contains("has-trash")).toBe(true);
+  expect(host.querySelector('[data-canvas-id="D"]')!.classList.contains("has-trash")).toBe(false);
+  click(chip("A")!); expect(onOpenTrash).toHaveBeenCalledExactlyOnceWith("A"); expect(props.onOpen).not.toHaveBeenCalled();
+  tool("layout"); click(radio("List")); expect(chip("A")).toBeNull();
+});
+
 it("페이지 칩(아이콘·수·떨어진 수 주황·▾)이 Pages 목록을 열어 페이지·떨어진 페이지를 나눠 보이고, 기본 이름 페이지는 Empty, 줄을 누르면 그 페이지를 연다", () => {
   const page = (id: string, parentId: string, extra: Partial<Scene> = {}): Scene => ({ id, name: id, created_at: 1, cards: [], edges: [], pageOf: { parentId }, ...extra });
   props.scenes = [{ ...scene("A"), cards: [{ id: "e1", kind: "page", pageId: "P1", x: 0, y: 0, w: 260, h: 180 }] },

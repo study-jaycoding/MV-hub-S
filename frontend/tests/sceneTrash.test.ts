@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Scene } from "../src/lib/scenes";
 import { readStoredScene } from "../src/lib/scenes";
 import { entryOf, nextPageName, pageParentId, relationProblem } from "../src/lib/scenePages";
-import { deleteTrashGroups, freezeTrashGroup, hasTrashMark, isSceneTrashed, liveScenes, matchesTrashSelection, movePagesToTrash, restoreTrashGroup, trashGroups, trashMark } from "../src/lib/sceneTrash";
+import { deleteTrashGroups, freezeTrashGroup, hasTrashMark, isSceneTrashed, liveScenes, matchesTrashSelection, movePagesToTrash, restoreTrashGroup, trashCountsByAncestor, trashGroups, trashGroupsFirst, trashMark } from "../src/lib/sceneTrash";
 
 const scene = (id: string, parentId?: string): Scene => ({ id, name: id, cards: [], edges: [], created_at: 1, ...(parentId ? { pageOf: { parentId } } : {}) });
 const tree = () => [scene("canvas"), scene("a", "canvas"), scene("b", "a"), scene("c", "b")];
@@ -13,6 +13,23 @@ const restored = (all: Scene[], batch = "one") => {
   if ("error" in result) throw new Error(result.error);
   return result.scenes;
 };
+
+describe("canvas card trash chip (Jay 12-18 G2)", () => {
+  it("counts marked pages under every ancestor, like the panel's page count", () => {
+    const all = [...move(), scene("other"), scene("p", "other"), { ...scene("copy"), backupForkOf: "a", trashedAt: 1, trashBatch: "x", trashRoot: "copy" } as Scene];
+    const counts = trashCountsByAncestor(all);
+    expect(counts.get("canvas")).toBe(3); // a·b·c
+    expect(counts.get("a")).toBe(2); expect(counts.get("b")).toBe(1);
+    expect(counts.has("other")).toBe(false); // 살아 있는 페이지만 있는 캔버스
+    expect([...counts.values()].reduce((sum, n) => sum + n, 0)).toBe(6); // 사본은 조상이 없어 어느 카드에도 안 셈
+  });
+  it("puts groups under the chosen canvas first and keeps the rest in order", () => {
+    const all = movePagesToTrash(move([...tree(), scene("other"), scene("p", "other")], "a", "one"), "p", "two", 999)!;
+    expect(trashGroups(all).map(group => group.batch)).toEqual(["two", "one"]);
+    expect(trashGroupsFirst(all, "canvas").map(group => group.batch)).toEqual(["one", "two"]);
+    expect(trashGroupsFirst(all, null).map(group => group.batch)).toEqual(["two", "one"]);
+  });
+});
 
 describe("page Trash invariants", () => {
   it("T1/T2: marks live descendants only, keeping an earlier nested batch", () => {

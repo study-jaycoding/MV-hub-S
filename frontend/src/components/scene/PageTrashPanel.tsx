@@ -1,17 +1,18 @@
 import { useState, type KeyboardEvent } from "react";
 import type { Scene } from "../../lib/scenes";
 import { ancestors, pageParentId } from "../../lib/scenePages";
-import { freezeTrashGroup, incompleteTrashMessage, trashGroups, trashMark, type TrashSelection } from "../../lib/sceneTrash";
+import { freezeTrashGroup, incompleteTrashMessage, trashGroupsFirst, trashMark, type TrashSelection } from "../../lib/sceneTrash";
 import { buildSceneKeepPreview } from "../../lib/sceneKeep";
 import { HostConfirm } from "../common/HostConfirm";
 import { TrashIcon } from "../common/ViewIcons";
 
-export function PageTrashPanel({ scenes, onClose, onRestore, onDelete }: {
+export function PageTrashPanel({ scenes, first, onClose, onRestore, onDelete }: {
   scenes: Scene[]; onClose: () => void;
+  first?: string | null; // 목록 카드 빨간 칩으로 열면 그 캔버스 밑에서 지운 묶음이 맨 위(Jay 12-18 G2)
   onRestore: (selection: TrashSelection) => void;
   onDelete: (selections: TrashSelection[], empty: boolean) => void;
 }) {
-  const groups = trashGroups(scenes), members = groups.flatMap(group => group.members);
+  const groups = trashGroupsFirst(scenes, first), members = groups.flatMap(group => group.members);
   const [confirm, setConfirm] = useState<{ selections: TrashSelection[]; action: "restore" | "delete" | "empty" } | null>(null);
   const count = confirm?.selections.reduce((sum, selection) => sum + selection.ids.length, 0) ?? 0;
   const label = confirm?.action === "restore" ? "Restore" : confirm?.action === "empty" ? "Empty trash" : "Delete forever";

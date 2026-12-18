@@ -38,6 +38,14 @@ it("shows group counts, location, child list and frozen restore confirmation", a
   expect(restore).toHaveBeenCalledWith({ batch: "batch", ids: ["page", "child"] });
   expect(remove).not.toHaveBeenCalled();
 });
+it("opened from a canvas card chip, that canvas's groups come first (Jay 12-18 G2)", async () => {
+  const both = movePagesToTrash([...trashed(), scene("other"), scene("q", "other")], "q", "later", 999)!;
+  const names = () => [...host.querySelectorAll(".page-trash-detail > strong")].map(el => el.textContent);
+  await act(async () => root.render(<PageTrashPanel scenes={both} onClose={() => {}} onRestore={() => {}} onDelete={() => {}} />));
+  expect(names()).toEqual(["q", "page"]); // 최근 지운 것부터
+  await act(async () => root.render(<PageTrashPanel scenes={both} first="canvas" onClose={() => {}} onRestore={() => {}} onDelete={() => {}} />));
+  expect(names()).toEqual(["page", "q"]);
+});
 it.each(["delete", "empty"])("requires confirmation with frozen membership for %s", async action => {
   const remove = vi.fn();
   await act(async () => root.render(<PageTrashPanel scenes={trashed()} onClose={() => {}} onRestore={() => {}} onDelete={remove} />));

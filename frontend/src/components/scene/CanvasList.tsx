@@ -13,7 +13,7 @@ import { getLang, useT } from "../../lib/i18n";
 import { useModalFocus } from "../../lib/keyGate";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { WorkspaceMark, workspaceMarkHue } from "../common/WorkspaceMark";
-import { CanvasToolIcon, GenCountIcon, GridIcon, ListIcon, NodeCountIcon } from "../common/ViewIcons";
+import { CanvasToolIcon, GenCountIcon, GridIcon, ListIcon, NodeCountIcon, TrashIcon } from "../common/ViewIcons";
 import { CanvasFloatIcon } from "../TopBar";
 import { HostConfirm } from "../common/HostConfirm";
 import { SceneWorkspaceMenu, type SceneMenuTarget } from "./SceneWorkspaceMenu";
@@ -44,7 +44,12 @@ interface Props {
   // 격자/리스트 보기를 App 이 들 때(리스트면 보기 창 Card size 를 막는다, Jay 12-03) — 주지 않으면 이 화면 안 상태. 저장은 늘 이 화면이
   view?: "grid" | "list";
   onViewChange?: (view: "grid" | "list") => void;
+  // 카드 빨간 칩(Jay 12-18 G2) — 이 캔버스 밑에서 지워 휴지통에 있는 페이지 수(App 이 전체 목록으로 셈) · 누르면 휴지통 창
+  trashCounts?: ReadonlyMap<string, number>;
+  onOpenTrash?: (id: string) => void;
 }
+// 칩 숫자는 세 자리까지 같은 폭 — 넘으면 999+(Jay 12-18 G2)
+const chipCount = (n: number) => n > 999 ? "999+" : String(n);
 
 // 새 폴더 id — 탭 줄(SceneBar newFolderId)과 같은 방식
 const newFolderId = () => typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -375,7 +380,7 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
 }
 
 export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onOpen, onAdd, onRename, onDelete, onAssignWorkspace, onDetach, onAction, allowKeep, onTabFolder, treeSlot,
-  openFolder: openFolderProp, onOpenFolder, cardScale = 1, view: viewProp, onViewChange }: Props) {
+  openFolder: openFolderProp, onOpenFolder, cardScale = 1, view: viewProp, onViewChange, trashCounts, onOpenTrash }: Props) {
   const t = useT();
   const options = cachedWorkspaceOptions();
   const [query, setQuery] = useState("");
@@ -528,6 +533,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     const workspace = normalizeSceneWorkspace(scene.workspace);
     const label = sceneWorkspaceLabel(scene, options ?? []) || workspace?.name || workspace?.id;
     const placedPages = pages.filter(page => !loose.has(page.id));
+    const trashed = trashCounts?.get(scene.id) ?? 0;
     const folderName = normalizeTabFolder(scene.tabFolder)?.name;
     const fav = favorites.has(scene.id);
     // 이름 연필·공간 바꾸기 = 메뉴 Rename·Assign workspace 와 같은 조건(Jay 12-03)
@@ -547,7 +553,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     };
     // 리스트 보기 A4(Jay 12-03) — 왼쪽 띠·공간 이름 색 = 워크스페이스 표식과 같은 색상환 각도(--ws-h)
     const lit = selected === null ? current : selected === scene.id;
-    return <article key={scene.id} className={`canvas-list-card${current ? " canvas-list-current" : ""}${lit ? " canvas-list-sel" : ""}${pages.length ? " has-pages" : ""}${workspace ? " has-ws" : ""}`}
+    return <article key={scene.id} className={`canvas-list-card${current ? " canvas-list-current" : ""}${lit ? " canvas-list-sel" : ""}${pages.length ? " has-pages" : ""}${trashed ? " has-trash" : ""}${workspace ? " has-ws" : ""}`}
       data-canvas-id={scene.id} style={workspace ? { "--ws-h": workspaceMarkHue(workspace.id) } as CSSProperties : undefined} onFocus={() => setSelected(scene.id)}
       onContextMenu={event => { event.preventDefault(); openMenu(scene, event.clientX, event.clientY); }}>
       {/* 두 번 눌러 연다(Jay 12-03 — 한 번 누름 = 카드에 초점·테두리만) · 키보드 Enter = 열기 · F2 = 이름 바꾸기 */}
@@ -617,9 +623,14 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
           격자 보기에선 정보 줄 오른쪽 끝에 얹는다 */}
       {!!pages.length && <button type="button" className="canvas-list-pages-btn" aria-haspopup="menu" aria-expanded={pagesMenu?.id === scene.id}
         aria-label={t("페이지 {n}").replace("{n}", String(pages.length))} title={t("페이지")} onClick={event => openPagesMenu(scene, event.currentTarget)}>
-        <CanvasToolIcon kind="page" /><span className="canvas-list-pages-num"><b>{placedPages.length}</b>
+        <CanvasToolIcon kind="page" /><span className="canvas-list-pages-num"><b>{chipCount(placedPages.length)}</b>
         {!!loose.size && <span className="canvas-list-count-badge loose" title={t("떨어진 페이지")}>{loose.size}</span>}</span>
         <span className="canvas-list-pages-label">{list && <span className="canvas-list-pages-word">{t("페이지")}</span>}<span aria-hidden="true">▾</span></span></button>}
+      {/* 빨간 휴지통 칩(Jay 12-18 G2) — 늘 라임 칩 위 칸(라임 칩이 없어도 내려오지 않는다)·같은 폭, ▾ 자리는 비워 숫자 끝을 맞춘다.
+          빨강은 이 칩만 Jay 지시로 예외(휴지통 창 안은 '빨강 = 영영 지우기' 그대로) */}
+      {!!trashed && !list && <button type="button" className="canvas-list-trash-btn" aria-label={`Trash · ${trashed} ${trashed === 1 ? "page" : "pages"}`}
+        title={`Trash · ${trashed} ${trashed === 1 ? "page" : "pages"}`} onClick={() => onOpenTrash?.(scene.id)}>
+        <TrashIcon /><b>{chipCount(trashed)}</b><span aria-hidden="true">▾</span></button>}
       <button type="button" className="canvas-list-more" aria-label={t("캔버스 메뉴")} aria-haspopup="menu"
         onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); openMenu(scene, rect.left, rect.bottom); }}><Dots /></button>
     </article>;

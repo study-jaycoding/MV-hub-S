@@ -89,6 +89,17 @@
 .canvas-list-grid .canvas-list-stats, .canvas-list-grid .canvas-list-count { margin: 6px 10px 0; }
 .canvas-list-grid .has-pages .canvas-list-stats { padding-right: 64px; }
 .canvas-list-grid .canvas-list-pages-btn { position: absolute; right: 10px; bottom: 7px; }
+/* 칩 두 칸 자리·폭 고정(Jay 12-18 G2) — 아래 칸 = 라임 페이지 칩, 위 칸 = 빨간 휴지통 칩(라임 칩이 없어도 위 칸 그대로). 둘 다 폭 62px·숫자 오른쪽 정렬
+   (라임 칩에 떨어진 수 주황 배지가 붙으면 그때만 왼쪽으로 늘어난다) */
+.canvas-list-grid .canvas-list-pages-btn { box-sizing: border-box; min-width: 62px; justify-content: space-between; }
+.canvas-list-grid .canvas-list-pages-num { flex: 1; justify-content: flex-end; }
+.canvas-list-trash-btn { position: absolute; right: 10px; bottom: 33px; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; width: 62px; height: 22px; padding: 0 7px; border: 1px solid rgba(255, 107, 107, .6); border-radius: 6px; background: rgba(255, 107, 107, .14); color: #ff6b6b; font-size: 11.5px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.canvas-list-trash-btn:hover { background: rgba(255, 107, 107, .26); }
+.canvas-list-trash-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.canvas-list-trash-btn svg { flex: none; width: 12px; height: 12px; }
+.canvas-list-trash-btn b { flex: 1; text-align: right; font-variant-numeric: tabular-nums; }
+.canvas-list-trash-btn > span[aria-hidden] { visibility: hidden; font-size: 9px; } /* ▾ 자리만 — 숫자 끝이 라임 칩과 같은 줄 */
+.canvas-list-grid .has-trash .canvas-list-name { padding-right: 66px; } /* 이름이 위 칸 칩 밑으로 들어가지 않게(길면 줄바꿈) */
 .canvas-list-grid .canvas-tree-page.loose { border-style: dashed; }
 .canvas-list-grid .canvas-tree-page-acts { margin: 0 10px 10px; }
 .canvas-list-menu-head { display: flex; justify-content: space-between; gap: 16px; padding: 4px 10px 2px; color: var(--muted2); font-size: 11.5px; font-weight: 700; }
