@@ -6,7 +6,7 @@ import { sharedCostEstimate } from "../../lib/useModels";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
 import { ProjectAssignMenu } from "../ProjectAssignMenu";
-import { CompareIcon, GridIcon } from "../common/ViewIcons";
+import { CompareIcon, GridIcon, KIND_ICON } from "../common/ViewIcons";
 import { downloadItemsForGenerations, type DownloadMode } from "../../lib/download";
 import { useT } from "../../lib/i18n";
 import { APP_EVENTS } from "../../lib/appEvents";
@@ -137,11 +137,6 @@ function DraftFinishPicker({ generation, onFinishDraft, draftBusy, draftRevision
 // ⤓ 다운로드 — 받을 것이 2개 이상이면 단추 위 작은 창에서 Files(하나씩) / ZIP(한 파일)을 고른다(Jay 12-14 시안 v4).
 //  위 줄 = 종류별 개수 + 못 받는 카드 수. 지난번에 쓴 쪽이 라임·처음 초점(Enter = 그쪽). 0~1개면 묻지 않고 지금처럼 바로 받는다.
 const DOWNLOAD_MODE_KEY = "mvhub.multiDownloadMode";
-const KIND_ICON = {
-  image: <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="M21 16l-5-5-9 9" /></svg>,
-  video: <svg viewBox="0 0 24 24"><rect x="3" y="5" width="14" height="14" rx="2" /><path d="M17 10l4-2v8l-4-2z" /></svg>,
-  audio: <svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>,
-};
 const KIND_LABEL = { image: "이미지", video: "영상", audio: "오디오" } as const;
 
 function DownloadButton({ selected, onDownload }: {

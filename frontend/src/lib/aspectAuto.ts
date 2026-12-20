@@ -4,6 +4,7 @@
 import type { ChipRef } from "./promptEditor";
 import type { ModelParam } from "../types";
 import { refSrc } from "./promptParts";
+import { prime4kNeedsAuto } from "./modelOptionRules";
 
 export const AUTO_RATIO = "auto";
 
@@ -78,13 +79,14 @@ async function measureRatio(url: string): Promise<number | null> {
 
 // 제출 직전(비동기): aspect_ratio 가 "auto" 이면(어느 모델이든) 실제 비율로 치환한 새 optionValues 를 반환.
 // 첫 이미지 레퍼런스 비율을 재서 최근접 허용값으로, 레퍼런스가 없으면 1:1(폴백). CLI 엔 항상 유효값이 간다.
-// ★네이티브 auto 모델도 우리가 치환한다 — 그래야 모델 전환 중(스키마 갱신 전) stale 판단으로 auto 가 CLI 로
-//   새어나가지 않는다. auto 는 모델 무관하게 '레퍼런스 비율'로 통일된다.
+// Happy Wan Prime 4K 고치기·이어붙이기는 CLI 가 auto 만 받는다.
 export async function resolveAutoAspectRatio(
   optionValues: Record<string, unknown>,
   tunable: ModelParam[],
   refs: ChipRef[],
+  model = "",
 ): Promise<Record<string, unknown>> {
+  if (prime4kNeedsAuto(model, optionValues)) return optionValues;
   const p = aspectParam(tunable);
   if (!p) return optionValues;
   if (String(optionValues.aspect_ratio ?? "") !== AUTO_RATIO) return optionValues;
@@ -112,7 +114,9 @@ export async function resolveAutoAspectRatio(
 export function autoRatioForCost(
   optionValues: Record<string, unknown>,
   tunable: ModelParam[],
+  model = "",
 ): Record<string, unknown> {
+  if (prime4kNeedsAuto(model, optionValues)) return optionValues;
   const p = aspectParam(tunable);
   if (!p || String(optionValues.aspect_ratio ?? "") !== AUTO_RATIO) return optionValues;
   return { ...optionValues, aspect_ratio: fallbackRatio(p.enum || []) };

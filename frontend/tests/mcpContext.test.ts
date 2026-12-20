@@ -7,7 +7,6 @@ vi.mock("../src/api", () => ({ api: {
   projects: vi.fn(), models: vi.fn(), projectFolder: vi.fn(), modelParams: vi.fn(), estimateCost: vi.fn(), assetTree: vi.fn(), getGeneration: vi.fn(),
 } }));
 vi.mock("../src/lib/modelPolicy", () => ({ modelBlockMessage: () => null }));
-vi.mock("../src/lib/aspectAuto", () => ({ resolveAutoAspectRatio: async (params: object) => params }));
 
 const workspace = { scope: "personal" as const, id: null, name: null };
 const scene: Scene = { id: "scene", name: "Scene", created_at: 1, cards: [], edges: [] };
@@ -101,4 +100,39 @@ describe("MCP reply recovery", () => {
     const error = new TypeError("Failed to fetch");
     await expect(sendMcpReply(reply, vi.fn().mockRejectedValue(error))).rejects.toBe(error);
   });
+});
+
+it.each(["video_edit", "video_extend"])("브라우저 MCP의 Prime 4K %s는 auto를 견적과 계획에 보낸다", async (mode) => {
+  const model = "happy_wan_prime";
+  vi.mocked(api.models).mockResolvedValue([{ job_set_type: model, display_name: "Prime", type: "video" }]);
+  vi.mocked(api.modelParams).mockResolvedValue({ job_set_type: model, type: "video", params: [
+    { name: "mode", type: "string", enum: [mode], required: false },
+    { name: "resolution", type: "string", enum: ["4k"], required: false },
+    { name: "aspect_ratio", type: "string", enum: ["auto", "16:9"], required: false },
+  ] });
+  vi.mocked(api.assetTree).mockResolvedValue({ project: "P", name: "P", children: [{ path: "v.mp4", name: "v", type: "video", version: "1" }] });
+  const context = await captureMcpContext(scene, workspace);
+  context.references["ref-1"] = { file_path: "asset:P|v.mp4", type: "video" };
+  const input = args(context.id);
+  const item = { ...input.items[0], model, params: { mode, resolution: "4k", aspect_ratio: "auto" }, reference_ids: ["ref-1"] };
+  const plan = await prepareMcpPlan({ ...input, items: [item] }, context, scene, workspace);
+  expect(plan.items[0].request.create.params).toEqual(item.params);
+  expect(api.estimateCost).toHaveBeenCalledExactlyOnceWith(model, item.params, item.prompt);
+  await expect(prepareMcpPlan({ ...input, items: [{ ...item, params: { ...item.params, aspect_ratio: "16:9" } }] },
+    context, scene, workspace)).rejects.toThrow("auto");
+  expect(api.estimateCost).toHaveBeenCalledTimes(1);
+});
+
+it.each(["nano_banana_2_lite", "kling4_0"])("브라우저 MCP의 무참조 %s auto는 1:1로 계획에 담긴다", async (model) => {
+  const type = model === "kling4_0" ? "video" : "image";
+  vi.mocked(api.models).mockResolvedValue([{ job_set_type: model, display_name: model, type }]);
+  vi.mocked(api.modelParams).mockResolvedValue({ job_set_type: model, type, params: [
+    { name: "aspect_ratio", type: "string", enum: ["auto", "1:1"], required: false },
+  ] });
+  const context = await captureMcpContext(scene, workspace);
+  const input = args(context.id);
+  const item = { ...input.items[0], model, params: { aspect_ratio: "auto" } };
+  const plan = await prepareMcpPlan({ ...input, items: [item] }, context, scene, workspace);
+  expect(plan.items[0].request.create.params).toEqual({ aspect_ratio: "1:1" });
+  expect(api.estimateCost).toHaveBeenCalledExactlyOnceWith(model, { aspect_ratio: "1:1" }, item.prompt);
 });

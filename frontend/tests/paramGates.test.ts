@@ -3,10 +3,12 @@
 // CLI 거부("only allowed for mode 'video_extension'")되던 버그.
 import { describe, expect, it } from "vitest";
 import {
+  activeConstraints,
   correctedOptions,
   defaultOptions,
   paramGateAllows,
 } from "../src/lib/useModels";
+import { autoRatioForCost, resolveAutoAspectRatio } from "../src/lib/aspectAuto";
 import type { ModelParam } from "../src/types";
 
 const SEEDANCE_2_5_PARAMS: ModelParam[] = [
@@ -70,4 +72,36 @@ describe("PARAM_GATES (seedance_2_5.extension_mode)", () => {
     expect(paramGateAllows("seedance_2_0", "bitrate_mode", {})).toBe(true);
     expect(paramGateAllows("seedance_2_5", "duration", { mode: "t2v" })).toBe(true);
   });
+});
+
+const prime = "happy_wan_prime";
+const PRIME_PARAMS: ModelParam[] = [
+  { name: "resolution", type: "string", default: "720p", required: false, enum: ["720p", "4k"] },
+  { name: "dynamic_range", type: "string|null", default: null, required: false, enum: ["sdr", "hdr"] },
+  { name: "aspect_ratio", type: "string", default: "auto", required: false, enum: ["auto", "1:1", "UHD", "DCI"] },
+];
+
+it("Prime 720p 기본값에는 dynamic_range가 없고 4K에서 다시 열리면 SDR이 기본이다", () => {
+  expect(defaultOptions(PRIME_PARAMS, prime)).toEqual({ resolution: "720p", aspect_ratio: "auto" });
+  expect(paramGateAllows(prime, "dynamic_range", { resolution: "720p" })).toBe(false);
+  expect(paramGateAllows(prime, "dynamic_range", { resolution: "4k" })).toBe(true);
+  expect(correctedOptions(prime, PRIME_PARAMS, { resolution: "4k" })).toEqual({ resolution: "4k", dynamic_range: "sdr" });
+});
+
+it.each(["video_edit", "video_extend"])("Prime 4K %s는 auto만 허용하고 견적·제출에 보존한다", async (mode) => {
+  const options = { resolution: "4k", mode, aspect_ratio: "auto" };
+  expect([...activeConstraints(prime, options).aspect_ratio.allow]).toEqual(["auto"]);
+  expect(activeConstraints(prime, { ...options, mode: "generate" }).aspect_ratio).toBeUndefined();
+  const below4k = { ...options, resolution: "1080p" };
+  expect(activeConstraints(prime, below4k).aspect_ratio.allow.has("UHD")).toBe(false);
+  expect(activeConstraints(prime, below4k).aspect_ratio.allow.has("DCI")).toBe(false);
+  expect(activeConstraints(prime, below4k).aspect_ratio.allow.has("1:1")).toBe(true);
+  expect(autoRatioForCost(options, PRIME_PARAMS, prime)).toEqual(options);
+  expect(await resolveAutoAspectRatio(options, PRIME_PARAMS, [], prime)).toEqual(options);
+  expect(autoRatioForCost(below4k, PRIME_PARAMS, prime).aspect_ratio).toBe("1:1");
+  expect((await resolveAutoAspectRatio({ ...options, mode: "generate" }, PRIME_PARAMS, [], prime)).aspect_ratio).toBe("1:1");
+});
+
+it.each(["nano_banana_2_lite", "kling4_0", "kling_4_0_flash"])("%s 무참조 auto는 기존 고정 비율로 바꿔 보낸다", async (model) => {
+  expect(await resolveAutoAspectRatio({ aspect_ratio: "auto" }, PRIME_PARAMS, [], model)).toEqual({ aspect_ratio: "1:1" });
 });

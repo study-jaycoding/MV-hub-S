@@ -1953,12 +1953,13 @@ def _refs_for_cli(model: str, refs: list) -> tuple[list, str | None]:
 # 덮어써, 재생성·레시피→씬·모델 카드가 복사한 params 는 mode 가 빈다. CLI 기본 t2v 는 레퍼런스를 거부한다
 # ("mode 't2v' does not accept reference media"). 레퍼런스가 실제로 붙는지 최종적으로 아는 곳이 여기뿐이라 제출 직전에
 # 맞춘다. video_edit·video_extension 은 사용자가 고른 것이니 두고, mode enum 에 omni_reference 가 있는 모델만 —
-# seedance_2_0 의 mode 는 다른 enum(fast 등)이라 건드리면 안 된다. 시작/끝 이미지(@start/@end)는 레퍼런스 미디어가 아니다.
+# seedance_2_0 의 mode 는 다른 enum(fast 등)이라 건드리지 않는다. 시작·끝 프레임도 omni 입력으로 센다.
 def _seedance_mode_for_refs(model: str, params: dict, refs: list, mode_enum: set) -> tuple[dict, str | None]:
     """(보정된 params, 안내문|None). 바꿀 게 없으면 원본 그대로."""
     if not _uses_single_start_image(model) or "omni_reference" not in mode_enum:
         return params, None
-    has_media = any(isinstance(ref, dict) and _is_omni_media_ref(ref) for ref in refs)
+    has_media = any(isinstance(ref, dict) and ref.get("file_path")
+                    and (_is_omni_media_ref(ref) or _is_start_ref(ref) or _is_end_ref(ref)) for ref in refs)
     mode = params.get("mode")
     if has_media and mode in (None, "", "t2v"):
         return {**params, "mode": "omni_reference"}, f"mode {mode or '없음'} → omni_reference(레퍼런스 있음)"
@@ -2016,8 +2017,8 @@ _REF_COUNT_LIMITS = {
     "gemini_omni_flash_1_2": {"image": 7, "video": 3},
     "wan3_0": {"image": 10, "video": 5}, "wan3_0_prime": {"image": 10, "video": 5},
     "minimax_h3": {"image": 9, "video": 3, "audio": 3}, "minimax_h3_max": {"image": 9, "video": 3, "audio": 3},
-    "seedance_2_0": {"image": 9, "video": 3}, "seedance_2_0_mini": {"image": 9, "video": 3},  # 오디오 3개 한도는 backend models.py 검증이 따로
-    "seedance_2_5": {"image": 30},
+    "seedance_2_0": {"image": 9, "video": 3, "audio": 3}, "seedance_2_0_mini": {"image": 9, "video": 3, "audio": 3},
+    "seedance_2_5": {"image": 30, "video": 10, "audio": 10},  # 영상·오디오는 힉스필드 모델 설명 값
     "nano_banana_2_lite": {"image": 14}, "nano_banana_pro": {"image": 14},
     "nano_banana_3": {"image": 14, "video": 10},  # 힉스필드 모델 설명 값(2026-12-09) — 경계는 재지 않았다
     "seedream_5_5": {"image": 10}, "seedream_v5_pro": {"image": 10}, "seedream_5_0_flash": {"image": 10},
@@ -2028,15 +2029,18 @@ _REF_COUNT_LIMITS = {
     # Muse(Meta) 2.0 — 힉스필드 모델 설명 값(2026-12-18). 실제 거절 경계는 재지 않았다.
     "muse_image_2_0": {"image": 10}, "muse_video_2_0": {"image": 20, "video": 5, "audio": 5},
 }
+_REF_TOTAL_LIMITS = {"seedance_2_0": 12, "seedance_2_0_mini": 12, "minimax_h3_max": 12, "seedance_2_5": 50}
 # 모든 모델 공통 레퍼런스 합계 상한 — 서버 제출 허가(models.MAX_SUBMITTED_REFS)와 같은 값. 넘으면 서버가 422 로 거절해 작업이 대기로 돌아간다.
 _MAX_TOTAL_REFS = 70
 
 
 def _ref_kind(ref: dict) -> str:
     role = _role_key(ref)
-    if ref.get("type") == "video" or role.startswith("@video"):
+    if role.startswith(("@start", "@end")):
+        return "image"
+    if ref.get("type") == "video" or role.startswith("@video") or role in {"video", "video_references", "input_video"}:
         return "video"
-    if ref.get("type") == "audio" or role.startswith("@audio"):
+    if ref.get("type") == "audio" or role.startswith("@audio") or role == "audio_references":
         return "audio"
     return "image"
 
@@ -2047,9 +2051,54 @@ def _reference_count_error(model: str, refs: list) -> str | None:
     for kind, label in (("image", "이미지"), ("video", "영상"), ("audio", "오디오")):
         if kind in limits and kinds.count(kind) > limits[kind]:
             return f"이 모델은 {label} 레퍼런스를 {limits[kind]}개까지 넣을 수 있습니다"
+    total = _REF_TOTAL_LIMITS.get(model)
+    if total is not None and len(kinds) > total:
+        return f"이 모델은 레퍼런스를 모두 합쳐 {total}개까지 넣을 수 있습니다"
     if len(kinds) > _MAX_TOTAL_REFS:
         return f"레퍼런스는 모두 합쳐 {_MAX_TOTAL_REFS}개까지 넣을 수 있습니다"
     return None
+
+
+_SEEDANCE_AUDIO_VISUAL = frozenset({"seedance_2_0", "seedance_2_0_mini"})
+_WAN_EDIT_MODES = frozenset({"video_edit", "video_extend"})
+_WAN_VIDEO_MODELS = frozenset({"happy_wan", "happy_wan_prime"})
+_GPT_GIF_MODELS = frozenset({"gpt_image_2_6", "gpt_image_2_6_flare"})
+
+
+def _video_mode_reference_error(model: str, params: dict, media: list, frames: int) -> str | None:
+    mode = params.get("mode")
+    videos = sum(_ref_kind(r) == "video" for r in media)
+    wan = model in _WAN_VIDEO_MODELS
+    muse = model == "muse_video_2_0"
+    gemini = model == "gemini_omni_flash_1_2"
+    seedance = model == "seedance_2_5"
+    if seedance and frames and mode != "omni_reference":
+        return "첫/끝 프레임은 레퍼런스 모드에서만 쓸 수 있습니다"
+    edit = ((wan or muse or seedance) and mode == "video_edit") or (gemini and mode == "edit")
+    extend = ((wan or muse) and mode == "video_extend") or (gemini and mode == "extend")
+    if (edit or (extend and not wan)) and videos != 1:
+        return "이 모드에는 영상 레퍼런스가 정확히 1개 필요합니다"
+    if extend and videos != len(media):
+        return "이 모드에는 영상 레퍼런스만 넣을 수 있습니다"
+    if ((extend and wan) or (seedance and mode == "video_extension")
+            or (model in _KLING_IMAGE_MODELS and mode == "video-edit")) and not videos:
+        return "이 모드에는 영상 레퍼런스가 1개 이상 필요합니다"
+    if edit and frames and (wan or gemini):
+        return "이 모드에는 시작·끝 프레임을 넣을 수 없습니다"
+    if edit and muse and any(_ref_kind(ref) == "audio" for ref in media):
+        return "이 모드에는 오디오 레퍼런스를 넣을 수 없습니다"
+    if seedance and mode == "video_extension" and not str(params.get("extension_mode") or "").strip():
+        return "이어붙일 방향(extension_mode)을 선택해 주세요"
+    return None
+
+
+def _duration_number(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _reference_rule_error(model: str, params: dict, refs: list) -> str | None:
@@ -2059,13 +2108,16 @@ def _reference_rule_error(model: str, params: dict, refs: list) -> str | None:
     media = [r for r in refs if isinstance(r, dict)]
     if model in _IMAGE_REFS_ONLY_MODELS and any(_ref_kind(r) != "image" for r in media):
         return "이 모델은 영상·오디오 레퍼런스를 받지 않습니다"
-    audio = [r for r in media if r.get("type") == "audio" or _role_key(r).startswith("@audio")]
+    start = sum(map(_is_start_ref, media))
+    end = sum(map(_is_end_ref, media))
+    mode_error = _video_mode_reference_error(model, params, media, start + end)
+    if mode_error:
+        return mode_error
+    audio = sum(_ref_kind(r) == "audio" for r in media)
     if audio and model in _NO_AUDIO_REFERENCE_MODELS:
         return "이 모델은 오디오 레퍼런스를 받지 않습니다"
-    if audio and model in _AUDIO_NEEDS_VISUAL_MODELS and len(audio) == len(media):
+    if audio and model in (_AUDIO_NEEDS_VISUAL_MODELS | _SEEDANCE_AUDIO_VISUAL) and audio == len(media):
         return "오디오 레퍼런스는 이미지나 영상 레퍼런스와 함께 넣어야 합니다"
-    start = any(_is_start_ref(r) for r in media)
-    end = any(_is_end_ref(r) for r in media)
     if model in _FRAME_MODELS and (start or end):
         if end and not start and model not in _END_FRAME_ALONE_MODELS:
             return "끝 프레임은 시작 프레임과 함께 넣어야 합니다"
@@ -2073,15 +2125,58 @@ def _reference_rule_error(model: str, params: dict, refs: list) -> str | None:
             return "Kling 4.0 Flash 는 끝 프레임을 받지 않습니다"
         if model in _NO_FRAME_MIX_MODELS and any(not (_is_start_ref(r) or _is_end_ref(r)) for r in media):
             return "시작·끝 프레임은 다른 레퍼런스와 함께 쓸 수 없습니다"
-        # Kling 4.5 Preview 는 start_image·end_image 를 한 장씩만 받는다(배포 1218d 리뷰 B-05) — 둘째 장은 CLI 가 begin 뒤에 거절한다
-        if model in _IMAGE_REFS_ONLY_MODELS and (sum(map(_is_start_ref, media)) > 1 or sum(map(_is_end_ref, media)) > 1):
+        # 시작·끝 칸은 스칼라라 두 번째 프레임은 CLI 에 보내지 않는다.
+        if model in (_IMAGE_REFS_ONLY_MODELS | _KLING_IMAGE_MODELS | {"gemini_omni_flash_1_2"}) and (start > 1 or end > 1):
             return "시작·끝 프레임은 한 장씩만 넣을 수 있습니다"
     cap = _REFERENCE_MAX_SECONDS.get(model)
-    duration = params.get("duration")
+    duration = _duration_number(params.get("duration")) if cap else None
     mode = params.get("mode")
-    if cap and isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration > cap[0]:
+    if cap and duration is not None and duration > cap[0]:
         if mode in cap[1] or (mode == "image-to-video" and end):
             return f"레퍼런스가 있는 영상은 {cap[0]}초까지 만들 수 있습니다"
+    return None
+
+
+def _strip_closed_model_gates(model: str, params: dict) -> None:
+    # 브라우저를 거치지 않은 요청도 닫힌 칸은 플래그와 지문에 싣지 않는다.
+    if model == "seedance_2_5" and params.get("mode") != "video_extension":
+        params.pop("extension_mode", None)
+    if model == "happy_wan_prime" and params.get("resolution") != "4k":
+        params.pop("dynamic_range", None)
+    if model in _GPT_GIF_MODELS and params.get("output_format") != "gif":
+        params.pop("frame_count", None)
+        params.pop("frame_duration_ms", None)
+
+
+def _model_option_error(model: str, params: dict, prompt: str, refs: list) -> str | None:
+    mode, resolution = params.get("mode"), params.get("resolution")
+    ratio, output = params.get("aspect_ratio"), params.get("output_format")
+    if model == "seedance_2_0" and mode == "fast" and resolution in ("1080p", "4k"):
+        return "Fast 모드는 720p까지만 지원합니다"
+    if model in _KLING_IMAGE_MODELS:
+        if model == "kling4_0" and resolution == "720p" and params.get("dynamic_range") == "hdr":
+            return "Kling 4.0의 720p는 SDR만 지원합니다"
+        if mode in (None, "text-to-video") and ratio == "auto":
+            return "글만으로 영상을 만들 때는 고정 비율을 골라야 합니다"
+        if mode != "image-to-video" and not prompt.strip():
+            return "이 모드에는 프롬프트 글이 필요합니다"
+    if model == "happy_wan_prime":
+        if ratio in ("UHD", "DCI") and resolution != "4k":
+            return "UHD·DCI 비율은 4K에서만 쓸 수 있습니다"
+        if resolution == "4k" and mode in _WAN_EDIT_MODES and ratio not in (None, "auto"):
+            return "Happy Wan Prime의 4K 영상 고치기·이어붙이기는 비율을 auto로 설정해야 합니다"
+        if resolution == "4k" and len(prompt) > 20_000:
+            return "Happy Wan Prime의 4K 프롬프트는 20,000자까지 입력할 수 있습니다"
+    if model == "nano_banana_3" and params.get("background") == "transparent" and output not in (None, "png", "webp"):
+        return "투명 배경은 PNG·WebP에서만 쓸 수 있습니다"
+    if model in _GPT_GIF_MODELS and output == "svg" and any(_ref_kind(ref) == "image" for ref in refs):
+        return "SVG 는 참조 이미지와 함께 쓸 수 없습니다"
+    if model == "nano_banana_2_lite" and ratio == "auto" and not any(_ref_kind(ref) == "image" for ref in refs):
+        return "참고 이미지가 없으면 auto 대신 비율을 골라야 합니다"
+    if model in {"wan3_0", "wan3_0_prime"} and "duration" in params:
+        duration = _duration_number(params["duration"])
+        if duration is None or not (duration == -1 or (2 <= duration <= 30 and duration.is_integer())):
+            return "영상 길이는 -1 또는 2~30초로 설정해야 합니다"
     return None
 
 
@@ -3697,7 +3792,8 @@ def _submit_one_attempt(
     draft_rule = _DRAFT_MODELS.get(model)
     if draft_rule and allowed_params:
         allowed_params = allowed_params | {"draft", "draft_job_id"}
-    if params.get("draft_job_id") and params.get("draft") is True:
+    draft_flags = _fingerprint_params(params, allowed_params)
+    if draft_flags.get("draft_job_id") and str(draft_flags.get("draft")).lower() == "true":
         _fail(server, token, rid, "Draft 생성과 기존 Draft 완성은 동시에 요청할 수 없습니다")
         return None
     if model in KLING_VIDEO_EDIT_MODELS and set(params) & _KLING_MEDIA_PARAMS:
@@ -3717,12 +3813,28 @@ def _submit_one_attempt(
             return None
         params = {"draft_job_id": params["draft_job_id"], "resolution": params["resolution"], "draft": False}
     elif not (draft_rule and params.get("draft_job_id")):
-        params, mode_note = _seedance_mode_for_refs(model, params, refs, _param_enum(model, "mode"))
+        mode_enum = _param_enum(model, "mode")
+        if model == "seedance_2_5" and not allowed_params and not mode_enum:
+            # 일시 스키마 조회 실패에도 이 모델의 프레임이 CLI 기본 t2v 로 새지 않게 한다.
+            mode_enum = {"omni_reference"}
+        params, mode_note = _seedance_mode_for_refs(model, params, refs, mode_enum)
         if not mode_note and not _uses_single_start_image(model):
-            params, mode_note = _reference_mode_for_refs(params, refs, _param_enum(model, "mode"))
+            params, mode_note = _reference_mode_for_refs(params, refs, mode_enum)
         if mode_note:
             print(f"  ⚠ {model}: {mode_note}")
-    rule_error = _reference_rule_error(model, params, refs) or _reference_prompt_error(model, prompt, refs)
+    # 실제로 나갈 경로와 스칼라만 검사한다 — 스키마가 걸러낼 옛 카드 값은 조합에 영향을 주지 않는다.
+    wire_refs = [ref for ref in refs if isinstance(ref, dict) and ref.get("file_path")]
+    wire_params = _fingerprint_params(params, allowed_params)
+    _strip_closed_model_gates(model, wire_params)
+    for name in ("extension_mode", "dynamic_range", "frame_count", "frame_duration_ms"):
+        if name not in wire_params:
+            params.pop(name, None)
+    rule_error = (_reference_rule_error(model, wire_params, wire_refs)
+                  or _reference_prompt_error(model, prompt, wire_refs)
+                  or (not remote_options and _model_option_error(model, wire_params, prompt, wire_refs)))
+    if not rule_error and len(refs) > _MAX_TOTAL_REFS:
+        # 전송을 건너뛴 빈 슬롯도 서버 제출 지문에는 남는다.
+        rule_error = f"레퍼런스는 모두 합쳐 {_MAX_TOTAL_REFS}개까지 넣을 수 있습니다"
     # 스키마(받은 것)에서 prompt_mode 가 빠졌는데 값이 있으면 조용히 빼지도(다른 모드로 과금), 억지로 보내지도(CLI 가 begin 뒤 거절 →
     #  '제출 여부 미확인') 않고 begin 전에 끝낸다(배포 1218d 리뷰 B-04). 완성은 위에서 원본 번호·화질만 남아 해당 없음.
     if (not rule_error and model in _IMAGE_REFS_ONLY_MODELS and not remote_options and allowed_params

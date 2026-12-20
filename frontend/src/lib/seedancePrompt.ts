@@ -185,7 +185,6 @@ export function validateSeedanceMode(
 ): string | null {
   if (model === "seedance_2_0" || model === "seedance_2_0_mini") {
     const audioCount = countRefsByType(refs, "audio");
-    if (audioCount > 3) return `오디오 레퍼런스는 3개까지 넣을 수 있습니다 — 지금 ${audioCount}개입니다.`;
     if (audioCount && !countRefsByType(refs, "image") && !countRefsByType(refs, "video")) {
       return "오디오 레퍼런스는 이미지나 영상 레퍼런스와 함께 넣어야 합니다 — Seedance 2.0·Mini 는 오디오만으로 만들 수 없습니다.";
     }

@@ -10,6 +10,8 @@ import {
   isVariantParam,
   modelChipLabel,
   modelRows,
+  modelReferenceLimits,
+  referenceCountError,
   overLimitItems,
   referenceOverLimit,
   refTrayShown,
@@ -190,4 +192,19 @@ describe("오디오 엔진 줄(text2speech_v2.variant)", () => {
     expect(variantDisplayName("seedance_2_0", { mode: "fast" })).toBeNull(); // 이름 없는 변형은 모델 이름을 쓴다
     expect(variantDisplayName(null, null)).toBeNull();
   });
+});
+
+it.each(["seedance_2_0", "seedance_2_0_mini", "minimax_h3_max"])("%s 한도 요약과 제출 검사가 합계 12를 공유한다", (model) => {
+  expect(modelReferenceLimits(model)).toEqual({
+    items: [
+      { kind: "image", label: "이미지", max: 9 },
+      { kind: "video", label: "영상", max: 3 },
+      { kind: "audio", label: "오디오", max: 3 },
+    ],
+    total: 12,
+  });
+  const refs = ["image", "video", "audio"].flatMap((type) => Array.from({ length: type === "image" ? 6 : 3 }, () => ({ type })));
+  expect(referenceCountError(model, refs)).toBeNull();
+  expect(referenceCountError(model, [...refs, { type: "image" }])).toContain("모두 합쳐 12개까지");
+  expect(referenceOverLimit(model, [...refs, { type: "image" }])).toBeNull();
 });

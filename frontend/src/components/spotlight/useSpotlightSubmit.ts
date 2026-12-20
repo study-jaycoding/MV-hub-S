@@ -237,7 +237,7 @@ export function useSpotlightSubmit({
         return;
       }
       // 검증을 통과한 요청만 이미지 비율을 비동기로 잰다. 무시되는 옵션도 기존 auto 변환은 유지한다.
-      body.params = await resolveAutoAspectRatio(body.params || {}, tunable, [...trayRefs, ...inlineRefs]);
+      body.params = await resolveAutoAspectRatio(body.params || {}, tunable, [...trayRefs, ...inlineRefs], body.model);
 
       // 보이스 체인지·번역은 대상당 1개로 고정 — 1/4·외부 개수(batchOverride)가 실려 같은 영상을 여러 번 과금하지 않게(번역은 초당 약 3 크레딧).
       const batch = isVideoVoiceModel(model) ? 1 : normalizeSpotlightBatch(

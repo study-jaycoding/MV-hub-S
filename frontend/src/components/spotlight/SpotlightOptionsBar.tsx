@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { api } from "../../api";
 import { getAccountNamespace, getConnectionKey } from "../../lib/accountScope";
 import { getAuthToken } from "../../lib/http";
@@ -20,10 +20,12 @@ import {
   isVariantParam,
   modelChipLabel,
   modelRows,
+  modelReferenceLimits,
   spotlightAdvancedParamRank,
   spotlightIgnoredOptions,
   spotlightParamLabel,
 } from "../../lib/spotlightPromptConfig";
+import { KIND_ICON } from "../common/ViewIcons";
 import { SpotlightOptionIcon } from "./SpotlightOptionIcon";
 import { FAMILY_NAMES, ModelFamilyIcon, rowFamily, type ModelFamily } from "./ModelFamilyIcon";
 import { SpotlightDurationChip } from "./SpotlightDurationChip";
@@ -432,6 +434,7 @@ export function SpotlightOptionsBar({
   refInfo = NO_REFS,
 }: Props) {
   if (audioModelBlocked(model)) { modelBlocked = true; blockedNote = audioModelBlocked(model); }
+  const modelLimitId = useId();
   const helpId = useId(); // Set 창 이름 → 설명 상자(aria-describedby)
   const rows = layout === "rows";
   // 줄 배치면 '아이콘+이름 | 값' 한 줄로 감싼다(Set 창 줄과 같은 모양), 칩 줄이면 값(칩)만.
@@ -492,6 +495,18 @@ export function SpotlightOptionsBar({
     : famPick && families.includes(famPick) ? famPick
       : curFamily && families.includes(curFamily) ? curFamily : families[0];
   const shownModelRows = activeFamily ? modelRowList.filter((r) => rowFam(r) === activeFamily) : modelRowList;
+  // 마우스와 키보드 중 마지막으로 가리킨 줄을 보이고, 한쪽이 떠나면 남은 쪽으로 돌아간다.
+  const [modelPreviews, setModelPreviews] = useState<{ source: "mouse" | "focus"; key: string }[]>([]);
+  const shownModelKeys = JSON.stringify(shownModelRows.map((row) => row.key));
+  useLayoutEffect(() => { setModelPreviews([]); }, [open, type, activeFamily, shownModelKeys]);
+  const previewRow = shownModelRows.find((row) => row.key === modelPreviews[modelPreviews.length - 1]?.key);
+  const previewLimits = previewRow && type !== "audio" ? modelReferenceLimits(previewRow.model) : null;
+  const showPreview = (source: "mouse" | "focus", key: string) => {
+    setModelPreviews((prev) => [...prev.filter((item) => item.source !== source), { source, key }]);
+  };
+  const clearPreview = (source: "mouse" | "focus", key: string) => {
+    setModelPreviews((prev) => prev.filter((item) => item.source !== source || item.key !== key));
+  };
   // 두 호출 화면에서 같은 Esc 겹을 사용하고, 바깥 클릭에는 초점을 돌리지 않는다.
   useEscapeClose(() => {
     setOpen(null);
@@ -544,7 +559,16 @@ export function SpotlightOptionsBar({
         </button>
         {open === "model" && (
           <div className={"sl-dropdown" + (type === "audio" ? " sl-dd-wide" : "") + (activeFamily ? " sl-dd-fams" : "")} /* 오디오는 줄마다 설명이 있어 넓힌다(Jay 2026-11-19 A안) */>
-            <div className="sl-dd-title">{type === "video" ? "Video" : type === "audio" ? "Audio" : "Image"} Model</div>
+            <div className={"sl-dd-title sl-model-heading" + (previewLimits?.items.length ? " sl-model-limits" : "")}>
+              {previewLimits?.items.length ? (
+                <div className="sl-model-limit-items" aria-hidden="true">
+                  {previewLimits.items.map(({ kind, max }) => (
+                    <span key={kind} className={"sl-model-limit " + kind}>{KIND_ICON[kind]}{max}</span>
+                  ))}
+                  {previewLimits.total != null && <span className="sl-model-limit sum">합계 {previewLimits.total}</span>}
+                </div>
+              ) : <>{type === "video" ? "Video" : type === "audio" ? "Audio" : "Image"} Model</>}
+            </div>
             {modelBlocked ? (
               <div className="sl-dd-note">{blockedNote || "지금 고른 모델은 이 그룹에서 쓸 수 없습니다. 다른 모델을 고르세요."}</div>
             ) : null}
@@ -556,7 +580,7 @@ export function SpotlightOptionsBar({
               <div className="sl-fam-tabs" role="tablist" aria-label="모델 계열">
                 {families.map((f) => (
                   <button key={f} type="button" role="tab" aria-selected={f === activeFamily} aria-label={FAMILY_NAMES[f]}
-                    className={"sl-fam-tab" + (f === activeFamily ? " on" : "")} onClick={() => setFamPick(f)}>
+                    className={"sl-fam-tab" + (f === activeFamily ? " on" : "")} onClick={() => { setModelPreviews([]); setFamPick(f); }}>
                     <ModelFamilyIcon family={f} />
                     <span className="sl-fam-tip" aria-hidden="true">{FAMILY_NAMES[f]}</span>
                   </button>
@@ -564,47 +588,61 @@ export function SpotlightOptionsBar({
               </div>
             )}
             <div className="sl-dd-scroll">
-              {shownModelRows.map((row) => (
-                <button
-                  key={row.key}
-                  aria-label={row.display_name}
-                  // 같은 모델의 변형(엔진)은 옵션을 받은 뒤에만 — 그 전에 고르면 받은 예약값이 덮는다(Codex H-1)
-                  disabled={!!audioModelBlocked(row.model) || (optionsLoading && row.model === model)}
-                  title={audioModelBlocked(row.model) ?? (optionsLoading && row.model === model ? "모델 옵션을 불러오는 중입니다" : undefined)}
-                  className={
-                    "sl-dd-item" +
-                    (rowFam(row) ? " has-ic" : "") +
-                    (row.model === model &&
-                    (row.value === undefined || currentVariantValue(model, optionValues) === row.value)
-                      ? " sel"
-                      : "")
-                  }
-                  onClick={() => {
-                    // 다른 모델 → 옵션까지 예약해 함께 전환(params 로드 뒤 기본값 위에 덮인다).
-                    // 같은 모델의 변형 전환 → 그 값만 바꾼다(해상도·길이 등 나머지 선택을 보존).
-                    if (row.model !== model) onPickModel(row.model, row.value ? { [row.param!]: row.value } : {});
-                    else {
-                      setModel(row.model); // 같은 모델 재선택 — '사용자가 골랐다' 는 출처를 남긴다(종전 동작)
-                      if (row.value) setOpt(row.param!, row.value);
+              {shownModelRows.map((row, index) => {
+                const limits = type === "audio" ? null : modelReferenceLimits(row.model);
+                const description = limits?.items.length
+                  ? [...limits.items.map(({ label, max }) => label + " " + max + "개"),
+                    ...(limits.total != null ? ["합계 " + limits.total + "개"] : [])].join(", ")
+                  : "";
+                const limitId = modelLimitId + "-" + index;
+                return (
+                  <button
+                    key={row.key}
+                    aria-label={row.display_name}
+                    aria-describedby={description ? limitId : undefined}
+                    onMouseEnter={() => showPreview("mouse", row.key)}
+                    onMouseLeave={() => clearPreview("mouse", row.key)}
+                    onFocus={() => showPreview("focus", row.key)}
+                    onBlur={() => clearPreview("focus", row.key)}
+                    // 같은 모델의 변형(엔진)은 옵션을 받은 뒤에만 — 그 전에 고르면 받은 예약값이 덮는다(Codex H-1)
+                    disabled={!!audioModelBlocked(row.model) || (optionsLoading && row.model === model)}
+                    title={audioModelBlocked(row.model) ?? (optionsLoading && row.model === model ? "모델 옵션을 불러오는 중입니다" : undefined)}
+                    className={
+                      "sl-dd-item" +
+                      (rowFam(row) ? " has-ic" : "") +
+                      (row.model === model &&
+                      (row.value === undefined || currentVariantValue(model, optionValues) === row.value)
+                        ? " sel"
+                        : "")
                     }
-                    setOpen(null);
-                  }}
-                >
-                  {rowFam(row) ? <ModelFamilyIcon family={rowFam(row)!} /> : null}
-                  {/* 아이콘 줄은 이름 아래에 설명을 쌓는다(이름 옆으로 길게 늘어나지 않게) — 아이콘 없는 줄은 종전 모양 */}
-                  {rowFam(row) ? (
-                    <span className="sl-dd-text">
-                      <span>{row.display_name}</span>
-                      {row.description && <small className="sl-model-description">{audioModelBlocked(row.model) || row.description}</small>}
-                    </span>
-                  ) : (
-                    <>
-                      <span>{row.display_name}</span>
-                      {row.description && <small className="sl-model-description">{audioModelBlocked(row.model) || row.description}</small>}
-                    </>
-                  )}
-                </button>
-              ))}
+                    onClick={() => {
+                      // 다른 모델 → 옵션까지 예약해 함께 전환(params 로드 뒤 기본값 위에 덮인다).
+                      // 같은 모델의 변형 전환 → 그 값만 바꾼다(해상도·길이 등 나머지 선택을 보존).
+                      if (row.model !== model) onPickModel(row.model, row.value ? { [row.param!]: row.value } : {});
+                      else {
+                        setModel(row.model); // 같은 모델 재선택 — '사용자가 골랐다' 는 출처를 남긴다(종전 동작)
+                        if (row.value) setOpt(row.param!, row.value);
+                      }
+                      setOpen(null);
+                    }}
+                  >
+                    {rowFam(row) ? <ModelFamilyIcon family={rowFam(row)!} /> : null}
+                    {/* 아이콘 줄은 이름 아래에 설명을 쌓는다(이름 옆으로 길게 늘어나지 않게) — 아이콘 없는 줄은 종전 모양 */}
+                    {rowFam(row) ? (
+                      <span className="sl-dd-text">
+                        <span>{row.display_name}</span>
+                        {row.description && <small className="sl-model-description">{audioModelBlocked(row.model) || row.description}</small>}
+                      </span>
+                    ) : (
+                      <>
+                        <span>{row.display_name}</span>
+                        {row.description && <small className="sl-model-description">{audioModelBlocked(row.model) || row.description}</small>}
+                      </>
+                    )}
+                    {description && <span id={limitId} hidden>레퍼런스 한도: {description}</span>}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
