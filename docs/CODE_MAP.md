@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-18
+updated: 2026-12-20
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -1146,7 +1146,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 
 | 파일 | 역할 | 한 줄 책임 |
 |---|---|---|
-| `useModels.ts` | 훅 | 모델 목록·파라미터 제약·기본값·예상 크레딧 |
+| `useModels.ts` | 훅 | 모델 목록·기본값·예상 크레딧 |
+| `modelOptionRules.ts` | 순수 | 모델 옵션 조합 제약·조건부 게이트(표시·견적·제출 공용) |
 | `modelCatalog.ts` | store | job_set_type → 표시명 단일 사전(+폴백) |
 | `upscaleModels.ts` | 순수 | 업스케일 모델 표(이미지 3·영상 3, CLI 1.2.2 값)·보낼 값(Topaz 배율 → 출력 픽셀)·결과 크기 글자·카드 '⤢' 표시·요청 몸통. 서버 `models.UPSCALE_MODELS`·에이전트 `UPSCALE_MODELS` 와 같은 목록 |
 | `modelCatalogCache.ts` | store | `/api/models` TTL 60초 + single-flight |
