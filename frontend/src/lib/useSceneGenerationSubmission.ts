@@ -275,7 +275,7 @@ export function useSceneGenerationSubmission({
             if (operationScope.isCurrent!() && uiContext.current === submittedUi) reportPromptError([...invalidCards.values()].join("\n"));
             return null;
           }
-          body.params = await resolveAutoAspectRatio(body.params || {}, tunable, j.refs);
+          body.params = await resolveAutoAspectRatio(body.params || {}, tunable, j.refs, body.model);
           assertOperationContextCurrent(operationScope.operation!);
           return { body, canvasLink: j.canvasLink };
         } catch (error) {

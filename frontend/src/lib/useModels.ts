@@ -4,12 +4,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { autoRatioForCost } from "./aspectAuto";
+import { activeConstraints, PARAM_GATES, paramGateAllows, stripClosedParamGates } from "./modelOptionRules";
 import { EMPTY_MODEL_SET, modelAllowed } from "./modelPolicyCore";
 import type { CostEstimate, ModelInfo, ModelParam, ModelParamsOut } from "../types";
 import { fetchModelCatalog } from "./modelCatalogCache";
 import { normalizeSeedanceDraftParams } from "./seedanceDraft";
 import { audioModelBlocked, audioParamsError, isTtsModel, isVideoVoiceModel, requiredVariantParam, variantChoiceMissing,
   type VideoCostContext } from "./spotlightPromptConfig";
+
+export { activeConstraints, MODEL_CONSTRAINTS, PARAM_GATES, paramGateAllows, type ParamConstraint } from "./modelOptionRules";
 
 // 노출 모델 화이트리스트(타입별, 표시 순서대로).
 //  이미지: Nano Banana 2(nano_banana_flash) · Nano Banana 2.1(nano_banana_2_1, 2026-10-14 추가 — 첫 자리는 그대로 두어 기본 모델이 안 바뀐다) · Nano Banana 2 Lite(nano_banana_2_lite) · Nano Banana Pro(nano_banana_pro) · GPT Image 2.6(gpt_image_2_6)·2.6 Flare(gpt_image_2_6_flare)·2.5(gpt_image_2_5)·2(gpt_image_2) · Seedream 5.5(seedream_5_5)·5.0 Pro(seedream_v5_pro)·5.0 Flash(seedream_5_0_flash)·5.0 Lite(seedream_v5_lite)
@@ -187,114 +190,6 @@ export function effectiveDefault(p: {
   return undefined;
 }
 
-// ── 모델별 파라미터 조합 제약 ──────────────────────────────────────────────
-// 힉스필드가 **명시적으로 거부**하는 조합만 UI 에서 막는다. 막지 않으면 사용자가 제출에서 실패한다.
-//  예) seedance_2_0 mode=fast + 1080p → CLI 가 거부(2026-09-15 실측):
-//      "mode 'fast' supports only 480p/720p; use mode 'std' for 1080p/4k"
-// ★금지(2026-09-15 Jay 결정): **견적 크레딧이 같다**는 이유로 옵션을 숨기지 않는다.
-//   값이 같아도 실제 결과물은 다를 수 있고, 같은지 확인하려면 실제 생성=과금이 필요하다.
-//   그 근거로 gpt_image_2 의 quality=low → resolution 1k 제한을 제거했다(low 는 1k·2k 가 0.5 로
-//   같지만 4k 는 0.75 로 다르다 — 값이 같다는 것만으로 무효라고 단정할 수 없다).
-//  규칙: whenParam==whenEquals 이면 param 의 허용값을 allow 로 제한. 동일 param 다중 규칙은 교집합.
-export type ParamConstraint = {
-  whenParam: string;
-  whenEquals: string;
-  /** true 면 조건과 상관없이 늘 적용(whenParam·whenEquals 는 무시) — 값 하나가 늘 못 쓰일 때. */
-  always?: boolean;
-  param: string;
-  allow: string[];
-  note: string;
-};
-const KLING_TEXT_FIXED_RATIO: ParamConstraint = {
-  whenParam: "mode",
-  whenEquals: "text-to-video",
-  param: "aspect_ratio",
-  allow: ["21:9", "16:9", "9:16", "1:1"],
-  note: "글만으로 영상을 만들 때는 비율을 정해야 합니다 (auto 는 그림·영상을 넣는 모드에서만).",
-};
-// 참조(시작·끝 이미지 칸 없음)로만 이미지를 받으니 시작 이미지 모드는 못 쓴다 — Flash·Gemini 는 image-to-video 에 --start-image 가 필요해 거절된다(2026-11-19 generate cost).
-// 그림을 넣으면 제출 직전에 에이전트가 reference-to-video 로, 안 넣으면 text-to-video 로 맞춘다(agent_push._reference_mode_for_refs).
-const NO_START_IMAGE_MODE: ParamConstraint = {
-  whenParam: "mode", whenEquals: "", always: true,
-  param: "mode",
-  allow: ["text-to-video", "reference-to-video", "video-edit", "edit", "extend"],
-  note: "시작 이미지 칸이 없어 쓸 수 없습니다. 그림을 넣으면 자동으로 참조 모드로 만들어집니다.",
-};
-const GPT_JPEG_NO_TRANSPARENT: ParamConstraint = {
-  whenParam: "output_format",
-  whenEquals: "jpeg",
-  param: "background",
-  allow: ["auto", "opaque"],
-  note: "jpeg 는 투명 배경을 담을 수 없습니다 (투명은 png·webp·gif 에서).",
-};
-// Nano Banana 3 — 투명은 png·webp 만(CLI 규칙, 2026-12-09 model get). svg 는 연다(Jay 12-09): 카드는 힉스필드 webp 썸네일,
-//  크게 보기는 힉스필드 주소를 <img> 로 보인다 — 어셋 복사·리졸브 보내기는 svg 를 아직 못 한다.
-const NB3_JPG_NO_TRANSPARENT: ParamConstraint = {
-  whenParam: "output_format",
-  whenEquals: "jpg",
-  param: "background",
-  allow: ["auto", "opaque"],
-  note: "jpg 는 투명 배경을 담을 수 없습니다 (투명은 png·webp 에서).",
-};
-const NB3_SVG_NO_TRANSPARENT: ParamConstraint = {
-  whenParam: "output_format",
-  whenEquals: "svg",
-  param: "background",
-  allow: ["auto", "opaque"],
-  note: "svg 는 투명 배경을 고를 수 없습니다 (투명은 png·webp 에서).",
-};
-export const MODEL_CONSTRAINTS: Record<string, ParamConstraint[]> = {
-  seedance_2_0: [
-    {
-      whenParam: "mode",
-      whenEquals: "fast",
-      param: "resolution",
-      allow: ["480p", "720p"],
-      note: "Fast 모드는 720p 초과 해상도(1080p·4k)를 지원하지 않습니다 (최대 720p).",
-    },
-  ],
-  // Kling 4.0 계열 — 글→영상은 비율을 고정해야 한다("Text-to-video requires a fixed aspect ratio", R&D 견적에서 auto 는 거부 확인).
-  kling4_0: [KLING_TEXT_FIXED_RATIO, NO_START_IMAGE_MODE],
-  kling_4_0_flash: [KLING_TEXT_FIXED_RATIO, NO_START_IMAGE_MODE],
-  gemini_omni_flash_1_2: [NO_START_IMAGE_MODE],
-  // GPT Image 2.6 — jpeg 는 투명을 못 담는다: jpeg+transparent 는 힉스필드에서 **사유 없이 실패**했다(2026-11-19 R&D 시험, png·webp·gif 는 정상).
-  gpt_image_2_6: [GPT_JPEG_NO_TRANSPARENT],
-  gpt_image_2_6_flare: [GPT_JPEG_NO_TRANSPARENT],
-  nano_banana_3: [NB3_JPG_NO_TRANSPARENT, NB3_SVG_NO_TRANSPARENT],
-};
-
-// ── 조건부 파라미터 게이트 ────────────────────────────────────────────────
-// "특정 값 조합에서만 허용되는 파라미터" — 스키마(model get)엔 표현이 없고 CLI 가 제출 시
-// 명시 거부한다. 조건이 깨지면 UI 에서 숨기고 제출 본문에서도 제외해야 생성이 안 깨진다.
-//  예) seedance_2_5.extension_mode: mode=video_extension 에서만 허용 — 실측(generate cost):
-//      다른 모드에 실으면 "'extension_mode' is only allowed for mode 'video_extension'" 거부.
-//      기본값 규칙(enum 첫값)이 backward 를 자동 선택해 모든 생성이 실패하던 버그의 원인.
-export const PARAM_GATES: Record<string, Record<string, { whenParam: string; whenIn: string[] }>> = {
-  seedance_2_5: {
-    extension_mode: { whenParam: "mode", whenIn: ["video_extension"] },
-  },
-  // GPT Image 2.6 — 프레임 옵션은 GIF 출력에서만(CLI 규칙 "Frame parameters are only supported for GIF output", 2026-11-19 스키마·R&D 시험).
-  gpt_image_2_6: {
-    frame_count: { whenParam: "output_format", whenIn: ["gif"] },
-    frame_duration_ms: { whenParam: "output_format", whenIn: ["gif"] },
-  },
-  gpt_image_2_6_flare: {
-    frame_count: { whenParam: "output_format", whenIn: ["gif"] },
-    frame_duration_ms: { whenParam: "output_format", whenIn: ["gif"] },
-  },
-};
-
-// 이 파라미터가 현재 옵션 조합에서 허용되는가 — 게이트 없는 파라미터는 항상 허용.
-export function paramGateAllows(
-  model: string,
-  name: string,
-  optionValues: Record<string, string | number | boolean>,
-): boolean {
-  const gate = PARAM_GATES[model]?.[name];
-  if (!gate) return true;
-  return gate.whenIn.includes(String(optionValues[gate.whenParam] ?? ""));
-}
-
 // 정수 파라미터의 허용 범위 — CLI 가 강제하지만 스키마(model get)엔 min/max 가 없는 것.
 //  (duration 은 슬라이더 전용 DURATION_RANGE 가 따로 처리 — 여기엔 두지 않는다.)
 //  Set 창은 범위를 아는 숫자 옵션을 끌기 막대로 보인다(Jay 2026-10-28). CLI 스키마·견적(generate cost)은 범위를 안 알려 줘
@@ -316,25 +211,6 @@ export function optionsMatchModel(type: "image" | "video" | "audio", model: stri
   return paramsModel === model && !(Object.keys(ALLOWED) as (keyof typeof ALLOWED)[]).some((t) => t !== type && ALLOWED[t].includes(model));
 }
 
-// 현재 옵션값에서 활성화된 제약 → { param: { allow:Set<string>, note } }. 동일 param 은 교집합.
-export function activeConstraints(
-  model: string,
-  optionValues: Record<string, string | number | boolean>,
-): Record<string, { allow: Set<string>; note: string }> {
-  const out: Record<string, { allow: Set<string>; note: string }> = {};
-  for (const c of MODEL_CONSTRAINTS[model] || []) {
-    if (!c.always && String(optionValues[c.whenParam] ?? "") !== c.whenEquals) continue;
-    const ex = out[c.param];
-    if (ex) {
-      ex.allow = new Set([...ex.allow].filter((v) => c.allow.includes(v)));
-      ex.note = ex.note ? ex.note + " " + c.note : c.note;
-    } else {
-      out[c.param] = { allow: new Set(c.allow), note: c.note };
-    }
-  }
-  return out;
-}
-
 // 모델 파라미터의 실효 기본값으로 초기 옵션 객체 구성(숨김 파라미터 제외).
 //  apply()(모델 선택 시 초기화)와 프리페치(첫 토글 비용 예열)에서 공용 — 둘이 같은 키를 내도록 일원화.
 export function defaultOptions(
@@ -349,10 +225,7 @@ export function defaultOptions(
   }
   // 기본값 조합에서 게이트 조건이 깨진 파라미터는 처음부터 싣지 않는다
   // (예: mode 기본 t2v 인데 extension_mode=backward 가 자동 세팅되는 것 방지).
-  for (const [pname, gate] of Object.entries(PARAM_GATES[model] || {})) {
-    if (!gate.whenIn.includes(String(init[gate.whenParam] ?? ""))) delete init[pname];
-  }
-  return init;
+  return stripClosedParamGates(model, init);
 }
 
 // 저장된 옵션(모델 카드 등)을 하단 바에 적용할 때 — 통째로 바꿔치기하지 않고 실효 기본값 위에 얹는다.
@@ -409,9 +282,9 @@ export function correctedOptions(
   }
   // ③ 조건부 게이트 — 조건이 깨진 파라미터는 제거(CLI 가 거부), 조건이 성립했는데 값이
   //    없으면 실효 기본값을 채운다(모드 전환으로 다시 나타날 때 빈 값 방지). 멱등.
-  for (const [pname, gate] of Object.entries(PARAM_GATES[model] || {})) {
+  for (const pname of Object.keys(PARAM_GATES[model] || {})) {
     const base = next ?? optionValues;
-    const ok = gate.whenIn.includes(String(base[gate.whenParam] ?? ""));
+    const ok = paramGateAllows(model, pname, base);
     if (!ok && pname in base) {
       next ||= { ...optionValues };
       delete next[pname];
@@ -905,7 +778,7 @@ export function useModels(
     let alive = true;
     if (!hit) setCostLoading(true);
     const t = window.setTimeout(() => {
-      const base = normalizeSeedanceDraftParams(model, autoRatioForCost(optionValues, params));
+      const base = normalizeSeedanceDraftParams(model, autoRatioForCost(stripClosedParamGates(model, optionValues), params, model));
       const opts = costContextKey ? { ...base, cost_context: JSON.parse(costContextKey) } : base;
       const applyCost = (r: CostEstimate) => {
         if (alive) {

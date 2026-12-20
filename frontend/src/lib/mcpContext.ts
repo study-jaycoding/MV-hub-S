@@ -128,7 +128,7 @@ export async function prepareMcpPlan(args: unknown, context: McpContext, scene: 
     validateMcpParams(item.params, schema.params);
     const { body, error } = buildSpotlightCreateBody({ text: item.prompt, displayPrompt: item.prompt, model: item.model, optionValues: item.params, inlineRefs: [], trayRefs, parts: [], armedAutoTags: [], activeProjectId: item.project_id, folderPath: item.folder_path });
     if (!body || error) throw new Error(error || "생성 입력을 만들 수 없습니다.");
-    body.params = await resolveAutoAspectRatio(body.params || {}, schema.params, trayRefs);
+    body.params = await resolveAutoAspectRatio(body.params || {}, schema.params, trayRefs, body.model);
     const estimate = await api.estimateCost(item.model, body.params, body.prompt);
     if (typeof estimate.credits !== "number" || !Number.isFinite(estimate.credits) || estimate.credits < 0) throw new Error("예상 크레딧을 확인하지 못했습니다.");
     items.push({ label: item.label, request: { kind: "create", workspace: { ...workspace }, create: body, canvas_link: newMcpLink(scene.id) }, estimated_credits: estimate.credits, reference_snapshot: versions });

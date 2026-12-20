@@ -3,6 +3,8 @@ import type { GenerationAssetDestination } from "../shared/contracts/generation"
 import { tagsProblem } from "./nameGuard";
 import { measureImageSize } from "./aspectAuto";
 import { refSrc } from "./promptParts";
+import { modelOptionError, stripClosedParamGates } from "./modelOptionRules";
+import { isSvgWithReferences, SVG_REF_MESSAGE } from "./svgReference";
 import { normalizeSeedanceDraftParams } from "./seedanceDraft";
 import { t } from "./i18n";
 import { audioModelBlocked, audioParamsError, audioReferenceError, DUBBING_LANGUAGES, durationForReferences, isTtsModel, isVideoVoiceModel,
@@ -239,11 +241,18 @@ export function buildSpotlightCreateBody({
   const refs = [...trayWithRoles, ...inlineWithRoles];
   const countError = referenceCountError(model, refs.map((ref) => ({ type: String(ref.type) })));
   if (countError) return { body: null, error: countError };
-  const params = normalizeSeedanceDraftParams(model, optionValues);
+  const draftParams = normalizeSeedanceDraftParams(model, optionValues);
   // 옛 Kling 카드(Generation mode 없이 저장)도 힉스필드 기본 Director 로 보낸다 — 다른 모델의 기본값은 건드리지 않는다(배포 1218d 리뷰 F-04)
-  if (model === "kling_4_5_preview" && (params.prompt_mode == null || params.prompt_mode === "")) params.prompt_mode = "director";
-  const effectiveMode = effectiveSeedanceMode(model, params.mode, refs.length);
-  if (effectiveMode !== params.mode) params.mode = effectiveMode;
+  if (model === "kling_4_5_preview" && (draftParams.prompt_mode == null || draftParams.prompt_mode === "")) draftParams.prompt_mode = "director";
+  const effectiveMode = effectiveSeedanceMode(model, draftParams.mode, refs.length);
+  if (effectiveMode !== draftParams.mode) draftParams.mode = effectiveMode;
+
+  const params = stripClosedParamGates(model, draftParams);
+  const optionError = modelOptionError(model, params);
+  if (optionError) return { body: null, error: t(optionError) };
+  if (params.output_format === "svg" && isSvgWithReferences(model, { output_format: params.output_format }, refs.filter((ref) => ref.type === "image").length)) {
+    return { body: null, error: t(SVG_REF_MESSAGE) };
+  }
 
   if (seedanceMode) {
     // 기존 토큰 번호의 기준은 트레이다. 인라인은 모드 판정·영상 개수에만 합산한다.
@@ -252,10 +261,9 @@ export function buildSpotlightCreateBody({
   }
   const modeError = validateSeedanceMode(model, effectiveMode, refs, tokenRoles, params.extension_mode);
   if (modeError) return { body: null, error: modeError };
-  if (model === "seedance_2_5" && effectiveMode !== "video_extension") delete params.extension_mode;
   if (!usesSeedanceMediaRefs(model)) {
     // Kling·Gemini·Wan·MiniMax 의 레퍼런스·프레임 규칙(CLI 거절) — 못 받는 조합은 이유를 알리고, 참조가 있으면 길이 상한은 칸이 보여 준 값으로 맞춘다
-    const refError = videoReferenceError(model, refs.map((ref) => ({ type: String(ref.type), role: ref.role })));
+    const refError = videoReferenceError(model, refs.map((ref) => ({ type: String(ref.type), role: ref.role })), params.mode);
     if (refError) return { body: null, error: t(refError) };
     if (params.duration != null) params.duration = durationForReferences(model, params.mode, params.duration, summarizeRefs(refs)) as typeof params.duration;
   }
@@ -295,6 +303,10 @@ export function buildSpotlightCreateBody({
   // Muse 두 모델은 참고만으로 만들 수 없다 — 글이 늘 필수(배포 1218d 리뷰 F-03, 에이전트 _PROMPT_REQUIRED_MODELS·서버 models 와 같은 표)
   if ((!cliPrompt || cliPrompt === "(no text)") && (model === "muse_image_2_0" || model === "muse_video_2_0")) {
     return { body: null, error: t("이 모델은 프롬프트 글이 있어야 합니다") };
+  }
+
+  if (model === "happy_wan_prime" && params.resolution === "4k" && Array.from(cliPrompt).length > 20_000) {
+    return { body: null, error: t("Happy Wan Prime의 4K 프롬프트는 20,000자까지 입력할 수 있습니다.") };
   }
 
   return {

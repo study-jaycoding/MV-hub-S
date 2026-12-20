@@ -183,7 +183,39 @@ const END_FRAME_ALONE: ReadonlySet<string> = new Set(["happy_wan", "happy_wan_pr
 // 이미지만 받는 영상 모델 — Kling 4.5 Preview(2026-12-18 견적: --video-references "Model does not accept video media inputs").
 //  에이전트 _IMAGE_REFS_ONLY_MODELS 와 같은 규칙.
 const IMAGE_REFS_ONLY: ReadonlySet<string> = new Set(["kling_4_5_preview"]);
-export function videoReferenceError(model: string, refs: readonly { type: string; role?: string }[]): string | null {
+// 고치기·이어붙이기의 영상 수와 함께 넣을 수 있는 종류는 CLI 모델마다 다르다.
+const WAN_EDIT = { video: "one", noFrames: true } as const;
+const WAN_EXTEND = { video: "any", onlyVideo: true } as const;
+const VIDEO_MODE_REFS: Record<string, Record<string, {
+  video: "one" | "any"; noFrames?: boolean; noAudio?: boolean; onlyVideo?: boolean;
+}>> = {
+  happy_wan: { video_edit: WAN_EDIT, video_extend: WAN_EXTEND },
+  happy_wan_prime: { video_edit: WAN_EDIT, video_extend: WAN_EXTEND },
+  muse_video_2_0: { video_edit: { video: "one", noAudio: true }, video_extend: { video: "one", onlyVideo: true } },
+  gemini_omni_flash_1_2: { edit: WAN_EDIT, extend: { video: "one", onlyVideo: true } },
+  kling4_0: { "video-edit": { video: "any" } },
+  kling_4_0_flash: { "video-edit": { video: "any" } },
+};
+
+function videoModeReferenceError(
+  model: string, mode: unknown, refs: readonly { type: string; role?: string }[],
+): string | null {
+  const rule = VIDEO_MODE_REFS[model]?.[String(mode ?? "")];
+  if (!rule) return null;
+  const videos = refs.filter((ref) => ref.type === "video").length;
+  if (rule.video === "one" && videos !== 1) return "이 모드에는 영상 레퍼런스가 정확히 1개 필요합니다.";
+  if (!videos) return "이 모드에는 영상 레퍼런스가 1개 이상 필요합니다.";
+  if (rule.onlyVideo && refs.length !== videos) return "이 모드에는 영상 레퍼런스만 넣을 수 있습니다.";
+  if (rule.noFrames && refs.some((ref) => roleOf(ref, "@start") || roleOf(ref, "@end"))) {
+    return "이 모드에는 시작·끝 프레임을 넣을 수 없습니다.";
+  }
+  if (rule.noAudio && refs.some((ref) => ref.type === "audio")) return "이 모드에는 오디오 레퍼런스를 넣을 수 없습니다.";
+  return null;
+}
+
+export function videoReferenceError(model: string, refs: readonly { type: string; role?: string }[], mode?: unknown): string | null {
+  const modeError = videoModeReferenceError(model, mode, refs);
+  if (modeError) return modeError;
   if (IMAGE_REFS_ONLY.has(model) && refs.some((r) => r.type !== "image")) return "이 모델은 영상·오디오 레퍼런스를 받지 않습니다. 이미지만 넣으세요.";
   // Kling 4.5 Preview 는 start_image·end_image 를 한 장씩만 받는다(배포 1218d 리뷰 B-05 — 에이전트·서버와 같은 규칙)
   if (IMAGE_REFS_ONLY.has(model) && (refs.filter((r) => roleOf(r, "@start")).length > 1 || refs.filter((r) => roleOf(r, "@end")).length > 1))
@@ -212,8 +244,8 @@ const REF_COUNT_LIMITS: Record<string, { image?: number; video?: number; audio?:
   gemini_omni_flash_1_2: { image: 7, video: 3 },
   wan3_0: { image: 10, video: 5 }, wan3_0_prime: { image: 10, video: 5 },
   minimax_h3: { image: 9, video: 3, audio: 3 }, minimax_h3_max: { image: 9, video: 3, audio: 3 },
-  seedance_2_0: { image: 9, video: 3 }, seedance_2_0_mini: { image: 9, video: 3 }, // 오디오 3개 한도는 validateSeedanceMode 가 따로 안내한다
-  seedance_2_5: { image: 30 },
+  seedance_2_0: { image: 9, video: 3, audio: 3 }, seedance_2_0_mini: { image: 9, video: 3, audio: 3 },
+  seedance_2_5: { image: 30, video: 10, audio: 10 }, // 영상·오디오는 힉스필드 모델 설명 값
   nano_banana_2_lite: { image: 14 }, nano_banana_pro: { image: 14 },
   nano_banana_3: { image: 14, video: 10 }, // 힉스필드 모델 설명 값(2026-12-09) — 견적·생성으로 경계는 재지 않았다
   seedream_5_5: { image: 10 }, seedream_v5_pro: { image: 10 }, seedream_5_0_flash: { image: 10 },
@@ -225,9 +257,20 @@ const REF_COUNT_LIMITS: Record<string, { image?: number; video?: number; audio?:
   // Muse(Meta) 2.0 — 힉스필드 모델 설명 값(2026-12-18): 이미지 2.0 = 참고 이미지 10 · 영상 2.0 = 이미지 20·영상 5(각 4초 이상·합계 30초)·오디오 5. 실제 거절 경계는 재지 않았다.
   muse_image_2_0: { image: 10 }, muse_video_2_0: { image: 20, video: 5, audio: 5 },
 };
+const REF_TOTAL_LIMITS: Record<string, number> = { seedance_2_0: 12, seedance_2_0_mini: 12, minimax_h3_max: 12, seedance_2_5: 50 };
 // 모든 모델 공통 레퍼런스 합계 상한 — 서버 제출 허가(models.MAX_SUBMITTED_REFS)·에이전트 _MAX_TOTAL_REFS 와 같은 값.
 const MAX_TOTAL_REFS = 70;
 const COUNT_LABEL = { image: "이미지", video: "영상", audio: "오디오" } as const;
+
+/** 모델 목록에는 종류별 한도와 모델 고유 합계 한도만 표시한다. */
+export function modelReferenceLimits(model: string) {
+  const limits = REF_COUNT_LIMITS[model];
+  const items = (["image", "video", "audio"] as const).flatMap((kind) => {
+    const max = limits?.[kind];
+    return max ? [{ kind, label: COUNT_LABEL[kind], max }] : [];
+  });
+  return { items, total: REF_TOTAL_LIMITS[model] };
+}
 
 /** 넘침 줄 한 칸 — "이미지 11/10" */
 export interface RefCountItem { kind: keyof typeof COUNT_LABEL; label: string; count: number; max: number; over: boolean }
@@ -257,9 +300,14 @@ export function referenceCountError(model: string, refs: readonly { type: string
     const max = limits[kind];
     const count = refs.filter((ref) => ref.type === kind).length;
     if (max != null && count > max) {
+      if (kind === "audio" && (model === "seedance_2_0" || model === "seedance_2_0_mini")) {
+        return `오디오 레퍼런스는 ${max}개까지 넣을 수 있습니다 — 지금 ${count}개입니다.`;
+      }
       return `이 모델은 ${COUNT_LABEL[kind]} 레퍼런스를 ${max}개까지 넣을 수 있습니다`;
     }
   }
+  const total = REF_TOTAL_LIMITS[model];
+  if (total != null && refs.length > total) return `이 모델은 레퍼런스를 모두 합쳐 ${total}개까지 넣을 수 있습니다`;
   if (refs.length > MAX_TOTAL_REFS) return `레퍼런스는 모두 합쳐 ${MAX_TOTAL_REFS}개까지 넣을 수 있습니다`;
   return null;
 }

@@ -404,3 +404,110 @@ describe("배포 1218d 리뷰 고침 — Muse 글 필수·Kling prompt_mode·프
     } finally { setLang("ko"); vi.unstubAllGlobals(); }
   });
 });
+describe("CLI 모드별 제출 조합", () => {
+  const still = img();
+  const video = img({ type: "video", file_path: "asset:p|clip.mp4" });
+  const audio = img({ type: "audio", file_path: "asset:p|line.mp3" });
+  const submit = (model: string, optionValues: Record<string, unknown>, trayRefs: ChipRef[] = [], text = "장면") =>
+    buildSpotlightCreateBody({ ...base, model, optionValues, trayRefs, inlineRefs: [], text });
+
+  it.each(["happy_wan", "happy_wan_prime", "gemini_omni_flash_1_2"])("%s 편집은 영상 1개와 일반 이미지를 받는다", (model) => {
+    const mode = model === "gemini_omni_flash_1_2" ? "edit" : "video_edit";
+    expect(submit(model, { mode }, [video, still]).error).toBeNull();
+    expect(submit(model, { mode }, [still]).error).toContain("정확히 1개");
+    expect(submit(model, { mode }, [video, video]).error).toContain("정확히 1개");
+    expect(submit(model, { mode }, [video, still], "장면 @simage1").error).toContain("시작·끝 프레임");
+  });
+
+  it.each(["happy_wan", "happy_wan_prime", "muse_video_2_0", "gemini_omni_flash_1_2"])("%s 연장은 영상만 받는다", (model) => {
+    const mode = model === "gemini_omni_flash_1_2" ? "extend" : "video_extend";
+    expect(submit(model, { mode }, [video]).error).toBeNull();
+    expect(submit(model, { mode }, [video, video]).error === null).toBe(model.startsWith("happy_wan"));
+    expect(submit(model, { mode }).error).toContain("필요합니다");
+    expect(submit(model, { mode }, [video, still]).error).toContain("영상 레퍼런스만");
+    expect(submit(model, { mode }, [video, audio]).error).toContain("영상 레퍼런스만");
+    expect(submit(model, { mode }, [video, still], "장면 @simage1").error).toContain("영상 레퍼런스만");
+  });
+
+  it("Muse 편집에는 영상 하나를 넣고 오디오는 뺀다", () => {
+    const options = { mode: "video_edit" };
+    expect(submit("muse_video_2_0", options, [video, still]).error).toBeNull();
+    expect(submit("muse_video_2_0", options, [video, audio]).error).toContain("오디오");
+    expect(submit("muse_video_2_0", options, [video, video]).error).toContain("정확히 1개");
+  });
+
+  it.each(["kling4_0", "kling_4_0_flash"])("%s 편집에는 영상이 필요하고 프레임 전용 생성은 허용한다", (model) => {
+    expect(submit(model, { mode: "video-edit" }, [video, video]).error).toBeNull();
+    expect(submit(model, { mode: "video-edit" }, [still]).error).toContain("1개 이상");
+    const frames = submit(model, { mode: "image-to-video", aspect_ratio: "16:9" }, [still], "@simage1");
+    expect(frames.body?.params).toMatchObject({ mode: "image-to-video", aspect_ratio: "16:9" });
+    expect(frames.body?.references?.[0].role).toBe("@Start");
+    expect(submit(model, { mode: "text-to-video", aspect_ratio: "auto" }).error).toBeNull();
+  });
+
+  it("Seedance 2.5 프레임만 있어도 omni이고 고치기에는 프레임을 넣을 수 없다", () => {
+    const frame = submit("seedance_2_5", { mode: "t2v", extension_mode: "forward" }, [still], "장면 @simage1");
+    expect(frame.body?.params).toEqual({ mode: "omni_reference" });
+    expect(frame.body?.references?.[0].role).toBe("@Start");
+    expect(submit("seedance_2_5", { mode: "video_edit" }, [still, video], "장면 @simage1").error).toContain("레퍼런스 모드");
+  });
+
+  it("Kling 720p SDR와 Seedance Fast 720p는 유지하고 금지 조합을 거절한다", () => {
+    expect(submit("kling4_0", { resolution: "720p", dynamic_range: "sdr" }).error).toBeNull();
+    expect(submit("kling4_0", { resolution: "720p", dynamic_range: "hdr" }).error).toContain("SDR");
+    expect(submit("kling4_0", { resolution: "1080p", dynamic_range: "hdr" }).error).toBeNull();
+    expect(submit("seedance_2_0", { mode: "fast", resolution: "720p" }).body?.params).toEqual({ mode: "fast", resolution: "720p" });
+    for (const resolution of ["1080p", "4k"]) {
+      expect(submit("seedance_2_0", { mode: "fast", resolution }).error).toContain("720p");
+    }
+  });
+
+  it.each(["video_edit", "video_extend"])("Prime %s의 4K auto와 HDR는 유지하고 720p HDR는 뺀다", (mode) => {
+    const model = "happy_wan_prime";
+    const options = { mode, resolution: "4k", aspect_ratio: "auto", dynamic_range: "hdr" };
+    expect(submit(model, options, [video]).body?.params).toEqual(options);
+    expect(submit(model, { ...options, aspect_ratio: "16:9" }, [video]).error).toContain("auto");
+    expect(submit(model, { ...options, resolution: "720p" }, [video]).body?.params).not.toHaveProperty("dynamic_range");
+  });
+
+  it("Prime 4K 생성에서만 UHD·DCI 고정 비율을 받고 4K 글자 수 20,000자를 허용한다", () => {
+    const model = "happy_wan_prime";
+    for (const aspect_ratio of ["UHD", "DCI"]) {
+      expect(submit(model, { resolution: "4k", aspect_ratio }).error).toBeNull();
+      expect(submit(model, { resolution: "720p", aspect_ratio }).error).toContain("4K");
+    }
+    const text = "가".repeat(20_000);
+    expect(submit(model, { resolution: "4k" }, [], text).error).toBeNull();
+    expect(submit(model, { resolution: "4k" }, [], text + "가").error).toContain("20,000");
+    expect(submit(model, { resolution: "720p" }, [], text + "가").error).toBeNull();
+  });
+
+  it.each(["wan3_0", "wan3_0_prime"])("%s 길이는 -1 또는 2~30의 정수", (model) => {
+    for (const duration of [-1, "2", 30]) expect(submit(model, { duration }).body?.params?.duration).toBe(duration);
+    for (const duration of [1, "31", 2.5]) expect(submit(model, { duration }).error).toContain("2~30초");
+  });
+
+  it.each(["gpt_image_2_6", "gpt_image_2_6_flare"])("%s의 GIF 프레임 옵션과 SVG 참조 규칙", (model) => {
+    const gif = { output_format: "gif", frame_count: 5, frame_duration_ms: 200 };
+    expect(submit(model, gif, [still]).body?.params).toEqual(gif);
+    expect(submit(model, { ...gif, output_format: "png" }, [still]).body?.params).toEqual({ output_format: "png" });
+    expect(submit(model, { output_format: "svg" }).error).toBeNull();
+    expect(submit(model, { output_format: "svg" }, [still]).error).toContain("SVG");
+  });
+
+  it("Nano Banana 3 투명 배경은 PNG·WebP만 받는다", () => {
+    for (const output_format of ["png", "webp"]) {
+      expect(submit("nano_banana_3", { output_format, background: "transparent" }).error).toBeNull();
+    }
+    for (const output_format of ["jpg", "svg"]) {
+      expect(submit("nano_banana_3", { output_format, background: "transparent" }).error).toContain("투명 배경");
+    }
+  });
+
+  it("Gemini 연장과 첫·끝 프레임은 길이를 10초로 보정하고 편집은 15초를 유지한다", () => {
+    const model = "gemini_omni_flash_1_2";
+    expect(submit(model, { mode: "extend", duration: "11" }, [video]).body?.params?.duration).toBe(10);
+    expect(submit(model, { mode: "edit", duration: "15" }, [video]).body?.params?.duration).toBe("15");
+    expect(submit(model, { duration: 11 }, [still, still], "장면 @simage1 @eimage2").body?.params?.duration).toBe(10);
+  });
+});

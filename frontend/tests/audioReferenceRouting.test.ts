@@ -143,3 +143,10 @@ describe("캔버스 — 오디오 파일 레퍼런스 카드·생성된 오디�
     expect(out.error).toContain("이미지나 영상 레퍼런스와 함께");
   });
 });
+
+it("Seedance 2.5는 이미지와 오디오 10개를 그대로 보내고 오디오 11개를 막는다", () => {
+  const submit = (count: number) => buildSpotlightCreateBody({ ...base, model: "seedance_2_5", text: "장면", optionValues: {},
+    trayRefs: [IMG, ...Array.from({ length: count }, () => AUD)], inlineRefs: [] });
+  expect(refsOf(submit(10))?.slice(-1)).toEqual([["audio", "@Audio10"]]);
+  expect(submit(11).error).toContain("오디오 레퍼런스를 10개까지");
+});

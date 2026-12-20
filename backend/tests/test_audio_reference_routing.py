@@ -151,9 +151,15 @@ def test_server_counts_exactly_what_the_agent_puts_on_the_cli(references, monkey
     request = {"id": "request-1", "model": "seedance_2_0_mini", "prompt": "p", "params": {"duration": 4}, "references": references,
                "workspace": {"scope": "personal", "id": None, "name": None}, "claim_phase": "claimed"}
     agent._submit_one("http://hub", "token", "fake-cli", "artist@example.com", request, cache, {}, agent.Lock(), agent.Lock(), "agent-1")
+    submitted = sorted(seedance_media_kind(r) for r in seedance_submitted_refs(references))
+    if submitted and set(submitted) == {"audio"}:
+        # 넘길 것이 오디오뿐이면 에이전트가 업로드·CLI 전에 거절한다 — 재생성은 서버 미디어 재검사 없이 큐에 넣어 그림이 빠질 수 있다(배포1220 Codex R1)
+        assert "이미지나 영상" in agent._fail.call_args.args[3]
+        run.assert_not_called()
+        return
     agent._fail.assert_not_called()
     sent = sorted(FLAG_KIND[a] for a in run.call_args.args if a in FLAG_KIND)
-    assert sent == sorted(seedance_media_kind(r) for r in seedance_submitted_refs(references))
+    assert sent == submitted
 
 
 @pytest.mark.parametrize("references,error", [

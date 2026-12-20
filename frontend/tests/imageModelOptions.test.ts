@@ -127,7 +127,7 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
     expect(referenceCountError("gemini_omni_flash_1_2", of("image", 8))).toContain("7개까지");
     expect(referenceCountError("gemini_omni_flash_1_2", of("video", 4))).toContain("3개까지");
     expect(referenceCountError("wan3_0", of("image", 11))).toContain("10개");
-    expect(referenceCountError("minimax_h3_max", [...of("image", 9), ...of("video", 3), ...of("audio", 3)])).toBeNull();
+    expect(referenceCountError("minimax_h3_max", [...of("image", 6), ...of("video", 3), ...of("audio", 3)])).toBeNull();
     expect(referenceCountError("minimax_h3", of("audio", 4))).toContain("오디오");
     expect(referenceCountError("seedance_2_0_mini", of("image", 10))).toContain("9개까지");
     expect(referenceCountError("seedance_2_5", of("image", 31))).toContain("30개까지");
@@ -149,8 +149,8 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
     const of = (type: string, n: number) => Array.from({ length: n }, () => ({ type }));
     expect(referenceCountError("gpt_image_2_6", of("image", 70))).toBeNull();
     expect(referenceCountError("gpt_image_2_6", of("image", 71))).toContain("모두 합쳐 70개까지");
-    expect(referenceCountError("seedance_2_5", [...of("image", 30), ...of("video", 40)])).toBeNull();
-    expect(referenceCountError("seedance_2_5", [...of("image", 30), ...of("video", 41)])).toContain("모두 합쳐 70개까지");
+    expect(referenceCountError("seedance_2_5", [...of("image", 30), ...of("video", 10), ...of("audio", 10)])).toBeNull();
+    expect(referenceCountError("seedance_2_5", [...of("image", 30), ...of("video", 11), ...of("audio", 10)])).toContain("영상 레퍼런스를 10개까지");
     expect(referenceCountError("seedance_2_5", of("image", 31))).toContain("30개까지"); // 종류별 한도가 먼저
   });
 
@@ -305,4 +305,10 @@ describe("GPT Image 2.6 frame 칸은 GIF 일 때만", () => {
     expect(correctedOptions("gpt_image_2_6", GPT26, gif)).toEqual(gif); // gif 면 그대로
     expect(correctedOptions("gpt_image_2_6", GPT26, { ...gif, output_format: "png" })).toEqual({ output_format: "png" });
   });
+});
+
+it("Kling 4.0 720p에서는 SDR만 열리고 1080p에서는 HDR가 열린다", () => {
+  const model = "kling4_0";
+  expect([...activeConstraints(model, { resolution: "720p" }).dynamic_range.allow]).toEqual(["sdr"]);
+  expect(activeConstraints(model, { resolution: "1080p" }).dynamic_range).toBeUndefined();
 });

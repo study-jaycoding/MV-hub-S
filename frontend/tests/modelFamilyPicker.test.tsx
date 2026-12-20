@@ -22,11 +22,12 @@ const IMAGE_MODELS = [
   m("gpt_image_2_5", "GPT Image 2.5"), m("gpt_image_2", "GPT Image 2"),
 ];
 
-function bar(type: "image" | "video" | "audio", model: string, models: ReturnType<typeof m>[], onPickModel = vi.fn()) {
+function bar(type: "image" | "video" | "audio", model: string, models: ReturnType<typeof m>[], onPickModel = vi.fn(),
+  open: "model" | null = "model", layout?: "rows") {
   act(() => root.render(
     <SpotlightOptionsBar type={type} setType={() => {}} model={model} setModel={() => {}} onPickModel={onPickModel}
       modelName={model} typeModels={models as never} constraints={{}} optionValues={{}} setOptionValues={vi.fn() as never}
-      setOpt={vi.fn()} open="model" setOpen={() => {}} tunable={[]} />));
+      setOpt={vi.fn()} open={open} setOpen={() => {}} tunable={[]} layout={layout} />));
   return onPickModel;
 }
 const rowNames = () => [...host.querySelectorAll(".sl-dropdown .sl-dd-item")].map((b) => b.getAttribute("aria-label"));
@@ -191,4 +192,79 @@ it("오디오 목록: 타일 4개(Seed·ElevenLabs·Qwen·MiniMax), 고른 엔�
   expect(rowsOf(2)).toEqual(["Qwen Audio 3.0 TTS"]);
   expect(rowsOf(3)).toEqual(["MiniMax Speech 2.8 HD"]);
   expect(host.querySelector(".sl-chip svg.sl-chip-ic")).not.toBeNull(); // 칩에도 고른 모델의 아이콘
+});
+
+const ruleModels = [m("seedance_2_0", "Seedance 2.0"), m("kling_4_5_preview", "Kling 4.5 Preview")];
+const heading = () => host.querySelector(".sl-model-heading");
+const rowByName = (name: string) =>
+  [...host.querySelectorAll<HTMLButtonElement>(".sl-dd-item")].find((row) => row.getAttribute("aria-label") === name)!;
+const moveMouse = (row: HTMLButtonElement, type: "mouseover" | "mouseout") =>
+  act(() => row.dispatchEvent(new MouseEvent(type, { bubbles: true, relatedTarget: document.body })));
+
+it.each([undefined, "rows"] as const)("모델 창 %s: 마우스·키보드로 같은 제목 자리에 한도만 표시한다", (layout) => {
+  bar("video", "seedance_2_0", ruleModels, vi.fn(), "model", layout);
+  const row = rowByName("Seedance 2.0 Fast");
+  const title = heading();
+  expect(title?.textContent).toBe("Video Model");
+  const description = document.getElementById(row.getAttribute("aria-describedby")!);
+  expect(description?.textContent).toBe("레퍼런스 한도: 이미지 9개, 영상 3개, 오디오 3개, 합계 12개");
+  expect(description?.hidden).toBe(true);
+
+  moveMouse(row, "mouseover");
+  expect(heading()).toBe(title);
+  expect([...title!.querySelectorAll(".sl-model-limit")].map((pill) => [pill.classList[1], pill.textContent, !!pill.querySelector("svg")])).toEqual([
+    ["image", "9", true], ["video", "3", true], ["audio", "3", true], ["sum", "합계 12", false],
+  ]);
+  expect(title?.textContent).toBe("933합계 12");
+  expect(title?.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+  moveMouse(row, "mouseout");
+  expect(title?.textContent).toBe("Video Model");
+
+  act(() => row.focus());
+  expect(title?.textContent).toBe("933합계 12");
+  moveMouse(row, "mouseover");
+  act(() => row.blur());
+  expect(title?.textContent).toBe("933합계 12");
+  act(() => row.focus());
+  moveMouse(row, "mouseout");
+  expect(title?.textContent).toBe("933합계 12");
+  act(() => row.blur());
+  expect(title?.textContent).toBe("Video Model");
+});
+
+it("계열을 바꾸거나 닫고 다시 열면 제목부터 보이고 Kling 4.5에는 이미지 한도만 있다", () => {
+  bar("video", "seedance_2_0", ruleModels);
+  moveMouse(rowByName("Seedance 2.0"), "mouseover");
+  expect(heading()?.querySelectorAll(".sl-model-limit")).toHaveLength(4);
+  act(() => tabs().find((tab) => tab.getAttribute("aria-label") === "Kling")!.click());
+  expect(heading()?.textContent).toBe("Video Model");
+  const kling = rowByName("Kling 4.5 Preview");
+  act(() => kling.focus());
+  expect(heading()?.textContent).toBe("10");
+  expect(heading()?.querySelector(".sl-model-limit.image")).not.toBeNull();
+  bar("video", "seedance_2_0", ruleModels, vi.fn(), null);
+  expect(heading()).toBeNull();
+  bar("video", "seedance_2_0", ruleModels);
+  expect(heading()?.textContent).toBe("Video Model");
+});
+
+it("한도를 모르는 모델과 오디오 행에서는 제목을 유지한다", () => {
+  bar("image", "nano_banana_2_lite", [...IMAGE_MODELS, m("some_new_model", "Some New")]);
+  act(() => rowByName("Nano Banana 2 Lite").focus());
+  expect(heading()?.textContent).toBe("14");
+  const unknown = rowByName("Some New");
+  moveMouse(unknown, "mouseover");
+  expect(heading()?.textContent).toBe("Image Model");
+  expect(unknown.hasAttribute("aria-describedby")).toBe(false);
+  moveMouse(unknown, "mouseout");
+  expect(heading()?.textContent).toBe("14");
+  bar("image", "nano_banana_2_lite", IMAGE_MODELS);
+  expect(heading()?.textContent).toBe("Image Model");
+  // 같은 모델 ID에 표가 있어도 오디오 목록에서는 한도 미리보기를 띄우지 않는다.
+  bar("audio", "nano_banana_2_lite", IMAGE_MODELS);
+  const audioRow = rowByName("Nano Banana 2 Lite");
+  moveMouse(audioRow, "mouseover");
+  act(() => audioRow.focus());
+  expect(heading()?.textContent).toBe("Audio Model");
+  expect(audioRow.hasAttribute("aria-describedby")).toBe(false);
 });

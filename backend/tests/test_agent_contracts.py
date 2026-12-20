@@ -3092,12 +3092,12 @@ def test_seedance_mode_follows_references_before_submit():
     # 레퍼런스 없는 omni_reference → t2v
     fixed, _ = agent._seedance_mode_for_refs("seedance_2_5", {"mode": "omni_reference"}, [], enum)
     assert fixed["mode"] == "t2v"
-    # 사용자가 고른 video_edit/video_extension 은 그대로. 시작 이미지(@start)만 있으면 레퍼런스 미디어가 아니다.
+    # 사용자가 고른 video_edit/video_extension 은 그대로. 시작 프레임만 있어도 omni 입력이다.
     same, note = agent._seedance_mode_for_refs("seedance_2_5", {"mode": "video_extension"}, [ref], enum)
     assert same["mode"] == "video_extension" and note is None
     start = {"file_path": "https://cdn.example/s.png", "type": "image", "role": "@start"}
     same, _ = agent._seedance_mode_for_refs("seedance_2_5", {}, [start], enum)
-    assert "mode" not in same
+    assert same["mode"] == "omni_reference"
     # mode enum 에 omni_reference 가 없는 모델(seedance_2_0 fast 등)·비 seedance 는 손대지 않는다.
     same, _ = agent._seedance_mode_for_refs("seedance_2_0", {"mode": "fast"}, [ref], {"fast", "standard"})
     assert same == {"mode": "fast"}
@@ -3218,7 +3218,7 @@ def test_reference_count_error_follows_the_measured_per_model_limits():
         ("kling4_0", refs(image=10), False), ("kling4_0", refs(image=10, start=1), True), ("kling4_0", refs(video=6), True),
         ("kling_4_0_flash", refs(image=9, start=1), False), ("gemini_omni_flash_1_2", refs(image=8), True), ("gemini_omni_flash_1_2", refs(video=3), False),
         ("wan3_0", refs(image=11), True), ("wan3_0_prime", refs(video=5), False), ("wan3_0", refs(audio=3, image=1), False),
-        ("minimax_h3", refs(image=10), True), ("minimax_h3_max", refs(video=4), True), ("minimax_h3_max", refs(image=9, video=3, audio=3), False),
+        ("minimax_h3", refs(image=10), True), ("minimax_h3_max", refs(video=4), True), ("minimax_h3_max", refs(image=9, video=3, audio=3), True),
         ("minimax_h3_max", refs(image=1, audio=4), True),
         ("seedance_2_0", refs(image=9), False), ("seedance_2_0_mini", refs(image=8, start=1, end=1), True), ("seedance_2_0", refs(video=4), True),
         ("seedance_2_5", refs(image=30), False), ("seedance_2_5", refs(image=31), True),
@@ -3235,13 +3235,199 @@ def test_reference_count_error_follows_the_measured_per_model_limits():
         ("muse_video_2_0", refs(video=6), True), ("muse_video_2_0", refs(audio=6, image=1), True),
         # 모든 모델 공통 합계 70(서버 제출 허가 상한) — 한도 표에 없는 모델·종류 제한 없는 칸도
         ("gpt_image_2_6", refs(image=70), False), ("gpt_image_2_6", refs(image=71), True),
-        ("seedance_2_5", refs(image=30, video=40), False), ("seedance_2_5", refs(image=30, video=41), True),
+        ("seedance_2_5", refs(image=29, start=1, video=10, audio=10), False), ("seedance_2_5", refs(image=30, video=11, audio=10), True),
     ]
     for model, items, bad in cases:
         assert bool(agent._reference_count_error(model, items)) is bad, (model, [r["role"] for r in items][:3], len(items))
         assert bool(agent._reference_rule_error(model, {}, items)) is bad or bad is False, model
     assert "모두 합쳐 70개까지" in agent._reference_count_error("gpt_image_2_6", refs(image=71))
     assert agent._MAX_TOTAL_REFS == 70
+
+
+
+def _rule_submit(model, params, roles=(), prompt="장면"):
+    agent = _load_agent()
+    refs = [
+        {"file_path": f"ref-{index}", "type": "video" if role.startswith("@Video") else "audio" if role.startswith("@Audio") else "image",
+         "role": role}
+        for index, role in enumerate(roles)
+    ]
+    request = {**_submission_request(), "model": model, "params": params, "references": refs, "prompt": prompt}
+    ref_id = "12345678-1234-1234-1234-123456789abc"
+    cache = {ref["file_path"]: ref_id for ref in refs}
+    if model == "seedance_2_5":
+        modes = {"t2v", "omni_reference", "video_edit", "video_extension"}
+    elif model in {"kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2"}:
+        modes = {"text-to-video", "image-to-video", "reference-to-video", "video-edit", "edit", "extend"}
+    else:
+        modes = set()
+    with patch.object(agent, "_allowed_params", return_value=set(params) | {"mode"}), \
+         patch.object(agent, "_param_enum", return_value=modes), \
+         patch.object(agent, "_ensure_request_workspace", return_value=("ws", None)), \
+         patch.object(agent, "_begin_submission", return_value=True) as begin, \
+         patch.object(agent, "_fail") as fail, \
+         patch.object(agent, "_upload_for_media", return_value=({"id": ref_id}, False)) as upload, \
+         patch.object(agent, "_run_cli_json", return_value=([ref_id], None)) as run, \
+         patch.object(agent, "_anchor_tracked_safe"):
+        result = agent._submit_one("http://hub", "token", "hf", "artist@example.com", request,
+                                   cache, {}, agent.Lock(), agent.Lock(), "agent")
+    if result is None:
+        begin.assert_not_called()
+        run.assert_not_called()
+        upload.assert_not_called()
+        fail.assert_called_once()
+        return None, None, fail.call_args.args[-1]
+    fail.assert_not_called()
+    begin.assert_called_once()
+    run.assert_called_once()
+    return run.call_args.args, begin.call_args.args[-1], None
+
+
+@pytest.mark.parametrize("model", ["seedance_2_0", "seedance_2_0_mini", "minimax_h3_max"])
+def test_submit_stops_at_the_model_total_before_cli_or_upload(model):
+    refs = ["@Image1"] * 6 + ["@Video1"] * 3 + ["@Audio1"] * 3
+    _, fingerprint, error = _rule_submit(model, {}, refs)
+    assert error is None and len(fingerprint["submitted_refs"]) == 12
+    assert "모두 합쳐 12개까지" in _rule_submit(model, {}, refs + ["@Image7"])[2]
+
+
+def test_submit_seedance_25_counts_frames_and_reports_kind_limit_first():
+    refs = ["@Start"] + ["@Image1"] * 29 + ["@Video1"] * 10 + ["@Audio1"] * 10
+    args, fingerprint, error = _rule_submit("seedance_2_5", {"mode": "t2v"}, refs)
+    assert error is None and len(fingerprint["submitted_refs"]) == 50
+    assert "--start-image" in args and args.count("--audio-references") == args.count("--video-references") == 10
+    assert "영상 레퍼런스를 10개까지" in _rule_submit("seedance_2_5", {}, refs + ["@Video11"])[2]
+    assert "오디오 레퍼런스를 10개까지" in _rule_submit("seedance_2_5", {}, refs + ["@Audio11"])[2]
+
+
+@pytest.mark.parametrize("model", ["seedance_2_0", "seedance_2_0_mini"])
+def test_seedance_audio_limits_and_visual_requirement_apply_before_upload(model):
+    assert _rule_submit(model, {}, ["@Start"] + ["@Audio1"] * 3)[2] is None
+    assert "3개까지" in _rule_submit(model, {}, ["@Start"] + ["@Audio1"] * 4)[2]
+    assert "이미지나 영상" in _rule_submit(model, {}, ["@Audio1"])[2]
+
+
+@pytest.mark.parametrize("model, edit, extend, multi_extend", [
+    ("happy_wan", "video_edit", "video_extend", True),
+    ("happy_wan_prime", "video_edit", "video_extend", True),
+    ("gemini_omni_flash_1_2", "edit", "extend", False),
+    ("muse_video_2_0", "video_edit", "video_extend", False),
+])
+def test_agent_uses_mode_specific_video_reference_rules(model, edit, extend, multi_extend):
+    for mode, roles in ((edit, ["@Video1", "@Image1"]), (extend, ["@Video1"])):
+        args, fingerprint, error = _rule_submit(model, {"mode": mode}, roles)
+        assert error is None and fingerprint["params"]["mode"] == mode and "--video" in args
+        assert _rule_submit(model, {"mode": mode}, [])[2]
+    assert "정확히 1개" in _rule_submit(model, {"mode": edit}, ["@Video1", "@Video2"])[2]
+    assert (_rule_submit(model, {"mode": extend}, ["@Video1", "@Video2"])[2] is None) is multi_extend
+    for role in ("@Image1", "@Audio1", "@Start"):
+        assert "영상 레퍼런스만" in _rule_submit(model, {"mode": extend}, ["@Video1", role])[2]
+    if model == "muse_video_2_0":
+        assert "오디오" in _rule_submit(model, {"mode": edit}, ["@Video1", "@Audio1"])[2]
+    else:
+        assert "시작·끝" in _rule_submit(model, {"mode": edit}, ["@Video1", "@Start"])[2]
+
+
+@pytest.mark.parametrize("model", ["kling4_0", "kling_4_0_flash"])
+def test_kling_final_mode_checks_video_aspect_prompt_and_frames(model):
+    assert _rule_submit(model, {"mode": "video-edit"}, ["@Video1"])[2] is None
+    assert "1개 이상" in _rule_submit(model, {"mode": "video-edit"}, ["@Image1"])[2]
+    assert "1개 이상" in _rule_submit(model, {"mode": "video-edit"}, ["@Start"])[2]
+    assert _rule_submit(model, {"aspect_ratio": "16:9"})[2] is None
+    assert "고정 비율" in _rule_submit(model, {"aspect_ratio": "auto"})[2]
+    assert "프롬프트" in _rule_submit(model, {}, prompt="  ")[2]
+    args, fingerprint, error = _rule_submit(model, {"aspect_ratio": "auto"}, ["@Start"], "(no text)")
+    assert error is None and "--prompt" not in args and "--start-image" in args
+    assert fingerprint["params"] == {"mode": "image-to-video", "aspect_ratio": "auto"}
+    assert "한 장씩" in _rule_submit(model, {}, ["@Start", "@Start"])[2]
+
+
+def test_seedance_final_mode_uses_frames_and_preserves_draft_finish():
+    model = "seedance_2_5"
+    args, fingerprint, error = _rule_submit(model, {"mode": "t2v", "extension_mode": "forward"}, ["@Start"])
+    assert error is None and "--start-image" in args and "--extension_mode" not in args
+    assert fingerprint["params"] == {"mode": "omni_reference"}
+    for mode in ("video_edit", "video_extension"):
+        assert "레퍼런스 모드" in _rule_submit(model, {"mode": mode, "extension_mode": "forward"}, ["@Start", "@Video1"])[2]
+    assert "정확히 1개" in _rule_submit(model, {"mode": "video_edit"}, ["@Video1", "@Video2"])[2]
+    assert _rule_submit(model, {"mode": "video_edit"}, ["@Video1"])[2] is None
+    assert "1개 이상" in _rule_submit(model, {"mode": "video_extension", "extension_mode": "forward"})[2]
+    assert "extension_mode" in _rule_submit(model, {"mode": "video_extension"}, ["@Video1"])[2]
+    args, fingerprint, error = _rule_submit(model, {"mode": "video_extension", "extension_mode": "forward"}, ["@Video1", "@Video2"])
+    assert error is None and args[args.index("--extension_mode") + 1] == fingerprint["params"]["extension_mode"] == "forward"
+    draft = {"draft_job_id": "old-job", "draft": False, "resolution": "1080p"}
+    args, fingerprint, error = _rule_submit(model, draft)
+    assert error is None and fingerprint["params"] == draft and args[args.index("--draft_job_id") + 1] == "old-job"
+    assert "동시에" in _rule_submit(model, {**draft, "draft": True})[2]
+
+
+@pytest.mark.parametrize("mode", ["video_edit", "video_extend"])
+def test_prime_4k_dynamic_range_and_auto_reach_cli_and_fingerprint(mode):
+    model = "happy_wan_prime"
+    options = {"mode": mode, "resolution": "4k", "aspect_ratio": "auto", "dynamic_range": "hdr"}
+    args, fingerprint, error = _rule_submit(model, options, ["@Video1"])
+    assert error is None and fingerprint["params"] == options
+    assert args[args.index("--aspect_ratio") + 1] == "auto"
+    assert args[args.index("--dynamic_range") + 1] == "hdr"
+    assert "auto" in _rule_submit(model, {**options, "aspect_ratio": "1:1"}, ["@Video1"])[2]
+    args, fingerprint, error = _rule_submit(model, {**options, "resolution": "720p"}, ["@Video1"])
+    assert error is None and "--dynamic_range" not in args and "dynamic_range" not in fingerprint["params"]
+
+
+def test_agent_checks_resolution_ratios_and_prime_prompt_length():
+    prime = "happy_wan_prime"
+    for ratio in ("UHD", "DCI"):
+        assert _rule_submit(prime, {"aspect_ratio": ratio, "resolution": "4k"})[2] is None
+        assert "4K" in _rule_submit(prime, {"aspect_ratio": ratio, "resolution": "720p"})[2]
+    assert _rule_submit(prime, {"resolution": "4k"}, prompt="가" * 20_000)[2] is None
+    assert "20,000자" in _rule_submit(prime, {"resolution": "4k"}, prompt="가" * 20_001)[2]
+    assert _rule_submit(prime, {"resolution": "720p"}, prompt="가" * 20_001)[2] is None
+    assert _rule_submit("kling4_0", {"resolution": "720p", "dynamic_range": "sdr"})[2] is None
+    assert _rule_submit("kling4_0", {"resolution": "1080p", "dynamic_range": "hdr"})[2] is None
+    assert "SDR" in _rule_submit("kling4_0", {"resolution": "720p", "dynamic_range": "hdr"})[2]
+    assert _rule_submit("seedance_2_0", {"resolution": "720p", "mode": "fast"})[2] is None
+    assert "720p" in _rule_submit("seedance_2_0", {"resolution": "1080p", "mode": "fast"})[2]
+
+
+@pytest.mark.parametrize("model", ["wan3_0", "wan3_0_prime"])
+def test_wan_direct_duration_keeps_auto_and_checks_both_bounds(model):
+    for duration in (-1, "2", 30):
+        args, fingerprint, error = _rule_submit(model, {"duration": duration})
+        assert error is None and fingerprint["params"]["duration"] == duration
+        assert args[args.index("--duration") + 1] == str(duration)
+    for duration in (1, "31", 2.5):
+        assert "2~30초" in _rule_submit(model, {"duration": duration})[2]
+
+
+def test_gemini_duration_checks_serialized_numbers_in_effective_modes():
+    model = "gemini_omni_flash_1_2"
+    for mode, roles in (("text-to-video", ["@Image1"]), ("extend", ["@Video1"]), ("image-to-video", ["@Start", "@End"])):
+        assert _rule_submit(model, {"mode": mode, "duration": "10"}, roles)[2] is None
+        assert "10초" in _rule_submit(model, {"mode": mode, "duration": "11"}, roles)[2]
+    assert _rule_submit(model, {"mode": "edit", "duration": "15"}, ["@Video1"])[2] is None
+    assert _rule_submit(model, {"mode": "image-to-video", "duration": "15"}, ["@Start"])[2] is None
+
+
+@pytest.mark.parametrize("model", ["gpt_image_2_6", "gpt_image_2_6_flare"])
+def test_agent_sends_gif_frames_and_rejects_svg_with_image(model):
+    options = {"output_format": "gif", "frame_count": 5, "frame_duration_ms": 200}
+    args, fingerprint, error = _rule_submit(model, options, ["@Image1"])
+    assert error is None and fingerprint["params"] == options and "--frame_count" in args and "--frame_duration_ms" in args
+    args, fingerprint, error = _rule_submit(model, {**options, "output_format": "png"}, ["@Image1"])
+    assert error is None and fingerprint["params"] == {"output_format": "png"}
+    assert "--frame_count" not in args and "--frame_duration_ms" not in args
+    assert _rule_submit(model, {"output_format": "svg"})[2] is None
+    assert "SVG" in _rule_submit(model, {"output_format": "svg"}, ["@Image1"])[2]
+
+
+def test_agent_nano_banana_background_and_lite_direct_auto():
+    for output in ("png", "webp", "jpg", "svg"):
+        error = _rule_submit("nano_banana_3", {"output_format": output, "background": "transparent"})[2]
+        assert (error is None) is (output in ("png", "webp"))
+    lite = "nano_banana_2_lite"
+    assert _rule_submit(lite, {"aspect_ratio": "auto"}, ["@Image1"])[2] is None
+    assert _rule_submit(lite, {"aspect_ratio": "1:1"})[2] is None
+    assert "auto" in _rule_submit(lite, {"aspect_ratio": "auto"})[2]
 
 
 def test_submit_one_fails_gemini_reference_over_ten_seconds_before_the_cli():

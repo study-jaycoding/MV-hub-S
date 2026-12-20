@@ -521,6 +521,25 @@
 }
 /* 목록 머리 글 — "Video Model"·"Aspect Ratio"·"Quality"·"Duration" 을 적은 그대로(대문자로 바꾸지 않음 — Jay 2026-10-28 표기) */
 .sl-dd-title { padding: 6px 10px 4px; font-size: 11px; color: var(--muted2); letter-spacing: 0.3px; }
+/* 모델 목록 제목을 알약으로 바꿔도 첫 행이 움직이지 않게 같은 높이를 쓴다(Jay A안). */
+.sl-model-heading { display: flex; align-items: center; box-sizing: border-box; height: 30px; padding-block: 0 2px; }
+.sl-model-heading.sl-model-limits {
+  padding: 0 6px 2px; white-space: nowrap; font-size: 11.5px; color: #c9ccd3;
+  font-variant-numeric: tabular-nums; letter-spacing: 0;
+}
+.sl-model-limit-items { display: flex; align-items: center; gap: 5px; }
+.sl-model-limit {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px 0 6px;
+  border: 1px solid transparent; border-radius: 8px; font-weight: 700; flex: none; line-height: 1;
+}
+.sl-model-limit svg {
+  width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+.sl-model-limit.image { background: rgba(96, 165, 250, .16); border-color: rgba(96, 165, 250, .55); color: #9ec5ff; }
+.sl-model-limit.video { background: rgba(var(--accent-rgb), .16); border-color: rgba(var(--accent-rgb), .5); color: var(--accent); }
+.sl-model-limit.audio { background: rgba(192, 132, 252, .16); border-color: rgba(192, 132, 252, .55); color: #d8b4fe; }
+.sl-model-limit.sum { background: rgba(255, 255, 255, .06); border-color: rgba(255, 255, 255, .16); color: #d6d9df; }
+
 .sl-dd-scroll { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
 /* PV 스타일 옵션 행 — 좌측 체크박스 + 선택 시 accent 채움(우측 ✓ 는 같은 표시가 둘이라 뺐다 — Jay 2026-10-28) */
 .sl-dd-item {
