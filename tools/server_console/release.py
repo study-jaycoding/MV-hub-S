@@ -312,15 +312,20 @@ def removed_files(inst: Installation, source: str) -> list[str]:
         if kind not in ("release-remove", "release-deploy", "release-announce", "release-resume", "release-delete"):
             continue
         params = (request.get("plan") or {}).get("params") or {}
-        file = str(params.get("file") or "")
-        if not file or params.get("release_dir") != source or file in seen:
+        if params.get("release_dir") != source or ("items" not in params and str(params.get("file") or "") in seen):
             continue
         state = jobs.read_job(inst, job_id)
-        if state.get("status") != "finished" or state.get("exit_code") != 0:
+        if state.get("status") != "finished":
             continue
-        seen.add(file)
-        if kind == "release-remove":
-            removed.append(file)
+        if "items" in params:  # 묶음은 중간에 멈춰도 성공한 줄은 끝난 것이다
+            done = [str(row.get("file") or "") for row in state.get("batch_results") or [] if row.get("status") == "succeeded"]
+        else:
+            done = [str(params.get("file") or "")] if state.get("exit_code") == 0 else []
+        for file in done:
+            if file and file not in seen:
+                seen.add(file)
+                if kind == "release-remove":
+                    removed.append(file)
     return removed
 
 

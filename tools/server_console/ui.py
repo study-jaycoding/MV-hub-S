@@ -1766,14 +1766,17 @@ class App:
             if isinstance(row, list):
                 read = release.helper(self.inst, release.scratch_dir(self.inst), source, "read")
                 notices = release.list_notices(server, session.token)
-                plans = []
+                plans, absent = [], []
                 for selected in row:
                     plan = self._release_item_plan(kind, selected, session, server, unresolved, source, read, notices)
+                    if plan is None:  # 이미 해제된 줄 — 확인 창에 적고 나머지를 거둔다
+                        absent.append(str(selected.get("version") or selected.get("file") or ""))
+                        continue
                     if isinstance(plan, actions.Refusal):
                         break
                     plans.append(plan)
                 else:
-                    plan = actions.plan_release_batch(self.inst, kind, plans)
+                    plan = actions.plan_release_batch(self.inst, kind, plans, absent)
                 if not row:
                     plan = actions.Refusal(("릴리스를 선택하세요",))
             else:
@@ -1785,6 +1788,7 @@ class App:
         self.queue.put(("area_plan", "release", plan))
 
     def _release_item_plan(self, kind, row, session, server, unresolved, source, read=None, notices=None):
+        """notices 를 받은 묶음 해제에서만 None = 거둘 알림이 없다고 서버에서 확인한 줄."""
         if kind == "release-resume":
             params, state, intent = release.resume_source(self.inst, row["job_id"])
             plan = actions.plan_release_resume(self.inst, server, source, row["job_id"], params, state, intent,
@@ -1808,8 +1812,9 @@ class App:
             plan = planner(self.inst, server, source, read, fields, notice, unresolved)
         else:
             notice, complete = release.find_notice_for_file(server, session.token, str(row.get("file") or ""), notices)
+            batch_remove = kind == "release-remove" and notices is not None
             if notice is None and complete:
-                return actions.Refusal((f"{row.get('file')}: 해당 릴리스의 공지 항목이 없습니다",))
+                return None if batch_remove else actions.Refusal((f"{row.get('file')}: 해당 릴리스의 공지 항목이 없습니다",))
             sha = str((notice or {}).get("sha256") or "")
             if not sha and kind == "release-remove":
                 read = read if read is not None else release.helper(self.inst, release.scratch_dir(self.inst), source, "read")
@@ -1824,6 +1829,10 @@ class App:
                     fields = answer["manifest"]
                 sha = str(fields.get("sha256") or "")
             notice = notice or (release.find_notice(server, session.token, sha) if sha else None)
+            if notice is None and sha and batch_remove:
+                return None
+            if batch_remove and notice and str(notice.get("file") or "").casefold() != str(row.get("file") or "").casefold():
+                return actions.Refusal((f"{row.get('file')}: 서버의 알림이 다른 파일({notice.get('file')})을 가리킵니다",))
             plan = actions.plan_notice_action(self.inst, kind, server, notice, sha, unresolved)
             if isinstance(plan, actions.Plan):
                 plan.params["release_dir"] = source
