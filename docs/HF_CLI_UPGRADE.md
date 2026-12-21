@@ -1,5 +1,5 @@
 ---
-updated: 2026-10-28
+updated: 2026-12-22
 status: active
 ---
 
@@ -22,7 +22,7 @@ status: active
 
 ## 버전 pin 단일 출처
 
-- `hf_cli_version.txt` (저장소 루트) — 한 줄, 이 후속 후보는 `1.2.2`(원본 dev2·전역 설치는 적용 전 `1.1.26`).
+- `hf_cli_version.txt` (저장소 루트) — 한 줄, 지금 `1.2.5`(2026-12-22).
 - 이 값을 런처(`MV_agent.bat`)·업데이트(`update_cli.bat`)·릴리스(`release/make_release.ps1`)·
   서버 생성 bat(`backend/app/routers/ingest.py`)·초기설치(`setup_clone_git.bat`)가 모두 읽어
   **정확히 이 버전**을 설치/검증한다. `MV_agent.bat` 은 매 실행 때 설치본이 pin 과 다르면 교정한다.
@@ -128,6 +128,11 @@ seedance 모델 스키마(`image_references` 존재, `medias` 가 있으면 **�
 
 스모크는 **코드보다 관대하면 안 된다**(통과했는데 코드가 깨지는 오탐 방지). CLI 출력을 새로
 읽는 코드가 생기면 스모크에도 그 계약 검증을 추가한다.
+
+## 최근 검증 — 1.2.2 → 1.2.5 (2026-12-22)
+
+- 후보를 별도 npm prefix 에 받아 비교: 모델 160개 목록·옵션·규칙과 `generate list` 모양이 같고, 명령 도움말은 `generate cost`·`create` 에 `auto`·`--use-case` 만 더해졌다. `MODELS.md`·`README.md` 변경 없음. 무료 계약 스모크 **41 PASS / WARN·FAIL 0**. 로그인 설정 지문 그대로.
+- 유료 생성 실측은 하지 않았다. 상세는 [작업 기록](status/CLI125_Muse늘리기_2026-12-22.md).
 
 ## 후속 후보 검증 — 1.1.26 → 1.2.2 (2026-10-20)
 
