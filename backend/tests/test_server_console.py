@@ -4321,8 +4321,49 @@ def test_ui_release_batch_reuses_fresh_notice_list_and_rejects_whole_invalid_sel
         assert [item["file"] for item in event[2].params["items"]] == [row["file"] for row in rows]
         assert event[2].params["release_dir"] == "\\\\NAS\\snapshot"
         assert calls == [("\\\\NAS\\snapshot", "read"), "notices"]
-        app._release_plan_worker("release-remove", rows + [{"file": "missing.zip"}], session, "\\\\NAS\\snapshot")
+        app._release_plan_worker("release-remove", rows + rows[:1], session, "\\\\NAS\\snapshot")  # 중복 선택
         assert isinstance(app.queue.get_nowait()[2], actions.Refusal)
+        assert errors == []
+    finally:
+        root.destroy()
+
+
+def test_ui_release_batch_remove_skips_only_confirmed_absent_notices(tmp_path, monkeypatch):
+    """2026-12-22 — 이미 해제된 줄이 섞이면 묶음 해제가 통째로 거절되던 것."""
+    ui, root, app, errors = _app(tmp_path, monkeypatch)
+    try:
+        session = ui.server_api.Session(SERVER, "token", "admin@x")
+        notices = [_notice(1), {**_notice(1, SHA_A), "file": "old.zip", "id": "old"}]
+        gone = {"file": "gone.zip", "version": "2026.12.18-0945"}
+        rows = [gone, *({"file": n["file"]} for n in notices)]
+        monkeypatch.setattr(ui.server_api, "verify_server", lambda *_args: SERVER)
+        monkeypatch.setattr(jobs, "unresolved_jobs_or_repair", lambda *_args: [])
+        monkeypatch.setattr(release, "list_notices", lambda *_args: notices)
+        monkeypatch.setattr(release, "helper", lambda _i, _s, _source, command, *_a, **_k: {"ok": True, "packages": rows}
+                            if command == "read" else {"ok": True, "manifest": {"sha256": "d" * 64}})
+
+        def planned(selected):
+            app._release_plan_worker("release-remove", selected, session, "\\\\NAS\\r")
+            return app.queue.get_nowait()[2]
+
+        plan = planned(rows)
+        assert [item["file"] for item in plan.params["items"]] == [n["file"] for n in notices]
+        assert "이미 해제된 1개는 건너뜁니다: 2026.12.18-0945" in plan.summary
+        refused = planned([gone])
+        assert isinstance(refused, actions.Refusal) and "이미 해제" in refused.reasons[0]
+        single = planned(gone)  # 한 줄 해제는 지금처럼 거절
+        assert isinstance(single, actions.Refusal) and "공지 항목이 없습니다" in single.reasons[0]
+        # 목록이 잘려 올 수 있으면(5개) 지문으로 서버에 다시 묻는다 — 없음이 확인될 때만 건너뛴다.
+        notices += [{**_notice(1, str(i) * 64), "file": f"n{i}.zip", "id": f"n{i}"} for i in range(3)]
+        monkeypatch.setattr(release, "find_notice", lambda *_args: None)
+        assert len(planned(rows).params["items"]) == 2
+        monkeypatch.setattr(release, "find_notice", lambda *_args: {**_notice(1, "d" * 64), "file": "other.zip"})
+        assert "other.zip" in planned(rows).reasons[0]  # 지문은 같고 이름이 다른 알림은 거두지 않는다
+
+        def unknown(*_args):
+            raise release.ReleaseError("조회 실패")
+        monkeypatch.setattr(release, "find_notice", unknown)
+        assert planned(rows).reasons == ("조회 실패",)
         assert errors == []
     finally:
         root.destroy()

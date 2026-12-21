@@ -353,8 +353,11 @@ def plan_release_delete(inst: Installation, server: dict, source: str, view: dic
                         "sidecars": sidecars})
 
 
-def plan_release_batch(inst: Installation, kind: str, plans: list[Plan]) -> Plan | Refusal:
-    """한 확인·한 작업으로 실행할 같은 위치의 릴리스들. 잘못된 선택을 조용히 빼지 않는다."""
+def plan_release_batch(inst: Installation, kind: str, plans: list[Plan], absent: list[str] | tuple = ()) -> Plan | Refusal:
+    """한 확인·한 작업으로 실행할 같은 위치의 릴리스들. 잘못된 선택을 조용히 빼지 않는다.
+    absent = 묶음 해제에서 알림이 이미 없다고 확인한 릴리스 — 확인 문구에만 적는다."""
+    if absent and not plans:
+        return Refusal(("선택한 릴리스는 모두 이미 해제되어 있습니다",))
     if kind not in ("release-remove", "release-delete") or not plans:
         return Refusal(("해제하거나 삭제할 릴리스를 선택하세요",))
     first = plans[0]
@@ -378,6 +381,8 @@ def plan_release_batch(inst: Installation, kind: str, plans: list[Plan]) -> Plan
                 return Refusal(("공지 항목이 없거나 같은 공지가 중복 선택되었습니다",))
             notice_ids.add(notice_id.casefold())
     summary = (f"선택한 릴리스 {len(plans)}개를 {'삭제' if kind == 'release-delete' else '해제'}합니다.",)
+    if absent:
+        summary += (f"이미 해제된 {len(absent)}개는 건너뜁니다: {', '.join(absent)}",)
     summary += tuple(line for plan in plans for line in plan.summary)
     summary += ("차례대로 처리하며 실패하거나 결과를 확인하지 못하면 남은 항목은 시작하지 않습니다. "
                 "앞서 완료한 항목은 되돌리지 않습니다.",)

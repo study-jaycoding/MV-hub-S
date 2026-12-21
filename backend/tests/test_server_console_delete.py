@@ -478,3 +478,14 @@ def test_remove_check_only_uses_latest_successful_job_in_same_source(tmp_path, m
         jobs.write_json(folder / "state.json", {"status": "finished", "exit_code": 0})
     assert release.removed_files(inst, "source") == ["two.zip"]
     assert release.removed_files(inst, "different") == []
+    # 묶음 해제: 중간에 멈춰도 성공한 줄만 해제로 본다. 그 뒤 다시 배포한 one.zip 은 아니다.
+    batch = "d" * 32
+    folder = jobs.job_dir(inst, batch)
+    folder.mkdir(parents=True)
+    files = ["one.zip", "three.zip", "four.zip"]
+    jobs.write_json(folder / "request.json", {"kind": "release-remove", "plan": {"params": {
+        "items": [{"file": file} for file in files], "release_dir": "source"}}})
+    jobs.write_json(folder / "state.json", {"status": "finished", "exit_code": 1, "batch_results": [
+        {"file": file, "status": status} for file, status in zip(files, ["succeeded", "succeeded", "failed"])]})
+    ids.append(batch)
+    assert release.removed_files(inst, "source") == ["two.zip", "three.zip"]

@@ -132,7 +132,7 @@ seedance 모델 스키마(`image_references` 존재, `medias` 가 있으면 **�
 ## 최근 검증 — 1.2.2 → 1.2.5 (2026-12-22)
 
 - 후보를 별도 npm prefix 에 받아 비교: 모델 160개 목록·옵션·규칙과 `generate list` 모양이 같고, 명령 도움말은 `generate cost`·`create` 에 `auto`·`--use-case` 만 더해졌다. `MODELS.md`·`README.md` 변경 없음. 무료 계약 스모크 **41 PASS / WARN·FAIL 0**. 로그인 설정 지문 그대로.
-- 유료 생성 실측은 하지 않았다. 상세는 [작업 기록](status/CLI125_Muse늘리기_2026-12-22.md).
+- 유료 실측은 Muse Video 2.0 늘리기 1회(4크레딧, 정상). 상세는 [작업 기록](status/CLI125_Muse늘리기_2026-12-22.md).
 
 ## 후속 후보 검증 — 1.1.26 → 1.2.2 (2026-10-20)
 

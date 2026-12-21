@@ -285,15 +285,16 @@ class WsBroadcastScopeTests(unittest.TestCase):
         self.assertEqual(stats["send_failures"], 0)
 
     def test_healthy_client_survives_overlapping_broadcasts(self):
-        """★배치 6 핵심 회귀 — 예전엔 timeout 예산에 락 대기가 포함돼, 전송에 0.03s 걸리는
-        건강한 클라이언트가 겹친 broadcast(0.03 대기 + 0.03 전송 > 0.05 예산)에서 수거됐다.
-        단일 sender 큐에선 각 전송이 자기 시간만 계산되므로 살아남고, FIFO 순서도 보장된다."""
+        """★배치 6 핵심 회귀 — 예전엔 timeout 예산에 락 대기가 포함돼, 전송에 0.3s 걸리는
+        건강한 클라이언트가 겹친 broadcast(0.3 대기 + 0.3 전송 > 0.5 예산)에서 수거됐다.
+        단일 sender 큐에선 각 전송이 자기 시간만 계산되므로 살아남고, FIFO 순서도 보장된다.
+        여유(0.2s)는 Windows 타이머 간격(15.6ms)보다 넉넉해야 한다 — 0.03/0.05 는 가끔 실패했다."""
 
         async def scenario():
             mgr = ConnectionManager()
-            client = SlowishWS(0.03)
+            client = SlowishWS(0.3)
             await mgr.connect(client, None)
-            with mock.patch("app.ws._WS_SEND_TIMEOUT_SECONDS", 0.05):
+            with mock.patch("app.ws._WS_SEND_TIMEOUT_SECONDS", 0.5):
                 await asyncio.gather(
                     mgr.broadcast_all({"type": "progress", "n": 1}),
                     mgr.broadcast_all({"type": "progress", "n": 2}),
