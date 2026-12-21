@@ -2076,14 +2076,15 @@ def _video_mode_reference_error(model: str, params: dict, media: list, frames: i
         return "첫/끝 프레임은 레퍼런스 모드에서만 쓸 수 있습니다"
     edit = ((wan or muse or seedance) and mode == "video_edit") or (gemini and mode == "edit")
     extend = ((wan or muse) and mode == "video_extend") or (gemini and mode == "extend")
-    if (edit or (extend and not wan)) and videos != 1:
+    if (edit or (extend and gemini)) and videos != 1:
         return "이 모드에는 영상 레퍼런스가 정확히 1개 필요합니다"
-    if extend and videos != len(media):
+    # Muse 늘리기는 첫 영상을 이어 가고 나머지 영상·이미지·오디오를 참고로 받는다(2026-12-22 model get 규칙·힉스필드 설명)
+    if extend and not muse and videos != len(media):
         return "이 모드에는 영상 레퍼런스만 넣을 수 있습니다"
-    if ((extend and wan) or (seedance and mode == "video_extension")
+    if ((extend and not gemini) or (seedance and mode == "video_extension")
             or (model in _KLING_IMAGE_MODELS and mode == "video-edit")) and not videos:
         return "이 모드에는 영상 레퍼런스가 1개 이상 필요합니다"
-    if edit and frames and (wan or gemini):
+    if frames and ((edit and (wan or gemini)) or (extend and muse)):
         return "이 모드에는 시작·끝 프레임을 넣을 수 없습니다"
     if edit and muse and any(_ref_kind(ref) == "audio" for ref in media):
         return "이 모드에는 오디오 레퍼런스를 넣을 수 없습니다"

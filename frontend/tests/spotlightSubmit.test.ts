@@ -419,7 +419,24 @@ describe("CLI 모드별 제출 조합", () => {
     expect(submit(model, { mode }, [video, still], "장면 @simage1").error).toContain("시작·끝 프레임");
   });
 
-  it.each(["happy_wan", "happy_wan_prime", "muse_video_2_0", "gemini_omni_flash_1_2"])("%s 연장은 영상만 받는다", (model) => {
+  it("Muse 연장은 영상 1개 이상이면 다른 레퍼런스도 받고 첫 영상 순서를 지킨다", () => {
+    const options = { mode: "video_extend" };
+    const first = img({ type: "video", file_path: "asset:p|b.mp4" });
+    const second = img({ type: "video", file_path: "asset:p|a.mp4" });
+    expect(submit("muse_video_2_0", options, [video]).error).toBeNull();
+    const mixed = submit("muse_video_2_0", options, [still, first, audio, second]);
+    expect(mixed.error).toBeNull();
+    expect(mixed.body?.references?.filter((ref) => ref.type === "video").map((ref) => ref.file_path))
+      .toEqual(["asset:p|b.mp4", "asset:p|a.mp4"]); // CLI 는 첫 영상을 이어 간다
+    expect(submit("muse_video_2_0", options, [still, audio]).error).toContain("1개 이상");
+    // Muse 는 시작·끝 프레임이 없어 @simage 는 일반 이미지로 간다
+    const frame = submit("muse_video_2_0", options, [video, still], "장면 @simage1");
+    expect(frame.error).toBeNull();
+    expect(frame.body?.references?.map((ref) => ref.type).sort()).toEqual(["image", "video"]);
+    expect(frame.body?.references?.some((ref) => ref.role?.startsWith("@Start"))).toBe(false);
+  });
+
+  it.each(["happy_wan", "happy_wan_prime", "gemini_omni_flash_1_2"])("%s 연장은 영상만 받는다", (model) => {
     const mode = model === "gemini_omni_flash_1_2" ? "extend" : "video_extend";
     expect(submit(model, { mode }, [video]).error).toBeNull();
     expect(submit(model, { mode }, [video, video]).error === null).toBe(model.startsWith("happy_wan"));

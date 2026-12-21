@@ -191,7 +191,8 @@ const VIDEO_MODE_REFS: Record<string, Record<string, {
 }>> = {
   happy_wan: { video_edit: WAN_EDIT, video_extend: WAN_EXTEND },
   happy_wan_prime: { video_edit: WAN_EDIT, video_extend: WAN_EXTEND },
-  muse_video_2_0: { video_edit: { video: "one", noAudio: true }, video_extend: { video: "one", onlyVideo: true } },
+  // 늘리기는 첫 영상을 이어 가고 나머지 영상·이미지·오디오를 참고로 받는다(2026-12-22 model get 규칙·힉스필드 설명)
+  muse_video_2_0: { video_edit: { video: "one", noAudio: true }, video_extend: { video: "any", noFrames: true } },
   gemini_omni_flash_1_2: { edit: WAN_EDIT, extend: { video: "one", onlyVideo: true } },
   kling4_0: { "video-edit": { video: "any" } },
   kling_4_0_flash: { "video-edit": { video: "any" } },

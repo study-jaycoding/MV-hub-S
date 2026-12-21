@@ -3254,7 +3254,7 @@ def _rule_submit(model, params, roles=(), prompt="장면"):
     ]
     request = {**_submission_request(), "model": model, "params": params, "references": refs, "prompt": prompt}
     ref_id = "12345678-1234-1234-1234-123456789abc"
-    cache = {ref["file_path"]: ref_id for ref in refs}
+    cache = {ref["file_path"]: f"{ref_id[:-3]}{index:03d}" for index, ref in enumerate(refs)}
     if model == "seedance_2_5":
         modes = {"t2v", "omni_reference", "video_edit", "video_extension"}
     elif model in {"kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2"}:
@@ -3311,7 +3311,7 @@ def test_seedance_audio_limits_and_visual_requirement_apply_before_upload(model)
     ("happy_wan", "video_edit", "video_extend", True),
     ("happy_wan_prime", "video_edit", "video_extend", True),
     ("gemini_omni_flash_1_2", "edit", "extend", False),
-    ("muse_video_2_0", "video_edit", "video_extend", False),
+    ("muse_video_2_0", "video_edit", "video_extend", True),
 ])
 def test_agent_uses_mode_specific_video_reference_rules(model, edit, extend, multi_extend):
     for mode, roles in ((edit, ["@Video1", "@Image1"]), (extend, ["@Video1"])):
@@ -3320,9 +3320,16 @@ def test_agent_uses_mode_specific_video_reference_rules(model, edit, extend, mul
         assert _rule_submit(model, {"mode": mode}, [])[2]
     assert "정확히 1개" in _rule_submit(model, {"mode": edit}, ["@Video1", "@Video2"])[2]
     assert (_rule_submit(model, {"mode": extend}, ["@Video1", "@Video2"])[2] is None) is multi_extend
-    for role in ("@Image1", "@Audio1", "@Start"):
-        assert "영상 레퍼런스만" in _rule_submit(model, {"mode": extend}, ["@Video1", role])[2]
+    if model != "muse_video_2_0":
+        for role in ("@Image1", "@Audio1", "@Start"):
+            assert "영상 레퍼런스만" in _rule_submit(model, {"mode": extend}, ["@Video1", role])[2]
     if model == "muse_video_2_0":
+        args, _, error = _rule_submit(model, {"mode": extend}, ["@Image1", "@Video1", "@Audio1", "@Video2"])
+        assert error is None and "--image" in args and "--audio" in args
+        # CLI 는 첫 영상을 이어 간다 — 넣은 순서(1·3번째)가 그대로여야 한다
+        assert [args[i + 1][-3:] for i, arg in enumerate(args) if arg == "--video"] == ["001", "003"]
+        assert "1개 이상" in _rule_submit(model, {"mode": extend}, ["@Image1"])[2]
+        assert "시작·끝" in _rule_submit(model, {"mode": extend}, ["@Video1", "@Start"])[2]
         assert "오디오" in _rule_submit(model, {"mode": edit}, ["@Video1", "@Audio1"])[2]
     else:
         assert "시작·끝" in _rule_submit(model, {"mode": edit}, ["@Video1", "@Start"])[2]
