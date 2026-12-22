@@ -37,6 +37,7 @@ from ..deps import (
 )
 from ..models import ShareCommandIn, FinalReviewIn, GenerationOut, IntentOutcomesIn, PublishIn
 from ..repo import resolve_usage
+from ..repo.share_commands import public_state
 from ..repo.restore_generation import RestoreGenerationConflict, database_generation, require_restore_generation
 from ..repo.share import SHARE_PROJECT_REQUIRED, ShareProjectRequired
 from ..services.async_tools import to_thread_non_abandon
@@ -113,6 +114,17 @@ def _journal_share_change(request: Request, gen: dict[str, Any], *, shared: bool
         fields=["shared"],
         details={"shared": shared},
     )
+
+
+def _card_answer(request: Request, gen_id: str):
+    """검수 동작의 답 — 지금 볼 수 있는 카드면 그대로, 볼 수 없으면 상태 값만(프롬프트·결과·참고 자료는 빼고).
+
+    남의 공유를 내린 검수자는 그 순간부터 그 카드를 볼 수 없다. 404 로 답하면 이미 내려간 것을 다시 내리는 재시도가 실패로 바뀐다.
+    """
+    gen = repo.get_generation(gen_id)
+    if gen is None or can_view_generation(request, gen):
+        return gen
+    return JSONResponse(public_state(gen))
 
 
 def _is_remote_generation_missing(exc: HTTPException) -> bool:
@@ -541,7 +553,7 @@ def unpublish(gen_id: str, request: Request, expected_revision: Annotated[int | 
         team_changes(request).add("team_changed")
     if out and was_shared and not out.get("shared"):
         _journal_share_change(request, out, shared=False)
-    return out
+    return _card_answer(request, gen_id)
 
 
 # ── v02 CMS — 검수 역할(PM·Supervisor)의 최종(골드) 선별 (로드맵 PART 2) ────────────────────
@@ -776,7 +788,7 @@ def finalize(gen_id: str, request: Request, background: BackgroundTasks, expecte
     # 기본 URL-only 모드에서는 최종 선택이 원본 다운로드를 시작하지 않는다.
     if MEDIA_PRESERVATION_ENABLED:
         background.add_task(_preserve_final_media, gen_id, _capture_account_scope(), db.capture_share_operation())
-    return repo.get_generation(gen_id)
+    return _card_answer(request, gen_id)
 
 
 @router.post("/generations/{gen_id}/unfinalize", response_model=GenerationOut)
@@ -863,7 +875,7 @@ def unfinalize(gen_id: str, request: Request, restore_held: bool = False, expect
             "generation.held", actor_uid=actor_id(request), target_type="generation", target_id=gen_id,
             project_id=gen.get("project_id"), fields=["is_held"], details={"is_held": True, "restored": True},
         )
-    return repo.get_generation(gen_id)
+    return _card_answer(request, gen_id)
 
 
 @router.post("/generations/{gen_id}/final-review", response_model=GenerationOut)
@@ -955,7 +967,7 @@ def final_review(gen_id: str, body: FinalReviewIn, request: Request, expected_re
             actor_uid=actor_id(request), target_type="generation", target_id=gen_id,
             project_id=gen.get("project_id"), fields=["is_held"], details={"is_held": target == "held"},
         )
-    return repo.get_generation(gen_id)
+    return _card_answer(request, gen_id)
 
 
 def _change_generation_hold(gen_id: str, request: Request, *, held: bool, expected_revision: Annotated[int | None, Query(ge=0)] = None):
@@ -1030,7 +1042,7 @@ def _change_generation_hold(gen_id: str, request: Request, *, held: bool, expect
             actor_uid=actor_id(request), target_type="generation", target_id=gen_id,
             project_id=gen.get("project_id"), fields=["is_held"], details={"is_held": held},
         )
-    return repo.get_generation(gen_id)
+    return _card_answer(request, gen_id)
 
 
 @router.post("/generations/{gen_id}/hold", response_model=GenerationOut)
@@ -1312,4 +1324,6 @@ def _versioned_local(request, gen_id, kind, expected_revision, parameters):
     share_command(command, request)
     current = repo.get_generation(state["id"])
     current["remote_share_revision"] = current["share_revision"]
+    if not can_view_generation(request, current):
+        return JSONResponse({**public_state(current), "remote_share_revision": current["remote_share_revision"]})
     return current

@@ -440,6 +440,102 @@ def test_hold_already_refuses_an_unshared_item(hub, action, command):
     assert snapshot() == before
 
 
+def put(shared, final=0, held=0):
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM share")
+        if shared:
+            conn.execute("INSERT INTO share(id,generation_id,shared_by) VALUES('s1','g1','me')")
+        conn.execute("UPDATE generation SET prompt='비공개 내용', is_final=?, is_held=? WHERE id='g1'", (final, held))
+
+
+REVIEW_CALLS = [("finalize", {}), ("unfinalize", {}), ("unfinalize", {"restore_held": True}), ("hold", {}), ("unhold", {}), ("unpublish", {}),
+                *[("final_review", {"state": state}) for state in ("unshared", "shared", "held")],
+                ("edit_finalize", {"project_id": "p1", "folder_path": "A/01"})]
+
+
+@pytest.mark.parametrize("role", ["project_manager", "supervisor"])
+@pytest.mark.parametrize("kind,params", REVIEW_CALLS, ids=lambda value: value if isinstance(value, str) else "-".join(map(str, value.values())))
+def test_no_review_answer_carries_a_card_the_reviewer_cannot_see(hub, kind, params, role):
+    """검수 역할이 부르는 모든 길 × 시작 상태 — 답을 받은 뒤 볼 수 없는 카드라면 그 답에도 내용이 없다."""
+    hub.become(("member", role))
+    for start in [(0, 0, 0), (0, 1, 0), (1, 0, 0), (1, 0, 1), (1, 1, 0)]:
+        for way in ["command"] if kind == "edit_finalize" else ["api", "revision", "command"]:
+            put(*start)
+            revision = repo.get_generation("g1")["share_revision"]
+            path = "/api/share/commands"
+            body = share_commands.build_command(uuid4().hex, "job1", kind, repo.get_generation("g1"), params)
+            if way != "command":
+                path = f"/api/generations/g1/{kind.replace('_', '-')}"
+                body = params if kind == "final_review" else None
+                query = ["restore_held=1"] if params.get("restore_held") else []
+                query += [f"expected_revision={revision}"] if way == "revision" else []
+                path += "?" + "&".join(query)
+            response = hub.post(path, json=body)
+            assert response.status_code in (200, 404, 409), (start, way, response.text)
+            if hub.get("/api/generations/g1").status_code == 404:
+                assert "비공개 내용" not in response.text, (start, way)
+
+
+@pytest.mark.parametrize("role", ["project_manager", "supervisor"])
+@pytest.mark.parametrize("revision", [False, True], ids=["plain", "revision"])
+def test_taking_down_a_share_again_still_succeeds(hub, role, revision):
+    """내린 뒤의 재시도도 성공이다 — 볼 수 없는 카드의 답은 상태만, 허브가 읽는 값(id·job_id·상태)은 모두 있다."""
+    hub.become(("member", role))
+    put(1)
+    query = f"?expected_revision={repo.get_generation('g1')['share_revision']}" if revision else ""
+    first = hub.post(f"/api/generations/g1/unpublish{query}")
+    before = snapshot()
+    again = hub.post("/api/generations/g1/unpublish")
+    assert snapshot() == before
+    for response in (first, again):
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert (body["id"], body["job_id"], body["shared"], body["is_final"], body["is_held"]) == ("g1", "job1", False, False, False)
+        assert type(body["share_revision"]) is int
+        assert not {"prompt", "assets", "references", "params"} & set(body)
+
+
+@pytest.mark.parametrize("who,owner", [(("member", "project_manager"), "u_x"), (("product_manager", "project_manager"), "u_owner"),
+                                       (("admin", None), "u_owner")])
+def test_who_can_still_see_it_gets_the_card_as_before(hub, who, owner):
+    hub.become(who)
+    put(1)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET creator_uid=? WHERE id='g1'", (owner,))
+    for _ in range(2):
+        assert hub.post("/api/generations/g1/unpublish").json()["prompt"] == "비공개 내용"
+
+
+@pytest.mark.parametrize("role", ["project_manager", "supervisor"])
+def test_old_worker_hub_takes_down_twice(hub, monkeypatch, role):
+    """공유 명령을 모르는 옛 허브의 길 — 상태만 온 답으로도 두 번 모두 성공으로 끝난다."""
+    hub.become(("member", role))
+    put(1)
+    real, proxying, answers = hub.post, {"on": True}, []
+
+    def server(method, path, body=None, **kwargs):
+        if path == "/api/share/capabilities":
+            raise HTTPException(404, "Not Found")
+        proxying["on"] = False
+        try:
+            response = real(path, json=body)
+        finally:
+            proxying["on"] = True
+        answers.append(response.json())
+        if response.status_code != 200:
+            raise HTTPException(response.status_code, response.json()["detail"])
+        return response.json()
+
+    monkeypatch.setattr(share._proxy, "proxying", lambda: proxying["on"])
+    monkeypatch.setattr(share._proxy, "base_url", lambda: "https://test.invalid")
+    monkeypatch.setattr(share._proxy, "proxy_json", server)
+    for _ in range(2):
+        response = hub.post("/api/generations/g1/unpublish")
+        assert response.status_code == 200, response.text
+        assert response.json()["shared"] is False
+    assert len(answers) == 2 and not any("prompt" in answer for answer in answers)
+
+
 @pytest.mark.parametrize("local_project,server_project,role_there,published", [
     ("p1", "p1", "creator", True),  # 서버도 같은 프로젝트(PM)
     ("p1", "p2", "creator", False),  # 서버가 더 새로운 위치(p2, Creator)를 갖고 있다 — 최종이 거절될 자리에 공유만 남기지 않는다
