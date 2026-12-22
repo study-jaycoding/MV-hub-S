@@ -477,8 +477,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         setError("");
         setReadStale(false);
       } catch (reason) {
-        if (stale()) return newer();
-        if (isHttpStatus(reason, 403)) { setData(null); creditRef.current = null; } // 볼 권한이 없어졌으면 앞서 읽은 이메일·크레딧도 지운다
+        // 로그인이 만료됐거나 볼 권한이 없어졌으면 앞서 읽은 이메일·크레딧도 지운다. 401 은 토큰을 먼저 지우므로 연결이 바뀐 것으로 버리기 전에 본다
+        const denied = isHttpStatus(reason, 401, 403) && requestRef.current === requestId;
+        if (denied) { setData(null); creditRef.current = null; }
+        else if (stale()) return newer();
         else if (dataRef.current) {
           setReadStale(true);
           setSubReload((count) => count + 1);
@@ -489,6 +491,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         setError(
           isRouteMissing(reason)
             ? "이 서버 버전은 관리 표를 지원하지 않습니다. 공유 서버 업데이트 뒤 표시됩니다."
+            : isHttpStatus(reason, 401)
+              ? "로그인이 만료됐습니다. 다시 로그인해 주세요."
             : isHttpStatus(reason, 403)
               ? "관리 표를 볼 권한이 없습니다(관리자·PM 전용)."
               : `관리 표를 불러오지 못했습니다. ${String(reason)}`,
@@ -617,6 +621,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const from = retained?.from ?? identity(); // 다시 저장은 처음 고른 때의 연결로 본다
     void queue.enqueue(async () => {
       try {
+        if (from !== identity()) { setCreditBusy(false); setStatusBusy(false); } // 저장을 부르지 않으므로 그 안의 잠금 풀기도 여기서
         requireIdentity(from);
         await operation();
         if (retained) setRetries((current) => current.filter((retry) => retry.key !== retained.key));

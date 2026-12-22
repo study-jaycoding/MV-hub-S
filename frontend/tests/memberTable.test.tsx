@@ -1933,6 +1933,19 @@ it("다시 읽을 때 볼 권한이 없어졌으면 앞서 읽은 이메일·크
   expect(host.textContent).toContain("a@x");
 });
 
+it("다시 읽을 때 로그인이 만료됐으면(토큰이 먼저 지워진다) 앞서 읽은 이메일·크레딧을 화면에서 지운다", async () => {
+  setAuthToken("mine");
+  try {
+    mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));
+    await mount();
+    expect(host.textContent).toContain("a@x");
+    mocks.memberTable.mockImplementation(async () => { setAuthToken(null); throw new HttpError(401, "expired"); });
+    await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+    expect(host.textContent).not.toContain("a@x");
+    expect(host.textContent).toContain("다시 로그인");
+  } finally { setAuthToken(null); }
+});
+
 it("저장한 뒤 다시 읽지 못하면 인원·합계가 마지막으로 읽은 값이라고 계속 알리고, 다시 읽으면 거둔다", async () => {
   let offline = false;
   mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x")]); });
@@ -2123,6 +2136,7 @@ it("참여자를 확인하는 사이 로그인 계정이 바뀌면 역할을 보
     expect(host.textContent).toContain("연결이나 계정이 바뀌어");
     await act(async () => { [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent!.includes("다시 저장"))!.click(); }); await settle();
     expect(mocks.saveCreditPlan).not.toHaveBeenCalled(); // 앞 계정에서 고른 값은 다시 저장으로도 보내지 않는다
+    expect([...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent!.includes("다시 저장"))!.disabled).toBe(false); // 크레딧 편집이 잠긴 채 남지 않는다
   } finally { setAuthToken(null); }
 });
 
