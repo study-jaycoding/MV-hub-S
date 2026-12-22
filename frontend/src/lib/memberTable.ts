@@ -159,7 +159,13 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
   const failed = subs.filter((sub) => !sub.table).map((sub) => sub.id);
   const listed = new Set(rows.map((row) => row.email));
   const extra = [...people.values()].filter((person) => !listed.has(person.email))
-    .map(({ name, entries }): MemberTableRow => ({ ...entries[0].row, name, projects: Object.assign({}, ...entries.map((entry) => entry.row.projects)) }));
+    .map(({ name, entries }): MemberTableRow => ({
+      ...entries[0].row, name,
+      // 서브마다 보고한 작성자가 다를 수 있다 — 갈리면 대표 uid 를 두지 않는다(역할은 그 서브의 줄로 저장한다)
+      uid: entries.every((entry) => entry.row.uid === entries[0].row.uid) ? entries[0].row.uid : null,
+      project_editable: entries.some((entry) => entry.row.project_editable),
+      projects: Object.assign({}, ...entries.map((entry) => entry.row.projects)),
+    }));
   return [...rows, ...extra].map((row) => {
     const entries = people.get(row.email)?.entries ?? [];
     const belongs = new Set(entries.map((entry) => entry.sub.id));

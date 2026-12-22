@@ -486,10 +486,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     ? data.console_subs ?? null : null;
   useEffect(() => {
     const requestId = ++subRequestRef.current;
+    const epoch = epochRef.current; // 저장이 걸리기 전에 떠난 조회는 버린다 — 저장이 끝나면 메인 표와 함께 다시 읽는다
     const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
     if (!mainSubs?.length) { setSubTables(mainSubs ? [] : null); return; } // 연결된 서브 0개 = 빈 합본(로딩 아님 — Codex 코드 리뷰)
     void Promise.allSettled(mainSubs.map((id) => manageApi.memberTable(id))).then((settled) => {
-      if (subRequestRef.current !== requestId || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken()) return;
+      if (subRequestRef.current !== requestId || epochRef.current !== epoch || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken()) return;
       setSubTables(mainSubs.map((id, index) => {
         const result = settled[index];
         return result.status === "fulfilled" ? { id, table: withoutSystemRows(result.value), error: "" } : { id, table: null, error: errorText(result.reason) };
@@ -858,6 +859,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     // 마지막 역할을 빼면 프로젝트에서 제거 — 제거 기록이 남아 워크스페이스 자동 편입이 되살리지 못한다.
     if (!roles.length && !window.confirm(`${row.name} 님을 '${project.name}' 에서 뺄까요?\n자동 편입으로는 다시 들어오지 않습니다(역할을 다시 주면 돌아옵니다).`)) return;
     setData({ ...data, rows: applyProjectRoles(data.rows, uid, project.id, roles) });
+    // 메인의 펼친 칸은 서브 표의 줄을 보인다 — 함께 바꿔야 잇달아 고를 때 앞의 역할이 빠지지 않는다
+    setSubTables((current) => current && current.map((sub) => (sub.table ? { ...sub, table: { ...sub.table, rows: applyProjectRoles(sub.table.rows, uid, project.id, roles) } } : sub)));
     save(async () => {
       if (roles.length) await api.setProjectRoles(project.id, uid, roles);
       else await api.removeProjectMember(project.id, uid);
@@ -1164,7 +1167,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const members = mainMemberSheet ? mainMembers(data.rows, activeProjects, liveSubs, subTables !== null) : [];
   const shownMembers = members.filter((member) => accountPass(member.row)
     && (!subFilter || member.places.includes(subFilter))
-    && (mainGroupFilter === UNASSIGNED ? member.groupCount === 0 : !mainGroupFilter || member.entries.some((entry) => entry.row.group_id === mainGroupFilter)));
+    && (mainGroupFilter === UNASSIGNED
+      // 서브를 골랐으면 그 서브의 배정만 본다(못 읽은 서브는 '없음'이라고 할 수 없다)
+      ? (subFilter ? !member.lost.includes(subFilter) && !member.entries.some((entry) => entry.sub.id === subFilter && entry.group) : member.groupCount === 0)
+      : !mainGroupFilter || member.entries.some((entry) => entry.row.group_id === mainGroupFilter)));
   const placeName = (id: string) => {
     const sub = liveSubs.find((item) => item.id === id);
     return sub ? subName(sub) : data.projects.find((project) => project.workspace_id === id)?.workspace_name ?? "워크스페이스 미지정";
@@ -1181,11 +1187,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   );
   // 합친 칸의 툴팁 — 서브마다의 값(기간이 서로 다를 수 있다)
   const perSub = (person: MainPerson, value: (entry: MainPersonEntry) => string) => person.entries.map((entry) => `${subName(entry.sub)} ${value(entry)}`).join(" · ");
-  const mainTopups = shownSubs
+  const allTopups = liveSubs
     .flatMap((sub) => (sub.table?.credit?.topups ?? []).map((item) => ({ sub, item })))
     .sort((a, b) => b.item.day.localeCompare(a.item.day));
+  const mainTopups = allTopups.filter(({ sub }) => shownSubs.includes(sub)); // 기록 표만 서브 필터를 따른다 — 합계는 전체 기준
+  // 서브를 더한 합계 — 못 읽은 서브가 있으면 0·'없음'이라고 하지 않고, 더한 값에는 뺀 곳 수를 적는다
+  const subTotal = (value: string, empty: boolean, missing = liveSubs.filter((sub) => !sub.table).length) =>
+    !subTables ? "불러오는 중" : !missing ? value : empty ? "확인 안 됨" : `${value} (${missing}곳 제외)`;
   const mainRecurring = new Map<LimitPeriod, number>(); // 서브 정기 크레딧 합계 — 주기가 다르면 주기별로
-  for (const sub of shownSubs) {
+  for (const sub of liveSubs) {
     const limit = sub.table?.console_limit;
     if (limit?.credits) mainRecurring.set(limit.period, (mainRecurring.get(limit.period) ?? 0) + limit.credits);
   }
@@ -1395,13 +1405,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   );
   const groupCreditText = (group: MemberTableGroup | undefined) => (!group ? "—" : group.monthly_limit === null ? "∞" : `${credits(group.monthly_limit)} ${periodSuffix(group.limit_period)}`);
   const withGroups = Boolean(data.workspace_id); // 워크스페이스를 고르지 않으면 그룹이 없다
-  const memberTotals = (total: number, approved: number, available: number, joined: number, grouped: number) => (
+  const memberTotals = (total: number, approved: number, available: string, joined: number, grouped: string) => (
     <div className="mtable-table-summary" aria-label="멤버 요약">
       <div><span>멤버</span><strong>{total}명</strong></div>
       <div><span>MV Hub 승인</span><strong>{approved}명</strong></div>
-      <div><span>힉스필드 확인</span><strong>{available}명</strong></div>
+      <div><span>힉스필드 확인</span><strong>{available}</strong></div>
       <div><span>프로젝트 참여</span><strong>{joined}명</strong></div>
-      <div><span>그룹 배정</span><strong>{grouped}명</strong></div>
+      <div><span>그룹 배정</span><strong>{grouped}</strong></div>
     </div>
   );
   const joinedCount = (row: MemberTableRow) => activeProjects.filter((project) => isJoined(row, project.id)).length;
@@ -1414,19 +1424,20 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       <tbody>
         {member.places.map((id) => {
           const entry = member.entries.find((item) => item.sub.id === id);
+          const roleRow = entry?.row ?? member.row; // 작성자·잠금은 서브마다 다를 수 있다 — 그 서브의 줄로 보이고 저장한다
           const projects = activeProjects.filter((project) => (project.workspace_id ?? "") === id);
           return (
             <tr key={id}>
               <td><WorkspaceBadge name={placeName(id)} /></td>
               <td className="ro">{entry ? <GroupChip group={entry.group} /> : <span className="mtable-muted">{!subTables ? "불러오는 중" : member.lost.includes(id) ? "확인 안 됨" : "그룹 없음"}</span>}</td>
               <td className="ro num">{groupCreditText(entry?.group)}</td>
-              {!member.row.project_editable ? <td className="mtable-off">{projectLockText(member.row)}</td> : (
+              {!roleRow.project_editable ? <td className="mtable-off">{projectLockText(roleRow)}</td> : (
                 <td>
                   <div className="mtable-projs">
                     {projects.map((project) => (
                       <div key={project.id} className="mtable-proj">
                         <b title={project.name}>{project.name}</b>
-                        <div className={projectRoleClass(isJoined(member.row, project.id))}>{projectRoles(member.row, project)}</div>
+                        <div className={projectRoleClass(isJoined(roleRow, project.id))}>{projectRoles(roleRow, project)}</div>
                       </div>
                     ))}
                     {!projects.length ? <span className="mtable-muted">프로젝트 없음</span> : null}
@@ -1436,11 +1447,14 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             </tr>
           );
         })}
-        {!member.places.length ? <tr><td className="mtable-empty" colSpan={4}>{subTables ? "참여한 서브가 없습니다." : "서브를 불러오는 중"}</td></tr> : null}
+        {!member.places.length ? <tr><td className="mtable-empty" colSpan={4}>{!subTables ? "서브를 불러오는 중" : member.groupCount === null ? "불러오지 못한 서브가 있어 참여한 서브를 확인하지 못했습니다." : "참여한 서브가 없습니다."}</td></tr> : null}
       </tbody>
     </table>
   );
 
+  const groupTotal = liveSubs.reduce((sum, sub) => sum + (sub.table?.groups.length ?? 0), 0);
+  const groupedTotal = members.filter((member) => member.entries.some((entry) => entry.group)).length;
+  const availableTotal = members.filter((member) => member.available).length;
   // 그룹 현황 — 멤버 시트 맨 위(그룹 시트를 합침, Jay 2026-12-22). 메인은 서브마다 한 줄, 펼치면 그룹별 숫자.
   const groupOverview = mainMemberSheet ? <>
     <div className="mtable-section-head"><b>그룹 현황</b><span>서브 한 줄 · 펼치면 그룹별 숫자 · 고치기는 서브를 골라서</span></div>
@@ -1515,8 +1529,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     </div>
     <div className="mtable-table-summary" aria-label="그룹 요약">
       <div><span>서브</span><strong>{data.console_subs?.length ?? 0}곳</strong></div>
-      <div><span>그룹</span><strong>{liveSubs.reduce((sum, sub) => sum + (sub.table?.groups.length ?? 0), 0)}개</strong></div>
-      <div><span>그룹에 든 사람</span><strong>{members.filter((member) => member.entries.some((entry) => entry.group)).length}명</strong></div>
+      <div><span>그룹</span><strong>{subTotal(`${groupTotal}개`, !groupTotal)}</strong></div>
+      <div><span>그룹에 든 사람</span><strong>{subTotal(`${groupedTotal}명`, !groupedTotal)}</strong></div>
     </div>
   </> : <>
     <div className="mtable-section-head">
@@ -1746,7 +1760,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                             <span className="mtable-chips">
                               {member.places.slice(0, 3).map((id) => <WorkspaceBadge key={id} name={placeName(id)} />)}
                               {member.places.length > 3 ? <b className="mtable-muted">+{member.places.length - 3}</b> : null}
-                              {!member.places.length ? <span className="mtable-muted">{subTables ? "없음" : "불러오는 중"}</span> : null}
+                              {!member.places.length ? <span className="mtable-muted">{!subTables ? "불러오는 중" : member.groupCount === null ? "확인 안 됨" : "없음"}</span> : null}
                             </span>
                           </td>
                           <td className="num">{!row.project_editable ? <span className="mtable-muted">연결 전</span> : joined ? `${joined}개` : <span className="mtable-muted">없음</span>}</td>
@@ -1826,10 +1840,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             </div>
           )}
           {mainMemberSheet
-            ? memberTotals(members.length, members.filter((member) => member.row.status === "approved").length, members.filter((member) => member.available).length,
-              members.filter((member) => joinedCount(member.row)).length, members.filter((member) => member.groupCount).length)
-            : memberTotals(data.rows.length, data.rows.filter((row) => row.status === "approved").length, data.rows.filter((row) => row.is_available).length,
-              data.rows.filter((row) => joinedCount(row)).length, data.rows.filter((row) => row.group_id).length)}
+            ? memberTotals(members.length, members.filter((member) => member.row.status === "approved").length, subTotal(`${availableTotal}명`, !availableTotal),
+              members.filter((member) => joinedCount(member.row)).length, subTotal(`${groupedTotal}명`, !groupedTotal))
+            : memberTotals(data.rows.length, data.rows.filter((row) => row.status === "approved").length, `${data.rows.filter((row) => row.is_available).length}명`,
+              data.rows.filter((row) => joinedCount(row)).length, `${data.rows.filter((row) => row.group_id).length}명`)}
         </>
       ) : sheet === "projects" ? (
         !data.workspace_id ? (
@@ -2074,7 +2088,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                   </tr>
                 ))}
                 {subTables && !shownSubs.some((sub) => sub.table?.console_limit) && !mainTopups.length ? (
-                  <tr><td className="mtable-empty" colSpan={6}>표시할 크레딧 기록이 없습니다.</td></tr>
+                  <tr><td className="mtable-empty" colSpan={6}>{failedSubs.length ? "불러오지 못한 서브가 있어 크레딧 기록을 확인하지 못했습니다." : "표시할 크레딧 기록이 없습니다."}</td></tr>
                 ) : null}
               </tbody>
             </table>
@@ -2084,9 +2098,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
               <span>크레딧 풀(메인 잔액) · {formatBalanceTime(data.main_balance?.balance_meta ?? { basis: "legacy_snapshot", received_at_ms: data.main_balance?.seen_at ? timestampMs(data.main_balance.seen_at) : null })}</span>
               <strong>{data.main_balance?.credits == null ? "—" : credits(data.main_balance.credits)}</strong>
             </div>
-            <div><span>서브 정기 크레딧 합계</span><strong>{mainRecurring.size ? [...mainRecurring].map(([period, value]) => `${credits(value)} /${PERIOD_UNIT[period]}`).join(" · ") : "없음"}</strong></div>
-            <div><span>추가 크레딧 합계(전 기간)</span><strong>{mainTopups.length ? `+${credits(mainTopups.reduce((sum, { item }) => sum + item.credits, 0))}` : "없음"}</strong></div>
-            <div><span>서브</span><strong>{shownSubs.length}곳</strong></div>
+            <div><span>서브 정기 크레딧 합계</span><strong>{subTotal(mainRecurring.size ? [...mainRecurring].map(([period, value]) => `${credits(value)} /${PERIOD_UNIT[period]}`).join(" · ") : "없음", !mainRecurring.size)}</strong></div>
+            <div><span>추가 크레딧 합계(전 기간)</span><strong>{subTotal(allTopups.length ? `+${credits(allTopups.reduce((sum, { item }) => sum + item.credits, 0))}` : "없음", !allTopups.length, liveSubs.filter((sub) => !sub.table?.credit).length)}</strong></div>
+            <div><span>서브</span><strong>{data.console_subs?.length ?? 0}곳</strong></div>
           </div>
         </>
       ) : (

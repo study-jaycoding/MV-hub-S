@@ -1514,7 +1514,7 @@ it("메인 멤버 시트 = 한 줄 요약 + 펼치기 — 서브마다 그룹 �
   ];
   main.console_subs = ["subA", "subB", "subC"];
   main.rows = [row("a@x", { is_available: false, projects: { pa: ["creator"] } }), row("b@x"), row("c@x", { projects: { pc: ["creator"] } }), row("d@x", { uid: null, project_editable: false })];
-  const subA = subTable("subA", "A", 20000, [row("a@x", { group_id: "subA-g" }), row("d@x", { is_available: false })]);
+  const subA = subTable("subA", "A", 20000, [row("a@x", { group_id: "subA-g", projects: { pa: ["creator"] } }), row("d@x", { is_available: false })]);
   subA.groups = [{ ...subA.groups[0], used_period: 100 }, { ...group("subA-w", "Weekly"), limit_period: "week", used_period: 5 }];
   const subB = subTable("subB", "B", 400, [row("a@x"), row("b@x", { group_id: "subB-g" }), row("new@x")]);
   subB.groups = [{ ...subB.groups[0], used_period: 30 }];
@@ -1532,7 +1532,7 @@ it("메인 멤버 시트 = 한 줄 요약 + 펼치기 — 서브마다 그룹 �
     ["B", "Artist_test", "1명", "30", "3,480"],
     ["C", "불러오지 못했습니다 (offline)"],
   ]);
-  expect(host.querySelector('[aria-label="그룹 요약"]')!.textContent).toBe("서브3곳그룹3개그룹에 든 사람2명");
+  expect(host.querySelector('[aria-label="그룹 요약"]')!.textContent).toBe("서브3곳그룹3개 (1곳 제외)그룹에 든 사람2명 (1곳 제외)");
   const people = () => lines("멤버 관리").filter((cells) => cells.length === 8).map((cells) => [cells[1], cells[3], ...cells.slice(5)]);
   expect(people()).toEqual([
     ["a@x", "확인", "AB", "1개", "1개"], // 힉스필드 = 메인 줄이 아니라 속한 서브 모두 확인
@@ -1565,6 +1565,108 @@ it("메인 멤버 시트 = 한 줄 요약 + 펼치기 — 서브마다 그룹 �
   expect(host.querySelector('[aria-label="멤버 요약"]')!.textContent).toContain("멤버5명"); // 합계는 필터와 무관
 });
 
+// 관리 표 독립 리뷰(2026-12-22) — 메인 합본에서 서브마다 다른 작성자·못 읽은 서브·필터
+const reviewMain = async (subs: Record<string, MemberTableData | null>, rows: MemberTableRow[] = [row("a@x")]) => {
+  const main = mainTable();
+  const base = main.projects[0];
+  main.rows = rows;
+  main.console_subs = Object.keys(subs);
+  main.projects = [
+    { ...base, id: "pa", name: "A편", workspace_id: "subA", workspace_name: "A" },
+    { ...base, id: "pb", name: "B편", workspace_id: "subB", workspace_name: "B" },
+  ];
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    if (id && id in subs) { if (!subs[id]) throw new Error("offline"); return subs[id]; }
+    return main;
+  });
+  await mount("main"); await settle();
+};
+const summaryOf = (label: string) => host.querySelector(`[aria-label="${label}"]`)!.textContent!;
+const pickOption = async (label: string, value: string) => {
+  const select = host.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!;
+  await act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); });
+};
+const unfold = async (name: string) => { await act(async () => { host.querySelector<HTMLButtonElement>(`[aria-label="${name} 자세히"]`)!.click(); }); };
+const roleButton = (name: string, project: string, role: string) => [...[...host.querySelectorAll(`table[aria-label="${name} 서브별 참여"] .mtable-proj`)]
+  .find((item) => item.querySelector("b")!.textContent === project)!.querySelectorAll<HTMLButtonElement>("button.mtable-chip")].find((button) => button.textContent === role)!;
+
+it("메인에 없는 사람의 역할은 그 서브가 보고한 작성자에게 저장하고, 서브의 작성자 충돌 잠금을 지킨다", async () => {
+  mocks.setProjectRoles.mockResolvedValue([]);
+  await reviewMain({
+    subA: subTable("subA", "A", 1, [row("new@x", { uid: "uA", projects: { pa: ["creator"] } }), row("lock@x", { uid: "uL" })]),
+    subB: subTable("subB", "B", 1, [row("new@x", { uid: "uB", projects: { pb: ["creator"] } }), row("lock@x", { uid: "uL", project_editable: false, project_lock: "uid_conflict" })]),
+  });
+  await unfold("new");
+  await act(async () => { roleButton("new", "B편", "Supervisor").click(); });
+  await settle();
+  expect(mocks.setProjectRoles.mock.calls).toEqual([["pb", "uB", ["creator", "supervisor"]]]);
+  await unfold("lock");
+  const locked = [...host.querySelectorAll('table[aria-label="lock 서브별 참여"] > tbody > tr')].map((tr) => Boolean(tr.querySelector(".mtable-off")));
+  expect(locked).toEqual([false, true]);
+});
+
+it("메인에 없는 사람의 역할 두 개를 잇달아 바꿔도 앞의 역할이 빠지지 않는다 — 저장 전에 떠난 서브 조회가 늦게 와도", async () => {
+  let release = () => {};
+  mocks.setProjectRoles.mockImplementation(() => new Promise<never[]>((resolve) => { release = () => resolve([]); }));
+  const subA = subTable("subA", "A", 1, [row("new@x", { uid: "uA", projects: { pa: ["creator"] } })]);
+  await reviewMain({ subA });
+  let late: (value: MemberTableData) => void = () => {};
+  const answer = mocks.memberTable.getMockImplementation()!;
+  mocks.memberTable.mockImplementation((id?: string) => (id === "subA" ? new Promise<MemberTableData>((resolve) => { late = resolve; }) : answer(id).then((main: MemberTableData) => ({ ...main, console_subs: [...main.console_subs!] }))));
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); });
+  await settle();
+  await unfold("new");
+  await act(async () => { roleButton("new", "A편", "Supervisor").click(); });
+  await act(async () => { late(subA); });
+  await settle();
+  await act(async () => { roleButton("new", "A편", "PM").click(); });
+  await act(async () => { release(); }); await settle();
+  await act(async () => { release(); }); await settle();
+  const [first, second] = mocks.setProjectRoles.mock.calls;
+  expect(first).toEqual(["pa", "uA", ["creator", "supervisor"]]);
+  expect(second[2]).toHaveLength(3);
+  expect(second[2].slice(0, 2)).toEqual(["creator", "supervisor"]);
+});
+
+it("서브를 불러오지 못하면 참여 서브·그룹·크레딧 합계를 '없음'이나 0 으로 적지 않는다", async () => {
+  await reviewMain({ subA: null });
+  const cells = [...host.querySelectorAll('table[aria-label="멤버 관리"] > tbody > tr')[0].children].map((td) => td.textContent);
+  expect(cells[5]).toBe("확인 안 됨");
+  await unfold("a");
+  expect(host.querySelector('table[aria-label="a 서브별 참여"]')!.textContent).not.toContain("참여한 서브가 없습니다");
+  expect(summaryOf("그룹 요약")).toBe("서브1곳그룹확인 안 됨그룹에 든 사람확인 안 됨");
+  expect(summaryOf("멤버 요약")).toContain("그룹 배정확인 안 됨");
+  await openSheet("크레딧 관리"); await settle();
+  expect(summaryOf("메인 크레딧 요약")).toContain("서브 정기 크레딧 합계확인 안 됨");
+  expect(summaryOf("메인 크레딧 요약")).toContain("추가 크레딧 합계(전 기간)확인 안 됨");
+  expect(host.querySelector('table[aria-label="크레딧 기록"]')!.textContent).not.toContain("표시할 크레딧 기록이 없습니다");
+});
+
+it("메인 크레딧 합계는 서브 필터와 무관하고, 못 읽은 서브는 뺐다고 적는다", async () => {
+  await reviewMain({
+    subA: subTable("subA", "A", 20000, [row("a@x")], { topups: [{ id: "t1", day: "2026-09-22", credits: 100, note: null }] }),
+    subB: subTable("subB", "B", 400, [row("a@x")], { topups: [{ id: "t2", day: "2026-09-25", credits: 50, note: null }] }),
+    subC: null,
+  });
+  await openSheet("크레딧 관리"); await settle();
+  const before = summaryOf("메인 크레딧 요약");
+  expect(before).toContain("20,400 /월 (1곳 제외)");
+  expect(before).toContain("+150 (1곳 제외)");
+  expect(before).toContain("서브3곳");
+  await pickOption("서브 필터", "subA");
+  expect(summaryOf("메인 크레딧 요약")).toBe(before);
+});
+
+it("서브와 '그룹 없음'을 함께 고르면 고른 서브에서 그룹이 없는 사람이 나온다", async () => {
+  await reviewMain({
+    subA: subTable("subA", "A", 1, [row("a@x", { group_id: "subA-g" }), row("b@x")]),
+    subB: subTable("subB", "B", 1, [row("a@x"), row("b@x", { group_id: "subB-g" })]),
+  }, [row("a@x"), row("b@x")]);
+  await pickOption("서브 필터", "subB");
+  await pickOption("그룹 필터", [...host.querySelectorAll<HTMLOptionElement>('[aria-label="그룹 필터"] option')].find((option) => option.textContent === "그룹 없음")!.value);
+  const emails = [...host.querySelectorAll('table[aria-label="멤버 관리"] > tbody > tr:not(.mtable-new-row)')].map((tr) => tr.children[1]?.textContent);
+  expect(emails).toEqual(["a@x"]);
+});
 it("메인 합본도 시스템 부트스트랩 계정을 싣지 않는다(메인 표와 같게 — Codex main 검토 P2-1)", async () => {
   const subA = subTable("subA", "A", 100, [row("a@x"), row("admin@millionvolt.com")]);
   mocks.memberTable.mockImplementation(async (id?: string) => (id === "subA" ? subA : { ...mainTable(), console_subs: ["subA"] }));
