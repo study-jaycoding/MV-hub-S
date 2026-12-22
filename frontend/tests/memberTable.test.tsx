@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // 관리 표(docs/MEMBER_TABLE_DESIGN.md) — 표에는 자기만의 쓰기 API 가 없다. 칸마다 기존 API 를 부르고, 큐가 비면 표를 다시 읽는다.
+import { setAuthToken } from "../src/lib/http";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -1979,6 +1980,35 @@ it("다른 서브에서 확인된 사람도 새로 읽지 못한 서브가 생�
   await openMemberAdd(); await submitMemberAdd(); await settle();
   expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
   expect(summaryOf("멤버 요약")).toContain("힉스필드 확인0명");
+});
+
+it("못 읽은 서브로 거르면 메인 줄의 참여만 보고 사람을 세지 않는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("b@x")]), subB: null }, [row("a@x", { projects: { pb: ["creator"] } }), row("b@x")]);
+  await pickOption("서브 필터", "subB");
+  expect(host.querySelector(".mtable-filter-count")!.textContent).toBe("확인 안 됨");
+  const list = host.querySelector('table[aria-label="멤버 관리"] > tbody')!.textContent;
+  expect(list).not.toContain("a@x");
+  expect(list).toContain("확인 안 됨");
+});
+
+it("참여자를 확인하는 사이 로그인 계정이 바뀌면 역할을 보내지 않고, 줄 서 있던 다른 저장도 보내지 않는다", async () => {
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x", { projects: { p1: ["creator"] } }), row("b@x")]));
+  serverRoles = { "p1|u_a": ["creator"] };
+  await mount();
+  let answer = (_: unknown) => {};
+  mocks.projectMembers.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  const line = (index: number) => host.querySelectorAll('table[aria-label="멤버 관리"] > tbody > tr')[index];
+  try {
+    await act(async () => { [...line(0).querySelectorAll<HTMLButtonElement>("button.mtable-chip")].find((chip) => chip.textContent === "PM")!.click(); });
+    const select = line(1).querySelector<HTMLSelectElement>("select")!;
+    await act(async () => { select.value = "g2"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { setAuthToken("other"); answer([{ uid: "u_a", name: "a", roles: ["creator"] }]); }); await settle();
+    expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+    expect(mocks.saveCreditPlan).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("연결이나 계정이 바뀌어");
+    await act(async () => { [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent!.includes("다시 저장"))!.click(); }); await settle();
+    expect(mocks.saveCreditPlan).not.toHaveBeenCalled(); // 앞 계정에서 고른 값은 다시 저장으로도 보내지 않는다
+  } finally { setAuthToken(null); }
 });
 
 it("메인 목록이 오래됐어도 '멤버 추가'는 보내기 직전 서버의 참여자를 보고, 이미 참여 중이면 역할을 덮어쓰지 않는다", async () => {

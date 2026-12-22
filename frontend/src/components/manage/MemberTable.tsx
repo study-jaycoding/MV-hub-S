@@ -128,6 +128,12 @@ interface PlanningDraft {
 }
 
 /** 저장을 걸었고 그 뒤로 아직 새로 읽지 못한 역할 칸. failed = 다시 읽기까지 끝났는데도 못 읽었다(다음 저장이 걸릴 때 적는다) */
+/** 지금 연결·로그인. 저장을 건 뒤 바뀌었으면 다른 곳에 저장하지 않도록 보내지 않는다 */
+const identity = () => JSON.stringify([getAccountNamespace(), getConnectionKey(), getAuthToken()]);
+const requireIdentity = (from: string) => {
+  if (from !== identity()) throw new Error("그사이 연결이나 계정이 바뀌어 보내지 않았습니다. 새로 읽은 값에서 다시 골라 주세요.");
+};
+
 interface RoleCell { uid: string; projectId: string; failed?: boolean }
 
 // 렌더 폴더 칸 — 이 PC 설정(서브스페이스 폴더 창과 같은 API·규칙)
@@ -409,7 +415,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const groupDeleteRef = useRef<HTMLDivElement>(null);
   useModalFocus(groupDeleteRef, Boolean(groupDeleting));
   useEscapeClose(() => setGroupDeleting(null), Boolean(groupDeleting), true, true);
-  const [retries, setRetries] = useState<{ key: string; label: string; operation: () => Promise<void> }[]>([]);
+  const [retries, setRetries] = useState<{ key: string; label: string; from: string; operation: () => Promise<void> }[]>([]);
   const [statusBusy, setStatusBusy] = useState(false); // 서브스페이스 서브 상태 반영 중(서브 전체 — §16)
   const [folders, setFolders] = useState<Record<string, FolderCell>>({}); // 렌더 폴더(이 PC)
   const [dragProject, setDragProject] = useState<string | null>(null);
@@ -573,18 +579,20 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   );
 
   // 저장 한 건 — 걸 때와 끝날 때 epoch 를 올려 그 사이의 조회를 무효로 만든다.
-  const save = (operation: () => Promise<void>, retained?: { key: string; label: string }) => {
+  const save = (operation: () => Promise<void>, retained?: { key: string; label: string; from?: string }) => {
     if (!busyRef.current) setUnreadRoles((cells) => cells.map((cell) => ({ ...cell, failed: true })));
     epochRef.current += 1;
     savingRef.current += 1;
     savedRef.current = true;
     holdRoles(1);
+    const from = retained?.from ?? identity(); // 다시 저장은 처음 고른 때의 연결로 본다
     void queue.enqueue(async () => {
       try {
+        requireIdentity(from);
         await operation();
         if (retained) setRetries((current) => current.filter((retry) => retry.key !== retained.key));
       } catch (reason) {
-        if (retained) setRetries((current) => [...current.filter((retry) => retry.key !== retained.key), { ...retained, operation }]);
+        if (retained) setRetries((current) => [...current.filter((retry) => retry.key !== retained.key), { ...retained, from, operation }]);
         throw reason;
       } finally {
         epochRef.current += 1;
@@ -896,12 +904,14 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const saveRoles = (uid: string, project: { id: string; name: string }, name: string, base: string[] | null, roles: string[],
     { done, fail }: { done?: () => void; fail?: (reason: unknown) => void } = {}) => {
     if (busyRef.current) return;
+    const from = identity();
     save(async () => {
       try {
         const now = (await api.projectMembers(project.id)).find((member) => member.uid === uid)?.roles ?? null;
         if ((now && [...now].sort().join()) !== (base && [...base].sort().join())) {
           throw new Error(base ? "그사이 역할이 바뀌어 보내지 않았습니다. 새로 읽은 값에서 다시 골라 주세요." : "이미 이 프로젝트에 참여한 계정입니다. 표에서 역할을 바꿔 주세요.");
         }
+        requireIdentity(from);
         if (roles.length) await api.setProjectRoles(project.id, uid, roles);
         else await api.removeProjectMember(project.id, uid);
       } catch (reason) {
@@ -1268,7 +1278,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const passes = (member: MainMember) => accountPass(member.row, roleUid(member, filters.members.project));
   const listUnknown = filterUnknown.length > 0 || Boolean(subFilter && members.some((member) => passes(member) && placeUnknown(member, subFilter)));
   const shownMembers = members.filter((member) => passes(member)
-    && (!subFilter || (member.places.includes(subFilter) && !placeUnknown(member, subFilter)))
+    && (!subFilter || (member.places.includes(subFilter) && !member.unread.includes(subFilter) && !placeUnknown(member, subFilter)))
     && (mainGroupFilter === UNASSIGNED
       // 서브를 골랐으면 그 서브의 배정만 본다(못 읽은 서브는 '없음'이라고 할 수 없다)
       ? (subFilter ? !member.unread.includes(subFilter) && !member.entries.some((entry) => entry.sub.id === subFilter && entry.group) : member.groupCount === 0)
