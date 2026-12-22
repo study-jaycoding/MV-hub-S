@@ -379,6 +379,7 @@ def main(gate: Any = None) -> int:
     started = next_shape = quick_at = 0.0  # quick_at 전에는 앞당기지 않는다
     quick = retried = False
     opened = None  # 지금 열린 프로젝트
+    locked = None  # 다른 프로세스가 문을 쥐어 못 보기 시작한 시각
     while True:
         if time.monotonic() - last_beat >= BEAT_SECONDS:
             print(BEAT_LINE, flush=True)
@@ -388,6 +389,7 @@ def main(gate: Any = None) -> int:
                 if scan is not None:
                     next_scan = quick_at = time.monotonic() + max(3.0, scan.work * 10)
                     scan = None
+                locked = locked or time.monotonic()
                 time.sleep(max(0.5, POLL_SECONDS))  # 다른 프로세스가 Resolve 를 바꾸는 중 — 이 바퀴는 읽지 않는다
                 continue
         except OSError:
@@ -399,6 +401,10 @@ def main(gate: Any = None) -> int:
         finally:
             gate.release()
         now = time.monotonic()
+        if locked and now - locked >= 1.0 and last:  # 그사이의 편집을 못 봤다 — 아래의 타임라인 전환과 같다
+            last.held, last.unsure = None, now
+            scan_number += 1
+        locked = None
         if fingerprint != previous:
             last_change = now
             print(
@@ -466,6 +472,10 @@ def main(gate: Any = None) -> int:
                 kept = quick and started < next_scan and report is not None and last is not None and scan.items == last.items
                 next_scan = max(ended + scan.work, min(next_scan, rest)) if kept else rest  # 그래도 읽은 만큼은 쉰다
                 if report is not None:
+                    shape = timeline_shape(resolve, gate)
+                    if shape != basis:  # 읽는 도중의 편집 — 놓인 항목과 사용 값이 서로 다른 때의 것일 수 있다
+                        scan.held, scan.unsure = None, ended
+                        scan.moved = scan.moved or bool(shape and basis)  # 못 읽은 것까지 치면 느린 확인이 끝나지 않을 수 있다
                     if scan.moved or last and (scan.tab != last.tab or last.sighted and not scan.sighted):
                         scan_number += 1  # 위와 같다 — 읽는 도중이나 모양을 못 읽은 사이에 옮겼거나, 다시 놓았는지 이번에는 볼 수 없다
                     base, last = basis, scan

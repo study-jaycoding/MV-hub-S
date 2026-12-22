@@ -1603,6 +1603,35 @@ def test_change_seen_by_the_recheck_starts_the_confirmation_again(saved):
         assert not gone or gone[0] <= cut + 0.4, (cut, history)  # 다시 놓기 전에 지운 것은 맞다
 
 
+def test_edit_during_a_scan_is_not_a_basis_for_a_quick_removal(saved):
+    # 다른 타임라인에서도 쓰는 클립을 읽는 도중에 뺀다. 놓인 수와 사용 횟수가 우연히 맞고, 다음에 읽을 때 사용이 잠깐 0 이다.
+    for n in range(45):
+        cut = 8.0 + n * 0.1
+        history = saved([(1.0, lay([4, 1], [4])), (cut, lay([1], [4])), (cut + 0.35, lay([1], [4], wrong=[4])), (cut + 2.4, lay([1], [4]))], 20, cost=0.05)
+        assert all("g4" in marks for at, marks in history if at > 5), (cut, history)
+
+
+def test_put_back_during_the_second_read_keeps_its_mark(saved):
+    # 확인하는 둘째 읽기가 놓인 항목을 지나간 뒤 다시 놓는다. 그때 사용이 잠깐 0 이다.
+    for n in range(45):
+        back = 11.0 + n * 0.05
+        history = saved([(1.0, lay([4, 1])), (8.1, lay([1, None])), (back, lay([4, 1, None], wrong=[4])), (back + 0.6, lay([4, 1, None]))], 24, cost=0.05)
+        gone = [at for at, marks in history if at > 5 and "g4" not in marks]
+        assert not gone or gone[0] <= back, (back, history)
+
+
+def test_locked_gate_hides_edits_so_the_old_basis_is_dropped(saved):
+    span = [0.0, 0.0]
+    gate = SimpleNamespace(acquire=lambda wait=0.0: not span[0] <= worker.time.monotonic() < span[1], release=lambda: None)
+    for n in range(10):
+        span[:] = 7.5 + n * 0.1, 11.5 + n * 0.1
+        # 문이 막힌 사이 다른 타임라인에도 놓고 돌아와 뺀다. 풀린 뒤 사용이 잠깐 0 이다.
+        history = saved([(1.0, lay([0, 1])), (9.0, tab("t2", lay([0, 1], [0]))), (10.0, tab("t1", lay([1], [0], wrong=[0]))), (14.0, lay([1], [0]))], 24, gate=gate)
+        assert all("g0" in marks for at, marks in history if at > 5), (span, history)
+    # 정말 뺐으면 끝내 사라진다.
+    assert saved([(1.0, lay([0, 1])), (9.0, lay([1]))], 24, gate=gate)[-1][1] == {"g1"}
+
+
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
     with db.get_connection() as conn:
         conn.execute("INSERT INTO generation(id,worker_id,project_id,prompt,status) VALUES('g9','me','p','x','done')")
