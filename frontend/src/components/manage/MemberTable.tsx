@@ -434,6 +434,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   // 저장이 걸리거나 끝날 때마다 올린다 — 그 사이에 떠난 조회(reloadSignal 등)는 저장 전 값일 수 있어 버린다.
   // 안 버리면 낡은 revision 이 creditRef 를 덮어 다음 그룹 저장이 409 로 사라진다(코덱스 P1). 큐가 비면 어차피 다시 읽는다.
   const epochRef = useRef(0);
+  const mainReadRef = useRef(-1); // 저장이 모두 반영된 메인 표를 읽은 때의 epoch
   const savingRef = useRef(0); // 걸려 있거나 진행 중인 저장 수 — 0 일 때 떠난 조회만 저장이 모두 반영된 값이다
 
   const load = useCallback(async () => {
@@ -460,6 +461,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         rows: [...next.rows, ...previous.rows.filter((row) => inlineDirtyRef.current.has(row.email) && !next.rows.some((item) => item.email === row.email))],
       } : next);
       // 메인의 서브 프로젝트 역할은 서브 표의 줄로 보인다 — 그 서브를 새로 읽었을 때 푼다
+      if (settled) mainReadRef.current = epoch;
       if (settled) settleRoleEdits(next.projects.filter((project) => !next.console_subs?.includes(project.workspace_id ?? "")).map((project) => project.id));
       setError("");
     } catch (reason) {
@@ -514,7 +516,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     if (!mainSubs?.length) { setSubTables(null); return; }
     void Promise.allSettled(mainSubs.map((id) => manageApi.memberTable(id))).then((settled) => {
       if (subRequestRef.current !== requestId || epochRef.current !== epoch || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken()) return;
-      if (saved) settleRoleEdits(settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])));
+      // 메인 표가 옛것이면(다시 읽기 실패) 서브 명단에 없는 사람의 저장한 역할이 사라지므로 얹은 채 둔다
+      if (saved && mainReadRef.current === epoch) settleRoleEdits(settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])));
       setSubTables(mainSubs.map((id, index) => {
         const result = settled[index];
         return result.status === "fulfilled" ? { id, table: withoutSystemRows(result.value), error: "" } : { id, table: null, error: errorText(result.reason) };
