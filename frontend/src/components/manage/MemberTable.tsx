@@ -1,10 +1,10 @@
 import { UsageBasis } from "../common/UsageBasis";
-// PM 대시보드 '관리 표' — 엑셀 시트처럼 멤버·그룹·크레딧을 나눠 보고, 편집 가능한 칸은 바로 저장한다.
+// PM 대시보드 '관리 표' — 엑셀 시트처럼 멤버(그룹 포함)·프로젝트·크레딧을 나눠 보고, 편집 가능한 칸은 바로 저장한다.
 // 설계: docs/MEMBER_TABLE_DESIGN.md. 표에는 자기만의 쓰기 API 가 없다 — 칸마다 기존 API 를 부른다(권한·감사 그대로).
 // 저장은 직렬 큐 하나로 줄 세우고, 큐가 비면 성공·실패와 관계없이 표를 다시 읽는다(다른 창·다른 사람의 변경은 큐 밖이다).
 // 재조회는 서버 표시만 갱신한다. 편집 기준과 실패한 저장 의도는 성공할 때까지 보존한다.
 import { useEscapeClose } from "../../lib/useEscapeClose";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SelectHTMLAttributes } from "react";
 import { api } from "../../api";
 import {
   acceptDecimal,
@@ -37,7 +37,7 @@ import { formatBalanceTime, timestampMs } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { getAccountNamespace, getConnectionKey } from "../../lib/accountScope";
 import { getAuthToken } from "../../lib/http";
-import { unknownUsageLabel } from "../../lib/creditUsage";
+import { unknownUsageLabel, usageBasisText, usagePeriodText, type UsageBasis as Basis } from "../../lib/creditUsage";
 import { errorDetail, isHttpStatus, isRouteMissing } from "../../lib/http";
 import { holdUnload } from "../../lib/unloadGuard";
 import { useModalFocus } from "../../lib/keyGate";
@@ -46,6 +46,7 @@ import {
   applyProjectRoles,
   creditAccessors,
   fillReorder,
+  mainMembers,
   mainPeople,
   groupAssignBody,
   groupColorBody,
@@ -56,6 +57,7 @@ import {
   matchesMemberQuery,
   type MemberTableData,
   type MemberTableGroup,
+  type MainMember,
   type MainPerson,
   type MainPersonEntry,
   type MemberTableRow,
@@ -69,6 +71,7 @@ import {
   validateProjectPlanning,
 } from "../../lib/projectPlanning";
 import { defaultProjectRoles, GLOBAL_ROLE_LABEL, PROJECT_ROLE_LABEL, PROJECT_ROLES, type Member } from "../../types";
+import { ChevronIcon } from "../common/ViewIcons";
 import { GroupEditor } from "./CreditPlanFields";
 import { PROJECT_STATUS_OPTIONS } from "./ProjectPlanningDialog";
 import type { Planning } from "./types";
@@ -91,7 +94,7 @@ import { ManageEditCancelled, useManageEditConflict } from "./useManageEditConfl
 const STATUS_LABEL: Record<string, string> = { approved: "승인", pending: "대기", rejected: "거절" };
 const short = (label: string | undefined, fallback: string) => (label ? label.split(" · ")[0] : fallback);
 // 크레딧 표기는 공용 계약을 따른다(소수 2자리 — 0.12 를 0 으로 찍던 옛 버릇을 막는다). 이름만 짧게 빌린다.
-type TableSheet = "members" | "projects" | "groups" | "credits";
+type TableSheet = "members" | "projects" | "credits";
 
 // 시스템 부트스트랩 계정은 관리 화면 어디에도 보이지 않는다(관리자 창과 같게) — 메인 표·서브 합본 모두(Codex main 검토 P2-1)
 const withoutSystemRows = (table: MemberTableData): MemberTableData =>
@@ -102,9 +105,8 @@ const GLOBAL_ROLE_SET = new Set<string>(GLOBAL_ROLE_ORDER);
 const GROUP_COLOR_NAMES = ["라임", "초록", "청록", "시안", "파랑", "인디고", "보라", "핑크", "빨강", "주황", "노랑", "회색"];
 
 interface TableFilters {
-  members: { status: string; role: string; project: string };
+  members: { status: string; role: string; project: string; group: string; sub: string };
   projects: { status: string };
-  groups: { group: string; sub: string };
   credits: { group: string; usage: string; sub: string }; // sub = 메인 합본에서 고른 서브
 }
 
@@ -141,6 +143,25 @@ function GroupChip({ group }: { group: MemberTableGroup | undefined }) {
     <span className="mtable-dim">그룹 없음</span>
   );
 }
+
+/** 펼쳐 고르는 알약 — 진짜 select 를 그대로 쓰고 모양만 알약으로(키보드·읽어 주기 유지). */
+function PillSelect({ className = "", style, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <span className={`mtable-pick ${className}`} style={style}>
+      <select {...props} />
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+    </span>
+  );
+}
+
+function AvailableChip({ value }: { value: boolean | null }) {
+  return value == null ? <>—</> : <span className={`wc-chip${value ? " ok" : " pend"}`}>{value ? "확인" : "확인 전"}</span>;
+}
+
+const WorkspaceBadge = ({ name }: { name: string }) => <span className="admin-badge proj-workspace-badge">{name}</span>;
+
+const usageBasisKey = (value: Basis | null | undefined, t: (text: string) => string) =>
+  value?.basis ? `${usageBasisText(value, t)}|${usagePeriodText(value)}|${value.collected_at_ms ?? ""}` : "";
 
 function GroupColorInput({ label, color, disabled, onCommit }: {
   label: string;
@@ -333,9 +354,8 @@ function GroupLimitInput({ label, value, disabled, onCommit, onDirtyChange, fiel
 }
 
 const emptyFilters = (): TableFilters => ({
-  members: { status: "", role: "", project: "" },
+  members: { status: "", role: "", project: "", group: "", sub: "" },
   projects: { status: "" },
-  groups: { group: "", sub: "" },
   credits: { group: "", usage: "", sub: "" },
 });
 
@@ -381,7 +401,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const [folders, setFolders] = useState<Record<string, FolderCell>>({}); // 렌더 폴더(이 PC)
   const [dragProject, setDragProject] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false); // 참가시키기 창
-  const [subTables, setSubTables] = useState<SubCreditTable[] | null>(null); // 메인 크레딧 시트 합본(서브 관리 표들)
+  const [subTables, setSubTables] = useState<SubCreditTable[] | null>(null); // 메인 멤버·크레딧 시트 합본(서브 관리 표들)
+  const [openRows, setOpenRows] = useState<Set<string>>(new Set()); // 메인 멤버 시트에서 펼친 줄(sub:<id> · person:<email>)
   const subRequestRef = useRef(0);
   const topupSourceRef = useRef<CreditPlanSettings | null>(null);
   const inlineDirtyRef = useRef(new Set<string>());
@@ -455,12 +476,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     setAddOpen(false);
     setDragProject(null);
     // 그룹·서브 필터는 워크스페이스마다 다른 id — 넘어가면 새 표의 줄을 모두 숨길 수 있다(Codex 코드 리뷰)
-    setFilters((current) => ({ ...current, groups: { group: "", sub: "" }, credits: { ...current.credits, group: "", sub: "" } }));
+    setFilters((current) => ({ ...current, members: { ...current.members, group: "", sub: "" }, credits: { ...current.credits, group: "", sub: "" } }));
+    setOpenRows(new Set());
   }, [workspaceId]);
 
-  // 메인 크레딧 시트 = 서브 관리 표 합본 — 크레딧 시트를 열었을 때만, 메인 표를 다시 읽을 때마다 서브도 다시 읽는다(같은 계산·같은 숫자).
+  // 메인 멤버·크레딧 시트 = 서브 관리 표 합본 — 그 시트를 열었을 때만, 메인 표를 다시 읽을 때마다 서브도 다시 읽는다(같은 계산·같은 숫자).
   // 요청 번호로 늦은 응답(다른 워크스페이스·옛 조회)을 버린다(Codex 설계 검토). 새 합본이 올 때까지 앞 합본을 두고, 워크스페이스·시트가 바뀌면 비운다.
-  const mainSubs = data && data.workspace_id === (workspaceId || null) && (sheet === "groups" || (sheet === "credits" && data.credit))
+  const mainSubs = data && data.workspace_id === (workspaceId || null) && (sheet === "members" || (sheet === "credits" && data.credit))
     ? data.console_subs ?? null : null;
   useEffect(() => {
     const requestId = ++subRequestRef.current;
@@ -1069,24 +1091,22 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   if (!data) return <>{headBar}<div className="usage-loading">관리 표를 불러오는 중</div></>;
 
   const groupById = new Map(data.groups.map((group) => [group.id, group]));
-  // 그룹 배정 칸 — 그룹 시트·크레딧 시트가 같은 칸(같은 `groupAssignBody` 저장, §16)
+  // 그룹 배정 칸 — 멤버 시트·크레딧 시트가 같은 칸(같은 `groupAssignBody` 저장, §16)
   const groupCell = (row: MemberTableRow) => {
     const group = row.group_id ? groupById.get(row.group_id) : undefined;
     return canGroup ? (
-      <span className="mtable-group-select">
-        <select
-          className={group ? "mtable-chip mtable-group-chip" : undefined}
-          style={group ? groupColorStyle(group.color) : undefined}
-          aria-label={`${row.name} 크레딧 그룹`}
-          value={row.group_id ?? ""}
-          onChange={(event) => setGroup(row, event.target.value || null)}
-        >
-          <option value="">그룹 없음</option>
-          {data.groups.map((item) => (
-            <option key={item.id} value={item.id}>{item.name}</option>
-          ))}
-        </select>
-      </span>
+      <PillSelect
+        className={group ? "mtable-group-chip" : ""}
+        style={group ? groupColorStyle(group.color) : undefined}
+        aria-label={`${row.name} 크레딧 그룹`}
+        value={row.group_id ?? ""}
+        onChange={(event) => setGroup(row, event.target.value || null)}
+      >
+        <option value="">그룹 없음</option>
+        {data.groups.map((item) => (
+          <option key={item.id} value={item.id}>{item.name}</option>
+        ))}
+      </PillSelect>
     ) : (
       <GroupChip group={group} />
     );
@@ -1098,7 +1118,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   // 몫·사용 읽기 — 메인 합본(서브 표마다)과 같은 계산(lib `creditAccessors`, 구서버면 칸을 잠근다)
   const { quotaSupported, quotaOf, unlimitedOf, usageOf } = creditAccessors(data);
   const quotaLock = quotaSupported ? "" : "공유 서버를 업데이트하면 사람별 할당 크레딧을 정할 수 있습니다";
-  // 그룹·사용 상태 필터 — 그룹·크레딧 시트와 메인 합본(서브 표마다 그 표의 사용 계산)이 같이 쓴다
+  // 그룹·사용 상태 필터 — 멤버·크레딧 시트와 메인 합본(서브 표마다 그 표의 사용 계산)이 같이 쓴다
   const groupPass = (row: MemberTableRow, groupFilter: string) =>
     !(groupFilter === UNASSIGNED ? row.group_id : groupFilter && row.group_id !== groupFilter);
   const usagePass = (used: MemberTableRow["usage"]) => {
@@ -1107,27 +1127,25 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     if (usage === "unused") return Boolean(used && used.credits === 0);
     return usage !== "unknown" || Boolean(used && used.unknown > 0);
   };
+  const accountPass = (row: MemberTableRow) => {
+    const filter = filters.members;
+    return matchesMemberQuery(row, query)
+      && (!filter.status || (row.status ?? "none") === filter.status)
+      && (!filter.role || row.global_roles.includes(filter.role))
+      && (!filter.project || Boolean(row.projects[filter.project]?.length));
+  };
   const rows = data.rows.filter((row) => {
     if (sheet === "projects") return true;
-    if (!matchesMemberQuery(row, query)) return false;
-    if (sheet === "members") {
-      const filter = filters.members;
-      if (filter.status && (row.status ?? "none") !== filter.status) return false;
-      if (filter.role && !row.global_roles.includes(filter.role)) return false;
-      if (filter.project && !(row.projects[filter.project]?.length)) return false;
-    } else {
-      if (!groupPass(row, sheet === "groups" ? filters.groups.group : filters.credits.group)) return false;
-      if (sheet === "credits" && !usagePass(usageOf(row))) return false;
-    }
-    return true;
+    if (sheet === "members") return accountPass(row) && groupPass(row, filters.members.group);
+    return matchesMemberQuery(row, query) && groupPass(row, filters.credits.group) && usagePass(usageOf(row));
   });
-  // 메인 크레딧·그룹 시트 = 서브 관리 표 합본(Jay 2026-09-30) — 서버가 서브 목록을 줄 때만(구서버는 종전 메인 표).
-  // 줄 = 계정 하나. 그 사람이 속한 서브만 '서브 / 그룹' 칩으로, 숫자는 서브 값을 더한다(lib `mainPeople`) — 서브마다 기간이 달라 칸 툴팁에 서브별 값.
-  const mainGroups = sheet === "groups" && Boolean(data.console_subs);
+  // 메인 멤버·크레딧 시트 = 서브 관리 표 합본(Jay 2026-09-30 · 2026-12-22) — 서버가 서브 목록을 줄 때만(구서버는 종전 메인 표).
+  // 줄 = 계정 하나. 멤버 시트는 한 줄 요약을 펼쳐 서브별로 보고, 크레딧 시트는 서브 값을 더한다(칸 툴팁에 서브별 값).
+  const mainMemberSheet = sheet === "members" && Boolean(data.console_subs);
   const mainCredit = sheet === "credits" && Boolean(data.console_subs) && Boolean(data.credit);
   const mainBlocked = sheet === "credits" && Boolean(data.console_subs) && !data.credit;
-  const mainView = mainGroups || mainCredit;
-  const mainFilter = sheet === "groups" ? filters.groups : filters.credits;
+  const mainView = mainMemberSheet || mainCredit;
+  const mainFilter = sheet === "members" ? filters.members : filters.credits;
   const subName = (sub: SubCreditTable) => sub.table?.console_limit?.workspace_name
     ?? data.projects.find((project) => project.workspace_id === sub.id)?.workspace_name ?? sub.id;
   // 지금 메인 목록에 있는 서브만(다시 읽는 사이 내린 서브의 옛 합본은 빼고), 고른 서브가 목록에서 빠졌으면 전체로
@@ -1136,17 +1154,36 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const shownSubs = liveSubs.filter((sub) => !subFilter || sub.id === subFilter);
   const mainGroupFilter = mainFilter.group === UNASSIGNED || shownSubs.some((sub) => sub.table?.groups.some((group) => group.id === mainFilter.group))
     ? mainFilter.group : "";
-  // 크레딧 시트는 크레딧을 읽은 서브만 더한다(못 읽은 서브는 따로 줄) · 그룹 시트는 배정만 보므로 크레딧 없이도
-  const mainPersons = mainView ? mainPeople(mainCredit ? shownSubs.filter((sub) => sub.table?.credit) : shownSubs).filter((person) =>
+  // 크레딧을 읽은 서브만 더한다(못 읽은 서브는 따로 줄)
+  const mainPersons = mainCredit ? mainPeople(shownSubs.filter((sub) => sub.table?.credit)).filter((person) =>
     person.entries.some((entry) => matchesMemberQuery(entry.row, query))
     && (mainGroupFilter === UNASSIGNED ? !person.grouped : !mainGroupFilter || person.entries.some((entry) => entry.row.group_id === mainGroupFilter))
-    && (!mainCredit || usagePass(person.used))) : [];
-  const failedSubs = shownSubs.filter((sub) => (mainCredit ? !sub.table?.credit : !sub.table));
+    && usagePass(person.used)) : [];
+  const failedSubs = shownSubs.filter((sub) => !sub.table?.credit);
+  // 멤버 시트 — 서브 하나에 한 줄(그룹 현황)·사람 하나에 한 줄. 그룹 현황과 합계는 필터와 무관하게 전체 기준이다.
+  const members = mainMemberSheet ? mainMembers(data.rows, activeProjects, liveSubs, subTables !== null) : [];
+  const shownMembers = members.filter((member) => accountPass(member.row)
+    && (!subFilter || member.places.includes(subFilter))
+    && (mainGroupFilter === UNASSIGNED ? member.groupCount === 0 : !mainGroupFilter || member.entries.some((entry) => entry.row.group_id === mainGroupFilter)));
+  const placeName = (id: string) => {
+    const sub = liveSubs.find((item) => item.id === id);
+    return sub ? subName(sub) : data.projects.find((project) => project.workspace_id === id)?.workspace_name ?? "워크스페이스 미지정";
+  };
+  const toggleOpen = (key: string) => setOpenRows((current) => {
+    const next = new Set(current);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
+  const foldButton = (key: string, label: string, content: ReactNode) => (
+    <button type="button" className="mtable-fold" aria-expanded={openRows.has(key)} aria-label={`${label} 자세히`} onClick={() => toggleOpen(key)}>
+      <ChevronIcon dir="right" />{content}
+    </button>
+  );
   const subGroupChips = (person: MainPerson) => (
     <span className="mtable-sub-groups">
       {person.entries.map((entry) => (
         <span key={entry.sub.id} className="mtable-sub-group">
-          <span className="admin-badge proj-workspace-badge">{subName(entry.sub)}</span><span className="mtable-muted">/</span><GroupChip group={entry.group} />
+          <WorkspaceBadge name={subName(entry.sub)} /><span className="mtable-muted">/</span><GroupChip group={entry.group} />
         </span>
       ))}
     </span>
@@ -1167,8 +1204,19 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   });
   // 보이는 프로젝트가 모두 서브스페이스 서브면 칸 이름도 서브스페이스 서브 표와 같게(다음 할당일 · 남은/할당 크레딧)
   const consoleColumns = filteredProjects.length > 0 && filteredProjects.every((project) => project.console_managed);
+  const usedText = (used: MemberTableRow["usage"]) => (used?.credits ? <b>{credits(used.credits)}</b> : <span className="mtable-muted">{used ? credits(0) : "—"}</span>);
+  const unknownText = (used: MemberTableRow["usage"]) => (used?.unknown ? <b className="mtable-unknown">{used.unknown.toLocaleString()}건</b> : <span className="mtable-muted">{used ? "없음" : "—"}</span>);
+  // 사용 기준 글자는 제목 옆에 한 번 — 가장 많은 사람이 쓰는 기준·기간을 두고, 다른 줄만 칸에 따로 적는다
+  const usageCounts = new Map<string, number>();
+  if (sheet === "credits") for (const row of data.rows) {
+    const key = usageBasisKey(usageOf(row), t);
+    if (key) usageCounts.set(key, (usageCounts.get(key) ?? 0) + 1);
+  }
+  const commonUsageKey = [...usageCounts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+  const commonUsage = commonUsageKey ? usageOf(data.rows.find((row) => usageBasisKey(usageOf(row), t) === commonUsageKey)!) : null;
   const memberCandidates = memberAdd ? availableMembers(memberAdd.options, memberAdd.projectId) : [];
   const canGroup = data.caps.credit && Boolean(data.credit);
+  const planHead = canPlan ? "ed" : "ro"; // 프로젝트 시트 머리의 연필·자물쇠
   const lock = (can: boolean, why: string) => (can ? undefined : why);
   const topups = data.credit?.topups ?? [];
   const topupTotal = topups.reduce((sum, topup) => sum + topup.credits, 0);
@@ -1248,16 +1296,318 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     ? Object.values(filters.members).some(Boolean)
     : sheet === "projects"
       ? Boolean(filters.projects.status)
-    : sheet === "groups"
-      ? Object.values(filters.groups).some(Boolean)
       : Object.values(filters.credits).some(Boolean);
 
   const clearSheetFilters = () => setFilters((current) => {
-    if (sheet === "members") return { ...current, members: { status: "", role: "", project: "" } };
+    if (sheet === "members") return { ...current, members: emptyFilters().members };
     if (sheet === "projects") return { ...current, projects: { status: "" } };
-    if (sheet === "groups") return { ...current, groups: { group: "", sub: "" } };
     return { ...current, credits: { group: "", usage: "", sub: "" } };
   });
+
+  // 멤버 시트의 두 표(서브 · 메인 한 줄 요약)가 같이 쓰는 칸들
+  const accountCells = (row: MemberTableRow, available: boolean | null) => <>
+    <td className="ro"><span className={"wc-chip" + (row.status === "approved" ? " ok" : row.status === "pending" ? " pend" : "")}>{row.status ? STATUS_LABEL[row.status] || row.status : "계정 없음"}</span></td>
+    <td className="ro"><AvailableChip value={available} /></td>
+    <td className="ro mtable-global-role-cell">
+      <div className="mtable-role-grid mtable-role-grid-global">
+        {GLOBAL_ROLE_ORDER.map((role) => (
+          <span key={role} className="mtable-role-slot">
+            {row.global_roles.includes(role)
+              ? <span className={"mtable-chip role-" + role}>{short(GLOBAL_ROLE_LABEL[role], role)}</span>
+              : <span className="mtable-role-placeholder" aria-hidden="true" />}
+          </span>
+        ))}
+      </div>
+      {row.global_roles.filter((role) => !GLOBAL_ROLE_SET.has(role)).map((role) => (
+        <span key={role} className={"mtable-chip role-" + role}>{short(GLOBAL_ROLE_LABEL[role], role)}</span>
+      ))}
+    </td>
+  </>;
+  const projectLockText = (row: MemberTableRow) => (row.project_lock === "uid_conflict"
+    ? "계정과 워크스페이스 보고의 작성자 정보가 서로 달라 여기서는 바꿀 수 없습니다"
+    : "에이전트가 아직 연결되지 않아 프로젝트에 넣을 수 없습니다");
+  const isJoined = (row: MemberTableRow, projectId: string) => Object.prototype.hasOwnProperty.call(row.projects, projectId);
+  const projectRoleClass = (joined: boolean) => (data.caps.project_roles ? "" : "ro") + " mtable-project-role-cell" + (joined ? "" : " mtable-not-joined");
+  const projectRoles = (row: MemberTableRow, project: { id: string; name: string }) => <>
+    {/* 역할을 안 고른 것과 헷갈리지 않게 — 들어가 있지 않으면 '참여 안 함', 올리면 역할 단추(누르면 참여) */}
+    {isJoined(row, project.id) ? null : <span className="mtable-not-joined-label">참여 안 함</span>}
+    <div className="mtable-role-grid mtable-role-grid-project">
+      {PROJECT_ROLES.map((role) => {
+        const on = (row.projects[project.id] || []).includes(role);
+        return (
+          <span key={role} className="mtable-role-slot">
+            {!data.caps.project_roles ? (
+              on
+                ? <span className={"mtable-chip role-" + role}>{short(PROJECT_ROLE_LABEL[role], role)}</span>
+                : <span className="mtable-role-placeholder" aria-hidden="true" />
+            ) : (
+              <button
+                type="button"
+                className={"mtable-chip role-" + role + (on ? "" : " off")}
+                aria-pressed={on}
+                title={PROJECT_ROLE_LABEL[role] + (row.linked_accounts > 1 ? ` — 같은 사람의 계정 ${row.linked_accounts}개에 함께 적용됩니다` : "")}
+                onClick={() => toggleRole(row, project, role)}
+              >
+                {short(PROJECT_ROLE_LABEL[role], role)}
+              </button>
+            )}
+          </span>
+        );
+      })}
+    </div>
+  </>;
+  // 멤버 추가 줄 — lastSpan = 이름·이메일·계정(5칸) 뒤에 남은 칸 수
+  const memberAddRow = (lastSpan: number) => (
+    memberAdd ? (
+    <tr className="mtable-member-add-row" aria-label="프로젝트 멤버 추가">
+      <td colSpan={2} className="mtable-member-add-cell">
+        <select aria-label="추가할 가입 계정" value={memberAdd.uid} disabled={memberAdd.loading || memberAdd.saving} onChange={(event) => pickMember(event.target.value)}>
+          <option value="">{memberAdd.loading ? "계정 불러오는 중" : memberCandidates.length ? "계정 선택" : "추가할 계정 없음"}</option>
+          {memberCandidates.map((member) => <option key={member.uid} value={member.uid}>{member.name || member.email} · {member.email}</option>)}
+        </select>
+      </td>
+      <td colSpan={3} className="mtable-member-add-cell">
+        <select aria-label="추가할 프로젝트" value={memberAdd.projectId} disabled={memberAdd.saving} onChange={(event) => pickMemberProject(event.target.value)}>
+          {activeProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+        </select>
+      </td>
+      <td colSpan={lastSpan} className="mtable-member-add-cell">
+        <div className="mtable-member-add-project">
+          <div className="mtable-member-role-list mtable-role-grid mtable-role-grid-project" aria-label="프로젝트 역할">
+            {PROJECT_ROLES.map((role) => {
+              const on = memberAdd.roles.includes(role);
+              return <span key={role} className="mtable-role-slot"><button type="button" className={"mtable-chip role-" + role + (on ? "" : " off")} aria-pressed={on} disabled={memberAdd.saving} onClick={() => setMemberAdd((current) => current ? { ...current, roles: on ? current.roles.filter((item) => item !== role) : [...current.roles, role] } : current)}>{short(PROJECT_ROLE_LABEL[role], role)}</button></span>;
+            })}
+          </div>
+          <div className="mtable-member-add-actions">
+            <button type="button" className="mtable-add mtable-member-add-action" disabled={!memberAdd.uid || !memberAdd.roles.length || memberAdd.loading || memberAdd.saving} onClick={saveMemberAdd}>{memberAdd.saving ? "추가 중" : "추가"}</button>
+            <button type="button" className="mtable-cancel mtable-member-add-action" disabled={memberAdd.saving} onClick={() => setMemberAdd(null)}>취소</button>
+          </div>
+          {memberAdd.error ? <span className="mtable-inline-error" role="alert">{memberAdd.error}</span> : null}
+        </div>
+      </td>
+    </tr>
+  ) : data.workspace_id && data.caps.project_roles && activeProjects.length ? (
+    <tr className="mtable-new-row">
+      <td colSpan={5 + lastSpan}><button type="button" onClick={() => void startMemberAdd()}>+ 멤버 추가</button></td>
+    </tr>
+  ) : null
+  );
+  const groupCreditText = (group: MemberTableGroup | undefined) => (!group ? "—" : group.monthly_limit === null ? "∞" : `${credits(group.monthly_limit)} ${periodSuffix(group.limit_period)}`);
+  const withGroups = Boolean(data.workspace_id); // 워크스페이스를 고르지 않으면 그룹이 없다
+  const memberTotals = (total: number, approved: number, available: number, joined: number, grouped: number) => (
+    <div className="mtable-table-summary" aria-label="멤버 요약">
+      <div><span>멤버</span><strong>{total}명</strong></div>
+      <div><span>MV Hub 승인</span><strong>{approved}명</strong></div>
+      <div><span>힉스필드 확인</span><strong>{available}명</strong></div>
+      <div><span>프로젝트 참여</span><strong>{joined}명</strong></div>
+      <div><span>그룹 배정</span><strong>{grouped}명</strong></div>
+    </div>
+  );
+  const joinedCount = (row: MemberTableRow) => activeProjects.filter((project) => isJoined(row, project.id)).length;
+
+  // 메인에서 사람 줄을 펼친 안쪽 — 속한 서브마다 그룹(보기만)·프로젝트 역할(권한이 있으면 바로 바꾼다)
+  const memberDetail = (member: MainMember) => (
+    <table className="mtable-fixed" aria-label={`${member.row.name} 서브별 참여`}>
+      <colgroup><col style={{ width: 140 }} /><col style={{ width: 150 }} /><col style={{ width: 120 }} /><col /></colgroup>
+      <thead><tr><th>서브</th><th className="ro">그룹</th><th className="ro num">그룹 크레딧</th><th className={data.caps.project_roles ? "ed" : "ro"}>프로젝트 역할</th></tr></thead>
+      <tbody>
+        {member.places.map((id) => {
+          const entry = member.entries.find((item) => item.sub.id === id);
+          const projects = activeProjects.filter((project) => (project.workspace_id ?? "") === id);
+          return (
+            <tr key={id}>
+              <td><WorkspaceBadge name={placeName(id)} /></td>
+              <td className="ro">{entry ? <GroupChip group={entry.group} /> : <span className="mtable-muted">{!subTables ? "불러오는 중" : member.lost.includes(id) ? "확인 안 됨" : "그룹 없음"}</span>}</td>
+              <td className="ro num">{groupCreditText(entry?.group)}</td>
+              {!member.row.project_editable ? <td className="mtable-off">{projectLockText(member.row)}</td> : (
+                <td>
+                  <div className="mtable-projs">
+                    {projects.map((project) => (
+                      <div key={project.id} className="mtable-proj">
+                        <b title={project.name}>{project.name}</b>
+                        <div className={projectRoleClass(isJoined(member.row, project.id))}>{projectRoles(member.row, project)}</div>
+                      </div>
+                    ))}
+                    {!projects.length ? <span className="mtable-muted">프로젝트 없음</span> : null}
+                  </div>
+                </td>
+              )}
+            </tr>
+          );
+        })}
+        {!member.places.length ? <tr><td className="mtable-empty" colSpan={4}>{subTables ? "참여한 서브가 없습니다." : "서브를 불러오는 중"}</td></tr> : null}
+      </tbody>
+    </table>
+  );
+
+  // 그룹 현황 — 멤버 시트 맨 위(그룹 시트를 합침, Jay 2026-12-22). 메인은 서브마다 한 줄, 펼치면 그룹별 숫자.
+  const groupOverview = mainMemberSheet ? <>
+    <div className="mtable-section-head"><b>그룹 현황</b><span>서브 한 줄 · 펼치면 그룹별 숫자 · 고치기는 서브를 골라서</span></div>
+    <div className="mtable-scroll">
+      <table className="mtable-main-groups" aria-label="크레딧 그룹 현황">
+        <colgroup><col style={{ width: 190 }} /><col /><col style={{ width: 110 }} /><col style={{ width: 180 }} /><col style={{ width: 180 }} /></colgroup>
+        <thead>
+          <tr>
+            <th>서브</th>
+            <th>그룹</th>
+            <th className="num">인원</th>
+            <th className="num">이번 기간 사용</th>
+            <th className="num" title="할당 크레딧 합계 − 이번 기간 사용(이월 없음)">남음 (∞ 그룹 제외)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {liveSubs.map((sub) => {
+            if (!sub.table) return (
+              <tr key={sub.id}>
+                <td><span className="mtable-fold-none"><WorkspaceBadge name={subName(sub)} /></span></td>
+                <td className="mtable-off" colSpan={4}>불러오지 못했습니다{sub.error ? ` (${sub.error})` : ""}</td>
+              </tr>
+            );
+            const { groups } = sub.table;
+            const key = `sub:${sub.id}`;
+            const mixed = new Set(groups.map((group) => group.limit_period ?? "month")).size > 1;
+            const limited = groups.filter((group) => group.remaining != null);
+            const total = (values: (number | null | undefined)[]) => (!values.length || values.some((value) => value == null)
+              ? "—" : credits(values.reduce<number>((sum, value) => sum + value!, 0)));
+            const mixedText = <span className="mtable-muted">기간 섞임</span>;
+            return (
+              <Fragment key={sub.id}>
+                <tr className={openRows.has(key) ? "mtable-open" : undefined}>
+                  <td>{foldButton(key, `${subName(sub)} 그룹`, <WorkspaceBadge name={subName(sub)} />)}</td>
+                  <td><span className="mtable-chips">{groups.length ? groups.map((group) => <GroupChip key={group.id} group={group} />) : <span className="mtable-muted">그룹 없음</span>}</span></td>
+                  <td className="num">{groups.reduce((sum, group) => sum + group.member_count, 0).toLocaleString()}명</td>
+                  <td className="num">{mixed ? mixedText : total(groups.map((group) => group.used_period))}</td>
+                  <td className="num">{mixed ? mixedText : groups.length && groups.every((group) => group.monthly_limit == null)
+                    ? <span className="mtable-muted">제한 없음</span> : total(limited.map((group) => group.remaining))}</td>
+                </tr>
+                {openRows.has(key) ? (
+                  <tr className="mtable-detail">
+                    <td colSpan={5}>
+                      <div className="mtable-inner">
+                        <table aria-label={`${subName(sub)} 그룹별 현황`}>
+                          <thead><tr><th>그룹</th><th className="num">인원</th><th className="num">기간</th><th className="num">그룹 크레딧</th><th className="num">이번 기간 사용</th><th className="num">남음</th></tr></thead>
+                          <tbody>
+                            {groups.map((group) => (
+                              <tr key={group.id}>
+                                <td><GroupChip group={group} /></td>
+                                <td className="num">{group.member_count.toLocaleString()}명</td>
+                                <td className="num">{PERIOD_UNIT[group.limit_period ?? "month"]}</td>
+                                <td className="num">{group.monthly_limit == null ? <span className="mtable-muted">제한 없음</span> : credits(group.monthly_limit)}</td>
+                                <td className="num">{group.used_period == null ? "—" : credits(group.used_period)}<UsageBasis value={group.period_usage} /></td>
+                                <td className="num">{group.remaining === null ? (group.monthly_limit == null ? <span className="mtable-muted">제한 없음</span> : "—") : <span className={`credit-pct tone-${remainingTone(group.remaining, group.quota_total ?? null)}`}>{credits(group.remaining)}</span>}</td>
+                              </tr>
+                            ))}
+                            {!groups.length ? <tr><td className="mtable-empty" colSpan={6}>설정된 크레딧 그룹이 없습니다.</td></tr> : null}
+                          </tbody>
+                        </table>
+                      </div>
+                    </td>
+                  </tr>
+                ) : null}
+              </Fragment>
+            );
+          })}
+          {!subTables ? <tr><td className="mtable-empty" colSpan={5}>서브 그룹을 불러오는 중</td></tr>
+            : !liveSubs.length ? <tr><td className="mtable-empty" colSpan={5}>연결된 서브가 없습니다.</td></tr> : null}
+        </tbody>
+      </table>
+    </div>
+    <div className="mtable-table-summary" aria-label="그룹 요약">
+      <div><span>서브</span><strong>{data.console_subs?.length ?? 0}곳</strong></div>
+      <div><span>그룹</span><strong>{liveSubs.reduce((sum, sub) => sum + (sub.table?.groups.length ?? 0), 0)}개</strong></div>
+      <div><span>그룹에 든 사람</span><strong>{members.filter((member) => member.entries.some((entry) => entry.group)).length}명</strong></div>
+    </div>
+  </> : <>
+    <div className="mtable-section-head">
+      <b>그룹 현황</b><span>한도와 남은 크레딧</span>
+    </div>
+    {creditError && !groupEditor ? <div className="usage-error" role="alert">{creditError}</div> : null}
+    <div className="mtable-scroll">
+      <table aria-label="크레딧 그룹 현황">
+        <thead>
+          <tr>
+            <th>그룹</th>
+            <th className="num">인원</th>
+            <th className="num mtable-period-col">기간</th>
+            <th className="num">그룹 크레딧</th>
+            <th className="num">이번 기간 사용</th>
+            <th className="num" title="할당 크레딧 합계 − 이번 기간 사용(이월 없음)">남음</th>
+            {canGroup ? <th className="mtable-group-actions-col">관리</th> : null}
+          </tr>
+        </thead>
+        <tbody>
+          {data.groups.map((group) => (
+            <tr key={group.id}>
+              <td className="mtable-name mtable-group-main-cell">
+                <span className="mtable-group-main">
+                  <GroupColorPicker
+                    label={group.name}
+                    color={groupColor(group.color)}
+                    disabled={!canGroup || creditBusy || Boolean(groupEditor)}
+                    onCommit={(color) => saveGroupColor(group.id, color)}
+                    onEditingChange={(editing) => { if (editing) inlineDirtyRef.current.add(`color:${group.id}`); else inlineDirtyRef.current.delete(`color:${group.id}`); }}
+                  />
+                  {canGroup ? (
+                    <button type="button" className="mtable-chip mtable-group-chip" style={groupColorStyle(group.color)} disabled={creditBusy} onClick={() => openGroupEditor(group.id)} title="그룹 편집">{group.name}</button>
+                  ) : (
+                    <GroupChip group={group} />
+                  )}
+                </span>
+              </td>
+              <td className="num">{group.member_count.toLocaleString()}명</td>
+              <td className="mtable-period-col">
+                <select
+                  className="mtable-group-period"
+                  aria-label={`${group.name} 기간`}
+                  value={group.limit_period ?? "month"}
+                  disabled={!canGroup || creditBusy || Boolean(groupEditor)}
+                  onChange={(event) => saveGroupTerms(group.id, group.monthly_limit, event.target.value as LimitPeriod)}
+                >
+                  {BUDGET_PERIOD_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.shortLabel}</option>)}
+                </select>
+              </td>
+              <td className="num">
+                <GroupLimitInput
+                  label={group.name}
+                  value={group.monthly_limit}
+                  disabled={!canGroup || creditBusy || Boolean(groupEditor)}
+                  onCommit={(value, accepted) => saveGroupTerms(group.id, value, group.limit_period ?? "month", accepted)}
+                  onDirtyChange={(dirty) => { if (dirty) inlineDirtyRef.current.add(group.id); else inlineDirtyRef.current.delete(group.id); }}
+                />
+              </td>
+              <td className="num">{credits(groupUsed(group))}<UsageBasis value={group.period_usage} /></td>
+              <td className="num">{group.remaining === null ? (group.monthly_limit == null ? <span className="mtable-muted">제한 없음</span> : "—") : <span className={`credit-pct tone-${remainingTone(group.remaining, group.quota_total ?? null)}`}>{credits(group.remaining)}</span>}</td>
+              {canGroup ? (
+                <td className="mtable-group-actions-col">
+                  {/* 크레딧 기록 표와 같은 [수정]·[삭제](Jay 2026-11-05) — 수정 = 이름 칩과 같은 그룹 편집 창 */}
+                  <div className="mtable-topup-actions">
+                    <button type="button" className="mtable-cancel mtable-edit" aria-label={`${group.name} 그룹 수정`} disabled={creditBusy || Boolean(groupEditor)} onClick={() => openGroupEditor(group.id)}>수정</button>
+                    <button type="button" className="mtable-cancel mtable-delete" aria-label={`${group.name} 그룹 삭제`} disabled={creditBusy || Boolean(groupEditor)} onClick={() => openGroupDelete(group)}>삭제</button>
+                  </div>
+                </td>
+              ) : null}
+            </tr>
+          ))}
+          {!data.groups.length ? (
+            <tr><td className="mtable-empty" colSpan={canGroup ? 7 : 6}>설정된 크레딧 그룹이 없습니다.</td></tr>
+          ) : null}
+          {canGroup ? (
+            <tr className="mtable-new-row">
+              <td colSpan={7}><button type="button" disabled={creditBusy} onClick={() => openGroupEditor()}>+ 새 그룹</button></td>
+            </tr>
+          ) : null}
+        </tbody>
+      </table>
+    </div>
+    <div className="mtable-table-summary" aria-label="그룹 요약">
+      <div><span>그룹</span><strong>{data.groups.length}개</strong></div>
+      <div><span>참가자</span><strong>{groupMemberTotal.toLocaleString()}명</strong></div>
+      <div title="충전일 기준 이번 달 — 그룹마다 기간이 달라도 같은 달로 센다"><span>이번 달 사용(충전일 기준)</span><strong>{credits(groupUsedTotal)}</strong></div>
+      <div title={groupRemainingTotal == null ? "그룹마다 기간(월·주·일)이 달라 합치지 않습니다 — 각 행을 보세요" : undefined}><span>남음 (∞ 그룹 제외)</span><strong>{groupRemainingTotal == null ? "기간 섞임" : credits(groupRemainingTotal)}</strong></div>
+      <div title="그룹마다 그룹 크레딧 × 인원(사람별 할당 크레딧 반영)의 합"><span>그룹 할당 크레딧 합계{data.groups.some((group) => group.quota_total === null) ? " (∞ 그룹 제외)" : ""}</span><strong>{credits(quotaTotal)}</strong></div>
+    </div>
+  </>;
 
   return (
     <div className="mtable">
@@ -1272,7 +1622,6 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       <div className="mtable-top">
         <div className="mtable-sheets" role="tablist" aria-label="관리 표 보기">
           <button type="button" role="tab" aria-selected={sheet === "members"} className={sheet === "members" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("members"); }}>멤버 {data.rows.length}</button>
-          <button type="button" role="tab" aria-selected={sheet === "groups"} className={sheet === "groups" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("groups"); }}>그룹 {data.groups.length}</button>
           <button type="button" role="tab" aria-selected={sheet === "projects"} className={sheet === "projects" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("projects"); }}>프로젝트 {activeProjects.length}</button>
           <button type="button" role="tab" aria-selected={sheet === "credits"} className={sheet === "credits" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("credits"); }}>크레딧 관리</button>
         </div>
@@ -1284,20 +1633,29 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           </div>
         </div>
       </div>
+      {sheet === "members" && data.workspace_id ? groupOverview : null}
       <div className="mtable-bar">
-        <b>{sheet === "members" ? "멤버 관리" : sheet === "projects" ? "프로젝트 관리" : sheet === "groups" ? "그룹 관리" : "크레딧 관리"}</b>
+        <b>{sheet === "members" ? "멤버 관리" : sheet === "projects" ? "프로젝트 관리" : "크레딧 관리"}</b>
         <span className="mtable-hint">
-          {sheet === "members" ? "사람·계정·프로젝트 참여" : sheet === "projects" ? "기간·예산·보관 설정" : sheet === "groups" ? "그룹별 한도와 참가자 배정" : "정기·추가 크레딧과 개인별 사용량"}
+          {mainMemberSheet ? "한 사람 한 줄 · 펼치면 서브별 그룹과 프로젝트 역할" : sheet === "members" ? "사람·계정·프로젝트 참여·그룹" : sheet === "projects" ? "기간·예산·보관 설정" : "정기·추가 크레딧과 개인별 사용량"}
         </span>
         <span className="mtable-gap" />
         {notice ? <span className={"mtable-notice " + notice.tone} role="status">{notice.tone === "ok" ? "✓ " : "⚠ "}{notice.text}</span> : null}
       </div>
       <div className="mtable-filterbar" aria-label="표 필터">
         <span>필터</span>
+        {mainView ? (
+          <select aria-label="서브 필터" value={subFilter} onChange={(event) => setFilters((current) => sheet === "members"
+            ? { ...current, members: { ...current.members, sub: event.target.value, group: "" } }
+            : { ...current, credits: { ...current.credits, sub: event.target.value, group: "" } })}>
+            <option value="">서브 전체</option>
+            {liveSubs.map((sub) => <option key={sub.id} value={sub.id}>{subName(sub)}</option>)}
+          </select>
+        ) : null}
         {sheet === "members" ? (
           <>
-            <select aria-label="가입 상태 필터" value={filters.members.status} onChange={(event) => setFilters((current) => ({ ...current, members: { ...current.members, status: event.target.value } }))}>
-              <option value="">가입 전체</option>
+            <select aria-label="MV Hub 상태 필터" value={filters.members.status} onChange={(event) => setFilters((current) => ({ ...current, members: { ...current.members, status: event.target.value } }))}>
+              <option value="">MV Hub 전체</option>
               {statuses.map((status) => <option key={status} value={status}>{status === "none" ? "계정 없음" : STATUS_LABEL[status] || status}</option>)}
             </select>
             <select aria-label="전역 역할 필터" value={filters.members.role} onChange={(event) => setFilters((current) => ({ ...current, members: { ...current.members, role: event.target.value } }))}>
@@ -1309,26 +1667,18 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
               {activeProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
             </select>
           </>
-        ) : sheet === "projects" ? (
+        ) : null}
+        {sheet === "projects" ? (
           <select aria-label="프로젝트 상태 필터" value={filters.projects.status} onChange={(event) => setFilters((current) => ({ ...current, projects: { status: event.target.value } }))}>
             <option value="">상태 전체</option>
             {PROJECT_STATUS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
-        ) : (
-          <>
-          {mainView ? (
-            <select aria-label="서브 필터" value={subFilter} onChange={(event) => setFilters((current) => sheet === "groups"
-              ? { ...current, groups: { sub: event.target.value, group: "" } }
-              : { ...current, credits: { ...current.credits, sub: event.target.value, group: "" } })}>
-              <option value="">서브 전체</option>
-              {liveSubs.map((sub) => <option key={sub.id} value={sub.id}>{subName(sub)}</option>)}
-            </select>
-          ) : null}
+        ) : data.workspace_id ? (
           <select
             aria-label="그룹 필터"
-            value={mainView ? mainGroupFilter : sheet === "groups" ? filters.groups.group : filters.credits.group}
-            onChange={(event) => setFilters((current) => sheet === "groups"
-              ? { ...current, groups: { ...current.groups, group: event.target.value } }
+            value={mainView ? mainGroupFilter : mainFilter.group}
+            onChange={(event) => setFilters((current) => sheet === "members"
+              ? { ...current, members: { ...current.members, group: event.target.value } }
               : { ...current, credits: { ...current.credits, group: event.target.value } })}
           >
             <option value="">그룹 전체</option>
@@ -1337,8 +1687,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
               ? shownSubs.flatMap((sub) => (sub.table?.groups ?? []).map((group) => <option key={group.id} value={group.id}>{subName(sub)} / {group.name}</option>))
               : data.groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
           </select>
-          </>
-        )}
+        ) : null}
         {sheet === "credits" ? (
           <select aria-label="크레딧 사용 상태 필터" value={filters.credits.usage} onChange={(event) => setFilters((current) => ({ ...current, credits: { ...current.credits, usage: event.target.value } }))}>
             <option value="">사용 상태 전체</option>
@@ -1348,137 +1697,133 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           </select>
         ) : null}
         {filtersActive ? <button type="button" onClick={clearSheetFilters}>필터 해제</button> : null}
-        <span className="mtable-filter-count">{sheet === "projects" ? `${filteredProjects.length}개` : mainView ? `${mainPersons.length}명` : `${rows.length}명`}</span>
+        <span className="mtable-filter-count">{sheet === "projects" ? `${filteredProjects.length}개` : mainMemberSheet ? `${shownMembers.length}명` : mainView ? `${mainPersons.length}명` : `${rows.length}명`}</span>
       </div>
       {sheet === "members" ? (
         <>
           {!data.workspace_id ? (
             <div className="mtable-note">워크스페이스를 고르면 프로젝트 참여가 함께 보입니다.</div>
           ) : null}
-          <div className="mtable-scroll">
-            <table>
-          <thead>
-            <tr className="mtable-groups">
-              <th colSpan={2}>사람</th>
-              <th colSpan={2} title="서버 보호(마지막 관리자)를 넣은 뒤 편집을 엽니다 — 지금은 보기만">계정 · 보기만</th>
-              {activeProjects.length ? <th colSpan={activeProjects.length}>프로젝트 참여</th> : null}
-            </tr>
-            <tr>
-              <th className="mtable-sticky">이름</th>
-              <th>이메일</th>
-              <th className="ro">가입</th>
-              <th className="ro mtable-global-role-head">전역 역할</th>
-              {activeProjects.map((project) => (
-                <th key={project.id} className={(data.caps.project_roles ? "ed" : "ro") + " mtable-project-role-head"} title={lock(data.caps.project_roles, "PM(멤버 역할 부여 권한)만 바꿀 수 있습니다")}>
-                  {project.name}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-                <tr key={row.email}>
-                  <td className="mtable-sticky mtable-name">{row.name}</td>
-                  <td>{row.email}</td>
-                  <td className={"ro status-" + (row.status || "none")}>{row.status ? STATUS_LABEL[row.status] || row.status : "계정 없음"}</td>
-                  <td className="ro mtable-global-role-cell">
-                    <div className="mtable-role-grid mtable-role-grid-global">
-                      {GLOBAL_ROLE_ORDER.map((role) => (
-                        <span key={role} className="mtable-role-slot">
-                          {row.global_roles.includes(role)
-                            ? <span className={"mtable-chip role-" + role}>{short(GLOBAL_ROLE_LABEL[role], role)}</span>
-                            : <span className="mtable-role-placeholder" aria-hidden="true" />}
-                        </span>
-                      ))}
-                    </div>
-                    {row.global_roles.filter((role) => !GLOBAL_ROLE_SET.has(role)).map((role) => (
-                      <span key={role} className={"mtable-chip role-" + role}>{short(GLOBAL_ROLE_LABEL[role], role)}</span>
+          {mainMemberSheet ? (
+            <div className="mtable-scroll">
+              <table className="mtable-main-members" aria-label="멤버 관리">
+                <colgroup><col style={{ width: 130 }} /><col /><col style={{ width: 104 }} /><col style={{ width: 104 }} /><col style={{ width: 430 }} /><col style={{ width: 330 }} /><col style={{ width: 110 }} /><col style={{ width: 110 }} /></colgroup>
+                <thead>
+                  <tr className="mtable-groups">
+                    <th colSpan={2}>사람</th>
+                    <th colSpan={3} title="서버 보호(마지막 관리자)를 넣은 뒤 편집을 엽니다 — 지금은 보기만">계정 · 보기만</th>
+                    <th colSpan={3}>참여</th>
+                  </tr>
+                  <tr>
+                    <th className="mtable-sticky">이름</th>
+                    <th>이메일</th>
+                    <th className="ro">MV Hub</th>
+                    <th className="ro" title="속한 서브에서 모두 확인됐을 때만 '확인'">힉스필드</th>
+                    <th className="ro mtable-global-role-head">전역 역할</th>
+                    <th className="ro">서브</th>
+                    <th className="num">프로젝트</th>
+                    <th className="num">그룹</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shownMembers.map((member, index) => {
+                    const { row } = member;
+                    const key = `person:${row.email}`;
+                    const joined = joinedCount(row);
+                    return (
+                      <Fragment key={row.email}>
+                        <tr className={openRows.has(key) ? "mtable-open" : index % 2 ? "mtable-even" : undefined}>
+                          <td className="mtable-sticky mtable-name" title={row.name}>{foldButton(key, row.name, <span>{row.name}</span>)}</td>
+                          <td title={row.email}>{row.email}</td>
+                          {accountCells(row, member.available)}
+                          <td className="ro" title={member.places.map(placeName).join(" · ") || undefined}>
+                            <span className="mtable-chips">
+                              {member.places.slice(0, 3).map((id) => <WorkspaceBadge key={id} name={placeName(id)} />)}
+                              {member.places.length > 3 ? <b className="mtable-muted">+{member.places.length - 3}</b> : null}
+                              {!member.places.length ? <span className="mtable-muted">{subTables ? "없음" : "불러오는 중"}</span> : null}
+                            </span>
+                          </td>
+                          <td className="num">{!row.project_editable ? <span className="mtable-muted">연결 전</span> : joined ? `${joined}개` : <span className="mtable-muted">없음</span>}</td>
+                          <td className="num">{member.groupCount ? `${member.groupCount}개` : <span className="mtable-muted">{!subTables ? "불러오는 중" : member.groupCount === null ? "확인 안 됨" : "없음"}</span>}</td>
+                        </tr>
+                        {openRows.has(key) ? (
+                          <tr className="mtable-detail">
+                            <td colSpan={8}>
+                              <div className="mtable-inner">{memberDetail(member)}</div>
+                            </td>
+                          </tr>
+                        ) : null}
+                      </Fragment>
+                    );
+                  })}
+                  {!shownMembers.length ? (
+                    <tr><td className="mtable-empty" colSpan={8}>{query || filtersActive ? "검색 결과가 없습니다." : "표시할 멤버가 없습니다."}</td></tr>
+                  ) : null}
+                  {memberAddRow(3)}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="mtable-scroll">
+              <table className="mtable-stripe mtable-fixed" aria-label="멤버 관리" style={{ minWidth: 974 + activeProjects.length * 300 + (withGroups ? 272 : 0) }}>
+                <colgroup>
+                  <col style={{ width: 96 }} /><col /><col style={{ width: 104 }} /><col style={{ width: 104 }} /><col style={{ width: 430 }} />
+                  {activeProjects.map((project) => <col key={project.id} style={{ width: activeProjects.length > 1 ? 300 : 380 }} />)}
+                  {withGroups ? <><col style={{ width: 150 }} /><col style={{ width: 122 }} /></> : null}
+                </colgroup>
+                <thead>
+                  <tr className="mtable-groups">
+                    <th colSpan={2}>사람</th>
+                    <th colSpan={3} title="서버 보호(마지막 관리자)를 넣은 뒤 편집을 엽니다 — 지금은 보기만">계정 · 보기만</th>
+                    {activeProjects.length ? <th colSpan={activeProjects.length}>프로젝트 참여</th> : null}
+                    {withGroups ? <th colSpan={2}>그룹</th> : null}
+                  </tr>
+                  <tr>
+                    <th className="mtable-sticky">이름</th>
+                    <th>이메일</th>
+                    <th className="ro">MV Hub</th>
+                    <th className="ro" title="'확인 전' = 그 사람의 앱이 아직 이 워크스페이스를 보고하지 않음">힉스필드</th>
+                    <th className="ro mtable-global-role-head">전역 역할</th>
+                    {activeProjects.map((project) => (
+                      <th key={project.id} className={(data.caps.project_roles ? "ed" : "ro") + " mtable-project-role-head"} title={lock(data.caps.project_roles, "PM(멤버 역할 부여 권한)만 바꿀 수 있습니다")}>
+                        {project.name}
+                      </th>
                     ))}
-                  </td>
-                  {!row.project_editable && activeProjects.length ? (
-                    <td className="mtable-off" colSpan={activeProjects.length}>
-                      {row.project_lock === "uid_conflict"
-                        ? "계정과 워크스페이스 보고의 작성자 정보가 서로 달라 여기서는 바꿀 수 없습니다"
-                        : "에이전트가 아직 연결되지 않아 프로젝트에 넣을 수 없습니다"}
-                    </td>
-                  ) : (
-                    activeProjects.map((project) => {
-                      const roles = row.projects[project.id] || [];
-                      const joined = Object.prototype.hasOwnProperty.call(row.projects, project.id);
-                      return (
-                        <td key={project.id} className={(data.caps.project_roles ? "" : "ro") + " mtable-project-role-cell" + (joined ? "" : " mtable-not-joined")}>
-                          {/* 역할을 안 고른 것과 헷갈리지 않게 — 들어가 있지 않으면 '참여 안 함', 올리면 역할 단추(누르면 참여) */}
-                          {joined ? null : <span className="mtable-not-joined-label">참여 안 함</span>}
-                          <div className="mtable-role-grid mtable-role-grid-project">
-                            {PROJECT_ROLES.map((role) => {
-                              const on = roles.includes(role);
-                              return (
-                                <span key={role} className="mtable-role-slot">
-                                  {!data.caps.project_roles ? (
-                                    on
-                                      ? <span className={"mtable-chip role-" + role}>{short(PROJECT_ROLE_LABEL[role], role)}</span>
-                                      : <span className="mtable-role-placeholder" aria-hidden="true" />
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      className={"mtable-chip role-" + role + (on ? "" : " off")}
-                                      aria-pressed={on}
-                                      title={PROJECT_ROLE_LABEL[role] + (row.linked_accounts > 1 ? ` — 같은 사람의 계정 ${row.linked_accounts}개에 함께 적용됩니다` : "")}
-                                      onClick={() => toggleRole(row, project, role)}
-                                    >
-                                      {short(PROJECT_ROLE_LABEL[role], role)}
-                                    </button>
-                                  )}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        </td>
-                      );
-                    })
-                  )}
-                </tr>
-            ))}
-            {!rows.length ? (
-              <tr><td className="mtable-empty" colSpan={99}>{query ? "검색 결과가 없습니다." : "표시할 멤버가 없습니다."}</td></tr>
-            ) : null}
-            {memberAdd ? (
-              <tr className="mtable-member-add-row" aria-label="프로젝트 멤버 추가">
-                <td colSpan={2} className="mtable-member-add-cell">
-                  <select aria-label="추가할 가입 계정" value={memberAdd.uid} disabled={memberAdd.loading || memberAdd.saving} onChange={(event) => pickMember(event.target.value)}>
-                    <option value="">{memberAdd.loading ? "계정 불러오는 중" : memberCandidates.length ? "계정 선택" : "추가할 계정 없음"}</option>
-                    {memberCandidates.map((member) => <option key={member.uid} value={member.uid}>{member.name || member.email} · {member.email}</option>)}
-                  </select>
-                </td>
-                <td colSpan={2} className="mtable-member-add-cell">
-                  <select aria-label="추가할 프로젝트" value={memberAdd.projectId} disabled={memberAdd.saving} onChange={(event) => pickMemberProject(event.target.value)}>
-                    {activeProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-                  </select>
-                </td>
-                <td colSpan={activeProjects.length} className="mtable-member-add-cell">
-                  <div className="mtable-member-add-project">
-                    <div className="mtable-member-role-list mtable-role-grid mtable-role-grid-project" aria-label="프로젝트 역할">
-                      {PROJECT_ROLES.map((role) => {
-                        const on = memberAdd.roles.includes(role);
-                        return <span key={role} className="mtable-role-slot"><button type="button" className={"mtable-chip role-" + role + (on ? "" : " off")} aria-pressed={on} disabled={memberAdd.saving} onClick={() => setMemberAdd((current) => current ? { ...current, roles: on ? current.roles.filter((item) => item !== role) : [...current.roles, role] } : current)}>{short(PROJECT_ROLE_LABEL[role], role)}</button></span>;
-                      })}
-                    </div>
-                    <div className="mtable-member-add-actions">
-                      <button type="button" className="mtable-add mtable-member-add-action" disabled={!memberAdd.uid || !memberAdd.roles.length || memberAdd.loading || memberAdd.saving} onClick={saveMemberAdd}>{memberAdd.saving ? "추가 중" : "추가"}</button>
-                      <button type="button" className="mtable-cancel mtable-member-add-action" disabled={memberAdd.saving} onClick={() => setMemberAdd(null)}>취소</button>
-                    </div>
-                    {memberAdd.error ? <span className="mtable-inline-error" role="alert">{memberAdd.error}</span> : null}
-                  </div>
-                </td>
-              </tr>
-            ) : data.workspace_id && data.caps.project_roles && activeProjects.length ? (
-              <tr className="mtable-new-row">
-                <td colSpan={4 + activeProjects.length}><button type="button" onClick={() => void startMemberAdd()}>+ 멤버 추가</button></td>
-              </tr>
-            ) : null}
-          </tbody>
-            </table>
-          </div>
+                    {withGroups ? <>
+                      <th className={canGroup ? "ed" : "ro"} title={lock(canGroup, "PM(프로젝트 생성 권한)만 바꿀 수 있습니다")}>배정</th>
+                      <th className="ro num">그룹 크레딧</th>
+                    </> : null}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => (
+                    <tr key={row.email}>
+                      <td className="mtable-sticky mtable-name" title={row.name}>{row.name}</td>
+                      <td title={row.email}>{row.email}</td>
+                      {accountCells(row, row.is_available)}
+                      {!row.project_editable && activeProjects.length
+                        ? <td className="mtable-off" colSpan={activeProjects.length}>{projectLockText(row)}</td>
+                        : activeProjects.map((project) => <td key={project.id} className={projectRoleClass(isJoined(row, project.id))}>{projectRoles(row, project)}</td>)}
+                      {withGroups ? <>
+                        <td className={canGroup ? "" : "ro"}>{groupCell(row)}</td>
+                        {/* 그룹의 인당 한도만 보인다 — 사람별 몫·남은 몫은 PM 권한인 '크레딧' 시트에만 있다. */}
+                        <td className="ro num">{groupCreditText(row.group_id ? groupById.get(row.group_id) : undefined)}</td>
+                      </> : null}
+                    </tr>
+                  ))}
+                  {!rows.length ? (
+                    <tr><td className="mtable-empty" colSpan={99}>{query || filtersActive ? "검색 결과가 없습니다." : "표시할 멤버가 없습니다."}</td></tr>
+                  ) : null}
+                  {memberAddRow(activeProjects.length + (withGroups ? 2 : 0))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {mainMemberSheet
+            ? memberTotals(members.length, members.filter((member) => member.row.status === "approved").length, members.filter((member) => member.available).length,
+              members.filter((member) => joinedCount(member.row)).length, members.filter((member) => member.groupCount).length)
+            : memberTotals(data.rows.length, data.rows.filter((row) => row.status === "approved").length, data.rows.filter((row) => row.is_available).length,
+              data.rows.filter((row) => joinedCount(row)).length, data.rows.filter((row) => row.group_id).length)}
         </>
       ) : sheet === "projects" ? (
         !data.workspace_id ? (
@@ -1489,18 +1834,25 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
               <div className="mtable-note">서버가 일정·예산 원문을 보내지 않아 안전하게 잠갔습니다. 서버 업데이트 또는 재시작 뒤 편집할 수 있습니다.</div>
             ) : null}
             <div className="mtable-scroll">
-              <table className="mtable-project-table" aria-label="프로젝트 일정 예산 관리">
+              <table className="mtable-project-table mtable-stripe mtable-fixed" aria-label="프로젝트 일정 예산 관리">
+                <colgroup>{[190, 112, 140, 140, 158, 190, 146, 0, 270].map((width, index) => <col key={index} style={width ? { width } : undefined} />)}</colgroup>
                 <thead>
+                  <tr className="mtable-groups">
+                    <th colSpan={2}>프로젝트</th>
+                    <th colSpan={2}>기간</th>
+                    <th colSpan={2}>{consoleColumns ? "크레딧 · 보기만" : "크레딧"}</th>
+                    <th colSpan={3}>설정</th>
+                  </tr>
                   <tr>
-                    <th>프로젝트</th>
-                    <th>상태</th>
-                    <th>시작일</th>
-                    <th>종료일</th>
+                    <th>이름</th>
+                    <th className={planHead}>상태</th>
+                    <th className={planHead}>시작일</th>
+                    <th className={planHead}>종료일</th>
                     {/* 서브스페이스 서브 워크스페이스를 고르면 서브스페이스 서브 표와 같은 칸 이름(다음 할당일 · 남은/할당 크레딧) */}
-                    {consoleColumns ? <><th>다음 할당일</th><th className="num">남은 크레딧 / 할당 크레딧</th></> : <><th>주기</th><th className="num">예산</th></>}
-                    <th className="num">작업 자동 보관(일)</th>
-                    <th>메모</th>
-                    <th title="이 PC 에 저장되는 설정입니다(다른 PC 는 각자 지정). 비우고 저장하면 연결을 해제합니다">렌더 폴더 (이 PC)</th>
+                    {consoleColumns ? <><th className="ro">다음 할당일</th><th className="ro num">남은 / 할당 크레딧</th></> : <><th className={planHead}>주기</th><th className={planHead + " num"}>예산</th></>}
+                    <th className={planHead + " num"}>작업 자동 보관(일)</th>
+                    <th className={planHead}>메모</th>
+                    <th className={planHead} title="이 PC 에 저장되는 설정입니다(다른 PC 는 각자 지정). 비우고 저장하면 연결을 해제합니다">렌더 폴더 (이 PC)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1531,12 +1883,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                         >
                           {project.name}
                           {/* 서브스페이스 서브 표·프로젝트 관리 창과 같은 워크스페이스 배지 */}
-                          <span className="admin-badge proj-workspace-badge">{project.workspace_name ?? "워크스페이스 미지정"}</span>
+                          <WorkspaceBadge name={project.workspace_name ?? "워크스페이스 미지정"} />
                           {project.archived ? <span className="mtable-chip mtable-archived-chip" title="보관된 프로젝트 — 상태를 활성으로 바꾸면 다시 나옵니다">보관</span> : null}
                         </td>
                         <td>{managed ? (
-                          <select
-                            className={`mtable-chip mtable-project-status mtable-status-${project.planning?.status || "active"}`}
+                          <PillSelect
+                            className={`mtable-status-${project.planning?.status || "active"}`}
                             aria-label={`${project.name} 상태`}
                             value={consoleStatusOf(project.planning?.status)}
                             disabled={!canPlan || !data.caps.credit || statusBusy}
@@ -1544,12 +1896,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                             onChange={(event) => changeConsoleStatus(project, event.target.value as ConsoleStatus)}
                           >
                             {(Object.keys(CONSOLE_STATUS_LABEL) as ConsoleStatus[]).map((status) => <option key={status} value={status} className={`mtable-status-${PLAN_STATUS[status]}`}>{CONSOLE_STATUS_LABEL[status]}</option>)}
-                          </select>
+                          </PillSelect>
                         ) : (
-                          <select className={`mtable-chip mtable-project-status mtable-status-${draft.form.status || "active"}`} aria-label={`${project.name} 상태`} value={draft.form.status || "active"} disabled={!canPlan || busy} onChange={(event) => commitPlanning(project, { status: event.target.value })}>{PROJECT_STATUS_OPTIONS.map((option) => <option className={`mtable-status-${option.value}`} key={option.value} value={option.value}>{option.label}</option>)}</select>
+                          <PillSelect className={`mtable-status-${draft.form.status || "active"}`} aria-label={`${project.name} 상태`} value={draft.form.status || "active"} disabled={!canPlan || busy} onChange={(event) => commitPlanning(project, { status: event.target.value })}>{PROJECT_STATUS_OPTIONS.map((option) => <option className={`mtable-status-${option.value}`} key={option.value} value={option.value}>{option.label}</option>)}</PillSelect>
                         )}</td>
-                        <td><input type="date" aria-label={`${project.name} 시작일`} value={draft.form.start_date || ""} disabled={!canPlan || busy} onChange={(event) => commitPlanning(project, { start_date: event.target.value || null })} /></td>
-                        <td><input type="date" aria-label={`${project.name} 종료일`} value={draft.form.due_date || ""} disabled={!canPlan || busy} onChange={(event) => commitPlanning(project, { due_date: event.target.value || null })} /></td>
+                        <td><input type="date" className={draft.form.start_date ? undefined : "mtable-date-empty"} aria-label={`${project.name} 시작일`} value={draft.form.start_date || ""} disabled={!canPlan || busy} onChange={(event) => commitPlanning(project, { start_date: event.target.value || null })} /></td>
+                        <td><input type="date" className={draft.form.due_date ? undefined : "mtable-date-empty"} aria-label={`${project.name} 종료일`} value={draft.form.due_date || ""} disabled={!canPlan || busy} onChange={(event) => commitPlanning(project, { due_date: event.target.value || null })} /></td>
                         {managed ? <>
                           {/* 서브스페이스 서브 표와 같은 값(§16 후속): 다음 할당일 = 수동 칩 / Next 날짜 · 남은 크레딧(보고 잔액) / 할당 크레딧(정기) */}
                           <td title={byConsole}>{!cl ? "—" : !cl.auto ? <span className="wc-chip">수동</span>
@@ -1563,7 +1915,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                         <td><div className="mtable-project-budget"><input className="num" type="text" inputMode="numeric" aria-label={`${project.name} 예산 크레딧`} placeholder="제한 없음" value={formatThousands(draft.budgetInput)} disabled={!canPlan || busy} onChange={(event) => { const next = acceptThousands(event.target.value); if (next !== null) editPlanning(project, {}, next); }} onBlur={() => queuePlanningSave(project.id)} onKeyDown={blurOnEnter} /></div></td>
                         </>}
                         <td><input className="num" type="number" min={1} max={3650} aria-label={`${project.name} 작업 자동 보관 일수`} value={draft.form.archive_after_days ?? ""} disabled={!canPlan || busy} onChange={(event) => editPlanning(project, { archive_after_days: event.target.value ? Number(event.target.value) : null })} onBlur={() => queuePlanningSave(project.id)} onKeyDown={blurOnEnter} /></td>
-                        <td><input type="text" aria-label={`${project.name} 메모`} value={draft.form.note || ""} disabled={!canPlan || busy} onChange={(event) => editPlanning(project, { note: event.target.value })} onBlur={() => queuePlanningSave(project.id)} onKeyDown={blurOnEnter} /></td>
+                        <td><input type="text" aria-label={`${project.name} 메모`} placeholder="메모 없음" value={draft.form.note || ""} disabled={!canPlan || busy} onChange={(event) => editPlanning(project, { note: event.target.value })} onBlur={() => queuePlanningSave(project.id)} onKeyDown={blurOnEnter} /></td>
                         <td className="mtable-folder-cell">
                           {project.archived ? <span className="mtable-muted">—</span> : (
                             <div className="mtable-folder">
@@ -1599,210 +1951,6 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             </div>
           </>
         )
-      ) : sheet === "groups" ? (
-        !data.workspace_id ? (
-          <div className="mtable-note">워크스페이스를 먼저 골라 주세요.</div>
-        ) : mainGroups ? (
-          <>
-            <div className="mtable-section-head"><b>그룹 현황</b><span>서브마다의 그룹 · 서브 값 그대로 · 고치기는 서브를 골라서</span></div>
-            <div className="mtable-scroll">
-              <table aria-label="크레딧 그룹 현황">
-                <thead>
-                  <tr>
-                    <th>서브 / 그룹</th>
-                    <th className="num">인원</th>
-                    <th className="num mtable-period-col">기간</th>
-                    <th className="num">그룹 크레딧</th>
-                    <th className="num">이번 기간 사용</th>
-                    <th className="num" title="할당 크레딧 합계 − 이번 기간 사용(이월 없음)">남음</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {shownSubs.flatMap((sub) => (sub.table?.groups ?? []).map((group) => (
-                    <tr key={group.id}>
-                      <td><span className="mtable-sub-group"><span className="admin-badge proj-workspace-badge">{subName(sub)}</span><span className="mtable-muted">/</span><GroupChip group={group} /></span></td>
-                      <td className="num">{group.member_count}</td>
-                      <td className="num mtable-period-col">{PERIOD_UNIT[group.limit_period ?? "month"]}</td>
-                      <td className="num">{group.monthly_limit == null ? <span className="mtable-muted">제한 없음</span> : credits(group.monthly_limit)}</td>
-                      <td className="num">{group.used_period == null ? "—" : credits(group.used_period)}<UsageBasis value={group.period_usage} /></td>
-                      <td className="num">{group.remaining === null ? (group.monthly_limit == null ? <span className="mtable-muted">제한 없음</span> : "—") : <span className={`credit-pct tone-${remainingTone(group.remaining, group.quota_total ?? null)}`}>{credits(group.remaining)}</span>}</td>
-                    </tr>
-                  )))}
-                  {failedSubs.map((sub) => (
-                    <tr key={`error:${sub.id}`}><td className="mtable-off" colSpan={6}>{subName(sub)} — 불러오지 못했습니다{sub.error ? ` (${sub.error})` : ""}</td></tr>
-                  ))}
-                  {!subTables ? <tr><td className="mtable-empty" colSpan={6}>서브 그룹을 불러오는 중</td></tr>
-                    : !shownSubs.some((sub) => sub.table?.groups.length) ? <tr><td className="mtable-empty" colSpan={6}>설정된 크레딧 그룹이 없습니다.</td></tr> : null}
-                </tbody>
-              </table>
-            </div>
-            <div className="mtable-table-summary" aria-label="그룹 요약">
-              <div><span>서브</span><strong>{shownSubs.length}곳</strong></div>
-              <div><span>그룹</span><strong>{shownSubs.reduce((sum, sub) => sum + (sub.table?.groups.length ?? 0), 0)}개</strong></div>
-              <div><span>그룹에 든 사람</span><strong>{mainPersons.filter((person) => person.grouped).length}명</strong></div>
-            </div>
-            <div className="mtable-section-head"><b>참가자 배정</b><span>계정 한 줄 · 속한 서브마다 '서브 / 그룹'</span></div>
-            <div className="mtable-scroll">
-              <table aria-label="참가자 그룹 배정">
-                <thead>
-                  <tr>
-                    <th className="mtable-sticky">이름</th>
-                    <th>이메일</th>
-                    <th className="ro">서브 / 그룹</th>
-                    <th className="ro num">그룹 크레딧</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {mainPersons.map((person) => {
-                    const grouped = person.entries.filter((entry) => entry.group);
-                    const total = grouped.reduce((sum, entry) => sum + (entry.group!.monthly_limit ?? 0), 0);
-                    return (
-                      <tr key={person.email}>
-                        <td className="mtable-sticky mtable-name">{person.name}</td>
-                        <td>{person.email}</td>
-                        <td className="ro">{subGroupChips(person)}</td>
-                        <td className="ro num" title={perSub(person, (entry) => (!entry.group ? "그룹 없음" : entry.group.monthly_limit == null ? "제한 없음" : `${credits(entry.group.monthly_limit)} ${periodSuffix(entry.group.limit_period)}`))}>
-                          {!grouped.length ? "—" : grouped.some((entry) => entry.group!.monthly_limit == null) ? <span className="mtable-muted">제한 없음</span> : credits(total)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {!subTables ? <tr><td className="mtable-empty" colSpan={4}>서브 그룹을 불러오는 중</td></tr>
-                    : !mainPersons.length ? <tr><td className="mtable-empty" colSpan={4}>{query || filtersActive ? "검색 결과가 없습니다." : "표시할 참가자가 없습니다."}</td></tr> : null}
-                </tbody>
-              </table>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="mtable-section-head">
-              <b>그룹 현황</b><span>한도와 남은 크레딧</span>
-            </div>
-            {creditError && !groupEditor ? <div className="usage-error" role="alert">{creditError}</div> : null}
-            <div className="mtable-scroll">
-              <table aria-label="크레딧 그룹 현황">
-                <thead>
-                  <tr>
-                    <th>그룹</th>
-                    <th className="num">인원</th>
-                    <th className="num mtable-period-col">기간</th>
-                    <th className="num">그룹 크레딧</th>
-                    <th className="num">이번 기간 사용</th>
-                    <th className="num" title="할당 크레딧 합계 − 이번 기간 사용(이월 없음)">남음</th>
-                    {canGroup ? <th className="mtable-group-actions-col">관리</th> : null}
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.groups.map((group) => (
-                    <tr key={group.id}>
-                      <td className="mtable-name mtable-group-main-cell">
-                        <span className="mtable-group-main">
-                          <GroupColorPicker
-                            label={group.name}
-                            color={groupColor(group.color)}
-                            disabled={!canGroup || creditBusy || Boolean(groupEditor)}
-                            onCommit={(color) => saveGroupColor(group.id, color)}
-                            onEditingChange={(editing) => { if (editing) inlineDirtyRef.current.add(`color:${group.id}`); else inlineDirtyRef.current.delete(`color:${group.id}`); }}
-                          />
-                          {canGroup ? (
-                            <button type="button" className="mtable-chip mtable-group-chip" style={groupColorStyle(group.color)} disabled={creditBusy} onClick={() => openGroupEditor(group.id)} title="그룹 편집">{group.name}</button>
-                          ) : (
-                            <GroupChip group={group} />
-                          )}
-                        </span>
-                      </td>
-                      <td className="num">{group.member_count.toLocaleString()}명</td>
-                      <td className="mtable-period-col">
-                        <select
-                          className="mtable-group-period"
-                          aria-label={`${group.name} 기간`}
-                          value={group.limit_period ?? "month"}
-                          disabled={!canGroup || creditBusy || Boolean(groupEditor)}
-                          onChange={(event) => saveGroupTerms(group.id, group.monthly_limit, event.target.value as LimitPeriod)}
-                        >
-                          {BUDGET_PERIOD_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.shortLabel}</option>)}
-                        </select>
-                      </td>
-                      <td className="num">
-                        <GroupLimitInput
-                          label={group.name}
-                          value={group.monthly_limit}
-                          disabled={!canGroup || creditBusy || Boolean(groupEditor)}
-                          onCommit={(value, accepted) => saveGroupTerms(group.id, value, group.limit_period ?? "month", accepted)}
-                          onDirtyChange={(dirty) => { if (dirty) inlineDirtyRef.current.add(group.id); else inlineDirtyRef.current.delete(group.id); }}
-                        />
-                      </td>
-                      <td className="num">{credits(groupUsed(group))}<UsageBasis value={group.period_usage} /></td>
-                      <td className="num">{group.remaining === null ? (group.monthly_limit == null ? <span className="mtable-muted">제한 없음</span> : "—") : <span className={`credit-pct tone-${remainingTone(group.remaining, group.quota_total ?? null)}`}>{credits(group.remaining)}</span>}</td>
-                      {canGroup ? (
-                        <td className="mtable-group-actions-col">
-                          {/* 크레딧 기록 표와 같은 [수정]·[삭제](Jay 2026-11-05) — 수정 = 이름 칩과 같은 그룹 편집 창 */}
-                          <div className="mtable-topup-actions">
-                            <button type="button" className="mtable-cancel" aria-label={`${group.name} 그룹 수정`} disabled={creditBusy || Boolean(groupEditor)} onClick={() => openGroupEditor(group.id)}>수정</button>
-                            <button type="button" className="mtable-cancel mtable-delete" aria-label={`${group.name} 그룹 삭제`} disabled={creditBusy || Boolean(groupEditor)} onClick={() => openGroupDelete(group)}>삭제</button>
-                          </div>
-                        </td>
-                      ) : null}
-                    </tr>
-                  ))}
-                  {!data.groups.length ? (
-                    <tr><td className="mtable-empty" colSpan={canGroup ? 7 : 6}>설정된 크레딧 그룹이 없습니다.</td></tr>
-                  ) : null}
-                  {canGroup ? (
-                    <tr className="mtable-new-row">
-                      <td colSpan={7}><button type="button" disabled={creditBusy} onClick={() => openGroupEditor()}>+ 새 그룹</button></td>
-                    </tr>
-                  ) : null}
-                </tbody>
-              </table>
-            </div>
-            <div className="mtable-table-summary" aria-label="그룹 요약">
-              <div><span>그룹</span><strong>{data.groups.length}개</strong></div>
-              <div><span>참가자</span><strong>{groupMemberTotal.toLocaleString()}명</strong></div>
-              <div title="충전일 기준 이번 달 — 그룹마다 기간이 달라도 같은 달로 센다"><span>이번 달 사용(충전일 기준)</span><strong>{credits(groupUsedTotal)}</strong></div>
-              <div title={groupRemainingTotal == null ? "그룹마다 기간(월·주·일)이 달라 합치지 않습니다 — 각 행을 보세요" : undefined}><span>남음 (∞ 그룹 제외)</span><strong>{groupRemainingTotal == null ? "기간 섞임" : credits(groupRemainingTotal)}</strong></div>
-              <div title="그룹마다 그룹 크레딧 × 인원(사람별 할당 크레딧 반영)의 합"><span>그룹 할당 크레딧 합계{data.groups.some((group) => group.quota_total === null) ? " (∞ 그룹 제외)" : ""}</span><strong>{credits(quotaTotal)}</strong></div>
-            </div>
-            <div className="mtable-section-head"><b>참가자 배정</b><span>그룹 칸을 바꾸면 바로 적용됩니다</span></div>
-            <div className="mtable-scroll">
-              <table aria-label="참가자 그룹 배정">
-                <thead>
-                  <tr className="mtable-groups">
-                    <th colSpan={2}>사람</th>
-                    <th colSpan={2}>그룹</th>
-                  </tr>
-                  <tr>
-                    <th className="mtable-sticky">이름</th>
-                    <th>이메일</th>
-                    <th className={canGroup ? "ed" : "ro"} title={lock(canGroup, "PM(프로젝트 생성 권한)만 바꿀 수 있습니다")}>배정</th>
-                    <th className="ro num">그룹 크레딧</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => {
-                    const group = row.group_id ? groupById.get(row.group_id) : undefined;
-                    return (
-                      <tr
-                        key={row.email}
-                      >
-                        <td className="mtable-sticky mtable-name">{row.name}</td>
-                        <td>{row.email}</td>
-                        <td className={canGroup ? "" : "ro"}>{groupCell(row)}</td>
-                        <td className="ro num">
-                          {/* 그룹의 인당 한도만 보인다 — 사람별 몫·남은 몫은 PM 권한인 '크레딧' 시트에만 있다. */}
-                          {!group ? "—" : group.monthly_limit === null ? "∞" : `${credits(group.monthly_limit)} ${periodSuffix(group.limit_period)}`}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {!rows.length ? (
-                    <tr><td className="mtable-empty" colSpan={4}>{query ? "검색 결과가 없습니다." : "표시할 참가자가 없습니다."}</td></tr>
-                  ) : null}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )
       ) : !data.workspace_id ? (
         <div className="mtable-note">워크스페이스를 먼저 골라 주세요.</div>
       ) : mainBlocked ? (
@@ -1811,7 +1959,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         <>
           <div className="mtable-section-head"><b>개인별 사용량</b><span>계정 한 줄 · 속한 서브의 값을 더함(칸에 올리면 서브별 값) · 그룹 기간 기준, 그룹 없음은 이번 달(충전일 기준) · 고치기는 서브를 골라서</span></div>
           <div className="mtable-scroll">
-            <table aria-label="서브별 개인 크레딧 사용량">
+            <table className="mtable-stripe" aria-label="서브별 개인 크레딧 사용량">
               <thead>
                 <tr>
                   <th className="mtable-sticky">이름</th>
@@ -1831,16 +1979,16 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     <td>{person.email}</td>
                     <td className="ro">{subGroupChips(person)}</td>
                     <td className="ro" title={perSub(person, (entry) => (entry.row.is_available ? "확인" : "확인 전"))}>
-                      {person.available == null ? "—" : <span className={`wc-chip${person.available ? " ok" : " pend"}`}>{person.available ? "확인" : "확인 전"}</span>}
+                      <AvailableChip value={person.available} />
                     </td>
                     <td className="num" title={perSub(person, (entry) => (!entry.row.group_id ? "그룹 없음" : entry.unlimited ? "제한 없음" : entry.quota == null ? "—" : credits(entry.quota)))}>
                       {!person.grouped ? <span className="mtable-muted">그룹 없음</span> : person.unlimited ? <span className="mtable-muted">제한 없음</span> : person.quota == null ? "—" : credits(person.quota)}
                     </td>
-                    <td className="num" title={perSub(person, (entry) => (entry.used ? credits(entry.used.credits) : "—"))}>{person.used ? credits(person.used.credits) : "—"}<UsageBasis value={person.used} /></td>
+                    <td className="num" title={perSub(person, (entry) => (entry.used ? credits(entry.used.credits) : "—"))}>{usedText(person.used)}<UsageBasis value={person.used} /></td>
                     <td className={`num${!person.unlimited && (person.remaining ?? 0) < 0 ? " mtable-over" : ""}`} title={perSub(person, (entry) => (entry.unlimited ? "제한 없음" : entry.remaining == null ? "—" : credits(entry.remaining)))}>
                       {person.unlimited ? <span className="mtable-muted">제한 없음</span> : person.remaining == null ? "—" : credits(person.remaining)}
                     </td>
-                    <td className="num">{person.used ? (person.used.unknown ? `${person.used.unknown.toLocaleString()}건` : "없음") : "—"}</td>
+                    <td className="num">{unknownText(person.used)}</td>
                   </tr>
                 ))}
                 {failedSubs.map((sub) => (
@@ -1853,7 +2001,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           </div>
           <div className="mtable-section-head"><b>크레딧 기록</b><span>메인 → 서브 · 정기 크레딧은 서브 설정값(이체 기록 아님) · 추가 크레딧은 전 기간 기록</span></div>
           <div className="mtable-scroll">
-            <table className="mtable-topup-table" aria-label="크레딧 기록">
+            <table className="mtable-topup-table mtable-stripe" aria-label="크레딧 기록">
               <thead>
                 <tr><th>날짜</th><th>구분</th><th>서브</th><th>충전일</th><th className="num">크레딧</th><th>메모</th></tr>
               </thead>
@@ -1864,7 +2012,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     <tr key={`recurring:${sub.id}`} aria-label={`${subName(sub)} 정기 크레딧`}>
                       <td>{limit.auto && limit.next_topup_day ? <><span className="wc-next">Next</span>{limit.next_topup_day}</> : "—"}</td>
                       <td><span className="mtable-chip mtable-charge-kind regular">정기 크레딧</span></td>
-                      <td><span className="admin-badge proj-workspace-badge">{subName(sub)}</span></td>
+                      <td><WorkspaceBadge name={subName(sub)} /></td>
                       <td>{consoleSchedule(limit)}</td>
                       <td className="num">{limit.credits ? credits(limit.credits) : "없음"}</td>
                       <td className="mtable-muted">설정값(이체 기록 아님)</td>
@@ -1875,7 +2023,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                   <tr key={`${sub.id}:${item.id}`}>
                     <td>{item.day}</td>
                     <td><span className="mtable-chip mtable-charge-kind emergency">추가 크레딧</span></td>
-                    <td><span className="admin-badge proj-workspace-badge">{subName(sub)}</span></td>
+                    <td><WorkspaceBadge name={subName(sub)} /></td>
                     <td>—</td>
                     <td className="num mtable-credit-plus">+{credits(item.credits)}</td>
                     <td>{item.note || "—"}</td>
@@ -1887,7 +2035,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
               </tbody>
             </table>
           </div>
-          <div className="mtable-table-summary mtable-credit-summary" aria-label="메인 크레딧 요약">
+          <div className="mtable-table-summary" aria-label="메인 크레딧 요약">
             <div title={formatBalanceTime(data.main_balance?.balance_meta ?? { basis: "legacy_snapshot", received_at_ms: data.main_balance?.seen_at ? timestampMs(data.main_balance.seen_at) : null })}>
               <span>크레딧 풀(메인 잔액) · {formatBalanceTime(data.main_balance?.balance_meta ?? { basis: "legacy_snapshot", received_at_ms: data.main_balance?.seen_at ? timestampMs(data.main_balance.seen_at) : null })}</span>
               <strong>{data.main_balance?.credits == null ? "—" : credits(data.main_balance.credits)}</strong>
@@ -1903,32 +2051,34 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             <div className="mtable-note">크레딧 상세를 볼 권한이 없습니다.</div>
           ) : null}
           <div className="mtable-section-head">
-            <b>개인별 사용량</b><span>그룹 기간 기준 · 그룹 없음은 이번 달(충전일 기준)</span>
-            {canGroup ? <button type="button" className="mtable-add" disabled={creditBusy || Boolean(groupEditor)} onClick={() => setAddOpen(true)}>＋ 참가시키기</button> : null}
+            <b>개인별 사용량</b><span title="그룹 기간 기준 · 그룹 없음은 이번 달(충전일 기준)">{commonUsage?.basis ? <UsageBasis value={commonUsage} /> : "그룹 기간 기준 · 그룹 없음은 이번 달(충전일 기준)"}</span>
+            {canGroup ? <button type="button" className="mtable-add" disabled={creditBusy || Boolean(groupEditor)} onClick={() => setAddOpen(true)}>＋ 참가</button> : null}
           </div>
           <div className="mtable-scroll">
-            <table aria-label="개인별 크레딧 사용량">
+            <table className="mtable-credit-people mtable-stripe mtable-fixed" aria-label="개인별 크레딧 사용량">
+              <colgroup>{[96, 0, 170, 110, 200, 200, 200, 140].map((width, index) => <col key={index} style={width ? { width } : undefined} />)}</colgroup>
               <thead>
+                <tr className="mtable-groups"><th colSpan={2}>사람</th><th colSpan={2}>배정</th><th colSpan={4}>크레딧</th></tr>
                 <tr>
                   <th className="mtable-sticky">이름</th>
                   <th>이메일</th>
                   <th className={canGroup ? "ed" : "ro"} title={lock(canGroup, "PM(프로젝트 생성 권한)만 바꿀 수 있습니다")}>그룹</th>
                   <th className="ro" title="'확인 전' = 그룹에는 넣었지만 그 사람의 앱이 아직 이 워크스페이스를 보고하지 않음">힉스필드</th>
                   <th className={canGroup && quotaSupported ? "ed num" : "ro num"} title={quotaLock || lock(canGroup, "PM(프로젝트 생성 권한)만 바꿀 수 있습니다")}>할당 크레딧</th>
-                  <th className="num">이번 기간 사용</th>
-                  <th className="num">잔여 크레딧</th>
-                  <th className="num">금액 미상</th>
+                  <th className="ro num">이번 기간 사용</th>
+                  <th className="ro num">잔여 크레딧</th>
+                  <th className="ro num">금액 미상</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((row) => (
                   <tr key={row.email}>
-                    <td className="mtable-sticky mtable-name">{row.name}</td>
-                    <td>{row.email}</td>
+                    <td className="mtable-sticky mtable-name" title={row.name}>{row.name}</td>
+                    <td title={row.email}>{row.email}</td>
                     <td className={canGroup ? "" : "ro"}>{groupCell(row)}</td>
-                    <td className="ro">{row.is_available == null ? "—" : <span className={`wc-chip${row.is_available ? " ok" : " pend"}`}>{row.is_available ? "확인" : "확인 전"}</span>}</td>
+                    <td className="ro"><AvailableChip value={row.is_available} /></td>
                     <td className="num mtable-quota-cell">
-                      {!row.group_id ? <span className="mtable-muted">그룹 없음</span> : (
+                      {!row.group_id ? <span className="mtable-muted" title="그룹에 넣으면 정할 수 있습니다">—</span> : (
                         <GroupLimitInput
                           label={row.name}
                           field="할당 크레딧"
@@ -1941,11 +2091,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                         />
                       )}
                     </td>
-                    <td className="num">{usageOf(row) ? credits(usageOf(row)!.credits) : "—"}<UsageBasis value={usageOf(row)} /></td>
+                    <td className="num">{usedText(usageOf(row))}{usageBasisKey(usageOf(row), t) !== commonUsageKey ? <UsageBasis value={usageOf(row)} /> : null}</td>
                     <td className={`num${(quotaOf(row.email)?.remaining ?? 0) < 0 ? " mtable-over" : ""}`}>
-                      {quotaOf(row.email)?.remaining == null ? (unlimitedOf(row) ? <span className="mtable-muted">제한 없음</span> : "—") : credits(quotaOf(row.email)!.remaining!)}
+                      {quotaOf(row.email)?.remaining == null ? (unlimitedOf(row) ? <span className="mtable-muted">제한 없음</span> : <span className="mtable-muted">—</span>) : credits(quotaOf(row.email)!.remaining!)}
                     </td>
-                    <td className="num">{usageOf(row) ? (usageOf(row)!.unknown ? `${usageOf(row)!.unknown.toLocaleString()}건` : "없음") : "—"}</td>
+                    <td className="num">{unknownText(usageOf(row))}</td>
                   </tr>
                 ))}
                 {!rows.length ? (
@@ -1957,13 +2107,14 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           <div className="mtable-section-head"><b>크레딧 기록</b><span>{consoleCredit ? "정기 크레딧(서브스페이스) · 전 기간 추가 크레딧" : "정기 크레딧 · 전 기간 추가 크레딧"}</span></div>
           {creditError && !groupEditor ? <div className="usage-error" role="alert">{creditError}</div> : null}
           <div className="mtable-scroll">
-            <table className="mtable-topup-table" aria-label="크레딧 기록">
+            <table className="mtable-topup-table mtable-stripe mtable-fixed" aria-label="크레딧 기록">
+              <colgroup>{[170, 130, 310, 160, 0, 140].map((width, index) => <col key={index} style={width ? { width } : undefined} />)}</colgroup>
               <thead>
                 <tr>
                   <th>날짜</th>
                   <th>구분</th>
-                  <th>충전일</th>
-                  <th className="num">크레딧</th>
+                  <th className={canGroup ? "ed" : "ro"}>충전일</th>
+                  <th className={(canGroup ? "ed" : "ro") + " num"}>크레딧</th>
                   <th>메모</th>
                   <th>관리</th>
                 </tr>
@@ -1976,20 +2127,20 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     <td><span className="mtable-chip mtable-charge-kind regular">정기 크레딧</span></td>
                     <td>
                       <div className="mtable-recurring">
-                        <select aria-label="정기 크레딧 방식" value={recurring.auto ? "auto" : "manual"} disabled={recurring.lock}
+                        <PillSelect className="mtable-pick-sm" aria-label="정기 크레딧 방식" value={recurring.auto ? "auto" : "manual"} disabled={recurring.lock}
                           onChange={(event) => saveRecurring({ auto: event.target.value === "auto" }, event.target.value === "auto" ? "자동" : "수동")}>
                           <option value="auto">자동</option>
                           <option value="manual">수동</option>
-                        </select>
+                        </PillSelect>
                         {recurring.auto ? (
-                          <select aria-label="정기 크레딧 주기" value={recurring.period} disabled={recurring.lock}
+                          <PillSelect className="mtable-pick-sm" aria-label="정기 크레딧 주기" value={recurring.period} disabled={recurring.lock}
                             onChange={(event) => saveRecurring({ period: event.target.value as LimitPeriod }, `주기 ${PERIOD_UNIT[event.target.value as LimitPeriod]}`)}>
                             {(["month", "week", "day"] as LimitPeriod[]).map((period) => <option key={period} value={period}>{PERIOD_UNIT[period]}</option>)}
-                          </select>
+                          </PillSelect>
                         ) : null}
                         {recurring.monthly ? (
-                          <select
-                            className="mtable-topup-day"
+                          <PillSelect
+                            className="mtable-pick-day"
                             aria-label="충전일"
                             value={recurring.day === todayDay ? "today" : recurring.day}
                             disabled={recurring.lock}
@@ -1997,7 +2148,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                           >
                             <option value="today">오늘</option>
                             {TOPUP_DAY_OPTIONS.map((day) => <option key={day} value={day}>매월 {day}일</option>)}
-                          </select>
+                          </PillSelect>
                         ) : (
                           <input type="date" aria-label="충전일" title={recurring.period === "week" ? "매주 이 요일" : "이날부터 매일"} value={data.credit.plan.recurring_anchor ?? ""} disabled={recurring.lock}
                             onChange={(event) => { if (event.target.value) saveRecurring({ date: event.target.value }, `충전일 ${event.target.value}`); }} />
@@ -2016,7 +2167,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                         onDirtyChange={(dirty) => { if (dirty) inlineDirtyRef.current.add("recurring"); else inlineDirtyRef.current.delete("recurring"); }}
                       />
                     </td>
-                    <td>
+                    <td className="mtable-muted">
                       {consoleCredit
                         ? `서브스페이스와 같은 설정 · ${recurring.label} · 비우면 없음`
                         : manualTopup
@@ -2035,7 +2186,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     <td>{item.note || "—"}</td>
                     <td>
                       <div className="mtable-topup-actions">
-                        <button type="button" className="mtable-cancel" aria-label={`${item.day} 추가 크레딧 수정`} disabled={creditBusy || Boolean(topup)} onClick={() => editTopup(item)}>수정</button>
+                        <button type="button" className="mtable-cancel mtable-edit" aria-label={`${item.day} 추가 크레딧 수정`} disabled={creditBusy || Boolean(topup)} onClick={() => editTopup(item)}>수정</button>
                         <button type="button" className="mtable-cancel mtable-delete" aria-label={`${item.day} 추가 크레딧 삭제`} disabled={creditBusy || Boolean(topup)} onClick={() => deleteTopup(item)}>삭제</button>
                       </div>
                     </td>
@@ -2053,7 +2204,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             </table>
           </div>
           {data.credit ? (
-            <div className="mtable-table-summary mtable-credit-summary" aria-label="충전 요약">
+            <div className="mtable-table-summary" aria-label="충전 요약">
               <div><span>이번 주기</span><strong>{cycleRange}</strong></div>
               <div title={manualTopup ? "손으로 적은 정기 크레딧입니다" : data.credit?.plan.monthly_topup_source === "none" ? "서브스페이스에서 정기 크레딧을 정하지 않았습니다" : "월 주기로 설정된 프로젝트 예산의 합계입니다"}>
                 <span>{consoleCredit ? `정기 크레딧 · ${consoleSchedule(consoleCredit)}` : `정기 크레딧${manualTopup ? " (손 입력)" : ""}`}</span>
@@ -2071,7 +2222,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                 </div>
               ) : null}
               {consoleCredit?.used_cycle !== undefined ? (
-                <div><span>이번 주기 사용{consoleCredit.unknown_cycle ? ` · ${unknownUsageLabel(consoleCredit.cycle_usage)} ${consoleCredit.unknown_cycle}건` : ""}</span><strong>{credits(consoleCredit.used_cycle)}</strong><UsageBasis value={consoleCredit.cycle_usage} /></div>
+                <div><span>이번 주기 사용{consoleCredit.unknown_cycle ? ` · ${unknownUsageLabel(consoleCredit.cycle_usage)} ${consoleCredit.unknown_cycle}건` : ""}</span><strong>{credits(consoleCredit.used_cycle)}</strong>{usageBasisKey(consoleCredit.cycle_usage, t) !== commonUsageKey ? <UsageBasis value={consoleCredit.cycle_usage} /> : null}</div>
               ) : null}
               {consoleCredit && consoleCredit.next_topup_day !== undefined ? (
                 <div><span>Next</span><strong>{consoleCredit.auto && consoleCredit.next_topup_day ? consoleCredit.next_topup_day : "—"}</strong></div>

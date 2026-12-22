@@ -104,8 +104,7 @@ it("그룹 칸을 바꾸면 기존 크레딧 설정 API 로 저장하고 표를 
   mocks.memberTable.mockResolvedValueOnce(table(3, [row("b@x")])).mockResolvedValue(table(4, [row("b@x", { group_id: "g2" })]));
   mocks.saveCreditPlan.mockResolvedValue(credit(4));
   await mount();
-  await openSheet("그룹");
-  const select = host.querySelector<HTMLSelectElement>('table[aria-label="참가자 그룹 배정"] tbody select')!;
+  const select = host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] tbody select')!;
   await act(async () => { select.value = "g2"; select.dispatchEvent(new Event("change", { bubbles: true })); });
   await settle();
   expect(mocks.saveCreditPlan).toHaveBeenCalledWith("ws1", expect.objectContaining({ revision: 3, members: [{ email: "b@x", group_id: "g2" }] }));
@@ -113,18 +112,18 @@ it("그룹 칸을 바꾸면 기존 크레딧 설정 API 로 저장하고 표를 
   expect(host.querySelector(".mtable-notice.ok")!.textContent).toContain("3rd floor");
 });
 
-it("맨 윗줄에 탭(멤버·그룹·프로젝트·크레딧 관리)과 표 단추·검색칸이 함께 있다", async () => {
+it("맨 윗줄에 탭(멤버·프로젝트·크레딧 관리)과 표 단추·검색칸이 함께 있다", async () => {
   mocks.memberTable.mockResolvedValue(table(3, [row("b@x")]));
   await act(async () => { root.render(<MemberTable workspaceId="ws1" headAction={<button type="button" aria-label="관리 표" />} />); });
   await settle();
   const top = host.querySelector(".mtable-top")!;
-  expect([...top.querySelectorAll('[role="tablist"] > [role="tab"]')].map((el) => el.textContent!.replace(/ \d+$/, ""))).toEqual(["멤버", "그룹", "프로젝트", "크레딧 관리"]);
+  expect([...top.querySelectorAll('[role="tablist"] > [role="tab"]')].map((el) => el.textContent!.replace(/ \d+$/, ""))).toEqual(["멤버", "프로젝트", "크레딧 관리"]);
   expect(top.querySelector('[aria-label="관리 표"]')).not.toBeNull();
   expect(top.querySelector(".work-search input")).not.toBeNull();
-  expect(top.nextElementSibling!.className).toBe("mtable-bar");
+  expect(top.nextElementSibling!.textContent).toContain("그룹 현황"); // 멤버 시트 맨 위 = 그룹 현황
 });
 
-it("엑셀 시트처럼 멤버·프로젝트·그룹·크레딧 정보가 서로 섞이지 않고 전환된다", async () => {
+it("엑셀 시트처럼 멤버(그룹 포함)·프로젝트·크레딧 정보가 서로 섞이지 않고 전환된다", async () => {
   const data = table(3, [row("b@x", { group_id: "g1", usage: { credits: 321, count: 8, unknown: 2 } })]);
   data.credit = {
     ...data.credit!,
@@ -134,22 +133,21 @@ it("엑셀 시트처럼 멤버·프로젝트·그룹·크레딧 정보가 서로
   mocks.memberTable.mockResolvedValue(data);
   await mount();
 
-  const memberTable = host.querySelector(".mtable-scroll table")!;
+  // 그룹 탭은 멤버 탭에 합쳐졌다(Jay 2026-12-22) — 위 = 그룹 현황, 아래 = 멤버 표의 배정 칸
+  expect(tab("그룹")).toBeUndefined();
+  expect(host.querySelector('table[aria-label="크레딧 그룹 현황"]')!.textContent).toContain("3,480");
+  const memberTable = host.querySelector('table[aria-label="멤버 관리"]')!;
   expect(memberTable.textContent).toContain("프로젝트 참여");
-  expect(memberTable.textContent).not.toContain("크레딧 그룹");
+  expect(memberTable.textContent).toContain("2nd floor");
+  expect([...memberTable.querySelectorAll("thead tr:last-child th")].map((cell) => cell.textContent)).toEqual(["이름", "이메일", "MV Hub", "힉스필드", "전역 역할", "본편", "배정", "그룹 크레딧"]);
+  expect(host.querySelector('[aria-label="멤버 요약"]')!.textContent).toBe("멤버1명MV Hub 승인1명힉스필드 확인1명프로젝트 참여0명그룹 배정1명");
   expect(memberTable.textContent).not.toContain("사용 크레딧");
 
   await openSheet("프로젝트");
   expect(tab("프로젝트").getAttribute("aria-selected")).toBe("true");
   const projectTable = host.querySelector('table[aria-label="프로젝트 일정 예산 관리"]')!;
   expect(projectTable.textContent).toContain("본편");
-  expect([...projectTable.querySelectorAll("th")].map((cell) => cell.textContent)).toEqual(["프로젝트", "상태", "시작일", "종료일", "주기", "예산", "작업 자동 보관(일)", "메모", "렌더 폴더 (이 PC)"]);
-  expect(host.textContent).not.toContain("프로젝트 참여");
-
-  await openSheet("그룹");
-  expect(tab("그룹").getAttribute("aria-selected")).toBe("true");
-  expect(host.querySelector('table[aria-label="크레딧 그룹 현황"]')!.textContent).toContain("3,480");
-  expect(host.querySelector('table[aria-label="참가자 그룹 배정"]')!.textContent).toContain("2nd floor");
+  expect([...projectTable.querySelectorAll("th")].map((cell) => cell.textContent)).toEqual(["프로젝트", "기간", "크레딧", "설정", "이름", "상태", "시작일", "종료일", "주기", "예산", "작업 자동 보관(일)", "메모", "렌더 폴더 (이 PC)"]);
   expect(host.textContent).not.toContain("프로젝트 참여");
 
   await openSheet("크레딧 관리");
@@ -207,19 +205,23 @@ it("탭별 필터는 표시만 거르고 다른 시트 필터와 독립적이다
   ]));
   await mount();
 
-  const status = host.querySelector<HTMLSelectElement>('[aria-label="가입 상태 필터"]')!;
+  const status = host.querySelector<HTMLSelectElement>('[aria-label="MV Hub 상태 필터"]')!;
   await act(async () => { status.value = "pending"; status.dispatchEvent(new Event("change", { bubbles: true })); });
-  expect(host.querySelector(".mtable-scroll table")!.textContent).toContain("b@x");
-  expect(host.querySelector(".mtable-scroll table")!.textContent).not.toContain("a@x");
+  const members = () => host.querySelector('table[aria-label="멤버 관리"]')!.textContent;
+  expect(members()).toContain("b@x");
+  expect(members()).not.toContain("a@x");
+  expect(host.querySelector('[aria-label="멤버 요약"]')!.textContent).toContain("멤버2명"); // 합계는 필터와 무관
+  await act(async () => { status.value = ""; status.dispatchEvent(new Event("change", { bubbles: true })); });
 
-  await openSheet("그룹");
   const groupFilter = host.querySelector<HTMLSelectElement>('[aria-label="그룹 필터"]')!;
   await act(async () => { groupFilter.value = "g1"; groupFilter.dispatchEvent(new Event("change", { bubbles: true })); });
-  expect(host.querySelector('table[aria-label="참가자 그룹 배정"]')!.textContent).toContain("a@x");
-  expect(host.querySelector('table[aria-label="참가자 그룹 배정"]')!.textContent).not.toContain("b@x");
+  expect(members()).toContain("a@x");
+  expect(members()).not.toContain("b@x");
 
+  await openSheet("크레딧 관리");
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="그룹 필터"]')!.value).toBe(""); // 크레딧 시트 필터는 따로
   await openSheet("멤버");
-  expect(host.querySelector<HTMLSelectElement>('[aria-label="가입 상태 필터"]')!.value).toBe("pending");
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="그룹 필터"]')!.value).toBe("g1");
 });
 
 it("그룹 추가는 기존 그룹을 보존하고 같은 크레딧 설정 API 로 바로 저장한다", async () => {
@@ -227,7 +229,6 @@ it("그룹 추가는 기존 그룹을 보존하고 같은 크레딧 설정 API �
   mocks.memberTable.mockResolvedValue(data);
   mocks.saveCreditPlan.mockResolvedValue(credit(4));
   await mount();
-  await openSheet("그룹");
   const add = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "+ 새 그룹")!;
   expect(add.closest("table")?.getAttribute("aria-label")).toBe("크레딧 그룹 현황");
   await act(async () => { add.click(); });
@@ -260,7 +261,6 @@ it("그룹 편집은 창을 연 revision으로 저장해 다른 관리자의 변
   mocks.memberTable.mockResolvedValueOnce(initial).mockResolvedValue(external);
   mocks.saveCreditPlan.mockRejectedValue(new HttpError(409, "conflict"));
   await mount();
-  await openSheet("그룹");
   const edit = [...host.querySelectorAll<HTMLButtonElement>('button[title="그룹 편집"]')]
     .find((button) => button.textContent === "2nd floor")!;
   await act(async () => { edit.click(); });
@@ -286,7 +286,6 @@ it("그룹 탭에서 고른 색은 대상 그룹만 기존 크레딧 설정 API 
   saved.groups[0].color = "#06b6d4";
   mocks.saveCreditPlan.mockResolvedValue(saved);
   await mount();
-  await openSheet("그룹");
 
   const headers = [...host.querySelectorAll('table[aria-label="크레딧 그룹 현황"] th')].map((cell) => cell.textContent);
   expect(headers).toEqual(["그룹", "인원", "기간", "그룹 크레딧", "이번 기간 사용", "남음", "관리"]);
@@ -330,7 +329,6 @@ it("그룹 현황 '관리' 칸 — [수정]은 그 그룹 편집 창, [삭제]�
   mocks.memberTable.mockResolvedValue(table(3, [row("a@x", { group_id: "g1" })]));
   mocks.saveCreditPlan.mockResolvedValue(credit(4));
   await mount();
-  await openSheet("그룹");
   const button = (label: string) => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
 
   await act(async () => { button("3rd floor 그룹 수정").click(); });
@@ -366,7 +364,6 @@ it("그룹 삭제 확인 창이 열린 사이 표가 다시 읽혀도 연 때의
   mocks.memberTable.mockResolvedValueOnce(table(3, [row("a@x", { group_id: "g1" })])).mockResolvedValue(later);
   mocks.saveCreditPlan.mockResolvedValue(credit(5));
   await mount();
-  await openSheet("그룹");
   await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="2nd floor 그룹 삭제"]')!.click(); });
   await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); });
   await settle();
@@ -386,7 +383,6 @@ it("그룹 삭제가 409(그 사이 다른 관리자 변경)를 받으면 조용
   latest.groups = [...latest.groups, group("g3", "4th floor")];
   mocks.saveCreditPlan.mockRejectedValueOnce(conflictError(latest));
   await mount();
-  await openSheet("그룹");
   await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="2nd floor 그룹 삭제"]')!.click(); });
   await act(async () => { host.querySelector<HTMLButtonElement>('[role="dialog"][aria-label="그룹 삭제"] button.admin-confirm-yes')!.click(); });
   await settle();
@@ -401,7 +397,6 @@ it("그 사이 지우려는 그룹에 사람이 배정됐어도 409 뒤 충돌 �
   latest.members = [{ email: "b@x", name: "b", workspace_role: "member", is_available: true, group_id: "g1" }];
   mocks.saveCreditPlan.mockRejectedValueOnce(conflictError(latest));
   await mount();
-  await openSheet("그룹");
   await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="2nd floor 그룹 삭제"]')!.click(); });
   await act(async () => { host.querySelector<HTMLButtonElement>('[role="dialog"][aria-label="그룹 삭제"] button.admin-confirm-yes')!.click(); });
   await settle();
@@ -414,7 +409,6 @@ it("그룹을 고칠 수 없으면 그룹 현황에 '관리' 칸이 없다", asy
   data.caps = { ...data.caps, credit: false };
   mocks.memberTable.mockResolvedValue(data);
   await mount();
-  await openSheet("그룹");
   const headers = [...host.querySelectorAll('table[aria-label="크레딧 그룹 현황"] th')].map((cell) => cell.textContent);
   expect(headers).not.toContain("관리");
   expect(host.querySelector('[aria-label="2nd floor 그룹 삭제"]')).toBeNull();
@@ -423,13 +417,12 @@ it("그룹을 고칠 수 없으면 그룹 현황에 '관리' 칸이 없다", asy
 it("멤버 배정은 행 배경 없이 선택된 그룹만 멤버 탭 형식의 색상 태그로 보여준다", async () => {
   mocks.memberTable.mockResolvedValue(table(3, [row("a@x", { group_id: "g1" }), row("b@x")]));
   await mount();
-  await openSheet("그룹");
 
-  const rows = host.querySelectorAll<HTMLTableRowElement>('table[aria-label="참가자 그룹 배정"] tbody tr');
+  const rows = host.querySelectorAll<HTMLTableRowElement>('table[aria-label="멤버 관리"] tbody tr');
   expect(rows[0].classList.contains("mtable-group-member-row")).toBe(false);
   expect(rows[0].getAttribute("style")).toBeNull();
-  const assignedGroup = rows[0].querySelector<HTMLSelectElement>("select.mtable-chip.mtable-group-chip")!;
-  expect(assignedGroup.value).toBe("g1");
+  const assignedGroup = rows[0].querySelector<HTMLElement>(".mtable-pick.mtable-group-chip")!;
+  expect(assignedGroup.querySelector("select")!.value).toBe("g1");
   expect(assignedGroup.style.getPropertyValue("--mtable-group-color")).toBe("#3b82f6");
   expect(rows[1].classList.contains("mtable-group-member-row")).toBe(false);
   expect(rows[1].querySelector(".mtable-group-chip")).toBeNull();
@@ -439,7 +432,6 @@ it("그룹 색상 저장 중 들어온 추가 확정은 저장값으로 즉시 �
   mocks.memberTable.mockResolvedValue(table(3, [row("a@x", { group_id: "g1" })]));
   mocks.saveCreditPlan.mockReturnValue(new Promise(() => {}));
   await mount();
-  await openSheet("그룹");
 
   const trigger = host.querySelector<HTMLButtonElement>('[aria-label^="2nd floor 색상 선택"]')!;
   const input = await openGroupColor();
@@ -458,7 +450,6 @@ it("그룹 색상 저장 실패는 그룹 탭에 알리고 서버 색으로 되�
   mocks.memberTable.mockResolvedValue(table(3, [row("a@x", { group_id: "g1" })]));
   mocks.saveCreditPlan.mockRejectedValue(new Error("network down"));
   await mount();
-  await openSheet("그룹");
 
   const input = await openGroupColor();
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -490,7 +481,6 @@ it("그룹 한도 주기와 한도를 행에서 저장하고 한도에는 cr만 
   mocks.memberTable.mockResolvedValueOnce(initial).mockResolvedValueOnce(weekly).mockResolvedValue(limited);
   mocks.saveCreditPlan.mockResolvedValueOnce(savedWeekly).mockResolvedValueOnce(savedLimited);
   await mount();
-  await openSheet("그룹");
 
   const period = host.querySelector<HTMLSelectElement>('[aria-label="2nd floor 기간"]')!;
   await act(async () => { period.value = "week"; period.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -519,7 +509,6 @@ it("그룹 한도 주기와 한도를 행에서 저장하고 한도에는 cr만 
 it("그룹 한도 칸은 받을 수 없는 입력(소수점·부호·글자)을 받지 않는다 — 지워서 다른 수로 저장하지 않는다", async () => {
   mocks.memberTable.mockResolvedValue(table(3, [row("a@x")]));
   await mount();
-  await openSheet("그룹");
   const limit = () => host.querySelector<HTMLInputElement>('[aria-label="2nd floor 크레딧 한도"]')!;
   await act(async () => { limit().focus(); });
   for (const pasted of ["1.5", "-100", "1,500.50", "12abc"]) {
@@ -623,14 +612,13 @@ it("409 는 자동으로 다시 보내지 않고 최신 값으로 다시 읽은 
   mocks.memberTable.mockResolvedValue(table(3, [row("b@x")]));
   mocks.saveCreditPlan.mockRejectedValue(new HttpError(409, "conflict"));
   await mount();
-  await openSheet("그룹");
-  const select = host.querySelector<HTMLSelectElement>('table[aria-label="참가자 그룹 배정"] tbody select')!;
+  const select = host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] tbody select')!;
   await act(async () => { select.value = "g1"; select.dispatchEvent(new Event("change", { bubbles: true })); });
   await settle();
   expect(mocks.saveCreditPlan).toHaveBeenCalledTimes(1);
   expect(mocks.memberTable).toHaveBeenCalledTimes(2);
   expect(host.textContent).toContain("다른 사람이 먼저");
-  expect(host.querySelector<HTMLSelectElement>('table[aria-label="참가자 그룹 배정"] tbody select')!.value).toBe(""); // 서버 값으로 돌아왔다
+  expect(host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] tbody select')!.value).toBe(""); // 서버 값으로 돌아왔다
 });
 
 it("에이전트가 연결되지 않은 계정은 프로젝트 칸이 닫히고, 마지막 역할을 빼면 확인 뒤 제거 API 를 부른다", async () => {
@@ -640,7 +628,7 @@ it("에이전트가 연결되지 않은 계정은 프로젝트 칸이 닫히고,
   const confirm = vi.fn(() => false);
   vi.stubGlobal("confirm", confirm);
   await mount();
-  const rows = [...host.querySelectorAll("tbody tr")];
+  const rows = [...host.querySelectorAll('table[aria-label="멤버 관리"] tbody tr')];
   expect(rows[1].querySelector(".mtable-off")!.textContent).toContain("에이전트가 아직 연결되지 않아");
   expect(rows[1].querySelectorAll("button.mtable-chip").length).toBe(0);
   const chip = (label: string) => [...rows[0].querySelectorAll<HTMLButtonElement>("button.mtable-chip")].find((button) => button.textContent === label)!;
@@ -664,9 +652,8 @@ it("에이전트가 연결되지 않은 계정은 프로젝트 칸이 닫히고,
 it("워크스페이스를 바꾼 직후에는 이전 표로 새 워크스페이스에 저장하지 않는다", async () => {
   mocks.memberTable.mockResolvedValueOnce(table(3, [row("b@x")])).mockReturnValue(new Promise(() => {})); // 새 워크스페이스 조회는 아직 안 끝났다
   await mount();
-  await openSheet("그룹");
   await act(async () => { root.render(<MemberTable workspaceId="ws2" />); });
-  const select = host.querySelector<HTMLSelectElement>('table[aria-label="참가자 그룹 배정"] tbody select');
+  const select = host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] tbody select');
   if (select) await act(async () => { select.value = "g2"; select.dispatchEvent(new Event("change", { bubbles: true })); });
   await settle();
   expect(mocks.saveCreditPlan).not.toHaveBeenCalled();
@@ -680,15 +667,14 @@ it("저장 도중에 떠난 조회가 늦게 와도 낡은 revision 으로 다�
     .mockResolvedValue(table(4, [row("b@x", { group_id: "g2" })]));
   mocks.saveCreditPlan.mockReturnValueOnce(new Promise<CreditPlanSettings>((resolve) => { finishSave = resolve; })).mockResolvedValue(credit(5));
   await mount();
-  await openSheet("그룹");
-  const pick = async (value: string) => { const select = host.querySelector<HTMLSelectElement>('table[aria-label="참가자 그룹 배정"] tbody select')!; await act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); }); };
+  const pick = async (value: string) => { const select = host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] tbody select')!; await act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); }); };
   await pick("g2");
   await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); });
   await act(async () => { finishSave(credit(4)); });
   await settle();
   await act(async () => { finishStaleLoad(table(3, [row("b@x")])); }); // 저장이 끝난 뒤에 도착한 낡은 응답
   await settle();
-  expect(host.querySelector<HTMLSelectElement>('table[aria-label="참가자 그룹 배정"] tbody select')!.value).toBe("g2"); // 낡은 값으로 되돌아가지 않는다
+  expect(host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] tbody select')!.value).toBe("g2"); // 낡은 값으로 되돌아가지 않는다
   await pick("g1");
   await settle();
   expect(mocks.saveCreditPlan).toHaveBeenLastCalledWith("ws1", expect.objectContaining({ revision: 4 }));
@@ -711,7 +697,7 @@ it("멤버 추가는 승인된 실제 가입 계정만 프로젝트 후보로 �
   await settle();
 
   const form = host.querySelector<HTMLTableRowElement>('tr[aria-label="프로젝트 멤버 추가"]')!;
-  expect([...form.cells].map((cell) => cell.colSpan)).toEqual([2, 2, 1]);
+  expect([...form.cells].map((cell) => cell.colSpan)).toEqual([2, 3, 3]); // 이름·이메일 | 계정 3칸 | 프로젝트 1칸 + 그룹 2칸
   const account = form.querySelector<HTMLSelectElement>('[aria-label="추가할 가입 계정"]')!;
   expect(account.textContent).toContain("새 멤버");
   expect(account.textContent).not.toContain("기존");
@@ -742,7 +728,7 @@ it("프로젝트 설정은 적용 단추 없이 칸마다 저장한다 — 날�
   expect(host.querySelector('table[aria-label="프로젝트 일정 예산 관리"] button.mtable-add')).toBeNull(); // 적용 단추 없음
 
   const status = host.querySelector<HTMLSelectElement>('[aria-label="본편 상태"]')!;
-  expect(status.classList.contains("mtable-status-active")).toBe(true);
+  expect(status.parentElement!.classList.contains("mtable-status-active")).toBe(true); // 색은 알약(바깥 span)이 낸다
   await act(async () => { status.value = "hold"; status.dispatchEvent(new Event("change", { bubbles: true })); });
   await settle();
   expect(mocks.setPlanning).toHaveBeenLastCalledWith("p1", expect.objectContaining({ revision: 0, status: "hold" })); // 고르는 순간 저장
@@ -891,8 +877,7 @@ it("그룹 저장 직후 충전 기준일을 바꿔도 큐 안의 최신 revisio
   vi.stubGlobal("confirm", vi.fn(() => true));
   await mount();
 
-  await openSheet("그룹");
-  const groupSelect = host.querySelector<HTMLSelectElement>('table[aria-label="참가자 그룹 배정"] tbody select')!;
+  const groupSelect = host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] tbody select')!;
   await act(async () => { groupSelect.value = "g1"; groupSelect.dispatchEvent(new Event("change", { bubbles: true })); });
   await openSheet("크레딧 관리");
   const daySelect = host.querySelector<HTMLSelectElement>('[aria-label="충전일"]')!;
@@ -1002,8 +987,7 @@ it("09-23 '÷ 인원' 서버(quota_total 없음)면 몫 칸을 잠그고 옛 몫
 it("멤버 배정 시트는 그룹 인당 한도만 보인다(사람별 남은 몫은 크레딧 시트에만)", async () => {
   mocks.memberTable.mockResolvedValue(table(3, [row("a@x", { group_id: "g1" })]));
   await mount();
-  await openSheet("그룹");
-  const assign = host.querySelector('table[aria-label="참가자 그룹 배정"]')!;
+  const assign = host.querySelector('table[aria-label="멤버 관리"]')!;
   expect(assign.textContent).toContain("5,000 /월");
   expect(assign.textContent).not.toContain("3,480");
 });
@@ -1070,7 +1054,7 @@ it("dirty group limit survives refresh and successful save releases the dirty ba
   saved.groups[0].monthly_limit = 7000; refreshed.groups[0].monthly_limit = 8000; refreshed.credit!.groups[0].monthly_limit = 8000;
   mocks.memberTable.mockResolvedValueOnce(initial).mockResolvedValueOnce(external).mockResolvedValueOnce({ ...external, groups: saved.groups, credit: saved }).mockResolvedValue(refreshed);
   mocks.saveCreditPlan.mockRejectedValueOnce(conflictError(external.credit!)).mockResolvedValue(saved);
-  await mount(); await openSheet("그룹");
+  await mount();
   const input = host.querySelector<HTMLInputElement>('[aria-label="2nd floor 크레딧 한도"]')!;
   await typeInput(input, "7000");
   await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); });
@@ -1091,7 +1075,7 @@ it.each(["cancel", "failure"])("inline %s preserves the captured baseline and ex
   mocks.memberTable.mockResolvedValueOnce(initial).mockResolvedValue(external);
   mocks.saveCreditPlan.mockRejectedValueOnce(mode === "cancel" ? conflictError(external.credit!) : new Error("offline"))
     .mockRejectedValueOnce(conflictError(external.credit!)).mockResolvedValue(saved);
-  await mount(); await openSheet("그룹");
+  await mount();
   const input = host.querySelector<HTMLInputElement>('[aria-label="2nd floor 크레딧 한도"]')!;
   await typeInput(input, "7000");
   await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); }); await settle();
@@ -1111,7 +1095,7 @@ it("a color palette pins its edit baseline even when the table refreshes while o
   external.groups[0].color = "#ff0000"; external.credit!.groups[0].color = "#ff0000";
   mocks.memberTable.mockResolvedValueOnce(initial).mockResolvedValue(external);
   mocks.saveCreditPlan.mockRejectedValue(conflictError(external.credit!));
-  await mount(); await openSheet("그룹");
+  await mount();
   const input = await openGroupColor();
   await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); });
   expect(input.value).toBe("#3b82f6");
@@ -1144,7 +1128,7 @@ it("returning a numeric input to its original value releases dirty state before 
   const initial = table(1, []), external = table(2, []);
   external.groups[0].monthly_limit = 6000; external.credit!.groups[0].monthly_limit = 6000;
   mocks.memberTable.mockResolvedValueOnce(initial).mockResolvedValue(external);
-  await mount(); await openSheet("그룹");
+  await mount();
   const input = host.querySelector<HTMLInputElement>('[aria-label="2nd floor 크레딧 한도"]')!;
   await typeInput(input, "7000"); await typeInput(input, "5000");
   await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); }); await settle();
@@ -1177,8 +1161,8 @@ it("the initial assignment conflict dialog requires a deleted-group decision bef
   const latest = { ...initial.credit!, plan: { ...initial.credit!.plan, revision: 2 }, groups: initial.credit!.groups.filter((item) => item.id !== "g1"), members: [{ ...initial.credit!.members[0], group_id: "g3", quota: 23 }] };
   mocks.memberTable.mockResolvedValue(initial);
   mocks.saveCreditPlan.mockRejectedValueOnce(conflictError(latest)).mockResolvedValue({ ...latest, plan: { ...latest.plan, revision: 3 } });
-  await mount(); await openSheet("그룹");
-  const groupSelect = host.querySelector<HTMLSelectElement>('table[aria-label="참가자 그룹 배정"] tbody select')!;
+  await mount();
+  const groupSelect = host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] tbody select')!;
   await act(async () => { groupSelect.value = "g1"; groupSelect.dispatchEvent(new Event("change", { bubbles: true })); }); await settle();
   const selectors = host.querySelectorAll<HTMLSelectElement>(".manage-conflict select");
   expect(selectors).toHaveLength(2);
@@ -1373,7 +1357,7 @@ it("서브스페이스 서브 프로젝트 줄은 서브스페이스 서브 표�
   await mount();
   await openSheet("프로젝트");
   const headers = [...host.querySelectorAll(".mtable-project-table thead th")].map((th) => th.textContent);
-  expect(headers).toContain("남은 크레딧 / 할당 크레딧");
+  expect(headers).toContain("남은 / 할당 크레딧");
   expect(headers).toContain("다음 할당일");
   const cells = [...host.querySelectorAll(".mtable-project-table tbody tr")][0].textContent ?? "";
   expect(cells).toContain("뻘뻘뻘"); // 배지
@@ -1469,13 +1453,65 @@ it("메인 크레딧 시트 = 서브 합본 — 계정 한 줄에 속한 서브�
   expect(people().map((cells) => `${cells[2]}|${cells[5]}`)).toEqual(["A/Artist_test|800"]); // 고른 서브의 값만
   expect(records()).toEqual(["—|정기 크레딧|A|수동|20,000", "2026-09-22|추가 크레딧|A|—|+100"]);
   expect([...host.querySelectorAll<HTMLOptionElement>('[aria-label="그룹 필터"] option')].map((option) => option.textContent)).toEqual(["그룹 전체", "그룹 없음", "A / Artist_test"]);
+});
 
-  // 그룹 시트도 같은 모양 — 그룹 현황 = 서브마다의 그룹, 참가자 배정 = 계정 한 줄에 '서브 / 그룹'
-  await openSheet("그룹");
+it("메인 멤버 시트 = 한 줄 요약 + 펼치기 — 서브마다 그룹 한 줄, 사람마다 한 줄, 못 불러온 서브는 '없음'이 아니라 '확인 안 됨'", async () => {
+  const main = mainTable();
+  main.projects = [
+    { ...main.projects[0], id: "pa", name: "A편", workspace_id: "subA", workspace_name: "A" },
+    { ...main.projects[0], id: "pc", name: "C편", workspace_id: "subC", workspace_name: "C" },
+  ];
+  main.console_subs = ["subA", "subB", "subC"];
+  main.rows = [row("a@x", { is_available: false, projects: { pa: ["creator"] } }), row("b@x"), row("c@x", { projects: { pc: ["creator"] } }), row("d@x", { uid: null, project_editable: false })];
+  const subA = subTable("subA", "A", 20000, [row("a@x", { group_id: "subA-g" }), row("d@x", { is_available: false })]);
+  subA.groups = [{ ...subA.groups[0], used_period: 100 }, { ...group("subA-w", "Weekly"), limit_period: "week", used_period: 5 }];
+  const subB = subTable("subB", "B", 400, [row("a@x"), row("b@x", { group_id: "subB-g" }), row("new@x")]);
+  subB.groups = [{ ...subB.groups[0], used_period: 30 }];
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    if (id === "subC") throw new Error("offline");
+    return id === "subA" ? subA : id === "subB" ? subB : main;
+  });
+  mocks.setProjectRoles.mockResolvedValue([]);
+  await mount("main");
   await settle();
-  expect([...host.querySelectorAll('table[aria-label="크레딧 그룹 현황"] tbody tr')].map((tr) => tr.querySelector("td")!.textContent)).toEqual(["A/Artist_test", "B/Artist_test"]); // 그룹 시트는 서브 필터가 따로(전체)
-  const assign = [...host.querySelectorAll('table[aria-label="참가자 그룹 배정"] tbody tr')].map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent));
-  expect(assign).toEqual([["a", "a@x", "A/Artist_testB/그룹 없음", "5,000"], ["b", "b@x", "B/그룹 없음", "—"]]);
+
+  const lines = (label: string) => [...host.querySelectorAll(`table[aria-label="${label}"] > tbody > tr`)].map((tr) => [...tr.children].map((td) => td.textContent));
+  expect(lines("크레딧 그룹 현황")).toEqual([
+    ["A", "Artist_testWeekly", "2명", "기간 섞임", "기간 섞임"],
+    ["B", "Artist_test", "1명", "30", "3,480"],
+    ["C", "불러오지 못했습니다 (offline)"],
+  ]);
+  expect(host.querySelector('[aria-label="그룹 요약"]')!.textContent).toBe("서브3곳그룹3개그룹에 든 사람2명");
+  const people = () => lines("멤버 관리").filter((cells) => cells.length === 8).map((cells) => [cells[1], cells[3], ...cells.slice(5)]);
+  expect(people()).toEqual([
+    ["a@x", "확인", "AB", "1개", "1개"], // 힉스필드 = 메인 줄이 아니라 속한 서브 모두 확인
+    ["b@x", "확인", "B", "없음", "1개"],
+    ["c@x", "—", "C", "1개", "확인 안 됨"],
+    ["d@x", "확인 전", "A", "연결 전", "확인 안 됨"],
+    ["new@x", "확인", "B", "없음", "확인 안 됨"], // 메인 표에 없는 사람도 빠지지 않는다
+  ]);
+
+  await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="A 그룹 자세히"]')!.click(); });
+  expect(lines("A 그룹별 현황").map((cells) => cells.slice(0, 3))).toEqual([["Artist_test", "1명", "월"], ["Weekly", "1명", "주"]]);
+  const fold = host.querySelector<HTMLButtonElement>('[aria-label="a 자세히"]')!;
+  await act(async () => { fold.click(); });
+  expect(fold.getAttribute("aria-expanded")).toBe("true");
+  expect(lines("a 서브별 참여").map((cells) => cells.slice(0, 3))).toEqual([["A", "Artist_test", "5,000 /월"], ["B", "그룹 없음", "—"]]);
+  // 펼친 칸에서도 프로젝트 역할을 바꾼다(권한이 있을 때)
+  const supervisor = [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="a 서브별 참여"] button.mtable-chip')].find((button) => button.textContent === "Supervisor")!;
+  await act(async () => { supervisor.click(); });
+  await settle();
+  expect(mocks.setProjectRoles).toHaveBeenCalledWith("pa", "u_a", ["creator", "supervisor"]);
+
+  const pick = async (label: string, value: string) => {
+    const select = host.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!;
+    await act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  };
+  await pick("서브 필터", "subB");
+  expect(people().map((cells) => cells[0])).toEqual(["a@x", "b@x", "new@x"]);
+  await pick("그룹 필터", "subB-g");
+  expect(people().map((cells) => cells[0])).toEqual(["b@x"]);
+  expect(host.querySelector('[aria-label="멤버 요약"]')!.textContent).toContain("멤버5명"); // 합계는 필터와 무관
 });
 
 it("메인 합본도 시스템 부트스트랩 계정을 싣지 않는다(메인 표와 같게 — Codex main 검토 P2-1)", async () => {
@@ -1505,6 +1541,9 @@ it("메인 크레딧 합본 — 크레딧 권한이 없으면 시트 전체를 �
   mocks.memberTable.mockResolvedValue(mainTable(false));
   await mount("main");
   await openSheet("크레딧 관리");
+  await settle();
+  mocks.memberTable.mockClear(); // 멤버 시트가 서브를 읽은 것은 뺀다
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={9} />); });
   await settle();
   expect(host.textContent).toContain("크레딧 상세를 볼 권한이 없습니다");
   expect(mocks.memberTable).not.toHaveBeenCalledWith("subA");
@@ -1554,7 +1593,6 @@ it("그룹 시트 남음 — 그룹 크레딧이 없는 그룹은 '제한 없음
   data.groups = [{ ...data.groups[0], monthly_limit: null, remaining: null }, data.groups[1]];
   mocks.memberTable.mockResolvedValue(data);
   await mount();
-  await openSheet("그룹");
   const rowOf = (name: string) => [...host.querySelectorAll('table[aria-label="크레딧 그룹 현황"] tbody tr')].find((tr) => tr.textContent?.includes(name))!;
   const remaining = (name: string) => rowOf(name).children[5].textContent; // 6번째 칸 = 남음(그 뒤는 '관리' 칸)
   expect(remaining("2nd floor")).toBe("제한 없음");
@@ -1575,12 +1613,15 @@ it("API metadata survives member accessors and main aggregation with each sub pe
   expect(groupAssignBody(a.credit!, "a@x", "g1")).not.toHaveProperty("basis");
 });
 
-it("개인 크레딧 표에 값과 같은 범위의 출처를 표시한다", async () => {
-  const data = table(1, [row("a@x", { usage: { credits: 1.25, count: 1, unknown: 0, basis: "api", period_start_ms: 1794754800000, period_end_ms: 1795359600000 } })]);
+it("개인 크레딧 표는 사용 기준을 제목에 한 번만 적고, 기준·기간이 다른 줄만 칸에 따로 적는다", async () => {
+  const api = { credits: 1.25, count: 1, unknown: 0, basis: "api" as const, period_start_ms: 1794754800000, period_end_ms: 1795359600000 };
+  const data = table(1, [row("a@x", { usage: api }), row("b@x", { usage: api }), row("c@x", { usage: { ...api, basis: "facts" } })]);
   mocks.memberTable.mockResolvedValue(data);
   await mount();
   await openSheet("크레딧 관리");
-  expect(host.textContent).toContain("힉스필드 기준");
+  expect(host.textContent!.split("힉스필드 기준")).toHaveLength(2);
+  const cells = [...host.querySelectorAll('table[aria-label="개인별 크레딧 사용량"] tbody tr')].map((tr) => Boolean(tr.querySelector(".credit-usage-basis")));
+  expect(cells).toEqual([false, false, true]);
   expect(host.textContent).toContain("2026-11-16 ~ 2026-11-22 (KST)");
 });
 

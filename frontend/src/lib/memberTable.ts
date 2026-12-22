@@ -143,6 +143,40 @@ export function mainPeople(subs: SubCreditTable[]): MainPerson[] {
   });
 }
 
+/** 메인 멤버 시트의 한 줄 — 계정 하나와 그 사람이 속한 곳들 */
+export interface MainMember {
+  row: MemberTableRow; // 메인 표의 줄(메인 표에 없으면 서브 줄을 합쳐 만든다)
+  entries: MainPersonEntry[];
+  places: string[]; // 속한 워크스페이스 id — 서브 목록 순서, 서브 밖 프로젝트는 뒤에
+  lost: string[]; // 속한 것은 아는데(프로젝트) 표를 불러오지 못한 서브
+  groupCount: number | null; // null = 확인 안 됨(못 불러온 서브 때문에 '없음'이라고 할 수 없다)
+  available: boolean | null; // 속한 서브에서 모두 확인일 때만 true · null = 판정할 수 없음
+}
+
+/** 메인 멤버 시트 — 메인 줄에 서브 표들을 붙인다. loaded=false 면 서브를 아직 읽는 중이라 그룹 수를 모른다. */
+export function mainMembers(rows: MemberTableRow[], projects: { id: string; workspace_id?: string | null }[], subs: SubCreditTable[], loaded: boolean): MainMember[] {
+  const people = new Map(mainPeople(subs).map((person) => [person.email, person]));
+  const failed = subs.filter((sub) => !sub.table).map((sub) => sub.id);
+  const listed = new Set(rows.map((row) => row.email));
+  const extra = [...people.values()].filter((person) => !listed.has(person.email))
+    .map(({ name, entries }): MemberTableRow => ({ ...entries[0].row, name, projects: Object.assign({}, ...entries.map((entry) => entry.row.projects)) }));
+  return [...rows, ...extra].map((row) => {
+    const entries = people.get(row.email)?.entries ?? [];
+    const belongs = new Set(entries.map((entry) => entry.sub.id));
+    for (const project of projects) if (Object.prototype.hasOwnProperty.call(row.projects, project.id)) belongs.add(project.workspace_id ?? "");
+    const inOrder = subs.map((sub) => sub.id).filter((id) => belongs.has(id));
+    const lost = failed.filter((id) => belongs.has(id));
+    const count = entries.filter((entry) => entry.group).length;
+    const checks = entries.map((entry) => entry.row.is_available);
+    return {
+      row, entries, lost,
+      places: [...inOrder, ...[...belongs].filter((id) => !inOrder.includes(id))],
+      groupCount: !loaded || lost.length || (!count && failed.length) ? null : count,
+      available: checks.includes(false) ? false : !checks.length || lost.length || checks.includes(null) ? null : true,
+    };
+  });
+}
+
 /** 한 사람의 그룹만 바꾸는 저장 본문. 서버는 목록에 없는 그룹을 **지우므로** 마지막에 받은 그룹을 전부 되보낸다.
  *  allowed_models·color 키는 보내지 않는다(= 유지). members 는 바꾼 한 줄만 — 안 적힌 이메일은 그대로다. */
 export function groupAssignBody(credit: CreditPlanSettings, email: string, groupId: string | null): CreditPlanSaveBody {

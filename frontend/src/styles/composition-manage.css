@@ -1541,8 +1541,6 @@ table.dash-tree td.c { text-align: center; }
 .mtable-sticky { position: sticky; left: 0; z-index: 1; background: var(--usage-card); }
 .mtable th.mtable-sticky { background: #101214; }
 .mtable-name { font-weight: 700; }
-.mtable td.status-approved { color: var(--accent); }
-.mtable td.status-pending { color: #d98a4a; }
 .mtable-dim { color: var(--muted) !important; }
 .mtable td select {
   width: 100%; min-width: 110px; border: 0; background: transparent; color: var(--text); font: inherit; cursor: pointer;
@@ -1550,16 +1548,75 @@ table.dash-tree td.c { text-align: center; }
 .mtable td select:focus-visible, .mtable-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .mtable td select option { background: #1b1d22; color: var(--text); }
 .mtable-chip {
-  display: inline-block; margin-right: 3px; padding: 2px 7px; border: 1px solid transparent; border-radius: 6px;
-  background: rgba(127,127,127,.2); color: var(--text); font-size: 10.5px; font-weight: 800; line-height: 1.4;
+  display: inline-block; padding: 1px 9px; border: 1px solid transparent; border-radius: 999px;
+  background: rgba(127,127,127,.2); color: var(--text); font-size: 11px; font-weight: 700; line-height: 1.45;
 }
+/* 표 안 알약은 모두 같은 크기 — 상태 칩·Next·서브 이름도 역할 알약에 맞춘다 */
+.mtable .wc-chip, .mtable .wc-next, .mtable .proj-workspace-badge {
+  display: inline-block; margin: 0; padding: 1px 9px; border: 1px solid transparent; border-radius: 999px;
+  font-size: 11px; font-weight: 700; line-height: 1.45; letter-spacing: 0;
+}
+.mtable .wc-next { margin-right: 7px; }
+.mtable .proj-workspace-badge { background: rgba(255,255,255,.07); color: #b7bec8; font-weight: 600; }
+.mtable-name > .proj-workspace-badge { margin-left: 8px; }
+/* 펼쳐 고르는 알약 — select 는 투명하게 덮고 바깥 span 이 색·테두리를 낸다 */
+.mtable-pick {
+  position: relative; display: block; border: 1px solid rgba(255,255,255,.14); border-radius: 999px;
+  color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1.45;
+}
+.mtable-pick svg {
+  position: absolute; top: 50%; right: 8px; width: 12px; height: 12px; margin-top: -6px; pointer-events: none;
+  fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round;
+}
+.mtable .mtable-pick select, .mtable .mtable-pick select:hover:not(:disabled), .mtable .mtable-pick select:focus {
+  display: block; width: 100%; min-width: 0; height: auto; padding: 1px 24px; border: 0; border-radius: inherit; appearance: none;
+  background: transparent; color: inherit; font: inherit; text-align: center; text-align-last: center; text-overflow: ellipsis;
+}
+.mtable .mtable-pick select:disabled { cursor: default; opacity: 1; }
+.mtable .mtable-pick select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mtable-pick-sm { width: 80px; }
+.mtable-pick-day { width: 108px; }
+.mtable .mtable-pick-sm select, .mtable .mtable-pick-day select { padding: 1px 20px 1px 8px !important; }
+/* 한 줄씩 다른 회색 — 못 고르는 칸(빗금)과 추가 줄은 제 바탕을 지킨다 */
+.mtable .mtable-stripe > tbody > tr:not(.mtable-new-row) > td:not(.mtable-off):not(.mtable-not-joined) { background: #141414; }
+.mtable .mtable-stripe > tbody > tr:nth-child(even):not(.mtable-new-row) > td:not(.mtable-off):not(.mtable-not-joined) { background: #1d1d1d; }
+.mtable-fixed, .mtable-main-groups, .mtable-main-members { table-layout: fixed; }
+.mtable-fixed th, .mtable-fixed td, .mtable-main-members td, .mtable-main-members th { overflow: hidden; text-overflow: ellipsis; }
+.mtable-unknown { color: #ffc53d; }
+.mtable button.mtable-cancel.mtable-edit { border-color: var(--accent); color: var(--accent); }
+/* 메인 = 한 줄 요약 + 펼치기 */
+.mtable-main-groups { min-width: 860px; }
+.mtable-main-members { min-width: 1560px; }
+.mtable-chips { display: flex; align-items: center; gap: 6px; overflow: hidden; }
+.mtable-main-groups .mtable-chips { flex-wrap: wrap; padding: 4px 0; }
+.mtable-fold {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 0; border: 0;
+  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.mtable-fold > span { overflow: hidden; text-overflow: ellipsis; }
+.mtable-fold > svg { flex: none; color: var(--muted); }
+.mtable-fold[aria-expanded="true"] > svg { color: var(--accent); transform: rotate(90deg); }
+.mtable-fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+.mtable-fold-none { padding-left: 21px; }
+.mtable .mtable-main-members > tbody > tr:not(.mtable-new-row) > td { background: #141414; }
+.mtable .mtable-main-members > tbody > tr.mtable-even > td { background: #1d1d1d; }
+.mtable table > tbody > tr.mtable-open:not(.mtable-new-row) > td { border-bottom-color: transparent; background: #262626; }
+.mtable table > tbody > tr.mtable-detail:not(.mtable-new-row) > td { padding: 0 12px 12px 30px; background: #262626; white-space: normal; }
+.mtable-inner { overflow-x: auto; border: 1px solid var(--usage-line); border-radius: 8px; background: #141414; }
+.mtable-projs { display: flex; flex-wrap: wrap; gap: 4px 28px; padding: 4px 0; }
+.mtable-proj { display: grid; grid-template-columns: 96px 236px; align-items: center; min-height: 23px; }
+.mtable-proj > b { overflow: hidden; font-size: 11.5px; text-overflow: ellipsis; }
+.mtable-proj > .mtable-project-role-cell { min-width: 0; }
+.mtable-proj > .mtable-not-joined { background: none; }
+.mtable-proj .mtable-not-joined-label { justify-content: flex-start; }
+.mtable-proj .mtable-role-grid-project { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .mtable-global-role-head, .mtable-global-role-cell { min-width: 288px; }
 .mtable-project-role-head, .mtable-project-role-cell { min-width: 230px; }
-.mtable-role-grid { display: grid; align-items: center; gap: 3px; }
+.mtable-role-grid { display: grid; align-items: center; gap: 4px; }
 .mtable-role-grid-global { grid-template-columns: repeat(4, minmax(66px, 1fr)); }
 .mtable-role-grid-project { grid-template-columns: repeat(3, minmax(68px, 1fr)); }
 .mtable-role-slot { display: flex; min-width: 0; min-height: 21px; align-items: center; }
-.mtable-role-grid .mtable-chip { width: 100%; margin-right: 0; box-sizing: border-box; text-align: center; white-space: nowrap; }
+.mtable-role-grid .mtable-chip { width: 100%; box-sizing: border-box; text-align: center; white-space: nowrap; }
 .mtable-role-placeholder { display: block; width: 100%; height: 21px; }
 button.mtable-chip { cursor: pointer; }
 button.mtable-chip.off { background: transparent; border-color: var(--usage-line); color: var(--muted); opacity: .55; font-weight: 600; }
@@ -1584,7 +1641,6 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 /* 메인 합본의 '서브 / 그룹' 칸 — 계정 한 줄에 속한 서브마다 한 칩 */
 .mtable-sub-groups { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .mtable-sub-group { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.mtable-sub-group .proj-workspace-badge { margin-left: 0; }
 .mtable-empty { height: 64px; text-align: center !important; color: var(--muted); }
 .mtable-section-head { display: flex; align-items: center; gap: 8px; min-height: 28px; padding-top: 2px; }
 .mtable-section-head b { font-size: 12px; }
@@ -1613,18 +1669,15 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 .mtable-member-add-actions { display: grid; grid-template-columns: repeat(2, 82px); gap: 6px; }
 .mtable-member-add-action { width: 82px; min-width: 82px; padding: 0 6px; }
 .mtable-inline-error { grid-column: 1 / -1; color: #ffaaaa; font-size: 11px; white-space: normal; }
-.mtable-group-select { display: inline-flex; width: 100%; min-width: 0; align-items: center; }
-.mtable-group-select select.mtable-group-chip { width: auto; min-width: 110px; max-width: 100%; padding: 2px 24px 2px 7px; }
 .mtable-group-chip {
-  border-color: color-mix(in srgb, var(--mtable-group-color) 72%, transparent) !important;
-  background: color-mix(in srgb, var(--mtable-group-color) 58%, #24272b) !important;
-  color: #fff !important;
+  border-color: transparent; background: color-mix(in srgb, var(--mtable-group-color) 32%, transparent);
+  color: color-mix(in srgb, var(--mtable-group-color) 45%, #fff); font-weight: 700;
 }
 .mtable-group-main-cell { min-width: 270px; }
 .mtable-group-main { display: flex; width: 100%; min-width: 0; align-items: center; justify-content: flex-start; gap: 9px; }
 .mtable-color-picker { display: inline-flex; flex: 0 0 auto; }
 .mtable-color-trigger {
-  width: 28px; height: 24px; padding: 0; border: 2px solid #667080; border-radius: 5px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.55);
+  width: 20px; height: 20px; padding: 0; border: 2px solid #667080; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0,0,0,.55);
   cursor: pointer;
 }
 .mtable-color-trigger:disabled { cursor: default; opacity: .5; }
@@ -1656,7 +1709,11 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 /* 개인별 사용량 표의 '몫' 칸 — 그룹 한도 칸과 같은 입력이지만 줄이 여럿이라 좁게 잡는다(빈 칸 = 자동 몫 안내). */
 .mtable-quota-cell { width: 148px; }
 .mtable-quota-cell .mtable-group-limit { grid-template-columns: minmax(64px, 1fr) auto; justify-content: end; }
-.mtable-project-table { min-width: 1120px; }
+.mtable-project-table { min-width: 1520px; }
+.mtable-project-table .mtable-name { white-space: normal; }
+.mtable-project-table input.mtable-date-empty { color: #6d737c; }
+.mtable-project-table input::placeholder { color: #6d737c; }
+.mtable-credit-people { min-width: 1330px; }
 .mtable-project-table td { padding: 4px 6px; }
 .mtable-project-table td input,
 .mtable-project-table td select {
@@ -1676,16 +1733,12 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 }
 .mtable-project-table input[type="date"]:disabled::-webkit-calendar-picker-indicator,
 .mtable-topup-row input[type="date"]:disabled::-webkit-calendar-picker-indicator { cursor: default; opacity: .7; }
-.mtable-project-table select.mtable-project-status {
-  width: auto; min-width: 102px; padding: 2px 26px 2px 9px; border-radius: 6px;
-  font-size: 10.5px; font-weight: 800;
-}
 /* 상태 색 = 서브스페이스 상태 알약(.wc-status)과 같게 — 활성 초록 · 비활성 분홍 · 완료 노랑(§15 서브스페이스 우선) */
 /* 검사에 걸려 저장을 미룬 줄 — 고치면 바로 저장된다 */
 .mtable-project-table tr.mtable-invalid input { border-color: #f06a5a; }
-.mtable-project-table select.mtable-status-active { color: #5fd35f; border-color: rgba(95,211,95,.35); background: rgba(76,192,76,.14); }
-.mtable-project-table select.mtable-status-hold { color: #fb7185; border-color: rgba(251,113,133,.35); background: rgba(251,113,133,.14); }
-.mtable-project-table select.mtable-status-done { color: #ffcf33; border-color: rgba(255,207,51,.35); background: rgba(255,207,51,.15); }
+.mtable-pick.mtable-status-active { border-color: transparent; background: rgba(76,192,76,.16); color: #5fd35f; font-weight: 700; }
+.mtable-pick.mtable-status-hold { border-color: transparent; background: rgba(251,113,133,.16); color: #fb7185; font-weight: 700; }
+.mtable-pick.mtable-status-done { border-color: transparent; background: rgba(255,207,51,.16); color: #ffcf33; font-weight: 700; }
 .mtable-project-table option.mtable-status-active { color: #5fd35f; }
 .mtable-project-table option.mtable-status-hold { color: #fb7185; }
 .mtable-project-table option.mtable-status-done { color: #ffcf33; }
@@ -1702,11 +1755,6 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 .mtable-topup-table th:nth-child(3) { width: 150px; }
 .mtable-topup-table th:nth-child(4) { width: 180px; }
 .mtable-topup-table th:nth-child(6) { width: 126px; }
-.mtable td select.mtable-topup-day {
-  width: auto; min-width: 126px; height: 28px; padding: 0 24px 0 8px; border: 1px solid var(--usage-line); border-radius: 6px;
-  background: #111315; color: var(--text); font-size: 11px; font-weight: 700;
-}
-.mtable-charge-kind { margin-right: 0; }
 .mtable-charge-kind.regular { background: rgba(59,130,246,.18); color: #60a5fa; }
 .mtable-charge-kind.emergency { background: rgba(239,68,68,.18); color: #fb7185; }
 .mtable-topup-actions { display: flex; justify-content: flex-end; gap: 6px; white-space: nowrap; }
@@ -1724,12 +1772,9 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 .mtable-project-table td[draggable="true"] { cursor: grab; }
 .mtable-drop-ok > td { box-shadow: inset 0 2px 0 rgba(var(--accent-rgb),.6); }
 .mtable-section-head .mtable-add { margin-left: auto; }
-.mtable-table-summary {
-  display: grid; grid-template-columns: repeat(4, minmax(130px, 1fr));
-  padding: 0 10px;
-}
-.mtable-table-summary > div { display: flex; justify-content: center; gap: 8px; padding: 5px 8px; }
-.mtable-credit-summary { grid-template-columns: repeat(3, minmax(180px, 1fr)); }
+.mtable-section-head .credit-usage-basis { display: inline; font-size: inherit; }
+.mtable-table-summary { display: flex; flex-wrap: wrap; padding: 0 10px; } /* 한 줄, 좁으면 다음 줄로 */
+.mtable-table-summary > div { display: flex; flex: 1 1 auto; justify-content: center; align-items: baseline; gap: 8px; padding: 5px 8px; white-space: nowrap; }
 .mtable-table-summary span { color: var(--muted); font-size: 10.5px; }
 .mtable-table-summary strong { color: #b7bec8; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .mtable-credit-plus { color: var(--accent); font-weight: 700; }
@@ -1747,7 +1792,6 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 
 @media (max-width: 720px) {
   .mtable-member-add-project { grid-template-columns: minmax(220px, 1fr) auto; }
-  .mtable-table-summary { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
   .mtable-sheets { overflow-x: auto; }
   .mtable-sheets button { flex: 0 0 auto; }
 }
