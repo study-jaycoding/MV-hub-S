@@ -231,6 +231,52 @@ def test_duplicate_row_across_cycles(usage_world):
     check_totals(reports(**dict(SCOPE, date_from='2026-11-15')), 10.25)
 
 
+def twin_job(patch, keep='job-f'):
+    # upsert 는 같은 계정·job 을 한 줄로 모은다 — 그 전 자료나 직접 고친 자료만 이렇게 된다.
+    fact('twin', job='twin', **patch)
+    with manage_db.get_connection() as conn:
+        conn.execute("UPDATE team_generation_fact SET job_id=? WHERE job_id='twin'", (keep,))
+
+
+@pytest.mark.parametrize('collected', [True, False])
+@pytest.mark.parametrize('period', ['day', 'week', 'month'])
+def test_waiting_job_across_periods_counts_once(usage_world, monkeypatch, collected, period):
+    monkeypatch.setattr(repo, 'now_ms', lambda: TODAY+300000)
+    with db.get_connection() as conn:
+        conn.execute('UPDATE workspace_credit_plan SET topup_day=17')
+    if collected:
+        store_day(START)
+    store_day(TODAY, end=TODAY+300000)
+    fact(real_credits=3, created_at='2026-11-16T23:59:00+09:00')
+    twin_job(dict(real_credits=3, created_at='2026-11-17T00:01:00+09:00'))
+    assert read(None, TODAY)['used'] == 3
+    span = dict(SCOPE, date_from='2026-11-16')
+    check_totals(reports(**span), 3)
+    check_totals(reports(**span, group_id='g'), 3)
+    with auth_on():
+        trend = manage.team_timeseries(ADMIN, **span, credit_period=period)
+    if period != 'week' or collected:
+        assert sum(b['credits'] for b in trend['buckets']) == 3
+
+
+@pytest.mark.parametrize('gap', [True, False])
+@pytest.mark.parametrize('patch', [dict(created_at=None), dict(workspace_scope='unknown', workspace_id=None),
+                                   dict(workspace_scope='personal', workspace_id=None)])
+def test_paid_job_is_not_added_from_undated_or_unassigned_fact(usage_world, patch, gap):
+    if gap:
+        fact('old', job='old', created_at='2026-10-01T12:00:00Z', real_credits=7)
+        for i in range(16):
+            store_day(START - i*repo.DAY_MS)
+    store_day(TODAY, [api_row(generation_id='job-f')])
+    fact(real_credits=9, **patch)
+    expected = 8.25 if gap else 1.25
+    assert reports()[0]['totals']['credits'] == expected
+    if patch.get('created_at', 1) is None:
+        assert reports(workspace_id='ws')[0]['totals']['credits'] == expected
+    else:
+        check_totals(reports(), expected)
+
+
 @pytest.mark.parametrize('uid', ['uid-a', 'acct:a@x', 'a@x'])
 def test_old_account_keeps_project_and_api_type(usage_world, uid):
     store_day(TODAY, [api_row(generation_id='job-f'), api_row('web', generation_id='web', model='raw', output_type='video')])
