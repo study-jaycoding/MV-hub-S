@@ -923,10 +923,21 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     if (!roles.length && !window.confirm(`${row.name} 님을 '${project.name}' 에서 뺄까요?\n자동 편입으로는 다시 들어오지 않습니다(역할을 다시 주면 돌아옵니다).`)) return;
     saveRoles(uid, project, row.name, base, roles);
   };
-  const availableMembers = (options: Member[], projectId: string) => options.filter((member) =>
-    !data?.rows.some((row) => row.uid === member.uid && Object.prototype.hasOwnProperty.call(row.projects, projectId))
-    && !unreadRoles.some((cell) => cell.uid === member.uid && cell.projectId === projectId) // 확인 안 된 칸은 추가로도 고치지 않는다
-  );
+  /** 이 프로젝트에 추가할 수 있는 계정 — 그 프로젝트가 속한 표의 줄(없으면 메인 줄)과 작성자가 맞고, 참여 중도 확인 안 됨도 아닌 계정.
+   *  그 서브를 못 읽었으면 대조할 수 없어 비운다 */
+  const availableMembers = (options: Member[], projectId: string) => {
+    if (!data) return [];
+    const home = data.projects.find((project) => project.id === projectId)?.workspace_id;
+    const rows = !data.console_subs || home === workspaceId ? data.rows
+      : mainSubStates(workspaceId, data.console_subs, subTables, data.projects).find((sub) => sub.id === home)?.table?.rows;
+    if (!rows) return [];
+    return options.filter((member) => {
+      const row = [...rows, ...data.rows].find((item) => item.email === member.email);
+      return (!row || (row.uid === member.uid && row.project_editable))
+        && ![...rows, ...data.rows].some((item) => item.uid === member.uid && Object.prototype.hasOwnProperty.call(item.projects, projectId))
+        && !unreadRoles.some((cell) => cell.uid === member.uid && cell.projectId === projectId);
+    });
+  };
 
   const startMemberAdd = async () => {
     const projectId = data?.projects.find((project) => !project.archived)?.id; // 보관 프로젝트엔 넣지 않는다

@@ -1863,6 +1863,30 @@ it("고른 프로젝트가 새로 읽은 표에서 빠지면 '멤버 추가'를 
   expect(mocks.setProjectRoles).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["서브의 작성자가 충돌로 잠겼으면", [row("a@x", { uid: "u_b", project_editable: false, project_lock: "uid_conflict" })]],
+  ["서브가 다른 작성자를 보고했으면", [row("a@x", { uid: "u_b" })]],
+  ["그 서브를 못 읽었으면", null],
+] as const)("메인의 '멤버 추가' — %s 그 서브의 프로젝트에 넣지 않는다", async (_label, rows) => {
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  await reviewMain({ subA: rows && subTable("subA", "A", 1, [...rows]) });
+  await openMemberAdd();
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="추가할 가입 계정"]')!.textContent).not.toContain("a@x");
+  await submitMemberAdd();
+  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+});
+
+it("추가 창을 연 뒤 같은 이메일의 작성자가 바뀐 표를 읽으면 옛 작성자로 추가하지 않는다", async () => {
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));
+  await mount(); await openMemberAdd();
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x", { uid: "u_new" })]));
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  expect(host.querySelector<HTMLButtonElement>("button.mtable-add")!.disabled).toBe(true);
+  await submitMemberAdd();
+  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+});
+
 it("확인 안 된 역할 칸은 '멤버 추가'로도 저장하지 않는다", async () => {
   mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
   let offline = false;
@@ -2129,18 +2153,18 @@ it("서브를 읽은 뒤 생긴 프로젝트의 역할은 옛 서브 줄의 빈 
   expect(roleButton("a", "새편", "PM").getAttribute("aria-pressed")).toBe("true");
 });
 
-it("메인 승인 인원과 탭의 멤버 수도 서브에만 있는 사람까지 세고, 못 읽은 서브가 있으면 확정값처럼 적지 않는다", async () => {
+it("탭의 멤버 수는 서브에만 있는 사람(미가입)까지, 승인 인원은 가입한 사람만 세고, 못 읽은 서브가 있으면 확정값처럼 적지 않는다", async () => {
   const tab = () => [...host.querySelectorAll('[role="tab"]')].find((item) => item.textContent!.startsWith("멤버"))!.textContent;
-  const subA = subTable("subA", "A", 1, [row("only@x")]);
+  const subA = subTable("subA", "A", 1, [row("only@x", { status: null })]);
   await reviewMain({ subA }, [row("a@x")]);
-  expect(summaryOf("멤버 요약")).toContain("MV Hub 승인2명");
+  expect(summaryOf("멤버 요약")).toContain("MV Hub 승인1명");
   expect(tab()).toBe("멤버 2");
   await openSheet("크레딧 관리"); await settle();
   expect(tab()).toBe("멤버 2");
   await openSheet("멤버"); await settle();
   await act(async () => { root.unmount(); }); root = createRoot(host);
   await reviewMain({ subA, subB: null }, [row("a@x")]);
-  expect(summaryOf("멤버 요약")).toContain("MV Hub 승인2명 (1곳 제외)");
+  expect(summaryOf("멤버 요약")).toContain("MV Hub 승인1명 (1곳 제외)");
   expect(tab()).toBe("멤버");
 });
 
