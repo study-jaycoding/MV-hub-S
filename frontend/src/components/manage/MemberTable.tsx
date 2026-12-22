@@ -440,7 +440,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   // 안 버리면 낡은 revision 이 creditRef 를 덮어 다음 그룹 저장이 409 로 사라진다(코덱스 P1). 큐가 비면 어차피 다시 읽는다.
   const epochRef = useRef(0);
   const mainReadRef = useRef(-1); // 저장이 모두 반영된 메인 표를 읽은 때의 epoch(서브를 새로 읽어도 메인 줄이 옛것이면 역할 칸을 풀지 않는다)
-  const savingRef = useRef(0); // 끝나지 않은 저장 수 — 0 일 때 읽은 값만 저장이 모두 반영된 값이다
+  const savingRef = useRef(0); // 끝나지 않은 저장 수 — 저장 중에 온 조회는 저장 전 값일 수 있어 버린다(저장이 끝나면 다시 읽는다)
+  const readFailedRef = useRef(false); // 마지막 조회가 실패했다 — 저장 결과와 함께 알린다
 
   const latestLoadRef = useRef<Promise<void>>(Promise.resolve());
   const load = useCallback(() => {
@@ -450,7 +451,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       const requestId = ++requestRef.current;
       const epoch = epochRef.current;
       const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
-      const stale = () => requestRef.current !== requestId || epochRef.current !== epoch || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken();
+      readFailedRef.current = false;
+      const stale = () => requestRef.current !== requestId || epochRef.current !== epoch || savingRef.current > 0 || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken();
       try {
         const raw = await manageApi.memberTable(workspaceId || undefined);
         if (stale()) return newer();
@@ -469,14 +471,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           rows: [...next.rows, ...previous.rows.filter((row) => inlineDirtyRef.current.has(row.email) && !next.rows.some((item) => item.email === row.email))],
         } : next);
         // 메인의 서브 프로젝트 역할은 서브 표의 줄로 보인다 — 그 서브를 새로 읽었을 때 푼다
-        if (!savingRef.current) mainReadRef.current = epoch;
-        if (!savingRef.current) rolesRead(next.projects.filter((project) => !next.console_subs?.includes(project.workspace_id ?? "")).map((project) => project.id));
+        mainReadRef.current = epoch;
+        rolesRead(next.projects.filter((project) => !next.console_subs?.includes(project.workspace_id ?? "")).map((project) => project.id));
         setError("");
       } catch (reason) {
         if (stale()) return newer();
         if (dataRef.current) {
           setSubReload((count) => count + 1);
-          setNotice({ tone: "bad", text: `다시 읽지 못했습니다. 입력은 유지했습니다. ${String(reason)}` });
+          readFailedRef.current = true;
+          setNotice({ tone: "bad", text: `다시 읽지 못했습니다.${dirtyRef.current || inlineDirtyRef.current.size ? " 입력은 유지했습니다." : ""} ${String(reason)}` });
           return;
         }
         setError(
@@ -535,9 +538,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     }))).then((settled) => {
       if (left()) return;
       setSubsSettling(false);
-      if (epochRef.current !== epoch) return;
-      if (!savingRef.current) savedRef.current = false;
-      if (!savingRef.current && mainReadRef.current === epoch) rolesRead(settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])));
+      if (epochRef.current !== epoch || savingRef.current) return;
+      savedRef.current = false;
+      if (mainReadRef.current === epoch) rolesRead(settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])));
       setSubTables(mainSubs.map((id, index) => {
         const result = settled[index];
         return result.status === "fulfilled" ? { id, table: withoutSystemRows(result.value), error: "" } : { id, table: null, error: errorText(result.reason) };
@@ -586,16 +589,16 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       createMutationQueue(
         async (errors) => {
           const conflict = errors.some((reason) => isHttpStatus(reason, 409));
-          setNotice({
-            tone: "bad",
-            text: conflict
-              ? "다른 사람이 먼저 바꿨습니다. 최신 값을 다시 읽었습니다."
-              : `저장하지 못했습니다. ${errorDetail(errors[0])}`,
-          });
+          const failed = conflict ? "다른 사람이 먼저 바꿨습니다." : `저장하지 못했습니다. ${errorDetail(errors[0])}`;
+          setNotice({ tone: "bad", text: conflict ? `${failed} 최신 값을 다시 읽었습니다.` : failed });
           showSavedCredit();
           await loadRef.current();
+          if (readFailedRef.current) setNotice({ tone: "bad", text: `${failed} 최신 값도 다시 읽지 못했습니다.` });
         },
-        () => loadRef.current(),
+        async () => {
+          await loadRef.current();
+          if (readFailedRef.current) setNotice({ tone: "bad", text: "저장했지만 최신 값을 다시 읽지 못했습니다." });
+        },
       ),
     [],
   );

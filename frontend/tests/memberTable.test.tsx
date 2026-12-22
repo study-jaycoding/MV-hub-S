@@ -1891,6 +1891,35 @@ it("그룹 배정 저장과 다시 읽기가 모두 실패하면 저장되지 �
   expect(host.textContent).toContain("다시 저장"); // 고른 값은 다시 저장할 수 있게 남는다
 });
 
+it.each([["저장에 실패하고", true, "저장하지 못했습니다"], ["저장은 되고", false, "저장했지만"]] as const)("역할 — %s 다시 읽지 못하면 두 가지를 함께 알리고, 남지 않은 입력을 유지했다고 하지 않는다", async (_label, fails, text) => {
+  let offline = false;
+  serverRoles = { "p1|u_a": ["creator"] };
+  mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x", { projects: { p1: ["creator"] } })]); });
+  await mount();
+  if (fails) mocks.projectMembers.mockImplementationOnce(async () => { offline = true; throw new Error("offline"); });
+  else mocks.setProjectRoles.mockImplementationOnce(async () => { offline = true; });
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="멤버 관리"] button.mtable-chip')].find((chip) => chip.textContent === "PM")!.click(); }); await settle();
+  const notice = host.querySelector(".mtable-notice.bad")!.textContent;
+  expect(notice).toContain(text);
+  expect(notice).toContain("다시 읽지");
+  expect(notice).not.toContain("입력은 유지");
+});
+
+it("저장 중에 온 옛 조회는 버린다 — 저장한 뒤 다시 읽지 못해도 옛 그룹으로 돌아가지 않는다", async () => {
+  let offline = false;
+  mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x")]); });
+  await mount();
+  let finish = () => {};
+  mocks.saveCreditPlan.mockImplementationOnce(async () => { await new Promise<void>((resolve) => { finish = resolve; }); offline = true; return credit(2); });
+  const select = () => host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] > tbody select')!;
+  await act(async () => { select().value = "g2"; select().dispatchEvent(new Event("change", { bubbles: true })); }); await settle();
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle(); // 저장 전 값이 먼저 온다
+  expect(select().value).toBe("g2");
+  await act(async () => { finish(); }); await settle();
+  expect(select().value).toBe("g2");
+  expect(host.querySelector('[aria-label="멤버 요약"]')!.textContent).toContain("그룹 배정1명");
+});
+
 it("저장 뒤 다시 읽기가 겹쳐도 마지막 조회가 끝나야 역할 단추를 푼다", async () => {
   serverRoles = { "p1|u_a": ["creator"] };
   const waits: (() => void)[] = [];
