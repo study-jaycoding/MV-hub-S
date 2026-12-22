@@ -1771,6 +1771,7 @@ it.each([["다시 읽혀도", false], ["다시 읽히지 않아도", true]] as c
   moved = true;
   await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={2} />); }); await settle(); await settle();
   expect(mains).toBe(2);
+  expect(host.textContent).toContain("마지막으로 읽은 값입니다"); // 옛 메인 줄의 참여 수·합계가 남으므로 알린다
   await act(async () => { roleButton("a", "직속편", "PM").click(); }); await settle();
   expect(mocks.projectMembers).not.toHaveBeenCalled();
   expect(mocks.setProjectRoles).not.toHaveBeenCalled();
