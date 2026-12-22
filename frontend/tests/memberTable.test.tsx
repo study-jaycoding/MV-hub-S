@@ -1735,6 +1735,62 @@ it.each(roleScreens)("%s — 저장도 다시 읽기도 실패하면 실패한 �
   await screen.press("PM");
   expect(mocks.setProjectRoles.mock.calls[1][2]).not.toContain("supervisor");
 });
+it.each(roleScreens)("%s — 앞의 역할 저장이 실패하면 줄 서 있던 다음 역할도 보내지 않고 함께 실패로 둔다", async (_label, workspaceId) => {
+  let reject = () => {};
+  mocks.setProjectRoles.mockImplementationOnce(() => new Promise<never[]>((_, no) => { reject = () => no(new Error("save failed")); })).mockResolvedValue([]);
+  const screen = await roleScreen(workspaceId, () => ["creator"]);
+  await screen.press("Supervisor");
+  await screen.press("PM");
+  await act(async () => { reject(); }); await settle();
+  expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
+  expect(["Supervisor", "PM"].map((role) => screen.button(role).getAttribute("aria-pressed"))).toEqual(["false", "false"]);
+  expect(host.querySelector(".mtable-notice.bad")!.textContent).toContain("save failed");
+  await screen.press("PM"); // 새로 읽었으니 다시 고칠 수 있다
+  expect(mocks.setProjectRoles.mock.calls[1][2]).not.toContain("supervisor");
+});
+
+const openMemberAdd = async () => {
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "+ 멤버 추가")!.click(); });
+  await settle();
+};
+const submitMemberAdd = async () => { await act(async () => { host.querySelector<HTMLButtonElement>("button.mtable-add")!.click(); }); await settle(); };
+
+it("역할 단추와 '멤버 추가'는 같은 잠금을 쓴다 — 저장·다시 읽기가 모두 실패한 계정은 어느 쪽으로도 다시 보내지 않는다", async () => {
+  let offline = false;
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x")]); });
+  mocks.setProjectRoles.mockImplementation(async () => { offline = true; throw new Error("save failed"); });
+  await mount();
+  const button = (role: string) => [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="멤버 관리"] button.mtable-chip')].find((item) => item.textContent === role)!;
+  await act(async () => { button("PM").click(); }); await settle();
+  await openMemberAdd();
+  await submitMemberAdd();
+  expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
+  expect(host.querySelector('tr[aria-label="프로젝트 멤버 추가"] [role="alert"]')!.textContent).toContain("새로 읽은 뒤");
+
+  offline = false;
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  await submitMemberAdd(); // 새로 읽은 뒤에는 보낸다 — 이번에는 추가가 실패한다
+  expect(mocks.setProjectRoles).toHaveBeenCalledTimes(2);
+  expect(button("PM").disabled).toBe(true); // 추가가 실패한 계정의 역할 단추도 잠긴다
+});
+
+it("추가 창을 연 사이 표에서 역할을 준 계정은 '멤버 추가'가 덮어쓰지 않는다", async () => {
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));
+  mocks.setProjectRoles.mockImplementation(() => new Promise(() => {}));
+  await mount(); await openMemberAdd();
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="멤버 관리"] button.mtable-chip')].find((item) => item.textContent === "PM")!.click(); });
+  await submitMemberAdd();
+  expect(host.querySelector('tr[aria-label="프로젝트 멤버 추가"] [role="alert"]')!.textContent).toContain("이미");
+});
+
+it("서브는 읽었지만 그 명단에 없는 사람의 역할 칸은 잠근다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("b@x")]) }, [row("a@x", { projects: { pa: ["creator"] } })]);
+  await unfold("a");
+  const cells = [...host.querySelectorAll('table[aria-label="a 서브별 참여"] > tbody > tr')].map((tr) => [tr.children[0].textContent, tr.querySelectorAll("button.mtable-chip").length, tr.querySelector(".mtable-off")?.textContent]);
+  expect(cells).toEqual([["A", 0, "이 서브 명단에 없는 계정이라 여기서는 바꿀 수 없습니다"]]);
+});
 it("메인 합본도 시스템 부트스트랩 계정을 싣지 않는다(메인 표와 같게 — Codex main 검토 P2-1)", async () => {
   const subA = subTable("subA", "A", 100, [row("a@x"), row("admin@millionvolt.com")]);
   mocks.memberTable.mockImplementation(async (id?: string) => (id === "subA" ? subA : { ...mainTable(), console_subs: ["subA"] }));

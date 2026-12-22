@@ -369,7 +369,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const [readData, setData] = useState<MemberTableData | null>(null); // 서버에서 읽은 값 — 바꾼 역할은 여기에 섞지 않는다(아래 roleEdits)
   // 바꾼 프로젝트 역할 — 저장이 모두 끝난 뒤 떠난 새 조회가 올 때까지 읽은 값 위에 얹는다. 저장이 실패하면 서버 값을 알 수 없으므로
   // 얹지 않고 그 칸을 새로 읽을 때까지 잠근다(목록 전체를 보내는 저장이라 옛 목록에서 고치면 남의 역할까지 지운다).
-  const [roleEdits, setRoleEdits] = useState<RoleEdit[]>([]);
+  const [roleEdits, setRoleEditsState] = useState<RoleEdit[]>([]);
+  const roleEditsRef = useRef(roleEdits); // 줄에서 꺼내 보내기 직전에도 지금 값을 본다
+  const setRoleEdits = useCallback((update: (edits: RoleEdit[]) => RoleEdit[]) => {
+    roleEditsRef.current = update(roleEditsRef.current);
+    setRoleEditsState(roleEditsRef.current);
+  }, []);
   const withRoleEdits = <T extends { rows: MemberTableRow[] }>(source: T): T => ({
     ...source, rows: roleEdits.reduce((rows, edit) => (edit.failed ? rows : applyProjectRoles(rows, edit.uid, edit.projectId, edit.roles)), source.rows),
   });
@@ -377,7 +382,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const settleRoleEdits = useCallback((projectIds: string[]) => setRoleEdits((current) => {
     const next = current.filter((edit) => !projectIds.includes(edit.projectId));
     return next.length === current.length ? current : next;
-  }), []);
+  }), [setRoleEdits]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
   const [query, setQuery] = useState("");
@@ -873,7 +878,26 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     });
   };
 
-  const roleFailed = (uid: string | null, projectId: string) => roleEdits.some((edit) => edit.failed && edit.uid === uid && edit.projectId === projectId);
+  const roleFailed = (uid: string | null, projectId: string) => roleEditsRef.current.some((edit) => edit.failed && edit.uid === uid && edit.projectId === projectId);
+  /** 이 표에서 프로젝트 역할을 보내는 한 곳(역할 단추 · 멤버 추가). 목록 전체를 보내므로 앞의 저장이 실패한 칸은 새로 읽을 때까지
+   *  줄 세우지도, 이미 줄 서 있던 것을 보내지도 않는다. */
+  const saveRoles = (uid: string, project: { id: string; name: string }, name: string, roles: string[], done?: () => void, fail?: (reason: unknown) => void) => {
+    const setEdit = (failed: boolean) => setRoleEdits((edits) => [...edits.filter((edit) => edit.uid !== uid || edit.projectId !== project.id), { uid, projectId: project.id, roles, failed }]);
+    setEdit(false);
+    save(async () => {
+      try {
+        if (roleFailed(uid, project.id)) throw new Error("앞의 역할 저장이 실패해 보내지 않았습니다.");
+        if (roles.length) await api.setProjectRoles(project.id, uid, roles);
+        else await api.removeProjectMember(project.id, uid);
+      } catch (reason) {
+        setEdit(true);
+        fail?.(reason);
+        throw reason;
+      }
+      done?.();
+      setNotice({ tone: "ok", text: `저장됨 · ${project.name} (${name})` });
+    });
+  };
   const toggleRole = (row: MemberTableRow, project: { id: string; name: string }, role: string) => {
     const uid = row.uid;
     if (!data || !inScope || !uid || roleFailed(uid, project.id)) return;
@@ -881,20 +905,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const roles = current.includes(role) ? current.filter((item) => item !== role) : [...current, role];
     // 마지막 역할을 빼면 프로젝트에서 제거 — 제거 기록이 남아 워크스페이스 자동 편입이 되살리지 못한다.
     if (!roles.length && !window.confirm(`${row.name} 님을 '${project.name}' 에서 뺄까요?\n자동 편입으로는 다시 들어오지 않습니다(역할을 다시 주면 돌아옵니다).`)) return;
-    const setEdit = (failed: boolean) => setRoleEdits((edits) => [...edits.filter((edit) => edit.uid !== uid || edit.projectId !== project.id), { uid, projectId: project.id, roles, failed }]);
-    setEdit(false);
-    save(async () => {
-      try {
-        if (roles.length) await api.setProjectRoles(project.id, uid, roles);
-        else await api.removeProjectMember(project.id, uid);
-      } catch (reason) {
-        setEdit(true);
-        throw reason;
-      }
-      setNotice({ tone: "ok", text: `저장됨 · ${project.name} (${row.name})` });
-    });
+    saveRoles(uid, project, row.name, roles);
   };
-
   const availableMembers = (options: Member[], projectId: string) => options.filter((member) =>
     !data?.rows.some((row) => row.uid === member.uid && Object.prototype.hasOwnProperty.call(row.projects, projectId))
   );
@@ -950,19 +962,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const pending = memberAdd;
     const member = pending.options.find((item) => item.uid === pending.uid);
     const project = data?.projects.find((item) => item.id === pending.projectId);
+    // 창을 연 사이 저장이 실패했거나 표에서 이미 역할을 받은 계정이면 보내지 않는다 — 목록 전체를 덮어쓴다
+    const blocked = roleFailed(pending.uid, pending.projectId) ? "앞의 역할 저장이 실패했습니다. 표를 새로 읽은 뒤 추가해 주세요."
+      : !member || !availableMembers([member], pending.projectId).length ? "이미 이 프로젝트에 참여한 계정입니다. 표에서 역할을 바꿔 주세요." : "";
+    if (blocked) { setMemberAdd({ ...pending, error: blocked }); return; }
     setMemberAdd({ ...pending, saving: true, error: "" });
-    save(async () => {
-      try {
-        await api.setProjectRoles(pending.projectId, pending.uid, pending.roles);
-        setMemberAdd(null);
-        setNotice({ tone: "ok", text: `저장됨 · ${project?.name ?? "프로젝트"} (${member?.name || member?.email || pending.uid})` });
-      } catch (reason) {
-        setMemberAdd((current) => current ? { ...current, saving: false, error: `멤버를 추가하지 못했습니다. ${String(reason).replace(/^Error:\s*/, "")}` } : current);
-        throw reason;
-      }
-    });
+    saveRoles(pending.uid, { id: pending.projectId, name: project?.name ?? "프로젝트" }, member?.name || member?.email || pending.uid, pending.roles,
+      () => setMemberAdd(null),
+      (reason) => setMemberAdd((current) => current ? { ...current, saving: false, error: `멤버를 추가하지 못했습니다. ${errorText(reason)}` } : current));
   };
-
   const setEdits = (update: (edits: Record<string, PlanningDraft>) => Record<string, PlanningDraft>) => {
     planningEditsRef.current = update(planningEditsRef.current);
     setPlanningEdits(planningEditsRef.current);
@@ -1252,7 +1260,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   }
   const commonUsageKey = [...usageCounts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
   const commonUsage = commonUsageKey ? usageValues.find((used) => usageBasisKey(used, t) === commonUsageKey) : null;
-  const memberCandidates = memberAdd ? availableMembers(memberAdd.options, memberAdd.projectId) : [];
+  const memberCandidates = !memberAdd ? [] : memberAdd.saving ? memberAdd.options.filter((member) => member.uid === memberAdd.uid) : availableMembers(memberAdd.options, memberAdd.projectId);
   const canGroup = data.caps.credit && Boolean(data.credit);
   const planHead = canPlan ? "ed" : "ro"; // 프로젝트 시트 머리의 연필·자물쇠
   const lock = (can: boolean, why: string) => (can ? undefined : why);
