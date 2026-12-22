@@ -2102,6 +2102,20 @@ def test_edit_right_after_a_scan_is_compared_with_what_the_scan_saw(live, starts
         assert next(at for at, used in reports if at > ended + wait and used == blind) <= ended + 6.0, (wait, ended, reports)
 
 
+@pytest.mark.parametrize("late", [False, True])
+def test_edit_during_a_scan_whose_end_was_not_seen_is_read_again(live, starts, late):
+    # 읽기 끝의 모양을 못 읽는다. late = 시작 때는 읽었고, 읽는 도중 넣은 것을 끝나자마자 도로 뺀다. 아니면 시작 때도 못 읽었고, 이미 지나간 클립을 넣는다.
+    size = dict(count=200, cost=0.005, first=True)
+    live([], 20, **size)
+    due = starts[1]
+    hide, heal = lambda world: setattr(world, "total", None), lambda world: setattr(world, "total", 1)
+    plan = [(due + 0.4, hide), (due + 0.5, put(150))] if late else [(due - 0.1, hide), (due + 0.9, put(5))]
+    ended = next(at for at, used in live(plan, 20, **size) if at > due and used == late)
+    for wait in (0.01, 0.1, 0.2):
+        reports = live([*plan, (ended + wait, put(150, "0", -1) if late else put(6, "0", 0)), (ended + wait, heal)], 40, **size)
+        assert next(at for at, used in reports if at > ended + wait and used == (not late)) <= ended + 6.0, (wait, ended, reports)
+
+
 def test_clip_put_back_just_before_the_second_read_keeps_its_mark(saved):
     # 뺀 것이 분명하지 않아 두 번 읽는 사이에 다시 넣는다. 항목은 바로 늘지만 사용 값은 0.2초 늦다.
     for n in range(20):
