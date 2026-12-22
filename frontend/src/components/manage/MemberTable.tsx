@@ -1209,8 +1209,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const atLeast = (count: number) => `${count}개${unreadSubs.length ? " 이상" : ""}`;
   const subFilter = liveSubs.some((sub) => sub.id === mainFilter.sub) ? mainFilter.sub : "";
   const shownSubs = liveSubs.filter((sub) => !subFilter || sub.id === subFilter);
-  const mainGroupFilter = mainFilter.group === UNASSIGNED || shownSubs.some((sub) => sub.table?.groups.some((group) => group.id === mainFilter.group))
-    ? mainFilter.group : "";
+  const groupKnown = mainFilter.group === UNASSIGNED || shownSubs.some((sub) => sub.table?.groups.some((group) => group.id === mainFilter.group));
+  // 못 읽은 서브가 있으면 고른 그룹이 거기 있을 수 있다 — 필터를 풀어 다른 그룹 사람을 보이지 않는다
+  const mainGroupFilter = groupKnown || shownSubs.some((sub) => !sub.table) ? mainFilter.group : "";
   // 크레딧을 읽은 서브만 더한다(못 읽은 서브는 따로 줄). 못 읽은 서브에 누가 있는지 모르므로 개인 값의 '없음'·0 도 확인 안 됨이다
   const filterSub = data.projects.find((project) => project.id === filters.members.project)?.workspace_id; // 프로젝트 참여는 그 프로젝트의 서브가 안다
   const shownUnread = unreadSubs.filter((sub) => shownSubs.includes(sub) || sub.id === filterSub);
@@ -1471,9 +1472,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const joinedCount = (row: MemberTableRow) => activeProjects.filter((project) => isJoined(row, project.id)).length;
 
   // 메인에서 사람 줄을 펼친 안쪽 — 속한 서브마다 그룹(보기만)·프로젝트 역할(권한이 있으면 바로 바꾼다)
-  // 메인에 바로 속한 프로젝트는 명단이 메인 줄이라, 참여하지 않은 사람에게도 보여 역할을 줄 수 있게 한다
+  // 메인에 바로 속한 프로젝트는 명단이 메인 줄이라, 메인 명단에 있으면 참여하지 않았어도 보여 역할을 줄 수 있게 한다
   const ownPlaces = workspaceId && activeProjects.some((project) => project.workspace_id === workspaceId) ? [workspaceId] : [];
-  const detailPlaces = (member: MainMember) => [...new Set([...member.places, ...ownPlaces])];
+  const detailPlaces = (member: MainMember) => (data.rows.some((row) => row.email === member.row.email) ? [...new Set([...member.places, ...ownPlaces])] : member.places);
   const memberDetail = (member: MainMember) => (
     <table className="mtable-fixed" aria-label={`${member.row.name} 서브별 참여`}>
       <colgroup><col style={{ width: 140 }} /><col style={{ width: 150 }} /><col style={{ width: 120 }} /><col /></colgroup>
@@ -1765,6 +1766,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           >
             <option value="">그룹 전체</option>
             <option value={UNASSIGNED}>그룹 없음</option>
+            {mainView && mainGroupFilter && !groupKnown ? <option value={mainGroupFilter}>못 읽은 서브의 그룹</option> : null}
             {mainView
               ? shownSubs.flatMap((sub) => (sub.table?.groups ?? []).map((group) => <option key={group.id} value={group.id}>{subName(sub)} / {group.name}</option>))
               : data.groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}

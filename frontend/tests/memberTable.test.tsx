@@ -1584,7 +1584,7 @@ const reviewMain = async (subs: Record<string, MemberTableData | null>, rows: Me
   ];
   mocks.memberTable.mockImplementation(async (id?: string) => {
     if (id && id in subs) { if (!subs[id]) throw new Error("offline"); return { ...subs[id]!, projects: main.projects.filter((project) => project.workspace_id === id) }; }
-    return main;
+    return { ...main, console_subs: Object.keys(subs) }; // 응답은 늘 새 객체다 — 메인을 다시 읽으면 서브도 다시 읽는다
   });
   await mount("main"); await settle();
 };
@@ -1800,7 +1800,7 @@ it("메인에만 있는 계정을 추가한 뒤 메인 다시 읽기가 실패�
 });
 
 it("메인에 바로 속한 프로젝트는 참여하지 않은 사람에게도 펼친 칸에서 역할을 줄 수 있다", async () => {
-  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x"), row("only@x")]) }); // only 는 메인 명단에 없다(가입 전)
   const answer = mocks.memberTable.getMockImplementation()!;
   mocks.memberTable.mockImplementation(async (id?: string) => {
     const main = await answer(id);
@@ -1810,6 +1810,25 @@ it("메인에 바로 속한 프로젝트는 참여하지 않은 사람에게도 
   await unfold("a");
   await act(async () => { roleButton("a", "메인편", "Creator").click(); }); await settle();
   expect(serverRoles["pm|u_a"]).toEqual(["creator"]);
+  await unfold("only"); // 저장해도 메인 표에 나오지 않을 계정이라 메인 소속 프로젝트는 고치게 하지 않는다
+  expect(host.querySelector('table[aria-label="only 서브별 참여"]')!.textContent).toContain("A편");
+  expect(host.querySelector('table[aria-label="only 서브별 참여"]')!.textContent).not.toContain("메인편");
+});
+
+it.each(["멤버", "크레딧 관리"])("%s 시트 — 고른 그룹의 서브를 다시 읽지 못하면 필터를 풀어 다른 그룹 사람을 보이지 않는다", async (label) => {
+  const subs: Record<string, MemberTableData | null> = {
+    subA: subTable("subA", "A", 1, [row("a@x", { group_id: "subA-g" })]), subB: subTable("subB", "B", 1, [row("b@x", { group_id: "subB-g" })]),
+  };
+  await reviewMain(subs, [row("a@x"), row("b@x")]);
+  if (label !== "멤버") { await openSheet(label); await settle(); }
+  await pickOption("그룹 필터", "subB-g");
+  const count = () => host.querySelector(".mtable-filter-count")!.textContent;
+  expect(count()).toBe("1명");
+  subs.subB = null;
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  expect(count()).toBe("확인 안 됨");
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="그룹 필터"]')!;
+  expect([select.value, select.selectedOptions[0].textContent]).toEqual(["subB-g", "못 읽은 서브의 그룹"]);
 });
 
 it("메인 줄에 작성자가 없어도 서브에서 역할을 줄 수 있는 계정은 '연결 전'이라 하지 않는다", async () => {
