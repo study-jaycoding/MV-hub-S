@@ -157,13 +157,11 @@ def identify_clips(items, projects, connection, request, current):
 _REPEAT_SECONDS = 2.9
 
 
-def _returned(monitor, data):
-    """이번 기록이 도는 사이 온 새 읽기에 이번 결과에 없는 항목이 있거나, 확인을 처음부터 다시 세라는 표시가 있는가.
+def _returned(later, data):
+    """기다리는 새 읽기에 이번 결과에 없는 항목이 있거나, 확인을 처음부터 다시 세라는 표시가 있는가(그사이 덮인 다른 결과도 이 표시를 남긴다).
     그냥 같은 감소면 미루지 않는다 — 기록이 늘 늦으면 끝내 못 지운다."""
-    waiting = monitor._usage_next  # _usage_lost 보다 먼저 읽는다(감시기는 덮기 전에 _usage_lost 에 넣는다)
     count = lambda result: Counter(repr(item) for item in result["items"] if not item.get("removed"))
-    return any(skipped or count(later) - count(data) for later, _, skipped, _ in [*monitor._usage_lost, *([waiting] if waiting else [])]
-               if later["resolve_project_id"] == data["resolve_project_id"])
+    return later[2] or bool(count(later[0]) - count(data))
 
 
 class UsageRecorder:
@@ -249,7 +247,10 @@ class UsageRecorder:
                 unknown = [item for item, pair in zip(items, pairs) if pair is None and not item.get("removed")]
                 # 작업자가 뺀 것을 확인한 결과물. 다른 감소를 확인하는 중이거나 새 읽기가 기다리면 천천히 지우고, 그 새 읽기에 다시 놓은 것이 있으면(None) 지우지 않는다.
                 gone = {pair[1] for item, pair in zip(items, pairs) if pair and item.get("removed") and not pending}
-                removed = lambda: None if _returned(monitor, data) else set() if monitor._usage_next else gone
+
+                def removed():
+                    later = monitor._usage_waiting.get(rid)
+                    return gone if not later else None if _returned(later, data) else set()
                 candidate = (data["name"], keys, unknown)  # 못 알아본 항목은 수가 같아도 다른 것이면 다시 센다 — 되돌린 것일 수 있다
                 started, finished = read
                 # 앞당긴 읽기가 잇달아 와도 처음 본 시각부터 잰다.

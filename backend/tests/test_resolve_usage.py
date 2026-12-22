@@ -1853,7 +1853,7 @@ def test_removal_is_saved_even_if_newer_reads_keep_waiting(store, clock):
     accept(store, report(items=[one]), (0.0, 0.1))
     for waiting in (report(items=[]), report("other", [one])):  # 기록이 읽기보다 느려 늘 더 새 읽기가 와 있다
         accept(store, report(items=[one]), (0.0, 0.1))
-        store._usage_next = waiting, None, False, None
+        store._usage_waiting = {waiting["resolve_project_id"]: (waiting, None, False, None)}
         for n in range(1, 3):
             accept(store, report(items=[]), (n * 3.1, n * 3.1 + 0.1))
         assert usage()["keys"] == []
@@ -1862,30 +1862,41 @@ def test_removal_is_saved_even_if_newer_reads_keep_waiting(store, clock):
 def test_put_back_waiting_behind_repeated_removals_keeps_the_mark(store, clock):
     one = {"file_path": "", "generation_id": "local"}
     accept(store, report(items=[one]), (0.0, 0.1))
-    store._usage_next = report(items=[one]), None, False, None
+    store._usage_waiting = {"r": (report(items=[one]), None, False, None)}
     for n in range(1, 4):  # 몇 번을 미뤘어도 다시 놓은 것이 기다리면 지우지 않는다
         accept(store, report(items=[]), (n * 3.1, n * 3.1 + 0.1))
     assert usage()["keys"] == [["p", "job"]]
 
 
-@pytest.mark.parametrize("back,start", [(True, 1), (False, 1), (False, 2)])  # start 2 = 작업자가 번호를 건너뛰어 처음부터 다시 세라고 알린다
-def test_put_back_overwritten_by_another_project_keeps_the_mark(store, clock, back, start):
-    # 기록이 도는 사이 다시 놓은 결과가 왔다가, 다른 프로젝트의 결과에 덮인다. 덮인 것이 같은 감소면 그대로 지운다.
-    one = {"file_path": "", "project_id": "p", "generation_id": "local"}
-    accept(store, report(items=[one]), (0.0, 0.1))
-    accept(store, report(items=[]), (3.1, 3.2))
-
+def busy(store, reports, start=1):
+    """기록 하나가 도는 사이에 줄들이 온다. 감시기의 진짜 길로 받는다."""
     async def arrive():
         stream = asyncio.StreamReader()
-        for n, data in enumerate((report(items=[one] if back else []), report("other")), start):
+        for n, data in enumerate(reports, start):
             stream.feed_data((worker.usage_lines(data, n, *spaced()[1:])[0] + "\n").encode())
         stream.feed_eof()
         await store._read_selections(Mock(stdout=stream))
     store._usage_task, store._usage_scan = Mock(done=lambda: False), (store._process_epoch, 0)
     asyncio.run(arrive())
-    assert store._usage_next[0]["resolve_project_id"] == "other"
+
+
+@pytest.mark.parametrize("back,start", [(True, 1), (False, 1), (False, 2)])  # start 2 = 작업자가 번호를 건너뛰어 처음부터 다시 세라고 알린다
+def test_put_back_followed_by_another_project_keeps_the_mark(store, clock, back, start):
+    # 기록이 도는 사이 다시 놓은 결과가 오고, 이어서 다른 프로젝트의 결과가 온다. 그냥 같은 감소면 그대로 지운다.
+    one = {"file_path": "", "project_id": "p", "generation_id": "local"}
+    accept(store, report(items=[one]), (0.0, 0.1))
+    accept(store, report(items=[]), (3.1, 3.2))
+    busy(store, (report(items=[one] if back else []), report("other")), start)
     accept(store, report(items=[]), (6.2, 6.3))
     assert usage()["keys"] == ([["p", "job"]] if back or start == 2 else [])
+
+
+def test_another_project_does_not_discard_a_waiting_result(store, clock):
+    one = {"file_path": "", "project_id": "p", "generation_id": "local"}
+    accept(store, report(items=[]), (0.0, 0.1))
+    busy(store, (report(items=[]), report(items=[one]), report("other")))
+    asyncio.run(store._drain_usage())
+    assert usage()["keys"] == [["p", "job"]] and len(usage()["reports"]) == 2
 
 
 def test_waiting_read_that_restarts_the_confirmation_keeps_the_mark(store, clock):
@@ -1893,7 +1904,7 @@ def test_waiting_read_that_restarts_the_confirmation_keeps_the_mark(store, clock
     one, unknown = {"file_path": "", "generation_id": "local"}, {"file_path": "C:/x/a.mp4"}
     accept(store, report(items=[one]), (0.0, 0.1))
     accept(store, report(items=[unknown]), (3.1, 3.2))
-    store._usage_next = report(items=[unknown]), None, True, None
+    store._usage_waiting = {"r": (report(items=[unknown]), None, True, None)}
     accept(store, report(items=[unknown]), (6.2, 6.3))
     assert usage()["keys"] == [["p", "job"]]
 
@@ -1903,7 +1914,7 @@ def test_put_back_that_only_adds_another_unknown_item_keeps_the_mark(store, cloc
     one, unknown = {"file_path": "", "generation_id": "local"}, {"file_path": "C:/x/a.mp4"}
     accept(store, report(items=[one, unknown]), (0.0, 0.1))
     accept(store, report(items=[unknown]), (3.1, 3.2))
-    store._usage_next = report(items=[unknown, unknown]), None, False, None
+    store._usage_waiting = {"r": (report(items=[unknown, unknown]), None, False, None)}
     accept(store, report(items=[unknown]), (6.2, 6.3))
     assert usage()["keys"] == [["p", "job"]]
 
@@ -1934,7 +1945,7 @@ def test_recorder_doubts_a_confirmed_removal(store, clock, monkeypatch, doubt):
         accept(store, report(items=[]), (1.0, 1.1))
     back = report(items=[one]), None, False, None  # 다시 놓은 것을 읽은 결과가 기다린다
     if doubt == "newer":
-        store._usage_next = back
+        store._usage_waiting = {"r": back}
     elif doubt in ("locked", "slow"):  # 쓰기 잠금을 기다리는 동안 더 새로운 읽기가 왔다
         connect = resolve_usage.records.get_connection
 
@@ -1944,7 +1955,7 @@ def test_recorder_doubts_a_confirmed_removal(store, clock, monkeypatch, doubt):
 
             def execute(self, sql, *args):
                 if sql == "BEGIN IMMEDIATE":
-                    store._usage_next = back
+                    store._usage_waiting = {"r": back}
                 return self.conn.execute(sql, *args)
 
             def __getattr__(self, name):
