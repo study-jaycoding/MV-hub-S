@@ -109,7 +109,7 @@ it("한 번만 맞추고 상태·결과·변경 내용·숨긴 명단과 새 그
   expect(api.syncHfRoster).toHaveBeenCalledTimes(1);
 });
 
-it("참가자 머리는 두 줄 — 1줄 필터·검색, 2줄 숨긴 사람·지금 맞추기·참가시키기. 맞춤 띠·마지막 맞춤 줄엔 단추가 없다", async () => {
+it("참가자 머리는 두 줄 — 1줄 필터·검색, 2줄 숨긴 사람·지금 맞추기·참가. 맞춤 띠·마지막 맞춤 줄엔 단추가 없다", async () => {
   const names = (el: Element | null) => [...(el?.querySelectorAll("button") ?? [])].map(b => b.textContent);
   const read = deferred<typeof local>();
   api.hfWorkspaceMembers.mockReturnValueOnce(read.promise);
@@ -120,7 +120,7 @@ it("참가자 머리는 두 줄 — 1줄 필터·검색, 2줄 숨긴 사람·지
     expect(rows()).toHaveLength(2);
     const filter = find.querySelector(".work-filterbar")!, search = find.querySelector(".work-search")!;
     expect(filter.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(names(act2)).toEqual(["숨긴 사람 1", "지금 맞추기", "＋ 참가시키기"]);
+    expect(names(act2)).toEqual(["숨긴 사람 1", "지금 맞추기", "＋ 참가"]);
     expect(names(host.querySelector(".wc-hf-clock"))).toEqual([]);
   };
   check();
@@ -187,7 +187,7 @@ it("별도 관리 창은 연결 키가 없어도 서버별로 시간을 기록�
 it("로그인이 바뀌면 편집 중 대기하던 명단도 버린다", async () => {
   const read = deferred<typeof local>();
   api.hfWorkspaceMembers.mockReturnValueOnce(read.promise);
-  await render(); await click("＋ 참가시키기");
+  await render(); await click("＋ 참가");
   await act(async () => { read.resolve(local); });
   await act(async () => { setAuthToken("fake"); });
   await click("취소");
@@ -259,7 +259,7 @@ it("충돌 중이면 조회부터 미루고, 조회 중 참가 창을 열면 닫
   await render();
   await click("그룹"); await click("참가자"); await render({ signal: 30 });
   expect(api.hfWorkspaceMembers).toHaveBeenCalledTimes(1);
-  await click("＋ 참가시키기");
+  await click("＋ 참가");
   await act(async () => { read.resolve(local); });
   expect(api.syncHfRoster).not.toHaveBeenCalled();
   await click("취소");
@@ -399,7 +399,7 @@ it.each(["GET", "편집", "409"])("%s 대기 중 숨기면 복귀 시 명단부�
   api.hfWorkspaceMembers.mockReturnValueOnce(read.promise);
   await render();
   if (stage === "편집") {
-    await click("＋ 참가시키기");
+    await click("＋ 참가");
     await act(async () => { read.resolve(local); });
   }
   await hide(true);

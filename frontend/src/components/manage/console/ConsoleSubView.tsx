@@ -898,7 +898,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
               ) : roleTable && roleTable.projects.length === 1 ? <span className="credit-est">역할 = {roleTable.projects[0].name}</span> : null}
               {peopleBasis ? <span className="credit-est">{`이번 기간 사용 = ${peopleBasis}`}</span> : null}
             </div>
-            {/* 두 줄 고정·오른쪽 끝 맞춤 — 1줄 찾기(필터·검색), 2줄 동작(맞춤 단추 | 참가시키기) */}
+            {/* 두 줄 고정·오른쪽 끝 맞춤 — 1줄 찾기(필터·검색), 2줄 동작(맞춤 단추 | 참가) */}
             <div className="wc-people-tools">
               <div className="wc-people-head">
                 <ConsoleFilterBar fields={memberFilterFields} filters={memberFilters} onChange={setMemberFilters} />
@@ -910,7 +910,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
                   <button type="button" className="wc-btn" disabled={editing || hf.stage !== "idle"} onClick={() => void hf.read(true)}>{t("지금 맞추기")}</button>
                   <span className="wc-people-sep" aria-hidden="true" />
                 </> : null}
-                <button type="button" className="wc-btn" disabled={busy} onClick={() => setAddOpen(settings)}>＋ 참가시키기</button>
+                <button type="button" className="wc-btn" disabled={busy} onClick={() => setAddOpen(settings)}>＋ 참가</button>
               </div> : null}
             </div>
           </div>

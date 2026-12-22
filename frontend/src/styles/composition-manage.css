@@ -1937,6 +1937,7 @@ button.wc-status span { font-size: 9px; opacity: .8; }
 /* 머리 오른쪽 — 두 줄 고정(찾기 / 동작), 두 줄 모두 오른쪽 끝 맞춤 */
 .wc-people-tools { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 .wc-people-tools .wc-people-head { justify-content: flex-end; }
+.wc-people-tools .wc-people-head + .wc-people-head { flex-wrap: nowrap; white-space: nowrap; } /* 동작 단추는 좁아도 한 줄 */
 .wc-people-sep { width: 1px; height: 18px; background: var(--border2); }
 .wc-hf-status { display: grid; gap: 6px; margin: 0 14px 10px; font-size: 12px; }
 .wc-hf-clock { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); font-size: 11px; }
