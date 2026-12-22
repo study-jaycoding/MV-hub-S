@@ -963,7 +963,7 @@ export function WorkBoard({
         }} />
       )}
       {folderTask && (
-        <WorkFolderPeek key={folder?.id ?? folderDay?.heading} task={folderTask}
+        <WorkFolderPeek key={JSON.stringify([scopeKey, folder?.id, folderDay?.key, folderDay?.year, folderDay?.month, folderDay?.day])} task={folderTask}
           heading={folderDay?.heading} disabled={disabledCuts}
           myUid={myUid} onClose={() => setOpenFolder(null)} />
       )}

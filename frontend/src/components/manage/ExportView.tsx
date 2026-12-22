@@ -69,7 +69,9 @@ const UpdateIcon = () => (
   </svg>
 );
 
-export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "" }: { reloadSignal?: number; teamSignal?: number; workspaceId?: string }) {
+export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "", accountVerified = true }: {
+  reloadSignal?: number; teamSignal?: number; workspaceId?: string; accountVerified?: boolean;
+}) {
   const tr = useT();
   const usage = useResolveUsageKeys();
   const canOpenFolder = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
@@ -106,6 +108,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "" 
   //  두 확인 창(예/아니오 · 미러)은 한 번에 하나만 뜬다.
   const askRef = useRef<HTMLDivElement>(null);
   const askOpen = !!ask && (ask.action !== "mirror" || !!compare); // 확인 창이 실제로 그려지는 조건(아래 두 창)
+  const askMany = askOpen && !!ask?.many;
   useModalFocus(askRef, askOpen);
   // Esc = '아니오'. 겹이라 떠 있는 동안 뒤 화면의 단축키도 쉰다 — 전엔 겹이 아니어서 Esc 로 닫히지 않았다.
   useEscapeClose(() => setAsk(null), askOpen);
@@ -198,13 +201,14 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "" 
   useEffect(() => {
     const previous = seenReloadSignalRef.current;
     if (previous.reloadSignal === reloadSignal && previous.teamSignal === teamSignal) return;
+    if (askMany && previous.reloadSignal !== reloadSignal) return;
     seenReloadSignalRef.current = { reloadSignal, teamSignal };
     if (previous.reloadSignal !== reloadSignal) {
       dropCompare();
       loadProjects();
     }
     loadStatus(pidRef.current);
-  }, [reloadSignal, teamSignal]);
+  }, [askMany, reloadSignal, teamSignal]);
 
   const status = loaded?.pid === pid ? loaded.status : null;
   const renderPath = status?.render_path || "";
@@ -258,7 +262,6 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "" 
   //  탭에 다녀오면 이 화면은 새로 올라와 busy 가 꺼져 있다: 진행률·취소 단추가 사라지고 저장 단추가 켜져, 같은 저장을 한 번 더 줄 세울 수 있었다
   //  (조작 규칙 50). 다른 창에서 시작한 저장도 같다.
   const working = busy || !!progress?.running;
-  const askMany = askOpen && !!ask?.many;
   useEffect(() => {
     if (working || comparing || editing || askMany) return; // 서버가 다시 물은 미러는 답할 때까지 기다린다
     const changed = pickedWorkspace.current !== workspaceId;
@@ -276,7 +279,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "" 
     }
   }, [askMany, comparing, editing, pid, projects, working, workspaceId]);
   const cancelling = cancelRun !== null && !!progress?.running && progress.run === cancelRun;
-  const ready = !!pid && !!status && !serverOutdated && !working;
+  const ready = accountVerified && !!pid && !!status && !serverOutdated && !working;
   const canExport = ready && !!renderPath && !status?.error;
   const canManage = canExport && (status?.permissions?.manage ?? true);
   const canFinal = canExport && (status?.permissions?.final ?? true);
@@ -339,6 +342,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "" 
   };
 
   const reveal = async (genId: string) => {
+    if (!accountVerified) return;
     const id = ++openRequest.current;
     setErr(null);
     try {
@@ -780,7 +784,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "" 
                 <span className="export-modal-note">
                   <b className="rm">{compare.extra.length}</b>개 옮기고 <b className="add">{compare.to_add.length}</b>개 저장
                 </span>
-                <button type="button" className="export-ghost-btn danger strong" onClick={() => onMirror(!!ask.many)}>
+                <button type="button" className="export-ghost-btn danger strong" disabled={!canManage} onClick={() => onMirror(!!ask.many)}>
                   예
                 </button>
                 <button type="button" className="export-ghost-btn" onClick={() => setAsk(null)}>
@@ -899,7 +903,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "" 
                                 <td className="dim">{t.saved_at ? fmtWhen(t.saved_at) : "—"}</td>
                                 <td className="acts">
                                   {canOpenFolder && <button type="button"
-                                    disabled={status?.permissions?.final === false || (state !== "saved" && state !== "missing")}
+                                    disabled={!accountVerified || status?.permissions?.final === false || (state !== "saved" && state !== "missing")}
                                     title={tr("저장 폴더 열기")} aria-label={tr("저장 폴더 열기")} onClick={() => void reveal(t.gen_id)}>
                                     <svg {...ICON} width="13" height="13" strokeWidth="2">
                                       <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />

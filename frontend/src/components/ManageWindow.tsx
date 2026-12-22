@@ -153,8 +153,8 @@ export function ManageWindow() {
           workspaceName={workspaceId ? workspaceNames[workspaceId] : "개인 · 전체 워크스페이스"}
         />
       )}
-      {tab === "export" && caps.loaded && !authPaused && <ExportView key={caps.contextKey}
-        reloadSignal={reloadSignal} teamSignal={teamSignal} workspaceId={workspaceId} />}
+      {tab === "export" && caps.loaded && !authPaused && <ExportView key={caps.exportSessionKey}
+        accountVerified={caps.identityVerified} reloadSignal={reloadSignal} teamSignal={teamSignal} workspaceId={workspaceId} />}
     </div>
   );
 }

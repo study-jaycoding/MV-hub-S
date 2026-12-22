@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkBoard } from "../src/components/manage/WorkBoard";
 import { api } from "../src/api";
+import { HttpError } from "../src/lib/http";
 import { manageApi } from "../src/lib/manageApi";
 import type { Task } from "../src/components/manage/types";
 import type { Generation } from "../src/types";
@@ -343,6 +344,7 @@ it("카드 조회의 일부 누락과 전체 실패를 구분하고 다시 시�
   await render();
   await act(async () => host.querySelector<HTMLButtonElement>(".work-folder-button")!.click());
   expect(peek()!.textContent).toContain("생성물 카드 조회 실패 3개");
+  expect(peek()!.textContent).not.toContain("항목이 없습니다");
   expect(tiles()).toHaveLength(0);
   await act(async () => peek()!.querySelector<HTMLButtonElement>(".work-folder-unavailable button")!.click());
   expect(tiles().map(tile => tile.dataset.id)).toEqual(["cut-1"]);
@@ -398,6 +400,91 @@ it("폴더를 닫아 다른 작업을 열면 이전 카드 응답을 폐기한�
   await act(async () => open[1].click());
   await act(async () => respond(cardBatch(["cut-0"])));
   expect(tiles().map(tile => tile.dataset.id)).toEqual(["next-cut"]);
+});
+
+it("내 미공유 컷 재확인 중에도 폴더 격자·스크롤·선택을 보존하고 카드를 다시 요청하지 않는다", async () => {
+  const initial = folderTask(true, 1);
+  initial.cuts![0] = { ...initial.cuts![0], id: "fact:mine", local_gen_id: "cut-0", shared: false, metadata_only: true };
+  const preview = { viewer_uid: "me", items: { "fact:mine": {
+    local_gen_id: "cut-0", file_path: "/media/cut-0.png", thumb: null, media_type: "image",
+  } } };
+  vi.mocked(manageApi.listTasksBatch).mockResolvedValue({ project: [initial] });
+  vi.mocked(manageApi.localTaskPreviews).mockResolvedValue(preview);
+  await render();
+  await act(async () => host.querySelector<HTMLButtonElement>(".work-folder-button")!.click());
+  const grid = peek()!.querySelector<HTMLElement>(".gen-grid")!;
+  pick(tiles()[0]);
+  grid.scrollTop = 145;
+  let finish!: (value: typeof preview) => void;
+  vi.mocked(manageApi.localTaskPreviews).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await render({ reloadSignal: 1 });
+  const verify = () => {
+    expect(peek()!.querySelector(".gen-grid")).toBe(grid);
+    expect(grid.scrollTop).toBe(145);
+    expect(tiles().map(tile => tile.dataset.id)).toEqual(["cut-0"]);
+    expect(grid.querySelector(".card.selected")).not.toBeNull();
+    expect(api.getGenerationsBatch).toHaveBeenCalledTimes(1);
+  };
+  verify();
+  await act(async () => finish(preview));
+  verify();
+});
+
+it("목록이 바뀌면 새 컷만 요청하고 빠지거나 공유가 풀린 남의 컷은 즉시 뺀다", async () => {
+  const initial = folderTask(true, 3);
+  initial.cuts![2] = { ...initial.cuts![2], creator_uid: "other" };
+  vi.mocked(manageApi.listTasksBatch).mockResolvedValue({ project: [initial] });
+  await render();
+  await act(async () => host.querySelector<HTMLButtonElement>(".work-folder-button")!.click());
+  const grid = peek()!.querySelector(".gen-grid");
+  pick(tiles()[2]);
+  enlarge(tiles()[2]);
+  let finish!: (value: ReturnType<typeof cardBatch>) => void;
+  vi.mocked(api.getGenerationsBatch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  vi.mocked(manageApi.listTasksBatch).mockResolvedValue({ project: [{ ...initial, cuts: [
+    initial.cuts![1], { ...initial.cuts![2], shared: false, metadata_only: true },
+    { ...initial.cuts![0], id: "added" },
+  ] }] });
+  await render({ reloadSignal: 1 });
+  expect(peek()!.querySelector(".gen-grid")).toBe(grid);
+  expect(tiles().map(tile => tile.dataset.id)).toEqual(["cut-1"]);
+  expect(document.querySelector(".media-preview")).toBeNull();
+  expect(peek()!.textContent).toContain("미공유 1개");
+  expect(vi.mocked(api.getGenerationsBatch).mock.calls.map(([ids]) => ids)).toEqual([["cut-0", "cut-1", "cut-2"], ["added"]]);
+  await act(async () => finish(cardBatch(["added"])));
+  expect(tiles().map(tile => tile.dataset.id)).toEqual(["cut-1", "added"]);
+});
+
+it("검수 상태·코멘트가 바뀐 카드만 다시 받고 조회가 실패하면 이전 카드를 남긴다", async () => {
+  const initial = folderTask(true, 2);
+  vi.mocked(manageApi.listTasksBatch).mockResolvedValue({ project: [initial] });
+  await render();
+  await act(async () => host.querySelector<HTMLButtonElement>(".work-folder-button")!.click());
+  const grid = peek()!.querySelector(".gen-grid");
+  const changed = { ...initial.cuts![0], is_final: false, is_held: true, comment_count: 4, comment_unread: 0 };
+  let finish!: (value: ReturnType<typeof cardBatch>) => void;
+  vi.mocked(api.getGenerationsBatch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  vi.mocked(manageApi.listTasksBatch).mockResolvedValue({ project: [{ ...initial, cuts: [changed, initial.cuts![1]] }] });
+  await render({ reloadSignal: 1 });
+  expect(peek()!.querySelector(".gen-grid")).toBe(grid);
+  expect(tiles()[0].querySelector(".card-sf.final")).not.toBeNull();
+  const fresh = cardBatch(["cut-0"]);
+  Object.assign(fresh.items["cut-0"], { is_final: false, is_held: true, comment_count: 4, has_unread: false });
+  await act(async () => finish(fresh));
+  expect(tiles()[0].querySelector(".card-sf.held")?.textContent).toBe("R");
+  expect(tiles()[0].querySelector(".card-cm")?.textContent).toBe("4");
+  vi.mocked(api.getGenerationsBatch).mockRejectedValueOnce(new Error("offline"));
+  vi.mocked(manageApi.listTasksBatch).mockResolvedValue({ project: [{ ...initial, cuts: [
+    { ...changed, comment_count: 5 }, initial.cuts![1],
+  ] }] });
+  await render({ reloadSignal: 2 });
+  expect(tiles()[0].querySelector(".card-cm")?.textContent).toBe("4");
+  expect(peek()!.querySelector(".gen-grid")).toBe(grid);
+  expect(vi.mocked(api.getGenerationsBatch).mock.calls.map(([ids]) => ids)).toEqual([["cut-0", "cut-1"], ["cut-0"], ["cut-0"]]);
+  vi.mocked(api.getGenerationsBatch).mockRejectedValueOnce(new HttpError(403, "denied"));
+  await act(async () => peek()!.querySelector<HTMLButtonElement>(".work-folder-unavailable button")!.click());
+  expect(tiles().map(tile => tile.dataset.id)).toEqual(["cut-1"]);
+  expect(peek()!.querySelector(".gen-grid")).toBe(grid);
 });
 
 it("상세 줄을 펼치거나 순서와 필터를 바꿔도 현재 첫 작업부터 색이 번갈아 나온다", async () => {

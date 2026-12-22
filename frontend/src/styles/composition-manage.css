@@ -472,7 +472,8 @@ tr.work-row-archived td { opacity: .62; }
   display: grid; place-items: center; width: 32px; height: 32px; flex: none;
   border: 1px solid #2c3036; border-radius: 8px; background: #15181b; color: #eceef2;
 }
-.work-folder-unavailable { display: flex; flex-wrap: wrap; gap: 10px; padding: 8px 14px 0; color: #a9aeb8; font-size: 12px; }
+.work-folder-unavailable { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 14px 0; color: #a9aeb8; font-size: 12px; }
+.work-folder-unavailable .settings-action { width: auto; margin: 0; padding: 4px 10px; font-size: 12px; }
 
 /* 테이블 뷰 — 제목과 본문을 같은 중앙선에 맞춘다. */
 .manage-table.work-table td,

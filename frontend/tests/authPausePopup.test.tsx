@@ -10,7 +10,9 @@ const account = vi.hoisted(() => ({ key: "a" }));
 vi.mock("../src/api", () => ({
   api: { authConfig: () => Promise.resolve({ manage_enabled: true }), workspaceOptions: () => Promise.resolve({ workspaces: [] }) },
 }));
-vi.mock("../src/lib/useManageCaps", () => ({ useManageCaps: () => ({ loaded: true, contextKey: account.key }) }));
+vi.mock("../src/lib/useManageCaps", () => ({ useManageCaps: () => ({
+  loaded: true, contextKey: account.key, exportSessionKey: account.key, identityVerified: true,
+}) }));
 vi.mock("../src/lib/useManageRealtime", () => ({ useManageRealtime: () => 0 }));
 vi.mock("../src/components/manage/DashboardView", () => ({ DashboardView: () => null }));
 vi.mock("../src/components/manage/ExportView", () => ({

@@ -15,7 +15,9 @@ let host: HTMLDivElement;
 let root: Root;
 function Harness({ signal }: { signal: number }) {
   const caps = useManageCaps(signal);
-  return <div data-key={caps.contextKey}>{caps.loaded ? `${caps.viewerUid}:${caps.readAll}:${caps.authOff}` : "loading"}</div>;
+  return <div data-key={caps.contextKey} data-export-session={caps.exportSessionKey}>
+    {caps.loaded ? `${caps.viewerUid}:${caps.readAll}:${caps.authOff}` : "loading"}
+  </div>;
 }
 function render(signal = 0) { act(() => root.render(<Harness signal={signal} />)); }
 async function settle() { await act(async () => { for (let i = 0; i < 15; i++) await Promise.resolve(); }); }
@@ -35,10 +37,16 @@ afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks()
 it("refreshes permissions using the existing manage reload signal without changing an identical context", async () => {
   render(); await settle(); expect(host.textContent).toBe("me:true:false");
   const firstKey = host.firstElementChild?.getAttribute("data-key");
+  const exportSession = host.firstElementChild?.getAttribute("data-export-session");
+  expect(exportSession).toBeTruthy();
   render(1); await settle(); expect(host.firstElementChild?.getAttribute("data-key")).toBe(firstKey);
   vi.mocked(sharedApi.sharedServerStatus).mockResolvedValue(proxyStatus([]));
   render(2); await settle(); expect(host.textContent).toBe("me:false:false");
   expect(host.firstElementChild?.getAttribute("data-key")).not.toBe(firstKey);
+  expect(host.firstElementChild?.getAttribute("data-export-session")).toBe(exportSession);
+  vi.mocked(api.me).mockResolvedValue({ creator_uid: "other" } as never);
+  render(3); await settle();
+  expect(host.firstElementChild?.getAttribute("data-export-session")).not.toBe(exportSession);
 });
 
 it("invalidates immediately on account change and ignores the older account response", async () => {

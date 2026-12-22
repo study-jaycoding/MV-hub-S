@@ -8,6 +8,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLang } from "../src/lib/i18n";
 import { setResolveUsage } from "../src/lib/resolveUsage";
 import { ExportView } from "../src/components/manage/ExportView";
+import { useManageCaps } from "../src/lib/useManageCaps";
+import { HttpError } from "../src/lib/http";
+import { api } from "../src/api";
+import { sharedApi } from "../src/lib/sharedApi";
 import type { SaveFinalsKind, SaveFinalsStatus } from "../src/lib/manageApi";
 
 let status: SaveFinalsStatus;
@@ -21,7 +25,11 @@ const saveFinalsProgress = vi.hoisted(() => vi.fn());
 const saveFinalsCancel = vi.hoisted(() => vi.fn());
 const revealSavedFinal = vi.hoisted(() => vi.fn());
 const getGenerationsBatch = vi.hoisted(() => vi.fn());
-vi.mock("../src/api", () => ({ api: { getGenerationsBatch, projectFolder: async () => ({ tree: null }), projects: async () => ({ projects: projectList }) } }));
+vi.mock("../src/api", () => ({ api: {
+  getGenerationsBatch, projectFolder: async () => ({ tree: null }), projects: async () => ({ projects: projectList }),
+  authConfig: vi.fn(), me: vi.fn(), members: vi.fn(),
+} }));
+vi.mock("../src/lib/sharedApi", () => ({ sharedApi: { sharedServerStatus: vi.fn() } }));
 const statusOf = vi.hoisted(() => ({ fn: null as null | ((pid: string) => Promise<unknown>) })); // 프로젝트마다 다른 상태(늦게 오는 응답)를 줄 때만
 vi.mock("../src/lib/manageApi", () => ({ manageApi: { revealSavedFinal, previewEditFinal, saveEditFinal, saveFinalsStatus: async (pid: string) => (statusOf.fn ? statusOf.fn(pid) : status), saveFinals, saveFinalsCompare, saveFinalsMirror, saveFinalsProgress, saveFinalsCancel } }));
 const target = (gen_id: string, saved: boolean, reason: string | null, kind: SaveFinalsKind = "final", filename = gen_id + ".mp4") => ({ gen_id, kind, folder_path: "ep001/" + gen_id, filename, saved, reason });
@@ -99,7 +107,7 @@ it.each(["partial", "rejected", "mirror"])("공간 전환 뒤 이전 프로젝�
   expect(host.textContent).not.toContain(reason);
 });
 
-it.each(["예", "아니오"] as const)("미러가 다시 묻는 동안은 공간 전환을 기다렸다가 답한 뒤 넘어간다 (%s)", async (label) => {
+it.each(["예", "아니오"] as const)("미러가 다시 묻는 동안은 일반 갱신과 공간 전환을 기다렸다가 답한 뒤 적용한다 (%s)", async (label) => {
   projectList = [{ id: "p1", name: "프로젝트 A", workspace_id: "A" }, { id: "p2", name: "프로젝트 B", workspace_id: "B" }];
   status = { render_path: "R:/render", error: null, shared_supported: true, history: [], targets: [target("g", false, null)] };
   const { HttpError } = await import("../src/lib/http");
@@ -115,10 +123,17 @@ it.each(["예", "아니오"] as const)("미러가 다시 묻는 동안은 공간
   await act(async () => reject(new HttpError(409, "정리할 파일(2개)이 남는 파일(1개)보다 많습니다.")));
   expect(workspaceProject().value).toBe("p1");
   expect(host.querySelector(".export-modal")!.textContent).toContain("정리할 파일이 남는 파일보다 많습니다");
+  const refresh = vi.fn(async () => status);
+  statusOf.fn = refresh;
+  await act(async () => root.render(<ExportView workspaceId="B" reloadSignal={1} />));
+  expect(refresh).not.toHaveBeenCalled();
+  expect(workspaceProject().value).toBe("p1");
+  expect(host.querySelector(".export-modal")!.textContent).toContain("정리할 파일이 남는 파일보다 많습니다");
   await answer(label);
   expect(saveFinalsMirror).toHaveBeenCalledTimes(label === "예" ? 2 : 1);
-  if (label === "예") expect(saveFinalsMirror).toHaveBeenLastCalledWith("p1", expect.any(Array), true);
+  if (label === "예") expect(saveFinalsMirror).toHaveBeenLastCalledWith("p1", [{ folder_path: "ep001/c", filename: "old.mp4" }], true);
   expect(workspaceProject().value).toBe("p2");
+  expect(refresh).toHaveBeenCalledWith("p2");
 });
 
 it.each(["idle", "save", "compare"])("열린 완료 탭에서 워크스페이스의 프로젝트를 고른다 (%s)", async (mode) => {
@@ -657,6 +672,49 @@ it("편집 실행 중 상태 조회가 실패해도 실행 오류가 창에 남�
   await act(async () => { root.render(<ExportView reloadSignal={1} />); });
   await act(async () => { fail(new Error("실행 오류")); });
   expect(host.querySelector(".export-modal [role=alert]")?.textContent).toBe("실행 오류");
+});
+
+it.each(["direct", "proxy"])("일시적인 계정 조회 실패 뒤에도 저장 결과와 편집 선택을 보존한다 (%s)", async (mode) => {
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, history: [],
+    targets: [target("g", false, null)] };
+  vi.mocked(api.authConfig).mockResolvedValue({ auth_enabled: mode === "direct" } as never);
+  vi.mocked(api.me).mockReset().mockResolvedValue({ creator_uid: "me" } as never);
+  vi.mocked(api.members).mockResolvedValue([]);
+  vi.mocked(sharedApi.sharedServerStatus).mockResolvedValue({ configured: true, has_token: true } as never);
+  previewEditFinal.mockResolvedValue(view);
+  saveFinals.mockResolvedValue({ saved: 1, skipped: 0, errors: [{ gen_id: "failed-g", reason: "원본 없음" }] });
+  function ScopedExport({ signal }: { signal: number }) {
+    const caps = useManageCaps(signal);
+    return caps.loaded ? <ExportView key={caps.exportSessionKey ?? caps.contextKey}
+      reloadSignal={signal} accountVerified={caps.identityVerified} /> : null;
+  }
+  const refresh = (signal: number) => act(async () => root.render(<ScopedExport signal={signal} />));
+  await refresh(0);
+  await act(async () => { button("최종 저장").click(); });
+  await answer("예");
+  expect(host.querySelector(".export-err-list")?.textContent).toContain("원본 없음");
+  vi.mocked(api.me).mockRejectedValueOnce(new HttpError(502, "offline"));
+  await refresh(1);
+  expect(host.querySelector(".export-err-list")?.textContent).toContain("원본 없음");
+  expect(button("최종 저장").disabled).toBe(true);
+  await refresh(2);
+  expect(host.querySelector(".export-err-list")?.textContent).toContain("원본 없음");
+  expect(button("최종 저장").disabled).toBe(false);
+  await act(async () => { button("편집 저장").click(); });
+  const dialog = host.querySelector(".export-modal");
+  const checks = () => [...host.querySelectorAll<HTMLInputElement>(".export-pick input")];
+  await act(async () => { checks()[1].click(); });
+  vi.mocked(api.me).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await refresh(3);
+  expect(host.querySelector(".export-modal")).toBe(dialog);
+  expect(checks().map(input => input.checked)).toEqual([true, true]);
+  expect(dialog?.querySelector<HTMLButtonElement>(".export-edit-btn")?.disabled).toBe(true);
+  await refresh(4);
+  expect(checks().map(input => input.checked)).toEqual([true, true]);
+  expect(dialog?.querySelector<HTMLButtonElement>(".export-edit-btn")?.disabled).toBe(false);
+  vi.mocked(api.me).mockRejectedValueOnce(new HttpError(401, "로그인 필요"));
+  await refresh(5);
+  expect(host.querySelector(".export-root")).toBeNull();
 });
 
 it.each(["saving", "choosing"])("공간 전환은 편집 저장 창의 응답과 선택을 기다린다 (%s)", async (mode) => {
