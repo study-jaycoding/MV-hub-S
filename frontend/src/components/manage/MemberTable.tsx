@@ -654,7 +654,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const from = retained?.from ?? readIdentityRef.current; // 다시 저장은 처음 고른 때의 연결로 본다
     void queue.enqueue(async () => {
       try {
-        if (from !== identity()) { setCreditBusy(false); setStatusBusy(false); } // 저장을 부르지 않으므로 그 안의 잠금 풀기도 여기서
+        if (from !== identity()) { setCreditBusy(false); setStatusBusy(false); setMemberAdd((current) => current && { ...current, saving: false }); } // 저장을 부르지 않으므로 그 안의 잠금 풀기도 여기서
         requireIdentity(from);
         await operation();
         if (retained) setRetries((current) => current.filter((retry) => retry.key !== retained.key));

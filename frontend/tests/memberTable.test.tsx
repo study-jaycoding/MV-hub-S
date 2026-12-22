@@ -2340,6 +2340,20 @@ it("메인 목록이 오래됐어도 '멤버 추가'는 보내기 직전 서버�
   expect(mocks.memberTable.mock.calls.length).toBeGreaterThan(reads); // 알린 뒤 표를 새로 읽는다
 });
 
+it("추가 창을 연 뒤 계정이 바뀌면 추가를 보내지 않고, 창을 저장 중으로 잠가 두지 않는다", async () => {
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });
+  await openMemberAdd();
+  try {
+    setAuthToken("other");
+    mocks.memberTable.mockRejectedValue(new Error("offline"));
+    await submitMemberAdd();
+    expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+    const cancel = [...host.querySelectorAll<HTMLButtonElement>('tr[aria-label="프로젝트 멤버 추가"] button')].find((button) => button.textContent === "취소")!;
+    expect(cancel.disabled).toBe(false);
+  } finally { setAuthToken(null); }
+});
+
 it("메인에만 있는 계정을 추가한 뒤 메인 다시 읽기가 실패하면, 서브를 새로 읽었어도 참여를 옛 메인 줄로 세지 않는다", async () => {
   mocks.members.mockResolvedValue([{ uid: "u_b", name: "b", email: "b@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) }, [row("a@x"), row("b@x")]);
