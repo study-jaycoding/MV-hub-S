@@ -498,6 +498,8 @@ def main(gate: Any = None) -> int:
                             scan.moved = True
                         else:
                             scan.sighted = False
+                        if shape and (not basis or shape[:3] == basis[:3]):
+                            basis = *shape[:3], None  # 어느 모양과도 다르다 — 바로 되돌려 같아 보여도 한 번 더 읽는다
                     if scan.moved or last and (scan.tab != last.tab or last.sighted and not scan.sighted or scan.unmarked - last.unmarked):
                         scan_number += 1  # 위와 같다 — 읽는 도중이나 모양을 못 읽은 사이에 옮겼거나, 다시 놓았는지 이번에는 알 수 없다
                     base, last = basis, scan

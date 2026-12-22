@@ -2075,6 +2075,22 @@ def test_failed_scheduled_read_does_not_shorten_the_rest_after_a_quick_one(live,
     assert late[3] >= late[2] + 3.0, late
 
 
+@pytest.mark.parametrize("blind", [False, True])
+def test_edit_right_after_a_scan_is_compared_with_what_the_scan_saw(live, starts, blind):
+    # 200개 × 5ms = 읽기 1초(다음 정기 읽기는 10초 뒤). blind = 읽기를 시작할 때 모양을 두 번 다 못 읽고 도는 사이 나아진다.
+    size = dict(count=200, cost=0.005, first=True)
+    live([], 20, **size)
+    due = starts[1]
+    if blind:
+        plan, edit = [(due - 0.1, lambda world: setattr(world, "total", None)), (due + 0.6, lambda world: setattr(world, "total", 1))], put(150)
+    else:  # 읽는 도중 넣고, 읽기가 끝나자마자 도로 뺀다
+        plan, edit = [(due + 0.3, put(150))], put(150, "0", -1)
+    ended = next(at for at, used in live(plan, 20, **size) if at > due and used == (not blind))
+    for wait in (0.01, 0.1, 0.2):
+        reports = live([*plan, (ended + wait, edit)], 40, **size)
+        assert next(at for at, used in reports if at > ended + wait and used == blind) <= ended + 6.0, (wait, ended, reports)
+
+
 def test_clip_put_back_just_before_the_second_read_keeps_its_mark(saved):
     # 뺀 것이 분명하지 않아 두 번 읽는 사이에 다시 넣는다. 항목은 바로 늘지만 사용 값은 0.2초 늦다.
     for n in range(20):
