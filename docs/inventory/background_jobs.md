@@ -54,7 +54,8 @@
 | `backend/app/routers/library.py` | `_schedule_remote_thumb_prewarm` | `thumbs.prewarm_remote_thumbs` |
 | `backend/app/routers/library.py` | `_stamped_download` | `lambda: tmp.unlink(missing_ok=True)` |
 | `backend/app/routers/library.py` | `download_media` | `lambda: tmp.unlink(missing_ok=True)` |
-| `backend/app/routers/share.py` | `finalize` | `_preserve_final_media` ×2 |
+| `backend/app/routers/share.py` | `_finish_proxy_final` | `_preserve_final_media` |
+| `backend/app/routers/share.py` | `finalize` | `_preserve_final_media` |
 
 ## ③ 그 밖의 동시성 시작점
 
