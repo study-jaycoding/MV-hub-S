@@ -824,11 +824,13 @@ def _dashboard_pending(conn, org, at, days, spaces, emails, accounts):
     def identity(email):
         return by_email.get(email, (None, 'identity_unlinked'))
 
-    pending = {}  # 기간이 여럿이어도 job 하나는 한 번만 센다
+    chosen = []
     for (_, _, email), rows in grouped.items():
-        chosen, _, _ = _pending_facts(rows, email, identity, observed, owners, at)
-        for f, _ in chosen:
-            pending.setdefault(f['job_id'], f['id'])
+        chosen.extend(f for f, _ in _pending_facts(rows, email, identity, observed, owners, at)[0])
+    # 기간이 여럿이어도 job 하나는 가장 이른 기록으로 한 번만 센다. 기간 안의 선택은 카드와 같은 순서로 둔다.
+    pending = {}
+    for f in sorted(chosen, key=lambda f: (f['time_ms'], f['id'])):
+        pending.setdefault(f['job_id'], f['id'])
     return pending
 
 

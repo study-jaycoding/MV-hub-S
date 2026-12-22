@@ -259,6 +259,26 @@ def test_waiting_job_across_periods_counts_once(usage_world, monkeypatch, collec
         assert sum(b['credits'] for b in trend['buckets']) == 3
 
 
+@pytest.mark.parametrize('reverse', [True, False])
+def test_waiting_job_uses_earliest_period(usage_world, monkeypatch, reverse):
+    monkeypatch.setattr(repo, 'now_ms', lambda: TODAY+300000)
+    with db.get_connection() as conn:
+        conn.execute('UPDATE workspace_credit_plan SET topup_day=17')
+    store_day(START)
+    store_day(TODAY, end=TODAY+300000)
+    # 색인은 저장된 시각 글자·모델 순으로 읽히므로 둘 다 실제 시각과 거꾸로 둔다.
+    early = dict(real_credits=3, model='z', created_at='2026-11-16T23:59:00+09:00')
+    late = dict(real_credits=5, model='a', created_at='2026-11-16T15:01:00+00:00')
+    first, second = (late, early) if reverse else (early, late)
+    fact(**first)
+    twin_job(second)
+    span = dict(SCOPE, date_from='2026-11-16')
+    check_totals(reports(**span), 3)
+    with auth_on():
+        trend = manage.team_timeseries(ADMIN, **span)
+    assert [b['credits'] for b in trend['buckets']] == [3, 0]
+
+
 @pytest.mark.parametrize('gap', [True, False])
 @pytest.mark.parametrize('patch', [dict(created_at=None), dict(workspace_scope='unknown', workspace_id=None),
                                    dict(workspace_scope='personal', workspace_id=None)])
@@ -395,6 +415,7 @@ def test_performance(usage_world, sql_trace):
             run()
             samples.append((perf_counter() - start) * 1000)
         if name == 'all':
+            assert median(samples) <= 500
             assert result['totals']['count'] == 25000
             assert result['totals']['credits'] == 31250
         print(name, 'median %.2f p95 %.2f SQL %s credits %s' % (
