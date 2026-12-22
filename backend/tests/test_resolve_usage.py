@@ -1457,6 +1457,38 @@ def test_scan_that_saw_a_switch_is_not_the_first_confirmation(saved):
         assert history[-1][1] == {"g0", "g1"} and history[-1][0] < 8, (away, history)
 
 
+def test_switch_seen_only_at_the_end_of_a_scan_without_a_baseline(saved, monkeypatch):
+    # 뺀 뒤의 읽기가 모양을 모른 채 시작하고, 끝에 본 모양은 다른 타임라인의 것이다. 거기 다시 놓고 바로 돌아온다.
+    shape, step, state = worker.timeline_shape, worker.UsageScan.step, {}
+
+    def stepped(scan, gate):
+        if "world" in state:
+            state.setdefault("scan", scan)
+        return step(scan, gate)
+
+    def seen(*args):
+        if "world" not in state or "away" in state:
+            return shape(*args)
+        if "scan" not in state:
+            return None
+        state["away"] = True
+        tab("t2", lay([0], [1]))(state["world"])
+        found = shape(*args)
+        tab("t1", lay([1], [0]))(state["world"])
+        return found
+
+    def cut(world):
+        lay([1])(world)
+        state["world"] = world
+    monkeypatch.setattr(worker.UsageScan, "step", stepped)
+    monkeypatch.setattr(worker, "timeline_shape", seen)
+    for wait in range(15):
+        state.clear()
+        zero = 9.5 + wait * 0.2
+        history = saved([(1.0, lay([0, 1])), (8.1, cut), (zero, lay([1], [0], wrong=[0])), (zero + 2.6, lay([1], [0]))], 30)
+        assert "away" in state and history[-1][1] == {"g0", "g1"} and history[-1][0] < 8, (zero, history)
+
+
 def test_doubt_is_measured_from_the_start_of_a_slow_scan(saved):
     # 다른 타임라인에서 쓰는 clip-1 도 g0 이고 2초쯤 0 으로 잘못 읽힌다. 뒤쪽 클립의 조회가 느려 읽기를 마칠 때는 의심한 지 3초가 넘는다.
     def slow(world):

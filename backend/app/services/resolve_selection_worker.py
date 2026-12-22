@@ -486,9 +486,10 @@ def main(gate: Any = None) -> int:
                             scan.held = ()
                         else:
                             scan.held, scan.unsure = None, ended
+                        if shape and (shape[2] != scan.tab or basis and shape[1:3] != basis[1:3]):
+                            scan.moved = scan.away = True
                         if shape and basis:
                             scan.moved = True
-                            scan.away = scan.away or shape[1:3] != basis[1:3]
                         else:
                             scan.sighted = False
                     if scan.moved or last and (scan.tab != last.tab or last.sighted and not scan.sighted):
