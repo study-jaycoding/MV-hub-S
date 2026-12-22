@@ -410,6 +410,22 @@ it("누적이 한도 장부와 다르면 남음을 적지 않고 기준이 다�
   } finally { vi.useRealTimers(); }
 });
 
+it.each(["모델", "프로젝트"])("%s로 좁힌 누적 그래프에는 한도와 남음을 그리지 않는다", async (axis) => {
+  mocks.creditPlan.mockResolvedValue(PLAN); mocks.teamOverview.mockResolvedValue({ ...TWO, by_project: withRows.by_project });
+  mocks.teamTimeseries.mockResolvedValue({ buckets: [{ bucket: "2026-12-22", count: 1, credits: 10 }] });
+  vi.useFakeTimers({ now: new Date(2026, 11, 22, 12), toFake: ["Date"] });
+  try {
+    await render({}); await pickRow(".uv-groups", "Artist");
+    expect(host.querySelector(".uv-limit")).not.toBeNull();
+    expect(host.querySelector(".uv-left-text")).not.toBeNull();
+    await (axis === "모델" ? chooseModel() : click(".uv-projects tbody tr")); await settle();
+    expect(mocks.teamTimeseries.mock.calls.at(-1)![1]).toMatchObject(axis === "모델" ? { model: "m1" } : { projectId: "p" });
+    expect(host.querySelector(".credit-chart")).not.toBeNull();
+    expect(host.querySelector(".uv-limit")).toBeNull();
+    expect(host.querySelector(".uv-left-text")).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
 it("한도를 하나로 정할 수 없는 사람(계정이 여러 그룹이거나 이어진 계정이 없음)은 숫자 없이 안내만 한다", async () => {
   mocks.creditPlan.mockResolvedValue({ ...PLAN, members: [] }); mocks.teamOverview.mockResolvedValue(TWO);
   await render({}); await pickRow(".uv-members", "OldWorker");

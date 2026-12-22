@@ -192,6 +192,27 @@ class CreditQuotaTests(unittest.TestCase):
                 conn.execute("INSERT INTO workspace_credit_group_member(workspace_id, account_email, group_id) VALUES('ws1','a2@x','g_other')")
             self.assertNotIn("u_a", [m["creator_uid"] for m in plan_repo.plan_view("ws1")["members"]])
 
+    def test_one_account_is_never_counted_for_two_people(self) -> None:
+        """이메일 하나의 uid 가 곳마다 다를 때 — 옛 워크스페이스 보고는 버리고, 가입 계정과 생성 기록이 어긋나면 관련된 사람 모두 뺀다."""
+        gid = self._group(1000, ["a@x", "b@x"])["groups"][0]["id"]
+        manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])
+        manage_db.upsert_facts("b@x", "u_b", [_fact("g2", "b@x", "u_b", 50)])
+        with db.get_connection() as conn:
+            conn.execute("UPDATE workspace_member SET creator_uid='u_b' WHERE account_email='a@x'")  # 옛 보고
+
+        def used():
+            view = plan_repo.plan_view("ws1")
+            return {m["creator_uid"]: m["used_period"] for m in view["members"]}, view["groups"][0]["used_period"]
+
+        table = {r["creator_uid"]: r["credits"] for r in
+                 manage_router.team_overview(_request(), workspace_id="ws1", group_id=gid)["by_worker"]}
+        rows, group_used = used()
+        self.assertEqual({uid: rows[uid] for uid in table}, table)
+        self.assertEqual((rows["u_a"], rows["u_b"], group_used), (100, 50, 150))
+        with self.subTest("같은 계정의 생성 기록이 두 사람으로 남았다"):
+            manage_db.upsert_facts("a@x", "u_b", [_fact("g3", "a@x", "u_b", 5)])
+            self.assertEqual(used(), ({"u_c": 0}, 155))
+
     def test_unused_second_account_outside_the_group_keeps_the_share(self) -> None:
         self._group(1000, ["a@x"])
         manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])
