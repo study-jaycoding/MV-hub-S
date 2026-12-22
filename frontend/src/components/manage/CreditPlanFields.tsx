@@ -13,6 +13,7 @@ import { POLICY_EXEMPT_MODELS } from "../../lib/modelPolicyCore";
 import { ALLOWED } from "../../lib/useModels";
 import { UPSCALE_MODELS, upscaleModel } from "../../lib/upscaleModels";
 import { formatCredits } from "../../lib/formatCredits";
+import { CloseIcon, StepIcon } from "../common/ViewIcons";
 import { useManageEditConflict } from "./useManageEditConflict";
 import {
   draftFromSettings,
@@ -173,7 +174,7 @@ export function GroupEditor({
                 className={"credit-pill" + (pickingModels ? " solid" : "")}
                 onClick={() => setPickingModels((current) => !current)}
               >
-                {pickingModels ? "완료" : "+ 고르기"}
+                {pickingModels ? "완료" : <><StepIcon plus size={10} />고르기</>}
               </button>
             </div>
             {allowed.length ? (
@@ -182,7 +183,7 @@ export function GroupEditor({
                   {allowed.map((id) => (
                     <span className="credit-chip" key={id} title={id}>
                       {modelLabel(id)}
-                      <button type="button" aria-label={`${modelLabel(id)} 빼기`} onClick={() => toggleAllowed(id)}>×</button>
+                      <button type="button" aria-label={`${modelLabel(id)} 빼기`} onClick={() => toggleAllowed(id)}><CloseIcon size={10} /></button>
                     </span>
                   ))}
                 </div>
@@ -220,9 +221,9 @@ export function GroupEditor({
             <span>참가자 {assigned.length}</span>
             <div className="credit-modal-head-right">
               {!picking && candidates.length ? (
-                <button type="button" className="credit-pill" onClick={() => setPicking(true)}>+ 참가자 추가</button>
+                <button type="button" className="credit-pill" onClick={() => setPicking(true)}><StepIcon plus size={10} />참가자 추가</button>
               ) : null}
-              <button type="button" className="credit-modal-close" aria-label="닫기" onClick={onClose} disabled={busy}>×</button>
+              <button type="button" className="credit-modal-close" aria-label="닫기" onClick={onClose} disabled={busy}><CloseIcon size={12} /></button>
             </div>
           </div>
           {picking ? (
@@ -256,7 +257,7 @@ export function GroupEditor({
                     <strong>{memberLabel(member)}</strong>
                     <small>{member.email}{member.is_available ? "" : " · 확인 전"}</small>
                   </span>
-                  <button type="button" aria-label="그룹에서 빼기" onClick={() => setEmails((current) => current.filter((email) => email !== member.email))}>×</button>
+                  <button type="button" aria-label="그룹에서 빼기" onClick={() => setEmails((current) => current.filter((email) => email !== member.email))}><CloseIcon size={12} /></button>
                 </div>
               ))}
             </div>
