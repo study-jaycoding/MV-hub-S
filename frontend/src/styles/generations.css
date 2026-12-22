@@ -322,11 +322,11 @@ svg.thumb-broken-ic { width: 24px; height: 24px; }
 .gen-cell.team .card:not(:hover) .card-sf.on:not(.held):not(.final):not(:focus) { opacity: 0; }
 .card-tl .card-sf.card-resolve {
   position: relative; overflow: hidden; border: 0; background: none;
-  width: 26px; height: 26px; opacity: 1; pointer-events: auto;
+  opacity: 1; pointer-events: auto;
 }
-.card-tl span.card-sf.card-resolve { cursor: default; transform: none; }
+.card-tl span.card-sf.card-resolve { cursor: default; }
 .card-tl .card-sf.card-resolve img {
-  position: absolute; left: -3px; top: -3px; max-width: none; width: 32px; height: 32px; transform: none;
+  position: absolute; left: -11.5%; top: -11.5%; max-width: none; width: 123%; height: 123%; transform: none;
 }
 .gen-cell.team .card-thumb:hover .creator-badge, .gen-cell.team .card.selected .creator-badge, .gen-cell.team .card-thumb:focus-within .creator-badge { display: none; }
 /* C 미확인 코멘트(호박색) — 확인 전까지 항상 표시. 읽으면 has_unread=false 라 다시 호버 전용. */
