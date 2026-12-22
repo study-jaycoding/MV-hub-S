@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from time import monotonic
 
@@ -153,6 +153,17 @@ def identify_clips(items, projects, connection, request, current):
     return pairs, details
 
 
+# 줄어든 결과를 지우려면 같은 결과를 이만큼 떨어져 두 번 읽어야 한다. 작업자의 정기 간격 3초보다 시계 눈금 차이만큼 짧다.
+_REPEAT_SECONDS = 2.9
+
+
+def _returned(later, data):
+    """기다리는 새 읽기에 이번 결과에 없는 항목이 있거나, 확인을 처음부터 다시 세라는 표시가 있는가(그사이 덮인 다른 결과도 이 표시를 남긴다).
+    그냥 같은 감소면 미루지 않는다 — 기록이 늘 늦으면 끝내 못 지운다."""
+    count = lambda result: Counter(repr(item) for item in result["items"] if not item.get("removed"))
+    return later[2] or bool(count(later[0]) - count(data))
+
+
 class UsageRecorder:
     def __init__(self):
         self.context = None
@@ -166,8 +177,11 @@ class UsageRecorder:
         self.refresh_at = 0.0
         self.retry_at = 0.0
 
-    def record(self, data, epoch, monitor):
+    def record(self, data, epoch, monitor, read):
+        """read = (읽기 시작, 읽기 끝)."""
         interrupted = False
+        # 끝까지 기록하지 못한 읽기가 끼면 처음부터 다시 센다 — 먼저 꺼내고, 다시 확인할 것만 넣는다.
+        pending = self.pending.pop(data["resolve_project_id"], None)
 
         def current():
             nonlocal interrupted
@@ -210,6 +224,7 @@ class UsageRecorder:
                 if projects != self.projects:
                     self.paths.clear()
                     self.pending.clear()
+                    pending = None
                     self.remote.clear()
                     self.projects = projects
                 rid, items = data["resolve_project_id"], data["items"]
@@ -228,25 +243,33 @@ class UsageRecorder:
                     return None
                 rows, local_ids = result
                 pairs = [_identify(item, paths, rows, projects, local_ids, request is not None) for item in items]
-                keys = {pair for pair in pairs if pair}
-                unknown = pairs.count(None)
-                candidate = (data["name"], keys, unknown)
+                keys = {pair for item, pair in zip(items, pairs) if pair and not item.get("removed")}
+                unknown = [item for item, pair in zip(items, pairs) if pair is None and not item.get("removed")]
+                # 작업자가 뺀 것을 확인한 결과물. 다른 감소를 확인하는 중이거나 새 읽기가 기다리면 천천히 지우고, 그 새 읽기에 다시 놓은 것이 있으면(None) 지우지 않는다.
+                gone = {pair[1] for item, pair in zip(items, pairs) if pair and item.get("removed") and not pending}
+
+                def removed():
+                    later = monitor._usage_waiting.get(rid)
+                    return gone if not later else None if _returned(later, data) else set()
+                candidate = (data["name"], keys, unknown)  # 못 알아본 항목은 수가 같아도 다른 것이면 다시 센다 — 되돌린 것일 수 있다
+                started, finished = read
+                # 앞당긴 읽기가 잇달아 와도 처음 본 시각부터 잰다.
+                first = pending[1] if pending and pending[0] == candidate else finished
             with active_account.transition_lock:
                 if (not current() or monitor._active_account_identity() != (key, uid)
                         or connection != shared_connection.stored_connection()):
                     self.last = None
                     return None
                 with db.pinned_share_operation(operation):
-                    status = records.replace(rid, data["name"], keys, unknown, self.pending.get(rid) == candidate, current)
+                    status = records.replace(rid, data["name"], keys, len(unknown), started - first >= _REPEAT_SECONDS, current, removed)
         except Exception:
             if interrupted or not current():
                 self.last = None
             raise
         if status == "confirm":
-            self.pending[rid] = candidate
+            self.pending[rid] = candidate, first
             self.last = None
             return None
-        self.pending.pop(rid, None)
         self.last_succeeded = True
         self.retry_at = self.refresh_at
         if self.publisher and connection[1]:

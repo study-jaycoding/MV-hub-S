@@ -1,8 +1,9 @@
 """공유 서버의 권한·교체 범위와 로컬 기록 이후의 전송 경계."""
 import asyncio
+import itertools
 from contextlib import closing
 import sqlite3
-from threading import Event
+from threading import Event, Thread
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -184,10 +185,14 @@ def wait_for_send(monitor):
         assert not thread.is_alive()
 
 
+_scan = itertools.count(1)  # 정기 간격만큼 떨어진 읽기
+
+
 def record(monitor, *ids, wait=True, name="편집", rid="r"):
     data = {"name": name, "resolve_project_id": rid, "items": [
         {"generation_id": gid, "project_id": "p", "file_path": "D:/secret/clip.mov"} for gid in ids]}
-    asyncio.run(monitor._handle_usage(data, monitor._usage_epoch()))
+    n = next(_scan)
+    asyncio.run(monitor._handle_usage(data, monitor._usage_epoch(), (n * 10.0, n * 10.0)))
     if wait:
         wait_for_send(monitor)
 
@@ -546,6 +551,99 @@ def test_account_epoch_change_after_commit_does_not_poison_tick(worker, monkeypa
     worker._usage.publisher.tick(worker)
     wait_for_send(worker)
     assert [(row["resolve_project_id"], row["generation_ids"]) for row in reports(worker)] == [("new", ["second"])]
+
+
+@pytest.mark.parametrize("before", ["same", "other"])
+def test_busy_pool_right_after_commit_is_sent_on_the_next_tick(worker, server, monkeypatch, before):
+    if before == "same":
+        record(worker, "server")
+    else:  # 같은 PC 에 앞 계정의 보고가 남아 있다. 이 프로젝트를 다시 읽지 않아도 바꿔야 한다.
+        assert send(server, 1, ["server"], "two").status_code == 200
+    replace, state = resolve_usage.records.replace, resolve_usage.db.pool_state_nowait
+    busy = []
+
+    def commit_then_busy(*args):
+        status = replace(*args)
+        busy.append(True)
+        return status
+    monkeypatch.setattr(resolve_usage.records, "replace", commit_then_busy)
+    monkeypatch.setattr(resolve_usage.db, "pool_state_nowait", lambda: None if busy else state())
+    record(worker, "server", "second")
+    assert [row["generation_ids"] for row in reports(worker)] == ([["server"]] if before == "same" else [])
+    busy.clear()
+    worker._usage.publisher.tick(worker)
+    wait_for_send(worker)
+    assert reports(worker)[-1]["generation_ids"] == ["second", "server"]
+
+
+def test_result_missed_by_a_busy_pool_never_overwrites_a_newer_one(worker, monkeypatch):
+    record(worker, "second")
+    record(worker)
+    publisher, tick = worker._usage.publisher, worker._usage.publisher.tick
+    replace, state = resolve_usage.records.replace, resolve_usage.db.pool_state_nowait
+    busy, depth, recording = [], [], [True]
+
+    def commit_then_busy(*args):
+        status = replace(*args)
+        busy.append(True)
+        return status
+
+    def nested(*args, **kwargs):
+        depth.append(True)
+        try:
+            tick(*args, **kwargs)
+        finally:
+            depth.pop()
+    monkeypatch.setattr(publisher, "tick", nested)
+    # 밀린 결과를 따로 받는 길이 있으면, 새 결과를 받는 동안 그 안에서 또 바쁘다.
+    monkeypatch.setattr(resolve_usage.db, "pool_state_nowait", lambda: None if busy or recording and len(depth) > 1 else state())
+    with monkeypatch.context() as patch:
+        patch.setattr(resolve_usage.records, "replace", commit_then_busy)
+        record(worker)
+    assert "r" in publisher.missed
+    busy.clear()
+    record(worker, "server")
+    recording.clear()
+    for _ in range(2):
+        publisher.tick(worker)
+        wait_for_send(worker)
+    assert [row["generation_ids"] for row in reports(worker)] == [["second"], ["server"]]
+
+
+def test_tick_that_began_before_a_switched_account_keeps_the_new_result(worker, server, monkeypatch):
+    from app import active_account
+
+    # 같은 PC 에 남은 앞 계정의 보고는 방금 읽은 결과로만 바꿀 수 있다.
+    assert send(server, 1, ["server"], "two").status_code == 200
+    replace, state, epoch = resolve_usage.records.replace, resolve_usage.db.pool_state_nowait, worker._usage_epoch
+    busy, threads = [], []
+
+    def commit_then_busy(*args):
+        status = replace(*args)
+        busy.append(True)
+        return status
+
+    def switched():
+        active_account.bump_account_epoch()
+        record(worker, "server", "second")
+
+    def read_epoch():
+        found = epoch()
+        if not threads:  # 앞 계정의 tick 이 세대를 읽은 바로 뒤에 계정이 바뀌고, 새 계정의 결과가 밀린다
+            threads.append(Thread(target=switched, daemon=True))
+            threads[0].start()
+            threads[0].join(1)
+        return found
+    monkeypatch.setattr(resolve_usage.records, "replace", commit_then_busy)
+    monkeypatch.setattr(resolve_usage.db, "pool_state_nowait", lambda: None if busy else state())
+    monkeypatch.setattr(worker, "_usage_epoch", read_epoch)
+    worker._usage.publisher.tick(worker)
+    threads[0].join(20)
+    assert not threads[0].is_alive() and busy
+    busy.clear()
+    worker._usage.publisher.tick(worker)
+    wait_for_send(worker)
+    assert reports(worker)[-1]["generation_ids"] == ["second", "server"]
 
 
 def test_reconnect_keeps_failed_live_handoff(worker, server):
