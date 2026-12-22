@@ -1917,6 +1917,23 @@ it("확인 안 된 역할은 그 프로젝트가 속한 서브의 작성자로�
   expect(list).not.toContain("a@x");
 });
 
+it("서브 프로젝트에 추가한 뒤 다시 읽지 못하면 그 서브로 걸러도 0명·없음이라고 하지 않는다", async () => {
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  await reviewMain({ subA: subTable("subA", "A", 1, []) }, [row("a@x")]);
+  const answer = mocks.memberTable.getMockImplementation()!;
+  let saved = false;
+  mocks.memberTable.mockImplementation((id?: string) => (saved && id === "main" ? Promise.reject(new Error("offline")) : answer(id)));
+  mocks.setProjectRoles.mockImplementation(async (...args: Parameters<typeof storeRoles>) => { saved = true; return storeRoles(...args); });
+  await openMemberAdd(); await submitMemberAdd(); await settle();
+  expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
+  const list = () => host.querySelector('table[aria-label="멤버 관리"] > tbody')!;
+  expect(list().querySelector("td.ro .mtable-chips")!.textContent).toBe("확인 안 됨");
+  await pickOption("서브 필터", "subA");
+  expect(host.querySelector(".mtable-filter-count")!.textContent).toBe("확인 안 됨");
+  expect(list().textContent).toContain("확인 안 됨");
+  expect(list().textContent).not.toContain("검색 결과가 없습니다");
+});
+
 it("메인 목록이 오래됐어도 '멤버 추가'는 보내기 직전 서버의 참여자를 보고, 이미 참여 중이면 역할을 덮어쓰지 않는다", async () => {
   mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });

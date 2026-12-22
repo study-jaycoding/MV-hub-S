@@ -1245,12 +1245,18 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   // 멤버 시트 — 서브 하나에 한 줄(그룹 현황)·사람 하나에 한 줄. 그룹 현황과 합계는 필터와 무관하게 전체 기준이다.
   const members = data.console_subs ? mainMembers(data.rows, activeProjects, liveSubs) : [];
   // 역할은 그 프로젝트가 속한 서브의 줄이 보고한 작성자의 것이다(서브마다 다를 수 있다). 그 서브의 줄이 없으면 메인 줄
-  const roleUid = (member: MainMember, projectId: string) => {
-    const home = data.projects.find((project) => project.id === projectId)?.workspace_id;
-    return (member.entries.find((entry) => entry.sub.id === home)?.row ?? member.row).uid;
-  };
-  const shownMembers = members.filter((member) => accountPass(member.row, roleUid(member, filters.members.project))
-    && (!subFilter || member.places.includes(subFilter))
+  const homeOf = (projectId: string) => data.projects.find((project) => project.id === projectId)?.workspace_id;
+  const roleUid = (member: MainMember, projectId: string) => (member.entries.find((entry) => entry.sub.id === homeOf(projectId))?.row ?? member.row).uid;
+  const unknownCells = (member: MainMember) => rolesUnknown.filter((cell) => roleUid(member, cell.projectId) === cell.uid);
+  // 서브 명단에 없는 사람은 프로젝트 참여로만 그 서브에 속한다 — 그 역할을 새로 읽지 못했으면 속했는지 모른다
+  const placeUnknown = (member: MainMember, sub = "") => unknownCells(member).some((cell) => {
+    const home = homeOf(cell.projectId);
+    return home !== workspaceId && (!sub || home === sub) && !member.entries.some((entry) => entry.sub.id === home);
+  });
+  const passes = (member: MainMember) => accountPass(member.row, roleUid(member, filters.members.project));
+  const listUnknown = filterUnknown.length > 0 || Boolean(subFilter && members.some((member) => passes(member) && placeUnknown(member, subFilter)));
+  const shownMembers = members.filter((member) => passes(member)
+    && (!subFilter || (member.places.includes(subFilter) && !placeUnknown(member, subFilter)))
     && (mainGroupFilter === UNASSIGNED
       // 서브를 골랐으면 그 서브의 배정만 본다(못 읽은 서브는 '없음'이라고 할 수 없다)
       ? (subFilter ? !member.unread.includes(subFilter) && !member.entries.some((entry) => entry.sub.id === subFilter && entry.group) : member.groupCount === 0)
@@ -1812,7 +1818,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           </select>
         ) : null}
         {filtersActive ? <button type="button" onClick={clearSheetFilters}>필터 해제</button> : null}
-        <span className="mtable-filter-count">{sheet === "projects" ? `${filteredProjects.length}개` : sheet === "members" && filterUnknown.length ? "확인 안 됨" : mainMemberSheet ? subTotal(`${shownMembers.length}명`, !shownMembers.length, shownUnread)
+        <span className="mtable-filter-count">{sheet === "projects" ? `${filteredProjects.length}개` : sheet === "members" && listUnknown ? "확인 안 됨" : mainMemberSheet ? subTotal(`${shownMembers.length}명`, !shownMembers.length, shownUnread)
               : mainView ? subTotal(`${mainPersons.length}명`, !mainPersons.length, creditUnread) : `${rows.length}명`}</span>
       </div>
       {sheet === "members" ? (
@@ -1856,11 +1862,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                             <span className="mtable-chips">
                               {member.places.slice(0, 3).map((id) => <WorkspaceBadge key={id} name={placeName(id)} />)}
                               {member.places.length > 3 ? <b className="mtable-muted">+{member.places.length - 3}</b> : null}
-                              {unreadSubs.length || !member.places.length
+                              {placeUnknown(member) ? <span className="mtable-muted">확인 안 됨</span> : unreadSubs.length || !member.places.length
                                 ? <span className="mtable-muted">{!unreadSubs.length ? "없음" : member.places.length ? unreadNote(unreadSubs) : unreadText(unreadSubs)}</span> : null}
                             </span>
                           </td>
-                          <td className="num">{rolesUnknown.some((cell) => roleUid(member, cell.projectId) === cell.uid) ? <span className="mtable-muted">확인 안 됨</span> : joined ? atLeast(joined) : !row.project_editable && !member.entries.some((entry) => entry.row.project_editable) && !unreadSubs.length ? <span className="mtable-muted">연결 전</span> : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
+                          <td className="num">{unknownCells(member).length ? <span className="mtable-muted">확인 안 됨</span> : joined ? atLeast(joined) : !row.project_editable && !member.entries.some((entry) => entry.row.project_editable) && !unreadSubs.length ? <span className="mtable-muted">연결 전</span> : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
                           <td className="num">{member.groupCount ? atLeast(member.groupCount) : <span className="mtable-muted">{member.groupCount === null ? unreadText(unreadSubs) : "없음"}</span>}</td>
                         </tr>
                         {openRows.has(key) ? (
@@ -1874,7 +1880,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     );
                   })}
                   {!shownMembers.length ? (
-                    <tr><td className="mtable-empty" colSpan={8}>{filterUnknown.length ? "확인 안 됨" : shownUnread.length ? unreadText(shownUnread) : query || filtersActive ? "검색 결과가 없습니다." : "표시할 멤버가 없습니다."}</td></tr>
+                    <tr><td className="mtable-empty" colSpan={8}>{listUnknown ? "확인 안 됨" : shownUnread.length ? unreadText(shownUnread) : query || filtersActive ? "검색 결과가 없습니다." : "표시할 멤버가 없습니다."}</td></tr>
                   ) : null}
                   {memberAddRow(3)}
                 </tbody>

@@ -793,7 +793,8 @@ export function WorkspaceUsageDashboard({
   const lastShare = useRef<{ uid?: string | null; group?: string }>({});
   useLayoutEffect(() => {
     const previous = lastShare.current;
-    lastShare.current = { uid: selectedWorker?.creator_uid, group: shareGroup };
+    // 소속을 잠시 알 수 없으면(계정이 두 그룹으로 갈림) 앞에 알던 그룹을 남긴다 — 그 뒤에 옮겨진 것도 알아야 한다
+    lastShare.current = { uid: selectedWorker?.creator_uid, group: shareGroup ?? (previous.uid === selectedWorker?.creator_uid ? previous.group : undefined) };
     if (selectedGroup && shareGroup && previous.group && previous.uid === selectedWorker?.creator_uid
       && previous.group !== shareGroup && shareGroup !== selectedGroup) setSelectedWorker(null);
   }, [selectedGroup, selectedWorker, shareGroup]);

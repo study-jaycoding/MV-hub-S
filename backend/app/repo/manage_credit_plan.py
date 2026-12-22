@@ -932,16 +932,20 @@ def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, usage, 
                        *((f["account_email"], f["creator_uid"]) for f in usage.facts)]:
         if uid and email in owners:
             owners[email].add(uid)
-    by_uid: dict[str, set[str]] = {}
-    unclear: set[str] = set()
+    people_of: dict[str, set[str]] = {}
     for email, uids in owners.items():
         # 제 주소로 된 uid(acct:이메일)는 이 계정 자신이라 빼고, 남의 주소면 다른 사람이다(충돌로 센다)
         people = uids - {email, f"acct:{email}"}
         fallback = reported.get(email)
         if not uids and fallback and "@" not in fallback:
             people = {fallback}
+        people_of[email] = people
+    by_uid: dict[str, set[str]] = {}
+    unclear: set[str] = set()
+    for email, people in people_of.items():
         if len(people) > 1:
-            unclear |= people
+            # 남의 주소로 된 uid 는 그 주소의 계정을 쓰는 사람도 가리킨다
+            unclear |= people.union(*(people_of.get(uid.removeprefix("acct:"), set()) for uid in people))
         for uid in people:
             if "@" not in uid:  # 주소가 드러나는 uid 는 응답에 싣지 않는다
                 by_uid.setdefault(uid, set()).add(email)
