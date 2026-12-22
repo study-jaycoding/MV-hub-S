@@ -550,6 +550,15 @@ it("옛 서버 — 그룹 할당을 주지 않으면 할당 없음이라 적지 
   expect(host.querySelector(".credit-card")!.textContent).not.toContain("할당 없음");
 });
 
+it("옛 서버 — 그룹 한도가 그룹 전체 값이던 서버의 숫자를 인당 크레딧으로 적지 않는다", async () => {
+  mocks.creditPlan.mockResolvedValue({ ...PLAN, groups: [{ ...groupRow("Artist"), monthly_limit: 1000, member_count: 4, quota_total: undefined }] });
+  await render({}); await pickRow(".uv-groups", "Artist");
+  expect(host.querySelector(".uv-groups")!.textContent).not.toContain("1,000");
+  const card = host.querySelector(".credit-card")!.textContent!;
+  expect(card).not.toContain("1,000");
+  expect(card).toContain("인당 크레딧—서버 업데이트 뒤 표시됩니다");
+});
+
 it("옛 서버 — 사람 한도와 '그룹 없음' 거르기가 없으면 안내만 하고 누를 수 없다", async () => {
   mocks.creditPlan.mockResolvedValue({ ...PLAN, members: undefined, unassigned: { member_count: 1, used_month: 5, unknown_month: 0 } });
   mocks.teamOverview.mockResolvedValue(TWO);

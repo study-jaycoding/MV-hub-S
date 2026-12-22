@@ -56,7 +56,7 @@ export function GroupLimitTable({ view, selected, focusGroup, onPick }: {
         <b>그룹별 한도</b>
         <span>
           {[selected ? "다시 누르면 전체로 돌아갑니다" : "누르면 그 그룹만 봅니다",
-            !perPerson ? "할당은 서버 업데이트 뒤 표시" : "",
+            !perPerson ? "인당 크레딧·할당은 서버 업데이트 뒤 표시" : "",
             basis ? [usageBasisText(basis, t), usagePeriodText(basis)].filter(Boolean).join(" · ") : ""].filter(Boolean).join(" · ")}
         </span>
       </div>
@@ -73,7 +73,7 @@ export function GroupLimitTable({ view, selected, focusGroup, onPick }: {
                   <tr key={group.id} className={stateOf(group.id)} onClick={() => onPick(group.id)}>
                     <td><PickButton on={selected === group.id}><GroupChip group={group} /></PickButton></td>
                     <td className="num">{group.member_count}명</td>
-                    <td className="num">{group.monthly_limit == null ? free : `${n(group.monthly_limit)} ${periodSuffix(group.limit_period)}`}</td>
+                    <td className="num">{!perPerson ? dash : group.monthly_limit == null ? free : `${n(group.monthly_limit)} ${periodSuffix(group.limit_period)}`}</td>
                     <UsedOfQuota used={used} quota={perPerson && quota != null
                       ? <span title={group.quota_fixed ? `직접 정한 몫 ${n(group.quota_fixed)} 포함` : undefined}>{n(quota)}</span> : dash}>
                       {(group.limit_period ?? "month") !== "month" ? <span className="credit-est"> {periodUsageLabel(group.limit_period)}</span> : null}

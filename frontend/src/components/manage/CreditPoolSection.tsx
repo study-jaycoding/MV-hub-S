@@ -161,8 +161,9 @@ function GroupCard({ view, group }: { view: CreditPlanView; group: CreditGroupSu
   const used = group.used_period ?? group.used_month, quota = group.quota_total;
   return (
     <div className="credit-pool-grid">
-      <Cell title="인당 크레딧" value={group.monthly_limit == null ? NO_LIMIT : n(group.monthly_limit)}
-        note={group.monthly_limit == null ? "" : { day: "매일", week: "매주", month: "매월" }[group.limit_period ?? "month"]} />
+      {/* 할당 합계를 주지 않는 옛 서버의 그룹 한도는 그룹 전체 값이다(인원으로 나누던 규칙) */}
+      <Cell title="인당 크레딧" value={quota === undefined ? "—" : group.monthly_limit == null ? NO_LIMIT : n(group.monthly_limit)}
+        note={quota === undefined ? "서버 업데이트 뒤 표시됩니다" : group.monthly_limit == null ? "" : { day: "매일", week: "매주", month: "매월" }[group.limit_period ?? "month"]} />
       <Cell title="할당 합계" value={quota === undefined ? "—" : quota === null ? NO_LIMIT : autoShareLabel(quota)}
         note={quota === undefined ? "서버 업데이트 뒤 표시됩니다"
           : `${group.member_count}명 몫${group.quota_fixed ? ` · 직접 ${n(group.quota_fixed)} 포함` : ""}`} />
