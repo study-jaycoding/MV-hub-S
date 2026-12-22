@@ -1817,6 +1817,25 @@ it("메인에 없는 계정에는, 못 읽은 서브 때문에 하나로 보이�
   expect(joinedOf(null)).toEqual(["c@x"]);
 });
 
+it.each([["메인의 서브", true], ["보통 서브", false]] as const)("%s — 작성자가 바뀐 새 표를 받은 바로 그때 눌러도 옛 작성자로 역할을 보내지 않는다", async (_label, main) => {
+  const subId = main ? "subA" : "ws1", projectId = main ? "pa" : "p1";
+  if (main) { await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) }); await unfold("a"); }
+  else { mocks.memberTable.mockResolvedValue(table(1, [row("a@x", { projects: { p1: ["creator"] } })])); serverRoles = { "p1|u_a": ["creator"] }; await mount(); }
+  const answer = mocks.memberTable.getMockImplementation()!;
+  let send = () => {};
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    const value: MemberTableData = await answer(id);
+    if (id !== subId) return value;
+    await new Promise<void>((resolve) => { send = resolve; });
+    return { ...value, rows: value.rows.map((item) => ({ ...item, uid: "u_new" })) };
+  });
+  await act(async () => { root.render(<MemberTable workspaceId={main ? "main" : "ws1"} reloadSignal={1} />); }); await settle();
+  const chip = () => main ? roleButton("a", "A편", "PM") : [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="멤버 관리"] button.mtable-chip')].find((item) => item.textContent === "PM")!;
+  await act(async () => { send(); for (let turn = 0; turn < 20; turn += 1) await Promise.resolve(); chip().click(); }); await settle();
+  expect(mocks.projectMembers).toHaveBeenCalledWith(projectId);
+  expect(mocks.setProjectRoles.mock.calls.filter((call) => call[1] === "u_a")).toEqual([]);
+});
+
 // 보통 서브 표와 메인의 펼친 칸이 같은 규칙 — 저장을 건 칸은 그 뒤에 새로 읽을 때까지 값을 보이지 않고, 저장 중에는 모든 역할 단추를 잠근다
 const roleScreens = [["서브", "ws1"], ["메인", "main"]] as const;
 const roleScreen = async (workspaceId: string, roles: () => string[], read: () => Promise<void> = async () => {}) => {

@@ -5,6 +5,7 @@ import { UsageBasis } from "../common/UsageBasis";
 // 재조회는 서버 표시만 갱신한다. 편집 기준과 실패한 저장 의도는 성공할 때까지 보존한다.
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SelectHTMLAttributes } from "react";
+import { flushSync } from "react-dom";
 import { api } from "../../api";
 import {
   acceptDecimal,
@@ -476,11 +477,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           JSON.stringify(previous.projects.map((p) => p.planning)) !== JSON.stringify(next.projects.map((p) => p.planning))
         )) setNotice({ tone: "bad", text: "서버 설정이 갱신됐습니다. 편집 중인 입력과 시작값은 유지했습니다. 저장 시 변경 내용을 확인합니다." });
         creditRef.current = next.credit;
-        setData(previous ? {
+        // 바로 그린다 — 받은 뒤 그리기 전에 누른 옛 단추가 옛 작성자로 저장하지 않게
+        flushSync(() => setData(previous ? {
           ...next,
           groups: [...next.groups, ...previous.groups.filter((group) => (inlineDirtyRef.current.has(group.id) || inlineDirtyRef.current.has(`color:${group.id}`)) && !next.groups.some((item) => item.id === group.id))],
           rows: [...next.rows, ...previous.rows.filter((row) => inlineDirtyRef.current.has(row.email) && !next.rows.some((item) => item.email === row.email))],
-        } : next);
+        } : next));
         // 메인의 서브 프로젝트 역할은 서브 표의 줄로 보인다 — 그 서브를 새로 읽었을 때 푼다
         mainReadRef.current = epoch;
         rolesRead(next.projects.filter((project) => !next.console_subs?.includes(project.workspace_id ?? "")).map((project) => project.id));
@@ -578,14 +580,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       mismatchRef.current = mismatched.includes(true);
       if (mismatchRef.current) outdatedMainRef.current = mainSubs;
       if (again) { void loadRef.current(); return; }
-      subsReadingRef.current = outdatedMainRef.current === mainSubs; // 어긋난 것을 안 메인 표면, 메인을 새로 읽을 때까지 그 줄로도 보내지 않는다
       savedRef.current = false;
       if (mainReadRef.current === epoch) rolesRead(settled.flatMap((result, index) => (result.status === "fulfilled" && !mismatched[index] ? result.value.projects.map((project) => project.id) : [])));
-      setSubTables(mainSubs.map((id, index) => {
+      flushSync(() => setSubTables(mainSubs.map((id, index) => {
         const result = settled[index];
         if (mismatched[index]) return { id, table: null, error: "프로젝트 목록이 메인과 맞지 않습니다" };
         return result.status === "fulfilled" ? { id, table: withoutSystemRows(result.value), error: "" } : { id, table: null, error: errorText(result.reason) };
-      }));
+      })));
+      // 새 서브를 그린 뒤에 푼다. 어긋난 것을 안 메인 표면, 메인을 새로 읽을 때까지 그 줄로도 보내지 않는다
+      if (subRequestRef.current === requestId) subsReadingRef.current = outdatedMainRef.current === mainSubs;
     });
   }, [mainSubs, subReload, rolesRead]);
 
