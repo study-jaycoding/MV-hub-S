@@ -1824,6 +1824,29 @@ it("서브를 읽은 뒤 생긴 프로젝트의 역할은 옛 서브 줄의 빈 
   expect(host.querySelector(".mtable-notice.bad")!.textContent).toContain("이미 이 프로젝트에 참여한 계정");
 });
 
+it.each(roleScreens)("%s — 앞의 역할은 저장되고 다음 역할과 다시 읽기가 실패해도, 저장된 역할은 화면에 남는다", async (_label, workspaceId) => {
+  let offline = false;
+  const screen = await roleScreen(workspaceId, () => ["creator"], async () => { if (offline) throw new Error("offline"); });
+  mocks.setProjectRoles.mockImplementationOnce(async (...args: Parameters<typeof storeRoles>) => { offline = true; return storeRoles(...args); })
+    .mockImplementationOnce(async () => { throw new Error("save failed"); });
+  await act(async () => { screen.button("Supervisor").click(); });
+  await act(async () => { screen.button("PM").click(); }); await settle();
+  expect(serverRoles["p1|u_a"]).toEqual(["creator", "supervisor"]);
+  expect(["Supervisor", "PM"].map((role) => screen.button(role).getAttribute("aria-pressed"))).toEqual(["true", "false"]);
+});
+
+it("메인 승인 인원과 탭의 멤버 수도 서브에만 있는 사람까지 세고, 못 읽은 서브가 있으면 확정값처럼 적지 않는다", async () => {
+  const tab = () => [...host.querySelectorAll('[role="tab"]')].find((item) => item.textContent!.startsWith("멤버"))!.textContent;
+  const subA = subTable("subA", "A", 1, [row("only@x")]);
+  await reviewMain({ subA }, [row("a@x")]);
+  expect(summaryOf("멤버 요약")).toContain("MV Hub 승인2명");
+  expect(tab()).toBe("멤버 2");
+  await act(async () => { root.unmount(); }); root = createRoot(host);
+  await reviewMain({ subA, subB: null }, [row("a@x")]);
+  expect(summaryOf("멤버 요약")).toContain("MV Hub 승인2명 (1곳 제외)");
+  expect(tab()).toBe("멤버");
+});
+
 it("메인 줄은 연결 전이어도 서브에서 참여 중이면 접힌 줄에 참여 수를 적는다", async () => {
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", { uid: "uS", projects: { pa: ["creator"] } })]) }, [row("a@x", { uid: null, project_editable: false })]);
   expect(host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children[6]!.textContent).toBe("1개");

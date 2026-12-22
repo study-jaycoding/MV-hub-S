@@ -331,6 +331,30 @@ it("그룹을 누르면 모든 조회가 그 그룹이 되고, 다시 누르면 
   expect(host.querySelector(".uv-crumbs")).toBeNull();
 });
 
+it("그룹을 바꾸면 요약·멤버·모델·프로젝트·추이가 새 그룹 값이 되고, 늦게 온 앞 그룹 응답은 섞이지 않는다", async () => {
+  const late: (() => void)[] = [];
+  const reply = <T,>(groupId: string | undefined, value: T) => (groupId === "Artist"
+    ? new Promise<T>((resolve) => { late.push(() => resolve(value)); }) : Promise.resolve(value));
+  const usage = (tag: string, count: number) => ({ ...TWO, totals: { ...TWO.totals, count, credits: count },
+    by_worker: [{ creator_uid: `w${tag}`, creator_name: `Person${tag}`, count, credits: count }],
+    by_model: [{ model: `model${tag}`, count, credits: count, final_count: 0 }],
+    by_project: [{ project_id: `p${tag}`, project_name: `Project${tag}`, count, credits: count, elapsed_seconds: 0, final_count: 0 }] });
+  const counts: Record<string, number> = { Artist: 777, Lead: 55 };
+  mocks.creditPlan.mockResolvedValue(PLAN);
+  mocks.teamOverview.mockImplementation((f) => reply(f.groupId, usage(f.groupId ?? "All", counts[f.groupId] ?? 9)));
+  mocks.teamTimeseries.mockImplementation((_bucket, f) => reply(f.groupId, { buckets: [{ bucket: "2026-12-22", count: 1, credits: counts[f.groupId] ?? 9 }] }));
+  await render({});
+  expect(host.textContent).toContain("PersonAll");
+  await pickRow(".uv-groups", "Artist"); await pickRow(".uv-groups", "Lead");
+  expect(late.length).toBeGreaterThan(1);
+  const seen = () => { const text = host.textContent!;
+    return [["Person", "Project", "model"].map((kind) => ["All", "Artist", "Lead"].filter((tag) => text.includes(kind + tag))), host.querySelector(".usage-stat-grid strong")!.textContent, text.includes("777")]; };
+  const lead = [[["Lead"], ["Lead"], ["Lead"]], "55", false];
+  expect(seen()).toEqual(lead);
+  await act(async () => { late.forEach((send) => send()); }); await settle();
+  expect(seen()).toEqual(lead);
+});
+
 it("사람을 누르면 그 사람 한도·순위가 나오고, 다른 그룹으로 옮기면 그 사람은 풀린다", async () => {
   mocks.creditPlan.mockResolvedValue(PLAN); mocks.teamOverview.mockResolvedValue(TWO);
   await render({});
@@ -375,6 +399,17 @@ it("멤버 목록이 옛것이라 다른 그룹 사람을 골라도 그 그룹�
   await render({}); await pickRow(".uv-groups", "Artist"); await pickRow(".uv-members", "OldWorker");
   expect(host.querySelector(".credit-card")!.textContent).toContain("지금 이 그룹에 있지 않아 한도를 표시하지 않습니다");
   expect(host.querySelector(".uv-limit")).toBeNull();
+});
+
+it("그룹 표의 남음 합계는 매월 한도 그룹만 더한다고 적고, 그런 그룹이 없으면 0 이 아니라 '—' 다", async () => {
+  const weekly = { ...groupRow("Weekly"), limit_period: "week" };
+  const total = () => host.querySelector(".uv-sum")!.lastElementChild!.textContent;
+  mocks.creditPlan.mockResolvedValue({ ...PLAN, groups: [weekly] });
+  await render({});
+  expect(total()).toBe("남음(매월 한도 그룹) —");
+  mocks.creditPlan.mockResolvedValue({ ...PLAN, groups: [weekly, groupRow("Artist")] });
+  await render({ reloadSignal: 1 }); await settle();
+  expect(total()).toBe("남음(매월 한도 그룹) 90");
 });
 
 it("'그룹 없음'은 미상 기록만 있어도 줄이 남는다", async () => {

@@ -374,10 +374,14 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     ...source, rows: roleEdits.reduce((rows, edit) => applyProjectRoles(rows, edit.uid, edit.projectId, edit.roles), source.rows),
   });
   const data = readData && withRoleEdits(readData);
-  const settleRoleEdits = useCallback((projectIds: string[]) => setRoleEdits((current) => {
-    const next = current.filter((edit) => !projectIds.includes(edit.projectId));
-    return next.length === current.length ? current : next;
-  }), []);
+  const serverRolesRef = useRef(new Map<string, string[]>()); // 저장하며 확인한 서버 역할 — 뒤의 저장과 다시 읽기가 실패하면 이것을 보인다
+  const settleRoleEdits = useCallback((projectIds: string[]) => {
+    for (const key of serverRolesRef.current.keys()) if (projectIds.some((id) => key.startsWith(`${id}|`))) serverRolesRef.current.delete(key);
+    setRoleEdits((current) => {
+      const next = current.filter((edit) => !projectIds.includes(edit.projectId));
+      return next.length === current.length ? current : next;
+    });
+  }, []);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
   const [query, setQuery] = useState("");
@@ -879,17 +883,22 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const saveRoles = (uid: string, project: { id: string; name: string }, name: string, base: string[] | null, roles: string[],
     { done, fail }: { done?: () => void; fail?: (reason: unknown) => void } = {}) => {
     const dropEdit = (edits: RoleEdit[]) => edits.filter((edit) => edit.uid !== uid || edit.projectId !== project.id);
-    setRoleEdits((edits) => [...dropEdit(edits), { uid, projectId: project.id, roles }]);
+    const mine: RoleEdit = { uid, projectId: project.id, roles }, key = `${project.id}|${uid}`;
+    setRoleEdits((edits) => [...dropEdit(edits), mine]);
     save(async () => {
       try {
         const now = (await api.projectMembers(project.id)).find((member) => member.uid === uid)?.roles ?? null;
+        serverRolesRef.current.set(key, now ?? []);
         if ((now && [...now].sort().join()) !== (base && [...base].sort().join())) {
           throw new Error(base ? "그사이 역할이 바뀌어 보내지 않았습니다. 새로 읽은 값에서 다시 골라 주세요." : "이미 이 프로젝트에 참여한 계정입니다. 표에서 역할을 바꿔 주세요.");
         }
         if (roles.length) await api.setProjectRoles(project.id, uid, roles);
         else await api.removeProjectMember(project.id, uid);
+        serverRolesRef.current.set(key, roles);
       } catch (reason) {
-        setRoleEdits(dropEdit);
+        const known = serverRolesRef.current.get(key);
+        // 뒤에 줄 선 편집이 있으면 그대로 둔다 — 제 차례에 서버와 대조한다
+        setRoleEdits((edits) => (!edits.includes(mine) ? edits : known ? [...dropEdit(edits), { ...mine, roles: known }] : dropEdit(edits)));
         fail?.(reason);
         throw reason;
       }
@@ -1441,10 +1450,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   );
   const groupCreditText = (group: MemberTableGroup | undefined) => (!group ? "—" : group.monthly_limit === null ? "∞" : `${credits(group.monthly_limit)} ${periodSuffix(group.limit_period)}`);
   const withGroups = Boolean(data.workspace_id); // 워크스페이스를 고르지 않으면 그룹이 없다
-  const memberTotals = (total: string, approved: number, available: string, joined: string, grouped: string) => (
+  const memberTotals = (total: string, approved: string, available: string, joined: string, grouped: string) => (
     <div className="mtable-table-summary" aria-label="멤버 요약">
       <div><span>멤버</span><strong>{total}</strong></div>
-      <div><span>MV Hub 승인</span><strong>{approved}명</strong></div>
+      <div><span>MV Hub 승인</span><strong>{approved}</strong></div>
       <div><span>힉스필드 확인</span><strong>{available}</strong></div>
       <div><span>프로젝트 참여</span><strong>{joined}</strong></div>
       <div><span>그룹 배정</span><strong>{grouped}</strong></div>
@@ -1495,6 +1504,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const groupTotal = liveSubs.reduce((sum, sub) => sum + (sub.table?.groups.length ?? 0), 0);
   const groupedTotal = members.filter((member) => member.entries.some((entry) => entry.group)).length;
   const joinedTotal = members.filter((member) => joinedCount(member.row)).length;
+  const approvedTotal = members.filter((member) => member.row.status === "approved").length;
   const availableTotal = members.filter((member) => member.available).length;
   // 그룹 현황 — 멤버 시트 맨 위(그룹 시트를 합침, Jay 2026-12-22). 메인은 서브마다 한 줄, 펼치면 그룹별 숫자.
   const groupOverview = mainMemberSheet ? <>
@@ -1675,7 +1685,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       </div>)}
       <div className="mtable-top">
         <div className="mtable-sheets" role="tablist" aria-label="관리 표 보기">
-          <button type="button" role="tab" aria-selected={sheet === "members"} className={sheet === "members" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("members"); }}>멤버 {data.rows.length}</button>
+          <button type="button" role="tab" aria-selected={sheet === "members"} className={sheet === "members" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("members"); }}>{!data.console_subs ? `멤버 ${data.rows.length}` : unreadSubs.length ? "멤버" : `멤버 ${members.length}`}</button>
           <button type="button" role="tab" aria-selected={sheet === "projects"} className={sheet === "projects" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("projects"); }}>프로젝트 {activeProjects.length}</button>
           <button type="button" role="tab" aria-selected={sheet === "credits"} className={sheet === "credits" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("credits"); }}>크레딧 관리</button>
         </div>
@@ -1880,9 +1890,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             </div>
           )}
           {mainMemberSheet
-            ? memberTotals(subTotal(`${members.length}명`, !members.length), members.filter((member) => member.row.status === "approved").length, subTotal(`${availableTotal}명`, !availableTotal),
+            ? memberTotals(subTotal(`${members.length}명`, !members.length), subTotal(`${approvedTotal}명`, !approvedTotal), subTotal(`${availableTotal}명`, !availableTotal),
               subTotal(`${joinedTotal}명`, !joinedTotal), subTotal(`${groupedTotal}명`, !groupedTotal))
-            : memberTotals(`${data.rows.length}명`, data.rows.filter((row) => row.status === "approved").length, `${data.rows.filter((row) => row.is_available).length}명`,
+            : memberTotals(`${data.rows.length}명`, `${data.rows.filter((row) => row.status === "approved").length}명`, `${data.rows.filter((row) => row.is_available).length}명`,
               `${data.rows.filter((row) => joinedCount(row)).length}명`, `${data.rows.filter((row) => row.group_id).length}명`)}
         </>
       ) : sheet === "projects" ? (

@@ -118,7 +118,7 @@ export function GroupLimitTable({ view, selected, focusGroup, onPick }: {
           <span>그룹 <b>{groups.length}개</b></span>
           <span>인원 <b>{groups.reduce((sum, group) => sum + group.member_count, 0) + (none?.member_count ?? 0)}명</b></span>
           <span>이번 달 사용 <b>{n(view.pool?.used_month)}</b></span>
-          {perPerson ? <span title={`매월 한도 그룹의 할당 합 ${n(limitTotal(groups))} 중`}>남음(제한 없음 제외) <b>{n(monthly.reduce((sum, group) => sum + (group.remaining ?? 0), 0))}</b></span> : null}
+          {perPerson ? <span title={`매월 한도 그룹의 할당 합 ${n(limitTotal(groups))} 중`}>남음(매월 한도 그룹) <b>{monthly.length ? n(monthly.reduce((sum, group) => sum + (group.remaining ?? 0), 0)) : "—"}</b></span> : null}
         </div>
       </div>
     </div>
