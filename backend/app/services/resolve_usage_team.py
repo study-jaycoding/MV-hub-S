@@ -53,6 +53,7 @@ class UsagePublisher:
         self.failures = 0
         self.retry_at = 0
         self.sync_at = 0
+        self.missed = {}  # DB 풀이 잠깐 바빠 받지 못한 결과 (프로젝트 → 맥락, 키)
 
     def needs_handoff(self, rid):
         with self.lock:
@@ -65,16 +66,19 @@ class UsagePublisher:
     def tick(self, monitor, context=None, rid=None, keys=None, *, changed=False):
         epoch = monitor._usage_epoch()[1:]
         if changed and not epoch[1]:
-            # DB 풀이 잠깐 바빠 지금은 받지 못한다. 같은 결과는 다시 오지 않으므로 다음 바퀴에 전체를 대조한다.
+            # 같은 결과는 다시 오지 않으므로 두었다가 다음 바퀴에 받는다. 앞 계정의 보고는 방금 읽은 결과로만 바꿀 수 있다.
             with self.lock:
-                self.sync_at = 0
-                self.revision += 1
+                self.missed[rid] = context, keys
+            return
         if context is not None and context[0] != epoch:
             return
         if monitor._stopping or not epoch[1] or epoch[1][1]:
             return
         signal = (epoch, self.reconnect())
         with self.lock:
+            missed, self.missed = self.missed, {}
+            if context is None:
+                context = next((seen for seen, _ in missed.values() if seen[0] == epoch), None)
             reset = not self.signal or self.signal[0] != epoch or (context is not None and self.context != context)
             if reset:
                 self.context = context
@@ -86,12 +90,15 @@ class UsagePublisher:
                 self.sync_at = 0
                 self.retry_at = self.failures = 0
                 self.revision += 1
-            if (rid is not None and (changed or not self.sync_at or rid in self.handoffs)
-                    and self.latest.get(rid) != keys):
-                self.handoffs.discard(rid)
-                self.latest[rid] = keys
-                self.revision += 1
-                self.retry_at = self.failures = 0
+            fresh = {other: found for other, (seen, found) in missed.items() if seen == self.context}
+            if rid is not None and (changed or not self.sync_at or rid in self.handoffs):
+                fresh[rid] = keys
+            for other, found in fresh.items():
+                if self.latest.get(other) != found:
+                    self.handoffs.discard(other)
+                    self.latest[other] = found
+                    self.revision += 1
+                    self.retry_at = self.failures = 0
             now = monotonic()
             if self.thread:
                 return

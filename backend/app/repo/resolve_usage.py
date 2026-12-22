@@ -28,7 +28,8 @@ def snapshot():
         return {"keys": [list(row) for row in keys], "reports": [dict(row) for row in reports]}
 
 
-def replace(rid, name, keys, unknown, confirmed, current):
+def replace(rid, name, keys, unknown, confirmed, current, removed=frozenset):
+    """removed() = 뺀 것이 확인된 결과물(쓰기 잠금을 얻은 뒤 다시 묻는다). 사라지는 것이 모두 여기 있고 못 알아본 항목이 늘지 않았으면 다시 읽지 않고 지운다."""
     with get_connection() as conn:
         for begin in ("BEGIN", "BEGIN IMMEDIATE"):
             conn.execute(begin)
@@ -37,7 +38,8 @@ def replace(rid, name, keys, unknown, confirmed, current):
             report = conn.execute("SELECT name,unknown_count FROM resolve_usage_report WHERE resolve_project_id=?", (rid,)).fetchone()
             if report and tuple(report) == (name, unknown) and keys == old:
                 return "same"
-            if not confirmed and Counter(key for _, key in old) - Counter(key for _, key in keys):
+            lost = Counter(key for _, key in old) - Counter(key for _, key in keys)
+            if not confirmed and lost and (lost.keys() - removed() or unknown > (report[1] if report else 0)):
                 return "confirm"
             if begin == "BEGIN":
                 conn.execute("COMMIT")

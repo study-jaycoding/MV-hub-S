@@ -11,6 +11,7 @@ import os
 import sys
 import threading
 import time
+from collections import Counter
 from typing import Any
 
 from .resolve_bridge import (
@@ -32,6 +33,8 @@ ACTIVE_SECONDS = 3.0
 IDLE_POLL_SECONDS = 0.25
 SHAPE_SECONDS = 0.25  # 타임라인이 바뀌었는지 가볍게 보는 가장 짧은 간격
 GATE_SECONDS = 0.1  # 스캔 중 문을 기다리는 시간 — 같은 PC 의 다른 허브가 잠깐(40ms 안팎) 읽는 것 때문에 스캔을 버리지 않게
+RECHECK_SECONDS = 0.3  # 뺀 클립을 한 번 더 확인하기까지 두는 틈
+SURE_SECONDS = 3.0  # 까닭 모를 감소가 있은 뒤 이만큼은 뺀 것도 빠르게 지우지 않는다
 POLL_SECONDS = max(
     0.05, float(os.environ.get("CONTENT_HUB_RESOLVE_SELECTION_POLL_SECONDS", "0.05"))
 )
@@ -131,11 +134,20 @@ def serialize_selection(payload: dict[str, Any]) -> str:
 
 
 class UsageScan:
-    def __init__(self, resolve):
+    def __init__(self, resolve, last=None):
+        """last = 같은 프로젝트의 앞 스캔. 그 뒤 타임라인에서 뺀 것이 분명한 항목을 가린다."""
         self.resolve = resolve
         self.project_id = ""
         self.items = []
-        self.steps = self._scan()
+        self.used = {}  # 클립 ID → (사용 횟수, 클립, 보고 항목)
+        self.unused = set()  # 사용 0 을 실제로 읽은 클립 ID
+        self.held = None
+        self.unsure = 0.0  # 까닭 모를 감소나 타임라인 전환을 마지막으로 본 시각
+        self.tab, self.moved = None, False  # 지금 타임라인과, 읽는 도중 바뀌었는지
+        last_held = None
+        if last:  # 이 스캔이 실패하면 그사이 탭을 옮긴 것도 잊는다 — 앞 스캔의 기준은 한 번만 쓴다(첫 조각이 돌기 전에 버려져도).
+            last_held, last.held = last.held, None
+        self.steps = self._scan(last, last_held)
         self.work = 0.0
 
     def _project(self):
@@ -166,22 +178,76 @@ class UsageScan:
                     usage = _panel_usage(clip)
                     if usage is None:
                         raise RuntimeError
-                    if usage:
+                    if not usage:
+                        self.unused.add(clip_id)
+                    # 지금 타임라인에 놓여 있으면 쓰는 것이다. 편집 직후 사용 값이 아직 0 일 수 있다.
+                    if usage or self.held and self.held[1][clip_id]:
                         mark = parse_mvhub_clip_metadata(clip.GetThirdPartyMetadata(MVHUB_METADATA_KEY))
                         path = clip.GetClipProperty("File Path")
                         if not isinstance(path, str):
                             raise RuntimeError
                         if path or mark:
                             self.items.append({"file_path": path, **(mark or {})})
+                            self.used[clip_id] = usage, clip, self.items[-1]
                 yield
         return bins, clips
 
-    def _scan(self):
+    def _held(self, project):
+        """(지금 타임라인, 풀 클립마다 놓인 항목 수). 못 읽으면 None — 빠르게 지우기만 포기하고 스캔은 그대로 한다."""
+        try:
+            timeline, held = project.GetCurrentTimeline(), Counter()
+            for kind in ("video", "audio"):
+                for index in range(1, _count(timeline.GetTrackCount(kind)) + 1):
+                    for n, item in enumerate(_strict_list(lambda: timeline.GetItemListInTrack(kind, index))):
+                        clip = item.GetMediaPoolItem()
+                        held[_uid(clip) if clip else ""] += 1
+                        if n % 10 == 9:  # 긴 타임라인을 step 의 100번 한도가 아니라 시간 한도로 끊는다
+                            yield
+                    yield
+            return _uid(timeline), held
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _removed(self, last, last_held):
+        """앞 스캔 뒤에 뺀 것이 분명한 항목. 하나라도 설명되지 않으면 None(기록기가 천천히 확인한다)."""
+        if not last_held or not self.held or last_held[0] != self.held[0]:
+            return None  # 사라진 것이 없어도 그렇다 — 견줄 기준이 없던 때부터 SURE_SECONDS 를 센다
+        if not self.unused.isdisjoint(self.held[1]):
+            return None  # 놓여 있는데 사용이 0 이다 — 지금 읽은 사용 값을 믿을 수 없다
+        gone = {clip_id: row for clip_id, row in last.used.items() if clip_id not in self.used}
+        if not gone:
+            return []
+        # 같은 결과물의 다른 클립을 방금 잘못 읽었거나 알아볼 수 없게 됐으면, 이 클립을 뺐어도 결과물은 쓰는 중일 수 있다.
+        if (time.monotonic() - last.unsure < SURE_SECONDS or gone.keys() - self.unused
+                or any(clip_id in self.used and self.used[clip_id][2] != row[2] for clip_id, row in last.used.items())):
+            return None
+        before, now = last_held[1], self.held[1]
+        # 새로 놓인 항목이 있으면(복합 클립으로 묶기·바꿔치기) 뺀 것인지 알 수 없다. 앞의 사용 횟수가 이 타임라인에 놓인 수와
+        # 같아야 다른 타임라인이나 복합 클립에서 쓰지 않던 것이다.
+        if now - before or any(before[clip_id] != row[0] for clip_id, row in gone.items()):
+            return None
+        recheck = time.monotonic() + RECHECK_SECONDS
+        while time.monotonic() < recheck:
+            yield
+        if (yield from self._held(self._project())) != self.held:
+            return None
+        for _, clip, _ in gone.values():
+            if _panel_usage(clip) != 0:
+                return None
+            yield
+        return [{**item, "removed": True} for _, _, item in gone.values()]
+
+    def _scan(self, last, last_held):
+        self.held = yield from self._held(self._project())
         before = yield from self._walk(self._project(), True)
         after = yield from self._walk(self._project(), False)
         if before != after:
             raise RuntimeError
-        return {"resolve_project_id": self.project_id, "name": str(self._project().GetName() or ""), "items": self.items}
+        removed = (yield from self._removed(last, last_held)) if last else None
+        if self.moved:
+            self.held = removed = None
+        self.unsure = time.monotonic() if removed is None else last.unsure
+        return {"resolve_project_id": self.project_id, "name": str(self._project().GetName() or ""), "items": self.items + (removed or [])}
 
     def step(self, gate):
         if not gate.acquire(GATE_SECONDS):
@@ -189,7 +255,13 @@ class UsageScan:
         started = time.monotonic()
         try:
             deadline = started + 0.035
-            self._project()
+            project = self._project()
+            try:
+                tab = _uid(project.GetCurrentTimeline())
+            except Exception:  # noqa: BLE001 - 열린 타임라인이 없을 수 있다.
+                tab = ""
+            self.moved = self.moved or self.tab not in (None, tab)
+            self.tab = tab
             for _ in range(100):
                 if time.monotonic() >= deadline:
                     break
@@ -300,7 +372,7 @@ def main(gate: Any = None) -> int:
     next_scan = time.monotonic() + 3.0
     # 정기 스캔 사이에 타임라인이 바뀌면 다음 스캔을 앞당긴다(docs/status/다빈치표시_빠르게_2026-12-22.md).
     base = basis = None  # base = 마지막 성공한 스캔이 시작할 때의 타임라인 모양, basis = 도는 스캔의 것
-    last = None  # 지금 프로젝트의 마지막 결과
+    last = None  # 지금 프로젝트의 마지막 성공한 스캔
     started = next_shape = quick_at = 0.0  # quick_at 전에는 앞당기지 않는다
     quick = retried = False
     opened = None  # 지금 열린 프로젝트
@@ -356,6 +428,9 @@ def main(gate: Any = None) -> int:
             if shape and shape[0] != opened:  # 방금 다른 프로젝트로 바뀌었다 — 다음 바퀴가 새로 시작한다
                 opened = shape = None
                 next_scan = max(next_scan, ended + 3.0)
+            if last and (not shape or base is None or shape[1:3] != base[1:3]):
+                # 다른 타임라인에 다녀온 사이 옮기거나 새로 놓았을 수 있다 — 사라진 것을 뺀 것으로 보지 않는다.
+                last.held, last.unsure = None, ended
             if shape and (base is None or (shape[1] == base[1] and shape[2] != base[2])):
                 base = shape  # 타임라인 탭만 바뀐 것은 편집이 아니다
             edited = bool(shape and shape != base and ended >= quick_at)
@@ -363,7 +438,7 @@ def main(gate: Any = None) -> int:
                 # 한 번 못 읽었다고 기준 없이 스캔하면 바로 뒤의 편집을 놓친다 — 한 번만 조금 뒤에 다시 읽는다.
                 retried, next_scan, next_shape = True, ended + SHAPE_SECONDS, ended + SHAPE_SECONDS
             elif edited or now >= next_scan:
-                scan = UsageScan(resolve)
+                scan = UsageScan(resolve, last)
                 scan_number += 1
                 started, basis, quick, retried = ended, shape, edited, False
         if scan is not None:
@@ -376,18 +451,18 @@ def main(gate: Any = None) -> int:
                 done, report = True, None
             if done:
                 ended, pause = time.monotonic(), scan.work * 3
-                # 줄어든 결과는 3초 넘게 떨어져 한 번 더 같아야 지운다(UsageRecorder). 그 한 번만 덜 쉬고 읽는다.
-                shrunk = report is not None and last is not None and len(report["items"]) < len(last)
+                # 뺀 것이 분명하지 않은 감소는 3초 넘게 떨어져 한 번 더 같아야 지운다(UsageRecorder). 그 한 번만 덜 쉬고 읽는다.
+                shrunk = report is not None and last is not None and len(scan.items) < len(last.items)
                 rest = ended + max(3.0, pause if shrunk else scan.work * 10)
                 quick_at = rest if report is None else ended + pause * quick
                 # 앞당겨 읽은 결과가 그대로면 잡혀 있던 정기 스캔을 미루지 않는다 — 뺀 것의 두 번째 읽기나 늦게 바뀐 사용 값이 거기서 잡힌다.
-                kept = quick and started < next_scan and report is not None and report["items"] == last
-                next_scan = max(quick_at, min(next_scan, rest)) if kept else rest
-                scan = None
+                kept = quick and started < next_scan and report is not None and last is not None and scan.items == last.items
+                next_scan = max(ended + scan.work, min(next_scan, rest)) if kept else rest  # 그래도 읽은 만큼은 쉰다
                 if report is not None:
-                    base, last = basis, report["items"]
+                    base, last = basis, scan
                     for line in usage_lines(report, scan_number, started, ended):
                         print(line, flush=True)
+                scan = None
             interval = max(0.0, (POLL_SECONDS if scan else interval) - (time.monotonic() - now))
         time.sleep(interval)
 

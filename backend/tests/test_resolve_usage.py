@@ -5,7 +5,7 @@ import json
 import random
 import sqlite3
 import threading
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -589,7 +589,7 @@ def test_no_write_lock_on_identical_refresh(store, clock, monkeypatch):
     assert not any("BEGIN IMMEDIATE" in sql for sql in queries)
 
 
-def test_pending_and_path_survive_worker_restart(store, tmp_path, monkeypatch):
+def test_worker_restart_counts_again_but_keeps_paths(store, tmp_path, monkeypatch):
     root = tmp_path / "Render"
     root.mkdir()
     monkeypatch.setattr(project_folders, "effective_root_path", lambda pid: str(root) if pid == "p" else "")
@@ -602,8 +602,18 @@ def test_pending_and_path_survive_worker_restart(store, tmp_path, monkeypatch):
     accept(store, data)
     assert usage()["keys"] == [["p", "job"]]
     accept(store, report())
+
+    async def restarted(n):  # 새 작업자의 줄을 진짜 길로 읽는다. 번호는 1부터 다시 센다.
+        stream = asyncio.StreamReader()
+        stream.feed_data((worker.usage_lines(report(), n, *spaced()[1:])[0] + "\n").encode())
+        stream.feed_eof()
+        await store._read_selections(Mock(stdout=stream))
+        await store._usage_task
     store._process_epoch += 1
-    accept(store, report())
+    # 앞 작업자가 끝나며 잃은 결과가 있을 수 있어 처음부터 다시 센다.
+    asyncio.run(restarted(1))
+    assert usage()["keys"] == [["p", "job"]]
+    asyncio.run(restarted(2))
     assert usage()["keys"] == []
     accept(store, data)
     read.assert_called_once()
@@ -853,11 +863,13 @@ def live(monkeypatch):
         folder.clips[0].usage = "0"
         now, reports, plan = [0.0], [], sorted(plan, key=lambda row: row[0])
         shift = [0.0 if first else None]
-        world = SimpleNamespace(manager=resolve.project_manager, project=project, clips=folder.clips, now=now, id="t1", total=1, tracks={"video": [0, 0], "audio": [0]})
+        world = SimpleNamespace(manager=resolve.project_manager, project=project, clips=folder.clips, now=now, id="t1", total=1, tracks={"video": [0, 0], "audio": [0]}, placed=None)
         world.at = lambda: now[0] - (shift[0] or 0.0)
         timeline = SimpleNamespace(
             GetUniqueId=lambda: world.id, GetTrackCount=lambda kind: len(world.tracks[kind]),
-            GetItemListInTrack=lambda kind, index: [None] * world.tracks[kind][index - 1])
+            GetItemListInTrack=lambda kind, index: (
+                [SimpleNamespace(GetMediaPoolItem=lambda clip=clip: clip) for clip in world.placed]
+                if world.placed is not None and (kind, index) == ("video", 1) else [None] * world.tracks[kind][index - 1]))
         project.GetCurrentTimeline = lambda: timeline
         project.GetTimelineCount = lambda: world.total
         original = FakeClip.GetClipProperty
@@ -1054,11 +1066,11 @@ def test_scan_of_a_project_opened_after_the_selection_read_is_dropped(live, monk
     # 선택은 앞 프로젝트에서 읽고 스캔은 새 프로젝트에서 시작한 경우
     switched, original = [], worker.UsageScan
 
-    def scan(resolve):
+    def scan(resolve, last=None):
         if not switched:
             switched.append(True)
             resolve.project_manager.project.unique_id = "b"
-        return original(resolve)
+        return original(resolve, last)
     monkeypatch.setattr(worker, "UsageScan", scan)
     assert live([], 9, first=True)[0][0] >= 6.0
 
@@ -1092,7 +1104,7 @@ def test_project_changed_between_selection_and_shape_starts_no_scan(live, monkey
             resolve.project_manager.project.unique_id = "b"
         return shape(resolve, gate)
     monkeypatch.setattr(worker, "timeline_shape", changed)
-    monkeypatch.setattr(worker, "UsageScan", lambda resolve: starts.append(worker.time.monotonic()) or original(resolve))
+    monkeypatch.setattr(worker, "UsageScan", lambda resolve, last=None: starts.append(worker.time.monotonic()) or original(resolve, last))
     live([], 14, first=True)
     assert next(at for at in starts if at >= moved[0]) >= moved[0] + 3.0
 
@@ -1107,7 +1119,7 @@ def test_scan_waits_out_a_short_gate_conflict(live, busy, expected):
 def starts(monkeypatch):
     """스캔을 시작한 시각들."""
     times, original = [], worker.UsageScan
-    monkeypatch.setattr(worker, "UsageScan", lambda resolve: times.append(worker.time.monotonic()) or original(resolve))
+    monkeypatch.setattr(worker, "UsageScan", lambda resolve, last=None: times.append(worker.time.monotonic()) or original(resolve, last))
     return times
 
 
@@ -1371,3 +1383,305 @@ def test_random_edits_never_remove_a_used_mark(saved):
     for seed in range(40):
         plan, options = random_plan(seed)
         assert all({"g0", "g1"} <= marks for _, marks in saved(plan, 27, **options)), seed
+
+
+def lay(here, elsewhere=(), wrong=()):
+    """지금 타임라인에 놓인 클립(None = 자막 같은 항목)과 다른 곳에서 쓰는 클립. wrong = 사용을 0 으로 잘못 읽는 클립."""
+    def edit(world):
+        world.placed = [None if n is None else world.clips[n] for n in here]
+        for n, clip in enumerate(world.clips[:5]):
+            clip.usage = "0" if n in wrong else str([*here, *elsewhere].count(n))
+    return edit
+
+
+def test_a_clearly_removed_clip_loses_its_mark_quickly(saved):
+    history = saved([(1.0, lay([0, 0, 1, None])), (8.1, lay([1, None]))], 9.6)
+    assert history[-1][1] == {"g1"} and 8.4 <= history[-1][0] <= 9.1
+    # 여러 개를 함께 빼도, 마지막 하나를 빼도 같다.
+    assert saved([(1.0, lay([0, 1, 2])), (8.1, lay([]))], 9.6)[-1][1] == set()
+
+
+@pytest.mark.parametrize("before,edits", [
+    (lay([0, 1], [0]), [(8.1, lay([1], [0]))]),  # 다른 타임라인에서도 쓴다
+    (lay([0, 1], [0]), [(8.1, lay([1], [0], wrong=[0])), (10.3, lay([1], [0]))]),
+    (lay([0, 0, 1]), [(8.1, lay([0, 1]))]),  # 두 번 놓은 것 중 하나만 뺀다
+    (lay([0, 0, 1]), [(8.1, lay([0, 1], wrong=[0])), (10.3, lay([0, 1]))]),
+    (lay([0, 1]), [(8.1, lay([1, 4], [0]))]),  # 복합 클립으로 묶는다
+    (lay([0, 1]), [(8.1, lay([1, 4], [0], wrong=[0])), (10.3, lay([1, 4], [0]))]),
+    (lay([0, 1]), [(8.1, lay([1, None], [0], wrong=[0])), (10.3, lay([1, None], [0]))]),
+    (lay([0, 1, 2]), [(8.1, lay([0, 1], wrong=[0])), (10.3, lay([0, 1]))]),  # 다른 것을 뺄 때 0 으로 잘못 읽는다
+    (lay([0, 1]), [(8.1, lay([1])), (8.35, lay([0, 1]))]),  # 바로 되돌린다
+    (lay([0, 1]), [(8.1, lay([1], [0], wrong=[0])), (8.35, lay([1], [0]))]),
+    (lay([0, 1]), [(8.1, lay([1])), (8.35, lay([0, 1], wrong=[0])), (10.3, lay([0, 1]))]),  # 되돌렸는데 사용은 아직 0
+])
+def test_a_used_clip_never_loses_its_mark(saved, before, edits):
+    history = saved([(1.0, before), *edits], 20)
+    assert len(history) >= 1 and all({"g0", "g1"} <= marks for at, marks in history if at > 1.5), history
+
+
+@pytest.mark.parametrize("change", ["project", "tab"])
+def test_removal_around_a_switch_is_read_again_slowly(saved, change):
+    def switched(world):
+        lay([1])(world)
+        if change == "tab":
+            world.id = "t2"
+        else:
+            world.project.unique_id = "other"
+    history = saved([(1.0, lay([0, 1])), (8.1, switched),
+                     (8.6, lambda world: setattr(world.project, "unique_id", "resolve-project-1"))], 24)
+    assert history[-1][1] == {"g1"} and history[-1][0] >= 8.1 + 2.9
+
+
+def test_removed_clip_of_a_still_used_result_keeps_the_mark(saved):
+    history = saved([(1.0, lay([0, 2])), (8.1, lay([2]))], 16, aliases={2: "g0"})
+    assert history[-1][1] == {"g0"} and history[-1][0] < 8
+
+
+def test_result_is_kept_when_its_other_clip_was_just_misread(saved):
+    # clip-2 도 g0 이다. 0 으로 잘못 읽힌 채 다른 편집이 이어지고, 그동안 clip-0 을 뺀다.
+    history = saved([(1.0, lay([0, 2])), (7.0, lay([0, 2, None], wrong=[2])), (7.8, lay([0, 2, None, None], wrong=[2])),
+                     (8.6, lay([2, None, None], wrong=[2])), (9.6, lay([2, None, None]))], 20, aliases={2: "g0"})
+    assert history[-1][1] == {"g0"} and history[-1][0] < 7
+
+
+def test_result_is_kept_when_its_new_clip_reads_zero_from_the_start(saved):
+    history = saved([(1.0, lay([0])), (7.0, lay([0, 2], wrong=[2])), (8.1, lay([2], wrong=[2])), (9.6, lay([2]))], 20, aliases={2: "g0"})
+    assert history[-1][1] == {"g0"} and history[-1][0] < 7
+
+
+def test_clip_that_was_not_read_as_unused_is_not_a_removal(saved):
+    # 다른 타임라인에서 쓰는 clip-0 을 첫 읽기는 알아보지 못하고(사용 1), 다시 볼 때만 0 으로 잘못 읽는다.
+    def blank(world):
+        lay([1], [0])(world)
+        world.clips[0].GetThirdPartyMetadata = lambda *_: ""
+        world.clips[0].path = ""
+    history = saved([(1.0, lay([0, 1])), (8.1, blank), (8.4, lay([1], [0], wrong=[0]))], 10)
+    assert history[-1][1] == {"g0", "g1"}
+
+
+def test_scan_dropped_before_its_first_read_still_spends_the_baseline(live, monkeypatch):
+    # 타임라인 조회가 느리면 첫 조각은 탭만 보고 끝난다. 거기서 스캔을 버려도 앞 기준을 다시 쓰지 않아야 한다.
+    made, original, step = [], worker.UsageScan, worker.UsageScan.step
+
+    def scan(resolve, last=None):
+        made.append((last, last and last.held, original(resolve, last)))
+        return made[-1][2]
+    monkeypatch.setattr(worker, "UsageScan", scan)
+    live([], 12, first=True)
+    assert made[1][1] and all(last.held is None for last, _, _ in made[1:])
+    made.clear()
+    monkeypatch.setattr(original, "step", lambda self, gate: (_ for _ in ()).throw(RuntimeError) if len(made) == 2 else step(self, gate))
+    live([], 9, first=True)
+    assert made[1][1] and made[1][0].held is None
+
+
+def test_clip_still_on_the_timeline_is_not_a_removal(saved):
+    # clip-1 만 뺀다. 그 순간 남은 clip-0 은 사용 0 이고 이름표와 경로도 비어 보인다.
+    kept = {}
+
+    def blank(world):
+        lay([0], wrong=[0])(world)
+        clip = world.clips[0]
+        kept.update(label=clip.GetThirdPartyMetadata, path=clip.path)
+        clip.GetThirdPartyMetadata, clip.path = lambda *_: "", ""
+
+    def back(world):
+        lay([0])(world)
+        world.clips[0].GetThirdPartyMetadata, world.clips[0].path = kept["label"], kept["path"]
+    history = saved([(1.0, lay([0, 1])), (8.1, blank), (9.0, back)], 20)
+    assert all("g0" in marks for at, marks in history if at > 5) and history[-1][1] == {"g0"}, history
+
+
+def test_clip_moved_to_another_timeline_is_not_a_removal(saved):
+    def moved(world):
+        lay([1], [0], wrong=[0])(world)
+        world.id = "t1"
+    history = saved([(1.0, lay([0, 1])), (7.0, lambda world: setattr(world, "id", "t2")), (7.6, moved), (9.6, lay([1], [0]))], 20)
+    assert history[-1][1] == {"g0", "g1"} and history[-1][0] < 7
+
+
+def tab(name, *then):
+    def edit(world):
+        world.id = name
+        for step in then:
+            step(world)
+    return edit
+
+
+@pytest.mark.parametrize("aliases,cost,edits", [
+    # 읽는 도중 다른 타임라인에 다녀오며 같은 클립을 놓고, 돌아와 뺀다.
+    ({}, 0.2, [(14.3, tab("t2")), (14.5, lay([0, 1], [0])), (14.7, tab("t1")), (15.3, lay([1], [0], wrong=[0])), (17.5, lay([1], [0]))]),
+    # 다녀온 타임라인에 놓은 같은 결과물의 다른 클립이 처음부터 0 으로 읽힌다.
+    ({2: "g0"}, 0.0, [(8.3, tab("t2", lay([0, 1], [2], wrong=[2]))), (8.8, tab("t1")), (9.55, lay([1], [2], wrong=[2])), (10.8, lay([1], [2]))]),
+    # 큰 프로젝트에서 다음 읽기를 쉬는 동안 다녀오고, 3초 넘게 지나 뺀다.
+    ({}, 0.2, [(6.4, tab("t2", lay([0, 1], [0]))), (6.8, tab("t1")), (10.0, lay([1], [0], wrong=[0])), (12.2, lay([1], [0]))]),
+    # 읽는 도중 다녀왔는데 그 읽기가 실패한다.
+    ({}, 0.2, [(14.3, tab("t2", lay([0, 1], [0]))), (14.7, tab("t1", use(3, usage=""))), (15.5, use(3, usage="0")),
+               (22.4, lay([1], [0], wrong=[0])), (24.5, lay([1], [0]))]),
+    # 그렇게 실패한 다음 읽기에서는 사라진 것이 없었고, 곧이어 뺀다. 다녀온 타임라인의 같은 결과물은 0 으로 잘못 읽힌다.
+    ({2: "g0"}, 0.2, [(14.35, tab("t2", lay([0, 1], [2]))), (15.0, tab("t1", use(4, usage=""))), (15.5, use(4, usage="0")),
+                      (25.5, use(2, usage="0")), (26.6, lay([1], [2], wrong=[2])), (27.9, lay([1], [2]))]),
+    # 편집 뒤 쉬는 동안 새 타임라인을 만들어 옮기고 돌아온다(타임라인 수가 달라진다).
+    ({}, 0.2, [(4.5, lay([0, 1, None])), (6.0, tab("t2", lambda world: setattr(world, "total", 2))), (6.5, tab("t1")),
+               (6.8, lay([1, None], [0], wrong=[0])), (10.6, lay([1, None], [0]))]),
+])
+def test_visit_to_another_timeline_is_never_a_removal(saved, aliases, cost, edits):
+    history = saved([(1.0, lay([0, 1])), *edits], 30, aliases=aliases, cost=cost)
+    assert all({"g0", "g1"} <= marks for at, marks in history if at > 5), history
+
+
+def test_many_short_tracks_release_the_gate():
+    resolve, project, _ = project_with_clips(1)
+    clock, held, longest = [0.0], [0.0], [0.0]
+
+    def slow(*_):
+        clock[0] += 0.04
+        return []
+    project.GetCurrentTimeline = lambda: SimpleNamespace(GetUniqueId=lambda: "t", GetTrackCount=lambda _: 24, GetItemListInTrack=slow)
+    gate = SimpleNamespace(acquire=lambda _: held.__setitem__(0, clock[0]) or True,
+                           release=lambda: longest.__setitem__(0, max(longest[0], clock[0] - held[0])))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        scan = worker.UsageScan(resolve)
+        while scan.step(gate) is None:
+            pass
+    assert longest[0] <= 0.081
+
+
+@pytest.mark.parametrize("path", ["", "other.png"])
+@pytest.mark.parametrize("others", [[], [3]])
+def test_result_is_not_dropped_at_once_when_its_other_clip_becomes_unknown(saved, path, others):
+    def unmark(world, n=2):
+        world.clips[n].GetThirdPartyMetadata = lambda *_: ""
+        world.clips[n].path = path
+
+    def first(world):  # clip-3 은 처음부터 알 수 없는 클립이다. 함께 빼면 알 수 없는 수는 그대로다.
+        lay([0, 2, *others])(world)
+        unmark(world, 3)
+
+    def cut(world):
+        lay([2])(world)
+        unmark(world)
+    history = saved([(1.0, first), (8.1, cut)], 16, aliases={2: "g0"})
+    assert not [at for at, marks in history if not marks and 8.1 < at < 11.0]
+
+
+def test_unreadable_timeline_items_fall_back_to_the_slow_check(saved):
+    def broken(world):
+        world.placed = [SimpleNamespace(GetUniqueId=Mock(side_effect=OSError))]
+        world.clips[0].usage = "0"
+    history = saved([(1.0, lay([0, 1])), (8.1, broken)], 16)
+    assert history[-1][1] == {"g1"} and history[-1][0] >= 8.1 + 2.9
+
+
+def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO generation(id,worker_id,project_id,prompt,status) VALUES('g9','me','p','x','done')")
+    one, two = ({"file_path": "", "generation_id": gid} for gid in ("local", "g9"))
+    gone = {**one, "removed": True}
+
+    def keys():
+        return sorted(key for _, key in usage()["keys"])
+    accept(store, report(items=[one, two]), (0.0, 0.1))
+    accept(store, report(items=[gone]), (1.0, 1.1))  # two 는 설명 없이 함께 사라졌다
+    assert keys() == ["g9", "job"]
+    accept(store, report(items=[two, gone]), (1.5, 1.6))  # 다른 감소를 확인하는 중에 왔다
+    assert keys() == ["g9", "job"]
+    accept(store, report(items=[one, two]), (2.0, 2.1))
+    accept(store, report(items=[two, gone]), (2.5, 2.6))
+    assert keys() == ["g9"] and usage()["reports"][0]["unknown_count"] == 0
+
+
+@pytest.mark.parametrize("doubt", ["newer", "unknown", "locked"])
+def test_recorder_doubts_a_confirmed_removal(store, clock, monkeypatch, doubt):
+    one = {"file_path": "", "generation_id": "local"}
+    accept(store, report(items=[one]), (0.0, 0.1))
+    if doubt == "newer":
+        store._usage_next = object()
+    elif doubt == "locked":  # 쓰기 잠금을 기다리는 동안 더 새로운 읽기가 왔다
+        connect = resolve_usage.records.get_connection
+
+        class Waiting:
+            def __init__(self, conn):
+                self.conn = conn
+
+            def execute(self, sql, *args):
+                if sql == "BEGIN IMMEDIATE":
+                    store._usage_next = object()
+                return self.conn.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+        @contextmanager
+        def waiting():
+            with connect() as conn:
+                yield Waiting(conn)
+        monkeypatch.setattr(resolve_usage.records, "get_connection", waiting)
+    accept(store, report(items=[{"file_path": "none.png"}] * (doubt == "unknown") + [{**one, "removed": True}]), (1.0, 1.1))
+    assert usage()["keys"] == [["p", "job"]]
+
+
+@pytest.mark.parametrize("value", [False, "true", 1, None])
+def test_bad_removed_flags_are_rejected(value):
+    def feed(item):
+        return _UsageParts().feed(worker.usage_lines(report(items=[item]), 1, 1.0, 2.0)[0].encode(), 0)
+    assert feed({"file_path": "a", "removed": True})[0]["items"] == [{"file_path": "a", "removed": True}]
+    assert feed({"file_path": "a", "removed": value}) is None
+
+
+def test_random_timeline_edits_never_remove_a_used_mark(saved):
+    """g0·g1 은 늘 어딘가에서 쓰인다. 넣기·빼기·옮기기·묶기·되돌리기 사이에 한 번 2.5초까지 0 으로 잘못 읽힌다."""
+    quick = 0
+    for seed in [*range(60), 787]:  # 787 = 놓인 클립의 사용이 0 이면 믿지 않아야 하는 순서
+        pick = random.Random(seed)
+        here, there, plan, cuts = [0, 1, 2, 3], [], [(1.0, lay([0, 1, 2, 3]))], []
+        start, misread = pick.uniform(5.0, 18.0), pick.choice([[0], [1], [0, 1]])
+        end = start + pick.uniform(0.1, 2.5)
+        times = sorted([pick.uniform(4.0, 22.0) for _ in range(pick.randint(2, 6))] + [start + pick.uniform(-0.4, 0.4) for _ in range(2)])
+        steps = {start: None, end: None, **{at: pick.choice(["cut", "cut", "cut", "add", "group", "move"]) for at in times}}
+        for at in sorted(steps):
+            here, there = list(here), list(there)
+            if steps[at] == "move":  # 다른 타임라인으로 옮기려면 탭을 바꿨다가 돌아온다
+                plan += [(at - 0.6, lambda world: setattr(world, "id", "t2")), (at, lambda world: setattr(world, "id", "t1"))]
+            if steps[at] == "add":
+                here.append(pick.choice([0, 1, 2, 3, None]))
+            elif steps[at] and here:
+                index = pick.randrange(len(here))
+                clip = here[index]
+                if steps[at] == "cut":
+                    # 묶자마자 복합 클립까지 빼면서 사용을 잘못 읽는 것은 클립을 뺀 것과 구별할 수 없다(받아들인 한계).
+                    if not (clip is None and there) and clip not in (0, 1) or [*here, *there].count(clip) > 1:
+                        here.pop(index)
+                        if clip is not None and clip not in [*here, *there]:
+                            cuts.append((at, f"g{clip}"))
+                elif clip is not None:
+                    here.pop(index)
+                    there.append(clip)
+                    if steps[at] == "group":
+                        here.append(None)
+            plan.append((at, lay(here, there, wrong=misread if start <= at < end else ())))
+        history = saved(plan, 27, cost=pick.choice([0.0, 0.002, 0.03]))
+        assert all({"g0", "g1"} <= marks for at, marks in history if at > 3), (seed, history)
+        assert history[-1][1] == {f"g{n}" for n in {*here, *there} - {None}}, (seed, history)
+        quick += sum(any(at < seen <= at + 1.5 and key not in marks for seen, marks in history) for at, key in cuts)
+    assert quick >= 15  # 빠른 길이 살아 있는지만 본다
+
+
+def test_clip_put_back_just_before_the_second_read_keeps_its_mark(saved):
+    # 뺀 것이 분명하지 않아 두 번 읽는 사이에 다시 넣는다. 항목은 바로 늘지만 사용 값은 0.2초 늦다.
+    for n in range(20):
+        back = 10.6 + n * 0.05
+        history = saved([(1.0, lay([0, 1])), (8.1, lay([1, None, None])), (back, lay([0, 1, None, None], wrong=[0])), (back + 0.2, lay([0, 1, None, None]))], 16)
+        late = [marks for at, marks in history if at > back + 0.05]  # 다시 넣기 전에 읽은 결과는 그 바퀴에 나온다
+        assert all("g0" in marks for marks in late) and "g0" in history[-1][1], (back, history)
+
+
+def test_quick_read_does_not_delay_the_scheduled_read(live, starts):
+    # 100개 × 5ms = 읽기 0.5초. 정기 읽기 앞에서 결과가 같은 편집을 한다. 읽은 만큼(0.5초)만 쉬고 정기 읽기를 한다.
+    live([], 40, count=100, cost=0.005, first=True)
+    due = starts[2]
+    for early in (1.3, 1.5, 2.0, 3.0):
+        starts.clear()
+        live([(due - early, put(50, "0"))], 40, count=100, cost=0.005, first=True)
+        assert len([at for at in starts if at < due - 0.2]) == 3 and any(-0.2 <= at - due <= 0.5 for at in starts), (early, due, starts[:6])

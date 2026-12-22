@@ -553,8 +553,12 @@ def test_account_epoch_change_after_commit_does_not_poison_tick(worker, monkeypa
     assert [(row["resolve_project_id"], row["generation_ids"]) for row in reports(worker)] == [("new", ["second"])]
 
 
-def test_busy_pool_right_after_commit_is_sent_on_the_next_tick(worker, server, monkeypatch):
-    record(worker, "server")
+@pytest.mark.parametrize("before", ["same", "other"])
+def test_busy_pool_right_after_commit_is_sent_on_the_next_tick(worker, server, monkeypatch, before):
+    if before == "same":
+        record(worker, "server")
+    else:  # 같은 PC 에 앞 계정의 보고가 남아 있다. 이 프로젝트를 다시 읽지 않아도 바꿔야 한다.
+        assert send(server, 1, ["server"], "two").status_code == 200
     replace, state = resolve_usage.records.replace, resolve_usage.db.pool_state_nowait
     busy = []
 
@@ -565,12 +569,45 @@ def test_busy_pool_right_after_commit_is_sent_on_the_next_tick(worker, server, m
     monkeypatch.setattr(resolve_usage.records, "replace", commit_then_busy)
     monkeypatch.setattr(resolve_usage.db, "pool_state_nowait", lambda: None if busy else state())
     record(worker, "server", "second")
-    assert reports(worker)[-1]["generation_ids"] == ["server"]
+    assert [row["generation_ids"] for row in reports(worker)] == ([["server"]] if before == "same" else [])
     busy.clear()
     worker._usage.publisher.tick(worker)
     wait_for_send(worker)
     assert reports(worker)[-1]["generation_ids"] == ["second", "server"]
 
+
+def test_result_missed_by_a_busy_pool_never_overwrites_a_newer_one(worker, monkeypatch):
+    record(worker, "second")
+    record(worker)
+    publisher, tick = worker._usage.publisher, worker._usage.publisher.tick
+    replace, state = resolve_usage.records.replace, resolve_usage.db.pool_state_nowait
+    busy, depth, recording = [], [], [True]
+
+    def commit_then_busy(*args):
+        status = replace(*args)
+        busy.append(True)
+        return status
+
+    def nested(*args, **kwargs):
+        depth.append(True)
+        try:
+            tick(*args, **kwargs)
+        finally:
+            depth.pop()
+    monkeypatch.setattr(publisher, "tick", nested)
+    # 밀린 결과를 따로 받는 길이 있으면, 새 결과를 받는 동안 그 안에서 또 바쁘다.
+    monkeypatch.setattr(resolve_usage.db, "pool_state_nowait", lambda: None if busy or recording and len(depth) > 1 else state())
+    with monkeypatch.context() as patch:
+        patch.setattr(resolve_usage.records, "replace", commit_then_busy)
+        record(worker)
+    assert "r" in publisher.missed
+    busy.clear()
+    record(worker, "server")
+    recording.clear()
+    for _ in range(2):
+        publisher.tick(worker)
+        wait_for_send(worker)
+    assert [row["generation_ids"] for row in reports(worker)] == [["second"], ["server"]]
 
 def test_reconnect_keeps_failed_live_handoff(worker, server):
     assert send(server, 1, ["server"], "two").status_code == 200

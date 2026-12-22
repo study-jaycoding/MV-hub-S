@@ -77,8 +77,11 @@ class _UsageParts:
                     or not isinstance(items, list) or (not items and total != 1)):
                 raise ValueError
             for item in items:
-                if (not isinstance(item, dict) or "file_path" not in item or not all(isinstance(v, str) for v in item.values())
-                        or set(item) not in ({"file_path"}, {"file_path", "project_id", "generation_id"},
+                if not isinstance(item, dict) or item.get("removed", True) is not True:
+                    raise ValueError
+                fields = {key: value for key, value in item.items() if key != "removed"}  # removed = 방금 타임라인에서 뺀 것
+                if ("file_path" not in fields or not all(isinstance(v, str) for v in fields.values())
+                        or set(fields) not in ({"file_path"}, {"file_path", "project_id", "generation_id"},
                                              {"file_path", "project_id", "generation_id", "job_id"})):
                     raise ValueError
             header = (epoch, scan, read, rid, name, total)
