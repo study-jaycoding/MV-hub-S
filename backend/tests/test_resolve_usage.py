@@ -1719,6 +1719,41 @@ def test_slow_timeline_items_do_not_hold_the_gate(live):
     assert max(holds) <= 0.06, max(holds)
 
 
+def test_another_project_seen_only_at_the_end_of_a_scan_starts_over(saved, monkeypatch):
+    # 감소를 읽은 바로 뒤의 모양에서만 다른 프로젝트가 보이고, 다음 선택 조회 전에 돌아온다.
+    ended, seen, shape, step = [], [], worker.timeline_shape, worker.UsageScan.step
+
+    def stepped(scan, gate):
+        found = step(scan, gate)
+        if found is not None and len(scan.items) == 1 and not seen:
+            ended.append(True)
+        return found
+
+    def elsewhere(*args):
+        found = shape(*args)
+        if ended:
+            ended.clear()
+            seen.append(True)
+            return ("other", *found[1:])
+        return found
+    monkeypatch.setattr(worker.UsageScan, "step", stepped)
+    monkeypatch.setattr(worker, "timeline_shape", elsewhere)
+    for n in range(12):
+        seen.clear()
+        zero = 9.6 + n * 0.1
+        history = saved([(1.0, lay([0, 1])), (8.1, lay([1, None])), (zero, lay([1, None], [0], wrong=[0])), (zero + 2.6, lay([1, None], [0]))], 24)
+        assert seen and all("g0" in marks for at, marks in history if at > 5), (zero, history)
+
+
+def test_removal_is_saved_even_if_newer_reads_keep_waiting(store, clock):
+    one = {"file_path": "", "generation_id": "local"}
+    accept(store, report(items=[one]), (0.0, 0.1))
+    store._usage_next = object()  # 기록이 읽기보다 느려 늘 더 새 읽기가 와 있다
+    for n in range(1, 5):
+        accept(store, report(items=[]), (n * 3.1, n * 3.1 + 0.1))
+    assert usage()["keys"] == []
+
+
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
     with db.get_connection() as conn:
         conn.execute("INSERT INTO generation(id,worker_id,project_id,prompt,status) VALUES('g9','me','p','x','done')")

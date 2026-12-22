@@ -489,6 +489,8 @@ def main(gate: Any = None) -> int:
                     if scan.moved or last and (scan.tab != last.tab or last.sighted and not scan.sighted):
                         scan_number += 1  # 위와 같다 — 읽는 도중이나 모양을 못 읽은 사이에 옮겼거나, 다시 놓았는지 이번에는 볼 수 없다
                     base, last = basis, scan
+                    if shape and shape[0] != opened:
+                        opened = None  # 그새 다른 프로젝트로 바뀌었다 — 다음 바퀴가 새로 시작한다
                     for line in usage_lines(report, scan_number, started, ended):
                         print(line, flush=True)
                 scan = None

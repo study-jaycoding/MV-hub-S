@@ -240,24 +240,27 @@ class UsageRecorder:
                 unknown = sum(pair is None and not item.get("removed") for item, pair in zip(items, pairs))
                 # 작업자가 뺀 것을 확인한 결과물. 다른 감소를 확인하는 중이면 천천히 지우고, 더 새로운 읽기(되돌렸을 수 있다)가 와 있으면(None) 지우지 않는다.
                 gone = {pair[1] for item, pair in zip(items, pairs) if pair and item.get("removed") and not pending}
-                removed = lambda: None if monitor._usage_next else gone
+                removed = lambda: gone if not monitor._usage_next else set() if deferred else None
                 candidate = (data["name"], keys, unknown)
                 started, finished = read
                 # 앞당긴 읽기가 잇달아 와도 처음 본 시각부터 잰다.
-                first = pending[1] if pending and pending[0] == candidate else finished
+                same = pending and pending[0] == candidate
+                first = pending[1] if same else finished
+                confirmed = started - first >= _REPEAT_SECONDS
+                deferred = same and pending[2]  # 새 읽기를 기다리느라 이미 한 번 미뤘다 — 기록이 늘 늦어도 끝내 저장한다
             with active_account.transition_lock:
                 if (not current() or monitor._active_account_identity() != (key, uid)
                         or connection != shared_connection.stored_connection()):
                     self.last = None
                     return None
                 with db.pinned_share_operation(operation):
-                    status = records.replace(rid, data["name"], keys, unknown, started - first >= _REPEAT_SECONDS, current, removed)
+                    status = records.replace(rid, data["name"], keys, unknown, confirmed, current, removed)
         except Exception:
             if interrupted or not current():
                 self.last = None
             raise
         if status == "confirm":
-            self.pending[rid] = candidate, first
+            self.pending[rid] = candidate, first, confirmed
             self.last = None
             return None
         self.last_succeeded = True
