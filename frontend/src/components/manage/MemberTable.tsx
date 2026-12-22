@@ -129,7 +129,8 @@ interface PlanningDraft {
 }
 
 /** 바꾼 프로젝트 역할 한 칸 — roles 가 비면 프로젝트에서 뺀 것 */
-interface RoleEdit { uid: string; projectId: string; roles: string[] }
+/** mainOnly = 그 서브는 저장 뒤 새로 읽었다 — 아직 옛것인 메인 줄에만 얹는다 */
+interface RoleEdit { uid: string; projectId: string; roles: string[]; mainOnly?: boolean }
 
 // 렌더 폴더 칸 — 이 PC 설정(서브스페이스 폴더 창과 같은 API·규칙)
 interface FolderCell { root: string; initial: string; selected: string; state: "loading" | "ready" | "saving" | "saved" | "error"; error?: string }
@@ -428,6 +429,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   dirtyRef.current = !!groupEditor || !!topup || Object.keys(planningEdits).length > 0 || retries.length > 0;
   const dataRef = useRef(readData);
   dataRef.current = readData;
+  const subTablesRef = useRef(subTables);
+  subTablesRef.current = subTables;
   const ownCreditRef = useRef<CreditPlanSettings | null>(null);
   const creditRef = useRef<CreditPlanSettings | null>(null); // 그룹 저장에 쓰는 최신 원문(revision 포함)
   const requestRef = useRef(0);
@@ -521,8 +524,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       throw reason;
     }))).then((settled) => {
       if (left() || epochRef.current !== epoch) return;
-      // 메인 표가 옛것이면(다시 읽기 실패) 서브 명단에 없는 사람의 저장한 역할이 사라지므로 얹은 채 둔다
-      if (saved && mainReadRef.current === epoch) settleRoleEdits(settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])));
+      // 메인 표가 옛것이면(다시 읽기 실패) 서브 명단에 없는 사람의 저장한 역할이 사라지므로 메인 줄에만 얹은 채 둔다
+      const fresh = saved ? settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])) : [];
+      if (mainReadRef.current === epoch) settleRoleEdits(fresh);
+      else if (fresh.length) setRoleEdits((edits) => edits.map((edit) => (fresh.includes(edit.projectId) ? { ...edit, mainOnly: true } : edit)));
       setSubTables(mainSubs.map((id, index) => {
         const result = settled[index];
         return result.status === "fulfilled" ? { id, table: withoutSystemRows(result.value), error: "" } : { id, table: null, error: errorText(result.reason) };
@@ -889,7 +894,17 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
    *  화면이 기준으로 삼은 역할(base, null = 참여 안 함)과 다르면 보내지 않는다. 앞의 저장이 실패했거나 화면이 오래된 경우가 모두 여기서 걸린다.
    *  shortcut: 읽기와 저장 사이에 다른 사람이 같은 칸을 바꾸면 덮는다, 문제가 되면 서버 저장에 기준 역할을 함께 보낸다 */
   const saveRoles = (uid: string, project: { id: string; name: string }, name: string, base: string[] | null, roles: string[],
-    { done, fail }: { done?: () => void; fail?: (reason: unknown) => void } = {}) => {
+    { done, fail, email }: { done?: () => void; fail?: (reason: unknown) => void; email?: string } = {}) => {
+    const place = data?.workspace_id, home = data?.projects.find((item) => item.id === project.id)?.workspace_id;
+    // 줄 서 있는 사이 표를 다시 읽었으면 — 프로젝트의 소속과 그 계정의 작성자가 누를 때와 같아야 보낸다
+    const moved = () => {
+      const now = dataRef.current;
+      if (!now || now.workspace_id !== place) return false; // 다른 워크스페이스를 보고 있다 — 대조할 새 표가 없다
+      const latest = now.projects.find((item) => item.id === project.id);
+      const rows = subTablesRef.current?.find((sub) => sub.id === home)?.table?.rows ?? (now.console_subs?.includes(home ?? "") ? null : now.rows); // null = 그 서브 표가 지금 없다
+      return !latest || latest.workspace_id !== home
+        || Boolean(email && rows && !rows.some((row) => row.email === email && row.uid === uid && row.project_editable));
+    };
     const dropEdit = (edits: RoleEdit[]) => edits.filter((edit) => edit.uid !== uid || edit.projectId !== project.id);
     const mine: RoleEdit = { uid, projectId: project.id, roles }, key = `${project.id}|${uid}`;
     setRoleEdits((edits) => [...dropEdit(edits), mine]);
@@ -900,6 +915,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         if ((now && [...now].sort().join()) !== (base && [...base].sort().join())) {
           throw new Error(base ? "그사이 역할이 바뀌어 보내지 않았습니다. 새로 읽은 값에서 다시 골라 주세요." : "이미 이 프로젝트에 참여한 계정입니다. 표에서 역할을 바꿔 주세요.");
         }
+        if (moved()) throw new Error("그사이 프로젝트의 소속이나 이 계정의 작성자가 바뀌어 보내지 않았습니다. 새로 읽은 표에서 다시 골라 주세요.");
         if (roles.length) await api.setProjectRoles(project.id, uid, roles);
         else await api.removeProjectMember(project.id, uid);
         serverRolesRef.current.set(key, roles);
@@ -922,7 +938,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const roles = current.includes(role) ? current.filter((item) => item !== role) : [...current, role];
     // 마지막 역할을 빼면 프로젝트에서 제거 — 제거 기록이 남아 워크스페이스 자동 편입이 되살리지 못한다.
     if (!roles.length && !window.confirm(`${row.name} 님을 '${project.name}' 에서 뺄까요?\n자동 편입으로는 다시 들어오지 않습니다(역할을 다시 주면 돌아옵니다).`)) return;
-    saveRoles(uid, project, row.name, base, roles);
+    saveRoles(uid, project, row.name, base, roles, { email: row.email });
   };
   const availableMembers = (options: Member[], projectId: string) => options.filter((member) =>
     !data?.rows.some((row) => row.uid === member.uid && Object.prototype.hasOwnProperty.call(row.projects, projectId))
@@ -1203,12 +1219,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   // 지금 메인 목록의 서브마다 읽음·읽는 중·못 읽음(내린 서브의 옛 합본은 빠진다). 고른 서브가 목록에서 빠졌으면 전체로
   const liveSubs = (data.console_subs ? mainSubStates(workspaceId, data.console_subs, subTables, data.projects) : [])
     .map((sub) => {
-      const edits = roleEdits.filter((edit) => data.projects.some((project) => project.id === edit.projectId && project.workspace_id === sub.id));
+      const edits = roleEdits.filter((edit) => !edit.mainOnly && data.projects.some((project) => project.id === edit.projectId && project.workspace_id === sub.id));
       return edits.length && sub.table ? { ...sub, table: withRoleEdits(sub.table, edits) } : sub;
     });
   const unreadSubs = liveSubs.filter((sub) => !sub.table);
   const unreadText = (subs: SubCreditTable[]) => (subs.some((sub) => sub.loading) ? "불러오는 중" : "확인 안 됨");
-  const unreadNote = (subs: SubCreditTable[]) => `${subs.length}곳 ${subs.some((sub) => sub.loading) ? "불러오는 중" : "제외"}`;
+  const unreadNote = (subs: SubCreditTable[]) => {
+    const loading = subs.filter((sub) => sub.loading).length;
+    return [subs.length - loading ? `${subs.length - loading}곳 제외` : "", loading ? `${loading}곳 불러오는 중` : ""].filter(Boolean).join(" · ");
+  };
   // 서브를 더한 값 — 못 읽은 서브가 있으면 0·'없음'이라고 하지 않고, 더한 값에는 뺀 곳 수를 적는다
   const subTotal = (value: string, empty: boolean, missing = unreadSubs) => (!missing.length ? value : empty ? unreadText(missing) : `${value} (${unreadNote(missing)})`);
   const atLeast = (count: number) => `${count}개${unreadSubs.length ? " 이상" : ""}`;

@@ -1884,6 +1884,59 @@ it("프로젝트를 메인으로 옮긴 직후, 메인 명단에 없는 계정�
   expect(roleButton("a", "A편", "PM")).toBeTruthy();
 });
 
+// 줄 서 있는 사이 표를 다시 읽어 저장할 대상이 달라진 경우 — 역할이 비어 있으면 참여자 대조로는 못 잡는다
+it.each([
+  ["프로젝트가 다른 서브로 옮겨졌으면", true],
+  ["그 서브의 작성자가 바뀌었으면", false],
+] as const)("줄 서 있던 역할 저장은 그사이 읽은 표에서 %s 보내지 않는다", async (_label, moved) => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x"), row("c@x")]), subB: subTable("subB", "B", 1, [row("a@x", { uid: "u_other" })]) }, [row("a@x"), row("c@x")]);
+  await unfold("a"); await unfold("c");
+  let release = () => {};
+  mocks.setProjectRoles.mockImplementationOnce((...args: Parameters<typeof storeRoles>) => new Promise<never[]>((resolve) => { release = () => { void storeRoles(...args); resolve([]); }; }));
+  await act(async () => { roleButton("c", "A편", "PM").click(); }); await settle();
+  await act(async () => { roleButton("a", "A편", "PM").click(); }); await settle();
+  const answer = mocks.memberTable.getMockImplementation()!;
+  mocks.memberTable.mockImplementation((id?: string) => answer(id).then((table: MemberTableData) => (moved
+    ? { ...table, projects: id === "subA" ? [] : [...table.projects.filter((project) => project.id !== "pa"), { ...table.projects[0], id: "pa", name: "A편", workspace_id: "subB", workspace_name: "B" }] }
+    : id === "subA" ? { ...table, rows: [row("a@x", { uid: "u_new" }), row("c@x")] } : table)));
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  await act(async () => { release(); }); await settle();
+  expect(serverRoles["pa|u_c"]).toEqual(["project_manager"]);
+  expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
+  expect(serverRoles["pa|u_a"]).toBeUndefined();
+  expect(host.textContent).toContain("보내지 않았습니다");
+});
+
+it("응답만 실패한 저장은, 메인을 다시 읽지 못했어도 서브를 새로 읽으면 실제 저장된 역할로 보인다", async () => {
+  const subA = subTable("subA", "A", 1, [row("a@x")]);
+  await reviewMain({ subA });
+  await unfold("a");
+  const answer = mocks.memberTable.getMockImplementation()!;
+  let offline = false;
+  mocks.memberTable.mockImplementation((id?: string) => (offline && id !== "subA" ? Promise.reject(new Error("offline")) : answer(id)));
+  mocks.setProjectRoles.mockImplementationOnce(async (...args: Parameters<typeof storeRoles>) => {
+    offline = true; await storeRoles(...args); subA.rows = [row("a@x", { projects: { pa: ["project_manager"] } })]; throw new Error("no answer");
+  });
+  await act(async () => { roleButton("a", "A편", "PM").click(); }); await settle();
+  expect(roleButton("a", "A편", "PM").getAttribute("aria-pressed")).toBe("false"); // 아직 모른다
+  await openSheet("프로젝트"); await settle(); await openSheet("멤버"); await settle();
+  if (!host.querySelector('table[aria-label="a 서브별 참여"]')) await unfold("a");
+  expect(roleButton("a", "A편", "PM").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("합계는 못 읽은 서브와 읽는 중인 서브를 따로 센다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, []), subB: subTable("subB", "B", 1, []), subC: subTable("subC", "C", 1, []) });
+  const answer = mocks.memberTable.getMockImplementation()!;
+  await act(async () => { root.unmount(); }); root = createRoot(host);
+  mocks.memberTable.mockImplementation((id?: string) => (id === "subA" ? Promise.reject(new Error("offline")) : answer(id)));
+  await mount("main"); await settle();
+  expect(summaryOf("그룹 요약")).toContain("(1곳 제외)");
+  mocks.memberTable.mockImplementation((id?: string) => (id === "subA" ? Promise.reject(new Error("offline")) : id === "subD" ? new Promise(() => {})
+    : answer(id).then((table: MemberTableData) => (id === "main" ? { ...table, console_subs: ["subA", "subB", "subC", "subD"] } : table))));
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  expect(summaryOf("그룹 요약")).toContain("(1곳 제외 · 1곳 불러오는 중)");
+});
+
 it("서브 목록이 비었는데 목록 밖 서브의 프로젝트가 오면 서브 0곳이라 적지 않는다", async () => {
   await reviewMain({});
   const answer = mocks.memberTable.getMockImplementation()!;
