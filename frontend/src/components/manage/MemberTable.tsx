@@ -131,7 +131,7 @@ interface PlanningDraft {
 /** 저장을 걸었고 그 뒤로 아직 새로 읽지 못한 역할 칸. failed = 다시 읽기까지 끝났는데도 못 읽었다(다음 저장이 걸릴 때 적는다) */
 /** 지금 연결·로그인. 저장을 건 뒤 바뀌었으면 다른 곳에 저장하지 않도록 보내지 않는다 */
 const LOGIN_EXPIRED = "로그인이 만료됐습니다. 다시 로그인해 주세요.";
-const NO_ACCESS = "관리 표를 볼 권한이 없습니다(관리자·PM 전용).";
+const NO_ACCESS = "관리 표를 볼 권한이 없습니다(관리자·Manager 전용).";
 const identity = () => JSON.stringify([getAccountNamespace(), getConnectionKey(), getAuthToken()]);
 const requireIdentity = (from: string) => {
   if (from !== identity()) throw new Error("그사이 연결이나 계정이 바뀌어 보내지 않았습니다. 새로 읽은 값에서 다시 골라 주세요.");
@@ -2013,12 +2013,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     <th className="ro" title="'확인 전' = 그 사람의 앱이 아직 이 워크스페이스를 보고하지 않음">힉스필드</th>
                     <th className="ro mtable-global-role-head">전역 역할</th>
                     {activeProjects.map((project) => (
-                      <th key={project.id} className={(data.caps.project_roles ? "ed" : "ro") + " mtable-project-role-head"} title={lock(data.caps.project_roles, "PM(멤버 역할 부여 권한)만 바꿀 수 있습니다")}>
+                      <th key={project.id} className={(data.caps.project_roles ? "ed" : "ro") + " mtable-project-role-head"} title={lock(data.caps.project_roles, "Manager(멤버 역할 부여 권한)만 바꿀 수 있습니다")}>
                         {project.name}
                       </th>
                     ))}
                     {withGroups ? <>
-                      <th className={canGroup ? "ed" : "ro"} title={lock(canGroup, "PM(프로젝트 생성 권한)만 바꿀 수 있습니다")}>배정</th>
+                      <th className={canGroup ? "ed" : "ro"} title={lock(canGroup, "Manager(프로젝트 생성 권한)만 바꿀 수 있습니다")}>배정</th>
                       <th className="ro num">그룹 크레딧</th>
                     </> : null}
                   </tr>
@@ -2328,9 +2328,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                 <tr>
                   <th className="mtable-sticky">이름</th>
                   <th>이메일</th>
-                  <th className={canGroup ? "ed" : "ro"} title={lock(canGroup, "PM(프로젝트 생성 권한)만 바꿀 수 있습니다")}>그룹</th>
+                  <th className={canGroup ? "ed" : "ro"} title={lock(canGroup, "Manager(프로젝트 생성 권한)만 바꿀 수 있습니다")}>그룹</th>
                   <th className="ro" title="'확인 전' = 그룹에는 넣었지만 그 사람의 앱이 아직 이 워크스페이스를 보고하지 않음">힉스필드</th>
-                  <th className={canGroup && quotaSupported ? "ed num" : "ro num"} title={quotaLock || lock(canGroup, "PM(프로젝트 생성 권한)만 바꿀 수 있습니다")}>할당 크레딧</th>
+                  <th className={canGroup && quotaSupported ? "ed num" : "ro num"} title={quotaLock || lock(canGroup, "Manager(프로젝트 생성 권한)만 바꿀 수 있습니다")}>할당 크레딧</th>
                   <th className="ro num">이번 기간 사용</th>
                   <th className="ro num">잔여 크레딧</th>
                   <th className="ro num">금액 미상</th>

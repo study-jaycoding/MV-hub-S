@@ -1054,7 +1054,7 @@ export default function App() {
   }, [serverFilterKey, filters.tab, authReady, libraryAuthKey, reloadIfStale, reload,
     projectWorkspaceId, workspaceScopeKey, workspaceQueryReady, cutOwns]);
 
-  // 프로젝트 미배정 = Supervisor 개념이 없음 → 본인 것이면 최종 가능(백엔드 require_edit 와 일치).
+  // 프로젝트 미배정 = 검수 역할 개념이 없음 → 본인 것이면 최종 가능(백엔드 require_edit 와 일치).
   const canFinalize = (g: Generation) => canFinalizeGeneration(g, finalizeProjects);
 
   // 등급 S 다중선택 — 카드 S(단일/더블)를 선택 전체에 한 칸씩 적용(공유/최종). 인앱 확인 모달.
@@ -1580,7 +1580,7 @@ export default function App() {
     reload,
   });
   // 폴더 우클릭 메뉴 — 팀 공유 / 공유 저장 · 최종 저장 / 원본 위치 열기.
-  //  저장은 관리 권한(프로젝트 매니저)이 필요하다 — 없으면 서버의 403 사유를 그대로 보여준다.
+  //  저장 단추는 메뉴가 서버에 물어 할 수 있는 것만 보인다 — 그사이 권한이 바뀌었으면 서버의 403 사유를 그대로 보여준다.
   const onFolderAction = async (kind: FolderMenuKind, projectId: string, path: string, name: string) => {
     if (kind === "share") {
       await folderShare(projectId, path, name);

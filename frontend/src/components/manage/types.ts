@@ -261,8 +261,10 @@ export interface WorkViewProps {
   ) => string | undefined;
   disabled: Set<string>; // d 로 비활성화(회색)된 생성물 id — 로컬(localStorage) 기준
   colorMap?: Record<string, string>; // 값 색 라벨 "field::value"->colorKey (프로젝트/시퀀스 등)
+  actorUid?: string | null; // 담당자인지 견주는 번호(없으면 myUid)
   myUid?: string | null; // 현재 로그인 uid — '내 작업' 필터·표시용
   readOnly?: boolean; // 과거 워크스페이스 기록 화면 — 모든 변경 동작 차단
+  canManage: boolean; // 작업 정보를 바꿀 관리 권한(전역 역할) — 서버 _can_manage_project 와 같은 기준
   // 저장이 끝나면 성공 여부를 알려 준다(알릴 수 없는 곳은 아무것도 돌려주지 않는다) — 설명 칸이 '저장 안 됨'을 표시하는 데 쓴다.
   onPatch: (tid: string, patch: Partial<Task>, expectedDescription?: string) => Promise<boolean> | void;
   // 아직 서버에 없는 설명 글(작업 id → 가장 최근에 친 글, failed = 저장을 시도했다 실패함). 표 밖(WorkBoard)에 둔다 —
@@ -346,10 +348,11 @@ export interface Task {
   // 파생(연결 생성물에서)
   gen_count?: number;
   derived_date?: string | null; // 마감/시작일 없을 때 캘린더가 쓰는 폴백(연결 컷 최초 생성일)
-  derived_start?: string | null; // 연결 컷 최초 생성일(YYYY-MM-DD) — PM 미설정 시 시작일 파생
-  derived_due?: string | null; // 연결 컷 최종 생성일(YYYY-MM-DD) — PM 미설정 시 마감일 파생
+  derived_start?: string | null; // 연결 컷 최초 생성일(YYYY-MM-DD) — 직접 정하지 않았으면 시작일로
+  derived_due?: string | null; // 연결 컷 최종 생성일(YYYY-MM-DD) — 직접 정하지 않았으면 마감일로
   cuts?: Cut[];
   creators?: string[]; // 실제 생성자(연결 컷 파생)
+  assigned_creators?: { uid: string; name?: string | null }[]; // 배정된 담당자 — 자기 작업의 설명·상태를 고칠 수 있다
   credits?: number;
   elapsed?: number;
   comment_count?: number;
@@ -358,4 +361,13 @@ export interface Task {
 
 export function taskIsReadOnly(task: Task, viewReadOnly = false): boolean {
   return viewReadOnly || !!task.workspace_historical || !!task.workspace_unresolved;
+}
+
+/** 이 작업에서 할 수 있는 것 — manage: 순서·시퀀스·마감일·생성물 연결, progress: 설명·상태(배정된 담당자도).
+ *  서버 patch_task 와 같은 기준이다(Jay 2026-12-22: 프로젝트 역할은 작업 정보를 못 바꾼다). */
+export function taskAccess(task: Task, view: Pick<WorkViewProps, "readOnly" | "canManage" | "myUid" | "actorUid">) {
+  const open = !taskIsReadOnly(task, view.readOnly);
+  const uid = view.actorUid || view.myUid;
+  const assigned = !!uid && !!task.assigned_creators?.some((person) => person.uid === uid);
+  return { manage: open && view.canManage, progress: open && (view.canManage || assigned) };
 }

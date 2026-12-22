@@ -12,6 +12,7 @@ import {
   GEN_MIME,
   STATUSES,
   TASK_MIME,
+  taskAccess,
   taskIsReadOnly,
   workActivityStatusLabel,
   type WorkViewProps,
@@ -49,7 +50,7 @@ export function BoardView(props: WorkViewProps) {
               setDragOver(null);
               const id = e.dataTransfer.getData(TASK_MIME);
               const task = tasks.find((item) => item.id === id);
-              if (task && !task.folder_path && !taskIsReadOnly(task, readOnly)) onPatch(id, { status: col.v });
+              if (task && !task.folder_path && taskAccess(task, props).progress) onPatch(id, { status: col.v });
             }}
           >
             <header className="kanban-col-head">
@@ -61,13 +62,15 @@ export function BoardView(props: WorkViewProps) {
             </header>
             {!items.length && <div className="kanban-empty">{t("없음")}</div>}
             {items.map((task) => {
-              const locked = taskIsReadOnly(task, readOnly);
-              const canDrag = !locked && !task.folder_path;
+              const frozen = taskIsReadOnly(task, readOnly); // 과거 기록·귀속 미확정 — 권한이 없는 것과 달리 표를 붙인다
+              const access = taskAccess(task, props);
+              const locked = !access.manage;
+              const canDrag = access.progress && !task.folder_path;
               const date = task.due_date || task.derived_due;
               return (
                 <article
                   key={task.id}
-                  className={"kanban-card work-card" + (locked ? " read-only" : "") + (task.archived ? " work-row-archived" : "")}
+                  className={"kanban-card work-card" + (frozen ? " read-only" : "") + (task.archived ? " work-row-archived" : "")}
                   draggable={canDrag}
                   title={task.folder_path ? t("상태는 컷의 공유·보류·최종에 따라 자동으로 정해집니다") : undefined}
                   onPointerDownCapture={(e) => {
@@ -120,7 +123,7 @@ export function BoardView(props: WorkViewProps) {
                           {t("보관됨")}
                         </span>
                       )}
-                      {locked && (
+                      {frozen && (
                         <span className="work-readonly-badge">
                           {t(task.workspace_unresolved ? "귀속 확인 필요" : "읽기 전용")}
                         </span>

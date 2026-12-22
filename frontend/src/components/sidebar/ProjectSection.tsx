@@ -19,13 +19,13 @@ import {
   clampMenuPosition,
   folderConfirmText,
   folderMenuHeight,
-  folderMenuKinds,
   folderMenuLabel,
   folderTone,
   FOLDER_MENU_W,
   freshItemsInScope,
   type FolderMenuKind,
 } from "../../lib/folderContextMenu";
+import { useFolderSaveKinds } from "../../lib/useFolderSaveKinds";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
 import { isFolderDisabled, toggleDisabledFolder } from "../../lib/deactivated";
@@ -240,6 +240,7 @@ export function ProjectSection({
   } | null>(null);
   const folderMenuRef = useRef<HTMLDivElement>(null);
   // 원격 서버 접속에서 서버 PC의 탐색기를 열지 않는다. 최종 판정은 백엔드 로컬 가드가 맡는다.
+  const save = useFolderSaveKinds(tab, folderMenu && folderMenu.depth >= 0 ? folderMenu.projectId : null, folderMenu);
   const canOpenFolder = !!folderMenu && folderMenu.depth >= 0 &&
     ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
   // 메뉴를 연 폴더 행 — Esc·확인창 닫힘 뒤 초점을 그 행으로 되돌린다. 안 하면 초점이 body 로 빠져 'd' 가 전역
@@ -252,6 +253,11 @@ export function ProjectSection({
   useEscapeClose(() => closeFolderMenu(true), !!folderMenu, true, true);
   // Tab 으로 빠져나가도 닫는다(규칙 58). Esc 의 초점 복귀(앵커 줄)는 밖이라 한 번 더 닫히지만 restoreFocus 없는 닫기라 같은 결과다.
   useOutsideMouseDown(folderMenuRef, () => closeFolderMenu(false), !!folderMenu, undefined, true);
+  // 저장 권한을 기다리는 메뉴에는 초점을 받을 단추가 없다 — 메뉴 자신이 받는다(뒤 화면의 단축키가 눌리지 않게).
+  useEffect(() => {
+    const menu = folderMenuRef.current;
+    if (folderMenu && menu && !menu.contains(document.activeElement)) menu.focus({ preventScroll: true });
+  }, [folderMenu]);
   useEffect(() => {
     setFolderMenu(null);
   }, [tab]);
@@ -946,13 +952,14 @@ export function ProjectSection({
             ref={folderMenuRef}
             className="folder-ctx-menu"
             role="menu"
+            tabIndex={-1}
             style={clampMenuPosition(
               folderMenu.x,
               folderMenu.y,
               window.innerWidth,
               window.innerHeight,
               FOLDER_MENU_W,
-              folderMenuHeight((folderMenu.depth >= 0 ? folderMenuKinds(tab).length : 0) + (menuFresh.length ? 1 : 0)),
+              folderMenuHeight((folderMenu.depth >= 0 ? save.kinds.length : 0) + (menuFresh.length ? 1 : 0)),
             )}
             onKeyDown={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
@@ -979,9 +986,10 @@ export function ProjectSection({
             </div>
             {/* 폴더 행(depth>=0)만 탭별 동작 단추. 프로젝트 행(depth -1)은 '모두 확인'만. */}
             {folderMenu.depth >= 0 &&
-              folderMenuKinds(tab).map((kind, i) => (
+              save.kinds.map((kind, i) => (
                 <button
                   key={kind}
+                  disabled={!save.ready}
                   type="button"
                   autoFocus={i === 0}
                   className={"folder-ctx-btn tone-" + (kind === "save-finals" ? "final" : folderTone(folderMenu.depth))}

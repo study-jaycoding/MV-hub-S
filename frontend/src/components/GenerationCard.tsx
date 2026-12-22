@@ -68,12 +68,12 @@ interface Props {
   onRegenerate: (g: Generation) => void;
   onPublish: (g: Generation) => void;
   onUnpublish: (g: Generation) => void;
-  onFinalize: (g: Generation) => void; // v02 CMS: Supervisor 최종(골드) 지정
+  onFinalize: (g: Generation) => void; // v02 CMS: PM·Supervisor 최종(골드) 지정
   onUnfinalize: (g: Generation) => void; // 최종 해제
   onReview?: (g: Generation, action: ReviewAction) => void;
   onBulkReview?: (action: ReviewAction) => void;
   bulkReviewAllowed?: Record<ReviewAction, boolean>;
-  canFinalize?: (g: Generation) => boolean; // 그 프로젝트의 supervisor 나 전역 관리자일 때만 최종 가능 — PM 은 아니다(없으면 허용)
+  canFinalize?: (g: Generation) => boolean; // 그 프로젝트의 PM·supervisor 나 전역 관리자일 때만 최종 가능(없으면 허용)
   onImport: (g: Generation) => void;
   onRestore: (g: Generation) => void; // 휴지통 복구
   dimDeleted?: boolean; // 지운 카드 흐림('함께 보기'만 true)
@@ -238,7 +238,7 @@ function GenerationCardImpl({
   const sClick = useClickSeparation(220); // 여러 장 고른 채 누르는 S 의 단일/더블 분리
   // 다중선택 중(이 카드도 포함)이면 S 는 선택 전체에 등급 규칙으로 적용(개별 확인 UI 대신 인앱 모달).
   const isMultiGrade = selected && (selectedCount ?? 1) > 1 && !!onBulkGradeStep;
-  // 최종(골드) 지정/해제는 그 프로젝트의 supervisor 와 전역 관리자만(PM 은 아니다).
+  // 최종(골드) 지정/해제는 그 프로젝트의 PM·supervisor 와 전역 관리자만.
   const mayFinalize = canFinalize ? canFinalize(gen) : true;
   const teamMenu = tab === "team" && (gen.shared || isMultiGrade); // 공유 탭 항목(지금 상태를 뺀 나머지). 그 밖은 워크스페이스 항목(lib/generationReview)
   const bulkMenu = teamMenu && isMultiGrade; // 공유 탭 여러 장 — 한꺼번에 바뀌어 카드 안 창 + Yes/No 를 유지한다
@@ -262,7 +262,7 @@ function GenerationCardImpl({
   };
 
   // S/★ 버튼 노출 판정 — 본인 카드뿐 아니라:
-  //  · 최종 권한자(그 프로젝트 supervisor/global admin)는 '공유된' 남의 카드에도 S 가 보여 최종 지정 가능
+  //  · 최종 권한자(그 프로젝트 PM·supervisor/global admin)는 '공유된' 남의 카드에도 S 가 보여 최종 지정 가능
   //  · 최종(골드) 카드는 누구에게나 ★ 가 보인다(권한 없으면 읽기전용 표식 — 눌러도 무반응)
   const showSF = canShowShareAction(gen, mayFinalize);
   const used = useResolveUsage(gen.is_final || gen.is_held ? null : gen.project_id, gen.job_id || gen.id);
@@ -497,7 +497,7 @@ function GenerationCardImpl({
         </span>
       )}
       {/* 좌상단 액션 — S(공유/최종)·C(코멘트). 비활성=호버 시에만 보임.
-          S: 본인 카드는 공유/최종 토글, 최종 권한자(supervisor/admin)는 남의 공유본도 최종 지정.
+          S: 본인 카드는 공유/최종 토글, 최종 권한자(PM·supervisor/admin)는 남의 공유본도 최종 지정.
           ★: 최종(골드)이면 누구에게나 표시. C: 미확인 코멘트가 있으면 항상 떠 있다가 확인하면 숨김. */}
       <div className="card-tl">
         {(!showSF || readOnly) && resolveMark && <span className="card-sf card-resolve" title={resolveTitle}>{resolveMark}</span>}

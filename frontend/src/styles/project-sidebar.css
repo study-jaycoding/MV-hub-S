@@ -329,6 +329,7 @@
   display: flex; flex-direction: column; gap: 6px; padding: 6px;
   background: var(--panel, #1c1c22); border: 1px solid var(--border); border-radius: 10px;
   box-shadow: 0 8px 28px rgba(0,0,0,0.5);
+  outline: none;
 }
 .folder-ctx-head { display: flex; align-items: center; gap: 6px; min-height: 24px; }
 .folder-ctx-name {

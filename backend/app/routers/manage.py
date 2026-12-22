@@ -1393,7 +1393,7 @@ def patch_task(tid: str, body: TaskPatch, request: Request):
     fields = body.model_dump(exclude_unset=True)
     # 비교 기준은 바꿀 칸이 아니다 — 권한 판정(아래 칸 목록)에 섞이지 않게 먼저 뺀다
     expected = {"description": fields.pop("expected_description") or ""} if "expected_description" in fields else None
-    # 배정된 작업자는 자기 배분 작업을 '진행'(상태·설명·메모)할 수 있다. 그 외 관리 필드는 PM 권한.
+    # 배정된 작업자는 자기 배분 작업을 '진행'(상태·설명·메모)할 수 있다. 그 외 관리 필드는 관리 권한(전역 역할).
     actor = account_actor_uid(request) or actor_id(request)
     if fields and set(fields) <= {"status", "note", "description"} and repo_manage.is_assignee(tid, actor):
         _require_project_read(request, pid)
@@ -1490,7 +1490,7 @@ def link_generations(tid: str, body: TaskLinkIn, request: Request):
 
 @router.post("/tasks/{tid}/assignees/{uid}")
 def add_assignee(tid: str, uid: str, request: Request):
-    """작업에 담당(배정) 추가 — PM 이 대시보드에서 작업자를 배정(=컷 분배). manage 권한."""
+    """작업에 담당(배정) 추가 — 관리 권한이 있는 사람이 대시보드에서 작업자를 배정(=컷 분배). manage 권한."""
     _require_task_manage_current(tid, request)
     try:
         repo_manage.add_assignment(tid, uid, actor_id(request))
@@ -1525,7 +1525,7 @@ class BulkAssignIn(BaseModel):
 
 @router.patch("/tasks/assignees/bulk")
 def bulk_set_assignments(body: BulkAssignIn, request: Request):
-    """여러 작업의 담당(배정)을 한 번에 설정 — 전부 PM(manage) 권한."""
+    """여러 작업의 담당(배정)을 한 번에 설정 — 전부 관리(manage) 권한."""
     if body.mode not in ("replace", "add", "remove"):
         raise HTTPException(status_code=400, detail="mode 는 replace, add 또는 remove")
     # 상한 초과는 무음 절단([:500]) 대신 명시 거절 — 잘린 뒤쪽 작업의 배정이 조용히
@@ -1659,18 +1659,20 @@ class _BoundBook2:
         return self.book.older_names(self.ident, self.token)
 
 
-def _legacy_export_manage(pid):
+def _legacy_export_permissions(pid):
     # 옛 서버도 /me와 프로젝트 역할은 알고 있다. 로컬 AUTH off를 관리 권한으로 쓰지 않는다.
     from urllib.parse import quote
     account = _proxy.proxy_json("GET", "/api/auth/me")
     roles = account.get("global_roles") or account.get("global_role")
     if _can_manage_project(roles, []):
-        return True
+        return {"manage": True, "final": True, "edit": False}
     uid = account.get("creator_uid") or "acct:" + norm_email(account.get("email"))
     members = _proxy.proxy_json("GET", f"/api/projects/{quote(pid, safe='')}/members")
-    return isinstance(members, list) and any(
-        m.get("uid") == uid and _can_manage_project(roles, m.get("roles")) for m in members
+    # 옛 서버는 PM 의 저장을 받아 준다 — 최종 파일 저장만 종전대로 두고 관리 저장은 새 규칙대로 막는다.
+    final = isinstance(members, list) and any(
+        m.get("uid") == uid and rbac.has_any_project_role(m.get("roles"), rbac.PROJECT_MANAGER) for m in members
     )
+    return {"manage": False, "final": final, "edit": False}
 
 
 def export_permissions(request, pid):
@@ -1692,8 +1694,7 @@ def export_permissions(request, pid):
             not isinstance(item, dict) or not isinstance(item.get("gen_id"), str) or not item["gen_id"] for item in targets
         ):
             raise HTTPException(502, "공유 서버의 저장 권한을 확인할 수 없습니다")
-        manage = _legacy_export_manage(pid)
-        return {"manage": manage, "final": manage, "edit": False}
+        return _legacy_export_permissions(pid)
     try:
         _require_project_manage(request, pid)
         manage = True
@@ -1701,9 +1702,10 @@ def export_permissions(request, pid):
         if exc.status_code != 403:
             raise
         manage = False
-    edit = (not AUTH_ENABLED or rbac.has_global_cap(account_global_roles(request), "system")
-            or bool(rbac.parse_project_roles(project_roles_of(request, pid))))
-    return {"manage": manage, "final": manage or edit, "edit": edit}
+    roles = rbac.parse_project_roles(project_roles_of(request, pid)) if AUTH_ENABLED else []
+    admin = not AUTH_ENABLED or rbac.has_global_cap(account_global_roles(request), "system")
+    return {"manage": manage, "final": manage or admin or bool(roles),
+            "edit": admin or rbac.has_any_project_role(roles, *rbac.REVIEW_ROLES)}
 
 
 def _require_export(perms, kind):

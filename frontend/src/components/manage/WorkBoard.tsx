@@ -37,6 +37,7 @@ import {
   emptyWorkFilters,
   newDescDraftStore,
   type Task,
+  taskAccess,
   taskIsReadOnly,
   type WorkFilters,
   WORK_FILTER_FIELDS,
@@ -209,13 +210,17 @@ function matchTask(t: Task, f: WorkFilters): boolean {
 export function WorkBoard({
   reloadSignal = 0,
   viewerUid = null,
+  actorUid,
   personalByDefault = false,
   workspaceId,
   workspaceName,
   contextKey = "",
+  canManage,
 }: {
+  canManage: boolean; // 작업 정보를 바꿀 관리 권한 — 없으면 배정받은 작업의 설명·상태만 바꾼다
   reloadSignal?: number;
   viewerUid?: string | null;
+  actorUid?: string | null;
   personalByDefault?: boolean;
   workspaceId?: string;
   workspaceName?: string;
@@ -556,13 +561,17 @@ export function WorkBoard({
     void loadProjectsRef.current();
   }, [showHistory]);
 
-  const writeBlocked = (tid?: string): boolean => {
-    const task = tid ? tasks.find((item) => item.id === tid) : undefined;
+  const writeBlocked = (tid: string, need: "manage" | "progress" = "manage"): boolean => {
+    const task = tasks.find((item) => item.id === tid);
     if (!task) {
       window.alert("작업 목록이 변경되었습니다. 새로 불러온 뒤 다시 시도해 주세요.");
       return true;
     }
-    if (!showHistory && !taskIsReadOnly(task)) return false;
+    if (taskAccess(task, { readOnly: showHistory, canManage, myUid, actorUid })[need]) return false;
+    if (!taskIsReadOnly(task, showHistory)) {
+      window.alert("이 작업을 바꿀 권한이 없습니다.");
+      return true;
+    }
     window.alert(
       task?.workspace_unresolved
         ? "워크스페이스 귀속 확인이 필요한 작업은 수정할 수 없습니다."
@@ -615,7 +624,8 @@ export function WorkBoard({
   const descWriteSeqRef = useRef(0);
   const descInFlightRef = useRef(new Map<string, number>());
   const onPatch = (tid: string, patch: Partial<Task>, expectedDescription?: string): Promise<boolean> => {
-    if (writeBlocked(tid)) return Promise.resolve(false);
+    const progress = Object.keys(patch).every((key) => key === "description" || key === "status" || key === "note");
+    if (writeBlocked(tid, progress ? "progress" : "manage")) return Promise.resolve(false);
     const requestScope = scopeKey;
     const isDesc = patch.description !== undefined;
     // 줄에 설 때 앞 설명 저장이 가는 중이면, 그때까지의 마지막 쓰기 순번을 적어 둔다 — 나갈 때 그 뒤의 쓰기가 있으면 그 글이 기준이다
@@ -858,7 +868,9 @@ export function WorkBoard({
     tasks: filtered,
     seqOptions,
     myUid,
+    actorUid,
     readOnly: showHistory,
+    canManage,
     thumb: taskThumb,
     disabled: disabledCuts,
     colorMap,

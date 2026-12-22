@@ -38,12 +38,15 @@ def _authorize(conn, request, gen, kind=None):
     admin = rbac.has_global_cap(roles, "system")
     project = gen.get("project_id")
     row = conn.execute("SELECT project_role FROM project_member WHERE project_id=? AND creator_uid=?", (project, uid)).fetchone()
-    supervisor = bool(row and rbac.has_any_project_role(row[0], rbac.SUPERVISOR))
-    allowed = (owner or admin) if kind == "publish" else ((owner or admin or supervisor) if kind == "unpublish" else (admin or supervisor if project else owner or admin))
+    reviewer = bool(row and rbac.has_any_project_role(row[0], *rbac.REVIEW_ROLES))
+    allowed = (owner or admin) if kind == "publish" else ((owner or admin or reviewer) if kind == "unpublish" else (admin or reviewer if project else owner or admin))
     if kind == "edit_finalize":
-        allowed = admin or bool(row and rbac.parse_project_roles(row[0]))
+        allowed = admin or reviewer
     if not allowed:
         raise HTTPException(403, "공유 상태 변경 권한이 없습니다")
+    # 최종 지정과 최종 풀기(final_review)는 공유를 만들 수 있다 — 볼 수 없는 남의 비공개 생성물을 팀에 내보내지 않게 한다.
+    if kind in {"finalize", "final_review"} and not gen.get("shared") and not deps.can_view_generation_with_member_projects(request, gen, memberships):
+        raise HTTPException(404, "generation 없음")
 
 
 

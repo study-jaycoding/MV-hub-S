@@ -143,10 +143,14 @@ class GenerationHoldStateError(RuntimeError):
         super().__init__(reason)
 
 
-def set_generation_hold(gen_id: str, held: bool) -> bool:
-    """일반 공유와 보류 사이를 전환한다. transaction-root 전용이다."""
+_ANY_PROJECT = object()  # 귀속 프로젝트를 확인하지 않는다(옛 호출)
+
+
+def set_generation_hold(gen_id: str, held: bool, *, expect_project: Any = _ANY_PROJECT) -> bool:
+    """일반 공유와 보류 사이를 전환한다. transaction-root 전용이다. expect_project = 권한을 본 귀속 프로젝트(다르면 FinalProjectChanged)."""
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        _assert_project_unchanged(conn, gen_id, expect_project)
         return _set_generation_hold(conn, gen_id, held)
 
 
@@ -172,9 +176,6 @@ def _set_generation_hold(conn, gen_id: str, held: bool) -> bool:
     return bool(state["is_held"]) != held
 
 
-_ANY_PROJECT = object()  # 귀속 프로젝트를 확인하지 않는다(옛 호출)
-
-
 def _assert_project_unchanged(conn, gen_id: str, expect_project: Any) -> None:
     """권한은 라우터가 그때의 귀속 프로젝트로 봤다 — 쓰기 트랜잭션 안에서 그 프로젝트 그대로인지 다시 본다. 그사이 옮겨졌으면
     새 프로젝트 기준의 권한을 본 적이 없으니 쓰지 않는다(Jay 결정 3A·C10: 확인 → 그사이 이동 → 새 프로젝트에서 최종 확정 방지)."""
@@ -185,22 +186,29 @@ def _assert_project_unchanged(conn, gen_id: str, expect_project: Any) -> None:
         raise FinalProjectChanged()
 
 
+def _assert_visible(conn, gen_id: str, may_share: bool) -> None:
+    if not may_share and not conn.execute("SELECT 1 FROM share WHERE generation_id=?", (gen_id,)).fetchone():
+        raise LookupError(gen_id)
+
+
 def finalize_generation_with_share(
     gen_id: str,
     shared_by: str,
     final_by: Optional[str] = None,
     visibility: str = "team",
     expect_project: Any = _ANY_PROJECT,
-    *, changes=None,
+    *, may_share: bool = True, changes=None,
 ) -> bool:
     """공유를 보장하고 최종 지정까지 한 트랜잭션으로 반영한다.
 
     반환값은 잠금 안에서 확인한 기존 공유 여부다. ★transaction-root 전용(바깥
     트랜잭션 안 호출 금지): 공유 SELECT 전에 ``BEGIN IMMEDIATE``를 열어
     unpublish의 검사·삭제 루트와 직렬화한다. expect_project = 권한을 본 귀속 프로젝트(다르면 FinalProjectChanged).
+    may_share = 공유 전인 것을 이 사람이 볼 수 있나(아니면 LookupError — 남의 비공개를 최종 지정으로 내보내지 않는다).
     """
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        _assert_visible(conn, gen_id, may_share)
         return _finalize_generation_with_share(
             conn, gen_id, shared_by, final_by, visibility, expect_project, changes=changes,
         )
@@ -245,7 +253,7 @@ def _finalize_generation_with_share(
 
 
 def transition_final_review(
-    gen_id: str, target: str, shared_by: str, expect_project: Any = _ANY_PROJECT,
+    gen_id: str, target: str, shared_by: str, expect_project: Any = _ANY_PROJECT, *, may_share: bool = True,
 ) -> dict[str, bool]:
     """최종을 공유 해제/일반 공유/보류로 전환하고 잠금 안의 이전 상태를 반환한다.
 
@@ -257,6 +265,7 @@ def transition_final_review(
         raise ValueError("target must be unshared, shared or held")
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        _assert_visible(conn, gen_id, may_share)
         return _transition_final_review(conn, gen_id, target, shared_by, expect_project)
 
 
@@ -328,15 +337,16 @@ def _release_final(conn, gen_id: str, *, restore_held: bool = False, expect_proj
     return restored
 
 
-def unpublish_generation_if_not_final(gen_id: str) -> bool:
+def unpublish_generation_if_not_final(gen_id: str, *, expect_project: Any = _ANY_PROJECT) -> bool:
     """최종이 아닐 때만 공유를 해제하고, 잠금 안의 기존 공유 여부를 반환한다.
 
     최종이면 ``FinalGenerationUnpublishError``를 발생시킨다. ★transaction-root
     전용(바깥 트랜잭션 안 호출 금지): final SELECT 전에 ``BEGIN IMMEDIATE``를
-    열어 finalize의 공유 확인·최종 지정 루트와 직렬화한다.
+    열어 finalize의 공유 확인·최종 지정 루트와 직렬화한다. expect_project = 권한을 본 귀속 프로젝트.
     """
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        _assert_project_unchanged(conn, gen_id, expect_project)
         return _unpublish_generation_if_not_final(conn, gen_id)
 
 
@@ -729,7 +739,7 @@ def import_bundle_item(
     """번들 항목 1건을 병합. 사실은 upsert(uuid 멱등), 오버레이는 union/append.
     shared_by(제공자 worker id)가 오면 '받은 공유' 표식으로 share 행을 1개 기록한다 —
     received 필터(shared_by <> 'me')가 가져온 작업물을 사이드바에 띄울 수 있게.
-    final_actor(공유 서버 수신 길만 — 로컬 반영 길은 넘기지 않는다): 이 번들이 최종본의 프로젝트를 바꾸려는데 양쪽 검수자가 아니면
+    final_actor(공유 서버 수신 길만 — 로컬 반영 길은 넘기지 않는다): 이 번들이 최종본의 프로젝트를 바꾸려는데 양쪽 Supervisor(또는 관리자)가 아니면
     항목 전체를 되돌리고 'blocked'(Jay 결정 3A — URL 로 채택한 기존 행도 같다).
     author_uids(공유 서버 인증 발행만 — 인증 계정의 uid·자기 acct: 별칭): 주어지면 작성자 판정을
     id·job_id·URL 로 실제 고른 행에 하고 DEFAULT_WORKER 예외를 두지 않는다(F-A-01).

@@ -27,7 +27,7 @@ const task = (id: string, uid: string): Task => ({ id, project_id: "project", na
   workspace_scope: "team", workspace_id: "a", status: "in_progress", created_at: "2026-12-16", gen_count: 1, credits: 0, creators: [uid],
   cuts: [{ id: `${id}-cut`, creator_uid: uid, creator_name: uid }] as Task["cuts"] });
 const render = async (props: Partial<ComponentProps<typeof WorkBoard>> = {}) => {
-  await act(async () => root.render(<WorkBoard viewerUid="me" workspaceId="a" contextKey="account-a" reloadSignal={0} {...props} />));
+  await act(async () => root.render(<WorkBoard viewerUid="me" workspaceId="a" contextKey="account-a" reloadSignal={0} canManage {...props} />));
   await act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); });
 };
 const filter = () => host.querySelector<HTMLButtonElement>(".work-head-icons .work-chip-add")!;

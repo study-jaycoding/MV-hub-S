@@ -11,8 +11,9 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
-  clampMenuPosition, FOLDER_MENU_W, folderMenuHeight, folderMenuKinds, folderMenuLabel, folderTone, type FolderMenuKind,
+  clampMenuPosition, FOLDER_MENU_W, folderMenuHeight, folderMenuLabel, folderTone, type FolderMenuKind,
 } from "../../lib/folderContextMenu";
+import { useFolderSaveKinds } from "../../lib/useFolderSaveKinds";
 import { fillKeys, hintOf } from "../../lib/editShortcuts";
 import { useT } from "../../lib/i18n";
 import { useKeyOwner } from "../../lib/keyGate";
@@ -522,6 +523,7 @@ export function EditClipMenu({
 // ponytail: 같은 줄이 ProjectSection 에도 있다 — 그 파일은 dev 에서 계속 바뀌는 중이라 여기서 뽑아내지 않았다(편집 탭이
 //  dev 에 합쳐질 때 하나로). '모두 확인(+N)'은 넣지 않았다 — 편집 탭은 새 항목 확인을 다루지 않는다.
 export function EditFolderMenu({
+  projectId,
   x,
   y,
   name,
@@ -536,12 +538,14 @@ export function EditFolderMenu({
   name: string;
   path: string;
   depth: number; // 0 = 맨 위 폴더(하늘색), 그 아래는 라임 — 폴더 아이콘의 색
+  projectId: string | null;
   canOpen: boolean; // 원본 위치 열기 — 이 PC 에서 접속했을 때만
   onAct: (kind: FolderMenuKind) => void;
   onClose: () => void;
 }) {
   const t = useT();
-  const kinds = folderMenuKinds("team");
+  const [opening] = useState({}); // 이 메뉴는 열 때마다 새로 만들어진다
+  const { kinds, ready } = useFolderSaveKinds("team", projectId, opening);
   return (
     <EditMenu x={x} y={y} width={FOLDER_MENU_W} height={folderMenuHeight(kinds.length)} label={t("폴더 메뉴")} className="ed-fmenu"
       onClose={onClose}>
@@ -555,7 +559,7 @@ export function EditFolderMenu({
         )}
       </div>
       {kinds.map((kind, i) => (
-        <button key={kind} type="button" role="menuitem" autoFocus={i === 0}
+        <button key={kind} type="button" role="menuitem" autoFocus={i === 0} disabled={!ready}
           className={"folder-ctx-btn tone-" + (kind === "save-finals" ? "final" : folderTone(depth))} onClick={() => onAct(kind)}>
           {t(folderMenuLabel(kind))}
         </button>

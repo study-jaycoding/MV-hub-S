@@ -102,7 +102,7 @@ export interface Generation {
   project_name?: string | null; // 프로젝트 표시 이름 — UI 는 이것만 보여준다(uuid 노출 금지)
   folder_path?: string | null; // 렌더 루트 기준 상대 폴더 경로(예 'ep001/c0010'). null=미지정
   deleted: boolean; // 휴지통(soft delete) — 카탈로그에서만 숨김. 힉스필드 원본 영향 없음
-  is_final?: boolean; // v02 CMS: Supervisor 가 지정한 최종(골드)
+  is_final?: boolean; // v02 CMS: PM·Supervisor 가 지정한 최종(골드)
   is_held?: boolean; // 공유 검토 보류 — shared && !is_final 에서만 유효
   final_by?: string | null; // 최종 지정자 creator_uid
   mirror_pending?: boolean; // 서버 성공·로컬 미러 대기 — 실패가 아니며 재조회 후 자동 수렴
@@ -352,8 +352,8 @@ export const GLOBAL_ROLE_LABEL: Record<string, string> = {
 // v02 프로젝트 역할(그 프로젝트 안) — 로드맵 §1-2.
 export const PROJECT_ROLES = ["project_manager", "supervisor", "creator"] as const;
 export const PROJECT_ROLE_LABEL: Record<string, string> = {
-  project_manager: "PM · 운영·멤버관리",
-  supervisor: "Supervisor · 작업+검수(최종선택)",
+  project_manager: "PM · 검수(최종선택)·편집 저장",
+  supervisor: "Supervisor · 작업+검수(최종선택)·편집 저장",
   creator: "Creator · 작업",
 };
 

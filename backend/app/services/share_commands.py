@@ -98,7 +98,12 @@ def send(proxy, ref, server_id, kind, parameters=None, *, expected_revision=None
     try:
         current = proxy.proxy_json("GET", f"/api/generations/{result['current']['id']}")
     except HTTPException as exc:
-        raise HTTPException(503, "share_current_revision_unconfirmed") from exc
+        # 남의 공유를 내린 검수자는 그 순간부터 그 카드를 볼 수 없다 — 서버가 '공유 아님'으로 확정한 답이면 그 상태로 끝낸다.
+        took_down = (command["command_kind"] == "unpublish"
+                     or (command["command_kind"] == "final_review" and command["parameters"].get("state") == "unshared"))
+        if not took_down or exc.status_code != 404 or result["current"].get("shared") is not False:
+            raise HTTPException(503, "share_current_revision_unconfirmed") from exc
+        current = dict(result["current"])
     if (not isinstance(current, dict) or type(current.get("share_revision")) is not int
             or current.get("id") != result["current"]["id"]):
         raise HTTPException(503, "share_current_revision_unconfirmed")
@@ -128,7 +133,8 @@ def replay(proxy, intent, server_origin, token):
     return validate_result(command, payload)
 
 
-def prepare_bundle(http_json, url, token, bundle, refs_by_anchor, *, expected_revisions=None):
+def prepare_bundle(http_json, url, token, bundle, refs_by_anchor, *, expected_revisions=None, final_project=None):
+    """final_project = 이 발행이 최종 지정의 앞 단계다 — 서버가 병합한 프로젝트와 최종 권한을 공유 전에 같은 거래에서 확인한다(빈 글자 = 미분류)."""
     status, capability = http_json("GET", f"{url}/api/share/capabilities", token=token)
     if status in {404, 405} or (status == 200 and (not isinstance(capability, dict) or capability.get("share_command") != 1 or capability.get("receipt_replay") is not True)):
         return _legacy_fallback(bool(expected_revisions))
@@ -151,7 +157,8 @@ def prepare_bundle(http_json, url, token, bundle, refs_by_anchor, *, expected_re
                     raise HTTPException(status if status >= 400 else 503, "share_state_unavailable")
                 ref = refs_by_anchor[anchor]
                 command = build_command(f"{ref['intent_id']}:{ref['intent_seq']}:publish", anchor, "publish_bundle", state,
-                                        {"item": item, "provider": bundle.get("provider", {})},
+                                        {"item": item, "provider": bundle.get("provider", {}),
+                                         **({"final_project": final_project} if final_project is not None and capability.get("final_publish_v1") == 1 else {})},
                                         expected_revision=(expected_revisions or {}).get(anchor, state["share_revision"]))
                 require_public_command(command)
                 if not store_share_command(ref, command):
