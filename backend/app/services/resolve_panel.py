@@ -189,7 +189,8 @@ async def stage_items(ctx, generations, request=None):
                 path = await transfer._cached_source(asset, before_download=lambda: check_context(ctx, request))
         if not _panel_under(str(path), str(config.MEDIA_DIR)) or not Path(path).is_file():
             raise transfer.ResolveTransferError("이 PC 원본 경로를 확인하지 못했습니다")
-        items.append({"gen_id": gen["id"], "path": str(path), "label": item_label(gen)})
+        items.append({"gen_id": gen["id"], "path": str(path), "label": item_label(gen),
+                      **({"job_id": gen["job_id"]} if gen.get("job_id") else {})})
     return items
 
 
@@ -424,6 +425,7 @@ async def prepare(ctx: dict, gen: dict, *, request=None) -> dict:
                 if await asyncio.to_thread(transfer._folder_dir, source_root, gen["folder_path"]) is None:
                     raise transfer.ResolveTransferError("경로 안전성 위반")
                 item = {"generation_id": gen["id"], "folder_path": gen["folder_path"],
+                        **({"job_id": gen["job_id"]} if gen.get("job_id") else {}),
                         "media_type": asset["type"], "filename": "", "local_path": "", "status": "pending", "error": None}
                 ident = export_names.Ident(gen["project_id"], gen.get("project_name"), gen.get("job_id"), gen["id"], gen.get("creator_name"))
                 ext = project_folders.export_ext(str(asset.get("source_url") or asset.get("file_path") or ""), asset["type"])

@@ -271,6 +271,19 @@ def _migrate(conn: sqlite3.Connection, *, schema_path: Path | None = None) -> No
     """기존 DB 에 누락된 컬럼을 추가(멱등). schema.sql 의 CREATE IF NOT EXISTS 는
     기존 테이블에 컬럼을 더하지 않으므로 여기서 보강한다."""
     _migrate_scene_notebook(conn, schema_path=schema_path)
+    conn.execute("""CREATE TABLE IF NOT EXISTS resolve_usage_report (
+    resolve_project_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    read_at TEXT NOT NULL,
+    unknown_count INTEGER NOT NULL
+)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS resolve_usage (
+    resolve_project_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    generation_key TEXT NOT NULL,
+    PRIMARY KEY(resolve_project_id, project_id, generation_key)
+)""")
     from .db_slack import migrate as migrate_slack
     migrate_slack(conn)
     conn.execute("""CREATE TABLE IF NOT EXISTS asset_graph_note (

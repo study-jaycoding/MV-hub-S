@@ -3,6 +3,7 @@ import { act, StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as writer from "../src/lib/sceneWriter";
+import { useResolveUsage } from "../src/lib/resolveUsage";
 import { APP_EVENTS } from "../src/lib/appEvents";
 import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
 import { dropAuthIfCurrent, forgetAuthToken, getAuthToken, setApiPause, setAuthToken } from "../src/lib/http";
@@ -40,6 +41,62 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it("모든 카드가 내려간 뒤 다시 조회가 실패해도 마지막 사용 표시를 유지한다", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ keys: [["p", "id"]] })))
+    .mockRejectedValueOnce(new Error("offline"));
+  vi.stubGlobal("fetch", fetch);
+  function Consumer() {
+    return <span>{String(useResolveUsage("p", "id"))}</span>;
+  }
+  try {
+    await act(async () => root.render(<Consumer />));
+    expect(host.textContent).toBe("true");
+    act(() => root.render(null));
+    await act(async () => root.render(<Consumer />));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toBe("true");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("사용 신호는 목록을 건드리지 않고 늦은 조회가 계정 전환을 넘지 않는다", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const progress = vi.fn();
+  const reply = (used: boolean) => new Response(JSON.stringify({ keys: used ? [["p", "id"]] : [], reports: [] }));
+  let finish!: (response: Response) => void;
+  const fetch = vi.fn(async () => reply(false));
+  vi.stubGlobal("fetch", fetch);
+  function Consumer() {
+    return <span>{String(useResolveUsage("p", "id"))}</span>;
+  }
+  const stop = connectProgress(progress);
+  sockets[0].open();
+  try {
+    await act(async () => root.render(<Consumer />));
+    expect(host.textContent).toBe("false");
+    fetch.mockResolvedValueOnce(reply(true));
+    await act(async () => sockets[0].receive({ type: "resolve_usage" }));
+    expect(fetch.mock.calls[0][0]).toBe("/api/resolve/usage");
+    expect(host.textContent).toBe("true");
+    expect(progress).not.toHaveBeenCalled();
+    fetch.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    sockets[0].receive({ type: "resolve_usage" });
+    act(() => { setAccountScope("other"); vi.advanceTimersByTime(0); });
+    await act(async () => finish(reply(true)));
+    expect(host.textContent).toBe("false");
+    sockets[1].open();
+    await act(async () => {});
+    expect(fetch).toHaveBeenCalledTimes(4);
+  } finally {
+    stop();
+    act(() => root.unmount());
+  }
 });
 
 it("shares one socket across six subscriptions and StrictMode effect replay", () => {

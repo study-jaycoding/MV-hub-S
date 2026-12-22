@@ -1066,6 +1066,20 @@ CREATE TABLE IF NOT EXISTS asset_graph_note (
     PRIMARY KEY(owner_uid, workspace_id, project, dir, view)
 );
 
+CREATE TABLE IF NOT EXISTS resolve_usage_report (
+    resolve_project_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    read_at TEXT NOT NULL,
+    unknown_count INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS resolve_usage (
+    resolve_project_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    generation_key TEXT NOT NULL,
+    PRIMARY KEY(resolve_project_id, project_id, generation_key)
+);
+
 -- Canvas notebook: additive schema, deliberately no new compatibility baseline.
 CREATE TABLE IF NOT EXISTS scene_notebook (
     owner_uid TEXT PRIMARY KEY,

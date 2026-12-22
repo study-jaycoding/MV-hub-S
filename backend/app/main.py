@@ -609,7 +609,7 @@ async def _application_lifespan(app: FastAPI):
         # 제외하고, 보이는 보조 창 없이 Media Pool 단일 선택을 로컬 브라우저로 전달한다.
         if not _proxy.is_shared_team_server():
             # 실제 poller 자식은 브라우저 WebSocket 연결이 있을 때만 뜬다.
-            resolve_selection_monitor.start()
+            resolve_selection_monitor.start(_proxy.raw_request if _proxy.is_worker_hub() else None)
             resolve_selection_started = True
         if _proxy.is_worker_hub():
             # 업데이트/재시작 전에 남은 생성정보 전송 대기열도 자동으로 한 번 정리한다.

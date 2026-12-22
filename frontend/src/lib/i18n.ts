@@ -1417,6 +1417,7 @@ const EN: Record<string, string> = {
     "Stopped: {error} ({count} remaining — run again to resume sharing)",
   "최종(골드)": "Final (gold)",
   "팀 공유됨": "Shared with the team",
+  "다빈치에서 사용 중": "In use in DaVinci Resolve",
   "클릭하여 공유 상태 변경": "Click to change review status",
   "바꿀 수 있는 항목이 없습니다.": "No eligible items to change.",
   "이 결과물을 어떻게 할까요?": "What would you like to do with this result?",

@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from .. import active_account, rbac, repo
+from .. import active_account, db, rbac, repo
 from ..config import AUTH_ENABLED
 from ..deps import realtime_scope
 from ..ws import manager
@@ -23,7 +23,8 @@ from .resolve_bridge import _normal_path
 from . import app_windows, local_agent_pair
 from .async_tools import to_thread_non_abandon
 from .resolve_queue import run_non_abandon
-from .resolve_selection_worker import MAX_SELECTIONS, RESULT_PREFIX
+from .resolve_selection_worker import MAX_LINE_BYTES, MAX_SELECTIONS, RESULT_PREFIX, USAGE_PREFIX
+from .resolve_usage import UsageRecorder
 from .resolve_status_runner import launch_window_active, resolve_compatible_interpreter
 from .resolve_transfer import manifest_generation_entries, manifest_source_roots
 from .win_job import CREATE_SUSPENDED, new_process_job as _new_job
@@ -55,6 +56,44 @@ async def _drain(stream: asyncio.StreamReader) -> None:
         pass
 
 
+class _UsageParts:
+    def __init__(self):
+        self.scan = 0
+        self.header = None
+        self.items = []
+
+    def feed(self, raw, epoch):
+        try:
+            if len(raw.rstrip()) > MAX_LINE_BYTES:
+                raise ValueError
+            data = json.loads(raw[len(USAGE_PREFIX):])
+            scan, rid, name = data["scan"], data["resolve_project_id"], data["name"]
+            part, total, items = data["part"], data["total"], data["items"]
+            if (data["complete"] is not True or not isinstance(rid, str) or not rid.strip() or not isinstance(name, str)
+                    or any(type(n) is not int for n in (scan, part, total)) or not 1 <= part <= total
+                    or not isinstance(items, list) or (not items and total != 1)):
+                raise ValueError
+            for item in items:
+                if (not isinstance(item, dict) or "file_path" not in item or not all(isinstance(v, str) for v in item.values())
+                        or set(item) not in ({"file_path"}, {"file_path", "project_id", "generation_id"},
+                                             {"file_path", "project_id", "generation_id", "job_id"})):
+                    raise ValueError
+            header = (epoch, scan, rid, name, total)
+            if part == 1 and scan > self.scan:
+                self.scan, self.header, self.items, self.next_part = scan, header, [], 1
+            if self.header != header or part != self.next_part:
+                raise ValueError
+            self.items.extend(items)
+            self.next_part += 1
+            if part == total:
+                self.header = None
+                return {"resolve_project_id": rid, "name": name, "items": self.items}
+        except (TypeError, KeyError, ValueError, RecursionError):
+            self.header = None
+            self.items = []
+        return None
+
+
 class ResolveSelectionMonitor:
     def __init__(self) -> None:
         self._task: asyncio.Task[None] | None = None
@@ -69,6 +108,10 @@ class ResolveSelectionMonitor:
         self._selection_ready = asyncio.Event()
         self._selection_revision = 0
         self._process_epoch = 0
+        self._usage = UsageRecorder()
+        self._usage_task = None
+        self._usage_next = None
+        self._usage_request = None
         self._worker_had_snapshot = False
         self._last_output = 0.0  # 작업자가 마지막으로 줄을 낸(또는 뜬) 시각(time.monotonic)
         self._latest_line: tuple[int, bytes] | None = None
@@ -88,10 +131,11 @@ class ResolveSelectionMonitor:
             float, str, tuple[str, ...], dict[str, Path]
         ] | None = None
 
-    def start(self) -> None:
+    def start(self, usage_request=None) -> None:
         if self._task and not self._task.done():
             return
         self._stopping = False
+        self._usage_request = usage_request
         self._task = asyncio.create_task(self._run(), name="resolve-selection-monitor")
 
     async def stop(self) -> None:
@@ -118,6 +162,8 @@ class ResolveSelectionMonitor:
             finally:
                 if self._task is task:
                     self._task = None
+            if self._usage_task:
+                await self._usage_task
             if reap_error is not None:
                 raise reap_error
 
@@ -589,12 +635,52 @@ class ResolveSelectionMonitor:
             return
         return payload if isinstance(payload, dict) else None
 
+    def _usage_epoch(self):
+        return self._process_epoch, active_account.account_epoch(), db.pool_state_nowait()
+
+    async def _handle_usage(self, data, epoch):
+        try:
+            if not epoch[2] or epoch[2][1] or self._stopping or epoch != self._usage_epoch():
+                return
+            changed = await to_thread_non_abandon(self._usage.record, data, epoch, self)
+            if changed and epoch == self._usage_epoch():
+                await manager.broadcast({"type": "resolve_usage"}, **changed)
+        except Exception as exc:
+            _log.warning("Resolve 사용 기록을 갱신하지 못했습니다 (%s)", type(exc).__name__)
+
+    async def _drain_usage(self):
+        while self._usage_next:
+            data, epoch, skipped = self._usage_next
+            self._usage_next = None
+            if skipped:
+                self._usage.pending.clear()
+            await self._handle_usage(data, epoch)
+
     async def _read_selections(self, process: asyncio.subprocess.Process) -> None:
         """파이프는 계속 비우고 아직 처리하지 않은 선택은 최신 한 개만 보관한다."""
         try:
             assert process.stdout is not None
+            parts = _UsageParts()
+            epoch = self._usage_epoch()
             while raw := await process.stdout.readline():
                 self._last_output = time.monotonic()  # 신호 줄(BEAT_LINE)도 여기서 센다 — 선택 줄이 아니라 아래에서 버려진다
+                if raw.startswith(USAGE_PREFIX.encode()):
+                    current = self._usage_epoch()
+                    if current[2] is None:
+                        parts = _UsageParts()
+                        continue
+                    if epoch != current:
+                        epoch = current
+                        parts = _UsageParts()
+                        continue
+                    data = parts.feed(raw, epoch)
+                    if data:
+                        queued = self._usage_next
+                        skipped = queued is not None and (queued[2] or queued[0] != data)
+                        self._usage_next = (data, epoch, skipped)
+                        if self._usage_task is None or self._usage_task.done():
+                            self._usage_task = asyncio.create_task(self._drain_usage(), name="resolve-usage")
+                    continue
                 if self._parse_line(raw) is None:
                     continue
                 # 합치기 전에 기준선을 소비해야 직후 들어온 실제 첫 선택을 잃지 않는다.

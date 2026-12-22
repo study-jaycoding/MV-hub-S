@@ -1,4 +1,5 @@
 import { APP_EVENTS, dispatchAppEvent } from "./appEvents";
+import { clearResolveUsage, refreshResolveUsage } from "./resolveUsage";
 import { getAccountNamespace, getConnectionKey, subscribeAccountContext } from "./accountScope";
 import {
   dropAuthIfCurrent, getApiPause, getAuthToken, HttpError, jsonFetch, subscribeApiPause, subscribeAuthToken,
@@ -120,6 +121,10 @@ function receive(current: WebSocket, message: ProgressMessage) {
     message.message.trim()
   ) {
     dispatchAppEvent(APP_EVENTS.flash, message.message);
+  }
+  if (message.type === "resolve_usage") {
+    void refreshResolveUsage();
+    return;
   }
   if (message.type === "resolve_selection" &&
     (Array.isArray(message.generation_ids) || message.generation_id)) {
@@ -270,6 +275,7 @@ function connect() {
     deliver(snapshot, sub => attachBoard(current, sub.board), current);
     if (!active()) return;
     watchTeam(current);
+    void refreshResolveUsage();
     // 열림은 임대 확인을 요청하는 신호다. 실제 갱신은 기존 편집권 클라이언트가 맡는다.
     signalSceneWriter();
     // 최초 성공은 초기 조회로 충분하다. 실패 뒤 성공은 단절 중 가입한 소비자까지 보정한다.
@@ -312,6 +318,7 @@ function connect() {
 }
 
 function invalidateConnection() {
+  clearResolveUsage();
   generation++;
   clearTeam();
   clearTimeout(retry);

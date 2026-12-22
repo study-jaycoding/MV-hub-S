@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ComponentProps } from "react";
+import { act, Profiler, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -26,6 +26,52 @@ vi.mock("../src/lib/shareConfirm", async (importOriginal) => ({
   watchSlowRequests: vi.fn(),
 }));
 const noop = () => {};
+
+it("사용 마크의 설명과 대체 글은 화면 언어를 따른다", async () => {
+  const usage = await import("../src/lib/resolveUsage");
+  const card = props(gen({ project_id: "p", job_id: "job" }));
+  setLang("en");
+  act(() => root.render(<>
+    <GenerationCard {...card} />
+    <GenerationCard {...card} gen={{ ...card.gen, is_mine: false }} canFinalize={() => false} />
+  </>));
+  act(() => usage.setResolveUsage([["p", "job"]]));
+  for (const tag of ["button", "span"]) {
+    const mark = host.querySelector(tag + ".card-resolve");
+    expect(mark?.getAttribute("title")).toBe("In use in DaVinci Resolve");
+    expect(mark?.querySelector("img")?.alt).toBe("In use in DaVinci Resolve");
+  }
+  act(() => usage.setResolveUsage([]));
+});
+
+it("사용 마크는 프로젝트와 잡 번호를 함께 보고 S 메뉴와 최종·보류 표시를 보존한다", async () => {
+  const usage = await import("../src/lib/resolveUsage");
+  const card = (patch = {}) => props(gen({ project_id: "p", job_id: "job", ...patch }));
+  const other = card({ project_id: "q" });
+  const renderOther = vi.fn();
+  act(() => root.render(<>
+    <GenerationCard {...card()} menuScope="first" />
+    <GenerationCard {...card({ is_mine: false })} canFinalize={() => false} />
+    <GenerationCard {...card({ is_final: true })} />
+    <GenerationCard {...card({ is_held: true })} />
+    <Profiler id="other" onRender={renderOther}><GenerationCard {...other} /></Profiler>
+  </>));
+  renderOther.mockClear();
+  act(() => usage.setResolveUsage([["p", "job"]]));
+  const cards = [...host.querySelectorAll(".card")];
+  expect(cards[0].querySelector('button.card-sf[title="다빈치에서 사용 중"] img')).toBeTruthy();
+  expect(cards[1].querySelector("button.card-sf")).toBeNull();
+  expect(cards[1].querySelector("span.card-sf img")).toBeTruthy();
+  expect(cards[2].querySelector(".card-final-star")).toBeTruthy();
+  expect(cards[3].querySelector(".card-sf.held")?.textContent).toBe("S");
+  expect(cards[4].querySelector(".card-sf")?.textContent).toBe("S");
+  expect(renderOther).not.toHaveBeenCalled();
+  click("button.card-sf");
+  expect(pickerItems()).toEqual(["해제", "S보류", "최종"]);
+  act(() => usage.setResolveUsage([]));
+  expect(cards[0].querySelector(".card-sf")?.textContent).toBe("S");
+  expect(cards[1].querySelector(".card-sf")).toBeNull();
+});
 
 it("open review menu never lets a double event run a bulk grade action behind it", () => {
   const p = { ...props(gen({ shared: false })), selected: true, selectedCount: 2,

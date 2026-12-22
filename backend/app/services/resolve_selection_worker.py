@@ -1,7 +1,7 @@
 """DaVinci Resolve Media Pool 선택을 읽는 장기 실행 자식 프로세스.
 
 fusionscript는 ABI 불일치가 부모 서버까지 죽일 수 있어 이 프로세스 안에서만 불러온다.
-선택이 실제로 바뀔 때만 stdout JSONL 한 줄을 내보내고(그 밖에는 살아 있다는 신호 줄만), UI나 별도 창은 만들지 않는다.
+선택 변경·사용 목록·생존 신호를 서로 다른 접두어로 stdout에 보낸다.
 """
 
 from __future__ import annotations
@@ -17,11 +17,15 @@ from .resolve_bridge import (
     MVHUB_METADATA_KEY,
     _clip_file_path,
     _connect_resolve,
+    _panel_usage,
+    _strict_list,
+    _uid,
     parse_mvhub_clip_metadata,
 )
 
 
 RESULT_PREFIX = "MVHUB_RESOLVE_SELECTION="
+USAGE_PREFIX = "MVHUB_RESOLVE_USAGE="
 MAX_SELECTIONS = 200
 MAX_LINE_BYTES = 900 * 1024
 ACTIVE_SECONDS = 3.0
@@ -124,6 +128,100 @@ def serialize_selection(payload: dict[str, Any]) -> str:
             bounded = {"selected_count": payload.get("selected_count", 0), "selections": [], "truncated": True}
 
 
+class UsageScan:
+    def __init__(self, resolve):
+        self.resolve = resolve
+        self.project_id = ""
+        self.items = []
+        self.steps = self._scan()
+        self.work = 0.0
+
+    def _project(self):
+        project = self.resolve.GetProjectManager().GetCurrentProject()
+        uid = _uid(project)
+        if not uid.strip() or (self.project_id and uid != self.project_id) or project.IsRenderingInProgress() is not False:
+            raise RuntimeError
+        self.project_id = uid
+        return project
+
+    def _walk(self, project, collect):
+        bins, clips = {}, {}
+        pending = [("", project.GetMediaPool().GetRootFolder())]
+        while pending:
+            parent, folder = pending.pop()
+            uid = _uid(folder)
+            if not uid.strip() or uid in bins:
+                raise RuntimeError
+            bins[uid] = parent
+            pending.extend((uid, child) for child in _strict_list(folder.GetSubFolderList))
+            yield
+            for clip in _strict_list(folder.GetClipList):
+                clip_id = _uid(clip)
+                if not clip_id.strip() or clip_id in clips:
+                    raise RuntimeError
+                clips[clip_id] = uid
+                if collect:
+                    usage = _panel_usage(clip)
+                    if usage is None:
+                        raise RuntimeError
+                    if usage:
+                        mark = parse_mvhub_clip_metadata(clip.GetThirdPartyMetadata(MVHUB_METADATA_KEY))
+                        path = clip.GetClipProperty("File Path")
+                        if not isinstance(path, str):
+                            raise RuntimeError
+                        if path or mark:
+                            self.items.append({"file_path": path, **(mark or {})})
+                yield
+        return bins, clips
+
+    def _scan(self):
+        before = yield from self._walk(self._project(), True)
+        after = yield from self._walk(self._project(), False)
+        if before != after:
+            raise RuntimeError
+        return {"resolve_project_id": self.project_id, "name": str(self._project().GetName() or ""), "items": self.items}
+
+    def step(self, gate):
+        if not gate.acquire(0.0):
+            raise RuntimeError
+        started = time.monotonic()
+        try:
+            deadline = started + 0.035
+            self._project()
+            for _ in range(100):
+                if time.monotonic() >= deadline:
+                    break
+                try:
+                    next(self.steps)
+                except StopIteration as end:
+                    return end.value
+        except Exception as exc:
+            raise RuntimeError from exc
+        finally:
+            self.work += time.monotonic() - started
+            gate.release()
+        return None
+
+
+def usage_lines(report, scan):
+    header = {"complete": True, "scan": scan, "resolve_project_id": report["resolve_project_id"], "name": report["name"]}
+    encode = lambda value: json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+    size = MAX_LINE_BYTES - len(USAGE_PREFIX) - len(encode(header)) - 64
+    groups, used = [[]], 0
+    for item in report["items"]:
+        length = len(encode(item)) + 1
+        if length > size:
+            return []
+        if used + length > size:
+            groups.append([])
+            used = 0
+        groups[-1].append(item)
+        used += length
+    lines = [USAGE_PREFIX + encode({**header, "part": n, "total": len(groups), "items": items})
+             for n, items in enumerate(groups, 1)]
+    return lines if all(len(line) <= MAX_LINE_BYTES for line in lines) else []
+
+
 class _NoGate:
     def acquire(self, wait_seconds: float = 0.0) -> bool:
         return True
@@ -159,12 +257,18 @@ def main(gate: Any = None) -> int:
     no_manager_count = 0
     last_change = float("-inf")
     last_beat = float("-inf")
+    scan = None
+    scan_number = 0
+    next_scan = time.monotonic() + 3.0
     while True:
         if time.monotonic() - last_beat >= BEAT_SECONDS:
             print(BEAT_LINE, flush=True)
             last_beat = time.monotonic()
         try:
             if not gate.acquire(0.0):
+                if scan is not None:
+                    next_scan = time.monotonic() + max(3.0, scan.work * 10)
+                    scan = None
                 time.sleep(max(0.5, POLL_SECONDS))  # 다른 프로세스가 Resolve 를 바꾸는 중 — 이 바퀴는 읽지 않는다
                 continue
         except OSError:
@@ -195,6 +299,22 @@ def main(gate: Any = None) -> int:
             interval = max(0.5, interval)
         elif now - last_change >= ACTIVE_SECONDS:
             interval = max(IDLE_POLL_SECONDS, interval)
+        if scan is None and now >= next_scan and not payload.get("connection_state"):
+            scan = UsageScan(resolve)
+            scan_number += 1
+        if scan is not None:
+            try:
+                report = scan.step(gate) if not payload.get("connection_state") else None
+                done = report is not None or payload.get("connection_state")
+            except Exception:
+                done, report = True, None
+            if done:
+                next_scan = time.monotonic() + max(3.0, scan.work * 10)
+                scan = None
+                if report is not None:
+                    for line in usage_lines(report, scan_number):
+                        print(line, flush=True)
+            interval = max(0.0, (POLL_SECONDS if scan else interval) - (time.monotonic() - now))
         time.sleep(interval)
 
 

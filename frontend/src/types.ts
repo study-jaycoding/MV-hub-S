@@ -690,6 +690,7 @@ export interface ProgressMessage {
     | "credits_changed"
     | "flash"
     | "resolve_selection"
+    | "resolve_usage"
     | "open_generation";
   comment_id?: string;
   open_id?: string;

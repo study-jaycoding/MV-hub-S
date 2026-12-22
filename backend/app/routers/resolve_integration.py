@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from . import _assets_access, _proxy, assets
 from .. import active_account, config, repo
+from ..repo import resolve_usage
 from ..services import resolve_panel_installer
 from ..deps import (
     account_scope_uid,
@@ -155,6 +156,21 @@ async def _pinned_account_scope() -> AsyncIterator[str]:
     pin = await asyncio.to_thread(_capture_account_pin)
     with active_account.pinned_account_scope(pin) as account_key:
         yield account_key
+
+
+@router.get("/usage")
+def get_resolve_usage(request: Request):
+    _require_local_resolve(request)
+    if _proxy.is_shared_team_server():
+        raise HTTPException(403, "이 PC의 로컬 허브에서만 사용할 수 있습니다")
+    with active_account.pinned_account_scope():
+        result = resolve_usage.snapshot()
+        if config.AUTH_ENABLED:
+            key, _, projects, _ = resolve_selection_monitor._active_account_projects()
+            if not key or key != (request.state.account or {}).get("email"):
+                raise HTTPException(403, "연결한 계정이 다릅니다")
+            result["keys"] = [pair for pair in result["keys"] if pair[0] in projects]
+        return result
 
 
 @router.get("/script")

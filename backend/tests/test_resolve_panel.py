@@ -1453,6 +1453,18 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         integration._authorized_generations.assert_not_called()
 
 
+    async def test_stage_and_adopt_use_authorized_job(self):
+        self.gen["job_id"] = "public"
+        await self.target()
+        result = await route.post_stage(self.body(route.StageIn, seq=2, gen_ids=["g"]), self.request)
+        self.assertEqual(result["items"][0]["state"], "staged")
+        clip = self.pool.current.clips[0]
+        self.assertEqual(bridge._panel_raw_mark(clip)["job_id"], "public")
+        await self.prepare()
+        self.gen["job_id"] = "updated"
+        self.assertEqual((await self.adopt())["state"], "in_bin")
+        self.assertEqual(bridge._panel_raw_mark(clip)["job_id"], "updated")
+
     async def test_stage_authorized_cached_source_and_cut_sequence(self):
         await self.target()
         body = self.body(route.StageIn, seq=2, gen_ids=["g"])

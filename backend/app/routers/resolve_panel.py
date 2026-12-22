@@ -231,7 +231,7 @@ async def _operate(operation, body, request, ctx):
 
     ready = None
     if operation == "adopt":
-        await _authorized(body, request, [body.gen_id])
+        generations = await _authorized(body, request, [body.gen_id])
         recovery = [row for row in panel.records("adopt", ctx, body.resolve_project_id)
                     if row["gen_id"] == body.gen_id and row["project_id"] == body.project_id]
         defer_save = body.defer_save or any(row.get("defer_save") for row in recovery)
@@ -242,6 +242,7 @@ async def _operate(operation, body, request, ctx):
             return {"state": "not_prepared", "details": {}}
         payload = {"operation": operation, "project_id": body.project_id, "folder_path": body.folder_path,
                    "gen_id": body.gen_id, "resolve_project_id": body.resolve_project_id,
+                   "job_id": generations[0].get("job_id") or ready["item"].get("job_id"),
                    "manifest_root": ready["manifest_root"], "path": ready["item"]["local_path"], "defer_save": defer_save}
         after = None
         candidates = []
