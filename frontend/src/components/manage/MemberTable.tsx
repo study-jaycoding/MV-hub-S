@@ -448,9 +448,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const readFailedRef = useRef(false); // 마지막 조회가 실패했다 — 저장 결과와 함께 알린다
 
   const latestLoadRef = useRef<Promise<void>>(Promise.resolve());
+  const supersedeRef = useRef<(next: Promise<void>) => void>(() => {});
   const load = useCallback(() => {
     // 새 조회에 밀렸으면 그 조회까지 기다린다 — 저장 뒤 잠금은 마지막으로 읽은 뒤에 푼다
-    const newer = () => (latestLoadRef.current === run ? undefined : latestLoadRef.current);
+    const newer = () => (latestLoadRef.current === done ? undefined : latestLoadRef.current);
+    let supersede: (next: Promise<void>) => void = () => {};
+    const replaced = new Promise<void>((resolve) => { supersede = resolve; });
     const run: Promise<void> = (async () => {
       const requestId = ++requestRef.current;
       const epoch = epochRef.current;
@@ -502,8 +505,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         );
       }
     })();
-    latestLoadRef.current = run;
-    return run;
+    const done = Promise.race([run, replaced]); // 응답이 안 오는 옛 조회는 기다리지 않는다
+    supersedeRef.current(done);
+    supersedeRef.current = supersede;
+    latestLoadRef.current = done;
+    return done;
   }, [workspaceId, rolesRead]);
 
   useEffect(() => {
@@ -564,7 +570,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       const again = mismatched.includes(true) && !mismatchRef.current;
       mismatchRef.current = mismatched.includes(true);
       if (again) { void loadRef.current(); return; }
-      subsReadingRef.current = false;
+      subsReadingRef.current = mismatched.includes(true); // 어긋난 채면 메인 줄도 옛것일 수 있다
       savedRef.current = false;
       if (mainReadRef.current === epoch) rolesRead(settled.flatMap((result, index) => (result.status === "fulfilled" && !mismatched[index] ? result.value.projects.map((project) => project.id) : [])));
       setSubTables(mainSubs.map((id, index) => {
@@ -980,7 +986,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   };
   /** 서브를 다시 읽는 짧은 동안은 받지 않는다 — 단추를 흐리게 하면 주기 재조회마다 깜빡이므로 눌렀을 때만 알린다 */
   const subsReading = () => {
-    if (subsReadingRef.current) setNotice({ tone: "bad", text: "서브를 새로 읽는 중이라 보내지 않았습니다. 잠시 뒤 다시 눌러 주세요." });
+    if (subsReadingRef.current) setNotice({ tone: "bad", text: "메인과 서브를 모두 새로 읽기 전이라 보내지 않았습니다. 잠시 뒤 다시 눌러 주세요." });
     return subsReadingRef.current;
   };
   const toggleRole = (row: MemberTableRow, project: { id: string; name: string }, role: string) => {

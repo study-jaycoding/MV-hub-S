@@ -1724,7 +1724,7 @@ it("메인을 새로 읽고 서브를 다시 읽는 동안에는 옛 서브 줄�
   await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
   await act(async () => { roleButton("a", "A편", "Supervisor").click(); }); await settle();
   expect(mocks.setProjectRoles).not.toHaveBeenCalled();
-  expect(host.textContent).toContain("새로 읽는 중");
+  expect(host.textContent).toContain("새로 읽기 전");
   await act(async () => { release(); }); await settle();
   expect(host.querySelectorAll('table[aria-label="a 서브별 참여"] button.mtable-chip')).toHaveLength(0);
 });
@@ -1753,6 +1753,42 @@ it.each([["더해져도", [], ["creator"], "2명"], ["빠져도", ["creator"], [
   const joined = (roles: readonly string[]) => ({ projects: roles.length ? { pa: [...roles] } : {} });
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", joined(after))]) }, [row("a@x", joined(before)), row("a2@x", { uid: "u_a", ...joined(before) })]);
   expect(summaryOf("멤버 요약")).toContain(`프로젝트 참여${total}`);
+});
+
+it("메인에 바로 속한 프로젝트가 서브로 옮겨진 것을 알았는데 메인을 다시 읽지 못하면, 옛 메인 줄로도 역할을 보내지 않는다", async () => {
+  await reviewMain({ subB: subTable("subB", "B", 1, [row("a@x", { uid: "u_b" })]) });
+  const answer = mocks.memberTable.getMockImplementation()!;
+  let moved = false, mains = 0;
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    if (id === "main" && moved && ++mains > 1) throw new Error("offline");
+    const value: MemberTableData = await answer(id);
+    return id === "main" || moved ? { ...value, projects: [...value.projects, { ...value.projects[0], id: "pm", name: "직속편", workspace_id: id }] } : value;
+  });
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  await unfold("a");
+  expect(roleButton("a", "직속편", "PM")).toBeTruthy();
+  moved = true;
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={2} />); }); await settle(); await settle();
+  expect(mains).toBe(2);
+  await act(async () => { roleButton("a", "직속편", "PM").click(); }); await settle();
+  expect(mocks.projectMembers).not.toHaveBeenCalled();
+  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+});
+
+it("저장 뒤 첫 조회가 늦어도, 나중에 떠난 조회가 끝나면 역할 단추를 푼다", async () => {
+  serverRoles = { "p1|u_a": ["creator"] };
+  let slow = false;
+  mocks.memberTable.mockImplementation((_id?: string) => {
+    if (slow) { slow = false; return new Promise(() => {}); }
+    return Promise.resolve(table(1, [row("a@x", { projects: { p1: serverRoles["p1|u_a"] } })]));
+  });
+  await mount();
+  const chip = (role: string) => [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="멤버 관리"] button.mtable-chip')].find((item) => item.textContent === role);
+  mocks.setProjectRoles.mockImplementationOnce(async (...args: Parameters<typeof storeRoles>) => { slow = true; return storeRoles(...args); });
+  await act(async () => { chip("PM")!.click(); }); await settle();
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  expect(chip("PM")!.getAttribute("aria-pressed")).toBe("true");
+  expect(chip("Supervisor")!.disabled).toBe(false);
 });
 
 // 보통 서브 표와 메인의 펼친 칸이 같은 규칙 — 저장을 건 칸은 그 뒤에 새로 읽을 때까지 값을 보이지 않고, 저장 중에는 모든 역할 단추를 잠근다
