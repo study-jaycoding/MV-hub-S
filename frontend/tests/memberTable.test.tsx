@@ -1939,6 +1939,26 @@ it("못 읽은 서브가 있으면 읽은 곳의 잔여 0 을 확인된 잔여�
   expect(cells()[6]!.textContent).toBe("확인 안 됨");
 });
 
+it("읽은 서브와 못 읽은 서브의 프로젝트를 함께 거르면 0명으로 단정하지 않는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]), subB: null });
+  await pickOption("서브 필터", "subA");
+  expect(host.querySelector(".mtable-filter-count")!.textContent).toBe("1명");
+  await pickOption("프로젝트 참여 필터", "pb");
+  expect(host.querySelector(".mtable-filter-count")!.textContent).toBe("확인 안 됨");
+  expect(host.querySelector('table[aria-label="멤버 관리"] .mtable-empty')!.textContent).toBe("확인 안 됨");
+});
+
+it("서로 다른 계정이 작성자를 함께 써도, 저장 중인 역할은 그 프로젝트의 서브에만 얹는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", { uid: "u" })]), subB: subTable("subB", "B", 1, [row("b@x", { uid: "u" })]) },
+    [row("a@x", { uid: "u" }), row("b@x", { uid: null })]);
+  mocks.setProjectRoles.mockImplementation(() => new Promise(() => {}));
+  await unfold("a");
+  const chip = () => [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="a 서브별 참여"] button.mtable-chip')].find((item) => item.textContent === "Supervisor")!;
+  await act(async () => { chip().click(); }); await settle();
+  expect(chip().getAttribute("aria-pressed")).toBe("true");
+  expect(summaryOf("멤버 요약")).toContain("프로젝트 참여1명");
+});
+
 it("서브는 읽었지만 그 명단에 없는 사람의 역할 칸은 잠근다", async () => {
   await reviewMain({ subA: subTable("subA", "A", 1, [row("b@x")]) }, [row("a@x", { projects: { pa: ["creator"] } })]);
   await unfold("a");

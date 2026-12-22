@@ -370,8 +370,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const [readData, setData] = useState<MemberTableData | null>(null); // 서버에서 읽은 값 — 바꾼 역할은 여기에 섞지 않는다(아래 roleEdits)
   // 바꾼 프로젝트 역할 — 저장이 모두 끝난 뒤 떠난 새 조회가 올 때까지 읽은 값 위에 얹는다(보이는 값 = 다음 저장의 기준, 맞는지는 saveRoles 가 서버와 대조한다)
   const [roleEdits, setRoleEdits] = useState<RoleEdit[]>([]);
-  const withRoleEdits = <T extends { rows: MemberTableRow[] }>(source: T): T => ({
-    ...source, rows: roleEdits.reduce((rows, edit) => applyProjectRoles(rows, edit.uid, edit.projectId, edit.roles), source.rows),
+  const withRoleEdits = <T extends { rows: MemberTableRow[] }>(source: T, edits = roleEdits): T => ({
+    ...source, rows: edits.reduce((rows, edit) => applyProjectRoles(rows, edit.uid, edit.projectId, edit.roles), source.rows),
   });
   const data = readData && withRoleEdits(readData);
   const serverRolesRef = useRef(new Map<string, string[]>()); // 저장하며 확인한 서버 역할 — 뒤의 저장과 다시 읽기가 실패하면 이것을 보인다
@@ -1194,7 +1194,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     ?? data.projects.find((project) => project.workspace_id === sub.id)?.workspace_name ?? sub.id;
   // 지금 메인 목록의 서브마다 읽음·읽는 중·못 읽음(내린 서브의 옛 합본은 빠진다). 고른 서브가 목록에서 빠졌으면 전체로
   const liveSubs = mainSubStates(data.console_subs ?? [], subTables)
-    .map((sub) => (roleEdits.length && sub.table ? { ...sub, table: withRoleEdits(sub.table) } : sub));
+    .map((sub) => {
+      const edits = roleEdits.filter((edit) => data.projects.some((project) => project.id === edit.projectId && project.workspace_id === sub.id));
+      return edits.length && sub.table ? { ...sub, table: withRoleEdits(sub.table, edits) } : sub;
+    });
   const unreadSubs = liveSubs.filter((sub) => !sub.table);
   const unreadText = (subs: SubCreditTable[]) => (subs.some((sub) => sub.loading) ? "불러오는 중" : "확인 안 됨");
   const unreadNote = (subs: SubCreditTable[]) => `${subs.length}곳 ${subs.some((sub) => sub.loading) ? "불러오는 중" : "제외"}`;
@@ -1206,7 +1209,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const mainGroupFilter = mainFilter.group === UNASSIGNED || shownSubs.some((sub) => sub.table?.groups.some((group) => group.id === mainFilter.group))
     ? mainFilter.group : "";
   // 크레딧을 읽은 서브만 더한다(못 읽은 서브는 따로 줄). 못 읽은 서브에 누가 있는지 모르므로 개인 값의 '없음'·0 도 확인 안 됨이다
-  const shownUnread = shownSubs.filter((sub) => !sub.table);
+  const filterSub = data.projects.find((project) => project.id === filters.members.project)?.workspace_id; // 프로젝트 참여는 그 프로젝트의 서브가 안다
+  const shownUnread = unreadSubs.filter((sub) => shownSubs.includes(sub) || sub.id === filterSub);
   const creditUnread = shownSubs.filter((sub) => !sub.table?.credit);
   const mainPersons = mainCredit ? mainPeople(shownSubs.filter((sub) => sub.table?.credit)).filter((person) =>
     person.entries.some((entry) => matchesMemberQuery(entry.row, query))
