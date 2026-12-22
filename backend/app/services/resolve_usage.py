@@ -244,11 +244,11 @@ class UsageRecorder:
                 rows, local_ids = result
                 pairs = [_identify(item, paths, rows, projects, local_ids, request is not None) for item in items]
                 keys = {pair for item, pair in zip(items, pairs) if pair and not item.get("removed")}
-                unknown = sum(pair is None and not item.get("removed") for item, pair in zip(items, pairs))
+                unknown = [item for item, pair in zip(items, pairs) if pair is None and not item.get("removed")]
                 # 작업자가 뺀 것을 확인한 결과물. 다른 감소를 확인하는 중이거나 새 읽기가 기다리면 천천히 지우고, 그 새 읽기에 다시 놓은 것이 있으면(None) 지우지 않는다.
                 gone = {pair[1] for item, pair in zip(items, pairs) if pair and item.get("removed") and not pending}
                 removed = lambda: None if _returned(monitor, data) else set() if monitor._usage_next else gone
-                candidate = (data["name"], keys, unknown)
+                candidate = (data["name"], keys, unknown)  # 못 알아본 항목은 수가 같아도 다른 것이면 다시 센다 — 되돌린 것일 수 있다
                 started, finished = read
                 # 앞당긴 읽기가 잇달아 와도 처음 본 시각부터 잰다.
                 first = pending[1] if pending and pending[0] == candidate else finished
@@ -258,7 +258,7 @@ class UsageRecorder:
                     self.last = None
                     return None
                 with db.pinned_share_operation(operation):
-                    status = records.replace(rid, data["name"], keys, unknown, started - first >= _REPEAT_SECONDS, current, removed)
+                    status = records.replace(rid, data["name"], keys, len(unknown), started - first >= _REPEAT_SECONDS, current, removed)
         except Exception:
             if interrupted or not current():
                 self.last = None

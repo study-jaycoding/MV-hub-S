@@ -1046,10 +1046,10 @@ def test_reopened_project_waits_for_the_normal_scan(live):
     def reopen(_world):
         kept["manager"].project = kept["project"]
     times = [at for at, _ in live([(3.5, put(0)), (5.0, close), (9.0, reopen)], 16) if at > 5.0]
-    assert times[0] >= 11.5
+    assert times[0] >= 12.0
     # 다시 열자마자 넣은 것도 앞당기지 않는다
     times = [at for at, _ in live([(3.5, put(0)), (5.0, close), (9.0, reopen), (9.8, put(1))], 16) if at > 5.0]
-    assert times[0] >= 11.5
+    assert times[0] >= 12.0
 
 
 @pytest.mark.parametrize("back", [8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8])
@@ -1569,6 +1569,30 @@ def test_clip_put_back_but_not_yet_recognizable_keeps_its_mark(saved):
     for wait in range(15):
         at = 10.0 + wait * 0.1
         history = saved([(1.0, lay([0, 1])), (8.1, lay([1, None])), (at, blank), (at + 2.0, back)], 24)
+        assert all("g0" in marks for when, marks in history if when > at + 0.05), (at, history)
+
+
+def test_clip_put_back_in_place_of_an_unknown_one_keeps_its_mark(saved):
+    # g0 을 알 수 없는 클립으로 바꿨다가 확인 전에 되돌린다. g0 은 2초쯤 이름표 없이 경로만 보여, 알 수 없는 항목의 수는 그대로다.
+    kept = {}
+
+    def unknown(world, n):
+        world.clips[n].GetThirdPartyMetadata, world.clips[n].path = lambda *_: "", f"C:/elsewhere/{n}.mp4"
+
+    def swap(world):
+        lay([1, 4])(world)
+        unknown(world, 4)
+
+    def back(world):
+        lay([0, 1])(world)
+        kept.update(label=world.clips[0].GetThirdPartyMetadata, path=world.clips[0].path)
+        unknown(world, 0)
+
+    def known(world):
+        world.clips[0].GetThirdPartyMetadata, world.clips[0].path = kept["label"], kept["path"]
+    for wait in range(15):
+        at = 9.5 + wait * 0.2
+        history = saved([(1.0, lay([0, 1])), (7.1, swap), (at, back), (at + 2.5, known)], 26)
         assert all("g0" in marks for when, marks in history if when > at + 0.05), (at, history)
 
 
