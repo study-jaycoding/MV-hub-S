@@ -1667,6 +1667,74 @@ it("서브와 '그룹 없음'을 함께 고르면 고른 서브에서 그룹이 
   const emails = [...host.querySelectorAll('table[aria-label="멤버 관리"] > tbody > tr:not(.mtable-new-row)')].map((tr) => tr.children[1]?.textContent);
   expect(emails).toEqual(["a@x"]);
 });
+it("메인에서는 고칠 수 있어도 그 서브의 줄을 읽기 전·못 읽었을 때는 역할을 고치지 못한다", async () => {
+  let fail = () => {};
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", { projects: { pa: ["creator"] } })]) }, [row("a@x", { projects: { pa: ["creator"], pb: ["creator"] } })]);
+  const answer = mocks.memberTable.getMockImplementation()!;
+  mocks.memberTable.mockImplementation((id?: string) => (id === "subB" ? new Promise((_, reject) => { fail = () => reject(new Error("offline")); })
+    : answer(id).then((value: MemberTableData) => (id === "main" ? { ...value, console_subs: ["subA", "subB"] } : value))));
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); });
+  await settle();
+  await unfold("a");
+  const buttons = () => [...host.querySelectorAll('table[aria-label="a 서브별 참여"] > tbody > tr')].map((tr) => [tr.children[0].textContent, tr.querySelectorAll("button.mtable-chip").length > 0]);
+  expect(buttons()).toContainEqual(["B", false]);
+  await act(async () => { fail(); }); await settle();
+  expect(buttons()).toEqual([["A", true], ["B", false]]);
+});
+
+// 보통 서브 표와 메인의 펼친 칸이 같은 규칙 — 바꾼 역할은 저장이 끝난 뒤의 새 조회가 올 때까지 들고 있다
+const roleScreens = [["서브", "ws1"], ["메인", "main"]] as const;
+const roleScreen = async (workspaceId: string, roles: () => string[], read: () => Promise<void> = async () => {}) => {
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    const now = roles(); // 조회가 떠난 때의 서버 값
+    await read();
+    const person = [row("a@x", { projects: { p1: now } })];
+    if (id === "ws1") return table(1, person);
+    if (id === "subA") return { ...subTable("subA", "A", 1, person) };
+    const main = mainTable();
+    return { ...main, console_subs: ["subA"], rows: person, projects: [{ ...main.projects[0], workspace_id: "subA", workspace_name: "A" }] };
+  });
+  await mount(workspaceId); await settle();
+  if (workspaceId === "main") await unfold("a");
+  const button = (role: string) => [...host.querySelectorAll<HTMLButtonElement>('button.mtable-chip')].find((item) => item.textContent === role)!;
+  return {
+    button,
+    press: async (role: string) => { await act(async () => { button(role).click(); }); await settle(); },
+    reload: async (signal: number) => { await act(async () => { root.render(<MemberTable workspaceId={workspaceId} reloadSignal={signal} />); }); await settle(); },
+  };
+};
+
+it.each(roleScreens)("%s — 저장이 끝나기 전에 시작한 다시 읽기가 옛 역할을 돌려줘도 다음 역할이 앞의 것을 지우지 않는다", async (_label, workspaceId) => {
+  const releases: (() => void)[] = [];
+  mocks.setProjectRoles.mockImplementation(() => new Promise<never[]>((resolve) => { releases.push(() => resolve([])); }));
+  const screen = await roleScreen(workspaceId, () => ["creator"]);
+  await screen.press("Supervisor");
+  await screen.reload(1); // 저장 중에 떠나 저장 중에 돌아온 조회 = 옛 역할
+  expect(screen.button("Supervisor").getAttribute("aria-pressed")).toBe("true");
+  await screen.press("PM");
+  await act(async () => { releases[0](); }); await settle();
+  expect(mocks.setProjectRoles.mock.calls.map((call) => call[2].length)).toEqual([2, 3]);
+  expect(mocks.setProjectRoles.mock.calls[1][2]).toEqual(expect.arrayContaining(["creator", "supervisor"]));
+  await act(async () => { releases[1](); }); await settle();
+  expect(screen.button("Supervisor").getAttribute("aria-pressed")).toBe("false"); // 저장 뒤 새로 읽은 서버 값이 이긴다
+});
+
+it.each(roleScreens)("%s — 저장도 다시 읽기도 실패하면 실패한 역할을 남기지 않고, 새로 읽을 때까지 그 역할 칸을 잠근다", async (_label, workspaceId) => {
+  let offline = false;
+  const screen = await roleScreen(workspaceId, () => ["creator"], async () => { if (offline) throw new Error("offline"); });
+  mocks.setProjectRoles.mockImplementation(async () => { offline = true; throw new Error("save failed"); });
+  await screen.press("Supervisor");
+  expect(screen.button("Supervisor").getAttribute("aria-pressed")).toBe("false");
+  expect(screen.button("PM").disabled).toBe(true);
+  await screen.press("PM");
+  expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
+  offline = false;
+  await screen.reload(1);
+  expect(screen.button("PM").disabled).toBe(false);
+  mocks.setProjectRoles.mockResolvedValue([]);
+  await screen.press("PM");
+  expect(mocks.setProjectRoles.mock.calls[1][2]).not.toContain("supervisor");
+});
 it("메인 합본도 시스템 부트스트랩 계정을 싣지 않는다(메인 표와 같게 — Codex main 검토 P2-1)", async () => {
   const subA = subTable("subA", "A", 100, [row("a@x"), row("admin@millionvolt.com")]);
   mocks.memberTable.mockImplementation(async (id?: string) => (id === "subA" ? subA : { ...mainTable(), console_subs: ["subA"] }));
