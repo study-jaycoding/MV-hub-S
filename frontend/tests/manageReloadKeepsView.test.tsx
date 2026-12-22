@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CreditPoolSection } from "../src/components/manage/CreditPoolSection";
+import { useCreditPlan } from "../src/components/manage/useCreditPlan";
 import { WorkspaceUsageDashboard } from "../src/components/manage/WorkspaceUsageDashboard";
 import { BalanceLedger } from "../src/components/manage/console/BalanceLedger";
 import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
@@ -53,8 +54,9 @@ const deferred = <T,>() => {
 const plan = (balance: number) => ({ month: "2026-11", configured: true, groups: [], topups: [], history: [], pool: {
   monthly_topup: 100, used_month: 1, unknown_month: 0, balance, balance_seen_at: null, month_start_balance: null, month_start_day: null,
 } });
+const PoolCard = ({ workspaceId, reloadSignal }: { workspaceId: string; reloadSignal: number }) => <CreditPoolSection scope="all" {...useCreditPlan("all", workspaceId, reloadSignal)} />;
 const renderPool = async ({ workspaceId = "a", reloadSignal = 0 }: { workspaceId?: string; reloadSignal?: number } = {}) => {
-  await act(async () => root.render(<CreditPoolSection scope="all" workspaceId={workspaceId} reloadSignal={reloadSignal} />));
+  await act(async () => root.render(<PoolCard workspaceId={workspaceId} reloadSignal={reloadSignal} />));
   await settle();
 };
 const poolBalance = () => host.querySelector(".credit-pool-grid .left strong")?.textContent;

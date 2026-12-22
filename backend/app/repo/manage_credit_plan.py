@@ -918,6 +918,42 @@ def _write_topups_and_plan(
 
 
 # ── 대시보드 읽기 ─────────────────────────────────────────────────────────────
+def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, usage, today: str, anchor: int) -> list[dict[str, Any]]:
+    """대시보드에서 사람을 골랐을 때 보일 몫·사용(이번 기간). 사용량 표의 줄과 같은 creator_uid 로 잇고 **이메일은 싣지 않는다**.
+    한 uid 에 이메일이 둘이면 가입 계정 → 워크스페이스 멤버 → 생성 기록 순으로 하나만 쓴다."""
+    by_uid: dict[str, str] = {}
+    linked = conn.execute(
+        "SELECT creator_uid, email FROM account WHERE creator_uid IS NOT NULL ORDER BY created_at, email"
+    ).fetchall() + conn.execute(
+        "SELECT creator_uid, account_email FROM workspace_member WHERE workspace_id=? AND creator_uid IS NOT NULL ORDER BY account_email",
+        (workspace_id,),
+    ).fetchall()
+    here = {r[0] for r in conn.execute("SELECT account_email FROM workspace_member WHERE workspace_id=?", (workspace_id,))}
+    here |= {f["account_email"] for f in usage.facts}.union(*members.values())
+    for uid, email in [*map(tuple, linked), *((f.get("creator_uid"), f["account_email"]) for f in usage.facts)]:
+        if uid and email in here and "@" not in str(uid):  # acct:이메일 같은 uid 는 주소가 그대로 드러난다
+            by_uid.setdefault(uid, email)
+    group_of = {email: group for group in groups for email in members.get(group["id"], set())}
+    out = []
+    for uid, email in by_uid.items():
+        group = group_of.get(email)
+        period = _group_period(group) if group else "month"
+        spent = range_usage(usage, workspace_id, {email}, period_start(today, period, anchor), period_end(today, period, anchor))
+        quota, source = _member_quota(email, group, members.get(group["id"], set()) if group else set(), quotas)
+        out.append({
+            "creator_uid": uid,
+            "group_id": group["id"] if group else None,
+            "limit_period": period,
+            "quota": None if quota is None else _shown(quota),
+            "quota_source": source,
+            "used_period": _shown(spent["used"]),
+            "unknown_period": spent["unknown_count"],
+            "remaining": None if quota is None else _shown(quota - spent["used"]),
+            "period_usage": usage_metadata(spent),
+        })
+    return out
+
+
 def _hidden_emails(conn, workspace_id: str) -> set[str]:
     return {r[0] for r in conn.execute(
         "SELECT account_email FROM workspace_hf_member WHERE workspace_id=? AND hidden_at IS NOT NULL",
@@ -954,6 +990,10 @@ def plan_view(workspace_id: str, viewer: Optional[tuple[str, str]] = None) -> di
             ).fetchall()
         ] if viewer is None else []
         usage = usage_snapshot(conn, workspace_id, today, groups, _plan_anchor(plan))
+        member_rows = (
+            _member_usage_rows(conn, workspace_id, groups, members, quotas, usage, today, _plan_anchor(plan))
+            if viewer is None else []
+        )
     configured = plan is not None or bool(groups)
     anchor = _plan_anchor(plan)
     recurring = _plan_recurring(plan)
@@ -1026,7 +1066,9 @@ def plan_view(workspace_id: str, viewer: Optional[tuple[str, str]] = None) -> di
             "topups_month": _topup_summary(topups, cycle_start, cycle_end),  # 이번 충전 달 긴급 충전 합·횟수
         },
         "groups": [_group_summary(g, members.get(g["id"], set()), usage, today, anchor, quotas) for g in groups],
+        "members": member_rows,
         "unassigned": {
+            "group_id": UNASSIGNED_GROUP,  # 사용량 조회의 group_id 로 그대로 쓴다. 이 키가 없는 옛 서버에선 화면이 줄을 못 누르게 둔다
             "member_count": len(available - assigned_emails - hidden),
             "used_month": _shown(un_used),
             "unknown_month": un_unknown,
@@ -1041,6 +1083,26 @@ def plan_view(workspace_id: str, viewer: Optional[tuple[str, str]] = None) -> di
     }
 
 
+UNASSIGNED_GROUP = "__none__"  # '그룹 없음' 줄의 id(실제 그룹 id 는 uuid hex 라 겹치지 않는다)
+
+
+def _unassigned_emails(conn, workspace_id: str) -> list[str]:
+    """어느 그룹에도 없는 이메일 — 가입 계정·워크스페이스 멤버·이 공간에 생성 기록이 있는 계정 중에서."""
+    from .. import manage_db
+
+    known = {r[0] for r in conn.execute(
+        "SELECT email FROM account UNION SELECT account_email FROM workspace_member WHERE workspace_id=?", (workspace_id,)
+    )}
+    with manage_db.get_connection() as facts:
+        known |= {r[0] for r in facts.execute(
+            "SELECT DISTINCT account_email FROM team_generation_fact WHERE workspace_scope='team' AND workspace_id=?", (workspace_id,)
+        )}
+    assigned = {r[0] for r in conn.execute(
+        "SELECT account_email FROM workspace_credit_group_member WHERE workspace_id=?", (workspace_id,)
+    )}
+    return sorted(known - assigned)
+
+
 def group_emails(workspace_id: str, group_id: str) -> Optional[list[str]]:
     """그룹에 배정된 이메일 목록. 그 그룹이 이 워크스페이스 것이 아니면 **None**(라우터가 404 로 바꾼다).
 
@@ -1049,6 +1111,8 @@ def group_emails(workspace_id: str, group_id: str) -> Optional[list[str]]:
     """
     with get_connection() as conn:
         _ensure_schema(conn)
+        if group_id == UNASSIGNED_GROUP:
+            return _unassigned_emails(conn, workspace_id)
         owns = conn.execute(
             "SELECT 1 FROM workspace_credit_group WHERE id=? AND workspace_id=?", (group_id, workspace_id)
         ).fetchone()

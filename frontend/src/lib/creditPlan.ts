@@ -120,6 +120,7 @@ export interface MyModelPolicy {
 }
 
 export interface CreditUnassigned {
+  group_id?: string; // 사용량 조회에 넘길 id — 없으면 그 조회를 모르는 구서버
   month_usage?: UsageBasis;
   member_count: number;
   used_month: number;
@@ -139,6 +140,19 @@ export interface CreditPlanView {
   topups?: CreditTopup[]; // 매니저만 · 최근 3개월 긴급 충전(최근순)
   history?: BalancePoint[]; // 매니저만 · 최근 60일
   my_group?: CreditGroupSummary | null; // 멤버만(null=배정 전)
+  members?: CreditMemberUsage[]; // 매니저만 · 사람별 몫(이번 기간) — 구서버는 없음
+}
+
+export interface CreditMemberUsage {
+  creator_uid: string;
+  group_id: string | null;
+  limit_period: LimitPeriod;
+  quota: number | null; // null = 제한 없음 또는 그룹 없음
+  quota_source: "manual" | "auto" | "none";
+  used_period: number;
+  unknown_period: number;
+  remaining: number | null;
+  period_usage?: UsageBasis;
 }
 
 export interface CreditPlanMember {
@@ -250,6 +264,31 @@ export function dayDiff(from: string, to: string): number {
   return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86_400_000);
 }
 
+/** day 가 속한 한도 기간의 첫날 — 백엔드 manage_credit_plan.period_start 와 같은 규칙(주=월요일, 월=충전 기준일·없는 날짜는 월말). */
+export function periodStartDay(day: string, period: LimitPeriod, topupDay = 1): string {
+  if (period === "day") return day;
+  const [y, m, d] = day.split("-").map(Number);
+  if (period === "week") return addDays(day, -((new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7));
+  const anchor = (month: number) => new Date(Date.UTC(y, month, Math.min(topupDay, new Date(Date.UTC(y, month + 1, 0)).getUTCDate())))
+    .toISOString().slice(0, 10);
+  return day >= anchor(m - 1) ? anchor(m - 1) : anchor(m - 2);
+}
+
+/** 날마다 쓴 양 → 한도 기간마다 0부터 다시 쌓은 양. days 는 기간 첫날부터 빈 날 없이 이어져 있어야 한다. */
+export function accumulateByPeriod(
+  days: { bucket: string; credits: number }[], period: LimitPeriod, topupDay = 1,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  let start = "", sum = 0;
+  for (const { bucket, credits } of days) {
+    const from = periodStartDay(bucket, period, topupDay);
+    sum = from === start ? sum + credits : credits;
+    start = from;
+    out.set(bucket, sum);
+  }
+  return out;
+}
+
 /** 잔액 그래프에 마우스를 올린 날의 정보 — 확인한 날이면 그 값과 앞 확인 대비 변화·그 사이 추가·쓴 양,
  *  확인이 없는 날이면 앞뒤 확인을 이은 값(observed=false). 첫 확인 전·마지막 확인 뒤는 null. */
 export interface BalanceTip {
@@ -327,18 +366,13 @@ export function projectDepletion(history: BalancePoint[], lookbackDays = 7, toda
   return { perDay, daysLeft, depleteDay: addDays(last.day, Math.ceil(daysLeft)) };
 }
 
-/** 차트 세로축 최대값 — 눈금 4칸이 1·2·2.5·5·10 단위가 되는 깔끔한 수(잔액·기간 그래프 공용, 0 이면 0). */
-export function chartScaleMax(value: number): number {
-  if (value <= 0) return 0;
-  const rawStep = value / 4;
-  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
-  const normalized = rawStep / magnitude;
-  const niceStep = normalized <= 1 ? 1
-    : normalized <= 2 ? 2
-      : normalized <= 2.5 ? 2.5
-        : normalized <= 5 ? 5
-          : 10;
-  return niceStep * magnitude * 4;
+/** 눈금 4칸의 끝값 — 값이 그래프를 거의 채우도록 촘촘한 둥근 수에서 고른다. whole = 생성 수(소수 눈금 금지) */
+export function chartScaleMax(value: number, whole = false): number {
+  const need = Math.max(value / 4, whole ? 1 : 0);
+  if (need <= 0) return 0;
+  const unit = 10 ** Math.floor(Math.log10(need));
+  const step = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((ratio) => ratio * unit >= need * 0.999999 && (!whole || Number.isInteger(ratio * unit))) ?? 10;
+  return step * unit * 4;
 }
 
 // ── 숫자 입력(천 단위 구분) ────────────────────────────────────────────────

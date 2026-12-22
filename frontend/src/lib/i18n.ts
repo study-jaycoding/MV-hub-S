@@ -743,7 +743,7 @@ const EN: Record<string, string> = {
   "사용량 조회 범위가 바뀌었습니다. 다시 확인해 주세요.": "The usage scope has changed. Please check again.",
   "선택한 사용량을 불러오지 못했습니다.": "Could not load the selected usage data.",
   "사용량 추이를 불러오지 못했습니다.": "Could not load usage trends.",
-  "전체 적용 해제": "Turn off Apply to all",
+  "기간을 그래프에만 적용": "Apply the period to the chart only",
   "힉스필드 명단 형식을 확인할 수 없습니다.": "Could not verify the Higgsfield member list format.",
   "힉스필드에 연결하지 못했습니다. CLI 로그인을 확인해 주세요.": "Could not connect to Higgsfield. Check your CLI sign-in.",
   "힉스필드에서 정보를 읽지 못했습니다.": "Could not read information from Higgsfield.",

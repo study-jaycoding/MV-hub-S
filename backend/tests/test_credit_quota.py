@@ -17,6 +17,7 @@ from pathlib import Path
 
 from app import db, manage_db, repo
 from app.repo import manage
+from app.routers import manage as manage_router
 from app.repo import manage_credit_plan as plan_repo
 
 
@@ -145,6 +146,39 @@ class CreditQuotaTests(unittest.TestCase):
         manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 130)])
         view = plan_repo.plan_view("ws1", viewer=("u_a", "a@x"))["my_group"]
         self.assertEqual(view["my_remaining"], -30)
+
+    def test_manager_view_carries_each_persons_share_without_email(self) -> None:
+        """대시보드에서 사람을 고르면 보일 몫 — creator_uid 로 잇고, 이메일은 싣지 않고, 일반 멤버 응답엔 없다."""
+        s = self._group(1000, ["a@x", "b@x"], quotas={"a@x": 600})
+        manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 150)])
+        manage_db.upsert_facts("c@x", "u_c", [_fact("g2", "c@x", "u_c", 7)])
+        manage_db.upsert_facts("d@x", "d@x", [_fact("g3", "d@x", "d@x", 3)])  # uid 자체가 주소인 옛 기록
+        view = plan_repo.plan_view("ws1")
+        rows = {m["creator_uid"]: m for m in view["members"]}
+        gid = s["groups"][0]["id"]
+        pick = lambda uid: tuple(rows[uid][k] for k in ("group_id", "quota", "quota_source", "used_period", "remaining"))
+        self.assertEqual(pick("u_a"), (gid, 600, "manual", 150, 450))
+        self.assertEqual(pick("u_b"), (gid, 1000, "auto", 0, 1000))
+        self.assertEqual(pick("u_c"), (None, None, "none", 7, None))
+        self.assertNotIn("@", str(view["members"]))
+        self.assertNotIn("members", plan_repo.plan_view("ws1", viewer=("u_a", "a@x")))
+
+    def test_unassigned_row_filters_people_without_a_group(self) -> None:
+        """'그룹 없음' 줄 — 배정된 사람은 빠지고, 그룹 사용 + 그룹 없음 사용 = 전체. 전원 배정이면 빈 결과(전체로 새지 않음)."""
+        s = self._group(1000, ["a@x"])
+        gid, none = s["groups"][0]["id"], plan_repo.plan_view("ws1")["unassigned"]["group_id"]
+        manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 150)])
+        manage_db.upsert_facts("c@x", "u_c", [_fact("g2", "c@x", "u_c", 7)])
+        manage_db.upsert_facts("left@x", "u_left", [_fact("g3", "left@x", "u_left", 5)])  # 가입 계정이 없는 옛 기록
+        total = lambda **f: manage_router.team_overview(_request(), workspace_id="ws1", **f)["totals"]["credits"]
+        self.assertEqual((total(group_id=gid), total(group_id=none), total()), (150, 12, 162))
+        self.assertEqual(plan_repo.plan_view("ws1")["unassigned"]["used_month"], 12)
+        with db.get_connection() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO workspace_credit_group_member(workspace_id, account_email, group_id) VALUES('ws1',?,?)",
+                [(e, gid) for e in ("b@x", "c@x", "left@x")],
+            )
+        self.assertEqual(total(group_id=none), 0)
 
     def test_boundaries(self) -> None:
         with self.subTest("모두 덮어씀 — 몫 합계는 덮어쓴 값의 합, 기본 몫은 한도 그대로"):
