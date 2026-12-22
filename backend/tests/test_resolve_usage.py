@@ -1168,7 +1168,7 @@ def saved(live, store, clock):
             conn.execute("DELETE FROM resolve_usage_report")
         if before:
             accept(store, report(rid, [{"generation_id": gid, "file_path": ""} for gid in before]))
-        parts, history, count, lookup = _UsageParts(), [], itertools.count(1), resolve_usage._lookup
+        parts, history, count, lookup, number = _UsageParts(), [], itertools.count(1), resolve_usage._lookup, [0]
 
         def marks():
             with db.get_connection() as conn:
@@ -1176,6 +1176,9 @@ def saved(live, store, clock):
 
         def sink(line, world):
             data, read = parts.feed(line.encode(), 0)
+            if parts.scan != number[0] + 1:  # 감시기와 같다: 번호가 끊기면 확인을 처음부터 다시 한다
+                store._usage.pending.clear()
+            number[0] = parts.scan
             clock[0] = world.now[0]
             failing = next(count) in fail
             resolve_usage._lookup = Mock(side_effect=OSError) if failing else lookup
@@ -1661,11 +1664,45 @@ def test_random_timeline_edits_never_remove_a_used_mark(saved):
                     if steps[at] == "group":
                         here.append(None)
             plan.append((at, lay(here, there, wrong=misread if start <= at < end else ())))
-        history = saved(plan, 27, cost=pick.choice([0.0, 0.002, 0.03]))
+        history = saved(plan, 34, cost=pick.choice([0.0, 0.002, 0.03]))
         assert all({"g0", "g1"} <= marks for at, marks in history if at > 3), (seed, history)
         assert history[-1][1] == {f"g{n}" for n in {*here, *there} - {None}}, (seed, history)
         quick += sum(any(at < seen <= at + 1.5 and key not in marks for seen, marks in history) for at, key in cuts)
     assert quick >= 15  # 빠른 길이 살아 있는지만 본다
+
+
+def test_switching_timelines_starts_the_confirmation_again(saved):
+    # 확인을 기다리는 사이 다시 넣고 다른 타임라인으로 간다. 거기서 읽는 순간 사용이 잠깐 0 이다.
+    for n in range(12):
+        away = 10.8 + n * 0.05
+        history = saved([(1.0, lay([0, 1])), (8.1, lay([1, None])), (away - 0.1, lay([0, 1, None], wrong=[0])),
+                         (away, tab("t2", lay([1], [0], wrong=[0]))), (away + 1.5, lay([1], [0]))], 24)
+        assert all("g0" in marks for at, marks in history if at > 5), (away, history)
+    # 정말 뺐으면 옮겨 간 타임라인에서도 끝내 사라진다.
+    history = saved([(1.0, lay([0, 1])), (8.1, lay([1, None])), (10.8, tab("t2", lay([1])))], 30)
+    assert history[-1][1] == {"g1"}
+
+
+def test_slow_timeline_calls_do_not_stop_the_scan(saved):
+    def slow(world):
+        real = world.project.GetCurrentTimeline
+
+        def read():
+            world.now[0] += 0.04
+            return real()
+        world.project.GetCurrentTimeline = read
+    history = saved([(1.0, lay([0, 1])), (6.5, slow), (8.1, lay([0, 1, 2])), (30.0, lay([1, 2]))], 60)
+    assert {"g0", "g1", "g2"} in [marks for at, marks in history if at < 20] and history[-1][1] == {"g1", "g2"}, history
+
+
+def test_scheduled_read_does_not_shorten_the_rest_after_a_quick_one(live, starts):
+    # 200개 × 5ms = 읽기 1초. 앞당긴 읽기와 정기 읽기가 잇따른 뒤 또 편집한다.
+    live([], 60, count=200, cost=0.005, first=True)
+    due = starts[2]
+    starts.clear()
+    live([(due - 1.5, put(50, "0")), (due + 1.5, put(50, "0"))], 60, count=200, cost=0.005, first=True)
+    quick, _, again = [at for at in starts if at > due - 1.6][:3]
+    assert quick < due and 4.0 <= again - quick <= 6.0, (due, starts)
 
 
 def test_clip_put_back_just_before_the_second_read_keeps_its_mark(saved):

@@ -262,8 +262,8 @@ class UsageScan:
                 tab = ""
             self.moved = self.moved or self.tab not in (None, tab)
             self.tab = tab
-            for _ in range(100):
-                if time.monotonic() >= deadline:
+            for n in range(100):
+                if n and time.monotonic() >= deadline:  # 앞의 조회만으로 시간이 다 가도 한 걸음은 나아간다
                     break
                 try:
                     next(self.steps)
@@ -431,6 +431,8 @@ def main(gate: Any = None) -> int:
             if last and (not shape or base is None or shape[1:3] != base[1:3]):
                 # 다른 타임라인에 다녀온 사이 옮기거나 새로 놓았을 수 있다 — 사라진 것을 뺀 것으로 보지 않는다.
                 last.held, last.unsure = None, ended
+            if shape and base and shape[1:3] != base[1:3]:
+                scan_number += 1  # 번호를 건너뛰면 기록기도 기다리던 확인을 처음부터 다시 한다
             if shape and (base is None or (shape[1] == base[1] and shape[2] != base[2])):
                 base = shape  # 타임라인 탭만 바뀐 것은 편집이 아니다
             edited = bool(shape and shape != base and ended >= quick_at)
@@ -454,11 +456,13 @@ def main(gate: Any = None) -> int:
                 # 뺀 것이 분명하지 않은 감소는 3초 넘게 떨어져 한 번 더 같아야 지운다(UsageRecorder). 그 한 번만 덜 쉬고 읽는다.
                 shrunk = report is not None and last is not None and len(scan.items) < len(last.items)
                 rest = ended + max(3.0, pause if shrunk else scan.work * 10)
-                quick_at = rest if report is None else ended + pause * quick
+                quick_at = rest if report is None else max(quick_at, ended + pause * quick)
                 # 앞당겨 읽은 결과가 그대로면 잡혀 있던 정기 스캔을 미루지 않는다 — 뺀 것의 두 번째 읽기나 늦게 바뀐 사용 값이 거기서 잡힌다.
                 kept = quick and started < next_scan and report is not None and last is not None and scan.items == last.items
                 next_scan = max(ended + scan.work, min(next_scan, rest)) if kept else rest  # 그래도 읽은 만큼은 쉰다
                 if report is not None:
+                    if scan.moved or last and scan.tab != last.tab:
+                        scan_number += 1  # 위와 같다 — 읽는 도중이나 모양을 못 읽은 사이에 옮긴 것
                     base, last = basis, scan
                     for line in usage_lines(report, scan_number, started, ended):
                         print(line, flush=True)
