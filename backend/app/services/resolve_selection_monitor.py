@@ -25,6 +25,7 @@ from .async_tools import to_thread_non_abandon
 from .resolve_queue import run_non_abandon
 from .resolve_selection_worker import MAX_LINE_BYTES, MAX_SELECTIONS, RESULT_PREFIX, USAGE_PREFIX
 from .resolve_usage import UsageRecorder
+from .resolve_usage_team import UsagePublisher
 from .resolve_status_runner import launch_window_active, resolve_compatible_interpreter
 from .resolve_transfer import manifest_generation_entries, manifest_source_roots
 from .win_job import CREATE_SUSPENDED, new_process_job as _new_job
@@ -131,11 +132,14 @@ class ResolveSelectionMonitor:
             float, str, tuple[str, ...], dict[str, Path]
         ] | None = None
 
-    def start(self, usage_request=None) -> None:
+    def start(self, usage_request=None, usage_reconnect=lambda: 0) -> None:
         if self._task and not self._task.done():
             return
         self._stopping = False
         self._usage_request = usage_request
+        self._usage.publisher = UsagePublisher(usage_request, usage_reconnect) if usage_request else None
+        if self._usage.publisher:
+            self._usage.publisher.tick(self)
         self._task = asyncio.create_task(self._run(), name="resolve-selection-monitor")
 
     async def stop(self) -> None:
@@ -635,6 +639,11 @@ class ResolveSelectionMonitor:
             return
         return payload if isinstance(payload, dict) else None
 
+    def share_changed(self):
+        publisher = self._usage.publisher
+        if publisher:
+            publisher.share_changed()
+
     def _usage_epoch(self):
         return self._process_epoch, active_account.account_epoch(), db.pool_state_nowait()
 
@@ -779,6 +788,8 @@ class ResolveSelectionMonitor:
         restart_index = 0
         next_process_check = 0.0
         while not self._stopping:
+            if self._usage.publisher:
+                self._usage.publisher.tick(self)
             stats = await manager.stats()
             if self._held() or stats.get("connections", 0) <= 0:
                 await self._reap()

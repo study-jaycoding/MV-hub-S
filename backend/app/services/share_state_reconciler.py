@@ -21,6 +21,7 @@ from fastapi import HTTPException
 
 from .. import active_account, db, repo
 from .operational_logging import log_event
+from .resolve_selection_monitor import selection_monitor
 
 
 # 계층 경계(services→routers import 금지 — test_architecture_boundaries) 때문에 라우터
@@ -374,6 +375,8 @@ def _apply_observed_local(
         held_anchors=held_anchors,
     )
     if result == repo.SHARE_STATE_APPLY_APPLIED:
+        if bool(intent.get("base_shared")) != bool(observed.get("shared")):
+            selection_monitor.share_changed()
         saved = repo.get_share_state_intent(str(intent["intent_id"])) or {}
         touch_generation_telemetry(saved.get("local_id"))
     return result
