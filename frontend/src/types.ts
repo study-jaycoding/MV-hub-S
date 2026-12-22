@@ -569,6 +569,7 @@ export interface AssetComment {
   id: string;
   author: string;
   author_name: string | null;
+  author_role?: string | null; // 이름 앞 역할 알약(Director·Supervisor·Manager) — 옛 서버는 칸이 없다
   text: string;
   created_at: string;
   parent_id: string | null; // 답글이면 부모 id

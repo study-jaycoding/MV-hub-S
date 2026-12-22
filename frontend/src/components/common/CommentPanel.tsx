@@ -89,10 +89,18 @@ export interface CommentMedia {
   videoUrl?: string; // 영상 원본 — 생성 카드처럼 포스터를 깔고 마우스를 올리면 재생(Jay 11-09)
 }
 
+// 이름 앞에 보이는 역할 셋(Jay 12-22 시안 A) — 그 밖의 역할·모르는 값은 표시하지 않는다.
+const ROLE_TAGS = new Map([
+  ["production_director", "Director"],
+  ["supervisor", "Supervisor"],
+  ["product_manager", "Manager"],
+]);
+
 export interface CommentPanelItem {
   id: string;
   author: string;
   author_name: string | null;
+  author_role?: string | null;
   text: string;
   created_at: string;
   parent_id: string | null;
@@ -183,6 +191,7 @@ export function CommentPanel<T extends CommentPanelItem>({
   const [overPreview] = useState(() => !embedded && !!document.querySelector(".media-preview"));
   const [editingId, setEditingId] = useState<string | null>(null);
   const [replyingId, setReplyingId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null); // 누른 글 — 그 글 밑에만 답글·수정·삭제가 나온다(Jay 12-22)
   // 답글·수정 칸을 연 회차 — 보내는 중 칸의 열쇠에 넣는다. 창 옮기기는 회차를 잇고, 닫았다 다시 연 칸은 같은 코멘트라도 새 회차다(독립 리뷰 M1 재확인).
   //  이미 열린 칸의 단추를 다시 눌러서는 올리지 않는다 — 같은 입력칸의 열쇠만 바뀌어 창을 옮기면 잠금을 못 이어받았다(독립 리뷰 M2)
   const [openRound, setOpenRound] = useState(0);
@@ -344,6 +353,7 @@ export function CommentPanel<T extends CommentPanelItem>({
 
   const renderRow = (c: T, isReply: boolean, replyToName: string | null) => {
     const mine = c.author === myId;
+    const role = ROLE_TAGS.get(c.author_role ?? "");
     // 깊은 후손까지 본다 — 중간 답글을 지워도 그 아래(남의 답글·내 비공개)가 고아가 되는 건 같다.
     const deepChildren = fullTree.descendantsOf(c.id);
     const lockedByReply = deepChildren.some((ch) => ch.author !== myId);
@@ -358,6 +368,7 @@ export function CommentPanel<T extends CommentPanelItem>({
           (isReply ? " reply" : "") +
           (c.unread ? " unread" : "") +
           (c.private ? " private" : "") +
+          (c.id === openId ? " is-open" : "") +
           (c.id === flash?.id ? " is-target" : "")
         }
         title={
@@ -367,44 +378,23 @@ export function CommentPanel<T extends CommentPanelItem>({
               ? "클릭해 확인 (새 코멘트)"
               : undefined
         }
-        onClick={
-          c.unread && onSeen
-            ? (e) => {
-                if ((e.target as HTMLElement).closest("button, input, form")) return;
-                onSeen(c);
-              }
-            : undefined
-        }
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest("button, input, form")) return;
+          setOpenId(c.id);
+          if (c.unread) onSeen?.(c);
+        }}
       >
         <div className="cmt-meta">
-          {c.unread && <span className="cmt-new">NEW</span>}
-          {c.private && <span className="cmt-priv-tag">비공개</span>}
+          {role && <span className={`cmt-role cmt-role-${c.author_role}`} title={role} role="img" aria-label={role}>{role[0]}</span>}
           <span className="cmt-author">{c.author_name || "팀원"}</span>
           {replyToName && <span className="cmt-replyto">↳ {replyToName}</span>}
           <span className="cmt-when">{fmtWhen(c.created_at)}</span>
-          <div className="cmt-acts">
-            <button onClick={() => { if (replyingId !== c.id) setOpenRound((n) => n + 1); setReplyingId(c.id); setEditingId(null); }}>답글</button>
-            {mine && !lockedByReply && (
-              <>
-                <button onClick={() => { if (editingId !== c.id) setOpenRound((n) => n + 1); setEditingId(c.id); setReplyingId(null); }}>수정</button>
-                {!lockedByPrivateChild && (
-                  <button onClick={() => onDelete(c.id)}>삭제</button>
-                )}
-              </>
-            )}
-            {mine && (lockedByReply || lockedByPrivateChild) && (
-              <span
-                className="cmt-lock"
-                title={
-                  lockedByReply
-                    ? "답글이 달려 수정·삭제 불가"
-                    : "비공개 답글이 달려 있어 삭제 불가 — 비공개 답글을 먼저 지우세요"
-                }
-              >
-                🔒
-              </span>
-            )}
-          </div>
+          {(c.unread || c.private) && (
+            <span className="cmt-tags">
+              {c.unread && <span className="cmt-new">NEW</span>}
+              {c.private && <span className="cmt-priv-tag">비공개</span>}
+            </span>
+          )}
         </div>
 
         {editingId === c.id ? (
@@ -429,6 +419,30 @@ export function CommentPanel<T extends CommentPanelItem>({
           <div className="cmt-text">{c.text}</div>
         )}
         {renderExtra?.(c)}
+
+        <div className="cmt-acts">
+          <button onClick={() => { if (replyingId !== c.id) setOpenRound((n) => n + 1); setReplyingId(c.id); setEditingId(null); }}>답글</button>
+          {mine && !lockedByReply && (
+            <>
+              <button onClick={() => { if (editingId !== c.id) setOpenRound((n) => n + 1); setEditingId(c.id); setReplyingId(null); }}>수정</button>
+              {!lockedByPrivateChild && (
+                <button onClick={() => onDelete(c.id)}>삭제</button>
+              )}
+            </>
+          )}
+          {mine && (lockedByReply || lockedByPrivateChild) && (
+            <span
+              className="cmt-lock"
+              title={
+                lockedByReply
+                  ? "답글이 달려 수정·삭제 불가"
+                  : "비공개 답글이 달려 있어 삭제 불가 — 비공개 답글을 먼저 지우세요"
+              }
+            >
+              🔒
+            </span>
+          )}
+        </div>
 
         {replyingId === c.id && (
           <form
