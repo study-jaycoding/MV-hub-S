@@ -1200,11 +1200,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const unreadNote = (subs: SubCreditTable[]) => `${subs.length}곳 ${subs.some((sub) => sub.loading) ? "불러오는 중" : "제외"}`;
   // 서브를 더한 값 — 못 읽은 서브가 있으면 0·'없음'이라고 하지 않고, 더한 값에는 뺀 곳 수를 적는다
   const subTotal = (value: string, empty: boolean, missing = unreadSubs) => (!missing.length ? value : empty ? unreadText(missing) : `${value} (${unreadNote(missing)})`);
+  const atLeast = (count: number) => `${count}개${unreadSubs.length ? " 이상" : ""}`;
   const subFilter = liveSubs.some((sub) => sub.id === mainFilter.sub) ? mainFilter.sub : "";
   const shownSubs = liveSubs.filter((sub) => !subFilter || sub.id === subFilter);
   const mainGroupFilter = mainFilter.group === UNASSIGNED || shownSubs.some((sub) => sub.table?.groups.some((group) => group.id === mainFilter.group))
     ? mainFilter.group : "";
   // 크레딧을 읽은 서브만 더한다(못 읽은 서브는 따로 줄). 못 읽은 서브에 누가 있는지 모르므로 개인 값의 '없음'·0 도 확인 안 됨이다
+  const shownUnread = shownSubs.filter((sub) => !sub.table);
   const creditUnread = shownSubs.filter((sub) => !sub.table?.credit);
   const mainPersons = mainCredit ? mainPeople(shownSubs.filter((sub) => sub.table?.credit)).filter((person) =>
     person.entries.some((entry) => matchesMemberQuery(entry.row, query))
@@ -1212,7 +1214,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     && usagePass(person.used) && !(filters.credits.usage === "unused" && creditUnread.length)) : [];
   const orUnread = (known: boolean, text: ReactNode) => (known || !creditUnread.length ? text : <span className="mtable-muted">{unreadText(creditUnread)}</span>);
   // 멤버 시트 — 서브 하나에 한 줄(그룹 현황)·사람 하나에 한 줄. 그룹 현황과 합계는 필터와 무관하게 전체 기준이다.
-  const members = mainMemberSheet ? mainMembers(data.rows, activeProjects, liveSubs) : [];
+  const members = data.console_subs ? mainMembers(data.rows, activeProjects, liveSubs) : [];
   const shownMembers = members.filter((member) => accountPass(member.row)
     && (!subFilter || member.places.includes(subFilter))
     && (mainGroupFilter === UNASSIGNED
@@ -1767,7 +1769,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           </select>
         ) : null}
         {filtersActive ? <button type="button" onClick={clearSheetFilters}>필터 해제</button> : null}
-        <span className="mtable-filter-count">{sheet === "projects" ? `${filteredProjects.length}개` : mainMemberSheet ? `${shownMembers.length}명` : mainView ? `${mainPersons.length}명` : `${rows.length}명`}</span>
+        <span className="mtable-filter-count">{sheet === "projects" ? `${filteredProjects.length}개` : mainMemberSheet ? subTotal(`${shownMembers.length}명`, !shownMembers.length, shownUnread)
+              : mainView ? subTotal(`${mainPersons.length}명`, !mainPersons.length, creditUnread) : `${rows.length}명`}</span>
       </div>
       {sheet === "members" ? (
         <>
@@ -1810,11 +1813,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                             <span className="mtable-chips">
                               {member.places.slice(0, 3).map((id) => <WorkspaceBadge key={id} name={placeName(id)} />)}
                               {member.places.length > 3 ? <b className="mtable-muted">+{member.places.length - 3}</b> : null}
-                              {!member.places.length ? <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span> : null}
+                              {unreadSubs.length || !member.places.length
+                                ? <span className="mtable-muted">{!unreadSubs.length ? "없음" : member.places.length ? unreadNote(unreadSubs) : unreadText(unreadSubs)}</span> : null}
                             </span>
                           </td>
-                          <td className="num">{joined ? `${joined}개` : !row.project_editable ? <span className="mtable-muted">연결 전</span> : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
-                          <td className="num">{member.groupCount ? `${member.groupCount}개` : <span className="mtable-muted">{member.groupCount === null ? unreadText(unreadSubs) : "없음"}</span>}</td>
+                          <td className="num">{joined ? atLeast(joined) : !row.project_editable && !unreadSubs.length ? <span className="mtable-muted">연결 전</span> : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
+                          <td className="num">{member.groupCount ? atLeast(member.groupCount) : <span className="mtable-muted">{member.groupCount === null ? unreadText(unreadSubs) : "없음"}</span>}</td>
                         </tr>
                         {openRows.has(key) ? (
                           <tr className="mtable-detail">
@@ -1827,7 +1831,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     );
                   })}
                   {!shownMembers.length ? (
-                    <tr><td className="mtable-empty" colSpan={8}>{query || filtersActive ? "검색 결과가 없습니다." : "표시할 멤버가 없습니다."}</td></tr>
+                    <tr><td className="mtable-empty" colSpan={8}>{shownUnread.length ? unreadText(shownUnread) : query || filtersActive ? "검색 결과가 없습니다." : "표시할 멤버가 없습니다."}</td></tr>
                   ) : null}
                   {memberAddRow(3)}
                 </tbody>
@@ -2102,7 +2106,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                 {creditUnread.map((sub) => (
                   <tr key={`error:${sub.id}`}><td className="mtable-off" colSpan={8}>{subName(sub)} — {sub.loading ? "크레딧을 불러오는 중" : `크레딧을 불러오지 못했습니다${sub.error ? ` (${sub.error})` : ""}`}</td></tr>
                 ))}
-                {!mainPersons.length && !creditUnread.some((sub) => sub.loading) ? <tr><td className="mtable-empty" colSpan={8}>{query || filtersActive ? "검색 결과가 없습니다." : "표시할 크레딧 사용량이 없습니다."}</td></tr> : null}
+                {!mainPersons.length && !creditUnread.length ? <tr><td className="mtable-empty" colSpan={8}>{query || filtersActive ? "검색 결과가 없습니다." : "표시할 크레딧 사용량이 없습니다."}</td></tr> : null}
               </tbody>
             </table>
           </div>

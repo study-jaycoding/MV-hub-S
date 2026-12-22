@@ -1541,11 +1541,11 @@ it("메인 멤버 시트 = 한 줄 요약 + 펼치기 — 서브마다 그룹 �
   expect(host.querySelector('[aria-label="그룹 요약"]')!.textContent).toBe("서브3곳그룹3개 (1곳 제외)그룹에 든 사람2명 (1곳 제외)");
   const people = () => lines("멤버 관리").filter((cells) => cells.length === 8).map((cells) => [cells[1], cells[3], ...cells.slice(5)]);
   expect(people()).toEqual([
-    ["a@x", "확인", "AB", "1개", "1개"], // 힉스필드 = 메인 줄이 아니라 속한 서브 모두 확인
-    ["b@x", "확인", "B", "확인 안 됨", "1개"], // 못 읽은 서브의 줄에만 참여가 있을 수 있다
-    ["c@x", "—", "C", "1개", "확인 안 됨"],
-    ["d@x", "확인 전", "A", "연결 전", "확인 안 됨"],
-    ["new@x", "확인", "B", "확인 안 됨", "확인 안 됨"], // 메인 표에 없는 사람도 빠지지 않는다
+    ["a@x", "—", "AB1곳 제외", "1개 이상", "1개 이상"], // 못 읽은 서브에서는 어떤지 모른다
+    ["b@x", "—", "B1곳 제외", "확인 안 됨", "1개 이상"], // 못 읽은 서브의 줄에만 참여가 있을 수 있다
+    ["c@x", "—", "C1곳 제외", "1개 이상", "확인 안 됨"],
+    ["d@x", "확인 전", "A1곳 제외", "확인 안 됨", "확인 안 됨"],
+    ["new@x", "—", "B1곳 제외", "확인 안 됨", "확인 안 됨"], // 메인 표에 없는 사람도 빠지지 않는다
   ]);
 
   await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="A 그룹 자세히"]')!.click(); });
@@ -1841,6 +1841,9 @@ it("메인 승인 인원과 탭의 멤버 수도 서브에만 있는 사람까�
   await reviewMain({ subA }, [row("a@x")]);
   expect(summaryOf("멤버 요약")).toContain("MV Hub 승인2명");
   expect(tab()).toBe("멤버 2");
+  await openSheet("크레딧 관리"); await settle();
+  expect(tab()).toBe("멤버 2");
+  await openSheet("멤버"); await settle();
   await act(async () => { root.unmount(); }); root = createRoot(host);
   await reviewMain({ subA, subB: null }, [row("a@x")]);
   expect(summaryOf("멤버 요약")).toContain("MV Hub 승인2명 (1곳 제외)");
@@ -1881,7 +1884,20 @@ it("메인 목록에 새로 들어온 서브는 응답이 올 때까지 '읽는 
   expect(summaryOf("그룹 요약")).toContain("1개 (1곳 불러오는 중)");
   await pickOption("서브 필터", "subB");
   await pickOption("그룹 필터", [...host.querySelectorAll<HTMLOptionElement>('[aria-label="그룹 필터"] option')].find((option) => option.textContent === "그룹 없음")!.value);
-  expect(host.querySelector(".mtable-filter-count")!.textContent).toBe("0명");
+  expect(host.querySelector(".mtable-filter-count")!.textContent).toBe("불러오는 중");
+  expect(host.querySelector('table[aria-label="멤버 관리"] .mtable-empty')!.textContent).toBe("불러오는 중");
+});
+
+it("한 서브에서 확인된 사람도 못 읽은 서브가 있으면 힉스필드 확인·참여 수를 확정값으로 적지 않는다", async () => {
+  const line = () => [...host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children].map((td) => td.textContent).filter((_, index) => [3, 5, 6, 7].includes(index));
+  const subA = subTable("subA", "A", 1, [row("a@x", { projects: { pa: ["creator"] }, group_id: "subA-g" })]);
+  const main = [row("a@x", { is_available: false })]; // 힉스필드 = 메인 줄이 아니라 속한 서브 모두 확인
+  await reviewMain({ subA, subB: subTable("subB", "B", 1, []) }, main);
+  expect(line()).toEqual(["확인", "A", "1개", "1개"]);
+  await act(async () => { root.unmount(); }); root = createRoot(host);
+  await reviewMain({ subA, subB: null }, main);
+  expect(line()).toEqual(["—", "A1곳 제외", "1개 이상", "1개 이상"]);
+  expect(host.querySelector(".mtable-filter-count")!.textContent).toBe("1명 (1곳 제외)");
 });
 
 it("못 읽은 서브가 있으면 개인 크레딧의 '그룹 없음'·0 을 확인된 값처럼 적거나 거르지 않는다", async () => {

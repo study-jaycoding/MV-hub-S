@@ -153,6 +153,15 @@ it.each([
   expect(!!host.querySelector(".credit-chart .projection")).toBe(expected);
 });
 
+it("추이 그래프 — 아직 오지 않은 날에는 사용 0 이 아니라 오지 않은 날이라고 적는다", async () => {
+  const rows = ["2026-12-22", "2026-12-23"].map((bucket, index) => ({ bucket, count: index ? 0 : 2, credits: index ? 0 : 30 }));
+  await act(async () => root.render(<UsageTrendChart rows={rows} unit="recent" metric="credits" chargeDays={[]} today="2026-12-22" message="" top={null} />));
+  await act(async () => host.querySelector<SVGRectElement>(".hit")!.focus());
+  expect(text(".credit-chart-tip")).toContain("생성 수2개");
+  await act(async () => { host.querySelector(".hit")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+  expect(text(".credit-chart-tip")).toBe("12월 23일 (수)아직 오지 않은 날입니다");
+});
+
 it("크레딧 풀 — 빈 그룹은 한 줄·인당 크레딧 머리, 소진 알약, 잔액 그래프에 올리면 그날 정보 상자", async () => {
   mocks.creditPlan.mockResolvedValue({
     month: todayLocal().slice(0, 7), configured: true, topups: TOPUPS, history: HISTORY,

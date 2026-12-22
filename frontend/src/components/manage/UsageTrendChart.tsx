@@ -227,7 +227,7 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
           {tip?.topups.length ? <span><b>{`추가 크레딧 · ${tip.topups.length}회`}</b><em className="up">{`+${n(tip.topups.reduce((total, topup) => total + topup.credits, 0))}`}</em></span> : null}
           {tip?.topups.filter((topup) => topup.note).map((topup) => <small key={topup.id}>{`${shortDay(topup.day)} 메모 · ${topup.note}`}</small>)}
           {sum != null ? <span><b>누적 사용</b><em>{n(sum)}</em></span> : null}
-          {message ? null : (
+          {isFuture(hover!) ? <small>아직 오지 않은 날입니다</small> : message ? null : (
             <>
               <span><b>{daily ? "그날 쓴 크레딧" : "쓴 크레딧"}</b><em>{n(row.credits)}</em></span>
               <span><b>생성 수</b><em>{(row.count || 0).toLocaleString()}개</em></span>

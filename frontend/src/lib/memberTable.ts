@@ -189,7 +189,7 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
       row, entries, unread,
       places: [...inOrder, ...[...belongs].filter((id) => !inOrder.includes(id))],
       groupCount: unread.length || (!count && missing.length) ? null : count,
-      available: checks.includes(false) ? false : !checks.length || unread.length || checks.includes(null) ? null : true,
+      available: checks.includes(false) ? false : !checks.length || missing.length || checks.includes(null) ? null : true,
     };
   });
 }
