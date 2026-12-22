@@ -925,6 +925,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   };
   const availableMembers = (options: Member[], projectId: string) => options.filter((member) =>
     !data?.rows.some((row) => row.uid === member.uid && Object.prototype.hasOwnProperty.call(row.projects, projectId))
+    && !unreadRoles.some((cell) => cell.uid === member.uid && cell.projectId === projectId) // 확인 안 된 칸은 추가로도 고치지 않는다
   );
 
   const startMemberAdd = async () => {
@@ -973,8 +974,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     return { ...current, uid, roles: roles.length ? roles : ["creator"], error: "" };
   });
 
-  // 창을 연 뒤 다시 읽어 후보에서 빠진 계정은 고른 것으로 치지 않는다(칸에는 보이지 않는다)
-  const addable = Boolean(memberAdd && availableMembers(memberAdd.options, memberAdd.projectId).some((member) => member.uid === memberAdd.uid));
+  // 창을 연 뒤 다시 읽어 후보에서 빠진 계정·프로젝트는 고른 것으로 치지 않는다(칸에는 다른 것이 보인다)
+  const addable = Boolean(memberAdd && data?.projects.some((project) => project.id === memberAdd.projectId && !project.archived)
+    && availableMembers(memberAdd.options, memberAdd.projectId).some((member) => member.uid === memberAdd.uid));
   const saveMemberAdd = () => {
     if (!memberAdd || !addable || !memberAdd.projectId || !memberAdd.roles.length || memberAdd.saving || !inScope || rolesLocked || busyRef.current) return;
     const pending = memberAdd;
@@ -1183,12 +1185,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   // 저장한 뒤 새로 읽지 못한 칸 — 그 사람의 참여 수·합계·필터에서 옛 역할을 쓰지 않는다
   const rolesUnknown = unreadRoles.filter((cell) => (cell.failed || !rolesLocked) && activeProjects.some((project) => project.id === cell.projectId));
   const filterUnknown = rolesUnknown.filter((cell) => cell.projectId === filters.members.project);
-  const accountPass = (row: MemberTableRow, uids = [row.uid]) => {
+  const accountPass = (row: MemberTableRow, uid = row.uid) => {
     const filter = filters.members;
     return matchesMemberQuery(row, query)
       && (!filter.status || (row.status ?? "none") === filter.status)
       && (!filter.role || row.global_roles.includes(filter.role))
-      && (!filter.project || (Boolean(row.projects[filter.project]?.length) && !filterUnknown.some((cell) => uids.includes(cell.uid))));
+      && (!filter.project || (Boolean(row.projects[filter.project]?.length) && !filterUnknown.some((cell) => cell.uid === uid)));
   };
   const rows = data.rows.filter((row) => {
     if (sheet === "projects") return true;
@@ -1231,8 +1233,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const orUnread = (known: boolean, text: ReactNode) => (known || !creditUnread.length ? text : <span className="mtable-muted">{unreadText(creditUnread)}</span>);
   // 멤버 시트 — 서브 하나에 한 줄(그룹 현황)·사람 하나에 한 줄. 그룹 현황과 합계는 필터와 무관하게 전체 기준이다.
   const members = data.console_subs ? mainMembers(data.rows, activeProjects, liveSubs) : [];
-  const memberUids = (member: MainMember) => [member.row.uid, ...member.entries.map((entry) => entry.row.uid)];
-  const shownMembers = members.filter((member) => accountPass(member.row, memberUids(member))
+  // 역할은 그 프로젝트가 속한 서브의 줄이 보고한 작성자의 것이다(서브마다 다를 수 있다). 그 서브의 줄이 없으면 메인 줄
+  const roleUid = (member: MainMember, projectId: string) => {
+    const home = data.projects.find((project) => project.id === projectId)?.workspace_id;
+    return (member.entries.find((entry) => entry.sub.id === home)?.row ?? member.row).uid;
+  };
+  const shownMembers = members.filter((member) => accountPass(member.row, roleUid(member, filters.members.project))
     && (!subFilter || member.places.includes(subFilter))
     && (mainGroupFilter === UNASSIGNED
       // 서브를 골랐으면 그 서브의 배정만 본다(못 읽은 서브는 '없음'이라고 할 수 없다)
@@ -1843,7 +1849,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                                 ? <span className="mtable-muted">{!unreadSubs.length ? "없음" : member.places.length ? unreadNote(unreadSubs) : unreadText(unreadSubs)}</span> : null}
                             </span>
                           </td>
-                          <td className="num">{rolesUnknown.some((cell) => memberUids(member).includes(cell.uid)) ? <span className="mtable-muted">확인 안 됨</span> : joined ? atLeast(joined) : !row.project_editable && !member.entries.some((entry) => entry.row.project_editable) && !unreadSubs.length ? <span className="mtable-muted">연결 전</span> : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
+                          <td className="num">{rolesUnknown.some((cell) => roleUid(member, cell.projectId) === cell.uid) ? <span className="mtable-muted">확인 안 됨</span> : joined ? atLeast(joined) : !row.project_editable && !member.entries.some((entry) => entry.row.project_editable) && !unreadSubs.length ? <span className="mtable-muted">연결 전</span> : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
                           <td className="num">{member.groupCount ? atLeast(member.groupCount) : <span className="mtable-muted">{member.groupCount === null ? unreadText(unreadSubs) : "없음"}</span>}</td>
                         </tr>
                         {openRows.has(key) ? (

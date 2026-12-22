@@ -1851,6 +1851,48 @@ it("고른 계정이 새로 읽은 표에서 이미 참여 중이면 '멤버 추
   expect(mocks.setProjectRoles).not.toHaveBeenCalled();
 });
 
+it("고른 프로젝트가 새로 읽은 표에서 빠지면 '멤버 추가'를 잠근다", async () => {
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  const first = table(1, [row("a@x")]);
+  mocks.memberTable.mockResolvedValue(first);
+  await mount(); await openMemberAdd();
+  mocks.memberTable.mockResolvedValue({ ...first, projects: [{ ...first.projects[0], id: "p9", name: "다른편" }] });
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  expect(host.querySelector<HTMLButtonElement>("button.mtable-add")!.disabled).toBe(true);
+  await submitMemberAdd();
+  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+});
+
+it("확인 안 된 역할 칸은 '멤버 추가'로도 저장하지 않는다", async () => {
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  let offline = false;
+  mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x")]); });
+  mocks.setProjectRoles.mockImplementationOnce(async () => { offline = true; throw new Error("save failed"); });
+  await mount();
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="멤버 관리"] button.mtable-chip')].find((chip) => chip.textContent === "PM")!.click(); }); await settle();
+  await openMemberAdd();
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="추가할 가입 계정"]')!.textContent).not.toContain("a@x");
+  await submitMemberAdd();
+  expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
+});
+
+it("확인 안 된 역할은 그 프로젝트가 속한 서브의 작성자로만 가린다 — 다른 서브에서 같은 작성자를 쓰는 사람은 필터에 남는다", async () => {
+  await reviewMain({
+    subA: subTable("subA", "A", 1, [row("a@x", { uid: "X" }), row("b@x", { uid: "Y", projects: { pa: ["creator"] } })]),
+    subB: subTable("subB", "B", 1, [row("b@x", { uid: "X" })]),
+  }, [row("a@x", { uid: "X" }), row("b@x", { uid: "Y" })]);
+  const answer = mocks.memberTable.getMockImplementation()!;
+  let saved = false;
+  mocks.memberTable.mockImplementation((id?: string) => (saved && id === "main" ? Promise.reject(new Error("offline")) : answer(id)));
+  mocks.setProjectRoles.mockImplementation(async (...args: Parameters<typeof storeRoles>) => { saved = true; return storeRoles(...args); });
+  await unfold("a");
+  await act(async () => { roleButton("a", "A편", "PM").click(); }); await settle();
+  await pickOption("프로젝트 참여 필터", "pa");
+  const list = host.querySelector('table[aria-label="멤버 관리"] > tbody')!.textContent;
+  expect(list).toContain("b@x");
+  expect(list).not.toContain("a@x");
+});
+
 it("메인 목록이 오래됐어도 '멤버 추가'는 보내기 직전 서버의 참여자를 보고, 이미 참여 중이면 역할을 덮어쓰지 않는다", async () => {
   mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });
