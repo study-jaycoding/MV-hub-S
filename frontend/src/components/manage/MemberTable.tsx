@@ -127,8 +127,8 @@ interface PlanningDraft {
   touched: Partial<Record<Exclude<keyof Planning, "project_id"> | "budgetInput", true>>;
 }
 
-/** 저장을 걸었고 그 뒤로 아직 새로 읽지 못한 역할 칸 */
-interface RoleCell { uid: string; projectId: string }
+/** 저장을 걸었고 그 뒤로 아직 새로 읽지 못한 역할 칸. failed = 다시 읽기까지 끝났는데도 못 읽었다(다음 저장이 걸릴 때 적는다) */
+interface RoleCell { uid: string; projectId: string; failed?: boolean }
 
 // 렌더 폴더 칸 — 이 PC 설정(서브스페이스 폴더 창과 같은 API·규칙)
 interface FolderCell { root: string; initial: string; selected: string; state: "loading" | "ready" | "saving" | "saved" | "error"; error?: string }
@@ -574,6 +574,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
 
   // 저장 한 건 — 걸 때와 끝날 때 epoch 를 올려 그 사이의 조회를 무효로 만든다.
   const save = (operation: () => Promise<void>, retained?: { key: string; label: string }) => {
+    if (!busyRef.current) setUnreadRoles((cells) => cells.map((cell) => ({ ...cell, failed: true })));
     epochRef.current += 1;
     savingRef.current += 1;
     savedRef.current = true;
@@ -895,7 +896,6 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const saveRoles = (uid: string, project: { id: string; name: string }, name: string, base: string[] | null, roles: string[],
     { done, fail }: { done?: () => void; fail?: (reason: unknown) => void } = {}) => {
     if (busyRef.current) return;
-    setUnreadRoles((cells) => [...cells, { uid, projectId: project.id }]);
     save(async () => {
       try {
         const now = (await api.projectMembers(project.id)).find((member) => member.uid === uid)?.roles ?? null;
@@ -911,6 +911,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       done?.();
       setNotice({ tone: "ok", text: `저장됨 · ${project.name} (${name})` });
     });
+    setUnreadRoles((cells) => [...cells, { uid, projectId: project.id }]);
   };
   const toggleRole = (row: MemberTableRow, project: { id: string; name: string }, role: string) => {
     const uid = row.uid;
@@ -972,8 +973,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     return { ...current, uid, roles: roles.length ? roles : ["creator"], error: "" };
   });
 
+  // 창을 연 뒤 다시 읽어 후보에서 빠진 계정은 고른 것으로 치지 않는다(칸에는 보이지 않는다)
+  const addable = Boolean(memberAdd && availableMembers(memberAdd.options, memberAdd.projectId).some((member) => member.uid === memberAdd.uid));
   const saveMemberAdd = () => {
-    if (!memberAdd || !memberAdd.uid || !memberAdd.projectId || !memberAdd.roles.length || memberAdd.saving || !inScope || rolesLocked || busyRef.current) return;
+    if (!memberAdd || !addable || !memberAdd.projectId || !memberAdd.roles.length || memberAdd.saving || !inScope || rolesLocked || busyRef.current) return;
     const pending = memberAdd;
     const member = pending.options.find((item) => item.uid === pending.uid);
     const project = data?.projects.find((item) => item.id === pending.projectId);
@@ -1178,7 +1181,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     return usage !== "unknown" || Boolean(used && used.unknown > 0);
   };
   // 저장한 뒤 새로 읽지 못한 칸 — 그 사람의 참여 수·합계·필터에서 옛 역할을 쓰지 않는다
-  const rolesUnknown = rolesLocked ? [] : unreadRoles.filter((cell) => activeProjects.some((project) => project.id === cell.projectId));
+  const rolesUnknown = unreadRoles.filter((cell) => (cell.failed || !rolesLocked) && activeProjects.some((project) => project.id === cell.projectId));
   const filterUnknown = rolesUnknown.filter((cell) => cell.projectId === filters.members.project);
   const accountPass = (row: MemberTableRow, uids = [row.uid]) => {
     const filter = filters.members;
@@ -1402,7 +1405,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   // 저장하고 새로 읽지 못한 칸 — 옛 값도 고른 값도 보이지 않는다
   const roleUnread = (uid: string | null, projectId: string) => unreadRoles.some((cell) => cell.uid === uid && cell.projectId === projectId);
   const projectRoles = (row: MemberTableRow, project: { id: string; name: string }) => roleUnread(row.uid, project.id)
-    ? <span className="mtable-muted">{rolesLocked ? "저장 중" : "확인 안 됨"}</span> : <>
+    ? <span className="mtable-muted">{rolesUnknown.some((cell) => cell.uid === row.uid && cell.projectId === project.id) ? "확인 안 됨" : "저장 중"}</span> : <>
     {/* 역할을 안 고른 것과 헷갈리지 않게 — 들어가 있지 않으면 '참여 안 함', 올리면 역할 단추(누르면 참여) */}
     {isJoined(row, project.id) ? null : <span className="mtable-not-joined-label">참여 안 함</span>}
     <div className="mtable-role-grid mtable-role-grid-project">
@@ -1455,7 +1458,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             })}
           </div>
           <div className="mtable-member-add-actions">
-            <button type="button" className="mtable-add mtable-member-add-action" disabled={rolesLocked || !memberAdd.uid || !memberAdd.roles.length || memberAdd.loading || memberAdd.saving} onClick={saveMemberAdd}>{memberAdd.saving ? "추가 중" : rolesLocked ? "저장 중" : "추가"}</button>
+            <button type="button" className="mtable-add mtable-member-add-action" disabled={rolesLocked || !addable || !memberAdd.roles.length || memberAdd.loading || memberAdd.saving} onClick={saveMemberAdd}>{memberAdd.saving ? "추가 중" : rolesLocked ? "저장 중" : "추가"}</button>
             <button type="button" className="mtable-cancel mtable-member-add-action" disabled={memberAdd.saving} onClick={() => setMemberAdd(null)}>취소</button>
           </div>
           {memberAdd.error ? <span className="mtable-inline-error" role="alert">{memberAdd.error}</span> : null}
