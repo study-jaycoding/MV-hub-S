@@ -1888,6 +1888,8 @@ it("프로젝트를 메인으로 옮긴 직후, 메인 명단에 없는 계정�
 it.each([
   ["프로젝트가 다른 서브로 옮겨졌으면", true],
   ["그 서브의 작성자가 바뀌었으면", false],
+  ["그 서브를 다시 읽지 못했으면", "failed"],
+  ["그 서브가 목록에서 빠졌으면", "dropped"],
 ] as const)("줄 서 있던 역할 저장은 그사이 읽은 표에서 %s 보내지 않는다", async (_label, moved) => {
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x"), row("c@x")]), subB: subTable("subB", "B", 1, [row("a@x", { uid: "u_other" })]) }, [row("a@x"), row("c@x")]);
   await unfold("a"); await unfold("c");
@@ -1896,7 +1898,8 @@ it.each([
   await act(async () => { roleButton("c", "A편", "PM").click(); }); await settle();
   await act(async () => { roleButton("a", "A편", "PM").click(); }); await settle();
   const answer = mocks.memberTable.getMockImplementation()!;
-  mocks.memberTable.mockImplementation((id?: string) => answer(id).then((table: MemberTableData) => (moved
+  mocks.memberTable.mockImplementation((id?: string) => (moved === "failed" && id === "subA" ? Promise.reject(new Error("offline")) : answer(id)).then((table: MemberTableData) => (moved === "failed" ? table
+    : moved === "dropped" ? (id === "main" ? { ...table, console_subs: ["subB"] } : table) : moved
     ? { ...table, projects: id === "subA" ? [] : [...table.projects.filter((project) => project.id !== "pa"), { ...table.projects[0], id: "pa", name: "A편", workspace_id: "subB", workspace_name: "B" }] }
     : id === "subA" ? { ...table, rows: [row("a@x", { uid: "u_new" }), row("c@x")] } : table)));
   await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
@@ -1922,6 +1925,10 @@ it("응답만 실패한 저장은, 메인을 다시 읽지 못했어도 서브�
   await openSheet("프로젝트"); await settle(); await openSheet("멤버"); await settle();
   if (!host.querySelector('table[aria-label="a 서브별 참여"]')) await unfold("a");
   expect(roleButton("a", "A편", "PM").getAttribute("aria-pressed")).toBe("true");
+  mocks.projectMembers.mockImplementationOnce(async () => { throw new Error("offline"); }); // 다음 저장도 확인·메인 다시 읽기에 실패
+  await act(async () => { roleButton("a", "A편", "Creator").click(); }); await settle();
+  expect(roleButton("a", "A편", "PM").getAttribute("aria-pressed")).toBe("true");
+  expect(roleButton("a", "A편", "Creator").getAttribute("aria-pressed")).toBe("false");
 });
 
 it("합계는 못 읽은 서브와 읽는 중인 서브를 따로 센다", async () => {

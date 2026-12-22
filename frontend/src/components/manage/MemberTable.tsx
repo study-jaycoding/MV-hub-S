@@ -376,11 +376,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   });
   const data = readData && withRoleEdits(readData);
   const serverRolesRef = useRef(new Map<string, string[]>()); // 저장하며 확인한 서버 역할 — 뒤의 저장과 다시 읽기가 실패하면 이것을 보인다
-  const settleRoleEdits = useCallback((projectIds: string[]) => {
+  /** 새로 읽은 프로젝트의 편집을 푼다. keepMain = 메인 표는 아직 옛것이라 메인 줄에는 얹은 채 둔다 */
+  const settleRoleEdits = useCallback((projectIds: string[], keepMain = false) => {
     for (const key of serverRolesRef.current.keys()) if (projectIds.some((id) => key.startsWith(`${id}|`))) serverRolesRef.current.delete(key);
     setRoleEdits((current) => {
-      const next = current.filter((edit) => !projectIds.includes(edit.projectId));
-      return next.length === current.length ? current : next;
+      if (!current.some((edit) => projectIds.includes(edit.projectId))) return current;
+      return keepMain ? current.map((edit) => (projectIds.includes(edit.projectId) ? { ...edit, mainOnly: true } : edit)) : current.filter((edit) => !projectIds.includes(edit.projectId));
     });
   }, []);
   const [error, setError] = useState("");
@@ -526,8 +527,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       if (left() || epochRef.current !== epoch) return;
       // 메인 표가 옛것이면(다시 읽기 실패) 서브 명단에 없는 사람의 저장한 역할이 사라지므로 메인 줄에만 얹은 채 둔다
       const fresh = saved ? settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])) : [];
-      if (mainReadRef.current === epoch) settleRoleEdits(fresh);
-      else if (fresh.length) setRoleEdits((edits) => edits.map((edit) => (fresh.includes(edit.projectId) ? { ...edit, mainOnly: true } : edit)));
+      settleRoleEdits(fresh, mainReadRef.current !== epoch);
       setSubTables(mainSubs.map((id, index) => {
         const result = settled[index];
         return result.status === "fulfilled" ? { id, table: withoutSystemRows(result.value), error: "" } : { id, table: null, error: errorText(result.reason) };
@@ -901,9 +901,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       const now = dataRef.current;
       if (!now || now.workspace_id !== place) return false; // 다른 워크스페이스를 보고 있다 — 대조할 새 표가 없다
       const latest = now.projects.find((item) => item.id === project.id);
-      const rows = subTablesRef.current?.find((sub) => sub.id === home)?.table?.rows ?? (now.console_subs?.includes(home ?? "") ? null : now.rows); // null = 그 서브 표가 지금 없다
-      return !latest || latest.workspace_id !== home
-        || Boolean(email && rows && !rows.some((row) => row.email === email && row.uid === uid && row.project_editable));
+      if (!latest || latest.workspace_id !== home) return true;
+      if (!email) return false;
+      let rows: MemberTableRow[] | undefined = now.rows;
+      if (now.console_subs && home !== place) { // 메인에서 본 서브의 프로젝트 — 그 서브의 줄로 대조한다. 못 읽었거나 목록에서 빠졌으면 보내지 않는다
+        const sub = subTablesRef.current?.find((item) => item.id === home);
+        if (!now.console_subs.includes(home ?? "") || (sub && !sub.table)) return true;
+        rows = sub?.table?.rows; // 시트를 바꿔 서브 표를 내려놓았으면 대조할 새 표가 없다
+      }
+      return Boolean(rows && !rows.some((row) => row.email === email && row.uid === uid && row.project_editable));
     };
     const dropEdit = (edits: RoleEdit[]) => edits.filter((edit) => edit.uid !== uid || edit.projectId !== project.id);
     const mine: RoleEdit = { uid, projectId: project.id, roles }, key = `${project.id}|${uid}`;
@@ -915,7 +921,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         if ((now && [...now].sort().join()) !== (base && [...base].sort().join())) {
           throw new Error(base ? "그사이 역할이 바뀌어 보내지 않았습니다. 새로 읽은 값에서 다시 골라 주세요." : "이미 이 프로젝트에 참여한 계정입니다. 표에서 역할을 바꿔 주세요.");
         }
-        if (moved()) throw new Error("그사이 프로젝트의 소속이나 이 계정의 작성자가 바뀌어 보내지 않았습니다. 새로 읽은 표에서 다시 골라 주세요.");
+        if (moved()) throw new Error("그사이 프로젝트의 소속이나 이 계정의 작성자가 바뀌었거나 확인하지 못해 보내지 않았습니다. 새로 읽은 표에서 다시 골라 주세요.");
         if (roles.length) await api.setProjectRoles(project.id, uid, roles);
         else await api.removeProjectMember(project.id, uid);
         serverRolesRef.current.set(key, roles);
