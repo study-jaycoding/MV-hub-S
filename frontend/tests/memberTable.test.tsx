@@ -1736,6 +1736,27 @@ it("메인은 저장한 서브까지 다시 읽어야 역할 단추를 푼다", 
   expect(roleButton("a", "A편", "PM").getAttribute("aria-pressed")).toBe("true");
 });
 
+it("메인 직속 프로젝트의 역할을 저장해도 서브까지 다시 읽은 뒤에 푼다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });
+  const answer = mocks.memberTable.getMockImplementation()!;
+  let finish = () => {}, slow = false;
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    if (id === "subA" && slow) await new Promise<void>((resolve) => { finish = resolve; });
+    const main = await answer(id);
+    return id === "subA" ? main : { ...main, projects: [...main.projects, { ...main.projects[0], id: "pm", name: "메인편", workspace_id: "main", workspace_name: "MAIN" }] };
+  });
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  await unfold("a");
+  slow = true;
+  await act(async () => { roleButton("a", "메인편", "Creator").click(); }); await settle();
+  expect(serverRoles["pm|u_a"]).toEqual(["creator"]);
+  expect(roleButton("a", "A편", "PM").disabled).toBe(true);
+  await act(async () => { finish(); }); await settle();
+  expect(roleButton("a", "A편", "PM").disabled).toBe(false);
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={2} />); }); await settle();
+  expect(roleButton("a", "A편", "PM").disabled).toBe(false); // 저장이 없던 보통 새로 고침은 잠그지 않는다
+});
+
 it("다른 저장(그룹 배정)이 걸려 있는 동안에도 역할 단추를 잠근다", async () => {
   let finish: (value: CreditPlanSettings) => void = () => {};
   mocks.memberTable.mockResolvedValue(table(3, [row("b@x")]));
@@ -1758,6 +1779,12 @@ it.each(roleScreens.flatMap((screen) => [[...screen, "실패", false], [...scree
   expect(screen.chips("a")).toHaveLength(0);
   const total = () => host.querySelector('[aria-label="멤버 요약"]')!.textContent;
   expect(total()).toContain("프로젝트 참여확인 안 됨");
+  await pickOption("프로젝트 참여 필터", "p1"); // 옛 역할로 걸러 보이지도, 결과가 없다고 하지도 않는다
+  const listed = () => host.querySelector('table[aria-label="멤버 관리"] > tbody')!.textContent!;
+  expect(listed()).not.toContain("a@x");
+  expect(listed()).toContain("확인 안 됨");
+  expect(listed()).not.toContain("검색 결과가 없습니다");
+  await pickOption("프로젝트 참여 필터", "");
   offline = false;
   await screen.reload(1);
   expect(screen.button("Supervisor").getAttribute("aria-pressed")).toBe(String(applied));

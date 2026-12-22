@@ -415,8 +415,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const [dragProject, setDragProject] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false); // 참가시키기 창
   const [subTables, setSubTables] = useState<SubCreditTable[] | null>(null); // 메인 멤버·크레딧 시트 합본(서브 관리 표들)
-  const [subsReading, setSubsReading] = useState(false);
-  const rolesLocked = busy || (subsReading && unreadRoles.length > 0); // 메인은 서브까지 다시 읽어야 저장이 끝난 것이다
+  const savedRef = useRef(false); // 저장한 뒤 서브를 아직 다 읽지 않았다
+  const [subsSettling, setSubsSettling] = useState(false);
+  const rolesLocked = busy || subsSettling; // 메인은 서브까지 다시 읽어야 저장이 끝난 것이다
   const [subReload, setSubReload] = useState(0); // 메인을 다시 읽지 못했어도 서브는 다시 읽는다
   const [openRows, setOpenRows] = useState<Set<string>>(new Set()); // 메인 멤버 시트에서 펼친 줄(sub:<id> · person:<email> · credit:<email>)
   const subRequestRef = useRef(0);
@@ -511,7 +512,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const requestId = ++subRequestRef.current;
     const epoch = epochRef.current; // 저장이 걸리기 전에 떠난 조회는 버린다 — 저장이 끝나면 메인 표와 함께 다시 읽는다
     const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
-    setSubsReading(Boolean(mainSubs?.length));
+    setSubsSettling(Boolean(mainSubs?.length) && savedRef.current);
     if (!mainSubs?.length) { setSubTables(null); return; }
     const left = () => subRequestRef.current !== requestId || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken();
     void Promise.allSettled(mainSubs.map((id) => manageApi.memberTable(id).catch((reason) => {
@@ -520,8 +521,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       throw reason;
     }))).then((settled) => {
       if (left()) return;
-      setSubsReading(false);
+      setSubsSettling(false);
       if (epochRef.current !== epoch) return;
+      if (!savingRef.current) savedRef.current = false;
       if (!savingRef.current && mainReadRef.current === epoch) rolesRead(settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])));
       setSubTables(mainSubs.map((id, index) => {
         const result = settled[index];
@@ -574,6 +576,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const save = (operation: () => Promise<void>, retained?: { key: string; label: string }) => {
     epochRef.current += 1;
     savingRef.current += 1;
+    savedRef.current = true;
     holdRoles(1);
     void queue.enqueue(async () => {
       try {
@@ -1174,12 +1177,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     if (usage === "unused") return Boolean(used && used.credits === 0);
     return usage !== "unknown" || Boolean(used && used.unknown > 0);
   };
-  const accountPass = (row: MemberTableRow) => {
+  // 저장한 뒤 새로 읽지 못한 칸 — 그 사람의 참여 수·합계·필터에서 옛 역할을 쓰지 않는다
+  const rolesUnknown = rolesLocked ? [] : unreadRoles.filter((cell) => activeProjects.some((project) => project.id === cell.projectId));
+  const filterUnknown = rolesUnknown.filter((cell) => cell.projectId === filters.members.project);
+  const accountPass = (row: MemberTableRow, uids = [row.uid]) => {
     const filter = filters.members;
     return matchesMemberQuery(row, query)
       && (!filter.status || (row.status ?? "none") === filter.status)
       && (!filter.role || row.global_roles.includes(filter.role))
-      && (!filter.project || Boolean(row.projects[filter.project]?.length));
+      && (!filter.project || (Boolean(row.projects[filter.project]?.length) && !filterUnknown.some((cell) => uids.includes(cell.uid))));
   };
   const rows = data.rows.filter((row) => {
     if (sheet === "projects") return true;
@@ -1222,7 +1228,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const orUnread = (known: boolean, text: ReactNode) => (known || !creditUnread.length ? text : <span className="mtable-muted">{unreadText(creditUnread)}</span>);
   // 멤버 시트 — 서브 하나에 한 줄(그룹 현황)·사람 하나에 한 줄. 그룹 현황과 합계는 필터와 무관하게 전체 기준이다.
   const members = data.console_subs ? mainMembers(data.rows, activeProjects, liveSubs) : [];
-  const shownMembers = members.filter((member) => accountPass(member.row)
+  const memberUids = (member: MainMember) => [member.row.uid, ...member.entries.map((entry) => entry.row.uid)];
+  const shownMembers = members.filter((member) => accountPass(member.row, memberUids(member))
     && (!subFilter || member.places.includes(subFilter))
     && (mainGroupFilter === UNASSIGNED
       // 서브를 골랐으면 그 서브의 배정만 본다(못 읽은 서브는 '없음'이라고 할 수 없다)
@@ -1394,7 +1401,6 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const projectRoleClass = (joined: boolean) => (data.caps.project_roles ? "" : "ro") + " mtable-project-role-cell" + (joined ? "" : " mtable-not-joined");
   // 저장하고 새로 읽지 못한 칸 — 옛 값도 고른 값도 보이지 않는다
   const roleUnread = (uid: string | null, projectId: string) => unreadRoles.some((cell) => cell.uid === uid && cell.projectId === projectId);
-  const rolesUnknown = rolesLocked ? [] : unreadRoles.filter((cell) => activeProjects.some((project) => project.id === cell.projectId));
   const projectRoles = (row: MemberTableRow, project: { id: string; name: string }) => roleUnread(row.uid, project.id)
     ? <span className="mtable-muted">{rolesLocked ? "저장 중" : "확인 안 됨"}</span> : <>
     {/* 역할을 안 고른 것과 헷갈리지 않게 — 들어가 있지 않으면 '참여 안 함', 올리면 역할 단추(누르면 참여) */}
@@ -1786,7 +1792,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           </select>
         ) : null}
         {filtersActive ? <button type="button" onClick={clearSheetFilters}>필터 해제</button> : null}
-        <span className="mtable-filter-count">{sheet === "projects" ? `${filteredProjects.length}개` : sheet === "members" && rolesUnknown.some((cell) => cell.projectId === filters.members.project) ? "확인 안 됨" : mainMemberSheet ? subTotal(`${shownMembers.length}명`, !shownMembers.length, shownUnread)
+        <span className="mtable-filter-count">{sheet === "projects" ? `${filteredProjects.length}개` : sheet === "members" && filterUnknown.length ? "확인 안 됨" : mainMemberSheet ? subTotal(`${shownMembers.length}명`, !shownMembers.length, shownUnread)
               : mainView ? subTotal(`${mainPersons.length}명`, !mainPersons.length, creditUnread) : `${rows.length}명`}</span>
       </div>
       {sheet === "members" ? (
@@ -1834,7 +1840,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                                 ? <span className="mtable-muted">{!unreadSubs.length ? "없음" : member.places.length ? unreadNote(unreadSubs) : unreadText(unreadSubs)}</span> : null}
                             </span>
                           </td>
-                          <td className="num">{rolesUnknown.some((cell) => [row, ...member.entries.map((entry) => entry.row)].some((item) => item.uid === cell.uid)) ? <span className="mtable-muted">확인 안 됨</span> : joined ? atLeast(joined) : !row.project_editable && !member.entries.some((entry) => entry.row.project_editable) && !unreadSubs.length ? <span className="mtable-muted">연결 전</span> : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
+                          <td className="num">{rolesUnknown.some((cell) => memberUids(member).includes(cell.uid)) ? <span className="mtable-muted">확인 안 됨</span> : joined ? atLeast(joined) : !row.project_editable && !member.entries.some((entry) => entry.row.project_editable) && !unreadSubs.length ? <span className="mtable-muted">연결 전</span> : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
                           <td className="num">{member.groupCount ? atLeast(member.groupCount) : <span className="mtable-muted">{member.groupCount === null ? unreadText(unreadSubs) : "없음"}</span>}</td>
                         </tr>
                         {openRows.has(key) ? (
@@ -1848,7 +1854,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     );
                   })}
                   {!shownMembers.length ? (
-                    <tr><td className="mtable-empty" colSpan={8}>{shownUnread.length ? unreadText(shownUnread) : query || filtersActive ? "검색 결과가 없습니다." : "표시할 멤버가 없습니다."}</td></tr>
+                    <tr><td className="mtable-empty" colSpan={8}>{filterUnknown.length ? "확인 안 됨" : shownUnread.length ? unreadText(shownUnread) : query || filtersActive ? "검색 결과가 없습니다." : "표시할 멤버가 없습니다."}</td></tr>
                   ) : null}
                   {memberAddRow(3)}
                 </tbody>
@@ -1903,7 +1909,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     </tr>
                   ))}
                   {!rows.length ? (
-                    <tr><td className="mtable-empty" colSpan={99}>{query || filtersActive ? "검색 결과가 없습니다." : "표시할 멤버가 없습니다."}</td></tr>
+                    <tr><td className="mtable-empty" colSpan={99}>{filterUnknown.length ? "확인 안 됨" : query || filtersActive ? "검색 결과가 없습니다." : "표시할 멤버가 없습니다."}</td></tr>
                   ) : null}
                   {memberAddRow(activeProjects.length + (withGroups ? 2 : 0))}
                 </tbody>
