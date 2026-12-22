@@ -2,6 +2,13 @@
 // 프로젝트를 고르면 그 프로젝트의 렌더 폴더 연결 상태를 확인하고, 버튼으로 저장을 실행한다.
 // 저장은 로컬 전용(이 PC 디스크). 이미 저장된 건 건너뛴다(멱등).
 import { Fragment, useEffect, useRef, useState } from "react";
+import { EditFinalDialog } from "./EditFinalDialog";
+import resolveIcon from "../../assets/davinci-resolve.png";
+import { FolderTreeView } from "../common/FolderTreeView";
+import { buildFolderCountTree, normalizeFolderPath, type FolderCountTreeNode } from "../../lib/folderTreeModel";
+import { visibleProjectFolderRoots } from "../../lib/projectFolderTree";
+import { useResolveUsageKeys } from "../../lib/resolveUsage";
+import { useT } from "../../lib/i18n";
 import { api } from "../../api";
 import { fmtWhen } from "../../lib/format";
 import { errorDetail, isHttpStatus } from "../../lib/http";
@@ -11,6 +18,7 @@ import { referenceMediaTypeFromName } from "../../lib/media";
 import { reconcileArrayState, reconcileValueState } from "../../lib/stateReconciliation";
 import {
   manageApi,
+  type EditResult,
   type SaveFinalsCompare,
   type SaveFinalsKind,
   type SaveFinalsProgress,
@@ -19,7 +27,7 @@ import {
   type SaveFinalsTarget,
 } from "../../lib/manageApi";
 
-type TargetFilter = "all" | SaveFinalsKind | "new" | "saved" | "bad";
+type TargetFilter = "all" | SaveFinalsKind | "resolve" | "new" | "saved" | "bad";
 const MEDIA_LABEL = { image: "이미지", video: "영상", audio: "소리" } as const;
 // 번호 이름(e020_c0010_share_001)은 저장하는 순간에 정해진다 — 그 전에는 이름이 비어 온다.
 const NAME_PENDING = "저장할 때 정해짐";
@@ -45,7 +53,15 @@ const UpdateIcon = () => (
   </svg>
 );
 
-export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
+export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?: number; teamSignal?: number }) {
+  const tr = useT();
+  const usage = useResolveUsageKeys();
+  const [folder, setFolder] = useState("");
+  const [disk, setDisk] = useState<FolderCountTreeNode[]>([]);
+  const [expanded, setExpanded] = useState(new Set<string>());
+  const [sort, setSort] = useState({ column: 1, direction: 1, explicit: false });
+  const [editing, setEditing] = useState(false);
+  const [editResults, setEditResults] = useState<EditResult[]>([]);
   const [projects, setProjects] = useState<{ pid: string; name: string }[]>([]);
   const [pid, setPid] = useState("");
   // 상태는 **어느 프로젝트의 것인지**와 함께 든다 — 프로젝트를 바꾸면 새 상태가 올 때까지 앞 프로젝트의 렌더 폴더·대상·건수가 남아,
@@ -84,17 +100,20 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
   const busyRef = useRef(busy);
   busyRef.current = busy;
   const pidRef = useRef(pid);
-  const seenReloadSignalRef = useRef(reloadSignal);
+  const seenReloadSignalRef = useRef({ reloadSignal, teamSignal });
   const statusRequestRef = useRef(0);
   pidRef.current = pid;
 
+  const projectRequest = useRef(0);
   const loadProjects = () => {
+    const id = ++projectRequest.current;
     api
       .projects("team")
       .then((r) => {
+        if (id !== projectRequest.current) return;
         const ps = r.projects.map((p) => ({ pid: p.id, name: p.name }));
         setProjects((previous) => reconcileArrayState(previous, ps));
-        setPid((cur) => cur || (ps[0]?.pid ?? ""));
+        setPid((cur) => ps.some(p => p.pid === cur) ? cur : (ps[0]?.pid ?? ""));
       })
       .catch((e) => setErr(String(e?.message || e)));
   };
@@ -122,12 +141,29 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
         }
       })
       .catch((e) => {
-        if (statusRequestRef.current === requestId && pidRef.current === p)
+        if (statusRequestRef.current === requestId && pidRef.current === p) {
+          setLoaded(null);
           setErr(String(e?.message || e));
+        }
       });
   };
 
   useEffect(() => {
+    let active = true;
+    if (pid) api.projectFolder(pid).then(state => {
+      if (active) setDisk(state.tree && !state.error ? visibleProjectFolderRoots(state.tree) : []);
+    }).catch(() => { if (active) setDisk([]); });
+    return () => { active = false; };
+  }, [pid, reloadSignal]);
+
+  useEffect(() => {
+    setFolder("");
+    setSort({ column: 1, direction: 1, explicit: false });
+    setDisk([]);
+    setExpanded(new Set());
+    setEditing(false);
+    setEditResults([]);
+    setProgress(null);
     setResult(null);
     setErr(null);
     setFilter("all"); // 앞 프로젝트에서 고른 거르기가 남아 새 프로젝트의 표가 비어 보이지 않게
@@ -137,26 +173,49 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
   }, [pid]);
 
   useEffect(() => {
-    if (seenReloadSignalRef.current === reloadSignal) return;
-    seenReloadSignalRef.current = reloadSignal;
-    dropCompare();
-    loadProjects();
+    const previous = seenReloadSignalRef.current;
+    if (previous.reloadSignal === reloadSignal && previous.teamSignal === teamSignal) return;
+    seenReloadSignalRef.current = { reloadSignal, teamSignal };
+    if (previous.reloadSignal !== reloadSignal) {
+      dropCompare();
+      loadProjects();
+    }
     loadStatus(pidRef.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reloadSignal]);
+  }, [reloadSignal, teamSignal]);
 
   const status = loaded?.pid === pid ? loaded.status : null;
   const renderPath = status?.render_path || "";
-  const targets = status?.targets ?? [];
+  const allTargets = status?.targets ?? [];
+  const folderPrefix = folder ? folder + " " : "";
+  const folderCounts: Record<string, number> = Object.create(null);
+  const targets = allTargets.filter(item => {
+    const path = normalizeFolderPath(item.folder_path);
+    folderCounts[path] = (folderCounts[path] ?? 0) + 1;
+    return !folder || path === folder || path.startsWith(folder + "/");
+  });
+  const tree = buildFolderCountTree(disk, folderCounts);
+  const selectFolder = (path: string) => {
+    if (busy || folder === path) return;
+    setAsk(null);
+    setEditing(false);
+    setEditResults([]);
+    setFilter("all");
+    setFolder(path);
+    setExpanded(previous => new Set(previous).add(path));
+  };
   const serverOutdated = !!status?.server_outdated; // 구서버 — 대상 판정 불가(0건과 구별)
   // 종류별 건수 — final=최종(★) · shared=공유 중이지만 최종은 아닌 것(컷 폴더의 shared/ 에 저장된다). 구백엔드는 kind 가 없다(= final).
   const kindOf = (t: { kind?: SaveFinalsKind }) => t.kind ?? "final";
   const count = (kind: SaveFinalsKind, saved: boolean) =>
-    targets.filter((t) => kindOf(t) === kind && !t.reason && t.saved === saved).length;
-  const pending = { final: count("final", false), shared: count("shared", false) }; // 새로 저장 가능
+    allTargets.filter((t) => kindOf(t) === kind && !t.reason && t.saved === saved).length;
+  const pending = {
+    final: targets.filter(t => kindOf(t) === "final" && !t.reason && !t.saved).length,
+    shared: targets.filter(t => kindOf(t) === "shared" && !t.reason && !t.saved).length,
+  };
+  const projectPending = { final: count("final", false), shared: count("shared", false) }; // 새로 저장 가능
   const alreadySaved = { final: count("final", true), shared: count("shared", true) };
   const sharedSupported = status?.shared_supported === true; // 서버가 된다고 한 때만 켠다 — 구버전·조회 실패면 공유 저장만 꺼진다
-  const blocked = targets.filter((t) => t.reason); // 저장 불가(사유 있음)
+  const blocked = allTargets.filter((t) => t.reason); // 저장 불가(사유 있음)
   // 렌더 폴더 미연결은 위 판에 이미 크게 나온다 — 대상 수백 줄에 같은 글을 되풀이하지 않는다(개별 사유는 그대로 보인다).
   const RENDER_UNLINKED = "렌더 폴더 미연결";
   const commonReason = blocked.length > 0 && blocked.every((t) => t.reason === blocked[0].reason) ? blocked[0].reason : null;
@@ -170,29 +229,45 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
   //  (조작 규칙 50). 다른 창에서 시작한 저장도 같다.
   const working = busy || !!progress?.running;
   const cancelling = cancelRun !== null && !!progress?.running && progress.run === cancelRun;
-  const canSave = !!pid && !!renderPath && !status?.error && !serverOutdated && !working;
+  const ready = !!pid && !!status && !serverOutdated && !working;
+  const canExport = ready && !!renderPath && !status?.error;
+  const canManage = canExport && (status?.permissions?.manage ?? true);
+  const canFinal = canExport && (status?.permissions?.final ?? true);
+  const canEdit = ready && !!status?.edit_supported && !!status.permissions?.edit;
+  const displayKind = (item: SaveFinalsTarget) =>
+    kindOf(item) === "final" ? "final" : usage.has(JSON.stringify([pid, item.job_id || item.gen_id])) ? "resolve" : "shared";
+  const resultLabels = { changed: "최종 지정", skipped: "건너뜀", failed: "실패", unknown: "결과 확인 필요", not_run: "실행 안 함" };
+  const kindLabel = { final: tr("최종"), resolve: tr("다빈치"), shared: tr("공유") };
 
   // 저장 대상 표 — 거르기 단추 하나만 켜지고, 줄은 씬(폴더의 앞부분)별로 묶는다. 컷 = 폴더의 마지막 마디.
   const stateOf = (t: SaveFinalsTarget) => (t.reason ? "bad" : t.saved ? "saved" : "new");
   const FILTERS: { key: TargetFilter; label: string; count: number }[] = [
-    { key: "all", label: "전체", count: targets.length },
-    { key: "final", label: "★ 최종", count: targets.filter((t) => kindOf(t) === "final").length },
-    { key: "shared", label: "공유", count: targets.filter((t) => kindOf(t) === "shared").length },
+    { key: "all", label: tr("전체"), count: targets.length },
+    ...(["shared", "resolve", "final"] as const).map(key => ({
+      key, label: kindLabel[key], count: targets.filter(item => displayKind(item) === key).length,
+    })),
     { key: "new", label: "새로 저장", count: pending.final + pending.shared },
-    { key: "saved", label: "이미 저장", count: alreadySaved.final + alreadySaved.shared },
-    { key: "bad", label: "저장 불가", count: blocked.length },
+    { key: "saved", label: "이미 저장", count: targets.filter(t => !t.reason && t.saved).length },
+    { key: "bad", label: "저장 불가", count: targets.filter(t => t.reason).length },
   ];
   const groups = new Map<string, (SaveFinalsTarget & { cut: string })[]>();
   for (const t of targets) {
-    if (filter !== "all" && filter !== kindOf(t) && filter !== stateOf(t)) continue;
-    const parts = (t.folder_path || "").split(/[\\/]+/).filter(Boolean);
-    const cut = parts.pop() ?? "";
-    const scene = parts.join("/") || (cut ? "(최상위)" : "폴더 없음");
-    groups.set(scene, [...(groups.get(scene) ?? []), { ...t, cut }]);
+    if (filter !== "all" && filter !== displayKind(t) && filter !== stateOf(t)) continue;
+    const path = normalizeFolderPath(t.folder_path);
+    const parts = path.split("/").filter(Boolean);
+    const name = parts.pop() ?? "";
+    const cut = folder || sort.explicit ? (folder && path !== folder ? path.slice(folder.length + 1) : path) : name;
+    const scene = folder || sort.explicit ? "" : parts.join("/") || (cut ? "(최상위)" : "폴더 없음");
+    if (!groups.has(scene)) groups.set(scene, []);
+    groups.get(scene)!.push({ ...t, cut });
   }
+  const columns = ["구분", "컷", "파일 이름", "종류", "상태", "저장한 때"];
+  const sortValue = (item: SaveFinalsTarget & { cut: string }) =>
+    [kindLabel[displayKind(item)], item.cut, item.filename, referenceMediaTypeFromName(item.filename) ?? item.media_type,
+      stateOf(item), item.saved_at][sort.column] || "";
   const sceneGroups = [...groups.entries()]
     .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
-    .map(([scene, rows]) => [scene, rows.sort((a, b) => a.cut.localeCompare(b.cut, undefined, { numeric: true }) || kindOf(a).localeCompare(kindOf(b)))] as const);
+    .map(([scene, rows]) => [scene, rows.sort((a, b) => sort.direction * sortValue(a).localeCompare(sortValue(b), undefined, { numeric: true }))] as const);
 
   // 저장이 도는 동안에만 물어본다. 구서버·권한 없음이면 조용히 접는다(진행률은 부가 정보다).
   useEffect(() => {
@@ -246,7 +321,7 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
   };
 
   const onCompare = async () => {
-    if (!canSave || comparing) return;
+    if (!canManage || comparing) return;
     const requestId = ++compareRequestRef.current;
     setComparing(true);
     setErr(null);
@@ -262,7 +337,7 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
 
   // 미러 — 확인 창에서 본 목록을 그대로 보낸다. 서버는 그 목록과 '지금 다시 훑은 결과'의 교집합만 격리 폴더로 옮긴다.
   const onMirror = async (allowMany: boolean) => {
-    if (!canSave || !compare) return;
+    if (!canManage || !compare) return;
     const confirm = compare.extra.map((item) => ({ folder_path: item.folder_path, filename: item.filename }));
     const startedPid = pid; // 실행 중에는 프로젝트 선택을 잠그지만, 끝난 결과는 시작한 프로젝트의 화면에만 반영한다(2026-09-21 실측 기록 A3)
     setAsk(null);
@@ -288,14 +363,14 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
   };
 
   const onSave = async (kind: SaveFinalsKind | "all") => {
-    if (!canSave) return;
+    if (!(kind === "final" ? canFinal : canManage)) return;
     const startedPid = pid;
     dropCompare(); // 저장하면 폴더가 달라진다 — 다시 비교해야 미러·업데이트가 켜진다
     setBusy(true);
     setResult(null);
     setErr(null);
     try {
-      const r = await manageApi.saveFinals(startedPid, undefined, kind);
+      const r = await manageApi.saveFinals(startedPid, kind === "all" ? undefined : folder || undefined, kind);
       if (pidRef.current !== startedPid) return;
       setResult(r);
       loadStatus(startedPid); // 저장 후 대상·이력 갱신
@@ -363,17 +438,18 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
             </div>
           )}
 
+          <div className="export-hint">{tr("아래 개수와 비교·미러·업데이트는 프로젝트 전체 기준입니다")}</div>
           <div className="export-counts">
             <div className="kind-final">
               <span className="export-kind-label">★ 최종</span>
-              <b className={pending.final ? "new" : "zero"}>{pending.final}</b>
+              <b className={projectPending.final ? "new" : "zero"}>{projectPending.final}</b>
               <span>새로 저장</span>
               <b className={alreadySaved.final ? "" : "zero"}>{alreadySaved.final}</b>
               <span>이미 저장</span>
             </div>
             <div className="kind-shared">
               <span className="export-kind-label">공유</span>
-              <b className={pending.shared ? "new" : "zero"}>{pending.shared}</b>
+              <b className={projectPending.shared ? "new" : "zero"}>{projectPending.shared}</b>
               <span>새로 저장</span>
               <b className={alreadySaved.shared ? "" : "zero"}>{alreadySaved.shared}</b>
               <span>이미 저장</span>
@@ -388,7 +464,7 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
           <div className="export-act">
             <button
               className="export-btn"
-              disabled={!canSave || !sharedSupported || pending.shared === 0}
+              disabled={!canManage || !sharedSupported || pending.shared === 0}
               onClick={() => setAsk({ action: "shared" })}
               title={
                 sharedSupported
@@ -398,21 +474,25 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
                     : "공유 서버 업데이트 뒤 쓸 수 있습니다"
               }
             >
-              공유 저장 ({pending.shared})
+              {folderPrefix}{tr("공유 저장")} ({pending.shared})
+            </button>
+            <button type="button" className="export-ghost-btn export-edit-btn" disabled={!canEdit}
+              onClick={() => { setEditing(true); setEditResults([]); setErr(null); setResult(null); }}>
+              <img src={resolveIcon} alt="" />{folderPrefix}{tr("편집 저장")}
             </button>
             <button
               className="export-btn export-btn-final"
-              disabled={!canSave || pending.final === 0}
+              disabled={!canFinal || pending.final === 0}
               onClick={() => setAsk({ action: "final" })}
               title="최종(★)인 것 중 폴더에 없는 것만 저장"
             >
-              최종 저장 ({pending.final})
+              {folderPrefix}{tr("최종 저장")} ({pending.final})
             </button>
             <span className="export-act-sep" />
             <button
               type="button"
               className={"export-icon-btn" + (compare ? " on" : "")}
-              disabled={!canSave || comparing}
+              disabled={!canManage || comparing}
               onClick={() => setAsk({ action: "compare" })}
               title="비교 — 프로그램에 있는 것(공유+최종)과 렌더 폴더를 견준다. 읽기만 한다"
               aria-label="비교"
@@ -423,7 +503,7 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
             <button
               type="button"
               className="export-ghost-btn danger"
-              disabled={!canSave || !compare || !compare.shared_supported || compare.to_add.length + compare.extra.length === 0}
+              disabled={!canManage || !compare || !compare.shared_supported || compare.to_add.length + compare.extra.length === 0}
               onClick={() => setAsk({ action: "mirror" })}
               title={
                 !compare
@@ -439,7 +519,7 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
             <button
               type="button"
               className="export-ghost-btn"
-              disabled={!canSave || !compare || compare.to_add.length === 0}
+              disabled={!canManage || !compare || compare.to_add.length === 0}
               onClick={() => setAsk({ action: "update" })}
               title={compare ? "새로 저장할 것만 올린다(공유+최종)" : "비교를 먼저 실행하세요"}
             >
@@ -452,6 +532,14 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
               <b>업데이트</b> - 추가분 누적 동기화
             </span>
           </div>
+          {status && !status.edit_supported && !serverOutdated &&
+            <div className="export-hint">{tr(status.edit_error || "공유 서버 업데이트가 필요합니다")}</div>}
+          {editResults.length > 0 && <div className="export-result" role="status">
+            {(Object.keys(resultLabels) as EditResult["status"][]).map((state, index) =>
+              <span key={state}>{index > 0 && " · "}{tr(resultLabels[state])} {editResults.filter(r => r.status === state).length}</span>)}
+            {editResults.some(r => r.status !== "changed") && editResults.map(r =>
+              <div key={r.key}>{r.filename || r.key} — {tr(resultLabels[r.status])}</div>)}
+          </div>}
           <span className="export-hint export-progress">
             {working && progress && progress.total > 0 ? (
               <>
@@ -517,10 +605,20 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
           )}
         </div>
 
+        {editing && <EditFinalDialog key={JSON.stringify([pid, folder])} pid={pid} folder={folder} canSave={canEdit}
+          onClose={() => setEditing(false)} onSaved={results => {
+            if (pidRef.current !== pid) return;
+            setEditing(false);
+            setEditResults(results);
+            dropCompare();
+            loadStatus(pid);
+          }} />}
+
         {ask && ask.action !== "mirror" && (
           <div ref={askRef} className="export-modal" role="dialog" aria-modal="true" aria-label="확인">
             <div className="export-modal-box">
               <h3>
+                {(ask.action === "shared" || ask.action === "final") && folderPrefix}
                 {ask.action === "shared"
                   ? `공유본 ${pending.shared}개를 저장하시겠습니까?`
                   : ask.action === "final"
@@ -634,12 +732,24 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
 
         <div className={"export-side" + (status && status.history.length > 0 ? " two" : "")}>
           <div className="export-history">
+            <div className="export-history-head">{tr("프로젝트 폴더")}</div>
+            <div className="export-tree">
+              <FolderTreeView nodes={[{ name: tr("전체"), path: "", count: allTargets.length }, ...tree]}
+                selectedPath={folder} onSelect={selectFolder} expanded={expanded} onToggle={path => {
+                  const next = new Set(expanded);
+                  if (next.has(path)) next.delete(path);
+                  else next.add(path);
+                  setExpanded(next);
+                }} />
+            </div>
+          </div>
+          <div className="export-history">
             <div className="export-history-head export-filter-head">
-              <span>저장 대상 ({targets.length})</span>
+              <span>{folderPrefix}{tr("저장 대상")} ({targets.length})</span>
               {targets.length > 0 &&
                 FILTERS.map((f, i) => (
                   <Fragment key={f.key}>
-                    {i === 3 && <i className="export-filter-sep" />}
+                    {i === 4 && <i className="export-filter-sep" />}
                     <button type="button" className={"export-filter" + (filter === f.key ? " on" : "")} aria-pressed={filter === f.key} onClick={() => setFilter(f.key)}>
                       {f.label} {f.count}
                     </button>
@@ -652,30 +762,32 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
                   <table className="export-table">
                     <thead>
                       <tr>
-                        <th>구분</th>
-                        <th>컷</th>
-                        <th className="file">파일 이름</th>
-                        <th>종류</th>
-                        <th>상태</th>
-                        <th>저장한 때</th>
+                        {columns.map((label, column) => <th key={label} className={column === 2 ? "file" : undefined}
+                          aria-sort={sort.column !== column ? "none" : sort.direction === 1 ? "ascending" : "descending"}>
+                          <button type="button" onClick={() => setSort({ column, direction: sort.column === column ? -sort.direction : 1, explicit: true })}>
+                            {tr(label)}{sort.column === column && (sort.direction === 1 ? " ▲" : " ▼")}
+                          </button>
+                        </th>)}
                       </tr>
                     </thead>
                     <tbody>
                       {sceneGroups.map(([scene, rows]) => (
                         <Fragment key={scene}>
-                          <tr className="export-group">
+                          {scene && <tr className="export-group">
                             <td colSpan={6}>
                               {scene}
                               <span>{rows.length}개</span>
                             </td>
-                          </tr>
+                          </tr>}
                           {rows.map((t) => {
                             const known = t.media_type === "image" || t.media_type === "video" || t.media_type === "audio" ? t.media_type : null;
                             const media = referenceMediaTypeFromName(t.filename) ?? known;
                             return (
                               <tr key={t.gen_id}>
                                 <td>
-                                  <span className={"export-badge kind-" + kindOf(t)}>{kindOf(t) === "final" ? "최종" : "공유"}</span>
+                                  <span className={"export-badge kind-" + displayKind(t)}>
+                                    {displayKind(t) === "resolve" && <img src={resolveIcon} alt="" />}{kindLabel[displayKind(t)]}
+                                  </span>
                                 </td>
                                 <td>{t.cut || "—"}</td>
                                 <td className="file" title={t.filename || undefined}>

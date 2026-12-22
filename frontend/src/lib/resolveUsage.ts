@@ -10,6 +10,7 @@ export function setResolveUsage(pairs: Pair[]) {
   const next = new Set(pairs.map(pair => JSON.stringify(pair)));
   const previous = used;
   used = next;
+  listeners.get("")?.forEach(notify => notify());
   for (const key of previous) {
     if (!next.has(key)) listeners.get(key)?.forEach(notify => notify());
   }
@@ -34,19 +35,29 @@ export async function refreshResolveUsage() {
   }
 }
 
+function subscribeKey(key: string, notify: () => void) {
+  const first = !listeners.size;
+  const subs = listeners.get(key) ?? new Set();
+  subs.add(notify);
+  listeners.set(key, subs);
+  if (first) void refreshResolveUsage();
+  return () => {
+    subs.delete(notify);
+    if (!subs.size) listeners.delete(key);
+  };
+}
+
+const subscribeAll = (notify: () => void) => subscribeKey("", notify);
+
+export function useResolveUsageKeys(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribeAll, () => used);
+}
+
 export function useResolveUsage(project: string | null, generation: string) {
   const key = project ? JSON.stringify([project, generation]) : "";
   const subscribe = useCallback((notify: () => void) => {
     if (!key) return () => {};
-    const first = !listeners.size;
-    const subs = listeners.get(key) ?? new Set();
-    listeners.set(key, subs);
-    subs.add(notify);
-    if (first) void refreshResolveUsage();
-    return () => {
-      subs.delete(notify);
-      if (!subs.size) listeners.delete(key);
-    };
+    return subscribeKey(key, notify);
   }, [key]);
   return useSyncExternalStore(subscribe, () => used.has(key), () => false);
 }

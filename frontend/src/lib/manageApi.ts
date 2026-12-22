@@ -1,4 +1,4 @@
-﻿// PM 대시보드 API 클라이언트 — 인증/에러 처리는 공용 jsonFetch 를 재사용한다.
+// PM 대시보드 API 클라이언트 — 인증/에러 처리는 공용 jsonFetch 를 재사용한다.
 import { chunked } from "./batching";
 import { isHttpStatus, isRouteMissing, jsonBody, jsonFetch } from "./http";
 import { pathPart, withQuery } from "./url";
@@ -265,6 +265,18 @@ export const manageApi = {
   // 완료본 렌더폴더 저장 — 완료 작업의 최종본만 물리 저장(멱등). saved/skipped/errors 반환.
   //  folderPath 를 주면 그 폴더(하위 포함)의 저장 대상만(폴더 우클릭 '최종 경로로 저장'). 없으면 프로젝트 전체.
   //  kind: final(기본 — 최종본) · shared(공유 중·최종 아님 → 컷 폴더의 shared/) · all(둘 다).
+  previewEditFinal: (project_id: string, folder_path: string, timeline_id?: string) =>
+    jsonFetch<EditPreview>("/api/resolve/edit-final/preview", {
+      method: "POST", body: jsonBody({ project_id, folder_path, timeline_id }),
+    }),
+  saveEditFinal: (project_id: string, folder_path: string, view: EditPreview, keys: string[]) =>
+    jsonFetch<{ results: EditResult[] }>("/api/resolve/edit-final", {
+      method: "POST",
+      body: jsonBody({
+        project_id, folder_path, timeline_id: view.timeline_id, resolve_project_id: view.resolve_project_id,
+        preview: view.preview, keys, proofs: Object.fromEntries(view.items.map(item => [item.key, item.proof])),
+      }),
+    }),
   saveFinals: (projectId: string, folderPath?: string, kind?: SaveFinalsKind | "all") =>
     jsonFetch<SaveFinalsResult>(
       withQuery("/api/manage/save-finals", {
@@ -503,7 +515,24 @@ export interface SaveFinalsResult {
 
 export type SaveFinalsKind = "final" | "shared";
 
+export interface EditPreview {
+  preview: string;
+  resolve_project_id: string;
+  timeline_id: string;
+  timelines: { id: string; name: string }[];
+  items: { key: string; proof: string; filename: string; folder_path: string; compound: boolean }[];
+  already: number;
+  excluded: number;
+  outside: number;
+  unknown: number;
+  nested: number;
+  other_project: number;
+}
+
+export type EditResult = { key: string; filename?: string; status: "changed" | "skipped" | "failed" | "unknown" | "not_run" };
+
 export interface SaveFinalsTarget {
+  job_id?: string | null;
   gen_id: string;
   kind?: SaveFinalsKind; // 구백엔드는 없음(= final)
   folder_path: string | null;
@@ -540,6 +569,9 @@ export interface SaveFinalsHistory {
 }
 
 export interface SaveFinalsStatus {
+  permissions?: { manage: boolean; final: boolean; edit: boolean } | null;
+  edit_supported?: boolean;
+  edit_error?: string | null;
   render_path: string;
   error: string | null;
   // 위임 모드에서 공유 서버가 구버전(targets API 없음)이라 대상 판정이 불가한 상태 —

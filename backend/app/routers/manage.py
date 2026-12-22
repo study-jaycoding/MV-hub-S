@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 from . import _proxy, manage_quota, workspace_console
 from ..services.async_tools import to_thread_non_abandon
 from .. import active_account, rbac, repo
+from ..repo._common import clean_folder_path
 from ..config import AUTH_ENABLED, MEDIA_DIR
 from ..emailnorm import norm_email
 from ..deps import (
@@ -318,22 +319,18 @@ def _require_project_read(
     require_project_role(request, pid, *_PROJECT_READ_ROLES, read_only=True)
 
 
+def _can_manage_project(roles, project_roles):
+    return (bool(rbac.global_caps(roles) & {"system", "create_project", "grant_project_role"})
+            or rbac.has_project_cap(project_roles, "schedule")
+            or rbac.has_project_cap(project_roles, "manage_members"))
+
+
 def _require_project_manage(request: Request, pid: str) -> None:
     if not repo.get_project(pid):
         raise HTTPException(status_code=404, detail="없는 프로젝트")
     if not AUTH_ENABLED:
         return
-    roles = account_global_roles(request)
-    if (
-        rbac.has_global_cap(roles, "system")
-        or rbac.has_global_cap(roles, "create_project")
-        or rbac.has_global_cap(roles, "grant_project_role")
-    ):
-        return
-    project_roles = project_roles_of(request, pid)
-    if rbac.has_project_cap(project_roles, "schedule") or rbac.has_project_cap(
-        project_roles, "manage_members"
-    ):
+    if _can_manage_project(account_global_roles(request), []) or _can_manage_project([], project_roles_of(request, pid)):
         return
     raise HTTPException(status_code=403, detail="프로젝트 관리 권한이 없습니다")
 
@@ -1639,20 +1636,67 @@ class _BoundBook2:
         return self.book.older_names(self.ident, self.token)
 
 
+def _legacy_export_manage(pid):
+    # 옛 서버도 /me와 프로젝트 역할은 알고 있다. 로컬 AUTH off를 관리 권한으로 쓰지 않는다.
+    from urllib.parse import quote
+    account = _proxy.proxy_json("GET", "/api/auth/me")
+    roles = account.get("global_roles") or account.get("global_role")
+    if _can_manage_project(roles, []):
+        return True
+    uid = account.get("creator_uid") or "acct:" + norm_email(account.get("email"))
+    members = _proxy.proxy_json("GET", f"/api/projects/{quote(pid, safe='')}/members")
+    return isinstance(members, list) and any(
+        m.get("uid") == uid and _can_manage_project(roles, m.get("roles")) for m in members
+    )
+
+
+def export_permissions(request, pid):
+    if _proxy.is_worker_hub() and not _proxy.proxying():
+        raise HTTPException(401, "공유 서버 로그인이 필요합니다")
+    if _proxy.proxying():
+        response = _proxy.proxy_json("GET", "/api/manage/save-finals/targets",
+                                     params={"project_id": pid, "kind": "final", "permissions_only": True})
+        if not isinstance(response, dict):
+            raise HTTPException(502, "공유 서버의 저장 권한을 확인할 수 없습니다")
+        if "permissions" in response:
+            perms = response["permissions"]
+            if not isinstance(perms, dict):
+                raise HTTPException(502, "공유 서버의 저장 권한을 확인할 수 없습니다")
+            return {key: perms.get(key) is True for key in ("manage", "final", "edit")}
+        manage = _legacy_export_manage(pid)
+        return {"manage": manage, "final": manage, "edit": False}
+    try:
+        _require_project_manage(request, pid)
+        manage = True
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        manage = False
+    edit = (not AUTH_ENABLED or rbac.has_global_cap(account_global_roles(request), "system")
+            or bool(rbac.parse_project_roles(project_roles_of(request, pid))))
+    return {"manage": manage, "final": manage or edit, "edit": edit}
+
+
+def _require_export(perms, kind):
+    if not perms["final" if kind == "final" else "manage"]:
+        raise HTTPException(403, "이 프로젝트의 저장 권한이 없습니다")
+
+
 @router.get("/save-finals/targets")
-def save_finals_targets(project_id: str, request: Request, kind: str = "final"):
+def save_finals_targets(project_id: str, request: Request, kind: str = "final", permissions_only: bool = False):
     """위임 모드의 판정 권위 API — 로컬 허브가 프록시 미들웨어로 이 경로를 서버에 위임한다
     (_LOCAL_EXACT 는 /save-finals 본체만이라 하위 경로는 자동 프록시). 서버 DB 기준 사실만."""
     _require_project_read(request, project_id)
     if kind not in final_export.KINDS:
         raise HTTPException(status_code=400, detail=f"알 수 없는 저장 종류: {kind}")
     # 응답의 kind 는 계약이다 — 이 값을 되돌려 주지 않는 구서버의 응답(최종 목록)을 로컬 허브가 공유 목록으로 오인하지 않게.
-    return {"kind": kind, "targets": _save_finals_targets_facts(project_id, kind)}
+    return {"kind": kind, "permissions": export_permissions(request, project_id),
+            "targets": [] if permissions_only else _save_finals_targets_facts(project_id, kind)}
 
 
 @router.get("/save-finals/content/{gen_id}")
 def save_finals_content(gen_id: str, request: Request):
-    """저장 대상 1건의 원본 바이트 스트리밍(위임 다운로드용) — manage 권한 재검증 후
+    """저장 대상 1건의 원본 바이트 스트리밍(위임 다운로드용) — 저장 권한과 종류 재검증 후
     '그 프로젝트의 저장 대상'인 생성물만. 서버 /media 파일 또는 원격(CDN) URL 만 중계하고
     임의 절대경로는 다루지 않는다(파일시스템 노출 금지)."""
     from fastapi.responses import FileResponse, StreamingResponse
@@ -1660,10 +1704,11 @@ def save_finals_content(gen_id: str, request: Request):
     gen = repo.get_generation(gen_id)
     if not gen or not gen.get("project_id"):
         raise HTTPException(status_code=404, detail="없는 생성물(또는 프로젝트 미배정)")
-    _require_project_manage(request, gen["project_id"])
+    permissions = export_permissions(request, gen["project_id"])
+    _require_export(permissions, "final")
     # 단건 판정 — 종전엔 content 요청마다 프로젝트 전수 판정(finals_to_export)을 다시
     # 계산했다(위임 저장 N건 × 전수 판정). 같은 정책 함수의 단건 경로로 대체(성능-08).
-    fin = final_export.final_to_export(gen["project_id"], gen_id)
+    fin = final_export.final_to_export(gen["project_id"], gen_id, kind=None if permissions["manage"] else "final")
     if not fin:
         raise HTTPException(status_code=404, detail="저장 대상이 아닙니다")
     file_path = _export_source(fin.get("file_path"), fin.get("source_url")) or ""
@@ -1865,7 +1910,7 @@ def _public_scan(scan: dict) -> dict:
 def save_finals_compare(project_id: str, request: Request):
     """비교 — 읽기만 한다(설계: docs/EXPORT_SYNC_DESIGN.md). 로컬 전용(_LOCAL_EXACT) — 디스크는 이 PC 의 것.
     파일 이름·상태가 나가므로 프로젝트 관리 권한."""
-    _require_project_manage(request, project_id)
+    _require_export(export_permissions(request, project_id), "compare")
     return _public_scan(_save_finals_scan(project_id, _render_for_sync(project_id)))
 
 
@@ -1969,9 +2014,9 @@ def _mirror_move(scan: dict, confirm: list[dict], allow_many: bool) -> dict:
 async def save_finals_mirror(project_id: str, body: MirrorIn, request: Request):
     """미러 — ①없는 것 저장(최종 먼저) ②폴더에만 남은 우리 파일을 격리 폴더로 옮긴다. 로컬 전용(_LOCAL_EXACT).
     낡은 비교로 실행하지 않는다: 저장이 끝난 뒤 **다시 훑고**, 그 결과와 사용자가 확인한 목록의 교집합만 옮긴다."""
-    _require_project_manage(request, project_id)
-    render = await asyncio.to_thread(_render_for_sync, project_id)
     async with _save_finals_lock(project_id):
+        access = await asyncio.to_thread(_export_access, request, project_id, "mirror")
+        render = await asyncio.to_thread(_render_for_sync, project_id)
         # render.resolve() 는 NAS 왕복 — 인자로 두면 이벤트 루프에서 먼저 돈다(L2-3)
         lock, token = await to_thread_non_abandon(lambda: _nas_lock_acquire(render.resolve(), project_id))
         try:
@@ -1984,7 +2029,7 @@ async def save_finals_mirror(project_id: str, body: MirrorIn, request: Request):
             if asked > 5 and asked > first["same"] + len(first["to_add"]) and not body.allow_many:
                 raise HTTPException(status_code=409, detail=f"정리할 파일({asked}개)이 남는 파일({first['same'] + len(first['to_add'])}개)보다 많습니다. 비교 결과를 다시 확인한 뒤 진행하세요")
             saved = {"saved": 0, "skipped": 0, "errors": []}
-            run = _progress_start(project_id, "mirror")
+            run = _progress_start(project_id, "mirror", access)
             try:
                 books = export_names.Books(render)
                 for kind in final_export.KINDS:
@@ -2023,21 +2068,54 @@ class SaveFinalsCancelIn(BaseModel):
     run: int  # 진행률 조회가 준 실행 세대 — 끝난 저장에 늦게 도착한 취소가 다음 저장을 죽이지 않게(코덱스 P1)
 
 
+def _worker_export_session():
+    if AUTH_ENABLED or not _proxy.proxying():
+        return None
+    with active_account.transition_lock:
+        identity = (active_account.account_key(), _proxy._connection_pair())
+        return {"epoch": active_account.account_epoch(), "identity": hashlib.sha256(repr(identity).encode()).digest()}
+
+
+def _export_access(request, pid, kind):
+    session = _worker_export_session()
+    permissions = export_permissions(request, pid)
+    _require_export(permissions, kind)
+    if session != _worker_export_session():
+        raise HTTPException(403, "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요")
+    return {"session": session, "permissions": permissions} if session else None
+
+
+async def _progress_permissions(request, pid):
+    run = _SAVE_PROGRESS.get(pid)
+    if not AUTH_ENABLED and run and run.get("_access"):
+        permissions = run["_access"]["permissions"]
+        if run["_access"]["session"] != await asyncio.to_thread(_worker_export_session):
+            raise HTTPException(403, "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요")
+    else:
+        permissions = await asyncio.to_thread(export_permissions, request, pid)
+    if run is not _SAVE_PROGRESS.get(pid):
+        raise HTTPException(409, "저장 작업이 바뀌었습니다")
+    return permissions
+
+
 @router.get("/save-finals/progress")
 async def save_finals_progress(project_id: str, request: Request):
     """지금 이 프로젝트의 저장이 어디까지 갔나 — 로컬 전용(저장이 이 PC 에서 돈다).
     저장은 프로젝트당 한 번만 돌아서(`_save_finals_lock`) 작업 id 없이 기록 하나면 된다.
     ★async 로 둔다 — 동기 라우트는 워커 스레드에서 돌아 카운터 갱신과 겹쳐 읽을 수 있다(코덱스)."""
-    _require_project_manage(request, project_id)
-    return {"progress": _progress_view(project_id)}
+    permissions = await _progress_permissions(request, project_id)
+    progress = _progress_view(project_id)
+    _require_export(permissions, progress["kind"] if progress else "final")
+    return {"progress": progress}
 
 
 @router.post("/save-finals/cancel")
 async def save_finals_cancel(project_id: str, body: SaveFinalsCancelIn, request: Request):
     """지금 도는 저장을 멈춘다 — 받던 파일 하나는 끝내고 그다음을 시작하지 않는다.
     이미 저장된 것은 그대로 둔다(저장은 더하기만 한다 — 다시 누르면 이어서 한다)."""
-    _require_project_manage(request, project_id)
+    permissions = await _progress_permissions(request, project_id)
     run = _SAVE_PROGRESS.get(project_id)
+    _require_export(permissions, run["kind"] if run else "final")
     if run is None or run["run"] != body.run or not run["running"]:
         return {"ok": False, "reason": "이미 끝났거나 다른 저장입니다"}
     run["cancelled"] = True
@@ -2056,9 +2134,17 @@ def save_finals_status(project_id: str, request: Request):
     state = project_folders.render_root_state(project_id)
     render_path = state.get("render_path") or ""
     render = Path(render_path).resolve() if render_path else None  # 해석은 여기서 한 번만 — 대상마다 하면 NAS 왕복이 수백 번이다
-    facts, server_outdated = _save_finals_facts(project_id)
-    shared_supported, shared_error = True, None
-    if not server_outdated:
+    facts, server_outdated, login_required = [], False, False
+    try:
+        facts, server_outdated = _save_finals_facts(project_id)
+        permissions = export_permissions(request, project_id) if not server_outdated else None
+    except HTTPException as exc:
+        if exc.status_code != 401 or AUTH_ENABLED:
+            raise
+        login_required = True
+        permissions = None
+    shared_supported, shared_error = not login_required, None
+    if not server_outdated and not login_required:
         # 공유 쪽 조회가 실패해도 최종 저장 화면은 그대로 떠야 한다(새 기능의 장애가 기존 기능을 막지 않게 — 코덱스 P1).
         try:
             shared_facts, shared_outdated = _save_finals_facts(project_id, "shared")
@@ -2066,6 +2152,7 @@ def save_finals_status(project_id: str, request: Request):
             facts = [*facts, *shared_facts]
         except HTTPException as e:
             shared_supported, shared_error = False, str(e.detail)
+            login_required = e.status_code == 401
     ledger = repo_manage.export_records([t["gen_id"] for t in facts])
     targets: list[dict] = []
     for t in facts:
@@ -2099,6 +2186,7 @@ def save_finals_status(project_id: str, request: Request):
         targets.append(
             {
                 "gen_id": t["gen_id"],
+                "job_id": t.get("job_id"),
                 "kind": t.get("kind") or "final",
                 "folder_path": t.get("folder_path"),
                 "media_type": t.get("media_type"),  # 이름이 아직 없는 대상의 종류(영상·이미지) 표시용
@@ -2112,10 +2200,24 @@ def save_finals_status(project_id: str, request: Request):
         {**e, "exists": Path(e["dest_path"]).exists()}
         for e in repo_manage.list_exports(project_id)
     ]
+    from ..services import share_commands
+    try:
+        edit_supported = not (login_required or server_outdated) and (
+            not _proxy.proxying() or share_commands.supported(_proxy, edit=True))
+        edit_error = None
+    except HTTPException as exc:
+        login_required = exc.status_code == 401
+        edit_supported, edit_error = False, "공유 서버 연결을 확인해 주세요"
+    if login_required:
+        permissions = {"manage": False, "final": False, "edit": False}
+        edit_error = "공유 서버 로그인이 필요합니다"
     return {
+        "edit_supported": edit_supported,
+        "edit_error": edit_error,
         "render_path": render_path,
         "error": state.get("error"),
         "server_outdated": server_outdated,
+        "permissions": permissions,
         "shared_supported": shared_supported,
         "shared_error": shared_error,  # 구서버가 아닌 이유로 공유 목록을 못 읽었을 때의 사유
         "targets": targets,
@@ -2360,6 +2462,9 @@ async def _place_export(
             if again == "saved":
                 dest = path
             elif again == "missing":
+                if run and run.get("_access") and run["_access"]["session"] != await asyncio.to_thread(_worker_export_session):
+                    run["cancelled"] = True
+                    return "error", "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요"
                 again = await to_thread_non_abandon(_commit_export, tmp, dest, gen_id, ledger, book)
         finally:
             await to_thread_non_abandon(_unlink_quiet, tmp)
@@ -2386,7 +2491,7 @@ _SAVE_RUN_SEQ = itertools.count(1)
 _SAVE_PROGRESS_KEEP_SEC = 600  # 끝난 기록을 남겨 두는 시간 — 창을 닫았다 열어도 마지막 결과를 보여 준다
 
 
-def _progress_start(project_id: str, kind: str) -> dict:
+def _progress_start(project_id: str, kind: str, access=None) -> dict:
     """★잠금을 잡은 **뒤에** 부른다 — 잠금을 기다리던 다음 요청이 먼저 기록을 덮으면
     앞 실행의 진행 수와 취소가 섞인다(코덱스 P1)."""
     now = time.time()
@@ -2399,6 +2504,8 @@ def _progress_start(project_id: str, kind: str) -> dict:
         "saved": 0, "skipped": 0, "failed": 0, "running": True, "cancelled": False,
         "started_at": now, "ended_at": None,
     }
+    if access:
+        run["_access"] = access
     _SAVE_PROGRESS[project_id] = run
     return run
 
@@ -2429,6 +2536,8 @@ def _progress_tally(run: Optional[dict], totals: dict) -> None:
 
 
 def _cancelled(run: Optional[dict]) -> bool:
+    if run and run.get("_access") and run["_access"]["session"]["epoch"] != active_account.account_epoch():
+        run["cancelled"] = True
     return bool(run and run["cancelled"])
 
 
@@ -2440,7 +2549,7 @@ def _progress_view(project_id: str) -> Optional[dict]:
     if not run["running"] and time.time() - (run["ended_at"] or 0) > _SAVE_PROGRESS_KEEP_SEC:
         _SAVE_PROGRESS.pop(project_id, None)
         return None
-    return dict(run)
+    return {k: v for k, v in run.items() if k != "_access"}
 
 
 _SAVE_FINALS_LOCKS: dict[str, tuple[asyncio.Lock, int]] = {}
@@ -2469,14 +2578,16 @@ async def _save_finals_lock(project_id: str):
 
 def _in_folder(path: Optional[str], folder_path: str) -> bool:
     """path 가 folder_path 자신이거나 그 아래인가(접두 규칙 — generations_query 의 폴더 필터와 동일 의미)."""
-    p = (path or "").strip().strip("/")
+    p = clean_folder_path(path) or ""
     return p == folder_path or p.startswith(folder_path + "/")
 
 
 def _only_in_folder(items: list[dict], folder_path: Optional[str]) -> list[dict]:
     """폴더 우클릭 '최종 경로로 저장'(2026-09-09) — 저장 대상(final_export 판정 그대로)을 그 폴더(하위 포함)로만 좁힌다.
     folder_path 가 없으면 종전대로 프로젝트 전체. 대상 판정·경로·멱등·잠금은 바뀌지 않는다."""
-    fp = (folder_path or "").strip().strip("/")
+    fp = clean_folder_path(folder_path)
+    if folder_path and not fp:
+        return []
     if not fp:
         return items
     return [it for it in items if _in_folder(it.get("folder_path"), fp)]
@@ -2490,18 +2601,18 @@ async def save_finals(
     """완료 작업의 최종본만 렌더 폴더 경로 구조 그대로 물리 저장(멱등).
     로컬 전용(_proxy 로컬 목록) — render_root 는 이 PC 의 디스크(Z:\\…).
     위임 모드: 대상은 서버 targets(판정 권위), 바이트는 content 스트림으로 받아 이 PC 가 저장."""
-    _require_project_manage(request, project_id)
-    # 렌더 루트 판정(디스크·DB 접근)도 스레드로 — async 라우트 preflight 오프로드(R7 2-E).
-    state = await asyncio.to_thread(project_folders.render_root_state, project_id)
-    if state.get("error"):
-        raise HTTPException(status_code=400, detail=state["error"])
-    render_path = state.get("render_path")
-    if not render_path:
-        raise HTTPException(status_code=400, detail="렌더 폴더가 연결되지 않았습니다")
-    render = Path(render_path)
-
     async with _save_finals_lock(project_id):
-        run = _progress_start(project_id, kind)  # ★잠금을 잡은 뒤에 — 기다리던 다음 요청이 앞 실행의 기록을 덮지 않게
+        access = await asyncio.to_thread(_export_access, request, project_id, kind)
+        # 렌더 루트 판정(디스크·DB 접근)도 스레드로 — async 라우트 preflight 오프로드(R7 2-E).
+        state = await asyncio.to_thread(project_folders.render_root_state, project_id)
+        if state.get("error"):
+            raise HTTPException(status_code=400, detail=state["error"])
+        render_path = state.get("render_path")
+        if not render_path:
+            raise HTTPException(status_code=400, detail="렌더 폴더가 연결되지 않았습니다")
+        render = Path(render_path)
+
+        run = _progress_start(project_id, kind, access)  # ★잠금을 잡은 뒤에 — 기다리던 다음 요청이 앞 실행의 기록을 덮지 않게
         try:
             kinds = final_export.KINDS if kind == "all" else (kind,)
             total: dict = {"saved": 0, "skipped": 0, "errors": []}

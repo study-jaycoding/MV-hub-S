@@ -1,6 +1,6 @@
 // PM 대시보드 독립 창 (embed 모드) — `/?embed=manage` 분리 브라우저 창.
 // 대시보드(요약+팀전체 통합) / 작업(칸반) / 완료 탭. AssetsWindow 와 동일한 분리형 모듈 패턴.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { usePageSelectAllGuard } from "../lib/keyGate";
 import { loadString, saveString } from "../lib/storage";
@@ -40,7 +40,9 @@ export function ManageWindow() {
   // 저장(워크스페이스 외 검색·색상 변경도 같은 키를 재저장한다)이 이 창의 선택을 덮지 않는다.
   const workspacePinnedRef = useRef(false);
   const [workspaceNames, setWorkspaceNames] = useState<Record<string, string>>({});
-  const reloadSignal = useManageRealtime(enabled === true);
+  const [teamSignal, setTeamSignal] = useState(0);
+  const refreshFinals = useCallback(() => setTeamSignal(n => n + 1), []);
+  const reloadSignal = useManageRealtime(enabled === true, tab === "export", refreshFinals);
   // 대시보드 탭은 모두에게 연다. read_all 보유자는 워크스페이스 전체 통계까지,
   // 일반 멤버는 자신이 참여한 프로젝트 작업 현황만 본다.
   const caps = useManageCaps(reloadSignal);
@@ -150,7 +152,7 @@ export function ManageWindow() {
           workspaceName={workspaceId ? workspaceNames[workspaceId] : "개인 · 전체 워크스페이스"}
         />
       )}
-      {tab === "export" && <ExportView reloadSignal={reloadSignal} />}
+      {tab === "export" && <ExportView reloadSignal={reloadSignal} teamSignal={teamSignal} />}
     </div>
   );
 }

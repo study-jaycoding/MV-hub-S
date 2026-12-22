@@ -4,19 +4,22 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setResolveUsage } from "../src/lib/resolveUsage";
 import { ExportView } from "../src/components/manage/ExportView";
 import type { SaveFinalsKind, SaveFinalsStatus } from "../src/lib/manageApi";
 
 let status: SaveFinalsStatus;
 let projectList = [{ id: "p1", name: "fixture" }];
+const previewEditFinal = vi.hoisted(() => vi.fn());
+const saveEditFinal = vi.hoisted(() => vi.fn());
 const saveFinals = vi.hoisted(() => vi.fn());
 const saveFinalsCompare = vi.hoisted(() => vi.fn());
 const saveFinalsMirror = vi.hoisted(() => vi.fn());
 const saveFinalsProgress = vi.hoisted(() => vi.fn());
 const saveFinalsCancel = vi.hoisted(() => vi.fn());
-vi.mock("../src/api", () => ({ api: { projects: async () => ({ projects: projectList }) } }));
+vi.mock("../src/api", () => ({ api: { projectFolder: async () => ({ tree: null }), projects: async () => ({ projects: projectList }) } }));
 const statusOf = vi.hoisted(() => ({ fn: null as null | ((pid: string) => Promise<unknown>) })); // 프로젝트마다 다른 상태(늦게 오는 응답)를 줄 때만
-vi.mock("../src/lib/manageApi", () => ({ manageApi: { saveFinalsStatus: async (pid: string) => (statusOf.fn ? statusOf.fn(pid) : status), saveFinals, saveFinalsCompare, saveFinalsMirror, saveFinalsProgress, saveFinalsCancel } }));
+vi.mock("../src/lib/manageApi", () => ({ manageApi: { previewEditFinal, saveEditFinal, saveFinalsStatus: async (pid: string) => (statusOf.fn ? statusOf.fn(pid) : status), saveFinals, saveFinalsCompare, saveFinalsMirror, saveFinalsProgress, saveFinalsCancel } }));
 const target = (gen_id: string, saved: boolean, reason: string | null, kind: SaveFinalsKind = "final", filename = gen_id + ".mp4") => ({ gen_id, kind, folder_path: "ep001/" + gen_id, filename, saved, reason });
 let root: Root, host: HTMLDivElement;
 
@@ -24,6 +27,10 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   projectList = [{ id: "p1", name: "fixture" }];
   statusOf.fn = null;
+  setResolveUsage([]);
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('{"keys":[]}')));
+  previewEditFinal.mockReset();
+  saveEditFinal.mockReset();
   saveFinals.mockReset().mockResolvedValue({ saved: 1, skipped: 0, errors: [] });
   saveFinalsCompare.mockReset();
   saveFinalsMirror.mockReset();
@@ -224,7 +231,7 @@ it("거르기 단추는 하나만 켜지고, 고른 종류·상태의 줄만 남
     targets: [target("c0030", false, null), target("c0010", true, null), target("c0050", false, "원본 파일 없음"), target("c0040", false, null, "shared")] };
   await mount();
   const chip = (label: string) => [...host.querySelectorAll<HTMLButtonElement>(".export-filter")].find((item) => item.textContent!.startsWith(label))!;
-  expect(texts(".export-filter")).toEqual(["전체 4", "★ 최종 3", "공유 1", "새로 저장 2", "이미 저장 1", "저장 불가 1"]);
+  expect(texts(".export-filter")).toEqual(["전체 4", "공유 1", "다빈치 0", "최종 3", "새로 저장 2", "이미 저장 1", "저장 불가 1"]);
   expect(chip("전체").getAttribute("aria-pressed")).toBe("true");
   await act(async () => { chip("공유").click(); });
   expect(texts(".export-table code")).toEqual(["c0040.mp4"]);
@@ -382,4 +389,215 @@ it("취소로 멈춘 결과는 취소됐다고 알려 준다", async () => {
   await answer("예");
   expect(host.querySelector(".export-result")!.textContent).toContain("취소됨");
   expect(host.querySelector(".export-result")!.textContent).toContain("저장 12");
+});
+
+const folderButton = (name: string) => [...host.querySelectorAll<HTMLButtonElement>(".export-tree button")]
+  .find(el => el.querySelector(".folder-tree-name")?.textContent === name)!;
+const member = { final: true, edit: true, manage: false };
+const view = {
+  preview: "proof", timeline_id: "a", resolve_project_id: "resolve",
+  timelines: [{ id: "a", name: "첫 편집" }, { id: "b", name: "둘째 편집" }],
+  items: [
+    { key: "direct", proof: "a", filename: "one.mp4", folder_path: "A/01", compound: false },
+    { key: "estimate", proof: "b", filename: "two.mp4", folder_path: "A/01", compound: true },
+  ],
+  already: 1, excluded: 2, unknown: 3, outside: 4,
+};
+
+it("A/01만 정렬·표시·저장하고 프로젝트 개수와 업데이트는 전체로 둔다", async () => {
+  status = { render_path: "R:/render", error: null, shared_supported: true, history: [],
+    permissions: { ...member, manage: true }, edit_supported: true,
+    targets: [
+      { ...target("one", false, null, "shared"), folder_path: "A/01/c2", job_id: "job" },
+      { ...target("two", false, null), folder_path: "A/01/c1" },
+      { ...target("three", false, null), folder_path: "A/010/c3" },
+    ] };
+  await mount();
+  await act(async () => { setResolveUsage([["p1", "job"], ["p1", "two"]]); folderButton("A").click(); });
+  await act(async () => { folderButton("01").click(); });
+  expect(texts(".export-table code")).toEqual(["two.mp4", "one.mp4"]);
+  expect(texts(".export-table .kind-resolve")).toEqual(["다빈치"]);
+  expect(texts(".export-counts b")).toEqual(["2", "0", "1", "0", "0"]);
+  expect(texts(".export-filter").slice(0, 4)).toEqual(["전체 2", "공유 0", "다빈치 1", "최종 1"]);
+  await act(async () => { host.querySelectorAll<HTMLButtonElement>("th button")[1].click(); });
+  expect(texts(".export-table code")).toEqual(["one.mp4", "two.mp4"]);
+  await act(async () => { host.querySelectorAll<HTMLButtonElement>(".export-filter")[2].click(); });
+  expect(texts(".export-table code")).toEqual(["one.mp4"]);
+  await act(async () => { button("A/01 최종 저장 (1)").click(); });
+  expect(texts(".export-modal h3")).toEqual(["A/01 최종본 1개를 저장하시겠습니까?"]);
+  await act(async () => { folderButton("010").click(); });
+  expect(host.querySelector(".export-modal")).toBeNull();
+  await act(async () => { folderButton("01").click(); });
+  for (const [label, kind] of [["최종 저장", "final"], ["공유 저장", "shared"]]) {
+    await act(async () => { button("A/01 " + label).click(); });
+    await answer("예");
+    expect(saveFinals).toHaveBeenLastCalledWith("p1", "A/01", kind);
+  }
+  saveFinalsCompare.mockResolvedValue({ shared_supported: true, to_add: [{ gen_id: "other", folder_path: "B" }], extra: [], blocked: [] });
+  await act(async () => { host.querySelector<HTMLButtonElement>(".export-icon-btn")!.click(); });
+  await answer("예");
+  await act(async () => { button("업데이트").click(); });
+  await answer("예");
+  expect(saveFinals).toHaveBeenLastCalledWith("p1", undefined, "all");
+});
+
+it("렌더 폴더가 없어도 참가자는 편집 저장을 열고 복합 후보를 직접 고른다", async () => {
+  status = { render_path: "", error: "미연결", permissions: member, edit_supported: true, history: [], targets: [] };
+  previewEditFinal.mockResolvedValue(view);
+  saveEditFinal.mockResolvedValue({ results: [{ key: "direct", status: "changed" }] });
+  await mount();
+  await act(async () => { button("편집 저장").click(); });
+  const inputs = [...host.querySelectorAll<HTMLInputElement>(".export-pick input")];
+  expect(inputs.map(item => item.checked)).toEqual([true, false]);
+  expect(texts(".export-edit-counts b")).toEqual(["1", "2", "3", "4"]);
+  await act(async () => { inputs[1].click(); });
+  await act(async () => { host.querySelector<HTMLButtonElement>(".export-modal .export-edit-btn")!.click(); });
+  expect(saveEditFinal).toHaveBeenCalledWith("p1", "", view, ["direct", "estimate"]);
+  expect(saveFinals).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("최종 지정 1");
+});
+
+it("참가자는 최종만 내보내며 타임라인을 바꾸면 이전 체크로 저장할 수 없다", async () => {
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, shared_supported: true,
+    history: [], targets: [target("final", false, null), target("shared", false, null, "shared")] };
+  previewEditFinal.mockResolvedValueOnce(view).mockImplementationOnce(() => new Promise(() => {}));
+  await mount();
+  expect(button("최종 저장").disabled).toBe(false);
+  expect(button("공유 저장").disabled).toBe(true);
+  expect(host.querySelector<HTMLButtonElement>(".export-icon-btn")!.disabled).toBe(true);
+  await act(async () => { button("편집 저장").click(); });
+  const select = host.querySelector<HTMLSelectElement>("#export-timeline")!;
+  await act(async () => { select.value = "b"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(previewEditFinal).toHaveBeenLastCalledWith("p1", "", "b");
+  expect(host.querySelector<HTMLButtonElement>(".export-modal .export-edit-btn")!.disabled).toBe(true);
+  expect(host.querySelector(".export-pick")).toBeNull();
+});
+
+it("편집 명령을 모르는 공유 서버는 편집 저장을 잠근다", async () => {
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: false, history: [], targets: [] };
+  await mount();
+  expect(button("편집 저장").disabled).toBe(true);
+  expect(host.textContent).toContain("공유 서버 업데이트가 필요합니다");
+});
+
+
+it("팀 변경은 건수만 갱신하고 비교와 업데이트 확인창을 유지한다", async () => {
+  status = { render_path: "R:/render", error: null, history: [], targets: [] };
+  saveFinalsCompare.mockResolvedValue({ shared_supported: true, to_add: [{ gen_id: "other", folder_path: "B" }], extra: [], blocked: [] });
+  await mount();
+  await act(async () => { host.querySelector<HTMLButtonElement>(".export-icon-btn")!.click(); });
+  await answer("예");
+  await act(async () => { button("업데이트").click(); });
+  status = { ...status, targets: [target("next", false, null)] };
+  await act(async () => { root.render(<ExportView teamSignal={1} />); });
+  expect(button("최종 저장").textContent).toBe("최종 저장 (1)");
+  expect(host.querySelector(".export-compare")).not.toBeNull();
+  expect(host.querySelector(".export-modal h3")?.textContent).toContain("1개");
+  await answer("예");
+  expect(saveFinals).toHaveBeenCalledWith("p1", undefined, "all");
+});
+
+it("중첩 타임라인과 다른 프로젝트 수를 표시하고 부분 성공 뒤 파일명과 최신 상태를 보인다", async () => {
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, history: [], targets: [] };
+  previewEditFinal.mockResolvedValue({ ...view, nested: 2, other_project: 3,
+    items: [...view.items, { ...view.items[0], key: "bad", filename: "bad.mp4" }] });
+  saveEditFinal.mockResolvedValue({ results: [{ key: "direct", status: "changed" }, { key: "bad", status: "unknown" },
+    { key: "estimate", status: "not_run" }] });
+  await mount();
+  await act(async () => { button("편집 저장").click(); });
+  expect(host.textContent).toContain("안에 넣은 타임라인 2개 — 그 타임라인을 골라 따로 저장하세요");
+  expect(host.textContent).toContain("다른 프로젝트3");
+  status = { ...status, targets: [target("direct", false, null)] };
+  await act(async () => { host.querySelectorAll<HTMLInputElement>(".export-pick input")[2].click(); });
+  await act(async () => { host.querySelector<HTMLButtonElement>(".export-modal .export-edit-btn")!.click(); });
+  expect(host.textContent).toContain("최종 지정 1");
+  expect(host.textContent).toContain("one.mp4 — 최종 지정");
+  expect(host.textContent).toContain("bad.mp4 — 결과 확인 필요");
+  expect(host.textContent).toContain("two.mp4 — 실행 안 함");
+  expect(button("최종 저장").textContent).toContain("(1)");
+});
+
+it("편집 실행 중 상태 조회가 실패해도 실행 오류가 창에 남는다", async () => {
+  status = { render_path: "", error: null, permissions: member, edit_supported: true, history: [], targets: [] };
+  previewEditFinal.mockResolvedValue({ ...view, nested: 0, other_project: 0 });
+  let fail!: (e: Error) => void;
+  saveEditFinal.mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+  await mount();
+  await act(async () => { button("편집 저장").click(); });
+  expect(host.textContent).not.toContain("안에 넣은 타임라인");
+  await act(async () => { host.querySelector<HTMLButtonElement>(".export-modal .export-edit-btn")!.click(); });
+  statusOf.fn = async () => { throw new Error("조회 실패"); };
+  await act(async () => { root.render(<ExportView reloadSignal={1} />); });
+  await act(async () => { fail(new Error("실행 오류")); });
+  expect(host.querySelector(".export-modal [role=alert]")?.textContent).toBe("실행 오류");
+});
+
+it("정렬하거나 상위 폴더를 골라도 같은 컷의 씬을 구별하고 프로젝트 전환 때 정렬을 초기화한다", async () => {
+  projectList = [{ id: "p1", name: "one" }, { id: "p2", name: "two" }];
+  status = { render_path: "R:/test", error: null, history: [],
+    targets: ["B", "C"].map(scene => ({ ...target(scene, false, null), folder_path: "A/" + scene + "/c0010" })) };
+  const cuts = () => texts(".export-table tbody tr:not(.export-group) td:nth-child(2)");
+  await mount();
+  await act(async () => { folderButton("A").click(); });
+  expect(cuts()).toEqual(["B/c0010", "C/c0010"]);
+  await act(async () => { host.querySelectorAll<HTMLButtonElement>("th button")[1].click(); });
+  expect(cuts()).toEqual(["C/c0010", "B/c0010"]);
+  const select = host.querySelector<HTMLSelectElement>("select.manage-proj-select")!;
+  await act(async () => { select.value = "p2"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(host.querySelectorAll(".export-group")).toHaveLength(2);
+  expect(cuts()).toEqual(["c0010", "c0010"]);
+});
+
+it.each(["폴더", "프로젝트", "타임라인"])("%s 전환 뒤 늦게 도착한 편집 미리보기를 버린다", async scope => {
+  projectList = [{ id: "p1", name: "one" }, { id: "p2", name: "two" }];
+  status = { render_path: "R:/test", error: null, permissions: member, edit_supported: true, history: [],
+    targets: [target("item", false, null)] };
+  let arrive!: (v: typeof view) => void;
+  if (scope === "타임라인") previewEditFinal.mockResolvedValueOnce(view);
+  previewEditFinal.mockImplementationOnce(() => new Promise(resolve => { arrive = resolve; }));
+  const fresh = { ...view, items: [{ ...view.items[0], key: "now", filename: "fresh.mp4" }] };
+  previewEditFinal.mockResolvedValue(fresh);
+  saveEditFinal.mockResolvedValue({ results: [] });
+  await mount();
+  await act(async () => { button("편집 저장").click(); });
+  if (scope === "타임라인") {
+    const select = host.querySelector<HTMLSelectElement>("#export-timeline")!;
+    await act(async () => { select.value = "b"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { host.querySelector<HTMLButtonElement>(".export-modal-btns button")!.click(); });
+  } else if (scope === "폴더") {
+    await act(async () => { folderButton("ep001").click(); });
+  } else {
+    const select = host.querySelector<HTMLSelectElement>(".export-fields select")!;
+    await act(async () => { select.value = "p2"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  }
+  expect(host.querySelector(".export-modal")).toBeNull();
+  await act(async () => { host.querySelector<HTMLButtonElement>(".export-act .export-edit-btn")!.click(); });
+  await act(async () => { arrive(view); });
+  expect(host.querySelector(".export-pick")?.textContent).toContain("fresh.mp4");
+  await act(async () => { host.querySelector<HTMLButtonElement>(".export-modal .export-edit-btn")!.click(); });
+  expect(saveEditFinal).toHaveBeenCalledWith(scope === "프로젝트" ? "p2" : "p1", scope === "폴더" ? "ep001" : "", fresh, ["now"]);
+});
+
+it("로그인 전에는 안내만 표시하고 저장 단추를 잠근다", async () => {
+  status = { render_path: "R:/test", error: null, permissions: { edit: false, final: false, manage: false },
+    edit_supported: false, edit_error: "공유 서버 로그인이 필요합니다", history: [], targets: [target("x", false, null)] };
+  await mount();
+  expect(host.textContent).toContain("공유 서버 로그인이 필요합니다");
+  expect(button("편집 저장").disabled && button("최종 저장").disabled).toBe(true);
+});
+
+
+it("다른 폴더로 전환한 뒤 도착한 실행 결과는 새 편집 창에 붙이지 않는다", async () => {
+  status = { render_path: "", error: null, permissions: member, edit_supported: true, history: [], targets: [target("x", false, null)] };
+  previewEditFinal.mockResolvedValue(view);
+  let finish!: (result: unknown) => void;
+  saveEditFinal.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  await mount();
+  await act(async () => { button("편집 저장").click(); });
+  await act(async () => { host.querySelector<HTMLButtonElement>(".export-modal .export-edit-btn")!.click(); });
+  await act(async () => { folderButton("ep001").click(); });
+  await act(async () => { button("ep001 편집 저장").click(); });
+  await act(async () => { finish({ results: [{ key: "direct", status: "changed" }] }); });
+  expect(host.querySelector(".export-edit h3")?.textContent).toBe("ep001 편집 저장");
+  expect(host.textContent).not.toContain("최종 지정 1");
 });

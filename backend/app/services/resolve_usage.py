@@ -67,7 +67,7 @@ def _ledger_paths(paths, projects, current):
     return found
 
 
-def _lookup(items, paths, connection, request, current, remote):
+def _lookup(items, paths, connection, request, current, remote, *, details=None):
     groups = [(item.get("job_id"), item.get("generation_id")) for item in items]
     groups.extend(aliases for matches in paths.values() for _, aliases in matches)
     ids = {key for group in groups for key in group if key}
@@ -107,6 +107,8 @@ def _lookup(items, paths, connection, request, current, remote):
                         or key not in (row["id"], row.get("job_id"))):
                     raise RuntimeError
                 add(row, found)
+                if details is not None:
+                    details[row.get("job_id") or row["id"]] = row
             if not current():
                 return None
             remote.update(found)
@@ -140,6 +142,15 @@ def _identify(item, paths, rows, projects, local_ids, team):
     if pair[0] in projects:
         return pair
     return None
+
+
+def identify_clips(items, projects, connection, request, current):
+    paths = _ledger_paths({item["file_path"]: _path(item["file_path"]) for item in items if item["file_path"]},
+                          projects, current)
+    details = {}
+    rows, local_ids = _lookup(items, paths, connection, request, current, {}, details=details)
+    pairs = [_identify(item, paths, rows, projects, local_ids, request is not None) for item in items]
+    return pairs, details
 
 
 class UsageRecorder:

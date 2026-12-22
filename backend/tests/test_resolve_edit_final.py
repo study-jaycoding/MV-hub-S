@@ -1,0 +1,623 @@
+"""임시 DB의 서버와 인증을 끈 작업자 허브 사이에서만 편집 저장을 시험한다."""
+import asyncio
+import json
+import subprocess
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import pytest
+from fastapi import BackgroundTasks, HTTPException
+
+from app import db, deps, rbac, repo
+from app.mutation_notify import notification_domains
+from app.routers import _proxy, library, manage, resolve_integration as edit, share
+from app.services import resolve_bridge, resolve_edit_worker as worker, resolve_status_runner as runner
+from app.services import share_commands, share_state_reconciler, shared_connection
+from tests.test_resolve_usage import project_with_clips
+
+
+def timeline(ident, video, audio=()):
+    return SimpleNamespace(GetUniqueId=lambda: ident, GetName=lambda: "TL-" + ident,
+                           GetTrackCount=lambda kind: 1, GetIsTrackEnabled=lambda kind, index: True,
+                           GetItemListInTrack=lambda kind, index: video if kind == "video" else audio)
+
+
+def clip_item(clip, enabled=True):
+    return SimpleNamespace(GetMediaPoolItem=lambda: clip, GetClipEnabled=lambda: enabled)
+
+
+@pytest.fixture
+def scene(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTENT_HUB_DB", str(tmp_path / "isolated.db"))
+    db.init_db()
+    repo.ensure_default_worker()
+    resolve, project, folder = project_with_clips(11)
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO project(id,name,kind) VALUES('p','Test','team')")
+        for n, clip in enumerate(folder.clips):
+            gid = f"g{n}"
+            clip.path = f"shot{n}.mp4"
+            clip.usage = "1"
+            if n >= 9:
+                continue
+            clip.SetThirdPartyMetadata(resolve_bridge.MVHUB_METADATA_KEY,
+                                       resolve_bridge.mvhub_clip_metadata(gid, "p", f"job{n}"))
+            conn.execute("INSERT INTO generation(id,worker_id,prompt,status,created_at,project_id,folder_path,"
+                         "job_id,is_final,is_held) VALUES(?,'me','test',?,'2026-01-01','p',?,?,?,?)",
+                         (gid, "queued" if n == 8 else "done", "A/010" if n == 4 else "A/01/c1",
+                          f"job{n}", int(n == 7), int(n == 6)))
+            if n != 5:
+                conn.execute("INSERT INTO share(id,generation_id,shared_by) VALUES(?,?,'me')", ("s" + gid, gid))
+    clips = folder.clips
+    clips[10].GetClipProperty = lambda key: {"Type": "Compound", "Usage": "1"}.get(key, "")
+    video = [clip_item(clips[n]) for n in (0, 4, 5, 6, 7, 8, 9, 10)] + [clip_item(clips[1], False)]
+    a = timeline("a", video, [clip_item(clips[0])])
+    b = timeline("b", [clip_item(clips[2])])
+    project.GetTimelineCount = lambda: 2
+    project.GetTimelineByIndex = lambda index: [a, b][index - 1]
+    project.GetCurrentTimeline = lambda: b
+    monkeypatch.setattr(edit, "_require_local_resolve", lambda req: None)
+    gate = Mock()
+    monkeypatch.setattr(edit, "read_edit_timeline", lambda tid: worker.read_timeline(lambda: resolve, tid, gate))
+    monkeypatch.setattr(share, "MEDIA_PRESERVATION_ENABLED", False)
+    monkeypatch.setattr(share, "_touch_telemetry", Mock())
+    monkeypatch.setattr(share, "journal_audit_event", Mock())
+    monkeypatch.setattr(share, "kick_share_state_reconciler", Mock())
+    monkeypatch.setattr(manage, "_SAVE_PROGRESS", {})
+    monkeypatch.setattr(manage.project_folders, "render_root_state", lambda pid: {"render_path": str(tmp_path)})
+    return SimpleNamespace(project=project, video=video, gate=gate, request=SimpleNamespace(state=SimpleNamespace(account=None)),
+                           body=edit.EditPreviewIn(project_id="p", folder_path="A/01", timeline_id="a"))
+
+
+def preview(scene):
+    return edit.preview_edit_final(scene.body, scene.request)
+
+
+def execute(scene, view, keys, **changes):
+    args = {**scene.body.model_dump(), "resolve_project_id": view["resolve_project_id"],
+            "timeline_id": view["timeline_id"], "preview": view["preview"], "keys": keys,
+            "proofs": {i["key"]: i["proof"] for i in view["items"]}, **changes}
+    return edit.save_edit_final(edit.EditFinalIn(**args), scene.request, BackgroundTasks())["results"]
+
+
+def test_scope_compound_disabled_unknown_and_existing_final(scene):
+    view = preview(scene)
+    assert [(i["key"], i["compound"]) for i in view["items"]] == [("job0", False), ("job3", True)]
+    assert [view[k] for k in ("already", "outside", "excluded", "unknown")] == [1, 1, 3, 1]
+    assert execute(scene, view, ["job0", "job0", "job1", "job2", "job4"])[0]["status"] == "changed"
+    assert repo.get_generation("g0")["is_final"]
+    assert all(not repo.get_generation(f"g{n}")["is_final"] for n in [1, 2, 3, 4, 5, 6, 8])
+    assert not repo.get_generation("g5")["shared"] and repo.get_generation("g6")["is_held"]
+    assert repo.get_generation("g7")["is_final"]
+    assert execute(scene, preview(scene), ["job3"]) == [{"key": "job3", "status": "changed"}]
+    assert repo.get_generation("g3")["is_final"]
+
+
+@pytest.mark.parametrize("change", ["disabled", "compound", "folder", "timeline", "project", "render", "account"])
+def test_preview_cannot_follow_changes(scene, change, monkeypatch):
+    view = preview(scene)
+    if change == "disabled":
+        scene.video[0].GetClipEnabled = lambda: False
+        scene.project.GetTimelineByIndex(1).GetItemListInTrack = lambda kind, index: scene.video if kind == "video" else []
+    if change == "compound":
+        scene.video.pop(0)
+        scene.project.GetTimelineByIndex(1).GetItemListInTrack = lambda kind, index: scene.video if kind == "video" else []
+    if change == "project":
+        scene.project.unique_id = "changed"
+    if change == "render":
+        scene.project.IsRenderingInProgress = lambda: True
+    if change == "account":
+        monkeypatch.setattr(edit.active_account, "account_epoch", lambda: -99)
+    if change in {"disabled", "compound"}:
+        assert execute(scene, view, ["job0"])[0]["status"] == "skipped"
+    else:
+        args = {"folder_path": "A"} if change == "folder" else {"timeline_id": "b"} if change == "timeline" else {}
+        with pytest.raises(HTTPException) as error:
+            execute(scene, view, ["job0"], **args)
+        assert error.value.status_code == 409
+    assert not repo.get_generation("g0")["is_final"]
+
+
+def test_long_timeline_releases_gate_and_stops_on_contention(scene):
+    scene.video.extend([scene.video[0]] * 500)
+    assert preview(scene)["items"]
+    assert scene.gate.acquire.call_count == scene.gate.release.call_count >= 6
+    scene.gate.acquire.side_effect = [True, False]
+    with pytest.raises(HTTPException, match="다른 작업"):
+        preview(scene)
+    assert scene.gate.acquire.call_count == scene.gate.release.call_count + 1
+
+
+def test_read_worker_uses_isolated_job_and_never_imports(monkeypatch):
+    child = Mock(return_value=subprocess.CompletedProcess([], 0, worker.RESULT_PREFIX + '{"timeline_id":"a"}'))
+    monkeypatch.setattr(runner, "resolve_compatible_interpreter", lambda: ("fake", ""))
+    monkeypatch.setattr(runner, "run_in_job", child)
+    assert runner.read_edit_timeline("a")["timeline_id"] == "a"
+    assert child.call_args.args[0] == ["fake", "-m", "app.services.resolve_edit_worker"]
+    assert child.call_args.kwargs["timeout"] > 3 and child.call_args.kwargs["kill_on_close"]
+    assert child.call_args.kwargs["timeout"] == 30
+    child.side_effect = subprocess.TimeoutExpired("fake", 60)
+    assert "늦습니다" in runner.read_edit_timeline("a")["error"]
+    monkeypatch.setattr(runner, "resolve_compatible_interpreter", lambda: (None, ""))
+    assert "연결" in runner.read_edit_timeline("a")["error"]
+
+
+def as_role(scene, monkeypatch, role, delegated):
+    account = {"email": "test@example.invalid", "creator_uid": "tester",
+               "global_role": role if role in ("admin", "production_director") else "member"}
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO account(email,creator_uid,global_role,password_hash,status) "
+                     "VALUES(:email,:creator_uid,:global_role,'test','approved')", account)
+        if role in rbac.PROJECT_ROLES:
+            conn.execute("INSERT INTO project_member VALUES('p','tester',?)", (role,))
+    server = SimpleNamespace(state=SimpleNamespace(account=account))
+    scene.server = server
+    if not delegated:
+        scene.request = server
+    monkeypatch.setattr(deps, "AUTH_ENABLED", not delegated)
+    monkeypatch.setattr(manage, "AUTH_ENABLED", not delegated)
+    monkeypatch.setattr(_proxy, "proxying", lambda: delegated)
+    monkeypatch.setattr(_proxy, "base_url", lambda: "https://test.invalid")
+    monkeypatch.setattr(_proxy, "token", lambda: "fake")
+    monkeypatch.setattr(shared_connection, "stored_connection", _proxy._connection_pair)
+    scene.sent = []
+
+    def send(method, path, params=None, body=None, **kwargs):
+        with patch.object(_proxy, "proxying", return_value=False), patch.object(deps, "AUTH_ENABLED", True), patch.object(manage, "AUTH_ENABLED", True):
+            if path == "/api/share/capabilities":
+                return share.share_capabilities()
+            if path == "/api/manage/save-finals/targets":
+                return manage.save_finals_targets(request=server, **params)
+            if path == "/api/generations/batch":
+                return library.get_generations_batch(library.GenerationBatchIn(**body), server)
+            if path.startswith("/api/share/command-state/"):
+                return share.share_command_state(path.split("/")[-1], server)
+            if path == "/api/share/commands":
+                scene.sent.append(body)
+                response = share.share_command(share.ShareCommandIn(**body), server)
+                if getattr(scene, "lost", False):
+                    raise HTTPException(503, "lost")
+                return response
+            if path.startswith("/api/generations/") and method == "GET":
+                return repo.get_generation(path.split("/")[-1])
+            raise AssertionError((method, path))
+    monkeypatch.setattr(_proxy, "proxy_json", send)
+    monkeypatch.setattr(_proxy, "raw_request", lambda method, url, **kw: (200, send(method, url.removeprefix("https://test.invalid"), **kw)))
+    monkeypatch.setattr(_proxy, "stream_download", Mock(side_effect=AssertionError("unexpected download")))
+
+
+def denied(action):
+    with pytest.raises(HTTPException) as e:
+        action()
+    assert e.value.status_code == 403
+
+
+@pytest.mark.parametrize("delegated", [False, True])
+@pytest.mark.parametrize("role", ["admin", "supervisor", "creator", "project_manager", "outsider", "production_director"])
+def test_roles_at_both_ends(scene, monkeypatch, role, delegated):
+    as_role(scene, monkeypatch, role, delegated)
+    req = scene.request
+    participant = role in (*rbac.PROJECT_ROLES, "admin")
+    manager = role in ("admin", "project_manager")
+    if participant:
+        perms = manage.save_finals_status("p", req)["permissions"]
+        assert perms == {"final": True, "edit": True, "manage": manager}
+        assert execute(scene, preview(scene), ["job0"])[0]["status"] == "changed"
+        if delegated:
+            assert [c["command_kind"] for c in scene.sent] == ["edit_finalize"]
+        assert asyncio.run(manage.save_finals("p", req, "A/010", "final"))["errors"] == []
+        run = manage._progress_start("p", "final")
+        assert asyncio.run(manage.save_finals_progress("p", req))["progress"]["run"] == run["run"]
+        assert asyncio.run(manage.save_finals_cancel("p", manage.SaveFinalsCancelIn(run=run["run"]), req))["ok"]
+    else:
+        denied(lambda: preview(scene))
+        denied(lambda: asyncio.run(manage.save_finals("p", req)))
+    if not manager:
+        for kind in ("shared", "all"):
+            denied(lambda: asyncio.run(manage.save_finals("p", req, kind=kind)))
+        denied(lambda: manage.save_finals_compare("p", req))
+        denied(lambda: asyncio.run(manage.save_finals_mirror("p", manage.MirrorIn(confirm=[]), req)))
+        for kind in ("shared", "all", "mirror"):
+            run = manage._progress_start("p", kind)
+            denied(lambda: asyncio.run(manage.save_finals_progress("p", req)))
+            denied(lambda: asyncio.run(manage.save_finals_cancel("p", manage.SaveFinalsCancelIn(run=run["run"]), req)))
+            assert not run["cancelled"]
+    with patch.object(_proxy, "proxying", return_value=False), patch.object(deps, "AUTH_ENABLED", True), patch.object(manage, "AUTH_ENABLED", True):
+        if role not in ("admin", "supervisor"):
+            denied(lambda: share.finalize("g3", scene.server, BackgroundTasks()))
+        if not participant:
+            denied(lambda: manage.save_finals_content("g7", scene.server))
+
+
+def test_save_checks_membership_after_waiting_for_previous_run(scene, monkeypatch):
+    as_role(scene, monkeypatch, "creator", False)
+
+    async def wait_then_revoke():
+        async with manage._save_finals_lock("p"):
+            task = asyncio.create_task(manage.save_finals("p", scene.request, kind="final"))
+            while manage._SAVE_FINALS_LOCKS["p"][1] == 1:
+                if task.done():
+                    await task
+                    pytest.fail("잠금을 기다리지 않음")
+                await asyncio.sleep(0.01)
+            with db.get_connection() as conn:
+                conn.execute("DELETE FROM project_member WHERE project_id='p'")
+        await task
+
+    denied(lambda: asyncio.run(wait_then_revoke()))
+    assert not manage._SAVE_PROGRESS
+
+
+def command():
+    state = share.share_capabilities()
+    row = repo.get_generation("g0")
+    return share.ShareCommandIn(**share_commands.build_command("edit-test", "job0", "edit_finalize",
+        {**row, "db_generation": state["db_generation"]}, {"project_id": "p", "folder_path": "A/01/c1"}))
+
+
+@pytest.mark.parametrize("change", ["role", "folder", "unshare", "held", "deleted", "status", "project", "revision"])
+def test_server_transaction_rechecks_scope_and_state(scene, monkeypatch, change):
+    as_role(scene, monkeypatch, "creator", False)
+    cmd = command()
+    sql = {"role": "DELETE FROM project_member", "folder": "UPDATE generation SET folder_path='A/01/c2'",
+           "unshare": "DELETE FROM share", "held": "UPDATE generation SET is_held=1",
+           "deleted": "UPDATE generation SET deleted_at='now'", "status": "UPDATE generation SET status='queued'",
+           "project": "UPDATE generation SET project_id=NULL", "revision": "UPDATE generation SET share_revision=share_revision+1"}
+    with db.get_connection() as conn:
+        conn.execute(sql[change])
+        if change != "revision":
+            cmd.expected_revision = conn.execute("SELECT share_revision FROM generation WHERE id='g0'").fetchone()[0]
+    with pytest.raises(HTTPException) as error:
+        share.share_command(cmd, scene.request)
+    assert error.value.status_code in (403, 409)
+    with db.get_connection() as conn:
+        assert not conn.execute("SELECT is_final FROM generation WHERE id='g0'").fetchone()[0]
+        assert not conn.execute("SELECT * FROM share_command_receipt").fetchone()
+
+
+def test_lost_response_replays_only_exact_edit_command(scene, monkeypatch):
+    as_role(scene, monkeypatch, "creator", True)
+    scene.lost = True
+    assert execute(scene, preview(scene), ["job0"])[0]["status"] == "unknown"
+    with db.get_connection() as conn:
+        intent = dict(conn.execute("SELECT * FROM share_state_intent").fetchone())
+        conn.execute("UPDATE generation SET is_final=0,is_held=1 WHERE id='g0'")
+    scene.lost = False
+    assert intent["operation_kind"] == "edit_finalize" and not intent["desired_held"]
+    monkeypatch.setattr(share_state_reconciler, "_proxy", _proxy)
+    monkeypatch.setattr(share_state_reconciler, "touch_generation_telemetry", Mock())
+    claimed, = repo.claim_due_share_state_intents("claim")
+    outcome = asyncio.run(share_state_reconciler._process_claimed_intent(
+        claimed, "claim", _proxy.base_url(), "fake", repo.get_generation("g0")))
+    assert outcome == "superseded"
+    saved = repo.get_share_state_intent(intent["intent_id"])
+    assert json.loads(saved["remote_result_json"])["is_final"]
+    assert repo.get_generation("g0")["is_held"]
+    assert scene.sent[0] == scene.sent[1] == json.loads(intent["remote_command_json"])
+    assert scene.sent[1]["command_kind"] == "edit_finalize"
+    assert not repo.get_generation("g0")["is_final"]
+
+
+def test_old_server_has_no_fallback(scene, monkeypatch):
+    as_role(scene, monkeypatch, "creator", True)
+    view = preview(scene)
+    monkeypatch.setattr(_proxy, "proxy_json", Mock(return_value={"share_command": 1, "receipt_replay": True}))
+    with pytest.raises(HTTPException, match="공유 서버 업데이트"):
+        execute(scene, view, ["job0"])
+    assert _proxy.proxy_json.call_count == 1
+    with db.get_connection() as conn:
+        assert not conn.execute("SELECT * FROM share_state_intent").fetchone()
+
+
+def test_final_content_only_and_already_final_unchanged(scene, tmp_path, monkeypatch):
+    as_role(scene, monkeypatch, "creator", False)
+    monkeypatch.setattr(manage, "MEDIA_DIR", tmp_path)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET is_final=1, final_by='first', final_at='then' WHERE id='g0'")
+        for gid in ("g0", "g3"):
+            conn.execute("INSERT INTO asset(id,generation_id,type,file_path) VALUES(?,?,'video','/media/file.mp4')", (gid, gid))
+    (tmp_path / "file.mp4").write_bytes(b"test")
+    manage.repo_manage.list_tasks("p", include_archived=True)
+    receipt = share.share_command(command(), scene.request)["receipt"]
+    assert not receipt["changed"] and (receipt["final_by"], receipt["final_at"]) == ("first", "then")
+    assert manage.save_finals_content("g0", scene.request).path == tmp_path / "file.mp4"
+    with pytest.raises(HTTPException) as e:
+        manage.save_finals_content("g3", scene.request)
+    assert e.value.status_code == 404
+
+
+def test_preview_is_read_only_for_other_windows():
+    assert notification_domains("POST", "/api/resolve/edit-final/preview", 200) == ()
+    assert notification_domains("POST", "/api/resolve/edit-final", 200) == ("library",)
+
+
+def test_legacy_worker_refuses_member_even_when_local_auth_is_off(scene, monkeypatch):
+    as_role(scene, monkeypatch, "creator", True)
+
+    def legacy(method, path, **kwargs):
+        return {"/api/manage/save-finals/targets": {"targets": []},
+                "/api/auth/me": {"global_role": "member", "creator_uid": "tester"},
+                "/api/projects/p/members": [{"uid": "tester", "roles": ["creator"]}]}[path]
+
+    monkeypatch.setattr(_proxy, "proxy_json", legacy)
+    denied(lambda: asyncio.run(manage.save_finals("p", scene.request)))
+
+
+@pytest.mark.parametrize("change", ["role", "folder", "server", "unshared", "held", "deleted"])
+def test_delegated_change_after_preview_never_promotes(scene, monkeypatch, change):
+    as_role(scene, monkeypatch, "creator", True)
+    view = preview(scene)
+    if change == "server":
+        monkeypatch.setattr(shared_connection, "stored_connection", lambda: ("https://other.invalid", "fake"))
+    else:
+        sql = {"role": "DELETE FROM project_member", "folder": "UPDATE generation SET folder_path='A/01/c2'",
+               "unshared": "DELETE FROM share", "held": "UPDATE generation SET is_held=1",
+               "deleted": "UPDATE generation SET deleted_at='now'"}
+        with db.get_connection() as conn:
+            conn.execute(sql[change])
+    if change in {"server", "role"}:
+        with pytest.raises(HTTPException) as e:
+            execute(scene, view, ["job0"])
+        assert e.value.status_code == (403 if change == "role" else 409)
+    else:
+        assert execute(scene, view, ["job0"])[0]["status"] == "skipped"
+    assert scene.sent == []
+
+
+@pytest.mark.parametrize("delegated", [True, False])
+def test_member_exports_only_selected_final_bytes(scene, tmp_path, monkeypatch, delegated):
+    as_role(scene, monkeypatch, "creator", delegated)
+    render = tmp_path / "Render"
+    render.mkdir()
+    (render / "A" / "01" / "c1").mkdir(parents=True)
+    (render / "A" / "010").mkdir()
+    monkeypatch.setattr(manage.project_folders, "render_root_state", lambda pid: {"render_path": str(render)})
+    monkeypatch.setattr(manage, "MEDIA_DIR", tmp_path)
+    monkeypatch.setattr(manage.file_stamp, "stamp_file", Mock(return_value=True))
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET is_final=1 WHERE id='g4'")
+        for gid in ("g0", "g4", "g7"):
+            (tmp_path / (gid + ".mp4")).write_bytes(gid.encode())
+            conn.execute("INSERT INTO asset(id,generation_id,type,file_path) VALUES(?,?,'video',?)",
+                         (gid, gid, "/media/" + gid + ".mp4"))
+    manage.repo_manage.list_tasks("p", include_archived=True)
+
+    def download(path, dest):
+        with patch.object(_proxy, "proxying", return_value=False), patch.object(deps, "AUTH_ENABLED", True), patch.object(manage, "AUTH_ENABLED", True):
+            response = manage.save_finals_content(path.split("/")[-1], scene.server)
+            dest.write_bytes(response.path.read_bytes())
+
+    monkeypatch.setattr(_proxy, "stream_download", download)
+    out = asyncio.run(manage.save_finals("p", scene.request, "A/01", "final"))
+    assert (out["saved"], out["errors"]) == (1, [])
+    assert [f.read_bytes() for f in render.rglob("*.mp4")] == [b"g7"]
+
+
+def test_disabled_track_and_generator_are_not_sources(scene):
+    tl = scene.project.GetTimelineByIndex(1)
+    tl.GetIsTrackEnabled = lambda kind, i: kind != "audio"
+    scene.video[0] = clip_item(None)
+    view = preview(scene)
+    assert [i["key"] for i in view["items"]] == ["job3"]
+    assert view["unknown"] == 1
+    tl.GetIsTrackEnabled = lambda kind, i: False
+    assert preview(scene)["items"] == []
+
+
+def test_nested_timeline_counts_same_pool_id_once_across_tracks(scene):
+    from tests.test_resolve_bridge import FakeClip
+
+    video, audio = FakeClip(""), FakeClip("")
+    audio.unique_id = video.unique_id
+    video.GetTimeline = audio.GetTimeline = lambda: scene.project.GetTimelineByIndex(2)
+    scene.video.extend([clip_item(video), clip_item(video)])
+    tl = scene.project.GetTimelineByIndex(1)
+    tl.GetItemListInTrack = lambda kind, index: scene.video if kind == "video" else [clip_item(audio)]
+    assert preview(scene)["nested"] == 1
+
+
+def test_nested_timeline_and_localized_compound(scene):
+    from tests.test_resolve_bridge import FakeClip
+
+    nested = FakeClip("")
+    nested.GetTimeline = lambda: scene.project.GetTimelineByIndex(2)
+    other = FakeClip("")
+    other.GetClipProperty = lambda prop: "Timeline" if prop == "Type" else ""
+    scene.video.extend([clip_item(nested), clip_item(other), clip_item(nested, False), clip_item(None)])
+    compound = scene.video[7].GetMediaPoolItem()
+    compound.GetClipProperty = lambda prop: {"Type": "복합 클립", "Usage": "1"}.get(prop, "")
+    view = preview(scene)
+    assert (view["nested"], view["unknown"]) == (2, 1)
+    assert [(i["key"], i["compound"]) for i in view["items"]] == [("job0", False), ("job3", True)]
+    compound.GetClipProperty = lambda prop: {"Type": "?", "Usage": "1"}.get(prop, "")
+    assert preview(scene)["items"] == view["items"]
+
+
+def test_unreadable_usage_and_foreign_project_counts(scene):
+    scene.project.media_pool.root.children[0].clips[3].usage = "?"
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO project(id,name,kind) VALUES('q','Other','team')")
+        conn.execute("UPDATE generation SET project_id='q' WHERE id='g4'")
+    view = preview(scene)
+    assert (view["unknown"], view["other_project"], view["outside"]) == (2, 1, 0)
+    assert [item["key"] for item in view["items"]] == ["job0"]
+
+
+def test_3000_items_yield_between_gate_slices(scene, monkeypatch):
+    clock = [0.0]
+    slices, pauses = [], []
+    def tick():
+        clock[0] += .0005
+        return clock[0]
+    def pause(delay):
+        assert scene.gate.acquire.call_count == scene.gate.release.call_count
+        pauses.append(delay)
+        clock[0] += delay
+    scene.gate.acquire.side_effect = lambda timeout: slices.append(clock[0]) or True
+    scene.gate.release.side_effect = lambda: slices.__setitem__(-1, clock[0] - slices[-1])
+    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=tick, sleep=pause))
+    scene.video[:] = [scene.video[0]] * 3000
+    assert preview(scene)["items"][0]["key"] == "job0"
+    assert 30 <= len(slices) < 60 and max(slices) < .1
+    assert len(pauses) == len(slices) - 1 and all(.005 <= d <= .01 for d in pauses)
+
+
+@pytest.mark.parametrize("failure", [401, 403, 503, "network", "account", "server", 409])
+def test_partial_edit_stops_only_on_global_failure(scene, monkeypatch, failure):
+    as_role(scene, monkeypatch, "creator", True)
+    scene.body.folder_path = "A"
+    view = preview(scene)
+    original = share.edit_finalize
+    calls = []
+    def finalize(req, background, key, *args):
+        calls.append(key)
+        if key == "job4":
+            if failure == "network":
+                raise ConnectionError
+            raise HTTPException(failure, "failure")
+        changed = original(req, background, key, *args)
+        if failure == "account":
+            monkeypatch.setattr(edit.active_account, "account_epoch", lambda: -1)
+        if failure == "server":
+            monkeypatch.setattr(shared_connection, "stored_connection", lambda: ("other", None))
+        return changed
+    monkeypatch.setattr(share, "edit_finalize", finalize)
+    result = execute(scene, view, ["job0", "job4", "job3"])
+    assert result[0]["status"] == "changed" and repo.get_generation("g0")["is_final"]
+    if failure == 409:
+        assert [r["status"] for r in result] == ["changed", "failed", "changed"]
+        assert calls == ["job0", "job4", "job3"]
+    elif failure in ("account", "server"):
+        assert calls == ["job0"] and [r["status"] for r in result[1:]] == ["not_run", "not_run"]
+    else:
+        assert calls == ["job0", "job4"]
+        assert result[1]["status"] == ("unknown" if failure in (503, "network") else "failed")
+        assert result[2]["status"] == "not_run"
+
+
+def test_legacy_folder_matches_ui_and_rechecks_exact_path(scene):
+    with db.get_connection() as conn:
+        conn.execute(r"UPDATE generation SET folder_path=' A \ 01 \\ c1 ' WHERE id='g0'")
+    assert manage._in_folder(r" A \ 01 \\ c1 ", "A/01")
+    assert not manage._in_folder(r"A\010", "A/01")
+    assert execute(scene, preview(scene), ["job0"])[0]["status"] == "changed"
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_logged_out_status_only(scene, monkeypatch, expired):
+    monkeypatch.setattr(_proxy, "is_worker_hub", lambda: True)
+    monkeypatch.setattr(_proxy, "proxying", lambda: expired)
+    monkeypatch.setattr(_proxy, "proxy_json", Mock(side_effect=HTTPException(401, "expired")))
+    monkeypatch.setattr(manage, "AUTH_ENABLED", False)
+    status = manage.save_finals_status("p", scene.request)
+    assert status["permissions"] == dict(manage=False, final=False, edit=False)
+    assert not status["edit_supported"] and "로그인" in status["edit_error"]
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(manage.save_finals("p", scene.request))
+    assert e.value.status_code == 401
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_offline_progress_and_cancel_are_bound_to_worker_run(scene, monkeypatch, legacy):
+    as_role(scene, monkeypatch, "admin", True)
+    remote = _proxy.proxy_json
+    def serve(method, path, **kwargs):
+        if legacy and path == "/api/auth/me":
+            return {"global_role": "admin"}
+        result = remote(method, path, **kwargs)
+        if legacy:
+            result.pop("permissions", None)
+        return result
+    proxy = Mock(side_effect=serve)
+    monkeypatch.setattr(_proxy, "proxy_json", proxy)
+    async def saving(pid, req, render, folder, kind, run, books):
+        proxy.reset_mock()
+        proxy.side_effect = HTTPException(503, "offline")
+        progress = (await manage.save_finals_progress(pid, req))["progress"]
+        assert progress["running"] and set(progress) == {"run", "kind", "total", "done", "saved", "skipped",
+                                                         "failed", "running", "cancelled", "started_at", "ended_at"}
+        cancel = manage.SaveFinalsCancelIn(run=progress["run"])
+        with patch.object(manage.active_account, "account_epoch", return_value=-1):
+            for action in [manage.save_finals_progress(pid, req), manage.save_finals_cancel(pid, cancel, req)]:
+                with pytest.raises(HTTPException) as error:
+                    await action
+                assert error.value.status_code == 403
+        with patch.object(_proxy, "token", return_value="other"):
+            with pytest.raises(HTTPException) as denied_cancel:
+                await manage.save_finals_cancel(pid, cancel, req)
+            assert denied_cancel.value.status_code == 403
+        assert not run["cancelled"]
+        assert (await manage.save_finals_cancel(pid, cancel, req))["ok"]
+        proxy.assert_not_called()
+        return {"saved": 0, "skipped": 0, "errors": []}
+    monkeypatch.setattr(manage, "_save_finals_locked", saving)
+    assert asyncio.run(manage.save_finals("p", scene.request))["cancelled"]
+
+
+@pytest.mark.parametrize("delegated", [False, True])
+@pytest.mark.parametrize("role", ["admin", "supervisor", "creator", "outsider", "production_director"])
+def test_edit_and_export_http_roles(scene, monkeypatch, role, delegated):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    as_role(scene, monkeypatch, role, delegated)
+    app = FastAPI()
+    app.include_router(edit.router)
+    app.include_router(manage.router)
+    app.include_router(share.router)
+
+    @app.middleware("http")
+    async def authenticated(request, call_next):
+        request.state.account = scene.request.state.account
+        return await call_next(request)
+
+    participant = role in ("admin", "supervisor", "creator")
+    with TestClient(app) as client:
+        body = scene.body.model_dump()
+        view = client.post("/api/resolve/edit-final/preview", json=body)
+        assert view.status_code == (200 if participant else 403)
+        target = view.json() if participant else {"preview": "", "resolve_project_id": "x", "items": []}
+        response = client.post("/api/resolve/edit-final", json={
+            **body, "resolve_project_id": target["resolve_project_id"], "keys": ["job0"],
+            "preview": target["preview"], "proofs": {i["key"]: i["proof"] for i in target["items"]}})
+        assert response.status_code == (200 if participant else 403)
+        assert bool(repo.get_generation("g0")["is_final"]) == participant
+        path = "/api/manage/save-finals"
+        for kind in ("final", "shared", "all"):
+            allowed = role == "admin" or (participant and kind == "final")
+            response = client.post(path, params={"project_id": "p", "folder_path": "no-files", "kind": kind})
+            assert response.status_code == (200 if allowed else 403)
+        run = manage._progress_start("p", "shared")
+        assert client.get(path + "/progress?project_id=p").status_code == (200 if role == "admin" else 403)
+        assert client.post(path + "/cancel?project_id=p", json={"run": run["run"]}).status_code == (200 if role == "admin" else 403)
+        if not delegated:
+            response = client.post("/api/generations/g3/finalize?source=edit")
+            assert response.status_code == (200 if role in ("admin", "supervisor") else 403)
+
+
+def test_server_rechecks_progress_permissions_after_revocation(scene, monkeypatch):
+    as_role(scene, monkeypatch, "creator", False)
+    asyncio.run(manage.save_finals("p", scene.request, "A/010"))
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM project_member")
+    denied(lambda: asyncio.run(manage.save_finals_progress("p", scene.request)))
+
+
+def test_switch_during_download_never_commits_file(scene, tmp_path, monkeypatch):
+    as_role(scene, monkeypatch, "creator", True)
+    folder = tmp_path / "A" / "01" / "c1"
+    folder.mkdir(parents=True)
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO asset(id,generation_id,type,file_path) VALUES('g7','g7','video','/media/g7.mp4')")
+    (tmp_path / "g7.mp4").write_bytes(b"test")
+    monkeypatch.setattr(manage, "MEDIA_DIR", tmp_path)
+    monkeypatch.setattr(manage.file_stamp, "stamp_file", Mock(return_value=True))
+    manage.repo_manage.list_tasks("p", include_archived=True)
+    def switch(path, dest):
+        dest.write_bytes(b"download")
+        monkeypatch.setattr(_proxy, "token", lambda: "changed")
+    monkeypatch.setattr(_proxy, "stream_download", switch)
+    out = asyncio.run(manage.save_finals("p", scene.request, "A/01", "final"))
+    assert out["cancelled"] and out["saved"] == 0
+    assert not list(folder.glob("*.mp4")) and not list(folder.glob("*.part"))
+    assert not manage.repo_manage.list_exports("p")

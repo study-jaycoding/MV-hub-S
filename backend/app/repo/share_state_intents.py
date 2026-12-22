@@ -20,7 +20,7 @@ from ._common import new_id
 
 
 SHARE_STATE_OPERATION_KINDS = frozenset(
-    {"publish", "unpublish", "finalize", "unfinalize", "composite_finalize", "hold", "unhold", "final_review"}
+    {"publish", "unpublish", "finalize", "edit_finalize", "unfinalize", "composite_finalize", "hold", "unhold", "final_review"}
 )
 SHARE_STATE_STATUSES = frozenset(
     {

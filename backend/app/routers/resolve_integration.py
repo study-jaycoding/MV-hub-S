@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
+import json
+import secrets
 from datetime import datetime, timezone
 from typing import Annotated, Any, AsyncIterator, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import _assets_access, _proxy, assets
-from .. import active_account, config, repo
+from .. import active_account, config, db, repo
 from ..repo import resolve_usage
-from ..services import resolve_panel_installer
+from ..services import resolve_panel_installer, share_commands, shared_connection
+from ..services.resolve_usage import identify_clips
 from ..deps import (
     account_scope_uid,
     batch_view_member_projects,
@@ -27,6 +31,7 @@ from ..services.resolve_status_runner import (
     LAUNCHING_MESSAGE,
     launch_window_active,
     resolve_connection_status_bounded,
+    read_edit_timeline,
     run_resolve_import_isolated,
     run_resolve_timeline_isolated,
 )
@@ -171,6 +176,168 @@ def get_resolve_usage(request: Request):
                 raise HTTPException(403, "연결한 계정이 다릅니다")
             result["keys"] = [pair for pair in result["keys"] if pair[0] in projects]
         return result
+
+
+class EditPreviewIn(BaseModel):
+    project_id: str = Field(min_length=1)
+    folder_path: str = ""
+    timeline_id: str | None = None
+
+
+class EditFinalIn(EditPreviewIn):
+    resolve_project_id: str = Field(min_length=1)
+    timeline_id: str = Field(min_length=1)
+    keys: list[str] = Field(min_length=1)
+    preview: str
+    proofs: dict[str, str]
+
+
+_PREVIEW_SECRET = secrets.token_bytes(32)
+
+
+def _proof(*values):
+    # 계정·서버·버전과 직접/복합 구분을 미리보기에 묶되 원본 연결 정보는 브라우저에 보내지 않는다.
+    return hmac.digest(_PREVIEW_SECRET, json.dumps(values).encode(), "sha256").hex()
+
+
+def _edit_items(body, request, scan, connection, current):
+    from . import library, manage
+
+    projects = {p["id"] for p in repo.list_projects(include_archived=True)["projects"]}
+    projects.add(body.project_id)
+    items = scan["direct"] + scan["compound"] + scan["other"]
+    try:
+        pairs, rows = identify_clips(items, projects, connection, _proxy.raw_request if _proxy.proxying() else None, current)
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(503, "공유 서버나 렌더 폴더의 기록을 확인할 수 없습니다") from exc
+    end = len(scan["direct"]) + len(scan["compound"])
+    blocked = set(pairs[end:])
+    found = {}
+    unknown, other_project = scan["unknown"], 0
+    for i, pair in enumerate(pairs[:end]):
+        compound = i >= len(scan["direct"])
+        if not pair:
+            unknown += 1
+        elif compound and pair in blocked:
+            continue
+        elif pair[0] != body.project_id:
+            other_project += 1
+        else:
+            found.setdefault(pair[1], (compound, items[i]["file_path"]))
+    keys = [key for key in found if key not in rows]
+    for start in range(0, len(keys), 500):
+        current()
+        batch = library.GenerationBatchIn(gen_ids=keys[start:start + 500], authority="team")
+        rows.update(library.get_generations_batch(batch, request)["items"])
+    counts = {"unknown": unknown, "excluded": 0, "outside": 0, "already": 0,
+              "nested": scan["nested"], "other_project": other_project}
+    eligible = {}
+    for key, (compound, path) in found.items():
+        row = rows.get(key)
+        if (not row or row.get("deleted") or row.get("project_id") != body.project_id
+                or (row.get("job_id") or row["id"]) != key):
+            counts["excluded"] += 1
+            continue
+        folder = (row.get("folder_path") or "").strip().strip("/")
+        if body.folder_path and not manage._in_folder(folder, body.folder_path):
+            counts["outside"] += 1
+        elif not row.get("shared") or row.get("is_held") or row.get("status") != "done":
+            counts["excluded"] += 1
+        elif row.get("is_final"):
+            counts["already"] += 1
+        elif type(row.get("share_revision")) is int:
+            eligible[key] = {"key": key, "compound": compound, "folder_path": folder,
+                             "filename": path.replace("\\", "/").split("/")[-1] or key,
+                             "revision": row["share_revision"], "id": row["id"]}
+        else:
+            raise HTTPException(409, "공유 서버 업데이트가 필요합니다")
+    return counts, eligible
+
+
+def _edit_final(body, request, background=None):
+    from . import manage, share
+
+    _require_local_resolve(request)
+    if _proxy.is_shared_team_server():
+        raise HTTPException(403, "이 PC의 로컬 허브에서만 사용할 수 있습니다")
+    if body.folder_path != body.folder_path.strip().strip("/"):
+        raise HTTPException(400, "프로젝트 폴더를 다시 선택해 주세요")
+    epoch = active_account.account_epoch()
+    with share._pinned_account_scope(), _proxy.pinned_connection(_proxy._connection_pair()):
+        connection = _proxy._connection_pair()
+        account = (getattr(request.state, "account", None) or {}).get("email")
+
+        def current():
+            if config.AUTH_ENABLED and (not account or resolve_selection_monitor._active_account_identity()[0] != account):
+                raise HTTPException(403, "연결한 계정이 다릅니다")
+            db.require_share_operation_epoch()
+            if (active_account.account_epoch() != epoch or (_proxy.proxying() and
+                    shared_connection.stored_connection() != connection)):
+                raise HTTPException(409, "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요")
+            return True
+
+        current()
+        if _proxy.is_worker_hub() and not _proxy.proxying():
+            raise HTTPException(401, "공유 서버 로그인이 필요합니다")
+        caps = share.share_capabilities()
+        if not share_commands.supports_commands(caps, edit=True) or not caps.get("db_generation"):
+            raise HTTPException(409, "공유 서버 업데이트가 필요합니다")
+        if not manage.export_permissions(request, body.project_id)["edit"]:
+            raise HTTPException(403, "이 프로젝트의 편집 저장 권한이 없습니다")
+        current()
+        scan = read_edit_timeline(body.timeline_id)
+        current()
+        if scan.get("error"):
+            raise HTTPException(409, scan["error"])
+        rid, tid = scan["resolve_project_id"], scan["timeline_id"]
+        preview = _proof(epoch, db.capture_share_operation(), account, connection, caps["db_generation"],
+                         rid, tid, body.project_id, body.folder_path)
+        execute = isinstance(body, EditFinalIn)
+        if execute and (body.resolve_project_id != rid or body.timeline_id != tid or body.preview != preview):
+            raise HTTPException(409, "편집 대상이 바뀌었습니다. 다시 확인해 주세요")
+        counts, eligible = _edit_items(body, request, scan, connection, current)
+        current()
+        for item in eligible.values():
+            item["proof"] = _proof(preview, item["key"], item["id"], item["folder_path"], item["revision"], item["compound"])
+        if not execute:
+            return {**counts, "preview": preview, "timeline_id": tid, "resolve_project_id": rid,
+                    "timelines": scan["timelines"], "items": list(eligible.values())}
+        results = []
+        stopped = False
+        for key in dict.fromkeys(body.keys):
+            if not stopped:
+                try:
+                    current()
+                except (HTTPException, db.DatabaseEpochChanged, OSError):
+                    stopped = True
+            if stopped:
+                results.append({"key": key, "status": "not_run"})
+                continue
+            item = eligible.get(key)
+            if not item or item["proof"] != body.proofs.get(key):
+                results.append({"key": key, "status": "skipped"})
+                continue
+            try:
+                scope = {"project_id": body.project_id, "folder_path": item["folder_path"]}
+                changed = share.edit_finalize(request, background, key, scope, item["revision"], caps["db_generation"])
+                results.append({"key": key, "status": "changed" if changed else "skipped"})
+            except HTTPException as exc:
+                stopped = exc.status_code in (401, 403) or exc.status_code >= 500
+                results.append({"key": key, "status": "unknown" if exc.status_code >= 500 else "failed"})
+            except (OSError, db.DatabaseEpochChanged):
+                stopped = True
+                results.append({"key": key, "status": "unknown"})
+        return {"results": results}
+
+
+@router.post("/edit-final/preview")
+def preview_edit_final(body: EditPreviewIn, request: Request):
+    return _edit_final(body, request)
+
+
+@router.post("/edit-final")
+def save_edit_final(body: EditFinalIn, request: Request, background: BackgroundTasks):
+    return _edit_final(body, request, background)
 
 
 @router.get("/script")

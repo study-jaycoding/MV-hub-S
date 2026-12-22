@@ -43,7 +43,7 @@ def apply(conn, gen, command, actor, finalizer):
                      (share.new_id(), gid, actor, params.get("visibility", "team")))
     elif kind == "unpublish":
         share._unpublish_generation_if_not_final(conn, gid)
-    elif kind == "finalize":
+    elif kind in {"finalize", "edit_finalize"}:
         if not gen["is_final"] or not gen["shared"]:
             share._finalize_generation_with_share(conn, gid, actor, finalizer, expect_project=gen.get("project_id"))
     elif kind == "unfinalize":

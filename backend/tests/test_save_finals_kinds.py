@@ -767,7 +767,8 @@ class SaveFinalsKindTests(unittest.TestCase):
             for item in patches:
                 stack.enter_context(item)
             stack.enter_context(mock.patch.object(manage_router._proxy, "proxying", return_value=True))
-            stack.enter_context(mock.patch.object(manage_router._proxy, "proxy_json", return_value=old_server))
+            stack.enter_context(mock.patch.object(manage_router._proxy, "proxy_json", side_effect=lambda method, path, **kw:
+                {"global_role": "admin"} if path == "/api/auth/me" else old_server))
             stack.enter_context(mock.patch.object(manage_router._proxy, "stream_download", side_effect=lambda path, tmp: tmp.write_bytes(b"from-server")))
             out = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="final"))
         self.assertEqual((out["saved"], out["errors"]), (1, []))
@@ -819,6 +820,8 @@ class SaveFinalsKindTests(unittest.TestCase):
         fetched = []
 
         def old_server(method, path, params=None, **_kwargs):
+            if path == "/api/auth/me":
+                return {"global_role": "admin"}
             facts = [{k: t[k] for k in ("gen_id", "folder_path", "filename", "media_type", "reason")}
                      for t in manage_router._save_finals_targets_facts("p1", params["kind"])]
             return {"kind": params["kind"], "targets": facts}

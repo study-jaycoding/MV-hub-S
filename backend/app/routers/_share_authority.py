@@ -40,6 +40,8 @@ def _authorize(conn, request, gen, kind=None):
     row = conn.execute("SELECT project_role FROM project_member WHERE project_id=? AND creator_uid=?", (project, uid)).fetchone()
     supervisor = bool(row and rbac.has_any_project_role(row[0], rbac.SUPERVISOR))
     allowed = (owner or admin) if kind == "publish" else ((owner or admin or supervisor) if kind == "unpublish" else (admin or supervisor if project else owner or admin))
+    if kind == "edit_finalize":
+        allowed = admin or bool(row and rbac.parse_project_roles(row[0]))
     if not allowed:
         raise HTTPException(403, "공유 상태 변경 권한이 없습니다")
 

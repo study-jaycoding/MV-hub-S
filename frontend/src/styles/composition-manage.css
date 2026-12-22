@@ -1,4 +1,4 @@
-﻿/* ── 구성/합성 보드 ── */
+/* ── 구성/합성 보드 ── */
 .compose { flex: 1; display: flex; min-height: 0; }
 .tray-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 8px; }
 .tray-head h4 { margin: 0; font-size: 11px; font-weight: 700; color: var(--muted2); text-transform: uppercase; letter-spacing: 1px; }
@@ -613,7 +613,7 @@ tr.work-row-archived td { opacity: .62; }
 /* 완료 탭은 창 높이를 채운다 — 저장 대상 표가 창 바닥까지 늘어난다(Jay 2026-09-21). 내용이 창보다 길면 줄어들지 않고 창이 스크롤된다(flex-shrink 0). */
 .manage-window:has(> .export-root) { display: flex; flex-direction: column; }
 .manage-window:has(> .export-root) > .manage-tabs { flex: 0 0 auto; }
-.export-root { flex: 1 0 auto; width: 100%; box-sizing: border-box; display: flex; flex-direction: column; padding-bottom: 18px; }
+.export-root { flex: 1 0 auto; width: 100%; max-width: 1500px; box-sizing: border-box; display: flex; flex-direction: column; padding-bottom: 18px; }
 .export-cols { flex: 1 0 auto; display: flex; flex-direction: column; gap: 18px; }
 .export-cols > * { flex: 0 0 auto; }
 .export-card { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
@@ -659,12 +659,42 @@ tr.work-row-archived td { opacity: .62; }
 .export-pill.unk { background: rgba(217,138,74,.16); color: #d98a4a; }
 .export-sign { flex: 0 0 auto; width: 14px; text-align: center; font-weight: 800; }
 .export-sign.add { color: var(--accent); } .export-sign.rm { color: #ff6277; }
-/* 아래 = 저장 대상 표 | 저장 이력(이력이 있을 때만 two · 좁으면 위아래). 첫 줄(표)이 남는 높이를 다 가진다. */
-.export-cols > .export-side { flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; min-width: 0; }
+.export-cols > .export-side { flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+.export-tree { --tree-mask: var(--panel); min-height: 0; max-height: 32vh; overflow: auto; padding: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.export-tree .folder-tree-nodisk { display: none; }
 @media (min-width: 860px) {
-  .export-side.two { grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); }
-  .export-side.two .export-history-list { flex: 1 1 0; min-height: 0; overflow-y: auto; }
+  .export-cols > .export-side { grid-template-columns: 216px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .export-tree, .export-side.two .export-history-list { flex: 1 1 0; min-height: 0; max-height: none; overflow-y: auto; }
+  .export-side.two .export-history-list li { font-size: 11.5px; }
 }
+@media (860px <= width < 1280px) {
+  .export-side.two { grid-template-rows: repeat(2, minmax(0, 1fr)); }
+  .export-side.two > .export-history:nth-child(2) { grid-area: 1 / 2 / 3 / 3; }
+  .export-side.two .export-tree, .export-side.two .export-history-list { contain: size; }
+}
+@media (min-width: 1280px) {
+  .export-side.two { grid-template-columns: 216px minmax(0, 1fr) min(22vw, 270px); }
+}
+.export-edit-btn { border-color: rgba(255,255,255,.34); color: #fff; }
+.export-edit-btn img { width: 18px; height: 18px; }
+.export-edit { min-width: 0; overflow-wrap: anywhere; }
+.export-edit > * { flex-shrink: 0; }
+.export-edit > label { font-size: 13px; }
+.export-edit .manage-proj-select { width: 100%; }
+.export-edit .direct { color: #f5c542; }
+.export-edit .estimate { color: #d98a4a; }
+.export-pick { border: 1px solid rgba(255,255,255,.1); border-radius: 9px; margin-top: 2px; }
+.export-pick label { display: flex; align-items: center; gap: 10px; padding: 7px 11px; font-size: 12.5px; color: #dfe2e8; cursor: pointer; }
+.export-pick label + label { border-top: 1px solid rgba(255,255,255,.07); }
+.export-pick input { accent-color: #f5c542; width: 15px; height: 15px; flex-shrink: 0; }
+.export-pick span { color: #8f95a1; flex: 0 0 46px; }
+.export-edit-counts > div { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: #8f95a1; padding: 4px 0; }
+.export-edit-counts > div:first-child { color: #d6d9e0; }
+.export-edit-counts b { font-size: 17px; }
+.export-badge.kind-resolve { display: inline-flex; align-items: center; gap: 5px; background: rgba(120,190,255,.13); color: #dfe9f5; }
+.export-badge.kind-resolve img { width: 14px; height: 14px; }
+.export-table th button { padding: 0; border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
+.export-table th:not([aria-sort="none"]) button { color: var(--accent); }
 .export-desc { font-size: 12.5px; line-height: 1.55; color: var(--muted); margin: 5px 0 0; }
 .export-desc code { padding: 1px 5px; border-radius: 4px; background: rgba(127,127,127,.15); font-size: 12px; }
 .export-target { display: flex; flex-direction: column; gap: 5px; }

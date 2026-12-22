@@ -54,6 +54,13 @@ def execute(load_actor, command, publication=None, *, changes=None):
             raise ShareCommandError("share_revision_conflict")
         if gen.get("deleted_at") or gen["status"] != "done":
             raise ShareCommandError("generation_not_ready")
+        if command["command_kind"] == "edit_finalize":
+            params = command["parameters"]
+            folder = (gen.get("folder_path") or "").strip().strip("/")
+            if gen.get("project_id") != params["project_id"] or folder != params["folder_path"]:
+                raise ShareCommandError("edit_scope_changed")
+            if not gen["shared"] or gen["is_held"]:
+                raise ShareCommandError("edit_not_eligible")
         skipped_deleted: list[str] = []
         accepted = set()
         try:
@@ -81,6 +88,8 @@ def execute(load_actor, command, publication=None, *, changes=None):
             gen[key] != result[key] for key in ("shared", "is_final", "is_held", "final_by")
         ):
             accepted.add("team_changed")
+        if command["command_kind"] == "edit_finalize":
+            result["changed"] = not bool(gen["is_final"])
         if import_result is not None:
             result["import_result"] = import_result
         if skipped_deleted:  # 영수증에 '삭제로 건너뜀'(C2) — 재전송도 같은 영수증을 돌려받는다

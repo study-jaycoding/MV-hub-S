@@ -591,6 +591,71 @@ async def _preserve_final_media(local_id: str, account_scope: str, operation=Non
         return  # 복원된 DB에 예전 작업의 실패/완료 기록도 쓰지 않는다.
 
 
+def _finish_proxy_final(background, local_id, server_id, current, finalizer_uid, expected_revision,
+                        ref=None, edit_scope=None, db_generation=None):
+    composite = ref is not None
+    kind = "edit_finalize" if edit_scope else "finalize"
+    if ref is None:
+        ref = _prepare_proxy_intent(
+            local_id=local_id,
+            server_id=server_id,
+            operation_kind=kind,
+            desired_shared=True,
+            desired_final=True,
+            desired_held=False,
+            base_shared=bool(current.get("shared")) if current else True,
+            base_final=bool(current.get("is_final")) if current else False,
+            expected_final_by=finalizer_uid,
+        )
+    try:
+        extra = {"parameters": edit_scope, "db_generation": db_generation} if edit_scope else {}
+        out = remote_commands.send(_proxy, ref, server_id, kind, expected_revision=expected_revision, **extra)
+        if out is None and edit_scope:
+            raise HTTPException(409, "공유 서버 업데이트가 필요합니다")
+        if out is None:
+            out = _proxy.proxy_json("POST", f"/api/generations/{server_id}/finalize")
+    except HTTPException as exc:
+        _record_proxy_failure(ref, exc, composite_partial=composite)
+        raise
+    if local_id is None:
+        local_id = _local_id_from_out(out)
+        current = repo.get_generation(local_id) if local_id else current
+    mirrored = _mirror_proxy_success(
+        ref,
+        out,
+        local_id=local_id,
+        shared=True,
+        is_final=True,
+        final_by=finalizer_uid,
+        shared_by=(current.get("worker_id") if current else DEFAULT_WORKER_ID),
+        preservation_reason="final",
+    )
+    if mirrored and local_id:
+        _touch_telemetry(local_id)
+        if MEDIA_PRESERVATION_ENABLED:
+            background.add_task(
+                _preserve_final_media, local_id, _capture_account_scope(), db.capture_share_operation()
+            )
+    if edit_scope:
+        return json.loads(ref["remote_result_json"])["changed"]
+    return out if mirrored and local_id else _mirror_pending_response(out)
+
+
+def edit_finalize(request, background, key, scope, revision, db_generation):
+    if not _proxy.proxying():
+        state = share_command_state(key, request)
+        command = remote_commands.build_command(str(uuid4()), key, "edit_finalize", state, scope,
+                                                expected_revision=revision)
+        command["db_generation"] = db_generation
+        return share_command(ShareCommandIn(**command), request)["receipt"]["changed"]
+    with _stable_proxy_identity_lock(key) as (local_id, server_id):
+        if server_id != key:
+            raise HTTPException(409, "생성물 번호가 바뀌었습니다")
+        current = repo.get_generation(local_id) if local_id else None
+        return _finish_proxy_final(background, local_id, server_id, current, _finalizer_uid(request), revision,
+                                   edit_scope=scope, db_generation=db_generation)
+
+
 @router.post("/generations/{gen_id}/finalize", response_model=GenerationOut)
 @_account_scoped_route
 def finalize(gen_id: str, request: Request, background: BackgroundTasks, expected_revision: Annotated[int | None, Query(ge=0)] = None):
@@ -638,45 +703,8 @@ def finalize(gen_id: str, request: Request, background: BackgroundTasks, expecte
                         or "서버가 발행을 반영하지 않아 최종 지정을 중단했습니다",
                     )
             else:
-                ref = _prepare_proxy_intent(
-                    local_id=local_id,
-                    server_id=server_id,
-                    operation_kind="finalize",
-                    desired_shared=True,
-                    desired_final=True,
-                    base_shared=bool(current.get("shared")) if current else True,
-                    base_final=bool(current.get("is_final")) if current else False,
-                    expected_final_by=finalizer_uid,
-                )
-
-            try:
-                out = remote_commands.send(_proxy, ref, server_id, "finalize", expected_revision=expected_revision)
-                if out is None:
-                    out = _proxy.proxy_json("POST", f"/api/generations/{server_id}/finalize")
-            except HTTPException as exc:
-                _record_proxy_failure(ref, exc, composite_partial=composite)
-                raise
-            if local_id is None:
-                local_id = _local_id_from_out(out)
-                current = repo.get_generation(local_id) if local_id else current
-            mirrored = _mirror_proxy_success(
-                ref,
-                out,
-                local_id=local_id,
-                shared=True,
-                is_final=True,
-                final_by=finalizer_uid,
-                shared_by=(current.get("worker_id") if current else DEFAULT_WORKER_ID),
-                preservation_reason="final",
-            )
-            if mirrored and local_id:
-                _touch_telemetry(local_id)
-                if MEDIA_PRESERVATION_ENABLED:
-                    background.add_task(
-                        _preserve_final_media, local_id, _capture_account_scope(), db.capture_share_operation()
-                    )
-                return out
-            return _mirror_pending_response(out)
+                ref = None
+            return _finish_proxy_final(background, local_id, server_id, current, finalizer_uid, expected_revision, ref)
     # 비프록시(서버 본체/단독 모드): 로컬에서 직접 처리.
     if not gen:
         raise HTTPException(status_code=404, detail="generation 없음")
@@ -1129,7 +1157,7 @@ def share_capabilities():
             raise
     from ..repo import share_commands as commands
     with db.get_connection() as conn:
-        return {"share_command": 1, "receipt_replay": True, "content_schema": 2,
+        return {"share_command": 1, "receipt_replay": True, "content_schema": 2, "edit_final_v1": 1,
                 "backup_set_format": 3,
                 "comment_drawings": 1,  # publish-bundle-v2 를 받는다(C3 사전 확인)
                 "comment_text_rot": 1,  # 그림 글자의 rot(기울기) 칸을 받는다 — comment_drawings 는 옛 앱이 == 1 로 봐서 따로 둔다(12-10)

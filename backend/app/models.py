@@ -861,7 +861,7 @@ class ShareCommandIn(BaseModel):
     workspace_id: str | None = None
     expected_revision: int = Field(ge=0, strict=True)
     db_generation: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
-    command_kind: Literal["publish_bundle", "publish", "unpublish", "finalize", "unfinalize", "final_review", "hold", "unhold"]
+    command_kind: Literal["publish_bundle", "publish", "unpublish", "finalize", "edit_finalize", "unfinalize", "final_review", "hold", "unhold"]
     parameters: dict[str, Any] = Field(default_factory=dict)
 
     def as_command(self) -> dict[str, Any]:
@@ -871,6 +871,13 @@ class ShareCommandIn(BaseModel):
     @model_validator(mode="after")
     def validate_parameters(self):
         allowed = {"publish_bundle": {"item", "provider"}, "publish": {"visibility"}, "unfinalize": {"restore_held"}, "final_review": {"state"}}.get(self.command_kind, set())
+        if self.command_kind == "edit_finalize":
+            allowed = {"project_id", "folder_path"}
+            project = self.parameters.get("project_id")
+            folder = self.parameters.get("folder_path")
+            if (not isinstance(project, str) or not project.strip() or not isinstance(folder, str)
+                    or folder != folder.strip().strip("/")):
+                raise ValueError("invalid edit scope")
         if self.command_kind == "publish_bundle" and not isinstance(self.parameters.get("item"), dict):
             raise ValueError("publish item required")
         if set(self.parameters) - allowed:
