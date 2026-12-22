@@ -254,6 +254,7 @@ class UsageScan:
         after = yield from self._walk(self._project(), False)
         if before != after:
             raise RuntimeError
+        self.items.sort(key=repr)  # 순서만 다른 결과를 작업자·감시기·기록기 어디서도 다른 결과로 보지 않게
         removed = (yield from self._removed(last, last_held)) if last else None
         if self.moved:
             self.held = removed = None

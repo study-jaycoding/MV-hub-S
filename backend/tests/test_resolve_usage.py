@@ -269,7 +269,6 @@ def test_fragment_order_and_selection(monkeypatch):
         put(worker.RESULT_PREFIX + '{"selected_count":1,"generation_id":"b"}')
         for _ in range(10):
             await asyncio.sleep(0)
-        payload["items"].sort(key=repr)
         assert seen == [payload] and monitor._worker_had_snapshot and not monitor._priming
         revision, raw = monitor._latest_line
         assert revision == 2 and monitor._parse_line(raw)["generation_id"] == "b"
@@ -1887,25 +1886,6 @@ def test_put_back_overwritten_by_another_project_keeps_the_mark(store, clock, ba
     assert usage()["keys"] == ([["p", "job"]] if back else [])
 
 
-def test_order_of_items_does_not_delay_a_removal(store, clock):
-    # 항목의 순서만 바뀐 결과는 같은 결과다. 기록이 느려 기다리던 결과를 덮을 때도 확인을 처음부터 다시 세지 않는다.
-    one, a, b = {"file_path": "", "project_id": "p", "generation_id": "local"}, {"file_path": "C:/x/a.mp4"}, {"file_path": "C:/x/b.mp4"}
-    accept(store, report(items=[one, a, b]), (0.0, 0.1))
-    store._usage_task, store._usage_scan = Mock(done=lambda: False), (store._process_epoch, 0)
-
-    async def arrive():
-        stream = asyncio.StreamReader()
-        for n, items in enumerate(([a, b], [b, a]), 1):
-            stream.feed_data((worker.usage_lines(report(items=items), n, n * 3.1, n * 3.1 + 0.1)[0] + "\n").encode())
-            stream.feed_eof() if n == 2 else None
-        await store._read_selections(Mock(stdout=stream))
-    accept(store, _UsageParts().feed(worker.usage_lines(report(items=[b, a]), 1)[0].encode(), 0)[0], (0.2, 0.3))
-    asyncio.run(arrive())
-    assert store._usage_next[2] is False
-    asyncio.run(store._drain_usage())
-    assert usage()["keys"] == []
-
-
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
     with db.get_connection() as conn:
         conn.execute("INSERT INTO generation(id,worker_id,project_id,prompt,status) VALUES('g9','me','p','x','done')")
@@ -2082,11 +2062,19 @@ def test_clip_put_back_just_before_the_second_read_keeps_its_mark(saved):
         assert all("g0" in marks for marks in late) and "g0" in history[-1][1], (back, history)
 
 
-def test_quick_read_does_not_delay_the_scheduled_read(live, starts):
+@pytest.mark.parametrize("turn", [False, True])  # 다빈치가 같은 클립들을 다른 순서로 돌려줘도 같은 결과다
+def test_quick_read_does_not_delay_the_scheduled_read(live, starts, turn):
     # 100개 × 5ms = 읽기 0.5초. 정기 읽기 앞에서 결과가 같은 편집을 한다. 읽은 만큼(0.5초)만 쉬고 정기 읽기를 한다.
     live([], 40, count=100, cost=0.005, first=True)
     due = starts[2]
     for early in (1.3, 1.5, 2.0, 3.0):
         starts.clear()
-        live([(due - early, put(50, "0"))], 40, count=100, cost=0.005, first=True)
+        lines = []
+
+        def edit(world):
+            put(50, "0")(world)
+            if turn:
+                world.clips.reverse()
+        live([(1.0, use(3, 7)), (due - early, edit)], 40, count=100, cost=0.005, first=True, sink=lambda line, _: lines.append(line.partition('"items"')[2]))
+        assert len(set(lines)) == 1 and '"file_path"' in lines[0]
         assert len([at for at in starts if at < due - 0.2]) == 3 and any(-0.2 <= at - due <= 0.5 for at in starts), (early, due, starts[:6])

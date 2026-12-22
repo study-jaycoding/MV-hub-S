@@ -93,8 +93,7 @@ class _UsageParts:
             self.next_part += 1
             if part == total:
                 self.header = None
-                # 순서만 다른 결과를 다른 결과로 보지 않게 맞춘다.
-                return {"resolve_project_id": rid, "name": name, "items": sorted(self.items, key=repr)}, read
+                return {"resolve_project_id": rid, "name": name, "items": self.items}, read
         except (TypeError, KeyError, ValueError, RecursionError):
             self.header = None
             self.items = []
