@@ -132,7 +132,7 @@ def notification_domains(method: str, path: str, status_code: int) -> tuple[str,
     if path.startswith("/api/assets/") and path not in _ASSET_NO_CHANGE_PATHS:
         domains.append(DOMAIN_ASSETS)
     if path.startswith("/api/manage/") and path not in {
-        "/api/manage/local-task-previews", "/api/manage/project-folders/reveal",
+        "/api/manage/local-task-previews", "/api/manage/project-folders/reveal", "/api/manage/save-finals/reveal",
     }:
         domains.append(DOMAIN_MANAGE)
     return tuple(domains)

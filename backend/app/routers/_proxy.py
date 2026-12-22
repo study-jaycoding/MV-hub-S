@@ -688,6 +688,7 @@ _LOCAL_EXACT = frozenset(
         "/api/backup",
         "/api/facets",     # 필터 facet(컬러/태그/생성자) — my=로컬, team=핸들러 프록시
         "/api/cache-all",  # 전 generation 소스·결과물을 이 PC 디스크로 byte-cache(출처 영속화) — 로컬 실행(서버 디스크 대상 아님)
+        "/api/manage/save-finals/reveal",  # 저장 대장과 탐색기는 이 PC에 있다
         "/api/manage/save-finals/mirror",  # 미러도 이 PC 의 디스크를 옮긴다 — 이 경로만
         "/api/manage/save-finals/progress",  # 저장이 이 PC 에서 도므로 진행률도 이 PC 가 안다(서버엔 없다)
         "/api/manage/save-finals/cancel",  # 그 저장을 멈추는 것도 이 PC

@@ -53,30 +53,33 @@ export function ListIcon() {
     </svg>
   );
 }
-// 보관 기록 — 뚜껑 있는 상자 안에 시곗바늘(작업 탭 머리글).
-export function ArchiveHistoryIcon() {
+export function FilterIcon() {
   return (
-    <svg {...TOGGLE_ICON}>
-      <rect x="3" y="3.5" width="18" height="4.5" rx="1.5" />
-      <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8" />
-      <path d="M12 11v3.2l2.2 1.4" />
+    <svg {...TOGGLE_ICON} aria-hidden="true">
+      <path d="M3 6h18M6.5 12h11M10 18h4" />
     </svg>
   );
 }
-// 필터 — 깔때기(작업 탭 필터 줄 오른쪽)
-export function FunnelIcon() {
-  return (
-    <svg {...TOGGLE_ICON}>
-      <path d="M4 5h16l-6.2 7.4V19l-3.6-1.8v-4.8z" />
-    </svg>
-  );
-}
-// 내 작업만 — 사람(작업 탭 필터 줄 오른쪽)
 export function PersonIcon() {
   return (
     <svg {...TOGGLE_ICON}>
       <circle cx="12" cy="8" r="3.6" />
       <path d="M5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6" />
+    </svg>
+  );
+}
+export function CalendarIcon() {
+  return (
+    <svg {...TOGGLE_ICON} aria-hidden="true">
+      <rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M7 3v4m10-4v4M3 10h18" />
+    </svg>
+  );
+}
+export function CommentIcon() {
+  return (
+    <svg {...TOGGLE_ICON} width={13} height={13} aria-hidden="true">
+      <path d="M20 4H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h3v4l5-4h8a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1z" />
     </svg>
   );
 }

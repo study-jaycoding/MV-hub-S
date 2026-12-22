@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-// 완료 탭(2026-09-21 Jay 확정: 위 = 한 장의 판 · 아래 = 저장 대상 | 저장 이력) — 프로젝트 고르기는 머리글이 아니라 판 안에 있고,
-// 저장은 공유 저장 · 최종 저장(골드) 두 단추로 나뉜다. 저장 대상은 씬별로 묶은 격자선 표(구분·컷·파일 이름·종류·상태·저장한 때)이고 거르기 단추가 붙는다. 이력은 렌더 폴더 아래 경로만 보여 준다.
+// 완료 탭의 폴더·저장 대상·지난 기록과 프로젝트 단위 동작을 함께 확인한다.
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setLang } from "../src/lib/i18n";
 import { setResolveUsage } from "../src/lib/resolveUsage";
 import { ExportView } from "../src/components/manage/ExportView";
 import type { SaveFinalsKind, SaveFinalsStatus } from "../src/lib/manageApi";
@@ -17,18 +19,23 @@ const saveFinalsCompare = vi.hoisted(() => vi.fn());
 const saveFinalsMirror = vi.hoisted(() => vi.fn());
 const saveFinalsProgress = vi.hoisted(() => vi.fn());
 const saveFinalsCancel = vi.hoisted(() => vi.fn());
-vi.mock("../src/api", () => ({ api: { projectFolder: async () => ({ tree: null }), projects: async () => ({ projects: projectList }) } }));
+const revealSavedFinal = vi.hoisted(() => vi.fn());
+const getGenerationsBatch = vi.hoisted(() => vi.fn());
+vi.mock("../src/api", () => ({ api: { getGenerationsBatch, projectFolder: async () => ({ tree: null }), projects: async () => ({ projects: projectList }) } }));
 const statusOf = vi.hoisted(() => ({ fn: null as null | ((pid: string) => Promise<unknown>) })); // 프로젝트마다 다른 상태(늦게 오는 응답)를 줄 때만
-vi.mock("../src/lib/manageApi", () => ({ manageApi: { previewEditFinal, saveEditFinal, saveFinalsStatus: async (pid: string) => (statusOf.fn ? statusOf.fn(pid) : status), saveFinals, saveFinalsCompare, saveFinalsMirror, saveFinalsProgress, saveFinalsCancel } }));
+vi.mock("../src/lib/manageApi", () => ({ manageApi: { revealSavedFinal, previewEditFinal, saveEditFinal, saveFinalsStatus: async (pid: string) => (statusOf.fn ? statusOf.fn(pid) : status), saveFinals, saveFinalsCompare, saveFinalsMirror, saveFinalsProgress, saveFinalsCancel } }));
 const target = (gen_id: string, saved: boolean, reason: string | null, kind: SaveFinalsKind = "final", filename = gen_id + ".mp4") => ({ gen_id, kind, folder_path: "ep001/" + gen_id, filename, saved, reason });
 let root: Root, host: HTMLDivElement;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.clear(); // 고른 프로젝트를 기억한다
   projectList = [{ id: "p1", name: "fixture" }];
   statusOf.fn = null;
   setResolveUsage([]);
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('{"keys":[]}')));
+  getGenerationsBatch.mockReset();
+  revealSavedFinal.mockReset();
   previewEditFinal.mockReset();
   saveEditFinal.mockReset();
   saveFinals.mockReset().mockResolvedValue({ saved: 1, skipped: 0, errors: [] });
@@ -38,12 +45,130 @@ beforeEach(() => {
   saveFinalsCancel.mockReset().mockResolvedValue({ ok: true });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+afterEach(() => { act(() => root.unmount()); host.remove(); setLang("ko"); vi.unstubAllGlobals(); });
 const mount = async () => { await act(async () => { root.render(<ExportView />); }); await act(async () => {}); };
 const texts = (selector: string) => [...host.querySelectorAll(selector)].map((element) => element.textContent);
 // 확인 창의 단추 — 단추 다섯 개 모두 "~하시겠습니까? 예/아니오"를 거친다(Jay 2026-09-21)
 const answer = async (label: "예" | "아니오") => { await act(async () => { [...host.querySelectorAll<HTMLButtonElement>(".export-modal button")].find((item) => item.textContent!.startsWith(label))!.click(); }); };
 const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>(".export-act button")].find((item) => item.textContent!.startsWith(label))!;
+
+const openWorkspace = async (workspaceId: string) => act(async () => root.render(<ExportView workspaceId={workspaceId} />));
+const workspaceProject = () => host.querySelector<HTMLSelectElement>(".export-fields select")!;
+const deferredProjectResult = () => host.querySelector<HTMLElement>('section[aria-label="프로젝트 A 작업 결과"]');
+
+it.each(["partial", "rejected", "mirror"])("공간 전환 뒤 이전 프로젝트의 저장 결과와 오류를 읽을 수 있다 (%s)", async (mode) => {
+  projectList = [{ id: "p1", name: "프로젝트 A", workspace_id: "A" }, { id: "p2", name: "프로젝트 B", workspace_id: "B" }];
+  status = { render_path: "R:/render", error: null, shared_supported: true, history: [], targets: [target("g", false, null)] };
+  let resolveSave!: (value: unknown) => void;
+  let rejectSave!: (error: Error) => void;
+  const operation = mode === "mirror" ? saveFinalsMirror : saveFinals;
+  operation.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    resolveSave = resolve;
+    rejectSave = reject;
+  }));
+  await openWorkspace("A");
+  if (mode === "mirror") {
+    saveFinalsCompare.mockResolvedValue({ shared_supported: true, same: 0, unknown: 0, blocked: [], extra: [],
+      to_add: [{ gen_id: "g", folder_path: "ep001/g", filename: "g.mp4" }] });
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="비교"]')!.click(); });
+    await answer("예");
+  }
+  await act(async () => { button(mode === "mirror" ? "미러" : "최종 저장 (1)").click(); });
+  await answer("예");
+  await openWorkspace("B");
+  expect(workspaceProject().value).toBe("p1");
+  const reason = mode === "rejected" ? "렌더 폴더에 접근할 수 없습니다" : "파일을 복사하지 못했습니다";
+  await act(async () => {
+    if (mode === "rejected") rejectSave(new Error(reason));
+    else resolveSave({ saved: 1, skipped: 0, errors: [{ gen_id: "failed-g", reason }] });
+  });
+  expect(workspaceProject().value).toBe("p2");
+  const result = deferredProjectResult();
+  expect(result?.textContent).toContain(reason);
+  if (mode !== "rejected") {
+    expect(result?.querySelector(".export-err-list code")?.textContent).toBe("failed-g");
+    await act(async () => setLang("en"));
+    expect(result?.getAttribute("aria-label")).toBe("Results for 프로젝트 A");
+    await act(async () => { result!.querySelector("button")!.click(); });
+  } else {
+    await act(async () => { button("최종 저장 (1)").click(); });
+    await answer("예");
+    expect(saveFinals).toHaveBeenLastCalledWith("p2", undefined, "final");
+  }
+  expect(deferredProjectResult()).toBeNull();
+  expect(host.textContent).not.toContain(reason);
+});
+
+it.each(["예", "아니오"] as const)("미러가 다시 묻는 동안은 공간 전환을 기다렸다가 답한 뒤 넘어간다 (%s)", async (label) => {
+  projectList = [{ id: "p1", name: "프로젝트 A", workspace_id: "A" }, { id: "p2", name: "프로젝트 B", workspace_id: "B" }];
+  status = { render_path: "R:/render", error: null, shared_supported: true, history: [], targets: [target("g", false, null)] };
+  const { HttpError } = await import("../src/lib/http");
+  let reject!: (error: Error) => void;
+  saveFinalsMirror.mockImplementationOnce(() => new Promise((_, no) => { reject = no; })).mockResolvedValue({ saved: 0, skipped: 0, errors: [] });
+  saveFinalsCompare.mockResolvedValue({ shared_supported: true, same: 0, unknown: 0, blocked: [], to_add: [], extra: [{ gen_id: "old", kind: "final", folder_path: "ep001/c", filename: "old.mp4" }] });
+  await openWorkspace("A");
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="비교"]')!.click(); });
+  await answer("예");
+  await act(async () => { button("미러").click(); });
+  await answer("예");
+  await openWorkspace("B");
+  await act(async () => reject(new HttpError(409, "정리할 파일(2개)이 남는 파일(1개)보다 많습니다.")));
+  expect(workspaceProject().value).toBe("p1");
+  expect(host.querySelector(".export-modal")!.textContent).toContain("정리할 파일이 남는 파일보다 많습니다");
+  await answer(label);
+  expect(saveFinalsMirror).toHaveBeenCalledTimes(label === "예" ? 2 : 1);
+  if (label === "예") expect(saveFinalsMirror).toHaveBeenLastCalledWith("p1", expect.any(Array), true);
+  expect(workspaceProject().value).toBe("p2");
+});
+
+it.each(["idle", "save", "compare"])("열린 완료 탭에서 워크스페이스의 프로젝트를 고른다 (%s)", async (mode) => {
+  projectList = [{ id: "a1", name: "A", workspace_id: "A" }, { id: "b1", name: "B1", workspace_id: "B" }, { id: "b2", name: "B2", workspace_id: "B" }];
+  status = { render_path: "R:/render", error: null, shared_supported: true, history: [], targets: [target("g", false, null)] };
+  const view = async (workspaceId: string) => act(async () => root.render(<ExportView workspaceId={workspaceId} />));
+  const select = () => host.querySelector<HTMLSelectElement>(".manage-proj-select")!;
+  await view("B");
+  await act(async () => {
+    select().value = "b2";
+    select().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await view("A");
+  expect(select().value).toBe("a1");
+  let finish!: (r: unknown) => void;
+  if (mode !== "idle") {
+    const action = mode === "save" ? saveFinals : saveFinalsCompare;
+    action.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await act(async () => (mode === "save" ? button("최종 저장 (1)")
+      : host.querySelector<HTMLButtonElement>('button[aria-label="비교"]')!).click());
+    await answer("예");
+    expect(action.mock.calls[0][0]).toBe("a1");
+  }
+  await view("B");
+  if (mode !== "idle") {
+    expect(select().value).toBe("a1");
+    await act(async () => finish(mode === "save" ? { saved: 1, skipped: 0, errors: [] }
+      : { shared_supported: true, same: 0, extra: [], to_add: [], blocked: [], unknown: 0 }));
+  }
+  expect(select().value).toBe("b2");
+});
+
+it("다시 열면 그 워크스페이스에서 고른 프로젝트로, 고른 적이 없으면 그 워크스페이스의 첫 프로젝트로 연다", async () => {
+  status = { render_path: "\\\\NAS\\proj\\Render", error: null, shared_supported: true, history: [], targets: [] };
+  const all = [{ id: "a1", name: "뻘뻘뻘", workspace_id: "A" }, { id: "b1", name: "R&D", workspace_id: "B" }, { id: "b2", name: "광고", workspace_id: "B" }];
+  projectList = all;
+  const open = async (workspaceId?: string) => {
+    act(() => root.unmount()); root = createRoot(host);
+    await act(async () => { root.render(<ExportView workspaceId={workspaceId} />); }); await act(async () => {});
+    return host.querySelector<HTMLSelectElement>("select")!;
+  };
+  expect((await open("B")).value).toBe("b1");
+  const select = await open("B");
+  await act(async () => { select.value = "b2"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect((await open("B")).value).toBe("b2");
+  expect((await open("A")).value).toBe("a1"); // 다른 워크스페이스는 제 것
+  projectList = all.filter((p) => p.id !== "b2"); // 고른 프로젝트가 사라졌다
+  expect((await open("B")).value).toBe("b1");
+  expect((await open()).value).toBe("a1");
+});
 
 it("아직 저장 전인 대상은 이름 대신 '저장할 때 정해짐'을 보이고 종류는 서버가 준 값으로 채운다", async () => {
   // 번호 이름(e020_c0010_share_001)은 저장하는 순간에 정해진다 — 그 전에는 filename 이 비어 온다.
@@ -58,13 +183,14 @@ it("아직 저장 전인 대상은 이름 대신 '저장할 때 정해짐'을 �
 it("프로젝트 고르기는 판 안에 있고, 저장 대상은 씬별로 묶인 표에 종류·상태·사유가 붙는다", async () => {
   status = { render_path: "\\\\NAS\\proj\\Render", error: null, shared_supported: true,
     targets: [target("c0030", false, null), { ...target("c0010", true, null), saved_at: "2026-09-18 05:02:00" }, target("c0050", false, "원본 파일 없음", "final", ""), target("c0040", false, null, "shared", "c0040.png"), { ...target("s0010", false, null, "shared"), folder_path: "ep002/sq01/s0010" }],
-    history: [{ gen_id: "h1", dest_path: "\\\\NAS\\proj\\Render\\ep001\\c0010\\c0010.mp4", exported_at: "2026-09-18 14:02", exists: true }, { gen_id: "h2", dest_path: "Z:/other/x.mp4", exported_at: "2026-09-18 14:02", exists: false }] };
+    history: [] };
   await mount();
   expect(host.querySelector(".manage-head select")).toBeNull();
   expect(host.querySelector(".export-card select.manage-proj-select")).not.toBeNull();
   expect(texts(".export-counts b")).toEqual(["1", "1", "2", "0", "1"]); // 최종(새로·이미) · 공유(새로·이미) · 저장 불가
   // 씬(폴더의 앞부분)별 묶음 줄 → 그 안은 컷 순서. 컷 = 폴더의 마지막 마디.
-  expect(texts(".export-group td")).toEqual(["ep0014개", "ep002/sq011개"]);
+  expect(texts(".export-group td")).toEqual(["ep001", "4개", "", "ep002/sq01", "1개", ""]);
+  expect(host.querySelectorAll(".export-group td")[3].getAttribute("title")).toBe("ep002/sq01");
   expect(texts(".export-table tbody tr:not(.export-group) td:nth-child(2)")).toEqual(["c0010", "c0030", "c0040", "c0050", "s0010"]);
   expect(texts(".export-table .export-badge:not([class*=kind-])")).toEqual(["이미 저장", "새로 저장", "새로 저장", "저장 불가", "새로 저장"]);
   expect(texts(".export-table .export-badge[class*=kind-]")).toEqual(["최종", "최종", "공유", "최종", "공유"]);
@@ -75,9 +201,6 @@ it("프로젝트 고르기는 판 안에 있고, 저장 대상은 씬별로 묶�
   expect(when[0]).not.toBe("—"); // 저장 대장의 시각(UTC)을 이 PC 의 시각으로 보여 준다
   expect(when[0]).not.toContain("05:02");
   expect(texts(".export-target-reason")).toEqual(["원본 파일 없음"]);
-  // 이력은 렌더 폴더 아래 부분만 — 윈도우 경로(역슬래시)에서도 앞의 구분자가 남지 않는다. 렌더 폴더 밖이면 전체 경로 그대로.
-  expect(texts(".export-side .export-history-list:not(.export-target-list) code")).toEqual(["ep001\\c0010\\c0010.mp4", "Z:/other/x.mp4"]);
-  expect(host.querySelector(".export-history-list:not(.export-target-list) code")!.getAttribute("title")).toBe("\\\\NAS\\proj\\Render\\ep001\\c0010\\c0010.mp4");
 });
 
 // 19회차(조작 규칙 46): 프로젝트를 바꾸면 새 프로젝트의 상태가 올 때까지 앞 프로젝트의 렌더 폴더·대상·건수가 남아 있었다 — 저장 단추가 켜진 채라
@@ -231,7 +354,7 @@ it("거르기 단추는 하나만 켜지고, 고른 종류·상태의 줄만 남
     targets: [target("c0030", false, null), target("c0010", true, null), target("c0050", false, "원본 파일 없음"), target("c0040", false, null, "shared")] };
   await mount();
   const chip = (label: string) => [...host.querySelectorAll<HTMLButtonElement>(".export-filter")].find((item) => item.textContent!.startsWith(label))!;
-  expect(texts(".export-filter")).toEqual(["전체 4", "공유 1", "다빈치 0", "최종 3", "새로 저장 2", "이미 저장 1", "저장 불가 1"]);
+  expect(texts(".export-filter")).toEqual(["전체 4", "공유 1", "다빈치 0", "최종 3", "새로 저장 2", "이미 저장 1", "파일 없음 0", "저장 불가 1"]);
   expect(chip("전체").getAttribute("aria-pressed")).toBe("true");
   await act(async () => { chip("공유").click(); });
   expect(texts(".export-table code")).toEqual(["c0040.mp4"]);
@@ -240,7 +363,7 @@ it("거르기 단추는 하나만 켜지고, 고른 종류·상태의 줄만 남
   expect(texts(".export-table code")).toEqual(["c0050.mp4"]);
   await act(async () => { chip("이미 저장").click(); });
   expect(texts(".export-table code")).toEqual(["c0010.mp4"]);
-  expect(host.querySelector(".export-side")!.classList.contains("two")).toBe(false); // 이력이 없으면 표가 가로 전체를 쓴다
+  expect(host.querySelector(".export-side")!.children).toHaveLength(2);
 });
 
 it("저장이 도는 동안 프로젝트 선택이 잠기고, 그사이 프로젝트가 바뀌었으면 앞 프로젝트의 결과를 띄우지 않는다", async () => {
@@ -285,17 +408,20 @@ it("같은 렌더 폴더를 다른 프로젝트도 쓰면 비교 결과가 정�
   expect(button("미러").disabled).toBe(true); // 옮길 것도 저장할 것도 없다
 });
 
-it("저장이 도는 동안 진행률과 취소 단추가 보이고, 취소는 그 실행 세대로 보낸다", async () => {
+it("저장 중 워크스페이스가 바뀌어도 진행률과 실행 세대의 취소 단추를 유지한다", async () => {
+  projectList = [{ id: "p1", name: "One", workspace_id: "A" }, { id: "p2", name: "Two", workspace_id: "B" }];
   status = { render_path: "R:/render", error: null, shared_supported: true, targets: [target("c0030", false, null, "shared")], history: [] };
   let finish!: (value: { saved: number; skipped: number; errors: never[] }) => void;
   saveFinals.mockReset().mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   const run = { run: 7, kind: "shared", total: 406, done: 12, saved: 12, skipped: 0, failed: 0, running: true, cancelled: false, started_at: 0, ended_at: null };
-  await mount(); // 아직 도는 저장이 없다(서버의 진행률 = 없음)
+  await openWorkspace("A"); // 아직 도는 저장이 없다(서버의 진행률 = 없음)
   expect(host.querySelector(".export-progress")!.textContent).toContain("이미 저장된 파일은 건너뜁니다");
   saveFinalsProgress.mockResolvedValue({ progress: run }); // 저장을 시작하면 서버가 진행률을 낸다
   await act(async () => { button("공유 저장").click(); });
   await answer("예");
   await act(async () => {}); // 첫 조회가 도착한다
+  await openWorkspace("B");
+  expect(workspaceProject().value).toBe("p1");
   const hint = () => host.querySelector(".export-progress")!.textContent!;
   expect(hint()).toContain("12 / 406");
   expect(hint()).toContain("처리 중"); // '끝난 수'가 아니라 '손댄 수'라 "저장 중"이라고 하지 않는다
@@ -306,6 +432,7 @@ it("저장이 도는 동안 진행률과 취소 단추가 보이고, 취소는 �
   await act(async () => { finish({ saved: 12, skipped: 0, errors: [] }); });
   await act(async () => {});
   expect(host.querySelector(".export-cancel")).toBeNull(); // 끝나면 사라진다
+  expect(workspaceProject().value).toBe("p2");
 });
 
 // 14회차(조작 규칙 41): 전엔 취소 요청이 실패하면 단추만 돌아왔다 — 멈춘 것인지 못 멈춘 것인지 알 수 없었다.
@@ -532,6 +659,36 @@ it("편집 실행 중 상태 조회가 실패해도 실행 오류가 창에 남�
   expect(host.querySelector(".export-modal [role=alert]")?.textContent).toBe("실행 오류");
 });
 
+it.each(["saving", "choosing"])("공간 전환은 편집 저장 창의 응답과 선택을 기다린다 (%s)", async (mode) => {
+  projectList = [{ id: "p1", name: "프로젝트 A", workspace_id: "A" }, { id: "p2", name: "프로젝트 B", workspace_id: "B" }];
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, history: [], targets: [] };
+  previewEditFinal.mockResolvedValue(view);
+  const checks = () => [...host.querySelectorAll<HTMLInputElement>(".export-pick input")];
+  let finish!: (value: unknown) => void;
+  saveEditFinal.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await openWorkspace("A");
+  await act(async () => { button("편집 저장").click(); });
+  await act(async () => { checks()[1].click(); });
+  if (mode === "saving") {
+    await act(async () => { host.querySelector<HTMLButtonElement>(".export-modal .export-edit-btn")!.click(); });
+    expect(saveEditFinal).toHaveBeenCalledWith("p1", "", view, ["direct", "estimate"]);
+  }
+  await openWorkspace("B");
+  expect(workspaceProject().value).toBe("p1");
+  expect(checks().map(input => input.checked)).toEqual([true, true]);
+  if (mode === "saving") {
+    expect(checks().every(input => input.disabled)).toBe(true);
+    await act(async () => finish({ results: [{ key: "direct", status: "failed" }, { key: "estimate", status: "unknown" }] }));
+    expect(deferredProjectResult()?.textContent).toContain("one.mp4 — 실패");
+    expect(deferredProjectResult()?.textContent).toContain("two.mp4 — 결과 확인 필요");
+  } else {
+    expect(saveEditFinal).not.toHaveBeenCalled();
+    await act(async () => { host.querySelector<HTMLButtonElement>(".export-modal-btns button")!.click(); });
+  }
+  expect(host.querySelector(".export-modal")).toBeNull();
+  expect(workspaceProject().value).toBe("p2");
+});
+
 it("정렬하거나 상위 폴더를 골라도 같은 컷의 씬을 구별하고 프로젝트 전환 때 정렬을 초기화한다", async () => {
   projectList = [{ id: "p1", name: "one" }, { id: "p2", name: "two" }];
   status = { render_path: "R:/test", error: null, history: [],
@@ -600,4 +757,208 @@ it("다른 폴더로 전환한 뒤 도착한 실행 결과는 새 편집 창에 
   await act(async () => { finish({ results: [{ key: "direct", status: "changed" }] }); });
   expect(host.querySelector(".export-edit h3")?.textContent).toBe("ep001 편집 저장");
   expect(host.textContent).not.toContain("최종 지정 1");
+});
+
+const rowButtons = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('.acts button[aria-label="' + name + '"]')];
+const filterBy = async (name: string) => act(async () => {
+  [...host.querySelectorAll<HTMLButtonElement>(".export-filter")].find(b => b.textContent!.startsWith(name))!.click();
+});
+const history = (gen_id: string, exists: boolean | null) => ({
+  gen_id, exists, dest_path: "R:\\render\\old\\cut\\shared\\" + gen_id + ".mp4", exported_at: "2026-09-18 14:02",
+});
+
+it("지난 기록에 남은 건수와 확인 못 함을 표시하고, 확인 못 한 폴더는 열지 않는다", async () => {
+  status = { render_path: "R:/render", error: null, shared_supported: true, targets: [],
+    history: [history("old", null), history("saved", true), history("gone", false), { ...history("legacy", null), exists: undefined }],
+    history_remaining: 7 };
+  await mount();
+  expect(texts(".export-group")).toEqual([expect.stringContaining("7개 더 있음")]);
+  expect(texts("td .export-badge")).toEqual(["확인 못 함", "이미 저장", "파일 없음", "확인 못 함"]);
+  expect(rowButtons("저장 폴더 열기").map((b) => b.disabled)).toEqual([true, false, false, true]);
+  await filterBy("파일 없음");
+  expect(texts(".export-group")).toEqual(["지난 저장 기록1개"]);
+  await filterBy("전체");
+  await act(async () => setLang("en"));
+  expect(texts("td .export-badge")).toEqual(["Unverified", "Saved", "File missing", "Unverified"]);
+  expect(texts(".export-group")).toEqual([expect.stringContaining("7 more records")]);
+});
+
+it.each([
+  { shared_supported: false },
+  { server_outdated: true },
+  { login_required: true },
+  { edit_error: "공유 서버 로그인이 필요합니다" },
+])("대상 목록이 불완전하면 옛 응답에 딸려 온 지난 기록을 숨긴다 (%j)", async (partial) => {
+  status = { render_path: "R:/render", error: null, shared_supported: true, targets: [target("current", false, null)],
+    history: [history("could-be-current", true)], ...partial };
+  await mount();
+  expect(texts(".export-group")).not.toContainEqual(expect.stringContaining("지난 저장 기록"));
+  expect(texts(".export-table td.file")).not.toContain("could-be-current.mp4");
+});
+
+it("저장 권한이 없는 열람자는 저장 폴더 단추를 쓸 수 없다", async () => {
+  status = { render_path: "R:/render", error: null, shared_supported: true, targets: [target("g", true, null)], history: [],
+    permissions: { manage: false, final: false, edit: false } };
+  await mount();
+  expect(rowButtons("저장 폴더 열기")[0].disabled).toBe(true);
+});
+
+it("파일 없음은 따로 거르고 현재 대상만 다시 저장한다. 지난 기록은 전체와 파일 없음에만 보인다", async () => {
+  status = { render_path: "R:/render", error: null, shared_supported: true,
+    targets: [{ ...target("a", true, null), missing: true }, target("b", true, null), target("c", false, null, "shared"),
+      target("d", false, "원본 없음")],
+    history: [history("a", false), history("old", true), history("gone", false)] };
+  await mount();
+  expect(texts(".export-counts b")).toEqual(["1", "1", "1", "0", "1"]);
+  expect(texts(".export-filter").slice(4)).toEqual(["새로 저장 1", "이미 저장 1", "파일 없음 2", "저장 불가 1"]);
+  expect(button("최종 저장 (1)").disabled).toBe(false);
+  expect(host.querySelector(".export-side")!.children).toHaveLength(2);
+  expect(texts(".export-group td:first-child")).toEqual(["ep001", "지난 저장 기록"]);
+  expect(texts(".export-table td.file")).toEqual(["a.mp4", "b.mp4", "c.mp4", "d.mp4원본 없음", "old.mp4", "gone.mp4"]);
+  expect(texts(".export-table tbody tr:not(.export-group) td:first-child").slice(-2)).toEqual(["—", "—"]);
+  expect(host.querySelectorAll("th button")).toHaveLength(6);
+  expect(texts("th:last-child")).toEqual(["열기"]);
+  const open = rowButtons("저장 폴더 열기");
+  expect(open.map(b => b.disabled)).toEqual([false, false, true, true, false, false]);
+  expect(rowButtons("허브에서 보기").map(b => b.disabled)).toEqual([false, false, false, false, true, true]);
+  expect(open.every(b => b.title === b.getAttribute("aria-label"))).toBe(true);
+  await act(async () => { open[4].click(); });
+  expect(revealSavedFinal).toHaveBeenCalledWith("p1", "old");
+  await filterBy("파일 없음");
+  expect(texts(".export-badge.gone")).toEqual(["파일 없음", "파일 없음"]);
+  expect(texts(".export-table code")).toEqual(["a.mp4", "gone.mp4"]);
+  await filterBy("이미 저장");
+  expect(texts(".export-table code")).toEqual(["b.mp4"]);
+  await filterBy("새로 저장");
+  expect(texts(".export-table code")).toEqual(["c.mp4"]);
+  await act(async () => { folderButton("ep001").click(); });
+  expect(texts(".export-table code")).toEqual(["a.mp4", "b.mp4", "c.mp4", "d.mp4"]);
+  await act(async () => { button("ep001 최종 저장 (1)").click(); });
+  await answer("예");
+  expect(saveFinals).toHaveBeenCalledWith("p1", "ep001", "final");
+});
+
+it("대상이 없어도 지난 저장 기록과 폴더 열기 실패 사유가 남는다", async () => {
+  status = { render_path: "R:/render", error: null, targets: [], history: [history("gone", false)] };
+  revealSavedFinal.mockRejectedValue(new Error("404: 저장했던 폴더가 없습니다"));
+  await mount();
+  expect(texts(".export-table td.file")).toEqual(["gone.mp4"]);
+  expect(host.querySelector("td.file")?.getAttribute("title")).toBe(history("gone", false).dest_path);
+  await act(async () => { rowButtons("저장 폴더 열기")[0].click(); });
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("저장했던 폴더가 없습니다");
+  expect(button("최종 저장 (0)").disabled).toBe(true);
+});
+
+it("다른 PC에서 열면 폴더 열기만 숨긴다", async () => {
+  const { jsdom } = globalThis as any;
+  const url = window.location.href;
+  try {
+    jsdom.reconfigure({ url: "http://192.0.2.10/" });
+    status = { render_path: "R:/render", error: null, targets: [target("a", true, null)], history: [] };
+    await mount();
+    expect(rowButtons("저장 폴더 열기")).toHaveLength(0);
+    expect(rowButtons("허브에서 보기")[0].disabled).toBe(false);
+  } finally {
+    jsdom.reconfigure({ url });
+  }
+});
+
+it("폴더마다 첫 줄 색으로 돌아가고 좁은 창에서는 단추 글자만 감춘다", async () => {
+  const css = readFileSync(new NodeURL("../src/styles/composition-manage.css", import.meta.url), "utf8");
+  status = { render_path: "R:/render", error: null, history: [history("old", true)], targets: [
+    target("a", true, null), target("b", true, null), target("c", true, null),
+    { ...target("d", true, null), folder_path: "long".repeat(40) + "/d" },
+  ] };
+  await mount();
+  const rows = [...host.querySelectorAll("tbody tr:not(.export-group)")];
+  expect(rows.map(r => r.className)).toEqual(["odd", "even", "odd", "odd", "odd"]);
+  expect(css).toContain("tr.odd td { background: #151719;");
+  expect(css).toContain("tr.even td { background: #1f2123;");
+  expect(css).toMatch(/@media \(width < 1280px\)\s*{\s*\.export-table \.acts button span { display: none;/);
+  expect(host.querySelectorAll(".export-group td:first-child")[1].getAttribute("title")).toBe("long".repeat(40));
+});
+
+const original = (id: string) => ({ items: { [id]: { project_id: "p1", assets: [{ file_path: "/" + id + ".png", type: "image" }] } } });
+const viewRow = async (index: number) => act(async () => { rowButtons("허브에서 보기")[index].click(); });
+
+it("누른 팀 생성물 한 건만 보고 늦은 응답을 버리며 닫아도 폴더·거르기·스크롤을 유지한다", async () => {
+  status = { render_path: "R:/render", error: null, history: [], targets: [
+    target("a", false, null), target("b", false, null, "final", ""), target("c", false, null, "shared"),
+  ] };
+  let arrive!: (value: unknown) => void;
+  getGenerationsBatch.mockImplementationOnce(() => new Promise(resolve => { arrive = resolve; })).mockResolvedValue(original("b"));
+  await mount();
+  await act(async () => { folderButton("ep001").click(); });
+  await filterBy("최종");
+  const wrap = host.querySelector(".export-table-wrap")!;
+  wrap.scrollTop = 120;
+  expect(getGenerationsBatch).not.toHaveBeenCalled();
+  await viewRow(0);
+  await viewRow(1);
+  expect(getGenerationsBatch).toHaveBeenLastCalledWith(["b"], undefined, { authority: "team" });
+  await act(async () => { arrive(original("a")); });
+  const image = host.querySelector(".media-preview-body img")!;
+  expect([image.getAttribute("src"), image.getAttribute("alt")]).toEqual(["/b.png", "b"]);
+  expect(host.querySelector(".media-preview")!.textContent).not.toContain("구성에서 보기");
+  await act(async () => { host.querySelector<HTMLButtonElement>(".media-preview .assets-x")!.click(); });
+  expect(host.querySelector(".media-preview")).toBeNull();
+  expect(texts(".export-filter.on")).toEqual(["최종 2"]);
+  expect(folderButton("ep001").classList.contains("selected")).toBe(true);
+  expect(host.querySelector(".export-table-wrap")!.scrollTop).toBe(120);
+});
+
+it("프로젝트가 바뀌면 늦은 원본이 나타나지 않는다", async () => {
+  projectList = [{ id: "p1", name: "one" }, { id: "p2", name: "two" }];
+  status = { render_path: "R:/render", error: null, history: [], targets: [target("a", false, null)] };
+  let arrive!: (value: unknown) => void;
+  getGenerationsBatch.mockImplementationOnce(() => new Promise(resolve => { arrive = resolve; }));
+  await mount();
+  await viewRow(0);
+  const select = host.querySelector<HTMLSelectElement>(".export-fields select")!;
+  await act(async () => { select.value = "p2"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  await act(async () => { arrive(original("a")); });
+  expect(host.querySelector(".media-preview, [role=alert]")).toBeNull();
+});
+
+it("원본 누락·조회 실패·미디어 읽기 실패 모두 안내한다", async () => {
+  status = { render_path: "R:/render", error: null, history: [], targets: [target("a", true, null)] };
+  getGenerationsBatch.mockResolvedValueOnce({ items: {} }).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(original("a"));
+  await mount();
+  const checkError = () => {
+    expect(host.querySelector(".media-preview")).toBeNull();
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("원본을 불러올 수 없습니다");
+  };
+  await viewRow(0);
+  checkError();
+  await viewRow(0);
+  checkError();
+  await viewRow(0);
+  const img = host.querySelector(".media-preview-body img")!;
+  expect(img.getAttribute("alt")).toBe("a.mp4");
+  await act(async () => { img.dispatchEvent(new Event("error")); });
+  checkError();
+});
+
+it("열기 요청에는 경로 없이 프로젝트와 생성물 ID만 보낸다", async () => {
+  const { manageApi } = await vi.importActual<typeof import("../src/lib/manageApi")>("../src/lib/manageApi");
+  const send = vi.fn().mockResolvedValue(new Response('{"ok":true}'));
+  vi.stubGlobal("fetch", send);
+  await manageApi.revealSavedFinal("p", "g");
+  const [url, init] = send.mock.calls[0];
+  expect([url, init.method, JSON.parse(init.body)]).toEqual([
+    "/api/manage/save-finals/reveal", "POST", { project_id: "p", gen_id: "g" },
+  ]);
+});
+
+it("영어 화면에서 누락·이력·열기와 오류 안내를 번역한다", async () => {
+  setLang("en");
+  status = { render_path: "R:/render", error: null, history: [history("old", false)], targets: [target("a", true, null)] };
+  getGenerationsBatch.mockResolvedValue({ items: {} });
+  await mount();
+  expect(texts("th:last-child")).toEqual(["Open"]);
+  expect(texts(".export-filter")).toContain("File missing 1");
+  expect(texts(".export-group td:first-child")).toContain("Past exports");
+  expect(rowButtons("Open export folder")[1].disabled).toBe(false);
+  await act(async () => { rowButtons("View in Hub")[0].click(); });
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("Could not load the original file.");
 });

@@ -100,6 +100,17 @@ describe("scopeTaskToCreator", () => {
     expect(scopeTaskToCreator(task(), "user-other")).toBeNull();
   });
 
+  it("내 컷의 미확인 코멘트만 세고 컷별 정보가 없으면 다른 사람의 수를 추측하지 않는다", () => {
+    const source = task();
+    source.comment_unread = 3;
+    source.cuts![0].comment_unread = 0;
+    source.cuts![1].comment_unread = 1;
+    source.cuts![2].comment_unread = 2;
+    expect(scopeTaskToCreator(source, "user-jay")?.comment_unread).toBe(1);
+    delete source.cuts![1].comment_unread;
+    expect(scopeTaskToCreator(source, "user-jay")?.comment_unread).toBeUndefined();
+  });
+
   it("본인 컷에만 완료 > 보류 > 공유 > 생성 우선순위를 적용한다", () => {
     const source = task();
     source.cuts![0].shared = true;

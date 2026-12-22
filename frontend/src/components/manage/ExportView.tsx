@@ -2,6 +2,8 @@
 // 프로젝트를 고르면 그 프로젝트의 렌더 폴더 연결 상태를 확인하고, 버튼으로 저장을 실행한다.
 // 저장은 로컬 전용(이 PC 디스크). 이미 저장된 건 건너뛴다(멱등).
 import { Fragment, useEffect, useRef, useState } from "react";
+import { MediaPreview } from "../MediaPreview";
+import type { PreviewTarget } from "../../types";
 import { EditFinalDialog } from "./EditFinalDialog";
 import resolveIcon from "../../assets/davinci-resolve.png";
 import { FolderTreeView } from "../common/FolderTreeView";
@@ -13,6 +15,8 @@ import { api } from "../../api";
 import { fmtWhen } from "../../lib/format";
 import { errorDetail, isHttpStatus } from "../../lib/http";
 import { useModalFocus } from "../../lib/keyGate";
+import { loadJSON, saveJSON } from "../../lib/storage";
+import { STORAGE_KEYS } from "../../lib/storageKeys";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { referenceMediaTypeFromName } from "../../lib/media";
 import { reconcileArrayState, reconcileValueState } from "../../lib/stateReconciliation";
@@ -27,7 +31,19 @@ import {
   type SaveFinalsTarget,
 } from "../../lib/manageApi";
 
-type TargetFilter = "all" | SaveFinalsKind | "resolve" | "new" | "saved" | "bad";
+type TargetFilter = "all" | SaveFinalsKind | "resolve" | "new" | "saved" | "missing" | "bad";
+type ExportRow = SaveFinalsTarget & { cut: string; historyPath?: string };
+type ExportOutcome = {
+  pid: string;
+  projectName: string;
+  result?: SaveFinalsResult;
+  editResults?: EditResult[];
+  error?: string;
+};
+const stateOf = (t: SaveFinalsTarget) =>
+  t.reason ? "bad" : t.missing ? "missing" : t.saved ? (t.exists === null ? "unknown" : "saved") : "new";
+const stateLabel = { bad: "저장 불가", missing: "파일 없음", saved: "이미 저장", new: "새로 저장", unknown: "확인 못 함" };
+const stateClass = { bad: "bad", missing: "gone", saved: "done", new: "new", unknown: "unknown" };
 const MEDIA_LABEL = { image: "이미지", video: "영상", audio: "소리" } as const;
 // 번호 이름(e020_c0010_share_001)은 저장하는 순간에 정해진다 — 그 전에는 이름이 비어 온다.
 const NAME_PENDING = "저장할 때 정해짐";
@@ -53,22 +69,25 @@ const UpdateIcon = () => (
   </svg>
 );
 
-export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?: number; teamSignal?: number }) {
+export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "" }: { reloadSignal?: number; teamSignal?: number; workspaceId?: string }) {
   const tr = useT();
   const usage = useResolveUsageKeys();
+  const canOpenFolder = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+  const [preview, setPreview] = useState<PreviewTarget | null>(null);
+  const openRequest = useRef(0);
   const [folder, setFolder] = useState("");
   const [disk, setDisk] = useState<FolderCountTreeNode[]>([]);
   const [expanded, setExpanded] = useState(new Set<string>());
   const [sort, setSort] = useState({ column: 1, direction: 1, explicit: false });
   const [editing, setEditing] = useState(false);
-  const [editResults, setEditResults] = useState<EditResult[]>([]);
-  const [projects, setProjects] = useState<{ pid: string; name: string }[]>([]);
+  const [projects, setProjects] = useState<{ pid: string; name: string; workspaceId?: string | null }[]>([]);
   const [pid, setPid] = useState("");
+  const pickedWorkspace = useRef(workspaceId);
   // 상태는 **어느 프로젝트의 것인지**와 함께 든다 — 프로젝트를 바꾸면 새 상태가 올 때까지 앞 프로젝트의 렌더 폴더·대상·건수가 남아,
   //  확인 창은 앞 프로젝트의 건수로 묻고 저장은 새 프로젝트로 나갔다(조작 규칙 46). 지금 프로젝트의 것이 아니면 없는 것으로 본다.
   const [loaded, setLoaded] = useState<{ pid: string; status: SaveFinalsStatus } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<SaveFinalsResult | null>(null);
+  const [outcome, setOutcome] = useState<ExportOutcome | null>(null);
   const [err, setErr] = useState<string | null>(null);
   // 비교 결과 — 미러·업데이트는 이것이 있을 때만 켜진다. 프로젝트를 바꾸거나 저장·새로고침으로 상태가 달라지면 버린다(낡은 비교로 실행 금지).
   const [compare, setCompare] = useState<SaveFinalsCompare | null>(null);
@@ -103,6 +122,11 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
   const seenReloadSignalRef = useRef({ reloadSignal, teamSignal });
   const statusRequestRef = useRef(0);
   pidRef.current = pid;
+  const outcomeProject = { pid, projectName: projects.find(p => p.pid === pid)?.name || pid };
+  const previousResultLabel = outcome && outcome.pid !== pid
+    ? tr("{project} 작업 결과").replace("{project}", () => outcome.projectName)
+    : undefined;
+  const { result, editResults, error: outcomeError } = outcome ?? {};
 
   const projectRequest = useRef(0);
   const loadProjects = () => {
@@ -111,11 +135,10 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
       .projects("team")
       .then((r) => {
         if (id !== projectRequest.current) return;
-        const ps = r.projects.map((p) => ({ pid: p.id, name: p.name }));
+        const ps = r.projects.map((p) => ({ pid: p.id, name: p.name, workspaceId: p.workspace_id }));
         setProjects((previous) => reconcileArrayState(previous, ps));
-        setPid((cur) => ps.some(p => p.pid === cur) ? cur : (ps[0]?.pid ?? ""));
       })
-      .catch((e) => setErr(String(e?.message || e)));
+      .catch((e) => { if (id === projectRequest.current) setErr(String(e?.message || e)); });
   };
 
   useEffect(() => {
@@ -157,14 +180,14 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
   }, [pid, reloadSignal]);
 
   useEffect(() => {
+    openRequest.current++;
+    setPreview(null);
     setFolder("");
     setSort({ column: 1, direction: 1, explicit: false });
     setDisk([]);
     setExpanded(new Set());
     setEditing(false);
-    setEditResults([]);
     setProgress(null);
-    setResult(null);
     setErr(null);
     setFilter("all"); // 앞 프로젝트에서 고른 거르기가 남아 새 프로젝트의 표가 비어 보이지 않게
     dropCompare();
@@ -198,36 +221,60 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
     if (busy || folder === path) return;
     setAsk(null);
     setEditing(false);
-    setEditResults([]);
+    if (outcome?.pid === pid && outcome.editResults) setOutcome(null);
     setFilter("all");
+    openRequest.current++;
     setFolder(path);
     setExpanded(previous => new Set(previous).add(path));
   };
   const serverOutdated = !!status?.server_outdated; // 구서버 — 대상 판정 불가(0건과 구별)
   // 종류별 건수 — final=최종(★) · shared=공유 중이지만 최종은 아닌 것(컷 폴더의 shared/ 에 저장된다). 구백엔드는 kind 가 없다(= final).
   const kindOf = (t: { kind?: SaveFinalsKind }) => t.kind ?? "final";
-  const count = (kind: SaveFinalsKind, saved: boolean) =>
-    allTargets.filter((t) => kindOf(t) === kind && !t.reason && t.saved === saved).length;
-  const pending = {
-    final: targets.filter(t => kindOf(t) === "final" && !t.reason && !t.saved).length,
-    shared: targets.filter(t => kindOf(t) === "shared" && !t.reason && !t.saved).length,
-  };
-  const projectPending = { final: count("final", false), shared: count("shared", false) }; // 새로 저장 가능
-  const alreadySaved = { final: count("final", true), shared: count("shared", true) };
+  const count = (rows: SaveFinalsTarget[], kind: SaveFinalsKind, saved = false) =>
+    rows.filter(t => kindOf(t) === kind && !t.reason && (saved ? stateOf(t) === "saved" : !t.saved || t.missing)).length;
+  const pending = { final: count(targets, "final"), shared: count(targets, "shared") };
+  const projectPending = { final: count(allTargets, "final"), shared: count(allTargets, "shared") };
+  const alreadySaved = { final: count(allTargets, "final", true), shared: count(allTargets, "shared", true) };
   const sharedSupported = status?.shared_supported === true; // 서버가 된다고 한 때만 켠다 — 구버전·조회 실패면 공유 저장만 꺼진다
   const blocked = allTargets.filter((t) => t.reason); // 저장 불가(사유 있음)
   // 렌더 폴더 미연결은 위 판에 이미 크게 나온다 — 대상 수백 줄에 같은 글을 되풀이하지 않는다(개별 사유는 그대로 보인다).
   const RENDER_UNLINKED = "렌더 폴더 미연결";
   const commonReason = blocked.length > 0 && blocked.every((t) => t.reason === blocked[0].reason) ? blocked[0].reason : null;
-  // 저장 이력은 렌더 폴더 아래 부분만 보여 준다 — 반 폭 칸에서 파일 이름이 잘리지 않게(전체 경로는 툴팁).
-  const underRender = (path: string) => {
-    const root = renderPath.replace(/[\\/]+$/, "");
-    return root && path.toLowerCase().startsWith(root.toLowerCase()) ? path.slice(root.length).replace(/^[\\/]+/, "") || path : path;
-  };
+  const targetIds = new Set(allTargets.map(t => t.gen_id));
+  const historyAvailable = !folder && !serverOutdated && status?.shared_supported !== false
+    && !status?.login_required && status?.edit_error !== "공유 서버 로그인이 필요합니다";
+  const historyRemaining = historyAvailable ? status?.history_remaining ?? 0 : 0;
+  const past: ExportRow[] = (historyAvailable ? status?.history ?? [] : []).filter(h => !targetIds.has(h.gen_id)).map(h => {
+    const parts = h.dest_path.split(/[\\/]/);
+    const filename = parts.pop() || "";
+    if (parts[parts.length - 1]?.toLowerCase() === "shared") parts.pop();
+    return {
+      gen_id: h.gen_id, filename, historyPath: h.dest_path, cut: parts.pop() || "", folder_path: null,
+      saved: true, saved_at: h.exported_at, exists: h.exists ?? null, missing: h.exists === false, reason: null,
+    };
+  });
+  const rowCount = targets.length + past.length;
   // 저장이 돌고 있다 — 이 화면이 시작한 것(busy)만이 아니라 **서버가 지금 돌리고 있는 것**(progress.running)도 친다. 저장을 시작하고 다른 관리
   //  탭에 다녀오면 이 화면은 새로 올라와 busy 가 꺼져 있다: 진행률·취소 단추가 사라지고 저장 단추가 켜져, 같은 저장을 한 번 더 줄 세울 수 있었다
   //  (조작 규칙 50). 다른 창에서 시작한 저장도 같다.
   const working = busy || !!progress?.running;
+  const askMany = askOpen && !!ask?.many;
+  useEffect(() => {
+    if (working || comparing || editing || askMany) return; // 서버가 다시 물은 미러는 답할 때까지 기다린다
+    const changed = pickedWorkspace.current !== workspaceId;
+    pickedWorkspace.current = workspaceId;
+    const wanted = [
+      changed ? undefined : pid,
+      loadJSON<Record<string, string>>(STORAGE_KEYS.manageExportProject)?.[workspaceId],
+      projects.find((p) => workspaceId && p.workspaceId === workspaceId)?.pid,
+      projects[0]?.pid,
+    ];
+    const next = wanted.find((id) => projects.some((p) => p.pid === id)) ?? "";
+    if (next !== pid) {
+      if (!changed) setOutcome(null);
+      setPid(next);
+    }
+  }, [askMany, comparing, editing, pid, projects, working, workspaceId]);
   const cancelling = cancelRun !== null && !!progress?.running && progress.run === cancelRun;
   const ready = !!pid && !!status && !serverOutdated && !working;
   const canExport = ready && !!renderPath && !status?.error;
@@ -240,34 +287,66 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
   const kindLabel = { final: tr("최종"), resolve: tr("다빈치"), shared: tr("공유") };
 
   // 저장 대상 표 — 거르기 단추 하나만 켜지고, 줄은 씬(폴더의 앞부분)별로 묶는다. 컷 = 폴더의 마지막 마디.
-  const stateOf = (t: SaveFinalsTarget) => (t.reason ? "bad" : t.saved ? "saved" : "new");
+  const missingPast = past.filter(t => t.missing);
   const FILTERS: { key: TargetFilter; label: string; count: number }[] = [
-    { key: "all", label: tr("전체"), count: targets.length },
+    { key: "all", label: tr("전체"), count: rowCount },
     ...(["shared", "resolve", "final"] as const).map(key => ({
       key, label: kindLabel[key], count: targets.filter(item => displayKind(item) === key).length,
     })),
-    { key: "new", label: "새로 저장", count: pending.final + pending.shared },
-    { key: "saved", label: "이미 저장", count: targets.filter(t => !t.reason && t.saved).length },
-    { key: "bad", label: "저장 불가", count: targets.filter(t => t.reason).length },
+    ...(["new", "saved", "missing", "bad"] as const).map(key => ({
+      key, label: tr(stateLabel[key]),
+      count: targets.filter(t => stateOf(t) === key).length + (key === "missing" ? missingPast.length : 0),
+    })),
   ];
-  const groups = new Map<string, (SaveFinalsTarget & { cut: string })[]>();
+  const groups = new Map<string, ExportRow[]>();
   for (const t of targets) {
     if (filter !== "all" && filter !== displayKind(t) && filter !== stateOf(t)) continue;
     const path = normalizeFolderPath(t.folder_path);
     const parts = path.split("/").filter(Boolean);
     const name = parts.pop() ?? "";
     const cut = folder || sort.explicit ? (folder && path !== folder ? path.slice(folder.length + 1) : path) : name;
-    const scene = folder || sort.explicit ? "" : parts.join("/") || (cut ? "(최상위)" : "폴더 없음");
+    const scene = folder || sort.explicit ? "" : parts.join("/") || tr(cut ? "(최상위)" : "폴더 없음");
     if (!groups.has(scene)) groups.set(scene, []);
     groups.get(scene)!.push({ ...t, cut });
   }
   const columns = ["구분", "컷", "파일 이름", "종류", "상태", "저장한 때"];
-  const sortValue = (item: SaveFinalsTarget & { cut: string }) =>
+  const sortValue = (item: ExportRow) =>
     [kindLabel[displayKind(item)], item.cut, item.filename, referenceMediaTypeFromName(item.filename) ?? item.media_type,
       stateOf(item), item.saved_at][sort.column] || "";
   const sceneGroups = [...groups.entries()]
     .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
     .map(([scene, rows]) => [scene, rows.sort((a, b) => sort.direction * sortValue(a).localeCompare(sortValue(b), undefined, { numeric: true }))] as const);
+
+  const pastRows = filter === "all" ? past : filter === "missing" ? missingPast : [];
+  if (pastRows.length) sceneGroups.push([tr("지난 저장 기록"), pastRows]);
+
+  const openPreview = async (row: ExportRow) => {
+    const id = ++openRequest.current;
+    setErr(null);
+    try {
+      const batch = await api.getGenerationsBatch([row.gen_id], undefined, { authority: "team" });
+      if (id !== openRequest.current || pidRef.current !== pid) return;
+      const gen = batch.items[row.gen_id];
+      const asset = gen?.assets?.[0];
+      if (!asset?.file_path || (gen.project_id && gen.project_id !== pid)) {
+        setErr(tr("원본을 불러올 수 없습니다"));
+        return;
+      }
+      setPreview({ url: asset.file_path, type: asset.type, name: row.filename || row.cut || "—" });
+    } catch {
+      if (id === openRequest.current && pidRef.current === pid) setErr(tr("원본을 불러올 수 없습니다"));
+    }
+  };
+
+  const reveal = async (genId: string) => {
+    const id = ++openRequest.current;
+    setErr(null);
+    try {
+      await manageApi.revealSavedFinal(pid, genId);
+    } catch (error) {
+      if (id === openRequest.current && pidRef.current === pid) setErr(tr(errorDetail(error)));
+    }
+  };
 
   // 저장이 도는 동안에만 물어본다. 구서버·권한 없음이면 조용히 접는다(진행률은 부가 정보다).
   useEffect(() => {
@@ -325,11 +404,12 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
     const requestId = ++compareRequestRef.current;
     setComparing(true);
     setErr(null);
+    setOutcome(null);
     try {
       const next = await manageApi.saveFinalsCompare(pid);
       if (compareRequestRef.current === requestId) setCompare(next);
     } catch (e: any) {
-      if (compareRequestRef.current === requestId) setErr(String(e?.message || e));
+      if (compareRequestRef.current === requestId) setOutcome({ ...outcomeProject, error: String(e?.message || e) });
     } finally {
       if (compareRequestRef.current === requestId) setComparing(false);
     }
@@ -339,23 +419,23 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
   const onMirror = async (allowMany: boolean) => {
     if (!canManage || !compare) return;
     const confirm = compare.extra.map((item) => ({ folder_path: item.folder_path, filename: item.filename }));
-    const startedPid = pid; // 실행 중에는 프로젝트 선택을 잠그지만, 끝난 결과는 시작한 프로젝트의 화면에만 반영한다(2026-09-21 실측 기록 A3)
+    const startedPid = pid;
     setAsk(null);
     setBusy(true);
-    setResult(null);
+    setOutcome(null);
     setErr(null);
     try {
       const r = await manageApi.saveFinalsMirror(startedPid, confirm, allowMany);
       if (pidRef.current !== startedPid) return;
       dropCompare();
-      setResult(r);
+      setOutcome({ ...outcomeProject, result: r });
       loadStatus(startedPid);
     } catch (e: any) {
       if (pidRef.current !== startedPid) return;
       if (isHttpStatus(e, 409) && !allowMany && String(e?.message || "").includes("정리할 파일")) setAsk({ action: "mirror", many: true });
       else {
         dropCompare();
-        setErr(String(e?.message || e));
+        setOutcome({ ...outcomeProject, error: String(e?.message || e) });
       }
     } finally {
       setBusy(false);
@@ -367,15 +447,15 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
     const startedPid = pid;
     dropCompare(); // 저장하면 폴더가 달라진다 — 다시 비교해야 미러·업데이트가 켜진다
     setBusy(true);
-    setResult(null);
+    setOutcome(null);
     setErr(null);
     try {
       const r = await manageApi.saveFinals(startedPid, kind === "all" ? undefined : folder || undefined, kind);
       if (pidRef.current !== startedPid) return;
-      setResult(r);
+      setOutcome({ ...outcomeProject, result: r });
       loadStatus(startedPid); // 저장 후 대상·이력 갱신
     } catch (e: any) {
-      if (pidRef.current === startedPid) setErr(String(e?.message || e));
+      if (pidRef.current === startedPid) setOutcome({ ...outcomeProject, error: String(e?.message || e) });
     } finally {
       setBusy(false);
     }
@@ -393,7 +473,11 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
         </div>
       </header>
 
-      {/* 위 = 한 장의 판(프로젝트 → 저장 위치 → 건수 → 저장) · 아래 = 왼쪽 저장 대상 / 오른쪽 저장 이력 */}
+      {preview && (
+        <div onErrorCapture={() => { setPreview(null); setErr(tr("원본을 불러올 수 없습니다")); }}>
+          <MediaPreview target={preview} onClose={() => setPreview(null)} localHub={false} />
+        </div>
+      )}
       <div className="export-cols">
         <div className="export-card">
           <div className="export-fields">
@@ -403,7 +487,11 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
                 className="manage-proj-select"
                 value={pid}
                 disabled={busy}
-                onChange={(e) => setPid(e.target.value)}
+                onChange={(e) => {
+                  if (e.target.value !== pid) setOutcome(null);
+                  setPid(e.target.value);
+                  saveJSON(STORAGE_KEYS.manageExportProject, { ...loadJSON<Record<string, string>>(STORAGE_KEYS.manageExportProject), [workspaceId]: e.target.value });
+                }}
               >
                 {!projects.length && <option value="">(프로젝트 없음)</option>}
                 {projects.map((p) => (
@@ -417,7 +505,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
             <div className="export-target">
               <span className="export-target-label">저장 위치 (렌더 폴더)</span>
               {status?.error ? (
-                <span className="export-target-err">⚠ {status.error}</span>
+                <span className="export-target-err">⚠ {tr(status.error)}</span>
               ) : renderPath ? (
                 <code className="export-target-path">{renderPath}</code>
               ) : pid && !status && !err ? (
@@ -443,19 +531,19 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
             <div className="kind-final">
               <span className="export-kind-label">★ 최종</span>
               <b className={projectPending.final ? "new" : "zero"}>{projectPending.final}</b>
-              <span>새로 저장</span>
+              <span>{tr("새로 저장")}</span>
               <b className={alreadySaved.final ? "" : "zero"}>{alreadySaved.final}</b>
-              <span>이미 저장</span>
+              <span>{tr("이미 저장")}</span>
             </div>
             <div className="kind-shared">
               <span className="export-kind-label">공유</span>
               <b className={projectPending.shared ? "new" : "zero"}>{projectPending.shared}</b>
-              <span>새로 저장</span>
+              <span>{tr("새로 저장")}</span>
               <b className={alreadySaved.shared ? "" : "zero"}>{alreadySaved.shared}</b>
-              <span>이미 저장</span>
+              <span>{tr("이미 저장")}</span>
             </div>
             <div>
-              <span className="export-kind-label">저장 불가</span>
+              <span className="export-kind-label">{tr("저장 불가")}</span>
               <b className={blocked.length ? "bad" : "zero"}>{blocked.length}</b>
               <span>{commonReason ?? "원본 없음 등"}</span>
             </div>
@@ -477,7 +565,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
               {folderPrefix}{tr("공유 저장")} ({pending.shared})
             </button>
             <button type="button" className="export-ghost-btn export-edit-btn" disabled={!canEdit}
-              onClick={() => { setEditing(true); setEditResults([]); setErr(null); setResult(null); }}>
+              onClick={() => { setEditing(true); setErr(null); setOutcome(null); }}>
               <img src={resolveIcon} alt="" />{folderPrefix}{tr("편집 저장")}
             </button>
             <button
@@ -534,12 +622,6 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
           </div>
           {status && !status.edit_supported && !serverOutdated &&
             <div className="export-hint">{tr(status.edit_error || "공유 서버 업데이트가 필요합니다")}</div>}
-          {editResults.length > 0 && <div className="export-result" role="status">
-            {(Object.keys(resultLabels) as EditResult["status"][]).map((state, index) =>
-              <span key={state}>{index > 0 && " · "}{tr(resultLabels[state])} {editResults.filter(r => r.status === state).length}</span>)}
-            {editResults.some(r => r.status !== "changed") && editResults.map(r =>
-              <div key={r.key}>{r.filename || r.key} — {tr(resultLabels[r.status])}</div>)}
-          </div>}
           <span className="export-hint export-progress">
             {working && progress && progress.total > 0 ? (
               <>
@@ -564,52 +646,65 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
             )}
           </span>
 
-          {err && <div className="export-err">실패: {err}</div>}
+          {err && <div className="export-err" role="alert">{tr("실패")}: {err}</div>}
 
-          {result && (
-            <div className="export-result">
-              <div className="export-result-line">
-                {result.cancelled && <b className="export-cancelled">취소됨 — </b>}
-                저장 <b>{result.saved}</b> · 건너뜀 <b>{result.skipped}</b>
-                {result.moved ? (
-                  <>
-                    {" "}
-                    · 정리 <b>{result.moved.length}</b>
-                  </>
+          {outcome && <section aria-label={previousResultLabel}>
+            {previousResultLabel && <div className="export-result-line">
+              <strong>{previousResultLabel}</strong>{" "}
+              <button type="button" className="export-ghost-btn" onClick={() => setOutcome(null)}>{tr("닫기")}</button>
+            </div>}
+            {outcomeError && <div className="export-err" role="alert">{tr("실패")}: {outcomeError}</div>}
+            {editResults && <div className="export-result" role="status">
+              {(Object.keys(resultLabels) as EditResult["status"][]).map((state, index) =>
+                <span key={state}>{index > 0 && " · "}{tr(resultLabels[state])} {editResults.filter(r => r.status === state).length}</span>)}
+              {editResults.some(r => r.status !== "changed") && editResults.map(r =>
+                <div key={r.key}>{r.filename || r.key} — {tr(resultLabels[r.status])}</div>)}
+            </div>}
+            {result && (
+              <div className="export-result">
+                <div className="export-result-line">
+                  {result.cancelled && <b className="export-cancelled">취소됨 — </b>}
+                  저장 <b>{result.saved}</b> · 건너뜀 <b>{result.skipped}</b>
+                  {result.moved ? (
+                    <>
+                      {" "}
+                      · 정리 <b>{result.moved.length}</b>
+                    </>
+                  ) : null}
+                  {result.errors.length > 0 && (
+                    <>
+                      {" "}
+                      · 오류 <b>{result.errors.length}</b>
+                    </>
+                  )}
+                </div>
+                {result.quarantine ? (
+                  <div className="export-hint">
+                    정리한 파일은 지우지 않고 렌더 폴더의 <code>{result.quarantine}</code> 로 옮겼습니다. 되돌리려면 제자리로 옮기면 됩니다.
+                  </div>
+                ) : null}
+                {result.skipped_recent ? (
+                  <div className="export-hint">방금 쓰인 파일 {result.skipped_recent}개는 옮기지 않았습니다(다른 PC 가 저장 중일 수 있어 10분 뒤에 다시 정리됩니다).</div>
                 ) : null}
                 {result.errors.length > 0 && (
-                  <>
-                    {" "}
-                    · 오류 <b>{result.errors.length}</b>
-                  </>
+                  <ul className="export-err-list">
+                    {result.errors.map((e, i) => (
+                      <li key={i}>
+                        <code>{e.gen_id.slice(0, 8)}</code> — {e.reason}
+                      </li>
+                    ))}
+                  </ul>
                 )}
               </div>
-              {result.quarantine ? (
-                <div className="export-hint">
-                  정리한 파일은 지우지 않고 렌더 폴더의 <code>{result.quarantine}</code> 로 옮겼습니다. 되돌리려면 제자리로 옮기면 됩니다.
-                </div>
-              ) : null}
-              {result.skipped_recent ? (
-                <div className="export-hint">방금 쓰인 파일 {result.skipped_recent}개는 옮기지 않았습니다(다른 PC 가 저장 중일 수 있어 10분 뒤에 다시 정리됩니다).</div>
-              ) : null}
-              {result.errors.length > 0 && (
-                <ul className="export-err-list">
-                  {result.errors.map((e, i) => (
-                    <li key={i}>
-                      <code>{e.gen_id.slice(0, 8)}</code> — {e.reason}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
+            )}
+          </section>}
         </div>
 
         {editing && <EditFinalDialog key={JSON.stringify([pid, folder])} pid={pid} folder={folder} canSave={canEdit}
           onClose={() => setEditing(false)} onSaved={results => {
             if (pidRef.current !== pid) return;
             setEditing(false);
-            setEditResults(results);
+            if (results.length) setOutcome({ ...outcomeProject, editResults: results });
             dropCompare();
             loadStatus(pid);
           }} />}
@@ -730,7 +825,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
           </div>
         )}
 
-        <div className={"export-side" + (status && status.history.length > 0 ? " two" : "")}>
+        <div className="export-side">
           <div className="export-history">
             <div className="export-history-head">{tr("프로젝트 폴더")}</div>
             <div className="export-tree">
@@ -746,7 +841,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
           <div className="export-history">
             <div className="export-history-head export-filter-head">
               <span>{folderPrefix}{tr("저장 대상")} ({targets.length})</span>
-              {targets.length > 0 &&
+              {rowCount > 0 &&
                 FILTERS.map((f, i) => (
                   <Fragment key={f.key}>
                     {i === 4 && <i className="export-filter-sep" />}
@@ -756,7 +851,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
                   </Fragment>
                 ))}
             </div>
-            {targets.length ? (
+            {rowCount ? (
               <div className="export-table-body">
                 <div className="export-table-wrap">
                   <table className="export-table">
@@ -768,39 +863,58 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
                             {tr(label)}{sort.column === column && (sort.direction === 1 ? " ▲" : " ▼")}
                           </button>
                         </th>)}
+                        <th>{tr("열기")}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {sceneGroups.map(([scene, rows]) => (
-                        <Fragment key={scene}>
+                        <Fragment key={rows[0].historyPath ? "past" : "scene:" + scene}>
                           {scene && <tr className="export-group">
-                            <td colSpan={6}>
-                              {scene}
-                              <span>{rows.length}개</span>
-                            </td>
+                            <td title={scene} className={rows[0].historyPath ? "past" : undefined}>{scene}</td>
+                            <td><span>{tr("{n}개").replace("{n}", String(rows.length))}</span></td>
+                            <td colSpan={5}>{filter === "all" && rows[0].historyPath && historyRemaining > 0
+                              ? tr("{count}개 더 있음").replace("{count}", String(historyRemaining)) : null}</td>
                           </tr>}
-                          {rows.map((t) => {
+                          {rows.map((t, index) => {
+                            const state = stateOf(t);
+                            const kind = displayKind(t);
                             const known = t.media_type === "image" || t.media_type === "video" || t.media_type === "audio" ? t.media_type : null;
                             const media = referenceMediaTypeFromName(t.filename) ?? known;
                             return (
-                              <tr key={t.gen_id}>
+                              <tr key={t.gen_id} className={index % 2 === 0 ? "odd" : "even"}>
                                 <td>
-                                  <span className={"export-badge kind-" + displayKind(t)}>
-                                    {displayKind(t) === "resolve" && <img src={resolveIcon} alt="" />}{kindLabel[displayKind(t)]}
-                                  </span>
+                                  {t.historyPath ? "—" : <span className={"export-badge kind-" + kind}>
+                                    {kind === "resolve" && <img src={resolveIcon} alt="" />}{kindLabel[kind]}
+                                  </span>}
                                 </td>
                                 <td>{t.cut || "—"}</td>
-                                <td className="file" title={t.filename || undefined}>
-                                  {t.filename || t.reason ? <code>{t.filename || t.gen_id.slice(0, 8)}</code> : <span className="pending">{NAME_PENDING}</span>}
+                                <td className="file" title={t.historyPath || t.filename || undefined}>
+                                  {t.filename || t.reason ? <code>{t.filename || t.gen_id.slice(0, 8)}</code> : <span className="pending">{tr(NAME_PENDING)}</span>}
                                   {t.reason && t.reason !== RENDER_UNLINKED && <span className="export-target-reason">{t.reason}</span>}
                                 </td>
-                                <td className="dim">{media ? MEDIA_LABEL[media] : "—"}</td>
+                                <td className="dim">{media ? tr(MEDIA_LABEL[media]) : "—"}</td>
                                 <td>
-                                  <span className={"export-badge " + (t.reason ? "bad" : t.saved ? "done" : "new")}>
-                                    {t.reason ? "저장 불가" : t.saved ? "이미 저장" : "새로 저장"}
-                                  </span>
+                                  <span className={"export-badge " + stateClass[state]}>{tr(stateLabel[state])}</span>
                                 </td>
                                 <td className="dim">{t.saved_at ? fmtWhen(t.saved_at) : "—"}</td>
+                                <td className="acts">
+                                  {canOpenFolder && <button type="button"
+                                    disabled={status?.permissions?.final === false || (state !== "saved" && state !== "missing")}
+                                    title={tr("저장 폴더 열기")} aria-label={tr("저장 폴더 열기")} onClick={() => void reveal(t.gen_id)}>
+                                    <svg {...ICON} width="13" height="13" strokeWidth="2">
+                                      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                                    </svg>
+                                    <span>{tr("저장 폴더 열기")}</span>
+                                  </button>}
+                                  <button type="button" disabled={!!t.historyPath}
+                                    title={tr("허브에서 보기")} aria-label={tr("허브에서 보기")} onClick={() => void openPreview(t)}>
+                                    <svg {...ICON} width="13" height="13" strokeWidth="2">
+                                      <path d="M2 12s3.6-7 10-7 10-7 10 7-3.6 7-10 7S2 12 2 12z" />
+                                      <circle cx="12" cy="12" r="3" />
+                                    </svg>
+                                    <span>{tr("허브에서 보기")}</span>
+                                  </button>
+                                </td>
                               </tr>
                             );
                           })}
@@ -808,7 +922,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
                       ))}
                       {!sceneGroups.length && (
                         <tr>
-                          <td colSpan={6} className="export-table-empty">
+                          <td colSpan={7} className="export-table-empty">
                             해당하는 것이 없습니다.
                           </td>
                         </tr>
@@ -821,21 +935,6 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0 }: { reloadSignal?
               <div className="export-hint">저장할 최종본이 없습니다.</div>
             ) : null}
           </div>
-
-          {status && status.history.length > 0 && (
-            <div className="export-history">
-              <div className="export-history-head">저장 이력 ({status.history.length})</div>
-              <ul className="export-history-list">
-                {status.history.map((h) => (
-                  <li key={h.gen_id} className={h.exists ? "" : "missing"}>
-                    <span className="export-history-when">{fmtWhen(h.exported_at)}</span>
-                    <code className="export-history-path" title={h.dest_path}>{underRender(h.dest_path)}</code>
-                    {!h.exists && <span className="export-history-gone">파일 없음</span>}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
         </div>
       </div>
     </div>

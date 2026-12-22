@@ -22,14 +22,16 @@ import {
   type KeyedMutationQueue,
 } from "../../lib/mutationQueue";
 import { reconcileArrayState } from "../../lib/stateReconciliation";
-import { ArchiveHistoryIcon, PersonIcon } from "../common/ViewIcons";
-import { CalendarView } from "./CalendarView";
+import { PersonIcon } from "../common/ViewIcons";
+import { ClockIcon } from "../generation/GenerationCardIcons";
+import { CalendarView, creatorCalendarRows, type CreatorDayFolder } from "./CalendarView";
 import { BoardView } from "./KanbanBoard";
 import { type ColorMap, loadColorMap, saveColorMap } from "./manageColors";
 import { scopeTasksToCreator } from "./personalWork";
 import { applyTaskPreviews, cutLocalId, prepareTaskPreviews, taskPreviewCandidates } from "./taskPreviews";
 import { TableView } from "./TableView";
 import { WorkFilterBar, WorkSearchBox } from "./WorkFilterBar";
+import { WorkFolderPeek } from "./WorkFolderPeek";
 import { useT } from "../../lib/i18n";
 import {
   emptyWorkFilters,
@@ -235,6 +237,9 @@ export function WorkBoard({
   const [view, setView] = useState<WorkView>(
     () => (loadString(STORAGE_KEYS.manageWorkView, "table") as WorkView) || "table",
   );
+  const [openFolder, setOpenFolder] = useState<({ scope: string; view: WorkView } & (
+    { id: string; day?: never } | { day: CreatorDayFolder; id?: never }
+  )) | null>(null);
   const [filters, setFilters] = useState<WorkFilters>(loadFilters);
   const [err, setErr] = useState<string | null>(null);
   const errRef = useRef(err); // 저장 줄(queue) 안에서 최신 값을 본다 — 닫힌 값은 줄에 선 동안 낡는다
@@ -822,6 +827,19 @@ export function WorkBoard({
     );
   };
 
+  const folder = openFolder?.scope === scopeKey && openFolder.view === view ? openFolder : null;
+  const folderDay = folder?.day;
+  const creatorFolder = useMemo(() => {
+    if (!folderDay) return undefined;
+    const creator = creatorCalendarRows(filtered, folderDay.year, folderDay.month).find((row) => row.key === folderDay.key);
+    const cuts = creator?.byDay[folderDay.day];
+    return creator && cuts ? { name: creator.name, cuts } : undefined;
+  }, [filtered, folderDay]);
+  const folderTask = folderDay ? creatorFolder : folder
+    ? filtered.find((task) => task.id === folder.id)
+    : undefined;
+  if (openFolder && !folderTask) setOpenFolder(null);
+
   // 받은 표가 있으면 재조회가 실패해도 걷지 않는다 — 표를 걷으면 치던 설명 글과 '저장 안 됨' 표시가 같이 사라졌다(2026-10-10 격리 실측:
   //  저장 실패 뒤의 복구 조회까지 실패하면 '불러오기 실패' 화면만 남고, 다시 받아도 친 글은 돌아오지 않았다). 띠로 알리고 표는 그대로 둔다.
   //  받은 적 없는 범위(첫 조회 실패·공간을 바꾼 뒤)는 전처럼 오류 화면이다 — 빈 표를 '작업 없음'으로 오인하지 않게.
@@ -848,67 +866,73 @@ export function WorkBoard({
     onPatch,
     onLinkGen,
     onUnlinkGen,
+    onOpenFolder: (task, opener) => {
+      opener.focus({ preventScroll: true });
+      setOpenFolder({ id: task.id, scope: scopeKey, view });
+    },
     descDrafts: descDraftsRef.current,
   };
 
   return (
     <div className="manage-dash work-root">
-      <header className="manage-head">
-        <div>
-          <h1>작업</h1>
-          <p className="work-source-label">
-            {t("서버 작업 기록 · 로컬 미리보기")} · {workspaceName || (workspaceId ? "선택 워크스페이스" : "개인 · 전체 워크스페이스")}
-          </p>
-        </div>
-        <div className="work-head-ctl">
-          {/* 보관 기록 단추는 검색 앞(통일 시안 2026-12-16) — 필터·My 는 아래 필터 줄 오른쪽 아이콘으로 */}
-          <button
-            className={"work-history-toggle" + (showHistory ? " on" : "")}
-            onClick={() => setShowHistory((value) => !value)}
-            title="보관 기록 — 보관된 작업(오래 새 생성이 없는 폴더·보관 프로젝트)까지 포함"
-            aria-label="보관 기록"
-            aria-pressed={showHistory}
-          >
-            <ArchiveHistoryIcon />
-          </button>
-          <WorkSearchBox value={filters.search} onChange={(search) => setFilters((f) => ({ ...f, search }))} />
-          <span className="work-head-split" aria-hidden="true" />
-          <div className="manage-toggles">
-            <button className={view === "table" ? "on" : ""} onClick={() => setView("table")}>
-              테이블
-            </button>
-            <button className={view === "board" ? "on" : ""} onClick={() => setView("board")}>
-              보드
-            </button>
-            <button
-              className={view === "calendar" ? "on" : ""}
-              onClick={() => setView("calendar")}
-            >
-              캘린더
-            </button>
-          </div>
-        </div>
-      </header>
-
       <WorkFilterBar
         tasks={visibleScope}
         filters={filters}
         onChange={setFilters}
         colorMap={colorMap}
         onSetColor={setColor}
-        extra={myUid ? (
-          // 실제로 만든 생성물을 현재 작업자 기준으로 표시한다 — 켜짐 = 라임 채움, 꺼짐 = 테두리만
-          <button
-            type="button"
-            className={"work-icon-btn work-mine-toggle" + (mineOnly ? " on" : "")}
-            onClick={() => setMineOnly((v) => !v)}
-            title={mineOnly ? "내 작업만 보는 중 — 누르면 모두 보기" : "내 작업만 보기"}
-            aria-label="내 작업만 보기"
-            aria-pressed={mineOnly}
-          >
-            <PersonIcon />
-          </button>
-        ) : null}
+        renderHeader={(filterButton) => (
+          <header className="manage-head">
+            <div>
+              <h1>작업</h1>
+              <p className="work-source-label">
+                {t("서버 작업 기록 · 로컬 미리보기")} · {workspaceName || (workspaceId ? "선택 워크스페이스" : "개인 · 전체 워크스페이스")}
+              </p>
+            </div>
+            <div className="work-head-ctl">
+              <WorkSearchBox value={filters.search} onChange={(search) => setFilters((f) => ({ ...f, search }))} />
+              <div className="work-head-row">
+                <div className="work-head-icons">
+                  {filterButton}
+                  {myUid && (
+                    <button
+                      type="button"
+                      className={"work-icon-btn work-mine-toggle" + (mineOnly ? " on" : "")}
+                      onClick={() => setMineOnly((v) => !v)}
+                      title={mineOnly ? "내 작업만 보는 중 — 누르면 모두 보기" : "내 작업만 보기"}
+                      aria-label="내 작업만 보기"
+                      aria-pressed={mineOnly}
+                    >
+                      <PersonIcon />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={"work-icon-btn work-history-toggle" + (showHistory ? " on" : "")}
+                    onClick={() => setShowHistory((value) => !value)}
+                    title="보관 기록 — 보관된 작업(오래 새 생성이 없는 폴더·보관 프로젝트)까지 포함"
+                    aria-label="보관 기록"
+                    aria-pressed={showHistory}
+                  >
+                    <ClockIcon />
+                  </button>
+                </div>
+                <span className="work-head-split" aria-hidden="true" />
+                <div className="manage-toggles">
+                  <button className={view === "table" ? "on" : ""} aria-pressed={view === "table"} onClick={() => setView("table")}>
+                    테이블
+                  </button>
+                  <button className={view === "board" ? "on" : ""} aria-pressed={view === "board"} onClick={() => setView("board")}>
+                    보드
+                  </button>
+                  <button className={view === "calendar" ? "on" : ""} aria-pressed={view === "calendar"} onClick={() => setView("calendar")}>
+                    캘린더
+                  </button>
+                </div>
+              </div>
+            </div>
+          </header>
+        )}
       />
 
       {showHistory && (
@@ -933,7 +957,15 @@ export function WorkBoard({
       ) : view === "table" ? (
         <TableView {...viewProps} />
       ) : (
-        <CalendarView {...viewProps} />
+        <CalendarView {...viewProps} onOpenCreatorDay={(day, opener) => {
+          opener.focus({ preventScroll: true });
+          setOpenFolder({ day, scope: scopeKey, view });
+        }} />
+      )}
+      {folderTask && (
+        <WorkFolderPeek key={folder?.id ?? folderDay?.heading} task={folderTask}
+          heading={folderDay?.heading} disabled={disabledCuts}
+          myUid={myUid} onClose={() => setOpenFolder(null)} />
       )}
     </div>
   );

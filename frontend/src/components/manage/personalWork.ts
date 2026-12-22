@@ -62,6 +62,9 @@ export function scopeTaskToCreator(task: Task, creatorUid: string): Task | null 
     comment_count: hasPerCutComments
       ? sum(cuts, (cut) => cut.comment_count)
       : (ownsEveryCut ? task.comment_count || 0 : 0),
+    comment_unread: cuts.every((cut) => cut.comment_unread !== undefined)
+      ? sum(cuts, (cut) => cut.comment_unread)
+      : (ownsEveryCut ? task.comment_unread : undefined),
     ...derivedDays(cuts),
   };
 }

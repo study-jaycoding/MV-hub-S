@@ -306,6 +306,10 @@ export const manageApi = {
       body: jsonBody({ confirm, allow_many: allowMany }),
     }),
   // 저장 대상 미리보기 + 이력(읽기 전용, 다운로드 없음).
+  revealSavedFinal: (projectId: string, genId: string) =>
+    jsonFetch<{ ok: boolean }>("/api/manage/save-finals/reveal", {
+      method: "POST", body: jsonBody({ project_id: projectId, gen_id: genId }),
+    }),
   saveFinalsStatus: (projectId: string) =>
     jsonFetch<SaveFinalsStatus>(withQuery("/api/manage/save-finals", { project_id: projectId })),
 };
@@ -538,7 +542,9 @@ export interface SaveFinalsTarget {
   folder_path: string | null;
   filename: string; // 실제로 저장된 이름. 아직 저장 전이면 "" — 번호 이름(e020_c0010_share_001)은 저장할 때 정해진다
   media_type?: string | null; // 이름이 없을 때의 종류 표시용 — 구백엔드는 없음
-  saved: boolean; // 이미 렌더폴더에 존재
+  saved: boolean; // 현재 목적지에 저장한 대장 기록
+  exists?: boolean | null; // 저장 기록이 있는 경우의 확인 결과. null=확인 못 함
+  missing?: boolean; // 폴더 목록에서 누락이 확인된 경우만
   saved_at?: string | null; // 저장 대장의 저장 시각(UTC) — 구백엔드는 없음
   reason: string | null; // null=저장 가능, 값 있으면 저장 불가 사유
 }
@@ -565,7 +571,7 @@ export interface SaveFinalsHistory {
   gen_id: string;
   dest_path: string;
   exported_at: string;
-  exists: boolean; // 대장 기록의 실제 파일 존재 여부
+  exists?: boolean | null; // true=확인됨, false=없음, null/생략=확인 못 함
 }
 
 export interface SaveFinalsStatus {
@@ -577,9 +583,11 @@ export interface SaveFinalsStatus {
   // 위임 모드에서 공유 서버가 구버전(targets API 없음)이라 대상 판정이 불가한 상태 —
   // 0건으로 오인되지 않게 UI 가 "서버 업데이트 필요"를 표시한다(구백엔드 응답엔 필드 자체가 없음).
   server_outdated?: boolean;
+  login_required?: boolean;
   // 공유 저장을 쓸 수 있나 — 공유 서버가 구버전이면 false(최종 저장은 그대로 된다). 구백엔드 응답엔 필드가 없다.
   shared_supported?: boolean;
   shared_error?: string | null; // 구버전이 아닌 이유로 공유 목록을 못 읽었을 때
   targets: SaveFinalsTarget[];
   history: SaveFinalsHistory[];
+  history_remaining?: number; // 지난 기록 상한을 넘어서 응답에 싣지 않은 건수
 }

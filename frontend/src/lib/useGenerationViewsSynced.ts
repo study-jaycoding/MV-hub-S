@@ -11,21 +11,22 @@ import { onLibraryChanged } from "./libraryBroadcast";
 import { useCustomEvent } from "./useCustomEvent";
 import { refreshGenerationViews, useGenerationViews, type SceneViews } from "./generationViews";
 
-export function useGenerationViewsSynced(sceneId = ""): SceneViews {
+export function useGenerationViewsSynced(sceneId = "", enabled = true): SceneViews {
   const sceneRef = useRef(sceneId);
   sceneRef.current = sceneId;
   useEffect(() => {
-    void refreshGenerationViews(sceneId);
-  }, [sceneId]);
+    if (enabled) void refreshGenerationViews(sceneId);
+  }, [sceneId, enabled]);
 
   const timer = useRef<number | undefined>(undefined);
   const bump = () => {
+    if (!enabled) return;
     if (timer.current) clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       void refreshGenerationViews(sceneRef.current);
     }, 300);
   };
-  useEffect(() => onLibraryChanged(bump), []); // 창 간
+  useEffect(() => enabled ? onLibraryChanged(bump) : undefined, [enabled]); // 창 간
   useCustomEvent(APP_EVENTS.libraryChanged, event => {
     if (isCurrentGenerationEvent(event) && !isLibraryPollTick(event)) bump();
   });
@@ -33,7 +34,7 @@ export function useGenerationViewsSynced(sceneId = ""): SceneViews {
     () => () => {
       if (timer.current) clearTimeout(timer.current);
     },
-    [],
+    [enabled],
   );
 
   return useGenerationViews(sceneId);

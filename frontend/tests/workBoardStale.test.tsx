@@ -28,10 +28,10 @@ function task(workspace = "a"): Task {
     workspace_scope: "team", workspace_id: workspace, status: "in_progress", created_at: "2026-09-17",
     gen_count: 0, credits: 0, cuts: [] };
 }
-const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
 const banner = () => host.querySelector(".work-stale-notice");
 const type = (value: string) => act(() => {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
   input().dispatchEvent(new Event("input", { bubbles: true }));
 });
 
@@ -220,7 +220,7 @@ it("'저장 안 됨'이 붙은 줄은 보기를 보드로 바꿨다 돌아와도
   expect(host.querySelector(".work-desc-chip")).not.toBeNull();
   const viewButton = (label: string) => [...host.querySelectorAll<HTMLButtonElement>(".manage-toggles button")].find((button) => button.textContent?.trim() === label)!;
   await act(async () => { viewButton("보드").click(); });
-  expect(host.querySelector("input.work-cell-in[placeholder]")).toBeNull(); // 표가 내려갔다
+  expect(host.querySelector(".work-cell-in[placeholder]")).toBeNull(); // 표가 내려갔다
   await act(async () => { viewButton("테이블").click(); });
   expect(input().value).toBe("못 간 글");
   expect(host.querySelector(".work-desc-chip")).not.toBeNull();
@@ -270,12 +270,12 @@ it("'저장 안 됨'은 복구 조회가 끝나기를 기다리지 않고 붙는
 
 // 7회차 Codex 코드 리뷰(P2): 실패를 일찍 알리면서 '가는 중'(flying)까지 일찍 풀면, 복구 도중 도착한 옛 목록(저장 전에 떠난 조회)이
 // 목록 값에 대한 믿음(DescCell ④)을 되살린다 — 그 값으로 되돌린 글을 안 보내, 저장이 실은 서버에 반영됐으면 마지막에 친 글이 사라진다.
-const cells = () => [...host.querySelectorAll<HTMLInputElement>("input.work-cell-in[placeholder]")];
-const typeIn = (cell: HTMLInputElement, value: string) => act(() => {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(cell, value);
+const cells = () => [...host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(".work-cell-in[placeholder]")];
+const typeIn = (cell: HTMLInputElement | HTMLTextAreaElement, value: string) => act(() => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(cell), "value")!.set!.call(cell, value);
   cell.dispatchEvent(new Event("input", { bubbles: true }));
 });
-const leave = (cell: HTMLInputElement, value: string) => { act(() => cell.focus()); typeIn(cell, value); act(() => cell.blur()); };
+const leave = (cell: HTMLInputElement | HTMLTextAreaElement, value: string) => { act(() => cell.focus()); typeIn(cell, value); act(() => cell.blur()); };
 const sentTexts = () => vi.mocked(manageApi.updateTask).mock.calls.map(([, patch]) => patch.description);
 // 다음 목록 조회를 붙잡아 둔다 — 돌려받은 함수로 원하는 내용을 도착시킨다
 function holdList() {

@@ -8,6 +8,7 @@
 import os
 import tempfile
 import unittest
+from contextlib import contextmanager
 from unittest.mock import patch
 
 from app import db, repo
@@ -228,6 +229,64 @@ class TaskGenBatchParityTests(unittest.TestCase):
         self.assertEqual(cut["elapsed"], 12.5)
         self.assertEqual(cut["comment_count"], 1)
         self.assertEqual(cut["model"], "nano_banana_2")
+
+    def test_task_comment_unread_matches_generation_badge_in_one_batch(self):
+        with db.get_connection() as conn:
+            conn.executemany(
+                "INSERT INTO generation(id, worker_id, prompt, status, creator_uid, project_id, folder_path) "
+                "VALUES(?, 'me', 'p', 'done', 'u_me', 'p1', 'ep001/c0010')",
+                [(f"extra-{i}",) for i in range(901)],
+            )
+            conn.executemany(
+                "INSERT INTO generation_comment(id, gen_id, author, text, parent_id, is_private) "
+                "VALUES(?, 'g1', ?, 'comment', ?, ?)",
+                [
+                    ("own", "u_me", None, 0),
+                    ("first", "u_other", None, 0),
+                    ("reply", "u_me", "first", 0),
+                    ("second", "u_other", None, 0),
+                    ("private", "u_other", None, 1),
+                ],
+            )
+
+        queries = []
+
+        @contextmanager
+        def traced_connection():
+            with db.get_connection() as conn:
+                conn.set_trace_callback(queries.append)
+                try:
+                    yield conn
+                finally:
+                    conn.set_trace_callback(None)
+
+        def folder(viewer=None):
+            with patch.object(_mt, "get_connection", traced_connection):
+                rows = _m.list_tasks_batch(["p1"], comment_viewer_uid=viewer)["p1"]
+            self.assertGreater(len(rows), 1)
+            self.assertEqual(sum("FROM generation_comment " in sql for sql in queries), 1)
+            queries.clear()
+            return next(row for row in rows if row["id"] == "t_folder")
+
+        mine = folder("u_me")
+        other = folder("u_other")
+        self.assertGreater(len(mine["cuts"]), 900)
+        self.assertEqual(mine["comment_count"], 4)
+        self.assertEqual(mine["comment_unread"], 2)
+        self.assertEqual(other["comment_unread"], 1)  # 내가 쓴 글의 답글만
+        self.assertEqual(next(c for c in mine["cuts"] if c["id"] == "g1")["comment_unread"], 2)
+        self.assertTrue(repo.generation_comment_counts(["g1"], "u_me", read_all=True)["g1"]["has_unread"])
+        anonymous = folder()
+        self.assertEqual(anonymous["comment_count"], 4)
+        self.assertNotIn("comment_unread", anonymous)
+        self.assertTrue(all("comment_unread" not in cut for cut in anonymous["cuts"]))
+
+        repo.mark_generation_comment_seen("u_me", "first")
+        self.assertEqual(folder("u_me")["comment_unread"], 1)
+        repo.mark_generation_comments_read("u_me", "g1")
+        self.assertEqual(folder("u_me")["comment_unread"], 0)
+        self.assertFalse(repo.generation_comment_counts(["g1"], "u_me", read_all=True)["g1"]["has_unread"])
+        self.assertEqual(folder("u_other")["comment_unread"], 1)
 
     def test_multi_project_batch_chunks_paired_filters_below_sqlite_limit(self):
         """프로젝트와 폴더가 각각 400개를 넘어도 SQL 변수 상한 없이 전부 매칭한다."""

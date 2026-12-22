@@ -198,6 +198,7 @@ class ProxyOwnershipTests(unittest.TestCase):
             "/api/open/native",
             "/api/generation-comments/c1",
             "/api/generation-comments/c1/seen",
+            "/api/manage/save-finals/reveal",
             "/api/cache-all",
             "/api/generations/g1/comments/read",
             # 어셋 그림 코멘트 — 핸들러가 기대값 대조·로컬 장부를 본 뒤 비공개=로컬·공유=서버로 나눈다(미들웨어가 먼저 보내면 대조가 빠진다)
