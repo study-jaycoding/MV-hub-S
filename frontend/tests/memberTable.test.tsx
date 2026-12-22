@@ -2360,6 +2360,13 @@ it("메인 목록이 오래됐어도 '멤버 추가'는 보내기 직전 서버�
   expect(mocks.memberTable.mock.calls.length).toBeGreaterThan(reads); // 알린 뒤 표를 새로 읽는다
 });
 
+it("메인을 읽은 바로 뒤 프로젝트에서 빠진 계정은 새 서브 표를 따라 다시 추가할 수 있다", async () => {
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) }, [row("a@x", { projects: { pa: ["creator"] } })]);
+  await openMemberAdd(); await submitMemberAdd();
+  expect(serverRoles["pa|u_a"]?.length).toBeGreaterThan(0);
+});
+
 it("추가 창을 연 뒤 계정이 바뀌면 추가를 보내지 않고, 창을 저장 중으로 잠가 두지 않는다", async () => {
   mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });
