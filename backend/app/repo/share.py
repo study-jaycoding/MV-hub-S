@@ -305,7 +305,7 @@ def _transition_final_review(
     return previous
 
 
-def release_final(gen_id: str, *, restore_held: bool = False, expect_project: Any = _ANY_PROJECT, changes=None) -> Optional[bool]:
+def release_final(gen_id: str, *, restore_held: bool = False, expect_project: Any = _ANY_PROJECT, may_share: bool = True, changes=None) -> Optional[bool]:
     """최종을 해제한다(공유는 그대로). 반환: None = 바꾼 것이 없다 · True = 보류가 되살아났다 · False = 공유로 갔다.
 
     ``restore_held``(Jay 2026-10-14): 최종이 되던 순간에 보류였던 것(``held_before_final``)은 보류로 돌아온다. 이 길은
@@ -315,6 +315,7 @@ def release_final(gen_id: str, *, restore_held: bool = False, expect_project: An
     """
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        _assert_visible(conn, gen_id, may_share)
         return _release_final(conn, gen_id, restore_held=restore_held, expect_project=expect_project, changes=changes)
 
 

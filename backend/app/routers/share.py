@@ -840,7 +840,10 @@ def unfinalize(gen_id: str, request: Request, restore_held: bool = False, expect
         require_edit_generation(request, gen)  # 미배정 → 본인/admin 만
     try:
         restored = repo.release_final(gen_id, restore_held=restore_held, expect_project=gen.get("project_id"),
+                                      may_share=can_view_generation(request, {**gen, "shared": False}),
                                       changes=team_changes(request))
+    except LookupError:
+        raise HTTPException(status_code=404, detail="generation 없음") from None
     except repo.FinalProjectChanged:
         raise HTTPException(status_code=409, detail=_FINAL_PROJECT_CHANGED) from None
     _touch_telemetry(gen_id)

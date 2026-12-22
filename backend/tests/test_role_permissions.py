@@ -378,6 +378,68 @@ def test_releasing_a_final_does_not_expose_an_invisible_item(hub, target, comman
     assert snapshot() == before
 
 
+@pytest.mark.parametrize("command", [False, True], ids=["api", "command"])
+@pytest.mark.parametrize("restore", [False, True], ids=["plain", "restore"])
+@pytest.mark.parametrize("who,owner,allowed", [
+    (("member", "project_manager"), "u_owner", False), (("member", "supervisor"), "u_owner", False),
+    (("member", "project_manager"), "u_x", True),  # 본인 것
+    (("product_manager", "project_manager"), "u_owner", True), (("admin", None), "u_owner", True),
+])
+def test_unfinalize_does_not_touch_or_return_an_invisible_item(hub, who, owner, allowed, restore, command):
+    """공유 행 없이 최종만 남은 옛 자료 — 볼 수 없는 검수자는 최종을 풀 수도, 응답으로 내용을 받을 수도 없다."""
+    hub.become(who)
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM share")
+        conn.execute("UPDATE generation SET is_final=1, creator_uid=? WHERE id='g1'", (owner,))
+    before = snapshot()
+    path, body = f"/api/generations/g1/unfinalize?restore_held={int(restore)}", None
+    if command:
+        path = "/api/share/commands"
+        body = share_commands.build_command(uuid4().hex, "job1", "unfinalize", repo.get_generation("g1"), {"restore_held": restore})
+    response = hub.post(path, json=body)
+    assert response.status_code == (200 if allowed else 404), response.text
+    if allowed:
+        assert not repo.get_generation("g1")["is_final"]
+    else:
+        assert snapshot() == before
+        assert set(response.json()) == {"detail"}
+
+
+def test_unfinalize_checks_visibility_inside_the_write(hub, monkeypatch):
+    """권한을 볼 때는 공유 중이었는데 그사이 공유가 사라졌다 — 볼 수 없게 된 것은 풀지 않는다."""
+    hub.become(("member", "project_manager"))
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET is_final=1 WHERE id='g1'")
+    check_role = share.require_project_role
+
+    def taken_down(*args, **kwargs):
+        check_role(*args, **kwargs)
+        with db.get_connection() as conn:
+            conn.execute("DELETE FROM share")
+
+    monkeypatch.setattr(share, "require_project_role", taken_down)
+    assert hub.post("/api/generations/g1/unfinalize").status_code == 404
+    assert repo.get_generation("g1")["is_final"]
+
+
+@pytest.mark.parametrize("command", [False, True], ids=["api", "command"])
+@pytest.mark.parametrize("action", ["hold", "unhold"])
+def test_hold_already_refuses_an_unshared_item(hub, action, command):
+    """보류는 공유된 것만 바꾼다 — 공유 전인 것은 볼 수 있든 없든 거절되고 내용도 나가지 않는다."""
+    hub.become(("member", "project_manager"))
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM share")
+    before = snapshot()
+    path, body = f"/api/generations/g1/{action}", None
+    if command:
+        path = "/api/share/commands"
+        body = share_commands.build_command(uuid4().hex, "job1", action, repo.get_generation("g1"))
+    response = hub.post(path, json=body)
+    assert response.status_code == 409, response.text
+    assert set(response.json()) == {"detail"}
+    assert snapshot() == before
+
+
 @pytest.mark.parametrize("local_project,server_project,role_there,published", [
     ("p1", "p1", "creator", True),  # 서버도 같은 프로젝트(PM)
     ("p1", "p2", "creator", False),  # 서버가 더 새로운 위치(p2, Creator)를 갖고 있다 — 최종이 거절될 자리에 공유만 남기지 않는다

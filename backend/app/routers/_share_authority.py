@@ -44,8 +44,8 @@ def _authorize(conn, request, gen, kind=None):
         allowed = admin or reviewer
     if not allowed:
         raise HTTPException(403, "공유 상태 변경 권한이 없습니다")
-    # 최종 지정과 최종 풀기(final_review)는 공유를 만들 수 있다 — 볼 수 없는 남의 비공개 생성물을 팀에 내보내지 않게 한다.
-    if kind in {"finalize", "final_review"} and not gen.get("shared") and not deps.can_view_generation_with_member_projects(request, gen, memberships):
+    # 볼 수 없는 남의 비공개 생성물은 최종 지정·풀기로 팀에 내보내지도, 최종 표시를 바꾸지도 않는다.
+    if kind in {"finalize", "unfinalize", "final_review"} and not gen.get("shared") and not deps.can_view_generation_with_member_projects(request, gen, memberships):
         raise HTTPException(404, "generation 없음")
 
 
