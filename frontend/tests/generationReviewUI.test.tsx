@@ -60,6 +60,7 @@ it("사용 마크는 프로젝트와 잡 번호를 함께 보고 S 메뉴와 최
   act(() => usage.setResolveUsage([["p", "job"]]));
   const cards = [...host.querySelectorAll(".card")];
   expect(cards[0].querySelector('button.card-sf[title="다빈치에서 사용 중"] img')).toBeTruthy();
+  expect(cards[0].querySelector("button.card-sf.card-resolve:not(.on)")).toBeTruthy();
   expect(cards[1].querySelector("button.card-sf")).toBeNull();
   expect(cards[1].querySelector("span.card-sf img")).toBeTruthy();
   expect(cards[2].querySelector(".card-final-star")).toBeTruthy();
@@ -69,7 +70,7 @@ it("사용 마크는 프로젝트와 잡 번호를 함께 보고 S 메뉴와 최
   click("button.card-sf");
   expect(pickerItems()).toEqual(["해제", "S보류", "최종"]);
   act(() => usage.setResolveUsage([]));
-  expect(cards[0].querySelector(".card-sf")?.textContent).toBe("S");
+  expect(cards[0].querySelector("button.card-sf.on:not(.card-resolve)")?.textContent).toBe("S");
   expect(cards[1].querySelector(".card-sf")).toBeNull();
 });
 

@@ -319,7 +319,7 @@ svg.thumb-broken-ic { width: 24px; height: 24px; }
 .review-bar { display: block; width: 1em; height: 1em; flex: none; fill: currentColor; }
 /* 공유 탭(Jay 2026-10-30) — 여기 카드는 당연히 공유라 S 는 마우스를 올렸을 때만(최종 ★·보류 표는 그대로, 초점이 닿으면 보인다 — 조작 규칙 51).
    호버·선택 때 뜨는 ⓘ 가 작업자 이름표를 덮으므로 그때는 이름표를 숨긴다. 편집 탭 카드는 .gen-cell 밖이라 그대로. */
-.gen-cell.team .card:not(:hover) .card-sf.on:not(.held):not(.final):not(.card-resolve):not(:focus) { opacity: 0; }
+.gen-cell.team .card:not(:hover) .card-sf.on:not(.held):not(.final):not(:focus) { opacity: 0; }
 .card-tl .card-sf.card-resolve {
   position: relative; overflow: hidden; border: 0; background: none;
   width: 26px; height: 26px; opacity: 1; pointer-events: auto;

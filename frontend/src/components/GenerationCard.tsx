@@ -502,7 +502,7 @@ function GenerationCardImpl({
         {showSF && (
           <button
             ref={sButtonRef}
-            className={"card-sf" + (gen.shared ? " on" : "") + (gen.is_final ? " final" : gen.is_held ? " held" : used ? " card-resolve" : "")}
+            className={"card-sf" + (gen.shared && !used ? " on" : "") + (gen.is_final ? " final" : gen.is_held ? " held" : used ? " card-resolve" : "")}
             title={used ? resolveTitle : t(canOpenMenu ? "클릭하여 공유 상태 변경" : gen.is_final ? "최종(골드)" : gen.is_held ? "보류" : "팀 공유됨")}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
