@@ -163,6 +163,45 @@ class CreditQuotaTests(unittest.TestCase):
         self.assertNotIn("@", str(view["members"]))
         self.assertNotIn("members", plan_repo.plan_view("ws1", viewer=("u_a", "a@x")))
 
+    def test_person_with_two_accounts(self) -> None:
+        """한 사람(uid)의 계정이 둘 — 같은 그룹이면 사용도 몫도 더한다. 그룹이 갈리면 맞는 한도가 하나로 없어 줄을 빼고, 안 쓴 옛 계정은 무시한다."""
+        manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])
+        manage_db.upsert_facts("a2@x", "u_a", [_fact("g2", "a2@x", "u_a", 50)])
+
+        def row(limit, emails, quotas=None):
+            gid = self._group(limit, emails, quotas=quotas)["groups"][0]["id"]
+            found = [m for m in plan_repo.plan_view("ws1")["members"] if m["creator_uid"] == "u_a"]
+            self.assertLessEqual(len(found), 1)
+            if not found:
+                return None
+            self.assertEqual(found[0]["group_id"], gid)
+            return tuple(found[0][k] for k in ("quota", "quota_source", "used_period", "remaining"))
+
+        table = manage_router.team_overview(_request(), workspace_id="ws1", creator_uid="u_a")["totals"]["credits"]
+        self.assertEqual(table, 150)
+        self.assertEqual(row(1000, ["a@x", "a2@x"]), (2000, "none", 150, 1850))
+        self.assertEqual(row(1000, ["a@x", "a2@x"], {"a@x": 400}), (1400, "none", 150, 1250))
+        self.assertEqual(row(None, ["a@x", "a2@x"], {"a@x": 400}), (None, "none", 150, None))
+        with self.subTest("쓴 계정 하나가 그룹 밖"):
+            with db.get_connection() as conn:
+                conn.execute("DELETE FROM workspace_credit_group_member WHERE account_email='a2@x'")
+            self.assertNotIn("u_a", [m["creator_uid"] for m in plan_repo.plan_view("ws1")["members"]])
+        with self.subTest("두 계정이 서로 다른 그룹"):
+            with db.get_connection() as conn:
+                conn.execute("INSERT INTO workspace_credit_group(id, workspace_id, name, monthly_limit, base_start) VALUES('g_other','ws1','Other',300,'2026-01-01')")
+                conn.execute("INSERT INTO workspace_credit_group_member(workspace_id, account_email, group_id) VALUES('ws1','a2@x','g_other')")
+            self.assertNotIn("u_a", [m["creator_uid"] for m in plan_repo.plan_view("ws1")["members"]])
+
+    def test_unused_second_account_outside_the_group_keeps_the_share(self) -> None:
+        self._group(1000, ["a@x"])
+        manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO workspace_member(workspace_id, account_email, creator_uid, user_role, is_selected, is_available) "
+                "VALUES('ws1','a2@x','u_a','member',1,1)")
+        row = next(m for m in plan_repo.plan_view("ws1")["members"] if m["creator_uid"] == "u_a")
+        self.assertEqual((row["quota"], row["quota_source"], row["used_period"]), (1000, "auto", 100))
+
     def test_unassigned_row_filters_people_without_a_group(self) -> None:
         """'그룹 없음' 줄 — 배정된 사람은 빠지고, 그룹 사용 + 그룹 없음 사용 = 전체. 전원 배정이면 빈 결과(전체로 새지 않음)."""
         s = self._group(1000, ["a@x"])

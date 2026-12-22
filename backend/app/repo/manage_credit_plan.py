@@ -920,26 +920,38 @@ def _write_topups_and_plan(
 # ── 대시보드 읽기 ─────────────────────────────────────────────────────────────
 def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, usage, today: str, anchor: int) -> list[dict[str, Any]]:
     """대시보드에서 사람을 골랐을 때 보일 몫·사용(이번 기간). 사용량 표의 줄과 같은 creator_uid 로 잇고 **이메일은 싣지 않는다**.
-    한 uid 에 이메일이 둘이면 가입 계정 → 워크스페이스 멤버 → 생성 기록 순으로 하나만 쓴다."""
-    by_uid: dict[str, str] = {}
+    한 uid 에 계정(이메일)이 여럿이면 표처럼 사용을 더하고, 한도도 그룹 합계와 같은 규칙으로 더한다. 계정들의 그룹이 갈리면
+    그 사람에게 맞는 한도·기간이 하나로 없으므로 줄을 싣지 않는다(화면은 '한도를 알 수 없음'). 이번 기간에 안 쓴 그룹 밖 계정은 무시한다."""
+    by_uid: dict[str, set[str]] = {}
     linked = conn.execute(
-        "SELECT creator_uid, email FROM account WHERE creator_uid IS NOT NULL ORDER BY created_at, email"
+        "SELECT creator_uid, email FROM account WHERE creator_uid IS NOT NULL"
     ).fetchall() + conn.execute(
-        "SELECT creator_uid, account_email FROM workspace_member WHERE workspace_id=? AND creator_uid IS NOT NULL ORDER BY account_email",
+        "SELECT creator_uid, account_email FROM workspace_member WHERE workspace_id=? AND creator_uid IS NOT NULL",
         (workspace_id,),
     ).fetchall()
     here = {r[0] for r in conn.execute("SELECT account_email FROM workspace_member WHERE workspace_id=?", (workspace_id,))}
     here |= {f["account_email"] for f in usage.facts}.union(*members.values())
     for uid, email in [*map(tuple, linked), *((f.get("creator_uid"), f["account_email"]) for f in usage.facts)]:
         if uid and email in here and "@" not in str(uid):  # acct:이메일 같은 uid 는 주소가 그대로 드러난다
-            by_uid.setdefault(uid, email)
+            by_uid.setdefault(uid, set()).add(email)
     group_of = {email: group for group in groups for email in members.get(group["id"], set())}
     out = []
-    for uid, email in by_uid.items():
-        group = group_of.get(email)
+    for uid, emails in by_uid.items():
+        grouped = {email for email in emails if email in group_of}
+        if len({group_of[email]["id"] for email in grouped}) > 1:
+            continue
+        group = group_of[next(iter(grouped))] if grouped else None
         period = _group_period(group) if group else "month"
-        spent = range_usage(usage, workspace_id, {email}, period_start(today, period, anchor), period_end(today, period, anchor))
-        quota, source = _member_quota(email, group, members.get(group["id"], set()) if group else set(), quotas)
+        start, end = period_start(today, period, anchor), period_end(today, period, anchor)
+        if group and emails != grouped:
+            outside = range_usage(usage, workspace_id, emails - grouped, start, end)
+            if outside["used"] or outside["unknown_count"]:
+                continue
+        counted = grouped or emails
+        spent = range_usage(usage, workspace_id, counted, start, end)
+        shares = [_member_quota(email, group, members.get(group["id"], set()) if group else set(), quotas) for email in counted]
+        quota = None if any(share is None for share, _ in shares) else sum(share for share, _ in shares)
+        source = shares[0][1] if len(shares) == 1 else "none"  # 더한 한도는 근거를 하나로 적을 수 없다
         out.append({
             "creator_uid": uid,
             "group_id": group["id"] if group else None,
