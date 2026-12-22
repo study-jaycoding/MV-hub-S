@@ -120,6 +120,7 @@ it.each(["예", "아니오"] as const)("미러가 다시 묻는 동안은 일반
   await act(async () => { button("미러").click(); });
   await answer("예");
   await openWorkspace("B");
+  await act(async () => root.render(<ExportView workspaceId="B" reloadSignal={0.5} />)); // 답이 오기 전의 갱신도 재확인을 지우지 않는다
   await act(async () => reject(new HttpError(409, "정리할 파일(2개)이 남는 파일(1개)보다 많습니다.")));
   expect(workspaceProject().value).toBe("p1");
   expect(host.querySelector(".export-modal")!.textContent).toContain("정리할 파일이 남는 파일보다 많습니다");
@@ -715,6 +716,19 @@ it.each(["direct", "proxy"])("일시적인 계정 조회 실패 뒤에도 저장
   vi.mocked(api.me).mockRejectedValueOnce(new HttpError(401, "로그인 필요"));
   await refresh(5);
   expect(host.querySelector(".export-root")).toBeNull();
+});
+
+it("계정을 확인하지 못한 동안은 떠 있는 저장 확인 창의 '예'도 꺼진다", async () => {
+  status = { render_path: "R:/render", error: null, shared_supported: true, history: [], targets: [target("g", false, null)] };
+  await act(async () => root.render(<ExportView />));
+  await act(async () => { button("최종 저장 (1)").click(); });
+  const yes = () => [...host.querySelectorAll<HTMLButtonElement>(".export-modal button")].find((item) => item.textContent === "예")!;
+  expect(yes().disabled).toBe(false);
+  await act(async () => root.render(<ExportView accountVerified={false} />));
+  expect(yes().disabled).toBe(true);
+  await act(async () => root.render(<ExportView />));
+  await act(async () => { yes().click(); });
+  expect(saveFinals).toHaveBeenCalledTimes(1);
 });
 
 it.each(["saving", "choosing"])("공간 전환은 편집 저장 창의 응답과 선택을 기다린다 (%s)", async (mode) => {

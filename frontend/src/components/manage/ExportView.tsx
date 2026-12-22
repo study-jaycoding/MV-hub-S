@@ -201,14 +201,14 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   useEffect(() => {
     const previous = seenReloadSignalRef.current;
     if (previous.reloadSignal === reloadSignal && previous.teamSignal === teamSignal) return;
-    if (askMany && previous.reloadSignal !== reloadSignal) return;
+    if ((askMany || busy) && previous.reloadSignal !== reloadSignal) return; // 미러의 답·재확인이 끝난 뒤에 갱신한다
     seenReloadSignalRef.current = { reloadSignal, teamSignal };
     if (previous.reloadSignal !== reloadSignal) {
       dropCompare();
       loadProjects();
     }
     loadStatus(pidRef.current);
-  }, [askMany, reloadSignal, teamSignal]);
+  }, [askMany, busy, reloadSignal, teamSignal]);
 
   const status = loaded?.pid === pid ? loaded.status : null;
   const renderPath = status?.render_path || "";
@@ -740,6 +740,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
                 <button
                   type="button"
                   className="export-ghost-btn strong"
+                  disabled={!(ask.action === "final" ? canFinal : canManage)}
                   onClick={() => {
                     const action = ask.action;
                     setAsk(null);
