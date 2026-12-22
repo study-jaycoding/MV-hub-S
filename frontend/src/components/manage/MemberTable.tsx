@@ -924,16 +924,18 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     saveRoles(uid, project, row.name, base, roles);
   };
   /** 이 프로젝트에 추가할 수 있는 계정 — 그 프로젝트가 속한 표의 줄(없으면 메인 줄)과 작성자가 맞고, 참여 중도 확인 안 됨도 아닌 계정.
-   *  그 서브를 못 읽었으면 대조할 수 없어 비운다 */
+   *  그 서브를 못 읽었으면 대조할 수 없어 비운다. 메인은 가입 계정을 모두 실으므로 어느 표에도 없으면 뺀다 */
+  const unreadHome = (projectId: string) => {
+    const home = data?.projects.find((project) => project.id === projectId)?.workspace_id;
+    return data?.console_subs ? mainSubStates(workspaceId, data.console_subs, subTables, data.projects).find((sub) => sub.id === home && !sub.table) : undefined;
+  };
   const availableMembers = (options: Member[], projectId: string) => {
-    if (!data) return [];
+    if (!data || unreadHome(projectId)) return [];
     const home = data.projects.find((project) => project.id === projectId)?.workspace_id;
-    const rows = !data.console_subs || home === workspaceId ? data.rows
-      : mainSubStates(workspaceId, data.console_subs, subTables, data.projects).find((sub) => sub.id === home)?.table?.rows;
-    if (!rows) return [];
+    const rows = (data.console_subs && subTables?.find((sub) => sub.id === home)?.table?.rows) || data.rows;
     return options.filter((member) => {
       const row = [...rows, ...data.rows].find((item) => item.email === member.email);
-      return (!row || (row.uid === member.uid && row.project_editable))
+      return (row ? row.uid === member.uid && row.project_editable : !data.console_subs)
         && ![...rows, ...data.rows].some((item) => item.uid === member.uid && Object.prototype.hasOwnProperty.call(item.projects, projectId))
         && !unreadRoles.some((cell) => cell.uid === member.uid && cell.projectId === projectId);
     });
@@ -1458,12 +1460,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     </div>
   </>;
   // 멤버 추가 줄 — lastSpan = 이름·이메일·계정(5칸) 뒤에 남은 칸 수
+  const addUnread = memberAdd ? unreadHome(memberAdd.projectId) : undefined;
   const memberAddRow = (lastSpan: number) => (
     memberAdd ? (
     <tr className="mtable-member-add-row" aria-label="프로젝트 멤버 추가">
       <td colSpan={2} className="mtable-member-add-cell">
         <select aria-label="추가할 가입 계정" value={memberAdd.uid} disabled={memberAdd.loading || memberAdd.saving} onChange={(event) => pickMember(event.target.value)}>
-          <option value="">{memberAdd.loading ? "계정 불러오는 중" : memberCandidates.length ? "계정 선택" : "추가할 계정 없음"}</option>
+          <option value="">{memberAdd.loading ? "계정 불러오는 중" : memberCandidates.length ? "계정 선택" : addUnread ? unreadText([addUnread]) : "추가할 계정 없음"}</option>
           {memberCandidates.map((member) => <option key={member.uid} value={member.uid}>{member.name || member.email} · {member.email}</option>)}
         </select>
       </td>
@@ -1546,7 +1549,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             </tr>
           );
         })}
-        {!detailPlaces(member).length ? <tr><td className="mtable-empty" colSpan={4}>{!unreadSubs.length ? "참여한 서브가 없습니다." : unreadSubs.some((item) => item.loading) ? "서브를 불러오는 중" : "불러오지 못한 서브가 있어 참여한 서브를 확인하지 못했습니다."}</td></tr> : null}
+        {!detailPlaces(member).length || placeUnknown(member) ? <tr><td className="mtable-empty" colSpan={4}>{placeUnknown(member) ? "저장한 뒤 새로 읽지 못해 참여한 서브를 확인하지 못했습니다." : !unreadSubs.length ? "참여한 서브가 없습니다." : unreadSubs.some((item) => item.loading) ? "서브를 불러오는 중" : "불러오지 못한 서브가 있어 참여한 서브를 확인하지 못했습니다."}</td></tr> : null}
       </tbody>
     </table>
   );

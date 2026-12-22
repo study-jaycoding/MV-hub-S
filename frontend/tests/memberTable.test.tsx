@@ -1871,7 +1871,18 @@ it.each([
   mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
   await reviewMain({ subA: rows && subTable("subA", "A", 1, [...rows]) });
   await openMemberAdd();
-  expect(host.querySelector<HTMLSelectElement>('[aria-label="추가할 가입 계정"]')!.textContent).not.toContain("a@x");
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="추가할 가입 계정"]')!.textContent).toBe(rows ? "추가할 계정 없음" : "확인 안 됨");
+  await submitMemberAdd();
+  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+});
+
+it("메인에서 추가 창을 연 뒤 메인·서브 명단에서 사라진 계정은 추가하지 않는다", async () => {
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  await reviewMain({ subA: subTable("subA", "A", 1, []) }, [row("a@x")]);
+  await openMemberAdd();
+  await reviewMain({ subA: subTable("subA", "A", 1, []) }, []);
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={9} />); }); await settle();
+  expect(host.querySelector<HTMLButtonElement>("button.mtable-add")!.disabled).toBe(true);
   await submitMemberAdd();
   expect(mocks.setProjectRoles).not.toHaveBeenCalled();
 });
@@ -1928,6 +1939,8 @@ it("서브 프로젝트에 추가한 뒤 다시 읽지 못하면 그 서브로 �
   expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
   const list = () => host.querySelector('table[aria-label="멤버 관리"] > tbody')!;
   expect(list().querySelector("td.ro .mtable-chips")!.textContent).toBe("확인 안 됨");
+  await unfold("a");
+  expect(host.querySelector('table[aria-label="a 서브별 참여"]')!.textContent).toContain("참여한 서브를 확인하지 못했습니다");
   await pickOption("서브 필터", "subA");
   expect(host.querySelector(".mtable-filter-count")!.textContent).toBe("확인 안 됨");
   expect(list().textContent).toContain("확인 안 됨");
