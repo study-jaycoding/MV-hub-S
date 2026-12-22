@@ -602,6 +602,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   };
   const saveInline = (key: string, label: string, operation: () => Promise<void>) => save(operation, { key, label });
   const saveCredit = async (source: CreditPlanSettings, body: CreditPlanSaveBody) => {
+    // 창을 연 뒤나 다시 저장하기 전에 권한이 없어졌을 수 있다
+    if (!dataRef.current?.caps.credit) throw new Error("크레딧을 바꿀 권한이 없어 보내지 않았습니다.");
     const own = ownCreditRef.current;
     if (own && own.plan.revision > source.plan.revision) {
       const merged = mergeCreditPlan(source, body, own);
@@ -1000,7 +1002,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   });
 
   // 창을 연 뒤 다시 읽어 후보에서 빠진 계정·프로젝트는 고른 것으로 치지 않는다(칸에는 다른 것이 보인다)
-  const addable = Boolean(memberAdd && data?.projects.some((project) => project.id === memberAdd.projectId && !project.archived)
+  const addable = Boolean(memberAdd && data?.caps.project_roles && data.projects.some((project) => project.id === memberAdd.projectId && !project.archived)
     && availableMembers(memberAdd.options, memberAdd.projectId).some((member) => member.uid === memberAdd.uid));
   const saveMemberAdd = () => {
     if (!memberAdd || !addable || !memberAdd.projectId || !memberAdd.roles.length || memberAdd.saving || !inScope || rolesLocked || busyRef.current) return;

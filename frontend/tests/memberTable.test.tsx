@@ -1852,6 +1852,32 @@ it("고른 계정이 새로 읽은 표에서 이미 참여 중이면 '멤버 추
   expect(mocks.setProjectRoles).not.toHaveBeenCalled();
 });
 
+it("추가 창을 연 뒤 역할 권한이 없어지면 '멤버 추가'를 잠근다", async () => {
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  const first = table(1, [row("a@x")]);
+  mocks.memberTable.mockResolvedValue(first);
+  await mount(); await openMemberAdd();
+  mocks.memberTable.mockResolvedValue({ ...first, caps: { ...first.caps, project_roles: false } });
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  expect(host.querySelector<HTMLButtonElement>("button.mtable-add")!.disabled).toBe(true);
+  await submitMemberAdd();
+  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+});
+
+it("저장에 실패한 그룹 배정은 크레딧 권한이 없어진 뒤 '다시 저장'으로도 보내지 않는다", async () => {
+  const first = table(1, [row("a@x")]);
+  mocks.memberTable.mockResolvedValue(first);
+  mocks.saveCreditPlan.mockRejectedValueOnce(new Error("offline"));
+  await mount();
+  mocks.memberTable.mockResolvedValue({ ...first, caps: { ...first.caps, credit: false } });
+  const select = host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] > tbody select')!;
+  await act(async () => { select.value = "g2"; select.dispatchEvent(new Event("change", { bubbles: true })); }); await settle();
+  expect(mocks.saveCreditPlan).toHaveBeenCalledTimes(1);
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent!.includes("다시 저장"))!.click(); }); await settle();
+  expect(mocks.saveCreditPlan).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain("크레딧을 바꿀 권한이 없어");
+});
+
 it("고른 프로젝트가 새로 읽은 표에서 빠지면 '멤버 추가'를 잠근다", async () => {
   mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
   const first = table(1, [row("a@x")]);
