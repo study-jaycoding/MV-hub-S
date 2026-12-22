@@ -137,7 +137,7 @@ describe("narration generation", () => {
     const apply = vi.fn();
     await act(async () => root.render(<GroupEditor draft={draft} group={group} onClose={vi.fn()} onApply={apply} />));
     const buttons = () => [...container.querySelectorAll<HTMLButtonElement>("button")];
-    await act(async () => buttons().find((button) => button.textContent === "+ 고르기")!.click());
+    await act(async () => buttons().find((button) => button.textContent === "고르기")!.click());
     const choices = [...container.querySelectorAll<HTMLLabelElement>(".credit-allow-row")];
     await act(async () => {
       choices.find((label) => label.textContent === "영상 수정")!.querySelector<HTMLInputElement>("input")!.click();

@@ -126,6 +126,8 @@ EXPECTED_SERVER_ROUTES = frozenset(
         "/api/share/publish-bundle-v2",
         # Shared command authority and its replay receipts belong to the team server.
         "/api/share/capabilities",
+        "/api/share/resolve-usage",
+        "/api/share/resolve-usage/state",
         "/api/share/command-state/{gen_id}",
         "/api/share/commands",
         # 업데이트 공지 목록·고정·읽음은 팀 공용 상태라 공유 서버 DB가 진실원천이다.

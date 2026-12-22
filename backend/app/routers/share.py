@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from functools import wraps
+from hashlib import sha256
 from inspect import signature
 from uuid import uuid4
 import json
@@ -16,10 +17,11 @@ from typing import Annotated, Any
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import _proxy
-from ._share_authority import authority, http_call
-from .. import active_account, db, rbac, repo
+from ._share_authority import _actor, authority, http_call
+from .. import active_account, db, deps, rbac, repo
 from ..ws import team_changes
 from ..config import DEFAULT_WORKER_ID, MEDIA_PRESERVATION_ENABLED
 from ._telemetry import touch_generation_telemetry
@@ -33,10 +35,13 @@ from ..deps import (
     require_view_generation,
 )
 from ..models import ShareCommandIn, FinalReviewIn, GenerationOut, IntentOutcomesIn, PublishIn
+from ..repo import resolve_usage
+from ..repo.restore_generation import RestoreGenerationConflict, database_generation, require_restore_generation
 from ..repo.share import SHARE_PROJECT_REQUIRED, ShareProjectRequired
 from ..services.async_tools import to_thread_non_abandon
 from ..services.event_journal import journal_audit_event
 from ..services.media_preservation import preserve_generation_now
+from ..services.resolve_selection_monitor import selection_monitor
 from ..services.share_state_reconciler import kick_share_state_reconciler
 from ..services import share_commands as remote_commands
 
@@ -266,6 +271,8 @@ def _mirror_proxy_success(
     """서버 성공 관측을 pending으로 보강한 뒤 로컬 적용+converged CAS를 원자로 수행한다."""
     if ref.get("remote_result_json") and isinstance(out, dict):
         shared, is_final, final_by = bool(out.get("shared")), bool(out.get("is_final")), out.get("final_by")
+    if ref.get("operation_kind") == "unpublish" or (ref.get("operation_kind") == "final_review" and not shared):
+        selection_monitor.share_changed()
     observed = {"shared": shared, "is_final": is_final}
     held = out.get("is_held") if isinstance(out, dict) else None
     if not shared or is_final:
@@ -686,6 +693,8 @@ def finalize(gen_id: str, request: Request, background: BackgroundTasks, expecte
                     settle_intents=False,
                     **({"expected_revision": expected_revision} if expected_revision is not None else {}),
                 )
+                if pub.remote_accepted:
+                    selection_monitor.share_changed()
                 ref = pub.intent_refs.get(server_id)
                 if not ref:
                     raise HTTPException(
@@ -1155,14 +1164,78 @@ def share_capabilities():
             if exc.status_code in {404, 405}:
                 return {"share_command": 0, "receipt_replay": False}
             raise
-    from ..repo import share_commands as commands
     with db.get_connection() as conn:
         return {"share_command": 1, "receipt_replay": True, "content_schema": 2, "edit_final_v1": 1,
+                "resolve_usage_v1": 1 if deps.AUTH_ENABLED else 0,
                 "backup_set_format": 3,
                 "comment_drawings": 1,  # publish-bundle-v2 를 받는다(C3 사전 확인)
                 "comment_text_rot": 1,  # 그림 글자의 rot(기울기) 칸을 받는다 — comment_drawings 는 옛 앱이 == 1 로 봐서 따로 둔다(12-10)
                 "asset_comment_drawings": 1,  # /api/assets/comments-v2 를 받는다(어셋 그림 §3.2 — 화면의 [편집] 표시 조건)
-                "db_generation": commands.database_generation(conn)}
+                "db_generation": database_generation(conn)}
+
+
+class UsageScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    device_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class UsageState(UsageScope):
+    resolve_project_ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(min_length=1)
+
+
+class UsageReport(UsageScope):
+    resolve_project_id: str = Field(min_length=1, max_length=256)
+    db_generation: str
+    project_id: str = Field(min_length=1)
+    seq: int = Field(strict=True, ge=1, le=2**63 - 1)
+    generation_ids: set[str]
+
+
+def _usage_access(conn, request, device=""):
+    if not deps.AUTH_ENABLED:
+        raise HTTPException(403, "공유 서버 로그인이 필요합니다")
+    fresh, _ = _actor(conn, request)
+    uid = deps.account_actor_uid(fresh)
+    read_all = rbac.has_global_cap(account_global_roles(fresh), "read_all")
+    reporter = sha256(device.encode()).hexdigest()
+    return reporter, current_account(fresh)["email"], resolve_usage.team_projects(conn, uid, read_all)
+
+
+@router.get("/share/resolve-usage")
+def team_resolve_usage(request: Request):
+    with db.get_connection() as conn:
+        conn.execute("BEGIN")
+        _, _, projects = _usage_access(conn, request)
+        return {"keys": resolve_usage.team_keys(conn, projects)}
+
+
+@router.post("/share/resolve-usage/state")
+def team_resolve_usage_state(body: UsageState, request: Request):
+    request.state.library_unchanged = True
+    with db.get_connection() as conn:
+        conn.execute("BEGIN")
+        reporter, email, projects = _usage_access(conn, request, body.device_id)
+        state = resolve_usage.team_state(conn, projects, reporter, email, body.resolve_project_ids)
+        return {**state, "db_generation": database_generation(conn)}
+
+
+@router.post("/share/resolve-usage")
+def report_resolve_usage(body: UsageReport, request: Request):
+    request.state.library_unchanged = True
+    with db.get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        reporter, email, projects = _usage_access(conn, request, body.device_id)
+        if body.project_id not in projects:
+            raise HTTPException(403, "프로젝트 열람 권한이 없습니다")
+        try:
+            require_restore_generation(conn, body.db_generation)
+            changed = resolve_usage.replace_team(conn, reporter, email, body.resolve_project_id, body.project_id,
+                                                 body.seq, body.generation_ids)
+        except (RestoreGenerationConflict, ValueError) as exc:
+            raise HTTPException(409, "사용 기록을 다시 확인해 주세요") from exc
+    if changed:
+        team_changes(request).add("team_changed")
+    return {"changed": changed}
 
 
 @router.get("/share/command-state/{gen_id}")

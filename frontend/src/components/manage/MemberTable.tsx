@@ -1269,6 +1269,21 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           save(async () => { try { await retry.operation(); } finally { setCreditBusy(false); } }, retry);
         }}>입력 유지 · 다시 저장</button>
       </div>)}
+      <div className="mtable-top">
+        <div className="mtable-sheets" role="tablist" aria-label="관리 표 보기">
+          <button type="button" role="tab" aria-selected={sheet === "members"} className={sheet === "members" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("members"); }}>멤버 {data.rows.length}</button>
+          <button type="button" role="tab" aria-selected={sheet === "groups"} className={sheet === "groups" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("groups"); }}>그룹 {data.groups.length}</button>
+          <button type="button" role="tab" aria-selected={sheet === "projects"} className={sheet === "projects" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("projects"); }}>프로젝트 {activeProjects.length}</button>
+          <button type="button" role="tab" aria-selected={sheet === "credits"} className={sheet === "credits" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("credits"); }}>크레딧 관리</button>
+        </div>
+        <div className="mtable-top-tools">
+          {headAction ? <div className="usage-actions wc-head-tools">{headAction}<span className="wc-head-split" aria-hidden="true" /></div> : null}
+          <div className="work-search">
+            <span className="work-search-ic">🔍</span>
+            <input value={query} placeholder="이름·이메일·프로젝트 검색" onChange={(event) => setQuery(event.target.value)} />
+          </div>
+        </div>
+      </div>
       <div className="mtable-bar">
         <b>{sheet === "members" ? "멤버 관리" : sheet === "projects" ? "프로젝트 관리" : sheet === "groups" ? "그룹 관리" : "크레딧 관리"}</b>
         <span className="mtable-hint">
@@ -1276,11 +1291,6 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         </span>
         <span className="mtable-gap" />
         {notice ? <span className={"mtable-notice " + notice.tone} role="status">{notice.tone === "ok" ? "✓ " : "⚠ "}{notice.text}</span> : null}
-        {headAction ? <div className="usage-actions wc-head-tools">{headAction}<span className="wc-head-split" aria-hidden="true" /></div> : null}
-        <div className="work-search">
-          <span className="work-search-ic">🔍</span>
-          <input value={query} placeholder="이름·이메일·프로젝트 검색" onChange={(event) => setQuery(event.target.value)} />
-        </div>
       </div>
       <div className="mtable-filterbar" aria-label="표 필터">
         <span>필터</span>
@@ -2070,12 +2080,6 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           ) : null}
         </>
       )}
-      <div className="mtable-sheets" role="tablist" aria-label="관리 표 보기">
-          <button type="button" role="tab" aria-selected={sheet === "members"} className={sheet === "members" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("members"); }}>멤버 {data.rows.length}</button>
-        <button type="button" role="tab" aria-selected={sheet === "projects"} className={sheet === "projects" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("projects"); }}>프로젝트 {activeProjects.length}</button>
-        <button type="button" role="tab" aria-selected={sheet === "groups"} className={sheet === "groups" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("groups"); }}>그룹 {data.groups.length}</button>
-        <button type="button" role="tab" aria-selected={sheet === "credits"} className={sheet === "credits" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("credits"); }}>크레딧 관리</button>
-      </div>
       {groupEditor ? (
         <GroupEditor
           draft={groupEditor.draft}

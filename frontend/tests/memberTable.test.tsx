@@ -113,6 +113,17 @@ it("그룹 칸을 바꾸면 기존 크레딧 설정 API 로 저장하고 표를 
   expect(host.querySelector(".mtable-notice.ok")!.textContent).toContain("3rd floor");
 });
 
+it("맨 윗줄에 탭(멤버·그룹·프로젝트·크레딧 관리)과 표 단추·검색칸이 함께 있다", async () => {
+  mocks.memberTable.mockResolvedValue(table(3, [row("b@x")]));
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" headAction={<button type="button" aria-label="관리 표" />} />); });
+  await settle();
+  const top = host.querySelector(".mtable-top")!;
+  expect([...top.querySelectorAll('[role="tablist"] > [role="tab"]')].map((el) => el.textContent!.replace(/ \d+$/, ""))).toEqual(["멤버", "그룹", "프로젝트", "크레딧 관리"]);
+  expect(top.querySelector('[aria-label="관리 표"]')).not.toBeNull();
+  expect(top.querySelector(".work-search input")).not.toBeNull();
+  expect(top.nextElementSibling!.className).toBe("mtable-bar");
+});
+
 it("엑셀 시트처럼 멤버·프로젝트·그룹·크레딧 정보가 서로 섞이지 않고 전환된다", async () => {
   const data = table(3, [row("b@x", { group_id: "g1", usage: { credits: 321, count: 8, unknown: 2 } })]);
   data.credit = {

@@ -60,7 +60,9 @@ interface Props {
   resolveHighlightedIds?: ReadonlySet<string>; // 확인 표시 전용 — 일괄 작업 선택/Last viewed와 분리
   // focus = 이동과 함께 그 카드를 방향키·Shift 범위 선택의 기준으로 삼는다(캔버스 '생성 결과' 창의 다빈치 선택).
   // settle = 목록 쪽의 '위치 주입 뒤 첫 정상 목록 적용' 신호 — 오르면 손대기 전일 때 한 번 더 맞춘다(아래 이동 효과)
-  resolveScrollRequest?: { generationId: string; nonce: number; focus?: boolean; settle?: number } | null;
+  // rowTop = 그 카드의 줄을 격자 위 끝에서 이만큼(px) 떨어진 자리에 놓는다(폴더 창을 닫은 뒤 보던 자리) — 없으면 보이게만 내려간다.
+  resolveScrollRequest?: { generationId: string; nonce: number; focus?: boolean; settle?: number; rowTop?: number } | null;
+  onScrollTouched?: () => void; // 이동한 뒤 사용자가 손댔다 — 요청을 치운다(격자가 다시 떠도 그 자리로 또 끌고 가지 않게)
   onClearResolveHighlight?: () => void;
   onSelectedChange: (next: Set<string>) => void; // 마퀴/클릭 선택 결과(전체 치환)
   onToggleSelect: (id: string) => void; // 리스트 모드 체크박스
@@ -149,10 +151,12 @@ export function ThumbnailGrid(props: Props) {
   const resolveScrollGuardRef = useRef(false);
   const handledResolveScrollRef = useRef<string | null>(null);
   const handledResolveSettleRef = useRef<number | undefined>(undefined); // 마지막으로 맞춘 때의 목록 적용 신호(settle)
+  const handledRowModelRef = useRef<unknown>(null); // 마지막으로 맞춘 때의 줄 짜임
   const [resolveScrollRelease, setResolveScrollRelease] = useState(0);
   const releaseResolveScrollGuard = () => {
     if (!resolveScrollGuardRef.current) return;
     resolveScrollGuardRef.current = false;
+    props.onScrollTouched?.();
     // 목록이 짧으면 wheel을 해도 scroll 이벤트가 없다. underfill 검사도 다시 깨운다.
     setResolveScrollRelease((version) => version + 1);
   };
@@ -537,7 +541,9 @@ export function ThumbnailGrid(props: Props) {
     const target = props.resolveScrollRequest;
     if (!target) return;
     const again = resolveScrollKey === handledResolveScrollRef.current;
-    if (again && (!resolveScrollGuardRef.current || target.settle === handledResolveSettleRef.current)) return;
+    // 보던 자리로 돌아온 요청(rowTop)은 줄이 다시 짜여도(열 수·폭 측정, 그림 비율, 새 카드) 손대기 전까지 그 카드를 제 높이에 붙든다.
+    const moved = target.rowTop !== undefined && rowModel !== handledRowModelRef.current;
+    if (again && (!resolveScrollGuardRef.current || (!moved && target.settle === handledResolveSettleRef.current))) return;
     const generationIndex = generations.findIndex((g) => g.id === target.generationId);
     const navRow = generationIndex < 0 ? undefined : rowModel.posByGen[generationIndex]?.navRow;
     if (navRow === undefined) return;
@@ -546,9 +552,10 @@ export function ThumbnailGrid(props: Props) {
       if (!vRef.current) return;
       if (again && !resolveScrollGuardRef.current) return; // 예약한 뒤 이 프레임 전에 손댔다
       resolveScrollGuardRef.current = true;
-      vRef.current.scrollToIndex(rowIndex, { align: "nearest" });
+      vRef.current.scrollToIndex(rowIndex, target.rowTop === undefined ? { align: "nearest" } : { align: "start", offset: -target.rowTop });
       handledResolveScrollRef.current = resolveScrollKey;
       handledResolveSettleRef.current = target.settle;
+      handledRowModelRef.current = rowModel;
       if (!again && target.focus) setFocusedGenerationId(target.generationId);
     });
     return () => cancelAnimationFrame(frame);

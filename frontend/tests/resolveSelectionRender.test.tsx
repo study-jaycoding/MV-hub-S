@@ -1163,7 +1163,31 @@ it.each(["my", "team"])("App %s 탭: 폴더 이름표를 누르면 조회가 그
   expect(beginList).toHaveBeenCalledTimes(2); // 창의 카드가 뒤 목록 자리에 비치지 않게 닫을 때도 비운다
   expect(beginList).toHaveBeenLastCalledWith({ restore: backKey }); // 같은 키 — 담아 둔 첫 쪽을 먼저 그린다(빈 화면 없음)
   expect(gridSnapshot!.onOpenFolder).toBeTypeOf("function");
-  expect(gridSnapshot!.openedFromId).toBeUndefined(); // 본 목록에는 표시도, 자동 이동도 남지 않는다
+  expect(gridSnapshot!.openedFromId).toBeUndefined(); // 본 목록에는 표시가 남지 않는다
+  // 보던 카드로 돌아간다(Jay 12-22) — 옛 사본이 풀리면 한 번 더 맞추고(settle), 손대거나 자리를 옮기면 요청이 사라진다
+  expect(gridSnapshot!.resolveScrollRequest).toMatchObject({ generationId: "target", settle: 1 });
+  act(() => setStaleList(true));
+  expect(gridSnapshot!.resolveScrollRequest).toMatchObject({ generationId: "target", settle: 0 });
+  act(() => setStaleList(false));
+  act(() => gridSnapshot!.onScrollTouched!());
+  expect(gridSnapshot!.resolveScrollRequest).toBeNull();
+  act(() => gridSnapshot!.onOpenFolder!(libraryGeneration("target")));
+  await settle();
+  pressEscapeInPeek();
+  await settle();
+  expect(gridSnapshot!.resolveScrollRequest).toMatchObject({ generationId: "target" });
+  act(() => sidebarSnapshot!.onChange({ search: "dog" })); // 같은 폴더에서 다른 조건으로 걸렀다 — 옛 높이는 뜻이 없다
+  await settle();
+  expect(gridSnapshot!.resolveScrollRequest).toBeNull();
+  act(() => sidebarSnapshot!.onChange({ search: "cat" }));
+  await settle();
+  act(() => gridSnapshot!.onOpenFolder!(libraryGeneration("target")));
+  await settle();
+  pressEscapeInPeek();
+  await settle();
+  expect(gridSnapshot!.resolveScrollRequest).toMatchObject({ generationId: "target" });
+  act(() => sidebarSnapshot!.onChange({ project_id: "resolve-project", folder_path: "other" })); // 다른 폴더로 갔다
+  await settle();
   expect(gridSnapshot!.resolveScrollRequest).toBeNull();
 });
 

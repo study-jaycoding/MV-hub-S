@@ -1,5 +1,5 @@
 import { APP_EVENTS, dispatchAppEvent } from "./appEvents";
-import { clearResolveUsage, refreshResolveUsage } from "./resolveUsage";
+import { clearResolveUsage, refreshResolveUsage, refreshTeamUsage } from "./resolveUsage";
 import { getAccountNamespace, getConnectionKey, subscribeAccountContext } from "./accountScope";
 import {
   dropAuthIfCurrent, getApiPause, getAuthToken, HttpError, jsonFetch, subscribeApiPause, subscribeAuthToken,
@@ -90,9 +90,12 @@ function receive(current: WebSocket, message: ProgressMessage) {
     if (!watchingTeam) return;
     if (message.type === "team_watch_status") {
       // 서버에는 unwatch가 없다. 팀 구독자가 잠시 없어도 최신 응답을 기억한다.
-      const ready = teamReady = message.version === 1 && message.ready === true;
+      const ready = message.version === 1 && message.ready === true;
+      if (ready && !teamReady) void refreshTeamUsage(teamReady === false);
+      teamReady = ready;
       deliver(snapshot, sub => sub.onTeamReady?.(ready), current);
     } else {
+      if (message.type === "team_changed") void refreshTeamUsage(true);
       deliver(snapshot, sub => { if (sub.onTeamReady) sub.onMessage(message); }, current);
     }
     return;
@@ -276,6 +279,7 @@ function connect() {
     if (!active()) return;
     watchTeam(current);
     void refreshResolveUsage();
+    void refreshTeamUsage(needsCatchUp);
     // 열림은 임대 확인을 요청하는 신호다. 실제 갱신은 기존 편집권 클라이언트가 맡는다.
     signalSceneWriter();
     // 최초 성공은 초기 조회로 충분하다. 실패 뒤 성공은 단절 중 가입한 소비자까지 보정한다.
@@ -312,8 +316,16 @@ function connect() {
     }
     deliver([...subscribers], sub => sub.onTeamReady?.(false));
   };
+  let lastCheck = Date.now();
   ping = setInterval(() => {
-    if (active() && current.readyState === WebSocket.OPEN) current.send("ping");
+    if (active() && current.readyState === WebSocket.OPEN) {
+      current.send("ping");
+      // 전역 열람 권한 회수처럼 팀 신호가 없는 변경도 기존 연결에서 다시 확인한다.
+      if (!teamReady || Date.now() - lastCheck >= 60_000) {
+        lastCheck = Date.now();
+        void refreshTeamUsage();
+      }
+    }
   }, 25000);
 }
 

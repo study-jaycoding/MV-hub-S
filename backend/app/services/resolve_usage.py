@@ -156,11 +156,13 @@ def identify_clips(items, projects, connection, request, current):
 class UsageRecorder:
     def __init__(self):
         self.context = None
+        self.publisher = None
         self.projects = None
         self.paths = {}
         self.pending = {}
         self.remote = {}
         self.last = None
+        self.last_succeeded = False
         self.refresh_at = 0.0
         self.retry_at = 0.0
 
@@ -187,13 +189,18 @@ class UsageRecorder:
                     self.last = None
                     self.context = context
                 now = monotonic()
-                if data == self.last and now < self.retry_at:
+                if (data == self.last and now < self.retry_at
+                        and not (self.last_succeeded and self.publisher
+                                 and self.publisher.needs_handoff(data["resolve_project_id"]))):
+                    if self.publisher:
+                        self.publisher.tick(monitor, context)
                     return None
                 if now >= self.refresh_at:
                     self.remote.clear()
                     self.refresh_at = now + 60
                 # 실패도 같은 읽기만 미루고, 성공하면 편집이 계속돼도 정기 재확인을 늦추지 않는다.
                 self.last = data
+                self.last_succeeded = False
                 self.retry_at = now + 60
                 account, account_uid, projects, scope = monitor._active_account_projects()
                 if (account, account_uid) != (key, uid) or not current():
@@ -240,5 +247,8 @@ class UsageRecorder:
             self.last = None
             return None
         self.pending.pop(rid, None)
+        self.last_succeeded = True
         self.retry_at = self.refresh_at
+        if self.publisher and connection[1]:
+            self.publisher.tick(monitor, context, rid, keys, changed=status == "changed")
         return {"account_uid": scope} if status == "changed" else None
