@@ -1799,6 +1799,29 @@ it("메인에만 있는 계정을 추가한 뒤 메인 다시 읽기가 실패�
   expect(summaryOf("멤버 요약")).toContain("프로젝트 참여1명");
 });
 
+it("메인에 바로 속한 프로젝트는 참여하지 않은 사람에게도 펼친 칸에서 역할을 줄 수 있다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });
+  const answer = mocks.memberTable.getMockImplementation()!;
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    const main = await answer(id);
+    return id === "subA" ? main : { ...main, projects: [...main.projects, { ...main.projects[0], id: "pm", name: "메인편", workspace_id: "main", workspace_name: "MAIN" }] };
+  });
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  await unfold("a");
+  await act(async () => { roleButton("a", "메인편", "Creator").click(); }); await settle();
+  expect(serverRoles["pm|u_a"]).toEqual(["creator"]);
+});
+
+it("메인 줄에 작성자가 없어도 서브에서 역할을 줄 수 있는 계정은 '연결 전'이라 하지 않는다", async () => {
+  const joined = () => host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children[6]!.textContent;
+  const locked = { uid: null, project_editable: false, project_lock: "unlinked" as const };
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) }, [row("a@x", locked)]);
+  expect(joined()).toBe("없음");
+  await act(async () => { root.unmount(); }); root = createRoot(host);
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", locked)]) }, [row("a@x", locked)]);
+  expect(joined()).toBe("연결 전");
+});
+
 it("'멤버 추가'는 지금 참여자를 읽지 못하면 보내지 않는다", async () => {
   mocks.members.mockResolvedValue([{ uid: "u_new", name: "새 멤버", email: "new@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
   mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));

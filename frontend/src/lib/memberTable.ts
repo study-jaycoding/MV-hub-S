@@ -174,12 +174,11 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
   const missing = subs.filter((sub) => !sub.table).map((sub) => sub.id);
   const listed = new Set(rows.map((row) => row.email));
   const extra = [...people.values()].filter((person) => !listed.has(person.email))
-    .map(({ name, entries }): MemberTableRow => ({
-      ...entries[0].row, name,
+    .map(({ name, entries }): MemberTableRow => {
       // 서브마다 보고한 작성자가 다를 수 있다 — 갈리면 대표 uid 를 두지 않는다(역할은 그 서브의 줄로 저장한다)
-      uid: entries.every((entry) => entry.row.uid === entries[0].row.uid) ? entries[0].row.uid : null,
-      project_editable: entries.some((entry) => entry.row.project_editable),
-    }));
+      const uid = entries.every((entry) => entry.row.uid === entries[0].row.uid) ? entries[0].row.uid : null;
+      return { ...entries[0].row, name, uid, project_editable: Boolean(uid) && entries.some((entry) => entry.row.project_editable) };
+    });
   return [...rows, ...extra].map((source) => {
     const entries = people.get(source.email)?.entries ?? [];
     // 참여는 서브의 줄로 센다(작성자가 다르면 메인 줄에는 없고, 메인 표만 옛것일 수도 있다). 메인 줄은 그 서브의 줄이 없을 때만 쓴다

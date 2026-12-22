@@ -935,15 +935,16 @@ def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, usage, 
     by_uid: dict[str, set[str]] = {}
     unclear: set[str] = set()
     for email, uids in owners.items():
-        # acct:이메일 같은 uid 는 이 계정 자신을 뜻하고 주소가 그대로 드러난다 — 사람으로 세지 않는다
-        people = {uid for uid in uids if "@" not in uid}
+        # 제 주소로 된 uid(acct:이메일)는 이 계정 자신이라 빼고, 남의 주소면 다른 사람이다(충돌로 센다)
+        people = uids - {email, f"acct:{email}"}
         fallback = reported.get(email)
         if not uids and fallback and "@" not in fallback:
             people = {fallback}
         if len(people) > 1:
             unclear |= people
         for uid in people:
-            by_uid.setdefault(uid, set()).add(email)
+            if "@" not in uid:  # 주소가 드러나는 uid 는 응답에 싣지 않는다
+                by_uid.setdefault(uid, set()).add(email)
     group_of = {email: group for group in groups for email in members.get(group["id"], set())}
     out = []
     for uid, emails in by_uid.items():

@@ -225,6 +225,16 @@ class CreditQuotaTests(unittest.TestCase):
         self.assertEqual(rows["u_b"], (1000, 50))
         self.assertNotIn("@", str(rows))
 
+    def test_another_accounts_email_uid_is_a_conflict(self) -> None:
+        """가입 계정은 u_a 인데 기록의 작성자가 남의 주소(b@x, acct:b@x)면 누구 사용인지 모른다 — u_a 에게 더하지 않고 뺀다."""
+        self._group(1000, ["a@x", "b@x"])
+        for other in ("b@x", "acct:b@x"):
+            with self.subTest(other):
+                manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)]); manage_db.upsert_facts("a@x", other, [_fact("g2", "a@x", other, 7)])
+                members = plan_repo.plan_view("ws1")["members"]
+                self.assertNotIn("u_a", [m["creator_uid"] for m in members])
+                self.assertNotIn("@", str(members))
+
     def test_unused_second_account_outside_the_group_keeps_the_share(self) -> None:
         self._group(1000, ["a@x"])
         manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])

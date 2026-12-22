@@ -1471,12 +1471,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const joinedCount = (row: MemberTableRow) => activeProjects.filter((project) => isJoined(row, project.id)).length;
 
   // 메인에서 사람 줄을 펼친 안쪽 — 속한 서브마다 그룹(보기만)·프로젝트 역할(권한이 있으면 바로 바꾼다)
+  // 메인에 바로 속한 프로젝트는 명단이 메인 줄이라, 참여하지 않은 사람에게도 보여 역할을 줄 수 있게 한다
+  const ownPlaces = workspaceId && activeProjects.some((project) => project.workspace_id === workspaceId) ? [workspaceId] : [];
+  const detailPlaces = (member: MainMember) => [...new Set([...member.places, ...ownPlaces])];
   const memberDetail = (member: MainMember) => (
     <table className="mtable-fixed" aria-label={`${member.row.name} 서브별 참여`}>
       <colgroup><col style={{ width: 140 }} /><col style={{ width: 150 }} /><col style={{ width: 120 }} /><col /></colgroup>
       <thead><tr><th>서브</th><th className="ro">그룹</th><th className="ro num">그룹 크레딧</th><th className={data.caps.project_roles ? "ed" : "ro"}>프로젝트 역할</th></tr></thead>
       <tbody>
-        {member.places.map((id) => {
+        {detailPlaces(member).map((id) => {
           const entry = member.entries.find((item) => item.sub.id === id);
           // 작성자·잠금은 서브마다 다를 수 있다 — 그 서브의 줄을 읽었을 때만 그 줄로 보이고 저장한다(메인 줄로 대신하지 않는다)
           const sub = liveSubs.find((item) => item.id === id);
@@ -1505,7 +1508,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             </tr>
           );
         })}
-        {!member.places.length ? <tr><td className="mtable-empty" colSpan={4}>{!unreadSubs.length ? "참여한 서브가 없습니다." : unreadSubs.some((item) => item.loading) ? "서브를 불러오는 중" : "불러오지 못한 서브가 있어 참여한 서브를 확인하지 못했습니다."}</td></tr> : null}
+        {!detailPlaces(member).length ? <tr><td className="mtable-empty" colSpan={4}>{!unreadSubs.length ? "참여한 서브가 없습니다." : unreadSubs.some((item) => item.loading) ? "서브를 불러오는 중" : "불러오지 못한 서브가 있어 참여한 서브를 확인하지 못했습니다."}</td></tr> : null}
       </tbody>
     </table>
   );
@@ -1824,7 +1827,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                                 ? <span className="mtable-muted">{!unreadSubs.length ? "없음" : member.places.length ? unreadNote(unreadSubs) : unreadText(unreadSubs)}</span> : null}
                             </span>
                           </td>
-                          <td className="num">{joined ? atLeast(joined) : !row.project_editable && !unreadSubs.length ? <span className="mtable-muted">연결 전</span> : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
+                          <td className="num">{joined ? atLeast(joined) : !row.project_editable && !member.entries.some((entry) => entry.row.project_editable) && !unreadSubs.length ? <span className="mtable-muted">연결 전</span> : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
                           <td className="num">{member.groupCount ? atLeast(member.groupCount) : <span className="mtable-muted">{member.groupCount === null ? unreadText(unreadSubs) : "없음"}</span>}</td>
                         </tr>
                         {openRows.has(key) ? (
