@@ -145,6 +145,7 @@ class UsageScan:
         self.sighted = False  # 놓인 항목과 앞뒤의 모양을 다 읽었는지(held 는 다음 스캔이 가져가며 비운다)
         self.unsure = 0.0  # 까닭 모를 감소나 타임라인 전환을 마지막으로 본 시각
         self.tab, self.moved = None, False  # 지금 타임라인과, 읽는 도중 그것이나 놓인 항목이 바뀌었는지
+        self.away = False  # 읽는 도중 다른 타임라인에 다녀왔는지 — 거기 다시 놓았어도 다음 읽기에서 보이지 않는다
         last_held = None
         if last:  # 이 스캔이 실패하면 그사이 탭을 옮긴 것도 잊는다 — 앞 스캔의 기준은 한 번만 쓴다(첫 조각이 돌기 전에 버려져도).
             last_held, last.held = last.held, None
@@ -267,7 +268,8 @@ class UsageScan:
                 tab = _uid(project.GetCurrentTimeline())
             except Exception:  # noqa: BLE001 - 열린 타임라인이 없을 수 있다.
                 tab = ""
-            self.moved = self.moved or self.tab not in (None, tab)
+            self.away = self.away or self.tab not in (None, tab)
+            self.moved = self.moved or self.away
             self.tab = tab
             for n in range(100):
                 if n and time.monotonic() >= deadline:  # 앞의 조회만으로 시간이 다 가도 한 걸음은 나아간다
@@ -486,6 +488,7 @@ def main(gate: Any = None) -> int:
                             scan.held, scan.unsure = None, ended
                         if shape and basis:
                             scan.moved = True
+                            scan.away = scan.away or shape[1:3] != basis[1:3]
                         else:
                             scan.sighted = False
                     if scan.moved or last and (scan.tab != last.tab or last.sighted and not scan.sighted):
@@ -495,6 +498,8 @@ def main(gate: Any = None) -> int:
                         opened = None  # 그새 다른 프로젝트로 바뀌었다 — 다음 바퀴가 새로 시작한다
                     for line in usage_lines(report, scan_number, started, ended):
                         print(line, flush=True)
+                    if scan.away:
+                        scan_number += 1  # 다녀오기 전에 읽은 값일 수 있어 첫 번째 확인으로도 세지 않는다
                 scan = None
             interval = max(0.0, (POLL_SECONDS if scan else interval) - (time.monotonic() - now))
         time.sleep(interval)
