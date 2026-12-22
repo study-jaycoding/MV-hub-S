@@ -33,7 +33,7 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); });
 
 it("작업 표에는 줄 선택 칸과 [삭제] 막대가 없고, 순서 손잡이는 남는다", async () => {
-  const props: ComponentProps<typeof WorkBoard> = { viewerUid: "me", workspaceId: "a", contextKey: "account-a", reloadSignal: 0 };
+  const props: ComponentProps<typeof WorkBoard> = { viewerUid: "me", workspaceId: "a", contextKey: "account-a", reloadSignal: 0, canManage: true };
   act(() => root.render(<WorkBoard {...props} />));
   await settle();
   expect(host.querySelectorAll("tbody tr .work-name-static")).toHaveLength(2); // 표는 그려졌다
@@ -44,4 +44,17 @@ it("작업 표에는 줄 선택 칸과 [삭제] 막대가 없고, 순서 손잡�
   expect(host.textContent).not.toContain("삭제");
   expect(manageApi.deleteTask).not.toHaveBeenCalled();
   expect(manageApi.deleteTasksBatch).not.toHaveBeenCalled();
+});
+
+it("관리 권한이 없으면 순서 손잡이가 없고 작업 정보 칸이 잠긴다 — 배정받은 작업의 설명만 고칠 수 있다", async () => {
+  vi.mocked(manageApi.listTasksBatch).mockResolvedValue({ project: [
+    { ...task("mine"), assigned_creators: [{ uid: "me", name: "Me" }] }, { ...task("other"), assigned_creators: [{ uid: "you" }] },
+  ] });
+  act(() => root.render(<WorkBoard viewerUid="me" workspaceId="a" contextKey="account-a" reloadSignal={0} canManage={false} />));
+  await settle();
+  expect(host.querySelectorAll("tbody .work-row-handle")).toHaveLength(0);
+  expect([...host.querySelectorAll<HTMLTextAreaElement>(".work-desc-cell textarea")].map((cell) => cell.disabled)).toEqual([false, true]);
+  const dates = [...host.querySelectorAll<HTMLInputElement>('.work-table input[type="date"]')];
+  expect(dates.length).toBeGreaterThan(0);
+  expect(dates.every((input) => input.disabled)).toBe(true);
 });

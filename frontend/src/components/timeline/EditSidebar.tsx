@@ -239,7 +239,7 @@ export function EditSidebar({
         )}
       </div>
       {folderMenu && (
-        <EditFolderMenu x={folderMenu.x} y={folderMenu.y} name={folderMenu.name} path={folderMenu.path} depth={folderMenu.depth}
+        <EditFolderMenu key={`${folderMenu.path}:${folderMenu.x}:${folderMenu.y}`} projectId={openProject} x={folderMenu.x} y={folderMenu.y} name={folderMenu.name} path={folderMenu.path} depth={folderMenu.depth}
           // 원격 접속에서 서버 PC 의 탐색기를 열지 않는다(공유 & 리뷰 탭과 같은 기준 — 최종 판정은 백엔드가 한다)
           canOpen={["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)}
           onAct={folderAct} onClose={closeFolderMenu} />

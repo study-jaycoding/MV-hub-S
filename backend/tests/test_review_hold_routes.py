@@ -86,7 +86,7 @@ def test_hold_does_not_publish_private_item(item):
     assert not repo.get_generation(item)["shared"]
 
 
-def test_hold_project_requires_supervisor_not_owner_shortcut(item, monkeypatch):
+def test_hold_project_requires_review_role_not_owner_shortcut(item, monkeypatch):
     original = repo.get_generation
     monkeypatch.setattr(repo, "get_generation", lambda gid: {**original(gid), "project_id": "project-review"})
     monkeypatch.setattr(share, "account_global_roles", lambda request: set())
@@ -96,7 +96,7 @@ def test_hold_project_requires_supervisor_not_owner_shortcut(item, monkeypatch):
     with pytest.raises(HTTPException) as error:
         share.hold_generation(item, request)
     assert error.value.status_code == 403
-    permission.assert_called_once_with(request, "project-review", rbac.SUPERVISOR)
+    permission.assert_called_once_with(request, "project-review", *rbac.REVIEW_ROLES)
     assert not original(item)["is_held"]
 
 
@@ -233,7 +233,7 @@ def test_final_review_atomic_result_and_audit(item, target):
 
 
 @pytest.mark.parametrize("target", ["unshared", "shared", "held"])
-def test_final_review_project_requires_supervisor_for_every_target(item, monkeypatch, target):
+def test_final_review_project_requires_review_role_for_every_target(item, monkeypatch, target):
     repo.set_final(item, True)
     original = repo.get_generation
     monkeypatch.setattr(repo, "get_generation", lambda gid: {**original(gid), "project_id": "project-review"})

@@ -30,12 +30,14 @@ from ..deps import (
     account_global_roles,
     actor_id,
     current_account,
+    can_view_generation,
     require_edit_generation,
     require_project_role,
     require_view_generation,
 )
 from ..models import ShareCommandIn, FinalReviewIn, GenerationOut, IntentOutcomesIn, PublishIn
 from ..repo import resolve_usage
+from ..repo.share_commands import public_state
 from ..repo.restore_generation import RestoreGenerationConflict, database_generation, require_restore_generation
 from ..repo.share import SHARE_PROJECT_REQUIRED, ShareProjectRequired
 from ..services.async_tools import to_thread_non_abandon
@@ -112,6 +114,17 @@ def _journal_share_change(request: Request, gen: dict[str, Any], *, shared: bool
         fields=["shared"],
         details={"shared": shared},
     )
+
+
+def _card_answer(request: Request, gen_id: str):
+    """검수 동작의 답 — 지금 볼 수 있는 카드면 그대로, 볼 수 없으면 상태 값만(프롬프트·결과·참고 자료는 빼고).
+
+    남의 공유를 내린 검수자는 그 순간부터 그 카드를 볼 수 없다. 404 로 답하면 이미 내려간 것을 다시 내리는 재시도가 실패로 바뀐다.
+    """
+    gen = repo.get_generation(gen_id)
+    if gen is None or can_view_generation(request, gen):
+        return gen
+    return JSONResponse(public_state(gen))
 
 
 def _is_remote_generation_missing(exc: HTTPException) -> bool:
@@ -354,20 +367,20 @@ def _require_review_response(ref: dict[str, Any], out: Any) -> None:
 
 
 def _require_unpublish(request: Request, gen: dict[str, Any]) -> None:
-    """공유 해제 권한(B안) — 본인/admin(system), 또는 그 항목 프로젝트의 SUPERVISOR.
+    """공유 해제 권한(B안) — 본인/admin(system), 또는 그 항목 프로젝트의 검수 역할(PM·Supervisor).
 
-    창작자는 자기 공유물을 내릴 수 있고(require_edit_generation 통과), 슈퍼바이저는 팀 전체를
-    내릴 수 있다. 미분류(프로젝트 없음)는 슈퍼바이저 개념이 없어 본인/admin 만."""
+    창작자는 자기 공유물을 내릴 수 있고(require_edit_generation 통과), 검수 역할은 팀 전체를
+    내릴 수 있다. 미분류(프로젝트 없음)는 검수 역할 개념이 없어 본인/admin 만."""
     try:
         require_edit_generation(request, gen)  # 본인/admin 이면 통과
         return
     except HTTPException as e:
         if e.status_code != 403:
-            raise  # 403(권한 없음)만 슈퍼바이저 체크로 넘어감 — 그 외는 전파
+            raise  # 403(권한 없음)만 검수 역할 체크로 넘어감 — 그 외는 전파
     pid = (gen.get("project_id") or "").strip()
     if not (pid and pid != "none"):
         raise HTTPException(status_code=403, detail="공유 해제 권한이 없습니다")
-    require_project_role(request, pid, rbac.SUPERVISOR)  # 슈퍼바이저 아니면 403
+    require_project_role(request, pid, *rbac.REVIEW_ROLES)  # 검수 역할이 아니면 403
 
 
 @contextmanager
@@ -527,9 +540,11 @@ def unpublish(gen_id: str, request: Request, expected_revision: Annotated[int | 
     # 비프록시(서버 본체/단독 모드): 로컬에서 직접 처리.
     if not gen:
         raise HTTPException(status_code=404, detail="generation 없음")
-    _require_unpublish(request, gen)  # 공유 해제 = 본인/admin, 또는 그 프로젝트 슈퍼바이저(B안)
+    _require_unpublish(request, gen)  # 공유 해제 = 본인/admin, 또는 그 프로젝트의 검수 역할(B안)
     try:
-        was_shared = repo.unpublish_generation_if_not_final(gen_id)
+        was_shared = repo.unpublish_generation_if_not_final(gen_id, expect_project=gen.get("project_id"))
+    except repo.FinalProjectChanged:
+        raise HTTPException(status_code=409, detail=_FINAL_PROJECT_CHANGED) from None
     except repo.FinalGenerationUnpublishError as exc:
         raise HTTPException(status_code=409, detail=_FINAL_UNPUBLISH_DETAIL) from exc
     _touch_telemetry(gen_id)
@@ -538,10 +553,10 @@ def unpublish(gen_id: str, request: Request, expected_revision: Annotated[int | 
         team_changes(request).add("team_changed")
     if out and was_shared and not out.get("shared"):
         _journal_share_change(request, out, shared=False)
-    return out
+    return _card_answer(request, gen_id)
 
 
-# ── v02 CMS — Supervisor 최종(골드) 선별 (로드맵 PART 2) ────────────────────
+# ── v02 CMS — 검수 역할(PM·Supervisor)의 최종(골드) 선별 (로드맵 PART 2) ────────────────────
 # 권한을 본 뒤 그사이 다른 사람이 프로젝트를 옮겼다(Jay 결정 3A) — 새 프로젝트 기준으로는 권한을 본 적이 없다.
 _FINAL_PROJECT_CHANGED = "그사이 이 생성물의 프로젝트가 바뀌었습니다 — 새로고침한 뒤 다시 시도해 주세요"
 
@@ -663,10 +678,27 @@ def edit_finalize(request, background, key, scope, revision, db_generation):
                                    edit_scope=scope, db_generation=db_generation)
 
 
+def _require_remote_review(project_id: str | None) -> None:
+    """공유 전인 것의 최종 지정은 발행이 먼저다 — 서버가 최종을 거절할 사람이면 발행도 하지 않는다(팀에 잠깐 보이지 않게)."""
+    if not project_id:  # 프로젝트가 없으면 본인·관리자 규칙이라 이 목록과 무관하다
+        return
+    try:
+        answer = _proxy.proxy_json("GET", "/api/projects/my-finalize-roles")
+    except HTTPException as exc:
+        if exc.status_code in {404, 405}:
+            raise HTTPException(status_code=409, detail="공유 서버 업데이트가 필요합니다") from exc
+        raise
+    allowed = answer.get("project_ids") if isinstance(answer, dict) else None
+    if not isinstance(allowed, list) or not all(isinstance(pid, str) for pid in allowed):
+        raise HTTPException(status_code=503, detail="최종 지정 권한을 확인하지 못했습니다")
+    if not {"*", project_id} & set(allowed):
+        raise HTTPException(status_code=403, detail="이 프로젝트에서 최종을 지정할 권한이 없습니다")
+
+
 @router.post("/generations/{gen_id}/finalize", response_model=GenerationOut)
 @_account_scoped_route
 def finalize(gen_id: str, request: Request, background: BackgroundTasks, expected_revision: Annotated[int | None, Query(ge=0)] = None):
-    """생성본을 최종(골드)으로 지정 — 그 프로젝트의 Supervisor 만(검수권). AUTH off 면 통과.
+    """생성본을 최종(골드)으로 지정 — 그 프로젝트의 검수 역할(PM·Supervisor)만. AUTH off 면 통과.
     최종은 곧 후보 확정이므로 공유(share)가 없으면 함께 발행한다(게이트 아님: 공유는 이미 자유).
     로컬 우선: 골드는 '공유된 항목의 서버 상태'다. 프록시 모드면 (필요시 번들 발행 후) 서버에
     finalize 를 위임하고 — 역할 검증·골드 상태는 서버가 가진다 — 내 로컬 카드에도 골드를 미러한다.
@@ -683,6 +715,7 @@ def finalize(gen_id: str, request: Request, background: BackgroundTasks, expecte
             if composite:
                 if current["status"] != "done":
                     raise HTTPException(status_code=409, detail="완료된 생성만 최종 지정할 수 있음")
+                _require_remote_review(current.get("project_id"))
                 from .publish import publish_bundle_to_server
 
                 pub = publish_bundle_to_server(
@@ -691,6 +724,7 @@ def finalize(gen_id: str, request: Request, background: BackgroundTasks, expecte
                     desired_final=True,
                     expected_final_by=finalizer_uid,
                     settle_intents=False,
+                    expected_project=current.get("project_id") or "",
                     **({"expected_revision": expected_revision} if expected_revision is not None else {}),
                 )
                 if pub.remote_accepted:
@@ -720,12 +754,12 @@ def finalize(gen_id: str, request: Request, background: BackgroundTasks, expecte
     if gen["status"] != "done":
         raise HTTPException(status_code=409, detail="완료된 생성만 최종 지정할 수 있음")
     if gen.get("project_id"):
-        # 골드(최종) 결정권 = 그 프로젝트의 SUPERVISOR 만(PM 은 생성·멤버배치 역할이라 제외).
+        # 골드(최종) 결정권 = 그 프로젝트의 검수 역할(PM·Supervisor).
         # 전역 admin 은 최상위 관리자라 예외로 통과.
         if not rbac.has_any_global_role(account_global_roles(request), rbac.ADMIN):
-            require_project_role(request, gen["project_id"], rbac.SUPERVISOR)
+            require_project_role(request, gen["project_id"], *rbac.REVIEW_ROLES)
     else:
-        # 프로젝트 미배정 → 검수자(Supervisor) 개념이 없다. 본인/admin 만(남의 비공개 강제 공유 차단).
+        # 프로젝트 미배정 → 검수 역할 개념이 없다. 본인/admin 만(남의 비공개 강제 공유 차단).
         require_edit_generation(request, gen)
     # 최종 = 후보 확정 → 공유 동반. 공유 확인부터 final 기록까지 한 쓰기락으로 묶어
     # 로컬 unpublish가 둘 사이에 끼어드는 모순(is_final=1, share 없음)을 차단한다.
@@ -733,8 +767,10 @@ def finalize(gen_id: str, request: Request, background: BackgroundTasks, expecte
     try:
         repo.finalize_generation_with_share(
             gen_id, actor_id(request), _finalizer_uid(request), "team", expect_project=gen.get("project_id"),
-            changes=team_changes(request),
+            may_share=can_view_generation(request, {**gen, "shared": False}), changes=team_changes(request),
         )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="generation 없음") from None
     except repo.FinalProjectChanged:
         raise HTTPException(status_code=409, detail=_FINAL_PROJECT_CHANGED) from None
     except ShareProjectRequired:
@@ -752,13 +788,13 @@ def finalize(gen_id: str, request: Request, background: BackgroundTasks, expecte
     # 기본 URL-only 모드에서는 최종 선택이 원본 다운로드를 시작하지 않는다.
     if MEDIA_PRESERVATION_ENABLED:
         background.add_task(_preserve_final_media, gen_id, _capture_account_scope(), db.capture_share_operation())
-    return repo.get_generation(gen_id)
+    return _card_answer(request, gen_id)
 
 
 @router.post("/generations/{gen_id}/unfinalize", response_model=GenerationOut)
 @_account_scoped_route
 def unfinalize(gen_id: str, request: Request, restore_held: bool = False, expected_revision: Annotated[int | None, Query(ge=0)] = None):
-    """최종(골드) 해제 → 일반 공유 상태로 복귀(공유는 유지). Supervisor 만.
+    """최종(골드) 해제 → 일반 공유 상태로 복귀(공유는 유지). 검수 역할(PM·Supervisor)만.
     ``?restore_held=1``(새 앱이 붙인다 — Jay 2026-10-14): 최종이 되던 순간에 보류였던 것은 **보류로** 돌아온다. 표식이 없으면
     전과 같다(공유로) — 옛 앱의 원장은 해제 뒤의 보류를 False 로 기대해서, 서버가 알아서 되살리면 맞게 바뀌고도 409 가 된다.
     옛 서버는 모르는 쿼리를 무시한다(전처럼 공유로).
@@ -808,15 +844,18 @@ def unfinalize(gen_id: str, request: Request, restore_held: bool = False, expect
     if not gen:
         raise HTTPException(status_code=404, detail="generation 없음")
     if gen.get("project_id"):
-        # 골드(최종) 결정권 = 그 프로젝트의 SUPERVISOR 만(PM 은 생성·멤버배치 역할이라 제외).
+        # 골드(최종) 결정권 = 그 프로젝트의 검수 역할(PM·Supervisor).
         # 전역 admin 은 최상위 관리자라 예외로 통과.
         if not rbac.has_any_global_role(account_global_roles(request), rbac.ADMIN):
-            require_project_role(request, gen["project_id"], rbac.SUPERVISOR)
+            require_project_role(request, gen["project_id"], *rbac.REVIEW_ROLES)
     else:
         require_edit_generation(request, gen)  # 미배정 → 본인/admin 만
     try:
         restored = repo.release_final(gen_id, restore_held=restore_held, expect_project=gen.get("project_id"),
+                                      may_share=can_view_generation(request, {**gen, "shared": False}),
                                       changes=team_changes(request))
+    except LookupError:
+        raise HTTPException(status_code=404, detail="generation 없음") from None
     except repo.FinalProjectChanged:
         raise HTTPException(status_code=409, detail=_FINAL_PROJECT_CHANGED) from None
     _touch_telemetry(gen_id)
@@ -836,7 +875,7 @@ def unfinalize(gen_id: str, request: Request, restore_held: bool = False, expect
             "generation.held", actor_uid=actor_id(request), target_type="generation", target_id=gen_id,
             project_id=gen.get("project_id"), fields=["is_held"], details={"is_held": True, "restored": True},
         )
-    return repo.get_generation(gen_id)
+    return _card_answer(request, gen_id)
 
 
 @router.post("/generations/{gen_id}/final-review", response_model=GenerationOut)
@@ -883,7 +922,7 @@ def final_review(gen_id: str, body: FinalReviewIn, request: Request, expected_re
             )
             if mirrored and local_id:
                 _touch_telemetry(local_id)
-                return out
+                return {**(repo.get_generation(local_id) or {}), **out}  # 볼 수 없게 된 카드의 답은 상태만 온다
             return _mirror_pending_response(out)
 
     gen_id = repo.resolve_local_id(gen_id)
@@ -892,13 +931,16 @@ def final_review(gen_id: str, body: FinalReviewIn, request: Request, expected_re
         raise HTTPException(404, "generation 없음")
     if gen.get("project_id"):
         if not rbac.has_any_global_role(account_global_roles(request), rbac.ADMIN):
-            require_project_role(request, gen["project_id"], rbac.SUPERVISOR)
+            require_project_role(request, gen["project_id"], *rbac.REVIEW_ROLES)
     else:
         require_edit_generation(request, gen)
     try:
         previous = repo.transition_final_review(
             gen_id, target, gen.get("worker_id") or DEFAULT_WORKER_ID, expect_project=gen.get("project_id"),
+            may_share=can_view_generation(request, {**gen, "shared": False}),
         )
+    except LookupError:
+        raise HTTPException(404, "generation 없음") from None
     except repo.FinalProjectChanged:
         raise HTTPException(409, _FINAL_PROJECT_CHANGED) from None
     except ShareProjectRequired:
@@ -925,7 +967,7 @@ def final_review(gen_id: str, body: FinalReviewIn, request: Request, expected_re
             actor_uid=actor_id(request), target_type="generation", target_id=gen_id,
             project_id=gen.get("project_id"), fields=["is_held"], details={"is_held": target == "held"},
         )
-    return repo.get_generation(gen_id)
+    return _card_answer(request, gen_id)
 
 
 def _change_generation_hold(gen_id: str, request: Request, *, held: bool, expected_revision: Annotated[int | None, Query(ge=0)] = None):
@@ -973,15 +1015,17 @@ def _change_generation_hold(gen_id: str, request: Request, *, held: bool, expect
     gen = repo.get_generation(gen_id)
     if not gen:
         raise HTTPException(404, "generation 없음")
-    # 검토 결정권은 최종 지정과 동일하다. PM이나 일반 생성자의 프로젝트 권한을 넓히지 않는다.
+    # 검토 결정권은 최종 지정과 동일하다(PM·Supervisor).
     if gen.get("project_id"):
         if not rbac.has_any_global_role(account_global_roles(request), rbac.ADMIN):
-            require_project_role(request, gen["project_id"], rbac.SUPERVISOR)
+            require_project_role(request, gen["project_id"], *rbac.REVIEW_ROLES)
     else:
         require_edit_generation(request, gen)
     try:
-        if repo.set_generation_hold(gen_id, held):
+        if repo.set_generation_hold(gen_id, held, expect_project=gen.get("project_id")):
             team_changes(request).add("team_changed")
+    except repo.FinalProjectChanged:
+        raise HTTPException(status_code=409, detail=_FINAL_PROJECT_CHANGED) from None
     except repo.GenerationHoldStateError as exc:
         messages = {
             "not_found": "generation 없음",
@@ -998,7 +1042,7 @@ def _change_generation_hold(gen_id: str, request: Request, *, held: bool, expect
             actor_uid=actor_id(request), target_type="generation", target_id=gen_id,
             project_id=gen.get("project_id"), fields=["is_held"], details={"is_held": held},
         )
-    return repo.get_generation(gen_id)
+    return _card_answer(request, gen_id)
 
 
 @router.post("/generations/{gen_id}/hold", response_model=GenerationOut)
@@ -1166,6 +1210,7 @@ def share_capabilities():
             raise
     with db.get_connection() as conn:
         return {"share_command": 1, "receipt_replay": True, "content_schema": 2, "edit_final_v1": 1,
+                "final_publish_v1": 1,  # 발행 명령의 final_project 를 확인한다(거절될 최종이면 공유도 안 함)
                 "resolve_usage_v1": 1 if deps.AUTH_ENABLED else 0,
                 "backup_set_format": 3,
                 "comment_drawings": 1,  # publish-bundle-v2 를 받는다(C3 사전 확인)
@@ -1279,4 +1324,6 @@ def _versioned_local(request, gen_id, kind, expected_revision, parameters):
     share_command(command, request)
     current = repo.get_generation(state["id"])
     current["remote_share_revision"] = current["share_revision"]
+    if not can_view_generation(request, current):
+        return JSONResponse({**public_state(current), "remote_share_revision": current["remote_share_revision"]})
     return current

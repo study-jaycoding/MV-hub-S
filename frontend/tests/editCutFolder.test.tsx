@@ -5,6 +5,7 @@
 // 왼쪽 폴더 옆의 새 항목·최종·보류 표시 · 공유 목록과 폴더 옆 숫자 다시 받기 ·
 // 트랙 머리 우클릭(트랙 추가·옮기기·삭제·색) · 마크 인/아웃 · 북마크(색 메뉴·모두 지우기) · 구간 반복 재생 · 소스 테이프 ·
 // 다이나믹 트림 모드(나뉜 뷰어가 한 창 — 편집점의 앞 | 뒤) · 막대의 목록 단추(비활성 숨기기 · 빈 곳 채우기).
+import { manageApi } from "../src/lib/manageApi";
 import { readFileSync } from "node:fs";
 import { URL as NodeURL } from "node:url";
 import { act } from "react";
@@ -2258,7 +2259,9 @@ it("메뉴를 닫는 누름은 왼쪽 폴더·풀 카드를 고르지 않는다 
   expect(poolHead()).toBe("e070 / c2");
 });
 
-it("왼쪽 폴더를 우클릭하면 폴더 메뉴가 뜬다 — 공유 저장 · 최종 저장은 묻고 하고, 원본 위치 열기는 바로 한다", () => {
+it("왼쪽 폴더를 우클릭하면 폴더 메뉴가 뜬다 — 공유 저장 · 최종 저장은 묻고 하고, 원본 위치 열기는 바로 한다", async () => {
+  const ask = vi.spyOn(manageApi, "savePermissions").mockResolvedValue({ permissions: { manage: true, final: true, edit: true } });
+  const openMenu = async (target: Element) => { const event = rightClick(target); await act(async () => {}); return event; };
   mount();
   const row = (name: string) =>
     [...document.querySelectorAll<HTMLButtonElement>(".ed-side .folder-tree-row")].find((item) => item.textContent!.includes(name))!;
@@ -2266,7 +2269,8 @@ it("왼쪽 폴더를 우클릭하면 폴더 메뉴가 뜬다 — 공유 저장 �
   const buttons = () => [...menu()!.querySelectorAll<HTMLButtonElement>(".folder-ctx-btn")];
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
 
-  const event = rightClick(row("c1"));
+  const event = await openMenu(row("c1"));
+  expect(ask).toHaveBeenCalledExactlyOnceWith("p1");
   expect(event.defaultPrevented).toBe(true);
   expect(menu()!.querySelector(".folder-ctx-name")!.textContent).toBe("c1");
   expect(buttons().map((item) => item.textContent)).toEqual(["공유 저장", "최종 저장"]);
@@ -2281,10 +2285,10 @@ it("왼쪽 폴더를 우클릭하면 폴더 메뉴가 뜬다 — 공유 저장 �
   expect(folderActs).toEqual([]); // 아니오 — 하지 않는다
 
   confirm.mockReturnValue(true);
-  rightClick(row("c1"));
+  await openMenu(row("c1"));
   act(() => buttons()[1].click());
   expect(folderActs).toEqual([["save-finals", "p1", "e070/c1", "c1"]]);
-  rightClick(row("e070")); // 맨 위 폴더 — 하늘색
+  await openMenu(row("e070")); // 맨 위 폴더 — 하늘색
   expect(buttons()[0].className).toBe("folder-ctx-btn tone-root");
   act(() => buttons()[0].click());
   expect(folderActs[1]).toEqual(["save-shared", "p1", "e070", "e070"]);
@@ -2299,6 +2303,10 @@ it("왼쪽 폴더를 우클릭하면 폴더 메뉴가 뜬다 — 공유 저장 �
   press({ key: "Escape" });
   expect(menu()).toBeNull();
   expect(folderActs).toHaveLength(3);
+
+  ask.mockResolvedValue({ permissions: { manage: false, final: true, edit: true } });
+  await openMenu(row("c1"));
+  expect(buttons().map((item) => item.textContent)).toEqual(["최종 저장"]); // 공유 저장 권한이 없다
 });
 
 // 24회차(조작 규칙 51 — 키보드로 닿은 단추는 그 단추가 실행된다, Codex 전수 검토): 타임라인의 재생 대상 전환은 mousedown 에만 걸려 있어

@@ -750,6 +750,7 @@ def modern_composite(generation, monkeypatch, tmp_path):
     def remote(method, url, **kwargs):
         path = url.removeprefix("http://revision.fixture")
         if path.endswith("capabilities"): return 200, {"share_command": 1, "receipt_replay": True}
+        if path.endswith("my-finalize-roles"): return 200, {"project_ids": ["*"]}
         if "/command-state/" in path:
             assert path.endswith("/" + anchor)
             return 200, on_server(http_call, share.inspect_state, authority(request()), anchor)

@@ -26,7 +26,7 @@ const task: Task = {
 };
 const props: WorkViewProps = {
   tasks: [task], seqOptions: [], thumb: (path) => path || undefined, disabled: new Set(),
-  onPatch: vi.fn(), onLinkGen: vi.fn(), onUnlinkGen: vi.fn(),
+  canManage: true, onPatch: vi.fn(), onLinkGen: vi.fn(), onUnlinkGen: vi.fn(),
 };
 
 beforeEach(() => {
@@ -411,6 +411,21 @@ it("keeps manual sequence changes, media drops, unlinking and read-only guards o
   expect(host.querySelector(".work-cut-x")).toBeNull();
   expect(host.querySelector("select")!.disabled).toBe(true);
   expect(host.querySelector(".kanban-card")!.getAttribute("draggable")).toBe("false");
+});
+
+it.each([[undefined, "false"], ["me", "true"]])("관리 권한이 없는 보드 — 담당자(%s)만 상태를 끌고, 시퀀스·생성물은 못 바꾸며 '읽기 전용' 표는 안 붙는다", (uid, draggable) => {
+  const onLinkGen = vi.fn();
+  act(() => root.render(<BoardView {...props} canManage={false} myUid="me" onLinkGen={onLinkGen} seqOptions={["cut", "next"]} tasks={[{
+    ...task, cuts: [{ ...task.cuts![0], linked: true }], assigned_creators: uid ? [{ uid }] : [],
+  }]} />));
+  expect(host.querySelector(".kanban-card")!.getAttribute("draggable")).toBe(draggable);
+  expect(host.querySelector("select")!.disabled).toBe(true);
+  expect(host.querySelector(".work-cut-x")).toBeNull();
+  expect(host.querySelector(".work-readonly-badge")).toBeNull();
+  const event = new Event("drop", { bubbles: true, cancelable: true });
+  Object.assign(event, { dataTransfer: { getData: () => "g", types: [GEN_MIME] } });
+  act(() => { (host.querySelector(".work-cut-drop") ?? host.querySelector(".kanban-card"))!.dispatchEvent(event); });
+  expect(onLinkGen).not.toHaveBeenCalled();
 });
 
 it("설명 칸 — 치는 중에 목록이 새로 와도 친 글자를 지우지 않고, Esc 는 저장하지 않고 되돌린다", async () => {

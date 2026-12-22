@@ -870,7 +870,7 @@ class ShareCommandIn(BaseModel):
 
     @model_validator(mode="after")
     def validate_parameters(self):
-        allowed = {"publish_bundle": {"item", "provider"}, "publish": {"visibility"}, "unfinalize": {"restore_held"}, "final_review": {"state"}}.get(self.command_kind, set())
+        allowed = {"publish_bundle": {"item", "provider", "final_project"}, "publish": {"visibility"}, "unfinalize": {"restore_held"}, "final_review": {"state"}}.get(self.command_kind, set())
         if self.command_kind == "edit_finalize":
             allowed = {"project_id", "folder_path"}
             project = self.parameters.get("project_id")
@@ -880,6 +880,8 @@ class ShareCommandIn(BaseModel):
                 raise ValueError("invalid edit scope")
         if self.command_kind == "publish_bundle" and not isinstance(self.parameters.get("item"), dict):
             raise ValueError("publish item required")
+        if "final_project" in self.parameters and not isinstance(self.parameters["final_project"], str):  # 빈 글자 = 미분류
+            raise ValueError("invalid final project")
         if set(self.parameters) - allowed:
             raise ValueError("unsupported command parameters")
         if self.command_kind == "final_review" and self.parameters.get("state") not in {"unshared", "shared", "held"}:

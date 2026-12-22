@@ -7,10 +7,11 @@ import { CanvasFolderSidebar } from "../src/components/sidebar/CanvasFolderSideb
 import { projectApi } from "../src/lib/projectApi";
 import type { Project, ProjectFolderState } from "../src/types";
 
-const mocks = vi.hoisted(() => ({ links: vi.fn(), folder: vi.fn(), counts: vi.fn(), reorder: vi.fn() }));
+const mocks = vi.hoisted(() => ({ links: vi.fn(), folder: vi.fn(), counts: vi.fn(), reorder: vi.fn(), save: vi.fn() }));
 vi.mock("../src/api", () => ({ api: {
   projectFolderLinks: mocks.links, projectFolder: mocks.folder, projectFolderCountsBatch: mocks.counts, reorderProjects: mocks.reorder,
 } }));
+vi.mock("../src/lib/manageApi", () => ({ manageApi: { savePermissions: mocks.save } }));
 vi.mock("../src/lib/i18n", () => ({ useT: () => (text: string) => text }));
 vi.mock("../src/lib/teamSeen", () => ({ subscribeTeamSeen: () => () => {}, getTeamSeenVersion: () => 0,
   getTeamBase: () => null, isAckedFor: () => false, ackTeamFreshKeys: vi.fn() }));
@@ -22,6 +23,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
   mocks.counts.mockResolvedValue({ counts: {} });
+  mocks.save.mockResolvedValue({ permissions: { manage: true, final: true, edit: true } });
 });
 afterEach(() => {
   act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals();
@@ -42,7 +44,7 @@ async function menu(tab: "my" | "team", canvas = false) {
     onFilter={vi.fn()} onViewDeleted={vi.fn()} onFolderAction={action} />));
   const row = host.querySelector(".folder-tree-row")!;
   expect(row).toBeTruthy();
-  act(() => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 200, clientY: 200 })));
+  await act(async () => { row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 200, clientY: 200 })); });
   return { action, row, menu: document.querySelector<HTMLElement>('[role="menu"]')! };
 }
 
@@ -69,6 +71,53 @@ it.each([
   act(() => popup.querySelectorAll<HTMLButtonElement>(".folder-ctx-btn")[index].click());
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining(label));
   expect(action).toHaveBeenCalledExactlyOnceWith(kind, "menu-team", "제이", "제이");
+});
+
+it.each([
+  ["최종 저장만 되는 사람", { permissions: { manage: false, final: true, edit: false } }, ["최종 저장"]],
+  ["참가하지 않는 관리자", { permissions: { manage: true, final: true, edit: false } }, ["공유 저장", "최종 저장"]],
+  ["권한 칸이 없는 옛 서버", { targets: [] }, ["공유 저장", "최종 저장"]],
+  ["권한 확인 실패", new Error("offline"), []],
+  ["잘못된 답", { permissions: null }, []],
+  ["빈 답", null, []],
+  ["배열", [], []],
+  ["글자", "invalid", []],
+  ["알 수 없는 꼴", {}, []],
+  ["글자로 온 값", { permissions: { manage: "false", final: true } }, ["최종 저장"]],
+])("팀 탭 폴더 메뉴는 할 수 있는 저장만 보인다 — %s", async (_name, reply, labels) => {
+  if (reply instanceof Error) mocks.save.mockRejectedValue(reply); else mocks.save.mockResolvedValue(reply);
+  const { menu: popup } = await menu("team");
+  expect(mocks.save).toHaveBeenCalledExactlyOnceWith("menu-team");
+  expect([...popup.querySelectorAll(".folder-ctx-btn")].map((b) => b.textContent)).toEqual(labels);
+});
+
+it("저장 권한의 답이 오기 전에는 누를 수 없고, 오면 첫 단추가 초점을 받는다", async () => {
+  let answer!: (value: unknown) => void;
+  mocks.save.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  const { menu: popup } = await menu("team");
+  const buttons = () => [...popup.querySelectorAll<HTMLButtonElement>(".folder-ctx-btn")];
+  expect(buttons().every((b) => b.disabled)).toBe(true);
+  expect(document.activeElement).toBe(popup);
+  await act(async () => { answer({ permissions: { manage: false, final: true, edit: true } }); });
+  expect(buttons().map((b) => [b.textContent, b.disabled])).toEqual([["최종 저장", false]]);
+  expect(document.activeElement).toBe(buttons()[0]);
+});
+
+it.each([["실패", false], ["권한 없음", true]])("저장할 수 없으면 초점은 메뉴에 남는다 — %s", async (_name, answered) => {
+  if (answered) mocks.save.mockResolvedValue({ permissions: { manage: false, final: false, edit: false } });
+  else mocks.save.mockRejectedValue(new Error("offline"));
+  const { menu: popup } = await menu("team");
+  expect(document.activeElement).toBe(popup);
+});
+
+it("답을 기다리는 사이 다른 단추로 옮긴 초점은 빼앗지 않는다", async () => {
+  let answer!: (value: unknown) => void;
+  mocks.save.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  const { menu: popup } = await menu("team");
+  const open = popup.querySelector<HTMLButtonElement>(".folder-ctx-open")!;
+  act(() => open.focus());
+  await act(async () => { answer({ permissions: { manage: true, final: true, edit: true } }); });
+  expect(document.activeElement).toBe(open);
 });
 
 it("작업 공간에서도 상단 원본 열기가 동작하고 기존 팀 공유 버튼을 유지한다", async () => {

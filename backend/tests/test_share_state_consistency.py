@@ -688,6 +688,22 @@ def test_composite_finalize_records_bases_and_keeps_partial_state_for_3b(isolate
     assert saved["is_final"] is False
 
 
+def test_publish_stops_when_bundle_project_differs_from_the_checked_one(isolated_content_db):
+    """권한을 본 프로젝트와 실제로 나갈 번들의 프로젝트가 다르면 원장도 원격 호출도 만들지 않는다."""
+    gen_id = _seed_generation(shared=False, final=False)
+    with (
+        mock.patch.object(share._proxy, "proxying", return_value=True),
+        mock.patch.object(publish, "_http_json") as remote,
+        pytest.raises(HTTPException) as raised,
+    ):
+        publish.publish_bundle_to_server([gen_id], operation_kind="composite_finalize", desired_final=True,
+                                         settle_intents=False, expected_project="checked-project")
+    assert raised.value.status_code == 409
+    remote.assert_not_called()
+    assert _ledger_rows() == []
+    assert repo.get_generation(gen_id)["shared"] is False
+
+
 def test_composite_finalize_success_converges_immediately(isolated_content_db):
     gen_id = _seed_generation(shared=False, final=False)
     publish_response = {

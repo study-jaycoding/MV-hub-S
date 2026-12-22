@@ -47,7 +47,7 @@ beforeEach(() => {
   vi.mocked(manageApi.taskProjects).mockResolvedValue({ projects: [{ id: "project", name: "Project" }] });
   vi.mocked(manageApi.listTasksBatch).mockImplementation(async (_ids, workspace) => ({ project: [task(workspace)] }));
   vi.mocked(manageApi.localTaskPreviews).mockImplementation(async () => preview());
-  props = { viewerUid: "me", workspaceId: "a", contextKey: "account-a", reloadSignal: 0 };
+  props = { viewerUid: "me", workspaceId: "a", contextKey: "account-a", reloadSignal: 0, canManage: true };
   host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); });

@@ -16,7 +16,7 @@ import {
   statusColor,
   statusDef,
   statusLabel,
-  taskIsReadOnly,
+  taskAccess,
   workActivityStatusLabel,
   newDescDraftStore,
   type DescDraftStore,
@@ -98,7 +98,7 @@ export function TableView(props: WorkViewProps) {
     thumb,
     disabled,
     colorMap,
-    readOnly,
+    canManage,
     onReorder,
     onPatch,
     onLinkGen,
@@ -144,7 +144,8 @@ export function TableView(props: WorkViewProps) {
             const modelUsage = taskModelUsage(t);
             const stateColor = statusColor(t.status);
             const detailsOpen = expanded.has(t.id);
-            const locked = taskIsReadOnly(t, readOnly);
+            const access = taskAccess(t, props);
+            const locked = !access.manage;
             const detailId = `work-detail-${t.id}`;
             return (
               <Fragment key={t.id}>
@@ -165,7 +166,7 @@ export function TableView(props: WorkViewProps) {
                 }}
               >
                 <td className="work-sel-col">
-                  <span
+                  {canManage && <span
                     className="work-row-handle"
                     draggable={!locked}
                     title={locked ? "읽기 전용 작업" : "드래그해 순서 변경"}
@@ -175,7 +176,7 @@ export function TableView(props: WorkViewProps) {
                     }}
                   >
                     ⠿
-                  </span>
+                  </span>}
                   <button
                     type="button"
                     className="work-mobile-detail-btn"
@@ -297,11 +298,11 @@ export function TableView(props: WorkViewProps) {
                   />
                 </td>
                 <td className="work-desc-cell">
-                  <DescCell task={t} disabled={locked} onCommit={commitText} drafts={descDrafts} expand />
+                  <DescCell task={t} disabled={!access.progress} onCommit={commitText} drafts={descDrafts} expand />
                 </td>
                 <td>{fmtElapsed(t.elapsed)}</td>
                 <td>
-                  {/* 마감일 — PM 입력값 우선, 없으면 연결 생성물의 최종 생성일 자동 표시.
+                  {/* 마감일 — 직접 넣은 값 우선, 없으면 연결 생성물의 최종 생성일 자동 표시.
                       아래에 시작~끝(생성일 범위) 기간을 함께 보여 시퀀스 진행 폭을 파악. */}
                   <input
                     className="work-cell-in"
@@ -360,7 +361,7 @@ export function TableView(props: WorkViewProps) {
                       </div>
                       <label className="work-mobile-detail-wide">
                         <span className="work-mobile-detail-label">설명</span>
-                        <DescCell task={t} disabled={locked} onCommit={commitText} drafts={descDrafts} />
+                        <DescCell task={t} disabled={!access.progress} onCommit={commitText} drafts={descDrafts} />
                       </label>
                       <div>
                         <span className="work-mobile-detail-label">코멘트</span>

@@ -278,6 +278,11 @@ export const manageApi = {
         preview: view.preview, keys, proofs: Object.fromEntries(view.items.map(item => [item.key, item.proof])),
       }),
     }),
+  // 이 프로젝트에서 할 수 있는 저장 — 서버가 판정한다. 옛 서버는 permissions 칸이 없다.
+  savePermissions: (projectId: string) =>
+    jsonFetch<Pick<SaveFinalsStatus, "permissions"> & { targets?: unknown }>(
+      withQuery("/api/manage/save-finals/targets", { project_id: projectId, permissions_only: "true" }),
+    ),
   saveFinals: (projectId: string, folderPath?: string, kind?: SaveFinalsKind | "all") =>
     jsonFetch<SaveFinalsResult>(
       withQuery("/api/manage/save-finals", {
