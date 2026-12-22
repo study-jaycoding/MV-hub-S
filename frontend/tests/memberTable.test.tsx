@@ -2109,6 +2109,29 @@ it("메인 — 서브를 다시 읽다 로그인이 만료돼도 앞서 읽은 �
   } finally { setAuthToken(null); }
 });
 
+it("메인 — 서브를 읽다 볼 권한이 없어졌으면 앞서 읽은 이메일·역할을 화면에서 지운다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", { projects: { pa: ["creator"] } })]) });
+  expect(host.textContent).toContain("a@x");
+  const answer = mocks.memberTable.getMockImplementation()!;
+  mocks.memberTable.mockImplementation(async (id?: string) => { if (id === "subA") throw new HttpError(403, "forbidden"); return answer(id); });
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  expect(host.textContent).not.toContain("a@x");
+  expect(host.textContent).toContain("볼 권한이 없습니다");
+});
+
+it("표를 읽은 뒤 계정이 바뀌고 다시 읽지 못했으면, 바뀐 뒤에 누른 역할도 보내지 않는다", async () => {
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x", { projects: { p1: ["creator"] } })]));
+  serverRoles = { "p1|u_a": ["creator"] };
+  await mount();
+  try {
+    setAuthToken("other");
+    mocks.memberTable.mockRejectedValue(new Error("offline"));
+    await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+    await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="멤버 관리"] button.mtable-chip')].find((chip) => chip.textContent === "PM")!.click(); }); await settle();
+    expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+  } finally { setAuthToken(null); }
+});
+
 it("저장한 뒤 다시 읽지 못하면 인원·합계가 마지막으로 읽은 값이라고 계속 알리고, 다시 읽으면 거둔다", async () => {
   let offline = false;
   mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x")]); });
