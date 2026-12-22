@@ -1303,6 +1303,27 @@ def test_failed_lookup_between_two_losses_starts_over(store, clock, monkeypatch)
     assert usage()["keys"] == []
 
 
+@pytest.fixture
+def ends(monkeypatch):
+    """읽기 끝의 모양 조회만 골라 실패시킨다. ends.fail(n) = n 번째로 마친 읽기의 끝을 못 읽는가."""
+    state = SimpleNamespace(done=0, now=False, at=[], fail=lambda n: False)
+    shape, step = worker.timeline_shape, worker.UsageScan.step
+
+    def stepped(scan, gate):
+        found = step(scan, gate)
+        if found is not None:
+            state.done, state.now = state.done + 1, True
+            state.at.append(worker.time.monotonic())
+        return found
+
+    def seen(*args):
+        ending, state.now = state.now, False
+        return None if ending and state.fail(state.done) else shape(*args)
+    monkeypatch.setattr(worker.UsageScan, "step", stepped)
+    monkeypatch.setattr(worker, "timeline_shape", seen)
+    return state
+
+
 @pytest.mark.parametrize("late", [False, True])
 def test_dropped_report_between_two_losses_starts_over(store, clock, monkeypatch, late):
     item = {"file_path": "", "generation_id": "local", "project_id": "p"}
@@ -2103,17 +2124,37 @@ def test_edit_right_after_a_scan_is_compared_with_what_the_scan_saw(live, starts
 
 
 @pytest.mark.parametrize("late", [False, True])
-def test_edit_during_a_scan_whose_end_was_not_seen_is_read_again(live, starts, late):
+def test_edit_during_a_scan_whose_end_was_not_seen_is_read_again(live, ends, starts, late):
     # 읽기 끝의 모양을 못 읽는다. late = 시작 때는 읽었고, 읽는 도중 넣은 것을 끝나자마자 도로 뺀다. 아니면 시작 때도 못 읽었고, 이미 지나간 클립을 넣는다.
     size = dict(count=200, cost=0.005, first=True)
     live([], 20, **size)
     due = starts[1]
     hide, heal = lambda world: setattr(world, "total", None), lambda world: setattr(world, "total", 1)
     plan = [(due + 0.4, hide), (due + 0.5, put(150))] if late else [(due - 0.1, hide), (due + 0.9, put(5))]
-    ended = next(at for at, used in live(plan, 20, **size) if at > due and used == late)
+    ends.at.clear()
+    live(plan, 20, **size)
+    ended = next(at for at in ends.at if at > due)
     for wait in (0.01, 0.1, 0.2):
         reports = live([*plan, (ended + wait, put(150, "0", -1) if late else put(6, "0", 0)), (ended + wait, heal)], 40, **size)
         assert next(at for at, used in reports if at > ended + wait and used == (not late)) <= ended + 6.0, (wait, ended, reports)
+
+
+@pytest.mark.parametrize("pattern", ["U", "SU", "US", "UUS", "UUUS", "UUUUS", "UUSS", "UUUSS", "USS"])
+def test_unseen_ends_never_block_a_removal(saved, ends, pattern):
+    # U = 끝의 모양을 못 읽은 읽기. 어떤 순서로 되풀이돼도 뺀 표시는 사라진다.
+    ends.fail = lambda n: pattern[n % len(pattern)] == "U"
+    for wait in range(6):
+        ends.done = 0
+        cut = 8.1 + wait * 0.5
+        history = saved([(1.0, lay([0, 1])), (cut, lay([1, None]))], 40)
+        assert history[-1][1] == {"g1"} and history[-1][0] <= cut + 14, (cut, history)
+
+
+@pytest.mark.parametrize("pattern", ["U", "US", "UUS"])
+def test_unseen_ends_do_not_make_an_idle_timeline_busy(live, ends, starts, pattern):
+    ends.fail = lambda n: pattern[n % len(pattern)] == "U"
+    live([], 60, first=True)
+    assert len(starts) <= 60 / 3 * 2 + 2, len(starts)
 
 
 def test_clip_put_back_just_before_the_second_read_keeps_its_mark(saved):

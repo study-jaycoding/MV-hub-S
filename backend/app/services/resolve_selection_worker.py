@@ -144,6 +144,7 @@ class UsageScan:
         self.unmarked = set()  # 쓰고 있는데 이름표가 없는 클립 ID
         self.held = None  # () = 읽는 도중 편집해서 견줄 수는 없지만 이 타임라인을 계속 보고 있었다
         self.sighted = False  # 놓인 항목과 앞뒤의 모양을 다 읽었는지(held 는 다음 스캔이 가져가며 비운다)
+        self.blind = 0  # 다 읽은 스캔 뒤로 다 읽지 못한 스캔이 잇달아 몇 번째인지. 다 읽은 적이 없으면 3부터 센다(보통 스캔처럼 다룬다)
         self.unsure = 0.0  # 까닭 모를 감소나 타임라인 전환을 마지막으로 본 시각
         self.tab, self.moved = None, False  # 지금 타임라인과, 읽는 도중 그것이나 놓인 항목이 바뀌었는지
         self.away = False  # 읽는 도중 다른 타임라인에 다녀왔는지 — 거기 다시 놓았어도 다음 읽기에서 보이지 않는다
@@ -498,15 +499,23 @@ def main(gate: Any = None) -> int:
                             scan.moved = True
                         else:
                             scan.sighted = False
-                        if not shape or not basis or shape[:3] == basis[:3]:
-                            seen = shape or basis
-                            basis = (*seen[:3], None) if seen else None  # 어느 모양과도 다르다 — 바로 되돌려 같아 보여도 한 번 더 읽는다
-                    if scan.moved or last and (scan.tab != last.tab or last.sighted and not scan.sighted or scan.unmarked - last.unmarked):
+                        # 끝을 잇달아 못 읽을 때는 한 번만 더 읽는다. 늘 그러면 쉬지 않고 읽게 된다.
+                        if not basis or shape[:3] == basis[:3] if shape else basis and (last is None or last.sighted):
+                            basis = *(shape or basis)[:3], None  # 어느 모양과도 다르다 — 바로 되돌려 같아 보여도 한 번 더 읽는다
+                    scan.blind = 0 if scan.sighted else last.blind + 1 if last else 3
+                    doubt = scan.moved or last and (scan.tab != last.tab or scan.unmarked - last.unmarked)
+                    # 처음 다 못 읽은 스캔의 결과가 앞과 같으면 보내지 않는다. 둘째 확인으로 세지도, 세던 확인을 지우지도 않는다.
+                    if scan.blind == 1 and not doubt and scan.items == last.items:
+                        report = None
+                        scan_number -= 1
+                    elif doubt or scan.blind in (1, 2):
+                        if scan.blind == 2:
+                            next_scan = max(next_scan, ended + 3.0)  # 다시 세기 시작했으니 다음 정기 스캔이 둘째 확인이 될 만큼 떨어뜨린다
                         scan_number += 1  # 위와 같다 — 읽는 도중이나 모양을 못 읽은 사이에 옮겼거나, 다시 놓았는지 이번에는 알 수 없다
                     base, last = basis, scan
                     if shape and shape[0] != opened:
                         opened = None  # 그새 다른 프로젝트로 바뀌었다 — 다음 바퀴가 새로 시작한다
-                    for line in usage_lines(report, scan_number, started, ended):
+                    for line in usage_lines(report, scan_number, started, ended) if report else ():
                         print(line, flush=True)
                     if scan.away:
                         scan_number += 1  # 다녀오기 전에 읽은 값일 수 있어 첫 번째 확인으로도 세지 않는다
