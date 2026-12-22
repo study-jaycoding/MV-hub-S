@@ -1521,6 +1521,7 @@ it("메인 멤버 시트 = 한 줄 요약 + 펼치기 — 서브마다 그룹 �
   main.console_subs = ["subA", "subB", "subC"];
   main.rows = [row("a@x", { is_available: false, projects: { pa: ["creator"] } }), row("b@x"), row("c@x", { projects: { pc: ["creator"] } }), row("d@x", { uid: null, project_editable: false })];
   const subA = subTable("subA", "A", 20000, [row("a@x", { group_id: "subA-g", projects: { pa: ["creator"] } }), row("d@x", { is_available: false })]);
+  subA.projects = [main.projects[0]];
   subA.groups = [{ ...subA.groups[0], used_period: 100 }, { ...group("subA-w", "Weekly"), limit_period: "week", used_period: 5 }];
   const subB = subTable("subB", "B", 400, [row("a@x"), row("b@x", { group_id: "subB-g" }), row("new@x")]);
   subB.groups = [{ ...subB.groups[0], used_period: 30 }];
@@ -1582,7 +1583,7 @@ const reviewMain = async (subs: Record<string, MemberTableData | null>, rows: Me
     { ...base, id: "pb", name: "B편", workspace_id: "subB", workspace_name: "B" },
   ];
   mocks.memberTable.mockImplementation(async (id?: string) => {
-    if (id && id in subs) { if (!subs[id]) throw new Error("offline"); return subs[id]; }
+    if (id && id in subs) { if (!subs[id]) throw new Error("offline"); return { ...subs[id]!, projects: main.projects.filter((project) => project.workspace_id === id) }; }
     return main;
   });
   await mount("main"); await settle();
@@ -1819,10 +1820,15 @@ it("서브를 읽은 뒤 생긴 프로젝트의 역할은 옛 서브 줄의 빈 
   serverRoles = { "pn|u_a": ["project_manager"] };
   await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
   expect(host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children[6]!.textContent).toBe("1개"); // 옛 서브 표가 모르는 프로젝트의 참여는 메인 줄로 센다
-  await act(async () => { roleButton("a", "새편", "Supervisor").click(); }); await settle();
-  expect(serverRoles).toEqual({ "pn|u_a": ["project_manager"] });
-  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
-  expect(host.querySelector(".mtable-notice.bad")!.textContent).toContain("이미 이 프로젝트에 참여한 계정");
+  // 서브 표가 아직 모르는 프로젝트는 참여 안 함으로 보이지 않고, 새로 읽을 때까지 역할 단추도 없다
+  const added = [...host.querySelectorAll(".mtable-proj")].find((item) => item.textContent!.startsWith("새편"))!;
+  expect(added.textContent).toBe("새편불러오는 중");
+  expect(added.querySelector("button")).toBeNull();
+  mocks.memberTable.mockImplementation(async (id?: string) => (id === "subA"
+    ? { ...subTable("subA", "A", 1, [row("a@x", { projects: { pn: ["project_manager"] } })]), projects: [{ ...mainTable().projects[0], id: "pn", name: "새편", workspace_id: "subA" }] }
+    : { ...await answer(id), console_subs: ["subA"], projects: [{ ...mainTable().projects[0], id: "pn", name: "새편", workspace_id: "subA" }] }));
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={2} />); }); await settle();
+  expect(roleButton("a", "새편", "PM").getAttribute("aria-pressed")).toBe("true");
 });
 
 it.each(roleScreens)("%s — 앞의 역할은 저장되고 다음 역할과 다시 읽기가 실패해도, 저장된 역할은 화면에 남는다", async (_label, workspaceId) => {

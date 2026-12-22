@@ -38,7 +38,7 @@ beforeEach(() => {
   mocks.creditPlan.mockResolvedValue({ month: "2026-11", configured: false }); // 크레딧 카드 — 이 시험의 관심 밖
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
 const settle = async () => { for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); }); };
 const render = async (props: { workspaceId?: string; reloadSignal?: number; consoleOpen?: boolean }) => {
@@ -339,6 +339,7 @@ it("그룹을 바꾸면 요약·멤버·모델·프로젝트·추이가 새 그�
     by_worker: [{ creator_uid: `w${tag}`, creator_name: `Person${tag}`, count, credits: count }],
     by_model: [{ model: `model${tag}`, count, credits: count, final_count: 0 }],
     by_project: [{ project_id: `p${tag}`, project_name: `Project${tag}`, count, credits: count, elapsed_seconds: 0, final_count: 0 }] });
+  vi.useFakeTimers({ now: new Date(2026, 11, 22, 12), toFake: ["Date"] }); // 그래프 범위에 자료의 날짜가 늘 들게 한다
   const counts: Record<string, number> = { Artist: 777, Lead: 55 };
   mocks.creditPlan.mockResolvedValue(PLAN);
   mocks.teamOverview.mockImplementation((f) => reply(f.groupId, usage(f.groupId ?? "All", counts[f.groupId] ?? 9)));
@@ -348,8 +349,8 @@ it("그룹을 바꾸면 요약·멤버·모델·프로젝트·추이가 새 그�
   await pickRow(".uv-groups", "Artist"); await pickRow(".uv-groups", "Lead");
   expect(late.length).toBeGreaterThan(1);
   const seen = () => { const text = host.textContent!;
-    return [["Person", "Project", "model"].map((kind) => ["All", "Artist", "Lead"].filter((tag) => text.includes(kind + tag))), host.querySelector(".usage-stat-grid strong")!.textContent, text.includes("777")]; };
-  const lead = [[["Lead"], ["Lead"], ["Lead"]], "55", false];
+    return [["Person", "Project", "model"].map((kind) => ["All", "Artist", "Lead"].filter((tag) => text.includes(kind + tag))), host.querySelector(".usage-stat-grid strong")!.textContent, text.includes("777"), host.querySelector('[data-bucket="2026-12-22"] .uv-bar') !== null, host.querySelector(".uv-chart .pill.now text")!.textContent]; };
+  const lead = [[["Lead"], ["Lead"], ["Lead"]], "55", false, true, "오늘 누적 55"];
   expect(seen()).toEqual(lead);
   await act(async () => { late.forEach((send) => send()); }); await settle();
   expect(seen()).toEqual(lead);

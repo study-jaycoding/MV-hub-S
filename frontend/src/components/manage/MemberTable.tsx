@@ -1492,7 +1492,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     {projects.map((project) => (
                       <div key={project.id} className="mtable-proj">
                         <b title={project.name}>{project.name}</b>
-                        <div className={projectRoleClass(isJoined(roleRow, project.id))}>{projectRoles(roleRow, project)}</div>
+                        {sub?.table && !sub.table.projects.some((item) => item.id === project.id)
+                          ? <span className="mtable-muted">불러오는 중</span> // 서브 표를 읽은 뒤 생긴 프로젝트 — 그 서브의 역할을 아직 모른다
+                          : <div className={projectRoleClass(isJoined(roleRow, project.id))}>{projectRoles(roleRow, project)}</div>}
                       </div>
                     ))}
                     {!projects.length ? <span className="mtable-muted">프로젝트 없음</span> : null}
