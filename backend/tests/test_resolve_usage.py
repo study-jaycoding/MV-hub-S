@@ -1594,6 +1594,15 @@ def test_timeline_unreadable_during_the_confirmation_starts_it_again(saved):
     assert history[-1][1] == {"g1"}, history
 
 
+def test_change_seen_by_the_recheck_starts_the_confirmation_again(saved):
+    # 확인을 기다리는 사이 같은 결과물의 다른 클립을 뺀다. 0.3초 뒤 다시 보는 사이 앞의 클립을 다시 놓는다.
+    for n in range(40):
+        cut = 10.8 + n * 0.05
+        history = saved([(1.0, lay([0, 1, 2])), (8.1, lay([1, 2, None, None])), (cut, lay([1, None, None])), (cut + 0.4, lay([0, 1, None, None]))], 24, aliases={2: "g1"})
+        gone = [at for at, marks in history if at > 5 and "g0" not in marks]
+        assert not gone or gone[0] <= cut + 0.4, (cut, history)  # 다시 놓기 전에 지운 것은 맞다
+
+
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
     with db.get_connection() as conn:
         conn.execute("INSERT INTO generation(id,worker_id,project_id,prompt,status) VALUES('g9','me','p','x','done')")

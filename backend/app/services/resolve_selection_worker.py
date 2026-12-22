@@ -144,7 +144,7 @@ class UsageScan:
         self.held = None
         self.sighted = False  # 놓인 항목을 읽었는지(held 는 다음 스캔이 가져가며 비운다)
         self.unsure = 0.0  # 까닭 모를 감소나 타임라인 전환을 마지막으로 본 시각
-        self.tab, self.moved = None, False  # 지금 타임라인과, 읽는 도중 바뀌었는지
+        self.tab, self.moved = None, False  # 지금 타임라인과, 읽는 도중 그것이나 놓인 항목이 바뀌었는지
         last_held = None
         if last:  # 이 스캔이 실패하면 그사이 탭을 옮긴 것도 잊는다 — 앞 스캔의 기준은 한 번만 쓴다(첫 조각이 돌기 전에 버려져도).
             last_held, last.held = last.held, None
@@ -231,6 +231,7 @@ class UsageScan:
         while time.monotonic() < recheck:
             yield
         if (yield from self._held(self._project())) != self.held:
+            self.moved = True  # 그사이 다시 놓았을 수 있다 — 이 결과로는 느린 확인도 이어 세지 않는다
             return None
         for _, clip, _ in gone.values():
             if _panel_usage(clip) != 0:
