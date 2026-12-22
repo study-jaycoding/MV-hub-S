@@ -141,6 +141,7 @@ class UsageScan:
         self.items = []
         self.used = {}  # 클립 ID → (사용 횟수, 클립, 보고 항목)
         self.unused = set()  # 사용 0 을 실제로 읽은 클립 ID
+        self.blank = set()  # 쓰고 있는데 이름표도 경로도 비어 알아볼 수 없는 클립 ID
         self.held = None  # () = 읽는 도중 편집해서 견줄 수는 없지만 이 타임라인을 계속 보고 있었다
         self.sighted = False  # 놓인 항목과 앞뒤의 모양을 다 읽었는지(held 는 다음 스캔이 가져가며 비운다)
         self.unsure = 0.0  # 까닭 모를 감소나 타임라인 전환을 마지막으로 본 시각
@@ -191,6 +192,8 @@ class UsageScan:
                         if path or mark:
                             self.items.append({"file_path": path, **(mark or {})})
                             self.used[clip_id] = usage, clip, self.items[-1]
+                        else:
+                            self.blank.add(clip_id)
                 yield
         return bins, clips
 
@@ -393,7 +396,8 @@ def main(gate: Any = None) -> int:
         try:
             if not gate.acquire(GATE_SECONDS if scan or last else 0.0):  # 견줄 기준이 있으면 다른 허브가 한 걸음(35ms) 읽는 것은 기다린다
                 if scan is not None:
-                    next_scan = quick_at = time.monotonic() + max(3.0, scan.work * 10)
+                    next_scan = time.monotonic() + max(3.0, scan.work * 10)
+                    quick_at = max(quick_at, next_scan)
                     scan = None
                 locked = locked or time.monotonic()
                 time.sleep(max(0.5, POLL_SECONDS))  # 다른 프로세스가 Resolve 를 바꾸는 중 — 이 바퀴는 읽지 않는다
@@ -433,7 +437,8 @@ def main(gate: Any = None) -> int:
         project_id = "" if payload.get("connection_state") else fingerprint[0]
         if project_id != opened or not project_id:
             # 바꾸거나 다시 연 프로젝트는 다 열릴 틈을 두고 정기 스캔부터 한다. 앞 프로젝트의 기준은 버린다.
-            next_scan = quick_at = max(next_scan, now + max(3.0, scan.work * 10 if scan else 0.0))
+            next_scan = max(next_scan, now + max(3.0, scan.work * 10 if scan else 0.0))
+            quick_at = max(quick_at, next_scan)
             if last:
                 scan_number += 1  # 아래와 같다 — 돌아왔을 때 기다리던 확인을 이어 세지 않는다
             opened, base, last, scan = project_id, None, None, None
@@ -473,7 +478,7 @@ def main(gate: Any = None) -> int:
                 # 뺀 것이 분명하지 않은 감소는 3초 넘게 떨어져 한 번 더 같아야 지운다(UsageRecorder). 그 한 번만 덜 쉬고 읽는다.
                 shrunk = report is not None and last is not None and len(scan.items) < len(last.items)
                 rest = ended + max(3.0, pause if shrunk else scan.work * 10)
-                quick_at = rest if report is None else max(quick_at, ended + pause * quick)
+                quick_at = max(quick_at, rest if report is None else ended + pause * quick)
                 # 앞당겨 읽은 결과가 그대로면 잡혀 있던 정기 스캔을 미루지 않는다 — 뺀 것의 두 번째 읽기나 늦게 바뀐 사용 값이 거기서 잡힌다.
                 kept = quick and started < next_scan and report is not None and last is not None and scan.items == last.items
                 next_scan = max(ended + scan.work, min(next_scan, rest)) if kept else rest  # 그래도 읽은 만큼은 쉰다
@@ -492,8 +497,8 @@ def main(gate: Any = None) -> int:
                             scan.moved = True
                         else:
                             scan.sighted = False
-                    if scan.moved or last and (scan.tab != last.tab or last.sighted and not scan.sighted):
-                        scan_number += 1  # 위와 같다 — 읽는 도중이나 모양을 못 읽은 사이에 옮겼거나, 다시 놓았는지 이번에는 볼 수 없다
+                    if scan.moved or last and (scan.tab != last.tab or last.sighted and not scan.sighted or scan.blank - last.blank):
+                        scan_number += 1  # 위와 같다 — 읽는 도중이나 모양을 못 읽은 사이에 옮겼거나, 다시 놓았는지 이번에는 알 수 없다
                     base, last = basis, scan
                     if shape and shape[0] != opened:
                         opened = None  # 그새 다른 프로젝트로 바뀌었다 — 다음 바퀴가 새로 시작한다

@@ -1553,6 +1553,25 @@ def test_clip_still_on_the_timeline_is_not_a_removal(saved):
     assert all("g0" in marks for at, marks in history if at > 5) and history[-1][1] == {"g0"}, history
 
 
+def test_clip_put_back_but_not_yet_recognizable_keeps_its_mark(saved):
+    # 느린 확인을 기다리는 사이 다시 놓는다. 사용 값은 아직 0 이고 이름표와 경로도 2초쯤 비어 보인다.
+    kept = {}
+
+    def blank(world):
+        lay([0, 1, None], wrong=[0])(world)
+        clip = world.clips[0]
+        kept.update(label=clip.GetThirdPartyMetadata, path=clip.path)
+        clip.GetThirdPartyMetadata, clip.path = lambda *_: "", ""
+
+    def back(world):
+        lay([0, 1, None])(world)
+        world.clips[0].GetThirdPartyMetadata, world.clips[0].path = kept["label"], kept["path"]
+    for wait in range(15):
+        at = 10.0 + wait * 0.1
+        history = saved([(1.0, lay([0, 1])), (8.1, lay([1, None])), (at, blank), (at + 2.0, back)], 24)
+        assert all("g0" in marks for when, marks in history if when > at + 0.05), (at, history)
+
+
 def test_clip_moved_to_another_timeline_is_not_a_removal(saved):
     def moved(world):
         lay([1], [0], wrong=[0])(world)
@@ -1988,6 +2007,25 @@ def test_scheduled_read_does_not_shorten_the_rest_after_a_quick_one(live, starts
     live([(due - 1.5, put(50, "0")), (due + 1.5, put(50, "0"))], 60, count=200, cost=0.005, first=True)
     quick, _, again = [at for at in starts if at > due - 1.6][:3]
     assert quick < due and 4.0 <= again - quick <= 6.0, (due, starts)
+
+
+def test_failed_scheduled_read_does_not_shorten_the_rest_after_a_quick_one(live, starts):
+    # 200개 × 20ms = 읽기 4초. 앞당긴 읽기 뒤의 정기 읽기가 바로 실패하고, 그다음 정기 읽기는 금방 끝난다.
+    live([], 120, count=200, cost=0.02, first=True)
+    due, good = starts[2], []
+
+    def broken(world):
+        good.append(world.project.media_pool.GetRootFolder)
+        world.project.media_pool.GetRootFolder = lambda: (_ for _ in ()).throw(OSError())
+        del world.clips[60:]
+        for clip in world.clips:
+            clip.GetClipProperty = lambda key=None: "0" if key == "Usage" else "C:/a.mp4"
+    starts.clear()
+    live([(due - 6.0, put(50, "0")), (due + 1.5, broken), (due + 3.5, lambda world: setattr(world.project.media_pool, "GetRootFolder", good[0])),
+          (due + 6.2, put(50, "0"))], due + 20, count=200, cost=0.02, first=True)
+    late = [round(at - due, 2) for at in starts if at > due - 6.5]
+    assert late[0] < -5 and 1.5 < late[1] < 3.5 and 5.0 < late[2] < 6.2
+    assert late[3] >= late[2] + 3.0, late
 
 
 def test_clip_put_back_just_before_the_second_read_keeps_its_mark(saved):
