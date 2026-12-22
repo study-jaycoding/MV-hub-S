@@ -268,6 +268,15 @@ def _task_activity_access(request: Request) -> dict:
     }
 
 
+def _task_comment_viewer(request: Request) -> Optional[str]:
+    account = current_account(request)
+    if not isinstance(account, dict) or not (
+        (account.get("creator_uid") or "").strip() or norm_email(account.get("email"))
+    ):
+        return None
+    return account_actor_uid(request)
+
+
 def _refresh_isolated_telemetry() -> None:
     """격리 스냅샷의 과거 미전송 outbox를 대시보드 조회 직전에 복구한다."""
     try:
@@ -973,8 +982,8 @@ class ProjectFolderRevealIn(BaseModel):
     folder_path: str = Field(min_length=1, max_length=2000)
 
 
-@router.post("/project-folders/reveal")
-def reveal_project_folder(body: ProjectFolderRevealIn, request: Request):
+@contextlib.contextmanager
+def _local_reveal(request: Request, project_id: str):
     require_loopback_browser_request(request, "원본 위치는 본인 PC의 로컬 앱에서만 열 수 있습니다")
     if _proxy.is_shared_team_server():
         raise HTTPException(403, "공유 서버에서는 폴더를 열 수 없습니다. 본인 PC의 로컬 앱을 사용해 주세요")
@@ -984,19 +993,25 @@ def reveal_project_folder(body: ProjectFolderRevealIn, request: Request):
     key_token = active_account.set_override(key)
     uid_token = active_account.set_uid_override(uid)
     try:
-        _require_project_read(request, body.project_id)
+        _require_project_read(request, project_id)
         try:
-            project_folders.open_project_folder(body.project_id, body.folder_path)
+            yield
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         except OSError as exc:
             raise HTTPException(500, "폴더를 열지 못했습니다. 드라이브 연결과 탐색기 실행 권한을 확인해 주세요") from exc
-        return {"ok": True}
     finally:
         active_account.reset_uid_override(uid_token)
         active_account.reset_override(key_token)
+
+
+@router.post("/project-folders/reveal")
+def reveal_project_folder(body: ProjectFolderRevealIn, request: Request):
+    with _local_reveal(request, body.project_id):
+        project_folders.open_project_folder(body.project_id, body.folder_path)
+    return {"ok": True}
 
 
 @router.get("/project-folders")
@@ -1211,16 +1226,21 @@ def list_tasks(
     request: Request,
     workspace_id: Optional[str] = None,
     include_archived: bool = False,
+    response: Response = None,
 ):
     _require_project_read(
         request, project_id, workspace_id, allow_historical=include_archived
     )
     _refresh_isolated_telemetry()
+    comment_viewer = _task_comment_viewer(request)
+    if comment_viewer and response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
     return _visible_tasks(
         request,
         repo_manage.list_tasks(
             project_id, include_archived=include_archived, workspace_id=workspace_id,
             **_task_activity_access(request),
+            **({"comment_viewer_uid": comment_viewer} if comment_viewer else {}),
         ),
     )
 
@@ -1262,6 +1282,7 @@ def list_tasks_batch(
         return {}
     _refresh_isolated_telemetry()
     activity_access = _task_activity_access(request)
+    comment_viewer = _task_comment_viewer(request)
     # 이 표식을 결과 조립보다 먼저 잡아야 이전 결과를 쓰기 완료 뒤의 새 표식으로 캐시하지 않는다.
     response_stamp = repo_manage_tasks._task_cache_stamp()
     can_read_unresolved = not AUTH_ENABLED or rbac.has_global_cap(
@@ -1278,6 +1299,7 @@ def list_tasks_batch(
         str(workspace_id or ""),
         can_read_unresolved,
         gzip_encoded,
+        comment_viewer,
         bool(activity_access["include_activity"]),
         repo_manage_tasks.task_activity_cache_key(
             activity_viewer=activity_access["activity_viewer"],
@@ -1295,7 +1317,8 @@ def list_tasks_batch(
             ),
         )
     result = repo_manage.list_tasks_batch(
-        allowed, include_archived=include_archived, workspace_id=workspace_id, **activity_access
+        allowed, include_archived=include_archived, workspace_id=workspace_id, **activity_access,
+        **({"comment_viewer_uid": comment_viewer} if comment_viewer else {}),
     )
     visible = {
         project_id: _visible_tasks(request, tasks) for project_id, tasks in result.items()
@@ -1660,9 +1683,15 @@ def export_permissions(request, pid):
             raise HTTPException(502, "공유 서버의 저장 권한을 확인할 수 없습니다")
         if "permissions" in response:
             perms = response["permissions"]
-            if not isinstance(perms, dict):
+            keys = ("manage", "final", "edit")
+            if not isinstance(perms, dict) or any(key in perms and not isinstance(perms[key], bool) for key in keys):
                 raise HTTPException(502, "공유 서버의 저장 권한을 확인할 수 없습니다")
-            return {key: perms.get(key) is True for key in ("manage", "final", "edit")}
+            return {key: perms.get(key) is True for key in keys}
+        targets = response.get("targets")
+        if not isinstance(targets, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("gen_id"), str) or not item["gen_id"] for item in targets
+        ):
+            raise HTTPException(502, "공유 서버의 저장 권한을 확인할 수 없습니다")
         manage = _legacy_export_manage(pid)
         return {"manage": manage, "final": manage, "edit": False}
     try:
@@ -1685,7 +1714,7 @@ def _require_export(perms, kind):
 @router.get("/save-finals/targets")
 def save_finals_targets(project_id: str, request: Request, kind: str = "final", permissions_only: bool = False):
     """위임 모드의 판정 권위 API — 로컬 허브가 프록시 미들웨어로 이 경로를 서버에 위임한다
-    (_LOCAL_EXACT 는 /save-finals 본체만이라 하위 경로는 자동 프록시). 서버 DB 기준 사실만."""
+    서버 DB 기준 사실만 반환한다."""
     _require_project_read(request, project_id)
     if kind not in final_export.KINDS:
         raise HTTPException(status_code=400, detail=f"알 수 없는 저장 종류: {kind}")
@@ -2123,17 +2152,95 @@ async def save_finals_cancel(project_id: str, body: SaveFinalsCancelIn, request:
     return {"ok": True}
 
 
+class SaveFinalsRevealIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    project_id: str = Field(min_length=1, max_length=200)
+    gen_id: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/save-finals/reveal")
+def reveal_saved_final(body: SaveFinalsRevealIn, request: Request):
+    with _local_reveal(request, body.project_id):
+        _require_export(export_permissions(request, body.project_id), "final")
+        ids = [body.gen_id]
+        record = repo_manage.export_records(ids, project_id=body.project_id).get(body.gen_id)
+        if record is None:
+            legacy = repo_manage.export_records(ids, project_id=body.project_id, allow_unattributed=True).get(body.gen_id)
+            if legacy and any(
+                item["gen_id"] == body.gen_id
+                for kind in ("final", "shared") for item in _save_finals_facts(body.project_id, kind)[0]
+            ):
+                record = legacy
+        if record is None:
+            raise HTTPException(404, "저장 기록을 찾을 수 없습니다")
+        root = project_folders.render_root_state(body.project_id).get("render_path")
+        if not root:
+            raise HTTPException(404, "저장했던 폴더가 없습니다")
+        render = Path(root)
+        dest = Path(record[0])
+        if not dest.is_relative_to(render) or dest == render or ".." in dest.parts:
+            raise HTTPException(400, "연결된 Render 폴더 밖의 위치는 열 수 없습니다")
+        target = safe_join(render, dest.relative_to(render))
+        if target is None or target == render:
+            raise HTTPException(400, "연결된 Render 폴더 밖의 위치는 열 수 없습니다")
+        if not target.parent.is_dir():
+            raise HTTPException(404, "저장했던 폴더가 없습니다")
+        try:
+            project_folders.reveal_in_explorer(target if target.is_file() else target.parent)
+        except FileNotFoundError as exc:
+            raise OSError("탐색기를 실행할 수 없습니다") from exc
+    return {"ok": True}
+
+
+def _export_presence(render: Optional[Path], paths: list[Path]) -> dict[Path, bool]:
+    if render is None:
+        return {}
+    folders: dict[Path, list[Path]] = {}
+    for path in paths:
+        if path.is_relative_to(render) and ".." not in path.parts and path != render:
+            folders.setdefault(path.parent, []).append(path)
+    presence = {}
+    for folder, files in folders.items():
+        root_was_online = False
+        for retry in (False, True):
+            try:
+                if not folder.resolve().is_relative_to(render):
+                    break
+                with os.scandir(folder) as entries:
+                    names = {entry.name.casefold() for entry in entries if entry.is_file(follow_symlinks=False)}
+            except FileNotFoundError:
+                # NAS 연결이 끊기면 하위 폴더도 없는 것처럼 보인다.
+                try:
+                    root_online = render.is_dir()
+                except OSError:
+                    root_online = False
+                if not retry:
+                    root_was_online = root_online
+                    continue
+                if root_was_online and root_online:
+                    presence.update(dict.fromkeys(files, False))
+            except OSError:
+                pass
+            else:
+                for path in files:
+                    found = path.name.casefold() in names
+                    if found or not retry:
+                        presence[path] = found
+            break
+    return presence
+
+
 @router.get("/save-finals")
 def save_finals_status(project_id: str, request: Request):
     """저장 대상(최종·공유) 미리보기 + 저장 이력(대장). 읽기 전용 — 다운로드/복사 없음.
-    ★`saved` 는 **이 PC 의 저장 대장(DB)** 만 보고 정한다 — 대상마다 NAS 를 확인하면(공유본은 수백 건) 탭을 열 때마다 느리다.
-    디스크에 가는 것은 렌더 폴더 경로 해석 1회와 저장 이력 최근 20건의 파일 확인뿐이다(목적지는 ledger_dest 로 글자만 결합).
-    대장은 저장할 때 적히고, **비교**가 실제 폴더와 맞춘다(있는데 안 적힌 것은 적고, 적혔는데 없는 것은 지운다).
-    그래서 다른 PC 가 저장한 파일·손으로 지운 파일은 비교를 한 번 하기 전까지 여기에 반영되지 않는다. 저장 자체는 언제나 실제 폴더를 확인한다."""
+    saved는 이 PC 대장의 저장 기록, missing은 폴더 목록에서 확인한 누락이다. 비교만 대장을 보정한다."""
     _require_project_read(request, project_id)
-    state = project_folders.render_root_state(project_id)
+    try:
+        state = project_folders.render_root_state(project_id)
+    except OSError:
+        state = {"render_path": "", "error": "렌더 폴더에 접근할 수 없습니다"}
     render_path = state.get("render_path") or ""
-    render = Path(render_path).resolve() if render_path else None  # 해석은 여기서 한 번만 — 대상마다 하면 NAS 왕복이 수백 번이다
+    render = Path(render_path) if render_path else None  # render_root_state가 이미 해석한 경로
     facts, server_outdated, login_required = [], False, False
     try:
         facts, server_outdated = _save_finals_facts(project_id)
@@ -2143,7 +2250,7 @@ def save_finals_status(project_id: str, request: Request):
             raise
         login_required = True
         permissions = None
-    shared_supported, shared_error = not login_required, None
+    shared_supported, shared_error = not (server_outdated or login_required), None
     if not server_outdated and not login_required:
         # 공유 쪽 조회가 실패해도 최종 저장 화면은 그대로 떠야 한다(새 기능의 장애가 기존 기능을 막지 않게 — 코덱스 P1).
         try:
@@ -2153,7 +2260,24 @@ def save_finals_status(project_id: str, request: Request):
         except HTTPException as e:
             shared_supported, shared_error = False, str(e.detail)
             login_required = e.status_code == 401
-    ledger = repo_manage.export_records([t["gen_id"] for t in facts])
+    from ..services import share_commands
+    try:
+        edit_supported = not (login_required or server_outdated) and (
+            not _proxy.proxying() or share_commands.supported(_proxy, edit=True))
+        edit_error = None
+    except HTTPException as exc:
+        login_required = exc.status_code == 401
+        edit_supported, edit_error = False, "공유 서버 연결을 확인해 주세요"
+    if login_required:
+        permissions = {"manage": False, "final": False, "edit": False}
+        edit_error = "공유 서버 로그인이 필요합니다"
+    target_ids = {t["gen_id"] for t in facts}
+    ledger = repo_manage.export_records(target_ids, project_id=project_id, allow_unattributed=True)
+    past = []
+    if shared_supported and not login_required:
+        past = [e for e in repo_manage.list_exports(project_id, limit=-1) if e["gen_id"] not in target_ids]
+    history = past[:20]
+    check = [Path(e["dest_path"]) for e in history]
     targets: list[dict] = []
     for t in facts:
         reason = t.get("reason")
@@ -2162,7 +2286,11 @@ def save_finals_status(project_id: str, request: Request):
         # 저장 불가 사유를 미리 알려 헛클릭 방지(POST 와 같은 판정 순서).
         if not reason:
             if render is None:
-                reason = "렌더 폴더 미연결"
+                if state.get("error") and t["gen_id"] in ledger:
+                    recorded, saved_at = ledger[t["gen_id"]]
+                    saved, shown = True, Path(recorded).name
+                else:
+                    reason = "렌더 폴더 미연결"
             else:
                 dest = project_folders.ledger_dest(
                     render, project_folders.export_folder(t.get("folder_path") or "", t.get("kind")), filename
@@ -2182,7 +2310,9 @@ def save_finals_status(project_id: str, request: Request):
                         and numbered[0].casefold() == export_names.name_base(t.get("folder_path") or "").casefold()
                     ) or (newer is not None and newer[0] == token))  # v2 이름(§7)도 이 컷·종류의 것이면 저장된 것
                     saved_at = recorded_at if saved else None
-                    shown = kept.name if saved and kept is not None else ""
+                    if saved and kept is not None:
+                        shown = kept.name
+                        check.append(kept)
         targets.append(
             {
                 "gen_id": t["gen_id"],
@@ -2196,32 +2326,27 @@ def save_finals_status(project_id: str, request: Request):
                 "reason": reason,  # None=저장 가능, 값 있으면 저장 불가 사유
             }
         )
-    history = [
-        {**e, "exists": Path(e["dest_path"]).exists()}
-        for e in repo_manage.list_exports(project_id)
-    ]
-    from ..services import share_commands
-    try:
-        edit_supported = not (login_required or server_outdated) and (
-            not _proxy.proxying() or share_commands.supported(_proxy, edit=True))
-        edit_error = None
-    except HTTPException as exc:
-        login_required = exc.status_code == 401
-        edit_supported, edit_error = False, "공유 서버 연결을 확인해 주세요"
-    if login_required:
-        permissions = {"manage": False, "final": False, "edit": False}
-        edit_error = "공유 서버 로그인이 필요합니다"
+    presence = _export_presence(render, check)
+    for t in targets:
+        exists = presence.get(Path(ledger[t["gen_id"]][0])) if t["saved"] else None
+        if t["saved"]:
+            t["exists"] = exists
+        t["missing"] = exists is False
+    for entry in history:
+        entry["exists"] = presence.get(Path(entry["dest_path"]))
     return {
         "edit_supported": edit_supported,
         "edit_error": edit_error,
         "render_path": render_path,
         "error": state.get("error"),
         "server_outdated": server_outdated,
+        "login_required": login_required,
         "permissions": permissions,
         "shared_supported": shared_supported,
         "shared_error": shared_error,  # 구서버가 아닌 이유로 공유 목록을 못 읽었을 때의 사유
         "targets": targets,
         "history": history,
+        "history_remaining": len(past) - len(history),
     }
 
 

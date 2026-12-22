@@ -70,6 +70,10 @@ export function cutHasPreview(cut: Cut): boolean {
   return !cut.metadata_only || cut.preview_state === "ready";
 }
 
+export function cutIsHeld(cut: Cut): boolean {
+  return !!cut.shared && !cut.is_final && !!cut.is_held;
+}
+
 export function privateCutLabel(cut: Cut, viewerUid?: string | null): string {
   if (!viewerUid || cut.creator_uid !== viewerUid) return "미공유";
   if (cut.preview_state === "pending") return "로컬 확인 중";

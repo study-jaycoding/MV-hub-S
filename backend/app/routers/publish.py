@@ -39,6 +39,7 @@ from ..repo.share import SHARE_PROJECT_REQUIRED, ShareProjectRequired, project_l
 from ..services import agent_signals, shared_transport, server_relocation
 from ..services.request_guards import require_loopback_browser_request
 from ..services.event_journal import journal_audit_event
+from ..services.resolve_selection_monitor import selection_monitor
 from ..services.share_state_reconciler import kick_share_state_reconciler
 
 router = APIRouter(prefix="/api", tags=["publish"])
@@ -1559,6 +1560,8 @@ def publish_to_shared(body: PublishToSharedIn, request: Request):
                 out.update(blocked=blocked, message=f"{blocked}건: {SHARE_PROJECT_REQUIRED}")
             return out
         r = publish_bundle_to_server(body.gen_ids)
+        if r.remote_accepted:
+            selection_monitor.share_changed()
         return {"ok": True, **r}
 
 
@@ -1653,4 +1656,6 @@ def _publish_folder_pinned(project_id: str, folder_path: str, request: Request) 
         remote = r.get("remote") or {}
         for k in out["remote"]:
             out["remote"][k] += int(remote.get(k) or 0)
+    if out["accepted"] and _proxy.proxying():
+        selection_monitor.share_changed()
     return out

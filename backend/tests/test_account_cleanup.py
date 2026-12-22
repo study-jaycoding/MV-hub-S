@@ -394,6 +394,7 @@ CHECKED_ELSEWHERE = {("team_generation_fact", "account_email"), ("team_generatio
                      ("hf_org_usage_row", "actor_user_id"), ("hf_org_usage_row", "actor_email"),
                      ("hf_org_identity_link", "actor_user_id"), ("hf_org_identity_link", "account_email"),
                      ("hf_org_identity_link", "creator_uid"),
+                     ("resolve_usage_team_report", "account_email"),  # 계정 삭제 때 FK 연쇄 삭제(test_resolve_usage_team)
                      ("trashed", "creator_uid")}
 
 

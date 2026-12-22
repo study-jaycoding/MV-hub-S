@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -16,7 +17,7 @@ from typing import Any, Optional
 from ..db import get_connection, pool_epoch
 from ..db_paths import get_db_path
 from ..task_activity import latest_task_activity_at
-from ._common import new_id
+from ._common import ALERT_COMMENT_JOINS, ALERT_COMMENT_PREDICATE, new_id
 from .identity import resolve_display_names
 from .manage_schema import _ensure_schema, unresolved_workspace_sql
 from .manage_task_activity import (
@@ -755,6 +756,7 @@ def _list_tasks_batch_uncached(
     project_ids: list[str], *, include_archived: bool = False, workspace_id: Optional[str] = None,
     include_activity: bool = False, activity_viewer: Optional[tuple[str, str]] = None,
     activity_read_all: bool = False, preview_owner: Optional[tuple[str, str]] = None,
+    comment_viewer_uid: Optional[str] = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """여러 프로젝트의 작업과 파생값을 한 DB 조회 묶음으로 반환한다.
 
@@ -842,6 +844,7 @@ def _list_tasks_batch_uncached(
         # elapsed 는 raw(NULL 유지) — '없음(NULL)'과 '0초'를 구분해야 manage_hub 폴백이 가능(코덱스).
         metrics_by_gen: dict[str, tuple] = {}   # gen_id -> (credits, elapsed|None)
         comments_by_gen: dict[str, int] = {}    # gen_id -> 코멘트 수
+        unread_by_gen: dict[str, int] = {}
         if all_gen_ids:
             idlist = list(all_gen_ids)
             for id_batch in _batched(idlist):
@@ -853,13 +856,29 @@ def _list_tasks_batch_uncached(
                     id_batch,
                 ):
                     metrics_by_gen[m["gen_id"]] = (m["credits"] or 0, m["elapsed"])
+            # 공개 개수는 콘텐츠 행이 없는 컷에서도 종전대로 세고, 미확인은 카드와 같은 생성물·부모·seen 판정을 쓴다.
+            public_comments = (
+                "SELECT id, gen_id, author, parent_id, is_private FROM generation_comment "
+                "WHERE gen_id IN (SELECT value FROM json_each(?)) AND is_private=0"
+            )
+            gen_ids_json = json.dumps(idlist)
+            if comment_viewer_uid:
                 for c in conn.execute(
-                    # 비공개 코멘트는 팀 통계에 세지 않는다(존재 자체가 개인 정보)
-                    f"SELECT gen_id, COUNT(*) AS c FROM generation_comment "
-                    f"WHERE gen_id IN ({ph}) AND is_private=0 GROUP BY gen_id",
-                    id_batch,
+                    f"WITH public_comments AS ({public_comments}), unread AS ("
+                    f"SELECT c.gen_id, COUNT(*) AS n FROM public_comments c {ALERT_COMMENT_JOINS} "
+                    f"WHERE {ALERT_COMMENT_PREDICATE} GROUP BY c.gen_id) "
+                    "SELECT c.gen_id, COUNT(*) AS n, COALESCE(u.n, 0) AS unread "
+                    "FROM public_comments c LEFT JOIN unread u ON u.gen_id=c.gen_id GROUP BY c.gen_id",
+                    [gen_ids_json, *([comment_viewer_uid] * 4)],
                 ):
-                    comments_by_gen[c["gen_id"]] = c["c"]
+                    comments_by_gen[c["gen_id"]] = c["n"]
+                    unread_by_gen[c["gen_id"]] = c["unread"]
+            else:
+                for c in conn.execute(
+                    f"SELECT gen_id, COUNT(*) AS n FROM ({public_comments}) GROUP BY gen_id",
+                    [gen_ids_json],
+                ):
+                    comments_by_gen[c["gen_id"]] = c["n"]
         # ★생성 소요시간 폴백 — 콘텐츠 DB elapsed 가 없는(NULL) 컷은 manage_hub.db(텔레메트리로
         # 보존된 elapsed)에서 job_id 로 끌어온다. 콘텐츠 push 경로가 elapsed 를 버려서 작업탭이
         # "—" 로 뜨던 문제를 데이터 그대로(허브 큐 생성분만 존재) 채운다. 실패해도 {} 라 안전.
@@ -925,6 +944,8 @@ def _list_tasks_batch_uncached(
             d["credits"] = credits
             d["elapsed"] = elapsed
             d["comment_count"] = cc
+            if comment_viewer_uid:
+                d["comment_unread"] = sum(unread_by_gen.get(gid, 0) for gid in gen_ids)
             # 기간 파생 — 자동 작업의 시작~마감을 연결 컷의 생성일 범위로 표시(DB 미기록, 반환값만).
             # start_date/due_date 는 PM 입력값 그대로 두고, 별도 derived_* 로 내려 프론트가
             # 'PM값 ?? 파생값'으로 표시(코덱스). created_at 은 UTC 시각이라 한국 날짜로 바꿔 쓴다.
@@ -983,6 +1004,8 @@ def _list_tasks_batch_uncached(
                 c["credits"] = metrics_by_gen.get(c["id"], (0, None))[0]
                 c["elapsed"] = elapsed_by_gen.get(c["id"], 0)
                 c["comment_count"] = comments_by_gen.get(c["id"], 0)
+                if comment_viewer_uid:
+                    c["comment_unread"] = unread_by_gen.get(c["id"], 0)
                 if not c.pop("_has_preview_hint", False):
                     c.pop("job_id", None)  # 본인 미리보기 상관키 외에는 응답에 노출하지 않는다.
             d["cuts"] = per_task_cuts[d["id"]]
@@ -1001,6 +1024,7 @@ def list_tasks_batch(
     project_ids: list[str], *, include_archived: bool = False, workspace_id: Optional[str] = None,
     include_activity: bool = False, activity_viewer: Optional[tuple[str, str]] = None,
     activity_read_all: bool = False, preview_owner: Optional[tuple[str, str]] = None,
+    comment_viewer_uid: Optional[str] = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """동일한 동시 작업 조회는 한 번만 계산하고 DB 변경 시 즉시 다시 계산한다.
 
@@ -1013,6 +1037,8 @@ def list_tasks_batch(
         "include_activity": True, "activity_viewer": activity_viewer,
         "activity_read_all": activity_read_all, "preview_owner": preview_owner,
     } if include_activity else {})
+    if comment_viewer_uid:
+        activity_args["comment_viewer_uid"] = comment_viewer_uid
     if not project_ids or _TASK_READ_CACHE_TTL <= 0:
         return _list_tasks_batch_uncached(
             project_ids, include_archived=include_archived, workspace_id=workspace_id, **activity_args,
@@ -1022,6 +1048,7 @@ def list_tasks_batch(
         tuple(project_ids),
         bool(include_archived),
         str(workspace_id or ""),
+        comment_viewer_uid,
         bool(include_activity),
         task_activity_cache_key(
             activity_viewer=activity_viewer, activity_read_all=activity_read_all,
@@ -1071,10 +1098,12 @@ def list_tasks(
     project_id: str, *, include_archived: bool = False, workspace_id: Optional[str] = None,
     include_activity: bool = False, activity_viewer: Optional[tuple[str, str]] = None,
     activity_read_all: bool = False, preview_owner: Optional[tuple[str, str]] = None,
+    comment_viewer_uid: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """단일 프로젝트 호환 API. 실제 조회는 다중 프로젝트 배치 경로를 공유한다."""
     return list_tasks_batch(
         [project_id], include_archived=include_archived, workspace_id=workspace_id,
+        **({"comment_viewer_uid": comment_viewer_uid} if comment_viewer_uid else {}),
         **({"include_activity": True, "activity_viewer": activity_viewer,
             "activity_read_all": activity_read_all, "preview_owner": preview_owner}
            if include_activity else {}),

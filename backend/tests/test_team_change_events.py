@@ -100,6 +100,20 @@ def test_two_authenticated_accounts(server):
     server("POST", path + "unpublish", {})
 
 
+def test_resolve_usage_notifies_only_on_change(server):
+    server("POST", "generations/g/publish", {}, "team_changed")
+    scope = {"device_id": "a" * 32, "resolve_project_id": "r"}
+    path = "share/resolve-usage"
+    rejected = server("POST", path + "/state", {"device_id": "invalid-device", "resolve_project_ids": ["r"]}, failure=True)
+    assert "invalid-device" not in str(rejected)
+    state = server("POST", path + "/state", {"device_id": scope["device_id"], "resolve_project_ids": ["r"]})
+    report = {**scope, "db_generation": state["db_generation"], "project_id": "p", "seq": 1, "generation_ids": ["g"]}
+    server("POST", path, report, "team_changed")
+    server("POST", path, report)
+    server("POST", path, {**report, "seq": 2})
+    server("POST", path, {**report, "seq": 3, "generation_ids": []}, "team_changed")
+
+
 def test_receipt_rollback_replay_and_move(server, monkeypatch):
     from app.repo import share_commands as receipts
     state = server("GET", "share/command-state/g")

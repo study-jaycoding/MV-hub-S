@@ -86,6 +86,7 @@ from ..services import (
     windows_drag,
 )
 from ..services.operational_logging import log_event
+from ..services.project_folders import reveal_in_explorer
 from ..services.path_safety import extended_path, path_comparison_key, safe_join, unc_for_drive
 
 
@@ -2520,22 +2521,7 @@ def reveal_file(body: RevealIn, request: Request):
     if not target or not target.exists():
         raise HTTPException(status_code=404, detail="파일 없음")
     try:
-        if target.is_dir():
-            # 폴더 = 그 안을 연다(다른 탭의 '원본 위치 열기'와 같은 동작). /select 가 없어 인자 리스트로 넘겨도 공백 경로가 안전하다.
-            opener = "explorer" if sys.platform == "win32" else "open" if sys.platform == "darwin" else "xdg-open"
-            subprocess.Popen([opener, str(path_comparison_key(target))])
-        elif sys.platform == "win32":
-            # ★인자 '리스트'로 넘기면 subprocess 가 경로에 공백이 있을 때 "/select,<경로>" 전체를
-            #  통째로 따옴표로 감싸버린다(explorer "/select,C:\My Docs\a.png"). 이 형태는 explorer 가
-            #  파싱 못 해 파일 선택 대신 기본 폴더(문서 등)가 열린다 → "원본을 못 찾는" 증상.
-            #  명령 '문자열'로 넘겨 경로만 따옴표로 감싼(/select,"<경로>") 올바른 형태가 explorer 에
-            #  그대로 전달되게 한다. shell=False 라 파일명 속 &, ^ 등 셸 메타문자도 그대로 리터럴(주입 없음).
-            #  explorer 는 성공해도 종료코드 1 을 반환하므로 검사하지 않음.
-            subprocess.Popen(f'explorer /select,"{path_comparison_key(target)}"')  # 탐색기는 확장 접두를 못 읽는다
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", str(target)])
-        else:
-            subprocess.Popen(["xdg-open", str(target.parent)])
+        reveal_in_explorer(target)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"탐색기 열기 실패: {e}")
     return {"ok": True}
