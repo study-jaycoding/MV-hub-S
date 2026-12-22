@@ -1596,7 +1596,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       </table>
     </div>
     <div className="mtable-table-summary" aria-label="그룹 요약">
-      <div><span>서브</span><strong>{data.console_subs?.length ?? 0}곳</strong></div>
+      <div><span>서브</span><strong>{liveSubs.length}곳</strong></div>
       <div><span>그룹</span><strong>{subTotal(`${groupTotal}개`, !groupTotal)}</strong></div>
       <div><span>그룹에 든 사람</span><strong>{subTotal(`${groupedTotal}명`, !groupedTotal)}</strong></div>
     </div>
@@ -2171,7 +2171,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             </div>
             <div><span>서브 정기 크레딧 합계</span><strong>{subTotal(mainRecurring.size ? [...mainRecurring].map(([period, value]) => `${credits(value)} /${PERIOD_UNIT[period]}`).join(" · ") : "없음", !mainRecurring.size)}</strong></div>
             <div><span>추가 크레딧 합계(전 기간)</span><strong>{subTotal(allTopups.length ? `+${credits(allTopups.reduce((sum, { item }) => sum + item.credits, 0))}` : "없음", !allTopups.length, liveSubs.filter((sub) => !sub.table?.credit))}</strong></div>
-            <div><span>서브</span><strong>{data.console_subs?.length ?? 0}곳</strong></div>
+            <div><span>서브</span><strong>{liveSubs.length}곳</strong></div>
           </div>
         </>
       ) : (

@@ -174,6 +174,7 @@ export function mainSubStates(main: string, ids: string[], tables: SubCreditTabl
 export function mainMembers(rows: MemberTableRow[], projects: { id: string; workspace_id?: string | null }[], subs: SubCreditTable[]): MainMember[] {
   const people = new Map(mainPeople(subs).map((person) => [person.email, person]));
   const missing = subs.filter((sub) => !sub.table).map((sub) => sub.id);
+  const home = new Map(projects.map((project) => [project.id, project.workspace_id]));
   const listed = new Set(rows.map((row) => row.email));
   const extra = [...people.values()].filter((person) => !listed.has(person.email))
     .map(({ name, entries }): MemberTableRow => {
@@ -184,11 +185,14 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
   return [...rows, ...extra].map((source) => {
     const entries = people.get(source.email)?.entries ?? [];
     // 참여는 서브의 줄로 센다(작성자가 다르면 메인 줄에는 없고, 메인 표만 옛것일 수도 있다). 메인 줄은 그 서브의 줄이 없을 때만 쓴다
-    const read = new Set(entries.flatMap((entry) => entry.sub.table?.projects.map((project) => project.id) ?? []));
+    // 메인이 아는 프로젝트는 지금 속한 서브의 줄만 말할 수 있다(다른 서브로 옮긴 직후 옛 서브 표에 남은 참여는 뺀다)
+    const speaks = (entry: MainPersonEntry, id: string) => (home.get(id) || entry.sub.id) === entry.sub.id;
+    const read = new Set(entries.flatMap((entry) => (entry.sub.table?.projects ?? []).filter((project) => speaks(entry, project.id)).map((project) => project.id)));
+    const joined = Object.fromEntries(entries.flatMap((entry) => Object.entries(entry.row.projects).filter(([id]) => speaks(entry, id))));
     // 못 읽은 서브의 프로젝트도 세지 않는다 — 그 서브의 작성자가 메인과 다르면 참여가 아닐 수 있다(속한 곳으로만 보인다)
     const unknown = new Set(projects.filter((project) => missing.includes(project.workspace_id ?? "")).map((project) => project.id));
     const own = Object.fromEntries(Object.entries(source.projects).filter(([id]) => !read.has(id) && !unknown.has(id)));
-    const row = { ...source, projects: Object.assign(own, ...entries.map((entry) => entry.row.projects)) as MemberTableRow["projects"] };
+    const row = { ...source, projects: { ...own, ...joined } };
     const belongs = new Set(entries.map((entry) => entry.sub.id));
     for (const project of projects) if (Object.prototype.hasOwnProperty.call(unknown.has(project.id) ? source.projects : row.projects, project.id)) belongs.add(project.workspace_id ?? "");
     const inOrder = subs.map((sub) => sub.id).filter((id) => belongs.has(id));

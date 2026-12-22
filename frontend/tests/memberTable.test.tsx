@@ -1857,6 +1857,30 @@ it("다시 읽는 사이 다른 서브의 역할을 저장해도, 실패한 서�
   expect(roleButton("b", "B편", "PM").getAttribute("aria-pressed")).toBe("true");
 });
 
+it("프로젝트를 다른 서브로 옮긴 직후, 새 서브를 못 읽었으면 옛 서브의 참여를 세지 않는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", { projects: { pa: ["creator"] } })]), subB: subTable("subB", "B", 1, [row("a@x")]) });
+  const joined = () => host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children[6]!.textContent;
+  expect(joined()).toBe("1개");
+  const answer = mocks.memberTable.getMockImplementation()!;
+  mocks.memberTable.mockImplementation((id?: string) => (id === "subA" ? new Promise(() => {}) : id === "subB" ? Promise.reject(new Error("offline"))
+    : answer(id).then((main: MemberTableData) => ({ ...main, projects: main.projects.map((project) => ({ ...project, workspace_id: "subB", workspace_name: "B" })) }))));
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  expect(joined()).toBe("확인 안 됨");
+  expect(summaryOf("멤버 요약")).toContain("프로젝트 참여확인 안 됨");
+});
+
+it("서브 목록이 비었는데 목록 밖 서브의 프로젝트가 오면 서브 0곳이라 적지 않는다", async () => {
+  await reviewMain({});
+  const answer = mocks.memberTable.getMockImplementation()!;
+  mocks.memberTable.mockImplementation(async (id?: string) => { const main = await answer(id); return { ...main, projects: [{ ...mainTable().projects[0], id: "pb", name: "B편", workspace_id: "subB", workspace_name: "B" }] }; });
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  expect(summaryOf("그룹 요약")).toContain("서브1곳");
+  await openSheet("크레딧 관리"); await settle();
+  const counts = [...host.querySelectorAll(".mtable-table-summary > div")].map((item) => item.textContent);
+  expect(counts).toContain("서브1곳");
+  expect(counts).not.toContain("서브0곳");
+});
+
 it("메인에 바로 속한 프로젝트는 참여하지 않은 사람에게도 펼친 칸에서 역할을 줄 수 있다", async () => {
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x"), row("only@x")]) }); // only 는 메인 명단에 없다(가입 전)
   const answer = mocks.memberTable.getMockImplementation()!;
