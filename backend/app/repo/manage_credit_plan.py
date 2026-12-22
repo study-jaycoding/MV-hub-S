@@ -957,8 +957,10 @@ def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, usage, 
         period = _group_period(group) if group else "month"
         start, end = period_start(today, period, anchor), period_end(today, period, anchor)
         if group and emails != grouped:
-            outside = range_usage(usage, workspace_id, emails - grouped, start, end)
-            if outside["used"] or outside["unknown_count"]:
+            # 그룹 밖 계정의 기간은 충전 달이다(그룹 없음 줄과 같다) — 하루·주 한도라도 이번 달에 썼으면 하나로 정할 수 없다
+            month = (period_start(today, "month", anchor), period_end(today, "month", anchor))
+            outside = [range_usage(usage, workspace_id, emails - grouped, *window) for window in ((start, end), month)]
+            if any(item["used"] or item["unknown_count"] for item in outside):
                 continue
         counted = grouped or emails
         spent = range_usage(usage, workspace_id, counted, start, end)

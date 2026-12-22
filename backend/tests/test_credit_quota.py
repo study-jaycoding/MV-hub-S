@@ -245,6 +245,19 @@ class CreditQuotaTests(unittest.TestCase):
         row = next(m for m in plan_repo.plan_view("ws1")["members"] if m["creator_uid"] == "u_a")
         self.assertEqual((row["quota"], row["quota_source"], row["used_period"]), (1000, "auto", 100))
 
+    def test_ungrouped_account_used_earlier_this_month_blocks_a_daily_share(self) -> None:
+        """하루 한도 그룹의 계정과 그룹 없는 계정을 함께 쓰는 사람 — 그룹 없는 쪽은 충전 달로 센다. 어제만 썼어도 한도를 하나로 정할 수 없다."""
+        kst = datetime.now(timezone(timedelta(hours=9)))
+        self._group(1000, ["a@x"], period="day")
+        with db.get_connection() as conn:  # 어제가 늘 이번 충전 달에 들게 한다
+            conn.execute("UPDATE workspace_credit_plan SET topup_day=? WHERE workspace_id='ws1'", (min((kst - timedelta(days=10)).day, 28),))
+        manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])
+        self.assertIn("u_a", [m["creator_uid"] for m in plan_repo.plan_view("ws1")["members"]])
+        manage_db.upsert_facts("a2@x", "u_a", [{**_fact("g2", "a2@x", "u_a", 5), "created_at": _iso(-1)}])
+        view = plan_repo.plan_view("ws1")
+        self.assertEqual(view["unassigned"]["used_month"], 5)
+        self.assertNotIn("u_a", [m["creator_uid"] for m in view["members"]])
+
     def test_unassigned_row_filters_people_without_a_group(self) -> None:
         """'그룹 없음' 줄 — 배정된 사람은 빠지고, 그룹 사용 + 그룹 없음 사용 = 전체. 전원 배정이면 빈 결과(전체로 새지 않음)."""
         s = self._group(1000, ["a@x"])

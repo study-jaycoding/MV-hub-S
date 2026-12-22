@@ -1484,7 +1484,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           const entry = member.entries.find((item) => item.sub.id === id);
           // 작성자·잠금은 서브마다 다를 수 있다 — 그 서브의 줄을 읽었을 때만 그 줄로 보이고 저장한다(메인 줄로 대신하지 않는다)
           const sub = liveSubs.find((item) => item.id === id);
-          const roleRow = entry?.row ?? (sub ? null : member.row);
+          const roleRow = entry?.row ?? (id === workspaceId ? member.row : null);
           const projects = activeProjects.filter((project) => (project.workspace_id ?? "") === id);
           return (
             <tr key={id}>

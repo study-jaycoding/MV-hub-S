@@ -1544,7 +1544,7 @@ it("메인 멤버 시트 = 한 줄 요약 + 펼치기 — 서브마다 그룹 �
   expect(people()).toEqual([
     ["a@x", "—", "AB1곳 제외", "1개 이상", "1개 이상"], // 못 읽은 서브에서는 어떤지 모른다
     ["b@x", "—", "B1곳 제외", "확인 안 됨", "1개 이상"], // 못 읽은 서브의 줄에만 참여가 있을 수 있다
-    ["c@x", "—", "C1곳 제외", "1개 이상", "확인 안 됨"],
+    ["c@x", "—", "C1곳 제외", "확인 안 됨", "확인 안 됨"], // 메인 줄의 참여도 못 읽은 서브의 것이면 세지 않는다
     ["d@x", "확인 전", "A1곳 제외", "확인 안 됨", "확인 안 됨"],
     ["new@x", "—", "B1곳 제외", "확인 안 됨", "확인 안 됨"], // 메인 표에 없는 사람도 빠지지 않는다
   ]);
@@ -1799,6 +1799,14 @@ it("메인에만 있는 계정을 추가한 뒤 메인 다시 읽기가 실패�
   expect(summaryOf("멤버 요약")).toContain("프로젝트 참여1명");
 });
 
+it("서브 목록에 없는 워크스페이스의 프로젝트는 메인 줄의 작성자로 역할을 저장하지 않는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) }, [row("a@x", { projects: { pb: ["creator"] } })]); // pb 는 목록에 없는 subB 의 것
+  await unfold("a");
+  const line = [...host.querySelectorAll('table[aria-label="a 서브별 참여"] > tbody > tr')].find((tr) => tr.children[0].textContent === "B")!;
+  expect(line.querySelector("button")).toBeNull();
+  expect(line.textContent).toContain("바꿀 수 없습니다");
+});
+
 it("메인에 바로 속한 프로젝트는 참여하지 않은 사람에게도 펼친 칸에서 역할을 줄 수 있다", async () => {
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x"), row("only@x")]) }); // only 는 메인 명단에 없다(가입 전)
   const answer = mocks.memberTable.getMockImplementation()!;
@@ -1861,7 +1869,7 @@ it("서브를 읽은 뒤 생긴 프로젝트의 역할은 옛 서브 줄의 빈 
   await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
   // 새 프로젝트를 모르는 서브 표는 옛것이다 — 새로 읽을 때까지 그 서브는 읽는 중이고, 역할 단추도 없다
   const joined = () => host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children[6]!.textContent;
-  expect(joined()).toBe("1개 이상");
+  expect(joined()).toBe("불러오는 중");
   expect(host.querySelector('table[aria-label="a 서브별 참여"]')!.textContent).toContain("불러오는 중");
   expect(host.querySelector('table[aria-label="a 서브별 참여"] button.mtable-chip')).toBeNull();
   // 메인 줄에 참여가 없어도(작성자가 다르다) 없음·0명으로 단정하지 않는다
