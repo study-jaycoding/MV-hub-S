@@ -1733,14 +1733,17 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 .mtable-table-summary span { color: var(--muted); font-size: 10.5px; }
 .mtable-table-summary strong { color: #b7bec8; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .mtable-credit-plus { color: var(--accent); font-weight: 700; }
+/* 맨 윗줄 — 왼쪽 탭, 오른쪽 끝 표 단추·검색. 좁으면 도구가 아랫줄로 내려간다 */
+.mtable-top { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 6px 10px; border-bottom: 1px solid var(--usage-line); }
+.mtable-top-tools { display: flex; align-items: center; margin-left: auto; padding-bottom: 6px; }
 .mtable-sheets { display: flex; gap: 2px; }
 .mtable-sheets button {
-  padding: 7px 16px; border: 1px solid var(--usage-line); border-top: 0; border-radius: 0 0 8px 8px;
+  padding: 7px 16px; border: 1px solid var(--usage-line); border-bottom: 0; border-radius: 8px 8px 0 0;
   background: #0e1012; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
 }
 .mtable-sheets button:hover { color: var(--text); }
 .mtable-sheets button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.mtable-sheets button.on { background: var(--usage-card); color: var(--text); font-weight: 700; box-shadow: inset 0 -2px 0 var(--accent); }
+.mtable-sheets button.on { background: var(--usage-card); color: var(--text); font-weight: 700; box-shadow: inset 0 2px 0 var(--accent); }
 
 @media (max-width: 720px) {
   .mtable-member-add-project { grid-template-columns: minmax(220px, 1fr) auto; }
