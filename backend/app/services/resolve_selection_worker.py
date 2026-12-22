@@ -205,7 +205,7 @@ class UsageScan:
                 for index in range(1, _count(timeline.GetTrackCount(kind)) + 1):
                     for item in _strict_list(lambda: timeline.GetItemListInTrack(kind, index)):
                         clip = item.GetMediaPoolItem()
-                        held[_uid(clip) if clip else ""] += 1
+                        held[_uid(clip) if clip else f"item:{_uid(item)}"] += 1  # 풀에 없는 항목(제목 등)은 바뀐 것을 알게 항목마다 센다
                         yield
                     yield
             return _uid(timeline), held

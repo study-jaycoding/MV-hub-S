@@ -868,7 +868,8 @@ def live(monkeypatch):
         timeline = SimpleNamespace(
             GetUniqueId=lambda: world.id, GetTrackCount=lambda kind: len(world.tracks[kind]),
             GetItemListInTrack=lambda kind, index: (
-                [SimpleNamespace(GetMediaPoolItem=lambda clip=clip: clip) for clip in world.placed]
+                [SimpleNamespace(GetMediaPoolItem=lambda clip=clip: None if isinstance(clip, str) else clip, GetUniqueId=lambda clip=clip: f"item-{clip}")
+                 for clip in world.placed]
                 if world.placed is not None and (kind, index) == ("video", 1) else [None] * world.tracks[kind][index - 1]))
         project.GetCurrentTimeline = lambda: timeline
         project.GetTimelineCount = lambda: world.total
@@ -1390,9 +1391,9 @@ def test_random_edits_never_remove_a_used_mark(saved):
 
 
 def lay(here, elsewhere=(), wrong=()):
-    """지금 타임라인에 놓인 클립(None = 자막 같은 항목)과 다른 곳에서 쓰는 클립. wrong = 사용을 0 으로 잘못 읽는 클립."""
+    """지금 타임라인에 놓인 클립(None·글자 = 자막 같은 항목)과 다른 곳에서 쓰는 클립. wrong = 사용을 0 으로 잘못 읽는 클립."""
     def edit(world):
-        world.placed = [None if n is None else world.clips[n] for n in here]
+        world.placed = [world.clips[n] if isinstance(n, int) else n for n in here]
         for n, clip in enumerate(world.clips[:5]):
             clip.usage = "0" if n in wrong else str([*here, *elsewhere].count(n))
     return edit
@@ -1414,6 +1415,7 @@ def test_a_clearly_removed_clip_loses_its_mark_quickly(saved):
     (lay([0, 1]), [(8.1, lay([1, 4], [0], wrong=[0])), (10.3, lay([1, 4], [0]))]),
     (lay([0, 1]), [(8.1, lay([1, None], [0], wrong=[0])), (10.3, lay([1, None], [0]))]),
     (lay([0, 1, 2]), [(8.1, lay([0, 1], wrong=[0])), (10.3, lay([0, 1]))]),  # 다른 것을 뺄 때 0 으로 잘못 읽는다
+    (lay([0, 1, "a"]), [(8.1, lay([1, "b"], [0], wrong=[0])), (10.3, lay([1, "b"], [0]))]),  # 풀에 없는 항목도 다른 것으로 바뀌었다
     (lay([0, 1]), [(8.1, lay([1])), (8.35, lay([0, 1]))]),  # 바로 되돌린다
     (lay([0, 1]), [(8.1, lay([1], [0], wrong=[0])), (8.35, lay([1], [0]))]),
     (lay([0, 1]), [(8.1, lay([1])), (8.35, lay([0, 1], wrong=[0])), (10.3, lay([0, 1]))]),  # 되돌렸는데 사용은 아직 0
@@ -1884,6 +1886,16 @@ def test_put_back_overwritten_by_another_project_keeps_the_mark(store, clock, ba
     assert store._usage_next[0]["resolve_project_id"] == "other"
     accept(store, report(items=[]), (6.2, 6.3))
     assert usage()["keys"] == ([["p", "job"]] if back else [])
+
+
+def test_put_back_that_only_adds_another_unknown_item_keeps_the_mark(store, clock):
+    # 다시 놓은 클립의 이름표가 아직 안 읽혀, 이미 있던 못 알아본 항목과 같은 경로로 하나 더 보인다.
+    one, unknown = {"file_path": "", "generation_id": "local"}, {"file_path": "C:/x/a.mp4"}
+    accept(store, report(items=[one, unknown]), (0.0, 0.1))
+    accept(store, report(items=[unknown]), (3.1, 3.2))
+    store._usage_next = report(items=[unknown, unknown]), None, False, None
+    accept(store, report(items=[unknown]), (6.2, 6.3))
+    assert usage()["keys"] == [["p", "job"]]
 
 
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
