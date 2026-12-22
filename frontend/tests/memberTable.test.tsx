@@ -1876,11 +1876,15 @@ it.each([
   expect(mocks.setProjectRoles).not.toHaveBeenCalled();
 });
 
-it("메인에서 추가 창을 연 뒤 메인·서브 명단에서 사라진 계정은 추가하지 않는다", async () => {
+it.each([
+  ["메인·서브 명단에서 사라진", [], []],
+  ["메인 명단에서 사라지고 서브에만 남은", [], [row("a@x", { status: null })]],
+  ["승인이 풀린", [row("a@x", { status: "pending" })], [row("a@x", { status: "pending" })]],
+] as const)("메인에서 추가 창을 연 뒤 %s 계정은 추가하지 않는다", async (_label, mainRows, subRows) => {
   mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
   await reviewMain({ subA: subTable("subA", "A", 1, []) }, [row("a@x")]);
   await openMemberAdd();
-  await reviewMain({ subA: subTable("subA", "A", 1, []) }, []);
+  await reviewMain({ subA: subTable("subA", "A", 1, [...subRows]) }, [...mainRows]);
   await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={9} />); }); await settle();
   expect(host.querySelector<HTMLButtonElement>("button.mtable-add")!.disabled).toBe(true);
   await submitMemberAdd();

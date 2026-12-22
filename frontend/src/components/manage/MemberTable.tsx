@@ -924,7 +924,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     saveRoles(uid, project, row.name, base, roles);
   };
   /** 이 프로젝트에 추가할 수 있는 계정 — 그 프로젝트가 속한 표의 줄(없으면 메인 줄)과 작성자가 맞고, 참여 중도 확인 안 됨도 아닌 계정.
-   *  그 서브를 못 읽었으면 대조할 수 없어 비운다. 메인은 가입 계정을 모두 실으므로 어느 표에도 없으면 뺀다 */
+   *  그 서브를 못 읽었으면 대조할 수 없어 비운다. 메인 명단은 가입 계정을 모두 실으므로 거기 없으면(서브에만 남았어도) 뺀다 */
   const unreadHome = (projectId: string) => {
     const home = data?.projects.find((project) => project.id === projectId)?.workspace_id;
     return data?.console_subs ? mainSubStates(workspaceId, data.console_subs, subTables, data.projects).find((sub) => sub.id === home && !sub.table) : undefined;
@@ -935,7 +935,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const rows = (data.console_subs && subTables?.find((sub) => sub.id === home)?.table?.rows) || data.rows;
     return options.filter((member) => {
       const row = [...rows, ...data.rows].find((item) => item.email === member.email);
-      return (row ? row.uid === member.uid && row.project_editable : !data.console_subs)
+      const account = data.rows.find((item) => item.email === member.email); // 창을 연 뒤 가입 자격이 바뀌었을 수 있다
+      return (account ? account.status === "approved" : !data.console_subs)
+        && (!row || (row.uid === member.uid && row.project_editable))
         && ![...rows, ...data.rows].some((item) => item.uid === member.uid && Object.prototype.hasOwnProperty.call(item.projects, projectId))
         && !unreadRoles.some((cell) => cell.uid === member.uid && cell.projectId === projectId);
     });

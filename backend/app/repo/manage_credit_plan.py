@@ -941,11 +941,14 @@ def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, usage, 
             people = {fallback}
         people_of[email] = people
     by_uid: dict[str, set[str]] = {}
+    # 섞인 주소가 이 공간에 없는 계정이어도 그 사람을 찾는다(줄은 만들지 않는다)
+    registered = {a["email"]: {a["creator_uid"]} for a in usage.accounts if a["creator_uid"]}
     unclear: set[str] = set()
     for email, people in people_of.items():
         if len(people) > 1 or any("@" in uid for uid in people):
             # 남의 주소로 된 uid 는 (제 주소와 섞였든 혼자든) 그 주소의 계정을 쓰는 사람도 가리킨다
-            unclear |= people.union(*(people_of.get(uid.removeprefix("acct:"), set()) for uid in people))
+            addresses = {uid.removeprefix("acct:") for uid in people}
+            unclear |= people.union(*(source.get(address, set()) for address in addresses for source in (people_of, registered)))
         for uid in people:
             if "@" not in uid:  # 주소가 드러나는 uid 는 응답에 싣지 않는다
                 by_uid.setdefault(uid, set()).add(email)
