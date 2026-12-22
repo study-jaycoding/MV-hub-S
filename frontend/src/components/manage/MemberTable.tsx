@@ -47,6 +47,7 @@ import {
   creditAccessors,
   fillReorder,
   mainMembers,
+  mainSubStates,
   mainPeople,
   groupAssignBody,
   groupColorBody,
@@ -128,7 +129,7 @@ interface PlanningDraft {
 }
 
 /** 바꾼 프로젝트 역할 한 칸 — roles 가 비면 프로젝트에서 뺀 것 */
-interface RoleEdit { uid: string; projectId: string; roles: string[]; failed: boolean }
+interface RoleEdit { uid: string; projectId: string; roles: string[] }
 
 // 렌더 폴더 칸 — 이 PC 설정(서브스페이스 폴더 창과 같은 API·규칙)
 interface FolderCell { root: string; initial: string; selected: string; state: "loading" | "ready" | "saving" | "saved" | "error"; error?: string }
@@ -367,22 +368,16 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const t = useT();
   const conflict = useManageEditConflict();
   const [readData, setData] = useState<MemberTableData | null>(null); // 서버에서 읽은 값 — 바꾼 역할은 여기에 섞지 않는다(아래 roleEdits)
-  // 바꾼 프로젝트 역할 — 저장이 모두 끝난 뒤 떠난 새 조회가 올 때까지 읽은 값 위에 얹는다. 저장이 실패하면 서버 값을 알 수 없으므로
-  // 얹지 않고 그 칸을 새로 읽을 때까지 잠근다(목록 전체를 보내는 저장이라 옛 목록에서 고치면 남의 역할까지 지운다).
-  const [roleEdits, setRoleEditsState] = useState<RoleEdit[]>([]);
-  const roleEditsRef = useRef(roleEdits); // 줄에서 꺼내 보내기 직전에도 지금 값을 본다
-  const setRoleEdits = useCallback((update: (edits: RoleEdit[]) => RoleEdit[]) => {
-    roleEditsRef.current = update(roleEditsRef.current);
-    setRoleEditsState(roleEditsRef.current);
-  }, []);
+  // 바꾼 프로젝트 역할 — 저장이 모두 끝난 뒤 떠난 새 조회가 올 때까지 읽은 값 위에 얹는다(보이는 값 = 다음 저장의 기준, 맞는지는 saveRoles 가 서버와 대조한다)
+  const [roleEdits, setRoleEdits] = useState<RoleEdit[]>([]);
   const withRoleEdits = <T extends { rows: MemberTableRow[] }>(source: T): T => ({
-    ...source, rows: roleEdits.reduce((rows, edit) => (edit.failed ? rows : applyProjectRoles(rows, edit.uid, edit.projectId, edit.roles)), source.rows),
+    ...source, rows: roleEdits.reduce((rows, edit) => applyProjectRoles(rows, edit.uid, edit.projectId, edit.roles), source.rows),
   });
   const data = readData && withRoleEdits(readData);
   const settleRoleEdits = useCallback((projectIds: string[]) => setRoleEdits((current) => {
     const next = current.filter((edit) => !projectIds.includes(edit.projectId));
     return next.length === current.length ? current : next;
-  }), [setRoleEdits]);
+  }), []);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
   const [query, setQuery] = useState("");
@@ -512,7 +507,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const epoch = epochRef.current; // 저장이 걸리기 전에 떠난 조회는 버린다 — 저장이 끝나면 메인 표와 함께 다시 읽는다
     const saved = savingRef.current === 0;
     const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
-    if (!mainSubs?.length) { setSubTables(mainSubs ? [] : null); return; } // 연결된 서브 0개 = 빈 합본(로딩 아님 — Codex 코드 리뷰)
+    if (!mainSubs?.length) { setSubTables(null); return; }
     void Promise.allSettled(mainSubs.map((id) => manageApi.memberTable(id))).then((settled) => {
       if (subRequestRef.current !== requestId || epochRef.current !== epoch || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken()) return;
       if (saved) settleRoleEdits(settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])));
@@ -878,21 +873,23 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     });
   };
 
-  const roleFailed = (uid: string | null, projectId: string) => roleEditsRef.current.some((edit) => edit.failed && edit.uid === uid && edit.projectId === projectId);
-  /** 이 표에서 프로젝트 역할을 보내는 한 곳(역할 단추 · 멤버 추가). 목록 전체를 보내므로 앞의 저장이 실패한 칸은 새로 읽을 때까지
-   *  줄 세우지도, 이미 줄 서 있던 것을 보내지도 않는다. */
-  const saveRoles = (uid: string, project: { id: string; name: string }, name: string, roles: string[],
-    { check, done, fail }: { check?: () => Promise<void>; done?: () => void; fail?: (reason: unknown) => void } = {}) => {
-    const setEdit = (failed: boolean) => setRoleEdits((edits) => [...edits.filter((edit) => edit.uid !== uid || edit.projectId !== project.id), { uid, projectId: project.id, roles, failed }]);
-    setEdit(false);
+  /** 이 표에서 프로젝트 역할을 보내는 한 곳(역할 단추 · 멤버 추가). 목록 전체를 덮어쓰는 저장이라, 보내기 직전에 서버의 지금 역할을 읽어
+   *  화면이 기준으로 삼은 역할(base, null = 참여 안 함)과 다르면 보내지 않는다. 앞의 저장이 실패했거나 화면이 오래된 경우가 모두 여기서 걸린다.
+   *  shortcut: 읽기와 저장 사이에 다른 사람이 같은 칸을 바꾸면 덮는다, 문제가 되면 서버 저장에 기준 역할을 함께 보낸다 */
+  const saveRoles = (uid: string, project: { id: string; name: string }, name: string, base: string[] | null, roles: string[],
+    { done, fail }: { done?: () => void; fail?: (reason: unknown) => void } = {}) => {
+    const dropEdit = (edits: RoleEdit[]) => edits.filter((edit) => edit.uid !== uid || edit.projectId !== project.id);
+    setRoleEdits((edits) => [...dropEdit(edits), { uid, projectId: project.id, roles }]);
     save(async () => {
       try {
-        if (roleFailed(uid, project.id)) throw new Error("앞의 역할 저장이 실패해 보내지 않았습니다.");
-        await check?.();
+        const now = (await api.projectMembers(project.id)).find((member) => member.uid === uid)?.roles ?? null;
+        if ((now && [...now].sort().join()) !== (base && [...base].sort().join())) {
+          throw new Error(base ? "그사이 역할이 바뀌어 보내지 않았습니다. 새로 읽은 값에서 다시 골라 주세요." : "이미 이 프로젝트에 참여한 계정입니다. 표에서 역할을 바꿔 주세요.");
+        }
         if (roles.length) await api.setProjectRoles(project.id, uid, roles);
         else await api.removeProjectMember(project.id, uid);
       } catch (reason) {
-        setEdit(true);
+        setRoleEdits(dropEdit);
         fail?.(reason);
         throw reason;
       }
@@ -902,12 +899,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   };
   const toggleRole = (row: MemberTableRow, project: { id: string; name: string }, role: string) => {
     const uid = row.uid;
-    if (!data || !inScope || !uid || roleFailed(uid, project.id)) return;
-    const current = row.projects[project.id] || [];
+    if (!data || !inScope || !uid) return;
+    const base = row.projects[project.id] ?? null;
+    const current = base ?? [];
     const roles = current.includes(role) ? current.filter((item) => item !== role) : [...current, role];
     // 마지막 역할을 빼면 프로젝트에서 제거 — 제거 기록이 남아 워크스페이스 자동 편입이 되살리지 못한다.
     if (!roles.length && !window.confirm(`${row.name} 님을 '${project.name}' 에서 뺄까요?\n자동 편입으로는 다시 들어오지 않습니다(역할을 다시 주면 돌아옵니다).`)) return;
-    saveRoles(uid, project, row.name, roles);
+    saveRoles(uid, project, row.name, base, roles);
   };
   const availableMembers = (options: Member[], projectId: string) => options.filter((member) =>
     !data?.rows.some((row) => row.uid === member.uid && Object.prototype.hasOwnProperty.call(row.projects, projectId))
@@ -964,21 +962,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const pending = memberAdd;
     const member = pending.options.find((item) => item.uid === pending.uid);
     const project = data?.projects.find((item) => item.id === pending.projectId);
-    // 창을 연 사이 저장이 실패했거나 표에서 이미 역할을 받은 계정이면 보내지 않는다 — 목록 전체를 덮어쓴다
-    const blocked = roleFailed(pending.uid, pending.projectId) ? "앞의 역할 저장이 실패했습니다. 표를 새로 읽은 뒤 추가해 주세요."
-      : !member || !availableMembers([member], pending.projectId).length ? "이미 이 프로젝트에 참여한 계정입니다. 표에서 역할을 바꿔 주세요." : "";
-    if (blocked) { setMemberAdd({ ...pending, error: blocked }); return; }
     setMemberAdd({ ...pending, saving: true, error: "" });
-    saveRoles(pending.uid, { id: pending.projectId, name: project?.name ?? "프로젝트" }, member?.name || member?.email || pending.uid, pending.roles,
-      {
-        // 화면의 목록은 오래됐을 수 있다 — 보내기 직전에 서버의 참여자를 읽는다(못 읽어도 보내지 않는다).
-        // shortcut: 읽기와 저장 사이에 다른 사람이 같은 계정을 넣으면 덮는다, 문제가 되면 서버에 '없을 때만 추가'를 둔다
-        check: async () => {
-          if ((await api.projectMembers(pending.projectId)).some((item) => item.uid === pending.uid)) throw new Error("이미 이 프로젝트에 참여한 계정입니다. 표에서 역할을 바꿔 주세요.");
-        },
-        done: () => setMemberAdd(null),
-        fail: (reason) => setMemberAdd((current) => current ? { ...current, saving: false, error: `멤버를 추가하지 못했습니다. ${errorText(reason)}` } : current),
-      });
+    saveRoles(pending.uid, { id: pending.projectId, name: project?.name ?? "프로젝트" }, member?.name || member?.email || pending.uid, null, pending.roles, {
+      done: () => setMemberAdd(null),
+      fail: (reason) => setMemberAdd((current) => current ? { ...current, saving: false, error: `멤버를 추가하지 못했습니다. ${errorText(reason)}` } : current),
+    });
   };
   const setEdits = (update: (edits: Record<string, PlanningDraft>) => Record<string, PlanningDraft>) => {
     planningEditsRef.current = update(planningEditsRef.current);
@@ -1195,26 +1183,32 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const mainFilter = sheet === "members" ? filters.members : filters.credits;
   const subName = (sub: SubCreditTable) => sub.table?.console_limit?.workspace_name
     ?? data.projects.find((project) => project.workspace_id === sub.id)?.workspace_name ?? sub.id;
-  // 지금 메인 목록에 있는 서브만(다시 읽는 사이 내린 서브의 옛 합본은 빼고), 고른 서브가 목록에서 빠졌으면 전체로
-  const liveSubs = (subTables ?? []).filter((sub) => data.console_subs?.includes(sub.id))
+  // 지금 메인 목록의 서브마다 읽음·읽는 중·못 읽음(내린 서브의 옛 합본은 빠진다). 고른 서브가 목록에서 빠졌으면 전체로
+  const liveSubs = mainSubStates(data.console_subs ?? [], subTables)
     .map((sub) => (roleEdits.length && sub.table ? { ...sub, table: withRoleEdits(sub.table) } : sub));
+  const unreadSubs = liveSubs.filter((sub) => !sub.table);
+  const unreadText = (subs: SubCreditTable[]) => (subs.some((sub) => sub.loading) ? "불러오는 중" : "확인 안 됨");
+  const unreadNote = (subs: SubCreditTable[]) => `${subs.length}곳 ${subs.some((sub) => sub.loading) ? "불러오는 중" : "제외"}`;
+  // 서브를 더한 값 — 못 읽은 서브가 있으면 0·'없음'이라고 하지 않고, 더한 값에는 뺀 곳 수를 적는다
+  const subTotal = (value: string, empty: boolean, missing = unreadSubs) => (!missing.length ? value : empty ? unreadText(missing) : `${value} (${unreadNote(missing)})`);
   const subFilter = liveSubs.some((sub) => sub.id === mainFilter.sub) ? mainFilter.sub : "";
   const shownSubs = liveSubs.filter((sub) => !subFilter || sub.id === subFilter);
   const mainGroupFilter = mainFilter.group === UNASSIGNED || shownSubs.some((sub) => sub.table?.groups.some((group) => group.id === mainFilter.group))
     ? mainFilter.group : "";
-  // 크레딧을 읽은 서브만 더한다(못 읽은 서브는 따로 줄)
+  // 크레딧을 읽은 서브만 더한다(못 읽은 서브는 따로 줄). 못 읽은 서브에 누가 있는지 모르므로 개인 값의 '없음'·0 도 확인 안 됨이다
+  const creditUnread = shownSubs.filter((sub) => !sub.table?.credit);
   const mainPersons = mainCredit ? mainPeople(shownSubs.filter((sub) => sub.table?.credit)).filter((person) =>
     person.entries.some((entry) => matchesMemberQuery(entry.row, query))
-    && (mainGroupFilter === UNASSIGNED ? !person.grouped : !mainGroupFilter || person.entries.some((entry) => entry.row.group_id === mainGroupFilter))
-    && usagePass(person.used)) : [];
-  const failedSubs = shownSubs.filter((sub) => !sub.table?.credit);
+    && (mainGroupFilter === UNASSIGNED ? !person.grouped && !creditUnread.length : !mainGroupFilter || person.entries.some((entry) => entry.row.group_id === mainGroupFilter))
+    && usagePass(person.used) && !(filters.credits.usage === "unused" && creditUnread.length)) : [];
+  const orUnread = (known: boolean, text: ReactNode) => (known || !creditUnread.length ? text : <span className="mtable-muted">{unreadText(creditUnread)}</span>);
   // 멤버 시트 — 서브 하나에 한 줄(그룹 현황)·사람 하나에 한 줄. 그룹 현황과 합계는 필터와 무관하게 전체 기준이다.
-  const members = mainMemberSheet ? mainMembers(data.rows, activeProjects, liveSubs, subTables !== null) : [];
+  const members = mainMemberSheet ? mainMembers(data.rows, activeProjects, liveSubs) : [];
   const shownMembers = members.filter((member) => accountPass(member.row)
     && (!subFilter || member.places.includes(subFilter))
     && (mainGroupFilter === UNASSIGNED
       // 서브를 골랐으면 그 서브의 배정만 본다(못 읽은 서브는 '없음'이라고 할 수 없다)
-      ? (subFilter ? !member.lost.includes(subFilter) && !member.entries.some((entry) => entry.sub.id === subFilter && entry.group) : member.groupCount === 0)
+      ? (subFilter ? !member.unread.includes(subFilter) && !member.entries.some((entry) => entry.sub.id === subFilter && entry.group) : member.groupCount === 0)
       : !mainGroupFilter || member.entries.some((entry) => entry.row.group_id === mainGroupFilter)));
   const placeName = (id: string) => {
     const sub = liveSubs.find((item) => item.id === id);
@@ -1236,9 +1230,6 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     .flatMap((sub) => (sub.table?.credit?.topups ?? []).map((item) => ({ sub, item })))
     .sort((a, b) => b.item.day.localeCompare(a.item.day));
   const mainTopups = allTopups.filter(({ sub }) => shownSubs.includes(sub)); // 기록 표만 서브 필터를 따른다 — 합계는 전체 기준
-  // 서브를 더한 합계 — 못 읽은 서브가 있으면 0·'없음'이라고 하지 않고, 더한 값에는 뺀 곳 수를 적는다
-  const subTotal = (value: string, empty: boolean, missing = liveSubs.filter((sub) => !sub.table).length) =>
-    !subTables ? "불러오는 중" : !missing ? value : empty ? "확인 안 됨" : `${value} (${missing}곳 제외)`;
   const mainRecurring = new Map<LimitPeriod, number>(); // 서브 정기 크레딧 합계 — 주기가 다르면 주기별로
   for (const sub of liveSubs) {
     const limit = sub.table?.console_limit;
@@ -1400,8 +1391,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                 type="button"
                 className={"mtable-chip role-" + role + (on ? "" : " off")}
                 aria-pressed={on}
-                disabled={roleFailed(row.uid, project.id)}
-                title={roleFailed(row.uid, project.id) ? "저장하지 못했습니다 — 표를 새로 읽은 뒤 고칠 수 있습니다" : PROJECT_ROLE_LABEL[role] + (row.linked_accounts > 1 ? ` — 같은 사람의 계정 ${row.linked_accounts}개에 함께 적용됩니다` : "")}
+                title={PROJECT_ROLE_LABEL[role] + (row.linked_accounts > 1 ? ` — 같은 사람의 계정 ${row.linked_accounts}개에 함께 적용됩니다` : "")}
                 onClick={() => toggleRole(row, project, role)}
               >
                 {short(PROJECT_ROLE_LABEL[role], role)}
@@ -1451,12 +1441,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   );
   const groupCreditText = (group: MemberTableGroup | undefined) => (!group ? "—" : group.monthly_limit === null ? "∞" : `${credits(group.monthly_limit)} ${periodSuffix(group.limit_period)}`);
   const withGroups = Boolean(data.workspace_id); // 워크스페이스를 고르지 않으면 그룹이 없다
-  const memberTotals = (total: number, approved: number, available: string, joined: number, grouped: string) => (
+  const memberTotals = (total: string, approved: number, available: string, joined: string, grouped: string) => (
     <div className="mtable-table-summary" aria-label="멤버 요약">
-      <div><span>멤버</span><strong>{total}명</strong></div>
+      <div><span>멤버</span><strong>{total}</strong></div>
       <div><span>MV Hub 승인</span><strong>{approved}명</strong></div>
       <div><span>힉스필드 확인</span><strong>{available}</strong></div>
-      <div><span>프로젝트 참여</span><strong>{joined}명</strong></div>
+      <div><span>프로젝트 참여</span><strong>{joined}</strong></div>
       <div><span>그룹 배정</span><strong>{grouped}</strong></div>
     </div>
   );
@@ -1471,15 +1461,16 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         {member.places.map((id) => {
           const entry = member.entries.find((item) => item.sub.id === id);
           // 작성자·잠금은 서브마다 다를 수 있다 — 그 서브의 줄을 읽었을 때만 그 줄로 보이고 저장한다(메인 줄로 대신하지 않는다)
-          const roleRow = entry?.row ?? (data.console_subs?.includes(id) ? null : member.row);
+          const sub = liveSubs.find((item) => item.id === id);
+          const roleRow = entry?.row ?? (sub ? null : member.row);
           const projects = activeProjects.filter((project) => (project.workspace_id ?? "") === id);
           return (
             <tr key={id}>
               <td><WorkspaceBadge name={placeName(id)} /></td>
-              <td className="ro">{entry ? <GroupChip group={entry.group} /> : <span className="mtable-muted">{!subTables ? "불러오는 중" : member.lost.includes(id) ? "확인 안 됨" : "그룹 없음"}</span>}</td>
+              <td className="ro">{entry ? <GroupChip group={entry.group} /> : <span className="mtable-muted">{sub && !sub.table ? unreadText([sub]) : "그룹 없음"}</span>}</td>
               <td className="ro num">{groupCreditText(entry?.group)}</td>
               {!roleRow?.project_editable ? (
-                <td className="mtable-off">{roleRow ? projectLockText(roleRow) : !subTables ? "불러오는 중" : member.lost.includes(id) ? "서브를 불러오지 못해 바꿀 수 없습니다" : "이 서브 명단에 없는 계정이라 여기서는 바꿀 수 없습니다"}</td>
+                <td className="mtable-off">{roleRow ? projectLockText(roleRow) : sub?.loading ? "불러오는 중" : !sub?.table ? "서브를 불러오지 못해 바꿀 수 없습니다" : "이 서브 명단에 없는 계정이라 여기서는 바꿀 수 없습니다"}</td>
               ) : (
                 <td>
                   <div className="mtable-projs">
@@ -1496,13 +1487,14 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             </tr>
           );
         })}
-        {!member.places.length ? <tr><td className="mtable-empty" colSpan={4}>{!subTables ? "서브를 불러오는 중" : member.groupCount === null ? "불러오지 못한 서브가 있어 참여한 서브를 확인하지 못했습니다." : "참여한 서브가 없습니다."}</td></tr> : null}
+        {!member.places.length ? <tr><td className="mtable-empty" colSpan={4}>{!unreadSubs.length ? "참여한 서브가 없습니다." : unreadSubs.some((item) => item.loading) ? "서브를 불러오는 중" : "불러오지 못한 서브가 있어 참여한 서브를 확인하지 못했습니다."}</td></tr> : null}
       </tbody>
     </table>
   );
 
   const groupTotal = liveSubs.reduce((sum, sub) => sum + (sub.table?.groups.length ?? 0), 0);
   const groupedTotal = members.filter((member) => member.entries.some((entry) => entry.group)).length;
+  const joinedTotal = members.filter((member) => joinedCount(member.row)).length;
   const availableTotal = members.filter((member) => member.available).length;
   // 그룹 현황 — 멤버 시트 맨 위(그룹 시트를 합침, Jay 2026-12-22). 메인은 서브마다 한 줄, 펼치면 그룹별 숫자.
   const groupOverview = mainMemberSheet ? <>
@@ -1524,7 +1516,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             if (!sub.table) return (
               <tr key={sub.id}>
                 <td><span className="mtable-fold-none"><WorkspaceBadge name={subName(sub)} /></span></td>
-                <td className="mtable-off" colSpan={4}>불러오지 못했습니다{sub.error ? ` (${sub.error})` : ""}</td>
+                <td className="mtable-off" colSpan={4}>{sub.loading ? "불러오는 중" : `불러오지 못했습니다${sub.error ? ` (${sub.error})` : ""}`}</td>
               </tr>
             );
             const { groups } = sub.table;
@@ -1571,8 +1563,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
               </Fragment>
             );
           })}
-          {!subTables ? <tr><td className="mtable-empty" colSpan={5}>서브 그룹을 불러오는 중</td></tr>
-            : !liveSubs.length ? <tr><td className="mtable-empty" colSpan={5}>연결된 서브가 없습니다.</td></tr> : null}
+          {!liveSubs.length ? <tr><td className="mtable-empty" colSpan={5}>연결된 서브가 없습니다.</td></tr> : null}
         </tbody>
       </table>
     </div>
@@ -1809,11 +1800,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                             <span className="mtable-chips">
                               {member.places.slice(0, 3).map((id) => <WorkspaceBadge key={id} name={placeName(id)} />)}
                               {member.places.length > 3 ? <b className="mtable-muted">+{member.places.length - 3}</b> : null}
-                              {!member.places.length ? <span className="mtable-muted">{!subTables ? "불러오는 중" : member.groupCount === null ? "확인 안 됨" : "없음"}</span> : null}
+                              {!member.places.length ? <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span> : null}
                             </span>
                           </td>
-                          <td className="num">{!row.project_editable ? <span className="mtable-muted">연결 전</span> : joined ? `${joined}개` : <span className="mtable-muted">없음</span>}</td>
-                          <td className="num">{member.groupCount ? `${member.groupCount}개` : <span className="mtable-muted">{!subTables ? "불러오는 중" : member.groupCount === null ? "확인 안 됨" : "없음"}</span>}</td>
+                          <td className="num">{!row.project_editable ? <span className="mtable-muted">연결 전</span> : joined ? `${joined}개` : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
+                          <td className="num">{member.groupCount ? `${member.groupCount}개` : <span className="mtable-muted">{member.groupCount === null ? unreadText(unreadSubs) : "없음"}</span>}</td>
                         </tr>
                         {openRows.has(key) ? (
                           <tr className="mtable-detail">
@@ -1889,10 +1880,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             </div>
           )}
           {mainMemberSheet
-            ? memberTotals(members.length, members.filter((member) => member.row.status === "approved").length, subTotal(`${availableTotal}명`, !availableTotal),
-              members.filter((member) => joinedCount(member.row)).length, subTotal(`${groupedTotal}명`, !groupedTotal))
-            : memberTotals(data.rows.length, data.rows.filter((row) => row.status === "approved").length, `${data.rows.filter((row) => row.is_available).length}명`,
-              data.rows.filter((row) => joinedCount(row)).length, `${data.rows.filter((row) => row.group_id).length}명`)}
+            ? memberTotals(subTotal(`${members.length}명`, !members.length), members.filter((member) => member.row.status === "approved").length, subTotal(`${availableTotal}명`, !availableTotal),
+              subTotal(`${joinedTotal}명`, !joinedTotal), subTotal(`${groupedTotal}명`, !groupedTotal))
+            : memberTotals(`${data.rows.length}명`, data.rows.filter((row) => row.status === "approved").length, `${data.rows.filter((row) => row.is_available).length}명`,
+              `${data.rows.filter((row) => joinedCount(row)).length}명`, `${data.rows.filter((row) => row.group_id).length}명`)}
         </>
       ) : sheet === "projects" ? (
         !data.workspace_id ? (
@@ -2055,19 +2046,20 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                           <span className="mtable-chips">
                             {person.entries.slice(0, 3).map((entry) => <WorkspaceBadge key={entry.sub.id} name={subName(entry.sub)} />)}
                             {person.entries.length > 3 ? <b className="mtable-muted">+{person.entries.length - 3}</b> : null}
+                            {creditUnread.length ? <span className="mtable-muted">{unreadNote(creditUnread)}</span> : null}
                           </span>
                         </td>
-                        <td className="ro" title={perSub(person, (entry) => (entry.row.is_available ? "확인" : "확인 전"))}><AvailableChip value={person.available} /></td>
+                        <td className="ro" title={perSub(person, (entry) => (entry.row.is_available ? "확인" : "확인 전"))}><AvailableChip value={person.available && creditUnread.length ? null : person.available} /></td>
                         <td className="num" title={perSub(person, (entry) => (!entry.row.group_id ? "그룹 없음" : entry.unlimited ? "제한 없음" : entry.quota == null ? "—" : credits(entry.quota)))}>
-                          {quotaText(person.grouped, person.unlimited, person.quota)}
+                          {orUnread(person.grouped, quotaText(person.grouped, person.unlimited, person.quota))}
                         </td>
                         <td className="num" title={perSub(person, (entry) => (entry.used ? credits(entry.used.credits) : "—"))}>
-                          {usedText(person.used)}{person.entries.some((entry) => usageBasisKey(entry.used, t) !== commonUsageKey) ? <UsageBasis value={person.used} /> : null}
+                          {orUnread(Boolean(person.used?.credits), usedText(person.used))}{person.entries.some((entry) => usageBasisKey(entry.used, t) !== commonUsageKey) ? <UsageBasis value={person.used} /> : null}
                         </td>
                         <td className={`num${!person.unlimited && (person.remaining ?? 0) < 0 ? " mtable-over" : ""}`} title={perSub(person, (entry) => (entry.unlimited ? "제한 없음" : entry.remaining == null ? "—" : credits(entry.remaining)))}>
                           {remainingText(person.unlimited, person.remaining)}
                         </td>
-                        <td className="num" title={perSub(person, (entry) => (!entry.used ? "—" : entry.used.unknown ? `${entry.used.unknown.toLocaleString()}건` : "없음"))}>{unknownText(person.used)}</td>
+                        <td className="num" title={perSub(person, (entry) => (!entry.used ? "—" : entry.used.unknown ? `${entry.used.unknown.toLocaleString()}건` : "없음"))}>{orUnread(Boolean(person.used?.unknown), unknownText(person.used))}</td>
                       </tr>
                       {openRows.has(key) ? (
                         <tr className="mtable-detail">
@@ -2097,11 +2089,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     </Fragment>
                   );
                 })}
-                {failedSubs.map((sub) => (
-                  <tr key={`error:${sub.id}`}><td className="mtable-off" colSpan={8}>{subName(sub)} — 크레딧을 불러오지 못했습니다{sub.error ? ` (${sub.error})` : ""}</td></tr>
+                {creditUnread.map((sub) => (
+                  <tr key={`error:${sub.id}`}><td className="mtable-off" colSpan={8}>{subName(sub)} — {sub.loading ? "크레딧을 불러오는 중" : `크레딧을 불러오지 못했습니다${sub.error ? ` (${sub.error})` : ""}`}</td></tr>
                 ))}
-                {!subTables ? <tr><td className="mtable-empty" colSpan={8}>서브 크레딧을 불러오는 중</td></tr>
-                  : !mainPersons.length ? <tr><td className="mtable-empty" colSpan={8}>{query || filtersActive ? "검색 결과가 없습니다." : "표시할 크레딧 사용량이 없습니다."}</td></tr> : null}
+                {!mainPersons.length && !creditUnread.some((sub) => sub.loading) ? <tr><td className="mtable-empty" colSpan={8}>{query || filtersActive ? "검색 결과가 없습니다." : "표시할 크레딧 사용량이 없습니다."}</td></tr> : null}
               </tbody>
             </table>
           </div>
@@ -2136,8 +2127,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     <td>{item.note || "—"}</td>
                   </tr>
                 ))}
-                {subTables && !shownSubs.some((sub) => sub.table?.console_limit) && !mainTopups.length ? (
-                  <tr><td className="mtable-empty" colSpan={6}>{failedSubs.length ? "불러오지 못한 서브가 있어 크레딧 기록을 확인하지 못했습니다." : "표시할 크레딧 기록이 없습니다."}</td></tr>
+                {!shownSubs.some((sub) => sub.table?.console_limit) && !mainTopups.length ? (
+                  <tr><td className="mtable-empty" colSpan={6}>{creditUnread.some((sub) => sub.loading) ? "서브 크레딧 기록을 불러오는 중" : creditUnread.length ? "불러오지 못한 서브가 있어 크레딧 기록을 확인하지 못했습니다." : "표시할 크레딧 기록이 없습니다."}</td></tr>
                 ) : null}
               </tbody>
             </table>
@@ -2148,7 +2139,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
               <strong>{data.main_balance?.credits == null ? "—" : credits(data.main_balance.credits)}</strong>
             </div>
             <div><span>서브 정기 크레딧 합계</span><strong>{subTotal(mainRecurring.size ? [...mainRecurring].map(([period, value]) => `${credits(value)} /${PERIOD_UNIT[period]}`).join(" · ") : "없음", !mainRecurring.size)}</strong></div>
-            <div><span>추가 크레딧 합계(전 기간)</span><strong>{subTotal(allTopups.length ? `+${credits(allTopups.reduce((sum, { item }) => sum + item.credits, 0))}` : "없음", !allTopups.length, liveSubs.filter((sub) => !sub.table?.credit).length)}</strong></div>
+            <div><span>추가 크레딧 합계(전 기간)</span><strong>{subTotal(allTopups.length ? `+${credits(allTopups.reduce((sum, { item }) => sum + item.credits, 0))}` : "없음", !allTopups.length, liveSubs.filter((sub) => !sub.table?.credit))}</strong></div>
             <div><span>서브</span><strong>{data.console_subs?.length ?? 0}곳</strong></div>
           </div>
         </>

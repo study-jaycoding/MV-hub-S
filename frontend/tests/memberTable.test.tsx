@@ -22,6 +22,9 @@ const group = (id: string, name: string) => ({ id, name, monthly_limit: 5000, li
 const credit = (revision: number): CreditPlanSettings => ({ workspace_id: "ws1", month: "2026-09", plan: { monthly_topup: null, note: "메모", revision, updated_at: null }, groups: [group("g1", "2nd floor"), group("g2", "3rd floor")], members: [], topups: [] });
 const row = (email: string, extra: Partial<MemberTableRow> = {}): MemberTableRow => ({ email, name: email.split("@")[0], status: "approved", global_roles: ["member"], uid: "u_" + email[0], project_editable: true, linked_accounts: 1, workspace_role: "member", is_available: true, last_seen_at: null, hf_plan: null, group_id: null, projects: {}, usage: { credits: 0, count: 0, unknown: 0 }, ...extra });
 const table = (revision: number, rows: MemberTableRow[]): MemberTableData => ({ workspace_id: "ws1", cycle_start: "2026-09-01", cycle_end: "2026-09-30", rows, projects: [{ id: "p1", name: "본편", planning: { status: "active", start_date: null, due_date: null, budget_credits: null, budget_period: "month", archive_after_days: 30, note: null } }], groups: credit(revision).groups, credit: credit(revision), caps: { account: false, credit: true, project_roles: true, planning: true } });
+// 가짜 서버의 역할("프로젝트|uid" → 역할) — 저장은 여기에 쓰고, 보내기 직전 확인은 여기서 읽는다
+let serverRoles: Record<string, string[]> = {};
+const storeRoles = async (pid: string, uid: string, roles: string[]) => { serverRoles[`${pid}|${uid}`] = roles; return []; };
 let root: Root, host: HTMLDivElement;
 
 beforeEach(() => {
@@ -29,7 +32,10 @@ beforeEach(() => {
   Object.values(mocks).forEach((mock) => mock.mockReset());
   mocks.models.mockResolvedValue([]);
   mocks.members.mockResolvedValue([]);
-  mocks.projectMembers.mockResolvedValue([]);
+  serverRoles = {};
+  mocks.projectMembers.mockImplementation(async (pid: string) => Object.entries(serverRoles).filter(([key]) => key.startsWith(`${pid}|`)).map(([key, roles]) => ({ uid: key.split("|")[1], name: null, roles })));
+  mocks.setProjectRoles.mockImplementation(storeRoles);
+  mocks.removeProjectMember.mockImplementation(async (pid: string, uid: string) => { delete serverRoles[`${pid}|${uid}`]; return []; });
   mocks.projectFolder.mockResolvedValue({ root_path: "", selected_path: "" });
   host =document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
@@ -624,8 +630,7 @@ it("409 는 자동으로 다시 보내지 않고 최신 값으로 다시 읽은 
 
 it("에이전트가 연결되지 않은 계정은 프로젝트 칸이 닫히고, 마지막 역할을 빼면 확인 뒤 제거 API 를 부른다", async () => {
   mocks.memberTable.mockResolvedValue(table(1, [row("a@x", { projects: { p1: ["creator"] } }), row("c@x", { uid: null, project_editable: false })]));
-  mocks.removeProjectMember.mockResolvedValue([]);
-  mocks.setProjectRoles.mockResolvedValue([]);
+  serverRoles = { "p1|u_a": ["creator"] };
   const confirm = vi.fn(() => false);
   vi.stubGlobal("confirm", confirm);
   await mount();
@@ -1523,7 +1528,7 @@ it("메인 멤버 시트 = 한 줄 요약 + 펼치기 — 서브마다 그룹 �
     if (id === "subC") throw new Error("offline");
     return id === "subA" ? subA : id === "subB" ? subB : main;
   });
-  mocks.setProjectRoles.mockResolvedValue([]);
+  serverRoles = { "pa|u_a": ["creator"] };
   await mount("main");
   await settle();
 
@@ -1537,10 +1542,10 @@ it("메인 멤버 시트 = 한 줄 요약 + 펼치기 — 서브마다 그룹 �
   const people = () => lines("멤버 관리").filter((cells) => cells.length === 8).map((cells) => [cells[1], cells[3], ...cells.slice(5)]);
   expect(people()).toEqual([
     ["a@x", "확인", "AB", "1개", "1개"], // 힉스필드 = 메인 줄이 아니라 속한 서브 모두 확인
-    ["b@x", "확인", "B", "없음", "1개"],
+    ["b@x", "확인", "B", "확인 안 됨", "1개"], // 못 읽은 서브의 줄에만 참여가 있을 수 있다
     ["c@x", "—", "C", "1개", "확인 안 됨"],
     ["d@x", "확인 전", "A", "연결 전", "확인 안 됨"],
-    ["new@x", "확인", "B", "없음", "확인 안 됨"], // 메인 표에 없는 사람도 빠지지 않는다
+    ["new@x", "확인", "B", "확인 안 됨", "확인 안 됨"], // 메인 표에 없는 사람도 빠지지 않는다
   ]);
 
   await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="A 그룹 자세히"]')!.click(); });
@@ -1592,7 +1597,7 @@ const roleButton = (name: string, project: string, role: string) => [...[...host
   .find((item) => item.querySelector("b")!.textContent === project)!.querySelectorAll<HTMLButtonElement>("button.mtable-chip")].find((button) => button.textContent === role)!;
 
 it("메인에 없는 사람의 역할은 그 서브가 보고한 작성자에게 저장하고, 서브의 작성자 충돌 잠금을 지킨다", async () => {
-  mocks.setProjectRoles.mockResolvedValue([]);
+  serverRoles = { "pa|uA": ["creator"], "pb|uB": ["creator"] };
   await reviewMain({
     subA: subTable("subA", "A", 1, [row("new@x", { uid: "uA", projects: { pa: ["creator"] } }), row("lock@x", { uid: "uL" })]),
     subB: subTable("subB", "B", 1, [row("new@x", { uid: "uB", projects: { pb: ["creator"] } }), row("lock@x", { uid: "uL", project_editable: false, project_lock: "uid_conflict" })]),
@@ -1608,7 +1613,8 @@ it("메인에 없는 사람의 역할은 그 서브가 보고한 작성자에게
 
 it("메인에 없는 사람의 역할 두 개를 잇달아 바꿔도 앞의 역할이 빠지지 않는다 — 저장 전에 떠난 서브 조회가 늦게 와도", async () => {
   let release = () => {};
-  mocks.setProjectRoles.mockImplementation(() => new Promise<never[]>((resolve) => { release = () => resolve([]); }));
+  serverRoles = { "pa|uA": ["creator"] };
+  mocks.setProjectRoles.mockImplementation((...args: Parameters<typeof storeRoles>) => new Promise<never[]>((resolve) => { release = () => { void storeRoles(...args); resolve([]); }; }));
   const subA = subTable("subA", "A", 1, [row("new@x", { uid: "uA", projects: { pa: ["creator"] } })]);
   await reviewMain({ subA });
   let late: (value: MemberTableData) => void = () => {};
@@ -1695,6 +1701,7 @@ const roleScreen = async (workspaceId: string, roles: () => string[], read: () =
     const main = mainTable();
     return { ...main, console_subs: ["subA"], rows: person, projects: [{ ...main.projects[0], workspace_id: "subA", workspace_name: "A" }] };
   });
+  serverRoles["p1|u_a"] = roles();
   await mount(workspaceId); await settle();
   if (workspaceId === "main") await unfold("a");
   const button = (role: string) => [...host.querySelectorAll<HTMLButtonElement>('button.mtable-chip')].find((item) => item.textContent === role)!;
@@ -1707,7 +1714,7 @@ const roleScreen = async (workspaceId: string, roles: () => string[], read: () =
 
 it.each(roleScreens)("%s — 저장이 끝나기 전에 시작한 다시 읽기가 옛 역할을 돌려줘도 다음 역할이 앞의 것을 지우지 않는다", async (_label, workspaceId) => {
   const releases: (() => void)[] = [];
-  mocks.setProjectRoles.mockImplementation(() => new Promise<never[]>((resolve) => { releases.push(() => resolve([])); }));
+  mocks.setProjectRoles.mockImplementation((...args: Parameters<typeof storeRoles>) => new Promise<never[]>((resolve) => { releases.push(() => { void storeRoles(...args); resolve([]); }); }));
   const screen = await roleScreen(workspaceId, () => ["creator"]);
   await screen.press("Supervisor");
   await screen.reload(1); // 저장 중에 떠나 저장 중에 돌아온 조회 = 옛 역할
@@ -1720,25 +1727,21 @@ it.each(roleScreens)("%s — 저장이 끝나기 전에 시작한 다시 읽기�
   expect(screen.button("Supervisor").getAttribute("aria-pressed")).toBe("false"); // 저장 뒤 새로 읽은 서버 값이 이긴다
 });
 
-it.each(roleScreens)("%s — 저장도 다시 읽기도 실패하면 실패한 역할을 남기지 않고, 새로 읽을 때까지 그 역할 칸을 잠근다", async (_label, workspaceId) => {
+it.each(roleScreens.flatMap((screen) => [[...screen, "서버에 안 들어간", false], [...screen, "서버에는 들어간", true]] as const))("%s — 저장도 다시 읽기도 실패해도 실패한 역할을 섞어 보내지 않는다(%s=화면, 저장은 %s)", async (_label, workspaceId, _kind, applied) => {
   let offline = false;
   const screen = await roleScreen(workspaceId, () => ["creator"], async () => { if (offline) throw new Error("offline"); });
-  mocks.setProjectRoles.mockImplementation(async () => { offline = true; throw new Error("save failed"); });
+  mocks.setProjectRoles.mockImplementationOnce(async (...args: Parameters<typeof storeRoles>) => { offline = true; if (applied) await storeRoles(...args); throw new Error("save failed"); });
   await screen.press("Supervisor");
   expect(screen.button("Supervisor").getAttribute("aria-pressed")).toBe("false");
-  expect(screen.button("PM").disabled).toBe(true);
   await screen.press("PM");
-  expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
-  offline = false;
-  await screen.reload(1);
-  expect(screen.button("PM").disabled).toBe(false);
-  mocks.setProjectRoles.mockResolvedValue([]);
-  await screen.press("PM");
-  expect(mocks.setProjectRoles.mock.calls[1][2]).not.toContain("supervisor");
+  if (applied) { // 화면의 기준(creator)과 서버(creator+supervisor)가 달라 보내지 않는다 — 남의 역할을 지우지 않는다
+    expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
+    expect(serverRoles["p1|u_a"]).toEqual(["creator", "supervisor"]);
+  } else expect(serverRoles["p1|u_a"]).toEqual(["creator", "project_manager"]);
 });
 it.each(roleScreens)("%s — 앞의 역할 저장이 실패하면 줄 서 있던 다음 역할도 보내지 않고 함께 실패로 둔다", async (_label, workspaceId) => {
   let reject = () => {};
-  mocks.setProjectRoles.mockImplementationOnce(() => new Promise<never[]>((_, no) => { reject = () => no(new Error("save failed")); })).mockResolvedValue([]);
+  mocks.setProjectRoles.mockImplementationOnce(() => new Promise<never[]>((_, no) => { reject = () => no(new Error("save failed")); }));
   const screen = await roleScreen(workspaceId, () => ["creator"]);
   await screen.press("Supervisor");
   await screen.press("PM");
@@ -1756,33 +1759,13 @@ const openMemberAdd = async () => {
 };
 const submitMemberAdd = async () => { await act(async () => { host.querySelector<HTMLButtonElement>("button.mtable-add")!.click(); }); await settle(); };
 
-it("역할 단추와 '멤버 추가'는 같은 잠금을 쓴다 — 저장·다시 읽기가 모두 실패한 계정은 어느 쪽으로도 다시 보내지 않는다", async () => {
-  let offline = false;
-  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
-  mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x")]); });
-  mocks.setProjectRoles.mockImplementation(async () => { offline = true; throw new Error("save failed"); });
-  await mount();
-  const button = (role: string) => [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="멤버 관리"] button.mtable-chip')].find((item) => item.textContent === role)!;
-  await act(async () => { button("PM").click(); }); await settle();
-  await openMemberAdd();
-  await submitMemberAdd();
-  expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
-  expect(host.querySelector('tr[aria-label="프로젝트 멤버 추가"] [role="alert"]')!.textContent).toContain("새로 읽은 뒤");
-
-  offline = false;
-  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
-  await submitMemberAdd(); // 새로 읽은 뒤에는 보낸다 — 이번에는 추가가 실패한다
-  expect(mocks.setProjectRoles).toHaveBeenCalledTimes(2);
-  expect(button("PM").disabled).toBe(true); // 추가가 실패한 계정의 역할 단추도 잠긴다
-});
-
 it("추가 창을 연 사이 표에서 역할을 준 계정은 '멤버 추가'가 덮어쓰지 않는다", async () => {
   mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
   mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));
-  mocks.setProjectRoles.mockImplementation(() => new Promise(() => {}));
   await mount(); await openMemberAdd();
   await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="멤버 관리"] button.mtable-chip')].find((item) => item.textContent === "PM")!.click(); });
   await submitMemberAdd();
+  expect(serverRoles).toEqual({ "p1|u_a": ["project_manager"] });
   expect(host.querySelector('tr[aria-label="프로젝트 멤버 추가"] [role="alert"]')!.textContent).toContain("이미");
 });
 
@@ -1824,6 +1807,56 @@ it("'멤버 추가'는 지금 참여자를 읽지 못하면 보내지 않는다"
   await mount(); await openMemberAdd(); await submitMemberAdd();
   expect(mocks.setProjectRoles).not.toHaveBeenCalled();
   expect(host.querySelector('tr[aria-label="프로젝트 멤버 추가"] [role="alert"]')!.textContent).toContain("offline");
+});
+
+it("서브를 읽은 뒤 생긴 프로젝트의 역할은 옛 서브 줄의 빈 역할을 기준으로 덮지 않는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });
+  await unfold("a");
+  const answer = mocks.memberTable.getMockImplementation()!;
+  mocks.memberTable.mockImplementation((id?: string) => (id === "subA" ? new Promise(() => {}) : answer(id).then((main: MemberTableData) => ({
+    ...main, console_subs: ["subA"], rows: [row("a@x", { projects: { pn: ["project_manager"] } })], projects: [...main.projects, { ...main.projects[0], id: "pn", name: "새편" }],
+  }))));
+  serverRoles = { "pn|u_a": ["project_manager"] };
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  await act(async () => { roleButton("a", "새편", "Supervisor").click(); }); await settle();
+  expect(serverRoles).toEqual({ "pn|u_a": ["project_manager"] });
+  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+  expect(host.querySelector(".mtable-notice.bad")!.textContent).toContain("이미 이 프로젝트에 참여한 계정");
+});
+
+it("메인과 서브의 작성자가 달라 서브 줄에만 있는 참여도 요약·합계·프로젝트 필터에 들어간다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", { uid: "uS", projects: { pa: ["creator"] } })]) }, [row("a@x", { uid: "uM" }), row("b@x")]);
+  const people = () => [...host.querySelectorAll('table[aria-label="멤버 관리"] > tbody > tr:not(.mtable-new-row)')].map((tr) => [tr.children[1]?.textContent, tr.children[6]?.textContent]);
+  expect(people()).toEqual([["a@x", "1개"], ["b@x", "없음"]]);
+  expect(summaryOf("멤버 요약")).toContain("프로젝트 참여1명");
+  await pickOption("프로젝트 참여 필터", "pa");
+  expect(people()).toEqual([["a@x", "1개"]]);
+});
+
+it("메인 목록에 새로 들어온 서브는 응답이 올 때까지 '읽는 중'이다 — 배정을 '그룹 없음'으로 적거나 거르지 않는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("b@x")]) }, [row("a@x", { projects: { pb: ["creator"] } }), row("b@x")]);
+  const answer = mocks.memberTable.getMockImplementation()!;
+  mocks.memberTable.mockImplementation((id?: string) => (id === "main" ? answer(id).then((main: MemberTableData) => ({ ...main, console_subs: ["subA", "subB"] })) : new Promise(() => {})));
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  await unfold("a");
+  expect([...host.querySelectorAll('table[aria-label="a 서브별 참여"] > tbody > tr')].map((tr) => [...tr.children].map((td) => td.textContent))).toEqual([["B", "불러오는 중", "—", "불러오는 중"]]);
+  expect([...host.querySelectorAll('table[aria-label="크레딧 그룹 현황"] > tbody > tr')].at(-1)!.textContent).toBe("B불러오는 중");
+  expect(summaryOf("그룹 요약")).toContain("1개 (1곳 불러오는 중)");
+  await pickOption("서브 필터", "subB");
+  await pickOption("그룹 필터", [...host.querySelectorAll<HTMLOptionElement>('[aria-label="그룹 필터"] option')].find((option) => option.textContent === "그룹 없음")!.value);
+  expect(host.querySelector(".mtable-filter-count")!.textContent).toBe("0명");
+});
+
+it("못 읽은 서브가 있으면 개인 크레딧의 '그룹 없음'·0 을 확인된 값처럼 적거나 거르지 않는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]), subB: null });
+  await openSheet("크레딧 관리"); await settle();
+  const people = () => [...host.querySelectorAll('table[aria-label="서브별 개인 크레딧 사용량"] > tbody > tr')].filter((tr) => tr.children.length === 8).map((tr) => [...tr.children].slice(2).map((td) => td.textContent));
+  expect(people()).toEqual([["A1곳 제외", "—", "확인 안 됨", "확인 안 됨", "—", "확인 안 됨"]]);
+  await pickOption("크레딧 사용 상태 필터", "unused");
+  expect(people()).toEqual([]);
+  await pickOption("크레딧 사용 상태 필터", "");
+  await pickOption("서브 필터", "subA"); // 읽은 서브만 고르면 그 서브의 값은 확인된 값이다
+  expect(people()).toEqual([["A", "확인", "그룹 없음", "0", "—", "없음"]]);
 });
 
 it("서브는 읽었지만 그 명단에 없는 사람의 역할 칸은 잠근다", async () => {
@@ -1876,7 +1909,7 @@ it("메인 크레딧 합본 — 크레딧 권한이 없으면 시트 전체를 �
   });
   await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); });
   await settle();
-  expect(host.textContent).toContain("서브 크레딧을 불러오는 중"); // 첫 합본은 서브 A 를 기다린다
+  expect(host.textContent).toContain("— 크레딧을 불러오는 중"); // 첫 합본은 서브 A 를 기다린다
   await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={2} />); }); // 다시 읽기 — 새 합본
   await settle();
   await act(async () => { resolveOld(subTable("subA", "A", 20000, [row("old@x")])); });
