@@ -1684,6 +1684,45 @@ it("메인을 읽은 바로 뒤 서브에 생긴 프로젝트의 참여도 세�
   expect(roleButton("a", "새편", "Creator").getAttribute("aria-pressed")).toBe("true");
 });
 
+it("메인을 새로 읽고 서브를 다시 읽는 동안에는 옛 서브 줄의 작성자로 역할을 보내지 않는다", async () => {
+  serverRoles = { "pa|u_a": ["creator"] };
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", { projects: { pa: ["creator"] } })]), subB: subTable("subB", "B", 1, [row("b@x")]) });
+  await unfold("a");
+  const answer = mocks.memberTable.getMockImplementation()!;
+  let release = () => {};
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    if (id === "subB") await new Promise<void>((resolve) => { release = resolve; });
+    const value: MemberTableData = await answer(id);
+    return id === "subB" ? value : { ...value, rows: [row("a@x", { projects: {}, project_editable: false })] }; // 작성자가 둘로 갈렸다
+  });
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  await act(async () => { roleButton("a", "A편", "Supervisor").click(); }); await settle();
+  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("새로 읽는 중");
+  await act(async () => { release(); }); await settle();
+  expect(host.querySelectorAll('table[aria-label="a 서브별 참여"] button.mtable-chip')).toHaveLength(0);
+});
+
+it("서브를 읽는 사이 새 프로젝트가 다른 서브로 옮겨져 두 표에 모두 있으면 다시 읽어 한 번만 센다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]), subB: subTable("subB", "B", 1, [row("a@x")]) });
+  const answer = mocks.memberTable.getMockImplementation()!;
+  let mains = 0;
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    if (id === "main") mains += 1;
+    const value: MemberTableData = await answer(id);
+    const here = { ...value.projects[0], id: "pnew", name: "새편", workspace_id: "subB", workspace_name: "B" };
+    const joined = [row("a@x", { projects: { pnew: ["creator"] } })];
+    if (id === "main") return mains > 1 ? { ...value, rows: joined, projects: [...value.projects, here] } : value;
+    if (id === "subB") return { ...value, rows: joined, projects: [...value.projects, here] };
+    return mains > 1 ? value : { ...value, rows: joined, projects: [...value.projects, { ...here, workspace_id: "subA", workspace_name: "A" }] };
+  });
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle(); await settle();
+  await unfold("a");
+  const places = [...host.querySelectorAll('table[aria-label="a 서브별 참여"] > tbody > tr')].filter((tr) => tr.textContent!.includes("새편")).map((tr) => tr.children[0].textContent);
+  expect(places).toEqual(["B"]);
+  expect(mains).toBe(2);
+});
+
 // 보통 서브 표와 메인의 펼친 칸이 같은 규칙 — 저장을 건 칸은 그 뒤에 새로 읽을 때까지 값을 보이지 않고, 저장 중에는 모든 역할 단추를 잠근다
 const roleScreens = [["서브", "ws1"], ["메인", "main"]] as const;
 const roleScreen = async (workspaceId: string, roles: () => string[], read: () => Promise<void> = async () => {}) => {
@@ -2238,35 +2277,34 @@ it("처음 읽을 때도 실패한 서브는 다른 서브를 기다리지 않�
   expect([...host.querySelectorAll('table[aria-label="크레딧 그룹 현황"] > tbody > tr')].map((tr) => tr.textContent)).toEqual(["A불러오지 못했습니다 (offline)", "B불러오는 중"]);
 });
 
-it("다시 읽는 사이 다른 서브의 역할을 저장해도, 실패한 서브의 옛 역할 단추를 남기지 않는다", async () => {
+it("다시 읽다 실패한 서브는 느린 서브를 기다리지 않고 옛 역할 단추를 없애고, 느린 서브의 역할은 그동안 보내지 않는다", async () => {
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]), subB: subTable("subB", "B", 1, [row("b@x")]) }, [row("a@x"), row("b@x")]);
   await unfold("a"); await unfold("b");
   const answer = mocks.memberTable.getMockImplementation()!;
-  let failA = () => {}, saved = false;
-  mocks.memberTable.mockImplementation((id?: string) => (id === "subA" ? new Promise((_, reject) => { failA = () => reject(new Error("offline")); })
-    : saved ? Promise.reject(new Error("offline")) : answer(id)));
+  let lateB = () => {};
+  mocks.memberTable.mockImplementation((id?: string) => (id === "subA" ? Promise.reject(new Error("offline"))
+    : id === "subB" ? new Promise((resolve) => { lateB = () => resolve(answer(id)); }) : answer(id)));
   await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
-  mocks.setProjectRoles.mockImplementation(async (...args: Parameters<typeof storeRoles>) => { saved = true; return storeRoles(...args); });
+  expect(host.querySelector('table[aria-label="a 서브별 참여"] button.mtable-chip')).toBeNull();
+  await act(async () => { roleButton("b", "B편", "PM").click(); }); await settle();
+  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+  await act(async () => { lateB(); }); await settle();
   await act(async () => { roleButton("b", "B편", "PM").click(); }); await settle();
   expect(serverRoles["pb|u_b"]).toEqual(["project_manager"]);
-  await act(async () => { failA(); }); await settle();
-  expect(host.querySelector('table[aria-label="a 서브별 참여"] button.mtable-chip')).toBeNull();
-  expect(host.querySelector('table[aria-label="b 서브별 참여"] button.mtable-chip')).toBeNull(); // 저장한 칸도 새로 읽을 때까지 잠근다
 });
 
 it("저장 때문에 버린 서브 조회는, 저장 뒤 메인을 다시 읽지 못해도 새로 읽는다", async () => {
-  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]), subB: subTable("subB", "B", 1, [row("b@x")]) }, [row("a@x"), row("b@x")]);
-  await unfold("b");
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });
+  await openSheet("프로젝트"); await settle();
   const answer = mocks.memberTable.getMockImplementation()!;
-  let late = () => {}, saved = false;
-  mocks.memberTable.mockImplementation((id?: string) => (saved ? (id === "main" ? Promise.reject(new Error("offline")) : answer(id))
-    : id === "subC" ? new Promise((resolve) => { late = () => resolve(subTable("subC", "C", 1, [])); })
-      : answer(id).then((main: MemberTableData) => (id === "main" ? { ...main, console_subs: ["subA", "subB", "subC"] } : main))));
-  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  let finish = () => {}, saved = false;
+  mocks.memberTable.mockImplementation((id?: string) => (saved && id === "main" ? Promise.reject(new Error("offline")) : answer(id)));
+  mocks.setPlanning.mockImplementationOnce(async () => { await new Promise<void>((resolve) => { finish = resolve; }); saved = true; return {}; });
+  await pickOption("A편 상태", "hold"); await settle();
+  expect(mocks.setPlanning).toHaveBeenCalledTimes(1);
+  await openSheet("멤버"); await settle(); // 저장 중에 떠난 서브 조회는 버린다
   expect(summaryOf("그룹 요약")).toContain("불러오는 중");
-  mocks.setProjectRoles.mockImplementation(async (...args: Parameters<typeof storeRoles>) => { saved = true; return storeRoles(...args); });
-  await act(async () => { roleButton("b", "B편", "PM").click(); }); await settle();
-  await act(async () => { late(); }); await settle();
+  await act(async () => { finish(); }); await settle();
   expect(summaryOf("그룹 요약")).not.toContain("불러오는 중");
 });
 

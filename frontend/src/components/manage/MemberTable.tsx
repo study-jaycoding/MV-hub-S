@@ -428,6 +428,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const [subReload, setSubReload] = useState(0); // 메인을 다시 읽지 못했어도 서브는 다시 읽는다
   const [openRows, setOpenRows] = useState<Set<string>>(new Set()); // 메인 멤버 시트에서 펼친 줄(sub:<id> · person:<email> · credit:<email>)
   const subRequestRef = useRef(0);
+  const subsReadingRef = useRef(false); // 메인을 새로 읽었는데 서브 표는 아직 옛것이다 — 옛 줄의 작성자로 역할을 보내지 않는다
   const topupSourceRef = useRef<CreditPlanSettings | null>(null);
   const inlineDirtyRef = useRef(new Set<string>());
   const dirtyRef = useRef(false);
@@ -538,6 +539,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const epoch = epochRef.current; // 저장이 걸리기 전에 떠난 조회는 버린다 — 저장이 끝나면 메인 표와 함께 다시 읽는다
     const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
     setSubsSettling(Boolean(mainSubs?.length) && savedRef.current);
+    subsReadingRef.current = Boolean(mainSubs?.length);
     if (!mainSubs?.length) { setSubTables(null); return; }
     const left = () => subRequestRef.current !== requestId || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken();
     void Promise.allSettled(mainSubs.map((id) => manageApi.memberTable(id).catch((reason) => {
@@ -553,16 +555,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       if (left()) return;
       setSubsSettling(false);
       if (epochRef.current !== epoch || savingRef.current) return;
+      // 메인이 모르는 새 프로젝트가 두 서브에 함께 있으면 읽는 사이 옮겨진 것이다 — 어느 쪽인지 메인부터 다시 읽는다
+      const fresh = settled.flatMap((result, index) => (result.status === "fulfilled"
+        ? result.value.projects.filter((project) => project.workspace_id === mainSubs[index] && !dataRef.current?.projects.some((known) => known.id === project.id)) : []));
+      if (new Set(fresh.map((project) => project.id)).size < fresh.length) { void loadRef.current(); return; }
+      subsReadingRef.current = false;
       savedRef.current = false;
       if (mainReadRef.current === epoch) rolesRead(settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])));
       // 메인을 읽은 뒤 서브에 생긴 프로젝트는 메인 목록에 없다 — 더하지 않으면 그 참여를 0 으로 센다(다음에 메인을 읽으면 메인 값으로 바뀐다)
-      setData((current) => {
-        if (!current || current.console_subs !== mainSubs) return current;
-        const known = new Set(current.projects.map((project) => project.id));
-        const added = settled.flatMap((result, index) => (result.status === "fulfilled"
-          ? result.value.projects.filter((project) => project.workspace_id === mainSubs[index] && !known.has(project.id)) : []));
-        return added.length ? { ...current, projects: [...current.projects, ...added] } : current;
-      });
+      if (fresh.length) setData((current) => (current?.console_subs === mainSubs ? { ...current, projects: [...current.projects, ...fresh] } : current));
       setSubTables(mainSubs.map((id, index) => {
         const result = settled[index];
         return result.status === "fulfilled" ? { id, table: withoutSystemRows(result.value), error: "" } : { id, table: null, error: errorText(result.reason) };
@@ -973,9 +974,14 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     });
     setUnreadRoles((cells) => [...cells, { uid, projectId: project.id }]);
   };
+  /** 서브를 다시 읽는 짧은 동안은 받지 않는다 — 단추를 흐리게 하면 주기 재조회마다 깜빡이므로 눌렀을 때만 알린다 */
+  const subsReading = () => {
+    if (subsReadingRef.current) setNotice({ tone: "bad", text: "서브를 새로 읽는 중이라 보내지 않았습니다. 잠시 뒤 다시 눌러 주세요." });
+    return subsReadingRef.current;
+  };
   const toggleRole = (row: MemberTableRow, project: { id: string; name: string }, role: string) => {
     const uid = row.uid;
-    if (!data || !inScope || !uid || rolesLocked) return;
+    if (!data || !inScope || !uid || rolesLocked || subsReading()) return;
     const base = row.projects[project.id] ?? null;
     const current = base ?? [];
     const roles = current.includes(role) ? current.filter((item) => item !== role) : [...current, role];
@@ -1053,7 +1059,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const addable = Boolean(memberAdd && data?.caps.project_roles && data.projects.some((project) => project.id === memberAdd.projectId && !project.archived)
     && availableMembers(memberAdd.options, memberAdd.projectId).some((member) => member.uid === memberAdd.uid));
   const saveMemberAdd = () => {
-    if (!memberAdd || !addable || !memberAdd.projectId || !memberAdd.roles.length || memberAdd.saving || !inScope || rolesLocked || busyRef.current) return;
+    if (!memberAdd || !addable || !memberAdd.projectId || !memberAdd.roles.length || memberAdd.saving || !inScope || rolesLocked || busyRef.current || subsReading()) return;
     const pending = memberAdd;
     const member = pending.options.find((item) => item.uid === pending.uid);
     const project = data?.projects.find((item) => item.id === pending.projectId);
