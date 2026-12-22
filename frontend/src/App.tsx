@@ -1181,13 +1181,32 @@ export default function App() {
   //  먼저 그린다(목록 훅의 beginComposeList). 본 목록 조회의 키 = 창 조건이 섞이기 전의 genQuery — 창에서 툴바 필터를 바꾸면
   //  키가 달라져 사본을 쓰지 않는다.
   const backQueryKeyRef = useRef("");
-  backQueryKeyRef.current = generationQueryKey(genQuery);
+  const backQueryKey = generationQueryKey(genQuery);
+  backQueryKeyRef.current = backQueryKey;
   // 창을 닫은 뒤 초점을 본 목록 격자로 돌려줄 뜻(닫는 순간의 문맥 = listPeekCtx, "*" = 컷 카드로 폴더에 들어간 뒤 — 어느 문맥이든). null = 돌려주지 않는다.
   const refocusGridRef = useRef<string | null>(null);
+  // 창을 닫으면 누른 카드를 열기 전과 같은 높이에 다시 놓는다(Jay 2026-12-22) — 본 목록 격자가 새로 떠 맨 위에서 시작한다.
+  //  rowTop = 그 카드의 줄이 격자 위 끝에서 떨어진 거리(px). 화면에 없는 카드(크게 보기에서 연 창)면 없다 — 보이게만 내려간다.
+  //  other = 열 때 남아 있던 다른 이동 요청(다빈치 따라가기·키 이동)의 열쇠 — 돌아온 뒤 그 옛 요청이 다시 끌고 가지 않게. 새 요청은 이긴다.
+  //  done = 돌아온 뒤 사용자가 손댔다 — 격자가 다시 떠도 또 끌고 가지 않는다.
+  //  key = 열 때의 목록 조회 — 창 안에서 필터를 바꿨으면 다른 목록이라 돌아갈 자리가 없다.
+  type PeekPlace = { generationId: string; rowTop?: number; other: string; key: string };
+  const peekPlaceRef = useRef<PeekPlace | null>(null);
+  const otherScrollKeyRef = useRef("");
+  const [peekReturn, setPeekReturn] = useState<(PeekPlace & { ctx: string; done?: boolean }) | null>(null);
+  const endPeekReturn = useCallback(() => setPeekReturn((prev) => (prev && !prev.done ? { ...prev, done: true } : prev)), []);
   const openFolderPath = useCallback((folder: {
     projectId: string | null; path: string; projectName: string; genId: string | null;
   }) => {
     if (filtersRef.current.tab === "compose" || !folder.path) return;
+    const grid = document.querySelector<HTMLElement>("main.main .gen-grid");
+    let row = [...grid?.querySelectorAll<HTMLElement>(".gen-cell") ?? []].find((cell) => cell.dataset.id === folder.genId) ?? null;
+    while (row && row.parentElement?.parentElement !== grid) row = row.parentElement; // 격자 > 가상 목록 > 줄
+    peekPlaceRef.current = folder.genId ? {
+      generationId: folder.genId, other: otherScrollKeyRef.current, key: backQueryKeyRef.current,
+      rowTop: grid && row ? row.getBoundingClientRect().top - grid.getBoundingClientRect().top : undefined,
+    } : null;
+    setPeekReturn(null);
     beginComposeList({ keep: backQueryKeyRef.current });
     setSelected(new Set());
     setFolderWindow({ ...folder, ctx: listPeekCtxRef.current });
@@ -1321,10 +1340,19 @@ export default function App() {
       refocusGridRef.current =
         !active || active === document.body || floatHost(active).closest(".folder-peek") ? listPeekCtxRef.current : null;
       beginComposeList({ restore: backQueryKeyRef.current });
+      const place = peekPlaceRef.current;
+      setPeekReturn(place?.key === backQueryKeyRef.current ? { ...place, ctx: listPeekCtxRef.current } : null);
     }
     setSelected(new Set());
     setFolderWindow(null);
   }, [beginComposeList, setSelected]);
+  // 보던 자리로 돌아가는 요청은 그 화면에서만 — 문맥이 바뀌면 치운다. 옛 사본으로 먼저 맞추고, 새 목록이 적용되면(settle) 한 번 더.
+  useEffect(() => {
+    if (peekReturn && (peekReturn.ctx !== listPeekCtx || peekReturn.key !== backQueryKey)) setPeekReturn(null);
+  }, [peekReturn, listPeekCtx, backQueryKey]);
+  const peekReturnScroll = useMemo(() => (peekReturn && !peekReturn.done
+    ? { generationId: peekReturn.generationId, nonce: 0, rowTop: peekReturn.rowTop, settle: staleList ? 0 : 1 }
+    : null), [peekReturn, staleList]);
   // 문맥이 바뀌어 무효가 된 창은 상태도 치운다(그 렌더부터 이미 닫힌 것으로 그렸다 — 목록은 바뀐 문맥의 조회가 채운다.
   //  선택은 문맥을 바꾼 쪽이 비운다: 필터 조작은 선택 초기화 키로, 공간 전환은 위 useLayoutEffect 로).
   //  ★여기서 목록을 비우지 않는다 — 바뀐 문맥의 조회가 이미 떠났고, 비우면 그 응답까지 버려 빈 채로 남는다(Codex 설계 검토).
@@ -1731,6 +1759,12 @@ export default function App() {
     onWorkspaceFilterUnsupported: () => flash(t("워크스페이스별 다빈치 확인에는 공유 서버 업데이트가 필요합니다. 임시로 전체 보기를 사용할 수 있습니다.")),
     manualRevision, gens: gridGens, locatedVisibleIds, locatedSettle, followLocation, revealLocated, colorLedger, canFollow: canFollowResolve,
   });
+  const otherScroll = resolveLibrary.scrollRequest ?? libraryInOut.scroll;
+  const otherScrollKey = otherScroll ? `${otherScroll.generationId} ${otherScroll.nonce}` : "";
+  otherScrollKeyRef.current = otherScrollKey;
+  useEffect(() => { // 돌아온 뒤 새 이동 요청이 왔다 — 그 요청이 끝난 다음 옛 자리로 되돌아가지 않게 치운다
+    if (peekReturn && otherScrollKey && otherScrollKey !== peekReturn.other) setPeekReturn(null);
+  }, [peekReturn, otherScrollKey]);
   useCustomEvent(APP_EVENTS.resolveSelection, (event) => {
     const detail = (
       event as CustomEvent<{
@@ -2809,7 +2843,9 @@ export default function App() {
           allowNativeDrag
           resolveHighlightedIds={resolveLibrary.highlightedIds}
           // 폴더 창에서는 이름표를 누른 그 카드로 한 번 내려간다(다빈치 따라가기와 같은 장치 — 창이 떠 있는 동안 따라가기는 꺼져 있다)
-          resolveScrollRequest={listPeekScroll ?? resolveLibrary.scrollRequest ?? libraryInOut.scroll}
+          resolveScrollRequest={listPeekScroll ?? (peekReturn?.ctx === listPeekCtx && (!otherScrollKey || otherScrollKey === peekReturn.other)
+            ? peekReturnScroll : otherScroll)}
+          onScrollTouched={endPeekReturn}
           openedFromId={listPeek && !listPeek.edit ? listPeek.genId : undefined}
           cardMarks={listPeek?.edit ? editMarks : undefined}
           onCardMenu={listPeek?.edit ? openEditCardMenu : undefined}

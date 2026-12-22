@@ -191,12 +191,13 @@ it("closing shows the kept first page at once and stays locked until the fresh f
   expect(data.loading).toBe(false);
 });
 
-it("keeps only the first page, and only a list it can vouch for — otherwise closing falls back to an empty loading list", async () => {
-  // 첫 쪽만: 200장 + 다음 쪽 200장을 보던 목록(더 받을 것이 남아 있다)
+it("keeps everything that was loaded and refetches that many rows, and only a list it can vouch for — otherwise closing falls back to an empty loading list", async () => {
+  // 보던 만큼: 200장 + 다음 쪽 200장을 보던 목록(더 받을 것이 남아 있다) — 첫 쪽만이면 아래에서 보던 카드가 빠져 그 자리로 못 돌아간다(Jay 12-22)
   const firstPage = Array.from({ length: 200 }, (_, index) => gen(`p${index}`));
   const nextPage = Array.from({ length: 200 }, (_, index) => gen(`x${index}`));
   const folderPage = Array.from({ length: 200 }, (_, index) => gen(`f${index}`)); // 창의 목록도 꽉 찬 쪽(더 받을 것이 있다)
-  vi.mocked(api.listGenerations).mockImplementation(async (query, cursor) => (query.folder_path ? folderPage : cursor ? nextPage : firstPage));
+  vi.mocked(api.listGenerations).mockImplementation(async (query, cursor, limit = 200) =>
+    (query.folder_path ? folderPage : cursor ? nextPage : [...firstPage, ...nextPage].slice(0, limit)));
   act(() => render(MAIN));
   await settle();
   await act(async () => { await data.loadMore(); });
@@ -204,9 +205,24 @@ it("keeps only the first page, and only a list it can vouch for — otherwise cl
   expect(data.hasMore).toBe(true);
   openWindow();
   await settle();
+  expect(listCalls().at(-1)![2]).toBe(200); // 창의 폴더는 첫 쪽만
   closeWindow();
-  expect(ids()).toHaveLength(200);
-  expect(ids()[199]).toBe("p199");
+  expect(ids()).toHaveLength(400);
+  expect(ids()[399]).toBe("x199");
+  await settle();
+  expect(listCalls().at(-1)![2]).toBe(400); // 새 목록도 보던 만큼 — 돌아간 자리의 카드가 다시 빠지지 않는다
+  expect(ids()).toHaveLength(400);
+  openWindow();
+  await settle();
+  vi.mocked(api.listGenerations).mockRejectedValueOnce(new Error("down")); // 닫은 뒤 첫 조회가 실패해도 '다시 시도'가 보던 만큼 받는다
+  closeWindow();
+  await settle();
+  await act(async () => { await data.reload(); });
+  expect(listCalls().at(-1)![2]).toBe(400);
+  expect(ids()).toHaveLength(400);
+  openWindow();
+  await settle();
+  closeWindow();
   expect(data.hasMore).toBe(false); // 사본을 보이는 동안은 다음 쪽이 없는 것으로 — 창의 '더 있음'이 본 목록에 남지 않는다
   await settle();
   expect(data.staleList).toBe(false);
@@ -227,7 +243,7 @@ it("keeps only the first page, and only a list it can vouch for — otherwise cl
   vi.mocked(api.listGenerations).mockImplementation((query) => (query.folder_path ? Promise.resolve(folderRows) : query.search === "dog" ? slowOther.promise : Promise.resolve(firstPage)));
   act(() => render(OTHER));
   await settle();
-  expect(ids()).toHaveLength(200); // 아직 cat 목록이 보인다
+  expect(ids()).toHaveLength(400); // 아직 cat 목록이 보인다
   act(() => { data.beginComposeList({ keep: JSON.stringify(OTHER) }); render(FOLDER); });
   await settle();
   act(() => { data.beginComposeList({ restore: JSON.stringify(OTHER) }); render(OTHER); });

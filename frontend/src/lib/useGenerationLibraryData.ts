@@ -195,7 +195,9 @@ export function useGenerationLibraryData({
   //  바꾼 카드) staleList 가 켜진 동안 화면은 조작을 막는다. staleList 는 **지금 문맥의 첫 쪽 응답을 실제로 적용한 순간**
   //  (성공·실패)에만 끈다 — 조회 Promise 의 종료(버려진 응답·메타 대기 포함)에 묶으면 안 된다(Codex 설계 검토).
   //  사본은 창을 열 때마다 새로 담고 꺼내는 길은 닫기 하나뿐이라, 문맥(탭·계정·공간)이 바뀌어도 낡은 칸이 쓰일 일은 없다.
-  const backListRef = useRef<{ key: string; gens: Generation[] } | null>(null);
+  //  사본과 재조회는 보던 만큼(rows = 받은 원문 행 수, 상한 RELOAD_MAX_ROWS)이다 — 첫 쪽만이면 아래로 내려가 보던 카드가 빠져 그 자리로
+  //  돌아갈 수 없었다(Jay 2026-12-22). sig = 담을 때의 조회(재조회가 같은 조회일 때만 rows 를 쓴다).
+  const backListRef = useRef<{ key: string; gens: Generation[]; rows: number; sig: string } | null>(null);
   const [staleList, setStaleListState] = useState(false);
   const staleListRef = useRef(false);
   const setStaleList = useCallback((on: boolean) => {
@@ -615,7 +617,10 @@ export function useGenerationLibraryData({
       //  접혀 화면이 위로 튀고 다시 받으며 끌려 내려갔다(docs/status/격자스크롤_2026-11-10.md). 받은 범위 전체가 서버 값이라 뒤쪽이 낡거나 빠지지 않는다.
       //  위치 주입(화면·상태)·다른 조회·빈 목록·사본/컷 뒤면 전처럼 첫 쪽만.
       const sameList = shownSigRef.current === sig && !located && !staleListRef.current && asideRef.current !== tab;
-      const limit = sameList ? Math.min(RELOAD_MAX_ROWS, Math.max(GEN_PAGE, Math.ceil(trashOffsetRef.current / GEN_PAGE) * GEN_PAGE)) : GEN_PAGE;
+      //  폴더 창을 닫은 뒤 첫 목록은 창을 열 때 보던 만큼 받는다 — 돌아간 자리의 카드가 다시 빠지지 않게(실패 뒤 '다시 시도'도).
+      const rows = sameList ? trashOffsetRef.current
+        : shownSigRef.current === null && backListRef.current?.sig === sig ? backListRef.current.rows : 0;
+      const limit = Math.min(RELOAD_MAX_ROWS, Math.max(GEN_PAGE, Math.ceil(rows / GEN_PAGE) * GEN_PAGE));
       // 共有解除・削除・移動は毎回の通常更新と一緒に再確認。古い注入カードを復活させない。
       const fetchPage = () => Promise.all([
         timedLibraryRequest((signal) => trashMode ? api.listTrash(query.search, 0, limit, signal)
@@ -907,7 +912,8 @@ export function useGenerationLibraryData({
       //  캐시가 없어 저절로 걸러진다. 다빈치가 끼워 넣은 행이 섞인 화면(그 행은 첫 쪽이 아니다)·실패한 화면도 담지 않는다.
       const sig = JSON.stringify([!!filtersRef.current.deleted_only, genQueryRef.current]);
       const trusted = tabCacheRef.current[tab]?.sig === sig && !locatedRef.current && !loadErrorRef.current;
-      backListRef.current = trusted ? { key: back.keep, gens: gensRef.current.slice(0, GEN_PAGE) } : null;
+      backListRef.current = trusted
+        ? { key: back.keep, gens: gensRef.current.slice(0, RELOAD_MAX_ROWS), rows: trashOffsetRef.current, sig } : null;
     } else if (back?.restore !== undefined && backListRef.current?.key === back.restore) {
       restored = backListRef.current.gens;
     }
