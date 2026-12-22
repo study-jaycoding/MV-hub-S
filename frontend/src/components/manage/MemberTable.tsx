@@ -514,8 +514,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const saved = savingRef.current === 0;
     const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
     if (!mainSubs?.length) { setSubTables(null); return; }
-    void Promise.allSettled(mainSubs.map((id) => manageApi.memberTable(id))).then((settled) => {
-      if (subRequestRef.current !== requestId || epochRef.current !== epoch || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken()) return;
+    const stale = () => subRequestRef.current !== requestId || epochRef.current !== epoch || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken();
+    void Promise.allSettled(mainSubs.map((id) => manageApi.memberTable(id).catch((reason) => {
+      // 실패한 서브는 다른 서브를 기다리지 않고 바로 못 읽음으로 — 옛 역할 단추를 남기지 않는다
+      if (!stale()) setSubTables((current) => current && current.map((sub) => (sub.id === id ? { id, table: null, error: errorText(reason) } : sub)));
+      throw reason;
+    }))).then((settled) => {
+      if (stale()) return;
       // 메인 표가 옛것이면(다시 읽기 실패) 서브 명단에 없는 사람의 저장한 역할이 사라지므로 얹은 채 둔다
       if (saved && mainReadRef.current === epoch) settleRoleEdits(settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])));
       setSubTables(mainSubs.map((id, index) => {
@@ -1196,7 +1201,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const subName = (sub: SubCreditTable) => sub.table?.console_limit?.workspace_name
     ?? data.projects.find((project) => project.workspace_id === sub.id)?.workspace_name ?? sub.id;
   // 지금 메인 목록의 서브마다 읽음·읽는 중·못 읽음(내린 서브의 옛 합본은 빠진다). 고른 서브가 목록에서 빠졌으면 전체로
-  const liveSubs = mainSubStates(data.console_subs ?? [], subTables, data.projects)
+  const liveSubs = (data.console_subs ? mainSubStates(workspaceId, data.console_subs, subTables, data.projects) : [])
     .map((sub) => {
       const edits = roleEdits.filter((edit) => data.projects.some((project) => project.id === edit.projectId && project.workspace_id === sub.id));
       return edits.length && sub.table ? { ...sub, table: withRoleEdits(sub.table, edits) } : sub;

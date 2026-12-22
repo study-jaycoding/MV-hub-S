@@ -159,13 +159,15 @@ export interface MainMember {
 }
 
 /** 메인 목록의 서브마다 읽음·읽는 중·못 읽음 — 이 상태를 정하는 곳은 여기 하나다. 배정·필터·개인 크레딧·합계가 모두 이 결과를 본다.
- *  메인에 있는 그 서브의 프로젝트를 모르는 표는 옛것이다 — 메인을 읽을 때마다 서브도 다시 읽으므로 새 표가 올 때까지 읽는 중으로 둔다. */
-export function mainSubStates(ids: string[], tables: SubCreditTable[] | null, projects: { id: string; workspace_id?: string | null }[]): SubCreditTable[] {
-  return ids.map((id) => {
+ *  메인에 있는 그 서브의 프로젝트를 모르는 표는 옛것이다 — 메인을 읽을 때마다 서브도 다시 읽으므로 새 표가 올 때까지 읽는 중으로 둔다.
+ *  메인(main)도 목록의 서브도 아닌 곳의 프로젝트가 오면 그곳은 못 읽은 서브로 둔다. */
+export function mainSubStates(main: string, ids: string[], tables: SubCreditTable[] | null, projects: { id: string; workspace_id?: string | null }[]): SubCreditTable[] {
+  const outside = [...new Set(projects.map((project) => project.workspace_id ?? ""))].filter((id) => id && id !== main && !ids.includes(id));
+  return [...ids.map((id) => {
     const sub = tables?.find((item) => item.id === id);
     const known = sub?.table && new Set(sub.table.projects.map((project) => project.id));
     return sub && (!known || projects.every((project) => project.workspace_id !== id || known.has(project.id))) ? sub : { id, table: null, error: "", loading: true };
-  });
+  }), ...outside.map((id) => ({ id, table: null, error: "서브 목록에 없습니다" }))];
 }
 
 /** 메인 멤버 시트 — 메인 줄에 서브 표들을 붙인다. 못 읽은 서브가 있으면 '없음'이라고 할 수 없다. */

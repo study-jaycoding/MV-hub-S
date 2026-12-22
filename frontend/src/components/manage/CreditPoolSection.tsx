@@ -167,7 +167,7 @@ function GroupCard({ view, group }: { view: CreditPlanView; group: CreditGroupSu
         note={quota === undefined ? "서버 업데이트 뒤 표시됩니다"
           : `${group.member_count}명 몫${group.quota_fixed ? ` · 직접 ${n(group.quota_fixed)} 포함` : ""}`} />
       <Cell title={`${periodUsageLabel(group.limit_period)} 사용`} value={n(used)}
-        note={`${quota ? `할당의 ${usagePercentLabel(used, quota)}` : quota === 0 ? "" : "할당 없음"}${unknownNote(group.unknown_period ?? group.unknown_month)}`} />
+        note={`${quota ? `할당의 ${usagePercentLabel(used, quota)}` : quota === null ? "할당 없음" : ""}${unknownNote(group.unknown_period ?? group.unknown_month)}`} />
       <Cell className={`left tone-${remainingTone(group.remaining, quota ?? null)}`} title="남음"
         value={quota === undefined ? "—" : group.remaining == null ? NO_LIMIT : n(group.remaining)}
         note={group.remaining == null ? "" : group.estimated ? "이월 없음 · 추정" : "이월 없음"} />
