@@ -1832,6 +1832,31 @@ it("다시 읽다가 한 서브가 실패하면, 다른 서브가 늦어도 실�
   expect(host.querySelector('table[aria-label="크레딧 그룹 현황"]')!.textContent).toContain("불러오지 못했습니다 (offline)");
 });
 
+it("처음 읽을 때도 실패한 서브는 다른 서브를 기다리지 않고 못 읽음으로 적는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, []), subB: subTable("subB", "B", 1, []) });
+  const answer = mocks.memberTable.getMockImplementation()!;
+  await act(async () => { root.unmount(); }); root = createRoot(host);
+  mocks.memberTable.mockImplementation((id?: string) => (id === "subA" ? Promise.reject(new Error("offline")) : id === "subB" ? new Promise(() => {}) : answer(id)));
+  await mount("main"); await settle();
+  expect([...host.querySelectorAll('table[aria-label="크레딧 그룹 현황"] > tbody > tr')].map((tr) => tr.textContent)).toEqual(["A불러오지 못했습니다 (offline)", "B불러오는 중"]);
+});
+
+it("다시 읽는 사이 다른 서브의 역할을 저장해도, 실패한 서브의 옛 역할 단추를 남기지 않는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]), subB: subTable("subB", "B", 1, [row("b@x")]) }, [row("a@x"), row("b@x")]);
+  await unfold("a"); await unfold("b");
+  const answer = mocks.memberTable.getMockImplementation()!;
+  let failA = () => {}, saved = false;
+  mocks.memberTable.mockImplementation((id?: string) => (id === "subA" ? new Promise((_, reject) => { failA = () => reject(new Error("offline")); })
+    : saved ? Promise.reject(new Error("offline")) : answer(id)));
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  mocks.setProjectRoles.mockImplementation(async (...args: Parameters<typeof storeRoles>) => { saved = true; return storeRoles(...args); });
+  await act(async () => { roleButton("b", "B편", "PM").click(); }); await settle();
+  expect(serverRoles["pb|u_b"]).toEqual(["project_manager"]);
+  await act(async () => { failA(); }); await settle();
+  expect(host.querySelector('table[aria-label="a 서브별 참여"] button.mtable-chip')).toBeNull();
+  expect(roleButton("b", "B편", "PM").getAttribute("aria-pressed")).toBe("true");
+});
+
 it("메인에 바로 속한 프로젝트는 참여하지 않은 사람에게도 펼친 칸에서 역할을 줄 수 있다", async () => {
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x"), row("only@x")]) }); // only 는 메인 명단에 없다(가입 전)
   const answer = mocks.memberTable.getMockImplementation()!;

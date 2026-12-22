@@ -509,6 +509,14 @@ it("한도를 하나로 정할 수 없는 사람(계정이 여러 그룹이거�
   expect(card.querySelector(".credit-pool-grid")).toBeNull();
 });
 
+it("그룹 한도 없이 개인 한도만 정한 그룹을 할당 없음이라 적지 않는다", async () => {
+  mocks.creditPlan.mockResolvedValue({ ...PLAN, groups: [{ ...groupRow("Artist"), monthly_limit: null, quota_total: null, quota_fixed: 400, remaining: null }] });
+  await render({}); await pickRow(".uv-groups", "Artist");
+  expect(host.querySelector(".credit-card")!.textContent).toContain("직접 400 포함");
+  expect(host.querySelector(".credit-card")!.textContent).toContain("그룹 한도 없음");
+  expect(host.querySelector(".credit-card")!.textContent).not.toContain("할당 없음");
+});
+
 it("옛 서버 — 그룹 할당을 주지 않으면 할당 없음이라 적지 않는다", async () => {
   mocks.creditPlan.mockResolvedValue({ ...PLAN, groups: [{ ...groupRow("Artist"), quota_total: undefined, remaining: undefined }] });
   await render({}); await pickRow(".uv-groups", "Artist");
