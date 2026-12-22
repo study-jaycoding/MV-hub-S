@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemberTable } from "../src/components/manage/MemberTable";
 import { draftFromSettings, GROUP_COLOR_PALETTE, newDraftGroup, todayLocal, type CreditPlanSettings } from "../src/lib/creditPlan";
 import { HttpError } from "../src/lib/http";
-import { fillReorder, groupAssignBody, groupColorBody, groupDeleteBody, groupEditBody, groupTermsBody, mainPeople, memberQuotaBody, type MemberTableData, type MemberTableRow } from "../src/lib/memberTable";
+import { mainMembers, fillReorder, groupAssignBody, groupColorBody, groupDeleteBody, groupEditBody, groupTermsBody, mainPeople, memberQuotaBody, type MemberTableData, type MemberTableRow } from "../src/lib/memberTable";
 import { recurringEditBody } from "../src/lib/workspaceConsole";
 import { unloadHeld, unsavedPlaces } from "../src/lib/unloadGuard";
 import { creditAccessors } from "../src/lib/memberTable";
@@ -1805,6 +1805,16 @@ it("저장 뒤 첫 조회가 늦어도, 나중에 떠난 조회가 끝나면 역
   await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
   expect(chip("PM")!.getAttribute("aria-pressed")).toBe("true");
   expect(chip("Supervisor")!.disabled).toBe(false);
+});
+
+it("메인에 없는 계정에는, 못 읽은 서브 때문에 하나로 보이는 작성자로 다른 계정의 참여를 옮기지 않는다", () => {
+  const project = (id: string, workspace_id: string) => ({ id, workspace_id });
+  const table = (id: string, rows: MemberTableRow[] | null) => ({ id, table: rows && { ...subTable(id, id, 1, rows), projects: [{ ...mainTable().projects[0], ...project(`p-${id}`, id) }] }, error: rows ? "" : "offline" });
+  const joinedOf = (b: MemberTableRow[] | null) => mainMembers([], [project("p-A", "A"), project("p-B", "B"), project("p-C", "C")], [
+    table("A", [row("new@x", { uid: "u1" })]), table("B", b), table("C", [row("c@x", { uid: "u1", projects: { "p-C": ["creator"] } })]),
+  ]).filter((member) => member.row.projects["p-C"]).map((member) => member.row.email);
+  expect(joinedOf([row("new@x", { uid: "u2" })])).toEqual(["c@x"]);
+  expect(joinedOf(null)).toEqual(["c@x"]);
 });
 
 // 보통 서브 표와 메인의 펼친 칸이 같은 규칙 — 저장을 건 칸은 그 뒤에 새로 읽을 때까지 값을 보이지 않고, 저장 중에는 모든 역할 단추를 잠근다

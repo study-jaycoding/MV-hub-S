@@ -203,7 +203,8 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
     const joined = Object.fromEntries(entries.flatMap((entry) => Object.entries(entry.row.projects).filter(([id]) => speaks(entry, id))));
     // 못 읽은 서브의 프로젝트도 세지 않는다 — 그 서브의 작성자가 메인과 다르면 참여가 아닐 수 있다(속한 곳으로만 보인다)
     const unknown = new Set(projects.filter((project) => missing.includes(project.workspace_id ?? "")).map((project) => project.id));
-    const told = source.uid ? byAuthor.get(source.uid) : undefined;
+    // 메인에 없는 계정은 제 서브 줄로만 센다(대표 uid 는 못 읽은 서브에서 갈릴 수 있다)
+    const told = source.uid && listed.has(source.email) ? byAuthor.get(source.uid) : undefined;
     const own = Object.fromEntries([...Object.entries(source.projects).filter(([id]) => !told?.read.has(id)), ...Object.entries(told?.joined ?? {})]
       .filter(([id]) => !read.has(id) && !unknown.has(id)));
     const row = { ...source, projects: { ...own, ...joined } };

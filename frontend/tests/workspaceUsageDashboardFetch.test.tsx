@@ -432,6 +432,15 @@ it("소속을 잠시 알 수 없다가 다른 그룹으로 옮겨진 사람도 �
   expect(lastFilters()[1]).toEqual(["Artist", undefined]);
 });
 
+it("처음부터 소속을 알 수 없던 사람도 다른 그룹으로 정해지면 푼다", async () => {
+  mocks.creditPlan.mockResolvedValue({ ...PLAN, members: [share("v", "Lead")] }); mocks.teamOverview.mockResolvedValue(TWO);
+  await render({}); await pickRow(".uv-groups", "Artist"); await pickRow(".uv-members", "OldWorker");
+  expect(lastFilters()).toEqual([["Artist", "u"], ["Artist", "u"]]);
+  mocks.creditPlan.mockResolvedValue({ ...PLAN, members: [share("u", "Lead"), share("v", "Lead")] });
+  await render({ reloadSignal: 1 }); await settle();
+  expect(lastFilters()).toEqual([["Artist", undefined], ["Artist", undefined]]);
+});
+
 it("크레딧 정보를 볼 수 없게 되면 고른 그룹을 푼다 — '그룹 없음'으로 보이지 않는다", async () => {
   mocks.creditPlan.mockResolvedValue(PLAN); mocks.teamOverview.mockResolvedValue(TWO);
   await render({}); await pickRow(".uv-groups", "Artist");
