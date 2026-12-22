@@ -1803,7 +1803,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                               {!member.places.length ? <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span> : null}
                             </span>
                           </td>
-                          <td className="num">{!row.project_editable ? <span className="mtable-muted">연결 전</span> : joined ? `${joined}개` : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
+                          <td className="num">{joined ? `${joined}개` : !row.project_editable ? <span className="mtable-muted">연결 전</span> : <span className="mtable-muted">{unreadSubs.length ? unreadText(unreadSubs) : "없음"}</span>}</td>
                           <td className="num">{member.groupCount ? `${member.groupCount}개` : <span className="mtable-muted">{member.groupCount === null ? unreadText(unreadSubs) : "없음"}</span>}</td>
                         </tr>
                         {openRows.has(key) ? (

@@ -1824,6 +1824,20 @@ it("서브를 읽은 뒤 생긴 프로젝트의 역할은 옛 서브 줄의 빈 
   expect(host.querySelector(".mtable-notice.bad")!.textContent).toContain("이미 이 프로젝트에 참여한 계정");
 });
 
+it("메인 줄은 연결 전이어도 서브에서 참여 중이면 접힌 줄에 참여 수를 적는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", { uid: "uS", projects: { pa: ["creator"] } })]) }, [row("a@x", { uid: null, project_editable: false })]);
+  expect(host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children[6]!.textContent).toBe("1개");
+});
+
+it.each(roleScreens)("%s — 앞의 역할 저장이 실패해도 줄 선 저장은 서버의 지금 역할에 마지막으로 고른 것만 더한다", async (_label, workspaceId) => {
+  let reject = () => {};
+  const screen = await roleScreen(workspaceId, () => serverRoles["p1|u_a"] ?? ["creator"], async () => {});
+  mocks.setProjectRoles.mockImplementationOnce(() => new Promise<never[]>((_, no) => { reject = () => no(new Error("save failed")); }));
+  await screen.press("Supervisor"); await screen.press("Supervisor"); await screen.press("PM"); // 더하기(실패) → 되돌리기 → PM
+  await act(async () => { reject(); }); await settle();
+  expect(serverRoles["p1|u_a"]).toEqual(["creator", "project_manager"]); // 화면에 보이던 최종 선택과 같다
+});
+
 it("메인과 서브의 작성자가 달라 서브 줄에만 있는 참여도 요약·합계·프로젝트 필터에 들어간다", async () => {
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", { uid: "uS", projects: { pa: ["creator"] } })]) }, [row("a@x", { uid: "uM" }), row("b@x")]);
   const people = () => [...host.querySelectorAll('table[aria-label="멤버 관리"] > tbody > tr:not(.mtable-new-row)')].map((tr) => [tr.children[1]?.textContent, tr.children[6]?.textContent]);
