@@ -335,17 +335,6 @@ export function memberQuotaBody(
   };
 }
 
-/** 낙관 반영 — 프로젝트 역할은 uid 기준이라 같은 uid 의 줄이 함께 바뀐다. roles 가 비면 그 프로젝트에서 빠진다. */
-export function applyProjectRoles(rows: MemberTableRow[], uid: string, pid: string, roles: string[]): MemberTableRow[] {
-  return rows.map((row) => {
-    if (row.uid !== uid) return row;
-    const projects = { ...row.projects };
-    if (roles.length) projects[pid] = roles;
-    else delete projects[pid];
-    return { ...row, projects };
-  });
-}
-
 export function matchesMemberQuery(row: MemberTableRow, query: string): boolean {
   const q = query.trim().toLowerCase();
   return !q || row.name.toLowerCase().includes(q) || row.email.toLowerCase().includes(q);
