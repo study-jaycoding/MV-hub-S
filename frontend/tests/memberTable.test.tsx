@@ -1899,7 +1899,7 @@ it.each([["저장에 실패하고", true, "저장하지 못했습니다"], ["저
   if (fails) mocks.projectMembers.mockImplementationOnce(async () => { offline = true; throw new Error("offline"); });
   else mocks.setProjectRoles.mockImplementationOnce(async () => { offline = true; });
   await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="멤버 관리"] button.mtable-chip')].find((chip) => chip.textContent === "PM")!.click(); }); await settle();
-  const notice = host.querySelector(".mtable-notice.bad")!.textContent;
+  const notice = host.querySelector("span.mtable-notice.bad")!.textContent;
   expect(notice).toContain(text);
   expect(notice).toContain("다시 읽지");
   expect(notice).not.toContain("입력은 유지");
@@ -1918,6 +1918,33 @@ it("저장 중에 온 옛 조회는 버린다 — 저장한 뒤 다시 읽지 �
   await act(async () => { finish(); }); await settle();
   expect(select().value).toBe("g2");
   expect(host.querySelector('[aria-label="멤버 요약"]')!.textContent).toContain("그룹 배정1명");
+});
+
+it("다시 읽을 때 볼 권한이 없어졌으면 앞서 읽은 이메일·크레딧을 화면에서 지운다", async () => {
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));
+  await mount();
+  expect(host.textContent).toContain("a@x");
+  mocks.memberTable.mockRejectedValue(new HttpError(403, "forbidden"));
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  expect(host.textContent).not.toContain("a@x");
+  expect(host.textContent).toContain("관리 표를 볼 권한이 없습니다");
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={2} />); }); await settle();
+  expect(host.textContent).toContain("a@x");
+});
+
+it("저장한 뒤 다시 읽지 못하면 인원·합계가 마지막으로 읽은 값이라고 계속 알리고, 다시 읽으면 거둔다", async () => {
+  let offline = false;
+  mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x")]); });
+  mocks.saveCreditPlan.mockImplementationOnce(async () => { offline = true; return credit(2); });
+  await mount();
+  expect(host.textContent).not.toContain("마지막으로 읽은 값");
+  const select = host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] > tbody select')!;
+  await act(async () => { select.value = "g2"; select.dispatchEvent(new Event("change", { bubbles: true })); }); await settle();
+  expect(host.textContent).toContain("마지막으로 읽은 값");
+  offline = false;
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "다시 읽기")!.click(); }); await settle();
+  expect(host.textContent).not.toContain("마지막으로 읽은 값");
 });
 
 it("저장 뒤 다시 읽기가 겹쳐도 마지막 조회가 끝나야 역할 단추를 푼다", async () => {
@@ -2067,7 +2094,7 @@ it("다른 서브에서 확인된 사람도 새로 읽지 못한 서브가 생�
   mocks.setProjectRoles.mockImplementation(async (...args: Parameters<typeof storeRoles>) => { saved = true; return storeRoles(...args); });
   await openMemberAdd(); await submitMemberAdd(); await settle();
   expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
-  expect(summaryOf("멤버 요약")).toContain("힉스필드 확인0명");
+  expect(summaryOf("멤버 요약")).toContain("힉스필드 확인확인 안 됨");
 });
 
 it("못 읽은 서브로 거르면 메인 줄의 참여만 보고 사람을 세지 않는다", async () => {

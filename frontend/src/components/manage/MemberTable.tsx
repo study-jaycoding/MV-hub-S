@@ -441,6 +441,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const epochRef = useRef(0);
   const mainReadRef = useRef(-1); // 저장이 모두 반영된 메인 표를 읽은 때의 epoch(서브를 새로 읽어도 메인 줄이 옛것이면 역할 칸을 풀지 않는다)
   const savingRef = useRef(0); // 끝나지 않은 저장 수 — 저장 중에 온 조회는 저장 전 값일 수 있어 버린다(저장이 끝나면 다시 읽는다)
+  const [readStale, setReadStale] = useState(false); // 다시 읽지 못해 서버가 계산한 인원·합계가 옛것일 수 있다
   const readFailedRef = useRef(false); // 마지막 조회가 실패했다 — 저장 결과와 함께 알린다
 
   const latestLoadRef = useRef<Promise<void>>(Promise.resolve());
@@ -474,9 +475,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         mainReadRef.current = epoch;
         rolesRead(next.projects.filter((project) => !next.console_subs?.includes(project.workspace_id ?? "")).map((project) => project.id));
         setError("");
+        setReadStale(false);
       } catch (reason) {
         if (stale()) return newer();
-        if (dataRef.current) {
+        if (isHttpStatus(reason, 403)) { setData(null); creditRef.current = null; } // 볼 권한이 없어졌으면 앞서 읽은 이메일·크레딧도 지운다
+        else if (dataRef.current) {
+          setReadStale(true);
           setSubReload((count) => count + 1);
           readFailedRef.current = true;
           setNotice({ tone: "bad", text: `다시 읽지 못했습니다.${dirtyRef.current || inlineDirtyRef.current.size ? " 입력은 유지했습니다." : ""} ${String(reason)}` });
@@ -1783,6 +1787,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           save(async () => { try { await retry.operation(); } finally { setCreditBusy(false); } }, retry);
         }}>입력 유지 · 다시 저장</button>
       </div>)}
+      {readStale ? <div className="mtable-notice bad" role="status">
+        최신 값을 읽지 못했습니다 — 인원·합계·사용량은 마지막으로 읽은 값입니다.
+        <button type="button" onClick={() => void load()}>다시 읽기</button>
+      </div> : null}
       <div className="mtable-top">
         <div className="mtable-sheets" role="tablist" aria-label="관리 표 보기">
           <button type="button" role="tab" aria-selected={sheet === "members"} className={sheet === "members" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("members"); }}>{!data.console_subs ? `멤버 ${data.rows.length}` : unreadSubs.length ? "멤버" : `멤버 ${members.length}`}</button>
@@ -1993,7 +2001,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             </div>
           )}
           {mainMemberSheet
-            ? memberTotals(subTotal(`${members.length}명`, !members.length), subTotal(`${approvedTotal}명`, !approvedTotal), subTotal(`${availableTotal}명`, !availableTotal),
+            ? memberTotals(subTotal(`${members.length}명`, !members.length), subTotal(`${approvedTotal}명`, !approvedTotal), members.some((member) => placeUnknown(member)) ? "확인 안 됨" : subTotal(`${availableTotal}명`, !availableTotal),
               rolesUnknown.length ? "확인 안 됨" : subTotal(`${joinedTotal}명`, !joinedTotal), subTotal(`${groupedTotal}명`, !groupedTotal))
             : memberTotals(`${data.rows.length}명`, `${data.rows.filter((row) => row.status === "approved").length}명`, `${data.rows.filter((row) => row.is_available).length}명`,
               rolesUnknown.length ? "확인 안 됨" : `${data.rows.filter((row) => joinedCount(row)).length}명`, `${data.rows.filter((row) => row.group_id).length}명`)}
