@@ -162,6 +162,12 @@ it("추이 그래프 — 아직 오지 않은 날에는 사용 0 이 아니라 �
   expect(text(".credit-chart-tip")).toBe("12월 23일 (수)아직 오지 않은 날입니다");
 });
 
+it("추이 그래프 — 막대가 좁아도 작은 값은 반올림하지 않는다", async () => {
+  const rows = Array.from({ length: 20 }, (_, index) => ({ bucket: addDays("2026-12-01", index), count: 1, credits: index ? 1.49 : 1234.56 })); // 폭 1000 ÷ 20칸 = 46px
+  await act(async () => root.render(<UsageTrendChart rows={rows} unit="month" metric="credits" chargeDays={[]} today="2026-12-22" message="" top={null} />));
+  expect([...host.querySelectorAll(".uv-value")].slice(0, 2).map((item) => item.textContent)).toEqual(["1,235", "1.49"]);
+});
+
 it("크레딧 풀 — 빈 그룹은 한 줄·인당 크레딧 머리, 소진 알약, 잔액 그래프에 올리면 그날 정보 상자", async () => {
   mocks.creditPlan.mockResolvedValue({
     month: todayLocal().slice(0, 7), configured: true, topups: TOPUPS, history: HISTORY,

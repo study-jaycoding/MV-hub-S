@@ -1888,6 +1888,19 @@ it("메인 목록에 새로 들어온 서브는 응답이 올 때까지 '읽는 
   expect(host.querySelector('table[aria-label="멤버 관리"] .mtable-empty')!.textContent).toBe("불러오는 중");
 });
 
+it("읽은 서브의 줄이 메인의 옛 참여를 이긴다 — 뺀 사람을 참여로 세지 않고, 속한 서브 명단에 없는 사람을 힉스필드 확인으로 적지 않는다", async () => {
+  const cell = (index: number) => host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children[index]!.textContent;
+  // 메인만 옛것 — 서브에서는 이미 빠졌다
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) }, [row("a@x", { projects: { pa: ["creator"] } })]);
+  expect([cell(3), cell(6)]).toEqual(["확인", "없음"]);
+  expect(summaryOf("멤버 요약")).toContain("프로젝트 참여0명");
+  await act(async () => { root.unmount(); }); root = createRoot(host);
+  // B 프로젝트에 참여하지만 B 명단에는 없다
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]), subB: subTable("subB", "B", 1, []) }, [row("a@x", { projects: { pb: ["creator"] } })]);
+  expect([cell(3), cell(5), cell(6)]).toEqual(["—", "AB", "1개"]);
+  expect(summaryOf("멤버 요약")).toContain("힉스필드 확인0명");
+});
+
 it("한 서브에서 확인된 사람도 못 읽은 서브가 있으면 힉스필드 확인·참여 수를 확정값으로 적지 않는다", async () => {
   const line = () => [...host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children].map((td) => td.textContent).filter((_, index) => [3, 5, 6, 7].includes(index));
   const subA = subTable("subA", "A", 1, [row("a@x", { projects: { pa: ["creator"] }, group_id: "subA-g" })]);

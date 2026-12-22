@@ -177,8 +177,10 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
     }));
   return [...rows, ...extra].map((source) => {
     const entries = people.get(source.email)?.entries ?? [];
-    // 참여는 서브 줄까지 합쳐 센다 — 메인과 서브가 보고한 작성자가 다르면 메인 줄에는 없다
-    const row = { ...source, projects: Object.assign({}, source.projects, ...entries.map((entry) => entry.row.projects)) as MemberTableRow["projects"] };
+    // 참여는 서브의 줄로 센다(작성자가 다르면 메인 줄에는 없고, 메인 표만 옛것일 수도 있다). 메인 줄은 그 서브의 줄이 없을 때만 쓴다
+    const read = new Set(projects.filter((project) => entries.some((entry) => entry.sub.id === project.workspace_id)).map((project) => project.id));
+    const own = Object.fromEntries(Object.entries(source.projects).filter(([id]) => !read.has(id)));
+    const row = { ...source, projects: Object.assign(own, ...entries.map((entry) => entry.row.projects)) as MemberTableRow["projects"] };
     const belongs = new Set(entries.map((entry) => entry.sub.id));
     for (const project of projects) if (Object.prototype.hasOwnProperty.call(row.projects, project.id)) belongs.add(project.workspace_id ?? "");
     const inOrder = subs.map((sub) => sub.id).filter((id) => belongs.has(id));
@@ -189,7 +191,7 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
       row, entries, unread,
       places: [...inOrder, ...[...belongs].filter((id) => !inOrder.includes(id))],
       groupCount: unread.length || (!count && missing.length) ? null : count,
-      available: checks.includes(false) ? false : !checks.length || missing.length || checks.includes(null) ? null : true,
+      available: checks.includes(false) ? false : !checks.length || missing.length || inOrder.length > entries.length || checks.includes(null) ? null : true,
     };
   });
 }

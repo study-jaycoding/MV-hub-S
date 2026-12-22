@@ -196,7 +196,7 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
             <g key={item.bucket} data-bucket={item.bucket}>
               {value ? <rect className={`uv-bar${index === todayIndex ? " now" : ""}`} x={x(index) - barWidth / 2} width={barWidth} rx={2.5}
                 y={Math.min(yBar(value), base - 3)} height={Math.max(3, base - yBar(value))} /> : null}
-              {value && column >= 34 ? <text className="uv-value" x={x(index)} y={Math.min(yBar(value), base - 3) - 5} textAnchor="middle">{n(column >= 60 ? value : Math.round(value) || value)}</text> : null}
+              {value && column >= 34 ? <text className="uv-value" x={x(index)} y={Math.min(yBar(value), base - 3) - 5} textAnchor="middle">{n(column >= 60 || value < 100 ? value : Math.round(value))}</text> : null}
               {showLabel(index) ? <text className={`axis${index === todayIndex ? " uv-today" : isFuture(index) ? " uv-future" : ""}`} x={x(index)} y={base + 19} textAnchor="middle">{label(index)}</text> : null}
             </g>
           );
