@@ -810,7 +810,7 @@ def _dashboard_pending(conn, org, at, days, spaces, emails, accounts):
     targets = [r[0] for r in recent if r[0] and (spaces is None or r[0] in spaces)]
     periods = {days[d] for d in (today_start(at), today_start(at - _HOUR_MS)) if d in days}
     if not targets or not periods:
-        return []
+        return {}
     facts = manage_db.credit_facts(conn, targets, min(periods), today_start(at) + DAY_MS, recent_at=at)
     grouped = {}
     for f in facts:
@@ -824,10 +824,13 @@ def _dashboard_pending(conn, org, at, days, spaces, emails, accounts):
     def identity(email):
         return by_email.get(email, (None, 'identity_unlinked'))
 
-    pending = []
+    chosen = []
     for (_, _, email), rows in grouped.items():
-        chosen, _, _ = _pending_facts(rows, email, identity, observed, owners, at)
-        pending.extend(f['id'] for f, _ in chosen)
+        chosen.extend(f for f, _ in _pending_facts(rows, email, identity, observed, owners, at)[0])
+    # 기간이 여럿이어도 job 하나는 가장 이른 기록으로 한 번만 센다. 기간 안의 선택은 카드와 같은 순서로 둔다.
+    pending = {}
+    for f in sorted(chosen, key=lambda f: (f['time_ms'], f['id'])):
+        pending.setdefault(f['job_id'], f['id'])
     return pending
 
 
@@ -847,6 +850,7 @@ def _dashboard_source(conn, filters, spaces, accounts, api_emails, days, ids, mi
         params.append(json.dumps(repeats))
     if filters['creator_uid'] == '__none__':
         api_scope += " AND a.uid IS NULL"
+    params.append(json.dumps(list(pending)))
 
     uid = "creator_uid"
     if aliases:
@@ -870,12 +874,9 @@ def _dashboard_source(conn, filters, spaces, accounts, api_emails, days, ids, mi
     keep_pending = "0"
     if pending:
         keep_pending = f"CASE WHEN id IN (SELECT value FROM json_each(?)) THEN {manage_db._CREDIT} ELSE 0 END"
-        params.append(json.dumps(pending))
-    fallback = manage_db._CREDIT
-    if mixed:
-        fallback = f"""CASE WHEN created_at IS NOT NULL AND job_id IN (
-                        SELECT generation_id FROM paid WHERE generation_id!=''
-                    ) THEN 0 ELSE {fallback} END"""
+        params.append(json.dumps(list(pending.values())))
+    # API 구간 밖이거나 날짜·공간이 없는 팩트도 이미 센 job 이면 더하지 않는다.
+    fallback = f"CASE WHEN job_id IN (SELECT job_id FROM counted) THEN 0 ELSE {manage_db._CREDIT} END"
     params.extend(args)
     owner = "creator_uid=r.uid"
     if aliases:
@@ -894,13 +895,16 @@ def _dashboard_source(conn, filters, spaces, accounts, api_emails, days, ids, mi
             SELECT r.generation_id,r.type,r.workspace_id,r.created_at,r.model,r.output_type,r.credits_c,a.uid,a.email,a.name
             FROM hf_org_usage_row r {actor_join} actors a ON a.uid=r.actor_user_id
             WHERE r.window_id IN (SELECT value FROM json_each(?)) AND {api_scope}
+        ), counted(job_id) AS (
+            SELECT generation_id FROM paid WHERE generation_id!='' UNION ALL SELECT value FROM json_each(?)
         )
         SELECT {uid} AS creator_uid,creator_name,account_email,project_id,project_name,folder_path,
                model,output_type,created_at,elapsed_seconds,is_final,is_shared,real_credits,1 AS jobs,
                CASE WHEN {replace} THEN
                     CASE WHEN {covered}
                          THEN {keep_pending} ELSE {fallback} END
-                    ELSE {manage_db._CREDIT} END AS amount,0 AS net_c,0 AS outside_c
+                    WHEN workspace_scope='team' AND workspace_id IS NOT NULL THEN {manage_db._CREDIT}
+                    ELSE {fallback} END AS amount,0 AS net_c,0 AS outside_c
         FROM team_generation_fact {where}
         UNION ALL
         SELECT * FROM (
