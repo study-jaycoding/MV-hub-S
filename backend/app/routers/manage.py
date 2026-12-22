@@ -2586,7 +2586,7 @@ def _only_in_folder(items: list[dict], folder_path: Optional[str]) -> list[dict]
     """폴더 우클릭 '최종 경로로 저장'(2026-09-09) — 저장 대상(final_export 판정 그대로)을 그 폴더(하위 포함)로만 좁힌다.
     folder_path 가 없으면 종전대로 프로젝트 전체. 대상 판정·경로·멱등·잠금은 바뀌지 않는다."""
     fp = clean_folder_path(folder_path)
-    if folder_path and not fp:
+    if not fp and (folder_path or "").strip():
         return []
     if not fp:
         return items

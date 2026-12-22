@@ -500,6 +500,7 @@ def test_legacy_folder_matches_ui_and_rechecks_exact_path(scene):
         conn.execute(r"UPDATE generation SET folder_path=' A \ 01 \\ c1 ' WHERE id='g0'")
     assert manage._in_folder(r" A \ 01 \\ c1 ", "A/01")
     assert not manage._in_folder(r"A\010", "A/01")
+    assert manage._only_in_folder([{"folder_path": "A/01"}], "..") == []
     assert execute(scene, preview(scene), ["job0"])[0]["status"] == "changed"
 
 
