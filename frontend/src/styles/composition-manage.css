@@ -1638,9 +1638,6 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 .mtable-not-joined .mtable-role-grid { opacity: 0; }
 .mtable-not-joined:not(.ro):hover .mtable-role-grid, .mtable-not-joined:focus-within .mtable-role-grid { opacity: 1; }
 .mtable-not-joined:not(.ro):hover .mtable-not-joined-label, .mtable-not-joined:focus-within .mtable-not-joined-label { opacity: 0; }
-/* 메인 합본의 '서브 / 그룹' 칸 — 계정 한 줄에 속한 서브마다 한 칩 */
-.mtable-sub-groups { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
-.mtable-sub-group { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .mtable-empty { height: 64px; text-align: center !important; color: var(--muted); }
 .mtable-section-head { display: flex; align-items: center; gap: 8px; min-height: 28px; padding-top: 2px; }
 .mtable-section-head b { font-size: 12px; }

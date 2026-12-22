@@ -1421,7 +1421,7 @@ it("관리 표 서브 잔액은 공통 확인 시각을 쓰고 사람별 마지�
   } finally { clock.mockRestore(); }
 });
 
-it("메인 크레딧 시트 = 서브 합본 — 계정 한 줄에 속한 서브의 '서브 / 그룹'과 합친 값(툴팁 = 서브별), 서브 필터, 메인→서브 크레딧 기록", async () => {
+it("메인 크레딧 시트 = 서브 합본 — 계정 한 줄에 합친 값(툴팁·펼치기 = 서브별), 서브 필터, 메인→서브 크레딧 기록", async () => {
   const subA = subTable("subA", "A", 20000, [row("a@x", { group_id: "subA-g" })], {
     members: [{ email: "a@x", name: "a", workspace_role: "member", is_available: true, group_id: "subA-g", quota: null, quota_effective: 5000, quota_source: "auto", used_period: 800, unknown_period: 0, remaining: 4200 }],
     topups: [{ id: "t1", day: "2026-09-22", credits: 100, note: "급한 컷" }],
@@ -1432,15 +1432,20 @@ it("메인 크레딧 시트 = 서브 합본 — 계정 한 줄에 속한 서브�
   await openSheet("크레딧 관리");
   await settle();
   expect(mocks.memberTable).toHaveBeenCalledWith("subA");
-  const people = () => [...host.querySelectorAll('table[aria-label="서브별 개인 크레딧 사용량"] tbody tr')].map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent));
+  const people = () => [...host.querySelectorAll('table[aria-label="서브별 개인 크레딧 사용량"] > tbody > tr:not(.mtable-detail)')].map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent));
   expect(people()).toEqual([
-    // 같은 사람은 한 줄 — 속한 서브마다 '서브 / 그룹', 할당·잔여는 한도 있는 곳만, 사용·미상은 서브 합
-    ["a", "a@x", "A/Artist_testB/그룹 없음", "확인", "5,000", "830", "4,200", "2건"],
-    ["b", "b@x", "B/그룹 없음", "확인", "그룹 없음", "0", "—", "없음"], // 속하지 않은 서브 A 는 안 보인다
+    // 같은 사람은 한 줄 — 속한 서브 이름, 할당·잔여는 한도 있는 곳만, 사용·미상은 서브 합
+    ["a", "a@x", "AB", "확인", "5,000", "830", "4,200", "2건"],
+    ["b", "b@x", "B", "확인", "그룹 없음", "0", "—", "없음"], // 속하지 않은 서브 A 는 안 보인다
   ]);
   const usedCell = host.querySelectorAll('table[aria-label="서브별 개인 크레딧 사용량"] tbody tr')[0].querySelectorAll("td")[5];
   expect(usedCell.getAttribute("title")).toBe("A 800 · B 30"); // 서브마다 기간이 달라 서브별 값을 함께
   expect(host.querySelector('table[aria-label="개인별 크레딧 사용량"]')).toBeNull(); // 메인 자기 표·참가시키기는 안 보인다
+  await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="a 자세히"]')!.click(); });
+  expect([...host.querySelectorAll('table[aria-label="a 서브별 크레딧"] tbody tr')].map((tr) => [...tr.children].map((td) => td.textContent))).toEqual([
+    ["A", "Artist_test", "확인", "5,000", "800", "4,200", "없음"],
+    ["B", "그룹 없음", "확인", "그룹 없음", "30", "—", "2건"],
+  ]);
   const records = () => [...host.querySelectorAll('table[aria-label="크레딧 기록"] tbody tr')].map((tr) => [...tr.querySelectorAll("td")].slice(0, 5).map((td) => td.textContent).join("|"));
   expect(records()).toEqual(["—|정기 크레딧|A|수동|20,000", "—|정기 크레딧|B|수동|400", "2026-09-25|추가 크레딧|B|—|+50", "2026-09-22|추가 크레딧|A|—|+100"]);
   const summary = host.querySelector('[aria-label="메인 크레딧 요약"]')!.textContent!;
@@ -1450,9 +1455,55 @@ it("메인 크레딧 시트 = 서브 합본 — 계정 한 줄에 속한 서브�
 
   const subFilter = host.querySelector<HTMLSelectElement>('[aria-label="서브 필터"]')!;
   await act(async () => { subFilter.value = "subA"; subFilter.dispatchEvent(new Event("change", { bubbles: true })); });
-  expect(people().map((cells) => `${cells[2]}|${cells[5]}`)).toEqual(["A/Artist_test|800"]); // 고른 서브의 값만
+  expect(people().map((cells) => `${cells[2]}|${cells[5]}`)).toEqual(["A|800"]); // 고른 서브의 값만
   expect(records()).toEqual(["—|정기 크레딧|A|수동|20,000", "2026-09-22|추가 크레딧|A|—|+100"]);
   expect([...host.querySelectorAll<HTMLOptionElement>('[aria-label="그룹 필터"] option')].map((option) => option.textContent)).toEqual(["그룹 전체", "그룹 없음", "A / Artist_test"]);
+});
+
+it("메인 크레딧 시트는 사용 기준을 제목에 한 번만 적고, 기준이 다른 서브가 낀 사람과 그 서브 줄에만 따로 적는다 — 넘긴 잔여는 빨강, 못 읽은 서브는 이유까지", async () => {
+  const facts = { credits: 10, count: 1, unknown: 0, basis: "facts" as const, period_start_ms: 1794754800000, period_end_ms: 1795359600000 };
+  const over = (email: string) => ({ email, name: email[0], workspace_role: "member", is_available: true, group_id: "subA-g", quota: null, quota_effective: 5, quota_source: "auto" as const, used_period: 10, unknown_period: 0, remaining: -5, period_usage: facts });
+  const subA = subTable("subA", "A", 20000, [row("a@x", { group_id: "subA-g", usage: facts }), row("b@x", { usage: facts })], { members: [over("a@x")] });
+  const subB = subTable("subB", "B", 400, [row("b@x", { usage: { ...facts, basis: "api" } }), row("c@x", { usage: facts })]);
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    if (id === "subC") throw new Error("offline");
+    return id === "subA" ? subA : id === "subB" ? subB : { ...mainTable(), console_subs: ["subA", "subB", "subC"] };
+  });
+  await mount("main"); await openSheet("크레딧 관리"); await settle();
+  const people = [...host.querySelectorAll('table[aria-label="서브별 개인 크레딧 사용량"] > tbody > tr')];
+  expect(people.map((tr) => Boolean(tr.querySelector(".credit-usage-basis")))).toEqual([false, true, false, false]);
+  expect(people[0].children[6].className).toContain("mtable-over");
+  expect(people[3].textContent).toBe("subC — 크레딧을 불러오지 못했습니다 (offline)");
+  await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="b 자세히"]')!.click(); });
+  expect([...host.querySelectorAll('table[aria-label="b 서브별 크레딧"] tbody tr')].map((tr) => Boolean(tr.querySelector(".credit-usage-basis")))).toEqual([false, true]);
+});
+
+it("메인 프로젝트 시트는 서브로 거른다 — 개수·필터 해제가 따라가고 합계는 전체 기준, 빠진 서브는 전체로, 서브 화면에는 없다", async () => {
+  const main = mainTable();
+  const base = main.projects[0];
+  main.projects = [{ ...base, id: "pa", name: "A편", workspace_id: "subA", workspace_name: "A" }, { ...base, id: "pb", name: "B편", workspace_id: "subB", workspace_name: "B" }];
+  mocks.memberTable.mockResolvedValue(main);
+  await mount("main"); await openSheet("프로젝트");
+  const filter = () => host.querySelector<HTMLSelectElement>('[aria-label="프로젝트 서브 필터"]')!;
+  const count = () => host.querySelector(".mtable-filter-count")!.textContent;
+  const pick = async () => act(async () => { filter().value = "subB"; filter().dispatchEvent(new Event("change", { bubbles: true })); });
+  expect([...filter().options].map((option) => option.textContent)).toEqual(["서브 전체", "A", "B"]);
+  await pick();
+  expect(count()).toBe("1개");
+  expect(host.querySelector('table[aria-label="프로젝트 일정 예산 관리"] tbody')!.textContent).not.toContain("A편");
+  expect(host.querySelector('[aria-label="프로젝트 요약"]')!.textContent).toContain("프로젝트2개");
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>(".mtable-filterbar button")].find((button) => button.textContent === "필터 해제")!.click(); });
+  expect(count()).toBe("2개");
+  await pick();
+  mocks.memberTable.mockResolvedValue({ ...main, projects: [main.projects[0]] });
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); });
+  await settle();
+  expect(filter().value).toBe("");
+  expect(count()).toBe("1개");
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={2} />); });
+  await settle();
+  expect(filter()).toBeNull();
 });
 
 it("메인 멤버 시트 = 한 줄 요약 + 펼치기 — 서브마다 그룹 한 줄, 사람마다 한 줄, 못 불러온 서브는 '없음'이 아니라 '확인 안 됨'", async () => {
