@@ -1,5 +1,5 @@
 ---
-updated: 2026-11-25
+updated: 2026-12-23
 status: active
 ---
 
@@ -625,7 +625,7 @@ ACK를 반환한 뒤 현재 `dirty_rev`와 일치할 때만 완료한다. 실패
   서버는 `X-MVHub-Auth-State`로 판정을 브라우저에 전달한다. 세부 계약은
   [AUTH_FAILURE_SEMANTICS.md](AUTH_FAILURE_SEMANTICS.md)를 따른다.
 - **멀티계정 신원**: `account`(로그인) 과 `creator`(작성자)는 별개 축, `account.creator_uid` 로 연결. 첫 가입자=부트스트랩 관리자, 이후 pending→승인.
-- **RBAC**: 전역 역할(admin/product_manager/production_director/member, CSV 복수) + 프로젝트 역할(project_manager/supervisor/creator). `CONTENT_HUB_AUTH=1` 일 때만 게이트.
+- **RBAC**: 전역 역할(admin/product_manager/production_director/member, CSV 복수) + 프로젝트 역할(project_manager/supervisor/creator). 검수는 `rbac.REVIEW_ROLES`(PM·Supervisor), 참가자·작업 관리는 전역 역할만. `CONTENT_HUB_AUTH=1` 일 때만 게이트.
 - **개인화 vs 공유**: 컬러·태그·소스명·파일메타는 계정별 개인 소유(owner_uid). 코멘트 스레드·공유여부·프롬프트·소스는 공유.
 - **공유·최종 상태 일관성**: `is_final`이면 반드시 공유 상태다. 프록시 변경은 서버 호출 **전에**
   영속 원장(write-ahead)에 기록하고, 서버 성공 뒤 로컬 반영에 실패하면 `mirror_pending` 으로
