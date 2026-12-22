@@ -1702,6 +1702,23 @@ def test_label_lost_before_the_removal_is_still_doubted(saved):
         assert not lost or lost[0] >= at + 1.0 + 2.9, (at, history)
 
 
+def test_slow_timeline_items_do_not_hold_the_gate(live):
+    # 한 트랙에 100개, 하나 읽는 데 15ms. 문은 시간 한도(35ms)에 하나 더 읽은 만큼만 쥔다.
+    taken, holds = [0.0], []
+    gate = SimpleNamespace(acquire=lambda wait=0.0: taken.__setitem__(0, worker.time.monotonic()) or True,
+                           release=lambda: holds.append(worker.time.monotonic() - taken[0]))
+
+    def slow(world):
+        class Item:
+            def GetMediaPoolItem(self):
+                world.now[0] += 0.015
+                return world.clips[1]
+        world.placed = [Item()] * 100
+        world.project.GetCurrentTimeline().GetItemListInTrack = lambda kind, index: world.placed if (kind, index) == ("video", 1) else []
+    live([(1.0, slow)], 8, gate=gate, first=True)
+    assert max(holds) <= 0.06, max(holds)
+
+
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
     with db.get_connection() as conn:
         conn.execute("INSERT INTO generation(id,worker_id,project_id,prompt,status) VALUES('g9','me','p','x','done')")

@@ -199,11 +199,10 @@ class UsageScan:
             timeline, held = project.GetCurrentTimeline(), Counter()
             for kind in ("video", "audio"):
                 for index in range(1, _count(timeline.GetTrackCount(kind)) + 1):
-                    for n, item in enumerate(_strict_list(lambda: timeline.GetItemListInTrack(kind, index))):
+                    for item in _strict_list(lambda: timeline.GetItemListInTrack(kind, index)):
                         clip = item.GetMediaPoolItem()
                         held[_uid(clip) if clip else ""] += 1
-                        if n % 10 == 9:  # 긴 타임라인을 step 의 100번 한도가 아니라 시간 한도로 끊는다
-                            yield
+                        yield
                     yield
             return _uid(timeline), held
         except Exception:  # noqa: BLE001
