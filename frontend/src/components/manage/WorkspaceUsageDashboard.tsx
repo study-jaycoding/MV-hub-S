@@ -646,6 +646,7 @@ export function WorkspaceUsageDashboard({
   const [chartAnchorDate, setChartAnchorDate] = useState(() => new Date());
   const [chartMetric, setChartMetric] = useState<Metric>("credits");
   const [chartModel, setChartModel] = useState("");
+  const [modelKept, setModelKept] = useState(false); // 전체 적용에서 기간만 풀었다 — 모델은 화면 전체에 남는다
   // 필터는 같은 권한·공간 안에서 유지한다. 이전 조회의 수치는 보관하지 않는다.
   const [filterModels, setFilterModels] = useState<string[] | null>(null);
   const [selectedWorker, setSelectedWorker] = useState<TeamWorkerRow | null>(null);
@@ -660,7 +661,7 @@ export function WorkspaceUsageDashboard({
   const [selectionScope, setSelectionScope] = useState(baseScopeKey);
   if (selectionScope !== baseScopeKey) {
     setSelectionScope(baseScopeKey);
-    setSelectedWorker(null); setSelectedProject(null); setSelectedGroup(null); setChartModel("");
+    setSelectedWorker(null); setSelectedProject(null); setSelectedGroup(null); setChartModel(""); setModelKept(false);
     setFilterModels(null);
     setExporting(""); setExportError("");
   }
@@ -676,7 +677,9 @@ export function WorkspaceUsageDashboard({
   // 표·상단 통계·내보내기가 함께 쓰는 필터. 드릴은 늘 걸리고, 기간·모델은 '전체 적용'일 때만 걸린다.
   // 의존성도 실제로 걸리는 값만 — 꺼져 있을 때 차트 기간·모델을 바꾸면 같은 필터로 상단 사용량을 다시 읽었다(2026-10-03 점검 L3-3).
   const appliedRange = periodAppliesToAll ? chartRange : null;
-  const appliedModel = periodAppliesToAll ? chartModel : "";
+  const appliedModel = periodAppliesToAll || modelKept ? chartModel : "";
+  const applyToAll = (on: boolean) => { setPeriodAppliesToAll(on); setModelKept(false); };
+  const chooseModel = (model: string) => { setChartModel(model); if (!model) setModelKept(false); };
   const panelFilters = useMemo(() => ({
     workspaceId: workspaceId || undefined,
     groupId: selectedGroup || undefined,
@@ -686,9 +689,9 @@ export function WorkspaceUsageDashboard({
           dateTo: appliedRange.dateTo,
           timeFrom: appliedRange.timeFrom,
           timeTo: appliedRange.timeTo,
-          model: appliedModel || undefined,
         }
       : {}),
+    ...(appliedModel ? { model: appliedModel } : {}),
   }), [appliedModel, appliedRange, selectedGroup, workspaceId]);
   const selectedProjectFilter = selectedProject
     ? selectedProject.project_id || "__none__"
@@ -799,7 +802,7 @@ export function WorkspaceUsageDashboard({
   const memberCycle = !periodAppliesToAll && memberPeriod === "cycle" ? cycle : null;
   const memberFilters = memberCycle ? {
     workspaceId: workspaceId || undefined, groupId: selectedGroup || undefined, projectId: selectedProjectFilter,
-    dateFrom: memberCycle.from, dateTo: memberCycle.to,
+    dateFrom: memberCycle.from, dateTo: memberCycle.to, model: appliedModel || undefined,
   } : null;
   const memberKey = JSON.stringify([baseScopeKey, memberFilters]);
   const memberResult = useUsageResult<TeamOverview>(memberKey);
@@ -923,7 +926,7 @@ export function WorkspaceUsageDashboard({
     // 새 그룹에 없는(또는 그룹을 알 수 없는) 사람은 푼다 — 두면 빈 결과가 된다
     if (shareGroup !== id) setSelectedWorker(null);
   };
-  const clearAll = () => { clearDrill(); setSelectedGroup(null); setPeriodAppliesToAll(false); setChartModel(""); };
+  const clearAll = () => { clearDrill(); setSelectedGroup(null); applyToAll(false); setChartModel(""); };
   const clearDrill = () => {
     setSelectedWorker(null);
     setSelectedProject(null);
@@ -1043,14 +1046,14 @@ export function WorkspaceUsageDashboard({
   const modelTag = appliedModel ? <span className="mtable-chip">{modelDisplayName(appliedModel)}</span> : null;
   const tags = <>{personTag ?? groupTag}{projectTag}{modelTag}{periodTag}</>;
   const wholePeriod = periodAppliesToAll ? "" : "전체 기간";
-  const crumbs = selectedGroup || drillTargetKey || periodAppliesToAll ? (
+  const crumbs = selectedGroup || drillTargetKey || modelTag || periodAppliesToAll ? (
     <div className="uv-crumbs">
       <b>보는 범위</b>
       {groupTag ? <button type="button" aria-label="그룹 풀기" onClick={() => setSelectedGroup(null)}>{groupTag}<em>그룹</em><i>×</i></button> : null}
       {personTag ? <button type="button" aria-label="멤버 풀기" onClick={() => setSelectedWorker(null)}>{personTag}<em>멤버</em><i>×</i></button> : null}
       {projectTag ? <button type="button" aria-label="프로젝트 풀기" onClick={() => setSelectedProject(null)}>{projectTag}<em>프로젝트</em><i>×</i></button> : null}
-      {modelTag ? <button type="button" aria-label="모델 풀기" onClick={() => setChartModel("")}>{modelTag}<em>모델</em><i>×</i></button> : null}
-      {periodTag ? <button type="button" aria-label="기간 풀기" onClick={() => setPeriodAppliesToAll(false)}>{periodTag}<i>×</i></button> : null}
+      {modelTag ? <button type="button" aria-label="모델 풀기" onClick={() => chooseModel("")}>{modelTag}<em>모델</em><i>×</i></button> : null}
+      {periodTag ? <button type="button" aria-label="기간 풀기" onClick={() => { setPeriodAppliesToAll(false); setModelKept(Boolean(chartModel)); }}>{periodTag}<i>×</i></button> : null}
       <button type="button" className="uv-back" onClick={clearAll}>전체 보기로 돌아가기</button>
     </div>
   ) : null;
@@ -1112,7 +1115,7 @@ export function WorkspaceUsageDashboard({
                     {selectedGroup ? ` · 그룹 ${groupInfo?.name ?? "그룹 없음"}` : ""}
                     {selectedWorker ? ` · 인원 ${selectedWorker.creator_name || "이름 없는 멤버"}` : ""}
                     {selectedProject ? ` · 프로젝트 ${selectedProject.project_name || "미분류"}` : ""}
-                    {periodAppliesToAll && chartModel ? ` · 모델 ${modelDisplayName(chartModel)}` : ""}
+                    {appliedModel ? ` · 모델 ${modelDisplayName(appliedModel)}` : ""}
                     {!periodAppliesToAll ? " (기간을 담으려면 그래프의 '화면 전체에'를 누르세요)" : ""}
                   </div>
                   <button type="button" role="menuitem" onClick={() => pickExport("hf")}>
@@ -1244,7 +1247,7 @@ export function WorkspaceUsageDashboard({
                 </div>
                 <div>
                   <label>모델</label>
-                  <select value={chartModel} onChange={(event) => setChartModel(event.target.value)} aria-label="그래프 모델 필터">
+                  <select value={chartModel} onChange={(event) => chooseModel(event.target.value)} aria-label="그래프 모델 필터">
                     <option value="">모든 모델</option>
                     {(!chartModel || filterModels.includes(chartModel) ? filterModels : [chartModel, ...filterModels]).map((model) => (
                       <option key={model} value={model}>{modelDisplayName(model)}</option>
@@ -1258,8 +1261,8 @@ export function WorkspaceUsageDashboard({
                 <div className="uv-apply">
                   <label>이 기간을</label>
                   <div className="uv-seg" role="group" aria-label="기간을 적용할 곳">
-                    <button type="button" className={periodAppliesToAll ? "" : "on"} aria-pressed={!periodAppliesToAll} onClick={() => setPeriodAppliesToAll(false)}>그래프에만</button>
-                    <button type="button" className={periodAppliesToAll ? "on" : ""} aria-pressed={periodAppliesToAll} onClick={() => setPeriodAppliesToAll(true)}>화면 전체에</button>
+                    <button type="button" className={periodAppliesToAll ? "" : "on"} aria-pressed={!periodAppliesToAll} onClick={() => applyToAll(false)}>그래프에만</button>
+                    <button type="button" className={periodAppliesToAll ? "on" : ""} aria-pressed={periodAppliesToAll} onClick={() => applyToAll(true)}>화면 전체에</button>
                   </div>
                   <label>적용</label>
                 </div>

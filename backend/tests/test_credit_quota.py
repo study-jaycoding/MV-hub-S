@@ -213,6 +213,18 @@ class CreditQuotaTests(unittest.TestCase):
             manage_db.upsert_facts("a@x", "u_b", [_fact("g3", "a@x", "u_b", 5)])
             self.assertEqual(used(), ({"u_c": 0}, 155))
 
+    def test_own_email_uid_beats_a_stale_report(self) -> None:
+        """기록의 작성자가 그 계정 자신(acct:이메일)이면 옛 워크스페이스 보고의 다른 사람에게 사용·한도를 더하지 않는다."""
+        self._group(1000, ["a@x", "b@x"])
+        manage_db.upsert_facts("a@x", "acct:a@x", [_fact("g1", "a@x", "acct:a@x", 100)])
+        manage_db.upsert_facts("b@x", "u_b", [_fact("g2", "b@x", "u_b", 50)])
+        with db.get_connection() as conn:
+            conn.execute("UPDATE account SET creator_uid=NULL WHERE email='a@x'")
+            conn.execute("UPDATE workspace_member SET creator_uid='u_b' WHERE account_email='a@x'")
+        rows = {m["creator_uid"]: (m["quota"], m["used_period"]) for m in plan_repo.plan_view("ws1")["members"]}
+        self.assertEqual(rows["u_b"], (1000, 50))
+        self.assertNotIn("@", str(rows))
+
     def test_unused_second_account_outside_the_group_keeps_the_share(self) -> None:
         self._group(1000, ["a@x"])
         manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])

@@ -938,7 +938,7 @@ def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, usage, 
         # acct:이메일 같은 uid 는 이 계정 자신을 뜻하고 주소가 그대로 드러난다 — 사람으로 세지 않는다
         people = {uid for uid in uids if "@" not in uid}
         fallback = reported.get(email)
-        if not people and fallback and "@" not in fallback:
+        if not uids and fallback and "@" not in fallback:
             people = {fallback}
         if len(people) > 1:
             unclear |= people

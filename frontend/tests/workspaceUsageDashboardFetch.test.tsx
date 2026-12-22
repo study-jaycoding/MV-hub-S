@@ -449,6 +449,24 @@ it("화면 전체에 적용한 모델도 보는 범위에 적고, 전체 보기�
   expect(mocks.teamTimeseries.mock.calls.at(-1)![1].model).toBeUndefined();
 });
 
+it("화면 전체에 적용한 기간과 모델은 하나씩 풀린다 — 기간만 풀면 모델은 모든 칸에 남는다", async () => {
+  mocks.creditPlan.mockResolvedValue(PLAN);
+  await render({});
+  await press("화면 전체에"); await chooseModel(); await settle();
+  mocks.teamOverview.mockClear();
+  await click('[aria-label="기간 풀기"]'); await settle();
+  expect(host.querySelector('[aria-label="기간 풀기"]')).toBeNull();
+  expect(host.querySelector('[aria-label="모델 풀기"]')!.textContent).toContain("m1");
+  // 요약(전체 기간)과 멤버 표(이번 기간)를 다시 읽고, 둘 다 모델이 걸린다
+  expect(mocks.teamOverview.mock.calls.map(([f]) => [f.dateFrom, f.model]).sort()).toEqual([[undefined, "m1"], ["2026-12-01", "m1"]]);
+  await click('[aria-label="모델 풀기"]'); await settle();
+  expect(host.querySelector(".uv-crumbs")).toBeNull();
+  mocks.teamOverview.mockClear();
+  await chooseModel(); await settle(); // 다 푼 뒤 고른 모델은 다시 그래프에만 걸린다
+  expect(host.querySelector(".uv-crumbs")).toBeNull();
+  expect(mocks.teamOverview).not.toHaveBeenCalled();
+});
+
 it("누적이 한도 장부와 다르면 남음을 적지 않고 기준이 다르다고 알린다 · 추이 실패 때 0 을 쓴 값처럼 보이지 않는다", async () => {
   mocks.creditPlan.mockResolvedValue(PLAN); mocks.teamOverview.mockResolvedValue(TWO);
   vi.useFakeTimers({ now: new Date(2026, 11, 22, 12), toFake: ["Date"] });
