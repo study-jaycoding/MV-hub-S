@@ -12,10 +12,10 @@ import { unloadHeld, unsavedPlaces } from "../src/lib/unloadGuard";
 import { creditAccessors } from "../src/lib/memberTable";
 import { unknownUsageLabel, usagePeriodText, usageBasisText } from "../src/lib/creditUsage";
 
-const mocks = vi.hoisted(() => ({ memberTable: vi.fn(), saveCreditPlan: vi.fn(), setPlanning: vi.fn(), members: vi.fn(), setProjectRoles: vi.fn(), removeProjectMember: vi.fn(), models: vi.fn(),
+const mocks = vi.hoisted(() => ({ memberTable: vi.fn(), saveCreditPlan: vi.fn(), setPlanning: vi.fn(), members: vi.fn(), setProjectRoles: vi.fn(), removeProjectMember: vi.fn(), projectMembers: vi.fn(), models: vi.fn(),
   consoleSetStatus: vi.fn(), getPlanning: vi.fn(), updateProject: vi.fn(), projects: vi.fn(), reorderProjects: vi.fn(), projectFolder: vi.fn(), setProjectFolder: vi.fn() }));
 vi.mock("../src/lib/manageApi", () => ({ manageApi: { memberTable: mocks.memberTable, saveCreditPlan: mocks.saveCreditPlan, setPlanning: mocks.setPlanning, consoleSetStatus: mocks.consoleSetStatus, getPlanning: mocks.getPlanning } }));
-vi.mock("../src/api", () => ({ api: { members: mocks.members, setProjectRoles: mocks.setProjectRoles, removeProjectMember: mocks.removeProjectMember, models: mocks.models,
+vi.mock("../src/api", () => ({ api: { members: mocks.members, setProjectRoles: mocks.setProjectRoles, removeProjectMember: mocks.removeProjectMember, projectMembers: mocks.projectMembers, models: mocks.models,
   updateProject: mocks.updateProject, projects: mocks.projects, reorderProjects: mocks.reorderProjects, projectFolder: mocks.projectFolder, setProjectFolder: mocks.setProjectFolder } }));
 
 const group = (id: string, name: string) => ({ id, name, monthly_limit: 5000, limit_period: "month" as const, remaining: 3480, quota_total: 5000, member_count: 1, used_month: 0, unknown_month: 0, unknown_since_base: 0, estimated: false, allowed_models: ["seedance"], color: id === "g1" ? "#3b82f6" : "#f59e0b" });
@@ -29,6 +29,7 @@ beforeEach(() => {
   Object.values(mocks).forEach((mock) => mock.mockReset());
   mocks.models.mockResolvedValue([]);
   mocks.members.mockResolvedValue([]);
+  mocks.projectMembers.mockResolvedValue([]);
   mocks.projectFolder.mockResolvedValue({ root_path: "", selected_path: "" });
   host =document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
@@ -1783,6 +1784,46 @@ it("추가 창을 연 사이 표에서 역할을 준 계정은 '멤버 추가'�
   await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="멤버 관리"] button.mtable-chip')].find((item) => item.textContent === "PM")!.click(); });
   await submitMemberAdd();
   expect(host.querySelector('tr[aria-label="프로젝트 멤버 추가"] [role="alert"]')!.textContent).toContain("이미");
+});
+
+it("메인 목록이 오래됐어도 '멤버 추가'는 보내기 직전 서버의 참여자를 보고, 이미 참여 중이면 역할을 덮어쓰지 않는다", async () => {
+  let mainOffline = false;
+  const saved: string[] = []; // 서버의 a 역할
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });
+  const answer = mocks.memberTable.getMockImplementation()!;
+  const person = () => row("a@x", { projects: saved.length ? { pa: [...saved] } : {} });
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    if (id === "subA") { const sub = subTable("subA", "A", 1, [person()]); return { ...sub, projects: [{ ...sub.projects[0], id: "pa", name: "A편" }] }; }
+    if (mainOffline) throw new Error("offline");
+    return { ...await answer(id), rows: [person()] };
+  });
+  mocks.projectMembers.mockImplementation(async () => (saved.length ? [{ uid: "u_a", name: "a", roles: [...saved] }] : []));
+  mocks.setProjectRoles.mockImplementation(async (_pid: string, _uid: string, roles: string[]) => { saved.splice(0, saved.length, ...roles); mainOffline = true; return []; });
+  // 역할이 없는 사람은 펼친 칸에 프로젝트가 '참여 안 함'으로 보인다 → Supervisor 저장은 되고 메인 다시 읽기만 실패
+  await unfold("a");
+  await act(async () => { roleButton("a", "A편", "Supervisor").click(); }); await settle();
+  expect(saved).toEqual(["supervisor"]);
+  await openSheet("프로젝트"); await settle();
+  await openSheet("멤버"); await settle();
+  mainOffline = false;
+  const reads = mocks.memberTable.mock.calls.length;
+  await openMemberAdd();
+  await submitMemberAdd();
+  expect(saved).toEqual(["supervisor"]);
+  expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
+  expect(mocks.projectMembers).toHaveBeenCalledWith("pa");
+  expect(host.querySelector('tr[aria-label="프로젝트 멤버 추가"] [role="alert"]')!.textContent).toContain("이미 이 프로젝트에 참여한 계정");
+  expect(mocks.memberTable.mock.calls.length).toBeGreaterThan(reads); // 알린 뒤 표를 새로 읽는다
+});
+
+it("'멤버 추가'는 지금 참여자를 읽지 못하면 보내지 않는다", async () => {
+  mocks.members.mockResolvedValue([{ uid: "u_new", name: "새 멤버", email: "new@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));
+  mocks.projectMembers.mockRejectedValue(new Error("offline"));
+  await mount(); await openMemberAdd(); await submitMemberAdd();
+  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+  expect(host.querySelector('tr[aria-label="프로젝트 멤버 추가"] [role="alert"]')!.textContent).toContain("offline");
 });
 
 it("서브는 읽었지만 그 명단에 없는 사람의 역할 칸은 잠근다", async () => {

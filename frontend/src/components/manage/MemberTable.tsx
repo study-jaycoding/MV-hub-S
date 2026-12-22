@@ -881,12 +881,14 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const roleFailed = (uid: string | null, projectId: string) => roleEditsRef.current.some((edit) => edit.failed && edit.uid === uid && edit.projectId === projectId);
   /** 이 표에서 프로젝트 역할을 보내는 한 곳(역할 단추 · 멤버 추가). 목록 전체를 보내므로 앞의 저장이 실패한 칸은 새로 읽을 때까지
    *  줄 세우지도, 이미 줄 서 있던 것을 보내지도 않는다. */
-  const saveRoles = (uid: string, project: { id: string; name: string }, name: string, roles: string[], done?: () => void, fail?: (reason: unknown) => void) => {
+  const saveRoles = (uid: string, project: { id: string; name: string }, name: string, roles: string[],
+    { check, done, fail }: { check?: () => Promise<void>; done?: () => void; fail?: (reason: unknown) => void } = {}) => {
     const setEdit = (failed: boolean) => setRoleEdits((edits) => [...edits.filter((edit) => edit.uid !== uid || edit.projectId !== project.id), { uid, projectId: project.id, roles, failed }]);
     setEdit(false);
     save(async () => {
       try {
         if (roleFailed(uid, project.id)) throw new Error("앞의 역할 저장이 실패해 보내지 않았습니다.");
+        await check?.();
         if (roles.length) await api.setProjectRoles(project.id, uid, roles);
         else await api.removeProjectMember(project.id, uid);
       } catch (reason) {
@@ -968,8 +970,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     if (blocked) { setMemberAdd({ ...pending, error: blocked }); return; }
     setMemberAdd({ ...pending, saving: true, error: "" });
     saveRoles(pending.uid, { id: pending.projectId, name: project?.name ?? "프로젝트" }, member?.name || member?.email || pending.uid, pending.roles,
-      () => setMemberAdd(null),
-      (reason) => setMemberAdd((current) => current ? { ...current, saving: false, error: `멤버를 추가하지 못했습니다. ${errorText(reason)}` } : current));
+      {
+        // 화면의 목록은 오래됐을 수 있다 — 보내기 직전에 서버의 참여자를 읽는다(못 읽어도 보내지 않는다).
+        // shortcut: 읽기와 저장 사이에 다른 사람이 같은 계정을 넣으면 덮는다, 문제가 되면 서버에 '없을 때만 추가'를 둔다
+        check: async () => {
+          if ((await api.projectMembers(pending.projectId)).some((item) => item.uid === pending.uid)) throw new Error("이미 이 프로젝트에 참여한 계정입니다. 표에서 역할을 바꿔 주세요.");
+        },
+        done: () => setMemberAdd(null),
+        fail: (reason) => setMemberAdd((current) => current ? { ...current, saving: false, error: `멤버를 추가하지 못했습니다. ${errorText(reason)}` } : current),
+      });
   };
   const setEdits = (update: (edits: Record<string, PlanningDraft>) => Record<string, PlanningDraft>) => {
     planningEditsRef.current = update(planningEditsRef.current);
