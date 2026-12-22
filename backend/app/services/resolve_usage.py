@@ -244,7 +244,7 @@ class UsageRecorder:
                 rows, local_ids = result
                 pairs = [_identify(item, paths, rows, projects, local_ids, request is not None) for item in items]
                 keys = {pair for item, pair in zip(items, pairs) if pair and not item.get("removed")}
-                unknown = sorted((item for item, pair in zip(items, pairs) if pair is None and not item.get("removed")), key=repr)
+                unknown = [item for item, pair in zip(items, pairs) if pair is None and not item.get("removed")]
                 # 작업자가 뺀 것을 확인한 결과물. 다른 감소를 확인하는 중이거나 새 읽기가 기다리면 천천히 지우고, 그 새 읽기에 다시 놓은 것이 있으면(None) 지우지 않는다.
                 gone = {pair[1] for item, pair in zip(items, pairs) if pair and item.get("removed") and not pending}
                 removed = lambda: None if _returned(monitor, data) else set() if monitor._usage_next else gone

@@ -269,6 +269,7 @@ def test_fragment_order_and_selection(monkeypatch):
         put(worker.RESULT_PREFIX + '{"selected_count":1,"generation_id":"b"}')
         for _ in range(10):
             await asyncio.sleep(0)
+        payload["items"].sort(key=repr)
         assert seen == [payload] and monitor._worker_had_snapshot and not monitor._priming
         revision, raw = monitor._latest_line
         assert revision == 2 and monitor._parse_line(raw)["generation_id"] == "b"
@@ -1886,11 +1887,22 @@ def test_put_back_overwritten_by_another_project_keeps_the_mark(store, clock, ba
     assert usage()["keys"] == ([["p", "job"]] if back else [])
 
 
-def test_order_of_unknown_items_does_not_delay_a_removal(store, clock):
-    one, a, b = {"file_path": "", "generation_id": "local"}, {"file_path": "C:/x/a.mp4"}, {"file_path": "C:/x/b.mp4"}
+def test_order_of_items_does_not_delay_a_removal(store, clock):
+    # 항목의 순서만 바뀐 결과는 같은 결과다. 기록이 느려 기다리던 결과를 덮을 때도 확인을 처음부터 다시 세지 않는다.
+    one, a, b = {"file_path": "", "project_id": "p", "generation_id": "local"}, {"file_path": "C:/x/a.mp4"}, {"file_path": "C:/x/b.mp4"}
     accept(store, report(items=[one, a, b]), (0.0, 0.1))
-    accept(store, report(items=[a, b]), (3.1, 3.2))
-    accept(store, report(items=[b, a]), (6.2, 6.3))
+    store._usage_task, store._usage_scan = Mock(done=lambda: False), (store._process_epoch, 0)
+
+    async def arrive():
+        stream = asyncio.StreamReader()
+        for n, items in enumerate(([a, b], [b, a]), 1):
+            stream.feed_data((worker.usage_lines(report(items=items), n, n * 3.1, n * 3.1 + 0.1)[0] + "\n").encode())
+            stream.feed_eof() if n == 2 else None
+        await store._read_selections(Mock(stdout=stream))
+    accept(store, _UsageParts().feed(worker.usage_lines(report(items=[b, a]), 1)[0].encode(), 0)[0], (0.2, 0.3))
+    asyncio.run(arrive())
+    assert store._usage_next[2] is False
+    asyncio.run(store._drain_usage())
     assert usage()["keys"] == []
 
 
