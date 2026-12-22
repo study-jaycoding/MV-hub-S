@@ -1669,6 +1669,26 @@ def test_shape_unreadable_after_the_second_read_starts_the_confirmation_again(sa
     assert saved([(1.0, lay([0, 1])), (6.0, unread(lay([0, 1]))), (8.1, lay([1]))], 24)[-1][1] == {"g1"}
 
 
+def test_items_that_do_not_match_the_shape_start_the_confirmation_again(saved, monkeypatch):
+    # 다시 놓은 클립이 읽는 사이에만 잠깐 빠진다. 앞뒤의 모양은 같고 놓인 항목 수만 다르다.
+    worlds, shape = [], worker.timeline_shape
+
+    def flicker(*args):
+        if not worlds:
+            return shape(*args)
+        lay([0, 1, None])(worlds[0])
+        found = shape(*args)
+        lay([1, None])(worlds[0])
+        return found
+
+    def stop(world):
+        worlds.clear()
+        lay([0, 1, None])(world)
+    monkeypatch.setattr(worker, "timeline_shape", flicker)
+    history = saved([(1.0, lay([0, 1])), (8.1, lay([1, None])), (10.5, worlds.append), (16.0, stop)], 24)
+    assert all("g0" in marks for at, marks in history if at > 5), history
+
+
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
     with db.get_connection() as conn:
         conn.execute("INSERT INTO generation(id,worker_id,project_id,prompt,status) VALUES('g9','me','p','x','done')")
@@ -1687,13 +1707,15 @@ def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
     assert keys() == ["g9"] and usage()["reports"][0]["unknown_count"] == 0
 
 
-@pytest.mark.parametrize("doubt", ["newer", "unknown", "locked"])
+@pytest.mark.parametrize("doubt", ["newer", "unknown", "locked", "slow"])
 def test_recorder_doubts_a_confirmed_removal(store, clock, monkeypatch, doubt):
     one = {"file_path": "", "generation_id": "local"}
     accept(store, report(items=[one]), (0.0, 0.1))
+    if doubt == "slow":  # 천천히 확인한 감소도 같다
+        accept(store, report(items=[]), (1.0, 1.1))
     if doubt == "newer":
         store._usage_next = object()
-    elif doubt == "locked":  # 쓰기 잠금을 기다리는 동안 더 새로운 읽기가 왔다
+    elif doubt in ("locked", "slow"):  # 쓰기 잠금을 기다리는 동안 더 새로운 읽기가 왔다
         connect = resolve_usage.records.get_connection
 
         class Waiting:
@@ -1713,7 +1735,10 @@ def test_recorder_doubts_a_confirmed_removal(store, clock, monkeypatch, doubt):
             with connect() as conn:
                 yield Waiting(conn)
         monkeypatch.setattr(resolve_usage.records, "get_connection", waiting)
-    accept(store, report(items=[{"file_path": "none.png"}] * (doubt == "unknown") + [{**one, "removed": True}]), (1.0, 1.1))
+    if doubt == "slow":
+        accept(store, report(items=[]), (5.0, 5.1))
+    else:
+        accept(store, report(items=[{"file_path": "none.png"}] * (doubt == "unknown") + [{**one, "removed": True}]), (1.0, 1.1))
     assert usage()["keys"] == [["p", "job"]]
 
 

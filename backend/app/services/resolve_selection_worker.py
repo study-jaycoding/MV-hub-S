@@ -475,7 +475,7 @@ def main(gate: Any = None) -> int:
                 next_scan = max(ended + scan.work, min(next_scan, rest)) if kept else rest  # 그래도 읽은 만큼은 쉰다
                 if report is not None:
                     shape = timeline_shape(resolve, gate)
-                    if not shape or shape != basis:
+                    if not shape or shape != basis or scan.held and sum(scan.held[1].values()) != sum(shape[3]):
                         # 읽는 도중 편집했거나 그랬는지 볼 수 없다 — 놓인 항목과 사용 값이 서로 다른 때의 것일 수 있다.
                         report["items"] = scan.items  # 뺀 것으로 확인한 것도 그 뒤에 다시 놓았을 수 있다
                         if shape and basis and shape[:3] == basis[:3] and scan.held:

@@ -238,9 +238,9 @@ class UsageRecorder:
                 pairs = [_identify(item, paths, rows, projects, local_ids, request is not None) for item in items]
                 keys = {pair for item, pair in zip(items, pairs) if pair and not item.get("removed")}
                 unknown = sum(pair is None and not item.get("removed") for item, pair in zip(items, pairs))
-                # 작업자가 뺀 것을 확인한 결과물. 다른 감소를 확인하는 중이거나 더 새로운 읽기(되돌렸을 수 있다)가 와 있으면 천천히 지운다.
+                # 작업자가 뺀 것을 확인한 결과물. 다른 감소를 확인하는 중이면 천천히 지우고, 더 새로운 읽기(되돌렸을 수 있다)가 와 있으면(None) 지우지 않는다.
                 gone = {pair[1] for item, pair in zip(items, pairs) if pair and item.get("removed") and not pending}
-                removed = lambda: set() if monitor._usage_next else gone
+                removed = lambda: None if monitor._usage_next else gone
                 candidate = (data["name"], keys, unknown)
                 started, finished = read
                 # 앞당긴 읽기가 잇달아 와도 처음 본 시각부터 잰다.
