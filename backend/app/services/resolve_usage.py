@@ -153,6 +153,10 @@ def identify_clips(items, projects, connection, request, current):
     return pairs, details
 
 
+# 줄어든 결과를 지우려면 같은 결과를 이만큼 떨어져 두 번 읽어야 한다. 작업자의 정기 간격 3초보다 시계 눈금 차이만큼 짧다.
+_REPEAT_SECONDS = 2.9
+
+
 class UsageRecorder:
     def __init__(self):
         self.context = None
@@ -166,8 +170,11 @@ class UsageRecorder:
         self.refresh_at = 0.0
         self.retry_at = 0.0
 
-    def record(self, data, epoch, monitor):
+    def record(self, data, epoch, monitor, read):
+        """read = (읽기 시작, 읽기 끝)."""
         interrupted = False
+        # 끝까지 기록하지 못한 읽기가 끼면 처음부터 다시 센다 — 먼저 꺼내고, 다시 확인할 것만 넣는다.
+        pending = self.pending.pop(data["resolve_project_id"], None)
 
         def current():
             nonlocal interrupted
@@ -210,6 +217,7 @@ class UsageRecorder:
                 if projects != self.projects:
                     self.paths.clear()
                     self.pending.clear()
+                    pending = None
                     self.remote.clear()
                     self.projects = projects
                 rid, items = data["resolve_project_id"], data["items"]
@@ -231,22 +239,24 @@ class UsageRecorder:
                 keys = {pair for pair in pairs if pair}
                 unknown = pairs.count(None)
                 candidate = (data["name"], keys, unknown)
+                started, finished = read
+                # 앞당긴 읽기가 잇달아 와도 처음 본 시각부터 잰다.
+                first = pending[1] if pending and pending[0] == candidate else finished
             with active_account.transition_lock:
                 if (not current() or monitor._active_account_identity() != (key, uid)
                         or connection != shared_connection.stored_connection()):
                     self.last = None
                     return None
                 with db.pinned_share_operation(operation):
-                    status = records.replace(rid, data["name"], keys, unknown, self.pending.get(rid) == candidate, current)
+                    status = records.replace(rid, data["name"], keys, unknown, started - first >= _REPEAT_SECONDS, current)
         except Exception:
             if interrupted or not current():
                 self.last = None
             raise
         if status == "confirm":
-            self.pending[rid] = candidate
+            self.pending[rid] = candidate, first
             self.last = None
             return None
-        self.pending.pop(rid, None)
         self.last_succeeded = True
         self.retry_at = self.refresh_at
         if self.publisher and connection[1]:

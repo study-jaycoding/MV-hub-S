@@ -30,6 +30,8 @@ MAX_SELECTIONS = 200
 MAX_LINE_BYTES = 900 * 1024
 ACTIVE_SECONDS = 3.0
 IDLE_POLL_SECONDS = 0.25
+SHAPE_SECONDS = 0.25  # 타임라인이 바뀌었는지 가볍게 보는 가장 짧은 간격
+GATE_SECONDS = 0.1  # 스캔 중 문을 기다리는 시간 — 같은 PC 의 다른 허브가 잠깐(40ms 안팎) 읽는 것 때문에 스캔을 버리지 않게
 POLL_SECONDS = max(
     0.05, float(os.environ.get("CONTENT_HUB_RESOLVE_SELECTION_POLL_SECONDS", "0.05"))
 )
@@ -182,7 +184,7 @@ class UsageScan:
         return {"resolve_project_id": self.project_id, "name": str(self._project().GetName() or ""), "items": self.items}
 
     def step(self, gate):
-        if not gate.acquire(0.0):
+        if not gate.acquire(GATE_SECONDS):
             raise RuntimeError
         started = time.monotonic()
         try:
@@ -203,8 +205,10 @@ class UsageScan:
         return None
 
 
-def usage_lines(report, scan):
-    header = {"complete": True, "scan": scan, "resolve_project_id": report["resolve_project_id"], "name": report["name"]}
+def usage_lines(report, scan, started=0.0, finished=0.0):
+    """started·finished = 읽기 시작·끝. 줄어든 결과를 지울지는 기록기가 이 간격으로 정한다."""
+    header = {"complete": True, "scan": scan, "started": started, "finished": finished,
+              "resolve_project_id": report["resolve_project_id"], "name": report["name"]}
     encode = lambda value: json.dumps(value, ensure_ascii=True, separators=(",", ":"))
     size = MAX_LINE_BYTES - len(USAGE_PREFIX) - len(encode(header)) - 64
     groups, used = [[]], 0
@@ -220,6 +224,40 @@ def usage_lines(report, scan):
     lines = [USAGE_PREFIX + encode({**header, "part": n, "total": len(groups), "items": items})
              for n, items in enumerate(groups, 1)]
     return lines if all(len(line) <= MAX_LINE_BYTES for line in lines) else []
+
+
+def _count(value):
+    if type(value) is not int or value < 0:
+        raise ValueError
+    return value
+
+
+def timeline_shape(resolve, gate):
+    """(프로젝트, 타임라인 수, 지금 타임라인, 항목 수의 트랙별 목록). 못 읽거나 렌더 중이면 None — 바뀐 근거로 쓰지 않는다."""
+    try:
+        if not gate.acquire(GATE_SECONDS):
+            return None
+        try:
+            # 편집 직후의 멈춤은 이 첫 호출이 기다린다(포기하면 편집을 놓친다). 그 뒤로도 오래 걸리면 그만두고 문을 놓는다.
+            project = resolve.GetProjectManager().GetCurrentProject()
+            deadline = time.monotonic() + 0.1
+
+            def read(call, *args):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                return call(*args)
+
+            if read(project.IsRenderingInProgress) is not False:
+                return None
+            timeline, tracks = read(project.GetCurrentTimeline), []
+            for kind in ("video", "audio") if timeline else ():
+                for index in range(1, _count(read(timeline.GetTrackCount, kind)) + 1):
+                    tracks.append(len(_strict_list(lambda: read(timeline.GetItemListInTrack, kind, index))))
+            return read(_uid, project), _count(read(project.GetTimelineCount)), read(_uid, timeline) if timeline else "", tracks
+        finally:
+            gate.release()
+    except Exception:  # noqa: BLE001 - 보조 확인이다. 정기 스캔은 그대로 돈다.
+        return None
 
 
 class _NoGate:
@@ -260,14 +298,20 @@ def main(gate: Any = None) -> int:
     scan = None
     scan_number = 0
     next_scan = time.monotonic() + 3.0
+    # 정기 스캔 사이에 타임라인이 바뀌면 다음 스캔을 앞당긴다(docs/status/다빈치표시_빠르게_2026-12-22.md).
+    base = basis = None  # base = 마지막 성공한 스캔이 시작할 때의 타임라인 모양, basis = 도는 스캔의 것
+    last = None  # 지금 프로젝트의 마지막 결과
+    started = next_shape = quick_at = 0.0  # quick_at 전에는 앞당기지 않는다
+    quick = retried = False
+    opened = None  # 지금 열린 프로젝트
     while True:
         if time.monotonic() - last_beat >= BEAT_SECONDS:
             print(BEAT_LINE, flush=True)
             last_beat = time.monotonic()
         try:
-            if not gate.acquire(0.0):
+            if not gate.acquire(0.0 if scan is None else GATE_SECONDS):
                 if scan is not None:
-                    next_scan = time.monotonic() + max(3.0, scan.work * 10)
+                    next_scan = quick_at = time.monotonic() + max(3.0, scan.work * 10)
                     scan = None
                 time.sleep(max(0.5, POLL_SECONDS))  # 다른 프로세스가 Resolve 를 바꾸는 중 — 이 바퀴는 읽지 않는다
                 continue
@@ -299,20 +343,50 @@ def main(gate: Any = None) -> int:
             interval = max(0.5, interval)
         elif now - last_change >= ACTIVE_SECONDS:
             interval = max(IDLE_POLL_SECONDS, interval)
-        if scan is None and now >= next_scan and not payload.get("connection_state"):
-            scan = UsageScan(resolve)
-            scan_number += 1
+        project_id = "" if payload.get("connection_state") else fingerprint[0]
+        if project_id != opened or not project_id:
+            # 바꾸거나 다시 연 프로젝트는 다 열릴 틈을 두고 정기 스캔부터 한다. 앞 프로젝트의 기준은 버린다.
+            next_scan = quick_at = max(next_scan, now + max(3.0, scan.work * 10 if scan else 0.0))
+            opened, base, last, scan = project_id, None, None, None
+        elif scan is None and (now >= next_scan or scan_number and now >= next_shape):
+            shape = timeline_shape(resolve, gate)
+            ended = time.monotonic()
+            # 편집 직후의 긴 기다림이 다음 확인까지 미루지 않게 1초를 넘기지 않는다.
+            next_shape = ended + min(1.0, max(SHAPE_SECONDS, (ended - now) * 10))
+            if shape and shape[0] != opened:  # 방금 다른 프로젝트로 바뀌었다 — 다음 바퀴가 새로 시작한다
+                opened = shape = None
+                next_scan = max(next_scan, ended + 3.0)
+            if shape and (base is None or (shape[1] == base[1] and shape[2] != base[2])):
+                base = shape  # 타임라인 탭만 바뀐 것은 편집이 아니다
+            edited = bool(shape and shape != base and ended >= quick_at)
+            if now >= next_scan and not shape and not retried:
+                # 한 번 못 읽었다고 기준 없이 스캔하면 바로 뒤의 편집을 놓친다 — 한 번만 조금 뒤에 다시 읽는다.
+                retried, next_scan, next_shape = True, ended + SHAPE_SECONDS, ended + SHAPE_SECONDS
+            elif edited or now >= next_scan:
+                scan = UsageScan(resolve)
+                scan_number += 1
+                started, basis, quick, retried = ended, shape, edited, False
         if scan is not None:
             try:
                 report = scan.step(gate) if not payload.get("connection_state") else None
                 done = report is not None or payload.get("connection_state")
             except Exception:
                 done, report = True, None
+            if report is not None and report["resolve_project_id"] != opened:
+                done, report = True, None
             if done:
-                next_scan = time.monotonic() + max(3.0, scan.work * 10)
+                ended, pause = time.monotonic(), scan.work * 3
+                # 줄어든 결과는 3초 넘게 떨어져 한 번 더 같아야 지운다(UsageRecorder). 그 한 번만 덜 쉬고 읽는다.
+                shrunk = report is not None and last is not None and len(report["items"]) < len(last)
+                rest = ended + max(3.0, pause if shrunk else scan.work * 10)
+                quick_at = rest if report is None else ended + pause * quick
+                # 앞당겨 읽은 결과가 그대로면 잡혀 있던 정기 스캔을 미루지 않는다 — 뺀 것의 두 번째 읽기나 늦게 바뀐 사용 값이 거기서 잡힌다.
+                kept = quick and started < next_scan and report is not None and report["items"] == last
+                next_scan = max(quick_at, min(next_scan, rest)) if kept else rest
                 scan = None
                 if report is not None:
-                    for line in usage_lines(report, scan_number):
+                    base, last = basis, report["items"]
+                    for line in usage_lines(report, scan_number, started, ended):
                         print(line, flush=True)
             interval = max(0.0, (POLL_SECONDS if scan else interval) - (time.monotonic() - now))
         time.sleep(interval)

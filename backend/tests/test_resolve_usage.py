@@ -1,6 +1,8 @@
 """가짜 Resolve와 격리한 계정 DB만 사용한다."""
 import asyncio
+import itertools
 import json
+import random
 import sqlite3
 import threading
 from contextlib import closing, nullcontext
@@ -14,7 +16,7 @@ from app.routers import resolve_integration
 from app.services import export_names, project_folders, resolve_usage, shared_connection
 from app.services import resolve_selection_worker as worker
 from app.services.backup_verify import create_sqlite_snapshot, verify_restore_drill
-from app.services.resolve_selection_monitor import ResolveSelectionMonitor
+from app.services.resolve_selection_monitor import ResolveSelectionMonitor, _UsageParts
 from tests.test_resolve_bridge import FakeClip, FakeFolder, FakeMediaPool, FakeProject, FakeProjectManager, FakeResolve
 
 
@@ -156,7 +158,8 @@ def test_5000_clip_removal_gate_cooldown(monkeypatch, store, cost, under_30):
     assert len(reports) == 2
     rest = starts[1] - reports[0][0]
     expected = max(3, 10 * 5000 * cost)
-    assert expected - 0.001 <= rest <= expected + 0.251
+    # 이 가짜에는 타임라인이 없어 모양을 한 번 더 읽어 본다(SHAPE_SECONDS).
+    assert expected - 0.001 <= rest <= expected + 0.251 + worker.SHAPE_SECONDS
     for index, (_, payload) in enumerate(reports):
         accept(store, report(rid, payload["items"]))
         assert usage()["keys"] == ([["p", "job"]] if index == 0 else [])
@@ -247,10 +250,10 @@ def test_fragment_order_and_selection(monkeypatch):
         monitor._process = process
         seen = []
         monkeypatch.setattr(monitor, "_handle_usage", AsyncMock(side_effect=lambda data, *_: seen.append(data)))
-        monkeypatch.setattr(worker, "MAX_LINE_BYTES", 400)
+        monkeypatch.setattr(worker, "MAX_LINE_BYTES", 500)
         payload = report(items=[{"file_path": "한" * 30 + str(i)} for i in range(12)])
         lines = worker.usage_lines(payload, 1)
-        assert len(lines) > 2 and all(len(line.encode()) <= 400 for line in lines)
+        assert len(lines) > 2 and all(len(line.encode()) <= 500 for line in lines)
         task = asyncio.create_task(monitor._read_selections(process))
 
         def put(line):
@@ -334,8 +337,17 @@ def usage():
     return resolve_integration.get_resolve_usage(Mock())
 
 
-def accept(monitor, data):
-    asyncio.run(monitor._handle_usage(data, monitor._usage_epoch()))
+_scan = itertools.count(1)
+
+
+def spaced():
+    """정기 간격만큼 떨어진 다음 읽기 (번호, 시작, 끝)."""
+    n = next(_scan)
+    return n, n * 10.0, n * 10.0
+
+
+def accept(monitor, data, read=None):
+    asyncio.run(monitor._handle_usage(data, monitor._usage_epoch(), read or spaced()[1:]))
 
 
 @pytest.fixture
@@ -530,7 +542,7 @@ def test_interrupted_report_retries_immediately(store, clock, tmp_path, monkeypa
         else:
             patch.setattr(resolve_usage.records, "replace", interrupt)
         with pytest.raises(RuntimeError):
-            store._usage.record(data, store._usage_epoch(), store)
+            store._usage.record(data, store._usage_epoch(), store, spaced()[1:])
     assert usage()["reports"] == []
     accept(store, data)
     assert usage()["keys"] == [["p", "job"]]
@@ -570,7 +582,7 @@ def test_no_write_lock_on_identical_refresh(store, clock, monkeypatch):
         try:
             monkeypatch.setattr(resolve_usage.records, "get_connection", lambda: nullcontext(conn))
             clock[0] = 60
-            store._usage.record(data, store._usage_epoch(), store)
+            store._usage.record(data, store._usage_epoch(), store, spaced()[1:])
         finally:
             conn.set_trace_callback(None)
     assert any("FROM generation " in sql for sql in queries)
@@ -621,7 +633,7 @@ def test_slow_identical_queue_keeps_only_valid_confirmation(store):
     async def run(queued):
         stream = asyncio.StreamReader()
         for n, rid in enumerate(queued, 1):
-            stream.feed_data((worker.usage_lines(report(rid), n)[0] + "\n").encode())
+            stream.feed_data((worker.usage_lines(report(rid), *spaced())[0] + "\n").encode())
         stream.feed_eof()
         await store._read_selections(Mock(stdout=stream))
         await store._usage_task
@@ -648,7 +660,7 @@ def test_stop_interrupts_ledger_before_next_folder(store, tmp_path, monkeypatch)
     data = report(items=[{"file_path": str(root / folder / "x.mp4")} for folder in ("a", "b", "c")])
 
     async def run():
-        store._usage_task = asyncio.create_task(store._handle_usage(data, store._usage_epoch()))
+        store._usage_task = asyncio.create_task(store._handle_usage(data, store._usage_epoch(), spaced()[1:]))
         try:
             assert await asyncio.to_thread(entered.wait, 3)
             stop = asyncio.create_task(store.stop())
@@ -829,3 +841,533 @@ def test_schema_upgrade_rerun_and_restore(store, tmp_path):
     with closing(sqlite3.connect(restored)) as conn:
         assert conn.execute("SELECT count(*) FROM resolve_usage").fetchone()[0] == 2
         assert conn.execute("SELECT seq FROM resolve_usage_report").fetchone()[0] == 2
+
+@pytest.fixture
+def live(monkeypatch):
+    """가짜 시계로 작업자를 돌린다. plan = [(시각, 할 일)], 돌려주는 값 = [(시각, 쓴 클립 수)].
+
+    시각 3.0 = 두 번째 정기 스캔이 시작할 때로 맞추고 첫 결과는 뺀다. first=True 면 켠 때부터 그대로.
+    """
+    def run(plan, until, *, count=3, cost=0.0, gate=None, first=False, sink=None):
+        resolve, project, folder = project_with_clips(count)
+        folder.clips[0].usage = "0"
+        now, reports, plan = [0.0], [], sorted(plan, key=lambda row: row[0])
+        shift = [0.0 if first else None]
+        world = SimpleNamespace(manager=resolve.project_manager, project=project, clips=folder.clips, now=now, id="t1", total=1, tracks={"video": [0, 0], "audio": [0]})
+        world.at = lambda: now[0] - (shift[0] or 0.0)
+        timeline = SimpleNamespace(
+            GetUniqueId=lambda: world.id, GetTrackCount=lambda kind: len(world.tracks[kind]),
+            GetItemListInTrack=lambda kind, index: [None] * world.tracks[kind][index - 1])
+        project.GetCurrentTimeline = lambda: timeline
+        project.GetTimelineCount = lambda: world.total
+        original = FakeClip.GetClipProperty
+
+        def read(clip, key=None):
+            if key == "Usage":
+                now[0] += cost
+            return original(clip, key)
+
+        def sleep(seconds):
+            now[0] += seconds
+            while shift[0] is not None and plan and plan[0][0] <= now[0] - shift[0]:
+                plan.pop(0)[1](world)
+            if now[0] - (shift[0] or 0.0) > until:
+                raise StopIteration
+
+        def output(line, **_):
+            if line.startswith(worker.USAGE_PREFIX):
+                if sink:
+                    sink(line, world)
+                if shift[0] is None:
+                    shift[0] = now[0] + max(3.0, count * cost * 10) - 3.0
+                else:
+                    reports.append((now[0] - shift[0], len(json.loads(line.removeprefix(worker.USAGE_PREFIX))["items"])))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(FakeClip, "GetClipProperty", read)
+            patch.setattr(worker, "_connect_resolve", lambda: resolve)
+            patch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+            patch.setattr(worker, "POLL_SECONDS", 0.05)
+            patch.setattr(worker, "print", output, raising=False)
+            with pytest.raises(StopIteration):
+                worker.main(gate)
+        return reports
+    return run
+
+
+def put(index, usage="1", change=1):
+    def edit(world):
+        world.clips[index].usage = usage
+        world.tracks["video"][0] += change
+    return edit
+
+
+def after(reports, moment):
+    return [(round(at - moment, 2), used) for at, used in reports if at > moment]
+
+
+def test_edit_starts_a_scan_and_removal_is_read_again_after_the_normal_rest(live):
+    reports = after(live([(4.1, put(0)), (8.1, put(0, "0", -1))], 13), 4.1)
+    assert reports[0][1] == 1 and reports[0][0] <= 0.4
+    gone = [row for row in reports if row[0] > 4.0]
+    assert [used for _, used in gone[:2]] == [0, 0]
+    assert gone[0][0] <= 4.4 and 3.0 <= gone[1][0] - gone[0][0] <= 3.3
+
+
+def test_edit_during_a_scan_is_read_again_right_after_it(live):
+    # 200개 × 5ms = 스캔 1초. 첫 클립을 이미 읽은 뒤 넣는다.
+    reports = after(live([(40.0, put(1)), (41.6, put(0))], 48, count=200, cost=0.005), 40.0)
+    assert [used for _, used in reports[:2]] == [1, 2]
+    assert reports[1][0] - reports[0][0] <= 5.5  # 쉬는 시간 3배 + 스캔. 앞당기지 않으면 11초 넘게 걸린다
+
+
+def test_continuous_edits_rest_three_times_the_work(live):
+    edits = [(30 + n * 0.3, put(n)) for n in range(60)]
+    times = [at for at, _ in live(edits, 48, count=100, cost=0.005) if at > 30]
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert len(gaps) >= 4 and min(gaps) >= 0.5 * 4
+
+
+@pytest.mark.parametrize("fault", ["render", "list", "busy"])
+def test_unreadable_shape_never_starts_a_scan(live, fault):
+    gate = Mock()
+    gate.acquire.return_value = True
+
+    def broken(world):
+        put(0)(world)
+        if fault == "render":
+            world.project.IsRenderingInProgress = lambda: True
+        elif fault == "list":
+            world.project.GetCurrentTimeline = Mock(side_effect=OSError)
+        else:
+            gate.acquire.return_value = False
+    reports = live([(3.6, broken)], 30, gate=gate)
+    if fault == "list":  # 정기 스캔은 그대로 돈다
+        assert all(b[0] - a[0] >= 3.0 for a, b in zip(reports, reports[1:])) and len(reports) >= 8
+    else:
+        assert len(reports) == 1
+
+
+def test_switching_timeline_or_project_is_not_an_edit(live):
+    def tab(world):
+        world.id = "t2" if world.id == "t1" else "t1"
+        world.tracks["video"][0] += 5
+    def switch(world):
+        world.project.unique_id = "other"
+        world.tracks["video"][0] += 5
+    reports = live([(3.6 + n * 0.7, tab) for n in range(10)] + [(14.0, switch)], 25)
+    assert all(b[0] - a[0] >= 3.0 for a, b in zip(reports, reports[1:])) and len(reports) >= 5
+
+
+def test_failed_quick_scan_falls_back_to_the_normal_rest(live):
+    calls = []
+
+    def broken(world):
+        put(0)(world)
+        world.project.media_pool.GetRootFolder = lambda: calls.append(world.now[0]) or (_ for _ in ()).throw(OSError())
+    live([(4.0, broken)], 15)
+    assert len(calls) >= 3 and all(b - a >= 3.0 for a, b in zip(calls, calls[1:]))
+
+
+def losing(world):
+    world.clips[0].usage = "0"
+
+
+def project(name, used, items):
+    def switch(world):
+        world.project.unique_id = name
+        world.clips[0].usage = used
+        world.tracks["video"][0] = items
+    return switch
+
+
+def test_edit_during_the_first_scan_is_not_lost(live):
+    reports = live([(3.1, put(0))], 12, count=200, cost=0.005)
+    assert next(at for at, used in reports if used == 1) <= 6.5
+
+
+@pytest.mark.parametrize("name,value", [("GetTimelineCount", None), ("GetTimelineCount", True), ("GetTrackCount", False), ("GetTrackCount", -1)])
+def test_bad_counts_are_not_edits(live, name, value):
+    def bad(world):
+        owner = world.project if name == "GetTimelineCount" else world.project.GetCurrentTimeline()
+        good = getattr(owner, name)
+        setattr(owner, name, lambda *_: value)
+        world.heal = lambda: setattr(owner, name, good)
+        losing(world)
+    reports = live([(3.5, put(0)), (4.6, bad), (9.0, lambda world: world.heal())], 8.9)
+    assert all(b[0] - a[0] >= 3.0 for a, b in zip(reports[1:], reports[2:])) and len(reports) >= 3
+    resolve, owner, _ = project_with_clips(1)
+    timeline = SimpleNamespace(GetUniqueId=lambda: "t", GetTrackCount=lambda _: 1, GetItemListInTrack=lambda *_: [])
+    owner.GetCurrentTimeline, owner.GetTimelineCount = lambda: timeline, lambda: 1
+    assert worker.timeline_shape(resolve, worker._NoGate())
+    setattr(owner if name == "GetTimelineCount" else timeline, name, lambda *_: value)
+    assert worker.timeline_shape(resolve, worker._NoGate()) is None
+
+
+@pytest.mark.parametrize("tracks,cost", [(24, 0.04), (1, 0.024)])
+def test_slow_reads_release_the_gate(tracks, cost):
+    now, held = [0.0], Mock()
+    held.acquire.return_value = True
+    def slow(value):
+        def read(*_):
+            now[0] += cost
+            return value
+        return read
+    timeline = SimpleNamespace(GetUniqueId=slow("t"), GetTrackCount=slow(tracks), GetItemListInTrack=slow([]))
+    resolve, owner, _ = project_with_clips(1)
+    owner.GetCurrentTimeline, owner.GetTimelineCount = slow(timeline), slow(1)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        assert worker.timeline_shape(resolve, held) is None
+    assert now[0] <= 0.15 and held.release.call_count == 1
+
+
+def test_reopened_project_waits_for_the_normal_scan(live):
+    kept = {}
+
+    def close(world):
+        put(0, "0", -1)(world)
+        manager = kept["manager"] = world.manager
+        kept["project"], manager.project = manager.project, None
+
+    def reopen(_world):
+        kept["manager"].project = kept["project"]
+    times = [at for at, _ in live([(3.5, put(0)), (5.0, close), (9.0, reopen)], 16) if at > 5.0]
+    assert times[0] >= 11.5
+    # 다시 열자마자 넣은 것도 앞당기지 않는다
+    times = [at for at, _ in live([(3.5, put(0)), (5.0, close), (9.0, reopen), (9.8, put(1))], 16) if at > 5.0]
+    assert times[0] >= 11.5
+
+
+@pytest.mark.parametrize("back", [8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8])
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_removal_before_a_project_round_trip_waits_for_the_normal_scan(live, back, unreadable):
+    def returned(world):
+        project("resolve-project-1", "0", 1)(world)
+        if unreadable:
+            world.total = None
+    reports = live([(3.5, put(0)), (4.6, project("b", "1", 2)), (8.0, put(0, "0", -1)), (back, returned)], 20)
+    assert next(at for at, _ in reports if at > back + 0.1) >= back + 3.0
+
+
+def test_scan_of_a_project_opened_after_the_selection_read_is_dropped(live, monkeypatch):
+    # 선택은 앞 프로젝트에서 읽고 스캔은 새 프로젝트에서 시작한 경우
+    switched, original = [], worker.UsageScan
+
+    def scan(resolve):
+        if not switched:
+            switched.append(True)
+            resolve.project_manager.project.unique_id = "b"
+        return original(resolve)
+    monkeypatch.setattr(worker, "UsageScan", scan)
+    assert live([], 9, first=True)[0][0] >= 6.0
+
+
+def test_one_unreadable_shape_does_not_swallow_the_next_edit(live):
+    # 정기 스캔을 시작하려는 바퀴에서 모양을 한 번만 못 읽고, 바로 뒤에 편집한다.
+    def hide(world):
+        world.total = None
+    def edit(world):
+        world.total = 1
+        put(0)(world)
+    reports = after(live([(8.9, hide), (9.1, edit)], 14), 9.1)
+    assert reports[0][1] == 1 and reports[0][0] <= 0.5
+
+
+def test_unreadable_first_shape_does_not_swallow_the_next_edit(live):
+    # 켠 뒤 첫 스캔을 시작하려는 바퀴에서 모양을 한 번 못 읽고, 바로 뒤에 편집한다.
+    def heal(world):
+        world.total = 1
+    reports = live([(0.0, lambda world: setattr(world, "total", None)), (3.1, heal), (3.2, put(0))], 5, first=True)
+    assert reports[0][1] == 1 and reports[0][0] <= 3.6
+
+
+def test_project_changed_between_selection_and_shape_starts_no_scan(live, monkeypatch):
+    starts, moved, shape, original = [], [], worker.timeline_shape, worker.UsageScan
+
+    def changed(resolve, gate):
+        now = worker.time.monotonic()
+        if starts and now >= starts[0] + 2.999 and not moved:  # 정기 스캔이 예정된 바로 그 바퀴
+            moved.append(now)
+            resolve.project_manager.project.unique_id = "b"
+        return shape(resolve, gate)
+    monkeypatch.setattr(worker, "timeline_shape", changed)
+    monkeypatch.setattr(worker, "UsageScan", lambda resolve: starts.append(worker.time.monotonic()) or original(resolve))
+    live([], 14, first=True)
+    assert next(at for at in starts if at >= moved[0]) >= moved[0] + 3.0
+
+
+@pytest.mark.parametrize("busy,expected", [(0.04, True), (0.2, False)])
+def test_scan_waits_out_a_short_gate_conflict(live, busy, expected):
+    gate = SimpleNamespace(acquire=lambda wait: wait == 0.0 or wait >= busy, release=lambda: None)
+    assert bool(live([(3.5, put(0))], 12, gate=gate)) is expected
+
+
+@pytest.fixture
+def starts(monkeypatch):
+    """스캔을 시작한 시각들."""
+    times, original = [], worker.UsageScan
+    monkeypatch.setattr(worker, "UsageScan", lambda resolve: times.append(worker.time.monotonic()) or original(resolve))
+    return times
+
+
+def test_switching_projects_during_a_scan_keeps_the_rest(live, starts):
+    # 200개 × 5ms = 스캔 1초. 거의 다 읽었을 때 프로젝트를 바꾼다.
+    live([(4.2, project("b", "0", 0))], 20, count=200, cost=0.005, first=True)
+    assert starts[0] < 4.2 and starts[1] >= 4.2 + 9.0
+
+
+def test_edit_at_the_scheduled_moment_keeps_the_rest(live, starts):
+    live([], 20, count=200, cost=0.005, first=True)
+    due = starts[1]
+    starts.clear()
+    # 정기 스캔을 시작하는 바로 그 바퀴에 편집이 보인다.
+    live([(due - 0.01, put(5, "0"))], 40, count=200, cost=0.005, first=True)
+    assert starts[1] == pytest.approx(due) and starts[2] - starts[1] >= 10.0
+
+
+def test_removal_in_a_big_project_is_read_again_after_three_times_the_work(live, starts):
+    # 200개 × 5ms = 읽기 1초. 하나를 빼면 다음 한 번만 3배, 그 뒤는 다시 10배를 쉰다.
+    live([(1.0, lambda world: put(5)(world)), (6.0, put(5, "0", -1))], 40, count=200, cost=0.005, first=True)
+    gaps = [b - a for a, b in zip(starts, starts[1:])]
+    assert 6.0 <= starts[1] <= 6.4 and 4.0 <= gaps[1] <= 5.0 and gaps[2] >= 10.0
+
+
+def test_gate_conflict_during_a_scan_keeps_the_rest(live, starts):
+    gate = SimpleNamespace(busy=False, release=lambda: None)
+    gate.acquire = lambda wait: not gate.busy
+    live([(4.0, lambda _: setattr(gate, "busy", True)), (4.1, lambda _: setattr(gate, "busy", False)), (5.5, put(0))],
+         20, count=200, cost=0.005, first=True, gate=gate)
+    assert starts[0] < 4.0 and starts[1] >= 4.0 + 7.0
+
+
+@pytest.fixture
+def saved(live, store, clock):
+    """작업자의 줄을 진짜 기록기에 넣는다. 돌려주는 값 = 저장된 마크가 바뀐 [(시각, 마크들)]. clip-0 → "g0"."""
+    with db.get_connection() as conn:
+        conn.executemany("INSERT INTO generation(id,worker_id,project_id,prompt,status) VALUES(?,'me','p','x','done')",
+                         [(f"g{n}",) for n in range(5)])
+
+    def run(plan, until, *, before=(), fail=(), aliases=None, **options):
+        store._usage = resolve_usage.UsageRecorder()
+        rid = "resolve-project-1"
+        with db.get_connection() as conn:
+            conn.execute("DELETE FROM resolve_usage")
+            conn.execute("DELETE FROM resolve_usage_report")
+        if before:
+            accept(store, report(rid, [{"generation_id": gid, "file_path": ""} for gid in before]))
+        parts, history, count, lookup = _UsageParts(), [], itertools.count(1), resolve_usage._lookup
+
+        def marks():
+            with db.get_connection() as conn:
+                return {row[0] for row in conn.execute("SELECT generation_key FROM resolve_usage WHERE resolve_project_id=?", (rid,))}
+
+        def sink(line, world):
+            data, read = parts.feed(line.encode(), 0)
+            clock[0] = world.now[0]
+            failing = next(count) in fail
+            resolve_usage._lookup = Mock(side_effect=OSError) if failing else lookup
+            try:
+                accept(store, data, read)
+            finally:
+                resolve_usage._lookup = lookup
+            if not history or history[-1][1] != marks():
+                history.append((round(world.at(), 2), marks()))
+
+        def label(world):
+            for n, clip in enumerate(world.clips[:5]):
+                gid = (aliases or {}).get(n, f"g{n}")
+                clip.GetThirdPartyMetadata = lambda *_, gid=gid: json.dumps({"version": 1, "generation_id": gid, "project_id": "p"})
+                clip.usage = "0"
+            world.tracks["video"][0] = 9
+        live([(-1e9, label), *plan], until, count=5, first=True, sink=sink, **options)
+        return history
+    return run
+
+
+def use(*indexes, usage="1"):
+    """타임라인은 그대로 두고 사용 값만 바꾼다(잘못 읽은 0 을 흉내 낸다)."""
+    def edit(world):
+        for n in indexes:
+            world.clips[n].usage = usage
+    return edit
+
+
+def lose(*indexes):
+    return use(*indexes, usage="0")
+
+
+def test_marks_follow_edits_quickly(saved):
+    assert saved([(8.1, put(0)), (12.1, put(0, "0", -1))], 18)[1:] == [(pytest.approx(8.25, abs=0.2), {"g0"}), (pytest.approx(15.4, abs=0.3), set())]
+
+
+def test_unrelated_edit_does_not_delay_a_removal(saved):
+    # g0 을 빼고 확인을 기다리는 동안 이미 쓰는 g1 을 한 번 더 넣는다.
+    history = saved([(1.0, use(0, 1)), (5.9, put(0, "0", -1)), (8.4, put(1))], 14)
+    assert history[-1][1] == {"g1"} and history[-1][0] <= 9.8
+
+
+def test_late_usage_value_is_read_by_the_scheduled_scan(saved):
+    # 타임라인 모양이 먼저 바뀌고 사용 값은 0.2초 뒤에 바뀐다.
+    history = saved([(5.7, put(0, "0")), (5.9, use(0))], 10)
+    assert history[-1][1] == {"g0"} and history[-1][0] <= 6.6
+
+
+def test_two_quick_wrong_reads_never_remove_a_mark(saved):
+    used = [(1.0, use(0, 1))]
+    # 프로젝트를 여는 중 첫 결과가 덜 읽히고, 그때 다른 항목을 넣는다.
+    assert {"g0", "g1"} == saved([(3.3, put(4, "0")), (5.0, use(0, 1))], 14, before=("g0", "g1"))[-1][1]
+    assert len(saved([(3.3, put(4, "0")), (5.0, use(0, 1))], 14, before=("g0", "g1"))) == 1
+    # 덜 읽은 결과가 {} → {g0} 로 늘어난다.
+    assert len(saved([(5.0, use(0)), (6.2, put(4, "0")), (8.0, use(1))], 14, before=("g0", "g1"))) == 1
+    # 타임라인은 그대로인데 사용만 0 이고, 곧이어 다른 항목을 넣는다.
+    assert len(saved([*used, (8.9, lose(0)), (9.3, put(4, "0")), (11.0, use(0))], 20)) == 1
+    # 다른 항목을 뺀 것은 이미 담겼다. 뒤의 까닭 모를 감소에 그 근거를 쓰지 않는다.
+    assert len(saved([*used, (7.0, put(4, "0", -1)), (8.9, lose(0)), (9.3, put(4, "0")), (11.0, use(0))], 20)) == 1
+    # 하나를 뺐는데 다른 것까지 0 으로 읽는다 — 뺀 것과 함께 지우지 않는다.
+    both = saved([*used, (7.0, lambda world: (put(1, "0", -1)(world), lose(0)(world))), (8.5, use(0))], 16)
+    assert all("g0" in marks for _, marks in both) and both[-1][1] == {"g0"}
+    # 먼저 둘을 0 으로 읽고, 곧이어 다른 하나를 실제로 뺀다.
+    three = saved([(1.0, use(0, 1, 2)), (5.9, lose(1, 2)), (6.5, put(0, "0", -1)), (8.8, use(1, 2))], 16)
+    assert all({"g1", "g2"} <= marks for _, marks in three) and three[-1][1] == {"g1", "g2"}
+    # 두 번 쓰인 g0 에서 하나만 빼고, 그때 g1 을 0 으로 읽는다. 줄어든 수와 사라진 수가 같다.
+    assert len(saved([*used, (6.5, put(0, "1", -1)), (6.8, lose(1)), (9.2, use(1))], 16)) == 1
+
+
+def test_changed_confirmation_does_not_leave_a_weak_spot(saved):
+    # g1 을 실제로 뺀 뒤 확인 전에 g2 를 넣고, 다시 넣은 g1 을 한동안 0 으로 읽는다(10-A).
+    history = saved([(1.0, use(0, 1)), (7.0, put(1, "0", -1)), (7.45, put(2)), (10.4, put(3)), (10.7, put(4, "0")), (13.0, use(1))], 20)
+    seen = [marks for at, marks in history if at >= 10.4]
+    assert all("g0" in marks for _, marks in history) and history[-1][1] == {"g0", "g1", "g2", "g3"}
+    assert not any({"g0", "g2", "g3"} == marks for marks in seen)
+
+
+def test_failed_lookup_does_not_count_as_a_read(saved):
+    # 저장된 것은 g0·g1, 타임라인에는 g0 만. 첫 조회가 실패한 뒤 g1·g2 를 넣고 g1 만 0 으로 읽는다(10-B).
+    plan = [(1.0, use(0)), (6.8, put(2)), (7.05, put(4, "0")), (9.0, use(1))]
+    assert all("g1" in marks for _, marks in saved(plan, 14, before=("g0", "g1"), fail={1}))
+    # 확인 도중 실패하면 처음부터 다시 센다.
+    plan = [(1.0, use(0, 1)), (8.9, lose(1)), (9.3, put(2, "0")), (9.7, put(4, "0")), (11.5, use(1))]
+    assert all("g1" in marks for _, marks in saved(plan, 14, fail={4}))
+
+
+def test_second_clip_of_the_same_result_is_not_a_second_read(saved):
+    # clip-2 는 g0 과 같은 결과물이다. 작업자에게는 새 클립이지만 기록기에는 같은 후보다.
+    plan = [(1.0, use(0)), (3.3, put(2)), (5.0, use(1))]
+    assert len(saved(plan, 14, before=("g0", "g1"), aliases={2: "g0"})) == 1
+
+
+@pytest.mark.parametrize("read,removed", [((1.6, 1.7), False), ((3.8, 3.9), False), ((4.1, 4.2), True)])
+def test_recorder_decides_when_a_loss_counts(store, clock, read, removed):
+    accept(store, report(items=[{"file_path": "", "generation_id": "local"}]), (0.0, 0.1))
+    accept(store, report(), (1.0, 1.1))
+    accept(store, report(), read)
+    assert usage()["keys"] == ([] if removed else [["p", "job"]])
+
+
+def test_early_repeats_do_not_push_the_confirmation_away(store, clock):
+    accept(store, report(items=[{"file_path": "", "generation_id": "local"}]), (0.0, 0.1))
+    for n in range(1, 5):
+        accept(store, report(), (float(n), n + 0.1))
+    assert usage()["keys"] == [] and store._usage.pending == {}
+
+
+def test_failed_lookup_between_two_losses_starts_over(store, clock, monkeypatch):
+    item = {"file_path": "", "generation_id": "local"}
+    accept(store, report(items=[item]), (0.0, 0.1))
+    accept(store, report(), (3.0, 3.1))
+    # 가운데 읽기에는 다시 있었는데 조회가 실패해 기록하지 못했다.
+    with monkeypatch.context() as patch:
+        patch.setattr(resolve_usage, "_lookup", Mock(side_effect=OSError))
+        accept(store, report(items=[item]), (6.0, 6.1))
+    accept(store, report(), (9.0, 9.1))
+    assert usage()["keys"] == [["p", "job"]]
+    accept(store, report(), (12.0, 12.1))
+    assert usage()["keys"] == []
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_dropped_report_between_two_losses_starts_over(store, clock, monkeypatch, late):
+    item = {"file_path": "", "generation_id": "local", "project_id": "p"}
+
+    def feed(items):
+        async def run():
+            stream = asyncio.StreamReader()
+            stream.feed_data((worker.usage_lines(report(items=items), *spaced())[0] + "\n").encode())
+            stream.feed_eof()
+            await store._read_selections(Mock(stdout=stream))
+            if store._usage_task:
+                await store._usage_task
+            store._usage_task = None
+        asyncio.run(run())
+    feed([item])
+    feed([])
+    # 가운데 읽기에는 다시 있었는데 DB 가 바빠 버렸다(받을 때 또는 기록하려 할 때).
+    if late:
+        asyncio.run(store._handle_usage(report(items=[item]), (0, 0, None), spaced()[1:]))
+        store._usage_scan = (store._process_epoch, next(_scan))
+    else:
+        with monkeypatch.context() as patch:
+            patch.setattr(db, "pool_state_nowait", lambda: None)
+            feed([item])
+    feed([])
+    assert usage()["keys"] == [["p", "job"]]
+    feed([])
+    assert usage()["keys"] == []
+
+
+def test_busy_pool_right_after_commit_still_notifies(store, monkeypatch):
+    from app.services.resolve_selection_monitor import manager
+    replace = resolve_usage.records.replace
+
+    def commit_then_busy(*args):
+        status = replace(*args)
+        monkeypatch.setattr(db, "pool_state_nowait", lambda: None)
+        return status
+    monkeypatch.setattr(resolve_usage.records, "replace", commit_then_busy)
+    accept(store, report(items=[{"file_path": "", "generation_id": "local"}]))
+    manager.broadcast.assert_awaited_once()
+
+
+@pytest.mark.parametrize("field,value", [("started", None), ("started", True), ("started", -1.0), ("finished", 0.5),
+                                         ("finished", float("nan")), ("finished", float("inf"))])
+def test_bad_read_times_are_rejected(field, value):
+    line = worker.usage_lines(report(), 1, 1.0, 2.0)[0]
+    data = json.loads(line.removeprefix(worker.USAGE_PREFIX))
+    assert _UsageParts().feed(line.encode(), 0)[1] == (1.0, 2.0)
+    assert _UsageParts().feed((worker.USAGE_PREFIX + json.dumps({**data, field: value})).encode(), 0) is None
+    del data[field]
+    assert _UsageParts().feed((worker.USAGE_PREFIX + json.dumps(data)).encode(), 0) is None
+
+
+def random_plan(seed):
+    """g0·g1 은 계속 쓰인다. 넣기·탭·프로젝트 전환·모양 실패·문 바쁨·조회 실패 사이에 한 번 2.5초까지 0 으로 잘못 읽힌다."""
+    pick = random.Random(seed)
+    gate = SimpleNamespace(busy=False, release=lambda: None)
+    gate.acquire = lambda wait: not gate.busy
+    wrong = pick.uniform(2.0, 20.0)
+    plan = [(1.0, use(0, 1)), (wrong, lose(*pick.choice([(0,), (1,), (0, 1)]))), (wrong + pick.uniform(0.1, 2.5), use(0, 1))]
+    def switch(name):
+        return lambda world: setattr(world.project, "unique_id", name)
+    for _ in range(pick.randint(3, 14)):
+        at = pick.choice([wrong, pick.uniform(2.0, 24.0)]) + pick.uniform(-0.5, 2.5)
+        kind = pick.choice(["add", "add", "add", "mark", "tab", "shape", "busy", "project"])
+        if kind == "add":
+            plan.append((at, put(4, "0")))
+        elif kind == "mark":
+            plan.append((at, put(pick.choice([2, 3]))))
+        elif kind == "tab":
+            plan.append((at, lambda world, name=str(at): setattr(world, "id", name)))
+        elif kind == "shape":
+            plan += [(at, lambda world: setattr(world, "total", None)), (at + pick.uniform(0.1, 1.5), lambda world: setattr(world, "total", 1))]
+        elif kind == "busy":
+            plan += [(at, lambda _: setattr(gate, "busy", True)), (at + pick.uniform(0.1, 1.0), lambda _: setattr(gate, "busy", False))]
+        else:
+            plan += [(at, switch("other")), (at + pick.uniform(0.1, 3.0), switch("resolve-project-1"))]
+    return plan, dict(before=("g0", "g1"), gate=gate, cost=pick.choice([0.0, 0.002, 0.03]), fail=set(pick.sample(range(1, 12), pick.randint(0, 2))))
+
+
+def test_random_edits_never_remove_a_used_mark(saved):
+    for seed in range(40):
+        plan, options = random_plan(seed)
+        assert all({"g0", "g1"} <= marks for _, marks in saved(plan, 27, **options)), seed

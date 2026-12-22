@@ -64,6 +64,11 @@ class UsagePublisher:
 
     def tick(self, monitor, context=None, rid=None, keys=None, *, changed=False):
         epoch = monitor._usage_epoch()[1:]
+        if changed and not epoch[1]:
+            # DB 풀이 잠깐 바빠 지금은 받지 못한다. 같은 결과는 다시 오지 않으므로 다음 바퀴에 전체를 대조한다.
+            with self.lock:
+                self.sync_at = 0
+                self.revision += 1
         if context is not None and context[0] != epoch:
             return
         if monitor._stopping or not epoch[1] or epoch[1][1]:

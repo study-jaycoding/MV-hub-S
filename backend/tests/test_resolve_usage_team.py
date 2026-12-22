@@ -1,5 +1,6 @@
 """공유 서버의 권한·교체 범위와 로컬 기록 이후의 전송 경계."""
 import asyncio
+import itertools
 from contextlib import closing
 import sqlite3
 from threading import Event
@@ -184,10 +185,14 @@ def wait_for_send(monitor):
         assert not thread.is_alive()
 
 
+_scan = itertools.count(1)  # 정기 간격만큼 떨어진 읽기
+
+
 def record(monitor, *ids, wait=True, name="편집", rid="r"):
     data = {"name": name, "resolve_project_id": rid, "items": [
         {"generation_id": gid, "project_id": "p", "file_path": "D:/secret/clip.mov"} for gid in ids]}
-    asyncio.run(monitor._handle_usage(data, monitor._usage_epoch()))
+    n = next(_scan)
+    asyncio.run(monitor._handle_usage(data, monitor._usage_epoch(), (n * 10.0, n * 10.0)))
     if wait:
         wait_for_send(monitor)
 
@@ -546,6 +551,25 @@ def test_account_epoch_change_after_commit_does_not_poison_tick(worker, monkeypa
     worker._usage.publisher.tick(worker)
     wait_for_send(worker)
     assert [(row["resolve_project_id"], row["generation_ids"]) for row in reports(worker)] == [("new", ["second"])]
+
+
+def test_busy_pool_right_after_commit_is_sent_on_the_next_tick(worker, server, monkeypatch):
+    record(worker, "server")
+    replace, state = resolve_usage.records.replace, resolve_usage.db.pool_state_nowait
+    busy = []
+
+    def commit_then_busy(*args):
+        status = replace(*args)
+        busy.append(True)
+        return status
+    monkeypatch.setattr(resolve_usage.records, "replace", commit_then_busy)
+    monkeypatch.setattr(resolve_usage.db, "pool_state_nowait", lambda: None if busy else state())
+    record(worker, "server", "second")
+    assert reports(worker)[-1]["generation_ids"] == ["server"]
+    busy.clear()
+    worker._usage.publisher.tick(worker)
+    wait_for_send(worker)
+    assert reports(worker)[-1]["generation_ids"] == ["second", "server"]
 
 
 def test_reconnect_keeps_failed_live_handoff(worker, server):
