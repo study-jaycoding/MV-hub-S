@@ -329,7 +329,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | ComfyUI 실행(로컬/Cloud) | `lib/useSceneComfyExecution.ts`, `components/scene/cards/ComfyCard.tsx` | `routers/comfy.py`, `services/comfy_client.py`, `services/comfy_run_keys.py`(실행 요청표 접수 장부 — 다시 보낸 같은 요청은 처음 작업을 돌려준다, Jay 결정 2A) | |
 | 팀 Comfy 키(관리자가 서버에 한 번 등록) | `components/settings/ComfyConnectionSection.tsx`(키 출처 라디오·'지금 쓰는 키' 줄) | `routers/comfy_team_key.py`, `services/comfy_team_key.py`, `routers/comfy.py _raw_settings`(team 이면 받은 키) · 관리 창 `tools/server_console/comfy_key.py`·`ui.py` 'Comfy 키' | 실행 지문 v2 = 로컬은 종류+전체 주소(키 해시 없음) — 키 교체가 옛 실행 회수를 막지 않게. Cloud 는 v1 그대로 |
 | Slack 코멘트 DM·계정 연결·로컬 열기 | `components/settings/SlackNotificationSection.tsx`, `lib/useSlackSettings.ts`, `lib/slackApi.ts`, `lib/useOpenGeneration.ts`(앱 창이 먼저 받음 — 일반 탭은 0.5초 늦게, 허브가 알려 준 남은 시간 안에서만 연다), `lib/commentHighlight.ts`(열고 온 코멘트 3번 깜빡임) | `routers/slack.py`, `routers/open_generation.py`, `services/open_link.py`, `services/app_windows.py`(`find_marked`·`lift_marked` — 연 창을 찾아 올림, 옛 `raise_marked` 유지), `services/slack_client.py`, `services/slack_link.py`, `services/slack_notify.py`, `repo/slack_notifications.py`, `db_slack.py`, `tools/server_console/slack.py` | [설계·구현 기록](status/Slack알림_2026-11-05.md). 이름표 없는 추가 표, 실제 전송은 서버 또는 제한된 시험 모드만. 복원·사본 정제는 같은 기록 참조. 작업자는 공개 생성물 코멘트 저장·휴지통 복원·번들 수신(일부 성공 포함)·계정 연결·설정 변경 때 깨어난다. 유휴 시 쓰기 잠금 없이 다음 처리 시각까지 최대 60초 대기하며, 같은 DB 문맥·풀 세대·설정 원문에서만 복호화 결과를 재사용한다. |
-| 완료본 저장 · 편집 저장 | `components/manage/ExportView.tsx`·`components/manage/EditFinalDialog.tsx`·`lib/manageApi.ts`·`lib/resolveUsage.ts` | `routers/resolve_integration.py`의 `POST /api/resolve/edit-final/preview`·`POST /api/resolve/edit-final`, `routers/share.py`의 `edit_finalize`, `routers/manage.py`의 `save-finals` | [2단계 설계](status/다빈치사용_편집저장_2026-12-22.md) · PC가 타임라인 사용을 재확인하고 서버가 프로젝트 역할과 항목별 범위·상태·버전을 재검사한다. 편집 저장은 최종 지정만 하며 파일은 최종 저장으로 내보낸다. |
+| 완료본 저장 · 편집 저장 | `components/manage/ExportView.tsx`·`components/manage/EditFinalDialog.tsx`·`lib/manageApi.ts`·`lib/resolveUsage.ts` | `routers/resolve_integration.py`의 `POST /api/resolve/edit-final/preview`·`POST /api/resolve/edit-final`, `routers/share.py`의 `edit_finalize`, `routers/manage.py`의 `save-finals`·`POST /save-finals/reveal` | [2단계 설계](status/다빈치사용_편집저장_2026-12-22.md) · PC가 타임라인 사용을 재확인하고 서버가 프로젝트 역할과 항목별 범위·상태·버전을 재검사한다. 편집 저장은 최종 지정만 하며 파일은 최종 저장으로 내보낸다. |
 | 다빈치 사용 표시 | `lib/resolveUsage.ts`·`lib/progressSocket.ts`·`components/GenerationCard.tsx` | `routers/resolve_integration.py`(`GET /api/resolve/usage`), `services/resolve_selection_worker.py`·`services/resolve_selection_monitor.py`·`services/resolve_usage.py`·`repo/resolve_usage.py` | [1단계 기록](status/다빈치사용_편집저장_2026-12-22.md) · 계정 DB에 기록한 프로젝트별 사용 열쇠의 합집합 |
 | DaVinci Resolve 전송 | `lib/useResolveTransferActions.ts`·`lib/resolveTransfer.ts` | `routers/resolve_integration.py`, `services/resolve_transfer.py`·`services/resolve_bridge.py` | 정의의 이름·별칭 보강, 읽기 전용 프로젝트 빈 선택·복구 검사. 타임라인은 같은 실행에서 고른 빈 ID·경로를 이어받는다. 구현·미완료 범위는 [2단계 기록](status/프로젝트이름변경_리졸브_2026-11-25.md) |
 | Assets의 DaVinci 프로젝트 목록·열기 | `components/assets/ResolveProjectBrowser.tsx` | `routers/assets.py`, `services/resolve_project_library.py`, `services/resolve_project_open_worker.py` | `@davinci` 내부 DB 폴더는 일반 Assets 트리에 펼치지 않는다. 표시 설정은 Assets 유효 별칭으로 상속하고 첫 편집 때 최신 저장값에 내 변경만 병합한다 |
@@ -454,7 +454,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `auth.py`(513줄) | `POST /api/auth/{login\|access\|register}`·`PATCH /accounts/{email}/*` (16) | 가입·로그인·세션쿠키·계정 승인/역할/숨김 + 10분 super-admin 승격 | 0곳(로컬·서버 겸용 코드) |
 | `members.py`(65줄) | `GET /api/members`·`PATCH /members/{uid}/global-roles` (2) | 전역 멤버 목록·전역역할 변경 | 0곳 |
 | `projects.py`(622줄) | `GET /api/projects`·`POST /assign`·`GET /{pid}/folder-counts` 등 (17) | 프로젝트 CRUD·배정·멤버 역할·폴더 카운트 | 19곳 |
-| `manage.py`(2508줄) | `POST /telemetry/push`·`GET /team-overview`·`GET /tasks[-batch]`·`POST /save-finals`·`GET /save-finals/progress`·`POST /save-finals/cancel` (47) | PM 대시보드: 텔레메트리 수신·팀 집계·크레딧 플랜·작업 CRUD·골드 저장 | 11곳. 서로 무관한 5개 도메인이 한 파일(§5) |
+| `manage.py`(2849줄) | `POST /telemetry/push`·`GET /team-overview`·`GET /tasks[-batch]`·`POST /save-finals`·`GET /save-finals/progress`·`POST /save-finals/cancel`·`POST /save-finals/reveal` (48) | PM 대시보드: 텔레메트리 수신·팀 집계·크레딧 플랜·작업 CRUD·완료본 저장과 폴더별 누락 확인 | 11곳. 서로 무관한 5개 도메인이 한 파일(§5) |
 | `workspace_console.py`(127줄) | `GET /console/overview`·`POST /console/workspaces`·`PATCH /console/workspaces/{id}`·`PUT /console/allocation-base`·`PUT /console/main`·`POST /console/workspaces/{workspace_id}/hf-sync` (6) | 워크스페이스 콘솔(서브스페이스) — `manage.py` 가 include(접두 `/api/manage`) | 없음(서버 권위, 미들웨어가 위임) |
 | `manage_quota.py`(33줄) | `GET /api/manage/credit-plan/my-quota` (1) | 내 크레딧 몫·이번 기간 사용·남은 몫 조회 — 공유 서버 위임·본인 워크스페이스 멤버만. **표시 전용**(생성은 이 값을 확인하지 않는다, 2026-09-30) | 0곳 |
 | `update_notices.py`(약 205줄) | `GET /api/update-notices`·`POST /admin/register`·`GET /admin/item`·`DELETE /admin/{id}` (9) | 릴리스 공지 등록·고정·공표·읽음·후보 단건 조회(promote 확인용)·`해제`(멱등) | 0곳(쓰기는 서버 Admin 역할 게이트로 제한 — 프록시 위임과는 다른 종류의 서버 제약) |
@@ -597,7 +597,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 
 | 파일 | 약 줄 | 한 줄 책임 | 주 진입점 |
 |---|---:|---|---|
-| `manage.py` | 1023 | PM 파사드 — 폴더·대시보드 요약·기획·완료본 export·생성물 링크 | `manage.dashboard_summary`·`link_generations` |
+| `manage.py` | 1175 | PM 파사드 — 폴더·대시보드 요약·기획·완료본 export·생성물 링크. `list_exports`는 프로젝트별 대장 조회와 탐색기용 단건 조회를 담당한다 | `manage.dashboard_summary`·`link_generations` |
 | `manage_tasks.py` | 1297 | 작업 조회·자동 폴더 작업·담당자 배정·CRUD·순서·배치삭제 | `manage.list_tasks`·`sync_folder_tasks` |
 | `manage_schema.py` | 733 | 사이드카 테이블·멱등 마이그레이션 경계(모든 manage 모듈이 먼저 부름) | `ensure_manage_schema` |
 | `hf_roster_sync.py` | 278 | 서브의 힉스필드 명단 대조·그룹 짝 선택·변경 확인·숨김과 복귀를 크레딧 배정과 함께 저장 | `hf_roster_sync.calculate_diff`·`sync_roster` |
@@ -679,7 +679,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `asset_registry_helper.py`(약 230줄) | 에셋 대장 **도우미 PC 훑기**(로컬 허브) — 관리자 상속, 서버 자리(lease)로 프로젝트 전체를 감싸고 결과를 서버로 올림. 시작 때 토큰·주소 고정(정한 시간 훑기는 claim 문맥 `ctx` 그대로)·공유 주소(UNC) 대조 | `routers/registry_helper`·`main`(종료) |
 | `asset_registry_scan.py`(약 410줄) | 에셋 대장 훑기 **자식 프로세스 전용** — NAS 목록·지문만(DB 안 씀), 폴더 초당 20·지문 1 MiB 속도 상한, 파일 단위 미판정, 부모가 사라지면 스스로 멈춤. 결과물 모드(render 포함·앞 64KiB·PNG 청크 걷기) | `services/asset_registry`(`python -m`, §2.6) |
 | `nas_results.py`(약 140줄) | NAS 결과 파일 ↔ 생성물 판정 — 단서별 후보 집합의 교집합(강 단서 장부 없음이면 보류), 전체 장부로 유일성. 화면·API 없음(토대) | 서버 분석 코드(아직 없음) |
-| `project_folders.py` | 프로젝트 Render 루트 상태·폴더 트리 TTL 캐시·탐색기 열기 · 같은 렌더 폴더를 쓰는 다른 프로젝트(`projects_sharing_root` — Z:·UNC 를 맞춰 견주고, 드라이브 대응을 모르면 같을 수 있다고 봐 미러 정리를 막는다) | `manage`·`asset_tree` |
+| `project_folders.py` | 프로젝트 Render 루트 상태·폴더 트리 TTL 캐시·탐색기 열기(`reveal_in_explorer`는 어셋과 완료본 공용) · 같은 렌더 폴더를 쓰는 다른 프로젝트(`projects_sharing_root` — Z:·UNC 를 맞춰 견주고, 드라이브 대응을 모르면 같을 수 있다고 봐 미러 정리를 막는다) | `manage`·`asset_tree`·`assets` |
 
 **ComfyUI**
 
@@ -1063,11 +1063,12 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `manage/WorkspacePicker.tsx`(78줄) | 대시보드 머리의 **워크스페이스 선택** — 서브스페이스 머리 모양 단추(이름 ▾) + 단추 밖 메인/서브 칩, 펼치면 서브스페이스 순서(`console_tier`·`console_order`, `/api/manage/workspaces`) | `WorkspacePicker` |
 | `manage/console/WorkspaceConsole.tsx` · `ConsoleSubView.tsx` · `ConsoleMainParts.tsx` · `CreditCalendar.tsx` · `ConsoleFilterBar.tsx` · `ConsoleFolderDialog.tsx` · `ConsolePeriodDialog.tsx` | **서브스페이스 탭** — 왼쪽 목록(상태 묶음·끌기) + 메인(풀 카드·서브 표·달력) / 서브(그룹·참가자·크레딧). 서브 상태·보관·기획·순서·렌더 폴더·기간은 **프로젝트 관리 창과 같은 API**, 크레딧 쓰기는 `useManageEditConflict().saveCredit` | `WorkspaceConsole`·`ConsoleSubView`·`CreditCalendar` |
 | `manage/useManageEditConflict.tsx`(134줄) | 관리 설정·프로젝트 기획 저장의 revision 충돌(409) 창 — 바뀐 칸을 보여 주고 칸마다 내 값/최신 값을 골라 병합 저장 | `useManageEditConflict` |
-| `manage/WorkBoard.tsx`(892줄) | 작업 탭 컨테이너 — 병합·필터·핸들러 주입. 머리글 오른쪽 = 검색 상자 · 보관 기록(아이콘) · 내 작업만 · 보기 전환 | `WorkBoard` |
+| `manage/WorkBoard.tsx` | 작업 탭 컨테이너 — 병합·필터·핸들러 주입과 현재 조회 범위의 작업 폴더 창 연결 | `WorkBoard` |
 | `manage/WorkFilterBar.tsx`(280줄) | 노션식 칩 필터 바(칩 · +필터) + 머리글에 놓이는 검색 상자 `WorkSearchBox` | 〃 |
-| `manage/KanbanBoard.tsx`(179줄 — 폴더 자동 작업은 상태가 컷에서 파생되므로 끌 수 없다, 수동 작업만 끌기) · `TableView.tsx`(351줄) · `CalendarView.tsx`(206줄) · `MonthlyTaskCalendar.tsx`(190줄) | 작업 뷰 4종(프레젠테이션 전용, `WorkViewProps` 주입) — 소요시간 포맷터가 뷰마다 다름(§5-b) | 〃 |
-| `manage/CutThumbs.tsx`(105줄) · `ColorTag.tsx`(35줄) | 컷 썸네일 / 색 라벨 | |
-| `manage/ExportView.tsx`·`manage/EditFinalDialog.tsx` | 완료 탭 — 폴더별 공유·편집·최종 저장, 사용 표시·거르기·정렬과 저장 이력. 편집 저장은 렌더 폴더 없이도 가능하고 복합 후보는 직접 체크한다. 개수 칸·비교·미러·업데이트는 프로젝트 전체 기준이다. 저장 중 진행률과 취소는 실행 종류·번호로 제한한다 | `exportViewLayout.test.tsx` |
+| `manage/KanbanBoard.tsx` · `TableView.tsx` · `CalendarView.tsx` · `MonthlyTaskCalendar.tsx` | 작업 보기. 보드는 상태 열별로 스크롤하며 수동 카드의 상태 이동과 컷 연결을 받는다. 달력은 작업 기간 또는 한국 생성일로 표시하며 막대와 생성자별 날짜 칸에서 폴더 창을 연다 | `WorkBoard` |
+| `manage/CutThumbs.tsx` · `WorkTaskLabels.tsx` · `ColorTag.tsx` | 보드·표의 컷 썸네일과 모서리 상태, 폴더 열기·검토 개수·코멘트 개수, 색 라벨 | `KanbanBoard`·`TableView` |
+| `manage/WorkFolderPeek.tsx` | 작업의 컷 순서로 생성물 정보를 받고 워크스페이스의 읽기 전용 `ThumbnailGrid`와 `MediaPreview`를 연다 | `WorkBoard` |
+| `manage/ExportView.tsx`·`manage/EditFinalDialog.tsx` | 완료 탭 — 폴더별 공유·편집·최종 저장, 사용 표시·거르기·정렬. 표에 파일 누락과 지난 기록을 합친다. 누락된 대상은 다시 저장하며, 폴더는 이 PC의 대장으로 열고 원본은 팀 조회 한 건으로 미리 본다. 편집 저장은 렌더 폴더 없이도 가능하고 복합 후보는 직접 체크한다. 개수 칸·비교·미러·업데이트는 프로젝트 전체 기준이다. 저장 중 진행률과 취소는 실행 종류·번호로 제한한다 | `exportViewLayout.test.tsx` |
 | `manage/ProjectManagerPanel.tsx`(약 700줄) | 관리자 창 '프로젝트' 탭 내용(생성·편집·역할·보관·순서). 대화상자가 열린 동안 관리자 창 Esc 를 막는다 | |
 | `manage/ProjectMembersPanel.tsx`(236줄) · `ProjectPlanningDialog.tsx`(92줄) | 프로젝트 멤버 / 일정·예산 대화상자 | |
 | `manage/ProjectDateRangePicker.tsx`(156줄) · `UsagePeriodPicker.tsx`(204줄) | 손으로 짠 달력 2종 | |
