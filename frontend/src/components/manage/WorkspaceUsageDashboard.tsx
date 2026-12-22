@@ -1033,6 +1033,8 @@ export function WorkspaceUsageDashboard({
 
   // 그룹 없음은 인원(지금 있는 사람)에 떠난 사람의 기록이 안 들어 분모로 못 쓴다
   const memberTotal = selectedGroup ? groupInfo?.member_count : selectedWorkspace?.member_count;
+  // 그룹 인원은 계정 수, 생성한 멤버는 사람 수 — 한 사람의 계정이 여럿이거나 이어지지 않은 계정이 있으면 계정 수라고 적는다
+  const groupByAccount = Boolean(selectedGroup) && plan?.members?.filter((member) => member.group_id === selectedGroup).length !== memberTotal;
   const personName = selectedWorker ? shortName(selectedWorker.creator_name, "이름 없는 멤버") : "";
   const personTag = selectedWorker ? <span className="mtable-chip uv-person">{personName}</span> : null;
   const groupTag = selectedGroup ? <GroupChip group={groupInfo} /> : null;
@@ -1174,7 +1176,7 @@ export function WorkspaceUsageDashboard({
                   // 머리의 '멤버 N명'은 공간 멤버, 여기는 생성 기록이 있는 사람 — 두 수가 달라 보이던 혼동을 한 칸에 함께 적는다
                   <div>
                     <span>생성한 멤버</span>
-                    <strong>{n(totals.workers)}{memberTotal ? <small> / {n(memberTotal)}명</small> : null}</strong>
+                    <strong>{n(totals.workers)}{memberTotal ? <small> / {groupByAccount ? `계정 ${n(memberTotal)}개` : `${n(memberTotal)}명`}</small> : null}</strong>
                     <em>1인 평균 {totals.workers ? n(totals.count / totals.workers) : "0"}개</em>
                   </div>
                 )}

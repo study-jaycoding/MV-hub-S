@@ -190,7 +190,7 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
     return {
       row, entries, unread,
       places: [...inOrder, ...[...belongs].filter((id) => !inOrder.includes(id))],
-      groupCount: unread.length || (!count && missing.length) ? null : count,
+      groupCount: !count && missing.length ? null : count,
       available: checks.includes(false) ? false : !checks.length || missing.length || inOrder.length > entries.length || checks.includes(null) ? null : true,
     };
   });

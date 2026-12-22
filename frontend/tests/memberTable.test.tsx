@@ -1959,6 +1959,21 @@ it("서로 다른 계정이 작성자를 함께 써도, 저장 중인 역할은 
   expect(summaryOf("멤버 요약")).toContain("프로젝트 참여1명");
 });
 
+it("못 읽은 서브의 프로젝트에 참여해도 확인된 그룹 수는 남고, 힉스필드 확인은 멤버·크레딧 시트가 같게 판정한다", async () => {
+  const subA = subTable("subA", "A", 1, [row("a@x", { group_id: "subA-g" })]);
+  const main = [row("a@x", { projects: { pb: ["creator"] } })];
+  const cell = (label: string, index: number) => [...host.querySelectorAll(`table[aria-label="${label}"] > tbody > tr`)].find((tr) => tr.children.length === 8)!.children[index]!.textContent;
+  await reviewMain({ subA, subB: null }, main);
+  expect(cell("멤버 관리", 7)).toBe("1개 이상");
+  await act(async () => { root.unmount(); }); root = createRoot(host);
+  await reviewMain({ subA, subB: subTable("subB", "B", 1, []) }, main); // B 에 참여하지만 B 명단에는 없다
+  expect(cell("멤버 관리", 3)).toBe("—");
+  await openSheet("크레딧 관리"); await settle();
+  expect(cell("서브별 개인 크레딧 사용량", 3)).toBe("—");
+  await pickOption("서브 필터", "subA"); // A 만 보면 A 의 값은 확인된 값이다
+  expect(cell("서브별 개인 크레딧 사용량", 3)).toBe("확인");
+});
+
 it("서브는 읽었지만 그 명단에 없는 사람의 역할 칸은 잠근다", async () => {
   await reviewMain({ subA: subTable("subA", "A", 1, [row("b@x")]) }, [row("a@x", { projects: { pa: ["creator"] } })]);
   await unfold("a");

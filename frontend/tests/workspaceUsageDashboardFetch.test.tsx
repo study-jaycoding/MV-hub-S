@@ -355,6 +355,16 @@ it("그룹을 바꾸면 요약·멤버·모델·프로젝트·추이가 새 그�
   expect(seen()).toEqual(lead);
 });
 
+it("한 사람의 계정이 둘인 그룹은 생성한 멤버의 분모를 사람 수처럼 적지 않는다", async () => {
+  mocks.creditPlan.mockResolvedValue({ ...PLAN, groups: [{ ...groupRow("Artist"), member_count: 2 }, groupRow("Lead")] }); // Artist 는 계정 둘·사람 하나(u)
+  await render({});
+  const cell = () => [...host.querySelectorAll(".usage-overview .usage-stat-grid > div")].find((item) => item.textContent!.startsWith("생성한 멤버"))!.textContent;
+  await pickRow(".uv-groups", "Artist");
+  expect(cell()).toContain("생성한 멤버1 / 계정 2개");
+  await pickRow(".uv-groups", "Lead");
+  expect(cell()).toContain("생성한 멤버1 / 1명");
+});
+
 it("사람을 누르면 그 사람 한도·순위가 나오고, 다른 그룹으로 옮기면 그 사람은 풀린다", async () => {
   mocks.creditPlan.mockResolvedValue(PLAN); mocks.teamOverview.mockResolvedValue(TWO);
   await render({});

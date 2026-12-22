@@ -2067,7 +2067,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                             {creditUnread.length ? <span className="mtable-muted">{unreadNote(creditUnread)}</span> : null}
                           </span>
                         </td>
-                        <td className="ro" title={perSub(person, (entry) => (entry.row.is_available ? "확인" : "확인 전"))}><AvailableChip value={person.available && creditUnread.length ? null : person.available} /></td>
+                        <td className="ro" title={perSub(person, (entry) => (entry.row.is_available ? "확인" : "확인 전"))}><AvailableChip value={person.available && (creditUnread.length || (!subFilter && !members.some((member) => member.row.email === person.email && member.available))) ? null : person.available} /></td>
                         <td className="num" title={perSub(person, (entry) => (!entry.row.group_id ? "그룹 없음" : entry.unlimited ? "제한 없음" : entry.quota == null ? "—" : credits(entry.quota)))}>
                           {orUnread(person.grouped, quotaText(person.grouped, person.unlimited, person.quota))}
                         </td>
