@@ -1448,6 +1448,22 @@ def test_result_is_kept_when_its_other_clip_was_just_misread(saved):
     assert history[-1][1] == {"g0"} and history[-1][0] < 7
 
 
+def test_doubt_is_measured_from_the_start_of_a_slow_scan(saved):
+    # 다른 타임라인에서 쓰는 clip-1 도 g0 이고 2초쯤 0 으로 잘못 읽힌다. 뒤쪽 클립의 조회가 느려 읽기를 마칠 때는 의심한 지 3초가 넘는다.
+    def slow(world):
+        lay([0], [1], wrong=[1])(world)
+        read = world.clips[4].GetClipProperty
+
+        def late(key=None):
+            world.now[0] += 2.5 if key == "Usage" and world.at() > 9.8 else 0.0
+            return read(key)
+        world.clips[4].GetClipProperty = late
+    for wait in range(10):
+        cut = 9.8 + wait * 0.1
+        history = saved([(1.0, lay([0], [1])), (8.9, slow), (cut, lay([], [1], wrong=[1])), (cut + 0.6, lay([], [1]))], 24, aliases={1: "g0"})
+        assert history[-1][1] == {"g0"} and history[-1][0] < 7, (cut, history)
+
+
 def test_result_is_kept_when_its_new_clip_reads_zero_from_the_start(saved):
     history = saved([(1.0, lay([0])), (7.0, lay([0, 2], wrong=[2])), (8.1, lay([2], wrong=[2])), (9.6, lay([2]))], 20, aliases={2: "g0"})
     assert history[-1][1] == {"g0"} and history[-1][0] < 7

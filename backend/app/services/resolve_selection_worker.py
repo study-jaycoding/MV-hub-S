@@ -222,7 +222,8 @@ class UsageScan:
             return []
         if not last_held:
             return None  # 앞 스캔 도중에 편집했다
-        if time.monotonic() - last.unsure < SURE_SECONDS or gone.keys() - self.unused:  # 방금 다른 클립을 잘못 읽었을 때도 같다
+        # 방금 다른 클립을 잘못 읽었을 때도 같다. 사용 값은 읽기 초반의 것일 수 있어 끝이 아니라 시작부터 잰다.
+        if self.begun - last.unsure < SURE_SECONDS or gone.keys() - self.unused:
             return None
         before, now = last_held[1], self.held[1]
         # 새로 놓인 항목이 있으면(복합 클립으로 묶기·바꿔치기) 뺀 것인지 알 수 없다. 앞의 사용 횟수가 이 타임라인에 놓인 수와
@@ -242,6 +243,7 @@ class UsageScan:
         return [{**item, "removed": True} for _, _, item in gone.values()]
 
     def _scan(self, last, last_held):
+        self.begun = time.monotonic()
         self.held = yield from self._held(self._project())
         self.sighted = bool(self.held)
         before = yield from self._walk(self._project(), True)
