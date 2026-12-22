@@ -215,14 +215,15 @@ class UsageScan:
             return None  # 사라진 것이 없어도 그렇다 — 견줄 기준이 없던 때부터 SURE_SECONDS 를 센다
         if not self.unused.isdisjoint(self.held[1]):
             return None  # 놓여 있는데 사용이 0 이다 — 지금 읽은 사용 값을 믿을 수 없다
+        # 같은 결과물의 다른 클립이 알아볼 수 없게 됐으면, 이 뒤에 뺀 클립의 결과물도 쓰는 중일 수 있다.
+        if any(clip_id in self.used and self.used[clip_id][2] != row[2] for clip_id, row in last.used.items()):
+            return None
         gone = {clip_id: row for clip_id, row in last.used.items() if clip_id not in self.used}
         if not gone:
             return []
         if not last_held:
             return None  # 앞 스캔 도중에 편집했다
-        # 같은 결과물의 다른 클립을 방금 잘못 읽었거나 알아볼 수 없게 됐으면, 이 클립을 뺐어도 결과물은 쓰는 중일 수 있다.
-        if (time.monotonic() - last.unsure < SURE_SECONDS or gone.keys() - self.unused
-                or any(clip_id in self.used and self.used[clip_id][2] != row[2] for clip_id, row in last.used.items())):
+        if time.monotonic() - last.unsure < SURE_SECONDS or gone.keys() - self.unused:  # 방금 다른 클립을 잘못 읽었을 때도 같다
             return None
         before, now = last_held[1], self.held[1]
         # 새로 놓인 항목이 있으면(복합 클립으로 묶기·바꿔치기) 뺀 것인지 알 수 없다. 앞의 사용 횟수가 이 타임라인에 놓인 수와

@@ -994,7 +994,8 @@ def project(name, used, items):
 
 
 def test_edit_during_the_first_scan_is_not_lost(live):
-    reports = live([(3.1, put(0))], 12, count=200, cost=0.005)
+    reports = live([(3.1, put(0))], 12, count=200, cost=0.005, first=True)
+    assert reports[0][0] > 3.9 and reports[0][1] == 0  # 첫 읽기는 3초부터 1초쯤 걸리고, 이미 지나간 클립이라 못 본다
     assert next(at for at, used in reports if used == 1) <= 6.5
 
 
@@ -1687,6 +1688,18 @@ def test_items_that_do_not_match_the_shape_start_the_confirmation_again(saved, m
     monkeypatch.setattr(worker, "timeline_shape", flicker)
     history = saved([(1.0, lay([0, 1])), (8.1, lay([1, None])), (10.5, worlds.append), (16.0, stop)], 24)
     assert all("g0" in marks for at, marks in history if at > 5), history
+
+
+def test_label_lost_before_the_removal_is_still_doubted(saved):
+    # 같은 결과물의 다른 클립이 이름표를 먼저 잃고(경로는 남아 못 알아본 항목이 된다), 조금 뒤 이름표 있는 클립을 뺀다.
+    def unlabelled(world):
+        world.clips[2].GetThirdPartyMetadata = lambda *_: ""
+        world.clips[2].path = "C:/elsewhere/other.mp4"
+    for n in range(35):
+        at = 5.5 + n * 0.1
+        history = saved([(1.0, lay([0, 1, 2])), (at, unlabelled), (at + 1.0, lay([1, 2]))], 20, aliases={2: "g0"})
+        lost = [t for t, marks in history if "g0" not in marks]
+        assert not lost or lost[0] >= at + 1.0 + 2.9, (at, history)
 
 
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
