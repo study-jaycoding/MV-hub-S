@@ -406,6 +406,20 @@ it("재조회에서 고른 그룹이 지워지거나 사람이 다른 그룹으�
   expect(lastFilters()[1]).toEqual([undefined, undefined]);
 });
 
+it("고른 그룹·사람은 사용량과 추이의 실제 요청 주소에 실린다", async () => {
+  const { manageApi } = await vi.importActual<typeof import("../src/lib/manageApi")>("../src/lib/manageApi");
+  const fetchMock = vi.fn(async (_url: string) => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const filters = { workspaceId: "ws", groupId: "Artist", creatorUid: "u" };
+    await manageApi.teamOverview(filters);
+    await manageApi.teamTimeseries("day", filters);
+    const sent = fetchMock.mock.calls.map(([url]) => new URL(String(url), "http://localhost"));
+    expect(sent.map((url) => url.pathname)).toEqual(["/api/manage/team-overview", "/api/manage/team-timeseries"]);
+    for (const url of sent) expect([url.searchParams.get("workspace_id"), url.searchParams.get("group_id"), url.searchParams.get("creator_uid")]).toEqual(["ws", "Artist", "u"]);
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it("소속을 잠시 알 수 없다가 다른 그룹으로 옮겨진 사람도 푼다", async () => {
   mocks.creditPlan.mockResolvedValue(PLAN); mocks.teamOverview.mockResolvedValue(TWO);
   await render({});

@@ -294,6 +294,8 @@ class CreditQuotaTests(unittest.TestCase):
         manage_db.upsert_facts("left@x", "u_left", [_fact("g3", "left@x", "u_left", 5)])  # 가입 계정이 없는 옛 기록
         total = lambda **f: manage_router.team_overview(_request(), workspace_id="ws1", **f)["totals"]["credits"]
         self.assertEqual((total(group_id=gid), total(group_id=none), total()), (150, 12, 162))
+        trend = lambda **f: sum(b["credits"] for b in manage_router.team_timeseries(_request(), workspace_id="ws1", **f)["buckets"])
+        self.assertEqual((trend(group_id=gid), trend(group_id=none), trend()), (150, 12, 162))
         self.assertEqual(plan_repo.plan_view("ws1")["unassigned"]["used_month"], 12)
         with db.get_connection() as conn:
             conn.executemany(

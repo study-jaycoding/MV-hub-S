@@ -1878,6 +1878,39 @@ it("저장에 실패한 그룹 배정은 크레딧 권한이 없어진 뒤 '다�
   expect(host.textContent).toContain("크레딧을 바꿀 권한이 없어");
 });
 
+it("그룹 배정 저장과 다시 읽기가 모두 실패하면 저장되지 않은 배정을 합계·필터에 넣지 않는다", async () => {
+  let offline = false;
+  mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x")]); });
+  mocks.saveCreditPlan.mockImplementationOnce(async () => { offline = true; throw new Error("offline"); });
+  await mount();
+  const select = () => host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] > tbody select')!;
+  const before = select().value;
+  await act(async () => { select().value = "g2"; select().dispatchEvent(new Event("change", { bubbles: true })); }); await settle();
+  expect(select().value).toBe(before);
+  expect(host.querySelector('[aria-label="멤버 요약"]')!.textContent).toContain("그룹 배정0명");
+  expect(host.textContent).toContain("다시 저장"); // 고른 값은 다시 저장할 수 있게 남는다
+});
+
+it("저장 뒤 다시 읽기가 겹쳐도 마지막 조회가 끝나야 역할 단추를 푼다", async () => {
+  serverRoles = { "p1|u_a": ["creator"] };
+  const waits: (() => void)[] = [];
+  let slow = false;
+  mocks.memberTable.mockImplementation(async () => { if (slow) await new Promise<void>((resolve) => { waits.push(resolve); }); return table(1, [row("a@x", { projects: { p1: serverRoles["p1|u_a"] } })]); });
+  await mount();
+  const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="멤버 관리"] button.mtable-chip')].find((chip) => chip.textContent === label);
+  const adder = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent!.includes("멤버 추가"))!;
+  slow = true;
+  await act(async () => { button("PM")!.click(); }); await settle();
+  expect(waits).toHaveLength(1);
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  expect(waits).toHaveLength(2);
+  await act(async () => { waits[0](); }); await settle();
+  expect(adder().disabled).toBe(true);
+  await act(async () => { waits[1](); }); await settle();
+  expect(adder().disabled).toBe(false);
+  expect(button("PM")!.getAttribute("aria-pressed")).toBe("true");
+});
+
 it("고른 프로젝트가 새로 읽은 표에서 빠지면 '멤버 추가'를 잠근다", async () => {
   mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
   const first = table(1, [row("a@x")]);

@@ -442,47 +442,54 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const mainReadRef = useRef(-1); // 저장이 모두 반영된 메인 표를 읽은 때의 epoch(서브를 새로 읽어도 메인 줄이 옛것이면 역할 칸을 풀지 않는다)
   const savingRef = useRef(0); // 끝나지 않은 저장 수 — 0 일 때 읽은 값만 저장이 모두 반영된 값이다
 
-  const load = useCallback(async () => {
-    const requestId = ++requestRef.current;
-    const epoch = epochRef.current;
-    const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
-    const stale = () => requestRef.current !== requestId || epochRef.current !== epoch || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken();
-    try {
-      const raw = await manageApi.memberTable(workspaceId || undefined);
-      if (stale()) return;
-      const next = withoutSystemRows(raw);
-      const previous = dataRef.current;
-      const ownCredit = ownCreditRef.current;
-      const acknowledgedCredit = ownCredit && ownCredit.workspace_id === next.credit?.workspace_id && ownCredit.plan.revision === next.credit.plan.revision;
-      if (previous && (dirtyRef.current || inlineDirtyRef.current.size) && (
-        (previous.credit?.plan.revision !== next.credit?.plan.revision && !acknowledgedCredit) ||
-        JSON.stringify(previous.projects.map((p) => p.planning)) !== JSON.stringify(next.projects.map((p) => p.planning))
-      )) setNotice({ tone: "bad", text: "서버 설정이 갱신됐습니다. 편집 중인 입력과 시작값은 유지했습니다. 저장 시 변경 내용을 확인합니다." });
-      creditRef.current = next.credit;
-      setData(previous ? {
-        ...next,
-        groups: [...next.groups, ...previous.groups.filter((group) => (inlineDirtyRef.current.has(group.id) || inlineDirtyRef.current.has(`color:${group.id}`)) && !next.groups.some((item) => item.id === group.id))],
-        rows: [...next.rows, ...previous.rows.filter((row) => inlineDirtyRef.current.has(row.email) && !next.rows.some((item) => item.email === row.email))],
-      } : next);
-      // 메인의 서브 프로젝트 역할은 서브 표의 줄로 보인다 — 그 서브를 새로 읽었을 때 푼다
-      if (!savingRef.current) mainReadRef.current = epoch;
-      if (!savingRef.current) rolesRead(next.projects.filter((project) => !next.console_subs?.includes(project.workspace_id ?? "")).map((project) => project.id));
-      setError("");
-    } catch (reason) {
-      if (stale()) return;
-      if (dataRef.current) {
-        setSubReload((count) => count + 1);
-        setNotice({ tone: "bad", text: `다시 읽지 못했습니다. 입력은 유지했습니다. ${String(reason)}` });
-        return;
+  const latestLoadRef = useRef<Promise<void>>(Promise.resolve());
+  const load = useCallback(() => {
+    // 새 조회에 밀렸으면 그 조회까지 기다린다 — 저장 뒤 잠금은 마지막으로 읽은 뒤에 푼다
+    const newer = () => (latestLoadRef.current === run ? undefined : latestLoadRef.current);
+    const run: Promise<void> = (async () => {
+      const requestId = ++requestRef.current;
+      const epoch = epochRef.current;
+      const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
+      const stale = () => requestRef.current !== requestId || epochRef.current !== epoch || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken();
+      try {
+        const raw = await manageApi.memberTable(workspaceId || undefined);
+        if (stale()) return newer();
+        const next = withoutSystemRows(raw);
+        const previous = dataRef.current;
+        const ownCredit = ownCreditRef.current;
+        const acknowledgedCredit = ownCredit && ownCredit.workspace_id === next.credit?.workspace_id && ownCredit.plan.revision === next.credit.plan.revision;
+        if (previous && (dirtyRef.current || inlineDirtyRef.current.size) && (
+          (previous.credit?.plan.revision !== next.credit?.plan.revision && !acknowledgedCredit) ||
+          JSON.stringify(previous.projects.map((p) => p.planning)) !== JSON.stringify(next.projects.map((p) => p.planning))
+        )) setNotice({ tone: "bad", text: "서버 설정이 갱신됐습니다. 편집 중인 입력과 시작값은 유지했습니다. 저장 시 변경 내용을 확인합니다." });
+        creditRef.current = next.credit;
+        setData(previous ? {
+          ...next,
+          groups: [...next.groups, ...previous.groups.filter((group) => (inlineDirtyRef.current.has(group.id) || inlineDirtyRef.current.has(`color:${group.id}`)) && !next.groups.some((item) => item.id === group.id))],
+          rows: [...next.rows, ...previous.rows.filter((row) => inlineDirtyRef.current.has(row.email) && !next.rows.some((item) => item.email === row.email))],
+        } : next);
+        // 메인의 서브 프로젝트 역할은 서브 표의 줄로 보인다 — 그 서브를 새로 읽었을 때 푼다
+        if (!savingRef.current) mainReadRef.current = epoch;
+        if (!savingRef.current) rolesRead(next.projects.filter((project) => !next.console_subs?.includes(project.workspace_id ?? "")).map((project) => project.id));
+        setError("");
+      } catch (reason) {
+        if (stale()) return newer();
+        if (dataRef.current) {
+          setSubReload((count) => count + 1);
+          setNotice({ tone: "bad", text: `다시 읽지 못했습니다. 입력은 유지했습니다. ${String(reason)}` });
+          return;
+        }
+        setError(
+          isRouteMissing(reason)
+            ? "이 서버 버전은 관리 표를 지원하지 않습니다. 공유 서버 업데이트 뒤 표시됩니다."
+            : isHttpStatus(reason, 403)
+              ? "관리 표를 볼 권한이 없습니다(관리자·PM 전용)."
+              : `관리 표를 불러오지 못했습니다. ${String(reason)}`,
+        );
       }
-      setError(
-        isRouteMissing(reason)
-          ? "이 서버 버전은 관리 표를 지원하지 않습니다. 공유 서버 업데이트 뒤 표시됩니다."
-          : isHttpStatus(reason, 403)
-            ? "관리 표를 볼 권한이 없습니다(관리자·PM 전용)."
-            : `관리 표를 불러오지 못했습니다. ${String(reason)}`,
-      );
-    }
+    })();
+    latestLoadRef.current = run;
+    return run;
   }, [workspaceId, rolesRead]);
 
   useEffect(() => {
@@ -560,6 +567,20 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
 
   const loadRef = useRef(load);
   loadRef.current = load;
+  /** 실패한 저장이 있으면 미리 바꿔 보인 그룹·크레딧 값을 마지막으로 읽거나 저장한 값으로 되돌린다 — 다시 읽기까지 실패해도 저장된 것처럼 남지 않게 */
+  const showSavedCredit = () => {
+    const saved = creditRef.current;
+    if (!saved) return;
+    setData((current) => current && {
+      ...current,
+      credit: saved,
+      rows: current.rows.map((row) => ({ ...row, group_id: saved.members.find((member) => member.email === row.email)?.group_id ?? null })),
+      groups: current.groups.map((group) => {
+        const item = saved.groups.find((other) => other.id === group.id);
+        return item ? { ...group, color: item.color, monthly_limit: item.monthly_limit, limit_period: item.limit_period } : group;
+      }),
+    });
+  };
   const queue = useMemo(
     () =>
       createMutationQueue(
@@ -571,6 +592,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
               ? "다른 사람이 먼저 바꿨습니다. 최신 값을 다시 읽었습니다."
               : `저장하지 못했습니다. ${errorDetail(errors[0])}`,
           });
+          showSavedCredit();
           await loadRef.current();
         },
         () => loadRef.current(),
