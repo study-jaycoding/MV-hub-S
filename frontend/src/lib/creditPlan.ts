@@ -36,7 +36,28 @@ export interface CreditTopup {
   day: string; // YYYY-MM-DD
   credits: number;
   note: string | null;
+  use?: TopupUse; // 구서버는 없음(= 워크스페이스 전체)
 }
+
+/** 추가 크레딧의 용도 — 그룹·사람이면 확인한 그 기간의 할당에만 더해진다(docs/CREDIT_QUOTA_DESIGN.md).
+ *  금액·인원·기간은 서버가 나눠 확정한 값이고, 저장할 때는 kind 와 대상만 보낸다. */
+export interface TopupUse {
+  kind: "workspace" | "group" | "member";
+  group_id?: string | null;
+  email?: string | null;
+  recipient_count?: number;
+  min_credits?: number;
+  max_credits?: number;
+  start_day?: string;
+  end_day?: string;
+  active_count?: number; // 지금도 적용 중인 사람 수
+}
+
+export type TopupSaveBody = { revision: number; id: string } & (
+  | { action: "add"; day: string; credits: number; note: string | null; use: TopupUse }
+  | { action: "update"; day: string; credits: number; note: string | null; use?: TopupUse }
+  | { action: "delete" }
+);
 
 export type LimitPeriod = "day" | "week" | "month"; // 기간마다 몫이 새로 시작한다(이월 없음, 2026-09-29)
 
@@ -152,7 +173,9 @@ export interface CreditPlanMember {
   group_id: string | null;
   // 사람별 몫(2026-09-23) — 구서버는 없음
   quota?: number | null; // 손으로 덮어쓴 값(null = 자동)
-  quota_effective?: number | null; // 실제 적용되는 몫(자동이면 그룹 인당 한도)
+  quota_effective?: number | null; // 실제 적용되는 몫(자동이면 그룹 인당 한도) · 이번 기간 추가분 포함
+  quota_base?: number | null; // 추가분을 뺀 기본 몫 · 구서버는 없음(= quota_effective)
+  quota_boost?: number; // 이번 기간에만 더해진 추가 크레딧 · 구서버는 없음
   quota_source?: "manual" | "auto" | "none";
   used_period?: number; // 이번 기간(그룹 주기) 내 사용
   unknown_period?: number;
@@ -184,6 +207,7 @@ export interface CreditPlanSettings {
   groups: CreditGroupSummary[];
   members: CreditPlanMember[];
   topups: CreditTopup[];
+  topup_use_version?: number; // 1 = 추가 크레딧에 용도를 정할 수 있는 서버
 }
 
 export interface CreditPlanSaveBody {
@@ -430,6 +454,32 @@ export interface DraftTopup {
   day: string; // YYYY-MM-DD
   creditsInput: string; // 숫자만
   note: string;
+  use?: string; // 용도 열쇠(topupUseKey) — 관리 표만 쓴다
+}
+
+/** 용도 ↔ 고르는 칸의 값: workspace · group:<id> · member:<email> */
+export const topupUseKey = (use: TopupUse | undefined): string =>
+  use?.kind === "group" ? `group:${use.group_id ?? ""}` : use?.kind === "member" ? `member:${use.email ?? ""}` : "workspace";
+export function topupUseFromKey(key: string): TopupUse {
+  if (key.startsWith("group:")) return { kind: "group", group_id: key.slice(6) };
+  if (key.startsWith("member:")) return { kind: "member", email: key.slice(7) };
+  return { kind: "workspace" };
+}
+
+/** 총액을 인원으로 나눈 한 사람 몫의 [최소, 최대] — 서버와 같은 0.01 단위 나눔(남는 0.01 은 앞사람부터). */
+export function topupShare(credits: number, count: number): [number, number] {
+  const total = Math.round(credits * 100), base = Math.floor(total / count);
+  return [base / 100, (base + (total % count ? 1 : 0)) / 100];
+}
+
+/** 지금 확인하면 적용될 기간의 마지막 날 — 그룹 기간 기준(주는 일요일, 월은 충전 달의 끝). */
+export function topupEndDay(period: LimitPeriod, settings: Pick<CreditPlanSettings, "today" | "cycle_end">): string | null {
+  const today = settings.today ?? todayLocal();
+  if (period === "day") return today;
+  if (period === "month") return settings.cycle_end ?? null;
+  const end = new Date(`${today}T00:00:00Z`);
+  end.setUTCDate(end.getUTCDate() + (7 - end.getUTCDay()) % 7);
+  return end.toISOString().slice(0, 10);
 }
 
 export interface CreditPlanDraft {

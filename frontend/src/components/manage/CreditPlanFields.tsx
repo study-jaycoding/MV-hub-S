@@ -3,7 +3,7 @@
 // 멤버 목록·멤버 추가). 저장은 ProjectManagerPanel 이 프로젝트 저장 뒤 별도 PUT 으로(revision 낙관적 잠금 — 409).
 // 초안 상태는 부모(다이얼로그 state)가 들고, 여기서는 초안만 바꾼다. 숫자 칸은 천 단위 구분으로 보여 준다.
 import { useEffect, useRef, useState } from "react";
-import { isHttpStatus, isRouteMissing } from "../../lib/http";
+import { errorDetail, isHttpStatus, isRouteMissing } from "../../lib/http";
 import { manageApi } from "../../lib/manageApi";
 import { useModelDisplayName } from "../../lib/modelCatalog";
 import { BUDGET_PERIOD_OPTIONS } from "../../lib/projectPlanning";
@@ -28,6 +28,7 @@ import {
   TOPUP_DAY_OPTIONS,
   todayLocal,
   topupsOnlyBody,
+  topupUseKey,
   validateTopup,
   type CreditPlanDraft,
   type CreditPlanMember,
@@ -384,7 +385,7 @@ export function CreditPlanFields({
       onChange(mergeTopupsFromServer(draft, saved));
     } catch (reason) {
       setTopupError(isHttpStatus(reason, 409)
-        ? "다른 곳에서 먼저 저장됐습니다. 입력은 유지했습니다. 다시 저장해 주세요."
+        ? `저장하지 못했습니다. 입력은 유지했습니다. ${errorDetail(reason)}`
         : `저장하지 못했습니다. ${String(reason).replace(/^Error:\s*/, "")}`);
     } finally {
       setTopupBusy("");
@@ -428,7 +429,11 @@ export function CreditPlanFields({
               <span>추가 크레딧 {draft.topups.length ? `· ${draft.topups.length}건` : ""}</span>
               <button type="button" className="credit-group-add" onClick={addTopup}>+ 추가</button>
             </div>
-            {draft.topups.map((topup) => (
+            {draft.topups.map((topup) => {
+              // 그룹·사람에게 나눈 기록의 금액·삭제는 관리 표에서만 — 서버도 이 창의 전체 저장으로는 받지 않는다
+              const shared = topupUseKey((draft.topupBaseline ?? draft.baseline)?.topups.find((item) => item.id === topup.id)?.use) !== "workspace";
+              const sharedHint = "그룹·사람에게 나눈 기록입니다 — 금액과 삭제는 관리 표의 크레딧 관리에서 해 주세요";
+              return (
               <div className="credit-topup-row" key={topup.id}>
                 <input type="date" value={topup.day} aria-label="추가 크레딧 날짜" onChange={(event) => updateTopup(topup.id, { day: event.target.value })} />
                 <input
@@ -438,6 +443,8 @@ export function CreditPlanFields({
                   value={formatThousands(topup.creditsInput)}
                   placeholder="크레딧"
                   aria-label="추가 크레딧"
+                  disabled={shared}
+                  title={shared ? sharedHint : undefined}
                   onChange={(event) => { const next = acceptThousands(event.target.value); if (next !== null) updateTopup(topup.id, { creditsInput: next }); }}
                 />
                 <input className="settings-input" value={topup.note} placeholder="메모 (선택)" aria-label="메모" onChange={(event) => updateTopup(topup.id, { note: event.target.value })} />
@@ -453,8 +460,8 @@ export function CreditPlanFields({
                 <button
                   type="button"
                   className="credit-topup-remove"
-                  disabled={topupBusy === topup.id}
-                  title="이 기록을 바로 삭제"
+                  disabled={shared || topupBusy === topup.id}
+                  title={shared ? sharedHint : "이 기록을 바로 삭제"}
                   onClick={() => {
                     if (!window.confirm(`${topup.day} 추가 크레딧 기록을 삭제할까요?`)) return;
                     void saveTopups(topup.id, draft.topups.filter((item) => item.id !== topup.id));
@@ -463,7 +470,8 @@ export function CreditPlanFields({
                   삭제
                 </button>
               </div>
-            ))}
+              );
+            })}
             {topupError ? <div className="login-error">{topupError}</div> : null}
           </div>
           <div className="credit-plan-table-head">

@@ -11,7 +11,7 @@ import type {
 } from "../components/manage/types";
 import { withKstDerived } from "../components/manage/personalWork";
 import type { WorkspaceOption } from "../types";
-import type { CreditPlanSaveBody, CreditPlanSettings, CreditPlanView, MyModelPolicy } from "./creditPlan";
+import type { CreditPlanSaveBody, CreditPlanSettings, CreditPlanView, MyModelPolicy, TopupSaveBody } from "./creditPlan";
 import type { MemberTableData } from "./memberTable";
 import type { ConsoleOverview, HfSyncBody, HfSyncResult } from "./workspaceConsole";
 
@@ -71,6 +71,12 @@ export const manageApi = {
   saveCreditPlan: (workspaceId: string, body: CreditPlanSaveBody) =>
     jsonFetch<CreditPlanSettings>(`/api/manage/credit-plan/${pathPart(workspaceId)}`, {
       method: "PUT",
+      body: jsonBody(body),
+    }),
+  // 추가 크레딧 한 건(용도 포함) — 구서버는 404. settings 의 topup_use_version 이 있을 때만 부른다.
+  saveTopup: (workspaceId: string, body: TopupSaveBody) =>
+    jsonFetch<CreditPlanSettings>(`/api/manage/credit-plan/${pathPart(workspaceId)}/topups`, {
+      method: "POST",
       body: jsonBody(body),
     }),
   // 워크스페이스 콘솔(서브스페이스 — 대시보드의 워크스페이스 판) — 메인·서브 표식과 조율 개요. 구서버는 404.

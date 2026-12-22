@@ -28,6 +28,7 @@ import {
   type CreditPlanView,
   type DraftGroup,
   type LimitPeriod,
+  type CreditTopup,
 } from "../../../lib/creditPlan";
 import { api } from "../../../api";
 import { groupAssignBody, groupColorBody, groupEditBody, type MemberTableData } from "../../../lib/memberTable";
@@ -739,6 +740,9 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
   const groups = settings?.groups ?? view?.groups ?? [];
   const quotaTotal = groups.reduce<number | null>((sum, g) => (g.quota_total == null ? sum : (sum ?? 0) + g.quota_total), null);
   const members = settings?.members ?? [];
+  // 그룹·사람에게 나눈 추가 크레딧이면 누구 몫인지(전체용은 적지 않는다)
+  const useText = ({ use }: CreditTopup) => (use?.kind === "group" ? `그룹 ${groups.find((g) => g.id === use.group_id)?.name ?? "삭제된 그룹"}`
+    : use?.kind === "member" ? `사람 ${members.find((m) => m.email === use.email)?.name ?? use.email}` : "");
   const groupNameOf = (gid: string | null) => settings?.groups.find((g) => g.id === gid)?.name ?? "그룹 없음";
   const memberValue = (m: CreditPlanSettings["members"][number], key: string) =>
     key === "group" ? groupNameOf(m.group_id) : key === "hf" ? hfStatus(m)
@@ -876,7 +880,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
             <thead><tr><th>날짜</th><th>크레딧</th><th>메모</th></tr></thead>
             <tbody>
               {(settings?.topups ?? view?.topups ?? []).map((t) => (
-                <tr key={t.id}><td>{t.day}</td><td>{formatCredits(t.credits)}</td><td>{t.note ?? ""}</td></tr>
+                <tr key={t.id}><td>{t.day}</td><td>{formatCredits(t.credits)}</td><td>{[useText(t), t.note].filter(Boolean).join(" · ")}</td></tr>
               ))}
               {!(settings?.topups ?? view?.topups ?? []).length ? <tr><td colSpan={3} className="mtable-muted">기록이 없습니다.</td></tr> : null}
             </tbody>

@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from typing import Any, Iterator, Optional
 
@@ -19,7 +18,7 @@ from ..services import trash_transfer
 from .event_journal import _record_audit_event, account_target
 from .identity import _REMAP_PLAN, _col_exists
 from .last_admin import last_admin_guard
-from .manage_member_table import _SYSTEM_EMAILS
+from .manage_credit_topup import system_emails
 from .trash import _with_trash
 
 # 계정과 함께 지우는 칸 — 그 사람의 소속과 읽음 표시다. 나머지 _REMAP_PLAN 칸은 전부 이력이다.
@@ -51,6 +50,7 @@ EMAIL_HISTORY = (
     ("mcp_canvas_task", "account_email"),
     ("workspace_member", "account_email"),
     ("workspace_credit_group_member", "account_email"),
+    ("workspace_credit_topup_share", "account_email"),
     ("history_import_audit", "account_email"),
     ("super_admin_session", "subject_email"),
     ("edit_doc_head", "owner"),
@@ -73,7 +73,7 @@ _KINDS = {
     "생성물": ("generation", "gen_request", "ai_generation_batch", "telemetry_outbox"),
     "공유": ("share", "share_state_intent", "share_command_receipt"),
     "댓글": ("generation_comment", "asset_comment"),
-    "크레딧": ("credit_txn", "workspace_credit_group_member"),
+    "크레딧": ("credit_txn", "workspace_credit_group_member", "workspace_credit_topup_share"),
     "워크스페이스": ("workspace_member",),
     "프로젝트": ("project", "project_member_removed", "project_task", "task_planned_creator",
               "task_assignment", "folder_cover"),
@@ -134,17 +134,12 @@ def _setting(conn, key: str) -> Optional[str]:
     return found["value"] if found else None
 
 
-def _system_emails() -> set[str]:
-    configured = norm_email(os.environ.get("CONTENT_HUB_ADMIN_EMAIL") or "")
-    return set(_SYSTEM_EMAILS) | ({configured} if configured else set())
-
-
 def _protection(conn, row, actor_email: str) -> Optional[str]:
     """이력과 무관하게 지우면 안 되는 계정이면 그 이유."""
     email, uid = row["email"], row["creator_uid"]
     if email == actor_email:
         return "자기 계정"
-    if email in _system_emails():
+    if email in system_emails():
         return "시스템 계정"
     if email == norm_email(_setting(conn, "provider_email") or ""):
         return "서버 힉스필드 계정"

@@ -1575,6 +1575,7 @@ table.dash-tree td.c { text-align: center; }
 .mtable .mtable-pick select:disabled { cursor: default; opacity: 1; }
 .mtable .mtable-pick select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .mtable-pick-sm { width: 80px; }
+.mtable-pick-use { width: 190px; }
 .mtable-pick-day { width: 108px; }
 .mtable .mtable-pick-sm select, .mtable .mtable-pick-day select { padding: 1px 20px 1px 8px !important; }
 /* 한 줄씩 다른 회색 — 못 고르는 칸(빗금)과 추가 줄은 제 바탕을 지킨다 */
@@ -1775,6 +1776,18 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 .mtable-table-summary span { color: var(--muted); font-size: 10.5px; }
 .mtable-table-summary strong { color: #b7bec8; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .mtable-credit-plus { color: var(--accent); font-weight: 700; }
+/* 추가 크레딧의 용도·이번 기간 추가분 */
+.mtable-use { background: rgba(255,255,255,.08); color: #c5cad1; }
+.mtable-use-group { background: rgba(148,163,184,.24); color: #dbe2ea; }
+.mtable-use-member { background: rgba(56,189,248,.2); color: #a5dcf5; }
+.mtable-pick.mtable-use-group, .mtable-pick.mtable-use-member { border-color: transparent; }
+.mtable-boost { margin-right: 8px; background: rgba(var(--accent-rgb),.16); color: var(--accent); }
+.mtable-quota-line { display: flex; align-items: center; justify-content: flex-end; }
+.mtable-quota-line .mtable-boost { flex: none; }
+.mtable-topup-note { display: flex; align-items: center; gap: 10px; }
+.mtable-topup-note input { flex: 0 1 190px; }
+.mtable-topup-note span { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.mtable-topup-note b { color: var(--accent); }
 /* 맨 윗줄 — 왼쪽 탭, 오른쪽 끝 표 단추·검색. 좁으면 도구가 아랫줄로 내려간다 */
 .mtable-top { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 6px 10px; border-bottom: 1px solid var(--usage-line); }
 .mtable-top-tools { display: flex; align-items: center; margin-left: auto; padding-bottom: 6px; }

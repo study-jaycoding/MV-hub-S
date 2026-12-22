@@ -84,7 +84,8 @@ export interface MainPersonEntry {
   sub: SubCreditTable;
   row: MemberTableRow;
   group?: MemberTableGroup;
-  quota: number | null; // 적용 할당(그룹이 있을 때만)
+  quota: number | null; // 적용 할당(그룹이 있을 때만) — 이번 기간 추가분은 서버가 이미 더했다
+  boost: number; // 그중 이번 기간 추가분(표시만 — quota 에 다시 더하지 않는다)
   remaining: number | null;
   unlimited: boolean;
   used: MemberTableRow["usage"];
@@ -118,6 +119,7 @@ export function mainPeople(subs: SubCreditTable[]): MainPerson[] {
       person.entries.push({
         sub, row, group: row.group_id ? groups.get(row.group_id) : undefined,
         quota: row.group_id ? quota?.quota_effective ?? null : null, remaining: quota?.remaining ?? null,
+        boost: row.group_id ? quota?.quota_boost ?? 0 : 0,
         unlimited: access.unlimitedOf(row), used: access.usageOf(row),
       });
       people.set(row.email, person);

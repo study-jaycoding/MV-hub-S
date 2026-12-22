@@ -26,6 +26,8 @@ def my_quota(workspace_id: str, email: str) -> dict[str, Any]:
         derived_topup = credit_plan._monthly_budget(conn, workspace_id)
         anchor = credit_plan._plan_anchor(plan)
         group = next((g for g in groups if email in members.get(g["id"], set())), None)
+        if group:
+            boosts, _ = credit_plan._boosts(conn, workspace_id, groups, members, quotas, today, anchor)
         snapshot = credit_plan.usage_snapshot(conn, workspace_id, today, groups, anchor) if group else None
 
     def pool_total() -> float | None:
@@ -51,6 +53,8 @@ def my_quota(workspace_id: str, email: str) -> dict[str, Any]:
         "group_id": None,
         "group_name": None,
         "quota": None,
+        "quota_base": None,
+        "quota_boost": 0,
         "used_real": 0.0,
         "used_estimated": 0.0,
         "estimated_count": 0,
@@ -71,7 +75,7 @@ def my_quota(workspace_id: str, email: str) -> dict[str, Any]:
         result["pool_total"] = pool_total()
         return result
 
-    quota, source = credit_plan._member_quota(email, group, members[group["id"]], quotas)
+    base, boost, quota, source = credit_plan._effective_quota(email, group, members[group["id"]], quotas, boosts)
     period = credit_plan._group_period(group)
     start = datetime.fromisoformat(credit_plan.period_start(today, period, anchor)).replace(tzinfo=_KST)
     end = (
@@ -92,6 +96,8 @@ def my_quota(workspace_id: str, email: str) -> dict[str, Any]:
         group_id=group["id"],
         group_name=group["name"],
         quota=None if quota is None else credit_plan._shown(quota),
+        quota_base=None if base is None else credit_plan._shown(base),
+        quota_boost=credit_plan._shown(boost),
         used_real=credit_plan._shown(used_real),
         used_estimated=credit_plan._shown(used_estimated),
         estimated_count=int(usage["estimated_count"]),

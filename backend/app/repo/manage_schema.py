@@ -183,6 +183,20 @@ _SCHEMA = (
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )""",
     "CREATE INDEX IF NOT EXISTS idx_wct_workspace ON workspace_credit_topup(workspace_id, day)",
+    """CREATE TABLE IF NOT EXISTS workspace_credit_topup_share (
+        topup_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        account_email TEXT NOT NULL,
+        use_kind TEXT NOT NULL CHECK(use_kind IN ('group','member')),
+        group_id TEXT NOT NULL,
+        credits_c INTEGER NOT NULL CHECK(typeof(credits_c)='integer' AND credits_c>0),
+        period TEXT NOT NULL CHECK(period IN ('day','week','month')),
+        start_day TEXT NOT NULL,
+        end_day TEXT NOT NULL CHECK(end_day>=start_day),
+        ended_at TEXT,
+        PRIMARY KEY (topup_id, account_email)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_wcts_workspace ON workspace_credit_topup_share(workspace_id, account_email, end_day)",
     """CREATE TABLE IF NOT EXISTS workspace_credit_group (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL,

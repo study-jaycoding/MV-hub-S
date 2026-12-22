@@ -106,6 +106,7 @@ EXPECTED_SERVER_ROUTES = frozenset(
         "/api/manage/credit-plan/my-quota",
         "/api/manage/credit-plan/{workspace_id}",
         "/api/manage/credit-plan/{workspace_id}/settings",
+        "/api/manage/credit-plan/{workspace_id}/topups",
         # 관리 표(2026-09-21) — 계정·그룹·프로젝트 참여의 진실원천이 팀 서버라 위임한다(쓰기는 칸마다 기존 API).
         "/api/manage/member-table",
         # 워크스페이스 콘솔(2026-09-29) — 메인·서브 표식과 조율 개요의 진실원천은 팀 서버.
