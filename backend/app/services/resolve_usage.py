@@ -158,10 +158,11 @@ _REPEAT_SECONDS = 2.9
 
 
 def _returned(monitor, data):
-    """이번 기록이 도는 사이 온 새 읽기에 이번 결과에 없는 항목이 있는가. 같은 감소면 미루지 않는다 — 기록이 늘 늦으면 끝내 못 지운다."""
+    """이번 기록이 도는 사이 온 새 읽기에 이번 결과에 없는 항목이 있거나, 확인을 처음부터 다시 세라는 표시가 있는가.
+    그냥 같은 감소면 미루지 않는다 — 기록이 늘 늦으면 끝내 못 지운다."""
     waiting = monitor._usage_next  # _usage_lost 보다 먼저 읽는다(감시기는 덮기 전에 _usage_lost 에 넣는다)
     count = lambda result: Counter(repr(item) for item in result["items"] if not item.get("removed"))
-    return any(count(later) - count(data) for later in [*monitor._usage_lost, *([waiting[0]] if waiting else [])]
+    return any(skipped or count(later) - count(data) for later, _, skipped, _ in [*monitor._usage_lost, *([waiting] if waiting else [])]
                if later["resolve_project_id"] == data["resolve_project_id"])
 
 

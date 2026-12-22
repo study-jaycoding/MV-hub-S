@@ -1868,8 +1868,8 @@ def test_put_back_waiting_behind_repeated_removals_keeps_the_mark(store, clock):
     assert usage()["keys"] == [["p", "job"]]
 
 
-@pytest.mark.parametrize("back", [True, False])
-def test_put_back_overwritten_by_another_project_keeps_the_mark(store, clock, back):
+@pytest.mark.parametrize("back,start", [(True, 1), (False, 1), (False, 2)])  # start 2 = 작업자가 번호를 건너뛰어 처음부터 다시 세라고 알린다
+def test_put_back_overwritten_by_another_project_keeps_the_mark(store, clock, back, start):
     # 기록이 도는 사이 다시 놓은 결과가 왔다가, 다른 프로젝트의 결과에 덮인다. 덮인 것이 같은 감소면 그대로 지운다.
     one = {"file_path": "", "project_id": "p", "generation_id": "local"}
     accept(store, report(items=[one]), (0.0, 0.1))
@@ -1877,15 +1877,25 @@ def test_put_back_overwritten_by_another_project_keeps_the_mark(store, clock, ba
 
     async def arrive():
         stream = asyncio.StreamReader()
-        for n, data in enumerate((report(items=[one] if back else []), report("other")), 1):
+        for n, data in enumerate((report(items=[one] if back else []), report("other")), start):
             stream.feed_data((worker.usage_lines(data, n, *spaced()[1:])[0] + "\n").encode())
         stream.feed_eof()
         await store._read_selections(Mock(stdout=stream))
-    store._usage_task = Mock(done=lambda: False)
+    store._usage_task, store._usage_scan = Mock(done=lambda: False), (store._process_epoch, 0)
     asyncio.run(arrive())
     assert store._usage_next[0]["resolve_project_id"] == "other"
     accept(store, report(items=[]), (6.2, 6.3))
-    assert usage()["keys"] == ([["p", "job"]] if back else [])
+    assert usage()["keys"] == ([["p", "job"]] if back or start == 2 else [])
+
+
+def test_waiting_read_that_restarts_the_confirmation_keeps_the_mark(store, clock):
+    # 다시 놓은 클립이 뺀 자리의 못 알아본 항목과 똑같아 보여도, 작업자는 다른 클립인 것을 알고 번호를 건너뛴다.
+    one, unknown = {"file_path": "", "generation_id": "local"}, {"file_path": "C:/x/a.mp4"}
+    accept(store, report(items=[one]), (0.0, 0.1))
+    accept(store, report(items=[unknown]), (3.1, 3.2))
+    store._usage_next = report(items=[unknown]), None, True, None
+    accept(store, report(items=[unknown]), (6.2, 6.3))
+    assert usage()["keys"] == [["p", "job"]]
 
 
 def test_put_back_that_only_adds_another_unknown_item_keeps_the_mark(store, clock):
