@@ -520,13 +520,12 @@ function ProjectDetail({
   );
 }
 
-function TableIcon() {
+/** 관리 표 단추 — 표에서 바로 입력·수정하므로 연필(Jay 2026-12-22) */
+function PencilIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <line x1="3" y1="10" x2="21" y2="10" />
-      <line x1="3" y1="15" x2="21" y2="15" />
-      <line x1="9.5" y1="4" x2="9.5" y2="20" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z" />
+      <path d="M13 20h7" />
     </svg>
   );
 }
@@ -576,7 +575,7 @@ export function DashboardView({
       aria-label="관리 표"
       aria-pressed={tableShown}
     >
-      <TableIcon />
+      <PencilIcon />
     </button>
   ) : null;
   // 매니저(read_all·인증 off)=팀 전체, 일반 멤버=내 사용량만(서버가 (uid, email) 로 강제 — Jay 2026-09-10).
