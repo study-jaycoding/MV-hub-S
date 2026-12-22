@@ -142,6 +142,7 @@ class UsageScan:
         self.used = {}  # 클립 ID → (사용 횟수, 클립, 보고 항목)
         self.unused = set()  # 사용 0 을 실제로 읽은 클립 ID
         self.held = None
+        self.sighted = False  # 놓인 항목을 읽었는지(held 는 다음 스캔이 가져가며 비운다)
         self.unsure = 0.0  # 까닭 모를 감소나 타임라인 전환을 마지막으로 본 시각
         self.tab, self.moved = None, False  # 지금 타임라인과, 읽는 도중 바뀌었는지
         last_held = None
@@ -239,6 +240,7 @@ class UsageScan:
 
     def _scan(self, last, last_held):
         self.held = yield from self._held(self._project())
+        self.sighted = bool(self.held)
         before = yield from self._walk(self._project(), True)
         after = yield from self._walk(self._project(), False)
         if before != after:
@@ -463,8 +465,8 @@ def main(gate: Any = None) -> int:
                 kept = quick and started < next_scan and report is not None and last is not None and scan.items == last.items
                 next_scan = max(ended + scan.work, min(next_scan, rest)) if kept else rest  # 그래도 읽은 만큼은 쉰다
                 if report is not None:
-                    if scan.moved or last and scan.tab != last.tab:
-                        scan_number += 1  # 위와 같다 — 읽는 도중이나 모양을 못 읽은 사이에 옮긴 것
+                    if scan.moved or last and (scan.tab != last.tab or last.sighted and not scan.sighted):
+                        scan_number += 1  # 위와 같다 — 읽는 도중이나 모양을 못 읽은 사이에 옮겼거나, 다시 놓았는지 이번에는 볼 수 없다
                     base, last = basis, scan
                     for line in usage_lines(report, scan_number, started, ended):
                         print(line, flush=True)

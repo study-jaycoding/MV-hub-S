@@ -1577,6 +1577,23 @@ def test_unreadable_timeline_items_fall_back_to_the_slow_check(saved):
     assert history[-1][1] == {"g1"} and history[-1][0] >= 8.1 + 2.9
 
 
+def test_timeline_unreadable_during_the_confirmation_starts_it_again(saved):
+    def broken(*args, **kwargs):
+        def edit(world):
+            lay(*args, **kwargs)(world)
+            world.placed.append(SimpleNamespace(GetMediaPoolItem=Mock(side_effect=OSError)))
+        return edit
+    # 확인을 기다리는 사이 다시 놓았는데, 두 번째 읽기에서 놓인 항목을 못 읽고 사용도 잠깐 0 이다.
+    for n in range(12):
+        back = 10.2 + n * 0.1
+        history = saved([(1.0, lay([0, 1])), (8.1, lay([1, None])), (back, broken([0, 1], wrong=[0])), (back + 3.0, lay([0, 1]))], 24)
+        assert all("g0" in marks for at, marks in history if at > 5), (back, history)
+    # 정말 뺐으면, 놓인 항목을 읽다 말다 해도 끝내 사라진다.
+    flicker = [(9.0 + n * 3.25, (broken if n % 2 else lay)([1, None])) for n in range(8)]
+    history = saved([(1.0, lay([0, 1])), (8.1, lay([1, None])), *flicker], 34)
+    assert history[-1][1] == {"g1"}, history
+
+
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
     with db.get_connection() as conn:
         conn.execute("INSERT INTO generation(id,worker_id,project_id,prompt,status) VALUES('g9','me','p','x','done')")
