@@ -1755,12 +1755,13 @@ it.each([["더해져도", [], ["creator"], "2명"], ["빠져도", ["creator"], [
   expect(summaryOf("멤버 요약")).toContain(`프로젝트 참여${total}`);
 });
 
-it("메인에 바로 속한 프로젝트가 서브로 옮겨진 것을 알았는데 메인을 다시 읽지 못하면, 옛 메인 줄로도 역할을 보내지 않는다", async () => {
+it.each([["다시 읽혀도", false], ["다시 읽히지 않아도", true]] as const)("메인에 바로 속한 프로젝트가 서브로 옮겨진 것을 알았는데 메인을 다시 읽지 못하면, 그 서브가 %s 옛 메인 줄로 역할을 보내지 않는다", async (_label, subFails) => {
   await reviewMain({ subB: subTable("subB", "B", 1, [row("a@x", { uid: "u_b" })]) });
   const answer = mocks.memberTable.getMockImplementation()!;
   let moved = false, mains = 0;
   mocks.memberTable.mockImplementation(async (id?: string) => {
     if (id === "main" && moved && ++mains > 1) throw new Error("offline");
+    if (id === "subB" && mains > 1 && subFails) throw new Error("offline");
     const value: MemberTableData = await answer(id);
     return id === "main" || moved ? { ...value, projects: [...value.projects, { ...value.projects[0], id: "pm", name: "직속편", workspace_id: id }] } : value;
   });
@@ -1773,6 +1774,21 @@ it("메인에 바로 속한 프로젝트가 서브로 옮겨진 것을 알았는
   await act(async () => { roleButton("a", "직속편", "PM").click(); }); await settle();
   expect(mocks.projectMembers).not.toHaveBeenCalled();
   expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+});
+
+it("메인을 읽은 바로 뒤 서브의 프로젝트가 없어지면 메인부터 다시 읽어, 그 서브를 불러오는 중으로 남기지 않는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });
+  const answer = mocks.memberTable.getMockImplementation()!;
+  let mains = 0;
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    if (id === "main") mains += 1;
+    const value: MemberTableData = await answer(id);
+    return id === "main" && mains < 2 ? value : { ...value, projects: [] };
+  });
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle(); await settle();
+  expect(mains).toBe(2);
+  expect(summaryOf("그룹 요약")).toContain("그룹1개");
+  expect(summaryOf("그룹 요약")).not.toContain("불러오는 중");
 });
 
 it("저장 뒤 첫 조회가 늦어도, 나중에 떠난 조회가 끝나면 역할 단추를 푼다", async () => {
@@ -1799,7 +1815,8 @@ const roleScreen = async (workspaceId: string, roles: () => string[], read: () =
     await read();
     const person = [row("a@x", { projects: { p1: now } }), row("z@x")];
     if (id === "ws1") return table(1, person);
-    if (id === "subA") return { ...subTable("subA", "A", 1, person) };
+    const sub = subTable("subA", "A", 1, person);
+    if (id === "subA") return { ...sub, projects: sub.projects.map((project) => ({ ...project, workspace_id: "subA", workspace_name: "A" })) };
     const main = mainTable();
     return { ...main, console_subs: ["subA"], rows: person, projects: [{ ...main.projects[0], workspace_id: "subA", workspace_name: "A" }] };
   });

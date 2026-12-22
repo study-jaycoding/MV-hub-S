@@ -429,6 +429,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const [openRows, setOpenRows] = useState<Set<string>>(new Set()); // 메인 멤버 시트에서 펼친 줄(sub:<id> · person:<email> · credit:<email>)
   const subRequestRef = useRef(0);
   const mismatchRef = useRef(false); // 앞 조회에서 서브와 메인의 프로젝트 목록이 어긋났다 — 되풀이해 읽지 않게
+  const outdatedMainRef = useRef<string[] | null>(null); // 어긋난 것을 안 메인 표(그 응답의 서브 목록으로 알아본다)
   const subsReadingRef = useRef(false); // 메인을 새로 읽었는데 서브 표는 아직 옛것이다 — 옛 줄의 작성자로 역할을 보내지 않는다
   const topupSourceRef = useRef<CreditPlanSettings | null>(null);
   const inlineDirtyRef = useRef(new Set<string>());
@@ -562,15 +563,19 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       if (left()) return;
       setSubsSettling(false);
       if (epochRef.current !== epoch || savingRef.current) return;
-      // 서브가 제 것이라는 프로젝트가 메인에 없거나 다른 곳 것이거나 두 서브에 함께 있으면, 읽는 사이 생겼거나 옮겨진 것이다 —
+      // 서브의 프로젝트가 메인이 아는 그 서브의 것과 다르거나 두 서브에 함께 있으면, 읽는 사이 생겼거나 없어졌거나 옮겨진 것이다 —
       // 섞어 쓰지 않고 메인부터 한 번 다시 읽는다. 그래도 어긋나면 그 서브는 다음 조회까지 못 읽은 것으로 둔다
       const owned = settled.map((result, index) => (result.status === "fulfilled" ? result.value.projects.filter((project) => project.workspace_id === mainSubs[index]).map((project) => project.id) : []));
       const all = owned.flat();
-      const mismatched = owned.map((ids, index) => ids.some((id) => dataRef.current?.projects.find((project) => project.id === id)?.workspace_id !== mainSubs[index] || all.indexOf(id) !== all.lastIndexOf(id)));
+      const mismatched = owned.map((ids, index) => {
+        const known = (dataRef.current?.projects ?? []).filter((project) => project.workspace_id === mainSubs[index]).map((project) => project.id);
+        return settled[index].status === "fulfilled" && (known.some((id) => !ids.includes(id)) || ids.some((id) => !known.includes(id) || all.indexOf(id) !== all.lastIndexOf(id)));
+      });
       const again = mismatched.includes(true) && !mismatchRef.current;
       mismatchRef.current = mismatched.includes(true);
+      if (mismatchRef.current) outdatedMainRef.current = mainSubs;
       if (again) { void loadRef.current(); return; }
-      subsReadingRef.current = mismatched.includes(true); // 어긋난 채면 메인 줄도 옛것일 수 있다
+      subsReadingRef.current = outdatedMainRef.current === mainSubs; // 어긋난 것을 안 메인 표면, 메인을 새로 읽을 때까지 그 줄로도 보내지 않는다
       savedRef.current = false;
       if (mainReadRef.current === epoch) rolesRead(settled.flatMap((result, index) => (result.status === "fulfilled" && !mismatched[index] ? result.value.projects.map((project) => project.id) : [])));
       setSubTables(mainSubs.map((id, index) => {
