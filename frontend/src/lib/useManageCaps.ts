@@ -17,6 +17,7 @@ export interface ManageCaps {
   authOff: boolean;
   system: boolean;
   viewerUid: string | null;
+  actorUid?: string | null; // 서버가 담당자를 견줄 때 쓰는 번호 — 생성 계정이 아직 연결되지 않았으면 임시 번호(deps.account_actor_uid 와 같다)
   createProject: boolean; // 생성/편집/폴더/삭제
   grantRole: boolean; // 멤버 프로젝트 역할 부여
   readAll: boolean; // 워크스페이스 전체 통계 열람 — admin/PM/PD
@@ -34,6 +35,9 @@ const NONE: ManageCaps = {
   grantRole: false,
   readAll: false,
 };
+
+const actorUidOf = (account: { creator_uid?: string | null; email?: string | null } | null | undefined) =>
+  account?.creator_uid || (account?.email ? `acct:${account.email.trim().toLowerCase()}` : null);
 
 export function useManageCaps(reloadSignal = 0): ManageCaps {
   const [caps, setCaps] = useState<ManageCaps>(NONE);
@@ -113,14 +117,15 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
             return;
           }
           if (status?.configured && status?.has_token) {
-            const roles = status.roles || [];
             const account = await api.me();
+            const roles = account?.global_roles || status.roles || []; // status 는 로그인 때의 역할이라 그 뒤의 회수를 모른다
             if (current())
               accept({
                 loaded: true,
                 authOff: false,
                 system: hasGlobalCap(roles, "system"),
                 viewerUid: account?.creator_uid || null,
+                actorUid: actorUidOf(account),
                 createProject: hasGlobalCap(roles, "create_project"),
                 grantRole: hasGlobalCap(roles, "grant_project_role"),
                 readAll: hasGlobalCap(roles, "read_all"),
@@ -153,6 +158,7 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
             authOff: false,
             system: hasGlobalCap(roles, "system"),
             viewerUid: account?.creator_uid || currentMember?.uid || null,
+            actorUid: actorUidOf(account),
             createProject: hasGlobalCap(roles, "create_project"),
             grantRole: hasGlobalCap(roles, "grant_project_role"),
             readAll: hasGlobalCap(roles, "read_all"),

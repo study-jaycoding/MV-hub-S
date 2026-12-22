@@ -1013,7 +1013,7 @@ export const api = {
 
   ...sharedApi,
 
-  // v02 CMS — Supervisor 최종(골드) 지정/해제. 공유 없으면 finalize 가 함께 발행.
+  // v02 CMS — PM·Supervisor 최종(골드) 지정/해제. 공유 없으면 finalize 가 함께 발행.
   finalize: (id: string, generation?: Generation) =>
     shareFetch(id, "finalize", { method: "POST" }, generation),
   // 해제는 '최종 전의 보류'로 되돌린다(restore_held — Jay 2026-10-14): 최종이 되던 순간에 보류였던 것은 보류로, 나머지는 공유로.

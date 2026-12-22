@@ -555,7 +555,7 @@ export function DashboardView({
   // 프로젝트 생성·관리는 관리자 창의 '프로젝트' 탭에서만(Jay 2026-10-02 — 대시보드 '+ 프로젝트' 단추 제거). 그 탭과 같은
   // 기준(관리자 + PM 역할 — 관리자는 슈퍼유저가 아니라 생성 권한도 있어야 서버가 받는다)으로 빈 목록 안내 문구만 고른다.
   const canManageProjects = caps.system && (caps.createProject || caps.grantRole);
-  // 관리 표는 계정 상세(이메일·가입 상태)가 나가므로 서버가 관리자·PM 에게만 연다 — 아이콘도 같은 조건으로.
+  // 관리 표는 계정 상세(이메일·가입 상태)가 나가므로 서버가 관리자·Manager 에게만 연다 — 아이콘도 같은 조건으로.
   const canOpenTable = caps.authOff || caps.system || caps.grantRole;
   // 워크스페이스 단추 — 관리자(system)·매니저(create_project·grant_project_role)만(Jay 2026-09-30). read_all 인 디렉터는 뺀다.
   // 인증 off(로컬 단독)는 전부 켜져 있다.

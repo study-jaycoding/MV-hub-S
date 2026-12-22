@@ -15,7 +15,7 @@ from .. import rbac
 
 __all__ = ["FINAL_MOVE_DENIED", "FinalMoveActor", "FinalMoveDenied", "FinalProjectChanged", "check_final_moves"]
 
-FINAL_MOVE_DENIED = "최종본은 두 프로젝트의 검수자(또는 관리자)만 옮길 수 있습니다"
+FINAL_MOVE_DENIED = "최종본은 두 프로젝트의 Supervisor(또는 관리자)만 옮길 수 있습니다"
 
 
 class FinalMoveDenied(Exception):

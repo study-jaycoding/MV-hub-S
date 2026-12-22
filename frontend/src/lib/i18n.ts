@@ -2283,8 +2283,8 @@ const EN: Record<string, string> = {
     "Cannot move to this destination. Check the project and workspace, then try again.",
   "이동할 권한이 없습니다. 로그인 상태와 권한을 확인해 주세요.":
     "You do not have permission to move these items. Check your sign-in and permissions.",
-  "최종본은 두 프로젝트의 검수자(또는 관리자)만 옮길 수 있습니다.":
-    "Only reviewers of both projects (or an admin) can move a final item.",
+  "최종본은 두 프로젝트의 Supervisor(또는 관리자)만 옮길 수 있습니다.":
+    "Only supervisors of both projects (or an admin) can move a final item.",
   "서버가 늦습니다 — 들어갔는지 확인하는 중입니다":
     "The server is slow — checking whether the request went through",
   "늦었던 요청 확인: 반영 {confirmed} · 실패 {failed} · 확인 불가 {unknown}":

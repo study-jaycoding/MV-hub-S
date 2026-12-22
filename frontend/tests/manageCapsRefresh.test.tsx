@@ -15,7 +15,7 @@ let host: HTMLDivElement;
 let root: Root;
 function Harness({ signal }: { signal: number }) {
   const caps = useManageCaps(signal);
-  return <div data-key={caps.contextKey} data-export-session={caps.exportSessionKey}>
+  return <div data-key={caps.contextKey} data-export-session={caps.exportSessionKey} data-actor={caps.actorUid} data-manage={String(caps.createProject)}>
     {caps.loaded ? `${caps.viewerUid}:${caps.readAll}:${caps.authOff}` : "loading"}
   </div>;
 }
@@ -47,6 +47,16 @@ it("refreshes permissions using the existing manage reload signal without changi
   vi.mocked(api.me).mockResolvedValue({ creator_uid: "other" } as never);
   render(3); await settle();
   expect(host.firstElementChild?.getAttribute("data-export-session")).not.toBe(exportSession);
+});
+
+it("로그인 때의 역할이 아니라 지금 계정의 역할을 쓰고, 연결 전 계정은 서버와 같은 임시 번호로 견준다", async () => {
+  vi.mocked(sharedApi.sharedServerStatus).mockResolvedValue(proxyStatus(["product_manager"]));
+  vi.mocked(api.me).mockResolvedValue({ creator_uid: null, email: " Test@Example.invalid ", global_roles: ["member"] } as never);
+  render(); await settle();
+  const box = host.firstElementChild!;
+  expect(box.getAttribute("data-manage")).toBe("false");
+  expect(box.getAttribute("data-actor")).toBe("acct:test@example.invalid");
+  expect(host.textContent).toBe("null:false:false");
 });
 
 it("invalidates immediately on account change and ignores the older account response", async () => {

@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-22
+updated: 2026-12-23
 status: active
 ---
 
@@ -106,7 +106,7 @@ CLI**로 생성한다. 생성 결과는 **내 로컬 DB 가 정답**이고(`rout
 - **가입 흐름**: 자동 등록(pending) → 관리자 승인(approved). **첫 계정 = 부트스트랩 관리자**(admin+product_manager, 즉시 approved).
 - **본인 작업 분리**(UI 탭 이름은 **워크스페이스** — 2026-10-14 전에는 '작업 공간'): `GET /api/generations?tab=my` 는 라우터가 `request.state.account.creator_uid` 를 주입 → 그 계정 생성물만. 비로그인(토큰 없음)이면 전체(단독/개발). `tab=team` 은 공유된 것.
 - **멤버 목록**: `list_members()` 는 **계정 우선**(생성물 0이어도 멤버·프로젝트 후보로 노출) + 계정 없는 외부 creator(가져온 작업 작성자)도 포함. → 관리자 창의 승인·전역 역할 화면과 프로젝트 탭의 배정이 신규 계정을 바로 본다.
-- **RBAC**(`rbac.py`, `deps.py`): 전역 역할(admin/product_manager/production_director/member, CSV 복수) + 프로젝트 역할(project_manager/supervisor/creator). 게이트는 `CONTENT_HUB_AUTH=1` 일 때만 강제. `require_global_cap`/`require_project_role` 등.
+- **RBAC**(`rbac.py`, `deps.py`): 전역 역할(admin/product_manager/production_director/member, CSV 복수) + 프로젝트 역할(project_manager/supervisor/creator). 게이트는 `CONTENT_HUB_AUTH=1` 일 때만 강제. `require_global_cap`/`require_project_role` 등. 검수(최종·보류·남의 공유 내리기·편집 저장) = `rbac.REVIEW_ROLES`(PM·Supervisor), 참가자·작업 관리는 전역 역할만.
 - 표시이름: 로그인 시 `account.name` 우선(전역 provider.name 아님) — [AccountMenu].
 
 ---

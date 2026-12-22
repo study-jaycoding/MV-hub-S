@@ -198,13 +198,17 @@ def test_roles_at_both_ends(scene, monkeypatch, role, delegated):
     as_role(scene, monkeypatch, role, delegated)
     req = scene.request
     participant = role in (*rbac.PROJECT_ROLES, "admin")
-    manager = role in ("admin", "project_manager")
+    manager = role == "admin"  # 프로젝트 역할로는 관리 저장을 못 한다(Jay 2026-12-22)
+    reviewer = role in ("admin", "supervisor", "project_manager")
     if participant:
         perms = manage.save_finals_status("p", req)["permissions"]
-        assert perms == {"final": True, "edit": True, "manage": manager}
-        assert execute(scene, preview(scene), ["job0"])[0]["status"] == "changed"
+        assert perms == {"final": True, "edit": reviewer, "manage": manager}
+        if reviewer:
+            assert execute(scene, preview(scene), ["job0"])[0]["status"] == "changed"
+        else:
+            denied(lambda: preview(scene))
         if delegated:
-            assert [c["command_kind"] for c in scene.sent] == ["edit_finalize"]
+            assert [c["command_kind"] for c in scene.sent] == (["edit_finalize"] if reviewer else [])
         assert asyncio.run(manage.save_finals("p", req, "A/010", "final"))["errors"] == []
         run = manage._progress_start("p", "final")
         assert asyncio.run(manage.save_finals_progress("p", req))["progress"]["run"] == run["run"]
@@ -223,7 +227,7 @@ def test_roles_at_both_ends(scene, monkeypatch, role, delegated):
             denied(lambda: asyncio.run(manage.save_finals_cancel("p", manage.SaveFinalsCancelIn(run=run["run"]), req)))
             assert not run["cancelled"]
     with patch.object(_proxy, "proxying", return_value=False), patch.object(deps, "AUTH_ENABLED", True), patch.object(manage, "AUTH_ENABLED", True):
-        if role not in ("admin", "supervisor"):
+        if not reviewer:
             denied(lambda: share.finalize("g3", scene.server, BackgroundTasks()))
         if not participant:
             denied(lambda: manage.save_finals_content("g7", scene.server))
@@ -257,7 +261,7 @@ def command():
 
 @pytest.mark.parametrize("change", ["role", "folder", "unshare", "held", "deleted", "status", "project", "revision"])
 def test_server_transaction_rechecks_scope_and_state(scene, monkeypatch, change):
-    as_role(scene, monkeypatch, "creator", False)
+    as_role(scene, monkeypatch, "supervisor", False)
     cmd = command()
     sql = {"role": "DELETE FROM project_member", "folder": "UPDATE generation SET folder_path='A/01/c2'",
            "unshare": "DELETE FROM share", "held": "UPDATE generation SET is_held=1",
@@ -276,7 +280,7 @@ def test_server_transaction_rechecks_scope_and_state(scene, monkeypatch, change)
 
 
 def test_lost_response_replays_only_exact_edit_command(scene, monkeypatch):
-    as_role(scene, monkeypatch, "creator", True)
+    as_role(scene, monkeypatch, "supervisor", True)
     scene.lost = True
     assert execute(scene, preview(scene), ["job0"])[0]["status"] == "unknown"
     with db.get_connection() as conn:
@@ -299,7 +303,7 @@ def test_lost_response_replays_only_exact_edit_command(scene, monkeypatch):
 
 
 def test_old_server_has_no_fallback(scene, monkeypatch):
-    as_role(scene, monkeypatch, "creator", True)
+    as_role(scene, monkeypatch, "supervisor", True)
     view = preview(scene)
     monkeypatch.setattr(_proxy, "proxy_json", Mock(return_value={"share_command": 1, "receipt_replay": True}))
     with pytest.raises(HTTPException, match="공유 서버 업데이트"):
@@ -310,7 +314,7 @@ def test_old_server_has_no_fallback(scene, monkeypatch):
 
 
 def test_final_content_only_and_already_final_unchanged(scene, tmp_path, monkeypatch):
-    as_role(scene, monkeypatch, "creator", False)
+    as_role(scene, monkeypatch, "supervisor", False)
     monkeypatch.setattr(manage, "MEDIA_DIR", tmp_path)
     with db.get_connection() as conn:
         conn.execute("UPDATE generation SET is_final=1, final_by='first', final_at='then' WHERE id='g0'")
@@ -345,7 +349,7 @@ def test_legacy_worker_refuses_member_even_when_local_auth_is_off(scene, monkeyp
 
 @pytest.mark.parametrize("change", ["role", "folder", "server", "unshared", "held", "deleted"])
 def test_delegated_change_after_preview_never_promotes(scene, monkeypatch, change):
-    as_role(scene, monkeypatch, "creator", True)
+    as_role(scene, monkeypatch, "supervisor", True)
     view = preview(scene)
     if change == "server":
         monkeypatch.setattr(shared_connection, "stored_connection", lambda: ("https://other.invalid", "fake"))
@@ -464,7 +468,7 @@ def test_3000_items_yield_between_gate_slices(scene, monkeypatch):
 
 @pytest.mark.parametrize("failure", [401, 403, 503, "network", "account", "server", 409])
 def test_partial_edit_stops_only_on_global_failure(scene, monkeypatch, failure):
-    as_role(scene, monkeypatch, "creator", True)
+    as_role(scene, monkeypatch, "supervisor", True)
     scene.body.folder_path = "A"
     view = preview(scene)
     original = share.edit_finalize
@@ -556,7 +560,7 @@ def test_offline_progress_and_cancel_are_bound_to_worker_run(scene, monkeypatch,
 
 
 @pytest.mark.parametrize("delegated", [False, True])
-@pytest.mark.parametrize("role", ["admin", "supervisor", "creator", "outsider", "production_director"])
+@pytest.mark.parametrize("role", ["admin", "supervisor", "project_manager", "creator", "outsider", "production_director"])
 def test_edit_and_export_http_roles(scene, monkeypatch, role, delegated):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -572,17 +576,18 @@ def test_edit_and_export_http_roles(scene, monkeypatch, role, delegated):
         request.state.account = scene.request.state.account
         return await call_next(request)
 
-    participant = role in ("admin", "supervisor", "creator")
+    participant = role in (*rbac.PROJECT_ROLES, "admin")
+    reviewer = role in ("admin", "supervisor", "project_manager")
     with TestClient(app) as client:
         body = scene.body.model_dump()
         view = client.post("/api/resolve/edit-final/preview", json=body)
-        assert view.status_code == (200 if participant else 403)
-        target = view.json() if participant else {"preview": "", "resolve_project_id": "x", "items": []}
+        assert view.status_code == (200 if reviewer else 403)
+        target = view.json() if reviewer else {"preview": "", "resolve_project_id": "x", "items": []}
         response = client.post("/api/resolve/edit-final", json={
             **body, "resolve_project_id": target["resolve_project_id"], "keys": ["job0"],
             "preview": target["preview"], "proofs": {i["key"]: i["proof"] for i in target["items"]}})
-        assert response.status_code == (200 if participant else 403)
-        assert bool(repo.get_generation("g0")["is_final"]) == participant
+        assert response.status_code == (200 if reviewer else 403)
+        assert bool(repo.get_generation("g0")["is_final"]) == reviewer
         path = "/api/manage/save-finals"
         for kind in ("final", "shared", "all"):
             allowed = role == "admin" or (participant and kind == "final")
@@ -593,7 +598,7 @@ def test_edit_and_export_http_roles(scene, monkeypatch, role, delegated):
         assert client.post(path + "/cancel?project_id=p", json={"run": run["run"]}).status_code == (200 if role == "admin" else 403)
         if not delegated:
             response = client.post("/api/generations/g3/finalize?source=edit")
-            assert response.status_code == (200 if role in ("admin", "supervisor") else 403)
+            assert response.status_code == (200 if reviewer else 403)
 
 
 def test_server_rechecks_progress_permissions_after_revocation(scene, monkeypatch):

@@ -81,6 +81,12 @@ def execute(load_actor, command, publication=None, *, changes=None):
                         actor.final_actor, author_uids, validate_target=validate_target, changes=accepted)
                 if import_result in {"blocked", "skipped"}:
                     raise ShareCommandError("publish_blocked")
+                if "final_project" in command["parameters"]:
+                    # 최종 지정의 앞 단계 — 서버에 더 새로운 위치가 있으면 거기 남는다. 그 자리에서 최종이 거절될 사람이면 공유까지 되돌린다.
+                    merged = commands.state(conn, gen["id"])
+                    if merged is None or (merged["project_id"] or "") != command["parameters"]["final_project"]:
+                        raise ShareCommandError("publish_blocked")
+                    actor.authorize(merged, "finalize")
         except (FinalGenerationUnpublishError, GenerationHoldStateError, ShareProjectRequired) as exc:
             raise ShareCommandError(str(exc)) from exc
         result = commands.public_state(commands.state(conn, gen["id"]))

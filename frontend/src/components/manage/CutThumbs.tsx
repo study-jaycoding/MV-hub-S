@@ -47,7 +47,7 @@ export function CutThumbs({
 }) {
   const t = useT();
   const cuts = task.cuts || [];
-  if (!cuts.length) return <span className="work-cut-empty">{t("컷 드롭")}</span>;
+  if (!cuts.length) return <span className="work-cut-empty">{t(readOnly ? "없음" : "컷 드롭")}</span>;
   const visible = cuts.filter(cutHasPreview);
   const shown = visible.slice(0, CUT_THUMB_MAX);
   const extra = visible.length - shown.length;

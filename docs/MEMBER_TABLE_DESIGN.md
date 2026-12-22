@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-22
+updated: 2026-12-23
 status: active
 ---
 
@@ -82,7 +82,7 @@ touched_paths: `backend/app/manage_db.py` · `backend/app/repo/manage_member_tab
 |---|---|---|---|
 | 사람 | 이름 · 이메일 | 보기만 | — |
 | 계정 | 가입 상태 · 전역 등급 | **후속**(현재 보기만) | `PATCH /api/auth/accounts/{email}/status` · `PATCH /api/members/{uid}/global-roles` |
-| 프로젝트 참여 | 활성 프로젝트마다 한 열(역할 칩) · 마지막 행에서 가입 계정 추가 | **전역 `grant_project_role` 만**(표를 여는 조건과 같다 — 그 프로젝트의 `manage_members` 만 가진 사람은 기존 프로젝트 설정 창을 쓴다) | `PATCH`·`DELETE /api/projects/{pid}/members` |
+| 프로젝트 참여 | 활성 프로젝트마다 한 열(역할 칩) · 마지막 행에서 가입 계정 추가 | **전역 `grant_project_role` 만**(표를 여는 조건과 같다 — 프로젝트 역할로는 PM 도 못 바꾼다) | `PATCH`·`DELETE /api/projects/{pid}/members` |
 
 전역 등급은 데이터 저장 순서와 관계없이 **Admin → Director → Manager → Member**, 프로젝트 역할은
 **PM → Supervisor → Creator** 고정 슬롯으로 표시한다. 없는 역할도 빈 슬롯 폭을 남겨 행마다 위치가 같다.

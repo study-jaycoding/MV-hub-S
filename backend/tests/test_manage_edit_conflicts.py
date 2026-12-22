@@ -270,8 +270,8 @@ def test_conflict_metadata_is_not_read_without_resource_permission(client, monke
     monkeypatch.setattr(credit, "settings_conflict_detail", forbidden)
     assert client.put("/api/manage/planning/p2", headers={"x-actor": "member"}, json={"revision": 0}).status_code == 403
     assert client.put("/api/manage/credit-plan/ws1", headers={"x-actor": "member"}, json={"revision": 0}).status_code == 403
-    # A project PM can edit its planning but still cannot edit the shared workspace plan.
-    assert client.put("/api/manage/planning/p1", headers={"x-actor": "member"}, json={"revision": 0}).status_code == 200
+    # Project roles (PM included) cannot edit planning — only global managers can.
+    assert client.put("/api/manage/planning/p1", headers={"x-actor": "member"}, json={"revision": 0}).status_code == 403
 
 
 def test_history_gaps_and_large_edits_do_not_claim_completeness(isolated):

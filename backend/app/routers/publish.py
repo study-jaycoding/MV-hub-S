@@ -345,7 +345,7 @@ def _receive_bundle(body: PublishBundleIn, request: Request, *, drawings_allowed
         # 작성자 판정 신원 = 인증 계정의 uid 와 그 계정 자신의 acct: 별칭뿐 — 번들의 provider·creator_uid 는
         #  근거가 아니다. 판정은 id·job_id·URL 로 실제 고른 행에 한다(F-A-01, import_bundle_item).
         author_uids = account_author_uids(acc)
-    # 서버 수신 길 — 최종본의 프로젝트를 바꾸려는 항목은 발행자가 양쪽 검수자일 때만(아니면 그 항목 blocked, Jay 결정 3A).
+    # 서버 수신 길 — 최종본의 프로젝트를 바꾸려는 항목은 발행자가 양쪽 Supervisor(또는 관리자)일 때만(아니면 그 항목 blocked, Jay 결정 3A).
     #  판정 신원은 위에서 갱신한 계정의 것 — 이 요청에서 acct:→user_ 로 연결됐으면 프로젝트 역할도 새 신원으로 옮겨졌다(Codex 3A 리뷰 P2)
     actor = final_move_actor(request)
     if actor is not None and acc and acc.get("creator_uid"):
@@ -1109,9 +1109,9 @@ def _blocked_summary(out: dict[str, Any], blocked: int) -> dict[str, Any]:
     if blocked:
         out["blocked"] = blocked
         out["message"] = (
-            # 막는 까닭 — 원 작성자만 발행 · 최종본의 프로젝트 변경은 양쪽 검수자만(3A, 80회차 섞임 실측) · 파일을 못 받는 공유
+            # 막는 까닭 — 원 작성자만 발행 · 최종본의 프로젝트 변경은 양쪽 Supervisor(또는 관리자)만(3A, 80회차 섞임 실측) · 파일을 못 받는 공유
             f"{blocked}건은 서버가 반영하지 않았습니다(프로젝트가 없는 로컬 결과, 작성자가 구성원이 아닌 프로젝트의 로컬 결과, "
-            "작성자가 다른 항목의 재공유, 또는 검수자만 옮길 수 있는 최종본의 프로젝트 변경) — "
+            "작성자가 다른 항목의 재공유, 또는 두 프로젝트의 Supervisor(또는 관리자)만 옮길 수 있는 최종본의 프로젝트 변경) — "
             "공유 표시를 남기지 않았습니다."
         )
     return out
@@ -1184,6 +1184,7 @@ def publish_bundle_to_server(
     expected_final_by: Optional[str] = None,
     settle_intents: bool = True,
     expected_revision: Optional[int] = None,
+    expected_project: Optional[str] = None,  # 권한을 확인한 프로젝트 — 실제로 나갈 번들이 다르면 보내지 않는다
     _split: bool = True,
 ) -> PublishBundleResult:
     """고른 로컬 생성물을 번들(export_bundle)로 공유 서버에 발행 + 로컬 share 표식.
@@ -1225,7 +1226,7 @@ def publish_bundle_to_server(
         if len(groups) > 1:
             kwargs = dict(operation_kind=operation_kind, desired_final=desired_final,
                           expected_final_by=expected_final_by, settle_intents=settle_intents,
-                          expected_revision=expected_revision, _split=False)
+                          expected_revision=expected_revision, expected_project=expected_project, _split=False)
             result = publish_bundle_to_server(groups[0], **kwargs)
             for ids in groups[1:]:
                 try:
@@ -1283,6 +1284,9 @@ def publish_bundle_to_server(
         targets = [target for target in targets if target["anchor"] in bundle_anchors]
         if not targets:
             raise HTTPException(status_code=400, detail="발행할 유효한 생성물이 없습니다")
+        if expected_project is not None and any(
+                (item["generation"].get("project_id") or "") != expected_project for item in bundle["generations"]):
+            raise HTTPException(status_code=409, detail="그사이 이 생성물의 프로젝트가 바뀌었습니다 — 새로고침한 뒤 다시 시도해 주세요")
         # 옛 서버는 프로젝트 없는 로컬 결과를 막지 못한다 — 실제로 나갈 번들을 보고 뺀다(검사 뒤 프로젝트가 풀려도 번들 값이 진실이다).
         refused = project_less_anchors(bundle, {target["anchor"] for target in targets if not target["generation"].get("shared")})
         if refused:
@@ -1341,7 +1345,7 @@ def publish_bundle_to_server(
         # 3b가 서버 현재 상태를 관측한다.
         try:
             commands = share_commands.prepare_bundle(
-                _http_json, url, token, bundle, refs_by_anchor,
+                _http_json, url, token, bundle, refs_by_anchor, final_project=expected_project,
                 **({"expected_revisions": {targets[0]["anchor"]: expected_revision}}
                    if expected_revision is not None else {}),
             )

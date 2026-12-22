@@ -148,6 +148,8 @@ export function ManageWindow() {
           contextKey={caps.contextKey}
           reloadSignal={reloadSignal}
           viewerUid={caps.viewerUid}
+          actorUid={caps.actorUid}
+          canManage={caps.authOff || caps.system || caps.createProject || caps.grantRole}
           personalByDefault={!caps.readAll}
           workspaceId={workspaceId}
           workspaceName={workspaceId ? workspaceNames[workspaceId] : "개인 · 전체 워크스페이스"}

@@ -805,7 +805,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
         </div>
       </div>
 
-      {!canEdit ? <div className="wc-note">보기 전용입니다 — 그룹·크레딧·참가자 편집은 프로젝트 생성 권한(PM)이 있어야 합니다.</div> : null}
+      {!canEdit ? <div className="wc-note">보기 전용입니다 — 그룹·크레딧·참가자 편집은 프로젝트 생성 권한(Manager)이 있어야 합니다.</div> : null}
 
       {pane === "groups" && (
         <div className="usage-card">
@@ -981,7 +981,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
                 {!shownMembers.length ? <tr><td colSpan={roleTable ? 7 : 6} className="mtable-muted">{members.length ? "조건에 맞는 참가자가 없습니다." : "보고된 참가자가 없습니다."}</td></tr> : null}
               </tbody>
             </table>
-          ) : <div className="wc-note">참가자 명단은 편집 권한(PM)이 있어야 보입니다.</div>}
+          ) : <div className="wc-note">참가자 명단은 편집 권한(Manager)이 있어야 보입니다.</div>}
           <div className="wc-note">{t("'확인 전' = 그룹에는 넣었지만 그 사람의 앱이 아직 이 워크스페이스를 보고하지 않음 · 초과해도 막지 않고 경고만(실제 한도는 힉스필드)")}</div>
         </div>
       )}
