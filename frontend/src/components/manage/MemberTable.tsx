@@ -428,6 +428,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const [subReload, setSubReload] = useState(0); // 메인을 다시 읽지 못했어도 서브는 다시 읽는다
   const [openRows, setOpenRows] = useState<Set<string>>(new Set()); // 메인 멤버 시트에서 펼친 줄(sub:<id> · person:<email> · credit:<email>)
   const subRequestRef = useRef(0);
+  const mismatchRef = useRef(false); // 앞 조회에서 서브와 메인의 프로젝트 목록이 어긋났다 — 되풀이해 읽지 않게
   const subsReadingRef = useRef(false); // 메인을 새로 읽었는데 서브 표는 아직 옛것이다 — 옛 줄의 작성자로 역할을 보내지 않는다
   const topupSourceRef = useRef<CreditPlanSettings | null>(null);
   const inlineDirtyRef = useRef(new Set<string>());
@@ -555,17 +556,20 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       if (left()) return;
       setSubsSettling(false);
       if (epochRef.current !== epoch || savingRef.current) return;
-      // 메인이 모르는 새 프로젝트가 두 서브에 함께 있으면 읽는 사이 옮겨진 것이다 — 어느 쪽인지 메인부터 다시 읽는다
-      const fresh = settled.flatMap((result, index) => (result.status === "fulfilled"
-        ? result.value.projects.filter((project) => project.workspace_id === mainSubs[index] && !dataRef.current?.projects.some((known) => known.id === project.id)) : []));
-      if (new Set(fresh.map((project) => project.id)).size < fresh.length) { void loadRef.current(); return; }
+      // 서브가 제 것이라는 프로젝트가 메인에 없거나 다른 곳 것이거나 두 서브에 함께 있으면, 읽는 사이 생겼거나 옮겨진 것이다 —
+      // 섞어 쓰지 않고 메인부터 한 번 다시 읽는다. 그래도 어긋나면 그 서브는 다음 조회까지 못 읽은 것으로 둔다
+      const owned = settled.map((result, index) => (result.status === "fulfilled" ? result.value.projects.filter((project) => project.workspace_id === mainSubs[index]).map((project) => project.id) : []));
+      const all = owned.flat();
+      const mismatched = owned.map((ids, index) => ids.some((id) => dataRef.current?.projects.find((project) => project.id === id)?.workspace_id !== mainSubs[index] || all.indexOf(id) !== all.lastIndexOf(id)));
+      const again = mismatched.includes(true) && !mismatchRef.current;
+      mismatchRef.current = mismatched.includes(true);
+      if (again) { void loadRef.current(); return; }
       subsReadingRef.current = false;
       savedRef.current = false;
-      if (mainReadRef.current === epoch) rolesRead(settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])));
-      // 메인을 읽은 뒤 서브에 생긴 프로젝트는 메인 목록에 없다 — 더하지 않으면 그 참여를 0 으로 센다(다음에 메인을 읽으면 메인 값으로 바뀐다)
-      if (fresh.length) setData((current) => (current?.console_subs === mainSubs ? { ...current, projects: [...current.projects, ...fresh] } : current));
+      if (mainReadRef.current === epoch) rolesRead(settled.flatMap((result, index) => (result.status === "fulfilled" && !mismatched[index] ? result.value.projects.map((project) => project.id) : [])));
       setSubTables(mainSubs.map((id, index) => {
         const result = settled[index];
+        if (mismatched[index]) return { id, table: null, error: "프로젝트 목록이 메인과 맞지 않습니다" };
         return result.status === "fulfilled" ? { id, table: withoutSystemRows(result.value), error: "" } : { id, table: null, error: errorText(result.reason) };
       }));
     });

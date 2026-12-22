@@ -1671,17 +1671,43 @@ it("메인에서는 고칠 수 있어도 그 서브의 줄을 읽기 전·못 �
   expect(buttons()).toEqual([["A", true], ["B", false]]);
 });
 
-it("메인을 읽은 바로 뒤 서브에 생긴 프로젝트의 참여도 세고 펼친 칸에 보인다", async () => {
-  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });
+it("메인을 읽은 바로 뒤 서브에 생긴 프로젝트가 있으면 메인부터 다시 읽어, 서브 명단에 없는 같은 작성자의 계정까지 센다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) }, [row("a@x"), row("a2@x", { uid: "u_a" })]);
   const answer = mocks.memberTable.getMockImplementation()!;
+  const joined = { projects: { pnew: ["creator"] } };
+  let mains = 0;
   mocks.memberTable.mockImplementation(async (id?: string) => {
+    if (id === "main") mains += 1;
     const value: MemberTableData = await answer(id);
-    return id !== "subA" ? value : { ...value, rows: [row("a@x", { projects: { pnew: ["creator"] } })], projects: [...value.projects, { ...value.projects[0], id: "pnew", name: "새편" }] };
+    if (id === "main" && mains < 2) return value;
+    return { ...value, rows: id === "main" ? [row("a@x", joined), row("a2@x", { uid: "u_a", ...joined })] : [row("a@x", joined)],
+      projects: [...value.projects, { ...value.projects[0], id: "pnew", name: "새편" }] };
   });
-  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
-  expect(summaryOf("멤버 요약")).toContain("프로젝트 참여1명");
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle(); await settle();
+  expect(mains).toBe(2);
+  expect(summaryOf("멤버 요약")).toContain("프로젝트 참여2명");
   await unfold("a");
   expect(roleButton("a", "새편", "Creator").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("메인이 아는 프로젝트가 읽는 사이 다른 서브로 옮겨져 두 표에 모두 있으면, 메인을 다시 읽기 전에는 옛 서브의 작성자로 역할을 보내지 않는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]), subB: subTable("subB", "B", 1, [row("a@x", { uid: "u_b" })]) });
+  const answer = mocks.memberTable.getMockImplementation()!;
+  let mains = 0;
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    if (id === "main") mains += 1;
+    const value: MemberTableData = await answer(id);
+    if (id !== "subB") return value; // 메인과 A 는 옮기기 전 값이다
+    return { ...value, projects: [...value.projects, { ...value.projects[0], id: "pa", name: "A편" }] };
+  });
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle(); await settle();
+  expect(mains).toBe(2); // 계속 어긋나도 되풀이해 읽지 않는다
+  await unfold("a");
+  expect(host.querySelectorAll('table[aria-label="a 서브별 참여"] button.mtable-chip')).toHaveLength(0);
+  expect(summaryOf("멤버 요약")).toContain("2곳 제외");
+  mocks.memberTable.mockImplementation(answer);
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={2} />); }); await settle();
+  expect(host.querySelectorAll('table[aria-label="a 서브별 참여"] button.mtable-chip').length).toBeGreaterThan(0);
 });
 
 it("메인을 새로 읽고 서브를 다시 읽는 동안에는 옛 서브 줄의 작성자로 역할을 보내지 않는다", async () => {
