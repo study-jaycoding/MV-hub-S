@@ -141,7 +141,7 @@ class UsageScan:
         self.items = []
         self.used = {}  # 클립 ID → (사용 횟수, 클립, 보고 항목)
         self.unused = set()  # 사용 0 을 실제로 읽은 클립 ID
-        self.blank = set()  # 쓰고 있는데 이름표도 경로도 비어 알아볼 수 없는 클립 ID
+        self.unmarked = set()  # 쓰고 있는데 이름표가 없는 클립 ID
         self.held = None  # () = 읽는 도중 편집해서 견줄 수는 없지만 이 타임라인을 계속 보고 있었다
         self.sighted = False  # 놓인 항목과 앞뒤의 모양을 다 읽었는지(held 는 다음 스캔이 가져가며 비운다)
         self.unsure = 0.0  # 까닭 모를 감소나 타임라인 전환을 마지막으로 본 시각
@@ -189,11 +189,11 @@ class UsageScan:
                         path = clip.GetClipProperty("File Path")
                         if not isinstance(path, str):
                             raise RuntimeError
+                        if not mark:
+                            self.unmarked.add(clip_id)
                         if path or mark:
                             self.items.append({"file_path": path, **(mark or {})})
                             self.used[clip_id] = usage, clip, self.items[-1]
-                        else:
-                            self.blank.add(clip_id)
                 yield
         return bins, clips
 
@@ -497,7 +497,7 @@ def main(gate: Any = None) -> int:
                             scan.moved = True
                         else:
                             scan.sighted = False
-                    if scan.moved or last and (scan.tab != last.tab or last.sighted and not scan.sighted or scan.blank - last.blank):
+                    if scan.moved or last and (scan.tab != last.tab or last.sighted and not scan.sighted or scan.unmarked - last.unmarked):
                         scan_number += 1  # 위와 같다 — 읽는 도중이나 모양을 못 읽은 사이에 옮겼거나, 다시 놓았는지 이번에는 알 수 없다
                     base, last = basis, scan
                     if shape and shape[0] != opened:

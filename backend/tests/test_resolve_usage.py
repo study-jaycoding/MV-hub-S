@@ -1572,12 +1572,13 @@ def test_clip_put_back_but_not_yet_recognizable_keeps_its_mark(saved):
         assert all("g0" in marks for when, marks in history if when > at + 0.05), (at, history)
 
 
-def test_clip_put_back_in_place_of_an_unknown_one_keeps_its_mark(saved):
+@pytest.mark.parametrize("name", ["{}.mp4", "same.mp4"])  # 두 클립의 경로가 같아도 다른 클립이다
+def test_clip_put_back_in_place_of_an_unknown_one_keeps_its_mark(saved, name):
     # g0 을 알 수 없는 클립으로 바꿨다가 확인 전에 되돌린다. g0 은 2초쯤 이름표 없이 경로만 보여, 알 수 없는 항목의 수는 그대로다.
     kept = {}
 
     def unknown(world, n):
-        world.clips[n].GetThirdPartyMetadata, world.clips[n].path = lambda *_: "", f"C:/elsewhere/{n}.mp4"
+        world.clips[n].GetThirdPartyMetadata, world.clips[n].path = lambda *_: "", "C:/elsewhere/" + name.format(n)
 
     def swap(world):
         lay([1, 4])(world)
@@ -1883,6 +1884,14 @@ def test_put_back_overwritten_by_another_project_keeps_the_mark(store, clock, ba
     assert store._usage_next[0]["resolve_project_id"] == "other"
     accept(store, report(items=[]), (6.2, 6.3))
     assert usage()["keys"] == ([["p", "job"]] if back else [])
+
+
+def test_order_of_unknown_items_does_not_delay_a_removal(store, clock):
+    one, a, b = {"file_path": "", "generation_id": "local"}, {"file_path": "C:/x/a.mp4"}, {"file_path": "C:/x/b.mp4"}
+    accept(store, report(items=[one, a, b]), (0.0, 0.1))
+    accept(store, report(items=[a, b]), (3.1, 3.2))
+    accept(store, report(items=[b, a]), (6.2, 6.3))
+    assert usage()["keys"] == []
 
 
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
