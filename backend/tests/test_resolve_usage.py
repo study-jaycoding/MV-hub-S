@@ -1632,6 +1632,21 @@ def test_locked_gate_hides_edits_so_the_old_basis_is_dropped(saved):
     assert saved([(1.0, lay([0, 1])), (9.0, lay([1]))], 24, gate=gate)[-1][1] == {"g1"}
 
 
+def test_another_hub_reading_at_the_same_time_does_not_slow_a_removal(saved):
+    # 같은 PC 의 다른 허브가 같은 편집을 읽느라 문을 0.05초마다 0.035초씩 쥔다. 기다리면 곧 열린다.
+    gate = SimpleNamespace(acquire=lambda wait=0.0: wait >= 0.035 or not 6.0 <= worker.time.monotonic() < 9.5, release=lambda: None)
+    history = saved([(1.0, lay([0, 1])), (8.1, lay([1]))], 10, gate=gate)
+    assert history[-1][1] == {"g1"} and history[-1][0] <= 9.1, history
+
+
+def test_clip_added_during_a_scan_can_be_removed_quickly(saved):
+    # 넣은 때가 정기 읽기와 겹쳐도, 사라진 것이 없었으면 바로 뒤의 빼기는 분명하다.
+    for n in range(40):
+        add = 6.0 + n * 0.1
+        history = saved([(1.0, lay([0, 1])), (add, lay([0, 1, 4])), (add + 2.5, lay([0, 1]))], add + 4.6, cost=0.05)
+        assert [marks for at, marks in history][-2:] == [{"g0", "g1", "g4"}, {"g0", "g1"}], (add, history)
+
+
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
     with db.get_connection() as conn:
         conn.execute("INSERT INTO generation(id,worker_id,project_id,prompt,status) VALUES('g9','me','p','x','done')")
