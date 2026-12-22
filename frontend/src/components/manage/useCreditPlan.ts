@@ -31,10 +31,11 @@ export function useCreditPlan(scope: "all" | "mine", workspaceId: string | undef
         setError("");
       })
       .catch((reason) => {
-        if (!current()) return;
+        const denied = active && isHttpStatus(reason, 401, 403); // 401 은 토큰을 먼저 지우므로 current() 로 버리기 전에 본다
+        if (!denied && !current()) return;
         setSettled(fetchScope);
         // 구서버(라우트 없음)·로그인 또는 권한 상실(401·403)은 구역 자체를 숨긴다 — 오류 배너로 대시보드를 어지럽히지 않는다.
-        if (isRouteMissing(reason) || isHttpStatus(reason, 401, 403)) { setView(null); setError(""); return; }
+        if (denied || isRouteMissing(reason)) { setView(null); setError(""); return; }
         setError(`크레딧 풀을 불러오지 못했습니다. ${String(reason)}`);
       });
     return () => { active = false; };

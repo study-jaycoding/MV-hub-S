@@ -1946,6 +1946,22 @@ it("다시 읽을 때 로그인이 만료됐으면(토큰이 먼저 지워진다
   } finally { setAuthToken(null); }
 });
 
+it("메인 — 서브를 다시 읽다 로그인이 만료돼도 앞서 읽은 이메일·역할을 화면에서 지운다", async () => {
+  setAuthToken("mine");
+  try {
+    await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", { projects: { pa: ["creator"] } })]) });
+    expect(host.textContent).toContain("a@x");
+    const answer = mocks.memberTable.getMockImplementation()!;
+    mocks.memberTable.mockImplementation(async (id?: string) => {
+      if (id !== "subA") return answer(id);
+      setAuthToken(null); throw new HttpError(401, "expired");
+    });
+    await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+    expect(host.textContent).not.toContain("a@x");
+    expect(host.textContent).toContain("다시 로그인");
+  } finally { setAuthToken(null); }
+});
+
 it("저장한 뒤 다시 읽지 못하면 인원·합계가 마지막으로 읽은 값이라고 계속 알리고, 다시 읽으면 거둔다", async () => {
   let offline = false;
   mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x")]); });

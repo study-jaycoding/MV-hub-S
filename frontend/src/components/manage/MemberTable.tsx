@@ -129,6 +129,7 @@ interface PlanningDraft {
 
 /** 저장을 걸었고 그 뒤로 아직 새로 읽지 못한 역할 칸. failed = 다시 읽기까지 끝났는데도 못 읽었다(다음 저장이 걸릴 때 적는다) */
 /** 지금 연결·로그인. 저장을 건 뒤 바뀌었으면 다른 곳에 저장하지 않도록 보내지 않는다 */
+const LOGIN_EXPIRED = "로그인이 만료됐습니다. 다시 로그인해 주세요.";
 const identity = () => JSON.stringify([getAccountNamespace(), getConnectionKey(), getAuthToken()]);
 const requireIdentity = (from: string) => {
   if (from !== identity()) throw new Error("그사이 연결이나 계정이 바뀌어 보내지 않았습니다. 새로 읽은 값에서 다시 골라 주세요.");
@@ -492,7 +493,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           isRouteMissing(reason)
             ? "이 서버 버전은 관리 표를 지원하지 않습니다. 공유 서버 업데이트 뒤 표시됩니다."
             : isHttpStatus(reason, 401)
-              ? "로그인이 만료됐습니다. 다시 로그인해 주세요."
+              ? LOGIN_EXPIRED
             : isHttpStatus(reason, 403)
               ? "관리 표를 볼 권한이 없습니다(관리자·PM 전용)."
               : `관리 표를 불러오지 못했습니다. ${String(reason)}`,
@@ -541,6 +542,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const left = () => subRequestRef.current !== requestId || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken();
     void Promise.allSettled(mainSubs.map((id) => manageApi.memberTable(id).catch((reason) => {
       // 실패한 서브는 다른 서브를 기다리지 않고 바로 못 읽음으로 — 그 사이 저장이 있었어도(실패에는 옛 값이 없다) 옛 역할 단추를 남기지 않는다
+      // 로그인이 만료되면 토큰이 먼저 지워져 left() 가 참이다 — 버리지 말고 메인 표의 401 처럼 통째로 지운다
+      if (left() && subRequestRef.current === requestId && isHttpStatus(reason, 401)) {
+        setData(null); creditRef.current = null;
+        setError(LOGIN_EXPIRED);
+      }
       if (!left()) setSubTables((current) => [...(current ?? []).filter((sub) => sub.id !== id), { id, table: null, error: errorText(reason) }]);
       throw reason;
     }))).then((settled) => {

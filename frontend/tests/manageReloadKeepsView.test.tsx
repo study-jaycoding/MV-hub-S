@@ -103,6 +103,18 @@ it.each([401, 403])("크레딧 카드: 반복 실패는 유지하고 접근을 �
   expect(host.querySelector(".credit-card")).toBeNull();
 });
 
+it("크레딧 카드: 로그인이 만료돼 토큰이 먼저 지워진 401 에도 숨긴다", async () => {
+  setAuthToken("mine");
+  try {
+    mocks.manage.creditPlan.mockResolvedValueOnce(plan(1111));
+    await renderPool();
+    expect(host.querySelector(".credit-card")).not.toBeNull();
+    mocks.manage.creditPlan.mockImplementationOnce(async () => { setAuthToken(null); throw new HttpError(401, "expired"); });
+    await renderPool({ reloadSignal: 1 });
+    expect(host.querySelector(".credit-card")).toBeNull();
+  } finally { setAuthToken(null); }
+});
+
 // ── 잔액 장부 ──
 const start = Date.parse("2026-11-16T00:00:00+09:00");
 const caps = { loaded: true, authOff: false, system: true, contextKey: "a/server", viewerUid: "a", readAll: true } as ManageCaps;
