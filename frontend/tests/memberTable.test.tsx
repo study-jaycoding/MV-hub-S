@@ -1837,6 +1837,12 @@ it.each([["메인의 서브", true], ["보통 서브", false]] as const)("%s —
   expect(mocks.setProjectRoles.mock.calls.filter((call) => call[1] === "u_a")).toEqual([]);
 });
 
+it("작성자가 충돌해 잠긴 서브 줄이라도, 같은 작성자의 다른 계정까지 그 줄의 새 참여로 센다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", { project_editable: false, project_lock: "uid_conflict", projects: { pa: ["creator"] } })]) },
+    [row("a@x"), row("a2@x", { uid: "u_a" })]);
+  expect(summaryOf("멤버 요약")).toContain("프로젝트 참여2명");
+});
+
 // 보통 서브 표와 메인의 펼친 칸이 같은 규칙 — 저장을 건 칸은 그 뒤에 새로 읽을 때까지 값을 보이지 않고, 저장 중에는 모든 역할 단추를 잠근다
 const roleScreens = [["서브", "ws1"], ["메인", "main"]] as const;
 const roleScreen = async (workspaceId: string, roles: () => string[], read: () => Promise<void> = async () => {}) => {
@@ -2365,6 +2371,13 @@ it("메인을 읽은 바로 뒤 프로젝트에서 빠진 계정은 새 서브 �
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) }, [row("a@x", { projects: { pa: ["creator"] } })]);
   await openMemberAdd(); await submitMemberAdd();
   expect(serverRoles["pa|u_a"]?.length).toBeGreaterThan(0);
+});
+
+it("메인을 읽은 바로 뒤 가입 승인이 풀린 계정은 새 서브 표를 따라 추가하지 않는다", async () => {
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", { status: "pending" })]) }, [row("a@x")]);
+  await openMemberAdd(); await submitMemberAdd();
+  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
 });
 
 it("추가 창을 연 뒤 계정이 바뀌면 추가를 보내지 않고, 창을 저장 중으로 잠가 두지 않는다", async () => {

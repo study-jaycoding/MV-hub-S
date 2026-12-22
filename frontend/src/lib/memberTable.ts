@@ -179,7 +179,7 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
   // 역할은 작성자(uid)에게 붙는다 — 서브 명단에 없는 계정도 같은 작성자의 서브 줄이 말하는 새 값을 쓴다(메인 줄은 먼저 읽은 값이다)
   const byAuthor = new Map<string, { read: Set<string>; joined: Record<string, string[]> }>();
   for (const sub of subs) for (const row of sub.table?.rows ?? []) {
-    if (!row.uid || !row.project_editable) continue;
+    if (!row.uid) continue; // 충돌로 잠긴 줄도 서버는 그 작성자의 역할을 싣는다
     const told = byAuthor.get(row.uid) ?? { read: new Set<string>(), joined: {} };
     byAuthor.set(row.uid, told);
     for (const { id } of sub.table!.projects) if ((home.get(id) || sub.id) === sub.id) {

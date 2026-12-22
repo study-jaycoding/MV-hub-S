@@ -1024,7 +1024,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       const row = [...rows, ...data.rows].find((item) => item.email === member.email);
       const account = data.rows.find((item) => item.email === member.email); // 창을 연 뒤 가입 자격이 바뀌었을 수 있다
       const own = rows.filter((item) => item.uid === member.uid); // 참여 중인지는 나중에 읽은 서브 줄이 말한다(없으면 메인 줄)
-      return (account ? account.status === "approved" : !data.console_subs)
+      return (account ? account.status === "approved" && row?.status === "approved" : !data.console_subs)
         && (!row || (row.uid === member.uid && row.project_editable))
         && !(own.length ? own : data.rows).some((item) => item.uid === member.uid && Object.prototype.hasOwnProperty.call(item.projects, projectId))
         && !unreadRoles.some((cell) => cell.uid === member.uid && cell.projectId === projectId);
