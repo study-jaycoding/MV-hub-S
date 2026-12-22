@@ -1749,6 +1749,12 @@ it("서브를 읽는 사이 새 프로젝트가 다른 서브로 옮겨져 두 �
   expect(mains).toBe(2);
 });
 
+it.each([["더해져도", [], ["creator"], "2명"], ["빠져도", ["creator"], [], "0명"]] as const)("메인을 읽은 바로 뒤 역할이 %s, 서브 명단에 없는 같은 작성자의 계정도 서브의 새 값으로 센다", async (_label, before, after, total) => {
+  const joined = (roles: readonly string[]) => ({ projects: roles.length ? { pa: [...roles] } : {} });
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x", joined(after))]) }, [row("a@x", joined(before)), row("a2@x", { uid: "u_a", ...joined(before) })]);
+  expect(summaryOf("멤버 요약")).toContain(`프로젝트 참여${total}`);
+});
+
 // 보통 서브 표와 메인의 펼친 칸이 같은 규칙 — 저장을 건 칸은 그 뒤에 새로 읽을 때까지 값을 보이지 않고, 저장 중에는 모든 역할 단추를 잠근다
 const roleScreens = [["서브", "ws1"], ["메인", "main"]] as const;
 const roleScreen = async (workspaceId: string, roles: () => string[], read: () => Promise<void> = async () => {}) => {
