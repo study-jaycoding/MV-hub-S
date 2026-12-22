@@ -367,10 +367,21 @@ it("한 사람의 계정이 둘인 그룹은 생성한 멤버의 분모를 사�
 });
 
 it("사람을 누르면 그 사람 한도·순위가 나오고, 다른 그룹으로 옮기면 그 사람은 풀린다", async () => {
-  mocks.creditPlan.mockResolvedValue(PLAN); mocks.teamOverview.mockResolvedValue(TWO);
+  mocks.creditPlan.mockResolvedValue({ ...PLAN, members: [{ ...share("u", "Artist"), used_period: 12, remaining: 88 }, { ...share("v", "Lead"), used_period: 34, remaining: 66 }] });
+  mocks.teamOverview.mockResolvedValue({ ...TWO, by_project: withRows.by_project });
   await render({});
+  const picked = (table: string) => [...host.querySelectorAll(`${table} .uv-pick`)].map((button) => [button.textContent, button.getAttribute("aria-pressed")]);
   await pickRow(".uv-members", "OldWorker");
-  expect(host.querySelector(".credit-card")!.textContent).toMatch(/OldWorker.*이번 달 한도100/);
+  expect(host.querySelector(".credit-card")!.textContent).toMatch(/OldWorker.*이번 달 한도100.*이번 달 사용12한도의 12%.*남음88/);
+  expect(picked(".uv-members")).toEqual([["Other", "false"], ["OldWorker", "true"]]); // 고른 사람만 켜지고 목록은 그대로다
+  // 사람과 프로젝트는 하나만 걸린다
+  const drill = () => { const last = mocks.teamTimeseries.mock.calls.at(-1)![1]; return [last.creatorUid, last.projectId]; };
+  expect(drill()).toEqual(["u", undefined]);
+  await click(".uv-projects tbody tr"); await settle();
+  expect(drill()).toEqual([undefined, "p"]);
+  expect(picked(".uv-members").every(([, on]) => on === "false")).toBe(true);
+  await pickRow(".uv-members", "OldWorker");
+  expect(drill()).toEqual(["u", undefined]);
   expect(host.querySelector(".usage-overview")!.textContent).toContain("크레딧 순위2위 / 2명");
   await pickRow(".uv-groups", "Artist"); // 그 사람이 속한 그룹 — 함께 걸린다
   expect(lastFilters()[1]).toEqual(["Artist", "u"]);

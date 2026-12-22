@@ -158,9 +158,14 @@ export interface MainMember {
   available: boolean | null; // 속한 서브에서 모두 확인일 때만 true · null = 판정할 수 없음
 }
 
-/** 메인 목록의 서브마다 읽음·읽는 중·못 읽음 — 이 상태를 정하는 곳은 여기 하나다. 배정·필터·개인 크레딧·합계가 모두 이 결과를 본다. */
-export function mainSubStates(ids: string[], tables: SubCreditTable[] | null): SubCreditTable[] {
-  return ids.map((id) => tables?.find((sub) => sub.id === id) ?? { id, table: null, error: "", loading: true });
+/** 메인 목록의 서브마다 읽음·읽는 중·못 읽음 — 이 상태를 정하는 곳은 여기 하나다. 배정·필터·개인 크레딧·합계가 모두 이 결과를 본다.
+ *  메인에 있는 그 서브의 프로젝트를 모르는 표는 옛것이다 — 메인을 읽을 때마다 서브도 다시 읽으므로 새 표가 올 때까지 읽는 중으로 둔다. */
+export function mainSubStates(ids: string[], tables: SubCreditTable[] | null, projects: { id: string; workspace_id?: string | null }[]): SubCreditTable[] {
+  return ids.map((id) => {
+    const sub = tables?.find((item) => item.id === id);
+    const known = sub?.table && new Set(sub.table.projects.map((project) => project.id));
+    return sub && (!known || projects.every((project) => project.workspace_id !== id || known.has(project.id))) ? sub : { id, table: null, error: "", loading: true };
+  });
 }
 
 /** 메인 멤버 시트 — 메인 줄에 서브 표들을 붙인다. 못 읽은 서브가 있으면 '없음'이라고 할 수 없다. */
@@ -177,7 +182,7 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
     }));
   return [...rows, ...extra].map((source) => {
     const entries = people.get(source.email)?.entries ?? [];
-    // 참여는 서브의 줄로 센다(작성자가 다르면 메인 줄에는 없고, 메인 표만 옛것일 수도 있다). 메인 줄은 그 서브의 줄이 없거나 서브 표가 모르는 새 프로젝트일 때만 쓴다
+    // 참여는 서브의 줄로 센다(작성자가 다르면 메인 줄에는 없고, 메인 표만 옛것일 수도 있다). 메인 줄은 그 서브의 줄이 없을 때만 쓴다
     const read = new Set(entries.flatMap((entry) => entry.sub.table?.projects.map((project) => project.id) ?? []));
     const own = Object.fromEntries(Object.entries(source.projects).filter(([id]) => !read.has(id)));
     const row = { ...source, projects: Object.assign(own, ...entries.map((entry) => entry.row.projects)) as MemberTableRow["projects"] };

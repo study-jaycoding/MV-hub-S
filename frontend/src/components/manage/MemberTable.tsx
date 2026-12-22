@@ -1193,7 +1193,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const subName = (sub: SubCreditTable) => sub.table?.console_limit?.workspace_name
     ?? data.projects.find((project) => project.workspace_id === sub.id)?.workspace_name ?? sub.id;
   // 지금 메인 목록의 서브마다 읽음·읽는 중·못 읽음(내린 서브의 옛 합본은 빠진다). 고른 서브가 목록에서 빠졌으면 전체로
-  const liveSubs = mainSubStates(data.console_subs ?? [], subTables)
+  const liveSubs = mainSubStates(data.console_subs ?? [], subTables, data.projects)
     .map((sub) => {
       const edits = roleEdits.filter((edit) => data.projects.some((project) => project.id === edit.projectId && project.workspace_id === sub.id));
       return edits.length && sub.table ? { ...sub, table: withRoleEdits(sub.table, edits) } : sub;
@@ -1492,9 +1492,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     {projects.map((project) => (
                       <div key={project.id} className="mtable-proj">
                         <b title={project.name}>{project.name}</b>
-                        {sub?.table && !sub.table.projects.some((item) => item.id === project.id)
-                          ? <span className="mtable-muted">불러오는 중</span> // 서브 표를 읽은 뒤 생긴 프로젝트 — 그 서브의 역할을 아직 모른다
-                          : <div className={projectRoleClass(isJoined(roleRow, project.id))}>{projectRoles(roleRow, project)}</div>}
+                        <div className={projectRoleClass(isJoined(roleRow, project.id))}>{projectRoles(roleRow, project)}</div>
                       </div>
                     ))}
                     {!projects.length ? <span className="mtable-muted">프로젝트 없음</span> : null}

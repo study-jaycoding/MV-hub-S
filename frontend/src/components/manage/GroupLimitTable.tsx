@@ -63,7 +63,7 @@ export function GroupLimitTable({ view, selected, focusGroup, onPick }: {
       <div className="mtable-scroll uv-fill">
         <div className="uv-scroll">
           <table className="mtable-stripe uv-groups">
-            <thead><tr><th>그룹</th><th className="num" title="그룹에 배정된 계정 수">인원</th><th className="num">인당 크레딧</th><th className="num">사용 / 할당</th><th className="num">남음</th><th>사용률</th></tr></thead>
+            <thead><tr><th>그룹</th><th className="num" title="계정 수">인원</th><th className="num">인당 크레딧</th><th className="num">사용 / 할당</th><th className="num">남음</th><th>사용률</th></tr></thead>
             <tbody>
               {shown.map((group) => {
                 const used = group.used_period ?? group.used_month, quota = group.quota_total ?? null;
@@ -116,7 +116,7 @@ export function GroupLimitTable({ view, selected, focusGroup, onPick }: {
         <p className="uv-note">프로젝트에 넣지 않은 사용도 포함합니다. 한도는 힉스필드가 막고, 여기서는 보여 주기만 합니다.</p>
         <div className="uv-sum">
           <span>그룹 <b>{groups.length}개</b></span>
-          <span title="그룹에 배정된 계정 수의 합">인원 <b>{groups.reduce((sum, group) => sum + group.member_count, 0) + (none?.member_count ?? 0)}명</b></span>
+          <span title="그룹에 배정된 계정과 그룹 없는 계정의 합">인원 <b>{groups.reduce((sum, group) => sum + group.member_count, 0) + (none?.member_count ?? 0)}명</b></span>
           <span>이번 달 사용 <b>{n(view.pool?.used_month)}</b></span>
           {perPerson ? <span title={`매월 한도 그룹의 할당 합 ${n(limitTotal(groups))} 중`}>남음(매월 한도 그룹) <b>{monthly.length ? n(monthly.reduce((sum, group) => sum + (group.remaining ?? 0), 0)) : "—"}</b></span> : null}
         </div>

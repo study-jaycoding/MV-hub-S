@@ -1819,15 +1819,25 @@ it("서브를 읽은 뒤 생긴 프로젝트의 역할은 옛 서브 줄의 빈 
   }))));
   serverRoles = { "pn|u_a": ["project_manager"] };
   await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
-  expect(host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children[6]!.textContent).toBe("1개"); // 옛 서브 표가 모르는 프로젝트의 참여는 메인 줄로 센다
-  // 서브 표가 아직 모르는 프로젝트는 참여 안 함으로 보이지 않고, 새로 읽을 때까지 역할 단추도 없다
-  const added = [...host.querySelectorAll(".mtable-proj")].find((item) => item.textContent!.startsWith("새편"))!;
-  expect(added.textContent).toBe("새편불러오는 중");
-  expect(added.querySelector("button")).toBeNull();
+  // 새 프로젝트를 모르는 서브 표는 옛것이다 — 새로 읽을 때까지 그 서브는 읽는 중이고, 역할 단추도 없다
+  const joined = () => host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children[6]!.textContent;
+  expect(joined()).toBe("1개 이상");
+  expect(host.querySelector('table[aria-label="a 서브별 참여"]')!.textContent).toContain("불러오는 중");
+  expect(host.querySelector('table[aria-label="a 서브별 참여"] button.mtable-chip')).toBeNull();
+  // 메인 줄에 참여가 없어도(작성자가 다르다) 없음·0명으로 단정하지 않는다
+  mocks.memberTable.mockImplementation((id?: string) => (id === "subA" ? new Promise(() => {}) : answer(id).then((main: MemberTableData) => ({
+    ...main, console_subs: ["subA"], rows: [row("a@x")], projects: [...main.projects, { ...main.projects[0], id: "pn", name: "새편" }],
+  }))));
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={2} />); }); await settle();
+  expect(joined()).toBe("불러오는 중");
+  expect(summaryOf("멤버 요약")).toContain("프로젝트 참여불러오는 중");
+  await pickOption("프로젝트 참여 필터", "pn");
+  expect(host.querySelector(".mtable-filter-count")!.textContent).toBe("불러오는 중");
+  await pickOption("프로젝트 참여 필터", "");
   mocks.memberTable.mockImplementation(async (id?: string) => (id === "subA"
     ? { ...subTable("subA", "A", 1, [row("a@x", { projects: { pn: ["project_manager"] } })]), projects: [{ ...mainTable().projects[0], id: "pn", name: "새편", workspace_id: "subA" }] }
     : { ...await answer(id), console_subs: ["subA"], projects: [{ ...mainTable().projects[0], id: "pn", name: "새편", workspace_id: "subA" }] }));
-  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={2} />); }); await settle();
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={3} />); }); await settle();
   expect(roleButton("a", "새편", "PM").getAttribute("aria-pressed")).toBe("true");
 });
 
