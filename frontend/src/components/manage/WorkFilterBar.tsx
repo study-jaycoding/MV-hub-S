@@ -3,7 +3,7 @@
 // 옵션 값은 현재 작업 목록에서 뽑는다. 전부 클라이언트 필터(백엔드 무관). 값 매칭은 '포함'(OR),
 // 서로 다른 칩끼리는 AND.
 import { type ReactNode, useCallback, useMemo, useState } from "react";
-import { FunnelIcon } from "../common/ViewIcons";
+import { FilterIcon } from "../common/ViewIcons";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { COLOR_OPTIONS, type ColorMap, colorKeyOf } from "./manageColors";
 import {
@@ -51,7 +51,6 @@ export function workFilterOptions(field: WorkFilterField, tasks: Task[]): Opt[] 
   return [...set].sort().map((v) => ({ value: v, label: v }));
 }
 
-// 검색 상자 — 작업 탭 머리글에서 보관 기록 단추 오른쪽에 놓인다(필터 막대에는 칩과 깔때기·내 작업만 아이콘).
 export function WorkSearchBox({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return (
     <div className="work-search">
@@ -72,15 +71,14 @@ export function WorkFilterBar({
   onChange,
   colorMap,
   onSetColor,
-  extra,
+  renderHeader,
 }: {
   tasks: Task[];
   filters: WorkFilters;
   onChange: (f: WorkFilters) => void;
   colorMap: ColorMap;
   onSetColor: (field: string, value: string, key: string) => void;
-  /** 깔때기 오른쪽에 붙는 단추(작업 탭의 '내 작업만') */
-  extra?: ReactNode;
+  renderHeader: (filterButton: ReactNode) => ReactNode;
 }) {
   const [openField, setOpenField] = useState<WorkFilterField | null>(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -121,42 +119,9 @@ export function WorkFilterBar({
   };
 
   return (
-    <div className="work-filterbar">
-      <div className="work-chips">
-      {filters.active.map((f) => {
-        const sel = filters.values[f] ?? [];
-        return (
-          <div key={f} className="work-chip-wrap">
-            <button
-              className={"work-chip" + (sel.length ? " on" : "")}
-              onClick={() => setOpenField((c) => (c === f ? null : f))}
-            >
-              <span className="work-chip-label">{WORK_FILTER_LABELS[f]}</span>
-              {sel.length > 0 && <span className="work-chip-count">{sel.length}</span>}
-              <span className="work-chip-caret">▾</span>
-            </button>
-            <button className="work-chip-x" title="필터 제거" onClick={() => removeField(f)}>
-              ✕
-            </button>
-            {openField === f && (
-              <WorkFilterPopup
-                field={f}
-                opts={optionsByField[f]}
-                selected={sel}
-                colorMap={colorMap}
-                onToggle={(v) => toggleValue(f, v)}
-                onSetColor={(v, key) => onSetColor(f, v, key)}
-                onClear={() => onChange({ ...filters, values: { ...filters.values, [f]: [] } })}
-                onClose={() => setOpenField(null)}
-              />
-            )}
-          </div>
-        );
-      })}
-      </div>
-
-      {/* 필터 추가 — 우측 끝 깔때기 아이콘(켜진 필터 수 표시), 그 옆에 extra(내 작업만) */}
-      <div className="work-chip-wrap work-add-wrap">
+    <>
+      {renderHeader(
+        <div className="work-chip-wrap work-add-wrap">
           <button
             type="button"
             className={"work-icon-btn work-chip-add" + (filters.active.length ? " has" : "")}
@@ -164,14 +129,15 @@ export function WorkFilterBar({
             disabled={!inactive.length}
             title={inactive.length ? "필터 추가" : "모든 필터를 쓰는 중"}
             aria-label="필터 추가"
+            aria-expanded={addOpen && inactive.length > 0}
           >
-            <FunnelIcon />
+            <FilterIcon />
             {filters.active.length ? <span className="work-icon-badge">{filters.active.length}</span> : null}
           </button>
           {addOpen && inactive.length > 0 && (
             <>
               <div className="work-pop-backdrop" onClick={() => setAddOpen(false)} />
-              <div className="work-pop work-pop-add work-pop-right">
+              <div className="work-pop work-pop-add">
                 <div className="work-pop-head">필터 기준</div>
                 {inactive.map((f) => (
                   <button key={f} className="work-pop-item" onClick={() => addField(f)}>
@@ -181,9 +147,45 @@ export function WorkFilterBar({
               </div>
             </>
           )}
-      </div>
-      {extra}
-    </div>
+        </div>,
+      )}
+      {filters.active.length > 0 && (
+        <div className="work-filterbar">
+          <div className="work-chips">
+            {filters.active.map((f) => {
+              const sel = filters.values[f] ?? [];
+              return (
+                <div key={f} className="work-chip-wrap">
+                  <button
+                    className={"work-chip" + (sel.length ? " on" : "")}
+                    onClick={() => setOpenField((c) => (c === f ? null : f))}
+                  >
+                    <span className="work-chip-label">{WORK_FILTER_LABELS[f]}</span>
+                    {sel.length > 0 && <span className="work-chip-count">{sel.length}</span>}
+                    <span className="work-chip-caret">▾</span>
+                  </button>
+                  <button className="work-chip-x" title="필터 제거" onClick={() => removeField(f)}>
+                    ✕
+                  </button>
+                  {openField === f && (
+                    <WorkFilterPopup
+                      field={f}
+                      opts={optionsByField[f]}
+                      selected={sel}
+                      colorMap={colorMap}
+                      onToggle={(v) => toggleValue(f, v)}
+                      onSetColor={(v, key) => onSetColor(f, v, key)}
+                      onClear={() => onChange({ ...filters, values: { ...filters.values, [f]: [] } })}
+                      onClose={() => setOpenField(null)}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 

@@ -8,7 +8,7 @@ import { sharedApi } from "./sharedApi";
 import { findCurrentMember, viewerGlobalRoles } from "./accountIdentity";
 import { hasGlobalCap } from "../types";
 import { APP_EVENTS } from "./appEvents";
-import { getApiPause, getAuthToken, setAuthToken } from "./http";
+import { getApiPause, getAuthToken, isHttpStatus, setAuthToken } from "./http";
 import { loadString } from "./storage";
 import { STORAGE_KEYS } from "./storageKeys";
 
@@ -21,6 +21,8 @@ export interface ManageCaps {
   grantRole: boolean; // 멤버 프로젝트 역할 부여
   readAll: boolean; // 워크스페이스 전체 통계 열람 — admin/PM/PD
   contextKey?: string; // 계정/권한 변경 시 관리 화면의 이전 미리보기와 요청을 폐기하는 키
+  exportSessionKey?: string;
+  identityVerified?: boolean;
 }
 
 const NONE: ManageCaps = {
@@ -39,10 +41,13 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
   const sequence = useRef(0);
   // 별도 관리 창은 본창의 연결 키가 없다. 주소·이메일은 화면 키에 넣지 않고 변경 횟수만 전달한다.
   const connection = useRef({ identity: "", revision: 0 });
+  // 완료 탭의 결과는 권한 재조회가 실패해도 마지막으로 확인한 계정에 귀속된다.
+  const verifiedSession = useRef<string | null>(null);
   useEffect(() => {
     const invalidate = () => {
       if (getApiPause()) return; // 멈춘 중(Jay 결정 4B) — 권한·화면을 그대로 둔다(작업표가 다시 그려져 초안을 잃지 않게, Codex 4B 2차)
       sequence.current += 1;
+      verifiedSession.current = null;
       setCaps(NONE);
       setAccountRevision((revision) => revision + 1);
     };
@@ -58,6 +63,7 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
     const onAuthRequired = () => {
       if (getApiPause()) return;
       sequence.current += 1;
+      verifiedSession.current = null;
       setCaps(NONE);
       // 실패한 권한 조회가 다시 401을 내면서 즉시 재시도 루프를 만들지 않는다.
       // 새 로그인/기존 관리 갱신 신호가 도착할 때만 다시 확인한다.
@@ -78,16 +84,22 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
     const account = loadString(STORAGE_KEYS.activeAccount);
     const current = () => alive && request === sequence.current && token === getAuthToken() &&
       account === loadString(STORAGE_KEYS.activeAccount);
-    let identity = "";
-    const accept = (next: ManageCaps) => {
+    let identity: string | undefined;
+    const accept = (next: ManageCaps, check: "verified" | "unavailable" | "logged-out" = "verified") => {
       if (!current() || getApiPause()) return; // 멈춘 중의 재조회(막힌 요청의 실패 포함)는 권한을 바꾸지 않는다
-      if (connection.current.identity !== identity) {
+      if (identity !== undefined && connection.current.identity !== identity) {
         connection.current = { identity, revision: connection.current.revision + 1 };
+        verifiedSession.current = null;
       }
+      if (check === "verified") verifiedSession.current = JSON.stringify([next.authOff, next.viewerUid]);
+      else if (check === "logged-out") verifiedSession.current = null;
       const contextKey = JSON.stringify([accountRevision, connection.current.revision, next.viewerUid, next.authOff,
         next.system, next.readAll, next.createProject, next.grantRole]);
+      const exportSessionKey = JSON.stringify([accountRevision, connection.current.revision, verifiedSession.current]);
+      const identityVerified = check === "verified";
       setCaps((previous) => previous.contextKey === contextKey && previous.loaded
-        ? previous : { ...next, contextKey });
+        && previous.exportSessionKey === exportSessionKey && previous.identityVerified === identityVerified
+        ? previous : { ...next, contextKey, exportSessionKey, identityVerified });
     };
     (async () => {
       try {
@@ -95,14 +107,14 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
         if (!cfg.auth_enabled) {
           // 프록시 모드면 서버 역할로 판정 — read_all 전용 API 를 자격 없이 부르지 않게.
           const status = await sharedApi.sharedServerStatus();
-          if (status.configured) identity = JSON.stringify([status.url, status.email]);
+          identity = status.configured ? JSON.stringify([status.url, status.email]) : "";
           if (status.configured && !status.has_token) {
-            accept({ ...NONE, loaded: true });
+            accept({ ...NONE, loaded: true }, "logged-out");
             return;
           }
           if (status?.configured && status?.has_token) {
             const roles = status.roles || [];
-            const account = await api.me().catch(() => null);
+            const account = await api.me();
             if (current())
               accept({
                 loaded: true,
@@ -128,8 +140,9 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
             });
           return;
         }
+        identity = "";
         const [account, members] = await Promise.all([
-          api.me().catch(() => null),
+          api.me(),
           api.members().catch(() => []),
         ]);
         const roles = viewerGlobalRoles(account, members);
@@ -144,17 +157,15 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
             grantRole: hasGlobalCap(roles, "grant_project_role"),
             readAll: hasGlobalCap(roles, "read_all"),
           });
-      } catch {
-        if (current())
-          accept({
-            loaded: true,
-            authOff: false,
-            system: false,
-            viewerUid: null,
-            createProject: false,
-            grantRole: false,
-            readAll: false,
-          });
+      } catch (error) {
+        if (!current() || getApiPause()) return;
+        if (isHttpStatus(error, 401)) {
+          sequence.current += 1;
+          verifiedSession.current = null;
+          setCaps(NONE);
+        } else {
+          accept({ ...NONE, loaded: true }, "unavailable");
+        }
       }
     })();
     return () => {

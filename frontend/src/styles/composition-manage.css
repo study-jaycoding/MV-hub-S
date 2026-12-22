@@ -170,35 +170,54 @@
 .manage-toggles button.on { opacity: 1; background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 700; }
 
 /* 칸반 — 실제 생성 흐름(생성·보류·공유·완료) 4열 */
-.kanban { display: grid; grid-template-columns: repeat(4, minmax(220px, 1fr)); gap: 12px; align-items: start; }
-.kanban-col { border: 1px solid var(--border); border-radius: 12px; padding: 10px; min-height: 120px; }
-.kanban-flow { overflow-x: auto; padding-bottom: 8px; }
-.kanban-flow .kanban-col { min-width: 0; border-top: 2px solid var(--status-color, var(--border)); }
+.kanban { display: grid; grid-template-columns: repeat(4, minmax(220px, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 12px; }
+.kanban-col { min-height: 0; padding: 12px; overflow: auto; background: #101214; border: 1px solid var(--border); border-radius: 12px; }
+.work-root > .kanban.kanban-flow { flex: 1 1 auto; min-height: 0; overflow-x: auto; overflow-y: hidden; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
 .work-status-badge {
-  display: inline-flex; align-items: center; justify-content: center; min-width: 40px;
-  padding: 3px 7px; border-radius: 6px; font-size: 10px; font-weight: 800; line-height: 1.2;
+  display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 800;
+  color: var(--work-status-color); background: color-mix(in srgb, var(--work-status-color) 13%, transparent);
 }
-.kanban-col-head { font-size: 13px; font-weight: 700; margin-bottom: 10px; display: flex; gap: 6px; align-items: center; }
-.kanban-count { font-size: 11px; opacity: .55; }
-.kanban-card { border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px; margin-bottom: 8px; background: rgba(127,127,127,.05); }
+.work-status-badge[data-status="in_progress"] { background: rgba(80,150,255,.16); color: #7db4ff; }
+.work-status-badge[data-status="hold"] { background: rgba(240,90,90,.16); color: #ff8a8a; }
+.work-status-badge[data-status="publish"] { background: rgba(70,190,120,.16); color: #6fd69b; }
+.work-status-badge[data-status="done"] { background: rgba(245,197,66,.18); color: #f5c542; }
+.kanban-col-head { height: 26px; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; }
+.kanban-count { padding-right: 4px; color: #b4b9c3; font-size: 13px; font-weight: 700; }
+.kanban-empty { display: grid; place-items: center; height: 72px; color: #5a606a; font-size: 12px; }
+.kanban-card {
+  padding: 12px; margin-bottom: 10px; background: #1a1c1f; border: 1px solid var(--border);
+  border-radius: 10px; font-size: 12px; font-variant-numeric: tabular-nums;
+}
 .kanban-card-name {
-  display: flex; flex-wrap: wrap; gap: 5px; align-items: center;
-  font-size: 13px; font-weight: 600; margin-bottom: 7px;
+  display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin: 2px 0 0;
+  font-size: 14px; font-weight: 700;
 }
+.kanban-card-name .work-cell-txt, .kanban-card-name .work-color-tag { font-size: inherit; }
 /* ── 작업(Work) 보드/테이블 공통 ── */
-.work-head-ctl { display: flex; align-items: center; gap: 10px; }
+.manage-dash.work-root { max-width: 1500px; box-sizing: border-box; }
+.work-root > .manage-head {
+  display: grid; grid-template: "title search" auto "source tools" auto / minmax(0, 1fr) auto;
+  align-items: center; gap: 10px;
+}
+.work-root > .manage-head > div { display: contents; }
+.work-root > .manage-head h1 { grid-area: title; }
+.work-root .manage-head .work-source-label { grid-area: source; margin: 0; overflow-wrap: anywhere; }
+.work-head-ctl > .work-search { grid-area: search; width: 100%; height: 30px; box-sizing: border-box; }
+.work-head-ctl .work-search input { min-width: 0; }
+.work-head-row { grid-area: tools; display: flex; align-items: center; gap: 10px; }
+.work-head-icons { display: flex; gap: 6px; }
+@media (max-width: 460px) {
+  .work-root > .manage-head { grid-template: none; grid-template-columns: minmax(0, 1fr); }
+  .work-root > .manage-head > div { display: flex; flex-direction: column; gap: 10px; }
+  .work-root > .manage-head > .work-head-ctl { justify-self: end; max-width: 100%; }
+  .work-head-row { flex-wrap: wrap; }
+}
 .work-source-label {
   margin: 4px 0 0; color: var(--muted); font-size: 11px;
 }
-.work-history-toggle {
-  font-family: inherit; border: 1px solid var(--border); background: transparent;
-  color: var(--muted); border-radius: 8px; cursor: pointer;
-  /* 아이콘 단추 — 전역 button padding 이 폭 하한을 만들므로 0 으로 고정하고 정중앙에 둔다 */
-  width: 31px; height: 31px; padding: 0; display: grid; place-items: center;
-}
-.work-history-toggle:hover { border-color: var(--accent); color: var(--text); }
-.work-history-toggle.on {
+.work-history-toggle svg { width: 16px; height: 16px; }
+.work-icon-btn.work-history-toggle.on {
   border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent); font-weight: 700;
 }
@@ -223,9 +242,10 @@
 tr.work-row-archived td { opacity: .62; }
 .work-card.work-row-archived { opacity: .62; }
 
-/* ── 노션식 필터 바(칩 좌측 · 깔때기·내 작업만 아이콘 우측). 검색 상자는 머리글(.work-head-ctl)의 보관 기록 단추 오른쪽 ── */
 .work-filterbar { display: flex; align-items: center; gap: 8px; margin: 4px 0 14px; }
-/* 칩은 좌측에서 남는 폭을 차지 → +필터는 우측에 붙는다. */
+.work-root > .manage-head,
+.work-root > .work-filterbar,
+.work-root > .work-readonly-notice { margin: 0 0 8px; }
 .work-chips { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1 1 auto; min-width: 0; }
 .work-add-wrap { flex: 0 0 auto; }
 .work-search {
@@ -290,8 +310,8 @@ tr.work-row-archived td { opacity: .62; }
   border: 1px solid var(--border); border-radius: 7px; padding: 4px 8px; cursor: pointer; margin-top: 2px;
 }
 .work-pop-clear:hover { border-color: var(--accent); }
-.work-proj-static { font-size: 12px; opacity: .8; }
-.work-seq-plain { font-size: 12px; opacity: .9; }
+.work-proj-static { color: #a9aeb8; }
+.work-seq-plain { font-weight: 600; }
 .work-cell-txt { font-size: 12px; }
 /* 값 색 라벨(색 지정 시) */
 .work-color-tag {
@@ -320,11 +340,21 @@ tr.work-row-archived td { opacity: .62; }
 .work-color-chk { margin-left: auto; color: var(--accent); }
 
 /* 엑셀식 격자선 테이블 */
-.work-table-grid { border-collapse: collapse; }
-.work-table-grid th, .work-table-grid td { border: 1px solid var(--border); }
-/* 노션처럼 표 양 끝 세로선은 없앤다 — 칸 사이 세로선·가로선은 그대로(2026-11-05 Jay) */
-.work-table-grid th:first-child, .work-table-grid td:first-child { border-left-color: transparent; }
-.work-table-grid th:last-child, .work-table-grid td:last-child { border-right-color: transparent; }
+.work-table-grid { border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
+.work-table-grid th, .work-table-grid tbody td { padding: 0 14px; border-right: 1px solid var(--border); }
+.work-table-grid th:first-child, .work-table-grid tbody td:first-child { border-left: 1px solid var(--border); }
+.work-table-grid th {
+  position: sticky; top: 0; z-index: 1; height: 36px;
+  background: #101214; color: #b4b9c3; font-size: 12px; font-weight: 700; opacity: 1;
+  border-top: 1px solid var(--border);
+}
+.work-table-grid th:first-child { border-top-left-radius: 10px; }
+.work-table-grid th:last-child { border-top-right-radius: 10px; }
+.work-table-grid .work-row-last > td:first-child { border-bottom-left-radius: 10px; }
+.work-table-grid .work-row-last > td:last-child { border-bottom-right-radius: 10px; }
+.work-table-grid .work-row > td { height: 54px; }
+.work-table-grid .work-row.odd > td { background: #151719; }
+.work-table-grid .work-row.even > td { background: #1f2123; }
 /* 선택/드래그 열 */
 .work-sel-col { width: 1%; white-space: nowrap; text-align: center; }
 .work-row-handle { cursor: grab; opacity: .4; margin-right: 4px; user-select: none; }
@@ -337,19 +367,20 @@ tr.work-row-archived td { opacity: .62; }
 .kanban-col.drop { border-color: var(--accent); background: rgba(127,127,127,.04); }
 .work-card { cursor: grab; }
 .work-card:active { cursor: grabbing; }
-.work-card-top { display: flex; flex-direction: column; gap: 5px; }
-.work-card-top .kanban-card-name { flex: 1; }
-.kanban-card-projline { display: flex; align-items: center; justify-content: space-between; gap: 6px; } /* 프로젝트 좌 · 생성자 우 */
+.kanban-card-projline { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: #8b919b; }
+.work-card .work-creators { display: inline-flex; align-items: center; gap: 5px; opacity: 1; color: #a9aeb8; }
+.work-card .work-creators svg, .work-card-meta svg, .work-card-footer svg { width: 13px; height: 13px; flex: none; }
+.work-folder-button {
+  padding: 1px 4px; border: 1px solid transparent; border-radius: 6px; background: none;
+  color: #c6ec46; font: inherit; font-weight: 800;
+}
+.work-folder-button:hover, .work-folder-button:focus-visible {
+  border-color: rgba(198,240,60,.55); background: rgba(198,240,60,.16);
+}
+.work-folder-button .work-seq-plain { font-weight: inherit; }
 .work-seq, .work-cell-sel {
   font-family: inherit; font-size: 11px; color: var(--text); background: transparent;
   border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px;
-}
-/* 폴더 자동 작업의 시퀀스(폴더명) — 읽기전용 칩 */
-.work-seq-static {
-  display: inline-flex; align-items: center; gap: 3px;
-  font-size: 11px; color: var(--accent, #c6ff00); font-weight: 600;
-  background: rgba(198,255,0,0.1); border: 1px solid rgba(198,255,0,0.3);
-  border-radius: 6px; padding: 3px 7px; white-space: nowrap;
 }
 .work-creators { font-size: 11px; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 표의 생성자가 셋 이상이면 두 명 + '+N' 칩(마우스를 올리면 전체 이름) — 생성물 칸 '+N' 과 같은 모양(2026-11-05 Jay A안) */
@@ -368,7 +399,16 @@ tr.work-row-archived td { opacity: .62; }
 /* 엑셀식 생성자 셀 선택 — 클릭/드래그/범위 선택 시각화 */
 .cell-sel { outline: 2px solid rgba(127,209,255,0.7); outline-offset: -2px; background: rgba(127,209,255,0.08); }
 .manage-table-wrap:focus { outline: none; }
-.work-cut-drop { border: 1px dashed var(--border); border-radius: 8px; padding: 5px; margin: 6px 0; min-height: 30px; }
+.work-cut-drop { margin: 10px 0; min-height: 30px; }
+.work-cut-drop .work-cut-thumbs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.work-cut-drop .work-cut, .work-cut-drop .work-cut-more {
+  width: 100%; height: auto; aspect-ratio: 1; border-radius: 7px;
+}
+.work-cut-drop .work-cut-more {
+  display: grid; place-items: center; padding: 0; background: #24272b;
+  border: 0; color: #a9aeb8; font-size: 12px; font-weight: 700; opacity: 1;
+}
+.work-cut-drop .work-cut-private { grid-column: 1 / -1; }
 .work-cut-empty { font-size: 10px; opacity: .4; }
 .work-cut-thumbs { display: flex; gap: 4px; flex-wrap: wrap; }
 .work-cut { position: relative; width: 38px; height: 38px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); }
@@ -381,6 +421,7 @@ tr.work-row-archived td { opacity: .62; }
   position: absolute; top: 0; right: 0; width: 14px; height: 14px; line-height: 12px; font-size: 9px;
   border: none; background: rgba(0,0,0,.6); color: #fff; cursor: pointer; border-radius: 0 0 0 5px;
 }
+.work-cut-thumbs .work-cut-x { padding: 0; }
 /* 최종(★)·공유(↗) 표식 — 최종은 골드 테두리, 공유는 라임 테두리 */
 .work-cut.final { border-color: #d4af37; box-shadow: 0 0 0 1px #d4af37 inset; }
 .work-cut.shared { border-color: var(--accent); }
@@ -391,6 +432,18 @@ tr.work-row-archived td { opacity: .62; }
 .work-cut-badge.final { color: #ffd84d; }
 .work-cut-badge.shared { color: var(--accent); }
 .work-cut-badge.held { background: #c9384a; color: #fff; }
+.work-cut-thumbs .work-cut.final, .work-cut-thumbs .work-cut.shared { border-color: var(--border); box-shadow: none; }
+.work-cut-thumbs .work-cut-badge, .work-cal-gencell .work-cut-badge {
+  top: 0; bottom: auto; left: 0; display: grid; place-items: start;
+  width: 24px; height: 24px; padding: 3px 0 0 4px; border-radius: 0;
+  color: #14160f; font-size: 10px; font-weight: 800; line-height: 1;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+.work-cut-thumbs .work-cut-badge.final, .work-cal-gencell .work-cut-badge.final { background: #f2c14e; }
+.work-cut-thumbs .work-cut-badge.shared, .work-cal-gencell .work-cut-badge.shared { background: #5fd08f; }
+.work-cut-thumbs .work-cut-badge.held, .work-cal-gencell .work-cut-badge.held { background: #ef7d8c; }
+.work-cut-cell .work-cut-badge { width: 20px; height: 20px; padding: 2px 0 0 3px; font-size: 9px; }
+.work-cut-cell .work-cut-x { top: auto; bottom: 0; border-radius: 5px 0 0 0; }
 /* d 로 비활성화된 컷 — 회색 처리(생성탭과 동일한 로컬 비활성화 상태 반영) */
 .work-cut.deactivated { opacity: .4; filter: grayscale(1); }
 /* 4장 이상일 때 +N 칩 */
@@ -399,24 +452,58 @@ tr.work-row-archived td { opacity: .62; }
   padding: 0 5px; border: 1px solid var(--border); border-radius: 6px; min-height: 20px;
   display: inline-flex; align-items: center;
 }
-.work-card-meta { display: flex; gap: 8px; flex-wrap: wrap; font-size: 11px; opacity: .75; margin-top: 4px; }
-.work-card-desc { font-size: 11px; opacity: .6; margin-top: 4px; white-space: pre-wrap; }
+.work-card-meta, .work-card-footer { display: flex; justify-content: space-between; align-items: center; gap: 5px; }
+.work-card-meta { padding-bottom: 9px; border-bottom: 1px solid var(--border); color: #a9aeb8; }
+.work-card-meta b, .work-card-meta .folder-review-total, .work-folder-peek .folder-review-total { color: #eceef2; }
+.work-card-meta > span, .work-card-footer > span { display: inline-flex; align-items: center; gap: 3px; }
+.work-card-meta > .folder-review-count { gap: 0; }
+.work-card-meta .folder-review-count, .work-folder-peek .folder-review-count { font-size: 12.5px; white-space: pre; }
+.work-card-footer { padding-top: 9px; color: #8b919b; }
+.work-card-footer .work-comment-count { width: auto; gap: 5px; }
+.work-card-desc { margin: 0 0 10px; color: #c9cdd5; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.work-folder-peek.folder-peek {
+  top: min(70px, 10vh); bottom: min(50px, 8vh); left: 3vw; right: 3vw; max-width: 1080px;
+  background: #0c0e10; border-color: rgba(198,240,60,.45);
+}
+.work-folder-peek .folder-peek-hd { min-height: 52px; gap: 9px; padding: 0 14px 0 18px; }
+.work-folder-title { min-width: 0; overflow: hidden; white-space: nowrap; color: #8b919b; font-size: 14px; }
+.work-folder-title b { color: #c6ec46; }
+.work-folder-peek .folder-peek-x {
+  display: grid; place-items: center; width: 32px; height: 32px; flex: none;
+  border: 1px solid #2c3036; border-radius: 8px; background: #15181b; color: #eceef2;
+}
+.work-folder-unavailable { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 14px 0; color: #a9aeb8; font-size: 12px; }
+.work-folder-unavailable .settings-action { width: auto; margin: 0; padding: 4px 10px; font-size: 12px; }
 
 /* 테이블 뷰 — 제목과 본문을 같은 중앙선에 맞춘다. */
 .manage-table.work-table td,
 .manage-table.work-table th { vertical-align: middle; white-space: nowrap; text-align: center; }
 /* 생성물은 썸네일 흐름이 왼쪽부터 읽히게, 수치·시간·기간은 숫자표처럼 오른쪽에 맞춘다. */
 .manage-table.work-table th:nth-child(5),
-.manage-table.work-table td:nth-child(5) { text-align: left; }
+.manage-table.work-table td:nth-child(5),
+.manage-table.work-table .work-desc-cell { text-align: left; }
+.work-table td.work-desc-cell { width: 99%; }
+/* 좁은 창 — 다른 칸의 여백을 줄여 설명 칸에 준다(그대로면 설명이 한두 글자씩 끊긴다) */
+@media (max-width: 1280px) {
+  .manage-table.work-table th, .manage-table.work-table td { padding-inline: 7px; }
+}
+.work-table .work-comment-cell { width: 92px; min-width: 92px; max-width: 92px; }
+.work-comment-cell .work-calc { display: block; contain: inline-size; overflow: hidden; }
+.work-comment-count {
+  display: flex; justify-content: center; align-items: center; gap: 5px; width: 62px; max-width: 100%;
+  font-size: 12px; font-weight: 700; color: #a4aab4;
+}
+.work-comment-count svg { flex: none; }
+.work-comment-count span { overflow: hidden; }
+.work-comment-count.unread { color: #c6ec46; font-weight: 800; }
+.work-comment-count.zero { color: #5a606a; font-weight: 600; }
 .manage-table.work-table th:nth-child(8),
 .manage-table.work-table td:nth-child(8),
-.manage-table.work-table th:nth-child(9),
-.manage-table.work-table td:nth-child(9),
 .manage-table.work-table th:nth-child(10),
-.manage-table.work-table td:nth-child(10) { text-align: right; }
-.work-table th { font-size: 13px; font-weight: 700; opacity: .72; }
-.work-table td { font-size: 12px; opacity: .9; }
-.work-name-static { font-weight: 600; font-size: 13px; }
+.manage-table.work-table td:nth-child(10),
+.manage-table.work-table th:nth-child(11),
+.manage-table.work-table td:nth-child(11) { text-align: right; }
+.work-name-static { font-weight: 700; }
 .work-cell-in {
   width: 100%; box-sizing: border-box; font-family: inherit; font-size: 12px; color: var(--text);
   background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px 6px;
@@ -429,6 +516,27 @@ tr.work-row-archived td { opacity: .62; }
 .work-desc { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 3px 6px; min-width: 0; }
 .work-desc .work-cell-in { flex: 1 1 100%; min-width: 0; }
 .work-desc.unsaved .work-cell-in { border-color: #e0a23a; background: rgba(224, 162, 58, 0.08); }
+.work-desc-cell .work-desc { row-gap: 0; }
+.work-desc-cell .work-desc-retry { padding-block: 0; }
+.work-desc-text { position: relative; flex: 1 1 100%; min-width: 0; }
+.work-desc-preview {
+  display: block; contain: inline-size; line-height: 18px; min-height: 18px; max-height: 36px;
+  white-space: pre-wrap; overflow: hidden; overflow-wrap: anywhere;
+}
+.work-desc-preview.overflowing {
+  mask: linear-gradient(#000 0 0) top / 100% 18px no-repeat,
+    linear-gradient(90deg, #000 calc(100% - 46px), transparent) bottom / 100% 18px no-repeat;
+}
+.work-desc-text .work-desc-editor {
+  position: absolute; inset: 0; height: 100%; opacity: 0; resize: none; cursor: text;
+}
+.work-desc-text .work-desc-editor:disabled { cursor: default; }
+.work-desc-text .work-desc-editor:focus {
+  position: fixed; inset: var(--desc-top) auto auto var(--desc-left); width: var(--desc-width); z-index: 42;
+  opacity: 1; height: auto; field-sizing: content; min-height: 42px; max-height: calc(100vh - 8px);
+  padding: 10px 12px; font-size: 13px; line-height: 20px; overflow: auto; overflow-wrap: anywhere;
+  border-color: #c6ec46; border-radius: 8px; background: #0d0f11; box-shadow: 0 12px 30px rgba(0,0,0,.6);
+}
 /* 표시와 단추는 한 줄로 둔다(nowrap). 설명 열은 평소 제목 폭(47px)까지 눌려 있어 표시(62px)가 붙으면 열이 그만큼 밀리고, 좁은 창에서는
    표의 가로 넘침이 37px 는다(2026-10-10 격리 실측) — 저장이 실패했을 때만이다. 두 가지를 해 보고 둘 다 버렸다: .work-desc 의 폭을 칸에
    묶으면 표시가 "저.." 로 잘려 읽을 수 없고, 낱말 사이에서 줄을 바꾸게 하면 넘침은 13px 로 줄지만 표시가 "저장 안 / 됨" 두 줄로 깨져
@@ -442,12 +550,15 @@ tr.work-row-archived td { opacity: .62; }
 }
 .work-desc-retry:hover:not(:disabled), .work-stale-retry:hover { background: rgba(224, 162, 58, 0.14); }
 .work-table .work-cell-in { text-align: center; }
-.work-table td:nth-child(10) .work-cell-in { text-align: right; }
+.work-table td:nth-child(11) .work-cell-in { padding-inline: 0; text-align: right; }
+.work-table .work-desc-cell .work-cell-in { text-align: left; }
 /* 마감일 아래 생성일 범위(시작~끝) — 자동 파생 기간 표시. */
-.work-period { font-size: 10px; opacity: .5; padding: 0 6px; margin-top: 1px; white-space: nowrap; text-align: right; }
+.work-period { font-size: 11.5px; color: #8b919b; margin-top: 2px; white-space: nowrap; text-align: right; }
 .work-cut-cell { min-width: 90px; }
-.work-cut-cell .work-cut { width: 32px; height: 32px; }
-.work-cut-cell .work-cut-thumbs { justify-content: flex-start; }
+.work-cut-cell .work-cut { width: 34px; height: 34px; flex: 0 0 auto; }
+.work-cut-cell .work-cut-thumbs { align-items: center; justify-content: flex-start; gap: 5px; }
+.work-cut-cell .work-cut-more { margin-left: 3px; padding: 0; border: 0; background: transparent; color: #a9aeb8; font-size: 12px; opacity: 1; }
+button.work-cut-more:hover, button.work-cut-more:focus-visible { color: var(--accent); }
 .work-credit-cell .usage-hover-metric { cursor: help; }
 /* 테이블·보드 모두 +N 이 아래로 안 접히게 한 줄 유지(우측 표시) */
 .work-cut-cell .work-cut-thumbs,
@@ -456,21 +567,25 @@ tr.work-row-archived td { opacity: .62; }
 /* 표 아래 계산 줄(노션식, 2026-11-05 Jay) — 격자 빈 줄 하나 뒤에 테두리 없이 칸마다 오른쪽 정렬 '작은 회색 이름 + 값'.
    테이블 보기일 때만 표 칸이 세로 스크롤을 맡는다(완료 탭 .export-root 와 같은 세로 flex) — 표 칸의 가로 스크롤(overflow-x)
    때문에 창 스크롤 기준 sticky 는 걸리지 않는다. 표가 길면 계산 줄이 표 칸 아래에 붙고, 맨 아래에선 빈 줄 밑 제자리다. */
-.manage-window:has(> .work-root .work-table) { display: flex; flex-direction: column; }
+.manage-window:has(> .work-root .work-table),
+.manage-window:has(> .work-root > .kanban-flow),
+.manage-window:has(> .work-root > .work-cal) { display: flex; flex-direction: column; }
 /* ★':has(…) > *'(모든 자식) 꼴은 쓰지 않는다 — 이 CSS 는 메인 앱에도 실려, 격자에 줄이 붙을 때마다 문서 전체 스타일을 다시 계산했다
    (2026-11-10 실측: 워크스페이스 스크롤 4배 CPU 스타일 4.3→1.1초). 표 보기에서 창의 자식은 배너(fixed)·탭 줄·.work-root(아래 규칙이 덮음)뿐이다. */
 .manage-window > .manage-tabs { flex: 0 0 auto; }
-.manage-window > .work-root:has(.work-table) {
+.manage-window > .work-root:has(.work-table),
+.manage-window > .work-root:has(> .kanban-flow),
+.manage-window > .work-root:has(> .work-cal) {
   flex: 1 1 auto; min-height: 0; width: 100%; box-sizing: border-box;
   display: flex; flex-direction: column; padding-bottom: 14px;
 }
-.manage-dash.work-root > * { flex: 0 0 auto; } /* 위와 같은 이유로 :has 없이 — .work-root 가 flex 인 것은 표 보기뿐이라 다른 보기에선 효과 없다 */
-.work-root > .manage-table-wrap:has(> .work-table) { flex: 1 1 auto; min-height: 160px; overflow: auto; }
-.work-table > tfoot > .work-gap-row > td { height: 36px; border-left-color: transparent; border-right-color: transparent; } /* 빈 줄은 세로선 없이(위·아래 가로선만) */
+.manage-dash.work-root > * { flex: 0 0 auto; }
+.work-root > .manage-table-wrap:has(> .work-table) { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.work-table > tfoot > .work-gap-row > td { height: 36px; border: 0; }
 .manage-table.work-table > tfoot > .work-calc-row > td {
   position: sticky; bottom: 0; z-index: 1; background: var(--bg);
   border: none; box-shadow: inset 0 1px 0 var(--border);
-  padding: 12px 10px; text-align: right; opacity: 1;
+  padding: 12px 14px; text-align: right; opacity: 1;
 }
 .work-calc { font-size: 12px; color: var(--text); opacity: .82; white-space: nowrap; }
 .work-calc small { font-size: 10px; color: var(--muted); margin-right: 5px; font-weight: 500; }
@@ -478,11 +593,16 @@ tr.work-row-archived td { opacity: .62; }
    (빌드 CSS 측정: 설명 칸 72px → 146px). 생성기간 날짜는 달력 아이콘을 숨겨 아래 회색 기간과 오른쪽 끝을 맞춘다(누르면 달력).
    설명 칸의 '설명' 안내 글씨는 투명하게 — placeholder 속성은 라벨 없는 칸의 보조 기술 이름이라 남긴다. */
 .work-cut-privates { display: flex; flex-wrap: wrap; gap: 0 8px; margin-top: 3px; }
-.work-table td:nth-child(10) .work-cell-in::-webkit-calendar-picker-indicator { display: none; }
+.work-table td:nth-child(11) .work-cell-in::-webkit-calendar-picker-indicator { display: none; }
 .work-desc .work-cell-in::placeholder { color: transparent; }
 
 /* 좁은 창에서는 핵심 열을 한 화면에 유지하고, 나머지 정보는 행 상세로 보존한다. */
 @media (max-width: 900px) {
+  .work-table-grid th, .work-table-grid tbody td,
+  .manage-table.work-table > tfoot > .work-calc-row > td { padding-inline: 10px; }
+  .work-table-grid th:nth-child(8) { border-top-right-radius: 10px; }
+  .work-table-grid .work-row-last:last-child > td:nth-child(8) { border-bottom-right-radius: 10px; }
+  .work-table-grid .work-row-last:not(:last-child) > td:first-child { border-bottom-left-radius: 0; }
   .manage-table.work-table th:nth-child(n+9),
   .manage-table.work-table > tbody > tr:not(.work-mobile-detail-row) > td:nth-child(n+9),
   .manage-table.work-table > tfoot > tr > td:nth-child(n+9) {
@@ -499,6 +619,7 @@ tr.work-row-archived td { opacity: .62; }
     display: table-cell; padding: 10px 12px; text-align: left; white-space: normal;
     background: rgba(127,127,127,.04);
   }
+  .work-table-grid .work-mobile-detail-row:last-child > td { border-radius: 0 0 10px 10px; }
   .work-mobile-detail-grid {
     display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px 16px;
   }
@@ -520,96 +641,110 @@ tr.work-row-archived td { opacity: .62; }
 /* 매트릭스 */
 .manage-table-wrap { overflow-x: auto; }
 
-/* ── 작업 캘린더(타임라인) 뷰 ── */
-.work-cal { display: flex; flex-direction: column; gap: 8px; }
-.work-cal-head { display: flex; align-items: center; gap: 12px; }
-.work-cal-month { font-size: 15px; font-weight: 700; }
-.work-cal-nav { margin-left: auto; display: flex; gap: 6px; }
+/* ── 작업 캘린더 ── */
+.work-root > .work-cal, .work-cal {
+  flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column;
+  border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+  background: #101214; font-size: 12.5px; font-variant-numeric: tabular-nums;
+}
+.work-root > .work-cal.is-month { flex: 1 1 auto; }
+.work-cal-head {
+  flex: 0 0 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  min-height: 52px; padding: 7px 14px; border-bottom: 1px solid var(--border);
+}
+.work-cal-month { font-size: 16px; font-weight: 700; margin-right: 8px; white-space: nowrap; }
+.work-cal-nav { display: flex; gap: 6px; }
 .work-cal-nav button {
-  font-family: inherit; font-size: 12px; color: var(--text); background: transparent;
-  border: 1px solid var(--border); border-radius: 7px; padding: 4px 10px; cursor: pointer;
+  font: inherit; font-weight: 600; color: #d5d9e0; background: #17191c;
+  height: 28px; min-width: 28px; border: 1px solid var(--border); border-radius: 7px; padding: 0 10px; cursor: pointer;
 }
-.work-cal-nav button:hover { border-color: var(--accent); }
-.work-cal-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
-.work-cal-table { min-width: max-content; }
-.work-cal-row { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }
-.work-cal-row:last-child { border-bottom: none; }
-.work-cal-headrow { position: sticky; top: 0; z-index: 2; background: var(--panel, #161616); }
-.work-cal-name {
-  width: 180px; flex: 0 0 180px; display: flex; align-items: center; gap: 7px;
-  padding: 8px 10px; border-right: 1px solid var(--border); position: sticky; left: 0;
-  background: var(--panel, #161616); z-index: 1;
-}
-.work-cal-namehead { font-size: 12px; font-weight: 700; opacity: .7; }
-.work-cal-name-txt { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.work-cal-name-count { margin-left: auto; font-size: 11px; opacity: .55; }
-.work-cal-track { position: relative; display: flex; min-height: 40px; }
-.work-cal-daycell {
-  flex: 0 0 auto; text-align: center; font-size: 11px; line-height: 28px; opacity: .6;
-  border-right: 1px solid rgba(127,127,127,.12);
-}
-.work-cal-daycell.weekend { opacity: .35; }
-.work-cal-daycell.today { color: var(--accent); opacity: 1; font-weight: 800; }
-/* 생성자별 생성물 셀 — 그날 만든 컷 미니 썸네일 */
-.work-cal-gencell {
-  flex: 0 0 auto; display: flex; align-items: center; justify-content: center;
-  border-right: 1px solid rgba(127,127,127,.10);
-}
-.work-cal-gencell.weekend { background: rgba(127,127,127,.04); }
-.work-cal-gencell.today { background: rgba(127,127,127,.07); }
-.work-cal-gencell .work-cut { width: 34px; height: 34px; }
-.work-cal-gen-more {
-  position: absolute; right: 0; bottom: 0; font-size: 9px; line-height: 12px; padding: 0 3px;
-  background: rgba(0,0,0,.7); color: #fff; border-radius: 5px 0 0 0;
-}
-.work-cal-hint { font-size: 11px; opacity: .5; padding-left: 2px; }
-
-/* 캘린더 모드 토글(월간/생성자별) */
-.work-cal-modes { display: flex; gap: 4px; }
+.work-cal-nav button[aria-label] { padding: 0; }
+.work-cal-nav button:hover { border-color: #c6ec46; }
+.work-cal-modes { margin-left: auto; display: flex; padding: 3px; background: #1a1c1f; border-radius: 9px; }
 .work-cal-modes button {
-  font-family: inherit; font-size: 12px; color: var(--text); background: transparent;
-  border: 1px solid var(--border); border-radius: 7px; padding: 4px 12px; cursor: pointer;
+  font: inherit; color: #a4aab4; background: transparent; border: 0;
+  border-radius: 6px; padding: 5px 10px; cursor: pointer;
 }
-.work-cal-modes button:hover { border-color: var(--accent); }
-.work-cal-modes button.on {
-  background: var(--accent); color: var(--accent-ink, #111); border-color: var(--accent); font-weight: 700;
-}
+.work-cal-modes button:hover { color: var(--text); }
+.work-cal-modes button.on { color: #fff; background: #33373d; font-weight: 700; }
+.work-cal-legend { display: flex; flex-wrap: wrap; gap: 5px 14px; margin-left: 16px; color: #a4aab4; font-size: 12px; }
+.work-cal-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.work-cal-legend i { width: 8px; height: 8px; border-radius: 50%; }
 
-/* ── 월간 작업 캘린더(달력 그리드) ── */
-.mcal { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-.mcal-dow { display: grid; grid-template-columns: repeat(7, 1fr); background: var(--panel, #161616); }
+.work-cal-scroll { min-height: 0; overflow: auto; }
+.work-cal-table { min-width: calc(170px + var(--cal-days) * 40px); }
+.work-cal-row { display: grid; grid-template-columns: 170px minmax(0, 1fr); min-height: 74px; border-bottom: 1px solid var(--border); }
+.work-cal-row:last-child { border-bottom: none; }
+.work-cal-headrow { position: sticky; top: 0; z-index: 2; min-height: 46px; background: #101214; }
+.work-cal-name {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+  padding: 0 14px; border-right: 1px solid #1a1d20; position: sticky; left: 0;
+  background: #101214; z-index: 1;
+}
+.work-cal-name svg { flex: none; color: #a4aab4; }
+.work-cal-namehead { font-size: 12px; font-weight: 700; color: #a4aab4; }
+.work-cal-name-txt { font-size: 13.5px; font-weight: 700; overflow: hidden; white-space: nowrap; }
+.work-cal-name-count { margin-left: auto; font-size: 12px; font-weight: 600; color: #a4aab4; }
+.work-cal-track { display: grid; grid-template-columns: repeat(var(--cal-days), minmax(40px, 1fr)); }
+.work-cal-daycell {
+  display: grid; place-content: center; text-align: center; line-height: 16px;
+  font-weight: 700; color: #d5d9e0; border-right: 1px solid #1a1d20;
+}
+.work-cal-daycell small { font-size: 10.5px; font-weight: 500; color: #8b919b; }
+.work-cal-gencell { display: grid; place-items: center; border-right: 1px solid #1a1d20; }
+.work-cal-daycell:last-child, .work-cal-gencell:last-child { border-right: 0; }
+.work-cal-daycell.weekend, .work-cal-gencell.weekend { background: #0c0e0f; }
+.work-cal-daycell.weekend { color: #747a84; }
+.work-cal-daycell.today, .work-cal-gencell.today { background: rgba(198,236,70,.07); }
+.work-cal-daycell.today, .work-cal-daycell.today small { color: #c6ec46; }
+.work-cal-day-button {
+  display: grid; justify-items: center; gap: 4px; padding: 0; border: 0; border-radius: 7px;
+  font: inherit; background: transparent; color: #a4aab4; cursor: pointer;
+}
+.work-cal-gen-count { font-size: 11.5px; font-weight: 700; color: #d5d9e0; }
+.work-cal-gencell .work-cut { width: 36px; height: 36px; border-radius: 7px; }
+.work-cal-gencell .work-cut-badge { width: 18px; height: 18px; padding: 1px 0 0 3px; font-size: 8px; line-height: 10px; }
+.work-cal-day-button:hover .work-cut { border-color: #c6ec46; }
+
+.mcal-grid { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.mcal-dow, .mcal-daycells, .mcal-bars { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.mcal-dow { position: sticky; top: 0; z-index: 2; flex: 0 0 32px; background: #101214; }
 .mcal-dowcell {
-  text-align: center; font-size: 11px; font-weight: 700; opacity: .6; padding: 6px 0;
-  border-right: 1px solid rgba(127,127,127,.12);
+  display: grid; place-items: center; font-weight: 600; color: #a4aab4;
+  border-right: 1px solid var(--border);
 }
-.mcal-dowcell:last-child { border-right: none; }
-.mcal-dowcell.weekend { opacity: .4; }
-.mcal-grid { display: flex; flex-direction: column; }
-.mcal-week { position: relative; border-top: 1px solid var(--border); }
-.mcal-daycells { display: grid; grid-template-columns: repeat(7, 1fr); height: 100%; position: absolute; inset: 0; }
-.mcal-day {
-  border-right: 1px solid rgba(127,127,127,.10); padding: 3px 5px;
+.mcal-week { position: relative; flex: 1 0 0; min-height: max(76px, calc(33px + var(--mcal-lanes) * 29px)); border-top: 1px solid var(--border); }
+.mcal-daycells { position: absolute; inset: 0; }
+.mcal-day { border-right: 1px solid #1d2023; padding: 7px 9px; color: #c9cdd5; }
+.mcal-day:last-child, .mcal-dowcell:last-child { border-right: 0; }
+.mcal-day.weekend, .mcal-dowcell.weekend { background: #0d0f10; color: #8b919b; }
+.mcal-day.out { color: #4a4f57; }
+.mcal-day.today { background: rgba(198,236,70,.05); }
+.mcal-daynum { font-weight: 600; }
+.mcal-day.today .mcal-daynum {
+  display: inline-grid; place-items: center; min-width: 24px; height: 22px; margin: -3px 0 0 -5px;
+  background: #c6ec46; color: #14160f; border-radius: 7px;
 }
-.mcal-day:last-child { border-right: none; }
-.mcal-day.out { background: rgba(127,127,127,.04); }
-.mcal-day.out .mcal-daynum { opacity: .3; }
-.mcal-day.weekend .mcal-daynum { opacity: .5; }
-.mcal-day.today { background: rgba(127,127,127,.08); }
-.mcal-day.today .mcal-daynum { color: var(--accent); font-weight: 800; opacity: 1; }
-.mcal-daynum { font-size: 11px; opacity: .7; }
-.mcal-bars { position: relative; }
+.mcal-bars { position: relative; grid-auto-rows: 25px; row-gap: 4px; padding: 32px 0 4px; pointer-events: none; }
 .mcal-bar {
-  position: absolute; height: 17px; border-radius: 4px; padding: 0 5px; overflow: hidden;
-  display: flex; align-items: center; cursor: default;
+  pointer-events: auto; display: flex; flex-wrap: wrap; align-content: flex-start; column-gap: 9px;
+  min-width: 0; height: 25px; margin-inline: 4px; padding: 0 10px; overflow: hidden;
+  border: 0; border-radius: 6px; font: inherit; line-height: 25px; color: var(--text); cursor: pointer;
+  background: color-mix(in srgb, var(--mcal-status) 36%, #101214);
 }
-.mcal-bar-txt {
-  font-size: 10px; line-height: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  color: var(--text);
-}
+.mcal-bar[data-status="in_progress"] { background: #1d3a5c; }
+.mcal-bar[data-status="done"] { background: #4a3a14; }
+.mcal-bar:hover { box-shadow: inset 0 0 0 1px #c6ec46; }
+.mcal-bar:focus-visible, .work-cal-day-button:focus-visible { outline: 1px solid #c6ec46; outline-offset: -1px; }
+.mcal-bar.continues-left { border-radius: 0 6px 6px 0; margin-left: 0; }
+.mcal-bar.continues-right { border-top-right-radius: 0; border-bottom-right-radius: 0; margin-right: 0; }
+.mcal-bar-txt { flex: 0 0 auto; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: clip; font-weight: 700; }
+.mcal-bar-txt b { color: #c6ec46; }
+.mcal-bar .folder-review-count { flex: none; min-height: 25px; font-size: 12px; white-space: pre; }
 
 
 /* 완료 탭 — 완료본 렌더폴더 저장 */
-/* 완료 탭 — 위: 한 장의 판(프로젝트·저장 위치 → 건수 → 저장, 줄마다 구분선) · 아래: 저장 대상 | 저장 이력(좁으면 위아래) */
+/* 완료 탭 — 위: 한 장의 판(프로젝트·저장 위치 → 건수 → 저장, 줄마다 구분선) · 아래: 폴더 트리 | 저장 대상과 이력(좁으면 위아래) */
 /* 완료 탭은 창 높이를 채운다 — 저장 대상 표가 창 바닥까지 늘어난다(Jay 2026-09-21). 내용이 창보다 길면 줄어들지 않고 창이 스크롤된다(flex-shrink 0). */
 .manage-window:has(> .export-root) { display: flex; flex-direction: column; }
 .manage-window:has(> .export-root) > .manage-tabs { flex: 0 0 auto; }
@@ -664,16 +799,7 @@ tr.work-row-archived td { opacity: .62; }
 .export-tree .folder-tree-nodisk { display: none; }
 @media (min-width: 860px) {
   .export-cols > .export-side { grid-template-columns: 216px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-  .export-tree, .export-side.two .export-history-list { flex: 1 1 0; min-height: 0; max-height: none; overflow-y: auto; }
-  .export-side.two .export-history-list li { font-size: 11.5px; }
-}
-@media (860px <= width < 1280px) {
-  .export-side.two { grid-template-rows: repeat(2, minmax(0, 1fr)); }
-  .export-side.two > .export-history:nth-child(2) { grid-area: 1 / 2 / 3 / 3; }
-  .export-side.two .export-tree, .export-side.two .export-history-list { contain: size; }
-}
-@media (min-width: 1280px) {
-  .export-side.two { grid-template-columns: 216px minmax(0, 1fr) min(22vw, 270px); }
+  .export-tree { flex: 1 1 0; min-height: 0; max-height: none; overflow-y: auto; }
 }
 .export-edit-btn { border-color: rgba(255,255,255,.34); color: #fff; }
 .export-edit-btn img { width: 18px; height: 18px; }
@@ -691,8 +817,8 @@ tr.work-row-archived td { opacity: .62; }
 .export-edit-counts > div { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: #8f95a1; padding: 4px 0; }
 .export-edit-counts > div:first-child { color: #d6d9e0; }
 .export-edit-counts b { font-size: 17px; }
-.export-badge.kind-resolve { display: inline-flex; align-items: center; gap: 5px; background: rgba(120,190,255,.13); color: #dfe9f5; }
-.export-badge.kind-resolve img { width: 14px; height: 14px; }
+.export-badge.kind-resolve { display: inline-flex; margin: -3px 0; vertical-align: middle; align-items: center; gap: 5px; background: rgba(120,190,255,.13); color: #dfe9f5; }
+.export-badge.kind-resolve img { width: 12px; height: 12px; }
 .export-table th button { padding: 0; border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
 .export-table th:not([aria-sort="none"]) button { color: var(--accent); }
 .export-desc { font-size: 12.5px; line-height: 1.55; color: var(--muted); margin: 5px 0 0; }
@@ -736,12 +862,13 @@ tr.work-row-archived td { opacity: .62; }
 .export-err-list { margin: 0; padding-left: 18px; font-size: 12px; opacity: .8; display: flex; flex-direction: column; gap: 3px; }
 .export-err-list code { padding: 0 4px; border-radius: 3px; background: rgba(127,127,127,.18); }
 
-/* 완료 탭 — 저장 대상 목록 + 저장 이력(같은 줄 모양) */
+/* 완료 탭 — 저장 대상과 비교 목록 */
 .export-history { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
 .export-target-list { max-height: 340px; overflow-y: auto; }
 .export-target-reason { flex: 0 0 auto; color: #d98a4a; }
 .export-badge { flex: 0 0 auto; font-size: 10.5px; font-weight: 800; padding: 2px 7px; border-radius: 6px; background: rgba(127,127,127,.18); color: var(--muted); }
 .export-badge.new { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.export-badge.gone { background: rgba(217,138,74,.16); color: #e39a5c; }
 .export-badge.bad { background: rgba(217,138,74,.16); color: #d98a4a; }
 .export-history-head { font-size: 12px; font-weight: 700; opacity: .6; }
 .export-history-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
@@ -749,10 +876,8 @@ tr.work-row-archived td { opacity: .62; }
   display: flex; align-items: center; gap: 10px; font-size: 12px;
   padding: 6px 10px; border-radius: 6px; background: rgba(127,127,127,.08);
 }
-.export-history-list li.missing { opacity: .6; }
-.export-history-when { flex: 0 0 auto; opacity: .6; font-variant-numeric: tabular-nums; }
 .export-history-path { flex: 1 1 auto; min-width: 0; word-break: break-all; opacity: .85; }
-.export-history-gone { flex: 0 0 auto; color: #d98a4a; font-weight: 700; }
+
 /* 저장 대상 표(작업 탭 같은 격자선) — 표는 제 칸을 절대 위치로 채워서 408줄이어도 판의 높이를 밀어내지 않는다. 최소 340px(종전 목록 높이). */
 .export-filter-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; opacity: 1; }
 .export-filter-head > span { opacity: .6; margin-right: 6px; }
@@ -769,9 +894,26 @@ tr.work-row-archived td { opacity: .62; }
 .export-table td.file { width: 99%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .export-table td.dim, .export-table td.file .pending { color: var(--muted); }
 .export-table .export-target-reason { display: block; margin-top: 2px; font-size: 11px; }
+.export-table tbody tr:not(.export-group) td { line-height: 16px; }
+.export-table tbody tr.odd td { background: #151719; }
+.export-table tbody tr.even td { background: #1f2123; }
 .export-table tbody tr:not(.export-group):hover td { background: rgba(127,127,127,.07); }
-.export-group td { padding: 5px 10px; text-align: left; font-size: 11.5px; font-weight: 700; background: #0c0e10; }
-.export-group td span { margin-left: 8px; font-weight: 400; color: var(--muted); }
+.export-table td.acts { padding: 0 8px; }
+.export-table .acts button {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+  border: 1px solid #454b53; border-radius: 6px; background: #272b30; color: #eef0f3;
+  font-family: inherit; font-weight: 600; font-size: 11px; line-height: 1; vertical-align: middle; cursor: pointer;
+}
+.export-table .acts button + button { margin-left: 6px; }
+.export-table .acts button:disabled { border-color: #26292d; background: transparent; color: #565c64; opacity: 1; cursor: default; }
+.export-table .acts button:enabled:is(:hover, :focus-visible) { border-color: #c6ef4e; color: #c6ef4e; }
+@media (width < 1280px) {
+  .export-table .acts button span { display: none; }
+}
+.export-table .export-group td { padding: 5px 10px; border-right: 0; text-align: center; font-size: 11.5px; font-weight: 700; background: #0c0e10; }
+.export-table .export-group td:first-child { padding-inline: 3px; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.export-table .export-group td.past { min-width: 84px; }
+.export-group td span { font-weight: 400; color: var(--muted); }
 .export-table td.export-table-empty { padding: 28px; color: var(--muted); }
 
 /* ── 통합 대시보드 (요약+팀전체) ─────────────────────────────────────────── */
@@ -1469,7 +1611,6 @@ table.dash-tree td.c { text-align: center; }
 .usage-body .credit-mini.wide { display: block; width: 100%; margin: 2px 0 0; }
 .usage-body .wc-people-head .credit-est { font-size: 12px; }
 .usage-body .wc-note { font-size: 12px; }
-/* 작업 탭 — 머리 [보관 기록 · 검색 | 테이블·보드·캘린더], 필터 줄 오른쪽 아이콘 둘(깔때기·내 작업만), 표 글자(통일 시안 v2) */
 .work-head-split { flex: 0 0 auto; width: 1px; height: 22px; background: rgba(255,255,255,.12); }
 .work-filterbar { min-height: 32px; }
 .work-add-wrap { display: inline-flex; gap: 6px; }
@@ -1482,9 +1623,6 @@ table.dash-tree td.c { text-align: center; }
 .work-icon-btn.work-mine-toggle.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink, #14210a); }
 .work-icon-badge { position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
   background: var(--accent); color: var(--accent-ink, #14210a); font-size: 10.5px; font-weight: 800; line-height: 16px; text-align: center; }
-.work-table th { font-size: 12px; font-weight: 600; opacity: 1; color: #b4b9c3; }
-.work-table td { font-size: 13px; opacity: 1; }
-.work-period { font-size: 11.5px; opacity: .62; }
 .work-calc { font-size: 12.5px; opacity: .9; }
 .work-calc small { font-size: 11.5px; color: #a9aeb8; }
 

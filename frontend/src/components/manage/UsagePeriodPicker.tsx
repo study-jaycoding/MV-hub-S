@@ -2,6 +2,7 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   getUsagePeriodRange,
+  stepUsageAnchor,
   type UsagePeriodUnit,
   usageDateKey,
 } from "../../lib/usagePeriod";
@@ -11,6 +12,7 @@ const PERIOD_UNITS: { key: UsagePeriodUnit; label: string }[] = [
   { key: "day", label: "일" },
   { key: "week", label: "주" },
   { key: "month", label: "월" },
+  { key: "recent", label: "60일" },
 ];
 
 const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
@@ -32,7 +34,7 @@ function withAnchorTime(date: Date, anchor: Date): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate(), anchor.getHours());
 }
 
-function CalendarIcon() {
+export function CalendarIcon() {
   return (
     <svg aria-hidden="true" viewBox="0 0 20 20">
       <path d="M5 3v3m10-3v3M3 8h14M4 5h12v12H4z" />
@@ -72,8 +74,19 @@ export function UsagePeriodPicker({
   }, [open]);
   useEscapeClose(() => setOpen(false), open, true, true); // 달력만 닫는다(겹 순서대로)
 
+  const next = stepUsageAnchor(unit, anchorDate, 1);
+  const step = (date: Date) => { onDateChange(date); setViewMonth(monthStart(date)); };
+
   return (
+    <>
+    <div className="uv-seg" role="group" aria-label="기간 단위">
+      {PERIOD_UNITS.map((item) => (
+        <button type="button" key={item.key} className={unit === item.key ? "on" : ""} aria-pressed={unit === item.key}
+          onClick={() => onUnitChange(item.key)}>{item.label}</button>
+      ))}
+    </div>
     <div className="usage-period-picker" ref={rootRef}>
+      <button type="button" className="uv-step" aria-label="이전 기간" onClick={() => step(stepUsageAnchor(unit, anchorDate, -1))}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6" /></svg></button>
       <button
         type="button"
         className="usage-period-trigger"
@@ -84,22 +97,12 @@ export function UsagePeriodPicker({
           setOpen((current) => !current);
         }}
       >
-        <CalendarIcon /><span>{range.label}</span><b>⌄</b>
+        <CalendarIcon /><span>{range.label}</span><b><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg></b>
       </button>
+      <button type="button" className="uv-step" aria-label="다음 기간" disabled={range.end >= (unit === "hour" ? today : new Date(today.getFullYear(), today.getMonth(), today.getDate()))}
+        onClick={() => step(unit === "hour" || next < today ? next : today)}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" /></svg></button>
       {open && (
         <div className={`usage-period-popover${unit === "hour" ? " with-hours" : ""}`} role="dialog" aria-label="사용량 기간 선택">
-          <nav className="usage-period-units" aria-label="기간 단위">
-            {PERIOD_UNITS.map((item) => (
-              <button
-                type="button"
-                key={item.key}
-                className={unit === item.key ? "on" : ""}
-                onClick={() => onUnitChange(item.key)}
-              >
-                {item.label}<span>{unit === item.key ? "✓" : "›"}</span>
-              </button>
-            ))}
-          </nav>
           {unit === "month" ? (
             <section className="usage-month-picker">
               <header>
@@ -195,5 +198,6 @@ export function UsagePeriodPicker({
         </div>
       )}
     </div>
+    </>
   );
 }

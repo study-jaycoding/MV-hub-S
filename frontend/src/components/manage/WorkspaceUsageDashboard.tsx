@@ -1,5 +1,5 @@
 import { useT } from "../../lib/i18n";
-import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { createPortal } from "react-dom";
 import { fmtElapsed } from "../../lib/format";
@@ -28,21 +28,22 @@ import {
   type OutputCreditCategory,
   type OutputModelUsage,
 } from "../../lib/usageReport";
-import { paginateUsageItems, USAGE_PAGE_SIZES } from "../../lib/usagePagination";
+import { USAGE_PAGE_SIZES } from "../../lib/usagePagination";
 import { groupModelRows } from "../../lib/usageModelIndex";
 import { reconcileValueState } from "../../lib/stateReconciliation";
 import { workspaceCommandLabels } from "../../lib/workspaceCommand";
 import {
   fillUsageTrendBuckets,
-  formatUsageTrendBucket,
   getUsagePeriodRange,
-  showUsageTrendLabel,
   type UsagePeriodUnit,
 } from "../../lib/usagePeriod";
 import type { WorkspaceOption } from "../../types";
-import { UsagePeriodPicker } from "./UsagePeriodPicker";
+import { CalendarIcon, UsagePeriodPicker } from "./UsagePeriodPicker";
 import { CreditPoolSection } from "./CreditPoolSection";
-import { chartScaleMax } from "../../lib/creditPlan";
+import { GroupChip, GroupLimitTable, PickButton, pickClass } from "./GroupLimitTable";
+import { type TrendTop, UsageTrendChart } from "./UsageTrendChart";
+import { useCreditPlan } from "./useCreditPlan";
+import { accumulateByPeriod, periodStartDay, periodUsageLabel, projectDepletion, todayLocal } from "../../lib/creditPlan";
 
 type Metric = "credits" | "count";
 // 오류는 출처별로 둔다 — 사용량 성공이 목록·보고서 실패 안내를 지우지 않고, 각자 자기 성공 때만 지운다(2026-12-17)
@@ -80,26 +81,32 @@ function sharedText(value: number | undefined): string {
   return value == null ? "—" : n(value);
 }
 
-// 멤버·프로젝트 표의 생성·공유·최종 칸 — '숫자 | 고정 폭 % 자리'라 숫자 끝·% 끝이 세로로 맞는다(Jay 12-18 시안 A-2)
-function Metric({ children, pct }: { children: ReactNode; pct?: string | null }) {
-  return <span className="usage-metric"><span>{children}</span><small>{pct ? `${pct}%` : ""}</small></span>;
+// 막대 + 값 — count 를 주면 '개수 | 막대 | %'(개수 끝·% 끝이 줄마다 맞는다)
+function RateBar({ percent: width, count, tone = "", children }: { percent: number; count?: ReactNode; tone?: string; children?: ReactNode }) {
+  return (
+    <span className={`uv-rate ${tone}`}>
+      {count != null ? <em className="cnt">{count}</em> : null}
+      <i><b style={{ width: `${Math.min(100, Math.max(0, width))}%` }} /></i>
+      {children != null ? <em>{children}</em> : null}
+    </span>
+  );
 }
 
-// 생성 대비 비율 칸 — 0% 는 회색(.zero)으로 흐리게
-function RatePill({ part, total, kind, rate }: { part: number | undefined; total: number; kind: "share" | "final"; rate?: number }) {
-  if (part == null) return <span className="usage-score zero">—</span>;
-  const value = rate ?? (total ? (part / total) * 100 : 0);
-  return <span className={`usage-score${kind === "share" ? " share" : ""}${value ? "" : " zero"}`}>{value.toFixed(1)}%</span>;
+// 공유·최종 칸 — 0 도 '0 0.0%' 로 적고 흐리게만 한다. 옛 서버(shared_count 없음)는 '—'
+function CountRate({ part, total }: { part: number | undefined; total: number }) {
+  const dim = part ? undefined : "mtable-dim";
+  return <><span className={dim}>{sharedText(part)}</span><small className={dim}>{part == null ? "" : `${percent(part, total)}%`}</small></>;
 }
 
-const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
-// 하루 단위 막대(주·달 보기)의 요일·오늘·앞날 — 시각 단위 막대는 날짜가 아니라 비워 둔다
-function dayInfo(bucket: string): { weekday: string; today: boolean; future: boolean } | null {
-  if (bucket.includes("T") || bucket.length < 10) return null;
-  const date = new Date(Number(bucket.slice(0, 4)), Number(bucket.slice(5, 7)) - 1, Number(bucket.slice(8, 10)));
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  return { weekday: WEEKDAYS[date.getDay()], today: date.getTime() === today.getTime(), future: date > today };
+function ShareCell({ part, total, tone, rate }: { part: number | undefined; total: number; tone?: string; rate?: number }) {
+  if (part == null) return <span className="mtable-dim">—</span>;
+  const value = rate ?? (total ? (part / total) * 100 : 0), dim = part ? undefined : "mtable-dim";
+  return <RateBar percent={value} tone={tone} count={<span className={dim}>{n(part)}</span>}><span className={dim}>{value.toFixed(1)}%</span></RateBar>;
+}
+
+/** 'YYYY-MM-DD' 둘 → '12.01 ~ 12.31' */
+function dayRange(from: string, to: string): string {
+  return `${from.slice(5).replace("-", ".")} ~ ${to.slice(5).replace("-", ".")}`;
 }
 
 function shortName(value: string | null | undefined, fallback: string): string {
@@ -426,28 +433,6 @@ function DownloadIcon() {
   );
 }
 
-interface PaginationState {
-  page: number;
-  pageSize: number;
-  scope: string;
-}
-
-function useUsagePagination<T>(items: T[], scope: string) {
-  const [state, setState] = useState<PaginationState>({
-    page: 1,
-    pageSize: USAGE_PAGE_SIZES[0],
-    scope,
-  });
-  const requestedPage = state.scope === scope ? state.page : 1;
-  const result = paginateUsageItems(items, requestedPage, state.pageSize);
-
-  return {
-    ...result,
-    setPage: (page: number) => setState((current) => ({ ...current, page, scope })),
-    setPageSize: (pageSize: number) => setState({ page: 1, pageSize, scope }),
-  };
-}
-
 export function UsagePagination({
   label,
   page,
@@ -494,23 +479,100 @@ export function UsagePagination({
   );
 }
 
-function DrillLabel({
-  project,
-  worker,
-  onClear,
-}: {
-  project: TeamProjectRow | null;
-  worker: TeamWorkerRow | null;
-  onClear: () => void;
+/** 프로젝트 표의 한 줄(프로젝트·에피소드/시퀀스 공용) 숫자 칸 */
+function ProjectCells({ row, total, models, rate }: {
+  row: Pick<TeamProjectRow, "count" | "credits" | "final_count" | "shared_count">;
+  total: number;
+  models: ModelTooltipRow[];
+  rate?: number;
 }) {
-  if (!project && !worker) return <span className="usage-chart-scope">워크스페이스 전체</span>;
   return (
-    <button type="button" className="usage-drill-chip" onClick={onClear} title="전체로 돌아가기">
-      {worker
-        ? `인원 · ${shortName(worker.creator_name, "이름 없는 멤버")}`
-        : `프로젝트 · ${shortName(project?.project_name, "미분류")}`}
-      <span>×</span>
-    </button>
+    <>
+      <td className="num"><HoverMetric value={row.count} rows={models} metric="count" /></td>
+      <td><ShareCell part={row.shared_count} total={row.count} tone="share" /></td>
+      <td><ShareCell part={row.final_count} total={row.count} rate={rate} /></td>
+      <td className="num"><HoverMetric value={row.credits} rows={models} metric="credits" /></td>
+      <td className="num mtable-dim">{percent(row.credits, total)}%</td>
+    </>
+  );
+}
+
+function ProjectUsageTable({ overview, selected, onPick }: { overview: TeamOverview; selected: string | null; onPick: (row: TeamProjectRow) => void }) {
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const models = useMemo(() => groupModelRows(overview.project_models, (row) => row.project_id), [overview.project_models]);
+  const rows = overview.by_project || [];
+  const total = rows.reduce((sum, row) => sum + row.credits, 0);
+  return (
+    <div className="mtable-scroll uv-scroll">
+      <table className="uv-projects">
+        <thead><tr><th>프로젝트</th><th className="num">생성</th><th className="num share">공유</th><th className="num">최종 (Yield)</th><th className="num">크레딧</th><th className="num">비중</th></tr></thead>
+        <tbody>
+          {rows.map((row, index) => {
+            const key = row.project_id || "__none__";
+            const folders = (overview.folder_efficiency || []).filter((folder) => (folder.project_id || "__none__") === key);
+            const foldable = folders.some((folder) => splitUsageFolderPath(folder.folder_path).episode !== "—");
+            const expanded = foldable && (open[key] ?? index === 0);
+            const name = shortName(row.project_name, "미분류");
+            return (
+              <Fragment key={key}>
+                <tr className={`${pickClass(selected === key, selected != null)}${expanded ? " mtable-open" : ""}${index % 2 ? " uv-even" : ""}`} onClick={() => onPick(row)}
+                  title={selected === key ? "다시 누르면 풀립니다" : "누르면 이 프로젝트만 봅니다"}>
+                  <td>{foldable ? (
+                    <button type="button" className="mtable-fold" aria-expanded={expanded} title="에피소드 / 시퀀스"
+                      onClick={(event) => { event.stopPropagation(); setOpen({ ...open, [key]: !expanded }); }}>
+                      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6"><path d="m9 6 6 6-6 6" /></svg>
+                      <span className="mtable-name">{name}</span>
+                    </button>
+                  ) : <span className={`mtable-fold-none ${row.project_id ? "mtable-name" : "mtable-dim"}`}>{name}</span>}</td>
+                  <ProjectCells row={row} total={total} models={models.get(row.project_id) || []} />
+                </tr>
+                {expanded ? folders.map((folder) => {
+                  const levels = splitUsageFolderPath(folder.folder_path);
+                  const episode = shortName(folder.episode, levels.episode), scene = shortName(folder.scene, levels.scene);
+                  return (
+                    <tr key={folder.folder_path} className={`uv-child${selected != null && selected !== key ? " uv-off" : ""}`}>
+                      <td><span className="uv-path">{episode === "—" ? "폴더 미지정" : episode}{scene !== "—" ? <><i>/</i>{scene}</> : null}</span></td>
+                      <ProjectCells row={folder} total={total} models={[]} rate={folder.yield_percent ?? folder.final_rate_tenths * 10} />
+                    </tr>
+                  );
+                }) : null}
+              </Fragment>
+            );
+          })}
+          {!rows.length ? <tr><td colSpan={6} className="mtable-empty">표시할 프로젝트 사용량이 없습니다.</td></tr> : null}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function MemberUsageTable({ overview, selected, onPick }: { overview: TeamOverview; selected: string | null; onPick: (row: TeamWorkerRow) => void }) {
+  const models = useMemo(() => groupModelRows(overview.worker_models, (row) => row.creator_uid), [overview.worker_models]);
+  const rows = overview.by_worker || [];
+  const max = Math.max(1, ...rows.map((row) => row.credits));
+  return (
+    <div className="mtable-scroll uv-fill">
+      <div className="uv-scroll">
+        <table className="mtable-stripe uv-members">
+          <thead><tr><th>멤버</th><th className="num">생성</th><th className="num share">공유</th><th className="num">최종</th><th className="num">크레딧</th></tr></thead>
+          <tbody>
+            {rows.map((row) => {
+              const key = row.creator_uid || "__none__", detail = models.get(row.creator_uid) || [];
+              return (
+                <tr key={key} className={pickClass(selected === key, selected != null)} onClick={() => onPick(row)}>
+                  <td><PickButton on={selected === key}><span className="mtable-name">{shortName(row.creator_name, "이름 없는 멤버")}</span></PickButton></td>
+                  <td className="num"><HoverMetric value={row.count} rows={detail} metric="count" /></td>
+                  <td className="num share"><CountRate part={row.shared_count} total={row.count} /></td>
+                  <td className="num final"><CountRate part={row.final_count} total={row.count} /></td>
+                  <td><RateBar percent={(row.credits / max) * 100} tone="credits"><HoverMetric value={row.credits} rows={detail} metric="credits" /></RateBar></td>
+                </tr>
+              );
+            })}
+            {!rows.length ? <tr><td colSpan={5} className="mtable-empty">이 기간에 만든 사람이 없습니다.</td></tr> : null}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }
 
@@ -577,17 +639,20 @@ export function WorkspaceUsageDashboard({
   const workspaceResult = useUsageResult<WorkspaceOption[]>(accountKey);
   const workspaces = workspaceResult.data ?? [];
   useLayoutEffect(() => () => { exportId.current++; }, [baseScopeKey]);
-  const [chartPeriodUnit, setChartPeriodUnit] = useState<UsagePeriodUnit>("week");
+  const [chartPeriodUnit, setChartPeriodUnit] = useState<UsagePeriodUnit>("recent");
   // ★기간을 표·통계·CSV 에도 적용할지(2026-09-23). 기본은 꺼짐 = 종전처럼 표는 전 기간, 차트만 기간별.
   //  켜면 상단 통계·멤버·프로젝트·모델·Yield·내보내기가 **차트와 같은 범위**를 본다.
   const [periodAppliesToAll, setPeriodAppliesToAll] = useState(false);
   const [chartAnchorDate, setChartAnchorDate] = useState(() => new Date());
   const [chartMetric, setChartMetric] = useState<Metric>("credits");
   const [chartModel, setChartModel] = useState("");
+  const [modelKept, setModelKept] = useState(false); // 전체 적용에서 기간만 풀었다 — 모델은 화면 전체에 남는다
   // 필터는 같은 권한·공간 안에서 유지한다. 이전 조회의 수치는 보관하지 않는다.
   const [filterModels, setFilterModels] = useState<string[] | null>(null);
   const [selectedWorker, setSelectedWorker] = useState<TeamWorkerRow | null>(null);
   const [selectedProject, setSelectedProject] = useState<TeamProjectRow | null>(null);
+  const [selectedGroup, setSelectedGroup] = useState<string | null>(null); // 그룹 id 또는 '그룹 없음' 줄의 id
+  const [memberPeriod, setMemberPeriod] = useState<"cycle" | "all">("cycle"); // 그룹별 한도와 합이 맞도록 기본은 이번 충전 기간
   const [loading, setLoading] = useState(true);
   // "" | "hf"(HF 호환 CSV) | "detail"(프로젝트 상세 보고서) — 한 번에 하나만 내려받는다.
   const [exporting, setExporting] = useState<"" | "hf" | "detail">("");
@@ -596,7 +661,7 @@ export function WorkspaceUsageDashboard({
   const [selectionScope, setSelectionScope] = useState(baseScopeKey);
   if (selectionScope !== baseScopeKey) {
     setSelectionScope(baseScopeKey);
-    setSelectedWorker(null); setSelectedProject(null); setChartModel("");
+    setSelectedWorker(null); setSelectedProject(null); setSelectedGroup(null); setChartModel(""); setModelKept(false);
     setFilterModels(null);
     setExporting(""); setExportError("");
   }
@@ -612,19 +677,22 @@ export function WorkspaceUsageDashboard({
   // 표·상단 통계·내보내기가 함께 쓰는 필터. 드릴은 늘 걸리고, 기간·모델은 '전체 적용'일 때만 걸린다.
   // 의존성도 실제로 걸리는 값만 — 꺼져 있을 때 차트 기간·모델을 바꾸면 같은 필터로 상단 사용량을 다시 읽었다(2026-10-03 점검 L3-3).
   const appliedRange = periodAppliesToAll ? chartRange : null;
-  const appliedModel = periodAppliesToAll ? chartModel : "";
+  const appliedModel = periodAppliesToAll || modelKept ? chartModel : "";
+  const applyToAll = (on: boolean) => { setPeriodAppliesToAll(on); setModelKept(false); };
+  const chooseModel = (model: string) => { setChartModel(model); if (!model) setModelKept(false); };
   const panelFilters = useMemo(() => ({
     workspaceId: workspaceId || undefined,
+    groupId: selectedGroup || undefined,
     ...(appliedRange
       ? {
           dateFrom: appliedRange.dateFrom,
           dateTo: appliedRange.dateTo,
           timeFrom: appliedRange.timeFrom,
           timeTo: appliedRange.timeTo,
-          model: appliedModel || undefined,
         }
       : {}),
-  }), [appliedModel, appliedRange, workspaceId]);
+    ...(appliedModel ? { model: appliedModel } : {}),
+  }), [appliedModel, appliedRange, selectedGroup, workspaceId]);
   const selectedProjectFilter = selectedProject
     ? selectedProject.project_id || "__none__"
     : undefined;
@@ -708,24 +776,76 @@ export function WorkspaceUsageDashboard({
     // 재조회 중에도 이전 스냅샷이 계속 표시된다(깜빡임 없음).
   }, [drillDisplayKey, drillTargetKey, panelFilters, reloadSignal, selectedCreatorFilter, selectedProjectFilter, workspaceId, showTable]);
 
+  // ── 크레딧 풀·그룹(한 번 읽어 카드·그룹 표·그래프가 같이 쓴다) ──
+  const credit = useCreditPlan(scope, workspaceId || undefined, reloadSignal, showTable);
+  const plan = mine ? null : credit.view;
+  const topupDay = plan?.pool?.topup_day ?? 1;
+  const cycle = plan?.cycle_start && plan.cycle_end ? { from: plan.cycle_start, to: plan.cycle_end } : null;
+  const groupInfo = plan?.groups?.find((group) => group.id === selectedGroup) ?? null;
+  const share = selectedWorker ? plan?.members?.find((member) => member.creator_uid === selectedWorker.creator_uid) : undefined;
+
+  // 고른 그룹이 그새 지워졌거나 그룹을 볼 수 없게 됐으면 푼다 — 두면 '그룹 없음' 이름으로 옛 그룹 값이 보인다
+  if (selectedGroup && !credit.loading && !groupInfo && selectedGroup !== plan?.unassigned?.group_id) setSelectedGroup(null);
+  // 고른 사람이 그새 다른 그룹으로 옮겨졌으면 사람을 푼다 — 두면 이 그룹 범위에 다른 그룹의 한도가 보인다
+  const shareGroup = share ? share.group_id ?? plan?.unassigned?.group_id : undefined;
+  // 멤버 목록이 한도보다 옛것이라 소속이 어긋난 채 골랐으면 다른 그룹의 한도를 쓰지 않는다(카드도 같은 규칙)
+  const personShare = selectedGroup && shareGroup !== selectedGroup ? undefined : share;
+  const lastShare = useRef<{ uid?: string | null; group?: string }>({});
+  useLayoutEffect(() => {
+    const previous = lastShare.current;
+    // 소속을 잠시 알 수 없으면(계정이 두 그룹으로 갈림) 앞에 알던 그룹을 남긴다 — 그 뒤에 옮겨진 것도 알아야 한다
+    lastShare.current = { uid: selectedWorker?.creator_uid, group: shareGroup ?? (previous.uid === selectedWorker?.creator_uid ? previous.group : undefined) };
+    if (selectedGroup && shareGroup && previous.uid === selectedWorker?.creator_uid
+      && previous.group !== shareGroup && shareGroup !== selectedGroup) setSelectedWorker(null);
+  }, [selectedGroup, selectedWorker, shareGroup]);
+
+  // 멤버 표의 '이번 기간' — 전체 적용이면 그 기간을, 충전 기간을 모르면(전체 공간·구서버) 전체 기간을 쓴다.
+  const memberCycle = !periodAppliesToAll && memberPeriod === "cycle" ? cycle : null;
+  const memberFilters = memberCycle ? {
+    workspaceId: workspaceId || undefined, groupId: selectedGroup || undefined, projectId: selectedProjectFilter,
+    dateFrom: memberCycle.from, dateTo: memberCycle.to, model: appliedModel || undefined,
+  } : null;
+  const memberKey = JSON.stringify([baseScopeKey, memberFilters]);
+  const memberResult = useUsageResult<TeamOverview>(memberKey);
+  useEffect(() => {
+    if (!memberFilters || showTable) return;
+    let active = true;
+    manageApi.teamOverview(memberFilters)
+      .then((response) => {
+        if (!active) return;
+        if (mismatch(response)) memberResult.fail(scopeError, true);
+        else memberResult.success(response);
+      })
+      .catch(reason => { if (active) memberResult.fail(describeUsageError(reason), denied(reason)); });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [memberKey, reloadSignal, showTable]);
+
+  // 그룹·사람을 고르면 위 그래프는 한도 기간마다 0부터 쌓은 사용량 — 첫 칸도 맞도록 그 기간 첫날부터 읽는다.
+  const daily = chartRange.bucket === "day";
+  const summing = Boolean(plan && daily && (selectedGroup || selectedWorker));
+  const limitPeriod = (selectedWorker ? personShare : null)?.limit_period ?? groupInfo?.limit_period ?? "month";
+  const trendFrom = summing ? periodStartDay(chartRange.dateFrom, limitPeriod, topupDay) : chartRange.dateFrom;
+
   // 기간·필터·워크스페이스가 바뀌면 이전 차트가 잘못된 데이터라 비우고 다시 그린다.
   // 반면 reloadSignal(30초 안전망)만 바뀐 재조회는 이전 데이터를 유지한 채 성공 시 교체 —
   // 매 주기 공백→재표시로 깜빡이던 문제 방지. 실패 시에도 이전 데이터 유지.
   const trendDisplayKey = JSON.stringify([
-    baseScopeKey, chartModel, chartRange.bucket, chartRange.dateFrom, chartRange.dateTo,
+    baseScopeKey, selectedGroup, chartModel, chartRange.bucket, trendFrom, chartRange.dateTo,
     chartRange.timeFrom, chartRange.timeTo, selectedCreatorFilter, selectedProjectFilter,
   ]);
   const chart = useUsageResult<TeamBucket[]>(trendDisplayKey);
   const trend = chart.data;
   const drillError = drillTargetKey && errorText(drill.error);
   const error = [...new Set([errorText(base.error), errorText(workspaceResult.error), exportError,
-    drillError, errorText(chart.error)].filter(Boolean))].join(" · ");
+    drillError, memberFilters ? errorText(memberResult.error) : "", errorText(chart.error)].filter(Boolean))].join(" · ");
   useEffect(() => {
     if (showTable) return;
     let active = true;
     manageApi.teamTimeseries(chartRange.bucket, {
       workspaceId: workspaceId || undefined,
-      dateFrom: chartRange.dateFrom,
+      groupId: selectedGroup || undefined,
+      dateFrom: trendFrom,
       dateTo: chartRange.dateTo,
       timeFrom: chartRange.timeFrom,
       timeTo: chartRange.timeTo,
@@ -746,46 +866,68 @@ export function WorkspaceUsageDashboard({
   const scopedOverview = overview && drillTargetKey ? drill.data : overview;
   const workerBreakdown = selectedProject ? scopedOverview : overview;
   const projectBreakdown = selectedWorker ? scopedOverview : overview;
-  const workerModelIndex = useMemo(
-    () => groupModelRows(workerBreakdown?.worker_models, (row) => row.creator_uid),
-    [workerBreakdown?.worker_models],
-  );
-  const projectModelIndex = useMemo(
-    () => groupModelRows(projectBreakdown?.project_models, (row) => row.project_id),
-    [projectBreakdown?.project_models],
-  );
-  const workerModels = (uid: string | null) => workerModelIndex.get(uid) || [];
-  const projectModels = (pid: string | null) => projectModelIndex.get(pid) || [];
-  const displayedTrend = useMemo(
-    () => trend ? fillUsageTrendBuckets(trend, chartRange) : [],
-    [chartRange, trend],
-  );
-  const maxTrend = Math.max(0, ...displayedTrend.map((row) => row[chartMetric] || 0));
-  const trendScaleMax = chartScaleMax(maxTrend);
-  const trendScaleTicks = Array.from({ length: 5 }, (_, index) => (
-    (trendScaleMax * (4 - index)) / 4
-  ));
+  const today = plan?.today ?? todayLocal();
+  // 오늘까지의 60일이면 축을 충전 기간 끝까지 늘려 소진 예상·남은 한도를 보인다
+  const axisTo = daily && chartPeriodUnit === "recent" && cycle && chartRange.dateTo >= today && cycle.to > chartRange.dateTo ? cycle.to : chartRange.dateTo;
+  const trendRows = useMemo(() => fillUsageTrendBuckets(trend ?? [], daily
+    ? { ...chartRange, start: new Date(`${trendFrom}T00:00:00`), end: new Date(`${axisTo}T00:00:00`) } : chartRange),
+  [axisTo, chartRange, daily, trend, trendFrom]);
+  const displayedTrend = daily ? trendRows.filter((row) => row.bucket >= chartRange.dateFrom) : trendRows;
+  const chartMessage = trend ? (trend.length ? "" : "선택 기간에 사용 기록이 없습니다.")
+    : chart.error ? t("사용량 추이를 불러오지 못했습니다.") : "사용량 계산 중";
+  const projection = plan?.history ? projectDepletion(plan.history, 7, plan.today) : null;
+  let trendTop: TrendTop | null = null, otherBasis = false;
+  if (summing) {
+    const sums = trend ? accumulateByPeriod(trendRows, limitPeriod, topupDay) : new Map<string, number>();
+    const quota = (selectedWorker ? personShare?.quota : groupInfo?.quota_total) ?? null;
+    const used = selectedWorker ? personShare?.used_period
+      : groupInfo ? groupInfo.used_period ?? groupInfo.used_month : plan?.unassigned?.used_month;
+    const now = sums.get(today);
+    // 모델·프로젝트로 좁힌 누적은 한도와 견줄 수 없다. 한도 장부가 이 그래프(MV 기록)와 다른 기준이면 남음 글자를 빼고 알린다.
+    const narrowed = Boolean(chartModel || selectedProject);
+    otherBasis = !narrowed && now != null && used != null && Math.round(now * 100) !== Math.round(used * 100); // 서버 값은 소수 둘째 자리
+    const limitStart = periodStartDay(today, limitPeriod, topupDay);
+    trendTop = {
+      kind: "sum", sums, starts: new Set([...sums.keys()].filter((day) => periodStartDay(day, limitPeriod, topupDay) === day)), limit: narrowed ? null : quota, limitLabel: `${periodUsageLabel(limitPeriod)} 한도`,
+      limitFrom: limitStart > chartRange.dateFrom ? limitStart : chartRange.dateFrom,
+      remaining: narrowed || otherBasis || now == null ? null : (selectedWorker ? personShare?.remaining : groupInfo?.remaining) ?? null,
+    };
+    if (limitStart > axisTo) trendTop.limit = null;
+  } else if (daily && plan?.pool) {
+    trendTop = { kind: "balance", history: plan.history ?? [], topups: plan.topups ?? [], projection };
+  }
+  const chargeDays = plan ? displayedTrend.map((row) => row.bucket).filter((day) => daily && periodStartDay(day, "month", topupDay) === day) : [];
   const drillFailed = Boolean(drillError && !scopedOverview);
   const drillPending = Boolean(drillTargetKey && !scopedOverview && !drillFailed);
   const scopedModels = scopedOverview?.by_model || [];
-  const scopedFolders = scopedOverview?.folder_efficiency || [];
   const maxModelCredits = Math.max(1, ...scopedModels.map((row) => row.credits));
   const modelCreditTotal = scopedModels.reduce((sum, row) => sum + row.credits, 0);
   const totals = scopedOverview?.totals;
   const selectedWorkspace = workspaces.find((item) => item.id === workspaceId);
   const workspaceLabels = workspaceCommandLabels(workspaces);
-  const paginationScope = baseScopeKey;
-  const detailPaginationScope = JSON.stringify([baseScopeKey, drillTargetKey]);
   // ★고른 축의 목록은 그대로 두고 **다른 축만 좁힌다**(2026-09-23, Jay 요청).
   //  멤버를 고르면 '프로젝트 사용량'이 그 멤버의 프로젝트별 사용량이 되고, 프로젝트를 고르면
   //  '멤버 사용량'이 그 프로젝트에 쓴 사람만 남는다. 고른 쪽 목록을 좁히면 다른 대상으로 갈아탈 수 없다.
-  const memberRows = workerBreakdown?.by_worker || [];
-  const projectRows = projectBreakdown?.by_project || [];
-  const memberPage = useUsagePagination(memberRows, selectedProject ? detailPaginationScope : paginationScope);
-  const projectPage = useUsagePagination(projectRows, selectedWorker ? detailPaginationScope : paginationScope);
-  const modelPage = useUsagePagination(scopedModels, detailPaginationScope);
-  const folderPage = useUsagePagination(scopedFolders, detailPaginationScope);
+  const memberOverview = memberCycle ? memberResult.data : credit.loading && !mine && !periodAppliesToAll && memberPeriod === "cycle" ? null : workerBreakdown;
+  const workerKey = selectedCreatorFilter ?? null;
+  const ranking = [...(overview?.by_worker || [])].sort((a, b) => b.credits - a.credits);
+  const rank = selectedWorker ? ranking.findIndex((row) => (row.creator_uid || "__none__") === workerKey) + 1 : 0;
 
+  const pickWorker = (row: TeamWorkerRow) => {
+    setSelectedWorker((row.creator_uid || "__none__") === workerKey ? null : row);
+    setSelectedProject(null);
+  };
+  const pickProject = (row: TeamProjectRow) => {
+    setSelectedProject((row.project_id || "__none__") === selectedProjectFilter ? null : row);
+    setSelectedWorker(null);
+  };
+  const pickGroup = (id: string) => {
+    if (selectedGroup === id) { setSelectedGroup(null); return; }
+    setSelectedGroup(id);
+    // 새 그룹에 없는(또는 그룹을 알 수 없는) 사람은 푼다 — 두면 빈 결과가 된다
+    if (shareGroup !== id) setSelectedWorker(null);
+  };
+  const clearAll = () => { clearDrill(); setSelectedGroup(null); applyToAll(false); setChartModel(""); };
   const clearDrill = () => {
     setSelectedWorker(null);
     setSelectedProject(null);
@@ -872,7 +1014,7 @@ export function WorkspaceUsageDashboard({
     </div>
   ) : null;
 
-  if (!showTable && !loading && !workspaces.length && !overview && !drillTargetKey && !periodAppliesToAll) {
+  if (!showTable && !loading && !workspaces.length && !overview && !drillTargetKey && !selectedGroup && !periodAppliesToAll) {
     return (
       <section className="usage-dashboard usage-empty">
         <header className="usage-head">
@@ -893,6 +1035,31 @@ export function WorkspaceUsageDashboard({
     );
   }
 
+  // 그룹 없음은 인원(지금 있는 사람)에 떠난 사람의 기록이 안 들어 분모로 못 쓴다
+  const memberTotal = selectedGroup ? groupInfo?.member_count : selectedWorkspace?.member_count;
+  // 그룹 인원은 계정 수, 생성한 멤버는 사람 수 — 한 사람의 계정이 여럿이거나 이어지지 않은 계정이 있으면 계정 수라고 적는다
+  const groupByAccount = Boolean(selectedGroup) && plan?.members?.filter((member) => member.group_id === selectedGroup).length !== memberTotal;
+  const personName = selectedWorker ? shortName(selectedWorker.creator_name, "이름 없는 멤버") : "";
+  const personTag = selectedWorker ? <span className="mtable-chip uv-person">{personName}</span> : null;
+  const groupTag = selectedGroup ? <GroupChip group={groupInfo} /> : null;
+  const projectTag = selectedProject ? <span className="mtable-chip">{shortName(selectedProject.project_name, "미분류")}</span> : null;
+  const periodTag = periodAppliesToAll ? <span className="uv-period-tag"><CalendarIcon />{chartRange.label}</span> : null;
+  const modelTag = appliedModel ? <span className="mtable-chip">{modelDisplayName(appliedModel)}</span> : null;
+  const tags = <>{personTag ?? groupTag}{projectTag}{modelTag}{periodTag}</>;
+  const wholePeriod = periodAppliesToAll ? "" : "전체 기간";
+  const crumbs = selectedGroup || drillTargetKey || modelTag || periodAppliesToAll ? (
+    <div className="uv-crumbs">
+      <b>보는 범위</b>
+      {groupTag ? <button type="button" aria-label="그룹 풀기" onClick={() => setSelectedGroup(null)}>{groupTag}<em>그룹</em><i>×</i></button> : null}
+      {personTag ? <button type="button" aria-label="멤버 풀기" onClick={() => setSelectedWorker(null)}>{personTag}<em>멤버</em><i>×</i></button> : null}
+      {projectTag ? <button type="button" aria-label="프로젝트 풀기" onClick={() => setSelectedProject(null)}>{projectTag}<em>프로젝트</em><i>×</i></button> : null}
+      {modelTag ? <button type="button" aria-label="모델 풀기" onClick={() => chooseModel("")}>{modelTag}<em>모델</em><i>×</i></button> : null}
+      {periodTag ? <button type="button" aria-label="기간 풀기" onClick={() => { setPeriodAppliesToAll(false); setModelKept(Boolean(chartModel)); }}>{periodTag}<i>×</i></button> : null}
+      <button type="button" className="uv-back" onClick={clearAll}>전체 보기로 돌아가기</button>
+    </div>
+  ) : null;
+  const pending = <div className="uv-box uv-wait">사용량 계산 중</div>;
+
   return (
     <section className="usage-dashboard">
       <header className="usage-head">
@@ -905,8 +1072,9 @@ export function WorkspaceUsageDashboard({
               value={workspaceId}
               onChange={(id) => onWorkspaceIdChange?.(id)}
             />
-            <p>
+            <div className="uv-head-lines"><p>
               {`${mine ? "내 기록" : `멤버 ${n(selectedWorkspace?.member_count ?? totals?.workers ?? 0)}명`} · ${periodAppliesToAll ? chartRange.label : "전체 기간"}`}
+              {selectedGroup ? ` · 그룹: ${groupInfo?.name ?? "그룹 없음"}` : ""}
               {selectedWorker ? ` · 인원: ${selectedWorker.creator_name || "이름 없는 멤버"}` : selectedProject ? ` · 프로젝트: ${selectedProject.project_name || "미분류"}` : ""}
             </p>
             {/* 워크스페이스 판은 생성 기록이 아니라 크레딧 조율이라 출처 줄을 숨긴다 */}
@@ -919,7 +1087,7 @@ export function WorkspaceUsageDashboard({
                   </span>
                 ) : null}
               </p>
-            )}
+            )}</div>
           </div>
         </div>
         <div className="usage-actions">
@@ -945,10 +1113,11 @@ export function WorkspaceUsageDashboard({
                       받은 CSV 가 다른 범위였던 적이 있다. 지금 나가는 조건을 그대로 보여 준다. */}
                   <div className="usage-export-scope">
                     {`담기는 범위 · ${periodAppliesToAll ? chartRange.label : "전체 기간"}`}
+                    {selectedGroup ? ` · 그룹 ${groupInfo?.name ?? "그룹 없음"}` : ""}
                     {selectedWorker ? ` · 인원 ${selectedWorker.creator_name || "이름 없는 멤버"}` : ""}
                     {selectedProject ? ` · 프로젝트 ${selectedProject.project_name || "미분류"}` : ""}
-                    {periodAppliesToAll && chartModel ? ` · 모델 ${modelDisplayName(chartModel)}` : ""}
-                    {!periodAppliesToAll ? " (기간을 담으려면 아래 차트의 '전체 적용'을 켜세요)" : ""}
+                    {appliedModel ? ` · 모델 ${modelDisplayName(appliedModel)}` : ""}
+                    {!periodAppliesToAll ? " (기간을 담으려면 그래프의 '화면 전체에'를 누르세요)" : ""}
                   </div>
                   <button type="button" role="menuitem" onClick={() => pickExport("hf")}>
                     <b>Export usage report</b>
@@ -968,16 +1137,17 @@ export function WorkspaceUsageDashboard({
       {showTable ? tableSlot : null}
 
       {error && <div className="usage-error">{error}</div>}
-      {!showTable && loading && !overview ? <div className="usage-loading">사용량 계산 중</div> : null}
+      {!showTable && loading && !overview && !filterModels ? <div className="usage-loading">사용량 계산 중</div> : null}
       {!showTable && mine && overview && totals && !totals.count ? (
         <div className="usage-scope-note">아직 보고된 내 기록이 없습니다. 에이전트가 연결·동기화되면 표시됩니다.</div>
       ) : null}
       {!showTable && !overview && base.error && periodAppliesToAll ? (
-        <button type="button" onClick={() => setPeriodAppliesToAll(false)}>{t("전체 적용 해제")}</button>
+        <button type="button" onClick={() => setPeriodAppliesToAll(false)}>{t("기간을 그래프에만 적용")}</button>
       ) : null}
-      {!showTable && !filterModels && drillTargetKey ? <DrillLabel project={selectedProject} worker={selectedWorker} onClear={clearDrill} /> : null}
+      {!showTable && !filterModels ? crumbs : null}
       {!showTable && filterModels ? (
-        <div className="usage-body">
+        <div className="usage-body mtable usage-view">
+          <div className="mtable-section-head"><b>요약</b>{tags}<span>{wholePeriod}</span></div>
           {totals && scopedOverview ? <div className="usage-overview">
             <UsageCreditRing
               rows={scopedOverview.by_output_type || []}
@@ -998,20 +1168,154 @@ export function WorkspaceUsageDashboard({
                 <span>최종 선택</span><strong>{n(totals.final_count)}</strong>
                 <em>생성의 {percent(totals.final_count, totals.count)}%</em>
               </div>
-              {mine
+              {selectedWorker && rank
+                ? (
+                  <div>
+                    <span>크레딧 순위</span><strong>{rank}위<small> / {ranking.length}명</small></strong>
+                    <em>{`${selectedGroup ? groupInfo?.name ?? "그룹 없음" : "워크스페이스"}의 ${percent(ranking[rank - 1].credits, overview?.totals.credits ?? 0)}%`}</em>
+                  </div>
+                ) : mine
                 ? <div><span>프로젝트</span><strong>{n(totals.projects)}</strong></div>
                 : (
                   // 머리의 '멤버 N명'은 공간 멤버, 여기는 생성 기록이 있는 사람 — 두 수가 달라 보이던 혼동을 한 칸에 함께 적는다
                   <div>
                     <span>생성한 멤버</span>
-                    <strong>{n(totals.workers)}{selectedWorkspace?.member_count ? <small> / {n(selectedWorkspace.member_count)}명</small> : null}</strong>
+                    <strong>{n(totals.workers)}{memberTotal ? <small> / {groupByAccount ? `계정 ${n(memberTotal)}개` : `${n(memberTotal)}명`}</small> : null}</strong>
                     <em>1인 평균 {totals.workers ? n(totals.count / totals.workers) : "0"}개</em>
                   </div>
                 )}
               <div><span>사용 모델</span><strong>{n(totals.models)}</strong></div>
               <div><span>생성당 평균 크레딧</span><strong>{totals.count ? credits(totals.credits / totals.count) : "0"}</strong></div>
             </div>
-          </div> : null}
+          </div> : drillPending || (loading && !overview) ? pending : null}
+
+          {/* 크레딧 풀 — 그룹·사람을 고르면 그 몫. 워크스페이스를 고른 때만. */}
+          <CreditPoolSection
+            scope={scope}
+            view={credit.view}
+            error={credit.error}
+            groupId={selectedGroup}
+            person={selectedWorker ? { uid: selectedWorker.creator_uid, name: personName } : null}
+            tags={selectedWorker ? personShare ? <GroupChip group={plan?.groups?.find((group) => group.id === personShare.group_id) ?? null} /> : null : groupTag}
+          />
+
+          {/* 일반 멤버는 본인 한 명뿐이라 그룹·멤버 표를 뺀다 */}
+          {!mine ? (
+            <div className={`uv-pair uv-people${plan?.groups ? "" : " single"}`}>
+              {plan?.groups ? (
+                <GroupLimitTable view={plan} selected={selectedGroup} onPick={pickGroup}
+                  focusGroup={personShare ? personShare.group_id ?? plan.unassigned?.group_id ?? null : undefined} />
+              ) : null}
+              <div className="uv-part">
+                <div className="mtable-section-head">
+                  <b>멤버 사용량</b>{groupTag}{projectTag}{modelTag}{periodTag}
+                  <span>{memberOverview ? `${memberOverview.by_worker.length}명 · ` : ""}{selectedWorker ? "다시 누르면 풀립니다" : "누르면 그 사람만 봅니다"}</span>
+                  {!periodAppliesToAll && cycle ? (
+                    <div className="uv-seg small" role="group" aria-label="멤버 사용량 기간">
+                      <button type="button" className={memberPeriod === "cycle" ? "on" : ""} aria-pressed={memberPeriod === "cycle"} onClick={() => setMemberPeriod("cycle")}>{`이번 기간 ${dayRange(cycle.from, cycle.to)}`}</button>
+                      <button type="button" className={memberPeriod === "all" ? "on" : ""} aria-pressed={memberPeriod === "all"} onClick={() => setMemberPeriod("all")}>전체 기간</button>
+                    </div>
+                  ) : null}
+                </div>
+                {memberOverview ? <MemberUsageTable overview={memberOverview} selected={workerKey} onPick={pickWorker} />
+                  : (memberCycle ? memberResult.error : base.error || drillFailed) ? <div className="uv-box uv-wait error">사용량을 불러오지 못했습니다.</div> : pending}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="uv-part">
+            <div className="mtable-section-head">
+              <b>{trendTop?.kind === "sum" ? "누적 사용 · 날마다 쓴 크레딧" : trendTop ? "잔액 · 날마다 쓴 크레딧" : "기간별 사용량"}</b>
+              {personTag ?? groupTag}{projectTag}
+              {trendTop?.kind === "balance" && projection ? <span className="credit-warn-pill">{`최근 7일 하루 평균 ${n(projection.perDay)}`}</span> : null}
+              {trendTop?.kind === "sum" ? (
+                <span>
+                  {limitPeriod === "day" ? "날마다 0부터 다시 쌓입니다" : limitPeriod === "week" ? "월요일마다 0부터 다시 쌓입니다" : "충전일마다 0부터 다시 쌓입니다"}
+                  {otherBasis ? " · 이 그래프는 MV 생성 기록 기준이라 위 사용량과 다를 수 있습니다" : ""}
+                </span>
+              ) : null}
+            </div>
+            <div className={`uv-box uv-trend${periodAppliesToAll ? " lit" : ""}`}>
+              <div className="uv-tools">
+                <div>
+                  <label>기간</label>
+                  <UsagePeriodPicker
+                    unit={chartPeriodUnit}
+                    anchorDate={chartAnchorDate}
+                    onUnitChange={setChartPeriodUnit}
+                    onDateChange={setChartAnchorDate}
+                  />
+                </div>
+                <div>
+                  <label>모델</label>
+                  <select value={chartModel} onChange={(event) => chooseModel(event.target.value)} aria-label="그래프 모델 필터">
+                    <option value="">모든 모델</option>
+                    {(!chartModel || filterModels.includes(chartModel) ? filterModels : [chartModel, ...filterModels]).map((model) => (
+                      <option key={model} value={model}>{modelDisplayName(model)}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="uv-seg" role="group" aria-label="막대 값">
+                  <button type="button" className={chartMetric === "credits" ? "on" : ""} aria-pressed={chartMetric === "credits"} onClick={() => setChartMetric("credits")}>크레딧</button>
+                  <button type="button" className={chartMetric === "count" ? "on" : ""} aria-pressed={chartMetric === "count"} onClick={() => setChartMetric("count")}>생성 수</button>
+                </div>
+                <div className="uv-apply">
+                  <label>이 기간을</label>
+                  <div className="uv-seg" role="group" aria-label="기간을 적용할 곳">
+                    <button type="button" className={periodAppliesToAll ? "" : "on"} aria-pressed={!periodAppliesToAll} onClick={() => applyToAll(false)}>그래프에만</button>
+                    <button type="button" className={periodAppliesToAll ? "on" : ""} aria-pressed={periodAppliesToAll} onClick={() => applyToAll(true)}>화면 전체에</button>
+                  </div>
+                  <label>적용</label>
+                </div>
+              </div>
+              <div className="uv-scope">
+                {crumbs}
+                <span>{!periodAppliesToAll ? "지금은 아래 그래프만 이 기간입니다. 다른 칸은 제목 옆에 적힌 기간입니다."
+                  : mine ? "요약 · 모델 · 프로젝트 · 내려받기가 모두 이 기간입니다."
+                    : `요약 · 멤버 · 모델 · 프로젝트 · 내려받기가 모두 이 기간입니다.${cycle ? ` 크레딧 풀과 그룹별 한도는 충전 기간(${dayRange(cycle.from, cycle.to)}) 그대로입니다.` : ""}`}</span>
+              </div>
+              {trendTop ? <div className="uv-plot-head">{trendTop.kind === "balance" ? "워크스페이스 잔액" : selectedWorker ? `${personName} 누적 사용` : "그룹 누적 사용"}</div> : null}
+              <UsageTrendChart rows={displayedTrend} unit={chartPeriodUnit} metric={chartMetric} top={trendTop}
+                chargeDays={chargeDays} today={today} message={chartMessage} />
+            </div>
+          </div>
+
+          {overview ? (
+            <div className="uv-pair uv-work">
+              <div className="uv-part">
+                <div className="mtable-section-head"><b>모델 크레딧</b>{tags}<span>{wholePeriod}</span></div>
+                {drillFailed ? <div className="uv-box uv-wait error">{drillError}</div> : drillPending ? pending : (
+                  <div className="mtable-scroll uv-scroll usage-model-list">
+                    <div className="uv-model-head"><span>모델</span><i /><span>크레딧</span><span>비중</span></div>
+                    {scopedModels.map((row) => (
+                      <HoverDetail
+                        key={row.model}
+                        className="usage-model-row"
+                        detail={(
+                          <>
+                            <strong className="usage-tooltip-title">{modelDisplayName(row.model)}</strong>
+                            <span><b>크레딧</b><em>{credits(row.credits)}</em></span>
+                            <span><b>전체의</b><em>{percent(row.credits, modelCreditTotal)}%</em></span>
+                            <span><b>생성 수</b><em>{n(row.count)}개</em></span>
+                            <span><b>생성당</b><em>{row.count ? credits(row.credits / row.count) : "0"} 크레딧</em></span>
+                          </>
+                        )}
+                      >
+                        <span>{modelDisplayName(row.model)}</span><i><b style={{ width: `${(row.credits / maxModelCredits) * 100}%` }} /></i>
+                        <em>{credits(row.credits)}</em><small>{percent(row.credits, modelCreditTotal)}%</small>
+                      </HoverDetail>
+                    ))}
+                    {!scopedModels.length ? <div className="usage-inline-state">표시할 모델 사용량이 없습니다.</div> : null}
+                  </div>
+                )}
+              </div>
+              <div className="uv-part">
+                <div className="mtable-section-head"><b>프로젝트 사용량 · Yield</b>{personTag ?? groupTag}{modelTag}{periodTag}<span>{wholePeriod ? `${wholePeriod} · ` : ""}펼치면 에피소드 / 시퀀스</span></div>
+                {projectBreakdown ? <ProjectUsageTable overview={projectBreakdown} selected={selectedProjectFilter ?? null} onPick={pickProject} />
+                  : drillFailed ? <div className="uv-box uv-wait error">{drillError}</div> : pending}
+              </div>
+            </div>
+          ) : null}
 
           {/* 거래 원장 — 실제로 오간 크레딧. ★위 고리·격자(생성물 집계)와 **더하면 안 된다**:
               저쪽은 생성물별 실제 또는 견적이고 이쪽은 거래 기록이다. **환불은 여기서만 반영된다**
@@ -1019,12 +1323,9 @@ export function WorkspaceUsageDashboard({
               후보가 하나뿐인 환불이 97크레딧어치였다 — 거래 후보 분석 기준). 프로젝트·작업자를 고르면 **선택 즉시** 숨긴다:
               상단 카드는 드릴 응답이 아니라 기본 overview 를 읽어서, 서버가 주는 null 만으로는
               안 사라진다(코덱스 리뷰). */}
-          {!drillTargetKey && overview?.ledger ? (
-            <div className="usage-card">
-              <div className="usage-card-head">
-                <h3>{mine ? "내 거래" : "팀 거래"} 사용 현황</h3>
-                <span>수집된 거래 기준</span>
-              </div>
+          {!drillTargetKey && !selectedGroup && overview?.ledger ? (
+            <div className="uv-part">
+              <div className="mtable-section-head"><b>{mine ? "내 거래" : "팀 거래"} 사용 현황</b>{periodTag}<span>수집된 거래 기준</span></div>
               {/* 공간을 몰라 합계에 못 넣은 거래는 넷째 칸으로 — 그 공간 것이라는 뜻이 아니라 '위 합계에 안 듦'을 함께 적는다 */}
               <div className={`usage-stat-grid usage-ledger-grid${overview.ledger.unknown_workspace?.count ? " cols-4" : ""}`}>
                 <div><span>크레딧 사용</span><strong>{credits(overview.ledger.spend)}</strong></div>
@@ -1045,240 +1346,6 @@ export function WorkspaceUsageDashboard({
               </div>
             </div>
           ) : null}
-
-          {/* 크레딧 풀·그룹 한도·잔액 추이 — 고리·통계 격자 바로 아래(Jay 2026-09-10). 워크스페이스를 고른 때만. */}
-          <CreditPoolSection
-            scope={scope}
-            workspaceId={workspaceId || undefined}
-            reloadSignal={reloadSignal}
-            focusMember={selectedWorker ? { uid: selectedWorker.creator_uid, name: selectedWorker.creator_name } : null}
-          />
-
-          {overview && <div className={`usage-two-columns${mine ? " single" : ""}`}>
-            {/* 일반 멤버는 본인 한 명뿐이라 멤버 카드를 빼고 모델 카드를 한 줄 전체로 */}
-            {!mine && (
-            <div className="usage-card">
-              <div className="usage-card-head">
-                <h3>멤버 사용량</h3>
-                {selectedProject ? <DrillLabel project={selectedProject} worker={null} onClear={clearDrill} /> : null}
-                <span>{memberRows.length}명</span>
-              </div>
-              <div className="usage-table-scroll">
-                <table className="usage-table usage-metrics">
-                  <thead><tr><th>멤버</th><th><Metric>생성</Metric></th><th className="share"><Metric>공유</Metric></th><th><Metric>최종</Metric></th><th className="group-left">크레딧</th></tr></thead>
-                  <tbody>{memberPage.items.map((row) => (
-                    <tr key={row.creator_uid || "unknown"} onClick={() => { setSelectedWorker(row); setSelectedProject(null); }}>
-                      <td>{shortName(row.creator_name, "이름 없는 멤버")}</td>
-                      <td><Metric><HoverMetric value={row.count} rows={workerModels(row.creator_uid)} metric="count" /></Metric></td>
-                      <td className="share"><Metric pct={row.shared_count ? percent(row.shared_count, row.count) : null}>{sharedText(row.shared_count)}</Metric></td>
-                      <td className={row.final_count ? "final" : "zero"}><Metric pct={row.final_count ? percent(row.final_count, row.count) : null}>{n(row.final_count)}</Metric></td>
-                      <td className="group-left"><HoverMetric value={row.credits} rows={workerModels(row.creator_uid)} metric="credits" /></td>
-                    </tr>
-                  ))}</tbody>
-                </table>
-              </div>
-              <UsagePagination
-                label="멤버 사용량"
-                page={memberPage.page}
-                pageSize={memberPage.pageSize}
-                totalPages={memberPage.totalPages}
-                onPageChange={memberPage.setPage}
-                onPageSizeChange={memberPage.setPageSize}
-              />
-            </div>
-            )}
-            <div className="usage-card">
-              <div className="usage-card-head">
-                <div><h3>모델 크레딧</h3><DrillLabel project={selectedProject} worker={selectedWorker} onClear={clearDrill} /></div>
-              </div>
-              <div className="usage-model-list">
-                {drillPending && <div className="usage-inline-state">선택한 사용량 계산 중</div>}
-                {drillFailed && <div className="usage-inline-state error">{drillError}</div>}
-                {!drillPending && !drillFailed && modelPage.items.map((row) => (
-                  <HoverDetail
-                    key={row.model}
-                    className="usage-model-row"
-                    detail={(
-                      <>
-                        <strong className="usage-tooltip-title">{modelDisplayName(row.model)}</strong>
-                        <span><b>크레딧</b><em>{credits(row.credits)}</em></span>
-                        <span><b>전체의</b><em>{percent(row.credits, modelCreditTotal)}%</em></span>
-                        <span><b>생성 수</b><em>{n(row.count)}개</em></span>
-                        <span><b>생성당</b><em>{row.count ? credits(row.credits / row.count) : "0"} 크레딧</em></span>
-                      </>
-                    )}
-                  >
-                    <span>{modelDisplayName(row.model)}</span><i><b style={{ width: `${(row.credits / maxModelCredits) * 100}%` }} /></i>
-                    <em>{credits(row.credits)}</em><small>{percent(row.credits, modelCreditTotal)}%</small>
-                  </HoverDetail>
-                ))}
-                {!drillPending && !drillFailed && !modelPage.items.length && (
-                  <div className="usage-inline-state">표시할 모델 사용량이 없습니다.</div>
-                )}
-              </div>
-              <UsagePagination
-                label="모델 크레딧"
-                page={modelPage.page}
-                pageSize={modelPage.pageSize}
-                totalPages={modelPage.totalPages}
-                onPageChange={modelPage.setPage}
-                onPageSizeChange={modelPage.setPageSize}
-              />
-            </div>
-          </div>}
-
-          {overview && <div className="usage-two-columns">
-            <div className="usage-card">
-              <div className="usage-card-head">
-                <h3>프로젝트 사용량</h3>
-                {selectedWorker ? <DrillLabel project={null} worker={selectedWorker} onClear={clearDrill} /> : null}
-                <span>{projectRows.length}개</span>
-              </div>
-              <div className="usage-table-scroll">
-                <table className="usage-table usage-metrics">
-                  <thead><tr><th>프로젝트</th><th><Metric>생성</Metric></th><th className="share"><Metric>공유</Metric></th><th><Metric>최종</Metric></th><th className="group-left">크레딧</th></tr></thead>
-                  <tbody>{projectPage.items.map((row) => (
-                    <tr key={row.project_id || "none"} onClick={() => { setSelectedProject(row); setSelectedWorker(null); }}>
-                      <td>{shortName(row.project_name, "미분류")}</td>
-                      <td><Metric><HoverMetric value={row.count} rows={projectModels(row.project_id)} metric="count" /></Metric></td>
-                      <td className="share"><Metric pct={row.shared_count ? percent(row.shared_count, row.count) : null}>{sharedText(row.shared_count)}</Metric></td>
-                      <td className={row.final_count ? "final" : "zero"}><Metric pct={row.final_count ? percent(row.final_count, row.count) : null}>{n(row.final_count)}</Metric></td>
-                      <td className="group-left"><HoverMetric value={row.credits} rows={projectModels(row.project_id)} metric="credits" /></td>
-                    </tr>
-                  ))}</tbody>
-                </table>
-              </div>
-              <UsagePagination
-                label="프로젝트 사용량"
-                page={projectPage.page}
-                pageSize={projectPage.pageSize}
-                totalPages={projectPage.totalPages}
-                onPageChange={projectPage.setPage}
-                onPageSizeChange={projectPage.setPageSize}
-              />
-            </div>
-            <div className="usage-card">
-              <div className="usage-card-head">
-                <div><h3>Yield</h3><DrillLabel project={selectedProject} worker={selectedWorker} onClear={clearDrill} /></div>
-              </div>
-              <div className="usage-table-scroll">
-                <table className="usage-table usage-folder-table">
-                  <thead><tr>
-                    <th>프로젝트</th><th>에피소드</th><th>시퀀스</th><th>생성</th><th className="share">공유</th><th>최종</th>
-                    <th className="group-left share">공유 %</th><th>최종 %</th>
-                  </tr></thead>
-                  <tbody>
-                    {drillPending && <tr><td colSpan={8} className="usage-inline-state">선택한 사용량 계산 중</td></tr>}
-                    {drillFailed && <tr><td colSpan={8} className="usage-inline-state error">{drillError}</td></tr>}
-                    {!drillPending && !drillFailed && folderPage.items.map((row) => {
-                      const levels = splitUsageFolderPath(row.folder_path);
-                      return (
-                        <tr key={`${row.project_id || "none"}:${row.folder_path}`}>
-                          <td>{shortName(row.project_name, "미분류")}</td>
-                          <td>{shortName(row.episode, levels.episode)}</td>
-                          <td>{shortName(row.scene, levels.scene)}</td>
-                          <td>{n(row.count)}</td>
-                          <td className="share">{sharedText(row.shared_count)}</td>
-                          <td className={row.final_count ? "" : "zero"}>{n(row.final_count)}</td>
-                          <td className="group-left"><RatePill part={row.shared_count} total={row.count} kind="share" /></td>
-                          <td><RatePill part={row.final_count} total={row.count} kind="final" rate={row.yield_percent ?? row.final_rate_tenths * 10} /></td>
-                        </tr>
-                      );
-                    })}
-                    {!drillPending && !drillFailed && !folderPage.items.length && (
-                      <tr><td colSpan={8} className="usage-inline-state">표시할 Yield 데이터가 없습니다.</td></tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              <UsagePagination
-                label="Yield"
-                page={folderPage.page}
-                pageSize={folderPage.pageSize}
-                totalPages={folderPage.totalPages}
-                onPageChange={folderPage.setPage}
-                onPageSizeChange={folderPage.setPageSize}
-              />
-            </div>
-          </div>}
-
-          <div className="usage-card usage-chart-card">
-            <div className="usage-card-head">
-              <div><h3>기간별 사용량</h3><DrillLabel project={selectedProject} worker={selectedWorker} onClear={clearDrill} /></div>
-              <div className="usage-chart-filters">
-                <UsagePeriodPicker
-                  unit={chartPeriodUnit}
-                  anchorDate={chartAnchorDate}
-                  onUnitChange={setChartPeriodUnit}
-                  onDateChange={setChartAnchorDate}
-                />
-                {/* 켜면 위쪽 표·통계와 내려받는 CSV 도 이 기간만 본다. 기본은 꺼짐(표는 전 기간). */}
-                <label className="usage-period-all" title="켜면 위 표·통계·내려받기도 이 기간만 봅니다">
-                  <input
-                    type="checkbox"
-                    checked={periodAppliesToAll}
-                    onChange={(event) => setPeriodAppliesToAll(event.target.checked)}
-                  />
-                  전체 적용
-                </label>
-                <select value={chartModel} onChange={(event) => setChartModel(event.target.value)} aria-label="그래프 모델 필터">
-                  <option value="">모든 모델</option>
-                  {filterModels.map((model) => (
-                    <option key={model} value={model}>{modelDisplayName(model)}</option>
-                  ))}
-                </select>
-                <div className="usage-segmented">
-                  <button className={chartMetric === "credits" ? "on" : ""} onClick={() => setChartMetric("credits")}>크레딧</button>
-                  <button className={chartMetric === "count" ? "on" : ""} onClick={() => setChartMetric("count")}>생성 수</button>
-                </div>
-              </div>
-            </div>
-            <div className={`usage-chart unit-${chartPeriodUnit}`}>
-              <div className="usage-chart-scale" aria-hidden="true">
-                {trendScaleTicks.map((tick, index) => (
-                  <div key={`${index}-${tick}`}>
-                    <span>{trendScaleMax
-                      ? (chartMetric === "credits" ? credits(tick) : n(tick))
-                      : index === trendScaleTicks.length - 1 ? "0" : ""}</span>
-                    <i />
-                  </div>
-                ))}
-              </div>
-              <div className="usage-chart-bars">
-                {displayedTrend.map((row, index) => {
-                  const value = row[chartMetric] || 0;
-                  const day = dayInfo(row.bucket);
-                  const label = formatUsageTrendBucket(row.bucket, chartPeriodUnit);
-                  // 막대 하나 = 한 칸 — 값은 늘 보이고, 올리면 크레딧·생성 수·생성당·기간 누적
-                  const running = displayedTrend.slice(0, index + 1).reduce((sum, item) => sum + (item.credits || 0), 0);
-                  return (
-                    <HoverDetail
-                      key={row.bucket}
-                      className={`usage-chart-col${day?.today ? " today" : ""}${day?.future ? " future" : ""}`}
-                      detail={(
-                        <>
-                          <strong className="usage-tooltip-title">{day ? `${row.bucket.slice(5, 7).replace(/^0/, "")}월 ${row.bucket.slice(8, 10).replace(/^0/, "")}일 (${day.weekday})` : label}{day?.today ? " · 오늘" : ""}</strong>
-                          <span><b>크레딧</b><em>{credits(row.credits || 0)}</em></span>
-                          <span><b>생성 수</b><em>{n(row.count || 0)}개</em></span>
-                          <span><b>생성당 크레딧</b><em>{row.count ? credits((row.credits || 0) / row.count) : "—"}</em></span>
-                          <span><b>기간 누적</b><em>{credits(running)} 크레딧</em></span>
-                        </>
-                      )}
-                    >
-                      <span>{value ? (chartMetric === "credits" ? credits(value) : n(value)) : ""}</span>
-                      <i style={{ height: `${trendScaleMax ? Math.max(value ? 3 : 0, (value / trendScaleMax) * 100) : 0}%` }} />
-                      <em>
-                        {showUsageTrendLabel(chartPeriodUnit, index, displayedTrend.length) ? label : ""}
-                        {day && chartPeriodUnit === "week" ? <small>{day.today ? "오늘" : day.weekday}</small> : null}
-                      </em>
-                    </HoverDetail>
-                  );
-                })}
-                {trend && !trend.length && <div className="usage-no-data">선택 기간에 사용 기록이 없습니다.</div>}
-              </div>
-            </div>
-          </div>
-
         </div>
       ) : null}
     </section>

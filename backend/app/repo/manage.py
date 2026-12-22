@@ -893,16 +893,35 @@ def record_export(gen_id: str, dest_path: str, project_id: Optional[str] = None)
         )
 
 
-def export_records(gen_ids: "list[str] | set[str]") -> dict[str, tuple[str, str]]:
+def export_records(
+    gen_ids: "list[str] | set[str]",
+    *,
+    project_id: Optional[str] = None,
+    allow_unattributed: bool = False,
+) -> dict[str, tuple[str, str]]:
     """이 PC 의 저장 대장에서 gen_id → (마지막 저장 경로, 저장 시각 UTC). 완료 탭 표의 '저장한 때'는 여기서 온다
     (저장 이력 list_exports 는 최근 20건뿐이라 대상 수백 건을 못 채운다)."""
     ids = list(dict.fromkeys(g for g in (gen_ids or []) if g))
+    if not ids:
+        return {}
+    scope = ""
+    scope_args = []
+    if project_id is not None:
+        # 권위 목록에서 현재 대상으로 확인한 ID만 프로젝트 미상 기록을 쓸 수 있다.
+        legacy = "1=1" if allow_unattributed else (
+            "EXISTS (SELECT 1 FROM generation g WHERE g.id=fe.gen_id AND g.project_id=? AND g.deleted_at IS NULL)"
+        )
+        scope = f" AND (fe.project_id=? OR (fe.project_id IS NULL AND {legacy}))"
+        scope_args = [project_id] if allow_unattributed else [project_id, project_id]
     out: dict[str, tuple[str, str]] = {}
     with get_connection() as conn:
         _ensure_schema(conn)
         for id_batch in _batched(ids):
             ph = ",".join("?" * len(id_batch))
-            for r in conn.execute(f"SELECT gen_id, dest_path, exported_at FROM final_export WHERE gen_id IN ({ph})", list(id_batch)):
+            for r in conn.execute(
+                f"SELECT gen_id, dest_path, exported_at FROM final_export fe WHERE gen_id IN ({ph})" + scope,
+                [*id_batch, *scope_args],
+            ):
                 out[r["gen_id"]] = (r["dest_path"], r["exported_at"])
     return out
 
@@ -959,16 +978,15 @@ def drop_old_exports(dest_paths: "list[str]") -> None:
 
 
 def list_exports(project_id: str, limit: int = 20) -> list[dict[str, Any]]:
-    """이 프로젝트의 저장 이력(대장) — 최근 limit 개만. dest 파일 존재 확인(UNC stat)은
-    라우터가 이 범위에서만 수행한다(이력이 쌓여도 네트워크 stat 폭주 방지).
+    """프로젝트의 최근 저장 이력. 완료 탭은 현재 대상을 거른 뒤 상한을 적용한다.
     project_id 컬럼 우선, 옛 행(NULL)은 generation 조인 폴백 — 위임 모드 팀원 생성물 이력 보존."""
     with get_connection() as conn:
         _ensure_schema(conn)
         rows = conn.execute(
             "SELECT fe.gen_id, fe.dest_path, fe.exported_at FROM final_export fe "
             "LEFT JOIN generation g ON g.id=fe.gen_id "
-            "WHERE (fe.project_id=?) "
-            "   OR (fe.project_id IS NULL AND g.project_id=? AND g.deleted_at IS NULL) "
+            "WHERE ((fe.project_id=?) "
+            "   OR (fe.project_id IS NULL AND g.project_id=? AND g.deleted_at IS NULL)) "
             "ORDER BY fe.exported_at DESC LIMIT ?",
             (project_id, project_id, limit),
         ).fetchall()

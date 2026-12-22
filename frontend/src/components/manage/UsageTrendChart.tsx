@@ -1,0 +1,243 @@
+// 사용량 추이 — 위: 잔액 선(전체) 또는 누적 사용(그룹·사람), 아래: 쓴 크레딧 막대. 두 그래프가 같은 날짜 축을 쓴다(Jay 2026-12-22 시안).
+import { type KeyboardEvent, type MouseEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import { balanceTip, type BalancePoint, chartScaleMax, type CreditTopup, dayDiff, type Depletion, shortDay } from "../../lib/creditPlan";
+import { formatCredits, roundCredits } from "../../lib/formatCredits";
+import { formatUsageTrendBucket, type UsagePeriodUnit, type UsageTrendRowLike } from "../../lib/usagePeriod";
+
+export type TrendTop =
+  | { kind: "balance"; history: BalancePoint[]; topups: CreditTopup[]; projection: Depletion | null }
+  | { kind: "sum"; sums: Map<string, number>; /** 한도 기간의 첫날들 */ starts: Set<string>; limit: number | null; limitLabel: string; limitFrom: string; remaining: number | null };
+
+const n = (value: number) => formatCredits(roundCredits(value || 0));
+const WEEKDAYS = "일월화수목금토";
+const weekday = (day: string) => WEEKDAYS[new Date(`${day}T00:00:00Z`).getUTCDay()];
+const LEFT = 66, RIGHT = 18, TOP = 58, TOP_H = 190, GAP = 44, BAR_H = 110;
+
+function Ticks({ max, y, x2 }: { max: number; y: (value: number) => number; x2: number }) {
+  return <>{[0, 0.25, 0.5, 0.75, 1].map((ratio) => (
+    <g key={ratio}>
+      <line className="grid" x1={LEFT} x2={x2} y1={y(max * ratio)} y2={y(max * ratio)} />
+      <text className="axis" x={LEFT - 10} y={y(max * ratio) + 4} textAnchor="end">{n(max * ratio)}</text>
+    </g>
+  ))}</>;
+}
+
+function Pill({ x, y, width, className, children }: { x: number; y: number; width: number; className: string; children: string }) {
+  return <g className={className}><rect x={x} y={y} width={width} height={20} rx={10} /><text x={x + width / 2} y={y + 14} textAnchor="middle">{children}</text></g>;
+}
+
+export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, message }: {
+  /** 빈 칸 없이 이어진 버킷(시각 단위면 시각, 아니면 날짜) */
+  rows: UsageTrendRowLike[];
+  unit: UsagePeriodUnit;
+  metric: "credits" | "count";
+  top: TrendTop | null;
+  chargeDays: string[];
+  today: string;
+  /** 막대가 없을 때의 안내(계산 중·실패·기록 없음) */
+  message: string;
+}) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const tipId = useId();
+  const [width, setWidth] = useState(1000);
+  const [hover, setHover] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const element = wrap.current;
+    if (!element) return;
+    const measure = () => { if (element.clientWidth) setWidth(element.clientWidth); };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const daily = rows.length > 0 && !rows[0].bucket.includes("T");
+  const indexOf = new Map(rows.map((row, index) => [row.bucket, index]));
+  const right = width - RIGHT;
+  const column = (right - LEFT) / Math.max(1, rows.length);
+  const x = (index: number) => LEFT + (index + 0.5) * column;
+  const todayIndex = daily ? indexOf.get(today) ?? -1 : -1;
+  const isFuture = (index: number) => daily && rows[index].bucket > today;
+
+  // ── 위 그래프 ──
+  const points = !top ? [] : top.kind === "balance"
+    ? top.history.filter((point) => indexOf.has(point.day)).map((point) => ({ day: point.day, value: point.credits }))
+    : rows.filter((row, index) => !isFuture(index) && top.sums.has(row.bucket)).map((row) => ({ day: row.bucket, value: top.sums.get(row.bucket)! }));
+  const limit = top?.kind === "sum" ? top.limit : null;
+  const topMax = chartScaleMax(Math.max(0, limit ?? 0, ...points.map((point) => point.value))) || 1000;
+  const yTop = (value: number) => TOP + (1 - Math.max(0, value) / topMax) * TOP_H;
+  const px = (day: string) => x(indexOf.get(day)!);
+  // 누적은 한도 기간마다 0부터라 기간 첫날에 선을 끊는다. 잔액은 하루 넘게 확인이 없던 곳만 점선으로 잇는다.
+  const segments: { day: string; value: number }[][] = [];
+  points.forEach((point, index) => {
+    if (!index || (top?.kind === "sum" && top.starts.has(point.day))) segments.push([]);
+    segments[segments.length - 1].push(point);
+  });
+  const gaps = top?.kind === "balance"
+    ? points.slice(1).map((to, index) => ({ from: points[index], to })).filter(({ from, to }) => dayDiff(from.day, to.day) > 1) : [];
+  const last = points[points.length - 1];
+  const projection = top?.kind === "balance" && last && last.day === top.history[top.history.length - 1].day ? top.projection : null;
+  const axisEnd = rows[rows.length - 1]?.bucket ?? "";
+  const projectionEnd = projection && daily && last && axisEnd > last.day ? (projection.depleteDay < axisEnd ? projection.depleteDay : axisEnd) : null;
+  let previousX = -Infinity, previousRow = 1;
+  const topups = top?.kind !== "balance" ? [] : [...new Set(top.topups.map((topup) => topup.day))].filter((day) => indexOf.has(day)).sort().map((day) => {
+    const at = px(day), row = at - previousX < 76 ? 1 - previousRow : 0;
+    previousX = at; previousRow = row;
+    return { day, at, row, credits: top.topups.filter((topup) => topup.day === day).reduce((sum, topup) => sum + topup.credits, 0) };
+  });
+
+  // ── 아래 막대 ──
+  const barTop = top ? TOP + TOP_H + GAP : 40;
+  const barHeight = top ? BAR_H : 180;
+  const base = barTop + barHeight;
+  const height = base + 30;
+  const barMax = chartScaleMax(Math.max(0, ...rows.map((row) => row[metric] || 0)), metric === "count") || 4;
+  const yBar = (value: number) => base - (value / barMax) * barHeight;
+  const barWidth = Math.min(column * 0.68, 38);
+  const what = `${daily ? "날마다 " : ""}${metric === "credits" ? "쓴 크레딧" : "만든 수"}`;
+  const labelStep = Math.max(unit === "recent" ? 7 : 1, Math.ceil(44 / column));
+  const label = (index: number) => {
+    const { bucket } = rows[index];
+    if (index === todayIndex) return "오늘";
+    if (!daily) return formatUsageTrendBucket(bucket);
+    return unit === "week" ? `${shortDay(bucket)} ${weekday(bucket)}` : shortDay(bucket);
+  };
+  const showLabel = (index: number) => index === todayIndex
+    || (index % labelStep === 0 && (todayIndex < 0 || Math.abs(index - todayIndex) * column >= 44));
+
+  const row = hover == null ? null : rows[hover];
+  const tip = row && top?.kind === "balance" ? balanceTip(top.history, top.topups, row.bucket) : null;
+  const sum = row && top?.kind === "sum" && !isFuture(hover!) ? top.sums.get(row.bucket) : undefined;
+  const hoverValue = tip ? tip.balance : sum;
+  const pick = (index: number) => setHover(Math.max(0, Math.min(rows.length - 1, index)));
+  const onMove = (event: MouseEvent<SVGRectElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    if (box.width) pick(Math.floor(((event.clientX - box.left) / box.width) * rows.length));
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    const move = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+    if (!move) return;
+    event.preventDefault();
+    pick((hover ?? 0) + move);
+  };
+  const tipLeft = hover == null ? 0 : (x(hover) / width) * 100;
+  const nowText = last ? `${last.day === today ? "오늘" : shortDay(last.day)} ${top?.kind === "sum" ? "누적 " : ""}${n(last.value)}` : "";
+  const nowWidth = Math.max(96, nowText.length * 9 + 14);
+  // 알약은 마지막 점 왼쪽 위 — 그 폭 안을 지나는 선(내려오는 잔액)보다 위에 둔다
+  const lineTop = last ? Math.min(...(segments[segments.length - 1] ?? []).filter((point) => px(point.day) >= px(last.day) - nowWidth - 10 - column).map((point) => yTop(point.value))) : 0;
+  const nearLimit = last && limit != null && Math.abs(yTop(last.value) - yTop(limit)) < 48;
+
+  return (
+    <div className="credit-chart-wrap uv-chart" ref={wrap}>
+      <svg className="credit-chart" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img"
+        aria-label={top ? `${top.kind === "balance" ? "워크스페이스 잔액" : "누적 사용"}과 ${what}` : what}>
+        {top ? <Ticks max={topMax} y={yTop} x2={right} /> : null}
+        {daily ? chargeDays.filter((day) => indexOf.has(day)).map((day) => (
+          <g key={day}>
+            <line className="month-line" x1={px(day) - column / 2} x2={px(day) - column / 2} y1={top ? 20 : barTop - 8} y2={base} />
+            {top ? <text className="axis" x={px(day) - column / 2 + (px(day) > right - 80 ? -6 : 6)} y={13} textAnchor={px(day) > right - 80 ? "end" : "start"}>{`${shortDay(day)} 충전일`}</text> : null}
+          </g>
+        )) : null}
+        {segments.map((segment) => {
+          const line = segment.map((point) => `${px(point.day).toFixed(1)},${yTop(point.value).toFixed(1)}`);
+          return (
+            <g key={segment[0].day}>
+              <path className="area" d={`M${px(segment[0].day).toFixed(1)},${yTop(0)} L${line.join(" L")} L${px(segment[segment.length - 1].day).toFixed(1)},${yTop(0)} Z`} />
+              <polyline className="line" points={line.join(" ")} />
+              {segment.length === 1 && segment[0] !== last ? <circle className="dot" cx={px(segment[0].day)} cy={yTop(segment[0].value)} r={3} /> : null}
+            </g>
+          );
+        })}
+        {gaps.map(({ from, to }) => <line key={from.day} className="gapline" x1={px(from.day)} y1={yTop(from.value)} x2={px(to.day)} y2={yTop(to.value)} />)}
+        {topups.map((item) => (
+          <g key={item.day} className="topup-mark">
+            <line x1={item.at} x2={item.at} y1={36 + item.row * 18} y2={yTop(0)} />
+            <rect x={item.at - 36} y={19 + item.row * 18} width={72} height={17} rx={8.5} />
+            <text x={item.at} y={31.5 + item.row * 18} textAnchor="middle">{`+${n(item.credits)}`}</text>
+          </g>
+        ))}
+        {top?.kind === "sum" && limit != null && indexOf.has(top.limitFrom) ? (
+          <>
+            <line className="uv-limit" x1={px(top.limitFrom) - column / 2} x2={right} y1={yTop(limit)} y2={yTop(limit)} />
+            <text className="uv-limit-text" x={right} y={yTop(limit) - 7} textAnchor="end">{`${top.limitLabel} ${n(limit)}`}</text>
+            {last && top.remaining != null && top.remaining > 0 && yTop(last.value) - yTop(limit) > 24 ? (
+              <>
+                <line className="uv-left" x1={px(last.day)} x2={px(last.day)} y1={yTop(last.value) - 7} y2={yTop(limit) + 3} />
+                <text className="uv-left-text" x={px(last.day) + (px(last.day) > right - 120 ? -9 : 9)} y={(yTop(last.value) + yTop(limit)) / 2 + 4}
+                  textAnchor={px(last.day) > right - 120 ? "end" : "start"}>{`남음 ${n(top.remaining)}`}</text>
+              </>
+            ) : null}
+          </>
+        ) : null}
+        {projection && projectionEnd && last ? (() => {
+          const endY = yTop(last.value - projection.perDay * dayDiff(last.day, projectionEnd));
+          return (
+            <>
+              <line className="projection" x1={px(last.day)} y1={yTop(last.value)} x2={px(projectionEnd)} y2={endY} />
+              <Pill className="pill warn" x={Math.min(px(projectionEnd) - 63, right - 126)} y={Math.min(endY + 10, yTop(0) - 24)} width={126}>{`이 속도면 ${shortDay(projection.depleteDay)} 소진`}</Pill>
+            </>
+          );
+        })() : null}
+        {last ? (
+          <>
+            <circle className="dot now" cx={px(last.day)} cy={yTop(last.value)} r={5} />
+            <Pill className="pill now" width={nowWidth}
+              x={Math.max(LEFT, Math.min(right - nowWidth, nearLimit ? px(last.day) + 12 : px(last.day) - nowWidth - 10))}
+              y={nearLimit ? Math.min(yTop(last.value) + 6, yTop(0) - 24) : Math.max(TOP - 22, Math.min(yTop(last.value) - 38, lineTop - 30))}>{nowText}</Pill>
+          </>
+        ) : null}
+        {top && !last ? <text className="axis" x={(LEFT + right) / 2} y={TOP + TOP_H / 2} textAnchor="middle">{top.kind === "balance" ? "이 기간에는 잔액 확인이 없습니다" : message}</text> : null}
+
+        <text className="uv-plot-title" x={LEFT} y={barTop - 14}>{what}</text>
+        <Ticks max={barMax} y={yBar} x2={right} />
+        {rows.map((item, index) => {
+          const value = item[metric] || 0;
+          return (
+            <g key={item.bucket} data-bucket={item.bucket}>
+              {value ? <rect className={`uv-bar${index === todayIndex ? " now" : ""}`} x={x(index) - barWidth / 2} width={barWidth} rx={2.5}
+                y={Math.min(yBar(value), base - 3)} height={Math.max(3, base - yBar(value))} /> : null}
+              {value && column >= 34 ? <text className="uv-value" x={x(index)} y={Math.min(yBar(value), base - 3) - 5} textAnchor="middle">{n(column >= 60 || value < 100 ? value : Math.round(value))}</text> : null}
+              {showLabel(index) ? <text className={`axis${index === todayIndex ? " uv-today" : isFuture(index) ? " uv-future" : ""}`} x={x(index)} y={base + 19} textAnchor="middle">{label(index)}</text> : null}
+            </g>
+          );
+        })}
+        {message ? <text className="axis" x={(LEFT + right) / 2} y={barTop + barHeight / 2} textAnchor="middle">{message}</text> : null}
+        {hover != null ? (
+          <g className="hover">
+            <line x1={x(hover)} x2={x(hover)} y1={top ? TOP : barTop} y2={base} />
+            {hoverValue != null ? <circle cx={x(hover)} cy={yTop(hoverValue)} r={5} /> : null}
+          </g>
+        ) : null}
+        <rect className="hit" x={LEFT} y={top ? TOP : barTop} width={Math.max(1, right - LEFT)} height={base - (top ? TOP : barTop)}
+          tabIndex={0} role="button" aria-label="좌우 화살표로 날짜별 값 보기" aria-describedby={hover != null ? tipId : undefined}
+          onMouseMove={onMove} onMouseLeave={() => setHover(null)} onFocus={() => pick(todayIndex < 0 ? 0 : todayIndex)} onBlur={() => setHover(null)} onKeyDown={onKeyDown} />
+      </svg>
+      {row && (tip || !message) ? (
+        <div id={tipId} className={`usage-tooltip credit-chart-tip${tipLeft > 60 ? " left" : ""}`} role="tooltip" style={{ left: `${tipLeft}%` }}>
+          <strong className="usage-tooltip-title">
+            {daily ? `${Number(row.bucket.slice(5, 7))}월 ${Number(row.bucket.slice(8, 10))}일 (${weekday(row.bucket)})${row.bucket === today ? " · 오늘" : ""}` : formatUsageTrendBucket(row.bucket)}
+          </strong>
+          {tip ? <span><b>잔액</b><em>{tip.observed ? n(tip.balance) : `≈ ${n(Math.round(tip.balance))}`}</em></span> : null}
+          {tip?.change != null && tip.prevDay ? (
+            <span>
+              <b>{dayDiff(tip.prevDay, row.bucket) === 1 ? "전날보다" : `${shortDay(tip.prevDay)} 확인보다`}</b>
+              <em className={tip.change > 0 ? "up" : tip.change < 0 ? "down" : ""}>{`${tip.change > 0 ? "+" : tip.change < 0 ? "−" : ""}${n(Math.abs(tip.change))}`}</em>
+            </span>
+          ) : null}
+          {tip?.topups.length ? <span><b>{`추가 크레딧 · ${tip.topups.length}회`}</b><em className="up">{`+${n(tip.topups.reduce((total, topup) => total + topup.credits, 0))}`}</em></span> : null}
+          {tip?.topups.filter((topup) => topup.note).map((topup) => <small key={topup.id}>{`${shortDay(topup.day)} 메모 · ${topup.note}`}</small>)}
+          {sum != null ? <span><b>누적 사용</b><em>{n(sum)}</em></span> : null}
+          {isFuture(hover!) ? <small>아직 오지 않은 날입니다</small> : message ? null : (
+            <>
+              <span><b>{daily ? "그날 쓴 크레딧" : "쓴 크레딧"}</b><em>{n(row.credits)}</em></span>
+              <span><b>생성 수</b><em>{(row.count || 0).toLocaleString()}개</em></span>
+            </>
+          )}
+          {row.count ? <span><b>생성당 크레딧</b><em>{n(row.credits / row.count)}</em></span> : null}
+          {tip && !tip.observed ? <small>이날은 잔액 확인이 없어 앞뒤 확인을 이은 선입니다</small> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}

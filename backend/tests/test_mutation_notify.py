@@ -96,6 +96,10 @@ def test_real_successful_mutation_still_broadcasts_synced():
     assert _notifies_library("POST", "/api/projects/assign", 200)
     assert notification_domains("POST", "/api/projects/assign", 200) == (DOMAIN_LIBRARY,)
 
+def test_generation_comment_confirmation_uses_the_existing_library_sync():
+    assert notification_domains("POST", "/api/generation-comments/c1/seen", 200) == (DOMAIN_LIBRARY,)
+    assert notification_domains("POST", "/api/generations/g1/comments/read", 200) == (DOMAIN_LIBRARY,)
+
 
 def test_get_and_failed_mutation_do_not_broadcast_synced():
     assert not _notifies_library("GET", "/api/generations", 200)

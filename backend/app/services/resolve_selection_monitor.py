@@ -25,6 +25,7 @@ from .async_tools import to_thread_non_abandon
 from .resolve_queue import run_non_abandon
 from .resolve_selection_worker import MAX_LINE_BYTES, MAX_SELECTIONS, RESULT_PREFIX, USAGE_PREFIX
 from .resolve_usage import UsageRecorder
+from .resolve_usage_team import UsagePublisher
 from .resolve_status_runner import launch_window_active, resolve_compatible_interpreter
 from .resolve_transfer import manifest_generation_entries, manifest_source_roots
 from .win_job import CREATE_SUSPENDED, new_process_job as _new_job
@@ -69,16 +70,21 @@ class _UsageParts:
             data = json.loads(raw[len(USAGE_PREFIX):])
             scan, rid, name = data["scan"], data["resolve_project_id"], data["name"]
             part, total, items = data["part"], data["total"], data["items"]
+            read = data["started"], data["finished"]
             if (data["complete"] is not True or not isinstance(rid, str) or not rid.strip() or not isinstance(name, str)
                     or any(type(n) is not int for n in (scan, part, total)) or not 1 <= part <= total
+                    or any(type(at) not in (int, float) for at in read) or not 0 <= read[0] <= read[1] < float("inf")
                     or not isinstance(items, list) or (not items and total != 1)):
                 raise ValueError
             for item in items:
-                if (not isinstance(item, dict) or "file_path" not in item or not all(isinstance(v, str) for v in item.values())
-                        or set(item) not in ({"file_path"}, {"file_path", "project_id", "generation_id"},
+                if not isinstance(item, dict) or item.get("removed", True) is not True:
+                    raise ValueError
+                fields = {key: value for key, value in item.items() if key != "removed"}  # removed = 방금 타임라인에서 뺀 것
+                if ("file_path" not in fields or not all(isinstance(v, str) for v in fields.values())
+                        or set(fields) not in ({"file_path"}, {"file_path", "project_id", "generation_id"},
                                              {"file_path", "project_id", "generation_id", "job_id"})):
                     raise ValueError
-            header = (epoch, scan, rid, name, total)
+            header = (epoch, scan, read, rid, name, total)
             if part == 1 and scan > self.scan:
                 self.scan, self.header, self.items, self.next_part = scan, header, [], 1
             if self.header != header or part != self.next_part:
@@ -87,7 +93,7 @@ class _UsageParts:
             self.next_part += 1
             if part == total:
                 self.header = None
-                return {"resolve_project_id": rid, "name": name, "items": self.items}
+                return {"resolve_project_id": rid, "name": name, "items": self.items}, read
         except (TypeError, KeyError, ValueError, RecursionError):
             self.header = None
             self.items = []
@@ -110,7 +116,8 @@ class ResolveSelectionMonitor:
         self._process_epoch = 0
         self._usage = UsageRecorder()
         self._usage_task = None
-        self._usage_next = None
+        self._usage_waiting = {}  # 기록을 기다리는 결과. 프로젝트마다 최신 하나 — 다른 프로젝트로 옮겨도 앞 프로젝트의 마지막 결과를 잃지 않게
+        self._usage_scan = None  # 마지막으로 받은 읽기 (작업자, 번호)
         self._usage_request = None
         self._worker_had_snapshot = False
         self._last_output = 0.0  # 작업자가 마지막으로 줄을 낸(또는 뜬) 시각(time.monotonic)
@@ -131,11 +138,14 @@ class ResolveSelectionMonitor:
             float, str, tuple[str, ...], dict[str, Path]
         ] | None = None
 
-    def start(self, usage_request=None) -> None:
+    def start(self, usage_request=None, usage_reconnect=lambda: 0) -> None:
         if self._task and not self._task.done():
             return
         self._stopping = False
         self._usage_request = usage_request
+        self._usage.publisher = UsagePublisher(usage_request, usage_reconnect) if usage_request else None
+        if self._usage.publisher:
+            self._usage.publisher.tick(self)
         self._task = asyncio.create_task(self._run(), name="resolve-selection-monitor")
 
     async def stop(self) -> None:
@@ -635,26 +645,33 @@ class ResolveSelectionMonitor:
             return
         return payload if isinstance(payload, dict) else None
 
+    def share_changed(self):
+        publisher = self._usage.publisher
+        if publisher:
+            publisher.share_changed()
+
     def _usage_epoch(self):
         return self._process_epoch, active_account.account_epoch(), db.pool_state_nowait()
 
-    async def _handle_usage(self, data, epoch):
+    async def _handle_usage(self, data, epoch, read):
         try:
             if not epoch[2] or epoch[2][1] or self._stopping or epoch != self._usage_epoch():
+                self._usage.pending.clear()  # 버린 읽기를 건너뛰고 앞뒤 두 번을 이어 세지 않게
                 return
-            changed = await to_thread_non_abandon(self._usage.record, data, epoch, self)
-            if changed and epoch == self._usage_epoch():
+            changed = await to_thread_non_abandon(self._usage.record, data, epoch, self, read)
+            now = self._usage_epoch()
+            # DB 풀이 잠깐 바쁜 것(None)은 바뀐 것이 아니다. 같은 결과는 다시 알리지 않으므로 여기서 거르면 카드가 옛것으로 남는다.
+            if changed and epoch[:2] == now[:2] and now[2] in (None, epoch[2]):
                 await manager.broadcast({"type": "resolve_usage"}, **changed)
         except Exception as exc:
             _log.warning("Resolve 사용 기록을 갱신하지 못했습니다 (%s)", type(exc).__name__)
 
     async def _drain_usage(self):
-        while self._usage_next:
-            data, epoch, skipped = self._usage_next
-            self._usage_next = None
+        while self._usage_waiting:
+            data, epoch, skipped, read = self._usage_waiting.pop(next(iter(self._usage_waiting)))
             if skipped:
                 self._usage.pending.clear()
-            await self._handle_usage(data, epoch)
+            await self._handle_usage(data, epoch, read)
 
     async def _read_selections(self, process: asyncio.subprocess.Process) -> None:
         """파이프는 계속 비우고 아직 처리하지 않은 선택은 최신 한 개만 보관한다."""
@@ -673,11 +690,15 @@ class ResolveSelectionMonitor:
                         epoch = current
                         parts = _UsageParts()
                         continue
-                    data = parts.feed(raw, epoch)
-                    if data:
-                        queued = self._usage_next
-                        skipped = queued is not None and (queued[2] or queued[0] != data)
-                        self._usage_next = (data, epoch, skipped)
+                    complete = parts.feed(raw, epoch)
+                    if complete:
+                        data, read = complete
+                        queued = self._usage_waiting.get(data["resolve_project_id"])
+                        # 읽기 번호가 이어지지 않으면 사이의 결과를 잃은 것이다.
+                        gap = self._usage_scan != (epoch[0], parts.scan - 1)
+                        self._usage_scan = epoch[0], parts.scan
+                        skipped = gap or queued is not None and (queued[2] or queued[0] != data)
+                        self._usage_waiting[data["resolve_project_id"]] = data, epoch, skipped, read
                         if self._usage_task is None or self._usage_task.done():
                             self._usage_task = asyncio.create_task(self._drain_usage(), name="resolve-usage")
                     continue
@@ -779,6 +800,8 @@ class ResolveSelectionMonitor:
         restart_index = 0
         next_process_check = 0.0
         while not self._stopping:
+            if self._usage.publisher:
+                self._usage.publisher.tick(self)
             stats = await manager.stats()
             if self._held() or stats.get("connections", 0) <= 0:
                 await self._reap()

@@ -56,7 +56,12 @@ export interface MemberTableData {
 }
 
 /** 메인 크레딧 시트 합본의 서브 한 곳 — 그 서브의 관리 표 그대로(실패하면 table=null) */
-export interface SubCreditTable { id: string; table: MemberTableData | null; error: string }
+export interface SubCreditTable {
+  id: string;
+  table: MemberTableData | null;
+  error: string;
+  loading?: boolean; // 메인 목록에는 있는데 아직 응답이 없다(table 없음 + loading 아님 = 못 읽음)
+}
 
 /** 크레딧 시트의 사람별 몫·사용 읽기 — 한 워크스페이스 표 기준(메인 합본은 서브 표마다 부른다, 같은 계산).
  *  ★서버가 몫 계약을 모르면(구서버) 저장해도 조용히 무시된다 — quotaSupported 로 칸을 잠근다(Codex 코드 리뷰).
@@ -150,35 +155,75 @@ export interface MainMember {
   row: MemberTableRow; // 메인 표의 줄(메인 표에 없으면 서브 줄을 합쳐 만든다)
   entries: MainPersonEntry[];
   places: string[]; // 속한 워크스페이스 id — 서브 목록 순서, 서브 밖 프로젝트는 뒤에
-  lost: string[]; // 속한 것은 아는데(프로젝트) 표를 불러오지 못한 서브
+  unread: string[]; // 속한 것은 아는데(프로젝트) 표를 아직 못 읽은 서브
   groupCount: number | null; // null = 확인 안 됨(못 불러온 서브 때문에 '없음'이라고 할 수 없다)
   available: boolean | null; // 속한 서브에서 모두 확인일 때만 true · null = 판정할 수 없음
 }
 
-/** 메인 멤버 시트 — 메인 줄에 서브 표들을 붙인다. loaded=false 면 서브를 아직 읽는 중이라 그룹 수를 모른다. */
-export function mainMembers(rows: MemberTableRow[], projects: { id: string; workspace_id?: string | null }[], subs: SubCreditTable[], loaded: boolean): MainMember[] {
+/** 메인 목록의 서브마다 읽음·읽는 중·못 읽음 — 이 상태를 정하는 곳은 여기 하나다. 배정·필터·개인 크레딧·합계가 모두 이 결과를 본다.
+ *  메인에 있는 그 서브의 프로젝트를 모르는 표는 옛것이다 — 메인을 읽을 때마다 서브도 다시 읽으므로 새 표가 올 때까지 읽는 중으로 둔다.
+ *  메인(main)도 목록의 서브도 아닌 곳의 프로젝트가 오면 그곳은 못 읽은 서브로 둔다. */
+export function mainSubStates(main: string, ids: string[], tables: SubCreditTable[] | null, projects: { id: string; workspace_id?: string | null }[]): SubCreditTable[] {
+  const outside = [...new Set(projects.map((project) => project.workspace_id ?? ""))].filter((id) => id && id !== main && !ids.includes(id));
+  return [...ids.map((id) => {
+    const sub = tables?.find((item) => item.id === id);
+    const known = sub?.table && new Set(sub.table.projects.map((project) => project.id));
+    return sub && (!known || projects.every((project) => project.workspace_id !== id || known.has(project.id))) ? sub : { id, table: null, error: "", loading: true };
+  }), ...outside.map((id) => ({ id, table: null, error: "서브 목록에 없습니다" }))];
+}
+
+/** 메인 멤버 시트 — 메인 줄에 서브 표들을 붙인다. 못 읽은 서브가 있으면 '없음'이라고 할 수 없다. */
+export function mainMembers(rows: MemberTableRow[], projects: { id: string; workspace_id?: string | null }[], subs: SubCreditTable[]): MainMember[] {
   const people = new Map(mainPeople(subs).map((person) => [person.email, person]));
-  const failed = subs.filter((sub) => !sub.table).map((sub) => sub.id);
+  const missing = subs.filter((sub) => !sub.table).map((sub) => sub.id);
+  const home = new Map(projects.map((project) => [project.id, project.workspace_id]));
   const listed = new Set(rows.map((row) => row.email));
+  // 역할은 작성자(uid)에게 붙는다 — 서브 명단에 없는 계정도 같은 작성자의 서브 줄이 말하는 새 값을 쓴다(메인 줄은 먼저 읽은 값이다)
+  const byAuthor = new Map<string, { read: Set<string>; joined: Record<string, string[]> }>();
+  for (const sub of subs) for (const row of sub.table?.rows ?? []) {
+    if (!row.uid) continue; // 충돌로 잠긴 줄도 서버는 그 작성자의 역할을 싣는다
+    const told = byAuthor.get(row.uid) ?? { read: new Set<string>(), joined: {} };
+    byAuthor.set(row.uid, told);
+    for (const { id } of sub.table!.projects) if ((home.get(id) || sub.id) === sub.id) {
+      told.read.add(id);
+      if (Object.prototype.hasOwnProperty.call(row.projects, id)) told.joined[id] = row.projects[id];
+    }
+  }
   const extra = [...people.values()].filter((person) => !listed.has(person.email))
-    .map(({ name, entries }): MemberTableRow => ({ ...entries[0].row, name, projects: Object.assign({}, ...entries.map((entry) => entry.row.projects)) }));
-  return [...rows, ...extra].map((row) => {
-    const entries = people.get(row.email)?.entries ?? [];
+    .map(({ name, entries }): MemberTableRow => {
+      // 서브마다 보고한 작성자가 다를 수 있다 — 갈리면 대표 uid 를 두지 않는다(역할은 그 서브의 줄로 저장한다)
+      const uid = entries.every((entry) => entry.row.uid === entries[0].row.uid) ? entries[0].row.uid : null;
+      // 메인 줄이 없는 계정이다 — 참여는 아래에서 서브의 줄로만 센다(옛 서브 줄의 참여를 메인 것으로 옮기지 않는다)
+      return { ...entries[0].row, name, uid, projects: {}, project_editable: Boolean(uid) && entries.some((entry) => entry.row.project_editable) };
+    });
+  return [...rows, ...extra].map((source) => {
+    const entries = people.get(source.email)?.entries ?? [];
+    // 참여는 서브의 줄로 센다(작성자가 다르면 메인 줄에는 없고, 메인 표만 옛것일 수도 있다). 메인 줄은 그 서브의 줄이 없을 때만 쓴다
+    // 메인이 아는 프로젝트는 지금 속한 서브의 줄만 말할 수 있다(다른 서브로 옮긴 직후 옛 서브 표에 남은 참여는 뺀다)
+    const speaks = (entry: MainPersonEntry, id: string) => (home.get(id) || entry.sub.id) === entry.sub.id;
+    const read = new Set(entries.flatMap((entry) => (entry.sub.table?.projects ?? []).filter((project) => speaks(entry, project.id)).map((project) => project.id)));
+    const joined = Object.fromEntries(entries.flatMap((entry) => Object.entries(entry.row.projects).filter(([id]) => speaks(entry, id))));
+    // 못 읽은 서브의 프로젝트도 세지 않는다 — 그 서브의 작성자가 메인과 다르면 참여가 아닐 수 있다(속한 곳으로만 보인다)
+    const unknown = new Set(projects.filter((project) => missing.includes(project.workspace_id ?? "")).map((project) => project.id));
+    // 메인에 없는 계정은 제 서브 줄로만 센다(대표 uid 는 못 읽은 서브에서 갈릴 수 있다)
+    const told = source.uid && listed.has(source.email) ? byAuthor.get(source.uid) : undefined;
+    const own = Object.fromEntries([...Object.entries(source.projects).filter(([id]) => !told?.read.has(id)), ...Object.entries(told?.joined ?? {})]
+      .filter(([id]) => !read.has(id) && !unknown.has(id)));
+    const row = { ...source, projects: { ...own, ...joined } };
     const belongs = new Set(entries.map((entry) => entry.sub.id));
-    for (const project of projects) if (Object.prototype.hasOwnProperty.call(row.projects, project.id)) belongs.add(project.workspace_id ?? "");
+    for (const project of projects) if (Object.prototype.hasOwnProperty.call(unknown.has(project.id) ? source.projects : row.projects, project.id)) belongs.add(project.workspace_id ?? "");
     const inOrder = subs.map((sub) => sub.id).filter((id) => belongs.has(id));
-    const lost = failed.filter((id) => belongs.has(id));
+    const unread = missing.filter((id) => belongs.has(id));
     const count = entries.filter((entry) => entry.group).length;
     const checks = entries.map((entry) => entry.row.is_available);
     return {
-      row, entries, lost,
+      row, entries, unread,
       places: [...inOrder, ...[...belongs].filter((id) => !inOrder.includes(id))],
-      groupCount: !loaded || lost.length || (!count && failed.length) ? null : count,
-      available: checks.includes(false) ? false : !checks.length || lost.length || checks.includes(null) ? null : true,
+      groupCount: !count && missing.length ? null : count,
+      available: checks.includes(false) ? false : !checks.length || missing.length || inOrder.length > entries.length || checks.includes(null) ? null : true,
     };
   });
 }
-
 /** 한 사람의 그룹만 바꾸는 저장 본문. 서버는 목록에 없는 그룹을 **지우므로** 마지막에 받은 그룹을 전부 되보낸다.
  *  allowed_models·color 키는 보내지 않는다(= 유지). members 는 바꾼 한 줄만 — 안 적힌 이메일은 그대로다. */
 export function groupAssignBody(credit: CreditPlanSettings, email: string, groupId: string | null): CreditPlanSaveBody {
@@ -304,17 +349,6 @@ export function memberQuotaBody(
     })),
     members: [{ email, quota }],
   };
-}
-
-/** 낙관 반영 — 프로젝트 역할은 uid 기준이라 같은 uid 의 줄이 함께 바뀐다. roles 가 비면 그 프로젝트에서 빠진다. */
-export function applyProjectRoles(rows: MemberTableRow[], uid: string, pid: string, roles: string[]): MemberTableRow[] {
-  return rows.map((row) => {
-    if (row.uid !== uid) return row;
-    const projects = { ...row.projects };
-    if (roles.length) projects[pid] = roles;
-    else delete projects[pid];
-    return { ...row, projects };
-  });
 }
 
 export function matchesMemberQuery(row: MemberTableRow, query: string): boolean {

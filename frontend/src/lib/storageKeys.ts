@@ -55,6 +55,7 @@ export const STORAGE_KEYS = {
   workspaceContext: "ch.workspaceContext", // 선택 워크스페이스(크레딧 컨텍스트) — 관리/에셋 창 범위와 동기
   modelPolicy: "ch.modelPolicy", // 그룹 사용 모델 정책의 마지막 서버 값 — `:<서버|이메일|워크스페이스>` 접미
   manageColorTags: "ch.manage.colorTags",
+  manageExportProject: "ch.manage.exportProject", // 완료 탭에서 고른 프로젝트 — {워크스페이스 id: 프로젝트 id}
   manageTab: "ch.manage.tab",
   manageWorkFilters: "ch.manage.workFilters",
   manageWorkView: "ch.manage.workView",

@@ -127,6 +127,8 @@ EXPECTED_SERVER_ROUTES = frozenset(
         "/api/share/publish-bundle-v2",
         # Shared command authority and its replay receipts belong to the team server.
         "/api/share/capabilities",
+        "/api/share/resolve-usage",
+        "/api/share/resolve-usage/state",
         "/api/share/command-state/{gen_id}",
         "/api/share/commands",
         # 업데이트 공지 목록·고정·읽음은 팀 공용 상태라 공유 서버 DB가 진실원천이다.
@@ -199,6 +201,7 @@ class ProxyOwnershipTests(unittest.TestCase):
             "/api/open/native",
             "/api/generation-comments/c1",
             "/api/generation-comments/c1/seen",
+            "/api/manage/save-finals/reveal",
             "/api/cache-all",
             "/api/generations/g1/comments/read",
             # 어셋 그림 코멘트 — 핸들러가 기대값 대조·로컬 장부를 본 뒤 비공개=로컬·공유=서버로 나눈다(미들웨어가 먼저 보내면 대조가 빠진다)

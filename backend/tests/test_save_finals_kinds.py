@@ -398,7 +398,154 @@ class SaveFinalsKindTests(unittest.TestCase):
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertTrue(all(e["_path"].is_file() for e in scan["extra"]))  # 아무것도 안 옮겼다
 
-    def test_status_reads_only_the_ledger_and_compare_syncs_the_ledger_to_the_folder(self):
+    def test_status_checks_recorded_files_once_per_folder_including_older_targets(self):
+        render = Path(self.tmp.name).resolve() / "Render"
+        cut = render / "ep" / "c1"
+        cut.mkdir(parents=True)
+        (cut.parent / "c2").mkdir()
+        facts = []
+        for i in range(24):
+            gid = f"g{i:011d}"
+            folder = "ep/c1" if i < 23 else "ep/c2"
+            name = f"c1_{gid}.png"
+            facts.append(dict(gen_id=gid, kind="final", folder_path=folder, filename=name))
+            repo_manage.record_export(gid, str(render / folder / name), "p1")
+        (cut / facts[0]["filename"]).write_bytes(b"file")
+        with mock.patch.object(project_folders, "render_root_state", return_value={"render_path": str(render)}), \
+                mock.patch.object(manage_router, "_require_project_read"), mock.patch.object(manage_router, "export_permissions"), \
+                mock.patch.object(manage_router, "_save_finals_facts", side_effect=[(facts, False), ([], False)]), \
+                mock.patch.object(os, "scandir", wraps=os.scandir) as scan:
+            status = manage_router.save_finals_status("p1", mock.Mock())
+        self.assertCountEqual(scan.call_args_list, [mock.call(cut), mock.call(render / "ep" / "c2")])
+        self.assertEqual([t["missing"] for t in status["targets"]], [False] + [True] * 23)
+        self.assertTrue(all(t["saved"] for t in status["targets"]))
+        self.assertEqual(status["history"], [])
+
+    def test_status_keeps_legacy_targets_and_caps_only_past_records(self):
+        render = Path(self.tmp.name).resolve() / "Render"
+        cut = render / "ep" / "c1"
+        cut.mkdir(parents=True)
+        kept = cut / "legacy.png"
+        kept.write_bytes(b"file")
+        with db.get_connection() as conn:
+            conn.executemany(
+                "INSERT INTO final_export(gen_id, dest_path, exported_at, project_id) VALUES(?,?,?,?)",
+                [("legacy", str(kept), "2026-12-21", None)]
+                + [(f"current{i}", str(cut / f"current{i}.png"), "2026-12-21", "p1") for i in range(21)]
+                + [(f"old{i:02d}", str(cut / f"old{i:02d}.png"), f"2026-11-{i + 1:02d}", "p1") for i in range(22)],
+            )
+        facts = [{"gen_id": gid, "folder_path": "ep/c1", "filename": gid + ".png"}
+                 for gid in ["legacy"] + [f"current{i}" for i in range(21)]]
+        with mock.patch.object(project_folders, "render_root_state", return_value={"render_path": str(render)}), \
+                mock.patch.object(manage_router, "_require_project_read"), mock.patch.object(manage_router, "export_permissions"), \
+                mock.patch.object(manage_router, "_save_finals_facts", side_effect=[(facts, False), ([], False)]):
+            status = manage_router.save_finals_status("p1", mock.Mock())
+        legacy = status["targets"][0]
+        self.assertEqual((legacy["saved"], legacy["missing"], legacy["saved_at"]), (True, False, "2026-12-21"))
+        self.assertEqual([h["gen_id"] for h in status["history"]], [f"old{i:02d}" for i in range(21, 1, -1)])
+        self.assertEqual(status["history_remaining"], 2)
+
+    def test_status_ignores_other_project_and_unattributed_non_target_records(self):
+        render = Path(self.tmp.name).resolve() / "Render"
+        render.mkdir()
+        kept = render / "cut" / "foreign.png"
+        with db.get_connection() as conn:
+            conn.executemany(
+                "INSERT INTO final_export(gen_id, dest_path, exported_at, project_id) VALUES(?,?,?,?)",
+                [("foreign", str(kept), "2026-12-21", "p2"),
+                 ("orphan", str(kept.with_name("orphan.png")), "2026-12-21", None),
+                 ("private00001", str(kept.with_name("linked.png")), "2026-12-21", None)],
+            )
+        facts = [{"gen_id": "foreign", "folder_path": "cut", "filename": kept.name}]
+        with mock.patch.object(project_folders, "render_root_state", return_value={"render_path": str(render)}), \
+                mock.patch.object(manage_router, "_require_project_read"), mock.patch.object(manage_router, "export_permissions"), \
+                mock.patch.object(manage_router, "_save_finals_facts", side_effect=[(facts, False), ([], False)]):
+            status = manage_router.save_finals_status("p1", mock.Mock())
+        target, = status["targets"]
+        self.assertEqual((target["saved"], target["filename"]), (False, ""))
+        self.assertEqual([h["gen_id"] for h in status["history"]], ["private00001"])
+
+    def test_status_hides_history_until_both_target_lists_are_complete(self):
+        repo_manage.record_export("could-be-shared", str(Path(self.tmp.name) / "Render" / "cut" / "saved.png"), "p1")
+        for facts in (
+            [([], False), ([], True)],
+            [([], True)],
+            [HTTPException(401)],
+            [([], False), HTTPException(401)],
+            [([], False), HTTPException(503)],
+        ):
+            with self.subTest(facts=facts), \
+                    mock.patch.object(project_folders, "render_root_state", return_value={"render_path": ""}), \
+                    mock.patch.object(manage_router, "AUTH_ENABLED", False), \
+                    mock.patch.object(manage_router, "_require_project_read"), mock.patch.object(manage_router, "export_permissions"), \
+                    mock.patch.object(manage_router, "_save_finals_facts", side_effect=facts):
+                self.assertEqual(manage_router.save_finals_status("p1", mock.Mock())["history"], [])
+
+    def test_status_marks_unreadable_history_unverified(self):
+        render = Path(self.tmp.name).resolve() / "Render"
+        render.mkdir()
+        repo_manage.record_export("old", str(render / "cut" / "old.png"), "p1")
+        for path in ("", str(render)):
+            with self.subTest(path=path), \
+                    mock.patch.object(project_folders, "render_root_state", return_value={"render_path": path}), \
+                    mock.patch.object(manage_router, "_require_project_read"), mock.patch.object(manage_router, "export_permissions"), \
+                    mock.patch.object(manage_router, "_save_finals_facts", return_value=([], False)), \
+                    mock.patch.object(os, "scandir", side_effect=PermissionError):
+                status = manage_router.save_finals_status("p1", mock.Mock())
+                self.assertIsNone(status["history"][0]["exists"])
+
+    def test_status_rechecks_folder_after_not_found(self):
+        render = Path(self.tmp.name).resolve() / "Render"
+        cut = render / "cut"
+        cut.mkdir(parents=True)
+        exists = cut / "again.png"
+        exists.write_bytes(b"file")
+        repo_manage.record_export("again", str(exists), "p1")
+        repo_manage.record_export("unknown", str(cut / "unverified.png"), "p1")
+        real_scandir = os.scandir
+        for second_error, recovered in ((None, True), (PermissionError(), None), (FileNotFoundError(), False)):
+            with self.subTest(second_error=second_error), \
+                    mock.patch.object(project_folders, "render_root_state", return_value={"render_path": str(render)}), \
+                    mock.patch.object(manage_router, "_require_project_read"), mock.patch.object(manage_router, "export_permissions"), \
+                    mock.patch.object(manage_router, "_save_finals_facts", return_value=([], False)), \
+                    mock.patch.object(os, "scandir") as scan:
+                attempts = [FileNotFoundError(), second_error]
+
+                def scan_folder(folder):
+                    failure = attempts.pop(0)
+                    if failure is not None:
+                        raise failure
+                    return real_scandir(folder)
+
+                scan.side_effect = scan_folder
+                status = manage_router.save_finals_status("p1", mock.Mock())
+                self.assertEqual(scan.call_args_list, [mock.call(cut)] * 2)
+                self.assertEqual({h["gen_id"]: h["exists"] for h in status["history"]},
+                                 {"again": recovered, "unknown": False if recovered is False else None})
+
+    def test_unreadable_folder_and_disconnected_render_do_not_prove_missing(self):
+        render = Path(self.tmp.name).resolve() / "Render"
+        dest = render / "ep" / "c1" / "one.png"
+        self.assertEqual(manage_router._export_presence(render, [dest]), {})
+        render.mkdir()
+        for failure in (PermissionError(), OSError("offline")):
+            with mock.patch.object(os, "scandir", side_effect=failure) as scan:
+                self.assertEqual(manage_router._export_presence(render, [dest] * 22), {})
+                scan.assert_called_once_with(dest.parent)
+
+    def test_unreachable_render_keeps_recorded_status_and_disables_export(self):
+        repo_manage.record_export("g", str(Path(self.tmp.name) / "Render" / "a" / "x.png"), "p1")
+        facts = [{"gen_id": "g", "folder_path": "a", "filename": "x.png"}]
+        with mock.patch.object(project_folders, "render_root_state", side_effect=PermissionError()), \
+                mock.patch.object(manage_router, "_require_project_read"), mock.patch.object(manage_router, "export_permissions"), \
+                mock.patch.object(manage_router, "_save_finals_facts", side_effect=[(facts, False), ([], False)]):
+            status = manage_router.save_finals_status("p1", mock.Mock())
+        target, = status["targets"]
+        self.assertEqual((target["saved"], target["missing"], target["filename"]), (True, False, "x.png"))
+        self.assertTrue(status["error"])
+        self.assertFalse(status["render_path"])
+
+    def test_status_flags_missing_but_only_compare_syncs_the_ledger_to_the_folder(self):
         render = Path(self.tmp.name) / "Render"
         cut = render / "ep" / "c1"
         (cut / "shared").mkdir(parents=True)
@@ -421,6 +568,7 @@ class SaveFinalsKindTests(unittest.TestCase):
                     mock.patch.object(file_stamp, "read_stamp", side_effect=AssertionError("상태 조회가 각인을 읽었다")):
                 opened = manage_router.save_finals_status("p1", mock.Mock())["targets"]
                 before = {t["gen_id"]: t["saved"] for t in opened}
+            self.assertEqual({t["gen_id"] for t in opened if t["missing"]}, {"shared000001"})
             self.assertEqual(before, {"final0000001": False, "shared000001": True, "held00000001": False})  # 대장 그대로(아직 폴더와 안 맞는다)
             self.assertEqual({t["gen_id"] for t in opened if t["saved_at"]}, {"shared000001"})  # 저장한 때는 대장에 적힌 것에만 붙는다
             with mock.patch.object(file_stamp, "read_stamp", return_value={}):
@@ -445,7 +593,14 @@ class SaveFinalsKindTests(unittest.TestCase):
                 mock.patch.object(file_stamp, "stamp_file", return_value=True):
             first = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
             again = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+            original = render / "ep" / "c1" / v2("fin", 1)
+            original.rename(render / "moved.png")
+            missing = manage_router.save_finals_status("p1", mock.Mock())
+            self.assertEqual([t["filename"] for t in missing["targets"] if t["missing"]], [original.name])
+            restored = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="final"))
+            self.assertEqual((restored["saved"], restored["errors"]), (1, []))
             status = manage_router.save_finals_status("p1", mock.Mock())
+            self.assertFalse(any(t["missing"] for t in status["targets"]))
         self.assertEqual((first["saved"], first["skipped"], first["errors"]), (3, 0, []))
         self.assertEqual((again["saved"], again["skipped"]), (0, 3))
         cut = render / "ep" / "c1"

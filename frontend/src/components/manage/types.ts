@@ -270,6 +270,7 @@ export interface WorkViewProps {
   descDrafts?: DescDraftStore;
   onLinkGen: (tid: string, genId: string) => void;
   onUnlinkGen: (tid: string, genId: string) => void;
+  onOpenFolder?: (task: Task, opener: HTMLButtonElement) => void;
   // 테이블 전용(순서) — 보드/캘린더는 사용 안 함(옵션). 줄 선택·삭제는 2026-11-05 뺐다(Jay B안).
   onReorder?: (draggedId: string, targetId: string) => void;
 }
@@ -295,6 +296,7 @@ export interface Cut {
   credits?: number; // 이 컷의 크레딧(참여자별 집계용)
   elapsed?: number; // 이 컷의 생성 소요시간(초) — 개인 작업표 재집계용
   comment_count?: number; // 이 컷의 코멘트 수 — 개인 작업표 재집계용
+  comment_unread?: number;
 }
 
 export interface TaskPreviewCandidate {
@@ -351,6 +353,7 @@ export interface Task {
   credits?: number;
   elapsed?: number;
   comment_count?: number;
+  comment_unread?: number;
 }
 
 export function taskIsReadOnly(task: Task, viewReadOnly = false): boolean {

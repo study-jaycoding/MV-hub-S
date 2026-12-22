@@ -1,4 +1,4 @@
-export type UsagePeriodUnit = "hour" | "day" | "week" | "month";
+export type UsagePeriodUnit = "hour" | "day" | "week" | "month" | "recent"; // recent = 고른 날까지 60일
 export type UsageTrendBucket = "minute" | "hour" | "day";
 
 export interface UsagePeriodRange {
@@ -41,6 +41,16 @@ function shortDate(value: Date): string {
   return `${String(value.getMonth() + 1).padStart(2, "0")}.${String(value.getDate()).padStart(2, "0")}`;
 }
 
+const RECENT_DAYS = 60;
+
+/** ‹ › 단추 — 고른 단위만큼 앞뒤로 옮긴 기준일. 월은 1일로 맞춰 31일 → 2월이 3월로 넘어가지 않게 한다. */
+export function stepUsageAnchor(unit: UsagePeriodUnit, anchor: Date, step: 1 | -1): Date {
+  const [y, m, d, h] = [anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), anchor.getHours()];
+  if (unit === "hour") return new Date(y, m, d, h + step);
+  if (unit === "month") return new Date(y, m + step, 1, h);
+  return new Date(y, m, d + step * (unit === "day" ? 1 : unit === "week" ? 7 : RECENT_DAYS), h);
+}
+
 export function getUsagePeriodRange(unit: UsagePeriodUnit, anchor: Date): UsagePeriodRange {
   const selected = startOfDay(anchor);
   let start = selected;
@@ -65,16 +75,17 @@ export function getUsagePeriodRange(unit: UsagePeriodUnit, anchor: Date): UsageP
   } else if (unit === "month") {
     start = new Date(selected.getFullYear(), selected.getMonth(), 1);
     end = new Date(selected.getFullYear(), selected.getMonth() + 1, 0);
+  } else if (unit === "recent") {
+    start = addDays(selected, 1 - RECENT_DAYS);
   }
 
-  const unitLabel = { hour: "시간", day: "일", week: "주", month: "월" }[unit];
   const label = unit === "hour"
-    ? `${unitLabel}: ${String(anchor.getHours()).padStart(2, "0")}:00 ~ ${String(anchor.getHours()).padStart(2, "0")}:59 · ${shortDate(selected)}.${selected.getFullYear()}`
+    ? `${selected.getFullYear()}.${shortDate(selected)} ${anchor.getHours()}시`
     : unit === "month"
-    ? `${unitLabel}: ${selected.getFullYear()}.${String(selected.getMonth() + 1).padStart(2, "0")}`
-    : start.getTime() === end.getTime()
-      ? `${unitLabel}: ${shortDate(start)}.${start.getFullYear()}`
-      : `${unitLabel}: ${shortDate(start)} ~ ${shortDate(end)}.${end.getFullYear()}`;
+      ? `${selected.getFullYear()}년 ${selected.getMonth() + 1}월`
+      : start.getTime() === end.getTime()
+        ? `${start.getFullYear()}.${shortDate(start)}`
+        : `${start.getFullYear()}.${shortDate(start)} ~ ${end.getFullYear() === start.getFullYear() ? "" : `${end.getFullYear()}.`}${shortDate(end)}`;
 
   return {
     unit,
@@ -132,16 +143,4 @@ export function formatUsageTrendBucket(bucket: string, unit?: UsagePeriodUnit): 
   if (unit === "month") return String(day);
   if (unit === "week") return `${month}.${day}`;
   return bucket.slice(5);
-}
-
-export function showUsageTrendLabel(unit: UsagePeriodUnit, index: number, total: number): boolean {
-  if (unit === "hour") {
-    const lastLabelIndex = Math.max(0, total - 2);
-    return Array.from({ length: 9 }, (_, tick) => (
-      Math.round((lastLabelIndex * tick) / 8)
-    )).includes(index);
-  }
-  if (unit === "day") return index % 3 === 0;
-  if (unit === "month") return index % 4 === 0;
-  return true;
 }

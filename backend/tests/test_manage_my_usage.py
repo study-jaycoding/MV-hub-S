@@ -308,6 +308,16 @@ class MyUsageScopeTests(unittest.TestCase):
             with auth_on():
                 out = manage_router.team_overview(_account("a@x", "u_a"), account_email="b@x")
             self.assertEqual((out["usage_scope"], out["totals"]["count"]), ("mine", 2))
+        with self.subTest("일반 멤버가 '그룹 없음'(__none__)을 넣어도 그룹 없는 남의 기록은 어느 조회에서도 안 나온다"):
+            manage_db.upsert_facts("b@x", "u_b", [_fact("f4", creator_uid="u_b", real_credits=70)])  # ws1 의 그룹 없는 b
+            me, scope = _account("a@x", "u_a"), {"workspace_id": "ws1", "group_id": plan_repo.UNASSIGNED_GROUP}
+            with auth_on():
+                self.assertEqual(manage_router.team_overview(admin, **scope)["totals"]["credits"], 77)
+                out = manage_router.team_overview(me, **scope)
+                self.assertEqual((out["usage_scope"], out["totals"]["credits"]), ("mine", 15))
+                self.assertEqual(sum(b["credits"] for b in manage_router.team_timeseries(me, **scope)["buckets"]), 15)
+                self.assertEqual({r["user_email"] for r in manage_router.usage_export(me, **scope)["rows"]}, {"a@x"})
+                self.assertEqual(len(manage_router.usage_detail_export(me, **scope)["rows"]), 2)
 
 
     def test_screen_totals_match_csv_rows_under_the_same_filter(self) -> None:

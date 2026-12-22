@@ -47,7 +47,7 @@ describe("creatorCalendarRows", () => {
     expect(rows.map((r) => r.total)).toEqual([1, 1]);
   });
 
-  it("그 달의 컷만 날짜별로 담고, total 은 전체 컷 수 그대로다", () => {
+  it("그 달의 컷만 날짜별로 담고 월 합계도 그 컷만 센다", () => {
     const tasks = [
       task({
         cuts: [
@@ -60,6 +60,6 @@ describe("creatorCalendarRows", () => {
     const [row] = creatorCalendarRows(tasks, 2026, 7);
     expect(Object.keys(row.byDay)).toEqual(["10"]);
     expect(row.byDay[10].map((c) => c.id)).toEqual(["c1", "c2"]);
-    expect(row.total).toBe(3);
+    expect(row.total).toBe(2);
   });
 });

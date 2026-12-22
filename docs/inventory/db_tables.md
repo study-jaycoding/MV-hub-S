@@ -10,11 +10,11 @@
 - **쓰는 모듈** = 리터럴 안의 `INSERT INTO`·`REPLACE INTO`·`UPDATE`·`DELETE FROM <테이블>`, **읽는 모듈** = `FROM`·`JOIN <테이블>`. 테이블 이름 자체를 `{}` 로 끼워 조립한 SQL 과 `FROM a, b` 의 둘째 이름은 못 잡는다 — **빈칸이 '아무도 안 쓴다'는 뜻은 아니다.** 경로는 `backend/app/` 을 뗀 것이다.
 - 컬럼은 싣지 않는다. 정의 파일의 `CREATE TABLE` 과 그 뒤 `ALTER TABLE … ADD COLUMN` 마이그레이션을 본다.
 
-테이블 135개.
+테이블 137개.
 
 | 테이블 | DB | 정의 파일 | 쓰는 모듈 | 읽는 모듈 |
 | --- | --- | --- | --- | --- |
-| `account` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/account_cleanup.py` `repo/accounts.py` `repo/identity.py` `routers/db_transfer.py` `services/db_scrub.py` | `backend/cleanup_orphan_creators.py` `db_migrations.py` `repo/account_cleanup.py` `repo/accounts.py` `repo/asset_sync.py` `repo/assets.py` `repo/hf_org_usage.py` `repo/identity.py` `repo/last_admin.py` `repo/manage_credit_plan.py` `repo/manage_member_table.py` `repo/manage_telemetry.py` `repo/project_membership.py` `repo/scene_keeps.py` `repo/slack_notifications.py` `repo/trash.py` `routers/_share_authority.py` `services/generation_asset_destinations.py` `services/slack_link.py` |
+| `account` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/account_cleanup.py` `repo/accounts.py` `repo/identity.py` `routers/db_transfer.py` `services/db_scrub.py` | `backend/cleanup_orphan_creators.py` `db_migrations.py` `repo/account_cleanup.py` `repo/accounts.py` `repo/asset_sync.py` `repo/assets.py` `repo/hf_org_usage.py` `repo/identity.py` `repo/last_admin.py` `repo/manage_credit_plan.py` `repo/manage_member_table.py` `repo/manage_telemetry.py` `repo/project_membership.py` `repo/resolve_usage.py` `repo/scene_keeps.py` `repo/slack_notifications.py` `repo/trash.py` `routers/_share_authority.py` `services/generation_asset_destinations.py` `services/slack_link.py` |
 | `account_report_delivery_state` | content DB | `repo/manage_schema.py` | `repo/manage_account_reports.py` | `repo/manage_account_reports.py` |
 | `account_report_outbox` | content DB | `repo/manage_schema.py` | `repo/manage_account_reports.py` | `repo/manage_account_reports.py` |
 | `agent_chat_conversation` | agent_chat/<신원>.db (Ask Agent 칸, %LOCALAPPDATA%) | `repo/agent_chat.py` | `repo/agent_chat.py` | `repo/agent_chat.py` |
@@ -98,9 +98,9 @@
 | `move_operation` | content / trash DB (B1 transfer) | `services/trash_transfer.py` | `services/trash_transfer.py` | `repo/account_cleanup.py` `services/trash_transfer.py` |
 | `nas_result_file` | content DB | `backend/schema.sql` | `repo/nas_results.py` | `repo/nas_results.py` |
 | `nas_result_scan` | content DB | `backend/schema.sql` | `repo/nas_results.py` | `repo/nas_results.py` |
-| `project` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/projects.py` | `db_migrations.py` `repo/asset_locations.py` `repo/console_guard.py` `repo/edit_shares.py` `repo/facets.py` `repo/final_moves.py` `repo/folder_cover.py` `repo/generation_rows.py` `repo/generations_query.py` `repo/identity.py` `repo/manage.py` `repo/manage_analytics.py` `repo/manage_credit_plan.py` `repo/manage_member_table.py` `repo/manage_tasks.py` `repo/manage_telemetry.py` `repo/nas_results.py` `repo/project_membership.py` `repo/projects.py` `repo/slack_notifications.py` `repo/trash.py` `repo/workspace_assignments.py` `repo/workspace_console.py` `services/asset_backfill.py` `services/asset_destination.py` `services/asset_registry.py` `services/asset_sync.py` `services/generation_asset_destinations.py` |
+| `project` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/projects.py` | `db_migrations.py` `repo/asset_locations.py` `repo/console_guard.py` `repo/edit_shares.py` `repo/facets.py` `repo/final_moves.py` `repo/folder_cover.py` `repo/generation_rows.py` `repo/generations_query.py` `repo/identity.py` `repo/manage.py` `repo/manage_analytics.py` `repo/manage_credit_plan.py` `repo/manage_member_table.py` `repo/manage_tasks.py` `repo/manage_telemetry.py` `repo/nas_results.py` `repo/project_membership.py` `repo/projects.py` `repo/resolve_usage.py` `repo/slack_notifications.py` `repo/trash.py` `repo/workspace_assignments.py` `repo/workspace_console.py` `services/asset_backfill.py` `services/asset_destination.py` `services/asset_registry.py` `services/asset_sync.py` `services/generation_asset_destinations.py` |
 | `project_folder_link` | content DB | `repo/manage_schema.py` | `repo/manage.py` | `repo/manage.py` `repo/nas_results.py` `routers/assets.py` `services/asset_destination.py` `services/generation_asset_destinations.py` |
-| `project_member` | content DB | `backend/schema.sql` | `repo/identity.py` `repo/project_membership.py` `repo/projects.py` | `db_migrations.py` `deps.py` `repo/asset_sync.py` `repo/assets.py` `repo/edit_shares.py` `repo/final_moves.py` `repo/history.py` `repo/identity.py` `repo/lineage.py` `repo/manage_member_table.py` `repo/projects.py` `repo/slack_notifications.py` `routers/_share_authority.py` `services/asset_destination.py` |
+| `project_member` | content DB | `backend/schema.sql` | `repo/identity.py` `repo/project_membership.py` `repo/projects.py` | `db_migrations.py` `deps.py` `repo/asset_sync.py` `repo/assets.py` `repo/edit_shares.py` `repo/final_moves.py` `repo/history.py` `repo/identity.py` `repo/lineage.py` `repo/manage_member_table.py` `repo/projects.py` `repo/resolve_usage.py` `repo/slack_notifications.py` `routers/_share_authority.py` `services/asset_destination.py` |
 | `project_member_removed` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/project_membership.py` | `repo/identity.py` `repo/project_membership.py` |
 | `project_name_alias` | content DB | `backend/schema.sql` | `repo/projects.py` | `repo/projects.py` `routers/assets.py` |
 | `project_planning` | content DB | `repo/manage_schema.py` | `repo/manage.py` | `repo/manage.py` `repo/manage_credit_plan.py` `repo/manage_member_table.py` `repo/manage_tasks.py` `repo/workspace_console.py` |
@@ -110,6 +110,8 @@
 | `release_update_notice_seen` | content DB | `backend/schema.sql` | `repo/release_update_notices.py` | `repo/release_update_notices.py` |
 | `resolve_usage` | content DB | `backend/schema.sql` `db_migrations.py` | `repo/resolve_usage.py` | `repo/resolve_usage.py` |
 | `resolve_usage_report` | content DB | `backend/schema.sql` `db_migrations.py` | `repo/resolve_usage.py` | `repo/resolve_usage.py` |
+| `resolve_usage_team` | content DB | `backend/schema.sql` `db_migrations.py` | `repo/resolve_usage.py` | `repo/resolve_usage.py` |
+| `resolve_usage_team_report` | content DB | `backend/schema.sql` `db_migrations.py` | `repo/resolve_usage.py` | `repo/resolve_usage.py` |
 | `scene_archive` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/scene_notebook.py` | `repo/scene_notebook.py` |
 | `scene_backup` | content DB | `backend/schema.sql` | `repo/identity.py` `repo/scene_notebook.py` `repo/scenes_backup.py` | `repo/mcp_v2.py` `repo/scene_notebook.py` `repo/scenes_backup.py` `services/worker_backup.py` |
 | `scene_card_generation` | content DB | `backend/schema.sql` | `repo/gen_requests.py` `repo/identity.py` `repo/scene_cards.py` | `repo/gen_requests.py` `repo/identity.py` `repo/scene_cards.py` |
@@ -119,7 +121,7 @@
 | `scene_start_attempt` | content DB | `backend/schema.sql` | `repo/scene_notebook.py` | `repo/scene_notebook.py` |
 | `scene_start_item` | content DB | `backend/schema.sql` | `repo/scene_notebook.py` | `repo/scene_notebook.py` |
 | `scene_tab_order` | content DB | `backend/schema.sql` | `repo/scene_notebook.py` | `repo/scene_notebook.py` |
-| `share` | content DB | `backend/schema.sql` | `backend/cleanup_orphan_creators.py` `db_migrations.py` `repo/generation_delete.py` `repo/share.py` `repo/share_commands.py` `repo/share_state_intents.py` | `backend/cleanup_orphan_creators.py` `db_migrations.py` `repo/_visibility.py` `repo/assets.py` `repo/facets.py` `repo/folder_cover.py` `repo/generation_rows.py` `repo/generations_query.py` `repo/identity.py` `repo/lineage.py` `repo/manage.py` `repo/manage_analytics.py` `repo/manage_task_activity.py` `repo/manage_tasks.py` `repo/manage_telemetry.py` `repo/media_preservation.py` `repo/projects.py` `repo/share.py` `repo/share_commands.py` `repo/sources.py` `repo/trash.py` `repo/workspace_assignments.py` `services/asset_backfill.py` |
+| `share` | content DB | `backend/schema.sql` | `backend/cleanup_orphan_creators.py` `db_migrations.py` `repo/generation_delete.py` `repo/share.py` `repo/share_commands.py` `repo/share_state_intents.py` | `backend/cleanup_orphan_creators.py` `db_migrations.py` `repo/_visibility.py` `repo/assets.py` `repo/facets.py` `repo/folder_cover.py` `repo/generation_rows.py` `repo/generations_query.py` `repo/identity.py` `repo/lineage.py` `repo/manage.py` `repo/manage_analytics.py` `repo/manage_task_activity.py` `repo/manage_tasks.py` `repo/manage_telemetry.py` `repo/media_preservation.py` `repo/projects.py` `repo/resolve_usage.py` `repo/share.py` `repo/share_commands.py` `repo/sources.py` `repo/trash.py` `repo/workspace_assignments.py` `services/asset_backfill.py` |
 | `share_command_receipt` | content DB | `db_share_commands.py` | `repo/share_commands.py` | `repo/share_commands.py` |
 | `share_state_intent` | content DB | `backend/schema.sql` `db_migrations.py` | `repo/share_state_intents.py` | `repo/share_state_intents.py` |
 | `slack_dm_outbox` | content DB | `backend/schema.sql` `db_slack.py` | `repo/slack_notifications.py` | `repo/slack_notifications.py` |
@@ -129,7 +131,7 @@
 | `task_assignment` | content DB | `repo/manage_schema.py` | `repo/manage_schema.py` `repo/manage_tasks.py` | `repo/manage_tasks.py` |
 | `task_generation` | content DB | `repo/manage_schema.py` | `repo/manage.py` `repo/manage_tasks.py` | `repo/manage_schema.py` `repo/manage_task_activity.py` `repo/manage_tasks.py` |
 | `task_planned_creator` | content DB | `repo/manage_schema.py` | — | — |
-| `team_generation_fact` | manage_hub.db | `manage_db.py` | `manage_db.py` | `manage_db.py` `repo/hf_org_usage.py` `services/nas_results.py` |
+| `team_generation_fact` | manage_hub.db | `manage_db.py` | `manage_db.py` | `manage_db.py` `repo/hf_org_usage.py` `repo/manage_credit_plan.py` `services/nas_results.py` |
 | `telemetry_delivery_state` | content DB | `repo/manage_schema.py` | `repo/manage_schema.py` `repo/manage_telemetry.py` | `repo/manage_telemetry.py` |
 | `telemetry_outbox` | content DB | `repo/manage_schema.py` | `repo/manage_telemetry.py` | `repo/manage_schema.py` `repo/manage_telemetry.py` |
 | `tracked_job` | agent_state.db (작업자 PC) | `agent_push.py` | `agent_push.py` | `agent_push.py` |
