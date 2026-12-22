@@ -1869,6 +1869,21 @@ it("프로젝트를 다른 서브로 옮긴 직후, 새 서브를 못 읽었으�
   expect(summaryOf("멤버 요약")).toContain("프로젝트 참여확인 안 됨");
 });
 
+it("프로젝트를 메인으로 옮긴 직후, 메인 명단에 없는 계정에 옛 서브의 작성자로 역할을 저장하지 않는다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x"), row("only@x", { projects: { pa: ["creator"] } })]) });
+  serverRoles = { "pa|u_only": ["creator"] };
+  const answer = mocks.memberTable.getMockImplementation()!;
+  mocks.memberTable.mockImplementation((id?: string) => (id === "subA" ? new Promise(() => {})
+    : answer(id).then((main: MemberTableData) => ({ ...main, projects: main.projects.map((project) => ({ ...project, workspace_id: "main", workspace_name: "MAIN" })) }))));
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  await unfold("only");
+  const detail = host.querySelector('table[aria-label="only 서브별 참여"]')!;
+  expect(detail.textContent).not.toContain("A편");
+  expect(detail.querySelector("button.mtable-chip")).toBeNull();
+  await unfold("a"); // 메인 명단에 있는 계정은 메인 줄로 고친다
+  expect(roleButton("a", "A편", "PM")).toBeTruthy();
+});
+
 it("서브 목록이 비었는데 목록 밖 서브의 프로젝트가 오면 서브 0곳이라 적지 않는다", async () => {
   await reviewMain({});
   const answer = mocks.memberTable.getMockImplementation()!;

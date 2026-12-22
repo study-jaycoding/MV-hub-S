@@ -180,7 +180,8 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
     .map(({ name, entries }): MemberTableRow => {
       // 서브마다 보고한 작성자가 다를 수 있다 — 갈리면 대표 uid 를 두지 않는다(역할은 그 서브의 줄로 저장한다)
       const uid = entries.every((entry) => entry.row.uid === entries[0].row.uid) ? entries[0].row.uid : null;
-      return { ...entries[0].row, name, uid, project_editable: Boolean(uid) && entries.some((entry) => entry.row.project_editable) };
+      // 메인 줄이 없는 계정이다 — 참여는 아래에서 서브의 줄로만 센다(옛 서브 줄의 참여를 메인 것으로 옮기지 않는다)
+      return { ...entries[0].row, name, uid, projects: {}, project_editable: Boolean(uid) && entries.some((entry) => entry.row.project_editable) };
     });
   return [...rows, ...extra].map((source) => {
     const entries = people.get(source.email)?.entries ?? [];
