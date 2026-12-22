@@ -1947,6 +1947,36 @@ it("서브 프로젝트에 추가한 뒤 다시 읽지 못하면 그 서브로 �
   expect(list().textContent).not.toContain("검색 결과가 없습니다");
 });
 
+it.each([["프로젝트 참여 필터", "p1"], ["그룹 필터", "g1"]])("%s — 고른 것이 새로 읽은 표에서 빠지면 필터를 푼다(화면은 전체인데 사람이 빠지지 않는다)", async (label, value) => {
+  const first = table(1, [row("a@x", { group_id: "g1", projects: { p1: ["creator"] } }), row("b@x")]);
+  mocks.memberTable.mockResolvedValue(first);
+  await mount(); await pickOption(label, value);
+  const list = () => host.querySelector('table[aria-label="멤버 관리"] > tbody')!.textContent;
+  expect(list()).not.toContain("b@x");
+  const next = table(1, [row("a@x"), row("b@x")]);
+  next.projects = next.projects.map((project) => ({ ...project, id: "p9", name: "다른편" }));
+  next.groups = next.groups.filter((group) => group.id !== "g1");
+  if (next.credit) next.credit = { ...next.credit, groups: next.credit.groups.filter((group) => group.id !== "g1") };
+  mocks.memberTable.mockResolvedValue(next);
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  expect(host.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!.value).toBe("");
+  expect(list()).toContain("a@x");
+  expect(list()).toContain("b@x");
+});
+
+it("다른 서브에서 확인된 사람도 새로 읽지 못한 서브가 생기면 힉스필드 확인으로 적지 않는다", async () => {
+  mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
+  await reviewMain({ subA: subTable("subA", "A", 1, []), subB: subTable("subB", "B", 1, [row("a@x", { is_available: true })]) }, [row("a@x")]);
+  expect(summaryOf("멤버 요약")).toContain("힉스필드 확인1명");
+  const answer = mocks.memberTable.getMockImplementation()!;
+  let saved = false;
+  mocks.memberTable.mockImplementation((id?: string) => (saved && id === "main" ? Promise.reject(new Error("offline")) : answer(id)));
+  mocks.setProjectRoles.mockImplementation(async (...args: Parameters<typeof storeRoles>) => { saved = true; return storeRoles(...args); });
+  await openMemberAdd(); await submitMemberAdd(); await settle();
+  expect(mocks.setProjectRoles).toHaveBeenCalledTimes(1);
+  expect(summaryOf("멤버 요약")).toContain("힉스필드 확인0명");
+});
+
 it("메인 목록이 오래됐어도 '멤버 추가'는 보내기 직전 서버의 참여자를 보고, 이미 참여 중이면 역할을 덮어쓰지 않는다", async () => {
   mocks.members.mockResolvedValue([{ uid: "u_a", name: "a", email: "a@x", status: "approved", global_roles: ["member"], is_mine: false, count: 0 }]);
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });

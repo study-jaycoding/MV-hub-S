@@ -238,6 +238,18 @@ class CreditQuotaTests(unittest.TestCase):
                 self.assertNotIn("u_b", [m["creator_uid"] for m in members])  # 그 주소의 사람도 관련된 사람이다
                 self.assertNotIn("@", str(members))
 
+    def test_own_and_another_accounts_email_uid_is_a_conflict(self) -> None:
+        """가입 계정의 uid 가 없고 기록에 제 주소와 남의 주소가 섞였어도 그 주소의 사람(u_b)까지 뺀다."""
+        self._group(1000, ["a@x", "b@x"])
+        manage_db.upsert_facts("b@x", "u_b", [_fact("g1", "b@x", "u_b", 50)])
+        manage_db.upsert_facts("a@x", "acct:a@x", [_fact("g2", "a@x", "acct:a@x", 100)])
+        manage_db.upsert_facts("a@x", "acct:b@x", [_fact("g3", "a@x", "acct:b@x", 7)])
+        with db.get_connection() as conn:
+            conn.execute("UPDATE account SET creator_uid=NULL WHERE email='a@x'")
+        members = plan_repo.plan_view("ws1")["members"]
+        self.assertNotIn("u_b", [m["creator_uid"] for m in members])
+        self.assertNotIn("@", str(members))
+
     def test_unused_second_account_outside_the_group_keeps_the_share(self) -> None:
         self._group(1000, ["a@x"])
         manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])

@@ -381,7 +381,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const [notice, setNotice] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
   const [query, setQuery] = useState("");
   const [sheet, setSheet] = useState<TableSheet>("members");
-  const [filters, setFilters] = useState<TableFilters>(emptyFilters);
+  const [savedFilters, setFilters] = useState<TableFilters>(emptyFilters);
   const [memberAdd, setMemberAdd] = useState<MemberAddState | null>(null);
   const [planningEdits, setPlanningEdits] = useState<Record<string, PlanningDraft>>({});
   const [planningBusy, setPlanningBusy] = useState<Set<string>>(new Set());
@@ -1186,6 +1186,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   // 몫·사용 읽기 — 메인 합본(서브 표마다)과 같은 계산(lib `creditAccessors`, 구서버면 칸을 잠근다)
   const { quotaSupported, quotaOf, unlimitedOf, usageOf } = creditAccessors(data);
   const quotaLock = quotaSupported ? "" : "공유 서버를 업데이트하면 사람별 할당 크레딧을 정할 수 있습니다";
+  // 고른 프로젝트·그룹이 새로 읽은 표에서 빠졌으면 고르지 않은 것으로 친다(메인의 그룹은 서브마다라 아래 mainGroupFilter 가 본다)
+  const liveGroup = (id: string) => (data.console_subs || id === UNASSIGNED || data.groups.some((group) => group.id === id) ? id : "");
+  const filters: TableFilters = {
+    ...savedFilters,
+    members: { ...savedFilters.members, project: activeProjects.some((project) => project.id === savedFilters.members.project) ? savedFilters.members.project : "", group: liveGroup(savedFilters.members.group) },
+    credits: { ...savedFilters.credits, group: liveGroup(savedFilters.credits.group) },
+  };
   // 그룹·사용 상태 필터 — 멤버·크레딧 시트와 메인 합본(서브 표마다 그 표의 사용 계산)이 같이 쓴다
   const groupPass = (row: MemberTableRow, groupFilter: string) =>
     !(groupFilter === UNASSIGNED ? row.group_id : groupFilter && row.group_id !== groupFilter);
@@ -1244,8 +1251,6 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     && (mainGroupFilter === UNASSIGNED ? !person.grouped && !creditUnread.length : !mainGroupFilter || person.entries.some((entry) => entry.row.group_id === mainGroupFilter))
     && usagePass(person.used) && !(filters.credits.usage === "unused" && creditUnread.length)) : [];
   const orUnread = (known: boolean, text: ReactNode) => (known || !creditUnread.length ? text : <span className="mtable-muted">{unreadText(creditUnread)}</span>);
-  // 멤버 시트 — 서브 하나에 한 줄(그룹 현황)·사람 하나에 한 줄. 그룹 현황과 합계는 필터와 무관하게 전체 기준이다.
-  const members = data.console_subs ? mainMembers(data.rows, activeProjects, liveSubs) : [];
   // 역할은 그 프로젝트가 속한 서브의 줄이 보고한 작성자의 것이다(서브마다 다를 수 있다). 그 서브의 줄이 없으면 메인 줄
   const homeOf = (projectId: string) => data.projects.find((project) => project.id === projectId)?.workspace_id;
   const roleUid = (member: MainMember, projectId: string) => (member.entries.find((entry) => entry.sub.id === homeOf(projectId))?.row ?? member.row).uid;
@@ -1255,6 +1260,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const home = homeOf(cell.projectId);
     return home !== workspaceId && (!sub || home === sub) && !member.entries.some((entry) => entry.sub.id === home);
   });
+  // 멤버 시트 — 서브 하나에 한 줄(그룹 현황)·사람 하나에 한 줄. 그룹 현황과 합계는 필터와 무관하게 전체 기준이다.
+  const members = (data.console_subs ? mainMembers(data.rows, activeProjects, liveSubs) : [])
+    .map((member) => (member.available && placeUnknown(member) ? { ...member, available: null } : member)); // 속한 서브를 모두 확인해야 힉스필드 확인이다
   const passes = (member: MainMember) => accountPass(member.row, roleUid(member, filters.members.project));
   const listUnknown = filterUnknown.length > 0 || Boolean(subFilter && members.some((member) => passes(member) && placeUnknown(member, subFilter)));
   const shownMembers = members.filter((member) => passes(member)
