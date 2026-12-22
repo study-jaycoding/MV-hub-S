@@ -3,7 +3,7 @@ import asyncio
 import itertools
 from contextlib import closing
 import sqlite3
-from threading import Event
+from threading import Event, Thread
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -608,6 +608,43 @@ def test_result_missed_by_a_busy_pool_never_overwrites_a_newer_one(worker, monke
         publisher.tick(worker)
         wait_for_send(worker)
     assert [row["generation_ids"] for row in reports(worker)] == [["second"], ["server"]]
+
+
+def test_tick_that_began_before_a_switched_account_keeps_the_new_result(worker, server, monkeypatch):
+    from app import active_account
+
+    # 같은 PC 에 남은 앞 계정의 보고는 방금 읽은 결과로만 바꿀 수 있다.
+    assert send(server, 1, ["server"], "two").status_code == 200
+    replace, state, epoch = resolve_usage.records.replace, resolve_usage.db.pool_state_nowait, worker._usage_epoch
+    busy, threads = [], []
+
+    def commit_then_busy(*args):
+        status = replace(*args)
+        busy.append(True)
+        return status
+
+    def switched():
+        active_account.bump_account_epoch()
+        record(worker, "server", "second")
+
+    def read_epoch():
+        found = epoch()
+        if not threads:  # 앞 계정의 tick 이 세대를 읽은 바로 뒤에 계정이 바뀌고, 새 계정의 결과가 밀린다
+            threads.append(Thread(target=switched, daemon=True))
+            threads[0].start()
+            threads[0].join(1)
+        return found
+    monkeypatch.setattr(resolve_usage.records, "replace", commit_then_busy)
+    monkeypatch.setattr(resolve_usage.db, "pool_state_nowait", lambda: None if busy else state())
+    monkeypatch.setattr(worker, "_usage_epoch", read_epoch)
+    worker._usage.publisher.tick(worker)
+    threads[0].join(20)
+    assert not threads[0].is_alive() and busy
+    busy.clear()
+    worker._usage.publisher.tick(worker)
+    wait_for_send(worker)
+    assert reports(worker)[-1]["generation_ids"] == ["second", "server"]
+
 
 def test_reconnect_keeps_failed_live_handoff(worker, server):
     assert send(server, 1, ["server"], "two").status_code == 200

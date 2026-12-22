@@ -64,18 +64,18 @@ class UsagePublisher:
             self.share_due = monotonic() + 0.5
 
     def tick(self, monitor, context=None, rid=None, keys=None, *, changed=False):
-        epoch = monitor._usage_epoch()[1:]
-        if changed and not epoch[1]:
-            # 같은 결과는 다시 오지 않으므로 두었다가 다음 바퀴에 받는다. 앞 계정의 보고는 방금 읽은 결과로만 바꿀 수 있다.
-            with self.lock:
-                self.missed[rid] = context, keys
-            return
-        if context is not None and context[0] != epoch:
-            return
-        if monitor._stopping or not epoch[1] or epoch[1][1]:
-            return
-        signal = (epoch, self.reconnect())
         with self.lock:
+            # 세대도 잠금 안에서 읽는다 — 앞 계정의 tick 이 그 사이 밀린 새 계정의 결과를 버리지 않게.
+            epoch = monitor._usage_epoch()[1:]
+            if changed and not epoch[1]:
+                # 같은 결과는 다시 오지 않으므로 두었다가 다음 바퀴에 받는다. 앞 계정의 보고는 방금 읽은 결과로만 바꿀 수 있다.
+                self.missed[rid] = context, keys
+                return
+            if context is not None and context[0] != epoch:
+                return
+            if monitor._stopping or not epoch[1] or epoch[1][1]:
+                return
+            signal = (epoch, self.reconnect())
             missed, self.missed = self.missed, {}
             if context is None:
                 context = next((seen for seen, _ in missed.values() if seen[0] == epoch), None)

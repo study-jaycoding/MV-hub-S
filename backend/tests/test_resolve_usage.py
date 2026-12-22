@@ -1683,6 +1683,20 @@ def test_switching_timelines_starts_the_confirmation_again(saved):
     assert history[-1][1] == {"g1"}
 
 
+def test_project_round_trip_starts_the_confirmation_again(saved):
+    def opened(name, then):
+        def switch(world):
+            world.project.unique_id = name
+            then(world)
+        return switch
+    # 확인을 기다리는 사이 다른 프로젝트에 잠깐 다녀온다. 돌아와 처음 읽을 때 사용이 잠깐 0 이다.
+    for n in range(12):
+        back = 9.5 + n * 0.1
+        history = saved([(1.0, lay([0, 1])), (8.1, lay([1, None])), (9.2, opened("other", lay([1]))),
+                         (back, opened("resolve-project-1", lay([1], [0], wrong=[0]))), (back + 3.6, lay([1], [0]))], 24)
+        assert all("g0" in marks for at, marks in history if at > 5), (back, history)
+
+
 def test_slow_timeline_calls_do_not_stop_the_scan(saved):
     def slow(world):
         real = world.project.GetCurrentTimeline

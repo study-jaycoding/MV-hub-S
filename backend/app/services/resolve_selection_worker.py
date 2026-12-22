@@ -419,6 +419,8 @@ def main(gate: Any = None) -> int:
         if project_id != opened or not project_id:
             # 바꾸거나 다시 연 프로젝트는 다 열릴 틈을 두고 정기 스캔부터 한다. 앞 프로젝트의 기준은 버린다.
             next_scan = quick_at = max(next_scan, now + max(3.0, scan.work * 10 if scan else 0.0))
+            if last:
+                scan_number += 1  # 아래와 같다 — 돌아왔을 때 기다리던 확인을 이어 세지 않는다
             opened, base, last, scan = project_id, None, None, None
         elif scan is None and (now >= next_scan or scan_number and now >= next_shape):
             shape = timeline_shape(resolve, gate)
