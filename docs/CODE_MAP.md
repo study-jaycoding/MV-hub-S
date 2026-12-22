@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-20
+updated: 2026-12-22
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -329,6 +329,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | ComfyUI 실행(로컬/Cloud) | `lib/useSceneComfyExecution.ts`, `components/scene/cards/ComfyCard.tsx` | `routers/comfy.py`, `services/comfy_client.py`, `services/comfy_run_keys.py`(실행 요청표 접수 장부 — 다시 보낸 같은 요청은 처음 작업을 돌려준다, Jay 결정 2A) | |
 | 팀 Comfy 키(관리자가 서버에 한 번 등록) | `components/settings/ComfyConnectionSection.tsx`(키 출처 라디오·'지금 쓰는 키' 줄) | `routers/comfy_team_key.py`, `services/comfy_team_key.py`, `routers/comfy.py _raw_settings`(team 이면 받은 키) · 관리 창 `tools/server_console/comfy_key.py`·`ui.py` 'Comfy 키' | 실행 지문 v2 = 로컬은 종류+전체 주소(키 해시 없음) — 키 교체가 옛 실행 회수를 막지 않게. Cloud 는 v1 그대로 |
 | Slack 코멘트 DM·계정 연결·로컬 열기 | `components/settings/SlackNotificationSection.tsx`, `lib/useSlackSettings.ts`, `lib/slackApi.ts`, `lib/useOpenGeneration.ts`(앱 창이 먼저 받음 — 일반 탭은 0.5초 늦게, 허브가 알려 준 남은 시간 안에서만 연다), `lib/commentHighlight.ts`(열고 온 코멘트 3번 깜빡임) | `routers/slack.py`, `routers/open_generation.py`, `services/open_link.py`, `services/app_windows.py`(`find_marked`·`lift_marked` — 연 창을 찾아 올림, 옛 `raise_marked` 유지), `services/slack_client.py`, `services/slack_link.py`, `services/slack_notify.py`, `repo/slack_notifications.py`, `db_slack.py`, `tools/server_console/slack.py` | [설계·구현 기록](status/Slack알림_2026-11-05.md). 이름표 없는 추가 표, 실제 전송은 서버 또는 제한된 시험 모드만. 복원·사본 정제는 같은 기록 참조. 작업자는 공개 생성물 코멘트 저장·휴지통 복원·번들 수신(일부 성공 포함)·계정 연결·설정 변경 때 깨어난다. 유휴 시 쓰기 잠금 없이 다음 처리 시각까지 최대 60초 대기하며, 같은 DB 문맥·풀 세대·설정 원문에서만 복호화 결과를 재사용한다. |
+| 다빈치 사용 표시 | `lib/resolveUsage.ts`·`lib/progressSocket.ts`·`components/GenerationCard.tsx` | `routers/resolve_integration.py`(`GET /api/resolve/usage`), `services/resolve_selection_worker.py`·`services/resolve_selection_monitor.py`·`services/resolve_usage.py`·`repo/resolve_usage.py` | [1단계 기록](status/다빈치사용_편집저장_2026-12-22.md) · 계정 DB에 기록한 프로젝트별 사용 열쇠의 합집합 |
 | DaVinci Resolve 전송 | `lib/useResolveTransferActions.ts`·`lib/resolveTransfer.ts` | `routers/resolve_integration.py`, `services/resolve_transfer.py`·`services/resolve_bridge.py` | 정의의 이름·별칭 보강, 읽기 전용 프로젝트 빈 선택·복구 검사. 타임라인은 같은 실행에서 고른 빈 ID·경로를 이어받는다. 구현·미완료 범위는 [2단계 기록](status/프로젝트이름변경_리졸브_2026-11-25.md) |
 | Assets의 DaVinci 프로젝트 목록·열기 | `components/assets/ResolveProjectBrowser.tsx` | `routers/assets.py`, `services/resolve_project_library.py`, `services/resolve_project_open_worker.py` | `@davinci` 내부 DB 폴더는 일반 Assets 트리에 펼치지 않는다. 표시 설정은 Assets 유효 별칭으로 상속하고 첫 편집 때 최신 저장값에 내 변경만 병합한다 |
 | 앱 자동 업데이트·릴리스 절차 | `lib/releaseUpdate.ts`, `components/UpdateProgressOverlay.tsx`(진행 덮개), `components/admin/UpdateNoticesSection.tsx`(관리자 창 업데이트 탭 — NAS 모든 판·이 PC에 먼저 설치), `tools/server_console/release.py`(팀 `배포`) | `routers/release_update.py`, `services/release_update.py`, `update_release_worker.bat` | 릴리스는 후보(`candidate.json`)만, 서버 관리 창 [릴리스]의 `배포`가 알림과 팀 표지(`latest.json`) 교체를 수행한다. `공지`/`재공지`는 알림만 — [UPDATE_ANNOUNCEMENTS.md](UPDATE_ANNOUNCEMENTS.md). 배포 스크립트는 §4. 강제 업데이트는 **워커까지** 닿아야 재설치가 된다(`MVHUB_UPDATE_FORCE` → `-ForceReinstall`) |
@@ -514,6 +515,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `_common.py` | 111 | 공용 상수·헬퍼(`new_id`, `clean_folder_path`, `GEN_BASE_JOINS`) | 모듈 상수 직접 import |
 | `_visibility.py` | 60 | 팀 가시성·알림 가시성 SQL 조각의 단일 출처 | `team_generation_visibility_clause` |
 | `generation_rows.py` | 270 | 조회 결과에 asset/ref/tag/공유/계보/코멘트뱃지 붙이기 + 단건·배치 페치 | `_attach_children`·`_fetch_generation`(내부 전용) |
+| `resolve_usage.py` | — | 사용 기록 일괄 조회·Resolve 프로젝트별 교체 | `services/resolve_usage.py`·`routers/resolve_integration.py` |
 | `generations_query.py` | 474 | 목록·단건·통계·코멘트수·메트릭(읽기 전용) | `repo.list_generations`·`get_generation`·`generation_stats` |
 | `generations.py` | 1090 | 로컬 생성·상태 전이·재조정·색/태그/최종·삭제(쓰기) | `repo.create_local_generation`·`set_status`·`delete_generation` |
 | `generation_delete.py` | 37 | generation 본체+자식행 물리 삭제 저수준 1함수 | `delete_generation_rows` |
@@ -697,8 +699,9 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `resolve_status_runner.py` | fusionscript 상태·가져오기·프로젝트 열기를 자식 프로세스로 격리·인터프리터 폴백. **켜기 창**: 앱이 Resolve 를 켜는 동안(최대 90초) 모든 Resolve API 호출을 `_select_interpreter` 한 곳에서 막고, 켤 때 받은 `launch_id` 를 가진 열기만 통과시킨다 — 새 Resolve 호출 경로도 반드시 여기를 지나야 관문이 적용된다 | `resolve_integration`·`diagnostics`·`selection_monitor`·`project_library`·`routers/assets` |
 | `resolve_probe.py` | 연결 상태 검사 자식 프로세스 진입점(`-m`, §2.6) | `resolve_status_runner` |
 | `resolve_import_worker.py` | 가져오기 자식 프로세스 진입점(§2.6) + `AttemptJournal` | `resolve_status_runner` |
-| `resolve_selection_monitor.py`(547줄) | 선택 감시 자식의 수명·WS 전달·일시정지 컨텍스트(켜기 창 중에도 멈춤 — `_held()`) | `main`·`resolve_integration`·`routers/assets` |
-| `resolve_selection_worker.py` | Media Pool 선택을 읽는 장기 자식(JSONL 1줄, §2.6) — 부모의 stdin 파이프가 닫히면 스스로 끝남 | `resolve_selection_monitor` |
+| `resolve_usage.py` | 표식·장부의 생성물 식별, 감소 재확인과 계정·연결 세대 검사 | `resolve_selection_monitor` |
+| `resolve_selection_monitor.py` | 선택 감시 자식의 수명·사용 목록 조립·WS 전달·일시정지 컨텍스트(켜기 창 중에도 멈춤 — `_held()`) | `main`·`resolve_integration`·`routers/assets` |
+| `resolve_selection_worker.py` | Media Pool 선택과 사용 여부를 읽는 장기 자식(선택·사용·생존 신호별 JSONL, §2.6) — 부모의 stdin 파이프가 닫히면 스스로 끝남 | `resolve_selection_monitor` |
 | `win_job.py` | Windows Job Object — 자식 트리를 통째로 소유·종료·종료 확인(남은 프로세스 수), kill_on_close=True 일 때 핸들이 닫히면 OS 가 정리. 자식은 멈춘 채 만들어 넣는다. 호출마다의 Job 으로 자식을 돌리는 `run_in_job`(제한 시간 때 트리째 종료 · 종료 미확인 트리는 붙들어 두고 다음 호출이 재확인 · 실행 뒤 통신 오류는 `ChildOutcomeUnknown`)과 소유로 판정하는 이름 붙은 뮤텍스(`NamedMutex`·Resolve 변경 문)도 여기 | `resolve_selection_monitor`·`resolve_status_runner`·`resolve_mutation_guard`·`resolve_selection_worker`·`resolve_library_dialog` |
 | `resolve_library_connect_worker.py` | 라이브러리 연결 자동화(PowerShell)를 돌리는 자식 — 문지기를 거쳐 떠서 도는 동안 변경 문을 쥐고, 80초 제한·뒷정리를 허브 대신 집행한다(허브가 죽어도 유지) | `resolve_library_dialog._run_automation_exclusively` |
 | `resolve_mutation_guard.py` | Resolve 를 바꾸는 자식의 문지기(`-m … <모듈>`) — 사는 동안 변경 문(이름 붙은 뮤텍스)을 쥐어 다른 프로세스의 변경·선택 읽기와 겹치지 않게, 2초 안에 못 쥐면 대상을 시작하지 않고 종료 코드 75 | `resolve_status_runner._run_child` |
@@ -1091,6 +1094,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sharedApi.ts` | api | 공유 서버 로그인·발행·주소 이사 HTTP |
 | `updateNotices.ts` | api | 업데이트 공지 목록·확인·관리자 등록 HTTP |
 | `releaseUpdate.ts` | api+store | 릴리스 업데이트 실행·폴링 문구·차단 사유 |
+| `resolveUsage.ts` | 브라우저+api | 사용 열쇠 집합과 프로젝트·생성물별 카드 구독 |
 | `resolveTransfer.ts` | api | DaVinci Resolve 전송·진단·스크립트 설치 HTTP · 편집 탭의 타임라인 보내기(`createResolveTimeline`)와 그 결과 한 줄(`resolveTimelineSummary`) |
 
 **2. 실시간·변경 전파·응답 정합(11)**
