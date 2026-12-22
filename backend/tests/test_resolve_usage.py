@@ -1765,6 +1765,26 @@ def test_put_back_waiting_behind_repeated_removals_keeps_the_mark(store, clock):
     assert usage()["keys"] == [["p", "job"]]
 
 
+@pytest.mark.parametrize("back", [True, False])
+def test_put_back_overwritten_by_another_project_keeps_the_mark(store, clock, back):
+    # 기록이 도는 사이 다시 놓은 결과가 왔다가, 다른 프로젝트의 결과에 덮인다. 덮인 것이 같은 감소면 그대로 지운다.
+    one = {"file_path": "", "project_id": "p", "generation_id": "local"}
+    accept(store, report(items=[one]), (0.0, 0.1))
+    accept(store, report(items=[]), (3.1, 3.2))
+
+    async def arrive():
+        stream = asyncio.StreamReader()
+        for n, data in enumerate((report(items=[one] if back else []), report("other")), 1):
+            stream.feed_data((worker.usage_lines(data, n, *spaced()[1:])[0] + "\n").encode())
+        stream.feed_eof()
+        await store._read_selections(Mock(stdout=stream))
+    store._usage_task = Mock(done=lambda: False)
+    asyncio.run(arrive())
+    assert store._usage_next[0]["resolve_project_id"] == "other"
+    accept(store, report(items=[]), (6.2, 6.3))
+    assert usage()["keys"] == ([["p", "job"]] if back else [])
+
+
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
     with db.get_connection() as conn:
         conn.execute("INSERT INTO generation(id,worker_id,project_id,prompt,status) VALUES('g9','me','p','x','done')")

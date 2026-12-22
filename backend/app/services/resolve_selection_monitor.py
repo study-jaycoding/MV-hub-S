@@ -117,6 +117,7 @@ class ResolveSelectionMonitor:
         self._usage = UsageRecorder()
         self._usage_task = None
         self._usage_next = None
+        self._usage_lost = []  # 기록이 도는 사이 _usage_next 에서 덮인 결과
         self._usage_scan = None  # 마지막으로 받은 읽기 (작업자, 번호)
         self._usage_request = None
         self._worker_had_snapshot = False
@@ -670,6 +671,7 @@ class ResolveSelectionMonitor:
         while self._usage_next:
             data, epoch, skipped, read = self._usage_next
             self._usage_next = None
+            self._usage_lost = []
             if skipped:
                 self._usage.pending.clear()
             await self._handle_usage(data, epoch, read)
@@ -699,6 +701,8 @@ class ResolveSelectionMonitor:
                         gap = self._usage_scan != (epoch[0], parts.scan - 1)
                         self._usage_scan = epoch[0], parts.scan
                         skipped = gap or queued is not None and (queued[2] or queued[0] != data)
+                        if queued:  # 기록 쪽이 _usage_next 를 먼저 읽으므로 덮기 전에 넣어야 놓치지 않는다
+                            self._usage_lost.append(queued[0])
                         self._usage_next = (data, epoch, skipped, read)
                         if self._usage_task is None or self._usage_task.done():
                             self._usage_task = asyncio.create_task(self._drain_usage(), name="resolve-usage")
