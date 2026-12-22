@@ -142,7 +142,7 @@ class UsageScan:
         self.used = {}  # 클립 ID → (사용 횟수, 클립, 보고 항목)
         self.unused = set()  # 사용 0 을 실제로 읽은 클립 ID
         self.held = None  # () = 읽는 도중 편집해서 견줄 수는 없지만 이 타임라인을 계속 보고 있었다
-        self.sighted = False  # 놓인 항목을 읽었는지(held 는 다음 스캔이 가져가며 비운다)
+        self.sighted = False  # 놓인 항목과 앞뒤의 모양을 다 읽었는지(held 는 다음 스캔이 가져가며 비운다)
         self.unsure = 0.0  # 까닭 모를 감소나 타임라인 전환을 마지막으로 본 시각
         self.tab, self.moved = None, False  # 지금 타임라인과, 읽는 도중 그것이나 놓인 항목이 바뀌었는지
         last_held = None
@@ -475,12 +475,17 @@ def main(gate: Any = None) -> int:
                 next_scan = max(ended + scan.work, min(next_scan, rest)) if kept else rest  # 그래도 읽은 만큼은 쉰다
                 if report is not None:
                     shape = timeline_shape(resolve, gate)
-                    if shape != basis:  # 읽는 도중의 편집 — 놓인 항목과 사용 값이 서로 다른 때의 것일 수 있다
+                    if not shape or shape != basis:
+                        # 읽는 도중 편집했거나 그랬는지 볼 수 없다 — 놓인 항목과 사용 값이 서로 다른 때의 것일 수 있다.
+                        report["items"] = scan.items  # 뺀 것으로 확인한 것도 그 뒤에 다시 놓았을 수 있다
                         if shape and basis and shape[:3] == basis[:3] and scan.held:
                             scan.held = ()
                         else:
                             scan.held, scan.unsure = None, ended
-                        scan.moved = scan.moved or bool(shape and basis)  # 못 읽은 것까지 치면 느린 확인이 끝나지 않을 수 있다
+                        if shape and basis:
+                            scan.moved = True
+                        else:
+                            scan.sighted = False
                     if scan.moved or last and (scan.tab != last.tab or last.sighted and not scan.sighted):
                         scan_number += 1  # 위와 같다 — 읽는 도중이나 모양을 못 읽은 사이에 옮겼거나, 다시 놓았는지 이번에는 볼 수 없다
                     base, last = basis, scan

@@ -1647,6 +1647,28 @@ def test_clip_added_during_a_scan_can_be_removed_quickly(saved):
         assert [marks for at, marks in history][-2:] == [{"g0", "g1", "g4"}, {"g0", "g1"}], (add, history)
 
 
+def test_put_back_while_the_other_removed_clips_are_checked_keeps_its_mark(saved):
+    # 둘을 함께 빼고, 0.3초 뒤 하나씩 다시 보는 사이 먼저 본 것을 다시 놓는다.
+    for n in range(60):
+        back = 8.3 + n * 0.02
+        history = saved([(1.0, lay([0, 1, 2])), (8.1, lay([1])), (back, lay([0, 1]))], 13, cost=0.05)
+        assert all("g0" in marks for at, marks in history if at > back), (back, history)
+
+
+def test_shape_unreadable_after_the_second_read_starts_the_confirmation_again(saved):
+    def unread(then, total=None):
+        def edit(world):
+            then(world)
+            world.total = total
+        return edit
+    for n in range(45):
+        back = 11.0 + n * 0.05
+        history = saved([(1.0, lay([4, 1])), (8.1, lay([1, None])), (back, unread(lay([4, 1, None], wrong=[4]))), (back + 0.6, unread(lay([4, 1, None]), 1))], 24, cost=0.05)
+        assert all("g4" in marks for at, marks in history if at > back), (back, history)
+    # 모양을 계속 못 읽어도, 정말 뺀 것은 끝내 사라진다.
+    assert saved([(1.0, lay([0, 1])), (6.0, unread(lay([0, 1]))), (8.1, lay([1]))], 24)[-1][1] == {"g1"}
+
+
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
     with db.get_connection() as conn:
         conn.execute("INSERT INTO generation(id,worker_id,project_id,prompt,status) VALUES('g9','me','p','x','done')")
