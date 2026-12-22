@@ -180,7 +180,7 @@ function PersonCard({ view, member, moved, name }: { view: CreditPlanView; membe
   if (!member) {
     return (
       <div className="credit-scope-note">
-        {moved ? "이 사람은 지금 이 그룹에 있지 않아 한도를 표시하지 않습니다." : view.members ? "이 사람은 이 워크스페이스의 계정과 이어지지 않아 한도를 알 수 없습니다." : "사람별 한도는 서버 업데이트 뒤 표시됩니다."}
+        {moved ? "이 사람은 지금 이 그룹에 있지 않아 한도를 표시하지 않습니다." : view.members ? "이 사람의 한도를 하나로 정할 수 없어 표시하지 않습니다." : "사람별 한도는 서버 업데이트 뒤 표시됩니다."}
       </div>
     );
   }

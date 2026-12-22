@@ -410,6 +410,14 @@ it("누적이 한도 장부와 다르면 남음을 적지 않고 기준이 다�
   } finally { vi.useRealTimers(); }
 });
 
+it("한도를 하나로 정할 수 없는 사람(계정이 여러 그룹이거나 이어진 계정이 없음)은 숫자 없이 안내만 한다", async () => {
+  mocks.creditPlan.mockResolvedValue({ ...PLAN, members: [] }); mocks.teamOverview.mockResolvedValue(TWO);
+  await render({}); await pickRow(".uv-members", "OldWorker");
+  const card = host.querySelector(".credit-card")!;
+  expect(card.textContent).toContain("이 사람의 한도를 하나로 정할 수 없어 표시하지 않습니다.");
+  expect(card.querySelector(".credit-pool-grid")).toBeNull();
+});
+
 it("옛 서버 — 사람 한도와 '그룹 없음' 거르기가 없으면 안내만 하고 누를 수 없다", async () => {
   mocks.creditPlan.mockResolvedValue({ ...PLAN, members: undefined, unassigned: { member_count: 1, used_month: 5, unknown_month: 0 } });
   mocks.teamOverview.mockResolvedValue(TWO);
