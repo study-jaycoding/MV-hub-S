@@ -521,6 +521,16 @@ def _usage_emails(
     return sorted(emails or [])
 
 
+def _usage_spaces(viewer):
+    if not AUTH_ENABLED:
+        return set()
+    if viewer is None:
+        return None
+    if "\x00" in viewer:
+        return set()
+    return {w["id"] for w in repo.list_workspace_options(member_email=viewer[1])}
+
+
 @router.get("/team-overview")
 def team_overview(
     request: Request,
@@ -546,15 +556,17 @@ def team_overview(
         creator_uid = None  # 일반 멤버 — 쿼리 인자(작업자 드릴)는 버리고 본인 범위만
     _refresh_isolated_telemetry()
     from ..manage_db import team_overview as _ov
+    from ..repo.hf_org_usage import dashboard_usage
 
-    emails = _usage_emails(viewer, workspace_id, group_id, account_email)
-    out = _ov(
-        date_from, date_to, project_id, creator_uid, workspace_id, model, viewer=viewer,
-        account_emails=emails, time_from=time_from, time_to=time_to,
+    out, basis = dashboard_usage(
+        _ov, repo_credit, allowed_spaces=_usage_spaces(viewer),
+        date_from=date_from, date_to=date_to, project_id=project_id, creator_uid=creator_uid,
+        workspace_id=workspace_id, model=model, viewer=viewer, time_from=time_from, time_to=time_to,
+        account_emails=_usage_emails(viewer, workspace_id, group_id, account_email),
     )
+    out["credit_basis"] = basis
     out["usage_scope"] = "all" if viewer is None else "mine"
     # 거래 원장(사용·환불·순사용) — 팩트와 **별도 필드**로 붙인다. 둘을 더하면 이중 집계다
-    # (팩트=생성물별 실제 또는 견적, 원장=실제로 오간 거래). 환불은 여기서만 반영된다.
     # 원장은 프로젝트·작업자·모델을 모르므로 그 드릴에서는 **주지 않는다** — 전체 합계를 그대로
     # 내려보내면 화면에서 '이 프로젝트의 순사용'으로 오독된다.
     from ..repo.manage_transactions import ledger_totals
@@ -604,6 +616,7 @@ def team_timeseries(
     time_to: Optional[str] = None,
     group_id: Optional[str] = None,
     account_email: Optional[str] = None,
+    credit_period: Optional[Literal["day", "week", "month"]] = None,
 ):
     """팀 전체 기간별 추이(시간/일/주/월 버킷). 프록시/권한 규칙은 team-overview 와 동일(멤버=본인 강제)."""
     if _proxy.proxying():
@@ -613,14 +626,15 @@ def team_timeseries(
         creator_uid = None
     _refresh_isolated_telemetry()
     from ..manage_db import team_timeseries as _ts
+    from ..repo.hf_org_usage import dashboard_usage
 
-    return {
-        "buckets": _ts(
-            date_from, date_to, project_id, creator_uid, workspace_id, model, bucket,
-            time_from, time_to, viewer=viewer,
-            account_emails=_usage_emails(viewer, workspace_id, group_id, account_email),
-        )
-    }
+    out, basis = dashboard_usage(
+        _ts, repo_credit, allowed_spaces=_usage_spaces(viewer), bucket=bucket, credit_period=credit_period,
+        date_from=date_from, date_to=date_to, project_id=project_id, creator_uid=creator_uid,
+        workspace_id=workspace_id, model=model, viewer=viewer, time_from=time_from, time_to=time_to,
+        account_emails=_usage_emails(viewer, workspace_id, group_id, account_email),
+    )
+    return {"buckets": out, "credit_basis": basis}
 
 
 @router.get("/usage-export")
@@ -645,14 +659,15 @@ def usage_export(
         creator_uid = None
     _refresh_isolated_telemetry()
     from ..manage_db import team_usage_export as _export
+    from ..repo.hf_org_usage import dashboard_usage
 
-    return {
-        "rows": _export(
-            date_from, date_to, project_id, creator_uid, workspace_id, model, viewer=viewer,
-            account_emails=_usage_emails(viewer, workspace_id, group_id, account_email),
-            time_from=time_from, time_to=time_to,
-        )
-    }
+    out, basis = dashboard_usage(
+        _export, repo_credit, allowed_spaces=_usage_spaces(viewer),
+        date_from=date_from, date_to=date_to, project_id=project_id, creator_uid=creator_uid,
+        workspace_id=workspace_id, model=model, viewer=viewer, time_from=time_from, time_to=time_to,
+        account_emails=_usage_emails(viewer, workspace_id, group_id, account_email),
+    )
+    return {"rows": out, "credit_basis": basis}
 
 
 @router.get("/usage-detail-export")
