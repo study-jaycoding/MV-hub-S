@@ -937,8 +937,8 @@ def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, usage, 
         # 제 주소로 된 uid(acct:이메일)는 이 계정 자신이라 빼고, 남의 주소면 다른 사람이다(충돌로 센다)
         people = uids - {email, f"acct:{email}"}
         fallback = reported.get(email)
-        if not uids and fallback and "@" not in fallback:
-            people = {fallback}
+        if not uids and fallback:
+            people = {fallback} - {email, f"acct:{email}"}
         people_of[email] = people
     by_uid: dict[str, set[str]] = {}
     # 섞인 주소가 이 공간에 없는 계정이어도 그 사람을 찾는다(줄은 만들지 않는다)

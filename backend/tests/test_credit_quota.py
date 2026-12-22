@@ -262,6 +262,22 @@ class CreditQuotaTests(unittest.TestCase):
         self.assertNotIn("u_b", [m["creator_uid"] for m in members])
         self.assertNotIn("@", str(members))
 
+    def test_reported_uid_of_another_account_is_a_conflict(self) -> None:
+        """가입·생성 기록에 uid 가 없는 계정을 워크스페이스가 남의 주소(acct:b@x)로 보고해도 그 주소의 사람(u_b)을 뺀다. 제 주소면 그대로 둔다."""
+        self._group(1000, ["a@x", "b@x"])
+        manage_db.upsert_facts("b@x", "u_b", [_fact("g1", "b@x", "u_b", 50)])
+        for reported, clear in (("acct:a@x", True), ("acct:b@x", False)):
+            with self.subTest(reported):
+                with db.get_connection() as conn:
+                    conn.execute("UPDATE account SET creator_uid=NULL WHERE email='a@x'")
+                    conn.execute("DELETE FROM workspace_member WHERE workspace_id='ws1' AND account_email='a@x'")
+                    conn.execute(
+                        "INSERT INTO workspace_member(workspace_id, account_email, creator_uid, user_role, is_selected, is_available) "
+                        "VALUES('ws1','a@x',?,'member',1,1)", (reported,))
+                members = plan_repo.plan_view("ws1")["members"]
+                self.assertEqual("u_b" in [m["creator_uid"] for m in members], clear)
+                self.assertNotIn("@", str(members))
+
     def test_unused_second_account_outside_the_group_keeps_the_share(self) -> None:
         self._group(1000, ["a@x"])
         manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])

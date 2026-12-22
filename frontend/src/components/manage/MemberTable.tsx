@@ -555,6 +555,14 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       if (epochRef.current !== epoch || savingRef.current) return;
       savedRef.current = false;
       if (mainReadRef.current === epoch) rolesRead(settled.flatMap((result) => (result.status === "fulfilled" ? result.value.projects.map((project) => project.id) : [])));
+      // 메인을 읽은 뒤 서브에 생긴 프로젝트는 메인 목록에 없다 — 더하지 않으면 그 참여를 0 으로 센다(다음에 메인을 읽으면 메인 값으로 바뀐다)
+      setData((current) => {
+        if (!current || current.console_subs !== mainSubs) return current;
+        const known = new Set(current.projects.map((project) => project.id));
+        const added = settled.flatMap((result, index) => (result.status === "fulfilled"
+          ? result.value.projects.filter((project) => project.workspace_id === mainSubs[index] && !known.has(project.id)) : []));
+        return added.length ? { ...current, projects: [...current.projects, ...added] } : current;
+      });
       setSubTables(mainSubs.map((id, index) => {
         const result = settled[index];
         return result.status === "fulfilled" ? { id, table: withoutSystemRows(result.value), error: "" } : { id, table: null, error: errorText(result.reason) };

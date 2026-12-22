@@ -1671,6 +1671,19 @@ it("메인에서는 고칠 수 있어도 그 서브의 줄을 읽기 전·못 �
   expect(buttons()).toEqual([["A", true], ["B", false]]);
 });
 
+it("메인을 읽은 바로 뒤 서브에 생긴 프로젝트의 참여도 세고 펼친 칸에 보인다", async () => {
+  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) });
+  const answer = mocks.memberTable.getMockImplementation()!;
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    const value: MemberTableData = await answer(id);
+    return id !== "subA" ? value : { ...value, rows: [row("a@x", { projects: { pnew: ["creator"] } })], projects: [...value.projects, { ...value.projects[0], id: "pnew", name: "새편" }] };
+  });
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  expect(summaryOf("멤버 요약")).toContain("프로젝트 참여1명");
+  await unfold("a");
+  expect(roleButton("a", "새편", "Creator").getAttribute("aria-pressed")).toBe("true");
+});
+
 // 보통 서브 표와 메인의 펼친 칸이 같은 규칙 — 저장을 건 칸은 그 뒤에 새로 읽을 때까지 값을 보이지 않고, 저장 중에는 모든 역할 단추를 잠근다
 const roleScreens = [["서브", "ws1"], ["메인", "main"]] as const;
 const roleScreen = async (workspaceId: string, roles: () => string[], read: () => Promise<void> = async () => {}) => {
