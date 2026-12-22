@@ -157,6 +157,12 @@ def identify_clips(items, projects, connection, request, current):
 _REPEAT_SECONDS = 2.9
 
 
+def _returned(waiting, data):
+    """기다리는 새 읽기(감시기의 _usage_next)에 이번 결과에 없는 항목이 있는가. 같은 감소면 미루지 않는다 — 기록이 늘 늦으면 끝내 못 지운다."""
+    return bool(waiting) and waiting[0]["resolve_project_id"] == data["resolve_project_id"] and any(
+        item not in data["items"] for item in waiting[0]["items"] if not item.get("removed"))
+
+
 class UsageRecorder:
     def __init__(self):
         self.context = None
@@ -238,29 +244,26 @@ class UsageRecorder:
                 pairs = [_identify(item, paths, rows, projects, local_ids, request is not None) for item in items]
                 keys = {pair for item, pair in zip(items, pairs) if pair and not item.get("removed")}
                 unknown = sum(pair is None and not item.get("removed") for item, pair in zip(items, pairs))
-                # 작업자가 뺀 것을 확인한 결과물. 다른 감소를 확인하는 중이면 천천히 지우고, 더 새로운 읽기(되돌렸을 수 있다)가 와 있으면(None) 지우지 않는다.
+                # 작업자가 뺀 것을 확인한 결과물. 다른 감소를 확인하는 중이거나 새 읽기가 기다리면 천천히 지우고, 그 새 읽기에 다시 놓은 것이 있으면(None) 지우지 않는다.
                 gone = {pair[1] for item, pair in zip(items, pairs) if pair and item.get("removed") and not pending}
-                removed = lambda: gone if not monitor._usage_next else set() if deferred else None
+                removed = lambda: None if _returned(monitor._usage_next, data) else set() if monitor._usage_next else gone
                 candidate = (data["name"], keys, unknown)
                 started, finished = read
                 # 앞당긴 읽기가 잇달아 와도 처음 본 시각부터 잰다.
-                same = pending and pending[0] == candidate
-                first = pending[1] if same else finished
-                confirmed = started - first >= _REPEAT_SECONDS
-                deferred = same and pending[2]  # 새 읽기를 기다리느라 이미 한 번 미뤘다 — 기록이 늘 늦어도 끝내 저장한다
+                first = pending[1] if pending and pending[0] == candidate else finished
             with active_account.transition_lock:
                 if (not current() or monitor._active_account_identity() != (key, uid)
                         or connection != shared_connection.stored_connection()):
                     self.last = None
                     return None
                 with db.pinned_share_operation(operation):
-                    status = records.replace(rid, data["name"], keys, unknown, confirmed, current, removed)
+                    status = records.replace(rid, data["name"], keys, unknown, started - first >= _REPEAT_SECONDS, current, removed)
         except Exception:
             if interrupted or not current():
                 self.last = None
             raise
         if status == "confirm":
-            self.pending[rid] = candidate, first, confirmed
+            self.pending[rid] = candidate, first
             self.last = None
             return None
         self.last_succeeded = True

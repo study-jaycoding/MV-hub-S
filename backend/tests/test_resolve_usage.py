@@ -1748,10 +1748,21 @@ def test_another_project_seen_only_at_the_end_of_a_scan_starts_over(saved, monke
 def test_removal_is_saved_even_if_newer_reads_keep_waiting(store, clock):
     one = {"file_path": "", "generation_id": "local"}
     accept(store, report(items=[one]), (0.0, 0.1))
-    store._usage_next = object()  # 기록이 읽기보다 느려 늘 더 새 읽기가 와 있다
-    for n in range(1, 5):
+    for waiting in (report(items=[]), report("other", [one])):  # 기록이 읽기보다 느려 늘 더 새 읽기가 와 있다
+        accept(store, report(items=[one]), (0.0, 0.1))
+        store._usage_next = waiting, None, False, None
+        for n in range(1, 3):
+            accept(store, report(items=[]), (n * 3.1, n * 3.1 + 0.1))
+        assert usage()["keys"] == []
+
+
+def test_put_back_waiting_behind_repeated_removals_keeps_the_mark(store, clock):
+    one = {"file_path": "", "generation_id": "local"}
+    accept(store, report(items=[one]), (0.0, 0.1))
+    store._usage_next = report(items=[one]), None, False, None
+    for n in range(1, 4):  # 몇 번을 미뤘어도 다시 놓은 것이 기다리면 지우지 않는다
         accept(store, report(items=[]), (n * 3.1, n * 3.1 + 0.1))
-    assert usage()["keys"] == []
+    assert usage()["keys"] == [["p", "job"]]
 
 
 def test_recorder_drops_only_confirmed_removals_at_once(store, clock):
@@ -1778,8 +1789,9 @@ def test_recorder_doubts_a_confirmed_removal(store, clock, monkeypatch, doubt):
     accept(store, report(items=[one]), (0.0, 0.1))
     if doubt == "slow":  # 천천히 확인한 감소도 같다
         accept(store, report(items=[]), (1.0, 1.1))
+    back = report(items=[one]), None, False, None  # 다시 놓은 것을 읽은 결과가 기다린다
     if doubt == "newer":
-        store._usage_next = object()
+        store._usage_next = back
     elif doubt in ("locked", "slow"):  # 쓰기 잠금을 기다리는 동안 더 새로운 읽기가 왔다
         connect = resolve_usage.records.get_connection
 
@@ -1789,7 +1801,7 @@ def test_recorder_doubts_a_confirmed_removal(store, clock, monkeypatch, doubt):
 
             def execute(self, sql, *args):
                 if sql == "BEGIN IMMEDIATE":
-                    store._usage_next = object()
+                    store._usage_next = back
                 return self.conn.execute(sql, *args)
 
             def __getattr__(self, name):

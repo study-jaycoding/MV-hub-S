@@ -29,7 +29,7 @@ def snapshot():
 
 
 def replace(rid, name, keys, unknown, confirmed, current, removed=frozenset):
-    """removed() = 뺀 것이 확인된 결과물(쓰기 잠금을 얻은 뒤 다시 묻는다). None = 더 새 읽기가 와 있다(지우지 않는다). 사라지는 것이 모두 여기 있고 못 알아본 항목이 늘지 않았으면 다시 읽지 않고 지운다."""
+    """removed() = 뺀 것이 확인된 결과물(쓰기 잠금을 얻은 뒤 다시 묻는다). None = 기다리는 새 읽기에 다시 놓은 것이 있다(지우지 않는다). 사라지는 것이 모두 여기 있고 못 알아본 항목이 늘지 않았으면 다시 읽지 않고 지운다."""
     with get_connection() as conn:
         for begin in ("BEGIN", "BEGIN IMMEDIATE"):
             conn.execute(begin)
