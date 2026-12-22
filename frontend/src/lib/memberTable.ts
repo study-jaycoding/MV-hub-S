@@ -177,8 +177,8 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
     }));
   return [...rows, ...extra].map((source) => {
     const entries = people.get(source.email)?.entries ?? [];
-    // 참여는 서브의 줄로 센다(작성자가 다르면 메인 줄에는 없고, 메인 표만 옛것일 수도 있다). 메인 줄은 그 서브의 줄이 없을 때만 쓴다
-    const read = new Set(projects.filter((project) => entries.some((entry) => entry.sub.id === project.workspace_id)).map((project) => project.id));
+    // 참여는 서브의 줄로 센다(작성자가 다르면 메인 줄에는 없고, 메인 표만 옛것일 수도 있다). 메인 줄은 그 서브의 줄이 없거나 서브 표가 모르는 새 프로젝트일 때만 쓴다
+    const read = new Set(entries.flatMap((entry) => entry.sub.table?.projects.map((project) => project.id) ?? []));
     const own = Object.fromEntries(Object.entries(source.projects).filter(([id]) => !read.has(id)));
     const row = { ...source, projects: Object.assign(own, ...entries.map((entry) => entry.row.projects)) as MemberTableRow["projects"] };
     const belongs = new Set(entries.map((entry) => entry.sub.id));

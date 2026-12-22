@@ -884,7 +884,7 @@ export function WorkspaceUsageDashboard({
     otherBasis = !narrowed && now != null && used != null && Math.round(now * 100) !== Math.round(used * 100); // 서버 값은 소수 둘째 자리
     const limitStart = periodStartDay(today, limitPeriod, topupDay);
     trendTop = {
-      kind: "sum", sums, limit: narrowed ? null : quota, limitLabel: `${periodUsageLabel(limitPeriod)} 한도`,
+      kind: "sum", sums, starts: new Set([...sums.keys()].filter((day) => periodStartDay(day, limitPeriod, topupDay) === day)), limit: narrowed ? null : quota, limitLabel: `${periodUsageLabel(limitPeriod)} 한도`,
       limitFrom: limitStart > chartRange.dateFrom ? limitStart : chartRange.dateFrom,
       remaining: narrowed || otherBasis || now == null ? null : (selectedWorker ? personShare?.remaining : groupInfo?.remaining) ?? null,
     };

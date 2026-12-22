@@ -162,6 +162,17 @@ it("추이 그래프 — 아직 오지 않은 날에는 사용 0 이 아니라 �
   expect(text(".credit-chart-tip")).toBe("12월 23일 (수)아직 오지 않은 날입니다");
 });
 
+it("누적 그래프 — 한도 기간이 바뀌는 날에만 선을 끊고, 하루짜리 기간도 점으로 남긴다", async () => {
+  const draw = async (values: number[], starts: number[]) => {
+    const days = values.map((_, index) => addDays("2026-12-20", index));
+    await act(async () => root.render(<UsageTrendChart rows={days.map((bucket) => ({ bucket, count: 1, credits: 1 }))} unit="recent" metric="credits" chargeDays={[]} today={days.at(-1)!} message=""
+      top={{ kind: "sum", sums: new Map(days.map((day, index) => [day, values[index]])), starts: new Set(starts.map((index) => days[index])), limit: null, limitLabel: "", limitFrom: days[0], remaining: null }} />));
+    return [[...host.querySelectorAll("polyline.line")].map((line) => line.getAttribute("points")!.split(" ").length), host.querySelectorAll("circle.dot").length];
+  };
+  expect(await draw([30, 20, 10], [0, 1, 2])).toEqual([[1, 1, 1], 3]); // 일 한도 — 날마다 새 기간
+  expect(await draw([5, 10, 30, 40], [2])).toEqual([[2, 2], 1]); // 새 기간의 첫날이 더 커도 잇지 않는다
+});
+
 it("추이 그래프 — 막대가 좁아도 작은 값은 반올림하지 않는다", async () => {
   const rows = Array.from({ length: 20 }, (_, index) => ({ bucket: addDays("2026-12-01", index), count: 1, credits: index ? 1.49 : 1234.56 })); // 폭 1000 ÷ 20칸 = 46px
   await act(async () => root.render(<UsageTrendChart rows={rows} unit="month" metric="credits" chargeDays={[]} today="2026-12-22" message="" top={null} />));

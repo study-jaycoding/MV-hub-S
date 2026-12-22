@@ -2071,7 +2071,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                           {orUnread(Boolean(person.used?.credits), usedText(person.used))}{person.entries.some((entry) => usageBasisKey(entry.used, t) !== commonUsageKey) ? <UsageBasis value={person.used} /> : null}
                         </td>
                         <td className={`num${!person.unlimited && (person.remaining ?? 0) < 0 ? " mtable-over" : ""}`} title={perSub(person, (entry) => (entry.unlimited ? "제한 없음" : entry.remaining == null ? "—" : credits(entry.remaining)))}>
-                          {remainingText(person.unlimited, person.remaining)}
+                          {orUnread(person.unlimited || Boolean(person.remaining), remainingText(person.unlimited, person.remaining))}
                         </td>
                         <td className="num" title={perSub(person, (entry) => (!entry.used ? "—" : entry.used.unknown ? `${entry.used.unknown.toLocaleString()}건` : "없음"))}>{orUnread(Boolean(person.used?.unknown), unknownText(person.used))}</td>
                       </tr>

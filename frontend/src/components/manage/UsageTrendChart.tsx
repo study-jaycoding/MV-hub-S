@@ -6,7 +6,7 @@ import { formatUsageTrendBucket, type UsagePeriodUnit, type UsageTrendRowLike } 
 
 export type TrendTop =
   | { kind: "balance"; history: BalancePoint[]; topups: CreditTopup[]; projection: Depletion | null }
-  | { kind: "sum"; sums: Map<string, number>; limit: number | null; limitLabel: string; limitFrom: string; remaining: number | null };
+  | { kind: "sum"; sums: Map<string, number>; /** 한도 기간의 첫날들 */ starts: Set<string>; limit: number | null; limitLabel: string; limitFrom: string; remaining: number | null };
 
 const n = (value: number) => formatCredits(roundCredits(value || 0));
 const WEEKDAYS = "일월화수목금토";
@@ -68,10 +68,10 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
   const topMax = chartScaleMax(Math.max(0, limit ?? 0, ...points.map((point) => point.value))) || 1000;
   const yTop = (value: number) => TOP + (1 - Math.max(0, value) / topMax) * TOP_H;
   const px = (day: string) => x(indexOf.get(day)!);
-  // 누적은 충전일마다 0부터라 선을 끊는다. 잔액은 하루 넘게 확인이 없던 곳만 점선으로 잇는다.
+  // 누적은 한도 기간마다 0부터라 기간 첫날에 선을 끊는다. 잔액은 하루 넘게 확인이 없던 곳만 점선으로 잇는다.
   const segments: { day: string; value: number }[][] = [];
   points.forEach((point, index) => {
-    if (!index || (top?.kind === "sum" && point.value < points[index - 1].value)) segments.push([]);
+    if (!index || (top?.kind === "sum" && top.starts.has(point.day))) segments.push([]);
     segments[segments.length - 1].push(point);
   });
   const gaps = top?.kind === "balance"
@@ -145,6 +145,7 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
             <g key={segment[0].day}>
               <path className="area" d={`M${px(segment[0].day).toFixed(1)},${yTop(0)} L${line.join(" L")} L${px(segment[segment.length - 1].day).toFixed(1)},${yTop(0)} Z`} />
               <polyline className="line" points={line.join(" ")} />
+              {segment.length === 1 && segment[0] !== last ? <circle className="dot" cx={px(segment[0].day)} cy={yTop(segment[0].value)} r={3} /> : null}
             </g>
           );
         })}

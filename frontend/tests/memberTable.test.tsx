@@ -1818,6 +1818,7 @@ it("서브를 읽은 뒤 생긴 프로젝트의 역할은 옛 서브 줄의 빈 
   }))));
   serverRoles = { "pn|u_a": ["project_manager"] };
   await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  expect(host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children[6]!.textContent).toBe("1개"); // 옛 서브 표가 모르는 프로젝트의 참여는 메인 줄로 센다
   await act(async () => { roleButton("a", "새편", "Supervisor").click(); }); await settle();
   expect(serverRoles).toEqual({ "pn|u_a": ["project_manager"] });
   expect(mocks.setProjectRoles).not.toHaveBeenCalled();
@@ -1891,7 +1892,8 @@ it("메인 목록에 새로 들어온 서브는 응답이 올 때까지 '읽는 
 it("읽은 서브의 줄이 메인의 옛 참여를 이긴다 — 뺀 사람을 참여로 세지 않고, 속한 서브 명단에 없는 사람을 힉스필드 확인으로 적지 않는다", async () => {
   const cell = (index: number) => host.querySelector('table[aria-label="멤버 관리"] > tbody > tr')!.children[index]!.textContent;
   // 메인만 옛것 — 서브에서는 이미 빠졌다
-  await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]) }, [row("a@x", { projects: { pa: ["creator"] } })]);
+  const subA = { ...subTable("subA", "A", 1, [row("a@x")]), projects: [{ ...mainTable().projects[0], id: "pa", name: "A편", workspace_id: "subA" }] };
+  await reviewMain({ subA }, [row("a@x", { projects: { pa: ["creator"] } })]);
   expect([cell(3), cell(6)]).toEqual(["확인", "없음"]);
   expect(summaryOf("멤버 요약")).toContain("프로젝트 참여0명");
   await act(async () => { root.unmount(); }); root = createRoot(host);
@@ -1917,12 +1919,24 @@ it("못 읽은 서브가 있으면 개인 크레딧의 '그룹 없음'·0 을 �
   await reviewMain({ subA: subTable("subA", "A", 1, [row("a@x")]), subB: null });
   await openSheet("크레딧 관리"); await settle();
   const people = () => [...host.querySelectorAll('table[aria-label="서브별 개인 크레딧 사용량"] > tbody > tr')].filter((tr) => tr.children.length === 8).map((tr) => [...tr.children].slice(2).map((td) => td.textContent));
-  expect(people()).toEqual([["A1곳 제외", "—", "확인 안 됨", "확인 안 됨", "—", "확인 안 됨"]]);
+  expect(people()).toEqual([["A1곳 제외", "—", "확인 안 됨", "확인 안 됨", "확인 안 됨", "확인 안 됨"]]);
   await pickOption("크레딧 사용 상태 필터", "unused");
   expect(people()).toEqual([]);
   await pickOption("크레딧 사용 상태 필터", "");
   await pickOption("서브 필터", "subA"); // 읽은 서브만 고르면 그 서브의 값은 확인된 값이다
   expect(people()).toEqual([["A", "확인", "그룹 없음", "0", "—", "없음"]]);
+});
+
+it("못 읽은 서브가 있으면 읽은 곳의 잔여 0 을 확인된 잔여로 적지 않는다", async () => {
+  const quota = { email: "a@x", quota: 100, quota_effective: 100, quota_source: "manual", remaining: 0 };
+  const base = subTable("subA", "A", 1, [row("a@x", { group_id: "subA-g" })]);
+  const subA = { ...base, credit: { ...base.credit!, members: [{ ...quota }] as unknown as NonNullable<MemberTableData["credit"]>["members"] } };
+  const cells = () => [...host.querySelectorAll('table[aria-label="서브별 개인 크레딧 사용량"] > tbody > tr')].find((tr) => tr.children.length === 8)!.children;
+  await reviewMain({ subA }); await openSheet("크레딧 관리"); await settle();
+  expect(cells()[6]!.textContent).toBe("0");
+  await act(async () => { root.unmount(); }); root = createRoot(host);
+  await reviewMain({ subA, subB: null }); await openSheet("크레딧 관리"); await settle();
+  expect(cells()[6]!.textContent).toBe("확인 안 됨");
 });
 
 it("서브는 읽었지만 그 명단에 없는 사람의 역할 칸은 잠근다", async () => {
