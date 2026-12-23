@@ -1080,7 +1080,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `manage/ExportView.tsx`·`manage/EditFinalDialog.tsx` | 완료 탭 — 편집 → 최종, 이전 최종의 공유 복귀 확인, 사용 표시·거르기·정렬. 공유 줄은 폴더 메뉴에서 저장한 기록을 확인하기 위해 유지한다. 표에 파일 누락과 지난 기록을 합친다. 누락된 대상은 다시 저장하며, 폴더는 이 PC의 대장으로 열고 원본은 팀 조회 한 건으로 미리 본다. 편집 저장은 렌더 폴더 연결이 필요하다. 복합 후보는 직접 체크하며 지정 결과와 파일 저장 결과를 함께 본다. 개수 칸·비교·미러·업데이트는 프로젝트 전체 기준이다. 저장 중 진행률과 취소는 실행 종류·번호로 제한한다 | `exportViewLayout.test.tsx` |
 | `manage/ProjectManagerPanel.tsx`(약 700줄) | 관리자 창 '프로젝트' 탭 내용(생성·편집·역할·보관·순서). 대화상자가 열린 동안 관리자 창 Esc 를 막는다 | |
 | `manage/ProjectMembersPanel.tsx`(236줄) · `ProjectPlanningDialog.tsx`(92줄) | 프로젝트 멤버 / 일정·예산 대화상자 | |
-| `manage/ProjectDateRangePicker.tsx`(156줄) · `UsagePeriodPicker.tsx`(203줄) | 손으로 짠 달력 2종 | |
+| `manage/CalendarPanel.tsx` · `DateField.tsx` | 앱의 날짜 달력 하나(2026-12-23 통일) — 달력 판 / 날짜 칸(직접 입력은 브라우저 칸, 펼치는 달력은 `CalendarPanel`). 날짜를 고르는 새 자리는 `DateField` 를 쓴다. 일정을 보는 `CalendarView`·`MonthlyTaskCalendar`·`CreditCalendar` 는 다른 것이라 합치지 않는다 | `CalendarPanel` / `DateField` |
+| `manage/ProjectDateRangePicker.tsx` · `UsagePeriodPicker.tsx` | 시작~종료 두 날짜 / 사용량 기간(시간·일·주·월). 달력은 `CalendarPanel` | |
 | `manage/types.ts`(314줄) | PM 타입 단일 출처(`WorkViewProps`·`Task`·`ManageSummary`…) | |
 | `manage/manageColors.ts`(37줄) · `personalWork.ts`(78줄) · `taskPreviews.ts`(78줄) · `projectUsageHierarchy.ts`(121줄) · `usageSource.ts`(29줄) | 순수 계산(색 라벨·개인 작업 축소·미리보기 후보·에피소드/시퀀스 계층·출처 표기) | |
 
@@ -1504,6 +1505,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `project-sidebar.css` | 318 | 프로젝트 사이드바(`sidebar/ProjectSection`) |
 | `composition-manage.css` | 1098 | 관리(PM)창 구성·대시보드 화면. 옛 합성보드·옛 통계 위젯(도넛·퍼널 등)의 규칙은 2026-09-18 에 걷어냈다. 남은 휴면 규칙은 §5-d |
 | `credit-input.css` | 약 55 | 크레딧 입력 상자·숫자 패드·표 아래 저장 줄. `credit-` 접두사만 쓴다 |
+| `date-field.css` | 약 27 | 날짜 칸의 아이콘과 펼친 달력(`DateField`). 칸의 테두리·높이는 놓이는 자리의 규칙을 따른다. `date-` 접두사만 쓴다 |
 | `usage-view.css` | 201 | 사용량 화면(2026-12-22). `.usage-view` 아래와 `uv-` 접두사만 쓴다 |
 | `admin-auth-compare.css` | 682 | 로그인·관리자 창·계정 비교 화면 |
 | `compare-drawer.css` | 68 | 버전 비교의 생성 정보 서랍(`.cmp-dr-*`)과 버전 창 높이 규칙(`.cmp-window.mcmp`) — `compare/CompareInfoDrawer` 가 직접 불러온다 |
