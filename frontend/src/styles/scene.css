@@ -1067,6 +1067,7 @@
 .scene-nodepick-tile.k-view { background: #61eaff; color: #0b0d12; }
 .scene-nodepick-tile.k-input,
 .scene-nodepick-tile.k-output { background: #8aa0bf; color: #0b0d12; }
+.scene-nodepick-tile .scene-kt-band { fill: #d0121b; } /* KT 로고의 빨간 띠 — 메뉴에서만(Jay 2026-12-23) */
 /* New 아이콘 = 힉스필드 로고 — 칸 색에 맞게 칠하려고 마스크로 쓴다. 111% = 그림 파일의 빈 여백을 뺀 크기 */
 .scene-node-logo {
   display: block; flex: none; background: currentColor;
@@ -1232,6 +1233,8 @@
 .scene-kt-face { position: relative; }
 .scene-kt-pic { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .scene-kt-words { padding: 24px 10px 48px; font-size: 12px; line-height: 1.45; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.scene-kt-face .scene-kt-logo { width: 56%; } /* 크기만 다르고 빈 카드·깜박임은 New 로고 규칙을 쓴다 */
+.scene-card-kt:not(:hover):not(.sel) .scene-genempty-logo { filter: none; } /* New·Comfy 와 같게 — 평소 라임, 올리면 회색(그 둘은 평소 GPU 판이 라임으로 그린다) */
 .scene-kt-foot {
   position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 9px 8px; font-size: 12px; font-weight: 700; line-height: 1.35;
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.86) 55%);
@@ -1242,10 +1245,10 @@
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
   padding: 10px; border-radius: 10px; text-align: center; font-size: 12px; font-weight: 600; line-height: 1.4; color: #c3c7d0; word-break: keep-all;
 }
+.scene-kt-state.over { padding-bottom: 44px; background: rgba(0, 0, 0, 0.55); } /* 아래 글자와 겹치지 않게 마크를 올린다 */
 .scene-kt-state b { font-size: 14px; font-weight: 800; color: var(--text); }
 .scene-kt-state ul { list-style: none; margin: 0; padding: 0; color: #f1c27a; }
 .scene-kt-state .mark { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 50%; border: 2px solid var(--accent); color: var(--accent); font-size: 15px; font-weight: 800; }
-.scene-kt-state .mark.on { background: var(--accent); color: var(--accent-ink); }
 .scene-kt-state.unknown { background: repeating-linear-gradient(135deg, rgba(231, 169, 60, 0.07) 0 10px, transparent 10px 20px); outline: 1.5px dashed rgba(231, 169, 60, 0.7); outline-offset: -5px; color: #f1c27a; }
 .scene-kt-state.unknown b { color: #f6d8a6; }
 .scene-kt-state.unknown .mark { border-color: currentColor; color: inherit; }

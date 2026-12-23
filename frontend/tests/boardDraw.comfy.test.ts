@@ -69,6 +69,16 @@ it("미설정·대기·완료·실패가 모두 지원되고 이름표·입력/�
   expect(boardHasReadBody("comfy")).toBe(false);
 });
 
+it("빈 Comfy 는 잰 값과 무관하게 로고를 제 크기·로고 색으로 그린다", () => {
+  const c = { ...card, comfyCfg: undefined }, { g, calls } = canvas();
+  const ctx = { ...context(), measurement: () => ({ w: 200, h: 180, extra: { comfy: { texts: [], failTexts: [], previews: [], empty: { x: 0, y: 90, w: 138, h: 0 } } } }) } as unknown as BoardBuildContext;
+  drawBoardItem(g, build(c, ctx), () => ({ width: 278, height: 78 }) as HTMLImageElement);
+  const [, , , , w, h] = calls.find(([name]) => name === "drawImage")! as [string, unknown, number, number, number, number];
+  expect(w).toBeCloseTo(137.76); // (200 - 32) * 82%
+  expect(h).toBeCloseTo(137.76 * 78 / 278);
+  expect(g.filter).toBeUndefined(); // 회색은 올렸을 때(실제 카드)만
+});
+
 it("실행 판정은 runtime 우선, 없으면 store·local·status 합집합이며 읽기 덮개는 별도다", () => {
   for (const runtimeRunning of [undefined, false, true]) for (const runningStore of [false, true]) for (const runningLocal of [false, true])
     for (const status of ["idle", "running", "done", "failed"] as const) for (const loadingWorkflow of [false, true]) {

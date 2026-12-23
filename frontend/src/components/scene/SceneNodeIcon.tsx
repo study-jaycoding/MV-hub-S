@@ -2,15 +2,15 @@ import { COMFY_C } from "../../lib/comfyCardVisuals";
 // 캔버스 노드 종류 아이콘 — Tab 메뉴의 색 칸과 네비게이터 칸이 같이 쓴다(Jay 2026-11-02 C안).
 //  색은 currentColor 라 바탕에 맞는 색은 쓰는 쪽(scene.css)이 정한다.
 //  New 는 빈 노드에 보이는 힉스필드 로고(그림 파일을 마스크로 칠한다), Comfy 는 로고의 C 한 글자(파일은 글자가 이어진 워드마크).
+//  KT 는 로고 전체 — 띠는 따로 그려 Tab 메뉴에서만 빨갛게 칠한다(Jay 2026-12-23, 큰 마크는 assets/kt-logo.svg).
 import type { ReactNode } from "react";
 import type { SceneCardKind } from "../../lib/scenes";
 import { CANVAS_TOOL_PATHS } from "../common/ViewIcons";
 
 // 페이지·그리기·표·메모·머리글은 왼쪽 도구 막대와 같은 그림(Jay 12-03 ⑫ — 미니맵·노드 메뉴에 옛 그림이 나왔다)
-const LINE_ICONS: Record<Exclude<SceneCardKind, "generation" | "comfy">, ReactNode> = {
+const LINE_ICONS: Record<Exclude<SceneCardKind, "generation" | "comfy" | "kt">, ReactNode> = {
   page: <path d={CANVAS_TOOL_PATHS.page} />,
   stroke: <path d={CANVAS_TOOL_PATHS.draw} />,
-  kt: <path d="M3 5v14M10.5 5L3 12.5M6 10l5 9M13 5h9M17.5 5v14" />,
   table: <path d={CANVAS_TOOL_PATHS.table} />,
   memo: <path d={CANVAS_TOOL_PATHS.note} />,
   model: (
@@ -48,6 +48,14 @@ export function SceneNodeIcon({ kind, size, stroke = 2.4 }: { kind: SceneCardKin
     return (
       <svg viewBox="-2 0 63 63" width={size} height={size} fill="currentColor" aria-hidden="true">
         <path d={COMFY_C} />
+      </svg>
+    );
+  }
+  if (kind === "kt") {
+    return (
+      <svg viewBox="145 98 657 657" width={size} height={size} fill="currentColor" aria-hidden="true">
+        <path d="M161 201C164 190 176 178 189 170H270V425C290 408 315 390 350 390H430L361 477L527 681H418Q400 681 386 664L270 522V650Q268 676 244 681H161ZM556 200C559 188 571 177 584 170H664V299H556ZM556 390H664V560Q666 590 695 592H770V655Q766 678 743 681H645C595 679 557 642 556 592Z" />
+        <path className="scene-kt-band" d="M283 413L348 333Q374 300 412 299H705Q760 298 786 272V348Q780 388 715 390H350Q310 392 283 413Z" />
       </svg>
     );
   }

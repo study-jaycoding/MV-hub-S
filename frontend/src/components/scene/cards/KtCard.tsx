@@ -2,6 +2,7 @@
 //  대상이 KT 샷 주소면 [KT 입력]이 이 PC 의 KT 창을 실제로 채운다(lib/ktApi). 생성은 사람이 KT 화면에서 누른다. 모의 샷은 화면 속 상태만 바꾼다.
 import { useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
+import ktLogo from "../../../assets/kt-logo.svg";
 import { useModalFocus } from "../../../lib/keyGate";
 import { fillKt } from "../../../lib/ktApi";
 import {
@@ -99,6 +100,8 @@ function Summary({ inputs }: { inputs: KtInputs }) {
 // 결과가 있으면 카드는 늘 고른 결과를 보이고, 지금 값의 상태는 아래 한 줄로 적는다
 const STATE_LINE = { filling: "KT에 입력하는 중", filled: "KT에 입력 끝", queued: "KT 큐에 등록됨", unknown: "확인 필요 · 접수됐는지 모름", failed: "실패 · 생성 요청 안 됨" };
 
+const BUSY_TIP = { filling: "KT에 입력하는 중\nKT 창을 건드리지 마세요", queued: "KT 큐에 등록됨\n모의 결과 기다리는 중" };
+
 // 캔버스를 바꾸면 새로 만든다 — 가져온 사본은 카드 id 가 같을 수 있어 열어 둔 창이 다른 캔버스에 남는다
 export function KtCard(props: KtCardProps) {
   return <KtCardBody key={props.sceneId} {...props} />;
@@ -125,9 +128,11 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
   const shown = results.find(item => item.no === mock.shown);
   const [browsing, setBrowsing] = useState(false);
   const blocked = inputs.issues.length > 0;
-  const state = blocked ? "none" : run?.state ?? "ready";
-  // 주소 칸에 적는 중인 글 — 저장된 값과 어긋나면(되돌리기 등) 버리고 저장된 값을 보인다
   const targetId = card.ktCfg?.targetId ?? "";
+  const state = blocked ? "none" : run?.state ?? "ready";
+  // 갓 만든 카드(이은 것도 고른 샷도 없음)는 New·Comfy 처럼 흐린 마크만 보인다
+  const fresh = !shown && !targetId && !edges.some(edge => edge.to === card.id);
+  // 주소 칸에 적는 중인 글 — 저장된 값과 어긋나면(되돌리기 등) 버리고 저장된 값을 보인다
   const [draft, setDraft] = useState<string | null>(null);
   const typed = draft !== null && (ktShotUrl(draft) ?? "") === targetId ? draft : null;
   const typing = typed !== null || real;
@@ -149,14 +154,16 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
           {thumb ? <img className="scene-kt-pic" src={thumb} alt="" draggable={false} /> : <div className="scene-kt-words">{inputs.prompt}</div>}
           <div className="scene-kt-foot">{inputs.target?.label}<small>{inputs.model.label}</small></div>
         </>}
-        {state === "none" && <div className="scene-kt-state"><b>준비 안 됨</b><ul>{inputs.issues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>}
-        {state === "filling" && <div className="scene-kt-state"><b>KT에 입력하는 중</b><span>KT 창을 건드리지 마세요</span></div>}
+        {fresh && <img src={ktLogo} alt="" className="scene-genempty-logo scene-kt-logo" draggable={false} />}
+        {state === "none" && !fresh && <div className="scene-kt-state"><b>준비 안 됨</b><ul>{inputs.issues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>}
         {state === "filled" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT에 입력 끝</b><span>{real ? "생성은 KT 화면에서 누름" : "아직 생성 요청 안 함"}</span></div>}
-        {state === "queued" && <div className="scene-kt-state"><span className="mark on">✓</span><b>KT 큐에 등록됨</b><span>모의 결과 기다리는 중</span>{OPEN_SHOT}</div>}
         {state === "unknown" && <div className="scene-kt-state unknown"><span className="mark">?</span><b>확인 필요</b><span>접수됐는지 모름</span>{OPEN_SHOT}</div>}
         {state === "failed" && <div className="scene-kt-state failed"><span className="mark">!</span><b>실패</b><span>{run?.note ?? "생성 요청 안 됨"}</span></div>}
         </>}
-        {!real && <span className="scene-kt-mock" title={"모의 카드\nKT에 접속하거나 파일을 보내지 않음"}>모의</span>}
+        {/* 모습은 마크만(시안), 글은 설명 창과 아래 설정 칸에 — 앞 결과가 있으면 그 위에 겹친다 */}
+        {(state === "filling" || state === "queued") && <div className={"scene-kt-state" + (shown ? " over" : "")} title={BUSY_TIP[state]}>
+          <img src={ktLogo} alt={BUSY_TIP[state].replace("\n", " · ")} className="scene-genloading-logo scene-kt-logo" draggable={false} /></div>}
+        {!real && !fresh && <span className="scene-kt-mock" title={"모의 카드\nKT에 접속하거나 파일을 보내지 않음"}>모의</span>}
       </div>
       {results.length > 1 && (
         <button type="button" className="scene-multi-badge" title={`결과 ${results.length}개 모두 보기`} aria-label={`결과 ${results.length}개 모두 보기`}
@@ -193,6 +200,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
             <Row name="해상도">{locked.resolution ? <><Dot lane="model" />{inputs.resolution}</>
               : <Pick name="해상도" value={inputs.resolution} options={plain(KT_RESOLUTIONS)} onPick={resolution => onConfig(card.id, { resolution })} />}</Row>
             {real && inputs.ignored.length > 0 && <Row name="안 넘김">{inputs.ignored.map(spotlightParamLabel).join(", ")}</Row>}
+            {real && <span className="scene-kt-once" role="status">{state === "filling" ? "KT에 입력하는 중 · KT 창을 건드리지 마세요" : "입력하는 동안 KT 창을 건드리지 마세요"}</span>}
           </div>
         </div>
       )}

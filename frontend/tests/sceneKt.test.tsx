@@ -151,9 +151,14 @@ describe("KT 카드 화면(모의)", () => {
   const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
 
   it("빠진 것이 있으면 두 단추를 막는다", () => {
-    draw("a", kt({}), true, []);
-    expect(host.textContent).toContain("대상 샷 필요");
+    draw("a", kt(), true, []);
     expect(host.textContent).toContain("프롬프트나 이미지 필요");
+    expect(host.querySelector(".scene-genempty-logo")).toBeNull();
+    draw("a", kt({}));
+    expect(host.textContent).toContain("대상 샷 필요");
+    draw("a", kt({}), true, []); // 갓 만든 카드 = 글 없이 마크만
+    expect(host.querySelector(".scene-genempty-logo")).not.toBeNull();
+    expect(host.querySelector(".scene-kt-face")!.textContent).toBe("");
     expect([button("KT 입력").disabled, button("KT 생성 요청").disabled]).toEqual([true, true]);
     expect(button("미리보기")).toBeUndefined(); // Jay 2026-12-23 뺌 — 보낼 값은 생성 요청 확인 창에서 본다
   });
@@ -174,9 +179,9 @@ describe("KT 카드 화면(모의)", () => {
     press(button("KT 생성 요청"));
     expect(dialog()!.textContent).toContain("금액을 확인하지 못함");
     press(button("생성 요청", dialog()!));
-    expect(host.textContent).toContain("KT 큐에 등록됨");
+    expect(host.querySelector(".scene-genloading-logo")?.getAttribute("alt")).toContain("KT 큐에 등록됨");
     draw("b", kt({ targetId: "mock-ok", duration: 9 }));
-    expect(host.textContent).not.toContain("KT 큐에 등록됨");
+    expect(host.querySelector(".scene-genloading-logo")).toBeNull();
   });
 
   it("접수를 모르면 같은 값을 다시 보내지 못한다 · 실패는 다시 할 수 있다", () => {
@@ -219,10 +224,13 @@ describe("KT 카드 화면(모의)", () => {
       wait(KT_MOCK_WAIT_MS / 2);
       expect(face()).toContain("모의 결과 1"); // 먼저 끝난 것은 바로 보인다
       expect(face()).toContain("KT 큐에 등록됨"); // 하나가 아직 남음
+      const mark = () => host.querySelector(".scene-kt-state.over .scene-genloading-logo");
+      expect(mark()).not.toBeNull(); // 앞 결과 위에서 마크가 깜박인다
       expect(badge()).toBeNull();
       wait(KT_MOCK_WAIT_MS / 2);
       expect(face()).toContain("모의 결과 2");
       expect(badge()!.textContent).toBe("2");
+      expect(mark()).toBeNull();
       draw("h", kt({ targetId: "mock-ok", duration: 9 })); // 값을 바꿔도 결과는 남고 이어서 쌓인다
       expect(face()).toContain("모의 결과 2");
       submit();
@@ -268,11 +276,15 @@ describe("KT 카드 화면(모의)", () => {
     draw("i", real, true, [text, picture]);
     expect(host.querySelector(".scene-kt-face")!.textContent).not.toContain("모의");
     expect(button("KT 생성 요청").disabled).toBe(true);
+    const notice = host.querySelector("[role=status]")!;
+    expect(notice.textContent).toBe("입력하는 동안 KT 창을 건드리지 마세요");
     let answer!: (res: Response) => void;
     fetchSpy.mockImplementation((url: string) => url === "/api/app-windows/kt-fill" ? new Promise(done => { answer = done; }) : Promise.resolve(new Response("png")));
     press(button("KT 입력")); await flush();
-    expect(host.textContent).toContain("KT에 입력하는 중");
+    expect(host.querySelector(".scene-genloading-logo")?.getAttribute("alt")).toContain("KT에 입력하는 중");
     expect(button("KT 입력").disabled).toBe(true);
+    expect(host.querySelector("[role=status]")).toBe(notice); // 같은 칸의 글만 바뀌어야 화면 읽기 프로그램이 읽는다
+    expect(notice.textContent).toContain("KT에 입력하는 중");
     const sent = fetchSpy.mock.calls.filter(([url]) => url === "/api/app-windows/kt-fill");
     expect(sent).toHaveLength(1);
     expect(sent[0][1].headers["X-MVHub-Expect-Account"]).toBeTruthy();
@@ -289,7 +301,7 @@ describe("KT 카드 화면(모의)", () => {
     expect(host.textContent).toContain("KT에 입력 끝");
     act(() => { vi.advanceTimersByTime(KT_FILLED_MS - 1); });
     press(button("KT 입력")); await act(() => vi.advanceTimersByTimeAsync(1));
-    expect(host.textContent).toContain("KT에 입력하는 중");
+    expect(host.querySelector(".scene-genloading-logo")?.getAttribute("alt")).toContain("KT에 입력하는 중");
     draw("j", kt({ targetId: SHOT, duration: 7 })); // 창은 하나라 다른 카드도 한 번에 하나만 보낸다
     const before = fetchSpy.mock.calls.length;
     press(button("KT 입력")); await act(() => vi.advanceTimersByTimeAsync(0));
