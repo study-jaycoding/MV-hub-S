@@ -500,7 +500,7 @@ it("그룹 한도 주기와 한도를 행에서 저장하고 한도에는 cr만 
   expect(mocks.saveCreditPlan.mock.calls[0][1].groups[0]).toMatchObject({ monthly_limit: 5000, limit_period: "week" });
 
   const limit = host.querySelector<HTMLInputElement>('[aria-label="2nd floor 크레딧 한도"]')!;
-  expect(limit.maxLength).toBe(11);
+  expect(limit.maxLength).toBe(-1);
   await act(async () => { limit.focus(); });
   await typeInput(limit, "4000");
   await act(async () => { limit.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });

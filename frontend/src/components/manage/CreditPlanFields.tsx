@@ -168,7 +168,7 @@ export function GroupEditor({
             <label className="credit-modal-field">
               <span>그룹 크레딧</span>
               <div className="manage-budget-limit credit-row">
-                <CreditInput value={limitInput} onValue={(raw) => { setLimitInput(raw); setError(""); }} padTitle="그룹 크레딧" placeholder="예: 5,000" maxLength={11} />
+                <CreditInput value={limitInput} onValue={(raw) => { setLimitInput(raw); setError(""); }} padTitle="그룹 크레딧" placeholder="예: 5,000" />
                 <em>크레딧</em>
                 <select
                   value={limitPeriod}

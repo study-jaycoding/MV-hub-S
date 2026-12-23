@@ -345,6 +345,7 @@ it("정수 한 칸에 친 소수도 다른 수가 되지 않는다", async () =>
   await press("확인");
   expect(input("a").value).toBe("3,000");
   expect(await taken()).toEqual([]);
+  expect(input("a").maxLength).toBe(-1); // 글자 수로 막으면 "123456789.5" 의 점이 안 들어가 앞부분만 남는다. 자릿수는 값으로 거절한다
 });
 
 it("한 칸짜리 정수 창에 친 소수는 저장되지 않고 처음 값으로 돌아간다", async () => {

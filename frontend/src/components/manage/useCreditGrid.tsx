@@ -236,7 +236,7 @@ export function CreditGridCell<B>({ grid, cellKey, placeholder, disabled: off }:
         grid.pickTo(cellKey);
       }}>
       {draft ? <span className="credit-cell-before">전 {draft.before === "" ? cell?.empty : showCredit(draft.before, decimals)}</span> : null}
-      <input ref={inputRef} type="text" inputMode={decimals ? "decimal" : "numeric"} maxLength={decimals ? undefined : 11} autoComplete="off"
+      <input ref={inputRef} type="text" inputMode={decimals ? "decimal" : "numeric"} autoComplete="off"
         aria-label={`${name} ${grid.field}`} placeholder={placeholder} value={show(text)} disabled={disabled}
         aria-invalid={failed ? true : undefined} title={failed}
         onFocus={() => { if (grid.now.current.pick?.from !== cellKey) grid.pickOne(cellKey); }}

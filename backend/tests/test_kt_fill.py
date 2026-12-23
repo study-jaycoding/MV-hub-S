@@ -216,9 +216,11 @@ def fake_kt(monkeypatch, tmp_path):
 
 def _settled(fake, **want):
     end = time.monotonic() + 3
-    while time.monotonic() < end and any(fake.seen["state"].get(k) != v for k, v in want.items()):
-        time.sleep(0.05)
-    return fake.seen["state"]
+    while True:  # 앞서 채운 탭도 자기 상태를 계속 보낸다 — 맞는 것을 본 그때의 값을 돌려준다
+        got = fake.seen["state"]
+        if all(got.get(k) == v for k, v in want.items()) or time.monotonic() >= end:
+            return got
+        time.sleep(0.02)
 
 
 def test_fills_every_field_reuses_window_and_never_generates(fake_kt):
@@ -235,32 +237,31 @@ def test_fills_every_field_reuses_window_and_never_generates(fake_kt):
     assert fake_kt.seen["generate"] == 0
 
 
-def test_other_shot_is_left_alone(fake_kt):
+def test_open_tabs_are_left_alone(fake_kt):
     first, other = fake_kt.spec(image=None), fake_kt.spec(10, image=None)
     fake_kt.fill(first)
     fake_kt.fill(other)
+    fake_kt.fill(replace(first, prompt="다시"))  # 같은 샷도 새 탭 — 앞 탭은 그대로다
     ws = kt_window._connect(fake_kt.profile)
     tab = kt_window._Tab(ws, time.monotonic() + 5)
     pages = [t for t in tab.send("Target.getTargets")["targetInfos"] if t["type"] == "page"]
-    assert sorted(t["url"] for t in pages) == sorted([first.url, other.url])
-    target = next(t["targetId"] for t in pages if t["url"] == first.url)
-    tab.session = tab.send("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
-    assert tab.value("read")["prompt"] == first.prompt
+    assert sorted(t["url"] for t in pages) == sorted([first.url, first.url, other.url])
+    prompts = set()
+    for page in pages:
+        tab.session = None
+        tab.session = tab.send("Target.attachToTarget", targetId=page["targetId"], flatten=True)["sessionId"]
+        prompts.add((page["url"], tab.value("read")["prompt"]))
     ws.close()
+    assert prompts == {(first.url, first.prompt), (first.url, "다시"), (other.url, other.prompt)}
 
 
-@pytest.mark.parametrize("url,accept", [("shot-1", True), ("shot-2", False)])
-def test_leaving_is_accepted_only_for_the_same_shot(url, accept):
+def test_questions_on_screen_are_left_to_the_person():
     sent = []
-    got = [{"method": "Page.javascriptDialogOpening", "params": {"type": "beforeunload", "url": url}}, {"id": 1, "result": {}}]
-    ws = SimpleNamespace(send=lambda raw: sent.append(json.loads(raw)), recv=lambda timeout: json.dumps(got.pop(0)))
-    tab = kt_window._Tab(ws, time.monotonic() + 5, "shot-1")
-    if accept:
-        tab.send("Page.navigate", url="shot-1")
-    else:
-        with pytest.raises(kt_window.KtFillError, match="다른 화면"):
-            tab.send("Page.navigate", url="shot-1")
-    assert sent[-1]["params"] == {"accept": accept}
+    ws = SimpleNamespace(send=lambda raw: sent.append(json.loads(raw)["method"]),
+                         recv=lambda timeout: json.dumps({"method": "Page.javascriptDialogOpening", "params": {"type": "beforeunload"}}))
+    with pytest.raises(kt_window.KtFillError, match="확인할 창"):
+        kt_window._Tab(ws, time.monotonic() + 5).send("Page.enable")
+    assert sent == ["Page.enable"]
 
 
 def test_failures_say_why_and_can_be_retried(fake_kt, monkeypatch):

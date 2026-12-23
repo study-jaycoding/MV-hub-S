@@ -165,13 +165,7 @@ class _Tab:
             except TimeoutError:
                 raise KtFillError("KT 화면이 제때 응답하지 않음") from None
             if message.get("method") == "Page.javascriptDialogOpening":
-                # 떠날까요(beforeunload)만 받아 준다 — 같은 샷을 다시 채울 때만 나온다. 다른 물음은 사람이 볼 것이라 누르지 않는다
-                if message["params"].get("type") != "beforeunload":
-                    raise KtFillError("KT 화면에 확인할 창이 떠 있음")
-                if message["params"].get("url") != self.url:  # 탭을 고른 뒤 사람이 다른 샷으로 옮겼다 — 그 화면에 머문다
-                    self._post("Page.handleJavaScriptDialog", {"accept": False})
-                    raise KtFillError("KT 창이 다른 화면으로 바뀜")
-                self._post("Page.handleJavaScriptDialog", {"accept": True})
+                raise KtFillError("KT 화면에 확인할 창이 떠 있음")  # 사람이 볼 물음이라 누르지 않는다
             elif message.get("id") == wanted:
                 if "error" in message:
                     raise KtFillError("KT 창을 조작하지 못함")
@@ -258,9 +252,9 @@ def _open(exe: str, profile: Path, deadline: float, extra: tuple[str, ...]):
 
 
 def _attach(tab: _Tab) -> None:
-    """그 샷이 열린 탭이나 빈 탭을 쓰고, 없으면 새 탭 — 다른 샷에 사람이 넣던 값을 옮겨 가며 지우지 않게."""
+    """빈 탭이나 새 탭에만 채운다 — KT 가 열린 탭을 옮겨 쓰면 사람이 거기 넣던 값이 지워진다."""
     pages = [t for t in tab.send("Target.getTargets")["targetInfos"] if t["type"] == "page"]
-    found = next((t for t in pages if t["url"] == tab.url), None) or next((t for t in pages if t["url"] == "about:blank"), None)
+    found = next((t for t in pages if t["url"] == "about:blank"), None)
     target = found["targetId"] if found else tab.send("Target.createTarget", url="about:blank")["targetId"]
     tab.session = tab.send("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
     tab.send("Page.enable")
