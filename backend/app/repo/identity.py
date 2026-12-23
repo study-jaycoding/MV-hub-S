@@ -89,6 +89,7 @@ def learn_my_creator_uid(uid: Optional[str]) -> None:
     from .generations import adopt_kt_results
 
     with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         adopt_kt_results(conn, uid)
 
 

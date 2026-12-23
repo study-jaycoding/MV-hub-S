@@ -301,6 +301,7 @@ def _save(request, key, gid):
         if uid:
             with active_account.transition_lock, db.share_operation_write(), db.get_connection() as conn:
                 _owner(request)
+                conn.execute("BEGIN IMMEDIATE")
                 generations.adopt_kt_results(conn, uid)
             row, source = _resolve(request, key)
         scope = realtime_scope(current_account(request))
