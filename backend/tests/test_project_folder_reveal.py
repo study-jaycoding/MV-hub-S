@@ -256,7 +256,7 @@ def test_saved_reveal_rejects_other_project_and_render_escape(saved, monkeypatch
 
 
 @pytest.mark.parametrize("legacy_server", [False, True])
-def test_saved_reveal_allows_manager_without_edit(saved, monkeypatch, legacy_server):
+def test_saved_reveal_allows_nonmember_manager(saved, monkeypatch, legacy_server):
     body, target, opener = saved
     monkeypatch.setattr(manage, "AUTH_ENABLED", True)
     monkeypatch.setattr(manage, "account_global_roles", lambda req: ["product_manager"])
@@ -270,7 +270,19 @@ def test_saved_reveal_allows_manager_without_edit(saved, monkeypatch, legacy_ser
         return {"targets": []}
 
     monkeypatch.setattr(manage._proxy, "proxy_json", old_server)
-    assert manage.export_permissions(request(), "p") == {"manage": True, "final": True, "edit": False}
+    # 옛 서버는 편집 권한을 알려 주지 않는다
+    assert manage.export_permissions(request(), "p") == {"manage": True, "final": True, "edit": not legacy_server}
+    assert manage.reveal_saved_final(body, request()) == {"ok": True}
+    opener.assert_called_once_with(f'explorer /select,"{target}"')
+
+
+def test_saved_reveal_allows_nonmember_director(saved, monkeypatch):
+    body, target, opener = saved
+    monkeypatch.setattr(manage, "AUTH_ENABLED", True)
+    monkeypatch.setattr(manage, "_require_project_manage", Mock(side_effect=HTTPException(403)))
+    monkeypatch.setattr(manage, "account_global_roles", lambda req: ["production_director"])
+    monkeypatch.setattr(manage, "project_roles_of", lambda *args: [])
+    assert manage.export_permissions(request(), "p") == {"manage": False, "final": True, "edit": True}
     assert manage.reveal_saved_final(body, request()) == {"ok": True}
     opener.assert_called_once_with(f'explorer /select,"{target}"')
 
@@ -321,7 +333,7 @@ def test_saved_reveal_reports_unreachable_render_without_opening(saved, monkeypa
     opener.assert_not_called()
 
 
-@pytest.mark.parametrize("case", ["remote", "server", "nonmember", "read_all", "worker"])
+@pytest.mark.parametrize("case", ["remote", "server", "nonmember", "worker"])
 def test_saved_reveal_checks_access_before_ledger(route, monkeypatch, case):
     _, read, _ = route
     lookup = Mock()
@@ -329,11 +341,6 @@ def test_saved_reveal_checks_access_before_ledger(route, monkeypatch, case):
     monkeypatch.setattr(manage._proxy, "is_shared_team_server", lambda: case == "server")
     monkeypatch.setattr(manage._proxy, "proxying", lambda: case == "worker")
     monkeypatch.setattr(manage._proxy, "proxy_json", lambda *a, **kw: {"permissions": {"edit": False}})
-    if case == "read_all":
-        monkeypatch.setattr(manage, "AUTH_ENABLED", True)
-        monkeypatch.setattr(manage, "_require_project_manage", Mock(side_effect=HTTPException(403)))
-        monkeypatch.setattr(manage, "account_global_roles", lambda req: ["production_director"])
-        monkeypatch.setattr(manage, "project_roles_of", lambda *args: [])
     if case == "nonmember":
         read.side_effect = HTTPException(403, "denied")
     req = request(client="192.0.2.10") if case == "remote" else request()
