@@ -111,7 +111,12 @@ it("프로젝트 표의 공유·최종 — 올리면 막대가 모델 색으로 
   focused.getBoundingClientRect = () => new DOMRect(300, 400, 100, 20);
   await act(async () => { host.querySelector(".uv-scroll")!.dispatchEvent(new Event("scroll")); });
   expect(document.querySelector<HTMLElement>(".uv-tip")!.style.top).toBe("392px"); // 굴리면 칸을 따라간다
+  const matches = focused.matches.bind(focused); // jsdom 은 :hover 를 모른다
+  focused.matches = (selector: string) => selector === ":hover" || matches(selector);
   await act(async () => focused.blur());
+  expect(document.querySelector(".uv-tip")).not.toBeNull(); // 마우스가 올라 있으면 초점이 떠나도 남는다
+  focused.matches = matches;
+  await act(async () => focused.focus()); await act(async () => focused.blur());
   expect(document.querySelector(".uv-tip")).toBeNull();
   await hover("mouseover"); expect(document.querySelector(".uv-tip")).not.toBeNull();
   await hover("mouseout"); expect(document.querySelector(".uv-tip")).toBeNull();

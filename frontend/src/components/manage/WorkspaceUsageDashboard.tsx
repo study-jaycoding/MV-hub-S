@@ -144,7 +144,8 @@ function ShareCell({ part, total, tone, rate, name, models }: {
   const parts = triggerRect ? modelParts(models.map((row) => ({ model: row.model, value: tone === "share" ? row.shared_count : row.final_count })), tableSlots) : [];
   return (
     <span ref={cellRef} className="uv-models" tabIndex={0} aria-describedby={open ? tooltipId : undefined}
-      onMouseEnter={show} onFocus={show} onBlur={() => setTriggerRect(null)}
+      onMouseEnter={show} onFocus={show}
+      onBlur={(event) => { if (!event.currentTarget.matches(":hover")) setTriggerRect(null); }}
       onMouseLeave={(event) => { if (!event.currentTarget.matches(":focus-visible")) setTriggerRect(null); }}>
       {bar(parts)}
       {triggerRect ? (
