@@ -2099,8 +2099,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       <div className="mtable-top">
         <div className="mtable-sheets" role="tablist" aria-label="관리 표 보기">
           <button type="button" role="tab" aria-selected={sheet === "members"} className={sheet === "members" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("members"); }}>{!data.console_subs ? `멤버 ${data.rows.length}` : unreadSubs.length ? "멤버" : `멤버 ${members.length}`}</button>
-          <button type="button" role="tab" aria-selected={sheet === "projects"} className={sheet === "projects" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("projects"); }}>프로젝트 {activeProjects.length}</button>
           <button type="button" role="tab" aria-selected={sheet === "credits"} className={sheet === "credits" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("credits"); }}>크레딧 관리</button>
+          <button type="button" role="tab" aria-selected={sheet === "projects"} className={sheet === "projects" ? "on" : ""} onClick={() => { setCreditError(""); setSheet("projects"); }}>프로젝트 {activeProjects.length}</button>
         </div>
         <div className="mtable-top-tools">
           {headAction ? <div className="usage-actions wc-head-tools">{headAction}<span className="wc-head-split" aria-hidden="true" /></div> : null}
