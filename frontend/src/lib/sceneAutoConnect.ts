@@ -10,6 +10,7 @@
 //      생성물·혼합 리스트와 텍스트는 잇지 않는다(텍스트→생성→리스트→텍스트 순환, comfy 혼합 입력 방지). 리스트를 거치는 사슬
 //      (레퍼런스→리스트→텍스트, 텍스트→텍스트리스트→생성)이 생기면 직접 연결은 생략한다. 남는 대상(view 등)은 가장 가까운 층에만.
 import { canConnect, collectListInputs, resolvePortEdges, selectComfyInput, comfyBound, type ListInputs } from "./sceneEdges";
+import { isKtImageModel } from "./sceneKt";
 import type { SceneCard, SceneEdge } from "./scenes";
 
 // comfyAsGeneration: 렌더가 선택에 있으면 comfy 를 생성 카드와 같은 1층으로 — 렌더는 New·comfy 를 함께 모아 배치 실행하는
@@ -41,9 +42,14 @@ export function planAutoConnections(
   if (kts.length) {
     const rest = selectedCards.filter((card) => card.kind !== "kt");
     const planned = rest.every((card) => ["model", "reference", "text"].includes(card.kind)) ? [] : planAutoConnections(rest, cardsById, edges);
-    const fed = new Set([...edges.map((edge) => edge.to), ...planned.map(([, to]) => to)]);
-    const toKt = kts.flatMap((kt) => rest.filter((card) => canConnect(card, kt, cardsById, edges) && !(card.kind === "text" && fed.has(card.id)))
-      .map((card): [string, string] => [card.id, kt.id]));
+    const links = [...edges.map((edge) => [edge.from, edge.to]), ...planned];
+    const toKt = kts.flatMap((kt) => {
+      // 이미지 모델이면 KT 와 같은 Reference 가 이어진 Text 는 받는다
+      const sources = [...rest, ...links.filter(([, to]) => to === kt.id).map(([from]) => cardsById.get(from))];
+      const images = sources.some((card) => card && isKtImageModel(card)) ? new Set(sources.filter((card) => card?.kind === "reference").map((card) => card!.id)) : new Set<string>();
+      return rest.filter((card) => canConnect(card, kt, cardsById, edges) && !(card.kind === "text" && links.some(([from, to]) => to === card.id && !images.has(from))))
+        .map((card): [string, string] => [card.id, kt.id]);
+    });
     return [...planned, ...toKt];
   }
 

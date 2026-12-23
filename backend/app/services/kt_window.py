@@ -1,5 +1,6 @@
 """캔버스 KT 노드의 'KT 입력' — 계정마다 하나인 전용 크롬 창에 KT 샷 화면을 열고 Seedance 칸을 채운다. 윈도우 전용.
 
+이미지 모델이면 Seedance 대신 Google 의 이미지 변환 칸을 채운다(설계: docs/status/캔버스_KT노드_v2_2026-12-23.md).
 ★생성 단추(생성 큐 추가)는 찾지도 누르지도 않는다 — 생성은 사람이 KT 화면에서 누른다(Jay 2026-12-23).
 칸을 못 찾거나 다시 읽은 값이 다르면 추측하지 않고 실패한다. 설계: docs/status/캔버스_KT입력_2026-12-23.md
 """
@@ -17,7 +18,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
@@ -54,6 +55,22 @@ class KtFill:
     image_ext: str = "png"
 
 
+@dataclass(frozen=True)
+class KtImageFill:
+    url: str
+    model: str
+    ratio: str
+    resolution: str
+    format: str
+    background: str
+    prompt: str
+    image: bytes
+    image_ext: str = "png"
+
+
+Spec = Union[KtFill, KtImageFill]
+
+
 def profile_dir(browser: str, account: str) -> Path:
     # MV 계정마다 다른 창 — 앞 계정의 KT 화면에 다음 계정의 값이 들어가지 않게
     owner = hashlib.sha1(account.encode("utf-8")).hexdigest()[:10]
@@ -82,7 +99,9 @@ _PAGE_JS = r"""(() => {
       return role() && file() ? '' : '이미지';
     },
     set(field, value) {
-      const el = field === 'role' ? role() : byLabel(fields[field]);
+      return this.put(field === 'role' ? role() : byLabel(fields[field]), value);
+    },
+    put(el, value) {
       if (!el || el.disabled) return false;
       if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === value)) return false;
       const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
@@ -93,7 +112,10 @@ _PAGE_JS = r"""(() => {
     },
     // KT 의 붙여넣기 처리에 맡긴다 — 글자 넣기(Input.insertText)·Enter 는 KT 가 줄바꿈을 빠뜨린다(2026-12-23 실측)
     pastePrompt(value) {
-      const el = byLabel('프롬프트'), data = new DataTransfer();
+      this.paste(byLabel('프롬프트'), value);
+    },
+    paste(el, value) {
+      const data = new DataTransfer();
       el.focus();
       getSelection().selectAllChildren(el);
       data.setData('text/plain', value);
@@ -112,8 +134,9 @@ _PAGE_JS = r"""(() => {
       return window.__mvhubImage.length;
     },
     drop() { clearTimeout(window.__mvhubTimer); delete window.__mvhubImage; },
-    give(name, type) {
-      const input = file(), data = new DataTransfer();
+    give(name, type) { return this.hand(file(), name, type); },
+    hand(input, name, type) {
+      const data = new DataTransfer();
       if (!input) return false;
       data.items.add(new File(window.__mvhubImage, name, { type }));
       input.files = data.files;
@@ -135,12 +158,54 @@ _PAGE_JS = r"""(() => {
   };
 })()"""
 
+# 이미지 변환 화면(Google → Nano Banana → Image→Image). 이름은 2026-12-23 KT 화면에서 읽은 것이다.
+#  다른 회사의 화면도 숨은 채 함께 있어 모든 칸을 이 화면(root) 안에서만, 정확히 하나일 때만 찾는다.
+_IMAGE_JS = "(() => { const base = " + _PAGE_JS + r""";
+  const only = list => list.length === 1 ? list[0] : null;
+  const root = () => only([...document.querySelectorAll('[aria-label="Nano Banana 3 이미지 편집"]')])?.closest('.generate-panel-body');
+  const all = css => [...(root()?.querySelectorAll(css) ?? [])];
+  const byLabel = name => only(all(`[aria-label="${name}"]`));
+  const drop = () => byLabel('레퍼런스 이미지 파일 드롭 영역');
+  const file = () => only([...(drop()?.parentElement.querySelectorAll('input[type=file]') ?? [])].filter(i => i.accept === '.png,.jpg,.jpeg,.webp'));
+  const fields = { operation: '이미지 작업', ratio: '화면비', resolution: '해상도', format: '출력 형식', background: '배경', grounding: '검색 참고' };
+  const find = field => field === 'model' ? only(all('select').filter(s => [...s.options].some(o => o.value.startsWith('gemini-nano-banana-3')))) : byLabel(fields[field]);
+  const count = () => Number(drop()?.parentElement.querySelector('.form-label')?.textContent.match(/\((\d+)\/\d+\)/)?.[1] ?? NaN);
+  const picture = () => { const shown = [...(drop()?.querySelectorAll('img') ?? [])]; return shown.length === 1 && count() === 1 ? shown[0].src : ''; };
+  return { ...base, picture,
+    // 허브가 방금 연 이 탭에서만 세 탭을 고른다(Jay 2026-12-23). 다른 단추는 누르지 않는다
+    ready() {
+      for (const name of ['Google', 'Nano Banana']) {
+        const tab = only([...document.querySelectorAll('[role=tab]')].filter(t => t.textContent.trim() === name));
+        if (!tab) return name + ' 탭';
+        if (tab.getAttribute('aria-selected') !== 'true') { tab.click(); return name + ' 탭'; }
+      }
+      const mode = only([...document.querySelectorAll('.veo-subtab')].filter(t => t.textContent.trim().endsWith('Image→Image')));
+      if (!mode) return 'Image→Image 탭';
+      if (!mode.classList.contains('active')) { mode.click(); return 'Image→Image 탭'; }
+      if (!root()) return '이미지 편집';
+      if (!find('model')) return '모델';
+      for (const name of [...Object.values(fields), '프롬프트', '출력 너비 (px)', '출력 높이 (px)', 'PDF·영상 참고 자료']) if (!byLabel(name)) return name;
+      return file() ? '' : '이미지';
+    },
+    set(field, value) { return this.put(find(field), value); },
+    pastePrompt(value) { this.paste(byLabel('프롬프트'), value); },
+    give(name, type) { return this.hand(file(), name, type); },
+    read() {
+      const prompt = byLabel('프롬프트');
+      return { ...Object.fromEntries(['model', ...Object.keys(fields)].map(key => [key, find(key)?.value ?? null])),
+        width: byLabel('출력 너비 (px)')?.value ?? null, height: byLabel('출력 높이 (px)')?.value ?? null, papers: byLabel('PDF·영상 참고 자료')?.files.length ?? null,
+        prompt: prompt ? (prompt.getAttribute('data-prompt-value') ?? prompt.innerText).replace(/\r\n?/g, '\n') : null,
+        count: count(), picture: picture(), url: location.href };
+    },
+  };
+})()"""
+
 
 class _Tab:
     """브라우저 연결 하나와 그 안의 KT 탭 하나. 모든 기다림은 deadline 안에서 끝난다."""
 
-    def __init__(self, ws, deadline: float, url: str = ""):
-        self.ws, self.deadline, self.url, self.session, self._id = ws, deadline, url, None, 0
+    def __init__(self, ws, deadline: float, url: str = "", page: str = _PAGE_JS):
+        self.ws, self.deadline, self.url, self.page, self.session, self._id = ws, deadline, url, page, None, 0
 
     def left(self) -> float:
         left = self.deadline - time.monotonic()
@@ -172,7 +237,7 @@ class _Tab:
                 return message.get("result", {})
 
     def value(self, code: str, *args):
-        body = f"(kt => kt.{code}({', '.join(json.dumps(a) for a in args)}))({_PAGE_JS})"
+        body = f"(kt => kt.{code}({', '.join(json.dumps(a) for a in args)}))({self.page})"
         if code not in ("read", "drop"):  # 읽기와 우리 것 치우기 말고는 그 샷 화면일 때만 — 사람이 다른 샷으로 옮겼으면 아무것도 건드리지 않는다
             body = f"location.href === {json.dumps(self.url)} ? {body} : 'away'"
         got = self.send("Runtime.evaluate", expression=body, returnByValue=True, awaitPromise=True)
@@ -269,7 +334,8 @@ def _holds(tab: _Tab, want: dict) -> bool:
     return tab.value("read") == want
 
 
-def _drive(tab: _Tab, spec: KtFill) -> None:
+def _drive(tab: _Tab, spec: Spec) -> None:
+    image = isinstance(spec, KtImageFill)
     _attach(tab)
     if tab.send("Page.navigate", url=spec.url).get("errorText"):
         raise KtFillError("KT 사이트에 연결하지 못함")
@@ -281,14 +347,21 @@ def _drive(tab: _Tab, spec: KtFill) -> None:
     if missing:
         raise KtFillError(f"KT 화면에서 '{missing}' 칸을 못 찾음")
 
-    want = {"model": spec.model, "ratio": spec.ratio, "duration": str(spec.duration), "resolution": spec.resolution}
-    for field, value in want.items():
-        if not tab.until("set", 10, bool, field, value):  # 모델 목록은 화면이 뜬 뒤에 채워진다
-            raise KtFillError(f"KT 화면이 {value} 값을 받지 않음")
+    want = {"model": spec.model, "ratio": spec.ratio, "resolution": spec.resolution}
+    if image:
+        clean = {"width": "", "height": "", "papers": 0, "count": 0}
+        now = tab.value("read")
+        if now["prompt"] or any(now[key] != value for key, value in clean.items()):
+            raise KtFillError("KT 화면에 남은 값이 있음")
+        want.update(operation="standard", format=spec.format, background=spec.background, grounding="off")
+    else:
+        want.update(duration=str(spec.duration))
+    options = dict(want)
+    _set_all(tab, options)
     want["prompt"] = spec.prompt.replace("\r\n", "\n").replace("\r", "\n")
     if want["prompt"]:
         tab.value("pastePrompt", want["prompt"])
-    want.update(role=None, picture="", url=spec.url)
+    want.update(clean if image else {"role": None}, picture="", url=spec.url)
     if not _holds(tab, want):
         raise KtFillError("KT에 들어간 값이 카드와 다름")
     if spec.image is None:
@@ -296,7 +369,7 @@ def _drive(tab: _Tab, spec: KtFill) -> None:
 
     # 다른 칸이 모두 맞은 뒤에만, 지금 그 샷 화면의 파일 칸에 넘긴다
     try:
-        _give_image(tab, spec, want)
+        _give_image(tab, spec, want, options)
     finally:
         try:
             tab.value("drop")
@@ -304,19 +377,30 @@ def _drive(tab: _Tab, spec: KtFill) -> None:
             pass  # 연결이 끊겼으면 화면의 타이머가 지운다
 
 
-def _give_image(tab: _Tab, spec: KtFill, want: dict) -> None:
+def _set_all(tab: _Tab, options: dict) -> None:
+    for field, value in options.items():
+        if not tab.until("set", 10, bool, field, value):  # 모델 목록은 화면이 뜬 뒤에 채워진다
+            raise KtFillError(f"KT 화면이 {value} 값을 받지 않음")
+
+
+def _give_image(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
+    image = isinstance(spec, KtImageFill)
     for start in range(0, len(spec.image), IMAGE_CHUNK):
         tab.value("load", base64.b64encode(spec.image[start:start + IMAGE_CHUNK]).decode("ascii"), start == 0)
     if not tab.value("give", f"mvhub.{spec.image_ext}", "image/" + spec.image_ext.replace("jpg", "jpeg")):
         raise KtFillError("KT 이미지 칸을 못 찾음")
     try:
-        want.update(role=spec.image_role, picture=tab.until("picture", 20, bool))
-        if not want["picture"] or not tab.until("roleOpen", 5, bool):
+        want.update({"count": 1} if image else {"role": spec.image_role}, picture=tab.until("picture", 20, bool))
+        if not want["picture"] or not (image or tab.until("roleOpen", 5, bool)):
             raise KtFillError("KT가 이미지를 받지 않음")
         if not tab.value("same", want["picture"]):
             raise KtFillError("KT에 다른 이미지가 들어가 있음")
         # KT 는 이미지를 받으면 '첫 프레임'으로 두고 화면비를 자동으로 되돌린다 — 역할을 고른 뒤 화면비를 다시 넣는다
-        if not tab.value("set", "role", spec.image_role) or not tab.until("set", 3, bool, "ratio", spec.ratio) or not _holds(tab, want):
+        if image:
+            _set_all(tab, options)
+        elif not tab.value("set", "role", spec.image_role) or not tab.until("set", 3, bool, "ratio", spec.ratio):
+            raise KtFillError("KT에 들어간 값이 카드와 다름")
+        if not _holds(tab, want):
             raise KtFillError("KT에 들어간 값이 카드와 다름")
     except KtFillError as error:
         raise KtFillError(f"{error} · 이미지는 KT에 넘어갔을 수 있음") from None
@@ -329,7 +413,7 @@ def _cut(ws) -> None:
         pass  # 이미 닫힘
 
 
-def fill(spec: KtFill, account: str, *, extra: tuple[str, ...] = ()) -> None:
+def fill(spec: Spec, account: str, *, extra: tuple[str, ...] = ()) -> None:
     """KT 창에 값을 채운다. 부르는 스레드가 끝까지 일한다. extra = 시험이 창을 숨길 때 쓰는 크롬 인자."""
     if not _lock.acquire(blocking=False):
         raise KtBusy("다른 KT 입력이 진행 중")
@@ -346,7 +430,7 @@ def fill(spec: KtFill, account: str, *, extra: tuple[str, ...] = ()) -> None:
         guard.daemon = True
         guard.start()
         try:
-            _drive(_Tab(ws, deadline, spec.url), spec)
+            _drive(_Tab(ws, deadline, spec.url, _IMAGE_JS if isinstance(spec, KtImageFill) else _PAGE_JS), spec)
         finally:
             ws.close()
             guard.cancel()

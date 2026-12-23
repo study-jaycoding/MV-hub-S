@@ -1,17 +1,17 @@
 // KT 노드 카드 본문(B안, Jay 2026-12-23) — 평소엔 작은 카드, 고르면 아래로 단추 막대와 설정이 펼쳐진다. 셸은 부모 소유, Fragment 만 반환.
 //  대상이 KT 샷 주소면 [KT 입력]이 이 PC 의 KT 창을 실제로 채운다(lib/ktApi). 생성은 사람이 KT 화면에서 누른다. 모의 샷은 화면 속 상태만 바꾼다.
-import { useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import ktLogo from "../../../assets/kt-logo.svg";
 import { useModalFocus } from "../../../lib/keyGate";
-import { fillKt } from "../../../lib/ktApi";
+import { fillKt, ktCatalogNow, loadKtCatalog, subscribeKtCatalog } from "../../../lib/ktApi";
 import {
-  KT_DURATION, KT_IMAGE_ROLES, KT_MOCK_TARGETS, KT_RATIOS, KT_RESOLUTIONS,
+  KT_BACKGROUNDS, KT_DURATION, KT_FORMATS, KT_IMAGE_RATIOS, KT_IMAGE_ROLES, KT_IMAGE_SIZES, KT_MOCK_TARGETS, KT_RATIOS, KT_RESOLUTIONS,
   ktFingerprint, ktResultsOf, ktRunOf, ktShotUrl, resolveKtInputs, runKtFill, runKtMock, showKtResult, subscribeKtRuns, type KtInputs, type KtMockResult,
 } from "../../../lib/sceneKt";
 import { refThumbSrc } from "../../../lib/sceneMedia";
 import { variantBadgeText, type SceneCard, type SceneEdge, type SceneKtCfg, type ScenePortLane } from "../../../lib/scenes";
-import { spotlightParamLabel } from "../../../lib/spotlightPromptConfig";
+import { spotlightParamLabel, spotlightValueLabel } from "../../../lib/spotlightPromptConfig";
 import { useEscapeClose } from "../../../lib/useEscapeClose";
 import { HostConfirm } from "../../common/HostConfirm";
 import { ResultStackIcon } from "../../common/ViewIcons";
@@ -23,7 +23,7 @@ const MOCK_TIP = "모의\n화면 속 상태만 바꿈";
 const FILL_TIP = "이 PC의 KT 창에 값을 채움\n생성은 KT 화면에서 직접 누름";
 const URL_PICK = "url";
 const OPEN_SHOT = <button type="button" className="scene-kt-open" disabled title="모의 카드라 열 KT 샷이 없음">KT 샷 열기</button>;
-const ratioText = (ratio: string) => ratio === "adaptive" ? "자동" : ratio;
+const ratioText = (ratio: string) => ratio === "adaptive" || ratio === "auto" ? "자동" : ratio;
 const secondsText = (seconds: number) => Number.isNaN(seconds) ? "확인 필요" : seconds + "초";
 const stop = (event: SyntheticEvent) => event.stopPropagation();
 
@@ -46,7 +46,12 @@ function Pick({ name, value, options, onPick }: { name: string; value: string; o
 const thumbOf = ({ image }: KtInputs) => image ? refThumbSrc({ ...image, thumb: undefined }) : undefined;
 const plain = (values: readonly string[]) => values.map(value => [value, value] as const);
 
-const optionsText = (inputs: KtInputs) => `${ratioText(inputs.ratio)} · ${secondsText(inputs.duration)} · ${inputs.resolution}`;
+const THINKING = spotlightValueLabel("medium", "thinking_level");
+const backgroundText = (value: string) => KT_BACKGROUNDS[value as keyof typeof KT_BACKGROUNDS] ?? value;
+const optionsText = (inputs: KtInputs) => inputs.kind === "image"
+  ? `${ratioText(inputs.ratio)} · ${inputs.resolution} · ${inputs.format} · 배경 ${backgroundText(inputs.background)} · 생각 보통`
+  : `${ratioText(inputs.ratio)} · ${secondsText(inputs.duration)} · ${inputs.resolution}`;
+const imageText = (inputs: KtInputs) => inputs.kind === "image" ? "이미지 1" : KT_IMAGE_ROLES[inputs.imageRole];
 
 // 모의 결과 그림 — 넣은 그림(없으면 글)을 번호마다 색만 돌려 보인다. 만든 영상이 아니다.
 function ResultPicture({ result }: { result: KtMockResult }) {
@@ -89,7 +94,7 @@ function Summary({ inputs }: { inputs: KtInputs }) {
       <Row name="대상 샷">{inputs.target?.label ?? "없음"}</Row>
       <Row name="모델">{inputs.model.label}</Row>
       <Row name="옵션">{optionsText(inputs)}</Row>
-      <Row name="이미지">{inputs.image ? <>{thumb && <img src={thumb} alt="" />}{KT_IMAGE_ROLES[inputs.imageRole]}</> : "없음"}</Row>
+      <Row name="이미지">{inputs.image ? <>{thumb && <img src={thumb} alt="" />}{imageText(inputs)}</> : "없음"}</Row>
       <Row name="프롬프트"><span className="prompt">{inputs.prompt || "없음"}</span></Row>
       {inputs.ignored.length > 0 && <Row name="안 넘김">{inputs.ignored.map(spotlightParamLabel).join(", ")}</Row>}
       <Row name="비용"><span className="warn">금액을 확인하지 못함</span></Row>
@@ -118,7 +123,9 @@ interface KtCardProps {
 }
 
 function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig }: KtCardProps) {
-  const inputs = resolveKtInputs(card, cardsById, edges);
+  const catalog = useSyncExternalStore(subscribeKtCatalog, ktCatalogNow);
+  useEffect(() => { if (open) void loadKtCatalog(); }, [open]);
+  const inputs = resolveKtInputs(card, cardsById, edges, catalog);
   const [asking, setAsking] = useState<string | null>(null); // 확인 창을 연 때의 값(지문)
   const fingerprint = ktFingerprint(inputs);
   const run = useSyncExternalStore(subscribeKtRuns, () => ktRunOf(sceneId, card.id, fingerprint));
@@ -135,7 +142,10 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
   // 주소 칸에 적는 중인 글 — 저장된 값과 어긋나면(되돌리기 등) 버리고 저장된 값을 보인다
   const [draft, setDraft] = useState<string | null>(null);
   const typed = draft !== null && (ktShotUrl(draft) ?? "") === targetId ? draft : null;
-  const typing = typed !== null || real;
+  const shots = catalog?.shots ?? [];
+  const typing = typed !== null || (real && !shots.some(shot => shot.url === targetId)); // 목록에 있는 샷은 이름으로 보인다
+  const image = inputs.kind === "image";
+  const listed = real ? catalog?.models.find(item => item.id === inputs.model.id) : undefined;
   const thumb = thumbOf(inputs);
   const { locked } = inputs;
   // 창이 떠 있는 동안 값이 바뀌면 닫는다 — 본 값과 다른 값이 나가지 않게
@@ -184,21 +194,31 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
               title={real ? "생성은 KT 화면에서 직접 누름" : MOCK_TIP} onClick={() => setAsking(fingerprint)}>KT 생성 요청</button>
           </div>
           <div className="scene-kt-pop">
-            <Row name="대상 샷"><Pick name="대상 샷" value={typing ? URL_PICK : targetId} options={[[URL_PICK, "KT 샷 주소 넣기"], ...KT_MOCK_TARGETS.map(item => [item.id, item.label] as const)]}
+            <Row name="대상 샷"><Pick name="대상 샷" value={typing ? URL_PICK : targetId} options={[...shots.map(shot => [shot.url, shot.label] as const), [URL_PICK, "KT 샷 주소 넣기"], ...KT_MOCK_TARGETS.map(item => [item.id, item.label] as const)]}
               onPick={id => { setDraft(id === URL_PICK ? "" : null); onConfig(card.id, { targetId: id === URL_PICK ? "" : id }); }} /></Row>
+            {catalog === null && <Row name="샷 목록"><span className="none">KT 목록을 못 읽음</span></Row>}
             {typing && <Row name="샷 주소"><input aria-label="KT 샷 주소" className={typed && !real ? "bad" : undefined} spellCheck={false} placeholder="KT 샷 화면의 주소" value={typed ?? targetId}
               onChange={event => { setDraft(event.target.value); onConfig(card.id, { targetId: ktShotUrl(event.target.value) ?? "" }); }} /></Row>}
             <Row name="모델">{locked.model && <Dot lane="model" />}{inputs.model.label}</Row>
             <Row name="이미지">{inputs.image ? <><Dot lane="ref" />{thumb && <img src={thumb} alt="" />}
-              <Pick name="이미지 역할" value={card.ktCfg?.imageRole ?? inputs.imageRole} options={Object.entries(KT_IMAGE_ROLES)}
-                onPick={role => onConfig(card.id, { imageRole: role as keyof typeof KT_IMAGE_ROLES })} /></> : <span className="none">Reference를 이으면 들어옴</span>}</Row>
+              {image ? imageText(inputs) : <Pick name="이미지 역할" value={card.ktCfg?.imageRole ?? inputs.imageRole} options={Object.entries(KT_IMAGE_ROLES)}
+                onPick={role => onConfig(card.id, { imageRole: role as keyof typeof KT_IMAGE_ROLES })} />}</> : <span className="none">Reference를 이으면 들어옴</span>}</Row>
             <Row name="프롬프트">{inputs.prompt ? <><Dot lane="text" /><span className="prompt">{inputs.prompt}</span></> : <span className="none">Text를 이으면 들어옴</span>}</Row>
             <Row name="비율">{locked.ratio ? <><Dot lane="model" />{ratioText(inputs.ratio)}</>
-              : <Pick name="비율" value={inputs.ratio} options={KT_RATIOS.map(ratio => [ratio, ratioText(ratio)] as const)} onPick={ratio => onConfig(card.id, { ratio })} />}</Row>
-            <Row name="길이">{locked.duration ? <><Dot lane="model" />{secondsText(inputs.duration)}</>
-              : <Pick name="길이" value={String(inputs.duration)} options={DURATIONS.map(value => [value, value + "초"] as const)} onPick={value => onConfig(card.id, { duration: Number(value) })} />}</Row>
+              : <Pick name="비율" value={inputs.ratio} options={(!image ? KT_RATIOS : listed ? ["auto", ...listed.ratios] : KT_IMAGE_RATIOS).map(ratio => [ratio, ratioText(ratio)] as const)}
+                onPick={ratio => onConfig(card.id, image ? { imageRatio: ratio } : { ratio })} />}</Row>
+            {!image && <Row name="길이">{locked.duration ? <><Dot lane="model" />{secondsText(inputs.duration)}</>
+              : <Pick name="길이" value={String(inputs.duration)} options={DURATIONS.map(value => [value, value + "초"] as const)} onPick={value => onConfig(card.id, { duration: Number(value) })} />}</Row>}
             <Row name="해상도">{locked.resolution ? <><Dot lane="model" />{inputs.resolution}</>
-              : <Pick name="해상도" value={inputs.resolution} options={plain(KT_RESOLUTIONS)} onPick={resolution => onConfig(card.id, { resolution })} />}</Row>
+              : <Pick name="해상도" value={inputs.resolution} options={plain(!image ? KT_RESOLUTIONS : listed?.resolutions ?? KT_IMAGE_SIZES)}
+                onPick={resolution => onConfig(card.id, image ? { imageSize: resolution } : { resolution })} />}</Row>
+            {image && <>
+              <Row name="출력 형식">{locked.format ? <><Dot lane="model" />{inputs.format}</>
+                : <Pick name="출력 형식" value={inputs.format} options={Object.entries(KT_FORMATS)} onPick={format => onConfig(card.id, { format })} />}</Row>
+              <Row name="배경">{locked.background ? <><Dot lane="model" />{backgroundText(inputs.background)}</>
+                : <Pick name="배경" value={inputs.background} options={Object.entries(KT_BACKGROUNDS)} onPick={background => onConfig(card.id, { background })} />}</Row>
+              <Row name="생각 수준">{THINKING}</Row>
+            </>}
             {real && inputs.ignored.length > 0 && <Row name="안 넘김">{inputs.ignored.map(spotlightParamLabel).join(", ")}</Row>}
             {real && <span className="scene-kt-once" role="status">{state === "filling" ? "KT에 입력하는 중 · KT 창을 건드리지 마세요" : "입력하는 동안 KT 창을 건드리지 마세요"}</span>}
           </div>

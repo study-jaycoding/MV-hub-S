@@ -49,7 +49,10 @@ def api(monkeypatch):
         http = TestClient(app, base_url="http://127.0.0.1:8010", client=(client, 50000))
         return http.post("/api/app-windows/kt-fill", data={"spec": json.dumps(spec)}, headers=headers, files={"image": image} if image else None)
 
-    return SimpleNamespace(post=post, calls=calls)
+    def get(path, headers=ACCOUNT, client="127.0.0.1"):
+        return TestClient(app, base_url="http://127.0.0.1:8010", client=(client, 50000)).get(path, headers=headers)
+
+    return SimpleNamespace(post=post, get=get, calls=calls)
 
 
 def test_route_passes_checked_values_and_real_image_kind(api):
@@ -165,11 +168,12 @@ if (mode === '6') history.replaceState(0, '', '/login'); else drawTabs();
 def fake_kt(monkeypatch, tmp_path):
     if os.name != "nt" or not clean_feed_window.find_browser():
         pytest.skip("윈도우와 크롬이 있어야 한다")
-    seen = {"generate": 0, "state": {}}
+    seen = {"generate": 0, "state": {}, "page": PAGE, "api": {}}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            body = PAGE.encode()
+            found = seen["api"].get(self.path) if self.path.startswith("/api/") else None
+            body = seen["page"].encode() if found is None else json.dumps(found).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
