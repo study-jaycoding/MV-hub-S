@@ -450,6 +450,17 @@ export interface FolderEfficiencyRow {
   attempts_per_final: number | null;
 }
 
+/** 사람 × 프로젝트 × 폴더 — 경로는 다듬지 않은 값(없으면 '(폴더 미지정)') */
+export interface WorkerFolderRow {
+  creator_uid: string | null;
+  project_id: string | null;
+  folder_path: string;
+  count: number;
+  final_count: number;
+  shared_count: number;
+  credits: number;
+}
+
 export interface TeamWorkerRow {
   creator_uid: string | null;
   creator_name: string | null;
@@ -492,6 +503,7 @@ export interface TeamOverview {
   worker_models: TeamWorkerModelRow[];
   project_models: TeamProjectModelRow[];
   folder_efficiency: FolderEfficiencyRow[];
+  worker_folders?: WorkerFolderRow[]; // 구서버는 없음
   matrix: TeamMatrixCell[];
   usage_scope?: "all" | "mine"; // 서버가 강제한 범위 — mine=일반 멤버(내 기록만). 구서버는 없음(read_all 전용).
   // 거래 원장 — 실제로 오간 크레딧. ★생성물 집계(totals)와 **더하면 안 된다**(이중 집계):

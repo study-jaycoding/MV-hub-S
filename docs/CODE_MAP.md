@@ -1400,6 +1400,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `usageReport.ts` | 순수 | 사용량 CSV(주입 방지 포함)·출력 종류 집계 |
 | `usagePeriod.ts` | 순수 | 기간 범위·추이 버킷 채우기·라벨 |
 | `modelColors.ts` | 순수 | 사용량 그래프의 모델 색(같은 모델은 같은 색)과 한 칸의 모델별 몫 묶기 |
+| `memberFolders.ts` | 순수 | 멤버 사용량 막대를 프로젝트·폴더 조각으로 나누고 정보 창 줄을 묶는다 |
 | `usagePagination.ts` | 순수 | 사용량 표 페이지 분할 |
 | `usageModelIndex.ts` | 순수 | 모델 행을 키별 1회 인덱싱 |
 | `formatCredits.ts` | 순수 | 크레딧 소수 보존 표시·반올림 |
