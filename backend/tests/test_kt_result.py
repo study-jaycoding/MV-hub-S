@@ -469,13 +469,35 @@ def test_review_mixed_batch(result, monkeypatch, door):
 
 def test_review_late_uid(result, api, monkeypatch):
     ids = result.look()["gen_ids"]
-    path = repo.get_generation(ids[0])["assets"][0]["file_path"]
+    path, other = (repo.get_generation(gid)["assets"][0]["file_path"] for gid in ids)
+    assert result.save(other.split("/")[-1]).status_code == 200
+    repo.publish(ids[1], "me")  # 번호를 알기 전에 공유한 것은 누구 것인지 모른다
     monkeypatch.setattr(repo, "get_my_uid", lambda: "known")
-    assert result.look()["gen_ids"] == ids
+    assert result.look()["gen_ids"] == ids[:1]
     assert api.get(path).status_code == 200
     assert result.save(path.split("/")[-1]).status_code == 200
-    repo.publish(ids[0], "me")
-    assert api.get(path).status_code == 403 and result.look()["gen_ids"] == ids[1:]
+    assert api.get(other).status_code == 403 and result.look()["gen_ids"] == ids[:1]
+
+
+@pytest.mark.parametrize("order", ["learn_then_save", "save_then_learn", "inferred"])
+def test_late_uid_file_reaches_the_project(result, monkeypatch, order):
+    """내 번호를 알기 전에 등록한 결과도 프로젝트에 담으면 파일 전송 줄이 생긴다."""
+    from app.repo import asset_sync, identity
+    gid = result.look()["gen_ids"][0]
+    key = repo.get_generation(gid)["assets"][0]["file_path"].split("/")[-1]
+    if order == "save_then_learn":
+        assert result.save(key).status_code == 200
+    if order == "inferred":  # 설정으로 배우지 않고 다른 결과에서 알아낸 번호
+        monkeypatch.setattr(repo, "get_my_uid", lambda: "known")
+    else:
+        identity.learn_my_creator_uid("known")
+    if order != "save_then_learn":
+        assert result.save(key).status_code == 200
+    assert repo.get_generation(gid)["creator_uid"] == "known"
+    with db.get_connection() as conn:
+        asset_sync.queue_moved_outputs(conn, [gid], "project")
+        rows = conn.execute("SELECT owner_uid,state FROM asset_sync_outbox WHERE project_id='project'").fetchall()
+    assert [tuple(row) for row in rows] == [("known", "queued")]
 
 
 def test_review_thumbnail_cache_and_probe(result, api):

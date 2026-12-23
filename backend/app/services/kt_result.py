@@ -297,6 +297,12 @@ def _save(request, key, gid):
             raise HTTPException(409, MISSING)
         if isinstance(source, Path):
             return
+        uid = None if config.AUTH_ENABLED or row["creator_uid"] else repo.get_my_uid()
+        if uid:
+            with active_account.transition_lock, db.share_operation_write(), db.get_connection() as conn:
+                _owner(request)
+                generations.adopt_kt_results(conn, uid)
+            row, source = _resolve(request, key)
         scope = realtime_scope(current_account(request))
         message = {"type": "kt_result_save", "generation_id": gid, "key": key}
         manager.broadcast_threadsafe({**message, "running": True}, scope)
@@ -307,7 +313,6 @@ def _save(request, key, gid):
                 with active_account.transition_lock, db.share_operation_write():
                     if _resolve(request, key) != (row, source):
                         raise HTTPException(409, MISSING)
-                    owner = row["creator_uid"] or repo.get_my_uid() or config.DEFAULT_WORKER_ID
                     with _commit_file(file, target) as conn:
                         conn.execute("BEGIN IMMEDIATE")
                         changed = conn.execute(
@@ -319,7 +324,7 @@ def _save(request, key, gid):
                             raise HTTPException(409, MISSING)
                         location = asset_sync.register_local(
                             conn, path=target, file_path=rel, digest=digest, size=file.stat().st_size,
-                            media_type=row["type"], owner_uid=owner,
+                            media_type=row["type"], owner_uid=row["creator_uid"] or config.DEFAULT_WORKER_ID,
                             account_key=active_account.account_key() or "")
                         conn.execute("UPDATE asset SET asset_content_id=? WHERE id=?", (location["asset_content_id"], row["id"]))
             message["result_url"] = rel

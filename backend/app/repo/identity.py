@@ -86,6 +86,10 @@ def learn_my_creator_uid(uid: Optional[str]) -> None:
         return
     set_setting("my_creator_uid", uid)
     _MY_UID_CACHE[0] = None  # 다음 get_my_uid 가 새 값 반영
+    from .generations import adopt_kt_results
+
+    with get_connection() as conn:
+        adopt_kt_results(conn, uid)
 
 
 def backfill_creator_uids() -> int:

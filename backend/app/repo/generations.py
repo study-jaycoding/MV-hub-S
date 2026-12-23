@@ -1334,6 +1334,22 @@ KT_OWNER = "(g.creator_uid=? OR (? AND g.creator_uid IS NULL AND NOT EXISTS " \
            "(SELECT 1 FROM share s WHERE s.generation_id=g.id)))"
 
 
+def adopt_kt_results(conn, uid):
+    """내 번호를 알기 전에 만든 KT 결과와 그 파일의 주인을 채운다 — 비어 있으면 프로젝트 전송과 폴더 공유에서 빠진다.
+    AUTH off 전용. Caller owns the transaction."""
+    from ..config import DEFAULT_WORKER_ID
+
+    ids = [row[0] for row in conn.execute(
+        "SELECT g.id FROM generation g WHERE g.generator='kt' AND g.creator_uid IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM share s WHERE s.generation_id=g.id)")]
+    for gid in ids:
+        conn.execute("UPDATE generation SET creator_uid=? WHERE id=?", (uid, gid))
+        files = "SELECT asset_content_id FROM asset WHERE generation_id=? AND asset_content_id IS NOT NULL"
+        for table in ("asset_sync_outbox", "asset_location"):  # 같은 내용이 이미 내 이름으로 있으면 그것을 쓴다
+            conn.execute(f"UPDATE OR IGNORE {table} SET owner_uid=? WHERE owner_uid=? AND asset_content_id IN ({files})",
+                         (uid, DEFAULT_WORKER_ID, gid))
+
+
 def registered_kt_results(conn, uid, owner):
     """등록표를 한 번에 대조한다. 삭제된 결과도 열쇠는 남아 있으며 값만 NULL이다."""
     from .. import config
