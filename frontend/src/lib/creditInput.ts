@@ -30,6 +30,7 @@ export function creditText(value: number | null): string {
 /** 칸에 친 글(쉼표 없는 글자). 숫자와 점이면 넣을 수 없는 값이어도 그대로 보이고(isRefused), 부호·글자가 섞이면 받지 않는다(null). */
 export function acceptCredit(text: string): string | null {
   const bare = text.replace(/[,\s]/g, "");
+  if (bare === "" && text !== "") return null; // 쉼표만 친 것은 비움이 아니다 — 비움은 할당·한도 삭제다
   return /^[\d.]*$/.test(bare) ? bare : null;
 }
 

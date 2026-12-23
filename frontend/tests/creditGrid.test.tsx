@@ -308,7 +308,7 @@ it("아주 작은 수·긴 소수를 그대로 보이고, 새로 치는 것은 �
     expect(Number(creditText(value))).toBe(value);
   }
   expect([1e-7, 33.333333333333336, 1200, 0, null].map(creditText)).toEqual(["0.0000001", "33.333333333333336", "1200", "0", ""]);
-  expect(["1234567890", "1.2.3", "-5", "12a"].map((text) => acceptCredit(text))).toEqual(["1234567890", "1.2.3", null, null]); // 넘친 수는 보이되 확정할 때 거절
+  expect(["1234567890", "1.2.3", "-5", "12a", ",", " ", "1,500"].map((text) => acceptCredit(text))).toEqual(["1234567890", "1.2.3", null, null, null, null, "1500"]); // 넘친 수는 보이되 확정할 때 거절
   expect(["1,234.5", ".", ""].map((text) => acceptCredit(text))).toEqual(["1234.5", ".", ""]);
   expect(acceptCredit("12345678901")).toBe("12345678901"); // 이미 있던 긴 값도 지울 수 있다
   expect(pressPadKey("0.000000", "1", true)).toBe("0.0000001");
