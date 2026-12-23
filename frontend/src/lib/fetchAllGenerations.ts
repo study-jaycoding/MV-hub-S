@@ -29,14 +29,16 @@ export async function fetchAllGenerations(
   const all: Generation[] = [];
   const seen = new Set<string>(); // 받는 사이 재공유로 뒤로 밀린 행은 다시 올 수 있다
   let first: Generation[] | null = null;
+  let received = 0; // 상한은 겹친 행까지 센 원본 건수로
   let cursor: GenCursor | null = null;
   for (;;) {
     const page: Generation[] = first === null && firstPage ? firstPage : await fetchGenerationsPage(query, cursor, ask);
     if (!alive()) return null;
     first ??= page;
+    received += page.length;
     for (const gen of page) if (!seen.has(gen.id)) { seen.add(gen.id); all.push(gen); }
     if (page.length < FETCH_ALL_PAGE) return { gens: all, truncated: false, first };
-    if (all.length >= FETCH_ALL_MAX) return { gens: all, truncated: true, first };
+    if (received >= FETCH_ALL_MAX) return { gens: all, truncated: true, first };
     const last = page[page.length - 1];
     cursor = { ts: last.sort_ts ?? 0, id: last.id };
   }
