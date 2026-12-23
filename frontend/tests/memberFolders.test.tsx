@@ -64,8 +64,9 @@ it("정보 창 — 일곱까지 모두, 여덟부터 여섯 줄 + 그 외, 작�
     [["EP7", 8], ["EP6", 7], ["EP5", 6], ["EP4", 5], ["EP3", 4], ["EP2", 3], ["그 외 2개", 3]]);
   expect(folderCardLines(parts(8), "=0").at(-1)!.name).toBe("EP0");
   expect(folderCardLines(parts(8), "=7").at(-1)!.name).toBe("그 외 2개");
-  const refund = { key: "=r", name: "환불", value: -5, color: "red" }; // 막대에 없으니 묶으면 볼 길이 없다
-  expect(folderCardLines([refund, ...parts(8)], null).slice(-2).map((part) => part.name)).toEqual(["그 외 2개", "환불"]);
+  const refund = { key: "=r", name: "환불", value: -5, color: "red" }; // 막대에 없으니 묶으면 볼 길이 없다 — 마지막 줄은 올린 조각의 자리다
+  expect(folderCardLines([refund, ...parts(8)], null).slice(-2).map((part) => part.name)).toEqual(["환불", "그 외 2개"]);
+  expect(folderCardLines([refund, ...parts(8)], "=0").at(-1)!.name).toBe("EP0");
 });
 
 let root: Root, host: HTMLDivElement;

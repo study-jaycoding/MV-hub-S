@@ -670,7 +670,7 @@ function ProjectUsageTable({ overview, selected, onPick }: { overview: TeamOverv
 function MemberUsageTable({ overview, view, selected, onPick }: { overview: TeamOverview; view: MemberFolderView | null; selected: string | null; onPick: (row: TeamWorkerRow) => void }) {
   const models = useMemo(() => groupModelRows(overview.worker_models, (row) => row.creator_uid), [overview.worker_models]);
   const rows = view?.workers ?? overview.by_worker ?? [];
-  const max = Math.max(0, ...rows.map((row) => row.credits)) || 1;
+  const max = Math.max(view ? 0 : 1, ...rows.map((row) => row.credits)) || 1; // 옛 서버(view 없음)는 전과 같은 길이
   return (
     <div className="mtable-scroll uv-fill">
       <div className="uv-scroll">

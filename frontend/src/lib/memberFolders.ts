@@ -69,13 +69,13 @@ export function memberFolderView(overview: Pick<TeamOverview, "by_worker" | "by_
 }
 
 /** 정보 창의 줄 — 많이 쓴 순. 여덟 이상이면 여섯 줄과 나머지 한 줄, 올린 조각이 나머지에 들었으면 그 조각을 대신 보인다.
- *  환불로 음수인 칸은 막대에 없어 여기서만 보이므로 나머지에 묶지 않고 맨 뒤에 따로 적는다. */
+ *  환불로 음수인 칸은 막대에 없어 여기서만 보이므로 나머지에 묶지 않고 그 앞에 따로 적는다. */
 export function folderCardLines(parts: FolderPart[], active: string | null): FolderPart[] {
   const sorted = [...parts].sort((a, b) => b.value - a.value);
   const used = sorted.filter((part) => part.value > 0), refunds = sorted.filter((part) => part.value < 0);
   if (used.length < 8) return sorted;
   const rest = used.slice(6), hit = rest.find((part) => part.key === active);
-  return [...used.slice(0, 6), hit ?? {
+  return [...used.slice(0, 6), ...refunds, hit ?? {
     key: "", name: `그 외 ${rest.length}개`, value: roundCredits(rest.reduce((sum, part) => sum + part.value, 0)), color: NONE_COLOR,
-  }, ...refunds];
+  }];
 }
