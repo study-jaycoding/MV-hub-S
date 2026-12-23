@@ -45,6 +45,7 @@ it.each<[string, string, Record<string, unknown>, SceneCard["ktCfg"], string]>([
 it("KT 목록 — 빈 비율·해상도는 막지 않고, 목록에 없거나 못 읽으면 막는다. Seedance 2.5 는 전처럼 못 읽어도 된다", () => {
   const listed = (id: string): KtCatalog => ({ shots: [], models: [{ id, blocked: false, ratios: [], resolutions: [] }] });
   expect(resolve("kling4_0", {}, {}, "rt", listed("kling-v4")).issues).toEqual([]);
+  expect(resolve("nano_banana_3", { aspect_ratio: "1:1", resolution: "2k" }, {}, "t", listed("gemini-nano-banana-3")).issues).toEqual([]);
   expect(resolve("kling4_0", {}, {}, "rt", listed("kling-v4-flash")).issues).toContain("KT에 없는 모델");
   expect(resolve("kling4_0", {}, {}, "rt", null).issues).toEqual(["KT 모델 목록을 못 읽음"]);
   expect(resolve("seedance_2_5", {}, {}, "rt", null).issues).toEqual([]);

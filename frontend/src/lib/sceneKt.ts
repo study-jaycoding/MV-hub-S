@@ -178,9 +178,9 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   const ratio = image ? linkedRatio ?? own(cfg.imageRatio, seedream && resolution !== "4K" ? "auto" : "16:9") : linkedRatio === "auto" ? "adaptive" : linkedRatio ?? own(cfg.ratio, "adaptive");
   const seconds = linkedDuration ?? own(cfg.duration, "5");
   const duration = /^\d+$/.test(seconds) ? Number(seconds) : NaN;
-  // Nano Banana 는 KT 의 목록에 비율·해상도가 있다('자동'은 화면의 선택지에만 있다)
-  const ratios = seedream && resolution === "4K" ? SEEDREAM_4K : nano && listed ? ["auto", ...listed.ratios] : spec.ratios;
-  const resolutions = nano && listed ? listed.resolutions : spec.resolutions;
+  // Nano Banana 는 KT 의 목록에 비율·해상도가 있다('자동'은 화면의 선택지에만 있다). 빈 목록은 허브처럼 제한이 없는 것으로 본다
+  const ratios = seedream && resolution === "4K" ? SEEDREAM_4K : nano && listed?.ratios.length ? ["auto", ...listed.ratios] : spec.ratios;
+  const resolutions = nano && listed?.resolutions.length ? listed.resolutions : spec.resolutions;
   const [shortest, longest] = spec.seconds;
   if (!ratios.includes(ratio)) issues.push(!seedream ? "KT에 없는 비율" : resolution === "4K" ? "Seedream 4K는 16:9나 9:16만" : "Seedream은 비율 자동만");
   if (!image && (!Number.isInteger(duration) || duration < shortest || duration > longest)) issues.push(`길이는 ${shortest}~${longest}초`);

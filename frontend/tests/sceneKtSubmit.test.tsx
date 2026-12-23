@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { KtCard } from "../src/components/scene/cards/KtCard";
+import { setAccountScope } from "../src/lib/accountScope";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import type { SceneCard, SceneCardKind, SceneEdge } from "../src/lib/scenes";
 
@@ -149,6 +150,15 @@ it("확인 창을 연 때의 그림을 보낸다 — 그사이 파일이 바뀌�
   await press("생성 요청");
   const image = sent[0].get("image") as Blob;
   expect(image.size).toBe(3);
+});
+
+it("확인 창을 연 뒤 계정이 바뀌면 앞 계정의 그림을 보내지 않는다", async () => {
+  await draw();
+  await press("KT 생성");
+  setAccountScope("other@test");
+  await press("생성 요청");
+  setAccountScope(null);
+  expect(sent).toHaveLength(0);
 });
 
 it("늦게 읽힌 그림이 취소했거나 값이 바뀐 확인 창을 다시 열지 않는다", async () => {

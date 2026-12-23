@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import ktLogo from "../../../assets/kt-logo.svg";
+import { getAccountNamespace } from "../../../lib/accountScope";
 import { useModalFocus } from "../../../lib/keyGate";
 import { checkKt, fillKt, ktCatalogNow, loadKtCatalog, readKtImage, submitKt, subscribeKtCatalog } from "../../../lib/ktApi";
 import { hubHasFeature, KT_SUBMIT_FEATURE } from "../../../lib/hubFeatures";
@@ -133,8 +134,8 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
   const mocked = KT_MOCK_TARGETS.some(item => item.id === card.ktCfg?.targetId);
   useEffect(() => { if (open && !mocked) void loadKtCatalog(); }, [open, mocked]); // 모의 샷은 KT 에 접속하지 않는다
   const inputs = resolveKtInputs(card, cardsById, edges, catalog);
-  // 확인 창을 연 때의 값(지문)과, 진짜 요청이면 그때 읽은 그림 — 그사이 파일이 바뀌어도 본 그림이 나간다
-  const [asking, setAsking] = useState<{ fingerprint: string; blob?: Blob; picture?: string } | null>(null);
+  // 확인 창을 연 때의 값(지문)·계정과, 진짜 요청이면 그때 읽은 그림 — 그사이 파일이 바뀌어도 본 그림이 나간다
+  const [asking, setAsking] = useState<{ fingerprint: string; account: string; blob?: Blob; picture?: string } | null>(null);
   useEffect(() => () => { if (asking?.picture) URL.revokeObjectURL(asking.picture); }, [asking]);
   const fingerprint = ktFingerprint(inputs);
   const run = useSyncExternalStore(subscribeKtRuns, () => ktRunOf(sceneId, card.id, fingerprint));
@@ -169,14 +170,15 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
   const reading = useRef<object | null>(null);
   useEffect(() => () => { reading.current = null; }, [fingerprint]);
   const ask = async () => {
-    if (!real || !inputs.image) return setAsking({ fingerprint });
+    const account = getAccountNamespace();
+    if (!real || !inputs.image) return setAsking({ fingerprint, account });
     if (reading.current) return;
     const mine = reading.current = {};
     const late = () => reading.current !== mine;
     try {
       const blob = await readKtImage(inputs);
       if (late()) return;
-      setAsking({ fingerprint, blob, picture: URL.createObjectURL(blob) });
+      setAsking({ fingerprint, account, blob, picture: URL.createObjectURL(blob) });
     } catch (error) {
       if (!late()) void runKtSubmit(sceneId, card.id, inputs, () => Promise.reject(error)); // 까닭을 카드에 적는다
     } finally {
@@ -261,7 +263,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
       )}
       {asking?.fingerprint === fingerprint && (
         <HostConfirm label="KT 생성 요청" title={real ? "KT에 생성을 요청할까요?" : "KT에 생성을 요청할까요? (모의)"} confirmLabel="생성 요청" danger={false} accent
-          onConfirm={() => { setAsking(null); const { blob } = asking; if (real) void runKtSubmit(sceneId, card.id, inputs, (sent, again) => submitKt(sent, blob, again)); else runKtMock(sceneId, card.id, "submit", inputs); }} onCancel={() => setAsking(null)}>
+          onConfirm={() => { setAsking(null); const { account, blob } = asking; if (real) void runKtSubmit(sceneId, card.id, inputs, (sent, again) => account === getAccountNamespace() ? submitKt(sent, blob, again) : Promise.reject(new Error("계정이 바뀌어 멈춤"))); else runKtMock(sceneId, card.id, "submit", inputs); }} onCancel={() => setAsking(null)}>
           <Summary inputs={inputs} picture={asking.picture} />
           <span className="scene-kt-once">{(real ? !!run?.attempt : mock.items.some(item => item.fingerprint === fingerprint)) ? "이미 등록한 값입니다. KT 큐에 한 번 더 등록합니다." : "KT 큐에 한 번만 등록합니다."}{real && " 비용이 들 수 있습니다."}</span>
         </HostConfirm>
