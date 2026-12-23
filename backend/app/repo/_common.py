@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import uuid
 from typing import Optional
+from urllib.parse import unquote
 
 from ..config import DEFAULT_WORKER_ID, DEFAULT_WORKER_NAME, SHARED_DIR
 from ..db import get_connection
@@ -141,9 +142,11 @@ def require_saved_media(value, *, media=True):
     """직접 받은 경로와 중첩된 미디어 값만 본다. 프롬프트·댓글·태그는 사람이 쓴 글이다."""
     if isinstance(value, str) and media:
         from ..services import kt_window
-        path, origin = value.strip().lower(), kt_window.KT_ORIGIN.lower()
-        # 허브 주소나 작은 그림 주소에 싸인 것도 같은 값이다
-        if not re.search(r"\s", path) and (KT_RESULT_PREFIX in path or path == origin or path.startswith(origin + "/")):
+        path = value.strip()
+        prose = re.search(r"\s", path)
+        while (plain := unquote(path)) != path:  # 다른 주소에 싸이거나 인코딩된 것도 같은 값이다
+            path = plain
+        if not prose and (KT_RESULT_PREFIX in path.lower() or kt_window.KT_ORIGIN.lower() in path.lower()):
             raise UnsavedKtResult()
     elif isinstance(value, dict):
         for field, item in value.items():

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import threading
+from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -410,7 +411,8 @@ def test_review_text_is_not_media(result):
     path = ROOT + "kt-results/" + "c" * 64
     require_saved_media(dict(prompt=url, display_prompt=path, comments=[{"text": url}], tags=[path],
                              params={"shot_name": url, "caption": path, "medias": [{"url": "see " + path}]}))
-    for value in (url, path, path + "?w=256", "HTTP://127.0.0.1:8010" + path, "/api/media-thumb?src=" + path, url.upper()):
+    for value in (url, path, path + "?w=256", "HTTP://127.0.0.1:8010" + path, "/api/media-thumb?src=" + path, url.upper(),
+                  "/api/media-thumb?src=" + url, quote(path, safe=""), "/x?src=" + quote(quote(url, safe=""), safe="")):
         with pytest.raises(ValueError, match="KT에만"):
             require_saved_media({"params": {"input_images": [value]}})
         with pytest.raises(ValueError, match="KT에만"):
