@@ -1275,7 +1275,6 @@
   .kt-result-saving::before { animation: none; }
 }
 .scene-kt-state.failed.kt-result-error { position: absolute; inset: 0; z-index: 5; background-color: #0a0b0e; }
-.kt-result-count { position: absolute; top: 7px; left: 7px; z-index: 6; background: #14151bdf; border-radius: 12px; color: white; padding: 3px 8px; }
 .kt-pending :is(.creator-badge, .linb-draft) { margin-top: 26px; }
 
 .scene-kt-pic { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -1328,7 +1327,7 @@
   position: absolute; top: 0; inset-inline: 0; z-index: 5; white-space: pre; overflow-x: auto;
   background: #241d10ed; color: #ffe091; padding: 5px; font-size: 12px; text-align: center;
 }
-.scene-kt-face:has(.kt-result-count, .kt-result-mark) .scene-kt-notice { top: 32px; }
+.scene-kt-face:has(.kt-result-mark) .scene-kt-notice { top: 32px; }
 .scene-kt-summary { display: block; }
 .scene-kt-once { display: block; margin-top: 8px; font-size: 12.5px; font-weight: 700; }
 .scene-kt-summary .warn { color: #f1c27a; }

@@ -7,7 +7,7 @@ import type { Generation, PreviewTarget, WorkspaceContext } from "../../../types
 import { KtResultMark } from "../../KtResultMark";
 import { ktPreviewLoaded, checkKtPreview, useKtResult } from "../../../lib/ktResult";
 import { thumbUrl } from "../../../lib/media";
-import { variantIds } from "../../../lib/scenes";
+import { variantBadgeText, variantIds } from "../../../lib/scenes";
 import { ktModelName } from "../../../lib/sceneKt";
 import { attachKtResults, ktAttempts, refreshKtAttempt, subscribeKtAttempts, fillKt, ktCatalogNow, loadKtCatalog, readKtImage, submitKt, subscribeKtCatalog } from "../../../lib/ktApi";
 import { useT } from "../../../lib/i18n";
@@ -20,6 +20,7 @@ import { refThumbSrc } from "../../../lib/sceneMedia";
 import { type SceneCard, type SceneEdge, type SceneKtCfg, type ScenePortLane } from "../../../lib/scenes";
 import { spotlightParamLabel, spotlightValueLabel } from "../../../lib/spotlightPromptConfig";
 import { HostConfirm } from "../../common/HostConfirm";
+import { ResultStackIcon } from "../../common/ViewIcons";
 import { SceneNodeIcon } from "../SceneNodeIcon";
 
 const PORTS: Array<[ScenePortLane, string]> = [["model", "Model 입력"], ["ref", "Reference 입력\n이미지 한 장"], ["text", "Text 입력"], ["set", "SET 입력"]];
@@ -99,6 +100,7 @@ interface KtCardProps {
   generations?: Record<string, Generation>;
   onResults?: (ids: string[], restored: boolean) => boolean | void;
   onPreview?: (target: PreviewTarget) => void;
+  variantCount?: number; // 결과 수 배지에 띄울 수, 0 = 배지 없음(생성 카드와 같은 scenes.variantBadgeCount)
   onVariants?: () => void;
   onOutPortDown?: (event: React.MouseEvent, id: string) => void;
   cardsById: ReadonlyMap<string, SceneCard>;
@@ -108,7 +110,7 @@ interface KtCardProps {
   onConfig: (cardId: string, patch: SceneKtCfg) => void;
 }
 
-function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig, workspace, generations, onResults, onPreview, onVariants, onOutPortDown }: KtCardProps) {
+function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig, workspace, generations, onResults, onPreview, variantCount = 0, onVariants, onOutPortDown }: KtCardProps) {
   const t = useT();
   const setEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_SET_FEATURE));
   const catalog = useSyncExternalStore(subscribeKtCatalog, ktCatalogNow);
@@ -231,9 +233,9 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
         {/* 모습은 마크만(시안), 글은 설명 창과 아래 설정 칸에 */}
         {state === "filling" && <div className="scene-kt-state" title={BUSY_TIP}><img src={ktLogo} alt={BUSY_TIP.replace("\n", " · ")} className="scene-genloading-logo scene-kt-logo" draggable={false} /></div>}
         {notices && <div className="scene-kt-notice" role="status" title={notices}>{notices}</div>}
-        {enabled && ids.length > 1 && <button type="button" className="kt-result-count" title="결과 고르기"
-          onMouseDown={stop} onClick={event => { stop(event); onVariants?.(); }}>{ids.length}</button>}
       </div>
+      {enabled && variantCount > 0 && <button type="button" className="scene-multi-badge" title={`결과 ${variantCount}개 모두 보기`} aria-label={`결과 ${variantCount}개 모두 보기`}
+        onMouseDown={stop} onClick={event => { stop(event); onVariants?.(); }}><ResultStackIcon />{variantBadgeText(variantCount)}</button>}
       {enabled && !!ids.length && <span className="scene-port out" title="결과 연결" onMouseDown={e => onOutPortDown?.(e, card.id)} />}
       {PORTS.map(([lane, title]) => (
         <span key={lane} className={"scene-port in lane-" + lane} data-role={lane} title={t(title)} style={{ top: `calc(50% + ${laneDelta(lane, card)}px)` }} />

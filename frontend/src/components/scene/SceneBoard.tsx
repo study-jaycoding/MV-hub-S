@@ -5745,7 +5745,7 @@ export function SceneBoard({
                 <>
                   <KtCard card={card} sceneId={cardsSceneId} cardsById={cardsById} edges={edges} laneDelta={laneDelta}
                     workspace={workspaceContext} generations={genData} onPreview={getNodePreview(card.id)}
-                    onOutPortDown={cardFns.onOutPortDown} onVariants={() => setCardMenu(card.id)}
+                    onOutPortDown={cardFns.onOutPortDown} variantCount={variantBadgeCount(card, genData, isGenGone)} onVariants={() => setCardMenu(card.id)}
                     onResults={showObjectToolbar ? (ids, restored) => cardsSceneIdRef.current === cardsSceneId
                       && commitDocument({ type: "addKtResults", cardId: card.id, ids, restored }) : undefined}
                     open={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0}

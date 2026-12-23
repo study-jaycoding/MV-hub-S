@@ -9,7 +9,7 @@ import { comfyMediaAssignment } from "../src/lib/sceneComfyInputs";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { canConnect, collectListInputs } from "../src/lib/sceneEdges";
 import { resolveKtInputs } from "../src/lib/sceneKt";
-import { exportSceneText, parseSceneImport, type Scene, type SceneCard } from "../src/lib/scenes";
+import { exportSceneText, parseSceneImport, variantBadgeCount, type Scene, type SceneCard } from "../src/lib/scenes";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 import type { Generation } from "../src/types";
 
@@ -48,6 +48,25 @@ it("merges new versions once and leaves the selected version on replay", () => {
   const next = applyCanvasEdit(snapshot, { ...command, ids: [...command.ids] }, data)!.snapshot;
   expect(next.cards[0]).toMatchObject({ genId: "three", genIds: ["one", "two", "three", "four"] });
   expect(applyCanvasEdit(next, { ...command, ids: [...command.ids] }, data)).toBeNull();
+});
+
+it("shows the same stacked-result badge as New above the card", () => {
+  setHubFeatures(["kt_result_v1"]);
+  const host = document.createElement("div"), root = createRoot(host), open = vi.fn();
+  const show = (genData: Record<string, Generation>, gone: string[] = []) => act(() => root.render(<KtCard card={result} sceneId="s" cardsById={new Map()} edges={[]}
+    laneDelta={() => 0} open={false} generations={genData} variantCount={variantBadgeCount(result, genData, id => gone.includes(id))} onVariants={open} onConfig={() => {}} />));
+  show(data);
+  const badge = host.querySelector<HTMLButtonElement>(".scene-multi-badge")!;
+  expect(badge.textContent).toBe("2");
+  expect(badge.querySelector("svg")).toBeTruthy();
+  expect(badge.closest(".scene-card-inner")).toBeNull();
+  act(() => badge.click());
+  expect(open).toHaveBeenCalledOnce();
+  show(data, ["one"]); // 휴지통 결과는 세지 않는다
+  expect(host.querySelector(".scene-multi-badge")).toBeNull();
+  show({}, ["two"]); // 대표가 휴지통에 가면 남은 하나의 입구를 남긴다
+  expect(host.querySelector(".scene-multi-badge")?.textContent).toBe("1");
+  act(() => root.unmount());
 });
 
 it("shows the mark, pending save and local result together on two cards", async () => {
