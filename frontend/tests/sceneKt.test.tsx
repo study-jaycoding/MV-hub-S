@@ -6,7 +6,7 @@ import { KtCard } from "../src/components/scene/cards/KtCard";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { planAutoConnections } from "../src/lib/sceneAutoConnect";
 import { canConnect, resolveEdgeRole } from "../src/lib/sceneEdges";
-import { resolveKtInputs, runKtMock } from "../src/lib/sceneKt";
+import { KT_MOCK_WAIT_MS, resolveKtInputs, runKtMock } from "../src/lib/sceneKt";
 import { exportSceneText, parseSceneImport, sceneExportVersion, type Scene, type SceneCard, type SceneCardKind, type SceneEdge } from "../src/lib/scenes";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 
@@ -194,6 +194,42 @@ describe("KT 카드 화면(모의)", () => {
     const sources = [...document.querySelectorAll("img")].map(item => item.src);
     expect(sources).toHaveLength(3);
     expect(sources.every(src => src.includes("a.png") && !src.includes("b.png"))).toBe(true);
+  });
+
+  it("등록한 요청마다 결과가 하나씩 쌓이고, 새 결과가 보이며, 창에서 다른 것을 고를 수 있다", () => {
+    vi.useFakeTimers();
+    try {
+      const submit = () => { press(button("KT 생성 요청")); press(button("생성 요청", dialog()!)); };
+      const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+      const badge = () => host.querySelector<HTMLElement>(".scene-multi-badge");
+      const face = () => host.querySelector(".scene-kt-face")!.textContent;
+      draw("h");
+      submit();
+      wait(KT_MOCK_WAIT_MS / 2);
+      submit(); // 기다리는 중에 같은 값을 한 번 더
+      wait(KT_MOCK_WAIT_MS / 2);
+      expect(face()).toContain("KT 큐에 등록됨"); // 하나가 아직 남음
+      expect(badge()).toBeNull();
+      wait(KT_MOCK_WAIT_MS / 2);
+      expect(face()).toContain("모의 결과 2");
+      expect(badge()!.textContent).toBe("2");
+      draw("h", kt({ targetId: "mock-ok", duration: 9 })); // 값을 바꿔도 결과는 남고 이어서 쌓인다
+      expect(face()).toContain("모의 결과 2");
+      submit();
+      wait(KT_MOCK_WAIT_MS);
+      expect(face()).toContain("모의 결과 3");
+      press(badge()!);
+      const box = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect([...box.querySelectorAll(".scene-kt-foot")].map(item => item.textContent!.slice(0, 7))).toEqual(["모의 결과 3", "모의 결과 2", "모의 결과 1"]);
+      press([...box.querySelectorAll<HTMLElement>(".scene-varpop-rep")][1]);
+      expect(face()).toContain("모의 결과 1");
+      press(box.querySelector<HTMLElement>(".folder-peek-x")!);
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      draw("h", kt({ targetId: "mock-fail" })); // 실패는 쌓이지 않는다
+      submit();
+      wait(KT_MOCK_WAIT_MS);
+      expect(badge()!.textContent).toBe("3");
+    } finally { vi.useRealTimers(); }
   });
 
   it("고르지 않았거나 편집할 수 없으면 단추가 없다", () => {
