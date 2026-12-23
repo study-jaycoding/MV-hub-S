@@ -44,7 +44,7 @@ import { Cell, CreditPoolSection } from "./CreditPoolSection";
 import { GroupChip, GroupLimitTable, PickButton, pickClass } from "./GroupLimitTable";
 import { type TrendTop, UsageTrendChart } from "./UsageTrendChart";
 import { useCreditPlan } from "./useCreditPlan";
-import { accumulateByPeriod, periodStartDay, periodUsageLabel, projectDepletion, todayLocal } from "../../lib/creditPlan";
+import { accumulateByPeriod, isSharedLimit, periodStartDay, periodUsageLabel, projectDepletion, todayLocal } from "../../lib/creditPlan";
 
 type Metric = "credits" | "count";
 // 오류는 출처별로 둔다 — 사용량 성공이 목록·보고서 실패 안내를 지우지 않고, 각자 자기 성공 때만 지운다(2026-12-17)
@@ -907,6 +907,7 @@ export function WorkspaceUsageDashboard({
     const limitStart = periodStartDay(today, limitPeriod, topupDay);
     trendTop = {
       kind: "sum", sums, starts: new Set([...sums.keys()].filter((day) => periodStartDay(day, limitPeriod, topupDay) === day)), limit: narrowed ? null : quota, limitLabel: `${periodUsageLabel(limitPeriod)} 한도`,
+      shared: Boolean(selectedWorker && isSharedLimit(plan?.groups?.find((group) => group.id === personShare?.group_id))),
       limitFrom: limitStart > chartRange.dateFrom ? limitStart : chartRange.dateFrom,
       remaining: narrowed || otherBasis || now == null ? null : (selectedWorker ? personShare?.remaining : groupInfo?.remaining) ?? null,
     };

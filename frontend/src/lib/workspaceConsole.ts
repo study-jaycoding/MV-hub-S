@@ -116,7 +116,7 @@ export function balanceUnconfirmedCount(partial?: BalancePartialTotals): number 
  *  새 건에도 id(uuid hex)를 미리 붙인다 — 없으면 409 병합기가 합칠 수 없어 경합 때 저장이 막힌다(Codex 코드 리뷰). */
 export function topupAddBody(
   credit: CreditPlanSettings,
-  topup: { day: string; credits: number; note: string | null },
+  topup: { id?: string; day: string; credits: number; note: string | null }, // id = 창이 정한 값. 응답만 끊긴 뒤 다시 저장해도 한 건으로 남는다
 ): CreditPlanSaveBody {
   return {
     revision: credit.plan.revision,

@@ -60,6 +60,14 @@ export function FilterIcon() {
     </svg>
   );
 }
+export function PeopleIcon() {
+  return (
+    <svg {...TOGGLE_ICON}>
+      <circle cx="9" cy="8" r="3.4" />
+      <path d="M2.5 20v-1a6.5 6.5 0 0 1 13 0v1M15.5 4.9a3.4 3.4 0 0 1 0 6.2M18.5 13.6a6.5 6.5 0 0 1 3 5.4v1" />
+    </svg>
+  );
+}
 export function PersonIcon() {
   return (
     <svg {...TOGGLE_ICON}>

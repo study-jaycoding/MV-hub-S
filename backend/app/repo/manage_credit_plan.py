@@ -7,18 +7,17 @@
 저장(모두 content DB 사이드카, `manage_schema._SCHEMA`):
   workspace_credit_plan          워크스페이스당 1행 — note·**topup_day**(매월 충전 기준일 1~31)·revision(낙관적 잠금).
                                  **월 충전액은 저장하지 않는다** — 프로젝트들의 '예산 한도(매월)' 합에서 파생(Jay: 같은 값).
-  workspace_credit_group         그룹 — monthly_limit(**인당** 한도, NULL=∞)·limit_period(day/week/month)·
+  workspace_credit_group         그룹 — monthly_limit(한도, NULL=∞)·limit_mode(person/group)·limit_period(day/week/month)·
                                  base_start·base_balance(옛 이월 재기준점 — 2026-09-29 부터 동결, 읽지 않는다)
   workspace_credit_group_member  이메일 → 그룹(워크스페이스당 이메일 1개 = 힉스필드 Members 와 같은 키.
                                  팩트 account_email 과 직결되고 uid 위조와 무관)
   workspace_credit_topup         긴급 충전 기록 — day·credits·note (정기 충전 밖의 추가 충전, 손 입력)
+  workspace_credit_topup_share   확인한 기간의 추가 몫(수령자와 기간 고정)
   workspace_balance_daily(코어)   에이전트 status 보고 때 하루 한 행(잔액 관측) — 추이 그래프용
 
 달 경계 = 충전 기준일(topup_day): 기준일 15 이면 9/15~10/14 가 '이번 달'. 예산 '매월'(manage_db._period_conditions)·
 그룹 기간·풀 카드의 이번 달 사용·긴급 충전 합·월초 잔액이 모두 이 경계를 쓴다. 주 = 월요일 시작, 일 = 그날.
-**그룹 한도 = 인당 한도(Jay 2026-09-29, docs/CREDIT_QUOTA_DESIGN.md 09-29 절)**:
-  내 몫 = 덮어쓴 값 또는 그룹 한도 · 그룹 몫합 = Σ 내 몫 · 그룹 남음 = 몫합 − 이번 기간 그룹 사용(이월 없음).
-  (옛 규칙 '한도 ÷ 인원 + 그룹 이월'은 폐기. base_* 는 동결하고 remaining_override 는 받아서 무시한다.)
+1인당은 직접 할당 또는 그룹 한도에 개인 추가분을 더한다. 그룹 전체는 한도와 추가분, 잔여를 함께 쓴다.
 기간 사용량은 CreditUsageSnapshot의 API/facts 판정을 공유한다. facts 대체는 삭제분(tombstone)·
 실제 0·NULL일 때만 견적을 쓰는 기존 SQL을 보존한다. workspace_email_usage는 used_all의 기존 팩트 경로다.
 """
@@ -33,6 +32,7 @@ from typing import Any, Optional
 
 from ..db import get_connection
 from ..emailnorm import norm_email
+from . import manage_credit_topup as topup
 from ._common import _email_localpart
 from .console_guard import managed_sub
 from .event_journal import _edit_conflict_detail, _record_audit_event, account_target, safe_identity
@@ -173,8 +173,8 @@ class CreditPlanConflict(Exception):
 
 # ── 달력 ──────────────────────────────────────────────────────────────────────
 def today_local() -> str:
-    """'YYYY-MM-DD' — 서버 OS 시간대(팀 표준시 KST, SERVER.md). 팩트 날짜 집계의 localtime 과 같은 시계."""
-    return datetime.now().strftime("%Y-%m-%d")
+    """그룹 기간과 충전 확인일은 사용량 조회와 같은 KST 기준이다."""
+    return datetime.now(timezone(timedelta(hours=9))).date().isoformat()
 
 
 def current_month() -> str:
@@ -320,6 +320,18 @@ def _plan_recurring(plan: Optional[dict]) -> Optional[float]:
         return None
 
 
+def _alloc_window(today: str, period: str, anchor: Optional[str], topup_day: int) -> tuple[str, str]:
+    """이번 할당 주기(시작, 끝) — month=충전일(topup_day) 달력 · week=기준 날짜의 요일부터 7일 · day=그날.
+    주 단위인데 기준 날짜가 없으면(옛 행) 달 단위로 본다."""
+    if period == "week" and anchor:
+        t, a = _d(today), _d(anchor)
+        start = a + timedelta(days=7 * ((t - a).days // 7))  # 기준 날짜가 미래여도 같은 요일 격자(내림 나눗셈)
+        return start.isoformat(), (start + timedelta(days=6)).isoformat()
+    if period == "day":
+        return today, today
+    return period_start(today, "month", topup_day), period_end(today, "month", topup_day)
+
+
 def _monthly_budget(conn, workspace_id: str) -> Optional[int]:
     """월 충전액 = 이 워크스페이스 프로젝트들의 '예산 한도(주기=매월)' 합. 매월 예산이 하나도 없으면 None.
     (Jay: 예산 한도와 월 충전은 같은 값 — 칸 하나만 두고 파생한다. 하루·한 주 주기는 안 센다.)
@@ -373,31 +385,30 @@ def _valid_quota(value: Any) -> Optional[float]:
     return number
 
 
-def _quota_split(group: dict, emails: set[str], quotas: dict[str, Optional[float]]) -> dict[str, Any]:
-    """그룹의 몫 — (덮어쓴 몫 합, 기본 몫, 몫 합계). 규칙은 docs/CREDIT_QUOTA_DESIGN.md 09-29 절.
+def _limit_mode(group):
+    return group["limit_mode"] if group and group["monthly_limit"] is not None else None
 
-    · **그룹 한도가 곧 한 사람의 기본 몫**이다(인당 — Jay 2026-09-29). 인원으로 나누지 않는다.
-    · 덮어쓴 사람은 그 값이 몫이다. 다른 사람의 몫은 바뀌지 않는다.
-    · 한도가 무제한(None)이면 기본 몫도 몫 합계도 없다(None) — 덮어쓴 사람만 자기 몫이 있다(개인 목표치).
-    · `quota_over` 는 인당 규칙에서 뜻이 없어 늘 False(구버전 앱이 읽는 키라 남긴다)."""
+
+def _group_quota(group, emails, quotas, boosts: topup.Boosts):
     limit = group.get("monthly_limit")
+    if _limit_mode(group) == "group":
+        boost = boosts.shared.get(group["id"], 0) / 100
+        return {"quota_fixed": 0, "quota_auto": limit, "quota_total": limit + boost,
+                "quota_boost": boost, "quota_over": False}
     fixed = [q for e in emails if (q := quotas.get(e)) is not None]
     fixed_sum = float(sum(fixed))
-    if limit is None:
-        return {"quota_fixed": fixed_sum, "quota_auto": None, "quota_total": None, "quota_over": False}
-    limit = float(limit)
-    total = fixed_sum + limit * (len(emails) - len(fixed))
-    return {"quota_fixed": fixed_sum, "quota_auto": limit, "quota_total": total, "quota_over": False}
+    boost = sum(boosts.people.get(e, 0) for e in emails) / 100
+    total = None if limit is None else fixed_sum + limit * (len(emails) - len(fixed)) + boost
+    return {"quota_fixed": fixed_sum, "quota_auto": limit, "quota_total": total,
+            "quota_boost": boost, "quota_over": False}
 
 
-def _shown_quota(split: dict[str, Any]) -> dict[str, Any]:
-    """몫을 **화면으로 내보낼 때만** 둘째 자리로 줄인다(계산은 원값 — Codex 코드 리뷰 2026-09-23)."""
-    return {
-        "quota_fixed": _shown(split["quota_fixed"]),
-        "quota_auto": None if split["quota_auto"] is None else _shown(split["quota_auto"]),
-        "quota_total": None if split["quota_total"] is None else _shown(split["quota_total"]),
-        "quota_over": split["quota_over"],
-    }
+def _shown_group(summary):
+    out = dict(summary)
+    for key in ("quota_fixed", "quota_auto", "quota_total", "quota_boost", "used_month", "used_period", "remaining"):
+        if out[key] is not None:
+            out[key] = _shown(out[key])
+    return out
 
 
 def _member_quota(
@@ -414,23 +425,75 @@ def _member_quota(
     return (None, "none") if limit is None else (float(limit), "auto")
 
 
+def _share_windows(groups, members, quotas, today, anchor) -> topup.Windows:
+    """확정된 추가분은 표시 여부와 무관하다. 공유 기간은 빈 그룹에도 남는다."""
+    windows = topup.Windows()
+    for group in groups:
+        gid, period = group["id"], _group_period(group)
+        window = (gid, period, period_start(today, period, anchor), period_end(today, period, anchor))
+        if _limit_mode(group) == "group":
+            windows.shared[gid] = window
+            continue
+        emails = members.get(gid, set())
+        for email in emails:
+            base, _ = _member_quota(email, group, emails, quotas)
+            if base is not None and 0 <= base < float("inf"):
+                windows.people[email] = window
+    return windows
+
+
+def _recipients(conn, workspace_id, groups, members, windows) -> topup.Recipients:
+    excluded = topup.system_emails() | _hidden_emails(conn, workspace_id)
+    excluded.update(r[0] for r in conn.execute(
+        "SELECT m.account_email FROM workspace_credit_group_member m JOIN account a ON a.email=m.account_email "
+        "WHERE m.workspace_id=? AND a.hidden=1", (workspace_id,),
+    ))
+    recipients = topup.Recipients()
+    for group in groups:
+        gid = group["id"]
+        eligible = {e for e in members.get(gid, set()) - excluded
+                    if e == norm_email(e) and re.fullmatch(r"[^@\s]+@[^@\s]+", e)
+                    and (gid in windows.shared or e in windows.people)}
+        if group["monthly_limit"] is not None:
+            recipients.groups[gid] = eligible
+        if gid not in windows.shared:
+            recipients.people.update(eligible)
+    return recipients
+
+
+def _personal_quota(email, group, emails, quotas, boosts):
+    base, source = _member_quota(email, group, emails, quotas)
+    boost = boosts.people.get(email, 0) / 100
+    quota = None if base is None else base + boost
+    return base, boost, quota, source
+
+
+def _effective_quota(email, group, emails, quotas, boosts, summary, used):
+    if _limit_mode(group) == "group":
+        return summary["quota_auto"], summary["quota_boost"], summary["quota_total"], "auto", summary["remaining"]
+    base, boost, quota, source = _personal_quota(email, group, emails, quotas, boosts)
+    return base, boost, quota, source, None if quota is None else quota - used
+
+
 def _group_summary(
     group: dict, emails: set[str], usage, today: str, anchor: int,
-    quotas: Optional[dict[str, Optional[float]]] = None,
+    quotas: dict[str, Optional[float]], boosts: topup.Boosts,
 ) -> dict[str, Any]:
     """그룹 한 줄 — 이번 기간 사용(used_period)·이번 충전 달 사용(used_month)·남은 양(몫 합계 − 이번 기간 사용,
     이월 없음)·미상·몫."""
     period = _group_period(group)
     cur_start = period_start(today, period, anchor)
     month_usage = range_usage(usage, usage.workspace_ids[0], emails, period_start(today, "month", anchor), period_end(today, "month", anchor))
-    period_usage = range_usage(usage, usage.workspace_ids[0], emails, cur_start, period_end(today, period, anchor))
+    period_usage = month_usage if period == "month" else range_usage(
+        usage, usage.workspace_ids[0], emails, cur_start, period_end(today, period, anchor))
     used_month, unknown_month = month_usage['used'], month_usage['unknown_count']
     used_period, unknown_period = period_usage['used'], period_usage['unknown_count']
-    split = _quota_split(group, emails, quotas or {})
-    remaining = None if split["quota_total"] is None else split["quota_total"] - used_period
+    quota = _group_quota(group, emails, quotas, boosts)
+    remaining = None if quota["quota_total"] is None else quota["quota_total"] - used_period
     unknown_since = unknown_period  # 옛 키 이름(unknown_since_base) 유지 — 이제 '이번 기간' 미상이다
     return {
-        **_shown_quota(split),
+        **quota,
+        "limit_mode": group["limit_mode"],
         "id": group["id"],
         "name": group["name"],
         "monthly_limit": group.get("monthly_limit"),
@@ -438,13 +501,13 @@ def _group_summary(
         "base_start": group.get("base_start"),
         "base_balance": group.get("base_balance"),
         "member_count": len(emails),
-        "used_month": _shown(used_month),
+        "used_month": used_month,
         "unknown_month": unknown_month,
         "month_usage": usage_metadata(month_usage),
         "period_usage": usage_metadata(period_usage),
-        "used_period": _shown(used_period),
+        "used_period": used_period,
         "unknown_period": unknown_period,
-        "remaining": None if remaining is None else _shown(remaining),
+        "remaining": remaining,
         "unknown_since_base": unknown_since,
         "estimated": unknown_since > 0,
         "allowed_models": list(group.get("allowed_models") or []),
@@ -498,7 +561,12 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
     anchor = _plan_anchor(plan)
     recurring = _plan_recurring(plan)
     cycle_start = period_start(today, "month", anchor)
+    windows = _share_windows(groups, members, quotas, today, anchor)
+    recipients = _recipients(conn, workspace_id, groups, members, windows)
+    boosts, uses = topup.read_shares(conn, workspace_id, windows, today)
     usage = usage_snapshot(conn, workspace_id, today, groups, anchor)
+    summaries = {g["id"]: _group_summary(g, members[g["id"]], usage, today, anchor, quotas, boosts)
+                 for g in groups}
     assigned: dict[str, str] = {}
     for gid, emails in members.items():
         for email in emails:
@@ -511,12 +579,15 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
     def _member_row(email: str, name: Optional[str], role: Optional[str], available: bool) -> dict[str, Any]:
         gid = assigned.get(email)
         group = group_by_id.get(gid) if gid else None
-        effective, source = _member_quota(email, group, members.get(gid, set()) if gid else set(), quotas)
         period = _group_period(group) if group else "month"
         personal = range_usage(usage, workspace_id, {email}, period_start(today, period, anchor), period_end(today, period, anchor))
         used, unknown = personal['used'], personal['unknown_count']
+        base, boost, effective, source, remaining = _effective_quota(
+            email, group, members.get(gid, set()), quotas, boosts, summaries.get(gid), used)
         return {
             "email": email,
+            "limit_mode": _limit_mode(group),
+            "topup_eligible": email in recipients.people,
             "name": name or _email_localpart(email),
             "workspace_role": role,
             "hf_role": hf.get(email, {}).get("hf_role"),
@@ -524,6 +595,8 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
             "is_available": available,
             "group_id": gid,
             "quota": quotas.get(email),  # 손으로 덮어쓴 값(없으면 null = 자동)
+            "quota_base": None if base is None else _shown(base),
+            "quota_boost": _shown(boost),
             "quota_effective": None if effective is None else _shown(effective),
             "quota_source": source,
             "used_period": _shown(used),
@@ -531,7 +604,7 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
                       "unknown": unknown, "used_estimated": _shown(personal['used_estimated']),
                       "estimated_count": personal['estimated_count']},
             "unknown_period": unknown,
-            "remaining": None if effective is None else _shown(effective - used),
+            "remaining": None if remaining is None else _shown(remaining),
         }
 
     member_list: list[dict[str, Any]] = []
@@ -570,7 +643,8 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
             "updated_at": plan["updated_at"] if plan else None,
             "updated_by": plan["updated_by"] if plan else None,
         },
-        "groups": [_group_summary(g, members.get(g["id"], set()), usage, today, anchor, quotas) for g in groups],
+        "groups": [{**_shown_group(s), "topup_recipients": len(recipients.groups.get(gid, ()))}
+                   for gid, s in summaries.items()],
         "members": member_list,
         "hf_synced_at": max((r["seen_at"] for r in hf.values() if r["seen_at"]), default=None),
         "hidden_members": [
@@ -578,7 +652,13 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
              "last_group": hf[email]["hf_group"], "hidden_at": hf[email]["hidden_at"]}
             for email in sorted(hidden)
         ],
-        "topups": [{"id": t["id"], "day": t["day"], "credits": int(t["credits"] or 0), "note": t["note"]} for t in topups],
+        "topup_use_version": 2,
+        "topups": [
+            {"id": t["id"], "day": t["day"], "credits": int(t["credits"]), "note": t["note"],
+             "use": uses.get(t["id"], {"kind": "workspace", "shared": False,
+                                       "recipient_count": 0, "active_count": 0})}
+            for t in topups
+        ],
     }
 
 
@@ -587,9 +667,15 @@ def _prepare_topups(topups: list[dict[str, Any]], existing_ids: set[str]) -> lis
     out: list[tuple[str, str, int, Optional[str]]] = []
     seen: set[str] = set()
     for t in topups:
+        if "use" in t:
+            raise ValueError("용도 지정은 단건 편집을 이용해 주세요")
         day = str(t.get("day") or "").strip()
-        if not _DAY_RE.fullmatch(day):
-            raise ValueError("충전 날짜는 YYYY-MM-DD 로 적어 주세요")
+        try:
+            valid = bool(_DAY_RE.fullmatch(day)) and _d(day).isoformat() == day
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError(f"충전 날짜가 올바르지 않습니다: {day or '없음'} (YYYY-MM-DD)")
         try:
             credits = int(t.get("credits"))
         except (TypeError, ValueError):
@@ -635,7 +721,7 @@ def save_settings(
     topup_day: 매월 충전 기준일(1~31) · None 이면 그대로. 없는 날짜는 월말로 맞춘다(바뀌면 매월 그룹의 '이번 기간'도 옮겨진다).
     groups=None 이면 그룹·배정은 **그대로 두고** 긴급 충전 기록(topups)·note·topup_day 만 바꾼다(설정 창의 줄 단위 저장 —
     편집 중인 그룹 초안을 건드리지 않게). members 는 groups 와 함께일 때만 뜻이 있다.
-    groups: [{id?, name, monthly_limit(인당)|None, limit_period?, remaining_override?(무시), allowed_models?, color?}] — 목록에 없는 기존 그룹은 삭제(배정도 삭제).
+    groups: [{id?, name, monthly_limit|None, limit_mode?, limit_period?, remaining_override?(무시), allowed_models?, color?}] — 목록에 없는 기존 그룹은 삭제(배정도 삭제).
     allowed_models: 그룹이 쓸 수 있는 모델(job_type 목록, **빈 목록=제한 없음**). **키가 없으면(None) 기존 그룹은 기존값 유지·
     새 그룹은 []**, 명시 [] 는 제한 해제 — 이 필드를 모르는 구버전 앱·대시보드 '추정' 맞추기(그룹 전체 재전송)가
     설정을 지우지 않게(코덱스 P0).
@@ -736,6 +822,11 @@ def _save_settings(
             if period not in _PERIODS:
                 raise ValueError("한도 주기는 day·week·month 중 하나여야 합니다")
             old_row = old_by_id.get(gid)
+            mode = g.get("limit_mode")
+            if mode is None or sync_roster is not None:
+                mode = old_row["limit_mode"] if old_row else "person"
+            if mode not in ("person", "group"):
+                raise ValueError("한도 방식은 person 또는 group이어야 합니다")
             if sync_roster is not None and not old_row:
                 order = next_order
                 next_order += 1
@@ -746,10 +837,12 @@ def _save_settings(
             color = old_row.get("color") if g.get("color") is None and old_row else normalize_group_color(g.get("color"))
             prepared.append(
                 {"id": gid, "name": name, "monthly_limit": limit, "limit_period": period, "sort_order": order,
-                 "is_new": gid not in old_by_id,
+                 "limit_mode": mode,
                  "allowed_json": json.dumps(allowed, ensure_ascii=False), "color": color}
             )
         valid_ids = {p["id"] for p in prepared}
+        if len(valid_ids) != len(prepared):
+            raise ValueError("그룹 id가 겹칩니다")
         if sync_roster is not None and not old_by_id.keys() <= valid_ids:
             raise ValueError("명단 맞춤으로 기존 그룹을 삭제할 수 없습니다")
         if len({p["name"] for p in prepared}) != len(prepared):
@@ -784,6 +877,10 @@ def _save_settings(
             new_quota.pop(email, None)
         for email in [e for e in new_quota if e not in new_assign]:  # 배정 없는 몫은 남기지 않는다
             new_quota.pop(email, None)
+        shared_ids = {p["id"] for p in prepared if _limit_mode(p) == "group"}
+        for email, quota in new_quota.items():
+            if new_assign[email] in shared_ids and quota != old_quotas.get(email):
+                raise ValueError("그룹 전체 한도에서는 개인 할당을 새로 정할 수 없습니다")
 
         # 2) 그룹 삭제를 먼저, 남는 그룹은 이름을 임시값으로 비워 UNIQUE(workspace_id, name) 충돌을 피한다 —
         #    삭제 뒤 같은 이름으로 다시 만들기·두 그룹 이름 맞바꾸기가 500 으로 죽지 않게(코덱스 P2).
@@ -799,9 +896,10 @@ def _save_settings(
                 cur_start = period_start(today, p["limit_period"], new_anchor)
                 conn.execute(
                     "INSERT INTO workspace_credit_group(id, workspace_id, name, monthly_limit, limit_period, "
-                    "base_start, base_month, base_balance, sort_order, allowed_models, color) VALUES(?,?,?,?,?,?,?,0,?,?,?)",
+                    "base_start, base_month, base_balance, sort_order, allowed_models, color, limit_mode) "
+                    "VALUES(?,?,?,?,?,?,?,0,?,?,?,?)",
                     (gid, workspace_id, p["name"], p["monthly_limit"], p["limit_period"], cur_start, cur_start[:7],
-                     p["sort_order"], p["allowed_json"], p["color"]),
+                     p["sort_order"], p["allowed_json"], p["color"], p["limit_mode"]),
                 )
             elif sync_roster is not None:
                 # 짝 선택은 기존 이름과 겹치지 않는 새 이름으로만 바꾼다. 나머지 칸은 원문까지 보존한다.
@@ -810,8 +908,9 @@ def _save_settings(
             else:
                 conn.execute(
                     "UPDATE workspace_credit_group SET name=?, monthly_limit=?, limit_period=?, sort_order=?, "
-                    "allowed_models=?, color=? WHERE id=?",
-                    (p["name"], p["monthly_limit"], p["limit_period"], p["sort_order"], p["allowed_json"], p["color"], gid),
+                    "allowed_models=?, color=?, limit_mode=? WHERE id=?",
+                    (p["name"], p["monthly_limit"], p["limit_period"], p["sort_order"], p["allowed_json"],
+                     p["color"], p["limit_mode"], gid),
                 )
         # 4) 배정 전체 재기록(이 워크스페이스만)
         conn.execute("DELETE FROM workspace_credit_group_member WHERE workspace_id=?", (workspace_id,))
@@ -821,16 +920,50 @@ def _save_settings(
         )
     if sync_roster is not None:
         sync_roster()
-    # 5) 긴급 충전 기록 전체 교체(요청에 있을 때만) + 6) 플랜·revision
-    _write_topups_and_plan(
-        conn, workspace_id, prepared_topups, note, cur_rev, new_anchor, recurring_topup, actor_uid, schedule
-    )
+    if prepared_topups is not None:
+        topup.write_list(conn, workspace_id, old_topups, prepared_topups)
+    if groups is not None or sync_roster is not None or old_anchor != new_anchor:
+        # 명단 맞춤까지 끝난 DB 기준. 직접 할당이 남아도 방식 변경·유한 한도 제거 때 종료한다.
+        _, final_groups, current, _, final_quotas = _load(conn, workspace_id)
+        changed = {g["id"] for g in final_groups if (old := old_by_id.get(g["id"])) and (
+            old["limit_mode"] != g["limit_mode"] or
+            (old["monthly_limit"] is not None and g["monthly_limit"] is None))}
+        windows = _share_windows(final_groups, current, final_quotas, today, new_anchor)
+        topup.end_changed(conn, workspace_id, windows, today, changed)
+    _write_plan(conn, workspace_id, note, cur_rev, new_anchor, recurring_topup, actor_uid, schedule)
     _record_settings_edit(conn, workspace_id, before, revision, actor_uid)
 
 
-def _record_settings_edit(conn, workspace_id, before, expected_revision, actor_uid) -> None:
+def save_topup(workspace_id: str, body: dict, actor_uid: str) -> dict[str, Any]:
+    with get_connection() as conn:
+        _ensure_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        before = _load(conn, workspace_id)
+        plan, groups, members, old, quotas = before
+        revision = body["revision"]
+        if revision != (plan or {}).get("revision", 0):
+            raise CreditPlanConflict(revision)
+        today, anchor = today_local(), _plan_anchor(plan)
+        windows = topup.Windows()
+        recipients = topup.Recipients()
+        start = today
+        if body.get("use", {}).get("kind") in ("member", "group"):
+            period = _plan_period(plan) if _plan_auto(plan) else "month"
+            start, _ = _alloc_window(today, period, (plan or {}).get("recurring_anchor"), anchor)
+            windows = _share_windows(groups, members, quotas, today, anchor)
+            recipients = _recipients(conn, workspace_id, groups, members, windows)
+        topup.write_one(conn, workspace_id, body, old, windows, recipients, start, today)
+        _write_plan(conn, workspace_id, (plan or {}).get("note"), revision, anchor, actor_uid=actor_uid)
+        _record_settings_edit(conn, workspace_id, before, revision, actor_uid,
+                              use_id=body["id"] if "use" in body else None)
+        return _get_settings(conn, workspace_id)
+
+
+def _record_settings_edit(conn, workspace_id, before, expected_revision, actor_uid, *, use_id=None) -> None:
     after = _load(conn, workspace_id)
     fields: set[str] = set()
+    if use_id:
+        fields.add(f"topups.{use_id}.use" if _CLIENT_ID_RE.fullmatch(use_id) else "topups.use")
     old_plan, old_groups, old_members, old_topups, old_quotas = before
     plan, groups, members, topups, quotas = after
     for key, default in (("note", None), ("topup_day", 1), ("recurring_topup", None), ("recurring_auto", 1),
@@ -838,7 +971,7 @@ def _record_settings_edit(conn, workspace_id, before, expected_revision, actor_u
         if (old_plan or {}).get(key, default) != plan[key]:
             fields.add(f"plan.{key}")
     for prefix, old_rows, rows, keys in (
-        ("groups", old_groups, groups, ("name", "monthly_limit", "limit_period", "sort_order", "allowed_models", "color")),
+        ("groups", old_groups, groups, ("name", "monthly_limit", "limit_mode", "limit_period", "sort_order", "allowed_models", "color")),
         ("topups", old_topups, topups, ("day", "credits", "note")),
     ):
         old_by_id = {row["id"]: row for row in old_rows}
@@ -875,10 +1008,9 @@ def _record_settings_edit(conn, workspace_id, before, expected_revision, actor_u
     )
 
 
-def _write_topups_and_plan(
+def _write_plan(
     conn,
     workspace_id: str,
-    prepared_topups: Optional[list[tuple[str, str, int, Optional[str]]]],
     note: Optional[str],
     cur_rev: int,
     topup_day: int,
@@ -886,14 +1018,8 @@ def _write_topups_and_plan(
     actor_uid: Optional[str] = None,
     schedule: Optional[dict[str, Any]] = None,
 ) -> None:
-    """긴급 충전 기록 전체 교체(None 이면 그대로) + 플랜 note·topup_day·정기 충전·revision+1. 호출측 트랜잭션 안에서.
+    """플랜 note·topup_day·정기 충전·revision+1. 호출측 트랜잭션 안에서.
     recurring_topup: KEEP=그대로 · None=파생으로 되돌림 · 숫자=손 입력(0 이상 유한)."""
-    if prepared_topups is not None:
-        conn.execute("DELETE FROM workspace_credit_topup WHERE workspace_id=?", (workspace_id,))
-        conn.executemany(
-            "INSERT INTO workspace_credit_topup(id, workspace_id, day, credits, note) VALUES(?,?,?,?,?)",
-            [(tid, workspace_id, day, credits, memo) for tid, day, credits, memo in prepared_topups],
-        )
     recurring_sql = "" if recurring_topup is KEEP else ", recurring_topup=excluded.recurring_topup"
     recurring_value = None if recurring_topup is KEEP else _valid_quota(recurring_topup)
     # 자동 충전 방식·주기·기준 날짜 — KEEP 이면 새 행은 기본값, 있는 행은 그대로(키 없는 저장이 지우지 않게).
@@ -948,7 +1074,8 @@ def usage_people(accounts, facts, reported, groups=()):
     return {uid: emails for uid, emails in by_uid.items() if uid not in unclear}
 
 
-def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, usage, today: str, anchor: int) -> list[dict[str, Any]]:
+def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, boosts, summaries,
+                       usage, today: str, anchor: int) -> list[dict[str, Any]]:
     """대시보드에서 사람을 골랐을 때 보일 몫·사용(이번 기간). 사용량 표의 줄과 같은 creator_uid 로 잇고 **이메일은 싣지 않는다**.
     한 uid 에 계정(이메일)이 여럿이면 표처럼 사용을 더하고, 한도도 그룹 합계와 같은 규칙으로 더한다. 계정들의 그룹이 갈리면
     그 사람에게 맞는 한도·기간이 하나로 없으므로 줄을 싣지 않는다(화면은 '한도를 알 수 없음'). 이번 기간에 안 쓴 그룹 밖 계정은 무시한다.
@@ -974,18 +1101,26 @@ def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, usage, 
                 continue
         counted = grouped or emails
         spent = range_usage(usage, workspace_id, counted, start, end)
-        shares = [_member_quota(email, group, members.get(group["id"], set()) if group else set(), quotas) for email in counted]
-        quota = None if any(share is None for share, _ in shares) else sum(share for share, _ in shares)
-        source = shares[0][1] if len(shares) == 1 else "none"  # 더한 한도는 근거를 하나로 적을 수 없다
+        mode = _limit_mode(group)
+        if mode == "group":
+            summary = summaries[group["id"]]
+            quota, source, remaining = summary["quota_total"], "auto", summary["remaining"]
+        else:
+            shares = [_personal_quota(email, group, members[group["id"]] if group else set(),
+                                      quotas, boosts)[2:] for email in counted]
+            quota = None if any(share is None for share, _ in shares) else sum(share for share, _ in shares)
+            source = shares[0][1] if len(shares) == 1 else "none"
+            remaining = None if quota is None else quota - spent["used"]
         out.append({
             "creator_uid": uid,
             "group_id": group["id"] if group else None,
+            "limit_mode": mode,
             "limit_period": period,
             "quota": None if quota is None else _shown(quota),
             "quota_source": source,
             "used_period": _shown(spent["used"]),
             "unknown_period": spent["unknown_count"],
-            "remaining": None if quota is None else _shown(quota - spent["used"]),
+            "remaining": None if remaining is None else _shown(remaining),
             "period_usage": usage_metadata(spent),
         })
     return out
@@ -1026,13 +1161,17 @@ def plan_view(workspace_id: str, viewer: Optional[tuple[str, str]] = None) -> di
                 (workspace_id,),
             ).fetchall()
         ] if viewer is None else []
-        usage = usage_snapshot(conn, workspace_id, today, groups, _plan_anchor(plan))
+        anchor = _plan_anchor(plan)
+        windows = _share_windows(groups, members, quotas, today, anchor)
+        boosts, _ = topup.read_shares(conn, workspace_id, windows, today)
+        usage = usage_snapshot(conn, workspace_id, today, groups, anchor)
+        summaries = {g["id"]: _group_summary(g, members[g["id"]], usage, today, anchor, quotas, boosts)
+                     for g in groups if viewer is None or viewer[1] in members[g["id"]]}
         member_rows = (
-            _member_usage_rows(conn, workspace_id, groups, members, quotas, usage, today, _plan_anchor(plan))
+            _member_usage_rows(conn, workspace_id, groups, members, quotas, boosts, summaries, usage, today, anchor)
             if viewer is None else []
         )
     configured = plan is not None or bool(groups)
-    anchor = _plan_anchor(plan)
     recurring = _plan_recurring(plan)
     cycle_start = period_start(today, "month", anchor)
     cycle_end = period_end(today, "month", anchor)
@@ -1044,7 +1183,9 @@ def plan_view(workspace_id: str, viewer: Optional[tuple[str, str]] = None) -> di
                                "configured": configured, "my_group": None}
         if mine is not None:
             emails = members[mine["id"]]
-            summary = _group_summary(mine, emails, usage, today, anchor, quotas)
+            raw = summaries[mine["id"]]
+            summary = _shown_group(raw)
+            summary.pop("quota_boost")
             summary.pop("base_balance", None)
             summary.pop("base_start", None)
             my_month = range_usage(usage, workspace_id, {email}, cycle_start, cycle_end)
@@ -1058,10 +1199,12 @@ def plan_view(workspace_id: str, viewer: Optional[tuple[str, str]] = None) -> di
             summary["my_used_period"] = _shown(my_p)
             summary["my_unknown_period"] = my_p_unknown
             # ★내 몫은 **이번 기간만** 본다(Jay 2026-09-23). 그룹 이월도 2026-09-29 에 폐기했다.
-            my_quota, source = _member_quota(email, mine, emails, quotas)
+            base, boost, my_quota, source, remaining = _effective_quota(email, mine, emails, quotas, boosts, raw, my_p)
+            summary["my_quota_base"] = None if base is None else _shown(base)
+            summary["my_quota_boost"] = _shown(boost)
             summary["my_quota"] = None if my_quota is None else _shown(my_quota)
             summary["my_quota_source"] = source
-            summary["my_remaining"] = None if my_quota is None else _shown(my_quota - my_p)
+            summary["my_remaining"] = None if remaining is None else _shown(remaining)
             summary["group_carryover"] = 0.0  # 그룹 이월 폐기(2026-09-29) — 구버전 앱이 '그룹 여유분'을 띄우지 않게 0
             out["my_group"] = summary
         return out
@@ -1102,7 +1245,7 @@ def plan_view(workspace_id: str, viewer: Optional[tuple[str, str]] = None) -> di
             "month_start_day": first_in_cycle["day"] if first_in_cycle else None,
             "topups_month": _topup_summary(topups, cycle_start, cycle_end),  # 이번 충전 달 긴급 충전 합·횟수
         },
-        "groups": [_group_summary(g, members.get(g["id"], set()), usage, today, anchor, quotas) for g in groups],
+        "groups": [_shown_group(s) for s in summaries.values()],
         "members": member_rows,
         "unassigned": {
             "group_id": UNASSIGNED_GROUP,  # 사용량 조회의 group_id 로 그대로 쓴다. 이 키가 없는 옛 서버에선 화면이 줄을 못 누르게 둔다

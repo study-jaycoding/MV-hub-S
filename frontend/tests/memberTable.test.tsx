@@ -1200,7 +1200,11 @@ it("서브스페이스 서브(§14·§16)면 정기 행은 서브스페이스와
   expect(regular.querySelector('[aria-label="정기 크레딧 주기"]')).toBeNull(); // 수동은 주기 없음
   expect(regular.querySelector<HTMLInputElement>('[aria-label="정기 크레딧 금액"]')!.placeholder).toBe("없음"); // 서브스페이스 서브 빈 금액 = 없음
   expect(regular.textContent).toContain("서브스페이스와 같은 설정 · 수동");
-  expect(host.querySelector('[aria-label="충전 요약"]')!.textContent).toContain("추가 크레딧(이번 주기)+100");
+  // 콘솔의 이번 주기 합(100)이 아니라 위 표에 보이는 줄의 합·건수다
+  const shown = [...host.querySelectorAll(".mtable-topup-table .mtable-credit-plus")].map((cell) => Number(cell.textContent!.replace(/[+,]/g, "")));
+  const summaryText = host.querySelector('[aria-label="충전 요약"]')!.textContent;
+  expect(summaryText).toContain(`추가 크레딧 합계(전 기간)${shown.length ? `+${shown.reduce((a, b) => a + b, 0).toLocaleString()}` : "없음"}`);
+  expect(summaryText).toContain(`추가 크레딧 건수${shown.length}건`);
   const usageTable = host.querySelector('table[aria-label="개인별 크레딧 사용량"] tbody')!;
   expect(usageTable.textContent).toContain("120"); // 달 기준 900 이 아니라 그룹 기간 사용
   expect(usageTable.textContent).not.toContain("900");
@@ -2083,7 +2087,7 @@ it("저장 중에 온 옛 조회는 버린다 — 저장한 뒤 다시 읽지 �
   mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x")]); });
   await mount();
   let finish = () => {};
-  mocks.saveCreditPlan.mockImplementationOnce(async () => { await new Promise<void>((resolve) => { finish = resolve; }); offline = true; return credit(2); });
+  mocks.saveCreditPlan.mockImplementationOnce(async () => { await new Promise<void>((resolve) => { finish = resolve; }); offline = true; return { ...credit(2), members: [{ email: "a@x", name: "a", workspace_role: "member", is_available: true, group_id: "g2" }] }; });
   const select = () => host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] > tbody select')!;
   await act(async () => { select().value = "g2"; select().dispatchEvent(new Event("change", { bubbles: true })); }); await settle();
   await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle(); // 저장 전 값이 먼저 온다

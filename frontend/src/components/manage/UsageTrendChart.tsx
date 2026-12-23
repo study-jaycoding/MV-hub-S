@@ -6,7 +6,7 @@ import { averageCredits, formatUsageTrendBucket, type UsagePeriodUnit, type Usag
 
 export type TrendTop =
   | { kind: "balance"; history: BalancePoint[]; topups: CreditTopup[]; projection: Depletion | null }
-  | { kind: "sum"; sums: Map<string, number>; /** 한도 기간의 첫날들 */ starts: Set<string>; limit: number | null; limitLabel: string; limitFrom: string; remaining: number | null };
+  | { kind: "sum"; sums: Map<string, number>; /** 한도 기간의 첫날들 */ starts: Set<string>; limit: number | null; /** 한도·남음이 고른 사람 것이 아니라 그룹 전체 값 */ shared?: boolean; limitLabel: string; limitFrom: string; remaining: number | null };
 
 const n = (value: number) => formatCredits(roundCredits(value || 0));
 const WEEKDAYS = "일월화수목금토";
@@ -163,12 +163,12 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
         {top?.kind === "sum" && limit != null && indexOf.has(top.limitFrom) ? (
           <>
             <line className="uv-limit" x1={px(top.limitFrom) - column / 2} x2={right} y1={yTop(limit)} y2={yTop(limit)} />
-            <text className="uv-limit-text" x={right} y={yTop(limit) - 7} textAnchor="end">{`${top.limitLabel} ${n(limit)}`}</text>
+            <text className="uv-limit-text" x={right} y={yTop(limit) - 7} textAnchor="end">{`${top.shared ? "그룹 전체 " : ""}${top.limitLabel} ${n(limit)}`}</text>
             {last && top.remaining != null && top.remaining > 0 && yTop(last.value) - yTop(limit) > 24 ? (
               <>
                 <line className="uv-left" x1={px(last.day)} x2={px(last.day)} y1={yTop(last.value) - 7} y2={yTop(limit) + 3} />
                 <text className="uv-left-text" x={px(last.day) + (px(last.day) > right - 120 ? -9 : 9)} y={(yTop(last.value) + yTop(limit)) / 2 + 4}
-                  textAnchor={px(last.day) > right - 120 ? "end" : "start"}>{`남음 ${n(top.remaining)}`}</text>
+                  textAnchor={px(last.day) > right - 120 ? "end" : "start"}>{`${top.shared ? "그룹 전체 " : ""}남음 ${n(top.remaining)}`}</text>
               </>
             ) : null}
           </>

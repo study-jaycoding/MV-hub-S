@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 from ..db import get_connection
 from . import manage_credit_plan as credit_plan
+from .manage_credit_plan import _alloc_window
 from .console_guard import (
     STATUSES,
     ConsoleManaged,
@@ -340,18 +341,6 @@ def _backfill_sub_projects() -> None:
 
 
 # ── 읽기 ──────────────────────────────────────────────────────────────────────
-def _alloc_window(today: str, period: str, anchor: Optional[str], topup_day: int) -> tuple[str, str]:
-    """이번 할당 주기(시작, 끝) — month=충전일(topup_day) 달력 · week=기준 날짜의 요일부터 7일 · day=그날.
-    주 단위인데 기준 날짜가 없으면(옛 행) 달 단위로 본다."""
-    if period == "week" and anchor:
-        t, a = credit_plan._d(today), credit_plan._d(anchor)
-        start = a + timedelta(days=7 * ((t - a).days // 7))  # 기준 날짜가 미래여도 같은 요일 격자(내림 나눗셈)
-        return start.isoformat(), (start + timedelta(days=6)).isoformat()
-    if period == "day":
-        return today, today
-    return credit_plan.period_start(today, "month", topup_day), credit_plan.period_end(today, "month", topup_day)
-
-
 def _occurrences(today: str, until: str, period: str, anchor: Optional[str], topup_day: int, limit: int = 40) -> list[str]:
     """오늘 뒤부터 until(포함)까지의 자동 충전 날짜. 기준 날짜가 미래면 그날 전 것은 뺀다(그날부터 시작)."""
     step_period = period if (period != "week" or anchor) else "month"

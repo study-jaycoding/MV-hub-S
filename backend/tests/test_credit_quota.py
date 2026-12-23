@@ -109,6 +109,19 @@ class CreditQuotaTests(unittest.TestCase):
         return next(m for m in settings["members"] if m["email"] == email)
 
     # ── 계산 규칙 ──
+    def test_usage_rows_count_this_periods_boost(self) -> None:
+        """사용량 화면의 사람 줄도 그룹 줄처럼 이번 기간 추가분을 한도에 더한다."""
+        settings = self._group(900, ["a@x", "b@x"])
+        plan_repo.save_topup("ws1", {
+            "action": "add", "id": "a" * 32, "revision": settings["plan"]["revision"],
+            "day": settings["today"], "credits": 500, "note": None, "use": {"kind": "member", "email": "a@x"},
+        }, "u_a")
+        view = plan_repo.plan_view("ws1")
+        rows = {m["creator_uid"]: (m["quota"], m["remaining"]) for m in view["members"]}
+        self.assertEqual(rows["u_a"], (1400, 1400))
+        self.assertEqual(rows["u_b"], (900, 900))
+        self.assertEqual(view["groups"][0]["quota_total"], 2300)
+
     def test_group_limit_is_each_persons_share(self) -> None:
         """Jay 실례: artist_test 한도 4,000·7명 → 각자 4,000(옛 규칙은 571.43)."""
         s = self._group(900, ["a@x", "b@x", "c@x"])

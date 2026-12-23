@@ -26,6 +26,9 @@ def my_quota(workspace_id: str, email: str) -> dict[str, Any]:
         derived_topup = credit_plan._monthly_budget(conn, workspace_id)
         anchor = credit_plan._plan_anchor(plan)
         group = next((g for g in groups if email in members.get(g["id"], set())), None)
+        if group:
+            windows = credit_plan._share_windows([group], members, quotas, today, anchor)
+            boosts, _ = credit_plan.topup.read_shares(conn, workspace_id, windows, today)
         snapshot = credit_plan.usage_snapshot(conn, workspace_id, today, groups, anchor) if group else None
 
     def pool_total() -> float | None:
@@ -50,7 +53,11 @@ def my_quota(workspace_id: str, email: str) -> dict[str, Any]:
         "source": "unassigned",
         "group_id": None,
         "group_name": None,
+        "limit_mode": None,
+        "group_used": None,
         "quota": None,
+        "quota_base": None,
+        "quota_boost": 0,
         "used_real": 0.0,
         "used_estimated": 0.0,
         "estimated_count": 0,
@@ -71,7 +78,10 @@ def my_quota(workspace_id: str, email: str) -> dict[str, Any]:
         result["pool_total"] = pool_total()
         return result
 
-    quota, source = credit_plan._member_quota(email, group, members[group["id"]], quotas)
+    mode = credit_plan._limit_mode(group)
+    emails = members[group["id"]]
+    summary = (credit_plan._group_summary(group, emails, snapshot, today, anchor, quotas, boosts)
+               if mode == "group" else None)
     period = credit_plan._group_period(group)
     start = datetime.fromisoformat(credit_plan.period_start(today, period, anchor)).replace(tzinfo=_KST)
     end = (
@@ -87,18 +97,24 @@ def my_quota(workspace_id: str, email: str) -> dict[str, Any]:
     used_real = float(usage["used_real"])
     used_estimated = float(usage["used_estimated"])
     used = used_real + used_estimated
+    base, boost, quota, source, remaining = credit_plan._effective_quota(
+        email, group, emails, quotas, boosts, summary, used)
     result.update(
         source={"manual": "override", "auto": "auto", "none": "unlimited"}[source],
         group_id=group["id"],
         group_name=group["name"],
+        limit_mode=mode,
+        group_used=credit_plan._shown(summary["used_period"]) if summary else None,
         quota=None if quota is None else credit_plan._shown(quota),
+        quota_base=None if base is None else credit_plan._shown(base),
+        quota_boost=credit_plan._shown(boost),
         used_real=credit_plan._shown(used_real),
         used_estimated=credit_plan._shown(used_estimated),
         estimated_count=int(usage["estimated_count"]),
         unknown_count=int(usage["unknown_count"]),
         used=credit_plan._shown(used),
-        remaining=None if quota is None else credit_plan._shown(quota - used),
-        exhausted=quota is not None and quota <= used,
+        remaining=None if remaining is None else credit_plan._shown(remaining),
+        exhausted=remaining is not None and remaining <= 0,
         limit_period=period,
         period_start=start.isoformat(),
         period_end=end.isoformat(),

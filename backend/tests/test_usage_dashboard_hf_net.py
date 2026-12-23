@@ -11,6 +11,8 @@ import pytest
 from app import db, manage_db
 from app.repo import hf_org_usage as repo
 from app.repo import manage_credit_plan as plan
+from app.repo.manage_member_table import member_table
+from app.repo.manage_quota import my_quota
 from app.routers import manage
 from hf_org_usage_fake import ORG, world
 from test_hf_org_usage_quota import AT, START, api_row, fact, read, store_day, usage_world
@@ -324,6 +326,36 @@ def test_cross_period_exclusion_cannot_change_past_inaccessible_space(usage_worl
     with db.get_connection() as conn:
         conn.execute("UPDATE workspace_member SET is_available=0")
     check_totals(reports(ME), 9)
+
+
+@pytest.mark.parametrize('mode,group_quota,person_quota', [('person', 300, 150), ('group', 150, 150)])
+def test_topup_changes_only_limits_not_ledger_usage(usage_world, mode, group_quota, person_quota):
+    for day in range(16):
+        store_day(TODAY - (day + 1) * repo.DAY_MS)
+    store_day(TODAY, [api_row('mine', generation_id='job-f', credits_c=1000),
+                      api_row('other', actor_user_id='uid-b', credits_c=400)])
+    fact(real_credits=99)  # 장부(10)가 아니라 MV 기록을 쓰면 드러나는 값
+    with db.get_connection() as conn:
+        conn.execute("UPDATE workspace_credit_group SET limit_mode=? WHERE id='g'", (mode,))
+    before = plan.plan_view('ws')
+    plan.save_topup('ws', dict(action='add', revision=before['revision'], id='t' * 32, day='2026-11-17', credits=50,
+                               note=None, use=dict(kind='group', group_id='g')), 'editor')
+    card = plan.plan_view('ws')
+    group, = card['groups']
+    assert (group['used_period'], group['quota_total'], group['remaining']) == (14, group_quota, group_quota - 14)
+    assert group['period_usage']['basis'] == 'api'
+    week = dict(workspace_id='ws', date_from='2026-11-16', date_to='2026-11-22')
+    check_totals(reports(**week, group_id='g'), group['used_period'])
+    table = {m['email']: m for m in member_table('ws', with_credit=True)['credit']['members']}
+    for uid, used in (('uid-a', 10), ('uid-b', 4)):
+        person = next(m for m in card['members'] if m['creator_uid'] == uid)
+        left = group['remaining'] if mode == 'group' else person_quota - used
+        assert (person['used_period'], person['quota'], person['remaining']) == (used, person_quota, left)
+        check_totals(reports(**week, creator_uid=uid), used)
+        mine = my_quota('ws', email=uid[-1] + '@x')
+        assert (mine['used'], mine['quota'], mine['remaining']) == (used, person_quota, left)
+        cell = table[uid[-1] + '@x']
+        assert (cell['used_period'], cell['quota_effective'], cell['remaining']) == (used, person_quota, left)
 
 
 @pytest.fixture

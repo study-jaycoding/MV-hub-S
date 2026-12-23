@@ -28,14 +28,17 @@ import {
   type CreditPlanView,
   type DraftGroup,
   type LimitPeriod,
+  type CreditTopup,
 } from "../../../lib/creditPlan";
 import { api } from "../../../api";
 import { groupAssignBody, groupColorBody, groupEditBody, type MemberTableData } from "../../../lib/memberTable";
 import { PROJECT_ROLES } from "../../../types";
 import { WorkSearchBox } from "../WorkFilterBar";
 import { ConsoleFilterBar, emptyChipFilters, passesChipFilters, type ChipFilters, type FilterField } from "./ConsoleFilterBar";
+import { newGroupId, supportsTopupUse } from "../../../lib/creditPlan";
 import { creditDialogSub, EMAIL_RE, PERIOD_UNIT, recurringPlanBody, scheduleLabel, topupAddBody, type ConsoleSub } from "../../../lib/workspaceConsole";
 import { GroupEditor } from "../CreditPlanFields";
+import { LimitMark } from "../LimitMark";
 import type { HfChoices, HfRisk, HfSnapshot, HfSyncBody, HfSyncResult } from "../../../lib/workspaceConsole";
 import { ManageEditCancelled, useManageEditConflict } from "../useManageEditConflict";
 
@@ -165,7 +168,7 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
   today: string;
   onClose: () => void;
   onSave: (plan: { value: number | null; auto: boolean; period: LimitPeriod; date?: string }) => Promise<void>;
-  onAdd: (topup: { day: string; credits: number; note: string | null }) => Promise<void>;
+  onAdd: (topup: { id: string; day: string; credits: number; note: string | null }) => Promise<void>;
 }) {
   const current = sub.monthly_topup_source === "manual" ? sub.monthly_topup : null;
   // 칸에는 오늘을 보여 주되(Jay 2026-09-29), 손대지 않으면 기존 충전일(다음 충전일)을 그대로 보낸다 —
@@ -178,6 +181,7 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
   const [dateTouched, setDateTouched] = useState(false);
   const [addDay, setAddDay] = useState(today);
   const [addText, setAddText] = useState("");
+  const [addId] = useState(newGroupId);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   useEscapeClose(() => { if (!busy) onClose(); }); // 바깥 클릭과 같은 규칙 — 처리 중엔 닫지 않는다
@@ -207,7 +211,7 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
     if (!valid || !changed || busy) return;
     setBusy(true); setError("");
     try {
-      if (adding) await onAdd({ day: addDay, credits: addAmount, note: note.trim() || null });
+      if (adding) await onAdd({ id: addId, day: addDay, credits: addAmount, note: note.trim() || null });
       else await onSave({ value, auto, period, date: sendDate ? effDate : undefined });
       onClose();
     } catch (reason) { if (!(reason instanceof ManageEditCancelled)) setError(errorText(reason)); }
@@ -739,6 +743,9 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
   const groups = settings?.groups ?? view?.groups ?? [];
   const quotaTotal = groups.reduce<number | null>((sum, g) => (g.quota_total == null ? sum : (sum ?? 0) + g.quota_total), null);
   const members = settings?.members ?? [];
+  // 그룹·사람에게 나눈 추가 크레딧이면 누구 몫인지(전체용은 적지 않는다) — 용도를 모르는 서버의 값은 쓰지 않는다
+  const useText = ({ use }: CreditTopup) => (!supportsTopupUse(settings) ? "" : use?.kind === "group" ? `그룹 ${groups.find((g) => g.id === use.group_id)?.name ?? "삭제된 그룹"}`
+    : use?.kind === "member" ? `사람 ${members.find((m) => m.email === use.email)?.name ?? use.email}` : "");
   const groupNameOf = (gid: string | null) => settings?.groups.find((g) => g.id === gid)?.name ?? "그룹 없음";
   const memberValue = (m: CreditPlanSettings["members"][number], key: string) =>
     key === "group" ? groupNameOf(m.group_id) : key === "hf" ? hfStatus(m)
@@ -838,7 +845,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
                     {newGroups.has(g.name) ? <span className="wc-chip wc-hf-new">{t("새로")}</span> :
                       result?.renamed_groups[g.id] ? <span className="wc-chip ok">{t("이름 맞춤")}</span> : null}
                   </td>
-                  <td>{g.monthly_limit == null ? newGroups.has(g.name) ? <span className="wc-chip pend">{t("한도를 넣어 주세요")}</span> : "∞" : formatCredits(g.monthly_limit)}</td>
+                  <td>{g.monthly_limit == null ? newGroups.has(g.name) ? <span className="wc-chip pend">{t("한도를 넣어 주세요")}</span> : "∞" : <><LimitMark group={g} />{formatCredits(g.monthly_limit)}</>}</td>
                   <td>{periodSuffix(g.limit_period).slice(1)}</td>
                   <td>{g.member_count}</td>
                   <td>{formatCredits(g.used_period ?? g.used_month)}<UsageBasis value={g.period_usage} short /></td>
@@ -876,7 +883,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
             <thead><tr><th>날짜</th><th>크레딧</th><th>메모</th></tr></thead>
             <tbody>
               {(settings?.topups ?? view?.topups ?? []).map((t) => (
-                <tr key={t.id}><td>{t.day}</td><td>{formatCredits(t.credits)}</td><td>{t.note ?? ""}</td></tr>
+                <tr key={t.id}><td>{t.day}</td><td>{formatCredits(t.credits)}</td><td>{[useText(t), t.note].filter(Boolean).join(" · ")}</td></tr>
               ))}
               {!(settings?.topups ?? view?.topups ?? []).length ? <tr><td colSpan={3} className="mtable-muted">기록이 없습니다.</td></tr> : null}
             </tbody>
@@ -968,9 +975,9 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
                       </PillMenu>
                       {moved.has(m.email) && !added.has(m.email) ? <span className="wc-chip ok">{t("바뀜")}</span> : null}
                     </td>
-                    <td className={m.group_id ? "" : "zero"}>{!m.group_id ? "—" : m.quota_effective == null ? "∞" : formatCredits(m.quota_effective)}</td>
+                    <td className={m.group_id ? "" : "zero"}>{!m.group_id ? "—" : m.quota_effective == null ? "∞" : <><LimitMark group={groups.find((g) => g.id === m.group_id)} />{formatCredits(m.quota_effective)}</>}</td>
                     <td className={m.used_period ? "" : "zero"}>{formatCredits(m.used_period)}{peopleBasis ? null : <UsageBasis value={m.usage} short />}</td>
-                    <td className={m.remaining != null && m.remaining < 0 ? "mtable-over" : m.remaining == null ? "zero" : ""}>{formatCredits(m.remaining)}</td>
+                    <td className={m.remaining != null && m.remaining < 0 ? "mtable-over" : m.remaining == null ? "zero" : ""}>{m.remaining == null ? null : <LimitMark group={groups.find((g) => g.id === m.group_id)} />}{formatCredits(m.remaining)}</td>
                     <td><span className={`wc-chip${["확인 전", "초대 대기"].includes(hfStatus(m)) ? " pend" : hfStatus(m) === "Owner" ? "" : " ok"}`}>{t(hfStatus(m))}</span></td>
                   </tr>
                 ))}

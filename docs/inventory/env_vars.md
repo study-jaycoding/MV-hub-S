@@ -23,7 +23,7 @@
 | `CLAUDE_CONFIG_DIR` | — | `tools/mcp_adapter/local_setup.py` | — |
 | `CODEX_HOME` | — | `backend/app/services/agent_chat_install.py` `tools/mcp_adapter/local_setup.py` | — |
 | `CONTENT_HUB_ACCESS_LOG` | `"0"` | `backend/serve.py` | — |
-| `CONTENT_HUB_ADMIN_EMAIL` | — | `backend/app/main.py` `backend/app/repo/account_cleanup.py` | — |
+| `CONTENT_HUB_ADMIN_EMAIL` | — | `backend/app/main.py` `backend/app/repo/manage_credit_topup.py` | — |
 | `CONTENT_HUB_ADMIN_PASSWORD` | — | `backend/app/main.py` | — |
 | `CONTENT_HUB_AGENT_CHAT` | `"1"` | `backend/app/config.py` | — |
 | `CONTENT_HUB_AGENT_CHAT_DIR` | — | `backend/app/config.py` | — |

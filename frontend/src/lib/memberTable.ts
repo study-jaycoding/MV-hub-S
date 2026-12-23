@@ -1,6 +1,6 @@
 // PM 대시보드 '관리 표' — 응답 모양과 저장 본문(설계: docs/MEMBER_TABLE_DESIGN.md).
 // 표에는 자기만의 쓰기 API 가 없다 — 칸마다 기존 API 를 부른다.
-import { stripThousands, type CreditPlanSaveBody, type CreditPlanSettings, type DraftGroup, type LimitPeriod } from "./creditPlan";
+import { stripThousands, type CreditPlanSaveBody, type CreditPlanSettings, type DraftGroup, type LimitMode, type LimitPeriod } from "./creditPlan";
 import type { Planning } from "../components/manage/types";
 import type { ConsoleLimit } from "./workspaceConsole";
 import type { UsageBasis } from "./creditUsage";
@@ -29,7 +29,8 @@ export interface MemberTableGroup {
   month_usage?: UsageBasis;
   id: string;
   name: string;
-  monthly_limit: number | null; // 인당 한도(2026-09-29)
+  monthly_limit: number | null; // 한도(방식은 limit_mode)
+  limit_mode?: LimitMode; // 구서버는 없음(= 1인당)
   limit_period?: LimitPeriod;
   remaining: number | null; // 몫 합계 − 이번 기간 사용(이월 없음)
   member_count: number;
@@ -89,7 +90,8 @@ export interface MainPersonEntry {
   sub: SubCreditTable;
   row: MemberTableRow;
   group?: MemberTableGroup;
-  quota: number | null; // 적용 할당(그룹이 있을 때만)
+  quota: number | null; // 적용 할당(그룹이 있을 때만) — 이번 기간 추가분은 서버가 이미 더했다
+  boost: number; // 그중 이번 기간 추가분(표시만 — quota 에 다시 더하지 않는다)
   remaining: number | null;
   unlimited: boolean;
   used: MemberTableRow["usage"];
@@ -123,6 +125,7 @@ export function mainPeople(subs: SubCreditTable[]): MainPerson[] {
       person.entries.push({
         sub, row, group: row.group_id ? groups.get(row.group_id) : undefined,
         quota: row.group_id ? quota?.quota_effective ?? null : null, remaining: quota?.remaining ?? null,
+        boost: row.group_id ? quota?.quota_boost ?? 0 : 0,
         unlimited: access.unlimitedOf(row), used: access.usageOf(row),
       });
       people.set(row.email, person);
@@ -260,6 +263,7 @@ export function groupEditBody(credit: CreditPlanSettings, edited: DraftGroup, me
     name: edited.name.trim(),
     monthly_limit: edited.unlimited ? null : Number(stripThousands(edited.limitInput)),
     limit_period: edited.limitPeriod,
+    ...(edited.limitMode ? { limit_mode: edited.limitMode } : {}),
     allowed_models: [...edited.allowedModels],
     ...(edited.color ? { color: edited.color } : {}),
   };
@@ -316,6 +320,7 @@ export function groupTermsBody(
   groupId: string,
   monthlyLimit: number | null,
   limitPeriod: LimitPeriod,
+  limitMode?: LimitMode,
 ): CreditPlanSaveBody {
   return {
     revision: credit.plan.revision,
@@ -325,6 +330,7 @@ export function groupTermsBody(
       name: group.name,
       monthly_limit: group.id === groupId ? monthlyLimit : group.monthly_limit,
       limit_period: group.id === groupId ? limitPeriod : group.limit_period ?? "month",
+      ...(group.id === groupId && limitMode ? { limit_mode: limitMode } : {}),
     })),
   };
 }

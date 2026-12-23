@@ -334,8 +334,9 @@ export function AccountMenu({
   //  기간·사용량·할당 출처는 줄의 풀이 글(title)로.
   const limitTitle = personalQuota
     ? `${personalQuota.limit_period === "day" ? "일" : personalQuota.limit_period === "week" ? "주" : "월"} 한도 ${formatCredits(personalQuota.quota)}` +
-      ` · 사용 ${uncertainty ? "≈ " : ""}${formatCredits(personalQuota.used)}` +
-      ` · ${personalQuota.source === "auto" ? "그룹 크레딧" : "매니저가 지정한 할당 크레딧"}`
+      ` · ${personalQuota.limit_mode === "group" ? "내 사용" : "사용"} ${uncertainty ? "≈ " : ""}${formatCredits(personalQuota.used)}` +
+      (personalQuota.limit_mode === "group" ? ` · 그룹 사용 ${formatCredits(personalQuota.group_used)} · 그룹 전체가 함께 쓰는 한도`
+        : ` · ${personalQuota.source === "auto" ? "그룹 크레딧" : "매니저가 지정한 할당 크레딧"}`)
     : myQuota?.source === "unlimited" ? "그룹 한도 없음(제한 없음) — 워크스페이스 잔액 안에서 씁니다"
     : myQuota?.source === "unassigned" ? "그룹에 들지 않았습니다 — 워크스페이스 잔액 안에서 씁니다"
     : quotaState.loading ? "확인 중" : "확인 불가";

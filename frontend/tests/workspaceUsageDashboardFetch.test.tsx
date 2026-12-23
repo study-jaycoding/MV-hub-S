@@ -626,6 +626,23 @@ it("누적이 한도 장부와 다르면 남음을 적지 않고 기준이 다�
   } finally { vi.useRealTimers(); }
 });
 
+it("그룹 전체 방식 그룹의 사람을 고르면 누적 그래프의 한도와 남음이 그룹 값이라고 적는다", async () => {
+  mocks.creditPlan.mockResolvedValue({ ...PLAN, groups: [{ ...groupRow("Artist"), limit_mode: "group", used_period: 24, remaining: 76 }, groupRow("Lead")],
+    members: [{ ...share("u", "Artist"), limit_mode: "group", remaining: 76 }] });
+  mocks.teamOverview.mockResolvedValue(TWO);
+  vi.useFakeTimers({ now: new Date(2026, 11, 22, 12), toFake: ["Date"] });
+  try {
+    mocks.teamTimeseries.mockResolvedValue({ buckets: [{ bucket: "2026-12-22", count: 1, credits: 10 }] });
+    await render({}); await pickRow(".uv-members", "OldWorker");
+    expect(host.querySelector(".uv-limit-text")!.textContent).toBe("그룹 전체 이번 달 한도 100");
+    expect(host.querySelector(".uv-left-text")!.textContent).toBe("그룹 전체 남음 76");
+    expect(host.querySelector(".credit-card")!.textContent).toMatch(/이번 달 사용10.*그룹 전체 남음76/);
+    // 1인당 방식(옛 서버도 같다)의 사람에게는 붙이지 않는다
+    mocks.creditPlan.mockResolvedValue(PLAN); await render({ reloadSignal: 1 }); await settle();
+    expect(host.querySelector(".uv-limit-text")!.textContent).toBe("이번 달 한도 100");
+    expect(host.querySelector(".uv-left-text")!.textContent).toBe("남음 90");
+  } finally { vi.useRealTimers(); }
+});
 it.each(["모델", "프로젝트"])("%s로 좁힌 누적 그래프에는 한도와 남음을 그리지 않는다", async (axis) => {
   mocks.creditPlan.mockResolvedValue(PLAN); mocks.teamOverview.mockResolvedValue({ ...TWO, by_project: withRows.by_project });
   mocks.teamTimeseries.mockResolvedValue({ buckets: [{ bucket: "2026-12-22", count: 1, credits: 10 }] });
