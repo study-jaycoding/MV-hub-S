@@ -1496,10 +1496,11 @@ table.dash-tree td.c { text-align: center; }
 .usage-body .usage-overview { grid-template-columns: 300px 1fr; }
 .usage-body .usage-ring-visual { width: 172px; height: 172px; }
 .usage-body .usage-ring-track,
-.usage-body .usage-ring-segment { stroke-width: 14; }
+.usage-body .usage-ring-segment { stroke-width: 11; }
 .usage-body .usage-ring-segment:hover,
-.usage-body .usage-ring-segment:focus { stroke-width: 17; }
+.usage-body .usage-ring-segment:focus { stroke-width: 14; }
 .usage-body .usage-ring-center strong { font-size: 21px; }
+.usage-body .usage-ring-center strong small { color: #aeb3bd; font-size: 13px; }
 .usage-body .usage-ring-center span { font-size: 12px; }
 .usage-body .usage-type-legend { display: grid; gap: 2px; width: 100%; max-width: 260px; }
 .usage-body .usage-type-legend button { display: grid; grid-template-columns: 10px 1fr auto 48px; gap: 8px; width: 100%; padding: 5px 8px; border-radius: 7px;

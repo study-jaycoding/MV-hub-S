@@ -483,8 +483,10 @@ function UsageCreditRing({
   const creditTotal = categories.reduce((sum, row) => sum + row.credits, 0);
   const showShare = creditTotal > 0 && categories.every(row => row.credits >= 0);
   const active = categories.find((row) => row.key === activeKey) || null;
-  const radius = 58;
+  const radius = 73;
   const circumference = 2 * Math.PI * radius;
+  // 끝의 소수 한두 자리만 뗀다 — 천 단위(세 자리)에 점을 쓰는 언어도 안전
+  const [, whole, decimals] = credits(active ? active.credits : totalCredits).match(/^(.*?)([.,٫]\p{Nd}{1,2})?$/u)!;
   let cursor = 0;
   const segments = categories.map((row) => {
     const share = showShare ? row.credits / creditTotal : 0;
@@ -522,7 +524,7 @@ function UsageCreditRing({
           })}
         </svg>
         <div className="usage-ring-center">
-          <strong>{credits(active ? active.credits : totalCredits)}</strong>
+          <strong>{whole}{decimals && <small>{decimals}</small>}</strong>
           <span className={active ? "active" : ""}>{active ? `${active.label} ${showShare ? creditShare(active.credits, creditTotal) : "—"}` : "사용 크레딧"}</span>
         </div>
       </div>

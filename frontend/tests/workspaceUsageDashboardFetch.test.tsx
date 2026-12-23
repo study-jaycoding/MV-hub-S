@@ -78,6 +78,19 @@ it.each([-1.25, 0])("생성이 없는 순사용 %s도 표시하고 비중과 평
   expect(host.querySelector(".usage-ring-segment")).toBeNull();
 });
 
+it("고리 숫자는 소수점 아래만 작게 나누고, 유형에 올려도 같다", async () => {
+  mocks.teamOverview.mockResolvedValue({ ...OVERVIEW, totals: { ...OVERVIEW.totals, credits: 11073.97 },
+    by_output_type: [{ output_type: "video", count: 1, credits: 6983 }, { output_type: "image", count: 1, credits: 4090.97 }] });
+  await render({});
+  const number = host.querySelector(".usage-ring-center strong")!;
+  expect([number.textContent, number.querySelector("small")?.textContent]).toEqual(["11,073.97", ".97"]);
+  const [video, image] = host.querySelectorAll<SVGCircleElement>(".usage-ring-segment");
+  await act(async () => video.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+  expect([number.textContent, number.querySelector("small")]).toEqual(["6,983", null]);
+  await act(async () => image.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+  expect([number.textContent, number.querySelector("small")?.textContent]).toEqual(["4,090.97", ".97"]);
+});
+
 it("생성당 평균은 연결되지 않은 금액을 빼고 그래프에도 같은 기준을 쓴다", async () => {
   vi.useFakeTimers({ now: new Date(2026, 11, 22, 12), toFake: ["Date"] });
   const row = { credits: -2, outside_credits: -6, count: 2 };
