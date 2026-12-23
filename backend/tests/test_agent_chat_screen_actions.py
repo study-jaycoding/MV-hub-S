@@ -464,6 +464,8 @@ def test_library_switch_before_write_and_expiry(hub, monkeypatch):
     client, _, service = hub
     headers, tab = panel_headers(client), str(uuid4())
     turn = _turn(client, headers, tab)["turn_id"]
+    # 아래에서 잠깐 바꾼 계정을 감시 스레드가 보면 차례가 끊겨 만료 사건이 안 남는다
+    monkeypatch.setattr(service._runtimes[turn], "still_current", lambda: None)
     _seed_library()
     thread, box, ev, token, path = _library_claim(hub, headers, turn, tab, "set_color",
                                                 {"generation_ids": ["mine"], "color": "b"})
