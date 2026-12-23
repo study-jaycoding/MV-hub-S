@@ -2,7 +2,7 @@
 // 추가 크레딧의 용도(워크스페이스 전체·그룹·사람)와 이번 기간 추가분 — docs/CREDIT_QUOTA_DESIGN.md
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { GroupEditor } from "../src/components/manage/CreditPlanFields";
 import { MemberTable } from "../src/components/manage/MemberTable";
 import { draftFromSettings, topupEndDay, topupTargetKey, topupUseFromKey, topupUseKey, type CreditPlanMember, type CreditPlanSettings, type CreditTopup, type LimitMode } from "../src/lib/creditPlan";
@@ -731,4 +731,62 @@ it.each(["한도 방식", "그룹 삭제"])("그룹 편집(%s)도 연 때의 적
   const asks = (latest: CreditPlanSettings) => mergeCreditPlan(base, body, latest).changes.some((change) => change.conflict);
   expect(asks(boosted(2, ["a", "b"]))).toBe(true);
   expect(asks(boosted(2, ["a", "b", "c"]))).toBe(false);
+});
+
+// 저장 전 조합 — 1,000(3명)을 2,000 으로 고치는 사이 저장된 값이 [금액, 적용 인원]으로 바뀐다. 2,000 = 내 입력과 같음
+describe.each([
+  [1000, 3, false], [1000, 2, true],
+  [2000, 3, false], [2000, 2, true],
+  [2700, 3, true], [2700, 2, true],
+])("저장 전 조합: 지금 값 %i · %i명", (amount, count, asks) => {
+  const start = async () => {
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    mocks.saveTopup.mockResolvedValue(settings(5));
+    await open(settings(3, [shared]));
+    await edit();
+    await type("추가 크레딧", "2000");
+    return confirm;
+  };
+  const press = async (confirm: Mock) => {
+    await click(button("저장"));
+    expect(confirm).toHaveBeenCalledTimes(asks ? 1 : 0);
+    if (asks) {
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining(`${count}명 적용 중`));
+      expect(mocks.saveTopup).not.toHaveBeenCalled();
+      confirm.mockReturnValue(true);
+      await click(button("저장"));
+    }
+    expect(mocks.saveTopup).toHaveBeenCalledOnce();
+    expect(mocks.saveTopup.mock.calls[0][1]).toMatchObject({ action: "update", revision: 4, credits: 2000 });
+  };
+
+  it(`누르기 전에 바뀌면 ${asks ? "묻는다" : "묻지 않고 보낸다"}`, async () => {
+    const confirm = await start();
+    await reload(table(settings(4, [active(count, { credits: amount })])));
+    await press(confirm);
+  });
+
+  const changed = amount !== 1000 || count !== 3;
+  it(`기다리는 중에 바뀌면 ${changed ? "보내지 않고, 다시 누를 때 같은 기준으로 본다" : "그대로 보낸다"}`, async () => {
+    const confirm = await start();
+    let finish!: (value: CreditPlanSettings) => void;
+    mocks.saveCreditPlan.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const assign = host.querySelector<HTMLSelectElement>('table[aria-label="개인별 크레딧 사용량"] tbody tr:first-child select')!;
+    await act(async () => { assign.value = ""; assign.dispatchEvent(new Event("change", { bubbles: true })); });
+    await click(button("저장"));
+    const after = settings(4, [active(count, { credits: amount })]);
+    mocks.memberTable.mockResolvedValue(table(after));
+    await act(async () => { finish(after); });
+    await settle(); await settle();
+    if (!changed) {
+      expect(confirm).not.toHaveBeenCalled();
+      expect(mocks.saveTopup).toHaveBeenCalledOnce();
+      expect(mocks.saveTopup.mock.calls[0][1]).toMatchObject({ action: "update", revision: 4, credits: 2000 });
+      return;
+    }
+    expect(mocks.saveTopup).not.toHaveBeenCalled();
+    expect(alertText()).toContain("저장하는 사이 내용이 바뀌었습니다");
+    await press(confirm);
+  });
 });

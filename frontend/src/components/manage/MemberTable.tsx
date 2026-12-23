@@ -1008,9 +1008,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       const seenUse = pending.origin?.use && pending.origin.use.kind !== "workspace" ? pending.origin.use : null;
       const active = savedFor ? now?.use?.active_count ?? 0 : 0;
       const activeSame = !savedFor || active === (seenUse ? seenUse.active_count ?? 0 : topupActiveCount(topupSourceRef.current ?? source, mine.use));
-      if (now && !same(mine) && !(rowSame && activeSame)) {
+      // 적용 인원이 다르면 내 입력이 지금 값과 같아도 다시 확인한다
+      if (now && (!activeSame || !(rowSame || same(mine)))) {
         const applied = !savedFor ? "" : !active ? " · 적용 끝남" : now.use?.shared ? " · 함께 쓰는 한도에 적용 중" : ` · ${active}명 적용 중`;
-        if (!window.confirm(`${rowSame ? "이 추가 크레딧을 적용받는 인원이 그사이 바뀌었습니다." : "이 추가 크레딧을 다른 사람이 먼저 바꿨습니다."}\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}${savedFor ? ` · ${savedFor}` : ""}${applied}\n내가 입력한 값으로 저장할까요?`)) return;
+        if (!window.confirm(`${rowSame || same(mine) ? "이 추가 크레딧을 적용받는 인원이 그사이 바뀌었습니다." : "이 추가 크레딧을 다른 사람이 먼저 바꿨습니다."}\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}${savedFor ? ` · ${savedFor}` : ""}${applied}\n내가 입력한 값으로 저장할까요?`)) return;
         pending.origin = now;
         setTopup((current) => (current?.id === pending.id ? { ...current, origin: now } : current));
       }
