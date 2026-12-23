@@ -1,0 +1,124 @@
+// 캔버스 KT 노드의 입력 계산과 모의 실행 상태. KT 에 접속하지 않는다 — 여기에 서버 요청을 넣지 말 것(실제 연결은 따로 승인받는다).
+//  입력은 저장하지 않고 연결에서 매번 새로 읽는다. 실행 상태도 씬에 저장하지 않는다(복제·되돌리기·불러오기로 요청이 되살아나지 않게).
+import type { SceneCard, SceneEdge, SceneRef } from "./scenes";
+
+export const KT_RATIOS = ["adaptive", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9"];
+export const KT_RESOLUTIONS = ["480p", "720p", "1080p", "4k"];
+export const KT_DURATION = { min: 4, max: 30 };
+export const KT_IMAGE_ROLES = { reference_image: "레퍼런스", first_frame: "첫 프레임" } as const;
+
+// MV 모델 id → KT 모델 id. 이름이 비슷하다고 잇지 않고 여기 적힌 것만 쓴다.
+const KT_MODELS: Readonly<Record<string, { id: string; label: string }>> = {
+  seedance_2_5: { id: "dreamina-seedance-2-5-260628", label: "Seedance 2.5" },
+};
+
+/** 모의 대상 샷 — 상태 다섯 가지를 모두 볼 수 있게 결과가 정해져 있다. 실제 KT 샷이 아니다. */
+export const KT_MOCK_TARGETS: readonly { id: string; label: string; outcome: KtRunState }[] = [
+  { id: "mock-ok", label: "모의 샷 1 · 등록됨", outcome: "queued" },
+  { id: "mock-unknown", label: "모의 샷 2 · 접수 모름", outcome: "unknown" },
+  { id: "mock-fail", label: "모의 샷 3 · 실패", outcome: "failed" },
+];
+
+export interface KtInputs {
+  target: { id: string; label: string } | null;
+  model: { id: string; label: string };
+  image: SceneRef | null;
+  imageRole: keyof typeof KT_IMAGE_ROLES;
+  prompt: string;
+  ratio: string;
+  duration: number;
+  resolution: string;
+  /** 연결한 Model 이 정한 값 — 카드에서 바꾸지 못한다 */
+  locked: { model: boolean; ratio: boolean; duration: boolean; resolution: boolean };
+  /** 빠졌거나 쓸 수 없는 것. 하나라도 있으면 보내지 못한다 */
+  issues: string[];
+  /** Model 에 있지만 KT 로 넘기지 않는 값의 이름 */
+  ignored: string[];
+}
+
+// 배열 [5] 같은 값이 "5" 로 읽히지 않게 — 글자·숫자가 아니면 빈 글자(= 쓸 수 없는 값)
+const plainText = (value: unknown) => typeof value === "string" || typeof value === "number" ? String(value) : "";
+
+export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, SceneCard>, edges: readonly SceneEdge[]): KtInputs {
+  const cfg = card.ktCfg ?? {};
+  const issues: string[] = [];
+  const incoming = edges.filter(edge => edge.to === card.id);
+  const sources = incoming.map(edge => cardsById.get(edge.from)).filter((item): item is SceneCard => !!item)
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+  const target = KT_MOCK_TARGETS.find(item => item.id === cfg.targetId) ?? null;
+  if (!target) issues.push("대상 샷 필요");
+  // 연결 규칙(canConnect)이 막지만 손으로 고친 씬 파일로는 들어올 수 있다. 조용히 빼지 않는다.
+  if (sources.length !== incoming.length || sources.some(item => !["model", "reference", "text"].includes(item.kind)))
+    issues.push("쓸 수 없는 연결이 있음");
+
+  const models = sources.filter(item => item.kind === "model");
+  const linked = models.length === 1 ? models[0].modelCfg : undefined;
+  const mapped = linked?.model && Object.prototype.hasOwnProperty.call(KT_MODELS, linked.model) ? KT_MODELS[linked.model] : undefined;
+  if (models.length > 1) issues.push("Model은 하나만");
+  else if (models.length && !linked?.model) issues.push("Model 설정 필요");
+  else if (models.length && !mapped) issues.push("KT에 없는 모델");
+  const params = mapped ? linked?.params ?? {} : {};
+  if (params.mode !== undefined && params.mode !== "t2v" && params.mode !== "omni_reference") issues.push("영상 수정 모드는 못 씀");
+  // draft: true 는 MV 가 480p 에 붙이는 표시라 일반 480p 로 넘긴다. 완성 작업은 옛 Draft 를 가리켜 KT 로 옮길 수 없다.
+  if (params.draft_job_id) issues.push("Draft 완성은 못 씀");
+  const pick = (name: string) => params[name] === undefined || params[name] === "" ? undefined : plainText(params[name]);
+  const linkedRatio = pick("aspect_ratio"), linkedDuration = pick("duration"), linkedResolution = pick("resolution");
+  const ratio = linkedRatio === "auto" ? "adaptive" : linkedRatio ?? plainText(cfg.ratio === undefined ? "adaptive" : cfg.ratio);
+  const seconds = linkedDuration ?? plainText(cfg.duration === undefined ? 5 : cfg.duration);
+  const duration = /^\d+$/.test(seconds) ? Number(seconds) : NaN;
+  const resolution = linkedResolution ?? plainText(cfg.resolution === undefined ? "720p" : cfg.resolution);
+  if (!KT_RATIOS.includes(ratio)) issues.push("KT에 없는 비율");
+  if (!Number.isInteger(duration) || duration < KT_DURATION.min || duration > KT_DURATION.max)
+    issues.push(`길이는 ${KT_DURATION.min}~${KT_DURATION.max}초`);
+  if (!KT_RESOLUTIONS.includes(resolution)) issues.push("KT에 없는 해상도");
+
+  const references = sources.filter(item => item.kind === "reference");
+  const refs = references.flatMap(item => item.refs ?? []);
+  const imageRole = cfg.imageRole === "first_frame" ? "first_frame" : "reference_image";
+  if (refs.length > 1 || references.length > 1) issues.push("이미지는 한 장만");
+  else if (references.length && !refs[0]?.file_path?.trim()) issues.push("Reference가 비었음");
+  else if (refs.length && refs[0].type !== "image") issues.push("이미지만 넣을 수 있음");
+  else if (refs.length && cfg.imageRole !== undefined && cfg.imageRole !== imageRole) issues.push("이미지 역할 고르기");
+  else if (refs.length && imageRole === "first_frame" && ratio !== "adaptive") issues.push("첫 프레임은 비율 자동만");
+
+  const texts = sources.filter(item => item.kind === "text");
+  const prompt = texts.map(item => item.text ?? "").filter(text => text.trim()).join("\n");
+  // 앞 노드 결과로 채워지는 Text 는 아직 안 나온 값일 수 있다. 추측하지 않고 막는다.
+  if (texts.some(text => edges.some(edge => edge.to === text.id))) issues.push("다른 노드가 이어진 Text는 못 씀");
+  else if (texts.some(text => !text.text?.trim())) issues.push("연결한 Text가 비었음");
+  if (/@(image|video|audio)_?\d|<<</i.test(prompt)) issues.push("@이미지 표기는 못 씀");
+  if (!texts.length && !references.length) issues.push("프롬프트나 이미지 필요");
+
+  return {
+    target: target && { id: target.id, label: target.label },
+    model: mapped ?? KT_MODELS.seedance_2_5, image: refs.length === 1 ? refs[0] : null, imageRole, prompt, ratio, duration, resolution,
+    locked: { model: models.length > 0, ratio: linkedRatio !== undefined, duration: linkedDuration !== undefined, resolution: linkedResolution !== undefined },
+    issues, ignored: Object.keys(params).filter(name => !["aspect_ratio", "duration", "resolution", "mode"].includes(name)),
+  };
+}
+
+/** 보낼 값의 지문 — 이 값이 달라지면 앞 실행의 상태는 지금 입력의 것이 아니다. */
+export const ktFingerprint = ({ target, model, image, imageRole, prompt, ratio, duration, resolution }: KtInputs): string =>
+  JSON.stringify([target?.id, model.id, image && [image.file_path, image.content_sha, imageRole], prompt, ratio, duration, resolution]);
+
+// ── 모의 실행 상태(메모리만) ──
+export type KtRunState = "filled" | "queued" | "unknown" | "failed";
+// 카드마다 보낸 값(지문)별로 기억한다 — 다른 값을 보낸 뒤 되돌아와도 "접수 모름"인 값을 다시 보내지 않게.
+const runs = new Map<string, Map<string, KtRunState>>();
+const listeners = new Set<() => void>();
+const runKey = (sceneId: string, cardId: string) => JSON.stringify([sceneId, cardId]);
+export const subscribeKtRuns = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+export const ktRunOf = (sceneId: string, cardId: string, fingerprint: string) => runs.get(runKey(sceneId, cardId))?.get(fingerprint);
+
+/** 모의 입력·모의 생성 요청. 접수를 모르는 같은 입력은 다시 보내지 않는다. */
+export function runKtMock(sceneId: string, cardId: string, action: "fill" | "submit", inputs: KtInputs): boolean {
+  const key = runKey(sceneId, cardId), fingerprint = ktFingerprint(inputs), before = runs.get(key);
+  if (inputs.issues.length || before?.get(fingerprint) === "unknown") return false;
+  const outcome = KT_MOCK_TARGETS.find(item => item.id === inputs.target?.id)?.outcome;
+  if (!outcome) return false;
+  // KT 화면에는 마지막에 넣은 값만 있다 — 앞서 입력만 한 기록은 지우고, 생성 요청한 기록은 남긴다.
+  const kept = [...before ?? []].filter(([, state]) => state !== "filled");
+  runs.set(key, new Map([...kept, [fingerprint, action === "fill" ? "filled" : outcome]]));
+  listeners.forEach(listener => listener());
+  return true;
+}

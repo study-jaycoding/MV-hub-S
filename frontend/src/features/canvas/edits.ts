@@ -3,7 +3,7 @@ import { PAGE_SIZE } from "../../lib/scenePages";
 import {
   sceneRefFingerprint, uid, variantIds, withoutVariants,
   type SceneCard, type SceneCardKind, type SceneEdge, type SceneEdgeRole, type SceneGroup,
-  type SceneModelCfg, type SceneRef, type SceneSetFolder, type SceneViewTiming,
+  type SceneKtCfg, type SceneModelCfg, type SceneRef, type SceneSetFolder, type SceneViewTiming,
 } from "../../lib/scenes";
 import { cleanTiming } from "../../lib/viewTiming";
 import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder, sceneEdgeKey, selectComfyInput, comfyBound, comfyMinCardHeight } from "../../lib/sceneEdges";
@@ -30,6 +30,7 @@ export type CanvasEditCommand =
   | { type: "editNodeText"; cardId: string; text: string }
   | { type: "editSetTags"; cardId: string; tagsText: string }
   | { type: "setSetFolder"; cardId: string; folder?: SceneSetFolder }
+  | { type: "editKtConfig"; cardId: string; patch: SceneKtCfg }
   | { type: "setNodeColor"; cardId: string; color: string }
   | { type: "setNodeFontSize"; cardId: string; fontSize: number }
   | { type: "styleHead"; cardId: string; style: HeadStyle }
@@ -93,6 +94,7 @@ const newCard = (id: string, kind: SceneCardKind, position: { x: number; y: numb
     case "memo": return normalizeMemoCard({ ...base, text: "" });
     // 새 생성·Comfy 카드의 처음 크기 = 180×150(Jay 2026-10-30 안 B). Comfy 는 파라미터를 고르면 넘친 만큼 저절로 늘어난다(SceneBoard requestFit).
     case "comfy": return { ...base, w: 180, h: 150, comfyCfg: { inputBindingVersion: 2, inputRoles: {}, status: "idle", paramExposed: [], paramValues: {}, params: [] } };
+    case "kt": return { ...base, w: 200, h: 154, ktCfg: {} };
     case "reference": case "generation": return { ...base, kind: "generation", w: 180, h: 150, status: "empty", refs: [], genId: null };
     default: return base;
   }
@@ -182,6 +184,13 @@ export function applyCanvasEdit(
     case "setSetFolder":
       if (!patchCard(command.cardId, card => ({ ...card, setCfg: { ...(card.setCfg || {}), folder: command.folder } }))) return null;
       break;
+    case "editKtConfig": {
+      const card = cards.find(item => item.id === command.cardId && item.kind === "kt");
+      const patch = Object.entries(command.patch) as Array<[keyof SceneKtCfg, unknown]>;
+      if (!card || !patch.some(([key, value]) => card.ktCfg?.[key] !== value)) return null;
+      patchCard(card.id, item => ({ ...item, ktCfg: { ...item.ktCfg, ...command.patch } }));
+      break;
+    }
     case "setNodeColor":
       if (cards.some(card => card.id === command.cardId && isLockedNote(card))) return null;
       if (cards.some(card => card.id === command.cardId && card.kind === "table")) {

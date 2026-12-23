@@ -35,6 +35,18 @@ export function planAutoConnections(
 ): Array<[string, string]> {
   if (selectedCards.length < 2) return [];
 
+  // KT 는 따로 잇는다 — 나머지 카드의 계획은 KT 를 안 고른 것과 똑같다. 재료(Model·Reference·Text)뿐이면 KT 로만 보낸다.
+  //  다른 노드가 이어진 Text 는 KT 가 받지 않으므로(lib/sceneKt) 잇지 않는다.
+  const kts = selectedCards.filter((card) => card.kind === "kt");
+  if (kts.length) {
+    const rest = selectedCards.filter((card) => card.kind !== "kt");
+    const planned = rest.every((card) => ["model", "reference", "text"].includes(card.kind)) ? [] : planAutoConnections(rest, cardsById, edges);
+    const fed = new Set([...edges.map((edge) => edge.to), ...planned.map(([, to]) => to)]);
+    const toKt = kts.flatMap((kt) => rest.filter((card) => canConnect(card, kt, cardsById, edges) && !(card.kind === "text" && fed.has(card.id)))
+      .map((card): [string, string] => [card.id, kt.id]));
+    return [...planned, ...toKt];
+  }
+
   // 생성 카드만 골랐으면 왼쪽→오른쪽으로 사슬(계보).
   if (selectedCards.every((card) => card.kind === "generation")) {
     const sorted = [...selectedCards].sort((left, right) => left.x - right.x);

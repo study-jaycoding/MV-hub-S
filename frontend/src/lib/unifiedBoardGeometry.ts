@@ -21,6 +21,7 @@ export function unifiedPorts(card: SceneCard, box: { x: number; y: number; w: nu
     ports.push({ part: "out", x: box.x + box.w + gap * scale, y: cy });
   if (["text", "list", "view", "render", "output"].includes(card.kind)) input();
   if (card.kind === "generation") for (const lane of ["model", "ref", "text", "set"] as const) input(laneDelta(lane, card), lane);
+  if (card.kind === "kt") for (const lane of ["model", "ref", "text"] as const) input(laneDelta(lane, card), lane);
   if (card.kind === "comfy") {
     if (comfyBound(card.comfyCfg)) for (const port of comfyInputPorts(card.comfyCfg, metadata)) input(comfyPortDelta(card, port.key, metadata), port.lane, port.key);
     else {

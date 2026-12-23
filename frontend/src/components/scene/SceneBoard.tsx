@@ -263,6 +263,7 @@ import { ComfyCard } from "./cards/ComfyCard";
 import { ModelCard } from "./cards/ModelCard";
 import { InputCard } from "./cards/InputCard";
 import { HeadCard } from "./cards/HeadCard";
+import { KtCard } from "./cards/KtCard";
 import { ViewCard } from "./cards/ViewCard";
 import { CARD_H, CARD_W, inkOn } from "./sceneColors";
 import { SceneColorPalette } from "./SceneColorPalette";
@@ -304,6 +305,8 @@ const PORT_V_GAP = 26;
 const laneSlots = (card: SceneCard): ScenePortLane[] =>
   card.kind === "generation"
     ? ["model", "ref", "text", "set"]
+    : card.kind === "kt"
+      ? ["model", "ref", "text"]
     : card.kind === "comfy" &&
         comfyTextKeys(card.comfyCfg).size > 0
       ? ["ref", "text"]
@@ -2353,6 +2356,7 @@ export function SceneBoard({
   // 끄는 선 끝이 Comfy 카드 위일 때 놓일 입력 이름·거절 사유(새 연결·다시 잇기 공용). links = 판정에 쓸 선(다시 잇기는 옮기는 선을 뺀다).
   const wireTargetAt = (clientX: number, clientY: number): { el: HTMLElement | null; id?: string; role?: string; comfyInput?: string; blocked?: boolean } => {
     const el = document.elementFromPoint?.(clientX, clientY) as HTMLElement | null;
+    if (el?.closest(".scene-kt-below")) return { el, blocked: true }; // 펼친 설정은 카드 몸통이 아니다
     const domId = el?.closest<HTMLElement>(".scene-card")?.dataset.id;
     if (!unifiedEnabled || !gpuViewRef.current || domId) return { el, id: domId, role: el?.closest<HTMLElement>(".scene-port.in[data-role]")?.dataset.role,
       comfyInput: el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput };
@@ -4511,7 +4515,7 @@ export function SceneBoard({
     const m = new Map<string, SceneEdge[]>();
     for (const e of visibleEdges) {
       const toKind = edgeCardsById.get(e.to)?.kind;
-      if (toKind !== "generation" && toKind !== "comfy") continue;
+      if (toKind !== "generation" && toKind !== "comfy" && toKind !== "kt") continue;
       const key = e.to + ":" + laneOf(edgeRoles.get(e.id) || "ref");
       const arr = m.get(key);
       if (arr) arr.push(e);
@@ -5333,6 +5337,12 @@ export function SceneBoard({
   const hitReach = useMemo(() => unifiedBaseBoxes.reduce((max, box) =>
     Math.max(max, unifiedPaintCache.get(box.id)?.reach ?? 0), 0), [unifiedBaseBoxes, unifiedPaintCache]);
   const unifiedHit = (clientX: number, clientY: number): UnifiedHit | null => {
+    // KT 는 GPU 그림이 없어 아래 색인에 없다. 늘 DOM 카드이므로 화면의 실제 원소로 판정한다.
+    if (unifiedOrderCards.some(card => card.kind === "kt")) {
+      const el = document.elementFromPoint(clientX, clientY), id = el?.closest<HTMLElement>(".scene-card-kt")?.dataset.id;
+      const role = el?.closest<HTMLElement>(".scene-port")?.dataset.role as SceneEdgeRole | undefined;
+      if (id) return role ? { id, part: "in", role } : { id, part: "card" };
+    }
     const p = toCanvas(clientX, clientY);
     const offset = contentOffset.getSnapshot(); p.x -= offset.x; p.y -= offset.y;
     // 보통은 GPU 색인의 쌓임 순서 그대로다. 범위 선택 직후 React 반영 전의 누름만 새 선택을 적용한다.
@@ -5716,6 +5726,10 @@ export function SceneBoard({
                   setNodeText={cardFns.setNodeText}
                   flushPending={cardFns.flushPending}
                 />
+              ) : card.kind === "kt" ? (
+                <KtCard card={card} sceneId={cardsSceneId} cardsById={cardsById} edges={edges} laneDelta={laneDelta}
+                  open={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0}
+                  onConfig={(cardId, patch) => { commitDocument({ type: "editKtConfig", cardId, patch }); }} />
               ) : card.kind === "stroke" ? (
                 <StrokeCard card={inner} />
               ) : card.kind === "page" ? (

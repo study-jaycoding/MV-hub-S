@@ -26,6 +26,7 @@ export const SCENE_NODE_CATALOG: readonly SceneNodeEntry[] = [
   { label: "Head", key: "H", kind: "head" },
   { label: "Page", key: "P", kind: "page" },
   { label: "Comfy", key: "C", kind: "comfy" },
+  { label: "KT", key: "K", kind: "kt" },
 ];
 
 /** 키보드 단축키 → kind (소문자 키). 카탈로그에서 파생 — 별도 선언 금지. */
