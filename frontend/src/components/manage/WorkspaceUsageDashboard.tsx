@@ -31,7 +31,7 @@ import {
 } from "../../lib/usageReport";
 import { USAGE_PAGE_SIZES } from "../../lib/usagePagination";
 import { groupModelRows } from "../../lib/usageModelIndex";
-import { type ModelPart, modelPartName, modelParts } from "../../lib/modelColors";
+import { type ModelPart, modelPartName, modelParts, reserveModelColors } from "../../lib/modelColors";
 import { reconcileValueState } from "../../lib/stateReconciliation";
 import { workspaceCommandLabels } from "../../lib/workspaceCommand";
 import {
@@ -135,7 +135,7 @@ function ShareCell({ part, total, tone, rate, name, models }: {
   const parts = triggerRect ? modelParts(models.map((row) => ({ model: row.model, value: tone === "share" ? row.shared_count : row.final_count }))) : [];
   const show = (element: HTMLElement) => setTriggerRect(element.getBoundingClientRect());
   return (
-    <span className="uv-pick" tabIndex={0} aria-describedby={triggerRect ? tooltipId : undefined}
+    <span className="uv-models" tabIndex={0} aria-describedby={triggerRect ? tooltipId : undefined}
       onMouseEnter={(event) => show(event.currentTarget)} onMouseLeave={() => setTriggerRect(null)}
       onFocus={(event) => show(event.currentTarget)} onBlur={() => setTriggerRect(null)}>
       {bar(parts)}
@@ -568,15 +568,16 @@ function ProjectUsageTable({ overview, selected, onPick }: { overview: TeamOverv
         <thead><tr><th>프로젝트</th><th className="num">생성</th><th className="num share">공유</th><th className="num">최종 (Yield)</th><th className="num">크레딧</th><th className="num">비중</th></tr></thead>
         <tbody>
           {rows.map((row, index) => {
-            const key = row.project_id || "__none__";
-            const folders = (overview.folder_efficiency || []).filter((folder) => (folder.project_id || "__none__") === key);
+            // 서버는 빈 글자와 없음(NULL)을 다른 줄로 준다 — 폴더도 따로 붙여야 합이 맞는다
+            const key = row.project_id ?? "__none__", picked = selected === (row.project_id || "__none__");
+            const folders = (overview.folder_efficiency || []).filter((folder) => (folder.project_id ?? "__none__") === key);
             const foldable = folders.some((folder) => splitUsageFolderPath(folder.folder_path).episode !== "—");
             const expanded = foldable && (open[key] ?? index === 0);
             const name = shortName(row.project_name, "미분류");
             return (
               <Fragment key={key}>
-                <tr className={`${pickClass(selected === key, selected != null)}${expanded ? " mtable-open" : ""}${index % 2 ? " uv-even" : ""}`} onClick={() => onPick(row)}
-                  title={selected === key ? "다시 누르면 풀립니다" : "누르면 이 프로젝트만 봅니다"}>
+                <tr className={`${pickClass(picked, selected != null)}${expanded ? " mtable-open" : ""}${index % 2 ? " uv-even" : ""}`} onClick={() => onPick(row)}
+                  title={picked ? "다시 누르면 풀립니다" : "누르면 이 프로젝트만 봅니다"}>
                   <td>{foldable ? (
                     <button type="button" className="mtable-fold" aria-expanded={expanded} title="에피소드 / 시퀀스"
                       onClick={(event) => { event.stopPropagation(); setOpen({ ...open, [key]: !expanded }); }}>
@@ -590,7 +591,7 @@ function ProjectUsageTable({ overview, selected, onPick }: { overview: TeamOverv
                   const levels = splitUsageFolderPath(folder.folder_path);
                   const episode = shortName(folder.episode, levels.episode), scene = shortName(folder.scene, levels.scene);
                   return (
-                    <tr key={folder.folder_path} className={`uv-child${selected != null && selected !== key ? " uv-off" : ""}`}>
+                    <tr key={folder.folder_path} className={`uv-child${selected != null && !picked ? " uv-off" : ""}`}>
                       <td><span className="uv-path">{episode === "—" ? "폴더 미지정" : episode}{scene !== "—" ? <><i>/</i>{scene}</> : null}</span></td>
                       <ProjectCells row={folder} total={total} models={[]} rate={folder.yield_percent ?? folder.final_rate_tenths * 10}
                         name={episode === "—" ? "폴더 미지정" : scene !== "—" ? `${episode} / ${scene}` : episode} picked={folder.models} />
@@ -762,6 +763,7 @@ export function WorkspaceUsageDashboard({
   const overviewKey = JSON.stringify([baseScopeKey, panelFilters]);
   const base = useUsageResult<TeamOverview>(overviewKey);
   const overview = base.data;
+  useEffect(() => { reserveModelColors((overview?.by_model || []).map((row) => row.model)); }, [overview?.by_model]); // 크레딧 많은 순
   const drillTargetKey = selectedWorker
     ? `worker:${selectedCreatorFilter}`
     : selectedProject

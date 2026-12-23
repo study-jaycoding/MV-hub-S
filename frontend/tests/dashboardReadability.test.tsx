@@ -93,7 +93,7 @@ it("프로젝트 표의 공유·최종 — 올리면 막대가 모델 색으로 
   await settle();
   const cell = (row: number, column: number) => host.querySelectorAll(".uv-projects tbody tr")[row].children[column];
   const card = async (row: number, column: number) => {
-    await act(async () => cell(row, column).querySelector<HTMLElement>(".uv-pick")!.focus());
+    await act(async () => cell(row, column).querySelector<HTMLElement>(".uv-models")!.focus());
     const tip = document.querySelector(".uv-tip")!;
     return [".uv-tip-value", ".uv-tip-date"].map((name) => tip.querySelector(name)!.textContent)
       .concat([...tip.querySelectorAll(".uv-tip-models p")].map((line) => line.textContent));
@@ -103,11 +103,32 @@ it("프로젝트 표의 공유·최종 — 올리면 막대가 모델 색으로 
   expect([...cell(1, 2).querySelectorAll("u")].map((item) => item.style.flexGrow)).toEqual(["3", "1"]);
   expect(await card(0, 2)).toEqual(["6개", "P 공유 · 생성 20개의 30.0%", "M13개", "M23개"]); // 프로젝트 = 폴더의 합
   expect(await card(2, 3)).toEqual(["1개", "e002 최종 · 생성 10개의 10.0%", "M11개"]);
-  expect(cell(1, 3).querySelector(".uv-pick")).toBeNull(); // 0 은 올려도 그대로
+  expect(cell(1, 3).querySelector(".uv-models")).toBeNull(); // 0 은 올려도 그대로
   mocks.teamOverview.mockResolvedValue(OVERVIEW);
   await act(async () => root.render(<WorkspaceUsageDashboard key="old" workspaceId="a" />));
   await settle();
-  expect(host.querySelector(".uv-projects .uv-pick")).toBeNull();
+  expect(host.querySelector(".uv-projects .uv-models")).toBeNull();
+});
+
+it("프로젝트가 빈 글자인 줄과 없는(NULL) 줄은 폴더·모델 수를 섞지 않는다 · 색은 올린 순서가 아니라 많이 쓴 순", async () => {
+  const project = OVERVIEW.by_project[0], folder = OVERVIEW.folder_efficiency[0];
+  const line = (project_id: string | null, model: string) => ({ ...folder, project_id, shared_count: 1, models: [{ model, shared_count: 1, final_count: 0 }] });
+  const used = Array.from({ length: 7 }, (_, i) => ({ model: `big${i}`, count: 1, credits: 70 - i, final_count: 0 }));
+  mocks.teamOverview.mockResolvedValue({ ...OVERVIEW, by_model: [...used, { model: "small", count: 1, credits: 1, final_count: 0 }],
+    by_project: [{ ...project, project_id: "", shared_count: 1 }, { ...project, project_id: null, shared_count: 1 }],
+    folder_efficiency: [line("", "small"), line(null, "big6")] });
+  vi.resetModules();
+  const { WorkspaceUsageDashboard: Fresh } = await import("../src/components/manage/WorkspaceUsageDashboard"); // 색 배정을 처음부터
+  await act(async () => root.render(<Fresh workspaceId="a" />));
+  await settle();
+  const rows = [...host.querySelectorAll(".uv-projects tbody tr:not(.uv-child)")];
+  const card = async (row: Element) => {
+    await act(async () => row.querySelector<HTMLElement>(".uv-models")!.focus());
+    const lines = [...document.querySelectorAll<HTMLElement>(".uv-tip .uv-tip-models p")];
+    return lines.map((item) => [item.textContent, item.querySelector("i")!.style.background]);
+  };
+  expect(await card(rows[0])).toEqual([["Small1개", "rgb(139, 144, 156)"]]); // 먼저 올려도 많이 쓴 모델의 색을 뺏지 않는다
+  expect(await card(rows[1])).toEqual([["Big61개", "rgb(168, 112, 74)"]]);
 });
 
 it("머리 고르기 — 사용량을 누르면 열린 판을 닫고, 워크스페이스는 닫혀 있을 때만 연다 · 워크스페이스 판에선 출처 줄을 숨긴다", async () => {

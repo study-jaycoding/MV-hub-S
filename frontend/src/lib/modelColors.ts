@@ -1,4 +1,4 @@
-// 사용량 그래프의 모델 색 — 먼저 나온 모델 코드부터 하나씩 받아, 기간·필터를 바꿔도 같은 모델은 같은 색이다.
+// 사용량 화면의 모델 색 — 먼저 나온 모델 코드부터 하나씩 받아, 기간·필터를 바꿔도 같은 모델은 같은 색이다.
 import { modelDisplayName } from "./modelCatalog";
 
 const COLORS = ["#ff7a0a", "#00c4a0", "#4d8dff", "#e0559a", "#f0c04a", "#c3a6ff", "#a8704a"];
@@ -11,6 +11,9 @@ function modelColor(model: string): string {
   if (!slots.has(model) && slots.size < COLORS.length) slots.set(model, COLORS[slots.size]);
   return slots.get(model) ?? OTHER_MODEL_COLOR;
 }
+
+/** 화면이 열릴 때 많이 쓴 모델부터 색을 준다 — 마우스를 올린 순서가 색을 정하지 않게 */
+export const reserveModelColors = (models: string[]) => models.forEach(modelColor);
 
 /** more: 이 줄이 묶은 모델 수(묶지 않았으면 0) */
 export interface ModelPart { model: string; value: number; color: string; more: number }
