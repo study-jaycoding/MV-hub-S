@@ -77,6 +77,26 @@ def committed_usage():
     return result
 
 
+def used_for_edit(conn, gen):
+    # 마지막 보고는 내용이 같으면 갱신되지 않는다. 시각에 관계없이 사용 중인 항목만 지킨다.
+    return conn.execute(
+        "SELECT 1 FROM resolve_usage_team WHERE project_id=? AND generation_id=? "
+        "UNION ALL SELECT 1 FROM resolve_usage WHERE project_id=? AND generation_key IN (?,?) LIMIT 1",
+        (gen["project_id"], gen["id"], gen["project_id"], gen["id"], gen["job_id"])).fetchone() is not None
+
+
+def unused_finals(conn, pid):
+    return conn.execute(
+        "SELECT g.id,g.job_id,g.project_id,g.creator_uid,g.folder_path,g.share_revision,1 AS shared,"
+        "(SELECT file_path FROM asset a WHERE a.generation_id=g.id ORDER BY a.id LIMIT 1) AS file_path "
+        "FROM generation g JOIN share s ON s.generation_id=g.id "
+        "WHERE g.project_id=? AND g.deleted_at IS NULL AND g.status='done' AND g.is_final=1 AND g.is_held=0 "
+        "AND g.id NOT IN (SELECT generation_id FROM resolve_usage_team WHERE project_id=?) "
+        "AND g.id NOT IN (SELECT generation_key FROM resolve_usage WHERE project_id=?) "
+        "AND (g.job_id IS NULL OR g.job_id NOT IN (SELECT generation_key FROM resolve_usage WHERE project_id=?)) "
+        "ORDER BY g.folder_path,g.id", (pid, pid, pid, pid))
+
+
 def team_keys(conn, projects):
     keys = set()
     for pid, key, roles, membership in conn.execute(

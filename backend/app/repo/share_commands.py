@@ -46,7 +46,7 @@ def apply(conn, gen, command, actor, finalizer):
     elif kind in {"finalize", "edit_finalize"}:
         if not gen["is_final"] or not gen["shared"]:
             share._finalize_generation_with_share(conn, gid, actor, finalizer, expect_project=gen.get("project_id"))
-    elif kind == "unfinalize":
+    elif kind in {"unfinalize", "edit_release"}:
         share._release_final(conn, gid, restore_held=params.get("restore_held", False), expect_project=gen.get("project_id"))
     elif kind == "final_review":
         share._transition_final_review(conn, gid, params["state"], gen.get("worker_id") or actor, expect_project=gen.get("project_id"))

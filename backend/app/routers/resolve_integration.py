@@ -7,6 +7,8 @@ import contextlib
 import hmac
 import json
 import secrets
+import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Annotated, Any, AsyncIterator, Literal
 
@@ -18,7 +20,7 @@ from . import _assets_access, _proxy, assets
 from .. import active_account, config, db, repo
 from ..repo import resolve_usage
 from ..services import resolve_panel_installer, share_commands, shared_connection
-from ..services.resolve_usage import identify_clips
+from ..services.resolve_usage import identify_clips, unidentified_edit_cuts
 from ..deps import (
     account_scope_uid,
     batch_view_member_projects,
@@ -187,7 +189,8 @@ class EditPreviewIn(BaseModel):
 class EditFinalIn(EditPreviewIn):
     resolve_project_id: str = Field(min_length=1)
     timeline_id: str = Field(min_length=1)
-    keys: list[str] = Field(min_length=1)
+    keys: list[str]
+    release: dict[str, str] = Field(default_factory=dict)
     preview: str
     proofs: dict[str, str]
 
@@ -200,27 +203,33 @@ def _proof(*values):
     return hmac.digest(_PREVIEW_SECRET, json.dumps(values).encode(), "sha256").hex()
 
 
+@dataclass
+class _EditUsage:
+    used: set[str]
+    protected: set[str]
+    pool_keys: set[str]
+    warning: str | None
+
+
 def _edit_items(body, request, scan, connection, current):
     from . import library, manage
 
     projects = {p["id"] for p in repo.list_projects(include_archived=True)["projects"]}
     projects.add(body.project_id)
-    items = scan["direct"] + scan["compound"] + scan["other"]
+    items = scan["direct"] + scan["compound"] + scan["other"] + scan["pool_only"]
     try:
-        pairs, rows = identify_clips(items, projects, connection, _proxy.raw_request if _proxy.proxying() else None, current)
+        pairs, rows, unresolved = identify_clips(items, projects, connection, _proxy.raw_request if _proxy.proxying() else None, current)
     except (RuntimeError, OSError) as exc:
         raise HTTPException(503, "공유 서버나 렌더 폴더의 기록을 확인할 수 없습니다") from exc
     end = len(scan["direct"]) + len(scan["compound"])
     blocked = set(pairs[end:])
     found = {}
-    unknown, other_project = scan["unknown"], 0
+    other_project = 0
     for i, pair in enumerate(pairs[:end]):
         compound = i >= len(scan["direct"])
-        if not pair:
-            unknown += 1
-        elif compound and pair in blocked:
+        if not pair or (compound and pair in blocked):
             continue
-        elif pair[0] != body.project_id:
+        if pair[0] != body.project_id:
             other_project += 1
         else:
             found.setdefault(pair[1], (compound, items[i]["file_path"]))
@@ -229,13 +238,14 @@ def _edit_items(body, request, scan, connection, current):
         current()
         batch = library.GenerationBatchIn(gen_ids=keys[start:start + 500], authority="team")
         rows.update(library.get_generations_batch(batch, request)["items"])
-    counts = {"unknown": unknown, "excluded": 0, "outside": 0, "already": 0,
+    counts = {"unknown": 0, "excluded": 0, "outside": 0, "already": 0,
               "nested": scan["nested"], "other_project": other_project}
-    eligible = {}
+    eligible, existing = {}, {}
     for key, (compound, path) in found.items():
         row = rows.get(key)
         if (not row or row.get("deleted") or row.get("project_id") != body.project_id
                 or (row.get("job_id") or row["id"]) != key):
+            # 로컬에서 식별했지만 공유 전이거나 볼 수 없는 항목도 그 키 자체는 보호한다.
             counts["excluded"] += 1
             continue
         folder = (row.get("folder_path") or "").strip().strip("/")
@@ -245,13 +255,72 @@ def _edit_items(body, request, scan, connection, current):
             counts["excluded"] += 1
         elif row.get("is_final"):
             counts["already"] += 1
+            if not compound:
+                existing[key] = {"folder_path": folder, "id": row["id"], "revision": row.get("share_revision")}
         elif type(row.get("share_revision")) is int:
             eligible[key] = {"key": key, "compound": compound, "folder_path": folder,
                              "filename": path.replace("\\", "/").split("/")[-1] or key,
                              "revision": row["share_revision"], "id": row["id"]}
         else:
             raise HTTPException(409, "공유 서버 업데이트가 필요합니다")
-    return counts, eligible
+    used = {pair[1] for pair in pairs if pair and pair[0] == body.project_id}
+    # 같은 원본의 서로 다른 별칭이 남아 있어도 사용 중인 최종은 보호한다.
+    used.update(item[k] for item in items for k in ("job_id", "generation_id") if item.get(k))
+    folders = {item["folder_path"] for item in (*eligible.values(), *existing.values()) if item["folder_path"]}
+    protected = set()
+    warning = None
+    for clip in unresolved:
+        cuts = unidentified_edit_cuts(clip, folders)
+        if cuts is None:
+            counts["unknown"] += 1
+            protected.update(folders)
+            warning = "허브 클립의 컷을 확인할 수 없어 이전 최종을 모두 유지합니다"
+        elif cuts:
+            counts["unknown"] += 1
+            protected.update(cuts)
+            warning = warning or "확인하지 못한 허브 클립이 있는 컷은 이전 최종을 유지합니다"
+    if scan["incomplete"]:
+        protected.update(folders)
+        warning = "다빈치에서 편집 내용을 끝까지 읽지 못해 이전 최종을 모두 유지합니다"
+    pool_pairs = pairs[len(scan["direct"]):end] + pairs[end + len(scan["other"]):]
+    pool_keys = {pair[1] for pair in pool_pairs if pair and pair[0] == body.project_id}
+    return counts, eligible, existing, _EditUsage(used, protected, pool_keys, warning)
+
+
+def _edit_releases(request, pid, preview, eligible, existing, usage, caps):
+    from . import share
+
+    if caps.get("edit_release_v1") != 1:
+        return {}, "공유 서버 업데이트가 필요합니다"
+    # 같은 컷에서 실제로 읽은 대체 항목과 그 버전도 확인에 묶는다.
+    warning = usage.warning
+    replacements = {}
+    for key, item in {**eligible, **existing}.items():
+        if item["folder_path"] and item["folder_path"] not in usage.protected:
+            replacements.setdefault(item["folder_path"], []).append((key, item["id"], item["revision"], key in existing))
+    if not replacements:
+        return {}, warning
+    failure = "사용 기록을 확인할 수 없어 이전 최종은 그대로 둡니다"
+    try:
+        used = usage.used | {key for project, key in resolve_usage.snapshot()["keys"] if project == pid}
+        response = share.edit_finals(pid, request)
+        if response["incomplete"] is not False:
+            return {}, failure
+        candidates = {}
+        for item in response["items"]:
+            key, folder = item["key"], item["folder_path"]
+            if folder not in replacements:
+                continue
+            if key in usage.pool_keys or item["id"] in usage.pool_keys:
+                warning = warning or "복합 클립에 쓰였을 수 있는 미디어 풀의 최종은 유지합니다"
+            if key in used or item["id"] in used:
+                continue
+            item["proof"] = _proof(preview, "release", key, item["id"], folder, item["revision"],
+                                   sorted(replacements[folder]))
+            candidates[key] = item
+        return candidates, warning
+    except (HTTPException, OSError, RuntimeError, KeyError, ValueError, TypeError, sqlite3.Error):
+        return {}, failure
 
 
 def _edit_final(body, request, background=None):
@@ -282,7 +351,8 @@ def _edit_final(body, request, background=None):
         caps = share.share_capabilities()
         if not share_commands.supports_commands(caps, edit=True) or not caps.get("db_generation"):
             raise HTTPException(409, "공유 서버 업데이트가 필요합니다")
-        if not manage.export_permissions(request, body.project_id)["edit"]:
+        permissions = manage.export_permissions(request, body.project_id)
+        if not (permissions["edit"] and permissions["final"]):
             raise HTTPException(403, "이 프로젝트의 편집 저장 권한이 없습니다")
         current()
         scan = read_edit_timeline(body.timeline_id)
@@ -295,13 +365,21 @@ def _edit_final(body, request, background=None):
         execute = isinstance(body, EditFinalIn)
         if execute and (body.resolve_project_id != rid or body.timeline_id != tid or body.preview != preview):
             raise HTTPException(409, "편집 대상이 바뀌었습니다. 다시 확인해 주세요")
-        counts, eligible = _edit_items(body, request, scan, connection, current)
+        counts, eligible, existing, usage = _edit_items(body, request, scan, connection, current)
+        releases, warning = _edit_releases(request, body.project_id, preview, eligible, existing, usage, caps)
         current()
         for item in eligible.values():
             item["proof"] = _proof(preview, item["key"], item["id"], item["folder_path"], item["revision"], item["compound"])
         if not execute:
             return {**counts, "preview": preview, "timeline_id": tid, "resolve_project_id": rid,
-                    "timelines": scan["timelines"], "items": list(eligible.values())}
+                    "timelines": scan["timelines"], "items": list(eligible.values()),
+                    "releases": list(releases.values()), "release_warning": warning,
+                    "final_folders": sorted({item["folder_path"] for item in existing.values()})}
+        if not body.keys and not body.release:
+            raise HTTPException(400, "저장할 항목을 선택해 주세요")
+        manage._render_for_sync(body.project_id)
+        session = manage._edit_export_session(request, body.project_id)
+        current()
         results = []
         stopped = False
         for key in dict.fromkeys(body.keys):
@@ -324,10 +402,64 @@ def _edit_final(body, request, background=None):
             except HTTPException as exc:
                 stopped = exc.status_code in (401, 403) or exc.status_code >= 500
                 results.append({"key": key, "status": "unknown" if exc.status_code >= 500 else "failed"})
-            except (OSError, db.DatabaseEpochChanged):
+            except (OSError, sqlite3.Error, db.DatabaseEpochChanged):
                 stopped = True
                 results.append({"key": key, "status": "unknown"})
-        return {"results": results}
+        replacements = {item["folder_path"]: item["id"] for item in existing.values()}
+        for result in results:
+            if result["status"] == "changed":
+                item = eligible[result["key"]]
+                replacements[item["folder_path"]] = item["id"]
+        # 지정이 길어지면 그사이 다른 트랙에 놓인 최종도 있다. 변경된 읽기로 후보를 추가하지 않는다.
+        if not stopped and (body.release.keys() & releases.keys()) and any(r["status"] == "changed" for r in results):
+            try:
+                current()
+                fresh = read_edit_timeline(tid)
+                if fresh.get("resolve_project_id") != rid or fresh.get("timeline_id") != tid or fresh.get("error"):
+                    releases = {}
+                    warning = "다빈치에서 편집 내용을 끝까지 읽지 못해 이전 최종을 모두 유지합니다"
+                elif fresh != scan:
+                    _, _, still_final, latest = _edit_items(body, request, fresh, connection, current)
+                    active = {item["id"] for item in still_final.values()}
+                    releases = {key: item for key, item in releases.items()
+                                if replacements.get(item["folder_path"]) in active
+                                and item["folder_path"] not in latest.protected
+                                and key not in latest.used and item["id"] not in latest.used}
+                    warning = latest.warning or warning
+                # 위임 때는 서버 쓰기 잠금으로 이 PC의 사용 기록까지 볼 수 없다.
+                if releases and _proxy.proxying():
+                    local = {key for pid, key in resolve_usage.snapshot()["keys"] if pid == body.project_id}
+                    releases = {key: item for key, item in releases.items() if key not in local and item["id"] not in local}
+            except (HTTPException, OSError, RuntimeError, sqlite3.Error, db.DatabaseEpochChanged):
+                releases = {}
+                warning = "사용 기록을 확인할 수 없어 이전 최종은 그대로 둡니다"
+        for key, proof in body.release.items():
+            item = releases.get(key)
+            result = {"key": key, "release": True, "status": "not_run"}
+            results.append(result)
+            if stopped:
+                continue
+            if not item or item["proof"] != proof:
+                result["status"] = "stale"
+                continue
+            folder = item["folder_path"]
+            if folder not in replacements:
+                continue
+            try:
+                current()
+                scope = {"project_id": body.project_id, "folder_path": folder, "generation_id": item["id"],
+                         "replacement_id": replacements[folder]}
+                share.edit_release(request, key, scope, item["revision"], caps["db_generation"])
+                result["status"] = "released"
+            except HTTPException as exc:
+                stopped = exc.status_code in (401, 403) or exc.status_code >= 500
+                result["status"] = "unknown" if exc.status_code >= 500 else "stale" if exc.status_code == 409 else "failed"
+                if exc.status_code == 422 or exc.detail == "공유 서버 업데이트가 필요합니다":
+                    warning = "공유 서버 업데이트가 필요합니다"
+            except (OSError, sqlite3.Error, db.DatabaseEpochChanged):
+                stopped = True
+                result["status"] = "unknown"
+        return {"results": results, "edit_session": session, "release_warning": warning if body.release else None}
 
 
 @router.post("/edit-final/preview")

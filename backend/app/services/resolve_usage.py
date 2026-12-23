@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 from time import monotonic
@@ -144,13 +145,55 @@ def _identify(item, paths, rows, projects, local_ids, team):
     return None
 
 
+def unidentified_edit_cuts(item, folders):
+    """허브 단서가 없으면 빈 집합, 컷도 특정할 수 없는 허브 클립이면 None."""
+    path = Path(item["file_path"])
+    names = {path.name.casefold(), str(item.get("clip_name") or "").casefold()}
+    named = set()
+    marked = item.get("marked") or item.get("generation_id") or item.get("job_id")
+    for name in names:
+        # 번호 이름 v1·v2, 다운로드 임시 이름, 옛 저장(UUID 앞 12자)·다빈치 보내기(해시 앞 12자).
+        numbered = export_names.parse_numbered(name)
+        stem = Path(name).stem
+        legacy = re.fullmatch(r"(.+)_(?:[0-9a-f]{8}-[0-9a-f]{3}|[0-9a-f]{12})", stem)
+        v2 = re.fullmatch(r"(?:(.+)_)?(?:work|share|fin|davinci)_.+_(?:\d{3,}|x[0-9a-f]{8})", stem)
+        if not (numbered or legacy or v2):
+            continue
+        marked = True
+        for folder in folders:
+            base = export_names.name_base(folder).casefold()
+            if (numbered and numbered[0] == base
+                    or legacy and legacy[1] == Path(folder).name.casefold()
+                    or v2 and export_names.parse_v2(re.sub(r"_x[0-9a-f]{8}$", "_001", stem), folder)):
+                named.add(folder)
+    if not marked:
+        return set()
+    parent = path.parent
+    if parent.name.casefold() == project_folders.SHARED_SUBFOLDER:
+        parent = parent.parent
+    # Render 아래의 경로는 이번에 교체할 컷 밖이라도 그 컷으로 한정한다.
+    # 이름과 경로가 서로 다른 컷을 가리키면 양쪽을 보호한다.
+    parts = [part.casefold() for part in parent.parts]
+    if "render" in parts and ".." not in parts:
+        relative = parts[parts.index("render") + 1:]
+        if relative:
+            named.add("/".join(relative))
+    for folder in folders:
+        tail = Path(folder)
+        if any(Path(*root.parts[-len(tail.parts):]) == tail for root in (parent, path.parent)):
+            named.add(folder)
+    return named or None
+
+
 def identify_clips(items, projects, connection, request, current):
     paths = _ledger_paths({item["file_path"]: _path(item["file_path"]) for item in items if item["file_path"]},
                           projects, current)
     details = {}
     rows, local_ids = _lookup(items, paths, connection, request, current, {}, details=details)
     pairs = [_identify(item, paths, rows, projects, local_ids, request is not None) for item in items]
-    return pairs, details
+    unresolved = [dict(item, marked=True) if paths.get(item["file_path"]) else item
+                  for item, pair in zip(items, pairs) if not pair]
+    return pairs, details, unresolved
 
 
 # 줄어든 결과를 지우려면 같은 결과를 이만큼 떨어져 두 번 읽어야 한다. 작업자의 정기 간격 3초보다 시계 눈금 차이만큼 짧다.

@@ -137,6 +137,7 @@
   position: sticky; top: 0; background: var(--bg); z-index: 5;
 }
 .manage-tabs button {
+  transition: none;
   position: relative; display: inline-flex; align-items: center; height: 30px; margin-bottom: 4px; padding: 0 14px;
   font-family: inherit; font-size: 13px; font-weight: 700; border: none; border-radius: 8px; background: none;
   color: var(--muted); cursor: pointer;
@@ -761,8 +762,9 @@ button.work-cut-more:hover, button.work-cut-more:focus-visible { color: var(--ac
 .export-fields { display: flex; gap: 18px; flex-wrap: wrap; }
 .export-fields > :first-child { flex: 0 0 240px; }
 .export-fields > :last-child { flex: 1 1 320px; min-width: 0; }
-.export-card .manage-proj-select { width: 100%; }
+.export-card .manage-proj-select, .export-edit .manage-proj-select { width: 100%; color-scheme: dark; background-color: var(--panel); }
 .export-act { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.export-act > button { flex: 0 0 auto; white-space: nowrap; max-width: 100%; }
 .export-act .export-btn { align-self: center; }
 .export-act-sep { width: 1px; height: 26px; margin: 0 4px; background: var(--border); }
 /* 아이콘 단추 — 전역 button padding 이 폭 하한을 만들므로 0 으로 고정하고 정중앙에 둔다 */
@@ -805,19 +807,32 @@ button.work-cut-more:hover, button.work-cut-more:focus-visible { color: var(--ac
   .export-cols > .export-side { grid-template-columns: 216px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
   .export-tree { flex: 1 1 0; min-height: 0; max-height: none; overflow-y: auto; }
 }
-.export-edit-btn { border-color: rgba(255,255,255,.34); color: #fff; }
-.export-edit-btn img { width: 18px; height: 18px; }
+.export-edit-btn, .export-edit h3 { display: inline-flex; align-items: center; gap: 9px; }
+.export-edit-btn img, .export-edit h3 img { width: 19px; height: 19px; }
+.export-edit .export-pick-title { color: var(--text); font-weight: 700; margin-top: 6px; }
+.export-transition { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; white-space: nowrap; }
+.export-card > .export-info { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0; height: 76px; box-sizing: border-box; }
+.export-info > div { display: flex; align-items: center; padding: 0 18px; gap: 12px; font-size: 14.5px; font-weight: 700; }
+.export-info > div:only-child { grid-column: 1 / -1; }
+.export-info > div + div { border-left: 1px solid var(--border); }
+.export-info strong { font-size: 28px; min-width: 34px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.export-info small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; margin-top: 2px; }
+.export-info .add { color: var(--accent); }
+.export-info .rm { color: #ff8595; }
+.export-info svg { width: 18px; height: 18px; }
+.export-info .skip, .export-info .info { color: #c9ccd3; }
+.export-counts .kind-timeline .export-kind-label { display: flex; align-items: center; gap: 6px; color: var(--text); }
+.export-counts .kind-timeline img { width: 15px; height: 15px; }
 .export-edit { min-width: 0; overflow-wrap: anywhere; }
 .export-edit > * { flex-shrink: 0; }
 .export-edit > label { font-size: 13px; }
-.export-edit .manage-proj-select { width: 100%; }
 .export-edit .direct { color: #f5c542; }
 .export-edit .estimate { color: #d98a4a; }
 .export-pick { border: 1px solid rgba(255,255,255,.1); border-radius: 9px; margin-top: 2px; }
 .export-pick label { display: flex; align-items: center; gap: 10px; padding: 7px 11px; font-size: 12.5px; color: #dfe2e8; cursor: pointer; }
 .export-pick label + label { border-top: 1px solid rgba(255,255,255,.07); }
-.export-pick input { accent-color: #f5c542; width: 15px; height: 15px; flex-shrink: 0; }
-.export-pick span { color: #8f95a1; flex: 0 0 46px; }
+.export-pick input { accent-color: var(--accent); width: 15px; height: 15px; flex-shrink: 0; }
+.export-pick .export-cut { color: #8f95a1; flex: 0 0 46px; }
 .export-edit-counts > div { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: #8f95a1; padding: 4px 0; }
 .export-edit-counts > div:first-child { color: #d6d9e0; }
 .export-edit-counts b { font-size: 17px; }
@@ -837,9 +852,7 @@ button.work-cut-more:hover, button.work-cut-more:focus-visible { color: var(--ac
 .export-counts span, .export-hint { font-size: 11.5px; color: var(--muted); }
 .export-counts .export-kind-label { display: block; margin-bottom: 4px; font-weight: 700; }
 .export-counts .kind-final .export-kind-label { color: #f5c542; }
-.export-counts .kind-shared .export-kind-label { color: var(--accent); }
 .export-counts .kind-final b.new { color: #f5c542; }
-.export-counts .kind-shared b.new { color: var(--accent); }
 .export-counts b.bad { color: #d98a4a; }
 .export-counts b.zero { opacity: .35; }
 /* 최종 저장 = 골드(카드의 최종 테두리와 같은 색) */
