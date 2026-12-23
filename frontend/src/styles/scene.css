@@ -2618,8 +2618,13 @@
 .scene-tabstrip .scene-tab-wrap.on .scene-tab { background: transparent; padding: 0 2px 0 13px; }
 /* 휜 모서리 조각은 11px — 탭 1px 테두리(같은 라임) 안으로 1px 겹친다. 10px 로 맞닿기만 하면 크롬 확대(소수 배율)에서 반올림이 갈려 1px 틈이 보였다(Jay 12-11) */
 .scene-tabstrip .scene-tab-wrap.on::before, .scene-tabstrip .scene-tab-wrap.on::after { content: ""; position: absolute; bottom: -1px; width: 11px; height: 10px; pointer-events: none; }
-.scene-tabstrip .scene-tab-wrap.on::before { left: -11px; background: radial-gradient(circle at 0 0, transparent 9.5px, var(--accent) 10px); }
-.scene-tabstrip .scene-tab-wrap.on::after { right: -11px; background: radial-gradient(circle at 100% 0, transparent 9.5px, var(--accent) 10px); }
+.scene-tabstrip .scene-tab-wrap.on::before { left: -11px; background: radial-gradient(circle at 0 0, transparent 9.75px, var(--accent) 10.25px); }
+.scene-tabstrip .scene-tab-wrap.on::after { right: -11px; background: radial-gradient(circle at 100% 0, transparent 9.75px, var(--accent) 10.25px); }
+/* 키보드 초점 = 이름 밑줄(Jay 2026-12-23 시안 나). 기본 테두리는 휜 모서리 조각을 가로지르고 탭 줄 위에서 잘렸다 */
+.scene-tabstrip .scene-tab:focus-visible { outline: none; }
+.scene-tabstrip .scene-tab:focus-visible .scene-tab-name { padding-bottom: 7px; margin-bottom: -7px; text-decoration: underline 2px var(--accent); text-underline-offset: 5px; } /* 이름 칸이 overflow:hidden 이라 줄 자리만 넓힌다 */
+.scene-tabstrip .scene-tab-wrap.on .scene-tab:focus-visible .scene-tab-name { text-decoration-color: var(--accent-ink); }
+.scene-tabstrip .scene-del:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .scene-tabstrip .scene-tab-folder { position: relative; height: 24px; margin-bottom: 6px; border-color: transparent; border-radius: 8px; background: rgba(255, 255, 255, 0.07); }
 .scene-tabstrip .scene-tab-folder:hover { border-color: transparent; background: rgba(255, 255, 255, 0.11); }
 .scene-tabstrip .scene-tab-folder.open { background: rgba(255, 255, 255, 0.14); }
