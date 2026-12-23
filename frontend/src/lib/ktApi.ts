@@ -1,12 +1,15 @@
 // KT 입력 요청 — 카드에 보이는 그림을 화면이 읽어 값과 함께 허브에 넘긴다. 허브는 이 PC 의 KT 창에 채우기만 하고 생성은 누르지 않는다.
+//  생성 큐 등록(submitKt)은 다른 경로다. 답을 못 받으면 접수를 모르는 것으로 본다(다시 보내지 않는다).
 import { getAccountNamespace } from "./accountScope";
 import { fetchBlob } from "./download";
 import { authFormHeaders, HttpError, throwHttpError, withRequestTimeout } from "./http";
-import { EXPECT_ACCOUNT_HEADER, hubHasFeature, KT_FILL_FEATURE, KT_IMAGE_FEATURE } from "./hubFeatures";
-import type { KtCatalog, KtInputs } from "./sceneKt";
+import { EXPECT_ACCOUNT_HEADER, hubHasFeature, KT_FILL_FEATURE, KT_IMAGE_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
+import type { KtAttempt, KtCatalog, KtInputs } from "./sceneKt";
 import { refMediaSrc } from "./sceneMedia";
 
 const FILL_URL = "/api/app-windows/kt-fill";
+const SUBMIT_URL = "/api/app-windows/kt-submit";
+const ATTEMPT_URL = "/api/app-windows/kt-attempts/";
 const LOST = "답을 받지 못함 · KT 화면 확인 필요";
 const UNREAD = "이미지를 읽지 못함";
 
@@ -35,10 +38,10 @@ export async function loadKtCatalog(): Promise<void> {
   listeners.forEach(listener => listener());
 }
 
-/** 실패하면 사람에게 보일 한 줄을 담은 Error 를 던진다 */
-export async function fillKt(inputs: KtInputs): Promise<void> {
+/** 보낼 값과 그림 — 못 만들면 사람에게 보일 한 줄을 담은 Error. 아직 아무것도 보내지 않았다 */
+async function ktForm(inputs: KtInputs, feature: string): Promise<{ account: string; form: FormData }> {
   const { kind, target, model, ratio, duration, resolution, format, background, prompt, image, imageRole } = inputs;
-  if (!hubHasFeature(kind === "image" ? KT_IMAGE_FEATURE : KT_FILL_FEATURE)) throw new Error("MV Hub를 새로 고치거나 업데이트해야 함");
+  if (!hubHasFeature(feature)) throw new Error("MV Hub를 새로 고치거나 업데이트해야 함");
   const account = getAccountNamespace();
   const form = new FormData();
   const common = { url: target?.id, model: model.id, ratio, resolution, prompt };
@@ -50,6 +53,12 @@ export async function fillKt(inputs: KtInputs): Promise<void> {
     form.append("image", blob, "image");
   }
   if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
+  return { account, form };
+}
+
+/** 실패하면 사람에게 보일 한 줄을 담은 Error 를 던진다 */
+export async function fillKt(inputs: KtInputs): Promise<void> {
+  const { account, form } = await ktForm(inputs, inputs.kind === "image" ? KT_IMAGE_FEATURE : KT_FILL_FEATURE);
   try {
     // 허브의 전체 시한(75초)보다 길게 기다린다
     await withRequestTimeout(async signal => {
@@ -59,4 +68,29 @@ export async function fillKt(inputs: KtInputs): Promise<void> {
   } catch (error) {
     throw new Error(error instanceof HttpError ? error.detail : LOST);
   }
+}
+
+/** 큐에 한 번 등록한다. Error = 누르지 않았다. again = 사람이 한 번 더 승인한 앞 요청 번호 */
+export async function submitKt(inputs: KtInputs, again?: string): Promise<KtAttempt> {
+  const { account, form } = await ktForm(inputs, KT_SUBMIT_FEATURE);
+  if (again) form.append("again", again);
+  try {
+    return await withRequestTimeout(async signal => {
+      const res = await fetch(SUBMIT_URL, { method: "POST", body: form, signal, headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account } });
+      if (!res.ok) await throwHttpError(res, SUBMIT_URL);
+      return await res.json() as KtAttempt;
+    }, 90_000, LOST);
+  } catch (error) {
+    // 4xx 는 허브가 창을 만지기 전이나 누르기 직전에 거절한 것이다. 그 밖(시간 초과·끊김·5xx)은 눌렸을 수도 있다
+    if (error instanceof HttpError && error.status < 500) throw new Error(error.detail);
+    return { state: "unknown" };
+  }
+}
+
+/** 등록한 요청의 지금 상태. 못 읽으면 null */
+export async function checkKt(attempt: string): Promise<KtAttempt | null> {
+  return withRequestTimeout(async signal => {
+    const res = await fetch(ATTEMPT_URL + attempt, { signal, headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() } });
+    return res.ok ? await res.json() as KtAttempt : null;
+  }, 20_000, LOST).catch(() => null);
 }

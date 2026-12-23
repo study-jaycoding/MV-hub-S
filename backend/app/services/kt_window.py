@@ -1,7 +1,7 @@
 """캔버스 KT 노드의 'KT 입력' — 계정마다 하나인 전용 크롬 창에 KT 샷 화면을 열고 Seedance 칸을 채운다. 윈도우 전용.
 
 이미지 모델이면 Seedance 대신 Google 의 이미지 변환 칸을 채운다(설계: docs/status/캔버스_KT노드_v2_2026-12-23.md).
-★생성 단추(생성 큐 추가)는 찾지도 누르지도 않는다 — 생성은 사람이 KT 화면에서 누른다(Jay 2026-12-23).
+★이 파일은 생성 단추를 찾지도 누르지도 않는다(Jay 2026-12-23). 최종 확인을 거친 큐 등록만 services/kt_submit 이 then 으로 이어서 누른다.
 칸을 못 찾거나 다시 읽은 값이 다르면 추측하지 않고 실패한다. 설계: docs/status/캔버스_KT입력_2026-12-23.md
 """
 
@@ -18,7 +18,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
@@ -40,6 +40,14 @@ class KtFillError(Exception):
 
 class KtBusy(KtFillError):
     pass
+
+
+class KtMoved(KtFillError):
+    """그 샷 화면이 아니어서 화면에서 아무것도 하지 않았다."""
+
+
+def busy() -> bool:
+    return _lock.locked()
 
 
 @dataclass(frozen=True)
@@ -206,6 +214,7 @@ class _Tab:
 
     def __init__(self, ws, deadline: float, url: str = "", page: str = _PAGE_JS):
         self.ws, self.deadline, self.url, self.page, self.session, self._id = ws, deadline, url, page, None, 0
+        self.heard: Optional[list] = None  # 목록이면 KT 화면의 통신 알림을 모은다
 
     def left(self) -> float:
         left = self.deadline - time.monotonic()
@@ -231,21 +240,26 @@ class _Tab:
                 raise KtFillError("KT 화면이 제때 응답하지 않음") from None
             if message.get("method") == "Page.javascriptDialogOpening":
                 raise KtFillError("KT 화면에 확인할 창이 떠 있음")  # 사람이 볼 물음이라 누르지 않는다
+            elif self.heard is not None and str(message.get("method")).startswith("Network."):
+                self.heard.append((message["method"], message["params"]))
             elif message.get("id") == wanted:
                 if "error" in message:
                     raise KtFillError("KT 창을 조작하지 못함")
                 return message.get("result", {})
 
     def value(self, code: str, *args):
-        body = f"(kt => kt.{code}({', '.join(json.dumps(a) for a in args)}))({self.page})"
-        if code not in ("read", "drop"):  # 읽기와 우리 것 치우기 말고는 그 샷 화면일 때만 — 사람이 다른 샷으로 옮겼으면 아무것도 건드리지 않는다
+        # 읽기와 우리 것 치우기 말고는 그 샷 화면일 때만 — 사람이 다른 샷으로 옮겼으면 아무것도 건드리지 않는다
+        return self.run(f"(kt => kt.{code}({', '.join(json.dumps(a) for a in args)}))({self.page})", anywhere=code in ("read", "drop"), away_ok=code == "ready")
+
+    def run(self, body: str, *, anywhere: bool = False, away_ok: bool = False):
+        if not anywhere:
             body = f"location.href === {json.dumps(self.url)} ? {body} : 'away'"
         got = self.send("Runtime.evaluate", expression=body, returnByValue=True, awaitPromise=True)
         if "exceptionDetails" in got:
             raise KtFillError("KT 화면이 예상과 다름")
         value = got.get("result", {}).get("value")
-        if code != "ready" and value == "away":
-            raise KtFillError("KT 창이 다른 화면으로 바뀜")
+        if not away_ok and value == "away":
+            raise KtMoved("KT 창이 다른 화면으로 바뀜")
         return value
 
     def until(self, code: str, seconds: float, done, *args) -> object:
@@ -334,7 +348,8 @@ def _holds(tab: _Tab, want: dict) -> bool:
     return tab.value("read") == want
 
 
-def _drive(tab: _Tab, spec: Spec) -> None:
+def _drive(tab: _Tab, spec: Spec) -> dict:
+    """칸을 채우고, 마지막에 확인한 화면의 값을 돌려준다."""
     image = isinstance(spec, KtImageFill)
     _attach(tab)
     if tab.send("Page.navigate", url=spec.url).get("errorText"):
@@ -365,7 +380,7 @@ def _drive(tab: _Tab, spec: Spec) -> None:
     if not _holds(tab, want):
         raise KtFillError("KT에 들어간 값이 카드와 다름")
     if spec.image is None:
-        return
+        return want
 
     # 다른 칸이 모두 맞은 뒤에만, 지금 그 샷 화면의 파일 칸에 넘긴다
     try:
@@ -375,6 +390,7 @@ def _drive(tab: _Tab, spec: Spec) -> None:
             tab.value("drop")
         except (KtFillError, OSError, WebSocketException):
             pass  # 연결이 끊겼으면 화면의 타이머가 지운다
+    return want
 
 
 def _set_all(tab: _Tab, options: dict) -> None:
@@ -413,8 +429,11 @@ def _cut(ws) -> None:
         pass  # 이미 닫힘
 
 
-def fill(spec: Spec, account: str, *, extra: tuple[str, ...] = ()) -> None:
-    """KT 창에 값을 채운다. 부르는 스레드가 끝까지 일한다. extra = 시험이 창을 숨길 때 쓰는 크롬 인자."""
+def fill(spec: Spec, account: str, *, then: Optional[Callable[[_Tab, dict], None]] = None, extra: tuple[str, ...] = ()) -> None:
+    """KT 창에 값을 채운다. 부르는 스레드가 끝까지 일한다.
+
+    then = 다 맞은 뒤 같은 잠금 안에서 이어 할 일(kt_submit). extra = 시험이 창을 숨길 때 쓰는 크롬 인자.
+    """
     if not _lock.acquire(blocking=False):
         raise KtBusy("다른 KT 입력이 진행 중")
     try:
@@ -430,7 +449,10 @@ def fill(spec: Spec, account: str, *, extra: tuple[str, ...] = ()) -> None:
         guard.daemon = True
         guard.start()
         try:
-            _drive(_Tab(ws, deadline, spec.url, _IMAGE_JS if isinstance(spec, KtImageFill) else _PAGE_JS), spec)
+            tab = _Tab(ws, deadline, spec.url, _IMAGE_JS if isinstance(spec, KtImageFill) else _PAGE_JS)
+            want = _drive(tab, spec)
+            if then:
+                then(tab, want)
         finally:
             ws.close()
             guard.cancel()

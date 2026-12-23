@@ -1,6 +1,7 @@
 """캔버스 KT 노드의 'KT 입력' API — 로컬 허브(이 PC)에서만. 값과 이미지 한 장을 받아 KT 창의 칸을 채운다(services/kt_window). 생성은 하지 않는다.
 
 카드가 고를 샷 이름과 모델 목록도 여기서 읽어 준다(services/kt_catalog).
+생성 큐 등록(kt-submit)은 따로이고 기본 꺼짐이다(services/kt_submit).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field, StrictInt, TypeAdapter, ValidationError
 from . import _proxy
 from .. import active_account, config
 from ..deps import EXPECT_ACCOUNT_HEADER, assert_account_current, current_account, expected_account_differs
-from ..services import kt_catalog, kt_window
+from ..services import kt_catalog, kt_submit, kt_window
 from ..services.request_guards import require_local_machine_request
 from ..services.upload_limits import REFERENCE_UPLOAD_MAX_BYTES
 
@@ -90,9 +91,7 @@ def catalog(request: Request):
         raise HTTPException(502, str(error)) from None
 
 
-@router.post("/kt-fill")
-def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional[UploadFile] = File(default=None)):
-    account, signed = _account(request)
+def _values(spec: str, image: Optional[UploadFile]) -> kt_window.Spec:
     try:
         body = _SPEC.validate_json(spec)
     except ValidationError:
@@ -108,9 +107,14 @@ def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional
             raise HTTPException(422, "프롬프트와 이미지 필요")
         if ext not in ("png", "jpg", "webp"):
             raise HTTPException(422, "KT에 넣을 수 있는 이미지는 png·jpg·webp")
-        values = kt_window.KtImageFill(**body.model_dump(exclude={"kind"}), image=raw, image_ext=ext)
-    else:
-        values = kt_window.KtFill(**body.model_dump(), image=raw, image_ext=ext)
+        return kt_window.KtImageFill(**body.model_dump(exclude={"kind"}), image=raw, image_ext=ext)
+    return kt_window.KtFill(**body.model_dump(), image=raw, image_ext=ext)
+
+
+@router.post("/kt-fill")
+def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional[UploadFile] = File(default=None)):
+    account, signed = _account(request)
+    values = _values(spec, image)
     if signed:
         assert_account_current(signed)  # 그림을 받는 사이 차단·초기화된 계정이면 창을 건드리지 않는다
     try:
@@ -122,3 +126,38 @@ def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional
     except kt_window.KtFillError as error:
         raise HTTPException(502, str(error)) from None
     return {"ok": True}
+
+
+@router.post("/kt-submit")
+def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), image: Optional[UploadFile] = File(default=None)):
+    """이미지 변환을 채우고 KT 큐에 한 번 등록한다. state = failed 면 누르지 않은 것, unknown 이면 접수를 모르는 것."""
+    account, signed = _account(request)
+    if not kt_submit.enabled():
+        raise HTTPException(409, "이 허브에서는 KT 생성 요청이 꺼져 있음")
+    values = _values(spec, image)
+    if not isinstance(values, kt_window.KtImageFill):
+        raise HTTPException(422, "KT 생성 요청은 이미지 모델만")
+    if again and not kt_submit.ID.fullmatch(again):
+        raise HTTPException(422, "앞 요청 번호가 다름")
+
+    def recheck() -> None:  # 채우는 사이 계정이 바뀌었으면 누르지 않는다
+        if _account(request)[0] != account:
+            raise HTTPException(409, "화면과 허브의 계정이 다름. 새로 고쳐 주세요.")
+        if signed:
+            assert_account_current(signed)
+
+    try:
+        recheck()
+        kt_catalog.check_image(values.model, values.ratio, values.resolution)
+        return kt_submit.submit(values, account, recheck, again)
+    except kt_window.KtFillError as error:
+        return {"state": "failed", "note": str(error)}
+
+
+@router.get("/kt-attempts/{attempt}")
+def attempt_state(request: Request, attempt: str):
+    account, _signed = _account(request)
+    found = kt_submit.look(account, attempt)
+    if not found:
+        raise HTTPException(404, "KT 생성 요청 기록이 없음")
+    return found

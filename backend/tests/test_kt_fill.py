@@ -45,9 +45,9 @@ def api(monkeypatch):
     app = FastAPI()
     app.include_router(router_mod.router)
 
-    def post(spec=SPEC, headers=ACCOUNT, client="127.0.0.1", image=None):
+    def post(spec=SPEC, headers=ACCOUNT, client="127.0.0.1", image=None, path="/api/app-windows/kt-fill", **form):
         http = TestClient(app, base_url="http://127.0.0.1:8010", client=(client, 50000))
-        return http.post("/api/app-windows/kt-fill", data={"spec": json.dumps(spec)}, headers=headers, files={"image": image} if image else None)
+        return http.post(path, data={"spec": json.dumps(spec), **form}, headers=headers, files={"image": image} if image else None)
 
     def get(path, headers=ACCOUNT, client="127.0.0.1"):
         return TestClient(app, base_url="http://127.0.0.1:8010", client=(client, 50000)).get(path, headers=headers)
@@ -182,6 +182,15 @@ def fake_kt(monkeypatch, tmp_path):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path.startswith("/api/"):  # 가짜 KT 큐(test_kt_submit). None 이면 답 없이 끊는다
+                answer = seen["post"](self.path)
+                if answer:
+                    out = json.dumps(answer[1]).encode()
+                    self.send_response(answer[0]); self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                return
             if self.path == "/generate":
                 seen["generate"] += 1
             else:

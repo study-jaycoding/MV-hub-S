@@ -1,4 +1,4 @@
-// 캔버스 KT 노드의 입력 계산과 실행 상태. 대상이 KT 샷 주소면 'KT 입력'이 실제로 KT 창을 채운다(lib/ktApi). 생성 요청은 모의 샷에만 있다.
+// 캔버스 KT 노드의 입력 계산과 실행 상태. 대상이 KT 샷 주소면 'KT 입력'이 실제로 KT 창을 채운다(lib/ktApi). 진짜 생성 요청은 허브가 켰을 때 이미지 모델만.
 //  입력은 저장하지 않고 연결에서 매번 새로 읽는다. 실행 상태도 씬에 저장하지 않는다(복제·되돌리기·불러오기로 요청이 되살아나지 않게).
 import type { SceneCard, SceneEdge, SceneRef } from "./scenes";
 import { textNodeRefs } from "./textNodeRefs";
@@ -196,9 +196,11 @@ export const ktFingerprint = ({ target, kind, model, image, imageRole, prompt, r
   JSON.stringify([target?.id, model.id, image && [image.file_path, image.content_sha, imageRole], prompt, ratio, resolution, ...(kind === "image" ? [format, background] : [duration])]);
 
 // ── 실행 상태(메모리만) ──
-export type KtRunState = "filling" | "filled" | "queued" | "unknown" | "failed";
-/** note = 실패한 까닭 한 줄. real = 진짜 KT 창에 넣은 것 */
-export interface KtRun { state: KtRunState; note?: string; real?: boolean }
+export type KtRunState = "filling" | "filled" | "queued" | "done" | "unknown" | "failed";
+/** note = 실패한 까닭 한 줄. real = 진짜 KT 창에 넣은 것. attempt = KT 큐에 등록한 기록 번호(허브) */
+export interface KtRun { state: KtRunState; note?: string; real?: boolean; attempt?: string }
+/** 허브가 알려 주는 등록 상태. existing = 이번에 누르지 않은 앞 기록 */
+export interface KtAttempt { state: "accepted" | "done" | "failed" | "unknown"; id?: string; note?: string; existing?: boolean }
 // 카드마다 보낸 값(지문)별로 기억한다 — 다른 값을 보낸 뒤 되돌아와도 "접수 모름"인 값을 다시 보내지 않게.
 const runs = new Map<string, Map<string, KtRun>>();
 const listeners = new Set<() => void>();
@@ -248,32 +250,62 @@ export function runKtMock(sceneId: string, cardId: string, action: "fill" | "sub
 
 /** 'KT에 입력 끝'은 방금 일을 알리고 사라진다 — KT 창은 하나라 다른 카드·창이 바로 바꿀 수 있어 상태로 남기지 않는다(Jay 2026-12-23). */
 export const KT_FILLED_MS = 4000;
-/** KT 입력 — 진짜 KT 창을 채운다. 생성은 누르지 않으므로 실패하면 다시 눌러도 된다. send 는 lib/ktApi 의 fillKt. */
-export async function runKtFill(sceneId: string, cardId: string, inputs: KtInputs, send: (inputs: KtInputs) => Promise<void>): Promise<void> {
-  const key = runKey(sceneId, cardId), fingerprint = ktFingerprint(inputs);
-  if (inputs.issues.length || !inputs.target?.real || runs.get(key)?.get(fingerprint)?.state === "filling") return;
-  // 결과는 누른 카드·누른 값에만 적는다
-  const put = (run: KtRun) => {
-    runs.set(key, new Map([...runs.get(key) ?? [], [fingerprint, run]]));
-    listeners.forEach(listener => listener());
-  };
+function putKtRun(key: string, fingerprint: string, run: KtRun) {
+  runs.set(key, new Map([...runs.get(key) ?? [], [fingerprint, run]]));
+  listeners.forEach(listener => listener());
+}
+/** 진짜 KT 창을 쓰는 일 하나를 시작한다 — 결과는 누른 카드·누른 값에만 적는다. 못 시작하면 null */
+function startKtRun(sceneId: string, cardId: string, inputs: KtInputs): ((run: KtRun) => void) | null {
+  const key = runKey(sceneId, cardId), fingerprint = ktFingerprint(inputs), before = runs.get(key)?.get(fingerprint);
+  if (inputs.issues.length || !inputs.target?.real || before?.state === "filling" || before?.state === "unknown") return null;
+  const put = (run: KtRun) => putKtRun(key, fingerprint, { real: true, attempt: before?.attempt, ...run });
   // KT 창은 하나다 — 한 번에 하나만 보낸다
   if ([...runs.values()].some(map => [...map.values()].some(run => run.state === "filling"))) {
-    put({ state: "failed", real: true, note: "다른 KT 입력이 진행 중" });
-    return;
+    put({ state: "failed", note: "다른 KT 입력이 진행 중" });
+    return null;
   }
-  put({ state: "filling", real: true });
+  put({ state: "filling" });
+  return put;
+}
+const noteOf = (error: unknown) => error instanceof Error ? error.message : "KT 입력 안 됨";
+/** KT 입력 — 진짜 KT 창을 채운다. 생성은 누르지 않으므로 실패하면 다시 눌러도 된다. send 는 lib/ktApi 의 fillKt. */
+export async function runKtFill(sceneId: string, cardId: string, inputs: KtInputs, send: (inputs: KtInputs) => Promise<void>): Promise<void> {
+  const key = runKey(sceneId, cardId), fingerprint = ktFingerprint(inputs), before = runs.get(key)?.get(fingerprint);
+  const put = startKtRun(sceneId, cardId, inputs);
+  if (!put) return;
   try {
     await send(inputs);
-    const done: KtRun = { state: "filled", real: true };
-    put(done);
+    put({ state: "filled" });
+    const done = runs.get(key)?.get(fingerprint);
     setTimeout(() => {
       const map = runs.get(key);
       if (map?.get(fingerprint) !== done) return; // 그사이 다시 눌렀다
-      runs.set(key, new Map([...map].filter(([, run]) => run !== done)));
+      // 앞서 큐에 등록한 값이면 그 상태로 돌아간다
+      runs.set(key, new Map([...map!].flatMap(([value, run]) => run !== done ? [[value, run] as const] : before?.attempt ? [[value, before] as const] : [])));
       listeners.forEach(listener => listener());
     }, KT_FILLED_MS);
   } catch (error) {
-    put({ state: "failed", real: true, note: error instanceof Error ? error.message : "KT 입력 안 됨" });
+    put({ state: "failed", note: noteOf(error) });
   }
+}
+
+const runOfAttempt = ({ state, id, note }: KtAttempt): KtRun => ({ state: state === "accepted" ? "queued" : state, real: true, ...(id ? { attempt: id } : {}), note: note ?? (state === "failed" && id ? "KT에서 만들지 못함" : undefined) });
+/** KT 생성 요청 — 사람이 확인 창에서 누른 한 번. 이미 등록한 값이면 허브가 새로 누르지 않고 그 기록을 준다. send 는 lib/ktApi 의 submitKt. */
+export async function runKtSubmit(sceneId: string, cardId: string, inputs: KtInputs, send: (inputs: KtInputs, again?: string) => Promise<KtAttempt>): Promise<void> {
+  const again = ktRunOf(sceneId, cardId, ktFingerprint(inputs))?.attempt;
+  const put = startKtRun(sceneId, cardId, inputs);
+  if (!put) return;
+  try {
+    put(runOfAttempt(await send(inputs, again)));
+  } catch (error) {
+    put({ state: "failed", note: noteOf(error) });
+  }
+}
+/** 등록된 요청을 그 번호로만 따라간다. 못 읽으면 그대로 둔다. ask 는 lib/ktApi 의 checkKt. */
+export async function followKtRun(sceneId: string, cardId: string, fingerprint: string, ask: (attempt: string) => Promise<KtAttempt | null>): Promise<void> {
+  const run = ktRunOf(sceneId, cardId, fingerprint);
+  if (!run?.attempt || run.state !== "queued") return;
+  const got = await ask(run.attempt);
+  if (got && got.state !== "accepted" && ktRunOf(sceneId, cardId, fingerprint) === run)
+    putKtRun(runKey(sceneId, cardId), fingerprint, runOfAttempt(got));
 }

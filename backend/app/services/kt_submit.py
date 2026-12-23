@@ -1,0 +1,218 @@
+"""KT 이미지 변환을 KT 생성 큐에 **한 번만** 등록하고 그 작업을 따라간다. 기본 꺼짐(CONTENT_HUB_KT_SUBMIT=1 일 때만).
+
+값과 그림의 지문이 곧 기록 파일 이름이다 — 창·허브가 여럿이거나 다시 켜도 같은 값은 한 번만 누른다.
+눌렀는지·접수됐는지 모르면 '접수 모름'(unknown)으로 남기고 다시 누르지 않는다.
+설계: docs/status/캔버스_KT노드_v2_2026-12-23.md
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+from dataclasses import asdict
+from pathlib import Path
+from typing import Callable, Optional
+from urllib.parse import urlsplit
+
+from . import clean_feed_window, kt_catalog, kt_window
+from .atomic_io import atomic_write_text
+
+log = logging.getLogger(__name__)
+
+JOB_TYPE = "image-to-image"
+_ROUTES = {"/api/generation-jobs", "/api/generate/google/image-to-image"}
+_JOBS = "/api/generation-jobs?limit=200"
+ANSWER_SECONDS = 20  # 누른 뒤 KT 의 답을 기다리는 시간. 이만큼 남지 않았으면 누르지 않는다
+ID = re.compile(r"[0-9a-f]{64}-[0-9]{1,4}")
+_KNOWN = ("accepted", "done", "failed")  # KT 작업 번호를 확인한 기록
+
+# 비교와 누르기를 한 번에 — 사이에 사람이나 화면이 값을 바꿀 틈이 없다
+_PRESS_JS = r"""(kt => {
+  const want = %s, got = kt.read();
+  if (Object.keys(got).length !== Object.keys(want).length || Object.keys(want).some(key => got[key] !== want[key])) return 'changed';
+  const panels = document.querySelectorAll('[aria-label="Nano Banana 3 이미지 편집"]');
+  const found = [...(panels.length === 1 ? panels[0].closest('.generate-panel-body').querySelectorAll('button') : [])].filter(b => /^(\S+ )?이미지 변환$/.test(b.textContent.trim()));
+  if (found.length !== 1 || found[0].disabled || found[0].getAttribute('aria-busy') === 'true') return 'button';
+  found[0].click();
+  return 'pressed';
+})(%s)"""
+
+
+def enabled() -> bool:
+    return os.name == "nt" and os.environ.get("CONTENT_HUB_KT_SUBMIT") == "1"
+
+
+def folder(account: str) -> Path:
+    # KT 창 프로필 옆 — 이 PC 의 다른 설치본이 누른 것도 함께 막는다. DB 백업에는 들어가지 않는다(옮길 자료가 아니다)
+    owner = hashlib.sha256(account.encode("utf-8")).hexdigest()[:16]
+    return clean_feed_window.profile_dir("any").parent.parent / "kt" / "attempts" / owner
+
+
+def _fingerprint(spec: kt_window.KtImageFill) -> str:
+    values = {**asdict(spec), "image": hashlib.sha256(spec.image).hexdigest()}
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _read(path: Path) -> dict:
+    try:
+        found = json.loads(path.read_text("utf-8"))
+        if found["state"] in _KNOWN and type(found["job_id"]) is int:
+            return found
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {"state": "unknown"}  # 누르는 중에 끊긴 기록과 깨진 기록도 여기로
+
+
+def _latest(home: Path, fingerprint: str) -> Optional[Path]:
+    return max(home.glob(f"{fingerprint}-*.json"), key=lambda path: int(path.stem.rsplit("-", 1)[1]), default=None)
+
+
+def _jobs() -> list[dict]:
+    try:
+        found = kt_catalog.get(_JOBS)
+        jobs = [*found["jobs"], *found["recent_terminal_jobs"]]
+        if all(type(job["id"]) is int for job in jobs):
+            return jobs
+    except (KeyError, TypeError):
+        pass
+    raise kt_window.KtFillError("KT 작업 목록을 못 읽음")
+
+
+def submit(spec: kt_window.KtImageFill, account: str, recheck: Callable[[], None], again: str = "", *, extra: tuple[str, ...] = ()) -> dict:
+    """KtFillError·recheck 의 예외 = 누르지 않았다. 그 밖에는 기록을 돌려준다(existing = 이번에 누르지 않은 앞 기록).
+
+    again = 사람이 '한 번 더'를 승인한 앞 기록 번호. 그 기록이 마지막이고 KT 작업 번호가 있을 때만 새로 누른다.
+    """
+    home, fingerprint = folder(account), _fingerprint(spec)
+    home.mkdir(parents=True, exist_ok=True)
+
+    def before() -> Optional[Path]:
+        latest = _latest(home, fingerprint)
+        return None if latest and latest.stem == again and _read(latest)["state"] in _KNOWN else latest
+
+    def show(path: Path) -> dict:
+        return {"id": path.stem, "existing": True, **_read(path)}
+
+    if kt_window.busy():
+        raise kt_window.KtBusy("다른 KT 입력이 진행 중")
+    if found := before():
+        return show(found)
+    out: dict = {}
+
+    def press(tab: kt_window._Tab, want: dict) -> None:
+        newest = max((job["id"] for job in _jobs()), default=0)
+        tab.heard = []
+        tab.send("Network.enable", maxPostDataSize=1)
+        if tab.left() < ANSWER_SECONDS + 2:
+            raise kt_window.KtFillError("KT 화면이 느려 멈춤")
+        recheck()
+        if found := before():
+            out.update(show(found))
+            return
+        number = int(again.rsplit("-", 1)[1]) + 1 if again else 1
+        path = home / f"{fingerprint}-{number}.json"
+        try:
+            with open(path, "x", encoding="utf-8") as file:  # 있으면 실패 — 여러 곳에서 동시에 눌러도 하나만 지나간다
+                file.write('{"state": "submitting"}')
+                file.flush()
+                os.fsync(file.fileno())
+        except FileExistsError:
+            out.update(show(path))
+            return
+        out.update(id=path.stem, existing=False, state="unknown")
+        try:
+            pressed = tab.run(_PRESS_JS % (json.dumps(want), tab.page))
+        except kt_window.KtMoved:
+            path.unlink()
+            raise
+        except Exception as error:  # 눌렸을 수도 있다 — 기록을 남겨 다시 누르지 않는다
+            log.warning("KT 생성 요청 확인 못함: %s", type(error).__name__)
+            return
+        if pressed != "pressed":
+            path.unlink()
+            raise kt_window.KtFillError("누르기 직전에 KT 화면이 바뀜" if pressed == "changed" else "KT의 '이미지 변환' 단추를 누를 수 없음")
+        try:
+            job = _accepted(tab, spec, newest)
+            if job is not None:
+                record = {"state": "accepted", "job_id": job}
+                atomic_write_text(path, json.dumps(record))
+                out.update(record)
+        except Exception as error:
+            log.warning("KT 접수 확인 못함: %s", type(error).__name__)
+
+    kt_window.fill(spec, account, then=press, extra=extra)
+    return out
+
+
+def _accepted(tab: kt_window._Tab, spec: kt_window.KtImageFill, newest: int) -> Optional[int]:
+    """누른 뒤 이 탭이 보낸 등록 요청 하나와 그 답의 번호가 KT 작업 목록과 맞을 때만 번호를 준다. 하나라도 애매하면 None."""
+    end = time.monotonic() + ANSWER_SECONDS
+    while True:
+        tab.send("Runtime.evaluate", expression="0")  # 그사이 온 알림을 받는다
+        asked = {}
+        for name, event in tab.heard:
+            url = urlsplit(event["request"]["url"]) if name == "Network.requestWillBeSent" else None
+            if url and event["request"]["method"] == "POST" and f"{url.scheme}://{url.netloc}" == kt_window.KT_ORIGIN and url.path in _ROUTES:
+                asked[event["requestId"]] = None
+            elif name == "Network.responseReceived" and event["requestId"] in asked:
+                asked[event["requestId"]] = event["response"]["status"]
+        finished = {event["requestId"] for name, event in tab.heard if name == "Network.loadingFinished"}
+        if len(asked) > 1:
+            return None
+        if asked and set(asked) <= finished:
+            break
+        if time.monotonic() >= end:
+            return None
+        time.sleep(0.2)
+    (request, status), = asked.items()
+    if not status or not 200 <= status < 300:
+        return None
+    answer = tab.send("Network.getResponseBody", requestId=request)
+    if answer.get("base64Encoded"):
+        return None
+    body = json.loads(answer["body"])
+    # 답의 모양은 아직 본 적이 없다 — 번호로 보이는 값을 모으되, 작업 목록에서 확인된 하나만 쓴다
+    parts = [part for part in (body, body.get("job")) if isinstance(part, dict)]
+    named = {part.get(key) for part in parts for key in ("id", "job_id", "generation_job_id") if type(part.get(key)) is int}
+    shot = int(spec.url.rsplit("/", 1)[1])
+    while True:
+        mine = [job["id"] for job in _jobs() if job["id"] in named and job["id"] > newest
+                and (job.get("shot_id"), job.get("model_id"), job.get("job_type")) == (shot, spec.model, JOB_TYPE)]
+        if mine or time.monotonic() >= end:
+            return mine[0] if len(set(mine)) == 1 else None
+        time.sleep(0.3)
+
+
+def look(account: str, attempt: str) -> Optional[dict]:
+    """기록의 지금 상태. KT 에는 묻기만 한다. 없는 번호면 None."""
+    path = folder(account) / f"{attempt}.json"
+    if not ID.fullmatch(attempt) or not path.exists():
+        return None
+    record = _read(path)
+    if record["state"] == "accepted":
+        try:
+            job = next((job for job in _jobs() if job["id"] == record["job_id"]), {})
+            state = _outcome(job, record["job_id"])
+        except kt_window.KtFillError:
+            state = None  # 이번에 못 읽었을 뿐이다 — 접수된 것은 그대로다
+        if state:
+            record["state"] = state
+            atomic_write_text(path, json.dumps(record))  # KT 목록에서 밀려나도 남게
+    return {"id": attempt, "existing": True, **record}
+
+
+def _outcome(job: dict, number: int) -> Optional[str]:
+    if job.get("status") in ("failed", "cancelled"):
+        return "failed"
+    if job.get("status") != "succeeded":
+        return None
+    try:
+        results = job["result_json"]
+        ours = all(item["generation_params"]["generation_job_id"] == number for item in results)
+        return "done" if results and ours and [item["id"] for item in results] == job["result_version_ids"] else None
+    except (KeyError, TypeError):
+        return None
