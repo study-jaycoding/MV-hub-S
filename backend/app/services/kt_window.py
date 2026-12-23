@@ -245,13 +245,13 @@ def _drive(tab: _Tab, spec: Spec) -> dict:
 
     options, empty = kt_screens.options(spec), kt_screens.empty(spec)
     if "shown" in empty:
-        now = tab.value("read")
+        now = tab.until("read", 10, lambda got: got["prompt"] != "(못 씀)")  # 잠긴 칸(kt_screens 의 BAD)은 풀릴 때까지
         if now["prompt"] or any(now[key] != value for key, value in empty.items()):
             raise KtFillError("KT 화면에 남은 값이 있음")
     want = {**options, "prompt": one_line_end(spec.prompt), **empty, "picture": "", "url": spec.url}
     _set_all(tab, options)
-    if want["prompt"]:
-        tab.value("pastePrompt", want["prompt"])
+    if want["prompt"] and not tab.until("pastePrompt", 10, bool, want["prompt"]):  # KT 는 읽는 중에 프롬프트를 잠근다
+        raise KtFillError("KT 프롬프트 칸을 쓸 수 없음")
     if not _holds(tab, want):
         _set_all(tab, options)  # 모델을 바꾼 뒤 늦게 온 옵션 목록이 고른 값을 되돌렸을 수 있다
         if not _holds(tab, want):
