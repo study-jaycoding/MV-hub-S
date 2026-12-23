@@ -107,18 +107,20 @@ it("머리 고르기 — 사용량을 누르면 열린 판을 닫고, 워크스�
   expect(toggle).toHaveBeenCalledTimes(2);
 });
 
-it("기간 막대 — 오늘 칸 표시, 초점을 두면 크레딧·생성 수·생성당 정보 상자, 화살표로 옆 날", async () => {
+it("기간 막대 — 오늘 칸 표시, 초점을 두면 쓴 크레딧·생성 수·생성당 카드, 화살표로 옆 날", async () => {
   await act(async () => root.render(<WorkspaceUsageDashboard workspaceId="a" />));
   await settle();
   const today = host.querySelector(`[data-bucket="${todayLocal()}"]`)!;
-  expect(today.querySelector(".uv-bar.now")).not.toBeNull();
+  expect(today.querySelector(".uv-bar")).not.toBeNull();
   expect(today.querySelector(".uv-today")!.textContent).toBe("오늘");
   const hit = host.querySelector<SVGRectElement>(".credit-chart rect.hit")!;
   await act(async () => hit.focus());
   const lines = () => [...host.querySelectorAll('.credit-chart-tip > span')].map((line) => line.textContent);
-  expect(lines()).toEqual(["그날 쓴 크레딧30", "생성 수2개", "생성당 크레딧15"]);
+  const value = () => host.querySelector(".uv-tip-value")!.textContent;
+  expect([value(), ...lines()]).toEqual(["30", "생성 수2개", "생성당 크레딧15"]);
+  expect(host.querySelector(".uv-tip-date")!.textContent).toMatch(/ · 오늘 쓴 크레딧$/);
   await act(async () => hit.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
-  expect(lines()).toEqual(["그날 쓴 크레딧0", "생성 수0개"]);
+  expect([value(), ...lines()]).toEqual(["0", "생성 수0개"]);
 });
 
 const day = (offset: number) => addDays(todayLocal(), offset);
@@ -201,7 +203,7 @@ it("크레딧 풀 — 빈 그룹은 한 줄·인당 크레딧 머리, 소진 알
   const move = async (clientX: number) => { await act(async () => hit.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX }))); };
   await move(565); // 60일 중 57째 = day(-3)
   const tip = () => [...host.querySelectorAll(".credit-chart-tip > span")].map((line) => line.textContent);
-  expect(tip()).toEqual(["잔액7,000", `${Number(day(-5).slice(5, 7))}/${Number(day(-5).slice(8, 10))} 확인보다−2,000`, "추가 크레딧 · 1회+1,000", "그날 쓴 크레딧0", "생성 수0개"]);
+  expect(tip()).toEqual(["잔액7,000", `${Number(day(-5).slice(5, 7))}/${Number(day(-5).slice(8, 10))} 확인보다−2,000`, "추가 크레딧 · 1회+1,000", "생성 수0개"]);
   expect(host.querySelector(".credit-chart-tip")!.textContent).toContain("메모 · 급히");
   await move(555); // day(-4) — 확인 없음
   expect(tip()[0]).toBe("잔액≈ 8,000");

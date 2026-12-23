@@ -14,6 +14,8 @@ export interface UsagePeriodRange {
 }
 
 export interface UsageTrendRowLike {
+  /** 이 칸의 모델별 몫 — 구서버는 없음 */
+  models?: { model: string; count: number; credits: number }[];
   outside_credits?: number;
   bucket: string;
   count: number;

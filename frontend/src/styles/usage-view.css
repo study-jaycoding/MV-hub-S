@@ -143,15 +143,29 @@
 .uv-trend-view { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; min-height: 58px; box-sizing: border-box; padding: 10px 14px; border-bottom: 1px solid var(--usage-line); }
 .uv-trend-sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; margin-left: auto; color: #a9aeb8; font-size: 12.5px; }
 .uv-trend-sum b { margin-left: 6px; color: var(--text); font-size: 16px; font-variant-numeric: tabular-nums; }
-.uv-plot-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 18px 0 66px; color: #c9cdd4; font-size: 12px; font-weight: 700; }
+.uv-plot-head { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; height: 40px; margin-top: 8px; box-sizing: border-box; padding: 6px 18px 0 24px; color: #c9cdd4; font-size: 12px; font-weight: 700; }
 .uv-big { height: 28px; padding: 0 11px; border: 1px solid var(--usage-line); border-radius: 7px; background: #1d1d1d; color: var(--text); font-size: 12px; font-weight: 700; cursor: pointer; }
 .uv-big:hover { border-color: var(--accent); color: var(--accent); }
 .uv-big:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .uv-big-at { position: absolute; right: 18px; }
-.usage-view .credit-chart { padding: 0; }
+.usage-view .credit-chart { padding: 0; overflow: visible; }
+.uv-chart { margin-bottom: 8px; }
+.uv-box > .uv-chart:first-child, .uv-trend-view + .uv-chart { margin-top: 8px; }
+.uv-panel { fill: #1b1c1f; }
+.uv-slot { fill: #2b2c30; }
 .usage-view .credit-chart text.uv-plot-title { fill: #c9cdd4; font-size: 12px; font-weight: 700; }
-.uv-bar { fill: rgba(var(--accent-rgb),.6); }
-.uv-bar.now { fill: var(--accent); }
+.uv-bar.on { fill: #a3a7b1; }
+.uv-tip { margin-left: 14px; gap: 6px; min-width: 256px; border-color: rgba(255,255,255,.09); border-radius: 16px; background: #212427; }
+.uv-tip.left { margin-left: -14px; }
+.uv-tip-value { font-size: 22px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.uv-tip-date { margin: -3px 0 5px; color: #9a9fa9; font-size: 12.5px; font-weight: 600; }
+.uv-tip-date > b { color: var(--text); }
+.uv-tip-models { display: grid; gap: 8px; margin-bottom: 4px; padding-bottom: 11px; border-bottom: 1px solid rgba(255,255,255,.09); }
+.uv-tip-models > p { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; }
+.uv-tip-models i { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; }
+.uv-tip-models b { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.uv-tip-models em { margin-left: auto; padding-left: 12px; font-variant-numeric: tabular-nums; }
+.uv-tip > span > b { color: #a9aeb8; font-weight: 500; }
 .usage-view .credit-chart text.uv-value { fill: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
 .usage-view .credit-chart text.uv-value.rise { fill: #7cc4ff; }
 .credit-chart .uv-mark { fill: var(--accent); }

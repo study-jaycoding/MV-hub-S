@@ -22,6 +22,7 @@ import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from itertools import groupby
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -1067,7 +1068,8 @@ def team_timeseries(
     account_emails: Optional[list[str]] = None,
     *, _net=None,
 ) -> list[dict[str, Any]]:
-    """기간별 추이 — 시간/일/주/월 버킷별 크레딧·건수. created_at(생성일) 기준. viewer 는 team_overview 와 동일."""
+    """기간별 추이 — 시간/일/주/월 버킷별 크레딧·건수와 그 안의 모델별 몫(models). created_at(생성일) 기준.
+    viewer 는 team_overview 와 동일. 모델별 행을 한 번만 읽어 접으므로 models 의 합이 버킷 값이다."""
     # ★주 버킷은 **그 주 월요일의 날짜**다(2026-09-23). 종전 `%Y-W%W` 는 연초의 같은 주를 둘로 갈랐고
     #  (1월 1일이 목요일이면 그 주가 `W00`/`W01` 로 쪼개진다) 크레딧 그룹의 주 경계(월요일)와도 표기가 달랐다.
     #  화면은 주를 일 버킷으로 그리므로 영향받는 곳이 없다 — 저장값(base_start)도 건드리지 않는다.
@@ -1083,15 +1085,26 @@ def team_timeseries(
         account_emails=account_emails, time_from=time_from, time_to=time_to,
     )
     with _usage_source(_net, where, args) as (conn, source, params, sums):
-        outside = ", " + sums["outside"] + "/100.0 AS outside_credits" if _net else ""
         rows = conn.execute(
-            f"SELECT {bucket_sql} AS bucket, {sums['count']} AS count, "
-            f"{sums['credits']} AS credits, COALESCE(SUM(elapsed_seconds),0) AS elapsed_seconds{outside} "
+            f"SELECT {bucket_sql} AS bucket, COALESCE(NULLIF(model,''),'알 수 없음') AS model_label, "
+            f"{sums['count']} AS count, {sums['credits']} AS credits, "
+            f"COALESCE(SUM(elapsed_seconds),0) AS elapsed_seconds, {sums['outside']} AS outside_c "
             f"FROM {source} "
             f"{'AND' if where else 'WHERE'} created_at IS NOT NULL "
-            f"GROUP BY bucket ORDER BY bucket ASC", params,
+            f"GROUP BY 1, 2 ORDER BY 1, credits DESC, 2", params,
         ).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for key, group in groupby(rows, lambda r: r["bucket"]):
+        parts = list(group)
+        out.append({
+            "bucket": key,
+            "count": sum(r["count"] for r in parts),
+            "credits": math.fsum(r["credits"] for r in parts),
+            "elapsed_seconds": math.fsum(r["elapsed_seconds"] for r in parts),
+            **({"outside_credits": sum(r["outside_c"] for r in parts) / 100} if _net else {}),
+            "models": [{"model": r["model_label"], "count": r["count"], "credits": r["credits"]} for r in parts],
+        })
+    return out
 
 
 # ── 관리 요약(프로젝트 대시보드) 팩트 집계 — 2026-09-09 ──────────────────────────────

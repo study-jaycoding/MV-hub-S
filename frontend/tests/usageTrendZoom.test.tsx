@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type TrendTop, UsageTrendChart } from "../src/components/manage/UsageTrendChart";
 import { balanceRises, placeLabels } from "../src/lib/chartLabels";
+import { modelParts, OTHER_MODEL_COLOR } from "../src/lib/modelColors";
 import { addDays } from "../src/lib/creditPlan";
 
 let root: Root, host: HTMLDivElement;
@@ -28,7 +29,7 @@ const click = (name: string) => act(async () => button(name).click());
 const values = () => [...host.querySelectorAll(".uv-value")].map((item) => item.textContent);
 const summary = () => [...host.querySelectorAll(".uv-trend-sum span")].map((item) => item.textContent);
 
-it("함께 → 잔액만 → 날마다 쓴 크레딧만 → 함께", async () => {
+it("함께 → 잔액만 → 크레딧 사용량만 → 함께", async () => {
   await show();
   expect(host.querySelectorAll(".credit-chart .line")).toHaveLength(1);
   expect(host.querySelectorAll(".uv-bar")).toHaveLength(2);
@@ -41,7 +42,7 @@ it("함께 → 잔액만 → 날마다 쓴 크레딧만 → 함께", async () =>
   expect(host.querySelectorAll(".credit-chart .line")).toHaveLength(1);
   expect(values()).toContain("10,000"); // 크게 보면 중간 금액도
 
-  await click("날마다 쓴 크레딧");
+  await click("크레딧 사용량");
   expect(host.querySelectorAll(".credit-chart .line")).toHaveLength(0);
   expect(host.querySelectorAll(".uv-bar")).toHaveLength(2);
   expect(summary()).toEqual(["합계300", "가장 많이 쓴 날12/9 · 245", "쓴 날2일", "쓴 날 평균150"]);
@@ -60,7 +61,7 @@ it("그래프를 누르면 누른 쪽이 커진다", async () => {
   expect(button("잔액").getAttribute("aria-pressed")).toBe("true");
   await click("함께 보기");
   await press(260);
-  expect(button("날마다 쓴 크레딧").getAttribute("aria-pressed")).toBe("true");
+  expect(button("크레딧 사용량").getAttribute("aria-pressed")).toBe("true");
 });
 
 it("위 그래프가 없는 화면은 막대만 — 고르는 단추가 없고, 크게 보던 중 없어져도 막대가 보인다", async () => {
@@ -152,4 +153,56 @@ it("숫자는 겹치면 다음 자리로, 자리가 없으면 적지 않는다",
   expect(placeLabels([label("a", 50), label("b", 55, 120), label("c", 52)], options).map(({ key, spot: at }) => [key, at.x])).toEqual([["a", 50], ["b", 120]]);
   expect(placeLabels([label("a", 50)], { ...options, line: [{ x: 50, y: 47 }] })).toEqual([]);
   expect(placeLabels([label("a", 5)], options)).toEqual([]);
+});
+
+const models = [{ model: "seedance_2_5", count: 1, credits: 200 }, { model: "nano_banana_2", count: 2, credits: 45 }];
+const pointAt = (index: number) => act(async () => {
+  const hit = host.querySelector(".hit")!;
+  hit.getBoundingClientRect = () => ({ left: 0, width: 200, top: 0, height: 10, right: 200, bottom: 10, x: 0, y: 0, toJSON: () => ({}) });
+  hit.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: index * 10 + 5 }));
+});
+const parts = () => [...host.querySelectorAll<SVGRectElement>(".uv-part-bar")];
+const names = () => [...host.querySelectorAll(".uv-tip-models p")].map((item) => item.textContent);
+
+it("막대에 올리면 그 칸만 모델별 색으로 나뉘고 카드에 같은 색으로 적는다", async () => {
+  await show({ rows: rows.map((row, index) => index === 5 ? { ...row, models } : row) });
+  expect(parts()).toHaveLength(0);
+  await pointAt(5);
+  const heights = parts().map((item) => Number(item.getAttribute("height")));
+  expect(heights[0] / heights[1]).toBeCloseTo(200 / 45);
+  expect(host.querySelector(".uv-tip-value")!.textContent).toBe("245");
+  expect(names()).toHaveLength(2);
+  expect(names()[0]).toMatch(/200$/);
+  expect([...host.querySelectorAll<HTMLElement>(".uv-tip-models i")].map((item) => item.style.background)).toEqual(parts().map((item) => {
+    const probe = document.createElement("i");
+    probe.style.background = item.style.fill; // jsdom 은 fill 을 #… 그대로, background 는 rgb 로 돌려준다
+    return probe.style.background;
+  }));
+  await show({ metric: "count", rows: rows.map((row, index) => index === 5 ? { ...row, models } : row) });
+  expect(names()[0]).toMatch(/2개$/); // 생성 수로 보면 많이 만든 모델부터
+});
+
+it("구서버(모델 몫 없음)는 합계만, 환불로 음수인 몫이 있으면 막대를 나누지 않고 카드에만 적는다", async () => {
+  await show();
+  await pointAt(5);
+  expect([parts().length, names().length, host.querySelector(".uv-tip-value")!.textContent]).toEqual([0, 0, "245"]);
+  await show({ rows: rows.map((row, index) => index === 5 ? { ...row, models: [{ ...models[0], credits: 250 }, { ...models[1], credits: -5 }] } : row) });
+  expect([parts().length, names().length]).toEqual([0, 2]);
+});
+
+it("잔액만 크게 보면 카드의 큰 숫자가 잔액이다", async () => {
+  await show();
+  await click("잔액");
+  await pointAt(5);
+  expect(host.querySelector(".uv-tip-value")!.textContent).toBe("7,500");
+  expect(host.querySelector(".credit-chart-tip")!.textContent).toContain("쓴 크레딧245");
+});
+
+it("같은 이름은 합치고 일곱을 넘는 모델은 회색 한 줄로 묶는다. 순서가 바뀌어도 색은 그대로다", () => {
+  const many = Array.from({ length: 9 }, (_, index) => ({ name: `m${index}`, value: 9 - index }));
+  const first = modelParts([...many, { name: "m0", value: 1 }]);
+  expect(first).toHaveLength(7);
+  expect(first[0]).toMatchObject({ name: "m0", value: 10 });
+  expect(first[6]).toEqual({ name: "그 밖 3개 모델", value: 6, color: OTHER_MODEL_COLOR });
+  expect(modelParts([{ name: "m1", value: 5 }, { name: "m0", value: 1 }]).map((part) => part.color)).toEqual([first[1].color, first[0].color]);
 });

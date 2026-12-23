@@ -88,7 +88,8 @@ it("생성당 평균은 연결되지 않은 금액을 빼고 그래프에도 같
   expect(host.textContent).toContain("MV 생성과 연결되지 않은 -6 크레딧 제외");
   await act(async () => host.querySelector<SVGRectElement>(".credit-chart rect.hit")!.focus());
   expect(host.querySelector(".credit-chart-tip")!.textContent).toContain("생성당 크레딧2");
-  expect(Number(host.querySelector(".uv-bar")!.getAttribute("height"))).toBeGreaterThan(3);
+  const [, zero, end] = host.querySelector(".uv-bar")!.getAttribute("d")!.match(/^M[^,]+,([\d.]+) V([\d.]+)/)!.map(Number);
+  expect(end - zero).toBeGreaterThan(3); // 음수는 0 선 아래로
 });
 
 it.each(["api", "facts", "mixed", undefined] as const)("풀 머리글과 미확인 안내가 %s 출처를 따른다", async basis => {

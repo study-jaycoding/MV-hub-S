@@ -506,6 +506,7 @@ export interface LedgerTotals {
 }
 
 export interface TeamBucket {
+  models?: { model: string; count: number; credits: number }[]; // 구서버는 없음
   outside_credits?: number;
   bucket: string;
   count: number;

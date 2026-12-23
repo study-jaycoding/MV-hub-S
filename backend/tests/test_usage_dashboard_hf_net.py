@@ -38,6 +38,16 @@ def check_totals(results, expected):
         assert sum(r['credits'] for r in overview[key]) == pytest.approx(expected), key
     assert sum(r['credits'] for r in trend['buckets']) == pytest.approx(expected)
     assert sum(r['credits_used'] for r in export['rows']) == pytest.approx(expected)
+    for bucket in trend['buckets']:  # 칸마다 모델별 몫의 합 = 그 칸
+        assert sum(m['credits'] for m in bucket['models']) == pytest.approx(bucket['credits'])
+        assert sum(m['count'] for m in bucket['models']) == bucket['count']
+    shares = {}
+    for m in (m for bucket in trend['buckets'] for m in bucket['models']):
+        shares[m['model']] = shares.get(m['model'], 0) + m['credits']
+    totals = {}
+    for m in overview['by_model']:
+        totals[m['model']] = totals.get(m['model'], 0) + m['credits']
+    assert shares == pytest.approx(totals)
 
 
 def test_dashboard_matches_card(usage_world):

@@ -1311,7 +1311,7 @@ export function WorkspaceUsageDashboard({
 
           <div className="uv-part">
             <div className="mtable-section-head">
-              <b>{trendTop?.kind === "sum" ? "누적 사용 · 날마다 쓴 크레딧" : trendTop ? "잔액 · 날마다 쓴 크레딧" : "기간별 사용량"}</b>
+              <b>{trendTop?.kind === "sum" ? "누적 사용 · 크레딧 사용량" : trendTop ? "잔액 · 크레딧 사용량" : "기간별 사용량"}</b>
               {personTag ?? groupTag}{projectTag}
               {trendTop?.kind === "balance" && projection ? <span className="credit-warn-pill">{`최근 7일 하루 평균 ${n(projection.perDay)}`}</span> : null}
               {chart.data?.credit_basis && chart.data.credit_basis !== scopedOverview?.credit_basis ? <span>{basisLabel(chart.data.credit_basis)}</span> : null}
