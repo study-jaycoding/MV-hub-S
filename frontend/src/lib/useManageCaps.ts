@@ -36,6 +36,16 @@ const NONE: ManageCaps = {
   readAll: false,
 };
 
+/** 마지막으로 확인한 공유 서버·계정(이 창). verified = 가장 최근 조회에서도 확인됐는가.
+ *  별도 관리 창에는 getConnectionKey() 가 없어, 표를 읽은 곳과 저장할 곳이 같은지 이것으로 견준다. */
+export const manageConnection: { identity: string; verified: boolean; check?: Promise<void>; editing?: boolean } = { identity: "", verified: true }; // check = 지금 도는 조회 · editing = 관리 표에 저장하지 않은 입력이나 열어 둔 입력창이 있다
+const connectionSubs = new Set<() => void>();
+export const subscribeManageConnection = (listener: () => void) => { connectionSubs.add(listener); return () => { connectionSubs.delete(listener); }; };
+export const setManageConnection = (patch: { identity?: string; verified?: boolean }) => {
+  Object.assign(manageConnection, patch);
+  connectionSubs.forEach((listener) => listener());
+};
+
 const actorUidOf = (account: { creator_uid?: string | null; email?: string | null } | null | undefined) =>
   account?.creator_uid || (account?.email ? `acct:${account.email.trim().toLowerCase()}` : null);
 
@@ -95,6 +105,7 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
         connection.current = { identity, revision: connection.current.revision + 1 };
         verifiedSession.current = null;
       }
+      setManageConnection({ ...(identity !== undefined ? { identity } : {}), verified: check === "verified" });
       if (check === "verified") verifiedSession.current = JSON.stringify([next.authOff, next.viewerUid]);
       else if (check === "logged-out") verifiedSession.current = null;
       const contextKey = JSON.stringify([accountRevision, connection.current.revision, next.viewerUid, next.authOff,
@@ -105,13 +116,18 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
         && previous.exportSessionKey === exportSessionKey && previous.identityVerified === identityVerified
         ? previous : { ...next, contextKey, exportSessionKey, identityVerified });
     };
-    (async () => {
+    // 다른 서버·계정인 것을 안 순간부터 막는다 — 권한 응답까지 기다리면 그사이의 저장이 새 서버로 간다
+    const seen = (next: string) => {
+      identity = next;
+      if (next !== manageConnection.identity && current() && !getApiPause()) setManageConnection({ verified: false });
+    };
+    const check = (async () => {
       try {
         const cfg = await api.authConfig();
         if (!cfg.auth_enabled) {
           // 프록시 모드면 서버 역할로 판정 — read_all 전용 API 를 자격 없이 부르지 않게.
           const status = await sharedApi.sharedServerStatus();
-          identity = status.configured ? JSON.stringify([status.url, status.email]) : "";
+          seen(status.configured ? JSON.stringify([status.url, status.email]) : "");
           if (status.configured && !status.has_token) {
             accept({ ...NONE, loaded: true }, "logged-out");
             return;
@@ -145,7 +161,7 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
             });
           return;
         }
-        identity = "";
+        seen("");
         const [account, members] = await Promise.all([
           api.me(),
           api.members().catch(() => []),
@@ -169,11 +185,18 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
           sequence.current += 1;
           verifiedSession.current = null;
           setCaps(NONE);
+        } else if (manageConnection.editing && (identity === undefined || identity === connection.current.identity)) {
+          // 확인을 못 했을 뿐 회수된 것이 아니다 — 여기서 권한을 끄면 관리 표가 내려가 저장하지 않은 입력이 사라진다.
+          // 다시 확인될 때까지 저장은 막는다(manageConnection) — 그사이 허브의 연결이 다른 서버로 바뀌었을 수 있다.
+          setManageConnection({ verified: false });
+          setCaps((previous) => (previous.identityVerified === false ? previous : { ...previous, identityVerified: false }));
         } else {
           accept({ ...NONE, loaded: true }, "unavailable");
         }
       }
     })();
+    manageConnection.check = check;
+    void check.finally(() => { if (manageConnection.check === check) manageConnection.check = undefined; });
     return () => {
       alive = false;
     };

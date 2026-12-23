@@ -1,18 +1,17 @@
 import { UsageBasis } from "../common/UsageBasis";
-// PM 대시보드 '관리 표' — 엑셀 시트처럼 멤버(그룹 포함)·프로젝트·크레딧을 나눠 보고, 편집 가능한 칸은 바로 저장한다.
+import { CreditInput } from "./CreditInput";
+import { CreditGridBar, CreditGridCell, useCreditGrid, type CreditChange, type CreditGrid } from "./useCreditGrid";
+// PM 대시보드 '관리 표' — 엑셀 시트처럼 멤버(그룹 포함)·프로젝트·크레딧을 나눠 보고, 편집 가능한 칸은 바로 저장한다(크레딧 칸만 모아 두었다가 [N명 저장]에서 보낸다 — useCreditGrid).
 // 설계: docs/MEMBER_TABLE_DESIGN.md. 표에는 자기만의 쓰기 API 가 없다 — 칸마다 기존 API 를 부른다(권한·감사 그대로).
 // 저장은 직렬 큐 하나로 줄 세우고, 큐가 비면 성공·실패와 관계없이 표를 다시 읽는다(다른 창·다른 사람의 변경은 큐 밖이다).
 // 재조회는 서버 표시만 갱신한다. 편집 기준과 실패한 저장 의도는 성공할 때까지 보존한다.
 import { useEscapeClose } from "../../lib/useEscapeClose";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SelectHTMLAttributes } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type SelectHTMLAttributes } from "react";
 import { flushSync } from "react-dom";
 import { api } from "../../api";
 import {
-  acceptDecimal,
-  acceptThousands,
   draftFromSettings,
   autoShareLabel,
-  formatDecimal,
   formatThousands,
   GROUP_COLOR_PALETTE,
   groupColor,
@@ -56,6 +55,7 @@ import { errorDetail, isHttpStatus, isRouteMissing } from "../../lib/http";
 import { holdUnload } from "../../lib/unloadGuard";
 import { useModalFocus } from "../../lib/keyGate";
 import { manageApi } from "../../lib/manageApi";
+import { manageConnection, subscribeManageConnection } from "../../lib/useManageCaps";
 import {
   creditAccessors,
   fillReorder,
@@ -67,6 +67,7 @@ import {
   groupDeleteBody,
   memberQuotaBody,
   groupEditBody,
+  editedBaseline, groupLimitsBody,
   groupTermsBody,
   matchesMemberQuery,
   type MemberTableData,
@@ -139,15 +140,39 @@ interface PlanningDraft {
   baseline: Planning;
   form: Planning;
   budgetInput: string;
-  touched: Partial<Record<Exclude<keyof Planning, "project_id"> | "budgetInput", true>>;
+  touched: Partial<Record<Exclude<keyof Planning, "project_id">, true>>;
 }
+
+const planningForm = (planning: Planning): Planning => ({
+  status: planning.status || "active",
+  start_date: planning.start_date || null,
+  due_date: planning.due_date || null,
+  budget_credits: planning.budget_credits ?? null,
+  budget_period: planningBudgetPeriod(planning),
+  archive_after_days: planning.archive_after_days ?? 30,
+  note: planning.note || null,
+});
+/** 같은 줄을 저장한 뒤의 초안 — 새로 받은 값 위에 내가 고친 칸만 얹는다(손대지 않은 칸의 남의 변경을 옛 값으로 덮지 않게).
+ *  sent = 방금 보낸 초안. 그대로인 칸은 이미 저장됐다.
+ *  내가 고친 칸을 그사이 남도 바꿨으면 그 칸의 시작값과 옛 번호를 지킨다 — 다음 저장이 409 로 묻는다.
+ *  손대지 않은 칸의 기준은 늘 화면의 값과 같다 — 다르면 그 뒤의 남의 변경을 내 입력으로 알고 덮는다. */
+const movePlanningDraft = (draft: PlanningDraft, planning: Planning, sent?: PlanningDraft): PlanningDraft => {
+  const keys = (Object.keys(draft.touched) as (keyof PlanningDraft["touched"])[]).filter((key) => !sent || draft.form[key] !== sent.form[key]);
+  const pick = (from: Planning) => Object.fromEntries(keys.map((key) => [key, from[key]])) as Partial<Planning>;
+  const latest = planningForm(planning), form = { ...latest, ...pick(draft.form) };
+  const start = sent ? sent.form : planningForm(draft.baseline);
+  const moved = keys.every((key) => latest[key] === start[key]);
+  const baseline = moved ? planning : { ...planning, ...pick(start), revision: draft.baseline.revision };
+  return { baseline, form, budgetInput: planningBudgetInput(form), touched: Object.fromEntries(keys.map((key) => [key, true])) };
+};
 
 /** 저장을 걸었고 그 뒤로 아직 새로 읽지 못한 역할 칸. failed = 다시 읽기까지 끝났는데도 못 읽었다(다음 저장이 걸릴 때 적는다) */
 /** 지금 연결·로그인. 저장을 건 뒤 바뀌었으면 다른 곳에 저장하지 않도록 보내지 않는다 */
 const LOGIN_EXPIRED = "로그인이 만료됐습니다. 다시 로그인해 주세요.";
 const NO_ACCESS = "관리 표를 볼 권한이 없습니다(관리자·Manager 전용).";
-const identity = () => JSON.stringify([getAccountNamespace(), getConnectionKey(), getAuthToken()]);
+const identity = () => JSON.stringify([getAccountNamespace(), getConnectionKey(), getAuthToken(), manageConnection.identity]);
 const requireIdentity = (from: string) => {
+  if (!manageConnection.verified) throw new Error("서버 연결을 확인하지 못해 보내지 않았습니다. 잠시 뒤 다시 저장해 주세요.");
   if (from !== identity()) throw new Error("그사이 연결이나 계정이 바뀌어 보내지 않았습니다. 새로 읽은 값에서 다시 골라 주세요.");
 };
 
@@ -338,72 +363,6 @@ function GroupColorPicker({ label, color, disabled, onCommit, onEditingChange }:
   );
 }
 
-function GroupLimitInput({ label, value, disabled, onCommit, onDirtyChange, field = "크레딧 한도", placeholder = "제한 없음", decimals = false }: {
-  label: string;
-  value: number | null;
-  disabled: boolean;
-  onCommit: (value: number | null, accepted: (value: number | null) => void) => boolean;
-  onDirtyChange?: (dirty: boolean) => void;
-  field?: string;       // 읽어 주는 칸 이름 — 그룹 '크레딧 한도' / 사람 '크레딧 몫'(aria 단위 유지, §15)
-  placeholder?: string; // 비었을 때의 뜻 — 그룹은 '제한 없음', 사람은 '자동'
-  decimals?: boolean;   // 크레딧은 소수다 — 몫·정기 충전은 소수점을 지우면 안 된다(그룹 한도는 서버가 정수만 받는다)
-}) {
-  const serverValue = value === null ? "" : String(value);
-  const [input, setInput] = useState(serverValue);
-  const skipCommitRef = useRef(false);
-  const dirtyRef = useRef(false);
-  const commitRef = useRef(onCommit);
-  const originalRef = useRef(value);
-  useEffect(() => { if (!dirtyRef.current) setInput(serverValue); }, [serverValue]);
-  const finish = (nextValue: number | null) => {
-    dirtyRef.current = false;
-    originalRef.current = nextValue;
-    setInput(nextValue === null ? "" : String(nextValue));
-    onDirtyChange?.(false);
-  };
-  const commit = () => {
-    if (skipCommitRef.current) return;
-    const next = input ? Number(input) : null;
-    if (!dirtyRef.current) return;
-    if (next === originalRef.current || !commitRef.current(next, finish)) finish(value);
-  };
-  return (
-    <div className="mtable-group-limit">
-      <input
-        type="text"
-        inputMode="numeric"
-        aria-label={`${label} ${field}`}
-        placeholder={placeholder}
-        maxLength={11}
-        value={decimals ? formatDecimal(input) : formatThousands(input)}
-        disabled={disabled}
-        onFocus={() => { if (!dirtyRef.current) { commitRef.current = onCommit; originalRef.current = value; } }}
-        onChange={(event) => {
-          if (!dirtyRef.current) { commitRef.current = onCommit; originalRef.current = value; }
-          // 받을 수 없는 입력(정수 칸의 소수점·부호·글자)은 받지 않는다 — 지워서 받으면 다른 수가 된다("1.5" → 15, 조작 규칙 43)
-          const nextInput = decimals ? acceptDecimal(event.target.value) : acceptThousands(event.target.value);
-          if (nextInput === null) return;
-          // 글자로 비교한다 — 숫자로 비교하면 Number("100.") === 100 이라 점을 친 순간 편집이 취소돼 100.5 가 1005 로 저장됐다(2026-10-03 L3-2)
-          if (nextInput === (originalRef.current === null ? "" : String(originalRef.current))) { finish(value); return; }
-          dirtyRef.current = true;
-          onDirtyChange?.(true);
-          setInput(nextInput);
-        }}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") event.currentTarget.blur();
-          if (event.key === "Escape") {
-            skipCommitRef.current = true;
-            finish(value);
-            event.currentTarget.blur();
-            skipCommitRef.current = false;
-          }
-        }}
-      />
-    </div>
-  );
-}
-
 const emptyFilters = (): TableFilters => ({
   members: { status: "", role: "", project: "", group: "", sub: "" },
   projects: { status: "", sub: "" },
@@ -413,7 +372,8 @@ const emptyFilters = (): TableFilters => ({
 // headAction = 관리 표 단추(켜짐) — 머리의 검색칸 앞에, 불러오는 중·오류에는 따로 한 줄로 둔다(서브스페이스로 돌아갈 길).
 export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: { workspaceId?: string; reloadSignal?: number; headAction?: ReactNode }) {
   const t = useT();
-  const conflict = useManageEditConflict();
+  const readIdentityRef = useRef(""); // 지금 표를 읽은 연결·계정 — 저장은 이 연결로만 보낸다
+  const conflict = useManageEditConflict(() => requireIdentity(readIdentityRef.current));
   const [data, setData] = useState<MemberTableData | null>(null);
   // 역할은 줄 세우지 않는다 — 저장이 하나라도 걸려 있으면(뒤이은 다시 읽기까지) 역할 단추와 멤버 추가를 잠근다. 그래서 늘 방금 읽은 줄을 기준으로 바로 나간다
   const busyRef = useRef(0);
@@ -437,6 +397,46 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   // 초안의 최신 값 — 칸마다 바로 저장하는 큐가 **실행되는 순간** 읽는다(렌더 전 연달아 고친 칸도 놓치지 않게)
   const planningEditsRef = useRef(planningEdits);
   planningEditsRef.current = planningEdits;
+  // 크레딧 열은 모아 두었다가 [N명 저장]에서만 보낸다(Jay 2026-12-23) — 멤버 할당 · 그룹 한도 · 프로젝트 예산 · 정기 크레딧
+  const quotaOrder = useRef<(string | null)[]>([]), limitOrder = useRef<(string | null)[]>([]), budgetOrder = useRef<(string | null)[]>([]), recurringOrder = useRef<(string | null)[]>(["recurring"]);
+  // 그룹 배정처럼 화면을 먼저 바꾸는 저장이 실패하면 칸이 되돌아온다 — 다시 읽을 때까지 그 칸의 입력을 버리지 않는다
+  const inlineDirtyRef = useRef(new Set<string>());
+  // 연결을 확인하지 못한 동안도 같다
+  const connected = useSyncExternalStore(subscribeManageConnection, () => manageConnection.verified);
+  const settling = busy || !connected;
+  const markDirty = (prefix: string) => (key: string, dirty: boolean) => { if (dirty) inlineDirtyRef.current.add(prefix + key); else inlineDirtyRef.current.delete(prefix + key); };
+  const creditBase = data?.credit ?? null;
+  const access = data ? creditAccessors(data) : null;
+  const sharedGroups = new Set(data?.groups.filter(isSharedLimit).map((group) => group.id));
+  const quotaGrid = useCreditGrid<CreditPlanSettings>({
+    field: "할당 크레딧", unit: "명", decimals: true, order: quotaOrder, onDirty: markDirty(""), settling,
+    cells: data && access && creditBase ? data.rows.filter((row) => row.group_id && !sharedGroups.has(row.group_id)).map((row) => ({
+      key: row.email, name: row.name, value: access.quotaOf(row.email)?.quota ?? null, empty: access.unlimitedOf(row) ? "제한 없음" : "자동", base: creditBase,
+      // 남이 배정에서 뺀 사람 — 아래 지워진 그룹과 같다
+      locked: !inlineDirtyRef.current.has(row.email) && !creditBase.members.some((member) => member.email.toLowerCase() === row.email.toLowerCase()),
+    })) : null,
+  });
+  const limitGrid = useCreditGrid<CreditPlanSettings>({
+    field: "크레딧 한도", unit: "개", order: limitOrder, onDirty: markDirty(""), settling,
+    cells: data && creditBase ? data.groups.map((group) => ({ key: group.id, name: group.name, value: group.monthly_limit, empty: "제한 없음", base: creditBase,
+      // 남이 지운 그룹은 고치던 입력이 있는 동안만 보인다. 되돌린 뒤에는 원문이 없어 다시 고쳐도 저장할 수 없다
+      locked: !inlineDirtyRef.current.has(group.id) && !creditBase.groups.some((item) => item.id === group.id) })) : null,
+  });
+  const budgetGrid = useCreditGrid<Planning>({
+    field: "예산 크레딧", unit: "개", order: budgetOrder, onDirty: markDirty("budget:"), settling,
+    cells: data ? data.projects.filter((project) => !project.console_managed && !project.console_limit).map((project) => ({
+      key: project.id, name: project.name, value: project.planning?.budget_credits ?? null, empty: "제한 없음", base: project.planning ?? {}, locked: planningBusy.has(project.id),
+    })) : null,
+  });
+  const recurringGrid = useCreditGrid<CreditPlanSettings>({
+    field: "금액", unit: "건", decimals: true, order: recurringOrder, onDirty: markDirty(""),
+    cells: creditBase ? [{ key: "recurring", name: "정기 크레딧", value: creditBase.plan.recurring_topup ?? null, empty: data?.console_limit ? "없음" : "예산 합계", base: creditBase }] : null,
+  });
+  const creditDirty = quotaGrid.unsaved || limitGrid.unsaved || budgetGrid.unsaved || recurringGrid.unsaved;
+  useEffect(() => {
+    holdUnload("member-credit", creditDirty);
+  }, [creditDirty]);
+  useEffect(() => () => holdUnload("member-credit", false), []);
   // 저장하지 못한 프로젝트 설정 칸(치는 중 · 틀린 조합으로 보류 · 저장 실패)은 이 표의 메모리에만 있다 — 그동안 창을 닫거나 새로고침하면
   //  브라우저가 묻는다(57회차, 작업표 설명 칸과 같게).
   useEffect(() => {
@@ -473,9 +473,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const outdatedMainRef = useRef<string[] | null>(null); // 어긋난 것을 안 메인 표(그 응답의 서브 목록으로 알아본다)
   const subsReadingRef = useRef(false); // 메인을 새로 읽었는데 서브 표는 아직 옛것이다 — 옛 줄의 작성자로 역할을 보내지 않는다
   const topupSourceRef = useRef<CreditPlanSettings | null>(null);
-  const inlineDirtyRef = useRef(new Set<string>());
   const dirtyRef = useRef(false);
   dirtyRef.current = !!groupEditor || !!topup || Object.keys(planningEdits).length > 0 || retries.length > 0;
+  const editing = creditDirty || dirtyRef.current || Boolean(memberAdd) || addOpen;
+  useEffect(() => { manageConnection.editing = editing; }, [editing]); // 연결 확인이 잠깐 실패해도 이 표를 내리지 않게(useManageCaps)
+  useEffect(() => () => { manageConnection.editing = false; }, []);
   const dataRef = useRef(data);
   dataRef.current = data;
   const ownCreditRef = useRef<CreditPlanSettings | null>(null);
@@ -487,7 +489,6 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const mainReadRef = useRef(-1); // 저장이 모두 반영된 메인 표를 읽은 때의 epoch(서브를 새로 읽어도 메인 줄이 옛것이면 역할 칸을 풀지 않는다)
   const savingRef = useRef(0); // 끝나지 않은 저장 수 — 저장 중에 온 조회는 저장 전 값일 수 있어 버린다(저장이 끝나면 다시 읽는다)
   const [readStale, setReadStale] = useState(false); // 다시 읽지 못해 서버가 계산한 인원·합계가 옛것일 수 있다
-  const readIdentityRef = useRef(""); // 지금 표를 읽은 연결·계정 — 저장은 이 연결로만 보낸다
   const readFailedRef = useRef(false); // 마지막 조회가 실패했다 — 저장 결과와 함께 알린다
 
   const latestLoadRef = useRef<Promise<void>>(Promise.resolve());
@@ -500,11 +501,17 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const run: Promise<void> = (async () => {
       const requestId = ++requestRef.current;
       const epoch = epochRef.current;
-      const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
-      readFailedRef.current = false;
-      const stale = () => requestRef.current !== requestId || epochRef.current !== epoch || savingRef.current > 0 || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken();
+      const from = identity();
+      // 연결을 확인하지 못한 동안은 읽지도 받지도 않는다 — 다른 서버의 표로 바꾸면 거기 없는 칸의 입력이 사라진다. 확인되면 다시 읽는다
+      readFailedRef.current = !manageConnection.verified;
+      if (!manageConnection.verified) return;
+      const stale = () => {
+        if (!manageConnection.verified) readFailedRef.current = true;
+        return !manageConnection.verified || requestRef.current !== requestId || epochRef.current !== epoch || savingRef.current > 0 || from !== identity();
+      };
       try {
         const raw = await manageApi.memberTable(workspaceId || undefined);
+        if (manageConnection.check) await manageConnection.check; // 같은 갱신에서 함께 떠난 연결 확인의 결과를 본 뒤에 받는다
         if (stale()) return newer();
         readIdentityRef.current = identity();
         const next = withoutSystemRows(raw);
@@ -529,7 +536,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         setReadStale(false);
       } catch (reason) {
         // 로그인이 만료됐거나 볼 권한이 없어졌으면 앞서 읽은 이메일·크레딧도 지운다. 401 은 토큰을 먼저 지우므로 연결이 바뀐 것으로 버리기 전에 본다
-        const denied = isHttpStatus(reason, 401, 403) && requestRef.current === requestId;
+        if (!isHttpStatus(reason, 401) && manageConnection.check) await manageConnection.check;
+        const denied = (isHttpStatus(reason, 401) || (isHttpStatus(reason, 403) && manageConnection.verified)) && requestRef.current === requestId;
         if (denied) { setData(null); creditRef.current = null; }
         else if (stale()) return newer();
         else if (dataRef.current) {
@@ -560,7 +568,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   useEffect(() => {
     void load();
     return () => { requestRef.current += 1; };
-  }, [load, reloadSignal]);
+  }, [load, reloadSignal, connected]);
 
   useEffect(() => {
     setMemberAdd(null);
@@ -572,6 +580,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     topupSourceRef.current = null;
     ownCreditRef.current = null;
     inlineDirtyRef.current.clear();
+    for (const grid of [quotaGrid, limitGrid, budgetGrid, recurringGrid]) grid.reset();
     setRetries([]);
     setCreditError("");
     setFolders({});
@@ -589,21 +598,24 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   useEffect(() => {
     const requestId = ++subRequestRef.current;
     const epoch = epochRef.current; // 저장이 걸리기 전에 떠난 조회는 버린다 — 저장이 끝나면 메인 표와 함께 다시 읽는다
-    const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
+    const from = identity();
     setSubsSettling(Boolean(mainSubs?.length) && savedRef.current);
     subsReadingRef.current = Boolean(mainSubs?.length);
     if (!mainSubs?.length) { setSubTables(null); return; }
-    const left = () => subRequestRef.current !== requestId || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken();
-    void Promise.allSettled(mainSubs.map((id) => manageApi.memberTable(id).catch((reason) => {
+    if (!manageConnection.verified) return; // 메인 표와 같다 — 확인되면(connected) 다시 읽는다
+    const left = () => !manageConnection.verified || subRequestRef.current !== requestId || from !== identity();
+    void Promise.allSettled(mainSubs.map((id) => manageApi.memberTable(id).catch(async (reason) => {
+      if (!isHttpStatus(reason, 401) && manageConnection.check) await manageConnection.check;
       // 실패한 서브는 다른 서브를 기다리지 않고 바로 못 읽음으로 — 그 사이 저장이 있었어도(실패에는 옛 값이 없다) 옛 역할 단추를 남기지 않는다
       // 로그인 만료(토큰이 먼저 지워져 left() 가 참이다)·권한 없음(서버가 계정으로 판정한다)은 메인 표처럼 통째로 지운다
-      if (subRequestRef.current === requestId && isHttpStatus(reason, 401, 403)) {
+      if (subRequestRef.current === requestId && (isHttpStatus(reason, 401) || (isHttpStatus(reason, 403) && manageConnection.verified))) {
         setData(null); creditRef.current = null;
         setError(isHttpStatus(reason, 401) ? LOGIN_EXPIRED : NO_ACCESS);
       }
       if (!left()) setSubTables((current) => [...(current ?? []).filter((sub) => sub.id !== id), { id, table: null, error: errorText(reason) }]);
       throw reason;
-    }))).then((settled) => {
+    }))).then(async (settled) => {
+      if (manageConnection.check) await manageConnection.check;
       if (left()) return;
       setSubsSettling(false);
       if (epochRef.current !== epoch || savingRef.current) return;
@@ -629,7 +641,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       // 새 서브를 그린 뒤에 푼다. 어긋난 것을 안 메인 표면, 메인을 새로 읽을 때까지 그 줄로도 보내지 않는다
       if (subRequestRef.current === requestId) subsReadingRef.current = outdatedMainRef.current === mainSubs;
     });
-  }, [mainSubs, subReload, rolesRead]);
+  }, [mainSubs, subReload, rolesRead, connected]);
 
   // 렌더 폴더는 프로젝트 시트를 열 때 활성 프로젝트마다 이 PC 설정을 읽는다(서브스페이스 폴더 창과 같은 API).
   const folderKey = sheet === "projects" && data && data.workspace_id === (workspaceId || null)
@@ -672,29 +684,37 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       }),
     });
   };
+  const droppedRef = useRef(""); // 저장 응답에서 빠진 사람 안내 — 뒤이은 다시 읽기의 안내가 덮지 않게
   const queue = useMemo(
     () =>
       createMutationQueue(
         async (errors) => {
+          const dropped = droppedRef.current && `${droppedRef.current} · `;
+          droppedRef.current = "";
           const conflict = errors.some((reason) => isHttpStatus(reason, 409));
-          const failed = conflict ? "다른 사람이 먼저 바꿨습니다." : `저장하지 못했습니다. ${errorDetail(errors[0])}`;
-          setNotice({ tone: "bad", text: conflict ? `${failed} 최신 값을 다시 읽었습니다.` : failed });
+          const failed = conflict ? `${dropped}다른 사람이 먼저 바꿨습니다.` : `${dropped}저장하지 못했습니다. ${errorDetail(errors[0])}`;
+          const text = conflict ? `${failed} 최신 값을 다시 읽었습니다.` : failed;
+          setNotice({ tone: "bad", text });
           showSavedCredit();
           await loadRef.current();
           if (readFailedRef.current) setNotice({ tone: "bad", text: `${failed} 최신 값도 다시 읽지 못했습니다.` });
+          else if (dropped) setNotice({ tone: "bad", text }); // 다시 읽은 표의 안내가 이름을 덮는다
         },
         async () => {
+          const dropped = droppedRef.current;
+          droppedRef.current = "";
           await loadRef.current();
-          if (!readFailedRef.current) return;
-          showSavedCredit();
-          setNotice({ tone: "bad", text: "저장했지만 최신 값을 다시 읽지 못했습니다." });
+          if (readFailedRef.current) {
+            showSavedCredit();
+            setNotice({ tone: "bad", text: dropped ? `${dropped} · 최신 값도 다시 읽지 못했습니다.` : "저장했지만 최신 값을 다시 읽지 못했습니다." });
+          } else if (dropped) setNotice({ tone: "bad", text: dropped });
         },
       ),
     [],
   );
 
   // 저장 한 건 — 걸 때와 끝날 때 epoch 를 올려 그 사이의 조회를 무효로 만든다.
-  const save = (operation: () => Promise<void>, retained?: { key: string; label: string; from?: string }) => {
+  const save = (operation: () => Promise<void>, retained?: { key: string; label: string; from?: string }, refused?: (reason: unknown) => void) => {
     if (!busyRef.current) setUnreadRoles((cells) => cells.map((cell) => ({ ...cell, failed: true })));
     epochRef.current += 1;
     savingRef.current += 1;
@@ -703,8 +723,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const from = retained?.from ?? readIdentityRef.current; // 다시 저장은 처음 고른 때의 연결로 본다
     void queue.enqueue(async () => {
       try {
-        if (from !== identity()) { setCreditBusy(false); setStatusBusy(false); setMemberAdd((current) => current && { ...current, saving: false }); } // 저장을 부르지 않으므로 그 안의 잠금 풀기도 여기서
-        requireIdentity(from);
+        if (from !== identity() || !manageConnection.verified) { setCreditBusy(false); setStatusBusy(false); setPlanningBusy(new Set()); setMemberAdd((current) => current && { ...current, saving: false }); } // 저장을 부르지 않으므로 그 안의 잠금 풀기도 여기서
+        try { requireIdentity(from); } catch (reason) { refused?.(reason); throw reason; } // 저장에 들어가지 못했다 — 칸의 실패 표시를 여기서
         await operation();
         if (retained) setRetries((current) => current.filter((retry) => retry.key !== retained.key));
       } catch (reason) {
@@ -717,11 +737,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     }).then(() => holdRoles(-1)); // 마지막 저장이면 다시 읽기까지 끝난 뒤다
   };
   const saveInline = (key: string, label: string, operation: () => Promise<void>) => save(operation, { key, label });
-  const saveCredit = async (source: CreditPlanSettings, body: CreditPlanSaveBody) => {
+  /** seen = 고치기 시작할 때 본 가장 새 번호. 내 저장 응답이 그보다 옛것이면 먼저 합치지 않는다 — 그 뒤 본 남의 값을 옛 값과 견주게 된다 */
+  const saveCredit = async (source: CreditPlanSettings, body: CreditPlanSaveBody, seen = source.plan.revision) => {
     // 창을 연 뒤나 다시 저장하기 전에 권한이 없어졌을 수 있다
     if (!dataRef.current?.caps.credit) throw new Error("크레딧을 바꿀 권한이 없어 보내지 않았습니다.");
     const own = ownCreditRef.current;
-    if (own && own.plan.revision > source.plan.revision) {
+    if (own && own.plan.revision > source.plan.revision && own.plan.revision >= seen) {
       const merged = mergeCreditPlan(source, body, own);
       if (!merged.changes.some((change) => change.conflict)) { source = own; body = merged.value; }
     }
@@ -841,11 +862,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const saveRecurring = (
     patch: { value?: number | null; auto?: boolean; period?: LimitPeriod; day?: number; date?: string },
     label: string,
-    accepted?: (value: number | null) => void,
+    changes?: CreditChange<CreditPlanSettings>[], // 금액 칸에서 왔을 때 — 고치기 시작한 때의 설정을 기준으로 보낸다
   ) => {
     if (!data || !inScope || !workspaceId || creditBusy || groupEditor) return false;
     if (patch.value != null && (!Number.isFinite(patch.value) || patch.value < 0)) return false;
-    const source = data.credit;
+    const source = changes ? changes[0].base : data.credit;
     if (!source) return false;
     const plan = source.plan;
     // 충전일(달 경계)을 옮기면 이번 주기(사용량·그룹 기간) 경계도 바뀐다 — 서브스페이스 크레딧 창과 같은 경고
@@ -855,7 +876,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     }
     const body = recurringEditBody(source, todayLocal(), patch);
     // 고른 칸이 저장 뒤 재조회 전까지 되돌아 보이지 않게(표시는 재조회 결과가 정한다)
-    setData((current) => current && { ...current, credit: { ...source, plan: {
+    if (!changes) setData((current) => current && { ...current, credit: { ...source, plan: {
       ...plan,
       ...(body.recurring_auto !== undefined ? { recurring_auto: body.recurring_auto } : {}),
       ...(body.recurring_period ? { recurring_period: body.recurring_period } : {}),
@@ -864,12 +885,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     } } });
     setCreditBusy(true);
     setCreditError("");
-    saveInline("recurring", `정기 크레딧: ${label}`, async () => {
+    const send = async () => {
       try {
-        const saved = await saveCredit(source, body);
-        accepted?.(saved.plan.recurring_topup ?? null);
+        await saveCredit(source, body);
+        if (changes) { showSavedCredit(); recurringGrid.saved(changes); }
         setNotice({ tone: "ok", text: patch.value === null && !data.console_limit ? "저장됨 · 정기 크레딧을 프로젝트 예산 한도 합으로" : `저장됨 · 정기 크레딧 (${label})` });
       } catch (reason) {
+        if (changes) recurringGrid.fail(changes, errorText(reason));
         setCreditError(isHttpStatus(reason, 409)
           ? "다른 곳에서 먼저 바꿨습니다. 최신 값을 읽었으니 다시 저장해 주세요."
           : `정기 크레딧을 저장하지 못했습니다. ${String(reason).replace(/^Error:\s*/, "")}`);
@@ -877,37 +899,64 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       } finally {
         setCreditBusy(false);
       }
-    });
+    };
+    if (changes) save(send, undefined, (reason) => recurringGrid.fail(changes, errorText(reason))); // 입력이 칸에 남아 있어 [저장]을 다시 누르면 된다
+    else saveInline("recurring", `정기 크레딧: ${label}`, send);
     return true;
   };
 
-  /** 사람별 몫 한 칸 저장 — 비우면(null) 그룹의 1인당 한도로 돌아간다.
-   *  소속은 건드리지 않는다(본문에 group_id 키를 싣지 않는다). */
-  const saveMemberQuota = (email: string, quota: number | null, accepted?: (value: number | null) => void) => {
-    if (!data || !inScope || !workspaceId || creditBusy || groupEditor) return false;
-    if (quota !== null && (!Number.isFinite(quota) || quota < 0)) return false;
-    const source = data.credit;
-    if (!source) return false;
+  /** 크레딧 설정 한 요청으로 보내는 열(멤버 할당·그룹 한도) — 모두 저장되거나 모두 안 된다. 실패하면 입력은 칸에 남는다.
+   *  그사이 남이 바꾼 칸은 충돌 창이 묻는다(`editedBaseline`). */
+  const saveCreditCells = (
+    grid: CreditGrid<CreditPlanSettings>,
+    changes: CreditChange<CreditPlanSettings>[],
+    what: string,
+    field: "quota" | "limit",
+    body: (source: CreditPlanSettings) => CreditPlanSaveBody,
+  ) => {
+    if (!data || !inScope || !workspaceId || creditBusy || groupEditor) return;
+    const source = editedBaseline(changes, field);
     setCreditBusy(true);
     setCreditError("");
-    saveInline(`quota:${email}`, `${email} 몫: ${quota ?? "자동"}`, async () => {
+    save(async () => {
       try {
-        const saved = await saveCredit(source, memberQuotaBody(source, email, quota));
-        accepted?.(saved.members.find((member) => member.email === email)?.quota ?? null);
-        setNotice({ tone: "ok", text: quota === null ? "저장됨 · 할당 크레딧을 자동으로" : "저장됨 · 할당 크레딧" });
+        const payload = body(source);
+        const missing = changes.filter(({ key }) => !(field === "limit" ? payload.groups?.some((group) => group.id === key) : payload.members?.some((member) => member.email === key)));
+        if (missing.length) throw new Error(`서버에서 지워진 항목입니다: ${missing.map(({ name }) => name).join(", ")}`);
+        const saved = await saveCredit(source, payload, Math.max(...changes.map(({ base }) => base.plan.revision)));
+        // 그사이 그룹에서 빠진 사람의 할당은 서버가 받지 않는다 — 저장됐다고 하지 않는다(다시 읽으면 그 칸이 없어지며 입력을 뺐다고 알린다)
+        const grouped = new Set(saved.members.filter((member) => member.group_id).map((member) => member.email.toLowerCase()));
+        const dropped = field === "quota" ? changes.filter(({ key, value }) => value !== null && !grouped.has(key.toLowerCase())) : [];
+        const kept = changes.length - dropped.length;
+        showSavedCredit();
+        grid.saved(changes.filter((change) => !dropped.includes(change)));
+        if (dropped.length) {
+          droppedRef.current = `${kept ? `저장됨 · ${what} ${kept}${grid.unit} · ` : ""}그룹에서 빠져 저장하지 못했습니다: ${dropped.map(({ name }) => name).join(", ")}`;
+          setNotice({ tone: "bad", text: droppedRef.current });
+        } else setNotice({ tone: "ok", text: `저장됨 · ${what} ${changes.length}${grid.unit}` });
       } catch (reason) {
+        grid.fail(changes, errorText(reason));
         setCreditError(isHttpStatus(reason, 409)
-          ? "다른 곳에서 먼저 바꿨습니다. 최신 값을 읽었으니 다시 저장해 주세요."
-          : `할당 크레딧을 저장하지 못했습니다. ${String(reason).replace(/^Error:\s*/, "")}`);
+          ? "다른 곳에서 먼저 바꿨습니다. 입력은 그대로 두었으니 확인하고 다시 저장해 주세요."
+          : `${what}을 저장하지 못했습니다. ${errorText(reason)}`);
         throw reason;
       } finally {
         setCreditBusy(false);
       }
-    });
-    return true;
+    }, undefined, (reason) => grid.fail(changes, errorText(reason)));
+  };
+  /** 사람별 할당 — 비우면(null) 그룹의 1인당 한도로 돌아간다. 소속은 건드리지 않는다(본문에 group_id 키를 싣지 않는다). */
+  const saveQuotas = (changes: CreditChange<CreditPlanSettings>[]) => saveCreditCells(quotaGrid, changes, "할당 크레딧", "quota",
+    (source) => memberQuotaBody(source, changes.map(({ key, value }) => ({ email: key, quota: value }))));
+  const saveLimits = (changes: CreditChange<CreditPlanSettings>[]) => {
+    // 한도를 없애면 이번 기간에 더한 추가 크레딧이 끝나고 되돌려도 살아나지 않는다
+    const ending = changes.filter(({ key, value, base }) => value === null && (hasActiveBoost(base, key) || (data?.credit && hasActiveBoost(data.credit, key))));
+    if (ending.length && !window.confirm(`${ending.map(({ name }) => name).join(", ")} 그룹의 한도를 바꿀까요?\n이번 기간에 더한 추가 크레딧의 적용이 끝납니다.`)) return;
+    const limits = new Map(changes.map(({ key, value }) => [key, value]));
+    saveCreditCells(limitGrid, changes, "그룹 한도", "limit", (source) => groupLimitsBody(source, limits));
   };
 
-  const saveGroupTerms = (groupId: string, monthlyLimit: number | null, limitPeriod: LimitPeriod, accepted?: (value: number | null) => void, limitMode?: LimitMode) => {
+  const saveGroupTerms = (groupId: string, monthlyLimit: number | null, limitPeriod: LimitPeriod, limitMode?: LimitMode) => {
     if (!data || !inScope || !workspaceId || creditBusy || groupEditor) return false;
     const current = data.groups.find((group) => group.id === groupId);
     if (!current || monthlyLimit !== null && (!Number.isInteger(monthlyLimit) || monthlyLimit < 0)) return false;
@@ -929,11 +978,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     setCreditError("");
     saveInline(`terms:${groupId}`, `${current.name} 한도: ${monthlyLimit ?? "∞"} (${limitPeriod}${limitMode ? ` · ${limitMode === "group" ? "그룹 전체" : "1인당"}` : ""})`, async () => {
       try {
-        const saved = await saveCredit(source, groupTermsBody(source, groupId, monthlyLimit, limitPeriod, limitMode));
-        accepted?.(saved.groups.find((group) => group.id === groupId)?.monthly_limit ?? null);
+        await saveCredit(source, groupTermsBody(source, groupId, monthlyLimit, limitPeriod, limitMode));
         setNotice({ tone: "ok", text: "저장됨 · 그룹 한도" });
       } catch (reason) {
-        if (monthlyLimit === null) accepted?.((creditRef.current ?? source).groups.find((group) => group.id === groupId)?.monthly_limit ?? null); // 빈 칸은 '제한 없음'으로 보인다 — 저장된 것처럼 남지 않게
         setCreditError(isHttpStatus(reason, 409)
           ? "다른 곳에서 먼저 바꿨습니다. 최신 값을 읽었으니 다시 저장해 주세요."
           : `그룹 한도를 저장하지 못했습니다. ${String(reason).replace(/^Error:\s*/, "")}`);
@@ -1238,26 +1285,17 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const planningDraft = (project: MemberTableData["projects"][number]): PlanningDraft => {
     const saved = planningEditsRef.current[project.id];
     if (saved) return saved;
-    const form: Planning = {
-      status: project.planning?.status || "active",
-      start_date: project.planning?.start_date || null,
-      due_date: project.planning?.due_date || null,
-      budget_credits: project.planning?.budget_credits ?? null,
-      budget_period: planningBudgetPeriod(project.planning),
-      archive_after_days: project.planning?.archive_after_days ?? 30,
-      note: project.planning?.note || null,
-    };
+    const form = planningForm(project.planning ?? {});
     return { baseline: project.planning ?? {}, form, budgetInput: planningBudgetInput(form), touched: {} };
   };
 
-  const editPlanning = (project: MemberTableData["projects"][number], patch: Partial<Planning>, budgetInput?: string) => {
+  const editPlanning = (project: MemberTableData["projects"][number], patch: Partial<Planning>) => {
     const current = planningDraft(project);
     const touched = { ...current.touched };
     for (const key of Object.keys(patch) as Exclude<keyof Planning, "project_id">[]) touched[key] = true;
-    if (budgetInput !== undefined) touched.budgetInput = true;
     setEdits((edits) => ({
       ...edits,
-      [project.id]: { ...current, form: { ...current.form, ...patch }, budgetInput: budgetInput ?? current.budgetInput, touched },
+      [project.id]: { ...current, form: { ...current.form, ...patch }, touched },
     }));
   };
 
@@ -1285,14 +1323,37 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           const latest = edits[projectId];
           const next = { ...edits };
           if (latest === draft) delete next[projectId];
-          else if (latest) next[projectId] = { ...latest, baseline: planning };
+          else if (latest) next[projectId] = movePlanningDraft(latest, planning, draft); // 저장하는 사이 또 고친 칸
           return next;
         });
+        budgetGrid.rebase(projectId, planning, planning.budget_credits ?? null);
         setNotice({ tone: "ok", text: `저장됨 · 프로젝트 설정 (${project.name})` });
       } finally {
         setPlanningBusy((busy) => { const next = new Set(busy); next.delete(projectId); return next; });
       }
     });
+  };
+  /** 예산 열 저장 — 프로젝트마다 따로 보낸다. 하나가 실패해도 나머지는 저장되고, 실패한 칸만 빨갛게 남는다. */
+  const saveBudgets = (changes: CreditChange<Planning>[]) => {
+    if (!data || !inScope || !canPlan) return;
+    setPlanningBusy((busy) => new Set([...busy, ...changes.map(({ key }) => key)]));
+    for (const change of changes) save(async () => {
+      try {
+        const result = validateProjectPlanning(change.base, change.value === null ? "" : String(change.value));
+        if (!result.planning) throw new Error(result.error);
+        const planning = await conflict.savePlanning(change.key, change.base, result.planning);
+        setData((current) => current ? { ...current, projects: current.projects.map((item) => item.id === change.key ? { ...item, planning } : item) } : current);
+        // 같은 줄의 다른 칸을 치는 중이면 방금 저장한 값 위에서 이어 간다
+        setEdits((edits) => edits[change.key] ? { ...edits, [change.key]: movePlanningDraft(edits[change.key], planning) } : edits);
+        budgetGrid.saved([change]);
+        setNotice({ tone: "ok", text: `저장됨 · 예산 크레딧 (${change.name})` });
+      } catch (reason) {
+        budgetGrid.fail([change], errorText(reason));
+        throw reason;
+      } finally {
+        setPlanningBusy((busy) => { const next = new Set(busy); next.delete(change.key); return next; });
+      }
+    }, undefined, (reason) => budgetGrid.fail([change], errorText(reason)));
   };
   const commitPlanning = (project: MemberTableData["projects"][number], patch: Partial<Planning>) => {
     editPlanning(project, patch);
@@ -1380,7 +1441,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         reject(reason);
         throw reason;
       }
-    });
+    }, undefined, reject); // 저장에 들어가지 못해도 창의 잠금을 푼다
   });
 
   const headBar = headAction ? <div className="usage-actions ws-panel-bar">{headAction}</div> : null;
@@ -1446,6 +1507,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     if (sheet === "members") return accountPass(row) && groupPass(row, filters.members.group);
     return matchesMemberQuery(row, query) && groupPass(row, filters.credits.group) && usagePass(usageOf(row));
   });
+  // 여러 칸 고르기·붙여넣기는 보이는 줄 차례를 따른다(넣을 수 없는 줄은 자리만 차지한다)
+  quotaOrder.current = rows.map((row) => (quotaGrid.cellOf(row.email) ? row.email : null));
+  limitOrder.current = data.groups.map((group) => group.id);
   // 메인 멤버·크레딧 시트 = 서브 관리 표 합본(Jay 2026-09-30 · 2026-12-22) — 서버가 서브 목록을 줄 때만(구서버는 종전 메인 표).
   // 줄 = 계정 하나. 멤버 시트는 한 줄 요약을 펼쳐 서브별로 보고, 크레딧 시트는 서브 값을 더한 한 줄을 펼쳐 서브별로 본다.
   const mainMemberSheet = sheet === "members" && Boolean(data.console_subs);
@@ -1533,6 +1597,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     if (query.trim() && !project.name.toLowerCase().includes(query.trim().toLowerCase())) return false;
     return !filters.projects.status || (project.planning?.status || "active") === filters.projects.status;
   });
+  budgetOrder.current = filteredProjects.map((project) => (budgetGrid.cellOf(project.id) ? project.id : null));
   // 보이는 프로젝트가 모두 서브스페이스 서브면 칸 이름도 서브스페이스 서브 표와 같게(다음 할당일 · 남은/할당 크레딧)
   const consoleColumns = filteredProjects.length > 0 && filteredProjects.every((project) => project.console_managed);
   const usedText = (used: MemberTableRow["usage"]) => (used?.credits ? <b>{credits(used.credits)}</b> : <span className="mtable-muted">{used ? credits(0) : "—"}</span>);
@@ -1633,15 +1698,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       <td><span className="mtable-chip mtable-charge-kind emergency">추가 크레딧</span></td>
       <td>{topupUseSelect(draft)}</td>
       <td>
-        <input
-          type="text"
-          inputMode="numeric"
-          aria-label="추가 크레딧"
-          disabled={creditBusy}
-          value={formatThousands(draft.creditsInput)}
-          placeholder="크레딧"
-          onChange={(event) => { const next = acceptThousands(event.target.value); if (next !== null) setTopup({ ...draft, creditsInput: next }); }}
-        />
+        <CreditInput aria-label="추가 크레딧" padTitle="추가 크레딧" placeholder="크레딧" disabled={creditBusy}
+          value={draft.creditsInput} onValue={(raw) => setTopup({ ...draft, creditsInput: raw })} />
       </td>
       <td>
         <div className="mtable-topup-note">
@@ -1968,7 +2026,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                   <PillSelect className={isSharedLimit(group) ? "mtable-use-shared" : ""} aria-label={`${group.name} 한도 방식`} value={group.limit_mode ?? "person"}
                     title={group.monthly_limit == null ? "한도를 정하면 고를 수 있습니다" : isSharedLimit(group) ? "모두 합쳐 이만큼 씁니다" : "한 사람마다 이만큼 씁니다"}
                     disabled={!canGroup || group.monthly_limit == null || creditBusy || Boolean(groupEditor)}
-                    onChange={(event) => saveGroupTerms(group.id, group.monthly_limit, group.limit_period ?? "month", undefined, event.target.value as LimitMode)}>
+                    onChange={(event) => saveGroupTerms(group.id, group.monthly_limit, group.limit_period ?? "month", event.target.value as LimitMode)}>
                     <option value="person">1인당</option>
                     <option value="group">그룹 전체</option>
                   </PillSelect>
@@ -1986,13 +2044,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                 </select>
               </td>
               <td className="num">
-                <GroupLimitInput
-                  label={group.name}
-                  value={group.monthly_limit}
-                  disabled={!canGroup || creditBusy || Boolean(groupEditor)}
-                  onCommit={(value, accepted) => saveGroupTerms(group.id, value, group.limit_period ?? "month", accepted)}
-                  onDirtyChange={(dirty) => { if (dirty) inlineDirtyRef.current.add(group.id); else inlineDirtyRef.current.delete(group.id); }}
-                />
+                <CreditGridCell grid={limitGrid} cellKey={group.id} placeholder="제한 없음" disabled={!canGroup || creditBusy || Boolean(groupEditor)} />
               </td>
               <td className="num">{credits(groupUsed(group))}<UsageBasis value={group.period_usage} /></td>
               <td className="num">{group.remaining === null ? (group.monthly_limit == null ? <span className="mtable-muted">제한 없음</span> : "—") : <span className={`credit-pct tone-${remainingTone(group.remaining, group.quota_total ?? null)}`}>{credits(group.remaining)}</span>}</td>
@@ -2018,6 +2070,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         </tbody>
       </table>
     </div>
+    {canGroup && data.groups.length ? <CreditGridBar grid={limitGrid} busy={creditBusy} offline={!connected} hint="칸을 끌면 여러 칸을 고릅니다" onSave={saveLimits} /> : null}
     <div className="mtable-table-summary" aria-label="그룹 요약">
       <div><span>그룹</span><strong>{data.groups.length}개</strong></div>
       <div><span>참가자</span><strong>{groupMemberTotal.toLocaleString()}명</strong></div>
@@ -2343,7 +2396,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                           </>}</td>
                         </> : <>
                         <td><select aria-label={`${project.name} 예산 주기`} value={planningBudgetPeriod(draft.form)} disabled={!canPlan || busy} onChange={(event) => commitPlanning(project, { budget_period: event.target.value as Planning["budget_period"] })}>{BUDGET_PERIOD_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></td>
-                        <td><div className="mtable-project-budget"><input className="num" type="text" inputMode="numeric" aria-label={`${project.name} 예산 크레딧`} placeholder="제한 없음" value={formatThousands(draft.budgetInput)} disabled={!canPlan || busy} onChange={(event) => { const next = acceptThousands(event.target.value); if (next !== null) editPlanning(project, {}, next); }} onBlur={() => queuePlanningSave(project.id)} onKeyDown={blurOnEnter} /></div></td>
+                        <td><CreditGridCell grid={budgetGrid} cellKey={project.id} placeholder="제한 없음" disabled={!canPlan || busy} /></td>
                         </>}
                         <td><input className="num" type="number" min={1} max={3650} aria-label={`${project.name} 작업 자동 보관 일수`} value={draft.form.archive_after_days ?? ""} disabled={!canPlan || busy} onChange={(event) => editPlanning(project, { archive_after_days: event.target.value ? Number(event.target.value) : null })} onBlur={() => queuePlanningSave(project.id)} onKeyDown={blurOnEnter} /></td>
                         <td><input type="text" aria-label={`${project.name} 메모`} placeholder="메모 없음" value={draft.form.note || ""} disabled={!canPlan || busy} onChange={(event) => editPlanning(project, { note: event.target.value })} onBlur={() => queuePlanningSave(project.id)} onKeyDown={blurOnEnter} /></td>
@@ -2372,6 +2425,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                 </tbody>
               </table>
             </div>
+            {canPlan && (budgetGrid.count > 0 || budgetOrder.current.some(Boolean)) ? <CreditGridBar grid={budgetGrid} busy={planningBusy.size > 0} offline={!connected} hint="칸을 끌면 여러 칸을 고릅니다" onSave={saveBudgets} /> : null}
             <div className="mtable-table-summary" aria-label="프로젝트 요약">
               <div><span>프로젝트</span><strong>{activeProjects.length}개{archivedCount ? ` · 보관 ${archivedCount}` : ""}</strong></div>
               <div><span>기간 설정</span><strong>{scheduledProjects}개</strong></div>
@@ -2551,16 +2605,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                         <div className="mtable-quota-line">
                         <BoostChip value={quotaOf(row.email)?.quota_boost} />
                         <LimitMark group={groupById.get(row.group_id)} />
-                        {isSharedLimit(groupById.get(row.group_id)) ? <span title="그룹 전체가 함께 쓰는 한도라 한 사람만 따로 정할 수 없습니다">{credits(baseOf(row.email))}</span> : <GroupLimitInput
-                          label={row.name}
-                          field="할당 크레딧"
-                          decimals
+                        {isSharedLimit(groupById.get(row.group_id)) ? <span title="그룹 전체가 함께 쓰는 한도라 한 사람만 따로 정할 수 없습니다">{credits(baseOf(row.email))}</span> : <CreditGridCell grid={quotaGrid} cellKey={row.email}
                           placeholder={baseOf(row.email) != null ? `${groupById.get(row.group_id)?.limit_mode ? "" : "그룹 "}${autoShareLabel(baseOf(row.email))}` : unlimitedOf(row) ? "제한 없음" : "그룹"}
-                          value={quotaOf(row.email)?.quota ?? null}
-                          disabled={!canGroup || !quotaSupported || creditBusy || Boolean(groupEditor)}
-                          onCommit={(value, accepted) => saveMemberQuota(row.email, value, accepted)}
-                          onDirtyChange={(dirty) => { if (dirty) inlineDirtyRef.current.add(row.email); else inlineDirtyRef.current.delete(row.email); }}
-                        />}
+                          disabled={!canGroup || !quotaSupported || creditBusy || Boolean(groupEditor)} />}
                         </div>
                       )}
                     </td>
@@ -2577,6 +2624,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
               </tbody>
             </table>
           </div>
+          {canGroup && quotaSupported ? <CreditGridBar grid={quotaGrid} busy={creditBusy} offline={!connected} hint="칸을 끌면 여러 칸을 고릅니다" onSave={saveQuotas} /> : null}
           <div className="mtable-section-head"><b>크레딧 기록</b><span>{consoleCredit ? "정기 크레딧(서브스페이스) · 전 기간 추가 크레딧" : "정기 크레딧 · 전 기간 추가 크레딧"}</span></div>
           {creditError && !groupEditor ? <div className="usage-error" role="alert">{creditError}</div> : null}
           <div className="mtable-scroll">
@@ -2629,16 +2677,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                       </div>
                     </td>
                     <td className="num mtable-quota-cell">
-                      <GroupLimitInput
-                        label="정기 크레딧"
-                        field="금액"
-                        decimals
-                        placeholder={consoleCredit ? "없음" : derivedTopup === null ? "예산 합계" : `예산 합계 ${credits(derivedTopup)}`}
-                        value={data.credit.plan.recurring_topup ?? null}
-                        disabled={recurring.lock || !quotaSupported}
-                        onCommit={(value, accepted) => saveRecurring({ value }, value === null ? "비움" : credits(value), accepted)}
-                        onDirtyChange={(dirty) => { if (dirty) inlineDirtyRef.current.add("recurring"); else inlineDirtyRef.current.delete("recurring"); }}
-                      />
+                      <CreditGridCell grid={recurringGrid} cellKey="recurring" disabled={recurring.lock || !quotaSupported}
+                        placeholder={consoleCredit ? "없음" : derivedTopup === null ? "예산 합계" : `예산 합계 ${credits(derivedTopup)}`} />
                     </td>
                     <td className="mtable-muted">
                       {consoleCredit
@@ -2676,6 +2716,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
               </tbody>
             </table>
           </div>
+          <CreditGridBar grid={recurringGrid} busy={creditBusy} offline={!connected} onSave={(changes) => saveRecurring({ value: changes[0].value }, changes[0].value === null ? "비움" : credits(changes[0].value), changes)} />
           {data.credit ? (
             <div className="mtable-table-summary" aria-label="충전 요약">
               <div><span>이번 주기</span><strong>{cycleRange}</strong></div>

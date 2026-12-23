@@ -1835,16 +1835,8 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 .mtable th.mtable-period-col, .mtable td.mtable-period-col { width: 76px; }
 .mtable td select.mtable-group-period { min-width: 0; text-align: right; text-align-last: right; }
 .mtable-group-period:hover:not(:disabled), .mtable-group-period:focus { border-color: var(--usage-line) !important; background: #111315 !important; outline: 0; }
-.mtable-group-limit, .mtable-project-budget { display: grid; grid-template-columns: minmax(72px, 1fr) auto; align-items: center; gap: 6px; }
-.mtable-group-limit input {
-  width: 100%; min-width: 72px; height: 28px; padding: 0 7px; border: 1px solid transparent; border-radius: 5px;
-  background: transparent; color: var(--text); font: inherit; font-size: 11.5px; text-align: right; box-sizing: border-box;
-}
-.mtable-group-limit input:hover:not(:disabled), .mtable-group-limit input:focus { border-color: var(--usage-line); background: #111315; outline: 0; }
-.mtable-group-limit span, .mtable-project-budget span { color: #b7bec8; font-size: 11px; font-style: normal; white-space: nowrap; }
 /* 개인별 사용량 표의 '몫' 칸 — 그룹 한도 칸과 같은 입력이지만 줄이 여럿이라 좁게 잡는다(빈 칸 = 자동 몫 안내). */
 .mtable-quota-cell { width: 148px; }
-.mtable-quota-cell .mtable-group-limit { grid-template-columns: minmax(64px, 1fr) auto; justify-content: end; }
 .mtable-project-table { min-width: 1520px; }
 .mtable-project-table .mtable-name { white-space: normal; }
 .mtable-project-table input.mtable-date-empty { color: #6d737c; }
@@ -1878,7 +1870,6 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 .mtable-project-table option.mtable-status-active { color: #5fd35f; }
 .mtable-project-table option.mtable-status-hold { color: #fb7185; }
 .mtable-project-table option.mtable-status-done { color: #ffcf33; }
-.mtable-project-budget input { min-width: 72px !important; }
 .mtable-project-table td:nth-child(8) input { min-width: 150px; }
 .mtable-topup-row td { height: 42px; padding: 5px 7px; }
 .mtable-topup-row input {
@@ -1922,11 +1913,6 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 .mtable-boost { margin-right: 8px; background: rgba(var(--accent-rgb),.16); color: var(--accent); }
 .mtable-quota-line { display: flex; align-items: center; justify-content: flex-end; }
 .mtable-quota-line .mtable-boost { flex: none; margin-right: auto; }
-/* 칸은 적힌 숫자만큼만 — 앞의 사람 표시가 숫자 바로 옆에 붙는다 */
-.mtable-quota-line .mtable-group-limit { display: block; margin-right: -5px; }
-.mtable-quota-line .mtable-group-limit input { width: 84px; min-width: 44px; max-width: 96px; padding: 0 4px; field-sizing: content; }
-@supports (field-sizing: content) { .mtable-quota-line .mtable-group-limit input { width: auto; } }
-.mtable-quota-line .mtable-group-limit input::placeholder { color: #b7bec8; opacity: 1; }
 .mtable-use-shared, .mtable-pick.mtable-use-shared { background: rgba(142,197,255,.18); border-color: transparent; color: #8ec5ff; }
 .mtable th.mtable-mode-col, .mtable td.mtable-mode-col { width: 150px; text-align: center; }
 .mtable-mode-col .mtable-pick { width: 104px; }

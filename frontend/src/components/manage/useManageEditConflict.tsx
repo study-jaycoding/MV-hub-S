@@ -80,7 +80,8 @@ function ConflictDialog({ prompt }: { prompt: Prompt }) {
   </div>;
 }
 
-export function useManageEditConflict() {
+/** beforeWrite = 보내기 직전(충돌을 고른 뒤 다시 보낼 때도) 부른다. 던지면 보내지 않는다. */
+export function useManageEditConflict(beforeWrite?: () => void) {
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const pending = useRef<((choices: MergeChoices | null) => void) | null>(null);
   useEffect(() => () => pending.current?.(null), []);
@@ -95,6 +96,7 @@ export function useManageEditConflict() {
     let base = baseline, body = initial;
     let retriedUnchanged = false;
     for (;;) {
+      beforeWrite?.();
       try { return await write(body); }
       catch (reason) {
         const detail = parseManageConflict<T>(reason);

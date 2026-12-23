@@ -342,16 +342,44 @@ it("이름이 같은 사람은 이메일로 구분하고, 일부만 적용 중�
   expect(mergeCreditPlan(settings(1, [shared]), { revision: 1, note: "새 메모" }, settings(2, [{ ...shared, use: { ...shared.use!, active_count: 2 } }])).changes.map((change) => change.path)).toEqual(["topups.t1.use"]);
 });
 
-it("한도 지우기가 실패하면 칸도 저장된 한도로 돌아온다", async () => {
+it("한도 지우기가 실패하면 입력을 남기고 그 칸을 표시하며, 되돌리기로 저장된 한도로 돌아온다", async () => {
   vi.stubGlobal("confirm", vi.fn(() => true));
   mocks.saveCreditPlan.mockRejectedValue(new HttpError(500, "fail"));
   await open(settings(3));
   await click(host.querySelector<HTMLButtonElement>('[role="tab"]')!);
   await type("Artist 크레딧 한도", "");
-  await act(async () => { host.querySelector('[aria-label="Artist 크레딧 한도"]')!.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+  await click(button("1개 저장"));
   await settle();
   expect(mocks.saveCreditPlan).toHaveBeenCalledOnce();
+  expect(host.querySelector(".credit-cell.failed .credit-cell-before")!.textContent).toBe("전 5,000");
+  await click(button("되돌리기"));
   expect(host.querySelector<HTMLInputElement>('[aria-label="Artist 크레딧 한도"]')!.value).toBe("5,000");
+});
+
+it("적용 중인 추가 크레딧이 있는 그룹의 한도 지우기를 취소하면 보내지 않고 입력을 남긴다", async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  await open(settings(3, [shared], { members: [member("a", "g1", 5000, 1000)] }));
+  await click(host.querySelector<HTMLButtonElement>('[role="tab"]')!);
+  await type("Artist 크레딧 한도", "");
+  await click(button("1개 저장"));
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(mocks.saveCreditPlan).not.toHaveBeenCalled();
+  expect(host.querySelector(".credit-cell.new .credit-cell-before")!.textContent).toBe("전 5,000");
+});
+
+it("그룹 배정 저장이 실패해 되돌아오면 그 사람의 할당 입력도 그대로 있다", async () => {
+  mocks.saveCreditPlan.mockRejectedValue(new HttpError(500, "fail"));
+  const credit = settings(3);
+  await open(credit);
+  await type("a 할당 크레딧", "700");
+  await click(host.querySelector<HTMLButtonElement>('[role="tab"]')!);
+  const select = [...host.querySelectorAll<HTMLSelectElement>('table[aria-label="멤버 관리"] tbody tr')].find((line) => line.textContent!.includes("a@x"))!.querySelector("select")!;
+  await act(async () => { select.value = ""; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  await settle();
+  expect(mocks.saveCreditPlan).toHaveBeenCalledOnce();
+  await click([...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((item) => item.textContent?.startsWith("크레딧"))!);
+  expect(host.querySelector<HTMLInputElement>('[aria-label="a 할당 크레딧"]')!.value).toBe("700");
 });
 
 it("그룹 편집 창도 추가 크레딧이 끝나면 먼저 묻는다", async () => {

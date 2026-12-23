@@ -13,6 +13,7 @@ import { ExportView } from "./manage/ExportView";
 import { WorkBoard } from "./manage/WorkBoard";
 import { PopupAuthPauseBanner } from "./app/AuthPauseBanner";
 import { getApiPause, subscribeApiPause } from "../lib/http";
+import { confirmLeaveCredits, creditsUnsaved } from "../lib/unloadGuard";
 
 type Tab = "dashboard" | "tasks" | "export";
 
@@ -61,6 +62,7 @@ export function ManageWindow() {
       if (workspacePinnedRef.current) return;
       // 다른 탭 로그아웃 뒤 멈춘 중 — 다른 계정의 로그인이 범위를 지워도 따라가지 않는다(작업표 초안 보존, Codex 4B 3차)
       if (getApiPause()) return;
+      if (creditsUnsaved()) return; // 관리 표에 모아 둔 크레딧 입력을 다른 창의 선택이 지우지 않게
       setWorkspaceId(loadManageWorkspaceScope().workspaceId);
     };
     window.addEventListener("storage", onStorage);
@@ -119,7 +121,7 @@ export function ManageWindow() {
           <button
             key={t.v}
             className={tab === t.v ? "on" : ""}
-            onClick={() => setTab(t.v)}
+            onClick={() => { if (t.v === tab || confirmLeaveCredits()) setTab(t.v); }}
           >
             {t.label}
           </button>

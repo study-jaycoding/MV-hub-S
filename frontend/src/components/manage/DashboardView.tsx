@@ -6,6 +6,7 @@ import { manageApi } from "../../lib/manageApi";
 import { projectApi } from "../../lib/projectApi";
 import { budgetPeriodLabel } from "../../lib/projectPlanning";
 import { consoleLimitView } from "../../lib/workspaceConsole";
+import { confirmLeaveCredits } from "../../lib/unloadGuard";
 import { loadManageWorkspaceScope } from "../../lib/manageWorkspaceScope";
 import { paginateUsageItems, USAGE_PAGE_SIZES } from "../../lib/usagePagination";
 import {
@@ -570,7 +571,7 @@ export function DashboardView({
     <button
       type="button"
       className={"usage-icon-button" + (tableShown ? " on" : "")}
-      onClick={() => setPanel(tableShown ? "console" : "table")}
+      onClick={() => { if (confirmLeaveCredits()) setPanel(tableShown ? "console" : "table"); }}
       title={tableShown ? "서브스페이스로 돌아가기" : "관리 표 — 멤버·그룹·프로젝트·크레딧을 표로 보고 고친다"}
       aria-label="관리 표"
       aria-pressed={tableShown}
@@ -853,17 +854,17 @@ export function DashboardView({
       <WorkspaceUsageDashboard
         reloadSignal={reloadSignal}
         workspaceId={workspaceId}
-        onWorkspaceIdChange={onWorkspaceIdChange}
+        onWorkspaceIdChange={onWorkspaceIdChange && ((id) => { if (id === workspaceId || confirmLeaveCredits()) onWorkspaceIdChange(id); })}
         scope={mine ? "mine" : "all"}
         contextKey={caps.contextKey}
         consoleOpen={workspaceShown}
-        onToggleConsole={canOpenConsole ? () => setPanel((open) => (open === "console" || open === "table" ? null : "console")) : undefined}
+        onToggleConsole={canOpenConsole ? () => confirmLeaveCredits() && setPanel((open) => (open === "console" || open === "table" ? null : "console")) : undefined}
         detailOpen={detailShown}
-        onToggleDetail={() => setPanel((open) => (open === "detail" ? null : "detail"))}
+        onToggleDetail={() => confirmLeaveCredits() && setPanel((open) => (open === "detail" ? null : "detail"))}
         tableSlot={workspaceShown ? (
           <div className="ws-panel">
             {tableShown
-              ? <MemberTable key={workspaceId || ""} workspaceId={workspaceId} reloadSignal={reloadSignal} headAction={tableButton} />
+              ? <MemberTable key={`${workspaceId || ""}|${caps.exportSessionKey ?? ""}`} workspaceId={workspaceId} reloadSignal={reloadSignal} headAction={tableButton} />
               : <WorkspaceConsole caps={caps} reloadSignal={reloadSignal} selectedId={workspaceId} onSelectedChange={(id) => onWorkspaceIdChange?.(id)}
                   workingId={loadManageWorkspaceScope().workspaceId} headAction={tableButton} />}
           </div>

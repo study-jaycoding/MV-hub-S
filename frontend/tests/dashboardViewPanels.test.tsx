@@ -7,6 +7,7 @@ import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DashboardView } from "../src/components/manage/DashboardView";
+import { holdUnload } from "../src/lib/unloadGuard";
 import type { ManageCaps } from "../src/lib/useManageCaps";
 
 const mocks = vi.hoisted(() => ({ summary: vi.fn(), projectSummary: vi.fn(), allProjectMembers: vi.fn(), visibleProjectMembers: vi.fn(), mounts: { count: 0 } }));
@@ -16,8 +17,8 @@ vi.mock("../src/components/manage/WorkspaceUsageDashboard", () => ({
   HoverMetric: ({ value, metric }: { value: number; metric: string }) =>
     <span>{Number(value.toFixed(1))}{metric.endsWith("duration") ? "s" : ""}</span>,
   HoverDetail: ({ children, detail }: { children: React.ReactNode; detail: React.ReactNode }) => <span>{children}<span data-hover-detail>{detail}</span></span>,
-  WorkspaceUsageDashboard: ({ contextKey, scope, tableSlot, onToggleConsole, onToggleDetail }: { contextKey?: string; scope: string; tableSlot?: React.ReactNode; onToggleConsole?: () => void; onToggleDetail?: () => void }) => (
-    <div data-context={contextKey} data-scope={scope}><button type="button" data-console onClick={onToggleConsole} /><button type="button" data-detail onClick={onToggleDetail} />{tableSlot}</div>
+  WorkspaceUsageDashboard: ({ contextKey, scope, tableSlot, onToggleConsole, onToggleDetail, onWorkspaceIdChange }: { onWorkspaceIdChange?: (id: string) => void; contextKey?: string; scope: string; tableSlot?: React.ReactNode; onToggleConsole?: () => void; onToggleDetail?: () => void }) => (
+    <div data-context={contextKey} data-scope={scope}><button type="button" data-console onClick={onToggleConsole} /><button type="button" data-detail onClick={onToggleDetail} /><button type="button" data-workspace onClick={() => onWorkspaceIdChange?.("b")} />{tableSlot}</div>
   ),
 }));
 vi.mock("../src/components/manage/console/WorkspaceConsole", () => ({
@@ -54,6 +55,25 @@ it("L3-1 요약이 오기 전에도 워크스페이스 판을 그리고, 워크�
   await render("b");
   expect(host.querySelector("[data-console-view]")).not.toBeNull();
   expect(mocks.mounts.count).toBe(1);
+});
+
+it("관리 표에 저장하지 않은 크레딧이 있으면 다른 판·워크스페이스로 가기 전에 묻고, 취소하면 그대로 있다", async () => {
+  const confirm = vi.fn(() => false), moved = vi.fn();
+  vi.stubGlobal("confirm", confirm);
+  await act(async () => { root.render(<DashboardView caps={caps} workspaceId="a" reloadSignal={0} onWorkspaceIdChange={moved} />); });
+  await settle();
+  await click("[data-console]");
+  holdUnload("member-credit", true);
+  try {
+    await click("[data-detail]");
+    await click("[data-workspace]");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(host.querySelector("[data-console-view]")).not.toBeNull();
+    expect(moved).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    await click("[data-workspace]");
+    expect(moved).toHaveBeenCalledWith("b");
+  } finally { holdUnload("member-credit", false); }
 });
 
 it("L3-4 상세를 읽는 중에 예약된 재조회는 그 사이 판을 닫으면 버린다(Codex 2라운드 A-4)", async () => {

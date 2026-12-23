@@ -15,13 +15,13 @@ import { UPSCALE_MODELS, upscaleModel } from "../../lib/upscaleModels";
 import { formatCredits } from "../../lib/formatCredits";
 import { CloseIcon, StepIcon } from "../common/ViewIcons";
 import { LimitMark } from "./LimitMark";
+import { CreditInput } from "./CreditInput";
 import { useManageEditConflict } from "./useManageEditConflict";
 import {
   draftFromSettings,
   draftMemberCount,
   formatThousands,
   mergeTopupsFromServer,
-  acceptThousands,
   newDraftGroup,
   newGroupId,
   hasActiveBoost,
@@ -166,15 +166,8 @@ export function GroupEditor({
           {!unlimited ? (
             <label className="credit-modal-field">
               <span>그룹 크레딧</span>
-              <div className="manage-budget-limit">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(limitInput)}
-                  placeholder="예: 5,000"
-                  maxLength={11}
-                  onChange={(event) => { const next = acceptThousands(event.target.value); if (next !== null) { setLimitInput(next); setError(""); } }}
-                />
+              <div className="manage-budget-limit credit-row">
+                <CreditInput value={limitInput} onValue={(raw) => { setLimitInput(raw); setError(""); }} padTitle="그룹 크레딧" placeholder="예: 5,000" maxLength={11} />
                 <em>크레딧</em>
                 <select
                   value={limitPeriod}
@@ -459,17 +452,8 @@ export function CreditPlanFields({
               return (
               <div className="credit-topup-row" key={topup.id}>
                 <input type="date" value={topup.day} aria-label="추가 크레딧 날짜" onChange={(event) => updateTopup(topup.id, { day: event.target.value })} />
-                <input
-                  className="settings-input"
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(topup.creditsInput)}
-                  placeholder="크레딧"
-                  aria-label="추가 크레딧"
-                  disabled={shared}
-                  title={shared ? sharedHint : undefined}
-                  onChange={(event) => { const next = acceptThousands(event.target.value); if (next !== null) updateTopup(topup.id, { creditsInput: next }); }}
-                />
+                <CreditInput value={topup.creditsInput} onValue={(raw) => updateTopup(topup.id, { creditsInput: raw })} padTitle="추가 크레딧"
+                  placeholder="크레딧" aria-label="추가 크레딧" disabled={shared} title={shared ? sharedHint : undefined} />
                 <input className="settings-input" value={topup.note} placeholder="메모 (선택)" aria-label="메모" onChange={(event) => updateTopup(topup.id, { note: event.target.value })} />
                 <button
                   type="button"
