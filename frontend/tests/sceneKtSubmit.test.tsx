@@ -154,6 +154,7 @@ it("늦게 읽힌 그림이 취소했거나 값이 바뀐 확인 창을 다시 �
   release = hold();
   await press("KT 생성 요청");
   await draw("nano_banana_3", SHOT.replace("shots/3", "shots/4")); // 읽는 사이 샷이 바뀜
+  await draw(); // 되돌려도 앞서 시작한 읽기는 버린다
   release(); await settle();
   expect([opened(), sent.length]).toEqual([false, 0]);
   await press("KT 생성 요청");

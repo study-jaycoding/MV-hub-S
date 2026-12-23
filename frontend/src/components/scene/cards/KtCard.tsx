@@ -167,14 +167,13 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
   // 창이 떠 있는 동안 값이 바뀌면 닫는다 — 본 값과 다른 값이 나가지 않게
   if (asking !== null && asking.fingerprint !== fingerprint) setAsking(null);
   // 그림을 읽는 동안 값이 바뀌거나 카드가 사라지면 늦게 온 그림은 버린다
-  const live = useRef("");
-  useEffect(() => { live.current = fingerprint; return () => { live.current = ""; }; }, [fingerprint]);
-  const reading = useRef<{ fingerprint: string } | null>(null);
+  const reading = useRef<object | null>(null);
+  useEffect(() => () => { reading.current = null; }, [fingerprint]);
   const ask = async () => {
     if (!real) return setAsking({ fingerprint });
-    if (reading.current?.fingerprint === fingerprint) return;
-    const mine = reading.current = { fingerprint };
-    const late = () => reading.current !== mine || live.current !== fingerprint;
+    if (reading.current) return;
+    const mine = reading.current = {};
+    const late = () => reading.current !== mine;
     try {
       const blob = await readKtImage(inputs);
       if (late()) return;
