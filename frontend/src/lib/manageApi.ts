@@ -265,16 +265,17 @@ export const manageApi = {
     ),
   // 완료본 렌더폴더 저장 — 완료 작업의 최종본만 물리 저장(멱등). saved/skipped/errors 반환.
   //  folderPath 를 주면 그 폴더(하위 포함)의 저장 대상만(폴더 우클릭 '최종 경로로 저장'). 없으면 프로젝트 전체.
-  //  kind: final(기본 — 최종본) · shared(공유 중·최종 아님 → 컷 폴더의 shared/) · all(둘 다).
+  //  kind: final(기본 — 최종본) · shared(공유 중·최종 아님 → 컷 폴더의 shared/) · update(프로젝트 최종만).
   previewEditFinal: (project_id: string, folder_path: string, timeline_id?: string) =>
     jsonFetch<EditPreview>("/api/resolve/edit-final/preview", {
       method: "POST", body: jsonBody({ project_id, folder_path, timeline_id }),
     }),
-  saveEditFinal: (project_id: string, folder_path: string, view: EditPreview, keys: string[]) =>
-    jsonFetch<{ results: EditResult[]; edit_session?: string }>("/api/resolve/edit-final", {
+  saveEditFinal: (project_id: string, folder_path: string, view: EditPreview, keys: string[], releases: string[] = []) =>
+    jsonFetch<{ results: EditResult[]; edit_session?: string; release_warning?: string }>("/api/resolve/edit-final", {
       method: "POST",
       body: jsonBody({
         project_id, folder_path, timeline_id: view.timeline_id, resolve_project_id: view.resolve_project_id,
+        release: Object.fromEntries((view.releases ?? []).filter(item => releases.includes(item.key)).map(item => [item.key, item.proof])),
         preview: view.preview, keys, proofs: Object.fromEntries(view.items.map(item => [item.key, item.proof])),
       }),
     }),
@@ -283,7 +284,7 @@ export const manageApi = {
     jsonFetch<Pick<SaveFinalsStatus, "permissions"> & { targets?: unknown }>(
       withQuery("/api/manage/save-finals/targets", { project_id: projectId, permissions_only: "true" }),
     ),
-  saveFinals: (projectId: string, folderPath?: string, kind?: SaveFinalsKind | "all",
+  saveFinals: (projectId: string, folderPath?: string, kind?: SaveFinalsKind | "update",
     selection?: { keys: string[]; edit_session: string }) =>
     jsonFetch<SaveFinalsResult>(
       withQuery("/api/manage/save-finals", {
@@ -293,7 +294,7 @@ export const manageApi = {
       }),
       { method: "POST", ...(selection ? { body: jsonBody(selection) } : {}) },
     ),
-  // 비교 — 프로그램이 원하는 집합(최종+공유) vs 이 PC 의 렌더 폴더. 읽기만 한다.
+  // 비교 — 프로젝트 최종 vs 이 PC 의 렌더 폴더. 읽기만 한다.
   saveFinalsCompare: (projectId: string) =>
     jsonFetch<SaveFinalsCompare>(withQuery("/api/manage/save-finals/compare", { project_id: projectId })),
   // 미러 — 없는 것을 저장하고, 폴더에만 남은 우리 파일을 격리 폴더로 옮긴다. confirm = 사용자가 확인 창에서 본 목록(서버는 그 교집합만 옮긴다).
@@ -539,6 +540,9 @@ export interface EditPreview {
   timeline_id: string;
   timelines: { id: string; name: string }[];
   items: { key: string; proof: string; filename: string; folder_path: string; compound: boolean }[];
+  releases?: { key: string; proof: string; filename: string; folder_path: string }[];
+  final_folders?: string[];
+  release_warning?: string;
   already: number;
   excluded: number;
   outside: number;
@@ -547,7 +551,7 @@ export interface EditPreview {
   other_project: number;
 }
 
-export type EditResult = { key: string; filename?: string; status: "changed" | "skipped" | "failed" | "unknown" | "not_run" };
+export type EditResult = { key: string; filename?: string; release?: boolean; status: "released" | "stale" | "changed" | "skipped" | "failed" | "unknown" | "not_run" };
 
 export interface SaveFinalsTarget {
   job_id?: string | null;
@@ -572,6 +576,7 @@ export interface SaveFinalsCompareItem {
 }
 
 export interface SaveFinalsCompare {
+  final_only?: boolean;
   shared_supported: boolean;
   to_add: SaveFinalsCompareItem[]; // 프로그램에는 있는데 폴더에 없다
   extra: SaveFinalsCompareItem[]; // 폴더에만 남은 우리 파일(이름 규칙 + 각인 일치)

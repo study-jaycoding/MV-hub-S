@@ -195,7 +195,7 @@ def test_review(hub, who, action, command):
 
 @pytest.mark.parametrize("global_role", ["admin", "product_manager", "production_director", "member"])
 @pytest.mark.parametrize("role", [None, "creator", "supervisor", "project_manager", "other:project_manager"])
-def test_export_matrix_matches_command(hub, global_role, role):
+def test_export_matrix_matches_command(hub, global_role, role, monkeypatch, tmp_path):
     hub.become((global_role, role))
     manages = global_role in ("admin", "product_manager")
     reviews = global_role == "admin" or role in ("supervisor", "project_manager")
@@ -209,6 +209,24 @@ def test_export_matrix_matches_command(hub, global_role, role):
                                            {"project_id": "p1", "folder_path": "A/01"})
     check(hub, edits, "POST", "/api/share/commands", json=command)
     assert bool(repo.get_generation("g1")["is_final"]) == edits
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO generation(id,worker_id,creator_uid,prompt,status,created_at,project_id,folder_path,"
+                     "job_id,workspace_scope,workspace_id,is_final) "
+                     "VALUES('old','me','u_owner','t','done','2026-01-01','p1','A/01','old-job','team','ws',1)")
+        conn.execute("INSERT INTO share(id,generation_id,shared_by) VALUES('old-share','old','me')")
+        conn.execute("UPDATE generation SET is_final=1 WHERE id='g1'")
+    check(hub, edits, "GET", "/api/share/edit-finals", params={"project_id": "p1"})
+    release = share_commands.build_command(uuid4().hex, "old-job", "edit_release", repo.get_generation("old"),
+        {"project_id": "p1", "folder_path": "A/01", "generation_id": "old", "replacement_id": "g1"})
+    release["db_generation"] = hub.get("/api/share/capabilities").json()["db_generation"]
+    check(hub, edits, "POST", "/api/share/commands", json=release)
+    assert bool(repo.get_generation("old")["is_final"]) != edits
+    monkeypatch.setattr(manage, "_render_for_sync", lambda pid: tmp_path)
+    path = "/api/manage/save-finals"
+    check(hub, edits or manages, "GET", path + "/compare", params={"project_id": "p1"})
+    for kind in ("update", "all"):
+        check(hub, edits or manages, "POST", path, params={"project_id": "p1", "kind": kind})
+    check(hub, manages, "POST", path + "/mirror", params={"project_id": "p1"}, json={"confirm": []})
 
 
 @ROLES
@@ -226,8 +244,9 @@ def test_edit_save_file_save_and_screen_answers(hub, who):
         assert answer.json()["permissions"] == {"manage": bool(manages), "final": bool(finals), "edit": bool(edits)}
     ids = hub.get("/api/projects/my-finalize-roles").json()["project_ids"]
     assert bool({"*", "p1"} & set(ids)) == bool(reviews)
-    if not manages:
+    if not (manages or edits):
         check(hub, False, "GET", "/api/manage/save-finals/compare", params={"project_id": "p1"})
+    if not manages:
         check(hub, False, "POST", "/api/manage/save-finals/mirror", params={"project_id": "p1"}, json={"confirm": []})
         check(hub, False, "POST", "/api/manage/save-finals", params={"project_id": "p1", "kind": "shared"})
     if not finals:

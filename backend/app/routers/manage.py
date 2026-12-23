@@ -1724,6 +1724,8 @@ def export_permissions(request, pid):
 
 
 def _require_export(perms, kind):
+    if kind in {"compare", "update", "all"} and perms["edit"]:
+        return
     if not perms["final" if kind == "final" else "manage"]:
         raise HTTPException(403, "이 프로젝트의 저장 권한이 없습니다")
 
@@ -1825,22 +1827,25 @@ def _save_finals_facts(project_id: str, kind: str = "final") -> tuple[list[dict]
     return _save_finals_targets_facts(project_id, kind), False
 
 
+def _shared_path(folder: Path) -> bool:
+    return any(part.casefold() == project_folders.SHARED_SUBFOLDER.casefold() for part in folder.parts)
+
+
 def _save_finals_scan(project_id: str, render: Path) -> dict:
-    """프로그램이 원하는 집합(최종+공유)과 이 PC 에서 보이는 렌더 폴더를 견준다 — **읽기만** 한다(비교·미러 공용).
+    """프로그램이 원하는 집합(최종)과 이 PC 에서 보이는 렌더 폴더를 견준다 — **읽기만** 한다(비교·미러 공용).
     · to_add  프로그램에는 있는데 폴더에 없다
-    · extra   폴더에만 남은 **우리 파일** — 이름이 저장본 꼴(번호 이름 `…_<share|fin>_<번호>` 또는 옛 이름 `<컷>_<gen 앞 12자>`)이고, 각인이 우리 것(hub 표식)이며
+    · extra   폴더에만 남은 **우리 파일** — 이름이 저장본 꼴(번호 이름 `…_fin_<번호>` 또는 옛 이름 `<컷>_<gen 앞 12자>`)이고, 각인이 우리 것(hub 표식)이며
               옛 이름이면 각인의 gen_id 가 그 이름과 맞고,
               **이 PC 의 대장이 그 생성물을 이 프로젝트로 바로 그 경로에 저장했다고 기억한다**(다른 PC 가 저장한 파일은 그 PC 에서 정리한다)
     · unknown 그 밖의 파일(사람이 넣은 것·각인 없는 것) — 세기만 하고 절대 건드리지 않는다
     훑는 범위는 대상 목적지의 폴더와 이 PC 대장에 남은 옛 저장 자리뿐이다(렌더 루트 전체를 재귀로 훑지 않는다 —
     격리 폴더 `_mvhub_removed`·잠금 폴더 `_mvhub_sync` 는 그래서 절대 잡히지 않는다).
-    공유 쪽 조회가 실패하면 전체를 실패시킨다 — 반쪽 집합으로 '남은 것'을 잘못 세면 미러가 멀쩡한 파일을 치운다."""
+    공유 폴더는 옛 저장 대장에 남아 있어도 열거하지 않는다."""
     root = render.resolve()  # safe_dest 가 돌려주는 경로와 같은 꼴(매핑 드라이브는 UNC 로 풀린다)
     facts, server_outdated = _save_finals_facts(project_id)
     if server_outdated:
         raise HTTPException(status_code=400, detail="공유 서버 업데이트가 필요합니다(완료본 저장 API 없음)")
-    shared_facts, shared_outdated = _save_finals_facts(project_id, "shared")
-    facts = [*facts, *shared_facts]
+    facts = [item for item in facts if not _shared_path(Path(item.get("folder_path") or ""))]
     ledger = repo_manage.export_dest_paths([t["gen_id"] for t in facts])
     to_add: list[dict] = []
     blocked: list[dict] = []
@@ -1875,7 +1880,7 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
         recorded = ledger.get(t["gen_id"])
         if dest_state == "saved" and (not recorded or Path(recorded) != dest):
             found.append((t["gen_id"], str(dest)))  # 폴더에는 있는데 대장에 없다(다른 PC 가 저장)
-        elif dest_state == "missing" and recorded:
+        elif dest_state == "missing" and recorded and not _shared_path(Path(recorded).parent):
             lost.append(t["gen_id"])  # 대장에는 있는데 폴더에 없다(손으로 지웠거나 옮겨짐)
         if dest_state == "missing":
             to_add.append(item)
@@ -1886,7 +1891,7 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
             same += 1
     # 저장 대장을 실제 폴더에 맞춘다 — 탭을 열 때의 빠른 표시(대장만 봄)가 비교 한 번으로 정확해진다.
     for gen_id, dest_path in found:
-        repo_manage.record_export(gen_id, dest_path, project_id)
+        repo_manage.record_export(gen_id, dest_path, project_id, observed=True)
     repo_manage.forget_exports(lost, project_id)  # 경로는 옛 저장 자리로 남는다 — 컷 폴더가 바뀐 것이면 파일이 거기 그대로 있다
     # 이 PC 가 **이 프로젝트를 위해 바로 그 자리에 저장했다고 적어 둔** 파일만 '우리 파일(extra)'이 될 수 있다 — 각인에는 프로젝트가 없어서,
     # 각인·이름만 보면 같은 폴더에 있는 다른 프로젝트의 파일까지 옮긴다(2026-09-21 실측 A6). 증거 = (gen_id, 정확한 경로):
@@ -1907,7 +1912,8 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
     unknown = 0
     listed: dict[Path, set[str]] = {}  # 실제로 열거에 성공한 폴더 → 그 안의 이름(소문자)
     for folder in sorted(folders):
-        if not folder.is_dir() or not folder.is_relative_to(root):
+        if (not folder.is_relative_to(root) or _shared_path(folder.relative_to(root))
+                or not folder.is_dir() or folder.resolve() != folder):
             continue
         names = listed.setdefault(folder, set())
         for child in folder.iterdir():
@@ -1918,15 +1924,17 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
             # gen 이 없다) · 옛 이름 `<컷>_<gen 12자>`. 다빈치 파일(`…_davinci_…`)·작업물(`…_work_…`)은 저장본이 아니다 — 여기서
             # '우리 파일'이 될 수 없다(대장에도 없다). 꼴 판정은 export_names.saved_shape 한 곳(v2 로 읽히면 그 종류가 정한다).
             parsed = export_names.parse_numbered(child.name)
-            cut_rel = (folder.parent if folder.name == project_folders.SHARED_SUBFOLDER else folder).relative_to(root).as_posix()
-            numbered = export_names.saved_shape(child.name, cut_rel)
+            cut_rel = folder.relative_to(root).as_posix()
+            token = export_names.parse_v2(child.name, cut_rel)
+            numbered = export_names.saved_shape(child.name, cut_rel) and (
+                token[0] == "fin" if token else parsed is not None and parsed[1] == "fin")
             prefix = child.stem.rsplit("_", 1)[-1] if parsed is None and "_" in child.stem else ""
             # 각인은 이 PC 의 대장이 그 자리를 기억하는 파일만 읽는다 — 대장에 없는 파일은 어차피 '우리 파일'이 될 수 없다.
             stamp = file_stamp.read_stamp(child) if (numbered or len(prefix) == 12) and child in ours else {}
             stamped = file_stamp.gen_id_of(stamp)
             named = numbered or bool(stamped and stamped[:12] == prefix)
             if not sharing and stamped and named and stamp.get(file_stamp.KEY_HUB) == file_stamp.HUB_TAG and stamped not in blocked_ids and stamped in ours.get(child, ()):
-                extra.append({"gen_id": stamped, "kind": "shared" if folder.name == project_folders.SHARED_SUBFOLDER else "final",
+                extra.append({"gen_id": stamped, "kind": "final",
                               "folder_path": folder.relative_to(root).as_posix(), "filename": child.name, "_path": child})
             else:
                 unknown += 1
@@ -1935,7 +1943,7 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
     repo_manage.drop_old_exports([raw for raw, old in old_places if old.parent in listed and old.name.casefold() not in listed[old.parent]])
     # 이름은 넣지 않는다 — 이 사용자에게 안 보이는 프로젝트일 수 있다(코덱스 P2). 어느 프로젝트인지는 관리자가 렌더 폴더 설정에서 본다.
     cleanup_blocked = f"같은 렌더 폴더를 쓰는 다른 프로젝트가 {len(sharing)}개 있어 폴더에 남은 파일은 정리하지 않습니다(어느 파일이 어느 프로젝트의 것인지 가릴 수 없습니다)" if sharing else None
-    return {"shared_supported": not shared_outdated, "to_add": to_add, "extra": extra, "blocked": blocked, "same": same, "unknown": unknown,
+    return {"shared_supported": True, "final_only": True, "to_add": to_add, "extra": extra, "blocked": blocked, "same": same, "unknown": unknown,
             "cleanup_blocked": cleanup_blocked, "_root": root}
 
 
@@ -1955,7 +1963,7 @@ def _public_scan(scan: dict) -> dict:
 @router.get("/save-finals/compare")
 def save_finals_compare(project_id: str, request: Request):
     """비교 — 읽기만 한다(설계: docs/EXPORT_SYNC_DESIGN.md). 로컬 전용(_LOCAL_EXACT) — 디스크는 이 PC 의 것.
-    파일 이름·상태가 나가므로 프로젝트 관리 권한."""
+    최종 비교는 편집 저장 또는 관리 권한."""
     _require_export(export_permissions(request, project_id), "compare")
     return _public_scan(_save_finals_scan(project_id, _render_for_sync(project_id)))
 
@@ -2013,6 +2021,8 @@ def _mirror_move(scan: dict, confirm: list[dict], allow_many: bool) -> dict:
     now = time.time()
     chosen, recent = [], 0
     for e in scan["extra"]:
+        if e.get("kind", "final") != "final" or _shared_path(Path(e["folder_path"])):
+            continue
         if (e["folder_path"], e["filename"]) not in confirmed:
             continue
         if now - e["_path"].stat().st_mtime < _MIRROR_MIN_AGE_SEC:
@@ -2058,7 +2068,7 @@ def _mirror_move(scan: dict, confirm: list[dict], allow_many: bool) -> dict:
 
 @router.post("/save-finals/mirror")
 async def save_finals_mirror(project_id: str, body: MirrorIn, request: Request):
-    """미러 — ①없는 것 저장(최종 먼저) ②폴더에만 남은 우리 파일을 격리 폴더로 옮긴다. 로컬 전용(_LOCAL_EXACT).
+    """미러 — ①없는 최종만 저장 ②폴더에만 남은 우리 파일을 격리 폴더로 옮긴다. 로컬 전용(_LOCAL_EXACT).
     낡은 비교로 실행하지 않는다: 저장이 끝난 뒤 **다시 훑고**, 그 결과와 사용자가 확인한 목록의 교집합만 옮긴다."""
     async with _save_finals_lock(project_id):
         access = await asyncio.to_thread(_export_access, request, project_id, "mirror")
@@ -2066,26 +2076,16 @@ async def save_finals_mirror(project_id: str, body: MirrorIn, request: Request):
         # render.resolve() 는 NAS 왕복 — 인자로 두면 이벤트 루프에서 먼저 돈다(L2-3)
         lock, token = await to_thread_non_abandon(lambda: _nas_lock_acquire(render.resolve(), project_id))
         try:
-            first = await to_thread_non_abandon(_save_finals_scan, project_id, render)  # 공유를 못 읽으면 여기서 실패 — 아무것도 안 건드린다
-            if not first["shared_supported"]:
-                raise HTTPException(status_code=400, detail="공유 서버 업데이트가 필요합니다 — 공유 목록을 모르는 채로는 폴더를 정리하지 않습니다")
+            first = await to_thread_non_abandon(_save_finals_scan, project_id, render)
             # 정리가 남는 것보다 많으면 **저장하기 전에** 되묻는다(저장 뒤에 물으면 결과가 반쪽이 된다).
             confirmed = {(str(c.get("folder_path") or ""), str(c.get("filename") or "")) for c in body.confirm}
             asked = sum((e["folder_path"], e["filename"]) in confirmed for e in first["extra"])
             if asked > 5 and asked > first["same"] + len(first["to_add"]) and not body.allow_many:
                 raise HTTPException(status_code=409, detail=f"정리할 파일({asked}개)이 남는 파일({first['same'] + len(first['to_add'])}개)보다 많습니다. 비교 결과를 다시 확인한 뒤 진행하세요")
-            saved = {"saved": 0, "skipped": 0, "errors": []}
             run = _progress_start(project_id, "mirror", access)
             try:
-                books = export_names.Books(render)
-                for kind in final_export.KINDS:
-                    if _cancelled(run):
-                        break
-                    part = await _save_finals_locked(project_id, request, render, None, kind, run, books)
-                    saved["saved"] += part["saved"]
-                    saved["skipped"] += part["skipped"]
-                    saved["errors"] += part["errors"]
-                    _progress_tally(run, saved)
+                saved = await _save_finals_locked(project_id, request, render, None, "final", run)
+                _progress_tally(run, saved)
             finally:
                 _progress_end(run)
             if _cancelled(run):
@@ -2576,7 +2576,7 @@ async def _place_export(
     if state == "conflict":
         return "error", _DEST_CONFLICT
     if state == "saved":  # 멱등 — 이미 저장됨(사용자가 지웠으면 다시 저장한다 — 자기치유)
-        await to_thread_non_abandon(repo_manage.record_export, gen_id, str(path), project_id)
+        await to_thread_non_abandon(repo_manage.record_export, gen_id, str(path), project_id, observed=True)
         if ident is not None:
             await to_thread_non_abandon(_link_export_keys, books, folder_path, ident)
         await to_thread_non_abandon(_heal_done_mark, books, kind, folder_path, gen_id, ident, path)
@@ -2626,7 +2626,10 @@ async def _place_export(
             await to_thread_non_abandon(_unlink_quiet, tmp)
         if again == "conflict":
             return "error", _DEST_CONFLICT
-    await to_thread_non_abandon(repo_manage.record_export, gen_id, str(dest), project_id)
+    if again == "written":
+        await to_thread_non_abandon(repo_manage.record_export, gen_id, str(dest), project_id)
+    else:
+        await to_thread_non_abandon(repo_manage.record_export, gen_id, str(dest), project_id, observed=True)
     return ("saved" if again == "written" else "skipped"), None
 
 
@@ -2774,7 +2777,7 @@ def _export_selection(items: list[dict], folder_path: Optional[str], keys: Optio
 @router.post("/save-finals")
 async def save_finals(
     project_id: str, request: Request, folder_path: Optional[str] = None,
-    kind: Literal["final", "shared", "all"] = "final",
+    kind: Literal["final", "shared", "all", "update"] = "final",
     body: Optional[SaveFinalsSelection] = None,
 ):
     """완료 작업의 최종본만 렌더 폴더 경로 구조 그대로 물리 저장(멱등).
@@ -2789,24 +2792,12 @@ async def save_finals(
 
         run = _progress_start(project_id, kind, access)  # ★잠금을 잡은 뒤에 — 기다리던 다음 요청이 앞 실행의 기록을 덮지 않게
         try:
-            kinds = final_export.KINDS if kind == "all" else (kind,)
-            total: dict = {"saved": 0, "skipped": 0, "errors": []}
-            books = export_names.Books(render)
-            for one in kinds:  # 최종 먼저 — 공유→최종이 된 컷의 최종본이 먼저 자리 잡는다
-                if _cancelled(run):
-                    break
-                try:
-                    selection = {"keys": set(body.keys)} if body is not None else {}
-                    part = await _save_finals_locked(project_id, request, render, folder_path, one, run, books, **selection)
-                except HTTPException as e:
-                    # all 에서 한 종류가 통째로 막혀도(예: 구서버라 공유 불가) 이미 저장한 쪽의 결과를 잃지 않는다(코덱스 P1).
-                    if kind != "all":
-                        raise
-                    part = {"saved": 0, "skipped": 0, "errors": [{"gen_id": f"({one})", "reason": str(e.detail)}]}
-                total["saved"] += part["saved"]
-                total["skipped"] += part["skipped"]
-                total["errors"] += part["errors"]
-                _progress_tally(run, total)
+            # all은 옛 완료 탭의 업데이트 요청이다. 공유 저장은 명시적인 shared로만 허용한다.
+            target_kind = "shared" if kind == "shared" else "final"
+            selection = {"keys": set(body.keys)} if body is not None else {}
+            total = await _save_finals_locked(project_id, request, render, folder_path, target_kind, run,
+                                              export_names.Books(render), **selection)
+            _progress_tally(run, total)
             return {**total, "cancelled": _cancelled(run)}
         finally:
             _progress_end(run)  # 요청이 끊겨도(탭 닫기) 기록이 '진행 중'으로 남지 않게
@@ -2817,11 +2808,17 @@ async def _save_finals_locked(
     run: Optional[dict] = None, books: Optional[export_names.Books] = None,
     *, keys: Optional[set[str]] = None,
 ):
-    # 번호 이름 장부 — 저장 한 번(종류 둘) 동안 폴더별로 한 번만 읽는다. v2 장부는 종류와 무관한 한 벌이라 부르는 쪽이 넘겨 같이 쓴다.
+    # 번호 이름 장부는 저장 한 번 동안 폴더별로 한 번만 읽는다.
     books = books or export_names.Books(render)
+
+    def selected(items):
+        if run and run.get("kind") in {"mirror", "all", "update"}:
+            items = [item for item in items if not _shared_path(Path(item.get("folder_path") or ""))]
+        return _export_selection(items, folder_path, keys)
+
     if _proxy.proxying():
         facts, server_outdated = await to_thread_non_abandon(_save_finals_facts, project_id, kind)
-        facts = _export_selection(facts, folder_path, keys)
+        facts = selected(facts)
         if server_outdated:
             raise HTTPException(
                 status_code=400,
@@ -2862,7 +2859,7 @@ async def _save_finals_locked(
         return {"saved": saved, "skipped": skipped, "errors": errors}
 
     finals = await to_thread_non_abandon(final_export.finals_to_export, project_id, kind)
-    finals = _export_selection(finals, folder_path, keys)
+    finals = selected(finals)
     saved, skipped = 0, 0
     errors: list[dict[str, str]] = []
     ledger = await to_thread_non_abandon(repo_manage.export_dest_paths, [f["gen_id"] for f in finals])

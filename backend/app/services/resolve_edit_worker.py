@@ -47,12 +47,14 @@ def _timeline_steps(connect, timeline_id):
         return {"error": "다빈치에서 타임라인을 확인해 주세요"}
     direct, other, candidates = {}, {}, []
     compound = False
+    incomplete = False
     unknown = 0
     nested = set()
     for item, track_enabled in _tracks(timelines[selected]):
         yield
         clip = item.GetMediaPoolItem()
         if clip is None:
+            incomplete = True
             continue
         enabled = track_enabled and item.GetClipEnabled()
         if not isinstance(enabled, bool):
@@ -73,7 +75,7 @@ def _timeline_steps(connect, timeline_id):
             other[uid] = clip
         else:
             direct[uid] = desc
-    if compound:
+    try:
         # 꺼진 클립과 다른 타임라인에만 있는 클립도 Usage에 포함된다.
         for tid, timeline in timelines.items():
             if tid != selected:
@@ -82,6 +84,14 @@ def _timeline_steps(connect, timeline_id):
                     clip = item.GetMediaPoolItem()
                     if clip is not None:
                         other[_uid(clip)] = clip
+                    else:
+                        incomplete = True
+    except Exception:
+        # 다른 타임라인을 다 읽지 못하면 이미 확인한 직접 사용만 허용한다.
+        incomplete = True
+        compound = False
+    if compound:
+        incomplete = True  # 복합 클립 안의 사용 여부는 추정이다.
         pending = [project.GetMediaPool().GetRootFolder()]
         seen = set()
         while pending:
@@ -105,10 +115,13 @@ def _timeline_steps(connect, timeline_id):
                     if desc["file_path"] or desc.get("generation_id"):
                         candidates.append(desc)
     excluded = []
-    if candidates:
-        for clip in other.values():
-            yield
+    for clip in other.values():
+        yield
+        try:
             excluded.append(_describe(clip))
+        except Exception:
+            incomplete = True
+            candidates.clear()
     names = []
     for tid, timeline in timelines.items():
         yield
@@ -116,7 +129,7 @@ def _timeline_steps(connect, timeline_id):
     result = {"resolve_project_id": pid, "timeline_id": selected, "unknown": unknown, "nested": len(nested),
               "timelines": names,
               "direct": list(direct.values()), "compound": candidates,
-              "other": excluded}
+              "other": excluded, "incomplete": incomplete}
     end = manager.GetCurrentProject()
     if _uid(end) != pid or _uid(timelines[selected]) != selected:
         return {"error": "다빈치 프로젝트나 타임라인이 바뀌었습니다"}

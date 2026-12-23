@@ -7,6 +7,7 @@ import contextlib
 import hmac
 import json
 import secrets
+import sqlite3
 from datetime import datetime, timezone
 from typing import Annotated, Any, AsyncIterator, Literal
 
@@ -187,7 +188,8 @@ class EditPreviewIn(BaseModel):
 class EditFinalIn(EditPreviewIn):
     resolve_project_id: str = Field(min_length=1)
     timeline_id: str = Field(min_length=1)
-    keys: list[str] = Field(min_length=1)
+    keys: list[str]
+    release: dict[str, str] = Field(default_factory=dict)
     preview: str
     proofs: dict[str, str]
 
@@ -231,11 +233,13 @@ def _edit_items(body, request, scan, connection, current):
         rows.update(library.get_generations_batch(batch, request)["items"])
     counts = {"unknown": unknown, "excluded": 0, "outside": 0, "already": 0,
               "nested": scan["nested"], "other_project": other_project}
-    eligible = {}
+    eligible, existing = {}, {}
+    incomplete = bool(scan.get("incomplete") or scan["nested"] or unknown or None in blocked or scan["compound"])
     for key, (compound, path) in found.items():
         row = rows.get(key)
         if (not row or row.get("deleted") or row.get("project_id") != body.project_id
                 or (row.get("job_id") or row["id"]) != key):
+            incomplete = True
             counts["excluded"] += 1
             continue
         folder = (row.get("folder_path") or "").strip().strip("/")
@@ -245,13 +249,55 @@ def _edit_items(body, request, scan, connection, current):
             counts["excluded"] += 1
         elif row.get("is_final"):
             counts["already"] += 1
+            if not compound:
+                existing[key] = {"folder_path": folder, "id": row["id"], "revision": row.get("share_revision")}
         elif type(row.get("share_revision")) is int:
             eligible[key] = {"key": key, "compound": compound, "folder_path": folder,
                              "filename": path.replace("\\", "/").split("/")[-1] or key,
                              "revision": row["share_revision"], "id": row["id"]}
         else:
             raise HTTPException(409, "공유 서버 업데이트가 필요합니다")
-    return counts, eligible
+    used = {pair[1] for pair in pairs if pair and pair[0] == body.project_id}
+    return counts, eligible, existing, used, incomplete
+
+
+def _edit_releases(request, pid, rid, preview, eligible, existing, used, incomplete, caps):
+    from . import share
+
+    if caps.get("edit_release_v1") != 1:
+        return {}, "공유 서버 업데이트가 필요합니다"
+    warning = "사용 기록을 확인할 수 없어 이전 최종은 그대로 둡니다"
+    if incomplete:
+        return {}, warning
+    # 같은 컷에서 실제로 읽은 대체 항목과 그 버전도 확인에 묶는다.
+    replacements = {}
+    for key, item in {**eligible, **existing}.items():
+        if item["folder_path"]:
+            replacements.setdefault(item["folder_path"], []).append((key, item["id"], item["revision"], key in existing))
+    if not replacements:
+        return {}, None
+    try:
+        usage = resolve_usage.snapshot(project_id=pid, resolve_project_id=rid)
+        now = datetime.now(timezone.utc)
+        for report in usage["reports"]:
+            age = (now - datetime.fromisoformat(report["read_at"])).total_seconds()
+            if report["unknown_count"] or not 0 <= age <= 900:
+                return {}, warning
+        used.update(key for project, key in usage["keys"] if project == pid)
+        response = share.edit_finals(pid, request)
+        if response["incomplete"] is not False:
+            return {}, warning
+        candidates = {}
+        for item in response["items"]:
+            key, folder = item["key"], item["folder_path"]
+            if folder not in replacements or key in used or item["id"] in used:
+                continue
+            item["proof"] = _proof(preview, "release", key, item["id"], folder, item["revision"],
+                                   sorted(replacements[folder]))
+            candidates[key] = item
+        return candidates, None
+    except (HTTPException, OSError, RuntimeError, KeyError, ValueError, TypeError, sqlite3.Error):
+        return {}, warning
 
 
 def _edit_final(body, request, background=None):
@@ -296,13 +342,18 @@ def _edit_final(body, request, background=None):
         execute = isinstance(body, EditFinalIn)
         if execute and (body.resolve_project_id != rid or body.timeline_id != tid or body.preview != preview):
             raise HTTPException(409, "편집 대상이 바뀌었습니다. 다시 확인해 주세요")
-        counts, eligible = _edit_items(body, request, scan, connection, current)
+        counts, eligible, existing, used, incomplete = _edit_items(body, request, scan, connection, current)
+        releases, warning = _edit_releases(request, body.project_id, rid, preview, eligible, existing, used, incomplete, caps)
         current()
         for item in eligible.values():
             item["proof"] = _proof(preview, item["key"], item["id"], item["folder_path"], item["revision"], item["compound"])
         if not execute:
             return {**counts, "preview": preview, "timeline_id": tid, "resolve_project_id": rid,
-                    "timelines": scan["timelines"], "items": list(eligible.values())}
+                    "timelines": scan["timelines"], "items": list(eligible.values()),
+                    "releases": list(releases.values()), "release_warning": warning,
+                    "final_folders": sorted({item["folder_path"] for item in existing.values()})}
+        if not body.keys and not body.release:
+            raise HTTPException(400, "저장할 항목을 선택해 주세요")
         manage._render_for_sync(body.project_id)
         session = manage._edit_export_session(request, body.project_id)
         current()
@@ -328,10 +379,41 @@ def _edit_final(body, request, background=None):
             except HTTPException as exc:
                 stopped = exc.status_code in (401, 403) or exc.status_code >= 500
                 results.append({"key": key, "status": "unknown" if exc.status_code >= 500 else "failed"})
-            except (OSError, db.DatabaseEpochChanged):
+            except (OSError, sqlite3.Error, db.DatabaseEpochChanged):
                 stopped = True
                 results.append({"key": key, "status": "unknown"})
-        return {"results": results, "edit_session": session}
+        replacements = {item["folder_path"]: item["id"] for item in existing.values()}
+        for result in results:
+            if result["status"] == "changed":
+                item = eligible[result["key"]]
+                replacements[item["folder_path"]] = item["id"]
+        for key, proof in body.release.items():
+            item = releases.get(key)
+            result = {"key": key, "release": True, "status": "not_run"}
+            results.append(result)
+            if stopped:
+                continue
+            if not item or item["proof"] != proof:
+                result["status"] = "stale"
+                continue
+            folder = item["folder_path"]
+            if folder not in replacements:
+                continue
+            try:
+                current()
+                scope = {"project_id": body.project_id, "folder_path": folder, "generation_id": item["id"],
+                         "replacement_id": replacements[folder]}
+                share.edit_release(request, key, scope, item["revision"], caps["db_generation"])
+                result["status"] = "released"
+            except HTTPException as exc:
+                stopped = exc.status_code in (401, 403) or exc.status_code >= 500
+                result["status"] = "unknown" if exc.status_code >= 500 else "stale" if exc.status_code == 409 else "failed"
+                if exc.status_code == 422 or exc.detail == "공유 서버 업데이트가 필요합니다":
+                    warning = "공유 서버 업데이트가 필요합니다"
+            except (OSError, sqlite3.Error, db.DatabaseEpochChanged):
+                stopped = True
+                result["status"] = "unknown"
+        return {"results": results, "edit_session": session, "release_warning": warning if body.release else None}
 
 
 @router.post("/edit-final/preview")

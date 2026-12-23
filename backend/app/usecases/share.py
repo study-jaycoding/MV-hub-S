@@ -2,7 +2,7 @@
 import json
 import copy
 from ..db import get_connection
-from ..repo import share_commands as commands
+from ..repo import resolve_usage, share_commands as commands
 from ..repo.share import FinalGenerationUnpublishError, GenerationHoldStateError, ShareProjectRequired
 
 
@@ -54,13 +54,25 @@ def execute(load_actor, command, publication=None, *, changes=None):
             raise ShareCommandError("share_revision_conflict")
         if gen.get("deleted_at") or gen["status"] != "done":
             raise ShareCommandError("generation_not_ready")
-        if command["command_kind"] == "edit_finalize":
+        if command["command_kind"] in {"edit_finalize", "edit_release"}:
             params = command["parameters"]
             folder = (gen.get("folder_path") or "").strip().strip("/")
             if gen.get("project_id") != params["project_id"] or folder != params["folder_path"]:
                 raise ShareCommandError("edit_scope_changed")
             if not gen["shared"] or gen["is_held"]:
                 raise ShareCommandError("edit_not_eligible")
+            if command["command_kind"] == "edit_release":
+                other = commands.state(conn, params["replacement_id"])
+                pid = params["project_id"]
+                if (not gen["is_final"] or gen["id"] != params["generation_id"] or not folder
+                        or not other or other["id"] != params["replacement_id"] or other["id"] == gen["id"]
+                        or other["project_id"] != pid or (other["folder_path"] or "").strip().strip("/") != folder
+                        or not other["shared"] or not other["is_final"] or other["is_held"]
+                        or other["deleted_at"] or other["status"] != "done"
+                        or resolve_usage.edit_usage_uncertain(conn, pid)
+                        or resolve_usage.used_in_team(conn, pid, gen["id"])):
+                    raise ShareCommandError("edit_replacement_changed")
+                actor.authorize(other)
         skipped_deleted: list[str] = []
         accepted = set()
         try:

@@ -164,6 +164,8 @@ def as_role(scene, monkeypatch, role, delegated):
 
     def send(method, path, params=None, body=None, **kwargs):
         with patch.object(_proxy, "proxying", return_value=False), patch.object(deps, "AUTH_ENABLED", True), patch.object(manage, "AUTH_ENABLED", True):
+            if path == "/api/share/edit-finals":
+                return share.edit_finals(request=server, **params)
             if path == "/api/share/capabilities":
                 return share.share_capabilities()
             if path == "/api/manage/save-finals/targets":
@@ -218,11 +220,14 @@ def test_roles_at_both_ends(scene, monkeypatch, role, delegated):
         denied(lambda: preview(scene))
         denied(lambda: asyncio.run(manage.save_finals("p", req)))
     if not manager:
-        for kind in ("shared", "all"):
+        for kind in (["shared"] if can_edit else ["shared", "all", "update"]):
             denied(lambda: asyncio.run(manage.save_finals("p", req, kind=kind)))
-        denied(lambda: manage.save_finals_compare("p", req))
+        if can_edit:
+            assert manage.save_finals_compare("p", req)["final_only"]
+        else:
+            denied(lambda: manage.save_finals_compare("p", req))
         denied(lambda: asyncio.run(manage.save_finals_mirror("p", manage.MirrorIn(confirm=[]), req)))
-        for kind in ("shared", "all", "mirror"):
+        for kind in (["shared", "mirror"] if can_edit else ["shared", "all", "update", "mirror"]):
             run = manage._progress_start("p", kind)
             denied(lambda: asyncio.run(manage.save_finals_progress("p", req)))
             denied(lambda: asyncio.run(manage.save_finals_cancel("p", manage.SaveFinalsCancelIn(run=run["run"]), req)))
@@ -698,8 +703,8 @@ def test_edit_and_export_http_roles(scene, monkeypatch, role, delegated):
         assert response.status_code == (200 if can_edit else 403)
         assert bool(repo.get_generation("g0")["is_final"]) == can_edit
         path = "/api/manage/save-finals"
-        for kind in ("final", "shared", "all"):
-            allowed = role in ("admin", "product_manager") or (can_final and kind == "final")
+        for kind in ("final", "shared", "all", "update"):
+            allowed = role in ("admin", "product_manager") or (can_final and kind == "final") or (can_edit and kind in ("all", "update"))
             response = client.post(path, params={"project_id": "p", "folder_path": "no-files", "kind": kind})
             assert response.status_code == (200 if allowed else 403)
         run = manage._progress_start("p", "shared")
@@ -736,3 +741,129 @@ def test_switch_during_download_never_commits_file(scene, tmp_path, monkeypatch)
     assert out["cancelled"] and out["saved"] == 0
     assert not list(folder.glob("*.mp4")) and not list(folder.glob("*.part"))
     assert not manage.repo_manage.list_exports("p")
+
+
+def clean_edit(scene):
+    scene.video[:] = scene.video[:1]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET is_final=1 WHERE id IN ('g2','g4')")
+
+
+def checked_releases(view):
+    return {item["key"]: item["proof"] for item in view["releases"]}
+
+
+@pytest.mark.parametrize("delegated", [False, True])
+@pytest.mark.parametrize("case", ["replace", "already", "unchecked", "failed", "revision", "partial"])
+def test_edit_replaces_only_confirmed_unused_finals(scene, monkeypatch, delegated, case):
+    as_role(scene, monkeypatch, "production_director", delegated)
+    clean_edit(scene)
+    scene.body.folder_path = "A"  # g4는 범위 안이지만 사용한 것이 없는 컷, g2는 다른 타임라인에 있다.
+    with db.get_connection() as conn:
+        if case == "already":
+            conn.execute("UPDATE generation SET is_final=1 WHERE id='g0'")
+        if case == "partial":
+            conn.execute("UPDATE generation SET is_final=1 WHERE id='g3'")
+    view = preview(scene)
+    release = checked_releases(view)
+    assert set(release) == ({"job7", "job3"} if case == "partial" else {"job7"})
+    if case in ("revision", "partial"):
+        with db.get_connection() as conn:
+            conn.execute("UPDATE generation SET share_revision=share_revision+1 WHERE id='g7'")
+    if case == "failed":
+        monkeypatch.setattr(share, "edit_finalize", Mock(side_effect=HTTPException(409, "changed")))
+    result = execute(scene, view, [] if case == "already" else ["job0"],
+                     release={} if case == "unchecked" else release)
+    assert [r["status"] for r in result] == {
+        "replace": ["changed", "released"], "already": ["released"], "unchecked": ["changed"],
+        "failed": ["failed", "not_run"], "revision": ["changed", "stale"],
+        "partial": ["changed", "released", "stale"]}[case]
+    assert bool(repo.get_generation("g0")["is_final"]) == (case != "failed")
+    assert all(repo.get_generation(gid)["is_final"] for gid in ("g2", "g4"))
+    old = repo.get_generation("g7")
+    assert bool(old["is_final"]) == (case not in ("replace", "already"))
+    assert old["shared"] and not old["is_held"]
+    if case == "partial":
+        assert not repo.get_generation("g3")["is_final"]
+    if delegated and case == "replace":
+        assert [c["command_kind"] for c in scene.sent] == ["edit_finalize", "edit_release"]
+
+
+@pytest.mark.parametrize("case", ["unknown", "unreadable", "local", "stale", "team", "team_stale", "invisible", "other_failed", "nested"])
+def test_edit_keeps_previous_final_when_usage_uncertain(scene, monkeypatch, case):
+    as_role(scene, monkeypatch, "supervisor", False)
+    clean_edit(scene)
+    original = edit.read_edit_timeline
+    if case in ("unknown", "nested"):
+        monkeypatch.setattr(edit, "read_edit_timeline", lambda tid: {**original(tid), case: 1})
+    if case == "other_failed":
+        scene.project.GetTimelineByIndex(2).GetTrackCount = Mock(side_effect=RuntimeError)
+    if case == "unreadable":
+        monkeypatch.setattr(edit.resolve_usage, "snapshot", Mock(side_effect=OSError))
+    if case in ("local", "stale"):
+        edit.resolve_usage.replace("elsewhere", "Other", {("p", "job7" if case == "local" else "job3")}, 0, True, lambda: True)
+        if case == "stale":
+            with db.get_connection() as conn:
+                conn.execute("UPDATE resolve_usage_report SET read_at='2000-01-01T00:00:00+00:00'")
+    if case in ("team", "team_stale"):
+        with db.get_connection() as conn:
+            edit.resolve_usage.replace_team(conn, "pc", "test@example.invalid", "other", "p", 1, {"g7" if case == "team" else "g3"})
+            if case == "team_stale":
+                conn.execute("UPDATE resolve_usage_team_report SET read_at='2000-01-01T00:00:00+00:00'")
+    if case == "invisible":
+        visible = deps.can_view_generation_with_member_projects
+        monkeypatch.setattr(deps, "can_view_generation_with_member_projects",
+                            lambda req, row, projects=None: row["id"] != "g7" and visible(req, row, projects))
+    view = preview(scene)
+    assert not view["releases"]
+    assert execute(scene, view, ["job0"])[0]["status"] == "changed"
+    assert repo.get_generation("g7")["is_final"]
+
+
+def test_unrelated_stale_report_does_not_block_confirmed_cut(scene, monkeypatch):
+    as_role(scene, monkeypatch, "supervisor", False)
+    clean_edit(scene)
+    edit.resolve_usage.replace("other", "Other", {("q", "job7")}, 0, True, lambda: True)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE resolve_usage_report SET read_at='2000-01-01T00:00:00+00:00'")
+    assert set(checked_releases(preview(scene))) == {"job7"}
+
+
+def test_old_server_warns_but_still_marks_final(scene, monkeypatch):
+    as_role(scene, monkeypatch, "supervisor", True)
+    clean_edit(scene)
+    view = preview(scene)
+    caps = share.share_capabilities()
+    caps.pop("edit_release_v1")
+    monkeypatch.setattr(share, "share_capabilities", lambda: caps)
+    old = preview(scene)
+    assert not old["releases"] and "서버 업데이트" in old["release_warning"]
+    result = execute(scene, view, ["job0"], release=checked_releases(view))
+    assert [r["status"] for r in result] == ["changed", "stale"]
+    assert repo.get_generation("g7")["is_final"]
+    assert [c["command_kind"] for c in scene.sent] == ["edit_finalize"]
+
+
+@pytest.mark.parametrize("change", ["same", "different_cut", "not_final", "used", "unshared", "revision", "moved"])
+def test_server_refuses_arbitrary_edit_release(scene, monkeypatch, change):
+    as_role(scene, monkeypatch, "production_director", False)
+    clean_edit(scene)
+    caps = share.share_capabilities()
+    old = repo.get_generation("g7")
+    scope = {"project_id": "p", "folder_path": "A/01/c1", "generation_id": "g7",
+             "replacement_id": {"same": "g7", "different_cut": "g4", "not_final": "g0"}.get(change, "g2")}
+    cmd = share.ShareCommandIn(**share_commands.build_command("test", "job7", "edit_release",
+        {**old, "db_generation": caps["db_generation"]}, scope))
+    with db.get_connection() as conn:
+        if change == "used":
+            edit.resolve_usage.replace_team(conn, "pc", "test@example.invalid", "other", "p", 1, {"g7"})
+        if change == "unshared":
+            conn.execute("DELETE FROM share WHERE generation_id='g2'")
+        if change == "revision":
+            conn.execute("UPDATE generation SET share_revision=share_revision+1 WHERE id='g7'")
+        if change == "moved":
+            conn.execute("UPDATE generation SET folder_path='A/01/c2' WHERE id='g2'")
+    with pytest.raises(HTTPException) as error:
+        share.share_command(cmd, scene.request)
+    assert error.value.status_code == 409
+    assert repo.get_generation("g7")["is_final"]

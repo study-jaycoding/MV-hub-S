@@ -877,19 +877,23 @@ def final_export_sources(
         return result
 
 
-def record_export(gen_id: str, dest_path: str, project_id: Optional[str] = None) -> None:
+def record_export(gen_id: str, dest_path: str, project_id: Optional[str] = None, *, observed=False) -> None:
     """저장 대장에 기록(멱등) — 목적지 경로·시각 갱신. project_id 는 위임 모드 이력 조회의
     권위 키(팀원 생성물은 로컬 generation 조인이 불가) — 신코드는 항상 채운다."""
     with get_connection() as conn:
         _ensure_schema(conn)
+        # 발견만 한 파일은 이 PC의 저장 시각이 없다. 다시 발견해도 기존 저장 증거는 보존한다.
+        if observed and conn.execute("SELECT 1 FROM final_export WHERE gen_id=? AND dest_path=?",
+                                     (gen_id, dest_path)).fetchone():
+            return
         _note_old_exports(conn, "gen_id=? AND dest_path<>?", [gen_id, dest_path], project_id)  # 아래 UPSERT 가 옛 경로를 덮어쓴다
         conn.execute(
             "INSERT INTO final_export(gen_id, dest_path, project_id, exported_at) "
-            "VALUES(?,?,?, datetime('now')) "
+            "VALUES(?,?,?, CASE WHEN ? THEN '' ELSE datetime('now') END) "
             "ON CONFLICT(gen_id) DO UPDATE SET "
             "  dest_path=excluded.dest_path, exported_at=excluded.exported_at, "
             "  project_id=COALESCE(excluded.project_id, final_export.project_id)",
-            (gen_id, dest_path, project_id),
+            (gen_id, dest_path, project_id, observed),
         )
 
 
@@ -936,7 +940,7 @@ def _note_old_exports(conn, where: str, params: list, project_id: Optional[str])
     비교·미러가 찾을 단서(어느 폴더를 훑을지만 정한다). 프로젝트를 모르는 줄은 남기지 않는다(조회는 프로젝트로 한정)."""
     conn.execute(
         "INSERT OR IGNORE INTO final_export_old(dest_path, gen_id, project_id) "
-        f"SELECT dest_path, gen_id, COALESCE(project_id, ?) FROM final_export WHERE {where} AND COALESCE(project_id, ?) IS NOT NULL",
+        f"SELECT dest_path, gen_id, COALESCE(project_id, ?) FROM final_export WHERE exported_at<>'' AND {where} AND COALESCE(project_id, ?) IS NOT NULL",
         [project_id, *params, project_id],
     )
 
@@ -961,7 +965,7 @@ def export_places(project_id: str) -> tuple[list[tuple[str, str]], list[tuple[st
         _ensure_schema(conn)
         now = conn.execute(
             "SELECT fe.gen_id, fe.dest_path FROM final_export fe LEFT JOIN generation g ON g.id=fe.gen_id "
-            "WHERE (fe.project_id=?) OR (fe.project_id IS NULL AND g.project_id=? AND g.deleted_at IS NULL)",
+            "WHERE fe.exported_at<>'' AND ((fe.project_id=?) OR (fe.project_id IS NULL AND g.project_id=? AND g.deleted_at IS NULL))",
             (project_id, project_id),
         ).fetchall()
         old = conn.execute("SELECT gen_id, dest_path FROM final_export_old WHERE project_id=?", (project_id,)).fetchall()
