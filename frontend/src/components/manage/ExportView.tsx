@@ -1,7 +1,7 @@
 // 완료 탭 — 완료 작업의 최종본(★)만 렌더 폴더 경로 구조 그대로 물리 저장.
 // 프로젝트를 고르면 그 프로젝트의 렌더 폴더 연결 상태를 확인하고, 버튼으로 저장을 실행한다.
 // 저장은 로컬 전용(이 PC 디스크). 이미 저장된 건 건너뛴다(멱등).
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MediaPreview } from "../MediaPreview";
 import type { PreviewTarget } from "../../types";
 import { EditFinalDialog } from "./EditFinalDialog";
@@ -126,6 +126,12 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   const statusRequestRef = useRef(0);
   pidRef.current = pid;
   const outcomeProject = { pid, projectName: projects.find(p => p.pid === pid)?.name || pid };
+  // 계정·연결 변경은 ManageWindow의 key로 화면이 내려간다. 이전 요청은 다음 단계로 넘어가지 않는다.
+  const editActive = useRef(false);
+  useLayoutEffect(() => {
+    editActive.current = accountVerified;
+    return () => { editActive.current = false; };
+  }, [accountVerified]);
   const previousResultLabel = outcome && outcome.pid !== pid
     ? tr("{project} 작업 결과").replace("{project}", () => outcome.projectName)
     : undefined;
@@ -283,7 +289,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   const canExport = ready && !!renderPath && !status?.error;
   const canManage = canExport && (status?.permissions?.manage ?? true);
   const canFinal = canExport && (status?.permissions?.final ?? true);
-  const canEdit = ready && !!status?.edit_supported && !!status.permissions?.edit;
+  const canEdit = canFinal && !!status?.edit_supported && !!status.permissions?.edit;
   const displayKind = (item: SaveFinalsTarget) =>
     kindOf(item) === "final" ? "final" : usage.has(JSON.stringify([pid, item.job_id || item.gen_id])) ? "resolve" : "shared";
   const resultLabels = { changed: "최종 지정", skipped: "건너뜀", failed: "실패", unknown: "결과 확인 필요", not_run: "실행 안 함" };
@@ -446,20 +452,35 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
     }
   };
 
-  const onSave = async (kind: SaveFinalsKind | "all") => {
+  const onSave = async (kind: SaveFinalsKind | "all", edit?: { results: EditResult[]; session?: string }) => {
     if (!(kind === "final" ? canFinal : canManage)) return;
     const startedPid = pid;
+    const current = () => pidRef.current === startedPid && (!edit || editActive.current);
+    const summary = { ...outcomeProject, editResults: edit?.results };
+    const keys = edit?.results.filter(r => r.status === "changed").map(r => r.key);
     dropCompare(); // 저장하면 폴더가 달라진다 — 다시 비교해야 미러·업데이트가 켜진다
-    setBusy(true);
-    setOutcome(null);
+    setOutcome(edit ? summary : null);
     setErr(null);
+    if (keys && !keys.length) {
+      loadStatus(startedPid);
+      return;
+    }
+    setBusy(true);
     try {
-      const r = await manageApi.saveFinals(startedPid, kind === "all" ? undefined : folder || undefined, kind);
-      if (pidRef.current !== startedPid) return;
-      setOutcome({ ...outcomeProject, result: r });
-      loadStatus(startedPid); // 저장 후 대상·이력 갱신
-    } catch (e: any) {
-      if (pidRef.current === startedPid) setOutcome({ ...outcomeProject, error: String(e?.message || e) });
+      // 옛 로컬 허브는 목록을 무시하고 폴더 전체를 저장할 수 있다.
+      if (keys && !edit?.session) throw new Error(tr("허브를 업데이트한 뒤 다시 저장하세요"));
+      const r = keys && edit?.session
+        ? await manageApi.saveFinals(startedPid, folder || undefined, "final", { keys, edit_session: edit.session })
+        : await manageApi.saveFinals(startedPid, kind === "all" ? undefined : folder || undefined, kind);
+      if (current()) {
+        setOutcome({ ...summary, result: r });
+        loadStatus(startedPid);
+      }
+    } catch (e) {
+      if (current()) {
+        setOutcome({ ...summary, error: edit ? errorDetail(e) : String(e instanceof Error ? e.message : e) });
+        if (edit) loadStatus(startedPid); // 파일 저장이 실패해도 최종 지정은 남는다.
+      }
     } finally {
       setBusy(false);
     }
@@ -675,7 +696,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
                       · 정리 <b>{result.moved.length}</b>
                     </>
                   ) : null}
-                  {result.errors.length > 0 && (
+                  {(editResults || result.errors.length > 0) && (
                     <>
                       {" "}
                       · 오류 <b>{result.errors.length}</b>
@@ -701,16 +722,18 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
                 )}
               </div>
             )}
+            {editResults && outcomeError && <div className="export-result-line">
+              {tr("저장 확인 불가 · 건너뜀 확인 불가 · 요청 오류 1")}
+            </div>}
+            {editResults && (outcomeError || result?.cancelled || !!result?.errors.length) &&
+              <div className="export-hint">{tr("남은 파일은 최종 저장으로 다시 저장할 수 있습니다.")}</div>}
           </section>}
         </div>
 
         {editing && <EditFinalDialog key={JSON.stringify([pid, folder])} pid={pid} folder={folder} canSave={canEdit}
-          onClose={() => setEditing(false)} onSaved={results => {
-            if (pidRef.current !== pid) return;
+          onClose={() => setEditing(false)} onSaved={(results, session) => {
             setEditing(false);
-            if (results.length) setOutcome({ ...outcomeProject, editResults: results });
-            dropCompare();
-            loadStatus(pid);
+            if (pidRef.current === pid && editActive.current) void onSave("final", { results, session });
           }} />}
 
         {ask && ask.action !== "mirror" && (

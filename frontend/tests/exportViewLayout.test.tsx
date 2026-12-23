@@ -584,10 +584,20 @@ it("A/01만 정렬·표시·저장하고 프로젝트 개수와 업데이트는 
   expect(saveFinals).toHaveBeenLastCalledWith("p1", undefined, "all");
 });
 
-it("렌더 폴더가 없어도 참가자는 편집 저장을 열고 복합 후보를 직접 고른다", async () => {
-  status = { render_path: "", error: "미연결", permissions: member, edit_supported: true, history: [], targets: [] };
+it.each([["", null], ["R:/render", "접근 오류"]])("렌더 폴더가 없거나 오류면 편집 저장을 잠근다 (%s)", async (render_path, error) => {
+  status = { render_path, error, permissions: member, edit_supported: true, history: [], targets: [] };
+  await mount();
+  expect(button("편집 저장").disabled).toBe(true);
+  await act(async () => button("편집 저장").click());
+  expect(previewEditFinal).not.toHaveBeenCalled();
+  expect(saveEditFinal).not.toHaveBeenCalled();
+  expect(saveFinals).not.toHaveBeenCalled();
+});
+
+it("복합 후보를 직접 고르고 지정된 것만 이어서 저장한다", async () => {
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, history: [], targets: [] };
   previewEditFinal.mockResolvedValue(view);
-  saveEditFinal.mockResolvedValue({ results: [{ key: "direct", status: "changed" }] });
+  saveEditFinal.mockResolvedValue({ edit_session: "scope", results: [{ key: "direct", status: "changed" }] });
   await mount();
   await act(async () => { button("편집 저장").click(); });
   const inputs = [...host.querySelectorAll<HTMLInputElement>(".export-pick input")];
@@ -596,8 +606,9 @@ it("렌더 폴더가 없어도 참가자는 편집 저장을 열고 복합 후�
   await act(async () => { inputs[1].click(); });
   await act(async () => { host.querySelector<HTMLButtonElement>(".export-modal .export-edit-btn")!.click(); });
   expect(saveEditFinal).toHaveBeenCalledWith("p1", "", view, ["direct", "estimate"]);
-  expect(saveFinals).not.toHaveBeenCalled();
+  expect(saveFinals).toHaveBeenCalledWith("p1", undefined, "final", { keys: ["direct"], edit_session: "scope" });
   expect(host.textContent).toContain("최종 지정 1");
+  expect(host.textContent).toContain("저장 1 · 건너뜀 0 · 오류 0");
 });
 
 it("참가자는 최종만 내보내며 타임라인을 바꾸면 이전 체크로 저장할 수 없다", async () => {
@@ -644,7 +655,7 @@ it("중첩 타임라인과 다른 프로젝트 수를 표시하고 부분 성공
   status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, history: [], targets: [] };
   previewEditFinal.mockResolvedValue({ ...view, nested: 2, other_project: 3,
     items: [...view.items, { ...view.items[0], key: "bad", filename: "bad.mp4" }] });
-  saveEditFinal.mockResolvedValue({ results: [{ key: "direct", status: "changed" }, { key: "bad", status: "unknown" },
+  saveEditFinal.mockResolvedValue({ edit_session: "scope", results: [{ key: "direct", status: "changed" }, { key: "bad", status: "unknown" },
     { key: "estimate", status: "not_run" }] });
   await mount();
   await act(async () => { button("편집 저장").click(); });
@@ -654,14 +665,110 @@ it("중첩 타임라인과 다른 프로젝트 수를 표시하고 부분 성공
   await act(async () => { host.querySelectorAll<HTMLInputElement>(".export-pick input")[2].click(); });
   await act(async () => { host.querySelector<HTMLButtonElement>(".export-modal .export-edit-btn")!.click(); });
   expect(host.textContent).toContain("최종 지정 1");
+  expect(saveFinals).toHaveBeenCalledTimes(1);
+  expect(saveFinals).toHaveBeenCalledWith("p1", undefined, "final", { keys: ["direct"], edit_session: "scope" });
   expect(host.textContent).toContain("one.mp4 — 최종 지정");
   expect(host.textContent).toContain("bad.mp4 — 결과 확인 필요");
   expect(host.textContent).toContain("two.mp4 — 실행 안 함");
   expect(button("최종 저장").textContent).toContain("(1)");
 });
 
+it("대상 키는 본문으로만 보내며 기존 최종 저장은 본문이 없다", async () => {
+  const actual = await vi.importActual<typeof import("../src/lib/manageApi")>("../src/lib/manageApi");
+  const selection = { keys: Array.from({ length: 3000 }, (_, n) => "job-" + n), edit_session: "scope" };
+  const send = vi.fn().mockImplementation(async () => new Response('{"saved":0,"skipped":0,"errors":[]}'));
+  vi.stubGlobal("fetch", send);
+  await actual.manageApi.saveFinals("p1", "A/01", "final", selection);
+  const [url, request] = send.mock.calls[0];
+  expect(new URL(url, location.href).searchParams.get("folder_path")).toBe("A/01");
+  expect(url).not.toContain("job-");
+  expect(JSON.parse(request.body)).toEqual(selection);
+  await actual.manageApi.saveFinals("p1", "A/01", "final");
+  expect(send.mock.calls[1][1].body).toBeUndefined();
+});
+
+const confirmEdit = async () => {
+  await act(async () => button("편집 저장").click());
+  expect(host.textContent).toContain("최종으로 표시하고 파일까지 렌더 폴더에 저장합니다.");
+  await act(async () => host.querySelector<HTMLButtonElement>(".export-modal .export-edit-btn")!.click());
+};
+
+it.each([
+  ["failure", "저장 0 · 건너뜀 0 · 오류 1"], ["cancel", "취소됨"], ["offline", "연결 끊김"], ["old", "허브를 업데이트한 뒤 다시 저장하세요"],
+])("파일 저장이 끝나지 않아도 지정 결과와 재시도 안내를 보인다 (%s)", async (mode, message) => {
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, history: [], targets: [] };
+  previewEditFinal.mockResolvedValue(view);
+  saveEditFinal.mockResolvedValue({ edit_session: mode === "old" ? undefined : "scope", results: [{ key: "direct", status: "changed" }] });
+  if (mode === "offline") saveFinals.mockRejectedValue(new Error("연결 끊김"));
+  else saveFinals.mockResolvedValue({ saved: 0, skipped: 0, cancelled: mode === "cancel",
+    errors: mode === "failure" ? [{ gen_id: "direct", reason: "원본 없음" }] : [] });
+  await mount();
+  await confirmEdit();
+  expect(saveFinals).toHaveBeenCalledTimes(mode === "old" ? 0 : 1);
+  expect(host.textContent).toContain("최종 지정 1");
+  expect(host.textContent).toContain("남은 파일은 최종 저장으로 다시 저장할 수 있습니다.");
+  expect(host.textContent).toContain(message);
+  if (mode === "offline") expect(host.textContent).toContain("저장 확인 불가 · 건너뜀 확인 불가 · 요청 오류 1");
+});
+
+it("지정 뒤 기존 진행률과 취소를 사용한다", async () => {
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, history: [], targets: [] };
+  previewEditFinal.mockResolvedValue(view);
+  saveEditFinal.mockResolvedValue({ edit_session: "scope", results: [{ key: "direct", status: "changed" }] });
+  saveFinals.mockReturnValue(new Promise(() => {}));
+  await mount();
+  saveFinalsProgress.mockResolvedValue({ progress: { run: 10, kind: "final", total: 1, done: 1, running: true } });
+  await confirmEdit();
+  expect(host.querySelector(".export-progress")?.textContent).toContain("1 / 1");
+  await act(async () => host.querySelector<HTMLButtonElement>(".export-cancel")!.click());
+  expect(saveFinalsCancel).toHaveBeenCalledWith("p1", 10);
+});
+
+it.each(["project", "account"])("최종 지정 응답 전에 전환하면 저장을 시작하거나 결과를 붙이지 않는다 (%s)", async mode => {
+  projectList = [{ id: "p1", name: "One" }, { id: "p2", name: "Two" }];
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, history: [], targets: [] };
+  previewEditFinal.mockResolvedValue(view);
+  let finish!: (value: unknown) => void;
+  saveEditFinal.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  await mount();
+  await confirmEdit();
+  if (mode === "project") {
+    await act(async () => { workspaceProject().value = "p2"; workspaceProject().dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(workspaceProject().value).toBe("p2");
+  } else await act(async () => root.render(<ExportView key="other" />));
+  await act(async () => finish({ edit_session: "scope", results: [{ key: "direct", status: "changed" }] }));
+  expect(saveFinals).not.toHaveBeenCalled();
+  expect(host.textContent).not.toContain("최종 지정 1");
+});
+
+it("편집 저장이 모두 실패하면 항목별 결과를 남기고 최종 저장을 요청하지 않는다", async () => {
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, history: [], targets: [] };
+  previewEditFinal.mockResolvedValue(view);
+  saveEditFinal.mockResolvedValue({ edit_session: "scope", results: [{ key: "direct", status: "failed" }] });
+  await mount();
+  await confirmEdit();
+  expect(saveFinals).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("최종 지정 0");
+  expect(host.textContent).toContain("one.mp4 — 실패");
+});
+
+it("계정 전환 뒤 늦게 도착한 파일 저장 결과는 새 화면에 붙이지 않는다", async () => {
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, history: [], targets: [] };
+  previewEditFinal.mockResolvedValue(view);
+  saveEditFinal.mockResolvedValue({ edit_session: "scope", results: [{ key: "direct", status: "changed" }] });
+  let finish!: (value: unknown) => void;
+  saveFinals.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  await mount();
+  await confirmEdit();
+  expect(saveFinals).toHaveBeenCalledTimes(1);
+  await act(async () => root.render(<ExportView key="other" />));
+  await act(async () => finish({ saved: 1, skipped: 0, errors: [] }));
+  expect(host.textContent).not.toContain("최종 지정 1");
+  expect(host.querySelector(".export-result")).toBeNull();
+});
+
 it("편집 실행 중 상태 조회가 실패해도 실행 오류가 창에 남는다", async () => {
-  status = { render_path: "", error: null, permissions: member, edit_supported: true, history: [], targets: [] };
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, history: [], targets: [] };
   previewEditFinal.mockResolvedValue({ ...view, nested: 0, other_project: 0 });
   let fail!: (e: Error) => void;
   saveEditFinal.mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
@@ -713,6 +820,9 @@ it.each(["direct", "proxy"])("일시적인 계정 조회 실패 뒤에도 저장
   await refresh(4);
   expect(checks().map(input => input.checked)).toEqual([true, true]);
   expect(dialog?.querySelector<HTMLButtonElement>(".export-edit-btn")?.disabled).toBe(false);
+  saveEditFinal.mockResolvedValue({ edit_session: "same", results: [{ key: "direct", status: "changed" }] });
+  await act(async () => dialog!.querySelector<HTMLButtonElement>(".export-edit-btn")!.click());
+  expect(saveFinals).toHaveBeenLastCalledWith("p1", undefined, "final", { keys: ["direct"], edit_session: "same" });
   vi.mocked(api.me).mockRejectedValueOnce(new HttpError(401, "로그인 필요"));
   await refresh(5);
   expect(host.querySelector(".export-root")).toBeNull();
@@ -751,6 +861,7 @@ it.each(["saving", "choosing"])("공간 전환은 편집 저장 창의 응답과
   if (mode === "saving") {
     expect(checks().every(input => input.disabled)).toBe(true);
     await act(async () => finish({ results: [{ key: "direct", status: "failed" }, { key: "estimate", status: "unknown" }] }));
+    expect(saveFinals).not.toHaveBeenCalled();
     expect(deferredProjectResult()?.textContent).toContain("one.mp4 — 실패");
     expect(deferredProjectResult()?.textContent).toContain("two.mp4 — 결과 확인 필요");
   } else {
@@ -817,7 +928,7 @@ it("로그인 전에는 안내만 표시하고 저장 단추를 잠근다", asyn
 
 
 it("다른 폴더로 전환한 뒤 도착한 실행 결과는 새 편집 창에 붙이지 않는다", async () => {
-  status = { render_path: "", error: null, permissions: member, edit_supported: true, history: [], targets: [target("x", false, null)] };
+  status = { render_path: "R:/render", error: null, permissions: member, edit_supported: true, history: [], targets: [target("x", false, null)] };
   previewEditFinal.mockResolvedValue(view);
   let finish!: (result: unknown) => void;
   saveEditFinal.mockImplementation(() => new Promise(resolve => { finish = resolve; }));

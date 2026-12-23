@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import gzip
 import hashlib
+import hmac
 import itertools
 import json
 import logging
@@ -1718,9 +1719,8 @@ def export_permissions(request, pid):
             raise
         manage = False
     roles = rbac.parse_project_roles(project_roles_of(request, pid)) if AUTH_ENABLED else []
-    admin = not AUTH_ENABLED or rbac.has_global_cap(account_global_roles(request), "system")
-    return {"manage": manage, "final": manage or admin or bool(roles),
-            "edit": admin or rbac.has_any_project_role(roles, *rbac.REVIEW_ROLES)}
+    edit = not AUTH_ENABLED or rbac.can_edit_finalize(account_global_roles(request), roles)
+    return {"manage": manage, "final": manage or edit or bool(roles), "edit": edit}
 
 
 def _require_export(perms, kind):
@@ -2115,18 +2115,32 @@ class SaveFinalsCancelIn(BaseModel):
 
 
 def _worker_export_session():
-    if AUTH_ENABLED or not _proxy.proxying():
-        return None
     with active_account.transition_lock:
         identity = (active_account.account_key(), _proxy._connection_pair())
         return {"epoch": active_account.account_epoch(), "identity": hashlib.sha256(repr(identity).encode()).digest()}
 
 
-def _export_access(request, pid, kind):
-    session = _worker_export_session()
+_EDIT_EXPORT_SECRET = os.urandom(32)
+
+
+def _edit_export_session(request: Request, project_id: str) -> str:
+    # 계정·연결 원문은 돌려주지 않는다. 표시 직전과 저장 잠금을 얻은 뒤 같은 세션인지 비교한다.
+    account = (getattr(request.state, "account", None) or {}).get("email")
+    identity = (project_id, account, _worker_export_session())
+    return hmac.digest(_EDIT_EXPORT_SECRET, repr(identity).encode(), "sha256").hex()
+
+
+def _export_access(request, pid, kind, edit_session=None):
+    def session_or_none():
+        # 편집 직후에는 직접 모드도 파일 확정 직전까지 계정 전환을 검사한다.
+        return _worker_export_session() if edit_session is not None or (not AUTH_ENABLED and _proxy.proxying()) else None
+
+    session = session_or_none()
     permissions = export_permissions(request, pid)
     _require_export(permissions, kind)
-    if session != _worker_export_session():
+    if edit_session is not None and edit_session != _edit_export_session(request, pid):
+        raise HTTPException(409, "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요")
+    if session != session_or_none():
         raise HTTPException(403, "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요")
     return {"session": session, "permissions": permissions} if session else None
 
@@ -2735,24 +2749,43 @@ def _only_in_folder(items: list[dict], folder_path: Optional[str]) -> list[dict]
     return [it for it in items if _in_folder(it.get("folder_path"), fp)]
 
 
+class SaveFinalsSelection(BaseModel):
+    model_config = {"extra": "forbid"}
+    keys: list[str]
+    edit_session: Optional[str] = None
+
+
+def _export_selection(items: list[dict], folder_path: Optional[str], keys: Optional[set[str]]) -> list[dict]:
+    items = _only_in_folder(items, folder_path)
+    if keys is None:
+        return items
+    # 같은 키가 서로 다른 최종 두 건을 가리키면 손으로 고른 다른 최종까지 저장하지 않는다.
+    matches = {}
+    for item in items:
+        for key in {item["gen_id"], item.get("job_id")}:
+            if key and key in keys:
+                if key in matches:
+                    raise HTTPException(409, "저장할 생성물 번호가 겹칩니다")
+                matches[key] = item["gen_id"]
+    selected = set(matches.values())
+    return [item for item in items if item["gen_id"] in selected]
+
+
 @router.post("/save-finals")
 async def save_finals(
     project_id: str, request: Request, folder_path: Optional[str] = None,
     kind: Literal["final", "shared", "all"] = "final",
+    body: Optional[SaveFinalsSelection] = None,
 ):
     """완료 작업의 최종본만 렌더 폴더 경로 구조 그대로 물리 저장(멱등).
     로컬 전용(_proxy 로컬 목록) — render_root 는 이 PC 의 디스크(Z:\\…).
     위임 모드: 대상은 서버 targets(판정 권위), 바이트는 content 스트림으로 받아 이 PC 가 저장."""
+    if body is not None and kind != "final":
+        raise HTTPException(400, "생성물 목록은 최종 저장에만 사용할 수 있습니다")
     async with _save_finals_lock(project_id):
-        access = await asyncio.to_thread(_export_access, request, project_id, kind)
+        access = await asyncio.to_thread(_export_access, request, project_id, kind, body.edit_session if body else None)
         # 렌더 루트 판정(디스크·DB 접근)도 스레드로 — async 라우트 preflight 오프로드(R7 2-E).
-        state = await asyncio.to_thread(project_folders.render_root_state, project_id)
-        if state.get("error"):
-            raise HTTPException(status_code=400, detail=state["error"])
-        render_path = state.get("render_path")
-        if not render_path:
-            raise HTTPException(status_code=400, detail="렌더 폴더가 연결되지 않았습니다")
-        render = Path(render_path)
+        render = await asyncio.to_thread(_render_for_sync, project_id)
 
         run = _progress_start(project_id, kind, access)  # ★잠금을 잡은 뒤에 — 기다리던 다음 요청이 앞 실행의 기록을 덮지 않게
         try:
@@ -2763,7 +2796,8 @@ async def save_finals(
                 if _cancelled(run):
                     break
                 try:
-                    part = await _save_finals_locked(project_id, request, render, folder_path, one, run, books)
+                    selection = {"keys": set(body.keys)} if body is not None else {}
+                    part = await _save_finals_locked(project_id, request, render, folder_path, one, run, books, **selection)
                 except HTTPException as e:
                     # all 에서 한 종류가 통째로 막혀도(예: 구서버라 공유 불가) 이미 저장한 쪽의 결과를 잃지 않는다(코덱스 P1).
                     if kind != "all":
@@ -2781,12 +2815,13 @@ async def save_finals(
 async def _save_finals_locked(
     project_id: str, request: Request, render: Path, folder_path: Optional[str] = None, kind: str = "final",
     run: Optional[dict] = None, books: Optional[export_names.Books] = None,
+    *, keys: Optional[set[str]] = None,
 ):
     # 번호 이름 장부 — 저장 한 번(종류 둘) 동안 폴더별로 한 번만 읽는다. v2 장부는 종류와 무관한 한 벌이라 부르는 쪽이 넘겨 같이 쓴다.
     books = books or export_names.Books(render)
     if _proxy.proxying():
         facts, server_outdated = await to_thread_non_abandon(_save_finals_facts, project_id, kind)
-        facts = _only_in_folder(facts, folder_path)
+        facts = _export_selection(facts, folder_path, keys)
         if server_outdated:
             raise HTTPException(
                 status_code=400,
@@ -2827,7 +2862,7 @@ async def _save_finals_locked(
         return {"saved": saved, "skipped": skipped, "errors": errors}
 
     finals = await to_thread_non_abandon(final_export.finals_to_export, project_id, kind)
-    finals = _only_in_folder(finals, folder_path)
+    finals = _export_selection(finals, folder_path, keys)
     saved, skipped = 0, 0
     errors: list[dict[str, str]] = []
     ledger = await to_thread_non_abandon(repo_manage.export_dest_paths, [f["gen_id"] for f in finals])

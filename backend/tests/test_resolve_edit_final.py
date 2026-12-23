@@ -144,7 +144,7 @@ def test_read_worker_uses_isolated_job_and_never_imports(monkeypatch):
 
 def as_role(scene, monkeypatch, role, delegated):
     account = {"email": "test@example.invalid", "creator_uid": "tester",
-               "global_role": role if role in ("admin", "production_director") else "member"}
+               "global_role": role if role in ("admin", "product_manager", "production_director") else "member"}
     with db.get_connection() as conn:
         conn.execute("INSERT INTO account(email,creator_uid,global_role,password_hash,status) "
                      "VALUES(:email,:creator_uid,:global_role,'test','approved')", account)
@@ -193,22 +193,23 @@ def denied(action):
 
 
 @pytest.mark.parametrize("delegated", [False, True])
-@pytest.mark.parametrize("role", ["admin", "supervisor", "creator", "project_manager", "outsider", "production_director"])
+@pytest.mark.parametrize("role", ["admin", "supervisor", "creator", "project_manager", "outsider", "product_manager", "production_director"])
 def test_roles_at_both_ends(scene, monkeypatch, role, delegated):
     as_role(scene, monkeypatch, role, delegated)
     req = scene.request
-    participant = role in (*rbac.PROJECT_ROLES, "admin")
-    manager = role == "admin"  # 프로젝트 역할로는 관리 저장을 못 한다(Jay 2026-12-22)
+    can_final = role in (*rbac.PROJECT_ROLES, "admin", "product_manager", "production_director")
+    manager = role in ("admin", "product_manager")  # 프로젝트 역할로는 관리 저장을 못 한다(Jay 2026-12-22)
     reviewer = role in ("admin", "supervisor", "project_manager")
-    if participant:
+    can_edit = reviewer or role in ("product_manager", "production_director")
+    if can_final:
         perms = manage.save_finals_status("p", req)["permissions"]
-        assert perms == {"final": True, "edit": reviewer, "manage": manager}
-        if reviewer:
+        assert perms == {"final": True, "edit": can_edit, "manage": manager}
+        if can_edit:
             assert execute(scene, preview(scene), ["job0"])[0]["status"] == "changed"
         else:
             denied(lambda: preview(scene))
         if delegated:
-            assert [c["command_kind"] for c in scene.sent] == (["edit_finalize"] if reviewer else [])
+            assert [c["command_kind"] for c in scene.sent] == (["edit_finalize"] if can_edit else [])
         assert asyncio.run(manage.save_finals("p", req, "A/010", "final"))["errors"] == []
         run = manage._progress_start("p", "final")
         assert asyncio.run(manage.save_finals_progress("p", req))["progress"]["run"] == run["run"]
@@ -229,7 +230,7 @@ def test_roles_at_both_ends(scene, monkeypatch, role, delegated):
     with patch.object(_proxy, "proxying", return_value=False), patch.object(deps, "AUTH_ENABLED", True), patch.object(manage, "AUTH_ENABLED", True):
         if not reviewer:
             denied(lambda: share.finalize("g3", scene.server, BackgroundTasks()))
-        if not participant:
+        if not can_final:
             denied(lambda: manage.save_finals_content("g7", scene.server))
 
 
@@ -368,9 +369,7 @@ def test_delegated_change_after_preview_never_promotes(scene, monkeypatch, chang
     assert scene.sent == []
 
 
-@pytest.mark.parametrize("delegated", [True, False])
-def test_member_exports_only_selected_final_bytes(scene, tmp_path, monkeypatch, delegated):
-    as_role(scene, monkeypatch, "creator", delegated)
+def export_files(scene, tmp_path, monkeypatch, ids):
     render = tmp_path / "Render"
     render.mkdir()
     (render / "A" / "01" / "c1").mkdir(parents=True)
@@ -380,7 +379,7 @@ def test_member_exports_only_selected_final_bytes(scene, tmp_path, monkeypatch, 
     monkeypatch.setattr(manage.file_stamp, "stamp_file", Mock(return_value=True))
     with db.get_connection() as conn:
         conn.execute("UPDATE generation SET is_final=1 WHERE id='g4'")
-        for gid in ("g0", "g4", "g7"):
+        for gid in ids:
             (tmp_path / (gid + ".mp4")).write_bytes(gid.encode())
             conn.execute("INSERT INTO asset(id,generation_id,type,file_path) VALUES(?,?,'video',?)",
                          (gid, gid, "/media/" + gid + ".mp4"))
@@ -392,9 +391,118 @@ def test_member_exports_only_selected_final_bytes(scene, tmp_path, monkeypatch, 
             dest.write_bytes(response.path.read_bytes())
 
     monkeypatch.setattr(_proxy, "stream_download", download)
+    return render
+
+
+@pytest.mark.parametrize("delegated", [True, False])
+def test_member_exports_only_selected_final_bytes(scene, tmp_path, monkeypatch, delegated):
+    as_role(scene, monkeypatch, "creator", delegated)
+    render = export_files(scene, tmp_path, monkeypatch, ("g0", "g4", "g7"))
     out = asyncio.run(manage.save_finals("p", scene.request, "A/01", "final"))
     assert (out["saved"], out["errors"]) == (1, [])
     assert [f.read_bytes() for f in render.rglob("*.mp4")] == [b"g7"]
+
+
+@pytest.mark.parametrize("delegated", [True, False])
+def test_selected_edit_export_http(scene, tmp_path, monkeypatch, delegated):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    as_role(scene, monkeypatch, "production_director", delegated)
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO project(id,name,kind) VALUES('other','Other','team')")
+        conn.execute("UPDATE generation SET project_id='other', is_final=1 WHERE id='g2'")
+        conn.execute("UPDATE generation SET is_final=1, job_id=NULL WHERE id='g1'")
+    render = export_files(scene, tmp_path, monkeypatch, ("g0", "g1", "g2", "g3", "g4", "g7"))
+    app = FastAPI()
+    app.include_router(edit.router)
+    app.include_router(manage.router)
+
+    @app.middleware("http")
+    async def signed_in(request, call_next):
+        request.state.account = scene.request.state.account
+        return await call_next(request)
+
+    path = "/api/manage/save-finals"
+    params = {"project_id": "p", "folder_path": "A/01"}
+    with TestClient(app) as client:
+        view = preview(scene)
+        marked = client.post("/api/resolve/edit-final", json={
+            **scene.body.model_dump(), "resolve_project_id": view["resolve_project_id"],
+            "preview": view["preview"], "keys": ["job0"], "proofs": {i["key"]: i["proof"] for i in view["items"]}})
+        assert marked.status_code == 200, marked.text
+        assert marked.json()["results"] == [{"key": "job0", "status": "changed"}]
+        session = marked.json()["edit_session"]
+        assert not list(render.rglob("*.mp4"))  # 옛 앱의 표시만 하는 요청
+        for kind in ("shared", "all"):
+            assert client.post(path, params={**params, "kind": kind}, json={"keys": []}).status_code == 400
+        assert client.post(path, params=params, json={}).status_code == 422
+        assert client.post(path, params=params, json={"keys": []}).json() == {
+            "saved": 0, "skipped": 0, "errors": [], "cancelled": False}
+        assert manage._SAVE_PROGRESS["p"]["total"] == 0
+        selection = {"keys": ["job0", "job0", "g1", "job2", "job3", "job4"], "edit_session": session}
+        with patch.object(manage.active_account, "account_epoch", return_value=-1):
+            assert client.post(path, params=params, json=selection).status_code == 409
+        assert not list(render.rglob("*.mp4"))
+        result = client.post(path, params=params, json=selection)
+        assert result.json() == {"saved": 2, "skipped": 0, "errors": [], "cancelled": False}
+        assert manage._SAVE_PROGRESS["p"]["total"] == 2
+        assert sorted(f.read_bytes() for f in render.rglob("*.mp4")) == [b"g0", b"g1"]
+        assert client.post(path, params=params, json={"keys": ["g0"]}).json()["skipped"] == 1
+        assert client.post(path, params=params).json() == {
+            "saved": 1, "skipped": 2, "errors": [], "cancelled": False}
+        assert sorted(f.read_bytes() for f in render.rglob("*.mp4")) == [b"g0", b"g1", b"g7"]
+
+
+@pytest.mark.parametrize("state", [{"render_path": ""}, {"render_path": "fake", "error": "접근 오류"}])
+def test_no_mark_without_render(scene, monkeypatch, state):
+    view = preview(scene)
+    monkeypatch.setattr(manage.project_folders, "render_root_state", lambda pid: state)
+    with pytest.raises(HTTPException) as error:
+        execute(scene, view, ["job0"])
+    assert error.value.status_code == 400
+    assert not repo.get_generation("g0")["is_final"]
+
+
+def test_switch_during_selected_direct_copy(scene, tmp_path, monkeypatch):
+    as_role(scene, monkeypatch, "production_director", False)
+    render = export_files(scene, tmp_path, monkeypatch, ("g7",))
+    body = manage.SaveFinalsSelection(keys=["job7"], edit_session=manage._edit_export_session(scene.request, "p"))
+
+    def switch(*args):
+        monkeypatch.setattr(manage.active_account, "account_epoch", lambda: -1)
+        return True
+
+    monkeypatch.setattr(manage.file_stamp, "stamp_file", switch)
+    result = asyncio.run(manage.save_finals("p", scene.request, body=body))
+    assert result["cancelled"] and result["saved"] == 0
+    assert not list(render.rglob("*.mp4")) and not list(render.rglob("*.part"))
+    assert not manage.repo_manage.list_exports("p")
+
+
+@pytest.mark.parametrize("role", ["product_manager", "production_director"])
+def test_edit_command_rechecks_revoked_global_role(scene, monkeypatch, role):
+    as_role(scene, monkeypatch, role, False)
+    cmd = command()
+    with db.get_connection() as conn:
+        conn.execute("UPDATE account SET global_role='member' WHERE creator_uid='tester'")
+    denied(lambda: share.share_command(cmd, scene.request))
+    assert not repo.get_generation("g0")["is_final"]
+
+
+def test_old_permissions_take_precedence(scene, monkeypatch):
+    as_role(scene, monkeypatch, "production_director", True)
+    original = _proxy.proxy_json
+
+    def old_server(method, path, **kwargs):
+        if path == "/api/manage/save-finals/targets":
+            return {"permissions": {"manage": False, "final": False, "edit": False}, "targets": []}
+        return original(method, path, **kwargs)
+
+    monkeypatch.setattr(_proxy, "proxy_json", old_server)
+    denied(lambda: preview(scene))
+    denied(lambda: asyncio.run(manage.save_finals("p", scene.request, body=manage.SaveFinalsSelection(keys=["job7"]))))
+    assert not scene.sent
 
 
 def test_disabled_track_and_generator_are_not_sources(scene):
@@ -560,7 +668,7 @@ def test_offline_progress_and_cancel_are_bound_to_worker_run(scene, monkeypatch,
 
 
 @pytest.mark.parametrize("delegated", [False, True])
-@pytest.mark.parametrize("role", ["admin", "supervisor", "project_manager", "creator", "outsider", "production_director"])
+@pytest.mark.parametrize("role", ["admin", "supervisor", "project_manager", "creator", "outsider", "product_manager", "production_director"])
 def test_edit_and_export_http_roles(scene, monkeypatch, role, delegated):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -576,26 +684,27 @@ def test_edit_and_export_http_roles(scene, monkeypatch, role, delegated):
         request.state.account = scene.request.state.account
         return await call_next(request)
 
-    participant = role in (*rbac.PROJECT_ROLES, "admin")
+    can_final = role in (*rbac.PROJECT_ROLES, "admin", "product_manager", "production_director")
     reviewer = role in ("admin", "supervisor", "project_manager")
+    can_edit = reviewer or role in ("product_manager", "production_director")
     with TestClient(app) as client:
         body = scene.body.model_dump()
         view = client.post("/api/resolve/edit-final/preview", json=body)
-        assert view.status_code == (200 if reviewer else 403)
-        target = view.json() if reviewer else {"preview": "", "resolve_project_id": "x", "items": []}
+        assert view.status_code == (200 if can_edit else 403)
+        target = view.json() if can_edit else {"preview": "", "resolve_project_id": "x", "items": []}
         response = client.post("/api/resolve/edit-final", json={
             **body, "resolve_project_id": target["resolve_project_id"], "keys": ["job0"],
             "preview": target["preview"], "proofs": {i["key"]: i["proof"] for i in target["items"]}})
-        assert response.status_code == (200 if reviewer else 403)
-        assert bool(repo.get_generation("g0")["is_final"]) == reviewer
+        assert response.status_code == (200 if can_edit else 403)
+        assert bool(repo.get_generation("g0")["is_final"]) == can_edit
         path = "/api/manage/save-finals"
         for kind in ("final", "shared", "all"):
-            allowed = role == "admin" or (participant and kind == "final")
+            allowed = role in ("admin", "product_manager") or (can_final and kind == "final")
             response = client.post(path, params={"project_id": "p", "folder_path": "no-files", "kind": kind})
             assert response.status_code == (200 if allowed else 403)
         run = manage._progress_start("p", "shared")
-        assert client.get(path + "/progress?project_id=p").status_code == (200 if role == "admin" else 403)
-        assert client.post(path + "/cancel?project_id=p", json={"run": run["run"]}).status_code == (200 if role == "admin" else 403)
+        assert client.get(path + "/progress?project_id=p").status_code == (200 if role in ("admin", "product_manager") else 403)
+        assert client.post(path + "/cancel?project_id=p", json={"run": run["run"]}).status_code == (200 if role in ("admin", "product_manager") else 403)
         if not delegated:
             response = client.post("/api/generations/g3/finalize?source=edit")
             assert response.status_code == (200 if reviewer else 403)

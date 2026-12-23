@@ -11,7 +11,7 @@ export function EditFinalDialog({ pid, folder, canSave, onClose, onSaved }: {
   folder: string;
   canSave: boolean;
   onClose: () => void;
-  onSaved: (results: EditResult[]) => void;
+  onSaved: (results: EditResult[], session?: string) => void;
 }) {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
@@ -42,7 +42,8 @@ export function EditFinalDialog({ pid, folder, canSave, onClose, onSaved }: {
       const response = await manageApi.saveEditFinal(pid, folder, view, [...checked]);
       if (!ref.current) return;
       const names = new Map(view.items.map(item => [item.key, item.filename]));
-      onSaved(response.results.map(result => ({ ...result, filename: names.get(result.key) })));
+      onSaved(response.results.filter(result => checked.has(result.key))
+        .map(result => ({ ...result, filename: names.get(result.key) })), response.edit_session);
     } catch (reason) {
       setView(null);
       setError(errorDetail(reason));
@@ -96,7 +97,7 @@ export function EditFinalDialog({ pid, folder, canSave, onClose, onSaved }: {
           <div>{t("다른 폴더에서 쓰인 것")}<b>{view.outside}</b></div>
           {view.other_project > 0 && <div>{t("다른 프로젝트")}<b>{view.other_project}</b></div>}
         </div>
-        <p>{t("최종으로만 지정합니다. 파일은 최종 저장으로 저장하세요.")}</p>
+        <p>{t("최종으로 표시하고 파일까지 렌더 폴더에 저장합니다.")}</p>
       </>}
       <div className="export-modal-btns">
         <button type="button" className="export-ghost-btn" onClick={onClose} disabled={saving}>{t("취소")}</button>

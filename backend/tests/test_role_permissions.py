@@ -16,13 +16,13 @@ TABLE = {
     ("member", "supervisor"): (0, 0, 1, 1, 1),
     ("member", "creator"): (0, 0, 0, 0, 1),
     ("admin", None): (0, 1, 1, 1, 1),
-    ("product_manager", None): (1, 1, 0, 0, 1),
-    ("production_director", None): (0, 0, 0, 0, 0),
+    ("product_manager", None): (1, 1, 0, 1, 1),
+    ("production_director", None): (0, 0, 0, 1, 1),
     ("member", None): (0, 0, 0, 0, 0),
     # 여러 역할은 합친다
     ("member", "supervisor,creator"): (0, 0, 1, 1, 1),
     ("member", "project_manager,creator"): (0, 0, 1, 1, 1),
-    ("product_manager", "creator"): (1, 1, 0, 0, 1),
+    ("product_manager", "creator"): (1, 1, 0, 1, 1),
     ("admin,product_manager", None): (1, 1, 1, 1, 1),
     # 전역 Manager 가 참가자가 되면 PM 이 자동으로 붙는다(아래 시험이 그 규칙 자체를 확인한다)
     ("product_manager", "project_manager"): (1, 1, 1, 1, 1),
@@ -191,6 +191,24 @@ def test_review(hub, who, action, command):
         want = {"finalize": (1, 1, 0), "unfinalize": (1, 0, 0), "final-review": (1, 0, 1),
                 "hold": (1, 0, 1), "unhold": (1, 0, 0), "unpublish": (0, 0, 0)}[action]
         assert tuple(int(bool(after[key])) for key in ("shared", "is_final", "is_held")) == want
+
+
+@pytest.mark.parametrize("global_role", ["admin", "product_manager", "production_director", "member"])
+@pytest.mark.parametrize("role", [None, "creator", "supervisor", "project_manager", "other:project_manager"])
+def test_export_matrix_matches_command(hub, global_role, role):
+    hub.become((global_role, role))
+    manages = global_role in ("admin", "product_manager")
+    reviews = global_role == "admin" or role in ("supervisor", "project_manager")
+    edits = reviews or global_role in ("product_manager", "production_director")
+    finals = edits or role == "creator"
+    answer = hub.get("/api/manage/save-finals/targets", params={"project_id": "p1"})
+    assert answer.status_code == (200 if finals else 403)
+    if finals:
+        assert answer.json()["permissions"] == {"manage": manages, "edit": edits, "final": finals}
+    command = share_commands.build_command(uuid4().hex, "job1", "edit_finalize", repo.get_generation("g1"),
+                                           {"project_id": "p1", "folder_path": "A/01"})
+    check(hub, edits, "POST", "/api/share/commands", json=command)
+    assert bool(repo.get_generation("g1")["is_final"]) == edits
 
 
 @ROLES

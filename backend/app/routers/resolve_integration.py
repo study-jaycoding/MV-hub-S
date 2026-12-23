@@ -282,7 +282,8 @@ def _edit_final(body, request, background=None):
         caps = share.share_capabilities()
         if not share_commands.supports_commands(caps, edit=True) or not caps.get("db_generation"):
             raise HTTPException(409, "공유 서버 업데이트가 필요합니다")
-        if not manage.export_permissions(request, body.project_id)["edit"]:
+        permissions = manage.export_permissions(request, body.project_id)
+        if not (permissions["edit"] and permissions["final"]):
             raise HTTPException(403, "이 프로젝트의 편집 저장 권한이 없습니다")
         current()
         scan = read_edit_timeline(body.timeline_id)
@@ -302,6 +303,9 @@ def _edit_final(body, request, background=None):
         if not execute:
             return {**counts, "preview": preview, "timeline_id": tid, "resolve_project_id": rid,
                     "timelines": scan["timelines"], "items": list(eligible.values())}
+        manage._render_for_sync(body.project_id)
+        session = manage._edit_export_session(request, body.project_id)
+        current()
         results = []
         stopped = False
         for key in dict.fromkeys(body.keys):
@@ -327,7 +331,7 @@ def _edit_final(body, request, background=None):
             except (OSError, db.DatabaseEpochChanged):
                 stopped = True
                 results.append({"key": key, "status": "unknown"})
-        return {"results": results}
+        return {"results": results, "edit_session": session}
 
 
 @router.post("/edit-final/preview")

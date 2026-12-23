@@ -271,7 +271,7 @@ export const manageApi = {
       method: "POST", body: jsonBody({ project_id, folder_path, timeline_id }),
     }),
   saveEditFinal: (project_id: string, folder_path: string, view: EditPreview, keys: string[]) =>
-    jsonFetch<{ results: EditResult[] }>("/api/resolve/edit-final", {
+    jsonFetch<{ results: EditResult[]; edit_session?: string }>("/api/resolve/edit-final", {
       method: "POST",
       body: jsonBody({
         project_id, folder_path, timeline_id: view.timeline_id, resolve_project_id: view.resolve_project_id,
@@ -283,14 +283,15 @@ export const manageApi = {
     jsonFetch<Pick<SaveFinalsStatus, "permissions"> & { targets?: unknown }>(
       withQuery("/api/manage/save-finals/targets", { project_id: projectId, permissions_only: "true" }),
     ),
-  saveFinals: (projectId: string, folderPath?: string, kind?: SaveFinalsKind | "all") =>
+  saveFinals: (projectId: string, folderPath?: string, kind?: SaveFinalsKind | "all",
+    selection?: { keys: string[]; edit_session: string }) =>
     jsonFetch<SaveFinalsResult>(
       withQuery("/api/manage/save-finals", {
         project_id: projectId,
         ...(folderPath ? { folder_path: folderPath } : {}),
         ...(kind ? { kind } : {}),
       }),
-      { method: "POST" },
+      { method: "POST", ...(selection ? { body: jsonBody(selection) } : {}) },
     ),
   // 비교 — 프로그램이 원하는 집합(최종+공유) vs 이 PC 의 렌더 폴더. 읽기만 한다.
   saveFinalsCompare: (projectId: string) =>
