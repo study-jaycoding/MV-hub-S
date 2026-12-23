@@ -1,6 +1,6 @@
 // 사용량 화면의 크레딧 카드 — 워크스페이스 풀 / 고른 그룹 / 고른 사람 / 일반 멤버의 '내 크레딧' 중 하나(Jay 2026-12-22 시안).
 // 힉스필드가 한도를 강제하므로 여기서는 보여주고 경고만 한다. 구서버(라우트 없음)·권한 없음이면 조용히 숨긴다(useCreditPlan).
-// ★그룹 한도 = **인당** 한도(Jay 2026-09-29) — 그룹 남은 양·사용률은 몫 합계(quota_total) 기준이고 이월은 없다.
+// ★그룹 한도 = 1인당 또는 그룹 전체(limit_mode, Jay 2026-12-22) — 그룹 남은 양·사용률은 몫 합계(quota_total) 기준이고 이월은 없다.
 import type { ReactNode } from "react";
 import { UsageBasis } from "../common/UsageBasis";
 import { useT } from "../../lib/i18n";
@@ -14,6 +14,7 @@ import {
   type CreditMemberUsage,
   type CreditPlanView,
   cycleLabel,
+  isSharedLimit,
   periodSuffix,
   periodUsageLabel,
   projectDepletion,
@@ -37,6 +38,7 @@ function MineCard({ view }: { view: CreditPlanView }) {
   const mine = view.my_group;
   // 구서버는 인당 몫 계약을 모른다 — `quota_total` 키가 없으면(09-23 '÷ 인원' 서버도 포함) 숫자를 믿지 않고
   // 서버 업데이트를 안내한다. 옛 서버도 `my_quota_source` 는 주므로 그것만으로는 못 가른다(Codex 설계 검토 2026-09-29).
+  const shared = isSharedLimit(mine);
   const quotaUnsupported = Boolean(mine) && mine!.quota_total === undefined;
   if (!mine) {
     return (
@@ -49,9 +51,10 @@ function MineCard({ view }: { view: CreditPlanView }) {
     <div className="credit-pool-grid mine">
       <Cell title="그룹" value={mine.name} note={`${mine.member_count}명`} />
       <Cell
-        title={`내 할당 크레딧 ${periodSuffix(mine.limit_period)}`}
+        title={`${shared ? "그룹 크레딧" : "내 할당 크레딧"} ${periodSuffix(mine.limit_period)}`}
         value={quotaUnsupported ? "—" : mine.my_quota == null ? "∞" : n(mine.my_quota)}
         note={quotaUnsupported ? "서버 업데이트 뒤 표시됩니다"
+          : shared ? `${mine.member_count}명이 함께 쓰는 한도`
           : mine.my_quota_source === "manual" ? "따로 정해진 할당 크레딧"
             : mine.my_quota_source === "auto" ? "그룹 크레딧" : "그룹 한도 없음"}
       />
@@ -67,10 +70,10 @@ function MineCard({ view }: { view: CreditPlanView }) {
       </div>
       <Cell
         className={`left tone-${remainingTone(mine.my_remaining ?? null, mine.my_quota ?? null)}`}
-        title="내 잔여 크레딧"
+        title={shared ? "그룹 잔여 크레딧" : "내 잔여 크레딧"}
         value={quotaUnsupported ? "—" : mine.my_remaining == null ? "∞" : n(mine.my_remaining)}
         note={mine.my_remaining != null && mine.my_remaining < 0
-          ? `할당 크레딧보다 ${n(Math.abs(mine.my_remaining))} 크레딧 더 썼습니다`
+          ? `${shared ? "그룹" : "할당"} 크레딧보다 ${n(Math.abs(mine.my_remaining))} 크레딧 더 썼습니다`
           : mine.estimated ? `미상 ${mine.unknown_since_base}건 섞임 · 추정`
             : mine.my_period_usage?.basis ? t("사용량 출처는 위 기간별 표시를 따릅니다") : t("팀 기록 장부 기준")}
       />
@@ -158,15 +161,15 @@ function GroupCard({ view, group }: { view: CreditPlanView; group: CreditGroupSu
       </div>
     );
   }
-  const used = group.used_period ?? group.used_month, quota = group.quota_total;
+  const used = group.used_period ?? group.used_month, quota = group.quota_total, shared = isSharedLimit(group);
   return (
     <div className="credit-pool-grid">
       {/* 할당 합계를 주지 않는 옛 서버의 그룹 한도는 그룹 전체 값이다(인원으로 나누던 규칙) */}
-      <Cell title="인당 크레딧" value={quota === undefined ? "—" : group.monthly_limit == null ? NO_LIMIT : n(group.monthly_limit)}
+      <Cell title={shared ? "그룹 크레딧" : "인당 크레딧"} value={quota === undefined ? "—" : group.monthly_limit == null ? NO_LIMIT : n(group.monthly_limit)}
         note={quota === undefined ? "서버 업데이트 뒤 표시됩니다" : group.monthly_limit == null ? "" : { day: "매일", week: "매주", month: "매월" }[group.limit_period ?? "month"]} />
       <Cell title="할당 합계" value={quota === undefined ? "—" : quota === null ? NO_LIMIT : autoShareLabel(quota)}
         note={quota === undefined ? "서버 업데이트 뒤 표시됩니다"
-          : `${group.member_count}명 몫${group.quota_fixed ? ` · 직접 ${n(group.quota_fixed)} 포함` : ""}`} />
+          : shared ? `${group.member_count}명이 함께 쓰는 한도` : `${group.member_count}명 몫${group.quota_fixed ? ` · 직접 ${n(group.quota_fixed)} 포함` : ""}`} />
       <Cell title={`${periodUsageLabel(group.limit_period)} 사용`} value={n(used)}
         note={`${quota ? `할당의 ${usagePercentLabel(used, quota)}` : quota === null ? "그룹 한도 없음" : ""}${unknownNote(group.unknown_period ?? group.unknown_month)}`} />
       <Cell className={`left tone-${remainingTone(group.remaining, quota ?? null)}`} title="남음"
@@ -192,10 +195,10 @@ function PersonCard({ view, member, moved, name }: { view: CreditPlanView; membe
   return (
     <div className="credit-pool-grid">
       <Cell title={`${period} 한도`} value={member.quota == null ? free : n(member.quota)}
-        note={member.quota_source === "manual" ? "따로 정해진 한도" : member.quota_source === "auto" ? "그룹 인당 한도" : ""} />
+        note={isSharedLimit(group) ? "그룹 전체가 함께 쓰는 한도" : member.quota_source === "manual" ? "따로 정해진 한도" : member.quota_source === "auto" ? "그룹 인당 한도" : ""} />
       <Cell title={`${period} 사용`} value={n(member.used_period)}
-        note={`${member.quota ? `한도의 ${usagePercentLabel(member.used_period, member.quota)}` : member.quota === 0 ? "" : "한도 없음"}${unknownNote(member.unknown_period)}`} />
-      <Cell className={`left tone-${remainingTone(member.remaining, member.quota)}`} title="남음"
+        note={`${member.quota ? `${isSharedLimit(group) ? "그룹 전체 " : ""}한도의 ${usagePercentLabel(member.used_period, member.quota)}` : member.quota === 0 ? "" : "한도 없음"}${unknownNote(member.unknown_period)}`} />
+      <Cell className={`left tone-${remainingTone(member.remaining, member.quota)}`} title={isSharedLimit(group) ? "그룹 전체 남음" : "남음"}
         value={member.remaining == null ? free : n(member.remaining)} note={member.remaining == null ? "" : "이월 없음"} />
       {group
         ? <Cell title={`${group.name} 그룹 사용`} value={n(groupUsed)}

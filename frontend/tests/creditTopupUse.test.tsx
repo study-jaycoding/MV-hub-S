@@ -3,23 +3,25 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { GroupEditor } from "../src/components/manage/CreditPlanFields";
 import { MemberTable } from "../src/components/manage/MemberTable";
-import { topupEndDay, topupShare, topupUseFromKey, topupUseKey, type CreditPlanMember, type CreditPlanSettings, type CreditTopup } from "../src/lib/creditPlan";
+import { draftFromSettings, topupEndDay, topupTargetKey, topupUseFromKey, topupUseKey, type CreditPlanMember, type CreditPlanSettings, type CreditTopup, type LimitMode } from "../src/lib/creditPlan";
 import { HttpError } from "../src/lib/http";
-import { mainPeople, type MemberTableData, type MemberTableRow } from "../src/lib/memberTable";
+import { mergeCreditPlan } from "../src/lib/creditPlanMerge";
+import { groupEditBody, groupTermsBody, mainPeople, type MemberTableData, type MemberTableRow } from "../src/lib/memberTable";
 
 const mocks = vi.hoisted(() => ({ memberTable: vi.fn(), saveCreditPlan: vi.fn(), saveTopup: vi.fn(), models: vi.fn(), members: vi.fn(), projectFolder: vi.fn() }));
 vi.mock("../src/lib/manageApi", () => ({ manageApi: { memberTable: mocks.memberTable, saveCreditPlan: mocks.saveCreditPlan, saveTopup: mocks.saveTopup } }));
 vi.mock("../src/api", () => ({ api: { models: mocks.models, members: mocks.members, projectFolder: mocks.projectFolder } }));
 
 const TODAY = "2026-12-22";
-const group = (id: string, name: string, limit: number | null, count: number) => ({ id, name, monthly_limit: limit, limit_period: "month" as const, remaining: limit, quota_total: limit === null ? null : limit * count, member_count: count, used_month: 0, unknown_month: 0, unknown_since_base: 0, estimated: false });
+const group = (id: string, name: string, limit: number | null, count: number, mode: LimitMode = "person") => ({ id, name, monthly_limit: limit, limit_mode: mode, limit_period: "month" as const, remaining: limit, quota_total: limit === null ? null : limit * count, member_count: count, topup_recipients: limit === null ? 0 : count, used_month: 0, unknown_month: 0, unknown_since_base: 0, estimated: false });
 const member = (name: string, groupId: string | null, base: number | null, boost = 0, used = 0): CreditPlanMember => ({
   email: `${name}@x`, name, workspace_role: "member", is_available: true, group_id: groupId, quota: null, quota_source: "auto",
-  quota_base: base, quota_boost: boost, quota_effective: base === null ? null : base + boost, used_period: used, unknown_period: 0, remaining: base === null ? null : base + boost - used,
+  quota_base: base, quota_boost: boost, quota_effective: base === null ? null : base + boost, topup_eligible: base !== null, used_period: used, unknown_period: 0, remaining: base === null ? null : base + boost - used,
 });
 const settings = (revision: number, topups: CreditTopup[] = [], extra: Partial<CreditPlanSettings> = {}): CreditPlanSettings => ({
-  workspace_id: "ws1", month: "2026-12", today: TODAY, cycle_start: "2026-12-01", cycle_end: "2026-12-31", topup_use_version: 1,
+  workspace_id: "ws1", month: "2026-12", today: TODAY, cycle_start: "2026-12-01", cycle_end: "2026-12-31", topup_use_version: 2,
   plan: { monthly_topup: null, note: null, revision, updated_at: null },
   groups: [group("g1", "Artist", 5000, 3), group("g2", "무제한", null, 1)],
   members: [member("a", "g1", 5000), member("b", "g1", 5000), member("c", "g1", 5000), member("d", "g2", null), member("e", null, null)],
@@ -56,13 +58,12 @@ const type = async (label: string, value: string) => {
 const useSelect = () => host.querySelector<HTMLSelectElement>('[aria-label="추가 크레딧 용도"]')!;
 const choose = async (value: string) => { await act(async () => { useSelect().value = value; useSelect().dispatchEvent(new Event("change", { bubbles: true })); }); };
 const note = () => host.querySelector(".mtable-topup-note span")!.textContent;
+const marks = (element: Element) => [...element.querySelectorAll(".limit-mark")].map((mark) => mark.getAttribute("aria-label"));
 const records = () => [...host.querySelectorAll('table[aria-label="크레딧 기록"] tbody tr')].map((tr) => [...tr.querySelectorAll("td")].slice(0, 5).map((td) => td.textContent).join("|"));
 
-const shared: CreditTopup = { id: "t1", day: "2026-12-15", credits: 1000, note: "급한 컷", use: { kind: "group", group_id: "g1", recipient_count: 3, min_credits: 333.33, max_credits: 333.34, start_day: "2026-12-01", end_day: "2026-12-31", active_count: 3 } };
+const shared: CreditTopup = { id: "t1", day: "2026-12-15", credits: 1000, note: "급한 컷", use: { kind: "group", group_id: "g1", shared: false, recipient_count: 3, start_day: "2026-12-01", end_day: "2026-12-31", active_count: 3 } };
 
-it("나눈 몫·기간 끝날·용도 열쇠 계산", () => {
-  expect(topupShare(1000, 3)).toEqual([333.33, 333.34]);
-  expect(topupShare(1000, 2)).toEqual([500, 500]);
+it("기간 끝날·용도 열쇠 계산", () => {
   const at = { today: TODAY, cycle_end: "2026-12-31" }; // 화요일
   expect([topupEndDay("day", at), topupEndDay("week", at), topupEndDay("month", at)]).toEqual([TODAY, "2026-12-27", "2026-12-31"]);
   expect(topupEndDay("week", { today: "2026-12-27", cycle_end: "" })).toBe("2026-12-27"); // 일요일이면 그날
@@ -78,7 +79,7 @@ it("용도를 고르면 무엇이 달라지는지 보여 주고, 한 건만 새 
   await type("추가 크레딧", "1000");
   expect(note()).toBe("");
   await choose("group:g1");
-  expect(note()).toBe("3명에게 333.33~333.34씩 · 12/31까지");
+  expect(note()).toBe("3명 각자 +1,000 · 12/31까지");
   await choose("member:b@x");
   expect(note()).toBe("이번 기간 할당 5,000 → 6,000 · 12/31까지");
   await type("추가 크레딧 날짜", TODAY);
@@ -99,23 +100,25 @@ it("앞으로의 날짜는 그룹·사람에게 저장하지 않는다", async (
   expect(host.querySelector('[role="alert"]')!.textContent).toContain("앞으로의 날짜");
 });
 
-it("기록에는 용도·나눈 몫·끝나는 날이, 사람 줄에는 이번 기간 추가분이 보인다", async () => {
-  const over: CreditTopup = { ...shared, id: "t2", day: "2026-11-10", note: null, use: { kind: "member", email: "a@x", recipient_count: 1, min_credits: 500, max_credits: 500, start_day: "2026-11-01", end_day: "2026-11-30", active_count: 0 } };
+it("기록에는 용도·더한 할당·끝나는 날이, 사람 줄에는 이번 기간 추가분이 보인다", async () => {
+  const over: CreditTopup = { ...shared, id: "t2", day: "2026-11-10", note: null, use: { kind: "member", email: "a@x", shared: false, recipient_count: 1, start_day: "2026-11-01", end_day: "2026-11-30", active_count: 0 } };
   const credit = settings(3, [shared, over, { id: "t3", day: "2026-11-01", credits: 500, note: null, use: { kind: "workspace" } }]);
-  credit.members[1] = member("b", "g1", 5000, 333.33, 100);
+  credit.members[1] = member("b", "g1", 5000, 1000, 100);
   await open(credit);
   expect(records().slice(1, 4)).toEqual([
-    "2026-12-15|추가 크레딧|그룹 Artist|+1,000|급한 컷 3명에게 333.33~333.34씩 · 12/31까지",
+    "2026-12-15|추가 크레딧|그룹 Artist|+1,000|급한 컷 3명 각자 +1,000 · 12/31까지",
     "2026-11-10|추가 크레딧|사람 a|+1,000|11/30 끝남",
     "2026-11-01|추가 크레딧|워크스페이스 전체|+500|—",
   ]);
   const cells = host.querySelectorAll('table[aria-label="개인별 크레딧 사용량"] tbody tr')[1].querySelectorAll("td");
-  expect(cells[4].textContent).toContain("이번 기간 +333.33");
-  expect(cells[4].querySelector("input")!.placeholder).toBe("그룹 5,000"); // 비우면 돌아갈 기본 몫 — 추가분을 섞지 않는다
-  expect(cells[6].textContent).toBe("5,233.33");
+  expect(cells[4].textContent).toContain("이번 기간 +1,000");
+  expect(cells[4].querySelector("input")!.placeholder).toBe("5,000"); // 비우면 돌아갈 기본 몫 — 추가분을 섞지 않는다
+  expect(cells[6].textContent).toBe("5,900");
+  expect(marks(cells[4])).toEqual(["1인당 한도"]);
+  expect(marks(cells[6])).toEqual(["1인당 한도"]);
 });
 
-it("나눈 기록은 대상을 바꾸지 않고, 전체용이던 기록에는 처음 한 번 용도를 정한다", async () => {
+it("더한 기록은 대상을 바꾸지 않고, 전체용이던 기록에는 처음 한 번 용도를 정한다", async () => {
   const records: CreditTopup[] = [shared, { id: "t3", day: "2026-12-10", credits: 500, note: null, use: { kind: "workspace" } }];
   mocks.saveTopup.mockResolvedValue(settings(4, records));
   await open(settings(3, records));
@@ -138,6 +141,71 @@ it("삭제는 할당에서도 빠지는 인원을 알리고 한 건만 지운다
   await click(host.querySelector<HTMLButtonElement>('[aria-label="2026-12-15 추가 크레딧 삭제"]')!);
   expect(confirm).toHaveBeenCalledWith("2026-12-15 추가 크레딧 1,000을 삭제할까요?\n3명의 이번 기간 할당에서도 빠집니다.");
   expect(mocks.saveTopup).toHaveBeenCalledWith("ws1", { action: "delete", revision: 3, id: "t1" });
+});
+
+const together = (revision: number, topups: CreditTopup[] = []) => {
+  const credit = settings(revision, topups);
+  credit.groups[0] = { ...group("g1", "Artist", 5000, 3, "group"), quota_total: 6000, remaining: 4900 };
+  credit.members = credit.members.map((m) => (m.group_id === "g1" ? { ...m, quota: 700, topup_eligible: false, quota_boost: 1000, quota_effective: 6000, used_period: m.name === "a" ? 900 : 100, remaining: 4900 } : m));
+  return credit;
+};
+const pooled: CreditTopup = { id: "t1", day: "2026-12-15", credits: 1000, note: null, use: { kind: "group", group_id: "g1", shared: true, recipient_count: 0, active_count: 1, start_day: "2026-12-01", end_day: "2026-12-31" } };
+
+it("그룹 전체 그룹은 두 사람 표시·그룹이 남긴 양을 보이고, 한 사람만 따로 정하거나 더할 수 없다", async () => {
+  await open(together(3, [pooled]));
+  const cells = host.querySelectorAll('table[aria-label="개인별 크레딧 사용량"] tbody tr')[0].querySelectorAll("td");
+  expect(cells[4].textContent).toBe("이번 기간 +1,0005,000"); // 추가분 알약 + 한도(보존된 직접 할당 700 은 쓰지 않는다)
+  expect(cells[4].querySelector("input")).toBeNull();
+  expect(cells[6].textContent).toBe("4,900");
+  expect([...marks(cells[4]), ...marks(cells[6])]).toEqual(["그룹 전체가 함께 쓰는 한도", "그룹 전체가 함께 쓰는 한도"]);
+  expect(records()[1]).toBe("2026-12-15|추가 크레딧|그룹 Artist|+1,000|함께 쓰는 한도 +1,000 · 12/31까지");
+  await click(button("+ 추가 크레딧"));
+  expect([...useSelect().options].map((option) => option.value)).toEqual(["workspace", "group:g1"]);
+  await type("추가 크레딧", "500");
+  await choose("group:g1");
+  expect(note()).toBe("함께 쓰는 한도 +500 · 12/31까지");
+});
+
+it("그룹 표에서 한도 방식을 바꾼다 — 더한 추가 크레딧이 끝나면 먼저 묻고, 그 그룹에만 방식을 보낸다", async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  const credit = settings(3);
+  credit.members[0] = member("a", "g1", 5000, 1000);
+  mocks.saveCreditPlan.mockResolvedValue(together(4));
+  await open(credit);
+  await act(async () => { host.querySelector<HTMLButtonElement>('[role="tab"]')!.click(); });
+  const mode = () => host.querySelector<HTMLSelectElement>('[aria-label="Artist 한도 방식"]')!;
+  const pick = async () => { await act(async () => { mode().value = "group"; mode().dispatchEvent(new Event("change", { bubbles: true })); }); await settle(); };
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="무제한 한도 방식"]')!.disabled).toBe(true);
+  await pick();
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(mocks.saveCreditPlan).not.toHaveBeenCalled();
+  expect(mode().value).toBe("person");
+  confirm.mockReturnValue(true);
+  await pick();
+  const sent = mocks.saveCreditPlan.mock.calls[0][1].groups;
+  expect(sent[0]).toMatchObject({ id: "g1", monthly_limit: 5000, limit_mode: "group" });
+  expect(sent[1]).not.toHaveProperty("limit_mode");
+});
+
+it("방식을 모르는 서버에는 방식 칸도, 보내는 값도 없다", async () => {
+  const old = settings(3, [], { topup_use_version: undefined });
+  old.groups = old.groups.map(({ limit_mode: _mode, ...rest }) => rest);
+  await open(old);
+  expect(marks(host)).toEqual([]);
+  expect(host.querySelector('[aria-label="a 할당 크레딧"]')!.getAttribute("placeholder")).toBe("그룹 5,000");
+  await act(async () => { host.querySelector<HTMLButtonElement>('[role="tab"]')!.click(); });
+  expect(host.querySelector('[aria-label="Artist 한도 방식"]')).toBeNull();
+  expect(groupTermsBody(old, "g1", 1, "month").groups![0]).not.toHaveProperty("limit_mode");
+  expect(groupEditBody(old, draftFromSettings(old).groups[0], []).groups![0]).not.toHaveProperty("limit_mode");
+});
+
+it("충돌을 합칠 때 다른 사람이 바꾼 방식을 되돌리지 않고, 내가 바꾼 방식은 남긴다", () => {
+  const base = settings(1), remote = together(2);
+  expect(mergeCreditPlan(base, groupTermsBody(base, "g2", 100, "month"), remote).value.groups![0].limit_mode).toBe("group");
+  const mine = mergeCreditPlan(base, groupTermsBody(base, "g1", 5000, "month", "group"), settings(2));
+  expect(mine.value.groups![0].limit_mode).toBe("group");
+  expect(mine.changes.some((change) => change.conflict)).toBe(false);
 });
 
 it("409 면 입력을 두고, 다시 읽은 설정으로만 다시 저장한다", async () => {
@@ -169,8 +237,276 @@ it("저장됐는데 응답만 끊겼으면 같은 id 로 이어 수정한다 —
   expect(mocks.saveTopup.mock.calls[1][1]).toEqual({ action: "update", revision: 4, id: mocks.saveTopup.mock.calls[0][1].id, day: TODAY, credits: 1000, note: null });
 });
 
+it("고치던 기록이 그사이 지워졌으면 새 기록으로 넣지 않는다", async () => {
+  mocks.saveTopup.mockRejectedValueOnce(new HttpError(409, "conflict"));
+  await open(settings(3, [shared]));
+  await click(host.querySelector<HTMLButtonElement>('[aria-label="2026-12-15 추가 크레딧 수정"]')!);
+  await type("추가 크레딧", "2000");
+  mocks.memberTable.mockResolvedValue(table(settings(4)));
+  await click(button("저장"));
+  await click(button("저장"));
+  expect(mocks.saveTopup).toHaveBeenCalledTimes(1);
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain("그사이 지워졌습니다");
+});
+
+it("전체 저장이 겹쳤을 때 용도가 바뀐 추가 크레딧을 알리고, 본문에는 용도를 싣지 않는다", () => {
+  const plain: CreditTopup = { ...shared, use: { kind: "workspace" } };
+  const base = settings(1, [plain]), body = { revision: 1, note: null, topups: [{ id: "t1", day: "2026-12-16", credits: 1000, note: "급한 컷" }] };
+  expect(mergeCreditPlan(base, body, settings(2, [plain])).changes).toEqual([]);
+  const merged = mergeCreditPlan(base, body, settings(2, [shared]));
+  expect(merged.changes.map((change) => change.path)).toEqual(["topups.t1.use"]);
+  expect(merged.value.topups).toEqual([{ id: "t1", day: "2026-12-16", credits: 1000, note: "급한 컷" }]);
+});
+
+it("맨 아래 추가 크레딧 합·건수는 위 표에 보이는 줄과 같다", async () => {
+  const credit = settings(3, [shared, { id: "t9", day: "2026-10-01", credits: 500, note: null }]);
+  await open(credit);
+  const text = host.querySelector('[aria-label="충전 요약"]')!.textContent;
+  expect(text).toContain("추가 크레딧 합계(전 기간)+1,500");
+  expect(text).toContain("추가 크레딧 건수2건");
+});
+
+const edit = () => click(host.querySelector<HTMLButtonElement>('[aria-label="2026-12-15 추가 크레딧 수정"]')!);
+
+it("메모만 고치는 사이 남이 금액을 바꿨으면 지금 값을 보이고 묻는다", async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  mocks.saveTopup.mockRejectedValueOnce(new HttpError(409, "conflict")).mockResolvedValue(settings(5));
+  await open(settings(3, [shared]));
+  await edit();
+  await type("추가 크레딧 메모", "고친 메모");
+  mocks.memberTable.mockResolvedValue(table(settings(4, [{ ...shared, credits: 2700 }])));
+  await click(button("저장"));
+  expect(confirm).not.toHaveBeenCalled();
+  await click(button("저장"));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("2026-12-15 · 2,700 · 급한 컷"));
+  expect(mocks.saveTopup).toHaveBeenCalledTimes(1);
+  confirm.mockReturnValue(true);
+  await click(button("저장"));
+  expect(mocks.saveTopup.mock.calls[1][1]).toMatchObject({ action: "update", revision: 4, credits: 1000, note: "고친 메모" });
+});
+
+it("충전 뒤 다시 읽기가 실패해도 방식을 바꾸면 적용이 끝난다고 묻는다", async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  const after = settings(4, [shared]);
+  after.members[0] = member("a", "g1", 5000, 1000);
+  mocks.saveTopup.mockResolvedValue(after);
+  await open(settings(3));
+  await click(button("+ 추가 크레딧"));
+  await type("추가 크레딧", "1000");
+  await type("추가 크레딧 날짜", TODAY);
+  await choose("group:g1");
+  mocks.memberTable.mockRejectedValue(new TypeError("Failed to fetch"));
+  await click(button("저장"));
+  await click(host.querySelector<HTMLButtonElement>('[role="tab"]')!);
+  const mode = host.querySelector<HTMLSelectElement>('[aria-label="Artist 한도 방식"]')!;
+  await act(async () => { mode.value = "group"; mode.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(mocks.saveCreditPlan).not.toHaveBeenCalled();
+});
+
+it("삭제가 겹치면 옛 판으로 다시 보내지 않고 다시 묻는다", async () => {
+  vi.stubGlobal("confirm", vi.fn(() => true));
+  mocks.saveTopup.mockRejectedValueOnce(new HttpError(409, "conflict")).mockResolvedValue(settings(5));
+  await open(settings(3, [shared]));
+  mocks.memberTable.mockResolvedValue(table(settings(4, [shared])));
+  const remove = () => click(host.querySelector<HTMLButtonElement>('[aria-label="2026-12-15 추가 크레딧 삭제"]')!);
+  await remove();
+  expect(host.textContent).not.toContain("입력 유지 · 다시 저장");
+  await remove();
+  expect(mocks.saveTopup.mock.calls.map((call) => call[1].revision)).toEqual([3, 4]);
+});
+
+it("409 뒤 고른 대상이 못 받게 됐으면 다시 보내지 않는다", async () => {
+  mocks.saveTopup.mockRejectedValueOnce(new HttpError(409, "conflict"));
+  await open(settings(3));
+  await click(button("+ 추가 크레딧"));
+  await type("추가 크레딧", "1000");
+  await type("추가 크레딧 날짜", TODAY);
+  await choose("member:b@x");
+  mocks.memberTable.mockResolvedValue(table(together(4)));
+  await click(button("저장"));
+  await click(button("저장"));
+  expect(mocks.saveTopup).toHaveBeenCalledTimes(1);
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain("용도를 다시 골라 주세요");
+});
+
+it("이름이 같은 사람은 이메일로 구분하고, 일부만 적용 중이면 그 수를 보인다", async () => {
+  const credit = settings(3, [{ ...shared, note: null, use: { ...shared.use!, active_count: 2 } }]);
+  credit.members[1] = { ...credit.members[1], name: "a" };
+  await open(credit);
+  expect(records()[1]).toContain("3명 중 2명에게 +1,000");
+  await click(button("+ 추가 크레딧"));
+  expect([...useSelect().options].map((option) => option.textContent)).toEqual(["워크스페이스 전체", "그룹 Artist", "사람 a (a@x)", "사람 a (b@x)", "사람 c"]);
+  expect(mergeCreditPlan(settings(1, [shared]), { revision: 1, note: "새 메모" }, settings(2, [{ ...shared, use: { ...shared.use!, active_count: 2 } }])).changes.map((change) => change.path)).toEqual(["topups.t1.use"]);
+});
+
+it("한도 지우기가 실패하면 칸도 저장된 한도로 돌아온다", async () => {
+  vi.stubGlobal("confirm", vi.fn(() => true));
+  mocks.saveCreditPlan.mockRejectedValue(new HttpError(500, "fail"));
+  await open(settings(3));
+  await click(host.querySelector<HTMLButtonElement>('[role="tab"]')!);
+  await type("Artist 크레딧 한도", "");
+  await act(async () => { host.querySelector('[aria-label="Artist 크레딧 한도"]')!.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+  await settle();
+  expect(mocks.saveCreditPlan).toHaveBeenCalledOnce();
+  expect(host.querySelector<HTMLInputElement>('[aria-label="Artist 크레딧 한도"]')!.value).toBe("5,000");
+});
+
+it("그룹 편집 창도 추가 크레딧이 끝나면 먼저 묻는다", async () => {
+  const confirm = vi.fn(() => false), apply = vi.fn();
+  vi.stubGlobal("confirm", confirm);
+  const credit = settings(3);
+  credit.members[0] = member("a", "g1", 5000, 1000);
+  const draft = draftFromSettings(credit);
+  await act(async () => { root.render(<GroupEditor draft={draft} group={draft.groups[0]} onClose={() => {}} onApply={apply} />); });
+  await act(async () => { host.querySelectorAll<HTMLInputElement>('[name="credit-limit-mode"]')[1].click(); });
+  await click(button("저장"));
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(apply).not.toHaveBeenCalled();
+  confirm.mockReturnValue(true);
+  await click(button("저장"));
+  expect(apply).toHaveBeenCalledOnce();
+});
+
+it("버전 1 서버의 방식·적용 인원은 보이지도 보내지도 않는다", async () => {
+  const old = settings(3, [shared], { topup_use_version: 1 });
+  expect(groupEditBody(old, draftFromSettings(old).groups[0], []).groups![0]).not.toHaveProperty("limit_mode");
+  await open(old);
+  expect(records()[1]).toBe("2026-12-15|추가 크레딧|—|+1,000|급한 컷");
+});
+
+const reload = async (next: MemberTableData) => { mocks.memberTable.mockResolvedValue(next); await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={++signal} />); }); await settle(); };
+let signal = 0;
+const draftFor = async (use: string) => { await click(button("+ 추가 크레딧")); await type("추가 크레딧", "1000"); await type("추가 크레딧 날짜", TODAY); await choose(use); };
+const alertText = () => host.querySelector('[role="alert"]')!.textContent;
+
+it("첫 저장이라도 그사이 다시 읽은 값으로 확인한다 — 못 받게 된 대상·바뀐 조건·없어진 권한", async () => {
+  await open(settings(3));
+  await draftFor("member:b@x");
+  await reload(table(together(4)));
+  await click(button("저장"));
+  expect(alertText()).toContain("용도를 다시 골라 주세요");
+  await choose("group:g1");
+  await reload(table(settings(5)));
+  await click(button("저장"));
+  expect(alertText()).toContain("그사이 바뀌었습니다");
+  expect(note()).toBe("3명 각자 +1,000 · 12/31까지");
+  const lost = table(settings(6));
+  await reload({ ...lost, credit: null, caps: { ...lost.caps, credit: false } });
+  if (button("저장")) await click(button("저장"));
+  expect(mocks.saveTopup).not.toHaveBeenCalled();
+});
+
+it("편집하는 사이 다른 저장이 끼어도 남이 바꾼 금액을 묻지 않고 덮지 않는다", async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  await open(settings(3, [shared]));
+  await edit();
+  await type("추가 크레딧 메모", "고친 메모");
+  await reload(table(settings(4, [{ ...shared, credits: 2700 }])));
+  await click(button("저장"));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("2,700"));
+  expect(mocks.saveTopup).not.toHaveBeenCalled();
+});
+
+it("입력 도중 서버가 용도를 모르는 판으로 바뀌면 409 뒤에도 보내지 않는다", async () => {
+  mocks.saveTopup.mockRejectedValueOnce(new HttpError(409, "conflict"));
+  await open(settings(3, [shared]));
+  await edit();
+  await type("추가 크레딧", "2000");
+  mocks.memberTable.mockResolvedValue(table(settings(4, [], { topup_use_version: 1 })));
+  await click(button("저장"));
+  await click(button("저장"));
+  expect(alertText()).toContain("취소한 뒤 다시");
+  expect(mocks.saveCreditPlan).not.toHaveBeenCalled();
+});
+
+it("새로 넣고 답이 끊긴 사이 남이 고친 금액도 묻지 않고 덮지 않는다", async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  mocks.saveTopup.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await open(settings(3));
+  await draftFor("group:g1");
+  mocks.memberTable.mockImplementation(async () => table(settings(5, [{ ...shared, id: mocks.saveTopup.mock.calls[0][1].id, day: TODAY, note: null, credits: 2700 }])));
+  await click(button("저장"));
+  await click(button("저장"));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("2,700"));
+  expect(mocks.saveTopup).toHaveBeenCalledTimes(1);
+});
+
+it("전체용 기록에 처음 용도를 정할 때도 바뀐 조건을 다시 확인하게 한다", async () => {
+  const plain: CreditTopup = { ...shared, use: { kind: "workspace" } };
+  mocks.saveTopup.mockResolvedValue(settings(6));
+  await open(settings(3, [plain]));
+  await edit();
+  await choose("group:g1");
+  await reload(table(together(4, [plain])));
+  await click(button("저장"));
+  expect(mocks.saveTopup).not.toHaveBeenCalled();
+  expect(alertText()).toContain("그사이 바뀌었습니다");
+  await click(button("저장"));
+  expect(mocks.saveTopup).toHaveBeenCalledOnce();
+});
+
+it.each([409, 503])("저장이 %i 로 실패한 뒤 조건이 바뀌어도 다시 확인하게 한다", async (status) => {
+  const plain: CreditTopup = { ...shared, use: { kind: "workspace" } };
+  mocks.saveTopup.mockRejectedValueOnce(new HttpError(status, "fail"));
+  await open(settings(3, [plain]));
+  await edit();
+  await choose("group:g1");
+  mocks.memberTable.mockResolvedValue(table(settings(4, [plain])));
+  await click(button("저장"));
+  await reload(table(together(5, [plain])));
+  await click(button("저장"));
+  expect(mocks.saveTopup).toHaveBeenCalledOnce();
+  expect(alertText()).toContain("그사이 바뀌었습니다");
+});
+
+it("기간 종류나 기본 한도만 바뀌어도 대상 조건이 바뀐 것으로 본다", () => {
+  const use = topupUseFromKey("group:g1"), sunday = { today: "2026-12-27" };
+  const key = (patch: object) => { const value = settings(1, [], sunday); value.groups[0] = { ...value.groups[0], limit_period: "day", ...patch }; return topupTargetKey(value, use); };
+  expect(new Set([key({}), key({ limit_period: "week" }), key({ monthly_limit: 7000 })]).size).toBe(3);
+});
+
+it.each([["적용 인원이 바뀌면", 2], ["서버가 용도를 모르는 판이 되면", 1]] as const)("다른 저장을 기다리는 사이 %s 삭제를 보내지 않는다", async (_name, version) => {
+  vi.stubGlobal("confirm", vi.fn(() => true));
+  await open(settings(3, [shared]));
+  let finish!: (value: CreditPlanSettings) => void;
+  mocks.saveCreditPlan.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  const assign = [...host.querySelectorAll<HTMLSelectElement>('table[aria-label="개인별 크레딧 사용량"] tbody tr:first-child select')][0];
+  await act(async () => { assign.value = ""; assign.dispatchEvent(new Event("change", { bubbles: true })); });
+  await click(host.querySelector<HTMLButtonElement>('[aria-label="2026-12-15 추가 크레딧 삭제"]')!);
+  const after = settings(4, [version === 2 ? { ...shared, use: { ...shared.use!, active_count: 2 } } : shared], { topup_use_version: version });
+  mocks.memberTable.mockResolvedValue(table(after));
+  await act(async () => { finish(after); });
+  await settle();
+  expect(mocks.saveCreditPlan).toHaveBeenCalledOnce();
+  expect(mocks.saveTopup).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("저장하는 사이 내용이 바뀌었습니다");
+});
+
+it("구서버와 충돌을 합쳐도 방식을 보내지 않는다", () => {
+  const old = (revision: number, memo: string | null) => { const value = settings(revision, [], { topup_use_version: 1 }); value.plan.note = memo; return value; };
+  const base = old(1, null);
+  for (const group of mergeCreditPlan(base, groupTermsBody(base, "g1", 100, "month"), old(2, "남의 메모")).value.groups!) expect(group).not.toHaveProperty("limit_mode");
+});
+
+it("이미 한도가 없는 그룹의 이름만 바꾸면 묻지 않는다", async () => {
+  const confirm = vi.fn(() => false), apply = vi.fn();
+  vi.stubGlobal("confirm", confirm);
+  const credit = settings(3);
+  credit.members[3] = member("d", "g2", 500, 100);
+  const draft = draftFromSettings(credit);
+  await act(async () => { root.render(<GroupEditor draft={draft} group={draft.groups[1]} onClose={() => {}} onApply={apply} />); });
+  await click(button("저장"));
+  expect(confirm).not.toHaveBeenCalled();
+  expect(apply).toHaveBeenCalledOnce();
+});
+
 it("구서버는 용도 칸 없이 종전 저장을 쓴다", async () => {
-  const old = settings(3, [], { topup_use_version: undefined });
+  const old = settings(3, [], { topup_use_version: 1 });
   mocks.saveCreditPlan.mockResolvedValue({ ...old, plan: { ...old.plan, revision: 4 } });
   await open(old);
   await click(button("+ 추가 크레딧"));

@@ -20,11 +20,12 @@ import threading
 import time
 import uuid
 import weakref
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal, NoReturn, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import _proxy, manage_quota, workspace_console
 from ..services.async_tools import to_thread_non_abandon
@@ -48,6 +49,7 @@ from ..deps import (
 )
 from ..repo import manage as repo_manage
 from ..repo import manage_credit_plan as repo_credit
+from ..repo.manage_credit_topup import TopupConflict
 from ..repo import manage_member_table as repo_member_table
 from ..repo import manage_tasks as repo_manage_tasks
 from ..repo import workspace_console as repo_console
@@ -809,7 +811,8 @@ def project_summary(request: Request, workspace_id: Optional[str] = None):
 class CreditGroupIn(BaseModel):
     id: Optional[str] = None
     name: str
-    monthly_limit: Optional[int] = Field(default=None, ge=0, le=999_999_999)  # **인당** 한도 · None = ∞
+    monthly_limit: Optional[int] = Field(default=None, ge=0, le=999_999_999)
+    limit_mode: Optional[Literal["person", "group"]] = None
     limit_period: Literal["day", "week", "month"] = "month"  # 기간마다 몫이 새로 시작한다(이월 없음, 2026-09-29)
     # 옛 '추정 → 힉스필드 값 맞추기'. 그룹 이월 폐기(2026-09-29)로 **받아서 무시**한다 —
     # 400 을 내면 이 키를 보내는 구버전 앱의 그룹 저장이 깨진다.
@@ -830,10 +833,70 @@ class CreditMemberIn(BaseModel):
 
 
 class CreditTopupIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: Optional[str] = None
     day: str  # YYYY-MM-DD
     credits: int = Field(gt=0)
     note: Optional[str] = None
+
+
+class StrictTopupIn(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class WorkspaceUse(StrictTopupIn):
+    kind: Literal["workspace"]
+
+
+class GroupUse(StrictTopupIn):
+    kind: Literal["group"]
+    group_id: str = Field(min_length=1)
+
+
+class MemberUse(StrictTopupIn):
+    kind: Literal["member"]
+    email: str = Field(min_length=1)
+
+
+TopupUse = WorkspaceUse | GroupUse | MemberUse
+
+
+class TopupTarget(StrictTopupIn):
+    revision: int = Field(ge=0, le=2**63 - 1)
+    id: str = Field(min_length=1)  # 옛 기록은 UUID 이전의 id도 수정·삭제할 수 있다.
+
+
+class TopupDelete(TopupTarget):
+    action: Literal["delete"]
+
+
+class TopupValues(TopupTarget):
+    day: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    credits: int = Field(gt=0, le=999_999_999)
+    note: str | None
+
+    @field_validator("day")
+    @classmethod
+    def valid_day(cls, value):
+        return date.fromisoformat(value).isoformat()
+
+
+class TopupAdd(TopupValues):
+    action: Literal["add"]
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    use: TopupUse
+
+
+class TopupUpdate(TopupValues):
+    action: Literal["update"]
+    use: TopupUse | None = None
+
+    @field_validator("use")
+    @classmethod
+    def non_null_use(cls, value):
+        if value is None:
+            raise ValueError("용도를 지울 수 없습니다")
+        return value
 
 
 class CreditPlanIn(BaseModel):
@@ -923,6 +986,30 @@ def credit_plan_settings(workspace_id: str, request: Request):
     return repo_credit.get_settings(workspace_id)
 
 
+@router.post("/credit-plan/{workspace_id}/topups")
+def post_credit_topup(workspace_id: str, request: Request,
+                      body: TopupAdd | TopupUpdate | TopupDelete = Body(discriminator="action")):
+    values = body.model_dump(exclude_unset=True)
+    if _proxy.proxying():
+        return _proxy.proxy_json("POST", f"/api/manage/credit-plan/{workspace_id}/topups", body=values)
+    require_global_cap(request, "create_project")
+    _require_known_workspace(workspace_id)
+    try:
+        return repo_credit.save_topup(workspace_id, values, actor_id(request))
+    except repo_credit.CreditPlanConflict as exc:
+        require_global_cap(request, "create_project")
+        _require_known_workspace(workspace_id)
+        raise HTTPException(
+            status_code=409, detail=repo_credit.settings_conflict_detail(workspace_id, exc.expected_revision)
+        ) from exc
+    except TopupConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.put("/credit-plan/{workspace_id}")
 def put_credit_plan(workspace_id: str, body: CreditPlanIn, request: Request):
     """전체 저장. revision(설정 조회 때 받은 값)이 현재와 다르면 409 — 다른 창·다른 프로젝트에서 먼저 저장된 것."""
@@ -946,6 +1033,8 @@ def put_credit_plan(workspace_id: str, body: CreditPlanIn, request: Request):
             recurring_period=repo_credit.KEEP if body.recurring_period is None else body.recurring_period,
             recurring_anchor=body.recurring_anchor if "recurring_anchor" in body.model_fields_set else repo_credit.KEEP,
         )
+    except TopupConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except repo_credit.CreditPlanConflict as exc:
         require_global_cap(request, "create_project")
         _require_known_workspace(workspace_id)

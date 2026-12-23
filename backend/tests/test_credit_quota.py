@@ -14,7 +14,6 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest import mock
 
 from app import db, manage_db, repo
 from app.repo import manage
@@ -112,9 +111,12 @@ class CreditQuotaTests(unittest.TestCase):
     # ── 계산 규칙 ──
     def test_usage_rows_count_this_periods_boost(self) -> None:
         """사용량 화면의 사람 줄도 그룹 줄처럼 이번 기간 추가분을 한도에 더한다."""
-        self._group(900, ["a@x", "b@x"])
-        with mock.patch.object(plan_repo, "_boosts", return_value=({"a@x": 50_000}, {})):
-            view = plan_repo.plan_view("ws1")
+        settings = self._group(900, ["a@x", "b@x"])
+        plan_repo.save_topup("ws1", {
+            "action": "add", "id": "a" * 32, "revision": settings["plan"]["revision"],
+            "day": settings["today"], "credits": 500, "note": None, "use": {"kind": "member", "email": "a@x"},
+        }, "u_a")
+        view = plan_repo.plan_view("ws1")
         rows = {m["creator_uid"]: (m["quota"], m["remaining"]) for m in view["members"]}
         self.assertEqual(rows["u_a"], (1400, 1400))
         self.assertEqual(rows["u_b"], (900, 900))

@@ -194,6 +194,7 @@ _SCHEMA = (
         start_day TEXT NOT NULL,
         end_day TEXT NOT NULL CHECK(end_day>=start_day),
         ended_at TEXT,
+        CHECK(account_email <> '' OR use_kind='group'),
         PRIMARY KEY (topup_id, account_email)
     )""",
     "CREATE INDEX IF NOT EXISTS idx_wcts_workspace ON workspace_credit_topup_share(workspace_id, account_email, end_day)",
@@ -202,6 +203,7 @@ _SCHEMA = (
         workspace_id TEXT NOT NULL,
         name TEXT NOT NULL,
         monthly_limit INTEGER,
+        limit_mode TEXT NOT NULL DEFAULT 'person' CHECK(limit_mode IN ('person','group')),
         limit_period TEXT NOT NULL DEFAULT 'month',
         base_start TEXT NOT NULL,
         base_month TEXT,
@@ -797,6 +799,9 @@ def ensure_manage_schema(conn) -> None:
 
     # 크레딧 그룹 한도 주기(day/week/month) — 먼저 만들어진 표에 열이 없으면 보강(기본 month)
     group_columns = {row[1] for row in conn.execute("PRAGMA table_info(workspace_credit_group)")}
+    if "limit_mode" not in group_columns:
+        conn.execute("ALTER TABLE workspace_credit_group ADD COLUMN limit_mode TEXT NOT NULL "
+                     "DEFAULT 'person' CHECK(limit_mode IN ('person','group'))")
     if group_columns and "limit_period" not in group_columns:
         conn.execute("ALTER TABLE workspace_credit_group ADD COLUMN limit_period TEXT NOT NULL DEFAULT 'month'")
     if group_columns and "base_start" not in group_columns:  # 재기준점을 달('YYYY-MM')에서 날짜로 — 일·주 주기 이월용

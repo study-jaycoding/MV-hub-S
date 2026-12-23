@@ -21,6 +21,8 @@ export interface MyCreditQuota extends UsageBasis {
   used: number;
   remaining: number | null;
   limit_period: "day" | "week" | "month" | null;
+  limit_mode?: "person" | "group" | null; // 실제로 적용된 방식. group = quota·remaining 이 그룹 전체의 것 · 구서버는 없음
+  group_used?: number | null; // 그룹 전체의 이번 기간 사용 — group 일 때만
   period_start: string | null;
   period_end: string | null;
   revision: number;

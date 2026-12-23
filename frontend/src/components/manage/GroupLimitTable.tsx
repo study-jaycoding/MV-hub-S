@@ -1,9 +1,10 @@
 import type { CSSProperties, ReactNode } from "react";
 import { UsageBasis } from "../common/UsageBasis";
-import { type CreditGroupSummary, type CreditPlanView, groupColor, limitTotal, periodSuffix, periodUsageLabel, remainingTone, usagePercent } from "../../lib/creditPlan";
+import { type CreditGroupSummary, type CreditPlanView, groupColor, isSharedLimit, limitTotal, periodSuffix, periodUsageLabel, remainingTone, usagePercent } from "../../lib/creditPlan";
 import { usageBasisText, usagePeriodText } from "../../lib/creditUsage";
 import { formatCredits as n } from "../../lib/formatCredits";
 import { useT } from "../../lib/i18n";
+import { LimitMark } from "./LimitMark";
 
 export function GroupChip({ group }: { group: CreditGroupSummary | null }) {
   return group
@@ -42,7 +43,7 @@ export function GroupLimitTable({ view, selected, focusGroup, onPick }: {
   // 인당 규칙 서버가 아니면(quota_total 없음) 몫·남음·사용률을 옛 뜻으로 잘못 그리게 된다 — 비우고 안내한다.
   const perPerson = groups.every((group) => group.quota_total !== undefined);
   // 사람도 사용도 없는 그룹은 한 줄로 접는다(통일 시안 — 빈 그룹이 표를 길게 만들었다)
-  const isIdle = (group: CreditGroupSummary) => group.member_count === 0 && !(group.used_period ?? group.used_month);
+  const isIdle = (group: CreditGroupSummary) => group.member_count === 0 && !isSharedLimit(group) && !(group.used_period ?? group.used_month);
   const shown = groups.filter((group) => !isIdle(group)), idle = groups.filter(isIdle);
   const basis = groups.find((group) => group.period_usage?.basis)?.period_usage;
   const otherBasis = (value: CreditGroupSummary["period_usage"]) =>
@@ -63,7 +64,7 @@ export function GroupLimitTable({ view, selected, focusGroup, onPick }: {
       <div className="mtable-scroll uv-fill">
         <div className="uv-scroll">
           <table className="mtable-stripe uv-groups">
-            <thead><tr><th>그룹</th><th className="num" title="계정 수">인원</th><th className="num">인당 크레딧</th><th className="num">사용 / 할당</th><th className="num">남음</th><th>사용률</th></tr></thead>
+            <thead><tr><th>그룹</th><th className="num" title="계정 수">인원</th><th className="num">{groups.some(isSharedLimit) ? "그룹 크레딧" : "인당 크레딧"}</th><th className="num">사용 / 할당</th><th className="num">남음</th><th>사용률</th></tr></thead>
             <tbody>
               {shown.map((group) => {
                 const used = group.used_period ?? group.used_month, quota = group.quota_total ?? null;
@@ -73,7 +74,7 @@ export function GroupLimitTable({ view, selected, focusGroup, onPick }: {
                   <tr key={group.id} className={stateOf(group.id)} onClick={() => onPick(group.id)}>
                     <td><PickButton on={selected === group.id}><GroupChip group={group} /></PickButton></td>
                     <td className="num">{group.member_count}명</td>
-                    <td className="num">{!perPerson ? dash : group.monthly_limit == null ? free : `${n(group.monthly_limit)} ${periodSuffix(group.limit_period)}`}</td>
+                    <td className="num">{!perPerson ? dash : group.monthly_limit == null ? free : <><LimitMark group={group} />{`${n(group.monthly_limit)} ${periodSuffix(group.limit_period)}`}</>}</td>
                     <UsedOfQuota used={used} quota={perPerson && quota != null
                       ? <span title={group.quota_fixed ? `직접 정한 몫 ${n(group.quota_fixed)} 포함` : undefined}>{n(quota)}</span> : dash}>
                       {(group.limit_period ?? "month") !== "month" ? <span className="credit-est"> {periodUsageLabel(group.limit_period)}</span> : null}

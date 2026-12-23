@@ -189,6 +189,7 @@ def member_table(workspace_id: Optional[str], *, with_credit: bool) -> dict[str,
                 "last_seen_at": (seen.get(email) or {"last_seen_at": None})["last_seen_at"],
                 "hf_plan": plans.get(norm_email(email)),
                 "group_id": m["group_id"],
+                "limit_mode": m.get("limit_mode"),
                 "projects": roles_by_uid.get(uid, {}) if uid else {},
                 "usage": (
                     dict(used)
@@ -211,7 +212,7 @@ def member_table(workspace_id: Optional[str], *, with_credit: bool) -> dict[str,
         "projects": projects,
         # 그룹 이름·한도·남은 양은 보기만 하는 사람에게도 준다(칸 표시용). 저장에 쓰는 원문은 credit 에만.
         "groups": [
-            {**{k: g[k] for k in ("id", "name", "monthly_limit", "limit_period", "remaining", "member_count", "color")},
+            {**{k: g[k] for k in ("id", "name", "monthly_limit", "limit_mode", "limit_period", "remaining", "member_count", "color")},
              # 서브스페이스 그룹 탭과 같은 칸(이번 기간 사용·몫 합계 — §16). 구서버 설정엔 없을 수 있다.
              **{k: g.get(k) for k in ("used_period", "unknown_period", "quota_total", "period_usage", "month_usage")},
              **({"quota_boost": g["quota_boost"]} if with_credit else {})}

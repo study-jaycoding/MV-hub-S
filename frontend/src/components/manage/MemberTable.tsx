@@ -16,6 +16,8 @@ import {
   formatThousands,
   GROUP_COLOR_PALETTE,
   groupColor,
+  hasActiveBoost,
+  isSharedLimit,
   newDraftGroup,
   newGroupId,
   periodSuffix,
@@ -23,8 +25,10 @@ import {
   stripThousands,
   TOPUP_DAY_OPTIONS,
   todayLocal,
+  supportsTopupUse,
   topupEndDay,
-  topupShare,
+  topupRowKey,
+  topupTargetKey,
   topupsOnlyBody,
   topupUseFromKey,
   topupUseKey,
@@ -35,6 +39,7 @@ import {
   type CreditTopup,
   type DraftGroup,
   type DraftTopup,
+  type LimitMode,
   type LimitPeriod,
   type TopupSaveBody,
   type TopupUse,
@@ -81,6 +86,7 @@ import {
 import { defaultProjectRoles, GLOBAL_ROLE_LABEL, PROJECT_ROLE_LABEL, PROJECT_ROLES, type Member } from "../../types";
 import { ChevronIcon } from "../common/ViewIcons";
 import { GroupEditor } from "./CreditPlanFields";
+import { LimitMark } from "./LimitMark";
 import { PROJECT_STATUS_OPTIONS } from "./ProjectPlanningDialog";
 import type { Planning } from "./types";
 import { mergeCreditPlan } from "../../lib/creditPlanMerge";
@@ -178,7 +184,6 @@ function AvailableChip({ value }: { value: boolean | null }) {
 }
 
 const monthDay = (day: string) => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
-const shareText = ([min, max]: [number, number]) => (min === max ? credits(min) : `${credits(min)}~${credits(max)}`);
 
 /** 추가 크레딧의 용도 — 이름은 그 워크스페이스의 지금 그룹·사람에서 찾는다. */
 function TopupUseChip({ use, table }: { use: TopupUse | undefined; table: MemberTableData }) {
@@ -189,12 +194,13 @@ function TopupUseChip({ use, table }: { use: TopupUse | undefined; table: Member
   return <span className={`mtable-chip mtable-use mtable-use-${use.kind}`}>{use.kind === "group" ? "그룹" : "사람"} <b>{name}</b></span>;
 }
 
-/** 메모 칸 — 적은 메모 뒤에 몇 명에게 얼마씩, 언제까지인지 붙인다. */
+/** 메모 칸 — 적은 메모 뒤에 누구에게 얼마, 언제까지인지 붙인다. */
 function TopupNote({ item, today }: { item: CreditTopup; today: string }) {
   const use = item.use;
   if (!use || use.kind === "workspace") return <>{item.note || "—"}</>;
-  const share = use.kind === "group" && use.recipient_count && use.min_credits != null && use.max_credits != null
-    ? `${use.recipient_count}명에게 ${shareText([use.min_credits, use.max_credits])}씩` : "";
+  const share = use.kind !== "group" ? "" : use.shared ? `함께 쓰는 한도 +${credits(item.credits)}`
+    : !use.recipient_count ? "" : use.active_count && use.active_count < use.recipient_count
+      ? `${use.recipient_count}명 중 ${use.active_count}명에게 +${credits(item.credits)}` : `${use.recipient_count}명 각자 +${credits(item.credits)}`;
   const until = !use.end_day ? "" : today > use.end_day ? `${monthDay(use.end_day)} 끝남` : use.active_count === 0 ? "적용 끝남" : `${monthDay(use.end_day)}까지`;
   return <>{item.note ? `${item.note} ` : ""}<span className="mtable-muted">{[share, until].filter(Boolean).join(" · ")}</span></>;
 }
@@ -656,7 +662,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       rows: current.rows.map((row) => ({ ...row, group_id: saved.members.find((member) => member.email === row.email)?.group_id ?? null })),
       groups: current.groups.map((group) => {
         const item = saved.groups.find((other) => other.id === group.id);
-        return item ? { ...group, color: item.color, monthly_limit: item.monthly_limit, limit_period: item.limit_period } : group;
+        return item ? { ...group, color: item.color, monthly_limit: item.monthly_limit, limit_period: item.limit_period, limit_mode: item.limit_mode } : group;
       }),
     });
   };
@@ -867,7 +873,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     return true;
   };
 
-  /** 사람별 몫 한 칸 저장 — 비우면(null) 그룹 인당 한도로 돌아간다.
+  /** 사람별 몫 한 칸 저장 — 비우면(null) 그룹의 1인당 한도로 돌아간다.
    *  소속은 건드리지 않는다(본문에 group_id 키를 싣지 않는다). */
   const saveMemberQuota = (email: string, quota: number | null, accepted?: (value: number | null) => void) => {
     if (!data || !inScope || !workspaceId || creditBusy || groupEditor) return false;
@@ -893,15 +899,18 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     return true;
   };
 
-  const saveGroupTerms = (groupId: string, monthlyLimit: number | null, limitPeriod: LimitPeriod, accepted?: (value: number | null) => void) => {
+  const saveGroupTerms = (groupId: string, monthlyLimit: number | null, limitPeriod: LimitPeriod, accepted?: (value: number | null) => void, limitMode?: LimitMode) => {
     if (!data || !inScope || !workspaceId || creditBusy || groupEditor) return false;
     const current = data.groups.find((group) => group.id === groupId);
     if (!current || monthlyLimit !== null && (!Number.isInteger(monthlyLimit) || monthlyLimit < 0)) return false;
-    if (current.monthly_limit === monthlyLimit && (current.limit_period ?? "month") === limitPeriod) return true;
+    if (current.monthly_limit === monthlyLimit && (current.limit_period ?? "month") === limitPeriod && (!limitMode || (current.limit_mode ?? "person") === limitMode)) return true;
     const source = data.credit;
     if (!source) return false;
-    const updateGroup = <T extends { id: string; monthly_limit: number | null; limit_period?: LimitPeriod }>(group: T): T => (
-      group.id === groupId ? { ...group, monthly_limit: monthlyLimit, limit_period: limitPeriod } : group
+    // 방식·기간을 바꾸거나 한도를 없애면 이번 기간에 더한 추가 크레딧이 끝나고 되돌려도 살아나지 않는다
+    const ends = (monthlyLimit === null && current.monthly_limit !== null) || (current.limit_period ?? "month") !== limitPeriod || (limitMode !== undefined && (current.limit_mode ?? "person") !== limitMode);
+    if (ends && hasActiveBoost(source, groupId) && !window.confirm(`${current.name} 그룹의 한도를 바꿀까요?\n이번 기간에 더한 추가 크레딧의 적용이 끝납니다.`)) return false;
+    const updateGroup = <T extends { id: string; monthly_limit: number | null; limit_period?: LimitPeriod; limit_mode?: LimitMode }>(group: T): T => (
+      group.id === groupId ? { ...group, monthly_limit: monthlyLimit, limit_period: limitPeriod, ...(limitMode ? { limit_mode: limitMode } : {}) } : group
     );
     setData((value) => value ? {
       ...value,
@@ -910,12 +919,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     } : value);
     setCreditBusy(true);
     setCreditError("");
-    saveInline(`terms:${groupId}`, `${current.name} 한도: ${monthlyLimit ?? "∞"} (${limitPeriod})`, async () => {
+    saveInline(`terms:${groupId}`, `${current.name} 한도: ${monthlyLimit ?? "∞"} (${limitPeriod}${limitMode ? ` · ${limitMode === "group" ? "그룹 전체" : "1인당"}` : ""})`, async () => {
       try {
-        const saved = await saveCredit(source, groupTermsBody(source, groupId, monthlyLimit, limitPeriod));
+        const saved = await saveCredit(source, groupTermsBody(source, groupId, monthlyLimit, limitPeriod, limitMode));
         accepted?.(saved.groups.find((group) => group.id === groupId)?.monthly_limit ?? null);
         setNotice({ tone: "ok", text: "저장됨 · 그룹 한도" });
       } catch (reason) {
+        if (monthlyLimit === null) accepted?.((creditRef.current ?? source).groups.find((group) => group.id === groupId)?.monthly_limit ?? null); // 빈 칸은 '제한 없음'으로 보인다 — 저장된 것처럼 남지 않게
         setCreditError(isHttpStatus(reason, 409)
           ? "다른 곳에서 먼저 바꿨습니다. 최신 값을 읽었으니 다시 저장해 주세요."
           : `그룹 한도를 저장하지 못했습니다. ${String(reason).replace(/^Error:\s*/, "")}`);
@@ -928,26 +938,33 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   };
 
   // 용도를 아는 서버에서는 한 건씩 저장한다 — 충돌은 합치지 않고 다시 읽은 값(인원·금액·기간)을 보고 다시 누르게 한다.
-  const writeTopup = async (source: CreditPlanSettings, body: (source: CreditPlanSettings) => TopupSaveBody) => {
-    const own = ownCreditRef.current;
-    const base = own && own.workspace_id === source.workspace_id && own.plan.revision > source.plan.revision ? own : source;
+  // checked = 확인 창·미리보기가 본 설정. 줄을 서는 사이 다른 저장이 끝나 설정이 바뀌었으면, 그 기록이나 대상이 그대로일 때만 새 revision 으로 보낸다.
+  const writeTopup = async (checked: CreditPlanSettings, id: string, use: TopupUse, body: (source: CreditPlanSettings) => TopupSaveBody) => {
+    if (!dataRef.current?.caps.credit) throw new Error("크레딧을 바꿀 권한이 없어 보내지 않았습니다.");
+    const base = creditRef.current ?? checked;
+    const state = (settings: CreditPlanSettings) => {
+      const row = settings.topups.find((item) => item.id === id);
+      return `${topupRowKey(row)}|${row?.use?.active_count ?? ""}|${topupTargetKey(settings, use)}`;
+    };
+    if (!supportsTopupUse(base) || state(base) !== state(checked)) throw new Error("저장하는 사이 내용이 바뀌었습니다. 확인하고 다시 저장해 주세요.");
     const saved = await manageApi.saveTopup(workspaceId, body(base));
     ownCreditRef.current = saved;
     creditRef.current = saved;
+    showSavedCredit(); // 뒤이은 조회가 실패해도 다음 확인 창은 방금 더한 것을 안다
   };
 
   const startTopup = () => {
     if (!data?.credit || !inScope || !workspaceId) return;
     setCreditError("");
     topupSourceRef.current = data.credit;
-    setTopup({ id: newGroupId(), day: todayLocal(), creditsInput: "", note: "", use: "workspace" });
+    setTopup({ id: newGroupId(), day: todayLocal(), creditsInput: "", note: "", use: "workspace", withUse: supportsTopupUse(data.credit) });
   };
 
   const editTopup = (item: CreditTopup) => {
     if (!inScope || !workspaceId || creditBusy || topup) return;
     setCreditError("");
     topupSourceRef.current = data?.credit ?? null;
-    setTopup({ id: item.id, day: item.day, creditsInput: String(item.credits), note: item.note || "", use: topupUseKey(item.use) });
+    setTopup({ id: item.id, day: item.day, creditsInput: String(item.credits), note: item.note || "", use: topupUseKey(item.use), withUse: supportsTopupUse(data?.credit), origin: item });
   };
 
   const saveTopup = () => {
@@ -958,8 +975,33 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       return;
     }
     const pending = { ...topup };
-    const source = topupSourceRef.current ?? data?.credit;
-    if (!source) return;
+    const latest = data?.credit ? creditRef.current ?? data.credit : null;
+    if (!latest || supportsTopupUse(latest) !== Boolean(pending.withUse)) {
+      setCreditError("추가 크레딧을 넣는 조건이 그사이 바뀌었습니다. 취소한 뒤 다시 넣어 주세요.");
+      return;
+    }
+    // 용도를 아는 서버: 확인도 전송도 지금 설정 하나로 한다. 구서버: 입력을 시작한 때의 설정으로 보내 충돌 합치기에 맡긴다.
+    const source = pending.withUse ? latest : topupSourceRef.current ?? latest;
+    if (pending.withUse) {
+      const now = source.topups.find((item) => item.id === pending.id);
+      const same = (item: Pick<CreditTopup, "day" | "credits" | "note" | "use">) => topupRowKey(item) === topupRowKey(now);
+      const mine = { day: pending.day, credits: Number(stripThousands(pending.creditsInput)), note: pending.note.trim() || null, use: topupUseFromKey(pending.use ?? "workspace") };
+      if (now && !same(pending.origin ?? pending.sent ?? mine) && !same(mine)
+        && !window.confirm(`이 추가 크레딧을 다른 사람이 먼저 바꿨습니다.\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}\n내가 입력한 값으로 저장할까요?`)) return;
+      const { kind, group_id: groupId, email } = mine.use;
+      // 고른 대상이 목록에서 사라지면 칸은 다른 이름을 보인다 — 보이지 않는 대상으로 보내지 않는다
+      if (kind !== "workspace" && topupUseKey(now?.use) === "workspace"
+        && !(kind === "group" ? source.groups.find((group) => group.id === groupId)?.topup_recipients : source.members.find((member) => member.email === email)?.topup_eligible)) {
+        setCreditError("고른 그룹·사람에게는 지금 더할 수 없습니다. 용도를 다시 골라 주세요.");
+        return;
+      }
+      const seen = topupSourceRef.current;
+      if (seen && topupUseKey(now?.use) === "workspace" && topupTargetKey(seen, mine.use) !== topupTargetKey(source, mine.use)) {
+        topupSourceRef.current = source;
+        setCreditError("고른 대상의 인원이나 한도가 그사이 바뀌었습니다. 오른쪽 내용을 확인하고 다시 저장해 주세요.");
+        return;
+      }
+    }
     if (pending.use && pending.use !== "workspace" && pending.day > (source.today ?? todayLocal())) {
       setCreditError("앞으로의 날짜로는 그룹·사람에게 더할 수 없습니다. 오늘이나 지난 날짜를 골라 주세요.");
       return;
@@ -970,13 +1012,14 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       try {
         const draft = draftFromSettings(source);
         const editing = draft.topups.some((item) => item.id === pending.id);
-        if (source.topup_use_version) {
-          await writeTopup(source, (base) => {
+        if (supportsTopupUse(source)) {
+          await writeTopup(source, pending.id, topupUseFromKey(pending.use ?? "workspace"), (base) => {
             const current = base.topups.find((item) => item.id === pending.id);
             const values = { revision: base.plan.revision, id: pending.id, day: pending.day, credits: Number(stripThousands(pending.creditsInput)), note: pending.note.trim() || null };
             const use = topupUseFromKey(pending.use ?? "workspace");
+            if (!current && pending.origin) throw new Error("고치던 기록이 그사이 지워졌습니다. 필요하면 취소한 뒤 새로 넣어 주세요.");
             if (!current) return { action: "add", ...values, use };
-            // 이미 나눈 기록의 대상은 바꾸지 않는다 — 전체용이던 기록에 처음 정할 때만 보낸다
+            // 이미 더한 기록의 대상은 바꾸지 않는다 — 전체용이던 기록에 처음 정할 때만 보낸다
             return { action: "update", ...values, ...(topupUseKey(current.use) === "workspace" && use.kind !== "workspace" ? { use } : {}) };
           });
         } else {
@@ -987,7 +1030,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         setTopup(null);
         setNotice({ tone: "ok", text: editing ? "저장됨 · 추가 크레딧 수정" : `저장됨 · 추가 크레딧 +${formatThousands(pending.creditsInput)}` });
       } catch (reason) {
-        if (source.topup_use_version) topupSourceRef.current = null; // 다음 저장은 다시 읽은 설정 기준(응답만 끊긴 저장도 같은 id 로 이어진다)
+        if (pending.withUse) {
+          // topupSourceRef 는 지우지 않는다 — 다시 저장할 때 대상 조건이 마지막으로 확인한 것과 같은지 견준다
+          const sent = { day: pending.day, credits: Number(stripThousands(pending.creditsInput)), note: pending.note.trim() || null, use: topupUseFromKey(pending.use ?? "workspace") };
+          setTopup((current) => current?.id === pending.id ? { ...current, sent } : current);
+        }
         setCreditError(isHttpStatus(reason, 409)
           ? "다른 곳에서 먼저 바꿨습니다. 최신 값을 읽었으니 다시 저장해 주세요."
           : `크레딧을 저장하지 못했습니다. ${String(reason).replace(/^Error:\s*/, "")}`);
@@ -1001,15 +1048,17 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const deleteTopup = (item: CreditTopup) => {
     if (!inScope || !workspaceId || creditBusy || topup) return;
     const active = item.use?.kind !== "workspace" && (item.use?.end_day ?? "") >= (data?.credit?.today ?? todayLocal()) ? item.use?.active_count ?? 0 : 0;
-    if (!window.confirm(`${item.day} 추가 크레딧 ${credits(item.credits)}을 삭제할까요?${active ? `\n${active}명의 이번 기간 할당에서도 빠집니다.` : ""}`)) return;
+    if (!window.confirm(`${item.day} 추가 크레딧 ${credits(item.credits)}을 삭제할까요?${active ? `\n${item.use?.shared ? "그룹 전체가 함께 쓰는 이번 기간 한도" : `${active}명의 이번 기간 할당`}에서도 빠집니다.` : ""}`)) return;
     const source = data?.credit;
     if (!source) return;
     setCreditBusy(true);
     setCreditError("");
-    saveInline(`delete-topup:${item.id}`, `${item.day} 추가 크레딧 삭제`, async () => {
+    // 용도를 아는 서버에서는 '다시 저장'을 두지 않는다 — 최신 금액·인원을 보고 다시 지우게 한다
+    const run = supportsTopupUse(source) ? save : (operation: () => Promise<void>) => saveInline(`delete-topup:${item.id}`, `${item.day} 추가 크레딧 삭제`, operation);
+    run(async () => {
       try {
-        if (source.topup_use_version) {
-          await writeTopup(source, (base) => ({ action: "delete", revision: base.plan.revision, id: item.id }));
+        if (supportsTopupUse(source)) {
+          await writeTopup(source, item.id, { kind: "workspace" }, (base) => ({ action: "delete", revision: base.plan.revision, id: item.id }));
           setNotice({ tone: "ok", text: "저장됨 · 추가 크레딧 삭제" });
           return;
         }
@@ -1456,10 +1505,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   // 보이는 프로젝트가 모두 서브스페이스 서브면 칸 이름도 서브스페이스 서브 표와 같게(다음 할당일 · 남은/할당 크레딧)
   const consoleColumns = filteredProjects.length > 0 && filteredProjects.every((project) => project.console_managed);
   const usedText = (used: MemberTableRow["usage"]) => (used?.credits ? <b>{credits(used.credits)}</b> : <span className="mtable-muted">{used ? credits(0) : "—"}</span>);
-  const quotaText = (grouped: boolean, unlimited: boolean, quota: number | null) => (!grouped || unlimited
-    ? <span className="mtable-muted">{grouped ? "제한 없음" : "그룹 없음"}</span> : quota == null ? "—" : credits(quota));
-  const remainingText = (unlimited: boolean, remaining: number | null) => (unlimited || remaining == null
-    ? <span className="mtable-muted">{unlimited ? "제한 없음" : "—"}</span> : credits(remaining));
+  /** 메인 한 줄은 여러 서브의 합이다 — 방식이 모두 같을 때만 표시를 붙인다 */
+  const commonLimit = (entries: MainPersonEntry[]) => {
+    const limited = entries.flatMap(({ group }) => (group && group.monthly_limit != null ? [group] : []));
+    return limited.every((group) => group.limit_mode === limited[0].limit_mode) ? limited[0] : undefined;
+  };
+  const quotaText = (grouped: boolean, unlimited: boolean, quota: number | null, group?: MemberTableGroup) => (!grouped || unlimited
+    ? <span className="mtable-muted">{grouped ? "제한 없음" : "그룹 없음"}</span> : quota == null ? "—" : <><LimitMark group={group} />{credits(quota)}</>);
+  const remainingText = (unlimited: boolean, remaining: number | null, group?: MemberTableGroup) => (unlimited || remaining == null
+    ? <span className="mtable-muted">{unlimited ? "제한 없음" : "—"}</span> : <><LimitMark group={group} />{credits(remaining)}</>);
   const unknownText = (used: MemberTableRow["usage"]) => (used?.unknown ? <b className="mtable-unknown">{used.unknown.toLocaleString()}건</b> : <span className="mtable-muted">{used ? "없음" : "—"}</span>);
   // 사용 기준 글자는 제목 옆에 한 번 — 가장 많은 사람이 쓰는 기준·기간을 두고, 다른 줄만 칸에 따로 적는다
   const usageCounts = new Map<string, number>();
@@ -1503,7 +1557,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     : data.cycle_start && data.cycle_end ? `${data.cycle_start} ~ ${data.cycle_end}` : "—";
   // 비웠을 때 돌아갈 기본 몫 — 이번 기간 추가분을 뺀 값(구서버는 quota_effective 가 곧 기본 몫)
   const baseOf = (email: string) => { const quota = quotaOf(email); return quota?.quota_base !== undefined ? quota.quota_base : quota?.quota_effective; };
-  const useSupported = Boolean(data.credit?.topup_use_version);
+  const useSupported = supportsTopupUse(data.credit);
   const creditToday = data.credit?.today ?? todayLocal();
   /** 고른 용도로 지금 저장하면 무엇이 달라지는지 한 줄 */
   const topupPreview = (draft: DraftTopup) => {
@@ -1519,8 +1573,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       const now = member?.quota_effective;
       return now == null ? null : <>이번 기간 할당 <b>{credits(now)} → {credits(now + amount)}</b>{until}</>;
     }
-    const count = data.credit.members.filter((item) => item.group_id === group.id).length;
-    return count ? <>{count}명에게 <b>{shareText(topupShare(amount, count))}</b>씩{until}</> : null;
+    if (isSharedLimit(group)) return <>함께 쓰는 한도 <b>+{credits(amount)}</b>{until}</>;
+    const count = group.topup_recipients;
+    return count ? <>{count}명 각자 <b>+{credits(amount)}</b>{until}</> : null;
   };
   const topupUseSelect = (draft: DraftTopup) => {
     if (!useSupported || !data.credit) return <>—</>;
@@ -1529,14 +1584,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       return <span title="대상을 바꾸려면 이 기록을 지우고 새로 넣어 주세요"><TopupUseChip use={saved.use} table={data} /></span>;
     }
     const kind = topupUseFromKey(draft.use ?? "workspace").kind;
-    const people = data.credit.members.filter((member) => member.group_id && member.quota_effective != null && !isSystemAccountEmail(member.email));
-    const groups = data.credit.groups.filter((group) => group.monthly_limit != null && group.member_count > 0);
+    // 받을 수 있는지는 서버가 판정한다(한도 없음·숨김 계정·그룹 전체 방식의 한 사람은 못 받는다)
+    const people = data.credit.members.filter((member) => member.topup_eligible);
+    const groups = data.credit.groups.filter((group) => group.topup_recipients);
     return (
       <PillSelect className={`mtable-pick-use mtable-use-${kind}`} aria-label="추가 크레딧 용도" title="MV Hub 의 할당과 잔여에만 반영됩니다 — 힉스필드 한도는 따로 바꿔 주세요" value={draft.use ?? "workspace"} disabled={creditBusy}
-        onChange={(event) => setTopup({ ...draft, use: event.target.value })}>
+        onChange={(event) => { topupSourceRef.current = data.credit; setTopup({ ...draft, use: event.target.value }); }}>
         <option value="workspace">워크스페이스 전체</option>
         {groups.length ? <optgroup label="그룹">{groups.map((group) => <option key={group.id} value={`group:${group.id}`}>그룹 {group.name}</option>)}</optgroup> : null}
-        {people.length ? <optgroup label="사람">{people.map((member) => <option key={member.email} value={`member:${member.email}`}>사람 {member.name}</option>)}</optgroup> : null}
+        {people.length ? <optgroup label="사람">{people.map((member) => <option key={member.email} value={`member:${member.email}`}>사람 {member.name}{people.some((other) => other !== member && other.name === member.name) ? ` (${member.email})` : ""}</option>)}</optgroup> : null}
       </PillSelect>
     );
   };
@@ -1559,7 +1615,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       <td>
         <div className="mtable-topup-note">
           <input aria-label="추가 크레딧 메모" disabled={creditBusy} value={draft.note} placeholder="메모 (선택)" onChange={(event) => setTopup({ ...draft, note: event.target.value })} />
-          {topups.some((item) => item.id === draft.id && topupUseKey(item.use) !== "workspace") ? <span>금액을 바꾸면 처음 받은 사람끼리 다시 나눕니다</span>
+          {topups.some((item) => item.id === draft.id && topupUseKey(item.use) !== "workspace") ? <span>금액을 바꾸면 더해 준 할당도 새 금액으로 바뀝니다</span>
             : <span>{topupPreview(draft)}</span>}
         </div>
       </td>
@@ -1699,7 +1755,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     </tr>
   ) : null
   );
-  const groupCreditText = (group: MemberTableGroup | undefined) => (!group ? "—" : group.monthly_limit === null ? "∞" : `${credits(group.monthly_limit)} ${periodSuffix(group.limit_period)}`);
+  const groupCreditText = (group: MemberTableGroup | undefined) => (!group ? "—" : group.monthly_limit === null ? "∞" : <><LimitMark group={group} />{`${credits(group.monthly_limit)} ${periodSuffix(group.limit_period)}`}</>);
   const withGroups = Boolean(data.workspace_id); // 워크스페이스를 고르지 않으면 그룹이 없다
   const memberTotals = (total: string, approved: string, available: string, joined: string, grouped: string) => (
     <div className="mtable-table-summary" aria-label="멤버 요약">
@@ -1813,7 +1869,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                                 <td><GroupChip group={group} /></td>
                                 <td className="num">{group.member_count.toLocaleString()}명</td>
                                 <td className="num">{PERIOD_UNIT[group.limit_period ?? "month"]}</td>
-                                <td className="num">{group.monthly_limit == null ? <span className="mtable-muted">제한 없음</span> : credits(group.monthly_limit)}</td>
+                                <td className="num">{group.monthly_limit == null ? <span className="mtable-muted">제한 없음</span> : <><LimitMark group={group} />{credits(group.monthly_limit)}</>}</td>
                                 <td className="num">{group.used_period == null ? "—" : credits(group.used_period)}<UsageBasis value={group.period_usage} /></td>
                                 <td className="num">{group.remaining === null ? (group.monthly_limit == null ? <span className="mtable-muted">제한 없음</span> : "—") : <span className={`credit-pct tone-${remainingTone(group.remaining, group.quota_total ?? null)}`}>{credits(group.remaining)}</span>}</td>
                               </tr>
@@ -1848,6 +1904,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           <tr>
             <th>그룹</th>
             <th className="num">인원</th>
+            {useSupported ? <th className="mtable-mode-col">한도 방식</th> : null}
             <th className="num mtable-period-col">기간</th>
             <th className="num">그룹 크레딧</th>
             <th className="num">이번 기간 사용</th>
@@ -1875,6 +1932,17 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                 </span>
               </td>
               <td className="num">{group.member_count.toLocaleString()}명</td>
+              {useSupported ? (
+                <td className="mtable-mode-col">
+                  <PillSelect className={isSharedLimit(group) ? "mtable-use-shared" : ""} aria-label={`${group.name} 한도 방식`} value={group.limit_mode ?? "person"}
+                    title={group.monthly_limit == null ? "한도를 정하면 고를 수 있습니다" : isSharedLimit(group) ? "모두 합쳐 이만큼 씁니다" : "한 사람마다 이만큼 씁니다"}
+                    disabled={!canGroup || group.monthly_limit == null || creditBusy || Boolean(groupEditor)}
+                    onChange={(event) => saveGroupTerms(group.id, group.monthly_limit, group.limit_period ?? "month", undefined, event.target.value as LimitMode)}>
+                    <option value="person">1인당</option>
+                    <option value="group">그룹 전체</option>
+                  </PillSelect>
+                </td>
+              ) : null}
               <td className="mtable-period-col">
                 <select
                   className="mtable-group-period"
@@ -1909,11 +1977,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             </tr>
           ))}
           {!data.groups.length ? (
-            <tr><td className="mtable-empty" colSpan={canGroup ? 7 : 6}>설정된 크레딧 그룹이 없습니다.</td></tr>
+            <tr><td className="mtable-empty" colSpan={(canGroup ? 7 : 6) + (useSupported ? 1 : 0)}>설정된 크레딧 그룹이 없습니다.</td></tr>
           ) : null}
           {canGroup ? (
             <tr className="mtable-new-row">
-              <td colSpan={7}><button type="button" disabled={creditBusy} onClick={() => openGroupEditor()}>+ 새 그룹</button></td>
+              <td colSpan={useSupported ? 8 : 7}><button type="button" disabled={creditBusy} onClick={() => openGroupEditor()}>+ 새 그룹</button></td>
             </tr>
           ) : null}
         </tbody>
@@ -1924,7 +1992,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       <div><span>참가자</span><strong>{groupMemberTotal.toLocaleString()}명</strong></div>
       <div title="충전일 기준 이번 달 — 그룹마다 기간이 달라도 같은 달로 센다"><span>이번 달 사용(충전일 기준)</span><strong>{credits(groupUsedTotal)}</strong></div>
       <div title={groupRemainingTotal == null ? "그룹마다 기간(월·주·일)이 달라 합치지 않습니다 — 각 행을 보세요" : undefined}><span>남음 (∞ 그룹 제외)</span><strong>{groupRemainingTotal == null ? "기간 섞임" : credits(groupRemainingTotal)}</strong></div>
-      <div title="그룹마다 그룹 크레딧 × 인원(사람별 할당 크레딧 반영)의 합"><span>그룹 할당 크레딧 합계{data.groups.some((group) => group.quota_total === null) ? " (∞ 그룹 제외)" : ""}</span><strong>{credits(quotaTotal)}</strong></div>
+      <div title={`그룹마다 그룹 크레딧 × 인원(사람별 할당 크레딧 반영)의 합${data.groups.some(isSharedLimit) ? " · 그룹 전체 방식은 인원을 곱하지 않습니다" : ""}`}><span>그룹 할당 크레딧 합계{data.groups.some((group) => group.quota_total === null) ? " (∞ 그룹 제외)" : ""}</span><strong>{credits(quotaTotal)}</strong></div>
     </div>
   </>;
 
@@ -2292,7 +2360,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           <div className="mtable-section-head"><b>개인별 사용량</b><span title="그룹 기간 기준 · 그룹 없음은 이번 달(충전일 기준) · 고치기는 서브를 골라서">한 사람 한 줄 · 펼치면 서브별 크레딧</span>{commonUsage?.basis ? <span><UsageBasis value={commonUsage} /></span> : null}</div>
           <div className="mtable-scroll">
             <table className="mtable-main-members" aria-label="서브별 개인 크레딧 사용량">
-              <colgroup>{[150, 0, 350, 110, 170, 170, 170, 130].map((width, index) => <col key={index} style={width ? { width } : undefined} />)}</colgroup>
+              <colgroup>{[150, 0, 350, 110, 220, 170, 170, 130].map((width, index) => <col key={index} style={width ? { width } : undefined} />)}</colgroup>
               <thead>
                 <tr className="mtable-groups"><th colSpan={2}>사람</th><th colSpan={2}>배정</th><th colSpan={4}>크레딧 · 보기만</th></tr>
                 <tr>
@@ -2323,13 +2391,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                         </td>
                         <td className="ro" title={perSub(person, (entry) => (entry.row.is_available ? "확인" : "확인 전"))}><AvailableChip value={person.available && (creditUnread.length || (!subFilter && !members.some((member) => member.row.email === person.email && member.available))) ? null : person.available} /></td>
                         <td className="num" title={perSub(person, (entry) => (!entry.row.group_id ? "그룹 없음" : entry.unlimited ? "제한 없음" : entry.quota == null ? "—" : credits(entry.quota)))}>
-                          {orUnread(person.grouped, quotaText(person.grouped, person.unlimited, person.quota))}
+                          {orUnread(person.grouped, quotaText(person.grouped, person.unlimited, person.quota, commonLimit(person.entries)))}
                         </td>
                         <td className="num" title={perSub(person, (entry) => (entry.used ? credits(entry.used.credits) : "—"))}>
                           {orUnread(Boolean(person.used?.credits), usedText(person.used))}{person.entries.some((entry) => usageBasisKey(entry.used, t) !== commonUsageKey) ? <UsageBasis value={person.used} /> : null}
                         </td>
                         <td className={`num${!person.unlimited && (person.remaining ?? 0) < 0 ? " mtable-over" : ""}`} title={perSub(person, (entry) => (entry.unlimited ? "제한 없음" : entry.remaining == null ? "—" : credits(entry.remaining)))}>
-                          {orUnread(person.unlimited || Boolean(person.remaining), remainingText(person.unlimited, person.remaining))}
+                          {orUnread(person.unlimited || Boolean(person.remaining), remainingText(person.unlimited, person.remaining, commonLimit(person.entries)))}
                         </td>
                         <td className="num" title={perSub(person, (entry) => (!entry.used ? "—" : entry.used.unknown ? `${entry.used.unknown.toLocaleString()}건` : "없음"))}>{orUnread(Boolean(person.used?.unknown), unknownText(person.used))}</td>
                       </tr>
@@ -2338,7 +2406,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                           <td colSpan={8}>
                             <div className="mtable-inner">
                               <table className="mtable-fixed" aria-label={`${person.name} 서브별 크레딧`}>
-                                <colgroup>{[140, 0, 110, 170, 170, 170, 117].map((width, column) => <col key={column} style={width ? { width } : undefined} />)}</colgroup>
+                                <colgroup>{[140, 0, 110, 220, 170, 170, 117].map((width, column) => <col key={column} style={width ? { width } : undefined} />)}</colgroup>
                                 <thead><tr><th>서브</th><th>그룹</th><th>힉스필드</th><th className="num">할당 크레딧</th><th className="num">이번 기간 사용</th><th className="num">잔여 크레딧</th><th className="num">금액 미상</th></tr></thead>
                                 <tbody>
                                   {person.entries.map((entry) => (
@@ -2346,9 +2414,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                                       <td><WorkspaceBadge name={subName(entry.sub)} /></td>
                                       <td><GroupChip group={entry.group} /></td>
                                       <td><AvailableChip value={entry.row.is_available} /></td>
-                                      <td className="num"><BoostChip value={entry.boost} />{quotaText(Boolean(entry.row.group_id), entry.unlimited, entry.quota)}</td>
+                                      <td className="num"><BoostChip value={entry.boost} />{quotaText(Boolean(entry.row.group_id), entry.unlimited, entry.quota == null ? null : entry.quota - entry.boost, entry.group)}</td>
                                       <td className="num">{usedText(entry.used)}{usageBasisKey(entry.used, t) !== commonUsageKey ? <UsageBasis value={entry.used} /> : null}</td>
-                                      <td className={`num${!entry.unlimited && (entry.remaining ?? 0) < 0 ? " mtable-over" : ""}`}>{remainingText(entry.unlimited, entry.remaining)}</td>
+                                      <td className={`num${!entry.unlimited && (entry.remaining ?? 0) < 0 ? " mtable-over" : ""}`}>{remainingText(entry.unlimited, entry.remaining, entry.group)}</td>
                                       <td className="num">{unknownText(entry.used)}</td>
                                     </tr>
                                   ))}
@@ -2373,7 +2441,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             <table className="mtable-topup-table mtable-stripe mtable-fixed" aria-label="크레딧 기록">
               <colgroup>{[170, 130, 170, 200, 160, 0].map((width, index) => <col key={index} style={width ? { width } : undefined} />)}</colgroup>
               <thead>
-                <tr><th>날짜</th><th>구분</th><th>서브</th><th>{shownSubs.some((sub) => sub.table?.credit?.topup_use_version) ? "충전일 / 용도" : "충전일"}</th><th className="num">크레딧</th><th>메모</th></tr>
+                <tr><th>날짜</th><th>구분</th><th>서브</th><th>{shownSubs.some((sub) => supportsTopupUse(sub.table?.credit)) ? "충전일 / 용도" : "충전일"}</th><th className="num">크레딧</th><th>메모</th></tr>
               </thead>
               <tbody>
                 {shownSubs.map((sub) => {
@@ -2394,9 +2462,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     <td>{item.day}</td>
                     <td><span className="mtable-chip mtable-charge-kind emergency">추가 크레딧</span></td>
                     <td><WorkspaceBadge name={subName(sub)} /></td>
-                    <td>{sub.table?.credit?.topup_use_version ? <TopupUseChip use={item.use} table={sub.table} /> : "—"}</td>
+                    <td>{sub.table && supportsTopupUse(sub.table.credit) ? <TopupUseChip use={item.use} table={sub.table} /> : "—"}</td>
                     <td className="num mtable-credit-plus">+{credits(item.credits)}</td>
-                    <td><TopupNote item={item} today={sub.table?.credit?.today ?? todayLocal()} /></td>
+                    <td>{supportsTopupUse(sub.table?.credit) ? <TopupNote item={item} today={sub.table?.credit?.today ?? todayLocal()} /> : item.note || "—"}</td>
                   </tr>
                 ))}
                 {!shownSubs.some((sub) => sub.table?.console_limit) && !mainTopups.length ? (
@@ -2426,7 +2494,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           </div>
           <div className="mtable-scroll">
             <table className="mtable-credit-people mtable-stripe mtable-fixed" aria-label="개인별 크레딧 사용량">
-              <colgroup>{[96, 0, 170, 110, 200, 200, 200, 140].map((width, index) => <col key={index} style={width ? { width } : undefined} />)}</colgroup>
+              <colgroup>{[96, 0, 170, 110, 220, 200, 200, 140].map((width, index) => <col key={index} style={width ? { width } : undefined} />)}</colgroup>
               <thead>
                 <tr className="mtable-groups"><th colSpan={2}>사람</th><th colSpan={2}>배정</th><th colSpan={4}>크레딧</th></tr>
                 <tr>
@@ -2451,22 +2519,23 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                       {!row.group_id ? <span className="mtable-muted" title="그룹에 넣으면 정할 수 있습니다">—</span> : (
                         <div className="mtable-quota-line">
                         <BoostChip value={quotaOf(row.email)?.quota_boost} />
-                        <GroupLimitInput
+                        <LimitMark group={groupById.get(row.group_id)} />
+                        {isSharedLimit(groupById.get(row.group_id)) ? <span title="그룹 전체가 함께 쓰는 한도라 한 사람만 따로 정할 수 없습니다">{credits(baseOf(row.email))}</span> : <GroupLimitInput
                           label={row.name}
                           field="할당 크레딧"
                           decimals
-                          placeholder={baseOf(row.email) != null ? `그룹 ${autoShareLabel(baseOf(row.email))}` : unlimitedOf(row) ? "제한 없음" : "그룹"}
+                          placeholder={baseOf(row.email) != null ? `${groupById.get(row.group_id)?.limit_mode ? "" : "그룹 "}${autoShareLabel(baseOf(row.email))}` : unlimitedOf(row) ? "제한 없음" : "그룹"}
                           value={quotaOf(row.email)?.quota ?? null}
                           disabled={!canGroup || !quotaSupported || creditBusy || Boolean(groupEditor)}
                           onCommit={(value, accepted) => saveMemberQuota(row.email, value, accepted)}
                           onDirtyChange={(dirty) => { if (dirty) inlineDirtyRef.current.add(row.email); else inlineDirtyRef.current.delete(row.email); }}
-                        />
+                        />}
                         </div>
                       )}
                     </td>
                     <td className="num">{usedText(usageOf(row))}{usageBasisKey(usageOf(row), t) !== commonUsageKey ? <UsageBasis value={usageOf(row)} /> : null}</td>
                     <td className={`num${(quotaOf(row.email)?.remaining ?? 0) < 0 ? " mtable-over" : ""}`}>
-                      {quotaOf(row.email)?.remaining == null ? (unlimitedOf(row) ? <span className="mtable-muted">제한 없음</span> : <span className="mtable-muted">—</span>) : credits(quotaOf(row.email)!.remaining!)}
+                      {quotaOf(row.email)?.remaining == null ? (unlimitedOf(row) ? <span className="mtable-muted">제한 없음</span> : <span className="mtable-muted">—</span>) : <><LimitMark group={row.group_id ? groupById.get(row.group_id) : undefined} />{credits(quotaOf(row.email)!.remaining!)}</>}
                     </td>
                     <td className="num">{unknownText(usageOf(row))}</td>
                   </tr>
@@ -2556,7 +2625,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     <td><span className="mtable-chip mtable-charge-kind emergency">추가 크레딧</span></td>
                     <td>{useSupported ? <TopupUseChip use={item.use} table={data} /> : "—"}</td>
                     <td className="num mtable-credit-plus">+{credits(item.credits)}</td>
-                    <td><TopupNote item={item} today={creditToday} /></td>
+                    <td>{useSupported ? <TopupNote item={item} today={creditToday} /> : item.note || "—"}</td>
                     <td>
                       <div className="mtable-topup-actions">
                         <button type="button" className="mtable-cancel mtable-edit" aria-label={`${item.day} 추가 크레딧 수정`} disabled={creditBusy || Boolean(topup)} onClick={() => editTopup(item)}>수정</button>
@@ -2584,11 +2653,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                 <strong>{consoleCredit ? (consoleCredit.credits ? credits(consoleCredit.credits) : "없음")
                   : recurringTopup === null ? "없음" : credits(recurringTopup)}</strong>
               </div>
-              {consoleCredit
-                ? <div><span>추가 크레딧(이번 주기)</span><strong>{consoleCredit.topups_cycle ? `+${credits(consoleCredit.topups_cycle)}` : "없음"}</strong></div>
-                : <div><span>추가 크레딧 합계</span><strong>{topups.length ? `+${credits(topupTotal)}` : "없음"}</strong></div>}
+              {/* 바로 위 표에 보이는 추가 크레딧 줄의 합·건수 — 이번 주기만 센 값은 서브스페이스 화면에 있다 */}
+              <div><span>추가 크레딧 합계(전 기간)</span><strong>{topups.length ? `+${credits(topupTotal)}` : "없음"}</strong></div>
+              <div><span>추가 크레딧 건수</span><strong>{topups.length}건</strong></div>
               {/* 서브스페이스 서브 요약(§16) — 서브스페이스 서브 화면 머리 카드와 같은 값(서버 console_limit 상세) */}
-              {consoleCredit?.topups_count !== undefined ? <div><span>추가 크레딧 건수</span><strong>{consoleCredit.topups_count}건</strong></div> : null}
               {consoleCredit && consoleCredit.balance !== undefined ? (
                 <div title={formatBalanceTime(consoleCredit.balance_meta ?? { basis: "legacy_snapshot", received_at_ms: consoleCredit.balance_seen_at ? timestampMs(consoleCredit.balance_seen_at) : null })}>
                   <span>{t("잔액은 {time}").replace("{time}", formatBalanceTime(consoleCredit.balance_meta ?? { basis: "legacy_snapshot", received_at_ms: consoleCredit.balance_seen_at ? timestampMs(consoleCredit.balance_seen_at) : null }))}</span><strong>{credits(consoleCredit.balance)}</strong>

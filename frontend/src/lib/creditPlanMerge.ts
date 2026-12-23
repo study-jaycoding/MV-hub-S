@@ -1,5 +1,5 @@
 import type { Planning } from "../components/manage/types";
-import type { CreditPlanSaveBody, CreditPlanSettings, LimitPeriod } from "./creditPlan";
+import { supportsTopupUse, topupUseKey, type CreditPlanSaveBody, CreditPlanSettings, type CreditTopup, type LimitMode, type LimitPeriod } from "./creditPlan";
 
 export type MergeChoice = "remote" | "mine";
 export type MergeChoices = Record<string, MergeChoice>;
@@ -62,9 +62,12 @@ export function mergePlanning(baseline: Planning, mine: Planning, latest: Planni
   return { value: { ...value, revision: latest.revision ?? 0 }, changes };
 }
 
-type Group = { id: string; name: string; monthly_limit: number | null; limit_period: LimitPeriod; allowed_models: string[]; color: string | null };
+type Group = { id: string; name: string; monthly_limit: number | null; limit_period: LimitPeriod; limit_mode?: LimitMode; allowed_models: string[]; color: string | null };
 type Member = { email: string; group_id: string | null; quota: number | null };
-type Topup = { id: string; day: string; credits: number; note: string | null };
+// use = 비교에만 쓴다(전체 저장 본문에는 싣지 않는다) — 용도나 적용 상태가 그사이 바뀌었으면 조용히 다시 보내지 않게
+type Topup = { id: string; day: string; credits: number; note: string | null; use: string };
+const topupState = ({ use }: Pick<CreditTopup, "use">) => (use && use.kind !== "workspace"
+  ? `${topupUseKey(use)}${use.shared ? " · 함께" : ""} · ${use.end_day ?? ""}${use.active_count === undefined ? "" : ` · ${use.active_count ? `${use.active_count}건 적용` : "끝남"}`}` : "워크스페이스 전체");
 function creditValues(settings: CreditPlanSettings) {
   return {
     note: settings.plan.note || null,
@@ -73,9 +76,9 @@ function creditValues(settings: CreditPlanSettings) {
     recurring_auto: settings.plan.recurring_auto ?? true,
     recurring_period: settings.plan.recurring_period ?? "month",
     recurring_anchor: settings.plan.recurring_anchor ?? null,
-    groups: settings.groups.map((g): Group => ({ id: g.id, name: g.name, monthly_limit: g.monthly_limit, limit_period: g.limit_period ?? "month", allowed_models: [...(g.allowed_models ?? [])].sort(), color: g.color ?? null })),
+    groups: settings.groups.map((g): Group => ({ id: g.id, name: g.name, monthly_limit: g.monthly_limit, limit_period: g.limit_period ?? "month", ...(supportsTopupUse(settings) && g.limit_mode ? { limit_mode: g.limit_mode } : {}), allowed_models: [...(g.allowed_models ?? [])].sort(), color: g.color ?? null })),
     members: settings.members.map((m): Member => ({ email: m.email.toLowerCase(), group_id: m.group_id, quota: m.quota ?? null })),
-    topups: settings.topups.map((t): Topup => ({ id: t.id, day: t.day, credits: t.credits, note: t.note || null })),
+    topups: settings.topups.map((t): Topup => ({ id: t.id, day: t.day, credits: t.credits, note: t.note || null, use: topupState(t) })),
   };
 }
 
@@ -91,12 +94,13 @@ export function mergeCreditPlan(baseline: CreditPlanSettings, body: CreditPlanSa
     groups: body.groups?.map((g): Group => {
       if (!g.id) throw new Error("그룹 ID가 없어 안전하게 병합할 수 없습니다.");
       const old = b.groups.find((row) => row.id === g.id);
-      return { id: g.id, name: g.name, monthly_limit: g.monthly_limit, limit_period: g.limit_period, allowed_models: [...(g.allowed_models ?? old?.allowed_models ?? [])].sort(), color: g.color ?? old?.color ?? null };
+      const mode = g.limit_mode ?? old?.limit_mode;
+      return { id: g.id, name: g.name, monthly_limit: g.monthly_limit, limit_period: g.limit_period, ...(mode ? { limit_mode: mode } : {}), allowed_models: [...(g.allowed_models ?? old?.allowed_models ?? [])].sort(), color: g.color ?? old?.color ?? null };
     }) ?? b.groups,
     members: b.members.map((row) => ({ ...row })),
     topups: body.topups?.map((t): Topup => {
       if (!t.id) throw new Error("충전 ID가 없어 안전하게 병합할 수 없습니다.");
-      return { id: t.id, day: t.day, credits: t.credits, note: t.note || null };
+      return { id: t.id, day: t.day, credits: t.credits, note: t.note || null, use: b.topups.find((row) => row.id === t.id)?.use ?? topupState({}) };
     }) ?? b.topups,
   };
   for (const patch of body.members ?? []) {
@@ -144,7 +148,8 @@ export function mergeCreditPlan(baseline: CreditPlanSettings, body: CreditPlanSa
     if (localAssignment && chosen) value.groups = groups;
   }
   if (body.groups) value.groups = groups;
-  if (body.topups) value.topups = topups;
+  if (value.groups && !supportsTopupUse(latest)) value.groups = value.groups.map(({ limit_mode: _mode, ...group }) => group);
+  if (body.topups) value.topups = topups.map(({ use: _use, ...row }) => row);
   if (body.members) {
     value.members = [];
     for (const row of members) {
@@ -175,7 +180,7 @@ export function mergeCreditPlan(baseline: CreditPlanSettings, body: CreditPlanSa
 }
 
 const LABELS: Record<string, string> = {
-  groups: "그룹", members: "참가자", topups: "추가 크레딧", name: "이름", monthly_limit: "한도", limit_period: "기간",
+  groups: "그룹", members: "참가자", topups: "추가 크레딧", name: "이름", monthly_limit: "한도", limit_period: "기간", limit_mode: "한도 방식", use: "용도",
   allowed_models: "허용 모델", color: "색상", group_id: "소속 그룹", quota: "할당 크레딧", note: "메모", topup_day: "충전일",
   recurring_topup: "정기 크레딧", recurring_auto: "자동 충전", recurring_period: "충전 주기", recurring_anchor: "충전일", day: "날짜", credits: "크레딧", status: "상태", start_date: "시작일", due_date: "종료일",
   budget_credits: "예산", budget_period: "예산 주기", archive_after_days: "작업 자동 보관(일)", id: "ID", email: "이메일",
@@ -188,6 +193,6 @@ export function editValueLabel(value: unknown): string {
   if (typeof value === "object") return Object.entries(value).map(([key, item]) => `${LABELS[key] ?? key}: ${editValueLabel(item)}`).join(" · ");
   // 병합 창의 불리언은 recurring_auto(자동 충전) 하나뿐이다.
   if (typeof value === "boolean") return value ? "자동" : "수동";
-  const values: Record<string, string> = { active: "활성", hold: "비활성", done: "완료", day: "매일", week: "매주", month: "매월" };
+  const values: Record<string, string> = { active: "활성", hold: "비활성", done: "완료", day: "매일", week: "매주", month: "매월", person: "1인당", group: "그룹 전체" };
   return typeof value === "string" ? values[value] ?? value : String(value);
 }

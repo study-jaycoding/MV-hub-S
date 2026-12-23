@@ -48,6 +48,7 @@ def my_credit_quota(request: Request, workspace_id: str = Query(min_length=1, ma
     if not AUTH_ENABLED:
         return {
             "workspace_id": workspace_id, "source": "unavailable", "group_id": None,
+            "limit_mode": None, "group_used": None, "quota_base": None, "quota_boost": 0,
             "group_name": None, "quota": None, "used_real": 0, "used_estimated": 0,
             "estimated_count": 0, "unknown_count": 0, "used": 0, "remaining": None, "exhausted": False,
             "limit_period": None, "period_start": None, "period_end": None,
