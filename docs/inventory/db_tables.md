@@ -10,7 +10,7 @@
 - **쓰는 모듈** = 리터럴 안의 `INSERT INTO`·`REPLACE INTO`·`UPDATE`·`DELETE FROM <테이블>`, **읽는 모듈** = `FROM`·`JOIN <테이블>`. 테이블 이름 자체를 `{}` 로 끼워 조립한 SQL 과 `FROM a, b` 의 둘째 이름은 못 잡는다 — **빈칸이 '아무도 안 쓴다'는 뜻은 아니다.** 경로는 `backend/app/` 을 뗀 것이다.
 - 컬럼은 싣지 않는다. 정의 파일의 `CREATE TABLE` 과 그 뒤 `ALTER TABLE … ADD COLUMN` 마이그레이션을 본다.
 
-테이블 138개.
+테이블 139개.
 
 | 테이블 | DB | 정의 파일 | 쓰는 모듈 | 읽는 모듈 |
 | --- | --- | --- | --- | --- |
@@ -77,7 +77,7 @@
 | `generation_metrics` | content DB | `repo/manage_schema.py` | `repo/manage.py` `repo/manage_schema.py` `repo/manage_transactions.py` | `repo/generations_query.py` `repo/manage_analytics.py` `repo/manage_tasks.py` `repo/manage_telemetry.py` `repo/manage_transactions.py` `repo/trash.py` |
 | `generation_transfer` | content / trash DB (B1 transfer) | `services/trash_transfer.py` | `services/trash_transfer.py` | `repo/scene_keeps.py` `repo/trash.py` `services/trash_transfer.py` |
 | `generation_view` | content DB | `backend/schema.sql` `db_migrations.py` | `repo/generation_views.py` | `repo/generation_views.py` |
-| `hf_balance_obs` | content DB | `db_hf_balance.py` | `repo/hf_balance.py` | `repo/hf_balance.py` `repo/hf_balance_ledger.py` |
+| `hf_balance_obs` | content DB | `db_hf_balance.py` | `repo/hf_balance.py` | `repo/hf_balance.py` `repo/hf_balance_ledger.py` `repo/manage_credit_receipt.py` |
 | `hf_balance_outbox` | content DB | `db_hf_balance.py` | `repo/hf_balance.py` | `repo/hf_balance.py` `services/hf_balance_delivery.py` |
 | `hf_org_identity_link` | manage_hub.db | `db_hf_org_usage.py` | `repo/hf_org_usage.py` | `repo/hf_org_usage.py` |
 | `hf_org_usage_check` | manage_hub.db | `db_hf_org_usage.py` | `repo/hf_org_usage.py` | `repo/hf_balance_ledger.py` `repo/hf_org_usage.py` |
@@ -143,10 +143,11 @@
 | `worker_backup_outbox` | worker_backup_state.db | `services/worker_backup.py` | `services/worker_backup.py` | `services/worker_backup.py` |
 | `worker_backup_source_state` | worker_backup_state.db | `services/worker_backup.py` | `services/worker_backup.py` | `services/worker_backup.py` |
 | `workspace_balance_daily` | content DB | `backend/schema.sql` | `repo/hf_balance.py` `repo/identity.py` | `repo/manage_credit_plan.py` |
-| `workspace_console` | content DB | `repo/manage_schema.py` | `repo/workspace_console.py` | `repo/console_guard.py` `repo/hf_balance_ledger.py` `repo/hf_roster_sync.py` `repo/identity.py` `repo/manage_member_table.py` `repo/workspace_console.py` |
+| `workspace_console` | content DB | `repo/manage_schema.py` | `repo/workspace_console.py` | `repo/console_guard.py` `repo/hf_balance_ledger.py` `repo/hf_roster_sync.py` `repo/identity.py` `repo/manage_credit_receipt.py` `repo/manage_member_table.py` `repo/workspace_console.py` |
 | `workspace_credit_group` | content DB | `repo/manage_schema.py` | `repo/manage_credit_plan.py` `repo/manage_schema.py` | `repo/manage_credit_plan.py` |
 | `workspace_credit_group_member` | content DB | `repo/manage_schema.py` | `repo/manage_credit_plan.py` | `repo/manage_credit_plan.py` `repo/workspace_console.py` |
 | `workspace_credit_plan` | content DB | `repo/manage_schema.py` | `repo/manage_credit_plan.py` `repo/workspace_console.py` | `repo/hf_balance_ledger.py` `repo/hf_org_usage.py` `repo/manage.py` `repo/manage_credit_plan.py` `repo/workspace_console.py` |
+| `workspace_credit_receipt` | content DB | `repo/manage_schema.py` | `repo/manage_credit_receipt.py` | `repo/manage_credit_receipt.py` `repo/manage_credit_topup.py` |
 | `workspace_credit_topup` | content DB | `repo/manage_schema.py` | `repo/manage_credit_topup.py` | `repo/hf_balance_ledger.py` `repo/manage_credit_plan.py` `repo/manage_credit_topup.py` `repo/workspace_console.py` |
 | `workspace_credit_topup_share` | content DB | `repo/manage_schema.py` | `repo/manage_credit_topup.py` | `repo/manage_credit_topup.py` |
 | `workspace_hf_member` | content DB | `repo/manage_schema.py` | `repo/hf_roster_sync.py` | `repo/identity.py` `repo/manage_credit_plan.py` `repo/workspace_console.py` |

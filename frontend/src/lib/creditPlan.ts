@@ -51,9 +51,28 @@ export interface TopupUse {
   start_day?: string;
   end_day?: string;
   active_count?: number; // 지금도 적용 중인 사람 수(shared 면 1 또는 0)
+  record_only?: boolean;
 }
 
-export type TopupSaveBody = { revision: number; id: string } & (
+export interface PendingReceipt {
+  start_ms: number;
+  end_ms: number;
+  day: string;
+  credits: number;
+  approx: boolean;
+}
+
+type ReceiptSource = Pick<PendingReceipt, "start_ms" | "end_ms"> & { found_credits: number };
+export type ReceiptSaveBody = { revision: number; id: string } & (
+  | ({ action: "confirm"; day: string; credits: number; note: string | null } & ReceiptSource & (
+    | { kind: "topup"; use: TopupUse; expect_record_only?: boolean }
+    | { kind: "regular" }
+  ))
+  | ({ action: "dismiss" } & ReceiptSource)
+  | { action: "delete" }
+);
+
+export type TopupSaveBody = { revision: number; id: string; expect_record_only?: boolean } & (
   | { action: "add"; day: string; credits: number; note: string | null; use: TopupUse }
   | { action: "update"; day: string; credits: number; note: string | null; use?: TopupUse }
   | { action: "delete" }
@@ -109,6 +128,7 @@ export interface CreditGroupSummary {
   monthly_limit: number | null; // 한도(방식은 limit_mode) · null = ∞
   limit_mode?: LimitMode; // 구서버는 없음(= person)
   topup_recipients?: number; // 새 추가 크레딧을 받을 수 있는 사람 수 — 편집 권한이 있는 설정 응답에만
+  topup_record_only?: boolean;
   limit_period?: LimitPeriod; // 구서버는 없음(=month)
   used_period?: number; // 한도 주기 안 사용(month 면 used_month 와 같음)
   unknown_period?: number;
@@ -198,6 +218,7 @@ export interface CreditPlanMember {
   quota_effective?: number | null; // 실제 적용되는 몫(자동이면 그룹 인당 한도) · 이번 기간 추가분 포함
   quota_base?: number | null; // 추가분을 뺀 기본 몫 · 구서버는 없음(= quota_effective)
   topup_eligible?: boolean; // 이 사람에게 새로 더할 수 있는가 — 편집 권한이 있는 설정 응답에만
+  topup_record_only?: boolean;
   quota_boost?: number; // 이번 기간에만 더해진 추가 크레딧 · 구서버는 없음
   quota_source?: "manual" | "auto" | "none";
   used_period?: number; // 이번 기간(그룹 주기) 내 사용
@@ -231,6 +252,8 @@ export interface CreditPlanSettings {
   members: CreditPlanMember[];
   topups: CreditTopup[];
   topup_use_version?: number; // 2 = 추가 크레딧의 용도와 그룹 한도 방식을 아는 서버(1 은 인원으로 나누던 미완성 서버라 쓰지 않는다)
+  receipt_version?: number;
+  receipts?: { pending: PendingReceipt[]; regular: Omit<CreditTopup, "use">[] };
 }
 
 export const supportsTopupUse = (settings: Pick<CreditPlanSettings, "topup_use_version"> | null | undefined) => (settings?.topup_use_version ?? 0) >= 2;
@@ -525,9 +548,30 @@ export function topupUseFromKey(key: string): TopupUse {
 
 /** 저장된 충전 한 건의 내용 — 확인할 때 본 것과 보낼 때의 것이 같은지 견준다. */
 export const topupRowKey = (item: Pick<CreditTopup, "day" | "credits" | "note" | "use"> | undefined) =>
-  item ? JSON.stringify([item.day, item.credits, item.note || "", topupUseKey(item.use)]) : "";
+  item ? JSON.stringify([item.day, item.credits, item.note || "", topupUseKey(item.use), !!item.use?.record_only]) : "";
+
+/** 자동 후보만 지난 충전 주기를 기록으로 남긴다. 주간 기준은 월요일이 아니라 정기 충전 요일이다. */
+export function previousReceiptCycle(settings: CreditPlanSettings, day: string): boolean {
+  const { plan, today = todayLocal() } = settings;
+  if (plan.recurring_auto !== false) {
+    if (plan.recurring_period === "day") return day < today;
+    if (plan.recurring_period === "week" && plan.recurring_anchor) {
+      return day < addDays(today, -((dayDiff(plan.recurring_anchor, today) % 7 + 7) % 7));
+    }
+  }
+  return day < (settings.cycle_start ?? periodStartDay(today, "month", plan.topup_day));
+}
+
+export function recordOnlyTarget(settings: CreditPlanSettings, use: TopupUse): boolean {
+  if (use.record_only) return true;
+  if (settings.receipt_version !== 1) return false;
+  if (use.kind === "group") return !!settings.groups.find((item) => item.id === use.group_id)?.topup_record_only;
+  return use.kind === "member" && !!settings.members.find((item) => item.email === use.email)?.topup_record_only;
+}
+
 /** 고른 대상에게 지금 더하면 적용될 건수 — 저장된 기록의 active_count 와 같은 셈(함께 쓰는 한도·한 사람은 1) */
 export function topupActiveCount(settings: CreditPlanSettings, use: TopupUse): number {
+  if (recordOnlyTarget(settings, use)) return 0;
   const group = use.kind === "group" ? settings.groups.find((item) => item.id === use.group_id) : undefined;
   return group && !isSharedLimit(group) ? group.topup_recipients ?? 0 : 1;
 }
@@ -536,7 +580,7 @@ export function topupTargetKey(settings: CreditPlanSettings, use: TopupUse): str
   const member = use.kind === "member" ? settings.members.find((item) => item.email === use.email) : undefined;
   const group = settings.groups.find((item) => item.id === (use.kind === "group" ? use.group_id : member?.group_id));
   return use.kind === "workspace" ? "" : JSON.stringify([group?.id, group?.limit_mode, group?.monthly_limit, group?.limit_period, group?.topup_recipients,
-    topupEndDay(group?.limit_period ?? "month", settings), member?.topup_eligible, member?.quota_effective]);
+    topupEndDay(group?.limit_period ?? "month", settings), member?.topup_eligible, member?.quota_effective, recordOnlyTarget(settings, use)]);
 }
 
 /** 지금 확인하면 적용될 기간의 마지막 날 — 그룹 기간 기준(주는 일요일, 월은 충전 달의 끝). */

@@ -67,7 +67,8 @@ type Member = { email: string; group_id: string | null; quota: number | null };
 // use = 비교에만 쓴다(전체 저장 본문에는 싣지 않는다) — 용도나 적용 상태가 그사이 바뀌었으면 조용히 다시 보내지 않게
 type Topup = { id: string; day: string; credits: number; note: string | null; use: string };
 const topupState = ({ use }: Pick<CreditTopup, "use">) => (use && use.kind !== "workspace"
-  ? `${topupUseKey(use)}${use.shared ? " · 함께" : ""} · ${use.end_day ?? ""}${use.active_count === undefined ? "" : ` · ${use.active_count ? `${use.active_count}건 적용` : "끝남"}`}` : "워크스페이스 전체");
+  ? use.record_only ? `${topupUseKey(use)} · 기록만`
+    : `${topupUseKey(use)}${use.shared ? " · 함께" : ""} · ${use.end_day ?? ""}${use.active_count === undefined ? "" : ` · ${use.active_count ? `${use.active_count}건 적용` : "끝남"}`}` : "워크스페이스");
 /** 그 그룹에 지금 적용 중인 추가분 — 편집을 시작할 때와 같은지 견준다 */
 const groupBoost = (settings: CreditPlanSettings, id: string) => (hasActiveBoost(settings, id) ? JSON.stringify([
   settings.members.filter((row) => row.group_id === id && row.quota_boost).map((row) => [row.email, row.quota_boost]).sort(),
