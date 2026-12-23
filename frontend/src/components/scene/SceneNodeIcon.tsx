@@ -10,6 +10,7 @@ import { CANVAS_TOOL_PATHS } from "../common/ViewIcons";
 const LINE_ICONS: Record<Exclude<SceneCardKind, "generation" | "comfy">, ReactNode> = {
   page: <path d={CANVAS_TOOL_PATHS.page} />,
   stroke: <path d={CANVAS_TOOL_PATHS.draw} />,
+  kt: <path d="M3 5v14M10.5 5L3 12.5M6 10l5 9M13 5h9M17.5 5v14" />,
   table: <path d={CANVAS_TOOL_PATHS.table} />,
   memo: <path d={CANVAS_TOOL_PATHS.note} />,
   model: (

@@ -53,6 +53,9 @@ export function canConnect(
 ): boolean {
   if (from.id === to.id) return false;
   if (from.kind === "page" || to.kind === "page") return false;
+  // KT 는 출력이 없고 Model·Reference·Text 만 직접 받는다(무선 Input·List·Comfy 결과는 아직 안 받는다 — lib/sceneKt).
+  if (from.kind === "kt") return false;
+  if (to.kind === "kt") return from.kind === "model" || from.kind === "reference" || from.kind === "text";
   if (from.kind === "stroke" || to.kind === "stroke" || from.kind === "table" || to.kind === "table") return false;
   if (from.kind === "head" || to.kind === "head" || from.kind === "memo" || to.kind === "memo") return false; // 제목·메모는 연결하지 않는 글이다.
   // Set은 프롬프트를 대체하는 텍스트가 아니라 생성 목적지/태그 메타데이터다.
@@ -1668,6 +1671,8 @@ function resolveEdgeRoleWithContext(
     const port = comfyInputPorts(target.comfyCfg).find(item => item.key === edge.comfyInput);
     if (port) return port.lane;
   }
+  // KT 의 칸은 늘 소스 종류로 정한다 — 저장된 role 이 달라도 입력 계산(lib/sceneKt)과 같은 점에 꽂히게.
+  if (target?.kind === "kt") return from?.kind === "model" || from?.kind === "text" ? from.kind : "ref";
   if (edge.role) return edge.role;
   const to = cardsById.get(edge.to);
   // 소스 종류를 먼저 본다 — 텍스트→리스트여도 '텍스트'(보라)로. 모델/텍스트/레퍼런스는 소스색 우선.
@@ -1839,7 +1844,7 @@ export function buildEdgeGeometry(input: EdgeGeometryInput, previous?: EdgeGeome
     if (old && old.from === e.from && old.to === e.to && samePlace(e.from) && samePlace(e.to)) { edges.push(old); continue; }
     const role = edgeRoles.get(e.id) || "ref";
     const lane: EdgeLane = role === "model" ? "model" : role === "text" ? "text" : role === "set" ? "set" : "ref";
-    const laned = b.kind === "generation" || b.kind === "comfy";
+    const laned = b.kind === "generation" || b.kind === "comfy" || b.kind === "kt";
     const as = cardSize(a), bs = cardSize(b);
     const { x: x1, y: y1 } = transform(a, { x: Math.round(a.x + as.w + portGap), y: Math.round(a.y + as.h / 2) });
     const bound = b.kind === "comfy" && comfyBound(b.comfyCfg);
