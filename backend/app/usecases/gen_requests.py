@@ -1411,7 +1411,7 @@ async def submit_gen_request(cmd: GenRequestCommand) -> dict | None:
     생성 연결에 필요한 저장과 signal까지 마친 뒤 즉시 응답한다. PM 견적은 백그라운드에서 기록한다.
     """
     from ..repo._common import require_saved_media
-    require_saved_media((cmd.data, cmd.request_contract, cmd.edit_state_json))
+    require_saved_media((cmd.data, cmd.request_contract))  # 편집 상태는 좌표와 사람이 쓴 글이고, 그 params 는 data 의 것이다
     if cmd.data is not None and not cmd.data.get("asset_destinations"):
         cmd.data = {key: value for key, value in cmd.data.items() if key != "asset_destinations"}
     if cmd.data is not None and cmd.data.get("edit_source_gen_id") is None:

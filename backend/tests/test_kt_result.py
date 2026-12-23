@@ -405,6 +405,20 @@ def test_email_case_is_the_same_account(monkeypatch, tmp_path):
     assert kt_submit.folder("Me@Example.com ") == kt_submit.folder("me@example.com") != kt_submit.folder("you@example.com")
 
 
+def test_partial_edit_words_may_mention_kt():
+    """부분 편집의 글(프롬프트·영역 글·그림 위 글자)에 KT 주소를 적어도 막지 않는다. 미디어는 params 로 따로 검사한다."""
+    import asyncio
+    from app.repo._common import UnsavedKtResult
+    from app.usecases.gen_requests import GenRequestCommand, submit_gen_request
+    words = json.dumps({"prompt": kt_window.KT_ORIGIN + "/projects/1 샷처럼", "items": [{"kind": "text", "text": kt_window.KT_ORIGIN}]})
+    try:  # 모델이 없어 뒤에서 멈춘다 — 여기서 보는 것은 KT 검사가 막지 않는지다
+        asyncio.run(submit_gen_request(GenRequestCommand("create", "local", None, "me", None, data={"params": {}}, edit_state_json=words)))
+    except UnsavedKtResult:
+        pytest.fail("사람이 쓴 글을 막음")
+    except Exception:
+        pass
+
+
 def test_review_text_is_not_media(result):
     from app.repo._common import require_saved_media
     url = kt_window.KT_ORIGIN + "/projects/1"
