@@ -31,7 +31,6 @@ export interface ComfyLayout {
   mini?: ComfyRect;
   generation?: ComfyRect;
   previews: ComfyRect[];
-  empty?: ComfyRect;
   status?: ComfyTextLayout;
 }
 
@@ -119,8 +118,8 @@ function drawComfy(g: Ctx2D, data: ComfyDraw, box: BoardBox, imageOf: ImageOf) {
   const layout = data.layout;
   if (!data.configured) {
     const innerW = Math.max(0, box.w - 32), innerH = Math.max(0, box.h - 32);
-    g.globalAlpha = 0.16; g.filter = "grayscale(1) brightness(1.7)";
-    image(g, imageOf(comfyLogo), layout?.empty ?? { x: (box.w - innerW * .82) / 2, y: (box.h - innerH * .55) / 2, w: innerW * .82, h: innerH * .55 });
+    g.globalAlpha = 0.16; // 재지 않고 계산한다 — 로고를 다 읽기 전에 잰 높이 0 이 남아 빈 채로 보였다. 색은 New 처럼 올리기 전까지 로고 색
+    image(g, imageOf(comfyLogo), { x: (box.w - innerW * .82) / 2, y: (box.h - innerH * .55) / 2, w: innerW * .82, h: innerH * .55 });
     g.restore(); return;
   }
   let y = 8;

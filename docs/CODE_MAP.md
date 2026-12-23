@@ -494,6 +494,9 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 별도 창(Assets·관리)을 앱 창 위로 올리기는 `routers/app_windows.py`(약 30줄)의 `POST /api/app-windows/raise`(1개) — 이 PC 요청만, 윈도우·팀 서버 아님일 때만 올린다(아니면 0).
 `_LOCAL_PREFIXES` 와 라이브러리 변경 알림 제외에 둔다. 창 찾기·올리기는 `services/app_windows.py`, 부르는 쪽은 `lib/popupWindows.ts`(앱을 떠났다 앱 창으로 돌아올 때만). 기록 [별도창 앞으로](status/별도창_앞으로_2026-10-26.md).
 
+캔버스 KT 노드의 KT 입력은 `routers/kt.py` 의 `POST /api/app-windows/kt-fill`(1개) — 이 PC 요청만, 화면 계정 대조, 값·이미지 재검사. 창과 칸 채우기는 `services/kt_window.py`, 부르는 쪽은 `lib/ktApi.ts`.
+허브 표식 `kt_fill_v1` 이 없으면 화면이 보내지 않는다. 생성 단추는 누르지 않는다. 기록 [KT 입력](status/캔버스_KT입력_2026-12-23.md).
+
 | 파일 | URL·라우트 수 | 한 줄 책임 | 프록시 위임 |
 |---|---|---|---|
 | `db_transfer.py`(977줄) | `GET /api/db/export`·`POST /import\|/server-backup\|/server-restore` (9) | 로컬 DB export/import, 서버 백업 업로드·연속성, 서버 복원 | 4곳 |
@@ -768,6 +771,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `clean_feed_session.py`(약 1000줄) | 클린 피드 세션(허브당 하나) — 앱(main)·피드 창(feed) WS 중계(역할별 글 종류·최신만 대기·key 순서·보내기 1초 시한·보임 때 재동기 번호) · 계정 세대값·식별값이 open 때와 다르면 영구 종료(사유 32개 기억) · 장면의 같은 출처 미디어 주소에 번호 → 로컬 파일 직접 또는 서버 보존본만 세션 계정(pin)으로 중계 · 크롬을 띄우자마자 등록·응답(창 찾기는 `arm` 뒤 창 스레드 — 늦은 실패 `window-not-found`·`wrong-monitor` 는 세션 종료 사유) · 끝난 세션의 창을 대기 창으로 두는 대기 기록(`Standby` reserved→ready→assigned→delivered · 일회용 토큰은 피드 연결로만 · 대기 WS 에 `assign` 한 번 · 다시 쓴 창은 새 피드 ready 전엔 안 보임·3초) | `routers/clean_feed` |
 | `clean_feed_window.py`(약 690줄) | 클린 피드 창(윈도우 전용 ctypes) — 전용 프로필 키오스크 크롬을 멈춘 채 만들어 허브 Job 에 넣고 재개 · 두 단계(띄우기 → 허브의 `arm` 뒤 제목 창 찾기·맞춤·고른 모니터 = 나온 모니터·초점 되돌림, 창 탐색 중엔 0.02초 폴링) · 앱 active 또는 맨 앞이 피드일 때만 TOPMOST 보임, 아니면 숨김(0.15초 거둠) · 사람이 닫음 감지 · 대기 창(`release` 로 숨김 → `open(reuse=)` 로 숨긴 채 새 세션 · `ready` 뒤 보임 · 10분). Win32 호출과 폴링은 **전용 스레드 하나**에서만 | `clean_feed_session` |
 | `app_windows.py`(약 150줄) | 별도 창을 앱 창 위로(윈도우 전용 ctypes) — 맨 앞 창(제목 = 앱 창 제목)과 같은 프로세스의, 제목이 별도 창 제목(뒤 ` - Chrome` 허용)인 보이는·최소화 안 된 창을 아래 것부터 TOPMOST → NOTOPMOST(NOACTIVATE·ASYNC — 초점은 앱 창 그대로). 다른 프로세스의 HWND_TOP 은 맨 앞 창 밑에 놓여 못 쓴다(실측). `bring_forward` = 백엔드가 띄운 MV Board 창을 앞으로·초점(앞창 잠금이면 AttachThreadInput, 안 되면 위로만, 그새 다른 창으로 갔으면 안 건드림) — [기록](status/보드탭_앞으로_2026-12-15.md) | `routers/app_windows`, `mvboard_install.bring_board_forward` |
+| `kt_window.py` | KT 입력(윈도우 전용) — 계정마다 전용 크롬 창 하나를 띄우거나 다시 써서 KT 샷 화면의 Seedance 칸을 채우고 다시 읽어 비교한다. 한 번에 하나, 전체 75초. 생성 단추는 찾지도 누르지도 않는다 — [기록](status/캔버스_KT입력_2026-12-23.md) | `routers/kt` |
 | `final_export.py` | 폴더 저장과 완료 탭의 대상 판정 — 종류 `final`(최종) · `shared`(공유 중·최종 아님, 보류 포함). 두 집합은 겹치지 않는다. 완료 탭의 비교·업데이트·미러는 최종만 다룬다 | `manage` |
 | `export_names.py` | 파일 이름 규칙과 렌더 폴더의 이름 장부. **v2(2026-10-13, `docs/EXPORT_SYNC_DESIGN.md` §7)** = `<프로젝트>_<폴더 마디>_<work\|share\|fin\|davinci>_<작업자>_<번호>` · 장부 `_mvhub_sync/names2`(`NameBook2` — n·g·d·r 항목): 번호는 '컷 폴더 × 작업자' 한 줄에서 이름을 처음 받은 순서, 종류와 무관하게 생성물마다 하나. 열쇠는 `job_id`·`id` 둘(`Ident` — 적을 때 `id` 먼저, 찾을 때 `job_id` 먼저), 같은 생성물이 두 번호를 받으면 `r` 로 잇는다. `allocate` 는 쓰기 직전에 장부가 바뀌었는지 보고(`refresh`) 다시 읽는다. 이름 읽기는 `parse_v2`·`saved_shape`(비교·미러의 '저장본 꼴'). **v1(§6)** = `<폴더 마디>_<share\|fin\|davinci>_<번호>` · 장부 `names`(`NameBook`) — 이미 있는 옛 파일을 알아보는 데 계속 쓴다. 번호의 권위는 서버가 아니라 이 장부다. 확정은 덮어쓰지 않는 이름 바꾸기(`commit_new`) | `manage`(저장·비교)·`resolve_transfer`·`library`(다운로드 이름) |
 
@@ -1423,6 +1427,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `synchronizedVideos.ts` | 브라우저 | 비교 영상 재생·탐색 동기화 바인더 |
 | `commentPip.ts` | 브라우저 | 코멘트 창 '창 밖으로'(Jay 2026-11-10) — 크롬 떠 있는 작은 창(Document PiP)을 열고 앱 스타일을 옮긴다 · 문서에 창 하나를 묶음(`gen`·`asset`)이 쥐고 새 패널이 이어받는다(Assets 파일 전환) · '띄워서 보기' 기억(`ch.cmt.pip`) · 안전한 주소만. 그리기는 `common/CommentPanel`(createPortal) |
 | `popupWindows.ts` | 브라우저 | 임베드 창(에셋·관리) `window.open()`·재활성화 · 앱(앱 창·별도 창)을 떠났다 앱 창으로 돌아오면 허브에 별도 창 올리기(`/api/app-windows/raise`) · 떠 있는 캔버스 창의 신호·창 메모리 주고받기·닫힌 뒤 저장본을 다시 읽고 돌려주기 |
+| `ktApi.ts` | 브라우저 | KT 입력 요청 — 카드에 보이는 그림을 읽어 값과 함께 `/api/app-windows/kt-fill` 로 보낸다(옛 허브에는 안 보냄) |
 | `historyGraphLayout.ts` | 순수 | 계보 보드 노드 배치·간선·하이라이트 추적 |
 | `useHistoryBoardState.ts` | 훅 | 계보 보드 상태(App.tsx 추출) |
 | `appWindow.ts` | 브라우저+저장 | 앱 전용 창(`?appwin=1`) 감지 |

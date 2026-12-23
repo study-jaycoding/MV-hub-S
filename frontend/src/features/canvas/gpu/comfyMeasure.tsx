@@ -39,7 +39,7 @@ export function readComfyLayout(element: HTMLDivElement): { comfy: ComfyLayout }
     failTexts: [...element.querySelectorAll(".scene-comfynode-fail > span, .scene-comfynode-fail > button")].map(text),
     more: find(".scene-comfynode-fail .more"), mini: find(".scene-comfynode-mini"),
     generation: find(".scene-comfynode-genwrap"), previews: [...element.querySelectorAll(".scene-comfynode-preview")].map(rect),
-    empty: find(".scene-comfynode-empty-logo"), status: status ? text(status) : undefined,
+    status: status ? text(status) : undefined,
   } };
 }
 

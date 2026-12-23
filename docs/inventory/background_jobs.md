@@ -111,6 +111,7 @@
 | `backend/app/services/hf_org_usage_collector.py` | `Collector.start` | Thread | `self.run (name=hf-org-usage)` |
 | `backend/app/services/history_autofill.py` | `_start_history_task` | create_task | `_run_history_import(key, dict(acc), account_scope=captured_scope)` |
 | `backend/app/services/history_autofill.py` | `schedule_history_auto_start._spawn` | create_task | `auto_start_history_import(account_email, reason="gap") (name=history-gap-auto-start)` |
+| `backend/app/services/kt_window.py` | `fill` | Timer | `_cut` |
 | `backend/app/services/media_preservation.py` | `PeriodicMediaPreservation.start` | create_task | `self._run() (name=media-preservation)` |
 | `backend/app/services/media_preservation.py` | `_claim_and_process_non_abandon` | create_task | `process()` |
 | `backend/app/services/mvboard_install.py` | `bring_board_forward` | Thread | `run (name=mvboard-front)` |

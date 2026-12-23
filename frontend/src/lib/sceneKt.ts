@@ -1,4 +1,4 @@
-// 캔버스 KT 노드의 입력 계산과 모의 실행 상태. KT 에 접속하지 않는다 — 여기에 서버 요청을 넣지 말 것(실제 연결은 따로 승인받는다).
+// 캔버스 KT 노드의 입력 계산과 실행 상태. 대상이 KT 샷 주소면 'KT 입력'이 실제로 KT 창을 채운다(lib/ktApi). 생성 요청은 모의 샷에만 있다.
 //  입력은 저장하지 않고 연결에서 매번 새로 읽는다. 실행 상태도 씬에 저장하지 않는다(복제·되돌리기·불러오기로 요청이 되살아나지 않게).
 import type { SceneCard, SceneEdge, SceneRef } from "./scenes";
 
@@ -19,8 +19,23 @@ export const KT_MOCK_TARGETS: readonly { id: string; label: string; outcome: KtR
   { id: "mock-fail", label: "모의 샷 3 · 실패", outcome: "failed" },
 ];
 
+// 허브(routers/kt)도 같은 꼴만 받는다
+const KT_SHOT = /^http:\/\/10\.44\.12\.1:8080\/projects\/(\d{1,9})\/sequences\/(\d{1,9})\/shots\/(\d{1,9})$/;
+/** 붙여 넣은 글이 KT 샷 주소면 저장할 주소(끝의 / 와 ? 뒤는 뺀다), 아니면 null */
+export function ktShotUrl(value: unknown): string | null {
+  const url = typeof value === "string" ? value.trim().replace(/[?#].*$/, "").replace(/\/$/, "") : "";
+  return KT_SHOT.test(url) ? url : null;
+}
+function ktTarget(id: unknown): KtInputs["target"] {
+  const mock = KT_MOCK_TARGETS.find(item => item.id === id);
+  if (mock) return { id: mock.id, label: mock.label, real: false };
+  const url = ktShotUrl(id), parts = url?.match(KT_SHOT);
+  return url && parts ? { id: url, label: `프로젝트 ${parts[1]} · 시퀀스 ${parts[2]} · 샷 ${parts[3]}`, real: true } : null;
+}
+
 export interface KtInputs {
-  target: { id: string; label: string } | null;
+  /** real = 진짜 KT 샷(id 가 주소). 아니면 모의 샷 */
+  target: { id: string; label: string; real: boolean } | null;
   model: { id: string; label: string };
   image: SceneRef | null;
   imageRole: keyof typeof KT_IMAGE_ROLES;
@@ -45,7 +60,7 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   const incoming = edges.filter(edge => edge.to === card.id);
   const sources = incoming.map(edge => cardsById.get(edge.from)).filter((item): item is SceneCard => !!item)
     .sort((a, b) => a.y - b.y || a.x - b.x);
-  const target = KT_MOCK_TARGETS.find(item => item.id === cfg.targetId) ?? null;
+  const target = ktTarget(cfg.targetId);
   if (!target) issues.push("대상 샷 필요");
   // 연결 규칙(canConnect)이 막지만 손으로 고친 씬 파일로는 들어올 수 있다. 조용히 빼지 않는다.
   if (sources.length !== incoming.length || sources.some(item => !["model", "reference", "text"].includes(item.kind)))
@@ -90,8 +105,7 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   if (!texts.length && !references.length) issues.push("프롬프트나 이미지 필요");
 
   return {
-    target: target && { id: target.id, label: target.label },
-    model: mapped ?? KT_MODELS.seedance_2_5, image: refs.length === 1 ? refs[0] : null, imageRole, prompt, ratio, duration, resolution,
+    target, model: mapped ?? KT_MODELS.seedance_2_5, image: refs.length === 1 ? refs[0] : null, imageRole, prompt, ratio, duration, resolution,
     locked: { model: models.length > 0, ratio: linkedRatio !== undefined, duration: linkedDuration !== undefined, resolution: linkedResolution !== undefined },
     issues, ignored: Object.keys(params).filter(name => !["aspect_ratio", "duration", "resolution", "mode"].includes(name)),
   };
@@ -101,10 +115,12 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
 export const ktFingerprint = ({ target, model, image, imageRole, prompt, ratio, duration, resolution }: KtInputs): string =>
   JSON.stringify([target?.id, model.id, image && [image.file_path, image.content_sha, imageRole], prompt, ratio, duration, resolution]);
 
-// ── 모의 실행 상태(메모리만) ──
-export type KtRunState = "filled" | "queued" | "unknown" | "failed";
+// ── 실행 상태(메모리만) ──
+export type KtRunState = "filling" | "filled" | "queued" | "unknown" | "failed";
+/** note = 실패한 까닭 한 줄. real = 진짜 KT 창에 넣은 것 */
+export interface KtRun { state: KtRunState; note?: string; real?: boolean }
 // 카드마다 보낸 값(지문)별로 기억한다 — 다른 값을 보낸 뒤 되돌아와도 "접수 모름"인 값을 다시 보내지 않게.
-const runs = new Map<string, Map<string, KtRunState>>();
+const runs = new Map<string, Map<string, KtRun>>();
 const listeners = new Set<() => void>();
 const runKey = (sceneId: string, cardId: string) => JSON.stringify([sceneId, cardId]);
 export const subscribeKtRuns = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
@@ -135,12 +151,12 @@ function finishKtMock(sceneId: string, cardId: string, no: number) {
 /** 모의 입력·모의 생성 요청. 접수를 모르는 같은 입력은 다시 보내지 않는다. */
 export function runKtMock(sceneId: string, cardId: string, action: "fill" | "submit", inputs: KtInputs): boolean {
   const key = runKey(sceneId, cardId), fingerprint = ktFingerprint(inputs), before = runs.get(key);
-  if (inputs.issues.length || before?.get(fingerprint) === "unknown") return false;
+  if (inputs.issues.length || before?.get(fingerprint)?.state === "unknown") return false;
   const outcome = KT_MOCK_TARGETS.find(item => item.id === inputs.target?.id)?.outcome;
   if (!outcome) return false;
   // KT 화면에는 마지막에 넣은 값만 있다 — 앞서 입력만 한 기록은 지우고, 생성 요청한 기록은 남긴다.
-  const kept = [...before ?? []].filter(([, state]) => state !== "filled");
-  runs.set(key, new Map([...kept, [fingerprint, action === "fill" ? "filled" : outcome]]));
+  const kept = [...before ?? []].filter(([, run]) => run.state !== "filled");
+  runs.set(key, new Map([...kept, [fingerprint, { state: action === "fill" ? "filled" : outcome }]]));
   if (action === "submit" && outcome === "queued") {
     const { items, shown } = ktResultsOf(sceneId, cardId), no = items.length + 1;
     results.set(key, { items: [...items, { no, fingerprint, inputs, done: false }], shown });
@@ -148,4 +164,36 @@ export function runKtMock(sceneId: string, cardId: string, action: "fill" | "sub
   }
   listeners.forEach(listener => listener());
   return true;
+}
+
+/** 'KT에 입력 끝'은 방금 일을 알리고 사라진다 — KT 창은 하나라 다른 카드·창이 바로 바꿀 수 있어 상태로 남기지 않는다(Jay 2026-12-23). */
+export const KT_FILLED_MS = 4000;
+/** KT 입력 — 진짜 KT 창을 채운다. 생성은 누르지 않으므로 실패하면 다시 눌러도 된다. send 는 lib/ktApi 의 fillKt. */
+export async function runKtFill(sceneId: string, cardId: string, inputs: KtInputs, send: (inputs: KtInputs) => Promise<void>): Promise<void> {
+  const key = runKey(sceneId, cardId), fingerprint = ktFingerprint(inputs);
+  if (inputs.issues.length || !inputs.target?.real || runs.get(key)?.get(fingerprint)?.state === "filling") return;
+  // 결과는 누른 카드·누른 값에만 적는다
+  const put = (run: KtRun) => {
+    runs.set(key, new Map([...runs.get(key) ?? [], [fingerprint, run]]));
+    listeners.forEach(listener => listener());
+  };
+  // KT 창은 하나다 — 한 번에 하나만 보낸다
+  if ([...runs.values()].some(map => [...map.values()].some(run => run.state === "filling"))) {
+    put({ state: "failed", real: true, note: "다른 KT 입력이 진행 중" });
+    return;
+  }
+  put({ state: "filling", real: true });
+  try {
+    await send(inputs);
+    const done: KtRun = { state: "filled", real: true };
+    put(done);
+    setTimeout(() => {
+      const map = runs.get(key);
+      if (map?.get(fingerprint) !== done) return; // 그사이 다시 눌렀다
+      runs.set(key, new Map([...map].filter(([, run]) => run !== done)));
+      listeners.forEach(listener => listener());
+    }, KT_FILLED_MS);
+  } catch (error) {
+    put({ state: "failed", real: true, note: error instanceof Error ? error.message : "KT 입력 안 됨" });
+  }
 }

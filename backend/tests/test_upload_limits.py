@@ -281,6 +281,7 @@ def test_every_upload_route_has_a_positive_request_limit() -> None:
         "/api/assets/graph-notes",
         "/api/ingest/balance-observations",
         "/api/mcp/v2/client/references/import",
+        "/api/app-windows/kt-fill",
         "/api/assets/upload",
         "/api/assets/capture",
         "/api/assets/reference-import",
