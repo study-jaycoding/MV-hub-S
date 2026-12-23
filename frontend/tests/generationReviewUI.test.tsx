@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, Profiler, type ComponentProps } from "react";
+import { act, Profiler, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -406,37 +406,116 @@ it("Yes repeated before rerender emits one transition and compact menu stays wit
   expect(onAction).toHaveBeenCalledTimes(1); expect(onAction).toHaveBeenCalledWith("unshared");
 });
 
-it.each(["shared", "held"] as const)("toolbar %s right click offers exactly one opposite S below", (filter) => {
+it.each(["shared", "held"] as const)("toolbar %s right click stacks the remaining choices without turning S on", (filter) => {
   const p = { ...toolbarProps(), reviewFilter: filter };
   const assetStyles = readFileSync(new NodeURL("../src/styles/assets.css", import.meta.url), "utf8");
   act(() => root.render(<><style>{assetStyles}</style><LibraryToolbar {...p} /></>));
   const main = host.querySelector<HTMLButtonElement>(".lib-review-filter > button")!;
   act(() => main.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
-  const alternate = host.querySelector<HTMLButtonElement>(".lib-review-alternative")!;
-  expect(host.querySelectorAll(".lib-review-filter button")).toHaveLength(2);
+  const menu = host.querySelector<HTMLElement>(".lib-review-alternatives")!;
+  const [alternate, resolve] = [...menu.querySelectorAll("button")];
+  expect(host.querySelectorAll(".lib-review-filter button")).toHaveLength(3);
   expect(alternate.textContent).toBe("S");
   expect(alternate.classList.contains("held")).toBe(filter === "shared");
-  expect(getComputedStyle(alternate).left).toBe("50%");
-  expect(getComputedStyle(alternate).top).toBe("calc(100% + 6px)");
-  expect(getComputedStyle(alternate).transform).toBe("translateX(-50%)");
-  click(".lib-review-alternative");
+  expect(resolve.querySelector("img")).not.toBeNull();
+  expect(getComputedStyle(menu).gap).toBe("6px");
+  expect(getComputedStyle(menu).flexDirection).toBe("column");
+  expect(getComputedStyle(menu).top).toBe("calc(100% + 6px)");
+  act(() => alternate.click());
   expect(p.onReviewFilter).toHaveBeenCalledWith(filter === "shared" ? "held" : "shared");
   expect(p.onToggleShared).not.toHaveBeenCalled();
   click(".lib-review-filter > button"); expect(p.onToggleShared).toHaveBeenCalledTimes(1);
 });
 
-it("held mode is persisted in account-scoped store and Resolve disables only the active toggle", () => {
+it.each([false, true])("choosing Resolve enables it only if needed (already on: %s)", (initial) => {
+  const p = toolbarProps();
+  const calls: string[] = [];
+  const styles = ["base", "assets"].map(name => readFileSync(new NodeURL(`../src/styles/${name}.css`, import.meta.url), "utf8")).join("\n");
+  function Toolbar() {
+    const [filter, setFilter] = useState<"shared" | "held" | "resolve">("shared");
+    const [on, setOn] = useState(initial);
+    return <><style>{styles}</style><LibraryToolbar {...p} sharedOnly={on} reviewFilter={filter}
+      onReviewFilter={next => { calls.push(next); setFilter(next); }}
+      onToggleShared={() => { calls.push("toggle"); setOn(value => !value); }} /></>;
+  }
+  act(() => root.render(<Toolbar />));
+  const main = () => host.querySelector<HTMLButtonElement>(".lib-review-filter > button")!;
+  const open = () => act(() => main().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  open();
+  click(".lib-review-alternatives .lib-review-resolve");
+  expect(calls).toEqual(initial ? ["resolve"] : ["resolve", "toggle"]);
+  expect(main().getAttribute("aria-pressed")).toBe("true");
+  expect(main().title).toContain("켜짐");
+  expect(main().classList.contains("on")).toBe(false);
+  expect(getComputedStyle(main())).toMatchObject({ width: "26px", padding: "0px", overflow: "hidden" });
+  const img = main().querySelector("img")!;
+  expect(getComputedStyle(img)).toMatchObject({ width: "29.5px", height: "29.5px", left: "-1.75px", top: "-2.75px", maxWidth: "none" });
+  expect(getComputedStyle(img).filter).toBe("");
+  click(".lib-review-filter > button");
+  expect(main().getAttribute("aria-pressed")).toBe("false");
+  expect(main().title).toContain("꺼짐");
+  expect(getComputedStyle(img).filter).toBe("grayscale(1) brightness(.62)");
+  open();
+  expect([...host.querySelectorAll(".lib-review-alternatives button")].map(button => button.getAttribute("aria-label")))
+    .toEqual(["공유만 보기", "보류만 보기"]);
+  const before = calls.length;
+  click(".lib-review-alternatives .held");
+  expect(calls.slice(before)).toEqual(["held"]);
+  expect(main().getAttribute("aria-pressed")).toBe("false");
+});
+
+it("a separate canvas window reads Resolve from the storage update", () => {
+  const name = window.name;
+  window.name = "contenthub-canvas";
+  const store = makeStore("review-window.");
+  let state!: ReturnType<typeof useLibraryFilters>;
+  function Harness() { state = useLibraryFilters(store, null); return null; }
+  try {
+    act(() => root.render(<Harness />));
+    expect(state.reviewFilter).toBe("shared");
+    act(() => {
+      store.set("reviewFilter", "resolve");
+      store.set("sharedOnly", "1");
+      window.dispatchEvent(new StorageEvent("storage", { key: "review-window.reviewFilter" }));
+    });
+    expect(state.reviewFilter).toBe("resolve");
+    expect(state.sharedOnly).toBe(true);
+  } finally {
+    window.name = name;
+  }
+});
+
+it.each(["held", "resolve"] as const)("%s persists and following Resolve disables only the active toggle", (filter) => {
   const store = makeStore("review-account-a.");
   let state!: ReturnType<typeof useLibraryFilters>;
   function Harness() { state = useLibraryFilters(store, { scope: "team", id: "ws-a", name: "A" }); return null; }
   act(() => root.render(<Harness />));
-  act(() => { state.patch({ tab: "team" }); state.setReviewFilter("held"); state.setSharedOnly(true); });
-  expect(state.genQuery.review_filter).toBe("held"); expect(state.genQuery.workspace_ids).toEqual(["ws-a"]);
-  expect(state.genQuery.shared_only).toBeUndefined(); expect(store.get("reviewFilter")).toBe("held");
+  act(() => { state.patch({ tab: "team" }); state.setReviewFilter(filter); state.setSharedOnly(true); });
+  expect(state.genQuery.review_filter).toBe(filter); expect(state.genQuery.workspace_ids).toEqual(["ws-a"]);
+  expect(state.genQuery.shared_only).toBeUndefined(); expect(store.get("reviewFilter")).toBe(filter);
+  act(() => root.unmount()); root = createRoot(host);
+  act(() => root.render(<Harness />));
+  expect(state.genQuery.review_filter).toBe(filter);
   act(() => state.followLocation({ project_id: "p", folder_path: "shots" }));
-  expect(state.sharedOnly).toBe(false); expect(state.reviewFilter).toBe("held");
+  expect(state.sharedOnly).toBe(false); expect(state.reviewFilter).toBe(filter);
   expect(state.genQuery.review_filter).toBeUndefined();
   expect(makeStore("review-account-b.").get("reviewFilter", "shared")).toBe("shared");
+});
+
+it("canvas DOM dims exactly the cards outside Resolve usage", () => {
+  const used = gen({ shared: false, project_id: "p", job_id: "job" });
+  const keys = new Set(['["p","job"]']);
+  const render = (generation: Generation) => act(() => root.render(<HistoryBoardNode
+    generation={generation} x={0} y={0} width={180} height={180} isRoot={false} isSelected={false} onLine={false}
+    offLine={false} fill disabled={false} typeFilter="all" sharedOnly reviewFilter="resolve" resolveKeys={keys}
+    commentOnly={false} finalOnly={false} sConfirm={null} onSClick={noop} onSConfirmYes={noop} onSConfirmNo={noop}
+    onPreview={noop} onInfo={noop} onRegenerate={noop} />));
+  render(used);
+  expect(host.querySelector(".linb-node.dimmed")).toBeNull();
+  for (const patch of [{ project_id: "q" }, { is_held: true }, { is_final: true }]) {
+    render({ ...used, ...patch });
+    expect(host.querySelector(".linb-node.dimmed")).not.toBeNull();
+  }
 });
 
 it("history/canvas shared node uses held badge and selected review mode", () => {

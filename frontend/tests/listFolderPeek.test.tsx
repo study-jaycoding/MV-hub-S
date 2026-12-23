@@ -75,6 +75,8 @@ it("the folder window follows only tab, workspace scope and the conditions its t
     tab: "team", workspace_ids: ["ws-a", "ws-b"], project_id: "p1", folder_path: "e035/c0010",
     media_type: "video", colors: ["red"], tags: ["t"], review_filter: "held", comment_only: true, final_only: true,
   });
+  expect(folderPeekQuery({ ...main, review_filter: "resolve" }, { projectId: "p1", path: "e035/c0010" }))
+    .toMatchObject({ review_filter: "resolve", project_id: "p1", folder_path: "e035/c0010" });
   // 프로젝트가 없는 폴더는 "none" — 생략하면 다른 프로젝트의 같은 이름 폴더가 섞인다
   expect(JSON.parse(JSON.stringify(folderPeekQuery({ tab: "my", workspace_scope: "personal" }, { projectId: null, path: "a" })))).toStrictEqual({
     tab: "my", workspace_scope: "personal", project_id: "none", folder_path: "a",

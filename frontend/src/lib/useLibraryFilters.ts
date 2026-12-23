@@ -18,6 +18,7 @@ import type { Filters, GenQuery, WorkspaceContext } from "../types";
 import { sharedWorkspaceFilter, workspaceViewKey, type SharedWorkspaceMode } from "./libraryWorkspaceScope";
 import type { MediaFilter } from "./mediaTypes";
 import { buildGenerationQuery } from "./appGenerationQuery";
+import { parseReviewFilter, type ReviewFilter } from "./generationReview";
 import { isCanvasWindow, useCanvasFloating, useSceneWindows } from "./popupWindows";
 import {
   FILTER_AUTO_TAGS_KEY,
@@ -268,8 +269,8 @@ export function useLibraryFilters(LS: Store, workspace?: WorkspaceContext, teamP
   const [sharedOnly, setSharedOnly, setSharedOnlyAutomatic] = useManualState(
     () => LS.get("sharedOnly", "0") === "1", bumpViewFilter,
   );
-  const [reviewFilter, setReviewFilter, setReviewFilterAutomatic] = useManualState<"shared" | "held">(
-    () => LS.get("reviewFilter", "shared") === "held" ? "held" : "shared", bumpViewFilter,
+  const [reviewFilter, setReviewFilter, setReviewFilterAutomatic] = useManualState<ReviewFilter>(
+    () => parseReviewFilter(LS.get("reviewFilter", "shared")), bumpViewFilter,
   );
   const [tagFilter, setTagFilter, setTagFilterAutomatic] = useManualState<Set<string>>(
     () => LS.loadSet("tagFilter"), bumpViewFilter,
@@ -491,7 +492,7 @@ export function useLibraryFilters(LS: Store, workspace?: WorkspaceContext, teamP
       setFill(LS.get("fill", "1") !== "0");
       setShowFilters(LS.get("showFilters", "1") !== "0");
       setSharedOnlyAutomatic(LS.get("sharedOnly", "0") === "1");
-      setReviewFilterAutomatic(LS.get("reviewFilter", "shared") === "held" ? "held" : "shared");
+      setReviewFilterAutomatic(parseReviewFilter(LS.get("reviewFilter", "shared")));
       setCommentOnlyAutomatic(LS.get("commentOnly", "0") === "1");
       setFinalOnlyAutomatic(LS.get("finalOnly", "0") === "1");
       setGrayOnAutomatic(LS.get("grayOn", "0") === "1");

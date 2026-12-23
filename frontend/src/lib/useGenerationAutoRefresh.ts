@@ -76,11 +76,13 @@ export function useGenerationAutoRefresh({
   const policy = useRef({ teamReady, loadError });
   policy.current = { teamReady, loadError };
   const reschedule = useRef<() => void>(() => {});
+  const teamChangePending = useRef<() => boolean>(() => false);
 
   useEffect(() => {
     let alive = true;
     let busy = false;
     let pending = false;
+    teamChangePending.current = () => pending;
     let merge: ReturnType<typeof setTimeout> | undefined;
     let checking: AbortController | null = null;
     let lastFullAt = Date.now();
@@ -166,6 +168,7 @@ export function useGenerationAutoRefresh({
     window.addEventListener("focus", visible);
     return () => {
       alive = false;
+      teamChangePending.current = () => false;
       checking?.abort();
       clearInterval(timer);
       clearTimeout(retry);
@@ -179,4 +182,5 @@ export function useGenerationAutoRefresh({
   // 지원 확인만 바뀌어도 기존 요청·보류는 보존한다.
   const fast = hasActiveJob || !teamReady || !!loadError;
   useEffect(() => { reschedule.current(); }, [fast, hasActiveJob, reload, tab, scopeKey]);
+  return teamChangePending;
 }

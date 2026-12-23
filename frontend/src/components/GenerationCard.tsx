@@ -19,7 +19,7 @@ import { upscaleBadge } from "../lib/upscaleModels";
 import { MediaThumbnail } from "./MediaThumbnail";
 import comfyLogo from "../assets/comfy-logo.svg";
 import resolveLogo from "../assets/davinci-resolve.png";
-import { useResolveUsage } from "../lib/resolveUsage";
+import { resolveUsageKey, useResolveUsage } from "../lib/resolveUsage";
 import { GenerationPending } from "./generation/GenerationPending";
 import { useT } from "../lib/i18n";
 import { useModelDisplayName } from "../lib/modelCatalog";
@@ -265,7 +265,7 @@ function GenerationCardImpl({
   //  · 최종 권한자(그 프로젝트 PM·supervisor/global admin)는 '공유된' 남의 카드에도 S 가 보여 최종 지정 가능
   //  · 최종(골드) 카드는 누구에게나 ★ 가 보인다(권한 없으면 읽기전용 표식 — 눌러도 무반응)
   const showSF = canShowShareAction(gen, mayFinalize);
-  const used = useResolveUsage(gen.is_final || gen.is_held ? null : gen.project_id, gen.job_id || gen.id);
+  const used = useResolveUsage(resolveUsageKey(gen));
   const resolveTitle = used ? t("다빈치에서 사용 중") : "";
   const resolveMark = used && <img src={resolveLogo} alt={resolveTitle} draggable={false} />;
   const reviewAllowed = isMultiGrade ? bulkReviewAllowed ?? { unshared: false, shared: false, held: false, final: false } : {

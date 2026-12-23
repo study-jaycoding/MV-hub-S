@@ -160,7 +160,8 @@ import {
 import { useDisabledFolders } from "./lib/useDisabledFolders";
 import { useGradeStep } from "./lib/useGradeStep";
 import type { GradeMode } from "./lib/gradeStep";
-import { reviewTargets } from "./lib/generationReview";
+import { matchesReviewFilter, reviewTargets } from "./lib/generationReview";
+import { readResolveUsage, sameResolveUsage, useResolveUsageKeys } from "./lib/resolveUsage";
 import { GradeStepModal } from "./components/GradeStepModal";
 import { useAskPrompt } from "./lib/prompt";
 import { loadString, makeStore, saveString } from "./lib/storage";
@@ -673,6 +674,17 @@ export default function App() {
     LS.set("cutView", cutView ? "1" : "0");
   }, [scale, fill, cutView]);
   const listGenQuery = useMemo(() => (listPeek ? folderPeekQuery(genQuery, listPeek) : genQuery), [genQuery, listPeek]);
+  const resolveOnly = listGenQuery.review_filter === "resolve" && !filters.deleted_only;
+  const resolveKeys = useResolveUsageKeys(resolveOnly && authReady);
+  const resolveCanvasOnly = resolveOnly && authReady && filters.tab === "compose" && !folderPeek;
+  useEffect(() => {
+    if (!resolveCanvasOnly) return;
+    let alive = true;
+    void readResolveUsage(false).catch((error) => {
+      if (alive) flash(String(error));
+    });
+    return () => { alive = false; };
+  }, [resolveCanvasOnly, libraryAuthKey, flash]);
   // 지금 화면의 자료 주인 — 아래(걸러진 목록까지 본 뒤)에서 판정해 커밋마다 적는다. 목록 훅은 다시 받을 때 이것을 읽는다(83회차 — 늦은 state 로
   //  넘기면 판정이 오기 전에 200건이 먼저 출발한다).
   const ownerRef = useRef<LibraryOwner | null>(null);
@@ -695,6 +707,8 @@ export default function App() {
     projects,
     projectsLoadedRef,
     reload,
+    currentListUsage,
+    appliedListUsage,
     reloadIfStale,
     revealLocated,
     locatedVisibleIds,
@@ -780,13 +794,18 @@ export default function App() {
   const local = useLocalFolderCards({
     place: localWanted ? cutScope : null, query: genQuery, authKey: libraryAuthKey,
     listSig: listOurs ? listSig : null, base: baseHere,
+    listUsed: resolveOnly ? appliedListUsage : undefined,
     // 옛 서버 채우기는 본 목록의 첫 쪽이 온 뒤에 출발한다 — 자리를 옮긴 직후 화면을 세우는 응답과 큰 요청이 겹치지 않게(걸러 보기는 바로)
     ready: cutFiltered || listOurs,
   });
   // 회색 숨김·비활성은 받은 것 위에서 다시 거른다(다시 받지 않는다 — 낱장 격자의 gridGens 와 같은 식).
   const localVisible = useMemo(
-    () => local.gens && filterDisabledGenerations(local.gens, expandDisabledGenerationIds(local.gens, disabledGen, disabledFolders), grayOn),
-    [local.gens, disabledGen, disabledFolders, grayOn],
+    () => {
+      if (!local.gens) return null;
+      const shown = filterDisabledGenerations(local.gens, expandDisabledGenerationIds(local.gens, disabledGen, disabledFolders), grayOn);
+      return resolveOnly ? shown.filter(g => matchesReviewFilter(g, "resolve", resolveKeys)) : shown;
+    },
+    [local.gens, disabledGen, disabledFolders, grayOn, resolveOnly, resolveKeys],
   );
   //  서버 카드를 알기 전에는 묶지 않는다 — 하위 폴더 수(구조)를 모른 채 묶으면 에피소드가 잠깐 '컷'으로 보여 두 번 클릭이 들어가기 대신
   //  모아보기를 연다(Codex 코드 리뷰). 그동안은 서버 카드를 기다리는 빈 자리(cutLoading)다.
@@ -799,11 +818,16 @@ export default function App() {
   //  서버 카드가 화면의 자료다. 본 목록 훅은 그 조회의 목록(200건 원문)을 보내지 않고 다시 받기(주기·통보·내 조작·창 복귀)를 이쪽에 맡긴다.
   //  그 밖(폴더 창·위치 주입·[전체]·옛 서버·서버 카드를 아직 모름·거른 결과에 폴더가 없어 낱장)은 본 목록이 주인이다. 서버 카드를 모르는 첫 진입은
   //  전처럼 둘 다 받는다(그 자리에 하위 폴더가 있는지 모른다) — 카드가 와서 주인이 바뀌어도 목록 요청을 더 만들지 않는다(Codex FF-03).
+  // 마지막 사용 카드가 먼저 사라져도 새 컷 목록을 받기 전에는 주인을 바꾸지 않는다.
+  const emptyCutFolders = local.fresh && localCards !== null && localCards.folders.length === 0 &&
+    (!resolveOnly || (sameResolveUsage(local.appliedUsage, resolveKeys) && !!local.gens?.length));
   const cutOwns = filters.tab === "team" && !listPeek && !isLocatedView && !folderCardsUnsupported && cutFiltered && localWanted
-    && baseHere !== null && baseHere.folders.length > 0 && !(local.fresh && localCards !== null && localCards.folders.length === 0);
+    && baseHere !== null && baseHere.folders.length > 0 && !emptyCutFolders;
+  const visibleLoadError = resolveOnly && cutOwns ? local.error : loadError;
   const ownerSig = JSON.stringify([!!filters.deleted_only, listGenQuery]); // 목록 훅의 sig 꼴 — 이 판정이 어느 조회의 것인가
   const localRequest = local.request;
   const localContext = local.contextKey; // 조회 + 회차 — 컷 쪽 결과가 지금 주인의 것인지(A → B → A 의 옛 A 결과를 가린다, Codex fix8 P2)
+  const localUsage = local.currentUsage;
   const localSide = cutFiltered && localWanted; // 낱장이어도 걸러진 목록이 표시 형태(묶음/낱장)를 정한다 — 실제 바뀜은 그쪽에도 넘긴다
   useLayoutEffect(() => {
     ownerRef.current = cutOwns
@@ -821,13 +845,14 @@ export default function App() {
   const cutFiltering = cutFiltered && localWanted && !local.fresh && local.loading; // 지금 조회로 거른 답을 아직 모른다
   const shownCards = useMemo(() => {
     if (cutFiltered) {
+      if (resolveOnly) return local.fresh && !local.failed ? localCards : null;
       if (local.fresh) return localCards; // 지금 조회의 답 — 묶을 폴더가 없으면 낱장
       // 받는 중·받지 못함 — 같은 자리의 앞 결과를, 그것이 없거나 묶을 것이 없었으면 안 거른 서버 카드를 그대로 둔다
       return localCards && localCards.folders.length > 0 ? localCards : baseHere;
     }
     if (baseHere && fillable && localCards && local.fresh && !local.truncated) return fillFolderCards(baseHere, localCards);
     return baseHere;
-  }, [cutFiltered, localCards, baseHere, fillable, local.fresh, local.truncated]);
+  }, [cutFiltered, localCards, baseHere, fillable, local.fresh, local.truncated, local.failed, resolveOnly]);
   const cutCards = shownCards && shownCards.folders.length > 0 ? shownCards : null;
   const cutMode = cutCards !== null;
   // ── 폴더를 옮기는 동안(Jay 2026-10-13 ③ 깜빡임 → "아직 딜레이") ──
@@ -938,7 +963,7 @@ export default function App() {
   //  문맥이 바뀌면 그 렌더부터 닫힌 것으로 본다 — 다른 프로젝트의 같은 이름 폴더에 잘못 붙지 않게(Codex 설계 검토).
   //  창이 보여 주는 카드는 늘 지금 받아 둔 카드다(대표를 바꾸면 카드가 새로 와서 창도 새 값).
   const [cutSel, setCutSel] = useState<Set<string>>(() => new Set());
-  const [cutInfo, setCutInfo] = useState<{ projectId: string; path: string; x: number; y: number; ctx: string } | null>(null);
+  const [cutInfo, setCutInfo] = useState<{ projectId: string; folder: FolderCard; x: number; y: number; ctx: string } | null>(null);
   const [cutReel, setCutReel] = useState<{ paths: string[]; ctx: string; mode?: ReelMode } | null>(null); // mode = 이번만의 보기(묶음의 알약 = 연결)
   const [reelMode, setReelModeState] = useState<ReelMode>(() => (LS.get("cutReelMode", "grid") === "linked" ? "linked" : "grid"));
   const setReelMode = useCallback((mode: ReelMode) => {
@@ -976,11 +1001,11 @@ export default function App() {
     });
   }, [cutFiltered, local.fresh, cutCards]);
   const cutInfoFolder = cutInfo && cutInfo.ctx === listPeekCtx && cutScope?.projectId === cutInfo.projectId
-    ? cutCards?.folders.find((folder) => folder.path === cutInfo.path) ?? null
+    ? cutCards?.folders.find((folder) => folder.path === cutInfo.folder.path) ?? (resolveOnly ? cutInfo.folder : null)
     : null;
   // 창의 조회 조건은 연 폴더(경로)와 지금 조회로만 — 카드가 다시 와서 folder 객체가 바뀌어도 조건은 같다(같으면 창이 다시 받지 않는다).
   const cutInfoQuery = useMemo(
-    () => (cutInfo ? folderPeekQuery(genQuery, { projectId: cutInfo.projectId, path: cutInfo.path }) : null),
+    () => (cutInfo ? folderPeekQuery(genQuery, { projectId: cutInfo.projectId, path: cutInfo.folder.path }) : null),
     [cutInfo, genQuery],
   );
   const cutReelFolders = useMemo(
@@ -1018,9 +1043,12 @@ export default function App() {
   //  목록에서 빠진 카드가 그대로 남았다 — 남은 카드를 더 골라 지우면 보이지 않는 그 카드까지 지워졌다(삭제·복원·담기·색·d 는 선택 id 를
   //  그대로 쓴다). 숨김 필터로 가린 카드(Ctrl+A 가 고른 것)는 목록에 있으므로 남는다. 그리기 전에 맞춘다 — 낡은 선택으로 조작이 나갈 틈이 없게.
   useLayoutEffect(() => {
-    if (selectedGenerations.length === selected.size) return;
-    setSelected(new Set(selectedGenerations.map((generation) => generation.id)));
-  }, [selectedGenerations, selected, setSelected]);
+    // 다빈치에서 뺀 카드는 목록을 다시 받기 전에 먼저 사라진다 — 선택도 그때 함께 뺀다
+    const kept = resolveOnly && !resolveCanvasOnly
+      ? selectedGenerations.filter(g => matchesReviewFilter(g, "resolve", resolveKeys)) : selectedGenerations;
+    if (kept.length === selected.size) return;
+    setSelected(new Set(kept.map((generation) => generation.id)));
+  }, [selectedGenerations, selected, setSelected, resolveOnly, resolveCanvasOnly, resolveKeys]);
 
   const {
     assignSelectedToProject,
@@ -1091,11 +1119,21 @@ export default function App() {
   //  — 끼어들면 받던 첫 쪽을 버리고 같은 목록을 한 번 더 받는다.
   //  걸러 보는 컷 화면이 주인이면 활성 잡은 그쪽이 쥔 행 전체로 보고(뒤 목록은 앞 조건의 것이다), 쉬지 않는다 — 그쪽의 확인은 받는 중이면 합류해
   //  받던 응답을 버리지 않는다. 숨은 본 목록의 사본·대기로 컷 화면의 갱신이 멈추지 않게(Codex FE-01).
-  useGenerationAutoRefresh({
+  const teamChangePending = useGenerationAutoRefresh({
     generations: cutOwns ? local.gens ?? NO_GENERATIONS : gens, tab: filters.tab, reload: autoReload,
-    paused: !cutOwns && autoRefreshPaused, teamReady, loadError,
+    paused: !cutOwns && autoRefreshPaused, teamReady, loadError: visibleLoadError,
     scopeKey: JSON.stringify([libraryAuthKey, workspaceScopeKey]),
   });
+  useEffect(() => {
+    const owner = readOwner();
+    // 공유 변경 통보로 예약된 목록은 출발할 때 같은 사용 기록을 기다린다.
+    if (!resolveOnly || resolveCanvasOnly || !owner || teamChangePending?.current()) return;
+    const sent = owner.kind === "cut" ? localUsage() : currentListUsage();
+    const side = owner.kind === "list" && owner.request ? localUsage() : undefined;
+    if ((sent && !sameResolveUsage(sent, resolveKeys)) || (side && !sameResolveUsage(side, resolveKeys))) {
+      void reload(true, true, "invalidate");
+    }
+  }, [resolveKeys, resolveOnly, resolveCanvasOnly, currentListUsage, localUsage, readOwner, reload, teamChangePending]);
 
   // 코멘트 배지 실시간 갱신: 공유 카드의 미확인 여부만 가볍게 주기 조회해 제자리 갱신.
   // 새 미확인이 잡히면 syncTick 을 올려 열린 코멘트 패널도 즉시 새로고침.
@@ -1518,11 +1556,13 @@ export default function App() {
   useEffect(() => LS.set("hideFailed", hideFailed ? "1" : "0"), [hideFailed]);
   // memo — App 은 진행률·토스트 등으로 자주 리렌더되므로 매번 전량 filter 하지 않게.
   const gridGens = useMemo(() => {
+    if (resolveOnly && (cutOwns || finalOnly)) return NO_GENERATIONS;
     const shown = filterDisabledGenerations(visibleGens, effectiveDisabled, grayOn);
-    return [...comfyPlaceholders, ...(hideFailed ? shown.filter((g) => !isFailedGeneration(g)) : shown)];
-  }, [comfyPlaceholders, visibleGens, effectiveDisabled, grayOn, hideFailed]);
+    const combined = [...comfyPlaceholders, ...(hideFailed ? shown.filter((g) => !isFailedGeneration(g)) : shown)];
+    return resolveOnly ? combined.filter(g => matchesReviewFilter(g, "resolve", resolveKeys)) : combined;
+  }, [comfyPlaceholders, visibleGens, effectiveDisabled, grayOn, hideFailed, resolveOnly, resolveKeys, cutOwns, finalOnly]);
   // 격자 자리를 비우는 동안 — 묶음 답을 모르거나, 낱장이 될 자리인데 먼저 보일 것이 없다(위 '폴더를 옮기는 동안').
-  const cutPending = cutLoading || (narrowing && !cutMode && gridGens.length === 0);
+  const cutPending = cutLoading || (resolveOnly && cutOwns && cutFiltering) || (narrowing && !cutMode && gridGens.length === 0);
   // 회색 숨김을 켜면 가려지는 카드는 선택에서 뺀다(29회차 Jay "검색과 같게" — 보이는 것만 남긴다). 숨김은 gridGens 만 줄이고 gens 는 그대로라
   //  위 규칙 42 효과가 걷지 못한다(Codex 코드 리뷰 P2 — 전엔 숨김 전환이 선택을 통째로 비웠다). 숨긴 채 Ctrl+A 로 고른 가려진 카드는 전처럼
   //  남는다(재제안 금지 — Ctrl+A 는 숨긴 카드까지 고른다).
@@ -2922,7 +2962,7 @@ export default function App() {
       loadingMore={loadingMore}
       onLoadMore={loadMore}
       resetKey={JSON.stringify([serverFilterKey, storedTab, libraryTabs.active])}
-      loadError={loadError}
+      loadError={visibleLoadError}
       onRetryLoad={() => void reload()}
     />
   );
@@ -3401,6 +3441,7 @@ export default function App() {
                 tagFilter={tagFilter}
                 sharedOnly={sharedOnly}
                 reviewFilter={reviewFilter}
+                resolveKeys={resolveKeys}
                 commentOnly={commentOnly}
                 finalOnly={finalOnly}
                 hideFailed={hideFailed}
@@ -3449,6 +3490,7 @@ export default function App() {
               tagFilter={tagFilter}
               sharedOnly={sharedOnly}
               reviewFilter={reviewFilter}
+              resolveKeys={resolveKeys}
               commentOnly={commentOnly}
               finalOnly={finalOnly}
             />
@@ -3534,7 +3576,7 @@ export default function App() {
                   placeKey={hereKey} // 두 번 누름의 둘째가 들어간 화면에 닿는 것을 버린다(조작 규칙 61)
                   top={!cutScope?.parent} selected={cutSel} onSelect={setCutSel}
                   onInfo={(folder, x, y) => {
-                    if (cutScope) setCutInfo({ projectId: cutScope.projectId, path: folder.path, x, y, ctx: listPeekCtx });
+                    if (cutScope) setCutInfo({ projectId: cutScope.projectId, folder, x, y, ctx: listPeekCtx });
                   }}
                   // 컷 두 번 클릭 = 모아보기(Jay 2026-10-13 낮) — 막대의 단추와 같은 창. 묶음의 알약(linked)은 이번만 연결로(Jay 2026-11-09)
                   onReel={(paths, linked) => setCutReel({ paths, ctx: listPeekCtx, mode: linked ? "linked" : undefined })}

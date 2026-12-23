@@ -229,6 +229,7 @@ class ProxyOwnershipTests(unittest.TestCase):
         self.assertFalse(is_local_path("/api/manage/tasks/t1/assignees/u1"))  # server
         self.assertFalse(is_local_path("/api/auth/accounts/a%40x.com/status"))  # server
         self.assertTrue(is_local_path("/api/generations/abc/history"))  # local
+        self.assertTrue(is_local_path("/api/generations/resolve-used"))
         self.assertTrue(is_local_path("/api/trash/xyz"))  # local
 
 

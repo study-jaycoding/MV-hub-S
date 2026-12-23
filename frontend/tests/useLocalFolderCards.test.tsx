@@ -63,6 +63,43 @@ const groupedCount = () => {
   return grouped.folders.reduce((sum, folder) => sum + folder.count, grouped.own_count);
 };
 
+it("Resolve cut grouping keeps a single snapshot through the entire scan and uses new keys for a new scan", async () => {
+  const usage = await import("../src/lib/resolveUsage");
+  const { matchesReviewFilter } = await import("../src/lib/generationReview");
+  usage.clearResolveUsage();
+  const fetch = vi.fn().mockImplementation(async (path: string) => new Response(JSON.stringify(
+    path.endsWith("/capabilities") ? {} : { keys: [["p1", "before"]] },
+  )));
+  vi.stubGlobal("fetch", fetch);
+  let release!: (rows: Generation[]) => void;
+  const lead = Array.from({ length: 500 }, (_, index) => gen(`first-${index}`, { job_id: "before", sort_ts: 1000 - index }));
+  const tail = gen("tail", { job_id: "before" });
+  const added = gen("added", { job_id: "after" });
+  listGenerations.mockImplementationOnce(() => new Promise<Generation[]>(done => { release = done; }))
+    .mockResolvedValueOnce([tail]).mockResolvedValueOnce([added]);
+  try {
+    draw({ query: query({ review_filter: "resolve" }) });
+    await settle();
+    const sent = listGenerations.mock.calls[0][3].resolveUsed;
+    expect(sent).toEqual(new Set(['["p1","before"]']));
+    expect(latest.gens).toBeNull();
+    act(() => usage.setResolveUsage([["p1", "after"]]));
+    await act(async () => release(lead));
+    await settle();
+    expect(listGenerations.mock.calls[1][1]).toEqual({ ts: 501, id: "first-499" });
+    expect(listGenerations.mock.calls[1][3].resolveUsed).toBe(sent);
+    expect(groupedCount()).toBe(501);
+    expect(latest.gens?.filter(g => matchesReviewFilter(g, "resolve", usage.getResolveUsageKeys()))).toEqual([]);
+    await act(async () => { await latest.request("invalidate"); });
+    expect(listGenerations.mock.calls[2][3].resolveUsed).toEqual(new Set(['["p1","after"]']));
+    expect(ids()).toEqual(["added"]);
+    expect(groupedCount()).toBe(1);
+  } finally {
+    usage.clearResolveUsage();
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each([
   [{ tag: "wanted" }, "tags"],
   [{ tags: ["wanted"] }, "tags"],

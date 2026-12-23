@@ -49,3 +49,15 @@ it("고른 폴더가 없으면 모두 '안' — 있으면 그 폴더와 하위�
   expect(inBoardFolder(gen({ folder_path: null }), { projectId: "p1", path: "ep01" })).toBe(false);
   expect(inBoardFolder(gen({ folder_path: null }), { projectId: "p1", path: "" })).toBe(true);
 });
+
+it("Resolve includes private job/id matches and combines with the other canvas filters", () => {
+  const filters = { ...off, sharedOnly: true, reviewFilter: "resolve", resolveKeys: new Set(['["p1","job"]', '["p1","g"]']) } as const;
+  expect(boardSpot(filters)).toEqual({ color: null, label: "다빈치" });
+  expect(matchesBoardFilters(gen({ job_id: "job" }), filters)).toBe(true);
+  expect(matchesBoardFilters(gen({ job_id: "" }), filters)).toBe(true);
+  expect(matchesBoardFilters(gen({ project_id: "p2", job_id: "job" }), filters)).toBe(false);
+  expect(matchesBoardFilters(gen({ is_held: true }), filters)).toBe(false);
+  expect(matchesBoardFilters(gen({ is_final: true }), { ...filters, finalOnly: true })).toBe(false);
+  expect(matchesBoardFilters(gen(), { ...filters, commentOnly: true })).toBe(false);
+  expect(matchesBoardFilters(gen(), { ...filters, typeFilter: "video" })).toBe(false);
+});

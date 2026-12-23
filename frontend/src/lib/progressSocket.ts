@@ -163,14 +163,27 @@ function scheduleReconcile() {
   const timer = reconcileTimer = setTimeout(() => {
     if (reconcileTimer !== timer) return;
     reconcileTimer = undefined;
-    if (subscribers.size) reconcile();
+    if (!subscribers.size) return;
+    const id = generation;
+    reconcile();
+    // 계정 신호로 비웠는데 연결은 그대로면 다시 열릴 일이 없다 — 떠 있는 카드의 표시를 여기서 되살린다.
+    if (!paused && id === generation) {
+      void refreshResolveUsage(false);
+      void refreshTeamUsage();
+    }
   }, 0);
 }
 
+// 사용 기록은 미루지 않고 바로 비운다 — 다시 맞추기 전에 떠나는 목록 조회가 앞 계정의 기록을 싣지 않게.
+function accountChanged() {
+  clearResolveUsage();
+  scheduleReconcile();
+}
+
 function listen() {
-  const offToken = subscribeAuthToken(scheduleReconcile);
+  const offToken = subscribeAuthToken(accountChanged);
   const offPause = subscribeApiPause(scheduleReconcile);
-  const offContext = subscribeAccountContext(scheduleReconcile);
+  const offContext = subscribeAccountContext(accountChanged);
   const target = globalThis.window;
   target?.addEventListener(APP_EVENTS.accountUpdated, scheduleReconcile);
   unsubscribe = () => {
@@ -278,7 +291,7 @@ function connect() {
     deliver(snapshot, sub => attachBoard(current, sub.board), current);
     if (!active()) return;
     watchTeam(current);
-    void refreshResolveUsage();
+    void refreshResolveUsage(); // 첫 읽기와 열림 사이의 변경은 알림을 받지 못했다
     void refreshTeamUsage(needsCatchUp);
     // 열림은 임대 확인을 요청하는 신호다. 실제 갱신은 기존 편집권 클라이언트가 맡는다.
     signalSceneWriter();
@@ -330,7 +343,6 @@ function connect() {
 }
 
 function invalidateConnection() {
-  clearResolveUsage();
   generation++;
   clearTeam();
   clearTimeout(retry);
@@ -348,6 +360,7 @@ function invalidateConnection() {
 
 function dispose() {
   invalidateConnection();
+  clearResolveUsage(); // 이제 계정이 바뀌는 신호를 듣지 않는다
   clearTimeout(shutdown);
   clearTimeout(reconcileTimer);
   shutdown = reconcileTimer = undefined;

@@ -439,7 +439,7 @@
 | `POST` | `/api/ingest/mcp` | `ingest_mcp` | 로컬 예외 | — |
 | `POST` | `/api/ingest` | `ingest` | 로컬 예외 | — |
 
-## `backend/app/routers/library.py` — 17개
+## `backend/app/routers/library.py` — 18개
 
 | 메서드 | 경로 | 핸들러 | 중앙 프록시 분류(위임 모드에서) | Depends |
 | --- | --- | --- | --- | --- |
@@ -452,6 +452,7 @@
 | `GET` | `/api/generations-stats` | `generation_stats` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
 | `POST` | `/api/generations/batch` | `get_generations_batch` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
 | `POST` | `/api/generations/locate` | `locate_generation_targets` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
+| `POST` | `/api/generations/resolve-used` | `list_generations` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `_resolve_used_body` |
 | `GET` | `/api/generations/{gen_id}` | `get_generation` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
 | `GET` | `/api/generations` | `list_generations` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
 | `GET` | `/api/media-picture` | `media_picture` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |

@@ -13,6 +13,7 @@ import { API_PAUSED_MESSAGE, ApiPausedError } from "./http";
 import type { Facets, Filters, GenQuery, GenStats, Generation, Project } from "../types";
 import { getGenerationReadModel, storeGenerationRows } from "../features/library/api";
 import { onLibraryChanged } from "./libraryBroadcast";
+import { getResolveUsageKeys, readResolveUsage, sameResolveUsage } from "./resolveUsage";
 
 interface UseGenerationLibraryDataArgs {
   authReady: boolean;
@@ -58,6 +59,7 @@ type GenerationTabCacheEntry = {
   loadedAt: number;
   cursor?: GenCursor | null;
   trashOffset?: number;
+  resolveUsed?: ReadonlySet<string>;
 };
 
 export function generationTabCacheIsFresh(
@@ -65,8 +67,10 @@ export function generationTabCacheIsFresh(
   sig: string,
   now = Date.now(),
   maxAge = GENERATION_TAB_CACHE_FRESH_MS,
+  resolveKeys?: ReadonlySet<string>,
 ): boolean {
-  return !!entry && entry.sig === sig && now - entry.loadedAt >= 0 && now - entry.loadedAt < maxAge;
+  return !!entry && entry.sig === sig && now - entry.loadedAt >= 0 && now - entry.loadedAt < maxAge &&
+    (resolveKeys === undefined || sameResolveUsage(entry.resolveUsed, resolveKeys));
 }
 
 // ── 한 탭에서 한 편집과 다른 탭의 캐시 ──
@@ -210,6 +214,16 @@ export function useGenerationLibraryData({
   // 탭별 마지막 목록 캐시 — 탭을 오갈 때 이전에 보던 그 탭 화면을 '즉시' 띄우고(딜레이 제거),
   // 뒤에서 fetch 가 최신본으로 조용히 갱신한다. sig(쿼리 직렬화)가 다르면(필터 초기화 등) 캐시를 안 쓴다.
   const tabCacheRef = useRef<Record<string, GenerationTabCacheEntry>>({});
+  const requestedUsageRef = useRef<{ seq: number; sig: string; used: ReadonlySet<string> } | null>(null);
+  const currentListUsage = useCallback(() => {
+    const tab = filtersRef.current.tab;
+    const sig = JSON.stringify([!!filtersRef.current.deleted_only, genQueryRef.current]);
+    const sent = requestedUsageRef.current;
+    if (sent?.seq === reloadSeqRef.current && sent.sig === sig) return sent.used;
+    if (inflightRef.current && laneSigRef.current === sig) return undefined;
+    const cached = tabCacheRef.current[tab];
+    return cached?.sig === sig ? cached.resolveUsed : undefined;
+  }, []);
   // 밖에서 들어오는 목록 편집의 통로 — 이 훅이 돌려주는 setGens(색·태그·공간 지정·진행 통지 …). 지금 탭의 캐시는 아래 effect 가
   //  맞추고, 다른 탭의 캐시는 여기서 낡은 것으로 표시한다(위 '한 탭에서 한 편집과 다른 탭의 캐시'). 이 훅 안의 목록 교체(재조회
   //  응답·탭 전환)는 편집이 아니라 원래의 setGens 를 쓴다.
@@ -418,7 +432,8 @@ export function useGenerationLibraryData({
     const reusePage = keep && !filtersRef.current.deleted_only &&
       lastLoadedTabRef.current === tab && !loadError &&
       !inflightRef.current && !pendingArgsRef.current && !metaBusyRef.current && !loadingMoreRef.current &&
-      generationTabCacheIsFresh(tabCacheRef.current[tab], sig) &&
+      generationTabCacheIsFresh(tabCacheRef.current[tab], sig, Date.now(), GENERATION_TAB_CACHE_FRESH_MS,
+        genQueryRef.current.review_filter === "resolve" ? getResolveUsageKeys() : undefined) &&
       items.length > 0 && items.every((item) => visibleIds.has(item.id));
     locatedRef.current = { tab, location: { ...location, items } };
     locatedSettlePendingRef.current = !reusePage; // 보던 쪽을 그대로 쓰면 기다릴 목록이 없다
@@ -621,10 +636,11 @@ export function useGenerationLibraryData({
       const rows = sameList ? trashOffsetRef.current
         : shownSigRef.current === null && backListRef.current?.sig === sig ? backListRef.current.rows : 0;
       const limit = Math.min(RELOAD_MAX_ROWS, Math.max(GEN_PAGE, Math.ceil(rows / GEN_PAGE) * GEN_PAGE));
+      let resolveUsed: ReadonlySet<string> | undefined;
       // 共有解除・削除・移動は毎回の通常更新と一緒に再確認。古い注入カードを復活させない。
       const fetchPage = () => Promise.all([
         timedLibraryRequest((signal) => trashMode ? api.listTrash(query.search, 0, limit, signal)
-          : api.listGenerations(query, null, limit, { signal })),
+          : api.listGenerations(query, null, limit, resolveUsed ? { signal, resolveUsed } : { signal })),
         located && isLocatedQuery(query, located.tab, located.location)
           ? timedLibraryRequest((signal) => api.locateGenerations({
               tab: located.tab, gen_ids: located.location.focus_ids,
@@ -634,10 +650,19 @@ export function useGenerationLibraryData({
             }, signal)).catch(() => null)
           : Promise.resolve(null),
       ]);
-      const pageDone = fetchPage();
+      const pageDone = !trashMode && query.review_filter === "resolve"
+        ? readResolveUsage(query.tab === "team").then(used => {
+          if (seq !== reloadSeqRef.current) return null;
+          resolveUsed = used;
+          requestedUsageRef.current = { seq, sig, used };
+          return fetchPage();
+        })
+        : fetchPage();
       const metaDone = requestMeta(light);
       try {
-        let [page, checked] = await pageDone;
+        const first = await pageDone;
+        if (!first) return;
+        let [page, checked] = first;
         let stored = seq === reloadSeqRef.current ? storeGenerationRows(records, page, read) : [];
         const completePage = () => records.isCurrent(read) &&
           stored.length === page.filter(row => typeof row.id === "string" && !!row.id).length;
@@ -700,6 +725,7 @@ export function useGenerationLibraryData({
           trashOffset: trashOffsetRef.current,
           sig,
           loadedAt: Date.now(),
+          resolveUsed,
         };
         // 이 목록 요청을 시작하기 전에 성공한 내 변경 id들은 이제 화면 데이터에 포함됐다.
         finishSync(true);
@@ -874,7 +900,8 @@ export function useGenerationLibraryData({
         return reload(false, false, recheck ? "check" : "ensure");
       }
       const sig = JSON.stringify([!!filtersRef.current.deleted_only, genQueryRef.current]);
-      if (generationTabCacheIsFresh(tabCacheRef.current[tab], sig, Date.now(), maxAge)) {
+      const resolveKeys = genQueryRef.current.review_filter === "resolve" ? getResolveUsageKeys() : undefined;
+      if (generationTabCacheIsFresh(tabCacheRef.current[tab], sig, Date.now(), maxAge, resolveKeys)) {
         // 캐시를 쓰더라도 진행 중이던 '이전 탭' 요청은 무효화해야 한다 — 안 그러면 그 늦은
         // 응답이 seq 가드를 통과해 현재 탭 목록·추가 페이지·탭 캐시를 덮는다(Workspace 로
         // 돌아왔는데 Share & Review 카드가 섞여 나타남 — 코덱스 레인B P1).
@@ -944,11 +971,15 @@ export function useGenerationLibraryData({
     // 걸러 보는 컷 화면이 주인이거나, 주인을 막 되찾아 이 조회의 새 첫 쪽을 아직 적용하지 않았다 — 옛 커서로 더 받지 않는다(Codex FE-02)
     if (asideRef.current === filtersRef.current.tab || cutOwnerNow()) return;
     if (filtersRef.current.tab === "compose" && !composeListEnabledRef.current) return;
-    loadingMoreRef.current = true;
-    setLoadingMore(true);
     const seq = reloadSeqRef.current;
     const trashMode = !!filtersRef.current.deleted_only;
     const query = listQuery();
+    const cached = tabCacheRef.current[filtersRef.current.tab];
+    const resolveUsed = query.review_filter === "resolve"
+      && cached?.sig === JSON.stringify([trashMode, query]) ? cached.resolveUsed : undefined;
+    if (!trashMode && query.review_filter === "resolve" && !resolveUsed) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
     const records = readModelForRef.current(query, trashMode);
     let read = records.beginRead();
     const keepPainted = colorLedger.stamp(); // 아래 합치기(위치 주입분)는 이미 있는 카드를 응답으로 갈아 끼운다 — 그사이 칠한 색을 덮지 않게
@@ -962,7 +993,7 @@ export function useGenerationLibraryData({
       for (let attempt = 0; attempt < 2; attempt++) {
         batch = await timedLibraryRequest((signal) => trashMode
           ? api.listTrash(query.search, offset, GEN_PAGE, signal)
-          : api.listGenerations(query, cursor, GEN_PAGE, { signal }));
+          : api.listGenerations(query, cursor, GEN_PAGE, resolveUsed ? { signal, resolveUsed } : { signal }));
         if (seq !== reloadSeqRef.current) return;
         stored = storeGenerationRows(records, batch, read);
         if (seq !== reloadSeqRef.current) return;
@@ -1024,6 +1055,8 @@ export function useGenerationLibraryData({
     projects,
     projectsLoadedRef,
     reload,
+    currentListUsage,
+    appliedListUsage: tabCacheRef.current[filters.tab]?.resolveUsed,
     autoReload,
     captureBadgeCoverage,
     refreshCommentStats,

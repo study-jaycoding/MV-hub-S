@@ -340,7 +340,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | 실시간 갱신(WebSocket) | `lib/progressSocket.ts` | `ws.py`, `mutation_notify.py` | |
 | 문구 번역(i18n) 추가·수정 | `lib/i18n.ts` | — | 한국어 원문이 키. `t()` 는 서버가 준 문구도 런타임에 받으므로, 원문이 소스에 없다는 이유만으로 영문 키를 지우지 않는다 |
 | 화면별 CSS 파일 찾기 | `styles/*.css`(§3.4 표) | — | |
-| 라이브러리 필터·정렬·뷰 상태 | `lib/useLibraryFilters.ts`, `components/LibraryToolbar.tsx`, `lib/libraryRequestTimeout.ts`(목록 요청 30초 제한·실제 취소, Jay 결정 15A) | `routers/library.py` | |
+| 라이브러리 필터·정렬·뷰 상태 | `lib/useLibraryFilters.ts`, `components/LibraryToolbar.tsx`, `lib/libraryRequestTimeout.ts`(목록 요청 30초 제한·실제 취소, Jay 결정 15A) | `routers/library.py`, `repo/generations_query.py` | `POST /api/generations/resolve-used`는 화면이 확인한 다빈치 사용 기록으로 목록을 거른다. |
 | 태그 편집(색/일반 태그) | `components/TagEditor.tsx`, `lib/generationTags.ts`, `lib/nameGuard.ts`(주소 한 칸에 못 들어가는 이름 검사 — 태그·전역 태그·Assets 등록 이름·Set 카드 태그, 조작 규칙 53) | `routers/generation.py`(HTTP 경계·권한·프록시, 단건과 배치), `repo/tags.py` | 에셋 쪽 색·태그는 `routers/assets_metadata.py` |
 | 휴지통(삭제·복원) | `lib/useGenerationTrashActions.ts` | `routers/generation.py`(삭제·복원), `routers/library.py`(`/api/trash` 목록·영구 삭제), `repo/trash.py`(별도 DB) | |
 | 로그인/가입/계정 승인 | `components/LoginScreen.tsx`(서버 본체 AUTH 로그인), `components/ServerLoginScreen.tsx`(로컬 허브의 팀 서버 로그인 게이트·서버 주소 변경), `lib/useHubAuth.ts`, `lib/otherTabLogout.ts`·`components/app/AuthPauseBanner.tsx`(같은 브라우저의 다른 탭 로그아웃 — 저장 못 한 것이 있으면 화면을 두고 `lib/http.ts` 의 관문이 /api 요청을 멈춘다, Jay 결정 4B) | `routers/auth.py`, `services/auth.py`, `routers/publish.py`(`/api/shared-server/*`), `services/shared_connection.py` | 로컬 허브는 팀 서버 세션이 없으면 라이브러리 대신 게이트를 띄운다 |
@@ -1105,7 +1105,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sharedApi.ts` | api | 공유 서버 로그인·발행·주소 이사 HTTP |
 | `updateNotices.ts` | api | 업데이트 공지 목록·확인·관리자 등록 HTTP |
 | `releaseUpdate.ts` | api+store | 릴리스 업데이트 실행·폴링 문구·차단 사유 |
-| `resolveUsage.ts` | 브라우저+api | 사용 열쇠 집합과 프로젝트·생성물별 카드 구독 |
+| `resolveUsage.ts` | 브라우저+api | 프로젝트·생성물별 마크 구독과 목록용 사용 기록 조회(`readResolveUsage`) |
 | `resolveTransfer.ts` | api | DaVinci Resolve 전송·진단·스크립트 설치 HTTP · 편집 탭의 타임라인 보내기(`createResolveTimeline`)와 그 결과 한 줄(`resolveTimelineSummary`) |
 
 **2. 실시간·변경 전파·응답 정합(11)**

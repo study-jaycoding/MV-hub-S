@@ -35,6 +35,7 @@ interface ViewProps {
   tagFilter?: Set<string>;
   sharedOnly: boolean;
   reviewFilter?: ReviewFilter;
+  resolveKeys?: ReadonlySet<string>;
   commentOnly: boolean;
   finalOnly: boolean;
   // 캔버스에서 폴더를 선택했을 때, 그 폴더(하위 포함) 밖 카드를 흐리게(딤) — 어떤 게 들어갔는지
@@ -65,7 +66,7 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
   const read = props.mode === "read";
   const {
     generation, x, y, width, height, isRoot, isSelected, onLine, offLine, fill, disabled, typeFilter, colorFilter, tagFilter, sharedOnly,
-    reviewFilter = "shared", commentOnly, finalOnly, folderSel, onPreview, onInfo, folderChip,
+    reviewFilter = "shared", resolveKeys, commentOnly, finalOnly, folderSel, onPreview, onInfo, folderChip,
   } = props;
   const { sConfirm, mayFinalize = true, onSClick, onSConfirmYes, onSConfirmNo, onRegenerate, onTag, onOpenComments, onOpenFolder, onItemMenu } = read ? READ_ONLY : props;
   const t = useT();
@@ -78,7 +79,7 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
   const thumb = thumbOf(generation);
   // 판정은 lib/boardFilters — '생성 결과' 창도 같은 기준을 쓴다(창은 필터에 안 맞으면 걸러 내고, 폴더 밖이면 흐리게).
   const dimmed =
-    !matchesBoardFilters(generation, { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly }) ||
+    !matchesBoardFilters(generation, { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, resolveKeys, commentOnly, finalOnly }) ||
     !inBoardFolder(generation, folderSel);
 
   return (

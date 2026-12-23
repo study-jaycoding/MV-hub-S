@@ -70,6 +70,7 @@ export function HistoryBoard({
   tagFilter,
   sharedOnly = false,
   reviewFilter = "shared",
+  resolveKeys,
   commentOnly = false,
   finalOnly = false,
 }: {
@@ -98,7 +99,8 @@ export function HistoryBoard({
   colorFilter?: Set<string>; // 매칭 안 되는 노드는 흐리게(dim) — 그래프 구조는 유지
   tagFilter?: Set<string>;
   sharedOnly?: boolean;
-  reviewFilter?: "shared" | "held";
+  reviewFilter?: React.ComponentProps<typeof HistoryBoardNode>["reviewFilter"];
+  resolveKeys?: ReadonlySet<string>;
   commentOnly?: boolean;
   finalOnly?: boolean;
 }) {
@@ -612,6 +614,7 @@ export function HistoryBoard({
                   tagFilter={tagFilter}
                   sharedOnly={sharedOnly}
                   reviewFilter={reviewFilter}
+                  resolveKeys={resolveKeys}
                   commentOnly={commentOnly}
                   finalOnly={finalOnly}
                   sConfirm={sConfirm?.id === g.id ? sConfirm : null}
