@@ -20,12 +20,16 @@ def local_rows(ids):
     return rows
 
 
-def snapshot():
+def snapshot(quick=None):
+    """quick = (프로젝트, 쓰는 결과물, 뺀 결과물): 아직 기록하지 않고 화면에만 먼저 얹는 표시."""
+    quick_rid, on, off = quick or (None, (), ())
     with get_connection() as conn:
         conn.execute("BEGIN")
-        keys = conn.execute("SELECT DISTINCT project_id, generation_key FROM resolve_usage ORDER BY 1,2")
+        keys = {(pid, key) for rid, pid, key in conn.execute(
+                    "SELECT resolve_project_id, project_id, generation_key FROM resolve_usage")
+                if rid != quick_rid or (pid, key) not in off}.union(on)
         reports = conn.execute("SELECT * FROM resolve_usage_report ORDER BY resolve_project_id")
-        return {"keys": [list(row) for row in keys], "reports": [dict(row) for row in reports]}
+        return {"keys": [list(row) for row in sorted(keys)], "removed": [list(row) for row in sorted(set(off) - keys)], "reports": [dict(row) for row in reports]}
 
 
 def replace(rid, name, keys, unknown, confirmed, current, removed=frozenset):
@@ -77,10 +81,11 @@ def committed_usage():
     return result
 
 
-def team_keys(conn, projects):
-    keys = set()
-    for pid, key, roles, membership in conn.execute(
-            "SELECT u.project_id,COALESCE(NULLIF(g.job_id,''),g.id),a.global_role,m.project_role "
+def team_keys(conn, projects, email):
+    """mine = 요청한 계정만 쓴다고 보고한 것 — 그 PC 에서 뺀 직후 자기 옛 보고를 가리는 데 쓴다."""
+    keys, others = set(), set()
+    for pid, key, reporter, roles, membership in conn.execute(
+            "SELECT u.project_id,COALESCE(NULLIF(g.job_id,''),g.id),a.email,a.global_role,m.project_role "
             "FROM resolve_usage_team u JOIN resolve_usage_team_report r USING(reporter,resolve_project_id,project_id) "
             "JOIN account a ON a.email=r.account_email AND a.status='approved' "
             "LEFT JOIN project_member m ON m.project_id=u.project_id "
@@ -90,7 +95,9 @@ def team_keys(conn, projects):
             "AND u.project_id IN (SELECT value FROM json_each(?))", (json.dumps(list(projects)),)):
         if rbac.has_global_cap(roles, "read_all") or rbac.parse_project_roles(membership):
             keys.add((pid, key))
-    return sorted(keys)
+            if reporter != email:
+                others.add((pid, key))
+    return {"keys": sorted(keys), "mine": sorted(keys - others)}
 
 
 def team_state(conn, projects, reporter, email, rids):

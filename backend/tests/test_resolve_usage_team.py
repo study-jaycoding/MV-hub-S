@@ -76,7 +76,7 @@ def test_http_read_and_report_require_project_access(server, user, allowed):
     assert server.get("/api/share/capabilities").json()["resolve_usage_v1"] == 1
     assert send(server, 1, ["server"]).status_code == 200
     headers = {"x-test-user": user}
-    assert server.get(URL, headers=headers).json() == {"keys": [["p", "job"]] if allowed else []}
+    assert server.get(URL, headers=headers).json() == {"keys": [["p", "job"]] if allowed else [], "mine": [["p", "job"]] if user == "one" else []}
     result = server.post(URL + "/state", json=BATCH, headers=headers).json()
     assert ("p" in result["shared"]) == allowed
     assert "private" not in str(result) and "hidden" not in str(result)
@@ -100,11 +100,11 @@ def test_atomic_scope_order_and_duplicate_events(server):
     assert send(server, 1, ["second"], resolve_project_id="r2").status_code == 200
     assert send(server, 7, []).headers["x-changes"] == "team_changed"
     assert send(server, 2, [], device_id="b" * 32).status_code == 200
-    assert server.get(URL).json() == {"keys": [["p", "job"], ["p", "second"]]}
+    assert server.get(URL).json() == {"keys": [["p", "job"], ["p", "second"]], "mine": [["p", "second"]]}  # job 은 two 도 쓴다
     assert send(server, 2, [], resolve_project_id="r2").status_code == 200
-    assert server.get(URL).json() == {"keys": [["p", "job"]]}
+    assert server.get(URL).json() == {"keys": [["p", "job"]], "mine": []}
     assert send(server, 2, [], "two", device_id="c" * 32).status_code == 200
-    assert server.get(URL).json() == {"keys": []}
+    assert server.get(URL).json() == {"keys": [], "mine": []}
     with db.get_connection() as conn:
         rows = conn.execute("SELECT reporter,read_at FROM resolve_usage_team_report").fetchall()
         assert len(rows) == 4 and all("@" not in row[0] and row[1] for row in rows)
@@ -120,7 +120,7 @@ def test_fresh_visibility_and_no_hidden_ids_in_state(server, change):
             "move": "UPDATE generation SET project_id='q' WHERE id='server'",
             "delete": "UPDATE generation SET deleted_at='now' WHERE id='server'",
         }[change])
-    assert server.get(URL).json() == {"keys": []}
+    assert server.get(URL).json() == {"keys": [], "mine": []}
     assert "server" not in str(state(server))
     assert send(server, 2, ["server"]).status_code == (403 if change == "revoke" else 409)
 
@@ -218,7 +218,7 @@ def test_only_committed_shared_rows_and_confirmed_empty(worker, server):
     assert len(reports(worker)) == 1
     record(worker)
     assert reports(worker)[1]["generation_ids"] == []
-    assert server.get(URL).json() == {"keys": []}
+    assert server.get(URL).json() == {"keys": [], "mine": []}
 
 
 def test_project_disappears_without_clearing_other_scopes(worker, server):
@@ -260,7 +260,7 @@ def test_restart_and_restore_follow_server_sequence(worker, server):
     worker._usage.publisher = UsagePublisher(worker.remote)
     record(worker, "second")
     assert reports(worker)[2]["seq"] == 4
-    assert server.get(URL).json() == {"keys": [["p", "second"]]}
+    assert server.get(URL).json() == {"keys": [["p", "second"]], "mine": [["p", "second"]]}
 
 
 @pytest.mark.parametrize("reply", [(404, {}), (200, {"share_command": 1})])

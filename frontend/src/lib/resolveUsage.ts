@@ -11,15 +11,40 @@ let teamDirty = false;
 let teamFreshUntil = 0;
 let local: Pair[] = [];
 let team: Pair[] = [];
+let mine = new Set<string>(); // 팀 기록 가운데 이 계정만 쓴다고 보고한 것
+// 이 PC 에서 방금 뺀 것. 내 옛 팀 보고가 고쳐질 때까지만 가린다(보고가 늦어도 끝이 있게).
+const HIDE_MS = 15_000;
+// 끝난 가림은 undefined 로 남겨, 같은 빼기 신호가 다시 와도 또 가리지 않는다.
+const hidden = new Map<string, ReturnType<typeof setTimeout> | undefined>();
 let capability: { until: number; supported: Promise<boolean> } | undefined;
 
-export function setResolveUsage(pairs: Pair[]) {
+export function setResolveUsage(pairs: Pair[], removed: Pair[] = []) {
   local = pairs;
+  for (const pair of pairs) unhide(JSON.stringify(pair));
+  const gone = new Set(removed.map(pair => JSON.stringify(pair)));
+  for (const [key, timer] of hidden) if (!timer && !gone.has(key)) hidden.delete(key);
+  for (const key of gone) {
+    if (!hidden.has(key)) hidden.set(key, setTimeout(() => { reveal(key); publish(); }, HIDE_MS));
+  }
   publish();
 }
 
+function reveal(key: string) {
+  clearTimeout(hidden.get(key));
+  hidden.set(key, undefined);
+}
+
+function unhide(key: string) {
+  clearTimeout(hidden.get(key));
+  hidden.delete(key);
+}
+
 function publish() {
-  const next = new Set([...local, ...team].map(pair => JSON.stringify(pair)));
+  const next = new Set(local.map(pair => JSON.stringify(pair)));
+  for (const pair of team) {
+    const key = JSON.stringify(pair);
+    if (!hidden.get(key) || !mine.has(key)) next.add(key);
+  }
   if (next.size === used.size && [...next].every(key => used.has(key))) return;
   const previous = used;
   used = next;
@@ -40,6 +65,8 @@ export function clearResolveUsage() {
   teamFreshUntil = 0;
   capability = undefined;
   team = [];
+  mine = new Set();
+  [...hidden.keys()].forEach(unhide);
   setResolveUsage([]);
 }
 
@@ -67,6 +94,7 @@ async function readTeamUsage(request: number) {
     signal => jsonFetch<T>("/api/share/" + path, { cache: "no-store", signal }), 10_000, "팀 사용 기록 확인 시간 초과",
   );
   let pairs: Pair[] = [];
+  let own: Pair[] = [];
   try {
     if (!capability || Date.now() >= capability.until) {
       capability = {
@@ -80,9 +108,10 @@ async function readTeamUsage(request: number) {
       };
     }
     if (await capability.supported && request === teamRevision) {
-      const result = await read<{ keys: Pair[] }>("resolve-usage");
+      const result = await read<{ keys: Pair[]; mine?: Pair[] }>("resolve-usage");
       if (!Array.isArray(result.keys)) return;
       pairs = result.keys;
+      own = result.mine ?? [];
       if (request === teamRevision) teamFreshUntil = Date.now() + 1000;
     }
   } catch (error) {
@@ -93,6 +122,8 @@ async function readTeamUsage(request: number) {
   }
   if (request === teamRevision) {
     team = pairs;
+    mine = new Set(own.map(pair => JSON.stringify(pair)));
+    for (const key of hidden.keys()) if (!mine.has(key)) reveal(key);
     publish();
   }
 }
@@ -101,8 +132,8 @@ export async function refreshResolveUsage() {
   if (!listeners.size) return;
   const request = ++revision;
   try {
-    const result = await jsonFetch<{ keys: Pair[] }>("/api/resolve/usage");
-    if (request === revision) setResolveUsage(result.keys);
+    const result = await jsonFetch<{ keys: Pair[]; removed?: Pair[] }>("/api/resolve/usage");
+    if (request === revision) setResolveUsage(result.keys, result.removed);
   } catch {
     // 일시적인 조회 실패는 마지막으로 확인한 표시를 지우지 않는다.
   }
