@@ -10,6 +10,7 @@ from dataclasses import asdict
 import io
 import os
 import re
+import sqlite3
 import warnings
 from typing import Callable, Literal, Optional, Union
 
@@ -17,10 +18,16 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, ValidationError, model_validator
 
-from . import _proxy
+from . import _proxy, projects
+from ._delivery import require_delivery_role
+from ._set_destination import set_destination, require_set_destination
+from ..deps import require_project_role
+from ..services import release_update
+from ..services.update_activity import UpdateActivityBusy
 from .. import active_account, config, db
-from ..models import WorkspaceContext
+from ..models import AssignProjectIn, WorkspaceContext
 from ..repo import asset_sync, generations
+from ..repo.projects import finish_kt_assignment
 from ..ws import manager
 from ..deps import EXPECT_ACCOUNT_HEADER, realtime_scope, assert_account_current, current_account, expected_account_differs
 from ..services import kt_catalog, kt_result, kt_screens, kt_submit, kt_window
@@ -175,7 +182,27 @@ def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional
     return {"ok": True}
 
 
+class Destination(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: str | None = Field(default=None, min_length=1, max_length=200)
+    folder_path: str | None = None
+    tags: list[str] = Field(default_factory=list)
+
+    def checked(self):
+        target = set_destination(self.project_id, self.folder_path, self.tags)
+        if bool(target["project_id"]) != bool(target["folder_path"]) or not (self.project_id or target["tags"]):
+            raise HTTPException(422, "KT 저장 위치와 태그를 확인해 주세요.")
+        return target
+
+
+def _check_destination(destination, workspace, request, *, delivery=False):
+    require_set_destination(destination, workspace, config.AUTH_ENABLED, request, require_project_role)
+    if delivery and destination["project_id"] and _proxy.proxying():
+        require_delivery_role(destination["project_id"], strict=True)
+
+
 class ResultContext(BaseModel):
+    destination: Destination | None = None
     workspace: WorkspaceContext
     scene_id: str = Field(min_length=1, max_length=200)
     card_id: str = Field(min_length=1, max_length=200)
@@ -183,7 +210,7 @@ class ResultContext(BaseModel):
 
 
 @router.post("/kt-submit")
-def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), context: str = Form(default="", max_length=5000), image: Optional[UploadFile] = File(default=None)):
+def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), context: str = Form(default="", max_length=20000), image: Optional[UploadFile] = File(default=None)):
     """값을 채우고 KT 큐에 한 번 등록한다. state = failed 면 누르지 않은 것, unknown 이면 접수를 모르는 것."""
     account, signed = _account(request)
     if not kt_submit.enabled():
@@ -194,25 +221,51 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
 
     recheck = _recheck(request, account, signed)  # 창을 열기 전과 누르기 직전에
     try:
-        kt_catalog.check(values)
-        recheck()
         if not context:
+            kt_catalog.check(values)
+            recheck()
             return kt_submit.submit(values, account, recheck, again)
         from .gen_requests import _validated_generation_workspace
         try:
             link = ResultContext.model_validate_json(context)
         except ValidationError:
             raise HTTPException(422, "KT 결과를 연결할 캔버스 정보를 확인해 주세요.") from None
+        recheck()
         workspace = _validated_generation_workspace(link.workspace, account)
+        destination = link.destination.checked() if link.destination else None
+
         with db.get_connection() as conn:
             database = asset_sync.storage_id(conn)
+
+        def before_press():
+            recheck()
+            if not destination:
+                return
+            try:
+                _check_destination(destination, workspace, request, delivery=True)
+            except HTTPException as exc:
+                if exc.status_code >= 500:
+                    # 이 단계에서는 누르지 않았다. 화면의 접수 불명(5xx)과 구분한다.
+                    raise HTTPException(409, "프로젝트 권한을 확인할 수 없습니다") from None
+                raise
+            recheck()
+            with db.get_connection() as conn:
+                if asset_sync.storage_id(conn) != database:
+                    raise HTTPException(409, "DB가 바뀜. 새로 고쳐 주세요.")
+
+        if destination:
+            before_press()
+        kt_catalog.check(values)
+        recheck()
         params = {k: v for k, v in asdict(values).items() if k not in ("prompt", "url", "image", "image_ext", "model")}
         params["shot_name"] = link.shot_name
-        metadata = {**link.model_dump(), "workspace": workspace.model_dump(), "database": database,
+        metadata = {**link.model_dump(exclude={"destination"}), "workspace": workspace.model_dump(), "database": database,
                     "model": values.model, "prompt": values.prompt, "params": params,
                     "shot_id": int(values.url.rsplit("/", 1)[1]),
                     "kind": "image" if isinstance(values, kt_window.KtImageFill) else "video"}
-        return kt_submit.submit(values, account, recheck, again, context=metadata)
+        if destination:
+            metadata["destination"] = destination
+        return kt_submit.submit(values, account, before_press, again, context=metadata)
     except kt_window.KtFillError as error:
         return {"state": "failed", "note": str(error)}
 
@@ -226,14 +279,82 @@ def attempt_state(request: Request, attempt: str):
     return found
 
 
+def _assign_result(request, destination, workspace, marker, gid):
+    """파일을 기다리는 동안에는 계정 전환 락과 DB 거래를 열지 않는다."""
+    body = AssignProjectIn(generation_ids=[gid], project_id=destination["project_id"],
+                           folder_path=destination["folder_path"])
+    try:
+        with release_update.local_write():
+            kt_result._owner(request)
+            _check_destination(destination, workspace, request, delivery=True)
+            projects._prepare_assignment(body, request, "my")
+            with active_account.transition_lock, db.share_operation_write():
+                kt_result._owner(request)
+                _check_destination(destination, workspace, request)
+                moved = projects._assign_local(body, request, kt_marker=marker)
+            if moved:
+                projects._record_assignment("my")
+            return "done", bool(moved)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            raise
+        if exc.status_code == 409 and not (exc.headers or {}).get("X-MVHub-Submission"):
+            kt_result._owner(request)  # 계정 전환은 담기 실패로 확정하지 않는다.
+            return "pending", False
+        if exc.status_code >= 500 or exc.status_code in (408, 429):
+            return "pending", False
+        reason = {403: "denied", 404: "missing", 409: "workspace"}.get(exc.status_code, "invalid")
+    except asset_sync.UndeliverableMove:
+        reason = "denied"
+    except ValueError:
+        reason = "invalid"
+    except (OSError, sqlite3.Error, UpdateActivityBusy):
+        return "pending", False
+
+    with active_account.transition_lock, release_update.local_write(), db.share_operation_write():
+        kt_result._owner(request)
+        with db.get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            changed = finish_kt_assignment(conn, marker, gid, reason)
+            return (reason if changed else "done"), False
+
+
 def _look(request, account, attempt, *, resume=False):
     with kt_result.operation():
+        states = []
+
         def register(number, record):
-            ids, created = kt_result.register(request, number, record)
-            if created:
+            link = record["context"]
+            destination = link.get("destination")
+            if destination is not None:
+                try:
+                    link["destination"] = destination = Destination.model_validate(destination).checked()
+                except (ValidationError, HTTPException):
+                    link.pop("destination")
+                    states.append("invalid")
+                    destination = None
+            ids, changed, assignments = kt_result.register(request, number, record)
+            for marker, gid, state in assignments:
+                if state == "pending" and destination:
+                    state, moved = _assign_result(request, destination, link["workspace"], marker, gid)
+                    changed |= moved
+                states.append(state)
+            if changed:
                 manager.notify_mutation_threadsafe(realtime_scope(current_account(request)))
             return ids
-        return kt_submit.look(account, attempt, register=register, resume=resume)
+
+        item = kt_submit.look(account, attempt, register=register, resume=resume)
+        if item:
+            _assignment_status(item, states)
+        return item
+
+
+def _assignment_status(item, states):
+    if "pending" in states:
+        item["assignment_pending"] = True
+    error = next((state for state in states if state and state not in ("pending", "done")), None)
+    if error:
+        item["assignment_error"] = error
 
 
 @router.get("/kt-attempts")
@@ -256,8 +377,9 @@ def resume(request: Request):
             item = {"id": file.stem, "existing": True, **kt_submit._public(record)}
             files = record["files"] if record["state"] == "done" else []
             keys = [kt_result.key_for(account, record["job_id"], entry["id"]) for entry in files]
-            if keys and all(key in registered for key in keys):
-                item["gen_ids"] = [registered[key] for key in keys if registered[key]]
+            if keys and all(key in registered and (not registered[key][0] or registered[key][1] != "pending") for key in keys):
+                item["gen_ids"] = [registered[key][0] for key in keys if registered[key][0]]
+                _assignment_status(item, [registered[key][1] for key in keys if registered[key][0]])
             elif not offline or record["state"] == "done":
                 try:
                     item = _look(request, account, file.stem, resume=True)

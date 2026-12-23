@@ -118,18 +118,20 @@ export function planAutoConnections(
     return false;
   };
 
-  // KT 는 따로 잇는다 — 나머지 카드의 계획은 KT 를 안 고른 것과 똑같다. 재료(Model·Reference·Text)뿐이면 KT 로만 보낸다.
+  // KT 는 따로 잇는다 — 나머지 카드의 계획은 KT 를 안 고른 것과 똑같다. 재료(Model·Reference·Text·SET)뿐이면 KT 로만 보낸다.
   //  다른 노드가 이어진 Text 는 KT 가 받지 않으므로(lib/sceneKt) 잇지 않는다.
   const kts = selectedCards.filter((card) => card.kind === "kt");
   if (kts.length) {
     const rest = selectedCards.filter((card) => card.kind !== "kt");
-    const planned = rest.every((card) => ["model", "reference", "text"].includes(card.kind)) ? [] : planAutoConnections(rest, cardsById, edges);
+    const planned = rest.every(card => ["model", "reference", "text", "set"].includes(card.kind)
+      || (card.kind === "list" && currentKindOf(card) === "set")) ? [] : planAutoConnections(rest, cardsById, edges);
+    const graph = [...edges, ...planned.map(([from, to]) => ({ id: "plan:" + from + ">" + to, from, to }))];
     const links = [...edges.map((edge) => [edge.from, edge.to]), ...planned];
     const toKt = kts.flatMap((kt) => {
       // 이미지 모델이면 KT 와 같은 Reference 가 이어진 Text 는 받는다
       const sources = [...rest, ...links.filter(([, to]) => to === kt.id).map(([from]) => cardsById.get(from))];
       const images = sources.some((card) => card && isKtImageModel(card)) ? new Set(sources.filter((card) => card?.kind === "reference").map((card) => card!.id)) : new Set<string>();
-      return rest.filter((card) => canConnect(card, kt, cardsById, edges) && !(card.kind === "text" && links.some(([from, to]) => to === card.id && !images.has(from))))
+      return rest.filter((card) => canConnect(card, kt, cardsById, graph) && !(card.kind === "text" && links.some(([from, to]) => to === card.id && !images.has(from))))
         .map((card): [string, string] => [card.id, kt.id]);
     });
     pairs.push(...planned);

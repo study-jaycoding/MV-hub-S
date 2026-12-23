@@ -489,11 +489,13 @@ def _prepare_assignment(body, request, tab):
     return cache_warnings, verified
 
 
-def _assign_local(body, request, *, owner=None, workspace=None, results=None, check=None, expected_locations=None):
+def _assign_local(body, request, *, owner=None, workspace=None, results=None, check=None, expected_locations=None, kt_marker=None):
     options = {} if workspace is None else {
         "panel_workspace": workspace, "panel_results": results, "check_current": check,
         "expected_locations": expected_locations,
     }
+    if kt_marker:
+        options["kt_marker"] = kt_marker
     # 내 작업: AUTH on 이면 내 생성물만 귀속(남의 작업물 이동 차단). 단독/AUTH off 는 None → 제약 없음.
     return repo.assign_to_project(
         body.generation_ids, body.project_id,

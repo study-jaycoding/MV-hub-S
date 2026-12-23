@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { KtCard } from "../src/components/scene/cards/KtCard";
 import { setAccountScope } from "../src/lib/accountScope";
+import { setLang } from "../src/lib/i18n";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import type { SceneCard, SceneCardKind, SceneEdge } from "../src/lib/scenes";
 
@@ -44,11 +45,15 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); setHubFeatures([]); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise(done => setTimeout(done, 0)); });
-const draw = async (model = "nano_banana_3", targetId = SHOT, pictured = true, withResult = false) => {
+const draw = async (model = "nano_banana_3", targetId = SHOT, pictured = true, withResult = false, setCfg?: SceneCard["setCfg"]) => {
   const cards = [at("kt1", "kt", { w: 200, h: 154, ktCfg: { targetId }, ...(withResult && { genId: "old" }) }), at("r1", "reference", { refs: [{ file_path: "/media/a.png", type: "image", name: "a" }] }),
     at("t1", "text", { text: model === "nano_banana_3" ? "@image1 노을" : "노을" }), at("m1", "model", { modelCfg: { model, modelName: model, params: {} } as never })];
-  const edges = model === "nano_banana_3" ? EDGES : EDGES.filter(edge => edge.to !== "t1" && (pictured || edge.from !== "r1"));
-  act(() => root.render(<KtCard generations={withResult ? { old: { id: "old", assets: [{ file_path: "/media/old.png", type: "image" }] } as never } : undefined} card={cards[0]} sceneId={"submit" + scene} cardsById={new Map(cards.map(card => [card.id, card]))} edges={edges} laneDelta={() => 0} open onConfig={() => {}} />));
+  const edges = model === "nano_banana_3" ? [...EDGES] : EDGES.filter(edge => edge.to !== "t1" && (pictured || edge.from !== "r1"));
+  if (setCfg) {
+    cards.push(at("s", "set", { setCfg }));
+    edges.push(link("s", "kt1"));
+  }
+  act(() => root.render(<KtCard workspace={{ scope: "personal", id: null, name: null }} generations={withResult ? { old: { id: "old", assets: [{ file_path: "/media/old.png", type: "image" }] } as never } : undefined} card={cards[0]} sceneId={"submit" + scene} cardsById={new Map(cards.map(card => [card.id, card]))} edges={edges} laneDelta={() => 0} open onConfig={() => {}} />));
   await settle();
 };
 const button = (name: string) => [...document.querySelectorAll("button")].find(item => item.textContent === name) as HTMLButtonElement;
@@ -216,4 +221,53 @@ it("F8 keeps a retry failure readable after the previous attempt finished", asyn
   await request();
   expect(host.querySelector('img[alt="KT 결과"]')).toBeTruthy();
   expect(host.textContent).toContain("재요청 실패 이유");
+});
+
+
+it("SET 변경은 확인 창만 닫고 재등록 경고는 유지한다", async () => {
+  const show = (path: string) => draw("kling4_0", SHOT, false, false, { folder: { projectId: "p", path }, tagsText: "sky, sky" });
+  await show("cut1");
+  expect(host.textContent).toContain("업데이트");
+  expect(button("KT 입력").disabled).toBe(false);
+  expect(button("KT 생성").disabled).toBe(true);
+  act(() => setHubFeatures([...ALL, "kt_result_v1", "kt_set_v1"]));
+  expect(host.querySelector(".scene-port.in.lane-set")?.getAttribute("title")).toBe("SET 입력");
+  await press("KT 생성");
+  expect(document.querySelector(".scene-kt-summary")?.textContent).toContain("p/cut1 #sky");
+  await show("cut2");
+  expect(button("생성 요청")).toBeUndefined();
+  await request();
+  expect(JSON.parse(String(sent[0].get("context"))).destination).toEqual({ project_id: "p", folder_path: "cut2", tags: ["sky"] });
+  expect(JSON.parse(String(sent[0].get("spec"))).destination).toBeUndefined();
+  await show("cut3");
+  await press("KT 생성");
+  expect(document.body.textContent).toContain("이미 등록한 값");
+});
+
+it("어셋 SET은 생성만 막고 빈 SET은 위치를 보내지 않는다", async () => {
+  setHubFeatures([...ALL, "kt_result_v1", "kt_set_v1"]);
+  await draw("kling4_0", SHOT, false, false, { folder: { kind: "asset", project: "p", path: "files" } });
+  expect(host.textContent).toContain("어셋 폴더");
+  expect(button("KT 입력").disabled).toBe(false);
+  expect(button("KT 생성").disabled).toBe(true);
+  await draw("kling4_0", SHOT, false, false, {});
+  await request();
+  expect(JSON.parse(String(sent[0].get("context")))).not.toHaveProperty("destination");
+  try {
+    act(() => setLang("en"));
+    expect(host.textContent).toContain("Save to");
+    expect(host.querySelector(".lane-set")?.getAttribute("title")).toBe("SET input");
+  } finally { act(() => setLang("ko")); }
+});
+
+
+it("완료 뒤 담기 실패는 결과 그림과 함께 보인다", async () => {
+  setHubFeatures([...ALL, "kt_result_v1", "kt_set_v1"]);
+  await draw("kling4_0", SHOT, false, true, { folder: { projectId: "p", path: "cut" } });
+  await request();
+  attempt = () => Response.json({ state: "done", id: "a-1", gen_ids: ["old"], assignment_error: "denied" });
+  await tick();
+  expect(host.textContent).toContain("담기 실패 · 프로젝트 권한 없음");
+  expect(host.querySelector('img[alt="KT 결과"]')).toBeTruthy();
+  expect(host.querySelector(".scene-kt-state.failed")).toBeNull();
 });

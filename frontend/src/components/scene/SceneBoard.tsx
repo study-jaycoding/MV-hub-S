@@ -303,10 +303,8 @@ const GROUP_EJECT_SPEED = 3.0;
 //   높이를 재지 않는 종류라 card.h(없으면 기본 높이)가 곧 높이다.
 const PORT_V_GAP = 26;
 const laneSlots = (card: SceneCard): ScenePortLane[] =>
-  card.kind === "generation"
+  card.kind === "generation" || card.kind === "kt"
     ? ["model", "ref", "text", "set"]
-    : card.kind === "kt"
-      ? ["model", "ref", "text"]
     : card.kind === "comfy" &&
         comfyTextKeys(card.comfyCfg).size > 0
       ? ["ref", "text"]

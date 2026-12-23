@@ -1,4 +1,4 @@
-import { hubHasFeature, KT_RESULT_FEATURE } from "./hubFeatures";
+import { hubHasFeature, KT_RESULT_FEATURE, KT_SET_FEATURE } from "./hubFeatures";
 import { comfyNodeBindings } from "./comfyWorkflow";
 // SceneBoard 의 '순수 엣지 기하/그래프 계산'을 컴포넌트에서 추출(렌더마다 인라인으로 돌던 것).
 //  · DOM/이벤트/상태를 건드리지 않는 순수 함수만 모은다 — 측정 크기는 호출자가 넘긴다.
@@ -55,7 +55,11 @@ export function canConnect(
   if (from.id === to.id) return false;
   if (from.kind === "page" || to.kind === "page") return false;
   if (from.kind === "kt") return hubHasFeature(KT_RESULT_FEATURE) && !!(from.genId || from.genIds?.length) && ["kt", "generation", "comfy", "list"].includes(to.kind);
-  if (to.kind === "kt") return from.kind === "model" || from.kind === "reference" || from.kind === "text";
+  if (to.kind === "kt") {
+    if (from.kind === "model" || from.kind === "reference" || from.kind === "text") return true;
+    return hubHasFeature(KT_SET_FEATURE) && (from.kind === "set" || (from.kind === "list" && !!cardsById && !!edges &&
+      collectListInputs(from.id, cardsById, resolvePortEdges(cardsById, edges)).kind === "set"));
+  }
   if (from.kind === "stroke" || to.kind === "stroke" || from.kind === "table" || to.kind === "table") return false;
   if (from.kind === "head" || to.kind === "head" || from.kind === "memo" || to.kind === "memo") return false; // 제목·메모는 연결하지 않는 글이다.
   // Set은 프롬프트를 대체하는 텍스트가 아니라 생성 목적지/태그 메타데이터다.
@@ -1672,6 +1676,7 @@ function resolveEdgeRoleWithContext(
     if (port) return port.lane;
   }
   // KT 의 칸은 늘 소스 종류로 정한다 — 저장된 role 이 달라도 입력 계산(lib/sceneKt)과 같은 점에 꽂히게.
+  if (target?.kind === "kt" && from?.kind === "list") return "set";
   if (target?.kind === "kt") return from?.kind === "model" || from?.kind === "text" ? from.kind : "ref";
   if (edge.role) return edge.role;
   const to = cardsById.get(edge.to);

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KtCard } from "../src/components/scene/cards/KtCard";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
+import { pasteSceneClipboard } from "../src/lib/sceneInteractions";
 import { planAutoConnections } from "../src/lib/sceneAutoConnect";
 import { canConnect, resolveEdgeRole } from "../src/lib/sceneEdges";
 import { KT_FILLED_MS, ktFingerprint, ktShotSteps, ktShotUrl, resolveKtInputs, type KtCatalog } from "../src/lib/sceneKt";
@@ -116,7 +117,7 @@ it("KT 샷 주소만 진짜 대상으로 받는다", () => {
 });
 
 describe("KT 노드 연결·저장", () => {
-  it("Model·Reference·Text 만 들어오고 나가는 선은 없다", () => {
+  it("구판에서는 Model·Reference·Text 만 들어오고 나가는 선은 없다", () => {
     const kinds: SceneCardKind[] = ["reference", "generation", "text", "set", "model", "list", "view", "output", "input", "head", "render", "comfy", "memo", "table", "stroke", "page", "kt"];
     const empty = new Map<string, SceneCard>();
     expect(kinds.filter(kind => canConnect(at("a", kind), kt(), empty, []))).toEqual(["reference", "text", "model"]);
@@ -148,9 +149,37 @@ describe("KT 노드 연결·저장", () => {
     expect(plan).not.toContainEqual(["text", "kt"]);
   });
 
-  it("누름 판정의 입력점은 세 칸이고 출력점은 없다", () => {
-    const ports = unifiedPorts(kt(), { x: 400, y: 0, w: 200, h: 154 }, 1, 24, lane => ({ model: -26, ref: 0, text: 26, set: 0 })[lane]);
-    expect(ports.map(port => [port.part, port.role, port.y])).toEqual([["in", "model", 51], ["in", "ref", 77], ["in", "text", 103]]);
+  it("SET과 SET List는 같은 노란 입력이고 복사 순서와 무관하다", () => {
+    const set = at("s", "set", { setCfg: { tagsText: "blue, Blue", folder: { projectId: "p", path: "cut" } } });
+    const list = at("l", "list"), text = at("t", "text", { text: "sun" });
+    const cards = [kt(), set, list], edges = [link("l"), link("s", "l")];
+    const byId = new Map(cards.map(item => [item.id, item]));
+    let id = 0;
+    const paste = () => pasteSceneClipboard([], [], { cards, edges, inEdges: [] }, () => String(++id));
+    setHubFeatures(["kt_result_v1"]);
+    expect(paste().reason).toContain("허브");
+    expect(resolve(kt(), [set, text]).setIssue).toContain("업데이트");
+    setHubFeatures(["kt_result_v1", "kt_set_v1"]);
+    try {
+      expect(paste().edges).toHaveLength(2);
+      expect(canConnect(set, kt(), byId, [])).toBe(true);
+      expect(canConnect(list, kt(), byId, [])).toBe(false);
+      expect(resolveEdgeRole(edges[0], byId, {}, edges)).toBe("set");
+      expect(planAutoConnections([list, kt()], byId, [edges[1]])).toEqual([["l", "kt"]]);
+      expect(planAutoConnections([set, kt()], byId, [])).toEqual([["s", "kt"]]);
+      const input = resolve(kt(), [set, list, text], [...edges, link("t")]);
+      expect(input.assignment).toEqual({ projectId: "p", folderPath: "cut", tags: ["blue"] });
+      expect(input.setIssue).toBeUndefined();
+      expect(ktFingerprint(input)).toBe(ktFingerprint(resolve(kt(), [text])));
+      expect(resolve(kt(), [set, list, text], [...edges, link("t", "l")]).setIssue).toContain("섞였거나");
+      expect(resolve(kt(), [set, at("s2", "set", { setCfg: { folder: { projectId: "q", path: "cut" } } })]).setIssue).toContain("한 곳만");
+      expect(resolve(kt(), [at("s", "set")]).assignment).toBeUndefined();
+    } finally { setHubFeatures([]); }
+  });
+
+  it("누름 판정은 네 칸이고 SET이 맨 아래다", () => {
+    const ports = unifiedPorts(kt(), { x: 400, y: 0, w: 200, h: 154 }, 1, 24, lane => ({ model: -39, ref: -13, text: 13, set: 39 })[lane]);
+    expect(ports.map(port => [port.part, port.role, port.y])).toEqual([["in", "model", 38], ["in", "ref", 64], ["in", "text", 90], ["in", "set", 116]]);
   });
 
   it("설정은 편집 명령으로만 바뀌고, 저장·불러오기에 남으며, 같은 값은 되돌리기 칸을 만들지 않는다", () => {
@@ -210,13 +239,13 @@ describe("KT 카드 화면", () => {
 
   it("Model 을 잇기 전에는 모델도 옵션도 없고, 이으면 그 모델의 칸만 보인다", () => {
     drawBare("m", kt(), [text]);
-    expect(names()).toEqual(["대상 샷", "샷 목록", "모델", "이미지", "프롬프트"]);
+    expect(names()).toEqual(["대상 샷", "샷 목록", "모델", "이미지", "프롬프트", "저장 위치"]);
     expect(host.textContent).toContain("Model을 이으면 들어옴");
     expect(host.textContent).not.toContain("Seedance");
     drawBare("m", kt({ targetId: SHOT, imageRole: "last_frame" as never }), [text, at("r", "reference", { refs: [image] })]); // 역할도 모델이 정해져야 고른다
     expect(field("이미지 역할")).toBeNull();
     expect(host.textContent).not.toContain("이미지 역할 고르기");
-    const options = (id: string) => { draw("m", kt(), true, [text, model({}, id)]); return names().slice(5); };
+    const options = (id: string) => { draw("m", kt(), true, [text, model({}, id)]); return names().slice(6); };
     expect(options("seedance_2_5")).toEqual(["비율", "길이", "해상도", "생성 단계", "오디오 생성", "마지막 프레임", "워터마크", "Seed"]);
     expect(options("seedance_2_0")).toEqual(["비율", "길이", "해상도", "비트레이트", "Service Tier", "오디오 생성", "마지막 프레임", "워터마크", "Seed"]);
     expect(options("kling4_0")).toEqual(["비율", "길이", "해상도", "다이내믹 레인지", "워터마크"]);

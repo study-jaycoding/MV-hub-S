@@ -759,6 +759,15 @@ def shared_generation_anchors(generation_ids: list[str]) -> list[str]:
         return [r["anchor"] for r in rows]
 
 
+def finish_kt_assignment(conn, marker: str, gid: str, state: str) -> bool:
+    """담기 또는 확정 실패를 한 번만 기록한다. 호출자의 쓰기 거래 안에서만 사용한다."""
+    return bool(conn.execute(
+        "UPDATE app_setting SET value=json_set(value,'$.assignment',?) WHERE key=? "
+        "AND json_extract(value,'$.id')=? AND json_extract(value,'$.assignment')='pending'",
+        (state, marker, gid),
+    ).rowcount)
+
+
 def assign_to_project(
     generation_ids: list[str],
     project_id: Optional[str],
@@ -775,6 +784,7 @@ def assign_to_project(
     panel_results=None,
     check_current=None,
     expected_locations=None,
+    kt_marker=None,
 ) -> int:
     """결과물들을 프로젝트에 귀속(또는 project_id=None 으로 미분류 해제). 변경 행수 반환.
     final_actor(공유 서버의 요청자) — 최종본의 프로젝트가 바뀌면 양쪽 검수자만(하나라도 걸리면 아무것도 안 바꾸고 FinalMoveDenied, Jay 결정 3A).
@@ -801,6 +811,11 @@ def assign_to_project(
         conn.execute("BEGIN IMMEDIATE")
         if check_current:
             check_current()
+        if kt_marker:
+            # 이동·전송 줄과 한 거래다. 먼저 처리한 조회가 있으면 아무것도 하지 않는다.
+            gid, = generation_ids
+            if not finish_kt_assignment(conn, kt_marker, gid, "done"):
+                return 0
         project = None
         if project_id is not None:
             project = conn.execute(
@@ -825,7 +840,11 @@ def assign_to_project(
         fpath = _clean_folder_path(folder_path)
         match = f"id IN ({placeholders})"
         params: list[Any] = list(generation_ids)
-        if panel_workspace is None:
+        if kt_marker:
+            # 기다리는 사이 다른 곳으로 옮겼다가 다시 빼거나 공유한 결과도 건드리지 않는다.
+            scope += (" AND generator='kt' AND deleted_at IS NULL AND project_id IS NULL AND folder_path IS NULL"
+                      " AND task_activity_at IS NULL AND NOT EXISTS (SELECT 1 FROM share WHERE generation_id=generation.id)")
+        elif panel_workspace is None:
             match = f"({match} OR job_id IN ({placeholders}))"
             params.extend(generation_ids)
         else:

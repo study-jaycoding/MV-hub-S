@@ -1,5 +1,8 @@
 // 캔버스 KT 노드의 입력 계산과 실행 상태. 'KT 입력'은 KT 창을 채우고(lib/ktApi), 생성 요청은 허브가 켰을 때만 보낸다.
 //  입력은 저장하지 않고 연결에서 매번 새로 읽는다. 실행 상태도 씬에 저장하지 않는다(복제·되돌리기·불러오기로 요청이 되살아나지 않게).
+import { collectListInputs, resolvePortEdges } from "./sceneEdges";
+import { collectSceneGenerationAssignment, type SceneGenerationAssignment } from "./sceneGenerationInputs";
+import { hubHasFeature, KT_SET_FEATURE, KT_RESULT_FEATURE } from "./hubFeatures";
 import { getAccountNamespace } from "./accountScope";
 import type { Generation } from "../types";
 import type { SceneCard, SceneEdge, SceneRef } from "./scenes";
@@ -139,7 +142,11 @@ export function ktShotSteps(catalog: KtCatalog, at: string): { name: string; val
   });
 }
 
+export const KT_SET_UNAVAILABLE = "KT에 SET을 쓰려면 MV Hub를 업데이트하세요.";
 export interface KtInputs {
+  setLinked?: boolean;
+  assignment?: SceneGenerationAssignment;
+  setIssue?: string; // KT 입력은 허용하고 생성만 막는다.
   /** id = 샷 주소 */
   target: { id: string; label: string; names: readonly string[] } | null;
   kind: KtKind;
@@ -206,8 +213,20 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   if (!target) issues.push("대상 샷 필요");
   else if (catalog && !catalog.shots.some(shot => shot.url === target.id)) issues.push("KT에 없는 샷");
   // 연결 규칙(canConnect)이 막지만 손으로 고친 씬 파일로는 들어올 수 있다. 조용히 빼지 않는다.
-  if (sources.length !== incoming.length || sources.some(item => !["model", "reference", "text", "kt"].includes(item.kind)))
+  if (sources.length !== incoming.length || sources.some(item => !["model", "reference", "text", "kt", "set", "list"].includes(item.kind)))
     issues.push("쓸 수 없는 연결이 있음");
+
+  const setLinked = sources.some(item => item.kind === "set" || item.kind === "list");
+  let assignment: SceneGenerationAssignment | undefined, setIssue: string | undefined;
+  if (setLinked) {
+    const map = new Map(cardsById), resolved = resolvePortEdges(map, [...edges]);
+    assignment = collectSceneGenerationAssignment(card.id, map, resolved);
+    if (!hubHasFeature(KT_SET_FEATURE) || !hubHasFeature(KT_RESULT_FEATURE)) setIssue = KT_SET_UNAVAILABLE;
+    else if (assignment?.error) setIssue = assignment.error;
+    else if (assignment?.assetDestinations?.length) setIssue = "KT는 어셋 폴더 SET을 지원하지 않습니다.";
+    else if (sources.some(item => item.kind === "list" && collectListInputs(item.id, map, resolved).kind !== "set"))
+      setIssue = "KT에는 SET만 담은 List를 연결하세요.";
+  }
 
   // 카드에서 고른 값 → Model 의 값 → 카드에 남은 쓸 수 없는 값(까닭을 보이고 막는다) → 기본값
   const given: Record<string, string> = {};
@@ -308,6 +327,7 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   else if (!texts.length && !references.length) issues.push("프롬프트나 이미지 필요");
 
   return {
+    ...(setLinked && { setLinked, assignment, setIssue }),
     target, kind: image ? "image" : "video",
     model: !mapped ? { id: "", label: models.length ? linked?.modelName || linked?.model || "없음" : "" } : { id: modelId, label: nano && !references.length ? spec.label + " · 글만" : spec.label },
     choices: { ratios, resolutions, seconds: spec.seconds, roles: spec.roles, thinking: nano },
@@ -332,7 +352,7 @@ export type KtRunState = "filling" | "filled" | "queued" | "done" | "unknown" | 
 /** note = 실패한 까닭 한 줄. attempt = KT 큐에 등록한 기록 번호(허브). kept = 다른 일을 하는 동안 지켜 둔 등록 상태 */
 export interface KtRun { genIds?: string[]; state: KtRunState; note?: string; attempt?: string; kept?: KtRun }
 /** 허브가 알려 주는 등록 상태. existing = 이번에 누르지 않은 앞 기록 */
-export interface KtAttempt { restored?: boolean; gen_ids?: string[]; state: "accepted" | "done" | "failed" | "unknown"; id?: string; note?: string; existing?: boolean }
+export interface KtAttempt { assignment_pending?: boolean; assignment_error?: string; restored?: boolean; gen_ids?: string[]; state: "accepted" | "done" | "failed" | "unknown"; id?: string; note?: string; existing?: boolean }
 // 카드마다 보낸 값(지문)별로 기억한다 — 다른 값을 보낸 뒤 되돌아와도 "접수 모름"인 값을 다시 보내지 않게.
 const runs = new Map<string, Map<string, KtRun>>();
 const listeners = new Set<() => void>();
@@ -387,6 +407,7 @@ export async function runKtFill(sceneId: string, cardId: string, inputs: KtInput
 const runOfAttempt = ({ state, id, note, gen_ids }: KtAttempt): KtRun => ({ ...(gen_ids && { genIds: gen_ids }), state: state === "accepted" ? "queued" : state, ...(id ? { attempt: id } : {}), note: note ?? (state === "failed" && id ? "KT에서 만들지 못함" : undefined) });
 /** KT 생성 요청 — 사람이 확인 창에서 누른 한 번. 이미 등록한 값이면 허브가 새로 누르지 않고 그 기록을 준다. send 는 lib/ktApi 의 submitKt. */
 export async function runKtSubmit(sceneId: string, cardId: string, inputs: KtInputs, send: (inputs: KtInputs, again?: string) => Promise<KtAttempt>): Promise<void> {
+  if (inputs.setIssue) return;
   const again = ktRunOf(sceneId, cardId, ktFingerprint(inputs))?.attempt;
   const put = startKtRun(sceneId, cardId, inputs);
   if (!put) return;

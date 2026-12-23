@@ -142,7 +142,7 @@ def test_signed_in_hub_uses_the_requests_own_account(api, monkeypatch):
     monkeypatch.setattr(auth.repo, "count_accounts", lambda: 1)
     monkeypatch.setattr(auth, "AUTH_ENABLED", True)
     monkeypatch.setattr(auth, "is_shared_team_server", lambda: False)
-    assert {"kt_fill_v1", "kt_options_v1"} <= set(auth.auth_config()["features"]) or os.name != "nt"
+    assert {"kt_fill_v1", "kt_options_v1", "kt_set_v1"} <= set(auth.auth_config()["features"]) or os.name != "nt"
     monkeypatch.setattr(auth, "is_shared_team_server", lambda: True)
     assert "kt_fill_v1" not in auth.auth_config()["features"]
 

@@ -1335,11 +1335,11 @@ KT_OWNER = "(g.creator_uid=? OR (? AND g.creator_uid IS NULL AND NOT EXISTS " \
 
 
 def registered_kt_results(conn, uid, owner):
-    """등록표를 한 번에 대조한다. 삭제된 결과도 열쇠는 남아 있으며 값만 NULL이다."""
+    """열쇠별 (생성물 ID, 담기 상태). 삭제된 결과도 열쇠는 남고 ID만 NULL이다."""
     from .. import config
 
-    return {key.removeprefix("kt_result:"): gid for key, gid in conn.execute(
-        "SELECT s.key, g.id FROM app_setting s LEFT JOIN generation g "
+    return {key.removeprefix("kt_result:"): (gid, state) for key, gid, state in conn.execute(
+        "SELECT s.key, g.id, json_extract(s.value,'$.assignment') FROM app_setting s LEFT JOIN generation g "
         "ON g.id=json_extract(s.value,'$.id') AND g.generator='kt' AND g.deleted_at IS NULL AND "
         + KT_OWNER + " WHERE s.key GLOB 'kt_result:*' AND json_valid(s.value) AND json_extract(s.value,'$.owner')=?",
         (uid, not config.AUTH_ENABLED, owner))}
@@ -1351,19 +1351,22 @@ def register_kt_results(context, uid, attempt, keys, prefix, owner):
     from ..config import DEFAULT_WORKER_ID
     from .asset_sync import storage_id
 
-    ids, created = [], False
+    ids, created, assignments = [], False, []
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         if storage_id(conn) != context["database"]:
-            return [], False
+            return [], False, []
         for key in keys:
             marker = "kt_result:" + key
             prior = conn.execute("SELECT value FROM app_setting WHERE key=?", (marker,)).fetchone()
             if prior:
-                gid = json.loads(prior[0])["id"]
+                link = json.loads(prior[0])
+                gid = link["id"]
                 if conn.execute("SELECT 1 FROM generation g WHERE g.id=? AND g.generator='kt' AND g.deleted_at IS NULL AND " + KT_OWNER,
                                 (gid, uid, not config.AUTH_ENABLED)).fetchone():
                     ids.append(gid)
+                    if link["attempt"] == attempt and link.get("assignment"):
+                        assignments.append((marker, gid, link["assignment"]))
                 continue
             created = True
             gid = new_id()
@@ -1375,7 +1378,13 @@ def register_kt_results(context, uid, attempt, keys, prefix, owner):
                  json.dumps(context["params"]), time.time(), uid, *workspace_columns(context["workspace"])))
             conn.execute("INSERT INTO asset(id,generation_id,type,file_path) VALUES(?,?,?,?)",
                          (new_id(), gid, context["kind"], prefix + key))
-            conn.execute("INSERT INTO app_setting(key,value) VALUES(?,?)",
-                         (marker, json.dumps({"id": gid, "attempt": attempt, "owner": owner})))
+            link = {"id": gid, "attempt": attempt, "owner": owner}
+            destination = context.get("destination")
+            if destination:
+                tags._set_tags(conn, gid, destination["tags"])
+                if destination["project_id"]:
+                    link["assignment"] = "pending"
+                    assignments.append((marker, gid, "pending"))
+            conn.execute("INSERT INTO app_setting(key,value) VALUES(?,?)", (marker, json.dumps(link)))
             ids.append(gid)
-    return ids, created
+    return ids, created, assignments

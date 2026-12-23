@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -327,7 +327,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | PM 대시보드 숫자·크레딧 표기 | `components/manage/WorkspaceUsageDashboard.tsx`, `lib/formatCredits.ts` | `repo/manage_credit_plan.py`, `routers/manage.py` | 크레딧은 소수 보존(반올림 금지) |
 | 어셋/생성물 썸네일 | `components/MediaThumbnail.tsx` | `services/thumbs.py`, `routers/library.py`(media-thumb) | |
 | ComfyUI 실행(로컬/Cloud) | `lib/useSceneComfyExecution.ts`, `components/scene/cards/ComfyCard.tsx` | `routers/comfy.py`, `services/comfy_client.py`, `services/comfy_run_keys.py`(실행 요청표 접수 장부 — 다시 보낸 같은 요청은 처음 작업을 돌려준다, Jay 결정 2A) | |
-| KT 노드 | `lib/sceneKt.ts`(입력 규칙·모델별 옵션·실행 상태), `lib/ktApi.ts`(허브 요청), `components/scene/cards/KtCard.tsx` | `routers/kt.py`, `services/kt_window.py`, `services/kt_screens.py`, `services/kt_catalog.py`, `services/kt_submit.py` | |
+| KT 노드 | `lib/sceneKt.ts`(입력 규칙·모델별 옵션·실행 상태), `lib/ktApi.ts`(허브 요청), `components/scene/cards/KtCard.tsx` | `routers/kt.py`, `routers/_set_destination.py`(Comfy와 공유하는 [SET 검사](status/KT_SET연결_2026-12-24.md)), `services/kt_window.py`, `services/kt_screens.py`, `services/kt_catalog.py`, `services/kt_submit.py` | |
 | 팀 Comfy 키(관리자가 서버에 한 번 등록) | `components/settings/ComfyConnectionSection.tsx`(키 출처 라디오·'지금 쓰는 키' 줄) | `routers/comfy_team_key.py`, `services/comfy_team_key.py`, `routers/comfy.py _raw_settings`(team 이면 받은 키) · 관리 창 `tools/server_console/comfy_key.py`·`ui.py` 'Comfy 키' | 실행 지문 v2 = 로컬은 종류+전체 주소(키 해시 없음) — 키 교체가 옛 실행 회수를 막지 않게. Cloud 는 v1 그대로 |
 | Slack 코멘트 DM·계정 연결·로컬 열기 | `components/settings/SlackNotificationSection.tsx`, `lib/useSlackSettings.ts`, `lib/slackApi.ts`, `lib/useOpenGeneration.ts`(앱 창이 먼저 받음 — 일반 탭은 0.5초 늦게, 허브가 알려 준 남은 시간 안에서만 연다), `lib/commentHighlight.ts`(열고 온 코멘트 3번 깜빡임) | `routers/slack.py`, `routers/open_generation.py`, `services/open_link.py`, `services/app_windows.py`(`find_marked`·`lift_marked` — 연 창을 찾아 올림, 옛 `raise_marked` 유지), `services/slack_client.py`, `services/slack_link.py`, `services/slack_notify.py`, `repo/slack_notifications.py`, `db_slack.py`, `tools/server_console/slack.py` | [설계·구현 기록](status/Slack알림_2026-11-05.md). 이름표 없는 추가 표, 실제 전송은 서버 또는 제한된 시험 모드만. 복원·사본 정제는 같은 기록 참조. 작업자는 공개 생성물 코멘트 저장·휴지통 복원·번들 수신(일부 성공 포함)·계정 연결·설정 변경 때 깨어난다. 유휴 시 쓰기 잠금 없이 다음 처리 시각까지 최대 60초 대기하며, 같은 DB 문맥·풀 세대·설정 원문에서만 복호화 결과를 재사용한다. |
 | 완료본 저장 · 편집 저장 | `components/manage/ExportView.tsx`·`components/manage/EditFinalDialog.tsx`·`lib/manageApi.ts`·`lib/resolveUsage.ts` | `routers/resolve_integration.py`의 `POST /api/resolve/edit-final/preview`·`POST /api/resolve/edit-final`, `routers/share.py`의 `GET /api/share/edit-finals`·`edit_finalize`·`edit_release`, `routers/manage.py`의 `save-finals`·`POST /save-finals/reveal` | [2단계 설계](status/다빈치사용_편집저장_2026-12-22.md) · PC가 타임라인과 렌더 폴더를 재확인하고 서버가 전역·프로젝트 역할과 항목별 범위·상태·버전을 재검사한다. [편집 저장](status/편집저장_최종파일까지_2026-12-23.md)은 같은 컷의 이전 최종을 선택해 공유로 돌리고 최종 지정에 성공한 키만 최종 저장에 넘긴다. |

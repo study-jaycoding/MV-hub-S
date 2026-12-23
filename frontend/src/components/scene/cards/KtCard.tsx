@@ -10,7 +10,8 @@ import { thumbUrl } from "../../../lib/media";
 import { variantIds } from "../../../lib/scenes";
 import { ktModelName } from "../../../lib/sceneKt";
 import { attachKtResults, ktAttempts, refreshKtAttempt, subscribeKtAttempts, fillKt, ktCatalogNow, loadKtCatalog, readKtImage, submitKt, subscribeKtCatalog } from "../../../lib/ktApi";
-import { hubFeaturesKnown, hubHasFeature, KT_RESULT_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE, subscribeHubFeatures } from "../../../lib/hubFeatures";
+import { useT } from "../../../lib/i18n";
+import { KT_SET_FEATURE, hubFeaturesKnown, hubHasFeature, KT_RESULT_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE, subscribeHubFeatures } from "../../../lib/hubFeatures";
 import {
   KT_BACKGROUNDS, KT_EXTRAS, KT_FORMATS, KT_IMAGE_ROLES,
   followKtRun, ktChosen, ktFingerprint, ktRunOf, ktShotSteps, ktShotUrl, resolveKtInputs, runKtFill, runKtSubmit, subscribeKtRuns, type KtInputs,
@@ -21,7 +22,7 @@ import { spotlightParamLabel, spotlightValueLabel } from "../../../lib/spotlight
 import { HostConfirm } from "../../common/HostConfirm";
 import { SceneNodeIcon } from "../SceneNodeIcon";
 
-const PORTS: Array<[ScenePortLane, string]> = [["model", "Model 입력"], ["ref", "Reference 입력\n이미지 한 장"], ["text", "Text 입력"]];
+const PORTS: Array<[ScenePortLane, string]> = [["model", "Model 입력"], ["ref", "Reference 입력\n이미지 한 장"], ["text", "Text 입력"], ["set", "SET 입력"]];
 const durations = ([first, last]: readonly [number, number]) => Array.from({ length: last - first + 1 }, (_, i) => String(first + i));
 const FILL_TIP = "이 PC의 KT 창에 값을 채움\n생성은 KT 화면에서 직접 누름";
 const SUBMIT_TIP = "확인 창에서 한 번 더 누르면 KT 큐에 등록";
@@ -58,6 +59,15 @@ const optionsText = (inputs: KtInputs) => (inputs.kind === "image"
   : `${ratioText(inputs.ratio)} · ${secondsText(inputs.duration)} · ${inputs.resolution}`) + extraText(inputs);
 const imageText = (inputs: KtInputs) => inputs.kind === "image" ? "이미지 1" : KT_IMAGE_ROLES[inputs.imageRole];
 
+function SaveTo({ inputs, summary = false }: { inputs: KtInputs; summary?: boolean }) {
+  const t = useT(), target = inputs.assignment;
+  const label = [target?.projectId && target.projectId + "/" + target.folderPath,
+    ...(target?.tags.map(tag => "#" + tag) ?? [])].filter(Boolean).join(" ");
+  return <Row name={t("저장 위치")}>{inputs.setLinked && <Dot lane="set" />}
+    {label ? <span className="prompt">{label}</span>
+      : <span className="none">{t(summary || inputs.setLinked ? "미분류" : "SET을 이으면 들어옴")}</span>}</Row>;
+}
+
 // 생성 요청 확인 창에 보이는 값 = 보낼 값
 function Summary({ inputs, picture }: { inputs: KtInputs; picture?: string }) {
   const thumb = picture ?? thumbOf(inputs);
@@ -69,6 +79,7 @@ function Summary({ inputs, picture }: { inputs: KtInputs; picture?: string }) {
       <Row name="이미지">{inputs.image ? <>{thumb && <img src={thumb} alt="" />}{imageText(inputs)}</> : "없음"}</Row>
       <Row name="프롬프트"><span className="prompt">{inputs.prompt || "없음"}</span></Row>
       {inputs.ignored.length > 0 && <Row name="안 넘김">{inputs.ignored.map(spotlightParamLabel).join(", ")}</Row>}
+      <SaveTo inputs={inputs} summary />
       <Row name="비용"><span className="warn">금액을 확인하지 못함</span></Row>
     </span>
   );
@@ -98,6 +109,8 @@ interface KtCardProps {
 }
 
 function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig, workspace, generations, onResults, onPreview, onVariants, onOutPortDown }: KtCardProps) {
+  const t = useT();
+  const setEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_SET_FEATURE));
   const catalog = useSyncExternalStore(subscribeKtCatalog, ktCatalogNow);
   const hub = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_OPTIONS_FEATURE) ? "ok" : hubFeaturesKnown() ? "old" : "wait");
   useEffect(() => { if (open) void loadKtCatalog(); }, [open, hub]);
@@ -105,16 +118,26 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
   const enabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_RESULT_FEATURE));
   const attempts = useSyncExternalStore(subscribeKtAttempts, () => ktAttempts(sceneId, card.id));
   const ids = variantIds(card);
+  const latest = attempts?.find(item => item.gen_ids?.includes(card.genId || ids[0]));
+  const notice = latest?.assignment_error ? ({
+    denied: "담기 실패 · 프로젝트 권한 없음", missing: "담기 실패 · 프로젝트나 결과 없음", workspace: "담기 실패 · 다른 워크스페이스",
+  }[latest.assignment_error] ?? "담기 실패 · 저장 위치 확인") : latest?.assignment_pending ? "담기 대기 · 다시 시도 예정" : undefined;
   const generation = enabled ? generations?.[card.genId || ids[0]] : undefined;
   const asset = generation?.deleted ? undefined : generation?.assets?.[0];
   const result = useKtResult(asset?.file_path);
   const shot = generation?.params?.shot_name;
   // 확인 창을 연 때의 값(지문)·계정과 그때 읽은 그림 — 그사이 파일이 바뀌어도 본 그림이 나간다
-  const [asking, setAsking] = useState<{ fingerprint: string; account: string; blob?: Blob; picture?: string } | null>(null);
+  const [asking, setAsking] = useState<{ confirmation: string; account: string; blob?: Blob; picture?: string } | null>(null);
   useEffect(() => () => { if (asking?.picture) URL.revokeObjectURL(asking.picture); }, [asking]);
   const fingerprint = ktFingerprint(inputs);
   const run = useSyncExternalStore(subscribeKtRuns, () => ktRunOf(sceneId, card.id, fingerprint));
+  const setIssue = inputs.setIssue ?? (inputs.setLinked && !workspace ? "저장할 워크스페이스를 확인하세요." : undefined);
+  const folderError = "라이브러리 폴더는 한 곳만 지정할 수 있습니다";
+  const issues = setIssue ? [...inputs.issues, setIssue.startsWith(folderError)
+    ? t(folderError) + setIssue.slice(folderError.length) : t(setIssue)] : inputs.issues;
   const blocked = inputs.issues.length > 0;
+  // 폴더 변경으로 KT의 중복 과금 방지 지문은 바꾸지 않는다.
+  const confirmation = JSON.stringify([fingerprint, inputs.setLinked, inputs.assignment, setIssue, workspace, setEnabled]);
   const targetId = ktShotUrl(card.ktCfg?.targetId) ?? "";
   const state = blocked ? "none" : run?.state ?? "ready";
   // 갓 만든 카드(이은 것도 고른 샷도 없음)는 New·Comfy 처럼 흐린 마크만 보인다
@@ -152,20 +175,20 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
     return () => clearInterval(timer);
   }, [following, sceneId, card.id, fingerprint, attempts, run?.attempt]);
   // 창이 떠 있는 동안 값이 바뀌면 닫는다 — 본 값과 다른 값이 나가지 않게
-  if (asking !== null && asking.fingerprint !== fingerprint) setAsking(null);
+  if (asking !== null && asking.confirmation !== confirmation) setAsking(null);
   // 그림을 읽는 동안 값이 바뀌거나 카드가 사라지면 늦게 온 그림은 버린다
   const reading = useRef<object | null>(null);
-  useEffect(() => () => { reading.current = null; }, [fingerprint]);
+  useEffect(() => () => { reading.current = null; }, [confirmation]);
   const ask = async () => {
     const account = getAccountNamespace();
-    if (!inputs.image) return setAsking({ fingerprint, account });
+    if (!inputs.image) return setAsking({ confirmation, account });
     if (reading.current) return;
     const mine = reading.current = {};
     const late = () => reading.current !== mine;
     try {
       const blob = await readKtImage(inputs);
       if (late()) return;
-      setAsking({ fingerprint, account, blob, picture: URL.createObjectURL(blob) });
+      setAsking({ confirmation, account, blob, picture: URL.createObjectURL(blob) });
     } catch (error) {
       if (!late()) void runKtSubmit(sceneId, card.id, inputs, () => Promise.reject(error)); // 까닭을 카드에 적는다
     } finally {
@@ -188,18 +211,20 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
           {["ready", "none", "done"].includes(state) && <div className="scene-kt-foot">{typeof shot === "string" && shot || inputs.target?.names[2] || "KT"}<small>{ktModelName(generation?.model) || inputs.model.label}</small></div>}
           <KtResultMark path={asset.file_path} />
         </> : <>
-          {state === "ready" && <>
+          {state === "ready" && !setIssue && <>
             {thumb ? <img className="scene-kt-pic" src={thumb} alt="" draggable={false} /> : <div className="scene-kt-words">{inputs.prompt}</div>}
             <div className="scene-kt-foot">{inputs.target?.label}<small>{inputs.model.label}</small></div>
           </>}
           {fresh && <img src={ktLogo} alt="" className="scene-genempty-logo scene-kt-logo" draggable={false} />}
-          {state === "none" && !fresh && <div className="scene-kt-state"><b>준비 안 됨</b><ul>{inputs.issues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>}
         </>}
+        {((state === "none" && !asset && !fresh) || (setIssue && ["none", "ready", "done"].includes(state))) &&
+          <div className="scene-kt-state scene-kt-issues"><b>{t("준비 안 됨")}</b><ul>{issues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>}
+        {notice && <span className="scene-kt-notice" role="status">{t(notice)}</span>}
         {state === "filled" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT에 입력 끝</b><span>생성은 KT 화면에서 누름</span></div>}
         {state === "unknown" && <div className="scene-kt-state unknown"><span className="mark">?</span><b>확인 필요</b><span>접수됐는지 모름</span>{openShot(inputs)}</div>}
         {state === "queued" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT 큐에 등록됨</b><span>{run?.note ?? "KT에서 만드는 중"}</span>{openShot(inputs)}</div>}
         {state === "done" && !asset && <div className="scene-kt-state"><span className="mark">✓</span><b>KT에서 완료</b><span>{run?.note ?? "결과는 KT 샷에서 확인"}</span>{openShot(inputs)}</div>}
-        {(state === "failed" || (state === "done" && asset && run?.note)) && <div className="scene-kt-state failed"><span className="mark">!</span><b>실패</b><span>{run?.note ?? "생성 요청 안 됨"}</span></div>}
+        {(state === "failed" || (state === "done" && asset && run?.note)) && <div className="scene-kt-state failed"><span className="mark">!</span><b>실패</b><span>{t(run?.note ?? "생성 요청 안 됨")}</span></div>}
         {/* 모습은 마크만(시안), 글은 설명 창과 아래 설정 칸에 */}
         {state === "filling" && <div className="scene-kt-state" title={BUSY_TIP}><img src={ktLogo} alt={BUSY_TIP.replace("\n", " · ")} className="scene-genloading-logo scene-kt-logo" draggable={false} /></div>}
         {enabled && ids.length > 1 && <button type="button" className="kt-result-count" title="결과 고르기"
@@ -207,14 +232,14 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
       </div>
       {enabled && !!ids.length && <span className="scene-port out" title="결과 연결" onMouseDown={e => onOutPortDown?.(e, card.id)} />}
       {PORTS.map(([lane, title]) => (
-        <span key={lane} className={"scene-port in lane-" + lane} data-role={lane} title={title} style={{ top: `calc(50% + ${laneDelta(lane, card)}px)` }} />
+        <span key={lane} className={"scene-port in lane-" + lane} data-role={lane} title={t(title)} style={{ top: `calc(50% + ${laneDelta(lane, card)}px)` }} />
       ))}
       {open && (
         <div className="scene-kt-below" onMouseDown={stop} onClick={stop} onDoubleClick={stop}>
           <div className="scene-cardgen-bar">
             <button type="button" className="scene-kt-btn" disabled={blocked || state === "unknown" || state === "queued" || state === "filling"}
               title={FILL_TIP} onClick={() => void runKtFill(sceneId, card.id, inputs, fillKt)}>KT 입력</button>
-            <button type="button" className="scene-cardgen-go" disabled={blocked || !canSubmit || state === "unknown" || state === "filling"}
+            <button type="button" className="scene-cardgen-go" disabled={blocked || !!setIssue || !canSubmit || state === "unknown" || state === "filling"}
               title={!canSubmit ? "생성은 KT 화면에서 직접 누름" : SUBMIT_TIP} onClick={() => void ask()}>KT 생성</button>
           </div>
           <div className="scene-kt-pop">
@@ -227,6 +252,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
               {!inputs.model.id ? "이미지 1" : image ? imageText(inputs) : <Pick name="이미지 역할" value={card.ktCfg?.imageRole ?? inputs.imageRole} options={choices.roles.map(role => [role, KT_IMAGE_ROLES[role]] as const)}
                 onPick={role => onConfig(card.id, { imageRole: role as keyof typeof KT_IMAGE_ROLES })} />}</> : <span className="none">Reference를 이으면 들어옴</span>}</Row>
             <Row name="프롬프트">{inputs.prompt ? <><Dot lane="text" /><span className="prompt">{inputs.prompt}</span></> : <span className="none">Text를 이으면 들어옴</span>}</Row>
+            <SaveTo inputs={inputs} />
             {inputs.model.id && <>
               {option("ratio", "비율", inputs.ratio, choices.ratios.map(ratio => [ratio, ratioText(ratio)] as const), ratio => onConfig(card.id, image ? { imageRatio: ratio } : { ratio }))}
               {!image && option("duration", "길이", String(inputs.duration), durations(choices.seconds).map(value => [value, value + "초"] as const), value => onConfig(card.id, { duration: value === undefined ? undefined : Number(value) }))}
@@ -243,7 +269,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
           </div>
         </div>
       )}
-      {asking?.fingerprint === fingerprint && (
+      {asking?.confirmation === confirmation && (
         <HostConfirm label="KT 생성 요청" title="KT에 생성을 요청할까요?" confirmLabel="생성 요청" danger={false} accent
           onConfirm={() => { setAsking(null); const { account, blob } = asking; void runKtSubmit(sceneId, card.id, inputs, (sent, again) => account === getAccountNamespace() ? submitKt(sent, blob, again, workspace ? { workspace, card_id: card.id, scene_id: sceneId } : undefined) : Promise.reject(new Error("계정이 바뀌어 멈춤"))); }} onCancel={() => setAsking(null)}>
           <Summary inputs={inputs} picture={asking.picture} />

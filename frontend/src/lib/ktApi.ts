@@ -5,8 +5,8 @@ import { saveKtResult, isKtResult } from "./ktResult";
 import { getAccountNamespace, subscribeAccountContext } from "./accountScope";
 import { fetchBlob } from "./download";
 import { authFormHeaders, HttpError, throwHttpError, withRequestTimeout } from "./http";
-import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_RESULT_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
-import { ktChosen, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
+import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_RESULT_FEATURE, KT_SET_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
+import { KT_SET_UNAVAILABLE, ktChosen, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
 import { seedPending, observeStatus } from "./sceneRecentDoneStore";
 import { refMediaSrc } from "./sceneMedia";
 
@@ -88,10 +88,14 @@ export async function fillKt(inputs: KtInputs): Promise<void> {
 /** 큐에 한 번 등록한다. Error = 누르지 않았다. picture = 확인 창에서 사람이 본 그림 그대로(이은 그림이 없으면 없음), again = 사람이 한 번 더 승인한 앞 요청 번호 */
 export async function submitKt(inputs: KtInputs, picture: Blob | undefined, again?: string, context?: KtLink): Promise<KtAttempt> {
   if (!hubHasFeature(KT_SUBMIT_FEATURE)) throw new Error("이 허브에서는 KT 생성 요청이 꺼져 있음");
+  if (inputs.setIssue) throw new Error(inputs.setIssue);
   const { account, form } = await ktForm(inputs, picture);
   if (again) form.append("again", again);
   const link = context && hubHasFeature(KT_RESULT_FEATURE) ? context : undefined;
-  if (link) form.append("context", JSON.stringify({ ...link, shot_name: inputs.target?.names[2] ?? "" }));
+  const assignment = inputs.assignment;
+  if ((inputs.setLinked || assignment) && (!link || !hubHasFeature(KT_SET_FEATURE))) throw new Error(KT_SET_UNAVAILABLE);
+  if (link) form.append("context", JSON.stringify({ ...link, shot_name: inputs.target?.names[2] ?? "",
+    ...(assignment && { destination: { project_id: assignment.projectId, folder_path: assignment.folderPath, tags: assignment.tags } }) }));
   try {
     return await withRequestTimeout(async signal => {
       const res = await fetch(SUBMIT_URL, { method: "POST", body: form, signal, headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account } });
@@ -189,7 +193,7 @@ export function watchKtAttempts() {
     check(); // 첫 조회가 아직 성공하지 못했을 때만 다시 묻는다
     for (const [key, items] of results) {
       const [scene, card] = JSON.parse(key) as [string, string];
-      for (const item of items) if (item.id && item.state === "accepted") void refreshKtAttempt(scene, card, item.id);
+      for (const item of items) if (item.id && (item.state === "accepted" || item.assignment_pending)) void refreshKtAttempt(scene, card, item.id);
     }
   }, 10_000);
   return () => {

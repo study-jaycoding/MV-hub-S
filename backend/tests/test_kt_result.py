@@ -21,8 +21,10 @@ PRIVATE = "/secret/only on KT.png"
 @pytest.fixture
 def result(monkeypatch, tmp_path, api):
     from app.services import thumbs
+    from app.repo import manage_schema
     monkeypatch.setattr(thumbs, "THUMB_DIR", tmp_path / "thumbs")
     monkeypatch.setattr(db, "get_db_path", lambda: tmp_path / "test.db")
+    monkeypatch.setattr(manage_schema, "get_db_path", db.get_db_path)
     monkeypatch.setattr(config, "MEDIA_DIR", tmp_path / "media")
     monkeypatch.setattr(kt_submit, "folder", lambda account: tmp_path / account)
     db.init_db()
@@ -349,6 +351,7 @@ def test_submit_context_stays_in_hub(result, api, monkeypatch):
     assert context["params"]["shot_name"] == "my shot" and context["card_id"] == "card"
     assert context["model"] == values.model and context["kind"] == "video"
     assert context["database"] == result.record["context"]["database"]
+    assert "destination" not in context
     link["shot_name"] = kt_window.KT_ORIGIN + "/projects/1"
     reply = api.post(path=ROOT + "kt-submit", image=("a.png", _png(), "image/png"), context=json.dumps(link))
     assert reply.status_code == 200 and calls[-1][1]["params"]["shot_name"] == link["shot_name"]
@@ -598,3 +601,206 @@ def test_review_resume_isolates_one_record(result, api, monkeypatch):
     assert [row["gen_ids"] for row in response.json()] == [ids]
     bad.write_text(json.dumps(dict(result.record, job_id=42, files=[None])), "utf-8")
     assert ids in [row.get("gen_ids") for row in api.get(ROOT + "kt-attempts").json()]
+
+
+def _with_set(result, pid=None):
+    result.record["context"]["destination"] = dict(project_id=pid, folder_path="cut/01" if pid else None,
+                                                    tags=[" Red ", "red", "sun"])
+    result.file.write_text(json.dumps(result.record), "utf-8")
+
+
+def test_kt_set_submit_checks_before_kt_and_keeps_destination_in_context(result, api, monkeypatch):
+    from fastapi import HTTPException
+    from app.routers import kt
+    from app.services import kt_catalog
+
+    monkeypatch.setenv("CONTENT_HUB_KT_SUBMIT", "1")
+    seen = []
+    monkeypatch.setattr(kt_catalog, "check", lambda _: seen.append("catalog"))
+    monkeypatch.setattr(kt_submit, "submit", lambda *a, context: seen.append(context) or {"state": "accepted"})
+    pid = repo.create_project("One")["id"]
+    other = repo.create_project("Two", workspace={"scope": "team", "id": "other"})["id"]
+
+    def submit(**destination):
+        link = dict(scene_id="scene", card_id="card", workspace={"scope": "personal"}, shot_name="test",
+                    destination=dict({"project_id": pid, "folder_path": "cut/01", "tags": [" Red ", "red"]}, **destination))
+        return api.post(path=ROOT + "kt-submit", image=("a.png", _png(), "image/png"), context=json.dumps(link))
+
+    for bad in (dict(project_id="gone"), dict(project_id=other), dict(folder_path="../secret"),
+                dict(project_id=None), dict(tags=["bad\nvalue"]), dict(asset=True)):
+        assert 400 <= submit(**bad).status_code < 500
+    with monkeypatch.context() as patch:
+        patch.setattr(kt._proxy, "proxying", lambda: True)
+        def deny(*a, **kw):
+            raise HTTPException(403)
+        patch.setattr(kt._proxy, "proxy_json", deny)
+        assert submit().status_code == 403
+    assert seen == []
+    assert submit().status_code == 200
+    assert seen[1]["destination"] == dict(project_id=pid, folder_path="cut/01", tags=["Red"])
+    assert "destination" not in seen[1]["params"]
+
+    def revoked_before_press(values, account, check, again, *, context):
+        monkeypatch.setattr(repo, "get_project", lambda *_: None)
+        check()
+        pytest.fail("must not press")
+
+    monkeypatch.setattr(kt_submit, "submit", revoked_before_press)
+    assert submit().status_code == 404
+
+
+def test_kt_set_multiple_concurrent_and_manual_moves(result, api):
+    from app.repo import identity
+    identity.learn_my_creator_uid("known")
+    pid = repo.create_project("One")["id"]
+    _with_set(result, pid)
+    with ThreadPoolExecutor(2) as pool:
+        a, b = list(pool.map(lambda _: result.look(), range(2)))
+    first, second = a["gen_ids"]
+    assert a == b and "assignment_error" not in a and "assignment_pending" not in a
+    assert count("gen_tag") == 4 and len(result.reads) == 2 and count("asset_sync_outbox") == 2
+    for gid in (first, second):
+        gen = repo.get_generation(gid)
+        assert gen["project_id"] == pid and gen["folder_path"] == "cut/01"
+        assert gen["assets"][0]["file_path"].startswith("/media/")
+    repo.assign_to_project([first], None)
+    repo.assign_to_project([second], pid, folder_path="mine")
+    assert result.look() == a
+    assert api.get(ROOT + "kt-attempts").json()[0]["gen_ids"] == [first, second]
+    assert repo.get_generation(first)["project_id"] is None
+    assert repo.get_generation(second)["folder_path"] == "mine"
+    assert len(result.reads) == 2 and count("gen_tag") == 4
+
+
+def test_kt_set_tags_only_stays_remote(result):
+    _with_set(result)
+    ids = result.look()["gen_ids"]
+    assert result.look()["gen_ids"] == ids and count("gen_tag") == 4 and not result.reads
+    assert all(repo.get_generation(gid)["project_id"] is None for gid in ids)
+
+
+def test_kt_set_retry_on_resume_skips_deleted(result, api):
+    pid = repo.create_project("One")["id"]
+    _with_set(result, pid)
+    result.status = 503
+    reply = result.look()
+    first, second = reply["gen_ids"]
+    assert reply["assignment_pending"]
+    assert repo.get_generation(first)["assets"][0]["file_path"].startswith(ROOT)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET deleted_at=CURRENT_TIMESTAMP WHERE id=?", (second,))
+    result.status = 200
+    resumed, = api.get(ROOT + "kt-attempts").json()
+    assert "assignment_pending" not in resumed and resumed["gen_ids"] == [first]
+    assert repo.get_generation(first)["project_id"] == pid and len(result.reads) == 3
+
+
+def test_kt_set_missing_project_is_terminal(result, api, monkeypatch):
+    _with_set(result, "gone")
+    reply = result.look()
+    assert reply["assignment_error"] == "missing"
+    assert len(reply["gen_ids"]) == 2 and not result.reads
+    monkeypatch.setattr(repo, "get_project", lambda *_: pytest.fail("terminal state was retried"))
+    assert api.get(ROOT + "kt-attempts").json()[0]["assignment_error"] == "missing"
+    assert result.look() == reply and not result.reads
+
+
+def test_kt_set_one_failure_does_not_repeat_success(result, api, monkeypatch):
+    from fastapi import HTTPException
+    from app.routers import projects
+
+    pid = repo.create_project("One")["id"]
+    _with_set(result, pid)
+    prepare = projects._prepare_assignment
+    calls = []
+
+    def first_offline(body, request, tab):
+        calls.extend(body.generation_ids)
+        if len(calls) == 1:
+            raise HTTPException(502)
+        return prepare(body, request, tab)
+
+    monkeypatch.setattr(projects, "_prepare_assignment", first_offline)
+    reply = result.look()
+    first, second = reply["gen_ids"]
+    assert reply["assignment_pending"] and calls == [first, second]
+    assert repo.get_generation(first)["project_id"] is None
+    assert repo.get_generation(second)["project_id"] == pid
+    repo.assign_to_project([second], None)
+    resumed, = api.get(ROOT + "kt-attempts").json()
+    assert "assignment_pending" not in resumed and calls == [first, second, first]
+    assert repo.get_generation(first)["project_id"] == pid
+    assert repo.get_generation(second)["project_id"] is None
+
+
+def test_kt_set_revoked_role_after_registration_stays_remote(result, monkeypatch):
+    from fastapi import HTTPException
+    from app.routers import projects
+
+    _with_set(result, repo.create_project("One")["id"])
+    with monkeypatch.context() as patch:
+        def denied(*args):
+            raise HTTPException(403)
+        patch.setattr(projects, "_require_assign_target", denied)
+        reply = result.look()
+    assert reply["assignment_error"] == "denied" and not result.reads
+    assert result.look() == reply and not result.reads
+    assert all(repo.get_generation(gid)["project_id"] is None for gid in reply["gen_ids"])
+
+
+def test_kt_set_move_rollback_and_user_choice(result, monkeypatch):
+    import sqlite3
+    from app.repo import projects
+
+    pid = repo.create_project("One")["id"]
+    _with_set(result, pid)
+    with monkeypatch.context() as patch:
+        def offline(*args):
+            raise sqlite3.OperationalError("busy")
+        patch.setattr(projects, "queue_moved_outputs", offline)
+        reply = result.look()
+    first, second = reply["gen_ids"]
+    assert reply["assignment_pending"] and repo.get_generation(first)["project_id"] is None
+    repo.assign_to_project([first], pid, folder_path="mine")
+    repo.assign_to_project([first], None)
+    assert "assignment_pending" not in result.look()
+    assert repo.get_generation(first)["project_id"] is None
+    assert repo.get_generation(second)["project_id"] == pid
+    assert len(result.reads) == 2 and count("gen_tag") == 4
+
+
+def test_kt_set_receipt_reopens_with_original_folder_and_single_press(result, api, tmp_path, monkeypatch):
+    """브라우저만 대역으로 바꾸고 접수 파일 → 재시작 조회 → 파일·폴더 등록까지 잇는다."""
+    from app.services import kt_catalog
+    from test_kt_image import SPEC
+
+    monkeypatch.setenv("CONTENT_HUB_KT_SUBMIT", "1")
+    monkeypatch.setattr(kt_submit, "folder", lambda _: tmp_path / "receipts")
+    monkeypatch.setattr(kt_catalog, "check", lambda _: None)
+    monkeypatch.setattr(kt_submit, "_jobs", lambda: [])
+    monkeypatch.setattr(kt_submit, "_asked", lambda _: {})
+    monkeypatch.setattr(kt_submit, "_accepted", lambda *_: 7)
+    presses = []
+    tab = SimpleNamespace(send=lambda *args, **kw: None, left=lambda: 60, page="",
+                          run=lambda code: presses.append(code) or "pressed 1")
+    monkeypatch.setattr(kt_window, "fill", lambda *args, then, **kw: then(tab, {}))
+    pid = repo.create_project("Original")["id"]
+
+    def submit(path):
+        link = dict(scene_id="scene", card_id="card", workspace={"scope": "personal"}, shot_name="shot",
+                    destination=dict(project_id=pid, folder_path=path, tags=["orange"]))
+        return api.post(spec=SPEC, path=ROOT + "kt-submit", image=("a.png", _png(), "image/png"),
+                        context=json.dumps(link)).json()
+
+    first = submit("cut/01")
+    assert first["state"] == "accepted" and not first["existing"]
+    repeated = submit("cut/02")
+    assert repeated["existing"] and repeated["id"] == first["id"]
+    assert len(presses) == 1 and pid not in presses[0]
+    resumed, = api.get(ROOT + "kt-attempts").json()
+    assert resumed["state"] == "done" and len(resumed["gen_ids"]) == 2
+    for gid in resumed["gen_ids"]:
+        gen = repo.get_generation(gid)
+        assert gen["project_id"] == pid and gen["folder_path"] == "cut/01"
+        assert gen["assets"][0]["file_path"].startswith("/media/")
+    assert count("gen_tag") == 2
