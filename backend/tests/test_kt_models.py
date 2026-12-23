@@ -61,7 +61,7 @@ function draw() {
   prompt.onpaste = e => { e.preventDefault(); state.prompt = e.clipboardData.getData('text/plain'); show(); };
   prompt.oninput = () => { state.prompt = prompt.value; };
   here.querySelector('input[type=file]').onchange = async e => { const f = e.target.files[0], role = state.values['추가할 입력 역할']; state.files.push({name: f.name, size: f.size, url: URL.createObjectURL(f), role}); if (mode === '4') state.files.push(state.files[0]); draw(); };
-  here.querySelectorAll('[data-key]').forEach(el => el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => { state.values[el.dataset.key] = el.value; if (/모델|방식/.test(el.dataset.key)) draw(); }));
+  here.querySelectorAll('[data-key]').forEach(el => el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => { state.values[el.dataset.key] = el.value; if (el.dataset.key === 'fal.ai 모델') state.files = []; if (/모델|방식/.test(el.dataset.key)) draw(); }));
   here.querySelectorAll('[data-on]').forEach(el => el.onclick = () => { state.on[el.dataset.on] = !state.on[el.dataset.on]; state.clicks.push(el.dataset.on); if (mode === '6') report('generate'); });
   here.querySelector('#go').onclick = async () => { report('generate'); await fetch('/api/generation-jobs/rating-status'); fetch('/api/generation-jobs/form', {method: 'POST', body: '{}'}); };
   here.querySelectorAll('li button,.generate-panel-body > button:not(#go)').forEach(b => b.onclick = () => report('generate'));

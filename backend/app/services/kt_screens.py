@@ -101,6 +101,7 @@ SEEDANCE_JS = r"""(() => {
       const el = at.el;
       if (!fits(at)) return false;
       if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === value && !locked(o))) return false;
+      if (el.value === value) return true;  // 같은 값을 다시 알리면 KT 의 fal 은 넣은 그림을 비운다(2026-12-23 실측)
       const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);  // React 가 바뀐 것을 알아보게
       el.dispatchEvent(new Event('input', { bubbles: true }));
