@@ -1318,7 +1318,7 @@ export function WorkspaceUsageDashboard({
                     {selectedWorker ? ` · 인원 ${selectedWorker.creator_name || "이름 없는 멤버"}` : ""}
                     {selectedProject ? ` · 프로젝트 ${selectedProject.project_name || "미분류"}` : ""}
                     {appliedModel ? ` · 모델 ${modelDisplayName(appliedModel)}` : ""}
-                    {!periodAppliesToAll ? " (기간을 담으려면 그래프의 '화면 전체에'를 누르세요)" : ""}
+                    {!periodAppliesToAll ? " (기간을 담으려면 그래프의 '화면 전체'를 누르세요)" : ""}
                   </div>
                   <button type="button" role="menuitem" onClick={() => pickExport("hf")}>
                     <b>Export usage report</b>
@@ -1481,8 +1481,8 @@ export function WorkspaceUsageDashboard({
                 <div className="uv-apply">
                   <label>이 기간을</label>
                   <div className="uv-seg" role="group" aria-label="기간을 적용할 곳">
-                    <button type="button" className={periodAppliesToAll ? "" : "on"} aria-pressed={!periodAppliesToAll} onClick={() => applyToAll(false)}>그래프에만</button>
-                    <button type="button" className={periodAppliesToAll ? "on" : ""} aria-pressed={periodAppliesToAll} onClick={() => applyToAll(true)}>화면 전체에</button>
+                    <button type="button" className={periodAppliesToAll ? "" : "on"} aria-pressed={!periodAppliesToAll} onClick={() => applyToAll(false)}>그래프</button>
+                    <button type="button" className={periodAppliesToAll ? "on" : ""} aria-pressed={periodAppliesToAll} onClick={() => applyToAll(true)}>화면 전체</button>
                   </div>
                   <label>적용</label>
                 </div>

@@ -225,7 +225,7 @@ it.each(["프로젝트", "멤버"])("부모가 공간을 바꾸면 %s·모델을
   mocks.usageExport.mockRejectedValue(new Error("offline"));
   await render({});
   await chooseModel();
-  await press("화면 전체에");
+  await press("화면 전체");
   await click(axis === "프로젝트" ? ".uv-projects tbody tr" : ".uv-members tbody tr");
   await render({ consoleOpen: true });
   await render({ workspaceId: "b", consoleOpen: true });
@@ -262,7 +262,7 @@ it("전체 적용 모델 조회 중 필터와 같은 공간 크레딧 풀은 유
   const pool = host.querySelector(".credit-card");
   const select = host.querySelector<HTMLSelectElement>('select[aria-label="그래프 모델 필터"]')!;
   expect(pool).not.toBeNull();
-  await press("화면 전체에");
+  await press("화면 전체");
   let finish!: (value: typeof OVERVIEW) => void;
   mocks.teamOverview.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   await chooseModel();
@@ -280,7 +280,7 @@ it("전체 적용 모델 조회 중 필터와 같은 공간 크레딧 풀은 유
   expect(host.querySelector(".usage-overview")).toBeNull();
   expect(host.querySelector(".usage-period-popover")).not.toBeNull();
   expect(host.querySelector(".credit-card")).toBe(pool);
-  await press("그래프에만");
+  await press("그래프");
   await act(async () => finish({ ...OVERVIEW, totals: { ...OVERVIEW.totals, count: 999 } }));
   expect(host.querySelector(".usage-stat-grid strong")?.textContent).toBe("1");
   expect(mocks.creditPlan).toHaveBeenCalledTimes(1);
@@ -297,7 +297,7 @@ it("기본 사용량 오류는 언어를 바꿔도 원인만 그대로 남긴다
 
 it("전체 적용·모델 변경 뒤 실패하면 이전 합계를 숨긴다", async () => {
   await render({});
-  await press("화면 전체에");
+  await press("화면 전체");
   mocks.teamOverview.mockRejectedValue(new Error("offline"));
   await chooseModel();
   expect(host.querySelector(".usage-overview")).toBeNull();
@@ -352,7 +352,7 @@ it("머리 선택기로 공간을 바꾸면 첫 조회부터 이전 프로젝트
     return <WorkspaceUsageDashboard workspaceId={id} onWorkspaceIdChange={setId} />;
   }
   await act(async () => root.render(<Parent />));
-  await chooseModel(); await press("화면 전체에");
+  await chooseModel(); await press("화면 전체");
   await click(".uv-projects tbody tr");
   await click(".ws-picker-button");
   await click(".ws-picker-item:last-child");
@@ -597,7 +597,7 @@ it("'그룹 없음'은 미상 기록만 있어도 줄이 남는다", async () =>
 
 it("화면 전체에 적용한 모델도 보는 범위에 적고, 전체 보기로 함께 푼다", async () => {
   await render({});
-  await press("화면 전체에"); await chooseModel(); await settle();
+  await press("화면 전체"); await chooseModel(); await settle();
   expect(host.querySelector('[aria-label="모델 풀기"]')!.textContent).toContain("m1");
   await press("전체 보기로 돌아가기"); await settle();
   expect(host.querySelector(".uv-crumbs")).toBeNull();
@@ -607,7 +607,7 @@ it("화면 전체에 적용한 모델도 보는 범위에 적고, 전체 보기�
 it("화면 전체에 적용한 기간과 모델은 하나씩 풀린다 — 기간만 풀면 모델은 모든 칸에 남는다", async () => {
   mocks.creditPlan.mockResolvedValue(PLAN);
   await render({}); await press("이번 기간 12.01 ~ 12.31");
-  await press("화면 전체에"); await chooseModel(); await settle();
+  await press("화면 전체"); await chooseModel(); await settle();
   mocks.teamOverview.mockClear();
   await click('[aria-label="기간 풀기"]'); await settle();
   expect(host.querySelector('[aria-label="기간 풀기"]')).toBeNull();
