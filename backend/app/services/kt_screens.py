@@ -30,7 +30,7 @@ SEEDANCE_JS = r"""(() => {
   const fits = spot => known(spot) && !locked(spot.el);
   const button = el => ({ el, kind: 'button', names: ['', el?.textContent.trim()] });
   // 칸의 값. 없는 칸은 null, 규칙에 어긋나거나 지금 값이 유효하지 않으면 어떤 값과도 같지 않은 글자
-  const BAD = '(못 씀)';
+  const BAD = { bad: true };  // 글이 아니라서 어떤 값이나 사람이 적은 글과도 같아지지 않는다
   const valued = (spot, value = spot.el?.value) => !spot.el ? null
     : !fits(spot) || spot.el.validity?.valid === false || (spot.kind === 'select' && (!spot.el.selectedOptions[0] || locked(spot.el.selectedOptions[0]))) ? BAD : value;
   const area = () => one(document, '.seedance-workspace');

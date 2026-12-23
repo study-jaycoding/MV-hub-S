@@ -307,6 +307,16 @@ def test_locked_prompt_is_waited_for(queue):
     assert _settled(queue, prompt="노을")["prompt"] == "노을"
 
 
+def test_locked_prompt_never_looks_like_the_wanted_words(queue):
+    """못 쓰는 칸이라는 표시는 사람이 적을 수 있는 글과 같아지지 않는다."""
+    def look(tab, want):
+        tab.run("document.querySelectorAll('.resizable-prompt-input,[contenteditable]').forEach(el => { el.setAttribute('aria-disabled', 'true'); el.dataset.promptValue = '다른 글'; })")
+        assert tab.run(kt_submit._press_code(tab, spec, want)) == "changed"
+    spec = kt_window.KtFill(url=_url(), model="kling-v4-flash", ratio="16:9", duration=7, resolution="720p", prompt="(못 씀)", image_role="reference_image")
+    kt_window.fill(spec, "local", then=look, extra=("--headless=new",))
+    assert queue.seen["generate"] == 0
+
+
 def test_seedance_registers_with_its_own_button(queue):
     from test_kt_fill import PAGE as SEEDANCE
     queue.seen["page"] = SEEDANCE.replace("go.onclick = () => report('generate');", "go.onclick = async () => { report('generate'); await fetch('/api/generation-jobs/rating-status'); fetch('/api/generation-jobs/form', {method: 'POST', body: '{}'}); };")

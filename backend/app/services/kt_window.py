@@ -245,7 +245,7 @@ def _drive(tab: _Tab, spec: Spec) -> dict:
 
     options, empty = kt_screens.options(spec), kt_screens.empty(spec)
     if "shown" in empty:
-        now = tab.until("read", 10, lambda got: got["prompt"] != "(못 씀)")  # 잠긴 칸(kt_screens 의 BAD)은 풀릴 때까지
+        now = tab.until("read", 10, lambda got: got["prompt"] != {"bad": True})  # 잠긴 칸(kt_screens 의 BAD)은 풀릴 때까지
         if now["prompt"] or any(now[key] != value for key, value in empty.items()):
             raise KtFillError("KT 화면에 남은 값이 있음")
     want = {**options, "prompt": one_line_end(spec.prompt), **empty, "picture": "", "url": spec.url}
