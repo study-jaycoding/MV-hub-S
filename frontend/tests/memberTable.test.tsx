@@ -124,12 +124,12 @@ it("그룹 칸을 바꾸면 기존 크레딧 설정 API 로 저장하고 표를 
   expect(host.querySelector(".mtable-notice.ok")!.textContent).toContain("3rd floor");
 });
 
-it("맨 윗줄에 탭(멤버·프로젝트·크레딧 관리)과 표 단추·검색칸이 함께 있다", async () => {
+it("맨 윗줄에 탭(멤버·크레딧 관리·프로젝트)과 표 단추·검색칸이 함께 있다", async () => {
   mocks.memberTable.mockResolvedValue(table(3, [row("b@x")]));
   await act(async () => { root.render(<MemberTable workspaceId="ws1" headAction={<button type="button" aria-label="관리 표" />} />); });
   await settle();
   const top = host.querySelector(".mtable-top")!;
-  expect([...top.querySelectorAll('[role="tablist"] > [role="tab"]')].map((el) => el.textContent!.replace(/ \d+$/, ""))).toEqual(["멤버", "프로젝트", "크레딧 관리"]);
+  expect([...top.querySelectorAll('[role="tablist"] > [role="tab"]')].map((el) => el.textContent!.replace(/ \d+$/, ""))).toEqual(["멤버", "크레딧 관리", "프로젝트"]);
   expect(top.querySelector('[aria-label="관리 표"]')).not.toBeNull();
   expect(top.querySelector(".work-search input")).not.toBeNull();
   expect(top.nextElementSibling!.textContent).toContain("그룹 현황"); // 멤버 시트 맨 위 = 그룹 현황
