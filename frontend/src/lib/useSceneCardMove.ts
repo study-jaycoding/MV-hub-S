@@ -378,7 +378,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     let pointer = start;
     const exportableBody = !!current.nativeResultDrag && targetIds.some(id => {
       const card = cardsById.get(id);
-      return !!card && ((card.kind === "generation" || card.kind === "comfy") && !!card.genId
+      return !!card && ((card.kind === "generation" || card.kind === "comfy" || card.kind === "kt") && !!card.genId
         || card.kind === "reference" && !!card.refs?.some(ref => ["image", "video", "audio"].includes(ref.type)
           && !!ref.file_path && (ref.source_gen_id || /^https?:\/\//.test(ref.file_path) || /^asset:[^|]+\|.+/.test(ref.file_path))));
     });

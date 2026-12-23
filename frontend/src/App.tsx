@@ -2885,6 +2885,7 @@ export default function App() {
   const thumbnailGrid = (
     <ThumbnailGrid
           allowNativeDrag
+          dragPool={visibleGens}
           resolveHighlightedIds={resolveLibrary.highlightedIds}
           // 폴더 창에서는 이름표를 누른 그 카드로 한 번 내려간다(다빈치 따라가기와 같은 장치 — 창이 떠 있는 동안 따라가기는 꺼져 있다)
           resolveScrollRequest={listPeekScroll ?? (peekReturn?.ctx === listPeekCtx && (!otherScrollKey || otherScrollKey === peekReturn.other)

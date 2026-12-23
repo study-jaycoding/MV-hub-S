@@ -31,6 +31,7 @@ API = {
 # 실제 화면에서 읽은 이름과 구조. 다른 회사의 화면(숨은 칸)과 PDF·영상 칸도 함께 둔다.
 PAGE = """<!doctype html><meta charset=utf-8><script>window.mode = location.pathname.split('/')[2]</script>
 <div hidden><select aria-label="화면비"><option>16:9</option></select><input type=file accept=".png,.jpg,.jpeg,.webp"><div aria-label="프롬프트" contenteditable></div></div>
+<section aria-label="Nano Banana 3 이미지 편집">최신 버전 보기 화면의 같은 이름 칸<select aria-label="이미지 작업"><option>mask</option></select></section>
 <div id=tabs></div><div id=body></div><script>
 const state = {ratio: 'auto', resolution: '1K', format: 'jpeg', background: 'opaque', operation: mode === '29' ? 'mask' : 'standard', grounding: 'web', prompt: '', file: '', papers: 0, clicks: []};
 const report = kind => navigator.sendBeacon('/' + kind, JSON.stringify(state));
