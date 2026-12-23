@@ -275,7 +275,8 @@ def _outcome(job: dict, number: int) -> Optional[str]:
     try:
         results = job["result_json"]
         results = [results] if isinstance(results, dict) else results  # 영상은 목록이 아니라 하나로 온다(2026-12-23 읽음)
-        ours = all(item["generation_params"]["generation_job_id"] == number for item in results)
-        return "done" if results and ours and [item["id"] for item in results] == job["result_version_ids"] else None
+        jobs, ids = [item["generation_params"]["generation_job_id"] for item in results], job["result_version_ids"]
+        exact = all(type(one) is int and one > 0 for one in [*jobs, *ids, *(item["id"] for item in results)])  # True 는 1 이 아니다
+        return "done" if exact and jobs and set(jobs) == {number} and [item["id"] for item in results] == ids else None
     except (KeyError, TypeError):
         return None

@@ -12,25 +12,31 @@ from typing import Optional
 
 # Seedance 화면. 생성 단추를 고르는 식은 두지 않는다. 누르는 것은 허브가 방금 연 탭에서 모델에 맞는 탭뿐이다(Jay 2026-12-23).
 SEEDANCE_JS = r"""(() => {
-  const byLabel = name => document.querySelector(`[aria-label="Seedance ${name}"]`);
-  const role = () => [...document.querySelectorAll('select')].find(s => s.id !== 'kling-input-role' &&
-    ['first_frame', 'last_frame', 'reference_image'].every(v => [...s.options].some(o => o.value === v)));
-  const file = () => document.querySelector('button.seedance-drop-zone')?.parentElement?.querySelector('input[type=file]')
+  // 숨은 채 남은 같은 이름의 칸이나 탭을 쓰지 않는다 — 보이는 것이 정확히 하나일 때만
+  const one = (from, css, test = () => true) => {
+    const found = [...(from?.querySelectorAll(css) ?? [])].filter(el => el.checkVisibility({ checkVisibilityCSS: true }) && test(el));
+    return found.length === 1 ? found[0] : null;
+  };
+  const area = () => one(document, '.seedance-workspace');
+  const byLabel = name => one(area(), `[aria-label="Seedance ${name}"]`);
+  // 역할 칸은 그림마다 하나다 — Library 의 그림이 더 붙으면 둘이 되어 못 찾는다
+  const role = () => one(area(), 'select', s => ['first_frame', 'last_frame', 'reference_image'].every(v => [...s.options].some(o => o.value === v)));
+  const file = () => area()?.querySelector('button.seedance-drop-zone')?.parentElement?.querySelector('input[type=file]')
     ?? role()?.closest('.form-group')?.querySelector('input[type=file]');
   const text = value => value.replace(/\r\n?/g, '\n');
-  const picture = () => role()?.closest('.form-group')?.querySelector('img[src^="blob:"]')?.src ?? '';  // 넣은 이미지의 미리보기
+  const pictures = () => [...(role()?.closest('.form-group')?.querySelectorAll('img[src^="blob:"]') ?? [])];  // 넣은 이미지의 미리보기
+  const picture = () => pictures().length === 1 ? pictures()[0].src : '';
   const fields = { model: '모델', ratio: '화면비', duration: '영상 길이', resolution: '해상도' };
   const named = el => (el.getAttribute('aria-label') ?? el.labels?.[0]?.textContent ?? '').trim();
-  const area = () => document.querySelector('.seedance-workspace');
-  // 카드에 없는데 결과나 비용을 바꾸는 값이 켜져 있지 않은가 — 모델에 따라 칸이 없을 수 있다
-  const plain = () => ![...(area()?.querySelectorAll('select,input[type=checkbox]') ?? [])].some(el =>
+  // 카드에 없는데 결과나 비용을 바꾸는 값이나 첨부가 있지 않은가 — 모델에 따라 칸이 없을 수 있다
+  const plain = () => !!area() && pictures().length < 2 && !area().querySelector('.seedance-reference-row,.seedance-local-video-row') && ![...(area()?.querySelectorAll('select,input[type=checkbox]') ?? [])].some(el =>
     (named(el) === '생성 단계' && el.value !== 'normal') || (named(el).startsWith('Service Tier') && el.value !== '') || (named(el) === '워터마크' && el.checked));
   return {
     named, area,
     press(el) { if (el.tagName === 'BUTTON' && !(el.type === 'submit' && el.form)) el.click(); },  // 폼을 보내는 단추나 링크면 누르지 않는다
     ready() {
       for (const name of ['ByteDance', 'Seedance', '생성']) {
-        const tab = [...document.querySelectorAll('[role=tab]')].find(t => t.textContent.trim() === name);
+        const tab = one(document, '[role=tab]', t => t.textContent.trim() === name);
         if (!tab) return name + ' 탭';
         if (tab.getAttribute('aria-selected') !== 'true') { this.press(tab); return name + ' 탭'; }
       }
@@ -159,6 +165,8 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
   const picked = name => tab(name)?.getAttribute('aria-selected') === 'true' || !!tab(name)?.classList.contains('active');
   const shown = () => setup.tabs.every(picked) && !!panel();
   const field = key => shown() ? only(all('select,input').filter(el => seen(el) && base.named(el) === setup.fields[key])) : null;
+  // 선택지의 값이 번호인 칸(texts)은 화면에 보이는 글로 고르고 읽는다
+  const value = key => (setup.texts?.includes(key) ? field(key)?.selectedOptions[0]?.text.trim() : field(key)?.value) ?? null;
   const prompt = () => shown() ? only(all('.resizable-prompt-input').filter(seen)) : null;
   // 넣은 그림마다 한 줄 — 이름과 역할이 함께 나온다
   const given = () => all(setup.rows).map(row => [...row.querySelectorAll(setup.row)].map(el => el.textContent.trim()).join('|'));
@@ -173,7 +181,12 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
       if (!field('model')) return setup.fields.model;
       return prompt() ? '' : '프롬프트';
     },
-    set(key, value) { return this.put(field(key), value); },
+    set(key, value) {
+      const el = field(key);
+      if (!setup.texts?.includes(key)) return this.put(el, value);
+      const found = [...(el?.options ?? [])].filter(o => o.text.trim() === value);
+      return found.length === 1 && this.put(el, found[0].value);
+    },
     pastePrompt(value) {
       const el = prompt();
       if (el?.tagName !== 'TEXTAREA') { if (el) this.paste(el, value); return; }
@@ -183,7 +196,7 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
     give(name, type) { const input = shown() ? only(all(setup.file)) : null; return this.hand(input?.disabled ? null : input, name, type); },
     read() {
       const el = prompt();
-      return { ...Object.fromEntries(Object.keys(setup.fields).filter(key => key !== 'role').map(key => [key, field(key)?.value ?? null])),
+      return { ...Object.fromEntries(Object.keys(setup.fields).filter(key => key !== 'role').map(key => [key, value(key)])),
         prompt: el ? (el.tagName === 'TEXTAREA' ? el.value : el.getAttribute('data-prompt-value') ?? el.innerText).replace(/\r\n?/g, '\n') : null,
         given: given().join('\n'), ticks: all('input[type=checkbox]').filter(box => seen(box) && box.checked).length, picture: picture(), shown: shown(), url: location.href };
     },
@@ -207,13 +220,10 @@ _KLING_JS = _form(
 )
 _FAL_JS = _form(
     tabs=["fal.ai", "Image → Video"], panel=".generate-panel", owns="fal.ai 모델",
-    fields={"model": "fal.ai 모델", "resolution": "Resolution", "ratio": "Aspect Ratio", "timing": "Duration 형식", "duration": "Duration"},
+    fields={"model": "fal.ai 모델", "resolution": "Resolution", "ratio": "Aspect Ratio", "timing": "Duration 형식", "duration": "Duration"}, texts=["resolution", "ratio", "timing"],
     file='[aria-label="Reference Image URLs 파일 선택"],[aria-label="Start Image URL 파일 선택"]', rows=".fal-media-input li", row="span[title]", preview="",
 )
 
-# fal 화면의 선택지는 번호다
-_FAL_RESOLUTIONS = {"480p": "0", "720p": "1", "1080p": "2", "4k": "3"}
-_FAL_RATIOS = {"adaptive": "0", "21:9": "1", "16:9": "2", "4:3": "3", "1:1": "4", "3:4": "5", "9:16": "6"}
 _WIDE = ("adaptive", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
 _KLING_RATIOS = ("adaptive", "16:9", "9:16", "1:1", "21:9")
 _NANO_RATIOS = ("auto", "1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9")
@@ -273,7 +283,7 @@ def options(spec) -> dict[str, Optional[str]]:
         return {"model": spec.model, "operation": operation, "resolution": spec.resolution, "range": "sdr" if spec.model == "kling-v4" else None,
                 "duration": str(spec.duration), "ratio": None if preview and frame else spec.ratio, "style": "director" if preview else None}
     if screen.name == "fal":
-        return {"model": spec.model, "resolution": _FAL_RESOLUTIONS[spec.resolution], "ratio": _FAL_RATIOS[spec.ratio], "timing": "0", "duration": str(spec.duration)}
+        return {"model": spec.model, "resolution": spec.resolution, "ratio": spec.ratio, "timing": "정수", "duration": str(spec.duration)}
     return {"model": spec.model, "ratio": spec.ratio, "resolution": spec.resolution, "duration": str(spec.duration)}
 
 

@@ -30,6 +30,7 @@ _IMAGE_EXT = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "GIF": "gif", "BMP": 
 
 
 class Target(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 넘기지 못하는 값(생각 수준·검색 참고·HDR 등)을 조용히 버리지 않는다
     url: str = Field(pattern=r"\Ahttp://10\.44\.12\.1:8080/projects/[0-9]{1,9}/sequences/[0-9]{1,9}/shots/[0-9]{1,9}\z", max_length=200)
     prompt: str = Field(max_length=20_000)
     model: str
@@ -56,7 +57,6 @@ class FillIn(Target):
 
 
 class ImageFillIn(Target):
-    model_config = ConfigDict(extra="forbid")  # 넘기지 못하는 값(생각 수준·검색 참고 등)을 조용히 버리지 않는다
     kind: Literal["image"]
     format: Literal["png", "jpeg"]
     background: Literal["auto", "opaque", "transparent"]
@@ -144,9 +144,12 @@ def _values(spec: str, image: Optional[UploadFile]) -> kt_window.Spec:
         raise HTTPException(422, "프롬프트 필요")
     if raw is not None and screen.roles and body.image_role not in screen.roles:
         raise HTTPException(422, "이 모델에 없는 이미지 역할")
+    if raw is not None and screen.roles and body.image_role == "first_frame" and body.ratio != "adaptive":
+        raise HTTPException(422, "첫 프레임은 비율 자동만")
     if isinstance(body, ImageFillIn):
         return kt_window.KtImageFill(**body.model_dump(exclude={"kind"}), image=raw, image_ext=ext)
-    return kt_window.KtFill(**body.model_dump(), image=raw, image_ext=ext)
+    # 그림이 없으면 역할은 KT 로 가지 않는다 — 같은 요청이 다른 지문이 되지 않게 하나로 맞춘다
+    return kt_window.KtFill(**{**body.model_dump(), **({} if raw else {"image_role": "reference_image"})}, image=raw, image_ext=ext)
 
 
 @router.post("/kt-fill")

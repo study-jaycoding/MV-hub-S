@@ -88,7 +88,7 @@ def test_route_is_off_on_team_server_and_other_os(api, monkeypatch, change):
 
 @pytest.mark.parametrize("patch", [
     {"url": SHOT + "/edit"}, {"url": SHOT + "\n"}, {"url": SHOT.replace("10.44.12.1", "10.44.12.1.evil.test")}, {"url": "file:///C:/a"},
-    {"model": "other"}, {"ratio": "2:1"}, {"duration": 3}, {"duration": "5"}, {"resolution": "8k"}, {"image_role": "last_frame"}, {"prompt": " \n"}, {"prompt": "a" * 20_001},
+    {"model": "other"}, {"ratio": "2:1"}, {"duration": 3}, {"duration": "5"}, {"resolution": "8k"}, {"image_role": "last_frame"}, {"prompt": " \n"}, {"prompt": "a" * 20_001}, {"dynamic_range": "hdr"},
 ])
 def test_route_refuses_bad_values(api, patch):
     assert api.post({**SPEC, **patch}).status_code == 422 and api.calls == []
@@ -160,11 +160,12 @@ function draw() {
     '<div contenteditable=true style="white-space:pre-wrap" aria-label="Seedance 프롬프트" data-prompt-value=""></div>' + select('ratio', '화면비', ['adaptive', '16:9']) +
     '<input type=number data-key=duration aria-label="Seedance 영상 길이">' + select('resolution', '해상도', ['480p', '720p']) +
     (mode === '11' ? '<label for=stage>생성 단계</label><select id=stage><option>draft</option><option>normal</option></select>' : '');
+  if (mode === '12') { body.insertAdjacentHTML('beforebegin', '<div hidden><button role=tab aria-selected=false onclick="report(`generate`)">생성</button><input type=number value=5 aria-label="Seedance 영상 길이"></div>'); }
   setTimeout(() => body.querySelector('[data-key=model]').add(new Option('dreamina-seedance-2-5-260628')), 600);  // 목록이 늦게 온다
   const prompt = body.querySelector('[contenteditable]'), shown = body.querySelector('span'), file = body.querySelector('[type=file]');
   prompt.onpaste = e => { e.preventDefault(); prompt.textContent = e.clipboardData.getData('text/plain'); prompt.oninput(); };  // KT 처럼 붙여넣기를 직접 처리한다
   prompt.oninput = () => { state.prompt = prompt.textContent; prompt.dataset.promptValue = state.prompt; };
-  file.onchange = async () => { const name = file.files[0].name, size = (await file.files[0].arrayBuffer()).byteLength; if (mode !== '8') { state.file = name + ':' + size; state.ratio = 'adaptive'; const img = new Image(); img.src = URL.createObjectURL(file.files[0]); shown.append(img); if (mode === '4') setTimeout(() => img.remove(), 400); if (mode === '2') img.src = URL.createObjectURL(new Blob(['other'])); } };  // KT 처럼 화면비를 되돌린다
+  file.onchange = async () => { const name = file.files[0].name, size = (await file.files[0].arrayBuffer()).byteLength; if (mode !== '8') { state.file = name + ':' + size; state.ratio = 'adaptive'; const img = new Image(); img.src = URL.createObjectURL(file.files[0]); shown.append(img); if (mode === '4') setTimeout(() => img.remove(), 400); if (mode === '13') setTimeout(() => shown.append(img.cloneNode()), 300); if (mode === '14') setTimeout(() => shown.insertAdjacentHTML('beforeend', '<div class=seedance-reference-row></div>'), 300); if (mode === '2') img.src = URL.createObjectURL(new Blob(['other'])); } };  // KT 처럼 화면비를 되돌린다
   body.querySelectorAll('[data-key]').forEach(el => el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => { if (!(mode === '9' && el.dataset.key === 'ratio')) state[el.dataset.key] = el.value; }));
   setInterval(() => { body.querySelectorAll('[data-key]').forEach(el => { el.value = state[el.dataset.key]; }); body.querySelector('[data-key=role]').disabled = !state.file; report('state'); }, 50);
 }
@@ -290,7 +291,7 @@ def test_failures_say_why_and_can_be_retried(fake_kt, monkeypatch):
     real_until = kt_window._Tab.until
     monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real_until(self, code, min(seconds, 1.5), done, *args))
     for shot, reason in [(6, "로그인"), (7, "'모델' 칸을 못 찾음"), (9, "카드와 다름"), (8, "이미지를 받지 않음 · 이미지는 KT에 넘어갔을 수 있음"),
-                         (11, "카드와 다름"), (4, "카드와 다름 · 이미지는"), (2, "다른 이미지가 들어가 있음"), (3, "다른 화면으로 바뀜")]:
+                         (11, "카드와 다름"), (4, "카드와 다름 · 이미지는"), (13, "KT"), (14, "카드와 다름"), (2, "다른 이미지가 들어가 있음"), (3, "다른 화면으로 바뀜")]:
         with pytest.raises(kt_window.KtFillError, match=reason):
             fake_kt.fill(fake_kt.spec(shot))
     with pytest.raises(kt_window.KtFillError, match="21:9"):
@@ -298,6 +299,8 @@ def test_failures_say_why_and_can_be_retried(fake_kt, monkeypatch):
     fake_kt.fill(fake_kt.spec())
     fake_kt.fill(fake_kt.spec(5, duration=7))  # 다른 탭으로 열렸으면 모델에 맞는 탭을 고른다
     assert _settled(fake_kt, duration="7")["duration"] == "7" and fake_kt.seen["generate"] == 0
+    fake_kt.fill(fake_kt.spec(12, duration=8))  # 같은 이름의 숨은 칸과 탭은 쓰지 않는다
+    assert _settled(fake_kt, duration="8")["duration"] == "8" and fake_kt.seen["generate"] == 0
 
 
 def test_picture_is_sent_in_parts_and_only_to_its_shot(fake_kt, monkeypatch):

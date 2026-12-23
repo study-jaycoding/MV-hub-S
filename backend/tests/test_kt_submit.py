@@ -67,6 +67,9 @@ def test_registers_once_and_follows_only_its_own_job(queue):
     mine.update(status="succeeded", result_json=[{"id": 5, "generation_params": {"generation_job_id": 9}}], result_version_ids=[5])
     assert kt_submit.look("local", first["id"])["state"] == "accepted"
     mine["result_json"][0]["generation_params"]["generation_job_id"] = 10
+    for wrong in (dict(mine, result_version_ids=[True]), dict(mine, result_json=[{"id": True, "generation_params": {"generation_job_id": 10}}], result_version_ids=[True])):
+        assert kt_submit._outcome(wrong, 10) is None
+    assert kt_submit._outcome({"status": "succeeded", "result_json": {"id": 6, "generation_params": {"generation_job_id": True}}, "result_version_ids": [6]}, 1) is None
     assert kt_submit.look("local", first["id"])["state"] == "done"
     queue.jobs["jobs"] = []
     assert kt_submit.look("local", first["id"])["state"] == "done"  # 목록에서 밀려나도 남는다
