@@ -169,13 +169,16 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
             return
         try:
             recheck()  # 예약하는 사이 계정이 바뀌었을 수 있다
+            code = _press_code(tab, spec, want)
+            if tab.left() < ANSWER_SECONDS + 2:  # 팀 권한 확인 뒤에도 접수 답을 기다릴 시간이 필요하다
+                raise kt_window.KtFillError("KT 화면이 느려 멈춤")
         except Exception:
             path.unlink()
             raise
         end = time.monotonic() + ANSWER_SECONDS
         try:
-            pressed = tab.run(_press_code(tab, spec, want))
-        except kt_window.KtMoved:
+            pressed = tab.run(code)
+        except kt_window.KtNotPressed:
             path.unlink()
             raise
         except Exception as error:  # 눌렸을 수도 있다 — 기록을 남겨 다시 누르지 않는다

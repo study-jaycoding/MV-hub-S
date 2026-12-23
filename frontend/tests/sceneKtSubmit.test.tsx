@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { KtCard } from "../src/components/scene/cards/KtCard";
 import { setAccountScope } from "../src/lib/accountScope";
+import { resumeKtAttempts } from "../src/lib/ktApi";
 import { setLang } from "../src/lib/i18n";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import type { SceneCard, SceneCardKind, SceneEdge } from "../src/lib/scenes";
@@ -270,4 +271,50 @@ it("완료 뒤 담기 실패는 결과 그림과 함께 보인다", async () => 
   expect(host.textContent).toContain("담기 실패 · 프로젝트 권한 없음");
   expect(host.querySelector('img[alt="KT 결과"]')).toBeTruthy();
   expect(host.querySelector(".scene-kt-state.failed")).toBeNull();
+});
+
+
+it.each([true, false])("앞 요청 안내는 생성 응답의 existing만 따른다 (%s)", async existing => {
+  setHubFeatures([...ALL, "kt_result_v1", "kt_set_v1"]);
+  await draw("kling4_0", SHOT, false, true, { folder: { projectId: "p", path: "new" } });
+  submit = async () => Response.json({ id: "a-1", state: "accepted", existing });
+  await request();
+  expect(host.textContent?.includes("앞 요청을 이어 봄")).toBe(existing);
+  attempt = () => Response.json({ state: "done", id: "a-1", existing: true, gen_ids: ["old"] });
+  await tick();
+  expect(host.textContent?.includes("저장 위치는 그때 것")).toBe(existing);
+  try {
+    act(() => setLang("en"));
+    expect(host.textContent?.includes("Original destination")).toBe(existing);
+  } finally { act(() => setLang("ko")); }
+});
+
+it("이미 끝난 앞 요청은 결과를 다시 조회한 뒤에도 원래 위치를 알린다", async () => {
+  setHubFeatures([...ALL, "kt_result_v1", "kt_set_v1"]);
+  await draw("kling4_0", SHOT, false, true, { folder: { projectId: "p", path: "new" } });
+  submit = async () => Response.json({ id: "a-1", state: "done", existing: true });
+  attempt = () => Response.json({ id: "a-1", state: "done", gen_ids: ["old"] });
+  await request();
+  expect(asked).toHaveLength(1);
+  expect(host.querySelector(".scene-kt-notice")?.textContent).toContain("저장 위치는 그때 것");
+});
+
+it("재시작 목록은 앞 요청 안내 없이 파일 오류만 보인다", async () => {
+  setHubFeatures([...ALL, "kt_result_v1", "kt_set_v1"]);
+  await draw("kling4_0", SHOT, false, true);
+  vi.stubGlobal("fetch", async () => Response.json([{ scene_id: "submit" + scene, card_id: "kt1",
+    id: "a-1", state: "done", existing: true, gen_ids: ["old"], assignment_error: "file" }]));
+  await act(async () => { await resumeKtAttempts(); });
+  expect(host.textContent).not.toContain("앞 요청을 이어 봄");
+  expect(host.textContent).toContain("담기 실패 · 파일 형식이나 크기 확인");
+});
+
+it("이전 허브의 SET 문제는 그림을 가리지 않고 한 줄로 알린다", async () => {
+  setHubFeatures([...ALL, "kt_result_v1"]);
+  await draw("kling4_0", SHOT, false, true, { folder: { projectId: "p", path: "cut" } });
+  expect(host.querySelector('img[alt="KT 결과"]')).toBeTruthy();
+  expect(host.querySelector(".scene-kt-issues")).toBeNull();
+  expect(host.querySelector(".scene-kt-notice")?.textContent).toContain("업데이트");
+  expect(button("KT 생성").disabled).toBe(true);
+  expect(button("KT 입력").disabled).toBe(false);
 });

@@ -353,7 +353,7 @@ export function ktFingerprint(inputs: KtInputs): string {
 // ── 실행 상태(메모리만) ──
 export type KtRunState = "filling" | "filled" | "queued" | "done" | "unknown" | "failed";
 /** note = 실패한 까닭 한 줄. attempt = KT 큐에 등록한 기록 번호(허브). kept = 다른 일을 하는 동안 지켜 둔 등록 상태 */
-export interface KtRun { genIds?: string[]; state: KtRunState; note?: string; attempt?: string; kept?: KtRun }
+export interface KtRun { existing?: boolean; genIds?: string[]; state: KtRunState; note?: string; attempt?: string; kept?: KtRun }
 /** 허브가 알려 주는 등록 상태. existing = 이번에 누르지 않은 앞 기록 */
 export interface KtAttempt { assignment_pending?: boolean; assignment_error?: string; restored?: boolean; gen_ids?: string[]; state: "accepted" | "done" | "failed" | "unknown"; id?: string; note?: string; existing?: boolean }
 // 카드마다 보낸 값(지문)별로 기억한다 — 다른 값을 보낸 뒤 되돌아와도 "접수 모름"인 값을 다시 보내지 않게.
@@ -415,7 +415,8 @@ export async function runKtSubmit(sceneId: string, cardId: string, inputs: KtInp
   const put = startKtRun(sceneId, cardId, inputs);
   if (!put) return;
   try {
-    put(runOfAttempt(await send(inputs, again)));
+    const attempt = await send(inputs, again);
+    put({ ...runOfAttempt(attempt), existing: attempt.existing });
   } catch (error) {
     put({ state: "failed", note: noteOf(error) });
   }
@@ -425,6 +426,7 @@ export async function followKtRun(sceneId: string, cardId: string, fingerprint: 
   const run = ktRunOf(sceneId, cardId, fingerprint);
   if (!run?.attempt || run.state !== "queued") return;
   const got = await ask(run.attempt);
+  // 조회는 새 접수에도 existing을 돌려준다. 생성 요청 때 받은 값만 유지한다.
   if (got && got.state !== "accepted" && ktRunOf(sceneId, cardId, fingerprint) === run)
-    putKtRun(runKey(sceneId, cardId), fingerprint, runOfAttempt(got));
+    putKtRun(runKey(sceneId, cardId), fingerprint, { ...runOfAttempt(got), existing: run.existing });
 }

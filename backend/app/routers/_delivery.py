@@ -29,6 +29,9 @@ def require_delivery_role(project_id: str, *, strict: bool = False) -> bool:
     except HTTPException as exc:
         if exc.status_code == 403:
             raise HTTPException(status_code=403, detail=UNDELIVERABLE_MESSAGE) from None
+        if strict and exc.status_code == 401:
+            # 팀 서버의 인증 만료를 이 허브의 로그아웃으로 전달하지 않는다.
+            raise HTTPException(503, "프로젝트 권한을 확인할 수 없습니다") from None
         if strict:
             raise
         return False

@@ -11,6 +11,8 @@ import io
 import os
 import re
 import sqlite3
+import threading
+from time import monotonic
 import warnings
 from typing import Callable, Literal, Optional, Union
 
@@ -212,15 +214,15 @@ class ResultContext(BaseModel):
 @router.post("/kt-submit")
 def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), context: str = Form(default="", max_length=20000), image: Optional[UploadFile] = File(default=None)):
     """값을 채우고 KT 큐에 한 번 등록한다. state = failed 면 누르지 않은 것, unknown 이면 접수를 모르는 것."""
-    account, signed = _account(request)
-    if not kt_submit.enabled():
-        raise HTTPException(409, "이 허브에서는 KT 생성 요청이 꺼져 있음")
-    values = _values(spec, image)
-    if again and not kt_submit.ID.fullmatch(again):
-        raise HTTPException(422, "앞 요청 번호가 다름")
-
-    recheck = _recheck(request, account, signed)  # 창을 열기 전과 누르기 직전에
     try:
+        account, signed = _account(request)
+        if not kt_submit.enabled():
+            raise HTTPException(409, "이 허브에서는 KT 생성 요청이 꺼져 있음")
+        values = _values(spec, image)
+        if again and not kt_submit.ID.fullmatch(again):
+            raise HTTPException(422, "앞 요청 번호가 다름")
+
+        recheck = _recheck(request, account, signed)  # 창을 열기 전과 누르기 직전에
         if not context:
             kt_catalog.check(values)
             recheck()
@@ -266,6 +268,8 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
         if destination:
             metadata["destination"] = destination
         return kt_submit.submit(values, account, before_press, again, context=metadata)
+    except sqlite3.Error:
+        return {"state": "failed", "note": "DB 확인 실패 · KT 생성 요청 안 함"}
     except kt_window.KtFillError as error:
         return {"state": "failed", "note": str(error)}
 
@@ -279,7 +283,40 @@ def attempt_state(request: Request, attempt: str):
     return found
 
 
+# 진행 중인 파일은 다른 조회에서 기다리지 않는다. 대기 간격만 메모리에 두고
+# 실제 담기 완료·확정 실패는 종전대로 등록표에 남긴다.
+_assignment_lock = threading.Lock()
+_assigning: set[str] = set()
+_retries: dict[str, tuple[float, int]] = {}
+
+
 def _assign_result(request, destination, workspace, marker, gid):
+    with _assignment_lock:
+        now = monotonic()
+        due, delay = _retries.get(gid, (0, 0))
+        if gid in _assigning or now < due:
+            return "pending", False
+        _assigning.add(gid)
+    state = None
+    try:
+        state, moved = _try_assignment(request, destination, workspace, marker, gid)
+        return state, moved
+    finally:
+        with _assignment_lock:
+            _assigning.remove(gid)
+            if state == "pending":
+                now = monotonic()
+                # 5분 넘게 재조회가 없던 대기 건(삭제된 결과 등)은 잊는다.
+                for key, (due, _) in list(_retries.items()):
+                    if due + 300 < now:
+                        del _retries[key]
+                delay = min(300, delay * 2 or 30)
+                _retries[gid] = now + delay, delay
+            else:
+                _retries.pop(gid, None)
+
+
+def _try_assignment(request, destination, workspace, marker, gid):
     """파일을 기다리는 동안에는 계정 전환 락과 DB 거래를 열지 않는다."""
     body = AssignProjectIn(generation_ids=[gid], project_id=destination["project_id"],
                            folder_path=destination["folder_path"])
@@ -301,9 +338,14 @@ def _assign_result(request, destination, workspace, marker, gid):
         if exc.status_code == 409 and not (exc.headers or {}).get("X-MVHub-Submission"):
             kt_result._owner(request)  # 계정 전환은 담기 실패로 확정하지 않는다.
             return "pending", False
-        if exc.status_code >= 500 or exc.status_code in (408, 429):
+        if exc.status_code == 403 and exc.detail == kt_result.MISSING:
+            return "pending", False  # 받는 중 휴지통으로 간 결과는 복원한 뒤에만 다시 담는다.
+        if exc.status_code in (413, 502) and exc.detail == kt_result.INVALID:
+            reason = "file"
+        elif exc.status_code >= 500 or exc.status_code in (408, 429):
             return "pending", False
-        reason = {403: "denied", 404: "missing", 409: "workspace"}.get(exc.status_code, "invalid")
+        else:
+            reason = {403: "denied", 404: "missing", 409: "workspace"}.get(exc.status_code, "invalid")
     except asset_sync.UndeliverableMove:
         reason = "denied"
     except ValueError:

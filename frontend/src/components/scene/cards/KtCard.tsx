@@ -120,6 +120,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
   const ids = variantIds(card);
   const latest = attempts?.find(item => item.gen_ids?.includes(card.genId || ids[0]));
   const notice = latest?.assignment_error ? ({
+    file: "담기 실패 · 파일 형식이나 크기 확인",
     denied: "담기 실패 · 프로젝트 권한 없음", missing: "담기 실패 · 프로젝트나 결과 없음", workspace: "담기 실패 · 다른 워크스페이스",
   }[latest.assignment_error] ?? "담기 실패 · 저장 위치 확인") : latest?.assignment_pending ? "담기 대기 · 다시 시도 예정" : undefined;
   const generation = enabled ? generations?.[card.genId || ids[0]] : undefined;
@@ -133,8 +134,10 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
   const run = useSyncExternalStore(subscribeKtRuns, () => ktRunOf(sceneId, card.id, fingerprint));
   const setIssue = inputs.setIssue ?? (inputs.setLinked && !workspace ? "저장할 워크스페이스를 확인하세요." : undefined);
   const folderError = "라이브러리 폴더는 한 곳만 지정할 수 있습니다";
-  const issues = setIssue ? [...inputs.issues, setIssue.startsWith(folderError)
-    ? t(folderError) + setIssue.slice(folderError.length) : t(setIssue)] : inputs.issues;
+  const setMessage = setIssue && (setIssue.startsWith(folderError)
+    ? t(folderError) + setIssue.slice(folderError.length) : t(setIssue));
+  const issues = setMessage ? [...inputs.issues, setMessage] : inputs.issues;
+  const notices = [run?.existing && t("앞 요청을 이어 봄 · 저장 위치는 그때 것"), notice && t(notice), asset && setMessage].filter(Boolean).join("\n");
   const blocked = inputs.issues.length > 0;
   // 폴더 변경으로 KT의 중복 과금 방지 지문은 바꾸지 않는다.
   const confirmation = JSON.stringify([fingerprint, inputs.setLinked, inputs.assignment, setIssue, workspace, setEnabled]);
@@ -217,9 +220,8 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
           </>}
           {fresh && <img src={ktLogo} alt="" className="scene-genempty-logo scene-kt-logo" draggable={false} />}
         </>}
-        {((state === "none" && !asset && !fresh) || (setIssue && ["none", "ready", "done"].includes(state))) &&
+        {!asset && ((state === "none" && !fresh) || (setIssue && ["ready", "done"].includes(state))) &&
           <div className="scene-kt-state scene-kt-issues"><b>{t("준비 안 됨")}</b><ul>{issues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>}
-        {notice && <span className="scene-kt-notice" role="status">{t(notice)}</span>}
         {state === "filled" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT에 입력 끝</b><span>생성은 KT 화면에서 누름</span></div>}
         {state === "unknown" && <div className="scene-kt-state unknown"><span className="mark">?</span><b>확인 필요</b><span>접수됐는지 모름</span>{openShot(inputs)}</div>}
         {state === "queued" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT 큐에 등록됨</b><span>{run?.note ?? "KT에서 만드는 중"}</span>{openShot(inputs)}</div>}
@@ -227,6 +229,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
         {(state === "failed" || (state === "done" && asset && run?.note)) && <div className="scene-kt-state failed"><span className="mark">!</span><b>실패</b><span>{t(run?.note ?? "생성 요청 안 됨")}</span></div>}
         {/* 모습은 마크만(시안), 글은 설명 창과 아래 설정 칸에 */}
         {state === "filling" && <div className="scene-kt-state" title={BUSY_TIP}><img src={ktLogo} alt={BUSY_TIP.replace("\n", " · ")} className="scene-genloading-logo scene-kt-logo" draggable={false} /></div>}
+        {notices && <div className="scene-kt-notice" role="status" title={notices}>{notices}</div>}
         {enabled && ids.length > 1 && <button type="button" className="kt-result-count" title="결과 고르기"
           onMouseDown={stop} onClick={event => { stop(event); onVariants?.(); }}>{ids.length}</button>}
       </div>

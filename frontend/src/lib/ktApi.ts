@@ -103,7 +103,10 @@ export async function submitKt(inputs: KtInputs, picture: Blob | undefined, agai
       const attempt = await res.json() as KtAttempt;
       if (account === getAccountNamespace() && link && attempt.id) {
         rememberKtAttempt(link, attempt);
-        if (attempt.state === "done" && !attempt.gen_ids) return await refreshKtAttempt(link.scene_id, link.card_id, attempt.id) ?? attempt;
+        if (attempt.state === "done" && !attempt.gen_ids) {
+          const result = await refreshKtAttempt(link.scene_id, link.card_id, attempt.id);
+          if (result) return { ...result, existing: attempt.existing };
+        }
       }
       return attempt;
     }, 90_000, LOST);

@@ -42,7 +42,11 @@ class KtBusy(KtFillError):
     pass
 
 
-class KtMoved(KtFillError):
+class KtNotPressed(KtFillError):
+    """명령을 보내기 전에 멈췄거나 화면에서 누르지 않았음이 확실하다."""
+
+
+class KtMoved(KtNotPressed):
     """그 샷 화면이 아니어서 화면에서 아무것도 하지 않았다."""
 
 
@@ -107,7 +111,10 @@ class _Tab:
         return left
 
     def _post(self, method: str, params: dict) -> int:
-        self.left()
+        try:
+            self.left()
+        except KtFillError as exc:
+            raise KtNotPressed(str(exc)) from None
         self._id += 1
         message = {"id": self._id, "method": method, "params": params}
         if self.session:

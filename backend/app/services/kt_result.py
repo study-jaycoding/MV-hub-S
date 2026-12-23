@@ -130,7 +130,7 @@ def _open(remote, kind, interval=None):
         exc.close()
         if exc.code == 404:
             raise HTTPException(404, "KT에 결과 없음") from None
-        raise HTTPException(502, OFFLINE if exc.code >= 500 else INVALID) from None
+        raise HTTPException(502, OFFLINE if exc.code >= 500 or exc.code in (408, 429) else INVALID) from None
     except (OSError, HTTPError):
         raise HTTPException(502, OFFLINE) from None
     info = stream.headers
@@ -164,7 +164,9 @@ def _chunks(stream, limit):
                 if size > limit:
                     raise HTTPException(413, INVALID)
                 yield chunk
-            if not size or media_cache._content_length(stream) not in (None, size):
+            if media_cache._content_length(stream) not in (None, size):
+                raise HTTPException(502, OFFLINE)
+            if not size:
                 raise HTTPException(502, INVALID)
     except (OSError, HTTPError):
         raise HTTPException(502, OFFLINE) from None

@@ -43,7 +43,8 @@ def result(monkeypatch, tmp_path, api):
                 body, status, kind = state.body, state.status, state.kind
             self.send_response(status)
             self.send_header("Content-Type", kind)
-            self.send_header("Content-Length", str(len(body)))
+            if status != 200 or self.path == "/api/generation-jobs/7" or not getattr(state, "no_length", False):
+                self.send_header("Content-Length", str(len(body)))
             if status == 206:
                 self.send_header("Content-Range", "bytes 0-3/12")
             self.end_headers()
@@ -657,7 +658,9 @@ def test_kt_set_multiple_concurrent_and_manual_moves(result, api):
     with ThreadPoolExecutor(2) as pool:
         a, b = list(pool.map(lambda _: result.look(), range(2)))
     first, second = a["gen_ids"]
-    assert a == b and "assignment_error" not in a and "assignment_pending" not in a
+    assert a["gen_ids"] == b["gen_ids"] and all("assignment_error" not in item for item in (a, b))
+    a = result.look()  # 받는 중의 조회는 대기를 바로 돌려준다.
+    assert a["gen_ids"] == [first, second] and "assignment_error" not in a and "assignment_pending" not in a
     assert count("gen_tag") == 4 and len(result.reads) == 2 and count("asset_sync_outbox") == 2
     for gid in (first, second):
         gen = repo.get_generation(gid)
@@ -679,7 +682,7 @@ def test_kt_set_tags_only_stays_remote(result):
     assert all(repo.get_generation(gid)["project_id"] is None for gid in ids)
 
 
-def test_kt_set_retry_on_resume_skips_deleted(result, api):
+def test_kt_set_retry_on_resume_skips_deleted(result, api, clock):
     pid = repo.create_project("One")["id"]
     _with_set(result, pid)
     result.status = 503
@@ -690,6 +693,7 @@ def test_kt_set_retry_on_resume_skips_deleted(result, api):
     with db.get_connection() as conn:
         conn.execute("UPDATE generation SET deleted_at=CURRENT_TIMESTAMP WHERE id=?", (second,))
     result.status = 200
+    clock.value += 30
     resumed, = api.get(ROOT + "kt-attempts").json()
     assert "assignment_pending" not in resumed and resumed["gen_ids"] == [first]
     assert repo.get_generation(first)["project_id"] == pid and len(result.reads) == 3
@@ -705,7 +709,7 @@ def test_kt_set_missing_project_is_terminal(result, api, monkeypatch):
     assert result.look() == reply and not result.reads
 
 
-def test_kt_set_one_failure_does_not_repeat_success(result, api, monkeypatch):
+def test_kt_set_one_failure_does_not_repeat_success(result, api, monkeypatch, clock):
     from fastapi import HTTPException
     from app.routers import projects
 
@@ -727,6 +731,7 @@ def test_kt_set_one_failure_does_not_repeat_success(result, api, monkeypatch):
     assert repo.get_generation(first)["project_id"] is None
     assert repo.get_generation(second)["project_id"] == pid
     repo.assign_to_project([second], None)
+    clock.value += 30
     resumed, = api.get(ROOT + "kt-attempts").json()
     assert "assignment_pending" not in resumed and calls == [first, second, first]
     assert repo.get_generation(first)["project_id"] == pid
@@ -748,7 +753,7 @@ def test_kt_set_revoked_role_after_registration_stays_remote(result, monkeypatch
     assert all(repo.get_generation(gid)["project_id"] is None for gid in reply["gen_ids"])
 
 
-def test_kt_set_move_rollback_and_user_choice(result, monkeypatch):
+def test_kt_set_move_rollback_and_user_choice(result, monkeypatch, clock):
     import sqlite3
     from app.repo import projects
 
@@ -763,13 +768,15 @@ def test_kt_set_move_rollback_and_user_choice(result, monkeypatch):
     assert reply["assignment_pending"] and repo.get_generation(first)["project_id"] is None
     repo.assign_to_project([first], pid, folder_path="mine")
     repo.assign_to_project([first], None)
+    clock.value += 30
     assert "assignment_pending" not in result.look()
     assert repo.get_generation(first)["project_id"] is None
     assert repo.get_generation(second)["project_id"] == pid
     assert len(result.reads) == 2 and count("gen_tag") == 4
 
 
-def test_kt_set_receipt_reopens_with_original_folder_and_single_press(result, api, tmp_path, monkeypatch):
+@pytest.fixture
+def receipt(result, api, tmp_path, monkeypatch):
     """브라우저만 대역으로 바꾸고 접수 파일 → 재시작 조회 → 파일·폴더 등록까지 잇는다."""
     from app.services import kt_catalog
     from test_kt_image import SPEC
@@ -792,6 +799,11 @@ def test_kt_set_receipt_reopens_with_original_folder_and_single_press(result, ap
         return api.post(spec=SPEC, path=ROOT + "kt-submit", image=("a.png", _png(), "image/png"),
                         context=json.dumps(link)).json()
 
+    return SimpleNamespace(submit=submit, tab=tab, presses=presses, pid=pid, folder=tmp_path / "receipts")
+
+
+def test_kt_set_receipt_reopens_with_original_folder_and_single_press(receipt, api):
+    submit, pid, presses = receipt.submit, receipt.pid, receipt.presses
     first = submit("cut/01")
     assert first["state"] == "accepted" and not first["existing"]
     repeated = submit("cut/02")
@@ -804,3 +816,141 @@ def test_kt_set_receipt_reopens_with_original_folder_and_single_press(result, ap
         assert gen["project_id"] == pid and gen["folder_path"] == "cut/01"
         assert gen["assets"][0]["file_path"].startswith("/media/")
     assert count("gen_tag") == 2
+
+
+@pytest.mark.parametrize("case", ["short", "expired", "db", "before_send", "after_send"])
+def test_kt_set_press_boundary(receipt, monkeypatch, case):
+    import sqlite3
+    from app.routers import kt
+
+    storage = kt.asset_sync.storage_id
+
+    def check(conn):
+        if list(receipt.folder.glob("*.json")):  # 두 번째 확인
+            if case == "db":
+                raise sqlite3.OperationalError("busy")
+            if case == "short":
+                receipt.tab.left = lambda: 15
+            if case == "expired":
+                receipt.tab.left = kt_window._Tab(None, 0).left
+        return storage(conn)
+
+    monkeypatch.setattr(kt.asset_sync, "storage_id", check)
+    if case in ("before_send", "after_send"):
+        ws = SimpleNamespace(send=receipt.presses.append, recv=lambda **kw: pytest.fail("deadline expired"))
+        tab = kt_window._Tab(ws, 0)
+        if case == "after_send":
+            tab.left = lambda: kt_window._Tab(None, 0).left() if receipt.presses else 30
+        receipt.tab.run = tab.run
+    answer = receipt.submit("cut/01")
+    if case == "after_send":
+        assert answer["state"] == "unknown" and len(receipt.presses) == 1
+        assert list(receipt.folder.glob("*.json"))
+    else:
+        assert answer["state"] == "failed" and not receipt.presses
+        if case == "db":
+            assert "KT 생성 요청 안 함" in answer["note"]
+        assert not list(receipt.folder.glob("*.json"))
+
+
+@pytest.fixture
+def single(result):
+    result.job["result_json"].pop()
+    result.job["result_version_ids"].pop()
+    _with_set(result, repo.create_project("One")["id"])
+    return result
+
+
+@pytest.mark.parametrize("case", ["broken", "mp4", "unsupported", "large", "large_stream"])
+def test_kt_set_bad_file_is_terminal(single, monkeypatch, case):
+    from app.services import kt_result
+    if case in ("large", "large_stream"):
+        single.no_length = case == "large_stream"
+        monkeypatch.setattr(kt_result.media_cache, "_MAX_BYTES", 1)
+    elif case == "mp4":
+        single.record["context"]["kind"] = "video"
+        single.file.write_text(json.dumps(single.record), "utf-8")
+        single.job["result_json"][0]["file_type"] = "video"
+        single.kind, single.body = "video/mp4", b"\x00\x00\x00\x0cftypisom"
+    elif case == "unsupported":
+        single.kind = "text/html"
+    else:
+        single.body = b"broken"
+    item = single.look()
+    assert item["assignment_error"] == "file" and "assignment_pending" not in item
+    assert single.look() == item and len(single.reads) == 1
+    gen = repo.get_generation(item["gen_ids"][0])
+    assert gen["project_id"] is None and gen["assets"][0]["file_path"].startswith(ROOT)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    from app.routers import kt
+    now = SimpleNamespace(value=0)
+    monkeypatch.setattr(kt, "monotonic", lambda: now.value)
+    return now
+
+
+@pytest.mark.parametrize("case", ["offline", "disk"])
+def test_kt_set_retry_delay(single, clock, case, monkeypatch):
+    from app.services import kt_result
+    with monkeypatch.context() as patch:
+        if case == "disk":
+            def full(*args):
+                raise OSError("full")
+            patch.setattr(kt_result.media_cache, "_ensure_disk_space", full)
+        else:
+            single.status = 503
+        for n, delay in enumerate([30, 60, 120, 240, 300, 300], 1):
+            assert single.look()["assignment_pending"]
+            clock.value += delay - 1
+            assert single.look()["assignment_pending"] and len(single.reads) == n
+            clock.value += 1
+    single.status = 200
+    assert "assignment_pending" not in single.look() and len(single.reads) == 7
+
+
+def test_kt_set_slow_download_does_not_queue_another(single):
+    started, release = threading.Event(), threading.Event()
+    single.before = lambda: (started.set(), release.wait(10))
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(single.look)
+        try:
+            assert started.wait(5)
+            assert pool.submit(single.look).result(timeout=3)["assignment_pending"]
+        finally:
+            release.set()
+        assert "assignment_pending" not in first.result()
+    assert len(single.reads) == 1
+
+
+def test_kt_set_resume_distinguishes_team_and_local_401(single, api, monkeypatch, clock):
+    from fastapi import HTTPException
+    from app.routers import kt
+
+    def expired(*args, **kwargs):
+        raise HTTPException(401)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kt._proxy, "proxy_json", expired)
+        patch.setattr(kt._proxy, "proxying", lambda: True)
+        response = api.get(ROOT + "kt-attempts")
+        assert response.status_code == 200 and response.json()[0]["assignment_pending"]
+    clock.value += 300
+    monkeypatch.setattr(kt.projects, "_prepare_assignment", expired)
+    assert api.get(ROOT + "kt-attempts").status_code == 401
+
+
+def test_kt_set_trashed_during_download_retries_after_restore(single, clock):
+    def trash():
+        with db.get_connection() as conn:
+            conn.execute("UPDATE generation SET deleted_at=CURRENT_TIMESTAMP WHERE generator='kt'")
+    single.before = trash
+    item = single.look()
+    assert "assignment_error" not in item and single.look()["gen_ids"] == []
+    single.before = lambda: None
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET deleted_at=NULL WHERE generator='kt'")
+    clock.value += 300
+    assert "assignment_pending" not in single.look()
+    assert repo.get_generation(item["gen_ids"][0])["folder_path"] == "cut/01"
