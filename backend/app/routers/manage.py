@@ -23,10 +23,10 @@ import uuid
 import weakref
 from datetime import date
 from pathlib import Path
-from typing import Any, Literal, NoReturn, Optional
+from typing import Annotated, Any, Literal, NoReturn, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import _proxy, manage_quota, workspace_console
 from ..services.async_tools import to_thread_non_abandon
@@ -50,6 +50,7 @@ from ..deps import (
 )
 from ..repo import manage as repo_manage
 from ..repo import manage_credit_plan as repo_credit
+from ..repo.manage_credit_receipt import BalanceSchemaError
 from ..repo.manage_credit_topup import TopupConflict
 from ..repo import manage_member_table as repo_member_table
 from ..repo import manage_tasks as repo_manage_tasks
@@ -901,11 +902,13 @@ class TopupAdd(TopupValues):
     action: Literal["add"]
     id: str = Field(pattern=r"^[0-9a-f]{32}$")
     use: TopupUse
+    expect_record_only: bool = False
 
 
 class TopupUpdate(TopupValues):
     action: Literal["update"]
     use: TopupUse | None = None
+    expect_record_only: bool = False
 
     @field_validator("use")
     @classmethod
@@ -913,6 +916,47 @@ class TopupUpdate(TopupValues):
         if value is None:
             raise ValueError("용도를 지울 수 없습니다")
         return value
+
+
+class ReceiptTarget(TopupTarget):
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class ReceiptDelete(ReceiptTarget):
+    action: Literal["delete"]
+
+
+class ReceiptInterval(ReceiptTarget):
+    start_ms: int = Field(ge=0, le=2**53 - 1)
+    end_ms: int = Field(gt=0, le=2**53 - 1)
+    found_credits: int = Field(gt=0, le=2**53 - 1)
+
+    @model_validator(mode="after")
+    def valid_interval(self):
+        if self.end_ms <= self.start_ms:
+            raise ValueError("끝 시각은 시작 시각보다 늦어야 합니다")
+        return self
+
+
+class ReceiptDismiss(ReceiptInterval):
+    action: Literal["dismiss"]
+
+
+class ReceiptConfirm(ReceiptInterval, TopupValues):
+    action: Literal["confirm"]
+
+
+class ReceiptRegular(ReceiptConfirm):
+    kind: Literal["regular"]
+
+
+class ReceiptTopup(ReceiptConfirm):
+    kind: Literal["topup"]
+    use: TopupUse
+    expect_record_only: bool = False
+
+
+ReceiptChoice = Annotated[ReceiptRegular | ReceiptTopup, Field(discriminator="kind")]
 
 
 class CreditPlanIn(BaseModel):
@@ -953,8 +997,16 @@ def credit_plan(request: Request, workspace_id: str = ""):
     return repo_credit.plan_view(workspace_id, viewer)
 
 
+@contextlib.contextmanager
+def _balance_errors():
+    try:
+        yield
+    except BalanceSchemaError as exc:
+        raise HTTPException(503, dict(code="balance_schema_mismatch", retryable=True)) from exc
+
+
 @router.get("/member-table")
-def member_table(request: Request, workspace_id: Optional[str] = Query(None, max_length=128)):
+def member_table(request: Request, workspace_id: Optional[str] = Query(None, max_length=128), receipts: int = 0):
     """관리 표 — 계정 한 줄에 등급·크레딧 그룹·프로젝트 참여·보고된 사실(설계: docs/MEMBER_TABLE_DESIGN.md).
     계정 상세(이메일·가입 상태·등급)가 나가므로 `/api/members` 가 상세를 주는 조건과 같게 연다 — grant_global 또는
     grant_project_role. read_all 만으로는 안 된다(감독 등급까지 넓어진다 — 코덱스 P1). 쓰기는 칸마다 기존 API."""
@@ -962,10 +1014,18 @@ def member_table(request: Request, workspace_id: Optional[str] = Query(None, max
     can = (lambda cap: True) if roles is None else (lambda cap: rbac.has_global_cap(roles, cap))
     if not (can("grant_global") or can("grant_project_role")):
         raise HTTPException(status_code=403, detail="권한이 없습니다")
-    out = repo_member_table.member_table((workspace_id or "").strip() or None, with_credit=can("create_project"))
+    workspace_id = (workspace_id or "").strip() or None
+    with_credit = can("create_project")
+    try:
+        out = repo_member_table.member_table(workspace_id, with_credit=with_credit, include_receipts=receipts == 1)
+    except BalanceSchemaError:
+        if receipts != 1 or not with_credit:
+            raise
+        out = repo_member_table.member_table(workspace_id, with_credit=with_credit)
+        out["receipts_unavailable"] = True
     out["caps"] = {
         "account": can("grant_global"),
-        "credit": can("create_project"),
+        "credit": with_credit,
         "project_roles": can("grant_project_role"),
         "planning": can("system") or can("create_project") or can("grant_project_role"),
     }
@@ -991,7 +1051,7 @@ def credit_plan_my_models(request: Request, workspace_id: str = ""):
 
 
 @router.get("/credit-plan/{workspace_id}/settings")
-def credit_plan_settings(workspace_id: str, request: Request):
+def credit_plan_settings(workspace_id: str, request: Request, receipts: int = 0):
     """프로젝트 설정 창의 '크레딧 풀 · 그룹' 절 — 전역 PM 권한(create_project). 워크스페이스 단위 설정이라
     프로젝트 PM 권한으로는 부족하다(코덱스 P1: 다른 프로젝트와 공유하는 풀을 바꾸거나 자신을 재배정할 수 있음)."""
     if _proxy.proxying():
@@ -999,7 +1059,20 @@ def credit_plan_settings(workspace_id: str, request: Request):
     require_global_cap(request, "create_project")
     _require_known_workspace(workspace_id)
     _refresh_isolated_telemetry()
-    return repo_credit.get_settings(workspace_id)
+    with _balance_errors():
+        return repo_credit.get_settings(workspace_id, include_receipts=receipts == 1)
+
+
+@router.post("/credit-plan/{workspace_id}/receipts")
+def post_credit_receipt(workspace_id: str, request: Request,
+                        body: ReceiptChoice | ReceiptDismiss | ReceiptDelete = Body(discriminator="action")):
+    values = body.model_dump(exclude_unset=True)
+    if _proxy.proxying():
+        return _proxy.proxy_json("POST", f"/api/manage/credit-plan/{workspace_id}/receipts", body=values)
+    require_global_cap(request, "create_project")
+    _require_known_workspace(workspace_id)
+    with _balance_errors():
+        return _save_credit_entry(workspace_id, request, values, repo_credit.save_receipt)
 
 
 @router.post("/credit-plan/{workspace_id}/topups")
@@ -1010,8 +1083,12 @@ def post_credit_topup(workspace_id: str, request: Request,
         return _proxy.proxy_json("POST", f"/api/manage/credit-plan/{workspace_id}/topups", body=values)
     require_global_cap(request, "create_project")
     _require_known_workspace(workspace_id)
+    return _save_credit_entry(workspace_id, request, values, repo_credit.save_topup)
+
+
+def _save_credit_entry(workspace_id, request, values, save):
     try:
-        return repo_credit.save_topup(workspace_id, values, actor_id(request))
+        return save(workspace_id, values, actor_id(request))
     except repo_credit.CreditPlanConflict as exc:
         require_global_cap(request, "create_project")
         _require_known_workspace(workspace_id)

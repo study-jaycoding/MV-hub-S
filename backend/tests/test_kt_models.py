@@ -1,0 +1,205 @@
+"""KT 와 MV Hub 에 모두 있는 모델 — 화면마다 채우고 한 번 등록한다. 가짜 KT 만 쓴다. 기록 docs/status/캔버스_KT노드_v2_2026-12-23.md"""
+
+from __future__ import annotations
+
+import io
+import time
+
+import pytest
+from PIL import Image
+
+from app.services import kt_catalog, kt_screens, kt_submit, kt_window
+from test_kt_fill import SPEC as VIDEO
+from test_kt_fill import _png, _settled, api, fake_kt  # noqa: F401
+
+# 실제 화면에서 읽은 이름과 구조. 세 회사의 판이 늘 함께 있고 고른 것만 보인다.
+PAGE = """<!doctype html><meta charset=utf-8><script>window.mode = location.pathname.split('/')[2]</script>
+<button role=tab>ByteDance</button><button role=tab>Kling</button><button role=tab>fal.ai</button><div id=subs></div>
+<div id=root></div><script>
+const TABS = {Kling: [], 'fal.ai': ['Text → Image', 'Image → Video'], ByteDance: ['Seedance', 'Seedream', '레이어 분해', '생성·편집']};
+const KLING = ['kling-v4', 'kling-v4-flash', 'kling-v4-5-preview'], FAL = ['', 'prime/'].flatMap(p => ['image', 'reference'].map(k => `alibaba/happy-wan/${p}${k}-to-video`));
+const state = {provider: mode === '2' ? 'ByteDance' : 'Kling', sub: '', last: '', model: '', prompt: '', files: [], clicks: [], values: {}};
+let made = 0;  // 판마다 같은 이름의 칸이 있어 id 는 따로
+const report = kind => navigator.sendBeacon('/' + kind, JSON.stringify(state));
+const pick = (name, values, by = 'label') => { const ids = values.map(v => v.split('=')[0]); if (!ids.includes(state.values[name])) state.values[name] = ids[0];
+  return by === 'aria' ? `<select data-key="${name}" aria-label="${name}">${values.map(v => `<option value="${v.split('=')[0]}">${v.split('=').pop()}</option>`).join('')}</select>` : `<label for="f-${++made}">${name}</label><select id="f-${made}" data-key="${name}">${values.map(v => `<option>${v}</option>`).join('')}</select>`; };
+const seconds = to => Array.from({length: to - 2}, (_, i) => String(i + 3));
+const words = '<div class="resizable-prompt-input" contenteditable style="white-space:pre-wrap" data-prompt-value=""></div>';
+const panels = {
+  Kling() {
+    const model = state.values['Kling 모델'] || KLING[0], preview = model === KLING[2], flash = model === KLING[1];
+    const rows = state.files.map(f => `<li><img src="${f.url}"><div><strong>${f.name}</strong><span>${{first_frame: '첫 프레임', reference_image: '참조 이미지'}[f.role]}</span><button type=button>Image 1</button></div></li>`).join('');
+    const kind = state.values['생성 방식'];
+    return `<div class="generate-panel kling-panel"><div class=generate-panel-body>${pick('Kling 모델', ['', ...KLING])}${pick('생성 방식', ['auto', 'text', 'image', ...(preview ? [] : ['omni'])])}${words}
+      ${kind === 'text' ? '' : pick('추가할 입력 역할', ['first_frame', 'last_frame', ...(kind === 'omni' ? ['reference_image'] : [])])}<input type=file multiple hidden aria-label="Kling 참조 파일" accept=".png,.jpg,.jpeg"><ul class=kling-reference-list>${rows}</ul>
+      ${pick('해상도', flash ? ['720p'] : preview ? ['1080p', '480p'] : ['1080p', '720p', '4k'])}${preview || flash ? '' : pick('다이내믹 레인지', ['hdr', 'sdr'])}${pick('영상 길이 (초)', seconds(preview ? 42 : flash ? 20 : 30))}
+      ${preview && kind === 'image' ? '' : pick('화면비', ['16:9', 'adaptive', '9:16'])}${preview ? pick('프롬프트 모드', ['precision', 'director']) : ''}</div><div class=generate-panel-footer><button id=go>🚀 비디오 생성</button></div></div>`;
+  },
+  'fal.ai'() {
+    const model = state.values['fal.ai 모델'] || FAL[1], one = model.includes('image-to');
+    const list = state.files.map((f, i) => `<li><span title="${f.name}">${i + 1}. ${f.name}</span><button type=button>제거</button></li>`).join('');
+    return `<div class=generate-panel><div class=generate-panel-body>${pick('fal.ai 모델', FAL, 'aria')}<fieldset class=fal-media-input><ul>${list}</ul><input type=file aria-label="${one ? 'Start Image URL' : 'Reference Image URLs'} 파일 선택"></fieldset>
+      ${one ? '<input type=file aria-label="End Image URL 파일 선택">' : ''}<textarea class="form-textarea resizable-prompt-input"></textarea>${pick('Resolution', ['2=1080p', '-1=선택', '0=480p', ...(mode === '5' ? ['1=768p'] : ['1=720p']), ...(model.includes('prime') ? ['3=4k'] : [])], 'aria')}
+      ${pick('Aspect Ratio', ['0=adaptive', '-1=선택', '1=21:9', '2=16:9', '3=4:3', '4=1:1', '5=3:4', '6=9:16'], 'aria')}${pick('Duration 형식', ['1=자동 (null)', '0=정수'], 'aria')}<input type=number aria-label=Duration data-key=Duration></div><div class=generate-panel-footer><button id=go>🚀 비디오 생성</button></div></div>`;
+  },
+  ByteDance() {
+    const rows = state.files.map(f => `<div class="nano-reference-row seedream-reference-row"><button type=button class=seedream-reference-preview><img src="${f.url}"></button><button type=button class=seedance-reference-token>【Image 1】</button></div>`).join('');
+    return `<div class="generate-panel seedream-panel"><div class=generate-panel-body>${pick('모델', ['dola-seedream-5-5-261028'])}${pick('크기 방식', ['custom', 'tier'])}<div class=ref-images-section><input type=file multiple hidden></div>${rows}
+      ${words}${pick('해상도', ['2K', '1K', '3840x2160'])}${pick('파일 형식', ['jpeg', 'png'])}${pick('프롬프트 최적화', ['standard'])}${pick('배경', ['opaque', 'auto'])}<label><input type=checkbox ${mode === '3' ? 'checked' : ''}>AI 워터마크</label><button id=go>이미지 생성 큐 추가</button></div></div>`;
+  },
+};
+function draw() {
+  document.querySelectorAll('body > [role=tab]').forEach(t => { t.setAttribute('aria-selected', t.textContent === state.provider); t.onclick = () => { state.clicks.push(t.textContent); state.provider = t.textContent; draw(); }; });
+  subs.innerHTML = TABS[state.provider].map(n => `<button role=tab aria-selected=${[state.sub, state.last].includes(n)}>${n}</button>`).join('');
+  subs.querySelectorAll('button').forEach(t => t.onclick = () => { state.clicks.push(t.textContent); state[/레이어|생성/.test(t.textContent) ? 'last' : 'sub'] = t.textContent; draw(); });
+  root.innerHTML = Object.keys(panels).map(name => `<div class=preserved-workspace ${name === state.provider ? '' : 'hidden'}>${panels[name]()}</div>`).join('');
+  const here = root.querySelector('.preserved-workspace:not([hidden])'), prompt = here.querySelector('.resizable-prompt-input');
+  prompt.onpaste = e => { e.preventDefault(); state.prompt = e.clipboardData.getData('text/plain'); show(); };
+  prompt.oninput = () => { state.prompt = prompt.value; };
+  here.querySelector('input[type=file]').onchange = async e => { const f = e.target.files[0], role = state.values['추가할 입력 역할']; state.files.push({name: f.name, size: f.size, url: URL.createObjectURL(f), role}); if (mode === '4') state.files.push(state.files[0]); draw(); };
+  here.querySelectorAll('[data-key]').forEach(el => el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => { state.values[el.dataset.key] = el.value; if (/모델|방식/.test(el.dataset.key)) draw(); }));
+  here.querySelector('#go').onclick = async () => { report('generate'); await fetch('/api/generation-jobs/rating-status'); fetch('/api/generation-jobs/form', {method: 'POST', body: '{}'}); };
+  here.querySelectorAll('li button,.generate-panel-body > button:not(#go)').forEach(b => b.onclick = () => report('generate'));
+  show();
+}
+function show() {
+  const here = root.querySelector('.preserved-workspace:not([hidden])'), prompt = here.querySelector('.resizable-prompt-input');
+  here.querySelectorAll('[data-key]').forEach(el => { el.value = state.values[el.dataset.key] ?? ''; });
+  if (prompt.tagName === 'TEXTAREA') prompt.value = state.prompt; else if (prompt.dataset.promptValue !== state.prompt) prompt.dataset.promptValue = prompt.textContent = state.prompt;
+}
+draw(); setInterval(() => { show(); report('state'); }, 50);
+</script>"""
+
+SD2, FALS = "dreamina-seedance-2-0-260128", "alibaba/happy-wan/"
+KLING = [
+    ("kling-v4", "reference_image", {"생성 방식": "omni", "해상도": "720p", "다이내믹 레인지": "sdr", "영상 길이 (초)": "7", "화면비": "9:16"}),
+    ("kling-v4-flash", None, {"생성 방식": "text", "해상도": "720p", "영상 길이 (초)": "7", "화면비": "9:16"}),
+    ("kling-v4-5-preview", "first_frame", {"생성 방식": "image", "해상도": "480p", "영상 길이 (초)": "7", "프롬프트 모드": "director"}),
+    (FALS + "image-to-video", "first_frame", {"Resolution": "1", "Aspect Ratio": "0", "Duration 형식": "0", "Duration": "7"}),
+    (FALS + "prime/reference-to-video", "reference_image", {"Resolution": "3", "Aspect Ratio": "6", "Duration 형식": "0", "Duration": "7"}),
+]
+SIZE = {"kling-v4-5-preview": "480p", FALS + "prime/reference-to-video": "4k"}
+
+
+@pytest.fixture
+def queue(fake_kt, monkeypatch, tmp_path):  # noqa: F811
+    monkeypatch.setattr(kt_submit, "folder", lambda account: tmp_path / "attempts")
+    jobs = {"jobs": [], "recent_terminal_jobs": []}
+    fake_kt.seen.update(page=PAGE, api={"/api/generation-jobs?limit=200": jobs, "/api/generation-jobs/rating-status": {}})
+
+    def submit(spec, job_type):
+        def post(path):
+            jobs["jobs"].append({"id": len(jobs["jobs"]) + 1, "status": "queued", "shot_id": 1, "model_id": spec.model, "job_type": job_type, "result_json": None, "result_version_ids": []})
+            return 200, {"id": len(jobs["jobs"]), "status": "queued"}
+        fake_kt.seen["post"] = post
+        return kt_submit.submit(spec, "local", lambda: None, extra=("--headless=new",))
+    fake_kt.submit, fake_kt.jobs = submit, jobs
+    return fake_kt
+
+
+def _url(shot=1):
+    return f"{kt_window.KT_ORIGIN}/projects/{shot}/sequences/1/shots/1"
+
+
+@pytest.mark.parametrize(("model", "role", "want"), KLING)
+def test_video_models_are_filled_and_registered_once(queue, model, role, want):
+    ratio = "adaptive" if role == "first_frame" else "9:16"
+    spec = kt_window.KtFill(url=_url(), model=model, ratio=ratio, duration=7, resolution=SIZE.get(model, "720p"), prompt="노을\n둘째", image_role=role or "reference_image", image=_png() if role else None)
+    queue.fill(spec)
+    end = time.monotonic() + 3
+    while len(_settled(queue, prompt="노을\n둘째")["files"]) != bool(role) and time.monotonic() < end:  # 화면 상태는 조금 늦게 온다
+        time.sleep(0.02)
+    got = queue.seen["state"]
+    assert {key: got["values"].get(key) for key in want} == want and queue.seen["generate"] == 0
+    assert [(one["name"].startswith("mvhub-"), one["size"]) for one in got["files"]] == ([(True, len(_png()))] if role else [])
+    if model.startswith("kling") and role:
+        assert got["files"][0]["role"] == role
+    first = queue.submit(spec, "image-to-video")
+    assert (first["state"], first["job_id"]) == ("accepted", 1)
+    assert queue.submit(spec, "image-to-video")["existing"] is True and len(queue.jobs["jobs"]) == 1
+    # 영상의 결과는 목록이 아니라 하나로 온다
+    queue.jobs["jobs"][0].update(status="succeeded", result_json={"id": 6, "generation_params": {"generation_job_id": 1}}, result_version_ids=[6])
+    assert kt_submit.look("local", first["id"])["state"] == "done"
+
+
+def test_numbered_choices_are_picked_by_the_words_on_screen(queue, monkeypatch):
+    real = kt_window._Tab.until
+    monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real(self, code, min(seconds, 2), done, *args))
+    with pytest.raises(kt_window.KtFillError, match="720p"):  # 번호 1 의 뜻이 바뀐 화면
+        queue.fill(kt_window.KtFill(url=_url(5), model=FALS + "image-to-video", ratio="adaptive", duration=7, resolution="720p", prompt="가", image_role="first_frame", image=_png()))
+    assert queue.seen["generate"] == 0
+
+
+def test_seedream_picks_its_tab_size_and_registers(queue):
+    base = dict(model="dola-seedream-5-5-261028", format="png", background="auto", prompt="【Image 1】 노을", image=_png())
+    spec = kt_window.KtImageFill(url=_url(2), ratio="16:9", resolution="4K", **base)
+    assert queue.submit(spec, "text-to-image")["state"] == "accepted" and queue.seen["generate"] == 1
+    got = _settled(queue, prompt=spec.prompt)
+    assert got["clicks"] == ["Seedream", "생성·편집"]
+    assert {key: got["values"][key] for key in ("크기 방식", "해상도", "파일 형식", "배경")} == {"크기 방식": "tier", "해상도": "3840x2160", "파일 형식": "png", "배경": "auto"}
+    for shot, reason in [(3, "남은 값"), (4, "이미지를 받지 않음")]:  # 워터마크가 켜져 있음, 그림이 둘
+        with pytest.raises(kt_window.KtFillError, match=reason):
+            queue.fill(kt_window.KtImageFill(url=_url(shot), ratio="auto", resolution="2K", **base))
+    assert queue.seen["generate"] == 1
+
+
+def test_seedance_registers_with_its_own_button(queue):
+    from test_kt_fill import PAGE as SEEDANCE
+    queue.seen["page"] = SEEDANCE.replace("go.onclick = () => report('generate');", "go.onclick = async () => { report('generate'); await fetch('/api/generation-jobs/rating-status'); fetch('/api/generation-jobs/form', {method: 'POST', body: '{}'}); };")
+    spec = queue.spec(model=SD2)
+    assert queue.submit(spec, "image-to-video")["state"] == "accepted"
+    assert (queue.seen["generate"], len(queue.jobs["jobs"]), _settled(queue, model=SD2)["model"]) == (1, 1, SD2)
+
+
+# ── 라우터 — 모델마다 받는 값 ──
+@pytest.mark.parametrize(("change", "picture", "ok"), [
+    ({"model": SD2, "duration": 15}, True, True), ({"model": SD2, "duration": 16}, True, False),
+    ({"model": "kling-v4-5-preview", "image_role": "first_frame", "duration": 42, "ratio": "adaptive"}, True, True), ({"model": "kling-v4-5-preview", "image_role": "first_frame"}, True, False), ({"model": "kling-v4-5-preview"}, True, False), ({"model": "kling-v4-5-preview"}, False, True),
+    ({"model": "kling-v4", "ratio": "4:3", "resolution": "1080p"}, False, False), ({"model": "kling-v4", "resolution": "1080p"}, "webp", False),
+    ({"model": FALS + "image-to-video", "image_role": "first_frame", "ratio": "adaptive"}, True, True), ({"model": FALS + "image-to-video"}, True, False),
+    ({"model": FALS + "reference-to-video"}, False, False), ({"model": FALS + "reference-to-video", "prompt": ""}, True, False), ({"model": FALS + "reference-to-video", "resolution": "4k"}, True, False),
+    ({"model": "alibaba/happy-wan/us/prime/reference-to-video"}, True, False),
+])
+def test_route_checks_each_video_model(api, monkeypatch, change, picture, ok):  # noqa: F811
+    monkeypatch.setattr(kt_catalog, "check", lambda spec: None)
+    raw = _png()
+    if picture == "webp":
+        out = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(out, "WEBP")
+        raw = out.getvalue()
+    got = api.post({**VIDEO, **change}, image=("a", raw, "image/png") if picture else None)
+    assert (got.status_code, len(api.calls)) == ((200, 1) if ok else (422, 0))
+
+
+@pytest.mark.parametrize(("change", "picture", "ok"), [
+    ({}, True, True), ({}, False, True), ({"resolution": "4K", "ratio": "9:16"}, False, True), ({"resolution": "4K"}, False, False), ({"ratio": "16:9"}, False, False),
+    ({"model": "gemini-nano-banana-3", "resolution": "1K"}, False, True), ({"model": "gemini-nano-banana-3", "resolution": "1K"}, True, False),
+])
+def test_route_checks_each_image_model(api, monkeypatch, change, picture, ok):  # noqa: F811
+    monkeypatch.setattr(kt_catalog, "check", lambda spec: None)
+    spec = {"kind": "image", "url": VIDEO["url"], "model": "dola-seedream-5-5-261028", "ratio": "auto", "resolution": "2K", "format": "png", "background": "auto", "prompt": "노을", **change}
+    assert (api.post(spec, image=("a", _png(), "image/png") if picture else None).status_code == 200) == ok
+
+
+def test_role_without_a_picture_is_the_same_request(api, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(kt_catalog, "check", lambda spec: None)
+    for role in ("first_frame", "reference_image"):
+        assert api.post({**VIDEO, "model": "kling-v4", "resolution": "720p", "image_role": role}).status_code == 200
+    assert len({kt_submit._fingerprint(spec) for spec, _account in api.calls}) == 1
+
+
+def test_model_list_check_uses_the_size_kt_shows(fake_kt):  # noqa: F811
+    model = {"id": "dola-seedream-5-5-261028", "supported_aspect_ratios": None, "supported_resolutions": ["2K", "3840x2160"]}
+    fake_kt.seen["api"] = {"/api/generate/models?category=text-to-image": [model]}
+    spec = lambda ratio, size: kt_window.KtImageFill(url=_url(), model=model["id"], ratio=ratio, resolution=size, format="png", background="auto", prompt="가")  # noqa: E731
+    kt_catalog.check(spec("16:9", "4K"))
+    with pytest.raises(kt_window.KtFillError, match="비율이나 해상도"):
+        kt_catalog.check(spec("9:16", "4K"))
+    fake_kt.seen["api"] = {"/api/generate/models?category=image-to-video": [{"id": FALS + "image-to-video", "supported_aspect_ratios": None, "supported_resolutions": ["720p"]}]}
+    kt_catalog.check(kt_window.KtFill(url=_url(), model=FALS + "image-to-video", ratio="adaptive", duration=7, resolution="720p", prompt="가", image_role="first_frame", image=_png()))
+
+
+def test_every_model_has_a_button_and_no_screen_code_mentions_it():
+    for screen in kt_screens.SCREENS.values():
+        assert kt_submit._BUTTONS[screen.category if screen.name == "nano" else screen.name]
+        assert "생성 큐 추가" not in screen.page and "비디오 생성" not in screen.page

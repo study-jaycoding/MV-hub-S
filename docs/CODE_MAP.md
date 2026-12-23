@@ -327,7 +327,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | PM 대시보드 숫자·크레딧 표기 | `components/manage/WorkspaceUsageDashboard.tsx`, `lib/formatCredits.ts` | `repo/manage_credit_plan.py`, `routers/manage.py` | 크레딧은 소수 보존(반올림 금지) |
 | 어셋/생성물 썸네일 | `components/MediaThumbnail.tsx` | `services/thumbs.py`, `routers/library.py`(media-thumb) | |
 | ComfyUI 실행(로컬/Cloud) | `lib/useSceneComfyExecution.ts`, `components/scene/cards/ComfyCard.tsx` | `routers/comfy.py`, `services/comfy_client.py`, `services/comfy_run_keys.py`(실행 요청표 접수 장부 — 다시 보낸 같은 요청은 처음 작업을 돌려준다, Jay 결정 2A) | |
-| KT 노드(모의 — KT 에 연결하지 않음) | `lib/sceneKt.ts`(입력 규칙·모의 상태), `components/scene/cards/KtCard.tsx` | 없음 | |
+| KT 노드 | `lib/sceneKt.ts`(입력 규칙·모의 상태), `lib/ktApi.ts`(허브 요청), `components/scene/cards/KtCard.tsx` | `routers/kt.py`, `services/kt_window.py`, `services/kt_screens.py`, `services/kt_catalog.py`, `services/kt_submit.py` | |
 | 팀 Comfy 키(관리자가 서버에 한 번 등록) | `components/settings/ComfyConnectionSection.tsx`(키 출처 라디오·'지금 쓰는 키' 줄) | `routers/comfy_team_key.py`, `services/comfy_team_key.py`, `routers/comfy.py _raw_settings`(team 이면 받은 키) · 관리 창 `tools/server_console/comfy_key.py`·`ui.py` 'Comfy 키' | 실행 지문 v2 = 로컬은 종류+전체 주소(키 해시 없음) — 키 교체가 옛 실행 회수를 막지 않게. Cloud 는 v1 그대로 |
 | Slack 코멘트 DM·계정 연결·로컬 열기 | `components/settings/SlackNotificationSection.tsx`, `lib/useSlackSettings.ts`, `lib/slackApi.ts`, `lib/useOpenGeneration.ts`(앱 창이 먼저 받음 — 일반 탭은 0.5초 늦게, 허브가 알려 준 남은 시간 안에서만 연다), `lib/commentHighlight.ts`(열고 온 코멘트 3번 깜빡임) | `routers/slack.py`, `routers/open_generation.py`, `services/open_link.py`, `services/app_windows.py`(`find_marked`·`lift_marked` — 연 창을 찾아 올림, 옛 `raise_marked` 유지), `services/slack_client.py`, `services/slack_link.py`, `services/slack_notify.py`, `repo/slack_notifications.py`, `db_slack.py`, `tools/server_console/slack.py` | [설계·구현 기록](status/Slack알림_2026-11-05.md). 이름표 없는 추가 표, 실제 전송은 서버 또는 제한된 시험 모드만. 복원·사본 정제는 같은 기록 참조. 작업자는 공개 생성물 코멘트 저장·휴지통 복원·번들 수신(일부 성공 포함)·계정 연결·설정 변경 때 깨어난다. 유휴 시 쓰기 잠금 없이 다음 처리 시각까지 최대 60초 대기하며, 같은 DB 문맥·풀 세대·설정 원문에서만 복호화 결과를 재사용한다. |
 | 완료본 저장 · 편집 저장 | `components/manage/ExportView.tsx`·`components/manage/EditFinalDialog.tsx`·`lib/manageApi.ts`·`lib/resolveUsage.ts` | `routers/resolve_integration.py`의 `POST /api/resolve/edit-final/preview`·`POST /api/resolve/edit-final`, `routers/share.py`의 `GET /api/share/edit-finals`·`edit_finalize`·`edit_release`, `routers/manage.py`의 `save-finals`·`POST /save-finals/reveal` | [2단계 설계](status/다빈치사용_편집저장_2026-12-22.md) · PC가 타임라인과 렌더 폴더를 재확인하고 서버가 전역·프로젝트 역할과 항목별 범위·상태·버전을 재검사한다. [편집 저장](status/편집저장_최종파일까지_2026-12-23.md)은 같은 컷의 이전 최종을 선택해 공유로 돌리고 최종 지정에 성공한 키만 최종 저장에 넘긴다. |
@@ -353,6 +353,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | 크레딧 풀·그룹 한도 설정 | `components/manage/CreditPoolSection.tsx`, `CreditPlanFields.tsx` | `routers/manage.py`(`/api/manage/credit-plan*` — 권한·API 계약), `repo/manage_credit_plan.py` | |
 | 그룹 한도 방식·사람별 몫·정기 충전 손 입력 | `components/manage/MemberTable.tsx`, `CreditPoolSection.tsx`, `lib/memberTable.ts` | `repo/manage_credit_plan.py`(`_group_quota`·`_effective_quota`·`save_settings`), `routers/manage.py` | [할당 규칙](CREDIT_QUOTA_DESIGN.md) · `quota` 생략 시 유지, 공유 중 직접 할당은 계산에서 제외 |
 | 추가 크레딧 용도 | `components/manage/MemberTable.tsx`, `lib/manageApi.ts`(`saveTopup`) | `routers/manage.py`의 단건 POST, `repo/manage_credit_topup.py` | `backend/tests/test_credit_topup_use.py` · 풀 원금과 기간별 추가분을 구분한다 |
+| 크레딧 기록의 확인 필요·정기·제외 | `components/manage/MemberTable.tsx`, `lib/manageApi.ts`(`saveReceipt`) | `repo/manage_member_table.py`(`receipts=1`), `repo/manage_credit_receipt.py`, `routers/manage.py`(`POST /api/manage/credit-plan/{workspace_id}/receipts`) | `backend/tests/test_credit_receipt.py` · 후보는 잔액 관측으로 다시 계산한다. 추가 확인 후 원금을 지워도 결정은 남는다 |
 | 관리 표(멤버·그룹·프로젝트 참여를 표에서 고치기) | `components/manage/MemberTable.tsx`, `lib/memberTable.ts` | `routers/manage.py`(`GET /api/manage/member-table`), `repo/manage_member_table.py` | 표에는 자기만의 쓰기 API 가 없다 — 칸마다 기존 API(`PUT credit-plan`·`PATCH/DELETE projects/{pid}/members`). 그룹 저장은 **받은 그룹을 전부** 되보내야 한다(빠진 그룹은 서버가 지운다). 가입·등급 칸은 서버의 마지막 admin 보호가 들어갈 때까지 보기만. 설계 `docs/MEMBER_TABLE_DESIGN.md` |
 | 워크스페이스 콘솔(서브스페이스 — 대시보드 '워크스페이스' 단추, 메인·서브) | `components/manage/console/WorkspaceConsole.tsx`(목록·메인 조율·만들기), `ConsoleSubView.tsx`(그룹·크레딧·참가자), `lib/workspaceConsole.ts`(`topupAddBody`) | `routers/workspace_console.py`(`/api/manage/console/*`), `repo/workspace_console.py`(시드·연결·메인 최초 지정(바꾸지 않음)·개요), `repo/console_guard.py`(보호 판정) | 설계 `docs/WORKSPACE_CONSOLE_DESIGN.md` · 앱은 힉스필드 워크스페이스를 **못 만든다** — '만들기'=보고된 것을 서브로 연결. 손 편집은 `PUT credit-plan`, 서브 참가자 맞춤은 `services/hf_workspace_members.py`가 로컬에서 읽고 `POST /console/workspaces/{workspace_id}/hf-sync`와 `repo/hf_roster_sync.py`에서 처리한다 |
 | 알림 센터(코멘트·업데이트 공지) | `components/NotificationCenter.tsx` | `routers/notifications.py`, `routers/update_notices.py` | |
@@ -494,8 +495,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 별도 창(Assets·관리)을 앱 창 위로 올리기는 `routers/app_windows.py`(약 30줄)의 `POST /api/app-windows/raise`(1개) — 이 PC 요청만, 윈도우·팀 서버 아님일 때만 올린다(아니면 0).
 `_LOCAL_PREFIXES` 와 라이브러리 변경 알림 제외에 둔다. 창 찾기·올리기는 `services/app_windows.py`, 부르는 쪽은 `lib/popupWindows.ts`(앱을 떠났다 앱 창으로 돌아올 때만). 기록 [별도창 앞으로](status/별도창_앞으로_2026-10-26.md).
 
-캔버스 KT 노드의 KT 입력은 `routers/kt.py` 의 `POST /api/app-windows/kt-fill`(1개) — 이 PC 요청만, 화면 계정 대조, 값·이미지 재검사. 창과 칸 채우기는 `services/kt_window.py`, 부르는 쪽은 `lib/ktApi.ts`.
-허브 표식 `kt_fill_v1` 이 없으면 화면이 보내지 않는다. 생성 단추는 누르지 않는다. 기록 [KT 입력](status/캔버스_KT입력_2026-12-23.md).
+캔버스 KT 노드의 KT 입력은 `routers/kt.py` 의 `POST /api/app-windows/kt-fill`, 샷·모델 목록은 `GET /api/app-windows/kt-catalog`, 생성 큐 등록은 `POST /api/app-windows/kt-submit`·`GET /api/app-windows/kt-attempts/{id}`(기본 꺼짐, `CONTENT_HUB_KT_SUBMIT=1`) — 이 PC 요청만, 화면 계정 대조, 값·이미지 재검사. 창과 칸 채우기는 `services/kt_window.py`, 모델마다 다른 화면은 `services/kt_screens.py`, 부르는 쪽은 `lib/ktApi.ts`.
+허브 표식 `kt_fill_v1`(Seedance 2.5 말고 다른 모델과 목록은 `kt_fill_image_v1`)이 없으면 화면이 보내지 않는다. `kt-fill` 은 생성 단추를 누르지 않는다. 누르는 곳은 `services/kt_submit.py` 하나다. 기록 [KT 입력](status/캔버스_KT입력_2026-12-23.md) · [KT 노드 v2](status/캔버스_KT노드_v2_2026-12-23.md).
 
 | 파일 | URL·라우트 수 | 한 줄 책임 | 프록시 위임 |
 |---|---|---|---|
@@ -607,8 +608,9 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `manage_tasks.py` | 1297 | 작업 조회·자동 폴더 작업·담당자 배정·CRUD·순서·배치삭제 | `manage.list_tasks`·`sync_folder_tasks` |
 | `manage_schema.py` | 733 | 사이드카 테이블·멱등 마이그레이션 경계(모든 manage 모듈이 먼저 부름) | `ensure_manage_schema` |
 | `hf_roster_sync.py` | 278 | 서브의 힉스필드 명단 대조·그룹 짝 선택·변경 확인·숨김과 복귀를 크레딧 배정과 함께 저장 | `hf_roster_sync.calculate_diff`·`sync_roster` |
-| `manage_credit_plan.py` | 1331 | 크레딧 풀·그룹 한도 방식·기간별 잔여·대시보드 | `get_settings`·`plan_view`·`save_topup` |
-| `manage_credit_topup.py` | 170 | 추가 충전 원금·개인과 공유 배분·영구 종료·전체 저장 보호 | `read_shares`·`write_one`·`write_list`·`end_changed` |
+| `manage_credit_plan.py` | 1388 | 크레딧 풀·그룹 한도 방식·기간별 잔여·대시보드·충전 결정 트랜잭션 | `get_settings`·`plan_view`·`save_topup`·`save_receipt` |
+| `manage_credit_receipt.py` | 207 | 메인·서브 잔액 비교, 중복과 손 기록 대조, 확인·제외 결정 | `observations`·`read`·`write` |
+| `manage_credit_topup.py` | 199 | 추가 충전 원금·개인과 공유 배분·기록 전용·영구 종료·전체 저장 보호 | `read_shares`·`write_one`·`write_list`·`end_changed` |
 | `manage_member_table.py` | 133 | 관리 표 읽기 — 계정(이메일) 한 줄에 그룹·프로젝트 역할·HF 플랜·사용량 조인. **쓰기 없음**. uid 없는·어긋난 계정은 `project_lock` | `member_table` |
 | `workspace_console.py` | 616 | 워크스페이스 콘솔(서브스페이스) — 메인 1·서브 N 표식(`workspace_console` 표), 첫 사용 시드(MILLIONVOLT), 연결·내리기·메인 최초 지정(한 번 정하면 바꾸지 않음 — 409, 등록부에서 사라지면 `main_orphan`), 메인 조율 개요(서브마다 `plan_view` 숫자만) | `workspace_console.overview`·`link_sub`·`set_main` |
 | `console_guard.py` | 43 | 서브스페이스 보호 판정 잎 모듈 — 전환 표식·상태 짝·`managed_sub`·`guard_project_change`·`ConsoleManaged`. 다른 repo 를 import 하지 않아 크레딧 계획·프로젝트·신원 모듈과의 import 순환을 끊는다(`workspace_console` 이 재노출) | `managed_sub`·`guard_project_change` |
@@ -771,7 +773,10 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `clean_feed_session.py`(약 1000줄) | 클린 피드 세션(허브당 하나) — 앱(main)·피드 창(feed) WS 중계(역할별 글 종류·최신만 대기·key 순서·보내기 1초 시한·보임 때 재동기 번호) · 계정 세대값·식별값이 open 때와 다르면 영구 종료(사유 32개 기억) · 장면의 같은 출처 미디어 주소에 번호 → 로컬 파일 직접 또는 서버 보존본만 세션 계정(pin)으로 중계 · 크롬을 띄우자마자 등록·응답(창 찾기는 `arm` 뒤 창 스레드 — 늦은 실패 `window-not-found`·`wrong-monitor` 는 세션 종료 사유) · 끝난 세션의 창을 대기 창으로 두는 대기 기록(`Standby` reserved→ready→assigned→delivered · 일회용 토큰은 피드 연결로만 · 대기 WS 에 `assign` 한 번 · 다시 쓴 창은 새 피드 ready 전엔 안 보임·3초) | `routers/clean_feed` |
 | `clean_feed_window.py`(약 690줄) | 클린 피드 창(윈도우 전용 ctypes) — 전용 프로필 키오스크 크롬을 멈춘 채 만들어 허브 Job 에 넣고 재개 · 두 단계(띄우기 → 허브의 `arm` 뒤 제목 창 찾기·맞춤·고른 모니터 = 나온 모니터·초점 되돌림, 창 탐색 중엔 0.02초 폴링) · 앱 active 또는 맨 앞이 피드일 때만 TOPMOST 보임, 아니면 숨김(0.15초 거둠) · 사람이 닫음 감지 · 대기 창(`release` 로 숨김 → `open(reuse=)` 로 숨긴 채 새 세션 · `ready` 뒤 보임 · 10분). Win32 호출과 폴링은 **전용 스레드 하나**에서만 | `clean_feed_session` |
 | `app_windows.py`(약 150줄) | 별도 창을 앱 창 위로(윈도우 전용 ctypes) — 맨 앞 창(제목 = 앱 창 제목)과 같은 프로세스의, 제목이 별도 창 제목(뒤 ` - Chrome` 허용)인 보이는·최소화 안 된 창을 아래 것부터 TOPMOST → NOTOPMOST(NOACTIVATE·ASYNC — 초점은 앱 창 그대로). 다른 프로세스의 HWND_TOP 은 맨 앞 창 밑에 놓여 못 쓴다(실측). `bring_forward` = 백엔드가 띄운 MV Board 창을 앞으로·초점(앞창 잠금이면 AttachThreadInput, 안 되면 위로만, 그새 다른 창으로 갔으면 안 건드림) — [기록](status/보드탭_앞으로_2026-12-15.md) | `routers/app_windows`, `mvboard_install.bring_board_forward` |
-| `kt_window.py` | KT 입력(윈도우 전용) — 계정마다 전용 크롬 창 하나를 띄우거나 다시 써서 KT 샷 화면의 Seedance 칸을 채우고 다시 읽어 비교한다. 한 번에 하나, 전체 75초. 생성 단추는 찾지도 누르지도 않는다 — [기록](status/캔버스_KT입력_2026-12-23.md) | `routers/kt` |
+| `kt_window.py` | KT 입력(윈도우 전용) — 계정마다 전용 크롬 창 하나를 띄우거나 다시 써서 KT 샷 화면에서 모델에 맞는 칸을 채우고 다시 읽어 비교한다. 한 번에 하나, 전체 75초. 생성 단추는 찾지도 누르지도 않는다 — [기록](status/캔버스_KT입력_2026-12-23.md) | `routers/kt` |
+| `kt_screens.py` | KT 모델 표(화면·받는 값·역할)와 화면마다 칸을 찾고 채우는 JS. 화면의 `lib/sceneKt.ts` 표와 같아야 한다. 생성 단추는 모른다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `services/kt_window`, `services/kt_submit`, `services/kt_catalog`, `routers/kt` |
+| `kt_submit.py` | KT 이미지·영상 요청을 큐에 한 번만 등록하고 그 작업만 따라간다(기본 꺼짐). 기록 파일 이름 = 값의 지문. 모르면 다시 누르지 않는다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `routers/kt`, `routers/auth`(표식) |
+| `kt_catalog.py` | KT 의 샷 이름·모델 목록 읽기(GET 만, 로그인 없음)와 채우기 직전 재확인 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `routers/kt` |
 | `final_export.py` | 폴더 저장과 완료 탭의 대상 판정 — 종류 `final`(최종) · `shared`(공유 중·최종 아님, 보류 포함). 두 집합은 겹치지 않는다. 완료 탭의 비교·업데이트·미러는 최종만 다룬다 | `manage` |
 | `export_names.py` | 파일 이름 규칙과 렌더 폴더의 이름 장부. **v2(2026-10-13, `docs/EXPORT_SYNC_DESIGN.md` §7)** = `<프로젝트>_<폴더 마디>_<work\|share\|fin\|davinci>_<작업자>_<번호>` · 장부 `_mvhub_sync/names2`(`NameBook2` — n·g·d·r 항목): 번호는 '컷 폴더 × 작업자' 한 줄에서 이름을 처음 받은 순서, 종류와 무관하게 생성물마다 하나. 열쇠는 `job_id`·`id` 둘(`Ident` — 적을 때 `id` 먼저, 찾을 때 `job_id` 먼저), 같은 생성물이 두 번호를 받으면 `r` 로 잇는다. `allocate` 는 쓰기 직전에 장부가 바뀌었는지 보고(`refresh`) 다시 읽는다. 이름 읽기는 `parse_v2`·`saved_shape`(비교·미러의 '저장본 꼴'). **v1(§6)** = `<폴더 마디>_<share\|fin\|davinci>_<번호>` · 장부 `names`(`NameBook`) — 이미 있는 옛 파일을 알아보는 데 계속 쓴다. 번호의 권위는 서버가 아니라 이 장부다. 확정은 덮어쓰지 않는 이름 바꾸기(`commit_new`) | `manage`(저장·비교)·`resolve_transfer`·`library`(다운로드 이름) |
 
@@ -1272,6 +1277,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneKeyboard.ts` | 순수 | 캔버스 키 의도(전체 선택 포함)·Escape 우선순위 |
 | `sceneNodeCatalog.ts` | 순수 | 새로 만들 수 있는 노드 단일 카탈로그 |
 | `sceneMedia.ts` | 순수 | 씬 레퍼런스 썸네일·미디어 종류 |
+| `textNodeRefs.ts` | 순수 | 텍스트 노드에 이은 그림의 번호(@image1) — 알약(TextCard)과 KT 노드가 같은 번호를 쓴다 |
 | `textNodeTokens.ts` | 순수+DOM | 텍스트 노드 @토큰 판정(보기·편집 공용) · 편집칸 알약 감싸기(이어진 번호만, 원래 글자 유지 — 생성창 promptEditor 와 달리 정규화 없음) · 캐럿 글자 위치 · @ 감지 |
 | `textEditHistory.ts` | 순수 | 텍스트 노드 편집칸의 되돌리기 기록(글자·캐럿) — 알약 교체가 브라우저 기록과 어긋나 따로 둔다 |
 | `sceneSet.ts` | 순수 | SET 태그·라이브러리/어셋 폴더 정규화·드래그 페이로드·SET List 표시 자료 |
@@ -1429,7 +1435,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `synchronizedVideos.ts` | 브라우저 | 비교 영상 재생·탐색 동기화 바인더 |
 | `commentPip.ts` | 브라우저 | 코멘트 창 '창 밖으로'(Jay 2026-11-10) — 크롬 떠 있는 작은 창(Document PiP)을 열고 앱 스타일을 옮긴다 · 문서에 창 하나를 묶음(`gen`·`asset`)이 쥐고 새 패널이 이어받는다(Assets 파일 전환) · '띄워서 보기' 기억(`ch.cmt.pip`) · 안전한 주소만. 그리기는 `common/CommentPanel`(createPortal) |
 | `popupWindows.ts` | 브라우저 | 임베드 창(에셋·관리) `window.open()`·재활성화 · 앱(앱 창·별도 창)을 떠났다 앱 창으로 돌아오면 허브에 별도 창 올리기(`/api/app-windows/raise`) · 떠 있는 캔버스 창의 신호·창 메모리 주고받기·닫힌 뒤 저장본을 다시 읽고 돌려주기 |
-| `ktApi.ts` | 브라우저 | KT 입력 요청 — 카드에 보이는 그림을 읽어 값과 함께 `/api/app-windows/kt-fill` 로 보낸다(옛 허브에는 안 보냄) |
+| `ktApi.ts` | 브라우저 | KT 입력 요청 — 카드에 보이는 그림을 읽어 값과 함께 `/api/app-windows/kt-fill` 로 보낸다(옛 허브에는 안 보냄). KT 샷·모델 목록 읽기와 30초 기억, 생성 큐 등록과 상태 묻기 |
 | `historyGraphLayout.ts` | 순수 | 계보 보드 노드 배치·간선·하이라이트 추적 |
 | `useHistoryBoardState.ts` | 훅 | 계보 보드 상태(App.tsx 추출) |
 | `appWindow.ts` | 브라우저+저장 | 앱 전용 창(`?appwin=1`) 감지 |

@@ -12,7 +12,7 @@ import type {
 import { withKstDerived } from "../components/manage/personalWork";
 import type { WorkspaceOption } from "../types";
 import { withKnownUse } from "./creditPlan";
-import type { CreditPlanSaveBody, CreditPlanSettings, CreditPlanView, MyModelPolicy, TopupSaveBody } from "./creditPlan";
+import type { CreditPlanSaveBody, CreditPlanSettings, CreditPlanView, MyModelPolicy, ReceiptSaveBody, TopupSaveBody } from "./creditPlan";
 import type { MemberTableData } from "./memberTable";
 import type { ConsoleOverview, HfSyncBody, HfSyncResult } from "./workspaceConsole";
 
@@ -80,6 +80,10 @@ export const manageApi = {
       method: "POST",
       body: jsonBody(body),
     }).then(withKnownUse),
+  saveReceipt: (workspaceId: string, body: ReceiptSaveBody) =>
+    jsonFetch<CreditPlanSettings>(`/api/manage/credit-plan/${pathPart(workspaceId)}/receipts`, {
+      method: "POST", body: jsonBody(body),
+    }).then(withKnownUse),
   // 워크스페이스 콘솔(서브스페이스 — 대시보드의 워크스페이스 판) — 메인·서브 표식과 조율 개요. 구서버는 404.
   consoleOverview: () => jsonFetch<ConsoleOverview>("/api/manage/console/overview"),
   syncHfRoster: (workspaceId: string, body: HfSyncBody) =>
@@ -108,8 +112,8 @@ export const manageApi = {
     }),
   // 본인 그룹이 쓸 수 있는 모델(생성 창·캔버스 모델 노드가 모델 목록을 거를 때) — 매니저도 본인 이메일 기준. 구서버는 404.
   // 관리 표 — 계정 한 줄에 등급·그룹·프로젝트 참여·보고된 사실(서버 조인). 구서버는 404.
-  memberTable: (workspaceId?: string) =>
-    jsonFetch<MemberTableData>(withQuery("/api/manage/member-table", { workspace_id: workspaceId }))
+  memberTable: (workspaceId?: string, receipts = false) =>
+    jsonFetch<MemberTableData>(withQuery("/api/manage/member-table", { workspace_id: workspaceId, receipts: receipts ? 1 : undefined }))
       .then((table) => (table.credit ? { ...table, credit: withKnownUse(table.credit) } : table)),
   creditPlanMyModels: (workspaceId: string) =>
     jsonFetch<MyModelPolicy>(withQuery("/api/manage/credit-plan/my-models", { workspace_id: workspaceId })),

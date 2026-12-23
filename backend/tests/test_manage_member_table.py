@@ -117,6 +117,21 @@ class MemberTableTests(unittest.TestCase):
         b = {r["email"]: r for r in table_repo.member_table("ws1", with_credit=True)["rows"]}["b@x"]
         self.assertEqual((b["uid"], b["project_editable"], b["project_lock"]), ("u_b", False, "uid_conflict"))
 
+    def test_project_only_and_hidden_accounts_cannot_be_record_only_targets(self) -> None:
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO workspace_console(workspace_id,tier) VALUES('ws1','sub')")
+        data = table_repo.member_table("ws1", with_credit=True, include_receipts=True)
+        self.assertIn("d@x", {r["email"] for r in data["rows"]})
+        members = {m["email"]: m for m in data["credit"]["members"]}
+        self.assertNotIn("d@x", members)
+        self.assertFalse(members["h@x"]["topup_record_only"])
+        self.assertTrue(members["c@x"]["topup_record_only"])
+        for email in ("d@x", "h@x"):
+            entry = dict(action="add", revision=self.revision, id="f" * 32, day=data["credit"]["today"],
+                         credits=100, note=None, use=dict(kind="member", email=email), expect_record_only=True)
+            with self.assertRaises(ValueError):
+                plan_repo.save_topup("ws1", entry, "editor")
+
     def test_hidden_project_only_account_stays_out_of_this_workspace(self) -> None:
         with db.get_connection() as conn:
             conn.execute("INSERT INTO workspace_hf_member(workspace_id, account_email, hidden_at) "

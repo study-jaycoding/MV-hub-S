@@ -1,0 +1,204 @@
+// @vitest-environment jsdom
+// KT 생성 큐 등록(기본 꺼짐) — 기록 docs/status/캔버스_KT노드_v2_2026-12-23.md
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { KtCard } from "../src/components/scene/cards/KtCard";
+import { setAccountScope } from "../src/lib/accountScope";
+import { setHubFeatures } from "../src/lib/hubFeatures";
+import type { SceneCard, SceneCardKind, SceneEdge } from "../src/lib/scenes";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const SHOT = "http://10.44.12.1:8080/projects/3/sequences/3/shots/3";
+const ALL = ["kt_fill_v1", "kt_fill_image_v1", "kt_submit_v1"];
+const at = (id: string, kind: SceneCardKind, extra: Partial<SceneCard> = {}): SceneCard => ({ id, kind, x: 0, y: 0, ...extra });
+const link = (from: string, to: string): SceneEdge => ({ id: from + ">" + to, from, to });
+const EDGES = [link("r1", "kt1"), link("r1", "t1"), link("t1", "kt1"), link("m1", "kt1")];
+const catalog = { shots: [{ url: SHOT, label: "MV · sq_001 · c_001" }], models: [{ id: "gemini-nano-banana-3:i2i", blocked: false, ratios: ["16:9"], resolutions: ["1K"] },
+  ...["dreamina-seedance-2-5-260628", "kling-v4"].map(id => ({ id, blocked: false, ratios: [], resolutions: [] }))] };
+
+let host: HTMLDivElement, root: Root, scene = 0;
+let submit: () => Promise<Response>, attempt: () => Response;
+let picture = "png", pictures = 0, slow: Promise<void> | undefined;
+const sent: FormData[] = [], asked: string[] = [], listed: string[] = [];
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  sent.length = asked.length = listed.length = 0;
+  picture = "png"; pictures = 0; slow = undefined;
+  submit = async () => new Response(JSON.stringify({ state: "accepted", id: "a-1", job_id: 10, existing: false }));
+  attempt = () => new Response(JSON.stringify({ state: "accepted", id: "a-1" }));
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/app-windows/kt-catalog") listed.push(url);
+    if (url === "/api/app-windows/kt-catalog") return new Response(JSON.stringify(catalog));
+    if (url === "/api/app-windows/kt-submit") { sent.push(init!.body as FormData); return submit(); }
+    if (url.startsWith("/api/app-windows/kt-attempts/")) { asked.push(url); return attempt(); }
+    if (url.startsWith("/api/app-windows/")) throw new Error("다른 요청: " + url);
+    pictures++;
+    await slow;
+    return new Response(picture);
+  }));
+  setHubFeatures(ALL);
+  scene++;
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); setHubFeatures([]); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise(done => setTimeout(done, 0)); });
+const draw = async (model = "nano_banana_3", targetId = SHOT, pictured = true) => {
+  const cards = [at("kt1", "kt", { w: 200, h: 154, ktCfg: { targetId } }), at("r1", "reference", { refs: [{ file_path: "/media/a.png", type: "image", name: "a" }] }),
+    at("t1", "text", { text: model === "nano_banana_3" ? "@image1 노을" : "노을" }), at("m1", "model", { modelCfg: { model, modelName: model, params: {} } as never })];
+  const edges = model === "nano_banana_3" ? EDGES : EDGES.filter(edge => edge.to !== "t1" && (pictured || edge.from !== "r1"));
+  act(() => root.render(<KtCard card={cards[0]} sceneId={"submit" + scene} cardsById={new Map(cards.map(card => [card.id, card]))} edges={edges} laneDelta={() => 0} open onConfig={() => {}} />));
+  await settle();
+};
+const button = (name: string) => [...document.querySelectorAll("button")].find(item => item.textContent === name) as HTMLButtonElement;
+const press = async (name: string) => { act(() => button(name).click()); await settle(); };
+const request = async () => { await press("KT 생성"); await press("생성 요청"); };
+const tick = async () => { act(() => { vi.advanceTimersByTime(5000); }); await settle(); };
+
+it("허브가 켰을 때만 열린다", async () => {
+  setHubFeatures(ALL.slice(0, 2));
+  await draw();
+  expect(button("KT 생성").disabled).toBe(true);
+  setHubFeatures(ALL);
+  await draw("seedance_2_5");
+  expect(button("KT 생성").disabled).toBe(false);
+  await draw();
+  expect(button("KT 생성").disabled).toBe(false);
+});
+
+it("영상도 확인 창을 거쳐 보낸다. 이은 그림이 없으면 글만 보낸다", async () => {
+  await draw("seedance_2_5");
+  await request();
+  expect(JSON.parse(sent[0].get("spec") as string)).toMatchObject({ model: "dreamina-seedance-2-5-260628", duration: 5, image_role: "reference_image" });
+  expect((sent[0].get("image") as Blob).size).toBe(3);
+  await draw("kling4_0", SHOT, false);
+  await request();
+  expect(JSON.parse(sent[1].get("spec") as string)).toMatchObject({ model: "kling-v4", prompt: "노을", ratio: "adaptive", resolution: "720p" });
+  expect([sent[1].get("image"), sent.length, pictures]).toEqual([null, 2, 1]);
+  expect(host.textContent).toContain("KT 큐에 등록됨");
+});
+
+it("확인 창에서 누른 뒤에만 한 번 보내고, 그 번호로만 따라가 완료를 보인다", async () => {
+  await draw();
+  await press("KT 생성");
+  expect(document.body.textContent).toContain("KT 큐에 한 번만 등록합니다. 비용이 들 수 있습니다.");
+  expect(document.body.textContent).not.toContain("(모의)");
+  await press("취소");
+  expect(sent).toHaveLength(0);
+  await press("KT 생성");
+  const go = button("생성 요청");
+  act(() => { go.click(); go.click(); });
+  await settle();
+  expect(sent).toHaveLength(1);
+  expect(JSON.parse(sent[0].get("spec") as string)).toMatchObject({ kind: "image", url: SHOT, prompt: "【Image 1】 노을" });
+  expect(sent[0].get("again")).toBeNull();
+  expect(host.textContent).toContain("KT 큐에 등록됨");
+  expect(host.querySelector("a.scene-kt-open")?.getAttribute("href")).toBe(SHOT);
+  await tick();
+  expect(host.textContent).toContain("KT 큐에 등록됨");
+  attempt = () => new Response("{}", { status: 502 }); // 못 읽으면 그대로 둔다
+  await tick();
+  expect(host.textContent).toContain("KT 큐에 등록됨");
+  attempt = () => new Response(JSON.stringify({ state: "done", id: "a-1" }));
+  await tick();
+  expect(host.textContent).toContain("KT에서 완료");
+  expect(new Set(asked)).toEqual(new Set(["/api/app-windows/kt-attempts/a-1"]));
+  const count = asked.length;
+  await tick();
+  expect(asked).toHaveLength(count);
+  // 같은 값을 다시 — 확인 창이 '한 번 더'라고 말하고, 앞 번호를 함께 보낸다
+  await press("KT 생성");
+  expect(document.body.textContent).toContain("한 번 더 등록합니다");
+  await press("생성 요청");
+  expect(sent[1].get("again")).toBe("a-1");
+});
+
+it.each<[string, () => Promise<Response>]>([
+  ["답을 못 받음", () => Promise.reject(new TypeError("끊김"))],
+  ["허브 오류", async () => new Response("{}", { status: 500 })],
+  ["허브가 모른다고 함", async () => new Response(JSON.stringify({ state: "unknown", id: "a-1" }))],
+])("접수를 모르면 잠근다 — %s", async (_name, answer) => {
+  submit = answer;
+  await draw();
+  await request();
+  expect(host.textContent).toContain("접수됐는지 모름");
+  expect([button("KT 생성").disabled, button("KT 입력").disabled]).toEqual([true, true]);
+  await tick();
+  expect([sent.length, asked.length]).toEqual([1, 0]);
+});
+
+it("누르지 않았으면 까닭을 보이고 다시 할 수 있다. KT 에서 실패한 것은 다르게 적는다", async () => {
+  submit = async () => new Response(JSON.stringify({ state: "failed", note: "KT 화면에 남은 값이 있음" }));
+  await draw();
+  await request();
+  expect(host.textContent).toContain("KT 화면에 남은 값이 있음");
+  submit = async () => new Response(JSON.stringify({ detail: "이 허브에서는 KT 생성 요청이 꺼져 있음" }), { status: 409 });
+  await request();
+  expect(host.textContent).toContain("꺼져 있음");
+  submit = async () => new Response(JSON.stringify({ state: "failed", id: "a-1", existing: true }));
+  await request();
+  expect(host.textContent).toContain("KT에서 만들지 못함");
+  expect(sent.map(form => form.get("again"))).toEqual([null, null, null]);
+});
+
+it("확인 창을 연 때의 그림을 보낸다 — 그사이 파일이 바뀌어도", async () => {
+  await draw();
+  await press("KT 생성");
+  picture = "바뀐 그림";
+  await press("생성 요청");
+  const image = sent[0].get("image") as Blob;
+  expect(image.size).toBe(3);
+});
+
+it("확인 창을 연 뒤 계정이 바뀌면 앞 계정의 그림을 보내지 않는다", async () => {
+  await draw();
+  await press("KT 생성");
+  setAccountScope("other@test");
+  await press("생성 요청");
+  setAccountScope(null);
+  expect(sent).toHaveLength(0);
+});
+
+it("늦게 읽힌 그림이 취소했거나 값이 바뀐 확인 창을 다시 열지 않는다", async () => {
+  const hold = () => { let done!: () => void; slow = new Promise<void>(resolve => { done = resolve; }); return done; };
+  const opened = () => !!button("생성 요청");
+  await draw();
+  let release = hold();
+  await press("KT 생성");
+  await press("KT 생성");
+  expect([pictures, opened()]).toEqual([1, false]);
+  release(); await settle();
+  expect(opened()).toBe(true);
+  await press("취소");
+  await settle();
+  expect(opened()).toBe(false);
+  release = hold();
+  await press("KT 생성");
+  await draw("nano_banana_3", SHOT.replace("shots/3", "shots/4")); // 읽는 사이 샷이 바뀜
+  await draw(); // 되돌려도 앞서 시작한 읽기는 버린다
+  release(); await settle();
+  expect([opened(), sent.length]).toEqual([false, 0]);
+  await press("KT 생성");
+  expect(opened()).toBe(true);
+});
+
+it("한 번 더가 실패해도 앞서 등록한 작업은 계속 따라간다", async () => {
+  await draw();
+  await request();
+  submit = async () => new Response(JSON.stringify({ state: "failed", note: "KT 화면에 남은 값이 있음" }));
+  await request();
+  expect(sent[1].get("again")).toBe("a-1");
+  expect(host.textContent).toContain("KT 큐에 등록됨");
+  expect(host.textContent).toContain("KT 화면에 남은 값이 있음");
+  attempt = () => new Response(JSON.stringify({ state: "done", id: "a-1" }));
+  await tick();
+  expect(host.textContent).toContain("KT에서 완료");
+});
+
+it("모의 샷은 허브가 켜져 있어도 보내지 않고 목록도 읽지 않는다", async () => {
+  await draw("nano_banana_3", "mock-ok");
+  await request();
+  expect([sent.length, listed.length]).toEqual([0, 0]);
+});

@@ -104,6 +104,11 @@ export interface SceneKtCfg {
   ratio?: string;
   duration?: number;
   resolution?: string;
+  // 이미지 모델일 때 고른 값 — 영상 값과 섞지 않아야 모델을 되돌렸을 때 앞 값이 남는다
+  imageRatio?: string;
+  imageSize?: string;
+  format?: string;
+  background?: string;
 }
 
 // Comfy 노드 설정 — ComfyUI API 워크플로우 + 노출·조절 파라미터 스냅샷(씬에 저장).

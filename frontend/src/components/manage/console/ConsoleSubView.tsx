@@ -4,7 +4,8 @@ import { UsageBasis } from "../../common/UsageBasis";
 // 그룹·크레딧·참가자의 손 편집과 힉스필드 맞춤은 충돌 처리 방식이 다르다.
 import { useModalFocus } from "../../../lib/keyGate";
 import { useEscapeClose } from "../../../lib/useEscapeClose";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { formatCredits } from "../../../lib/formatCredits";
 import { formatBalanceAbsolute, formatBalanceTime, timestampMs } from "../../../lib/format";
 import { t, useT } from "../../../lib/i18n";
@@ -88,24 +89,76 @@ function RoleMenuBody({ roles, onSave, close }: { roles: string[]; onSave: (next
 }
 
 /** 알약을 누르면 뜨는 작은 메뉴(바깥을 누르면 닫힘). */
-function PillMenu({ trigger, disabled, children }: { trigger: React.ReactNode; disabled?: boolean; children: (close: () => void) => React.ReactNode }) {
+export function PillMenu({ trigger, disabled, children, portal = false, label }: {
+  trigger: ReactNode; disabled?: boolean; children: (close: () => void) => ReactNode; portal?: boolean; label?: string;
+}) {
   const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   // 잠기면(저장 중 · 역할 다시 읽는 중) 열린 메뉴도 닫는다 — 여는 단추만 잠그면 이미 열린 메뉴의 항목이 옛 역할 배열로 저장을 보냈고,
   //  다시 읽기가 다른 프로젝트로 넘어가면 남은 '프로젝트에서 빼기'가 그 프로젝트의 사람을 뺐다(58회차). 풀려도 저절로 다시 열지 않는다.
   const shown = open && !disabled;
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
-  useEscapeClose(() => setOpen(false), shown, true, true); // 펼침만 닫는다
+  const close = () => {
+    setOpen(false);
+    if (portal) button.current?.focus({ preventScroll: true });
+  };
+  useEscapeClose(close, shown, true, true);
+  // 관리 창이 포털의 Tab을 창 바깥에서 온 것으로 보고 첫 칸으로 보내지 않게 한다.
+  useModalFocus(menu, shown && portal);
+  useLayoutEffect(() => {
+    if (!portal || !shown || !menu.current || !button.current) return;
+    const panel = menu.current, rect = button.current.getBoundingClientRect();
+    const below = window.innerHeight - rect.bottom - 12, above = rect.top - 12;
+    const up = panel.offsetHeight > below && above > below;
+    panel.style.maxHeight = `${Math.max(0, up ? above : below)}px`;
+    panel.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - panel.offsetWidth - 8))}px`;
+    panel.style.top = `${up ? rect.top - panel.offsetHeight - 4 : rect.bottom + 4}px`;
+    (panel.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? panel.querySelector("button"))?.focus();
+    const hide = (event: Event) => {
+      if (!(event.target instanceof Node && panel.contains(event.target))) setOpen(false);
+    };
+    window.addEventListener("resize", hide);
+    window.addEventListener("scroll", hide, true);
+    return () => {
+      window.removeEventListener("resize", hide);
+      window.removeEventListener("scroll", hide, true);
+    };
+  }, [portal, shown]);
+  const popup = shown && (
+    <>
+      <div className={portal ? "wc-menu-backdrop mtable-menu-backdrop" : "wc-menu-backdrop"} onMouseDown={() => setOpen(false)} />
+      <div ref={menu} className={portal ? "wc-menu wc-status-menu mtable-menu" : "wc-menu wc-status-menu"} role="menu" aria-label={label}
+        onKeyDown={portal ? (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (event.target instanceof HTMLButtonElement) event.target.click();
+          } else if (event.key === "Tab") {
+            event.preventDefault();
+            const anchor = button.current!;
+            const controls = Array.from(anchor.closest("tr")!.querySelectorAll<HTMLElement>("input:enabled, button:enabled, select:enabled"));
+            close();
+            controls[controls.indexOf(anchor) + (event.shiftKey ? -1 : 1)]?.focus();
+          } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            const items = Array.from(event.currentTarget.querySelectorAll("button"));
+            const index = items.indexOf(document.activeElement as HTMLButtonElement);
+            items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+          }
+        } : undefined}>
+        {children(close)}
+      </div>
+    </>
+  );
   return (
     <span className="wc-status-wrap" onClick={(e) => e.stopPropagation()}>
-      <button type="button" className="wc-pill-btn" disabled={disabled} aria-haspopup="menu" aria-expanded={shown} onClick={() => setOpen(!open)}>
+      <button ref={button} type="button" className="wc-pill-btn" disabled={disabled} aria-label={label} aria-haspopup="menu" aria-expanded={shown} onClick={() => setOpen(!open)}
+        onKeyDown={(event) => {
+          if (portal && ["ArrowDown", "Enter", " "].includes(event.key)) { event.preventDefault(); setOpen(true); }
+        }}>
         {trigger}
       </button>
-      {shown ? (
-        <>
-          <div className="wc-menu-backdrop" onMouseDown={() => setOpen(false)} />
-          <div className="wc-menu wc-status-menu" role="menu">{children(() => setOpen(false))}</div>
-        </>
-      ) : null}
+      {portal && shown ? createPortal(popup, document.body) : popup}
     </span>
   );
 }
