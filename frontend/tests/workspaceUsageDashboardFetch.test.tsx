@@ -318,7 +318,7 @@ it("같은 상세 재조회 실패는 선택 합계와 오류를 유지하고 �
   mocks.teamOverview.mockResolvedValueOnce(withRows).mockResolvedValueOnce(detail);
   await render({});
   await click(".uv-members tbody tr");
-  const total = () => host.querySelector(".usage-stat-grid strong")?.textContent;
+  const total = () => host.querySelector(".usage-overview .usage-stat-grid strong")?.textContent;
   expect(total()).toBe("7");
   mocks.teamOverview.mockResolvedValueOnce(withRows).mockRejectedValueOnce(new Error("offline"));
   await render({ reloadSignal: 1 });
@@ -366,10 +366,12 @@ const lastFilters = () => [mocks.teamOverview.mock.calls.at(-1)![0], mocks.teamT
   .map(({ groupId, creatorUid }) => [groupId, creatorUid]);
 const TWO = { ...withRows, by_worker: [{ creator_uid: "v", creator_name: "Other", count: 3, credits: 30 }, withRows.by_worker[0]] };
 
-it("그룹을 누르면 모든 조회가 그 그룹이 되고, 다시 누르면 풀린다 · 멤버 표는 이번 충전 기간", async () => {
+it("그룹을 누르면 모든 조회가 그 그룹이 되고, 다시 누르면 풀린다 · 멤버 표는 전체 기간이 기본이고 이번 충전 기간으로 바꾼다", async () => {
   mocks.creditPlan.mockResolvedValue(PLAN); mocks.teamOverview.mockResolvedValue(TWO);
   await render({});
-  expect(mocks.teamOverview.mock.calls.some(([f]) => f.dateFrom === "2026-12-01" && f.dateTo === "2026-12-31")).toBe(true);
+  expect(mocks.teamOverview.mock.calls.map(([f]) => f.dateFrom)).toEqual([undefined]);
+  await press("이번 기간 12.01 ~ 12.31"); await settle();
+  expect(mocks.teamOverview.mock.calls.at(-1)![0]).toMatchObject({ dateFrom: "2026-12-01", dateTo: "2026-12-31" });
   mocks.teamOverview.mockClear();
   await pickRow(".uv-groups", "Artist");
   expect(mocks.teamOverview.mock.calls.every(([f]) => f.groupId === "Artist")).toBe(true);
@@ -380,6 +382,56 @@ it("그룹을 누르면 모든 조회가 그 그룹이 되고, 다시 누르면 
   await pickRow(".uv-groups", "Artist");
   expect(lastFilters()).toEqual([[undefined, undefined], [undefined, undefined]]);
   expect(host.querySelector(".uv-crumbs")).toBeNull();
+});
+
+it("크레딧 풀 아래 칸 — 거래 원장이 그룹·사람·프로젝트를 고르면 같은 자리에서 그 사용 현황으로 바뀐다", async () => {
+  const base = { ...TWO, ledger: { spend: 100, refund: 5, net: 95 },
+    by_worker: [{ creator_uid: null, creator_name: "미연결", count: 0, credits: 99 }, ...TWO.by_worker],
+    by_project: [{ project_id: null, project_name: null, count: 9, credits: 90 }, ...withRows.by_project] };
+  const drill = { ...base, ledger: null, totals: { ...OVERVIEW.totals, credits: 40, outside_credits: 10, final_count: 4 } };
+  mocks.creditPlan.mockResolvedValue(PLAN);
+  const own = { ...drill, totals: { ...drill.totals, credits: 12, outside_credits: 0, final_count: 3 },
+    by_model: [{ model: "m2", count: 1, credits: 6, final_count: 0 }], by_project: [{ project_id: "q", project_name: "OwnProject", count: 1, credits: 3 }] };
+  mocks.teamOverview.mockImplementation(async (f) => f.creatorUid ? own : f.groupId || f.projectId ? drill : base);
+  await render({});
+  const strip = () => host.querySelector(".credit-card")!.nextElementSibling!; // 늘 크레딧 풀 바로 아래
+  const cells = () => [...strip().querySelectorAll(".uv-strip > div")].map((cell) => [...cell.children].map((part) => part.textContent));
+  const titles = () => cells().map(([title]) => title);
+  expect(titles()).toEqual(["크레딧 사용", "크레딧 환불", "크레딧 순사용"]);
+  await pickRow(".uv-groups", "Artist");
+  expect(strip().querySelector("b")!.textContent).toBe("그룹 사용 현황");
+  expect(cells()).toEqual([ // 이름 없는 묶음은 가장 커도 뽑지 않고, 최종 1개당은 연결 안 된 크레딧을 뺀다
+    ["가장 많이 쓴 멤버", "Other", "30 크레딧 · 그룹의 75.0%"], ["가장 많이 쓴 모델", "m1", "10 크레딧 · 그룹의 25.0%"],
+    ["가장 많이 쓴 프로젝트", "OldProject", "10 크레딧 · 그룹의 25.0%"], ["최종 1개당 크레딧", "7.5", "최종 선택 4개"],
+  ]);
+  await pickRow(".uv-members", "OldWorker");
+  expect(strip().querySelector("b")!.textContent).toBe("OldWorker 사용 현황");
+  expect(cells()).toEqual([ // 앞 세 칸은 그 사람의 응답, 배수는 평균과 같은 그룹 응답(10 ÷ 20)
+    ["가장 많이 쓴 모델", "m2", "6 크레딧 · OldWorker의 50.0%"], ["가장 많이 쓴 프로젝트", "OwnProject", "3 크레딧 · OldWorker의 25.0%"],
+    ["최종 1개당 크레딧", "4", "최종 선택 3개"], ["1인 평균과 비교", "0.5배", "Artist 1인 평균 20"],
+  ]);
+  await press("전체 보기로 돌아가기"); await settle();
+  mocks.teamOverview.mockImplementation((f) => f.projectId ? new Promise(() => {}) : Promise.resolve(base));
+  await click(".uv-projects .uv-row:last-child"); await settle(); // 읽는 동안에도 자리는 그대로, 값은 비운다
+  expect(cells().map((cell) => cell[1])).toEqual(["—", "—", "—"]);
+});
+
+it.each(["그룹", "멤버"])("%s의 첫 조회가 실패해도 요약 자리를 남기고, 안내는 고른 언어로 나온다", async (axis) => {
+  mocks.creditPlan.mockResolvedValue(PLAN); mocks.teamOverview.mockResolvedValue(TWO);
+  await render({});
+  mocks.teamOverview.mockRejectedValue(new Error("offline"));
+  await (axis === "그룹" ? pickRow(".uv-groups", "Artist") : pickRow(".uv-members", "OldWorker"));
+  expect(host.querySelector(".usage-view > .uv-wait.error")!.textContent).toBe("사용량을 불러오지 못했습니다.");
+  await act(async () => { setLang("en"); });
+  expect(host.querySelector(".usage-view > .uv-wait.error")!.textContent).not.toMatch(/[가-힣]/);
+});
+
+it("일반 멤버가 프로젝트를 골라도 크레딧 카드 아래 칸이 남는다 — 멤버 칸은 없다", async () => {
+  mocks.creditPlan.mockResolvedValue({ month: "2026-12", configured: true, my_group: { ...groupRow("Artist"), my_quota: 100, my_remaining: 90, my_quota_source: "auto" } });
+  mocks.teamOverview.mockResolvedValue({ ...withRows, usage_scope: "mine", ledger: { spend: 1, refund: 0, net: 1 } });
+  await act(async () => root.render(<WorkspaceUsageDashboard workspaceId="a" scope="mine" />)); await settle();
+  await click(".uv-projects .uv-row"); await settle();
+  expect([...host.querySelectorAll(".uv-strip > div > span")].map((cell) => cell.textContent)).toEqual(["가장 많이 쓴 모델", "최종 1개당 크레딧"]);
 });
 
 it("그룹을 바꾸면 요약·멤버·모델·프로젝트·추이가 새 그룹 값이 되고, 늦게 온 앞 그룹 응답은 섞이지 않는다", async () => {
@@ -490,7 +542,9 @@ it("처음부터 소속을 알 수 없던 사람도 다른 그룹으로 정해�
   expect(lastFilters()).toEqual([["Artist", "u"], ["Artist", "u"]]);
   mocks.creditPlan.mockResolvedValue({ ...PLAN, members: [share("u", "Lead"), share("v", "Lead")] });
   await render({ reloadSignal: 1 }); await settle();
-  expect(lastFilters()).toEqual([["Artist", undefined], ["Artist", undefined]]);
+  expect(lastFilters()[1]).toEqual(["Artist", undefined]);
+  expect(host.querySelector('[aria-label="멤버 풀기"]')).toBeNull();
+  expect(host.querySelector(".uv-strip")!.parentElement!.textContent).toContain("그룹 사용 현황");
 });
 
 it("크레딧 정보를 볼 수 없게 되면 고른 그룹을 푼다 — '그룹 없음'으로 보이지 않는다", async () => {
@@ -538,7 +592,7 @@ it("화면 전체에 적용한 모델도 보는 범위에 적고, 전체 보기�
 
 it("화면 전체에 적용한 기간과 모델은 하나씩 풀린다 — 기간만 풀면 모델은 모든 칸에 남는다", async () => {
   mocks.creditPlan.mockResolvedValue(PLAN);
-  await render({});
+  await render({}); await press("이번 기간 12.01 ~ 12.31");
   await press("화면 전체에"); await chooseModel(); await settle();
   mocks.teamOverview.mockClear();
   await click('[aria-label="기간 풀기"]'); await settle();
@@ -572,6 +626,23 @@ it("누적이 한도 장부와 다르면 남음을 적지 않고 기준이 다�
   } finally { vi.useRealTimers(); }
 });
 
+it("그룹 전체 방식 그룹의 사람을 고르면 누적 그래프의 한도와 남음이 그룹 값이라고 적는다", async () => {
+  mocks.creditPlan.mockResolvedValue({ ...PLAN, groups: [{ ...groupRow("Artist"), limit_mode: "group", used_period: 24, remaining: 76 }, groupRow("Lead")],
+    members: [{ ...share("u", "Artist"), limit_mode: "group", remaining: 76 }] });
+  mocks.teamOverview.mockResolvedValue(TWO);
+  vi.useFakeTimers({ now: new Date(2026, 11, 22, 12), toFake: ["Date"] });
+  try {
+    mocks.teamTimeseries.mockResolvedValue({ buckets: [{ bucket: "2026-12-22", count: 1, credits: 10 }] });
+    await render({}); await pickRow(".uv-members", "OldWorker");
+    expect(host.querySelector(".uv-limit-text")!.textContent).toBe("그룹 전체 이번 달 한도 100");
+    expect(host.querySelector(".uv-left-text")!.textContent).toBe("그룹 전체 남음 76");
+    expect(host.querySelector(".credit-card")!.textContent).toMatch(/이번 달 사용10.*그룹 전체 남음76/);
+    // 1인당 방식(옛 서버도 같다)의 사람에게는 붙이지 않는다
+    mocks.creditPlan.mockResolvedValue(PLAN); await render({ reloadSignal: 1 }); await settle();
+    expect(host.querySelector(".uv-limit-text")!.textContent).toBe("이번 달 한도 100");
+    expect(host.querySelector(".uv-left-text")!.textContent).toBe("남음 90");
+  } finally { vi.useRealTimers(); }
+});
 it.each(["모델", "프로젝트"])("%s로 좁힌 누적 그래프에는 한도와 남음을 그리지 않는다", async (axis) => {
   mocks.creditPlan.mockResolvedValue(PLAN); mocks.teamOverview.mockResolvedValue({ ...TWO, by_project: withRows.by_project });
   mocks.teamTimeseries.mockResolvedValue({ buckets: [{ bucket: "2026-12-22", count: 1, credits: 10 }] });

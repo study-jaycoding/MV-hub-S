@@ -76,9 +76,21 @@ it("그리기 펼침은 펜·지우개·굵기 두 가지와 8색·직접을 보
   expect(q('.scene-draw-palette [aria-label="굵게"]').getAttribute("aria-pressed")).toBe("true");
 });
 
+it.each(["펜", "지우개"])("%s로 그리기 시작하면 옵션 줄만 숨고 그리기 단추를 다시 누르면 열린다", async name => {
+  await show(); await enable(); const shown = () => !!host.querySelector(".scene-draw-palette");
+  await click(button(name)); await click(q('.scene-draw-palette [aria-label="굵게"]')); await click(q(`.scene-draw-palette [aria-label$="${STROKE_COLORS[3]}"]`));
+  expect(shown()).toBe(true);
+  await start(); expect(shown()).toBe(false); await move(150, 120); await up(200, 140); expect(shown()).toBe(false);
+  expect(button("그리기").getAttribute("aria-pressed")).toBe("true"); expect(q(".scene-tool-rail").classList.contains("open")).toBe(false);
+  await draw(); expect(shown()).toBe(false); expect(lines()).toHaveLength(name === "펜" ? 2 : 0);
+  await click(button("그리기")); expect(shown()).toBe(true); expect(q(".scene-draw-palette").style.left).not.toBe("");
+  await click(button("그리기")); expect(shown()).toBe(true); // 떠 있을 때 다시 누름은 전과 같다
+  await draw(); await click(button("선택")); await click(button("그리기")); expect(shown()).toBe(true);
+});
+
 it("한 프레임의 여러 점을 보존하고 움직이는 동안 React·저장 없이 SVG만 바꾸며 선 하나가 Undo 한 걸음이다", async () => {
   await show(); await enable(); saved.mockClear(); commits.mockClear();
-  await start(); await move(120, 130); await move(140, 90); await move(160, 150); await frame();
+  await start(); commits.mockClear(); await move(120, 130); await move(140, 90); await move(160, 150); await frame();
   expect(q(".scene-draw-overlay path").getAttribute("d")).toContain("Q");
   expect(commits).not.toHaveBeenCalled(); expect(saved).not.toHaveBeenCalled();
   await up(180, 130);
@@ -92,7 +104,7 @@ it("한 프레임의 여러 점을 보존하고 움직이는 동안 React·저�
 it("300개 선이 있어도 끄는 중에는 다시 그리지 않고 마지막에 선 하나만 더한다", async () => {
   await show({ ...base(), cards: Array.from({ length: 300 }, (_, index) => stroke(`line-${index}`, 100 + index)) });
   await enable(); commits.mockClear(); saved.mockClear();
-  await start(300, 200);
+  await start(300, 200); commits.mockClear();
   await act(async () => { for (let x = 310; x <= 600; x += 10) window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, ...at(x, 220) })); });
   await frame(); expect(commits).not.toHaveBeenCalled(); expect(saved).not.toHaveBeenCalled();
   await up(610, 230); expect(lines()).toHaveLength(301); expect(saved).toHaveBeenCalledTimes(1);
@@ -152,7 +164,7 @@ it("빠른 지우개 선분이 지난 선은 통째 지우되 잠긴 선·잠긴
     { id: "locked-group", name: "잠김", cardIds: ["grouped"], locked: true }, { id: "collapsed", name: "접힘", cardIds: ["hidden"], collapsed: true },
   ] });
   await enable(); await click(button("지우개")); saved.mockClear(); commits.mockClear();
-  await start(175, 80); await move(175, 220); await frame();
+  await start(175, 80); commits.mockClear(); await move(175, 220); await frame();
   expect(q('[data-id="free"]').style.opacity).toBe("0.2"); expect(commits).not.toHaveBeenCalled(); expect(saved).not.toHaveBeenCalled();
   await up(175, 220); expect(current.cards.map(card => card.id)).toEqual(["locked", "grouped", "hidden", "head"]); expect(saved).toHaveBeenCalledTimes(1);
   await key("z", { ctrlKey: true }); expect(lines().map(card => card.id)).toEqual(["free", "locked", "grouped", "hidden"]);

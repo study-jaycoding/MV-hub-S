@@ -13,6 +13,7 @@ import {
   type CreditGroupSummary,
   type CreditMemberUsage,
   type CreditPlanView,
+  type CreditTopup,
   cycleLabel,
   isSharedLimit,
   periodSuffix,
@@ -92,54 +93,54 @@ function PoolCard({ view }: { view: CreditPlanView }) {
     ? scheduleLabel({ recurring_auto: pool.recurring_auto ?? true, recurring_period: pool.recurring_period ?? "month",
       recurring_anchor: pool.recurring_anchor ?? null, topup_day: pool.topup_day ?? 1 })
     : null;
-  const topups = view.topups || [];
   return (
-    <>
-      <div className="credit-pool-grid">
-        <Cell
-          title={schedule ? `정기 크레딧 (${schedule})` : `프로젝트 예산 한도 합 (매월 ${pool.topup_day ?? 1}일)`}
-          value={pool.monthly_topup == null ? "없음" : n(pool.monthly_topup)}
-          note={pool.monthly_topup == null ? (pool.monthly_topup_source === "none" ? "서브스페이스 정기 크레딧 없음" : "매월 예산 한도 없음")
-            : pool.monthly_topup_source === "manual" ? "손 입력 · 이월됨" : "매월 예산 한도의 합 · 이월됨"}
-        />
-        <Cell
-          className={pool.topups_month?.count ? "tone-warn" : ""}
-          title={`추가 크레딧 (${cycle})`}
-          value={pool.topups_month?.count ? `+${n(pool.topups_month.credits)}` : "없음"}
-          note={pool.topups_month?.count ? `${pool.topups_month.count}회 · 아래 기록` : "정기 크레딧 밖 추가 크레딧"}
-        />
-        <div>
-          <span>{cycle} 사용{!pool.month_usage?.basis && ` (${t("팀 기록 장부")})`}</span>
-          <strong>{n(pool.used_month)}</strong>
-          <UsageBasis value={pool.month_usage} short />
-          {!!pool.month_usage?.unlinked_api && <small>{t("사람을 연결하지 못한 사용")} {n(pool.month_usage.unlinked_api)}</small>}
-          <em>{pool.unknown_month ? pool.month_usage?.basis === "api"
-            ? t("합계에 안 든 기록 {count}건").replace("{count}", String(pool.unknown_month))
-            : `미상 ${pool.unknown_month}건 제외 · 미분류 포함` : "미분류 포함"}</em>
-        </div>
-        <div className="left">
-          <span>{t("잔액")}</span>
-          <strong>{n(pool.balance)}</strong>
-          <em>{t("잔액은 {time}").replace("{time}", formatBalanceTime(pool.balance_meta ?? { basis: "legacy_snapshot", received_at_ms: pool.balance_seen_at ? timestampMs(pool.balance_seen_at) : null }))}</em>
-          {projection ? <span className="credit-warn-pill">{`이 속도면 ${shortDay(projection.depleteDay)} 소진`}</span> : null}
-        </div>
-        <Cell
-          title={t("월초 확인 잔액")}
-          value={n(pool.month_start_balance)}
-          note={pool.month_start_day ? t("{day} 처음 확인한 잔액 · 지난달에서 넘어온 몫").replace("{day}", shortDay(pool.month_start_day)) : t("{period} 잔액 확인 없음").replace("{period}", cycle)}
-        />
+    <div className="credit-pool-grid">
+      <Cell
+        title={schedule ? `정기 크레딧 (${schedule})` : `프로젝트 예산 한도 합 (매월 ${pool.topup_day ?? 1}일)`}
+        value={pool.monthly_topup == null ? "없음" : n(pool.monthly_topup)}
+        note={pool.monthly_topup == null ? (pool.monthly_topup_source === "none" ? "서브스페이스 정기 크레딧 없음" : "매월 예산 한도 없음")
+          : pool.monthly_topup_source === "manual" ? "손 입력 · 이월됨" : "매월 예산 한도의 합 · 이월됨"}
+      />
+      <Cell
+        className={pool.topups_month?.count ? "tone-warn" : ""}
+        title={`추가 크레딧 (${cycle})`}
+        value={pool.topups_month?.count ? `+${n(pool.topups_month.credits)}` : "없음"}
+        note={pool.topups_month?.count ? `${pool.topups_month.count}회 · 아래 기록` : "정기 크레딧 밖 추가 크레딧"}
+      />
+      <div>
+        <span>{cycle} 사용{!pool.month_usage?.basis && ` (${t("팀 기록 장부")})`}</span>
+        <strong>{n(pool.used_month)}</strong>
+        <UsageBasis value={pool.month_usage} short />
+        {!!pool.month_usage?.unlinked_api && <small>{t("사람을 연결하지 못한 사용")} {n(pool.month_usage.unlinked_api)}</small>}
+        <em>{pool.unknown_month ? pool.month_usage?.basis === "api"
+          ? t("합계에 안 든 기록 {count}건").replace("{count}", String(pool.unknown_month))
+          : `미상 ${pool.unknown_month}건 제외 · 미분류 포함` : "미분류 포함"}</em>
       </div>
-      {topups.length ? (
-        <div className="credit-topup-list">
-          <span className="credit-topup-list-head">추가 크레딧 기록 · 최근 3개월</span>
-          {topups.map((topup) => (
-            <span className="credit-topup-item" key={topup.id}>
-              <b>{shortDay(topup.day)}</b> +{n(topup.credits)}{topup.note ? <i> · {topup.note}</i> : null}
-            </span>
-          ))}
-        </div>
-      ) : null}
-    </>
+      <div className="left">
+        <span>{t("잔액")}</span>
+        <strong>{n(pool.balance)}{projection ? <span className="credit-warn-pill">{`이 속도면 ${shortDay(projection.depleteDay)} 소진`}</span> : null}</strong>
+        <em>{t("잔액은 {time}").replace("{time}", formatBalanceTime(pool.balance_meta ?? { basis: "legacy_snapshot", received_at_ms: pool.balance_seen_at ? timestampMs(pool.balance_seen_at) : null }))}</em>
+      </div>
+      <Cell
+        title={t("월초 확인 잔액")}
+        value={n(pool.month_start_balance)}
+        note={pool.month_start_day ? t("{day} 처음 확인한 잔액 · 지난달에서 넘어온 몫").replace("{day}", shortDay(pool.month_start_day)) : t("{period} 잔액 확인 없음").replace("{period}", cycle)}
+      />
+    </div>
+  );
+}
+
+/** 추가 크레딧 기록 — 그룹·사람을 골라도 남겨 카드 높이를 지킨다. 그 대상의 값이 아니라서 '워크스페이스'를 적는다 */
+function TopupList({ topups }: { topups: CreditTopup[] }) {
+  return (
+    <div className="credit-topup-list">
+      <span className="credit-topup-list-head">워크스페이스 추가 크레딧 기록 · 최근 3개월</span>
+      {topups.map((topup) => (
+        <span className="credit-topup-item" key={topup.id}>
+          <b>{shortDay(topup.day)}</b> +{n(topup.credits)}{topup.note ? <i> · {topup.note}</i> : null}
+        </span>
+      ))}
+    </div>
   );
 }
 
@@ -243,10 +244,12 @@ export function CreditPoolSection({ scope, view, error, groupId = null, person =
       </div>
       {/* 일시 실패 — 마지막 성공 값을 둔 채 카드 안에 알린다 */}
       {error ? <div className="usage-error">{error}</div> : null}
-      <div className="uv-box">
+      {/* 풀 카드의 '사용' 칸에만 있는 줄(출처·연결 못 한 사용)만큼 다른 카드도 높여, 고를 때 아래가 밀리지 않게 한다 */}
+      <div className={`uv-box${scope === "mine" ? "" : ` pool-lines-${3 + (pool?.month_usage?.basis ? 1 : 0) + (pool?.month_usage?.unlinked_api ? 1 : 0)}`}`}>
         {scope === "mine" ? <MineCard view={view} />
           : person ? <PersonCard view={view} member={member} moved={Boolean(found && !member)} name={person.name} />
             : groupId ? <GroupCard view={view} group={group} /> : <PoolCard view={view} />}
+        {scope === "all" && view.topups?.length ? <TopupList topups={view.topups} /> : null}
       </div>
     </section>
   );
