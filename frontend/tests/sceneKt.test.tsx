@@ -117,7 +117,7 @@ describe("KT 노드 연결·저장", () => {
 
   it("설정은 편집 명령으로만 바뀌고, 저장·불러오기에 남으며, 같은 값은 되돌리기 칸을 만들지 않는다", () => {
     const made = applyCanvasEdit({ cards: [], edges: [], groups: [] }, { type: "createNode", id: "kt", kind: "kt", position: { x: 1, y: 2 } }, {})!.snapshot;
-    expect(made.cards[0]).toMatchObject({ kind: "kt", w: 200, h: 154, ktCfg: {} });
+    expect(made.cards[0]).toMatchObject({ kind: "kt", w: 180, h: 150, ktCfg: {} });
     const edited = applyCanvasEdit(made, { type: "editKtConfig", cardId: "kt", patch: { ratio: "1:1" } }, {})!.snapshot;
     expect(edited.cards[0].ktCfg).toEqual({ ratio: "1:1" });
     expect(applyCanvasEdit(edited, { type: "editKtConfig", cardId: "kt", patch: { ratio: "1:1" } }, {})).toBeNull();
@@ -159,13 +159,13 @@ describe("KT 카드 화면(모의)", () => {
     draw("a", kt({}), true, []); // 갓 만든 카드 = 글 없이 마크만
     expect(host.querySelector(".scene-genempty-logo")).not.toBeNull();
     expect(host.querySelector(".scene-kt-face")!.textContent).toBe("");
-    expect([button("KT 입력").disabled, button("KT 생성 요청").disabled]).toEqual([true, true]);
+    expect([button("KT 입력").disabled, button("KT 생성").disabled]).toEqual([true, true]);
     expect(button("미리보기")).toBeUndefined(); // Jay 2026-12-23 뺌 — 보낼 값은 생성 요청 확인 창에서 본다
   });
 
   it("KT 로 넘기지 않는 값은 확인 창에 적는다", () => {
     draw("g", kt(), true, [text, at("m", "model", { modelCfg: { model: "seedance_2_5", modelName: "Seedance 2.5", params: { generate_audio: true } } as never })]);
-    press(button("KT 생성 요청"));
+    press(button("KT 생성"));
     expect(dialog()!.textContent).toContain("안 넘김");
   });
 
@@ -173,10 +173,10 @@ describe("KT 카드 화면(모의)", () => {
     draw("b");
     press(button("KT 입력"));
     expect(host.textContent).toContain("KT에 입력 끝");
-    press(button("KT 생성 요청"));
+    press(button("KT 생성"));
     press(button("취소", dialog()!));
     expect(host.textContent).toContain("KT에 입력 끝");
-    press(button("KT 생성 요청"));
+    press(button("KT 생성"));
     expect(dialog()!.textContent).toContain("금액을 확인하지 못함");
     press(button("생성 요청", dialog()!));
     expect(host.querySelector(".scene-genloading-logo")?.getAttribute("alt")).toContain("KT 큐에 등록됨");
@@ -186,25 +186,25 @@ describe("KT 카드 화면(모의)", () => {
 
   it("접수를 모르면 같은 값을 다시 보내지 못한다 · 실패는 다시 할 수 있다", () => {
     draw("c", kt({ targetId: "mock-unknown" }));
-    press(button("KT 생성 요청")); press(button("생성 요청", dialog()!));
+    press(button("KT 생성")); press(button("생성 요청", dialog()!));
     expect(host.textContent).toContain("확인 필요");
-    expect([button("KT 입력").disabled, button("KT 생성 요청").disabled]).toEqual([true, true]);
+    expect([button("KT 입력").disabled, button("KT 생성").disabled]).toEqual([true, true]);
     expect(runKtMock("c", "kt", "submit", resolve(kt({ targetId: "mock-unknown" }), [text]))).toBe(false);
     // 다른 값을 입력한 뒤 되돌아와도 여전히 막힌다. 입력만 한 앞 값은 KT 화면에 없으니 잊는다
     draw("c", kt({ targetId: "mock-ok" })); press(button("KT 입력"));
     draw("c", kt({ targetId: "mock-ok", duration: 9 })); press(button("KT 입력"));
     draw("c", kt({ targetId: "mock-ok" })); expect(host.textContent).not.toContain("KT에 입력 끝");
     draw("c", kt({ targetId: "mock-unknown" }));
-    expect(button("KT 생성 요청").disabled).toBe(true);
+    expect(button("KT 생성").disabled).toBe(true);
     draw("d", kt({ targetId: "mock-fail" }));
-    press(button("KT 생성 요청")); press(button("생성 요청", dialog()!));
+    press(button("KT 생성")); press(button("생성 요청", dialog()!));
     expect(host.textContent).toContain("실패");
-    expect(button("KT 생성 요청").disabled).toBe(false);
+    expect(button("KT 생성").disabled).toBe(false);
   });
 
   it("보이는 그림은 따로 저장된 작은 그림이 아니라 보낼 파일이다", () => {
     draw("f", kt(), true, [at("r", "reference", { refs: [{ ...image, file_path: "/media/a.png", thumb: "/media/b.png" }] })]);
-    press(button("KT 생성 요청"));
+    press(button("KT 생성"));
     const sources = [...document.querySelectorAll("img")].map(item => item.src);
     expect(sources).toHaveLength(3);
     expect(sources.every(src => src.includes("a.png") && !src.includes("b.png"))).toBe(true);
@@ -213,7 +213,7 @@ describe("KT 카드 화면(모의)", () => {
   it("등록한 요청마다 결과가 하나씩 쌓이고, 새 결과가 보이며, 창에서 다른 것을 고를 수 있다", () => {
     vi.useFakeTimers();
     try {
-      const submit = () => { press(button("KT 생성 요청")); press(button("생성 요청", dialog()!)); };
+      const submit = () => { press(button("KT 생성")); press(button("생성 요청", dialog()!)); };
       const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
       const badge = () => host.querySelector<HTMLElement>(".scene-multi-badge");
       const face = () => host.querySelector(".scene-kt-face")!.textContent;
@@ -269,13 +269,13 @@ describe("KT 카드 화면(모의)", () => {
     const picture = at("r", "reference", { refs: [{ ...image, file_path: "/media/a.png" }] });
     const flush = () => act(async () => { await new Promise(done => setTimeout(done, 0)); });
     vi.useFakeTimers();
-    draw("i"); press(button("KT 생성 요청")); press(button("생성 요청", dialog()!));
+    draw("i"); press(button("KT 생성")); press(button("생성 요청", dialog()!));
     act(() => { vi.advanceTimersByTime(KT_MOCK_WAIT_MS); });
     vi.useRealTimers();
     expect(host.textContent).toContain("모의 결과 1");
     draw("i", real, true, [text, picture]);
     expect(host.querySelector(".scene-kt-face")!.textContent).not.toContain("모의");
-    expect(button("KT 생성 요청").disabled).toBe(true);
+    expect(button("KT 생성").disabled).toBe(true);
     const notice = host.querySelector("[role=status]")!;
     expect(notice.textContent).toBe("입력하는 동안 KT 창을 건드리지 마세요");
     let answer!: (res: Response) => void;

@@ -53,18 +53,18 @@ const draw = async (model = "nano_banana_3", targetId = SHOT, pictured = true) =
 };
 const button = (name: string) => [...document.querySelectorAll("button")].find(item => item.textContent === name) as HTMLButtonElement;
 const press = async (name: string) => { act(() => button(name).click()); await settle(); };
-const request = async () => { await press("KT 생성 요청"); await press("생성 요청"); };
+const request = async () => { await press("KT 생성"); await press("생성 요청"); };
 const tick = async () => { act(() => { vi.advanceTimersByTime(5000); }); await settle(); };
 
 it("허브가 켰을 때만 열린다", async () => {
   setHubFeatures(ALL.slice(0, 2));
   await draw();
-  expect(button("KT 생성 요청").disabled).toBe(true);
+  expect(button("KT 생성").disabled).toBe(true);
   setHubFeatures(ALL);
   await draw("seedance_2_5");
-  expect(button("KT 생성 요청").disabled).toBe(false);
+  expect(button("KT 생성").disabled).toBe(false);
   await draw();
-  expect(button("KT 생성 요청").disabled).toBe(false);
+  expect(button("KT 생성").disabled).toBe(false);
 });
 
 it("영상도 확인 창을 거쳐 보낸다. 이은 그림이 없으면 글만 보낸다", async () => {
@@ -81,12 +81,12 @@ it("영상도 확인 창을 거쳐 보낸다. 이은 그림이 없으면 글만 
 
 it("확인 창에서 누른 뒤에만 한 번 보내고, 그 번호로만 따라가 완료를 보인다", async () => {
   await draw();
-  await press("KT 생성 요청");
+  await press("KT 생성");
   expect(document.body.textContent).toContain("KT 큐에 한 번만 등록합니다. 비용이 들 수 있습니다.");
   expect(document.body.textContent).not.toContain("(모의)");
   await press("취소");
   expect(sent).toHaveLength(0);
-  await press("KT 생성 요청");
+  await press("KT 생성");
   const go = button("생성 요청");
   act(() => { go.click(); go.click(); });
   await settle();
@@ -108,7 +108,7 @@ it("확인 창에서 누른 뒤에만 한 번 보내고, 그 번호로만 따라
   await tick();
   expect(asked).toHaveLength(count);
   // 같은 값을 다시 — 확인 창이 '한 번 더'라고 말하고, 앞 번호를 함께 보낸다
-  await press("KT 생성 요청");
+  await press("KT 생성");
   expect(document.body.textContent).toContain("한 번 더 등록합니다");
   await press("생성 요청");
   expect(sent[1].get("again")).toBe("a-1");
@@ -123,7 +123,7 @@ it.each<[string, () => Promise<Response>]>([
   await draw();
   await request();
   expect(host.textContent).toContain("접수됐는지 모름");
-  expect([button("KT 생성 요청").disabled, button("KT 입력").disabled]).toEqual([true, true]);
+  expect([button("KT 생성").disabled, button("KT 입력").disabled]).toEqual([true, true]);
   await tick();
   expect([sent.length, asked.length]).toEqual([1, 0]);
 });
@@ -144,7 +144,7 @@ it("누르지 않았으면 까닭을 보이고 다시 할 수 있다. KT 에서 
 
 it("확인 창을 연 때의 그림을 보낸다 — 그사이 파일이 바뀌어도", async () => {
   await draw();
-  await press("KT 생성 요청");
+  await press("KT 생성");
   picture = "바뀐 그림";
   await press("생성 요청");
   const image = sent[0].get("image") as Blob;
@@ -156,8 +156,8 @@ it("늦게 읽힌 그림이 취소했거나 값이 바뀐 확인 창을 다시 �
   const opened = () => !!button("생성 요청");
   await draw();
   let release = hold();
-  await press("KT 생성 요청");
-  await press("KT 생성 요청");
+  await press("KT 생성");
+  await press("KT 생성");
   expect([pictures, opened()]).toEqual([1, false]);
   release(); await settle();
   expect(opened()).toBe(true);
@@ -165,12 +165,12 @@ it("늦게 읽힌 그림이 취소했거나 값이 바뀐 확인 창을 다시 �
   await settle();
   expect(opened()).toBe(false);
   release = hold();
-  await press("KT 생성 요청");
+  await press("KT 생성");
   await draw("nano_banana_3", SHOT.replace("shots/3", "shots/4")); // 읽는 사이 샷이 바뀜
   await draw(); // 되돌려도 앞서 시작한 읽기는 버린다
   release(); await settle();
   expect([opened(), sent.length]).toEqual([false, 0]);
-  await press("KT 생성 요청");
+  await press("KT 생성");
   expect(opened()).toBe(true);
 });
 

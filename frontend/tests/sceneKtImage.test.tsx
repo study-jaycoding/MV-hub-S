@@ -156,7 +156,7 @@ describe("KT 카드 화면(이미지)", () => {
     expect(picked).toEqual({ imageRatio: "1:1" });
     expect(host.textContent).toContain("이미지 1");
     expect(host.textContent).toContain("【Image 1】 이 사막에서");
-    expect(button("KT 생성 요청").disabled).toBe(true);
+    expect(button("KT 생성").disabled).toBe(true);
     await act(async () => { button("KT 입력").click(); await new Promise(done => setTimeout(done, 0)); });
     const sent = fetchSpy.mock.calls.filter(([url]) => url === "/api/app-windows/kt-fill");
     expect(sent).toHaveLength(1);

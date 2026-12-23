@@ -1,6 +1,6 @@
 // KT 노드 카드 본문(B안, Jay 2026-12-23) — 평소엔 작은 카드, 고르면 아래로 단추 막대와 설정이 펼쳐진다. 셸은 부모 소유, Fragment 만 반환.
 //  대상이 KT 샷 주소면 [KT 입력]이 이 PC 의 KT 창을 실제로 채운다(lib/ktApi). 생성은 사람이 KT 화면에서 누른다.
-//  허브가 큐 등록을 켰으면(기본 꺼짐) [KT 생성 요청]이 확인 창을 거쳐 한 번 등록한다. 모의 샷은 화면 속 상태만 바꾼다.
+//  허브가 큐 등록을 켰으면(기본 꺼짐) [KT 생성]이 확인 창을 거쳐 한 번 등록한다. 모의 샷은 화면 속 상태만 바꾼다.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import ktLogo from "../../../assets/kt-logo.svg";
@@ -226,7 +226,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
             <button type="button" className="scene-kt-btn" disabled={blocked || state === "unknown" || state === "queued" || state === "filling"}
               title={real ? FILL_TIP : MOCK_TIP} onClick={() => { if (real) void runKtFill(sceneId, card.id, inputs, fillKt); else runKtMock(sceneId, card.id, "fill", inputs); }}>KT 입력</button>
             <button type="button" className="scene-cardgen-go" disabled={blocked || !canSubmit || state === "unknown" || (real && state === "filling")}
-              title={!canSubmit ? "생성은 KT 화면에서 직접 누름" : real ? SUBMIT_TIP : MOCK_TIP} onClick={() => void ask()}>KT 생성 요청</button>
+              title={!canSubmit ? "생성은 KT 화면에서 직접 누름" : real ? SUBMIT_TIP : MOCK_TIP} onClick={() => void ask()}>KT 생성</button>
           </div>
           <div className="scene-kt-pop">
             <Row name="대상 샷"><Pick name="대상 샷" value={typing ? URL_PICK : targetId} options={[...shots.map(shot => [shot.url, shot.label] as const), [URL_PICK, "KT 샷 주소 넣기"], ...KT_MOCK_TARGETS.map(item => [item.id, item.label] as const)]}
