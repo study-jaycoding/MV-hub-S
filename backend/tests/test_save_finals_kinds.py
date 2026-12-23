@@ -31,6 +31,12 @@ def v2(kind: str, seq: int) -> str:
     return f"P1_ep_c1_{kind}_noname_{seq:03d}.png"
 
 
+def save_both():
+    """서로 다른 두 폴더 저장 API의 결과를 합쳐 이름·중복 방지 계약을 그대로 검사한다."""
+    parts = [asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind=kind)) for kind in ("final", "shared")]
+    return {key: parts[0][key] + parts[1][key] for key in ("saved", "skipped", "errors")}
+
+
 class SaveFinalsKindTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -147,7 +153,7 @@ class SaveFinalsKindTests(unittest.TestCase):
             out = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
             with self.assertRaises(HTTPException):  # 한 종류만 고른 저장은 종전처럼 오류를 그대로 낸다
                 asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="shared"))
-        self.assertEqual((out["saved"], [e["gen_id"] for e in out["errors"]]), (1, ["(shared)"]))
+        self.assertEqual((out["saved"], [e["gen_id"] for e in out["errors"]]), (1, []))
 
     def test_compare_reads_only_and_splits_new_leftover_unknown(self):
         render = Path(self.tmp.name) / "Render"
@@ -186,9 +192,9 @@ class SaveFinalsKindTests(unittest.TestCase):
                 mock.patch.object(file_stamp, "read_stamp", side_effect=read):
             out = manage_router.save_finals_compare("p1", mock.Mock())
         self.assertEqual(sorted(str(f) for f in render.rglob("*")), before)  # 읽기만 한다
-        self.assertEqual({(t["gen_id"], t["folder_path"]) for t in out["to_add"]}, {("shared000001", "ep/c1/shared"), ("held00000001", "ep/c1/shared")})
+        self.assertEqual({(t["gen_id"], t["folder_path"]) for t in out["to_add"]}, set())
         self.assertEqual({(t["filename"], t["kind"], t["folder_path"]) for t in out["extra"]},
-                         {("c1_oldfinal0000.png", "final", "ep/c1"), ("c1_gone00000000.png", "shared", "ep/c1/shared")})
+                         {("c1_oldfinal0000.png", "final", "ep/c1")})
         self.assertEqual((out["same"], out["unknown"], out["blocked"], out["shared_supported"]), (1, 6, [], True))
         self.assertFalse(any(key.startswith("_") for item in out["extra"] for key in item))  # 내부 경로는 응답에 안 나간다
 
@@ -274,15 +280,108 @@ class SaveFinalsKindTests(unittest.TestCase):
             for item in patches:
                 stack.enter_context(item)
             out = asyncio.run(manage_router.save_finals_mirror("p1", manage_router.MirrorIn(confirm=confirm), mock.Mock()))
-        self.assertEqual((out["saved"], out["errors"], out["skipped_recent"]), (3, [], 1))  # 없는 것 3개 저장 · 방금 쓰인 파일은 안 옮김
-        self.assertEqual({(m["folder_path"], m["filename"]) for m in out["moved"]}, {("ep/c1", "c1_oldfinal0000.png"), ("ep/c1/shared", "c1_gone00000000.png")})
+        self.assertEqual((out["saved"], out["errors"], out["skipped_recent"]), (1, [], 1))  # 없는 최종 1개 저장 · 방금 쓰인 파일은 안 옮김
+        self.assertEqual({(m["folder_path"], m["filename"]) for m in out["moved"]}, {("ep/c1", "c1_oldfinal0000.png")})
         bucket = render / out["quarantine"]
         self.assertTrue(out["quarantine"].startswith("_mvhub_removed/"))
         self.assertEqual((bucket / "ep" / "c1" / "c1_oldfinal0000.png").read_bytes(), b"ours-c1_oldfinal0000.png")  # 지우지 않고 옮긴다
-        self.assertTrue((bucket / "ep" / "c1" / "shared" / "c1_gone00000000.png").is_file())
+        self.assertEqual(list((cut / "shared").iterdir()), [cut / "shared" / "c1_gone00000000.png"])
+        self.assertEqual((cut / "shared" / "c1_gone00000000.png").read_bytes(), b"ours-c1_gone00000000.png")
         for kept in ("c1_unconfirmed0.png", "c1_justsaved000.png", "사람이넣은파일.png", v2("fin", 1)):
             self.assertTrue((cut / kept).is_file(), kept)  # 확인 안 받은 것·방금 쓰인 것·사람 파일·대상 파일은 그대로
         self.assertFalse(list((render / "_mvhub_sync").glob("*.lock")))  # 잠금은 풀렸다
+
+    def test_updates_ignore_shared_and_mirror_moves_only_released_local_final(self):
+        render, cut, patches = self._numbered_fixture()
+        shared = cut / "shared"
+        shared.mkdir(exist_ok=True)
+        kept = shared / v2("share", 12)
+        kept.write_bytes(b"shared")
+        repo_manage.record_export("shared000001", str(kept.resolve()), "p1")
+        foreign = cut / "c1_foreign00000.png"
+        foreign.write_bytes(b"foreign")
+        old = __import__("time").time() - 3600
+        with ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            for kind, saved in (("all", 1), ("update", 0)):
+                out = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind=kind))
+                self.assertEqual((out["saved"], out["skipped"], out["errors"]), (saved, 1 - saved, []))
+            local, = cut.glob("*_fin_*.png")  # 공유 파일이 점유한 번호는 건너뛴다.
+            for path in (kept, local, foreign):
+                os.utime(path, (old, old))
+            with db.get_connection() as conn:
+                conn.execute("UPDATE generation SET is_final=0 WHERE id='final0000001'")
+            def read(path):
+                gid = {local.name: "final0000001", kept.name: "shared000001", foreign.name: "foreign00000"}[path.name]
+                return {file_stamp.KEY_GEN: gid, file_stamp.KEY_HUB: file_stamp.HUB_TAG}
+            stack.enter_context(mock.patch.object(file_stamp, "read_stamp", side_effect=read))
+            scan = manage_router.save_finals_compare("p1", mock.Mock())
+            self.assertEqual([e["filename"] for e in scan["extra"]], [local.name])
+            self.assertEqual((scan["same"], scan["to_add"], scan["unknown"]), (0, [], 1))
+            confirm = [{"folder_path": p.parent.relative_to(render).as_posix(), "filename": p.name}
+                       for p in (local, kept, foreign)]
+            moved = asyncio.run(manage_router.save_finals_mirror("p1", manage_router.MirrorIn(confirm=confirm), mock.Mock()))
+            self.assertEqual([e["filename"] for e in moved["moved"]], [local.name])
+            self.assertTrue((render / moved["quarantine"] / "ep" / "c1" / local.name).exists())
+            self.assertEqual(list(shared.iterdir()), [kept])
+            self.assertEqual(kept.read_bytes(), b"shared")
+            self.assertEqual(foreign.read_bytes(), b"foreign")
+
+    def test_compare_lists_excluded_final_under_shared_and_never_moves_it(self):
+        render, cut, patches = self._numbered_fixture()
+        path = cut / "shared" / "final.png"
+        path.write_bytes(b"untouched")
+        with db.get_connection() as conn:
+            conn.execute("UPDATE generation SET folder_path='ep/c1/ShArEd' WHERE id='final0000001'")
+        with ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            scan = manage_router.save_finals_compare("p1", mock.Mock())
+            self.assertEqual([e["gen_id"] for e in scan["blocked"]], ["final0000001"])
+            self.assertIn("shared", scan["blocked"][0]["reason"])
+            self.assertEqual((scan["to_add"], scan["extra"], scan["same"]), ([], [], 0))
+            for kind in ("all", "update"):
+                self.assertEqual(asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind=kind))["saved"], 0)
+            out = asyncio.run(manage_router.save_finals_mirror("p1", manage_router.MirrorIn(confirm=[
+                {"folder_path": "ep/c1/shared", "filename": path.name}]), mock.Mock()))
+            self.assertEqual((out["saved"], out["moved"]), (0, []))
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        self.assertEqual(path.read_bytes(), b"untouched")
+
+    def test_observed_same_path_reassigns_project_without_changing_ownership(self):
+        render, cut, patches = self._numbered_fixture()
+        gid = "final0000001"
+        path = cut / "c1_final0000001.png"
+        path.write_bytes(b"already here")
+        with ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            for observed in (True, False):
+                repo_manage.record_export(gid, str(path.resolve()), "old", observed=observed)
+                before = repo_manage.export_records([gid], project_id="old")[gid]
+                self.assertEqual(bool(before[1]), not observed)
+                self.assertEqual(manage_router.save_finals_compare("p1", mock.Mock())["same"], 1)
+                self.assertEqual(repo_manage.export_records([gid], project_id="p1")[gid], before)
+                self.assertEqual(repo_manage.export_records([gid], project_id="old"), {})
+                self.assertEqual(repo_manage.export_places("old"), ([], []))
+                self.assertEqual(bool(repo_manage.export_places("p1")[0]), not observed)
+
+    def test_discovered_other_pc_final_never_becomes_local_cleanup_evidence(self):
+        render, cut, patches = self._numbered_fixture()
+        path = cut / "c1_final0000001.png"
+        path.write_bytes(b"other-pc")
+        with ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            stack.enter_context(mock.patch.object(file_stamp, "read_stamp", return_value={
+                file_stamp.KEY_GEN: "final0000001", file_stamp.KEY_HUB: file_stamp.HUB_TAG}))
+            self.assertEqual(manage_router.save_finals_compare("p1", mock.Mock())["same"], 1)
+            self.assertEqual(asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="update"))["skipped"], 1)
+            with db.get_connection() as conn:
+                conn.execute("UPDATE generation SET is_final=0 WHERE id='final0000001'")
+            self.assertEqual(manage_router.save_finals_compare("p1", mock.Mock())["extra"], [])
+            self.assertEqual(path.read_bytes(), b"other-pc")
 
     def test_mirror_never_takes_over_a_lock_and_only_releases_its_own(self):
         render, cut, patches = self._mirror_fixture()
@@ -318,14 +417,22 @@ class SaveFinalsKindTests(unittest.TestCase):
         kept.write_bytes(b"saved-earlier")
         old = __import__("time").time() - 3600
         os.utime(kept, (old, old))
-        self._stamps = {kept.name: "held00000001"}  # 픽스처의 각인 읽기가 이 파일을 우리 것으로 읽게
+        (Path(self.tmp.name) / "media" / "final0000001.png").unlink()
+        final = cut / "c1_final0000001.png"
+        final.write_bytes(b"final-earlier")
+        os.utime(final, (old, old))
+        repo_manage.record_export("final0000001", str(final.resolve()), "p1")
+        self._stamps = {kept.name: "held00000001", final.name: "final0000001"}
         with ExitStack() as stack:
             for item in patches:
                 stack.enter_context(item)
             scan = manage_router._save_finals_scan("p1", render)
             self.assertNotIn(kept.name, {e["filename"] for e in scan["extra"]})  # 지금도 대상인 파일 — 남은 것이 아니다
-            self.assertIn("held00000001", {b["gen_id"] for b in scan["blocked"]})
-            out = asyncio.run(manage_router.save_finals_mirror("p1", manage_router.MirrorIn(confirm=[{"folder_path": "ep/c1/shared", "filename": kept.name}]), mock.Mock()))
+            self.assertEqual([item["gen_id"] for item in scan["blocked"]], ["final0000001"])
+            self.assertNotIn(final.name, {e["filename"] for e in scan["extra"]})
+            confirm = [{"folder_path": "ep/c1/shared", "filename": kept.name}, {"folder_path": "ep/c1", "filename": final.name}]
+            out = asyncio.run(manage_router.save_finals_mirror("p1", manage_router.MirrorIn(confirm=confirm), mock.Mock()))
+        self.assertEqual(final.read_bytes(), b"final-earlier")
         self.assertEqual(out["moved"], [])
         self.assertEqual(kept.read_bytes(), b"saved-earlier")
 
@@ -379,7 +486,7 @@ class SaveFinalsKindTests(unittest.TestCase):
                 stack.enter_context(item)
             stack.enter_context(mock.patch.object(manage_router, "_save_finals_scan", side_effect=scan))
             out = asyncio.run(manage_router.save_finals_mirror("p1", manage_router.MirrorIn(confirm=[{"folder_path": "ep/c1", "filename": "c1_oldfinal0000.png"}]), mock.Mock()))
-        self.assertEqual((out["saved"], out["moved"]), (3, []))  # 저장은 끝났고 결과를 잃지 않는다
+        self.assertEqual((out["saved"], out["moved"]), (1, []))  # 저장은 끝났고 결과를 잃지 않는다
         self.assertIn("다시 비교하세요", out["errors"][0]["reason"])
         self.assertTrue((cut / "c1_oldfinal0000.png").is_file())  # 정리는 하지 않았다
         self.assertFalse(list((render / "_mvhub_sync").glob("*.lock")))  # 그래도 잠금은 풀린다
@@ -573,9 +680,9 @@ class SaveFinalsKindTests(unittest.TestCase):
             self.assertEqual({t["gen_id"] for t in opened if t["saved_at"]}, {"shared000001"})  # 저장한 때는 대장에 적힌 것에만 붙는다
             with mock.patch.object(file_stamp, "read_stamp", return_value={}):
                 compare = manage_router.save_finals_compare("p1", mock.Mock())
-            self.assertEqual({t["gen_id"] for t in compare["to_add"]}, {"shared000001", "held00000001"})
+            self.assertEqual({t["gen_id"] for t in compare["to_add"]}, set())
             after = {t["gen_id"]: t["saved"] for t in manage_router.save_finals_status("p1", mock.Mock())["targets"]}
-        self.assertEqual(after, {"final0000001": True, "shared000001": False, "held00000001": False})  # 비교 한 번으로 대장이 폴더와 같아졌다
+        self.assertEqual(after, {"final0000001": True, "shared000001": True, "held00000001": False})  # 공유 대장은 그대로다
         self.assertEqual(other_pc.read_bytes(), b"saved-by-another-pc")  # 폴더는 읽기만 했다
 
     def test_save_writes_each_kind_to_its_folder_and_is_idempotent(self):
@@ -591,8 +698,8 @@ class SaveFinalsKindTests(unittest.TestCase):
                 mock.patch.object(manage_router, "_require_project_manage"), \
                 mock.patch.object(manage_router, "_require_project_read"), \
                 mock.patch.object(file_stamp, "stamp_file", return_value=True):
-            first = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
-            again = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+            first = save_both()
+            again = save_both()
             original = render / "ep" / "c1" / v2("fin", 1)
             original.rename(render / "moved.png")
             missing = manage_router.save_finals_status("p1", mock.Mock())
@@ -638,7 +745,7 @@ class SaveFinalsKindTests(unittest.TestCase):
             again = manage_router.save_finals_compare("p1", mock.Mock())  # 첫 비교가 대장 줄을 지운 뒤에도
             self.assertEqual((in_old(first), in_old(again)), ([moved_cut.name, deleted_gen.name],) * 2)
             self.assertEqual(first["unknown"], again["unknown"])  # 사람 파일은 세기만 한다
-            asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))  # 저장이 대장 줄을 새 경로로 덮어쓴 뒤에도
+            save_both()  # 저장이 대장 줄을 새 경로로 덮어쓴 뒤에도
             self.assertEqual(in_old(manage_router.save_finals_compare("p1", mock.Mock())), [moved_cut.name, deleted_gen.name])
             confirm = [{"folder_path": "ep_old/c9", "filename": name} for name in (moved_cut.name, deleted_gen.name, human.name)]
             out = asyncio.run(manage_router.save_finals_mirror("p1", manage_router.MirrorIn(confirm=confirm), mock.Mock()))
@@ -689,8 +796,8 @@ class SaveFinalsKindTests(unittest.TestCase):
         self.assertEqual(scan["extra"], [])
         self.assertIn("다른 프로젝트가 1개", scan["cleanup_blocked"])
         self.assertNotIn("둘째 프로젝트", scan["cleanup_blocked"])  # 이름은 내보내지 않는다 — 보는 사람에게 안 보이는 프로젝트일 수 있다
-        self.assertEqual(len(scan["to_add"]), 3)  # 저장할 것은 그대로 보인다
-        self.assertEqual((out["saved"], out["moved"]), (3, []))
+        self.assertEqual(len(scan["to_add"]), 1)  # 저장할 것은 그대로 보인다
+        self.assertEqual((out["saved"], out["moved"]), (1, []))
         self.assertTrue((cut / "c1_oldfinal0000.png").is_file())
         with db.get_connection() as conn:  # 다른 로컬 폴더 — 드라이브 글자(Z: 등)는 PC 마다 대응이 달라 쓰지 않는다
             conn.execute("UPDATE project SET render_root_path=? WHERE id='p2'", (str(render.parent.parent / "elsewhere"),))
@@ -801,7 +908,7 @@ class SaveFinalsKindTests(unittest.TestCase):
         with ExitStack() as stack:
             for item in patches:
                 stack.enter_context(item)
-            out = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+            out = save_both()
             status = {t["gen_id"]: (t["saved"], t["filename"]) for t in manage_router.save_finals_status("p1", mock.Mock())["targets"]}
         self.assertEqual((out["saved"], out["skipped"], out["errors"]), (2, 1, []))  # 옛 파일은 다시 저장하지 않는다
         self.assertEqual(sorted(f.name for f in cut.iterdir() if f.is_file()), ["c1_final0000001.png"])  # 이름도 바꾸지 않는다
@@ -937,16 +1044,16 @@ class SaveFinalsKindTests(unittest.TestCase):
             for item in patches:
                 stack.enter_context(item)
             with mock.patch.object(manage_router, "_ident_of", return_value=None):  # 규칙이 바뀌기 전의 저장
-                asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+                save_both()
             before = sorted(f.name for f in render.rglob("*.png"))
-            again = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+            again = save_both()
             self._forget_this_pc()  # 다른 PC — 옛 장부(names/)와 그 확정 표식으로 알아본다
-            other = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+            other = save_both()
             compare = manage_router.save_finals_compare("p1", mock.Mock())
         self.assertEqual(before, ["ep_c1_fin_001.png", "ep_c1_share_001.png", "ep_c1_share_002.png"])
         self.assertEqual([(o["saved"], o["skipped"], o["errors"]) for o in (again, other)], [(0, 3, [])] * 2)
         self.assertEqual(sorted(f.name for f in render.rglob("*.png")), before)
-        self.assertEqual((compare["same"], compare["to_add"], compare["extra"], compare["blocked"]), (3, [], [], []))
+        self.assertEqual((compare["same"], compare["to_add"], compare["extra"], compare["blocked"]), (1, [], [], []))
 
     def test_each_worker_has_its_own_number_line_and_a_changed_kind_keeps_the_number(self):
         """번호는 '컷 폴더 × 작업자' 한 줄 — 작업자가 다르면 각자 001 부터다. 공유본이 최종이 되면 종류 글자만 바뀌고 번호는 그대로다."""
@@ -957,11 +1064,11 @@ class SaveFinalsKindTests(unittest.TestCase):
         with ExitStack() as stack:
             for item in patches:
                 stack.enter_context(item)
-            asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+            save_both()
             first = {t["gen_id"]: t["filename"] for t in manage_router.save_finals_status("p1", mock.Mock())["targets"]}
             with db.get_connection() as conn:
                 conn.execute("UPDATE generation SET is_final=1 WHERE id='shared000001'")  # 공유본이 최종으로 올라갔다
-            out = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+            out = save_both()
             after = {t["gen_id"]: (t["kind"], t["filename"]) for t in manage_router.save_finals_status("p1", mock.Mock())["targets"]}
         self.assertEqual(first, {"final0000001": "P1_ep_c1_fin_Jay_Lee_001.png", "shared000001": "P1_ep_c1_share_Jay_Lee_002.png",
                                  "held00000001": "P1_ep_c1_share_김_작가_001.png"})
@@ -984,18 +1091,18 @@ class SaveFinalsKindTests(unittest.TestCase):
         with ExitStack() as stack:
             for item in patches:
                 stack.enter_context(item)
-            asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+            save_both()
             before = sorted(f.name for f in render.rglob("*.png"))
             self._forget_this_pc()  # 다른 PC — 이 PC 의 대장으로는 알 수 없다
             stack.enter_context(mock.patch.object(manage_router._proxy, "proxying", return_value=True))
             stack.enter_context(mock.patch.object(manage_router._proxy, "proxy_json", side_effect=old_server))
             stack.enter_context(mock.patch.object(manage_router._proxy, "stream_download", side_effect=lambda path, tmp: fetched.append(path)))
-            out = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+            out = save_both()
             compare = manage_router.save_finals_compare("p1", mock.Mock())
         self.assertEqual(before, [v2("fin", 1), v2("share", 2), v2("share", 3)])
         self.assertEqual((out["saved"], out["skipped"], out["errors"], fetched), (0, 3, [], []))
         self.assertEqual(sorted(f.name for f in render.rglob("*.png")), before)
-        self.assertEqual((compare["same"], compare["to_add"], compare["extra"]), (3, [], []))
+        self.assertEqual((compare["same"], compare["to_add"], compare["extra"]), (1, [], []))
 
     def test_a_file_this_pc_recorded_for_a_target_is_its_file_whatever_the_name(self):
         """이 PC 의 대장이 지금 대상을 그 목적지 폴더의 어떤 파일에 저장했다고 기억하면 — 이름이 어느 규칙으로도 읽히지 않아도 — 그 파일은
@@ -1011,7 +1118,7 @@ class SaveFinalsKindTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(file_stamp, "read_stamp", side_effect=lambda path: ours if path == odd else {}))
             compare = manage_router.save_finals_compare("p1", mock.Mock())
             out = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="final"))
-        self.assertEqual(({t["gen_id"] for t in compare["to_add"]}, compare["extra"], compare["same"]), ({"shared000001", "held00000001"}, [], 1))
+        self.assertEqual(({t["gen_id"] for t in compare["to_add"]}, compare["extra"], compare["same"]), (set(), [], 1))
         self.assertEqual((out["saved"], out["skipped"], out["errors"]), (0, 1, []))
         self.assertEqual([f.name for f in cut.iterdir() if f.is_file()], [odd.name])
 
@@ -1055,8 +1162,8 @@ class SaveFinalsKindTests(unittest.TestCase):
             self._forget_this_pc()  # 뒤에 온 PC
             compare = manage_router.save_finals_compare("p1", mock.Mock())
             out = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="shared"))
-        # 공유본은 '같음'(옛 번호 이름의 파일을 알아봤다) — 새로 저장할 것은 아직 저장한 적 없는 최종본뿐이다
-        self.assertEqual((compare["same"], [t["gen_id"] for t in compare["to_add"]], compare["extra"], compare["blocked"]), (1, ["final0000001"], [], []))
+        # 공유본은 비교에 포함하지 않는다. 별도 공유 저장에서는 옛 번호를 알아보고 건너뛴다.
+        self.assertEqual((compare["same"], [t["gen_id"] for t in compare["to_add"]], compare["extra"], compare["blocked"]), (0, ["final0000001"], [], []))
         self.assertEqual((out["saved"], out["skipped"], out["errors"]), (0, 1, []))
         self.assertEqual([f.name for f in (cut / "shared").iterdir()], [v2("share", 1)])  # 002 이름으로 또 저장하지 않았다
 
@@ -1151,7 +1258,7 @@ class SaveFinalsKindTests(unittest.TestCase):
         with ExitStack() as stack:
             for item in patches:
                 stack.enter_context(item)
-            asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+            save_both()
             left = next(t["filename"] for t in manage_router.save_finals_status("p1", mock.Mock())["targets"] if t["gen_id"] == "held00000001")
             with db.get_connection() as conn:
                 conn.execute("DELETE FROM share WHERE generation_id='held00000001'")  # 공유가 풀렸다 — 그 파일은 폴더에만 남는다
@@ -1163,8 +1270,8 @@ class SaveFinalsKindTests(unittest.TestCase):
 
             with mock.patch.object(file_stamp, "read_stamp", side_effect=read):
                 out = manage_router.save_finals_compare("p1", mock.Mock())
-        self.assertEqual([(e["gen_id"], e["folder_path"], e["filename"]) for e in out["extra"]], [("held00000001", "ep/c1/shared", left)])
-        self.assertEqual((out["same"], out["to_add"], out["blocked"], out["unknown"]), (2, [], [], 5))  # 다빈치 파일·작업물은 '모르는 파일'로만 센다
+        self.assertEqual([(e["gen_id"], e["folder_path"], e["filename"]) for e in out["extra"]], [])
+        self.assertEqual((out["same"], out["to_add"], out["blocked"], out["unknown"]), (1, [], [], 5))  # 다빈치 파일·작업물은 '모르는 파일'로만 센다
 
     def test_losing_the_registry_never_turns_a_current_file_into_a_leftover(self):
         """장부(_mvhub_sync/names)를 통째로 잃어도, 이 PC 의 대장이 기억하는 지금 대상의 파일은 '새로 저장'도 '폴더에만 남은 것'도 아니다."""
@@ -1174,7 +1281,7 @@ class SaveFinalsKindTests(unittest.TestCase):
         with ExitStack() as stack:
             for item in patches:
                 stack.enter_context(item)
-            asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+            save_both()
             names = {t["gen_id"]: t["filename"] for t in manage_router.save_finals_status("p1", mock.Mock())["targets"]}
             shutil_module.rmtree(render / "_mvhub_sync")
 
@@ -1184,9 +1291,9 @@ class SaveFinalsKindTests(unittest.TestCase):
 
             with mock.patch.object(file_stamp, "read_stamp", side_effect=read):
                 out = manage_router.save_finals_compare("p1", mock.Mock())
-                again = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+                again = save_both()
             after = {t["gen_id"]: (t["saved"], t["filename"]) for t in manage_router.save_finals_status("p1", mock.Mock())["targets"]}
-        self.assertEqual((out["same"], out["to_add"], out["extra"], out["blocked"]), (3, [], [], []))
+        self.assertEqual((out["same"], out["to_add"], out["extra"], out["blocked"]), (1, [], [], []))
         self.assertEqual((again["saved"], again["skipped"], again["errors"]), (0, 3, []))  # 다시 저장하지도 않는다
         self.assertEqual(after, {gid: (True, name) for gid, name in names.items()})  # 대장도 그대로
 
@@ -1202,7 +1309,7 @@ class SaveFinalsKindTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(manage_router.export_names.NameBook, "reload", broken))
             with self.assertRaises(HTTPException) as ctx:
                 manage_router.save_finals_compare("p1", mock.Mock())
-            out = asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind="all"))
+            out = save_both()
         self.assertEqual(ctx.exception.status_code, 503)
         self.assertEqual((out["saved"], out["skipped"], len(out["errors"])), (0, 0, 3))
         self.assertEqual([f for f in render.rglob("*") if f.is_file()], [])

@@ -6,10 +6,12 @@ tags:
   - mvhub
   - mvhub/문서
 status: active
-updated: 2026-12-13
+updated: 2026-12-23
 ---
 
 # MV Hub 개발 문서 안내
+
+[편집 저장과 최종 파일 저장](status/편집저장_최종파일까지_2026-12-23.md)에 자동 저장 범위와 Manager·Director 권한을 정리했다.
 
 하나의 판 첫 범위 선택의 히트 갱신 비용 진단·구현·시험은 [U23 기록](status/canvas_u23_first_marquee_2026-12-13.md)에 있다. 독립 리뷰·실측 판정은 대기 중이다.
 

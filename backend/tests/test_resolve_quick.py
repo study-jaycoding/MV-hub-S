@@ -73,10 +73,12 @@ def stage(store, clock, monkeypatch):
             now[0] += call_cost
             return len(world.tabs[tab]) if kind == "video" else 0
         project.GetTimelineCount = lambda: len(world.tabs)
-        project.GetCurrentTimeline = lambda: SimpleNamespace(
-            GetUniqueId=lambda tab=world.tab: tab, GetName=lambda: "TL", GetIsTrackEnabled=lambda *_: True,
-            GetTrackCount=lambda kind, tab=world.tab: tracks(kind, tab),
-            GetItemListInTrack=lambda kind, index, tab=world.tab: list(world.tabs[tab][index - 1]))
+        timeline = lambda tab: SimpleNamespace(
+            GetUniqueId=lambda: tab, GetName=lambda: "TL", GetIsTrackEnabled=lambda *_: True,
+            GetTrackCount=lambda kind: tracks(kind, tab),
+            GetItemListInTrack=lambda kind, index: list(world.tabs[tab][index - 1]))
+        project.GetCurrentTimeline = lambda: timeline(world.tab)
+        project.GetTimelineByIndex = lambda index: timeline(list(world.tabs)[index - 1])
 
         def sleep(seconds):
             now[0] += seconds + late
@@ -171,7 +173,6 @@ def test_edit_and_final_save_right_after_the_quick_mark(stage, tmp_path, monkeyp
     body, seen = resolve_integration.EditPreviewIn(project_id="p", folder_path="A", timeline_id="t1"), []
 
     def preview(world):
-        world.project.GetTimelineByIndex = lambda _: world.project.GetCurrentTimeline()
         monkeypatch.setattr(resolve_integration, "read_edit_timeline",
                             lambda tab: resolve_edit_worker.read_timeline(lambda: world.resolve, tab, Mock()))
         view = resolve_integration.preview_edit_final(body, request)

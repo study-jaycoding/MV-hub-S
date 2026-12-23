@@ -67,7 +67,7 @@ beforeEach(() => {
   mocks.getPlanning.mockResolvedValue({ project_id: "p", revision: 3, note: "", status: "active" });
   mocks.creditPlanSettings.mockResolvedValue(planSettings);
   mocks.consoleOverview.mockResolvedValue(overview);
-  mocks.saveFinalsStatus.mockResolvedValue({ render_path: "\\\\NAS\\Render", error: null, shared_supported: true, history: [],
+  mocks.saveFinalsStatus.mockResolvedValue({ permissions: {manage: true, final: true, edit: true}, render_path: "\\\\NAS\\Render", error: null, shared_supported: true, history: [],
     targets: [{ gen_id: "c1", kind: "final", folder_path: "ep001/c1", filename: "", saved: false, reason: null, media_type: "video" }] });
   mocks.saveFinalsProgress.mockResolvedValue({ progress: null });
   mocks.authConfig.mockResolvedValue({ manage_enabled: true });
@@ -262,7 +262,7 @@ describe("화면에서 여는 대화상자", () => {
 
   it("완료 탭의 예/아니오 확인: 초점이 창 안에 있고 Tab 이 창 안에서 돈다 — 닫으면 연 단추로", async () => {
     await mount(page(<ExportView />));
-    const opener = await press(byText(".export-act button", "최종 저장"));
+    const opener = await press(q(".export-act .export-icon-btn")!);
     expectTrapped(".export-modal");
     await press(byText(".export-modal button", "아니오"));
     expect(q(".export-modal")).toBeNull();
@@ -319,7 +319,7 @@ describe("분리 관리 창(App 없이 뜬다)", () => {
   it("완료 탭의 확인 창에서도 초점 장치가 돈다 — 리스너는 모듈을 읽을 때 걸린다", async () => {
     await mount(<ManageWindow />);
     await press(byText(".manage-tabs button", "완료"));
-    const opener = await press(byText(".export-act button", "최종 저장"));
+    const opener = await press(q(".export-act .export-icon-btn")!);
     expectTrapped(".export-modal");
     await press(byText(".export-modal button", "아니오"));
     expect(active()).toBe(opener);
@@ -329,7 +329,7 @@ describe("분리 관리 창(App 없이 뜬다)", () => {
     await mount(<ManageWindow />);
     await press(byText(".manage-tabs button", "완료"));
     expect(backgroundKeysBlocked()).toBe(false);
-    const opener = await press(byText(".export-act button", "최종 저장"));
+    const opener = await press(q(".export-act .export-icon-btn")!);
     expect(q(".export-modal")).not.toBeNull();
     expect(backgroundKeysBlocked()).toBe(true);
     const space = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });

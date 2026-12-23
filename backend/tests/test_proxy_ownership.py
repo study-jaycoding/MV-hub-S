@@ -130,6 +130,7 @@ EXPECTED_SERVER_ROUTES = frozenset(
         "/api/share/resolve-usage/state",
         "/api/share/command-state/{gen_id}",
         "/api/share/commands",
+        "/api/share/edit-finals",  # 내릴 수 있는 이전 최종은 팀 서버의 기록으로 가린다
         # 업데이트 공지 목록·고정·읽음은 팀 공용 상태라 공유 서버 DB가 진실원천이다.
         "/api/update-notices",
         "/api/update-notices/admin/item",

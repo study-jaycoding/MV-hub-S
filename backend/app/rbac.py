@@ -56,6 +56,12 @@ PROJECT_CAPS: dict[str, set[str]] = {
 # 최종·보류·남의 공유 내리기·편집 저장을 할 수 있는 프로젝트 역할 — 게이트는 역할 이름을 적지 말고 이것을 쓴다.
 REVIEW_ROLES = tuple(r for r in PROJECT_ROLES if "review" in PROJECT_CAPS[r])
 
+
+def can_edit_finalize(global_roles: RolesInput, project_roles: RolesInput) -> bool:
+    """편집 저장과 그 최종 파일 저장만 허용한다. 카드 검수·관리 권한과 분리한다."""
+    return (has_any_global_role(global_roles, ADMIN, PRODUCT_MANAGER, PRODUCTION_DIRECTOR)
+            or has_any_project_role(project_roles, *REVIEW_ROLES))
+
 # ── 프로젝트 배치 시 자동 기본 역할 ────────────────────────────────────────
 # 프로젝트에 멤버로 배치하면 전역 역할에 따라 기본 프로젝트 역할이 자동 부여된다(이후 수동 조정 가능).
 # 복수 전역역할이면 합집합. (표시명: manager=product_manager, director=production_director, pm=project_manager)

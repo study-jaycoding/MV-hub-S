@@ -1,7 +1,7 @@
 // 완료 탭 — 완료 작업의 최종본(★)만 렌더 폴더 경로 구조 그대로 물리 저장.
 // 프로젝트를 고르면 그 프로젝트의 렌더 폴더 연결 상태를 확인하고, 버튼으로 저장을 실행한다.
 // 저장은 로컬 전용(이 PC 디스크). 이미 저장된 건 건너뛴다(멱등).
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MediaPreview } from "../MediaPreview";
 import type { PreviewTarget } from "../../types";
 import { EditFinalDialog } from "./EditFinalDialog";
@@ -10,7 +10,7 @@ import { FolderTreeView } from "../common/FolderTreeView";
 import { buildFolderCountTree, normalizeFolderPath, type FolderCountTreeNode } from "../../lib/folderTreeModel";
 import { visibleProjectFolderRoots } from "../../lib/projectFolderTree";
 import { useResolveUsageKeys } from "../../lib/resolveUsage";
-import { useT } from "../../lib/i18n";
+import { getLang, useT } from "../../lib/i18n";
 import { api } from "../../api";
 import { fmtWhen } from "../../lib/format";
 import { errorDetail, isHttpStatus } from "../../lib/http";
@@ -38,6 +38,7 @@ type ExportOutcome = {
   projectName: string;
   result?: SaveFinalsResult;
   editResults?: EditResult[];
+  releaseWarning?: string;
   error?: string;
 };
 const stateOf = (t: SaveFinalsTarget) =>
@@ -73,6 +74,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   reloadSignal?: number; teamSignal?: number; workspaceId?: string; accountVerified?: boolean;
 }) {
   const tr = useT();
+  const moveLabel = getLang() === "en" ? tr("파일 옮기기") : "정리";
   const usage = useResolveUsageKeys();
   const canOpenFolder = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
@@ -103,7 +105,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   const progressRunningRef = useRef(false);
   const [pollTick, setPollTick] = useState(0); // 조회 결과가 '돌고 있음'이면 폴링을 이어간다
   // 확인 창 — 단추 다섯 개 모두 '~하시겠습니까? 예/아니오'를 거친다(Jay 2026-09-21). many = 미러에서 정리가 남는 것보다 많다는 서버의 재확인 요청.
-  const [ask, setAsk] = useState<null | { action: SaveFinalsKind | "compare" | "update" | "mirror"; many?: boolean }>(null);
+  const [ask, setAsk] = useState<null | { action: "compare" | "update" | "mirror"; many?: boolean }>(null);
   // 확인 창(화면을 덮는다)이 떠 있는 동안 초점은 그 안에 — Tab 이 뒤의 저장 단추로 나가 Enter 가 그것을 누르지 않게(lib/keyGate '모달의 초점').
   //  두 확인 창(예/아니오 · 미러)은 한 번에 하나만 뜬다.
   const askRef = useRef<HTMLDivElement>(null);
@@ -126,6 +128,12 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   const statusRequestRef = useRef(0);
   pidRef.current = pid;
   const outcomeProject = { pid, projectName: projects.find(p => p.pid === pid)?.name || pid };
+  // 계정·연결 변경은 ManageWindow의 key로 화면이 내려간다. 이전 요청은 다음 단계로 넘어가지 않는다.
+  const editActive = useRef(false);
+  useLayoutEffect(() => {
+    editActive.current = accountVerified;
+    return () => { editActive.current = false; };
+  }, [accountVerified]);
   const previousResultLabel = outcome && outcome.pid !== pid
     ? tr("{project} 작업 결과").replace("{project}", () => outcome.projectName)
     : undefined;
@@ -234,13 +242,12 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   const serverOutdated = !!status?.server_outdated; // 구서버 — 대상 판정 불가(0건과 구별)
   // 종류별 건수 — final=최종(★) · shared=공유 중이지만 최종은 아닌 것(컷 폴더의 shared/ 에 저장된다). 구백엔드는 kind 가 없다(= final).
   const kindOf = (t: { kind?: SaveFinalsKind }) => t.kind ?? "final";
-  const count = (rows: SaveFinalsTarget[], kind: SaveFinalsKind, saved = false) =>
-    rows.filter(t => kindOf(t) === kind && !t.reason && (saved ? stateOf(t) === "saved" : !t.saved || t.missing)).length;
-  const pending = { final: count(targets, "final"), shared: count(targets, "shared") };
-  const projectPending = { final: count(allTargets, "final"), shared: count(allTargets, "shared") };
-  const alreadySaved = { final: count(allTargets, "final", true), shared: count(allTargets, "shared", true) };
-  const sharedSupported = status?.shared_supported === true; // 서버가 된다고 한 때만 켠다 — 구버전·조회 실패면 공유 저장만 꺼진다
-  const blocked = allTargets.filter((t) => t.reason); // 저장 불가(사유 있음)
+  const finals = allTargets.filter(item => kindOf(item) === "final");
+  const pending = finals.filter(item => !item.reason && (!item.saved || item.missing)).length;
+  const alreadySaved = finals.filter(item => stateOf(item) === "saved").length;
+  const used = allTargets.filter(item => usage.has(JSON.stringify([pid, item.job_id || item.gen_id])));
+  const notFinal = used.filter(item => kindOf(item) !== "final").length;
+  const blocked = finals.filter(item => item.reason);
   // 렌더 폴더 미연결은 위 판에 이미 크게 나온다 — 대상 수백 줄에 같은 글을 되풀이하지 않는다(개별 사유는 그대로 보인다).
   const RENDER_UNLINKED = "렌더 폴더 미연결";
   const commonReason = blocked.length > 0 && blocked.every((t) => t.reason === blocked[0].reason) ? blocked[0].reason : null;
@@ -281,12 +288,13 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   const cancelling = cancelRun !== null && !!progress?.running && progress.run === cancelRun;
   const ready = accountVerified && !!pid && !!status && !serverOutdated && !working;
   const canExport = ready && !!renderPath && !status?.error;
-  const canManage = canExport && (status?.permissions?.manage ?? true);
-  const canFinal = canExport && (status?.permissions?.final ?? true);
-  const canEdit = ready && !!status?.edit_supported && !!status.permissions?.edit;
+  const canManage = canExport && !!status.permissions?.manage;
+  const canFinal = canExport && !!status.permissions?.final;
+  const canEdit = canFinal && !!status?.edit_supported && !!status.permissions?.edit;
+  const canSync = canManage || (canExport && !!status.permissions?.edit);
   const displayKind = (item: SaveFinalsTarget) =>
     kindOf(item) === "final" ? "final" : usage.has(JSON.stringify([pid, item.job_id || item.gen_id])) ? "resolve" : "shared";
-  const resultLabels = { changed: "최종 지정", skipped: "건너뜀", failed: "실패", unknown: "결과 확인 필요", not_run: "실행 안 함" };
+  const resultLabels = { changed: "최종 지정", skipped: "건너뜀", failed: "실패", unknown: "결과 확인 필요", not_run: "실행 안 함", released: "공유로 복귀", stale: "변경되어 유지" };
   const kindLabel = { final: tr("최종"), resolve: tr("다빈치"), shared: tr("공유") };
 
   // 저장 대상 표 — 거르기 단추 하나만 켜지고, 줄은 씬(폴더의 앞부분)별로 묶는다. 컷 = 폴더의 마지막 마디.
@@ -404,14 +412,19 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   };
 
   const onCompare = async () => {
-    if (!canManage || comparing) return;
+    if (!canSync || comparing) return;
     const requestId = ++compareRequestRef.current;
+    setCompare(null);
     setComparing(true);
     setErr(null);
     setOutcome(null);
     try {
       const next = await manageApi.saveFinalsCompare(pid);
-      if (compareRequestRef.current === requestId) setCompare(next);
+      if (next.final_only !== true) throw new Error(tr("허브를 업데이트한 뒤 다시 비교하세요"));
+      if (compareRequestRef.current === requestId) {
+        setCompare(next);
+        loadStatus(pid);
+      }
     } catch (e: any) {
       if (compareRequestRef.current === requestId) setOutcome({ ...outcomeProject, error: String(e?.message || e) });
     } finally {
@@ -446,20 +459,35 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
     }
   };
 
-  const onSave = async (kind: SaveFinalsKind | "all") => {
-    if (!(kind === "final" ? canFinal : canManage)) return;
+  const onSave = async (edit?: { results: EditResult[]; session?: string; warning?: string }) => {
+    if (!(edit ? canFinal : canSync)) return;
     const startedPid = pid;
+    const current = () => pidRef.current === startedPid && (!edit || editActive.current);
+    const summary = { ...outcomeProject, editResults: edit?.results, releaseWarning: edit?.warning };
+    const keys = edit?.results.filter(r => !r.release && r.status === "changed").map(r => r.key);
     dropCompare(); // 저장하면 폴더가 달라진다 — 다시 비교해야 미러·업데이트가 켜진다
-    setBusy(true);
-    setOutcome(null);
+    setOutcome(edit ? summary : null);
     setErr(null);
+    if (keys && !keys.length) {
+      loadStatus(startedPid);
+      return;
+    }
+    setBusy(true);
     try {
-      const r = await manageApi.saveFinals(startedPid, kind === "all" ? undefined : folder || undefined, kind);
-      if (pidRef.current !== startedPid) return;
-      setOutcome({ ...outcomeProject, result: r });
-      loadStatus(startedPid); // 저장 후 대상·이력 갱신
-    } catch (e: any) {
-      if (pidRef.current === startedPid) setOutcome({ ...outcomeProject, error: String(e?.message || e) });
+      // 옛 로컬 허브는 목록을 무시하고 폴더 전체를 저장할 수 있다.
+      if (keys && !edit?.session) throw new Error(tr("허브를 업데이트한 뒤 다시 저장하세요"));
+      const r = keys && edit?.session
+        ? await manageApi.saveFinals(startedPid, folder || undefined, "final", { keys, edit_session: edit.session })
+        : await manageApi.saveFinals(startedPid, undefined, "update");
+      if (current()) {
+        setOutcome({ ...summary, result: r });
+        loadStatus(startedPid);
+      }
+    } catch (e) {
+      if (current()) {
+        setOutcome({ ...summary, error: edit ? errorDetail(e) : String(e instanceof Error ? e.message : e) });
+        if (edit) loadStatus(startedPid); // 파일 저장이 실패해도 최종 지정은 남는다.
+      }
     } finally {
       setBusy(false);
     }
@@ -471,8 +499,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
         <div>
           <h1>완료본 저장</h1>
           <p className="export-desc">
-            공유·최종 상태의 생성물을 렌더 폴더의 경로 구조(예: <code>ep001/c0010</code>) 그대로 저장합니다.
-            공유본은 그 컷 폴더 안의 <code>shared</code> 폴더에 들어갑니다.
+            {tr("타임라인에 쓴 항목을 최종으로 바꾸고 렌더 폴더에 저장합니다.")}
           </p>
         </div>
       </header>
@@ -532,62 +559,37 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
 
           <div className="export-hint">{tr("아래 개수와 비교·미러·업데이트는 프로젝트 전체 기준입니다")}</div>
           <div className="export-counts">
-            <div className="kind-final">
-              <span className="export-kind-label">★ 최종</span>
-              <b className={projectPending.final ? "new" : "zero"}>{projectPending.final}</b>
-              <span>{tr("새로 저장")}</span>
-              <b className={alreadySaved.final ? "" : "zero"}>{alreadySaved.final}</b>
-              <span>{tr("이미 저장")}</span>
+            <div className="kind-timeline">
+              <span className="export-kind-label"><img src={resolveIcon} alt="" />{tr("타임라인에 쓴 것")}</span>
+              <b>{used.length}</b><span>{tr("최종 아님")} {notFinal}</span>
             </div>
-            <div className="kind-shared">
-              <span className="export-kind-label">공유</span>
-              <b className={projectPending.shared ? "new" : "zero"}>{projectPending.shared}</b>
+            <div className="kind-final">
+              <span className="export-kind-label">★ {tr("최종")}</span>
+              <b className={pending ? "new" : "zero"}>{pending}</b>
               <span>{tr("새로 저장")}</span>
-              <b className={alreadySaved.shared ? "" : "zero"}>{alreadySaved.shared}</b>
+              <b className={alreadySaved ? "" : "zero"}>{alreadySaved}</b>
               <span>{tr("이미 저장")}</span>
             </div>
             <div>
               <span className="export-kind-label">{tr("저장 불가")}</span>
               <b className={blocked.length ? "bad" : "zero"}>{blocked.length}</b>
-              <span>{commonReason ?? "원본 없음 등"}</span>
+              <span>{tr(commonReason ?? "원본 없음 등")}</span>
             </div>
           </div>
 
           <div className="export-act">
-            <button
-              className="export-btn"
-              disabled={!canManage || !sharedSupported || pending.shared === 0}
-              onClick={() => setAsk({ action: "shared" })}
-              title={
-                sharedSupported
-                  ? "공유 중인 것(최종 제외) 중 폴더에 없는 것만 저장 — 컷 폴더의 shared 폴더로"
-                  : status?.shared_error
-                    ? `공유 목록을 읽지 못했습니다 — ${status.shared_error}`
-                    : "공유 서버 업데이트 뒤 쓸 수 있습니다"
-              }
-            >
-              {folderPrefix}{tr("공유 저장")} ({pending.shared})
-            </button>
-            <button type="button" className="export-ghost-btn export-edit-btn" disabled={!canEdit}
+            <button type="button" className="export-btn export-btn-final export-edit-btn" disabled={!canEdit}
               onClick={() => { setEditing(true); setErr(null); setOutcome(null); }}>
-              <img src={resolveIcon} alt="" />{folderPrefix}{tr("편집 저장")}
-            </button>
-            <button
-              className="export-btn export-btn-final"
-              disabled={!canFinal || pending.final === 0}
-              onClick={() => setAsk({ action: "final" })}
-              title="최종(★)인 것 중 폴더에 없는 것만 저장"
-            >
-              {folderPrefix}{tr("최종 저장")} ({pending.final})
+              <img src={resolveIcon} alt="" />{folderPrefix}{tr("편집 → 최종")}
             </button>
             <span className="export-act-sep" />
             <button
               type="button"
               className={"export-icon-btn" + (compare ? " on" : "")}
-              disabled={!canManage || comparing}
+              disabled={!canSync || comparing}
               onClick={() => setAsk({ action: "compare" })}
-              title="비교 — 프로그램에 있는 것(공유+최종)과 렌더 폴더를 견준다. 읽기만 한다"
-              aria-label="비교"
+              title={tr("최종과 렌더 폴더 비교")}
+              aria-label={tr("비교")}
               aria-pressed={!!compare}
             >
               <CompareIcon />
@@ -595,38 +597,43 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
             <button
               type="button"
               className="export-ghost-btn danger"
-              disabled={!canManage || !compare || !compare.shared_supported || compare.to_add.length + compare.extra.length === 0}
+              disabled={!canManage || !compare || compare.to_add.length + compare.extra.length === 0}
               onClick={() => setAsk({ action: "mirror" })}
-              title={
-                !compare
-                  ? "비교를 먼저 실행하세요"
-                  : compare.shared_supported
-                    ? "폴더를 프로그램과 똑같이 맞춘다 — 없는 것은 저장하고, 폴더에만 남은 우리 파일은 격리 폴더로 옮긴다"
-                    : "공유 서버 업데이트 뒤 쓸 수 있습니다(공유 목록을 모르는 채로는 정리하지 않습니다)"
-              }
+              title={tr(compare ? "최종 파일을 저장하고 이전 최종 파일을 옮깁니다" : "비교를 먼저 실행하세요")}
             >
-              <MirrorIcon />
-              미러{compare ? ` (+${compare.to_add.length} · −${compare.extra.length})` : ""}
+              <MirrorIcon />{tr("미러")}
             </button>
             <button
               type="button"
               className="export-ghost-btn"
-              disabled={!canManage || !compare || compare.to_add.length === 0}
+              disabled={!canSync || !compare || compare.to_add.length === 0}
               onClick={() => setAsk({ action: "update" })}
-              title={compare ? "새로 저장할 것만 올린다(공유+최종)" : "비교를 먼저 실행하세요"}
+              title={tr(compare ? "없는 최종 파일만 저장합니다" : "비교를 먼저 실행하세요")}
             >
-              <UpdateIcon />
-              업데이트{compare ? ` (+${compare.to_add.length})` : ""}
+              <UpdateIcon />{tr("업데이트")}
             </button>
             <span className="export-hint export-hint-two">
-              <b>미러</b> - 실시간 동기화 (삭제 및 변경 가능)
+              <b>{tr("미러")}</b> - {tr("실시간 동기화 (삭제 및 변경 가능)")}
               <br />
-              <b>업데이트</b> - 추가분 누적 동기화
+              <b>{tr("업데이트")}</b> - {tr("추가분 누적 동기화")}
             </span>
+          </div>
+          <div className="export-info" role="status">
+            {!compare || (!compare.to_add.length && !compare.extra.length && compare.blocked.length > 0) ? <div>
+              <svg {...ICON} className="info" strokeWidth={1.9}><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 7.6v.1" /></svg>
+              {compare ? <span>{tr("비교에서 빠진 것")} {compare.blocked.length}</span> : tr("이미 저장된 파일은 건너뜁니다")}
+            </div> : !compare.to_add.length && !compare.extra.length ? <div>
+              <svg {...ICON} className="add" strokeWidth={2.6}><path d="M5 12.5 10 17.5 19 7" /></svg>
+              {tr("바뀔 것 없음")}
+            </div> : <>
+              <div><strong className="add">+{compare.to_add.length}</strong><span>{tr("저장")}<small>{tr("미러 · 업데이트")}</small></span></div>
+              <div><strong className="rm">−{compare.extra.length}</strong><span>{moveLabel}<small>{tr("미러만")}</small></span></div>
+              <div><strong className="skip">{compare.same}</strong><span>{tr("건너뜀")}<small>{tr("이미 저장됨")}</small></span></div>
+            </>}
           </div>
           {status && !status.edit_supported && !serverOutdated &&
             <div className="export-hint">{tr(status.edit_error || "공유 서버 업데이트가 필요합니다")}</div>}
-          <span className="export-hint export-progress">
+          {(working || comparing || !!progress?.done) && <span className="export-hint export-progress">
             {working && progress && progress.total > 0 ? (
               <>
                 <b>
@@ -643,12 +650,8 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
               "저장 중"
             ) : progress && !progress.running && progress.done > 0 ? (
               `지난 저장: ${progress.done}건 처리${progress.cancelled ? "하고 멈춤" : " 완료"}`
-            ) : comparing ? (
-              "비교하는 중"
-            ) : (
-              "이미 저장된 파일은 건너뜁니다."
-            )}
-          </span>
+            ) : tr("비교하는 중")}
+          </span>}
 
           {err && <div className="export-err" role="alert">{tr("실패")}: {err}</div>}
 
@@ -658,10 +661,11 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
               <button type="button" className="export-ghost-btn" onClick={() => setOutcome(null)}>{tr("닫기")}</button>
             </div>}
             {outcomeError && <div className="export-err" role="alert">{tr("실패")}: {outcomeError}</div>}
+            {outcome.releaseWarning && <div className="export-hint">{tr(outcome.releaseWarning)}</div>}
             {editResults && <div className="export-result" role="status">
               {(Object.keys(resultLabels) as EditResult["status"][]).map((state, index) =>
                 <span key={state}>{index > 0 && " · "}{tr(resultLabels[state])} {editResults.filter(r => r.status === state).length}</span>)}
-              {editResults.some(r => r.status !== "changed") && editResults.map(r =>
+              {editResults.some(r => r.status !== "changed" && r.status !== "released") && editResults.map(r =>
                 <div key={r.key}>{r.filename || r.key} — {tr(resultLabels[r.status])}</div>)}
             </div>}
             {result && (
@@ -672,10 +676,10 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
                   {result.moved ? (
                     <>
                       {" "}
-                      · 정리 <b>{result.moved.length}</b>
+                      · {moveLabel} <b>{result.moved.length}</b>
                     </>
                   ) : null}
-                  {result.errors.length > 0 && (
+                  {(editResults || result.errors.length > 0) && (
                     <>
                       {" "}
                       · 오류 <b>{result.errors.length}</b>
@@ -701,58 +705,50 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
                 )}
               </div>
             )}
+            {editResults && outcomeError && <div className="export-result-line">
+              {tr("저장 확인 불가 · 건너뜀 확인 불가 · 요청 오류 1")}
+            </div>}
+            {editResults && (outcomeError || result?.cancelled || !!result?.errors.length) &&
+              <div className="export-hint">{tr("비교 후 업데이트를 누르면 남은 최종 파일을 저장할 수 있습니다.")}</div>}
           </section>}
         </div>
 
         {editing && <EditFinalDialog key={JSON.stringify([pid, folder])} pid={pid} folder={folder} canSave={canEdit}
-          onClose={() => setEditing(false)} onSaved={results => {
-            if (pidRef.current !== pid) return;
+          onClose={() => setEditing(false)} onSaved={(results, session, warning) => {
             setEditing(false);
-            if (results.length) setOutcome({ ...outcomeProject, editResults: results });
-            dropCompare();
-            loadStatus(pid);
+            if (pidRef.current === pid && editActive.current) void onSave({ results, session, warning });
           }} />}
 
         {ask && ask.action !== "mirror" && (
-          <div ref={askRef} className="export-modal" role="dialog" aria-modal="true" aria-label="확인">
+          <div ref={askRef} className="export-modal" role="dialog" aria-modal="true" aria-label={tr("확인")}>
             <div className="export-modal-box">
               <h3>
-                {(ask.action === "shared" || ask.action === "final") && folderPrefix}
-                {ask.action === "shared"
-                  ? `공유본 ${pending.shared}개를 저장하시겠습니까?`
-                  : ask.action === "final"
-                    ? `최종본 ${pending.final}개를 저장하시겠습니까?`
-                    : ask.action === "compare"
-                      ? "프로그램과 렌더 폴더를 비교하시겠습니까?"
-                      : `새로 추가된 ${compare?.to_add.length ?? 0}개를 올리시겠습니까?`}
+                {ask.action === "compare"
+                  ? tr("최종과 렌더 폴더를 비교하시겠습니까?")
+                  : tr("새 최종 파일 {count}개를 저장하시겠습니까?").replace("{count}", String(compare?.to_add.length ?? 0))}
               </h3>
               <p>
-                {ask.action === "shared"
-                  ? "공유 중인 것(최종 제외) 가운데 폴더에 없는 것만 컷 폴더의 shared 폴더에 저장합니다."
-                  : ask.action === "final"
-                    ? "최종(★)인 것 가운데 폴더에 없는 것만 저장합니다."
-                    : ask.action === "compare"
-                      ? "폴더의 파일은 바꾸지 않고 읽기만 합니다. 파일이 많으면 조금 걸릴 수 있습니다."
-                      : "공유본과 최종본 가운데 폴더에 없는 것만 저장합니다. 이미 있는 파일은 건너뜁니다."}
+                {ask.action === "compare"
+                  ? tr("폴더의 파일은 바꾸지 않고 읽기만 합니다. 파일이 많으면 조금 걸릴 수 있습니다.")
+                  : tr("없는 최종 파일만 저장합니다")}
               </p>
               {/* 단추 순서 = 예 · 아니오(Jay 2026-09-21) */}
               <div className="export-modal-btns">
                 <button
                   type="button"
                   className="export-ghost-btn strong"
-                  disabled={!(ask.action === "final" ? canFinal : canManage)}
+                  disabled={!canSync}
                   onClick={() => {
                     const action = ask.action;
                     setAsk(null);
                     if (action === "compare") void onCompare();
-                    else if (action === "update") void onSave("all");
-                    else if (action !== "mirror") void onSave(action);
+                    else if (action === "update") void onSave();
                   }}
                 >
-                  예
+                  {tr("예")}
                 </button>
                 <button type="button" className="export-ghost-btn" onClick={() => setAsk(null)}>
-                  아니오
+                  {tr("아니오")}
                 </button>
               </div>
             </div>
@@ -760,16 +756,16 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
         )}
 
         {ask?.action === "mirror" && compare && (
-          <div ref={askRef} className="export-modal" role="dialog" aria-modal="true" aria-label="미러 확인">
+          <div ref={askRef} className="export-modal" role="dialog" aria-modal="true" aria-label={tr("미러 확인")}>
             <div className="export-modal-box">
-              <h3>렌더 폴더를 프로그램과 똑같이 맞추시겠습니까?</h3>
+              <h3>{tr("렌더 폴더를 프로그램과 똑같이 맞추시겠습니까?")}</h3>
               <p>
-                새로 저장 <b className="add">{compare.to_add.length}</b>개 · 정리 <b className="rm">{compare.extra.length}</b>개.
+                {tr("새로 저장")} <b className="add">{compare.to_add.length}</b>{getLang() === "ko" && "개"} · {moveLabel} <b className="rm">{compare.extra.length}</b>{getLang() === "ko" && "개"}.
                 <br />
-                정리되는 파일은 지우지 않고 렌더 폴더의 <code>_mvhub_removed</code> 아래로 옮깁니다. 우리 앱이 저장한 파일(이름 규칙과 파일 안의 각인이 모두 맞는 것)만 옮기고,
-                {compare.unknown > 0 ? ` 모르는 파일 ${compare.unknown}개는` : " 사람이 넣은 파일은"} 건드리지 않습니다.
+                {tr("정리되는 파일은 지우지 않고 렌더 폴더의")} <code>_mvhub_removed</code> {tr("아래로 옮깁니다. 우리 앱이 저장한 파일(이름 규칙과 파일 안의 각인이 모두 맞는 것)만 옮기고,")}{" "}
+                {compare.unknown > 0 ? tr("모르는 파일 {count}개는 건드리지 않습니다.").replace("{count}", String(compare.unknown)) : tr("사람이 넣은 파일은 건드리지 않습니다.")}
               </p>
-              {ask.many && <p className="export-err">정리할 파일이 남는 파일보다 많습니다. 목록이 맞는지 한 번 더 확인해 주세요.</p>}
+              {ask.many && <p className="export-err">{tr("정리할 파일이 남는 파일보다 많습니다. 목록이 맞는지 한 번 더 확인해 주세요.")}</p>}
               {compare.extra.length > 0 && (
                 <ul className="export-history-list export-target-list">
                   {compare.extra.map((item) => (
@@ -783,13 +779,15 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
               {/* 문구는 단추에서 떼어 단추 바로 앞에 둔다(Jay 2026-09-21 A안) — 누르기 전에 개수를 읽게 */}
               <div className="export-modal-btns">
                 <span className="export-modal-note">
-                  <b className="rm">{compare.extra.length}</b>개 옮기고 <b className="add">{compare.to_add.length}</b>개 저장
+                  {getLang() === "en"
+                    ? <>{moveLabel} <b className="rm">{compare.extra.length}</b> · {tr("저장")} <b className="add">{compare.to_add.length}</b></>
+                    : <><b className="rm">{compare.extra.length}</b>개 옮기고 <b className="add">{compare.to_add.length}</b>개 저장</>}
                 </span>
                 <button type="button" className="export-ghost-btn danger strong" disabled={!canManage} onClick={() => onMirror(!!ask.many)}>
-                  예
+                  {tr("예")}
                 </button>
                 <button type="button" className="export-ghost-btn" onClick={() => setAsk(null)}>
-                  아니오
+                  {tr("아니오")}
                 </button>
               </div>
             </div>
@@ -803,11 +801,12 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
               <span className="export-pill add">새로 저장할 것 {compare.to_add.length}</span>
               <span className="export-pill rm">폴더에만 남은 것 {compare.extra.length}</span>
               <span className="export-pill">같음 {compare.same}</span>
-              {compare.blocked.length > 0 && <span className="export-pill unk">저장 불가 {compare.blocked.length}</span>}
+              {compare.blocked.length > 0 && <span className="export-pill unk">{tr("비교에서 빠진 것")} {compare.blocked.length}</span>}
               {compare.unknown > 0 && <span className="export-pill unk">모르는 파일 {compare.unknown} · 건드리지 않음</span>}
             </div>
             {[
               { key: "add", sign: "+", title: "새로 저장할 것 — 프로그램에는 있는데 폴더에 없다(업데이트가 저장)", items: compare.to_add },
+              { key: "blocked", sign: "!", title: tr("비교에서 빠진 것"), items: compare.blocked },
               { key: "rm", sign: "−", title: "폴더에만 남은 것 — 우리 파일인데 프로그램에서는 더 이상 저장 대상이 아니다(미러가 정리할 것)", items: compare.extra },
             ].map((group) =>
               group.items.length ? (
@@ -817,8 +816,9 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
                     {group.items.map((item) => (
                       <li key={group.key + item.folder_path + item.filename + item.gen_id}>
                         <span className={"export-sign " + group.key}>{group.sign}</span>
-                        <code className="export-history-path">{item.folder_path} · {item.filename || NAME_PENDING}</code>
-                        <span className={"export-badge kind-" + item.kind}>{item.kind === "final" ? "최종" : "공유"}</span>
+                        <code className="export-history-path">{item.folder_path} · {item.filename || tr(NAME_PENDING)}</code>
+                        {item.reason && <span className="export-target-err">{tr(item.reason)}</span>}
+                        <span className={"export-badge kind-" + item.kind}>{tr(item.kind === "final" ? "최종" : "공유")}</span>
                       </li>
                     ))}
                   </ul>
@@ -826,7 +826,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
               ) : null,
             )}
             {compare.cleanup_blocked && <div className="export-target-err export-compare-group">⚠ {compare.cleanup_blocked}</div>}
-            {!compare.to_add.length && !compare.extra.length && !compare.cleanup_blocked && <div className="export-hint export-compare-group">폴더가 프로그램과 같습니다.</div>}
+            {!compare.to_add.length && !compare.extra.length && !compare.blocked.length && !compare.cleanup_blocked && <div className="export-hint export-compare-group">폴더가 프로그램과 같습니다.</div>}
           </div>
         )}
 
@@ -914,7 +914,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
                                   <button type="button" disabled={!!t.historyPath}
                                     title={tr("허브에서 보기")} aria-label={tr("허브에서 보기")} onClick={() => void openPreview(t)}>
                                     <svg {...ICON} width="13" height="13" strokeWidth="2">
-                                      <path d="M2 12s3.6-7 10-7 10-7 10 7-3.6 7-10 7S2 12 2 12z" />
+                                      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
                                       <circle cx="12" cy="12" r="3" />
                                     </svg>
                                     <span>{tr("허브에서 보기")}</span>
