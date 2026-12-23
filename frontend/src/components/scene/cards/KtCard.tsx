@@ -61,7 +61,7 @@ const imageText = (inputs: KtInputs) => inputs.kind === "image" ? "이미지 1" 
 
 function SaveTo({ inputs, summary = false }: { inputs: KtInputs; summary?: boolean }) {
   const t = useT(), target = inputs.assignment;
-  const label = [target?.projectId && target.projectId + "/" + target.folderPath,
+  const label = [target?.projectId && inputs.projectName + "/" + target.folderPath,
     ...(target?.tags.map(tag => "#" + tag) ?? [])].filter(Boolean).join(" ");
   return <Row name={t("저장 위치")}>{inputs.setLinked && <Dot lane="set" />}
     {label ? <span className="prompt">{label}</span>

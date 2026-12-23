@@ -6,6 +6,7 @@ import { hubHasFeature, KT_SET_FEATURE, KT_RESULT_FEATURE } from "./hubFeatures"
 import { getAccountNamespace } from "./accountScope";
 import type { Generation } from "../types";
 import type { SceneCard, SceneEdge, SceneRef } from "./scenes";
+import { normalizeFolder } from "./sceneSet";
 import { textNodeRefs } from "./textNodeRefs";
 import { TEXT_TOKEN_SRC, textTokenInfo } from "./textNodeTokens";
 
@@ -146,6 +147,7 @@ export const KT_SET_UNAVAILABLE = "KT에 SET을 쓰려면 MV Hub를 업데이트
 export interface KtInputs {
   setLinked?: boolean;
   assignment?: SceneGenerationAssignment;
+  projectName?: string; // 화면에 보일 이름 — SET 에 이름이 없으면 번호(SET 카드와 같음)
   setIssue?: string; // KT 입력은 허용하고 생성만 막는다.
   /** id = 샷 주소 */
   target: { id: string; label: string; names: readonly string[] } | null;
@@ -327,7 +329,8 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   else if (!texts.length && !references.length) issues.push("프롬프트나 이미지 필요");
 
   return {
-    ...(setLinked && { setLinked, assignment, setIssue }),
+    ...(setLinked && { setLinked, assignment, setIssue, projectName: [...cardsById.values()].map(item => normalizeFolder(item.setCfg?.folder))
+      .find(folder => folder?.projectName && folder.projectId === assignment?.projectId)?.projectName ?? assignment?.projectId }),
     target, kind: image ? "image" : "video",
     model: !mapped ? { id: "", label: models.length ? linked?.modelName || linked?.model || "없음" : "" } : { id: modelId, label: nano && !references.length ? spec.label + " · 글만" : spec.label },
     choices: { ratios, resolutions, seconds: spec.seconds, roles: spec.roles, thinking: nano },

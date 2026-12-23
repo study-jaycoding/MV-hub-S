@@ -225,7 +225,7 @@ it("F8 keeps a retry failure readable after the previous attempt finished", asyn
 
 
 it("SET 변경은 확인 창만 닫고 재등록 경고는 유지한다", async () => {
-  const show = (path: string) => draw("kling4_0", SHOT, false, false, { folder: { projectId: "p", path }, tagsText: "sky, sky" });
+  const show = (path: string) => draw("kling4_0", SHOT, false, false, { folder: { projectId: "p", projectName: "RnD", path }, tagsText: "sky, sky" });
   await show("cut1");
   expect(host.textContent).toContain("업데이트");
   expect(button("KT 입력").disabled).toBe(false);
@@ -233,7 +233,7 @@ it("SET 변경은 확인 창만 닫고 재등록 경고는 유지한다", async 
   act(() => setHubFeatures([...ALL, "kt_result_v1", "kt_set_v1"]));
   expect(host.querySelector(".scene-port.in.lane-set")?.getAttribute("title")).toBe("SET 입력");
   await press("KT 생성");
-  expect(document.querySelector(".scene-kt-summary")?.textContent).toContain("p/cut1 #sky");
+  expect(document.querySelector(".scene-kt-summary")?.textContent).toContain("RnD/cut1 #sky");
   await show("cut2");
   expect(button("생성 요청")).toBeUndefined();
   await request();
