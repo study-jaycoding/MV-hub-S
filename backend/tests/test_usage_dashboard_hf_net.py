@@ -83,6 +83,14 @@ def test_bucket_total_has_no_float_tail(usage_world):
     assert [(m['model'], m['credits']) for m in bucket['models']] == [('m2', .2), ('m1', .1)]
 
 
+def test_bucket_total_keeps_small_decimals(usage_world):
+    fact(real_credits=1.2345678, model='m1')
+    fact('b', job='b', real_credits=.0000001, model='m2')
+    with auth_on():
+        bucket, = manage.team_timeseries(ADMIN, **SCOPE)['buckets']
+    assert bucket['credits'] == 1.2345679
+
+
 @pytest.mark.parametrize('reason', ['missing', 'stale', 'duplicate', 'mismatch', 'paused', 'disabled', 'unset'])
 def test_fallback_for_whole_period(usage_world, reason):
     if reason != 'missing':

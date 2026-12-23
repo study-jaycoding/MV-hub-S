@@ -1099,7 +1099,7 @@ def team_timeseries(
         out.append({
             "bucket": key,
             "count": sum(r["count"] for r in parts),
-            "credits": round(math.fsum(r["credits"] for r in parts), 6),  # 나눠 읽은 소수의 꼬리(0.30000000000000004)를 없앤다
+            "credits": round(math.fsum(r["credits"] for r in parts), 10),  # 나눠 읽은 소수의 꼬리(0.30000000000000004)를 없앤다
             "elapsed_seconds": math.fsum(r["elapsed_seconds"] for r in parts),
             **({"outside_credits": sum(r["outside_c"] for r in parts) / 100} if _net else {}),
             "models": [{"model": r["model_label"], "count": r["count"], "credits": r["credits"]} for r in parts],
