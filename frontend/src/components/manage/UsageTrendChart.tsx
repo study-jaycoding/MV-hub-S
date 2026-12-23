@@ -194,13 +194,17 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
     const value = item[metric] || 0;
     return value ? [{ item, value, index, box: { x1: x(index) - barWidth / 2, x2: x(index) + barWidth / 2, y1: value < 0 ? zero : Math.min(yBar(value), zero - 3), y2: Math.max(zero, yBar(value)) } }] : [];
   });
+  const chargeLines = daily ? chargeDays.filter((day) => indexOf.has(day)).map((day) => {
+    const at = px(day) - column / 2;
+    return { day, x1: at, x2: at, y1: top ? 20 : barTop - 8, y2: base };
+  }) : [];
   const barLabels = placeLabels(
     [...barBoxes].sort((a, b) => Math.abs(b.value) - Math.abs(a.value)).map(({ item, value, index, box }) => ({
       key: item.bucket, own: box, text: column >= 60 ? n(value) : brief(value),
       spots: [0, -5, 5].map((shift) => ({ x: x(index) + shift, y: box.y1 - 5, anchor: "middle" as const })),
     })),
     { bounds: { x1: LEFT - 6, y1: barTop - 16, x2: width, y2: base }, size: labelSize,
-      boxes: [...barBoxes.map(({ box }) => box), ...(big ? [] : [{ x1: LEFT, x2: LEFT + 100, y1: barTop - 26, y2: barTop - 10 }])] },
+      boxes: [...barBoxes.map(({ box }) => box), ...chargeLines, ...(big ? [] : [{ x1: LEFT, x2: LEFT + 100, y1: barTop - 26, y2: barTop - 10 }])] },
   );
 
   // ── 오른쪽 위 요약 ──
@@ -246,12 +250,12 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
       <svg className="credit-chart" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img"
         aria-label={view === "use" ? what : `${top?.kind === "balance" ? "워크스페이스 잔액" : "누적 사용"}${showBars ? `과 ${what}` : ""}`}>
         {showTop ? <Ticks min={topMin} max={topMax} y={yTop} x2={right} big={big} /> : null}
-        {daily ? chargeDays.filter((day) => indexOf.has(day)).map((day) => (
+        {chargeLines.map(({ day, ...line }) => (
           <g key={day}>
-            <line className="month-line" x1={px(day) - column / 2} x2={px(day) - column / 2} y1={top ? 20 : barTop - 8} y2={base} />
+            <line className="month-line" {...line} />
             {top ? <text className="axis" x={px(day) - column / 2 + (px(day) > right - 80 ? -6 : 6)} y={13} textAnchor={px(day) > right - 80 ? "end" : "start"}>{`${shortDay(day)} 충전일`}</text> : null}
           </g>
-        )) : null}
+        ))}
         {showTop ? <>
         {segments.map((segment) => {
           const line = segment.map((point) => `${px(point.day).toFixed(1)},${yTop(point.value).toFixed(1)}`);

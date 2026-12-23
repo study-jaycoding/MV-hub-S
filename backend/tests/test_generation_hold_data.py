@@ -509,6 +509,37 @@ def test_team_resolve_keeps_rows_sharing_a_key_on_different_pages(resolve_proxy)
         assert [row["id"] for row in second.json()] == ["row-200"]
 
 
+@pytest.mark.parametrize("limit", [1, 2])
+def test_team_resolve_skips_republished_cursor_row(resolve_proxy, limit):
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO project(id,name) VALUES('p','P')")
+        conn.executemany("INSERT INTO generation(id,worker_id,prompt,status,project_id,sort_ts) "
+                         "VALUES(?,'me','test','done','p',?)", [(f"g{i}", i) for i in range(201)])
+        conn.execute("INSERT INTO share(id,generation_id,shared_by) SELECT id,id,'me' FROM generation")
+
+    def next_page(query):
+        cursor = {}
+        if "cursor_id" in query:
+            cursor = {"cursor_ts": float(query["cursor_ts"][0]), "cursor_id": query["cursor_id"][0]}
+            assert cursor == {"cursor_ts": 1, "cursor_id": "g1"}
+            item = {"generation": {"id": "g1", "project_id": "p", "creator_uid": "owner", "sort_ts": 0.5}}
+            repo.import_bundle_item(item, "me", shared_by="owner", author_uids={"owner"})
+        page = repo.list_generations(tab="team", limit=int(query["limit"][0]), **cursor)
+        if cursor:
+            assert [row["id"] for row in page] == ["g1", "g0"]
+        return page
+
+    resolve_proxy(next_page)
+    params = {"tab": "team", "limit": limit}
+    body = {"used": [["p", "g1"], ["p", "g0"]]}
+    with client() as api:
+        rows = api.post(RESOLVE_USED, params=params, json=body).json()
+        if limit == 1:  # 다음 화면 요청으로 이어 읽을 때도 경계의 ID는 한 번만 보인다.
+            params.update(cursor_ts=rows[-1]["sort_ts"], cursor_id=rows[-1]["id"])
+            rows += api.post(RESOLVE_USED, params=params, json=body).json()
+    assert [row["id"] for row in rows] == ["g1", "g0"]
+
+
 def test_team_resolve_matches_singular_and_plural_color_and_tags(resolve_proxy):
     rows = [
         {**remote_row(0), "color": "red", "tags": ["hero", "motion"]},

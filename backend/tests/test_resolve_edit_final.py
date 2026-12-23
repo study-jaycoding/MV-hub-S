@@ -73,11 +73,15 @@ def preview(scene):
     return edit.preview_edit_final(scene.body, scene.request)
 
 
-def execute(scene, view, keys, **changes):
+def save_edit(scene, view, keys, **changes):
     args = {**scene.body.model_dump(), "resolve_project_id": view["resolve_project_id"],
             "timeline_id": view["timeline_id"], "preview": view["preview"], "keys": keys,
             "proofs": {i["key"]: i["proof"] for i in view["items"]}, **changes}
-    return edit.save_edit_final(edit.EditFinalIn(**args), scene.request, BackgroundTasks())["results"]
+    return edit.save_edit_final(edit.EditFinalIn(**args), scene.request, BackgroundTasks())
+
+
+def execute(scene, view, keys, **changes):
+    return save_edit(scene, view, keys, **changes)["results"]
 
 
 def test_scope_compound_disabled_unknown_and_existing_final(scene):
@@ -409,6 +413,26 @@ def test_member_exports_only_selected_final_bytes(scene, tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("delegated", [True, False])
+def test_edit_export_cannot_follow_reused_job(scene, tmp_path, monkeypatch, delegated):
+    as_role(scene, monkeypatch, "production_director", delegated)
+    render = export_files(scene, tmp_path, monkeypatch, ("g0", "g1", "g3"))
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET job_id='job0' WHERE id='g1'")
+    keys = ["job0", "job3"]
+    marked = save_edit(scene, preview(scene), keys)
+    assert [r["status"] for r in marked["results"]] == ["changed", "changed"]
+    session = marked["edit_session"]
+    assert "test@example.invalid" not in session and "test.invalid" not in session and "fake" not in session
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT sum(is_final) FROM generation WHERE job_id='job0'").fetchone()[0] == 1
+        conn.execute("UPDATE generation SET is_final=1-is_final WHERE job_id='job0'")
+    selection = manage.SaveFinalsSelection(keys=keys, edit_session=session)
+    result = asyncio.run(manage.save_finals("p", scene.request, "A/01", body=selection))
+    assert [path.read_bytes() for path in render.rglob("*.mp4")] == [b"g3"]
+    assert result["saved"] == 1
+
+
+@pytest.mark.parametrize("delegated", [True, False])
 def test_selected_edit_export_http(scene, tmp_path, monkeypatch, delegated):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -448,12 +472,14 @@ def test_selected_edit_export_http(scene, tmp_path, monkeypatch, delegated):
         selection = {"keys": ["job0", "job0", "g1", "job2", "job3", "job4"], "edit_session": session}
         with patch.object(manage.active_account, "account_epoch", return_value=-1):
             assert client.post(path, params=params, json=selection).status_code == 409
+        assert client.post(path, params=params, json={**selection, "edit_session": session + " "}).status_code == 409
         assert not list(render.rglob("*.mp4"))
         result = client.post(path, params=params, json=selection)
-        assert result.json() == {"saved": 2, "skipped": 0, "errors": [], "cancelled": False}
-        assert manage._SAVE_PROGRESS["p"]["total"] == 2
-        assert sorted(f.read_bytes() for f in render.rglob("*.mp4")) == [b"g0", b"g1"]
+        assert result.json() == {"saved": 1, "skipped": 0, "errors": [], "cancelled": False}
+        assert manage._SAVE_PROGRESS["p"]["total"] == 1
+        assert [f.read_bytes() for f in render.rglob("*.mp4")] == [b"g0"]  # g1은 이번 지정에 없는 최종
         assert client.post(path, params=params, json={"keys": ["g0"]}).json()["skipped"] == 1
+        assert client.post(path, params=params, json={"keys": ["g1"]}).json()["saved"] == 1
         assert client.post(path, params=params).json() == {
             "saved": 1, "skipped": 2, "errors": [], "cancelled": False}
         assert sorted(f.read_bytes() for f in render.rglob("*.mp4")) == [b"g0", b"g1", b"g7"]
@@ -471,8 +497,9 @@ def test_no_mark_without_render(scene, monkeypatch, state):
 
 def test_switch_during_selected_direct_copy(scene, tmp_path, monkeypatch):
     as_role(scene, monkeypatch, "production_director", False)
-    render = export_files(scene, tmp_path, monkeypatch, ("g7",))
-    body = manage.SaveFinalsSelection(keys=["job7"], edit_session=manage._edit_export_session(scene.request, "p"))
+    render = export_files(scene, tmp_path, monkeypatch, ("g0",))
+    marked = save_edit(scene, preview(scene), ["job0"])
+    body = manage.SaveFinalsSelection(keys=["job0"], edit_session=marked["edit_session"])
 
     def switch(*args):
         monkeypatch.setattr(manage.active_account, "account_epoch", lambda: -1)
@@ -916,6 +943,32 @@ def test_compound_only_protects_media_pool_finals(scene, where):
     assert "복합" in view["release_warning"]
     assert [r["status"] for r in execute(scene, view, ["job0"], release=checked_releases(view))] == ["changed", "released"]
     assert repo.get_generation("g7")["is_final"]
+
+
+@pytest.mark.parametrize("source", ["local", "track"])
+def test_release_only_rechecks_usage_after_fetching_candidates(scene, monkeypatch, source):
+    as_role(scene, monkeypatch, "supervisor", True)
+    clean_edit(scene)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET is_final=1 WHERE id='g0'")
+    view = preview(scene)
+    assert set(checked_releases(view)) == {"job7"}
+    fetch = share.edit_finals
+
+    def start_using(*args, **kwargs):
+        candidates = fetch(*args, **kwargs)
+        if _proxy.proxying():  # 서버 응답을 받는 사이 이 PC에서 사용을 시작했다
+            if source == "local":
+                monkeypatch.setattr(edit.resolve_usage, "snapshot", lambda: {"keys": [("p", "job7")]})
+            else:
+                clips = scene.project.media_pool.root.children[0].clips
+                scene.project.GetTimelineByIndex(2).GetItemListInTrack("video", 1).append(clip_item(clips[7]))
+        return candidates
+
+    monkeypatch.setattr(share, "edit_finals", start_using)
+    result = execute(scene, view, [], release=checked_releases(view))
+    assert [r["status"] for r in result] == ["stale"]
+    assert not scene.sent and repo.get_generation("g7")["is_final"]
 
 
 @pytest.mark.parametrize("where", ["selected", "other", "disabled", "compound", "local", "team", "after_mark", "after_local", "after_track", "unknown"])

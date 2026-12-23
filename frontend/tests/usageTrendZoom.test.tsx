@@ -112,6 +112,13 @@ it("추가 크레딧 세로선이 숫자를 가로지르지 않는다", async ()
   expect(Math.abs(Number(label.getAttribute("x")) - at)).toBeGreaterThanOrEqual(3);
 });
 
+it("충전일 세로선이 막대 숫자를 가로지르면 옆 자리로 옮긴다", async () => {
+  await show({ top: null, chargeDays: [days[5]], rows: rows.map((row, index) => index === 5 ? { ...row, credits: 123456 } : row) });
+  const at = Number(host.querySelector(".month-line")!.getAttribute("x1"));
+  const label = [...host.querySelectorAll(".uv-value")].find((item) => item.textContent === "123,456")!;
+  expect(Number(label.getAttribute("x")) - at).toBeGreaterThan(7 * 12 * 0.6 / 2);
+});
+
 it("가장 큰 막대의 숫자가 '크게 보기' 단추와 겹치지 않는다", async () => {
   await show({ rows: days.map((bucket, index) => ({ bucket, count: 1, credits: index === 19 ? 100 : 1 })) });
   const label = [...host.querySelectorAll(".uv-value")].find((item) => item.textContent === "100")!;

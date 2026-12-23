@@ -659,7 +659,7 @@ def _finish_proxy_final(background, local_id, server_id, current, finalizer_uid,
                 _preserve_final_media, local_id, _capture_account_scope(), db.capture_share_operation()
             )
     if edit_scope:
-        return json.loads(ref["remote_result_json"])["changed"]
+        return json.loads(ref["remote_result_json"])
     return out if mirrored and local_id else _mirror_pending_response(out)
 
 
@@ -669,7 +669,7 @@ def edit_finalize(request, background, key, scope, revision, db_generation):
         command = remote_commands.build_command(str(uuid4()), key, "edit_finalize", state, scope,
                                                 expected_revision=revision)
         command["db_generation"] = db_generation
-        return share_command(ShareCommandIn(**command), request)["receipt"]["changed"]
+        return share_command(ShareCommandIn(**command), request)["receipt"]
     with _stable_proxy_identity_lock(key) as (local_id, server_id):
         if server_id != key:
             raise HTTPException(409, "생성물 번호가 바뀌었습니다")

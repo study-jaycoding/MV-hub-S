@@ -2219,11 +2219,11 @@ def _worker_export_session():
 _EDIT_EXPORT_SECRET = os.urandom(32)
 
 
-def _edit_export_session(request: Request, project_id: str) -> str:
-    # 계정·연결 원문은 돌려주지 않는다. 표시 직전과 저장 잠금을 얻은 뒤 같은 세션인지 비교한다.
+def _edit_export_session(request: Request, project_id: str, worker_session: dict, targets: str) -> str:
+    # 성공한 키와 생성물 ID만 본문에 넣고 계정·연결은 서명에만 쓴다.
     account = (getattr(request.state, "account", None) or {}).get("email")
-    identity = (project_id, account, _worker_export_session())
-    return hmac.digest(_EDIT_EXPORT_SECRET, repr(identity).encode(), "sha256").hex()
+    identity = (project_id, account, worker_session, targets)
+    return hmac.digest(_EDIT_EXPORT_SECRET, repr(identity).encode(), "sha256").hex() + "." + targets
 
 
 def _export_access(request, pid, kind, edit_session=None):
@@ -2234,11 +2234,16 @@ def _export_access(request, pid, kind, edit_session=None):
     session = session_or_none()
     permissions = export_permissions(request, pid)
     _require_export(permissions, kind)
-    if edit_session is not None and edit_session != _edit_export_session(request, pid):
-        raise HTTPException(409, "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요")
+    edit_ids = None
+    if edit_session is not None:
+        targets = edit_session.partition(".")[2]
+        expected = _edit_export_session(request, pid, session, targets)
+        if not hmac.compare_digest(edit_session.encode(), expected.encode()):
+            raise HTTPException(409, "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요")
+        edit_ids = json.loads(targets)
     if session != session_or_none():
         raise HTTPException(403, "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요")
-    return {"session": session, "permissions": permissions} if session else None
+    return {"session": session, "permissions": permissions, "edit_ids": edit_ids} if session else None
 
 
 async def _progress_permissions(request, pid):
@@ -2854,7 +2859,8 @@ class SaveFinalsSelection(BaseModel):
     edit_session: Optional[str] = None
 
 
-def _export_selection(items: list[dict], folder_path: Optional[str], keys: Optional[set[str]]) -> list[dict]:
+def _export_selection(items: list[dict], folder_path: Optional[str], keys: Optional[set[str]],
+                      edit_ids: Optional[dict[str, str]] = None) -> list[dict]:
     items = _only_in_folder(items, folder_path)
     if keys is None:
         return items
@@ -2866,7 +2872,7 @@ def _export_selection(items: list[dict], folder_path: Optional[str], keys: Optio
                 if key in matches:
                     raise HTTPException(409, "저장할 생성물 번호가 겹칩니다")
                 matches[key] = item["gen_id"]
-    selected = set(matches.values())
+    selected = {gid for key, gid in matches.items() if edit_ids is None or edit_ids.get(key) == gid}
     return [item for item in items if item["gen_id"] in selected]
 
 
@@ -2883,6 +2889,7 @@ async def save_finals(
         raise HTTPException(400, "생성물 목록은 최종 저장에만 사용할 수 있습니다")
     async with _save_finals_lock(project_id):
         access = await asyncio.to_thread(_export_access, request, project_id, kind, body.edit_session if body else None)
+        edit_ids = access.pop("edit_ids") if access else None
         # 렌더 루트 판정(디스크·DB 접근)도 스레드로 — async 라우트 preflight 오프로드(R7 2-E).
         render = await asyncio.to_thread(_render_for_sync, project_id)
 
@@ -2890,7 +2897,7 @@ async def save_finals(
         try:
             # all은 옛 완료 탭의 업데이트 요청이다. 공유 저장은 명시적인 shared로만 허용한다.
             target_kind = "shared" if kind == "shared" else "final"
-            selection = {"keys": set(body.keys)} if body is not None else {}
+            selection = {"keys": set(body.keys), "edit_ids": edit_ids} if body is not None else {}
             total = await _save_finals_locked(project_id, request, render, folder_path, target_kind, run,
                                               export_names.Books(render), **selection)
             _progress_tally(run, total)
@@ -2902,7 +2909,7 @@ async def save_finals(
 async def _save_finals_locked(
     project_id: str, request: Request, render: Path, folder_path: Optional[str] = None, kind: str = "final",
     run: Optional[dict] = None, books: Optional[export_names.Books] = None,
-    *, keys: Optional[set[str]] = None,
+    *, keys: Optional[set[str]] = None, edit_ids: Optional[dict[str, str]] = None,
 ):
     # 번호 이름 장부는 저장 한 번 동안 폴더별로 한 번만 읽는다.
     books = books or export_names.Books(render)
@@ -2910,7 +2917,7 @@ async def _save_finals_locked(
     def selected(items):
         if run and run.get("kind") in {"mirror", "all", "update"}:
             items = [item for item in items if not _shared_path(Path(item.get("folder_path") or ""))]
-        return _export_selection(items, folder_path, keys)
+        return _export_selection(items, folder_path, keys, edit_ids)
 
     if _proxy.proxying():
         facts, server_outdated = await to_thread_non_abandon(_save_finals_facts, project_id, kind)

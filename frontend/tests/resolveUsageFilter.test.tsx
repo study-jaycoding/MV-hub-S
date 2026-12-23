@@ -163,6 +163,35 @@ it("a team change announced while nobody subscribes makes the next read fresh", 
   expect(await readResolveUsage(true)).toEqual(encoded("after"));
 });
 
+it.each([["local", 503], ["local", 403], ["team", 503]] as const)(
+  "keeps the mark but rejects a stale filter after a failed %s refresh (%s) until recovery", async (source, status) => {
+    let phase = "before";
+    fetch.mockImplementation(async path => {
+      if (path.endsWith("/capabilities")) return reply({ resolve_usage_v1: 1 });
+      if (path.startsWith("/api/share") !== (source === "team")) return reply({ keys: [] });
+      return phase === "error" ? reply({ detail: "연결한 계정이 다릅니다" }, status) : reply({ keys: keys(phase) });
+    });
+    const root = createRoot(document.createElement("div"));
+    let shown: ReadonlySet<string> = new Set();
+    function Subscriber() { shown = useResolveUsageKeys(); return null; }
+    try {
+      await act(async () => root.render(<Subscriber />));
+      expect(await readResolveUsage(true)).toEqual(encoded("before"));
+      phase = "error";
+      await act(async () => {
+        if (source === "team") await refreshTeamUsage(true);
+        else await refreshResolveUsage();
+      });
+      await expect(readResolveUsage(source === "team")).rejects.toThrow("사용 기록을 읽지 못했습니다");
+      expect(shown).toEqual(encoded("before"));
+      phase = "after";
+      await act(async () => { expect(await readResolveUsage(true)).toEqual(encoded("after")); });
+      expect(shown).toEqual(encoded("after"));
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
 it.each(["local", "team"])("a change during a read whose follow-up fails is not reported as read (%s)", async (source) => {
   const first = deferred();
   let calls = 0;

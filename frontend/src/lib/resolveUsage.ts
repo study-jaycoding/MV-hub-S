@@ -97,6 +97,7 @@ function readUsage(state: UsageRead, changed: boolean, read: () => Promise<void>
   state.flight = (async () => {
     do {
       state.dirty = false;
+      state.ready = false; // 마크는 유지하되 필터는 이번 읽기가 성공해야 쓸 수 있다.
       await read();
     } while (state.dirty && (state === localRead || state === teamRead));
     state.flight = undefined;
@@ -154,7 +155,6 @@ async function readTeamUsage(state: UsageRead) {
     teamFreshUntil = 0;
     if (!(error instanceof HttpError && [404, 405].includes(error.status))) {
       if (error instanceof HttpError && [401, 403].includes(error.status)) {
-        state.ready = false;
         team = [];
         publish();
       }
@@ -190,13 +190,14 @@ function loadLocalUsage(changed = false) {
       );
       if (state === localRead) {
         const pairs = usagePairs(result.keys);
+        const removed = usagePairs(result.removed ?? []);
         state.ready = !state.dirty;
-        setResolveUsage(pairs, usagePairs(result.removed ?? []));
+        setResolveUsage(pairs, removed);
       }
     } catch (error) {
       // 일시적인 조회 실패는 마지막으로 확인한 표시를 지우지 않는다.
       if (state === localRead && error instanceof HttpError && error.status === 403 && NO_LOCAL_RECORD.includes(error.detail)) {
-        state.ready = true;
+        state.ready = !state.dirty;
         setResolveUsage([]);
       }
     }
@@ -205,7 +206,10 @@ function loadLocalUsage(changed = false) {
 
 export function refreshResolveUsage(changed = true) {
   if (listeners.size) return loadLocalUsage(changed);
-  if (changed) localNeedsRefresh = localRead.dirty = true;
+  if (changed) {
+    localRead.ready = false;
+    localRead.dirty = true;
+  }
 }
 
 export async function readResolveUsage(waitTeam: boolean): Promise<ReadonlySet<string>> {

@@ -382,9 +382,10 @@ def _edit_final(body, request, background=None):
         if not body.keys and not body.release:
             raise HTTPException(400, "저장할 항목을 선택해 주세요")
         manage._render_for_sync(body.project_id)
-        session = manage._edit_export_session(request, body.project_id)
+        worker_session = manage._worker_export_session()
         current()
         results = []
+        changed_ids = {}
         stopped = False
         for key in dict.fromkeys(body.keys):
             if not stopped:
@@ -401,8 +402,10 @@ def _edit_final(body, request, background=None):
                 continue
             try:
                 scope = {"project_id": body.project_id, "folder_path": item["folder_path"]}
-                changed = share.edit_finalize(request, background, key, scope, item["revision"], caps["db_generation"])
-                results.append({"key": key, "status": "changed" if changed else "skipped"})
+                receipt = share.edit_finalize(request, background, key, scope, item["revision"], caps["db_generation"])
+                if receipt["changed"]:
+                    changed_ids[key] = receipt["id"]
+                results.append({"key": key, "status": "changed" if receipt["changed"] else "skipped"})
             except HTTPException as exc:
                 stopped = exc.status_code in (401, 403) or exc.status_code >= 500
                 results.append({"key": key, "status": "unknown" if exc.status_code >= 500 else "failed"})
@@ -414,8 +417,8 @@ def _edit_final(body, request, background=None):
             if result["status"] == "changed":
                 item = eligible[result["key"]]
                 replacements[item["folder_path"]] = item["id"]
-        # 지정이 길어지면 그사이 다른 트랙에 놓인 최종도 있다. 변경된 읽기로 후보를 추가하지 않는다.
-        if not stopped and (body.release.keys() & releases.keys()) and any(r["status"] == "changed" for r in results):
+        # 복귀만 할 때도 후보를 받는 사이 새로 쓰인 최종을 뺀다. 재검사로 후보를 추가하지 않는다.
+        if not stopped and (body.release.keys() & releases.keys()):
             try:
                 current()
                 fresh = read_edit_timeline(tid)
@@ -463,6 +466,7 @@ def _edit_final(body, request, background=None):
             except (OSError, sqlite3.Error, db.DatabaseEpochChanged):
                 stopped = True
                 result["status"] = "unknown"
+        session = manage._edit_export_session(request, body.project_id, worker_session, json.dumps(changed_ids))
         return {"results": results, "edit_session": session, "release_warning": warning if body.release else None}
 
 
