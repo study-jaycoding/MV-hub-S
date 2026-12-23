@@ -1160,6 +1160,37 @@ it("열기 요청에는 경로 없이 프로젝트와 생성물 ID만 보낸다"
   ]);
 });
 
+it("shared 폴더의 최종이 빠지면 수와 사유를 표시하고 일치로 안내하지 않는다", async () => {
+  status = { render_path: "R:/render", error: null, history: [], targets: [target("a", false, null)] };
+  saveFinalsCompare.mockResolvedValue({ final_only: true, same: 0, unknown: 0, to_add: [], extra: [],
+    blocked: [{ gen_id: "a", folder_path: "ep/shared", filename: "a.png", kind: "final", reason: "shared 폴더 안의 최종 파일은 비교에서 제외합니다" }] });
+  await mount();
+  await act(async () => compareButton().click());
+  await answer("예");
+  expect(texts(".export-compare-head .unk")).toEqual(["비교에서 빠진 것 1"]);
+  expect(texts(".export-compare-group .export-target-err")).toEqual(["shared 폴더 안의 최종 파일은 비교에서 제외합니다"]);
+  expect(host.textContent).not.toContain("폴더가 프로그램과 같습니다");
+  expect(button("미러").disabled).toBe(true);
+  expect(button("업데이트").disabled).toBe(true);
+});
+
+it("영어에서는 이동과 추가를 구별하고 두 확인 창의 선택을 번역한다", async () => {
+  setLang("en");
+  status = { render_path: "R:/render", error: null, history: [], targets: [target("a", false, null)] };
+  saveFinalsCompare.mockResolvedValue({ final_only: true, same: 0, unknown: 0, to_add: [], blocked: [],
+    extra: [{ gen_id: "b", folder_path: "ep/c", filename: "b.png", kind: "final" }] });
+  await mount();
+  expect(texts(".export-hint-two")[0]).toContain("Mirror - Sync now");
+  expect(texts(".export-hint-two")[0]).toContain("Update - Add missing files");
+  await act(async () => compareButton().click());
+  expect(texts(".export-modal button")).toEqual(["Yes", "No"]);
+  await act(async () => host.querySelector<HTMLButtonElement>(".export-modal button")!.click());
+  expect(texts(".export-info > div")[1]).toBe("−1Move outMirror only");
+  await act(async () => button("Mirror").click());
+  expect(texts(".export-modal button")).toEqual(["Yes", "No"]);
+  expect(texts(".export-modal")[0]).not.toMatch(/[가-힣]/);
+});
+
 it("영어 화면에서 누락·이력·열기와 오류 안내를 번역한다", async () => {
   setLang("en");
   status = { render_path: "R:/render", error: null, history: [history("old", false)], targets: [target("a", true, null)] };

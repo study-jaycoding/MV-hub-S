@@ -69,8 +69,7 @@ def execute(load_actor, command, publication=None, *, changes=None):
                         or other["project_id"] != pid or (other["folder_path"] or "").strip().strip("/") != folder
                         or not other["shared"] or not other["is_final"] or other["is_held"]
                         or other["deleted_at"] or other["status"] != "done"
-                        or resolve_usage.edit_usage_uncertain(conn, pid)
-                        or resolve_usage.used_in_team(conn, pid, gen["id"])):
+                        or resolve_usage.used_for_edit(conn, gen)):
                     raise ShareCommandError("edit_replacement_changed")
                 actor.authorize(other)
         skipped_deleted: list[str] = []

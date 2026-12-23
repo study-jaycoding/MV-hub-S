@@ -1265,8 +1265,6 @@ def edit_finals(project_id: str, request: Request):
                            (project_id, uid)).fetchone()
         if deps.AUTH_ENABLED and not rbac.can_edit_finalize(account_global_roles(fresh), row[0] if row else None):
             raise HTTPException(403, "이 프로젝트의 편집 저장 권한이 없습니다")
-        if resolve_usage.edit_usage_uncertain(conn, project_id):
-            return {"items": [], "incomplete": True}
         items = []
         for item in resolve_usage.unused_finals(conn, project_id):
             if not deps.can_view_generation_with_member_projects(fresh, dict(item), {project_id} if row else set()):

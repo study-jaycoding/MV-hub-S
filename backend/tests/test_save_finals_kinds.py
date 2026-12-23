@@ -328,6 +328,45 @@ class SaveFinalsKindTests(unittest.TestCase):
             self.assertEqual(kept.read_bytes(), b"shared")
             self.assertEqual(foreign.read_bytes(), b"foreign")
 
+    def test_compare_lists_excluded_final_under_shared_and_never_moves_it(self):
+        render, cut, patches = self._numbered_fixture()
+        path = cut / "shared" / "final.png"
+        path.write_bytes(b"untouched")
+        with db.get_connection() as conn:
+            conn.execute("UPDATE generation SET folder_path='ep/c1/ShArEd' WHERE id='final0000001'")
+        with ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            scan = manage_router.save_finals_compare("p1", mock.Mock())
+            self.assertEqual([e["gen_id"] for e in scan["blocked"]], ["final0000001"])
+            self.assertIn("shared", scan["blocked"][0]["reason"])
+            self.assertEqual((scan["to_add"], scan["extra"], scan["same"]), ([], [], 0))
+            for kind in ("all", "update"):
+                self.assertEqual(asyncio.run(manage_router.save_finals("p1", mock.Mock(), kind=kind))["saved"], 0)
+            out = asyncio.run(manage_router.save_finals_mirror("p1", manage_router.MirrorIn(confirm=[
+                {"folder_path": "ep/c1/shared", "filename": path.name}]), mock.Mock()))
+            self.assertEqual((out["saved"], out["moved"]), (0, []))
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        self.assertEqual(path.read_bytes(), b"untouched")
+
+    def test_observed_same_path_reassigns_project_without_changing_ownership(self):
+        render, cut, patches = self._numbered_fixture()
+        gid = "final0000001"
+        path = cut / "c1_final0000001.png"
+        path.write_bytes(b"already here")
+        with ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            for observed in (True, False):
+                repo_manage.record_export(gid, str(path.resolve()), "old", observed=observed)
+                before = repo_manage.export_records([gid], project_id="old")[gid]
+                self.assertEqual(bool(before[1]), not observed)
+                self.assertEqual(manage_router.save_finals_compare("p1", mock.Mock())["same"], 1)
+                self.assertEqual(repo_manage.export_records([gid], project_id="p1")[gid], before)
+                self.assertEqual(repo_manage.export_records([gid], project_id="old"), {})
+                self.assertEqual(repo_manage.export_places("old"), ([], []))
+                self.assertEqual(bool(repo_manage.export_places("p1")[0]), not observed)
+
     def test_discovered_other_pc_final_never_becomes_local_cleanup_evidence(self):
         render, cut, patches = self._numbered_fixture()
         path = cut / "c1_final0000001.png"

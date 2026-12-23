@@ -5,8 +5,8 @@ import json
 import sys
 import time
 
-from .resolve_bridge import _connect_resolve, _panel_usage, _strict_list, _uid
-from .resolve_selection_worker import _metadata
+from .resolve_bridge import (MVHUB_METADATA_KEY, _connect_resolve, _panel_usage, _strict_list, _uid,
+                             parse_mvhub_clip_metadata)
 
 
 RESULT_PREFIX = "MVHUB_RESOLVE_EDIT="
@@ -14,7 +14,25 @@ RESULT_PREFIX = "MVHUB_RESOLVE_EDIT="
 
 def _describe(clip):
     path = clip.GetClipProperty("File Path")
-    return {"file_path": path if isinstance(path, str) else "", **(_metadata(clip) or {})}
+    if not isinstance(path, str):
+        raise RuntimeError
+    getter = getattr(clip, "GetThirdPartyMetadata", None)
+    raw = getter(MVHUB_METADATA_KEY) if callable(getter) else None
+    return {"file_path": path, "clip_name": str(clip.GetClipProperty("Clip Name") or ""),
+            "marked": bool(raw), **(parse_mvhub_clip_metadata(raw) or {})}
+
+
+def _kind(clip, desc):
+    kind = str(clip.GetClipProperty("Type") or "").lower()
+    timeline_of = getattr(clip, "GetTimeline", None)
+    if kind in ("timeline", "타임라인") or (not desc["file_path"] and callable(timeline_of) and timeline_of()):
+        return "timeline"
+    if any(label in kind for label in ("title", "generator", "제목", "타이틀", "생성기")):
+        return "source"
+    if ("compound" in kind or "fusion" in kind or "복합" in kind or "퓨전" in kind
+            or (kind in ("", "?") and not desc["file_path"] and not desc["marked"] and _panel_usage(clip))):
+        return "compound"
+    return "source"
 
 
 def _tracks(timeline):
@@ -37,101 +55,87 @@ def _timeline_steps(connect, timeline_id):
     if project.IsRenderingInProgress() is not False:
         return {"error": "다빈치 렌더가 끝나면 다시 시도해 주세요"}
     timelines = {}
-    for index in range(1, project.GetTimelineCount() + 1):
+    timeline_count = project.GetTimelineCount()
+    for index in range(1, timeline_count + 1):
         timeline = project.GetTimelineByIndex(index)
-        timelines[_uid(timeline)] = timeline
+        uid = _uid(timeline)
+        if uid in timelines:
+            raise RuntimeError
+        timelines[uid] = timeline
         yield
     current = project.GetCurrentTimeline()
     selected = timeline_id or (_uid(current) if current else next(iter(timelines), None))
     if selected not in timelines:
         return {"error": "다빈치에서 타임라인을 확인해 주세요"}
-    direct, other, candidates = {}, {}, []
-    compound = False
-    incomplete = False
-    unknown = 0
+    direct, other, candidates, pool_only = {}, {}, [], []
+    compound = selected_compound = incomplete = False
     nested = set()
-    for item, track_enabled in _tracks(timelines[selected]):
-        yield
-        clip = item.GetMediaPoolItem()
-        if clip is None:
-            incomplete = True
-            continue
-        enabled = track_enabled and item.GetClipEnabled()
-        if not isinstance(enabled, bool):
-            raise RuntimeError
-        uid = _uid(clip)
-        if not enabled:
-            other[uid] = clip
-            continue
-        kind = str(clip.GetClipProperty("Type") or "").lower()
-        desc = _describe(clip)
-        timeline_of = getattr(clip, "GetTimeline", None)
-        if kind in ("timeline", "타임라인") or (not desc["file_path"] and callable(timeline_of) and timeline_of()):
-            nested.add(uid)
-            other[uid] = clip
-        elif ("compound" in kind or "fusion" in kind or "복합" in kind or "퓨전" in kind
-              or (not desc["file_path"] and not desc.get("generation_id") and _panel_usage(clip))):
-            compound = True
-            other[uid] = clip
-        else:
-            direct[uid] = desc
-    try:
-        # 꺼진 클립과 다른 타임라인에만 있는 클립도 Usage에 포함된다.
-        for tid, timeline in timelines.items():
-            if tid != selected:
-                for item, _ in _tracks(timeline):
-                    yield
-                    clip = item.GetMediaPoolItem()
-                    if clip is not None:
-                        other[_uid(clip)] = clip
-                    else:
-                        incomplete = True
-    except Exception:
-        # 다른 타임라인을 다 읽지 못하면 이미 확인한 직접 사용만 허용한다.
-        incomplete = True
-        compound = False
-    if compound:
-        incomplete = True  # 복합 클립 안의 사용 여부는 추정이다.
-        pending = [project.GetMediaPool().GetRootFolder()]
-        seen = set()
-        while pending:
-            yield
-            folder = pending.pop()
-            uid = _uid(folder)
-            if uid in seen:
-                raise RuntimeError
-            seen.add(uid)
-            pending.extend(_strict_list(folder.GetSubFolderList))
-            for clip in _strict_list(folder.GetClipList):
-                yield
-                cid = _uid(clip)
-                if cid in direct or cid in other:
-                    continue
-                usage = _panel_usage(clip)
-                if usage is None:
-                    unknown += 1
-                elif usage:
-                    desc = _describe(clip)
-                    if desc["file_path"] or desc.get("generation_id"):
-                        candidates.append(desc)
-    excluded = []
-    for clip in other.values():
-        yield
+    for tid in [selected, *(key for key in timelines if key != selected)]:
         try:
-            excluded.append(_describe(clip))
+            for item, track_enabled in _tracks(timelines[tid]):
+                yield
+                clip = item.GetMediaPoolItem()
+                if clip is None:  # 제목·생성기에는 원본 클립이 없다.
+                    continue
+                enabled = tid == selected and track_enabled and item.GetClipEnabled()
+                if not isinstance(enabled, bool):
+                    raise RuntimeError
+                uid = _uid(clip)
+                desc = _describe(clip)
+                kind = _kind(clip, desc)
+                if kind == "compound":
+                    compound = True
+                    selected_compound |= enabled
+                elif kind == "timeline" and enabled:
+                    nested.add(uid)  # 안쪽 타임라인도 아래와 같은 방법으로 직접 읽는다.
+                if enabled and kind == "source":
+                    direct[uid] = desc
+                else:
+                    other[uid] = desc
+        except Exception:
+            if tid == selected:
+                raise
+            incomplete = True
+            break
+
+    # 어느 트랙에서든 복합 클립이 보이면 풀에만 남은 원본도 보호한다.
+    # 선택한 타임라인에 있는 복합 클립의 Usage 양수만 수동 지정 대상으로 보여 준다.
+    if compound and not incomplete:
+        try:
+            pending = [project.GetMediaPool().GetRootFolder()]
+            seen = set()
+            while pending:
+                yield
+                folder = pending.pop()
+                uid = _uid(folder)
+                if uid in seen:
+                    raise RuntimeError
+                seen.add(uid)
+                pending.extend(_strict_list(folder.GetSubFolderList))
+                for clip in _strict_list(folder.GetClipList):
+                    yield
+                    cid = _uid(clip)
+                    if cid in direct or cid in other:
+                        continue
+                    desc = _describe(clip)
+                    if selected_compound and _panel_usage(clip) and (desc["file_path"] or desc.get("generation_id")):
+                        candidates.append(desc)
+                    else:
+                        pool_only.append(desc)
         except Exception:
             incomplete = True
             candidates.clear()
+            pool_only.clear()
     names = []
     for tid, timeline in timelines.items():
         yield
         names.append({"id": tid, "name": timeline.GetName()})
-    result = {"resolve_project_id": pid, "timeline_id": selected, "unknown": unknown, "nested": len(nested),
+    result = {"resolve_project_id": pid, "timeline_id": selected, "nested": len(nested),
               "timelines": names,
               "direct": list(direct.values()), "compound": candidates,
-              "other": excluded, "incomplete": incomplete}
+              "other": list(other.values()), "pool_only": pool_only, "incomplete": incomplete}
     end = manager.GetCurrentProject()
-    if _uid(end) != pid or _uid(timelines[selected]) != selected:
+    if _uid(end) != pid or _uid(timelines[selected]) != selected or end.GetTimelineCount() != timeline_count:
         return {"error": "다빈치 프로젝트나 타임라인이 바뀌었습니다"}
     if end.IsRenderingInProgress() is not False:
         return {"error": "다빈치 렌더가 끝나면 다시 시도해 주세요"}

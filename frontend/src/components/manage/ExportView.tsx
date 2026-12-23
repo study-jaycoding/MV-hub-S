@@ -10,7 +10,7 @@ import { FolderTreeView } from "../common/FolderTreeView";
 import { buildFolderCountTree, normalizeFolderPath, type FolderCountTreeNode } from "../../lib/folderTreeModel";
 import { visibleProjectFolderRoots } from "../../lib/projectFolderTree";
 import { useResolveUsageKeys } from "../../lib/resolveUsage";
-import { useT } from "../../lib/i18n";
+import { getLang, useT } from "../../lib/i18n";
 import { api } from "../../api";
 import { fmtWhen } from "../../lib/format";
 import { errorDetail, isHttpStatus } from "../../lib/http";
@@ -74,6 +74,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   reloadSignal?: number; teamSignal?: number; workspaceId?: string; accountVerified?: boolean;
 }) {
   const tr = useT();
+  const moveLabel = getLang() === "en" ? tr("파일 옮기기") : "정리";
   const usage = useResolveUsageKeys();
   const canOpenFolder = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
@@ -612,9 +613,9 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
               <UpdateIcon />{tr("업데이트")}
             </button>
             <span className="export-hint export-hint-two">
-              <b>미러</b> - 실시간 동기화 (삭제 및 변경 가능)
+              <b>{tr("미러")}</b> - {tr("실시간 동기화 (삭제 및 변경 가능)")}
               <br />
-              <b>업데이트</b> - 추가분 누적 동기화
+              <b>{tr("업데이트")}</b> - {tr("추가분 누적 동기화")}
             </span>
           </div>
           <div className="export-info" role="status">
@@ -626,7 +627,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
               {tr("바뀔 것 없음")}
             </div> : <>
               <div><strong className="add">+{compare.to_add.length}</strong><span>{tr("저장")}<small>{tr("미러 · 업데이트")}</small></span></div>
-              <div><strong className="rm">−{compare.extra.length}</strong><span>{tr("정리")}<small>{tr("미러만")}</small></span></div>
+              <div><strong className="rm">−{compare.extra.length}</strong><span>{moveLabel}<small>{tr("미러만")}</small></span></div>
               <div><strong className="skip">{compare.same}</strong><span>{tr("건너뜀")}<small>{tr("이미 저장됨")}</small></span></div>
             </>}
           </div>
@@ -675,7 +676,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
                   {result.moved ? (
                     <>
                       {" "}
-                      · 정리 <b>{result.moved.length}</b>
+                      · {moveLabel} <b>{result.moved.length}</b>
                     </>
                   ) : null}
                   {(editResults || result.errors.length > 0) && (
@@ -719,7 +720,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
           }} />}
 
         {ask && ask.action !== "mirror" && (
-          <div ref={askRef} className="export-modal" role="dialog" aria-modal="true" aria-label="확인">
+          <div ref={askRef} className="export-modal" role="dialog" aria-modal="true" aria-label={tr("확인")}>
             <div className="export-modal-box">
               <h3>
                 {ask.action === "compare"
@@ -744,10 +745,10 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
                     else if (action === "update") void onSave();
                   }}
                 >
-                  예
+                  {tr("예")}
                 </button>
                 <button type="button" className="export-ghost-btn" onClick={() => setAsk(null)}>
-                  아니오
+                  {tr("아니오")}
                 </button>
               </div>
             </div>
@@ -755,16 +756,16 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
         )}
 
         {ask?.action === "mirror" && compare && (
-          <div ref={askRef} className="export-modal" role="dialog" aria-modal="true" aria-label="미러 확인">
+          <div ref={askRef} className="export-modal" role="dialog" aria-modal="true" aria-label={tr("미러 확인")}>
             <div className="export-modal-box">
-              <h3>렌더 폴더를 프로그램과 똑같이 맞추시겠습니까?</h3>
+              <h3>{tr("렌더 폴더를 프로그램과 똑같이 맞추시겠습니까?")}</h3>
               <p>
-                새로 저장 <b className="add">{compare.to_add.length}</b>개 · 정리 <b className="rm">{compare.extra.length}</b>개.
+                {tr("새로 저장")} <b className="add">{compare.to_add.length}</b>{getLang() === "ko" && "개"} · {moveLabel} <b className="rm">{compare.extra.length}</b>{getLang() === "ko" && "개"}.
                 <br />
-                정리되는 파일은 지우지 않고 렌더 폴더의 <code>_mvhub_removed</code> 아래로 옮깁니다. 우리 앱이 저장한 파일(이름 규칙과 파일 안의 각인이 모두 맞는 것)만 옮기고,
-                {compare.unknown > 0 ? ` 모르는 파일 ${compare.unknown}개는` : " 사람이 넣은 파일은"} 건드리지 않습니다.
+                {tr("정리되는 파일은 지우지 않고 렌더 폴더의")} <code>_mvhub_removed</code> {tr("아래로 옮깁니다. 우리 앱이 저장한 파일(이름 규칙과 파일 안의 각인이 모두 맞는 것)만 옮기고,")}{" "}
+                {compare.unknown > 0 ? tr("모르는 파일 {count}개는 건드리지 않습니다.").replace("{count}", String(compare.unknown)) : tr("사람이 넣은 파일은 건드리지 않습니다.")}
               </p>
-              {ask.many && <p className="export-err">정리할 파일이 남는 파일보다 많습니다. 목록이 맞는지 한 번 더 확인해 주세요.</p>}
+              {ask.many && <p className="export-err">{tr("정리할 파일이 남는 파일보다 많습니다. 목록이 맞는지 한 번 더 확인해 주세요.")}</p>}
               {compare.extra.length > 0 && (
                 <ul className="export-history-list export-target-list">
                   {compare.extra.map((item) => (
@@ -778,13 +779,15 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
               {/* 문구는 단추에서 떼어 단추 바로 앞에 둔다(Jay 2026-09-21 A안) — 누르기 전에 개수를 읽게 */}
               <div className="export-modal-btns">
                 <span className="export-modal-note">
-                  <b className="rm">{compare.extra.length}</b>개 옮기고 <b className="add">{compare.to_add.length}</b>개 저장
+                  {getLang() === "en"
+                    ? <>{moveLabel} <b className="rm">{compare.extra.length}</b> · {tr("저장")} <b className="add">{compare.to_add.length}</b></>
+                    : <><b className="rm">{compare.extra.length}</b>개 옮기고 <b className="add">{compare.to_add.length}</b>개 저장</>}
                 </span>
                 <button type="button" className="export-ghost-btn danger strong" disabled={!canManage} onClick={() => onMirror(!!ask.many)}>
-                  예
+                  {tr("예")}
                 </button>
                 <button type="button" className="export-ghost-btn" onClick={() => setAsk(null)}>
-                  아니오
+                  {tr("아니오")}
                 </button>
               </div>
             </div>
@@ -798,11 +801,12 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
               <span className="export-pill add">새로 저장할 것 {compare.to_add.length}</span>
               <span className="export-pill rm">폴더에만 남은 것 {compare.extra.length}</span>
               <span className="export-pill">같음 {compare.same}</span>
-              {compare.blocked.length > 0 && <span className="export-pill unk">저장 불가 {compare.blocked.length}</span>}
+              {compare.blocked.length > 0 && <span className="export-pill unk">{tr("비교에서 빠진 것")} {compare.blocked.length}</span>}
               {compare.unknown > 0 && <span className="export-pill unk">모르는 파일 {compare.unknown} · 건드리지 않음</span>}
             </div>
             {[
               { key: "add", sign: "+", title: "새로 저장할 것 — 프로그램에는 있는데 폴더에 없다(업데이트가 저장)", items: compare.to_add },
+              { key: "blocked", sign: "!", title: tr("비교에서 빠진 것"), items: compare.blocked },
               { key: "rm", sign: "−", title: "폴더에만 남은 것 — 우리 파일인데 프로그램에서는 더 이상 저장 대상이 아니다(미러가 정리할 것)", items: compare.extra },
             ].map((group) =>
               group.items.length ? (
@@ -812,8 +816,9 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
                     {group.items.map((item) => (
                       <li key={group.key + item.folder_path + item.filename + item.gen_id}>
                         <span className={"export-sign " + group.key}>{group.sign}</span>
-                        <code className="export-history-path">{item.folder_path} · {item.filename || NAME_PENDING}</code>
-                        <span className={"export-badge kind-" + item.kind}>{item.kind === "final" ? "최종" : "공유"}</span>
+                        <code className="export-history-path">{item.folder_path} · {item.filename || tr(NAME_PENDING)}</code>
+                        {item.reason && <span className="export-target-err">{tr(item.reason)}</span>}
+                        <span className={"export-badge kind-" + item.kind}>{tr(item.kind === "final" ? "최종" : "공유")}</span>
                       </li>
                     ))}
                   </ul>
@@ -821,7 +826,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
               ) : null,
             )}
             {compare.cleanup_blocked && <div className="export-target-err export-compare-group">⚠ {compare.cleanup_blocked}</div>}
-            {!compare.to_add.length && !compare.extra.length && !compare.cleanup_blocked && <div className="export-hint export-compare-group">폴더가 프로그램과 같습니다.</div>}
+            {!compare.to_add.length && !compare.extra.length && !compare.blocked.length && !compare.cleanup_blocked && <div className="export-hint export-compare-group">폴더가 프로그램과 같습니다.</div>}
           </div>
         )}
 

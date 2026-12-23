@@ -883,8 +883,9 @@ def record_export(gen_id: str, dest_path: str, project_id: Optional[str] = None,
     with get_connection() as conn:
         _ensure_schema(conn)
         # 발견만 한 파일은 이 PC의 저장 시각이 없다. 다시 발견해도 기존 저장 증거는 보존한다.
-        if observed and conn.execute("SELECT 1 FROM final_export WHERE gen_id=? AND dest_path=?",
-                                     (gen_id, dest_path)).fetchone():
+        if observed and conn.execute(
+                "UPDATE final_export SET project_id=COALESCE(?,project_id) WHERE gen_id=? AND dest_path=?",
+                (project_id, gen_id, dest_path)).rowcount:
             return
         _note_old_exports(conn, "gen_id=? AND dest_path<>?", [gen_id, dest_path], project_id)  # 아래 UPSERT 가 옛 경로를 덮어쓴다
         conn.execute(

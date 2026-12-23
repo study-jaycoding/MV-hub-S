@@ -20,14 +20,11 @@ def local_rows(ids):
     return rows
 
 
-def snapshot(*, project_id=None, resolve_project_id=None):
+def snapshot():
     with get_connection() as conn:
         conn.execute("BEGIN")
         keys = conn.execute("SELECT DISTINCT project_id, generation_key FROM resolve_usage ORDER BY 1,2")
-        reports = conn.execute(
-            "SELECT * FROM resolve_usage_report WHERE ? IS NULL OR resolve_project_id=? OR "
-            "resolve_project_id IN (SELECT resolve_project_id FROM resolve_usage WHERE project_id=?) "
-            "ORDER BY resolve_project_id", (project_id, resolve_project_id, project_id))
+        reports = conn.execute("SELECT * FROM resolve_usage_report ORDER BY resolve_project_id")
         return {"keys": [list(row) for row in keys], "reports": [dict(row) for row in reports]}
 
 
@@ -80,17 +77,12 @@ def committed_usage():
     return result
 
 
-# 사용 보고는 변경 시에만 기록된다. 오래된 보고를 미사용의 증거로 삼지 않는다.
-def edit_usage_uncertain(conn, pid):
+def used_for_edit(conn, gen):
+    # 마지막 보고는 내용이 같으면 갱신되지 않는다. 시각에 관계없이 사용 중인 항목만 지킨다.
     return conn.execute(
-        "SELECT 1 FROM resolve_usage_team_report WHERE project_id=? AND "
-        "(julianday(read_at) IS NULL OR julianday(read_at) NOT BETWEEN julianday('now','-15 minutes') AND julianday('now')) "
-        "LIMIT 1", (pid,)).fetchone() is not None
-
-
-def used_in_team(conn, pid, gid):
-    return conn.execute("SELECT 1 FROM resolve_usage_team WHERE project_id=? AND generation_id=? LIMIT 1",
-                        (pid, gid)).fetchone() is not None
+        "SELECT 1 FROM resolve_usage_team WHERE project_id=? AND generation_id=? "
+        "UNION ALL SELECT 1 FROM resolve_usage WHERE project_id=? AND generation_key IN (?,?) LIMIT 1",
+        (gen["project_id"], gen["id"], gen["project_id"], gen["id"], gen["job_id"])).fetchone() is not None
 
 
 def unused_finals(conn, pid):
@@ -99,8 +91,10 @@ def unused_finals(conn, pid):
         "(SELECT file_path FROM asset a WHERE a.generation_id=g.id ORDER BY a.id LIMIT 1) AS file_path "
         "FROM generation g JOIN share s ON s.generation_id=g.id "
         "WHERE g.project_id=? AND g.deleted_at IS NULL AND g.status='done' AND g.is_final=1 AND g.is_held=0 "
-        "AND NOT EXISTS (SELECT 1 FROM resolve_usage_team u WHERE u.project_id=g.project_id AND u.generation_id=g.id) "
-        "ORDER BY g.folder_path,g.id", (pid,))
+        "AND g.id NOT IN (SELECT generation_id FROM resolve_usage_team WHERE project_id=?) "
+        "AND g.id NOT IN (SELECT generation_key FROM resolve_usage WHERE project_id=?) "
+        "AND (g.job_id IS NULL OR g.job_id NOT IN (SELECT generation_key FROM resolve_usage WHERE project_id=?)) "
+        "ORDER BY g.folder_path,g.id", (pid, pid, pid, pid))
 
 
 def team_keys(conn, projects):

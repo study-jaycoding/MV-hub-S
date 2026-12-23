@@ -1845,8 +1845,9 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
     facts, server_outdated = _save_finals_facts(project_id)
     if server_outdated:
         raise HTTPException(status_code=400, detail="공유 서버 업데이트가 필요합니다(완료본 저장 API 없음)")
-    facts = [item for item in facts if not _shared_path(Path(item.get("folder_path") or ""))]
     ledger = repo_manage.export_dest_paths([t["gen_id"] for t in facts])
+    # 같은 파일을 가리키더라도 프로젝트가 바뀌었으면 대장의 소속을 맞춘다.
+    attributed = repo_manage.export_records(list(ledger), project_id=project_id)
     to_add: list[dict] = []
     blocked: list[dict] = []
     wanted: set[Path] = set()
@@ -1860,6 +1861,12 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
     books = export_names.Books(root)  # 번호 이름 장부(NAS) — 비교 한 번 동안 폴더별로 한 번만 읽는다
     for t in facts:
         kind = t.get("kind") or "final"
+        if _shared_path(Path(t.get("folder_path") or "")):
+            blocked_ids.add(t["gen_id"])
+            blocked.append({"gen_id": t["gen_id"], "kind": kind, "folder_path": t["folder_path"],
+                            "media_type": t.get("media_type"), "filename": t.get("filename") or "",
+                            "reason": "shared 폴더 안의 최종 파일은 비교에서 제외합니다"})
+            continue
         try:
             dest_state, dest, legacy, numbered, others = _locate_export(
                 render, kind, t.get("folder_path") or "", t.get("filename") or "", t["gen_id"], ledger, books, _ident_of(project_id, t)
@@ -1878,7 +1885,7 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
             continue
         wanted.add(dest or numbered or legacy)
         recorded = ledger.get(t["gen_id"])
-        if dest_state == "saved" and (not recorded or Path(recorded) != dest):
+        if dest_state == "saved" and (t["gen_id"] not in attributed or not recorded or Path(recorded) != dest):
             found.append((t["gen_id"], str(dest)))  # 폴더에는 있는데 대장에 없다(다른 PC 가 저장)
         elif dest_state == "missing" and recorded and not _shared_path(Path(recorded).parent):
             lost.append(t["gen_id"])  # 대장에는 있는데 폴더에 없다(손으로 지웠거나 옮겨짐)

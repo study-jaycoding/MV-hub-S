@@ -83,7 +83,7 @@ def execute(scene, view, keys, **changes):
 def test_scope_compound_disabled_unknown_and_existing_final(scene):
     view = preview(scene)
     assert [(i["key"], i["compound"]) for i in view["items"]] == [("job0", False), ("job3", True)]
-    assert [view[k] for k in ("already", "outside", "excluded", "unknown")] == [1, 1, 3, 1]
+    assert [view[k] for k in ("already", "outside", "excluded", "unknown")] == [1, 1, 3, 0]  # shot9는 허브 표식 없는 일반 파일
     assert execute(scene, view, ["job0", "job0", "job1", "job2", "job4"])[0]["status"] == "changed"
     assert repo.get_generation("g0")["is_final"]
     assert all(not repo.get_generation(f"g{n}")["is_final"] for n in [1, 2, 3, 4, 5, 6, 8])
@@ -516,7 +516,7 @@ def test_disabled_track_and_generator_are_not_sources(scene):
     scene.video[0] = clip_item(None)
     view = preview(scene)
     assert [i["key"] for i in view["items"]] == ["job3"]
-    assert view["unknown"] == 1
+    assert view["unknown"] == 0
     tl.GetIsTrackEnabled = lambda kind, i: False
     assert preview(scene)["items"] == []
 
@@ -544,7 +544,7 @@ def test_nested_timeline_and_localized_compound(scene):
     compound = scene.video[7].GetMediaPoolItem()
     compound.GetClipProperty = lambda prop: {"Type": "복합 클립", "Usage": "1"}.get(prop, "")
     view = preview(scene)
-    assert (view["nested"], view["unknown"]) == (2, 1)
+    assert (view["nested"], view["unknown"]) == (2, 0)
     assert [(i["key"], i["compound"]) for i in view["items"]] == [("job0", False), ("job3", True)]
     compound.GetClipProperty = lambda prop: {"Type": "?", "Usage": "1"}.get(prop, "")
     assert preview(scene)["items"] == view["items"]
@@ -556,7 +556,7 @@ def test_unreadable_usage_and_foreign_project_counts(scene):
         conn.execute("INSERT INTO project(id,name,kind) VALUES('q','Other','team')")
         conn.execute("UPDATE generation SET project_id='q' WHERE id='g4'")
     view = preview(scene)
-    assert (view["unknown"], view["other_project"], view["outside"]) == (2, 1, 0)
+    assert (view["unknown"], view["other_project"], view["outside"]) == (0, 1, 0)  # Usage와 별개로 g3의 표식은 확인됨
     assert [item["key"] for item in view["items"]] == ["job0"]
 
 
@@ -789,35 +789,173 @@ def test_edit_replaces_only_confirmed_unused_finals(scene, monkeypatch, delegate
         assert [c["command_kind"] for c in scene.sent] == ["edit_finalize", "edit_release"]
 
 
-@pytest.mark.parametrize("case", ["unknown", "unreadable", "local", "stale", "team", "team_stale", "invisible", "other_failed", "nested"])
+@pytest.mark.parametrize("case", ["unreadable", "team_failed", "local", "team", "invisible", "other_failed", "pool_failed"])
 def test_edit_keeps_previous_final_when_usage_uncertain(scene, monkeypatch, case):
     as_role(scene, monkeypatch, "supervisor", False)
     clean_edit(scene)
-    original = edit.read_edit_timeline
-    if case in ("unknown", "nested"):
-        monkeypatch.setattr(edit, "read_edit_timeline", lambda tid: {**original(tid), case: 1})
     if case == "other_failed":
         scene.project.GetTimelineByIndex(2).GetTrackCount = Mock(side_effect=RuntimeError)
+    if case == "pool_failed":
+        scene.video.append(clip_item(scene.project.media_pool.root.children[0].clips[10]))
+        scene.project.media_pool.root.GetClipList = Mock(return_value=None)
     if case == "unreadable":
         monkeypatch.setattr(edit.resolve_usage, "snapshot", Mock(side_effect=OSError))
-    if case in ("local", "stale"):
-        edit.resolve_usage.replace("elsewhere", "Other", {("p", "job7" if case == "local" else "job3")}, 0, True, lambda: True)
-        if case == "stale":
-            with db.get_connection() as conn:
-                conn.execute("UPDATE resolve_usage_report SET read_at='2000-01-01T00:00:00+00:00'")
-    if case in ("team", "team_stale"):
+    if case == "team_failed":
+        monkeypatch.setattr(share, "edit_finals", Mock(side_effect=HTTPException(503)))
+    if case == "local":
+        edit.resolve_usage.replace("elsewhere", "Other", {("p", "job7")}, 0, True, lambda: True)
+    if case == "team":
         with db.get_connection() as conn:
-            edit.resolve_usage.replace_team(conn, "pc", "test@example.invalid", "other", "p", 1, {"g7" if case == "team" else "g3"})
-            if case == "team_stale":
-                conn.execute("UPDATE resolve_usage_team_report SET read_at='2000-01-01T00:00:00+00:00'")
+            edit.resolve_usage.replace_team(conn, "pc", "test@example.invalid", "other", "p", 1, {"g7"})
     if case == "invisible":
         visible = deps.can_view_generation_with_member_projects
         monkeypatch.setattr(deps, "can_view_generation_with_member_projects",
                             lambda req, row, projects=None: row["id"] != "g7" and visible(req, row, projects))
     view = preview(scene)
     assert not view["releases"]
+    if case in ("unreadable", "team_failed", "other_failed", "pool_failed"):
+        assert view["release_warning"]
     assert execute(scene, view, ["job0"])[0]["status"] == "changed"
     assert repo.get_generation("g7")["is_final"]
+
+
+@pytest.mark.parametrize("case", ["stale", "team_stale"])
+def test_days_old_unchanged_report_protects_only_listed_final(scene, monkeypatch, case):
+    as_role(scene, monkeypatch, "supervisor", case == "team_stale")
+    clean_edit(scene)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET is_final=1 WHERE id='g3'")
+        if case == "team_stale":
+            edit.resolve_usage.replace_team(conn, "pc", "test@example.invalid", "other", "p", 1, {"g3"})
+            conn.execute("UPDATE resolve_usage_team_report SET read_at='2000-01-01T00:00:00+00:00'")
+    if case == "stale":
+        args = ("elsewhere", "Other", {("p", "job3")}, 2, True, lambda: True)
+        assert edit.resolve_usage.replace(*args) == "changed"
+        with db.get_connection() as conn:
+            conn.execute("UPDATE resolve_usage_report SET read_at='2000-01-01T00:00:00+00:00'")
+        assert edit.resolve_usage.replace(*args) == "same"
+    view = preview(scene)
+    assert set(checked_releases(view)) == {"job7"}
+    assert not view["release_warning"]
+    assert [r["status"] for r in execute(scene, view, ["job0"], release=checked_releases(view))] == ["changed", "released"]
+    assert repo.get_generation("g3")["is_final"] and not repo.get_generation("g7")["is_final"]
+
+
+def test_music_title_camera_and_nested_timeline_do_not_block_release(scene):
+    from tests.test_resolve_bridge import FakeClip
+
+    clean_edit(scene)
+    nested = FakeClip("")
+    nested.GetTimeline = lambda: scene.project.GetTimelineByIndex(2)
+    title = FakeClip("")
+    title.GetClipProperty = lambda key: {"Type": "Fusion Title", "Usage": "1"}.get(key, "")
+    scene.video.extend([clip_item(FakeClip("song.wav")), clip_item(None), clip_item(title), clip_item(nested),
+                        clip_item(FakeClip("camera.mov"), False)])
+    scene.project.GetTimelineByIndex(2).GetItemListInTrack("video", 1).extend([clip_item(None), clip_item(FakeClip("cam.mxf"))])
+    view = preview(scene)
+    assert view["unknown"] == 0 and view["nested"] == 1
+    assert set(checked_releases(view)) == {"job7"} and not view["release_warning"]
+
+
+@pytest.mark.parametrize("case", ["name", "v2", "path", "mark", "no_cut", "clip_name", "legacy"])
+def test_unresolved_hub_clip_limits_previous_finals_by_cut(scene, case):
+    from tests.test_resolve_bridge import FakeClip
+
+    clean_edit(scene)
+    scene.body.folder_path = "A"
+    clips = scene.project.media_pool.root.children[0].clips
+    scene.video.append(clip_item(clips[3]))
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET folder_path='A/010' WHERE id='g3'")
+    path = {"name": "A_01_c1_fin_001.mp4", "v2": "Test_A_01_c1_davinci_jay_001.mov",
+            "legacy": "c1_12345678-ab1.png", "path": "D:/missing/Render/A/01/c1/shared/lost.mov",
+            "no_cut": "lost_fin_003.mov"}.get(case, "lost.mov")
+    clip = FakeClip(path)
+    if case == "path":
+        clip.SetThirdPartyMetadata(resolve_bridge.MVHUB_METADATA_KEY, resolve_bridge.mvhub_clip_metadata("gone", "p"))
+    if case == "mark":
+        clip.SetThirdPartyMetadata(resolve_bridge.MVHUB_METADATA_KEY, "broken")
+    if case == "clip_name":
+        clip.name = "A_01_c1_share_003.mov"
+    scene.video.append(clip_item(clip))
+    view = preview(scene)
+    assert view["unknown"] == 1 and "컷" in view["release_warning"]
+    assert set(checked_releases(view)) == (set() if case in ("no_cut", "mark") else {"job4"})
+
+
+@pytest.mark.parametrize("where", ["selected", "other", "disabled"])
+def test_compound_only_protects_media_pool_finals(scene, where):
+    clean_edit(scene)
+    clips = scene.project.media_pool.root.children[0].clips
+    clips[7].usage = "0"
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET is_final=1 WHERE id='g3'")
+    clips.pop(3)  # g3는 미디어 풀에도 없다.
+    assert set(checked_releases(preview(scene))) == {"job3", "job7"}
+    items = scene.project.GetTimelineByIndex(2).GetItemListInTrack("video", 1) if where == "other" else scene.video
+    items.append(clip_item(clips[-1], where != "disabled"))
+    view = preview(scene)
+    assert set(checked_releases(view)) == {"job3"}
+    assert "복합" in view["release_warning"]
+    assert [r["status"] for r in execute(scene, view, ["job0"], release=checked_releases(view))] == ["changed", "released"]
+    assert repo.get_generation("g7")["is_final"]
+
+
+@pytest.mark.parametrize("where", ["selected", "other", "disabled", "compound", "local", "team", "after_mark", "after_local", "after_track", "unknown"])
+def test_new_usage_after_confirmation_keeps_previous_final(scene, monkeypatch, where):
+    as_role(scene, monkeypatch, "supervisor", where in ("team", "after_mark", "after_local", "after_track"))
+    clean_edit(scene)
+    view = preview(scene)
+    assert set(checked_releases(view)) == {"job7"}
+    clips = scene.project.media_pool.root.children[0].clips
+    if where == "local":
+        edit.resolve_usage.replace("elsewhere", "Other", {("p", "g7")}, 0, True, lambda: True)
+    elif where == "team":
+        with db.get_connection() as conn:
+            edit.resolve_usage.replace_team(conn, "pc", "test@example.invalid", "other", "p", 1, {"g7"})
+    elif where.startswith("after_"):
+        mark = share.edit_finalize
+        def start_using(*args):
+            changed = mark(*args)
+            if where == "after_track":
+                scene.project.GetTimelineByIndex(2).GetItemListInTrack("video", 1).append(clip_item(clips[7]))
+            elif where == "after_local":
+                edit.resolve_usage.replace("elsewhere", "Other", {("p", "job7")}, 0, True, lambda: True)
+            else:
+                with db.get_connection() as conn:
+                    edit.resolve_usage.replace_team(conn, "pc", "test@example.invalid", "other", "p", 1, {"g7"})
+            return changed
+        monkeypatch.setattr(share, "edit_finalize", start_using)
+    elif where == "unknown":
+        clips[9].path = "A_01_c1_fin_008.mp4"
+        scene.video.append(clip_item(clips[9]))
+    else:
+        items = scene.project.GetTimelineByIndex(2).GetItemListInTrack("video", 1) if where == "other" else scene.video
+        items.append(clip_item(clips[10 if where == "compound" else 7], where != "disabled"))
+    result = execute(scene, view, ["job0"], release=checked_releases(view))
+    assert [r["status"] for r in result] == ["changed", "stale"]
+    assert repo.get_generation("g7")["is_final"]
+
+
+def test_unknown_hub_clip_in_unrelated_render_cut_does_not_block(scene):
+    from tests.test_resolve_bridge import FakeClip
+
+    clean_edit(scene)
+    missing = FakeClip("X:/missing/Render/elsewhere/c2/offline.mov")
+    missing.SetThirdPartyMetadata(resolve_bridge.MVHUB_METADATA_KEY, "unreadable")
+    scene.video.append(clip_item(missing, False))
+    view = preview(scene)
+    assert view["unknown"] == 1 and set(checked_releases(view)) == {"job7"}
+
+
+def test_read_failure_after_mark_does_not_lose_success_or_release_previous(scene, monkeypatch):
+    clean_edit(scene)
+    view = preview(scene)
+    read = edit.read_edit_timeline
+    monkeypatch.setattr(edit, "read_edit_timeline", Mock(side_effect=[read("a"), {"error": "disconnected"}]))
+    results = execute(scene, view, ["job0"], release=checked_releases(view))
+    assert [item["status"] for item in results] == ["changed", "stale"]
+    assert repo.get_generation("g7")["is_final"] and repo.get_generation("g0")["is_final"]
 
 
 def test_unrelated_stale_report_does_not_block_confirmed_cut(scene, monkeypatch):
