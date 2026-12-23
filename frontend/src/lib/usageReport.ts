@@ -2,7 +2,7 @@ import type { TeamUsageDetailRow } from "./manageApi";
 
 export interface UsageExportRowLike {
   date: string;
-  user_email: string;
+  user_email: string | null;
   user_id: string | null;
   model: string;
   credits_used: number;
@@ -143,15 +143,16 @@ function reportCredits(value: number): number {
 export function buildHfUsageCsv(
   rows: UsageExportRowLike[],
   modelDisplayName: (model: string) => string,
+  precise = false,
 ): string {
   const table: unknown[][] = [
     ["Date", "User Email", "User ID", "Model", "Credits Used", "# of Jobs"],
     ...(rows || []).map((row) => [
-      row.date,
-      row.user_email,
-      row.user_id || "",
-      modelDisplayName(row.model),
-      reportCredits(row.credits_used),
+      safeText(row.date),
+      safeText(row.user_email),
+      safeText(row.user_id),
+      safeText(modelDisplayName(row.model)),
+      precise ? row.credits_used : reportCredits(row.credits_used),
       Math.round(Number(row.jobs) || 0),
     ]),
   ];

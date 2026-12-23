@@ -14,10 +14,15 @@ export interface UsagePeriodRange {
 }
 
 export interface UsageTrendRowLike {
+  outside_credits?: number;
   bucket: string;
   count: number;
   credits: number;
   elapsed_seconds?: number;
+}
+
+export function averageCredits(row: Pick<UsageTrendRowLike, "count" | "credits" | "outside_credits">) {
+  return row.count ? (row.credits - (row.outside_credits ?? 0)) / row.count : null;
 }
 
 function startOfDay(value: Date): Date {

@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 
 from .. import manage_db
 from ..hf_org_usage_error import UsageError
@@ -456,6 +457,83 @@ def usage_days(windows: list[dict], start: int, end: int, at: int) -> tuple[list
     return selected, None
 
 
+def _select_days(windows, config, duplicates, checks, start, end, at):
+    selected, reason = usage_days(windows, start, end, at)
+    if not config['org_id']:
+        reason = 'not_configured'
+    elif config['restore_paused']:
+        reason = 'restore_paused'
+    elif not config['enabled']:
+        reason = 'collection_disabled'
+    elif any(sum(start <= day < min(end, at) for day in days) > 1 for days in duplicates):
+        reason = 'duplicate_row'
+    elif any(c['state'] in ('mismatch', 'duplicate') and c['start_ms'] < end and c['end_ms'] > start for c in checks):
+        reason = 'daily_mismatch'
+    return selected, reason
+
+
+def _job_evidence(conn, jobs, org, at):
+    api_jobs = {}
+    fact_jobs = set()
+    job_owners = {}
+    # The lookup is bounded by candidate jobs, including cross-space/period observations.
+    ordered = sorted(jobs)
+    for offset in range(0, len(ordered), 800):
+        chunk = ordered[offset:offset + 800]
+        marks = ','.join('?' for _ in chunk)
+        for r in conn.execute(
+            f'SELECT DISTINCT job_id,account_email,creator_uid FROM team_generation_fact WHERE job_id IN ({marks})', chunk):
+            fact_jobs.add(r['job_id'])
+            job_owners.setdefault(r['job_id'], set()).add((r['account_email'], r['creator_uid']))
+        for r in conn.execute(
+            'SELECT r.generation_id,r.actor_user_id FROM hf_org_usage_row r INDEXED BY idx_hf_org_generation '
+            'CROSS JOIN hf_org_usage_window w ON w.id=r.window_id '
+            f'WHERE r.generation_id IN ({marks}) AND w.org_id=? '
+            "AND w.kind='day' AND w.contract_version=1 AND w.success_complete=1 AND w.snapshot_version>0 "
+            'AND w.end_ms=w.start_ms+? AND w.start_ms<? '
+            'AND w.actual_start_ms=w.start_ms AND w.actual_end_ms>=MIN(w.end_ms,?) '
+            'AND w.start_ms>=1769958000000 '
+            'AND NOT EXISTS(SELECT 1 FROM hf_org_usage_check c WHERE c.org_id=w.org_id '
+            "AND c.start_ms<w.end_ms AND c.end_ms>w.start_ms AND c.state IN ('mismatch','duplicate'))",
+            (*chunk, org, DAY_MS, at, at - 3_600_000)):
+            api_jobs.setdefault(r['generation_id'], set()).add(r['actor_user_id'])
+    return api_jobs, fact_jobs, job_owners
+
+
+def _pending_facts(facts, email, identity, api_jobs, job_owners, at):
+    unknown = overdue = 0
+    pending = []
+    seen = set()
+    for f in facts:
+        if f['status'] in ('failed', 'nsfw'):
+            continue
+        job = f['job_id']
+        if job and job in seen:
+            continue
+        if job:
+            seen.add(job)
+        observed = api_jobs.get(job, set())
+        if email is None and observed:
+            continue
+        owner, owner_reason = identity(f['account_email'])
+        if (owner_reason or not job or f['creator_uid'] != owner or observed and observed != {owner}
+                or len(job_owners.get(job, set())) != 1 or round(f['time_ms']) > at):
+            unknown += 1
+            continue
+        if observed:
+            continue
+        amount = f['real_credits'] if f['real_credits'] is not None else f['est_credits']
+        if at - round(f['time_ms']) > 3_600_000:
+            overdue += 1
+            unknown += 1
+            continue
+        if amount is None:
+            unknown += 1
+            continue
+        pending.append((f, float(amount)))
+    return pending, unknown, overdue
+
+
 class CreditUsageSnapshot:
     """One bounded read snapshot per request; no collection, link writes or persistent cache."""
 
@@ -493,31 +571,7 @@ class CreditUsageSnapshot:
             self.fact_totals = {(r['workspace_id'], r['account_email'], r['start_ms'], r['end_ms']): r
                                 for r in manage_db.facts_totals(conn, workspace_ids, sorted(self.ranges))}
             jobs = {f['job_id'] for f in self.facts if f['job_id']} | {r['generation_id'] for r in self.rows if r['generation_id']}
-            self.api_jobs = {}
-            self.fact_jobs = set()
-            self.job_owners = {}
-            # The lookup is bounded by candidate jobs, including cross-space/period observations.
-            ordered = sorted(jobs)
-            for offset in range(0, len(ordered), 800):
-                chunk = ordered[offset:offset + 800]
-                marks = ','.join('?' for _ in chunk)
-                for r in conn.execute(
-                    f'SELECT DISTINCT job_id,account_email,creator_uid FROM team_generation_fact WHERE job_id IN ({marks})', chunk):
-                    self.fact_jobs.add(r['job_id'])
-                    self.job_owners.setdefault(r['job_id'], set()).add((r['account_email'], r['creator_uid']))
-                # Candidate jobs must drive this join, rather than every historical window.
-                for r in conn.execute(
-                    'SELECT r.generation_id,r.actor_user_id FROM hf_org_usage_row r INDEXED BY idx_hf_org_generation '
-                    'CROSS JOIN hf_org_usage_window w ON w.id=r.window_id '
-                    f'WHERE r.generation_id IN ({marks}) AND w.org_id=? '
-                    "AND w.kind='day' AND w.contract_version=1 AND w.success_complete=1 AND w.snapshot_version>0 "
-                    'AND w.end_ms=w.start_ms+? AND w.start_ms<? '
-                    'AND w.actual_start_ms=w.start_ms AND w.actual_end_ms>=MIN(w.end_ms,?) '
-                    'AND w.start_ms>=1769958000000 '
-                    'AND NOT EXISTS(SELECT 1 FROM hf_org_usage_check c WHERE c.org_id=w.org_id '
-                    "AND c.start_ms<w.end_ms AND c.end_ms>w.start_ms AND c.state IN ('mismatch','duplicate'))",
-                    (*chunk, org, DAY_MS, self.at, self.at - 3_600_000)):
-                    self.api_jobs.setdefault(r['generation_id'], set()).add(r['actor_user_id'])
+            self.api_jobs, self.fact_jobs, self.job_owners = _job_evidence(conn, jobs, org, self.at)
             self.manage_at = now_ms()
         self.by_actor = {}
         self.by_email = {}
@@ -552,18 +606,8 @@ class CreditUsageSnapshot:
         key = (workspace_id, email, start, end)
         if key in self.cache:
             return self.cache[key]
-        selected, reason = usage_days(self.windows, start, end, self.at)
+        selected, reason = _select_days(self.windows, self.config, self.duplicates, self.checks, start, end, self.at)
         actor, identity_reason = self.identity(email) if email is not None else (None, None)
-        if not self.config['org_id']:
-            reason = 'not_configured'
-        elif self.config['restore_paused']:
-            reason = 'restore_paused'
-        elif not self.config['enabled']:
-            reason = 'collection_disabled'
-        elif any(sum(start <= day < min(end, self.at) for day in days) > 1 for days in self.duplicates):
-            reason = 'duplicate_row'
-        elif any(c['state'] in ('mismatch', 'duplicate') and c['start_ms'] < end and c['end_ms'] > start for c in self.checks):
-            reason = 'daily_mismatch'
         reason = reason or identity_reason
         facts = [f for f in (self.by_email.get((workspace_id, email), []) if email is not None else self.facts)
                  if f['workspace_id'] == workspace_id and start <= round(f['time_ms']) < end]
@@ -600,40 +644,15 @@ class CreditUsageSnapshot:
                                    workspace_name=r['workspace_name'], status=r['status'], state=r['state'],
                                    error_code=r['error_code'], charged=r['charged_c']/100,
                                    refunded=r['refunded_c']/100, net=r['credits_c']/100, pending=False))
-            unknown = overdue = 0
+            pending, unknown, overdue = _pending_facts(
+                facts, email, self.identity, self.api_jobs, self.job_owners, self.at)
             estimated = 0.0
-            seen = set()
-            for f in facts:
-                if f['status'] in ('failed', 'nsfw'):
-                    continue
-                job = f['job_id']
-                if job and job in seen:
-                    continue
-                if job:
-                    seen.add(job)
-                observed = self.api_jobs.get(job, set())
-                if email is None and observed:
-                    continue  # Pool API usage already includes observed jobs even when identity is unlinked.
-                owner, owner_reason = self.identity(f['account_email'])
-                if (owner_reason or not job or f['creator_uid'] != owner or observed and observed != {owner}
-                        or len(self.job_owners.get(job, set())) != 1 or round(f['time_ms']) > self.at):
-                    unknown += 1
-                    continue
-                if observed:
-                    continue
-                amount = f['real_credits'] if f['real_credits'] is not None else f['est_credits']
-                if self.at - round(f['time_ms']) > 3_600_000:
-                    overdue += 1
-                    unknown += 1
-                    continue
-                if amount is None:
-                    unknown += 1
-                    continue
-                estimated += float(amount)
+            for f, amount in pending:
+                estimated += amount
                 output.append(dict(row_id='pending:'+f['id'], created_at=round(f['time_ms']), source='mv',
                                    type='generation', model=f['model'], workspace_id=workspace_id,
                                    workspace_name=f['workspace_name'], status=f['status'], state=None, error_code=None,
-                                   charged=None, refunded=None, net=float(amount), pending=True))
+                                   charged=None, refunded=None, net=amount, pending=True))
             fully = lambda r: r['charged_c'] > 0 and r['charged_c'] == r['refunded_c'] and r['credits_c'] == 0
             result = dict(**metadata, used_real=cents/100, used_estimated=estimated, used=cents/100+estimated,
                           estimated_count=sum(r['pending'] for r in output), unknown_count=unknown,
@@ -705,17 +724,280 @@ def _detail_day_coverage(conn, org, start, end, at):
     return days
 
 
-def _detail_accounts(conn, org):
+def _detail_accounts(conn, org, accounts=None):
     from ..db import get_connection as content_connection
 
     by_actor = {}
-    with content_connection() as content:
-        for account in content.execute("SELECT email,creator_uid,status,name FROM account"):
-            by_actor.setdefault(account['creator_uid'], []).append(account)
+    if accounts is None:
+        with content_connection() as content:
+            accounts = content.execute("SELECT email,creator_uid,status,name FROM account").fetchall()
+    for account in accounts:
+        by_actor.setdefault(account['creator_uid'], []).append(account)
     links = {r['actor_user_id']: r for r in conn.execute(
         "SELECT actor_user_id,state,account_email FROM hf_org_identity_link WHERE org_id=?", (org,))}
     return {actor: matches[0] for actor, matches in by_actor.items()
             if _actor_identity(actor, matches, links.get(actor))[0]}
+
+
+def _kst_date(stamp):
+    return datetime.fromtimestamp((stamp + 9 * _HOUR_MS) / 1000, timezone.utc).date().isoformat()
+
+
+def _dashboard_days(conn, config, plan, period, anchor, at, spaces, date_from, date_to):
+    org = config['org_id']
+    end = today_start(at) + DAY_MS
+    if date_to:
+        last = conn.execute("SELECT unixepoch(?, '+1 day', 'utc')", (date_to,)).fetchone()[0]
+        if last is None:
+            return {}, [], True, []
+        end = last * 1000
+    windows = [dict(r) for r in conn.execute(
+        "SELECT * FROM hf_org_usage_window WHERE org_id=? AND kind='day' AND start_ms<? "
+        "AND start_ms>=COALESCE(unixepoch(?, 'utc')*1000,0)", (org, min(end, at), date_from))]
+    if not windows:
+        return {}, [], True, []
+    if date_from:
+        first = conn.execute("SELECT unixepoch(?, 'utc')", (date_from,)).fetchone()[0]
+        if first is None:
+            return {}, [], True, []
+        start = first * 1000
+    else:
+        scope = "" if spaces is None else " AND workspace_id IN (SELECT value FROM json_each(?))"
+        first = conn.execute(
+            "SELECT MIN(julianday(created_at)) FROM team_generation_fact WHERE workspace_scope='team'" + scope,
+            [] if spaces is None else [json.dumps(sorted(spaces))]).fetchone()[0]
+        start = min((w['start_ms'] for w in windows if w['snapshot_version']), default=end)
+        if first is not None:
+            start = min(start, today_start(round((first - 2440587.5) * DAY_MS)))
+
+    checks = conn.execute(
+        "SELECT * FROM hf_org_usage_check WHERE org_id=? AND start_ms<? AND end_ms>? "
+        "AND state IN ('mismatch','duplicate')", (org, end, start)).fetchall()
+    found = [(row_id, json.loads(copies)) for row_id, copies in conn.execute(
+        "SELECT r.row_id,json_group_array(json_array(w.start_ms,w.id)) FROM hf_org_usage_row r "
+        "JOIN hf_org_usage_window w ON w.id=r.window_id "
+        "WHERE w.org_id=? AND w.kind='day' AND w.start_ms>=? AND w.start_ms<? "
+        "GROUP BY r.row_id HAVING COUNT(*)>1", (org, start, min(end, at)))]
+    duplicates = [[day for day, _ in copies] for _, copies in found]
+    # 창이 없는 과거와 먼 미래까지 날짜별로 돌지 않는다.
+    by_period = {}
+    for window in windows:
+        day = _kst_date(window['start_ms'])
+        key = plan.period_start(day, period, anchor)
+        by_period.setdefault(key, []).append(window)
+    days, ids = {}, []
+    for key, part in by_period.items():
+        lower = max(start, plan.day_ms(key))
+        upper = min(end, plan.day_ms(plan.after_day(plan.period_end(key, period, anchor))))
+        selected, reason = _select_days(part, config, duplicates, checks, lower, upper, at)
+        if not reason:
+            ids.extend(w['id'] for w in selected)
+            for day in range(lower, upper, DAY_MS):
+                days[day] = lower
+    # 한 기간 안의 중복은 위에서 걸렀다. 두 기간에 걸친 같은 원장 행은 늦은 날 것 하나만 센다.
+    used = set(ids)
+    repeats = [[window_id, row_id] for row_id, copies in found
+               for _, window_id in sorted(c for c in copies if c[1] in used)[:-1]]
+    return days, ids, len(days) * DAY_MS < end - start, repeats
+
+
+def _dashboard_pending(conn, org, at, days, spaces, emails, accounts):
+    # 60분 안의 job만 후보로 좁히되 먼저 들어온 중복 팩트도 같은 순서로 판정한다.
+    recent = conn.execute(
+        "SELECT DISTINCT workspace_id FROM team_generation_fact WHERE workspace_scope='team' "
+        "AND julianday(created_at) BETWEEN julianday(?/1000.0,'unixepoch') AND julianday(?/1000.0,'unixepoch')",
+        (at - _HOUR_MS, at))
+    targets = [r[0] for r in recent if r[0] and (spaces is None or r[0] in spaces)]
+    periods = {days[d] for d in (today_start(at), today_start(at - _HOUR_MS)) if d in days}
+    if not targets or not periods:
+        return {}
+    facts = manage_db.credit_facts(conn, targets, min(periods), today_start(at) + DAY_MS, recent_at=at)
+    grouped = {}
+    for f in facts:
+        part = days.get(today_start(round(f['time_ms'])))
+        email = f['account_email'] if emails is not None else None
+        if part in periods and (emails is None or email in emails):
+            grouped.setdefault((part, f['workspace_id'], email), []).append(f)
+    observed, _, owners = _job_evidence(conn, {f['job_id'] for f in facts if f['job_id']}, org, at)
+    by_email = {a['email']: (uid, None) for uid, a in accounts.items()}
+
+    def identity(email):
+        return by_email.get(email, (None, 'identity_unlinked'))
+
+    chosen = []
+    for (_, _, email), rows in grouped.items():
+        chosen.extend(f for f, _ in _pending_facts(rows, email, identity, observed, owners, at)[0])
+    # 기간이 여럿이어도 job 하나는 가장 이른 기록으로 한 번만 센다. 기간 안의 선택은 카드와 같은 순서로 둔다.
+    pending = {}
+    for f in sorted(chosen, key=lambda f: (f['time_ms'], f['id'])):
+        pending.setdefault(f['job_id'], f['id'])
+    return pending
+
+
+def _dashboard_source(conn, filters, spaces, accounts, api_emails, days, ids, mixed, repeats, pending, aliases):
+    where, args = manage_db._agg_where(**filters)
+    actors = [[uid, a['email'], a['name']] for uid, a in accounts.items()
+              if api_emails is None or a['email'] in api_emails]
+    actor_join = 'LEFT JOIN' if api_emails is None else 'JOIN'
+    api_scope = "r.workspace_id IS NOT NULL"
+    replace = "workspace_scope='team' AND workspace_id IS NOT NULL"
+    params = [json.dumps(actors), json.dumps(ids)]
+    if spaces is not None:
+        api_scope = "r.workspace_id IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(sorted(spaces)))
+    if repeats:
+        api_scope += " AND (r.window_id,r.row_id) NOT IN (SELECT value->>0,value->>1 FROM json_each(?))"
+        params.append(json.dumps(repeats))
+    if filters['creator_uid'] == '__none__':
+        api_scope += " AND a.uid IS NULL"
+    params.append(json.dumps(list(pending)))
+
+    uid = "creator_uid"
+    if aliases:
+        uid = "CASE WHEN creator_uid IN (account_email,'acct:'||account_email) THEN " \
+              "COALESCE((SELECT value FROM json_each(?) WHERE key=account_email),creator_uid) ELSE creator_uid END"
+        params.append(json.dumps(aliases))
+    if spaces is not None and not filters['workspace_id']:
+        replace += " AND workspace_id IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(sorted(spaces)))
+    if api_emails is not None:
+        replace += " AND account_email IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(sorted(api_emails)))
+    # 연속 구간은 각 행을 현지 날짜 문자열로 변환할 필요가 없다.
+    if mixed:
+        covered = "date(created_at,'localtime') IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps([_kst_date(d) for d in days]))
+    else:
+        covered = ("julianday(created_at)>=julianday(?/1000.0,'unixepoch') "
+                   "AND julianday(created_at)<julianday(?/1000.0,'unixepoch')")
+        params.extend([min(days), max(days) + DAY_MS])
+    keep_pending = "0"
+    if pending:
+        keep_pending = f"CASE WHEN id IN (SELECT value FROM json_each(?)) THEN {manage_db._CREDIT} ELSE 0 END"
+        params.append(json.dumps(list(pending.values())))
+    # API 구간 밖이거나 날짜·공간이 없는 팩트도 이미 센 job 이면 더하지 않는다.
+    fallback = f"CASE WHEN job_id IN (SELECT job_id FROM counted) THEN 0 ELSE {manage_db._CREDIT} END"
+    params.extend(args)
+    owner = "creator_uid=r.uid"
+    if aliases:
+        owner = ("(creator_uid=r.uid OR creator_uid IN (r.email,'acct:'||r.email) "
+                 "AND EXISTS(SELECT 1 FROM json_each(?) WHERE key=r.email AND value=r.uid))")
+        params.append(json.dumps(aliases))
+    api_where, api_args = manage_db._agg_where(
+        None, None, filters['project_id'], None, model=filters['model'],
+        time_from=filters['time_from'], time_to=filters['time_to'])
+    params.extend(api_args)
+    # 팩트의 건수·시간은 남기고 API 구간의 금액만 교체한다. 대표는 필터보다 먼저 고른다.
+    sql = f"""
+        WITH actors AS MATERIALIZED (
+            SELECT value->>0 AS uid,value->>1 AS email,value->>2 AS name FROM json_each(?)
+        ), paid AS (
+            SELECT r.generation_id,r.type,r.workspace_id,r.created_at,r.model,r.output_type,r.credits_c,a.uid,a.email,a.name
+            FROM hf_org_usage_row r {actor_join} actors a ON a.uid=r.actor_user_id
+            WHERE r.window_id IN (SELECT value FROM json_each(?)) AND {api_scope}
+        ), counted(job_id) AS (
+            SELECT generation_id FROM paid WHERE generation_id!='' UNION ALL SELECT value FROM json_each(?)
+        )
+        SELECT {uid} AS creator_uid,creator_name,account_email,project_id,project_name,folder_path,
+               model,output_type,created_at,elapsed_seconds,is_final,is_shared,real_credits,1 AS jobs,
+               CASE WHEN {replace} THEN
+                    CASE WHEN {covered}
+                         THEN {keep_pending} ELSE {fallback} END
+                    WHEN workspace_scope='team' AND workspace_id IS NOT NULL THEN {manage_db._CREDIT}
+                    ELSE {fallback} END AS amount,0 AS net_c,0 AS outside_c
+        FROM team_generation_fact {where}
+        UNION ALL
+        SELECT * FROM (
+            SELECT r.uid,CASE WHEN r.uid IS NULL THEN '미연결' ELSE COALESCE(f.creator_name,r.name) END,
+                   r.email,f.project_id,f.project_name,f.folder_path,
+                   COALESCE(NULLIF(f.model,''),r.model) AS model,COALESCE(NULLIF(f.output_type,''),r.output_type) AS output_type,
+                   datetime(r.created_at/1000,'unixepoch') AS created_at,0,0,0,NULL,0,0,r.credits_c,
+                   CASE WHEN f.id IS NULL THEN r.credits_c ELSE 0 END
+            FROM paid r LEFT JOIN team_generation_fact f ON f.rowid=(
+                SELECT rowid FROM team_generation_fact INDEXED BY idx_tgf_job
+                WHERE r.type='generation' AND job_id=r.generation_id AND job_id!=''
+                  AND workspace_scope='team' AND workspace_id=r.workspace_id
+                  AND {owner} AND account_email=r.email
+                ORDER BY {manage_db._DETAIL_ORDER} LIMIT 1
+            )
+        ) {api_where}
+    """
+    return conn, sql, params
+
+
+def dashboard_usage(query, plan, *, allowed_spaces, credit_period=None, bucket=None, **filters):
+    from ..db import get_connection as content_connection
+
+    at = now_ms()
+    workspace = filters['workspace_id']
+    spaces = allowed_spaces
+    if workspace:
+        spaces = {workspace} if spaces is None else spaces & {workspace}
+    options = {'bucket': bucket} if bucket else {}
+
+    if spaces == set() or filters['account_emails'] == []:
+        return query(**filters, **options), 'facts'
+    with manage_db.get_connection() as conn:
+        conn.execute('BEGIN')
+
+        def fallback():
+            return query(_net=(conn, None, None), **filters, **options), 'facts'
+
+        try:
+            config = read_config(conn)
+        except UsageError as exc:
+            if exc.code != 'not_initialized':
+                raise
+            return fallback()
+        org = config['org_id']
+        if not org:
+            return fallback()
+        viewer, uid = filters['viewer'], filters['creator_uid']
+        emails = filters['account_emails']
+        with content_connection() as content:
+            content.execute('BEGIN')
+            topup = None
+            if workspace and content.execute("SELECT 1 FROM pragma_table_info('workspace_credit_plan') "
+                                             "WHERE name='topup_day'").fetchone():
+                topup = content.execute('SELECT topup_day FROM workspace_credit_plan WHERE workspace_id=?',
+                                        (workspace,)).fetchone()
+            accounts = content.execute('SELECT email,creator_uid,status,name FROM account').fetchall()
+            reported = dict(content.execute('SELECT account_email,creator_uid FROM workspace_member WHERE workspace_id=?',
+                                            (workspace,)))
+        aliases = {}
+        if not viewer:
+            owners = conn.execute(
+                "SELECT DISTINCT account_email,creator_uid FROM team_generation_fact WHERE workspace_scope='team' "
+                "AND (? IS NULL OR workspace_id=?)", (workspace, workspace)).fetchall()
+            people = plan.usage_people(accounts, owners, reported, ([a['email'] for a in accounts],))
+            legacy = {r['account_email'] for r in owners
+                      if r['creator_uid'] in (r['account_email'], 'acct:' + r['account_email'])}
+            aliases = {email: owner for owner, addresses in people.items() for email in addresses & legacy}
+            if uid and uid != '__none__':
+                if uid not in people:
+                    return fallback()
+                emails = sorted(people[uid] if emails is None else people[uid].intersection(emails))
+                filters.update(creator_uid=None, account_emails=emails)
+        if not config['enabled'] or config['restore_paused'] or emails == []:
+            return fallback()
+        days, ids, mixed, repeats = _dashboard_days(conn, config, plan, credit_period or 'month', topup[0] if topup else 1,
+                                          at, spaces, filters['date_from'], filters['date_to'])
+        if not ids:
+            return fallback()
+        linked = _detail_accounts(conn, org, accounts)
+        if viewer:
+            if viewer[0] not in linked or linked[viewer[0]]['email'] != viewer[1]:
+                return fallback()
+            emails = [viewer[1]]
+        api_emails = None
+        if emails is not None:
+            api_emails = set(emails).intersection(a['email'] for a in linked.values())
+            if not api_emails:
+                return fallback()
+        pending = _dashboard_pending(conn, org, at, days, spaces, api_emails, linked)
+        source = _dashboard_source(conn, filters, spaces, linked, api_emails, days, ids, mixed, repeats, pending, aliases)
+        basis = 'mixed' if mixed or (emails is not None and len(api_emails) < len(emails)) else 'api'
+        return query(_net=source, **options), basis
 
 
 def _detail_job_matches(conn, org, jobs, days, start, end, at):

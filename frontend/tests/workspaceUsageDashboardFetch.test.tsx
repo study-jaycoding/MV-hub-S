@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({ workspaces: vi.fn(), teamOverview: vi.fn(), te
 vi.mock("../src/lib/manageApi", () => ({ manageApi: mocks }));
 vi.mock("../src/lib/modelCatalog", async (original) => ({
   ...(await original<typeof import("../src/lib/modelCatalog")>()),
-  useModelDisplayName: () => (code?: string | null) => code ?? "",
+  useModelDisplayName: () => (code?: string | null) => code?.startsWith("raw-") ? "같은 이름" : code ?? "",
 }));
 
 const OVERVIEW = {
@@ -49,7 +49,7 @@ const render = async (props: { workspaceId?: string; reloadSignal?: number; cons
   await settle();
 };
 
-it("출처는 크레딧 카드별로 표시하고 기존 생성 분석은 MV 기록으로 유지한다", async () => {
+it("구서버의 생성 분석은 MV 기록으로 표시한다", async () => {
   mocks.creditPlan.mockResolvedValue({ month: "2026-11", configured: true, my_group: {
     id: "g", name: "Group", member_count: 2, monthly_limit: 100, quota_total: 200, used_period: 3, used_month: 3,
     my_used_period: 1, my_quota: 100, my_remaining: 99, my_quota_source: "auto",
@@ -60,6 +60,35 @@ it("출처는 크레딧 카드별로 표시하고 기존 생성 분석은 MV 기
   expect(host.querySelector(".credit-card")?.textContent).toContain("힉스필드 기준");
   expect(host.querySelector(".credit-card")?.textContent).toContain("일부 MV 기록 기준");
   expect(host.querySelector(".work-source-label")?.textContent).toContain("MV 생성 기록 기준 · 내 기록만");
+});
+
+it.each([-1.25, 0])("생성이 없는 순사용 %s도 표시하고 비중과 평균은 비운다", async credits => {
+  const row = { count: 0, credits, outside_credits: credits };
+  mocks.teamOverview.mockResolvedValue({
+    ...OVERVIEW, credit_basis: "api", usage_scope: "mine", totals: { ...OVERVIEW.totals, ...row },
+    by_model: [{ ...row, model: "raw" }], by_output_type: [{ ...row, output_type: "video" }],
+  });
+  await act(async () => root.render(<WorkspaceUsageDashboard workspaceId="a" scope="mine" />));
+  await settle();
+  expect(host.textContent).toContain("힉스필드 순사용 기준");
+  expect(host.textContent).not.toContain("아직 보고된 내 기록");
+  expect(host.querySelector(".usage-ring-center strong")!.textContent).toBe(String(credits));
+  expect(host.querySelector(".usage-model-row small")!.textContent).toBe("—");
+  expect(host.textContent).toContain("생성당 평균 크레딧—");
+  expect(host.querySelector(".usage-ring-segment")).toBeNull();
+});
+
+it("생성당 평균은 연결되지 않은 금액을 빼고 그래프에도 같은 기준을 쓴다", async () => {
+  vi.useFakeTimers({ now: new Date(2026, 11, 22, 12), toFake: ["Date"] });
+  const row = { credits: -2, outside_credits: -6, count: 2 };
+  mocks.teamOverview.mockResolvedValue({ ...OVERVIEW, credit_basis: "mixed", totals: { ...OVERVIEW.totals, ...row } });
+  mocks.teamTimeseries.mockResolvedValue({ credit_basis: "api", buckets: [{ bucket: "2026-12-22", ...row }] });
+  await render({});
+  expect(host.textContent).toContain("생성당 평균 크레딧2");
+  expect(host.textContent).toContain("MV 생성과 연결되지 않은 -6 크레딧 제외");
+  await act(async () => host.querySelector<SVGRectElement>(".credit-chart rect.hit")!.focus());
+  expect(host.querySelector(".credit-chart-tip")!.textContent).toContain("생성당 크레딧2");
+  expect(Number(host.querySelector(".uv-bar")!.getAttribute("height"))).toBeGreaterThan(3);
 });
 
 it.each(["api", "facts", "mixed", undefined] as const)("풀 머리글과 미확인 안내가 %s 출처를 따른다", async basis => {
@@ -92,6 +121,27 @@ it.each([true, false])("멤버 카드의 출처 안내는 신서버=%s 계약을
   await settle();
   expect(host.textContent).toContain(modern ? "사용량 출처는 위 기간별 표시를 따릅니다" : "팀 기록 장부 기준");
   if (!modern) expect(host.textContent).not.toContain("사용량 출처는 위 기간별 표시를 따릅니다");
+});
+
+it("크레딧 순위는 미연결 묶음을 사람으로 세지 않는다", async () => {
+  const row = { count: 0, credits: 100, elapsed_seconds: 0, final_count: 0, shared_count: 0 };
+  mocks.teamOverview.mockResolvedValue({ ...OVERVIEW, credit_basis: "api", by_worker: [
+    { ...row, creator_uid: null, creator_name: "미연결" }, { ...row, creator_uid: "a", creator_name: "가", credits: 50 },
+    { ...row, creator_uid: "b", creator_name: "나", credits: 10 },
+  ] });
+  await render({});
+  await act(async () => [...host.querySelectorAll<HTMLElement>(".uv-members .uv-pick")].find(x => x.textContent === "가")!.click());
+  await settle();
+  expect(host.textContent).toContain("크레딧 순위1위 / 2명");
+});
+
+it("표시명이 같은 모델은 원시 ID로 구분하고 그 ID로 다시 읽는다", async () => {
+  mocks.teamOverview.mockResolvedValue({ ...OVERVIEW, by_model: ["raw-1", "raw-2"].map(model => ({ ...OVERVIEW.by_model[0], model })) });
+  await render({});
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="그래프 모델 필터"]')!;
+  expect([...select.options].slice(1).map(option => option.text)).toEqual(["같은 이름 · raw-1", "같은 이름 · raw-2"]);
+  await act(async () => { select.value = "raw-2"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(mocks.teamTimeseries.mock.calls.at(-1)![1].model).toBe("raw-2");
 });
 
 it("L3-3 '전체 적용'이 꺼져 있으면 차트 모델을 바꿔도 상단 사용량은 다시 읽지 않는다", async () => {
@@ -324,6 +374,7 @@ it("그룹을 누르면 모든 조회가 그 그룹이 되고, 다시 누르면 
   await pickRow(".uv-groups", "Artist");
   expect(mocks.teamOverview.mock.calls.every(([f]) => f.groupId === "Artist")).toBe(true);
   expect(mocks.teamTimeseries.mock.calls.at(-1)![1].groupId).toBe("Artist");
+  expect(mocks.teamTimeseries.mock.calls.at(-1)![1].creditPeriod).toBe("month");
   expect(host.querySelector(".credit-card")!.textContent).toContain("할당 합계");
   expect(mocks.creditPlan).toHaveBeenCalledTimes(1);
   await pickRow(".uv-groups", "Artist");
@@ -413,9 +464,10 @@ it("고른 그룹·사람은 사용량과 추이의 실제 요청 주소에 실�
   try {
     const filters = { workspaceId: "ws", groupId: "Artist", creatorUid: "u" };
     await manageApi.teamOverview(filters);
-    await manageApi.teamTimeseries("day", filters);
+    await manageApi.teamTimeseries("day", { ...filters, creditPeriod: "week" });
     const sent = fetchMock.mock.calls.map(([url]) => new URL(String(url), "http://localhost"));
     expect(sent.map((url) => url.pathname)).toEqual(["/api/manage/team-overview", "/api/manage/team-timeseries"]);
+    expect(sent[1].searchParams.get("credit_period")).toBe("week");
     for (const url of sent) expect([url.searchParams.get("workspace_id"), url.searchParams.get("group_id"), url.searchParams.get("creator_uid")]).toEqual(["ws", "Artist", "u"]);
   } finally { vi.unstubAllGlobals(); }
 });

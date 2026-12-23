@@ -1044,19 +1044,11 @@ def _write_plan(
 
 
 # ── 대시보드 읽기 ─────────────────────────────────────────────────────────────
-def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, boosts, summaries,
-                       usage, today: str, anchor: int) -> list[dict[str, Any]]:
-    """대시보드에서 사람을 골랐을 때 보일 몫·사용(이번 기간). 사용량 표의 줄과 같은 creator_uid 로 잇고 **이메일은 싣지 않는다**.
-    한 uid 에 계정(이메일)이 여럿이면 표처럼 사용을 더하고, 한도도 그룹 합계와 같은 규칙으로 더한다. 계정들의 그룹이 갈리면
-    그 사람에게 맞는 한도·기간이 하나로 없으므로 줄을 싣지 않는다(화면은 '한도를 알 수 없음'). 이번 기간에 안 쓴 그룹 밖 계정은 무시한다.
-    계정 하나는 한 사람에게만 센다 — 가입 계정과 생성 기록(사용량 표의 기준)의 uid 를 쓰고, 둘 다 없을 때만 워크스페이스 보고(낡을 수 있다)를 쓴다.
-    그래도 uid 가 둘이면 누구 사용인지 정할 수 없으니 관련된 사람을 모두 뺀다."""
-    reported = {r[0]: r[1] for r in conn.execute(
-        "SELECT account_email, creator_uid FROM workspace_member WHERE workspace_id=?", (workspace_id,))}
+def usage_people(accounts, facts, reported, groups=()):
     owners: dict[str, set[str]] = {
-        email: set() for email in {f["account_email"] for f in usage.facts}.union(reported, *members.values())}
-    for email, uid in [*((a["email"], a["creator_uid"]) for a in usage.accounts),
-                       *((f["account_email"], f["creator_uid"]) for f in usage.facts)]:
+        email: set() for email in {f["account_email"] for f in facts}.union(reported, *groups)}
+    for email, uid in [*((a["email"], a["creator_uid"]) for a in accounts),
+                       *((f["account_email"], f["creator_uid"]) for f in facts)]:
         if uid and email in owners:
             owners[email].add(uid)
     people_of: dict[str, set[str]] = {}
@@ -1069,7 +1061,7 @@ def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, boosts,
         people_of[email] = people
     by_uid: dict[str, set[str]] = {}
     # 섞인 주소가 이 공간에 없는 계정이어도 그 사람을 찾는다(줄은 만들지 않는다)
-    registered = {a["email"]: {a["creator_uid"]} for a in usage.accounts if a["creator_uid"]}
+    registered = {a["email"]: {a["creator_uid"]} for a in accounts if a["creator_uid"]}
     unclear: set[str] = set()
     for email, people in people_of.items():
         if len(people) > 1 or any("@" in uid for uid in people):
@@ -1079,11 +1071,22 @@ def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, boosts,
         for uid in people:
             if "@" not in uid:  # 주소가 드러나는 uid 는 응답에 싣지 않는다
                 by_uid.setdefault(uid, set()).add(email)
+    return {uid: emails for uid, emails in by_uid.items() if uid not in unclear}
+
+
+def _member_usage_rows(conn, workspace_id: str, groups, members, quotas, boosts, summaries,
+                       usage, today: str, anchor: int) -> list[dict[str, Any]]:
+    """대시보드에서 사람을 골랐을 때 보일 몫·사용(이번 기간). 사용량 표의 줄과 같은 creator_uid 로 잇고 **이메일은 싣지 않는다**.
+    한 uid 에 계정(이메일)이 여럿이면 표처럼 사용을 더하고, 한도도 그룹 합계와 같은 규칙으로 더한다. 계정들의 그룹이 갈리면
+    그 사람에게 맞는 한도·기간이 하나로 없으므로 줄을 싣지 않는다(화면은 '한도를 알 수 없음'). 이번 기간에 안 쓴 그룹 밖 계정은 무시한다.
+    계정 하나는 한 사람에게만 센다 — 가입 계정과 생성 기록(사용량 표의 기준)의 uid 를 쓰고, 둘 다 없을 때만 워크스페이스 보고(낡을 수 있다)를 쓴다.
+    그래도 uid 가 둘이면 누구 사용인지 정할 수 없으니 관련된 사람을 모두 뺀다."""
+    reported = {r[0]: r[1] for r in conn.execute(
+        "SELECT account_email, creator_uid FROM workspace_member WHERE workspace_id=?", (workspace_id,))}
+    by_uid = usage_people(usage.accounts, usage.facts, reported, members.values())
     group_of = {email: group for group in groups for email in members.get(group["id"], set())}
     out = []
     for uid, emails in by_uid.items():
-        if uid in unclear:
-            continue
         grouped = {email for email in emails if email in group_of}
         if len({group_of[email]["id"] for email in grouped}) > 1:
             continue
