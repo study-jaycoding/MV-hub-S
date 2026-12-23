@@ -22,6 +22,7 @@ import { chunked } from "./lib/batching";
 import {
   authFormHeaders,
   getAuthToken,
+  HttpError,
   jsonBody,
   jsonFetch,
   setAuthToken,
@@ -29,6 +30,7 @@ import {
   isRouteMissing,
 } from "./lib/http";
 import { t } from "./lib/i18n";
+import { isCurrentResolveUsage, readResolveUsage } from "./lib/resolveUsage";
 import { timedLibraryRequest } from "./lib/libraryRequestTimeout";
 import type { ReviewAction } from "./lib/generationReview";
 import { projectApi } from "./lib/projectApi";
@@ -133,7 +135,7 @@ function buildQuery(q: GenQuery, cursor: GenCursor | null = null, limit = GEN_PA
   for (const t of q.tags || []) p.append("tags", t);
   for (const a of q.auto_tags || []) p.append("auto_tags", a);
   if (q.shared_only) p.set("shared_only", "true");
-  if (q.review_filter) p.set("review_filter", q.review_filter);
+  if (q.review_filter && q.review_filter !== "resolve") p.set("review_filter", q.review_filter);
   if (q.comment_only) p.set("comment_only", "true");
   if (q.final_only) p.set("final_only", "true");
   p.set("limit", String(limit));
@@ -200,8 +202,10 @@ function shareFetch(id: string, action: string, init: RequestInit, generation?: 
   });
 }
 
-function reviewCompatibilityError(): Error {
-  return new Error(t("공유 보류 기능을 사용하려면 공유 서버와 이 PC의 MV Hub를 업데이트하세요."));
+function reviewCompatibilityError(resolve = false): Error {
+  return new Error(resolve
+    ? t("다빈치 필터를 사용하려면 이 PC의 MV Hub를 업데이트하세요.")
+    : t("공유 보류 기능을 사용하려면 공유 서버와 이 PC의 MV Hub를 업데이트하세요."));
 }
 
 async function reviewFetch(id: string, action: "hold" | "unhold" | "final-review", state?: ReviewAction, generation?: Generation): Promise<Generation> {
@@ -464,21 +468,30 @@ export const api = {
   //  ★옛 프론트는 이 인자를 안 보내므로 서버가 축약하지 않는다 — 공존 기간에 레시피가 상하지 않는다.
   //  leanPrompt = `lean_prompt=1` — prompt·display_prompt 를 빈 글로 받는다. 프롬프트를 읽지 않는 곳(걸러 보는 컷 카드의 끝까지 받기)만 쓴다
   //  (2026-10-15 42회차 — 500건 한 쪽 12.3MB 의 86% 가 이 두 칸). 옛 서버는 인자를 무시해 원문을 준다.
-  listGenerations: (query: GenQuery, cursor: GenCursor | null = null, limit = GEN_PAGE, opts: { leanPrompt?: boolean; signal?: AbortSignal } = {}) => {
+  listGenerations: async (query: GenQuery, cursor: GenCursor | null = null, limit = GEN_PAGE, opts: {
+    leanPrompt?: boolean; signal?: AbortSignal; resolveUsed?: ReadonlySet<string>;
+  } = {}) => {
     const isCurrent = captureShareRead();
+    const resolve = query.review_filter === "resolve";
+    const used = resolve ? opts.resolveUsed ?? await readResolveUsage(query.tab === "team") : undefined;
+    if (used && (!isCurrentResolveUsage(used) || !isCurrent() || opts.signal?.aborted)) throw new OperationContextChangedError();
     return jsonFetch<Generation[]>(
-      `/api/generations?${buildQuery(query, cursor, limit)}&lean_params=1${opts.leanPrompt ? "&lean_prompt=1" : ""}`,
-      opts.signal ? { signal: opts.signal } : undefined,
+      `/api/generations${resolve ? "/resolve-used" : ""}?${buildQuery(query, cursor, limit)}&lean_params=1${opts.leanPrompt ? "&lean_prompt=1" : ""}`,
+      used ? { method: "POST", body: jsonBody({ used: [...used].map(key => JSON.parse(key)) }), signal: opts.signal }
+        : opts.signal ? { signal: opts.signal } : undefined,
       query.review_filter ? (response) => {
         if (response.headers.get("X-MVHub-Review-Filter") !== query.review_filter) {
-          throw reviewCompatibilityError();
+          throw reviewCompatibilityError(resolve);
         }
-      } : undefined,
+      } : undefined, { readOnly: resolve },
     ).then((items) => {
       if (query.review_filter && items.some((item) => typeof item.is_held !== "boolean")) {
-        throw reviewCompatibilityError();
+        throw reviewCompatibilityError(resolve);
       }
       return normalizeGenerations(items, isCurrent, query.tab === "team");
+    }).catch(error => {
+      if (resolve && error instanceof HttpError && [404, 405].includes(error.status)) throw reviewCompatibilityError(true);
+      throw error;
     });
   },
 

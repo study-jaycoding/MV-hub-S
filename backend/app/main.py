@@ -1224,6 +1224,7 @@ app.add_middleware(_NativeDragTraceMiddleware, stage="admission")
 # 에이전트 push·설정 변경이 운영 NAS·팀원 PC 에 닿지 않게. 예외는 정확한 (메서드, 경로) 쌍만.
 # data_proxy 보다 바깥(먼저 등록되면 안쪽) — AUTH off 원격 가드 바로 안쪽에 둔다.
 _READ_ONLY_ALLOWED = {
+    ("POST", "/api/generations/resolve-used"),
     ("POST", "/api/auth/access"),  # 프론트 로그인
     ("POST", "/api/auth/login"),
     ("POST", "/api/auth/logout"),

@@ -590,6 +590,8 @@ def test_read_only_server_refuses_changes_but_lets_people_sign_in(monkeypatch):
         assert response.status_code == 403, (method, path)
         assert "읽기 전용" in response.json()["detail"]
     assert client.post("/api/auth/access", json={}).status_code == 422  # 예외 — 라우터까지 간다(본문 검사)
+    assert client.post("/api/generations/resolve-used", json={"used": []}).status_code == 200
+    assert client.put("/api/generations/resolve-used", json={"used": []}).status_code == 403
     assert client.get("/api/no-such-route").status_code == 404  # 읽기는 그대로
 
     monkeypatch.setattr(main, "READ_ONLY", False)

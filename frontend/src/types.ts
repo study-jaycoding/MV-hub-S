@@ -495,7 +495,7 @@ export interface GenQuery extends Filters {
   tags?: string[]; // 다중 태그(OR)
   auto_tags?: string[]; // 무장된 전역 태그(OR)
   shared_only?: boolean; // 팀 공유된 것만
-  review_filter?: "shared" | "held"; // 검토 중인 공유/보류만(최종 제외)
+  review_filter?: "shared" | "held" | "resolve"; // 최종 제외
   comment_only?: boolean; // 코멘트 있는 것만
   final_only?: boolean; // 최종(골드)만
 }

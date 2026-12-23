@@ -7,6 +7,7 @@ list_generations·get_generation·통계·코멘트수. 쓰기(생성·상태·�
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import ExitStack, nullcontext
 from typing import Sequence, Any, Optional
@@ -74,6 +75,7 @@ def list_generations(
     auto_tags: Optional[list[str]] = None,  # 무장된 전역 태그(OR)
     shared_only: bool = False,  # 팀 공유된 것만(내 작업 탭 내 토글)
     review_filter: Optional[str] = None,  # shared=일반 공유, held=보류(최종은 양쪽 제외)
+    resolve_used: Optional[set[tuple[str, str]]] = None,
     comment_only: bool = False,  # 코멘트가 하나라도 있는 것만
     final_only: bool = False,  # 최종(골드)으로 지정된 것만
     generation_ids: Optional[Sequence[str]] = None,  # 내부 locate용 PK 제한(None=전체, []=없음)
@@ -254,6 +256,12 @@ def list_generations(
         args.append(1 if review_filter == "held" else 0)
     if comment_only:
         where.append("EXISTS (SELECT 1 FROM generation_comment c WHERE c.gen_id=g.id)")
+    if resolve_used is not None:
+        where.append(
+            "g.is_final=0 AND g.is_held=0 AND (g.project_id, COALESCE(NULLIF(g.job_id,''),g.id)) IN "
+            "(SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(?))"
+        )
+        args.append(json.dumps(list(resolve_used)))
     if final_only:
         where.append("g.is_final=1")
     # 키셋 커서 — 직전 페이지 마지막 행 뒤부터. ORDER BY(sort_ts DESC, id DESC)와 동일 비교식 →

@@ -24,6 +24,7 @@ def test_polling_and_estimate_posts_do_not_broadcast_synced():
     )
     for path in paths:
         assert not _notifies_library("POST", path, 200)
+    assert notification_domains("POST", "/api/generations/resolve-used", 200) == ()
 
 
 def test_non_library_side_effect_posts_do_not_force_library_reload():

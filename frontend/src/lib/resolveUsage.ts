@@ -1,13 +1,17 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { HttpError, jsonFetch, withRequestTimeout } from "./http";
+import { t } from "./i18n";
+import type { Generation } from "../types";
 
 type Pair = [string, string];
+type UsageRead = { ready: boolean; dirty: boolean; flight?: Promise<void> };
 const listeners = new Map<string, Set<() => void>>();
-let used = new Set<string>();
-let revision = 0;
-let teamRevision = 0;
-let teamFlight: Promise<void> | undefined;
-let teamDirty = false;
+const emptyKeys: ReadonlySet<string> = new Set();
+let used: ReadonlySet<string> = new Set();
+let accountKeys = new WeakSet([used]);
+let localRead: UsageRead = { ready: false, dirty: false };
+let teamRead: UsageRead = { ready: false, dirty: false };
+let localNeedsRefresh = false;
 let teamFreshUntil = 0;
 let local: Pair[] = [];
 let team: Pair[] = [];
@@ -18,11 +22,26 @@ export function setResolveUsage(pairs: Pair[]) {
   publish();
 }
 
+export function resolveUsageKey(gen: Pick<Generation, "is_final" | "is_held" | "project_id" | "job_id" | "id">): string | null {
+  return gen.is_final || gen.is_held || !gen.project_id ? null : JSON.stringify([gen.project_id, gen.job_id || gen.id]);
+}
+
+export const getResolveUsageKeys = () => used;
+export const isCurrentResolveUsage = (keys: ReadonlySet<string>) => accountKeys.has(keys);
+
+export function sameResolveUsage(left: ReadonlySet<string> | undefined, right: ReadonlySet<string>): boolean {
+  return left === right || (!!left && left.size === right.size && [...left].every(key => right.has(key)));
+}
+
 function publish() {
   const next = new Set([...local, ...team].map(pair => JSON.stringify(pair)));
-  if (next.size === used.size && [...next].every(key => used.has(key))) return;
   const previous = used;
+  const changed = !sameResolveUsage(previous, next);
+  if (!changed && accountKeys.has(previous)) return;
+  // 계정이 바뀌면 빈 집합도 새로 만들어 이전 커서의 기록과 구분한다.
   used = next;
+  accountKeys.add(next);
+  if (!changed) return;
   listeners.get("")?.forEach(notify => notify());
   for (const key of previous) {
     if (!next.has(key)) listeners.get(key)?.forEach(notify => notify());
@@ -33,36 +52,53 @@ function publish() {
 }
 
 export function clearResolveUsage() {
-  revision++;
-  teamRevision++;
-  teamFlight = undefined;
-  teamDirty = false;
+  localRead = { ready: false, dirty: false };
+  teamRead = { ready: false, dirty: false };
+  localNeedsRefresh = false;
+  accountKeys = new WeakSet();
   teamFreshUntil = 0;
   capability = undefined;
   team = [];
   setResolveUsage([]);
 }
 
-export function refreshTeamUsage(changed = false) {
-  if (!listeners.size) return;
-  if (teamFlight) {
-    if (changed) teamDirty = true;
-    return teamFlight;
+function readUsage(state: UsageRead, changed: boolean, read: () => Promise<void>) {
+  if (state.flight) {
+    state.dirty ||= changed;
+    return state.flight;
   }
-  if (!changed && Date.now() < teamFreshUntil) return;
-  const request = teamRevision;
-  teamFlight = readTeamUsage(request).finally(() => {
-    if (request !== teamRevision) return;
-    teamFlight = undefined;
-    if (teamDirty) {
-      teamDirty = false;
-      void refreshTeamUsage(true);
-    }
-  });
-  return teamFlight;
+  state.flight = (async () => {
+    do {
+      state.dirty = false;
+      await read();
+    } while (state.dirty && (state === localRead || state === teamRead));
+    state.flight = undefined;
+  })();
+  return state.flight;
 }
 
-async function readTeamUsage(request: number) {
+function loadTeamUsage(changed = false) {
+  const state = teamRead;
+  if (!state.flight && !changed && Date.now() < teamFreshUntil) return;
+  return readUsage(state, changed, () => readTeamUsage(state));
+}
+
+export function refreshTeamUsage(changed = false) {
+  if (listeners.size) return loadTeamUsage(changed);
+  if (changed) {
+    teamFreshUntil = 0;
+    teamRead.dirty = true; // 받는 중이던 응답은 이 변경 전의 것일 수 있다
+    teamRead.ready = false; // 이미 받아 둔 것도 다음에 읽는 쪽이 새로 받는다
+  }
+}
+
+function usagePairs(keys: Pair[]): Pair[] {
+  if (!Array.isArray(keys) || keys.some(pair => !Array.isArray(pair) || pair.length !== 2 ||
+    pair.some(key => typeof key !== "string" || !key))) throw new Error("Invalid Resolve usage keys");
+  return keys;
+}
+
+async function readTeamUsage(state: UsageRead) {
   const read = <T>(path: string) => withRequestTimeout(
     signal => jsonFetch<T>("/api/share/" + path, { cache: "no-store", signal }), 10_000, "팀 사용 기록 확인 시간 초과",
   );
@@ -79,33 +115,76 @@ async function readTeamUsage(request: number) {
           }),
       };
     }
-    if (await capability.supported && request === teamRevision) {
+    if (await capability.supported && state === teamRead) {
       const result = await read<{ keys: Pair[] }>("resolve-usage");
-      if (!Array.isArray(result.keys)) return;
-      pairs = result.keys;
-      if (request === teamRevision) teamFreshUntil = Date.now() + 1000;
+      pairs = usagePairs(result.keys);
     }
   } catch (error) {
-    if (request !== teamRevision) return;
+    if (state !== teamRead) return;
     capability = undefined;
     teamFreshUntil = 0;
-    if (!(error instanceof HttpError && [401, 403].includes(error.status))) return;
+    if (!(error instanceof HttpError && [404, 405].includes(error.status))) {
+      if (error instanceof HttpError && [401, 403].includes(error.status)) {
+        state.ready = false;
+        team = [];
+        publish();
+      }
+      return;
+    }
   }
-  if (request === teamRevision) {
+  if (state === teamRead) {
+    state.ready = !state.dirty; // 받는 사이 바뀌었으면 뒤따르는 읽기가 성공해야 다 읽은 것이다
+    teamFreshUntil = Date.now() + 1000;
     team = pairs;
     publish();
   }
 }
 
-export async function refreshResolveUsage() {
-  if (!listeners.size) return;
-  const request = ++revision;
-  try {
-    const result = await jsonFetch<{ keys: Pair[] }>("/api/resolve/usage");
-    if (request === revision) setResolveUsage(result.keys);
-  } catch {
-    // 일시적인 조회 실패는 마지막으로 확인한 표시를 지우지 않는다.
-  }
+// 공유 서버를 브라우저로 직접 연 화면에는 이 PC 기록이 없다 — 팀 기록만 쓴다. 계정이 다른 403 과는 글로 가른다(resolve_integration.py).
+const NO_LOCAL_RECORD = [
+  "이 PC의 로컬 허브에서만 사용할 수 있습니다",
+  "DaVinci Resolve 연동은 이 PC의 로컬 MV Hub에서만 사용할 수 있습니다",
+];
+
+function loadLocalUsage(changed = false) {
+  const state = localRead;
+  if (!state.flight && state.ready && !changed && !localNeedsRefresh) return;
+  localNeedsRefresh = false;
+  return readUsage(state, changed, async () => {
+    try {
+      const result = await withRequestTimeout(
+        signal => jsonFetch<{ keys: Pair[] }>("/api/resolve/usage", { signal }),
+        10_000,
+        t("다빈치 사용 기록을 읽지 못했습니다"),
+      );
+      if (state === localRead) {
+        const pairs = usagePairs(result.keys);
+        state.ready = !state.dirty;
+        setResolveUsage(pairs);
+      }
+    } catch (error) {
+      // 일시적인 조회 실패는 마지막으로 확인한 표시를 지우지 않는다.
+      if (state === localRead && error instanceof HttpError && error.status === 403 && NO_LOCAL_RECORD.includes(error.detail)) {
+        state.ready = true;
+        setResolveUsage([]);
+      }
+    }
+  });
+}
+
+export function refreshResolveUsage(changed = true) {
+  if (listeners.size) return loadLocalUsage(changed);
+  if (changed) localNeedsRefresh = localRead.dirty = true;
+}
+
+export async function readResolveUsage(waitTeam: boolean): Promise<ReadonlySet<string>> {
+  const localState = localRead;
+  const teamState = teamRead;
+  const teamPending = teamState.flight ?? (!teamState.ready ? loadTeamUsage() : undefined);
+  await Promise.all([loadLocalUsage(), waitTeam ? teamPending : undefined]);
+  if (localState !== localRead || teamState !== teamRead) throw new Error(t("다빈치 사용 기록을 읽는 동안 계정이 바뀌었습니다"));
+  if (!localState.ready || (waitTeam && !teamState.ready)) throw new Error(t("다빈치 사용 기록을 읽지 못했습니다"));
+  return used;
 }
 
 function subscribeKey(key: string, notify: () => void) {
@@ -114,26 +193,28 @@ function subscribeKey(key: string, notify: () => void) {
   subs.add(notify);
   listeners.set(key, subs);
   if (first) {
-    void refreshResolveUsage();
+    void refreshResolveUsage(false);
     void refreshTeamUsage();
   }
   return () => {
     subs.delete(notify);
     if (!subs.size) listeners.delete(key);
+    if (!listeners.size && !localRead.flight) localNeedsRefresh = true;
   };
 }
 
 const subscribeAll = (notify: () => void) => subscribeKey("", notify);
+const subscribeNone = () => () => {};
+const getEmptyKeys = () => emptyKeys;
 
-export function useResolveUsageKeys(): ReadonlySet<string> {
-  return useSyncExternalStore(subscribeAll, () => used);
+export function useResolveUsageKeys(enabled = true): ReadonlySet<string> {
+  return useSyncExternalStore(enabled ? subscribeAll : subscribeNone, enabled ? getResolveUsageKeys : getEmptyKeys);
 }
 
-export function useResolveUsage(project: string | null, generation: string) {
-  const key = project ? JSON.stringify([project, generation]) : "";
+export function useResolveUsage(key: string | null) {
   const subscribe = useCallback((notify: () => void) => {
     if (!key) return () => {};
     return subscribeKey(key, notify);
   }, [key]);
-  return useSyncExternalStore(subscribe, () => used.has(key), () => false);
+  return useSyncExternalStore(subscribe, () => key !== null && used.has(key), () => false);
 }

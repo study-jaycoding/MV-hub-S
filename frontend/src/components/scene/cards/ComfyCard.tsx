@@ -487,6 +487,7 @@ export function ComfyCard({
                         tagFilter={hist.tagFilter}
                         sharedOnly={hist.sharedOnly}
                         reviewFilter={hist.reviewFilter}
+                        resolveKeys={hist.resolveKeys}
                         commentOnly={hist.commentOnly}
                         finalOnly={hist.finalOnly}
                         folderSel={hist.folderSel}

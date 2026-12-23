@@ -1,6 +1,11 @@
 import type { Generation, GenQuery } from "../types";
+import { resolveUsageKey } from "./resolveUsage";
 
 export type ReviewFilter = NonNullable<GenQuery["review_filter"]>;
+export const REVIEW_FILTERS: readonly ReviewFilter[] = ["shared", "held", "resolve"];
+export function parseReviewFilter(value: string): ReviewFilter {
+  return value === "held" || value === "resolve" ? value : "shared";
+}
 export type ReviewAction = "unshared" | "shared" | "held" | "final";
 
 // 조작 진입점의 표시 규칙. 읽기 전용 공유/최종 배지의 표시 여부와는 별개다.
@@ -46,7 +51,11 @@ export function applyWorkspaceReview(generation: Generation, action: ReviewActio
   else handlers.onUnpublish(generation);
 }
 
-export function matchesReviewFilter(generation: Generation, filter: ReviewFilter): boolean {
+export function matchesReviewFilter(generation: Generation, filter: ReviewFilter, resolveKeys?: ReadonlySet<string>): boolean {
+  if (filter === "resolve") {
+    const key = resolveUsageKey(generation);
+    return key !== null && !!resolveKeys?.has(key);
+  }
   return generation.shared && !generation.is_final &&
     (filter === "held" ? !!generation.is_held : !generation.is_held);
 }

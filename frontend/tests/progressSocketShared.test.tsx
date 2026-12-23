@@ -51,7 +51,7 @@ it("모든 카드가 내려간 뒤 다시 조회가 실패해도 마지막 사�
   vi.stubGlobal("fetch", (url: string) => url === "/api/share/capabilities"
     ? Promise.resolve(new Response("{}")) : fetch(url));
   function Consumer() {
-    return <span>{String(useResolveUsage("p", "id"))}</span>;
+    return <span>{String(useResolveUsage('["p","id"]'))}</span>;
   }
   try {
     await act(async () => root.render(<Consumer />));
@@ -75,7 +75,7 @@ it("사용 신호는 목록을 건드리지 않고 늦은 조회가 계정 전�
   vi.stubGlobal("fetch", (url: string) => url === "/api/share/capabilities"
     ? Promise.resolve(new Response("{}")) : fetch(url));
   function Consumer() {
-    return <span>{String(useResolveUsage("p", "id"))}</span>;
+    return <span>{String(useResolveUsage('["p","id"]'))}</span>;
   }
   const stop = connectProgress(progress);
   sockets[0].open();
@@ -113,8 +113,8 @@ it.each(["account", "server"])("팀 기록과 내 기록을 합치고 %s 전환 
     return reply([["p", "local"]]);
   });
   function Consumer() {
-    return <span>{[useResolveUsage("p", "local"), useResolveUsage("p", "team"),
-      useResolveUsage("q", "team"), useResolveUsageKeys().size].join("/")}</span>;
+    return <span>{[useResolveUsage('["p","local"]'), useResolveUsage('["p","team"]'),
+      useResolveUsage('["q","team"]'), useResolveUsageKeys().size].join("/")}</span>;
   }
   const stop = connectProgress(noop, undefined, undefined, noop);
   sockets[0].open();
@@ -159,7 +159,7 @@ it("팀 기록은 일시 오류와 구독 공백에서 유지하고 권한 거�
   vi.stubGlobal("fetch", (url: string) => url === "/api/share/resolve-usage" ? remote()
     : new Response(JSON.stringify({ keys: [], resolve_usage_v1: 1 })));
   function Consumer() {
-    return <span>{String(useResolveUsage("p", "id"))}</span>;
+    return <span>{String(useResolveUsage('["p","id"]'))}</span>;
   }
   const stop = connectProgress(noop, undefined, undefined, noop);
   sockets[0].open();

@@ -18,9 +18,9 @@ import urllib.request
 from pathlib import Path
 from typing import Annotated, Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, StrictBool, ValidationError, model_serializer
+from pydantic import BaseModel, Field, StrictBool, StrictStr, ValidationError, model_serializer
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
@@ -206,6 +206,7 @@ def _team_local_filtered(
     request: Request, want_colors, want_tags, want_auto, want_ws, limit: int, cursor_ts, cursor_id,
     *, workspace_scope: Optional[str] = None,
     review_filter: Optional[str] = None,
+    resolve_used: Optional[set[tuple[str, str]]] = None,
 ):
     # 여러 페이지를 조회하는 사이 계정이 바뀌어도 원격 토큰과 개인메타 DB를 섞지 않는다.
     # 네트워크 왕복 동안 전환 락을 잡지 않고, 같은 임계구역에서 캡처한 key/uid만 고정한다.
@@ -219,6 +220,7 @@ def _team_local_filtered(
             request, want_colors, want_tags, want_auto, want_ws, limit, cursor_ts, cursor_id,
             workspace_scope=workspace_scope,
             review_filter=review_filter,
+            resolve_used=resolve_used,
         )
     finally:
         active_account.reset_uid_override(uid_token)
@@ -229,6 +231,7 @@ def _team_local_filtered_for_account(
     request: Request, want_colors, want_tags, want_auto, want_ws, limit: int, cursor_ts, cursor_id,
     *, workspace_scope: Optional[str] = None,
     review_filter: Optional[str] = None,
+    resolve_used: Optional[set[tuple[str, str]]] = None,
 ):
     """팀 탭 개인메타 필터(색/태그/전역태그) — 이들은 로컬 전용(서버 미러 안 함)이라 서버가 못 거른다.
     허브가 해당 필터를 뺀 요청으로 서버 목록을 받아 overlay(내 색·태그+shadow) 후 로컬에서 거른다.
@@ -237,19 +240,28 @@ def _team_local_filtered_for_account(
     cset = {c for c in (want_colors or []) if c}
     tset = {t for t in (want_tags or []) if t}
     aset = {a for a in (want_auto or []) if a}
+    resolve_color = request.query_params.get("color") if resolve_used is not None else None
+    resolve_tag = request.query_params.get("tag") if resolve_used is not None else None
     # 워크스페이스 **중복 선택·개인 scope**는 구서버가 못 거른다(새 파라미터를 모른다). 그래서
     # 허브가 한 번 더 거른다 — 서버가 이미 걸렀으면 이 검사는 전부 통과라 손해가 없다.
     wset = {w for w in (want_ws or []) if w}
     review_options = {"required_review_filter": review_filter} if review_filter else {}
-    if not (cset or tset or aset or wset or workspace_scope):
+    if resolve_used is None and not (cset or tset or aset or wset or workspace_scope):
         return _overlay_personal_meta(
             _proxy.proxy_get("/api/generations", request, **review_options), request,
         )
 
     def _match(g: dict) -> bool:
-        if cset and g.get("color") not in cset:
+        if resolve_used is not None and (
+            g["is_final"] or g["is_held"] or
+            (g.get("project_id"), g.get("job_id") or g.get("id")) not in resolve_used
+        ):
+            return False
+        if (cset and g.get("color") not in cset) or (resolve_color and g.get("color") != resolve_color):
             return False
         if tset and not (tset & set(g.get("tags") or [])):
+            return False
+        if resolve_tag and resolve_tag not in (g.get("tags") or []):
             return False
         if aset and not (aset & set(g.get("auto_tags") or [])):
             return False
@@ -285,18 +297,39 @@ def _team_local_filtered_for_account(
         page = _proxy.proxy_json(
             "GET", "/api/generations", raw_query=urllib.parse.urlencode(pairs), **review_options,
         )
+        if resolve_used is not None and (
+            not isinstance(page, list) or any(
+                not isinstance(g, dict) or type(g.get("is_final")) is not bool or type(g.get("is_held")) is not bool
+                or not isinstance(g.get("id"), str) or not g["id"]
+                or any(g.get(key) is not None and not isinstance(g[key], str) for key in ("project_id", "job_id"))
+                for g in page
+            )
+        ):
+            raise HTTPException(409, "공유 서버의 다빈치 필터 목록 형식이 올바르지 않습니다")
         if not isinstance(page, list) or not page:
             break
         _overlay_personal_meta(page, request)  # 내 색·태그·shadow 덧입힘(in-place)
         matches.extend(g for g in page if isinstance(g, dict) and _match(g))
-        if len(matches) >= limit or len(page) < page_size:
+        exhausted = len(page) < page_size
+        if resolve_used is None and (len(matches) >= limit or exhausted):
+            break
+        last = matches[limit - 1] if len(matches) >= limit else page[-1]
+        next_ts, next_id = last.get("sort_ts"), last.get("id")
+        if resolve_used is not None and (len(matches) >= limit or not exhausted):
+            if (
+                type(next_ts) not in (int, float) or not math.isfinite(next_ts) or not next_id
+                or (cur_ts is not None and cur_id is not None and (next_ts, next_id) >= (cur_ts, cur_id))
+            ):
+                raise HTTPException(503, "공유 서버의 목록 커서가 전진하지 않습니다")
+        if len(matches) >= limit or exhausted:
             break  # 충분히 채웠거나 서버 소진
-        last = page[-1]
-        cur_ts, cur_id = last.get("sort_ts"), last.get("id")
+        cur_ts, cur_id = next_ts, next_id
         if cur_ts is None or cur_id is None:
             break
         page_size = min(page_size * 2, PAGE_MAX)
     else:
+        if resolve_used is not None:
+            raise HTTPException(503, "공유 서버의 다빈치 필터 목록 조회 범위를 초과했습니다")
         if workspace_scope:
             # 새 personal 조건을 모르는 구서버에서 희소한 결과를 조용히 잘라내지 않는다.
             raise HTTPException(503, "워크스페이스 목록 조회 범위를 초과했습니다. 공유 서버를 업데이트해 주세요")
@@ -952,7 +985,18 @@ def _lean_list(rows, lean_params, lean_prompt):
     return _blank_list_prompt_text(rows) if lean_prompt == 1 else rows
 
 
+class ResolveUsedBody(BaseModel):
+    used: list[tuple[StrictStr, StrictStr]]
+
+
+def _resolve_used_body(request: Request, body: ResolveUsedBody) -> None:
+    if "review_filter" in request.query_params:
+        raise HTTPException(422, "다빈치 사용 목록에는 review_filter를 보낼 수 없습니다")
+    request.state.resolve_used = {(project, key) for project, key in body.used if project and key}
+
+
 @router.get("/generations", response_model=list[GenerationOut])
+@router.post("/generations/resolve-used", response_model=list[GenerationOut], dependencies=[Depends(_resolve_used_body)])
 def list_generations(
     request: Request,
     background: BackgroundTasks,
@@ -993,6 +1037,7 @@ def list_generations(
     cursor_id: Optional[str] = None,
     response: Response = None,
 ):
+    resolve_used = getattr(getattr(request, "state", None), "resolve_used", None)
     # 로컬 우선: 내 작업(tab=my)은 이 허브 로컬 DB가 정답 → 즉시·서버무관. 팀 공유(tab=team)만
     # 서버 DB로 위임(모두의 발행물이 거기 있음).
     # 복수 우선(합집합이 아니다). 새 프론트의 '전체' 는 둘 다 안 보낸다.
@@ -1021,6 +1066,13 @@ def list_generations(
             {**request.scope, "query_string": urllib.parse.urlencode(pairs).encode("ascii")},
             receive=request.receive,
         )
+    if resolve_used is not None:
+        if response is not None:
+            response.headers[_proxy.REVIEW_FILTER_HEADER] = "resolve"
+        if project_id is not None:
+            resolve_used = {pair for pair in resolve_used if pair[0] == project_id and project_id != "none"}
+        if not resolve_used or final_only:
+            return []
     if tab == "team" and _proxy.proxying():
         review_options = {"required_review_filter": review_filter} if review_filter else {}
         # color/tags 는 작성자 전용이라 서버에 미러하지 않는다(개인 메타). 팀 목록은 서버 데이터라
@@ -1030,11 +1082,12 @@ def list_generations(
         # 한 개 선택은 단수 파라미터가 같이 나가 **서버가 거른다**(옛 서버에서도 동작, 상한 없음).
         # 두 개 이상과 새 personal scope는 허브가 재검증한다(구서버 미지원 방어).
         local_ws = picked_ws if len(picked_ws) > 1 else []
-        if colors or tags or auto_tags or local_ws or workspace_scope:
+        if resolve_used is not None or colors or tags or auto_tags or local_ws or workspace_scope:
             data = _team_local_filtered(
                 request, colors, tags, auto_tags, picked_ws if workspace_scope else local_ws,
                 limit, cursor_ts, cursor_id, workspace_scope=workspace_scope,
                 review_filter=review_filter,
+                resolve_used=resolve_used,
             )
         else:
             data = _overlay_personal_meta(
@@ -1079,6 +1132,7 @@ def list_generations(
         auto_tags=auto_tags or None,
         shared_only=shared_only,
         review_filter=review_filter,
+        resolve_used=resolve_used,
         comment_only=comment_only,
         final_only=final_only,
         limit=limit,

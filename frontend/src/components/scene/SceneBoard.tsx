@@ -65,7 +65,7 @@ import { api } from "../../api";
 import type { CanvasDocumentPort, CanvasTarget } from "../../features/canvas/api";
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../../lib/workspaceCommand";
 import { boardSpot, inBoardFolder, matchesBoardFilters } from "../../lib/boardFilters";
-import type { ReviewAction } from "../../lib/generationReview";
+import type { ReviewAction, ReviewFilter } from "../../lib/generationReview";
 import type { SceneScreenHandle } from "../../lib/agentScreenActions";
 import type { GradeMode } from "../../lib/gradeStep";
 import {
@@ -616,7 +616,8 @@ interface Props {
   colorFilter?: Set<string>;
   tagFilter?: Set<string>;
   sharedOnly?: boolean;
-  reviewFilter?: "shared" | "held";
+  reviewFilter?: ReviewFilter;
+  resolveKeys?: ReadonlySet<string>;
   commentOnly?: boolean;
   finalOnly?: boolean;
   hideFailed?: boolean; // 필터 단추 창 Hide failed(라이브러리와 같은 값) — 실패 노드는 흐리게, '생성 결과' 창에서는 걸러 낸다
@@ -721,6 +722,7 @@ export function SceneBoard({
   tagFilter,
   sharedOnly = false,
   reviewFilter = "shared",
+  resolveKeys,
   commentOnly = false,
   finalOnly = false,
   hideFailed = false,
@@ -1284,11 +1286,15 @@ export function SceneBoard({
       return Number.isNaN(t) ? 0 : t;
     };
     const ids = variantIds(card);
-    const filters = { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed };
+    const filters = { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, resolveKeys, commentOnly, finalOnly, hideFailed };
     const shown = ids
       .map((id) => ownEntry(genData, id))
       .filter((g): g is Generation => !!g && !g.deleted)
-      .filter((g) => resolveHighlightedIds.has(g.id) || g.id === pickShownId || (matchesBoardFilters(g, filters) && !(grayOn && disabledIds.has(g.id))))
+      .filter((g) => {
+        const picked = resolveHighlightedIds.has(g.id) || g.id === pickShownId;
+        if (picked && !(sharedOnly && reviewFilter === "resolve")) return true;
+        return matchesBoardFilters(g, filters) && (picked || !(grayOn && disabledIds.has(g.id)));
+      })
       .sort((a, b) => ts(b) - ts(a));
     // 선택에 남겨 둘 수 있는 것 = 보이는 것 + 데이터가 아직 안 온 것(곧 보일 것 — 다빈치가 방금 고른 결과를 선택에서 떨구지
     //  않는다). **조작 대상은 보이는 것(shownIds)뿐이다** — 안 불러온(또는 서버에서 사라진) id 에 비활성·색이 걸리면 안 된다.
@@ -1298,7 +1304,7 @@ export function SceneBoard({
     const dimIds = new Set(shown.filter((g) => !inBoardFolder(g, folderSel)).map((g) => g.id));
     return { card, total: shownVariantCount(card, genData, isGenGone), shown, shownIds, selectable, dimIds }; // 휴지통 결과는 수에서도 뺀다(격자처럼)
   }, [cardMenu, cards, genData, isGenGone, resolveHighlightedIds, pickShownId, disabledIds, grayOn, folderSel,
-    typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed]);
+    typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, resolveKeys, commentOnly, finalOnly, hideFailed]);
   const variantViewRef = useRef(variantView);
   variantViewRef.current = variantView;
   // 가려진 카드는 선택에서도 뺀다(다시 보이게 됐을 때 '고른 적 없는데 골라져 있는' 일이 없게).
@@ -4098,9 +4104,9 @@ export function SceneBoard({
   // 필터 스포트라이트(Jay 2026-12-03 시안 A) — 색 점·골드·S·T·C 를 켜면 맞는 생성 카드(hit)만 필터 색 테두리·빛·1.35배로 띄우고 나머지 카드·선·그룹 틀은
   //  흐린다(scene.css .spot-hit/.spot-rest). DOM 카드와 GPU 판이 이 한 판정을 같이 쓴다. 켜진 동안 결과 노드 자체의 흐림(.linb-node.dimmed)은 끈다(겹쳐 흐려지지 않게).
   const nextSpot = useMemo(() => {
-    const look = boardSpot({ colorFilter, tagFilter, sharedOnly, commentOnly, finalOnly });
+    const look = boardSpot({ colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly });
     if (!look) return null;
-    const filters = { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed };
+    const filters = { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, resolveKeys, commentOnly, finalOnly, hideFailed };
     const hit = new Set<string>();
     // 접힌 그룹 안 카드도 센다(회색 숨김만 뺌) — 맞는 카드를 품은 접힌 그룹이 흐려지거나 칩이 0 이 되지 않게
     for (const card of cards) {
@@ -4109,7 +4115,7 @@ export function SceneBoard({
       if (g && !g.deleted && matchesBoardFilters(g, filters) && inBoardFolder(g, folderSel)) hit.add(card.id);
     }
     return { ...look, hit };
-  }, [cards, grayHidden, genData, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel]);
+  }, [cards, grayHidden, genData, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, resolveKeys, commentOnly, finalOnly, hideFailed, folderSel]);
   const stableSpot = useRef(nextSpot);
   const previousSpot = stableSpot.current;
   if (!unifiedEnabled || !previousSpot || !nextSpot || previousSpot.color !== nextSpot.color || previousSpot.label !== nextSpot.label
@@ -4120,9 +4126,9 @@ export function SceneBoard({
   const spotCls = (id: string) => (!spot ? "" : spot.hit.has(id) ? " spot-hit" : " spot-rest");
   const spotGroupRest = (g: SceneGroup) => !!spot && !g.cardIds.some((id) => spot.hit.has(id)); // 맞는 카드를 품은 그룹 틀은 그대로
   const nodeFilters = useMemo(() => spotOn
-    ? { typeFilter: "all" as const, colorFilter: NO_FILTER, tagFilter: NO_FILTER, sharedOnly: false, reviewFilter, commentOnly: false, finalOnly: false, hideFailed: false, folderSel: null }
-    : { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel },
-  [spotOn, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel]);
+    ? { typeFilter: "all" as const, colorFilter: NO_FILTER, tagFilter: NO_FILTER, sharedOnly: false, reviewFilter, resolveKeys, commentOnly: false, finalOnly: false, hideFailed: false, folderSel: null }
+    : { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, resolveKeys, commentOnly, finalOnly, hideFailed, folderSel },
+  [spotOn, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, resolveKeys, commentOnly, finalOnly, hideFailed, folderSel]);
   const cullFocusedCard = document.activeElement?.closest<HTMLElement>(".scene-card[data-id]");
   const cullFocusedId = cullFocusedCard && scrollRef.current?.contains(cullFocusedCard) ? cullFocusedCard.dataset.id : undefined;
   const cullFitId = fitCardIdRef.current;
@@ -4763,7 +4769,7 @@ export function SceneBoard({
         getNodePreview={() => () => {}} lastViewed={genViews.lastCardId === card.id}
         graph={{ cards, cardsById, edges, refParents, genData, missingIds }}
         hist={{ disabledIds, typeFilter: nodeFilters.typeFilter, colorFilter: nodeFilters.colorFilter, tagFilter: nodeFilters.tagFilter,
-          sharedOnly: nodeFilters.sharedOnly, reviewFilter, commentOnly: nodeFilters.commentOnly, finalOnly: nodeFilters.finalOnly,
+          sharedOnly: nodeFilters.sharedOnly, reviewFilter, resolveKeys: nodeFilters.resolveKeys, commentOnly: nodeFilters.commentOnly, finalOnly: nodeFilters.finalOnly,
           folderSel: nodeFilters.folderSel, sConfirm: null, onSClick: () => {}, onSConfirmYes: () => {}, onSConfirmNo: () => {} }}
         tagEdit={{ cardId: null, nodeGenId: null, enabled: false, hasAutoTags: false, autoTagOptions: [],
           applyCardTags: () => {}, applyCardAutoTags: () => {}, close: () => {} }}
@@ -5664,6 +5670,7 @@ export function SceneBoard({
                     tagFilter: nodeFilters.tagFilter,
                     sharedOnly: nodeFilters.sharedOnly,
                     reviewFilter,
+                    resolveKeys: nodeFilters.resolveKeys,
                     commentOnly: nodeFilters.commentOnly,
                     finalOnly: nodeFilters.finalOnly,
                     folderSel: nodeFilters.folderSel,
@@ -5756,6 +5763,7 @@ export function SceneBoard({
                     tagFilter: nodeFilters.tagFilter,
                     sharedOnly: nodeFilters.sharedOnly,
                     reviewFilter,
+                    resolveKeys: nodeFilters.resolveKeys,
                     commentOnly: nodeFilters.commentOnly,
                     finalOnly: nodeFilters.finalOnly,
                     hideFailed: nodeFilters.hideFailed,
