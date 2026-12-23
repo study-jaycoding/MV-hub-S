@@ -34,8 +34,11 @@ def check_totals(results, expected):
     overview, trend, export = results
     assert overview['totals']['credits'] == pytest.approx(expected)
     for key in ('by_worker', 'by_project', 'matrix', 'by_model', 'by_output_type', 'worker_models',
-                'project_models', 'output_models', 'folder_efficiency'):
+                'project_models', 'output_models', 'folder_efficiency', 'worker_folders'):
         assert sum(r['credits'] for r in overview[key]) == pytest.approx(expected), key
+    for worker in overview['by_worker']:  # 멤버 표의 나눈 막대 — 조각의 합 = 그 사람
+        own = [r['credits'] for r in overview['worker_folders'] if r['creator_uid'] == worker['creator_uid']]
+        assert sum(own) == pytest.approx(worker['credits'])
     for row in overview['folder_efficiency']:
         for key in ('shared_count', 'final_count'):
             assert sum(m[key] for m in row['models']) == row[key]

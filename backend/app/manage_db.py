@@ -731,9 +731,9 @@ _FOLD_GROUP_BY = "GROUP BY creator_uid, project_id, model, output_type"
 #  생성물마다 다른 경로가 들어오면) 합성 그룹이 행 수까지 불어난다. 실측: 폴더를 넣고 22,392행이
 #  전부 다른 폴더면 **247ms -> 421ms 로 오히려 느려졌다**(파이썬 객체·정렬 비용). 폴더를 빼면
 #  나머지 축(작업자·프로젝트·모델·출력)은 실데이터에서 418조합, 최악에도 그 곱으로 막힌다.
-#  폴더 집계는 **원래 SQL 그대로** 따로 한 번 더 훑는다 — 정렬·NULL·구분자 의미가 그대로 보존된다.
+#  폴더 집계는 따로 한 번 더 훑는다 — 사람까지 갈라 읽고(멤버 표의 나눈 막대), 폴더 행은 파이썬에서 접는다.
 _FOLDER_SQL = (
-    "SELECT project_id, MAX(project_name) AS project_name, "
+    "SELECT creator_uid, project_id, MAX(project_name) AS project_name, "
     "COALESCE(NULLIF(folder_path,''),'(폴더 미지정)') AS folder_path, "
     "{count} AS count, COALESCE(SUM(is_final),0) AS final_count, "
     "COALESCE(SUM(is_shared),0) AS shared_count, "
@@ -742,8 +742,7 @@ _FOLDER_SQL = (
     "json_group_array(json_array(COALESCE(NULLIF(model,''),'알 수 없음'), COALESCE(is_final,0), COALESCE(is_shared,0))) "
     "FILTER (WHERE is_final<>0 OR is_shared<>0) AS picks "
     "FROM {source} "
-    "GROUP BY project_id, COALESCE(NULLIF(folder_path,''),'(폴더 미지정)') "
-    "ORDER BY project_name, folder_path"
+    "GROUP BY creator_uid, project_id, COALESCE(NULLIF(folder_path,''),'(폴더 미지정)')"
 )
 
 
@@ -790,7 +789,7 @@ def team_overview(
         groups = conn.execute(
             f"SELECT {_FOLD_TEMPLATE.format(**sums)} FROM {source} {_FOLD_GROUP_BY}", params,
         ).fetchall()
-        folders = [dict(r) for r in conn.execute(_FOLDER_SQL.format(source=source, **sums), params)]
+        worker_folders = [dict(r) for r in conn.execute(_FOLDER_SQL.format(source=source, **sums), params)]
 
     by_worker_map = _fold(groups, lambda r: r["creator_uid"])
     by_project_map = _fold(groups, lambda r: r["project_id"])
@@ -879,13 +878,28 @@ def team_overview(
             key=lambda kv: (_nulls_first(kv[0][0]), -kv[1].credits, _nulls_first(kv[0][1])),
         )
     ]
-    for row in folders:
+    worker_folders.sort(key=lambda r: (_nulls_first(r["creator_uid"]), _nulls_first(r["project_id"]), r["folder_path"]))
+    by_folder: dict[tuple[Optional[str], str], list[dict[str, Any]]] = {}
+    for part in worker_folders:
+        by_folder.setdefault((part["project_id"], part["folder_path"]), []).append(part)
+    folders: list[dict[str, Any]] = []
+    for (pid, path), parts in by_folder.items():
         models: dict[str, dict[str, Any]] = {}
-        for label, final, shared in json.loads(row.pop("picks")):
-            item = models.setdefault(label, {"model": label, "final_count": 0, "shared_count": 0})
-            item["final_count"] += final
-            item["shared_count"] += shared
-        row["models"] = sorted(models.values(), key=lambda item: item["model"])
+        name: Optional[str] = None
+        for part in parts:
+            name = _max_name(name, part.pop("project_name"))  # 사람별 행에는 이름을 싣지 않는다(by_project 에 있다)
+            for label, final, shared in json.loads(part.pop("picks")):
+                item = models.setdefault(label, {"model": label, "final_count": 0, "shared_count": 0})
+                item["final_count"] += final
+                item["shared_count"] += shared
+        folders.append({
+            "project_id": pid, "project_name": name, "folder_path": path,
+            **{key: sum(part[key] for part in parts) for key in ("count", "final_count", "shared_count")},
+            "credits": round(math.fsum(part["credits"] for part in parts), 10),  # 사람별로 나눠 읽은 소수의 꼬리를 없앤다
+            "models": sorted(models.values(), key=lambda item: item["model"]),
+        })
+    folders.sort(key=lambda r: (_nulls_first(r["project_name"]), r["folder_path"], _nulls_first(r["project_id"])))
+    for row in folders:
         count = int(row.get("count") or 0)
         final_count = int(row.get("final_count") or 0)
         folder_path = str(row.get("folder_path") or "").strip().replace("\\", "/")
@@ -907,6 +921,7 @@ def team_overview(
         "worker_models": worker_models,
         "project_models": project_models,
         "folder_efficiency": folders,
+        "worker_folders": worker_folders,
         "matrix": matrix,
     }
 

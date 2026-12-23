@@ -31,6 +31,7 @@ import {
 } from "../../lib/usageReport";
 import { USAGE_PAGE_SIZES } from "../../lib/usagePagination";
 import { groupModelRows } from "../../lib/usageModelIndex";
+import { folderCardLines, type FolderPart, type MemberFolderView, memberFolderView } from "../../lib/memberFolders";
 import { type ModelPart, modelPartName, modelParts, reserveTableColors, tableSlots } from "../../lib/modelColors";
 import { reconcileValueState } from "../../lib/stateReconciliation";
 import { workspaceCommandLabels } from "../../lib/workspaceCommand";
@@ -154,6 +155,55 @@ function ShareCell({ part, total, tone, rate, name, models }: {
           <div className="uv-tip-date"><b>{name}</b>{` ${tone === "share" ? "공유" : "최종"} · 생성 ${n(total)}개의 ${value.toFixed(1)}%`}</div>
           <div className="uv-tip-models">
             {parts.map((item) => <p key={item.model}><i style={{ background: item.color }} /><b>{modelPartName(item)}</b><em>{n(item.value)}개</em></p>)}
+          </div>
+        </TooltipPortal>
+      ) : null}
+    </span>
+  );
+}
+
+// 멤버 막대 — 폴더(프로젝트)별 조각. 막대 자리 아무 데나 올리면 어디에 얼마인지, 조각에 올리면 그 줄만 또렷하다(Jay 2026-12-23 시안).
+function MemberCreditBar({ width, name, folder, total, parts }: { width: number; name: string; folder: string; total: number; parts: FolderPart[] }) {
+  const tooltipId = useId();
+  const cellRef = useRef<HTMLSpanElement>(null);
+  const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
+  const [active, setActive] = useState<string | null>(null);
+  const open = triggerRect != null;
+  const show = () => setTriggerRect(cellRef.current?.getBoundingClientRect() ?? null);
+  const hide = () => { setTriggerRect(null); setActive(null); };
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener("scroll", show, true);
+    window.addEventListener("resize", show);
+    return () => { window.removeEventListener("scroll", show, true); window.removeEventListener("resize", show); };
+  }, [open]);
+  const drawn = parts.filter((part) => part.value > 0), sum = drawn.reduce((all, part) => all + part.value, 0);
+  // 막대는 얇아 세로로는 칸 어디든 받고, 가로 자리로 조각을 찾는다
+  const point = (x: number) => {
+    const bar = cellRef.current?.querySelector("b");
+    const index = bar && x <= bar.getBoundingClientRect().right ? [...bar.children].findIndex((item) => {
+      const rect = item.getBoundingClientRect();
+      return x >= rect.left && x <= rect.right;
+    }) : -1;
+    setActive(drawn[index]?.key ?? null);
+  };
+  const lines = open ? folderCardLines(parts, active) : [];
+  const dim = (key: string) => active != null && active !== key ? "uv-dim" : undefined;
+  return (
+    <span ref={cellRef} className="uv-models uv-split" tabIndex={0} aria-describedby={open ? tooltipId : undefined}
+      onMouseEnter={show} onMouseMove={(event) => point(event.clientX)} onFocus={show} onBlur={hide}
+      onMouseLeave={(event) => { if (event.currentTarget.matches(":focus-visible")) setActive(null); else hide(); }}>
+      <span className="uv-rate"><i><b style={{ width: `${Math.min(100, Math.max(0, width))}%`, gap: drawn.length > 50 ? 0 : undefined }}>
+        {drawn.map((part) => <u key={part.key} className={dim(part.key)} style={{ flexGrow: (part.value / sum) * 100, background: part.color }} />)}
+      </b></i></span>
+      {triggerRect ? (
+        <TooltipPortal id={tooltipId} triggerRect={triggerRect} layoutKey={lines.length} className="uv-tip">
+          <strong className="uv-tip-value">{credits(total)} 크레딧</strong>
+          <div className="uv-tip-date"><b>{name}</b>{folder ? ` · ${folder}` : ""}</div>
+          <div className="uv-tip-models">
+            {lines.map((part) => (
+              <p key={part.key} className={dim(part.key)}><i style={{ background: part.color }} /><b>{part.name}</b><em>{credits(part.value)}</em><small>{creditShare(part.value, total)}</small></p>
+            ))}
           </div>
         </TooltipPortal>
       ) : null}
@@ -617,10 +667,10 @@ function ProjectUsageTable({ overview, selected, onPick }: { overview: TeamOverv
   );
 }
 
-function MemberUsageTable({ overview, selected, onPick }: { overview: TeamOverview; selected: string | null; onPick: (row: TeamWorkerRow) => void }) {
+function MemberUsageTable({ overview, view, selected, onPick }: { overview: TeamOverview; view: MemberFolderView | null; selected: string | null; onPick: (row: TeamWorkerRow) => void }) {
   const models = useMemo(() => groupModelRows(overview.worker_models, (row) => row.creator_uid), [overview.worker_models]);
-  const rows = overview.by_worker || [];
-  const max = Math.max(1, ...rows.map((row) => row.credits));
+  const rows = view?.workers ?? overview.by_worker ?? [];
+  const max = Math.max(view ? 0 : 1, ...rows.map((row) => row.credits)) || 1; // 옛 서버(view 없음)는 전과 같은 길이
   return (
     <div className="mtable-scroll uv-fill">
       <div className="uv-scroll">
@@ -628,14 +678,19 @@ function MemberUsageTable({ overview, selected, onPick }: { overview: TeamOvervi
           <thead><tr><th>멤버</th><th className="num">생성</th><th className="num share">공유</th><th className="num">최종</th><th className="num">크레딧</th></tr></thead>
           <tbody>
             {rows.map((row) => {
-              const key = row.creator_uid || "__none__", detail = models.get(row.creator_uid) || [];
+              // 모델별 수는 폴더로 나뉘어 오지 않는다 — 좁혔을 때 전체 값을 보이면 틀리므로 모델 정보 창을 뺀다
+              const key = row.creator_uid || "__none__", detail = view?.narrowed ? [] : models.get(row.creator_uid) || [];
+              const name = shortName(row.creator_name, "이름 없는 멤버"), parts = view?.parts.get(row.creator_uid), width = (row.credits / max) * 100;
+              const amount = <HoverMetric value={row.credits} rows={detail} metric="credits" />;
               return (
                 <tr key={key} className={pickClass(selected === key, selected != null)} onClick={() => onPick(row)}>
-                  <td><PickButton on={selected === key}><span className="mtable-name">{shortName(row.creator_name, "이름 없는 멤버")}</span></PickButton></td>
+                  <td><PickButton on={selected === key}><span className="mtable-name">{name}</span></PickButton></td>
                   <td className="num"><HoverMetric value={row.count} rows={detail} metric="count" /></td>
                   <td className="num share"><CountRate part={row.shared_count} total={row.count} /></td>
                   <td className="num final"><CountRate part={row.final_count} total={row.count} /></td>
-                  <td><RateBar percent={(row.credits / max) * 100} tone="credits"><HoverMetric value={row.credits} rows={detail} metric="credits" /></RateBar></td>
+                  <td>{view && parts?.length ? (
+                    <span className="uv-rate credits"><MemberCreditBar width={width} name={name} folder={view.folder} total={row.credits} parts={parts} /><em>{amount}</em></span>
+                  ) : <RateBar percent={width} tone="credits">{amount}</RateBar>}</td>
                 </tr>
               );
             })}
@@ -724,6 +779,7 @@ export function WorkspaceUsageDashboard({
   const [selectedProject, setSelectedProject] = useState<TeamProjectRow | null>(null);
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null); // 그룹 id 또는 '그룹 없음' 줄의 id
   const [memberPeriod, setMemberPeriod] = useState<"cycle" | "all">("all"); // 기본은 전체 기간(Jay 2026-12-23) — 옆 그룹별 한도는 이번 충전 기간이라 두 표의 합은 다르다
+  const [memberPick, setMemberPick] = useState({ project: "", folder: "" }); // 멤버 표만 좁히는 프로젝트·폴더
   const [loading, setLoading] = useState(true);
   // "" | "hf"(HF 호환 CSV) | "detail"(프로젝트 상세 보고서) — 한 번에 하나만 내려받는다.
   const [exporting, setExporting] = useState<"" | "hf" | "detail">("");
@@ -733,6 +789,7 @@ export function WorkspaceUsageDashboard({
   if (selectionScope !== baseScopeKey) {
     setSelectionScope(baseScopeKey);
     setSelectedWorker(null); setSelectedProject(null); setSelectedGroup(null); setChartModel(""); setModelKept(false);
+    setMemberPick({ project: "", folder: "" });
     setFilterModels(null);
     setExporting(""); setExportError("");
   }
@@ -997,6 +1054,7 @@ export function WorkspaceUsageDashboard({
   //  멤버를 고르면 '프로젝트 사용량'이 그 멤버의 프로젝트별 사용량이 되고, 프로젝트를 고르면
   //  '멤버 사용량'이 그 프로젝트에 쓴 사람만 남는다. 고른 쪽 목록을 좁히면 다른 대상으로 갈아탈 수 없다.
   const memberOverview = memberCycle ? memberResult.data : credit.loading && !mine && !periodAppliesToAll && memberPeriod === "cycle" ? null : workerBreakdown;
+  const memberView = useMemo(() => memberOverview ? memberFolderView(memberOverview, memberPick) : null, [memberOverview, memberPick]);
   const workerKey = selectedCreatorFilter ?? null;
   const ranking = (overview?.by_worker || []).filter((row) => row.creator_uid).sort((a, b) => b.credits - a.credits);
   const rank = selectedWorker ? ranking.findIndex((row) => row.creator_uid === workerKey) + 1 : 0;
@@ -1352,9 +1410,22 @@ export function WorkspaceUsageDashboard({
               ) : null}
               <div className="uv-part">
                 <div className="mtable-section-head">
-                  <b>멤버 사용량</b>{groupTag}{projectTag}{modelTag}{periodTag}
+                  <b>멤버 사용량</b>
+                  {memberView?.projects.length ? (
+                    <select className="uv-pick-in" value={memberView.project} onChange={(event) => setMemberPick({ project: event.target.value, folder: "" })} aria-label="멤버 사용량 프로젝트">
+                      <option value="">전체 프로젝트</option>
+                      {memberView.projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                    </select>
+                  ) : null}
+                  {memberView?.folders.length ? (
+                    <select className="uv-pick-in" value={memberView.folder} onChange={(event) => setMemberPick({ project: memberView.project, folder: event.target.value })} aria-label="멤버 사용량 폴더">
+                      <option value="">전체 폴더</option>
+                      {memberView.folders.map((item) => <option key={item} value={item}>{item}</option>)}
+                    </select>
+                  ) : null}
+                  {groupTag}{projectTag}{modelTag}{periodTag}
                   {memberOverview?.credit_basis && memberOverview.credit_basis !== scopedOverview?.credit_basis ? <span>{basisLabel(memberOverview.credit_basis)}</span> : null}
-                  <span>{memberOverview ? `${memberOverview.by_worker.filter(row => row.creator_uid).length}명 · ` : ""}{selectedWorker ? "다시 누르면 풀립니다" : "누르면 그 사람만 봅니다"}</span>
+                  <span>{memberOverview ? `${(memberView?.workers ?? memberOverview.by_worker).filter(row => row.creator_uid).length}명 · ` : ""}{selectedWorker ? "다시 누르면 풀립니다" : "누르면 그 사람만 봅니다"}</span>
                   {!periodAppliesToAll && cycle ? (
                     <div className="uv-seg small" role="group" aria-label="멤버 사용량 기간">
                       <button type="button" className={memberPeriod === "cycle" ? "on" : ""} aria-pressed={memberPeriod === "cycle"} onClick={() => setMemberPeriod("cycle")}>{`이번 기간 ${dayRange(cycle.from, cycle.to)}`}</button>
@@ -1362,7 +1433,7 @@ export function WorkspaceUsageDashboard({
                     </div>
                   ) : null}
                 </div>
-                {memberOverview ? <MemberUsageTable overview={memberOverview} selected={workerKey} onPick={pickWorker} />
+                {memberOverview ? <MemberUsageTable overview={memberOverview} view={memberView} selected={workerKey} onPick={pickWorker} />
                   : (memberCycle ? memberResult.error : base.error || drillFailed) ? <div className="uv-box uv-wait error">사용량을 불러오지 못했습니다.</div> : pending}
               </div>
             </div>

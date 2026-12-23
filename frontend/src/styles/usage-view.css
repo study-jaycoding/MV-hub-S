@@ -7,6 +7,8 @@
 .usage-view .mtable-section-head > span:not(.mtable-chip) { font-size: 11.5px; }
 .usage-view .mtable-section-head > .credit-warn-pill { margin: 0; color: #f0c04a; }
 .usage-view .mtable-section-head .uv-seg { margin-left: auto; }
+.uv-pick-in { max-width: 170px; height: 26px; padding: 0 8px; border: 1px solid var(--usage-line); border-radius: 7px; background: #1d1d1d; color: var(--text); font-size: 12px; font-weight: 700; }
+.uv-pick-in:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .usage-view .mtable-section-head > .uv-period-tag { color: var(--accent); font-size: 11px; }
 .usage-view .uv-box,
 .usage-view .usage-credit-ring,
@@ -76,6 +78,11 @@
 .uv-models .uv-rate > i > b { display: flex; min-width: 6px; overflow: hidden; }
 .uv-models .uv-rate > i > b > u { height: 100%; }
 .uv-models[aria-describedby] .uv-rate > i { height: 12px; margin: -3px 0; background: rgba(255,255,255,.17); }
+.uv-split { flex: 1; min-width: 0; margin: -10px 0; padding: 10px 0; }
+.uv-split .uv-rate > i > b { gap: min(1px, 1%); background: none; }
+.uv-split .uv-rate > i > b > u { flex-basis: 0; min-width: 0; }
+.uv-split .uv-dim,
+.uv-tip-models > p.uv-dim { opacity: .4; }
 .uv-models:focus-visible { border-radius: 6px; outline: 2px solid var(--accent); }
 .uv-rate > em { min-width: 40px; font-style: normal; text-align: right; }
 .uv-rate > em.cnt { min-width: 34px; font-weight: 700; }
@@ -173,6 +180,7 @@
 .uv-tip-models i { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; }
 .uv-tip-models b { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .uv-tip-models em { color: #a9aeb8; margin-left: auto; padding-left: 12px; font-variant-numeric: tabular-nums; }
+.uv-tip-models small { flex: none; width: 44px; color: #a9aeb8; font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
 .uv-tip > span > b { color: #a9aeb8; font-weight: 500; }
 .usage-view .credit-chart text.uv-value { fill: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
 .usage-view .credit-chart text.uv-value.rise { fill: #7cc4ff; }
