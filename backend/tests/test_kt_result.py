@@ -610,6 +610,10 @@ def _with_set(result, pid=None):
     result.file.write_text(json.dumps(result.record), "utf-8")
 
 
+def _states(item):
+    return set(item.get("assignments", {}).values())
+
+
 def test_kt_set_submit_checks_before_kt_and_keeps_destination_in_context(result, api, monkeypatch):
     from fastapi import HTTPException
     from app.routers import kt
@@ -658,9 +662,9 @@ def test_kt_set_multiple_concurrent_and_manual_moves(result, api):
     with ThreadPoolExecutor(2) as pool:
         a, b = list(pool.map(lambda _: result.look(), range(2)))
     first, second = a["gen_ids"]
-    assert a["gen_ids"] == b["gen_ids"] and all("assignment_error" not in item for item in (a, b))
+    assert a["gen_ids"] == b["gen_ids"] and all(not _states(item) - {"pending"} for item in (a, b))
     a = result.look()  # 받는 중의 조회는 대기를 바로 돌려준다.
-    assert a["gen_ids"] == [first, second] and "assignment_error" not in a and "assignment_pending" not in a
+    assert a["gen_ids"] == [first, second] and not _states(a)
     assert count("gen_tag") == 4 and len(result.reads) == 2 and count("asset_sync_outbox") == 2
     for gid in (first, second):
         gen = repo.get_generation(gid)
@@ -688,24 +692,24 @@ def test_kt_set_retry_on_resume_skips_deleted(result, api, clock):
     result.status = 503
     reply = result.look()
     first, second = reply["gen_ids"]
-    assert reply["assignment_pending"]
+    assert "pending" in _states(reply)
     assert repo.get_generation(first)["assets"][0]["file_path"].startswith(ROOT)
     with db.get_connection() as conn:
         conn.execute("UPDATE generation SET deleted_at=CURRENT_TIMESTAMP WHERE id=?", (second,))
     result.status = 200
     clock.value += 30
     resumed, = api.get(ROOT + "kt-attempts").json()
-    assert "assignment_pending" not in resumed and resumed["gen_ids"] == [first]
+    assert "pending" not in _states(resumed) and resumed["gen_ids"] == [first]
     assert repo.get_generation(first)["project_id"] == pid and len(result.reads) == 3
 
 
 def test_kt_set_missing_project_is_terminal(result, api, monkeypatch):
     _with_set(result, "gone")
     reply = result.look()
-    assert reply["assignment_error"] == "missing"
+    assert _states(reply) == {"missing"}
     assert len(reply["gen_ids"]) == 2 and not result.reads
     monkeypatch.setattr(repo, "get_project", lambda *_: pytest.fail("terminal state was retried"))
-    assert api.get(ROOT + "kt-attempts").json()[0]["assignment_error"] == "missing"
+    assert _states(api.get(ROOT + "kt-attempts").json()[0]) == {"missing"}
     assert result.look() == reply and not result.reads
 
 
@@ -727,13 +731,13 @@ def test_kt_set_one_failure_does_not_repeat_success(result, api, monkeypatch, cl
     monkeypatch.setattr(projects, "_prepare_assignment", first_offline)
     reply = result.look()
     first, second = reply["gen_ids"]
-    assert reply["assignment_pending"] and calls == [first, second]
+    assert "pending" in _states(reply) and calls == [first, second]
     assert repo.get_generation(first)["project_id"] is None
     assert repo.get_generation(second)["project_id"] == pid
     repo.assign_to_project([second], None)
     clock.value += 30
     resumed, = api.get(ROOT + "kt-attempts").json()
-    assert "assignment_pending" not in resumed and calls == [first, second, first]
+    assert "pending" not in _states(resumed) and calls == [first, second, first]
     assert repo.get_generation(first)["project_id"] == pid
     assert repo.get_generation(second)["project_id"] is None
 
@@ -748,7 +752,7 @@ def test_kt_set_revoked_role_after_registration_stays_remote(result, monkeypatch
             raise HTTPException(403)
         patch.setattr(projects, "_require_assign_target", denied)
         reply = result.look()
-    assert reply["assignment_error"] == "denied" and not result.reads
+    assert _states(reply) == {"denied"} and not result.reads
     assert result.look() == reply and not result.reads
     assert all(repo.get_generation(gid)["project_id"] is None for gid in reply["gen_ids"])
 
@@ -765,11 +769,11 @@ def test_kt_set_move_rollback_and_user_choice(result, monkeypatch, clock):
         patch.setattr(projects, "queue_moved_outputs", offline)
         reply = result.look()
     first, second = reply["gen_ids"]
-    assert reply["assignment_pending"] and repo.get_generation(first)["project_id"] is None
+    assert "pending" in _states(reply) and repo.get_generation(first)["project_id"] is None
     repo.assign_to_project([first], pid, folder_path="mine")
     repo.assign_to_project([first], None)
     clock.value += 30
-    assert "assignment_pending" not in result.look()
+    assert "pending" not in _states(result.look())
     assert repo.get_generation(first)["project_id"] is None
     assert repo.get_generation(second)["project_id"] == pid
     assert len(result.reads) == 2 and count("gen_tag") == 4
@@ -877,10 +881,44 @@ def test_kt_set_bad_file_is_terminal(single, monkeypatch, case):
     else:
         single.body = b"broken"
     item = single.look()
-    assert item["assignment_error"] == "file" and "assignment_pending" not in item
+    assert _states(item) == {"file"}
     assert single.look() == item and len(single.reads) == 1
     gen = repo.get_generation(item["gen_ids"][0])
     assert gen["project_id"] is None and gen["assets"][0]["file_path"].startswith(ROOT)
+
+
+def test_kt_set_late_reader_keeps_final_failure(single, monkeypatch):
+    from app.services import kt_result
+    single.body = b"broken"
+    item = single.look()
+    register = kt_result.register
+
+    def stale(*args):  # 확정되기 직전에 등록표를 읽은 조회
+        ids, changed, rows = register(*args)
+        return ids, changed, [(marker, gid, "pending") for marker, gid, _ in rows]
+
+    monkeypatch.setattr(kt_result, "register", stale)
+    assert single.look() == item and _states(item) == {"file"} and len(single.reads) == 1
+
+
+def test_kt_set_reports_each_result(result, api, monkeypatch):
+    from fastapi import HTTPException
+    from app.routers import projects
+    from app.services import kt_result
+
+    _with_set(result, repo.create_project("One")["id"])
+    prepare, calls = projects._prepare_assignment, []
+
+    def first_broken(body, request, tab):
+        calls.extend(body.generation_ids)
+        if len(calls) == 1:
+            raise HTTPException(502, kt_result.INVALID)
+        return prepare(body, request, tab)
+
+    monkeypatch.setattr(projects, "_prepare_assignment", first_broken)
+    reply = result.look()
+    assert reply["assignments"] == {reply["gen_ids"][0]: "file"}
+    assert api.get(ROOT + "kt-attempts").json()[0]["assignments"] == reply["assignments"]
 
 
 @pytest.fixture
@@ -902,12 +940,12 @@ def test_kt_set_retry_delay(single, clock, case, monkeypatch):
         else:
             single.status = 503
         for n, delay in enumerate([30, 60, 120, 240, 300, 300], 1):
-            assert single.look()["assignment_pending"]
+            assert "pending" in _states(single.look())
             clock.value += delay - 1
-            assert single.look()["assignment_pending"] and len(single.reads) == n
+            assert "pending" in _states(single.look()) and len(single.reads) == n
             clock.value += 1
     single.status = 200
-    assert "assignment_pending" not in single.look() and len(single.reads) == 7
+    assert "pending" not in _states(single.look()) and len(single.reads) == 7
 
 
 def test_kt_set_slow_download_does_not_queue_another(single):
@@ -917,10 +955,10 @@ def test_kt_set_slow_download_does_not_queue_another(single):
         first = pool.submit(single.look)
         try:
             assert started.wait(5)
-            assert pool.submit(single.look).result(timeout=3)["assignment_pending"]
+            assert "pending" in _states(pool.submit(single.look).result(timeout=3))
         finally:
             release.set()
-        assert "assignment_pending" not in first.result()
+        assert "pending" not in _states(first.result())
     assert len(single.reads) == 1
 
 
@@ -935,7 +973,7 @@ def test_kt_set_resume_distinguishes_team_and_local_401(single, api, monkeypatch
         patch.setattr(kt._proxy, "proxy_json", expired)
         patch.setattr(kt._proxy, "proxying", lambda: True)
         response = api.get(ROOT + "kt-attempts")
-        assert response.status_code == 200 and response.json()[0]["assignment_pending"]
+        assert response.status_code == 200 and "pending" in _states(response.json()[0])
     clock.value += 300
     monkeypatch.setattr(kt.projects, "_prepare_assignment", expired)
     assert api.get(ROOT + "kt-attempts").status_code == 401
@@ -947,10 +985,10 @@ def test_kt_set_trashed_during_download_retries_after_restore(single, clock):
             conn.execute("UPDATE generation SET deleted_at=CURRENT_TIMESTAMP WHERE generator='kt'")
     single.before = trash
     item = single.look()
-    assert "assignment_error" not in item and single.look()["gen_ids"] == []
+    assert not _states(item) - {"pending"} and single.look()["gen_ids"] == []
     single.before = lambda: None
     with db.get_connection() as conn:
         conn.execute("UPDATE generation SET deleted_at=NULL WHERE generator='kt'")
     clock.value += 300
-    assert "assignment_pending" not in single.look()
+    assert "pending" not in _states(single.look())
     assert repo.get_generation(item["gen_ids"][0])["folder_path"] == "cut/01"

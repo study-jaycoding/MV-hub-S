@@ -29,7 +29,7 @@ from ..services.update_activity import UpdateActivityBusy
 from .. import active_account, config, db
 from ..models import AssignProjectIn, WorkspaceContext
 from ..repo import asset_sync, generations
-from ..repo.projects import finish_kt_assignment
+from ..repo.projects import finish_kt_assignment, kt_assignment_state
 from ..ws import manager
 from ..deps import EXPECT_ACCOUNT_HEADER, realtime_scope, assert_account_current, current_account, expected_account_differs
 from ..services import kt_catalog, kt_result, kt_screens, kt_submit, kt_window
@@ -299,6 +299,11 @@ def _assign_result(request, destination, workspace, marker, gid):
         _assigning.add(gid)
     state = None
     try:
+        with db.get_connection() as conn:
+            now_state = kt_assignment_state(conn, marker)
+        if now_state != "pending":  # 기다리는 사이 다른 조회가 끝냈다 — 다시 받지 않는다
+            state = now_state or "done"
+            return state, False
         state, moved = _try_assignment(request, destination, workspace, marker, gid)
         return state, moved
     finally:
@@ -358,29 +363,31 @@ def _try_assignment(request, destination, workspace, marker, gid):
         with db.get_connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             changed = finish_kt_assignment(conn, marker, gid, reason)
-            return (reason if changed else "done"), False
+            return (reason if changed else kt_assignment_state(conn, marker) or "done"), False
 
 
 def _look(request, account, attempt, *, resume=False):
     with kt_result.operation():
-        states = []
+        states = {}  # 생성물마다의 담기 상태
 
         def register(number, record):
             link = record["context"]
             destination = link.get("destination")
-            if destination is not None:
+            wanted = destination is not None
+            if wanted:
                 try:
                     link["destination"] = destination = Destination.model_validate(destination).checked()
                 except (ValidationError, HTTPException):
                     link.pop("destination")
-                    states.append("invalid")
                     destination = None
             ids, changed, assignments = kt_result.register(request, number, record)
+            if "destination" not in link and wanted:
+                states.update(dict.fromkeys(ids, "invalid"))
             for marker, gid, state in assignments:
                 if state == "pending" and destination:
                     state, moved = _assign_result(request, destination, link["workspace"], marker, gid)
                     changed |= moved
-                states.append(state)
+                states[gid] = state
             if changed:
                 manager.notify_mutation_threadsafe(realtime_scope(current_account(request)))
             return ids
@@ -392,11 +399,9 @@ def _look(request, account, attempt, *, resume=False):
 
 
 def _assignment_status(item, states):
-    if "pending" in states:
-        item["assignment_pending"] = True
-    error = next((state for state in states if state and state not in ("pending", "done")), None)
-    if error:
-        item["assignment_error"] = error
+    states = {gid: state for gid, state in states.items() if state and state != "done"}
+    if states:
+        item["assignments"] = states
 
 
 @router.get("/kt-attempts")
@@ -421,7 +426,7 @@ def resume(request: Request):
             keys = [kt_result.key_for(account, record["job_id"], entry["id"]) for entry in files]
             if keys and all(key in registered and (not registered[key][0] or registered[key][1] != "pending") for key in keys):
                 item["gen_ids"] = [registered[key][0] for key in keys if registered[key][0]]
-                _assignment_status(item, [registered[key][1] for key in keys if registered[key][0]])
+                _assignment_status(item, {registered[key][0]: registered[key][1] for key in keys if registered[key][0]})
             elif not offline or record["state"] == "done":
                 try:
                     item = _look(request, account, file.stem, resume=True)

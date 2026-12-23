@@ -759,6 +759,11 @@ def shared_generation_anchors(generation_ids: list[str]) -> list[str]:
         return [r["anchor"] for r in rows]
 
 
+def kt_assignment_state(conn, marker: str) -> Optional[str]:
+    row = conn.execute("SELECT json_extract(value,'$.assignment') FROM app_setting WHERE key=?", (marker,)).fetchone()
+    return row[0] if row else None
+
+
 def finish_kt_assignment(conn, marker: str, gid: str, state: str) -> bool:
     """담기 또는 확정 실패를 한 번만 기록한다. 호출자의 쓰기 거래 안에서만 사용한다."""
     return bool(conn.execute(

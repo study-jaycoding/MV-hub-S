@@ -196,7 +196,7 @@ export function watchKtAttempts() {
     check(); // 첫 조회가 아직 성공하지 못했을 때만 다시 묻는다
     for (const [key, items] of results) {
       const [scene, card] = JSON.parse(key) as [string, string];
-      for (const item of items) if (item.id && (item.state === "accepted" || item.assignment_pending)) void refreshKtAttempt(scene, card, item.id);
+      for (const item of items) if (item.id && (item.state === "accepted" || Object.values(item.assignments ?? {}).includes("pending"))) void refreshKtAttempt(scene, card, item.id);
     }
   }, 10_000);
   return () => {

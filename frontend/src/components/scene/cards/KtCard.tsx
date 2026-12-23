@@ -118,11 +118,12 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
   const enabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_RESULT_FEATURE));
   const attempts = useSyncExternalStore(subscribeKtAttempts, () => ktAttempts(sceneId, card.id));
   const ids = variantIds(card);
-  const latest = attempts?.find(item => item.gen_ids?.includes(card.genId || ids[0]));
-  const notice = latest?.assignment_error ? ({
+  // 사람이 직접 담은 뒤에는 옛 담기 안내를 보이지 않는다
+  const assigning = generations?.[card.genId || ids[0]]?.project_id ? undefined : attempts?.map(item => item.assignments?.[card.genId || ids[0]]).find(Boolean);
+  const notice = assigning === "pending" ? "담기 대기 · 다시 시도 예정" : assigning && ({
     file: "담기 실패 · 파일 형식이나 크기 확인",
     denied: "담기 실패 · 프로젝트 권한 없음", missing: "담기 실패 · 프로젝트나 결과 없음", workspace: "담기 실패 · 다른 워크스페이스",
-  }[latest.assignment_error] ?? "담기 실패 · 저장 위치 확인") : latest?.assignment_pending ? "담기 대기 · 다시 시도 예정" : undefined;
+  }[assigning] ?? "담기 실패 · 저장 위치 확인");
   const generation = enabled ? generations?.[card.genId || ids[0]] : undefined;
   const asset = generation?.deleted ? undefined : generation?.assets?.[0];
   const result = useKtResult(asset?.file_path);

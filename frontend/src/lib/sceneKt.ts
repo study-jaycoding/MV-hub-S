@@ -219,10 +219,13 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
     issues.push("쓸 수 없는 연결이 있음");
 
   const setLinked = sources.some(item => item.kind === "set" || item.kind === "list");
-  let assignment: SceneGenerationAssignment | undefined, setIssue: string | undefined;
+  let assignment: SceneGenerationAssignment | undefined, setIssue: string | undefined, projectName: string | undefined;
   if (setLinked) {
     const map = new Map(cardsById), resolved = resolvePortEdges(map, [...edges]);
     assignment = collectSceneGenerationAssignment(card.id, map, resolved);
+    projectName = sources.flatMap(item => item.kind === "list" ? collectListInputs(item.id, map, resolved).setCardIds : [item.id])
+      .map(id => normalizeFolder(map.get(id)?.setCfg?.folder))
+      .find(folder => folder?.projectName && folder.projectId === assignment?.projectId)?.projectName ?? assignment?.projectId;
     if (!hubHasFeature(KT_SET_FEATURE) || !hubHasFeature(KT_RESULT_FEATURE)) setIssue = KT_SET_UNAVAILABLE;
     else if (assignment?.error) setIssue = assignment.error;
     else if (assignment?.assetDestinations?.length) setIssue = "KT는 어셋 폴더 SET을 지원하지 않습니다.";
@@ -329,8 +332,7 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   else if (!texts.length && !references.length) issues.push("프롬프트나 이미지 필요");
 
   return {
-    ...(setLinked && { setLinked, assignment, setIssue, projectName: [...cardsById.values()].map(item => normalizeFolder(item.setCfg?.folder))
-      .find(folder => folder?.projectName && folder.projectId === assignment?.projectId)?.projectName ?? assignment?.projectId }),
+    ...(setLinked && { setLinked, assignment, setIssue, projectName }),
     target, kind: image ? "image" : "video",
     model: !mapped ? { id: "", label: models.length ? linked?.modelName || linked?.model || "없음" : "" } : { id: modelId, label: nano && !references.length ? spec.label + " · 글만" : spec.label },
     choices: { ratios, resolutions, seconds: spec.seconds, roles: spec.roles, thinking: nano },
@@ -355,7 +357,7 @@ export type KtRunState = "filling" | "filled" | "queued" | "done" | "unknown" | 
 /** note = 실패한 까닭 한 줄. attempt = KT 큐에 등록한 기록 번호(허브). kept = 다른 일을 하는 동안 지켜 둔 등록 상태 */
 export interface KtRun { existing?: boolean; genIds?: string[]; state: KtRunState; note?: string; attempt?: string; kept?: KtRun }
 /** 허브가 알려 주는 등록 상태. existing = 이번에 누르지 않은 앞 기록 */
-export interface KtAttempt { assignment_pending?: boolean; assignment_error?: string; restored?: boolean; gen_ids?: string[]; state: "accepted" | "done" | "failed" | "unknown"; id?: string; note?: string; existing?: boolean }
+export interface KtAttempt { assignments?: Record<string, string>; restored?: boolean; gen_ids?: string[]; state: "accepted" | "done" | "failed" | "unknown"; id?: string; note?: string; existing?: boolean }
 // 카드마다 보낸 값(지문)별로 기억한다 — 다른 값을 보낸 뒤 되돌아와도 "접수 모름"인 값을 다시 보내지 않게.
 const runs = new Map<string, Map<string, KtRun>>();
 const listeners = new Set<() => void>();

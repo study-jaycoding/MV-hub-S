@@ -170,6 +170,8 @@ describe("KT 노드 연결·저장", () => {
       const input = resolve(kt(), [set, list, text], [...edges, link("t")]);
       expect(input.assignment).toEqual({ projectId: "p", folderPath: "cut", tags: ["blue"] });
       expect(input.setIssue).toBeUndefined();
+      const named = (id: string, projectName: string) => at(id, "set", { setCfg: { folder: { projectId: "p", projectName, path: "cut" } } });
+      expect(resolve(kt(), [named("old", "옛 이름"), named("now", "새 이름")], [link("now")]).projectName).toBe("새 이름");
       expect(ktFingerprint(input)).toBe(ktFingerprint(resolve(kt(), [text])));
       expect(resolve(kt(), [set, list, text], [...edges, link("t", "l")]).setIssue).toContain("섞였거나");
       expect(resolve(kt(), [set, at("s2", "set", { setCfg: { folder: { projectId: "q", path: "cut" } } })]).setIssue).toContain("한 곳만");

@@ -266,9 +266,10 @@ it("완료 뒤 담기 실패는 결과 그림과 함께 보인다", async () => 
   setHubFeatures([...ALL, "kt_result_v1", "kt_set_v1"]);
   await draw("kling4_0", SHOT, false, true, { folder: { projectId: "p", path: "cut" } });
   await request();
-  attempt = () => Response.json({ state: "done", id: "a-1", gen_ids: ["old"], assignment_error: "denied" });
+  attempt = () => Response.json({ state: "done", id: "a-1", gen_ids: ["old", "other"], assignments: { old: "denied", other: "pending" } });
   await tick();
   expect(host.textContent).toContain("담기 실패 · 프로젝트 권한 없음");
+  expect(host.textContent).not.toContain("담기 대기"); // 다른 결과의 상태는 섞지 않는다
   expect(host.querySelector('img[alt="KT 결과"]')).toBeTruthy();
   expect(host.querySelector(".scene-kt-state.failed")).toBeNull();
 });
@@ -303,7 +304,7 @@ it("재시작 목록은 앞 요청 안내 없이 파일 오류만 보인다", as
   setHubFeatures([...ALL, "kt_result_v1", "kt_set_v1"]);
   await draw("kling4_0", SHOT, false, true);
   vi.stubGlobal("fetch", async () => Response.json([{ scene_id: "submit" + scene, card_id: "kt1",
-    id: "a-1", state: "done", existing: true, gen_ids: ["old"], assignment_error: "file" }]));
+    id: "a-1", state: "done", existing: true, gen_ids: ["old"], assignments: { old: "file" } }]));
   await act(async () => { await resumeKtAttempts(); });
   expect(host.textContent).not.toContain("앞 요청을 이어 봄");
   expect(host.textContent).toContain("담기 실패 · 파일 형식이나 크기 확인");
