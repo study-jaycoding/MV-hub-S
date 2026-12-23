@@ -1,11 +1,11 @@
 // 사용량 추이 — 위: 잔액 선(전체) 또는 누적 사용(그룹·사람), 아래: 크레딧 사용량 막대. 두 그래프가 같은 날짜 축을 쓴다(Jay 2026-12-22 시안).
-// 막대는 회색이고, 올린 칸만 모델별 색으로 나뉜다(Jay 2026-12-23 시안).
+// 막대는 회색(지금 날·시각만 라임)이고, 올린 칸만 모델별 색으로 나뉜다(Jay 2026-12-23).
 import { type KeyboardEvent, type MouseEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { balanceTip, type BalancePoint, chartScaleMax, type CreditTopup, dayDiff, type Depletion, shortDay } from "../../lib/creditPlan";
 import { balanceRises, type ChartLabel, type LabelBox, placeLabels, sampleLine } from "../../lib/chartLabels";
 import { formatCredits, roundCredits } from "../../lib/formatCredits";
 import { modelDisplayName } from "../../lib/modelCatalog";
-import { modelParts } from "../../lib/modelColors";
+import { type ModelPart, modelParts } from "../../lib/modelColors";
 import { averageCredits, formatUsageTrendBucket, type UsagePeriodUnit, type UsageTrendRowLike } from "../../lib/usagePeriod";
 
 export type TrendTop =
@@ -62,7 +62,8 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
   const tipId = useId();
   const paint = `uv${tipId.replace(/\W/g, "")}`; // url(#…) 에 쓸 수 있는 글자만
   const [width, setWidth] = useState(1000);
-  const [hover, setHover] = useState<number | null>(null);
+  const [hovered, setHover] = useState<number | null>(null);
+  const hover = hovered != null && hovered < rows.length ? hovered : null; // 올린 채 기간이 줄면 그 칸이 없다
   // 하나만 골라 크게 보기(Jay 2026-12-23 시안) — 위 그래프가 없는 화면은 막대뿐이라 고를 것이 없다
   const [picked, setPicked] = useState<View>("both");
   const view: View = top ? picked : "use";
@@ -87,6 +88,10 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
   const column = (right - LEFT) / Math.max(1, rows.length);
   const x = (index: number) => LEFT + (index + 0.5) * column;
   const todayIndex = daily ? indexOf.get(today) ?? -1 : -1;
+  // 라임으로 칠할 칸 — 날짜면 오늘, 시각이면 지금 분 또는 지금 시
+  const clock = new Date(), two = (value: number) => String(value).padStart(2, "0");
+  const nowKey = `${today}T${two(clock.getHours())}:`;
+  const nowIndex = daily ? todayIndex : indexOf.get(nowKey + two(clock.getMinutes())) ?? indexOf.get(`${nowKey}00`) ?? -1;
   const isFuture = (index: number) => daily && rows[index].bucket > today;
 
   // ── 위 그래프 ──
@@ -146,8 +151,9 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
   const sum = row && top?.kind === "sum" && !isFuture(hover!) ? top.sums.get(row.bucket) : undefined;
   const hoverValue = tip ? tip.balance : sum;
   const future = hover != null && isFuture(hover);
-  const parts = row && !message && !future ? modelParts((row.models ?? []).map((item) => ({ name: modelDisplayName(item.model), value: item[metric] || 0 }))) : [];
+  const parts = row && !message && !future ? modelParts((row.models ?? []).map((item) => ({ model: item.model, value: item[metric] || 0 }))) : [];
   // 환불로 음수인 몫이 섞이면 막대를 나눌 수 없다 — 카드에만 적는다
+  const partName = (part: ModelPart) => part.more ? `그 밖 ${part.more}개 모델` : modelDisplayName(part.model);
   const stack = parts.every((part) => part.value > 0) ? parts : [];
   // 카드의 큰 숫자 — 잔액·누적만 크게 본 화면과 막대 자료가 아직 없을 때는 위 그래프 값
   const topFirst = view === "top" || Boolean(message);
@@ -280,7 +286,8 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
       <svg className="credit-chart" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img"
         aria-label={view === "use" ? what : `${top?.kind === "balance" ? "워크스페이스 잔액" : "누적 사용"}${showBars ? `과 ${what}` : ""}`}>
         <defs>
-          <linearGradient id={`${paint}-bar`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#6a6d78" /><stop offset="1" stopColor="#2a2b30" /></linearGradient>
+          <linearGradient id={`${paint}-bar`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#6a6d78" /><stop offset="1" stopColor="#6a6d78" stopOpacity={0.04} /></linearGradient>
+          <linearGradient id={`${paint}-now`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="var(--accent)" /><stop offset="1" stopColor="var(--accent)" stopOpacity={0.04} /></linearGradient>
           <linearGradient id={`${paint}-area`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="var(--accent)" stopOpacity={0.26} /><stop offset="1" stopColor="var(--accent)" stopOpacity={0.02} /></linearGradient>
         </defs>
         {showTop ? <rect className="uv-panel" x={8} width={Math.max(1, width - 16)} y={-HEAD} height={HEAD + TOP + topHeight + AXIS} rx={16} /> : null}
@@ -356,7 +363,7 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
           const value = item[metric] || 0;
           return (
             <g key={item.bucket} data-bucket={item.bucket}>
-              {showBars && value ? <path className={`uv-bar${index === hover ? " on" : ""}`} style={index === hover ? undefined : { fill: `url(#${paint}-bar)` }}
+              {showBars && value ? <path className={`uv-bar${index === nowIndex ? " now" : ""}`} style={value < 0 || (index === hover && stack.length) ? undefined : { fill: `url(#${paint}-${index === nowIndex ? "now" : "bar"})` }}
                 d={barPath(x(index) - barWidth / 2, barWidth, zero, value < 0 ? Math.max(yBar(value), zero + 3) : Math.min(yBar(value), zero - 3))} /> : null}
               {showLabel(index) ? [...(showTop ? [TOP + topHeight] : []), ...(showBars ? [base] : [])].map((line) => (
                 <text key={line} className={`axis${index === todayIndex ? " uv-today" : isFuture(index) ? " uv-future" : ""}`} x={x(index)} y={line + 19} textAnchor="middle">{label(index)}</text>
@@ -370,7 +377,7 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
             <g clipPath={`url(#${paint}-clip)`}>
               {stack.map((part, index) => {
                 const from = stack.slice(0, index).reduce((amount, item) => amount + item.value, 0) / stackTotal, size = zero - hoverBar.y1;
-                return <rect key={part.name} className="uv-part-bar" x={x(hover!) - barWidth / 2} width={barWidth} y={zero - (from + part.value / stackTotal) * size} height={part.value / stackTotal * size} style={{ fill: part.color }} />;
+                return <rect key={part.model} className="uv-part-bar" x={x(hover!) - barWidth / 2} width={barWidth} y={zero - (from + part.value / stackTotal) * size} height={part.value / stackTotal * size} style={{ fill: part.color }} />;
               })}
             </g>
           </>
@@ -394,7 +401,7 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
           </div>
           {topFirst || !parts.length ? null : (
             <div className="uv-tip-models">
-              {parts.map((part) => <p key={part.name}><i style={{ background: part.color }} /><b>{part.name}</b><em>{metric === "credits" ? n(part.value) : `${part.value.toLocaleString()}개`}</em></p>)}
+              {parts.map((part) => <p key={part.model}><i style={{ background: part.color }} /><b>{partName(part)}</b><em>{metric === "credits" ? n(part.value) : `${part.value.toLocaleString()}개`}</em></p>)}
             </div>
           )}
           {!topFirst && topValue != null ? <span><b>{topWord}</b><em>{topValue}</em></span> : null}

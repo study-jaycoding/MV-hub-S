@@ -154,7 +154,8 @@
 .uv-panel { fill: #1b1c1f; }
 .uv-slot { fill: #2b2c30; }
 .usage-view .credit-chart text.uv-plot-title { fill: #c9cdd4; font-size: 12px; font-weight: 700; }
-.uv-bar.on { fill: #a3a7b1; }
+.uv-bar { fill: #6a6d78; }
+.uv-bar.now { fill: var(--accent); }
 .uv-tip { margin-left: 14px; gap: 6px; min-width: 256px; border-color: rgba(255,255,255,.09); border-radius: 16px; background: #212427; }
 .uv-tip.left { margin-left: -14px; }
 .uv-tip-value { font-size: 22px; line-height: 1.15; font-variant-numeric: tabular-nums; }
@@ -164,7 +165,7 @@
 .uv-tip-models > p { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; }
 .uv-tip-models i { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; }
 .uv-tip-models b { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
-.uv-tip-models em { margin-left: auto; padding-left: 12px; font-variant-numeric: tabular-nums; }
+.uv-tip-models em { color: #a9aeb8; margin-left: auto; padding-left: 12px; font-variant-numeric: tabular-nums; }
 .uv-tip > span > b { color: #a9aeb8; font-weight: 500; }
 .usage-view .credit-chart text.uv-value { fill: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
 .usage-view .credit-chart text.uv-value.rise { fill: #7cc4ff; }

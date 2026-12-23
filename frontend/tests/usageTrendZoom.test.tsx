@@ -198,11 +198,31 @@ it("잔액만 크게 보면 카드의 큰 숫자가 잔액이다", async () => {
   expect(host.querySelector(".credit-chart-tip")!.textContent).toContain("쓴 크레딧245");
 });
 
-it("같은 이름은 합치고 일곱을 넘는 모델은 회색 한 줄로 묶는다. 순서가 바뀌어도 색은 그대로다", () => {
-  const many = Array.from({ length: 9 }, (_, index) => ({ name: `m${index}`, value: 9 - index }));
-  const first = modelParts([...many, { name: "m0", value: 1 }]);
-  expect(first).toHaveLength(7);
-  expect(first[0]).toMatchObject({ name: "m0", value: 10 });
-  expect(first[6]).toEqual({ name: "그 밖 3개 모델", value: 6, color: OTHER_MODEL_COLOR });
-  expect(modelParts([{ name: "m1", value: 5 }, { name: "m0", value: 1 }]).map((part) => part.color)).toEqual([first[1].color, first[0].color]);
+it("일곱을 넘는 모델은 회색 한 줄로 묶고 환불은 따로 둔다. 순서가 바뀌어도 색은 그대로다", () => {
+  const many = Array.from({ length: 9 }, (_, index) => ({ model: `m${index}`, value: 9 - index }));
+  const first = modelParts([...many, { model: "refund", value: -5 }]);
+  expect(first).toHaveLength(8);
+  expect(first[6]).toEqual({ model: "", value: 6, color: OTHER_MODEL_COLOR, more: 3 });
+  expect(first[7]).toMatchObject({ model: "refund", value: -5 });
+  expect(modelParts([{ model: "m1", value: 5 }, { model: "m0", value: 1 }]).map((part) => part.color)).toEqual([first[1].color, first[0].color]);
+});
+
+it("올린 채 기간이 줄어도 그래프가 남는다", async () => {
+  await show();
+  await pointAt(rows.length - 1);
+  await show({ rows: rows.slice(0, 5) });
+  expect(host.querySelector(".credit-chart")).not.toBeNull();
+  expect(host.querySelector(".credit-chart-tip")).toBeNull();
+});
+
+it("평소에는 지금 칸만 라임이다 — 날짜면 오늘, 시각이면 지금 시", async () => {
+  const today = rows[5].bucket;
+  await show({ rows: rows.map((row) => ({ ...row, credits: 10 })), today });
+  const lit = () => [...host.querySelectorAll(".uv-bar.now")].map((bar) => bar.closest("g")!.getAttribute("data-bucket"));
+  expect(lit()).toEqual([today]);
+  vi.useFakeTimers({ now: new Date(2026, 11, 23, 6, 20), toFake: ["Date"] });
+  try {
+    await show({ unit: "day", today, rows: Array.from({ length: 24 }, (_, hour) => ({ bucket: `${today}T${String(hour).padStart(2, "0")}:00`, count: 1, credits: 5 })) });
+    expect(lit()).toEqual([`${today}T06:00`]);
+  } finally { vi.useRealTimers(); }
 });

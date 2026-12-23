@@ -75,6 +75,14 @@ def test_dashboard_matches_card(usage_world):
     assert manage_db.team_overview(**SCOPE)['totals']['credits'] == 11
 
 
+def test_bucket_total_has_no_float_tail(usage_world):
+    store_day(TODAY, [api_row('a', model='m1', credits_c=10), api_row('b', model='m2', credits_c=20)])
+    with auth_on():
+        bucket, = manage.team_timeseries(ADMIN, **SCOPE)['buckets']
+    assert bucket['credits'] == .3
+    assert [(m['model'], m['credits']) for m in bucket['models']] == [('m2', .2), ('m1', .1)]
+
+
 @pytest.mark.parametrize('reason', ['missing', 'stale', 'duplicate', 'mismatch', 'paused', 'disabled', 'unset'])
 def test_fallback_for_whole_period(usage_world, reason):
     if reason != 'missing':
