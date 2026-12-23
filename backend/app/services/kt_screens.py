@@ -18,6 +18,11 @@ SEEDANCE_JS = r"""(() => {
     const found = [...(from?.querySelectorAll(css) ?? [])].filter(el => el.checkVisibility({ checkVisibilityCSS: true }) && test(el));
     return found.length === 1 ? found[0] : null;
   };
+  // 못 쓰는 칸인가 — 모든 화면이 이 기준 하나만 쓴다. 저 자신뿐 아니라 감싼 묶음이 잠긴 것도 본다
+  const locked = el => el.matches(':disabled') || el.readOnly === true || !!el.closest('[aria-disabled=true],[aria-readonly=true],[inert]');
+  // 고르거나 숫자를 적는 칸의 값. 없는 칸은 null, 종류가 다르거나 잠겼거나 받는 범위를 벗어났으면 어떤 값과도 같지 않은 글자
+  const valued = (el, value = el?.value) => !el ? null
+    : !el.matches('select,input[type=number]') || locked(el) || !el.validity.valid || (el.tagName === 'SELECT' && (!el.selectedOptions[0] || locked(el.selectedOptions[0]))) ? '(못 씀)' : value;
   const area = () => one(document, '.seedance-workspace');
   const byLabel = name => one(area(), `[aria-label="Seedance ${name}"]`);
   // 역할 칸은 그림마다 하나다 — Library 의 그림이 더 붙으면 둘이 되어 못 찾는다
@@ -29,21 +34,24 @@ SEEDANCE_JS = r"""(() => {
   const picture = () => pictures().length === 1 ? pictures()[0].src : '';
   const fields = { model: '모델', ratio: '화면비', duration: '영상 길이', resolution: '해상도' };
   const named = el => (el.getAttribute('aria-label') ?? el.labels?.[0]?.textContent ?? '').trim();
-  // 비트레이트·Service Tier·Seed 의 이름표는 칸과 묶여 있지 않다 — 한 묶음(.form-group)의 이름표 글이 정확히 같고 그 종류의 칸이 하나일 때만
+  // 비트레이트·Service Tier·Seed 의 이름표는 칸과 묶여 있지 않다 — 한 묶음(.form-group)의 이름표 글이 정확히 같고 그 종류의 칸이 하나이고, 칸에 제 이름이 있으면 그것도 같을 때만(KT 의 Seed·비트레이트·Service Tier 에는 제 이름이 없다)
   const grouped = key => {
     const box = one(area(), '.form-group', g => g.querySelector(':scope > .form-label')?.textContent.trim() === groups[key]);
-    return one(box, key === 'seed' ? 'input[type=number]' : 'select', el => el.closest('.form-group') === box);
+    const el = one(box, key === 'seed' ? 'input[type=number]' : 'select', el => el.closest('.form-group') === box);
+    return el && ['', groups[key]].includes(named(el)) ? el : null;
   };
   const groups = { stage: '생성 단계', bitrate: '비트레이트 모드', tier: 'Service Tier', seed: 'Seed' };
   const toggles = { audio: '오디오 생성', last_frame: '마지막 프레임', watermark: '워터마크' };
   const toggle = key => one(area(), 'input[type=checkbox]', el => named(el) === toggles[key]);
+  // draft 는 KT 가 해상도를 480p 로 두고 잠근다 — 잠긴 칸을 맞다고 보는 것은 이때뿐이다
+  const draftSize = () => valued(grouped('stage')) === 'draft' && !!byLabel('해상도')?.matches('select:disabled') && byLabel('해상도').value === '480p';
   // 카드에 없는데 결과나 비용을 바꾸는 값이나 첨부가 있지 않은가 — 모델에 따라 칸이 없을 수 있다
   const plain = () => !!area() && pictures().length < 2 && !area().querySelector('.seedance-reference-row,.seedance-local-video-row')
     && ![...area().querySelectorAll('input[type=checkbox]')].some(el => el.checked && el.checkVisibility({ checkVisibilityCSS: true }) && !Object.values(toggles).includes(named(el)))
     && [...area().querySelectorAll('[aria-label="Seedance 참조 작업 유형"]')].every(el => el.value === 'auto');
   return {
-    named, area,
-    press(el) { if (el.tagName === 'BUTTON' && !(el.type === 'submit' && el.form)) el.click(); },  // 폼을 보내는 단추나 링크면 누르지 않는다
+    named, area, locked, valued,
+    press(el) { if (!locked(el) && el.tagName === 'BUTTON' && !(el.type === 'submit' && el.form)) el.click(); },  // 폼을 보내는 단추나 링크면 누르지 않는다
     ready() {
       for (const name of ['ByteDance', 'Seedance', '생성']) {
         const tab = one(document, '[role=tab]', t => t.textContent.trim() === name);
@@ -56,17 +64,15 @@ SEEDANCE_JS = r"""(() => {
     set(field, value) {
       if (toggles[field]) return this.flip(field, toggle(field), value);
       const el = field === 'role' ? role() : groups[field] ? grouped(field) : byLabel(fields[field]);
-      if (field === 'resolution' && el?.disabled) return el.value === value;  // draft 는 KT 가 480p 로 두고 잠근다
+      if (field === 'resolution' && draftSize()) return value === '480p';
       if (field === 'seed' && el?.max && Number(value) > Number(el.max)) return false;
       return this.put(el, value);
     },
-    // 지금 쓸 수 있는 칸의 값. 잠겼거나 받는 범위를 벗어나면 어떤 값과도 같지 않은 글자 — 없는 칸(null)과 섞이지 않게
-    usable: (el, value) => el && (el.matches(':disabled') || !el.validity.valid || (el.tagName === 'SELECT' && !el.selectedOptions[0]?.matches(':enabled'))) ? '(못 씀)' : value,
     // 켜고 끄는 칸 — 체크 상자나 KT 의 스위치만
     toggled(el) {
-      if (el?.tagName === 'INPUT' && el.type === 'checkbox') return this.usable(el, el.checked ? 'on' : 'off');
-      const now = el?.matches('button.toggle-switch[type=button][role=switch]') ? el.getAttribute('aria-checked') : null;
-      return now === 'true' ? this.usable(el, 'on') : now === 'false' ? this.usable(el, 'off') : null;
+      if (!el) return null;
+      const now = el.matches('input[type=checkbox]') ? String(el.checked) : el.matches('button.toggle-switch[type=button][role=switch]') ? el.getAttribute('aria-checked') : '';
+      return locked(el) || !['true', 'false'].includes(now) ? '(못 씀)' : now === 'true' ? 'on' : 'off';
     },
     // 칸마다 이 화면에서 한 번만 누른다 — 늦게 바뀌는 것을 기다리지 않고 또 누르면 도로 꺼진다
     flip(key, el, value) {
@@ -78,8 +84,8 @@ SEEDANCE_JS = r"""(() => {
       return true;
     },
     put(el, value) {
-      if (!el || el.matches(':disabled')) return false;
-      if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === value && o.matches(':enabled'))) return false;
+      if (!el?.matches('select,input[type=number]') || locked(el)) return false;
+      if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === value && !locked(o))) return false;
       const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);  // React 가 바뀐 것을 알아보게
       el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -91,13 +97,14 @@ SEEDANCE_JS = r"""(() => {
       this.paste(byLabel('프롬프트'), value);
     },
     paste(el, value) {
+      if (!el || locked(el)) return;  // 못 넣은 것은 다시 읽어 견줄 때 드러난다
       const data = new DataTransfer();
       el.focus();
       getSelection().selectAllChildren(el);
       data.setData('text/plain', value);
       el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
     },
-    roleOpen: () => !!role() && !role().disabled,
+    roleOpen: () => !!role() && !locked(role()),
     picture,
     // 그림은 화면 메모리에 먼저 다 싣는다. 그래야 샷 주소 확인과 넘기기가 한 번에(사이에 다른 일이 끼지 않고) 끝난다
     load(chunk, first) {
@@ -113,7 +120,7 @@ SEEDANCE_JS = r"""(() => {
     give(name, type) { return this.hand(file(), name, type); },
     hand(input, name, type) {
       const data = new DataTransfer();
-      if (!input) return false;
+      if (!input || locked(input)) return false;
       data.items.add(new File(window.__mvhubImage, name, { type }));
       input.files = data.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -127,11 +134,11 @@ SEEDANCE_JS = r"""(() => {
     },
     read() {
       const prompt = byLabel('프롬프트');
-      const got = Object.fromEntries(Object.entries(fields).map(([key, name]) => [key, byLabel(name)?.value ?? null]));
-      for (const key of Object.keys(groups)) got[key] = this.usable(grouped(key), grouped(key)?.value ?? null);
+      const got = Object.fromEntries(Object.entries(fields).map(([key, name]) => [key, key === 'resolution' && draftSize() ? '480p' : valued(byLabel(name))]));
+      for (const key of Object.keys(groups)) got[key] = valued(grouped(key));
       for (const key of Object.keys(toggles)) got[key] = this.toggled(toggle(key));
       return { ...got, prompt: prompt ? text(prompt.getAttribute('data-prompt-value') ?? prompt.innerText) : null,
-        role: role() && !role().disabled ? role().value : null, picture: picture(), plain: plain(), url: location.href };
+        role: this.roleOpen() ? valued(role()) : null, picture: picture(), plain: plain(), url: location.href };
     },
   };
 })()"""
@@ -175,7 +182,7 @@ IMAGE_JS = "(() => { const base = " + SEEDANCE_JS + r""";
     give(name, type) { return this.hand(open(drop()) && file(), name, type); },  // 파일 칸 자체는 늘 숨어 있다
     read() {
       const prompt = byLabel('프롬프트');
-      return { ...Object.fromEntries(['model', ...Object.keys(fields)].map(key => [key, key === 'grounding' ? this.usable(find(key), find(key)?.value ?? null) : find(key)?.value ?? null])),
+      return { ...Object.fromEntries(['model', ...Object.keys(fields)].map(key => [key, base.valued(find(key))])),
         width: byLabel('출력 너비 (px)')?.value ?? null, height: byLabel('출력 높이 (px)')?.value ?? null, papers: byLabel('PDF·영상 참고 자료')?.files.length ?? null,
         ...(words ? { amount: byLabel('이미지 수 입력')?.value ?? null } : {}),
         prompt: prompt ? (prompt.getAttribute('data-prompt-value') ?? prompt.innerText).replace(/\r\n?/g, '\n') : null,
@@ -199,7 +206,7 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
   const shown = () => setup.tabs.every(picked) && !!panel();
   const field = key => shown() ? only(all('select,input[type=number]').filter(el => seen(el) && base.named(el) === setup.fields[key])) : null;
   // 선택지의 값이 번호인 칸(texts)은 화면에 보이는 글로 고르고 읽는다
-  const value = key => (setup.texts?.includes(key) ? field(key)?.selectedOptions[0]?.text.trim() : field(key)?.value) ?? null;
+  const value = key => base.valued(field(key), setup.texts?.includes(key) ? field(key)?.selectedOptions[0]?.text.trim() : undefined);
   // 체크 상자는 이름표로, 스위치는 제 이름(aria-label)으로만 찾는다
   const toggle = key => shown() ? only(all('input[type=checkbox],button.toggle-switch[aria-label]').filter(el => seen(el) && base.named(el) === setup.toggles[key])) : null;
   const prompt = () => shown() ? only(all('.resizable-prompt-input').filter(seen)) : null;
@@ -225,14 +232,14 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
     },
     pastePrompt(value) {
       const el = prompt();
-      if (el?.tagName !== 'TEXTAREA') { if (el) this.paste(el, value); return; }
+      if (el?.tagName !== 'TEXTAREA' || base.locked(el)) return this.paste(el, value);
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, value);
       el.dispatchEvent(new Event('input', { bubbles: true }));
     },
-    give(name, type) { const input = shown() ? only(all(setup.file)) : null; return this.hand(input?.disabled ? null : input, name, type); },
+    give(name, type) { const input = shown() ? only(all(setup.file)) : null; return this.hand(input, name, type); },
     read() {
       const el = prompt();
-      return { ...Object.fromEntries(Object.keys(setup.fields).filter(key => key !== 'role').map(key => [key, this.usable(field(key), value(key))])),
+      return { ...Object.fromEntries(Object.keys(setup.fields).filter(key => key !== 'role').map(key => [key, value(key)])),
         ...Object.fromEntries(Object.keys(setup.toggles ?? {}).map(key => [key, this.toggled(toggle(key))])),
         prompt: el ? (el.tagName === 'TEXTAREA' ? el.value : el.getAttribute('data-prompt-value') ?? el.innerText).replace(/\r\n?/g, '\n') : null,
         given: given().join('\n'), ticks: all('input[type=checkbox]').filter(box => seen(box) && box.checked && !Object.values(setup.toggles ?? {}).includes(base.named(box))).length, picture: picture(), shown: shown(), url: location.href };

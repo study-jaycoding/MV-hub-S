@@ -44,7 +44,7 @@ _PRESS_JS = r"""(kt => {
   const want = %s, got = kt.read();
   if (Object.keys(got).length !== Object.keys(want).length || Object.keys(want).some(key => got[key] !== want[key])) return 'changed';
   const found = [...(kt.area()?.querySelectorAll('button') ?? [])].filter(b => /%s/.test(b.textContent.trim()) && b.checkVisibility({ checkVisibilityCSS: true }));
-  if (found.length !== 1 || found[0].disabled || found[0].getAttribute('aria-busy') === 'true') return 'button';
+  if (found.length !== 1 || kt.locked(found[0]) || found[0].getAttribute('aria-busy') === 'true') return 'button';
   found[0].click();
   return 'pressed ' + (from + 10);
 })(%s)
