@@ -93,7 +93,15 @@ function Summary({ inputs }: { inputs: KtInputs }) {
   );
 }
 
-export function KtCard({ card, sceneId, cardsById, edges, laneDelta, open, onConfig }: {
+// 결과가 있으면 카드는 늘 고른 결과를 보이고, 지금 값의 상태는 아래 한 줄로 적는다
+const STATE_LINE = { filled: "KT에 입력 끝", queued: "KT 큐에 등록됨", unknown: "확인 필요 · 접수됐는지 모름", failed: "실패 · 생성 요청 안 됨" };
+
+// 캔버스를 바꾸면 새로 만든다 — 가져온 사본은 카드 id 가 같을 수 있어 열어 둔 창이 다른 캔버스에 남는다
+export function KtCard(props: KtCardProps) {
+  return <KtCardBody key={props.sceneId} {...props} />;
+}
+
+interface KtCardProps {
   card: SceneCard;
   sceneId: string;
   cardsById: ReadonlyMap<string, SceneCard>;
@@ -101,7 +109,9 @@ export function KtCard({ card, sceneId, cardsById, edges, laneDelta, open, onCon
   laneDelta: (lane: ScenePortLane, card: SceneCard) => number;
   open: boolean; // 이 카드 하나만 골랐고 편집할 수 있을 때
   onConfig: (cardId: string, patch: SceneKtCfg) => void;
-}) {
+}
+
+function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig }: KtCardProps) {
   const inputs = resolveKtInputs(card, cardsById, edges);
   const [asking, setAsking] = useState<string | null>(null); // 확인 창을 연 때의 값(지문)
   const fingerprint = ktFingerprint(inputs);
@@ -121,11 +131,12 @@ export function KtCard({ card, sceneId, cardsById, edges, laneDelta, open, onCon
     <>
       <div className="scene-card-hd scene-card-hd-float scene-node-icon-label" role="img" aria-label="KT"><SceneNodeIcon kind="kt" size={16} /></div>
       <div className="scene-card-inner scene-kt-face">
-        {state === "ready" && shown && <>
+        {shown ? <>
           <ResultPicture result={shown} />
-          <div className="scene-kt-foot">모의 결과 {shown.no}<small>{shown.inputs.model.label}</small></div>
-        </>}
-        {state === "ready" && !shown && <>
+          <div className="scene-kt-foot">모의 결과 {shown.no}
+            <small className={state}>{state === "ready" ? shown.inputs.model.label : state === "none" ? inputs.issues.join(" · ") : STATE_LINE[state]}</small></div>
+        </> : <>
+        {state === "ready" && <>
           {thumb ? <img className="scene-kt-pic" src={thumb} alt="" draggable={false} /> : <div className="scene-kt-words">{inputs.prompt}</div>}
           <div className="scene-kt-foot">{inputs.target?.label}<small>{inputs.model.label}</small></div>
         </>}
@@ -134,6 +145,7 @@ export function KtCard({ card, sceneId, cardsById, edges, laneDelta, open, onCon
         {state === "queued" && <div className="scene-kt-state"><span className="mark on">✓</span><b>KT 큐에 등록됨</b><span>모의 결과 기다리는 중</span>{OPEN_SHOT}</div>}
         {state === "unknown" && <div className="scene-kt-state unknown"><span className="mark">?</span><b>확인 필요</b><span>접수됐는지 모름</span>{OPEN_SHOT}</div>}
         {state === "failed" && <div className="scene-kt-state failed"><span className="mark">!</span><b>실패</b><span>생성 요청 안 됨</span></div>}
+        </>}
         <span className="scene-kt-mock" title={"모의 카드\nKT에 접속하거나 파일을 보내지 않음"}>모의</span>
       </div>
       {results.length > 1 && (

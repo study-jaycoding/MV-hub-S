@@ -208,6 +208,7 @@ describe("KT 카드 화면(모의)", () => {
       wait(KT_MOCK_WAIT_MS / 2);
       submit(); // 기다리는 중에 같은 값을 한 번 더
       wait(KT_MOCK_WAIT_MS / 2);
+      expect(face()).toContain("모의 결과 1"); // 먼저 끝난 것은 바로 보인다
       expect(face()).toContain("KT 큐에 등록됨"); // 하나가 아직 남음
       expect(badge()).toBeNull();
       wait(KT_MOCK_WAIT_MS / 2);
@@ -229,6 +230,19 @@ describe("KT 카드 화면(모의)", () => {
       submit();
       wait(KT_MOCK_WAIT_MS);
       expect(badge()!.textContent).toBe("3");
+      // 실패·준비 안 됨이어도 고른 결과는 보이고 상태는 함께 적힌다
+      press(badge()!);
+      press(document.querySelector<HTMLElement>(".scene-varpop-rep")!);
+      expect(face()).toContain("모의 결과 3");
+      expect(face()).toContain("실패");
+      draw("h", kt({}));
+      expect(face()).toContain("모의 결과 3");
+      expect(face()).toContain("대상 샷 필요");
+      // 카드 id 가 같은 다른 캔버스로 바꾸면 창이 남지 않고, 돌아와도 닫혀 있다
+      draw("h2");
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      draw("h");
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
     } finally { vi.useRealTimers(); }
   });
 
