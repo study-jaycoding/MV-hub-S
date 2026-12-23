@@ -195,6 +195,57 @@ def test_seedream_picks_its_tab_size_and_registers(queue):
     assert queue.seen["generate"] == 1
 
 
+# 채운 화면의 칸을 하나씩 못 쓰게 만들어 본다 — 다시 읽기가 알아채고, 그 칸에 쓰지도 않아야 한다. 모든 화면이 같은 기준인지 한 표로 본다
+_LOCKS = r"""(kt => {
+  const want = %s, bad = [], wrong = () => { const got = kt.read(); return Object.keys(want).filter(key => got[key] !== want[key]); };
+  const attr = (name, value) => el => { const old = el.getAttribute(name); el.setAttribute(name, value); return () => old === null ? el.removeAttribute(name) : el.setAttribute(name, old); };
+  const inside = make => el => { const box = make(); el.replaceWith(box); box.append(el); return () => box.replaceWith(el); };
+  const wrap = (tag, name) => inside(() => { const box = document.createElement(tag); box.setAttribute(name, 'true'); return box; });
+  const locks = {disabled: attr('disabled', ''), readonly: attr('readonly', ''), 'aria-disabled': attr('aria-disabled', 'true'), 'aria-readonly': attr('aria-readonly', 'true'), name: attr('aria-label', '다른 값'),
+    type: el => { const old = el.type; el.type = 'text'; return () => { el.type = old; }; }, option: el => { const one = el.selectedOptions[0]; one.disabled = true; return () => { one.disabled = false; }; },
+    fieldset: wrap('fieldset', 'disabled'), 'aria-disabled 묶음': wrap('div', 'aria-disabled'), inert: wrap('div', 'inert')};
+  if (wrong().length) return ['처음부터 다름 ' + wrong()];
+  let seen = 0;
+  for (const el of kt.area().querySelectorAll('select,input[type=number],input[type=checkbox],button[role=switch]')) {
+    const own = el.getAttribute('aria-label') ?? el.labels[0]?.textContent ?? '', unnamed = el.tagName === 'SELECT' && /first_frame|gemini/.test(el.textContent);
+    if (/추가할 입력 역할|참조 작업 유형|^출력 |이미지 수/.test(own)) continue;  // 카드가 값을 정하지 않는 칸
+    seen++;
+    for (const [name, lock] of Object.entries(locks)) {
+      if ((name === 'readonly' && el.tagName !== 'INPUT') || (name === 'type' && el.type !== 'number') || (name === 'option' && el.tagName !== 'SELECT') || (name === 'name' && unnamed)) continue;
+      let wrote = 0;
+      const count = () => { wrote++; }, undo = lock(el), keys = wrong();
+      el.addEventListener('change', count, true);
+      for (const key of keys.length ? keys : Object.keys(want).filter(key => want[key] === el.value)) kt.set(key, want[key]);
+      el.removeEventListener('change', count, true);
+      undo();
+      if (!keys.length || wrote) bad.push(`${own || el.dataset.key || el.dataset.more} · ${name}${keys.length ? '' : ' · 못 알아챔'}${wrote ? ' · 씀' : ''}`);
+      if (wrong().length) return [...bad, '되돌리지 못함 ' + own + ' ' + name];
+    }
+  }
+  return seen < 5 ? ['칸이 너무 적음'] : bad;
+})(%s)"""
+
+
+@pytest.mark.parametrize("model", ["dreamina-seedance-2-5-260628", SD2, "kling-v4", "kling-v4-5-preview", FALS + "reference-to-video", "dola-seedream-5-5-261028", "gemini-nano-banana-3:i2i"])
+def test_every_field_that_cannot_be_used_is_noticed(queue, model):
+    from test_kt_fill import PAGE as SEEDANCE
+    from test_kt_image import PAGE as NANO
+    if model.startswith("dreamina"):
+        queue.seen["page"] = SEEDANCE
+        spec = queue.spec(model=model, resolution="720p", extras={"seed": "7"})
+    elif model.startswith(("dola", "gemini")):
+        nano = model.startswith("gemini")
+        queue.seen["page"] = NANO if nano else PAGE
+        spec = kt_window.KtImageFill(url=_url(1 if nano else 2), model=model, ratio="16:9" if nano else "auto", resolution="2K", format="png", background="auto", prompt="가", image=_png())
+    else:
+        first = model == "kling-v4-5-preview"
+        spec = kt_window.KtFill(url=_url(), model=model, ratio="adaptive", duration=7, resolution="1080p", prompt="가", image_role="first_frame" if first else "reference_image", image=_png())
+    found = []
+    kt_window.fill(spec, "local", then=lambda tab, want: found.append(tab.run(_LOCKS % (json.dumps(want), tab.page))), extra=("--headless=new",))
+    assert found == [[]]
+    assert queue.seen["generate"] == 0
+
+
 def test_seedance_registers_with_its_own_button(queue):
     from test_kt_fill import PAGE as SEEDANCE
     queue.seen["page"] = SEEDANCE.replace("go.onclick = () => report('generate');", "go.onclick = async () => { report('generate'); await fetch('/api/generation-jobs/rating-status'); fetch('/api/generation-jobs/form', {method: 'POST', body: '{}'}); };")
