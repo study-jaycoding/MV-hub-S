@@ -151,6 +151,7 @@
 | `backend/app/ws.py` | `ConnectionManager._debounced_notify` | create_task | `self._debounced_notify()` |
 | `backend/app/ws.py` | `ConnectionManager._deliver` | create_task | `self._collect(client, "overflow")` |
 | `backend/app/ws.py` | `ConnectionManager._schedule_notify` | create_task | `self._debounced_notify()` |
+| `backend/app/ws.py` | `ConnectionManager.broadcast_threadsafe` | create_task | `self.broadcast(message, account_uid)` |
 | `backend/app/ws.py` | `ConnectionManager.connect` | create_task | `self._sender_loop(client)` |
 | `backend/app/ws.py` | `ConnectionManager.watch_board.deliver` | create_task | `self._collect(client, "overflow")` |
 | `open_link.py` | `run` | Thread | `request` |

@@ -775,6 +775,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `app_windows.py`(약 150줄) | 별도 창을 앱 창 위로(윈도우 전용 ctypes) — 맨 앞 창(제목 = 앱 창 제목)과 같은 프로세스의, 제목이 별도 창 제목(뒤 ` - Chrome` 허용)인 보이는·최소화 안 된 창을 아래 것부터 TOPMOST → NOTOPMOST(NOACTIVATE·ASYNC — 초점은 앱 창 그대로). 다른 프로세스의 HWND_TOP 은 맨 앞 창 밑에 놓여 못 쓴다(실측). `bring_forward` = 백엔드가 띄운 MV Board 창을 앞으로·초점(앞창 잠금이면 AttachThreadInput, 안 되면 위로만, 그새 다른 창으로 갔으면 안 건드림) — [기록](status/보드탭_앞으로_2026-12-15.md) | `routers/app_windows`, `mvboard_install.bring_board_forward` |
 | `kt_window.py` | KT 입력(윈도우 전용) — 계정마다 전용 크롬 창 하나를 띄우거나 다시 써서 KT 샷 화면에서 모델에 맞는 칸을 채우고 다시 읽어 비교한다. 한 번에 하나, 전체 75초. 생성 단추는 찾지도 누르지도 않는다 — [기록](status/캔버스_KT입력_2026-12-23.md) | `routers/kt` |
 | `kt_screens.py` | KT 모델 표(화면·받는 값·역할)와 화면마다 칸을 찾고 채우는 JS. 화면의 `lib/sceneKt.ts` 표와 같아야 한다. 생성 단추는 모른다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `services/kt_window`, `services/kt_submit`, `services/kt_catalog`, `routers/kt` |
+| `kt_result.py` | [KT 결과](status/KT결과_카드_2026-12-23.md) 등록·소유권 검사·부분 읽기·사용 시 원본 저장 | `routers/kt`, 공유·전송·프로젝트 배정 |
 | `kt_submit.py` | KT 이미지·영상 요청을 큐에 한 번만 등록하고 그 작업만 따라간다(기본 꺼짐). 기록 파일 이름 = 값의 지문. 모르면 다시 누르지 않는다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `routers/kt`, `routers/auth`(표식) |
 | `kt_catalog.py` | KT 의 샷 이름·모델 목록 읽기(GET 만, 로그인 없음)와 채우기 직전 재확인 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `routers/kt` |
 | `final_export.py` | 폴더 저장과 완료 탭의 대상 판정 — 종류 `final`(최종) · `shared`(공유 중·최종 아님, 보류 포함). 두 집합은 겹치지 않는다. 완료 탭의 비교·업데이트·미러는 최종만 다룬다 | `manage` |
@@ -903,6 +904,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | 파일 | 한 줄 책임 | 주 진입점 |
 |---|---|---|
 | `ThumbnailGrid.tsx`(716줄) | 생성물 카드 가상 그리드 · 마퀴/키보드 선택 · 날짜 그룹 · 빈 목록 안내(받는 중이면 '불러오는 중…' — `loading`) · 바깥 끌기 선택 끄기(`selectLocked`) · 폴더 창을 연 카드 표시(`openedFromId`) · 캔버스 '생성 결과' 창용 선택 기능(안 주면 종전 그대로): 카드 위 칸(`cellHeader`)·'마지막으로 본' 지정(`lastViewedId`)·흐림(`dimIds`)·폴더 표 표시만(`showFolder`)·이동과 함께 기준 카드 지정(`resolveScrollRequest.focus`) · 선택을 푼 Esc 는 `keyHandled` 로 표시 | `ThumbnailGrid` |
+| `KtResultMark.tsx` | 캔버스·워크스페이스의 KT 마크, 저장 중과 오류 | `KtResultMark` |
 | `GenerationCard.tsx`(779줄) | 카드 1장(그리드/리스트 두 모드) · 호버 영상 · 드래그 · 폴더 이름표(`onOpenFolder` 를 받았을 때만 — 카드 아래 변 가운데에 붙인 표·이름만·반투명, 소스·상태 배지는 그 위에 한 묶음 `.card-bottom`. `showFolder` 만 받으면 누를 수 없는 표시 `.card-folder.static`) · 고른 폴더 밖 흐림(`dimmed` → `.folder-dim`) · 폴더 창 안의 '방금 누른 카드' 표시(`openedHere` — 같은 자리·같은 모양에 글자·테두리만 라임, 카드 테두리는 안 건드림) | `GenerationCard`(memo) — 캔버스의 `scene/cards/GenerationCard.tsx` 와 이름만 같은 별개 파일(§5-b) |
 | `MediaThumbnail.tsx`(157줄) | 영상 포스터/이미지/포스터 없는 영상 3분기 통합 표현 | `MediaThumbnail`(10곳 재사용) |
 | `LibraryToolbar.tsx`(약 335줄) | 타입 필터·검토 필터·크기 슬라이더·리스트/그리드 토글·태그 패널 · 폴더 묶음 보기 전환(`folderCards` — [모음 \| 전체]·'컷 N · M건', 받았을 때만) · 사이드바 끝선 손잡이(`SidebarEdgeToggle` — 폴더 창·생성 결과 창 안의 도구 줄은 `showFilterToggle:false`) | `LibraryToolbar` |
@@ -1435,6 +1437,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `synchronizedVideos.ts` | 브라우저 | 비교 영상 재생·탐색 동기화 바인더 |
 | `commentPip.ts` | 브라우저 | 코멘트 창 '창 밖으로'(Jay 2026-11-10) — 크롬 떠 있는 작은 창(Document PiP)을 열고 앱 스타일을 옮긴다 · 문서에 창 하나를 묶음(`gen`·`asset`)이 쥐고 새 패널이 이어받는다(Assets 파일 전환) · '띄워서 보기' 기억(`ch.cmt.pip`) · 안전한 주소만. 그리기는 `common/CommentPanel`(createPortal) |
 | `popupWindows.ts` | 브라우저 | 임베드 창(에셋·관리) `window.open()`·재활성화 · 앱(앱 창·별도 창)을 떠났다 앱 창으로 돌아오면 허브에 별도 창 올리기(`/api/app-windows/raise`) · 떠 있는 캔버스 창의 신호·창 메모리 주고받기·닫힌 뒤 저장본을 다시 읽고 돌려주기 |
+| `ktResult.ts` | 브라우저 | KT 결과 저장과 상태 공유, 생성 요청의 미디어 주소 교체 |
 | `ktApi.ts` | 브라우저 | KT 입력 요청 — 카드에 보이는 그림을 읽어 값과 함께 `/api/app-windows/kt-fill` 로 보낸다(옛 허브에는 안 보냄). KT 샷·모델 목록 읽기와 30초 기억, 생성 큐 등록과 상태 묻기 |
 | `historyGraphLayout.ts` | 순수 | 계보 보드 노드 배치·간선·하이라이트 추적 |
 | `useHistoryBoardState.ts` | 훅 | 계보 보드 상태(App.tsx 추출) |
