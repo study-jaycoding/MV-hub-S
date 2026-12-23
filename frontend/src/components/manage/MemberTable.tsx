@@ -1,3 +1,4 @@
+import { DateField } from "./DateField";
 import { UsageBasis } from "../common/UsageBasis";
 import { CreditInput } from "./CreditInput";
 import { CreditGridBar, CreditGridCell, useCreditGrid, type CreditChange, type CreditGrid } from "./useCreditGrid";
@@ -1694,7 +1695,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   };
   const topupEditorRow = (draft: DraftTopup, label: string) => (
     <tr key={`editor-${draft.id}`} className="mtable-topup-row" aria-label={label}>
-      <td><input type="date" aria-label="추가 크레딧 날짜" disabled={creditBusy} value={draft.day} onChange={(event) => setTopup({ ...draft, day: event.target.value })} /></td>
+      <td><DateField aria-label="추가 크레딧 날짜" disabled={creditBusy} value={draft.day} onValue={(day) => setTopup({ ...draft, day })} /></td>
       <td><span className="mtable-chip mtable-charge-kind emergency">추가 크레딧</span></td>
       <td>{topupUseSelect(draft)}</td>
       <td>
@@ -2384,8 +2385,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                         ) : (
                           <PillSelect className={`mtable-status-${draft.form.status || "active"}`} aria-label={`${project.name} 상태`} value={draft.form.status || "active"} disabled={!canPlan || busy} onChange={(event) => commitPlanning(project, { status: event.target.value })}>{PROJECT_STATUS_OPTIONS.map((option) => <option className={`mtable-status-${option.value}`} key={option.value} value={option.value}>{option.label}</option>)}</PillSelect>
                         )}</td>
-                        <td><input type="date" className={draft.form.start_date ? undefined : "mtable-date-empty"} aria-label={`${project.name} 시작일`} value={draft.form.start_date || ""} disabled={!canPlan || busy} onChange={(event) => commitPlanning(project, { start_date: event.target.value || null })} /></td>
-                        <td><input type="date" className={draft.form.due_date ? undefined : "mtable-date-empty"} aria-label={`${project.name} 종료일`} value={draft.form.due_date || ""} disabled={!canPlan || busy} onChange={(event) => commitPlanning(project, { due_date: event.target.value || null })} /></td>
+                        <td><DateField clearable className={draft.form.start_date ? undefined : "mtable-date-empty"} aria-label={`${project.name} 시작일`} value={draft.form.start_date || ""} disabled={!canPlan || busy} onValue={(next) => commitPlanning(project, { start_date: next || null })} /></td>
+                        <td><DateField clearable className={draft.form.due_date ? undefined : "mtable-date-empty"} aria-label={`${project.name} 종료일`} value={draft.form.due_date || ""} disabled={!canPlan || busy} onValue={(next) => commitPlanning(project, { due_date: next || null })} /></td>
                         {managed ? <>
                           {/* 서브스페이스 서브 표와 같은 값(§16 후속): 다음 할당일 = 수동 칩 / Next 날짜 · 남은 크레딧(보고 잔액) / 할당 크레딧(정기) */}
                           <td title={byConsole}>{!cl ? "—" : !cl.auto ? <span className="wc-chip">수동</span>
@@ -2671,8 +2672,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                             {TOPUP_DAY_OPTIONS.map((day) => <option key={day} value={day}>매월 {day}일</option>)}
                           </PillSelect>
                         ) : (
-                          <input type="date" aria-label="충전일" title={recurring.period === "week" ? "매주 이 요일" : "이날부터 매일"} value={data.credit.plan.recurring_anchor ?? ""} disabled={recurring.lock}
-                            onChange={(event) => { if (event.target.value) saveRecurring({ date: event.target.value }, `충전일 ${event.target.value}`); }} />
+                          <DateField aria-label="충전일" title={recurring.period === "week" ? "매주 이 요일" : "이날부터 매일"} value={data.credit.plan.recurring_anchor ?? ""} disabled={recurring.lock}
+                            onValue={(date) => { if (date) saveRecurring({ date }, `충전일 ${date}`); }} />
                         )}
                       </div>
                     </td>

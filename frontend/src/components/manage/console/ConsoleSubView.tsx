@@ -1,3 +1,4 @@
+import { DateField } from "../DateField";
 import { creditText } from "../../../lib/creditInput";
 import { UsageBasis } from "../../common/UsageBasis";
 // 그룹·크레딧·참가자의 손 편집과 힉스필드 맞춤은 충돌 처리 방식이 다르다.
@@ -236,7 +237,7 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
         <p className="wc-hint">{hint}</p>
         {adding ? (
           <>
-            <label>날짜<input id="wc-add-day" type="date" value={addDay} readOnly={busy} onChange={(e) => setAddDay(e.target.value)} /></label>
+            <label>날짜<DateField id="wc-add-day" value={addDay} readOnly={busy} onValue={setAddDay} /></label>
             <label>크레딧<CreditInput id="wc-add-credits" value={addText} readOnly={busy} onValue={(raw) => setAddText(formatThousands(raw))} padTitle="추가 크레딧" placeholder="예: 8,000"
               onEnter={() => void save()} /></label>
             <label>메모<input id="wc-add-note" value={note} readOnly={busy} onChange={(e) => setNote(e.target.value)} placeholder="선택" /></label>
@@ -253,7 +254,7 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
                     ))}
                   </span>
                 ) : null}
-                <input id="wc-recurring-day" type="date" min={today} value={date} readOnly={busy} onChange={(e) => { setDate(e.target.value); setDateTouched(true); }} />
+                <DateField repickable id="wc-recurring-day" min={today} value={date} readOnly={busy} onValue={(next) => { setDate(next); setDateTouched(true); }} />
               </span>
             </label>
             <label>크레딧 / {unit}<CreditInput id="wc-recurring" decimals value={text} readOnly={busy} onValue={(raw) => setText(formatDecimal(raw))} padTitle="정기 크레딧"

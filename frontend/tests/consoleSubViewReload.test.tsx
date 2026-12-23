@@ -86,6 +86,20 @@ it("다시 읽어도 열린 크레딧 창의 기준은 연 순간의 설정 그�
   expect("recurring_anchor" in body).toBe(false);
 });
 
+it("충전일 칸은 처음부터 오늘을 보이지만, 달력에서 오늘을 고르면 충전일을 오늘로 바꾼다", async () => {
+  await render(0); // 다음 충전일은 12월 1일
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === "크레딧")!.click(); });
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>("button.wc-btn")].find((b) => b.textContent?.includes("크레딧"))!.click(); });
+  const day = host.querySelector<HTMLInputElement>("#wc-recurring-day")!;
+  expect(day.value).toBe("2026-11-03");
+  await act(async () => { day.click(); });
+  await act(async () => { document.querySelector<HTMLButtonElement>('.date-pop [aria-label="2026-11-3"]')!.click(); });
+  await act(async () => { host.querySelector<HTMLButtonElement>(".wc-dialog button.pri")!.click(); });
+  await settle();
+  const body = mocks.saveCreditPlan.mock.calls[0][1] as Record<string, unknown>;
+  expect(body.topup_day).toBe(3);
+});
+
 // 23회차(조작 규칙 50, Codex 전수 검토): 저장과 뒤의 다시 읽기를 한 try 로 묶어, 저장은 됐는데 다시 읽기만 실패해도 "저장하지 못했습니다"가
 //  뜨고 창이 열린 채 남았다 — 거기서 다시 저장하면 추가 크레딧이 새 id 로 한 번 더 기록된다(병합 창이 둘 다 살린다).
 it("추가 크레딧 — 응답만 끊긴 뒤 다시 저장해도 같은 id 를 보내 한 건으로 남는다", async () => {

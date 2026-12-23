@@ -1,5 +1,6 @@
 // 메인 화면 부품 — 힉스필드 엔터프라이즈 화면과 같은 틀(Jay 2026-09-29): 크레딧 풀 카드 + 서브 워크스페이스 표.
 // 풀: 할당됨(추정) = 사용(우리 기록 전체) + 미사용(서브 잔액 합), 할당 가능 = 메인 잔액. 힉스필드는 과거 할당 총액을 주지 않는다.
+import { DateField } from "../DateField";
 import { creditText } from "../../../lib/creditInput";
 import { useModalFocus } from "../../../lib/keyGate";
 import { useEscapeClose } from "../../../lib/useEscapeClose";
@@ -78,7 +79,7 @@ function AllocBaseDialog({ base, today, onClose, onSaved }: { base: number | nul
       <div ref={dialogRef} className="wc-dialog" role="dialog" aria-label="할당된 크레딧 기준값">
         <h3>할당된 크레딧 · 힉스필드 값</h3>
         <p>힉스필드 엔터프라이즈 화면의 'Allocated credits' 를 그 날짜와 함께 적습니다. 그 뒤로는 여기 기록한 추가 크레딧과 지나간 자동 정기 크레딧이 더해지고, 사용 = 할당 − 서브 잔액 합으로 계산됩니다.</p>
-        <label>기준 날짜<input id="wc-alloc-day" type="date" max={today} value={day} readOnly={busy} onChange={(e) => setDay(e.target.value)} /></label>
+        <label>기준 날짜<DateField id="wc-alloc-day" max={today} value={day} readOnly={busy} onValue={setDay} /></label>
         <label>할당된 크레딧<CreditInput id="wc-alloc" decimals value={text} readOnly={busy} onValue={(raw) => setText(formatDecimal(raw))} padTitle="할당된 크레딧" placeholder="예: 189,424"
           onEnter={() => { if (valid && !busy) void submit(value); }} /></label>
         {error ? <div className="wc-error">{error}</div> : null}

@@ -1,6 +1,7 @@
 // 테이블 뷰 — Notion 데이터베이스식. 시퀀스·마감·설명만 인라인 편집, 컷 셀은 생성물 드롭 타깃.
 // 드래그 핸들(⠿)로 순서 변경(줄 선택·삭제는 2026-11-05 뺐다 — Jay B안). 격자선으로 표 가독성.
 // 생성자는 실제 생성자(연결 컷 파생)만 — 수동 담당 배정 개념은 폐기됨(2026-08-21).
+import { DateField } from "./DateField";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { fmtElapsed } from "../../lib/format";
 import { formatCredits, roundCredits } from "../../lib/formatCredits";
@@ -304,20 +305,12 @@ export function TableView(props: WorkViewProps) {
                 <td>
                   {/* 마감일 — 직접 넣은 값 우선, 없으면 연결 생성물의 최종 생성일 자동 표시.
                       아래에 시작~끝(생성일 범위) 기간을 함께 보여 시퀀스 진행 폭을 파악. */}
-                  <input
+                  <DateField
                     className="work-cell-in"
-                    type="date"
+                    clearable={Boolean(t.due_date)}
                     value={t.due_date || t.derived_due || ""}
                     disabled={locked}
-                    // 달력 아이콘은 숨겼다(날짜·아래 기간 오른쪽 끝 맞춤) — 날짜를 누르면 달력을 연다
-                    onClick={(e) => {
-                      try {
-                        e.currentTarget.showPicker?.();
-                      } catch {
-                        // 사용자 동작이 아닌 호출 등으로 막히면 입력칸 그대로 쓴다
-                      }
-                    }}
-                    onChange={(e) => onPatch(t.id, { due_date: e.target.value })}
+                    onValue={(due_date) => onPatch(t.id, { due_date })}
                   />
                   {t.derived_start && t.derived_due && (
                     <div className="work-period" title="연결 생성물의 생성일 범위">
@@ -343,12 +336,12 @@ export function TableView(props: WorkViewProps) {
                       </div>
                       <div>
                         <span className="work-mobile-detail-label">생성기간</span>
-                        <input
+                        <DateField
                           className="work-cell-in"
-                          type="date"
+                          clearable={Boolean(t.due_date)}
                           value={t.due_date || t.derived_due || ""}
                           disabled={locked}
-                          onChange={(e) => onPatch(t.id, { due_date: e.target.value })}
+                          onValue={(due_date) => onPatch(t.id, { due_date })}
                         />
                         {t.derived_start && t.derived_due && (
                           <div className="work-period" title="연결 생성물의 생성일 범위">

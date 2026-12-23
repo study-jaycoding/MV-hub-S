@@ -64,8 +64,6 @@
   padding: 7px 9px;
   color-scheme: dark; /* date 입력의 달력 아이콘·팝업을 다크로(안 보이던 문제) */
 }
-/* date 입력의 달력 아이콘을 밝게(다크 배경에서 안 보이던 문제) — 클릭 영역 확보 */
-.manage-field input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(0.8); cursor: pointer; }
 .manage-field input:focus, .manage-field select:focus { outline: none; border-color: var(--accent); }
 .manage-budget-limit {
   flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(72px, 1fr) auto auto;
@@ -97,33 +95,14 @@
 .manage-date-button:hover,
 .manage-date-button.on { border-color: var(--accent); }
 .project-range-popover {
-  position: absolute; z-index: 320; top: calc(100% + 7px); right: 0; width: min(280px, 78vw);
-  padding: 10px; border: 1px solid rgba(255,255,255,.12); border-radius: 14px;
-  background: #17191b; box-shadow: 0 18px 48px rgba(0,0,0,.7);
+  position: absolute; z-index: 320; top: calc(100% + 7px); right: 0; width: 255px; box-sizing: border-box; overflow: hidden;
+  border: 1px solid rgba(255,255,255,.11); border-radius: 16px; background: #17191b; box-shadow: 0 16px 45px rgba(0,0,0,.7);
 }
-.project-range-popover header { display: grid; grid-template-columns: 30px 1fr 30px; align-items: center; }
-.project-range-popover header strong { text-align: center; font-size: 12px; }
-.project-range-popover header button {
-  width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%;
-  background: transparent; color: var(--muted); font-size: 17px; cursor: pointer;
-}
-.project-range-popover header button:hover { background: rgba(255,255,255,.07); color: var(--text); }
-.project-range-popover > p { margin: 4px 0 7px; color: var(--muted); font-size: 10px; text-align: center; }
-.project-range-weekdays,
-.project-range-days { display: grid; grid-template-columns: repeat(7, 1fr); }
-.project-range-weekdays span { padding: 5px 0; color: var(--muted); font-size: 9px; text-align: center; }
-.project-range-days button {
-  position: relative; min-height: 31px; padding: 0; border: 0; border-radius: 0;
-  background: transparent; color: var(--text); font: inherit; font-size: 10px; font-weight: 700; cursor: pointer;
-}
-.project-range-days button:hover { background: rgba(190,255,50,.14); border-radius: 8px; }
-.project-range-days button.outside { color: rgba(255,255,255,.22); }
-.project-range-days button.in-range { background: rgba(190,255,50,.14); }
-.project-range-days button.range-start,
-.project-range-days button.range-end { border-radius: 8px; background: var(--accent); color: #15200a; }
+.project-range-popover p { margin: 4px 0 7px; color: var(--muted); font-size: 10px; text-align: center; }
+.project-range-popover .usage-calendar-days button.range-end { background: var(--accent); color: #15200a; } /* 끝날도 고른 날이다 */
 .project-range-popover footer {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: 9px;
+  padding: 8px 12px 10px; border-top: 1px solid var(--border); color: var(--muted); font-size: 9px;
 }
 .project-range-popover footer button {
   border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 9px; cursor: pointer;
@@ -595,10 +574,9 @@ button.work-cut-more:hover, button.work-cut-more:focus-visible { color: var(--ac
 .work-calc { font-size: 12px; color: var(--text); opacity: .82; white-space: nowrap; }
 .work-calc small { font-size: 10px; color: var(--muted); margin-right: 5px; font-weight: 500; }
 /* 표 칸 정리(2026-11-05 Jay A안) — 미리보기 없는 컷 글('미공유 N개' 등)은 썸네일 줄 아래 작은 줄로 옮겨 생성물 칸을 줄인다
-   (빌드 CSS 측정: 설명 칸 72px → 146px). 생성기간 날짜는 달력 아이콘을 숨겨 아래 회색 기간과 오른쪽 끝을 맞춘다(누르면 달력).
+   (빌드 CSS 측정: 설명 칸 72px → 146px). 생성기간 날짜는 달력 아이콘을 숨겨(date-field.css) 아래 회색 기간과 오른쪽 끝을 맞춘다(누르면 달력).
    설명 칸의 '설명' 안내 글씨는 투명하게 — placeholder 속성은 라벨 없는 칸의 보조 기술 이름이라 남긴다. */
 .work-cut-privates { display: flex; flex-wrap: wrap; gap: 0 8px; margin-top: 3px; }
-.work-table td:nth-child(11) .work-cell-in::-webkit-calendar-picker-indicator { display: none; }
 .work-desc .work-cell-in::placeholder { color: transparent; }
 
 /* 좁은 창에서는 핵심 열을 한 화면에 유지하고, 나머지 정보는 행 상세로 보존한다. */
@@ -1301,9 +1279,7 @@ table.dash-tree td.c { text-align: center; }
 .usage-calendar-days button.range-end:not(.range-start) { box-shadow: inset 0 0 0 1px rgba(190,255,50,.5); }
 .usage-calendar-days button.selected:not(.range-start) { color: var(--accent); }
 .usage-calendar-days button.today:not(.range-start) { background: rgba(255,255,255,.15); }
-.usage-calendar-days button.future,
 .usage-calendar-days button:disabled { color: rgba(255,255,255,.22); cursor: default; }
-.usage-calendar-days button.future:hover,
 .usage-calendar-days button:disabled:hover { background: transparent; }
 .usage-month-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding-top: 8px; }
 .usage-month-grid button {
@@ -1871,13 +1847,6 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 .mtable-project-table td select:focus { border-color: var(--accent); background: #111315; outline: 0; }
 .mtable-project-table td input:disabled,
 .mtable-project-table td select:disabled { color: #aeb3bd; cursor: default; opacity: .8; }
-.mtable-project-table input[type="date"], .mtable-topup-row input[type="date"] { padding-right: 4px; }
-.mtable-project-table input[type="date"]::-webkit-calendar-picker-indicator,
-.mtable-topup-row input[type="date"]::-webkit-calendar-picker-indicator {
-  width: 18px; height: 18px; margin: 0; padding: 1px; filter: invert(1) brightness(2); opacity: 1; cursor: pointer;
-}
-.mtable-project-table input[type="date"]:disabled::-webkit-calendar-picker-indicator,
-.mtable-topup-row input[type="date"]:disabled::-webkit-calendar-picker-indicator { cursor: default; opacity: .7; }
 /* 상태 색 = 서브스페이스 상태 알약(.wc-status)과 같게 — 활성 초록 · 비활성 분홍 · 완료 노랑(§15 서브스페이스 우선) */
 /* 검사에 걸려 저장을 미룬 줄 — 고치면 바로 저장된다 */
 .mtable-project-table tr.mtable-invalid input { border-color: #f06a5a; }
@@ -2031,7 +2000,6 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 /* color-scheme: dark 가 이미 아이콘을 흰색으로 그린다 — filter: invert 를 더하면 다시 검게 뒤집힌다(09-29 실측). */
 .wc-dialog > label input { box-sizing: border-box; height: 36px; text-align: right; color-scheme: dark; }
 .wc-dialog > label input[type="date"]::-webkit-datetime-edit { text-align: right; }
-.wc-dialog > label input[type="date"]::-webkit-calendar-picker-indicator { width: 18px; height: 18px; margin-left: 8px; padding: 0; opacity: 1; cursor: pointer; }
 /* 크레딧 달력(서브스페이스 메인) — 구글 달력식 월간 격자. 정기=라임(예정), 추가=노랑(기록) */
 .wc-cal-nav { display: flex; align-items: center; gap: 8px; }
 .wc-cal-nav strong { min-width: 84px; text-align: center; font-size: 13px; }
