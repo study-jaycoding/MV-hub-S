@@ -58,7 +58,7 @@ def enabled() -> bool:
 
 def folder(account: str) -> Path:
     # KT 창 프로필 옆 — 이 PC 의 다른 설치본이 누른 것도 함께 막는다. DB 백업에는 들어가지 않는다(옮길 자료가 아니다)
-    owner = hashlib.sha256(account.encode("utf-8")).hexdigest()[:16]
+    owner = hashlib.sha256(account.strip().lower().encode("utf-8")).hexdigest()[:16]
     return clean_feed_window.profile_dir("any").parent.parent / "kt" / "attempts" / owner
 
 

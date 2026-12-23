@@ -299,6 +299,26 @@ it("F7 retries on feature discovery and visibility only until successful", async
   } finally { stop(); }
 });
 
+it("keeps asking about an accepted request while its card is closed, and stops when it is done", async () => {
+  const { watchKtAttempts, ktAttempts } = await import("../src/lib/ktApi");
+  setHubFeatures(["kt_result_v1"]);
+  vi.useFakeTimers();
+  const item = { scene_id: "closed", card_id: "card", id: "later", state: "accepted" };
+  const request = vi.fn().mockResolvedValueOnce(Response.json([item])).mockResolvedValueOnce(Response.json({ id: "later", state: "accepted" }))
+    .mockImplementation(async () => Response.json({ id: "later", state: "done", gen_ids: ["z"] }));
+  vi.stubGlobal("fetch", request);
+  const stop = watchKtAttempts();
+  try {
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(ktAttempts("closed", "card")?.[0]?.state).toBe("accepted");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(ktAttempts("closed", "card")?.[0]?.gen_ids).toEqual(["z"]);
+    const asked = request.mock.calls.filter(call => String(call[0]).endsWith("later")).length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(request.mock.calls.filter(call => String(call[0]).endsWith("later"))).toHaveLength(asked);
+  } finally { stop(); vi.useRealTimers(); }
+});
+
 it("F9 reconnect drops only remote saving state", async () => {
   const { ktSaveProgress, clearRemoteKtSaving, resetKtResults } = await import("../src/lib/ktResult");
   const { KtResultMark } = await import("../src/components/KtResultMark");

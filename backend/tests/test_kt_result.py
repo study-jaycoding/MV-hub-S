@@ -398,13 +398,19 @@ def test_reference_and_frozen_command_refuse_kt_paths(result, field):
         require_public_command({"command_kind": "publish_bundle", "parameters": {"item": {"references": [{field: unsafe}]}}})
 
 
+def test_email_case_is_the_same_account(monkeypatch, tmp_path):
+    from app.services import clean_feed_window
+    monkeypatch.setattr(clean_feed_window, "profile_dir", lambda _: tmp_path / "a" / "b")
+    assert kt_submit.folder("Me@Example.com ") == kt_submit.folder("me@example.com") != kt_submit.folder("you@example.com")
+
+
 def test_review_text_is_not_media(result):
     from app.repo._common import require_saved_media
     url = kt_window.KT_ORIGIN + "/projects/1"
     path = ROOT + "kt-results/" + "c" * 64
     require_saved_media(dict(prompt=url, display_prompt=path, comments=[{"text": url}], tags=[path],
                              params={"shot_name": url, "caption": path, "medias": [{"url": "see " + path}]}))
-    for value in (url, path, path + "?w=256"):
+    for value in (url, path, path + "?w=256", "http://127.0.0.1:8010" + path):
         with pytest.raises(ValueError, match="KT에만"):
             require_saved_media({"params": {"input_images": [value]}})
         with pytest.raises(ValueError, match="KT에만"):

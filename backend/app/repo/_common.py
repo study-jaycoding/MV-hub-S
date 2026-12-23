@@ -141,7 +141,7 @@ def require_saved_media(value, *, media=True):
     """직접 받은 경로와 중첩된 미디어 값만 본다. 프롬프트·댓글·태그는 사람이 쓴 글이다."""
     if isinstance(value, str) and media:
         from ..services import kt_window
-        path = value.strip()
+        path = re.sub(r"^https?://[^/]+(?=" + KT_RESULT_PREFIX + ")", "", value.strip())  # 허브 주소까지 붙은 것도 같은 값이다
         if (not re.search(r"\s", path) and
                 (path.startswith(KT_RESULT_PREFIX) or path == kt_window.KT_ORIGIN
                  or path.startswith(kt_window.KT_ORIGIN + "/"))):
