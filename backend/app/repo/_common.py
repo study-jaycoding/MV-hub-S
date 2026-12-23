@@ -142,11 +142,10 @@ def require_saved_media(value, *, media=True):
     """직접 받은 경로와 중첩된 미디어 값만 본다. 프롬프트·댓글·태그는 사람이 쓴 글이다."""
     if isinstance(value, str) and media:
         from ..services import kt_window
-        path = value.strip()
-        prose = re.search(r"\s", path)
+        path = value
         while (plain := unquote(path)) != path:  # 다른 주소에 싸이거나 인코딩된 것도 같은 값이다
             path = plain
-        if not prose and (KT_RESULT_PREFIX in path.lower() or kt_window.KT_ORIGIN.lower() in path.lower()):
+        if KT_RESULT_PREFIX in path.lower() or kt_window.KT_ORIGIN.lower() in path.lower():
             raise UnsavedKtResult()
     elif isinstance(value, dict):
         for field, item in value.items():
