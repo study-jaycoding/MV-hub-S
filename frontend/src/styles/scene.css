@@ -1268,7 +1268,7 @@
   border: 2px solid rgba(255,255,255,.35);
   border-top-color: var(--accent);
   border-radius: 50%;
-  animation: kt-saving-spin 800ms linear infinite;
+  animation: kt-saving-spin 1s steps(12) infinite; /* 끝없이 도는 것은 steps() — 쉬는 동안 CPU(tests/idleCssAnimations) */
 }
 @keyframes kt-saving-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {

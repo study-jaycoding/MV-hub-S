@@ -188,6 +188,8 @@ class FolderShareProxyAndPinTests(unittest.TestCase):
         ), mock.patch.object(publish, "current_account", return_value={"creator_uid": "u_me"}), mock.patch.object(
             publish._proxy, "proxying", return_value=True
         ), mock.patch.object(publish, "publish_bundle_to_server", side_effect=fake_bundle), mock.patch.object(
+            publish.kt_result, "ensure_saved"
+        ), mock.patch.object(
             publish, "publish_to_shared"
         ) as local_publish:
             out = publish.publish_folder_to_shared(

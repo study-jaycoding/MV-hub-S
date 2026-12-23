@@ -22,7 +22,7 @@ from PIL import Image
 
 from .. import active_account, config, db, repo
 from ..deps import account_actor_uid, assert_account_current, current_account, expected_account_differs, realtime_scope
-from ..repo import asset_sync, generations
+from ..repo import asset_sync, generations, identity
 from ..ws import manager
 from . import kt_catalog, kt_submit, kt_window, media_cache, mp4_picture, shared_connection, thumbs, release_update
 from ..repo._common import KT_RESULT_PREFIX as PREFIX
@@ -302,7 +302,7 @@ def _save(request, key, gid):
             with active_account.transition_lock, db.share_operation_write(), db.get_connection() as conn:
                 _owner(request)
                 conn.execute("BEGIN IMMEDIATE")
-                generations.adopt_kt_results(conn, uid)
+                identity.adopt_kt_results(conn, uid)
             row, source = _resolve(request, key)
         scope = realtime_scope(current_account(request))
         message = {"type": "kt_result_save", "generation_id": gid, "key": key}
