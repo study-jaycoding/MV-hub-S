@@ -1360,8 +1360,8 @@ export function WorkspaceUsageDashboard({
                   : mine ? "요약 · 모델 · 프로젝트 · 내려받기가 모두 이 기간입니다."
                     : `요약 · 멤버 · 모델 · 프로젝트 · 내려받기가 모두 이 기간입니다.${cycle ? ` 크레딧 풀과 그룹별 한도는 충전 기간(${dayRange(cycle.from, cycle.to)}) 그대로입니다.` : ""}`}</span>
               </div>
-              {trendTop ? <div className="uv-plot-head">{trendTop.kind === "balance" ? "워크스페이스 잔액" : selectedWorker ? `${personName} 누적 사용` : "그룹 누적 사용"}</div> : null}
               <UsageTrendChart rows={displayedTrend} unit={chartPeriodUnit} metric={chartMetric} top={trendTop}
+                title={trendTop?.kind === "balance" ? "워크스페이스 잔액" : selectedWorker ? `${personName} 누적 사용` : "그룹 누적 사용"}
                 chargeDays={chargeDays} today={today} message={chartMessage} />
             </div>
           </div>

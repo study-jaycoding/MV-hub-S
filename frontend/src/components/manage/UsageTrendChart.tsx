@@ -1,6 +1,7 @@
 // 사용량 추이 — 위: 잔액 선(전체) 또는 누적 사용(그룹·사람), 아래: 쓴 크레딧 막대. 두 그래프가 같은 날짜 축을 쓴다(Jay 2026-12-22 시안).
 import { type KeyboardEvent, type MouseEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { balanceTip, type BalancePoint, chartScaleMax, type CreditTopup, dayDiff, type Depletion, shortDay } from "../../lib/creditPlan";
+import { balanceRises, type ChartLabel, type LabelBox, placeLabels, sampleLine } from "../../lib/chartLabels";
 import { formatCredits, roundCredits } from "../../lib/formatCredits";
 import { averageCredits, formatUsageTrendBucket, type UsagePeriodUnit, type UsageTrendRowLike } from "../../lib/usagePeriod";
 
@@ -9,12 +10,16 @@ export type TrendTop =
   | { kind: "sum"; sums: Map<string, number>; /** 한도 기간의 첫날들 */ starts: Set<string>; limit: number | null; /** 한도·남음이 고른 사람 것이 아니라 그룹 전체 값 */ shared?: boolean; limitLabel: string; limitFrom: string; remaining: number | null };
 
 const n = (value: number) => formatCredits(roundCredits(value || 0));
+/** 그래프 위 짧은 숫자 — 100 이상만 반올림한다(작은 크레딧이 0 으로 보이지 않게) */
+const brief = (value: number) => n(Math.abs(value) < 100 ? value : Math.round(value));
 const WEEKDAYS = "일월화수목금토";
 const weekday = (day: string) => WEEKDAYS[new Date(`${day}T00:00:00Z`).getUTCDay()];
-const LEFT = 66, RIGHT = 18, TOP = 58, TOP_H = 190, GAP = 44, BAR_H = 110;
+const LEFT = 66, RIGHT = 18, TOP = 58, TOP_H = 190, GAP = 44, BAR_H = 110, BIG_H = 440;
+type View = "both" | "top" | "use";
 
-function Ticks({ min, max, y, x2 }: { min: number; max: number; y: (value: number) => number; x2: number }) {
-  return <>{[0, 0.25, 0.5, 0.75, 1].map(ratio => min + (max - min) * ratio).map(value => (
+function Ticks({ min, max, y, x2, big }: { min: number; max: number; y: (value: number) => number; x2: number; big: boolean }) {
+  const parts = big && Number.isInteger((max - min) / 8) ? 8 : 4;
+  return <>{Array.from({ length: parts + 1 }, (_, index) => min + (max - min) * index / parts).map(value => (
     <g key={value}>
       <line className="grid" x1={LEFT} x2={x2} y1={y(value)} y2={y(value)} />
       <text className="axis" x={LEFT - 10} y={y(value) + 4} textAnchor="end">{n(value)}</text>
@@ -26,12 +31,14 @@ function Pill({ x, y, width, className, children }: { x: number; y: number; widt
   return <g className={className}><rect x={x} y={y} width={width} height={20} rx={10} /><text x={x + width / 2} y={y + 14} textAnchor="middle">{children}</text></g>;
 }
 
-export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, message }: {
+export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDays, today, message }: {
   /** 빈 칸 없이 이어진 버킷(시각 단위면 시각, 아니면 날짜) */
   rows: UsageTrendRowLike[];
   unit: UsagePeriodUnit;
   metric: "credits" | "count";
   top: TrendTop | null;
+  /** 위 그래프 이름 */
+  title?: string;
   chargeDays: string[];
   today: string;
   /** 막대가 없을 때의 안내(계산 중·실패·기록 없음) */
@@ -41,6 +48,13 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
   const tipId = useId();
   const [width, setWidth] = useState(1000);
   const [hover, setHover] = useState<number | null>(null);
+  // 하나만 골라 크게 보기(Jay 2026-12-23 시안) — 위 그래프가 없는 화면은 막대뿐이라 고를 것이 없다
+  const [picked, setPicked] = useState<View>("both");
+  const view: View = top ? picked : "use";
+  const big = Boolean(top) && view !== "both";
+  const showTop = view !== "use", showBars = view !== "top";
+  const topHeight = big ? BIG_H : TOP_H;
+  const choose = (next: View) => { setPicked(next); setHover(null); };
   useLayoutEffect(() => {
     const element = wrap.current;
     if (!element) return;
@@ -67,7 +81,7 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
   const limit = top?.kind === "sum" ? top.limit : null;
   const topMin = -chartScaleMax(Math.max(0, ...points.map(point => -point.value)));
   const topMax = chartScaleMax(Math.max(0, limit ?? 0, ...points.map((point) => point.value))) || (topMin ? 0 : 1000);
-  const yTop = (value: number) => TOP + (topMax - Math.max(topMin, value)) / (topMax - topMin) * TOP_H;
+  const yTop = (value: number) => TOP + (topMax - Math.max(topMin, value)) / (topMax - topMin) * topHeight;
   const px = (day: string) => x(indexOf.get(day)!);
   // 누적은 한도 기간마다 0부터라 기간 첫날에 선을 끊는다. 잔액은 하루 넘게 확인이 없던 곳만 점선으로 잇는다.
   const segments: { day: string; value: number }[][] = [];
@@ -89,9 +103,10 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
   });
 
   // ── 아래 막대 ──
-  const barTop = top ? TOP + TOP_H + GAP : 40;
-  const barHeight = top ? BAR_H : 180;
-  const base = barTop + barHeight;
+  const barTop = !top ? 40 : showTop ? TOP + topHeight + GAP : TOP;
+  const barHeight = !top ? 180 : big ? BIG_H : BAR_H;
+  const base = showBars ? barTop + barHeight : TOP + topHeight;
+  const plotTop = top ? TOP : barTop;
   const height = base + 30;
   const barMin = -chartScaleMax(Math.max(0, ...rows.map(row => -row[metric])));
   const barMax = chartScaleMax(Math.max(0, ...rows.map((row) => row[metric] || 0)), metric === "count") || (barMin ? 0 : 4);
@@ -131,17 +146,113 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
   const lineTop = last ? Math.min(...(segments[segments.length - 1] ?? []).filter((point) => px(point.day) >= px(last.day) - nowWidth - 10 - column).map((point) => yTop(point.value))) : 0;
   const nearLimit = last && limit != null && Math.abs(yTop(last.value) - yTop(limit)) < 48;
 
+  const nowBox = last ? {
+    x: Math.max(LEFT, Math.min(right - nowWidth, nearLimit ? px(last.day) + 12 : px(last.day) - nowWidth - 10)),
+    y: nearLimit ? Math.min(yTop(last.value) + 6, yTop(0) - 24) : Math.max(TOP - 22, Math.min(yTop(last.value) - 38, lineTop - 30)),
+  } : null;
+  const endY = projection && projectionEnd && last ? yTop(last.value - projection.perDay * dayDiff(last.day, projectionEnd)) : null;
+  const warnBox = endY == null ? null : { x: Math.min(px(projectionEnd!) - 63, right - 126), y: Math.min(endY + 10, yTop(0) - 24) };
+
+  // ── 그래프 위 숫자 ──
+  const labelSize = big ? 13 : 12;
+  const rises = top?.kind === "balance" ? balanceRises(points, (topMax - topMin) * 0.05) : [];
+  const high = points.reduce<(typeof points)[number] | undefined>((best, point) => (!best || point.value > best.value ? point : best), undefined);
+  const low = points.reduce<(typeof points)[number] | undefined>((best, point) => (!best || point.value < best.value ? point : best), undefined);
+  const pointLabel = (point: (typeof points)[number], below = false): ChartLabel & { point?: typeof point } => {
+    const at = px(point.day), y = yTop(point.value), up = y - 10, down = y + 10 + labelSize * 0.8;
+    const spots = [up, down].flatMap((side) => [{ x: at, y: side, anchor: "middle" as const }, { x: at + 3, y: side, anchor: "start" as const }, { x: at - 3, y: side, anchor: "end" as const }]);
+    return { key: point.day, text: brief(point.value), spots: below ? [...spots.slice(3), ...spots.slice(0, 3)] : spots, point };
+  };
+  const topLabels = !showTop ? [] : (() => {
+    const lows = new Set(rises.map((rise) => rise.from));
+    if (top?.kind === "balance" && low) lows.add(low);
+    const main = [...lows, ...rises.map((rise) => rise.to), ...(high ? [high] : [])];
+    const stride = Math.max(1, Math.ceil(80 / column));
+    const wanted = [...new Set([...main, ...(big ? points.filter((_, index) => index % stride === 0) : [])])].filter((point) => point !== last);
+    const boxes: LabelBox[] = topups.map((item) => ({ x1: item.at - 36, x2: item.at + 36, y1: 19 + item.row * 18, y2: 36 + item.row * 18 }));
+    if (nowBox) boxes.push({ x1: nowBox.x, x2: nowBox.x + nowWidth, y1: nowBox.y, y2: nowBox.y + 20 });
+    if (warnBox) boxes.push({ x1: warnBox.x, x2: warnBox.x + 126, y1: warnBox.y, y2: warnBox.y + 20 });
+    const line = segments.flatMap((segment) => sampleLine(segment.map((point) => ({ x: px(point.day), y: yTop(point.value) }))));
+    if (last && endY != null) line.push(...sampleLine([{ x: px(last.day), y: yTop(last.value) }, { x: px(projectionEnd!), y: endY }]));
+    for (const item of topups) line.push(...sampleLine([{ x: item.at, y: 36 + item.row * 18 }, { x: item.at, y: yTop(0) }]));
+    if (top?.kind === "sum" && limit != null && indexOf.has(top.limitFrom)) {
+      const at = yTop(limit);
+      boxes.push({ x1: right - 220, x2: right, y1: at - 20, y2: at });
+      line.push(...sampleLine([{ x: px(top.limitFrom) - column / 2, y: at }, { x: right, y: at }]));
+      if (last && top.remaining) boxes.push({ x1: px(last.day) - 140, x2: px(last.day) + 140, y1: (yTop(last.value) + at) / 2 - 8, y2: (yTop(last.value) + at) / 2 + 8 });
+    }
+    return placeLabels<ChartLabel & { point?: (typeof points)[number] }>([
+      ...wanted.slice(0, main.length).map((point) => pointLabel(point, lows.has(point))),
+      ...rises.map((rise) => {
+        const middle = (px(rise.from.day) + px(rise.to.day)) / 2, y = (yTop(rise.from.value) + yTop(rise.to.value)) / 2;
+        return { key: `rise-${rise.to.day}`, text: `+${brief(rise.amount)}`, spots: [{ x: middle - 13, y, anchor: "end" as const }, { x: middle + 13, y, anchor: "start" as const }] };
+      }),
+      ...wanted.slice(main.length).map((point) => pointLabel(point)),
+    ], { bounds: { x1: LEFT, y1: 16, x2: right, y2: yTop(topMin) + 2 }, boxes, line, size: labelSize });
+  })();
+  const barBoxes = !showBars ? [] : rows.flatMap((item, index) => {
+    const value = item[metric] || 0;
+    return value ? [{ item, value, index, box: { x1: x(index) - barWidth / 2, x2: x(index) + barWidth / 2, y1: value < 0 ? zero : Math.min(yBar(value), zero - 3), y2: Math.max(zero, yBar(value)) } }] : [];
+  });
+  const barLabels = placeLabels(
+    [...barBoxes].sort((a, b) => Math.abs(b.value) - Math.abs(a.value)).map(({ item, value, index, box }) => ({
+      key: item.bucket, own: box, text: column >= 60 ? n(value) : brief(value),
+      spots: [0, -5, 5].map((shift) => ({ x: x(index) + shift, y: box.y1 - 5, anchor: "middle" as const })),
+    })),
+    { bounds: { x1: LEFT - 6, y1: barTop - 16, x2: width, y2: base }, size: labelSize,
+      boxes: [...barBoxes.map(({ box }) => box), ...(big ? [] : [{ x1: LEFT, x2: LEFT + 100, y1: barTop - 26, y2: barTop - 10 }])] },
+  );
+
+  // ── 오른쪽 위 요약 ──
+  const bucketName = (bucket: string) => (daily ? shortDay(bucket) : formatUsageTrendBucket(bucket));
+  const used = barBoxes.length ? barBoxes : rows.flatMap((item) => (item[metric] ? [{ item, value: item[metric] }] : []));
+  const total = used.reduce((amount, { value }) => amount + value, 0);
+  const most = used.reduce<(typeof used)[number] | null>((best, entry) => (!best || entry.value > best.value ? entry : best), null);
+  const made = metric === "credits" ? "쓴" : "만든";
+  const summary: { name: string; value: string; hint?: string }[] = view === "use"
+    ? most ? [
+      { name: "합계", value: n(total) }, { name: `가장 많이 ${made} ${daily ? "날" : "때"}`, value: `${bucketName(most.item.bucket)} · ${n(most.value)}` },
+      ...(daily ? [{ name: `${made} 날`, value: `${used.length}일` }, { name: `${made} 날 평균`, value: n(total / used.length) }] : []), // 시각 단위는 칸이 분일 수도 있어 세지 않는다
+    ] : []
+    : last && high && low ? top?.kind === "balance" ? [
+      { name: last.day === today ? "지금 잔액" : `${shortDay(last.day)} 잔액`, value: n(last.value) },
+      { name: "가장 많을 때", value: `${shortDay(high.day)} · ${n(high.value)}` }, { name: "가장 적을 때", value: `${shortDay(low.day)} · ${n(low.value)}` },
+      ...(rises.length ? [{ name: "들어온 크레딧", value: `${rises.length}번 · +${n(rises.reduce((amount, rise) => amount + rise.amount, 0))}`, hint: "그래프에 파란 글자로 적은 큰 증가만 셉니다. 작은 증가는 빠집니다." }] : []),
+    ] : [
+      { name: last.day === today ? "지금 누적" : `${shortDay(last.day)} 누적`, value: n(last.value) },
+      { name: "가장 많을 때", value: `${shortDay(high.day)} · ${n(high.value)}` },
+    ] : [];
+  const topName = top?.kind === "sum" ? "누적 사용" : "잔액";
+  const bigButton = (next: View, name: string) => (
+    <button type="button" className="uv-big" aria-label={big ? undefined : `${name} 크게 보기`} onClick={() => choose(big ? "both" : next)}>{big ? "함께 보기" : "크게 보기"}</button>
+  );
+
   return (
+    <>
+    {top || summary.length ? (
+      <div className="uv-trend-view">
+        {top ? (
+          <div className="uv-seg" role="group" aria-label="볼 그래프">
+            {([["both", "함께"], ["top", topName], ["use", what]] as const).map(([key, name]) => (
+              <button key={key} type="button" className={view === key ? "on" : ""} aria-pressed={view === key} onClick={() => choose(key)}>{name}</button>
+            ))}
+          </div>
+        ) : null}
+        <div className="uv-trend-sum">{summary.map(({ name, value, hint }) => <span key={name} title={hint}>{name}<b>{value}</b></span>)}</div>
+      </div>
+    ) : null}
+    {top ? <div className="uv-plot-head"><span>{showTop ? title : what}</span>{bigButton("top", title)}</div> : null}
     <div className="credit-chart-wrap uv-chart" ref={wrap}>
       <svg className="credit-chart" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img"
-        aria-label={top ? `${top.kind === "balance" ? "워크스페이스 잔액" : "누적 사용"}과 ${what}` : what}>
-        {top ? <Ticks min={topMin} max={topMax} y={yTop} x2={right} /> : null}
+        aria-label={view === "use" ? what : `${top?.kind === "balance" ? "워크스페이스 잔액" : "누적 사용"}${showBars ? `과 ${what}` : ""}`}>
+        {showTop ? <Ticks min={topMin} max={topMax} y={yTop} x2={right} big={big} /> : null}
         {daily ? chargeDays.filter((day) => indexOf.has(day)).map((day) => (
           <g key={day}>
             <line className="month-line" x1={px(day) - column / 2} x2={px(day) - column / 2} y1={top ? 20 : barTop - 8} y2={base} />
             {top ? <text className="axis" x={px(day) - column / 2 + (px(day) > right - 80 ? -6 : 6)} y={13} textAnchor={px(day) > right - 80 ? "end" : "start"}>{`${shortDay(day)} 충전일`}</text> : null}
           </g>
         )) : null}
+        {showTop ? <>
         {segments.map((segment) => {
           const line = segment.map((point) => `${px(point.day).toFixed(1)},${yTop(point.value).toFixed(1)}`);
           return (
@@ -173,50 +284,56 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
             ) : null}
           </>
         ) : null}
-        {projection && projectionEnd && last ? (() => {
-          const endY = yTop(last.value - projection.perDay * dayDiff(last.day, projectionEnd));
-          return (
-            <>
-              <line className="projection" x1={px(last.day)} y1={yTop(last.value)} x2={px(projectionEnd)} y2={endY} />
-              <Pill className="pill warn" x={Math.min(px(projectionEnd) - 63, right - 126)} y={Math.min(endY + 10, yTop(0) - 24)} width={126}>{`이 속도면 ${shortDay(projection.depleteDay)} 소진`}</Pill>
-            </>
-          );
-        })() : null}
-        {last ? (
+        {projection && projectionEnd && last && endY != null && warnBox ? (
           <>
-            <circle className="dot now" cx={px(last.day)} cy={yTop(last.value)} r={5} />
-            <Pill className="pill now" width={nowWidth}
-              x={Math.max(LEFT, Math.min(right - nowWidth, nearLimit ? px(last.day) + 12 : px(last.day) - nowWidth - 10))}
-              y={nearLimit ? Math.min(yTop(last.value) + 6, yTop(0) - 24) : Math.max(TOP - 22, Math.min(yTop(last.value) - 38, lineTop - 30))}>{nowText}</Pill>
+            <line className="projection" x1={px(last.day)} y1={yTop(last.value)} x2={px(projectionEnd)} y2={endY} />
+            <Pill className="pill warn" {...warnBox} width={126}>{`이 속도면 ${shortDay(projection.depleteDay)} 소진`}</Pill>
           </>
         ) : null}
-        {top && !last ? <text className="axis" x={(LEFT + right) / 2} y={TOP + TOP_H / 2} textAnchor="middle">{top.kind === "balance" ? "이 기간에는 잔액 확인이 없습니다" : message}</text> : null}
+        {topLabels.map(({ key, text, spot, point }) => (
+          <g key={key}>
+            {point ? <circle className="uv-mark" cx={px(point.day)} cy={yTop(point.value)} r={3.5} /> : null}
+            <text className={point ? "uv-value" : "uv-value rise"} style={{ fontSize: labelSize }} x={spot.x} y={spot.y} textAnchor={spot.anchor}>{text}</text>
+          </g>
+        ))}
+        {last && nowBox ? (
+          <>
+            <circle className="dot now" cx={px(last.day)} cy={yTop(last.value)} r={5} />
+            <Pill className="pill now" width={nowWidth} {...nowBox}>{nowText}</Pill>
+          </>
+        ) : null}
+        {top && !last ? <text className="axis" x={(LEFT + right) / 2} y={TOP + topHeight / 2} textAnchor="middle">{top.kind === "balance" ? "이 기간에는 잔액 확인이 없습니다" : message}</text> : null}
+        </> : null}
 
-        <text className="uv-plot-title" x={LEFT} y={barTop - 14}>{what}</text>
-        <Ticks min={barMin} max={barMax} y={yBar} x2={right} />
+        {showBars ? <>
+        {big ? null : <text className="uv-plot-title" x={LEFT} y={barTop - 14}>{what}</text>}
+        <Ticks min={barMin} max={barMax} y={yBar} x2={right} big={big} />
         {barMin < 0 && <line className="grid" x1={LEFT} x2={right} y1={zero} y2={zero} />}
+        </> : null}
         {rows.map((item, index) => {
           const value = item[metric] || 0;
           return (
             <g key={item.bucket} data-bucket={item.bucket}>
-              {value ? <rect className={`uv-bar${index === todayIndex ? " now" : ""}`} x={x(index) - barWidth / 2} width={barWidth} rx={2.5}
+              {showBars && value ? <rect className={`uv-bar${index === todayIndex ? " now" : ""}`} x={x(index) - barWidth / 2} width={barWidth} rx={2.5}
                 y={value < 0 ? zero : Math.min(yBar(value), zero - 3)} height={Math.max(3, Math.abs(zero - yBar(value)))} /> : null}
-              {value && column >= 34 ? <text className="uv-value" x={x(index)} y={Math.min(yBar(value), zero) - 5} textAnchor="middle">{n(column >= 60 || value < 100 ? value : Math.round(value))}</text> : null}
               {showLabel(index) ? <text className={`axis${index === todayIndex ? " uv-today" : isFuture(index) ? " uv-future" : ""}`} x={x(index)} y={base + 19} textAnchor="middle">{label(index)}</text> : null}
             </g>
           );
         })}
-        {message ? <text className="axis" x={(LEFT + right) / 2} y={barTop + barHeight / 2} textAnchor="middle">{message}</text> : null}
+        {barLabels.map(({ key, text, spot }) => <text key={key} className="uv-value" style={{ fontSize: labelSize }} x={spot.x} y={spot.y} textAnchor="middle">{text}</text>)}
+        {showBars && message ? <text className="axis" x={(LEFT + right) / 2} y={barTop + barHeight / 2} textAnchor="middle">{message}</text> : null}
         {hover != null ? (
           <g className="hover">
-            <line x1={x(hover)} x2={x(hover)} y1={top ? TOP : barTop} y2={base} />
-            {hoverValue != null ? <circle cx={x(hover)} cy={yTop(hoverValue)} r={5} /> : null}
+            <line x1={x(hover)} x2={x(hover)} y1={plotTop} y2={base} />
+            {showTop && hoverValue != null ? <circle cx={x(hover)} cy={yTop(hoverValue)} r={5} /> : null}
           </g>
         ) : null}
-        <rect className="hit" x={LEFT} y={top ? TOP : barTop} width={Math.max(1, right - LEFT)} height={base - (top ? TOP : barTop)}
+        <rect className={top && !big ? "hit zoom" : "hit"} x={LEFT} y={plotTop} width={Math.max(1, right - LEFT)} height={base - plotTop}
+          onClick={(event) => { if (top && !big) choose(event.clientY - event.currentTarget.getBoundingClientRect().top < topHeight + GAP / 2 ? "top" : "use"); }}
           tabIndex={0} role="button" aria-label="좌우 화살표로 날짜별 값 보기" aria-describedby={hover != null ? tipId : undefined}
           onMouseMove={onMove} onMouseLeave={() => setHover(null)} onFocus={() => pick(todayIndex < 0 ? 0 : todayIndex)} onBlur={() => setHover(null)} onKeyDown={onKeyDown} />
       </svg>
+      {top && !big ? <div className="uv-big-at" style={{ top: barTop - 44 }}>{bigButton("use", what)}</div> : null}
       {row && (tip || !message) ? (
         <div id={tipId} className={`usage-tooltip credit-chart-tip${tipLeft > 60 ? " left" : ""}`} role="tooltip" style={{ left: `${tipLeft}%` }}>
           <strong className="usage-tooltip-title">
@@ -244,5 +361,6 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
         </div>
       ) : null}
     </div>
+    </>
   );
 }
