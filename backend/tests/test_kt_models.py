@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import time
 
 import pytest
 from PIL import Image
@@ -105,7 +106,10 @@ def test_video_models_are_filled_and_registered_once(queue, model, role, want):
     ratio = "adaptive" if role == "first_frame" else "9:16"
     spec = kt_window.KtFill(url=_url(), model=model, ratio=ratio, duration=7, resolution=SIZE.get(model, "720p"), prompt="노을\n둘째", image_role=role or "reference_image", image=_png() if role else None)
     queue.fill(spec)
-    got = _settled(queue, prompt="노을\n둘째")
+    end = time.monotonic() + 3
+    while len(_settled(queue, prompt="노을\n둘째")["files"]) != bool(role) and time.monotonic() < end:  # 화면 상태는 조금 늦게 온다
+        time.sleep(0.02)
+    got = queue.seen["state"]
     assert {key: got["values"].get(key) for key in want} == want and queue.seen["generate"] == 0
     assert [(one["name"].startswith("mvhub-"), one["size"]) for one in got["files"]] == ([(True, len(_png()))] if role else [])
     if model.startswith("kling") and role:

@@ -24,7 +24,7 @@ SEEDANCE_JS = r"""(() => {
   const file = () => area()?.querySelector('button.seedance-drop-zone')?.parentElement?.querySelector('input[type=file]')
     ?? role()?.closest('.form-group')?.querySelector('input[type=file]');
   const text = value => value.replace(/\r\n?/g, '\n');
-  const pictures = () => [...(role()?.closest('.form-group')?.querySelectorAll('img[src^="blob:"]') ?? [])];  // 넣은 이미지의 미리보기
+  const pictures = () => [...(area()?.querySelectorAll('img[src^="blob:"]') ?? [])];  // 넣은 이미지의 미리보기 — 역할 칸이 안 보여도 센다
   const picture = () => pictures().length === 1 ? pictures()[0].src : '';
   const fields = { model: '모델', ratio: '화면비', duration: '영상 길이', resolution: '해상도' };
   const named = el => (el.getAttribute('aria-label') ?? el.labels?.[0]?.textContent ?? '').trim();

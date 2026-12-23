@@ -160,6 +160,7 @@ function draw() {
     '<div contenteditable=true style="white-space:pre-wrap" aria-label="Seedance 프롬프트" data-prompt-value=""></div>' + select('ratio', '화면비', ['adaptive', '16:9']) +
     '<input type=number data-key=duration aria-label="Seedance 영상 길이">' + select('resolution', '해상도', ['480p', '720p']) +
     (mode === '11' ? '<label for=stage>생성 단계</label><select id=stage><option>draft</option><option>normal</option></select>' : '');
+  if (mode === '15') setTimeout(() => { const img = new Image(); img.src = URL.createObjectURL(new Blob(['x'])); body.querySelector('span').append(img); body.querySelector('[data-key=role]').hidden = true; }, 200);
   if (mode === '12') { body.insertAdjacentHTML('beforebegin', '<div hidden><button role=tab aria-selected=false onclick="report(`generate`)">생성</button><input type=number value=5 aria-label="Seedance 영상 길이"></div>'); }
   setTimeout(() => body.querySelector('[data-key=model]').add(new Option('dreamina-seedance-2-5-260628')), 600);  // 목록이 늦게 온다
   const prompt = body.querySelector('[contenteditable]'), shown = body.querySelector('span'), file = body.querySelector('[type=file]');
@@ -296,6 +297,8 @@ def test_failures_say_why_and_can_be_retried(fake_kt, monkeypatch):
             fake_kt.fill(fake_kt.spec(shot))
     with pytest.raises(kt_window.KtFillError, match="21:9"):
         fake_kt.fill(fake_kt.spec(ratio="21:9"))
+    with pytest.raises(kt_window.KtFillError, match="카드와 다름"):  # 글만 보내는데 그림이 붙고 역할 칸은 숨음
+        fake_kt.fill(fake_kt.spec(15, image=None))
     fake_kt.fill(fake_kt.spec())
     fake_kt.fill(fake_kt.spec(5, duration=7))  # 다른 탭으로 열렸으면 모델에 맞는 탭을 고른다
     assert _settled(fake_kt, duration="7")["duration"] == "7" and fake_kt.seen["generate"] == 0
