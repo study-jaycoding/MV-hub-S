@@ -1233,7 +1233,7 @@
 .scene-kt-face { position: relative; }
 .scene-kt-pic { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .scene-kt-words { padding: 24px 10px 48px; font-size: 12px; line-height: 1.45; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
-.scene-kt-face .scene-kt-logo { width: 56%; } /* 크기만 다르고 빈 카드·깜박임은 New 로고 규칙을 쓴다 */
+.scene-kt-face .scene-kt-logo { width: 46%; } /* New 마크와 같은 높이로 보이게(Jay 2026-12-23). 크기만 다르고 빈 카드·깜박임은 New 로고 규칙을 쓴다 */
 .scene-card-kt:not(:hover):not(.sel) .scene-genempty-logo { filter: none; } /* New·Comfy 와 같게 — 평소 라임, 올리면 회색(그 둘은 평소 GPU 판이 라임으로 그린다) */
 .scene-kt-foot {
   position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 9px 8px; font-size: 12px; font-weight: 700; line-height: 1.35;
@@ -1255,7 +1255,7 @@
 .scene-kt-state.failed { background: linear-gradient(150deg, rgba(74, 16, 22, 0.96), rgba(26, 8, 11, 0.96)); color: #f2b3b3; }
 .scene-kt-state.failed b { color: #ff9a9a; }
 .scene-kt-state.failed .mark { border-color: #ff5b5b; color: #ff5b5b; }
-.scene-kt-open { padding: 3px 12px; border-radius: 999px; border: 1px solid var(--border2); background: rgba(0, 0, 0, 0.35); color: var(--text); font-size: 12px; font-weight: 700; }
+.scene-kt-open { text-decoration: none; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--border2); background: rgba(0, 0, 0, 0.35); color: var(--text); font-size: 12px; font-weight: 700; }
 .scene-kt-open:disabled { opacity: 0.55; cursor: default; }
 .scene-kt-below { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 15; display: flex; flex-direction: column; align-items: center; gap: 10px; cursor: default; }
 .scene-kt-below > .scene-cardgen-bar { position: static; transform: none; }
@@ -1287,7 +1287,7 @@
 .scene-kt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; padding: 16px; overflow-y: auto; }
 .scene-varwin > .scene-kt-grid { flex: 0 1 auto; min-height: 0; }
 .scene-kt-result { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.scene-kt-tile { position: relative; width: 100%; aspect-ratio: 200 / 154; border: 1px solid var(--border2); border-radius: 10px; background: #0c0d10; overflow: hidden; }
+.scene-kt-tile { position: relative; width: 100%; aspect-ratio: 180 / 150; border: 1px solid var(--border2); border-radius: 10px; background: #0c0d10; overflow: hidden; }
 .scene-comfynode-pop {
   width: 0; min-width: 100%; box-sizing: border-box;
   background: #121317; border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6); padding: 6px 8px 8px;

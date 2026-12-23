@@ -18,6 +18,7 @@ from PIL import Image
 
 from app import mutation_notify
 from app.deps import expected_account_differs
+from app import active_account
 from app.routers import _proxy
 from app.routers import kt as router_mod
 from app.services import clean_feed_window, kt_window, request_guards
@@ -44,12 +45,22 @@ def api(monkeypatch):
     monkeypatch.setattr(request_guards, "local_machine_hosts", lambda: frozenset({"127.0.0.1", "::1", "localhost"}))
     app = FastAPI()
     app.include_router(router_mod.router)
+    between = []  # 인증한 뒤 본문을 다 받기 전에 일어나는 일
 
-    def post(spec=SPEC, headers=ACCOUNT, client="127.0.0.1", image=None):
+    @app.middleware("http")
+    async def authenticated(request, call_next):
+        request.state.account_epoch = active_account.account_epoch()
+        [happen() for happen in between]
+        return await call_next(request)
+
+    def post(spec=SPEC, headers=ACCOUNT, client="127.0.0.1", image=None, path="/api/app-windows/kt-fill", **form):
         http = TestClient(app, base_url="http://127.0.0.1:8010", client=(client, 50000))
-        return http.post("/api/app-windows/kt-fill", data={"spec": json.dumps(spec)}, headers=headers, files={"image": image} if image else None)
+        return http.post(path, data={"spec": json.dumps(spec), **form}, headers=headers, files={"image": image} if image else None)
 
-    return SimpleNamespace(post=post, calls=calls)
+    def get(path, headers=ACCOUNT, client="127.0.0.1"):
+        return TestClient(app, base_url="http://127.0.0.1:8010", client=(client, 50000)).get(path, headers=headers)
+
+    return SimpleNamespace(post=post, get=get, calls=calls, between=between)
 
 
 def test_route_passes_checked_values_and_real_image_kind(api):
@@ -77,7 +88,7 @@ def test_route_is_off_on_team_server_and_other_os(api, monkeypatch, change):
 
 @pytest.mark.parametrize("patch", [
     {"url": SHOT + "/edit"}, {"url": SHOT + "\n"}, {"url": SHOT.replace("10.44.12.1", "10.44.12.1.evil.test")}, {"url": "file:///C:/a"},
-    {"model": "other"}, {"ratio": "2:1"}, {"duration": 3}, {"duration": "5"}, {"resolution": "8k"}, {"image_role": "last_frame"}, {"prompt": " \n"}, {"prompt": "a" * 20_001},
+    {"model": "other"}, {"ratio": "2:1"}, {"duration": 3}, {"duration": "5"}, {"resolution": "8k"}, {"image_role": "last_frame"}, {"prompt": " \n"}, {"prompt": "a" * 20_001}, {"dynamic_range": "hdr"},
 ])
 def test_route_refuses_bad_values(api, patch):
     assert api.post({**SPEC, **patch}).status_code == 422 and api.calls == []
@@ -133,13 +144,13 @@ def test_each_account_has_its_own_window():
 # ── 가짜 KT 화면을 진짜 크롬(숨김)으로 채운다 ──
 # React 처럼 상태를 따로 두고 주기적으로 화면을 상태로 되돌린다 — 이벤트 없이 값만 바꾸면 사라진다.
 PAGE = """<!doctype html><meta charset=utf-8><title>fake</title><script>window.mode = location.pathname.split('/')[2]</script>
-<div id=tabs></div><div id=body></div><button id=go>Seedance 생성 큐 추가</button><script>
+<div id=tabs></div><div class=seedance-workspace><div id=body></div><button id=go>Seedance 생성 큐 추가</button></div><script>
 const state = {model: 'dreamina-seedance-2-0-260128', ratio: 'adaptive', duration: '-1', resolution: '720p', role: 'first_frame', prompt: '', file: ''};
 const report = kind => navigator.sendBeacon('/' + kind, JSON.stringify(state));
 go.onclick = () => report('generate');
 const picked = {ByteDance: true, Seedance: mode !== '5', '생성': true};
 const drawTabs = () => { tabs.innerHTML = Object.entries(picked).map(([n, on]) => `<button type=button role=tab aria-selected=${on}>${n}</button>`).join('');
-  tabs.querySelectorAll('button').forEach(b => b.onclick = () => { report('generate'); picked[b.textContent] = true; drawTabs(); }); if (picked.Seedance) draw(); };
+  tabs.querySelectorAll('button').forEach(b => b.onclick = () => { if (picked[b.textContent]) report('generate'); picked[b.textContent] = true; drawTabs(); }); if (picked.Seedance) draw(); };
 const select = (key, label, values) => `<select data-key=${key} ${label ? `aria-label="Seedance ${label}"` : ''}>${values.map(v => `<option>${v}</option>`).join('')}</select>`;
 let drawn = false;
 function draw() {
@@ -147,12 +158,15 @@ function draw() {
   body.innerHTML = select('model', '모델', ['dreamina-seedance-2-0-260128']) +
     '<div class=form-group><span></span><button class="drop-zone seedance-drop-zone">이미지 선택</button><input type=file hidden>' + select('role', '', ['first_frame', 'last_frame', 'reference_image']) + '</div>' +
     '<div contenteditable=true style="white-space:pre-wrap" aria-label="Seedance 프롬프트" data-prompt-value=""></div>' + select('ratio', '화면비', ['adaptive', '16:9']) +
-    '<input type=number data-key=duration aria-label="Seedance 영상 길이">' + select('resolution', '해상도', ['480p', '720p']);
+    '<input type=number data-key=duration aria-label="Seedance 영상 길이">' + select('resolution', '해상도', ['480p', '720p']) +
+    (mode === '11' ? '<label for=stage>생성 단계</label><select id=stage><option>draft</option><option>normal</option></select>' : '');
+  if (mode === '15') setTimeout(() => { const img = new Image(); img.src = URL.createObjectURL(new Blob(['x'])); body.querySelector('span').append(img); body.querySelector('[data-key=role]').hidden = true; }, 200);
+  if (mode === '12') { body.insertAdjacentHTML('beforebegin', '<div hidden><button role=tab aria-selected=false onclick="report(`generate`)">생성</button><input type=number value=5 aria-label="Seedance 영상 길이"></div>'); }
   setTimeout(() => body.querySelector('[data-key=model]').add(new Option('dreamina-seedance-2-5-260628')), 600);  // 목록이 늦게 온다
   const prompt = body.querySelector('[contenteditable]'), shown = body.querySelector('span'), file = body.querySelector('[type=file]');
   prompt.onpaste = e => { e.preventDefault(); prompt.textContent = e.clipboardData.getData('text/plain'); prompt.oninput(); };  // KT 처럼 붙여넣기를 직접 처리한다
   prompt.oninput = () => { state.prompt = prompt.textContent; prompt.dataset.promptValue = state.prompt; };
-  file.onchange = async () => { const name = file.files[0].name, size = (await file.files[0].arrayBuffer()).byteLength; if (mode !== '8') { state.file = name + ':' + size; state.ratio = 'adaptive'; const img = new Image(); img.src = URL.createObjectURL(file.files[0]); shown.append(img); if (mode === '4') setTimeout(() => img.remove(), 400); if (mode === '2') img.src = URL.createObjectURL(new Blob(['other'])); } };  // KT 처럼 화면비를 되돌린다
+  file.onchange = async () => { const name = file.files[0].name, size = (await file.files[0].arrayBuffer()).byteLength; if (mode !== '8') { state.file = name + ':' + size; state.ratio = 'adaptive'; const img = new Image(); img.src = URL.createObjectURL(file.files[0]); shown.append(img); if (mode === '4') setTimeout(() => img.remove(), 400); if (mode === '13') setTimeout(() => shown.append(img.cloneNode()), 300); if (mode === '14') setTimeout(() => shown.insertAdjacentHTML('beforeend', '<div class=seedance-reference-row></div>'), 300); if (mode === '2') img.src = URL.createObjectURL(new Blob(['other'])); } };  // KT 처럼 화면비를 되돌린다
   body.querySelectorAll('[data-key]').forEach(el => el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => { if (!(mode === '9' && el.dataset.key === 'ratio')) state[el.dataset.key] = el.value; }));
   setInterval(() => { body.querySelectorAll('[data-key]').forEach(el => { el.value = state[el.dataset.key]; }); body.querySelector('[data-key=role]').disabled = !state.file; report('state'); }, 50);
 }
@@ -165,11 +179,12 @@ if (mode === '6') history.replaceState(0, '', '/login'); else drawTabs();
 def fake_kt(monkeypatch, tmp_path):
     if os.name != "nt" or not clean_feed_window.find_browser():
         pytest.skip("윈도우와 크롬이 있어야 한다")
-    seen = {"generate": 0, "state": {}}
+    seen = {"generate": 0, "state": {}, "page": PAGE, "api": {}}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            body = PAGE.encode()
+            found = seen["api"].get(self.path) if self.path.startswith("/api/") else None
+            body = seen["page"].encode() if found is None else json.dumps(found).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
@@ -178,6 +193,15 @@ def fake_kt(monkeypatch, tmp_path):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path.startswith("/api/"):  # 가짜 KT 큐(test_kt_submit). None 이면 답 없이 끊는다
+                answer = seen["post"](self.path)
+                if answer:
+                    out = json.dumps(answer[1]).encode()
+                    self.send_response(answer[0]); self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                return
             if self.path == "/generate":
                 seen["generate"] += 1
             else:
@@ -268,13 +292,18 @@ def test_failures_say_why_and_can_be_retried(fake_kt, monkeypatch):
     real_until = kt_window._Tab.until
     monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real_until(self, code, min(seconds, 1.5), done, *args))
     for shot, reason in [(6, "로그인"), (7, "'모델' 칸을 못 찾음"), (9, "카드와 다름"), (8, "이미지를 받지 않음 · 이미지는 KT에 넘어갔을 수 있음"),
-                         (5, "Seedance 탭을 골라야 함"), (4, "카드와 다름 · 이미지는"), (2, "다른 이미지가 들어가 있음"), (3, "다른 화면으로 바뀜")]:
+                         (11, "카드와 다름"), (4, "카드와 다름 · 이미지는"), (13, "KT"), (14, "카드와 다름"), (2, "다른 이미지가 들어가 있음"), (3, "다른 화면으로 바뀜")]:
         with pytest.raises(kt_window.KtFillError, match=reason):
             fake_kt.fill(fake_kt.spec(shot))
     with pytest.raises(kt_window.KtFillError, match="21:9"):
         fake_kt.fill(fake_kt.spec(ratio="21:9"))
+    with pytest.raises(kt_window.KtFillError, match="카드와 다름"):  # 글만 보내는데 그림이 붙고 역할 칸은 숨음
+        fake_kt.fill(fake_kt.spec(15, image=None))
     fake_kt.fill(fake_kt.spec())
-    assert fake_kt.seen["generate"] == 0
+    fake_kt.fill(fake_kt.spec(5, duration=7))  # 다른 탭으로 열렸으면 모델에 맞는 탭을 고른다
+    assert _settled(fake_kt, duration="7")["duration"] == "7" and fake_kt.seen["generate"] == 0
+    fake_kt.fill(fake_kt.spec(12, duration=8))  # 같은 이름의 숨은 칸과 탭은 쓰지 않는다
+    assert _settled(fake_kt, duration="8")["duration"] == "8" and fake_kt.seen["generate"] == 0
 
 
 def test_picture_is_sent_in_parts_and_only_to_its_shot(fake_kt, monkeypatch):

@@ -1,15 +1,13 @@
-import { generationForCard } from "../../../lib/sceneMedia";
 // 텍스트 노드 카드 본문 — SceneBoard 렌더 분할(R2). 셸은 부모 소유, Fragment 만 반환(규칙은 OutputCard 참고).
 //  ★포커스·캐럿 주의: 이 컴포넌트는 모듈 최상단 선언(타입 안정) — 편집 중 리렌더에도 편집칸이
 //   리마운트되지 않아 포커스가 유지된다. 캐럿 위치는 부모 소유 caretPosRef(노드별, 글자 위치)로 복원.
-import { ownEntry } from "../../../lib/ownEntry";
 import type React from "react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import { assetVersionsSnapshot, subscribeAssetVersions } from "../../../lib/assetVersions";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
-import { variantIds } from "../../../lib/scenes";
+import { textNodeRefs } from "../../../lib/textNodeRefs";
 import type { Generation } from "../../../types";
-import { collectListInputs, effectiveTextOf, listGenItems } from "../../../lib/sceneEdges";
+import { effectiveTextOf } from "../../../lib/sceneEdges";
 import { refThumbSrc } from "../../../lib/sceneMedia";
 import { hideBrokenImg, showLoadedImg, thumbOf } from "../../../lib/media";
 import { copyText } from "../../../lib/flash";
@@ -57,44 +55,12 @@ export const TextCard = memo(function TextCard(props: (TextCardView & TextCardEd
   // 알약 썸네일 주소(refThumbSrc)는 어셋 버전을 읽는다 — memo 뒤로 보드가 대신 그려 주지 않으니 직접 듣는다
   useSyncExternalStore(subscribeAssetVersions, assetVersionsSnapshot, assetVersionsSnapshot);
   // 연결된 레퍼런스(레퍼런스 카드 refs + 생성물)를 순서대로 @image1/@video1... 에 매핑. input 은 실제 소스로 해석.
-  const refSrcs = resolvedEdges
-    .filter((e) => e.to === card.id)
-    .map((e) => cardsById.get(e.from))
-    .filter((c): c is SceneCard => !!c)
-    .sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
-  const counters: Record<string, number> = {};
-  const thumbByLabel = new Map<string, string | undefined>();
   // @ 고르기 목록의 항목(번호 = 알약과 같은 번호)
-  const mentionRefs: { label: string; kind: "image" | "video" | "audio"; thumb?: string; name: string }[] = [];
-  const addRef = (type: string | undefined, thumb?: string, name = "") => {
-    const t = type === "video" ? "video" : type === "audio" ? "audio" : "image";
-    counters[t] = (counters[t] || 0) + 1;
-    const label = `@${t}${counters[t]}`;
-    thumbByLabel.set(label, thumb);
-    mentionRefs.push({ label, kind: t, thumb, name });
-  };
-  const addGenRef = (gc?: SceneCard) => {
-    const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
-    const gen = generationForCard(gc, gid ? ownEntry(genData, gid) : undefined);
-    if (!gid || missingIds?.has(gid) || gen?.deleted) return;
-    const type = gen?.assets?.[0]?.type;
+  const mentionRefs = textNodeRefs(card.id, cardsById, resolvedEdges, genData, missingIds).map(({ label, kind, ref, gen, genId = "" }) => ref
+    ? { label, kind, thumb: refThumbSrc(ref), name: ref.name || "" }
     // 이름은 생성 카드 레퍼런스와 같은 규칙(features/canvas/references.ts)
-    const name = gen?.source_name || (gid ? `${type === "video" ? "vid" : "img"}-${gid.slice(0, 8)}` : "");
-    addRef(type, gen ? thumbOf(gen, 128) || undefined : undefined, name);
-  };
-  for (const s of refSrcs) {
-    if (s.kind === "reference")
-      (s.refs || []).forEach((r) => addRef(r.type, refThumbSrc(r), r.name || ""));
-    else if (s.kind === "generation") addGenRef(s);
-    else if (s.kind === "list") {
-      // 리스트로 묶은 레퍼런스/생성물을 순서대로 펼쳐 @image1/@image2… 로 매핑.
-      const li = collectListInputs(s.id, cardsById, resolvedEdges);
-      for (const item of listGenItems(li, cardsById, genData, missingIds && (id => missingIds.has(id)))) {
-        if (item.kind === "reference") (item.refs || []).forEach(r => addRef(r.type, refThumbSrc(r), r.name || ""));
-        else addGenRef(item);
-      }
-    }
-  }
+    : { label, kind, thumb: gen ? thumbOf(gen, 128) || undefined : undefined, name: gen?.source_name || `${gen?.assets?.[0]?.type === "video" ? "vid" : "img"}-${genId.slice(0, 8)}` });
+  const thumbByLabel = new Map(mentionRefs.map(({ label, thumb }) => [label, thumb] as const));
   // 텍스트를 토큰 기준으로 쪼개, 토큰은 인라인 알약(썸네일)으로, 나머지는 그대로(토큰 판정은 편집칸과 같은 lib/textNodeTokens).
   //  시작·끝 이미지(@simage2·@eimage2)는 이미지 2번의 썸네일로 — 역할 해석은 생성 때 seedanceTokenRoles 가 이 글 그대로 읽는다.
   const renderInline = (text: string) => {
@@ -130,7 +96,11 @@ export const TextCard = memo(function TextCard(props: (TextCardView & TextCardEd
     return out;
   };
   // 연결된 텍스트 소스(comfy 텍스트 출력·다른 텍스트 노드·텍스트 리스트)의 텍스트.
-  const incomingText = refSrcs
+  const incomingText = resolvedEdges
+    .filter((e) => e.to === card.id)
+    .map((e) => cardsById.get(e.from))
+    .filter((c): c is SceneCard => !!c)
+    .sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x))
     .map((s) => effectiveTextOf(s.id, cardsById, resolvedEdges))
     .filter((t) => t.trim())
     .join("\n");

@@ -59,6 +59,7 @@ UPLOAD_REQUEST_LIMITS: dict[str, int] = {
     "/api/ingest/balance-observations": 256 * KIB,
     "/api/mcp/v2/client/references/import": REFERENCE_UPLOAD_MAX_BYTES,
     "/api/app-windows/kt-fill": REFERENCE_UPLOAD_MAX_BYTES + _MULTIPART_OVERHEAD_BYTES,
+    "/api/app-windows/kt-submit": REFERENCE_UPLOAD_MAX_BYTES + _MULTIPART_OVERHEAD_BYTES,
     "/api/assets/upload": ASSET_UPLOAD_TOTAL_MAX_BYTES + _MULTIPART_OVERHEAD_BYTES,
     "/api/assets/capture": ASSET_UPLOAD_TOTAL_MAX_BYTES + _MULTIPART_OVERHEAD_BYTES,
     "/api/assets/reference-import": ASSET_UPLOAD_TOTAL_MAX_BYTES + _MULTIPART_OVERHEAD_BYTES,

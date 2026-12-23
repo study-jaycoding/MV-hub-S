@@ -1048,6 +1048,7 @@ _CLEAN_FEED_MEDIA = re.compile(r"/api/clean-feed/media/[0-9a-f]{32}/[0-9]{1,10}"
 @windows_drag.traced_async("auth")
 async def auth_enforcement(request: Request, call_next):
     request.state.account = None
+    request.state.account_epoch = active_account.account_epoch()  # 본문을 받는 사이 계정이 바뀐 것을 라우터가 알 수 있게(KT)
     path = request.url.path
     if AUTH_ENABLED and path.rstrip("/") == "/api/assets/graph-notes":
         return JSONResponse({"detail": "Not Found"}, status_code=404)

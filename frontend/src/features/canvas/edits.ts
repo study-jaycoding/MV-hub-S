@@ -94,7 +94,7 @@ const newCard = (id: string, kind: SceneCardKind, position: { x: number; y: numb
     case "memo": return normalizeMemoCard({ ...base, text: "" });
     // 새 생성·Comfy 카드의 처음 크기 = 180×150(Jay 2026-10-30 안 B). Comfy 는 파라미터를 고르면 넘친 만큼 저절로 늘어난다(SceneBoard requestFit).
     case "comfy": return { ...base, w: 180, h: 150, comfyCfg: { inputBindingVersion: 2, inputRoles: {}, status: "idle", paramExposed: [], paramValues: {}, params: [] } };
-    case "kt": return { ...base, w: 200, h: 154, ktCfg: {} };
+    case "kt": return { ...base, w: 180, h: 150, ktCfg: {} };
     case "reference": case "generation": return { ...base, kind: "generation", w: 180, h: 150, status: "empty", refs: [], genId: null };
     default: return base;
   }
