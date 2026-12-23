@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type
 import { createPortal } from "react-dom";
 import ktLogo from "../../../assets/kt-logo.svg";
 import { useModalFocus } from "../../../lib/keyGate";
-import { checkKt, fillKt, ktCatalogNow, loadKtCatalog, submitKt, subscribeKtCatalog } from "../../../lib/ktApi";
+import { checkKt, fillKt, ktCatalogNow, loadKtCatalog, readKtImage, submitKt, subscribeKtCatalog } from "../../../lib/ktApi";
 import { hubHasFeature, KT_SUBMIT_FEATURE } from "../../../lib/hubFeatures";
 import {
   KT_BACKGROUNDS, KT_DURATION, KT_FORMATS, KT_IMAGE_RATIOS, KT_IMAGE_ROLES, KT_IMAGE_SIZES, KT_MOCK_TARGETS, KT_RATIOS, KT_RESOLUTIONS,
@@ -93,8 +93,8 @@ function ResultsWindow({ results, shown, onShow, onClose }: { results: readonly 
 }
 
 // 생성 요청 확인 창에 보이는 값 = 보낼 값
-function Summary({ inputs }: { inputs: KtInputs }) {
-  const thumb = thumbOf(inputs);
+function Summary({ inputs, picture }: { inputs: KtInputs; picture?: string }) {
+  const thumb = picture ?? thumbOf(inputs);
   return (
     <span className="scene-kt-summary">
       <Row name="대상 샷">{inputs.target?.label ?? "없음"}</Row>
@@ -130,9 +130,12 @@ interface KtCardProps {
 
 function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig }: KtCardProps) {
   const catalog = useSyncExternalStore(subscribeKtCatalog, ktCatalogNow);
-  useEffect(() => { if (open) void loadKtCatalog(); }, [open]);
+  const mocked = KT_MOCK_TARGETS.some(item => item.id === card.ktCfg?.targetId);
+  useEffect(() => { if (open && !mocked) void loadKtCatalog(); }, [open, mocked]); // 모의 샷은 KT 에 접속하지 않는다
   const inputs = resolveKtInputs(card, cardsById, edges, catalog);
-  const [asking, setAsking] = useState<string | null>(null); // 확인 창을 연 때의 값(지문)
+  // 확인 창을 연 때의 값(지문)과, 진짜 요청이면 그때 읽은 그림 — 그사이 파일이 바뀌어도 본 그림이 나간다
+  const [asking, setAsking] = useState<{ fingerprint: string; blob?: Blob; picture?: string } | null>(null);
+  useEffect(() => () => { if (asking?.picture) URL.revokeObjectURL(asking.picture); }, [asking]);
   const fingerprint = ktFingerprint(inputs);
   const run = useSyncExternalStore(subscribeKtRuns, () => ktRunOf(sceneId, card.id, fingerprint));
   const mock = useSyncExternalStore(subscribeKtRuns, () => ktResultsOf(sceneId, card.id));
@@ -162,7 +165,16 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
     return () => clearInterval(timer);
   }, [following, sceneId, card.id, fingerprint]);
   // 창이 떠 있는 동안 값이 바뀌면 닫는다 — 본 값과 다른 값이 나가지 않게
-  if (asking !== null && asking !== fingerprint) setAsking(null);
+  if (asking !== null && asking.fingerprint !== fingerprint) setAsking(null);
+  const ask = async () => {
+    if (!real) return setAsking({ fingerprint });
+    try {
+      const blob = await readKtImage(inputs);
+      setAsking({ fingerprint, blob, picture: URL.createObjectURL(blob) });
+    } catch (error) {
+      void runKtSubmit(sceneId, card.id, inputs, () => Promise.reject(error)); // 까닭을 카드에 적는다
+    }
+  };
 
   return (
     <>
@@ -181,8 +193,8 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
         {state === "none" && !fresh && <div className="scene-kt-state"><b>준비 안 됨</b><ul>{inputs.issues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>}
         {state === "filled" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT에 입력 끝</b><span>{real ? "생성은 KT 화면에서 누름" : "아직 생성 요청 안 함"}</span></div>}
         {state === "unknown" && <div className="scene-kt-state unknown"><span className="mark">?</span><b>확인 필요</b><span>접수됐는지 모름</span>{openShot(inputs)}</div>}
-        {real && state === "queued" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT 큐에 등록됨</b><span>KT에서 만드는 중</span>{openShot(inputs)}</div>}
-        {state === "done" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT에서 완료</b><span>결과는 KT 샷에서 확인</span>{openShot(inputs)}</div>}
+        {real && state === "queued" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT 큐에 등록됨</b><span>{run?.note ?? "KT에서 만드는 중"}</span>{openShot(inputs)}</div>}
+        {state === "done" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT에서 완료</b><span>{run?.note ?? "결과는 KT 샷에서 확인"}</span>{openShot(inputs)}</div>}
         {state === "failed" && <div className="scene-kt-state failed"><span className="mark">!</span><b>실패</b><span>{run?.note ?? "생성 요청 안 됨"}</span></div>}
         </>}
         {/* 모습은 마크만(시안), 글은 설명 창과 아래 설정 칸에 — 앞 결과가 있으면 그 위에 겹친다 */}
@@ -206,7 +218,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
             <button type="button" className="scene-kt-btn" disabled={blocked || state === "unknown" || state === "queued" || state === "filling"}
               title={real ? FILL_TIP : MOCK_TIP} onClick={() => { if (real) void runKtFill(sceneId, card.id, inputs, fillKt); else runKtMock(sceneId, card.id, "fill", inputs); }}>KT 입력</button>
             <button type="button" className="scene-cardgen-go" disabled={blocked || !canSubmit || state === "unknown" || (real && state === "filling")}
-              title={!canSubmit ? "생성은 KT 화면에서 직접 누름" : real ? SUBMIT_TIP : MOCK_TIP} onClick={() => setAsking(fingerprint)}>KT 생성 요청</button>
+              title={!canSubmit ? "생성은 KT 화면에서 직접 누름" : real ? SUBMIT_TIP : MOCK_TIP} onClick={() => void ask()}>KT 생성 요청</button>
           </div>
           <div className="scene-kt-pop">
             <Row name="대상 샷"><Pick name="대상 샷" value={typing ? URL_PICK : targetId} options={[...shots.map(shot => [shot.url, shot.label] as const), [URL_PICK, "KT 샷 주소 넣기"], ...KT_MOCK_TARGETS.map(item => [item.id, item.label] as const)]}
@@ -239,10 +251,10 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
           </div>
         </div>
       )}
-      {asking === fingerprint && (
+      {asking?.fingerprint === fingerprint && (
         <HostConfirm label="KT 생성 요청" title={real ? "KT에 생성을 요청할까요?" : "KT에 생성을 요청할까요? (모의)"} confirmLabel="생성 요청" danger={false} accent
-          onConfirm={() => { setAsking(null); if (real) void runKtSubmit(sceneId, card.id, inputs, submitKt); else runKtMock(sceneId, card.id, "submit", inputs); }} onCancel={() => setAsking(null)}>
-          <Summary inputs={inputs} />
+          onConfirm={() => { setAsking(null); const { blob } = asking; if (blob) void runKtSubmit(sceneId, card.id, inputs, (sent, again) => submitKt(sent, blob, again)); else if (!real) runKtMock(sceneId, card.id, "submit", inputs); }} onCancel={() => setAsking(null)}>
+          <Summary inputs={inputs} picture={asking.picture} />
           <span className="scene-kt-once">{(real ? !!run?.attempt : mock.items.some(item => item.fingerprint === fingerprint)) ? "이미 등록한 값입니다. KT 큐에 한 번 더 등록합니다." : "KT 큐에 한 번만 등록합니다."}{real && " 비용이 들 수 있습니다."}</span>
         </HostConfirm>
       )}

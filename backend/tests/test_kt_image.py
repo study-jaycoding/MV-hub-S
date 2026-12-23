@@ -8,6 +8,7 @@ import io
 import pytest
 from PIL import Image
 
+from app import active_account
 from app.routers import _proxy
 from app.services import kt_catalog, kt_window
 from test_kt_fill import ACCOUNT, SHOT, _png, _settled, api, fake_kt  # noqa: F401 — 가짜 KT 와 라우터 준비를 같이 쓴다
@@ -34,12 +35,13 @@ const picked = {ByteDance: true, Google: false, 'Nano Banana': false};
 const press = name => { state.clicks.push(name); if (name === 'Google') picked.ByteDance = false; picked[name] = true; drawTabs(); };
 function drawTabs() {
   tabs.innerHTML = Object.keys(picked).filter(n => n !== 'Nano Banana' || picked.Google).map(n => `<button role=tab aria-selected=${picked[n]}>${n}</button>`).join('');
+  if (mode === '34') tabs.innerHTML = `<form onsubmit="report('generate'); return false">${tabs.innerHTML}</form>`;  // 누르면 폼이 나가는 단추
   tabs.querySelectorAll('button').forEach(b => b.onclick = () => press(b.textContent));
   if (picked['Nano Banana']) draw(false);
 }
 const select = (label, key, values) => `<select data-key=${key} aria-label="${label}">${values.map(v => `<option>${v}</option>`).join('')}</select>`;
 function draw(i2i) {
-  body.innerHTML = `<button class="veo-subtab ${i2i ? '' : 'active'}">✏️ Text→Image</button><button class="veo-subtab ${i2i ? 'active' : ''}">🖼→🖼 Image→Image</button>`;
+  body.innerHTML = `<button class="veo-subtab ${i2i ? '' : 'active'}">✏️ Text→Image</button><button class="veo-subtab ${i2i ? 'active' : ''}">${mode === '35' ? '다른 작업' : '🖼→🖼'} Image→Image</button>`;
   body.querySelectorAll('.veo-subtab')[1].onclick = () => { state.clicks.push('Image→Image'); draw(true); };
   if (!i2i) return;
   const area = `<div class=ref-images-section><label class=form-label>레퍼런스 이미지 * (0/14)</label><div class=ref-images-grid role=group aria-label="레퍼런스 이미지 파일 드롭 영역"><button id=add>파일 추가</button></div><input type=file multiple hidden accept=".png,.jpg,.jpeg,.webp"></div>`;
@@ -56,7 +58,7 @@ function draw(i2i) {
   papers.onchange = () => { state.papers = papers.files.length; };
   const show = async (blob, name) => { state.file = name + ':' + blob.size; const img = new Image(); img.src = URL.createObjectURL(blob); q('.ref-images-grid').append(img); q('.ref-images-section label').textContent = `레퍼런스 이미지 * (${q('.ref-images-grid').querySelectorAll('img').length}/14)`; };
   if (mode === '21') show(new Blob(['old']), 'old');
-  if (file) file.onchange = () => { if (mode === '25') return; show(mode === '26' ? new Blob(['other']) : file.files[0], file.files[0].name); if (mode === '27') show(new Blob(['x']), 'x'); state.ratio = 'auto'; };
+  if (file) file.onchange = () => { if (mode === '25') return; show(mode === '26' ? new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>'], {type: 'image/svg+xml'}) : mode === '33' ? new Blob(['깨진 그림']) : file.files[0], file.files[0].name); if (mode === '27') show(new Blob(['x']), 'x'); state.ratio = 'auto'; };
   body.querySelectorAll('[data-key]').forEach(el => el.addEventListener('change', () => { if (!(mode === '28' && el.dataset.key === 'background')) state[el.dataset.key] = el.value; }));
 }
 setInterval(() => { body.querySelectorAll('[data-key]').forEach(el => { el.value = state[el.dataset.key]; }); report('state'); }, 50);
@@ -91,7 +93,8 @@ def test_fills_image_form_in_a_new_tab_and_never_generates(image_kt):
 def test_unexpected_image_form_stops_before_generating(image_kt, monkeypatch):
     real_until = kt_window._Tab.until
     monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real_until(self, code, min(seconds, 1.5), done, *args))
-    for shot, reason in [(21, "남은 값"), (22, "남은 값"), (23, "칸을 못 찾음"), (24, "칸을 못 찾음"), (25, "이미지를 받지 않음"), (26, "다른 이미지"), (27, "이미지를 받지 않음"), (28, "카드와 다름")]:
+    for shot, reason in [(21, "남은 값"), (22, "남은 값"), (23, "칸을 못 찾음"), (24, "칸을 못 찾음"), (25, "이미지를 받지 않음"), (26, "다른 이미지"), (27, "이미지를 받지 않음"), (28, "카드와 다름"),
+                          (33, "이미지를 받지 않음"), (34, "Google 탭"), (35, "Image→Image 탭")]:
         with pytest.raises(kt_window.KtFillError, match=reason):
             image_kt.image(shot)
     image_kt.image(29)  # 남아 있던 작업 종류는 '일반 생성'으로 되돌린다
@@ -124,6 +127,20 @@ def test_catalog_lists_shots_by_name_without_other_peoples_work(image_kt):
         kt_catalog.read()
 
 
+@pytest.mark.parametrize("change", [
+    lambda api: api["/api/projects"][0].update(id=3.9),
+    lambda api: api["/api/projects"][0].update(id=True),
+    lambda api: api["/api/projects"][0].update(name=None),
+    lambda api: api[I2I][0].update(supported_aspect_ratios={}),
+    lambda api: api[I2I][0].update(supported_resolutions=1),
+    lambda api: api[I2I].append(dict(api[I2I][0], supported_resolutions=["8K"])),
+])
+def test_catalog_of_another_shape_is_unread_not_guessed(image_kt, change):
+    change(image_kt.seen["api"])
+    with pytest.raises(kt_window.KtFillError, match="못 읽음"):
+        kt_catalog.read()
+
+
 # ── 라우터 ──
 def test_route_checks_the_model_list_then_passes_image_values(api, monkeypatch):  # noqa: F811
     def gone(*values):
@@ -140,10 +157,15 @@ def test_route_checks_the_model_list_then_passes_image_values(api, monkeypatch):
 
 @pytest.mark.parametrize("patch", [
     {"model": "gemini-nano-banana-3"}, {"model": "dreamina-seedance-2-5-260628"}, {"ratio": "adaptive"}, {"resolution": "1k"}, {"format": "jpg"}, {"background": "red"},
-    {"prompt": " "}, {"kind": "other"}, {"url": SHOT + "/edit"},
+    {"format": "jpeg", "background": "transparent"}, {"prompt": "【Image 2】 노을"}, {"thinking": "high"}, {"prompt": " "}, {"kind": "other"}, {"url": SHOT + "/edit"},
 ])
 def test_route_refuses_bad_image_values(api, patch):  # noqa: F811
     assert api.post({**SPEC, **patch}, image=("a.png", _png(), "image/png")).status_code == 422 and api.calls == []
+
+
+def test_route_stops_when_the_account_changed_meanwhile(api, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(kt_catalog, "check_image", lambda *values: active_account.bump_account_epoch())  # 목록을 읽는 사이 다시 로그인
+    assert api.post(SPEC, image=("a", _png(), "image/png")).status_code == 409 and api.calls == []
 
 
 def test_route_needs_one_image_kt_accepts(api):  # noqa: F811

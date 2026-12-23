@@ -18,18 +18,21 @@ const catalog = { shots: [{ url: SHOT, label: "MV · sq_001 · c_001" }], models
 
 let host: HTMLDivElement, root: Root, scene = 0;
 let submit: () => Promise<Response>, attempt: () => Response;
-const sent: FormData[] = [], asked: string[] = [];
+let picture = "png";
+const sent: FormData[] = [], asked: string[] = [], listed: string[] = [];
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  sent.length = asked.length = 0;
+  sent.length = asked.length = listed.length = 0;
+  picture = "png";
   submit = async () => new Response(JSON.stringify({ state: "accepted", id: "a-1", job_id: 10, existing: false }));
   attempt = () => new Response(JSON.stringify({ state: "accepted", id: "a-1" }));
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/app-windows/kt-catalog") listed.push(url);
     if (url === "/api/app-windows/kt-catalog") return new Response(JSON.stringify(catalog));
     if (url === "/api/app-windows/kt-submit") { sent.push(init!.body as FormData); return submit(); }
     if (url.startsWith("/api/app-windows/kt-attempts/")) { asked.push(url); return attempt(); }
     if (url.startsWith("/api/app-windows/")) throw new Error("다른 요청: " + url);
-    return new Response("png");
+    return new Response(picture);
   }));
   setHubFeatures(ALL);
   scene++;
@@ -124,8 +127,30 @@ it("누르지 않았으면 까닭을 보이고 다시 할 수 있다. KT 에서 
   expect(sent.map(form => form.get("again"))).toEqual([null, null, null]);
 });
 
-it("모의 샷은 허브가 켜져 있어도 보내지 않는다", async () => {
+it("확인 창을 연 때의 그림을 보낸다 — 그사이 파일이 바뀌어도", async () => {
+  await draw();
+  await press("KT 생성 요청");
+  picture = "바뀐 그림";
+  await press("생성 요청");
+  const image = sent[0].get("image") as Blob;
+  expect(image.size).toBe(3);
+});
+
+it("한 번 더가 실패해도 앞서 등록한 작업은 계속 따라간다", async () => {
+  await draw();
+  await request();
+  submit = async () => new Response(JSON.stringify({ state: "failed", note: "KT 화면에 남은 값이 있음" }));
+  await request();
+  expect(sent[1].get("again")).toBe("a-1");
+  expect(host.textContent).toContain("KT 큐에 등록됨");
+  expect(host.textContent).toContain("KT 화면에 남은 값이 있음");
+  attempt = () => new Response(JSON.stringify({ state: "done", id: "a-1" }));
+  await tick();
+  expect(host.textContent).toContain("KT에서 완료");
+});
+
+it("모의 샷은 허브가 켜져 있어도 보내지 않고 목록도 읽지 않는다", async () => {
   await draw("nano_banana_3", "mock-ok");
   await request();
-  expect(sent).toHaveLength(0);
+  expect([sent.length, listed.length]).toEqual([0, 0]);
 });

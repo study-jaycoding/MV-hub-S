@@ -46,6 +46,11 @@ class KtMoved(KtFillError):
     """그 샷 화면이 아니어서 화면에서 아무것도 하지 않았다."""
 
 
+def one_line_end(text: str) -> str:
+    """KT 에 넣는 줄바꿈으로 맞춘다."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def busy() -> bool:
     return _lock.locked()
 
@@ -178,19 +183,22 @@ _IMAGE_JS = "(() => { const base = " + _PAGE_JS + r""";
   const fields = { operation: '이미지 작업', ratio: '화면비', resolution: '해상도', format: '출력 형식', background: '배경', grounding: '검색 참고' };
   const find = field => field === 'model' ? only(all('select').filter(s => [...s.options].some(o => o.value.startsWith('gemini-nano-banana-3')))) : byLabel(fields[field]);
   const count = () => Number(drop()?.parentElement.querySelector('.form-label')?.textContent.match(/\((\d+)\/\d+\)/)?.[1] ?? NaN);
-  const picture = () => { const shown = [...(drop()?.querySelectorAll('img') ?? [])]; return shown.length === 1 && count() === 1 ? shown[0].src : ''; };
+  const picture = () => { const shown = [...(drop()?.querySelectorAll('img') ?? [])]; return shown.length === 1 && count() === 1 && shown[0].complete && shown[0].naturalWidth > 0 ? shown[0].src : ''; };
+  const tab = name => only([...document.querySelectorAll('[role=tab]')].filter(t => t.textContent.trim() === name));
+  const mode = () => only([...document.querySelectorAll('.veo-subtab')].filter(t => /^(🖼\uFE0F?→🖼\uFE0F? )?Image→Image$/.test(t.textContent.trim())));
+  const press = el => { if (el.tagName === 'BUTTON' && !(el.type === 'submit' && el.form)) el.click(); };  // 폼을 보내는 단추나 링크면 누르지 않는다
+  // 숨은 채 남은 이미지 화면을 지금 화면으로 보지 않는다
+  const shown = () => ['Google', 'Nano Banana'].every(name => tab(name)?.getAttribute('aria-selected') === 'true') && !!mode()?.classList.contains('active') && !!root()?.checkVisibility();
   return { ...base, picture,
     // 허브가 방금 연 이 탭에서만 세 탭을 고른다(Jay 2026-12-23). 다른 단추는 누르지 않는다
     ready() {
       for (const name of ['Google', 'Nano Banana']) {
-        const tab = only([...document.querySelectorAll('[role=tab]')].filter(t => t.textContent.trim() === name));
-        if (!tab) return name + ' 탭';
-        if (tab.getAttribute('aria-selected') !== 'true') { tab.click(); return name + ' 탭'; }
+        if (!tab(name)) return name + ' 탭';
+        if (tab(name).getAttribute('aria-selected') !== 'true') { press(tab(name)); return name + ' 탭'; }
       }
-      const mode = only([...document.querySelectorAll('.veo-subtab')].filter(t => t.textContent.trim().endsWith('Image→Image')));
-      if (!mode) return 'Image→Image 탭';
-      if (!mode.classList.contains('active')) { mode.click(); return 'Image→Image 탭'; }
-      if (!root()) return '이미지 편집';
+      if (!mode()) return 'Image→Image 탭';
+      if (!mode().classList.contains('active')) { press(mode()); return 'Image→Image 탭'; }
+      if (!shown()) return '이미지 편집';
       if (!find('model')) return '모델';
       for (const name of [...Object.values(fields), '프롬프트', '출력 너비 (px)', '출력 높이 (px)', 'PDF·영상 참고 자료']) if (!byLabel(name)) return name;
       return file() ? '' : '이미지';
@@ -203,7 +211,7 @@ _IMAGE_JS = "(() => { const base = " + _PAGE_JS + r""";
       return { ...Object.fromEntries(['model', ...Object.keys(fields)].map(key => [key, find(key)?.value ?? null])),
         width: byLabel('출력 너비 (px)')?.value ?? null, height: byLabel('출력 높이 (px)')?.value ?? null, papers: byLabel('PDF·영상 참고 자료')?.files.length ?? null,
         prompt: prompt ? (prompt.getAttribute('data-prompt-value') ?? prompt.innerText).replace(/\r\n?/g, '\n') : null,
-        count: count(), picture: picture(), url: location.href };
+        count: count(), picture: picture(), shown: shown(), url: location.href };
     },
   };
 })()"""
@@ -364,7 +372,7 @@ def _drive(tab: _Tab, spec: Spec) -> dict:
 
     want = {"model": spec.model, "ratio": spec.ratio, "resolution": spec.resolution}
     if image:
-        clean = {"width": "", "height": "", "papers": 0, "count": 0}
+        clean = {"width": "", "height": "", "papers": 0, "count": 0, "shown": True}
         now = tab.value("read")
         if now["prompt"] or any(now[key] != value for key, value in clean.items()):
             raise KtFillError("KT 화면에 남은 값이 있음")
@@ -373,7 +381,7 @@ def _drive(tab: _Tab, spec: Spec) -> dict:
         want.update(duration=str(spec.duration))
     options = dict(want)
     _set_all(tab, options)
-    want["prompt"] = spec.prompt.replace("\r\n", "\n").replace("\r", "\n")
+    want["prompt"] = one_line_end(spec.prompt)
     if want["prompt"]:
         tab.value("pastePrompt", want["prompt"])
     want.update(clean if image else {"role": None}, picture="", url=spec.url)

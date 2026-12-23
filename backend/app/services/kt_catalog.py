@@ -8,6 +8,9 @@ from __future__ import annotations
 import json
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Optional
+
+from pydantic import BaseModel, Field, StrictInt, StrictStr, TypeAdapter
 
 from . import kt_window
 
@@ -33,14 +36,37 @@ def get(path: str):
         raise kt_window.KtFillError(UNREAD) from None
 
 
+class _Named(BaseModel):
+    id: StrictInt = Field(gt=0, lt=1_000_000_000)
+    name: StrictStr = Field(max_length=500)
+
+
+class _Model(BaseModel):
+    id: StrictStr = Field(min_length=1, max_length=200)
+    unavailable_reason: Any = None
+    supported_aspect_ratios: Optional[list[StrictStr]] = None
+    supported_resolutions: Optional[list[StrictStr]] = None
+    default_params: Optional[dict[str, Any]] = None
+
+
+_NAMED, _MODELS = TypeAdapter(list[_Named]), TypeAdapter(list[_Model])
+
+
+def _named(path: str) -> list[_Named]:
+    return _NAMED.validate_python(get(path))  # 모양이 다르면 ValueError — 추측해서 고치지 않는다
+
+
 def _models(category: str) -> list[dict]:
+    found = _MODELS.validate_python(get(f"/api/generate/models?category={category}"))
+    if len({model.id for model in found}) != len(found):
+        raise ValueError("같은 모델이 둘")
     return [{
-        "id": model["id"],
-        "blocked": bool(model.get("unavailable_reason")),
-        "ratios": model.get("supported_aspect_ratios") or [],
-        "resolutions": model.get("supported_resolutions") or [],
-        "defaults": model.get("default_params") or {},
-    } for model in get(f"/api/generate/models?category={category}")]
+        "id": model.id,
+        "blocked": bool(model.unavailable_reason),
+        "ratios": model.supported_aspect_ratios or [],
+        "resolutions": model.supported_resolutions or [],
+        "defaults": model.default_params or {},
+    } for model in found]
 
 
 def read() -> dict:
@@ -49,18 +75,18 @@ def read() -> dict:
     try:
         with ThreadPoolExecutor(max_workers=8) as pool:
             models = [pool.submit(_models, category) for category in ("image-to-image", "image-to-video")]
-            projects = get("/api/projects")
-            sequences = pool.map(lambda project: get(f"/api/projects/{int(project['id'])}/sequences"), projects)
+            projects = _named("/api/projects")
+            sequences = pool.map(lambda project: _named(f"/api/projects/{project.id}/sequences"), projects)
             pairs = [(project, sequence) for project, items in zip(projects, sequences) for sequence in items]
-            shots = pool.map(lambda pair: get(f"/api/projects/{int(pair[0]['id'])}/sequences/{int(pair[1]['id'])}/shots?sort_by=sort_order&sort_dir=asc"), pairs)
+            shots = pool.map(lambda pair: _named(f"/api/projects/{pair[0].id}/sequences/{pair[1].id}/shots?sort_by=sort_order&sort_dir=asc"), pairs)
             return {
                 "shots": [{
-                    "url": f"{kt_window.KT_ORIGIN}/projects/{int(project['id'])}/sequences/{int(sequence['id'])}/shots/{int(shot['id'])}",
-                    "label": " · ".join(str(item["name"]) for item in (project, sequence, shot)),
+                    "url": f"{kt_window.KT_ORIGIN}/projects/{project.id}/sequences/{sequence.id}/shots/{shot.id}",
+                    "label": " · ".join(item.name for item in (project, sequence, shot)),
                 } for (project, sequence), items in zip(pairs, shots) for shot in items],
                 "models": [model for found in models for model in found.result()],
             }
-    except (KeyError, TypeError, ValueError, AttributeError):
+    except ValueError:
         raise kt_window.KtFillError(UNREAD) from None
 
 
@@ -76,5 +102,5 @@ def check_image(model_id: str, ratio: str, resolution: str) -> None:
         # 접힌 '고급 설정' 안이라 화면에서 확인하지 못한다 — KT 의 기본값이 카드에 적힌 '보통'일 때만 보낸다
         if found["defaults"].get("thinking_level") != "medium":
             raise kt_window.KtFillError("KT의 생각 수준 기본값이 바뀜")
-    except (KeyError, TypeError, AttributeError):
+    except ValueError:
         raise kt_window.KtFillError(UNREAD) from None

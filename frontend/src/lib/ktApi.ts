@@ -38,20 +38,23 @@ export async function loadKtCatalog(): Promise<void> {
   listeners.forEach(listener => listener());
 }
 
+/** 카드에 이은 그림을 지금 읽는다. 못 읽으면 Error */
+export async function readKtImage({ image }: KtInputs): Promise<Blob> {
+  const src = image ? refMediaSrc(image) : undefined;
+  const blob = src ? await withRequestTimeout(signal => fetchBlob(src, "image", undefined, { signal }), 30_000, UNREAD).catch(() => null) : null;
+  if (!blob) throw new Error(UNREAD);
+  return blob;
+}
+
 /** 보낼 값과 그림 — 못 만들면 사람에게 보일 한 줄을 담은 Error. 아직 아무것도 보내지 않았다 */
-async function ktForm(inputs: KtInputs, feature: string): Promise<{ account: string; form: FormData }> {
+async function ktForm(inputs: KtInputs, feature: string, picture?: Blob): Promise<{ account: string; form: FormData }> {
   const { kind, target, model, ratio, duration, resolution, format, background, prompt, image, imageRole } = inputs;
   if (!hubHasFeature(feature)) throw new Error("MV Hub를 새로 고치거나 업데이트해야 함");
   const account = getAccountNamespace();
   const form = new FormData();
   const common = { url: target?.id, model: model.id, ratio, resolution, prompt };
   form.append("spec", JSON.stringify(kind === "image" ? { kind, ...common, format, background } : { ...common, duration, image_role: imageRole }));
-  if (image) {
-    const src = refMediaSrc(image);
-    const blob = src ? await withRequestTimeout(signal => fetchBlob(src, "image", undefined, { signal }), 30_000, UNREAD).catch(() => null) : null;
-    if (!blob) throw new Error(UNREAD);
-    form.append("image", blob, "image");
-  }
+  if (image) form.append("image", picture ?? await readKtImage(inputs), "image");
   if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
   return { account, form };
 }
@@ -70,9 +73,9 @@ export async function fillKt(inputs: KtInputs): Promise<void> {
   }
 }
 
-/** 큐에 한 번 등록한다. Error = 누르지 않았다. again = 사람이 한 번 더 승인한 앞 요청 번호 */
-export async function submitKt(inputs: KtInputs, again?: string): Promise<KtAttempt> {
-  const { account, form } = await ktForm(inputs, KT_SUBMIT_FEATURE);
+/** 큐에 한 번 등록한다. Error = 누르지 않았다. picture = 확인 창에서 사람이 본 그림 그대로, again = 사람이 한 번 더 승인한 앞 요청 번호 */
+export async function submitKt(inputs: KtInputs, picture: Blob, again?: string): Promise<KtAttempt> {
+  const { account, form } = await ktForm(inputs, KT_SUBMIT_FEATURE, picture);
   if (again) form.append("again", again);
   try {
     return await withRequestTimeout(async signal => {

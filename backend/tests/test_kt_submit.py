@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+from app import active_account
 from app.routers import kt as router_mod
 from app.services import kt_catalog, kt_submit, kt_window
 from test_kt_fill import SPEC as VIDEO
@@ -75,8 +76,8 @@ def test_registers_once_and_follows_only_its_own_job(queue):
     assert queue.submit(prompt="【Image 1】 다른 글")["existing"] is False and queue.presses == 3
 
 
-@pytest.mark.parametrize("case", ["no_answer", "refused", "not_json", "other_number", "old_number", "other_shot", "two_requests", "question", "nothing_sent"])
-def test_unclear_answers_are_unknown_and_never_pressed_again(queue, case):
+@pytest.mark.parametrize("case", ["no_answer", "refused", "not_json", "other_number", "old_number", "other_shot", "two_numbers", "late_list", "two_requests", "question", "nothing_sent"])
+def test_unclear_answers_are_unknown_and_never_pressed_again(queue, case, monkeypatch):
     shot = {"question": 30, "nothing_sent": 31, "two_requests": 32}.get(case, 1)
     if case == "no_answer":
         queue.answer = lambda number: None
@@ -90,6 +91,16 @@ def test_unclear_answers_are_unknown_and_never_pressed_again(queue, case):
         queue.answer = lambda number: (200, {"id": 9})
     elif case == "other_shot":
         queue.arrive = lambda number: [_job(number, shot_id=2)]
+    elif case == "two_numbers":
+        queue.answer = lambda number: (200, {"id": number, "job": {"id": number + 1}})
+    elif case == "late_list":  # 기다리는 시간이 지난 뒤에야 온 목록은 믿지 않는다
+        real, calls = kt_submit._jobs, []
+
+        def slow():
+            calls.append(1)
+            time.sleep(4.2 if len(calls) == 2 else 0)
+            return real()
+        monkeypatch.setattr(kt_submit, "_jobs", slow)
     first = queue.submit(shot)
     time.sleep(0.5)  # 두 번째 요청이 닿을 틈
     pressed = queue.presses
@@ -98,6 +109,42 @@ def test_unclear_answers_are_unknown_and_never_pressed_again(queue, case):
         got = queue.submit(shot, again=again)
         assert (got["state"], got["existing"], got["id"]) == ("unknown", True, first["id"])
     assert queue.presses == pressed and kt_submit.look("local", first["id"])["state"] == "unknown"
+
+
+def test_a_request_not_made_by_the_press_is_not_ours(queue, monkeypatch):
+    real = kt_window._Tab.run
+    ask = f"fetch('{ROUTE}', {{method: 'POST', body: '{{}}'}})"
+
+    def run(self, body, **options):
+        if "'pressed '" in body:
+            self.send("Runtime.evaluate", expression=before)
+            time.sleep(0.3)
+        return real(self, body, **options)
+    monkeypatch.setattr(kt_window._Tab, "run", run)
+    before = ask  # 누르기 전에 나간 요청 하나뿐이고, 누른 것은 아무것도 보내지 않았다
+    assert queue.submit(31)["state"] == "unknown" and queue.presses == 1
+    # 확인하는 사이 나간 두 번째 요청 — 그때서야 첫 번호가 목록에 보인다
+    before = f"setTimeout(() => {ask}, 1500)"
+    queue.arrive = lambda number: [_job(10 + 1), _job(10 + 2)] if number == 12 else []
+    assert queue.submit()["state"] == "unknown" and queue.presses == 3
+
+
+def test_same_words_and_unknown_approval_cannot_open_a_second_press(queue):
+    first = queue.submit(prompt="【Image 1】 첫째\r\n둘째", again="c" * 64 + "-7")  # 없는 기록을 짚어도 첫 번호다
+    assert first["id"].endswith("-1") and queue.presses == 1
+    assert queue.submit(prompt="【Image 1】 첫째\n둘째")["id"] == first["id"] and queue.presses == 1
+
+
+def test_errors_after_pressing_do_not_say_not_sent(queue, monkeypatch):
+    real_fill, real_run = kt_window.fill, kt_window._Tab.run
+
+    def closing(*args, **more):
+        real_fill(*args, **more)
+        raise kt_window.KtFillError("창을 닫다 끊김")
+    monkeypatch.setattr(kt_window, "fill", closing)
+    assert queue.submit()["state"] == "accepted"
+    monkeypatch.setattr(kt_window._Tab, "run", lambda self, body, **options: None if "'pressed '" in body else real_run(self, body, **options))
+    assert queue.submit(prompt="다른 글")["state"] == "unknown" and len(queue.files()) == 2
 
 
 def test_changes_before_pressing_leave_no_record(queue, monkeypatch):
@@ -109,12 +156,14 @@ def test_changes_before_pressing_leave_no_record(queue, monkeypatch):
 
     def touched(script):
         def run(self, body, **options):
-            if "'pressed'" in body:
+            if "'pressed '" in body:
                 self.send("Runtime.evaluate", expression=script)
             return real(self, body, **options)
         return run
     for script, reason in [("history.pushState(0, '', '/projects/1/sequences/1/shots/2')", "다른 화면"), ("state.background = 'opaque'; document.querySelectorAll('[data-key]').forEach(el => { el.value = state[el.dataset.key]; })", "화면이 바뀜"),
-                           ("document.querySelector('.ref-images-grid').append(new Image())", "화면이 바뀜"), ("document.querySelector('#go').disabled = true", "단추를 누를 수 없음")]:
+                           ("document.querySelector('.ref-images-grid').append(new Image())", "화면이 바뀜"), ("document.querySelector('#go').disabled = true", "단추를 누를 수 없음"),
+                           ("document.querySelector('#go').textContent = '일괄 이미지 변환'", "단추를 누를 수 없음"),
+                           ("document.querySelector('#body').hidden = true", "화면이 바뀜"), ("tabs.querySelector('[aria-selected=true]').setAttribute('aria-selected', 'false')", "화면이 바뀜")]:
         monkeypatch.setattr(kt_window._Tab, "run", touched(script))
         with pytest.raises(kt_window.KtFillError, match=reason):
             queue.submit()
@@ -150,7 +199,7 @@ def test_broken_or_interrupted_record_is_unknown_without_opening_a_window(monkey
     monkeypatch.setattr(kt_window, "fill", lambda *args, **more: pytest.fail("창을 열면 안 된다"))
     spec = kt_window.KtImageFill(url=SHOT, model=MODEL, ratio="16:9", resolution="1K", format="png", background="auto", prompt="가", image=b"x")
     path = tmp_path / f"{kt_submit._fingerprint(spec)}-1.json"
-    for text in ('{"state": "submitting"}', "", "[]", '{"state": "accepted"}', '{"state": "accepted", "job_id": "9"}'):
+    for text in ('{"state": "submitting"}', "", "[]", '{"state": "accepted"}', '{"state": "accepted", "job_id": "9"}', '{"state": "accepted", "job_id": -1}'):
         path.write_text(text, "utf-8")
         assert kt_submit.submit(spec, "local", lambda: None, path.stem)["state"] == "unknown"
     assert kt_submit.look("local", "../" + path.stem) is None
@@ -190,6 +239,12 @@ def test_route_takes_only_this_pcs_image_requests(route, monkeypatch):
     _spec, _account, recheck, again = route.calls[0]
     assert again == "a" * 64 + "-1"
     recheck()
+    epoch = active_account.account_epoch()
+    active_account.bump_account_epoch()  # A → 로그아웃 → A
+    with pytest.raises(HTTPException):
+        recheck()
+    monkeypatch.setattr(active_account, "account_epoch", lambda: epoch)
+    recheck()
     monkeypatch.setattr(router_mod, "_account", lambda request: ("other", None))
     with pytest.raises(HTTPException):
         recheck()
@@ -205,7 +260,7 @@ def test_route_says_not_sent_when_nothing_was_pressed(route, monkeypatch):
 def test_attempt_route(api, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(kt_submit, "folder", lambda account: tmp_path)
     name = "b" * 64 + "-1"
-    (tmp_path / f"{name}.json").write_text(json.dumps({"state": "done", "job_id": 3}), "utf-8")
+    (tmp_path / f"{name}.json").write_text(json.dumps({"state": "done", "job_id": 3, "id": "남의 번호", "existing": False}), "utf-8")
     assert api.get(f"/api/app-windows/kt-attempts/{name}").json() == {"id": name, "existing": True, "state": "done", "job_id": 3}
     assert api.get(f"/api/app-windows/kt-attempts/{name}9").status_code == 404
     assert api.get(f"/api/app-windows/kt-attempts/{name}", client="192.168.1.50").status_code == 403

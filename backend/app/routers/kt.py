@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import warnings
-from typing import Literal, Optional, Union
+from typing import Callable, Literal, Optional, Union
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from PIL import Image
-from pydantic import BaseModel, Field, StrictInt, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, ValidationError, model_validator
 
 from . import _proxy
 from .. import active_account, config
@@ -42,12 +43,21 @@ class FillIn(Target):
 
 
 class ImageFillIn(Target):
+    model_config = ConfigDict(extra="forbid")  # 넘기지 못하는 값(생각 수준·검색 참고 등)을 조용히 버리지 않는다
     kind: Literal["image"]
     model: Literal["gemini-nano-banana-3:i2i"]
     ratio: Literal["auto", "1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"]
     resolution: Literal["1K", "2K", "4K", "8K"]
     format: Literal["png", "jpeg"]
     background: Literal["auto", "opaque", "transparent"]
+
+    @model_validator(mode="after")
+    def one_picture(self):
+        if self.background == "transparent" and self.format == "jpeg":
+            raise ValueError("투명 배경은 png만")
+        if any(number != "1" for number in re.findall(r"【\s*image\s*(\d*)", self.prompt, re.I)):
+            raise ValueError("그림은 한 장")
+        return self
 
 
 _SPEC = TypeAdapter(Union[ImageFillIn, FillIn])
@@ -82,6 +92,16 @@ def _account(request: Request) -> tuple[str, Optional[dict]]:
     return account, signed
 
 
+def _recheck(request: Request, account: str, signed: Optional[dict], epoch: int) -> Callable[[], None]:
+    """그사이 로그인·로그아웃·전환·차단이 있었으면 멈추게 한다 — 요청에 적힌 계정만 다시 보면 바뀐 것을 모른다."""
+    def check() -> None:
+        if active_account.account_epoch() != epoch or _account(request)[0] != account:
+            raise HTTPException(409, "화면과 허브의 계정이 다름. 새로 고쳐 주세요.")
+        if signed:
+            assert_account_current(signed)
+    return check
+
+
 @router.get("/kt-catalog")
 def catalog(request: Request):
     _account(request)
@@ -113,13 +133,13 @@ def _values(spec: str, image: Optional[UploadFile]) -> kt_window.Spec:
 
 @router.post("/kt-fill")
 def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional[UploadFile] = File(default=None)):
+    epoch = active_account.account_epoch()
     account, signed = _account(request)
     values = _values(spec, image)
-    if signed:
-        assert_account_current(signed)  # 그림을 받는 사이 차단·초기화된 계정이면 창을 건드리지 않는다
     try:
         if isinstance(values, kt_window.KtImageFill):
             kt_catalog.check_image(values.model, values.ratio, values.resolution)
+        _recheck(request, account, signed, epoch)()  # 그림을 받는 사이 바뀌거나 막힌 계정이면 창을 건드리지 않는다
         kt_window.fill(values, account)
     except kt_window.KtBusy as error:
         raise HTTPException(409, str(error)) from None
@@ -131,6 +151,7 @@ def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional
 @router.post("/kt-submit")
 def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), image: Optional[UploadFile] = File(default=None)):
     """이미지 변환을 채우고 KT 큐에 한 번 등록한다. state = failed 면 누르지 않은 것, unknown 이면 접수를 모르는 것."""
+    epoch = active_account.account_epoch()
     account, signed = _account(request)
     if not kt_submit.enabled():
         raise HTTPException(409, "이 허브에서는 KT 생성 요청이 꺼져 있음")
@@ -140,15 +161,10 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
     if again and not kt_submit.ID.fullmatch(again):
         raise HTTPException(422, "앞 요청 번호가 다름")
 
-    def recheck() -> None:  # 채우는 사이 계정이 바뀌었으면 누르지 않는다
-        if _account(request)[0] != account:
-            raise HTTPException(409, "화면과 허브의 계정이 다름. 새로 고쳐 주세요.")
-        if signed:
-            assert_account_current(signed)
-
+    recheck = _recheck(request, account, signed, epoch)  # 창을 열기 전과 누르기 직전에
     try:
-        recheck()
         kt_catalog.check_image(values.model, values.ratio, values.resolution)
+        recheck()
         return kt_submit.submit(values, account, recheck, again)
     except kt_window.KtFillError as error:
         return {"state": "failed", "note": str(error)}
