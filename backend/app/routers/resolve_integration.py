@@ -171,12 +171,16 @@ def get_resolve_usage(request: Request):
     if _proxy.is_shared_team_server():
         raise HTTPException(403, "이 PC의 로컬 허브에서만 사용할 수 있습니다")
     with active_account.pinned_account_scope():
-        result = resolve_usage.snapshot()
+        epoch = db.pool_epoch()
+        result = resolve_usage.snapshot(resolve_selection_monitor.quick_usage())
+        if db.pool_epoch() != epoch:  # 읽는 사이 DB 가 바뀌었다 — 앞 DB 의 표시를 얹지 않는다
+            result = resolve_usage.snapshot()
         if config.AUTH_ENABLED:
             key, _, projects, _ = resolve_selection_monitor._active_account_projects()
             if not key or key != (request.state.account or {}).get("email"):
                 raise HTTPException(403, "연결한 계정이 다릅니다")
-            result["keys"] = [pair for pair in result["keys"] if pair[0] in projects]
+            for name in ("keys", "removed"):
+                result[name] = [pair for pair in result[name] if pair[0] in projects]
         return result
 
 

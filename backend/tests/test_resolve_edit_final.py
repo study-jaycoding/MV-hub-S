@@ -975,6 +975,54 @@ def test_read_failure_after_mark_does_not_lose_success_or_release_previous(scene
     assert repo.get_generation("g7")["is_final"] and repo.get_generation("g0")["is_final"]
 
 
+@pytest.mark.parametrize("when", ["preview", "execute", "after_mark", "server", "team"])
+def test_quick_off_never_makes_a_recorded_final_releasable(scene, monkeypatch, when):
+    """화면에 먼저 보인 '꺼짐'은 잠정이다. 완전히 읽은 기록이 쓴다고 하면(오래된 다른 PC 의 기록도) 내리지 않는다."""
+    as_role(scene, monkeypatch, "supervisor", when != "server")
+    clean_edit(scene)
+    if when != "server":  # 이 시험은 DB 하나를 같이 쓴다. 위임한 서버는 이 PC 의 사용 기록을 볼 수 없다.
+        with db.get_connection() as conn:
+            rows = [dict(row) for row in edit.resolve_usage.unused_finals(conn, "p")]
+        if when != "team":
+            monkeypatch.setattr(edit.resolve_usage, "unused_finals", lambda conn, pid: rows)
+            monkeypatch.setattr(edit.resolve_usage, "used_for_edit", lambda conn, gen: False)
+    monitor = edit.resolve_selection_monitor
+
+    def turn_off():
+        if when == "team":
+            with db.get_connection() as conn:
+                edit.resolve_usage.replace_team(conn, "pc", "test@example.invalid", "elsewhere", "p", 1, {"g7"})
+                conn.execute("UPDATE resolve_usage_team_report SET read_at='2000-01-01T00:00:00+00:00'")
+        else:
+            edit.resolve_usage.replace("elsewhere", "Other", {("p", "job7")}, 0, True, lambda: True)
+        context = monitor._process_epoch, edit.active_account.account_epoch(), (db.pool_epoch(), False)
+        monkeypatch.setattr(monitor._quick, "view", (context, "elsewhere", frozenset(), frozenset({("p", "job7")})))
+        shown = edit.get_resolve_usage(SimpleNamespace(state=SimpleNamespace(account=None)))
+        assert shown["keys"] == [] and shown["removed"] == [["p", "job7"]]  # 카드에서는 꺼져 있다
+
+    if when in ("preview", "team"):
+        turn_off()
+        assert not preview(scene)["releases"]
+        return
+    if when == "execute":  # 이미 최종이면 새로 지정하지 않아 '지정 뒤 재확인'이 대신 막아 주지 않는다
+        with db.get_connection() as conn:
+            conn.execute("UPDATE generation SET is_final=1 WHERE id='g0'")
+    view = preview(scene)
+    release = checked_releases(view)
+    assert set(release) == {"job7"}
+    if when == "after_mark":
+        mark = share.edit_finalize
+        monkeypatch.setattr(share, "edit_finalize", lambda *args: (mark(*args), turn_off())[0])
+    elif when == "server":  # 허브의 판정을 모두 지나도 쓰기 직전 검사가 막는다
+        send = share.edit_release
+        monkeypatch.setattr(share, "edit_release", lambda *args: (turn_off(), send(*args))[1])
+    else:
+        turn_off()
+    results = execute(scene, view, [] if when == "execute" else ["job0"], release=release)
+    assert [r["status"] for r in results] == (["stale"] if when == "execute" else ["changed", "stale"])
+    assert repo.get_generation("g7")["is_final"]
+
+
 def test_unrelated_stale_report_does_not_block_confirmed_cut(scene, monkeypatch):
     as_role(scene, monkeypatch, "supervisor", False)
     clean_edit(scene)

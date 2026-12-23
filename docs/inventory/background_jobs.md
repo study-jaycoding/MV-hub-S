@@ -121,6 +121,7 @@
 | `backend/app/services/resolve_panel.py` | `cache` | create_task | `worker()` |
 | `backend/app/services/resolve_panel_installer.py` | `start_background_install` | Thread | `run_startup_install (name=resolve-panel-install)` |
 | `backend/app/services/resolve_queue.py` | `run_non_abandon` | create_task | `coro` |
+| `backend/app/services/resolve_selection_monitor.py` | `ResolveSelectionMonitor._queue_quick` | create_task | `self._drain_quick() (name=resolve-usage-quick)` |
 | `backend/app/services/resolve_selection_monitor.py` | `ResolveSelectionMonitor._read_selections` | create_task | `self._drain_usage() (name=resolve-usage)` |
 | `backend/app/services/resolve_selection_monitor.py` | `ResolveSelectionMonitor._start_process` | create_task | `self._read_selections(self._process) (name=resolve-selection-reader)` |
 | `backend/app/services/resolve_selection_monitor.py` | `ResolveSelectionMonitor._start_process` | create_task | `self._watch_silence(self._process) (name=resolve-selection-silence)` |

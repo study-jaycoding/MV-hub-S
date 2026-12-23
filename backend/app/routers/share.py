@@ -1307,8 +1307,8 @@ def _usage_access(conn, request, device=""):
 def team_resolve_usage(request: Request):
     with db.get_connection() as conn:
         conn.execute("BEGIN")
-        _, _, projects = _usage_access(conn, request)
-        return {"keys": resolve_usage.team_keys(conn, projects)}
+        _, email, projects = _usage_access(conn, request)
+        return resolve_usage.team_keys(conn, projects, email)
 
 
 @router.post("/share/resolve-usage/state")

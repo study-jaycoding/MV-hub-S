@@ -27,10 +27,12 @@ from .resolve_bridge import (
 
 RESULT_PREFIX = "MVHUB_RESOLVE_SELECTION="
 USAGE_PREFIX = "MVHUB_RESOLVE_USAGE="
+QUICK_PREFIX = "MVHUB_RESOLVE_QUICK="
 MAX_SELECTIONS = 200
 MAX_LINE_BYTES = 900 * 1024
 ACTIVE_SECONDS = 3.0
 IDLE_POLL_SECONDS = 0.25
+QUICK_SECONDS = 0.1  # 달라진 클립을 화면에 먼저 알리려고 타임라인을 보는 간격
 SHAPE_SECONDS = 0.25  # 타임라인이 바뀌었는지 가볍게 보는 가장 짧은 간격
 GATE_SECONDS = 0.1  # 스캔 중 문을 기다리는 시간 — 같은 PC 의 다른 허브가 잠깐(40ms 안팎) 읽는 것 때문에 스캔을 버리지 않게
 RECHECK_SECONDS = 0.3  # 뺀 클립을 한 번 더 확인하기까지 두는 틈
@@ -250,6 +252,7 @@ class UsageScan:
     def _scan(self, last, last_held):
         self.begun = time.monotonic()
         self.held = yield from self._held(self._project())
+        self.laid = self.held[1] if self.held else None  # held 와 달리 비우지 않는다(QuickUsage)
         self.sighted = bool(self.held)
         before = yield from self._walk(self._project(), True)
         after = yield from self._walk(self._project(), False)
@@ -346,6 +349,180 @@ def timeline_shape(resolve, gate):
         return None
 
 
+class QuickUsage:
+    """지금 타임라인에서 달라진 클립만 읽어 화면에 먼저 알린다. 기록으로 확정하는 것은 UsageScan 이다."""
+
+    def __init__(self, resolve):
+        self.resolve = resolve
+        self.project = self.tab = ""
+        self.tracks = {}  # (종류, 번호) → {항목 ID: (풀 클립 ID, 클립)}
+        self.own = {}  # 클립 ID → (읽은 시각, 사용 횟수가 이 타임라인에 놓인 수와 같았는지)
+        self.last = None
+        self.marks = {}  # 방금 넣은 클립 ID → 보고 항목
+        self.waiting = {}  # 뺀 것으로 보이는 클립 ID → (다시 볼 시각, 클립, 보고 항목)
+        self.work = None
+        self.spent = self.next = 0.0
+
+    def step(self, gate, last):
+        """문을 한 번 쥐는 동안만 읽는다. 알릴 것이 있으면 돌려준다."""
+        started = time.monotonic()
+        if self.work is None and started < self.next:
+            return None
+        try:
+            ready = gate.acquire(GATE_SECONDS)
+        except OSError:
+            ready = False  # 문의 고장은 선택을 읽는 쪽이 판단한다
+        if not ready:
+            self.next = time.monotonic() + QUICK_SECONDS
+            return None
+        result, rest = None, 0.0
+        try:
+            started = time.monotonic()
+            if self.work is None:
+                self.work, self.spent = self._look(last), 0.0
+            next(self.work)
+            while time.monotonic() < started + 0.035:
+                next(self.work)
+        except StopIteration as end:
+            self.work, result = None, end.value
+        except Exception:  # noqa: BLE001 - 먼저 보여 주는 보조 읽기다. 정기 스캔은 그대로 돈다.
+            self.work, rest = None, 1.0
+        finally:
+            gate.release()
+        ended = time.monotonic()
+        self.spent += ended - started
+        self.next = ended + max(rest, min(1.0, max(QUICK_SECONDS, self.spent * 3)))
+        return result
+
+    def _lists(self, timeline):
+        lists = {}
+        for kind in ("video", "audio"):
+            for index in range(1, _count(timeline.GetTrackCount(kind)) + 1):
+                yield
+                lists[kind, index] = _strict_list(lambda: timeline.GetItemListInTrack(kind, index))
+            yield
+        return lists
+
+    def _look(self, last):
+        at, manager = time.monotonic(), self.resolve.GetProjectManager()
+        yield
+        project = manager.GetCurrentProject()
+        yield
+        uid = _uid(project)
+        yield
+        if project.IsRenderingInProgress() is not False:
+            raise RuntimeError
+        if uid != self.project:
+            self.__init__(self.resolve)
+            self.project = uid
+            return {"resolve_project_id": uid, "at": at, "items": []}  # 앞 프로젝트에서 먼저 알린 것을 버리게 한다
+        self._learn(last)
+        yield
+        timeline = project.GetCurrentTimeline()
+        yield
+        tab = _uid(timeline)
+        yield
+        if tab != self.tab:  # 다른 타임라인은 견줄 것이 없다
+            self.tab = ""
+            self.tracks, self.waiting = {}, {}
+        lists = yield from self._lists(timeline)
+        changed = [key for key in lists.keys() | self.tracks.keys() if len(lists.get(key, ())) != len(self.tracks.get(key, ()))]
+        added, gone = {}, {}
+        if changed:
+            before = {item_id: row for key in changed for item_id, row in self.tracks.get(key, {}).items()}
+            now = {}
+            for key in changed:
+                if key not in lists:
+                    continue
+                now[key] = rows = {}
+                for item in lists[key]:
+                    item_id = _uid(item)
+                    if item_id not in before:
+                        yield
+                        clip = item.GetMediaPoolItem()
+                        yield
+                        added[item_id] = _uid(clip) if clip else "", clip
+                    rows[item_id] = before.get(item_id) or added[item_id]
+                    yield
+                if len(rows) != len(lists[key]):
+                    raise RuntimeError
+            again = yield from self._lists(timeline)
+            manager = self.resolve.GetProjectManager()
+            yield
+            project_now = manager.GetCurrentProject()
+            yield
+            project_now = _uid(project_now)
+            yield
+            timeline_now = project.GetCurrentTimeline()
+            yield
+            if (project_now != uid or _uid(timeline_now) != tab
+                    or {key: len(rows) for key, rows in again.items()} != {key: len(rows) for key, rows in lists.items()}):
+                return None  # 읽는 도중 또 바뀌었다 — 견줄 것은 그대로 두고 다시 읽는다
+            yield
+            kept = {item_id for rows in now.values() for item_id in rows}
+            gone = {item_id: row for item_id, row in before.items() if item_id not in kept}
+            self.tracks = {key: now[key] if key in now else self.tracks.get(key, {}) for key in lists}
+        if self.tab != tab:
+            self.tab = tab
+            return None
+        placed = Counter(clip_id for rows in self.tracks.values() for clip_id, _ in rows.values())
+        if added:
+            self.waiting.clear()  # 묶기·바꿔치기일 수 있다 — 뺀 것은 정기 스캔이 확인한다
+        if len(added) + len(gone) > MAX_SELECTIONS:
+            return None
+        items = []
+        for clip_id, clip in dict(added.values()).items():
+            if clip_id and (item := (yield from self._item(clip))):
+                yield
+                self.own[clip_id] = at, _panel_usage(clip) == placed[clip_id]
+                self.marks[clip_id] = item
+                items.append({**item, "clip": clip_id, "used": True})
+            yield
+        if gone and not added:
+            for clip_id, clip in dict(gone.values()).items():
+                if clip_id and not placed[clip_id] and self.own.get(clip_id, (0, False))[1] and _panel_usage(clip) == 0:
+                    yield
+                    item = yield from self._item(clip)
+                    if item and not self._elsewhere(clip_id, item, last, placed):
+                        self.waiting[clip_id] = time.monotonic() + RECHECK_SECONDS, clip, item
+                yield
+        for clip_id, (due, clip, item) in list(self.waiting.items()):
+            if time.monotonic() >= due:
+                del self.waiting[clip_id]
+                if not placed[clip_id] and _panel_usage(clip) == 0:
+                    items.append({**item, "clip": clip_id, "used": False})
+                yield
+        return {"resolve_project_id": uid, "at": at, "items": items} if items else None
+
+    @staticmethod
+    def _item(clip):
+        try:
+            mark = parse_mvhub_clip_metadata(clip.GetThirdPartyMetadata(MVHUB_METADATA_KEY))
+            yield
+            path = clip.GetClipProperty("File Path")
+        except Exception:  # noqa: BLE001 - 풀에서 지운 클립일 수 있다.
+            return None
+        return {"file_path": path, **(mark or {})} if isinstance(path, str) and (path or mark) else None
+
+    def _learn(self, last):
+        """전체 읽기가 본 사용 횟수를 받아 둔다. 놓인 수보다 적으면 읽는 도중 뺀 것이라 앞서 안 것을 그대로 둔다."""
+        if last is None or last is self.last:
+            return
+        self.last = last
+        for clip_id, (usage, _, _) in last.used.items():
+            if last.begun > self.own.get(clip_id, (float("-inf"),))[0] and last.laid is not None and usage >= last.laid[clip_id]:
+                self.own[clip_id] = last.begun, usage == last.laid[clip_id]
+
+    def _elsewhere(self, clip_id, item, last, placed):
+        """같은 결과물의 다른 클립을 쓰고 있을 수 있는지. 놓인 클립 가운데 무엇인지 모르는 것이 있으면 그렇다고 본다."""
+        if last is None or any(other and count and other not in last.used and other not in self.marks for other, count in placed.items()):
+            return True
+        others = [row[2] for other, row in last.used.items() if other != clip_id]
+        others += [mark for other, mark in self.marks.items() if other != clip_id and placed[other]]
+        return any(item.get(key) and item.get(key) == other.get(key)
+                   for other in others for key in ("file_path", "generation_id", "job_id"))
+
+
 class _NoGate:
     def acquire(self, wait_seconds: float = 0.0) -> bool:
         return True
@@ -382,6 +559,7 @@ def main(gate: Any = None) -> int:
     last_change = float("-inf")
     last_beat = float("-inf")
     scan = None
+    quick_usage, owed = QuickUsage(resolve), False  # owed = 빠른 읽기에 밀린 전체 읽기를 이번 바퀴에 먼저 한다
     scan_number = 0
     next_scan = time.monotonic() + 3.0
     # 정기 스캔 사이에 타임라인이 바뀌면 다음 스캔을 앞당긴다(docs/status/다빈치표시_빠르게_2026-12-22.md).
@@ -467,7 +645,19 @@ def main(gate: Any = None) -> int:
                 scan = UsageScan(resolve, last)
                 scan_number += 1
                 started, basis, quick, retried = ended, shape, edited, False
-        if scan is not None:
+        before, found, scanning = time.monotonic(), None, scan is not None
+        if payload.get("connection_state"):  # 프로젝트가 닫혔다 — 읽던 것과 먼저 보인 표시를 버린다
+            if quick_usage.project:
+                found = {"resolve_project_id": "", "at": before, "items": []}
+            quick_usage.__init__(resolve)
+        elif not owed or not scanning:
+            found = quick_usage.step(gate, last)
+        if found:
+            line = QUICK_PREFIX + json.dumps(found, ensure_ascii=True, separators=(",", ":"))
+            if len(line) <= MAX_LINE_BYTES:
+                print(line, flush=True)
+        owed = scanning and quick_usage.work is None and time.monotonic() - before >= 0.015  # 한 바퀴에 이어서 읽어 선택 신호를 늦추지 않는다
+        if scanning and quick_usage.work is None and not owed:
             try:
                 report = scan.step(gate) if not payload.get("connection_state") else None
                 done = report is not None or payload.get("connection_state")
@@ -520,7 +710,10 @@ def main(gate: Any = None) -> int:
                     if scan.away:
                         scan_number += 1  # 다녀오기 전에 읽은 값일 수 있어 첫 번째 확인으로도 세지 않는다
                 scan = None
+        if scanning or quick_usage.project:
             interval = max(0.0, (POLL_SECONDS if scan else interval) - (time.monotonic() - now))
+        if quick_usage.work or quick_usage.tab:
+            interval = min(interval, 0.005 if quick_usage.work else max(0.005, quick_usage.next - time.monotonic()))
         time.sleep(interval)
 
 
