@@ -304,13 +304,14 @@ it("keeps asking about an accepted request while its card is closed, and stops w
   setHubFeatures(["kt_result_v1"]);
   vi.useFakeTimers();
   const item = { scene_id: "closed", card_id: "card", id: "later", state: "accepted" };
-  const request = vi.fn().mockResolvedValueOnce(Response.json([item])).mockResolvedValueOnce(Response.json({ id: "later", state: "accepted" }))
+  const request = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(Response.json([item])).mockResolvedValueOnce(Response.json({ id: "later", state: "accepted" }))
     .mockImplementation(async () => Response.json({ id: "later", state: "done", gen_ids: ["z"] }));
   vi.stubGlobal("fetch", request);
   const stop = watchKtAttempts();
   try {
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(10_000); // 첫 조회가 실패했으면 다시 묻는다
     expect(ktAttempts("closed", "card")?.[0]?.state).toBe("accepted");
+    await vi.advanceTimersByTimeAsync(10_000);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(ktAttempts("closed", "card")?.[0]?.gen_ids).toEqual(["z"]);
     const asked = request.mock.calls.filter(call => String(call[0]).endsWith("later")).length;

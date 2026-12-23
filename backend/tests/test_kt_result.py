@@ -410,7 +410,7 @@ def test_review_text_is_not_media(result):
     path = ROOT + "kt-results/" + "c" * 64
     require_saved_media(dict(prompt=url, display_prompt=path, comments=[{"text": url}], tags=[path],
                              params={"shot_name": url, "caption": path, "medias": [{"url": "see " + path}]}))
-    for value in (url, path, path + "?w=256", "http://127.0.0.1:8010" + path):
+    for value in (url, path, path + "?w=256", "HTTP://127.0.0.1:8010" + path, "/api/media-thumb?src=" + path, url.upper()):
         with pytest.raises(ValueError, match="KT에만"):
             require_saved_media({"params": {"input_images": [value]}})
         with pytest.raises(ValueError, match="KT에만"):

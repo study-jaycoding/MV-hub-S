@@ -186,6 +186,7 @@ export function watchKtAttempts() {
   // 카드가 닫힌 채(워크스페이스) 기다려도 끝나면 나오게 한다. 접수된 것이 없으면 아무것도 묻지 않는다
   const follow = setInterval(() => {
     if (document.hidden || !hubHasFeature(KT_RESULT_FEATURE)) return;
+    check(); // 첫 조회가 아직 성공하지 못했을 때만 다시 묻는다
     for (const [key, items] of results) {
       const [scene, card] = JSON.parse(key) as [string, string];
       for (const item of items) if (item.id && item.state === "accepted") void refreshKtAttempt(scene, card, item.id);
