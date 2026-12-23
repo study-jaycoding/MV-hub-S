@@ -7,7 +7,7 @@ import { setHubFeatures } from "../src/lib/hubFeatures";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { planAutoConnections } from "../src/lib/sceneAutoConnect";
 import { canConnect, resolveEdgeRole } from "../src/lib/sceneEdges";
-import { KT_FILLED_MS, ktFingerprint, ktShotUrl, resolveKtInputs, type KtCatalog } from "../src/lib/sceneKt";
+import { KT_FILLED_MS, ktFingerprint, ktShotSteps, ktShotUrl, resolveKtInputs, type KtCatalog } from "../src/lib/sceneKt";
 import { exportSceneText, parseSceneImport, sceneExportVersion, type Scene, type SceneCard, type SceneCardKind, type SceneEdge } from "../src/lib/scenes";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 
@@ -307,6 +307,11 @@ describe("KT 카드 화면", () => {
     setHubFeatures([]); // 옛 허브에는 보내지 않는다
     press(button("KT 입력")); await flush();
     expect(host.textContent).toContain("업데이트해야 함");
+  });
+
+  it("같은 이름이 있으면 번호까지 붙인 이름도 겹치지 않는다", () => {
+    const shots = ([[1, "MV"], [2, "MV"], [3, "MV (1)"]] as const).map(([id, name]) => ({ url: `http://10.44.12.1:8080/projects/${id}/sequences/1/shots/1`, names: [name, "sq", "c"] }));
+    expect(ktShotSteps({ shots, models: [] }, "")[0].options.map(([, name]) => name)).toEqual(["MV (1)", "MV (2)", "MV (1) (3)"]);
   });
 
   it("프로젝트·시퀀스·샷을 차례로 고른다. 이름이 같아도 섞이지 않고, 저장하는 것은 샷 하나다", async () => {

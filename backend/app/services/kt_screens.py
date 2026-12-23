@@ -61,7 +61,7 @@ SEEDANCE_JS = r"""(() => {
       return this.put(el, value);
     },
     // 지금 쓸 수 있는 칸의 값. 잠겼거나 받는 범위를 벗어나면 어떤 값과도 같지 않은 글자 — 없는 칸(null)과 섞이지 않게
-    usable: (el, value) => el && (el.disabled || !el.validity.valid) ? '(못 씀)' : value,
+    usable: (el, value) => el && (el.matches(':disabled') || !el.validity.valid || (el.tagName === 'SELECT' && !el.selectedOptions[0]?.matches(':enabled'))) ? '(못 씀)' : value,
     // 켜고 끄는 칸 — 체크 상자나 KT 의 스위치만
     toggled(el) {
       if (el?.tagName === 'INPUT' && el.type === 'checkbox') return this.usable(el, el.checked ? 'on' : 'off');
@@ -78,8 +78,8 @@ SEEDANCE_JS = r"""(() => {
       return true;
     },
     put(el, value) {
-      if (!el || el.disabled) return false;
-      if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === value)) return false;
+      if (!el || el.matches(':disabled')) return false;
+      if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === value && o.matches(':enabled'))) return false;
       const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);  // React 가 바뀐 것을 알아보게
       el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -197,7 +197,7 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
   const tab = name => only([...document.querySelectorAll('[role=tab],.veo-subtab')].filter(t => seen(t) && t.textContent.trim() === name));
   const picked = name => tab(name)?.getAttribute('aria-selected') === 'true' || !!tab(name)?.classList.contains('active');
   const shown = () => setup.tabs.every(picked) && !!panel();
-  const field = key => shown() ? only(all('select,input').filter(el => seen(el) && base.named(el) === setup.fields[key])) : null;
+  const field = key => shown() ? only(all('select,input[type=number]').filter(el => seen(el) && base.named(el) === setup.fields[key])) : null;
   // 선택지의 값이 번호인 칸(texts)은 화면에 보이는 글로 고르고 읽는다
   const value = key => (setup.texts?.includes(key) ? field(key)?.selectedOptions[0]?.text.trim() : field(key)?.value) ?? null;
   // 체크 상자는 이름표로, 스위치는 제 이름(aria-label)으로만 찾는다

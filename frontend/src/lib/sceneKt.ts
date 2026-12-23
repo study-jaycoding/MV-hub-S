@@ -101,16 +101,19 @@ export function ktShotUrl(value: unknown): string | null {
   return KT_SHOT.test(url) ? url : null;
 }
 const SHOT_STEPS = ["프로젝트", "시퀀스", "샷"] as const;
-/** 샷마다 세 단계의 주소와 보일 이름. 같은 자리에 같은 이름이 또 있으면 KT 번호를 붙여 구분한다 */
+/** 샷마다 세 단계의 주소와 보일 이름. 한 자리에 같은 이름이 있으면 그 자리의 모두에 KT 번호를 붙인다(일부만 붙이면 'MV (1)' 이라는 진짜 이름과 겹친다) */
 function ktPaths({ shots }: KtCatalog) {
-  const same = new Map<string, Set<string>>();
+  const seen = new Map<string, string>(), mixed = new Set<string | undefined>();
   const paths = shots.map(({ url, names }) => {
     const keys = [url.replace(/\/sequences\/.*/, ""), url.replace(/\/shots\/.*/, ""), url];
-    const spots = names.map((name, i) => JSON.stringify([keys[i - 1], name]));
-    spots.forEach((spot, i) => same.set(spot, (same.get(spot) ?? new Set()).add(keys[i])));
-    return { url, names, keys, spots };
+    names.forEach((name, i) => {
+      const spot = JSON.stringify([keys[i - 1], name]);
+      if ((seen.get(spot) ?? keys[i]) !== keys[i]) mixed.add(keys[i - 1]);
+      seen.set(spot, keys[i]);
+    });
+    return { url, names, keys };
   });
-  return paths.map(({ url, names, keys, spots }) => ({ url, keys, names: names.map((name, i) => same.get(spots[i])!.size > 1 ? `${name} (${keys[i].split("/").pop()})` : name) }));
+  return paths.map(({ url, names, keys }) => ({ url, keys, names: names.map((name, i) => mixed.has(keys[i - 1]) ? `${name} (${keys[i].split("/").pop()})` : name) }));
 }
 function ktTarget(id: unknown, catalog?: KtCatalog | null): KtInputs["target"] {
   const url = ktShotUrl(id), parts = url?.match(KT_SHOT);
