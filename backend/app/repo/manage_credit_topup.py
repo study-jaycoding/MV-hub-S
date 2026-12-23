@@ -22,6 +22,8 @@ class Windows:
 class Recipients:
     people: set[str] = field(default_factory=set)
     groups: dict[str, set[str]] = field(default_factory=dict)
+    record_people: dict[str, str] = field(default_factory=dict)  # 이메일 → 당시 그룹(무그룹은 빈 값)
+    record_groups: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -58,13 +60,16 @@ def read_shares(conn, workspace_id, windows: Windows, today):
         email, amount = row["account_email"], row["credits_c"]
         use = uses.setdefault(row["topup_id"], {
             "kind": row["use_kind"], "group_id": row["group_id"],
-            "start_day": row["start_day"], "end_day": row["end_day"],
-            "shared": not email, "recipient_count": 0, "active_count": 0,
+            "shared": not email and not row["record_only"], "recipient_count": 0, "active_count": 0,
         })
         if row["use_kind"] == "member":
             use["email"] = email
         if email:
             use["recipient_count"] += 1
+        if row["record_only"]:
+            use["record_only"] = True
+            continue
+        use.update(start_day=row["start_day"], end_day=row["end_day"])
         if row["ended_at"] is None and row["start_day"] <= today <= row["end_day"] and _matches(row, windows):
             if email:
                 boosts.people[email] += amount
@@ -87,11 +92,16 @@ def end_changed(conn, workspace_id, windows: Windows, today, changed_groups):
     )
 
 
+def check_new_id(conn, tid):
+    if conn.execute("SELECT 1 FROM workspace_credit_topup WHERE id=? UNION ALL "
+                    "SELECT 1 FROM workspace_credit_topup_share WHERE topup_id=? UNION ALL "
+                    "SELECT 1 FROM workspace_credit_receipt WHERE id=? LIMIT 1", (tid, tid, tid)).fetchone():
+        raise TopupConflict("이미 사용 중인 충전 ID입니다. 새로고침해 주세요.")
+
+
 def _write_row(conn, workspace_id, tid, day, credits, note, *, new):
     if new:
-        if conn.execute("SELECT 1 FROM workspace_credit_topup WHERE id=? UNION ALL "
-                        "SELECT 1 FROM workspace_credit_topup_share WHERE topup_id=? LIMIT 1", (tid, tid)).fetchone():
-            raise TopupConflict("이미 사용 중인 충전 ID입니다. 새로고침해 주세요.")
+        check_new_id(conn, tid)
         conn.execute("INSERT INTO workspace_credit_topup(id,workspace_id,day,credits,note) VALUES(?,?,?,?,?)",
                      (tid, workspace_id, day, credits, note))
     else:
@@ -116,7 +126,8 @@ def write_list(conn, workspace_id, old, prepared):
                      [(workspace_id, tid) for tid in previous.keys() - amounts.keys()])
 
 
-def write_one(conn, workspace_id, body, old, windows: Windows, recipients: Recipients, cycle_start, today):
+def write_one(conn, workspace_id, body, old, windows: Windows, recipients: Recipients, cycle_start, today,
+              *, from_receipt=False):
     tid, action = body["id"], body["action"]
     row = next((t for t in old if t["id"] == tid), None)
     if action == "add" and row:
@@ -145,24 +156,41 @@ def write_one(conn, workspace_id, body, old, windows: Windows, recipients: Recip
             (credits * 100, workspace_id, tid),
         )
     if not use or use["kind"] == "workspace":
+        if body.get("expect_record_only"):
+            raise TopupConflict("워크스페이스에는 기록 전용 배분을 할 수 없습니다.")
         return
-    if not cycle_start <= day <= today or (row and not cycle_start <= row["day"] <= today):
+    past = day < cycle_start
+    if day > today or (past and not from_receipt) or (row and not cycle_start <= row["day"] <= today):
         raise ValueError("이번 충전 주기 안에서 오늘까지 받은 크레딧만 배분할 수 있습니다")
+    expected = body.get("expect_record_only")
     if use["kind"] == "member":
         email = norm_email(use["email"])
-        window = windows.people.get(email)
-        if not window or email not in recipients.people:
+        actual = email in recipients.people
+        if not actual and (expected is None or email not in recipients.record_people):
             raise ValueError("이 사람에게 추가 크레딧을 줄 수 없습니다")
-        targets = [email]
+        gid = windows.people[email][0] if actual else recipients.record_people[email]
     else:
-        gid = use["group_id"]
-        if not recipients.groups.get(gid):
+        gid, email = use["group_id"], ""
+        actual = bool(recipients.groups.get(gid))
+        if not actual and (expected is None or gid not in recipients.record_groups):
             raise ValueError("추가 크레딧을 받을 수 있는 그룹을 선택해 주세요")
-        if gid in windows.shared:
-            window, targets = windows.shared[gid], [""]
-        else:
-            targets = sorted(recipients.groups[gid])
-            window = windows.people[targets[0]]
+    record_only = past or not actual
+    if record_only != (expected is True):
+        raise TopupConflict("한도 적용 여부가 달라졌습니다. 다시 확인해 주세요.")
+    if record_only:
+        conn.execute(
+            "INSERT INTO workspace_credit_topup_share(topup_id,workspace_id,account_email,use_kind,group_id,"
+            "credits_c,period,start_day,end_day,record_only,ended_at) VALUES(?,?,?,?,?,?,'day',?,?,1,datetime('now'))",
+            (tid, workspace_id, email, use["kind"], gid, credits * 100, day, day),
+        )
+        return
+    if email:
+        window, targets = windows.people[email], [email]
+    elif gid in windows.shared:
+        window, targets = windows.shared[gid], [""]
+    else:
+        targets = sorted(recipients.groups[gid])
+        window = windows.people[targets[0]]
     gid, period, start, end = window
     conn.executemany(
         "INSERT INTO workspace_credit_topup_share(topup_id,workspace_id,account_email,use_kind,group_id,"

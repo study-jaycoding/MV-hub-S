@@ -32,6 +32,7 @@ from typing import Any, Optional
 
 from ..db import get_connection
 from ..emailnorm import norm_email
+from . import manage_credit_receipt as receipt
 from . import manage_credit_topup as topup
 from ._common import _email_localpart
 from .console_guard import managed_sub
@@ -442,22 +443,33 @@ def _share_windows(groups, members, quotas, today, anchor) -> topup.Windows:
     return windows
 
 
-def _recipients(conn, workspace_id, groups, members, windows) -> topup.Recipients:
+def _recipients(conn, workspace_id, groups, members, windows, *, include_records=False) -> topup.Recipients:
     excluded = topup.system_emails() | _hidden_emails(conn, workspace_id)
-    excluded.update(r[0] for r in conn.execute(
-        "SELECT m.account_email FROM workspace_credit_group_member m JOIN account a ON a.email=m.account_email "
-        "WHERE m.workspace_id=? AND a.hidden=1", (workspace_id,),
-    ))
+    excluded.update(r[0] for r in conn.execute("SELECT email FROM account WHERE hidden=1"))
+
+    def valid(email):
+        return email not in excluded and email == norm_email(email) and re.fullmatch(r"[^@\s]+@[^@\s]+", email)
+
     recipients = topup.Recipients()
     for group in groups:
         gid = group["id"]
-        eligible = {e for e in members.get(gid, set()) - excluded
-                    if e == norm_email(e) and re.fullmatch(r"[^@\s]+@[^@\s]+", e)
+        eligible = {e for e in members.get(gid, set()) if valid(e)
                     and (gid in windows.shared or e in windows.people)}
         if group["monthly_limit"] is not None:
             recipients.groups[gid] = eligible
+        elif include_records:
+            recipients.record_groups.add(gid)
         if gid not in windows.shared:
             recipients.people.update(eligible)
+    if include_records:
+        # 설정의 편집 명단만 사용한다. 관리 표가 프로젝트에서 보강한 계정은 제외한다.
+        assigned = {e: gid for gid, emails in members.items() for e in emails}
+        for (email,) in conn.execute(
+            "SELECT account_email FROM workspace_member WHERE workspace_id=? UNION "
+            "SELECT account_email FROM workspace_hf_member WHERE workspace_id=?", (workspace_id, workspace_id),
+        ):
+            assigned.setdefault(email, "")
+        recipients.record_people = {e: gid for e, gid in assigned.items() if valid(e) and e not in recipients.people}
     return recipients
 
 
@@ -516,12 +528,12 @@ def _group_summary(
 
 
 # ── 설정(매니저) ───────────────────────────────────────────────────────────────
-def get_settings(workspace_id: str, *, extra_usage_emails=()) -> dict[str, Any]:
+def get_settings(workspace_id: str, *, extra_usage_emails=(), include_receipts=False) -> dict[str, Any]:
     """프로젝트 설정 창용 — 플랜·그룹(현재 남은 양 포함)·멤버(이메일 기준, 접근 불가·과거 배정도 포함)·긴급 충전 기록."""
     with get_connection() as conn:
         _ensure_schema(conn)
         conn.execute("BEGIN")
-        return _get_settings(conn, workspace_id, extra_usage_emails=extra_usage_emails)
+        return _get_settings(conn, workspace_id, extra_usage_emails=extra_usage_emails, include_receipts=include_receipts)
 
 
 def settings_conflict_detail(workspace_id: str, expected_revision: int) -> dict[str, Any]:
@@ -544,7 +556,7 @@ def _hf_members(conn, workspace_id: str) -> dict[str, dict]:
     )}
 
 
-def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str, Any]:
+def _get_settings(conn, workspace_id: str, *, extra_usage_emails=(), include_receipts=False, found=None) -> dict[str, Any]:
     """All editable fields share the caller's snapshot; usage lives in a separate DB."""
     today = today_local()
     plan, groups, members, topups, quotas = _load(conn, workspace_id)
@@ -562,7 +574,8 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
     recurring = _plan_recurring(plan)
     cycle_start = period_start(today, "month", anchor)
     windows = _share_windows(groups, members, quotas, today, anchor)
-    recipients = _recipients(conn, workspace_id, groups, members, windows)
+    include_receipts = include_receipts and receipt.active_sub(conn, workspace_id)
+    recipients = _recipients(conn, workspace_id, groups, members, windows, include_records=include_receipts)
     boosts, uses = topup.read_shares(conn, workspace_id, windows, today)
     usage = usage_snapshot(conn, workspace_id, today, groups, anchor)
     summaries = {g["id"]: _group_summary(g, members[g["id"]], usage, today, anchor, quotas, boosts)
@@ -621,7 +634,7 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
         listed = {m['email'] for m in member_list}
         account_usage = {email: _member_row(email, None, None, False)['usage']
                          for email in extra_usage_emails if email not in listed}
-    return {
+    result = {
         **({'account_usage': account_usage} if extra_usage_emails else {}),
         "workspace_id": workspace_id,
         "month": today[:7],
@@ -660,6 +673,15 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=()) -> dict[str
             for t in topups
         ],
     }
+    if include_receipts:
+        for member in member_list:
+            member["topup_record_only"] = member["email"] in recipients.record_people
+        for group in result["groups"]:
+            group["topup_record_only"] = group["id"] in recipients.record_groups
+        if found is None:
+            found = receipt.observations(conn, workspace_id)
+        result.update(receipt_version=1, receipts=receipt.read(conn, workspace_id, topups, found))
+    return result
 
 
 def _prepare_topups(topups: list[dict[str, Any]], existing_ids: set[str]) -> list[tuple[str, str, int, Optional[str]]]:
@@ -935,6 +957,14 @@ def _save_settings(
 
 
 def save_topup(workspace_id: str, body: dict, actor_uid: str) -> dict[str, Any]:
+    return _save_entry(workspace_id, body, actor_uid, from_receipt=False)
+
+
+def save_receipt(workspace_id: str, body: dict, actor_uid: str) -> dict[str, Any]:
+    return _save_entry(workspace_id, body, actor_uid, from_receipt=True)
+
+
+def _save_entry(workspace_id, body, actor_uid, *, from_receipt):
     with get_connection() as conn:
         _ensure_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
@@ -944,24 +974,44 @@ def save_topup(workspace_id: str, body: dict, actor_uid: str) -> dict[str, Any]:
         if revision != (plan or {}).get("revision", 0):
             raise CreditPlanConflict(revision)
         today, anchor = today_local(), _plan_anchor(plan)
-        windows = topup.Windows()
-        recipients = topup.Recipients()
-        start = today
-        if body.get("use", {}).get("kind") in ("member", "group"):
-            period = _plan_period(plan) if _plan_auto(plan) else "month"
-            start, _ = _alloc_window(today, period, (plan or {}).get("recurring_anchor"), anchor)
-            windows = _share_windows(groups, members, quotas, today, anchor)
-            recipients = _recipients(conn, workspace_id, groups, members, windows)
-        topup.write_one(conn, workspace_id, body, old, windows, recipients, start, today)
+        found = None
+        if from_receipt:
+            if not receipt.active_sub(conn, workspace_id):
+                raise topup.TopupConflict("서브 워크스페이스 상태가 변경되었습니다. 새로고침해 주세요.")
+            if body["action"] != "delete":
+                if body.get("day", today) > today:
+                    raise ValueError("오늘까지 받은 크레딧만 확인할 수 있습니다")
+                found = receipt.observations(conn, workspace_id)
+                pending = receipt.read(conn, workspace_id, old, found)["pending"]
+                if not any((r["start_ms"], r["end_ms"], r["credits"]) ==
+                           (body["start_ms"], body["end_ms"], body["found_credits"]) for r in pending):
+                    raise topup.TopupConflict("충전 후보가 변경되었습니다. 새로고침해 주세요.")
+        if not from_receipt or body.get("kind") == "topup":
+            windows = topup.Windows()
+            recipients = topup.Recipients()
+            start = today
+            if body.get("use", {}).get("kind") in ("member", "group"):
+                period = _plan_period(plan) if _plan_auto(plan) else "month"
+                start, _ = _alloc_window(today, period, (plan or {}).get("recurring_anchor"), anchor)
+                windows = _share_windows(groups, members, quotas, today, anchor)
+                recipients = _recipients(conn, workspace_id, groups, members, windows,
+                                         include_records="expect_record_only" in body)
+            entry = dict(body, action="add") if from_receipt else body
+            topup.write_one(conn, workspace_id, entry, old, windows, recipients, start, today,
+                            from_receipt=from_receipt)
+        decision = receipt.write(conn, workspace_id, body) if from_receipt else None
         _write_plan(conn, workspace_id, (plan or {}).get("note"), revision, anchor, actor_uid=actor_uid)
         _record_settings_edit(conn, workspace_id, before, revision, actor_uid,
-                              use_id=body["id"] if "use" in body else None)
-        return _get_settings(conn, workspace_id)
+                              use_id=body["id"] if "use" in body else None,
+                              receipt_field=f"receipts.{body['id']}.{decision}" if decision else None)
+        return _get_settings(conn, workspace_id, include_receipts=from_receipt, found=found)
 
 
-def _record_settings_edit(conn, workspace_id, before, expected_revision, actor_uid, *, use_id=None) -> None:
+def _record_settings_edit(conn, workspace_id, before, expected_revision, actor_uid, *, use_id=None, receipt_field=None) -> None:
     after = _load(conn, workspace_id)
     fields: set[str] = set()
+    if receipt_field:
+        fields.add(receipt_field)
     if use_id:
         fields.add(f"topups.{use_id}.use" if _CLIENT_ID_RE.fullmatch(use_id) else "topups.use")
     old_plan, old_groups, old_members, old_topups, old_quotas = before

@@ -353,6 +353,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | 크레딧 풀·그룹 한도 설정 | `components/manage/CreditPoolSection.tsx`, `CreditPlanFields.tsx` | `routers/manage.py`(`/api/manage/credit-plan*` — 권한·API 계약), `repo/manage_credit_plan.py` | |
 | 그룹 한도 방식·사람별 몫·정기 충전 손 입력 | `components/manage/MemberTable.tsx`, `CreditPoolSection.tsx`, `lib/memberTable.ts` | `repo/manage_credit_plan.py`(`_group_quota`·`_effective_quota`·`save_settings`), `routers/manage.py` | [할당 규칙](CREDIT_QUOTA_DESIGN.md) · `quota` 생략 시 유지, 공유 중 직접 할당은 계산에서 제외 |
 | 추가 크레딧 용도 | `components/manage/MemberTable.tsx`, `lib/manageApi.ts`(`saveTopup`) | `routers/manage.py`의 단건 POST, `repo/manage_credit_topup.py` | `backend/tests/test_credit_topup_use.py` · 풀 원금과 기간별 추가분을 구분한다 |
+| 크레딧 기록의 확인 필요·정기·제외 | `components/manage/MemberTable.tsx`, `lib/manageApi.ts`(`saveReceipt`) | `repo/manage_member_table.py`(`receipts=1`), `repo/manage_credit_receipt.py`, `routers/manage.py`(`POST /api/manage/credit-plan/{workspace_id}/receipts`) | `backend/tests/test_credit_receipt.py` · 후보는 잔액 관측으로 다시 계산한다. 추가 확인 후 원금을 지워도 결정은 남는다 |
 | 관리 표(멤버·그룹·프로젝트 참여를 표에서 고치기) | `components/manage/MemberTable.tsx`, `lib/memberTable.ts` | `routers/manage.py`(`GET /api/manage/member-table`), `repo/manage_member_table.py` | 표에는 자기만의 쓰기 API 가 없다 — 칸마다 기존 API(`PUT credit-plan`·`PATCH/DELETE projects/{pid}/members`). 그룹 저장은 **받은 그룹을 전부** 되보내야 한다(빠진 그룹은 서버가 지운다). 가입·등급 칸은 서버의 마지막 admin 보호가 들어갈 때까지 보기만. 설계 `docs/MEMBER_TABLE_DESIGN.md` |
 | 워크스페이스 콘솔(서브스페이스 — 대시보드 '워크스페이스' 단추, 메인·서브) | `components/manage/console/WorkspaceConsole.tsx`(목록·메인 조율·만들기), `ConsoleSubView.tsx`(그룹·크레딧·참가자), `lib/workspaceConsole.ts`(`topupAddBody`) | `routers/workspace_console.py`(`/api/manage/console/*`), `repo/workspace_console.py`(시드·연결·메인 최초 지정(바꾸지 않음)·개요), `repo/console_guard.py`(보호 판정) | 설계 `docs/WORKSPACE_CONSOLE_DESIGN.md` · 앱은 힉스필드 워크스페이스를 **못 만든다** — '만들기'=보고된 것을 서브로 연결. 손 편집은 `PUT credit-plan`, 서브 참가자 맞춤은 `services/hf_workspace_members.py`가 로컬에서 읽고 `POST /console/workspaces/{workspace_id}/hf-sync`와 `repo/hf_roster_sync.py`에서 처리한다 |
 | 알림 센터(코멘트·업데이트 공지) | `components/NotificationCenter.tsx` | `routers/notifications.py`, `routers/update_notices.py` | |
@@ -607,8 +608,9 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `manage_tasks.py` | 1297 | 작업 조회·자동 폴더 작업·담당자 배정·CRUD·순서·배치삭제 | `manage.list_tasks`·`sync_folder_tasks` |
 | `manage_schema.py` | 733 | 사이드카 테이블·멱등 마이그레이션 경계(모든 manage 모듈이 먼저 부름) | `ensure_manage_schema` |
 | `hf_roster_sync.py` | 278 | 서브의 힉스필드 명단 대조·그룹 짝 선택·변경 확인·숨김과 복귀를 크레딧 배정과 함께 저장 | `hf_roster_sync.calculate_diff`·`sync_roster` |
-| `manage_credit_plan.py` | 1331 | 크레딧 풀·그룹 한도 방식·기간별 잔여·대시보드 | `get_settings`·`plan_view`·`save_topup` |
-| `manage_credit_topup.py` | 170 | 추가 충전 원금·개인과 공유 배분·영구 종료·전체 저장 보호 | `read_shares`·`write_one`·`write_list`·`end_changed` |
+| `manage_credit_plan.py` | 1388 | 크레딧 풀·그룹 한도 방식·기간별 잔여·대시보드·충전 결정 트랜잭션 | `get_settings`·`plan_view`·`save_topup`·`save_receipt` |
+| `manage_credit_receipt.py` | 207 | 메인·서브 잔액 비교, 중복과 손 기록 대조, 확인·제외 결정 | `observations`·`read`·`write` |
+| `manage_credit_topup.py` | 199 | 추가 충전 원금·개인과 공유 배분·기록 전용·영구 종료·전체 저장 보호 | `read_shares`·`write_one`·`write_list`·`end_changed` |
 | `manage_member_table.py` | 133 | 관리 표 읽기 — 계정(이메일) 한 줄에 그룹·프로젝트 역할·HF 플랜·사용량 조인. **쓰기 없음**. uid 없는·어긋난 계정은 `project_lock` | `member_table` |
 | `workspace_console.py` | 616 | 워크스페이스 콘솔(서브스페이스) — 메인 1·서브 N 표식(`workspace_console` 표), 첫 사용 시드(MILLIONVOLT), 연결·내리기·메인 최초 지정(한 번 정하면 바꾸지 않음 — 409, 등록부에서 사라지면 `main_orphan`), 메인 조율 개요(서브마다 `plan_view` 숫자만) | `workspace_console.overview`·`link_sub`·`set_main` |
 | `console_guard.py` | 43 | 서브스페이스 보호 판정 잎 모듈 — 전환 표식·상태 짝·`managed_sub`·`guard_project_change`·`ConsoleManaged`. 다른 repo 를 import 하지 않아 크레딧 계획·프로젝트·신원 모듈과의 import 순환을 끊는다(`workspace_console` 이 재노출) | `managed_sub`·`guard_project_change` |

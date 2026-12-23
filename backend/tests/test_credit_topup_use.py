@@ -683,3 +683,77 @@ def test_impossible_day_is_named_in_korean(client):
     setup_group()
     res = client.put(URL, headers=PM, json={"revision": 1, "note": None, "topups": [{"id": T, "day": "2026-02-31", "credits": 1, "note": None}]})
     assert res.status_code == 400 and "충전 날짜가 올바르지 않습니다: 2026-02-31" in res.json()["detail"]
+
+
+def test_receipt_upgrade_preserves_legacy_shares_plan_and_schema_ledger():
+    setup_group()
+    add()
+    with db.get_connection() as conn:
+        conn.execute("UPDATE workspace_credit_topup_share SET ended_at='2026-09-28' WHERE account_email=?", (mail(2),))
+        conn.execute("ALTER TABLE workspace_credit_topup_share DROP COLUMN record_only")
+        conn.execute("DROP TABLE workspace_credit_receipt")
+        baseline = [tuple(r) for r in conn.execute("SELECT * FROM schema_migrations ORDER BY migration_id")]
+    original = state()
+    assert baseline
+    for _ in range(2):
+        db.flush_pool()
+        db.init_db()
+        data = credit.get_settings(WS, include_receipts=True)
+        assert data["plan"]["revision"] == 2 and data["receipts"] == dict(pending=[], regular=[])
+        with db.get_connection() as conn:
+            assert [tuple(r) for r in conn.execute("SELECT * FROM schema_migrations ORDER BY migration_id")] == baseline
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute("UPDATE workspace_credit_topup_share SET record_only=1 WHERE ended_at IS NULL")
+        current = state()
+        assert current.pop("workspace_credit_topup_share") == [(*r, 0) for r in original["workspace_credit_topup_share"]]
+        assert current == {k: v for k, v in original.items() if k != "workspace_credit_topup_share"}
+
+
+def test_receipt_new_table_transfer_guard():
+    trash.activate_transfer(db.get_db_path(), storage_evidence="fixture-only-full-commit",
+                            writer_evidence="fixture-only-trigger-matrix")
+    with db.get_connection() as conn:
+        manage_schema._ensure_schema(conn)
+        trash_transfer.verify_guards(conn, "content")
+        conn.create_function("mvhub_write_protocol", 0, lambda: 0)
+        with pytest.raises(sqlite3.IntegrityError, match="transfer_writer_or_pending_guard"):
+            conn.execute("INSERT INTO workspace_credit_receipt(id,workspace_id,start_ms,end_ms,found_credits,decision) "
+                         "VALUES(?,'sub',1,2,100,'dismissed')", (T,))
+
+
+@pytest.mark.parametrize("use,verdict", [(GROUP, "deletable"), (PERSON, "blocked")])
+def test_record_only_history_and_account_cleanup(use, verdict):
+    setup_group(limit=None)
+    add(use=use, expect_record_only=True)
+    save(2, [], [])
+    with db.get_connection() as conn:
+        row = dict(email=mail(1), creator_uid=None, status="rejected", approved_at=None, hidden=0)
+        assert account_cleanup._judge(conn, row, "other@example.test", {})["verdict"] == verdict
+
+
+def test_manual_record_only_never_activates_after_limit_move_or_roster_sync(client):
+    setup_group(limit=None)
+    assert client.post(POST, headers=PM, json=body(expect_record_only=False)).status_code == 409
+    assert client.post(POST, headers=PM, json=body(expect_record_only=True)).status_code == 200
+    add(2, PERSON, id=B, expect_record_only=True)
+    original = shares()
+    for revision, groups, members in [
+        (3, [group(), group(B)], [assign(1, B)]), (4, [group(mode="group")], [assign(1)]),
+        (5, [group(limit=None)], [assign(1, None)]), (6, [group()], [assign(1)]),
+    ]:
+        data = save(revision, groups, members)
+        assert all(g["quota_boost"] == 0 for g in data["groups"])
+        assert all(m["quota_boost"] == 0 for m in data["members"])
+    assert apply([member(1), member(2, "a")], 7)["changed"]
+    assert apply([member(1, "a"), member(2, "a")], 8)["changed"]
+    assert shares() == original
+    assert my_quota(WS, mail(1))["quota_boost"] == 0
+    assert all(t["use"]["active_count"] == 0 for t in credit.get_settings(WS)["topups"])
+
+
+def test_manual_empty_unlimited_group_only_with_explicit_expectation(client):
+    save(groups=[group(limit=None)])
+    assert client.post(POST, headers=PM, json=body()).status_code == 400
+    result = client.post(POST, headers=PM, json=body(expect_record_only=True)).json()
+    use = result["topups"][0]["use"]
+    assert use["recipient_count"] == 0 and use["record_only"] and not use["shared"]

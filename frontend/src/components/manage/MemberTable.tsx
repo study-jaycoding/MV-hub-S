@@ -21,6 +21,8 @@ import {
   newDraftGroup,
   newGroupId,
   periodSuffix,
+  previousReceiptCycle,
+  recordOnlyTarget,
   remainingTone,
   stripThousands,
   TOPUP_DAY_OPTIONS,
@@ -42,6 +44,8 @@ import {
   type DraftTopup,
   type LimitMode,
   type LimitPeriod,
+  type PendingReceipt,
+  type ReceiptSaveBody,
   type TopupSaveBody,
   type TopupUse,
 } from "../../lib/creditPlan";
@@ -49,8 +53,8 @@ import { isSystemAccountEmail } from "../../lib/accountIdentity";
 import { formatCredits as credits } from "../../lib/formatCredits";
 import { formatBalanceTime, timestampMs } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { getAccountNamespace, getConnectionKey } from "../../lib/accountScope";
-import { getAuthToken } from "../../lib/http";
+import { getAccountNamespace, getConnectionKey, subscribeAccountContext } from "../../lib/accountScope";
+import { getAuthToken, subscribeAuthToken } from "../../lib/http";
 import { unknownUsageLabel, usageBasisText, usagePeriodText, type UsageBasis as Basis } from "../../lib/creditUsage";
 import { errorDetail, isHttpStatus, isRouteMissing } from "../../lib/http";
 import { holdUnload } from "../../lib/unloadGuard";
@@ -105,7 +109,7 @@ import {
   syncConsoleStatus,
   type ConsoleStatus,
 } from "../../lib/workspaceConsole";
-import { AddMemberDialog } from "./console/ConsoleSubView";
+import { AddMemberDialog, PillMenu } from "./console/ConsoleSubView";
 import { ManageEditCancelled, useManageEditConflict } from "./useManageEditConflict";
 
 const STATUS_LABEL: Record<string, string> = { approved: "승인", pending: "대기", rejected: "거절" };
@@ -172,6 +176,10 @@ const movePlanningDraft = (draft: PlanningDraft, planning: Planning, sent?: Plan
 const LOGIN_EXPIRED = "로그인이 만료됐습니다. 다시 로그인해 주세요.";
 const NO_ACCESS = "관리 표를 볼 권한이 없습니다(관리자·Manager 전용).";
 const identity = () => JSON.stringify([getAccountNamespace(), getConnectionKey(), getAuthToken(), manageConnection.identity]);
+const subscribeIdentity = (notify: () => void) => {
+  const remove = [subscribeAccountContext(notify), subscribeAuthToken(notify), subscribeManageConnection(notify)];
+  return () => remove.forEach((unsubscribe) => unsubscribe());
+};
 const requireIdentity = (from: string) => {
   if (!manageConnection.verified) throw new Error("서버 연결을 확인하지 못해 보내지 않았습니다. 잠시 뒤 다시 저장해 주세요.");
   if (from !== identity()) throw new Error("그사이 연결이나 계정이 바뀌어 보내지 않았습니다. 새로 읽은 값에서 다시 골라 주세요.");
@@ -213,12 +221,28 @@ function AvailableChip({ value }: { value: boolean | null }) {
 
 const monthDay = (day: string) => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
 
+type ReceiptDraft = DraftTopup & { regular: boolean; target?: string };
+const receiptKey = (workspace: string, item: PendingReceipt) => `${workspace}:${item.start_ms}:${item.end_ms}:${item.credits}`;
+const receiptHint = (item: PendingReceipt) => {
+  const kst = (ms: number) => new Date(ms + 9 * 3600_000).toISOString().slice(0, 16).replace("T", " ");
+  const start = kst(item.start_ms), end = kst(item.end_ms);
+  const offset = start.slice(0, 10) === end.slice(0, 10) ? 11 : 0;
+  return `메인에서 받음 · ${start.slice(offset)}~${end.slice(offset)}${item.approx ? " · 대략" : ""}`;
+};
+
+const canTarget = (settings: CreditPlanSettings, use: TopupUse) => use.kind === "workspace" || recordOnlyTarget(settings, use)
+  || !!(use.kind === "group" ? settings.groups.find((group) => group.id === use.group_id)?.topup_recipients
+    : settings.members.find((member) => member.email === use.email)?.topup_eligible);
+
+const receiptTarget = (settings: CreditPlanSettings, use: TopupUse, day: string) => use.kind === "workspace" ? ""
+  : `${topupTargetKey(settings, use)}|${previousReceiptCycle(settings, day)}`;
+
 /** 추가 크레딧의 용도 — 이름은 그 워크스페이스의 지금 그룹·사람에서 찾는다. */
 const topupUseName = (use: TopupUse, table: MemberTableData) => (use.kind === "group"
   ? table.groups.find((group) => group.id === use.group_id)?.name ?? "삭제된 그룹"
   : table.rows.find((row) => row.email === use.email)?.name ?? table.credit?.members.find((member) => member.email === use.email)?.name ?? use.email);
 function TopupUseChip({ use, table }: { use: TopupUse | undefined; table: MemberTableData }) {
-  if (!use || use.kind === "workspace") return <span className="mtable-chip mtable-use">워크스페이스 전체</span>;
+  if (!use || use.kind === "workspace") return <span className="mtable-chip mtable-use mtable-use-workspace">워크스페이스</span>;
   return <span className={`mtable-chip mtable-use mtable-use-${use.kind}`}>{use.kind === "group" ? "그룹" : "사람"} <b>{topupUseName(use, table)}</b></span>;
 }
 
@@ -226,6 +250,7 @@ function TopupUseChip({ use, table }: { use: TopupUse | undefined; table: Member
 function TopupNote({ item, today }: { item: CreditTopup; today: string }) {
   const use = item.use;
   if (!use || use.kind === "workspace") return <>{item.note || "—"}</>;
+  if (use.record_only) return <>{item.note && `${item.note} · `}<span className="mtable-muted">기록만</span></>;
   const share = use.kind !== "group" ? "" : use.shared ? `함께 쓰는 한도 +${credits(item.credits)}`
     : !use.recipient_count ? "" : use.active_count && use.active_count < use.recipient_count
       ? `${use.recipient_count}명 중 ${use.active_count}명에게 +${credits(item.credits)}` : `${use.recipient_count}명 각자 +${credits(item.credits)}`;
@@ -451,6 +476,22 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     group: DraftGroup;
   } | null>(null);
   const [topup, setTopup] = useState<DraftTopup | null>(null);
+  // 일반 설정 저장 응답에는 후보가 없다. 관리 표 조회·결정 응답만 목록과 초안을 정리한다.
+  const currentIdentity = useSyncExternalStore(subscribeIdentity, identity);
+  const [receiptSettings, setReceiptSettings] = useState<CreditPlanSettings | null>(null);
+  const [receiptDrafts, setReceiptDrafts] = useState<Record<string, ReceiptDraft>>({});
+  const refreshReceipts = useCallback((settings?: CreditPlanSettings | null) => {
+    const list = settings?.workspace_id === workspaceId && settings.receipt_version === 1 && supportsTopupUse(settings) ? settings.receipts : undefined;
+    setReceiptSettings(list && settings ? settings : null);
+    const keys = new Set(list?.pending.map((item) => receiptKey(workspaceId, item)));
+    setReceiptDrafts((old) => Object.fromEntries(Object.entries(old).filter(([key]) => keys.has(key))));
+  }, [workspaceId]);
+  const receiptScope = useRef("");
+  useEffect(() => {
+    receiptScope.current = workspaceId;
+    refreshReceipts();
+    return () => { receiptScope.current = ""; };
+  }, [workspaceId, currentIdentity, refreshReceipts]);
   const [creditBusy, setCreditBusy] = useState(false);
   const [creditError, setCreditError] = useState("");
   // 그룹 삭제 확인 — 이름·배정 인원을 보여 주고 묻는다(Jay 2026-11-05 — 프로젝트 설정 창의 그룹 삭제와 같은 문구).
@@ -476,7 +517,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const subsReadingRef = useRef(false); // 메인을 새로 읽었는데 서브 표는 아직 옛것이다 — 옛 줄의 작성자로 역할을 보내지 않는다
   const topupSourceRef = useRef<CreditPlanSettings | null>(null);
   const dirtyRef = useRef(false);
-  dirtyRef.current = !!groupEditor || !!topup || Object.keys(planningEdits).length > 0 || retries.length > 0;
+  dirtyRef.current = !!groupEditor || !!topup || Object.keys(receiptDrafts).length > 0 || Object.keys(planningEdits).length > 0 || retries.length > 0;
   const editing = creditDirty || dirtyRef.current || Boolean(memberAdd) || addOpen;
   useEffect(() => { manageConnection.editing = editing; }, [editing]); // 연결 확인이 잠깐 실패해도 이 표를 내리지 않게(useManageCaps)
   useEffect(() => () => { manageConnection.editing = false; }, []);
@@ -512,7 +553,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         return !manageConnection.verified || requestRef.current !== requestId || epochRef.current !== epoch || savingRef.current > 0 || from !== identity();
       };
       try {
-        const raw = await manageApi.memberTable(workspaceId || undefined);
+        const raw = await manageApi.memberTable(workspaceId || undefined, !!workspaceId);
         if (manageConnection.check) await manageConnection.check; // 같은 갱신에서 함께 떠난 연결 확인의 결과를 본 뒤에 받는다
         if (stale()) return newer();
         readIdentityRef.current = identity();
@@ -526,11 +567,14 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         )) setNotice({ tone: "bad", text: "서버 설정이 갱신됐습니다. 편집 중인 입력과 시작값은 유지했습니다. 저장 시 변경 내용을 확인합니다." });
         creditRef.current = next.credit;
         // 바로 그린다 — 받은 뒤 그리기 전에 누른 옛 단추가 옛 작성자로 저장하지 않게
-        flushSync(() => setData(previous ? {
-          ...next,
-          groups: [...next.groups, ...previous.groups.filter((group) => (inlineDirtyRef.current.has(group.id) || inlineDirtyRef.current.has(`color:${group.id}`)) && !next.groups.some((item) => item.id === group.id))],
-          rows: [...next.rows, ...previous.rows.filter((row) => inlineDirtyRef.current.has(row.email) && !next.rows.some((item) => item.email === row.email))],
-        } : next));
+        flushSync(() => {
+          refreshReceipts(next.caps.credit && next.workspace_id === workspaceId && !next.console_subs ? next.credit : null);
+          setData(previous ? {
+            ...next,
+            groups: [...next.groups, ...previous.groups.filter((group) => (inlineDirtyRef.current.has(group.id) || inlineDirtyRef.current.has(`color:${group.id}`)) && !next.groups.some((item) => item.id === group.id))],
+            rows: [...next.rows, ...previous.rows.filter((row) => inlineDirtyRef.current.has(row.email) && !next.rows.some((item) => item.email === row.email))],
+          } : next);
+        });
         // 메인의 서브 프로젝트 역할은 서브 표의 줄로 보인다 — 그 서브를 새로 읽었을 때 푼다
         mainReadRef.current = epoch;
         rolesRead(next.projects.filter((project) => !next.console_subs?.includes(project.workspace_id ?? "")).map((project) => project.id));
@@ -540,7 +584,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         // 로그인이 만료됐거나 볼 권한이 없어졌으면 앞서 읽은 이메일·크레딧도 지운다. 401 은 토큰을 먼저 지우므로 연결이 바뀐 것으로 버리기 전에 본다
         if (!isHttpStatus(reason, 401) && manageConnection.check) await manageConnection.check;
         const denied = (isHttpStatus(reason, 401) || (isHttpStatus(reason, 403) && manageConnection.verified)) && requestRef.current === requestId;
-        if (denied) { setData(null); creditRef.current = null; }
+        if (denied) { setData(null); creditRef.current = null; refreshReceipts(); }
         else if (stale()) return newer();
         else if (dataRef.current) {
           setReadStale(true);
@@ -565,7 +609,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     supersedeRef.current = supersede;
     latestLoadRef.current = done;
     return done;
-  }, [workspaceId, rolesRead]);
+  }, [workspaceId, rolesRead, refreshReceipts]);
 
   useEffect(() => {
     void load();
@@ -1046,7 +1090,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       const savedFor = now?.use && now.use.kind !== "workspace" && data ? `${now.use.kind === "group" ? "그룹" : "사람"} ${topupUseName(now.use, data)}` : "";
       // 대상은 한 번 정하면 못 바꾼다 — 남이 먼저 다른 대상에게 더했으면 그 할당을 내 금액으로 바꾸지 않는다
       if (savedFor && topupUseKey(now?.use) !== topupUseKey(mine.use)) {
-        setCreditError(`다른 사람이 이 추가 크레딧을 ${savedFor}에게 먼저 더했습니다. 취소한 뒤 기록을 확인해 주세요.`);
+        setCreditError(`다른 사람이 이 추가 크레딧을 ${savedFor}${now?.use?.record_only ? " 용도로 먼저 기록했습니다" : "에게 먼저 더했습니다"}. 취소한 뒤 기록을 확인해 주세요.`);
         return;
       }
       // 답을 못 받은 저장이 들어갔다가 지워졌는지 알 수 없다 — 판이 그대로면 들어가지 않은 것이라 묻지 않는다
@@ -1054,20 +1098,20 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         && !window.confirm("앞서 저장한 결과를 확인하지 못했습니다. 저장된 것을 다른 사람이 지웠을 수 있습니다.\n기록에 없는 것이 맞으면 새로 넣을까요?")) return;
       // 기준은 사람이 마지막으로 확인한 기록(origin)뿐이다 — 답을 못 받은 내 전송값과 같다는 것으로 내 것이라 치지 않는다
       const rowSame = Boolean(pending.origin && same(pending.origin));
+      // 내 입력에는 기록 전용 표식이 없다. 이미 본 기록이면 당시 표식의 변경도 확인한다.
+      const mineSame = same({ ...mine, use: { ...mine.use, record_only: (pending.origin ?? now)?.use?.record_only } });
       const seenUse = pending.origin?.use && pending.origin.use.kind !== "workspace" ? pending.origin.use : null;
       const active = savedFor ? now?.use?.active_count ?? 0 : 0;
       const activeSame = !savedFor || active === (seenUse ? seenUse.active_count ?? 0 : topupActiveCount(topupSourceRef.current ?? source, mine.use));
       // 적용 인원이 다르면 내 입력이 지금 값과 같아도 다시 확인한다
-      if (now && (!activeSame || !(rowSame || same(mine)))) {
-        const applied = !savedFor ? "" : !active ? " · 적용 끝남" : now.use?.shared ? " · 함께 쓰는 한도에 적용 중" : ` · ${active}명 적용 중`;
-        if (!window.confirm(`${rowSame || same(mine) ? "이 추가 크레딧을 적용받는 인원이 그사이 바뀌었습니다." : pending.sentRevision !== undefined ? "앞서 저장한 결과를 확인하지 못했고, 지금 저장된 값이 내 입력과 다릅니다." : "이 추가 크레딧을 다른 사람이 먼저 바꿨습니다."}\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}${savedFor ? ` · ${savedFor}` : ""}${applied}\n내가 입력한 값으로 저장할까요?`)) return;
+      if (now && (!activeSame || !(rowSame || mineSame))) {
+        const applied = !savedFor ? "" : now.use?.record_only ? " · 기록만" : !active ? " · 적용 끝남" : now.use?.shared ? " · 함께 쓰는 한도에 적용 중" : ` · ${active}명 적용 중`;
+        if (!window.confirm(`${rowSame || mineSame ? "이 추가 크레딧을 적용받는 인원이 그사이 바뀌었습니다." : pending.sentRevision !== undefined ? "앞서 저장한 결과를 확인하지 못했고, 지금 저장된 값이 내 입력과 다릅니다." : "이 추가 크레딧을 다른 사람이 먼저 바꿨습니다."}\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}${savedFor ? ` · ${savedFor}` : ""}${applied}\n내가 입력한 값으로 저장할까요?`)) return;
         pending.origin = now;
         setTopup((current) => (current?.id === pending.id ? { ...current, origin: now } : current));
       }
-      const { kind, group_id: groupId, email } = mine.use;
       // 고른 대상이 목록에서 사라지면 칸은 다른 이름을 보인다 — 보이지 않는 대상으로 보내지 않는다
-      if (kind !== "workspace" && topupUseKey(now?.use) === "workspace"
-        && !(kind === "group" ? source.groups.find((group) => group.id === groupId)?.topup_recipients : source.members.find((member) => member.email === email)?.topup_eligible)) {
+      if (topupUseKey(now?.use) === "workspace" && !canTarget(source, mine.use)) {
         setCreditError("고른 그룹·사람에게는 지금 더할 수 없습니다. 용도를 다시 골라 주세요.");
         return;
       }
@@ -1097,9 +1141,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             if (!current && (pending.origin || pending.seen)) throw new Error(`${pending.origin ? "고치던" : "앞서 저장한"} 기록이 그사이 지워졌습니다. 필요하면 취소한 뒤 새로 넣어 주세요.`);
             if (!current && pending.sentRevision !== undefined && base.plan.revision !== source.plan.revision) throw new Error("저장하는 사이 내용이 바뀌었습니다. 확인하고 다시 저장해 주세요.");
             sentAt = base.plan.revision;
-            if (!current) return { action: "add", ...values, use };
+            const target = base.receipt_version === 1 && use.kind !== "workspace"
+              ? { use, expect_record_only: recordOnlyTarget(base, use) } : { use };
+            if (!current) return { action: "add", ...values, ...target };
             // 이미 더한 기록의 대상은 바꾸지 않는다 — 전체용이던 기록에 처음 정할 때만 보낸다
-            return { action: "update", ...values, ...(topupUseKey(current.use) === "workspace" && use.kind !== "workspace" ? { use } : {}) };
+            return { action: "update", ...values, ...(topupUseKey(current.use) === "workspace" && use.kind !== "workspace" ? target : {}) };
           });
         } else {
           await saveCredit(source, topupsOnlyBody(draft, editing
@@ -1127,7 +1173,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
 
   const deleteTopup = (item: CreditTopup) => {
     if (!inScope || !workspaceId || creditBusy || topup) return;
-    const active = item.use?.kind !== "workspace" && (item.use?.end_day ?? "") >= (data?.credit?.today ?? todayLocal()) ? item.use?.active_count ?? 0 : 0;
+    const active = !item.use?.record_only && item.use?.kind !== "workspace" && (item.use?.end_day ?? "") >= (data?.credit?.today ?? todayLocal()) ? item.use?.active_count ?? 0 : 0;
     if (!window.confirm(`${item.day} 추가 크레딧 ${credits(item.credits)}을 삭제할까요?${active ? `\n${item.use?.shared ? "그룹 전체가 함께 쓰는 이번 기간 한도" : `${active}명의 이번 기간 할당`}에서도 빠집니다.` : ""}`)) return;
     const source = data?.credit;
     if (!source) return;
@@ -1657,15 +1703,53 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const baseOf = (email: string) => { const quota = quotaOf(email); return quota?.quota_base !== undefined ? quota.quota_base : quota?.quota_effective; };
   const useSupported = supportsTopupUse(data.credit);
   const creditToday = data.credit?.today ?? todayLocal();
+  const ledger = inScope && canGroup && useSupported && currentIdentity === readIdentityRef.current ? receiptSettings?.receipts : undefined;
+  const receiptLocked = busy || creditBusy || !connected || readStale || !ledger || data.credit !== receiptSettings;
+  const decideReceipt = (body: ReceiptSaveBody) => {
+    const source = data.credit;
+    if (receiptLocked || !source) return;
+    const from = readIdentityRef.current;
+    setCreditBusy(true);
+    setCreditError("");
+    save(async () => {
+      try {
+        // 큐 앞의 저장이 원문을 바꾸면 후보와 용도를 새 조건에 자동으로 적용하지 않는다.
+        const current = dataRef.current;
+        if (!current?.caps.credit || receiptScope.current !== workspaceId || current.workspace_id !== workspaceId ||
+          source.workspace_id !== workspaceId || creditRef.current !== source || source.receipts !== ledger) {
+          throw new Error("크레딧 기록이 바뀌었습니다. 다시 확인해 주세요.");
+        }
+        const saved = await manageApi.saveReceipt(workspaceId, body);
+        if (from !== identity() || receiptScope.current !== workspaceId || saved.workspace_id !== workspaceId) return;
+        ownCreditRef.current = saved;
+        creditRef.current = saved;
+        refreshReceipts(saved);
+        showSavedCredit();
+        setNotice({ tone: "ok", text: body.action === "delete" ? "정기 기록을 삭제했습니다." : body.action === "dismiss" ? "크레딧 기록에서 제외했습니다." : "크레딧 기록을 확인했습니다." });
+      } catch (reason) {
+        if (isHttpStatus(reason, 401, 403)) refreshReceipts();
+        throw reason;
+      } finally {
+        setCreditBusy(false);
+      }
+    });
+  };
   /** 고른 용도로 지금 저장하면 무엇이 달라지는지 한 줄 */
-  const topupPreview = (draft: DraftTopup) => {
+  const topupPreview = (draft: DraftTopup, automatic = false) => {
+    const settings = automatic ? receiptSettings : data.credit;
     const amount = Number(stripThousands(draft.creditsInput)) || 0;
     const use = topupUseFromKey(draft.use ?? "workspace");
-    if (!data.credit || use.kind === "workspace") return null;
-    const member = data.credit.members.find((item) => item.email === use.email);
-    const group = data.credit.groups.find((item) => item.id === (use.kind === "group" ? use.group_id : member?.group_id));
+    if (!settings || use.kind === "workspace" || !canTarget(settings, use)) return null;
+    const member = settings.members.find((item) => item.email === use.email);
+    const group = settings.groups.find((item) => item.id === (use.kind === "group" ? use.group_id : member?.group_id));
+    if (automatic && previousReceiptCycle(settings, draft.day)) return "지난 충전 주기라 기록만 남습니다";
+    if (recordOnlyTarget(settings, use)) {
+      if (!group) return "소속 그룹이 없어 기록만 남습니다";
+      if (member && isSharedLimit(group)) return "그룹 전체 한도를 사용해 기록만 남습니다";
+      return "한도가 없어 기록만 남습니다";
+    }
     if (!group || !amount) return null;
-    const end = topupEndDay(group.limit_period ?? "month", data.credit);
+    const end = topupEndDay(group.limit_period ?? "month", settings);
     const until = end ? ` · ${monthDay(end)}까지` : "";
     if (use.kind === "member") {
       const now = member?.quota_effective;
@@ -1675,23 +1759,44 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const count = group.topup_recipients;
     return count ? <>{count}명 각자 <b>+{credits(amount)}</b>{until}</> : null;
   };
-  const topupUseSelect = (draft: DraftTopup) => {
-    if (!useSupported || !data.credit) return <>—</>;
-    const saved = topups.find((item) => item.id === draft.id);
+  const topupUseSelect = (draft: DraftTopup, select?: (use: string) => void) => {
+    const settings = select ? receiptSettings : data.credit;
+    if (!useSupported || !settings) return <>—</>;
+    const saved = !select && topups.find((item) => item.id === draft.id);
     if (saved && topupUseKey(saved.use) !== "workspace") {
       return <span title="대상을 바꾸려면 이 기록을 지우고 새로 넣어 주세요"><TopupUseChip use={saved.use} table={data} /></span>;
     }
-    const kind = topupUseFromKey(draft.use ?? "workspace").kind;
-    // 받을 수 있는지는 서버가 판정한다(한도 없음·숨김 계정·그룹 전체 방식의 한 사람은 못 받는다)
-    const people = data.credit.members.filter((member) => member.topup_eligible);
-    const groups = data.credit.groups.filter((group) => group.topup_recipients);
+    const records = settings.receipt_version === 1;
+    const people = settings.members.filter((member) => member.topup_eligible || (records && member.topup_record_only));
+    const groups = settings.groups.filter((group) => group.topup_recipients || (records && group.topup_record_only));
+    const personLabel = (member: typeof people[number]) => people.some((other) => other !== member && other.name === member.name)
+      ? `${member.name} (${member.email})` : member.name;
+    const use = topupUseFromKey(draft.use ?? "");
+    const person = people.find((member) => member.email === use.email);
+    const selected = !draft.use ? "선택" : use.kind === "workspace" ? "워크스페이스"
+      : person ? personLabel(person) : groups.find((group) => group.id === use.group_id)?.name ?? "다시 선택";
+    const option = (value: string, name: string, close: () => void) => (
+      <button type="button" key={value} value={value} role="menuitemradio" tabIndex={-1} aria-checked={draft.use === value}
+        onClick={() => {
+          close();
+          if (select) select(value);
+          else { topupSourceRef.current = data.credit; setTopup({ ...draft, use: value }); }
+        }}>
+        <span className={`mtable-chip mtable-use-${topupUseFromKey(value).kind}`}>{name}</span>
+      </button>
+    );
     return (
-      <PillSelect className={`mtable-pick-use mtable-use-${kind}`} aria-label="추가 크레딧 용도" title="MV Hub 의 할당과 잔여에만 반영됩니다 — 힉스필드 한도는 따로 바꿔 주세요" value={draft.use ?? "workspace"} disabled={creditBusy}
-        onChange={(event) => { topupSourceRef.current = data.credit; setTopup({ ...draft, use: event.target.value }); }}>
-        <option value="workspace">워크스페이스 전체</option>
-        {groups.length ? <optgroup label="그룹">{groups.map((group) => <option key={group.id} value={`group:${group.id}`}>그룹 {group.name}</option>)}</optgroup> : null}
-        {people.length ? <optgroup label="사람">{people.map((member) => <option key={member.email} value={`member:${member.email}`}>사람 {member.name}{people.some((other) => other !== member && other.name === member.name) ? ` (${member.email})` : ""}</option>)}</optgroup> : null}
-      </PillSelect>
+      <PillMenu portal key={settings.plan.revision} label={select ? "확인 필요 용도" : "추가 크레딧 용도"}
+        disabled={select ? receiptLocked : creditBusy || !inScope || currentIdentity !== readIdentityRef.current}
+        trigger={<span className={`mtable-pick mtable-pick-use${draft.use ? ` mtable-use-${use.kind}` : ""}`} title="MV Hub 의 할당과 잔여에만 반영됩니다 — 힉스필드 한도는 따로 바꿔 주세요">
+          {selected}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        </span>}>
+        {(close) => <>
+          {option("workspace", "워크스페이스", close)}
+          {groups.length ? <><span>그룹</span>{groups.map((group) => option(`group:${group.id}`, group.name, close))}</> : null}
+          {people.length ? <><span>사람</span>{people.map((member) => option(`member:${member.email}`, personLabel(member), close))}</> : null}
+        </>}
+      </PillMenu>
     );
   };
   const topupEditorRow = (draft: DraftTopup, label: string) => (
@@ -1706,7 +1811,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       <td>
         <div className="mtable-topup-note">
           <input aria-label="추가 크레딧 메모" disabled={creditBusy} value={draft.note} placeholder="메모 (선택)" onChange={(event) => setTopup({ ...draft, note: event.target.value })} />
-          {topups.some((item) => item.id === draft.id && topupUseKey(item.use) !== "workspace") ? <span>금액을 바꾸면 더해 준 할당도 새 금액으로 바뀝니다</span>
+          {topups.find((item) => item.id === draft.id)?.use?.record_only ? <span>기록만 남습니다. 할당은 바뀌지 않습니다</span>
+            : topups.some((item) => item.id === draft.id && topupUseKey(item.use) !== "workspace") ? <span>금액을 바꾸면 더해 준 할당도 새 금액으로 바뀝니다</span>
             : <span>{topupPreview(draft)}</span>}
         </div>
       </td>
@@ -1718,6 +1824,83 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       </td>
     </tr>
   );
+  const receiptRow = (item: PendingReceipt) => {
+    const settings = receiptSettings!;
+    const key = receiptKey(workspaceId, item);
+    const draft: ReceiptDraft = receiptDrafts[key] ?? {
+      id: "", regular: false, day: item.day, creditsInput: String(item.credits), note: "", use: "",
+    };
+    const use = draft.use && !draft.regular ? topupUseFromKey(draft.use) : null;
+    const changed = use && (!canTarget(settings, use) || draft.target !== receiptTarget(settings, use, draft.day));
+    const edit = (patch: Partial<ReceiptDraft>) => {
+      const next = { ...draft, id: draft.id || newGroupId(), ...patch };
+      if (patch.use !== undefined || (patch.day !== undefined && !changed && !draft.regular)) {
+        next.target = receiptTarget(settings, topupUseFromKey(next.use ?? ""), next.day);
+      }
+      setReceiptDrafts((old) => ({ ...old, [key]: next }));
+      return next.id;
+    };
+    const preview = changed ? "조건이 바뀌었습니다. 용도를 다시 골라 주세요" : use && topupPreview(draft, true);
+    const amount = Number(draft.creditsInput);
+    const date = new Date(`${draft.day}T00:00:00Z`);
+    const valid = !validateTopup(draft) && amount <= 999_999_999 && draft.day <= creditToday
+      && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === draft.day;
+    const found = { revision: settings.plan.revision, start_ms: item.start_ms, end_ms: item.end_ms, found_credits: item.credits };
+    const confirm = () => {
+      if (!valid || changed || (!draft.regular && !use)) return;
+      const values = { ...found, action: "confirm" as const, id: draft.id, day: draft.day, credits: amount, note: draft.note.trim() || null };
+      if (use) decideReceipt({ ...values, kind: "topup", use, ...(use.kind === "workspace" ? {} : {
+        expect_record_only: previousReceiptCycle(settings, draft.day) || recordOnlyTarget(settings, use),
+      }) });
+      else decideReceipt({ ...values, kind: "regular" });
+    };
+    const kindChip = (regular: boolean) => <span className={`mtable-chip mtable-charge-kind ${regular ? "regular" : "emergency"}`}>
+      {regular ? "정기 크레딧" : "추가 크레딧"}
+    </span>;
+    return (
+      <tr key={key} className="mtable-topup-row" aria-label={`${item.day} 확인 필요`}>
+        <td>
+          <div className="mtable-receipt-day">
+            <span className="wc-chip pend">확인 필요</span>
+            <span aria-hidden="true">{draft.day || "날짜 선택"}</span>
+            <DateField aria-label="확인 필요 날짜" value={draft.day} max={creditToday} disabled={receiptLocked} onValue={(day) => edit({ day })} />
+          </div>
+        </td>
+        <td>
+          <PillMenu portal label="확인 필요 구분" trigger={kindChip(draft.regular)} disabled={receiptLocked}>
+            {(close) => [true, false].map((regular) => (
+              <button key={String(regular)} type="button" role="menuitemradio" tabIndex={-1} aria-checked={draft.regular === regular}
+                onClick={() => { close(); edit({ regular }); }}>{kindChip(regular)}</button>
+            ))}
+          </PillMenu>
+        </td>
+        <td>{draft.regular ? <TopupUseChip table={data} use={{ kind: "workspace" }} /> : topupUseSelect(draft, (value) => edit({ use: value }))}</td>
+        <td onBlurCapture={(event) => { if (event.target.getAttribute("aria-invalid") === "true") edit({ creditsInput: "" }); }}>
+          <CreditInput aria-label="확인 필요 크레딧" padTitle="크레딧" placeholder="크레딧" value={draft.creditsInput} disabled={receiptLocked}
+            onValue={(creditsInput) => edit({ creditsInput })} />
+        </td>
+        <td>
+          <div className="mtable-topup-note">
+            <input aria-label="확인 필요 메모" placeholder="메모 (선택)" value={draft.note} disabled={receiptLocked} onChange={(event) => edit({ note: event.target.value })} />
+            <span>{receiptHint(item)}{preview ? <> · {preview}</> : null}</span>
+          </div>
+        </td>
+        <td>
+          <div className="mtable-topup-actions">
+            <button type="button" className="mtable-add" disabled={receiptLocked || !valid || !!changed || (!draft.regular && !use)} onClick={confirm}>확인</button>
+            <button type="button" className="mtable-cancel" disabled={receiptLocked} onClick={() => {
+              if (window.confirm(`${item.day} 크레딧 ${credits(item.credits)}을 기록에서 제외할까요?`))
+                decideReceipt({ action: "dismiss", ...found, id: draft.id || edit({}) });
+            }}>제외</button>
+          </div>
+        </td>
+      </tr>
+    );
+  };
+  const history: { item: CreditTopup; regular: boolean }[] = [
+    ...topups.map((item) => ({ item, regular: false })),
+    ...(ledger?.regular ?? []).map((item) => ({ item, regular: true })),
+  ].sort((a, b) => b.item.day.localeCompare(a.item.day));
   const groupMemberTotal = data.groups.reduce((sum, group) => sum + group.member_count, 0);
   // 그룹의 이번 기간 사용 — 서브스페이스 그룹 탭과 같은 값(used_period, 구서버는 크레딧 설정의 used_month)
   const groupUsed = (group: MemberTableGroup) => group.used_period
@@ -2628,9 +2811,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           </div>
           {canGroup && quotaSupported ? <CreditGridBar grid={quotaGrid} busy={creditBusy} offline={!connected} hint="칸을 끌면 여러 칸을 고릅니다" onSave={saveQuotas} /> : null}
           <div className="mtable-section-head"><b>크레딧 기록</b><span>{consoleCredit ? "정기 크레딧(서브스페이스) · 전 기간 추가 크레딧" : "정기 크레딧 · 전 기간 추가 크레딧"}</span></div>
+          {canGroup && data.receipts_unavailable ? <div className="usage-error" role="status">받은 크레딧을 확인하지 못했습니다</div> : null}
           {creditError && !groupEditor ? <div className="usage-error" role="alert">{creditError}</div> : null}
           <div className="mtable-scroll">
-            <table className="mtable-topup-table mtable-stripe mtable-fixed" aria-label="크레딧 기록">
+            <table className="mtable-topup-table mtable-ledger mtable-stripe mtable-fixed" aria-label="크레딧 기록">
               <colgroup>{[170, 130, 310, 160, 0, 140].map((width, index) => <col key={index} style={width ? { width } : undefined} />)}</colgroup>
               <thead>
                 <tr>
@@ -2692,7 +2876,23 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     <td>—</td>
                   </tr>
                 ) : null}
-                {topups.map((item) => topup?.id === item.id ? topupEditorRow(topup, "추가 크레딧 수정") : (
+                {ledger?.pending.slice().sort((a, b) => b.end_ms - a.end_ms).map(receiptRow)}
+                {history.map(({ item, regular }) => regular ? (
+                  <tr key={item.id}>
+                    <td>{item.day}</td>
+                    <td><span className="mtable-chip mtable-charge-kind regular">정기 크레딧</span></td>
+                    <td><TopupUseChip table={data} use={{ kind: "workspace" }} /></td>
+                    <td className="num">{credits(item.credits)}</td>
+                    <td>{item.note || "—"}</td>
+                    <td><div className="mtable-topup-actions">
+                      <button type="button" className="mtable-cancel mtable-delete" aria-label={`${item.day} 정기 기록 삭제`} disabled={receiptLocked}
+                        onClick={() => {
+                          if (window.confirm(`${item.day} 정기 크레딧 ${credits(item.credits)} 기록을 삭제할까요?`))
+                            decideReceipt({ action: "delete", revision: data.credit!.plan.revision, id: item.id });
+                        }}>삭제</button>
+                    </div></td>
+                  </tr>
+                ) : topup?.id === item.id ? topupEditorRow(topup, "추가 크레딧 수정") : (
                   <tr key={item.id}>
                     <td>{item.day}</td>
                     <td><span className="mtable-chip mtable-charge-kind emergency">추가 크레딧</span></td>

@@ -51,6 +51,7 @@ export interface MemberTableData {
   console_limit?: ConsoleLimit | null; // 고른 워크스페이스가 서브스페이스 서브면 그 크레딧(§14 크레딧 시트)
   groups: MemberTableGroup[];
   credit: CreditPlanSettings | null; // 그룹 저장에 쓰는 원문 — create_project 가 없으면 null
+  receipts_unavailable?: boolean;
   caps: { account: boolean; credit: boolean; project_roles: boolean; planning?: boolean };
   console_subs?: string[] | null; // 서브스페이스 메인을 골랐을 때만 — 연결된 서브(서브스페이스 왼쪽 목록 순서). 크레딧 시트는 서브 표 합본
   main_balance?: { credits: number | null; seen_at: string | null; balance_meta?: BalanceMeta } | null; // 크레딧 풀(메인 보고 잔액) · 크레딧 권한일 때만

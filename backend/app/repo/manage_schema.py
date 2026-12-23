@@ -194,10 +194,29 @@ _SCHEMA = (
         start_day TEXT NOT NULL,
         end_day TEXT NOT NULL CHECK(end_day>=start_day),
         ended_at TEXT,
+        record_only INTEGER NOT NULL DEFAULT 0 CHECK(record_only IN (0,1))
+            CHECK(record_only=0 OR ended_at IS NOT NULL),
         CHECK(account_email <> '' OR use_kind='group'),
         PRIMARY KEY (topup_id, account_email)
     )""",
     "CREATE INDEX IF NOT EXISTS idx_wcts_workspace ON workspace_credit_topup_share(workspace_id, account_email, end_day)",
+    """CREATE TABLE IF NOT EXISTS workspace_credit_receipt (
+        id TEXT PRIMARY KEY NOT NULL,
+        workspace_id TEXT NOT NULL,
+        start_ms INTEGER NOT NULL CHECK(typeof(start_ms)='integer' AND start_ms>=0),
+        end_ms INTEGER NOT NULL CHECK(typeof(end_ms)='integer' AND end_ms>start_ms),
+        found_credits INTEGER NOT NULL CHECK(typeof(found_credits)='integer' AND found_credits>0),
+        decision TEXT NOT NULL CHECK(decision IN ('topup','regular','dismissed')),
+        day TEXT,
+        credits INTEGER,
+        note TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        CHECK((decision='regular' AND day IS NOT NULL AND typeof(credits)='integer'
+               AND credits BETWEEN 1 AND 999999999)
+           OR (decision IN ('topup','dismissed') AND day IS NULL AND credits IS NULL AND note IS NULL)),
+        UNIQUE(workspace_id,start_ms,end_ms)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_wcr_workspace_end ON workspace_credit_receipt(workspace_id,end_ms)",
     """CREATE TABLE IF NOT EXISTS workspace_credit_group (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL,
@@ -796,6 +815,11 @@ def ensure_manage_schema(conn) -> None:
     compatibility = schema_compat.inspect_schema(conn, "content")
     for statement in _SCHEMA:
         conn.execute(statement)
+
+    share_columns = {row[1] for row in conn.execute("PRAGMA table_info(workspace_credit_topup_share)")}
+    if "record_only" not in share_columns:
+        conn.execute("ALTER TABLE workspace_credit_topup_share ADD COLUMN record_only INTEGER NOT NULL "
+                     "DEFAULT 0 CHECK(record_only IN (0,1)) CHECK(record_only=0 OR ended_at IS NOT NULL)")
 
     # 크레딧 그룹 한도 주기(day/week/month) — 먼저 만들어진 표에 열이 없으면 보강(기본 month)
     group_columns = {row[1] for row in conn.execute("PRAGMA table_info(workspace_credit_group)")}
