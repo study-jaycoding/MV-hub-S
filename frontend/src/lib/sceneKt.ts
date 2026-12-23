@@ -101,16 +101,27 @@ export function ktShotUrl(value: unknown): string | null {
   return KT_SHOT.test(url) ? url : null;
 }
 const SHOT_STEPS = ["프로젝트", "시퀀스", "샷"] as const;
+/** 샷마다 세 단계의 주소와 보일 이름. 같은 자리에 같은 이름이 또 있으면 KT 번호를 붙여 구분한다 */
+function ktPaths({ shots }: KtCatalog) {
+  const same = new Map<string, Set<string>>();
+  const paths = shots.map(({ url, names }) => {
+    const keys = [url.replace(/\/sequences\/.*/, ""), url.replace(/\/shots\/.*/, ""), url];
+    const spots = names.map((name, i) => JSON.stringify([keys[i - 1], name]));
+    spots.forEach((spot, i) => same.set(spot, (same.get(spot) ?? new Set()).add(keys[i])));
+    return { url, names, keys, spots };
+  });
+  return paths.map(({ url, names, keys, spots }) => ({ url, keys, names: names.map((name, i) => same.get(spots[i])!.size > 1 ? `${name} (${keys[i].split("/").pop()})` : name) }));
+}
 function ktTarget(id: unknown, catalog?: KtCatalog | null): KtInputs["target"] {
   const url = ktShotUrl(id), parts = url?.match(KT_SHOT);
   if (!url || !parts) return null;
-  const names = catalog?.shots.find(shot => shot.url === url)?.names ?? SHOT_STEPS.map((step, i) => `${step} ${parts[i + 1]}`);
+  const names = (catalog ? ktPaths(catalog) : []).find(shot => shot.url === url)?.names ?? SHOT_STEPS.map((step, i) => `${step} ${parts[i + 1]}`);
   return { id: url, names, label: names.join(" · ") };
 }
 /** 샷 고르기 세 칸 — 값은 주소의 앞부분이라 이름이 같아도 섞이지 않는다. at = 지금까지 고른 곳(샷 주소이거나 그 앞부분) */
 export function ktShotSteps(catalog: KtCatalog, at: string): { name: string; value: string; options: (readonly [string, string])[] }[] {
   const under = (key: string) => at === key || at.startsWith(key + "/");
-  const paths = catalog.shots.map(({ url, names }) => ({ names, keys: [url.replace(/\/sequences\/.*/, ""), url.replace(/\/shots\/.*/, ""), url] }));
+  const paths = ktPaths(catalog);
   return SHOT_STEPS.map((name, i) => {
     const options = [...new Map(paths.filter(({ keys }) => i === 0 || under(keys[i - 1])).map(({ keys, names }) => [keys[i], names[i]] as const))];
     return { name, options, value: options.find(([key]) => under(key))?.[0] ?? "" };
@@ -263,7 +274,7 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   else if (references.length && !refs[0]?.file_path?.trim()) issues.push("Reference가 비었음");
   else if (refs.length && refs[0].type !== "image") issues.push("이미지만 넣을 수 있음");
   else if (spec.needsPicture && !refs.length) issues.push("Reference 필요");
-  else if (!image && refs.length && cfg.imageRole !== undefined && cfg.imageRole !== imageRole) issues.push("이미지 역할 고르기");
+  else if (mapped && !image && refs.length && cfg.imageRole !== undefined && cfg.imageRole !== imageRole) issues.push("이미지 역할 고르기");
   else if (mapped && refs.length && imageRole === "first_frame" && ratio !== "adaptive") issues.push("첫 프레임은 비율 자동만");
 
   const texts = sources.filter(item => item.kind === "text");

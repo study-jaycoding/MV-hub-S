@@ -187,8 +187,11 @@ function draw() {
     const old = state.model.includes('2-0');
     more.innerHTML = (old ? group('bitrate', '비트레이트 모드', pick('bitrate', ['high', 'standard'])) + group('tier', 'Service Tier', pick('tier', ['', 'flex']))
       : group('stage', '생성 단계', pick('stage', ['normal', 'draft'])) + `<select data-more=task aria-label="Seedance 참조 작업 유형"><option>auto</option><option>edit</option></select>`)
-      + group('seed', 'Seed', `<input type=number data-more=seed max=${mode === '16' ? 100 : 4294967295}>`) + box('audio', '오디오 생성') + box('last_frame', '마지막 프레임') + box('watermark', '워터마크') + (mode === '17' ? box('watermark', '워터마크') : '');
+      + group('seed', 'Seed', `<input type=number data-more=seed max=${mode === '16' ? 100 : 4294967295}>`) + box('audio', '오디오 생성') + box('last_frame', '마지막 프레임') + box('watermark', '워터마크') + (mode === '17' ? box('watermark', '워터마크') : '')
+      + (mode === '19' ? '<label><input type=checkbox checked>다른 것</label>' : '');
+    if (mode === '20') more.querySelector('[data-more=seed]').type = 'checkbox';
     more.querySelectorAll('[data-more]').forEach(el => el.addEventListener(el.type === 'number' ? 'input' : 'change', () => {
+      if (mode === '18' && el.dataset.more === 'watermark') { state.pressed = (state.pressed ?? 0) + 1; setTimeout(() => { state.watermark = !state.watermark; }, 3700); return; }  // 늦게 바뀌는 화면
       state[el.dataset.more] = el.type === 'checkbox' ? el.checked : el.value;
       if (el.dataset.more === 'stage') state.resolution = el.value === 'draft' ? '480p' : '1080p'; }));
   };
@@ -307,8 +310,14 @@ def test_seedance_options_are_filled_and_checked(fake_kt, monkeypatch):
     want = {"model": old, "bitrate": "high", "tier": "", "seed": "", "resolution": "720p"}
     got = _settled(fake_kt, **want)
     assert {k: got[k] for k in want} == want
+    fake_kt.fill(fake_kt.spec(18))  # 켜져 있던 워터마크가 늦게 꺼져도 한 번만 누른다
+    assert _settled(fake_kt, pressed=1, watermark=False).get("pressed") == 1
     real_until = kt_window._Tab.until
     monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real_until(self, code, min(seconds, 1.5), done, *args))
+    with pytest.raises(kt_window.KtFillError, match="카드와 다름"):  # 카드가 모르는 체크 상자가 켜져 있음
+        fake_kt.fill(fake_kt.spec(19))
+    with pytest.raises(kt_window.KtFillError, match="42 값을 받지 않음"):  # Seed 묶음의 칸이 숫자 칸이 아님
+        fake_kt.fill(fake_kt.spec(20, extras={"seed": "42"}))
     with pytest.raises(kt_window.KtFillError, match="101 값을 받지 않음"):  # KT 가 더 작은 수만 받는 화면
         fake_kt.fill(fake_kt.spec(16, extras={"seed": "101"}))
     with pytest.raises(kt_window.KtFillError, match="값을 받지 않음"):  # 같은 이름의 칸이 둘

@@ -213,6 +213,9 @@ describe("KT 카드 화면", () => {
     expect(names()).toEqual(["대상 샷", "샷 목록", "모델", "이미지", "프롬프트"]);
     expect(host.textContent).toContain("Model을 이으면 들어옴");
     expect(host.textContent).not.toContain("Seedance");
+    drawBare("m", kt({ targetId: SHOT, imageRole: "last_frame" as never }), [text, at("r", "reference", { refs: [image] })]); // 역할도 모델이 정해져야 고른다
+    expect(field("이미지 역할")).toBeNull();
+    expect(host.textContent).not.toContain("이미지 역할 고르기");
     const options = (id: string) => { draw("m", kt(), true, [text, model({}, id)]); return names().slice(5); };
     expect(options("seedance_2_5")).toEqual(["비율", "길이", "해상도", "생성 단계", "오디오 생성", "마지막 프레임", "워터마크", "Seed"]);
     expect(options("seedance_2_0")).toEqual(["비율", "길이", "해상도", "비트레이트", "Service Tier", "오디오 생성", "마지막 프레임", "워터마크", "Seed"]);
@@ -318,7 +321,7 @@ describe("KT 카드 화면", () => {
     expect(host.textContent).toContain("MV Hub를 다시 켜야 KT 목록이 나옴");
     expect(fetchSpy).not.toHaveBeenCalled(); // 옛 허브에는 묻지 않는다
     await act(async () => { setHubFeatures(["kt_options_v1"]); await new Promise(done => setTimeout(done, 0)); }); // 허브를 다시 켜면 바로 읽는다
-    expect([options("프로젝트"), options("시퀀스"), options("샷")]).toEqual([["MV", "MV"], [], []]);
+    expect([options("프로젝트"), options("시퀀스"), options("샷")]).toEqual([["MV (1)", "MV (11)"], [], []]);
     enter("프로젝트", "http://10.44.12.1:8080/projects/1"); show();
     expect([options("시퀀스"), options("샷"), card.ktCfg!.targetId]).toEqual([["sq_1", "sq_2"], [], ""]);
     enter("시퀀스", "http://10.44.12.1:8080/projects/1/sequences/1"); show();
@@ -326,9 +329,18 @@ describe("KT 카드 화면", () => {
     enter("샷", url(1, 1, 2)); show();
     expect(card.ktCfg).toEqual({ targetId: url(1, 1, 2) });
     expect([field("프로젝트")!.value, field("시퀀스")!.value, field("샷")!.value].map(value => value.split("/").pop())).toEqual(["1", "1", "2"]);
-    expect(host.querySelector(".scene-kt-foot")!.textContent).toContain("MV · sq_1 · c_2");
+    expect(host.querySelector(".scene-kt-foot")!.textContent).toContain("MV (1) · sq_1 · c_2"); // 이름이 같은 프로젝트는 번호로 구분한다
     enter("프로젝트", "http://10.44.12.1:8080/projects/11"); show(); // 위를 바꾸면 샷은 다시 고른다
     expect([card.ktCfg!.targetId, options("시퀀스"), field("샷")!.value]).toEqual(["", ["sq_3"], ""]);
+    const go = () => host.querySelector<HTMLButtonElement>(".scene-cardgen-go")!;
+    enter("시퀀스", "http://10.44.12.1:8080/projects/11/sequences/3"); show(); enter("샷", url(11, 3, 4)); show();
+    act(() => setHubFeatures(["kt_options_v1", "kt_submit_v1"]));
+    expect(go().disabled).toBe(false);
+    act(() => setHubFeatures(["kt_options_v1"])); // 생성만 꺼져도 바로 잠근다
+    expect(go().disabled).toBe(true);
+    act(() => setHubFeatures([])); // 옛 허브로 바뀌면 앞서 읽은 목록을 쓰지 않는다
+    expect(host.textContent).toContain("MV Hub를 다시 켜야 KT 목록이 나옴");
+    expect(field("프로젝트")).toBeNull();
   });
 
   it("고르지 않았거나 편집할 수 없으면 단추가 없다", () => {

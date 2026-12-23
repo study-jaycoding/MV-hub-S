@@ -37,7 +37,7 @@ const panels = {
       ${kind === 'text' ? '' : pick('추가할 입력 역할', ['first_frame', 'last_frame', ...(kind === 'omni' ? ['reference_image'] : [])])}<input type=file multiple hidden aria-label="Kling 참조 파일" accept=".png,.jpg,.jpeg"><ul class=kling-reference-list>${rows}</ul>
       ${pick('해상도', flash ? ['720p'] : preview ? ['1080p', '480p'] : ['1080p', '720p', '4k'])}${preview || flash ? '' : pick('다이내믹 레인지', ['hdr', 'sdr'])}${pick('영상 길이 (초)', seconds(preview ? 42 : flash ? 20 : 30))}
       ${preview && kind === 'image' ? '' : pick('화면비', ['16:9', 'adaptive', '9:16'])}${preview ? pick('프롬프트 모드', ['precision', 'director']) : ''}
-      <label><button type=${mode === '6' ? 'submit' : 'button'} role=switch data-on="워터마크 결과도 생성" aria-label="워터마크 결과도 생성" aria-checked=true><i></i></button>워터마크 결과도 생성</label></div><div class=generate-panel-footer><button id=go>🚀 비디오 생성</button></div></div>`;
+      <label><button type=${mode === '6' ? 'submit' : 'button'} role=switch class=toggle-switch data-on="워터마크 결과도 생성" ${mode === '7' ? '' : 'aria-label="워터마크 결과도 생성"'} aria-checked=true><i></i></button>워터마크 결과도 생성</label></div><div class=generate-panel-footer><button id=go>🚀 비디오 생성</button></div></div>`;
   },
   'fal.ai'() {
     const model = state.values['fal.ai 모델'] || FAL[1], one = model.includes('image-to');
@@ -145,18 +145,21 @@ def test_model_options_are_filled_and_checked_again_before_pressing(queue, monke
         assert {key: got["values"][key] for key in want} == want and got["on"]["워터마크 결과도 생성"] is True
     real = kt_window._Tab.run
 
-    def touched(self, body, **options):
-        if "'pressed '" in body:  # 다 확인한 뒤 누르기 직전에 사람이 스위치를 바꿈
-            self.send("Runtime.evaluate", expression="state.on['워터마크 결과도 생성'] = true; show()")
-        return real(self, body, **options)
-    monkeypatch.setattr(kt_window._Tab, "run", touched)
-    with pytest.raises(kt_window.KtFillError, match="화면이 바뀜"):
-        queue.submit(_options("kling-v4", {}), "image-to-video")
+    # 다 확인한 뒤 누르기 직전에 사람이 스위치를 바꾸거나 KT 가 잠금
+    for change in ("state.on['워터마크 결과도 생성'] = true; show()", "document.querySelectorAll('.toggle-switch').forEach(el => { el.disabled = true; })"):
+        def touched(self, body, **options):
+            if "'pressed '" in body:
+                self.send("Runtime.evaluate", expression=change)
+            return real(self, body, **options)
+        monkeypatch.setattr(kt_window._Tab, "run", touched)
+        with pytest.raises(kt_window.KtFillError, match="화면이 바뀜"):
+            queue.submit(_options("kling-v4", {}), "image-to-video")
     monkeypatch.setattr(kt_window._Tab, "run", real)
     until = kt_window._Tab.until
     monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: until(self, code, min(seconds, 1.5), done, *args))
-    with pytest.raises(kt_window.KtFillError, match="값을 받지 않음"):  # 폼을 보내는 단추는 스위치처럼 생겨도 누르지 않는다
-        queue.fill(_options("kling-v4", {}, shot=6))
+    for shot in (6, 7):  # 폼을 보내는 단추나 제 이름이 없는 스위치는 누르지 않는다
+        with pytest.raises(kt_window.KtFillError, match="값을 받지 않음"):
+            queue.fill(_options("kling-v4", {}, shot=shot))
     assert queue.seen["generate"] == 0 and queue.jobs["jobs"] == []
 
 

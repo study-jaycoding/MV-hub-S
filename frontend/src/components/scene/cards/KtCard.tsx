@@ -103,7 +103,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
   // 샷까지 고르기 전의 프로젝트·시퀀스 — 저장하는 것은 샷 하나다
   const [halfway, setHalfway] = useState("");
   const image = inputs.kind === "image";
-  const canSubmit = hub === "ok" && hubHasFeature(KT_SUBMIT_FEATURE);
+  const canSubmit = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(KT_OPTIONS_FEATURE) && hubHasFeature(KT_SUBMIT_FEATURE));
   const thumb = thumbOf(inputs);
   const { choices, given } = inputs;
   // Model 과 같은 값을 고르면 카드에 남기지 않는다 — 점이 돌아오고 Model 을 따라간다
@@ -178,7 +178,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
             {!catalog?.shots.length && <Row name="샷 목록"><span className="none">{catalog ? "KT에 샷이 없음" : hub === "old" ? "MV Hub를 다시 켜야 KT 목록이 나옴" : catalog === null ? "KT 목록을 못 읽음" : "KT 목록을 읽는 중"}</span></Row>}
             <Row name="모델">{inputs.model.label ? <><Dot lane="model" />{inputs.model.label}</> : <span className="none">Model을 이으면 들어옴</span>}</Row>
             <Row name="이미지">{inputs.image ? <><Dot lane="ref" />{thumb && <img src={thumb} alt="" />}
-              {image ? imageText(inputs) : <Pick name="이미지 역할" value={card.ktCfg?.imageRole ?? inputs.imageRole} options={choices.roles.map(role => [role, KT_IMAGE_ROLES[role]] as const)}
+              {!inputs.model.id ? "이미지 1" : image ? imageText(inputs) : <Pick name="이미지 역할" value={card.ktCfg?.imageRole ?? inputs.imageRole} options={choices.roles.map(role => [role, KT_IMAGE_ROLES[role]] as const)}
                 onPick={role => onConfig(card.id, { imageRole: role as keyof typeof KT_IMAGE_ROLES })} />}</> : <span className="none">Reference를 이으면 들어옴</span>}</Row>
             <Row name="프롬프트">{inputs.prompt ? <><Dot lane="text" /><span className="prompt">{inputs.prompt}</span></> : <span className="none">Text를 이으면 들어옴</span>}</Row>
             {inputs.model.id && <>

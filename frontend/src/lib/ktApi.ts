@@ -20,7 +20,7 @@ let catalog: { account: string; at: number; value: KtCatalog | null } | undefine
 let loading: string | undefined;
 const listeners = new Set<() => void>();
 export const subscribeKtCatalog = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
-export const ktCatalogNow = (): KtCatalog | null | undefined => catalog?.account === getAccountNamespace() ? catalog.value : undefined;
+export const ktCatalogNow = (): KtCatalog | null | undefined => hubHasFeature(KT_OPTIONS_FEATURE) && catalog?.account === getAccountNamespace() ? catalog.value : undefined;
 
 /** 카드 설정을 열 때 부른다. 목록을 모르는 옛 허브면 아무것도 하지 않는다. */
 export async function loadKtCatalog(): Promise<void> {
