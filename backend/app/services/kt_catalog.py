@@ -79,12 +79,15 @@ def read() -> dict:
             sequences = pool.map(lambda project: _named(f"/api/projects/{project.id}/sequences"), projects)
             pairs = [(project, sequence) for project, items in zip(projects, sequences) for sequence in items]
             shots = pool.map(lambda pair: _named(f"/api/projects/{pair[0].id}/sequences/{pair[1].id}/shots?sort_by=sort_order&sort_dir=asc"), pairs)
+            found = [model for category in models for model in category.result()]
+            if len({model["id"] for model in found}) != len(found):
+                raise ValueError("같은 모델이 둘")
             return {
                 "shots": [{
                     "url": f"{kt_window.KT_ORIGIN}/projects/{project.id}/sequences/{sequence.id}/shots/{shot.id}",
                     "label": " · ".join(item.name for item in (project, sequence, shot)),
                 } for (project, sequence), items in zip(pairs, shots) for shot in items],
-                "models": [model for found in models for model in found.result()],
+                "models": found,
             }
     except ValueError:
         raise kt_window.KtFillError(UNREAD) from None

@@ -18,6 +18,7 @@ from PIL import Image
 
 from app import mutation_notify
 from app.deps import expected_account_differs
+from app import active_account
 from app.routers import _proxy
 from app.routers import kt as router_mod
 from app.services import clean_feed_window, kt_window, request_guards
@@ -44,6 +45,13 @@ def api(monkeypatch):
     monkeypatch.setattr(request_guards, "local_machine_hosts", lambda: frozenset({"127.0.0.1", "::1", "localhost"}))
     app = FastAPI()
     app.include_router(router_mod.router)
+    between = []  # 인증한 뒤 본문을 다 받기 전에 일어나는 일
+
+    @app.middleware("http")
+    async def authenticated(request, call_next):
+        request.state.account_epoch = active_account.account_epoch()
+        [happen() for happen in between]
+        return await call_next(request)
 
     def post(spec=SPEC, headers=ACCOUNT, client="127.0.0.1", image=None, path="/api/app-windows/kt-fill", **form):
         http = TestClient(app, base_url="http://127.0.0.1:8010", client=(client, 50000))
@@ -52,7 +60,7 @@ def api(monkeypatch):
     def get(path, headers=ACCOUNT, client="127.0.0.1"):
         return TestClient(app, base_url="http://127.0.0.1:8010", client=(client, 50000)).get(path, headers=headers)
 
-    return SimpleNamespace(post=post, get=get, calls=calls)
+    return SimpleNamespace(post=post, get=get, calls=calls, between=between)
 
 
 def test_route_passes_checked_values_and_real_image_kind(api):

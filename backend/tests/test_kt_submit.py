@@ -118,20 +118,25 @@ def test_a_request_not_made_by_the_press_is_not_ours(queue, monkeypatch):
     def run(self, body, **options):
         if "'pressed '" in body:
             self.send("Runtime.evaluate", expression=before)
-            time.sleep(0.3)
+            time.sleep(wait)
         return real(self, body, **options)
     monkeypatch.setattr(kt_window._Tab, "run", run)
     before = ask  # 누르기 전에 나간 요청 하나뿐이고, 누른 것은 아무것도 보내지 않았다
-    assert queue.submit(31)["state"] == "unknown" and queue.presses == 1
+    for count, wait in enumerate((0.3, 0, 0), 1):
+        assert queue.submit(31, prompt=f"글 {count}")["state"] == "unknown" and queue.presses == count
     # 확인하는 사이 나간 두 번째 요청 — 그때서야 첫 번호가 목록에 보인다
     before = f"setTimeout(() => {ask}, 1500)"
-    queue.arrive = lambda number: [_job(10 + 1), _job(10 + 2)] if number == 12 else []
-    assert queue.submit()["state"] == "unknown" and queue.presses == 3
+    queue.arrive = lambda number: [_job(13), _job(14)] if number == 14 else []
+    assert queue.submit()["state"] == "unknown" and queue.presses == 5
 
 
 def test_same_words_and_unknown_approval_cannot_open_a_second_press(queue):
     first = queue.submit(prompt="【Image 1】 첫째\r\n둘째", again="c" * 64 + "-7")  # 없는 기록을 짚어도 첫 번호다
     assert first["id"].endswith("-1") and queue.presses == 1
+    again = kt_submit._fingerprint(kt_window.KtImageFill(url=f"{kt_window.KT_ORIGIN}/projects/1/sequences/1/shots/1", model=MODEL, ratio="16:9", resolution="1K", format="png",
+                                                        background="auto", prompt="셋", image=_png())) + "-1"
+    with pytest.raises(kt_window.KtFillError, match="못 찾음"):  # 아직 없는 자기 번호 — 통과시키면 같은 요청이 두 번 눌린다
+        queue.submit(prompt="셋", again=again)
     assert queue.submit(prompt="【Image 1】 첫째\n둘째")["id"] == first["id"] and queue.presses == 1
 
 
@@ -152,6 +157,15 @@ def test_changes_before_pressing_leave_no_record(queue, monkeypatch):
         raise HTTPException(409, "계정")
     with pytest.raises(HTTPException):
         queue.submit(recheck=other_account)
+    turns = []
+
+    def changed_while_reserving():
+        turns.append(len(queue.files()))
+        if len(turns) == 2:
+            raise HTTPException(409, "계정")
+    with pytest.raises(HTTPException):
+        queue.submit(recheck=changed_while_reserving)
+    assert turns == [0, 1] and queue.files() == []
     real = kt_window._Tab.run
 
     def touched(script):
@@ -163,7 +177,7 @@ def test_changes_before_pressing_leave_no_record(queue, monkeypatch):
     for script, reason in [("history.pushState(0, '', '/projects/1/sequences/1/shots/2')", "다른 화면"), ("state.background = 'opaque'; document.querySelectorAll('[data-key]').forEach(el => { el.value = state[el.dataset.key]; })", "화면이 바뀜"),
                            ("document.querySelector('.ref-images-grid').append(new Image())", "화면이 바뀜"), ("document.querySelector('#go').disabled = true", "단추를 누를 수 없음"),
                            ("document.querySelector('#go').textContent = '일괄 이미지 변환'", "단추를 누를 수 없음"),
-                           ("document.querySelector('#body').hidden = true", "화면이 바뀜"), ("tabs.querySelector('[aria-selected=true]').setAttribute('aria-selected', 'false')", "화면이 바뀜")]:
+                           ("document.querySelector('#go').hidden = true", "단추를 누를 수 없음"), ("document.querySelector('#body').hidden = true", "화면이 바뀜"), ("tabs.querySelector('[aria-selected=true]').setAttribute('aria-selected', 'false')", "화면이 바뀜")]:
         monkeypatch.setattr(kt_window._Tab, "run", touched(script))
         with pytest.raises(kt_window.KtFillError, match=reason):
             queue.submit()

@@ -32,15 +32,17 @@ _KNOWN = ("accepted", "done", "failed")  # KT 작업 번호를 확인한 기록
 
 # 비교와 누르기를 한 번에 — 사이에 사람이나 화면이 값을 바꿀 틈이 없다
 _PRESS_JS = r"""(kt => {
+  // 앞서 나간 요청과 시각으로 갈리게 잠깐 멈춘다 — 이 식이 도는 동안 화면은 다른 요청을 시작하지 못한다
+  const from = Date.now();
+  while (Date.now() < from + 20);
   const want = %s, got = kt.read();
   if (Object.keys(got).length !== Object.keys(want).length || Object.keys(want).some(key => got[key] !== want[key])) return 'changed';
   // want 에 '이미지 화면이 보인다'(shown)가 들어 있다
   const panels = document.querySelectorAll('[aria-label="Nano Banana 3 이미지 편집"]');
   const found = [...(panels.length === 1 ? panels[0].closest('.generate-panel-body').querySelectorAll('button') : [])].filter(b => /^(🖼\uFE0F? )?이미지 변환$/.test(b.textContent.trim()));
-  if (found.length !== 1 || found[0].disabled || found[0].getAttribute('aria-busy') === 'true') return 'button';
-  const at = Date.now();
+  if (found.length !== 1 || !found[0].checkVisibility({ checkVisibilityCSS: true }) || found[0].disabled || found[0].getAttribute('aria-busy') === 'true') return 'button';
   found[0].click();
-  return 'pressed ' + at;
+  return 'pressed ' + (from + 10);
 })(%s)"""
 
 
@@ -88,7 +90,7 @@ def submit(spec: kt_window.KtImageFill, account: str, recheck: Callable[[], None
     """KtFillError·recheck 의 예외 = 누르지 않았다. 그 밖에는 기록을 돌려준다(existing = 이번에 누르지 않은 앞 기록).
 
     again = 사람이 '한 번 더'를 승인한 앞 기록 번호. 그 기록이 이 값의 마지막이고 KT 작업 번호가 있을 때만 다음 번호로 누른다.
-    이 값의 기록이 아예 없으면(그림 파일이 바뀐 경우) again 과 상관없이 첫 번호다.
+    다른 값의 기록 번호면(그림 파일이 바뀐 경우) 없는 것으로 본다. 이 값의 번호인데 기록이 없으면 누르지 않는다.
     """
     home, fingerprint = folder(account), _fingerprint(spec)
     home.mkdir(parents=True, exist_ok=True)
@@ -96,6 +98,8 @@ def submit(spec: kt_window.KtImageFill, account: str, recheck: Callable[[], None
     def next_path() -> tuple[Path, bool]:
         """(이번에 만들 기록, False) 또는 (막는 앞 기록, True)"""
         latest = _latest(home, fingerprint)
+        if not latest and again.startswith(fingerprint):
+            raise kt_window.KtFillError("앞 요청 기록을 못 찾음")
         if latest and not (latest.stem == again and _read(latest)["state"] in _KNOWN):
             return latest, True
         return home / f"{fingerprint}-{int(latest.stem.rsplit('-', 1)[1]) + 1 if latest else 1}.json", False
@@ -131,6 +135,11 @@ def submit(spec: kt_window.KtImageFill, account: str, recheck: Callable[[], None
         except FileExistsError:
             out.update(show(path))
             return
+        try:
+            recheck()  # 예약하는 사이 계정이 바뀌었을 수 있다
+        except Exception:
+            path.unlink()
+            raise
         end = time.monotonic() + ANSWER_SECONDS
         try:
             pressed = tab.run(_PRESS_JS % (json.dumps(want), tab.page))
@@ -190,7 +199,7 @@ def _accepted(tab: kt_window._Tab, spec: kt_window.KtImageFill, newest: int, end
             break
         time.sleep(0.2)
     (request, (sent_at, status, _finished)), = asked.items()
-    if sent_at < pressed_at - 50 or not status or not 200 <= status < 300:  # 50ms = 두 시계의 차이 여유
+    if sent_at < pressed_at or not status or not 200 <= status < 300:
         return None
     answer = tab.send("Network.getResponseBody", requestId=request)
     if answer.get("base64Encoded"):

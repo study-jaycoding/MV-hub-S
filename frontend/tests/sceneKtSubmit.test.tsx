@@ -18,12 +18,12 @@ const catalog = { shots: [{ url: SHOT, label: "MV · sq_001 · c_001" }], models
 
 let host: HTMLDivElement, root: Root, scene = 0;
 let submit: () => Promise<Response>, attempt: () => Response;
-let picture = "png";
+let picture = "png", pictures = 0, slow: Promise<void> | undefined;
 const sent: FormData[] = [], asked: string[] = [], listed: string[] = [];
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   sent.length = asked.length = listed.length = 0;
-  picture = "png";
+  picture = "png"; pictures = 0; slow = undefined;
   submit = async () => new Response(JSON.stringify({ state: "accepted", id: "a-1", job_id: 10, existing: false }));
   attempt = () => new Response(JSON.stringify({ state: "accepted", id: "a-1" }));
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -32,6 +32,8 @@ beforeEach(() => {
     if (url === "/api/app-windows/kt-submit") { sent.push(init!.body as FormData); return submit(); }
     if (url.startsWith("/api/app-windows/kt-attempts/")) { asked.push(url); return attempt(); }
     if (url.startsWith("/api/app-windows/")) throw new Error("다른 요청: " + url);
+    pictures++;
+    await slow;
     return new Response(picture);
   }));
   setHubFeatures(ALL);
@@ -134,6 +136,28 @@ it("확인 창을 연 때의 그림을 보낸다 — 그사이 파일이 바뀌�
   await press("생성 요청");
   const image = sent[0].get("image") as Blob;
   expect(image.size).toBe(3);
+});
+
+it("늦게 읽힌 그림이 취소했거나 값이 바뀐 확인 창을 다시 열지 않는다", async () => {
+  const hold = () => { let done!: () => void; slow = new Promise<void>(resolve => { done = resolve; }); return done; };
+  const opened = () => !!button("생성 요청");
+  await draw();
+  let release = hold();
+  await press("KT 생성 요청");
+  await press("KT 생성 요청");
+  expect([pictures, opened()]).toEqual([1, false]);
+  release(); await settle();
+  expect(opened()).toBe(true);
+  await press("취소");
+  await settle();
+  expect(opened()).toBe(false);
+  release = hold();
+  await press("KT 생성 요청");
+  await draw("nano_banana_3", SHOT.replace("shots/3", "shots/4")); // 읽는 사이 샷이 바뀜
+  release(); await settle();
+  expect([opened(), sent.length]).toEqual([false, 0]);
+  await press("KT 생성 요청");
+  expect(opened()).toBe(true);
 });
 
 it("한 번 더가 실패해도 앞서 등록한 작업은 계속 따라간다", async () => {

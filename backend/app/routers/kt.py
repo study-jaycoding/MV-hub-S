@@ -92,10 +92,10 @@ def _account(request: Request) -> tuple[str, Optional[dict]]:
     return account, signed
 
 
-def _recheck(request: Request, account: str, signed: Optional[dict], epoch: int) -> Callable[[], None]:
+def _recheck(request: Request, account: str, signed: Optional[dict]) -> Callable[[], None]:
     """그사이 로그인·로그아웃·전환·차단이 있었으면 멈추게 한다 — 요청에 적힌 계정만 다시 보면 바뀐 것을 모른다."""
     def check() -> None:
-        if active_account.account_epoch() != epoch or _account(request)[0] != account:
+        if active_account.account_epoch() != request.state.account_epoch or _account(request)[0] != account:
             raise HTTPException(409, "화면과 허브의 계정이 다름. 새로 고쳐 주세요.")
         if signed:
             assert_account_current(signed)
@@ -133,13 +133,12 @@ def _values(spec: str, image: Optional[UploadFile]) -> kt_window.Spec:
 
 @router.post("/kt-fill")
 def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional[UploadFile] = File(default=None)):
-    epoch = active_account.account_epoch()
     account, signed = _account(request)
     values = _values(spec, image)
     try:
         if isinstance(values, kt_window.KtImageFill):
             kt_catalog.check_image(values.model, values.ratio, values.resolution)
-        _recheck(request, account, signed, epoch)()  # 그림을 받는 사이 바뀌거나 막힌 계정이면 창을 건드리지 않는다
+        _recheck(request, account, signed)()  # 그림을 받는 사이 바뀌거나 막힌 계정이면 창을 건드리지 않는다
         kt_window.fill(values, account)
     except kt_window.KtBusy as error:
         raise HTTPException(409, str(error)) from None
@@ -151,7 +150,6 @@ def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional
 @router.post("/kt-submit")
 def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), image: Optional[UploadFile] = File(default=None)):
     """이미지 변환을 채우고 KT 큐에 한 번 등록한다. state = failed 면 누르지 않은 것, unknown 이면 접수를 모르는 것."""
-    epoch = active_account.account_epoch()
     account, signed = _account(request)
     if not kt_submit.enabled():
         raise HTTPException(409, "이 허브에서는 KT 생성 요청이 꺼져 있음")
@@ -161,7 +159,7 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
     if again and not kt_submit.ID.fullmatch(again):
         raise HTTPException(422, "앞 요청 번호가 다름")
 
-    recheck = _recheck(request, account, signed, epoch)  # 창을 열기 전과 누르기 직전에
+    recheck = _recheck(request, account, signed)  # 창을 열기 전과 누르기 직전에
     try:
         kt_catalog.check_image(values.model, values.ratio, values.resolution)
         recheck()

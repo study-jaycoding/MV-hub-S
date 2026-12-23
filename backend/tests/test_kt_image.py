@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import io
 
 import pytest
 from PIL import Image
+from starlette.requests import Request
 
-from app import active_account
+from app import active_account, main
 from app.routers import _proxy
 from app.services import kt_catalog, kt_window
 from test_kt_fill import ACCOUNT, SHOT, _png, _settled, api, fake_kt  # noqa: F401 — 가짜 KT 와 라우터 준비를 같이 쓴다
@@ -57,6 +59,8 @@ function draw(i2i) {
   prompt.onpaste = e => { e.preventDefault(); state.prompt = prompt.textContent = prompt.dataset.promptValue = e.clipboardData.getData('text/plain'); };
   papers.onchange = () => { state.papers = papers.files.length; };
   const show = async (blob, name) => { state.file = name + ':' + blob.size; const img = new Image(); img.src = URL.createObjectURL(blob); q('.ref-images-grid').append(img); q('.ref-images-section label').textContent = `레퍼런스 이미지 * (${q('.ref-images-grid').querySelectorAll('img').length}/14)`; };
+  if (mode === '36') q('[data-key=background]').style.visibility = 'hidden';
+  if (mode === '37') prompt.hidden = true;
   if (mode === '21') show(new Blob(['old']), 'old');
   if (file) file.onchange = () => { if (mode === '25') return; show(mode === '26' ? new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>'], {type: 'image/svg+xml'}) : mode === '33' ? new Blob(['깨진 그림']) : file.files[0], file.files[0].name); if (mode === '27') show(new Blob(['x']), 'x'); state.ratio = 'auto'; };
   body.querySelectorAll('[data-key]').forEach(el => el.addEventListener('change', () => { if (!(mode === '28' && el.dataset.key === 'background')) state[el.dataset.key] = el.value; }));
@@ -133,6 +137,7 @@ def test_catalog_lists_shots_by_name_without_other_peoples_work(image_kt):
     lambda api: api["/api/projects"][0].update(name=None),
     lambda api: api[I2I][0].update(supported_aspect_ratios={}),
     lambda api: api[I2I][0].update(supported_resolutions=1),
+    lambda api: api["/api/generate/models?category=image-to-video"][0].update(id=MODEL),
     lambda api: api[I2I].append(dict(api[I2I][0], supported_resolutions=["8K"])),
 ])
 def test_catalog_of_another_shape_is_unread_not_guessed(image_kt, change):
@@ -166,6 +171,30 @@ def test_route_refuses_bad_image_values(api, patch):  # noqa: F811
 def test_route_stops_when_the_account_changed_meanwhile(api, monkeypatch):  # noqa: F811
     monkeypatch.setattr(kt_catalog, "check_image", lambda *values: active_account.bump_account_epoch())  # 목록을 읽는 사이 다시 로그인
     assert api.post(SPEC, image=("a", _png(), "image/png")).status_code == 409 and api.calls == []
+    monkeypatch.setattr(kt_catalog, "check_image", lambda *values: None)
+    api.between.append(active_account.bump_account_epoch)  # 그림을 받는 사이
+    assert api.post(SPEC, image=("a", _png(), "image/png")).status_code == 409 and api.calls == []
+    api.between.clear()
+    assert api.post(SPEC, image=("a", _png(), "image/png")).status_code == 200
+
+
+def test_the_hub_remembers_the_account_epoch_before_reading_the_body():
+    async def seen(request):
+        active_account.bump_account_epoch()
+        return request.state.account_epoch
+    before = active_account.account_epoch()
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b""})
+    assert asyncio.run(main.auth_enforcement(request, seen)) == before
+
+
+def test_hidden_fields_are_left_alone(image_kt, monkeypatch):
+    real_until = kt_window._Tab.until
+    monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real_until(self, code, min(seconds, 1.5), done, *args))
+    for shot, reason in [(36, "값을 받지 않음"), (37, "카드와 다름")]:  # 배경 칸이 숨음, 글 칸이 숨음
+        with pytest.raises(kt_window.KtFillError, match=reason):
+            image_kt.image(shot)
+    got = _settled(image_kt, prompt="")
+    assert (got["prompt"], got["file"], image_kt.seen["generate"]) == ("", "", 0)
 
 
 def test_route_needs_one_image_kt_accepts(api):  # noqa: F811

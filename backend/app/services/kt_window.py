@@ -187,8 +187,10 @@ _IMAGE_JS = "(() => { const base = " + _PAGE_JS + r""";
   const tab = name => only([...document.querySelectorAll('[role=tab]')].filter(t => t.textContent.trim() === name));
   const mode = () => only([...document.querySelectorAll('.veo-subtab')].filter(t => /^(🖼\uFE0F?→🖼\uFE0F? )?Image→Image$/.test(t.textContent.trim())));
   const press = el => { if (el.tagName === 'BUTTON' && !(el.type === 'submit' && el.form)) el.click(); };  // 폼을 보내는 단추나 링크면 누르지 않는다
-  // 숨은 채 남은 이미지 화면을 지금 화면으로 보지 않는다
-  const shown = () => ['Google', 'Nano Banana'].every(name => tab(name)?.getAttribute('aria-selected') === 'true') && !!mode()?.classList.contains('active') && !!root()?.checkVisibility();
+  // 숨은 채 남은 이미지 화면이나 칸을 지금 화면으로 보지 않는다
+  const seen = el => !!el?.checkVisibility({ checkVisibilityCSS: true });
+  const shown = () => ['Google', 'Nano Banana'].every(name => tab(name)?.getAttribute('aria-selected') === 'true') && !!mode()?.classList.contains('active') && seen(root());
+  const open = el => shown() && seen(el) ? el : null;
   return { ...base, picture,
     // 허브가 방금 연 이 탭에서만 세 탭을 고른다(Jay 2026-12-23). 다른 단추는 누르지 않는다
     ready() {
@@ -203,9 +205,9 @@ _IMAGE_JS = "(() => { const base = " + _PAGE_JS + r""";
       for (const name of [...Object.values(fields), '프롬프트', '출력 너비 (px)', '출력 높이 (px)', 'PDF·영상 참고 자료']) if (!byLabel(name)) return name;
       return file() ? '' : '이미지';
     },
-    set(field, value) { return this.put(find(field), value); },
-    pastePrompt(value) { this.paste(byLabel('프롬프트'), value); },
-    give(name, type) { return this.hand(file(), name, type); },
+    set(field, value) { return this.put(open(find(field)), value); },
+    pastePrompt(value) { const el = open(byLabel('프롬프트')); if (el) this.paste(el, value); },
+    give(name, type) { return this.hand(open(drop()) && file(), name, type); },  // 파일 칸 자체는 늘 숨어 있다
     read() {
       const prompt = byLabel('프롬프트');
       return { ...Object.fromEntries(['model', ...Object.keys(fields)].map(key => [key, find(key)?.value ?? null])),
