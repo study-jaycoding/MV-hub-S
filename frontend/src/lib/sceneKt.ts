@@ -110,6 +110,28 @@ const runKey = (sceneId: string, cardId: string) => JSON.stringify([sceneId, car
 export const subscribeKtRuns = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export const ktRunOf = (sceneId: string, cardId: string, fingerprint: string) => runs.get(runKey(sceneId, cardId))?.get(fingerprint);
 
+// ── 모의 결과(메모리만) ── 등록된 요청마다 하나. 만든 영상이 아니라 넣은 그림·글을 결과 자리에 보인다. 새로 고치면 사라진다.
+export interface KtMockResult { no: number; fingerprint: string; inputs: KtInputs; done: boolean }
+export interface KtMockResults { items: readonly KtMockResult[]; shown: number } // shown = 카드에 보이는 결과 번호
+const NO_RESULTS: KtMockResults = { items: [], shown: 0 };
+export const KT_MOCK_WAIT_MS = 2000;
+const results = new Map<string, KtMockResults>();
+export const ktResultsOf = (sceneId: string, cardId: string) => results.get(runKey(sceneId, cardId)) ?? NO_RESULTS;
+export function showKtResult(sceneId: string, cardId: string, no: number) {
+  results.set(runKey(sceneId, cardId), { ...ktResultsOf(sceneId, cardId), shown: no });
+  listeners.forEach(listener => listener());
+}
+function finishKtMock(sceneId: string, cardId: string, no: number) {
+  const key = runKey(sceneId, cardId);
+  const items = ktResultsOf(sceneId, cardId).items.map(item => item.no === no ? { ...item, done: true } : item);
+  const { fingerprint } = items[no - 1];
+  // 같은 값의 요청이 더 남아 있으면 '등록됨'을 그대로 둔다
+  if (!items.some(item => !item.done && item.fingerprint === fingerprint))
+    runs.set(key, new Map([...runs.get(key) ?? []].filter(([value]) => value !== fingerprint)));
+  results.set(key, { items, shown: no });
+  listeners.forEach(listener => listener());
+}
+
 /** 모의 입력·모의 생성 요청. 접수를 모르는 같은 입력은 다시 보내지 않는다. */
 export function runKtMock(sceneId: string, cardId: string, action: "fill" | "submit", inputs: KtInputs): boolean {
   const key = runKey(sceneId, cardId), fingerprint = ktFingerprint(inputs), before = runs.get(key);
@@ -119,6 +141,11 @@ export function runKtMock(sceneId: string, cardId: string, action: "fill" | "sub
   // KT 화면에는 마지막에 넣은 값만 있다 — 앞서 입력만 한 기록은 지우고, 생성 요청한 기록은 남긴다.
   const kept = [...before ?? []].filter(([, state]) => state !== "filled");
   runs.set(key, new Map([...kept, [fingerprint, action === "fill" ? "filled" : outcome]]));
+  if (action === "submit" && outcome === "queued") {
+    const { items, shown } = ktResultsOf(sceneId, cardId), no = items.length + 1;
+    results.set(key, { items: [...items, { no, fingerprint, inputs, done: false }], shown });
+    setTimeout(() => finishKtMock(sceneId, cardId, no), KT_MOCK_WAIT_MS);
+  }
   listeners.forEach(listener => listener());
   return true;
 }

@@ -1,14 +1,18 @@
 // KT 노드 카드 본문(B안, Jay 2026-12-23) — 평소엔 작은 카드, 고르면 아래로 단추 막대와 설정이 펼쳐진다. 셸은 부모 소유, Fragment 만 반환.
 //  ★모의 카드다. KT 에 접속하지 않고 파일도 보내지 않는다. 단추는 화면 속 상태만 바꾼다(lib/sceneKt).
-import { useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from "react";
+import { useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from "react";
+import { createPortal } from "react-dom";
+import { useModalFocus } from "../../../lib/keyGate";
 import {
   KT_DURATION, KT_IMAGE_ROLES, KT_MOCK_TARGETS, KT_RATIOS, KT_RESOLUTIONS,
-  ktFingerprint, ktRunOf, resolveKtInputs, runKtMock, subscribeKtRuns, type KtInputs,
+  ktFingerprint, ktResultsOf, ktRunOf, resolveKtInputs, runKtMock, showKtResult, subscribeKtRuns, type KtInputs, type KtMockResult,
 } from "../../../lib/sceneKt";
 import { refThumbSrc } from "../../../lib/sceneMedia";
-import type { SceneCard, SceneEdge, SceneKtCfg, ScenePortLane } from "../../../lib/scenes";
+import { variantBadgeText, type SceneCard, type SceneEdge, type SceneKtCfg, type ScenePortLane } from "../../../lib/scenes";
 import { spotlightParamLabel } from "../../../lib/spotlightPromptConfig";
+import { useEscapeClose } from "../../../lib/useEscapeClose";
 import { HostConfirm } from "../../common/HostConfirm";
+import { ResultStackIcon } from "../../common/ViewIcons";
 import { SceneNodeIcon } from "../SceneNodeIcon";
 
 const PORTS: Array<[ScenePortLane, string]> = [["model", "Model 입력"], ["ref", "Reference 입력\n이미지 한 장"], ["text", "Text 입력"]];
@@ -38,6 +42,41 @@ function Pick({ name, value, options, onPick }: { name: string; value: string; o
 const thumbOf = ({ image }: KtInputs) => image ? refThumbSrc({ ...image, thumb: undefined }) : undefined;
 const plain = (values: readonly string[]) => values.map(value => [value, value] as const);
 
+const optionsText = (inputs: KtInputs) => `${ratioText(inputs.ratio)} · ${secondsText(inputs.duration)} · ${inputs.resolution}`;
+
+// 모의 결과 그림 — 넣은 그림(없으면 글)을 번호마다 색만 돌려 보인다. 만든 영상이 아니다.
+function ResultPicture({ result }: { result: KtMockResult }) {
+  const thumb = thumbOf(result.inputs);
+  return thumb ? <img className="scene-kt-pic" src={thumb} alt="" draggable={false} style={{ filter: `hue-rotate(${(result.no - 1) * 70}deg)` }} />
+    : <div className="scene-kt-words">{result.inputs.prompt}</div>;
+}
+
+// 결과 모아 보기 — 생성 카드의 '생성 결과' 창과 같은 모양. 그 창은 실제 생성물용이라(지우기·공유가 서버로 간다) 모의 결과에 쓰지 않는다.
+function ResultsWindow({ results, shown, onShow, onClose }: { results: readonly KtMockResult[]; shown: number; onShow: (no: number) => void; onClose: () => void }) {
+  useEscapeClose(onClose);
+  const boxRef = useRef<HTMLElement>(null);
+  useModalFocus(boxRef);
+  return createPortal(
+    <div className="scene-varpop-backdrop scene-kt-results" onClick={stop} onDoubleClick={stop}
+      onMouseDown={event => { event.stopPropagation(); if (event.target === event.currentTarget) onClose(); }}>
+      <section ref={boxRef} className="scene-varwin" role="dialog" aria-modal="true" aria-label="KT 모의 결과" tabIndex={-1}>
+        <header className="folder-peek-hd">
+          <span className="folder-peek-title">KT 모의 결과 {results.length}개</span>
+          <button type="button" className="folder-peek-x" onClick={onClose} title="닫기 (Esc)" aria-label="닫기">✕</button>
+        </header>
+        <div className="scene-kt-grid">
+          {[...results].reverse().map(result => (
+            <div key={result.no} className="scene-kt-result">
+              {result.no === shown ? <span className="scene-varpop-cur">썸네일</span>
+                : <button type="button" className="scene-varpop-rep" title="이 결과를 카드 썸네일로 지정" onClick={() => onShow(result.no)}>썸네일</button>}
+              <div className="scene-kt-tile"><ResultPicture result={result} /><div className="scene-kt-foot">모의 결과 {result.no}<small>{optionsText(result.inputs)}</small></div></div>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>, document.body);
+}
+
 // 생성 요청 확인 창에 보이는 값 = 보낼 값
 function Summary({ inputs }: { inputs: KtInputs }) {
   const thumb = thumbOf(inputs);
@@ -45,7 +84,7 @@ function Summary({ inputs }: { inputs: KtInputs }) {
     <span className="scene-kt-summary">
       <Row name="대상 샷">{inputs.target?.label ?? "없음"}</Row>
       <Row name="모델">{inputs.model.label}</Row>
-      <Row name="옵션">{ratioText(inputs.ratio)} · {secondsText(inputs.duration)} · {inputs.resolution}</Row>
+      <Row name="옵션">{optionsText(inputs)}</Row>
       <Row name="이미지">{inputs.image ? <>{thumb && <img src={thumb} alt="" />}{KT_IMAGE_ROLES[inputs.imageRole]}</> : "없음"}</Row>
       <Row name="프롬프트"><span className="prompt">{inputs.prompt || "없음"}</span></Row>
       {inputs.ignored.length > 0 && <Row name="안 넘김">{inputs.ignored.map(spotlightParamLabel).join(", ")}</Row>}
@@ -54,7 +93,15 @@ function Summary({ inputs }: { inputs: KtInputs }) {
   );
 }
 
-export function KtCard({ card, sceneId, cardsById, edges, laneDelta, open, onConfig }: {
+// 결과가 있으면 카드는 늘 고른 결과를 보이고, 지금 값의 상태는 아래 한 줄로 적는다
+const STATE_LINE = { filled: "KT에 입력 끝", queued: "KT 큐에 등록됨", unknown: "확인 필요 · 접수됐는지 모름", failed: "실패 · 생성 요청 안 됨" };
+
+// 캔버스를 바꾸면 새로 만든다 — 가져온 사본은 카드 id 가 같을 수 있어 열어 둔 창이 다른 캔버스에 남는다
+export function KtCard(props: KtCardProps) {
+  return <KtCardBody key={props.sceneId} {...props} />;
+}
+
+interface KtCardProps {
   card: SceneCard;
   sceneId: string;
   cardsById: ReadonlyMap<string, SceneCard>;
@@ -62,11 +109,17 @@ export function KtCard({ card, sceneId, cardsById, edges, laneDelta, open, onCon
   laneDelta: (lane: ScenePortLane, card: SceneCard) => number;
   open: boolean; // 이 카드 하나만 골랐고 편집할 수 있을 때
   onConfig: (cardId: string, patch: SceneKtCfg) => void;
-}) {
+}
+
+function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig }: KtCardProps) {
   const inputs = resolveKtInputs(card, cardsById, edges);
   const [asking, setAsking] = useState<string | null>(null); // 확인 창을 연 때의 값(지문)
   const fingerprint = ktFingerprint(inputs);
   const run = useSyncExternalStore(subscribeKtRuns, () => ktRunOf(sceneId, card.id, fingerprint));
+  const mock = useSyncExternalStore(subscribeKtRuns, () => ktResultsOf(sceneId, card.id));
+  const results = mock.items.filter(item => item.done);
+  const shown = results.find(item => item.no === mock.shown);
+  const [browsing, setBrowsing] = useState(false);
   const blocked = inputs.issues.length > 0;
   const state = blocked ? "none" : run ?? "ready";
   const thumb = thumbOf(inputs);
@@ -78,17 +131,30 @@ export function KtCard({ card, sceneId, cardsById, edges, laneDelta, open, onCon
     <>
       <div className="scene-card-hd scene-card-hd-float scene-node-icon-label" role="img" aria-label="KT"><SceneNodeIcon kind="kt" size={16} /></div>
       <div className="scene-card-inner scene-kt-face">
+        {shown ? <>
+          <ResultPicture result={shown} />
+          <div className="scene-kt-foot">모의 결과 {shown.no}
+            <small className={state}>{state === "ready" ? shown.inputs.model.label : state === "none" ? inputs.issues.join(" · ") : STATE_LINE[state]}</small></div>
+        </> : <>
         {state === "ready" && <>
           {thumb ? <img className="scene-kt-pic" src={thumb} alt="" draggable={false} /> : <div className="scene-kt-words">{inputs.prompt}</div>}
           <div className="scene-kt-foot">{inputs.target?.label}<small>{inputs.model.label}</small></div>
         </>}
         {state === "none" && <div className="scene-kt-state"><b>준비 안 됨</b><ul>{inputs.issues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>}
         {state === "filled" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT에 입력 끝</b><span>아직 생성 요청 안 함</span></div>}
-        {state === "queued" && <div className="scene-kt-state"><span className="mark on">✓</span><b>KT 큐에 등록됨</b><span>결과는 KT 샷에서 확인</span>{OPEN_SHOT}</div>}
+        {state === "queued" && <div className="scene-kt-state"><span className="mark on">✓</span><b>KT 큐에 등록됨</b><span>모의 결과 기다리는 중</span>{OPEN_SHOT}</div>}
         {state === "unknown" && <div className="scene-kt-state unknown"><span className="mark">?</span><b>확인 필요</b><span>접수됐는지 모름</span>{OPEN_SHOT}</div>}
         {state === "failed" && <div className="scene-kt-state failed"><span className="mark">!</span><b>실패</b><span>생성 요청 안 됨</span></div>}
+        </>}
         <span className="scene-kt-mock" title={"모의 카드\nKT에 접속하거나 파일을 보내지 않음"}>모의</span>
       </div>
+      {results.length > 1 && (
+        <button type="button" className="scene-multi-badge" title={`결과 ${results.length}개 모두 보기`} aria-label={`결과 ${results.length}개 모두 보기`}
+          onMouseDown={stop} onDoubleClick={stop} onClick={event => { event.stopPropagation(); setBrowsing(true); }}>
+          <ResultStackIcon />{variantBadgeText(results.length)}
+        </button>
+      )}
+      {browsing && <ResultsWindow results={results} shown={mock.shown} onShow={no => showKtResult(sceneId, card.id, no)} onClose={() => setBrowsing(false)} />}
       {PORTS.map(([lane, title]) => (
         <span key={lane} className={"scene-port in lane-" + lane} data-role={lane} title={title} style={{ top: `calc(50% + ${laneDelta(lane, card)}px)` }} />
       ))}
@@ -121,7 +187,7 @@ export function KtCard({ card, sceneId, cardsById, edges, laneDelta, open, onCon
         <HostConfirm label="KT 생성 요청" title="KT에 생성을 요청할까요? (모의)" confirmLabel="생성 요청" danger={false} accent
           onConfirm={() => { setAsking(null); runKtMock(sceneId, card.id, "submit", inputs); }} onCancel={() => setAsking(null)}>
           <Summary inputs={inputs} />
-          <span className="scene-kt-once">{state === "queued" ? "이미 등록한 값입니다. KT 큐에 한 번 더 등록합니다." : "KT 큐에 한 번만 등록합니다."}</span>
+          <span className="scene-kt-once">{mock.items.some(item => item.fingerprint === fingerprint) ? "이미 등록한 값입니다. KT 큐에 한 번 더 등록합니다." : "KT 큐에 한 번만 등록합니다."}</span>
         </HostConfirm>
       )}
     </>
