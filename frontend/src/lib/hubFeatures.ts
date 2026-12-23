@@ -35,10 +35,8 @@ export const EXPECT_ACCOUNT_HEADER = "X-MVHub-Expect-Account";
 
 export const EXTERNAL_SCREEN_FEATURE = "external_screen";
 
-// KT 입력(/api/app-windows/kt-fill)을 아는 이 PC 의 허브
-export const KT_FILL_FEATURE = "kt_fill_v1";
-// KT 이미지 변환 입력과 샷·모델 목록(/api/app-windows/kt-catalog)도 아는 허브
-export const KT_IMAGE_FEATURE = "kt_fill_image_v1";
+// KT 샷·모델 목록과 모델마다의 추가 옵션까지 아는 이 PC 의 허브(/api/app-windows/kt-*)
+export const KT_OPTIONS_FEATURE = "kt_options_v1";
 // KT 생성 큐 등록(/api/app-windows/kt-submit) — 허브 환경값으로만 켠다. 기본 꺼짐
 export const KT_SUBMIT_FEATURE = "kt_submit_v1";
 

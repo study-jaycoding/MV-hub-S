@@ -7,33 +7,44 @@ import { setHubFeatures } from "../src/lib/hubFeatures";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { planAutoConnections } from "../src/lib/sceneAutoConnect";
 import { canConnect, resolveEdgeRole } from "../src/lib/sceneEdges";
-import { KT_FILLED_MS, KT_MOCK_WAIT_MS, ktShotUrl, resolveKtInputs, runKtMock } from "../src/lib/sceneKt";
+import { KT_FILLED_MS, ktFingerprint, ktShotUrl, resolveKtInputs, type KtCatalog } from "../src/lib/sceneKt";
 import { exportSceneText, parseSceneImport, sceneExportVersion, type Scene, type SceneCard, type SceneCardKind, type SceneEdge } from "../src/lib/scenes";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const at = (id: string, kind: SceneCardKind, extra: Partial<SceneCard> = {}): SceneCard => ({ id, kind, x: 0, y: 0, ...extra });
-const kt = (ktCfg: SceneCard["ktCfg"] = { targetId: "mock-ok" }) => at("kt", "kt", { x: 400, w: 200, h: 154, ktCfg });
+const SHOT = "http://10.44.12.1:8080/projects/3/sequences/3/shots/3";
+const kt = (ktCfg: SceneCard["ktCfg"] = { targetId: SHOT }) => at("kt", "kt", { x: 400, w: 200, h: 154, ktCfg });
 const model = (params: Record<string, string | number | boolean> = { aspect_ratio: "16:9", duration: 5, resolution: "720p" }, id = "seedance_2_5") =>
   at("m", "model", { modelCfg: { model: id, modelName: "Seedance 2.5", params } });
 const image = { file_path: "https://x.test/a.png", type: "image" };
 const link = (from: string, to = "kt"): SceneEdge => ({ id: from + ">" + to, from, to });
-const resolve = (card: SceneCard, others: SceneCard[], edges = others.map(item => link(item.id))) =>
-  resolveKtInputs(card, new Map([card, ...others].map(item => [item.id, item])), edges);
+// Model 을 따로 적지 않은 사례에는 값을 정하지 않은 Seedance 2.5 를 잇는다
+const withModel = (others: SceneCard[]) => others.some(item => item.kind === "model") ? others : [...others, model({})];
+const resolve = (card: SceneCard, others: SceneCard[], edges?: SceneEdge[], catalog?: KtCatalog) => {
+  const all = withModel(others);
+  return resolveKtInputs(card, new Map([card, ...all].map(item => [item.id, item])), edges ? [...edges, link("m")] : all.map(item => link(item.id)), catalog);
+};
 
 describe("KT 노드 입력", () => {
   it("연결한 값을 읽고 Text 는 위에서 아래, 같은 높이면 왼쪽부터 합친다", () => {
-    const got = resolve(kt(), [model({ aspect_ratio: "auto", duration: "8", resolution: "1080p", generate_audio: false }), at("r", "reference", { refs: [image] }),
+    const got = resolve(kt(), [model({ aspect_ratio: "auto", duration: "8", resolution: "1080p", generate_audio: false, genre: "x" }), at("r", "reference", { refs: [image] }),
       at("t2", "text", { y: 50, text: "둘째\n줄" }), at("t1", "text", { y: 10, text: "첫째" })]);
-    expect(got).toMatchObject({ issues: [], prompt: "첫째\n둘째\n줄", ratio: "adaptive", duration: 8, resolution: "1080p", ignored: ["generate_audio"],
-      model: { id: "dreamina-seedance-2-5-260628" }, locked: { model: true, ratio: true, duration: true, resolution: true } });
+    expect(got).toMatchObject({ issues: [], prompt: "첫째\n둘째\n줄", ratio: "adaptive", duration: 8, resolution: "1080p", ignored: ["genre"],
+      model: { id: "dreamina-seedance-2-5-260628" }, given: { ratio: "adaptive", duration: "8", resolution: "1080p", audio: "off" },
+      extras: { stage: "normal", audio: "off", last_frame: "off", watermark: "off", seed: "" } });
     expect(got.image).toEqual(image);
   });
 
   it.each<[string, SceneCard, SceneCard[]]>([
     ["대상 샷 필요", kt({}), [at("t", "text", { text: "a" })]],
-    ["대상 샷 필요", kt({ targetId: "real-3" }), [at("t", "text", { text: "a" })]],
+    ["대상 샷 필요", kt({ targetId: "mock-ok" }), [at("t", "text", { text: "a" })]], // 앞 판의 모의 샷
+    ["draft는 480p만", kt({ targetId: SHOT, extras: { stage: "draft" } }), []],
+    ["Seed는 -1~4294967295 정수", kt({ targetId: SHOT, extras: { seed: "4294967296" } }), []],
+    ["Seed는 -1~4294967295 정수", kt({ targetId: SHOT, extras: { seed: "1.5" } }), []],
+    ["KT에 없는 워터마크", kt({ targetId: SHOT, extras: { watermark: ["on"] as never } }), []],
+    ["KT에 없는 오디오 생성", kt(), [model({ generate_audio: "maybe" })]],
     ["프롬프트나 이미지 필요", kt(), []],
     ["연결한 Text가 비었음", kt(), [at("t", "text", { text: " " }), at("r", "reference", { refs: [image] })]],
     ["Model은 하나만", kt(), [model(), { ...model(), id: "m2" }]],
@@ -42,26 +53,54 @@ describe("KT 노드 입력", () => {
     ["KT에 없는 모델", kt(), [model({}, "constructor")]],
     ["KT에 없는 비율", kt(), [model({ aspect_ratio: "2:1" })]],
     ["길이는 4~30초", kt(), [model({ duration: "길게" })]],
-    ["길이는 4~30초", kt({ targetId: "mock-ok", duration: 3 }), []],
+    ["길이는 4~30초", kt({ targetId: SHOT, duration: 3 }), []],
     ["KT에 없는 해상도", kt(), [model({ resolution: "8k" })]],
     ["영상 수정 모드는 못 씀", kt(), [model({ mode: "video_edit" })]],
     ["길이는 4~30초", kt(), [model({ duration: "0x10" })]],
     ["Draft 완성은 못 씀", kt(), [model({ draft: false, draft_job_id: "old-job" })]],
     ["Reference가 비었음", kt(), [at("r", "reference", { refs: [{ file_path: "", type: "image" }] })]],
     ["이미지만 넣을 수 있음", kt(), [at("r", "reference", { refs: [{ ...image, type: "other" }] })]],
-    ["이미지 역할 고르기", kt({ targetId: "mock-ok", imageRole: "last_frame" as never }), [at("r", "reference", { refs: [image] })]],
+    ["이미지 역할 고르기", kt({ targetId: SHOT, imageRole: "last_frame" as never }), [at("r", "reference", { refs: [image] })]],
     ["이미지만 넣을 수 있음", kt(), [at("r", "reference", { refs: [{ ...image, type: "" }] })]],
-    ["길이는 4~30초", kt({ targetId: "mock-ok", duration: null as never }), []],
-    ["길이는 4~30초", kt({ targetId: "mock-ok", duration: [5] as never }), []],
-    ["KT에 없는 비율", kt({ targetId: "mock-ok", ratio: ["16:9"] as never }), []],
+    ["길이는 4~30초", kt({ targetId: SHOT, duration: null as never }), []],
+    ["길이는 4~30초", kt({ targetId: SHOT, duration: [5] as never }), []],
+    ["KT에 없는 비율", kt({ targetId: SHOT, ratio: ["16:9"] as never }), []],
     ["이미지는 한 장만", kt(), [at("r", "reference", { refs: [image, image] })]],
     ["이미지는 한 장만", kt(), [at("r", "reference", { refs: [image] }), at("r2", "reference")]],
     ["Reference가 비었음", kt(), [at("r", "reference")]],
     ["이미지만 넣을 수 있음", kt(), [at("r", "reference", { refs: [{ file_path: "https://x.test/a.mp4", type: "video" }] })]],
-    ["첫 프레임은 비율 자동만", kt({ targetId: "mock-ok", imageRole: "first_frame", ratio: "16:9" }), [at("r", "reference", { refs: [image] })]],
+    ["첫 프레임은 비율 자동만", kt({ targetId: SHOT, imageRole: "first_frame", ratio: "16:9" }), [at("r", "reference", { refs: [image] })]],
     ["@이미지 표기는 못 씀", kt(), [at("t", "text", { text: "@image1 처럼" })]],
     ["쓸 수 없는 연결이 있음", kt(), [at("g", "generation"), at("t", "text", { text: "a" })]],
   ])("%s", (issue, card, others) => expect(resolve(card, others).issues).toContain(issue));
+
+  it("Model 을 잇지 않으면 어느 모델로도 보지 않고, 골라 둔 값은 그대로 둔다", () => {
+    const card = kt({ targetId: SHOT, ratio: "2:1", extras: { stage: "draft" } }), text = at("t", "text", { text: "a" });
+    const got = resolveKtInputs(card, new Map([[card.id, card], [text.id, text]]), [link("t")]);
+    expect(got).toMatchObject({ model: { id: "", label: "" }, issues: ["Model 필요"], extras: {} });
+    expect(resolve(card, [text]).issues).toEqual(["KT에 없는 비율", "draft는 480p만"]); // 이으면 남아 있던 값이 다시 쓰인다
+  });
+
+  it("카드에서 고른 값이 Model 보다 앞서고, 이 모델에서 못 쓰는 값이면 Model 값으로 시작한다", () => {
+    const linked = model({ aspect_ratio: "16:9", duration: 5, resolution: "720p", generate_audio: true });
+    const own = resolve(kt({ targetId: SHOT, ratio: "1:1", duration: 9, resolution: "480p", extras: { audio: "off", stage: "draft", seed: "-1" } }), [linked, at("t", "text", { text: "a" })]);
+    expect(own).toMatchObject({ issues: [], ratio: "1:1", duration: 9, resolution: "480p", extras: { audio: "off", stage: "draft", seed: "-1" }, given: { ratio: "16:9", audio: "on" } });
+    expect(resolve(kt({ targetId: SHOT, ratio: "2:1", duration: 99, resolution: "8k", extras: { audio: "?" } }), [linked, at("t", "text", { text: "a" })]))
+      .toMatchObject({ issues: [], ratio: "16:9", duration: 5, resolution: "720p", extras: { audio: "on" } });
+  });
+
+  it("추가 값이 모두 기본값이면 지문이 앞 판과 같고, 고르면 달라진다", () => {
+    const text = [at("t", "text", { text: "a" })], of = (extras?: Record<string, string>) => ktFingerprint(resolve(kt({ targetId: SHOT, extras }), text));
+    expect(of()).toBe(JSON.stringify([SHOT, "dreamina-seedance-2-5-260628", null, "a", "adaptive", "720p", 5]));
+    expect(of({ stage: "normal", audio: "on", seed: "" })).toBe(of());
+    expect(of({ seed: "7", audio: "off" })).toBe(of({ audio: "off", seed: "7" }));
+    expect(new Set([of(), of({ audio: "off" }), of({ seed: "0" }), of({ audio: "off", seed: "0" })]).size).toBe(4);
+  });
+
+  it("목록에 없는 샷은 막는다", () => {
+    const text = [at("t", "text", { text: "a" })];
+    expect(resolve(kt(), text, undefined, { shots: [{ url: SHOT + "4", names: ["A", "B", "C"] }], models: [{ id: "dreamina-seedance-2-5-260628", blocked: false, ratios: [], resolutions: [] }] }).issues).toEqual(["KT에 없는 샷"]);
+  });
 
   it("다른 노드가 이어진 Text 는 값을 추측하지 않고 막는다", () => {
     const others = [at("t", "text", { text: "a" }), at("c", "comfy")];
@@ -69,12 +108,11 @@ describe("KT 노드 입력", () => {
   });
 });
 
-const SHOT = "http://10.44.12.1:8080/projects/3/sequences/3/shots/3";
 it("KT 샷 주소만 진짜 대상으로 받는다", () => {
   expect(ktShotUrl(` ${SHOT}/?tab=1 `)).toBe(SHOT);
   for (const bad of ["", null, 3, SHOT.replace("10.44.12.1", "10.44.12.1.evil.test"), SHOT.replace(":8080", ""), SHOT + "/edit", "https" + SHOT.slice(4), SHOT.replace("//", "//a@")])
     expect(ktShotUrl(bad)).toBeNull();
-  expect(resolve(kt({ targetId: SHOT }), [at("t", "text", { text: "a" })])).toMatchObject({ issues: [], target: { id: SHOT, real: true } });
+  expect(resolve(kt({ targetId: SHOT }), [at("t", "text", { text: "a" })])).toMatchObject({ issues: [], target: { id: SHOT, label: "프로젝트 3 · 시퀀스 3 · 샷 3" } });
 });
 
 describe("KT 노드 연결·저장", () => {
@@ -125,7 +163,7 @@ describe("KT 노드 연결·저장", () => {
     expect(sceneExportVersion(scene)).toBe(2);
     expect(parseSceneImport(exportSceneText(scene)).cards[0].ktCfg).toEqual({ ratio: "1:1" });
     const broken = JSON.parse(exportSceneText(scene));
-    broken.scene.cards[0].ktCfg = { ratio: 3, duration: "x", imageRole: "last_frame", targetId: "mock-ok" };
+    broken.scene.cards[0].ktCfg = { ratio: 3, duration: "x", imageRole: "last_frame", targetId: SHOT };
     // 잘못된 값은 기본값으로 바뀌어 보내지지 않고 막힌다
     expect(resolve(parseSceneImport(JSON.stringify(broken)).cards[0], [at("t", "text", { text: "a" })]).issues).toEqual(["KT에 없는 비율", "길이는 4~30초"]);
     // 손으로 고친 파일의 KT 출력 선은 버리고, 잘못 적힌 칸은 소스 종류로 바로잡는다
@@ -137,18 +175,26 @@ describe("KT 노드 연결·저장", () => {
   });
 });
 
-describe("KT 카드 화면(모의)", () => {
+describe("KT 카드 화면", () => {
   let host: HTMLDivElement, root: Root;
   const fetchSpy = vi.fn();
   beforeEach(() => { vi.stubGlobal("fetch", fetchSpy); host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
-  afterEach(() => { act(() => root.unmount()); host.remove(); expect(fetchSpy).not.toHaveBeenCalled(); vi.unstubAllGlobals(); });
+  afterEach(() => { act(() => root.unmount()); host.remove(); setHubFeatures([]); fetchSpy.mockReset(); vi.unstubAllGlobals(); });
   const text = at("t", "text", { text: "노을" });
-  const draw = (sceneId: string, card = kt(), open = true, others = [text]) => act(() => root.render(
+  const drawBare = (sceneId: string, card: SceneCard, others: SceneCard[], open = true, onConfig: (id: string, patch: object) => void = () => {}) => act(() => root.render(
     <KtCard card={card} sceneId={sceneId} cardsById={new Map([card, ...others].map(item => [item.id, item]))} edges={others.map(item => link(item.id))}
-      laneDelta={() => 0} open={open} onConfig={() => {}} />));
+      laneDelta={() => 0} open={open} onConfig={onConfig} />));
+  const draw = (sceneId: string, card = kt(), open = true, others = [text]) => drawBare(sceneId, card, withModel(others), open);
   const button = (name: string, within: ParentNode = document) => [...within.querySelectorAll("button")].find(item => item.textContent === name)!;
   const press = (item: HTMLElement) => act(() => item.click());
   const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
+  const field = (name: string) => host.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label="${name}"]`);
+  const names = () => [...host.querySelectorAll(".scene-kt-row .k")].map(item => item.textContent);
+  const enter = (name: string, value: string) => act(() => {
+    const item = field(name)!;
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(item), "value")!.set!.call(item, value);
+    item.dispatchEvent(new Event(item.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+  });
 
   it("빠진 것이 있으면 두 단추를 막는다", () => {
     draw("a", kt(), true, []);
@@ -156,125 +202,65 @@ describe("KT 카드 화면(모의)", () => {
     expect(host.querySelector(".scene-genempty-logo")).toBeNull();
     draw("a", kt({}));
     expect(host.textContent).toContain("대상 샷 필요");
-    draw("a", kt({}), true, []); // 갓 만든 카드 = 글 없이 마크만
+    drawBare("a", kt({}), []); // 갓 만든 카드 = 글 없이 마크만
     expect(host.querySelector(".scene-genempty-logo")).not.toBeNull();
     expect(host.querySelector(".scene-kt-face")!.textContent).toBe("");
     expect([button("KT 입력").disabled, button("KT 생성").disabled]).toEqual([true, true]);
-    expect(button("미리보기")).toBeUndefined(); // Jay 2026-12-23 뺌 — 보낼 값은 생성 요청 확인 창에서 본다
   });
 
-  it("KT 로 넘기지 않는 값은 확인 창에 적는다", () => {
-    draw("g", kt(), true, [text, at("m", "model", { modelCfg: { model: "seedance_2_5", modelName: "Seedance 2.5", params: { generate_audio: true } } as never })]);
+  it("Model 을 잇기 전에는 모델도 옵션도 없고, 이으면 그 모델의 칸만 보인다", () => {
+    drawBare("m", kt(), [text]);
+    expect(names()).toEqual(["대상 샷", "샷 목록", "모델", "이미지", "프롬프트"]);
+    expect(host.textContent).toContain("Model을 이으면 들어옴");
+    expect(host.textContent).not.toContain("Seedance");
+    const options = (id: string) => { draw("m", kt(), true, [text, model({}, id)]); return names().slice(5); };
+    expect(options("seedance_2_5")).toEqual(["비율", "길이", "해상도", "생성 단계", "오디오 생성", "마지막 프레임", "워터마크", "Seed"]);
+    expect(options("seedance_2_0")).toEqual(["비율", "길이", "해상도", "비트레이트", "Service Tier", "오디오 생성", "마지막 프레임", "워터마크", "Seed"]);
+    expect(options("kling4_0")).toEqual(["비율", "길이", "해상도", "다이내믹 레인지", "워터마크"]);
+    expect(options("kling_4_5_preview")).toEqual(["비율", "길이", "해상도", "프롬프트 모드", "워터마크"]);
+    expect(options("happy_wan")).toEqual(["비율", "길이", "해상도"]);
+    expect(options("nano_banana_3")).toEqual(["비율", "해상도", "출력 형식", "배경", "생각 수준", "검색 참고"]);
+    expect(options("seedream_5_5")).toEqual(["비율", "해상도", "출력 형식", "배경", "워터마크"]);
+    expect(options("other_model")).toEqual([]);
+  });
+
+  it("Model 의 값은 점이 붙은 시작값이고 카드에서 바꾼다. 같은 값을 다시 고르면 카드 값이 지워진다", () => {
+    let card = kt();
+    const show = () => drawBare("p", card, [text, model({ aspect_ratio: "16:9", generate_audio: true })], true, (_, patch) => { card = { ...card, ktCfg: { ...card.ktCfg, ...patch } }; });
+    const dotted = (name: string) => !!field(name)!.closest(".scene-kt-row")!.querySelector(".scene-kt-dot.model");
+    show();
+    expect([field("비율")!.value, dotted("비율"), dotted("해상도"), dotted("오디오 생성")]).toEqual(["16:9", true, false, true]);
+    enter("비율", "1:1"); show(); enter("오디오 생성", "off"); show(); enter("Seed", "7"); show();
+    expect(card.ktCfg).toEqual({ targetId: SHOT, ratio: "1:1", extras: { audio: "off", seed: "7" } });
+    expect([field("비율")!.value, dotted("비율"), dotted("오디오 생성")]).toEqual(["1:1", false, false]);
+    enter("비율", "16:9"); show(); enter("오디오 생성", "on"); show(); enter("Seed", ""); show();
+    expect(card.ktCfg).toEqual({ targetId: SHOT, ratio: undefined, extras: {} });
+    expect(dotted("비율")).toBe(true);
+  });
+
+  it("KT 로 넘기지 않는 값과 기본값이 아닌 옵션은 확인 창에 적는다", () => {
+    setHubFeatures(["kt_options_v1", "kt_submit_v1"]);
+    fetchSpy.mockImplementation(async () => new Response("{}", { status: 502 }));
+    draw("g", kt({ targetId: SHOT, resolution: "4k", extras: { range: "hdr", watermark: "on" } }), true, [text, model({ genre: "x" }, "kling4_0")]);
     press(button("KT 생성"));
     expect(dialog()!.textContent).toContain("안 넘김");
-  });
-
-  it("생성 요청은 확인 창에서 한 번 더 눌러야 등록되고, 값이 바뀌면 상태가 풀린다", () => {
-    draw("b");
-    press(button("KT 입력"));
-    expect(host.textContent).toContain("KT에 입력 끝");
-    press(button("KT 생성"));
-    press(button("취소", dialog()!));
-    expect(host.textContent).toContain("KT에 입력 끝");
-    press(button("KT 생성"));
-    expect(dialog()!.textContent).toContain("금액을 확인하지 못함");
-    press(button("생성 요청", dialog()!));
-    expect(host.querySelector(".scene-genloading-logo")?.getAttribute("alt")).toContain("KT 큐에 등록됨");
-    draw("b", kt({ targetId: "mock-ok", duration: 9 }));
-    expect(host.querySelector(".scene-genloading-logo")).toBeNull();
-  });
-
-  it("접수를 모르면 같은 값을 다시 보내지 못한다 · 실패는 다시 할 수 있다", () => {
-    draw("c", kt({ targetId: "mock-unknown" }));
-    press(button("KT 생성")); press(button("생성 요청", dialog()!));
-    expect(host.textContent).toContain("확인 필요");
-    expect([button("KT 입력").disabled, button("KT 생성").disabled]).toEqual([true, true]);
-    expect(runKtMock("c", "kt", "submit", resolve(kt({ targetId: "mock-unknown" }), [text]))).toBe(false);
-    // 다른 값을 입력한 뒤 되돌아와도 여전히 막힌다. 입력만 한 앞 값은 KT 화면에 없으니 잊는다
-    draw("c", kt({ targetId: "mock-ok" })); press(button("KT 입력"));
-    draw("c", kt({ targetId: "mock-ok", duration: 9 })); press(button("KT 입력"));
-    draw("c", kt({ targetId: "mock-ok" })); expect(host.textContent).not.toContain("KT에 입력 끝");
-    draw("c", kt({ targetId: "mock-unknown" }));
-    expect(button("KT 생성").disabled).toBe(true);
-    draw("d", kt({ targetId: "mock-fail" }));
-    press(button("KT 생성")); press(button("생성 요청", dialog()!));
-    expect(host.textContent).toContain("실패");
-    expect(button("KT 생성").disabled).toBe(false);
+    expect(dialog()!.textContent).toContain("4k · 다이내믹 레인지 hdr · 추가 요금 · 워터마크 켬");
   });
 
   it("보이는 그림은 따로 저장된 작은 그림이 아니라 보낼 파일이다", () => {
     draw("f", kt(), true, [at("r", "reference", { refs: [{ ...image, file_path: "/media/a.png", thumb: "/media/b.png" }] })]);
-    press(button("KT 생성"));
     const sources = [...document.querySelectorAll("img")].map(item => item.src);
-    expect(sources).toHaveLength(3);
+    expect(sources).toHaveLength(2);
     expect(sources.every(src => src.includes("a.png") && !src.includes("b.png"))).toBe(true);
   });
 
-  it("등록한 요청마다 결과가 하나씩 쌓이고, 새 결과가 보이며, 창에서 다른 것을 고를 수 있다", () => {
-    vi.useFakeTimers();
-    try {
-      const submit = () => { press(button("KT 생성")); press(button("생성 요청", dialog()!)); };
-      const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
-      const badge = () => host.querySelector<HTMLElement>(".scene-multi-badge");
-      const face = () => host.querySelector(".scene-kt-face")!.textContent;
-      draw("h");
-      submit();
-      wait(KT_MOCK_WAIT_MS / 2);
-      submit(); // 기다리는 중에 같은 값을 한 번 더
-      wait(KT_MOCK_WAIT_MS / 2);
-      expect(face()).toContain("모의 결과 1"); // 먼저 끝난 것은 바로 보인다
-      expect(face()).toContain("KT 큐에 등록됨"); // 하나가 아직 남음
-      const mark = () => host.querySelector(".scene-kt-state.over .scene-genloading-logo");
-      expect(mark()).not.toBeNull(); // 앞 결과 위에서 마크가 깜박인다
-      expect(badge()).toBeNull();
-      wait(KT_MOCK_WAIT_MS / 2);
-      expect(face()).toContain("모의 결과 2");
-      expect(badge()!.textContent).toBe("2");
-      expect(mark()).toBeNull();
-      draw("h", kt({ targetId: "mock-ok", duration: 9 })); // 값을 바꿔도 결과는 남고 이어서 쌓인다
-      expect(face()).toContain("모의 결과 2");
-      submit();
-      wait(KT_MOCK_WAIT_MS);
-      expect(face()).toContain("모의 결과 3");
-      press(badge()!);
-      const box = document.querySelector<HTMLElement>('[role="dialog"]')!;
-      expect([...box.querySelectorAll(".scene-kt-foot")].map(item => item.textContent!.slice(0, 7))).toEqual(["모의 결과 3", "모의 결과 2", "모의 결과 1"]);
-      press([...box.querySelectorAll<HTMLElement>(".scene-varpop-rep")][1]);
-      expect(face()).toContain("모의 결과 1");
-      press(box.querySelector<HTMLElement>(".folder-peek-x")!);
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-      draw("h", kt({ targetId: "mock-fail" })); // 실패는 쌓이지 않는다
-      submit();
-      wait(KT_MOCK_WAIT_MS);
-      expect(badge()!.textContent).toBe("3");
-      // 실패·준비 안 됨이어도 고른 결과는 보이고 상태는 함께 적힌다
-      press(badge()!);
-      press(document.querySelector<HTMLElement>(".scene-varpop-rep")!);
-      expect(face()).toContain("모의 결과 3");
-      expect(face()).toContain("실패");
-      draw("h", kt({}));
-      expect(face()).toContain("모의 결과 3");
-      expect(face()).toContain("대상 샷 필요");
-      // 카드 id 가 같은 다른 캔버스로 바꾸면 창이 남지 않고, 돌아와도 닫혀 있다
-      draw("h2");
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-      draw("h");
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-    } finally { vi.useRealTimers(); }
-  });
-
-  it("진짜 샷은 KT 입력만 실제로 보내고, 생성 요청은 막고, 모의 결과를 보이지 않는다", async () => {
-    setHubFeatures(["kt_fill_v1"]);
-    const real = kt({ targetId: SHOT, duration: 6 });
+  it("KT 입력만 보내고, 허브가 켜지 않았으면 생성 요청은 막는다", async () => {
+    setHubFeatures(["kt_options_v1"]);
+    const real = kt({ targetId: SHOT, duration: 6, resolution: "480p", extras: { stage: "draft", watermark: "off" } });
     const picture = at("r", "reference", { refs: [{ ...image, file_path: "/media/a.png" }] });
     const flush = () => act(async () => { await new Promise(done => setTimeout(done, 0)); });
-    vi.useFakeTimers();
-    draw("i"); press(button("KT 생성")); press(button("생성 요청", dialog()!));
-    act(() => { vi.advanceTimersByTime(KT_MOCK_WAIT_MS); });
-    vi.useRealTimers();
-    expect(host.textContent).toContain("모의 결과 1");
+    fetchSpy.mockImplementation(async () => new Response("{}", { status: 502 })); // 목록은 못 읽어도 Seedance 2.5 는 넣는다
     draw("i", real, true, [text, picture]);
-    expect(host.querySelector(".scene-kt-face")!.textContent).not.toContain("모의");
     expect(button("KT 생성").disabled).toBe(true);
     const notice = host.querySelector("[role=status]")!;
     expect(notice.textContent).toBe("입력하는 동안 KT 창을 건드리지 마세요");
@@ -288,7 +274,7 @@ describe("KT 카드 화면(모의)", () => {
     const sent = fetchSpy.mock.calls.filter(([url]) => url === "/api/app-windows/kt-fill");
     expect(sent).toHaveLength(1);
     expect(sent[0][1].headers["X-MVHub-Expect-Account"]).toBeTruthy();
-    expect(JSON.parse(sent[0][1].body.get("spec"))).toEqual({ url: SHOT, model: "dreamina-seedance-2-5-260628", ratio: "adaptive", duration: 6, resolution: "720p", prompt: "노을", image_role: "reference_image" });
+    expect(JSON.parse(sent[0][1].body.get("spec"))).toEqual({ url: SHOT, model: "dreamina-seedance-2-5-260628", ratio: "adaptive", duration: 6, resolution: "480p", prompt: "노을", image_role: "reference_image", extras: { stage: "draft" } });
     expect(sent[0][1].body.get("image")).toBeInstanceOf(Blob);
     answer(new Response(JSON.stringify({ detail: "KT에 들어간 값이 카드와 다름" }), { status: 502, headers: { "Content-Type": "application/json" } })); await flush();
     expect(host.textContent).toContain("KT에 들어간 값이 카드와 다름");
@@ -320,22 +306,29 @@ describe("KT 카드 화면(모의)", () => {
     expect(host.textContent).toContain("업데이트해야 함");
   });
 
-  it("샷 주소 칸은 맞는 주소만 저장하고, 틀린 글이면 앞 주소를 남기지 않는다", () => {
-    let card = kt({ targetId: "mock-ok" });
-    const show = () => act(() => root.render(<KtCard card={card} sceneId="k" cardsById={new Map([[card.id, card], [text.id, text]])} edges={[link("t")]} laneDelta={() => 0} open
-      onConfig={(_, patch) => { card = { ...card, ktCfg: { ...card.ktCfg, ...patch } }; }} />));
-    const field = () => host.querySelector<HTMLInputElement>('[aria-label="KT 샷 주소"]');
-    const enter = (item: HTMLInputElement | HTMLSelectElement, value: string, kind: string) => {
-      act(() => { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(item), "value")!.set!.call(item, value); item.dispatchEvent(new Event(kind, { bubbles: true })); }); show();
-    };
+  it("프로젝트·시퀀스·샷을 차례로 고른다. 이름이 같아도 섞이지 않고, 저장하는 것은 샷 하나다", async () => {
+    const url = (project: number, sequence: number, shot: number) => `http://10.44.12.1:8080/projects/${project}/sequences/${sequence}/shots/${shot}`;
+    const shots = [[1, 1, 1, "MV"], [1, 1, 2, "MV"], [1, 2, 3, "MV"], [11, 3, 4, "MV"]].map(([p, q, s, name]) => ({ url: url(p as number, q as number, s as number), names: [name, `sq_${q}`, `c_${s}`] }));
+    fetchSpy.mockImplementation(async () => new Response(JSON.stringify({ shots, models: [{ id: "dreamina-seedance-2-5-260628", blocked: false, ratios: [], resolutions: [] }] })));
+    let card = kt({});
+    const show = () => drawBare("k", card, [text, model({})], true, (_, patch) => { card = { ...card, ktCfg: { ...card.ktCfg, ...patch } }; });
+    const options = (name: string) => [...(field(name) as HTMLSelectElement).options].filter(item => !item.disabled).map(item => item.textContent);
+    setHubFeatures([]);
     show();
-    expect(field()).toBeNull();
-    enter(host.querySelector<HTMLSelectElement>('[aria-label="대상 샷"]')!, "url", "change");
-    enter(field()!, SHOT + "/", "input");
-    expect(card.ktCfg!.targetId).toBe(SHOT);
-    enter(field()!, SHOT + "/x", "input");
-    expect([card.ktCfg!.targetId, field()!.value, field()!.className]).toEqual(["", SHOT + "/x", "bad"]);
-    expect(host.textContent).toContain("대상 샷 필요");
+    expect(host.textContent).toContain("MV Hub를 다시 켜야 KT 목록이 나옴");
+    expect(fetchSpy).not.toHaveBeenCalled(); // 옛 허브에는 묻지 않는다
+    await act(async () => { setHubFeatures(["kt_options_v1"]); await new Promise(done => setTimeout(done, 0)); }); // 허브를 다시 켜면 바로 읽는다
+    expect([options("프로젝트"), options("시퀀스"), options("샷")]).toEqual([["MV", "MV"], [], []]);
+    enter("프로젝트", "http://10.44.12.1:8080/projects/1"); show();
+    expect([options("시퀀스"), options("샷"), card.ktCfg!.targetId]).toEqual([["sq_1", "sq_2"], [], ""]);
+    enter("시퀀스", "http://10.44.12.1:8080/projects/1/sequences/1"); show();
+    expect(options("샷")).toEqual(["c_1", "c_2"]);
+    enter("샷", url(1, 1, 2)); show();
+    expect(card.ktCfg).toEqual({ targetId: url(1, 1, 2) });
+    expect([field("프로젝트")!.value, field("시퀀스")!.value, field("샷")!.value].map(value => value.split("/").pop())).toEqual(["1", "1", "2"]);
+    expect(host.querySelector(".scene-kt-foot")!.textContent).toContain("MV · sq_1 · c_2");
+    enter("프로젝트", "http://10.44.12.1:8080/projects/11"); show(); // 위를 바꾸면 샷은 다시 고른다
+    expect([card.ktCfg!.targetId, options("시퀀스"), field("샷")!.value]).toEqual(["", ["sq_3"], ""]);
   });
 
   it("고르지 않았거나 편집할 수 없으면 단추가 없다", () => {

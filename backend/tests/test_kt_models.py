@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import time
+from dataclasses import replace
 
 import pytest
 from PIL import Image
@@ -18,7 +21,7 @@ PAGE = """<!doctype html><meta charset=utf-8><script>window.mode = location.path
 <div id=root></div><script>
 const TABS = {Kling: [], 'fal.ai': ['Text → Image', 'Image → Video'], ByteDance: ['Seedance', 'Seedream', '레이어 분해', '생성·편집']};
 const KLING = ['kling-v4', 'kling-v4-flash', 'kling-v4-5-preview'], FAL = ['', 'prime/'].flatMap(p => ['image', 'reference'].map(k => `alibaba/happy-wan/${p}${k}-to-video`));
-const state = {provider: mode === '2' ? 'ByteDance' : 'Kling', sub: '', last: '', model: '', prompt: '', files: [], clicks: [], values: {}};
+const state = {provider: mode === '2' ? 'ByteDance' : 'Kling', sub: '', last: '', model: '', prompt: '', files: [], clicks: [], values: {}, on: {'워터마크 결과도 생성': true, 'AI 워터마크': true}};
 let made = 0;  // 판마다 같은 이름의 칸이 있어 id 는 따로
 const report = kind => navigator.sendBeacon('/' + kind, JSON.stringify(state));
 const pick = (name, values, by = 'label') => { const ids = values.map(v => v.split('=')[0]); if (!ids.includes(state.values[name])) state.values[name] = ids[0];
@@ -33,7 +36,8 @@ const panels = {
     return `<div class="generate-panel kling-panel"><div class=generate-panel-body>${pick('Kling 모델', ['', ...KLING])}${pick('생성 방식', ['auto', 'text', 'image', ...(preview ? [] : ['omni'])])}${words}
       ${kind === 'text' ? '' : pick('추가할 입력 역할', ['first_frame', 'last_frame', ...(kind === 'omni' ? ['reference_image'] : [])])}<input type=file multiple hidden aria-label="Kling 참조 파일" accept=".png,.jpg,.jpeg"><ul class=kling-reference-list>${rows}</ul>
       ${pick('해상도', flash ? ['720p'] : preview ? ['1080p', '480p'] : ['1080p', '720p', '4k'])}${preview || flash ? '' : pick('다이내믹 레인지', ['hdr', 'sdr'])}${pick('영상 길이 (초)', seconds(preview ? 42 : flash ? 20 : 30))}
-      ${preview && kind === 'image' ? '' : pick('화면비', ['16:9', 'adaptive', '9:16'])}${preview ? pick('프롬프트 모드', ['precision', 'director']) : ''}</div><div class=generate-panel-footer><button id=go>🚀 비디오 생성</button></div></div>`;
+      ${preview && kind === 'image' ? '' : pick('화면비', ['16:9', 'adaptive', '9:16'])}${preview ? pick('프롬프트 모드', ['precision', 'director']) : ''}
+      <label><button type=${mode === '6' ? 'submit' : 'button'} role=switch data-on="워터마크 결과도 생성" aria-label="워터마크 결과도 생성" aria-checked=true><i></i></button>워터마크 결과도 생성</label></div><div class=generate-panel-footer><button id=go>🚀 비디오 생성</button></div></div>`;
   },
   'fal.ai'() {
     const model = state.values['fal.ai 모델'] || FAL[1], one = model.includes('image-to');
@@ -45,7 +49,7 @@ const panels = {
   ByteDance() {
     const rows = state.files.map(f => `<div class="nano-reference-row seedream-reference-row"><button type=button class=seedream-reference-preview><img src="${f.url}"></button><button type=button class=seedance-reference-token>【Image 1】</button></div>`).join('');
     return `<div class="generate-panel seedream-panel"><div class=generate-panel-body>${pick('모델', ['dola-seedream-5-5-261028'])}${pick('크기 방식', ['custom', 'tier'])}<div class=ref-images-section><input type=file multiple hidden></div>${rows}
-      ${words}${pick('해상도', ['2K', '1K', '3840x2160'])}${pick('파일 형식', ['jpeg', 'png'])}${pick('프롬프트 최적화', ['standard'])}${pick('배경', ['opaque', 'auto'])}<label><input type=checkbox ${mode === '3' ? 'checked' : ''}>AI 워터마크</label><button id=go>이미지 생성 큐 추가</button></div></div>`;
+      ${words}${pick('해상도', ['2K', '1K', '3840x2160'])}${pick('파일 형식', ['jpeg', 'png'])}${pick('프롬프트 최적화', ['standard'])}${pick('배경', ['opaque', 'auto'])}<label><input type=checkbox data-on="AI 워터마크">AI 워터마크</label>${mode === '3' ? '<label><input type=checkbox checked>다른 것</label>' : ''}<button id=go>이미지 생성 큐 추가</button></div></div>`;
   },
 };
 function draw() {
@@ -58,6 +62,7 @@ function draw() {
   prompt.oninput = () => { state.prompt = prompt.value; };
   here.querySelector('input[type=file]').onchange = async e => { const f = e.target.files[0], role = state.values['추가할 입력 역할']; state.files.push({name: f.name, size: f.size, url: URL.createObjectURL(f), role}); if (mode === '4') state.files.push(state.files[0]); draw(); };
   here.querySelectorAll('[data-key]').forEach(el => el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => { state.values[el.dataset.key] = el.value; if (/모델|방식/.test(el.dataset.key)) draw(); }));
+  here.querySelectorAll('[data-on]').forEach(el => el.onclick = () => { state.on[el.dataset.on] = !state.on[el.dataset.on]; state.clicks.push(el.dataset.on); if (mode === '6') report('generate'); });
   here.querySelector('#go').onclick = async () => { report('generate'); await fetch('/api/generation-jobs/rating-status'); fetch('/api/generation-jobs/form', {method: 'POST', body: '{}'}); };
   here.querySelectorAll('li button,.generate-panel-body > button:not(#go)').forEach(b => b.onclick = () => report('generate'));
   show();
@@ -65,6 +70,7 @@ function draw() {
 function show() {
   const here = root.querySelector('.preserved-workspace:not([hidden])'), prompt = here.querySelector('.resizable-prompt-input');
   here.querySelectorAll('[data-key]').forEach(el => { el.value = state.values[el.dataset.key] ?? ''; });
+  here.querySelectorAll('[data-on]').forEach(el => { const on = state.on[el.dataset.on]; if (el.type === 'checkbox') el.checked = on; else el.setAttribute('aria-checked', on); });
   if (prompt.tagName === 'TEXTAREA') prompt.value = state.prompt; else if (prompt.dataset.promptValue !== state.prompt) prompt.dataset.promptValue = prompt.textContent = state.prompt;
 }
 draw(); setInterval(() => { show(); report('state'); }, 50);
@@ -112,6 +118,8 @@ def test_video_models_are_filled_and_registered_once(queue, model, role, want):
     got = queue.seen["state"]
     assert {key: got["values"].get(key) for key in want} == want and queue.seen["generate"] == 0
     assert [(one["name"].startswith("mvhub-"), one["size"]) for one in got["files"]] == ([(True, len(_png()))] if role else [])
+    if model.startswith("kling"):
+        assert got["on"]["워터마크 결과도 생성"] is False and got["clicks"].count("워터마크 결과도 생성") == 1  # 켜져 있던 것을 한 번만 눌러 끈다
     if model.startswith("kling") and role:
         assert got["files"][0]["role"] == role
     first = queue.submit(spec, "image-to-video")
@@ -120,6 +128,45 @@ def test_video_models_are_filled_and_registered_once(queue, model, role, want):
     # 영상의 결과는 목록이 아니라 하나로 온다
     queue.jobs["jobs"][0].update(status="succeeded", result_json={"id": 6, "generation_params": {"generation_job_id": 1}}, result_version_ids=[6])
     assert kt_submit.look("local", first["id"])["state"] == "done"
+
+
+def _options(model, extras, resolution="1080p", shot=1):
+    role = "first_frame" if model == "kling-v4-5-preview" else "reference_image"
+    return kt_window.KtFill(url=_url(shot), model=model, ratio="adaptive", duration=7, resolution=resolution, prompt="노을", image_role=role, extras=extras)
+
+
+def test_model_options_are_filled_and_checked_again_before_pressing(queue, monkeypatch):
+    for spec, want in [(_options("kling-v4", {"range": "hdr", "watermark": "on"}), {"다이내믹 레인지": "hdr"}), (_options("kling-v4-5-preview", {"style": "precision", "watermark": "on"}), {"프롬프트 모드": "precision"})]:
+        queue.fill(spec)
+        end = time.monotonic() + 3
+        while queue.seen["state"]["values"].get("Kling 모델") != spec.model and time.monotonic() < end:
+            time.sleep(0.02)
+        got = queue.seen["state"]
+        assert {key: got["values"][key] for key in want} == want and got["on"]["워터마크 결과도 생성"] is True
+    real = kt_window._Tab.run
+
+    def touched(self, body, **options):
+        if "'pressed '" in body:  # 다 확인한 뒤 누르기 직전에 사람이 스위치를 바꿈
+            self.send("Runtime.evaluate", expression="state.on['워터마크 결과도 생성'] = true; show()")
+        return real(self, body, **options)
+    monkeypatch.setattr(kt_window._Tab, "run", touched)
+    with pytest.raises(kt_window.KtFillError, match="화면이 바뀜"):
+        queue.submit(_options("kling-v4", {}), "image-to-video")
+    monkeypatch.setattr(kt_window._Tab, "run", real)
+    until = kt_window._Tab.until
+    monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: until(self, code, min(seconds, 1.5), done, *args))
+    with pytest.raises(kt_window.KtFillError, match="값을 받지 않음"):  # 폼을 보내는 단추는 스위치처럼 생겨도 누르지 않는다
+        queue.fill(_options("kling-v4", {}, shot=6))
+    assert queue.seen["generate"] == 0 and queue.jobs["jobs"] == []
+
+
+def test_options_change_the_fingerprint_and_defaults_do_not():
+    spec = kt_window.KtFill(url="u", model="kling-v4", ratio="adaptive", duration=5, resolution="1080p", prompt="가", image_role="reference_image")
+    before = {"url": "u", "model": "kling-v4", "ratio": "adaptive", "duration": 5, "resolution": "1080p", "prompt": "가", "image_role": "reference_image", "image": None, "image_ext": "png"}
+    assert kt_submit._fingerprint(spec) == hashlib.sha256(json.dumps(before, sort_keys=True).encode()).hexdigest()  # 앞 판이 남긴 기록과 같다
+    one, two = {"range": "hdr", "watermark": "on"}, {"watermark": "on", "range": "hdr"}
+    got = [kt_submit._fingerprint(replace(spec, extras=extras)) for extras in ({}, one, two, {"range": "hdr"})]
+    assert got[1] == got[2] and len(set(got)) == 3
 
 
 def test_numbered_choices_are_picked_by_the_words_on_screen(queue, monkeypatch):
@@ -135,9 +182,9 @@ def test_seedream_picks_its_tab_size_and_registers(queue):
     spec = kt_window.KtImageFill(url=_url(2), ratio="16:9", resolution="4K", **base)
     assert queue.submit(spec, "text-to-image")["state"] == "accepted" and queue.seen["generate"] == 1
     got = _settled(queue, prompt=spec.prompt)
-    assert got["clicks"] == ["Seedream", "생성·편집"]
+    assert got["clicks"] == ["Seedream", "생성·편집", "AI 워터마크"] and got["on"]["AI 워터마크"] is False
     assert {key: got["values"][key] for key in ("크기 방식", "해상도", "파일 형식", "배경")} == {"크기 방식": "tier", "해상도": "3840x2160", "파일 형식": "png", "배경": "auto"}
-    for shot, reason in [(3, "남은 값"), (4, "이미지를 받지 않음")]:  # 워터마크가 켜져 있음, 그림이 둘
+    for shot, reason in [(3, "남은 값"), (4, "이미지를 받지 않음")]:  # 모르는 칸이 켜져 있음, 그림이 둘
         with pytest.raises(kt_window.KtFillError, match=reason):
             queue.fill(kt_window.KtImageFill(url=_url(shot), ratio="auto", resolution="2K", **base))
     assert queue.seen["generate"] == 1
@@ -158,6 +205,8 @@ def test_seedance_registers_with_its_own_button(queue):
     ({"model": "kling-v4", "ratio": "4:3", "resolution": "1080p"}, False, False), ({"model": "kling-v4", "resolution": "1080p"}, "webp", False),
     ({"model": FALS + "image-to-video", "image_role": "first_frame", "ratio": "adaptive"}, True, True), ({"model": FALS + "image-to-video"}, True, False),
     ({"model": FALS + "reference-to-video"}, False, False), ({"model": FALS + "reference-to-video", "prompt": ""}, True, False), ({"model": FALS + "reference-to-video", "resolution": "4k"}, True, False),
+    ({"model": "kling-v4", "resolution": "1080p", "extras": {"range": "hdr"}}, False, True), ({"model": "kling-v4", "resolution": "720p", "extras": {"range": "hdr"}}, False, False),
+    ({"model": "kling-v4-flash", "resolution": "720p", "extras": {"range": "sdr"}}, False, False), ({"model": "kling-v4-5-preview", "extras": {"style": "precision"}}, False, True), ({"model": FALS + "reference-to-video", "extras": {"watermark": "on"}}, True, False),
     ({"model": "alibaba/happy-wan/us/prime/reference-to-video"}, True, False),
 ])
 def test_route_checks_each_video_model(api, monkeypatch, change, picture, ok):  # noqa: F811
@@ -174,6 +223,7 @@ def test_route_checks_each_video_model(api, monkeypatch, change, picture, ok):  
 @pytest.mark.parametrize(("change", "picture", "ok"), [
     ({}, True, True), ({}, False, True), ({"resolution": "4K", "ratio": "9:16"}, False, True), ({"resolution": "4K"}, False, False), ({"ratio": "16:9"}, False, False),
     ({"model": "gemini-nano-banana-3", "resolution": "1K"}, False, True), ({"model": "gemini-nano-banana-3", "resolution": "1K"}, True, False),
+    ({"extras": {"watermark": "on"}}, False, True), ({"extras": {"grounding": "web"}}, False, False), ({"model": "gemini-nano-banana-3", "resolution": "1K", "extras": {"grounding": "web_image"}}, False, True),
 ])
 def test_route_checks_each_image_model(api, monkeypatch, change, picture, ok):  # noqa: F811
     monkeypatch.setattr(kt_catalog, "check", lambda spec: None)

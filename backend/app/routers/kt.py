@@ -30,17 +30,19 @@ _IMAGE_EXT = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "GIF": "gif", "BMP": 
 
 
 class Target(BaseModel):
-    model_config = ConfigDict(extra="forbid")  # 넘기지 못하는 값(생각 수준·검색 참고·HDR 등)을 조용히 버리지 않는다
+    model_config = ConfigDict(extra="forbid")  # 넘기지 못하는 값(생각 수준 등)을 조용히 버리지 않는다
     url: str = Field(pattern=r"\Ahttp://10\.44\.12\.1:8080/projects/[0-9]{1,9}/sequences/[0-9]{1,9}/shots/[0-9]{1,9}\z", max_length=200)
     prompt: str = Field(max_length=20_000)
     model: str
     ratio: str
     resolution: str
+    extras: dict[str, str] = Field(default={}, max_length=len(kt_screens.EXTRAS))  # 모델마다 더 고른 값(kt_screens.EXTRAS)
 
     def screen(self) -> kt_screens.Screen:
         found = kt_screens.SCREENS.get(self.model)
         if not found or bool(found.roles) != isinstance(self, FillIn) or self.ratio not in found.ratios or self.resolution not in found.resolutions:
             raise ValueError("이 모델에 없는 값")
+        self.extras = kt_screens.chosen(found, self.extras, self.resolution)
         return found
 
 
@@ -63,9 +65,10 @@ class ImageFillIn(Target):
 
     @model_validator(mode="after")
     def one_picture(self):
+        screen = self.screen()
         if self.background == "transparent" and self.format == "jpeg":
             raise ValueError("투명 배경은 png만")
-        if self.screen().name == "seedream" and (self.resolution == "4K") != (self.ratio in kt_screens.SEEDREAM_4K):
+        if screen.name == "seedream" and (self.resolution == "4K") != (self.ratio in kt_screens.SEEDREAM_4K):
             raise ValueError("Seedream 의 비율은 4K 에만")
         if any(number != "1" for number in re.findall(r"【\s*image\s*(\d*)", self.prompt, re.I)):
             raise ValueError("그림은 한 장")

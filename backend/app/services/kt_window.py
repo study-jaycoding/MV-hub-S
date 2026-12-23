@@ -16,7 +16,7 @@ import socket
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Union
 
@@ -66,6 +66,7 @@ class KtFill:
     image_role: str
     image: Optional[bytes] = None
     image_ext: str = "png"
+    extras: dict[str, str] = field(default_factory=dict)  # 기본값이 아닌 추가 옵션만(kt_screens.EXTRAS)
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,7 @@ class KtImageFill:
     prompt: str
     image: Optional[bytes] = None
     image_ext: str = "png"
+    extras: dict[str, str] = field(default_factory=dict)  # 기본값이 아닌 추가 옵션만(kt_screens.EXTRAS)
 
 
 Spec = Union[KtFill, KtImageFill]

@@ -69,6 +69,8 @@ def _press_code(tab: kt_window._Tab, spec: kt_window.Spec, want: dict) -> str:
 
 def _fingerprint(spec: kt_window.Spec) -> str:
     values = {**asdict(spec), "prompt": kt_window.one_line_end(spec.prompt), "image": spec.image and hashlib.sha256(spec.image).hexdigest()}
+    if not values["extras"]:
+        del values["extras"]  # 추가 옵션이 없던 판의 기록과 같은 지문 — 이미 등록한 요청을 다시 누르지 않게
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode("utf-8")).hexdigest()
 
 
