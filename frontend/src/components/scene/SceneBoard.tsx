@@ -1478,7 +1478,7 @@ export function SceneBoard({
   //  배지 조건(variantBadgeCount — 둘 이상, 또는 대표가 휴지통에 가고 하나 남음 = '1')을 모두 덮는 넓은 조건이라 배지를 놓치지 않는다(Codex 리뷰)
   //  페이지 카드 이름표도 같은 배율로 묶는다(Jay 12-02) — 페이지 카드가 있으면 켠다
   //  훅 호출은 덧판(gpuOverlayId) 아래 — GPU 판에서 덧판이 없으면 DOM 배지가 없어 쓰지 않는다
-  const hasResultBadges = useMemo(() => cards.some(card => card.kind === "page" || ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).length > 0)), [cards]);
+  const hasResultBadges = useMemo(() => cards.some(card => card.kind === "page" || card.kind === "kt" || ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).length > 0)), [cards]);
   const showObjectToolbar = !gpuFlag || cardEditAllowed;
   useEffect(() => { if (insideCard || !showObjectToolbar) setRailTool("select"); }, [insideCard?.id, showObjectToolbar]);
   gpuViewRef.current = gpuView;

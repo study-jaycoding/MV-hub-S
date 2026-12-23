@@ -11,7 +11,7 @@ export function HostConfirm({ label, title, confirmLabel, cancelLabel = "취소"
   label: string; // 보조 기술이 읽는 창 이름
   title: ReactNode;
   confirmLabel: string;
-  cancelLabel?: string | null; // null = 단추 하나(보기만 하는 창)
+  cancelLabel?: string;
   danger?: boolean; // 지우는 확인은 빨강(기본) · 그 밖의 확인은 보통 단추
   accent?: boolean; // danger 가 아닐 때 라임 단추(지우지 않는 주된 동작 — 캔버스 닫기)
   children: ReactNode; // 본문(묻는 말)
@@ -40,9 +40,9 @@ export function HostConfirm({ label, title, confirmLabel, cancelLabel = "취소"
             <button type="button" className={"settings-action" + (danger ? " danger" : accent ? " accent" : "")} autoFocus onClick={onConfirm}>
               {confirmLabel}
             </button>
-            {cancelLabel !== null && <button type="button" className="settings-action ghost" onClick={onCancel}>
+            <button type="button" className="settings-action ghost" onClick={onCancel}>
               {cancelLabel}
-            </button>}
+            </button>
           </div>
         </div>
       </div>

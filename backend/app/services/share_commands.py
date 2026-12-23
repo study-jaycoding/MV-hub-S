@@ -74,13 +74,13 @@ def send(proxy, ref, server_id, kind, parameters=None, *, expected_revision=None
     if saved and saved["command_kind"] == kind:
         command = saved
     else:
-        if kind == "edit_finalize":
+        if kind in {"edit_finalize", "edit_release"}:
             if not supported(proxy, edit=True):
                 raise HTTPException(409, "공유 서버 업데이트가 필요합니다")
         elif not supported(proxy):
             return _legacy_fallback(expected_revision is not None)
         state = proxy.proxy_json("GET", f"/api/share/command-state/{server_id}")
-        if kind == "edit_finalize" and (not db_generation or state.get("db_generation") != db_generation
+        if kind in {"edit_finalize", "edit_release"} and (not db_generation or state.get("db_generation") != db_generation
                                          or (state.get("job_id") or state.get("id")) != server_id):
             raise HTTPException(409, "공유 서버의 생성물 정보가 바뀌었습니다")
         if saved and saved.get("db_generation") is not None:

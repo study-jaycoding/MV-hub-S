@@ -163,13 +163,17 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
     const spots = [up, down].flatMap((side) => [{ x: at, y: side, anchor: "middle" as const }, { x: at + 3, y: side, anchor: "start" as const }, { x: at - 3, y: side, anchor: "end" as const }]);
     return { key: point.day, text: brief(point.value), spots: below ? [...spots.slice(3), ...spots.slice(0, 3)] : spots, point };
   };
+  const chargeLines = daily ? chargeDays.filter((day) => indexOf.has(day)).map((day) => {
+    const at = px(day) - column / 2;
+    return { day, x1: at, x2: at, y1: top ? 20 : barTop - 8, y2: base };
+  }) : [];
   const topLabels = !showTop ? [] : (() => {
     const lows = new Set(rises.map((rise) => rise.from));
     if (top?.kind === "balance" && low) lows.add(low);
     const main = [...lows, ...rises.map((rise) => rise.to), ...(high ? [high] : [])];
     const stride = Math.max(1, Math.ceil(80 / column));
     const wanted = [...new Set([...main, ...(big ? points.filter((_, index) => index % stride === 0) : [])])].filter((point) => point !== last);
-    const boxes: LabelBox[] = topups.map((item) => ({ x1: item.at - 36, x2: item.at + 36, y1: 19 + item.row * 18, y2: 36 + item.row * 18 }));
+    const boxes: LabelBox[] = [...chargeLines, ...topups.map((item) => ({ x1: item.at - 36, x2: item.at + 36, y1: 19 + item.row * 18, y2: 36 + item.row * 18 }))];
     if (nowBox) boxes.push({ x1: nowBox.x, x2: nowBox.x + nowWidth, y1: nowBox.y, y2: nowBox.y + 20 });
     if (warnBox) boxes.push({ x1: warnBox.x, x2: warnBox.x + 126, y1: warnBox.y, y2: warnBox.y + 20 });
     const line = segments.flatMap((segment) => sampleLine(segment.map((point) => ({ x: px(point.day), y: yTop(point.value) }))));
@@ -200,7 +204,7 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
       spots: [0, -5, 5].map((shift) => ({ x: x(index) + shift, y: box.y1 - 5, anchor: "middle" as const })),
     })),
     { bounds: { x1: LEFT - 6, y1: barTop - 16, x2: width, y2: base }, size: labelSize,
-      boxes: [...barBoxes.map(({ box }) => box), ...(big ? [] : [{ x1: LEFT, x2: LEFT + 100, y1: barTop - 26, y2: barTop - 10 }])] },
+      boxes: [...barBoxes.map(({ box }) => box), ...chargeLines, ...(big ? [] : [{ x1: LEFT, x2: LEFT + 100, y1: barTop - 26, y2: barTop - 10 }])] },
   );
 
   // ── 오른쪽 위 요약 ──
@@ -246,12 +250,12 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
       <svg className="credit-chart" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img"
         aria-label={view === "use" ? what : `${top?.kind === "balance" ? "워크스페이스 잔액" : "누적 사용"}${showBars ? `과 ${what}` : ""}`}>
         {showTop ? <Ticks min={topMin} max={topMax} y={yTop} x2={right} big={big} /> : null}
-        {daily ? chargeDays.filter((day) => indexOf.has(day)).map((day) => (
+        {chargeLines.map(({ day, ...line }) => (
           <g key={day}>
-            <line className="month-line" x1={px(day) - column / 2} x2={px(day) - column / 2} y1={top ? 20 : barTop - 8} y2={base} />
+            <line className="month-line" {...line} />
             {top ? <text className="axis" x={px(day) - column / 2 + (px(day) > right - 80 ? -6 : 6)} y={13} textAnchor={px(day) > right - 80 ? "end" : "start"}>{`${shortDay(day)} 충전일`}</text> : null}
           </g>
-        )) : null}
+        ))}
         {showTop ? <>
         {segments.map((segment) => {
           const line = segment.map((point) => `${px(point.day).toFixed(1)},${yTop(point.value).toFixed(1)}`);

@@ -15,10 +15,21 @@ let localNeedsRefresh = false;
 let teamFreshUntil = 0;
 let local: Pair[] = [];
 let team: Pair[] = [];
+let mine = new Set<string>(); // 팀 기록 가운데 이 계정만 쓴다고 보고한 것
+// 이 PC 에서 방금 뺀 것. 내 옛 팀 보고가 고쳐질 때까지만 가린다(보고가 늦어도 끝이 있게).
+const HIDE_MS = 15_000;
+// 끝난 가림은 undefined 로 남겨, 같은 빼기 신호가 다시 와도 또 가리지 않는다.
+const hidden = new Map<string, ReturnType<typeof setTimeout> | undefined>();
 let capability: { until: number; supported: Promise<boolean> } | undefined;
 
-export function setResolveUsage(pairs: Pair[]) {
+export function setResolveUsage(pairs: Pair[], removed: Pair[] = []) {
   local = pairs;
+  for (const pair of pairs) unhide(JSON.stringify(pair));
+  const gone = new Set(removed.map(pair => JSON.stringify(pair)));
+  for (const [key, timer] of hidden) if (!timer && !gone.has(key)) hidden.delete(key);
+  for (const key of gone) {
+    if (!hidden.has(key)) hidden.set(key, setTimeout(() => { reveal(key); publish(); }, HIDE_MS));
+  }
   publish();
 }
 
@@ -33,8 +44,22 @@ export function sameResolveUsage(left: ReadonlySet<string> | undefined, right: R
   return left === right || (!!left && left.size === right.size && [...left].every(key => right.has(key)));
 }
 
+function reveal(key: string) {
+  clearTimeout(hidden.get(key));
+  hidden.set(key, undefined);
+}
+
+function unhide(key: string) {
+  clearTimeout(hidden.get(key));
+  hidden.delete(key);
+}
+
 function publish() {
-  const next = new Set([...local, ...team].map(pair => JSON.stringify(pair)));
+  const next = new Set(local.map(pair => JSON.stringify(pair)));
+  for (const pair of team) {
+    const key = JSON.stringify(pair);
+    if (!hidden.get(key) || !mine.has(key)) next.add(key);
+  }
   const previous = used;
   const changed = !sameResolveUsage(previous, next);
   if (!changed && accountKeys.has(previous)) return;
@@ -59,6 +84,8 @@ export function clearResolveUsage() {
   teamFreshUntil = 0;
   capability = undefined;
   team = [];
+  mine = new Set();
+  [...hidden.keys()].forEach(unhide);
   setResolveUsage([]);
 }
 
@@ -70,6 +97,7 @@ function readUsage(state: UsageRead, changed: boolean, read: () => Promise<void>
   state.flight = (async () => {
     do {
       state.dirty = false;
+      state.ready = false; // 마크는 유지하되 필터는 이번 읽기가 성공해야 쓸 수 있다.
       await read();
     } while (state.dirty && (state === localRead || state === teamRead));
     state.flight = undefined;
@@ -103,6 +131,7 @@ async function readTeamUsage(state: UsageRead) {
     signal => jsonFetch<T>("/api/share/" + path, { cache: "no-store", signal }), 10_000, "팀 사용 기록 확인 시간 초과",
   );
   let pairs: Pair[] = [];
+  let own: Pair[] = [];
   try {
     if (!capability || Date.now() >= capability.until) {
       capability = {
@@ -116,8 +145,9 @@ async function readTeamUsage(state: UsageRead) {
       };
     }
     if (await capability.supported && state === teamRead) {
-      const result = await read<{ keys: Pair[] }>("resolve-usage");
+      const result = await read<{ keys: Pair[]; mine?: Pair[] }>("resolve-usage");
       pairs = usagePairs(result.keys);
+      own = usagePairs(result.mine ?? []);
     }
   } catch (error) {
     if (state !== teamRead) return;
@@ -125,7 +155,6 @@ async function readTeamUsage(state: UsageRead) {
     teamFreshUntil = 0;
     if (!(error instanceof HttpError && [404, 405].includes(error.status))) {
       if (error instanceof HttpError && [401, 403].includes(error.status)) {
-        state.ready = false;
         team = [];
         publish();
       }
@@ -136,6 +165,8 @@ async function readTeamUsage(state: UsageRead) {
     state.ready = !state.dirty; // 받는 사이 바뀌었으면 뒤따르는 읽기가 성공해야 다 읽은 것이다
     teamFreshUntil = Date.now() + 1000;
     team = pairs;
+    mine = new Set(own.map(pair => JSON.stringify(pair)));
+    for (const key of hidden.keys()) if (!mine.has(key)) reveal(key);
     publish();
   }
 }
@@ -153,19 +184,20 @@ function loadLocalUsage(changed = false) {
   return readUsage(state, changed, async () => {
     try {
       const result = await withRequestTimeout(
-        signal => jsonFetch<{ keys: Pair[] }>("/api/resolve/usage", { signal }),
+        signal => jsonFetch<{ keys: Pair[]; removed?: Pair[] }>("/api/resolve/usage", { signal }),
         10_000,
         t("다빈치 사용 기록을 읽지 못했습니다"),
       );
       if (state === localRead) {
         const pairs = usagePairs(result.keys);
+        const removed = usagePairs(result.removed ?? []);
         state.ready = !state.dirty;
-        setResolveUsage(pairs);
+        setResolveUsage(pairs, removed);
       }
     } catch (error) {
       // 일시적인 조회 실패는 마지막으로 확인한 표시를 지우지 않는다.
       if (state === localRead && error instanceof HttpError && error.status === 403 && NO_LOCAL_RECORD.includes(error.detail)) {
-        state.ready = true;
+        state.ready = !state.dirty;
         setResolveUsage([]);
       }
     }
@@ -174,7 +206,10 @@ function loadLocalUsage(changed = false) {
 
 export function refreshResolveUsage(changed = true) {
   if (listeners.size) return loadLocalUsage(changed);
-  if (changed) localNeedsRefresh = localRead.dirty = true;
+  if (changed) {
+    localRead.ready = false;
+    localRead.dirty = true;
+  }
 }
 
 export async function readResolveUsage(waitTeam: boolean): Promise<ReadonlySet<string>> {

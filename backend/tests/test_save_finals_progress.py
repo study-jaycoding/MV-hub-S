@@ -189,6 +189,8 @@ class SaveProgressTests(unittest.TestCase):
 
     def test_cancelling_a_mirror_saves_but_never_starts_the_cleanup(self):
         """미러가 취소되면 저장한 것은 두고 **정리는 시작하지 않는다** — 옮기기 시작하면 중간에 못 멈춘다."""
+        with db.get_connection() as conn:
+            conn.execute("UPDATE generation SET is_final=1 WHERE project_id='p1'")
         moved = []
 
         def cancel_at_start(_gen_id):

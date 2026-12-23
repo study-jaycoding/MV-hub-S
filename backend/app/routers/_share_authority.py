@@ -40,11 +40,13 @@ def _authorize(conn, request, gen, kind=None):
     row = conn.execute("SELECT project_role FROM project_member WHERE project_id=? AND creator_uid=?", (project, uid)).fetchone()
     reviewer = bool(row and rbac.has_any_project_role(row[0], *rbac.REVIEW_ROLES))
     allowed = (owner or admin) if kind == "publish" else ((owner or admin or reviewer) if kind == "unpublish" else (admin or reviewer if project else owner or admin))
-    if kind == "edit_finalize":
-        allowed = admin or reviewer
+    if kind in {"edit_finalize", "edit_release"}:
+        allowed = rbac.can_edit_finalize(roles, row[0] if row else None)
     if not allowed:
         raise HTTPException(403, "공유 상태 변경 권한이 없습니다")
     # 볼 수 없는 남의 비공개 생성물은 최종 지정·풀기로 팀에 내보내지도, 최종 표시를 바꾸지도 않는다.
+    if kind == "edit_release" and not deps.can_view_generation_with_member_projects(request, gen, memberships):
+        raise HTTPException(404, "generation 없음")
     if kind in {"finalize", "unfinalize", "final_review"} and not gen.get("shared") and not deps.can_view_generation_with_member_projects(request, gen, memberships):
         raise HTTPException(404, "generation 없음")
 

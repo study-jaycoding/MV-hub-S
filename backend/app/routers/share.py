@@ -659,7 +659,7 @@ def _finish_proxy_final(background, local_id, server_id, current, finalizer_uid,
                 _preserve_final_media, local_id, _capture_account_scope(), db.capture_share_operation()
             )
     if edit_scope:
-        return json.loads(ref["remote_result_json"])["changed"]
+        return json.loads(ref["remote_result_json"])
     return out if mirrored and local_id else _mirror_pending_response(out)
 
 
@@ -669,13 +669,46 @@ def edit_finalize(request, background, key, scope, revision, db_generation):
         command = remote_commands.build_command(str(uuid4()), key, "edit_finalize", state, scope,
                                                 expected_revision=revision)
         command["db_generation"] = db_generation
-        return share_command(ShareCommandIn(**command), request)["receipt"]["changed"]
+        return share_command(ShareCommandIn(**command), request)["receipt"]
     with _stable_proxy_identity_lock(key) as (local_id, server_id):
         if server_id != key:
             raise HTTPException(409, "생성물 번호가 바뀌었습니다")
         current = repo.get_generation(local_id) if local_id else None
         return _finish_proxy_final(background, local_id, server_id, current, _finalizer_uid(request), revision,
                                    edit_scope=scope, db_generation=db_generation)
+
+
+def edit_release(request, key, scope, revision, db_generation):
+    if not _proxy.proxying():
+        state = share_command_state(key, request)
+        command = remote_commands.build_command(str(uuid4()), key, "edit_release", state, scope,
+                                                expected_revision=revision)
+        command["db_generation"] = db_generation
+        share_command(ShareCommandIn(**command), request)
+        return
+    with _stable_proxy_identity_lock(key) as (local_id, server_id):
+        if server_id != key:
+            raise HTTPException(409, "생성물 번호가 바뀌었습니다")
+        current = repo.get_generation(local_id) if local_id else None
+        ref = _prepare_proxy_intent(
+            local_id=local_id, server_id=server_id, operation_kind="edit_release",
+            desired_shared=True, desired_final=False, desired_held=False,
+            base_shared=bool(current.get("shared")) if current else True,
+            base_final=bool(current.get("is_final")) if current else True,
+        )
+        try:
+            out = remote_commands.send(_proxy, ref, server_id, "edit_release", scope,
+                                       expected_revision=revision, db_generation=db_generation)
+            if out is None:
+                raise HTTPException(409, "공유 서버 업데이트가 필요합니다")
+        except HTTPException as exc:
+            _record_proxy_failure(ref, exc)
+            raise
+        _require_review_response(ref, out)
+        local_id = local_id or _local_id_from_out(out)
+        if _mirror_proxy_success(ref, out, local_id=local_id, shared=True, is_final=False,
+                                 shared_by=(current.get("worker_id") if current else DEFAULT_WORKER_ID)) and local_id:
+            _touch_telemetry(local_id)
 
 
 def _require_remote_review(project_id: str | None) -> None:
@@ -1209,7 +1242,7 @@ def share_capabilities():
                 return {"share_command": 0, "receipt_replay": False}
             raise
     with db.get_connection() as conn:
-        return {"share_command": 1, "receipt_replay": True, "content_schema": 2, "edit_final_v1": 1,
+        return {"share_command": 1, "receipt_replay": True, "content_schema": 2, "edit_final_v1": 1, "edit_release_v1": 1,
                 "final_publish_v1": 1,  # 발행 명령의 final_project 를 확인한다(거절될 최종이면 공유도 안 함)
                 "resolve_usage_v1": 1 if deps.AUTH_ENABLED else 0,
                 "backup_set_format": 3,
@@ -1217,6 +1250,30 @@ def share_capabilities():
                 "comment_text_rot": 1,  # 그림 글자의 rot(기울기) 칸을 받는다 — comment_drawings 는 옛 앱이 == 1 로 봐서 따로 둔다(12-10)
                 "asset_comment_drawings": 1,  # /api/assets/comments-v2 를 받는다(어셋 그림 §3.2 — 화면의 [편집] 표시 조건)
                 "db_generation": database_generation(conn)}
+
+
+@router.get("/share/edit-finals")
+def edit_finals(project_id: str, request: Request):
+    """교체할 수 있는 최종만 반환한다. 팀에서 쓰는 항목은 쓰기 잠금 안에서도 다시 검사한다."""
+    if _proxy.proxying():
+        return _proxy.proxy_json("GET", "/api/share/edit-finals", params={"project_id": project_id})
+    with db.get_connection() as conn:
+        conn.execute("BEGIN")
+        fresh, _ = _actor(conn, request)
+        uid = deps.account_actor_uid(fresh)
+        row = conn.execute("SELECT project_role FROM project_member WHERE project_id=? AND creator_uid=?",
+                           (project_id, uid)).fetchone()
+        if deps.AUTH_ENABLED and not rbac.can_edit_finalize(account_global_roles(fresh), row[0] if row else None):
+            raise HTTPException(403, "이 프로젝트의 편집 저장 권한이 없습니다")
+        items = []
+        for item in resolve_usage.unused_finals(conn, project_id):
+            if not deps.can_view_generation_with_member_projects(fresh, dict(item), {project_id} if row else set()):
+                continue
+            key = item["job_id"] or item["id"]
+            filename = (item["file_path"] or "").replace("\\", "/").split("/")[-1].split("?")[0]
+            items.append({"key": key, "id": item["id"], "folder_path": (item["folder_path"] or "").strip().strip("/"),
+                          "revision": item["share_revision"], "filename": filename or key})
+        return {"items": items, "incomplete": False}
 
 
 class UsageScope(BaseModel):
@@ -1250,8 +1307,8 @@ def _usage_access(conn, request, device=""):
 def team_resolve_usage(request: Request):
     with db.get_connection() as conn:
         conn.execute("BEGIN")
-        _, _, projects = _usage_access(conn, request)
-        return {"keys": resolve_usage.team_keys(conn, projects)}
+        _, email, projects = _usage_access(conn, request)
+        return resolve_usage.team_keys(conn, projects, email)
 
 
 @router.post("/share/resolve-usage/state")

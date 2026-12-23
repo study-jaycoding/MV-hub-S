@@ -287,6 +287,7 @@ def _team_local_filtered_for_account(
     # 그보다 큰 팀 + 매우 희소한 필터면 그 안에서만 필터됨(현실적으로 도달 안 함, Jay 인지).
     MAX_FETCHES = 60
     matches: list = []
+    seen = {cursor_id} if cursor_ts is not None and cursor_id is not None else set()
     cur_ts, cur_id = cursor_ts, cursor_id
     for _ in range(MAX_FETCHES):
         pairs = list(base) + [("limit", str(page_size))]
@@ -309,7 +310,15 @@ def _team_local_filtered_for_account(
         if not isinstance(page, list) or not page:
             break
         _overlay_personal_meta(page, request)  # 내 색·태그·shadow 덧입힘(in-place)
-        matches.extend(g for g in page if isinstance(g, dict) and _match(g))
+        for g in page:
+            if not isinstance(g, dict) or not _match(g):
+                continue
+            if resolve_used is not None:
+                # 재공유로 정렬 시각이 바뀌어 다시 온 행만 뺀다. 잡 번호가 같은 다른 행은 남긴다.
+                if g["id"] in seen:
+                    continue
+                seen.add(g["id"])
+            matches.append(g)
         exhausted = len(page) < page_size
         if resolve_used is None and (len(matches) >= limit or exhausted):
             break

@@ -6,7 +6,7 @@ import { KtCard } from "../src/components/scene/cards/KtCard";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { planAutoConnections } from "../src/lib/sceneAutoConnect";
 import { canConnect, resolveEdgeRole } from "../src/lib/sceneEdges";
-import { resolveKtInputs, runKtMock } from "../src/lib/sceneKt";
+import { KT_MOCK_WAIT_MS, resolveKtInputs, runKtMock } from "../src/lib/sceneKt";
 import { exportSceneText, parseSceneImport, sceneExportVersion, type Scene, type SceneCard, type SceneCardKind, type SceneEdge } from "../src/lib/scenes";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 
@@ -141,13 +141,18 @@ describe("KT 카드 화면(모의)", () => {
   const press = (item: HTMLElement) => act(() => item.click());
   const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
 
-  it("빠진 것이 있으면 두 단추를 막고 미리보기만 된다", () => {
+  it("빠진 것이 있으면 두 단추를 막는다", () => {
     draw("a", kt({}), true, []);
     expect(host.textContent).toContain("대상 샷 필요");
-    expect([button("KT에 입력만").disabled, button("KT 생성 요청").disabled, button("미리보기").disabled]).toEqual([true, true, false]);
-    press(button("미리보기"));
-    expect(dialog()!.textContent).toContain("프롬프트나 이미지 필요");
-    expect(dialog()!.querySelectorAll("button")).toHaveLength(1);
+    expect(host.textContent).toContain("프롬프트나 이미지 필요");
+    expect([button("KT에 입력만").disabled, button("KT 생성 요청").disabled]).toEqual([true, true]);
+    expect(button("미리보기")).toBeUndefined(); // Jay 2026-12-23 뺌 — 보낼 값은 생성 요청 확인 창에서 본다
+  });
+
+  it("KT 로 넘기지 않는 값은 확인 창에 적는다", () => {
+    draw("g", kt(), true, [text, at("m", "model", { modelCfg: { model: "seedance_2_5", modelName: "Seedance 2.5", params: { generate_audio: true } } as never })]);
+    press(button("KT 생성 요청"));
+    expect(dialog()!.textContent).toContain("안 넘김");
   });
 
   it("생성 요청은 확인 창에서 한 번 더 눌러야 등록되고, 값이 바뀌면 상태가 풀린다", () => {
@@ -189,6 +194,56 @@ describe("KT 카드 화면(모의)", () => {
     const sources = [...document.querySelectorAll("img")].map(item => item.src);
     expect(sources).toHaveLength(3);
     expect(sources.every(src => src.includes("a.png") && !src.includes("b.png"))).toBe(true);
+  });
+
+  it("등록한 요청마다 결과가 하나씩 쌓이고, 새 결과가 보이며, 창에서 다른 것을 고를 수 있다", () => {
+    vi.useFakeTimers();
+    try {
+      const submit = () => { press(button("KT 생성 요청")); press(button("생성 요청", dialog()!)); };
+      const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+      const badge = () => host.querySelector<HTMLElement>(".scene-multi-badge");
+      const face = () => host.querySelector(".scene-kt-face")!.textContent;
+      draw("h");
+      submit();
+      wait(KT_MOCK_WAIT_MS / 2);
+      submit(); // 기다리는 중에 같은 값을 한 번 더
+      wait(KT_MOCK_WAIT_MS / 2);
+      expect(face()).toContain("모의 결과 1"); // 먼저 끝난 것은 바로 보인다
+      expect(face()).toContain("KT 큐에 등록됨"); // 하나가 아직 남음
+      expect(badge()).toBeNull();
+      wait(KT_MOCK_WAIT_MS / 2);
+      expect(face()).toContain("모의 결과 2");
+      expect(badge()!.textContent).toBe("2");
+      draw("h", kt({ targetId: "mock-ok", duration: 9 })); // 값을 바꿔도 결과는 남고 이어서 쌓인다
+      expect(face()).toContain("모의 결과 2");
+      submit();
+      wait(KT_MOCK_WAIT_MS);
+      expect(face()).toContain("모의 결과 3");
+      press(badge()!);
+      const box = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect([...box.querySelectorAll(".scene-kt-foot")].map(item => item.textContent!.slice(0, 7))).toEqual(["모의 결과 3", "모의 결과 2", "모의 결과 1"]);
+      press([...box.querySelectorAll<HTMLElement>(".scene-varpop-rep")][1]);
+      expect(face()).toContain("모의 결과 1");
+      press(box.querySelector<HTMLElement>(".folder-peek-x")!);
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      draw("h", kt({ targetId: "mock-fail" })); // 실패는 쌓이지 않는다
+      submit();
+      wait(KT_MOCK_WAIT_MS);
+      expect(badge()!.textContent).toBe("3");
+      // 실패·준비 안 됨이어도 고른 결과는 보이고 상태는 함께 적힌다
+      press(badge()!);
+      press(document.querySelector<HTMLElement>(".scene-varpop-rep")!);
+      expect(face()).toContain("모의 결과 3");
+      expect(face()).toContain("실패");
+      draw("h", kt({}));
+      expect(face()).toContain("모의 결과 3");
+      expect(face()).toContain("대상 샷 필요");
+      // 카드 id 가 같은 다른 캔버스로 바꾸면 창이 남지 않고, 돌아와도 닫혀 있다
+      draw("h2");
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      draw("h");
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally { vi.useRealTimers(); }
   });
 
   it("고르지 않았거나 편집할 수 없으면 단추가 없다", () => {
