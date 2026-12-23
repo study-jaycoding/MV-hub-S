@@ -326,6 +326,24 @@ it("아주 작은 소수도 친 그대로 저장한다 — 한 글자씩 쳐도,
   expect((await taken()).map(({ key, value }) => [key, value])).toEqual([["a", 1e-7], ["c", 1e-7], ["d", 1e-7]]);
 });
 
+it("여러 칸에 친 소수는 정수로 바꾸지 않고 통째로 거절한다", async () => {
+  await render();
+  await drag("a", "c");
+  for (const key of ["1", ".", "5"]) await fire(input("a"), new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  expect(input("a").value).toBe("1.5");
+  await press("확인");
+  expect(shown()).toEqual(["3,000", "", "500", "700"]);
+  expect(bar()).toContain("받지 않았습니다");
+});
+
+it("여러 칸에 치던 값은 붙여넣기의 건너뛴 자리에 남는다", async () => {
+  await render();
+  await drag("a", "b");
+  await press("5", "0");
+  await clipboard("paste", "a", "—\n70");
+  expect(shown()).toEqual(["50", "70", "500", "700"]);
+});
+
 it("받지 않은 누름은 고친 것이 아니다 — 실패 표시가 남고 까닭을 말한다", async () => {
   await render();
   await fire(input("a"), mouse("mousedown"));

@@ -1072,7 +1072,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `manage/GroupLimitTable.tsx` · `UsageTrendChart.tsx` · `useCreditPlan.ts` | 사용량 화면의 그룹별 한도 표 / 잔액·누적 + 막대 그래프 / 크레딧 조회 훅 | 각 절 |
 | `manage/LimitMark.tsx` | 1인당·그룹 전체 한도 방식 아이콘 | 그룹·사람별 한도와 잔여 |
 | `manage/CreditInput.tsx` · `useCreditGrid.tsx` | 크레딧 입력칸 — 한 칸짜리 칸과 숫자 패드 / 표의 여러 칸 고르기·붙여넣기·모아 저장. 설계 `docs/status/크레딧_입력칸_2026-12-23.md` | `CreditInput`·`CreditPad` / `useCreditGrid`·`CreditGridCell`·`CreditGridBar` |
-| `manage/MemberTable.tsx`(264줄) | **관리 표** — 계정 한 줄에 등급·크레딧 그룹·프로젝트 참여·보고된 사실. 칸을 고치면 기존 API 로 즉시 저장(직렬 큐 → 큐가 비면 재조회). 설계 `docs/MEMBER_TABLE_DESIGN.md` | `MemberTable` |
+| `manage/MemberTable.tsx`(264줄) | **관리 표** — 계정 한 줄에 등급·크레딧 그룹·프로젝트 참여·보고된 사실. 칸을 고치면 기존 API 로 즉시 저장(직렬 큐 → 큐가 비면 재조회). 크레딧 열만 `useCreditGrid` 로 모아 두었다가 [N명 저장]에서 보낸다. 설계 `docs/MEMBER_TABLE_DESIGN.md` | `MemberTable` |
 | `manage/WorkspacePicker.tsx`(78줄) | 대시보드 머리의 **워크스페이스 선택** — 서브스페이스 머리 모양 단추(이름 ▾) + 단추 밖 메인/서브 칩, 펼치면 서브스페이스 순서(`console_tier`·`console_order`, `/api/manage/workspaces`) | `WorkspacePicker` |
 | `manage/console/WorkspaceConsole.tsx` · `ConsoleSubView.tsx` · `ConsoleMainParts.tsx` · `CreditCalendar.tsx` · `ConsoleFilterBar.tsx` · `ConsoleFolderDialog.tsx` · `ConsolePeriodDialog.tsx` | **서브스페이스 탭** — 왼쪽 목록(상태 묶음·끌기) + 메인(풀 카드·서브 표·달력) / 서브(그룹·참가자·크레딧). 서브 상태·보관·기획·순서·렌더 폴더·기간은 **프로젝트 관리 창과 같은 API**, 크레딧 쓰기는 `useManageEditConflict().saveCredit` | `WorkspaceConsole`·`ConsoleSubView`·`CreditCalendar` |
 | `manage/useManageEditConflict.tsx`(134줄) | 관리 설정·프로젝트 기획 저장의 revision 충돌(409) 창 — 바뀐 칸을 보여 주고 칸마다 내 값/최신 값을 골라 병합 저장 | `useManageEditConflict` |

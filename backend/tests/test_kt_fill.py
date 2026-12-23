@@ -235,6 +235,20 @@ def test_fills_every_field_reuses_window_and_never_generates(fake_kt):
     assert fake_kt.seen["generate"] == 0
 
 
+def test_other_shot_is_left_alone(fake_kt):
+    first, other = fake_kt.spec(image=None), fake_kt.spec(10, image=None)
+    fake_kt.fill(first)
+    fake_kt.fill(other)
+    ws = kt_window._connect(fake_kt.profile)
+    tab = kt_window._Tab(ws, time.monotonic() + 5)
+    pages = [t for t in tab.send("Target.getTargets")["targetInfos"] if t["type"] == "page"]
+    assert sorted(t["url"] for t in pages) == sorted([first.url, other.url])
+    target = next(t["targetId"] for t in pages if t["url"] == first.url)
+    tab.session = tab.send("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+    assert tab.value("read")["prompt"] == first.prompt
+    ws.close()
+
+
 def test_failures_say_why_and_can_be_retried(fake_kt, monkeypatch):
     real_until = kt_window._Tab.until
     monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real_until(self, code, min(seconds, 1.5), done, *args))
