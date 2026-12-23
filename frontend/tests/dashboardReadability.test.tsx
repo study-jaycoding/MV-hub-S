@@ -82,6 +82,34 @@ it("멤버 표 생성·공유·최종·크레딧 — 옛 서버 공유는 '—',
   expect(host.querySelector(".uv-crumbs")).toBeNull();
 });
 
+it("프로젝트 표의 공유·최종 — 올리면 막대가 모델 색으로 나뉘고 모델별 개수 카드, 옛 서버면 카드 없음", async () => {
+  const folder = OVERVIEW.folder_efficiency[0];
+  const picked = (models: [string, number, number][]) => models.map(([model, shared_count, final_count]) => ({ model, shared_count, final_count }));
+  mocks.teamOverview.mockResolvedValue({ ...OVERVIEW,
+    by_project: [{ ...OVERVIEW.by_project[0], count: 20, shared_count: 6, final_count: 1 }],
+    folder_efficiency: [{ ...folder, shared_count: 4, models: picked([["m1", 1, 0], ["m2", 3, 0]]) },
+      { ...folder, folder_path: "e002", episode: "e002", scene: null, shared_count: 2, final_count: 1, yield_percent: 10, models: picked([["m1", 2, 1]]) }] });
+  await act(async () => root.render(<WorkspaceUsageDashboard workspaceId="a" />));
+  await settle();
+  const cell = (row: number, column: number) => host.querySelectorAll(".uv-projects tbody tr")[row].children[column];
+  const card = async (row: number, column: number) => {
+    await act(async () => cell(row, column).querySelector<HTMLElement>(".uv-pick")!.focus());
+    const tip = document.querySelector(".uv-tip")!;
+    return [".uv-tip-value", ".uv-tip-date"].map((name) => tip.querySelector(name)!.textContent)
+      .concat([...tip.querySelectorAll(".uv-tip-models p")].map((line) => line.textContent));
+  };
+  expect(cell(1, 2).querySelectorAll("u")).toHaveLength(0);
+  expect(await card(1, 2)).toEqual(["4개", "e001 / c0010 공유 · 생성 10개의 40.0%", "M23개", "M11개"]);
+  expect([...cell(1, 2).querySelectorAll("u")].map((item) => item.style.flexGrow)).toEqual(["3", "1"]);
+  expect(await card(0, 2)).toEqual(["6개", "P 공유 · 생성 20개의 30.0%", "M13개", "M23개"]); // 프로젝트 = 폴더의 합
+  expect(await card(2, 3)).toEqual(["1개", "e002 최종 · 생성 10개의 10.0%", "M11개"]);
+  expect(cell(1, 3).querySelector(".uv-pick")).toBeNull(); // 0 은 올려도 그대로
+  mocks.teamOverview.mockResolvedValue(OVERVIEW);
+  await act(async () => root.render(<WorkspaceUsageDashboard key="old" workspaceId="a" />));
+  await settle();
+  expect(host.querySelector(".uv-projects .uv-pick")).toBeNull();
+});
+
 it("머리 고르기 — 사용량을 누르면 열린 판을 닫고, 워크스페이스는 닫혀 있을 때만 연다 · 워크스페이스 판에선 출처 줄을 숨긴다", async () => {
   const toggle = vi.fn();
   const render = async (consoleOpen: boolean) => {

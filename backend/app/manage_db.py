@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import sqlite3
@@ -736,7 +737,10 @@ _FOLDER_SQL = (
     "COALESCE(NULLIF(folder_path,''),'(폴더 미지정)') AS folder_path, "
     "{count} AS count, COALESCE(SUM(is_final),0) AS final_count, "
     "COALESCE(SUM(is_shared),0) AS shared_count, "
-    "{credits} AS credits "
+    "{credits} AS credits, "
+    # 공유·최종으로 고른 것만 [모델, 최종, 공유] 로 함께 담는다 — 표를 한 번 더 훑지 않으려고(파이썬에서 모델별로 센다)
+    "json_group_array(json_array(COALESCE(NULLIF(model,''),'알 수 없음'), COALESCE(is_final,0), COALESCE(is_shared,0))) "
+    "FILTER (WHERE is_final<>0 OR is_shared<>0) AS picks "
     "FROM {source} "
     "GROUP BY project_id, COALESCE(NULLIF(folder_path,''),'(폴더 미지정)') "
     "ORDER BY project_name, folder_path"
@@ -876,6 +880,12 @@ def team_overview(
         )
     ]
     for row in folders:
+        models: dict[str, dict[str, Any]] = {}
+        for label, final, shared in json.loads(row.pop("picks")):
+            item = models.setdefault(label, {"model": label, "final_count": 0, "shared_count": 0})
+            item["final_count"] += final
+            item["shared_count"] += shared
+        row["models"] = sorted(models.values(), key=lambda item: item["model"])
         count = int(row.get("count") or 0)
         final_count = int(row.get("final_count") or 0)
         folder_path = str(row.get("folder_path") or "").strip().replace("\\", "/")

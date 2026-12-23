@@ -4,8 +4,7 @@ import { type KeyboardEvent, type MouseEvent, useId, useLayoutEffect, useRef, us
 import { balanceTip, type BalancePoint, chartScaleMax, type CreditTopup, dayDiff, type Depletion, shortDay } from "../../lib/creditPlan";
 import { balanceRises, type ChartLabel, type LabelBox, placeLabels, sampleLine } from "../../lib/chartLabels";
 import { formatCredits, roundCredits } from "../../lib/formatCredits";
-import { modelDisplayName } from "../../lib/modelCatalog";
-import { type ModelPart, modelParts } from "../../lib/modelColors";
+import { modelPartName, modelParts } from "../../lib/modelColors";
 import { averageCredits, formatUsageTrendBucket, type UsagePeriodUnit, type UsageTrendRowLike } from "../../lib/usagePeriod";
 
 export type TrendTop =
@@ -153,7 +152,6 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
   const future = hover != null && isFuture(hover);
   const parts = row && !message && !future ? modelParts((row.models ?? []).map((item) => ({ model: item.model, value: item[metric] || 0 }))) : [];
   // 환불로 음수인 몫이 섞이면 막대를 나눌 수 없다 — 카드에만 적는다
-  const partName = (part: ModelPart) => part.more ? `그 밖 ${part.more}개 모델` : modelDisplayName(part.model);
   const stack = parts.every((part) => part.value > 0) ? parts : [];
   // 카드의 큰 숫자 — 잔액·누적만 크게 본 화면과 막대 자료가 아직 없을 때는 위 그래프 값
   const topFirst = view === "top" || Boolean(message);
@@ -401,7 +399,7 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
           </div>
           {topFirst || !parts.length ? null : (
             <div className="uv-tip-models">
-              {parts.map((part) => <p key={part.model}><i style={{ background: part.color }} /><b>{partName(part)}</b><em>{metric === "credits" ? n(part.value) : `${part.value.toLocaleString()}개`}</em></p>)}
+              {parts.map((part) => <p key={part.model}><i style={{ background: part.color }} /><b>{modelPartName(part)}</b><em>{metric === "credits" ? n(part.value) : `${part.value.toLocaleString()}개`}</em></p>)}
             </div>
           )}
           {!topFirst && topValue != null ? <span><b>{topWord}</b><em>{topValue}</em></span> : null}

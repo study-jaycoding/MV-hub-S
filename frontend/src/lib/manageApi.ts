@@ -427,10 +427,18 @@ export interface TeamProjectModelRow extends TeamModelRow {
   project_id: string | null;
 }
 
+/** 폴더에서 공유·최종으로 고른 것의 모델별 수 */
+export interface PickedModelRow {
+  model: string;
+  final_count: number;
+  shared_count: number;
+}
+
 export interface FolderEfficiencyRow {
   project_id: string | null;
   project_name: string | null;
   folder_path: string;
+  models?: PickedModelRow[]; // 구서버는 없음
   episode?: string | null;
   scene?: string | null;
   count: number;

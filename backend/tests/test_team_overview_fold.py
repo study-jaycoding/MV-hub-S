@@ -214,6 +214,29 @@ def test_shared_count_is_the_is_shared_sum_on_every_axis(overview):
     assert [r["shared_count"] for r in mine["folder_efficiency"]] == [1]
 
 
+def test_folder_models_split_the_shared_and_final_counts(overview):
+    """공유·최종 칸의 모델별 수 — 폴더마다 합이 그 칸의 수와 같고, 고르지 않은 모델은 빠지며, 일반 멤버는 내 것만."""
+    data = overview([
+        _fact(1, creator_uid="a", project_id="p1", folder_path="EP01/S01", model="m1", is_shared=1, is_final=1),
+        _fact(2, creator_uid="b", project_id="p1", folder_path="EP01/S01", model="m1", is_shared=1),
+        _fact(3, creator_uid="a", project_id="p1", folder_path="EP01/S01", model=None, is_shared=1),
+        _fact(4, creator_uid="a", project_id="p1", folder_path="EP01/S01", model="", is_shared=1),
+        _fact(5, creator_uid="a", project_id="p1", folder_path="EP01/S01", model="unpicked"),
+        _fact(6, creator_uid="a", project_id="p2", folder_path="EP01/S01", model="m2", is_final=1),
+        _fact(7, creator_uid="a", project_id=None, folder_path=None, model="m3", is_shared=1),
+        _fact(8, creator_uid="a", project_id="p3", folder_path="EP02", model="m1", is_shared=None),
+    ])
+    got = {(r["project_id"], r["folder_path"]): {m["model"]: (m["shared_count"], m["final_count"]) for m in r["models"]}
+           for r in data["folder_efficiency"]}
+    assert got == {("p1", "EP01/S01"): {"m1": (2, 1), "알 수 없음": (2, 0)}, ("p2", "EP01/S01"): {"m2": (0, 1)},
+                   (None, "(폴더 미지정)"): {"m3": (1, 0)}, ("p3", "EP02"): {}}
+    for row in data["folder_efficiency"]:
+        for key in ("shared_count", "final_count"):
+            assert sum(m[key] for m in row["models"]) == row[key]
+    mine = overview([], viewer=("b", "me@example.com"))
+    assert [r["models"] for r in mine["folder_efficiency"]] == [[{"model": "m1", "final_count": 0, "shared_count": 1}]]
+
+
 # ── 권한 ──────────────────────────────────────────────────────────────────
 def test_the_viewer_scope_needs_both_uid_and_email(overview):
     """일반 멤버 범위는 `(creator_uid, account_email)` **둘 다** 맞아야 한다 — 접기 전에 거른다."""

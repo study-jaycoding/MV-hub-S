@@ -36,6 +36,9 @@ def check_totals(results, expected):
     for key in ('by_worker', 'by_project', 'matrix', 'by_model', 'by_output_type', 'worker_models',
                 'project_models', 'output_models', 'folder_efficiency'):
         assert sum(r['credits'] for r in overview[key]) == pytest.approx(expected), key
+    for row in overview['folder_efficiency']:
+        for key in ('shared_count', 'final_count'):
+            assert sum(m[key] for m in row['models']) == row[key]
     assert sum(r['credits'] for r in trend['buckets']) == pytest.approx(expected)
     assert sum(r['credits_used'] for r in export['rows']) == pytest.approx(expected)
     for bucket in trend['buckets']:  # 칸마다 모델별 몫의 합 = 그 칸

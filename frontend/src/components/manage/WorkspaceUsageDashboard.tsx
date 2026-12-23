@@ -9,6 +9,7 @@ import { getAccountNamespace, getConnectionKey, subscribeAccountContext } from "
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import {
   manageApi,
+  type PickedModelRow,
   type TeamBucket,
   type TeamModelRow,
   type TeamOverview,
@@ -30,6 +31,7 @@ import {
 } from "../../lib/usageReport";
 import { USAGE_PAGE_SIZES } from "../../lib/usagePagination";
 import { groupModelRows } from "../../lib/usageModelIndex";
+import { type ModelPart, modelPartName, modelParts } from "../../lib/modelColors";
 import { reconcileValueState } from "../../lib/stateReconciliation";
 import { workspaceCommandLabels } from "../../lib/workspaceCommand";
 import {
@@ -100,11 +102,13 @@ function topRow<T extends { credits: number }>(rows: T[] | undefined, named: (ro
 }
 
 // 막대 + 값 — count 를 주면 '개수 | 막대 | %'(개수 끝·% 끝이 줄마다 맞는다)
-function RateBar({ percent: width, count, tone = "", children }: { percent: number; count?: ReactNode; tone?: string; children?: ReactNode }) {
+function RateBar({ percent: width, count, tone = "", parts, children }: { percent: number; count?: ReactNode; tone?: string; parts?: ModelPart[]; children?: ReactNode }) {
   return (
     <span className={`uv-rate ${tone}`}>
       {count != null ? <em className="cnt">{count}</em> : null}
-      <i><b style={{ width: `${Math.min(100, Math.max(0, width))}%` }} /></i>
+      <i><b style={{ width: `${Math.min(100, Math.max(0, width))}%` }}>
+        {parts?.map((part) => <u key={part.model} style={{ flexGrow: part.value, background: part.color }} />)}
+      </b></i>
       {children != null ? <em>{children}</em> : null}
     </span>
   );
@@ -116,10 +120,49 @@ function CountRate({ part, total }: { part: number | undefined; total: number })
   return <><span className={dim}>{sharedText(part)}</span><small className={dim}>{part == null ? "" : `${percent(part, total)}%`}</small></>;
 }
 
-function ShareCell({ part, total, tone, rate }: { part: number | undefined; total: number; tone?: string; rate?: number }) {
+// 올리면 막대가 모델 색으로 나뉘고 모델별 개수 카드가 뜬다(Jay 2026-12-23 시안). 모델 수를 안 주는 옛 서버면 막대만.
+function ShareCell({ part, total, tone, rate, name, models }: {
+  part: number | undefined; total: number; tone?: string; rate?: number; name: string; models?: PickedModelRow[];
+}) {
+  const tooltipId = useId();
+  const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
   if (part == null) return <span className="mtable-dim">—</span>;
   const value = rate ?? (total ? (part / total) * 100 : 0), dim = part ? undefined : "mtable-dim";
-  return <RateBar percent={value} tone={tone} count={<span className={dim}>{n(part)}</span>}><span className={dim}>{value.toFixed(1)}%</span></RateBar>;
+  const bar = (parts?: ModelPart[]) => (
+    <RateBar percent={value} tone={tone} parts={parts} count={<span className={dim}>{n(part)}</span>}><span className={dim}>{value.toFixed(1)}%</span></RateBar>
+  );
+  if (!part || !models?.length) return bar();
+  const parts = triggerRect ? modelParts(models.map((row) => ({ model: row.model, value: tone === "share" ? row.shared_count : row.final_count }))) : [];
+  const show = (element: HTMLElement) => setTriggerRect(element.getBoundingClientRect());
+  return (
+    <span className="uv-pick" tabIndex={0} aria-describedby={triggerRect ? tooltipId : undefined}
+      onMouseEnter={(event) => show(event.currentTarget)} onMouseLeave={() => setTriggerRect(null)}
+      onFocus={(event) => show(event.currentTarget)} onBlur={() => setTriggerRect(null)}>
+      {bar(parts)}
+      {triggerRect ? (
+        <TooltipPortal id={tooltipId} triggerRect={triggerRect} layoutKey={parts.length} className="uv-tip">
+          <strong className="uv-tip-value">{n(part)}개</strong>
+          <div className="uv-tip-date"><b>{name}</b>{` ${tone === "share" ? "공유" : "최종"} · 생성 ${n(total)}개의 ${value.toFixed(1)}%`}</div>
+          <div className="uv-tip-models">
+            {parts.map((item) => <p key={item.model}><i style={{ background: item.color }} /><b>{modelPartName(item)}</b><em>{n(item.value)}개</em></p>)}
+          </div>
+        </TooltipPortal>
+      ) : null}
+    </span>
+  );
+}
+
+/** 프로젝트 줄 = 그 프로젝트 폴더들의 모델별 수를 더한 것. 하나라도 모델 수가 없으면(옛 서버) 없음. */
+function sumPickedModels(folders: { models?: PickedModelRow[] }[]): PickedModelRow[] | undefined {
+  const sums = new Map<string, PickedModelRow>();
+  for (const { models } of folders) {
+    if (!models) return undefined;
+    for (const row of models) {
+      const sum = sums.get(row.model) ?? { model: row.model, final_count: 0, shared_count: 0 };
+      sums.set(row.model, { ...sum, final_count: sum.final_count + row.final_count, shared_count: sum.shared_count + row.shared_count });
+    }
+  }
+  return [...sums.values()];
 }
 
 /** 'YYYY-MM-DD' 둘 → '12.01 ~ 12.31' */
@@ -136,11 +179,13 @@ function TooltipPortal({
   id,
   triggerRect,
   layoutKey = 0,
+  className = "",
   children,
 }: {
   id: string;
   triggerRect: DOMRect;
   layoutKey?: number; // 열린 채 내용 줄 수가 바뀌면 위치를 다시 잰다
+  className?: string;
   children: ReactNode;
 }) {
   const tooltipRef = useRef<HTMLDivElement>(null);
@@ -167,7 +212,7 @@ function TooltipPortal({
     <div
       ref={tooltipRef}
       id={id}
-      className="usage-tooltip usage-tooltip-portal"
+      className={`usage-tooltip usage-tooltip-portal ${className}`}
       role="tooltip"
       style={{ left: position.left, top: position.top, visibility: position.ready ? "visible" : "hidden" }}
     >
@@ -493,17 +538,19 @@ export function UsagePagination({
 }
 
 /** 프로젝트 표의 한 줄(프로젝트·에피소드/시퀀스 공용) 숫자 칸 */
-function ProjectCells({ row, total, models, rate }: {
+function ProjectCells({ row, total, models, rate, name, picked }: {
   row: Pick<TeamProjectRow, "count" | "credits" | "final_count" | "shared_count">;
   total: number;
   models: ModelTooltipRow[];
   rate?: number;
+  name: string;
+  picked?: PickedModelRow[];
 }) {
   return (
     <>
       <td className="num"><HoverMetric value={row.count} rows={models} metric="count" /></td>
-      <td><ShareCell part={row.shared_count} total={row.count} tone="share" /></td>
-      <td><ShareCell part={row.final_count} total={row.count} rate={rate} /></td>
+      <td><ShareCell part={row.shared_count} total={row.count} tone="share" name={name} models={picked} /></td>
+      <td><ShareCell part={row.final_count} total={row.count} rate={rate} name={name} models={picked} /></td>
       <td className="num"><HoverMetric value={row.credits} rows={models} metric="credits" /></td>
       <td className="num mtable-dim">{creditShare(row.credits, total)}</td>
     </>
@@ -537,7 +584,7 @@ function ProjectUsageTable({ overview, selected, onPick }: { overview: TeamOverv
                       <span className="mtable-name">{name}</span>
                     </button>
                   ) : <span className={`mtable-fold-none ${row.project_id ? "mtable-name" : "mtable-dim"}`}>{name}</span>}</td>
-                  <ProjectCells row={row} total={total} models={models.get(row.project_id) || []} />
+                  <ProjectCells row={row} total={total} models={models.get(row.project_id) || []} name={name} picked={sumPickedModels(folders)} />
                 </tr>
                 {expanded ? folders.map((folder) => {
                   const levels = splitUsageFolderPath(folder.folder_path);
@@ -545,7 +592,8 @@ function ProjectUsageTable({ overview, selected, onPick }: { overview: TeamOverv
                   return (
                     <tr key={folder.folder_path} className={`uv-child${selected != null && selected !== key ? " uv-off" : ""}`}>
                       <td><span className="uv-path">{episode === "—" ? "폴더 미지정" : episode}{scene !== "—" ? <><i>/</i>{scene}</> : null}</span></td>
-                      <ProjectCells row={folder} total={total} models={[]} rate={folder.yield_percent ?? folder.final_rate_tenths * 10} />
+                      <ProjectCells row={folder} total={total} models={[]} rate={folder.yield_percent ?? folder.final_rate_tenths * 10}
+                        name={episode === "—" ? "폴더 미지정" : scene !== "—" ? `${episode} / ${scene}` : episode} picked={folder.models} />
                     </tr>
                   );
                 }) : null}

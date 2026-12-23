@@ -1,4 +1,6 @@
 // 사용량 그래프의 모델 색 — 먼저 나온 모델 코드부터 하나씩 받아, 기간·필터를 바꿔도 같은 모델은 같은 색이다.
+import { modelDisplayName } from "./modelCatalog";
+
 const COLORS = ["#ff7a0a", "#00c4a0", "#4d8dff", "#e0559a", "#f0c04a", "#c3a6ff", "#a8704a"];
 export const OTHER_MODEL_COLOR = "#8b909c";
 
@@ -12,6 +14,8 @@ function modelColor(model: string): string {
 
 /** more: 이 줄이 묶은 모델 수(묶지 않았으면 0) */
 export interface ModelPart { model: string; value: number; color: string; more: number }
+
+export const modelPartName = (part: ModelPart) => part.more ? `그 밖 ${part.more}개 모델` : modelDisplayName(part.model);
 
 /** 그래프 한 칸의 모델별 몫 — 큰 것부터. limit 을 넘는 나머지는 한 줄로 묶되, 음수(환불)는 묶지 않고 따로 둔다. */
 export function modelParts(rows: { model: string; value: number }[], limit = 7): ModelPart[] {
