@@ -1275,7 +1275,7 @@
 .scene-kt-summary { display: block; }
 .scene-kt-once { display: block; margin-top: 8px; font-size: 12.5px; font-weight: 700; }
 .scene-kt-summary .warn { color: #f1c27a; }
-.scene-kt-results { position: fixed; z-index: 150; align-items: center; padding: 16px; }
+.scene-varpop-backdrop.scene-kt-results { position: fixed; z-index: 150; align-items: center; padding: 16px; }
 .scene-kt-results .scene-varwin { width: min(900px, 100%); height: auto; max-height: 80vh; }
 .scene-kt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; padding: 16px; overflow-y: auto; }
 .scene-varwin > .scene-kt-grid { flex: 0 1 auto; min-height: 0; }
