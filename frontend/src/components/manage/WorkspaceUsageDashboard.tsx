@@ -31,7 +31,7 @@ import {
 } from "../../lib/usageReport";
 import { USAGE_PAGE_SIZES } from "../../lib/usagePagination";
 import { groupModelRows } from "../../lib/usageModelIndex";
-import { type ModelPart, modelPartName, modelParts, reserveModelColors } from "../../lib/modelColors";
+import { type ModelPart, modelPartName, modelParts, reserveTableColors, tableSlots } from "../../lib/modelColors";
 import { reconcileValueState } from "../../lib/stateReconciliation";
 import { workspaceCommandLabels } from "../../lib/workspaceCommand";
 import {
@@ -125,19 +125,27 @@ function ShareCell({ part, total, tone, rate, name, models }: {
   part: number | undefined; total: number; tone?: string; rate?: number; name: string; models?: PickedModelRow[];
 }) {
   const tooltipId = useId();
+  const cellRef = useRef<HTMLSpanElement>(null);
   const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
+  const open = triggerRect != null;
+  const show = () => setTriggerRect(cellRef.current?.getBoundingClientRect() ?? null);
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener("scroll", show, true); // 표를 굴려도 카드가 칸을 따라간다
+    window.addEventListener("resize", show);
+    return () => { window.removeEventListener("scroll", show, true); window.removeEventListener("resize", show); };
+  }, [open]);
   if (part == null) return <span className="mtable-dim">—</span>;
   const value = rate ?? (total ? (part / total) * 100 : 0), dim = part ? undefined : "mtable-dim";
   const bar = (parts?: ModelPart[]) => (
     <RateBar percent={value} tone={tone} parts={parts} count={<span className={dim}>{n(part)}</span>}><span className={dim}>{value.toFixed(1)}%</span></RateBar>
   );
   if (!part || !models?.length) return bar();
-  const parts = triggerRect ? modelParts(models.map((row) => ({ model: row.model, value: tone === "share" ? row.shared_count : row.final_count }))) : [];
-  const show = (element: HTMLElement) => setTriggerRect(element.getBoundingClientRect());
+  const parts = triggerRect ? modelParts(models.map((row) => ({ model: row.model, value: tone === "share" ? row.shared_count : row.final_count })), tableSlots) : [];
   return (
-    <span className="uv-models" tabIndex={0} aria-describedby={triggerRect ? tooltipId : undefined}
-      onMouseEnter={(event) => show(event.currentTarget)} onMouseLeave={() => setTriggerRect(null)}
-      onFocus={(event) => show(event.currentTarget)} onBlur={() => setTriggerRect(null)}>
+    <span ref={cellRef} className="uv-models" tabIndex={0} aria-describedby={open ? tooltipId : undefined}
+      onMouseEnter={show} onFocus={show} onBlur={() => setTriggerRect(null)}
+      onMouseLeave={(event) => { if (!event.currentTarget.matches(":focus-visible")) setTriggerRect(null); }}>
       {bar(parts)}
       {triggerRect ? (
         <TooltipPortal id={tooltipId} triggerRect={triggerRect} layoutKey={parts.length} className="uv-tip">
@@ -763,7 +771,7 @@ export function WorkspaceUsageDashboard({
   const overviewKey = JSON.stringify([baseScopeKey, panelFilters]);
   const base = useUsageResult<TeamOverview>(overviewKey);
   const overview = base.data;
-  useEffect(() => { reserveModelColors((overview?.by_model || []).map((row) => row.model)); }, [overview?.by_model]); // 크레딧 많은 순
+  useEffect(() => { reserveTableColors((overview?.by_model || []).map((row) => row.model)); }, [overview?.by_model]); // 크레딧 많은 순
   const drillTargetKey = selectedWorker
     ? `worker:${selectedCreatorFilter}`
     : selectedProject

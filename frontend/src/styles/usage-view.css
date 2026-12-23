@@ -75,7 +75,7 @@
 .uv-models { display: block; outline: none; }
 .uv-models .uv-rate > i > b { display: flex; min-width: 6px; overflow: hidden; }
 .uv-models .uv-rate > i > b > u { height: 100%; }
-.uv-models:hover .uv-rate > i, .uv-models:focus .uv-rate > i { height: 12px; margin: -3px 0; background: rgba(255,255,255,.17); }
+.uv-models[aria-describedby] .uv-rate > i { height: 12px; margin: -3px 0; background: rgba(255,255,255,.17); }
 .uv-models:focus-visible { border-radius: 6px; outline: 2px solid var(--accent); }
 .uv-rate > em { min-width: 40px; font-style: normal; text-align: right; }
 .uv-rate > em.cnt { min-width: 34px; font-weight: 700; }

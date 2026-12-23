@@ -104,6 +104,17 @@ it("프로젝트 표의 공유·최종 — 올리면 막대가 모델 색으로 
   expect(await card(0, 2)).toEqual(["6개", "P 공유 · 생성 20개의 30.0%", "M13개", "M23개"]); // 프로젝트 = 폴더의 합
   expect(await card(2, 3)).toEqual(["1개", "e002 최종 · 생성 10개의 10.0%", "M11개"]);
   expect(cell(1, 3).querySelector(".uv-models")).toBeNull(); // 0 은 올려도 그대로
+  const focused = cell(2, 3).querySelector<HTMLElement>(".uv-models")!;
+  const hover = (type: string) => act(async () => { focused.dispatchEvent(new MouseEvent(type, { bubbles: true })); });
+  await hover("mouseover"); await hover("mouseout");
+  expect(document.querySelector(".uv-tip")).not.toBeNull(); // 키보드 초점이 있으면 마우스가 나가도 남는다
+  focused.getBoundingClientRect = () => new DOMRect(300, 400, 100, 20);
+  await act(async () => { host.querySelector(".uv-scroll")!.dispatchEvent(new Event("scroll")); });
+  expect(document.querySelector<HTMLElement>(".uv-tip")!.style.top).toBe("392px"); // 굴리면 칸을 따라간다
+  await act(async () => focused.blur());
+  expect(document.querySelector(".uv-tip")).toBeNull();
+  await hover("mouseover"); expect(document.querySelector(".uv-tip")).not.toBeNull();
+  await hover("mouseout"); expect(document.querySelector(".uv-tip")).toBeNull();
   mocks.teamOverview.mockResolvedValue(OVERVIEW);
   await act(async () => root.render(<WorkspaceUsageDashboard key="old" workspaceId="a" />));
   await settle();
@@ -129,6 +140,9 @@ it("프로젝트가 빈 글자인 줄과 없는(NULL) 줄은 폴더·모델 수�
   };
   expect(await card(rows[0])).toEqual([["Small1개", "rgb(139, 144, 156)"]]); // 먼저 올려도 많이 쓴 모델의 색을 뺏지 않는다
   expect(await card(rows[1])).toEqual([["Big61개", "rgb(168, 112, 74)"]]);
+  const { modelParts, OTHER_MODEL_COLOR } = await import("../src/lib/modelColors");
+  const chart = modelParts([{ model: "newA", value: 2 }, { model: "newB", value: 1 }]).map((part) => part.color);
+  expect(new Set([...chart, OTHER_MODEL_COLOR]).size).toBe(3); // 표가 일곱 자리를 다 써도 그래프 모델은 제 색을 받는다
 });
 
 it("머리 고르기 — 사용량을 누르면 열린 판을 닫고, 워크스페이스는 닫혀 있을 때만 연다 · 워크스페이스 판에선 출처 줄을 숨긴다", async () => {
