@@ -2183,7 +2183,7 @@ export function SceneBoard({
   const genRefSourceSig = useMemo(
     () =>
       cards
-        .filter((c) => c.kind === "generation" || (c.kind === "comfy" && !!(c.genIds?.length || c.genId)))
+        .filter((c) => c.kind === "generation" || ((c.kind === "comfy" || c.kind === "kt") && !!(c.genIds?.length || c.genId)))
         .map((c) => `${c.id}:${c.genId || ""}:${(c.genIds || []).join(",")}`)
         .join("|"),
     [cards],
@@ -3420,7 +3420,7 @@ export function SceneBoard({
         return true;
       }
       // 결과가 있는 노드 = '생성 결과' 창, 노드에 보이던 결과를 고른 채(시안 ⑱ ⑤)
-      const ids = card && (card.kind === "generation" || card.kind === "comfy") ? variantIds(card) : [];
+      const ids = card && (card.kind === "generation" || card.kind === "comfy" || card.kind === "kt") ? variantIds(card) : [];
       if (!card || !ids.length) return false;
       setCardMenu(card.id);
       setVariantPick({ cardId: card.id, generationId: card.genId && ids.includes(card.genId) ? card.genId : ids[0] });
@@ -3604,7 +3604,7 @@ export function SceneBoard({
         const assets: { project: string; path: string }[] = [], urls: string[] = [], eligible: string[] = [];
         const orderedItems: NonNullable<NativeGenerationDragOptions["orderedItems"]> = [];
         for (const card of targets) {
-          if ((card.kind === "generation" || card.kind === "comfy") && card.genId) {
+          if ((card.kind === "generation" || card.kind === "comfy" || card.kind === "kt") && card.genId) {
             const shown = generationForCard(card, ownEntry(genDataRef.current, card.genId))?.assets?.find(asset => isMedia(asset.type));
             const filePath = (card.selected_output?.generation_id === card.genId && card.selected_output.file_path) || shown?.file_path;
             if (!filePath) continue;
@@ -5086,7 +5086,7 @@ export function SceneBoard({
       if (items.length) onPreview?.({ ...items[0], sceneId: undefined, cardId: undefined, items, index: 0 });
       return;
     }
-    if (card.kind === "generation" && card.genId) {
+    if ((card.kind === "generation" || card.kind === "kt") && card.genId) {
       const g = generationForCard(card, ownEntry(genData, card.genId));
       const a = g?.assets?.[0];
       if (!g || String(g.status) !== "done") return;
@@ -5735,6 +5735,11 @@ export function SceneBoard({
                 />
               ) : card.kind === "kt" ? (
                 <KtCard card={card} sceneId={cardsSceneId} cardsById={cardsById} edges={edges} laneDelta={laneDelta}
+                  workspace={workspaceContext} generations={genData} onPreview={getNodePreview(card.id)}
+                  onOutPortDown={cardFns.onOutPortDown} onVariants={() => setCardMenu(card.id)}
+                  onResults={showObjectToolbar ? ids => {
+                    if (cardsSceneIdRef.current === cardsSceneId) commitDocument({ type: "addKtResults", cardId: card.id, ids });
+                  } : undefined}
                   open={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0}
                   onConfig={(cardId, patch) => { commitDocument({ type: "editKtConfig", cardId, patch }); }} />
               ) : card.kind === "stroke" ? (

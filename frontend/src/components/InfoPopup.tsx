@@ -216,6 +216,7 @@ export function InfoPopup({
     setMetrics(null);
     setWorkflowAction(null);
     const g = target.gen;
+    if (g.generator === "kt" || g.model?.startsWith("kt:")) { setEstimateStatus("ready"); return; }
     const costContext = (g.params as { cost_context?: { input_ref?: string } } | null)?.cost_context;
     const videoRef = g.references?.length === 1 ? g.references[0] : null;
     if (g.model === "comfy") {
@@ -409,7 +410,7 @@ export function InfoPopup({
                 : comfyRun ? "정보 없음" : "정보 없음 (기존 생성물)"
           }
         />
-        {g.model === "comfy" ? (
+        {g.model?.startsWith("kt:") ? null : g.model === "comfy" ? (
           <>
             {/* 실행 기록(params.comfy_run)이 없는 결과 = 기록 기능이 없던 판에서 실행한 것 — '확인 못 함' 대신 뜻을 밝힌다(Jay 12-01) */}
             <Row label="크레딧" value={!comfyRun ? NO_RUN_RECORD : comfyRun.credit.amount != null
@@ -632,7 +633,7 @@ export function InfoPopup({
                   <HistoryIcon />히스토리
                 </button>
               )}
-              {onOpenCanvas && target.gen.model !== "comfy" && (
+              {onOpenCanvas && !target.gen.model?.startsWith("kt:") && target.gen.model !== "comfy" && (
                 <button
                   className="info-board-btn"
                   title="어떻게 만들었나를 캔버스 노드로 열기"

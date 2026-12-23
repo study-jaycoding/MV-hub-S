@@ -929,6 +929,14 @@ class _TracedFastAPI(FastAPI):
 app = _TracedFastAPI(title="Millionvolt Hub", version="0.1.0", lifespan=lifespan)
 
 
+from .repo._common import UnsavedKtResult
+
+
+@app.exception_handler(UnsavedKtResult)
+async def unsaved_kt_result(request: Request, exc: UnsavedKtResult):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
 @app.exception_handler(RequestValidationError)
 async def screen_validation_error(request: Request, exc: RequestValidationError):
     # Validation errors normally echo the offending input, including capability secrets.

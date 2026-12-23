@@ -284,6 +284,8 @@ def require_public_command(command, *, is_comfy=False):
     """A frozen command may be refused, never rewritten under its existing hash."""
     if command.get("command_kind") != "publish_bundle":
         return
+    from ..repo._common import require_saved_media
+    require_saved_media(command)
     item = command.get("parameters", {}).get("item", {})
     generation = item.get("generation", {})
     params, refs = public_comfy_copy(generation.get("params"), item.get("references"),

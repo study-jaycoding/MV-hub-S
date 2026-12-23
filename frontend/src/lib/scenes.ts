@@ -1246,7 +1246,11 @@ function readSceneBody(raw: unknown, fallbackName: string): SceneSnapshot {
   const ktIds = new Set<unknown>(cards.filter((c) => c.kind === "kt").map((c) => c.id));
   const edges = cleanList(s.edges as unknown[], (item): SceneEdge | null => {
     if (!isPlain(item) || !isSafeId(item.id) || !isSafeId(item.from) || !isSafeId(item.to)) return null;
-    if (ktIds.has(item.from)) return null; // KT 는 출력이 없다
+    if (ktIds.has(item.from)) {
+      const source = cards.find(c => c.id === item.from), target = cards.find(c => c.id === item.to);
+      if (!source || !variantIds(source).length || !target || source === target ||
+          !["kt", "generation", "comfy", "list"].includes(target.kind)) return null;
+    }
     const edge = { ...item };
     keepShaped(edge, { role: oneOf("model", "ref", "text", "set", "lineage", "list"), order: isFiniteNum,
     });

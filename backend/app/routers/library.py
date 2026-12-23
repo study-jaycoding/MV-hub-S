@@ -498,6 +498,8 @@ def download_media(
     목록)가 된다. http(s) 만 허용 + 내부 호스트 차단(기본 SSRF 방어). 로컬 보관본(/media·/api)은
     로컬 보관본(/media/...)도 gen_id 가 오면 여기서 각인해 내려준다(각인 경로 일원화)."""
     # 200자 — 우리 이름 규칙(§7)의 이름은 150자까지다. 그보다 짧게 자르면 확장자가 잘린다.
+    from ..repo._common import require_saved_media
+    require_saved_media(url)
     safe = (name or "download").replace('"', "").replace("\n", "").replace("\r", "")[:200] or "download"
 
     # 로컬 보관본(byte-cache) — 원격이 아니라 우리 디스크에 있는 파일. 각인해서 사본으로 내려준다.
@@ -809,6 +811,8 @@ def _merge_clips_sync(
 @router.post("/merge")
 async def merge_videos(req: MergeReq):
     """연결된 생성물(영상/이미지)들을 순서대로 하나의 mp4 로 병합해 attachment 로 내려준다."""
+    from ..repo._common import require_saved_media
+    require_saved_media(req.srcs)
     if not req.srcs:
         raise HTTPException(status_code=400, detail="병합할 항목이 없습니다")
     if len(req.srcs) > MERGE_MAX_CLIPS:

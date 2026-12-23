@@ -6,20 +6,24 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 import io
 import os
 import re
 import warnings
 from typing import Callable, Literal, Optional, Union
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, ValidationError, model_validator
 
 from . import _proxy
-from .. import active_account, config
-from ..deps import EXPECT_ACCOUNT_HEADER, assert_account_current, current_account, expected_account_differs
-from ..services import kt_catalog, kt_screens, kt_submit, kt_window
+from .. import active_account, config, db
+from ..models import WorkspaceContext
+from ..repo import asset_sync
+from ..ws import manager
+from ..deps import EXPECT_ACCOUNT_HEADER, realtime_scope, assert_account_current, current_account, expected_account_differs
+from ..services import kt_catalog, kt_result, kt_screens, kt_submit, kt_window
 from ..services.request_guards import require_local_machine_request
 from ..services.upload_limits import REFERENCE_UPLOAD_MAX_BYTES
 
@@ -171,8 +175,15 @@ def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional
     return {"ok": True}
 
 
+class ResultContext(BaseModel):
+    workspace: WorkspaceContext
+    scene_id: str = Field(min_length=1, max_length=200)
+    card_id: str = Field(min_length=1, max_length=200)
+    shot_name: str = Field(max_length=500)
+
+
 @router.post("/kt-submit")
-def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), image: Optional[UploadFile] = File(default=None)):
+def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), context: str = Form(default="", max_length=5000), image: Optional[UploadFile] = File(default=None)):
     """값을 채우고 KT 큐에 한 번 등록한다. state = failed 면 누르지 않은 것, unknown 이면 접수를 모르는 것."""
     account, signed = _account(request)
     if not kt_submit.enabled():
@@ -185,7 +196,25 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
     try:
         kt_catalog.check(values)
         recheck()
-        return kt_submit.submit(values, account, recheck, again)
+        if not context:
+            return kt_submit.submit(values, account, recheck, again)
+        from .gen_requests import _validated_generation_workspace
+        try:
+            link = ResultContext.model_validate_json(context)
+        except ValidationError:
+            raise HTTPException(422, "KT 결과를 연결할 캔버스 정보를 확인해 주세요.") from None
+        workspace = _validated_generation_workspace(link.workspace, account)
+        with db.get_connection() as conn:
+            database = asset_sync.storage_id(conn)
+        from ..repo._common import require_saved_media
+        require_saved_media((link.shot_name, values.prompt, workspace.name))
+        params = {k: v for k, v in asdict(values).items() if k not in ("prompt", "url", "image", "image_ext", "model")}
+        params["shot_name"] = link.shot_name
+        metadata = {**link.model_dump(), "workspace": workspace.model_dump(), "database": database,
+                    "model": values.model, "prompt": values.prompt, "params": params,
+                    "shot_id": int(values.url.rsplit("/", 1)[1]),
+                    "kind": "image" if isinstance(values, kt_window.KtImageFill) else "video"}
+        return kt_submit.submit(values, account, recheck, again, context=metadata)
     except kt_window.KtFillError as error:
         return {"state": "failed", "note": str(error)}
 
@@ -193,7 +222,53 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
 @router.get("/kt-attempts/{attempt}")
 def attempt_state(request: Request, attempt: str):
     account, _signed = _account(request)
-    found = kt_submit.look(account, attempt)
+    found = _look(request, account, attempt)
     if not found:
         raise HTTPException(404, "KT 생성 요청 기록이 없음")
     return found
+
+
+def _look(request, account, attempt):
+    with db.pinned_share_operation():
+        def register(number, record):
+            ids, created = kt_result.register(request, number, record)
+            if created:
+                manager.notify_mutation_threadsafe(realtime_scope(current_account(request)))
+            return ids
+        return kt_submit.look(account, attempt, register=register)
+
+
+@router.get("/kt-attempts")
+def resume(request: Request):
+    account, _ = _account(request)
+    results = []
+    with db.get_connection() as conn:
+        database = asset_sync.storage_id(conn)
+    for file in kt_submit.folder(account).glob("*.json"):
+        record = kt_submit._read(file)
+        link = record.get("context")
+        if not link or record["state"] not in ("accepted", "done") or link.get("database") != database:
+            continue
+        item = _look(request, account, file.stem)
+        if item:
+            results.append({**item, "scene_id": link["scene_id"], "card_id": link["card_id"]})
+    return results
+
+
+@router.get("/kt-results/{key}")
+def preview(request: Request, key: str, w: Optional[int] = Query(None, ge=32, le=2048)):
+    if any(name != "w" for name in request.query_params):
+        raise HTTPException(400, kt_result.MISSING)
+    return kt_result.preview(request, key, w)
+
+
+@router.post("/kt-results/{key}/save")
+def save_result(request: Request, key: str):
+    _account(request)
+    try:
+        with db.pinned_share_operation():
+            row, _ = kt_result._resolve(request, key)
+            kt_result.ensure_saved(request, [row["gid"]])
+            return {"file_path": kt_result._resolve(request, key)[0]["file_path"]}
+    except db.DatabaseEpochChanged:
+        raise HTTPException(409, "DB가 바뀜. 새로 고쳐 주세요.") from None

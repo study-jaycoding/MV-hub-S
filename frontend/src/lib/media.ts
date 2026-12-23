@@ -114,6 +114,7 @@ export function filesFromDataTransfer(dataTransfer: DataTransfer): File[] {
 
 export function thumbUrl(path: string | null | undefined, size = 256): string | null {
   if (!path) return null;
+  if (path.startsWith("/api/app-windows/kt-results/")) return path + "?w=" + size;
   const managed = managedAssetUrl(path);
   if (managed) return managed;
   // 저장값(생성 ref 의 thumbnail_path 등)에 v 없는 /api/assets/thumb 원시 URL 이 남아 있다 —

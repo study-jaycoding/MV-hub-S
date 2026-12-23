@@ -39,6 +39,8 @@ def _public_params(value, key=""):
 
 def build_bundle(generation, resolve_source, *, allow_incomplete=False):
     """resolve_source(record, cid) must enforce location access before returning a path."""
+    from ..repo._common import require_saved_media
+    require_saved_media(generation)
     records = [("outputs", row) for row in generation.get("assets") or []]
     records += [("references", row) for row in generation.get("references") or []]
     if len(records) > 1000:

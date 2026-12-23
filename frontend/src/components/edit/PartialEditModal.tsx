@@ -32,6 +32,7 @@ import type { CanvasGenerationTarget } from "../../lib/canvasGenerationRecovery"
 import { submitCanvasResult, type EditCanvasOps } from "../../lib/canvasResultSubmit";
 import { drawItem, type RegionAction, type RegionItem, type DrawItem } from "./drawing/strokes";
 import { api, type GenerationCreateBody } from "../../api";
+import { saveKtResult } from "../../lib/ktResult";
 import { fetchBlob } from "../../lib/download";
 import { flashMsg } from "../../lib/flash";
 import { HttpError } from "../../lib/http";
@@ -257,7 +258,15 @@ export function PartialEditModal({
       if (asset.type !== mode) { setError("수정할 원본 미디어 종류가 다릅니다."); return; }
       // 각인 없이 브라우저가 직접 받는다(CDN CORS 허용·1년 캐시 — 다시 열면 캐시, 받은 양을 안다). 막히면 fetchBlob 이 허브 프록시로.
       //  전엔 gen.id 를 넘겨 허브 각인 다운로드(끝까지 받아 다시 쓰기)를 거쳐 열 때마다 CDN 에서 새로 받았다(11-09 실측).
-      const blob = await fetchBlob(asset.file_path, isVideo ? "edit-source.mp4" : "partial-src.png", undefined,
+      let original: string;
+      try {
+        original = await saveKtResult(asset.file_path);
+      } catch (error) {
+        if (alive && stillOpen()) setError(error instanceof Error ? error.message : "KT 결과 저장 실패");
+        return;
+      }
+      if (!alive || !stillOpen()) return;
+      const blob = await fetchBlob(original, isVideo ? "edit-source.mp4" : "partial-src.png", undefined,
         { onProgress: onLoadProgress }).catch(() => null);
       if (!alive || !stillOpen()) return;
       if (!blob) {

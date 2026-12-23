@@ -56,6 +56,7 @@ export interface Reference extends AssetReferenceIdentity {
 }
 
 export interface Generation {
+  generator?: "kt" | "comfy" | null;
   id: string;
   worker_id: string;
   worker_name: string | null;
@@ -680,6 +681,7 @@ export interface ProgressMessage {
     | "scene_writer_changed"
     | "queued"
     | "progress"
+    | "kt_result_save"
     | "asset_sync_changed"
     | "synced"
     | "team_watch_status"
@@ -701,6 +703,7 @@ export interface ProgressMessage {
   selection_id?: string;
   status?: GenStatus;
   result_url?: string | null;
+  key?: string;
   error?: string;
   message?: string; // flash: 계정 범위 사용자 안내
   projects?: string[]; // assets_changed: 변경된 어셋 프로젝트 이름들(관련 창만 갱신)

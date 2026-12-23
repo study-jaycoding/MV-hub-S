@@ -1,0 +1,391 @@
+"""KT 원격 결과는 이 PC의 가짜 서버에서만 읽는다."""
+import hashlib
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+import pytest
+
+from app import active_account, config, db, repo
+from app.services import kt_submit, kt_window
+from test_kt_fill import api, _png  # noqa: F401
+
+ATTEMPT = "a" * 64 + "-1"
+ROOT = "/api/app-windows/"
+PRIVATE = "/secret/only on KT.png"
+
+
+@pytest.fixture
+def result(monkeypatch, tmp_path, api):
+    monkeypatch.setattr(db, "get_db_path", lambda: tmp_path / "test.db")
+    monkeypatch.setattr(config, "MEDIA_DIR", tmp_path / "media")
+    monkeypatch.setattr(kt_submit, "folder", lambda account: tmp_path / account)
+    db.init_db()
+    repo.ensure_default_worker()
+    items = [dict(id=i, generation_params={"generation_job_id": 7}, file_type="image", file_path=PRIVATE) for i in (3, 4)]
+    state = SimpleNamespace(body=_png(), status=200, kind="image/png", reads=[], before=lambda: None,
+                            job=dict(id=7, status="succeeded", result_version_ids=[3, 4], result_json=items))
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/api/generation-jobs/7":
+                body, status, kind = json.dumps({"job": state.job}).encode(), 200, "application/json"
+            else:
+                state.reads.append(self.path)
+                state.before()
+                body, status, kind = state.body, state.status, state.kind
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            if status == 206:
+                self.send_header("Content-Range", "bytes 0-3/12")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        monkeypatch.setattr(kt_window, "KT_ORIGIN", f"http://127.0.0.1:{server.server_port}")
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
+        thread.start()
+        try:
+            state.file = kt_submit.folder("local") / (ATTEMPT + ".json")
+            state.file.parent.mkdir()
+            with db.get_connection() as conn:
+                database = conn.execute("SELECT database_id FROM schema_meta").fetchone()[0]
+            state.record = dict(state="accepted", job_id=7, context=dict(
+                database=database, workspace={"scope": "personal"}, scene_id="scene", card_id="card",
+                model="test", prompt="sun", params={"ratio": "1:1"}, shot_id=1, kind="image"))
+            state.file.write_text(json.dumps(state.record), "utf-8")
+            state.look = lambda: api.get(ROOT + "kt-attempts/" + ATTEMPT).json()
+            state.save = lambda key: api.post(path=ROOT + "kt-results/" + key + "/save")
+            yield state
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def count(table):
+    with db.get_connection() as conn:
+        return conn.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
+
+
+def test_register_resume_preview_and_delete(result, api, tmp_path, monkeypatch):
+    from app.services import thumbs
+    monkeypatch.setattr(thumbs, "THUMB_DIR", tmp_path / "thumbs")
+    with ThreadPoolExecutor(2) as pool:
+        a, b = list(pool.map(lambda _: result.look(), range(2)))
+    assert a == b and PRIVATE not in json.dumps(a)
+    first, second = a["gen_ids"]
+    assert first != second and count("generation") == 2 and not result.reads
+    gen = repo.get_generation(first)
+    assert gen["generator"] == "kt" and not gen["job_id"]
+    path = gen["assets"][0]["file_path"]
+    assert path.startswith(ROOT + "kt-results/") and PRIVATE not in json.dumps(gen)
+    assert api.get(path, headers={}).content == result.body
+    assert api.get(path + "?w=256", headers={}).headers["content-type"] == "image/jpeg"
+    assert not config.MEDIA_DIR.exists() or not list(config.MEDIA_DIR.glob("kt-*"))
+    assert api.get(path, client="192.0.2.1").status_code == 403
+    assert api.get(path + "?path=other").status_code >= 400
+    assert not count("asset_sync_outbox")
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM asset WHERE generation_id=?", (first,))
+        conn.execute("DELETE FROM generation WHERE id=?", (first,))
+    assert result.look()["gen_ids"] == [second]
+    assert count("generation") == 1 and api.get(path).status_code >= 400
+
+
+def test_concurrent_save_and_old_preview(result, api):
+    gid = result.look()["gen_ids"][0]
+    path = repo.get_generation(gid)["assets"][0]["file_path"]
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(lambda _: result.save(path.split("/")[-1]), range(2)))
+    assert all(r.status_code == 200 for r in replies)
+    asset = repo.get_generation(gid)["assets"][0]
+    assert asset["file_path"].startswith("/media/") and not asset.get("source_url")
+    assert api.get(path).content == result.body and len(result.reads) == 1
+    assert count("asset_sync_outbox") == 1
+    with db.get_connection() as conn:
+        assert hashlib.sha256(result.body).hexdigest() in str(tuple(conn.execute("SELECT * FROM asset_blob").fetchone()))
+        assert PRIVATE not in " ".join(conn.iterdump())
+
+
+@pytest.mark.parametrize("case", ["html", "empty", "truncated", "404", "500", "redirect", "partial", "account", "db"])
+def test_bad_save_changes_nothing(result, case):
+    gid = result.look()["gen_ids"][0]
+    path = repo.get_generation(gid)["assets"][0]["file_path"]
+    if case == "account":
+        result.before = active_account.bump_account_epoch
+    elif case == "db":
+        result.before = db.flush_pool
+    elif case in ("html", "empty", "truncated"):
+        result.body = {"html": b"<html>", "empty": b"", "truncated": result.body[:20]}[case]
+    else:
+        result.status = {"404": 404, "500": 500, "redirect": 302, "partial": 206}[case]
+    reply = result.save(path.split("/")[-1])
+    assert reply.status_code >= 400 and PRIVATE not in reply.text
+    assert repo.get_generation(gid)["assets"][0]["file_path"] == path
+    assert not count("asset_sync_outbox")
+
+
+@pytest.mark.parametrize("bad", [{"file_type": "video"}, {"id": 4}, {"file_path": ""}, {"generation_params": {"generation_job_id": 8}}])
+def test_wrong_result_not_registered(result, bad):
+    result.job["result_json"][0].update(bad)
+    assert result.look()["state"] == "accepted" and not count("generation")
+
+
+@pytest.mark.parametrize("door", ["bundle", "publish", "final", "queue", "zip", "generation"])
+def test_reject_unsaved(result, door):
+    import asyncio
+    from app.repo import asset_sync
+    from app.services import asset_bundle
+    from app.usecases.gen_requests import GenRequestCommand, submit_gen_request
+
+    gid = result.look()["gen_ids"][0]
+    gen = repo.get_generation(gid)
+    with pytest.raises(ValueError, match="KT에만"):
+        if door == "bundle":
+            repo.export_bundle(gen_ids=[gid])
+        if door == "publish":
+            repo.publish(gid, "me")
+        if door == "final":
+            repo.finalize_generation_with_share(gid, "me")
+        if door == "queue":
+            with db.get_connection() as conn:
+                asset_sync.queue_moved_outputs(conn, [gid], "project")
+        if door == "zip":
+            asset_bundle.build_bundle(gen, None, allow_incomplete=True)
+        if door == "generation":
+            cmd = GenRequestCommand("create", "local", None, "me", None,
+                                    data={"params": {"input_images": [gen["assets"][0]["file_path"]]}})
+            asyncio.run(submit_gen_request(cmd))
+    assert not result.reads
+
+
+def test_video_resume_and_range(result, api, monkeypatch, tmp_path):
+    result.record["context"]["kind"] = "video"
+    result.file.write_text(json.dumps(result.record), "utf-8")
+    result.job.update(result_json=dict(result.job["result_json"][0], file_type="video"), result_version_ids=[3])
+    item, = api.get(ROOT + "kt-attempts").json()
+    assert item["card_id"] == "card" and item["gen_ids"] == result.look()["gen_ids"]
+    path = repo.get_generation(item["gen_ids"][0])["assets"][0]["file_path"]
+    result.kind, result.status, result.body = "video/mp4", 206, b"abcd"
+    reply = api.get(path, headers={"Range": "bytes=0-3"})
+    assert reply.status_code == 206 and reply.headers["content-range"] == "bytes 0-3/12"
+    result.status = 200
+    assert result.save(path.split("/")[-1]).status_code == 502
+    assert not count("asset_sync_outbox")
+    from app.services import kt_result
+    poster = tmp_path / "poster.jpg"
+    poster.write_bytes(b"preview")
+    whole = b"".join((8 + len(body)).to_bytes(4, "big") + kind + body
+                     for kind, body in ((b"ftyp", b"isom"), (b"moov", bytes(40)), (b"mdat", bytes(100))))
+    monkeypatch.setattr(kt_result.thumbs, "ensure_video_poster", lambda file, width: poster)
+    for broken in (whole[:-1], whole[:12], whole[12:], whole[:60], b"<html>"):  # 잘림 · 머리만 · ftyp 없음 · mdat 없음 · 다른 파일
+        result.body = broken
+        assert result.save(path.split("/")[-1]).status_code == 502
+    assert not count("asset_sync_outbox")
+    result.body = whole
+    assert api.get(path + "?w=256").content == b"preview"
+    assert result.save(path.split("/")[-1]).json()["file_path"].endswith(".mp4")
+
+
+def test_result_model_name_without_suffix(result):
+    """실제 KT(2026-12-23): 작업은 gemini-nano-banana-3:i2i, 결과는 gemini-nano-banana-3 으로 온다."""
+    result.record["context"]["model"] = "nano:i2i"
+    result.file.write_text(json.dumps(result.record), "utf-8")
+    for item in result.job["result_json"]:
+        item["model_id"] = "nano"
+    result.job["model_id"] = "other"
+    assert result.look()["state"] == "accepted" and not count("generation")
+    result.job["model_id"] = "nano:i2i"
+    assert len(result.look()["gen_ids"]) == 2
+
+
+def test_failed_registration_reuses_original_response(result, monkeypatch):
+    from app.repo import generations
+    with monkeypatch.context() as patch:
+        def fail(*_):
+            raise RuntimeError("commit")
+        patch.setattr(generations, "register_kt_results", fail)
+        with pytest.raises(RuntimeError, match="commit"):
+            result.look()
+    assert json.loads(result.file.read_text("utf-8"))["files"]
+    result.job.clear()
+    assert len(result.look()["gen_ids"]) == 2 and not result.reads
+
+
+def test_owner_and_deleted_during_save(result, api):
+    gid = result.look()["gen_ids"][0]
+    path = repo.get_generation(gid)["assets"][0]["file_path"]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET creator_uid='other' WHERE id=?", (gid,))
+    assert api.get(path).status_code == 403 and not result.reads
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET creator_uid=NULL WHERE id=?", (gid,))
+
+    def disappear():
+        with db.get_connection() as conn:
+            conn.execute("UPDATE generation SET deleted_at=datetime('now') WHERE id=?", (gid,))
+
+    result.before = disappear
+    assert result.save(path.split("/")[-1]).status_code >= 400
+    assert not count("asset_sync_outbox")
+
+
+def test_kt_is_not_an_hf_job(result):
+    gid = result.look()["gen_ids"][0]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET job_id='synthetic' WHERE id=?", (gid,))
+    assert (gid, "synthetic") not in repo.gens_with_job_id()
+    repo.set_hf_missing_batch([(gid, True)])
+    with db.get_connection() as conn:
+        assert not conn.execute("SELECT hf_missing FROM generation WHERE id=?", (gid,)).fetchone()[0]
+
+
+def test_non_kt_generation_with_kt_in_params_is_refused(result):
+    gid = result.look()["gen_ids"][0]
+    path = repo.get_generation(gid)["assets"][0]["file_path"]
+    assert result.save(path.split("/")[-1]).status_code == 200
+    bundle = json.dumps(repo.export_bundle(gen_ids=[gid]))
+    assert PRIVATE not in bundle and path not in bundle and kt_window.KT_ORIGIN not in bundle
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET generator=NULL, params=? WHERE id=?",
+                     (json.dumps({"medias": [{"url": path}]}), gid))
+    with pytest.raises(ValueError, match="KT에만"):
+        repo.export_bundle(gen_ids=[gid])
+
+
+@pytest.mark.parametrize("door", ["publish", "publish_rev", "batch", "folder", "final", "final_rev", "project", "resolve", "zip", "assets"])
+@pytest.mark.parametrize("fails", [False, True])
+def test_save_before_action(result, monkeypatch, door, fails):
+    import asyncio
+    import zipfile
+    from fastapi import BackgroundTasks, HTTPException, Request
+    from app.routers import asset_sync, assets, library, projects, publish, resolve_integration, share
+
+    request = Request({"type": "http", "method": "POST", "path": "/", "scheme": "http",
+                       "client": ("127.0.0.1", 1000), "headers": [(b"host", b"127.0.0.1")]})
+    request.state.account_epoch = active_account.account_epoch()
+    gid = result.look()["gen_ids"][0]
+    revision = repo.get_generation(gid)["share_revision"]
+    result.status = 404 if fails else 200
+    monkeypatch.setattr(share, "_touch_telemetry", lambda *_: None)
+    monkeypatch.setattr(publish, "_touch_telemetry", lambda *_: None)
+    monkeypatch.setattr(share, "journal_audit_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(publish._proxy, "proxying", lambda: False)
+    monkeypatch.setattr(repo, "folder_share_candidates", lambda *_: [gid])
+    monkeypatch.setattr(projects, "_require_assign_target", lambda *_: None)
+    monkeypatch.setattr(projects, "require_hub_delivery", lambda *_: True)
+    if door == "resolve":
+        with db.get_connection() as conn:
+            conn.execute("UPDATE generation SET project_id='p' WHERE id=?", (gid,))
+
+    def action():
+        if door in ("publish", "publish_rev"):
+            share.publish(gid, SimpleNamespace(visibility="team"), request, expected_revision=revision if door == "publish_rev" else None)
+        elif door == "batch":
+            return publish.publish_to_shared(SimpleNamespace(gen_ids=[gid]), request)["published"]
+        elif door == "folder":
+            return publish._publish_folder_pinned("p", "f", request)["published"]
+        elif door in ("final", "final_rev"):
+            share.finalize(gid, request, BackgroundTasks(), expected_revision=revision if door == "final_rev" else None)
+        elif door == "project":
+            projects._prepare_assignment(SimpleNamespace(project_id="p", generation_ids=[gid]), request, "mine")
+        elif door == "resolve":
+            _, gens = asyncio.run(resolve_integration._authorized_generations([gid], request))
+            assert gens[0]["assets"][0]["file_path"].startswith("/media/")
+        elif door == "zip":
+            monkeypatch.setattr(asset_sync, "capture_local_operation", lambda _: db.capture_share_operation())
+            monkeypatch.setattr(asset_sync, "_local_owner", lambda _: "me")
+            monkeypatch.setattr(library, "get_generation", lambda gid, _: repo.get_generation(gid))
+            reply = asset_sync.generation_bundle(gid, request)
+            with zipfile.ZipFile(reply.path) as archive:
+                assert PRIVATE.encode() not in archive.read("manifest.json")
+            asyncio.run(reply.background())
+        else:
+            body = assets.NativeGenerationDragIn(generation_ids=[gid], started_at_ms=0, prepare=True)
+            files, *_ = asyncio.run(assets._generation_drag_files(body, request, lambda: None))
+            assert files
+        return 1
+
+    if fails and door not in ("batch", "folder"):
+        with pytest.raises(HTTPException, match="KT에 결과 없음"):
+            action()
+    else:
+        assert action() == int(not fails)
+    gen = repo.get_generation(gid)
+    assert gen["assets"][0]["file_path"].startswith(ROOT if fails else "/media/")
+    assert len(result.reads) == 1
+    assert bool(gen["shared"]) == (not fails and door in ("publish", "publish_rev", "batch", "folder", "final", "final_rev"))
+    assert bool(gen["is_final"]) == (not fails and door in ("final", "final_rev"))
+
+
+def test_submit_context_stays_in_hub(result, api, monkeypatch):
+    from app.services import kt_catalog
+
+    calls = []
+    monkeypatch.setenv("CONTENT_HUB_KT_SUBMIT", "1")
+    monkeypatch.setattr(kt_catalog, "check", lambda values: None)
+
+    def accept(values, account, recheck, again, *, context):
+        calls.append((values, context))
+        return {"state": "accepted", "job_id": 8}
+
+    monkeypatch.setattr(kt_submit, "submit", accept)
+    link = dict(scene_id="scene", card_id="card", workspace={"scope": "personal"}, shot_name="my shot")
+    reply = api.post(path=ROOT + "kt-submit", image=("a.png", _png(), "image/png"), context=json.dumps(link))
+    assert reply.status_code == 200 and "my shot" not in reply.text
+    (values, context), = calls
+    assert values.url not in json.dumps(context) and not hasattr(values, "scene_id")
+    assert context["params"]["shot_name"] == "my shot" and context["card_id"] == "card"
+    assert context["model"] == values.model and context["kind"] == "video"
+    assert context["database"] == result.record["context"]["database"]
+
+
+def test_resume_ignores_broken_metadata_and_does_not_signal_twice(result, api, monkeypatch):
+    from app.routers import kt
+    changes = []
+    monkeypatch.setattr(kt.manager, "notify_mutation_threadsafe", changes.append)
+    other = result.file.with_name("b" * 64 + "-1.json")
+    other.write_text(json.dumps(dict(result.record, context="bad")), "utf-8")
+    first = api.get(ROOT + "kt-attempts").json()
+    assert len(first) == 1 and first[0]["state"] == "done"
+    assert api.get(ROOT + "kt-attempts").json() == first
+    assert len(changes) == 1
+
+
+def test_automatic_prepare_and_inventory_do_not_save(result):
+    import asyncio
+    from fastapi import Request
+    from app.routers import assets, resolve_integration
+    request = Request({"type": "http", "method": "POST", "path": "/", "scheme": "http",
+                       "client": ("127.0.0.1", 1000), "headers": [(b"host", b"127.0.0.1")]})
+    request.state.account_epoch = active_account.account_epoch()
+    gid = result.look()["gen_ids"][0]
+    body = assets.NativeGenerationDragIn(generation_ids=[gid], started_at_ms=0, prepare=True, cache_only=True)
+    files, *_ = asyncio.run(assets._generation_drag_files(body, request, lambda: None))
+    assert not files
+    asyncio.run(resolve_integration._authorized_generations([gid], request, visible_only=True))
+    assert not result.reads and not count("asset_sync_outbox")
+
+
+@pytest.mark.parametrize("field", ["file_path", "source_url", "share_url", "thumbnail_path", "source"])
+def test_reference_and_frozen_command_refuse_kt_paths(result, field):
+    from app.services.comfy_public_params import require_public_command
+
+    gid = result.look()["gen_ids"][0]
+    path = repo.get_generation(gid)["assets"][0]["file_path"]
+    assert result.save(path.split("/")[-1]).status_code == 200
+    unsafe = path if field == "file_path" else kt_window.KT_ORIGIN + "/api/files/by-path?path=private"
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO reference(id,type,file_path) VALUES('r','image','/media/input.png')")
+        conn.execute(f"UPDATE reference SET {field}=? WHERE id='r'", (unsafe,))
+        conn.execute("INSERT INTO gen_reference(generation_id,reference_id,role) VALUES(?,'r','@Image1')", (gid,))
+    with pytest.raises(ValueError, match="KT에만"):
+        repo.export_bundle(gen_ids=[gid])
+    with pytest.raises(ValueError, match="KT에만"):
+        require_public_command({"command_kind": "publish_bundle", "parameters": {"item": {"references": [{field: unsafe}]}}})

@@ -27,6 +27,8 @@ from ._common import (
     clean_folder_path,
     local_only_url,
     new_id,
+    require_saved_media,
+    require_saved_outputs,
 )
 
 SHARE_PROJECT_REQUIRED = "프로젝트가 없는 로컬 결과는 공유할 수 없습니다. 프로젝트를 정한 뒤 다시 공유해 주세요."
@@ -50,6 +52,7 @@ def project_less_anchors(bundle: dict[str, Any], unshared: set[str]) -> set[str]
 def _require_share_project(conn, gen_id: str) -> None:
     """공유 서버에서 새로 공유되는 순간의 판정 — 프로젝트가 없으면 파일을 올릴 곳이 없어 받는 쪽이 못 연다.
     이미 공유된 행의 갱신은 막지 않는다. 단독 모드는 파일이 같은 PC 라 막지 않는다. Caller owns the transaction."""
+    require_saved_outputs(conn, [gen_id])
     if not config.AUTH_ENABLED or conn.execute("SELECT 1 FROM share WHERE generation_id=?", (gen_id,)).fetchone():
         return
     row = conn.execute(
@@ -230,6 +233,8 @@ def _finalize_generation_with_share(
             "SELECT 1 FROM share WHERE generation_id=?", (gen_id,)
         ).fetchone()
     )
+    if was_shared:
+        require_saved_outputs(conn, [gen_id])
     changed = not was_shared
     if was_shared and changes is not None:
         prior = conn.execute("SELECT is_final, final_by FROM generation WHERE id=?", (gen_id,)).fetchone()
@@ -464,6 +469,7 @@ def export_bundle(
             f"WHERE generation_id IN ({ph})",
             ids,
         ).fetchall():
+            require_saved_media(dict(r))
             url = _remote_url(r["file_path"], r["source_url"])
             if url and by_id[r["generation_id"]]["_asset"] is None:
                 a = {"type": r["type"], "file_path": url, "asset_content_id": r["asset_content_id"]}
@@ -476,13 +482,14 @@ def export_bundle(
 
         # 레퍼런스 위치(role = @Image1/@Video 슬롯) — 프롬프트 내 레퍼런스 위치 필터정보의 핵심.
         for r in conn.execute(
-            f"SELECT gr.generation_id, gr.role, r.id, r.type, r.file_path, r.source, "
+            f"SELECT gr.generation_id, gr.role, r.id, r.type, r.file_path, r.source, r.thumbnail_path, "
             f"r.source_url, r.share_url, r.content_sha, r.content_bytes, r.registry_asset_id, r.version_verified, r.asset_content_id, "
             f"gr.position, gr.rowid AS source_rowid "
             f"FROM gen_reference gr JOIN reference r ON r.id = gr.reference_id "
             f"WHERE gr.generation_id IN ({ph}) ORDER BY COALESCE(gr.position, gr.rowid), gr.rowid",
             ids,
         ).fetchall():
+            require_saved_media(dict(r))
             by_id[r["generation_id"]]["_references"].append(r)
         for g in gens:
             refs = g["_references"]
@@ -654,6 +661,7 @@ def export_bundle(
         )
 
     # 내 작업은 내 표시이름으로(이름 라벨을 따로 안 붙였어도 제공자 이름으로 채움).
+    require_saved_media(items)
     my_uid = identity.get_my_uid()
     if my_uid and my_uid in present and provider.get("name"):
         creator_names.setdefault(my_uid, provider["name"])

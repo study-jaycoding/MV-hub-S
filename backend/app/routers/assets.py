@@ -32,6 +32,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Annotated, Any, Optional
 from urllib.parse import unquote, urlsplit
 
+from ..services import kt_result
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, model_validator
@@ -2986,6 +2987,16 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
         own = bool(generation and generation.get("creator_uid") in owners)
         # Unattributed, private legacy rows belong only to this account's local DB.
         return own or bool(generation and not generation.get("creator_uid") and not generation.get("shared"))
+    pending = [gid for gid in ids if is_own(local.get(gid)) and kt_result.pending(local[gid])]
+    if pending and not body.cache_only:
+        await thread(kt_result.ensure_saved, request, pending)
+        saved = await thread(repo.get_generations_batch, pending)
+        for gid in pending:
+            if gid in picks:
+                old = local[gid]["assets"][0]["file_path"]
+                if old in picks[gid]:
+                    picks[gid].add(saved[gid]["assets"][0]["file_path"])
+        local.update(saved)
     remote_ids = [key for key in ids if not is_own(local.get(key))]
     remote = {}
     proxying = await thread(_proxy.proxying) if remote_ids else False
@@ -3121,7 +3132,7 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
             allowed = bool(generation and not generation.get("deleted") and not generation.get("deleted_at"))
             files = []
             wanted = picks.get(generation_id)
-            if allowed:
+            if allowed and not (body.cache_only and kt_result.pending(generation)):
                 if single_original and wanted is None and sum(
                     asset.get("type") in ("image", "video", "audio") for asset in generation.get("assets") or []
                 ) > 1:
@@ -3695,10 +3706,10 @@ async def import_generations(body: GenerationImportIn, request: Request):
     from types import SimpleNamespace
     staged = []
     async with _generation_request(request) as (_cancelled, check_context):
+        target = await to_thread_non_abandon(_upload_target, request, body.project, body.dir)
         paths, _ids, states, _assets = await _generation_drag_files(NativeGenerationDragIn(
             generation_ids=body.generation_ids, started_at_ms=0, prepare=True), request, check_context)
         check_context()
-        target = await to_thread_non_abandon(_upload_target, request, body.project, body.dir)
         local = ASSETS_ROOT / _PROMPT_IMPORT_PROJECT
         await to_thread_non_abandon(local.mkdir, parents=True, exist_ok=True)
         skipped, accepted = [], []

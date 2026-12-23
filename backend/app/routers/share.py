@@ -14,6 +14,7 @@ from uuid import uuid4
 import json
 from typing import Annotated, Any
 
+from ..services import kt_result
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
@@ -454,6 +455,8 @@ def publish(gen_id: str, body: PublishIn, request: Request, expected_revision: A
         raise HTTPException(status_code=409, detail="완료된 생성만 발행할 수 있음")
     # 공유자는 항상 인증된 본인 — body.shared_by 는 신뢰하지 않는다(위장 방지).
     # 프론트는 이 필드를 보내지 않으므로 동작 변화 없음(필드는 하위호환용으로만 남김).
+    if gen.get("generator") == "kt":
+        kt_result.ensure_saved(request, [gen_id])
     shared_by = actor_id(request)
     was_shared = bool(gen.get("shared"))
     try:
@@ -741,6 +744,9 @@ def finalize(gen_id: str, request: Request, background: BackgroundTasks, expecte
     gen_id = repo.resolve_local_id(gen_id)  # 서버 핸들러가 job_id 로 와도 자기 행을 찾게(내작업탭→서버 방향)
     gen = repo.get_generation(gen_id)
     if _proxy.proxying():
+        if gen and gen.get("generator") == "kt" and not gen.get("shared"):
+            _require_remote_review(gen.get("project_id"))
+            kt_result.ensure_saved(request, [gen_id])
         with _stable_proxy_identity_lock(requested_id) as (local_id, server_id):
             current = repo.get_generation(local_id) if local_id else None
             finalizer_uid = _finalizer_uid(request)
@@ -798,6 +804,8 @@ def finalize(gen_id: str, request: Request, background: BackgroundTasks, expecte
     # 로컬 unpublish가 둘 사이에 끼어드는 모순(is_final=1, share 없음)을 차단한다.
     # 권한은 위에서 지금 귀속(gen.project_id)으로 봤다 — 쓰기 트랜잭션 안에서 그 귀속 그대로인지 다시 본다(Jay 결정 3A·C10).
     try:
+        if gen.get("generator") == "kt":
+            kt_result.ensure_saved(request, [gen_id])
         repo.finalize_generation_with_share(
             gen_id, actor_id(request), _finalizer_uid(request), "team", expect_project=gen.get("project_id"),
             may_share=can_view_generation(request, {**gen, "shared": False}), changes=team_changes(request),
@@ -1357,6 +1365,16 @@ def share_command(body: ShareCommandIn, request: Request):
     from ..usecases import share as share_usecase
     if body.command_kind == "publish_bundle":
         raise HTTPException(400, "번들 명령은 publish-bundle 입구를 사용하세요")
+    if body.command_kind in ("publish", "finalize", "edit_finalize"):
+        from ..repo import share_commands
+        with get_connection() as conn:
+            target = share_commands.state(conn, body.target_id)
+            save = (target and target["generator"] == "kt" and not target["deleted_at"]
+                    and target["share_revision"] == body.expected_revision and target["status"] == "done")
+            if save:
+                authority(request)(conn).authorize(target, body.command_kind)
+        if save:
+            kt_result.ensure_saved(request, [target["id"]])
     result = http_call(share_usecase.execute, authority(request), body.as_command(), changes=team_changes(request))
     if not result["replayed"]:
         _touch_telemetry(result["current"]["id"])

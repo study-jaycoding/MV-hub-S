@@ -119,3 +119,32 @@ def local_only_url(file_path: Optional[str], source_url: Optional[str]) -> bool:
     """공유 주소가 원격도 서버 보관 위치도 아니다 — 파일이 올라가지 않으면 받는 쪽이 열 길이 없다."""
     url = _remote_url(file_path, source_url)
     return bool(url) and not url.startswith(("http://", "https://", "asset-sync:"))
+
+
+KT_RESULT_PREFIX = "/api/app-windows/kt-results/"
+
+
+class UnsavedKtResult(ValueError):
+    def __init__(self):
+        super().__init__("KT에만 있는 결과라 먼저 저장해야 함")
+
+
+def require_saved_media(value):
+    """전송·발행·생성 직전, 중첩된 입력과 동결된 재시도 사본도 검사한다."""
+    if isinstance(value, str):
+        from ..services import kt_window
+        if KT_RESULT_PREFIX in value or kt_window.KT_ORIGIN + "/" in value:
+            raise UnsavedKtResult()
+    elif isinstance(value, dict):
+        for item in value.values():
+            require_saved_media(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            require_saved_media(item)
+
+
+def require_saved_outputs(conn, ids):
+    if ids and conn.execute(
+        "SELECT 1 FROM asset WHERE generation_id IN (" + ",".join("?" * len(ids)) + ") "
+        "AND file_path LIKE ? LIMIT 1", (*ids, KT_RESULT_PREFIX + "%")).fetchone():
+        raise UnsavedKtResult()

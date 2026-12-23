@@ -1,3 +1,4 @@
+import { ktResultPrefix, savedKtBody } from "../../lib/ktResult";
 import type { Generation, WorkspaceContext } from "../../types";
 import type { GenerationCreateBody, PreparedSubmission, RegenerateBody, SubmissionCanvasLink, SubmissionContext } from "../../shared/contracts/generation";
 import { t } from "../../lib/i18n";
@@ -73,13 +74,18 @@ function prepare(
           : "워크스페이스 id와 이름이 모두 확인된 뒤 재생성할 수 있습니다"));
       }
       const retry = hubHasFeature(REQUEST_RETRY_FEATURE);
-      return jsonFetch<Generation>("/api/gen-requests", {
+      const send = (payload: string) => jsonFetch<Generation>("/api/gen-requests", {
         method: "POST",
-        body: requestBody,
+        body: payload,
         ...(retry ? { headers: { [EXPECT_ACCOUNT_HEADER]: context.operation?.accountNamespace ?? getAccountNamespace() } } : {}),
       }, undefined, { retryNoResponse: retry, beforeAttempt: () => {
         if (context.isCurrent && !context.isCurrent()) throw new ApiPausedError("계정 또는 서버가 바뀌어 제출을 중단했습니다. 원래 요청을 확인하세요.");
       } }).then(normalizeGenerationPromptCompatibility);
+      if (!requestBody.includes(ktResultPrefix)) return send(requestBody);
+      return savedKtBody(requestBody).then(send, error => {
+        // 원본 저장이 끝나지 않아 생성 요청 자체를 보내기 전이다.
+        throw new ApiPausedError(error instanceof Error ? error.message : "KT 결과 저장 실패");
+      });
     },
   });
 }

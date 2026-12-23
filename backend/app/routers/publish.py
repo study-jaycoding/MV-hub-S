@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable, Optional
 
+from ..services import kt_result
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -1540,6 +1541,7 @@ def publish_to_shared(body: PublishToSharedIn, request: Request):
             # 상한 없는 gen_ids 의 단건 get_generation N회 → snapshot 배치 1회(R7 2-F).
             # 권한 검사·항목별 repo.publish 순서·published 집계는 종전 그대로(중복 id 는
             # dedupe 로 1회만 집계 — 종전에도 두 번째는 shared=True 로 걸러졌다).
+            save_error = None
             unique_ids = list(dict.fromkeys(gid for gid in (body.gen_ids or []) if gid))
             gens: dict = {}
             for offset in range(0, len(unique_ids), 500):  # SQL 변수 상한 보호(코덱스 P2)
@@ -1553,7 +1555,13 @@ def publish_to_shared(body: PublishToSharedIn, request: Request):
                 except HTTPException:
                     continue  # 권한 없는 항목은 건너뜀(벌크 전체를 막지 않음)
                 try:
+                    if gen.get("generator") == "kt":
+                        kt_result.ensure_saved(request, [gid])
                     repo.publish(gid, actor_id(request), "team")
+                except HTTPException as exc:
+                    blocked += 1
+                    save_error = str(exc.detail)
+                    continue
                 except ShareProjectRequired:
                     blocked += 1  # 항목별 저장이라 앞 항목은 이미 공유됐다 — 끊지 않고 그 항목만 건너뛴다
                     continue
@@ -1561,8 +1569,9 @@ def publish_to_shared(body: PublishToSharedIn, request: Request):
                 published += 1
             out = {"ok": True, "published": published, "remote": {}}
             if blocked:
-                out.update(blocked=blocked, message=f"{blocked}건: {SHARE_PROJECT_REQUIRED}")
+                out.update(blocked=blocked, message=f"{blocked}건: {save_error or SHARE_PROJECT_REQUIRED}")
             return out
+        kt_result.ensure_saved(request, body.gen_ids)
         r = publish_bundle_to_server(body.gen_ids)
         if r.remote_accepted:
             selection_monitor.share_changed()
@@ -1628,6 +1637,7 @@ def _publish_folder_pinned(project_id: str, folder_path: str, request: Request) 
         chunk = ids[offset:offset + _FOLDER_SHARE_CHUNK]
         try:
             if _proxy.proxying():
+                kt_result.ensure_saved(request, chunk)
                 r: Any = publish_bundle_to_server(chunk)
                 accepted = int(getattr(r, "remote_accepted", 0) or 0)
             else:

@@ -1410,6 +1410,8 @@ async def submit_gen_request(cmd: GenRequestCommand) -> dict | None:
 
     생성 연결에 필요한 저장과 signal까지 마친 뒤 즉시 응답한다. PM 견적은 백그라운드에서 기록한다.
     """
+    from ..repo._common import require_saved_media
+    require_saved_media((cmd.data, cmd.request_contract, cmd.edit_state_json))
     if cmd.data is not None and not cmd.data.get("asset_destinations"):
         cmd.data = {key: value for key, value in cmd.data.items() if key != "asset_destinations"}
     if cmd.data is not None and cmd.data.get("edit_source_gen_id") is None:
@@ -1579,6 +1581,7 @@ async def submit_gen_request(cmd: GenRequestCommand) -> dict | None:
         if not payload:
             raise RuntimeError("placeholder 레시피를 만들 수 없습니다")
         # 서버 내부 연결 ID는 사용자가 재시도한 생성 내용의 일부가 아니다.
+        require_saved_media(payload)
         comparison_payload = {**payload, "references": [
             {key: value for key, value in ref.items() if key != "reference_id"}
             for ref in payload.get("references") or []]}

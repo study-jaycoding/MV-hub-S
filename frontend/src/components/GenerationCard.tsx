@@ -11,6 +11,8 @@ import { notifyGenerationDragStart } from "../lib/peekDragOut";
 import { APP_EVENTS, dispatchAppEvent } from "../lib/appEvents";
 import { ackTeamFresh } from "../lib/teamSeen";
 import type { GradeMode } from "../lib/gradeStep";
+import { KtResultMark } from "./KtResultMark";
+import { checkKtPreview, isKtResult, useKtResult } from "../lib/ktResult";
 import { thumbOf, thumbUrl } from "../lib/media";
 import { folderChipLabel, folderFullLabel } from "../lib/folderLabel";
 import { useClickSeparation } from "../lib/useClickSeparation";
@@ -187,12 +189,14 @@ function GenerationCardImpl({
   // 언어를 바꾼 즉시 상태 문구가 다시 그려지도록 구독한다(문구 번역은 generationDisplay 가 한다).
   const t = useT();
   const modelName = useModelDisplayName();
-  const asset = gen.assets?.[0]; // 프록시·백필 스키마 어긋남 방어 — assets 부재 시 카드만 빈 썸네일
+  const kt = useKtResult(gen.assets?.[0]?.file_path);
+  const asset = kt.path && gen.assets?.[0] && kt.path !== gen.assets[0].file_path
+    ? { ...gen.assets[0], file_path: kt.path } : gen.assets?.[0]; // 프록시·백필 스키마 어긋남 방어 — assets 부재 시 카드만 빈 썸네일
   const isVideo = asset?.type === "video";
   // 리사이즈 썸네일(작은 이미지 디코딩 → 그리드 즉시 표시). 로컬 /media·공유받은 원격 URL 모두 적용.
   // 영상도 poster가 없으면 media-thumb 첫 프레임 캐시를 사용한다. 요청 폭은 그리드가
   // 표시크기×DPR 로 준 값(작게 보이면 256 → 디코딩 메모리 1/4). 없으면 512.
-  const thumb = thumbOf(gen, thumbSize ?? 512);
+  const thumb = thumbOf(asset ? { assets: [asset] } : gen, thumbSize ?? 512);
   const isList = layout === "list";
   // 테두리의 상태색(공유 라임·보류 빨강·최종 골드·실패 빨강) — 휴지통 카드는 상태 표시 대상이 아니다. 실패·차단은 공유될 수 없어 검토 상태와 겹치지 않는다.
   // 제출 확인 필요는 실패로 끝난 것도 빨간 틀이 아니라 확인 쪽지로 보인다(Jay 2026-11-26)
@@ -394,7 +398,7 @@ function GenerationCardImpl({
 
   const thumbBox = (
     <div
-      className="card-thumb"
+      className={isKtResult(kt.path) ? "card-thumb kt-pending" : "card-thumb"}
       // 리스트: 미디어 종횡비와 무관하게 행 높이를 꽉 채우는 정사각(에셋 리스트와 동일 — 이미지·영상 동일 크기)
       style={isList ? { aspectRatio: "1 / 1" } : undefined}
       title={readOnly ? t("클릭 = 선택 · 더블클릭 = 미리보기") : `${isList ? "클릭 = 미리보기" : "클릭 = 선택 · 더블클릭 = 미리보기"} · 휠클릭 = ${wheelMenu ? "넣을 트랙" : "정보"}`
@@ -420,7 +424,7 @@ function GenerationCardImpl({
         src={asset?.file_path}
         alt=""
         videoRef={videoRef}
-        onError={() => setBroken(true)}
+        onError={() => isKtResult(asset?.file_path) ? void checkKtPreview(asset!.file_path) : setBroken(true)}
         fallback={
           <div
             className={`thumb-placeholder status-${gen.status}` + (isRecoveryRequired(gen) ? " recovery" : stoppedByDelete ? " stopped" : "")}
@@ -468,6 +472,7 @@ function GenerationCardImpl({
         </div>
       )}
 
+      {isKtResult(kt.path) && <KtResultMark path={kt.path} />}
       {!bottomLead && sourceBadge}
       {gen.invalid_input_result && (
         <span

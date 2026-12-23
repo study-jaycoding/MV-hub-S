@@ -1472,6 +1472,8 @@ def _archive_input(job_id: str, upload: _MediaUpload, kind: str, slot: dict,
     if not original_sha:
         raise ValueError("Comfy 입력 원본을 확인할 수 없습니다")
     metadata = upload.metadata or {}
+    from ..repo._common import require_saved_media
+    require_saved_media(metadata)
     for key in ("asset_content_id", "source_gen_id", "source_url", "role"):
         value = metadata.get(key)
         if value is not None and (not isinstance(value, str) or len(value) > 8192):
@@ -2995,6 +2997,8 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
     )
     source_gens = repo.get_generations_batch(source_ids) if source_ids else {}
     member_projects = batch_view_member_projects(request, source_gens.values())
+    from ..repo._common import require_saved_media
+    require_saved_media([ref.model_dump() for ref in req.inputs or []])
     ref_dicts: list[dict[str, Any]] = []
     for r in (req.inputs or []):
         sgid = r.source_gen_id

@@ -104,7 +104,7 @@ def validate_generation(g):
             raise bad
     if (g.get('source') not in ('local', 'server') or g.get('status') != 'done'
             or not _text(g.get('prompt'), 20000) or not _text(g.get('created_at'), 40, empty=False)
-            or g.get('generator') not in (None, 'comfy')
+            or g.get('generator') not in (None, 'comfy', 'kt')
             or g.get('workspace_scope', 'unknown') not in ('unknown', 'personal', 'team')):
         raise bad
     generation_timestamp(g)

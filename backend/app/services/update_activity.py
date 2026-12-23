@@ -60,7 +60,7 @@ def remote_recovery_candidates(conn) -> list[dict]:
         "WHERE r.status IN ('running','tracking','verifying') "
         "AND g.status='running' AND g.job_id IS NOT NULL AND TRIM(g.job_id)<>'' "
         "AND r.account_email IS NOT NULL AND TRIM(r.account_email)<>'' "
-        "AND COALESCE(g.generator,'')<>'comfy' ORDER BY r.id"
+        "AND COALESCE(g.generator,'') NOT IN ('kt','comfy') ORDER BY r.id"
     ).fetchall()
     result = []
     for row in rows:

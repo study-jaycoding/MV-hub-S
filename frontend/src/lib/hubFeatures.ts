@@ -38,6 +38,7 @@ export const EXTERNAL_SCREEN_FEATURE = "external_screen";
 // KT 샷·모델 목록과 모델마다의 추가 옵션까지 아는 이 PC 의 허브(/api/app-windows/kt-*)
 export const KT_OPTIONS_FEATURE = "kt_options_v1";
 // KT 생성 큐 등록(/api/app-windows/kt-submit) — 허브 환경값으로만 켠다. 기본 꺼짐
+export const KT_RESULT_FEATURE = "kt_result_v1";
 export const KT_SUBMIT_FEATURE = "kt_submit_v1";
 
 export const COMFY_DYNAMIC_INPUTS_FEATURE = "comfy_dynamic_inputs_v1";

@@ -96,7 +96,7 @@ export function useSceneGenData(cards: SceneCard[], scope = DEFAULT_COLOR_SCOPE,
   // 마운트 초기값 = 캐시(sceneGenDataStore)에서 즉시 복원 — 탭 왕복(언마운트→재마운트) 시 빈 화면 없이 바로 표시.
   const initialGenIds = (): string[] =>
     cards
-      .filter((c) => c.kind === "generation" || (c.kind === "comfy" && (c.genIds?.length || c.genId)))
+      .filter((c) => c.kind === "generation" || ((c.kind === "comfy" || c.kind === "kt") && (c.genIds?.length || c.genId)))
       .flatMap((c) => variantIds(c));
   const [recordsById, setGenData] = useState<Record<string, Generation>>(() => hydrateGen(initialGenIds(), records));
   // 외부(라이브러리)에서 삭제(휴지통 이동)돼 404 로 사라진 생성물 id — 카드가 무한 'Generating' 대신 '삭제됨' 표시.
@@ -138,7 +138,7 @@ export function useSceneGenData(cards: SceneCard[], scope = DEFAULT_COLOR_SCOPE,
   // 조회·복원은 ID 집합만 의존한다. 실제 카드와 variant 순서는 건드리지 않는다.
   const genIdSig = [...new Set(cards
     // 생성 카드 + Comfy 노드(출력을 생성물로 저장해 genIds 를 가진 것) 모두 생성물 데이터를 조회한다.
-    .filter((c) => c.kind === "generation" || (c.kind === "comfy" && (c.genIds?.length || c.genId)))
+    .filter((c) => c.kind === "generation" || ((c.kind === "comfy" || c.kind === "kt") && (c.genIds?.length || c.genId)))
     .flatMap((c) => variantIds(c)))].sort().join(",");
   const pendingAttemptSig = cards
     .flatMap((card) => card.pendingGenerationAttempts || [])

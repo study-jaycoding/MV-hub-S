@@ -27,7 +27,7 @@ function gatherResolvedReferences(
 ): SceneRef[] {
   const sources = incoming.map(edge => byId.get(edge.from))
     .filter((card): card is SceneCard => !!card &&
-      (card.kind === "reference" || card.kind === "generation" || card.kind === "list" || card.kind === "render"))
+      (card.kind === "reference" || card.kind === "generation" || card.kind === "kt" || card.kind === "list" || card.kind === "render"))
     .sort((a, b) => a.y !== b.y ? a.y - b.y : a.x - b.x);
   const refs: SceneRef[] = [];
   const seen = new Set<string>();
@@ -50,7 +50,7 @@ function gatherResolvedReferences(
   };
   for (const source of sources) {
     if (source.kind === "reference" && source.refs) refs.push(...tagged(source.refs));
-    else if (source.kind === "generation") addGeneration(source);
+    else if (source.kind === "generation" || source.kind === "kt") addGeneration(source);
     else if (source.kind === "list") {
       const inputs = collectListInputs(source.id, byId, resolved);
       for (const item of listGenItems(inputs, byId, generations)) {

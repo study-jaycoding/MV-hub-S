@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from ..services import kt_result
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
@@ -482,6 +483,8 @@ def _prepare_assignment(body, request, tab):
         except Exception:  # noqa: BLE001
             pass
     _require_assign_target(request, body.project_id)
+    if body.project_id and tab != "team":
+        kt_result.ensure_saved(request, body.generation_ids)
     verified = require_hub_delivery(body.generation_ids, body.project_id) if tab != "team" else True
     return cache_warnings, verified
 

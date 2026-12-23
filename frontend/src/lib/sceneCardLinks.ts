@@ -410,7 +410,7 @@ export function mergeCardLinksIntoScenes<
     let sceneTouched = false;
     const cards = scene.cards.map((card) => {
       // 결과가 쌓이는 카드만 — 다른 종류에 소속이 끼면 화면 규칙이 깨진다.
-      if (card.kind !== "generation" && card.kind !== "comfy") return card;
+      if (card.kind !== "generation" && card.kind !== "comfy" && card.kind !== "kt") return card;
       const mine = byCard.get(`${scene.id}|${card.id}`);
       if (!mine?.length) return card;
       const removed = new Set(mine.filter((l) => l.removed_at).map((l) => l.generation_id));

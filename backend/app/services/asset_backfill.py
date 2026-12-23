@@ -279,7 +279,7 @@ def _local_candidates(conn, owner: str, after: int):
         "SELECT a.rowid seq,g.id gid,g.project_id,a.id asset_id,a.file_path,a.asset_content_id FROM asset a "
         "JOIN generation g ON g.id=a.generation_id LEFT JOIN project p ON p.id=g.project_id "
         "WHERE g.creator_uid=? AND g.deleted_at IS NULL AND COALESCE(g.project_id,'')<>'' AND COALESCE(p.archived,0)=0 "
-        "AND a.file_path NOT LIKE 'http%' AND COALESCE(a.source_url,'') NOT LIKE 'http%' AND a.rowid>? "
+        "AND a.file_path NOT LIKE '/api/app-windows/kt-results/%' AND a.file_path NOT LIKE 'http%' AND COALESCE(a.source_url,'') NOT LIKE 'http%' AND a.rowid>? "
         "ORDER BY a.rowid LIMIT ?", (owner, after, SCAN_BATCH)).fetchall()
 
 
@@ -377,7 +377,7 @@ def _shared_candidates(conn, owner: str, after: int):
     return conn.execute(
         "SELECT DISTINCT g.rowid seq,g.id gid,COALESCE(g.job_id,g.id) anchor FROM generation g JOIN share s ON s.generation_id=g.id "
         "WHERE g.creator_uid=? AND g.deleted_at IS NULL AND g.rowid>? AND (EXISTS(SELECT 1 FROM asset a WHERE a.generation_id=g.id "
-        "AND a.file_path NOT LIKE 'http%' AND COALESCE(a.source_url,'') NOT LIKE 'http%') OR EXISTS(SELECT 1 FROM gen_reference gr "
+        "AND a.file_path NOT LIKE '/api/app-windows/kt-results/%' AND a.file_path NOT LIKE 'http%' AND COALESCE(a.source_url,'') NOT LIKE 'http%') OR EXISTS(SELECT 1 FROM gen_reference gr "
         f"JOIN reference r ON r.id=gr.reference_id WHERE gr.generation_id=g.id AND {_LOCAL_INPUT})) "
         "ORDER BY g.rowid LIMIT ?", (owner, after, SCAN_BATCH)).fetchall()
 
@@ -474,7 +474,7 @@ def missing_files(generation_ids: list[str], project_id: str) -> int:
     with db.get_connection() as conn:
         rows = conn.execute(
             "SELECT g.creator_uid owner,a.file_path,a.asset_content_id content FROM generation g JOIN asset a ON a.generation_id=g.id "
-            f"WHERE {chosen} AND a.file_path NOT LIKE 'http%' AND COALESCE(a.source_url,'') NOT LIKE 'http%' "
+            f"WHERE {chosen} AND a.file_path NOT LIKE '/api/app-windows/kt-results/%' AND a.file_path NOT LIKE 'http%' AND COALESCE(a.source_url,'') NOT LIKE 'http%' "
             "UNION SELECT g.creator_uid,r.file_path,r.asset_content_id FROM gen_reference gr JOIN reference r ON r.id=gr.reference_id "
             f"JOIN generation g ON g.id=gr.generation_id WHERE {chosen} AND {_LOCAL_INPUT}", names).fetchall()
         missing = 0

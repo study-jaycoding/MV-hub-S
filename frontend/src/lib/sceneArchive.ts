@@ -333,7 +333,7 @@ export async function importSceneArchiveText(text: string): Promise<{ added: num
     // 저장은 끝났는데 계정이 바뀌었다 — 같은 ID 로 되살아난 씬의 카드 소속은 시작한 계정 대기열에, 그때 읽은 세대로 넣는다(그 계정이 활성일 때
     //  보낸다). 공책 켬만 — 끔의 미러 재개는 하지 않는다(docs/status/공책첫전환복구동선_2026-11-15.md).
     if (notebook) queueCardRevivesFor(account, generation ?? null, restored.flatMap((scene) => scene.cards
-      .filter((card) => card.kind === "generation" || card.kind === "comfy")
+      .filter((card) => card.kind === "generation" || card.kind === "comfy" || card.kind === "kt")
       .flatMap((card) => variantIds(card).filter(Boolean).map((generation_id) => ({ scene_id: scene.id, card_id: card.id, generation_id })))));
     throw new Error("계정이 바뀌어 전송을 보류했습니다.");
   }
@@ -347,7 +347,7 @@ export async function importSceneArchiveText(text: string): Promise<{ added: num
   //  다른 계정의 버킷은 해당 없다(빼기 기록이 걸리지 않거나, 이 계정의 일이 아니다).
   for (const scene of restored) {
     for (const card of scene.cards) {
-      if (card.kind === "generation" || card.kind === "comfy") reviveCardGenerations(scene.id, card.id, variantIds(card));
+      if (card.kind === "generation" || card.kind === "comfy" || card.kind === "kt") reviveCardGenerations(scene.id, card.id, variantIds(card));
     }
   }
   return out;

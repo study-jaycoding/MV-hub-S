@@ -77,8 +77,22 @@ def _fingerprint(spec: kt_window.Spec) -> str:
 def _read(path: Path) -> dict:
     try:
         found = json.loads(path.read_text("utf-8"))
+        if "context" in found:
+            link = found["context"]
+            if (not isinstance(link, dict) or link.get("kind") not in ("image", "video")
+                    or not all(isinstance(link.get(k), str) for k in ("database", "card_id", "scene_id", "model", "prompt"))
+                    or not isinstance(link.get("workspace"), dict) or not isinstance(link.get("params"), dict)
+                    or type(link.get("shot_id")) is not int):
+                return {"state": "unknown"}
+            if found["state"] == "done":
+                files = found.get("files")
+                if not isinstance(files, list) or not files or not all(
+                    isinstance(item, dict) and type(item.get("id")) is int and item["id"] > 0
+                    and isinstance(item.get("path"), str) and item["path"].strip() for item in files
+                ):
+                    return {"state": "unknown"}
         if found["state"] in _KNOWN and type(found["job_id"]) is int and found["job_id"] > 0:
-            return {"state": found["state"], "job_id": found["job_id"]}
+            return found
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return {"state": "unknown"}  # 누르는 중에 끊긴 기록과 깨진 기록도 여기로
@@ -99,7 +113,7 @@ def _jobs() -> list[dict]:
     raise kt_window.KtFillError("KT 작업 목록을 못 읽음")
 
 
-def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], again: str = "", *, extra: tuple[str, ...] = ()) -> dict:
+def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], again: str = "", *, extra: tuple[str, ...] = (), context: Optional[dict] = None) -> dict:
     """KtFillError·recheck 의 예외 = 누르지 않았다. 그 밖에는 기록을 돌려준다(existing = 이번에 누르지 않은 앞 기록).
 
     again = 사람이 '한 번 더'를 승인한 앞 기록 번호. 그 기록이 이 값의 마지막이고 KT 작업 번호가 있을 때만 다음 번호로 누른다.
@@ -118,7 +132,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
         return home / f"{fingerprint}-{int(latest.stem.rsplit('-', 1)[1]) + 1 if latest else 1}.json", False
 
     def show(path: Path) -> dict:
-        return {"id": path.stem, "existing": True, **_read(path)}
+        return {"id": path.stem, "existing": True, **_public(_read(path))}
 
     if kt_window.busy():
         raise kt_window.KtBusy("다른 KT 입력이 진행 중")
@@ -177,7 +191,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
             job = _accepted(tab, spec, newest, end, int(pressed.split()[1]))
             if job is not None:
                 record = {"state": "accepted", "job_id": job}
-                atomic_write_text(path, json.dumps(record))
+                atomic_write_text(path, json.dumps({**record, **({"context": context} if context else {})}))
                 out.update(record)
         except Exception as error:
             log.warning("KT 접수 확인 못함: %s", type(error).__name__)
@@ -251,22 +265,61 @@ def _accepted(tab: kt_window._Tab, spec: kt_window.Spec, newest: int, end: float
         time.sleep(0.3)
 
 
-def look(account: str, attempt: str) -> Optional[dict]:
-    """기록의 지금 상태. KT 에는 묻기만 한다. 없는 번호면 None."""
+def _public(record: dict) -> dict:
+    return {key: record[key] for key in ("state", "job_id") if key in record}
+
+
+def _results(job: dict, context: dict) -> list[dict]:
+    raw = job["result_json"]
+    items = [raw] if isinstance(raw, dict) else raw
+    if len(set(job["result_version_ids"])) != len(items):
+        return []
+    # 모델은 작업에서만 본다 — 결과에는 꼬리 없는 이름이 온다(작업 gemini-nano-banana-3:i2i, 결과 gemini-nano-banana-3, 실제 KT 2026-12-23)
+    if job.get("model_id", context["model"]) != context["model"] or any(
+            item.get("shot_id", context["shot_id"]) != context["shot_id"] for item in [job, *items]):
+        return []
+    files = []
+    for item in items:
+        path = item.get("file_path")
+        if item.get("file_type") != context["kind"] or not isinstance(path, str) or not path.strip() or "://" in path:
+            return []
+        files.append({"id": item["id"], "path": path})
+    return files
+
+
+def look(account: str, attempt: str, *, register=None) -> Optional[dict]:
+    """새 접수는 번호로 묻고, 완료 응답을 먼저 보존한다. 등록 전 종료돼도 다시 이을 수 있다."""
     path = folder(account) / f"{attempt}.json"
     if not ID.fullmatch(attempt) or not path.exists():
         return None
     record = _read(path)
+    context = record.get("context")
     if record["state"] == "accepted":
+        number = record["job_id"]
         try:
-            job = next((job for job in _jobs() if job["id"] == record["job_id"]), {})
-            state = _outcome(job, record["job_id"])
-        except kt_window.KtFillError:
-            state = None  # 이번에 못 읽었을 뿐이다 — 접수된 것은 그대로다
+            if context:
+                answer = kt_catalog.get(f"/api/generation-jobs/{number}")
+                job = answer.get("job", answer) if isinstance(answer, dict) else {}
+                if not isinstance(job, dict) or type(job.get("id")) is not int or job["id"] != number:
+                    job = {}
+            else:  # 옛 접수는 작업 공간·주인을 추측해 등록하지 않는다
+                job = next((job for job in _jobs() if job["id"] == number), {})
+            state = _outcome(job, number)
+            if context and state == "done":
+                files = _results(job, context)
+                if files:
+                    record["files"] = files
+                else:
+                    state = None
+        except (kt_window.KtFillError, KeyError, TypeError):
+            state = None
         if state:
             record["state"] = state
-            atomic_write_text(path, json.dumps(record))  # KT 목록에서 밀려나도 남게
-    return {"id": attempt, "existing": True, **record}
+            atomic_write_text(path, json.dumps(record))
+    reply = {"id": attempt, "existing": True, **_public(record)}
+    if register and context and record["state"] == "done":
+        reply["gen_ids"] = register(attempt, record)
+    return reply
 
 
 def _outcome(job: dict, number: int) -> Optional[str]:

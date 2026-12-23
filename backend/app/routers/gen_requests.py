@@ -288,6 +288,13 @@ async def create_gen_request(body: SubmissionIn, request: Request):
                 "server_origin": await asyncio.to_thread(shared_connection.base_url), "workspace": workspace.model_dump()}
         else:
             data.pop("asset_destinations", None)  # An old contract without the field means an empty list.
+        from ..repo._common import UnsavedKtResult, require_saved_media
+        try:
+            require_saved_media(data)
+        except UnsavedKtResult as exc:
+            raise HTTPException(409, str(exc), headers=dict(NOT_STARTED)) from None
+        if data["model"].startswith("kt:"):
+            raise HTTPException(409, "KT 모델은 캔버스의 KT 생성에서 사용해 주세요.", headers=dict(NOT_STARTED))
         data["params"] = fresh_params(data["model"], data.get("params"))
         state_json = None
         if body.create.edit_state is not None:
@@ -354,6 +361,8 @@ async def create_gen_request(body: SubmissionIn, request: Request):
             raise HTTPException(status_code=404, detail="원본 generation 없음")
         # 비공개·공유 안 된 남의 원본을 id 만 알고 재생성(=프롬프트·소스 복제)하는 우회 차단.
         await asyncio.to_thread(require_view_generation, request, parent)
+        if parent.get("generator") == "kt" or (parent.get("model") or "").startswith("kt:"):
+            raise HTTPException(409, "KT 결과는 캔버스의 KT 생성에서 다시 만들어 주세요.", headers=dict(NOT_STARTED))
         # 외부 제출 여부가 불명확한 카드를 일반 재생성으로 우회하면 같은 유료 작업이 두 번
         # 만들어질 수 있다. 복구 확인을 먼저 끝내야 기존 요청을 안전하게 다시 실행할 수 있다.
         recovery_request_id = await asyncio.to_thread(

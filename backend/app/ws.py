@@ -139,6 +139,15 @@ class ConnectionManager:
                 self._stop_board(client)
             watch.stop()
 
+    def broadcast_threadsafe(self, message: dict[str, Any], account_uid: Optional[str]) -> None:
+        """동기 작업 중인 스레드에서 같은 계정의 화면에 진행 상태를 보낸다."""
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(lambda: loop.create_task(self.broadcast(message, account_uid)))
+            except RuntimeError:
+                pass  # 종료 중 닫힌 루프
+
     def notify_mutation_threadsafe(self, account_uid: Optional[str] = None) -> None:
         """스레드에서 라이브러리 변경을 알린다 — 그 스레드엔 루프가 없어 notify_mutation 의 예약이 조용히 빠졌다
         (2026-11-07 2-15, Comfy 결과 뒤쪽 저장). 묶인 루프로 넘기고, 루프가 없거나 닫혔으면 생략한다."""

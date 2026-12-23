@@ -96,7 +96,7 @@ export function buildRecipeScene(gen: Generation, history?: History | null): Sce
     pushInput({ id: uid(), kind: "generation", genId: parent.id, genIds: [parent.id], status: "done" }, "lineage");
   }
   // 모델(+파라미터).
-  if (gen.model) {
+  if (gen.model && !gen.model.startsWith("kt:")) {
     const modelCfg: SceneModelCfg = {
       model: gen.model,
       modelName: gen.model,

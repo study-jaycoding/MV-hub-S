@@ -50,7 +50,10 @@ export function planAutoConnections(
       return rest.filter((card) => canConnect(card, kt, cardsById, edges) && !(card.kind === "text" && links.some(([from, to]) => to === card.id && !images.has(from))))
         .map((card): [string, string] => [card.id, kt.id]);
     });
-    return [...planned, ...toKt];
+    const outputs = kts.flatMap(source => selectedCards.filter(target =>
+      canConnect(source, target, cardsById, edges) && (target.kind !== "kt" || source.x < target.x))
+      .map((target): [string, string] => [source.id, target.id]));
+    return [...planned, ...toKt, ...outputs];
   }
 
   // 생성 카드만 골랐으면 왼쪽→오른쪽으로 사슬(계보).

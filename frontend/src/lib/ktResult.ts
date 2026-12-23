@@ -1,0 +1,116 @@
+import { useSyncExternalStore } from "react";
+import { getAccountNamespace, subscribeAccountContext } from "./accountScope";
+import { authFormHeaders } from "./http";
+import { EXPECT_ACCOUNT_HEADER, hubHasFeature, KT_RESULT_FEATURE } from "./hubFeatures";
+
+export const ktResultPrefix = "/api/app-windows/kt-results/";
+export function isKtResult(path?: string | null): boolean {
+  return !!path && path.startsWith(ktResultPrefix) && /^[a-f0-9]{64}$/.test(path.slice(ktResultPrefix.length));
+}
+
+const saving = new Map<string, Promise<string>>();
+const saved = new Map<string, string>();
+const remoteSaving = new Set<string>();
+const errors = new Map<string, string>();
+const listeners = new Set<() => void>();
+function changed() {
+  for (const notify of listeners) notify();
+}
+
+export function resetKtResults() {
+  remoteSaving.clear();
+  saving.clear();
+  saved.clear();
+  errors.clear();
+  changed();
+}
+
+export function ktSaveProgress(message: { key?: string; running?: boolean; error?: string; result_url?: string | null }) {
+  const path = ktResultPrefix + message.key;
+  if (!isKtResult(path)) return;
+  if (message.running) remoteSaving.add(path);
+  else remoteSaving.delete(path);
+  if (message.result_url?.startsWith("/media/")) saved.set(path, message.result_url);
+  if (message.error) errors.set(path, message.error);
+  changed();
+}
+
+export function useKtResult(path?: string | null) {
+  const key = path || "";
+  const state = useSyncExternalStore(
+    notify => {
+      if (!isKtResult(path)) return () => {};
+      listeners.add(notify);
+      return () => { listeners.delete(notify); };
+    },
+    () => saved.get(key) || (saving.has(key) || remoteSaving.has(key) ? "saving" : errors.get(key) || ""),
+    () => "",
+  );
+  return {
+    path: state.startsWith("/media/") ? state : path,
+    saving: state === "saving",
+    error: state === "saving" || state.startsWith("/media/") ? "" : state,
+  };
+}
+
+export async function saveKtResult(path: string): Promise<string> {
+  if (!isKtResult(path)) return path;
+  const done = saved.get(path);
+  if (done) return done;
+  const existing = saving.get(path);
+  if (existing) return existing;
+  const task: Promise<string> = saveRequest(path).then(result => {
+    if (saving.get(path) !== task || !result.file_path.startsWith("/media/")) throw new Error("KT 결과를 다시 확인해 주세요");
+    saved.set(path, result.file_path);
+    return result.file_path;
+  }).catch((error: unknown) => {
+    if (saving.get(path) === task) errors.set(path, error instanceof Error ? error.message : "KT 결과 저장 실패");
+    throw error;
+  }).finally(() => {
+    if (saving.get(path) === task) saving.delete(path);
+    changed();
+  });
+  saving.set(path, task);
+  changed();
+  return task;
+}
+
+
+subscribeAccountContext(resetKtResults);
+
+async function saveRequest(path: string): Promise<{ file_path: string }> {
+  if (!hubHasFeature(KT_RESULT_FEATURE)) throw new Error("KT 결과를 저장하려면 허브를 업데이트해 주세요");
+  const account = getAccountNamespace();
+  const response = await fetch(path + "/save", {
+    method: "POST", headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account },
+  });
+  if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
+  if (!response.ok) throw new Error((await response.json().catch(() => null))?.detail || "KT 결과 저장 실패");
+  return response.json();
+}
+
+// img·video의 오류 이벤트에는 상태 코드가 없어 허브가 확인한 이유를 따로 읽는다.
+export async function checkKtPreview(path: string) {
+  if (!isKtResult(path) || saved.has(path)) return;
+  const account = getAccountNamespace();
+  const response = await fetch(path + "?w=256").catch(() => null);
+  if (response?.ok || account !== getAccountNamespace()) return;
+  const detail = (await response?.json().catch(() => null))?.detail;
+  errors.set(path, typeof detail === "string" ? detail : "KT에 연결 안 됨");
+  changed();
+}
+
+// 이미 고정한 요청의 미디어 값만 바꾼다. 사용자가 쓴 글은 다시 쓰지 않는다.
+export async function savedKtBody(body: string) {
+  if (!body.includes(ktResultPrefix)) return body;
+  async function normalize(value: unknown, field = ""): Promise<unknown> {
+    if (typeof value === "string" && isKtResult(value) && !["prompt", "display_prompt", "text"].includes(field))
+      return saveKtResult(value);
+    if (Array.isArray(value)) return Promise.all(value.map(item => normalize(item, field)));
+    if (value && typeof value === "object") {
+      return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([name, item]) => [name, await normalize(item, name)])));
+    }
+    return value;
+  }
+  return JSON.stringify(await normalize(JSON.parse(body)));
+}

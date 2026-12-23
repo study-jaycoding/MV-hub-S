@@ -17,6 +17,7 @@ MAX_PROBE_FAILS = 3  # 이만큼 연속 실패하면 다시 시도하지 않는�
 # 대상: 내 것·완료·살아 있음·결과 정확히 1개. 수집 대상과 재확인이 같은 조건을 쓴다.
 _ELIGIBLE = (
     "g.status='done' AND g.deleted_at IS NULL AND g.creator_uid=? "
+    "AND a.file_path NOT LIKE '/api/app-windows/kt-results/%' "
     "AND (SELECT COUNT(*) FROM asset b WHERE b.generation_id=a.generation_id)=1"
 )
 

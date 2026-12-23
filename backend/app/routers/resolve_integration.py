@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Annotated, Any, AsyncIterator, Literal
 
+from ..services import kt_result
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -685,6 +686,11 @@ async def _authorized_generations(ids: list[str], request: Request, *, visible_o
         raise HTTPException(status_code=400, detail="프로젝트에 배정된 생성물만 전송할 수 있습니다")
     if len(project_ids) != 1:
         raise HTTPException(status_code=400, detail="한 번에 하나의 프로젝트만 전송할 수 있습니다")
+    pending = [g["id"] for g in generations if kt_result.pending(g)]
+    if pending:
+        await asyncio.to_thread(kt_result.ensure_saved, request, pending)
+        refreshed, _ = await asyncio.to_thread(_local_lookup)
+        generations = [refreshed[g["id"]] if g["id"] in pending else g for g in generations]
     return next(iter(project_ids)), generations
 
 

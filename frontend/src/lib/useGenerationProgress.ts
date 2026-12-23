@@ -1,3 +1,4 @@
+import { ktSaveProgress } from "./ktResult";
 import { signalSceneWriter } from "./sceneWriter";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
@@ -218,6 +219,10 @@ export function useGenerationProgress({
         if (m.type === "assets_changed") {
           // 어셋 파일 실시간 변경(watchdog) → BroadcastChannel 로 재전파해 어셋 창·캔버스가 각자 갱신.
           postAssetsUpdated(Array.isArray(m.projects) ? m.projects : [], m.origins);
+          return;
+        }
+        if (m.type === "kt_result_save") {
+          ktSaveProgress(m);
           return;
         }
         if (m.type === "asset_sync_changed") {
