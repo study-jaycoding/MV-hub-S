@@ -327,6 +327,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | PM 대시보드 숫자·크레딧 표기 | `components/manage/WorkspaceUsageDashboard.tsx`, `lib/formatCredits.ts` | `repo/manage_credit_plan.py`, `routers/manage.py` | 크레딧은 소수 보존(반올림 금지) |
 | 어셋/생성물 썸네일 | `components/MediaThumbnail.tsx` | `services/thumbs.py`, `routers/library.py`(media-thumb) | |
 | ComfyUI 실행(로컬/Cloud) | `lib/useSceneComfyExecution.ts`, `components/scene/cards/ComfyCard.tsx` | `routers/comfy.py`, `services/comfy_client.py`, `services/comfy_run_keys.py`(실행 요청표 접수 장부 — 다시 보낸 같은 요청은 처음 작업을 돌려준다, Jay 결정 2A) | |
+| KT 노드(모의 — KT 에 연결하지 않음) | `lib/sceneKt.ts`(입력 규칙·모의 상태), `components/scene/cards/KtCard.tsx` | 없음 | |
 | 팀 Comfy 키(관리자가 서버에 한 번 등록) | `components/settings/ComfyConnectionSection.tsx`(키 출처 라디오·'지금 쓰는 키' 줄) | `routers/comfy_team_key.py`, `services/comfy_team_key.py`, `routers/comfy.py _raw_settings`(team 이면 받은 키) · 관리 창 `tools/server_console/comfy_key.py`·`ui.py` 'Comfy 키' | 실행 지문 v2 = 로컬은 종류+전체 주소(키 해시 없음) — 키 교체가 옛 실행 회수를 막지 않게. Cloud 는 v1 그대로 |
 | Slack 코멘트 DM·계정 연결·로컬 열기 | `components/settings/SlackNotificationSection.tsx`, `lib/useSlackSettings.ts`, `lib/slackApi.ts`, `lib/useOpenGeneration.ts`(앱 창이 먼저 받음 — 일반 탭은 0.5초 늦게, 허브가 알려 준 남은 시간 안에서만 연다), `lib/commentHighlight.ts`(열고 온 코멘트 3번 깜빡임) | `routers/slack.py`, `routers/open_generation.py`, `services/open_link.py`, `services/app_windows.py`(`find_marked`·`lift_marked` — 연 창을 찾아 올림, 옛 `raise_marked` 유지), `services/slack_client.py`, `services/slack_link.py`, `services/slack_notify.py`, `repo/slack_notifications.py`, `db_slack.py`, `tools/server_console/slack.py` | [설계·구현 기록](status/Slack알림_2026-11-05.md). 이름표 없는 추가 표, 실제 전송은 서버 또는 제한된 시험 모드만. 복원·사본 정제는 같은 기록 참조. 작업자는 공개 생성물 코멘트 저장·휴지통 복원·번들 수신(일부 성공 포함)·계정 연결·설정 변경 때 깨어난다. 유휴 시 쓰기 잠금 없이 다음 처리 시각까지 최대 60초 대기하며, 같은 DB 문맥·풀 세대·설정 원문에서만 복호화 결과를 재사용한다. |
 | 완료본 저장 · 편집 저장 | `components/manage/ExportView.tsx`·`components/manage/EditFinalDialog.tsx`·`lib/manageApi.ts`·`lib/resolveUsage.ts` | `routers/resolve_integration.py`의 `POST /api/resolve/edit-final/preview`·`POST /api/resolve/edit-final`, `routers/share.py`의 `edit_finalize`, `routers/manage.py`의 `save-finals`·`POST /save-finals/reveal` | [2단계 설계](status/다빈치사용_편집저장_2026-12-22.md) · PC가 타임라인 사용을 재확인하고 서버가 프로젝트 역할과 항목별 범위·상태·버전을 재검사한다. 편집 저장은 최종 지정만 하며 파일은 최종 저장으로 내보낸다. |
@@ -845,6 +846,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `cards/TextCard.tsx`(432줄) | 텍스트 노드 — 편집칸(contentEditable — 쓰는 중에도 알약, 캐럿 복원) + @ 고르기 목록(친 자리 바로 위) + @토큰 인라인 미리보기 | `TextCard` |
 | `cards/ReferenceCard.tsx`(126줄) | 레퍼런스 카드 — 썸네일 격자·정보/미리보기 | `ReferenceCard` |
 | `cards/HeadCard.tsx` | 제목(Head) 본문·편집·읽기 — 스타일은 `lib/sceneHead.ts`, 조절은 `SceneHeadToolbar.tsx` | `HeadCard` |
+| `cards/KtCard.tsx` | KT 노드 본문 — 상태 다섯·아래 단추 막대와 설정·미리보기·생성 요청 확인 창(모의) | `KtCard` |
 | `cards/SetCard.tsx`(100줄) | Set 노드 — 폴더 드롭 + 태그 텍스트 | `SetCard` |
 | `cards/ViewCard.tsx`(82줄) | View 노드 — 합쳐진 영상 미리보기·텍스트 모달 진입 | `ViewCard` |
 | `cards/ModelCard.tsx`(73줄) | 모델 노드 — 저장된 모델·파라미터 표시, 그룹 차단 표시 | `ModelCard` |
@@ -1257,6 +1259,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneLayout.ts` | 순수 | 선택 노드 자동 정렬(열 분해) |
 | `comfyWorkflow.ts` | 계산·메타 캐시 | 계정·연결·인증 범위의 임시 정의 캐시·옵션별 활성 입력/빈 소켓 계산(`frontend/tests/comfyDynamicFixture.ts` 공용 시험 자료). `comfyRunContent`는 원본을 보존하며 끊긴 받는 키만 뺀 사본, `comfyCutGraph`는 같은 사본의 활성 그래프, `comfyCuttableKeys`는 대체 가능한 활성 선을 검사. `comfyCutStatus`는 손상·활성 대체 불가·옵션 비활성을 구분하며, 저장 정리는 손상 원문을 보존한다. Comfy API 읽기·자동 배치·편집 값·미디어 칸·주황 집계·선 색·씬/IDB/허브 바인딩 및 cutLinks/입력 노드 자리 검사 |
 | `sceneAutoConnect.ts` | 순수 | `c` 자동 연결 계획 |
+| `sceneKt.ts` | 순수 + 메모리 상태 | KT 노드 입력 계산(연결 → 보낼 값·막는 이유)·모의 실행 상태. 서버 요청을 넣지 않는다 |
 | `sceneKeyboard.ts` | 순수 | 캔버스 키 의도(전체 선택 포함)·Escape 우선순위 |
 | `sceneNodeCatalog.ts` | 순수 | 새로 만들 수 있는 노드 단일 카탈로그 |
 | `sceneMedia.ts` | 순수 | 씬 레퍼런스 썸네일·미디어 종류 |
