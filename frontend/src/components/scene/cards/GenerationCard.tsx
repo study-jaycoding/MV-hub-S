@@ -418,30 +418,36 @@ function GenerationCardEditParts({ card, sel, g, edit }: { card: SceneCard; sel:
         <div className="scene-cardgen-over"><RefOverLine items={refOver} /></div>
       )}
       {g && tagEdit.active && (
-        <div className="scene-tagpop" onMouseDown={(e) => e.stopPropagation()}>
-          <TagEditor
-            tags={g.tags}
-            onChange={(next) => tagEdit.applyCardTags(g, next)}
-            onWorkspaceCommand={
-              tagEdit.applyCardWorkspace
-                ? (operation, workspace) => tagEdit.applyCardWorkspace!(g, operation, workspace)
-                : undefined
-            }
-            currentWorkspaceId={g.workspace_id}
-            currentWorkspaceName={g.workspace_name}
-            global={
-              tagEdit.hasAutoTags
-                ? {
-                    all: tagEdit.autoTagOptions,
-                    assigned: g.auto_tags ?? [],
-                    onChange: (next) => tagEdit.applyCardAutoTags(g, next),
-                  }
-                : null
-            }
-            onClose={tagEdit.close}
-          />
-        </div>
+        <ResultTagEditor g={g} tagEdit={tagEdit} />
       )}
     </>
+  );
+}
+
+export function ResultTagEditor({ g, tagEdit }: { g: Generation; tagEdit: GenerationCardEditProps["tagEdit"] }) {
+  return (
+    <div className="scene-tagpop" onMouseDown={(e) => e.stopPropagation()}>
+      <TagEditor
+        tags={g.tags}
+        onChange={(next) => tagEdit.applyCardTags(g, next)}
+        onWorkspaceCommand={
+          tagEdit.applyCardWorkspace
+            ? (operation, workspace) => tagEdit.applyCardWorkspace!(g, operation, workspace)
+            : undefined
+        }
+        currentWorkspaceId={g.workspace_id}
+        currentWorkspaceName={g.workspace_name}
+        global={
+          tagEdit.hasAutoTags
+            ? {
+                all: tagEdit.autoTagOptions,
+                assigned: g.auto_tags ?? [],
+                onChange: (next) => tagEdit.applyCardAutoTags(g, next),
+              }
+            : null
+        }
+        onClose={tagEdit.close}
+      />
+    </div>
   );
 }

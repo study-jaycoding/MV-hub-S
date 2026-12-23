@@ -1298,6 +1298,9 @@
 .scene-kt-state.unknown b { color: #f6d8a6; }
 .scene-kt-state.unknown .mark { border-color: currentColor; color: inherit; }
 .scene-kt-state.failed { background: linear-gradient(150deg, rgba(74, 16, 22, 0.96), rgba(26, 8, 11, 0.96)); color: #f2b3b3; }
+.scene-kt-pic ~ .scene-kt-state:not(.kt-result-error) {
+  background: rgba(8,9,12,.68); overflow: auto; overflow-wrap: anywhere; justify-content: safe center;
+}
 .scene-kt-state.failed b { color: #ff9a9a; }
 .scene-kt-state.failed .mark { border-color: #ff5b5b; color: #ff5b5b; }
 .scene-kt-open { text-decoration: none; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--border2); background: rgba(0, 0, 0, 0.35); color: var(--text); font-size: 12px; font-weight: 700; }

@@ -62,6 +62,7 @@ interface Props {
   alt?: string; // 이미지 대체 텍스트
   videoRef?: Ref<HTMLVideoElement>; // 호버 재생용 ref(필요 없으면 생략)
   fallback: ReactNode; // 썸네일·영상 둘 다 없을 때 보일 사이트별 상태 플레이스홀더
+  onLoad?: () => void;
   onError?: () => void; // 미디어 로드 실패(원본 URL 죽음 등) — 카드가 '원본 없음' 표시에 사용
   // 이미지 썸네일이 깨졌을 때 원본 src 로 한 번 재시도(교차서버 팀 레퍼런스처럼 캐시 썸네일만 죽은 경우).
   // opt-in — 기본 off 라 기존 소비처 동작은 그대로. src 가 thumb 와 다를 때만 유효.
@@ -79,6 +80,7 @@ export function MediaThumbnail({
   alt = "",
   videoRef,
   fallback,
+  onLoad,
   onError,
   retrySrcOnThumbError,
   keep,
@@ -114,7 +116,7 @@ export function MediaThumbnail({
           alt=""
           aria-hidden="true"
           style={{ display: "none" }}
-          onLoad={keep ? (event) => keepThumb(thumb, event.currentTarget) : undefined}
+          onLoad={keep ? event => { keepThumb(thumb, event.currentTarget); onLoad?.(); } : onLoad}
           onError={() => setLoadState(nextVideoPosterErrorState(loadState))}
         />
         <video
@@ -127,6 +129,7 @@ export function MediaThumbnail({
           playsInline
           preload="none"
           draggable={false}
+          onLoadedData={onLoad}
           onError={terminalError}
         />
       </>
@@ -144,7 +147,7 @@ export function MediaThumbnail({
         decoding="async"
         alt={alt}
         draggable={false}
-        onLoad={keep && imgSrc === thumb ? (event) => keepThumb(imgSrc, event.currentTarget) : undefined} // 원본으로 다시 받은 것은 쥐지 않는다
+        onLoad={keep && imgSrc === thumb ? event => { keepThumb(imgSrc, event.currentTarget); onLoad?.(); } : onLoad} // 원본으로 다시 받은 것은 쥐지 않는다
         onError={() => {
           const next = nextMediaThumbnailErrorState(loadState, !!canRetry);
           if (next.mediaBroken && !loadState.mediaBroken) onError?.();
@@ -165,6 +168,7 @@ export function MediaThumbnail({
         playsInline
         preload="metadata"
         draggable={false}
+        onLoadedData={onLoad}
         onError={terminalError}
       />
     );

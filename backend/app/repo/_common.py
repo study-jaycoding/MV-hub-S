@@ -129,18 +129,29 @@ class UnsavedKtResult(ValueError):
         super().__init__("KT에만 있는 결과라 먼저 저장해야 함")
 
 
-def require_saved_media(value):
-    """전송·발행·생성 직전, 중첩된 입력과 동결된 재시도 사본도 검사한다."""
-    if isinstance(value, str):
+_MEDIA_FIELDS = {
+    "file_path", "source_url", "share_url", "thumbnail_path", "original_file_path", "source",
+    "url", "src", "thumb", "thumbnail", "path", "references", "media", "medias", "input_images", "images",
+    "input_videos", "videos", "image", "video", "audio", "image_url", "video_url", "audio_url",
+    "input_image", "input_video", "input_audio", "first_frame", "last_frame", "start_image", "end_image",
+}
+
+
+def require_saved_media(value, *, media=True):
+    """직접 받은 경로와 중첩된 미디어 값만 본다. 프롬프트·댓글·태그는 사람이 쓴 글이다."""
+    if isinstance(value, str) and media:
         from ..services import kt_window
-        if KT_RESULT_PREFIX in value or kt_window.KT_ORIGIN + "/" in value:
+        path = value.strip()
+        if (not re.search(r"\s", path) and
+                (path.startswith(KT_RESULT_PREFIX) or path == kt_window.KT_ORIGIN
+                 or path.startswith(kt_window.KT_ORIGIN + "/"))):
             raise UnsavedKtResult()
     elif isinstance(value, dict):
-        for item in value.values():
-            require_saved_media(item)
+        for field, item in value.items():
+            require_saved_media(item, media=field in _MEDIA_FIELDS)
     elif isinstance(value, (list, tuple)):
         for item in value:
-            require_saved_media(item)
+            require_saved_media(item, media=media)
 
 
 def require_saved_outputs(conn, ids):

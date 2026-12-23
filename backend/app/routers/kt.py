@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, Valid
 from . import _proxy
 from .. import active_account, config, db
 from ..models import WorkspaceContext
-from ..repo import asset_sync
+from ..repo import asset_sync, generations
 from ..ws import manager
 from ..deps import EXPECT_ACCOUNT_HEADER, realtime_scope, assert_account_current, current_account, expected_account_differs
 from ..services import kt_catalog, kt_result, kt_screens, kt_submit, kt_window
@@ -206,8 +206,6 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
         workspace = _validated_generation_workspace(link.workspace, account)
         with db.get_connection() as conn:
             database = asset_sync.storage_id(conn)
-        from ..repo._common import require_saved_media
-        require_saved_media((link.shot_name, values.prompt, workspace.name))
         params = {k: v for k, v in asdict(values).items() if k not in ("prompt", "url", "image", "image_ext", "model")}
         params["shot_name"] = link.shot_name
         metadata = {**link.model_dump(), "workspace": workspace.model_dump(), "database": database,
@@ -228,47 +226,71 @@ def attempt_state(request: Request, attempt: str):
     return found
 
 
-def _look(request, account, attempt):
-    with db.pinned_share_operation():
+def _look(request, account, attempt, *, resume=False):
+    with kt_result.operation():
         def register(number, record):
             ids, created = kt_result.register(request, number, record)
             if created:
                 manager.notify_mutation_threadsafe(realtime_scope(current_account(request)))
             return ids
-        return kt_submit.look(account, attempt, register=register)
+        return kt_submit.look(account, attempt, register=register, resume=resume)
 
 
 @router.get("/kt-attempts")
 def resume(request: Request):
-    account, _ = _account(request)
-    results = []
-    with db.get_connection() as conn:
-        database = asset_sync.storage_id(conn)
-    for file in kt_submit.folder(account).glob("*.json"):
-        record = kt_submit._read(file)
-        link = record.get("context")
-        if not link or record["state"] not in ("accepted", "done") or link.get("database") != database:
-            continue
-        item = _look(request, account, file.stem)
-        if item:
-            results.append({**item, "scene_id": link["scene_id"], "card_id": link["card_id"]})
-    return results
+    with kt_result.operation():
+        account, _ = _account(request)
+        _, uid = kt_result._owner(request)
+        with db.get_connection() as conn:
+            database = asset_sync.storage_id(conn)
+            registered = generations.registered_kt_results(conn, uid, kt_result._account_hash(account))
+        results = []
+        offline = False
+        retry = False
+        for file in kt_submit.folder(account).glob("*.json"):
+            record = kt_submit._read(file)
+            link = record.get("context")
+            if (not link or record["state"] not in ("accepted", "done") or link.get("database") != database
+                    or not kt_submit.ID.fullmatch(file.stem)):
+                continue
+            item = {"id": file.stem, "existing": True, **kt_submit._public(record)}
+            files = record["files"] if record["state"] == "done" else []
+            keys = [kt_result.key_for(account, record["job_id"], entry["id"]) for entry in files]
+            if keys and all(key in registered for key in keys):
+                item["gen_ids"] = [registered[key] for key in keys if registered[key]]
+            elif not offline or record["state"] == "done":
+                try:
+                    item = _look(request, account, file.stem, resume=True)
+                except kt_catalog.Offline:
+                    offline = True
+                except HTTPException as exc:
+                    if exc.status_code in (401, 403, 409):
+                        raise
+                    retry = True
+                    continue
+                except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+                    retry = True
+                    continue
+            if item:
+                results.append({**item, "scene_id": link["scene_id"], "card_id": link["card_id"]})
+        kt_result._owner(request)
+        if offline or retry:
+            from fastapi.responses import JSONResponse
+            return JSONResponse(results, headers={"X-KT-Retry": "1"})
+        return results
 
 
 @router.get("/kt-results/{key}")
-def preview(request: Request, key: str, w: Optional[int] = Query(None, ge=32, le=2048)):
-    if any(name != "w" for name in request.query_params):
+def preview(request: Request, key: str, w: Optional[int] = Query(None, ge=32, le=2048), check: bool = False):
+    if (check and w) or any(name not in ("w", "check") for name in request.query_params):
         raise HTTPException(400, kt_result.MISSING)
-    return kt_result.preview(request, key, w)
+    return kt_result.preview(request, key, w, check=check)
 
 
 @router.post("/kt-results/{key}/save")
 def save_result(request: Request, key: str):
     _account(request)
-    try:
-        with db.pinned_share_operation():
-            row, _ = kt_result._resolve(request, key)
-            kt_result.ensure_saved(request, [row["gid"]])
-            return {"file_path": kt_result._resolve(request, key)[0]["file_path"]}
-    except db.DatabaseEpochChanged:
-        raise HTTPException(409, "DB가 바뀜. 새로 고쳐 주세요.") from None
+    with kt_result.operation():
+        row, _ = kt_result._resolve(request, key)
+        kt_result.ensure_saved(request, [row["gid"]])
+        return {"file_path": kt_result._resolve(request, key)[0]["file_path"]}

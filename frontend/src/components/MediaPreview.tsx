@@ -12,6 +12,7 @@ import { downloadGeneration, downloadOne, fetchBlob } from "../lib/download";
 import { flashMsg } from "../lib/flash";
 import { previewShowsTarget } from "../lib/commentTarget";
 import { hubHasFeature } from "../lib/hubFeatures";
+import { isKtResult, saveKtResult } from "../lib/ktResult";
 import { copyPng, imagePng, saveBlobAs, videoFramePng } from "../lib/mediaCapture";
 import { addWindowPointerDrag, keepHeadReachable, removeWindowPointerDrag } from "../lib/windowDrag";
 import type { CommentDrawingView, Generation, PreviewItem, PreviewTarget } from "../types";
@@ -461,7 +462,11 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
     const fileName = previewDownloadName(cur.url, cur.name, cur.type, cur.genId);
     // 영상은 지금 장면(PNG — 이름 끝에 그 시각), 이미지는 원본 그대로(생성물이면 허브가 각인해 준다 — 다운로드와 같다)
     const name = isVideo ? `${fileName.replace(/\.[^.]+$/, "")}_${(videoRef.current?.currentTime ?? 0).toFixed(2)}s.png` : fileName;
-    const blob = isVideo ? mediaPng() : fetchBlob(cur.url, fileName, cur.genId).then((data) => data ?? Promise.reject(new Error("fetch failed")));
+    const image = (url: string) => fetchBlob(url, fileName, cur.genId).then(data => data ?? Promise.reject(new Error("fetch failed")));
+    // 파일 선택 창과 현재 프레임은 클릭 시점에 잡고, 허브 저장이 끝나야 파일 쓰기를 허용한다.
+    const blob = isKtResult(cur.url)
+      ? isVideo ? Promise.all([saveKtResult(cur.url), mediaPng()]).then(([, frame]) => frame) : saveKtResult(cur.url).then(image)
+      : isVideo ? mediaPng() : image(cur.url);
     void saveBlobAs(blob, name).then((result) => {
       if (result === "failed") flashMsg("저장하지 못했습니다 — 원본을 불러오지 못했거나 파일을 쓰지 못했습니다");
       else if (result !== "cancelled") flashMsg(`저장했습니다: ${name}`);

@@ -287,7 +287,7 @@ def _results(job: dict, context: dict) -> list[dict]:
     return files
 
 
-def look(account: str, attempt: str, *, register=None) -> Optional[dict]:
+def look(account: str, attempt: str, *, register=None, resume=False) -> Optional[dict]:
     """새 접수는 번호로 묻고, 완료 응답을 먼저 보존한다. 등록 전 종료돼도 다시 이을 수 있다."""
     path = folder(account) / f"{attempt}.json"
     if not ID.fullmatch(attempt) or not path.exists():
@@ -311,6 +311,10 @@ def look(account: str, attempt: str, *, register=None) -> Optional[dict]:
                     record["files"] = files
                 else:
                     state = None
+        except kt_catalog.Offline:
+            if resume:
+                raise
+            state = None
         except (kt_window.KtFillError, KeyError, TypeError):
             state = None
         if state:

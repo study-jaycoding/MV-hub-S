@@ -5,7 +5,7 @@ import { McpScreenNotice } from "./components/mcp/McpScreenNotice";
 import { CanvasWriterStatus } from "./components/CanvasWriterStatus";
 import { CanvasRestoreNotice } from "./components/scene/CanvasRestoreNotice";
 import { useSceneWriter } from "./lib/sceneWriter";
-import { resumeKtAttempts } from "./lib/ktApi";
+import { watchKtAttempts } from "./lib/ktApi";
 import { getAccountNamespace } from "./lib/accountScope";
 import { captureSubmissionScope, configureOperationContext, watchOperationContext } from "./app/operationContext";
 import { prepareCreateSubmission, prepareRegenerateSubmission, runSubmission } from "./features/generation/api";
@@ -594,8 +594,8 @@ export default function App() {
   });
   const libraryAuthKey = JSON.stringify([hubAccount?.email, account?.email, account?.creator_uid, sharedSrv?.url]);
   useEffect(() => {
-    if (authConfig && (!authConfig.auth_enabled || account)) void resumeKtAttempts();
-  }, [libraryAuthKey, authConfig, account?.email]);
+    if (authConfig && (!authConfig.auth_enabled || account)) return watchKtAttempts();
+  }, [libraryAuthKey, authConfig?.auth_enabled, account?.email]);
   const validIoRequest = ioRequest && !atCanvasList && !editOpen && filters.tab === "compose"
     && ioRequest.scope === getAccountNamespace() && ioRequest.authKey === libraryAuthKey
     && ioRequest.sceneId === activeSceneId && ownsScene(canvasSceneTarget(ioRequest.sceneId))

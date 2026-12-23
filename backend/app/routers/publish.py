@@ -1525,6 +1525,19 @@ def publish_bundle_to_server(
         return PublishBundleResult(_blocked_summary(out, blocked + len(refused)), refs_by_anchor, remote_accepted)
 
 
+def _publish_saved(request, ids, *, folder=False):
+    failed = {}
+    kt_result.ensure_saved(request, ids, failed if folder or len(ids) > 1 else None)
+    if not failed:
+        return publish_bundle_to_server(ids)
+    ready = [gid for gid in ids if gid not in failed]
+    result = publish_bundle_to_server(ready) if ready else PublishBundleResult({"published": 0, "remote": {}}, {}, 0)
+    result["blocked"] = (result.get("blocked") or 0) + len(failed)
+    reason = f"{len(failed)}건: " + ", ".join(dict.fromkeys(failed.values()))
+    result["message"] = " ".join(filter(None, [result.get("message"), reason]))
+    return result
+
+
 @router.post("/publish-to-shared")
 def publish_to_shared(body: PublishToSharedIn, request: Request):
     """고른 생성물만 공유 서버로 발행.
@@ -1571,8 +1584,7 @@ def publish_to_shared(body: PublishToSharedIn, request: Request):
             if blocked:
                 out.update(blocked=blocked, message=f"{blocked}건: {save_error or SHARE_PROJECT_REQUIRED}")
             return out
-        kt_result.ensure_saved(request, body.gen_ids)
-        r = publish_bundle_to_server(body.gen_ids)
+        r = _publish_saved(request, body.gen_ids)
         if r.remote_accepted:
             selection_monitor.share_changed()
         return {"ok": True, **r}
@@ -1637,8 +1649,7 @@ def _publish_folder_pinned(project_id: str, folder_path: str, request: Request) 
         chunk = ids[offset:offset + _FOLDER_SHARE_CHUNK]
         try:
             if _proxy.proxying():
-                kt_result.ensure_saved(request, chunk)
-                r: Any = publish_bundle_to_server(chunk)
+                r: Any = _publish_saved(request, chunk, folder=True)
                 accepted = int(getattr(r, "remote_accepted", 0) or 0)
             else:
                 r = publish_to_shared(PublishToSharedIn(gen_ids=chunk), request)

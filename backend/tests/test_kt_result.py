@@ -19,6 +19,8 @@ PRIVATE = "/secret/only on KT.png"
 
 @pytest.fixture
 def result(monkeypatch, tmp_path, api):
+    from app.services import thumbs
+    monkeypatch.setattr(thumbs, "THUMB_DIR", tmp_path / "thumbs")
     monkeypatch.setattr(db, "get_db_path", lambda: tmp_path / "test.db")
     monkeypatch.setattr(config, "MEDIA_DIR", tmp_path / "media")
     monkeypatch.setattr(kt_submit, "folder", lambda account: tmp_path / account)
@@ -73,9 +75,7 @@ def count(table):
         return conn.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
 
 
-def test_register_resume_preview_and_delete(result, api, tmp_path, monkeypatch):
-    from app.services import thumbs
-    monkeypatch.setattr(thumbs, "THUMB_DIR", tmp_path / "thumbs")
+def test_register_resume_preview_and_delete(result, api):
     with ThreadPoolExecutor(2) as pool:
         a, b = list(pool.map(lambda _: result.look(), range(2)))
     assert a == b and PRIVATE not in json.dumps(a)
@@ -189,6 +189,10 @@ def test_video_resume_and_range(result, api, monkeypatch, tmp_path):
         assert result.save(path.split("/")[-1]).status_code == 502
     assert not count("asset_sync_outbox")
     result.body = whole
+    with monkeypatch.context() as small:
+        small.setattr(kt_result.media_cache, "THUMB_SOURCE_FILE_MAX_BYTES", len(whole) - 1)
+        assert api.get(path + "?w=256").status_code == 413
+        assert api.get(path + "?check=1").status_code == 200
     assert api.get(path + "?w=256").content == b"preview"
     assert result.save(path.split("/")[-1]).json()["file_path"].endswith(".mp4")
 
@@ -344,6 +348,9 @@ def test_submit_context_stays_in_hub(result, api, monkeypatch):
     assert context["params"]["shot_name"] == "my shot" and context["card_id"] == "card"
     assert context["model"] == values.model and context["kind"] == "video"
     assert context["database"] == result.record["context"]["database"]
+    link["shot_name"] = kt_window.KT_ORIGIN + "/projects/1"
+    reply = api.post(path=ROOT + "kt-submit", image=("a.png", _png(), "image/png"), context=json.dumps(link))
+    assert reply.status_code == 200 and calls[-1][1]["params"]["shot_name"] == link["shot_name"]
 
 
 def test_resume_ignores_broken_metadata_and_does_not_signal_twice(result, api, monkeypatch):
@@ -389,3 +396,161 @@ def test_reference_and_frozen_command_refuse_kt_paths(result, field):
         repo.export_bundle(gen_ids=[gid])
     with pytest.raises(ValueError, match="KT에만"):
         require_public_command({"command_kind": "publish_bundle", "parameters": {"item": {"references": [{field: unsafe}]}}})
+
+
+def test_review_text_is_not_media(result):
+    from app.repo._common import require_saved_media
+    url = kt_window.KT_ORIGIN + "/projects/1"
+    path = ROOT + "kt-results/" + "c" * 64
+    require_saved_media(dict(prompt=url, display_prompt=path, comments=[{"text": url}], tags=[path],
+                             params={"shot_name": url, "caption": path, "medias": [{"url": "see " + path}]}))
+    for value in (url, path, path + "?w=256"):
+        with pytest.raises(ValueError, match="KT에만"):
+            require_saved_media({"params": {"input_images": [value]}})
+        with pytest.raises(ValueError, match="KT에만"):
+            require_saved_media({"references": [{"thumbnail": value}]})
+    gid = result.look()["gen_ids"][0]
+    asset = repo.get_generation(gid)["assets"][0]
+    assert result.save(asset["file_path"].split("/")[-1]).status_code == 200
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET prompt=?, display_prompt=? WHERE id=?", (url, url, gid))
+    assert url in json.dumps(repo.export_bundle(gen_ids=[gid]))
+
+
+@pytest.mark.parametrize("door", ["batch", "folder", "assets", "commit"])
+def test_review_mixed_batch(result, monkeypatch, door):
+    import asyncio
+    from fastapi import Request
+    from app.routers import assets, publish
+
+    request = Request({"type": "http", "method": "POST", "path": "/", "scheme": "http",
+                       "client": ("127.0.0.1", 1000), "headers": [(b"host", b"127.0.0.1")]})
+    request.state.account_epoch = active_account.account_epoch()
+    bad, good = result.look()["gen_ids"]
+    good_path = repo.get_generation(good)["assets"][0]["file_path"]
+    assert result.save(good_path.split("/")[-1]).status_code == 200
+    result.status = 404
+    reason = "KT에 결과 없음"
+    if door == "commit":
+        import sqlite3
+        from app.repo import asset_sync
+
+        result.status = 200
+
+        def fail_register(*args, **kwargs):
+            raise sqlite3.OperationalError("write failed")
+
+        monkeypatch.setattr(asset_sync, "register_local", fail_register)
+        reason = "DB"
+    if door == "assets":
+        body = assets.NativeGenerationDragIn(generation_ids=[bad, good], started_at_ms=0, prepare=True)
+        files, _, states, _ = asyncio.run(assets._generation_drag_files(body, request, lambda: None))
+        assert len(files) == 1 and sum(not state["files"] for state in states) == 1
+        return
+    sent = []
+
+    def send(ids):
+        assert ids
+        sent.extend(ids)
+        return publish.PublishBundleResult({"published": len(ids)}, {}, len(ids))
+
+    monkeypatch.setattr(publish._proxy, "proxying", lambda: True)
+    monkeypatch.setattr(publish, "publish_bundle_to_server", send)
+    monkeypatch.setattr(publish.selection_monitor, "share_changed", lambda: None)
+    monkeypatch.setattr(repo, "folder_share_candidates", lambda *_: [bad, good])
+    monkeypatch.setattr(publish, "_FOLDER_SHARE_CHUNK", 1)
+    if door == "folder":
+        reply = publish._publish_folder_pinned("p", "f", request)
+        assert reply["accepted"] == 1 and not reply["unprocessed"]
+    else:
+        reply = publish.publish_to_shared(SimpleNamespace(gen_ids=[bad, good]), request)
+    assert sent == [good] and reply["blocked"] == 1 and reason in reply["message"]
+
+
+def test_review_late_uid(result, api, monkeypatch):
+    ids = result.look()["gen_ids"]
+    path = repo.get_generation(ids[0])["assets"][0]["file_path"]
+    monkeypatch.setattr(repo, "get_my_uid", lambda: "known")
+    assert result.look()["gen_ids"] == ids
+    assert api.get(path).status_code == 200
+    assert result.save(path.split("/")[-1]).status_code == 200
+    repo.publish(ids[0], "me")
+    assert api.get(path).status_code == 403 and result.look()["gen_ids"] == ids[1:]
+
+
+def test_review_thumbnail_cache_and_probe(result, api):
+    path = repo.get_generation(result.look()["gen_ids"][0])["assets"][0]["file_path"]
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(lambda _: api.get(path + "?w=256"), range(2)))
+    assert all(reply.status_code == 200 for reply in replies) and len(result.reads) == 1
+    result.status = 404
+    assert api.get(path + "?w=256").status_code == 200
+    assert api.get(path + "?check=1").status_code == 404
+    assert not count("asset_sync_outbox")
+
+
+def test_review_busy_epoch(result, api, monkeypatch):
+    from app.services import release_update
+    monkeypatch.setattr(release_update, "update_in_progress", lambda: True)
+    response = api.get(ROOT + "kt-attempts/" + ATTEMPT)
+    assert response.status_code == 503 and "업데이트" in response.text
+
+
+def test_review_commit_cleanup(result, monkeypatch):
+    from contextlib import contextmanager
+    import sqlite3
+    import os
+
+    gid = result.look()["gen_ids"][0]
+    path = repo.get_generation(gid)["assets"][0]["file_path"]
+    old = config.MEDIA_DIR.parent / "kt-result-old12345"
+    old.mkdir()
+    (old / "result.mp4").write_bytes(b"stale")
+    os.utime(old, (1, 1))
+    get = db.get_connection
+
+    @contextmanager
+    def fail_commit(*args, **kwargs):
+        with get(*args, **kwargs) as conn:
+            yield conn
+            if conn.in_transaction and list(config.MEDIA_DIR.glob("kt-*")):
+                raise sqlite3.OperationalError("commit")
+    monkeypatch.setattr(db, "get_connection", fail_commit)
+    assert result.save(path.split("/")[-1]).status_code >= 400
+    assert not list(config.MEDIA_DIR.glob("kt-*")) and not old.exists()
+    assert not count("asset_sync_outbox")
+
+
+def test_review_resume_read_only_and_offline(result, api, monkeypatch):
+    from app.services import kt_catalog, kt_result
+    ids = result.look()["gen_ids"]
+    calls = []
+
+    def offline(path):
+        calls.append(path)
+        raise kt_catalog.Offline("offline")
+    for i in range(3):
+        result.file.with_name("c" * 64 + f"-{i+1}.json").write_text(json.dumps(dict(result.record, job_id=10+i)), "utf-8")
+    monkeypatch.setattr(kt_catalog, "get", offline)
+    monkeypatch.setattr(kt_result, "register", lambda *_: pytest.fail("already registered"))
+    rows = api.get(ROOT + "kt-attempts").json()
+    assert len(calls) == 1 and any(row.get("gen_ids") == ids for row in rows)
+
+
+def test_review_resume_isolates_one_record(result, api, monkeypatch):
+    from app.services import kt_result
+
+    ids = result.look()["gen_ids"]
+    good = json.loads(result.file.read_text("utf-8"))
+    bad = result.file.with_name("b" * 64 + "-1.json")
+    bad.write_text(json.dumps(dict(good, job_id=42)), "utf-8")
+
+    def fail(*args):
+        raise RuntimeError("one record")
+
+    monkeypatch.setattr(kt_result, "register", fail)
+    response = api.get(ROOT + "kt-attempts")
+    assert response.headers["X-KT-Retry"] == "1"
+    assert [row["gen_ids"] for row in response.json()] == [ids]
+    bad.write_text(json.dumps(dict(result.record, job_id=42, files=[None])), "utf-8")
+    assert ids in [row.get("gen_ids") for row in api.get(ROOT + "kt-attempts").json()]

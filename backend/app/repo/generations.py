@@ -1329,8 +1329,25 @@ def set_asset_thumbnail_if_current(
         return cur.rowcount == 1
 
 
+# AUTH off에서 처음 신원을 배우기 전 등록된 개인 결과도 같은 계정의 것이다.
+KT_OWNER = "(g.creator_uid=? OR (? AND g.creator_uid IS NULL AND NOT EXISTS " \
+           "(SELECT 1 FROM share s WHERE s.generation_id=g.id)))"
+
+
+def registered_kt_results(conn, uid, owner):
+    """등록표를 한 번에 대조한다. 삭제된 결과도 열쇠는 남아 있으며 값만 NULL이다."""
+    from .. import config
+
+    return {key.removeprefix("kt_result:"): gid for key, gid in conn.execute(
+        "SELECT s.key, g.id FROM app_setting s LEFT JOIN generation g "
+        "ON g.id=json_extract(s.value,'$.id') AND g.generator='kt' AND g.deleted_at IS NULL AND "
+        + KT_OWNER + " WHERE s.key GLOB 'kt_result:*' AND json_valid(s.value) AND json_extract(s.value,'$.owner')=?",
+        (uid, not config.AUTH_ENABLED, owner))}
+
+
 def register_kt_results(context, uid, attempt, keys, prefix, owner):
     """등록표는 휴지통을 비운 뒤에도 남겨 같은 버전을 되살리지 않는다."""
+    from .. import config
     from ..config import DEFAULT_WORKER_ID
     from .asset_sync import storage_id
 
@@ -1344,8 +1361,8 @@ def register_kt_results(context, uid, attempt, keys, prefix, owner):
             prior = conn.execute("SELECT value FROM app_setting WHERE key=?", (marker,)).fetchone()
             if prior:
                 gid = json.loads(prior[0])["id"]
-                if conn.execute("SELECT 1 FROM generation WHERE id=? AND generator='kt' AND deleted_at IS NULL AND creator_uid IS ?",
-                                (gid, uid)).fetchone():
+                if conn.execute("SELECT 1 FROM generation g WHERE g.id=? AND g.generator='kt' AND g.deleted_at IS NULL AND " + KT_OWNER,
+                                (gid, uid, not config.AUTH_ENABLED)).fetchone():
                     ids.append(gid)
                 continue
             created = True

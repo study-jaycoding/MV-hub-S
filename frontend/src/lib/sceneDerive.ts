@@ -155,12 +155,16 @@ export function reconcileRefs(existing: SceneRef[], target: SceneRef[], listed?:
   const result: SceneRef[] = [];
   const at = new Map<SceneRef, number>(); // result 항목 → target 자리
   for (const r of existing) {
-    const i = pool.findIndex((t) => key(t) === key(r));
+    let i = pool.findIndex((t) => key(t) === key(r));
+    // KT 결과 한 개의 원본 저장은 연결 변경이 아니다. 일반 다중 출력은 경로까지 계속 대조한다.
+    if (i < 0 && r.source_gen_id && r.file_path.startsWith("/api/app-windows/kt-results/"))
+      i = pool.findIndex(t => t.source_gen_id === r.source_gen_id && t.file_path.startsWith("/media/"));
     if (i >= 0) {
       const linked = pool.splice(i, 1)[0];
       // ★수동으로 넣은 참조(!from_card)는 연결이 같은 파일을 제공해도 수동 표식을 유지한다 —
       //  안 그러면 연결 해제 때 수동 참조까지 사라진다. from_card 참조만 연결본으로 갱신.
-      const kept = r.from_card ? linked : r;
+      const kept = r.from_card ? linked : r.file_path === linked.file_path ? r
+        : { ...linked, ...r, file_path: linked.file_path, thumb: linked.thumb, from_card: r.from_card };
       result.push(kept);
       at.set(kept, target.indexOf(linked));
     } else if (!r.from_card) {

@@ -5,8 +5,9 @@ import { saveKtResult, isKtResult } from "./ktResult";
 import { getAccountNamespace, subscribeAccountContext } from "./accountScope";
 import { fetchBlob } from "./download";
 import { authFormHeaders, HttpError, throwHttpError, withRequestTimeout } from "./http";
-import { EXPECT_ACCOUNT_HEADER, hubHasFeature, KT_RESULT_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
+import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_RESULT_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
 import { ktChosen, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
+import { seedPending, observeStatus } from "./sceneRecentDoneStore";
 import { refMediaSrc } from "./sceneMedia";
 
 const FILL_URL = "/api/app-windows/kt-fill";
@@ -121,6 +122,26 @@ export async function checkKt(attempt: string): Promise<KtAttempt | null> {
 interface KtLink { scene_id: string; card_id: string; workspace: WorkspaceContext }
 type AttemptLink = Pick<KtLink, "scene_id" | "card_id">;
 const results = new Map<string, KtAttempt[]>();
+const checks = new Map<string, Promise<KtAttempt | null>>();
+const attached = new Set<string>();
+
+// 카드가 화면 밖으로 나갔다 돌아와도 지운 결과를 다시 붙이지 않는다.
+export function attachKtResults(scene: string, card: string, attempts: KtAttempt[], ids: string[],
+  apply: (ids: string[], restored: boolean) => boolean | void) {
+  for (const item of attempts) {
+    if (!item.id || !item.gen_ids?.length) continue;
+    const key = JSON.stringify([getAccountNamespace(), scene, card, item.id]);
+    if (attached.has(key)) continue;
+    const fresh = item.gen_ids.filter(id => !ids.includes(id));
+    if (fresh.length && apply(fresh, !!item.restored) === false) continue;
+    attached.add(key);
+    if (fresh.length && !item.restored) {
+      seedPending(fresh);
+      for (const id of fresh) observeStatus(id, "done");
+    }
+  }
+}
+
 const resultListeners = new Set<() => void>();
 export function subscribeKtAttempts(fn: () => void) {
   resultListeners.add(fn);
@@ -135,6 +156,7 @@ function rememberKtAttempt(link: AttemptLink, attempt: KtAttempt) {
 }
 subscribeAccountContext(() => {
   results.clear();
+  checks.clear();
   resultListeners.forEach(fn => fn());
 });
 export async function resumeKtAttempts() {
@@ -144,14 +166,37 @@ export async function resumeKtAttempts() {
     headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account },
   }).catch(() => null);
   if (!response?.ok) return;
-  const attempts: Array<AttemptLink & KtAttempt> = await response.json().catch(() => []);
+  const attempts: Array<AttemptLink & KtAttempt> = await response.json().catch(() => null);
   if (account !== getAccountNamespace() || !Array.isArray(attempts)) return;
-  for (const attempt of attempts) rememberKtAttempt(attempt, attempt);
+  for (const attempt of attempts) rememberKtAttempt(attempt, { ...attempt, restored: true });
+  return !response.headers?.get("X-KT-Retry");
+}
+
+export function watchKtAttempts() {
+  let running = false, complete = false;
+  const check = () => {
+    if (running || complete || !hubHasFeature(KT_RESULT_FEATURE)) return;
+    running = true;
+    void resumeKtAttempts().then(ok => { complete = !!ok; }).finally(() => { running = false; });
+  };
+  const visible = () => { if (!document.hidden) check(); };
+  const unsubscribe = subscribeHubFeatures(check);
+  document.addEventListener("visibilitychange", visible);
+  check();
+  return () => {
+    unsubscribe();
+    document.removeEventListener("visibilitychange", visible);
+  };
 }
 
 export async function refreshKtAttempt(scene_id: string, card_id: string, id: string) {
   const account = getAccountNamespace();
-  const attempt = await checkKt(id);
+  let pending = checks.get(id);
+  if (!pending) {
+    pending = checkKt(id).finally(() => { if (checks.get(id) === pending) checks.delete(id); });
+    checks.set(id, pending);
+  }
+  const attempt = await pending;
   if (attempt && attempt.state !== "accepted" && account === getAccountNamespace())
     rememberKtAttempt({ scene_id, card_id }, attempt);
   return attempt;

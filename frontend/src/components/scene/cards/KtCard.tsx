@@ -5,11 +5,11 @@ import ktLogo from "../../../assets/kt-logo.svg";
 import { getAccountNamespace } from "../../../lib/accountScope";
 import type { Generation, PreviewTarget, WorkspaceContext } from "../../../types";
 import { KtResultMark } from "../../KtResultMark";
-import { checkKtPreview, useKtResult } from "../../../lib/ktResult";
+import { ktPreviewLoaded, checkKtPreview, useKtResult } from "../../../lib/ktResult";
 import { thumbUrl } from "../../../lib/media";
 import { variantIds } from "../../../lib/scenes";
 import { ktModelName } from "../../../lib/sceneKt";
-import { ktAttempts, refreshKtAttempt, subscribeKtAttempts, fillKt, ktCatalogNow, loadKtCatalog, readKtImage, submitKt, subscribeKtCatalog } from "../../../lib/ktApi";
+import { attachKtResults, ktAttempts, refreshKtAttempt, subscribeKtAttempts, fillKt, ktCatalogNow, loadKtCatalog, readKtImage, submitKt, subscribeKtCatalog } from "../../../lib/ktApi";
 import { hubFeaturesKnown, hubHasFeature, KT_RESULT_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE, subscribeHubFeatures } from "../../../lib/hubFeatures";
 import {
   KT_BACKGROUNDS, KT_EXTRAS, KT_FORMATS, KT_IMAGE_ROLES,
@@ -86,7 +86,7 @@ interface KtCardProps {
   sceneId: string;
   workspace?: WorkspaceContext;
   generations?: Record<string, Generation>;
-  onResults?: (ids: string[]) => void;
+  onResults?: (ids: string[], restored: boolean) => boolean | void;
   onPreview?: (target: PreviewTarget) => void;
   onVariants?: () => void;
   onOutPortDown?: (event: React.MouseEvent, id: string) => void;
@@ -136,10 +136,10 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
   const following = run?.state === "queued" && !!run.attempt;
   useEffect(() => {
     if (!enabled || !onResults) return;
-    const fresh = [...(attempts?.flatMap(item => item.gen_ids || []) || []), ...(run?.genIds || [])]
-      .filter(id => !ids.includes(id));
-    if (fresh.length) onResults([...new Set(fresh)]);
-  }, [enabled, attempts, run, card, onResults]);
+    const done = [...(attempts ?? [])];
+    if (run?.genIds) done.push({ state: "done", id: run.attempt, gen_ids: run.genIds });
+    attachKtResults(sceneId, card.id, done, ids, onResults);
+  }, [enabled, attempts, run, sceneId, card, onResults]);
   const pending = attempts?.filter(item => item.state === "accepted" && item.id !== run?.attempt) ?? [];
   useEffect(() => {
     if (!following && !pending.length) return;
@@ -177,30 +177,31 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
     <>
       <div className="scene-card-hd scene-card-hd-float scene-node-icon-label" role="img" aria-label="KT"><SceneNodeIcon kind="kt" size={16} /></div>
       <div className="scene-card-inner scene-kt-face">
-        {asset && result.path && !["queued", "filling", "unknown", "failed", "filled"].includes(state) ? <>
+        {asset && result.path ? <>
           <img className="scene-kt-pic" src={thumbUrl(result.path, 512) || undefined} alt="KT 결과" draggable={false}
             onDoubleClick={event => {
               event.stopPropagation();
               if (generation) onPreview?.({ url: result.path || asset.file_path, type: asset.type, genId: generation.id, name: generation.prompt?.slice(0, 50) || "KT 결과" });
             }}
+            onLoad={() => ktPreviewLoaded(asset.file_path)}
             onError={() => void checkKtPreview(asset.file_path)} />
-          <div className="scene-kt-foot">{typeof shot === "string" && shot || inputs.target?.names[2] || "KT"}<small>{ktModelName(generation?.model) || inputs.model.label}</small></div>
+          {["ready", "none", "done"].includes(state) && <div className="scene-kt-foot">{typeof shot === "string" && shot || inputs.target?.names[2] || "KT"}<small>{ktModelName(generation?.model) || inputs.model.label}</small></div>}
           <KtResultMark path={asset.file_path} />
         </> : <>
-        {state === "ready" && <>
-          {thumb ? <img className="scene-kt-pic" src={thumb} alt="" draggable={false} /> : <div className="scene-kt-words">{inputs.prompt}</div>}
-          <div className="scene-kt-foot">{inputs.target?.label}<small>{inputs.model.label}</small></div>
+          {state === "ready" && <>
+            {thumb ? <img className="scene-kt-pic" src={thumb} alt="" draggable={false} /> : <div className="scene-kt-words">{inputs.prompt}</div>}
+            <div className="scene-kt-foot">{inputs.target?.label}<small>{inputs.model.label}</small></div>
+          </>}
+          {fresh && <img src={ktLogo} alt="" className="scene-genempty-logo scene-kt-logo" draggable={false} />}
+          {state === "none" && !fresh && <div className="scene-kt-state"><b>준비 안 됨</b><ul>{inputs.issues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>}
         </>}
-        {fresh && <img src={ktLogo} alt="" className="scene-genempty-logo scene-kt-logo" draggable={false} />}
-        {state === "none" && !fresh && <div className="scene-kt-state"><b>준비 안 됨</b><ul>{inputs.issues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>}
         {state === "filled" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT에 입력 끝</b><span>생성은 KT 화면에서 누름</span></div>}
         {state === "unknown" && <div className="scene-kt-state unknown"><span className="mark">?</span><b>확인 필요</b><span>접수됐는지 모름</span>{openShot(inputs)}</div>}
         {state === "queued" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT 큐에 등록됨</b><span>{run?.note ?? "KT에서 만드는 중"}</span>{openShot(inputs)}</div>}
-        {state === "done" && <div className="scene-kt-state"><span className="mark">✓</span><b>KT에서 완료</b><span>{run?.note ?? "결과는 KT 샷에서 확인"}</span>{openShot(inputs)}</div>}
-        {state === "failed" && <div className="scene-kt-state failed"><span className="mark">!</span><b>실패</b><span>{run?.note ?? "생성 요청 안 됨"}</span></div>}
+        {state === "done" && !asset && <div className="scene-kt-state"><span className="mark">✓</span><b>KT에서 완료</b><span>{run?.note ?? "결과는 KT 샷에서 확인"}</span>{openShot(inputs)}</div>}
+        {(state === "failed" || (state === "done" && asset && run?.note)) && <div className="scene-kt-state failed"><span className="mark">!</span><b>실패</b><span>{run?.note ?? "생성 요청 안 됨"}</span></div>}
         {/* 모습은 마크만(시안), 글은 설명 창과 아래 설정 칸에 */}
         {state === "filling" && <div className="scene-kt-state" title={BUSY_TIP}><img src={ktLogo} alt={BUSY_TIP.replace("\n", " · ")} className="scene-genloading-logo scene-kt-logo" draggable={false} /></div>}
-        </>}
         {enabled && ids.length > 1 && <button type="button" className="kt-result-count" title="결과 고르기"
           onMouseDown={stop} onClick={event => { stop(event); onVariants?.(); }}>{ids.length}</button>}
       </div>

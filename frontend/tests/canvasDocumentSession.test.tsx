@@ -175,3 +175,14 @@ it("연결 허용 규칙은 화면을 거치지 않은 문서 명령에도 적�
   act(() => { expect(session.commit({ type: "connectCards", pairs: [["comfy", "card"]] })).toBe(true); });
   expect(session.snapshot()?.edges.map(edge => [edge.from, edge.to])).toEqual([["comfy", "card"]]);
 });
+
+it("F3 KT results survive undo without changing the chosen version", () => {
+  show("session-a");
+  const kt: SceneCard = { id: "kt-history", kind: "kt", x: 0, y: 0 };
+  act(() => { session.commit({ type: "createNode", id: kt.id, kind: "kt", position: { x: 0, y: 0 } }); });
+  act(() => { session.commit({ type: "editCardPrompt", cardId: "card", prompt: "moved" }); });
+  act(() => { session.commit({ type: "addKtResults", cardId: kt.id, ids: ["v1", "v2"] }); });
+  act(() => { session.commit({ type: "selectCardVariant", cardId: kt.id, generationId: "v2" }); });
+  act(() => session.undo());
+  expect(readCards().find(card => card.id === kt.id)).toMatchObject({ genId: "v2", genIds: ["v1", "v2"] });
+});

@@ -44,11 +44,11 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); setHubFeatures([]); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise(done => setTimeout(done, 0)); });
-const draw = async (model = "nano_banana_3", targetId = SHOT, pictured = true) => {
-  const cards = [at("kt1", "kt", { w: 200, h: 154, ktCfg: { targetId } }), at("r1", "reference", { refs: [{ file_path: "/media/a.png", type: "image", name: "a" }] }),
+const draw = async (model = "nano_banana_3", targetId = SHOT, pictured = true, withResult = false) => {
+  const cards = [at("kt1", "kt", { w: 200, h: 154, ktCfg: { targetId }, ...(withResult && { genId: "old" }) }), at("r1", "reference", { refs: [{ file_path: "/media/a.png", type: "image", name: "a" }] }),
     at("t1", "text", { text: model === "nano_banana_3" ? "@image1 노을" : "노을" }), at("m1", "model", { modelCfg: { model, modelName: model, params: {} } as never })];
   const edges = model === "nano_banana_3" ? EDGES : EDGES.filter(edge => edge.to !== "t1" && (pictured || edge.from !== "r1"));
-  act(() => root.render(<KtCard card={cards[0]} sceneId={"submit" + scene} cardsById={new Map(cards.map(card => [card.id, card]))} edges={edges} laneDelta={() => 0} open onConfig={() => {}} />));
+  act(() => root.render(<KtCard generations={withResult ? { old: { id: "old", assets: [{ file_path: "/media/old.png", type: "image" }] } as never } : undefined} card={cards[0]} sceneId={"submit" + scene} cardsById={new Map(cards.map(card => [card.id, card]))} edges={edges} laneDelta={() => 0} open onConfig={() => {}} />));
   await settle();
 };
 const button = (name: string) => [...document.querySelectorAll("button")].find(item => item.textContent === name) as HTMLButtonElement;
@@ -195,4 +195,25 @@ it("한 번 더가 실패해도 앞서 등록한 작업은 계속 따라간다",
   attempt = () => new Response(JSON.stringify({ state: "done", id: "a-1" }));
   await tick();
   expect(host.textContent).toContain("KT에서 완료");
+});
+
+it("F8 shows the previous result under the failure reason", async () => {
+  setHubFeatures([...ALL, "kt_result_v1"]);
+  submit = async () => Response.json({ state: "failed", note: "확인용 실패" });
+  await draw("nano_banana_3", SHOT, true, true);
+  await request();
+  expect(host.textContent).toContain("확인용 실패");
+  expect(host.querySelector('img[alt="KT 결과"]')).toBeTruthy();
+});
+
+it("F8 keeps a retry failure readable after the previous attempt finished", async () => {
+  setHubFeatures([...ALL, "kt_result_v1"]);
+  await draw("nano_banana_3", SHOT, true, true);
+  await request();
+  attempt = () => Response.json({ id: "a-1", state: "done", gen_ids: ["old"] });
+  await tick();
+  submit = async () => Response.json({ state: "failed", note: "재요청 실패 이유" });
+  await request();
+  expect(host.querySelector('img[alt="KT 결과"]')).toBeTruthy();
+  expect(host.textContent).toContain("재요청 실패 이유");
 });

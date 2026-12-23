@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
@@ -29,12 +30,18 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
+class Offline(kt_window.KtFillError):
+    """이 회차에는 다른 접수 번호도 묻지 않는다."""
+
+
 def get(path: str):
     try:
         with _opener.open(kt_window.KT_ORIGIN + path, timeout=TIMEOUT_SECONDS) as answer:
             return json.loads(answer.read(MAX_BYTES))
-    except (OSError, ValueError):
+    except (urllib.error.HTTPError, ValueError):
         raise kt_window.KtFillError(UNREAD) from None
+    except OSError:
+        raise Offline(UNREAD) from None
 
 
 class _Named(BaseModel):

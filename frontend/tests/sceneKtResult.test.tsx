@@ -209,3 +209,177 @@ it.each([false, true])("submits only saved inputs and treats a failed save as no
     expect(String(request.mock.calls[1][1].body)).not.toContain(path);
   }
 });
+
+it.each(["direct", "list", "manual"])("F1 keeps the KT slot and manual mark after saving (%s)", async kind => {
+  const { reconcileCanvasReferences } = await import("../src/features/canvas/references");
+  const { reconcileRefs } = await import("../src/lib/sceneDerive");
+  setHubFeatures(["kt_result_v1"]);
+  const dest: SceneCard = { id: "next", kind: "generation", x: 10, y: 0 };
+  const list: SceneCard = { id: "list", kind: "list", x: 1, y: 1 };
+  const other = { file_path: "/media/b.jpg", type: "image" };
+  const old = { file_path: path, type: "image", source_gen_id: "two", from_card: kind !== "manual", name: "my slot" };
+  const edges = kind === "list" ? [{ ...edge, to: "list" }, { ...edge, id: "e2", from: "list" }] : [edge];
+  const saved = { two: { ...data.two, assets: [{ type: "image", file_path: "/media/kt-2.png" }] } } as typeof data;
+  const refs = reconcileCanvasReferences([old, other], dest.id, [result, list, dest], edges, saved);
+  expect(refs.map(r => r.file_path)).toEqual(["/media/kt-2.png", other.file_path]);
+  expect(!!refs[0].from_card).toBe(kind !== "manual");
+  if (kind === "manual") expect(refs[0].name).toBe("my slot");
+  const different = { ...old, file_path: "/media/kt-3.png", source_gen_id: "different", from_card: true };
+  expect(reconcileRefs([old, other], [different])).toEqual(kind === "manual" ? [old, other, different] : [other, different]);
+  const cards = [result, list, { ...dest, kind: "comfy" as const }];
+  expect(comfyMediaAssignment(dest.id, cards, edges, saved).media)
+    .toMatchObject([{ url: "/media/kt-2.png", source_gen_id: "two" }]);
+});
+
+it("F2 consumes a completed attempt once across removal and remount", async () => {
+  const { resumeKtAttempts } = await import("../src/lib/ktApi");
+  setHubFeatures(["kt_result_v1"]);
+  const item = { id: "done", scene_id: "once", card_id: "k", state: "done", gen_ids: ["one", "two"] };
+  vi.stubGlobal("fetch", async () => Response.json([item]));
+  await resumeKtAttempts();
+  const root = createRoot(document.createElement("div")), apply = vi.fn();
+  const show = (card: SceneCard) => act(() => root.render(<KtCard card={card} sceneId="once" cardsById={new Map()}
+    edges={[]} laneDelta={() => 0} open={false} onResults={apply} onConfig={() => {}} />));
+  try {
+    show({ ...result, genIds: [], genId: undefined });
+    expect(apply).toHaveBeenCalledOnce();
+    show(result);
+    act(() => root.render(null));
+    await resumeKtAttempts();
+    show({ ...result, genIds: ["two"] });
+    expect(apply).toHaveBeenCalledOnce();
+  } finally { act(() => root.unmount()); }
+});
+
+it("F4 B4 probes the original after a poster error and clears recovered errors", async () => {
+  const { KtResultMark } = await import("../src/components/KtResultMark");
+  const { checkKtPreview, resetKtResults } = await import("../src/lib/ktResult");
+  resetKtResults();
+  setHubFeatures(["kt_result_v1"]);
+  const host = document.createElement("div"), root = createRoot(host);
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ detail: "KT에 결과 없음" }, { status: 404 }))
+    .mockResolvedValue(Response.json({ ok: true }));
+  vi.stubGlobal("fetch", request);
+  act(() => root.render(<KtResultMark path={path} />));
+  try {
+    await act(async () => checkKtPreview(path));
+    expect(host.textContent).toContain("KT에 결과 없음");
+    await act(async () => checkKtPreview(path));
+    expect(host.querySelector(".kt-result-error")).toBeNull();
+    expect(request.mock.calls[0][0]).toBe(path + "?check=1");
+  } finally { act(() => root.unmount()); }
+});
+
+it("F5 KT input keeps its run when the same output moves to media", async () => {
+  const { ktFingerprint } = await import("../src/lib/sceneKt");
+  const next = { ...result, id: "next" };
+  const byId = new Map([[result.id, result], [next.id, next]]);
+  const before = resolveKtInputs(next, byId, [edge], undefined, data);
+  const after = resolveKtInputs(next, byId, [edge], undefined, { two: { ...data.two,
+    assets: [{ ...data.two.assets[0], file_path: "/media/kt-2.png" }] } });
+  expect(ktFingerprint(after)).toBe(ktFingerprint(before));
+  const ordinary = { ...before, ktImageId: undefined, image: { type: "image", file_path: "/media/plain.png", source_gen_id: "other" } };
+  expect(JSON.parse(ktFingerprint(ordinary))[2][0]).toBe("/media/plain.png");
+});
+
+it("F7 retries on feature discovery and visibility only until successful", async () => {
+  const { watchKtAttempts } = await import("../src/lib/ktApi");
+  setHubFeatures([]);
+  const request = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(Response.json([]));
+  vi.stubGlobal("fetch", request);
+  const stop = watchKtAttempts();
+  try {
+    expect(request).not.toHaveBeenCalled();
+    setHubFeatures(["kt_result_v1"]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    setHubFeatures(["kt_result_v1"]);
+    expect(request).toHaveBeenCalledTimes(2);
+  } finally { stop(); }
+});
+
+it("F9 reconnect drops only remote saving state", async () => {
+  const { ktSaveProgress, clearRemoteKtSaving, resetKtResults } = await import("../src/lib/ktResult");
+  const { KtResultMark } = await import("../src/components/KtResultMark");
+  resetKtResults();
+  setHubFeatures(["kt_result_v1"]);
+  const host = document.createElement("div"), root = createRoot(host);
+  act(() => root.render(<KtResultMark path={path} />));
+  try {
+    act(() => ktSaveProgress({ key: path.split("/").pop(), running: true }));
+    expect(host.textContent).toContain("저장하는 중");
+    act(() => clearRemoteKtSaving());
+    expect(host.textContent).not.toContain("저장하는 중");
+  } finally { act(() => root.unmount()); }
+});
+
+it("F10 coalesces overlapping checks for the same attempt", async () => {
+  const { refreshKtAttempt } = await import("../src/lib/ktApi");
+  const request = vi.fn(async () => Response.json({ id: "poll", state: "accepted" }));
+  vi.stubGlobal("fetch", request);
+  await Promise.all([refreshKtAttempt("s", "k", "poll"), refreshKtAttempt("s", "k", "poll")]);
+  expect(request).toHaveBeenCalledOnce();
+  await refreshKtAttempt("s", "k", "poll");
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("F11 auto connect does not reverse an existing KT edge", async () => {
+  const { planAutoConnections } = await import("../src/lib/sceneAutoConnect");
+  setHubFeatures(["kt_result_v1"]);
+  const cards = [{ ...result, x: 8 }, { ...result, id: "next", x: 0 }];
+  expect(planAutoConnections(cards, new Map(cards.map(c => [c.id, c])), [edge])).toEqual([]);
+});
+
+it("F13 counts a KT card and opens tag editing for its representative", async () => {
+  const { PageCard } = await import("../src/components/scene/cards/PageCard");
+  const { useSceneCardLibraryActions } = await import("../src/lib/useSceneCardLibraryActions");
+  const host = document.createElement("div"), root = createRoot(host);
+  let actions!: ReturnType<typeof useSceneCardLibraryActions>;
+  function Harness() {
+    actions = useSceneCardLibraryActions({ cardsRef: { current: [result] }, selectedRef: { current: new Set(["k"]) },
+      genDataRef: { current: data }, setGenData: vi.fn(), refreshGenerationAfter: vi.fn(), variantTargetIds: () => [], onSetTags: vi.fn() });
+    return <PageCard page={{ id: "p", name: "page", cards: [result], edges: [] } as unknown as Scene} />;
+  }
+  act(() => root.render(<Harness />));
+  try {
+    act(() => actions.onNodeTag(data.two));
+    expect(actions.tagEditCardId).toBe("k");
+    act(() => { expect(actions.editSelectedTag()).toBe(true); });
+    expect(host.querySelector('[title="Generations"] b')?.textContent).toBe("1");
+  } finally { act(() => root.unmount()); }
+});
+
+it("F13 highlights new completions once and leaves restored results quiet", async () => {
+  const { attachKtResults } = await import("../src/lib/ktApi");
+  const { isRecentlyDone, ackDone } = await import("../src/lib/sceneRecentDoneStore");
+  const item = { id: "highlight", state: "done" as const, gen_ids: ["glow1", "glow2"] };
+  attachKtResults("glow", "k", [item], [], () => true);
+  expect(item.gen_ids.every(isRecentlyDone)).toBe(true);
+  ackDone(item.gen_ids);
+  attachKtResults("glow", "k", [item, { ...item, id: "resumed", restored: true, gen_ids: ["glow3"] }], [], () => true);
+  expect(["glow1", "glow2", "glow3"].some(isRecentlyDone)).toBe(false);
+});
+
+it("F2 keeps the consumed attempt for its account when the connection is refreshed", async () => {
+  const { attachKtResults } = await import("../src/lib/ktApi");
+  const { getConnectionKey, setConnectionKey } = await import("../src/lib/accountScope");
+  const item = { id: "refresh", state: "done" as const, gen_ids: ["deleted"] };
+  const apply = vi.fn();
+  attachKtResults("refresh", "k", [item], ["deleted"], apply);
+  setConnectionKey(getConnectionKey(), true);
+  attachKtResults("refresh", "k", [item], [], apply);
+  expect(apply).not.toHaveBeenCalled();
+});
+
+it("B1 preserves text fields even when the text is a KT path", async () => {
+  const { resetKtResults, savedKtBody } = await import("../src/lib/ktResult");
+  resetKtResults();
+  setHubFeatures(["kt_result_v1"]);
+  const request = vi.fn(async () => Response.json({ file_path: "/media/saved.png" }));
+  vi.stubGlobal("fetch", request);
+  const words = { prompt: path, display_prompt: path, tags: [path], comments: [{ text: path }],
+    params: { shot_name: path, caption: path }, name: path };
+  expect(JSON.parse(await savedKtBody(JSON.stringify(words)))).toEqual(words);
+  expect(request).not.toHaveBeenCalled();
+});

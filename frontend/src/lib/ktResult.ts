@@ -25,6 +25,11 @@ export function resetKtResults() {
   changed();
 }
 
+export function clearRemoteKtSaving() {
+  remoteSaving.clear();
+  changed();
+}
+
 export function ktSaveProgress(message: { key?: string; running?: boolean; error?: string; result_url?: string | null }) {
   const path = ktResultPrefix + message.key;
   if (!isKtResult(path)) return;
@@ -90,12 +95,18 @@ async function saveRequest(path: string): Promise<{ file_path: string }> {
 }
 
 // img·video의 오류 이벤트에는 상태 코드가 없어 허브가 확인한 이유를 따로 읽는다.
+export function ktPreviewLoaded(path?: string) {
+  if (path && errors.delete(path)) changed();
+}
+
 export async function checkKtPreview(path: string) {
   if (!isKtResult(path) || saved.has(path)) return;
   const account = getAccountNamespace();
-  const response = await fetch(path + "?w=256").catch(() => null);
-  if (response?.ok || account !== getAccountNamespace()) return;
+  const response = await fetch(path + "?check=1").catch(() => null);
+  if (account !== getAccountNamespace()) return;
+  if (response?.ok) return ktPreviewLoaded(path);
   const detail = (await response?.json().catch(() => null))?.detail;
+  if (account !== getAccountNamespace() || saved.has(path)) return;
   errors.set(path, typeof detail === "string" ? detail : "KT에 연결 안 됨");
   changed();
 }
@@ -104,7 +115,7 @@ export async function checkKtPreview(path: string) {
 export async function savedKtBody(body: string) {
   if (!body.includes(ktResultPrefix)) return body;
   async function normalize(value: unknown, field = ""): Promise<unknown> {
-    if (typeof value === "string" && isKtResult(value) && !["prompt", "display_prompt", "text"].includes(field))
+    if (typeof value === "string" && isKtResult(value) && !["prompt", "display_prompt", "text", "comment", "tags", "shot_name", "caption", "name"].includes(field))
       return saveKtResult(value);
     if (Array.isArray(value)) return Promise.all(value.map(item => normalize(item, field)));
     if (value && typeof value === "object") {

@@ -12,7 +12,7 @@ import { APP_EVENTS, dispatchAppEvent } from "../lib/appEvents";
 import { ackTeamFresh } from "../lib/teamSeen";
 import type { GradeMode } from "../lib/gradeStep";
 import { KtResultMark } from "./KtResultMark";
-import { checkKtPreview, isKtResult, useKtResult } from "../lib/ktResult";
+import { checkKtPreview, ktPreviewLoaded, isKtResult, useKtResult } from "../lib/ktResult";
 import { thumbOf, thumbUrl } from "../lib/media";
 import { folderChipLabel, folderFullLabel } from "../lib/folderLabel";
 import { useClickSeparation } from "../lib/useClickSeparation";
@@ -424,6 +424,7 @@ function GenerationCardImpl({
         src={asset?.file_path}
         alt=""
         videoRef={videoRef}
+        onLoad={isKtResult(asset?.file_path) ? () => ktPreviewLoaded(asset?.file_path) : undefined}
         onError={() => isKtResult(asset?.file_path) ? void checkKtPreview(asset!.file_path) : setBroken(true)}
         fallback={
           <div

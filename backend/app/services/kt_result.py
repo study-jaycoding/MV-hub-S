@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import tempfile
 import threading
+import time
 import warnings
 from contextlib import contextmanager
 from http.client import HTTPException as HTTPError
@@ -24,9 +26,11 @@ from ..repo import asset_sync, generations
 from ..ws import manager
 from . import kt_catalog, kt_submit, kt_window, media_cache, mp4_picture, shared_connection, thumbs, release_update
 from ..repo._common import KT_RESULT_PREFIX as PREFIX
+from .update_activity import UpdateActivityBusy
 from .request_guards import require_local_machine_request
 
 INVALID = "KT 결과 파일을 확인할 수 없음"
+DB_ERROR = "KT 결과를 DB에 기록하거나 읽지 못했습니다."
 MISSING = "이 PC에서 KT 결과를 확인할 수 없음"
 OFFLINE = "KT에 연결 안 됨"
 HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
@@ -60,6 +64,19 @@ def _owner(request):
     return account, uid
 
 
+@contextmanager
+def operation():
+    try:
+        with db.pinned_share_operation():
+            yield
+    except db.DatabaseEpochChanged:
+        raise HTTPException(409, "DB가 바뀜. 새로 고쳐 주세요.") from None
+    except UpdateActivityBusy:
+        raise HTTPException(503, "프로그램 업데이트 중입니다. 잠시 후 다시 시도해 주세요.") from None
+    except sqlite3.Error:
+        raise HTTPException(503, DB_ERROR) from None
+
+
 def register(request, attempt, record):
     with active_account.transition_lock, release_update.local_write():
         account, uid = _owner(request)
@@ -81,7 +98,7 @@ def _resolve(request, key):
         row = conn.execute(
             "SELECT a.id,a.type,a.file_path,g.id gid,g.creator_uid,g.project_id FROM asset a "
             "JOIN generation g ON a.generation_id=g.id WHERE g.id=? AND g.generator='kt' "
-            "AND g.creator_uid IS ? AND g.deleted_at IS NULL", (link["id"], uid)).fetchone()
+            "AND g.deleted_at IS NULL AND " + generations.KT_OWNER, (link["id"], uid, not config.AUTH_ENABLED)).fetchone()
         if not row or not kt_submit.ID.fullmatch(link["attempt"]):
             raise HTTPException(403, MISSING)
         database = asset_sync.storage_id(conn)
@@ -108,7 +125,7 @@ def _open(remote, kind, interval=None):
             raise HTTPException(416, INVALID)
         headers["Range"] = interval
     try:
-        stream = kt_catalog._opener.open(Request(url, headers=headers), timeout=20)
+        stream = kt_catalog._opener.open(Request(url, headers=headers), timeout=kt_catalog.TIMEOUT_SECONDS)
     except StatusError as exc:
         exc.close()
         if exc.code == 404:
@@ -181,6 +198,19 @@ def _verify(path, mime):
     raise HTTPException(502, INVALID)
 
 
+def _clean_stale_downloads(directory):
+    # 강제 종료로 남은 전용 임시 파일만 정리한다. 다른 작업의 임시 폴더는 건드리지 않는다.
+    for folder in directory.glob("kt-result-????????"):
+        try:
+            if folder.is_symlink() or folder.resolve().parent != directory.resolve() or time.time() - folder.stat().st_mtime < 86400:
+                continue
+            for ext in (*_IMAGES.values(), "mp4"):
+                (folder / ("result." + ext)).unlink(missing_ok=True)
+            folder.rmdir()
+        except OSError:
+            continue
+
+
 @contextmanager
 def _download(remote, kind, *, thumbnail=False):
     limit = media_cache.THUMB_SOURCE_FILE_MAX_BYTES if thumbnail else media_cache._MAX_BYTES
@@ -189,8 +219,11 @@ def _download(remote, kind, *, thumbnail=False):
     try:
         if directory:
             config.MEDIA_DIR.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=directory) as temp:
+            _clean_stale_downloads(directory)
+        with tempfile.TemporaryDirectory(dir=directory, prefix="kt-result-") as temp:
             with _open(remote, kind) as stream:
+                if (media_cache._content_length(stream) or 0) > limit:
+                    raise HTTPException(413, INVALID)
                 mime = stream.headers.get_content_type()
                 path = Path(temp) / ("result." + _IMAGES.get(mime, "mp4"))
                 with path.open("xb") as file:
@@ -204,16 +237,32 @@ def _download(remote, kind, *, thumbnail=False):
         raise HTTPException(507, "KT 결과를 저장할 공간과 권한을 확인해 주세요.") from None
 
 
-def preview(request, key, width=None):
-    with db.pinned_share_operation():
+def preview(request, key, width=None, *, check=False):
+    with operation():
         row, source = _resolve(request, key)
+        if check:
+            if not isinstance(source, Path):
+                with _open(source, row["type"]):
+                    _owner(request)
+            return {"ok": True}
         if width:
             make = thumbs.ensure_video_poster if row["type"] == "video" else thumbs.ensure_thumb
             if isinstance(source, Path):
                 thumb = make(source, width)
             else:
-                with _download(source, row["type"], thumbnail=True) as (file, _):
-                    thumb = make(file, width)
+                thumb = thumbs.THUMB_DIR / f"kt-{key}-{width}.jpg"
+                with _locks[int(key[:2], 16) % len(_locks)]:
+                    if not thumbs._is_complete_file(thumb):
+                        row, source = _resolve(request, key)
+                        if isinstance(source, Path):
+                            thumb = make(source, width)
+                        else:
+                            with _download(source, row["type"], thumbnail=True) as (file, _):
+                                made = make(file, width)
+                                if not made:
+                                    raise HTTPException(502, INVALID)
+                                thumb.parent.mkdir(parents=True, exist_ok=True)
+                                made.replace(thumb)
             _owner(request)
             if not thumb:
                 raise HTTPException(502, INVALID)
@@ -225,6 +274,20 @@ def preview(request, key, width=None):
         return StreamingResponse(_chunks(stream, media_cache._MAX_BYTES), status_code=stream.status,
                                  media_type=stream.headers.get_content_type(),
                                  headers={**HEADERS, **headers, "Accept-Ranges": "bytes"})
+
+
+@contextmanager
+def _commit_file(file, target):
+    moved = False
+    try:
+        with db.get_connection() as conn:
+            yield conn
+            file.replace(target)
+            moved = True
+    except Exception:
+        if moved:
+            target.unlink(missing_ok=True)
+        raise
 
 
 def _save(request, key, gid):
@@ -244,7 +307,8 @@ def _save(request, key, gid):
                 with active_account.transition_lock, db.share_operation_write():
                     if _resolve(request, key) != (row, source):
                         raise HTTPException(409, MISSING)
-                    with db.get_connection() as conn:
+                    owner = row["creator_uid"] or repo.get_my_uid() or config.DEFAULT_WORKER_ID
+                    with _commit_file(file, target) as conn:
                         conn.execute("BEGIN IMMEDIATE")
                         changed = conn.execute(
                             "UPDATE asset SET file_path=?,source_url=NULL,thumbnail_path=NULL WHERE id=? AND file_path=? "
@@ -255,10 +319,9 @@ def _save(request, key, gid):
                             raise HTTPException(409, MISSING)
                         location = asset_sync.register_local(
                             conn, path=target, file_path=rel, digest=digest, size=file.stat().st_size,
-                            media_type=row["type"], owner_uid=row["creator_uid"] or config.DEFAULT_WORKER_ID,
+                            media_type=row["type"], owner_uid=owner,
                             account_key=active_account.account_key() or "")
                         conn.execute("UPDATE asset SET asset_content_id=? WHERE id=?", (location["asset_content_id"], row["id"]))
-                        file.replace(target)
             message["result_url"] = rel
             manager.notify_mutation_threadsafe(scope)
         except HTTPException as exc:
@@ -272,9 +335,9 @@ def pending(generation):
     return any((asset.get("file_path") or "").startswith(PREFIX) for asset in generation.get("assets") or [])
 
 
-def ensure_saved(request, ids):
+def ensure_saved(request, ids, failed=None):
     """사용자가 실제로 쓰는 결과만 저장한다. 호출자는 이후 새 어셋을 읽는다."""
-    with db.pinned_share_operation():
+    with operation():
         with db.get_connection() as conn:
             pending = []
             targets = list(dict.fromkeys(ids))
@@ -284,7 +347,16 @@ def ensure_saved(request, ids):
                     "SELECT generation_id,file_path FROM asset WHERE generation_id IN ("
                     + ",".join("?" * len(chunk)) + ") AND file_path LIKE ?", (*chunk, PREFIX + "%")))
         for gid, key in pending:
-            if not re.fullmatch("[0-9a-f]{64}", key):
-                raise HTTPException(409, MISSING)
-            _save(request, key, gid)
+            try:
+                if not re.fullmatch("[0-9a-f]{64}", key):
+                    raise HTTPException(409, MISSING)
+                _save(request, key, gid)
+            except sqlite3.Error:
+                if failed is None:
+                    raise
+                failed[gid] = DB_ERROR
+            except HTTPException as exc:
+                if failed is None or exc.status_code in (401, 403) or (exc.status_code == 409 and exc.detail != MISSING):
+                    raise
+                failed[gid] = str(exc.detail)
         return bool(pending)

@@ -2988,8 +2988,10 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
         # Unattributed, private legacy rows belong only to this account's local DB.
         return own or bool(generation and not generation.get("creator_uid") and not generation.get("shared"))
     pending = [gid for gid in ids if is_own(local.get(gid)) and kt_result.pending(local[gid])]
+    failed = {}
     if pending and not body.cache_only:
-        await thread(kt_result.ensure_saved, request, pending)
+        await thread(kt_result.ensure_saved, request, pending, failed if len(ids) > 1 and not strict else None)
+        pending = [gid for gid in pending if gid not in failed]
         saved = await thread(repo.get_generations_batch, pending)
         for gid in pending:
             if gid in picks:
@@ -3132,7 +3134,7 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
             allowed = bool(generation and not generation.get("deleted") and not generation.get("deleted_at"))
             files = []
             wanted = picks.get(generation_id)
-            if allowed and not (body.cache_only and kt_result.pending(generation)):
+            if allowed and generation_id not in failed and not (body.cache_only and kt_result.pending(generation)):
                 if single_original and wanted is None and sum(
                     asset.get("type") in ("image", "video", "audio") for asset in generation.get("assets") or []
                 ) > 1:

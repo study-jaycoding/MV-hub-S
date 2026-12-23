@@ -588,3 +588,23 @@ describe("클립보드·저장(lib/mediaCapture 실물)", () => {
     expect(await copyPng(Promise.resolve(png))).toBe("clipboard");
   });
 });
+
+it("F6 refuses preview download when the KT original could not be saved", async () => {
+  const { setHubFeatures } = await import("../src/lib/hubFeatures");
+  const { fetchBlob } = await import("../src/lib/download");
+  const path = "/api/app-windows/kt-results/" + "c".repeat(64);
+  const request = vi.fn(async () => Response.json({ detail: "KT에 결과 없음" }, { status: 404 }));
+  setHubFeatures(["kt_result_v1"]);
+  vi.stubGlobal("fetch", request);
+  vi.mocked(fetchBlob).mockClear();
+  const failed = vi.fn();
+  capture.saveBlobAs.mockImplementationOnce(async blob => { await blob.catch(failed); return "failed" as never; });
+  try {
+    await show({ ...IMAGE, url: path });
+    rightClick({ ctrlKey: true, shiftKey: true });
+    await settle();
+    expect(request).toHaveBeenCalledWith(path + "/save", expect.anything());
+    expect(fetchBlob).not.toHaveBeenCalled();
+    expect(failed).toHaveBeenCalledOnce();
+  } finally { setHubFeatures([]); }
+});

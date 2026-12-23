@@ -207,7 +207,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     const clickedCard = cardsById.get(cardId);
     const locked = immovableSceneCardIds(current.cardsRef.current, current.groupsRef.current);
     if (!clickedCard || locked.has(cardId)) return;
-    if (clickedCard.kind === "generation" || clickedCard.kind === "comfy") {
+    if (clickedCard.kind === "generation" || clickedCard.kind === "comfy" || clickedCard.kind === "kt") {
       ackDone(variantIds(clickedCard));
     }
 

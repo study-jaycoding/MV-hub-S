@@ -257,7 +257,7 @@ import { TextCard } from "./cards/TextCard";
 import { SetCard } from "./cards/SetCard";
 import { ListCard, InputCount } from "./cards/ListCard";
 import { RenderCard, RenderBar } from "./cards/RenderCard";
-import { GenerationCard } from "./cards/GenerationCard";
+import { GenerationCard, ResultTagEditor } from "./cards/GenerationCard";
 import { useGenerationViewsSynced } from "../../lib/useGenerationViewsSynced";
 import { ComfyCard } from "./cards/ComfyCard";
 import { ModelCard } from "./cards/ModelCard";
@@ -3717,7 +3717,7 @@ export function SceneBoard({
       onPreview: (cards, groups) => {
         paintMarqueePreview(cards, groups);
         const rank = (card: SceneCard) => spot?.hit.has(card.id) ? 3 : cards?.has(card.id) ? 2
-          : (card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone) ? 1 : 0;
+          : (card.kind === "generation" || card.kind === "comfy" || card.kind === "kt") && variantIds(card).some(isRecentlyDone) ? 1 : 0;
         // 네 층의 안정 정렬은 한 번 분류로 충분하다. 비교마다 생성물 빛남을 다시 확인하지 않는다.
         const layers: string[][] = [[], [], [], []];
         if (cards) for (const card of visibleCards) layers[rank(card)].push(card.id);
@@ -4691,7 +4691,7 @@ export function SceneBoard({
     return new Map((gpuFlag ? gpuAppearance.cards : []).filter(card => card.kind === "page").map(card => {
       const page = card.pageId && entryOf(pages, scene.id, card.pageId)?.id === card.id ? pages.find(item => item.id === card.pageId) : undefined;
       return [card.id, { page, childCount: card.pageId ? childrenOf(pages, card.pageId).length : 0, nodeCount: page?.cards.length ?? 0,
-        generationCount: page?.cards.filter(card => card.kind === "generation" || card.kind === "comfy").length ?? 0,
+        generationCount: page?.cards.filter(card => card.kind === "generation" || card.kind === "comfy" || card.kind === "kt").length ?? 0,
         preview: page ? buildSceneNodePreview(page.cards, page.edges) : null }];
     }));
   }, [gpuFlag, gpuAppearance, pageScenes, scene]);
@@ -4904,7 +4904,7 @@ export function SceneBoard({
         listKinds.set(card.id, li.kind);
         if (li.referenceCardIds.some((rid) => { const item = cardsById.get(rid); return item?.kind === "reference" && missingHere(item.refs); })) offServer.add(card.id);
       }
-      if ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone)) glow.add(card.id);
+      if ((card.kind === "generation" || card.kind === "comfy" || card.kind === "kt") && variantIds(card).some(isRecentlyDone)) glow.add(card.id);
     }
     // 쌓임 = DOM 순서, 다만 방금 생성(z 4)·고름(z 5)·스포트라이트로 떠오른 카드(z 6)는 위로(scene.css)
     const rank = (c: SceneCard) => (spot?.hit.has(c.id) ? 3 : selected.has(c.id) ? 2 : glow.has(c.id) ? 1 : 0);
@@ -5173,7 +5173,7 @@ export function SceneBoard({
       const scale = box.w / width, ports = unifiedPorts(display, box, scale, PORT_GAP, laneDelta, card.comfyCfg ? displayMetadata(card.comfyCfg.content) : undefined);
       const result = unifiedCardBox(box, { scale, ports, selected: picked,
         shadow: !["head", "stroke"].includes(card.kind),
-        glow: (card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone),
+        glow: (card.kind === "generation" || card.kind === "comfy" || card.kind === "kt") && variantIds(card).some(isRecentlyDone),
         fragments: parts.map(part => ({ ...part, x: part.x + box.x - (original?.x ?? box.x), y: part.y + box.y - (original?.y ?? box.y) })) });
       // 카드 밖의 포트·표 손잡이도 몸통 공간 색인으로 찾을 수 있도록 검색 여백을 미리 계산한다.
       let reach = 4 * scale;
@@ -5447,6 +5447,16 @@ export function SceneBoard({
           const autoSize = isAutoSize(card); // head = 폭·높이 모두 자동(글씨에 맞춰 박스가 줄고 늘어남)
           const isGen = card.kind === "generation";
           const g = (isGen && card.genId ? generationForCard(card, ownEntry(genData, card.genId)) : null) ?? null; // 바인딩된 실제 생성물
+          const tagGeneration = card.kind === "kt" && card.genId ? ownEntry(genData, card.genId) : g;
+          const tagEdit = {
+            active: card.id === tagEditCardId && (!tagEditNodeGenId || tagEditNodeGenId === tagGeneration?.id) && !!onSetTags,
+            hasAutoTags: !!onSetAutoTags,
+            autoTagOptions: autoTagOptions ?? NO_TAG_OPTIONS,
+            applyCardTags: cardFns.applyCardTags,
+            applyCardAutoTags: cardFns.applyCardAutoTags,
+            applyCardWorkspace: onWorkspaceCommand ? cardFns.applyCardWorkspace : undefined, // 있을 때만 — 카드가 '있나'를 본다
+            close: cardFns.closeTagEdit,
+          };
           const showNode = !!g && String(g.status) === "done"; // 완료 → 히스토리 카드로 표시
           // 빨간 테두리 = 서버 원본과 연결 안 됨 — 서버 어디에도 없음·판정 보류(Jay 2026-09-30: 후보 여럿·사본도 빨강).
           //  '이 PC 에만'(가진 사람)은 오른쪽 위 마크만(Jay 2026-09-29, 09-30 유지), 판정 못 끝냄(incomplete)은 빨강 아님.
@@ -5490,7 +5500,7 @@ export function SceneBoard({
                 "scene-card " +
                 kindCls +
                 (sel ? " sel" : "") +
-                ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone) ? " glow" : "") + // 방금 생성됨 — 라임 glow(클릭 시 해제, comfy 완료도 포함 #1b)
+                ((card.kind === "generation" || card.kind === "comfy" || card.kind === "kt") && variantIds(card).some(isRecentlyDone) ? " glow" : "") + // 방금 생성됨 — 라임 glow(클릭 시 해제, comfy 완료도 포함 #1b)
                 (editTextId === card.id ? " editing" : "") + // 편집 중 — head 이중 외곽선 방지 등
                 (showNode ? " has-node" : "") + // 완료 결과가 있으면 히스토리 노드가 카드 뼈대를 대체
                 spotCls(card.id) // 필터 스포트라이트 — 맞는 생성 카드는 떠오르고 나머지는 흐림
@@ -5734,14 +5744,16 @@ export function SceneBoard({
                   flushPending={cardFns.flushPending}
                 />
               ) : card.kind === "kt" ? (
-                <KtCard card={card} sceneId={cardsSceneId} cardsById={cardsById} edges={edges} laneDelta={laneDelta}
-                  workspace={workspaceContext} generations={genData} onPreview={getNodePreview(card.id)}
-                  onOutPortDown={cardFns.onOutPortDown} onVariants={() => setCardMenu(card.id)}
-                  onResults={showObjectToolbar ? ids => {
-                    if (cardsSceneIdRef.current === cardsSceneId) commitDocument({ type: "addKtResults", cardId: card.id, ids });
-                  } : undefined}
-                  open={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0}
-                  onConfig={(cardId, patch) => { commitDocument({ type: "editKtConfig", cardId, patch }); }} />
+                <>
+                  <KtCard card={card} sceneId={cardsSceneId} cardsById={cardsById} edges={edges} laneDelta={laneDelta}
+                    workspace={workspaceContext} generations={genData} onPreview={getNodePreview(card.id)}
+                    onOutPortDown={cardFns.onOutPortDown} onVariants={() => setCardMenu(card.id)}
+                    onResults={showObjectToolbar ? (ids, restored) => cardsSceneIdRef.current === cardsSceneId
+                      && commitDocument({ type: "addKtResults", cardId: card.id, ids, restored }) : undefined}
+                    open={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0}
+                    onConfig={(cardId, patch) => { commitDocument({ type: "editKtConfig", cardId, patch }); }} />
+                  {tagGeneration && tagEdit.active && <ResultTagEditor g={tagGeneration} tagEdit={tagEdit} />}
+                </>
               ) : card.kind === "stroke" ? (
                 <StrokeCard card={inner} />
               ) : card.kind === "page" ? (
@@ -5812,15 +5824,7 @@ export function SceneBoard({
                     onOutPortDown: cardFns.onOutPortDown,
                     onResizeDown,
                   }}
-                  tagEdit={{
-                    active: card.id === tagEditCardId && (!tagEditNodeGenId || tagEditNodeGenId === g?.id) && !!onSetTags,
-                    hasAutoTags: !!onSetAutoTags,
-                    autoTagOptions: autoTagOptions ?? NO_TAG_OPTIONS,
-                    applyCardTags: cardFns.applyCardTags,
-                    applyCardAutoTags: cardFns.applyCardAutoTags,
-                    applyCardWorkspace: onWorkspaceCommand ? cardFns.applyCardWorkspace : undefined, // 있을 때만 — 카드가 '있나'를 본다
-                    close: cardFns.closeTagEdit,
-                  }}
+                  tagEdit={tagEdit}
                 />
               )}
             </div>

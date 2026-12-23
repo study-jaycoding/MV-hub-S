@@ -1,4 +1,4 @@
-import { ktSaveProgress } from "./ktResult";
+import { clearRemoteKtSaving, ktSaveProgress } from "./ktResult";
 import { signalSceneWriter } from "./sceneWriter";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
@@ -322,6 +322,7 @@ export function useGenerationProgress({
       () => {
         dispatchAppEvent(APP_EVENTS.editHistoryChanged);
         dispatchAppEvent(APP_EVENTS.assetSyncWake);
+        clearRemoteKtSaving();
         reconnectCatchUp = true;
         queueSynced(undefined);
         if (badgePoll) dispatchAppEvent(APP_EVENTS.teamCommentsChanged, { reconnect: true });

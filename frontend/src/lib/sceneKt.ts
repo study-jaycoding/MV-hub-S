@@ -146,6 +146,7 @@ export interface KtInputs {
   /** id 가 빈 글자 = Model 을 잇지 않았거나(label 도 빈 글자) KT 에 없는 모델. label 은 이은 Model 의 이름이다(다른 모델로 바꿔 보이지 않는다) */
   model: { id: string; label: string };
   image: SceneRef | null;
+  ktImageId?: string;
   imageRole: KtRole;
   /** 이 모델에서 고를 수 있는 값. thinking = 생각 수준이 있는 모델 */
   choices: { ratios: readonly string[]; resolutions: readonly string[]; seconds: readonly [number, number]; roles: readonly KtRole[]; thinking: boolean };
@@ -310,6 +311,7 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
     target, kind: image ? "image" : "video",
     model: !mapped ? { id: "", label: models.length ? linked?.modelName || linked?.model || "없음" : "" } : { id: modelId, label: nano && !references.length ? spec.label + " · 글만" : spec.label },
     choices: { ratios, resolutions, seconds: spec.seconds, roles: spec.roles, thinking: nano },
+    ...(refs.length === 1 && references[0]?.kind === "kt" && { ktImageId: refs[0].source_gen_id ?? undefined }),
     image: refs.length === 1 ? refs[0] : null, imageRole, prompt, ratio, duration, resolution, format, background,
     extras, given,
     issues, ignored: Object.keys(params).filter(name => !(image ? IMAGE_PARAMS : VIDEO_PARAMS).includes(name) && !keys.some(key => KT_EXTRAS[key].params?.includes(name))),
@@ -321,7 +323,7 @@ export const ktChosen = ({ extras }: KtInputs) => (Object.entries(extras) as [Kt
 /** 보낼 값의 지문 — 이 값이 달라지면 앞 실행의 상태는 지금 입력의 것이 아니다. */
 export function ktFingerprint(inputs: KtInputs): string {
   const { target, kind, model, image, imageRole, prompt, ratio, duration, resolution, format, background } = inputs, chosen = ktChosen(inputs);
-  return JSON.stringify([target?.id, model.id, image && [image.file_path, image.content_sha, imageRole], prompt, ratio, resolution, ...(kind === "image" ? [format, background] : [duration]),
+  return JSON.stringify([target?.id, model.id, image && [inputs.ktImageId ?? image.file_path, image.content_sha, imageRole], prompt, ratio, resolution, ...(kind === "image" ? [format, background] : [duration]),
     ...(chosen.length ? [chosen] : [])]);
 }
 
@@ -330,7 +332,7 @@ export type KtRunState = "filling" | "filled" | "queued" | "done" | "unknown" | 
 /** note = 실패한 까닭 한 줄. attempt = KT 큐에 등록한 기록 번호(허브). kept = 다른 일을 하는 동안 지켜 둔 등록 상태 */
 export interface KtRun { genIds?: string[]; state: KtRunState; note?: string; attempt?: string; kept?: KtRun }
 /** 허브가 알려 주는 등록 상태. existing = 이번에 누르지 않은 앞 기록 */
-export interface KtAttempt { gen_ids?: string[]; state: "accepted" | "done" | "failed" | "unknown"; id?: string; note?: string; existing?: boolean }
+export interface KtAttempt { restored?: boolean; gen_ids?: string[]; state: "accepted" | "done" | "failed" | "unknown"; id?: string; note?: string; existing?: boolean }
 // 카드마다 보낸 값(지문)별로 기억한다 — 다른 값을 보낸 뒤 되돌아와도 "접수 모름"인 값을 다시 보내지 않게.
 const runs = new Map<string, Map<string, KtRun>>();
 const listeners = new Set<() => void>();

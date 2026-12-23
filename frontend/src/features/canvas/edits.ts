@@ -30,7 +30,7 @@ export type CanvasEditCommand =
   | { type: "editNodeText"; cardId: string; text: string }
   | { type: "editSetTags"; cardId: string; tagsText: string }
   | { type: "setSetFolder"; cardId: string; folder?: SceneSetFolder }
-  | { type: "addKtResults"; cardId: string; ids: string[] }
+  | { type: "addKtResults"; cardId: string; ids: string[]; restored?: boolean }
   | { type: "editKtConfig"; cardId: string; patch: SceneKtCfg }
   | { type: "setNodeColor"; cardId: string; color: string }
   | { type: "setNodeFontSize"; cardId: string; fontSize: number }
@@ -191,7 +191,7 @@ export function applyCanvasEdit(
       const ids = variantIds(card);
       const added = command.ids.filter(id => !ids.includes(id));
       if (!added.length) return null;
-      patchCard(card.id, item => ({ ...item, genIds: [...new Set([...ids, ...added])], genId: added[0] }));
+      patchCard(card.id, item => ({ ...item, genIds: [...new Set([...ids, ...added])], genId: command.restored && item.genId ? item.genId : added[0] }));
       policy = "derived"; break;
     }
     case "editKtConfig": {
