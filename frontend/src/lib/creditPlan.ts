@@ -234,6 +234,9 @@ export interface CreditPlanSettings {
 }
 
 export const supportsTopupUse = (settings: Pick<CreditPlanSettings, "topup_use_version"> | null | undefined) => (settings?.topup_use_version ?? 0) >= 2;
+/** 용도를 모르는 서버(버전 2 미만)가 준 use 는 읽는 자리에서 버린다 — 화면마다 버전을 묻지 않아도 새지 않는다 */
+export const withKnownUse = <T extends Pick<CreditPlanSettings, "topup_use_version" | "topups">>(settings: T): T => (supportsTopupUse(settings)
+  ? settings : { ...settings, topups: settings.topups.map(({ use: _use, ...item }) => item) });
 /** 이 그룹의 방식·한도·기간을 바꾸면 끝나 버릴 추가 크레딧이 지금 적용 중인가 */
 export const hasActiveBoost = (settings: CreditPlanSettings | null | undefined, groupId: string) => Boolean(settings
   && (settings.members.some((member) => member.group_id === groupId && member.quota_boost)
@@ -508,7 +511,7 @@ export interface DraftTopup {
   sent?: Pick<CreditTopup, "day" | "credits" | "note" | "use"> & { revision: number }; // 보냈지만 답을 못 받은 값과 그때의 판 — 저장됐다면 그 뒤 남이 바꿨거나 지웠는지 견준다
   seen?: boolean; // 새로 넣은 이 기록이 저장된 것을 다시 읽어 확인했다 — 없어졌으면 남이 지운 것이다
   withUse?: boolean; // 용도를 아는 서버에서 시작한 입력인가 — 도중에 서버가 바뀌면 보내지 않는다
-  origin?: CreditTopup; // 고치기 시작할 때 저장돼 있던 기록 — 그사이 지워졌거나 바뀌었는지 저장할 때 본다
+  origin?: CreditTopup; // 사람이 마지막으로 확인한 저장된 기록(고치기 시작할 때, 또는 바뀐 값을 확인 창에서 받아들인 때) — 그사이 지워졌거나 금액·대상·적용 인원이 바뀌었는지 저장할 때 본다
 }
 
 /** 용도 ↔ 고르는 칸의 값: workspace · group:<id> · member:<email> */
@@ -523,6 +526,11 @@ export function topupUseFromKey(key: string): TopupUse {
 /** 저장된 충전 한 건의 내용 — 확인할 때 본 것과 보낼 때의 것이 같은지 견준다. */
 export const topupRowKey = (item: Pick<CreditTopup, "day" | "credits" | "note" | "use"> | undefined) =>
   item ? JSON.stringify([item.day, item.credits, item.note || "", topupUseKey(item.use)]) : "";
+/** 고른 대상에게 지금 더하면 적용될 건수 — 저장된 기록의 active_count 와 같은 셈(함께 쓰는 한도·한 사람은 1) */
+export function topupActiveCount(settings: CreditPlanSettings, use: TopupUse): number {
+  const group = use.kind === "group" ? settings.groups.find((item) => item.id === use.group_id) : undefined;
+  return group && !isSharedLimit(group) ? group.topup_recipients ?? 0 : 1;
+}
 /** 고른 대상에게 지금 더하면 달라지는 조건(방식·기간·인원·그 사람의 할당). */
 export function topupTargetKey(settings: CreditPlanSettings, use: TopupUse): string {
   const member = use.kind === "member" ? settings.members.find((item) => item.email === use.email) : undefined;

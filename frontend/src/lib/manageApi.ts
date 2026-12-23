@@ -11,6 +11,7 @@ import type {
 } from "../components/manage/types";
 import { withKstDerived } from "../components/manage/personalWork";
 import type { WorkspaceOption } from "../types";
+import { withKnownUse } from "./creditPlan";
 import type { CreditPlanSaveBody, CreditPlanSettings, CreditPlanView, MyModelPolicy, TopupSaveBody } from "./creditPlan";
 import type { MemberTableData } from "./memberTable";
 import type { ConsoleOverview, HfSyncBody, HfSyncResult } from "./workspaceConsole";
@@ -67,18 +68,18 @@ export const manageApi = {
   creditPlan: (workspaceId: string) =>
     jsonFetch<CreditPlanView>(withQuery("/api/manage/credit-plan", { workspace_id: workspaceId })),
   creditPlanSettings: (workspaceId: string) =>
-    jsonFetch<CreditPlanSettings>(`/api/manage/credit-plan/${pathPart(workspaceId)}/settings`),
+    jsonFetch<CreditPlanSettings>(`/api/manage/credit-plan/${pathPart(workspaceId)}/settings`).then(withKnownUse),
   saveCreditPlan: (workspaceId: string, body: CreditPlanSaveBody) =>
     jsonFetch<CreditPlanSettings>(`/api/manage/credit-plan/${pathPart(workspaceId)}`, {
       method: "PUT",
       body: jsonBody(body),
-    }),
+    }).then(withKnownUse),
   // 추가 크레딧 한 건(용도 포함) — 구서버는 404. settings 의 topup_use_version 이 있을 때만 부른다.
   saveTopup: (workspaceId: string, body: TopupSaveBody) =>
     jsonFetch<CreditPlanSettings>(`/api/manage/credit-plan/${pathPart(workspaceId)}/topups`, {
       method: "POST",
       body: jsonBody(body),
-    }),
+    }).then(withKnownUse),
   // 워크스페이스 콘솔(서브스페이스 — 대시보드의 워크스페이스 판) — 메인·서브 표식과 조율 개요. 구서버는 404.
   consoleOverview: () => jsonFetch<ConsoleOverview>("/api/manage/console/overview"),
   syncHfRoster: (workspaceId: string, body: HfSyncBody) =>
@@ -108,7 +109,8 @@ export const manageApi = {
   // 본인 그룹이 쓸 수 있는 모델(생성 창·캔버스 모델 노드가 모델 목록을 거를 때) — 매니저도 본인 이메일 기준. 구서버는 404.
   // 관리 표 — 계정 한 줄에 등급·그룹·프로젝트 참여·보고된 사실(서버 조인). 구서버는 404.
   memberTable: (workspaceId?: string) =>
-    jsonFetch<MemberTableData>(withQuery("/api/manage/member-table", { workspace_id: workspaceId })),
+    jsonFetch<MemberTableData>(withQuery("/api/manage/member-table", { workspace_id: workspaceId }))
+      .then((table) => (table.credit ? { ...table, credit: withKnownUse(table.credit) } : table)),
   creditPlanMyModels: (workspaceId: string) =>
     jsonFetch<MyModelPolicy>(withQuery("/api/manage/credit-plan/my-models", { workspace_id: workspaceId })),
   // 작업의 파생 기간은 컷에서 한국 날짜로 다시 센다(withKstDerived — 옛 서버의 UTC 날짜를 쓰지 않는다).

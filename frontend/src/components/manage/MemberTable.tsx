@@ -26,6 +26,7 @@ import {
   TOPUP_DAY_OPTIONS,
   todayLocal,
   supportsTopupUse,
+  topupActiveCount,
   topupEndDay,
   topupRowKey,
   topupTargetKey,
@@ -1002,8 +1003,17 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       // 답을 못 받은 저장이 들어갔다가 지워졌는지 알 수 없다 — 판이 그대로면 들어가지 않은 것이라 묻지 않는다
       if (!now && !pending.origin && !pending.seen && pending.sent && source.plan.revision !== pending.sent.revision
         && !window.confirm("앞서 저장한 결과를 확인하지 못했습니다. 저장된 것을 다른 사람이 지웠을 수 있습니다.\n기록에 없는 것이 맞으면 새로 넣을까요?")) return;
-      if (now && !same(pending.origin ?? pending.sent ?? mine) && !same(mine)
-        && !window.confirm(`이 추가 크레딧을 다른 사람이 먼저 바꿨습니다.\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}${savedFor ? ` · ${savedFor}` : ""}\n내가 입력한 값으로 저장할까요?`)) return;
+      // 기준은 사람이 마지막으로 확인한 기록(origin) — 내가 보낸 값(sent)이 들어간 것은 남이 바꾼 것이 아니다
+      const rowSame = [pending.origin, pending.sent].some((item) => item && same(item));
+      const seenUse = pending.origin?.use && pending.origin.use.kind !== "workspace" ? pending.origin.use : null;
+      const active = savedFor ? now?.use?.active_count ?? 0 : 0;
+      const activeSame = !savedFor || active === (seenUse ? seenUse.active_count ?? 0 : topupActiveCount(topupSourceRef.current ?? source, mine.use));
+      if (now && !same(mine) && !(rowSame && activeSame)) {
+        const applied = !savedFor ? "" : !active ? " · 적용 끝남" : now.use?.shared ? " · 함께 쓰는 한도에 적용 중" : ` · ${active}명 적용 중`;
+        if (!window.confirm(`${rowSame ? "이 추가 크레딧을 적용받는 인원이 그사이 바뀌었습니다." : "이 추가 크레딧을 다른 사람이 먼저 바꿨습니다."}\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}${savedFor ? ` · ${savedFor}` : ""}${applied}\n내가 입력한 값으로 저장할까요?`)) return;
+        pending.origin = now;
+        setTopup((current) => (current?.id === pending.id ? { ...current, origin: now } : current));
+      }
       const { kind, group_id: groupId, email } = mine.use;
       // 고른 대상이 목록에서 사라지면 칸은 다른 이름을 보인다 — 보이지 않는 대상으로 보내지 않는다
       if (kind !== "workspace" && topupUseKey(now?.use) === "workspace"

@@ -2,7 +2,7 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useEffect, useRef, useState } from "react";
 import { HttpError } from "../../lib/http";
 import { manageApi } from "../../lib/manageApi";
-import type { CreditPlanSaveBody, CreditPlanSettings } from "../../lib/creditPlan";
+import { withKnownUse, type CreditPlanSaveBody, type CreditPlanSettings } from "../../lib/creditPlan";
 import { editFieldLabel, editValueLabel, mergeCreditPlan, mergePlanning, type EditChange, type EditMerge, type MergeChoices } from "../../lib/creditPlanMerge";
 import type { Planning } from "./types";
 
@@ -124,7 +124,7 @@ export function useManageEditConflict() {
     active: !!prompt,
     saveCredit: (workspaceId: string, baseline: CreditPlanSettings, body: CreditPlanSaveBody) => save(baseline, { ...body, revision: baseline.plan.revision }, (value) => manageApi.saveCreditPlan(workspaceId, value), mergeCreditPlan, (latest, revision) => {
       if (latest.workspace_id !== workspaceId || !latest.plan || !Array.isArray(latest.groups) || !Array.isArray(latest.members) || !Array.isArray(latest.topups)) throw new Error("충돌 응답의 워크스페이스 설정을 확인할 수 없습니다. 입력은 유지됩니다.");
-      return { ...latest, plan: { ...latest.plan, revision } };
+      return withKnownUse({ ...latest, plan: { ...latest.plan, revision } });
     }),
     savePlanning: (projectId: string, baseline: Planning, body: Planning) => save(baseline, { ...body, revision: baseline.revision ?? 0 }, (value) => manageApi.setPlanning(projectId, value), mergePlanning, (latest, revision) => {
       if (latest.project_id && latest.project_id !== projectId || "plan" in latest) throw new Error("충돌 응답의 프로젝트를 확인할 수 없습니다. 입력은 유지됩니다.");

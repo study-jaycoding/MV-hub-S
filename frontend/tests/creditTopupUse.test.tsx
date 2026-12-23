@@ -649,3 +649,86 @@ it.each([
   expect(mocks.saveTopup).not.toHaveBeenCalled();
   expect(alertText()).toContain("저장하는 사이 내용이 바뀌었습니다");
 });
+
+const active = (count: number, extra: Partial<CreditTopup> = {}): CreditTopup => ({ ...shared, ...extra, use: { ...shared.use!, active_count: count } });
+
+it("고치는 사이 적용 인원이 바뀌면 저장을 누를 때 지금 인원을 보이고 묻는다", async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  mocks.saveTopup.mockRejectedValue(new HttpError(503, "fail"));
+  await open(settings(3, [shared]));
+  await edit();
+  await type("추가 크레딧", "2000");
+  await reload(table(settings(4, [active(2)])));
+  await click(button("저장"));
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/인원.*바뀌었습니다[^]*2명/));
+  expect(mocks.saveTopup).not.toHaveBeenCalled();
+  confirm.mockReturnValue(true);
+  await click(button("저장"));
+  await click(button("저장")); // 이미 확인한 인원이면 실패 뒤 다시 묻지 않는다
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(mocks.saveTopup).toHaveBeenCalledTimes(2);
+  await reload(table(settings(5, [active(1)])));
+  await click(button("저장"));
+  expect(confirm).toHaveBeenCalledTimes(3);
+});
+
+it("새로 넣고 답이 끊긴 사이 적용 인원이 바뀌었어도 묻는다", async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  mocks.saveTopup.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await open(settings(3));
+  await draftFor("group:g1");
+  mocks.memberTable.mockImplementation(async () => table(settings(5, [active(2, { id: mocks.saveTopup.mock.calls[0][1].id, day: TODAY, note: null })])));
+  await click(button("저장"));
+  await type("추가 크레딧", "2000");
+  await click(button("저장"));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("2명"));
+  expect(mocks.saveTopup).toHaveBeenCalledTimes(1);
+});
+
+it("다른 저장을 기다리다 적용 인원이 바뀌어 멈췄으면, 다시 누를 때도 묻는다", async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  await open(settings(3, [shared]));
+  await edit();
+  await type("추가 크레딧", "2000");
+  let finish!: (value: CreditPlanSettings) => void;
+  mocks.saveCreditPlan.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  const assign = host.querySelector<HTMLSelectElement>('table[aria-label="개인별 크레딧 사용량"] tbody tr:first-child select')!;
+  await act(async () => { assign.value = ""; assign.dispatchEvent(new Event("change", { bubbles: true })); });
+  await click(button("저장"));
+  const after = settings(4, [active(2)]);
+  mocks.memberTable.mockResolvedValue(table(after));
+  await act(async () => { finish(after); });
+  await settle(); await settle();
+  expect(alertText()).toContain("저장하는 사이 내용이 바뀌었습니다");
+  await click(button("저장"));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("2명"));
+  expect(mocks.saveTopup).not.toHaveBeenCalled();
+});
+
+it("새로 넣을 때 고른 그룹의 받을 인원만 바뀌어도 다시 확인하게 한다", async () => {
+  await open(settings(3));
+  await draftFor("group:g1");
+  const fewer = settings(4);
+  fewer.groups[0] = { ...fewer.groups[0], topup_recipients: 2 };
+  await reload(table(fewer));
+  await click(button("저장"));
+  expect(alertText()).toContain("그사이 바뀌었습니다");
+  expect(mocks.saveTopup).not.toHaveBeenCalled();
+});
+
+it.each(["한도 방식", "그룹 삭제"])("그룹 편집(%s)도 연 때의 적용 인원을 기준으로 본다", (kind) => {
+  const boosted = (revision: number, names: string[]) => {
+    const value = settings(revision, [active(names.length)]);
+    value.members = value.members.map((m) => (names.includes(m.name) ? member(m.name, "g1", 5000, 1000) : m));
+    return value;
+  };
+  const base = boosted(1, ["a", "b", "c"]);
+  const body = groupTermsBody(base, "g1", 5000, "month", kind === "한도 방식" ? "group" : undefined);
+  if (kind === "그룹 삭제") body.groups = body.groups!.slice(1);
+  const asks = (latest: CreditPlanSettings) => mergeCreditPlan(base, body, latest).changes.some((change) => change.conflict);
+  expect(asks(boosted(2, ["a", "b"]))).toBe(true);
+  expect(asks(boosted(2, ["a", "b", "c"]))).toBe(false);
+});
