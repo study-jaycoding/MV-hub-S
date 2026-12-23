@@ -53,6 +53,8 @@ it("프로젝트가 여럿이면 프로젝트별, 고르면 그 폴더별·많�
   expect(brief(picked, "a")).toEqual([["EP1", 10]]);
   expect(memberFolderView(data(workers, rows), { project: "gone", folder: "EP1" })).toEqual(all);
   expect(memberFolderView(data(workers), ALL)).toBeNull();
+  const onlyQ = [line("a", "q", "EP1", 1), line("b", "q", "EP2", 2)];
+  expect(memberFolderView(data(workers, onlyQ), { project: "p", folder: "EP1" })!.folder).toBe(""); // p 에서 고른 EP1 이 q 로 옮겨 가지 않는다
 });
 
 it("정보 창 — 일곱까지 모두, 여덟부터 여섯 줄 + 그 외, 작은 조각에 올리면 마지막 줄이 그 조각", () => {
@@ -62,6 +64,8 @@ it("정보 창 — 일곱까지 모두, 여덟부터 여섯 줄 + 그 외, 작�
     [["EP7", 8], ["EP6", 7], ["EP5", 6], ["EP4", 5], ["EP3", 4], ["EP2", 3], ["그 외 2개", 3]]);
   expect(folderCardLines(parts(8), "=0").at(-1)!.name).toBe("EP0");
   expect(folderCardLines(parts(8), "=7").at(-1)!.name).toBe("그 외 2개");
+  const refund = { key: "=r", name: "환불", value: -5, color: "red" }; // 막대에 없으니 묶으면 볼 길이 없다
+  expect(folderCardLines([refund, ...parts(8)], null).slice(-2).map((part) => part.name)).toEqual(["그 외 2개", "환불"]);
 });
 
 let root: Root, host: HTMLDivElement;
@@ -99,7 +103,7 @@ it("표 — 막대에 올리면 어디에 얼마, 조각에 올리면 그 줄만
   expect(select("프로젝트")).toBeNull();
   expect([...select("폴더")!.options].map((item) => item.textContent)).toEqual(["전체 폴더", "EP2", "EP10"]);
   const bar = host.querySelector<HTMLElement>(".uv-members .uv-split")!;
-  expect([...bar.querySelectorAll("u")].map((item) => item.style.flexGrow)).toEqual(["39", "10", "3", "2"]);
+  expect([...bar.querySelectorAll("u")].map((item) => Math.round(Number(item.style.flexGrow) * 0.54))).toEqual([39, 10, 3, 2]);
   await act(async () => { bar.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
   expect(document.querySelector(".uv-tip-value")!.textContent).toBe("54 크레딧");
   expect(card().map((item) => item.textContent)).toEqual(["EP23972.2%", "EP101018.5%", "폴더 없음35.6%", "프로젝트 없음23.7%"]);
@@ -120,6 +124,15 @@ it("표 — 막대에 올리면 어디에 얼마, 조각에 올리면 그 줄만
   expect(host.querySelector(".uv-members .usage-hover-metric:not(.no-detail)")).toBeNull(); // 폴더 안의 모델별 값은 모른다
   await render("z");
   expect(select("폴더")!.value).toBe(""); // 워크스페이스를 바꾸면 이름이 같은 폴더로 이어지지 않는다
+});
+
+it("크레딧이 1보다 작아도 1등 막대는 100%이고 조각이 그 막대를 채운다", async () => {
+  serve([line("a", "p", "EP1/S01", 0.3), line("a", "p", "EP1/S02", 0.2), line("b", "p", "EP2", 9)]);
+  await render();
+  await pick("폴더", "EP1");
+  const fill = host.querySelector<HTMLElement>(".uv-members .uv-split b")!;
+  expect(fill.style.width).toBe("100%");
+  expect([...fill.children].reduce((sum, item) => sum + Number((item as HTMLElement).style.flexGrow), 0)).toBeCloseTo(100);
 });
 
 it("프로젝트가 여럿이면 프로젝트 고르기부터 · 옛 서버면 고르기 없이 지금 막대", async () => {

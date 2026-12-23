@@ -177,7 +177,7 @@ function MemberCreditBar({ width, name, folder, total, parts }: { width: number;
     window.addEventListener("resize", show);
     return () => { window.removeEventListener("scroll", show, true); window.removeEventListener("resize", show); };
   }, [open]);
-  const drawn = parts.filter((part) => part.value > 0);
+  const drawn = parts.filter((part) => part.value > 0), sum = drawn.reduce((all, part) => all + part.value, 0);
   // 막대는 얇아 세로로는 칸 어디든 받고, 가로 자리로 조각을 찾는다
   const point = (x: number) => {
     const bar = cellRef.current?.querySelector("b");
@@ -193,8 +193,8 @@ function MemberCreditBar({ width, name, folder, total, parts }: { width: number;
     <span ref={cellRef} className="uv-models uv-split" tabIndex={0} aria-describedby={open ? tooltipId : undefined}
       onMouseEnter={show} onMouseMove={(event) => point(event.clientX)} onFocus={show} onBlur={hide}
       onMouseLeave={(event) => { if (event.currentTarget.matches(":focus-visible")) setActive(null); else hide(); }}>
-      <span className="uv-rate"><i><b style={{ width: `${Math.min(100, Math.max(0, width))}%` }}>
-        {drawn.map((part) => <u key={part.key} className={dim(part.key)} style={{ flexGrow: part.value, background: part.color }} />)}
+      <span className="uv-rate"><i><b style={{ width: `${Math.min(100, Math.max(0, width))}%`, gap: drawn.length > 50 ? 0 : undefined }}>
+        {drawn.map((part) => <u key={part.key} className={dim(part.key)} style={{ flexGrow: (part.value / sum) * 100, background: part.color }} />)}
       </b></i></span>
       {triggerRect ? (
         <TooltipPortal id={tooltipId} triggerRect={triggerRect} layoutKey={lines.length} className="uv-tip">
@@ -670,7 +670,7 @@ function ProjectUsageTable({ overview, selected, onPick }: { overview: TeamOverv
 function MemberUsageTable({ overview, view, selected, onPick }: { overview: TeamOverview; view: MemberFolderView | null; selected: string | null; onPick: (row: TeamWorkerRow) => void }) {
   const models = useMemo(() => groupModelRows(overview.worker_models, (row) => row.creator_uid), [overview.worker_models]);
   const rows = view?.workers ?? overview.by_worker ?? [];
-  const max = Math.max(1, ...rows.map((row) => row.credits));
+  const max = Math.max(0, ...rows.map((row) => row.credits)) || 1;
   return (
     <div className="mtable-scroll uv-fill">
       <div className="uv-scroll">

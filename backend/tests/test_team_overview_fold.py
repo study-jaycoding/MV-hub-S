@@ -266,6 +266,12 @@ def test_worker_folders_split_each_member_by_project_and_folder(overview):
     assert [r["creator_uid"] for r in mine["worker_folders"]] == ["b"]
 
 
+def test_folder_credits_have_no_float_tail_across_members(overview):
+    data = overview([_fact(i, creator_uid=uid, folder_path="EP01", real_credits=c)
+                     for i, (uid, c) in enumerate([("a", 0.1), ("a", 0.2), ("b", 0.3)], 1)])
+    assert [r["credits"] for r in data["folder_efficiency"]] == [0.6]
+
+
 # ── 권한 ──────────────────────────────────────────────────────────────────
 def test_the_viewer_scope_needs_both_uid_and_email(overview):
     """일반 멤버 범위는 `(creator_uid, account_email)` **둘 다** 맞아야 한다 — 접기 전에 거른다."""
