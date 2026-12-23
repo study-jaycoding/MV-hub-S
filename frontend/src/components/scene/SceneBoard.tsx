@@ -913,6 +913,7 @@ export function SceneBoard({
   const [railTool, setRailTool] = useState<SceneRailTool>("select");
   const railClickBlocked = useRef(false);
   const drawingPathRef = useRef<SVGPathElement>(null);
+  const drawStarted = useRef<(() => void) | null>(null);
   const [drawSettings, setDrawSettings] = useState<DrawSettings>(() => {
     try {
       const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.sceneDrawSettings) || "null");
@@ -5862,6 +5863,7 @@ export function SceneBoard({
             finishTableEditing(); flushPending();
             scrollRef.current?.focus({ preventScroll: true });
             onDrawDown(e);
+            drawStarted.current?.();
           } else if (railTool === "page") {
             const at = toCanvas(e.clientX, e.clientY);
             void placePage({ x: Math.round(at.x), y: Math.round(at.y) });
@@ -6575,7 +6577,7 @@ export function SceneBoard({
       )}
 
       {/* 화면 도구는 캔버스 층 밖에 두어 팬·줌에 다시 배치하지 않는다. */}
-      {showObjectToolbar && !insideCard && <SceneToolRail tool={railTool} drawSettings={drawSettings} onDrawSettings={settings => { setDrawSettings(settings); try { localStorage.setItem(STORAGE_KEYS.sceneDrawSettings, JSON.stringify(settings)); } catch {} }} memoColor={memoColor} onMemoColor={color => { setMemoColor(color); try { localStorage.setItem(STORAGE_KEYS.sceneMemoColor, color); } catch {} }} onTool={chooseRailTool} onUndo={undoCanvas} onRedo={redoCanvas}
+      {showObjectToolbar && !insideCard && <SceneToolRail tool={railTool} drawStarted={drawStarted} drawSettings={drawSettings} onDrawSettings={settings => { setDrawSettings(settings); try { localStorage.setItem(STORAGE_KEYS.sceneDrawSettings, JSON.stringify(settings)); } catch {} }} memoColor={memoColor} onMemoColor={color => { setMemoColor(color); try { localStorage.setItem(STORAGE_KEYS.sceneMemoColor, color); } catch {} }} onTool={chooseRailTool} onUndo={undoCanvas} onRedo={redoCanvas}
         pageDisabled={pageBlockedHere()}
         onAdd={anchor => { if (!backgroundKeysBlocked() && !cardMenuRef.current) { chooseRailTool("select"); toggleNodePicker(anchor); } }} />}
       {/* Tab은 커서 자리, ＋는 화면 가운데에 생성한다. 배경/Esc 로 닫힘. */}
