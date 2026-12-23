@@ -3,7 +3,7 @@
 import { useLayoutEffect, useRef, useState, type InputHTMLAttributes, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { formatDecimal, formatThousands } from "../../lib/creditPlan";
-import { acceptCredit, isStrayDecimal, parseCreditPaste, typeCreditKey } from "../../lib/creditInput";
+import { acceptCredit, isRefused, parseCreditPaste, typeCreditKey } from "../../lib/creditInput";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 
 const INTEGER_KEYS = ["7", "8", "9", "⌫", "4", "5", "6", "C", "1", "2", "3", "확인", "00", "0", "000"];
@@ -12,6 +12,8 @@ const KEY_LABELS: Record<string, string> = { "⌫": "한 글자 지우기", C: "
 const GAP = 8;
 
 export const showCredit = (raw: string, decimals: boolean) => (decimals ? formatDecimal(raw) : formatThousands(raw));
+/** 치는 중의 값 — 정수 칸에 친 점, 두 번 친 점도 숨기지 않는다. 숨기면 다른 수로 읽힌다 */
+export const showTyped = (raw: string, decimals: boolean) => (/\..*\./.test(raw) ? raw : showCredit(raw, decimals || raw.includes(".")));
 
 export function CreditPad({ anchor, title, text, placeholder, decimals, onKey, onConfirm, onCancel }: {
   anchor: RefObject<HTMLElement | null>;
@@ -74,15 +76,15 @@ export function CreditInput({ value, onValue, padTitle, decimals = false, onEnte
   const startRef = useRef(value); // Esc 로 돌아갈 값 — 패드를 연 때의 것
   const [open, setOpen] = useState(false);
   const show = () => { if (!open) { startRef.current = value; setOpen(true); } };
-  // 정수 칸에 친 소수 — 여기서만 보이고 부모에게는 처음 값을 준다. 칸을 나가면 처음 값으로 돌아간다
+  // 넣을 수 없는 값 — 여기서만 보이고 부모에게는 처음 값을 준다. 칸을 나가면 처음 값으로 돌아간다
   const [stray, setStray] = useState<string | null>(null);
   const raw = stray ?? value.replace(/,/g, "");
   const type = (next: string) => {
-    if (!isStrayDecimal(next, decimals)) { setStray(null); onValue(next); return; }
+    if (!isRefused(next, decimals)) { setStray(null); onValue(next); return; }
     if (stray === null) onValue(startRef.current.replace(/,/g, ""));
     setStray(next);
   };
-  const shown = showCredit(raw, decimals || stray !== null);
+  const shown = showTyped(raw, decimals);
   return (
     <>
       <input {...rest} ref={inputRef} type="text" inputMode={decimals ? "decimal" : "numeric"} autoComplete="off"
@@ -90,7 +92,7 @@ export function CreditInput({ value, onValue, padTitle, decimals = false, onEnte
         onFocus={show} onClick={show} onBlur={() => { setOpen(false); setStray(null); }}
         onChange={(event) => {
           // 받을 수 없는 입력(부호·글자)은 받지 않는다 — 지워서 받으면 다른 수가 된다(조작 규칙 43)
-          const next = acceptCredit(event.target.value, raw, decimals);
+          const next = acceptCredit(event.target.value);
           if (next === null) return;
           show();
           type(next);
@@ -102,7 +104,7 @@ export function CreditInput({ value, onValue, padTitle, decimals = false, onEnte
         }}
         onKeyDown={(event) => { if (event.key === "Enter") { setOpen(false); setStray(null); if (stray === null) onEnter?.(); } }} />
       {open && !rest.disabled && !rest.readOnly ? (
-        <CreditPad anchor={inputRef} title={stray === null ? padTitle : "소수는 넣을 수 없습니다"} text={shown} placeholder={rest.placeholder ?? ""} decimals={decimals}
+        <CreditPad anchor={inputRef} title={stray === null ? padTitle : "넣을 수 없는 값입니다"} text={shown} placeholder={rest.placeholder ?? ""} decimals={decimals}
           onKey={(key) => type(typeCreditKey(raw, key, decimals))}
           onConfirm={() => { setOpen(false); setStray(null); }}
           onCancel={() => { onValue(startRef.current.replace(/,/g, "")); setOpen(false); setStray(null); }} />

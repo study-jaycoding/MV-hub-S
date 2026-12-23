@@ -295,7 +295,7 @@ def test_picture_is_sent_in_parts_and_only_to_its_shot(fake_kt, monkeypatch):
     monkeypatch.undo()
     ws = kt_window._connect(fake_kt.profile)  # 실패해도 실어 둔 그림은 화면에 남지 않는다
     tab = kt_window._Tab(ws, time.monotonic() + 5)
-    target = next(t for t in tab.send("Target.getTargets")["targetInfos"] if t["type"] == "page")
+    target = next(t for t in tab.send("Target.getTargets")["targetInfos"] if t["type"] == "page" and t["url"].endswith("/shots/2"))
     tab.session = tab.send("Target.attachToTarget", targetId=target["targetId"], flatten=True)["sessionId"]
     left = tab.send("Runtime.evaluate", expression="[location.pathname, typeof window.__mvhubImage]", returnByValue=True)["result"]["value"]
     ws.close()

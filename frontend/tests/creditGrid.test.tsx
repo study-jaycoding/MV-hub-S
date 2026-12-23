@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CreditInput } from "../src/components/manage/CreditInput";
 import { CreditGridBar, CreditGridCell, useCreditGrid, type CreditChange, type CreditGrid } from "../src/components/manage/useCreditGrid";
-import { acceptCredit, cleanCredit, creditText, parseCreditPaste, pressPadKey } from "../src/lib/creditInput";
+import { acceptCredit, cleanCredit, creditText, parseCreditPaste, pressPadKey, typeCreditKey } from "../src/lib/creditInput";
 import { useEscapeClose } from "../src/lib/useEscapeClose";
 
 it("패드 누름 — 자릿수를 넘기면 자르지 않고 받지 않는다 · 앞의 0 은 뗀다 · 점은 소수 칸에만", () => {
@@ -308,9 +308,9 @@ it("아주 작은 수·긴 소수를 그대로 보이고, 새로 치는 것은 �
     expect(Number(creditText(value))).toBe(value);
   }
   expect([1e-7, 33.333333333333336, 1200, 0, null].map(creditText)).toEqual(["0.0000001", "33.333333333333336", "1200", "0", ""]);
-  expect(acceptCredit("1234567890", "123456789", true)).toBeNull();
-  expect(["1,234.5", ".", ""].map((text) => acceptCredit(text, "", true))).toEqual(["1234.5", ".", ""]);
-  expect(acceptCredit("12345678901", "123456789012", true)).toBe("12345678901"); // 이미 있던 긴 값도 지울 수 있다
+  expect(["1234567890", "1.2.3", "-5", "12a"].map((text) => acceptCredit(text))).toEqual(["1234567890", "1.2.3", null, null]); // 넘친 수는 보이되 확정할 때 거절
+  expect(["1,234.5", ".", ""].map((text) => acceptCredit(text))).toEqual(["1234.5", ".", ""]);
+  expect(acceptCredit("12345678901")).toBe("12345678901"); // 이미 있던 긴 값도 지울 수 있다
   expect(pressPadKey("0.000000", "1", true)).toBe("0.0000001");
 });
 
@@ -336,6 +336,22 @@ it("여러 칸에 친 소수는 정수로 바꾸지 않고 통째로 거절한�
   expect(bar()).toContain("받지 않았습니다");
 });
 
+it("자릿수를 넘거나 점이 둘인 값도 앞부분만 저장하지 않는다", async () => {
+  await render();
+  await drag("a", "b");
+  for (const key of "1234567890") await fire(input("a"), new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  expect(input("a").value).toBe("1,234,567,890");
+  await press("확인");
+  expect(shown()).toEqual(["3,000", "", "500", "700"]);
+  await fire(input("c"), mouse("mousedown"));
+  await typeInto("c", "1234567890");
+  await press("확인");
+  expect(input("c").value).toBe("500");
+  expect(await taken()).toEqual([]);
+  expect(typeCreditKey("1.5", ".", true)).toBe("1.5.");
+  expect(["0", "00"].map((key) => typeCreditKey("0", key, false))).toEqual(["0", "0"]);
+});
+
 it("정수 한 칸에 친 소수도 다른 수가 되지 않는다", async () => {
   await render();
   await fire(input("a"), mouse("mousedown"));
@@ -356,7 +372,7 @@ it("한 칸짜리 정수 창에 친 소수는 저장되지 않고 처음 값으�
   await act(async () => input("a").focus());
   for (const text of ["1", "1.", "1.5"]) await typeInto("a", text);
   expect([input("a").value, kept]).toEqual(["1.5", "700"]);
-  expect(pad()!.textContent).toContain("소수는 넣을 수 없습니다");
+  expect(pad()!.textContent).toContain("넣을 수 없는 값입니다");
   await fire(input("a"), new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   expect(save).not.toHaveBeenCalled();
   expect(input("a").value).toBe("700");

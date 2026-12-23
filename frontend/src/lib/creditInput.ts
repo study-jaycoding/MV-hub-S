@@ -1,6 +1,4 @@
 // 크레딧 입력칸의 순수 규칙 — 숫자 패드 한 번 누름과 표에 붙여넣은 글 읽기(화면은 components/manage/CreditInput·useCreditGrid).
-import { acceptDecimal, acceptThousands } from "./creditPlan";
-
 export const MAX_DIGITS = 9; // 억 단위까지. 넘는 값은 잘라 받지 않는다 — 자르면 다른 수가 된다(조작 규칙 43)
 
 /** 패드 키 하나를 누른 뒤의 값(쉼표 없는 글자). 받을 수 없는 누름이면 그대로 돌려준다. */
@@ -12,12 +10,14 @@ export function pressPadKey(raw: string, key: string, decimals: boolean): string
   return cleanCredit(next, decimals) === null ? raw : next;
 }
 
-/** 정수 칸에 친 소수. 점만 빼면 "1.5" 가 15 로 저장되므로 친 그대로 보이고, 확정할 때 통째로 거절한다(cleanCredit = null). */
-export const isStrayDecimal = (text: string, decimals: boolean) => !decimals && text.includes(".");
+/** 넣을 수 없는 글(정수 칸의 소수 · 자릿수 넘침 · 점 둘). 넘친 글자만 빼면 "1.5" 가 15 로, 열 자리가 아홉 자리로 저장되므로
+ *  친 그대로 보이고 확정할 때 통째로 거절한다. 소수 칸의 "." 은 ".5" 를 치는 중이다. */
+export const isRefused = (text: string, decimals: boolean) => cleanCredit(text, decimals) === null && !(decimals && text === ".");
 
-/** 치는 중의 키 하나 — 정수 칸의 소수점도 빼지 않고 붙인다. */
+/** 치는 중의 키 하나 — 받을 수 없는 숫자·점도 빼지 않고 붙인다(위 까닭). */
 export function typeCreditKey(raw: string, key: string, decimals: boolean): string {
-  return key !== "C" && key !== "⌫" && isStrayDecimal(raw + key, decimals) ? raw + key : pressPadKey(raw, key, decimals);
+  const next = pressPadKey(raw, key, decimals);
+  return next !== raw || key === "C" || key === "⌫" || /^0+$/.test(raw + key) ? next : raw + key;
 }
 
 /** 숫자의 글자 — 다시 숫자로 바꾸면 꼭 같은 값이다. String() 은 아주 작은 수를 "1e-7" 로 적고, 표시 함수가 글자를 지워 17 로 보인다. */
@@ -27,12 +27,10 @@ export function creditText(value: number | null): string {
   return small ? `0.${"0".repeat(Number(small[3]) - 1)}${small[1]}${small[2] ?? ""}` : String(value);
 }
 
-/** 칸에 친 글을 받을지(쉼표 없는 글자, null = 받지 않음). 점만 친 것은 치는 중이라 받고, 이미 있던 긴 값은 지우는 것만 받는다. */
-export function acceptCredit(text: string, raw: string, decimals: boolean): string | null {
-  const next = decimals || text.includes(".") ? acceptDecimal(text) : acceptThousands(text);
-  if (next !== null && isStrayDecimal(next, decimals)) return next;
-  if (next === null || next === "." || cleanCredit(next, decimals) !== null) return next;
-  return next.length < raw.length ? next : null;
+/** 칸에 친 글(쉼표 없는 글자). 숫자와 점이면 넣을 수 없는 값이어도 그대로 보이고(isRefused), 부호·글자가 섞이면 받지 않는다(null). */
+export function acceptCredit(text: string): string | null {
+  const bare = text.replace(/[,\s]/g, "");
+  return /^[\d.]*$/.test(bare) ? bare : null;
 }
 
 /** 다 친 값의 모양("100." → "100"). 넣을 수 없는 값(점뿐 · 정수 자릿수 넘침)이면 null — 빈 값("" = 비움)과 다르다.

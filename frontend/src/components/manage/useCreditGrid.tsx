@@ -1,8 +1,8 @@
 // 표의 크레딧 열 — 여러 칸을 골라 한꺼번에 넣고, 바뀐 칸을 모아 두었다가 [N명 저장]에서만 보낸다(Jay 2026-12-23).
 // 여기는 입력만 안다. 저장 방법·확인·충돌은 부르는 표가 정하고, 결과를 saved·fail 로 돌려준다 — 실패한 입력은 지우지 않는다.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { acceptCredit, cleanCredit, creditText, isStrayDecimal, parseCreditPaste, SKIPPED, typeCreditKey } from "../../lib/creditInput";
-import { CreditPad, showCredit } from "./CreditInput";
+import { acceptCredit, cleanCredit, creditText, isRefused, parseCreditPaste, SKIPPED, typeCreditKey } from "../../lib/creditInput";
+import { CreditPad, showCredit, showTyped } from "./CreditInput";
 
 export interface CreditCell<B> {
   key: string;
@@ -107,7 +107,7 @@ export function useCreditGrid<B>(options: {
     const next = typeCreditKey(buffer ?? "", key, decimals);
     if (buffer === null && next === "" && key !== "C" && key !== "⌫") return; // 받지 않은 누름은 '비움'이 아니다
     const cells = pick.cells ?? Object.fromEntries(pick.keys.flatMap((item) => { const cell = cellOf(item); return cell ? [[item, cell]] : []; }));
-    update({ pick: { ...pick, cells }, buffer: next, message: isStrayDecimal(next, decimals) ? REFUSED : "" });
+    update({ pick: { ...pick, cells }, buffer: next, message: isRefused(next, decimals) ? REFUSED : "" });
   };
   /** Esc */
   const cancel = () => {
@@ -176,7 +176,6 @@ export function CreditGridCell<B>({ grid, cellKey, placeholder, disabled: off }:
   const range = state.pick ? grid.rangeOf(state.pick.from) : [];
   const many = range.length > 1, selected = many && range.includes(cellKey);
   const text = selected && state.buffer !== null ? state.buffer : grid.textOf(cellKey);
-  const show = (raw: string) => showCredit(raw, decimals || raw.includes(".")); // 정수 칸에 친 점도 보인다 — 숨기면 15 로 읽힌다
 
   // 잠기거나 사라진 칸은 초점을 잃어도 blur 가 오지 않을 수 있다 — 치던 값을 확정하고 패드를 거둔다
   const leaveRef = useRef(() => {});
@@ -189,7 +188,7 @@ export function CreditGridCell<B>({ grid, cellKey, placeholder, disabled: off }:
     if (grid.rangeOf(cellKey).length > 1) grid.typeMany(key);
     else {
       const before = grid.textOf(cellKey), next = typeCreditKey(before, key, decimals);
-      if (next !== before) grid.put([[cellKey, next]], isStrayDecimal(next, decimals) ? REFUSED : ""); // 받지 않은 누름은 고친 것이 아니다 — 실패 표시를 지우지 않는다
+      if (next !== before) grid.put([[cellKey, next]], isRefused(next, decimals) ? REFUSED : ""); // 받지 않은 누름은 고친 것이 아니다 — 실패 표시를 지우지 않는다
       else if (/\d/.test(key)) grid.update({ message: REFUSED });
     }
   };
@@ -237,7 +236,7 @@ export function CreditGridCell<B>({ grid, cellKey, placeholder, disabled: off }:
       }}>
       {draft ? <span className="credit-cell-before">전 {draft.before === "" ? cell?.empty : showCredit(draft.before, decimals)}</span> : null}
       <input ref={inputRef} type="text" inputMode={decimals ? "decimal" : "numeric"} autoComplete="off"
-        aria-label={`${name} ${grid.field}`} placeholder={placeholder} value={show(text)} disabled={disabled}
+        aria-label={`${name} ${grid.field}`} placeholder={placeholder} value={showTyped(text, decimals)} disabled={disabled}
         aria-invalid={failed ? true : undefined} title={failed}
         onFocus={() => { if (grid.now.current.pick?.from !== cellKey) grid.pickOne(cellKey); }}
         onBlur={(event) => {
@@ -245,12 +244,12 @@ export function CreditGridCell<B>({ grid, cellKey, placeholder, disabled: off }:
           leaveRef.current();
         }}
         onChange={(event) => {
-          // 받을 수 없는 입력(부호·글자)은 받지 않는다 — 지워서 받으면 다른 수가 된다(조작 규칙 43). 정수 칸의 소수는 확정할 때 거절한다
-          const next = acceptCredit(event.target.value, text, decimals);
+          // 받을 수 없는 입력(부호·글자)은 받지 않는다 — 지워서 받으면 다른 수가 된다(조작 규칙 43). 넣을 수 없는 수는 확정할 때 거절한다
+          const next = acceptCredit(event.target.value);
           if (next === null) { grid.update({ message: REFUSED }); return; }
           if (grid.now.current.pick?.from !== cellKey) { grid.commit(); grid.pickOne(cellKey); }
           if (grid.rangeOf(cellKey).length > 1) return;
-          grid.put([[cellKey, next]], isStrayDecimal(next, decimals) ? REFUSED : "");
+          grid.put([[cellKey, next]], isRefused(next, decimals) ? REFUSED : "");
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter") { event.preventDefault(); close(); return; }
@@ -276,7 +275,7 @@ export function CreditGridCell<B>({ grid, cellKey, placeholder, disabled: off }:
         onPaste={(event) => { event.preventDefault(); paste(event.clipboardData.getData("text/plain")); }} />
       {active && !disabled ? (
         <CreditPad anchor={boxRef} decimals={decimals} title={many ? `${range.length}칸에 같은 값` : `${name} ${grid.field}`}
-          text={show(many ? state.buffer ?? "" : text)} placeholder={many && state.buffer === null ? "숫자 입력" : cell?.empty ?? ""}
+          text={showTyped(many ? state.buffer ?? "" : text, decimals)} placeholder={many && state.buffer === null ? "숫자 입력" : cell?.empty ?? ""}
           onKey={press} onConfirm={close}
           onCancel={() => {
             grid.cancel();
