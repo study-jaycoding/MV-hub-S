@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -28,9 +29,18 @@ SEEDANCE_JS = r"""(() => {
   const picture = () => pictures().length === 1 ? pictures()[0].src : '';
   const fields = { model: '모델', ratio: '화면비', duration: '영상 길이', resolution: '해상도' };
   const named = el => (el.getAttribute('aria-label') ?? el.labels?.[0]?.textContent ?? '').trim();
+  // 비트레이트·Service Tier·Seed 의 이름표는 칸과 묶여 있지 않다 — 한 묶음(.form-group)의 이름표 글이 정확히 같고 그 종류의 칸이 하나일 때만
+  const grouped = key => {
+    const box = one(area(), '.form-group', g => g.querySelector(':scope > .form-label')?.textContent.trim() === groups[key]);
+    return one(box, key === 'seed' ? 'input[type=number]' : 'select', el => el.closest('.form-group') === box);
+  };
+  const groups = { stage: '생성 단계', bitrate: '비트레이트 모드', tier: 'Service Tier', seed: 'Seed' };
+  const toggles = { audio: '오디오 생성', last_frame: '마지막 프레임', watermark: '워터마크' };
+  const toggle = key => one(area(), 'input[type=checkbox]', el => named(el) === toggles[key]);
   // 카드에 없는데 결과나 비용을 바꾸는 값이나 첨부가 있지 않은가 — 모델에 따라 칸이 없을 수 있다
-  const plain = () => !!area() && pictures().length < 2 && !area().querySelector('.seedance-reference-row,.seedance-local-video-row') && ![...(area()?.querySelectorAll('select,input[type=checkbox]') ?? [])].some(el =>
-    (named(el) === '생성 단계' && el.value !== 'normal') || (named(el).startsWith('Service Tier') && el.value !== '') || (named(el) === '워터마크' && el.checked));
+  const plain = () => !!area() && pictures().length < 2 && !area().querySelector('.seedance-reference-row,.seedance-local-video-row')
+    && ![...area().querySelectorAll('input[type=checkbox]')].some(el => el.checked && el.checkVisibility({ checkVisibilityCSS: true }) && !Object.values(toggles).includes(named(el)))
+    && [...area().querySelectorAll('[aria-label="Seedance 참조 작업 유형"]')].every(el => el.value === 'auto');
   return {
     named, area,
     press(el) { if (el.tagName === 'BUTTON' && !(el.type === 'submit' && el.form)) el.click(); },  // 폼을 보내는 단추나 링크면 누르지 않는다
@@ -44,11 +54,32 @@ SEEDANCE_JS = r"""(() => {
       return role() && file() ? '' : '이미지';
     },
     set(field, value) {
-      return this.put(field === 'role' ? role() : byLabel(fields[field]), value);
+      if (toggles[field]) return this.flip(field, toggle(field), value);
+      const el = field === 'role' ? role() : groups[field] ? grouped(field) : byLabel(fields[field]);
+      if (field === 'resolution' && el?.disabled) return el.value === value;  // draft 는 KT 가 480p 로 두고 잠근다
+      if (field === 'seed' && el?.max && Number(value) > Number(el.max)) return false;
+      return this.put(el, value);
+    },
+    // 지금 쓸 수 있는 칸의 값. 잠겼거나 받는 범위를 벗어나면 어떤 값과도 같지 않은 글자 — 없는 칸(null)과 섞이지 않게
+    usable: (el, value) => el && (el.matches(':disabled') || !el.validity.valid || (el.tagName === 'SELECT' && !el.selectedOptions[0]?.matches(':enabled'))) ? '(못 씀)' : value,
+    // 켜고 끄는 칸 — 체크 상자나 KT 의 스위치만
+    toggled(el) {
+      if (el?.tagName === 'INPUT' && el.type === 'checkbox') return this.usable(el, el.checked ? 'on' : 'off');
+      const now = el?.matches('button.toggle-switch[type=button][role=switch]') ? el.getAttribute('aria-checked') : null;
+      return now === 'true' ? this.usable(el, 'on') : now === 'false' ? this.usable(el, 'off') : null;
+    },
+    // 칸마다 이 화면에서 한 번만 누른다 — 늦게 바뀌는 것을 기다리지 않고 또 누르면 도로 꺼진다
+    flip(key, el, value) {
+      const now = this.toggled(el), pressed = window.__mvhubFlipped ??= {};
+      if (now === value) return true;
+      if (pressed[key] || !['on', 'off'].includes(now)) return false;
+      pressed[key] = true;
+      el.click();
+      return true;
     },
     put(el, value) {
-      if (!el || el.disabled) return false;
-      if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === value)) return false;
+      if (!el || el.matches(':disabled')) return false;
+      if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === value && o.matches(':enabled'))) return false;
       const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);  // React 가 바뀐 것을 알아보게
       el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -97,6 +128,8 @@ SEEDANCE_JS = r"""(() => {
     read() {
       const prompt = byLabel('프롬프트');
       const got = Object.fromEntries(Object.entries(fields).map(([key, name]) => [key, byLabel(name)?.value ?? null]));
+      for (const key of Object.keys(groups)) got[key] = this.usable(grouped(key), grouped(key)?.value ?? null);
+      for (const key of Object.keys(toggles)) got[key] = this.toggled(toggle(key));
       return { ...got, prompt: prompt ? text(prompt.getAttribute('data-prompt-value') ?? prompt.innerText) : null,
         role: role() && !role().disabled ? role().value : null, picture: picture(), plain: plain(), url: location.href };
     },
@@ -142,7 +175,7 @@ IMAGE_JS = "(() => { const base = " + SEEDANCE_JS + r""";
     give(name, type) { return this.hand(open(drop()) && file(), name, type); },  // 파일 칸 자체는 늘 숨어 있다
     read() {
       const prompt = byLabel('프롬프트');
-      return { ...Object.fromEntries(['model', ...Object.keys(fields)].map(key => [key, find(key)?.value ?? null])),
+      return { ...Object.fromEntries(['model', ...Object.keys(fields)].map(key => [key, key === 'grounding' ? this.usable(find(key), find(key)?.value ?? null) : find(key)?.value ?? null])),
         width: byLabel('출력 너비 (px)')?.value ?? null, height: byLabel('출력 높이 (px)')?.value ?? null, papers: byLabel('PDF·영상 참고 자료')?.files.length ?? null,
         ...(words ? { amount: byLabel('이미지 수 입력')?.value ?? null } : {}),
         prompt: prompt ? (prompt.getAttribute('data-prompt-value') ?? prompt.innerText).replace(/\r\n?/g, '\n') : null,
@@ -164,9 +197,11 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
   const tab = name => only([...document.querySelectorAll('[role=tab],.veo-subtab')].filter(t => seen(t) && t.textContent.trim() === name));
   const picked = name => tab(name)?.getAttribute('aria-selected') === 'true' || !!tab(name)?.classList.contains('active');
   const shown = () => setup.tabs.every(picked) && !!panel();
-  const field = key => shown() ? only(all('select,input').filter(el => seen(el) && base.named(el) === setup.fields[key])) : null;
+  const field = key => shown() ? only(all('select,input[type=number]').filter(el => seen(el) && base.named(el) === setup.fields[key])) : null;
   // 선택지의 값이 번호인 칸(texts)은 화면에 보이는 글로 고르고 읽는다
   const value = key => (setup.texts?.includes(key) ? field(key)?.selectedOptions[0]?.text.trim() : field(key)?.value) ?? null;
+  // 체크 상자는 이름표로, 스위치는 제 이름(aria-label)으로만 찾는다
+  const toggle = key => shown() ? only(all('input[type=checkbox],button.toggle-switch[aria-label]').filter(el => seen(el) && base.named(el) === setup.toggles[key])) : null;
   const prompt = () => shown() ? only(all('.resizable-prompt-input').filter(seen)) : null;
   // 넣은 그림마다 한 줄 — 이름과 역할이 함께 나온다
   const given = () => all(setup.rows).map(row => [...row.querySelectorAll(setup.row)].map(el => el.textContent.trim()).join('|'));
@@ -182,6 +217,7 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
       return prompt() ? '' : '프롬프트';
     },
     set(key, value) {
+      if (setup.toggles?.[key]) return this.flip(key, toggle(key), value);
       const el = field(key);
       if (!setup.texts?.includes(key)) return this.put(el, value);
       const found = [...(el?.options ?? [])].filter(o => o.text.trim() === value);
@@ -196,9 +232,10 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
     give(name, type) { const input = shown() ? only(all(setup.file)) : null; return this.hand(input?.disabled ? null : input, name, type); },
     read() {
       const el = prompt();
-      return { ...Object.fromEntries(Object.keys(setup.fields).filter(key => key !== 'role').map(key => [key, value(key)])),
+      return { ...Object.fromEntries(Object.keys(setup.fields).filter(key => key !== 'role').map(key => [key, this.usable(field(key), value(key))])),
+        ...Object.fromEntries(Object.keys(setup.toggles ?? {}).map(key => [key, this.toggled(toggle(key))])),
         prompt: el ? (el.tagName === 'TEXTAREA' ? el.value : el.getAttribute('data-prompt-value') ?? el.innerText).replace(/\r\n?/g, '\n') : null,
-        given: given().join('\n'), ticks: all('input[type=checkbox]').filter(box => seen(box) && box.checked).length, picture: picture(), shown: shown(), url: location.href };
+        given: given().join('\n'), ticks: all('input[type=checkbox]').filter(box => seen(box) && box.checked && !Object.values(setup.toggles ?? {}).includes(base.named(box))).length, picture: picture(), shown: shown(), url: location.href };
     },
   };
 })()"""
@@ -212,11 +249,13 @@ _SEEDREAM_JS = _form(
     tabs=["ByteDance", "Seedream", "생성·편집"], panel=".seedream-panel",
     fields={"model": "모델", "sizing": "크기 방식", "resolution": "해상도", "format": "파일 형식", "tuning": "프롬프트 최적화", "background": "배경"},
     file=".ref-images-section input[type=file]", rows=".seedream-reference-row", row=".seedance-reference-token", preview=".seedream-reference-row .seedream-reference-preview img",
+    toggles={"watermark": "AI 워터마크"},
 )
 _KLING_JS = _form(
     tabs=["Kling"], panel=".kling-panel",
     fields={"model": "Kling 모델", "operation": "생성 방식", "resolution": "해상도", "range": "다이내믹 레인지", "duration": "영상 길이 (초)", "ratio": "화면비", "style": "프롬프트 모드", "role": "추가할 입력 역할"},
     file='[aria-label="Kling 참조 파일"]', rows=".kling-reference-list > li", row="strong,strong + span", preview=".kling-reference-list > li > img",
+    toggles={"watermark": "워터마크 결과도 생성"},
 )
 _FAL_JS = _form(
     tabs=["fal.ai", "Image → Video"], panel=".generate-panel", owns="fal.ai 모델",
@@ -229,6 +268,12 @@ _KLING_RATIOS = ("adaptive", "16:9", "9:16", "1:1", "21:9")
 _NANO_RATIOS = ("auto", "1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9")
 # KT 의 Seedream 에는 비율 칸이 없다. 4K 만 가로·세로 두 크기가 있다
 SEEDREAM_4K = {"16:9": "3840x2160", "9:16": "2160x3840"}
+# 모델마다 더 고를 수 있는 값 — 맨 앞이 기본값. 화면(sceneKt.ts 의 KT_EXTRAS)의 표와 같아야 한다. seed 는 글자로 적은 정수다
+EXTRAS = {
+    "stage": ("normal", "draft"), "bitrate": ("high", "standard"), "tier": ("default", "flex"), "audio": ("on", "off"), "last_frame": ("off", "on"),
+    "watermark": ("off", "on"), "seed": ("",), "range": ("sdr", "hdr"), "style": ("director", "precision"), "grounding": ("off", "web", "image", "web_image"),
+}
+SEED_MAX = 2**32 - 1
 _ROLE_NAMES = {"first_frame": "첫 프레임", "reference_image": "참조 이미지"}
 
 
@@ -245,46 +290,66 @@ class Screen:
     picture: Optional[bool] = None  # True = 꼭 있어야 함, False = 넣을 수 없음, None = 있어도 없어도
     files: tuple[str, ...] = ("png", "jpg", "webp", "gif", "bmp", "tiff")
     preview: bool = True  # 넣은 그림을 화면이 보여 주는가. 아니면 그림 지문을 담은 파일 이름으로 확인한다
+    extras: tuple[str, ...] = ()  # EXTRAS 가운데 이 모델에 있는 칸
 
 
 _I2V = "image-to-video"
 _BOTH = ("reference_image", "first_frame")
 _WEB = ("png", "jpg", "webp")
 _HD = ("480p", "720p", "1080p")
+_SEEDANCE_EXTRAS = ("audio", "last_frame", "watermark", "seed")
 SCREENS = {
-    "dreamina-seedance-2-5-260628": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 30), _BOTH),
-    "dreamina-seedance-2-0-260128": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 15), _BOTH),
-    "kling-v4": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p", "1080p", "4k"), (3, 30), _BOTH, files=("png", "jpg")),
-    "kling-v4-flash": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p",), (3, 20), _BOTH, files=("png", "jpg")),
-    "kling-v4-5-preview": Screen("kling", _KLING_JS, _I2V, _WIDE, ("480p", "1080p"), (3, 42), ("first_frame",), files=("png", "jpg")),
+    "dreamina-seedance-2-5-260628": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 30), _BOTH, extras=("stage", *_SEEDANCE_EXTRAS)),
+    "dreamina-seedance-2-0-260128": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 15), _BOTH, extras=("bitrate", "tier", *_SEEDANCE_EXTRAS)),
+    "kling-v4": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p", "1080p", "4k"), (3, 30), _BOTH, files=("png", "jpg"), extras=("range", "watermark")),
+    "kling-v4-flash": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p",), (3, 20), _BOTH, files=("png", "jpg"), extras=("watermark",)),
+    "kling-v4-5-preview": Screen("kling", _KLING_JS, _I2V, _WIDE, ("480p", "1080p"), (3, 42), ("first_frame",), files=("png", "jpg"), extras=("style", "watermark")),
     "alibaba/happy-wan/image-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, _HD, (2, 45), ("first_frame",), True, _WEB, False),
     "alibaba/happy-wan/reference-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, _HD, (2, 45), ("reference_image",), True, _WEB, False),
     "alibaba/happy-wan/prime/image-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, (*_HD, "4k"), (2, 45), ("first_frame",), True, _WEB, False),
     "alibaba/happy-wan/prime/reference-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, (*_HD, "4k"), (2, 45), ("reference_image",), True, _WEB, False),
-    "gemini-nano-banana-3:i2i": Screen("nano", IMAGE_JS, "image-to-image", _NANO_RATIOS, ("1K", "2K", "4K", "8K"), picture=True, files=_WEB),
-    "gemini-nano-banana-3": Screen("nano", IMAGE_TEXT_JS, "text-to-image", _NANO_RATIOS, ("1K", "2K", "4K", "8K"), picture=False),
-    "dola-seedream-5-5-261028": Screen("seedream", _SEEDREAM_JS, "text-to-image", ("auto", *SEEDREAM_4K), ("1K", "1.5K", "2K", "4K"), files=_WEB),
+    "gemini-nano-banana-3:i2i": Screen("nano", IMAGE_JS, "image-to-image", _NANO_RATIOS, ("1K", "2K", "4K", "8K"), picture=True, files=_WEB, extras=("grounding",)),
+    "gemini-nano-banana-3": Screen("nano", IMAGE_TEXT_JS, "text-to-image", _NANO_RATIOS, ("1K", "2K", "4K", "8K"), picture=False, extras=("grounding",)),
+    "dola-seedream-5-5-261028": Screen("seedream", _SEEDREAM_JS, "text-to-image", ("auto", *SEEDREAM_4K), ("1K", "1.5K", "2K", "4K"), files=_WEB, extras=("watermark",)),
 }
+
+
+def chosen(screen: Screen, given: dict[str, str], resolution: str) -> dict[str, str]:
+    """고른 추가 값에서 기본값을 뺀 것 — 안 고른 요청과 같은 지문이 되게. 이 모델에 없는 값이면 ValueError."""
+    for key, value in given.items():
+        known = key in screen.extras and value in EXTRAS[key]
+        if key == "seed" and key in screen.extras and re.fullmatch(r"-1|0|[1-9][0-9]{0,9}", value):
+            known = int(value) <= SEED_MAX
+        if not known:
+            raise ValueError("이 모델에 없는 옵션")
+    if given.get("stage") == "draft" and resolution != "480p":
+        raise ValueError("draft 는 480p 만")
+    if given.get("range") == "hdr" and resolution == "720p":
+        raise ValueError("HDR 은 1080p·4k 만")
+    return {key: value for key, value in given.items() if value != EXTRAS[key][0]}
 
 
 def options(spec) -> dict[str, Optional[str]]:
     """화면의 칸마다 넣을 값, 넣는 순서대로. None = 이 모델에는 그 칸이 없다."""
     screen = SCREENS[spec.model]
+    extra = {key: spec.extras.get(key, EXTRAS[key][0]) if key in screen.extras else None for key in EXTRAS}
     if screen.name == "nano":
-        return {"model": spec.model, "ratio": spec.ratio, "resolution": spec.resolution, "operation": "standard", "format": spec.format, "background": spec.background, "grounding": "off"}
+        return {"model": spec.model, "ratio": spec.ratio, "resolution": spec.resolution, "operation": "standard", "format": spec.format, "background": spec.background, "grounding": extra["grounding"]}
     if screen.name == "seedream":
         size = SEEDREAM_4K[spec.ratio] if spec.resolution == "4K" else spec.resolution
-        return {"model": spec.model, "sizing": "tier", "resolution": size, "format": spec.format, "tuning": "standard", "background": spec.background}
+        return {"model": spec.model, "sizing": "tier", "resolution": size, "format": spec.format, "tuning": "standard", "background": spec.background, "watermark": extra["watermark"]}
     if screen.name == "kling":
         preview = spec.model == "kling-v4-5-preview"
         frame = spec.image is not None and spec.image_role == "first_frame"
         operation = "text" if spec.image is None else "image" if frame else "omni"
         # 4.5 는 첫 프레임을 넣으면 화면비 칸이 사라진다(그림의 비율을 따른다)
-        return {"model": spec.model, "operation": operation, "resolution": spec.resolution, "range": "sdr" if spec.model == "kling-v4" else None,
-                "duration": str(spec.duration), "ratio": None if preview and frame else spec.ratio, "style": "director" if preview else None}
+        return {"model": spec.model, "operation": operation, "resolution": spec.resolution, "range": extra["range"],
+                "duration": str(spec.duration), "ratio": None if preview and frame else spec.ratio, "style": extra["style"], "watermark": extra["watermark"]}
     if screen.name == "fal":
         return {"model": spec.model, "resolution": spec.resolution, "ratio": spec.ratio, "timing": "정수", "duration": str(spec.duration)}
-    return {"model": spec.model, "ratio": spec.ratio, "resolution": spec.resolution, "duration": str(spec.duration)}
+    # 생성 단계를 바꾸면 KT 가 해상도를 되돌린다 — 해상도보다 먼저 넣는다
+    return {"model": spec.model, "stage": extra["stage"], "ratio": spec.ratio, "resolution": spec.resolution, "duration": str(spec.duration), "bitrate": extra["bitrate"],
+            "tier": "" if extra["tier"] == "default" else extra["tier"], **{key: extra[key] for key in _SEEDANCE_EXTRAS}}
 
 
 def empty(spec) -> dict:

@@ -109,6 +109,7 @@ export interface SceneKtCfg {
   imageSize?: string;
   format?: string;
   background?: string;
+  extras?: Record<string, string>; // 모델마다 다른 칸(sceneKt 의 KT_EXTRAS)
 }
 
 // Comfy 노드 설정 — ComfyUI API 워크플로우 + 노출·조절 파라미터 스냅샷(씬에 저장).

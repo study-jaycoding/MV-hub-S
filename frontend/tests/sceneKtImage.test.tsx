@@ -30,7 +30,7 @@ const resolve = (list = cards(), edges = EDGES, catalog?: KtCatalog | null) => {
   return resolveKtInputs(byId.get("kt1")!, byId, edges, catalog);
 };
 const catalog = (change: Partial<KtCatalog["models"][number]> = {}): KtCatalog => ({
-  shots: [{ url: SHOT, label: "MV · sq_001 · c_001" }], models: [{ id: MODEL, blocked: false, ratios: ["16:9", "1:1"], resolutions: ["1K", "2K"], ...change }],
+  shots: [{ url: SHOT, names: ["MV", "sq_001", "c_001"] }], models: [{ id: MODEL, blocked: false, ratios: ["16:9", "1:1"], resolutions: ["1K", "2K"], ...change }],
 });
 
 describe("KT 이미지 모드 입력", () => {
@@ -65,12 +65,19 @@ describe("KT 이미지 모드 입력", () => {
     ["KT에 없는 배경", cards({ m: model({ ...PARAMS, background: "constructor" }) }), EDGES],
     ["투명 배경은 png만", cards({ m: model({ ...PARAMS, background: "transparent", output_format: "jpg" }) }), EDGES],
     ["생각 수준은 보통만", cards({ m: model({ ...PARAMS, thinking_level: "high" }) }), EDGES],
-    ["검색 참고는 못 씀", cards({ m: model({ ...PARAMS, enable_web_search: true }) }), EDGES],
+    ["KT에 없는 검색 참고", cards({ m: model({ ...PARAMS, enable_web_search: "maybe" }) }), EDGES],
   ])("%s", (issue, list, edges) => expect(resolve(list, edges).issues).toContain(issue));
 
   it("Reference 카드가 없으면 글만으로 만드는 KT 모델을 쓰고 이름에 적는다", () => {
     const got = resolve(cards({ t: text("노을") }), [link("t1", "kt1"), link("m1", "kt1")]);
     expect(got).toMatchObject({ issues: [], image: null, model: { id: "gemini-nano-banana-3", label: "Nano Banana 3 · 글만" } });
+  });
+
+  it("검색 참고는 Model 의 두 값에서 시작한다", () => {
+    const of = (params: Record<string, boolean>, extras?: Record<string, string>) => { const got = resolve(cards({ m: model({ ...PARAMS, ...params }), kt: kt({ targetId: SHOT, extras }) })); expect(got.issues).toEqual([]); return [got.extras.grounding, got.given.grounding]; };
+    expect([of({}), of({ enable_web_search: true }), of({ enable_image_search: true, enable_web_search: false }), of({ enable_image_search: true, enable_web_search: true }), of({ enable_web_search: false })])
+      .toEqual([["off", undefined], ["web", "web"], ["image", "image"], ["web_image", "web_image"], ["off", "off"]]);
+    expect(of({ enable_web_search: true }, { grounding: "off" })).toEqual(["off", "web"]);
   });
 
   it("Model 이 정하지 않은 값은 카드에서 고르고, 영상 값과 섞이지 않는다", () => {
@@ -80,11 +87,10 @@ describe("KT 이미지 모드 입력", () => {
     expect(video).toMatchObject({ kind: "video", ratio: "9:16", duration: 9, resolution: "1080p" });
   });
 
-  it("모르는 모델은 그 이름으로 막고 Seedance 로 바꾸지 않는다. Model 이 없으면 전처럼 Seedance", () => {
+  it("모르는 모델은 그 이름으로 막고 Seedance 로 바꾸지 않는다", () => {
     const got = resolve(cards({ m: model({}, "seedream_v5", "Seedream 5") }));
     expect(got.issues).toEqual(expect.arrayContaining(["KT에 없는 모델", "Seedream 5"]));
     expect([got.model, JSON.stringify(got).includes("Seedance"), JSON.stringify(got).includes("dreamina")]).toEqual([{ id: "", label: "Seedream 5" }, false, false]);
-    expect(resolve(cards({ t: text("글") }), [link("t1", "kt1")]).model.label).toBe("Seedance 2.5");
   });
 
   it("KT 에서 읽은 목록에 맞춘다. 아직 안 읽었으면 막지 않는다", () => {
@@ -93,7 +99,6 @@ describe("KT 이미지 모드 입력", () => {
     expect(resolve(cards(), EDGES, catalog({ blocked: true })).issues).toEqual(["KT가 지금 막은 모델"]);
     expect(resolve(cards(), EDGES, catalog({ ratios: ["1:1"], resolutions: ["2K"] })).issues).toEqual(["KT에 없는 비율", "KT에 없는 해상도"]);
     expect(resolve(cards(), EDGES, null).issues).toEqual(["KT 모델 목록을 못 읽음"]);
-    expect(resolve(cards({ kt: kt({ targetId: "mock-ok" }) }), EDGES, null).issues).toEqual([]); // 모의 샷은 KT 와 상관없다
   });
 
   it("보낼 값이 하나라도 바뀌면 지문이 달라진다", () => {
@@ -140,15 +145,15 @@ describe("KT 카드 화면(이미지)", () => {
     await draw(cards({ kt: kt({}), m: model({}) }));
     expect(fetchSpy).not.toHaveBeenCalled(); // 옛 허브에는 묻지 않는다
     act(() => root.unmount()); root = createRoot(host);
-    setHubFeatures(["kt_fill_v1", "kt_fill_image_v1"]);
+    setHubFeatures(["kt_options_v1"]);
     await draw(cards({ kt: kt({}), m: model({}) }), EDGES, false);
     expect(fetchSpy).not.toHaveBeenCalled(); // 설정을 열 때만 읽는다
     await draw(cards({ kt: kt({}), m: model({}) }));
-    expect([...pick("대상 샷").options].map(item => item.textContent).slice(0, 3)).toEqual(["고르기", "MV · sq_001 · c_001", "KT 샷 주소 넣기"]);
-    act(() => { pick("대상 샷").value = SHOT; pick("대상 샷").dispatchEvent(new Event("change", { bubbles: true })); });
+    const choose = async (name: string) => { act(() => { pick(name).value = pick(name).options[1].value; pick(name).dispatchEvent(new Event("change", { bubbles: true })); }); await draw(cards({ kt: kt({}), m: model({}) })); };
+    await choose("프로젝트"); await choose("시퀀스"); await choose("샷");
     expect(picked).toEqual({ targetId: SHOT });
     await draw(cards({ m: model({}) }));
-    expect(host.querySelector('[aria-label="KT 샷 주소"]')).toBeNull();
+    expect(pick("샷").selectedOptions[0].textContent).toBe("c_001");
     expect(pick("길이")).toBeNull();
     expect([...pick("해상도").options].map(item => item.value)).toEqual(["1K", "2K"]);
     expect([...pick("비율").options].map(item => item.value)).toEqual(["auto", "16:9", "1:1"]);
@@ -160,8 +165,8 @@ describe("KT 카드 화면(이미지)", () => {
     await act(async () => { button("KT 입력").click(); await new Promise(done => setTimeout(done, 0)); });
     const sent = fetchSpy.mock.calls.filter(([url]) => url === "/api/app-windows/kt-fill");
     expect(sent).toHaveLength(1);
-    expect(JSON.parse(sent[0][1].body.get("spec"))).toEqual({ kind: "image", url: SHOT, model: MODEL, ratio: "16:9", resolution: "1K", prompt: "【Image 1】 이 사막에서 모래를 뚫고 나오는 클로즈업샷.", format: "png", background: "auto" });
-    // 시간이 지나 다시 열면 새로 읽고, 못 읽으면 막되 주소는 남는다
+    expect(JSON.parse(sent[0][1].body.get("spec"))).toEqual({ kind: "image", url: SHOT, model: MODEL, ratio: "16:9", resolution: "1K", prompt: "【Image 1】 이 사막에서 모래를 뚫고 나오는 클로즈업샷.", format: "png", background: "auto", extras: {} });
+    // 시간이 지나 다시 열면 새로 읽고, 못 읽으면 막되 고른 샷은 남는다
     answer = null;
     vi.setSystemTime(Date.now() + 31_000);
     fetchSpy.mockImplementation(() => Promise.resolve(new Response("{}", { status: 502 })));
@@ -169,7 +174,7 @@ describe("KT 카드 화면(이미지)", () => {
     await draw(cards({ m: model({}) }));
     vi.useRealTimers();
     expect(host.textContent).toContain("KT 목록을 못 읽음");
-    expect(host.querySelector<HTMLInputElement>('[aria-label="KT 샷 주소"]')!.value).toBe(SHOT);
+    expect(host.textContent).toContain("프로젝트 3 · 시퀀스 3 · 샷 3");
     expect(button("KT 입력").disabled).toBe(true);
   });
 });

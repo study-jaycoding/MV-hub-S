@@ -87,6 +87,7 @@ def read() -> dict:
                 "shots": [{
                     "url": f"{kt_window.KT_ORIGIN}/projects/{project.id}/sequences/{sequence.id}/shots/{shot.id}",
                     "label": " · ".join(item.name for item in (project, sequence, shot)),
+                    "names": [project.name, sequence.name, shot.name],
                 } for (project, sequence), items in zip(pairs, shots) for shot in items],
                 "models": found,
             }

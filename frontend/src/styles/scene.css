@@ -1240,12 +1240,10 @@
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.86) 55%);
 }
 .scene-kt-foot small { display: block; font-size: 12px; font-weight: 600; color: #c3c7d0; }
-.scene-kt-mock { position: absolute; top: 6px; right: 6px; padding: 1px 7px; border-radius: 999px; background: rgba(0, 0, 0, 0.6); border: 1px solid var(--border2); font-size: 11px; font-weight: 700; color: #f1c27a; }
 .scene-kt-state {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
   padding: 10px; border-radius: 10px; text-align: center; font-size: 12px; font-weight: 600; line-height: 1.4; color: #c3c7d0; word-break: keep-all;
 }
-.scene-kt-state.over { padding-bottom: 44px; background: rgba(0, 0, 0, 0.55); } /* 아래 글자와 겹치지 않게 마크를 올린다 */
 .scene-kt-state b { font-size: 14px; font-weight: 800; color: var(--text); }
 .scene-kt-state ul { list-style: none; margin: 0; padding: 0; color: #f1c27a; }
 .scene-kt-state .mark { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 50%; border: 2px solid var(--accent); color: var(--accent); font-size: 15px; font-weight: 800; }
@@ -1256,22 +1254,20 @@
 .scene-kt-state.failed b { color: #ff9a9a; }
 .scene-kt-state.failed .mark { border-color: #ff5b5b; color: #ff5b5b; }
 .scene-kt-open { text-decoration: none; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--border2); background: rgba(0, 0, 0, 0.35); color: var(--text); font-size: 12px; font-weight: 700; }
-.scene-kt-open:disabled { opacity: 0.55; cursor: default; }
 .scene-kt-below { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 15; display: flex; flex-direction: column; align-items: center; gap: 10px; cursor: default; }
 .scene-kt-below > .scene-cardgen-bar { position: static; transform: none; }
 .scene-kt-btn { border: 0; border-radius: 999px; padding: 4px 12px; background: #23262d; color: var(--text); font-size: 12px; font-weight: 700; cursor: pointer; }
 .scene-kt-btn:hover:not(:disabled) { background: #30343c; }
 .scene-kt-btn:disabled { opacity: 0.4; cursor: default; }
 .scene-kt-pop { width: 330px; box-sizing: border-box; padding: 4px 12px 8px; background: #121317; border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6); }
-.scene-kt-row { display: grid; grid-template-columns: 62px 1fr; gap: 10px; align-items: center; min-height: 32px; padding: 4px 0; box-sizing: border-box; font-size: 12.5px; }
+.scene-kt-row { display: grid; grid-template-columns: 88px 1fr; gap: 10px; align-items: center; min-height: 32px; padding: 4px 0; box-sizing: border-box; font-size: 12.5px; }
 .scene-kt-row + .scene-kt-row { border-top: 1px solid rgba(255, 255, 255, 0.07); }
-.scene-kt-row .k { color: var(--muted); font-weight: 600; }
+.scene-kt-row .k { color: var(--muted); font-weight: 600; word-break: keep-all; }
 .scene-kt-row .v { display: flex; align-items: center; gap: 7px; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
 .scene-kt-row .none { font-weight: 500; color: var(--muted); }
 .scene-kt-row .prompt { max-height: 76px; overflow-y: auto; font-weight: 500; line-height: 1.5; white-space: pre-wrap; }
 .scene-kt-row img { flex: none; width: 58px; height: 38px; border-radius: 6px; object-fit: cover; }
 .scene-kt-row select, .scene-kt-row input { flex: 1; min-width: 0; height: 26px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--border2); background: #1b1e24; color: var(--text); font-size: 12.5px; font-weight: 700; }
-.scene-kt-row input.bad { border-color: #ff5b5b; }
 .scene-kt-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
 .scene-kt-dot.model { background: #ffb84d; }
 .scene-kt-dot.ref { background: #7fa9ff; }
@@ -1279,15 +1275,6 @@
 .scene-kt-summary { display: block; }
 .scene-kt-once { display: block; margin-top: 8px; font-size: 12.5px; font-weight: 700; }
 .scene-kt-summary .warn { color: #f1c27a; }
-.scene-kt-foot small.queued { color: var(--accent); }
-.scene-kt-foot small.unknown, .scene-kt-foot small.none { color: #f1c27a; }
-.scene-kt-foot small.failed { color: #ff9a9a; }
-.scene-varpop-backdrop.scene-kt-results { position: fixed; z-index: 150; align-items: center; padding: 16px; }
-.scene-kt-results .scene-varwin { width: min(900px, 100%); height: auto; max-height: 80vh; }
-.scene-kt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; padding: 16px; overflow-y: auto; }
-.scene-varwin > .scene-kt-grid { flex: 0 1 auto; min-height: 0; }
-.scene-kt-result { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.scene-kt-tile { position: relative; width: 100%; aspect-ratio: 180 / 150; border: 1px solid var(--border2); border-radius: 10px; background: #0c0d10; overflow: hidden; }
 .scene-comfynode-pop {
   width: 0; min-width: 100%; box-sizing: border-box;
   background: #121317; border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6); padding: 6px 8px 8px;

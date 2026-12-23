@@ -94,6 +94,16 @@ def test_route_refuses_bad_values(api, patch):
     assert api.post({**SPEC, **patch}).status_code == 422 and api.calls == []
 
 
+@pytest.mark.parametrize(("change", "want"), [
+    ({"extras": {"stage": "draft", "seed": "0", "audio": "on"}}, {"stage": "draft", "seed": "0"}), ({"extras": {"seed": ""}}, {}), ({"extras": {"seed": "4294967295"}}, {"seed": "4294967295"}),
+    ({"extras": {"seed": "4294967296"}}, None), ({"extras": {"seed": "-2"}}, None), ({"extras": {"seed": "007"}}, None), ({"extras": {"seed": 7}}, None), ({"extras": {"seed": "7\n"}}, None),
+    ({"extras": {"stage": "draft"}, "resolution": "720p"}, None), ({"extras": {"bitrate": "high"}}, None), ({"extras": {"other": "on"}}, None), ({"extras": {"audio": True}}, None),
+])
+def test_route_checks_options_and_drops_defaults(api, change, want):
+    got = api.post({**SPEC, **change})
+    assert (got.status_code, [spec.extras for spec, _account in api.calls]) == ((200, [want]) if want is not None else (422, []))
+
+
 def test_route_refuses_fake_image_and_reports_reason(api, monkeypatch):
     assert api.post(image=("a.png", b"<svg/>", "image/png")).status_code == 422 and api.calls == []
 
@@ -132,7 +142,7 @@ def test_signed_in_hub_uses_the_requests_own_account(api, monkeypatch):
     monkeypatch.setattr(auth.repo, "count_accounts", lambda: 1)
     monkeypatch.setattr(auth, "AUTH_ENABLED", True)
     monkeypatch.setattr(auth, "is_shared_team_server", lambda: False)
-    assert ("kt_fill_v1" in auth.auth_config()["features"]) == (os.name == "nt")
+    assert {"kt_fill_v1", "kt_options_v1"} <= set(auth.auth_config()["features"]) or os.name != "nt"
     monkeypatch.setattr(auth, "is_shared_team_server", lambda: True)
     assert "kt_fill_v1" not in auth.auth_config()["features"]
 
@@ -145,7 +155,7 @@ def test_each_account_has_its_own_window():
 # React 처럼 상태를 따로 두고 주기적으로 화면을 상태로 되돌린다 — 이벤트 없이 값만 바꾸면 사라진다.
 PAGE = """<!doctype html><meta charset=utf-8><title>fake</title><script>window.mode = location.pathname.split('/')[2]</script>
 <div id=tabs></div><div class=seedance-workspace><div id=body></div><button id=go>Seedance 생성 큐 추가</button></div><script>
-const state = {model: 'dreamina-seedance-2-0-260128', ratio: 'adaptive', duration: '-1', resolution: '720p', role: 'first_frame', prompt: '', file: ''};
+const state = {model: 'dreamina-seedance-2-0-260128', ratio: 'adaptive', duration: '-1', resolution: '720p', role: 'first_frame', prompt: '', file: '', stage: 'draft', bitrate: 'standard', tier: 'flex', seed: '7', audio: false, last_frame: true, watermark: true, task: mode === '11' ? 'edit' : 'auto'};
 const report = kind => navigator.sendBeacon('/' + kind, JSON.stringify(state));
 go.onclick = () => report('generate');
 const picked = {ByteDance: true, Seedance: mode !== '5', '생성': true};
@@ -158,8 +168,7 @@ function draw() {
   body.innerHTML = select('model', '모델', ['dreamina-seedance-2-0-260128']) +
     '<div class=form-group><span></span><button class="drop-zone seedance-drop-zone">이미지 선택</button><input type=file hidden>' + select('role', '', ['first_frame', 'last_frame', 'reference_image']) + '</div>' +
     '<div contenteditable=true style="white-space:pre-wrap" aria-label="Seedance 프롬프트" data-prompt-value=""></div>' + select('ratio', '화면비', ['adaptive', '16:9']) +
-    '<input type=number data-key=duration aria-label="Seedance 영상 길이">' + select('resolution', '해상도', ['480p', '720p']) +
-    (mode === '11' ? '<label for=stage>생성 단계</label><select id=stage><option>draft</option><option>normal</option></select>' : '');
+    '<input type=number data-key=duration aria-label="Seedance 영상 길이">' + select('resolution', '해상도', ['480p', '720p', '1080p']) + '<div id=more></div>';
   if (mode === '15') setTimeout(() => { const img = new Image(); img.src = URL.createObjectURL(new Blob(['x'])); body.querySelector('span').append(img); body.querySelector('[data-key=role]').hidden = true; }, 200);
   if (mode === '12') { body.insertAdjacentHTML('beforebegin', '<div hidden><button role=tab aria-selected=false onclick="report(`generate`)">생성</button><input type=number value=5 aria-label="Seedance 영상 길이"></div>'); }
   setTimeout(() => body.querySelector('[data-key=model]').add(new Option('dreamina-seedance-2-5-260628')), 600);  // 목록이 늦게 온다
@@ -168,7 +177,27 @@ function draw() {
   prompt.oninput = () => { state.prompt = prompt.textContent; prompt.dataset.promptValue = state.prompt; };
   file.onchange = async () => { const name = file.files[0].name, size = (await file.files[0].arrayBuffer()).byteLength; if (mode !== '8') { state.file = name + ':' + size; state.ratio = 'adaptive'; const img = new Image(); img.src = URL.createObjectURL(file.files[0]); shown.append(img); if (mode === '4') setTimeout(() => img.remove(), 400); if (mode === '13') setTimeout(() => shown.append(img.cloneNode()), 300); if (mode === '14') setTimeout(() => shown.insertAdjacentHTML('beforeend', '<div class=seedance-reference-row></div>'), 300); if (mode === '2') img.src = URL.createObjectURL(new Blob(['other'])); } };  // KT 처럼 화면비를 되돌린다
   body.querySelectorAll('[data-key]').forEach(el => el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => { if (!(mode === '9' && el.dataset.key === 'ratio')) state[el.dataset.key] = el.value; }));
-  setInterval(() => { body.querySelectorAll('[data-key]').forEach(el => { el.value = state[el.dataset.key]; }); body.querySelector('[data-key=role]').disabled = !state.file; report('state'); }, 50);
+  // 모델마다 다른 칸. 생성 단계만 이름표가 칸과 묶여 있고, 생성 단계를 바꾸면 해상도도 바뀐다(draft 면 480p 로 잠김)
+  const group = (key, name, inner) => `<div class=form-group><label class=form-label ${key === 'stage' ? 'for=stage' : ''}>${name}</label>${inner}</div>`;
+  const pick = (key, values) => `<select id=${key} data-more=${key}>${values.map(v => `<option value="${v}">${v || 'Default'}</option>`).join('')}</select>`;
+  const box = (key, name) => `<label><input type=checkbox data-more=${key}>${name}</label>`;
+  let shownFor = '';
+  const drawMore = () => {
+    if (shownFor === state.model) return; shownFor = state.model;
+    const old = state.model.includes('2-0');
+    more.innerHTML = (old ? group('bitrate', '비트레이트 모드', pick('bitrate', ['high', 'standard'])) + group('tier', 'Service Tier', pick('tier', ['', 'flex']))
+      : group('stage', '생성 단계', pick('stage', ['normal', 'draft'])) + `<select data-more=task aria-label="Seedance 참조 작업 유형"><option>auto</option><option>edit</option></select>`)
+      + group('seed', 'Seed', `<input type=number data-more=seed max=${mode === '16' ? 100 : 4294967295}>`) + box('audio', '오디오 생성') + box('last_frame', '마지막 프레임') + box('watermark', '워터마크') + (mode === '17' ? box('watermark', '워터마크') : '')
+      + (mode === '19' ? '<label><input type=checkbox checked>다른 것</label>' : '');
+    if (mode === '20') more.querySelector('[data-more=seed]').type = 'checkbox';
+    more.querySelectorAll('[data-more]').forEach(el => el.addEventListener(el.type === 'number' ? 'input' : 'change', () => {
+      if (mode === '18' && el.dataset.more === 'watermark') { state.pressed = (state.pressed ?? 0) + 1; setTimeout(() => { state.watermark = !state.watermark; }, 3700); return; }  // 늦게 바뀌는 화면
+      state[el.dataset.more] = el.type === 'checkbox' ? el.checked : el.value;
+      if (el.dataset.more === 'stage') state.resolution = el.value === 'draft' ? '480p' : '1080p'; }));
+  };
+  setInterval(() => { drawMore(); more.querySelectorAll('[data-more]').forEach(el => { if (el.type === 'checkbox') el.checked = state[el.dataset.more]; else el.value = state[el.dataset.more]; });
+    body.querySelector('[data-key=resolution]').disabled = state.stage === 'draft' && !state.model.includes('2-0');
+    body.querySelectorAll('[data-key]').forEach(el => { el.value = state[el.dataset.key]; }); body.querySelector('[data-key=role]').disabled = !state.file; report('state'); }, 50);
 }
 if (mode === '3') setTimeout(() => history.pushState(0, '', '/projects/3/sequences/1/shots/2'), 500);
 if (mode === '6') history.replaceState(0, '', '/login'); else drawTabs();
@@ -253,11 +282,46 @@ def test_fills_every_field_reuses_window_and_never_generates(fake_kt):
     want = {"model": "dreamina-seedance-2-5-260628", "ratio": "16:9", "duration": "5", "resolution": "480p", "role": "reference_image", "prompt": "  첫째 줄\n둘째 \"줄\"\n\n  끝\u00a0\n"}
     got = _settled(fake_kt, **want)
     assert {k: got[k] for k in want} == want and got["file"].endswith(f".png:{size}")
+    assert {k: got[k] for k in DEFAULTS} == DEFAULTS  # 카드에서 안 고른 옵션은 KT 에 남아 있던 값이 아니라 기본값이다
     port = (fake_kt.profile / "DevToolsActivePort").read_text()
     # 같은 창에 다시 — 앞 그림이 남지 않는다
     fake_kt.fill(fake_kt.spec(image=None, duration=9))
     assert _settled(fake_kt, duration="9", file="")["file"] == ""
     assert (fake_kt.profile / "DevToolsActivePort").read_text() == port
+    assert fake_kt.seen["generate"] == 0
+
+
+DEFAULTS = {"stage": "normal", "seed": "", "audio": True, "last_frame": False, "watermark": False}
+
+
+def test_seedance_options_are_filled_and_checked(fake_kt, monkeypatch):
+    fake_kt.fill(fake_kt.spec(extras={"stage": "draft", "seed": "-1", "audio": "off", "last_frame": "on", "watermark": "on"}))
+    want = {"stage": "draft", "resolution": "480p", "seed": "-1", "audio": False, "last_frame": True, "watermark": True, "role": "reference_image"}
+    got = _settled(fake_kt, **want)
+    assert {k: got[k] for k in want} == want
+    fake_kt.fill(fake_kt.spec(resolution="1080p"))  # 생성 단계가 해상도를 바꾼 뒤에 해상도를 넣는다
+    assert _settled(fake_kt, resolution="1080p")["stage"] == "normal"
+    old = "dreamina-seedance-2-0-260128"
+    fake_kt.fill(fake_kt.spec(model=old, extras={"bitrate": "standard", "tier": "flex", "seed": "4294967295"}))
+    want = {"model": old, "bitrate": "standard", "tier": "flex", "seed": "4294967295", "audio": True, "watermark": False}
+    got = _settled(fake_kt, **want)
+    assert {k: got[k] for k in want} == want
+    fake_kt.fill(fake_kt.spec(model=old, image=None, resolution="720p"))
+    want = {"model": old, "bitrate": "high", "tier": "", "seed": "", "resolution": "720p"}
+    got = _settled(fake_kt, **want)
+    assert {k: got[k] for k in want} == want
+    fake_kt.fill(fake_kt.spec(18))  # 켜져 있던 워터마크가 늦게 꺼져도 한 번만 누른다
+    assert _settled(fake_kt, pressed=1, watermark=False).get("pressed") == 1
+    real_until = kt_window._Tab.until
+    monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real_until(self, code, min(seconds, 1.5), done, *args))
+    with pytest.raises(kt_window.KtFillError, match="카드와 다름"):  # 카드가 모르는 체크 상자가 켜져 있음
+        fake_kt.fill(fake_kt.spec(19))
+    with pytest.raises(kt_window.KtFillError, match="42 값을 받지 않음"):  # Seed 묶음의 칸이 숫자 칸이 아님
+        fake_kt.fill(fake_kt.spec(20, extras={"seed": "42"}))
+    with pytest.raises(kt_window.KtFillError, match="101 값을 받지 않음"):  # KT 가 더 작은 수만 받는 화면
+        fake_kt.fill(fake_kt.spec(16, extras={"seed": "101"}))
+    with pytest.raises(kt_window.KtFillError, match="값을 받지 않음"):  # 같은 이름의 칸이 둘
+        fake_kt.fill(fake_kt.spec(17))
     assert fake_kt.seen["generate"] == 0
 
 

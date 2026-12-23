@@ -104,6 +104,8 @@ def test_unexpected_image_form_stops_before_generating(image_kt, monkeypatch):
                           (33, "이미지를 받지 않음"), (34, "Google 탭"), (35, "Image→Image 탭")]:
         with pytest.raises(kt_window.KtFillError, match=reason):
             image_kt.image(shot)
+    image_kt.image(extras={"grounding": "web"}, ratio="auto")
+    assert _settled(image_kt, grounding="web", ratio="auto")["grounding"] == "web"
     image_kt.image(29)  # 남아 있던 작업 종류는 '일반 생성'으로 되돌린다
     assert _settled(image_kt, operation="standard", ratio="16:9")["operation"] == "standard"
     assert image_kt.seen["generate"] == 0
@@ -126,7 +128,7 @@ def test_model_list_is_read_again_before_the_window_opens(image_kt, change, reas
 
 def test_catalog_lists_shots_by_name_without_other_peoples_work(image_kt):
     got = kt_catalog.read()
-    assert got["shots"] == [{"url": f"{kt_window.KT_ORIGIN}/projects/3/sequences/5/shots/{n}", "label": f"MV · sq_001 · c_00{n - 6}"} for n in (7, 8)]
+    assert got["shots"] == [{"url": f"{kt_window.KT_ORIGIN}/projects/3/sequences/5/shots/{n}", "label": f"MV · sq_001 · c_00{n - 6}", "names": ["MV", "sq_001", f"c_00{n - 6}"]} for n in (7, 8)]
     assert [(model["id"], model["blocked"]) for model in got["models"]] == [(MODEL, False), ("gemini-nano-banana-3", False), ("dreamina-seedance-2-5-260628", True)]
     assert "남의 글" not in str(got)
     image_kt.seen["api"]["/api/projects"] = [{"name": "번호 없음"}]

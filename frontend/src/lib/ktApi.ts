@@ -3,8 +3,8 @@
 import { getAccountNamespace } from "./accountScope";
 import { fetchBlob } from "./download";
 import { authFormHeaders, HttpError, throwHttpError, withRequestTimeout } from "./http";
-import { EXPECT_ACCOUNT_HEADER, hubHasFeature, KT_FILL_FEATURE, KT_IMAGE_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
-import { SEEDANCE_ID, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
+import { EXPECT_ACCOUNT_HEADER, hubHasFeature, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
+import { ktChosen, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
 import { refMediaSrc } from "./sceneMedia";
 
 const FILL_URL = "/api/app-windows/kt-fill";
@@ -20,12 +20,12 @@ let catalog: { account: string; at: number; value: KtCatalog | null } | undefine
 let loading: string | undefined;
 const listeners = new Set<() => void>();
 export const subscribeKtCatalog = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
-export const ktCatalogNow = (): KtCatalog | null | undefined => catalog?.account === getAccountNamespace() ? catalog.value : undefined;
+export const ktCatalogNow = (): KtCatalog | null | undefined => hubHasFeature(KT_OPTIONS_FEATURE) && catalog?.account === getAccountNamespace() ? catalog.value : undefined;
 
 /** 카드 설정을 열 때 부른다. 목록을 모르는 옛 허브면 아무것도 하지 않는다. */
 export async function loadKtCatalog(): Promise<void> {
   const account = getAccountNamespace();
-  if (!hubHasFeature(KT_IMAGE_FEATURE) || loading === account || (catalog?.value && catalog.account === account && Date.now() - catalog.at < CATALOG_FRESH_MS)) return;
+  if (!hubHasFeature(KT_OPTIONS_FEATURE) || loading === account || (catalog?.value && catalog.account === account && Date.now() - catalog.at < CATALOG_FRESH_MS)) return;
   loading = account;
   const value = await withRequestTimeout(async signal => {
     const res = await fetch(CATALOG_URL, { signal, headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account } });
@@ -47,12 +47,12 @@ export async function readKtImage({ image }: KtInputs): Promise<Blob> {
 }
 
 /** 보낼 값과 그림 — 못 만들면 사람에게 보일 한 줄을 담은 Error. 아직 아무것도 보내지 않았다 */
-async function ktForm(inputs: KtInputs, feature: string, picture?: Blob): Promise<{ account: string; form: FormData }> {
+async function ktForm(inputs: KtInputs, picture?: Blob): Promise<{ account: string; form: FormData }> {
   const { kind, target, model, ratio, duration, resolution, format, background, prompt, image, imageRole } = inputs;
-  if (!hubHasFeature(feature)) throw new Error("MV Hub를 새로 고치거나 업데이트해야 함");
+  if (!hubHasFeature(KT_OPTIONS_FEATURE)) throw new Error("MV Hub를 새로 고치거나 업데이트해야 함");
   const account = getAccountNamespace();
   const form = new FormData();
-  const common = { url: target?.id, model: model.id, ratio, resolution, prompt };
+  const common = { url: target?.id, model: model.id, ratio, resolution, prompt, extras: Object.fromEntries(ktChosen(inputs)) };
   form.append("spec", JSON.stringify(kind === "image" ? { kind, ...common, format, background } : { ...common, duration, image_role: imageRole }));
   if (image) form.append("image", picture ?? await readKtImage(inputs), "image");
   if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
@@ -61,7 +61,7 @@ async function ktForm(inputs: KtInputs, feature: string, picture?: Blob): Promis
 
 /** 실패하면 사람에게 보일 한 줄을 담은 Error 를 던진다 */
 export async function fillKt(inputs: KtInputs): Promise<void> {
-  const { account, form } = await ktForm(inputs, inputs.model.id === SEEDANCE_ID ? KT_FILL_FEATURE : KT_IMAGE_FEATURE);
+  const { account, form } = await ktForm(inputs);
   try {
     // 허브의 전체 시한(75초)보다 길게 기다린다
     await withRequestTimeout(async signal => {
@@ -75,7 +75,8 @@ export async function fillKt(inputs: KtInputs): Promise<void> {
 
 /** 큐에 한 번 등록한다. Error = 누르지 않았다. picture = 확인 창에서 사람이 본 그림 그대로(이은 그림이 없으면 없음), again = 사람이 한 번 더 승인한 앞 요청 번호 */
 export async function submitKt(inputs: KtInputs, picture: Blob | undefined, again?: string): Promise<KtAttempt> {
-  const { account, form } = await ktForm(inputs, KT_SUBMIT_FEATURE, picture);
+  if (!hubHasFeature(KT_SUBMIT_FEATURE)) throw new Error("이 허브에서는 KT 생성 요청이 꺼져 있음");
+  const { account, form } = await ktForm(inputs, picture);
   if (again) form.append("again", again);
   try {
     return await withRequestTimeout(async signal => {
