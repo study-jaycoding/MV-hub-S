@@ -168,7 +168,8 @@ SEEDANCE_JS = r"""(() => {
 IMAGE_JS = "(() => { const base = " + SEEDANCE_JS + r""";
   const words = false;  // 글만으로 만들기 화면이면 true 로 바꿔 쓴다(IMAGE_TEXT_JS)
   const only = list => list.length === 1 ? list[0] : null;
-  const root = () => only([...document.querySelectorAll('[aria-label="Nano Banana 3 이미지 편집"]')])?.closest('.generate-panel-body');
+  // 샷의 최신 버전이 이미지면 KT 가 보기 화면에도 같은 이름의 칸을 둔다(2026-12-24 확인) — 생성 패널 안의 것만 센다
+  const root = () => only([...document.querySelectorAll('.generate-panel-body [aria-label="Nano Banana 3 이미지 편집"]')])?.closest('.generate-panel-body');
   const all = css => [...(root()?.querySelectorAll(css) ?? [])];
   const byLabel = name => only(all(`[aria-label="${name}"]`));
   const drop = () => byLabel('레퍼런스 이미지 파일 드롭 영역');

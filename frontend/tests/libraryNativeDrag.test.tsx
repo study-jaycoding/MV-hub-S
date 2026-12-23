@@ -11,6 +11,7 @@ import { HttpError, setApiPause } from "../src/lib/http";
 import type { Generation } from "../src/types";
 import { prepareNativeGenerationDrag } from "../src/components/assets/exportDrag";
 import { readHubDrop } from "../src/lib/mvhubDrop";
+import * as ktResult from "../src/lib/ktResult";
 
 const mocks = vi.hoisted(() => ({ native: vi.fn(), capabilities: vi.fn(), flash: vi.fn(), dropped: vi.fn() }));
 vi.mock("../src/api", () => ({ api: { nativeGenerationDrag: mocks.native, nativeAssetDragCapabilities: mocks.capabilities, thumbOrRaw: (path: string) => path } }));
@@ -39,9 +40,9 @@ beforeEach(() => {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); setApiPause(null); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-async function show(ids = ["g2","g1"], allow = true, all = ["g1","g2"]) {
+async function show(ids = ["g2","g1"], allow = true, all = ["g1","g2"], dragPool?: Generation[]) {
   const props: ComponentProps<typeof ThumbnailGrid> = { generations: gens(all), selectedIds: new Set(ids), tab: "my", scale: 1, fill: true,
-    layout: "grid", groupByDate: false, dimDeleted: false, allowNativeDrag: allow, onSelectedChange: noop, onToggleSelect: noop, onSetSource: noop, onSetTags: noop,
+    layout: "grid", groupByDate: false, dimDeleted: false, allowNativeDrag: allow, dragPool, onSelectedChange: noop, onToggleSelect: noop, onSetSource: noop, onSetTags: noop,
     onOpenComments: noop, onRegenerate: noop, onPublish: noop, onUnpublish: noop, onFinalize: noop, onUnfinalize: noop,
     onImport: noop, onRestore: noop, onInfo: noop, onPreview: noop };
   await act(async () => { root.render(<><ThumbnailGrid {...props} /><FolderTreeView nodes={[{ name:"Folder",path:"folder" }]} onSelect={noop} onDropFolder={mocks.dropped} /></>); });
@@ -68,6 +69,20 @@ const localDrop = () => readHubDrop({ types:[DRAG_TYPES.hubItems, DRAG_TYPES.hub
     items:[{ kind:"generation", generation_id:"g1", file_path:"/media/g1.png", name:"picked", type:"image" }] })
     : type === DRAG_TYPES.hubOrigin ? "fixturehub" : "g1",
 } as unknown as DataTransfer, null, [DRAG_TYPES.generation]);
+
+it("숨긴 채 함께 고른 KT 결과도 저장한 뒤에 끌기를 시작한다", async () => {
+  const path = "/api/app-windows/kt-results/" + "b".repeat(64);
+  let finish!: (path: string) => void;
+  const save = vi.spyOn(ktResult, "saveKtResult").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const hidden = { ...gens(["kt"])[0], assets: [{ id: "akt", type: "image", file_path: path }] } as unknown as Generation;
+  await show(["g2", "g1", "kt"], true, ["g1", "g2"], [...gens(["g1", "g2"]), hidden]);
+  await pointer(); await drag();
+  expect(save).toHaveBeenCalledWith(path);
+  expect(executions()).toHaveLength(0);
+  await act(async () => { finish("/media/kt.png"); });
+  await vi.waitFor(() => expect(executions()).toHaveLength(1));
+  expect(executions()[0][0]).toEqual(["g1", "g2", "kt"]);
+});
 
 it("links prepare and start with one gesture id and fences cancellation separately", async () => {
   const drag = prepareNativeGenerationDrag(["g1"]);

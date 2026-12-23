@@ -367,6 +367,18 @@ it("Comfy와 생성의 지금 genId만, 섞어 고른 글 카드는 빼고 준�
   expect(host.querySelector(".scene-canvas")?.getAttribute("data-layer-move")).toBeNull();
 });
 
+it("결과가 있는 KT 카드도 캔버스 밖으로 끌어 꺼낸다 — 결과가 없으면 전처럼 카드만 움직인다", async () => {
+  await show([gen("c", "g", "kt")]);
+  await grab(); await move(140); await move(940);
+  expect(picked(executions()[0])).toEqual(["g"]);
+});
+
+it("결과가 없는 KT 카드는 꺼내지 않는다", async () => {
+  await show([{ id: "c", kind: "kt", x: 110, y: 110 }]);
+  await grab(); await move(140); await move(940); await up();
+  expect(executions()).toHaveLength(0);
+});
+
 it("생성 카드는 보이는 파일 하나만, 레퍼런스 카드는 어셋·결과 파일·주소로 나눠 보낸다", async () => {
   fixture.data.genData.g.assets.push({ id: "g-b", type: "image", file_path: "/media/b.png" });
   const reference = { id: "r", kind: "reference", x: 400, y: 110, refs: [

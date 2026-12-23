@@ -12,6 +12,7 @@ import { getAccountNamespace } from "../../lib/accountScope";
 import { APP_EVENTS } from "../../lib/appEvents";
 import type { NativeGenerationDragOptions } from "../../lib/assetsApi";
 import { runLocalNativeDrag } from "../../lib/mvhubDrop";
+import { isKtResult, saveKtResult } from "../../lib/ktResult";
 
 let nativeDragPending = false;
 // 서버 NativeDragIn.paths 상한과 같게 — 끌기 한 번이라 나눠 보낼 수 없다(넘으면 서버가 422 원문을 돌려줬다).
@@ -27,11 +28,13 @@ export function nativeDragBrowserSupported(): boolean {
 
 /** Resolve originals before Windows drag; library clicks only check cached files. */
 export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?: (files: number) => void,
-  options?: Pick<NativeGenerationDragOptions, "cacheOnly" | "grabbedId" | "generationAssets" | "assets" | "urls" | "orderedItems">) {
+  options?: Pick<NativeGenerationDragOptions, "cacheOnly" | "grabbedId" | "generationAssets" | "assets" | "urls" | "orderedItems"> & { ktPaths?: string[] }) {
   // 목록마다 서버 상한(100)만 미리 본다 — 합친 파일 수는 중복을 뺀 뒤 서버가 센다(넘으면 422 → overLimit)
   const tooMany = [generationIds, options?.generationAssets, options?.assets, options?.urls]
     .some(list => (list?.length ?? 0) > NATIVE_DRAG_MAX_FILES);
   const inputs = { generationAssets: options?.generationAssets, assets: options?.assets, urls: options?.urls, orderedItems: options?.orderedItems };
+  // 아직 KT 에만 있는 결과 — Windows 끌기는 시작할 때 파일이 있어야 해서 먼저 저장한다(Jay 12-24)
+  let ktPaths = [...new Set([...(options?.ktPaths ?? []), ...(options?.generationAssets ?? []).map(pick => pick.file_path)].filter(isKtResult))];
   let dragId = crypto.randomUUID();
   let controller = new AbortController();
   let dragController: AbortController | null = null;
@@ -96,6 +99,45 @@ export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?
     preparation = pending;
   };
   prepare(!!options?.cacheOnly);
+  /** KT 결과를 저장하고 끌 주소를 저장된 파일로 바꾼다. 그 사이 놓으면 기다리지 않고 알린 뒤 false(저장은 이어진다). */
+  const saveKtFirst = async () => {
+    let stop!: () => void;
+    let stopped = false;
+    const ended = new Promise<null>(resolve => { stop = () => { stopped = true; resolve(null); }; });
+    // 창 밖에서 놓으면 놓았다는 신호가 안 온다 — 새로 누르거나, 안 누른 채 움직이거나, 창을 떠나도 이 끌기는 끝난 것이다
+    const release = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : event.type !== "mousemove" || !(event as MouseEvent).buttons) stop();
+    };
+    const events = ["mouseup", "pointerup", "mousedown", "pointerdown", "mousemove", "blur", "keydown"];
+    for (const name of events) window.addEventListener(name, release, true);
+    controller.signal.addEventListener("abort", stop);
+    try {
+      const saves = await Promise.race([ended, Promise.all(ktPaths.map(async path => [path, await saveKtResult(path)] as const))]);
+      if (controller.signal.aborted) return false;
+      if (!saves) { flashMsg(t("KT 결과를 저장하는 중입니다. 저장되면 다시 끌어 주세요.")); return false; }
+      const files = new Map(saves);
+      const saved = <T extends { file_path?: string }>(item: T) => ({ ...item, file_path: files.get(item.file_path ?? "") ?? item.file_path });
+      inputs.generationAssets = inputs.generationAssets?.map(saved);
+      inputs.orderedItems = inputs.orderedItems?.map(item => item.kind === "generation" ? saved(item) : item);
+      // 새 번호로 저장된 자리만 다시 확인한다 — 함께 끄는 다른 파일을 받던 중이면 그대로 둔다
+      dragId = crypto.randomUUID(); prepared = null; failed = false;
+      prepare(true, false);
+      await Promise.race([ended, preparation]);
+      // 확인 전에 놓았거나 자리를 확인하지 못했으면 시작하지 않는다 — 다음 끌기가 새 번호로 다시 확인한다
+      if (stopped || status() !== "ready") {
+        if (!controller.signal.aborted) flashMsg(t("KT 결과를 저장했습니다. 다시 끌어 주세요."));
+        return false;
+      }
+      ktPaths = [];
+      return true;
+    } catch (error) {
+      if (!controller.signal.aborted) flashMsg(error instanceof Error ? error.message : String(error));
+      return false;
+    } finally {
+      for (const name of events) window.removeEventListener(name, release, true);
+      controller.signal.removeEventListener("abort", stop);
+    }
+  };
   const status = () => tooMany || overLimit ? "overLimit"
     : failed ? "failed" : prepared ? prepared.ready ? "ready" : "unavailable" : "preparing";
   return {
@@ -152,9 +194,10 @@ export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?
           flashMsg(t("한 번에 100개까지 끌어낼 수 있습니다")); return;
         }
         nativeDragPending = true;
-        dragController = new AbortController();
-        const signal = dragController.signal;
         try {
+          if (ktPaths.length && !await saveKtFirst()) return;
+          dragController = new AbortController();
+          const signal = dragController.signal;
           const result = await runLocalNativeDrag(signal, () => {
             requested = true;
             return request(false, false, signal);

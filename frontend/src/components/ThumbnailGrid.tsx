@@ -46,6 +46,7 @@ import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../lib/w
 
 interface Props {
   allowNativeDrag?: boolean;
+  dragPool?: Generation[]; // 숨긴 카드까지 든 목록 — Ctrl+A 는 숨긴 것도 고르므로 끌 때 저장할 KT 결과를 여기서 찾는다
   readOnly?: boolean;
   generations: Generation[];
   disabledIds?: Set<string>; // 비활성(회색)으로 표시된 gen id — 카드를 회색 처리(크기는 유지)
@@ -900,6 +901,8 @@ export function ThumbnailGrid(props: Props) {
     const shown = new Set(visible);
     return [...visible, ...[...selectedIds].filter(selected => !shown.has(selected))];
   };
+  const ktPaths = (ids: string[]) => (props.dragPool ?? generations).filter(generation => ids.includes(generation.id))
+    .flatMap(generation => (generation.assets ?? []).map(asset => asset.file_path ?? ""));
   const onGridPointerDown = (event: React.PointerEvent) => {
     if (!props.allowNativeDrag || !nativeDragAvailable || event.button !== 0) return;
     const target = event.target as HTMLElement;
@@ -911,7 +914,7 @@ export function ThumbnailGrid(props: Props) {
     const ids = dragIds(id), key = JSON.stringify([ids, id]);
     if (nativeDragRef.current?.key === key && !nativeDragRef.current.drag.cancelled) return;
     nativeDragRef.current?.drag.cancel();
-    nativeDragRef.current = { key, drag: prepareNativeGenerationDrag(ids, undefined, { cacheOnly: true, grabbedId: id }) };
+    nativeDragRef.current = { key, drag: prepareNativeGenerationDrag(ids, undefined, { cacheOnly: true, grabbedId: id, ktPaths: ktPaths(ids) }) };
   };
   const onGridDragStart = (event: React.DragEvent) => {
     if (props.readOnly) {
@@ -928,7 +931,7 @@ export function ThumbnailGrid(props: Props) {
       let checked = nativeDragRef.current;
       if (checked?.key !== key || checked.drag.cancelled) {
         checked?.drag.cancel();
-        checked = { key, drag: prepareNativeGenerationDrag(ids, undefined, { grabbedId: id }) };
+        checked = { key, drag: prepareNativeGenerationDrag(ids, undefined, { grabbedId: id, ktPaths: ktPaths(ids) }) };
         nativeDragRef.current = checked;
       } else checked.drag.prepare();
       event.preventDefault();

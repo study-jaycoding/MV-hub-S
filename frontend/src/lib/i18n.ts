@@ -2500,6 +2500,8 @@ const EN: Record<string, string> = {
   "끌기 도우미가 준비 중이에요 — 잠시 뒤 다시 끌어 주세요.": "The drag helper is getting ready — try dragging again in a moment.",
   "끌기 시작 시간이 지나 취소했어요 — 다시 끌어 주세요.": "The drag timed out and was cancelled — please drag again.",
   "이 PC에 꺼낼 수 있는 원본이 없습니다.": "No originals on this PC to drag out.",
+  "KT 결과를 저장했습니다. 다시 끌어 주세요.": "The KT result is saved. Please drag it again.",
+  "KT 결과를 저장하는 중입니다. 저장되면 다시 끌어 주세요.": "Saving the KT result. Please drag it again once it is saved.",
   "폴더용 파일은 {files}/{total}개 준비됐어요. 나머지 {missing}개는 Hub에서 원본 파일을 찾지 못했어요.":
     "{files}/{total} files are ready for folders. Hub couldn't find the originals for the other {missing}.",
   "폴더용 파일은 {files}/{total}개 준비됐어요. 보드·Hub는 파일이 준비되지 않은 항목도 받아 원본을 가져옵니다.":
