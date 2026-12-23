@@ -849,7 +849,8 @@ def test_music_title_camera_and_nested_timeline_do_not_block_release(scene):
     nested.GetTimeline = lambda: scene.project.GetTimelineByIndex(2)
     title = FakeClip("")
     title.GetClipProperty = lambda key: {"Type": "Fusion Title", "Usage": "1"}.get(key, "")
-    scene.video.extend([clip_item(FakeClip("song.wav")), clip_item(None), clip_item(title), clip_item(nested),
+    scene.video.extend([clip_item(FakeClip("song.wav")), clip_item(FakeClip("song_instrumental.wav")),
+                        clip_item(None), clip_item(title), clip_item(nested),
                         clip_item(FakeClip("camera.mov"), False)])
     scene.project.GetTimelineByIndex(2).GetItemListInTrack("video", 1).extend([clip_item(None), clip_item(FakeClip("cam.mxf"))])
     view = preview(scene)
@@ -857,7 +858,7 @@ def test_music_title_camera_and_nested_timeline_do_not_block_release(scene):
     assert set(checked_releases(view)) == {"job7"} and not view["release_warning"]
 
 
-@pytest.mark.parametrize("case", ["name", "v2", "path", "mark", "no_cut", "clip_name", "legacy"])
+@pytest.mark.parametrize("case", ["name", "v2", "path", "mark", "no_cut", "clip_name", "legacy", "legacy_transfer"])
 def test_unresolved_hub_clip_limits_previous_finals_by_cut(scene, case):
     from tests.test_resolve_bridge import FakeClip
 
@@ -867,8 +868,10 @@ def test_unresolved_hub_clip_limits_previous_finals_by_cut(scene, case):
     scene.video.append(clip_item(clips[3]))
     with db.get_connection() as conn:
         conn.execute("UPDATE generation SET folder_path='A/010' WHERE id='g3'")
+    # 옛 저장과 보내기에 같은 ID 12345678-ab12-4cde-8f01-23456789abcd를 썼을 때의 이름.
     path = {"name": "A_01_c1_fin_001.mp4", "v2": "Test_A_01_c1_davinci_jay_001.mov",
-            "legacy": "c1_12345678-ab1.png", "path": "D:/missing/Render/A/01/c1/shared/lost.mov",
+            "legacy": "c1_12345678-ab1.png", "legacy_transfer": "c1_00ea716d1fd3.mp4",
+            "path": "D:/missing/Render/A/01/c1/shared/lost.mov",
             "no_cut": "lost_fin_003.mov"}.get(case, "lost.mov")
     clip = FakeClip(path)
     if case == "path":
@@ -881,6 +884,20 @@ def test_unresolved_hub_clip_limits_previous_finals_by_cut(scene, case):
     view = preview(scene)
     assert view["unknown"] == 1 and "컷" in view["release_warning"]
     assert set(checked_releases(view)) == (set() if case in ("no_cut", "mark") else {"job4"})
+
+
+@pytest.mark.parametrize(("kind", "protect"), [
+    ("Multicam", True), ("이름 모를 묶음", True),
+    ("Fusion Title", False), ("Generator", False), ("제목", False), ("생성기", False),
+])
+def test_pathless_compound_by_usage_keeps_titles_and_generators_separate(scene, kind, protect):
+    clean_edit(scene)
+    clip = scene.project.media_pool.root.children[0].clips[10]
+    clip.GetClipProperty = lambda prop: {"Type": kind, "Usage": "1"}.get(prop, "")
+    scene.video.append(clip_item(clip))
+    view = preview(scene)
+    assert set(checked_releases(view)) == (set() if protect else {"job7"})
+    assert bool(view["release_warning"]) == protect
 
 
 @pytest.mark.parametrize("where", ["selected", "other", "disabled"])

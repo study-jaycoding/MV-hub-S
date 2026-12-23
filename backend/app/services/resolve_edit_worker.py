@@ -30,7 +30,7 @@ def _kind(clip, desc):
     if any(label in kind for label in ("title", "generator", "제목", "타이틀", "생성기")):
         return "source"
     if ("compound" in kind or "fusion" in kind or "복합" in kind or "퓨전" in kind
-            or (kind in ("", "?") and not desc["file_path"] and not desc["marked"] and _panel_usage(clip))):
+            or (not desc["file_path"] and not desc["marked"] and _panel_usage(clip))):
         return "compound"
     return "source"
 

@@ -1167,11 +1167,16 @@ it("shared 폴더의 최종이 빠지면 수와 사유를 표시하고 일치로
   await mount();
   await act(async () => compareButton().click());
   await answer("예");
+  expect(texts(".export-info")).toEqual(["비교에서 빠진 것 1"]);
+  expect(host.querySelector(".export-info svg.info")).not.toBeNull();
+  expect(host.querySelector(".export-info svg.add")).toBeNull();
   expect(texts(".export-compare-head .unk")).toEqual(["비교에서 빠진 것 1"]);
   expect(texts(".export-compare-group .export-target-err")).toEqual(["shared 폴더 안의 최종 파일은 비교에서 제외합니다"]);
   expect(host.textContent).not.toContain("폴더가 프로그램과 같습니다");
   expect(button("미러").disabled).toBe(true);
   expect(button("업데이트").disabled).toBe(true);
+  await act(async () => setLang("en"));
+  expect(texts(".export-info")).toEqual(["Excluded from comparison 1"]);
 });
 
 it("영어에서는 이동과 추가를 구별하고 두 확인 창의 선택을 번역한다", async () => {

@@ -152,10 +152,10 @@ def unidentified_edit_cuts(item, folders):
     named = set()
     marked = item.get("marked") or item.get("generation_id") or item.get("job_id")
     for name in names:
-        # 번호 이름 v1·v2, 다운로드 임시 이름, 옛 <컷>_<생성물 앞 12자> 이름.
+        # 번호 이름 v1·v2, 다운로드 임시 이름, 옛 저장(UUID 앞 12자)·다빈치 보내기(해시 앞 12자).
         numbered = export_names.parse_numbered(name)
         stem = Path(name).stem
-        legacy = re.fullmatch(r"(.+)_([a-z0-9-]{12})", stem)
+        legacy = re.fullmatch(r"(.+)_(?:[0-9a-f]{8}-[0-9a-f]{3}|[0-9a-f]{12})", stem)
         v2 = re.fullmatch(r"(?:(.+)_)?(?:work|share|fin|davinci)_.+_(?:\d{3,}|x[0-9a-f]{8})", stem)
         if not (numbered or legacy or v2):
             continue

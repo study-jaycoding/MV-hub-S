@@ -619,9 +619,9 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
             </span>
           </div>
           <div className="export-info" role="status">
-            {!compare ? <div>
+            {!compare || (!compare.to_add.length && !compare.extra.length && compare.blocked.length > 0) ? <div>
               <svg {...ICON} className="info" strokeWidth={1.9}><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 7.6v.1" /></svg>
-              {tr("이미 저장된 파일은 건너뜁니다")}
+              {compare ? <span>{tr("비교에서 빠진 것")} {compare.blocked.length}</span> : tr("이미 저장된 파일은 건너뜁니다")}
             </div> : !compare.to_add.length && !compare.extra.length ? <div>
               <svg {...ICON} className="add" strokeWidth={2.6}><path d="M5 12.5 10 17.5 19 7" /></svg>
               {tr("바뀔 것 없음")}
