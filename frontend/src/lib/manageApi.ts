@@ -215,9 +215,10 @@ export const manageApi = {
       }),
     ),
   teamTimeseries: (bucket: "minute" | "hour" | "day" | "week" | "month" = "day", f: TeamFilters = {}) =>
-    jsonFetch<{ buckets: TeamBucket[] }>(
+    jsonFetch<{ buckets: TeamBucket[]; credit_basis?: TeamCreditBasis }>(
       withQuery("/api/manage/team-timeseries", {
         bucket,
+        credit_period: f.creditPeriod,
         date_from: f.dateFrom,
         date_to: f.dateTo,
         time_from: f.timeFrom,
@@ -231,7 +232,7 @@ export const manageApi = {
       }),
     ),
   usageExport: (f: TeamFilters = {}) =>
-    jsonFetch<{ rows: TeamUsageExportRow[] }>(
+    jsonFetch<{ rows: TeamUsageExportRow[]; credit_basis?: TeamCreditBasis }>(
       withQuery("/api/manage/usage-export", {
         date_from: f.dateFrom,
         date_to: f.dateTo,
@@ -322,6 +323,7 @@ export const manageApi = {
 /** 사용량 조회의 **공통 필터** — 상단 통계·차트·CSV 가 같은 값을 쓴다(2026-09-23).
  *  종전엔 기간·시각을 차트만 보내고 다른 패널은 전 기간이라, 화면의 숫자와 내려받은 CSV 가 달랐다. */
 export interface TeamFilters {
+  creditPeriod?: "day" | "week" | "month";
   dateFrom?: string;
   dateTo?: string;
   timeFrom?: string;
@@ -335,6 +337,7 @@ export interface TeamFilters {
 }
 
 export interface TeamTotals {
+  outside_credits?: number;
   count: number;
   credits: number;
   elapsed_seconds: number;
@@ -348,6 +351,7 @@ export interface TeamTotals {
 }
 
 export interface TeamModelRow {
+  outside_credits?: number;
   model: string;
   count: number;
   credits: number;
@@ -367,7 +371,7 @@ export interface TeamOutputModelRow extends TeamOutputTypeRow {
 
 export interface TeamUsageExportRow {
   date: string;
-  user_email: string;
+  user_email: string | null;
   user_id: string | null;
   model: string;
   credits_used: number;
@@ -457,7 +461,10 @@ export interface TeamMatrixCell {
   credits: number;
 }
 
+export type TeamCreditBasis = "api" | "facts" | "mixed";
+
 export interface TeamOverview {
+  credit_basis?: TeamCreditBasis;
   totals: TeamTotals;
   by_worker: TeamWorkerRow[];
   by_project: TeamProjectRow[];
@@ -470,7 +477,7 @@ export interface TeamOverview {
   matrix: TeamMatrixCell[];
   usage_scope?: "all" | "mine"; // 서버가 강제한 범위 — mine=일반 멤버(내 기록만). 구서버는 없음(read_all 전용).
   // 거래 원장 — 실제로 오간 크레딧. ★생성물 집계(totals)와 **더하면 안 된다**(이중 집계):
-  // totals 는 생성물별 실제 또는 견적이고, 이쪽은 거래 기록이다. 환불은 여기서만 반영된다.
+  // 조직 순사용에는 이미 환불이 반영된다.
   // null = 이 범위에서는 줄 수 없음(프로젝트·작업자·모델 드릴 — 원장은 그 축을 모른다).
   // 없음(undefined) = 이 필드를 모르는 구서버.
   ledger?: LedgerTotals | null;
@@ -489,6 +496,7 @@ export interface LedgerTotals {
 }
 
 export interface TeamBucket {
+  outside_credits?: number;
   bucket: string;
   count: number;
   credits: number;

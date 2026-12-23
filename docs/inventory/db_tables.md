@@ -146,10 +146,10 @@
 | `workspace_console` | content DB | `repo/manage_schema.py` | `repo/workspace_console.py` | `repo/console_guard.py` `repo/hf_balance_ledger.py` `repo/hf_roster_sync.py` `repo/identity.py` `repo/manage_member_table.py` `repo/workspace_console.py` |
 | `workspace_credit_group` | content DB | `repo/manage_schema.py` | `repo/manage_credit_plan.py` `repo/manage_schema.py` | `repo/manage_credit_plan.py` |
 | `workspace_credit_group_member` | content DB | `repo/manage_schema.py` | `repo/manage_credit_plan.py` | `repo/manage_credit_plan.py` `repo/workspace_console.py` |
-| `workspace_credit_plan` | content DB | `repo/manage_schema.py` | `repo/manage_credit_plan.py` `repo/workspace_console.py` | `repo/hf_balance_ledger.py` `repo/manage.py` `repo/manage_credit_plan.py` `repo/workspace_console.py` |
+| `workspace_credit_plan` | content DB | `repo/manage_schema.py` | `repo/manage_credit_plan.py` `repo/workspace_console.py` | `repo/hf_balance_ledger.py` `repo/hf_org_usage.py` `repo/manage.py` `repo/manage_credit_plan.py` `repo/workspace_console.py` |
 | `workspace_credit_topup` | content DB | `repo/manage_schema.py` | `repo/manage_credit_plan.py` | `repo/hf_balance_ledger.py` `repo/manage_credit_plan.py` `repo/workspace_console.py` |
 | `workspace_hf_member` | content DB | `repo/manage_schema.py` | `repo/hf_roster_sync.py` | `repo/identity.py` `repo/manage_credit_plan.py` `repo/workspace_console.py` |
-| `workspace_member` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/identity.py` | `repo/hf_roster_sync.py` `repo/identity.py` `repo/manage_credit_plan.py` `repo/manage_member_table.py` `repo/project_membership.py` `repo/workspace_assignments.py` `repo/workspace_console.py` `usecases/hf_balance.py` |
+| `workspace_member` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/identity.py` | `repo/hf_org_usage.py` `repo/hf_roster_sync.py` `repo/identity.py` `repo/manage_credit_plan.py` `repo/manage_member_table.py` `repo/project_membership.py` `repo/workspace_assignments.py` `repo/workspace_console.py` `usecases/hf_balance.py` |
 | `workspace_registry` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/hf_balance.py` `repo/identity.py` | `db_migrations.py` `repo/hf_balance.py` `repo/identity.py` `repo/manage_credit_plan.py` `repo/manage_member_table.py` `repo/workspace_assignments.py` `repo/workspace_console.py` `usecases/hf_balance.py` |
 
 ## 재구축용 임시 테이블

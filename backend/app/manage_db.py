@@ -645,11 +645,12 @@ class _Bucket:
     """
 
     __slots__ = ("count", "_credits", "_elapsed", "final_count", "shared_count", "estimated_count",
-                 "creator_name", "project_name")
+                 "creator_name", "project_name", "_outside")
 
     def __init__(self) -> None:
         self.count = 0
         self._credits: list[float] = []
+        self._outside: list[int] = []
         self._elapsed: list[float] = []
         self.final_count = 0
         self.shared_count = 0
@@ -660,6 +661,7 @@ class _Bucket:
     def add(self, row: sqlite3.Row) -> None:
         self.count += row["count"]
         self._credits.append(row["credits"])
+        self._outside.append(row["outside_c"])
         self._elapsed.append(row["elapsed_seconds"])
         self.final_count += row["final_count"]
         self.shared_count += row["shared_count"]
@@ -670,6 +672,10 @@ class _Bucket:
     @property
     def credits(self) -> float:
         return math.fsum(self._credits)
+
+    @property
+    def outside(self):
+        return sum(self._outside) / 100
 
     @property
     def elapsed_seconds(self) -> float:
@@ -704,17 +710,20 @@ def _nulls_first(value: Optional[str]) -> tuple[bool, str]:
 #     **같은 표시명**으로 나오는 서로 다른 세 그룹이다. 표시명을 접기 키로 쓰면 행이 사라진다.
 #   - 폴더 경로도 집계 **전에** 다듬으면 안 된다 — 역슬래시 경로와 슬래시 경로는 지금 별도 행이고,
 #     구분자·공백 정리는 집계 **뒤** 파생값(episode/scene)에만 적용된다.
-_FOLD_COLUMNS = (
+_FOLD_TEMPLATE = (
     "creator_uid, project_id, model, output_type, "
     "MAX(creator_name) AS creator_name, MAX(project_name) AS project_name, "
     "COALESCE(NULLIF(model,''),'알 수 없음') AS model_label, "
     "COALESCE(NULLIF(LOWER(output_type),''),'other') AS output_label, "
-    "COUNT(*) AS count, COALESCE(SUM({credit}),0) AS credits, "
+    "{count} AS count, {credits} AS credits, "
     "COALESCE(SUM(elapsed_seconds),0) AS elapsed_seconds, "
     "COALESCE(SUM(is_final),0) AS final_count, "
     "COALESCE(SUM(is_shared),0) AS shared_count, "
-    "COALESCE(SUM(CASE WHEN real_credits IS NULL THEN 1 ELSE 0 END),0) AS estimated_count"
-).format(credit=_CREDIT)
+    "COALESCE(SUM(CASE WHEN real_credits IS NULL THEN {jobs} ELSE 0 END),0) AS estimated_count, {outside} AS outside_c"
+)
+_FACT_SUMS = dict(count="COUNT(*)", credits=f"COALESCE(SUM({_CREDIT}),0)", jobs="1", outside="0")
+_NET_SUMS = dict(count="SUM(jobs)", credits="SUM(amount) + SUM(net_c)/100.0", jobs="jobs", outside="SUM(outside_c)")
+_FOLD_COLUMNS = _FOLD_TEMPLATE.format(**_FACT_SUMS)
 _FOLD_GROUP_BY = "GROUP BY creator_uid, project_id, model, output_type"
 # ★폴더는 합성 키에 **넣지 않는다.** 폴더만 카디널리티가 열려 있어서(에피소드/씬이 아니라
 #  생성물마다 다른 경로가 들어오면) 합성 그룹이 행 수까지 불어난다. 실측: 폴더를 넣고 22,392행이
@@ -724,13 +733,27 @@ _FOLD_GROUP_BY = "GROUP BY creator_uid, project_id, model, output_type"
 _FOLDER_SQL = (
     "SELECT project_id, MAX(project_name) AS project_name, "
     "COALESCE(NULLIF(folder_path,''),'(폴더 미지정)') AS folder_path, "
-    "COUNT(*) AS count, COALESCE(SUM(is_final),0) AS final_count, "
+    "{count} AS count, COALESCE(SUM(is_final),0) AS final_count, "
     "COALESCE(SUM(is_shared),0) AS shared_count, "
-    "COALESCE(SUM({credit}),0) AS credits "
-    "FROM team_generation_fact {{where}} "
+    "{credits} AS credits "
+    "FROM {source} "
     "GROUP BY project_id, COALESCE(NULLIF(folder_path,''),'(폴더 미지정)') "
     "ORDER BY project_name, folder_path"
-).format(credit=_CREDIT)
+)
+
+
+@contextmanager
+def _usage_source(net, where, args):
+    if net is not None:
+        conn, sql, params = net
+        if sql:
+            yield conn, f"({sql})", params, _NET_SUMS
+        else:
+            yield conn, f"team_generation_fact {where}", args, _FACT_SUMS
+    else:
+        with get_connection() as conn:
+            conn.execute("BEGIN")
+            yield conn, f"team_generation_fact {where}", args, _FACT_SUMS
 
 
 def team_overview(
@@ -740,6 +763,7 @@ def team_overview(
     viewer: Optional[Viewer] = None,
     account_emails: Optional[list[str]] = None,
     time_from: Optional[str] = None, time_to: Optional[str] = None,
+    *, _net=None,
 ) -> dict[str, Any]:
     """워크스페이스 사용량 대시보드 한 방 집계.
 
@@ -757,12 +781,11 @@ def team_overview(
         date_from, date_to, project_id, creator_uid, workspace_id, model, viewer,
         account_emails=account_emails, time_from=time_from, time_to=time_to,
     )
-    with get_connection() as conn:
-        conn.execute("BEGIN")  # 한 번만 훑지만 읽기 시점을 WAL 스냅샷에 고정한다.
+    with _usage_source(_net, where, args) as (conn, source, params, sums):
         groups = conn.execute(
-            f"SELECT {_FOLD_COLUMNS} FROM team_generation_fact {where} {_FOLD_GROUP_BY}", args,
+            f"SELECT {_FOLD_TEMPLATE.format(**sums)} FROM {source} {_FOLD_GROUP_BY}", params,
         ).fetchall()
-        folders = [dict(r) for r in conn.execute(_FOLDER_SQL.format(where=where), args).fetchall()]
+        folders = [dict(r) for r in conn.execute(_FOLDER_SQL.format(source=source, **sums), params)]
 
     by_worker_map = _fold(groups, lambda r: r["creator_uid"])
     by_project_map = _fold(groups, lambda r: r["project_id"])
@@ -782,14 +805,15 @@ def team_overview(
     totals = {
         "count": total.count,
         "credits": total.credits,
+        **({"outside_credits": total.outside} if _net else {}),
         "elapsed_seconds": total.elapsed_seconds,
         "estimated_count": total.estimated_count,
         "final_count": total.final_count,
         "shared_count": total.shared_count,
-        "workers": sum(1 for k in by_worker_map if k is not None),
-        "projects": sum(1 for k in by_project_map if k is not None),
-        "models": sum(1 for k in by_model_map if k is not None),
-        "features": len({r["output_type"] for r in groups if r["output_type"] is not None}),
+        "workers": sum(1 for k, b in by_worker_map.items() if k is not None and b.count),
+        "projects": sum(1 for k, b in by_project_map.items() if k is not None and b.count),
+        "models": sum(1 for k, b in by_model_map.items() if k is not None and b.count),
+        "features": len({r["output_type"] for r in groups if r["count"] and r["output_type"] is not None}),
     }
 
     by_worker = [
@@ -817,6 +841,7 @@ def team_overview(
     ]
     by_model = [
         {"model": model_label[key], "count": b.count, "credits": b.credits,
+         **({"outside_credits": b.outside} if _net else {}),
          "elapsed_seconds": b.elapsed_seconds, "final_count": b.final_count}
         for key, b in sorted(
             by_model_map.items(), key=lambda kv: (-kv[1].credits, _nulls_first(kv[0]))
@@ -875,10 +900,16 @@ def team_overview(
     }
 
 
-def credit_facts(conn, workspace_ids: list[str], start: int, end: int) -> list[dict[str, Any]]:
+def credit_facts(conn, workspace_ids: list[str], start: int, end: int, *, recent_at=None) -> list[dict[str, Any]]:
     """Bounded quota facts, including tombstones and NULL/zero amounts, in [start,end)."""
     if not workspace_ids:
         return []
+    recent = ""
+    params = [*workspace_ids, start, end]
+    if recent_at is not None:
+        recent = (" AND job_id IN (SELECT job_id FROM team_generation_fact "
+                  "WHERE julianday(created_at) BETWEEN julianday(?/1000.0,'unixepoch') AND julianday(?/1000.0,'unixepoch'))")
+        params.extend([recent_at - 3_600_000, recent_at])
     return [dict(r) for r in conn.execute(
         "SELECT id,account_email,creator_uid,job_id,workspace_id,workspace_name,model,status,"
         "real_credits,est_credits,created_at,"
@@ -886,8 +917,7 @@ def credit_facts(conn, workspace_ids: list[str], start: int, end: int) -> list[d
         "FROM team_generation_fact WHERE workspace_scope='team' "
         f"AND workspace_id IN ({','.join('?' for _ in workspace_ids)}) "
         "AND julianday(created_at)>=julianday(?/1000.0,'unixepoch') "
-        "AND julianday(created_at)<julianday(?/1000.0,'unixepoch')",
-        (*workspace_ids, start, end))]
+        "AND julianday(created_at)<julianday(?/1000.0,'unixepoch')" + recent, params)]
 
 
 def facts_totals(conn, workspace_ids: list[str], ranges: list[tuple[int, int]]) -> list[dict[str, Any]]:
@@ -942,6 +972,7 @@ def team_usage_export(
     viewer: Optional[Viewer] = None,
     account_emails: Optional[list[str]] = None,
     time_from: Optional[str] = None, time_to: Optional[str] = None,
+    *, _net=None,
 ) -> list[dict[str, Any]]:
     """HF ``team-members-usage.csv``와 같은 날짜·멤버·모델 단위 사용량 행. viewer 는 team_overview 와 동일."""
     where, args = _agg_where(
@@ -949,15 +980,15 @@ def team_usage_export(
         account_emails=account_emails, time_from=time_from, time_to=time_to,
     )
     created_clause = f"{'AND' if where else 'WHERE'} created_at IS NOT NULL"
-    with get_connection() as conn:
+    with _usage_source(_net, where, args) as (conn, source, params, sums):
         rows = conn.execute(
             f"SELECT date(created_at, 'localtime') AS date, account_email AS user_email, "
             f"creator_uid AS user_id, COALESCE(NULLIF(model,''),'알 수 없음') AS model, "
-            f"COALESCE(SUM({_CREDIT}),0) AS credits_used, COUNT(*) AS jobs "
-            f"FROM team_generation_fact {where} {created_clause} "
+            f"{sums['credits']} AS credits_used, {sums['count']} AS jobs "
+            f"FROM {source} {created_clause} "
             f"GROUP BY date(created_at, 'localtime'), account_email, creator_uid, model "
             f"ORDER BY date ASC, account_email COLLATE NOCASE ASC, model COLLATE NOCASE ASC",
-            args,
+            params,
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -1034,6 +1065,7 @@ def team_timeseries(
     bucket: str = "day", time_from: Optional[str] = None, time_to: Optional[str] = None,
     viewer: Optional[Viewer] = None,
     account_emails: Optional[list[str]] = None,
+    *, _net=None,
 ) -> list[dict[str, Any]]:
     """기간별 추이 — 시간/일/주/월 버킷별 크레딧·건수. created_at(생성일) 기준. viewer 는 team_overview 와 동일."""
     # ★주 버킷은 **그 주 월요일의 날짜**다(2026-09-23). 종전 `%Y-W%W` 는 연초의 같은 주를 둘로 갈랐고
@@ -1050,13 +1082,14 @@ def team_timeseries(
         date_from, date_to, project_id, creator_uid, workspace_id, model, viewer,
         account_emails=account_emails, time_from=time_from, time_to=time_to,
     )
-    with get_connection() as conn:
+    with _usage_source(_net, where, args) as (conn, source, params, sums):
+        outside = ", " + sums["outside"] + "/100.0 AS outside_credits" if _net else ""
         rows = conn.execute(
-            f"SELECT {bucket_sql} AS bucket, COUNT(*) AS count, "
-            f"COALESCE(SUM({_CREDIT}),0) AS credits, COALESCE(SUM(elapsed_seconds),0) AS elapsed_seconds "
-            f"FROM team_generation_fact {where} "
+            f"SELECT {bucket_sql} AS bucket, {sums['count']} AS count, "
+            f"{sums['credits']} AS credits, COALESCE(SUM(elapsed_seconds),0) AS elapsed_seconds{outside} "
+            f"FROM {source} "
             f"{'AND' if where else 'WHERE'} created_at IS NOT NULL "
-            f"GROUP BY bucket ORDER BY bucket ASC", args,
+            f"GROUP BY bucket ORDER BY bucket ASC", params,
         ).fetchall()
     return [dict(r) for r in rows]
 

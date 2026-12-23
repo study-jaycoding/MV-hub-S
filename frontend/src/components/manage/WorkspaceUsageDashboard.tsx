@@ -33,13 +33,14 @@ import { groupModelRows } from "../../lib/usageModelIndex";
 import { reconcileValueState } from "../../lib/stateReconciliation";
 import { workspaceCommandLabels } from "../../lib/workspaceCommand";
 import {
+  averageCredits,
   fillUsageTrendBuckets,
   getUsagePeriodRange,
   type UsagePeriodUnit,
 } from "../../lib/usagePeriod";
 import type { WorkspaceOption } from "../../types";
 import { CalendarIcon, UsagePeriodPicker } from "./UsagePeriodPicker";
-import { CreditPoolSection } from "./CreditPoolSection";
+import { Cell, CreditPoolSection } from "./CreditPoolSection";
 import { GroupChip, GroupLimitTable, PickButton, pickClass } from "./GroupLimitTable";
 import { type TrendTop, UsageTrendChart } from "./UsageTrendChart";
 import { useCreditPlan } from "./useCreditPlan";
@@ -67,6 +68,17 @@ function percent(part: number | undefined, total: number): string {
   return total ? (((part || 0) / total) * 100).toFixed(1) : "0.0";
 }
 
+function creditShare(part: number, total: number) {
+  return total > 0 && part >= 0 && part <= total ? `${percent(part, total)}%` : "—";
+}
+
+function basisLabel(basis: TeamOverview["credit_basis"]) {
+  if (basis === "api") return "힉스필드 순사용 기준";
+  if (basis === "mixed") return "일부 기간이나 계정은 MV 생성 기록으로 계산했습니다.";
+  if (basis === "facts") return "MV 생성 기록으로 계산했습니다.";
+  return "";
+}
+
 function n(value: number): string {
   return Math.round(value || 0).toLocaleString();
 }
@@ -79,6 +91,11 @@ function credits(value: number): string {
 // 공유 칸 — 옛 서버(shared_count 없음)는 '—', 있으면 수(0 포함)
 function sharedText(value: number | undefined): string {
   return value == null ? "—" : n(value);
+}
+
+/** 이름 있는 줄 중 크레딧을 가장 많이 쓴 하나 — 미분류·미연결 묶음은 이름이 아니라서 뺀다 */
+function topRow<T extends { credits: number }>(rows: T[] | undefined, named: (row: T) => unknown): T | undefined {
+  return rows?.reduce<T | undefined>((best, row) => named(row) && row.credits > (best?.credits ?? 0) ? row : best, undefined);
 }
 
 // 막대 + 값 — count 를 주면 '개수 | 막대 | %'(개수 끝·% 끝이 줄마다 맞는다)
@@ -308,7 +325,7 @@ function OutputLegendButton({
   row: OutputCreditCategory;
   models: OutputModelUsage[];
   ringActive: boolean;
-  share: number;
+  share: number | null;
   onActive: (key: OutputCreditCategory["key"] | null) => void;
 }) {
   const tooltipId = useId();
@@ -319,7 +336,7 @@ function OutputLegendButton({
   return (
     <button
       type="button"
-      className={`${ringActive || triggerRect ? "on" : ""}${row.count === 0 ? " empty" : ""}`}
+      className={`${ringActive || triggerRect ? "on" : ""}${row.count === 0 && !row.credits ? " empty" : ""}`}
       aria-label={`${row.label} 모델별 상세 · 총 ${n(row.count)}개 · ${credits(row.credits)} 크레딧`}
       aria-describedby={triggerRect ? tooltipId : undefined}
       onMouseEnter={(event) => showTooltip(event.currentTarget)}
@@ -327,7 +344,7 @@ function OutputLegendButton({
       onFocus={(event) => showTooltip(event.currentTarget)}
       onBlur={hideTooltip}
     >
-      <i style={{ background: row.color }} /><span>{row.label}</span><b>{credits(row.credits)}</b><em>{(share * 100).toFixed(1)}%</em>
+      <i style={{ background: row.color }} /><span>{row.label}</span><b>{credits(row.credits)}</b><em>{share == null ? "—" : `${(share * 100).toFixed(1)}%`}</em>
       {triggerRect && (
         <ModelTooltip
           id={tooltipId}
@@ -359,18 +376,13 @@ function UsageCreditRing({
     [fallbackModels, outputModels],
   );
   const creditTotal = categories.reduce((sum, row) => sum + row.credits, 0);
-  const countTotal = categories.reduce((sum, row) => sum + row.count, 0);
-  const basisTotal = creditTotal || countTotal || 1;
+  const showShare = creditTotal > 0 && categories.every(row => row.credits >= 0);
   const active = categories.find((row) => row.key === activeKey) || null;
-  const activeShare = active
-    ? ((creditTotal ? active.credits : active.count) / basisTotal) * 100
-    : 0;
   const radius = 58;
   const circumference = 2 * Math.PI * radius;
   let cursor = 0;
   const segments = categories.map((row) => {
-    const basis = creditTotal ? row.credits : row.count;
-    const share = basis / basisTotal;
+    const share = showShare ? row.credits / creditTotal : 0;
     const start = cursor;
     cursor += share;
     return { row, share, start };
@@ -406,7 +418,7 @@ function UsageCreditRing({
         </svg>
         <div className="usage-ring-center">
           <strong>{credits(active ? active.credits : totalCredits)}</strong>
-          <span className={active ? "active" : ""}>{active ? `${active.label} ${activeShare.toFixed(1)}%` : "사용 크레딧"}</span>
+          <span className={active ? "active" : ""}>{active ? `${active.label} ${showShare ? creditShare(active.credits, creditTotal) : "—"}` : "사용 크레딧"}</span>
         </div>
       </div>
       <div className="usage-type-legend">
@@ -416,7 +428,7 @@ function UsageCreditRing({
             row={row}
             models={modelsByCategory[row.key]}
             ringActive={activeKey === row.key}
-            share={share}
+            share={showShare ? share : null}
             onActive={setActiveKey}
           />
         ))}
@@ -492,7 +504,7 @@ function ProjectCells({ row, total, models, rate }: {
       <td><ShareCell part={row.shared_count} total={row.count} tone="share" /></td>
       <td><ShareCell part={row.final_count} total={row.count} rate={rate} /></td>
       <td className="num"><HoverMetric value={row.credits} rows={models} metric="credits" /></td>
-      <td className="num mtable-dim">{percent(row.credits, total)}%</td>
+      <td className="num mtable-dim">{creditShare(row.credits, total)}</td>
     </>
   );
 }
@@ -652,7 +664,7 @@ export function WorkspaceUsageDashboard({
   const [selectedWorker, setSelectedWorker] = useState<TeamWorkerRow | null>(null);
   const [selectedProject, setSelectedProject] = useState<TeamProjectRow | null>(null);
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null); // 그룹 id 또는 '그룹 없음' 줄의 id
-  const [memberPeriod, setMemberPeriod] = useState<"cycle" | "all">("cycle"); // 그룹별 한도와 합이 맞도록 기본은 이번 충전 기간
+  const [memberPeriod, setMemberPeriod] = useState<"cycle" | "all">("all"); // 기본은 전체 기간(Jay 2026-12-23) — 옆 그룹별 한도는 이번 충전 기간이라 두 표의 합은 다르다
   const [loading, setLoading] = useState(true);
   // "" | "hf"(HF 호환 CSV) | "detail"(프로젝트 상세 보고서) — 한 번에 하나만 내려받는다.
   const [exporting, setExporting] = useState<"" | "hf" | "detail">("");
@@ -741,7 +753,7 @@ export function WorkspaceUsageDashboard({
           return;
         }
         base.success(nextOverview);
-        const models = (nextOverview.by_model || []).map(row => row.model).filter(model => model !== "알 수 없음");
+        const models = [...new Set((nextOverview.by_model || []).map(row => row.model).filter(model => model !== "알 수 없음"))];
         setFilterModels(previous => panelFilters.model && previous ? previous : reconcileValueState(previous, models));
       })
       .catch(reason => {
@@ -830,12 +842,13 @@ export function WorkspaceUsageDashboard({
   // 기간·필터·워크스페이스가 바뀌면 이전 차트가 잘못된 데이터라 비우고 다시 그린다.
   // 반면 reloadSignal(30초 안전망)만 바뀐 재조회는 이전 데이터를 유지한 채 성공 시 교체 —
   // 매 주기 공백→재표시로 깜빡이던 문제 방지. 실패 시에도 이전 데이터 유지.
+  const creditPeriod = summing ? limitPeriod : undefined;
   const trendDisplayKey = JSON.stringify([
-    baseScopeKey, selectedGroup, chartModel, chartRange.bucket, trendFrom, chartRange.dateTo,
+    baseScopeKey, selectedGroup, chartModel, chartRange.bucket, creditPeriod, trendFrom, chartRange.dateTo,
     chartRange.timeFrom, chartRange.timeTo, selectedCreatorFilter, selectedProjectFilter,
   ]);
-  const chart = useUsageResult<TeamBucket[]>(trendDisplayKey);
-  const trend = chart.data;
+  const chart = useUsageResult<{ buckets: TeamBucket[]; credit_basis?: TeamOverview["credit_basis"] }>(trendDisplayKey);
+  const trend = chart.data?.buckets;
   const drillError = drillTargetKey && errorText(drill.error);
   const error = [...new Set([errorText(base.error), errorText(workspaceResult.error), exportError,
     drillError, memberFilters ? errorText(memberResult.error) : "", errorText(chart.error)].filter(Boolean))].join(" · ");
@@ -845,6 +858,7 @@ export function WorkspaceUsageDashboard({
     manageApi.teamTimeseries(chartRange.bucket, {
       workspaceId: workspaceId || undefined,
       groupId: selectedGroup || undefined,
+      creditPeriod,
       dateFrom: trendFrom,
       dateTo: chartRange.dateTo,
       timeFrom: chartRange.timeFrom,
@@ -856,7 +870,7 @@ export function WorkspaceUsageDashboard({
       .then(response => {
         if (!active) return;
         if ("usage_scope" in response && response.usage_scope !== undefined && response.usage_scope !== scope) chart.fail(scopeError, true);
-        else chart.success(response.buckets || []);
+        else chart.success(response);
       })
       .catch(reason => { if (active) chart.fail("사용량 추이를 불러오지 못했습니다.", denied(reason)); });
     return () => { active = false; };
@@ -883,9 +897,13 @@ export function WorkspaceUsageDashboard({
     const used = selectedWorker ? personShare?.used_period
       : groupInfo ? groupInfo.used_period ?? groupInfo.used_month : plan?.unassigned?.used_month;
     const now = sums.get(today);
-    // 모델·프로젝트로 좁힌 누적은 한도와 견줄 수 없다. 한도 장부가 이 그래프(MV 기록)와 다른 기준이면 남음 글자를 빼고 알린다.
+    // 과거 기간이 섞여도 오늘까지의 같은 기간만 한도와 비교한다.
     const narrowed = Boolean(chartModel || selectedProject);
-    otherBasis = !narrowed && now != null && used != null && Math.round(now * 100) !== Math.round(used * 100); // 서버 값은 소수 둘째 자리
+    const cardBasis = selectedWorker ? personShare?.period_usage?.basis
+      : groupInfo ? groupInfo.period_usage?.basis : plan?.unassigned?.month_usage?.basis;
+    const graphBasis = chart.data?.credit_basis;
+    const different = (cardBasis === "api" && graphBasis === "facts") || (cardBasis === "facts" && graphBasis === "api");
+    otherBasis = !narrowed && now != null && used != null && (different || roundCredits(now) !== roundCredits(used));
     const limitStart = periodStartDay(today, limitPeriod, topupDay);
     trendTop = {
       kind: "sum", sums, starts: new Set([...sums.keys()].filter((day) => periodStartDay(day, limitPeriod, topupDay) === day)), limit: narrowed ? null : quota, limitLabel: `${periodUsageLabel(limitPeriod)} 한도`,
@@ -900,6 +918,15 @@ export function WorkspaceUsageDashboard({
   const drillFailed = Boolean(drillError && !scopedOverview);
   const drillPending = Boolean(drillTargetKey && !scopedOverview && !drillFailed);
   const scopedModels = scopedOverview?.by_model || [];
+  const modelNames = new Map<string, number>();
+  for (const id of filterModels ?? []) {
+    const name = modelDisplayName(id);
+    modelNames.set(name, (modelNames.get(name) ?? 0) + 1);
+  }
+  const modelOption = (id: string) => {
+    const name = modelDisplayName(id);
+    return (modelNames.get(name) ?? 0) > 1 ? `${name} · ${id}` : name;
+  };
   const maxModelCredits = Math.max(1, ...scopedModels.map((row) => row.credits));
   const modelCreditTotal = scopedModels.reduce((sum, row) => sum + row.credits, 0);
   const totals = scopedOverview?.totals;
@@ -910,8 +937,8 @@ export function WorkspaceUsageDashboard({
   //  '멤버 사용량'이 그 프로젝트에 쓴 사람만 남는다. 고른 쪽 목록을 좁히면 다른 대상으로 갈아탈 수 없다.
   const memberOverview = memberCycle ? memberResult.data : credit.loading && !mine && !periodAppliesToAll && memberPeriod === "cycle" ? null : workerBreakdown;
   const workerKey = selectedCreatorFilter ?? null;
-  const ranking = [...(overview?.by_worker || [])].sort((a, b) => b.credits - a.credits);
-  const rank = selectedWorker ? ranking.findIndex((row) => (row.creator_uid || "__none__") === workerKey) + 1 : 0;
+  const ranking = (overview?.by_worker || []).filter((row) => row.creator_uid).sort((a, b) => b.credits - a.credits);
+  const rank = selectedWorker ? ranking.findIndex((row) => row.creator_uid === workerKey) + 1 : 0;
 
   const pickWorker = (row: TeamWorkerRow) => {
     setSelectedWorker((row.creator_uid || "__none__") === workerKey ? null : row);
@@ -962,7 +989,7 @@ export function WorkspaceUsageDashboard({
       if (kind === "hf") {
         const response = await manageApi.usageExport(filters);
         if (id !== exportId.current) return;
-        downloadCsv(buildHfUsageCsv(response.rows || [], modelDisplayName), HF_USAGE_REPORT_FILENAME);
+        downloadCsv(buildHfUsageCsv(response.rows || [], modelDisplayName, !!response.credit_basis), HF_USAGE_REPORT_FILENAME);
       } else {
         const response = await manageApi.usageDetailExport(filters);
         if (id !== exportId.current) return;
@@ -1047,6 +1074,59 @@ export function WorkspaceUsageDashboard({
   const modelTag = appliedModel ? <span className="mtable-chip">{modelDisplayName(appliedModel)}</span> : null;
   const tags = <>{personTag ?? groupTag}{projectTag}{modelTag}{periodTag}</>;
   const wholePeriod = periodAppliesToAll ? "" : "전체 기간";
+  const personGroupTag = personShare ? <GroupChip group={plan?.groups?.find((group) => group.id === personShare.group_id) ?? null} /> : null;
+
+  // 크레딧 풀 아래 칸(Jay 2026-12-23 시안) — 고른 것이 없으면 거래 원장, 그룹·사람·프로젝트를 고르면 같은 자리에 그 사용 현황.
+  // ★원장은 위 요약(생성물 집계)과 **더하면 안 되고**, 프로젝트·사람을 모른다 — 고른 상태에서는 원장 값을 보이지 않는다(2026-09-12).
+  const ledger = overview?.ledger;
+  let strip: ReactNode = null;
+  if (!drillTargetKey && !selectedGroup) {
+    // 고르기를 푼 직후 다시 읽는 동안에도 자리를 지킨다. 모델로 좁힌 범위에는 원장이 없다.
+    if (ledger || (!overview && !base.error && !appliedModel)) strip = (
+      <div className="uv-part">
+        <div className="mtable-section-head"><b>{mine ? "내 거래" : "팀 거래"} 사용 현황</b>{periodTag}<span>수집된 거래 기준</span></div>
+        {/* 공간을 몰라 합계에 못 넣은 거래는 넷째 칸으로 — 그 공간 것이라는 뜻이 아니라 '위 합계에 안 듦'을 함께 적는다 */}
+        <div className={`usage-stat-grid usage-ledger-grid uv-strip${ledger?.unknown_workspace?.count ? " cols-4" : ""}`}>
+          <Cell title="크레딧 사용" value={ledger ? credits(ledger.spend) : "—"} />
+          <Cell title="크레딧 환불" value={!ledger ? "—" : ledger.refund ? `−${credits(ledger.refund)}` : "0"} />
+          <Cell title="크레딧 순사용" value={ledger ? credits(ledger.net) : "—"} />
+          {ledger?.unknown_workspace?.count ? (
+            <Cell className="warn" title="공간 미확인 거래" value={credits(ledger.unknown_workspace.spend)}
+              note={`${n(ledger.unknown_workspace.count)}건 · 환불 ${credits(ledger.unknown_workspace.refund)} · 위 합계에 안 듦`} />
+          ) : null}
+        </div>
+      </div>
+    );
+  } else {
+    const whose = selectedWorker ? personName : selectedProject ? "프로젝트" : "그룹";
+    const top = (title: string, name: string | undefined, spent = 0) => {
+      const part = creditShare(spent, totals?.credits ?? 0);
+      return <Cell title={title} value={name ? <bdi title={name}>{name}</bdi> : "—"} note={name ? `${credits(spent)} 크레딧${part === "—" ? "" : ` · ${whose}의 ${part}`}` : null} />;
+    };
+    const worker = topRow(scopedOverview?.by_worker, (row) => row.creator_uid);
+    const model = topRow(scopedOverview?.by_model, (row) => row.model !== "알 수 없음");
+    const project = topRow(scopedOverview?.by_project, (row) => row.project_id);
+    // 배수는 평균과 같은 응답의 값으로 센다 — 상세 재조회만 실패하면 옛 상세 값과 새 평균이 섞인다
+    const average = ranking.length ? ranking.reduce((sum, row) => sum + row.credits, 0) / ranking.length : 0;
+    strip = (
+      <div className="uv-part">
+        <div className="mtable-section-head">
+          <b>{`${whose} 사용 현황`}</b>{selectedWorker ? personGroupTag : groupTag}{projectTag}{modelTag}{periodTag}<span>{wholePeriod}</span>
+        </div>
+        <div className={`usage-stat-grid usage-ledger-grid uv-strip${!selectedProject ? " cols-4" : mine ? " cols-2" : ""}`}>
+          {selectedWorker || mine ? null : top("가장 많이 쓴 멤버", worker && shortName(worker.creator_name, "이름 없는 멤버"), worker?.credits)}
+          {top("가장 많이 쓴 모델", model && modelOption(model.model), model?.credits)}
+          {selectedProject ? null : top("가장 많이 쓴 프로젝트", project && shortName(project.project_name, "이름 없는 프로젝트"), project?.credits)}
+          <Cell title="최종 1개당 크레딧" value={totals?.final_count ? credits((totals.credits - (totals.outside_credits ?? 0)) / totals.final_count) : "—"}
+            note={totals ? `최종 선택 ${n(totals.final_count)}개` : null} />
+          {selectedWorker ? (
+            <Cell title="1인 평균과 비교" value={rank && average > 0 ? `${(ranking[rank - 1].credits / average).toFixed(1)}배` : "—"}
+              note={average > 0 ? `${selectedGroup ? groupInfo?.name ?? "그룹 없음" : "워크스페이스"} 1인 평균 ${credits(average)}` : null} />
+          ) : null}
+        </div>
+      </div>
+    );
+  }
   const crumbs = selectedGroup || drillTargetKey || modelTag || periodAppliesToAll ? (
     <div className="uv-crumbs">
       <b>보는 범위</b>
@@ -1080,8 +1160,8 @@ export function WorkspaceUsageDashboard({
             {/* 워크스페이스 판은 생성 기록이 아니라 크레딧 조율이라 출처 줄을 숨긴다 */}
             {consoleOpen ? null : (
               <p className="work-source-label">
-                {`${t("MV 생성 기록 기준")} · ${mine ? "내 기록만 · 삭제분 포함" : "팀 에이전트 자동 보고"}`}
-                {totals?.estimated_count ? (
+                {`${basisLabel(scopedOverview?.credit_basis) || t("MV 생성 기록 기준")} · ${mine ? "내 기록만 · 삭제분 포함" : scopedOverview?.credit_basis ? "생성 수는 MV 기록 기준" : "팀 에이전트 자동 보고"}`}
+                {totals?.estimated_count && (!scopedOverview?.credit_basis || scopedOverview.credit_basis === "facts") ? (
                   <span title="실제 차감액이 확인되지 않은 생성물 수 — 견적값이 있으면 그 값으로 합산됩니다">
                     {` · 실제 크레딧 미확인 ${n(totals.estimated_count)}건`}
                   </span>
@@ -1121,11 +1201,11 @@ export function WorkspaceUsageDashboard({
                   </div>
                   <button type="button" role="menuitem" onClick={() => pickExport("hf")}>
                     <b>Export usage report</b>
-                    <span>힉스필드 멤버 사용량 보고서와 같은 모양(날짜·멤버·모델 합계)</span>
+                    <span>날짜·멤버·모델별 사용량 합계 · 날짜 없는 기록 제외</span>
                   </button>
                   <button type="button" role="menuitem" onClick={() => pickExport("detail")}>
                     <b>프로젝트 상세 보고서</b>
-                    <span>생성물 한 건이 한 줄 — 프로젝트·에피소드·컷·작성자·크레딧·생성 소요시간</span>
+                    <span>생성물별 원본 크레딧과 힉스필드 대조 결과</span>
                   </button>
                 </div>
               </>
@@ -1138,7 +1218,7 @@ export function WorkspaceUsageDashboard({
 
       {error && <div className="usage-error">{error}</div>}
       {!showTable && loading && !overview && !filterModels ? <div className="usage-loading">사용량 계산 중</div> : null}
-      {!showTable && mine && overview && totals && !totals.count ? (
+      {!showTable && mine && overview && totals && !totals.count && !totals.credits && !overview.by_model.length ? (
         <div className="usage-scope-note">아직 보고된 내 기록이 없습니다. 에이전트가 연결·동기화되면 표시됩니다.</div>
       ) : null}
       {!showTable && !overview && base.error && periodAppliesToAll ? (
@@ -1172,7 +1252,7 @@ export function WorkspaceUsageDashboard({
                 ? (
                   <div>
                     <span>크레딧 순위</span><strong>{rank}위<small> / {ranking.length}명</small></strong>
-                    <em>{`${selectedGroup ? groupInfo?.name ?? "그룹 없음" : "워크스페이스"}의 ${percent(ranking[rank - 1].credits, overview?.totals.credits ?? 0)}%`}</em>
+                    <em>{`${selectedGroup ? groupInfo?.name ?? "그룹 없음" : "워크스페이스"}의 ${creditShare(ranking[rank - 1].credits, overview?.totals.credits ?? 0)}`}</em>
                   </div>
                 ) : mine
                 ? <div><span>프로젝트</span><strong>{n(totals.projects)}</strong></div>
@@ -1185,9 +1265,11 @@ export function WorkspaceUsageDashboard({
                   </div>
                 )}
               <div><span>사용 모델</span><strong>{n(totals.models)}</strong></div>
-              <div><span>생성당 평균 크레딧</span><strong>{totals.count ? credits(totals.credits / totals.count) : "0"}</strong></div>
+              <div><span>생성당 평균 크레딧</span><strong>{totals.count ? credits(averageCredits(totals)!) : scopedOverview.credit_basis ? "—" : "0"}</strong></div>
             </div>
-          </div> : drillPending || (loading && !overview) ? pending : null}
+          </div> : drillPending || (loading && !overview) ? pending : drillFailed || base.error ? <div className="uv-box uv-wait error">{t("사용량을 불러오지 못했습니다.")}</div> : null}
+
+          {totals?.outside_credits ? <div className="usage-scope-note">생성당 평균에서 MV 생성과 연결되지 않은 {credits(totals.outside_credits)} 크레딧 제외</div> : null}
 
           {/* 크레딧 풀 — 그룹·사람을 고르면 그 몫. 워크스페이스를 고른 때만. */}
           <CreditPoolSection
@@ -1196,8 +1278,9 @@ export function WorkspaceUsageDashboard({
             error={credit.error}
             groupId={selectedGroup}
             person={selectedWorker ? { uid: selectedWorker.creator_uid, name: personName } : null}
-            tags={selectedWorker ? personShare ? <GroupChip group={plan?.groups?.find((group) => group.id === personShare.group_id) ?? null} /> : null : groupTag}
+            tags={selectedWorker ? personGroupTag : groupTag}
           />
+          {strip}
 
           {/* 일반 멤버는 본인 한 명뿐이라 그룹·멤버 표를 뺀다 */}
           {!mine ? (
@@ -1209,7 +1292,8 @@ export function WorkspaceUsageDashboard({
               <div className="uv-part">
                 <div className="mtable-section-head">
                   <b>멤버 사용량</b>{groupTag}{projectTag}{modelTag}{periodTag}
-                  <span>{memberOverview ? `${memberOverview.by_worker.length}명 · ` : ""}{selectedWorker ? "다시 누르면 풀립니다" : "누르면 그 사람만 봅니다"}</span>
+                  {memberOverview?.credit_basis && memberOverview.credit_basis !== scopedOverview?.credit_basis ? <span>{basisLabel(memberOverview.credit_basis)}</span> : null}
+                  <span>{memberOverview ? `${memberOverview.by_worker.filter(row => row.creator_uid).length}명 · ` : ""}{selectedWorker ? "다시 누르면 풀립니다" : "누르면 그 사람만 봅니다"}</span>
                   {!periodAppliesToAll && cycle ? (
                     <div className="uv-seg small" role="group" aria-label="멤버 사용량 기간">
                       <button type="button" className={memberPeriod === "cycle" ? "on" : ""} aria-pressed={memberPeriod === "cycle"} onClick={() => setMemberPeriod("cycle")}>{`이번 기간 ${dayRange(cycle.from, cycle.to)}`}</button>
@@ -1228,10 +1312,11 @@ export function WorkspaceUsageDashboard({
               <b>{trendTop?.kind === "sum" ? "누적 사용 · 날마다 쓴 크레딧" : trendTop ? "잔액 · 날마다 쓴 크레딧" : "기간별 사용량"}</b>
               {personTag ?? groupTag}{projectTag}
               {trendTop?.kind === "balance" && projection ? <span className="credit-warn-pill">{`최근 7일 하루 평균 ${n(projection.perDay)}`}</span> : null}
+              {chart.data?.credit_basis && chart.data.credit_basis !== scopedOverview?.credit_basis ? <span>{basisLabel(chart.data.credit_basis)}</span> : null}
               {trendTop?.kind === "sum" ? (
                 <span>
                   {limitPeriod === "day" ? "날마다 0부터 다시 쌓입니다" : limitPeriod === "week" ? "월요일마다 0부터 다시 쌓입니다" : "충전일마다 0부터 다시 쌓입니다"}
-                  {otherBasis ? " · 이 그래프는 MV 생성 기록 기준이라 위 사용량과 다를 수 있습니다" : ""}
+                  {otherBasis ? chart.data?.credit_basis ? " · 한도 사용량과 집계 기준이 달라 값이 다를 수 있습니다." : " · 이 그래프는 MV 생성 기록 기준이라 위 사용량과 다를 수 있습니다" : ""}
                 </span>
               ) : null}
             </div>
@@ -1251,7 +1336,7 @@ export function WorkspaceUsageDashboard({
                   <select value={chartModel} onChange={(event) => chooseModel(event.target.value)} aria-label="그래프 모델 필터">
                     <option value="">모든 모델</option>
                     {(!chartModel || filterModels.includes(chartModel) ? filterModels : [chartModel, ...filterModels]).map((model) => (
-                      <option key={model} value={model}>{modelDisplayName(model)}</option>
+                      <option key={model} value={model}>{modelOption(model)}</option>
                     ))}
                   </select>
                 </div>
@@ -1287,22 +1372,23 @@ export function WorkspaceUsageDashboard({
                 {drillFailed ? <div className="uv-box uv-wait error">{drillError}</div> : drillPending ? pending : (
                   <div className="mtable-scroll uv-scroll usage-model-list">
                     <div className="uv-model-head"><span>모델</span><i /><span>크레딧</span><span>비중</span></div>
-                    {scopedModels.map((row) => (
+                    {scopedModels.map((row, index) => (
                       <HoverDetail
-                        key={row.model}
+                        key={`${row.model}:${index}`}
                         className="usage-model-row"
                         detail={(
                           <>
-                            <strong className="usage-tooltip-title">{modelDisplayName(row.model)}</strong>
+                            <strong className="usage-tooltip-title">{modelOption(row.model)}</strong>
                             <span><b>크레딧</b><em>{credits(row.credits)}</em></span>
-                            <span><b>전체의</b><em>{percent(row.credits, modelCreditTotal)}%</em></span>
+                            <span><b>전체의</b><em>{creditShare(row.credits, modelCreditTotal)}</em></span>
                             <span><b>생성 수</b><em>{n(row.count)}개</em></span>
-                            <span><b>생성당</b><em>{row.count ? credits(row.credits / row.count) : "0"} 크레딧</em></span>
+                            <span><b>생성당</b><em>{row.count ? credits(averageCredits(row)!) : scopedOverview?.credit_basis ? "—" : "0"} 크레딧</em></span>
+                            {row.outside_credits ? <small>MV 생성과 연결되지 않은 {credits(row.outside_credits)} 크레딧 제외</small> : null}
                           </>
                         )}
                       >
-                        <span>{modelDisplayName(row.model)}</span><i><b style={{ width: `${(row.credits / maxModelCredits) * 100}%` }} /></i>
-                        <em>{credits(row.credits)}</em><small>{percent(row.credits, modelCreditTotal)}%</small>
+                        <span>{modelOption(row.model)}</span><i><b style={{ width: `${(Math.max(0, row.credits) / maxModelCredits) * 100}%` }} /></i>
+                        <em>{credits(row.credits)}</em><small>{creditShare(row.credits, modelCreditTotal)}</small>
                       </HoverDetail>
                     ))}
                     {!scopedModels.length ? <div className="usage-inline-state">표시할 모델 사용량이 없습니다.</div> : null}
@@ -1317,35 +1403,6 @@ export function WorkspaceUsageDashboard({
             </div>
           ) : null}
 
-          {/* 거래 원장 — 실제로 오간 크레딧. ★위 고리·격자(생성물 집계)와 **더하면 안 된다**:
-              저쪽은 생성물별 실제 또는 견적이고 이쪽은 거래 기록이다. **환불은 여기서만 반영된다**
-              (어느 생성물의 환불인지 알 수 없어 개별 귀속은 포기했다 — 480크레딧 중 유일하게
-              후보가 하나뿐인 환불이 97크레딧어치였다 — 거래 후보 분석 기준). 프로젝트·작업자를 고르면 **선택 즉시** 숨긴다:
-              상단 카드는 드릴 응답이 아니라 기본 overview 를 읽어서, 서버가 주는 null 만으로는
-              안 사라진다(코덱스 리뷰). */}
-          {!drillTargetKey && !selectedGroup && overview?.ledger ? (
-            <div className="uv-part">
-              <div className="mtable-section-head"><b>{mine ? "내 거래" : "팀 거래"} 사용 현황</b>{periodTag}<span>수집된 거래 기준</span></div>
-              {/* 공간을 몰라 합계에 못 넣은 거래는 넷째 칸으로 — 그 공간 것이라는 뜻이 아니라 '위 합계에 안 듦'을 함께 적는다 */}
-              <div className={`usage-stat-grid usage-ledger-grid${overview.ledger.unknown_workspace?.count ? " cols-4" : ""}`}>
-                <div><span>크레딧 사용</span><strong>{credits(overview.ledger.spend)}</strong></div>
-                <div>
-                  <span>크레딧 환불</span>
-                  <strong>{overview.ledger.refund ? `−${credits(overview.ledger.refund)}` : "0"}</strong>
-                </div>
-                <div><span>크레딧 순사용</span><strong>{credits(overview.ledger.net)}</strong></div>
-                {overview.ledger.unknown_workspace && overview.ledger.unknown_workspace.count > 0 ? (
-                  <div className="warn">
-                    <span>공간 미확인 거래</span>
-                    <strong>{credits(overview.ledger.unknown_workspace.spend)}</strong>
-                    <em>
-                      {n(overview.ledger.unknown_workspace.count)}건 · 환불 {credits(overview.ledger.unknown_workspace.refund)} · 위 합계에 안 듦
-                    </em>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
         </div>
       ) : null}
     </section>

@@ -2,7 +2,7 @@
 import { type KeyboardEvent, type MouseEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { balanceTip, type BalancePoint, chartScaleMax, type CreditTopup, dayDiff, type Depletion, shortDay } from "../../lib/creditPlan";
 import { formatCredits, roundCredits } from "../../lib/formatCredits";
-import { formatUsageTrendBucket, type UsagePeriodUnit, type UsageTrendRowLike } from "../../lib/usagePeriod";
+import { averageCredits, formatUsageTrendBucket, type UsagePeriodUnit, type UsageTrendRowLike } from "../../lib/usagePeriod";
 
 export type TrendTop =
   | { kind: "balance"; history: BalancePoint[]; topups: CreditTopup[]; projection: Depletion | null }
@@ -13,11 +13,11 @@ const WEEKDAYS = "일월화수목금토";
 const weekday = (day: string) => WEEKDAYS[new Date(`${day}T00:00:00Z`).getUTCDay()];
 const LEFT = 66, RIGHT = 18, TOP = 58, TOP_H = 190, GAP = 44, BAR_H = 110;
 
-function Ticks({ max, y, x2 }: { max: number; y: (value: number) => number; x2: number }) {
-  return <>{[0, 0.25, 0.5, 0.75, 1].map((ratio) => (
-    <g key={ratio}>
-      <line className="grid" x1={LEFT} x2={x2} y1={y(max * ratio)} y2={y(max * ratio)} />
-      <text className="axis" x={LEFT - 10} y={y(max * ratio) + 4} textAnchor="end">{n(max * ratio)}</text>
+function Ticks({ min, max, y, x2 }: { min: number; max: number; y: (value: number) => number; x2: number }) {
+  return <>{[0, 0.25, 0.5, 0.75, 1].map(ratio => min + (max - min) * ratio).map(value => (
+    <g key={value}>
+      <line className="grid" x1={LEFT} x2={x2} y1={y(value)} y2={y(value)} />
+      <text className="axis" x={LEFT - 10} y={y(value) + 4} textAnchor="end">{n(value)}</text>
     </g>
   ))}</>;
 }
@@ -65,8 +65,9 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
     ? top.history.filter((point) => indexOf.has(point.day)).map((point) => ({ day: point.day, value: point.credits }))
     : rows.filter((row, index) => !isFuture(index) && top.sums.has(row.bucket)).map((row) => ({ day: row.bucket, value: top.sums.get(row.bucket)! }));
   const limit = top?.kind === "sum" ? top.limit : null;
-  const topMax = chartScaleMax(Math.max(0, limit ?? 0, ...points.map((point) => point.value))) || 1000;
-  const yTop = (value: number) => TOP + (1 - Math.max(0, value) / topMax) * TOP_H;
+  const topMin = -chartScaleMax(Math.max(0, ...points.map(point => -point.value)));
+  const topMax = chartScaleMax(Math.max(0, limit ?? 0, ...points.map((point) => point.value))) || (topMin ? 0 : 1000);
+  const yTop = (value: number) => TOP + (topMax - Math.max(topMin, value)) / (topMax - topMin) * TOP_H;
   const px = (day: string) => x(indexOf.get(day)!);
   // 누적은 한도 기간마다 0부터라 기간 첫날에 선을 끊는다. 잔액은 하루 넘게 확인이 없던 곳만 점선으로 잇는다.
   const segments: { day: string; value: number }[][] = [];
@@ -92,8 +93,10 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
   const barHeight = top ? BAR_H : 180;
   const base = barTop + barHeight;
   const height = base + 30;
-  const barMax = chartScaleMax(Math.max(0, ...rows.map((row) => row[metric] || 0)), metric === "count") || 4;
-  const yBar = (value: number) => base - (value / barMax) * barHeight;
+  const barMin = -chartScaleMax(Math.max(0, ...rows.map(row => -row[metric])));
+  const barMax = chartScaleMax(Math.max(0, ...rows.map((row) => row[metric] || 0)), metric === "count") || (barMin ? 0 : 4);
+  const yBar = (value: number) => base - (value - barMin) / (barMax - barMin) * barHeight;
+  const zero = yBar(0);
   const barWidth = Math.min(column * 0.68, 38);
   const what = `${daily ? "날마다 " : ""}${metric === "credits" ? "쓴 크레딧" : "만든 수"}`;
   const labelStep = Math.max(unit === "recent" ? 7 : 1, Math.ceil(44 / column));
@@ -132,7 +135,7 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
     <div className="credit-chart-wrap uv-chart" ref={wrap}>
       <svg className="credit-chart" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img"
         aria-label={top ? `${top.kind === "balance" ? "워크스페이스 잔액" : "누적 사용"}과 ${what}` : what}>
-        {top ? <Ticks max={topMax} y={yTop} x2={right} /> : null}
+        {top ? <Ticks min={topMin} max={topMax} y={yTop} x2={right} /> : null}
         {daily ? chargeDays.filter((day) => indexOf.has(day)).map((day) => (
           <g key={day}>
             <line className="month-line" x1={px(day) - column / 2} x2={px(day) - column / 2} y1={top ? 20 : barTop - 8} y2={base} />
@@ -190,14 +193,15 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
         {top && !last ? <text className="axis" x={(LEFT + right) / 2} y={TOP + TOP_H / 2} textAnchor="middle">{top.kind === "balance" ? "이 기간에는 잔액 확인이 없습니다" : message}</text> : null}
 
         <text className="uv-plot-title" x={LEFT} y={barTop - 14}>{what}</text>
-        <Ticks max={barMax} y={yBar} x2={right} />
+        <Ticks min={barMin} max={barMax} y={yBar} x2={right} />
+        {barMin < 0 && <line className="grid" x1={LEFT} x2={right} y1={zero} y2={zero} />}
         {rows.map((item, index) => {
           const value = item[metric] || 0;
           return (
             <g key={item.bucket} data-bucket={item.bucket}>
               {value ? <rect className={`uv-bar${index === todayIndex ? " now" : ""}`} x={x(index) - barWidth / 2} width={barWidth} rx={2.5}
-                y={Math.min(yBar(value), base - 3)} height={Math.max(3, base - yBar(value))} /> : null}
-              {value && column >= 34 ? <text className="uv-value" x={x(index)} y={Math.min(yBar(value), base - 3) - 5} textAnchor="middle">{n(column >= 60 || value < 100 ? value : Math.round(value))}</text> : null}
+                y={value < 0 ? zero : Math.min(yBar(value), zero - 3)} height={Math.max(3, Math.abs(zero - yBar(value)))} /> : null}
+              {value && column >= 34 ? <text className="uv-value" x={x(index)} y={Math.min(yBar(value), zero) - 5} textAnchor="middle">{n(column >= 60 || value < 100 ? value : Math.round(value))}</text> : null}
               {showLabel(index) ? <text className={`axis${index === todayIndex ? " uv-today" : isFuture(index) ? " uv-future" : ""}`} x={x(index)} y={base + 19} textAnchor="middle">{label(index)}</text> : null}
             </g>
           );
@@ -234,7 +238,8 @@ export function UsageTrendChart({ rows, unit, metric, top, chargeDays, today, me
               <span><b>생성 수</b><em>{(row.count || 0).toLocaleString()}개</em></span>
             </>
           )}
-          {row.count ? <span><b>생성당 크레딧</b><em>{n(row.credits / row.count)}</em></span> : null}
+          {row.count || row.outside_credits != null ? <span><b>생성당 크레딧</b><em>{row.count ? n(averageCredits(row)!) : "—"}</em></span> : null}
+          {row.outside_credits ? <small>MV 생성과 연결되지 않은 {n(row.outside_credits)} 크레딧 제외</small> : null}
           {tip && !tip.observed ? <small>이날은 잔액 확인이 없어 앞뒤 확인을 이은 선입니다</small> : null}
         </div>
       ) : null}
