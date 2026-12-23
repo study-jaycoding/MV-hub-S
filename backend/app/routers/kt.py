@@ -299,11 +299,6 @@ def _assign_result(request, destination, workspace, marker, gid):
         _assigning.add(gid)
     state = None
     try:
-        with db.get_connection() as conn:
-            now_state = kt_assignment_state(conn, marker)
-        if now_state != "pending":  # 기다리는 사이 다른 조회가 끝냈다 — 다시 받지 않는다
-            state = now_state or "done"
-            return state, False
         state, moved = _try_assignment(request, destination, workspace, marker, gid)
         return state, moved
     finally:
@@ -317,7 +312,7 @@ def _assign_result(request, destination, workspace, marker, gid):
                         del _retries[key]
                 delay = min(300, delay * 2 or 30)
                 _retries[gid] = now + delay, delay
-            else:
+            elif state:
                 _retries.pop(gid, None)
 
 
@@ -328,6 +323,10 @@ def _try_assignment(request, destination, workspace, marker, gid):
     try:
         with release_update.local_write():
             kt_result._owner(request)
+            with db.get_connection() as conn:
+                state = kt_assignment_state(conn, marker)
+            if state != "pending":  # 기다리는 사이 다른 조회가 끝냈다 — 다시 받지 않는다
+                return state or "done", False
             _check_destination(destination, workspace, request, delivery=True)
             projects._prepare_assignment(body, request, "my")
             with active_account.transition_lock, db.share_operation_write():

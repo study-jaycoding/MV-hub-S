@@ -948,6 +948,24 @@ def test_kt_set_retry_delay(single, clock, case, monkeypatch):
     assert "pending" not in _states(single.look()) and len(single.reads) == 7
 
 
+def test_kt_set_db_error_keeps_retry_delay(single, clock, monkeypatch):
+    import sqlite3
+    from app.routers import kt
+    single.status = 503
+    single.look()
+    clock.value += 30
+    with monkeypatch.context() as patch:
+        def busy(*args):
+            raise sqlite3.OperationalError("locked")
+        patch.setattr(kt, "kt_assignment_state", busy)
+        assert "pending" in _states(single.look())
+    single.status = 200
+    clock.value += 59
+    assert "pending" in _states(single.look()) and len(single.reads) == 1
+    clock.value += 1
+    assert not _states(single.look()) and len(single.reads) == 2
+
+
 def test_kt_set_slow_download_does_not_queue_another(single):
     started, release = threading.Event(), threading.Event()
     single.before = lambda: (started.set(), release.wait(10))
