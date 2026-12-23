@@ -524,9 +524,16 @@ it("그룹 한도 칸은 받을 수 없는 입력(소수점·부호·글자)을 
   await mount();
   const limit = () => host.querySelector<HTMLInputElement>('[aria-label="2nd floor 크레딧 한도"]')!;
   await act(async () => { limit().focus(); });
-  for (const pasted of ["1.5", "-100", "1,500.50", "12abc"]) {
+  for (const pasted of ["-100", "12abc"]) {
     await typeInput(limit(), pasted);
     expect(limit().value).toBe("5,000"); // 칸이 그대로다 — 받지 않았다
+  }
+  for (const typed of ["1.5", "1,500.50"]) { // 소수는 친 그대로 보이고, 칸을 나가면 통째로 버린다
+    await act(async () => { limit().focus(); });
+    await typeInput(limit(), typed);
+    expect(limit().value).toBe(typed);
+    await act(async () => { limit().blur(); });
+    expect(limit().value).toBe("5,000");
   }
   await act(async () => { limit().dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
   await settle();

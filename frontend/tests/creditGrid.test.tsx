@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // 크레딧 입력칸 — 숫자 패드 · 여러 칸 고르기·붙여넣기 · [N명 저장](Jay 2026-12-23).
-import { act, useRef } from "react";
+import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CreditInput } from "../src/components/manage/CreditInput";
@@ -334,6 +334,33 @@ it("여러 칸에 친 소수는 정수로 바꾸지 않고 통째로 거절한�
   await press("확인");
   expect(shown()).toEqual(["3,000", "", "500", "700"]);
   expect(bar()).toContain("받지 않았습니다");
+});
+
+it("정수 한 칸에 친 소수도 다른 수가 되지 않는다", async () => {
+  await render();
+  await fire(input("a"), mouse("mousedown"));
+  for (const text of ["1", "1.", "1.5"]) await typeInto("a", text);
+  expect(input("a").value).toBe("1.5");
+  expect(bar()).toContain("받지 않았습니다");
+  await press("확인");
+  expect(input("a").value).toBe("3,000");
+  expect(await taken()).toEqual([]);
+});
+
+it("한 칸짜리 정수 창에 친 소수는 저장되지 않고 처음 값으로 돌아간다", async () => {
+  const save = vi.fn();
+  let kept = "";
+  function Dialog() { const [value, setValue] = useState("700"); kept = value; return <CreditInput aria-label="a 할당" value={value} onValue={setValue} padTitle="예산" onEnter={() => save(value)} />; }
+  await render(<Dialog />);
+  await act(async () => input("a").focus());
+  for (const text of ["1", "1.", "1.5"]) await typeInto("a", text);
+  expect([input("a").value, kept]).toEqual(["1.5", "700"]);
+  expect(pad()!.textContent).toContain("소수는 넣을 수 없습니다");
+  await fire(input("a"), new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  expect(save).not.toHaveBeenCalled();
+  expect(input("a").value).toBe("700");
+  await typeInto("a", "15");
+  expect(kept).toBe("15");
 });
 
 it("여러 칸에 치던 값은 붙여넣기의 건너뛴 자리에 남는다", async () => {

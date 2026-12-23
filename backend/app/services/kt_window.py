@@ -168,6 +168,9 @@ class _Tab:
                 # 떠날까요(beforeunload)만 받아 준다 — 같은 샷을 다시 채울 때만 나온다. 다른 물음은 사람이 볼 것이라 누르지 않는다
                 if message["params"].get("type") != "beforeunload":
                     raise KtFillError("KT 화면에 확인할 창이 떠 있음")
+                if message["params"].get("url") != self.url:  # 탭을 고른 뒤 사람이 다른 샷으로 옮겼다 — 그 화면에 머문다
+                    self._post("Page.handleJavaScriptDialog", {"accept": False})
+                    raise KtFillError("KT 창이 다른 화면으로 바뀜")
                 self._post("Page.handleJavaScriptDialog", {"accept": True})
             elif message.get("id") == wanted:
                 if "error" in message:

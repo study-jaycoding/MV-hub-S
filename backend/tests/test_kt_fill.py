@@ -249,6 +249,20 @@ def test_other_shot_is_left_alone(fake_kt):
     ws.close()
 
 
+@pytest.mark.parametrize("url,accept", [("shot-1", True), ("shot-2", False)])
+def test_leaving_is_accepted_only_for_the_same_shot(url, accept):
+    sent = []
+    got = [{"method": "Page.javascriptDialogOpening", "params": {"type": "beforeunload", "url": url}}, {"id": 1, "result": {}}]
+    ws = SimpleNamespace(send=lambda raw: sent.append(json.loads(raw)), recv=lambda timeout: json.dumps(got.pop(0)))
+    tab = kt_window._Tab(ws, time.monotonic() + 5, "shot-1")
+    if accept:
+        tab.send("Page.navigate", url="shot-1")
+    else:
+        with pytest.raises(kt_window.KtFillError, match="다른 화면"):
+            tab.send("Page.navigate", url="shot-1")
+    assert sent[-1]["params"] == {"accept": accept}
+
+
 def test_failures_say_why_and_can_be_retried(fake_kt, monkeypatch):
     real_until = kt_window._Tab.until
     monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real_until(self, code, min(seconds, 1.5), done, *args))
