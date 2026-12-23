@@ -163,13 +163,17 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
     const spots = [up, down].flatMap((side) => [{ x: at, y: side, anchor: "middle" as const }, { x: at + 3, y: side, anchor: "start" as const }, { x: at - 3, y: side, anchor: "end" as const }]);
     return { key: point.day, text: brief(point.value), spots: below ? [...spots.slice(3), ...spots.slice(0, 3)] : spots, point };
   };
+  const chargeLines = daily ? chargeDays.filter((day) => indexOf.has(day)).map((day) => {
+    const at = px(day) - column / 2;
+    return { day, x1: at, x2: at, y1: top ? 20 : barTop - 8, y2: base };
+  }) : [];
   const topLabels = !showTop ? [] : (() => {
     const lows = new Set(rises.map((rise) => rise.from));
     if (top?.kind === "balance" && low) lows.add(low);
     const main = [...lows, ...rises.map((rise) => rise.to), ...(high ? [high] : [])];
     const stride = Math.max(1, Math.ceil(80 / column));
     const wanted = [...new Set([...main, ...(big ? points.filter((_, index) => index % stride === 0) : [])])].filter((point) => point !== last);
-    const boxes: LabelBox[] = topups.map((item) => ({ x1: item.at - 36, x2: item.at + 36, y1: 19 + item.row * 18, y2: 36 + item.row * 18 }));
+    const boxes: LabelBox[] = [...chargeLines, ...topups.map((item) => ({ x1: item.at - 36, x2: item.at + 36, y1: 19 + item.row * 18, y2: 36 + item.row * 18 }))];
     if (nowBox) boxes.push({ x1: nowBox.x, x2: nowBox.x + nowWidth, y1: nowBox.y, y2: nowBox.y + 20 });
     if (warnBox) boxes.push({ x1: warnBox.x, x2: warnBox.x + 126, y1: warnBox.y, y2: warnBox.y + 20 });
     const line = segments.flatMap((segment) => sampleLine(segment.map((point) => ({ x: px(point.day), y: yTop(point.value) }))));
@@ -194,10 +198,6 @@ export function UsageTrendChart({ rows, unit, metric, top, title = "", chargeDay
     const value = item[metric] || 0;
     return value ? [{ item, value, index, box: { x1: x(index) - barWidth / 2, x2: x(index) + barWidth / 2, y1: value < 0 ? zero : Math.min(yBar(value), zero - 3), y2: Math.max(zero, yBar(value)) } }] : [];
   });
-  const chargeLines = daily ? chargeDays.filter((day) => indexOf.has(day)).map((day) => {
-    const at = px(day) - column / 2;
-    return { day, x1: at, x2: at, y1: top ? 20 : barTop - 8, y2: base };
-  }) : [];
   const barLabels = placeLabels(
     [...barBoxes].sort((a, b) => Math.abs(b.value) - Math.abs(a.value)).map(({ item, value, index, box }) => ({
       key: item.bucket, own: box, text: column >= 60 ? n(value) : brief(value),
