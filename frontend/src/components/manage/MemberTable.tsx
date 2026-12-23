@@ -1001,17 +1001,17 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         return;
       }
       // 답을 못 받은 저장이 들어갔다가 지워졌는지 알 수 없다 — 판이 그대로면 들어가지 않은 것이라 묻지 않는다
-      if (!now && !pending.origin && !pending.seen && pending.sent && source.plan.revision !== pending.sent.revision
+      if (!now && !pending.origin && !pending.seen && pending.sentRevision !== undefined && source.plan.revision !== pending.sentRevision
         && !window.confirm("앞서 저장한 결과를 확인하지 못했습니다. 저장된 것을 다른 사람이 지웠을 수 있습니다.\n기록에 없는 것이 맞으면 새로 넣을까요?")) return;
-      // 기준은 사람이 마지막으로 확인한 기록(origin) — 내가 보낸 값(sent)이 들어간 것은 남이 바꾼 것이 아니다
-      const rowSame = [pending.origin, pending.sent].some((item) => item && same(item));
+      // 기준은 사람이 마지막으로 확인한 기록(origin)뿐이다 — 답을 못 받은 내 전송값과 같다는 것으로 내 것이라 치지 않는다
+      const rowSame = Boolean(pending.origin && same(pending.origin));
       const seenUse = pending.origin?.use && pending.origin.use.kind !== "workspace" ? pending.origin.use : null;
       const active = savedFor ? now?.use?.active_count ?? 0 : 0;
       const activeSame = !savedFor || active === (seenUse ? seenUse.active_count ?? 0 : topupActiveCount(topupSourceRef.current ?? source, mine.use));
       // 적용 인원이 다르면 내 입력이 지금 값과 같아도 다시 확인한다
       if (now && (!activeSame || !(rowSame || same(mine)))) {
         const applied = !savedFor ? "" : !active ? " · 적용 끝남" : now.use?.shared ? " · 함께 쓰는 한도에 적용 중" : ` · ${active}명 적용 중`;
-        if (!window.confirm(`${rowSame || same(mine) ? "이 추가 크레딧을 적용받는 인원이 그사이 바뀌었습니다." : "이 추가 크레딧을 다른 사람이 먼저 바꿨습니다."}\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}${savedFor ? ` · ${savedFor}` : ""}${applied}\n내가 입력한 값으로 저장할까요?`)) return;
+        if (!window.confirm(`${rowSame || same(mine) ? "이 추가 크레딧을 적용받는 인원이 그사이 바뀌었습니다." : pending.sentRevision !== undefined ? "앞서 저장한 결과를 확인하지 못했고, 지금 저장된 값이 내 입력과 다릅니다." : "이 추가 크레딧을 다른 사람이 먼저 바꿨습니다."}\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}${savedFor ? ` · ${savedFor}` : ""}${applied}\n내가 입력한 값으로 저장할까요?`)) return;
         pending.origin = now;
         setTopup((current) => (current?.id === pending.id ? { ...current, origin: now } : current));
       }
@@ -1046,7 +1046,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             const values = { revision: base.plan.revision, id: pending.id, day: pending.day, credits: Number(stripThousands(pending.creditsInput)), note: pending.note.trim() || null };
             const use = topupUseFromKey(pending.use ?? "workspace");
             if (!current && (pending.origin || pending.seen)) throw new Error(`${pending.origin ? "고치던" : "앞서 저장한"} 기록이 그사이 지워졌습니다. 필요하면 취소한 뒤 새로 넣어 주세요.`);
-            if (!current && pending.sent && base.plan.revision !== source.plan.revision) throw new Error("저장하는 사이 내용이 바뀌었습니다. 확인하고 다시 저장해 주세요.");
+            if (!current && pending.sentRevision !== undefined && base.plan.revision !== source.plan.revision) throw new Error("저장하는 사이 내용이 바뀌었습니다. 확인하고 다시 저장해 주세요.");
             sentAt = base.plan.revision;
             if (!current) return { action: "add", ...values, use };
             // 이미 더한 기록의 대상은 바꾸지 않는다 — 전체용이던 기록에 처음 정할 때만 보낸다
@@ -1060,11 +1060,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         setTopup(null);
         setNotice({ tone: "ok", text: editing ? "저장됨 · 추가 크레딧 수정" : `저장됨 · 추가 크레딧 +${formatThousands(pending.creditsInput)}` });
       } catch (reason) {
-        // 서버가 거절한 것(4xx)은 저장되지 않은 것이 분명하다 — 앞서 답을 못 받은 값이 있으면 그것을 남긴다
+        // 서버가 거절한 것(4xx)은 저장되지 않은 것이 분명하다 — 앞서 답을 못 받은 판이 있으면 그것을 남긴다
         if (sentAt !== null && !isHttpStatus(reason, 400, 401, 403, 404, 409, 422)) {
           // topupSourceRef 는 지우지 않는다 — 다시 저장할 때 대상 조건이 마지막으로 확인한 것과 같은지 견준다
-          const sent = { revision: sentAt, day: pending.day, credits: Number(stripThousands(pending.creditsInput)), note: pending.note.trim() || null, use: topupUseFromKey(pending.use ?? "workspace") };
-          setTopup((current) => current?.id === pending.id ? { ...current, sent } : current);
+          const sentRevision = sentAt;
+          setTopup((current) => current?.id === pending.id ? { ...current, sentRevision } : current);
         }
         setCreditError(isHttpStatus(reason, 409)
           ? "다른 곳에서 먼저 바꿨습니다. 최신 값을 읽었으니 다시 저장해 주세요."

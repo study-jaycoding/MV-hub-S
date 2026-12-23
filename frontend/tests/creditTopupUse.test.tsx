@@ -790,3 +790,77 @@ describe.each([
     await press(confirm);
   });
 });
+
+/** 답이 끊긴 뒤 저장된 값이 보이는 두 길 — 닿았음: 실패 직후 조회에 보인다 · 안 닿음: 그때는 그대로고 나중에 남이 바꾼 값이 보인다 */
+const loseAnswer = async (reached: boolean, before: () => CreditTopup[], after: () => CreditTopup[]) => {
+  mocks.saveTopup.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue(settings(9));
+  mocks.memberTable.mockImplementation(async () => table(reached ? settings(4, after()) : settings(3, before())));
+  await click(button("저장"));
+  expect(mocks.saveTopup).toHaveBeenCalledOnce();
+  if (!reached) await reload(table(settings(4, after())));
+};
+/** 묻는 경우: 거절하면 보내지 않고, 받아들이면 보낸다 */
+const pressAfterLoss = async (confirm: Mock, asks: boolean, value: number, stored: string) => {
+  await click(button("저장"));
+  expect(confirm).toHaveBeenCalledTimes(asks ? 1 : 0);
+  if (asks) {
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining(stored));
+    expect(mocks.saveTopup).toHaveBeenCalledOnce();
+    confirm.mockReturnValue(true);
+    await click(button("저장"));
+  }
+  expect(mocks.saveTopup).toHaveBeenCalledTimes(2);
+  expect(mocks.saveTopup.mock.calls[1][1]).toMatchObject({ action: "update", revision: 4, credits: value });
+};
+const lossCases = (stored: number[], mine: number[]) => stored.flatMap((amount) => mine.flatMap((value) => [3, 2].flatMap((count) => [true, false].map((reached) => ({ amount, value, count, reached, way: reached ? "닿았음" : "안 닿음" })))));
+
+// 1,000(3명)을 2,000 으로 보내다 답이 끊겼다
+it.each(lossCases([1000, 2000, 2700], [2000, 3000]))("답이 끊긴 뒤 조합(수정·$way): 저장된 값 $amount · $count명, 내 입력 $value", async ({ amount, value, count, reached }) => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  await open(settings(3, [shared]));
+  await edit();
+  await type("추가 크레딧", "2000");
+  await loseAnswer(reached, () => [shared], () => [active(count, { credits: amount })]);
+  await type("추가 크레딧", String(value));
+  await pressAfterLoss(confirm, count !== 3 || (amount !== 1000 && amount !== value), value, `${amount.toLocaleString("en-US")} · 급한 컷 · 그룹 Artist · ${count}명 적용 중`);
+});
+
+// 새 기록 1,000 을 그룹(3명)에 보내다 답이 끊겼다
+it.each(lossCases([1000, 2700], [1000, 3000]))("답이 끊긴 뒤 조합(새로 넣기·$way): 저장된 값 $amount · $count명, 내 입력 $value", async ({ amount, value, count, reached }) => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  await open(settings(3));
+  await draftFor("group:g1");
+  await loseAnswer(reached, () => [], () => [active(count, { id: mocks.saveTopup.mock.calls[0][1].id, day: TODAY, note: null, credits: amount })]);
+  await type("추가 크레딧", String(value));
+  await pressAfterLoss(confirm, count !== 3 || amount !== value, value, `${amount.toLocaleString("en-US")} · 그룹 Artist · ${count}명 적용 중`);
+});
+
+it("전체용으로 넣다 답이 끊긴 뒤 용도를 바꾸면, 저장된 값을 보이고 묻는다", async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  await open(settings(3));
+  await draftFor("workspace");
+  await loseAnswer(true, () => [], () => [{ ...plainRow, id: mocks.saveTopup.mock.calls[0][1].id, day: TODAY, note: null }]);
+  await choose("group:g1");
+  await click(button("저장"));
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(mocks.saveTopup).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])("삭제의 답이 끊긴 뒤 남이 고쳤으면, 다시 지울 때 지금 금액·인원을 보이고 묻는다(닿았음 %s)", async (reached) => {
+  const confirm = vi.fn(() => true);
+  vi.stubGlobal("confirm", confirm);
+  await open(settings(3, [shared]));
+  mocks.saveTopup.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  mocks.memberTable.mockResolvedValue(table(reached ? settings(4) : settings(4, [active(2, { credits: 2700 })])));
+  const remove = () => host.querySelector<HTMLButtonElement>('[aria-label="2026-12-15 추가 크레딧 삭제"]');
+  await click(remove()!);
+  expect(host.textContent).not.toContain("입력 유지 · 다시 저장");
+  if (reached) { expect(remove()).toBeNull(); return; }
+  confirm.mockReturnValue(false);
+  await click(remove()!);
+  expect(confirm).toHaveBeenLastCalledWith("2026-12-15 추가 크레딧 2,700을 삭제할까요?\n2명의 이번 기간 할당에서도 빠집니다.");
+  expect(mocks.saveTopup).toHaveBeenCalledOnce();
+});

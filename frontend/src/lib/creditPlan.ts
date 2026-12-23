@@ -508,7 +508,7 @@ export interface DraftTopup {
   creditsInput: string; // 숫자만
   note: string;
   use?: string; // 용도 열쇠(topupUseKey) — 관리 표만 쓴다
-  sent?: Pick<CreditTopup, "day" | "credits" | "note" | "use"> & { revision: number }; // 보냈지만 답을 못 받은 값과 그때의 판 — 저장됐다면 그 뒤 남이 바꿨거나 지웠는지 견준다
+  sentRevision?: number; // 보냈지만 답을 못 받은 때의 판 — 판이 그대로면 들어가지 않은 것이다. 보낸 값은 남기지 않는다(저장된 값이 그와 같아도 남이 저장한 것일 수 있다)
   seen?: boolean; // 새로 넣은 이 기록이 저장된 것을 다시 읽어 확인했다 — 없어졌으면 남이 지운 것이다
   withUse?: boolean; // 용도를 아는 서버에서 시작한 입력인가 — 도중에 서버가 바뀌면 보내지 않는다
   origin?: CreditTopup; // 사람이 마지막으로 확인한 저장된 기록(고치기 시작할 때, 또는 바뀐 값을 확인 창에서 받아들인 때) — 그사이 지워졌거나 금액·대상·적용 인원이 바뀌었는지 저장할 때 본다
