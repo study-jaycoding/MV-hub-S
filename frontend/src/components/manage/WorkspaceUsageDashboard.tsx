@@ -39,7 +39,8 @@ import {
   type UsagePeriodUnit,
 } from "../../lib/usagePeriod";
 import type { WorkspaceOption } from "../../types";
-import { CalendarIcon, UsagePeriodPicker } from "./UsagePeriodPicker";
+import { CalendarIcon } from "./CalendarPanel";
+import { UsagePeriodPicker } from "./UsagePeriodPicker";
 import { Cell, CreditPoolSection } from "./CreditPoolSection";
 import { GroupChip, GroupLimitTable, PickButton, pickClass } from "./GroupLimitTable";
 import { type TrendTop, UsageTrendChart } from "./UsageTrendChart";

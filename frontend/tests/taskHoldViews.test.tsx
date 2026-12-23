@@ -166,18 +166,16 @@ it("코멘트는 미확인·확인·없음을 구분하고 구서버 응답은 �
   expect(counts[0].title).toBe("3 comments · 2 unread");
 });
 
-it("moves private-cut text under the thumbnail row in the table only, and opens the date picker on click", () => {
+it("moves private-cut text under the thumbnail row in the table only, and opens the app calendar on click", () => {
   const withPrivate: Task = { ...task, cuts: [...task.cuts!,
     { id: "private", status: "done", metadata_only: true, creator_uid: "other" }] };
   act(() => root.render(<TableView {...props} tasks={[withPrivate]} />));
   const cell = host.querySelector("td.work-cut-cell")!;
   expect(cell.querySelector(".work-cut-thumbs .work-cut-private")).toBeNull();
   expect(cell.querySelector(".work-cut-privates")?.textContent).toBe("미공유 1개");
-  const showPicker = vi.fn();
   const date = host.querySelector<HTMLInputElement>("tbody input[type=date]")!;
-  Object.defineProperty(date, "showPicker", { value: showPicker });
   act(() => date.click());
-  expect(showPicker).toHaveBeenCalledTimes(1);
+  expect(document.querySelectorAll(".date-pop")).toHaveLength(1);
   // 보드 카드는 시안을 보지 않았다 — 지금처럼 썸네일 줄 안
   act(() => root.render(<BoardView {...props} tasks={[withPrivate]} />));
   expect(host.querySelector(".work-cut-thumbs .work-cut-private")?.textContent).toBe("미공유 1개");

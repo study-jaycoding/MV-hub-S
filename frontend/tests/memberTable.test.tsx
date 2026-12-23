@@ -7,8 +7,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemberTable } from "../src/components/manage/MemberTable";
 import { draftFromSettings, GROUP_COLOR_PALETTE, newDraftGroup, todayLocal, type CreditPlanSettings } from "../src/lib/creditPlan";
 import { HttpError } from "../src/lib/http";
-import { mainMembers, fillReorder, groupAssignBody, groupColorBody, groupDeleteBody, groupEditBody, groupTermsBody, mainPeople, memberQuotaBody, type MemberTableData, type MemberTableRow } from "../src/lib/memberTable";
+import { editedBaseline, mainMembers, fillReorder, groupAssignBody, groupColorBody, groupDeleteBody, groupEditBody, groupTermsBody, mainPeople, memberQuotaBody, type MemberTableData, type MemberTableRow } from "../src/lib/memberTable";
 import { recurringEditBody } from "../src/lib/workspaceConsole";
+import { manageConnection, setManageConnection } from "../src/lib/useManageCaps";
 import { unloadHeld, unsavedPlaces } from "../src/lib/unloadGuard";
 import { creditAccessors } from "../src/lib/memberTable";
 import { unknownUsageLabel, usagePeriodText, usageBasisText } from "../src/lib/creditUsage";
@@ -52,6 +53,9 @@ const typeInput = async (input: HTMLInputElement, value: string) => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 };
+/** 표 아래 [N명 저장] — 크레딧 칸은 이 단추를 눌러야 저장된다 */
+const saveButton = () => host.querySelector<HTMLButtonElement>(".credit-grid-bar .go");
+const saveCells = async () => { await act(async () => { saveButton()!.click(); }); await settle(); };
 const openGroupColor = async (name = "2nd floor") => {
   const trigger = host.querySelector<HTMLButtonElement>(`[aria-label^="${name} 색상 선택"]`)!;
   await act(async () => { trigger.click(); });
@@ -494,7 +498,6 @@ it("그룹 한도 주기와 한도를 행에서 저장하고 한도에는 cr만 
   await act(async () => { period.value = "week"; period.dispatchEvent(new Event("change", { bubbles: true })); });
   await settle();
   expect(mocks.saveCreditPlan.mock.calls[0][1].groups[0]).toMatchObject({ monthly_limit: 5000, limit_period: "week" });
-  expect(host.querySelector(".mtable-group-limit span")).toBeNull(); // 서브스페이스처럼 단위 글자 없음(§15)
 
   const limit = host.querySelector<HTMLInputElement>('[aria-label="2nd floor 크레딧 한도"]')!;
   expect(limit.maxLength).toBe(11);
@@ -509,6 +512,8 @@ it("그룹 한도 주기와 한도를 행에서 저장하고 한도에는 cr만 
   await typeInput(limitAfterCancel, "4000");
   await act(async () => { limitAfterCancel.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
   await settle();
+  expect(mocks.saveCreditPlan).toHaveBeenCalledTimes(1); // 칸을 나가는 것만으로는 저장하지 않는다
+  await saveCells();
   expect(mocks.saveCreditPlan.mock.calls[1][1].groups[0]).toMatchObject({ monthly_limit: 4000, limit_period: "week" });
   expect(host.querySelector<HTMLInputElement>('[aria-label="2nd floor 크레딧 한도"]')!.value).toBe("4,000");
 });
@@ -766,12 +771,16 @@ it("프로젝트 설정은 적용 단추 없이 칸마다 저장한다 — 날�
   await typeInput(q("작업 자동 보관 일수"), "45");
   await settle();
   expect(mocks.setPlanning.mock.calls.length).toBe(before);
-  expect(q("예산 크레딧").closest(".mtable-project-budget")?.textContent).toBe(""); // 단위 글자 없음(§15)
   await blurInput(q("작업 자동 보관 일수"));
   await settle();
   expect(mocks.setPlanning).toHaveBeenLastCalledWith("p1", expect.objectContaining({
-    status: "hold", start_date: "2026-09-10", due_date: "2026-11-20", budget_credits: 25000, budget_period: "month", archive_after_days: 45, note: "후반 작업",
+    status: "hold", start_date: "2026-09-10", due_date: "2026-11-20", budget_credits: null, budget_period: "month", archive_after_days: 45, note: "후반 작업",
   }));
+  // 예산 크레딧은 [저장]을 눌러야 — 같은 줄의 다른 칸 저장에 딸려 가지 않고, 방금 내가 저장한 줄을 충돌로 묻지도 않는다
+  expect(q("예산 크레딧").value).toBe("25,000");
+  await saveCells();
+  expect(mocks.setPlanning).toHaveBeenLastCalledWith("p1", expect.objectContaining({ budget_credits: 25000, archive_after_days: 45, note: "후반 작업", revision: before + 1 }));
+  expect(saveButton()).toBeNull();
 });
 
 // 57회차(Codex) — 아직 저장하지 못한 프로젝트 설정 칸(치는 중 · 틀린 조합으로 보류 · 저장 실패)은 이 표의 메모리에만 있다.
@@ -807,7 +816,7 @@ it("프로젝트 편집 중 재조회는 기준을 바꾸지 않고 409 선택 �
   external.projects[0].planning = { ...external.projects[0].planning, revision: 2, due_date: "2026-12-01", budget_credits: 9999 };
   mocks.memberTable.mockResolvedValueOnce(initial).mockResolvedValue(external);
   mocks.setPlanning.mockRejectedValueOnce(new HttpError(409, "conflict", JSON.stringify({ kind: "manage_edit_conflict", latest: external.projects[0].planning, latest_revision: 2, changes: [], history_complete: false })))
-    .mockResolvedValue({ ...external.projects[0].planning, note: "내 메모" });
+    .mockResolvedValue({ ...external.projects[0].planning, budget_credits: 25000, revision: 3 });
   await mount();
   await openSheet("프로젝트");
 
@@ -817,14 +826,383 @@ it("프로젝트 편집 중 재조회는 기준을 바꾸지 않고 409 선택 �
   await settle();
   expect(host.querySelector<HTMLInputElement>('[aria-label="본편 종료일"]')!.value).toBe("");
   expect(host.querySelector<HTMLInputElement>('[aria-label="본편 예산 크레딧"]')!.value).toBe("25,000");
-  await blurInput(host.querySelector<HTMLInputElement>('[aria-label="본편 예산 크레딧"]')!); // 칸을 나가면 저장(적용 단추 없음)
-  await settle();
+  await saveCells();
   expect(mocks.setPlanning.mock.calls[0][1]).toMatchObject({ revision: 0, due_date: null });
   const choice = host.querySelector<HTMLSelectElement>('[aria-label="예산 충돌 선택"]')!;
   await act(async () => { choice.value = "mine"; choice.dispatchEvent(new Event("change", { bubbles: true })); });
   await act(async () => { host.querySelector<HTMLButtonElement>('.manage-conflict .admin-confirm-yes')!.click(); });
   await settle();
-  expect(mocks.setPlanning).toHaveBeenLastCalledWith("p1", expect.objectContaining({ revision: 2, due_date: "2026-12-01", budget_credits: 25000, note: "내 메모" }));
+  expect(mocks.setPlanning).toHaveBeenLastCalledWith("p1", expect.objectContaining({ revision: 2, due_date: "2026-12-01", budget_credits: 25000 }));
+  // 치던 메모는 남아 있고, 방금 저장한 예산 위에서 이어 저장된다
+  await blurInput(host.querySelector<HTMLInputElement>('[aria-label="본편 메모"]')!);
+  await settle();
+  expect(mocks.setPlanning).toHaveBeenLastCalledWith("p1", expect.objectContaining({ revision: 3, budget_credits: 25000, note: "내 메모", due_date: "2026-12-01" })); // 남이 넣은 종료일을 지우지 않는다
+});
+
+it("메모를 먼저 저장해도 그사이 남이 바꾼 예산은 묻지 않고 덮지 않는다", async () => {
+  const initial = table(1, [row("a@x")]);
+  const theirs = { ...initial.projects[0].planning, revision: 2, budget_credits: 999 };
+  let server: Record<string, unknown> = theirs;
+  mocks.memberTable.mockResolvedValueOnce(initial).mockImplementation(async () => { const next = table(1, [row("a@x")]); next.projects[0].planning = server as typeof theirs; return next; });
+  mocks.setPlanning.mockImplementation(async (_id: string, body: { revision: number }) => {
+    if (body.revision !== server.revision) throw new HttpError(409, "conflict", JSON.stringify({ kind: "manage_edit_conflict", latest: server, latest_revision: server.revision, changes: [], history_complete: false }));
+    return (server = { ...body, revision: body.revision + 1 });
+  });
+  await mount();
+  await openSheet("프로젝트");
+  await typeInput(host.querySelector<HTMLInputElement>('[aria-label="본편 예산 크레딧"]')!, "250");
+  await typeInput(host.querySelector<HTMLInputElement>('[aria-label="본편 메모"]')!, "내 메모");
+  await blurInput(host.querySelector<HTMLInputElement>('[aria-label="본편 메모"]')!);
+  await settle();
+  await confirmMerge(); // 겹친 칸이 없다 — 서버 예산을 보존하고 메모만
+  expect(server).toMatchObject({ budget_credits: 999, note: "내 메모" });
+  await saveCells();
+  expect(host.querySelector('[aria-label="예산 충돌 선택"]')).not.toBeNull();
+  await chooseMerge("mine");
+  await confirmMerge();
+  expect(server).toMatchObject({ budget_credits: 250, note: "내 메모" });
+});
+
+it("예산 세 줄 가운데 하나만 실패하면 그 칸만 남고, 다시 누르면 그것만 보낸다 — 걸러서 안 보여도 저장 줄은 남는다", async () => {
+  const data = table(1, [row("a@x")]);
+  data.projects = ["p1", "p2", "p3"].map((id) => ({ ...data.projects[0], id, name: id }));
+  mocks.memberTable.mockResolvedValue(data);
+  let broken = true;
+  mocks.setPlanning.mockImplementation(async (id: string, body: object) => { if (id === "p2" && broken) throw new HttpError(500, "fail"); return { ...body, revision: 1 }; });
+  await mount();
+  await openSheet("프로젝트");
+  for (const id of ["p1", "p2", "p3"]) await typeInput(host.querySelector<HTMLInputElement>(`[aria-label="${id} 예산 크레딧"]`)!, "70");
+  await saveCells();
+  await settle();
+  expect(mocks.setPlanning.mock.calls.map(([id]) => id)).toEqual(["p1", "p2", "p3"]);
+  expect([...host.querySelectorAll<HTMLInputElement>(".credit-cell.failed input")].map((input) => input.getAttribute("aria-label"))).toEqual(["p2 예산 크레딧"]);
+  await typeInput(host.querySelector<HTMLInputElement>(".work-search input")!, "없는 이름");
+  expect(host.querySelector(".credit-grid-bar")!.textContent).toContain("안 보이는 1개 포함");
+  broken = false;
+  await saveCells();
+  await settle();
+  expect(mocks.setPlanning.mock.calls.slice(3).map(([id]) => id)).toEqual(["p2"]);
+  expect(saveButton()).toBeNull();
+});
+
+it("고치기 시작한 때가 다른 그룹 한도를 함께 저장해도 칸마다 제 시작값과 견준다 — 빠지거나 말없이 덮는 칸이 없다", async () => {
+  const first = table(1, [row("a@x")]);
+  const second = table(2, [row("a@x")]);
+  for (const groups of [second.groups, second.credit!.groups]) { groups[1] = { ...groups[1], monthly_limit: 200 }; groups.push(group("g3", "new")); }
+  mocks.memberTable.mockResolvedValueOnce(first).mockResolvedValue(second);
+  const latest = { ...second.credit!, plan: { ...second.credit!.plan, revision: 3 }, groups: second.credit!.groups.map((item) => (item.id === "g2" ? { ...item, monthly_limit: 300 } : item)) };
+  const bodies: { revision: number; groups: { id: string; monthly_limit: number | null }[] }[] = [];
+  mocks.saveCreditPlan.mockImplementation(async (_ws: string, body: (typeof bodies)[number]) => {
+    bodies.push(structuredClone(body));
+    if (body.revision !== 3) throw conflictError(latest);
+    return { ...latest, plan: { ...latest.plan, revision: 4 } };
+  });
+  await mount();
+  const limit = (name: string) => host.querySelector<HTMLInputElement>(`[aria-label="${name} 크레딧 한도"]`)!;
+  await typeInput(limit("2nd floor"), "150");
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); });
+  await settle();
+  await typeInput(limit("3rd floor"), "5000"); // 처음 읽은 값과 같지만 200 을 보고 고친 것이다
+  await typeInput(limit("new"), "70");
+  await saveCells();
+  expect(bodies[0].revision).toBe(1); // 그사이 바뀌었으니 반드시 충돌을 거친다
+  const asked = [...host.querySelectorAll(".manage-conflict tbody tr")].find((line) => line.querySelector("select"))!;
+  expect([...asked.querySelectorAll("td")].slice(0, 3).map((cell) => cell.textContent)).toEqual(["200", "300", "5000"]);
+  expect(host.querySelectorAll(".manage-conflict select")).toHaveLength(1);
+  await chooseMerge("mine");
+  await confirmMerge();
+  expect(bodies[1].groups.map((item) => [item.id, item.monthly_limit])).toEqual([["g1", 150], ["g2", 5000], ["g3", 70]]);
+});
+
+const quotaCredit = (revision: number, quotas: Record<string, number>, groups = credit(revision).groups): CreditPlanSettings => ({ ...credit(revision), groups,
+  members: Object.entries(quotas).map(([email, quota]) => ({ email, name: email, workspace_role: "member", is_available: true, group_id: "g1", quota, quota_source: "manual" as const, quota_effective: quota, used_period: 0, unknown_period: 0, remaining: quota })) });
+
+it("내 앞선 저장(색상)의 응답이 있어도, 그 뒤 본 남의 값을 고친 칸은 빠지지 않는다", async () => {
+  const at = (settings: CreditPlanSettings) => ({ ...table(settings.plan.revision, ["a@x", "b@x"].map((email) => row(email, { group_id: "g1" }))), groups: settings.groups, credit: settings });
+  const latest = quotaCredit(3, { "a@x": 100, "b@x": 200 });
+  let server = quotaCredit(1, { "a@x": 100, "b@x": 100 });
+  mocks.memberTable.mockImplementation(async () => at(server));
+  const bodies: { revision: number; members?: unknown }[] = [];
+  mocks.saveCreditPlan.mockImplementation(async (_ws: string, body: { revision: number; members?: unknown }) => {
+    bodies.push(structuredClone(body));
+    if (body.revision !== server.plan.revision) throw conflictError(server);
+    return (server = { ...server, plan: { ...server.plan, revision: server.plan.revision + 1 } });
+  });
+  await mount();
+  await openSheet("크레딧 관리");
+  await typeInput(host.querySelector<HTMLInputElement>('[aria-label="a 할당 크레딧"]')!, "150");
+  await openSheet("멤버");
+  const color = await openGroupColor();
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(color, "#112233"); color.dispatchEvent(new Event("input", { bubbles: true })); color.dispatchEvent(new Event("change", { bubbles: true })); });
+  await blurInput(color);
+  await settle();
+  expect(server.plan.revision).toBe(2);
+  server = latest;
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); });
+  await settle();
+  await openSheet("크레딧 관리");
+  await typeInput(host.querySelector<HTMLInputElement>('[aria-label="b 할당 크레딧"]')!, "100");
+  await saveCells();
+  if (host.querySelector(".manage-conflict")) await confirmMerge();
+  expect(bodies[bodies.length - 1]).toMatchObject({ revision: 3, members: [{ email: "a@x", quota: 150 }, { email: "b@x", quota: 100 }] });
+});
+
+it("고치던 그룹이 지워졌으면 다른 그룹과 함께 저장할 때 말없이 빼지 않고 되살릴지 묻는다", async () => {
+  const first = table(1, [row("a@x")]), second = table(2, [row("a@x")]);
+  second.groups = second.groups.slice(1); second.credit!.groups = second.credit!.groups.slice(1);
+  mocks.memberTable.mockResolvedValueOnce(first).mockResolvedValue(second);
+  const bodies: { revision: number; groups: { id: string; monthly_limit: number | null }[] }[] = [];
+  mocks.saveCreditPlan.mockImplementation(async (_ws: string, body: (typeof bodies)[number]) => {
+    bodies.push(structuredClone(body));
+    if (body.revision !== 2) throw conflictError(second.credit!);
+    return { ...second.credit!, plan: { ...second.credit!.plan, revision: 3 } };
+  });
+  await mount();
+  const limit = (name: string) => host.querySelector<HTMLInputElement>(`[aria-label="${name} 크레딧 한도"]`)!;
+  await typeInput(limit("2nd floor"), "150");
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); });
+  await settle();
+  await typeInput(limit("3rd floor"), "70");
+  await saveCells();
+  expect(host.querySelector(".manage-conflict select option[value=mine]")!.textContent).toBe("내 입력으로 복원");
+  await chooseMerge("mine");
+  await confirmMerge();
+  expect(bodies[1].groups.map((item) => [item.id, item.monthly_limit]).sort()).toEqual([["g1", 150], ["g2", 70]]);
+});
+
+it("내 메모가 충돌한 채 남아 있어도, 손대지 않은 종료일·예산의 그 뒤 변경을 되돌리지 않는다", async () => {
+  const base = { ...table(1, []).projects[0].planning, revision: 1, note: "start", budget_credits: 100 };
+  let server: typeof base = base;
+  mocks.memberTable.mockImplementation(async () => { const next = table(1, [row("a@x")]); next.projects[0].planning = server; return next; });
+  mocks.setPlanning.mockImplementation(async (_id: string, body: typeof base) => {
+    if (body.revision !== server.revision) throw new HttpError(409, "conflict", JSON.stringify({ kind: "manage_edit_conflict", latest: server, latest_revision: server.revision, changes: [], history_complete: false }));
+    return (server = { ...body, revision: body.revision + 1 });
+  });
+  await mount();
+  await openSheet("프로젝트");
+  await typeInput(host.querySelector<HTMLInputElement>('[aria-label="본편 메모"]')!, "mine"); // 아직 안 보냄
+  server = { ...base, revision: 2, note: "theirs", due_date: "2026-12-01" };
+  await typeInput(host.querySelector<HTMLInputElement>('[aria-label="본편 예산 크레딧"]')!, "250");
+  await saveCells();
+  await confirmMerge();
+  expect(server).toMatchObject({ note: "theirs", due_date: "2026-12-01", budget_credits: 250 });
+  server = { ...server, revision: server.revision + 1, due_date: null, budget_credits: 100 };
+  await blurInput(host.querySelector<HTMLInputElement>('[aria-label="본편 메모"]')!);
+  await settle();
+  expect(host.querySelectorAll(".manage-conflict select")).toHaveLength(1); // 메모만 묻는다
+  await chooseMerge("mine");
+  await confirmMerge();
+  expect(server).toMatchObject({ note: "mine", due_date: null, budget_credits: 100 });
+});
+
+it("서버 연결을 확인하지 못한 동안·다른 서버로 바뀐 뒤에는 보내지 않고 입력을 남긴다 — 충돌을 고른 뒤 다시 보낼 때도", async () => {
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));
+  mocks.saveCreditPlan.mockRejectedValue(conflictError({ ...credit(2), groups: credit(2).groups.map((item) => ({ ...item, monthly_limit: 9 })) }));
+  const before = { ...manageConnection };
+  try {
+    await mount();
+    const limit = () => host.querySelector<HTMLInputElement>('[aria-label="2nd floor 크레딧 한도"]')!;
+    await typeInput(limit(), "150");
+    await act(async () => setManageConnection({ verified: false }));
+    expect(saveButton()!.disabled).toBe(true);
+    expect(host.querySelector(".credit-grid-bar .wait")!.textContent).toBe("서버 연결 확인 중 · 입력 1개는 그대로 있습니다. 연결되면 저장할 수 있습니다");
+    await saveCells(); await settle();
+    expect(mocks.saveCreditPlan).not.toHaveBeenCalled();
+    expect(limit().value).toBe("150");
+    await act(async () => setManageConnection({ verified: true })); await settle();
+    await saveCells(); await settle();
+    expect(mocks.saveCreditPlan).toHaveBeenCalledTimes(1);
+    setManageConnection({ identity: "다른 서버" });
+    await chooseMerge("mine");
+    await confirmMerge(); await settle();
+    expect(mocks.saveCreditPlan).toHaveBeenCalledTimes(1);
+    expect(limit().value).toBe("150");
+  } finally { Object.assign(manageConnection, before); }
+});
+
+it("연결을 확인하지 못한 동안의 표 응답은 받지 않는다 — 거기 없는 칸의 입력을 버리지 않고, 확인되면 다시 읽는다", async () => {
+  const mine = table(1, [row("a@x")]), other = table(9, []);
+  other.projects = []; other.groups = []; other.credit!.groups = [];
+  mocks.memberTable.mockResolvedValue(mine);
+  try {
+    await mount();
+    await openSheet("프로젝트");
+    const budget = () => host.querySelector<HTMLInputElement>('[aria-label="본편 예산 크레딧"]')!;
+    await typeInput(budget(), "250");
+    // 같은 갱신에서 표가 먼저 도착하고 연결 확인은 그 뒤에 실패한다
+    let failCheck = () => {};
+    manageConnection.check = new Promise<void>((done) => { failCheck = () => { setManageConnection({ verified: false }); done(); }; });
+    mocks.memberTable.mockResolvedValue(other);
+    await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+    expect(budget().value).toBe("250");
+    await act(async () => failCheck()); await settle();
+    manageConnection.check = undefined;
+    const calls = mocks.memberTable.mock.calls.length;
+    await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={2} />); }); await settle();
+    expect(mocks.memberTable).toHaveBeenCalledTimes(calls);
+    expect(budget().value).toBe("250");
+    mocks.memberTable.mockResolvedValue(mine);
+    await act(async () => setManageConnection({ verified: true })); await settle();
+    expect(mocks.memberTable).toHaveBeenCalledTimes(calls + 1);
+    expect(budget().value).toBe("250");
+    expect(saveButton()!.disabled).toBe(false);
+  } finally { manageConnection.check = undefined; setManageConnection({ verified: true }); }
+});
+
+it("여러 프로젝트를 저장하는 도중 연결 확인이 실패하면, 못 보낸 칸에 실패 표시를 남긴다", async () => {
+  const data = table(1, [row("a@x")]);
+  data.projects = ["p1", "p2"].map((id) => ({ ...data.projects[0], id, name: id }));
+  mocks.memberTable.mockResolvedValue(data);
+  mocks.setPlanning.mockImplementation(async (_id: string, body: object) => { setManageConnection({ verified: false }); return { ...body, revision: 1 }; });
+  try {
+    await mount();
+    await openSheet("프로젝트");
+    for (const id of ["p1", "p2"]) await typeInput(host.querySelector<HTMLInputElement>(`[aria-label="${id} 예산 크레딧"]`)!, "70");
+    await saveCells(); await settle();
+    expect(mocks.setPlanning).toHaveBeenCalledTimes(1);
+    expect([...host.querySelectorAll<HTMLInputElement>(".credit-cell.failed input")].map((input) => input.getAttribute("aria-label"))).toEqual(["p2 예산 크레딧"]);
+  } finally { setManageConnection({ verified: true }); }
+});
+
+it("남이 지운 그룹은 고치던 입력을 되돌린 뒤 다시 고칠 수 없다 — 저장에서 말없이 빠지지 않게", async () => {
+  const second = table(2, [row("a@x")]);
+  second.groups = second.groups.slice(1); second.credit!.groups = second.credit!.groups.slice(1);
+  mocks.memberTable.mockResolvedValueOnce(table(1, [row("a@x")])).mockResolvedValue(second);
+  await mount();
+  const limit = () => host.querySelector<HTMLInputElement>('[aria-label="2nd floor 크레딧 한도"]')!;
+  await typeInput(limit(), "150");
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  expect(limit().disabled).toBe(false);
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>(".credit-grid-bar button")].find((button) => button.textContent === "되돌리기")!.click(); });
+  expect(limit().disabled).toBe(true);
+});
+
+it("저장하는 사이 그룹에서 빠진 사람의 할당은 저장됐다고 하지 않고 이름을 알린다", async () => {
+  const at = (settings: CreditPlanSettings) => ({ ...table(settings.plan.revision, settings.members.map((member) => row(member.email, { group_id: member.group_id }))), groups: settings.groups, credit: settings });
+  const start = quotaCredit(1, { "a@x": 100, "b@x": 100 });
+  let server = quotaCredit(2, { "a@x": 100, "b@x": 100 });
+  server.members[0] = { ...server.members[0], group_id: null, quota: null };
+  mocks.memberTable.mockResolvedValueOnce(at(start)).mockImplementation(async () => at(server));
+  mocks.saveCreditPlan.mockImplementation(async (_ws: string, body: { revision: number }) => {
+    if (body.revision !== server.plan.revision) throw conflictError(server);
+    server = { ...server, plan: { ...server.plan, revision: 3 }, members: server.members.map((member) => (member.group_id ? { ...member, quota: 70 } : member)) };
+    return server;
+  });
+  await mount();
+  await openSheet("크레딧 관리");
+  for (const name of ["a", "b"]) await typeInput(host.querySelector<HTMLInputElement>(`[aria-label="${name} 할당 크레딧"]`)!, "70");
+  await saveCells();
+  if (host.querySelector(".manage-conflict select")) await chooseMerge("mine");
+  await confirmMerge(); await settle();
+  expect(host.querySelector(".mtable-notice.bad")!.textContent).toContain("저장됨 · 할당 크레딧 1명 · 그룹에서 빠져 저장하지 못했습니다: a");
+  expect(host.querySelector(".credit-grid-bar")!.textContent).toContain("뺐습니다: a");
+});
+
+it("남이 명단에서 뺀 사람은 고치던 할당을 되돌린 뒤 다시 고칠 수 없다", async () => {
+  const at = (settings: CreditPlanSettings) => ({ ...table(settings.plan.revision, settings.members.map((member) => row(member.email, { group_id: member.group_id }))), groups: settings.groups, credit: settings });
+  mocks.memberTable.mockResolvedValueOnce(at(quotaCredit(1, { "a@x": 100, "b@x": 100 }))).mockResolvedValue(at(quotaCredit(2, { "b@x": 100 })));
+  await mount();
+  await openSheet("크레딧 관리");
+  const quota = () => host.querySelector<HTMLInputElement>('[aria-label="a 할당 크레딧"]')!;
+  await typeInput(quota(), "70");
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  expect(quota().disabled).toBe(false);
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>(".credit-grid-bar button")].find((button) => button.textContent === "되돌리기")!.click(); });
+  expect(quota().disabled).toBe(true);
+});
+
+it("저장 응답에서 사람이 사라지고 다시 읽기도 실패하면, 저장하지 못한 이름이 안내에 남는다", async () => {
+  const at = (settings: CreditPlanSettings) => ({ ...table(settings.plan.revision, settings.members.map((member) => row(member.email, { group_id: member.group_id }))), groups: settings.groups, credit: settings });
+  mocks.memberTable.mockResolvedValueOnce(at(quotaCredit(1, { "a@x": 100, "b@x": 100 }))).mockRejectedValue(new Error("offline"));
+  mocks.saveCreditPlan.mockResolvedValue(quotaCredit(2, { "b@x": 100 }));
+  await mount();
+  await openSheet("크레딧 관리");
+  await typeInput(host.querySelector<HTMLInputElement>('[aria-label="a 할당 크레딧"]')!, "70");
+  await saveCells(); await settle();
+  const notice = [...host.querySelectorAll(".mtable-notice.bad")].map((item) => item.textContent).join("\n");
+  expect(notice).toContain("그룹에서 빠져 저장하지 못했습니다: a");
+  expect(notice).toContain("최신 값도 다시 읽지 못했습니다");
+  expect(notice).not.toContain("저장됨");
+});
+
+it("할당이 빠진 저장 뒤에 다른 저장이 실패하고 표를 새로 읽어도, 빠진 이름이 안내에 남는다", async () => {
+  const at = (settings: CreditPlanSettings, note: string | null = null) => {
+    const data = { ...table(settings.plan.revision, settings.members.map((member) => row(member.email, { group_id: member.group_id }))), groups: settings.groups, credit: settings };
+    data.projects = data.projects.map((project) => ({ ...project, planning: { ...project.planning, note } })) as typeof data.projects;
+    return data;
+  };
+  mocks.memberTable.mockResolvedValueOnce(at(quotaCredit(1, { "a@x": 100, "b@x": 100 }))).mockResolvedValue(at(quotaCredit(2, { "b@x": 100 }), "남이 고친 메모"));
+  let respond = (_: CreditPlanSettings) => {};
+  mocks.saveCreditPlan.mockReturnValue(new Promise<CreditPlanSettings>((done) => { respond = done; }));
+  mocks.setPlanning.mockRejectedValue(new Error("거절"));
+  await mount();
+  await openSheet("크레딧 관리");
+  await typeInput(host.querySelector<HTMLInputElement>('[aria-label="a 할당 크레딧"]')!, "70");
+  await saveCells();
+  await openSheet("프로젝트");
+  await typeInput(host.querySelector<HTMLInputElement>('[aria-label="본편 예산 크레딧"]')!, "250");
+  await saveCells();
+  await act(async () => respond(quotaCredit(2, { "b@x": 100 }))); await settle();
+  expect(mocks.setPlanning).toHaveBeenCalledTimes(1);
+  expect([...host.querySelectorAll(".mtable-notice.bad")].map((item) => item.textContent).join("\n")).toContain("그룹에서 빠져 저장하지 못했습니다: a · 저장하지 못했습니다.");
+});
+
+it("연결을 확인하지 못한 동안 참가시키기를 누르면 까닭을 알리고 창을 다시 쓸 수 있다", async () => {
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));
+  try {
+    await mount();
+    await openSheet("크레딧 관리");
+    await act(async () => { [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "＋ 참가")!.click(); });
+    expect(manageConnection.editing).toBe(true);
+    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="참가시키기"]')!;
+    await typeInput(dialog().querySelector<HTMLInputElement>("#wc-add-email")!, "new@example.com");
+    await act(async () => { dialog().querySelector<HTMLButtonElement>('[role="radio"]')!.click(); });
+    await act(async () => setManageConnection({ verified: false }));
+    await act(async () => { dialog().querySelector<HTMLButtonElement>("button.pri")!.click(); }); await settle();
+    expect(mocks.saveCreditPlan).not.toHaveBeenCalled();
+    expect(dialog().querySelector(".wc-error")!.textContent).toContain("연결을 확인하지 못해");
+    expect(dialog().querySelector<HTMLButtonElement>("button.pri")!.disabled).toBe(false);
+  } finally { setManageConnection({ verified: true }); }
+});
+
+it("추가 크레딧 줄만 열어 두어도 입력 중으로 알린다 — 연결 확인이 잠깐 실패할 때 표를 내리지 않게", async () => {
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x")]));
+  await mount();
+  await openSheet("크레딧 관리");
+  expect(manageConnection.editing).toBe(false);
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent!.includes("추가 크레딧"))!.click(); });
+  expect(host.querySelector('[aria-label="추가 크레딧"]')).not.toBeNull();
+  expect(manageConnection.editing).toBe(true);
+});
+
+it("서브 표도 연결을 확인하지 못한 동안은 읽지도 받지도 않고, 확인되면 다시 읽는다", async () => {
+  let release = () => {}, late = false;
+  const subs = () => mocks.memberTable.mock.calls.filter(([id]) => id !== "main").length;
+  mocks.memberTable.mockImplementation(async (id?: string) => (id === "main" ? mainTable() : { ...table(1, [row(late ? "late@x" : "a@x")]), workspace_id: id }));
+  try {
+    await act(async () => { root.render(<MemberTable workspaceId="main" />); }); await settle();
+    expect(host.textContent).toContain("a@x");
+    late = true;
+    await act(async () => setManageConnection({ verified: false })); await settle();
+    const before = subs();
+    await openSheet("프로젝트"); await openSheet("멤버"); await settle();
+    expect(subs()).toBe(before);
+    // 연결 확인이 도는 중에 먼저 도착한 서브 응답은 확인이 끝날 때까지 쓰지 않는다
+    manageConnection.check = new Promise<void>((done) => { release = done; });
+    await act(async () => setManageConnection({ verified: true })); await settle();
+    expect(subs()).toBeGreaterThan(before);
+    expect(host.textContent).not.toContain("late@x");
+    await act(async () => release()); manageConnection.check = undefined; await settle();
+    expect(host.textContent).toContain("late@x");
+  } finally { manageConnection.check = undefined; setManageConnection({ verified: true }); }
+});
+
+it("사람별 할당도 고치기 시작한 때가 다르면 가장 옛 번호로 보내고 시작값은 칸마다 지킨다", () => {
+  const at = (revision: number, quotas: (number | null)[]): CreditPlanSettings => ({ ...credit(revision),
+    members: ["a@x", "b@x"].map((email, index) => ({ email, name: email, workspace_role: "member", is_available: true, group_id: "g1", quota: quotas[index] })) });
+  const baseline = editedBaseline([{ key: "a@x", before: 100, base: at(1, [100, 100]) }, { key: "b@x", before: 200, base: at(2, [120, 200]) }], "quota");
+  expect(baseline.plan.revision).toBe(1);
+  expect(baseline.members.map((member) => member.quota)).toEqual([100, 200]);
 });
 
 it("구버전 서버가 planning 권한 필드를 생략해도 기존 관리 권한으로 프로젝트 설정을 연다", async () => {
@@ -899,10 +1277,10 @@ it("그룹 저장 직후 충전 기준일을 바꿔도 큐 안의 최신 revisio
 
 it("몫 칸은 소속을 건드리지 않고 사람별 몫만 저장한다", async () => {
   // 서버가 몫을 지우지 않는 계약: group_id 키는 싣지 않고 quota 만 보낸다(비우면 null = 자동).
-  const body = memberQuotaBody(credit(9), "b@x", 600);
+  const body = memberQuotaBody(credit(9), [{ email: "b@x", quota: 600 }]);
   expect(body.members).toEqual([{ email: "b@x", quota: 600 }]);
   expect(body.members![0]).not.toHaveProperty("group_id");
-  expect(memberQuotaBody(credit(9), "b@x", null).members).toEqual([{ email: "b@x", quota: null }]);
+  expect(memberQuotaBody(credit(9), [{ email: "b@x", quota: null }]).members).toEqual([{ email: "b@x", quota: null }]);
 
   const data = table(3, [row("a@x", { group_id: "g1", usage: { credits: 320, count: 2, unknown: 0 } })]);
   data.credit!.members = [
@@ -919,8 +1297,7 @@ it("몫 칸은 소속을 건드리지 않고 사람별 몫만 저장한다", asy
   const input = sheet.querySelector<HTMLInputElement>('[aria-label="a 할당 크레딧"]')!;
   expect(input.placeholder).toBe("그룹 5,000"); // 비어 있으면 그룹 인당 한도가 얼마인지 보여 준다
   await typeInput(input, "600");
-  await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
-  await settle();
+  await saveCells();
   expect(mocks.saveCreditPlan).toHaveBeenLastCalledWith("ws1", expect.objectContaining({
     revision: 3, members: [{ email: "a@x", quota: 600 }],
   }));
@@ -940,8 +1317,7 @@ it("소수 칸에서 정수 값 뒤에 '.' 을 쳐도 점이 지워지지 않는
   await typeInput(input, `${input.value}.`); // 사람이 한 글자씩 친다 — 지금 보이는 값 뒤에 붙는다
   await typeInput(input, `${input.value}5`);
   expect(input.value).toBe("100.5");
-  await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
-  await settle();
+  await saveCells();
   expect(mocks.saveCreditPlan).toHaveBeenLastCalledWith("ws1", expect.objectContaining({ members: [{ email: "a@x", quota: 100.5 }] }));
 });
 
@@ -955,8 +1331,7 @@ it("정기 충전은 손으로 적고, 비우면 프로젝트 예산 합계로 �
   const input = host.querySelector<HTMLInputElement>('[aria-label="정기 크레딧 금액"]')!;
   expect(input.placeholder).toBe("예산 합계 20,000"); // 비었을 때 어디서 온 값인지 알려 준다
   await typeInput(input, "24491.5");
-  await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
-  await settle();
+  await saveCells();
   expect(mocks.saveCreditPlan).toHaveBeenLastCalledWith("ws1", expect.objectContaining({ revision: 6, note: "메모", recurring_topup: 24491.5, topup_day: 1 }));
 });
 
@@ -1042,14 +1417,14 @@ it("a second 409 requires a fresh decision and never reuses an earlier keep-mine
   mocks.memberTable.mockResolvedValue(initial);
   mocks.saveCreditPlan.mockRejectedValueOnce(conflictError(remote)).mockRejectedValueOnce(conflictError(newer)).mockResolvedValue(newer);
   await mount(); await openSheet("크레딧 관리");
-  const input = host.querySelector<HTMLInputElement>('[aria-label="정기 크레딧 금액"]') ?? host.querySelector<HTMLInputElement>('.mtable-group-limit input')!;
+  const input = host.querySelector<HTMLInputElement>('[aria-label="정기 크레딧 금액"]')!;
   await typeInput(input, "200");
-  await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
-  await settle();
+  await saveCells();
   await chooseMerge("mine"); await confirmMerge();
   expect(mocks.saveCreditPlan).toHaveBeenCalledTimes(2);
   expect(host.querySelector<HTMLSelectElement>(".manage-conflict select")!.value).toBe("");
   expect(host.querySelector<HTMLButtonElement>(".manage-conflict .admin-confirm-yes")!.disabled).toBe(true);
+  mocks.memberTable.mockResolvedValue({ ...initial, credit: newer }); // 저장한 뒤 다시 읽는 표
   await chooseMerge("remote"); await confirmMerge();
   expect(mocks.saveCreditPlan.mock.calls[2][1]).toMatchObject({ revision: 3, recurring_topup: 400 });
   expect(input.value).toBe("400");
@@ -1066,8 +1441,7 @@ it("dirty group limit survives refresh and successful save releases the dirty ba
   await typeInput(input, "7000");
   await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); });
   expect(input.value).toBe("7,000");
-  await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
-  await settle();
+  await saveCells();
   expect(mocks.saveCreditPlan.mock.calls[0][1].revision).toBe(1);
   await chooseMerge("mine"); await confirmMerge();
   expect(input.value).toBe("7,000");
@@ -1085,16 +1459,17 @@ it.each(["cancel", "failure"])("inline %s preserves the captured baseline and ex
   await mount();
   const input = host.querySelector<HTMLInputElement>('[aria-label="2nd floor 크레딧 한도"]')!;
   await typeInput(input, "7000");
-  await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); }); await settle();
+  await saveCells();
   if (mode === "cancel") { await act(async () => { host.querySelector<HTMLButtonElement>(".manage-conflict .credit-modal-delete")!.click(); }); await settle(); }
   expect(input.value).toBe("7,000");
   expect(mocks.saveCreditPlan).toHaveBeenCalledTimes(1);
-  const retry = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "입력 유지 · 다시 저장")!;
-  await act(async () => { retry.click(); }); await settle();
+  expect(input.closest(".credit-cell")!.classList.contains("failed")).toBe(true);
+  await saveCells();
   expect(mocks.saveCreditPlan.mock.calls[1][1].revision).toBe(1);
   await chooseMerge("mine"); await confirmMerge();
   expect(mocks.saveCreditPlan.mock.calls[2][1].revision).toBe(2);
-  expect(host.textContent).not.toContain("미저장 입력:");
+  expect(saveButton()).toBeNull();
+  expect(host.querySelector(".credit-cell.failed")).toBeNull();
 });
 
 it("a color palette pins its edit baseline even when the table refreshes while open", async () => {
@@ -1122,7 +1497,7 @@ it("reload of an acknowledged own credit save does not warn a dirty planning dra
   await openSheet("크레딧 관리");
   const input = host.querySelector<HTMLInputElement>('[aria-label="정기 크레딧 금액"]')!;
   await typeInput(input, "200");
-  await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); }); await settle();
+  await saveCells();
   expect(host.textContent).not.toContain("서버 설정이 갱신됐습니다");
   expect(host.querySelector(".mtable-notice.ok")).not.toBeNull();
   await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); });
@@ -1240,8 +1615,7 @@ it("정기 크레딧 칸(§16): 날짜를 안 만지면 서브스페이스처럼
   expect(host.querySelector<HTMLInputElement>('input[aria-label="충전일"]')!.value).toBe("2026-09-03"); // 주 = 날짜 칸
   const input = host.querySelector<HTMLInputElement>('[aria-label="정기 크레딧 금액"]')!;
   await typeInput(input, "2000");
-  await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
-  await settle();
+  await saveCells();
   const body = mocks.saveCreditPlan.mock.calls[0][1];
   expect(body).toMatchObject({ revision: 5, recurring_topup: 2000, recurring_auto: true, recurring_period: "week" });
   expect(body.recurring_anchor >= todayLocal() && new Date(`${body.recurring_anchor}T00:00:00`).getDay()).toBe(new Date("2026-09-03T00:00:00").getDay()); // 같은 요일의 다음 충전일

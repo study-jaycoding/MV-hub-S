@@ -1,10 +1,12 @@
 // 크레딧 달력 — 메인 화면의 월간 달력. 지난 3개월의 추가 크레딧 기록과 앞으로 약 3개월의 자동 크레딧을 날짜 칸에 보여 주고,
 // 자동 충전이 있는 날(30일 안)에는 그 뒤 예상 메인 잔액을 적는다. 데이터는 GET /console/overview 의 calendar·schedule.
 // 막대를 끌어 다른 날짜에 놓으면 날짜가 바뀐다(추가 = 그 기록의 날짜, 자동 = 충전일 — 오늘 이후만). 누르면 정보 창.
+import { creditText } from "../../../lib/creditInput";
 import { useMemo, useRef, useState, type DragEvent } from "react";
 import { useModalFocus } from "../../../lib/keyGate";
 import { useEscapeClose } from "../../../lib/useEscapeClose";
-import { acceptDecimal, acceptThousands, formatDecimal, formatThousands } from "../../../lib/creditPlan";
+import { CreditInput } from "../CreditInput";
+import { formatDecimal, formatThousands } from "../../../lib/creditPlan";
 import { formatCredits } from "../../../lib/formatCredits";
 import { formatBalanceTime, timestampMs } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -168,7 +170,7 @@ function EventInfo({ info, sub, canEdit, onEdit, onClose }: {
   const t = useT();
   const noteFailed = !!info.noteFailed; // 메모를 못 읽었다 — 금액만 저장하고 메모는 보내지 않는다(서버의 기존 메모 유지)
   const recurring = event.kind === "recurring";
-  const [creditsText, setCreditsText] = useState(recurring ? formatDecimal(String(event.credits)) : formatThousands(String(event.credits)));
+  const [creditsText, setCreditsText] = useState(recurring ? formatDecimal(creditText(event.credits)) : formatThousands(String(event.credits)));
   // 메모는 창을 연 뒤 늦게 도착한다 — 창을 다시 만들면 '정말 삭제' 확인·입력이 초기화되므로 칸만 채운다. 손대기 전의 칸은 받은 메모
   //  그대로다(null = 손대지 않음): 받은 뒤에 칸으로 옮겨 적으면 그 사이 한 박자 동안 '메모를 지웠다'로 읽혀 [저장]이 켜지고, 금액 칸의
   //  Enter 가 note:null 을 보내 기존 메모를 지웠다(조작 규칙 46).
@@ -226,12 +228,8 @@ function EventInfo({ info, sub, canEdit, onEdit, onClose }: {
         {canEdit ? (
           <>
             <label>크레딧{recurring && sub ? ` / ${PERIOD_UNIT[sub.recurring_period]} (정기 금액이 바뀝니다)` : ""}
-              <input id="wc-event-credits" inputMode={recurring ? "decimal" : "numeric"} value={creditsText} readOnly={busy}
-                onChange={(e) => {
-                  const next = recurring ? acceptDecimal(e.target.value) : acceptThousands(e.target.value);
-                  if (next !== null) setCreditsText(recurring ? formatDecimal(next) : formatThousands(next));
-                }}
-                onKeyDown={(e) => { if (e.key === "Enter") save(); }} /></label>
+              <CreditInput id="wc-event-credits" decimals={recurring} value={creditsText} readOnly={busy} padTitle={recurring ? "정기 크레딧" : "추가 크레딧"}
+                onValue={(raw) => setCreditsText(recurring ? formatDecimal(raw) : formatThousands(raw))} onEnter={save} /></label>
             {emptyCredits ? (
               <div className="wc-error" role="alert">
                 {recurring

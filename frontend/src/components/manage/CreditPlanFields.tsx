@@ -2,6 +2,7 @@
 // 힉스필드 관리 창(User Group)과 같은 흐름: 그룹 표 + "그룹 추가" → 그룹 창(이름·한도 없음 토글·인당 한도 |
 // 멤버 목록·멤버 추가). 저장은 ProjectManagerPanel 이 프로젝트 저장 뒤 별도 PUT 으로(revision 낙관적 잠금 — 409).
 // 초안 상태는 부모(다이얼로그 state)가 들고, 여기서는 초안만 바꾼다. 숫자 칸은 천 단위 구분으로 보여 준다.
+import { DateField } from "./DateField";
 import { useEffect, useRef, useState } from "react";
 import { errorDetail, isHttpStatus, isRouteMissing } from "../../lib/http";
 import { manageApi } from "../../lib/manageApi";
@@ -15,13 +16,13 @@ import { UPSCALE_MODELS, upscaleModel } from "../../lib/upscaleModels";
 import { formatCredits } from "../../lib/formatCredits";
 import { CloseIcon, StepIcon } from "../common/ViewIcons";
 import { LimitMark } from "./LimitMark";
+import { CreditInput } from "./CreditInput";
 import { useManageEditConflict } from "./useManageEditConflict";
 import {
   draftFromSettings,
   draftMemberCount,
   formatThousands,
   mergeTopupsFromServer,
-  acceptThousands,
   newDraftGroup,
   newGroupId,
   hasActiveBoost,
@@ -166,15 +167,8 @@ export function GroupEditor({
           {!unlimited ? (
             <label className="credit-modal-field">
               <span>그룹 크레딧</span>
-              <div className="manage-budget-limit">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(limitInput)}
-                  placeholder="예: 5,000"
-                  maxLength={11}
-                  onChange={(event) => { const next = acceptThousands(event.target.value); if (next !== null) { setLimitInput(next); setError(""); } }}
-                />
+              <div className="manage-budget-limit credit-row">
+                <CreditInput value={limitInput} onValue={(raw) => { setLimitInput(raw); setError(""); }} padTitle="그룹 크레딧" placeholder="예: 5,000" maxLength={11} />
                 <em>크레딧</em>
                 <select
                   value={limitPeriod}
@@ -458,18 +452,9 @@ export function CreditPlanFields({
               const sharedHint = "그룹·사람에게 나눈 기록입니다 — 금액과 삭제는 관리 표의 크레딧 관리에서 해 주세요";
               return (
               <div className="credit-topup-row" key={topup.id}>
-                <input type="date" value={topup.day} aria-label="추가 크레딧 날짜" onChange={(event) => updateTopup(topup.id, { day: event.target.value })} />
-                <input
-                  className="settings-input"
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(topup.creditsInput)}
-                  placeholder="크레딧"
-                  aria-label="추가 크레딧"
-                  disabled={shared}
-                  title={shared ? sharedHint : undefined}
-                  onChange={(event) => { const next = acceptThousands(event.target.value); if (next !== null) updateTopup(topup.id, { creditsInput: next }); }}
-                />
+                <DateField value={topup.day} aria-label="추가 크레딧 날짜" onValue={(day) => updateTopup(topup.id, { day })} />
+                <CreditInput value={topup.creditsInput} onValue={(raw) => updateTopup(topup.id, { creditsInput: raw })} padTitle="추가 크레딧"
+                  placeholder="크레딧" aria-label="추가 크레딧" disabled={shared} title={shared ? sharedHint : undefined} />
                 <input className="settings-input" value={topup.note} placeholder="메모 (선택)" aria-label="메모" onChange={(event) => updateTopup(topup.id, { note: event.target.value })} />
                 <button
                   type="button"

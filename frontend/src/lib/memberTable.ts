@@ -335,12 +335,48 @@ export function groupTermsBody(
   };
 }
 
-/** 사람별 몫 한 칸 저장. `quota` 만 싣고 `group_id` 키는 빼서 소속을 건드리지 않는다
+/** 그룹 한도 금액 저장(여러 그룹을 한 요청으로). 기간·방식은 받은 값을 되보낸다. */
+export function groupLimitsBody(credit: CreditPlanSettings, limits: ReadonlyMap<string, number | null>): CreditPlanSaveBody {
+  return {
+    revision: credit.plan.revision,
+    note: credit.plan.note,
+    groups: credit.groups.map((group) => ({
+      id: group.id,
+      name: group.name,
+      monthly_limit: limits.has(group.id) ? limits.get(group.id)! : group.monthly_limit,
+      limit_period: group.limit_period ?? "month",
+    })),
+  };
+}
+
+/** 여러 칸을 한 요청으로 보낼 때의 기준 — 칸마다 고치기 시작한 때가 다르다. 가장 새 원문 위에 칸마다의 시작값을 얹고 번호는 가장 옛것을 쓴다:
+ *  그 뒤로 서버가 바뀌었으면 반드시 409 가 나고, 충돌은 칸마다 제 시작값과 견준다(옛 원문 하나로 견주면 나중에 고친 칸의 입력이 빠진다). */
+export function editedBaseline(changes: { key: string; before: number | null; base: CreditPlanSettings }[], field: "quota" | "limit"): CreditPlanSettings {
+  const bases = changes.map(({ base }) => base).sort((a, b) => a.plan.revision - b.plan.revision);
+  const newest = bases[bases.length - 1];
+  // 그사이 지워진 그룹·사람은 가장 새 원문에 없다 — 고치기 시작한 때의 줄을 살려 '지워졌다'는 충돌로 묻게 한다(빼면 입력이 말없이 사라진다)
+  const withGone = <T,>(rowsOf: (settings: CreditPlanSettings) => T[], idOf: (row: T) => string): T[] => {
+    const rows = [...rowsOf(newest)], has = new Set(rows.map((row) => idOf(row).toLowerCase()));
+    for (const { key, base } of changes) {
+      const gone = has.has(key.toLowerCase()) ? undefined : rowsOf(base).find((row) => idOf(row).toLowerCase() === key.toLowerCase());
+      if (gone) rows.push(gone);
+    }
+    return rows;
+  };
+  const before = new Map(changes.map((change) => [change.key.toLowerCase(), change.before]));
+  const startOf = (key: string, now: number | null) => { const start = before.get(key.toLowerCase()); return start === undefined ? now : start; };
+  return {
+    ...newest, plan: { ...newest.plan, revision: bases[0].plan.revision },
+    ...(field === "limit" ? { groups: withGone((settings) => settings.groups, (group) => group.id).map((group) => ({ ...group, monthly_limit: startOf(group.id, group.monthly_limit) })) }
+      : { members: withGone((settings) => settings.members, (member) => member.email).map((member) => ({ ...member, quota: startOf(member.email, member.quota ?? null) })) }),
+  };
+}
+
+/** 사람별 몫 저장(여러 명을 한 요청으로 — 모두 저장되거나 모두 안 된다). `quota` 만 싣고 `group_id` 키는 빼서 소속을 건드리지 않는다
  *  (null = 자동 몫으로 되돌리기). 그룹 목록은 서버가 목록에 없는 그룹을 지우므로 최신 전체를 되보낸다. */
 export function memberQuotaBody(
   credit: CreditPlanSettings,
-  email: string,
-  quota: number | null,
+  members: { email: string; quota: number | null }[],
 ): CreditPlanSaveBody {
   return {
     revision: credit.plan.revision,
@@ -351,7 +387,7 @@ export function memberQuotaBody(
       monthly_limit: group.monthly_limit,
       limit_period: group.limit_period ?? "month",
     })),
-    members: [{ email, quota }],
+    members,
   };
 }
 

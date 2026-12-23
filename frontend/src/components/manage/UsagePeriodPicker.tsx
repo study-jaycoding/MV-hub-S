@@ -6,6 +6,7 @@ import {
   type UsagePeriodUnit,
   usageDateKey,
 } from "../../lib/usagePeriod";
+import { CalendarIcon, CalendarPanel, monthStart } from "./CalendarPanel";
 
 const PERIOD_UNITS: { key: UsagePeriodUnit; label: string }[] = [
   { key: "hour", label: "시간" },
@@ -15,31 +16,10 @@ const PERIOD_UNITS: { key: UsagePeriodUnit; label: string }[] = [
   { key: "recent", label: "60일" },
 ];
 
-const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
 const MONTHS = Array.from({ length: 12 }, (_, index) => `${index + 1}월`);
-
-function monthStart(value: Date): Date {
-  return new Date(value.getFullYear(), value.getMonth(), 1);
-}
-
-function calendarDays(month: Date): Date[] {
-  const first = monthStart(month);
-  const start = new Date(first.getFullYear(), first.getMonth(), 1 - first.getDay());
-  return Array.from({ length: 42 }, (_, index) => (
-    new Date(start.getFullYear(), start.getMonth(), start.getDate() + index)
-  ));
-}
 
 function withAnchorTime(date: Date, anchor: Date): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate(), anchor.getHours());
-}
-
-export function CalendarIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20">
-      <path d="M5 3v3m10-3v3M3 8h14M4 5h12v12H4z" />
-    </svg>
-  );
 }
 
 export function UsagePeriodPicker({
@@ -57,7 +37,6 @@ export function UsagePeriodPicker({
   const [open, setOpen] = useState(false);
   const [viewMonth, setViewMonth] = useState(() => monthStart(anchorDate));
   const range = useMemo(() => getUsagePeriodRange(unit, anchorDate), [anchorDate, unit]);
-  const days = useMemo(() => calendarDays(viewMonth), [viewMonth]);
   const rangeStart = usageDateKey(range.start);
   const rangeEnd = usageDateKey(range.end);
   const selectedKey = usageDateKey(anchorDate);
@@ -133,48 +112,22 @@ export function UsagePeriodPicker({
               </div>
             </section>
           ) : (
-            <section className="usage-calendar">
-              <header>
-                <button type="button" aria-label="이전 달" onClick={() => setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() - 1, 1))}>‹</button>
-                <strong>{viewMonth.getFullYear()}년 {viewMonth.getMonth() + 1}월</strong>
-                <button type="button" aria-label="다음 달" onClick={() => setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() + 1, 1))}>›</button>
-              </header>
-              <div className="usage-calendar-weekdays">
-                {WEEKDAYS.map((weekday) => <span key={weekday}>{weekday}</span>)}
-              </div>
-              <div className="usage-calendar-days">
-                {days.map((date) => {
-                  const key = usageDateKey(date);
-                  const isFuture = date > new Date(today.getFullYear(), today.getMonth(), today.getDate());
-                  const classes = [
-                    date.getMonth() !== viewMonth.getMonth() ? "outside" : "",
-                    key >= rangeStart && key <= rangeEnd ? "in-range" : "",
-                    key === rangeStart ? "range-start" : "",
-                    key === rangeEnd ? "range-end" : "",
-                    key === selectedKey ? "selected" : "",
-                    key === todayKey ? "today" : "",
-                    isFuture ? "future" : "",
-                  ].filter(Boolean).join(" ");
-                  return (
-                    <button
-                      type="button"
-                      key={key}
-                      className={classes}
-                      disabled={isFuture}
-                      aria-label={`${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`}
-                      onClick={() => {
-                        const nextDate = withAnchorTime(date, anchorDate);
-                        onDateChange(nextDate);
-                        setViewMonth(monthStart(date));
-                        if (unit !== "hour") setOpen(false);
-                      }}
-                    >
-                      {date.getDate()}
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
+            <CalendarPanel
+              month={viewMonth}
+              onMonth={setViewMonth}
+              isDisabled={(key) => key > todayKey}
+              dayClass={(key) => [
+                key >= rangeStart && key <= rangeEnd ? "in-range" : "",
+                key === rangeStart ? "range-start" : "",
+                key === rangeEnd ? "range-end" : "",
+                key === selectedKey ? "selected" : "",
+              ].filter(Boolean).join(" ")}
+              onPick={(_, date) => {
+                onDateChange(withAnchorTime(date, anchorDate));
+                setViewMonth(monthStart(date));
+                if (unit !== "hour") setOpen(false);
+              }}
+            />
           )}
           {unit === "hour" && (
             <aside className="usage-hour-list" aria-label="시간 선택">

@@ -1,40 +1,6 @@
 import { useEscapeClose } from "../../lib/useEscapeClose";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-
-const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
-
-function dateKey(value: Date): string {
-  const year = value.getFullYear();
-  const month = String(value.getMonth() + 1).padStart(2, "0");
-  const day = String(value.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function parseDate(value?: string | null): Date | null {
-  if (!value) return null;
-  const [year, month, day] = value.split("-").map(Number);
-  if (!year || !month || !day) return null;
-  return new Date(year, month - 1, day);
-}
-
-function monthStart(value: Date): Date {
-  return new Date(value.getFullYear(), value.getMonth(), 1);
-}
-
-function calendarDays(month: Date): Date[] {
-  const start = new Date(month.getFullYear(), month.getMonth(), 1 - month.getDay());
-  return Array.from({ length: 42 }, (_, index) => (
-    new Date(start.getFullYear(), start.getMonth(), start.getDate() + index)
-  ));
-}
-
-function CalendarIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20">
-      <path d="M5 3v3m10-3v3M3 8h14M4 5h12v12H4z" />
-    </svg>
-  );
-}
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CalendarIcon, CalendarPanel, monthStart, parseDateKey } from "./CalendarPanel";
 
 export function ProjectDateRangePicker({
   startDate,
@@ -63,8 +29,7 @@ export function ProjectDateRangePicker({
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
   }, [open]);
-  const [viewMonth, setViewMonth] = useState(() => monthStart(parseDate(startDate) || new Date()));
-  const days = useMemo(() => calendarDays(viewMonth), [viewMonth]);
+  const [viewMonth, setViewMonth] = useState(() => monthStart(parseDateKey(startDate) || new Date()));
 
   useEffect(() => {
     if (!open) return;
@@ -78,8 +43,8 @@ export function ProjectDateRangePicker({
   useEscapeClose(() => setOpen(false), open, true, true);
 
   const openCalendar = (nextPhase: "start" | "end") => {
-    const focusDate = parseDate(nextPhase === "end" ? dueDate : startDate)
-      || parseDate(startDate)
+    const focusDate = parseDateKey(nextPhase === "end" ? dueDate : startDate)
+      || parseDateKey(startDate)
       || new Date();
     setViewMonth(monthStart(focusDate));
     setPhase(nextPhase);
@@ -125,37 +90,17 @@ export function ProjectDateRangePicker({
       </label>
       {open && (
         <div className={"project-range-popover" + (down ? " range-down" : "")} ref={popRef} role="dialog" aria-label="프로젝트 시작일과 종료일 선택">
-          <header>
-            <button type="button" aria-label="이전 달" onClick={() => setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() - 1, 1))}>‹</button>
-            <strong>{viewMonth.getFullYear()}년 {viewMonth.getMonth() + 1}월</strong>
-            <button type="button" aria-label="다음 달" onClick={() => setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() + 1, 1))}>›</button>
-          </header>
-          <p>{phase === "start" ? "시작일을 선택하세요" : "종료일을 선택하세요"}</p>
-          <div className="project-range-weekdays">
-            {WEEKDAYS.map((weekday) => <span key={weekday}>{weekday}</span>)}
-          </div>
-          <div className="project-range-days">
-            {days.map((date) => {
-              const key = dateKey(date);
-              const classes = [
-                date.getMonth() !== viewMonth.getMonth() ? "outside" : "",
-                startDate && dueDate && key >= startDate && key <= dueDate ? "in-range" : "",
-                key === startDate ? "range-start" : "",
-                key === dueDate ? "range-end" : "",
-              ].filter(Boolean).join(" ");
-              return (
-                <button
-                  type="button"
-                  key={key}
-                  className={classes}
-                  aria-label={`${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`}
-                  onClick={() => selectDate(key)}
-                >
-                  {date.getDate()}
-                </button>
-              );
-            })}
-          </div>
+          <CalendarPanel
+            month={viewMonth}
+            onMonth={setViewMonth}
+            note={<p>{phase === "start" ? "시작일을 선택하세요" : "종료일을 선택하세요"}</p>}
+            dayClass={(key) => [
+              startDate && dueDate && key >= startDate && key <= dueDate ? "in-range" : "",
+              key === startDate ? "range-start" : "",
+              key === dueDate ? "range-end" : "",
+            ].filter(Boolean).join(" ")}
+            onPick={selectDate}
+          />
           <footer>
             <span>{startDate || "시작일"} → {dueDate || "종료일"}</span>
             <button type="button" onClick={() => { onChange("", ""); setPhase("start"); }}>기간 지우기</button>

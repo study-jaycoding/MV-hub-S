@@ -1067,6 +1067,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `manage/CreditPoolSection.tsx`(248줄) · `CreditPlanFields.tsx`(508줄) | 크레딧 카드(공간·그룹·사람·내 것) / 그룹·충전 편집 창 | 각 절 |
 | `manage/GroupLimitTable.tsx` · `UsageTrendChart.tsx` · `useCreditPlan.ts` | 사용량 화면의 그룹별 한도 표 / 잔액·누적 + 막대 그래프 / 크레딧 조회 훅 | 각 절 |
 | `manage/LimitMark.tsx` | 1인당·그룹 전체 한도 방식 아이콘 | 그룹·사람별 한도와 잔여 |
+| `manage/CreditInput.tsx` · `useCreditGrid.tsx` | 크레딧 입력칸 — 한 칸짜리 칸과 숫자 패드 / 표의 여러 칸 고르기·붙여넣기·모아 저장. 설계 `docs/status/크레딧_입력칸_2026-12-23.md` | `CreditInput`·`CreditPad` / `useCreditGrid`·`CreditGridCell`·`CreditGridBar` |
 | `manage/MemberTable.tsx`(264줄) | **관리 표** — 계정 한 줄에 등급·크레딧 그룹·프로젝트 참여·보고된 사실. 칸을 고치면 기존 API 로 즉시 저장(직렬 큐 → 큐가 비면 재조회). 설계 `docs/MEMBER_TABLE_DESIGN.md` | `MemberTable` |
 | `manage/WorkspacePicker.tsx`(78줄) | 대시보드 머리의 **워크스페이스 선택** — 서브스페이스 머리 모양 단추(이름 ▾) + 단추 밖 메인/서브 칩, 펼치면 서브스페이스 순서(`console_tier`·`console_order`, `/api/manage/workspaces`) | `WorkspacePicker` |
 | `manage/console/WorkspaceConsole.tsx` · `ConsoleSubView.tsx` · `ConsoleMainParts.tsx` · `CreditCalendar.tsx` · `ConsoleFilterBar.tsx` · `ConsoleFolderDialog.tsx` · `ConsolePeriodDialog.tsx` | **서브스페이스 탭** — 왼쪽 목록(상태 묶음·끌기) + 메인(풀 카드·서브 표·달력) / 서브(그룹·참가자·크레딧). 서브 상태·보관·기획·순서·렌더 폴더·기간은 **프로젝트 관리 창과 같은 API**, 크레딧 쓰기는 `useManageEditConflict().saveCredit` | `WorkspaceConsole`·`ConsoleSubView`·`CreditCalendar` |
@@ -1079,7 +1080,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `manage/ExportView.tsx`·`manage/EditFinalDialog.tsx` | 완료 탭 — 편집 → 최종, 이전 최종의 공유 복귀 확인, 사용 표시·거르기·정렬. 공유 줄은 폴더 메뉴에서 저장한 기록을 확인하기 위해 유지한다. 표에 파일 누락과 지난 기록을 합친다. 누락된 대상은 다시 저장하며, 폴더는 이 PC의 대장으로 열고 원본은 팀 조회 한 건으로 미리 본다. 편집 저장은 렌더 폴더 연결이 필요하다. 복합 후보는 직접 체크하며 지정 결과와 파일 저장 결과를 함께 본다. 개수 칸·비교·미러·업데이트는 프로젝트 전체 기준이다. 저장 중 진행률과 취소는 실행 종류·번호로 제한한다 | `exportViewLayout.test.tsx` |
 | `manage/ProjectManagerPanel.tsx`(약 700줄) | 관리자 창 '프로젝트' 탭 내용(생성·편집·역할·보관·순서). 대화상자가 열린 동안 관리자 창 Esc 를 막는다 | |
 | `manage/ProjectMembersPanel.tsx`(236줄) · `ProjectPlanningDialog.tsx`(92줄) | 프로젝트 멤버 / 일정·예산 대화상자 | |
-| `manage/ProjectDateRangePicker.tsx`(156줄) · `UsagePeriodPicker.tsx`(203줄) | 손으로 짠 달력 2종 | |
+| `manage/CalendarPanel.tsx` · `DateField.tsx` | 앱의 날짜 달력 하나(2026-12-23 통일) — 달력 판 / 날짜 칸(직접 입력은 브라우저 칸, 펼치는 달력은 `CalendarPanel`). 날짜를 고르는 새 자리는 `DateField` 를 쓴다. 일정을 보는 `CalendarView`·`MonthlyTaskCalendar`·`CreditCalendar` 는 다른 것이라 합치지 않는다 | `CalendarPanel` / `DateField` |
+| `manage/ProjectDateRangePicker.tsx` · `UsagePeriodPicker.tsx` | 시작~종료 두 날짜 / 사용량 기간(시간·일·주·월). 달력은 `CalendarPanel` | |
 | `manage/types.ts`(314줄) | PM 타입 단일 출처(`WorkViewProps`·`Task`·`ManageSummary`…) | |
 | `manage/manageColors.ts`(37줄) · `personalWork.ts`(78줄) · `taskPreviews.ts`(78줄) · `projectUsageHierarchy.ts`(121줄) · `usageSource.ts`(29줄) | 순수 계산(색 라벨·개인 작업 축소·미리보기 후보·에피소드/시퀀스 계층·출처 표기) | |
 
@@ -1387,6 +1389,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `creditPlan.ts` | 순수 | 크레딧 풀·그룹 한도 방식·추가 충전 용도·잔액 추이 타입과 설정 초안 검증 | `TopupUse`·`TopupSaveBody` |
 | `memberTable.ts` | 순수 | 관리 표 응답 타입 · 그룹 한 줄 저장 본문(`groupAssignBody` — 받은 그룹 전부 재전송·허용 모델 키 생략) · 역할 낙관 반영 | 약 83줄 |
 | `workspaceConsole.ts` | 순수 | 콘솔 개요 응답 타입 · 크레딧 본문(`topupAddBody`·`recurringPlanBody`·`recurringEditBody` — 날짜 안 만지면 다음 주기 시작) · 서브스페이스·관리 표 공용 `syncConsoleStatus`(콘솔 상태→보관→기획)·`nextRecurringDay`·`consoleLimitView` | 약 256줄 |
+| `creditInput.ts` | 순수 | 크레딧 숫자 패드 누름(`pressPadKey`)과 붙여넣은 글 읽기(`parseCreditPaste`) | 약 30줄 |
 | `creditPlanMerge.ts` | 순수 | 크레딧 설정·기획 저장 충돌의 칸 단위 비교·병합(`mergeCreditPlan`·`mergePlanning`)과 칸 이름 표기 | 약 173줄 |
 | `myCreditQuota.ts` | 훅 | 계정 메뉴의 내 몫 조회(`useMyCreditQuota`, 메뉴 열린 동안 30초·이벤트 갱신)·몫 유무 판정(`hasPersonalQuota`·`showsWorkspacePool`) | 약 97줄 |
 | `projectPlanning.ts` | 순수 | 프로젝트 예산 기간·입력 검증 |
@@ -1501,6 +1504,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `asset-graph.css` | 135 | 어셋 [그래프] 보기(`assets/graph/`) — 폴더 카드를 작게, 키워드 점·태그 알약·조절판(MV-ch 그래프 모양). `.agv` 아래로 묶어 전역 button 규칙을 이긴다 |
 | `project-sidebar.css` | 318 | 프로젝트 사이드바(`sidebar/ProjectSection`) |
 | `composition-manage.css` | 1098 | 관리(PM)창 구성·대시보드 화면. 옛 합성보드·옛 통계 위젯(도넛·퍼널 등)의 규칙은 2026-09-18 에 걷어냈다. 남은 휴면 규칙은 §5-d |
+| `credit-input.css` | 약 55 | 크레딧 입력 상자·숫자 패드·표 아래 저장 줄. `credit-` 접두사만 쓴다 |
+| `date-field.css` | 약 27 | 날짜 칸의 아이콘과 펼친 달력(`DateField`). 칸의 테두리·높이는 놓이는 자리의 규칙을 따른다. `date-` 접두사만 쓴다 |
 | `usage-view.css` | 201 | 사용량 화면(2026-12-22). `.usage-view` 아래와 `uv-` 접두사만 쓴다 |
 | `admin-auth-compare.css` | 682 | 로그인·관리자 창·계정 비교 화면 |
 | `compare-drawer.css` | 68 | 버전 비교의 생성 정보 서랍(`.cmp-dr-*`)과 버전 창 높이 규칙(`.cmp-window.mcmp`) — `compare/CompareInfoDrawer` 가 직접 불러온다 |

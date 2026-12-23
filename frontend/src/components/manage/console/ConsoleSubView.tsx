@@ -1,3 +1,5 @@
+import { DateField } from "../DateField";
+import { creditText } from "../../../lib/creditInput";
 import { UsageBasis } from "../../common/UsageBasis";
 // 그룹·크레딧·참가자의 손 편집과 힉스필드 맞춤은 충돌 처리 방식이 다르다.
 import { useModalFocus } from "../../../lib/keyGate";
@@ -18,8 +20,6 @@ import {
   formatThousands,
   groupColor,
   newDraftGroup,
-  acceptDecimal,
-  acceptThousands,
   periodSuffix,
   remainingTone,
   type CreditPlanDraft,
@@ -37,6 +37,7 @@ import { WorkSearchBox } from "../WorkFilterBar";
 import { ConsoleFilterBar, emptyChipFilters, passesChipFilters, type ChipFilters, type FilterField } from "./ConsoleFilterBar";
 import { newGroupId, supportsTopupUse } from "../../../lib/creditPlan";
 import { creditDialogSub, EMAIL_RE, PERIOD_UNIT, recurringPlanBody, scheduleLabel, topupAddBody, type ConsoleSub } from "../../../lib/workspaceConsole";
+import { CreditInput } from "../CreditInput";
 import { GroupEditor } from "../CreditPlanFields";
 import { LimitMark } from "../LimitMark";
 import type { HfChoices, HfRisk, HfSnapshot, HfSyncBody, HfSyncResult } from "../../../lib/workspaceConsole";
@@ -176,7 +177,7 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
   const startDate = sub.next_topup_day && sub.next_topup_day >= today ? sub.next_topup_day : today;
   const [mode, setMode] = useState<"auto" | "manual" | "add">(sub.recurring_auto ? "auto" : "manual");
   const [period, setPeriod] = useState<LimitPeriod>(sub.recurring_period);
-  const [text, setText] = useState(current == null ? "" : formatDecimal(String(current)));
+  const [text, setText] = useState(current == null ? "" : formatDecimal(creditText(current)));
   const [date, setDate] = useState(today);
   const [dateTouched, setDateTouched] = useState(false);
   const [addDay, setAddDay] = useState(today);
@@ -236,9 +237,9 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
         <p className="wc-hint">{hint}</p>
         {adding ? (
           <>
-            <label>날짜<input id="wc-add-day" type="date" value={addDay} readOnly={busy} onChange={(e) => setAddDay(e.target.value)} /></label>
-            <label>크레딧<input id="wc-add-credits" inputMode="numeric" value={addText} readOnly={busy} onChange={(e) => { const next = acceptThousands(e.target.value); if (next !== null) setAddText(formatThousands(next)); }} placeholder="예: 8,000"
-              onKeyDown={(e) => { if (e.key === "Enter") void save(); }} /></label>
+            <label>날짜<DateField id="wc-add-day" value={addDay} readOnly={busy} onValue={setAddDay} /></label>
+            <label>크레딧<CreditInput id="wc-add-credits" value={addText} readOnly={busy} onValue={(raw) => setAddText(formatThousands(raw))} padTitle="추가 크레딧" placeholder="예: 8,000"
+              onEnter={() => void save()} /></label>
             <label>메모<input id="wc-add-note" value={note} readOnly={busy} onChange={(e) => setNote(e.target.value)} placeholder="선택" /></label>
           </>
         ) : (
@@ -253,12 +254,12 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
                     ))}
                   </span>
                 ) : null}
-                <input id="wc-recurring-day" type="date" min={today} value={date} readOnly={busy} onChange={(e) => { setDate(e.target.value); setDateTouched(true); }} />
+                <DateField repickable id="wc-recurring-day" min={today} value={date} readOnly={busy} onValue={(next) => { setDate(next); setDateTouched(true); }} />
               </span>
             </label>
-            <label>크레딧 / {unit}<input id="wc-recurring" inputMode="decimal" value={text} readOnly={busy} onChange={(e) => { const next = acceptDecimal(e.target.value); if (next !== null) setText(formatDecimal(next)); }}
+            <label>크레딧 / {unit}<CreditInput id="wc-recurring" decimals value={text} readOnly={busy} onValue={(raw) => setText(formatDecimal(raw))} padTitle="정기 크레딧"
               placeholder={sub.monthly_topup_source === "derived" && sub.monthly_topup ? `비우면 프로젝트 월 예산 합 ${formatCredits(sub.monthly_topup)}` : "예: 60,000"}
-              onKeyDown={(e) => { if (e.key === "Enter") void save(); }} /></label>
+              onEnter={() => void save()} /></label>
             {auto && validDate ? <div className="wc-hint"><span className="wc-next">Next</span>{effDate} · {repeat}{dateTouched ? "" : " (지금 충전일 유지 — 날짜를 고르면 바뀝니다)"}</div> : null}
             {monthly && dayOfMonth !== sub.topup_day ? <div className="wc-hint">충전일을 바꾸면 이 서브의 이번 주기(사용량·그룹 기간) 경계도 {dayOfMonth}일 기준으로 바뀝니다.</div> : null}
           </>

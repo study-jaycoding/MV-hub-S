@@ -6,7 +6,7 @@
 //    Codex 배포 전 재검토 2026-10-13). 그런 길 가운데 사용자가 미리 고를 수 있는 것(로그아웃·업데이트 완료)은 unloadHeld() 로 먼저 묻는다.
 const holders = new Set<string>();
 const PLACES: Record<string, string> = { "edit-docs": "편집 탭", "scene-save": "캔버스", "task-desc": "작업표 설명", "partial-edit": "부분 수정 창",
-  "member-planning": "PM 관리 표", comment: "코멘트", "tag-save": "태그" };
+  "member-planning": "PM 관리 표", "member-credit": "PM 관리 표", comment: "코멘트", "tag-save": "태그" };
 
 /** 저장하지 못한 것을 쥔 쪽이 있는가 — 앱이 스스로 새로고침하기 전에 묻는 데 쓴다. */
 export const unloadHeld = (): boolean => holders.size > 0;
@@ -46,6 +46,12 @@ export function reloadIfFree(): boolean {
 /** 다른 탭 로그아웃 뒤 멈춘 화면을 떠나기 전(Jay 결정 4B) — 저장하지 못한 것이 아직 있으면 묻는다. 계속해도 되면 true. */
 export const confirmLeaveUnsaved = (): boolean =>
   !unloadHeld() || window.confirm(`${unsavedPlaces()}에 저장하지 못한 변경이 있습니다. 옮겨 적으셨나요? 계속하면 그 변경은 사라집니다.`);
+
+/** 관리 표에 모아 둔 크레딧 입력이 있는가([N명 저장]을 누르기 전) */
+export const creditsUnsaved = (): boolean => holders.has("member-credit");
+/** 관리 표를 떠나기 전 — 모아 둔 크레딧 입력이 있으면 묻는다. 떠나도 되면 true. */
+export const confirmLeaveCredits = (): boolean =>
+  !creditsUnsaved() || window.confirm("관리 표에 저장하지 않은 크레딧 입력이 있습니다. 나가면 그 입력은 사라집니다. 나갈까요?");
 
 /** 저장하지 못한 것이 있을 때 확인 창의 글 뒤에 붙이는 한 줄(없으면 빈 문자열) — 새로고침으로 끝나는 작업을 **시작하기 전에** 알린다. */
 export const unsavedNote = (): string =>
