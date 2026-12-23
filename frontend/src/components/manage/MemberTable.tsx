@@ -186,12 +186,12 @@ function AvailableChip({ value }: { value: boolean | null }) {
 const monthDay = (day: string) => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
 
 /** 추가 크레딧의 용도 — 이름은 그 워크스페이스의 지금 그룹·사람에서 찾는다. */
+const topupUseName = (use: TopupUse, table: MemberTableData) => (use.kind === "group"
+  ? table.groups.find((group) => group.id === use.group_id)?.name ?? "삭제된 그룹"
+  : table.rows.find((row) => row.email === use.email)?.name ?? table.credit?.members.find((member) => member.email === use.email)?.name ?? use.email);
 function TopupUseChip({ use, table }: { use: TopupUse | undefined; table: MemberTableData }) {
   if (!use || use.kind === "workspace") return <span className="mtable-chip mtable-use">워크스페이스 전체</span>;
-  const name = use.kind === "group"
-    ? table.groups.find((group) => group.id === use.group_id)?.name ?? "삭제된 그룹"
-    : table.rows.find((row) => row.email === use.email)?.name ?? table.credit?.members.find((member) => member.email === use.email)?.name ?? use.email;
-  return <span className={`mtable-chip mtable-use mtable-use-${use.kind}`}>{use.kind === "group" ? "그룹" : "사람"} <b>{name}</b></span>;
+  return <span className={`mtable-chip mtable-use mtable-use-${use.kind}`}>{use.kind === "group" ? "그룹" : "사람"} <b>{topupUseName(use, table)}</b></span>;
 }
 
 /** 메모 칸 — 적은 메모 뒤에 누구에게 얼마, 언제까지인지 붙인다. */
@@ -652,7 +652,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
 
   const loadRef = useRef(load);
   loadRef.current = load;
-  /** 실패한 저장이 있으면 미리 바꿔 보인 그룹·크레딧 값을 마지막으로 읽거나 저장한 값으로 되돌린다 — 다시 읽기까지 실패해도 저장된 것처럼 남지 않게 */
+  // 새로 넣던 기록이 다시 읽은 목록에 보이면 저장된 것이다 — 그 뒤 없어지면 남이 지운 것이라 다시 넣지 않는다
+  useEffect(() => {
+    setTopup((current) => (current && !current.origin && !current.seen && data?.credit?.topups.some((item) => item.id === current.id) ? { ...current, seen: true } : current));
+  }, [data]);
+  /** 그룹·크레딧 값을 마지막으로 읽거나 저장한 값으로 맞춘다 — 저장이나 다시 읽기가 실패해도 미리 바꿔 보인 값·옛 합계가 남지 않게 */
   const showSavedCredit = () => {
     const saved = creditRef.current;
     if (!saved) return;
@@ -662,7 +666,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       rows: current.rows.map((row) => ({ ...row, group_id: saved.members.find((member) => member.email === row.email)?.group_id ?? null })),
       groups: current.groups.map((group) => {
         const item = saved.groups.find((other) => other.id === group.id);
-        return item ? { ...group, color: item.color, monthly_limit: item.monthly_limit, limit_period: item.limit_period, limit_mode: item.limit_mode } : group;
+        return item ? { ...group, color: item.color, monthly_limit: item.monthly_limit, limit_period: item.limit_period, limit_mode: item.limit_mode,
+          member_count: item.member_count, quota_total: item.quota_total, remaining: item.remaining, used_period: item.used_period, unknown_period: item.unknown_period, period_usage: item.period_usage } : group;
       }),
     });
   };
@@ -679,7 +684,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         },
         async () => {
           await loadRef.current();
-          if (readFailedRef.current) setNotice({ tone: "bad", text: "저장했지만 최신 값을 다시 읽지 못했습니다." });
+          if (!readFailedRef.current) return;
+          showSavedCredit();
+          setNotice({ tone: "bad", text: "저장했지만 최신 값을 다시 읽지 못했습니다." });
         },
       ),
     [],
@@ -986,8 +993,17 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       const now = source.topups.find((item) => item.id === pending.id);
       const same = (item: Pick<CreditTopup, "day" | "credits" | "note" | "use">) => topupRowKey(item) === topupRowKey(now);
       const mine = { day: pending.day, credits: Number(stripThousands(pending.creditsInput)), note: pending.note.trim() || null, use: topupUseFromKey(pending.use ?? "workspace") };
+      const savedFor = now?.use && now.use.kind !== "workspace" && data ? `${now.use.kind === "group" ? "그룹" : "사람"} ${topupUseName(now.use, data)}` : "";
+      // 대상은 한 번 정하면 못 바꾼다 — 남이 먼저 다른 대상에게 더했으면 그 할당을 내 금액으로 바꾸지 않는다
+      if (savedFor && topupUseKey(now?.use) !== topupUseKey(mine.use)) {
+        setCreditError(`다른 사람이 이 추가 크레딧을 ${savedFor}에게 먼저 더했습니다. 취소한 뒤 기록을 확인해 주세요.`);
+        return;
+      }
+      // 답을 못 받은 저장이 들어갔다가 지워졌는지 알 수 없다 — 판이 그대로면 들어가지 않은 것이라 묻지 않는다
+      if (!now && !pending.origin && !pending.seen && pending.sent && source.plan.revision !== pending.sent.revision
+        && !window.confirm("앞서 저장한 결과를 확인하지 못했습니다. 저장된 것을 다른 사람이 지웠을 수 있습니다.\n기록에 없는 것이 맞으면 새로 넣을까요?")) return;
       if (now && !same(pending.origin ?? pending.sent ?? mine) && !same(mine)
-        && !window.confirm(`이 추가 크레딧을 다른 사람이 먼저 바꿨습니다.\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}\n내가 입력한 값으로 저장할까요?`)) return;
+        && !window.confirm(`이 추가 크레딧을 다른 사람이 먼저 바꿨습니다.\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}${savedFor ? ` · ${savedFor}` : ""}\n내가 입력한 값으로 저장할까요?`)) return;
       const { kind, group_id: groupId, email } = mine.use;
       // 고른 대상이 목록에서 사라지면 칸은 다른 이름을 보인다 — 보이지 않는 대상으로 보내지 않는다
       if (kind !== "workspace" && topupUseKey(now?.use) === "workspace"
@@ -1009,6 +1025,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     setCreditBusy(true);
     setCreditError("");
     save(async () => {
+      let sentAt: number | null = null;
       try {
         const draft = draftFromSettings(source);
         const editing = draft.topups.some((item) => item.id === pending.id);
@@ -1017,7 +1034,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             const current = base.topups.find((item) => item.id === pending.id);
             const values = { revision: base.plan.revision, id: pending.id, day: pending.day, credits: Number(stripThousands(pending.creditsInput)), note: pending.note.trim() || null };
             const use = topupUseFromKey(pending.use ?? "workspace");
-            if (!current && pending.origin) throw new Error("고치던 기록이 그사이 지워졌습니다. 필요하면 취소한 뒤 새로 넣어 주세요.");
+            if (!current && (pending.origin || pending.seen)) throw new Error(`${pending.origin ? "고치던" : "앞서 저장한"} 기록이 그사이 지워졌습니다. 필요하면 취소한 뒤 새로 넣어 주세요.`);
+            if (!current && pending.sent && base.plan.revision !== source.plan.revision) throw new Error("저장하는 사이 내용이 바뀌었습니다. 확인하고 다시 저장해 주세요.");
+            sentAt = base.plan.revision;
             if (!current) return { action: "add", ...values, use };
             // 이미 더한 기록의 대상은 바꾸지 않는다 — 전체용이던 기록에 처음 정할 때만 보낸다
             return { action: "update", ...values, ...(topupUseKey(current.use) === "workspace" && use.kind !== "workspace" ? { use } : {}) };
@@ -1030,9 +1049,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         setTopup(null);
         setNotice({ tone: "ok", text: editing ? "저장됨 · 추가 크레딧 수정" : `저장됨 · 추가 크레딧 +${formatThousands(pending.creditsInput)}` });
       } catch (reason) {
-        if (pending.withUse) {
+        // 서버가 거절한 것(4xx)은 저장되지 않은 것이 분명하다 — 앞서 답을 못 받은 값이 있으면 그것을 남긴다
+        if (sentAt !== null && !isHttpStatus(reason, 400, 401, 403, 404, 409, 422)) {
           // topupSourceRef 는 지우지 않는다 — 다시 저장할 때 대상 조건이 마지막으로 확인한 것과 같은지 견준다
-          const sent = { day: pending.day, credits: Number(stripThousands(pending.creditsInput)), note: pending.note.trim() || null, use: topupUseFromKey(pending.use ?? "workspace") };
+          const sent = { revision: sentAt, day: pending.day, credits: Number(stripThousands(pending.creditsInput)), note: pending.note.trim() || null, use: topupUseFromKey(pending.use ?? "workspace") };
           setTopup((current) => current?.id === pending.id ? { ...current, sent } : current);
         }
         setCreditError(isHttpStatus(reason, 409)

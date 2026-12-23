@@ -2087,7 +2087,7 @@ it("저장 중에 온 옛 조회는 버린다 — 저장한 뒤 다시 읽지 �
   mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x")]); });
   await mount();
   let finish = () => {};
-  mocks.saveCreditPlan.mockImplementationOnce(async () => { await new Promise<void>((resolve) => { finish = resolve; }); offline = true; return credit(2); });
+  mocks.saveCreditPlan.mockImplementationOnce(async () => { await new Promise<void>((resolve) => { finish = resolve; }); offline = true; return { ...credit(2), members: [{ email: "a@x", name: "a", workspace_role: "member", is_available: true, group_id: "g2" }] }; });
   const select = () => host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] > tbody select')!;
   await act(async () => { select().value = "g2"; select().dispatchEvent(new Event("change", { bubbles: true })); }); await settle();
   await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle(); // 저장 전 값이 먼저 온다

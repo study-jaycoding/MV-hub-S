@@ -35,7 +35,7 @@ import { groupAssignBody, groupColorBody, groupEditBody, type MemberTableData } 
 import { PROJECT_ROLES } from "../../../types";
 import { WorkSearchBox } from "../WorkFilterBar";
 import { ConsoleFilterBar, emptyChipFilters, passesChipFilters, type ChipFilters, type FilterField } from "./ConsoleFilterBar";
-import { newGroupId } from "../../../lib/creditPlan";
+import { newGroupId, supportsTopupUse } from "../../../lib/creditPlan";
 import { creditDialogSub, EMAIL_RE, PERIOD_UNIT, recurringPlanBody, scheduleLabel, topupAddBody, type ConsoleSub } from "../../../lib/workspaceConsole";
 import { GroupEditor } from "../CreditPlanFields";
 import { LimitMark } from "../LimitMark";
@@ -743,8 +743,8 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
   const groups = settings?.groups ?? view?.groups ?? [];
   const quotaTotal = groups.reduce<number | null>((sum, g) => (g.quota_total == null ? sum : (sum ?? 0) + g.quota_total), null);
   const members = settings?.members ?? [];
-  // 그룹·사람에게 나눈 추가 크레딧이면 누구 몫인지(전체용은 적지 않는다)
-  const useText = ({ use }: CreditTopup) => (use?.kind === "group" ? `그룹 ${groups.find((g) => g.id === use.group_id)?.name ?? "삭제된 그룹"}`
+  // 그룹·사람에게 나눈 추가 크레딧이면 누구 몫인지(전체용은 적지 않는다) — 용도를 모르는 서버의 값은 쓰지 않는다
+  const useText = ({ use }: CreditTopup) => (!supportsTopupUse(settings) ? "" : use?.kind === "group" ? `그룹 ${groups.find((g) => g.id === use.group_id)?.name ?? "삭제된 그룹"}`
     : use?.kind === "member" ? `사람 ${members.find((m) => m.email === use.email)?.name ?? use.email}` : "");
   const groupNameOf = (gid: string | null) => settings?.groups.find((g) => g.id === gid)?.name ?? "그룹 없음";
   const memberValue = (m: CreditPlanSettings["members"][number], key: string) =>

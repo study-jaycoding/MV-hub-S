@@ -121,3 +121,12 @@ it("추가 크레딧 — 저장은 됐는데 화면 다시 읽기가 실패해�
   expect(host.textContent).toContain("화면을 다시 읽지 못했습니다");
   expect(host.textContent).not.toContain("저장하지 못했습니다");
 });
+
+it.each([[undefined, false], [1, false], [2, true]])("추가 크레딧의 용도는 용도를 아는 서버(버전 %s)에서만 보인다", async (version, shown) => {
+  const topups = [{ id: "t1", day: "2026-11-02", credits: 500, note: "급한 컷", use: { kind: "group", group_id: "g1" } }];
+  mocks.creditPlanSettings.mockResolvedValue({ ...settings(1, ["lee@a.b"]), topups, topup_use_version: version });
+  await render(0);
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === "크레딧")!.click(); });
+  expect(host.textContent).toContain("급한 컷");
+  expect(host.textContent!.includes("그룹 애니 · 급한 컷")).toBe(shown);
+});

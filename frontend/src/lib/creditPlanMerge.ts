@@ -1,5 +1,5 @@
 import type { Planning } from "../components/manage/types";
-import { supportsTopupUse, topupUseKey, type CreditPlanSaveBody, CreditPlanSettings, type CreditTopup, type LimitMode, type LimitPeriod } from "./creditPlan";
+import { hasActiveBoost, supportsTopupUse, topupUseKey, type CreditPlanSaveBody, CreditPlanSettings, type CreditTopup, type LimitMode, type LimitPeriod } from "./creditPlan";
 
 export type MergeChoice = "remote" | "mine";
 export type MergeChoices = Record<string, MergeChoice>;
@@ -68,6 +68,11 @@ type Member = { email: string; group_id: string | null; quota: number | null };
 type Topup = { id: string; day: string; credits: number; note: string | null; use: string };
 const topupState = ({ use }: Pick<CreditTopup, "use">) => (use && use.kind !== "workspace"
   ? `${topupUseKey(use)}${use.shared ? " · 함께" : ""} · ${use.end_day ?? ""}${use.active_count === undefined ? "" : ` · ${use.active_count ? `${use.active_count}건 적용` : "끝남"}`}` : "워크스페이스 전체");
+/** 그 그룹에 지금 적용 중인 추가분 — 편집을 시작할 때와 같은지 견준다 */
+const groupBoost = (settings: CreditPlanSettings, id: string) => (hasActiveBoost(settings, id) ? JSON.stringify([
+  settings.members.filter((row) => row.group_id === id && row.quota_boost).map((row) => [row.email, row.quota_boost]).sort(),
+  settings.topups.filter(({ use }) => use?.shared && use.group_id === id && use.active_count).map((row) => [row.id, row.credits]).sort(),
+]) : "");
 function creditValues(settings: CreditPlanSettings) {
   return {
     note: settings.plan.note || null,
@@ -125,12 +130,28 @@ export function mergeCreditPlan(baseline: CreditPlanSettings, body: CreditPlanSa
   const groups = mergeRows("groups", b.groups, m.groups, r.groups, (row) => row.id, changes, choices);
   const members = mergeRows("members", b.members, m.members, r.members, (row) => row.email, changes, choices);
   const topups = mergeRows("topups", b.topups, m.topups, r.topups, (row) => row.id, changes, choices);
+  // 방식·기간을 바꾸거나 한도를 없애면 적용 중인 추가 크레딧이 끝난다 — 편집을 시작한 뒤 남이 더한 것이면 묻지 않고 끝내지 않는다
+  const boosted = (id: string) => Boolean(groupBoost(latest, id)) && groupBoost(latest, id) !== groupBoost(baseline, id);
+  const ending = new Set<string>();
+  for (const row of groups) {
+    const old = b.groups.find((item) => item.id === row.id), local = m.groups.find((item) => item.id === row.id), remote = r.groups.find((item) => item.id === row.id);
+    if (!old || !local || !remote || !boosted(row.id)) continue;
+    const ask = <K extends "limit_mode" | "limit_period" | "monthly_limit">(key: K) => {
+      const path = `groups.${row.id}.${key}`;
+      if (equal(old[key], local[key]) || equal(local[key], remote[key]) || (key === "monthly_limit" && local[key] !== null)) return;
+      const previous = changes.findIndex((change) => change.path === path);
+      if (previous >= 0) changes.splice(previous, 1);
+      row[key] = mergeField(path, old[key], local[key], remote[key], changes, choices, true);
+      ending.add(path);
+    };
+    ask("limit_mode"); ask("limit_period"); ask("monthly_limit");
+  }
   // Deleting a group affects assignments too; neither a new remote assignment nor
   // a local assignment to a remotely deleted group may be silently discarded/restored.
   for (const old of b.groups) {
     const local = m.groups.find((row) => row.id === old.id);
     const remote = r.groups.find((row) => row.id === old.id);
-    const remoteAssignment = !local && remote && r.members.some((row) => row.group_id === old.id && !equal(row, b.members.find((item) => item.email === row.email)));
+    const remoteAssignment = !local && remote && (boosted(old.id) || r.members.some((row) => row.group_id === old.id && !equal(row, b.members.find((item) => item.email === row.email))));
     // Detect intent before applying choices, or the default remote member value can
     // hide the required group-restoration choice from the first prompt.
     const localAssignment = local && !remote && m.members.some((row) => row.group_id === old.id && row.group_id !== b.members.find((item) => item.email === row.email)?.group_id);
@@ -164,7 +185,7 @@ export function mergeCreditPlan(baseline: CreditPlanSettings, body: CreditPlanSa
     const [collection, id, ...field] = change.path.split(".");
     if (collection === "groups") {
       const group = r.groups.find((row) => row.id === id) ?? b.groups.find((row) => row.id === id) ?? m.groups.find((row) => row.id === id);
-      change.label = `그룹 / ${group?.name || id}${field.length ? ` / ${editFieldLabel(field.join("."))}` : ""}`;
+      change.label = `그룹 / ${group?.name || id}${field.length ? ` / ${editFieldLabel(field.join("."))}` : ""}${ending.has(change.path) ? " (내 입력이면 새 추가 크레딧 적용이 끝남)" : ""}`;
     } else if (collection === "topups") {
       const topup = r.topups.find((row) => row.id === id) ?? b.topups.find((row) => row.id === id) ?? m.topups.find((row) => row.id === id);
       change.label = `추가 크레딧 / ${topup?.day || id}${field.length ? ` / ${editFieldLabel(field.join("."))}` : ""}`;

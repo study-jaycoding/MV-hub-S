@@ -216,7 +216,7 @@ def test_representative_and_outside(usage_world):
     check_totals(reports(**SCOPE, project_id='__none__'), -.5)
 
 
-def test_duplicate_cellacross_cycles(usage_world):
+def test_duplicate_row_across_cycles(usage_world):
     with db.get_connection() as conn:
         conn.execute("UPDATE workspace_credit_plan SET topup_day=17")
     store_day(START, [api_row('same', start=TODAY-1)])
