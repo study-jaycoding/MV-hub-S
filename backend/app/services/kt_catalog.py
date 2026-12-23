@@ -12,10 +12,11 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field, StrictInt, StrictStr, TypeAdapter
 
-from . import kt_window
+from . import kt_screens, kt_window
 
 UNREAD = "KT 목록을 못 읽음"
 TIMEOUT_SECONDS = 5
+CATEGORIES = ("image-to-image", "text-to-image", "image-to-video")
 MAX_BYTES = 16 * 1024 * 1024
 
 
@@ -70,11 +71,11 @@ def _models(category: str) -> list[dict]:
 
 
 def read() -> dict:
-    """샷은 `프로젝트 · 시퀀스 · 샷` 이름과 주소로, 모델은 카드가 쓰는 두 종류만."""
+    """샷은 `프로젝트 · 시퀀스 · 샷` 이름과 주소로, 모델은 카드가 쓰는 갈래만."""
     # shortcut: 부를 때마다 모든 시퀀스를 읽는다, 시퀀스가 수백 개로 늘어 느려지면 프로젝트를 고른 뒤 읽게 바꾼다
     try:
         with ThreadPoolExecutor(max_workers=8) as pool:
-            models = [pool.submit(_models, category) for category in ("image-to-image", "image-to-video")]
+            models = [pool.submit(_models, category) for category in CATEGORIES]
             projects = _named("/api/projects")
             sequences = pool.map(lambda project: _named(f"/api/projects/{project.id}/sequences"), projects)
             pairs = [(project, sequence) for project, items in zip(projects, sequences) for sequence in items]
@@ -93,17 +94,20 @@ def read() -> dict:
         raise kt_window.KtFillError(UNREAD) from None
 
 
-def check_image(model_id: str, ratio: str, resolution: str) -> None:
+def check(spec: kt_window.Spec) -> None:
     """채우기 직전에 다시 읽어, 그사이 KT 가 뺀 모델·값이면 창을 열기 전에 멈춘다."""
     try:
-        found = next((model for model in _models("image-to-image") if model["id"] == model_id), None)
+        screen = kt_screens.SCREENS[spec.model]
+        found = next((model for model in _models(screen.category) if model["id"] == spec.model), None)
         if not found or found["blocked"]:
             raise kt_window.KtFillError("KT가 지금 이 모델을 쓰지 못하게 함")
-        # '자동'은 화면의 선택지에만 있다
-        if (ratio != "auto" and ratio not in found["ratios"]) or resolution not in found["resolutions"]:
+        # 빈 목록 = KT 가 여기 적지 않는 모델(화면의 선택지로 확인된다). '자동'과 Seedream 의 비율도 화면에만 있다
+        ratio = "auto" if screen.name == "seedream" else spec.ratio
+        resolution = kt_screens.options(spec)["resolution"]
+        if (found["ratios"] and ratio not in ("auto", *found["ratios"])) or (found["resolutions"] and resolution not in found["resolutions"]):
             raise kt_window.KtFillError("KT에 없는 비율이나 해상도")
         # 접힌 '고급 설정' 안이라 화면에서 확인하지 못한다 — KT 의 기본값이 카드에 적힌 '보통'일 때만 보낸다
-        if found["defaults"].get("thinking_level") != "medium":
+        if screen.name == "nano" and found["defaults"].get("thinking_level") != "medium":
             raise kt_window.KtFillError("KT의 생각 수준 기본값이 바뀜")
     except ValueError:
         raise kt_window.KtFillError(UNREAD) from None

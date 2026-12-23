@@ -4,7 +4,7 @@ import { getAccountNamespace } from "./accountScope";
 import { fetchBlob } from "./download";
 import { authFormHeaders, HttpError, throwHttpError, withRequestTimeout } from "./http";
 import { EXPECT_ACCOUNT_HEADER, hubHasFeature, KT_FILL_FEATURE, KT_IMAGE_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
-import type { KtAttempt, KtCatalog, KtInputs } from "./sceneKt";
+import { SEEDANCE_ID, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
 import { refMediaSrc } from "./sceneMedia";
 
 const FILL_URL = "/api/app-windows/kt-fill";
@@ -61,7 +61,7 @@ async function ktForm(inputs: KtInputs, feature: string, picture?: Blob): Promis
 
 /** 실패하면 사람에게 보일 한 줄을 담은 Error 를 던진다 */
 export async function fillKt(inputs: KtInputs): Promise<void> {
-  const { account, form } = await ktForm(inputs, inputs.kind === "image" ? KT_IMAGE_FEATURE : KT_FILL_FEATURE);
+  const { account, form } = await ktForm(inputs, inputs.model.id === SEEDANCE_ID ? KT_FILL_FEATURE : KT_IMAGE_FEATURE);
   try {
     // 허브의 전체 시한(75초)보다 길게 기다린다
     await withRequestTimeout(async signal => {
@@ -73,8 +73,8 @@ export async function fillKt(inputs: KtInputs): Promise<void> {
   }
 }
 
-/** 큐에 한 번 등록한다. Error = 누르지 않았다. picture = 확인 창에서 사람이 본 그림 그대로, again = 사람이 한 번 더 승인한 앞 요청 번호 */
-export async function submitKt(inputs: KtInputs, picture: Blob, again?: string): Promise<KtAttempt> {
+/** 큐에 한 번 등록한다. Error = 누르지 않았다. picture = 확인 창에서 사람이 본 그림 그대로(이은 그림이 없으면 없음), again = 사람이 한 번 더 승인한 앞 요청 번호 */
+export async function submitKt(inputs: KtInputs, picture: Blob | undefined, again?: string): Promise<KtAttempt> {
   const { account, form } = await ktForm(inputs, KT_SUBMIT_FEATURE, picture);
   if (again) form.append("again", again);
   try {

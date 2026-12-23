@@ -1,7 +1,7 @@
 """캔버스 KT 노드의 'KT 입력' API — 로컬 허브(이 PC)에서만. 값과 이미지 한 장을 받아 KT 창의 칸을 채운다(services/kt_window). 생성은 하지 않는다.
 
 카드가 고를 샷 이름과 모델 목록도 여기서 읽어 준다(services/kt_catalog).
-생성 큐 등록(kt-submit)은 따로이고 기본 꺼짐이다(services/kt_submit).
+모델마다 받는 값은 services/kt_screens 의 표에 있다. 생성 큐 등록(kt-submit)은 따로이고 기본 꺼짐이다(services/kt_submit).
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, Valid
 from . import _proxy
 from .. import active_account, config
 from ..deps import EXPECT_ACCOUNT_HEADER, assert_account_current, current_account, expected_account_differs
-from ..services import kt_catalog, kt_submit, kt_window
+from ..services import kt_catalog, kt_screens, kt_submit, kt_window
 from ..services.request_guards import require_local_machine_request
 from ..services.upload_limits import REFERENCE_UPLOAD_MAX_BYTES
 
@@ -32,22 +32,32 @@ _IMAGE_EXT = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "GIF": "gif", "BMP": 
 class Target(BaseModel):
     url: str = Field(pattern=r"\Ahttp://10\.44\.12\.1:8080/projects/[0-9]{1,9}/sequences/[0-9]{1,9}/shots/[0-9]{1,9}\z", max_length=200)
     prompt: str = Field(max_length=20_000)
+    model: str
+    ratio: str
+    resolution: str
+
+    def screen(self) -> kt_screens.Screen:
+        found = kt_screens.SCREENS.get(self.model)
+        if not found or bool(found.roles) != isinstance(self, FillIn) or self.ratio not in found.ratios or self.resolution not in found.resolutions:
+            raise ValueError("이 모델에 없는 값")
+        return found
 
 
 class FillIn(Target):
-    model: Literal["dreamina-seedance-2-5-260628"]
-    ratio: Literal["adaptive", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
-    duration: StrictInt = Field(ge=4, le=30)
-    resolution: Literal["480p", "720p", "1080p", "4k"]
+    duration: StrictInt
     image_role: Literal["reference_image", "first_frame"]
+
+    @model_validator(mode="after")
+    def known(self):
+        low, high = self.screen().seconds
+        if not low <= self.duration <= high:
+            raise ValueError("이 모델에 없는 길이")
+        return self
 
 
 class ImageFillIn(Target):
     model_config = ConfigDict(extra="forbid")  # 넘기지 못하는 값(생각 수준·검색 참고 등)을 조용히 버리지 않는다
     kind: Literal["image"]
-    model: Literal["gemini-nano-banana-3:i2i"]
-    ratio: Literal["auto", "1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"]
-    resolution: Literal["1K", "2K", "4K", "8K"]
     format: Literal["png", "jpeg"]
     background: Literal["auto", "opaque", "transparent"]
 
@@ -55,11 +65,14 @@ class ImageFillIn(Target):
     def one_picture(self):
         if self.background == "transparent" and self.format == "jpeg":
             raise ValueError("투명 배경은 png만")
+        if self.screen().name == "seedream" and (self.resolution == "4K") != (self.ratio in kt_screens.SEEDREAM_4K):
+            raise ValueError("Seedream 의 비율은 4K 에만")
         if any(number != "1" for number in re.findall(r"【\s*image\s*(\d*)", self.prompt, re.I)):
             raise ValueError("그림은 한 장")
         return self
 
 
+SEEDANCE = "dreamina-seedance-2-5-260628"  # 이 모델의 입력은 목록을 못 읽어도 된다(첫 판부터 그랬다). 큐 등록은 늘 확인한다
 _SPEC = TypeAdapter(Union[ImageFillIn, FillIn])
 
 
@@ -122,11 +135,16 @@ def _values(spec: str, image: Optional[UploadFile]) -> kt_window.Spec:
     if raw is None and not body.prompt.strip():
         raise HTTPException(422, "프롬프트나 이미지 필요")
     ext = _image(raw) if raw is not None else "png"
+    screen = body.screen()
+    if (raw is None and screen.picture is True) or (raw is not None and screen.picture is False):
+        raise HTTPException(422, "이 모델에는 이미지가 필요함" if raw is None else "이 모델에는 이미지를 넣을 수 없음")
+    if raw is not None and ext not in screen.files:
+        raise HTTPException(422, "이 모델에 넣을 수 있는 이미지는 " + "·".join(screen.files))
+    if screen.name in ("nano", "seedream", "fal") and not body.prompt.strip():
+        raise HTTPException(422, "프롬프트 필요")
+    if raw is not None and screen.roles and body.image_role not in screen.roles:
+        raise HTTPException(422, "이 모델에 없는 이미지 역할")
     if isinstance(body, ImageFillIn):
-        if raw is None or not body.prompt.strip():
-            raise HTTPException(422, "프롬프트와 이미지 필요")
-        if ext not in ("png", "jpg", "webp"):
-            raise HTTPException(422, "KT에 넣을 수 있는 이미지는 png·jpg·webp")
         return kt_window.KtImageFill(**body.model_dump(exclude={"kind"}), image=raw, image_ext=ext)
     return kt_window.KtFill(**body.model_dump(), image=raw, image_ext=ext)
 
@@ -136,8 +154,8 @@ def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional
     account, signed = _account(request)
     values = _values(spec, image)
     try:
-        if isinstance(values, kt_window.KtImageFill):
-            kt_catalog.check_image(values.model, values.ratio, values.resolution)
+        if values.model != SEEDANCE:
+            kt_catalog.check(values)
         _recheck(request, account, signed)()  # 그림을 받는 사이 바뀌거나 막힌 계정이면 창을 건드리지 않는다
         kt_window.fill(values, account)
     except kt_window.KtBusy as error:
@@ -149,19 +167,17 @@ def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional
 
 @router.post("/kt-submit")
 def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), image: Optional[UploadFile] = File(default=None)):
-    """이미지 변환을 채우고 KT 큐에 한 번 등록한다. state = failed 면 누르지 않은 것, unknown 이면 접수를 모르는 것."""
+    """값을 채우고 KT 큐에 한 번 등록한다. state = failed 면 누르지 않은 것, unknown 이면 접수를 모르는 것."""
     account, signed = _account(request)
     if not kt_submit.enabled():
         raise HTTPException(409, "이 허브에서는 KT 생성 요청이 꺼져 있음")
     values = _values(spec, image)
-    if not isinstance(values, kt_window.KtImageFill):
-        raise HTTPException(422, "KT 생성 요청은 이미지 모델만")
     if again and not kt_submit.ID.fullmatch(again):
         raise HTTPException(422, "앞 요청 번호가 다름")
 
     recheck = _recheck(request, account, signed)  # 창을 열기 전과 누르기 직전에
     try:
-        kt_catalog.check_image(values.model, values.ratio, values.resolution)
+        kt_catalog.check(values)
         recheck()
         return kt_submit.submit(values, account, recheck, again)
     except kt_window.KtFillError as error:

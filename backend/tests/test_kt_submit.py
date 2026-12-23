@@ -18,10 +18,11 @@ from test_kt_fill import SPEC as VIDEO
 from test_kt_fill import SHOT, _png, api, fake_kt  # noqa: F401
 from test_kt_image import I2I, MODEL, PAGE, SPEC, image_kt  # noqa: F401
 
-ROUTE = "/api/generate/google/image-to-image"
-SUBMIT_PAGE = PAGE.replace("papers.onchange", f"""q('#go').onclick = () => {{
+ROUTE = "/api/generation-jobs/form"
+SUBMIT_PAGE = PAGE.replace("papers.onchange", f"""q('#go').onclick = async () => {{
     if (mode === '30') confirm('비용 승인');
     if (mode === '31') return;
+    if (mode !== '32') await fetch('/api/generation-jobs/rating-status');  // KT 는 이것을 먼저 물은 뒤 등록한다
     fetch('{ROUTE}', {{method: 'POST', body: '{{}}'}}); if (mode === '32') fetch('{ROUTE}', {{method: 'POST', body: '{{}}'}}); }}; papers.onchange""", 1)
 
 
@@ -124,10 +125,12 @@ def test_a_request_not_made_by_the_press_is_not_ours(queue, monkeypatch):
     before = ask  # 누르기 전에 나간 요청 하나뿐이고, 누른 것은 아무것도 보내지 않았다
     for count, wait in enumerate((0.3, 0, 0), 1):
         assert queue.submit(31, prompt=f"글 {count}")["state"] == "unknown" and queue.presses == count
+    before, wait = f"setTimeout(() => {ask}, 60)", 0  # 누른 뒤에 나갔지만 누름과 상관없는 요청 하나 — 시각만으로는 가릴 수 없다
+    assert queue.submit(31, prompt="글 4")["state"] == "unknown" and queue.presses == 4
     # 확인하는 사이 나간 두 번째 요청 — 그때서야 첫 번호가 목록에 보인다
     before = f"setTimeout(() => {ask}, 1500)"
-    queue.arrive = lambda number: [_job(13), _job(14)] if number == 14 else []
-    assert queue.submit()["state"] == "unknown" and queue.presses == 5
+    queue.arrive = lambda number: [_job(14), _job(15)] if number == 15 else []
+    assert queue.submit()["state"] == "unknown" and queue.presses == 6
 
 
 def test_same_words_and_unknown_approval_cannot_open_a_second_press(queue):
@@ -225,7 +228,7 @@ def route(api, monkeypatch):  # noqa: F811
     calls = []
     monkeypatch.setenv("CONTENT_HUB_KT_SUBMIT", "1")
     monkeypatch.setattr(kt_submit, "os", SimpleNamespace(name="nt", environ=os.environ))
-    monkeypatch.setattr(kt_catalog, "check_image", lambda *values: None)
+    monkeypatch.setattr(kt_catalog, "check", lambda *values: None)
     monkeypatch.setattr(kt_submit, "submit", lambda spec, account, recheck, again: calls.append((spec, account, recheck, again)) or {"id": "a", "state": "accepted"})
     return SimpleNamespace(calls=calls, post=lambda spec=SPEC, picture=True, **more: api.post(spec, path="/api/app-windows/kt-submit", image=("a", _png(), "image/png") if picture else None, **more))
 
@@ -242,14 +245,14 @@ def test_route_is_off_unless_the_hub_turns_it_on(route, monkeypatch):
     assert route.post().status_code == 409 and route.calls == []
 
 
-def test_route_takes_only_this_pcs_image_requests(route, monkeypatch):
+def test_route_takes_only_this_pcs_requests(route, monkeypatch):
     assert route.post(client="192.168.1.50").status_code == 403
     assert route.post(headers={}).status_code == 409
-    assert route.post(VIDEO).status_code == 422
     assert route.post(picture=False).status_code == 422
     assert route.post(again="../x").status_code == 422
     assert route.calls == []
     assert route.post(again="a" * 64 + "-1").json()["state"] == "accepted"
+    assert route.post(VIDEO, picture=False).json()["state"] == "accepted"  # 영상은 글만으로도
     _spec, _account, recheck, again = route.calls[0]
     assert again == "a" * 64 + "-1"
     recheck()

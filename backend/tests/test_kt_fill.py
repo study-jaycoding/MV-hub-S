@@ -144,13 +144,13 @@ def test_each_account_has_its_own_window():
 # ── 가짜 KT 화면을 진짜 크롬(숨김)으로 채운다 ──
 # React 처럼 상태를 따로 두고 주기적으로 화면을 상태로 되돌린다 — 이벤트 없이 값만 바꾸면 사라진다.
 PAGE = """<!doctype html><meta charset=utf-8><title>fake</title><script>window.mode = location.pathname.split('/')[2]</script>
-<div id=tabs></div><div id=body></div><button id=go>Seedance 생성 큐 추가</button><script>
+<div id=tabs></div><div class=seedance-workspace><div id=body></div><button id=go>Seedance 생성 큐 추가</button></div><script>
 const state = {model: 'dreamina-seedance-2-0-260128', ratio: 'adaptive', duration: '-1', resolution: '720p', role: 'first_frame', prompt: '', file: ''};
 const report = kind => navigator.sendBeacon('/' + kind, JSON.stringify(state));
 go.onclick = () => report('generate');
 const picked = {ByteDance: true, Seedance: mode !== '5', '생성': true};
 const drawTabs = () => { tabs.innerHTML = Object.entries(picked).map(([n, on]) => `<button type=button role=tab aria-selected=${on}>${n}</button>`).join('');
-  tabs.querySelectorAll('button').forEach(b => b.onclick = () => { report('generate'); picked[b.textContent] = true; drawTabs(); }); if (picked.Seedance) draw(); };
+  tabs.querySelectorAll('button').forEach(b => b.onclick = () => { if (picked[b.textContent]) report('generate'); picked[b.textContent] = true; drawTabs(); }); if (picked.Seedance) draw(); };
 const select = (key, label, values) => `<select data-key=${key} ${label ? `aria-label="Seedance ${label}"` : ''}>${values.map(v => `<option>${v}</option>`).join('')}</select>`;
 let drawn = false;
 function draw() {
@@ -158,7 +158,8 @@ function draw() {
   body.innerHTML = select('model', '모델', ['dreamina-seedance-2-0-260128']) +
     '<div class=form-group><span></span><button class="drop-zone seedance-drop-zone">이미지 선택</button><input type=file hidden>' + select('role', '', ['first_frame', 'last_frame', 'reference_image']) + '</div>' +
     '<div contenteditable=true style="white-space:pre-wrap" aria-label="Seedance 프롬프트" data-prompt-value=""></div>' + select('ratio', '화면비', ['adaptive', '16:9']) +
-    '<input type=number data-key=duration aria-label="Seedance 영상 길이">' + select('resolution', '해상도', ['480p', '720p']);
+    '<input type=number data-key=duration aria-label="Seedance 영상 길이">' + select('resolution', '해상도', ['480p', '720p']) +
+    (mode === '11' ? '<label for=stage>생성 단계</label><select id=stage><option>draft</option><option>normal</option></select>' : '');
   setTimeout(() => body.querySelector('[data-key=model]').add(new Option('dreamina-seedance-2-5-260628')), 600);  // 목록이 늦게 온다
   const prompt = body.querySelector('[contenteditable]'), shown = body.querySelector('span'), file = body.querySelector('[type=file]');
   prompt.onpaste = e => { e.preventDefault(); prompt.textContent = e.clipboardData.getData('text/plain'); prompt.oninput(); };  // KT 처럼 붙여넣기를 직접 처리한다
@@ -289,13 +290,14 @@ def test_failures_say_why_and_can_be_retried(fake_kt, monkeypatch):
     real_until = kt_window._Tab.until
     monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real_until(self, code, min(seconds, 1.5), done, *args))
     for shot, reason in [(6, "로그인"), (7, "'모델' 칸을 못 찾음"), (9, "카드와 다름"), (8, "이미지를 받지 않음 · 이미지는 KT에 넘어갔을 수 있음"),
-                         (5, "Seedance 탭을 골라야 함"), (4, "카드와 다름 · 이미지는"), (2, "다른 이미지가 들어가 있음"), (3, "다른 화면으로 바뀜")]:
+                         (11, "카드와 다름"), (4, "카드와 다름 · 이미지는"), (2, "다른 이미지가 들어가 있음"), (3, "다른 화면으로 바뀜")]:
         with pytest.raises(kt_window.KtFillError, match=reason):
             fake_kt.fill(fake_kt.spec(shot))
     with pytest.raises(kt_window.KtFillError, match="21:9"):
         fake_kt.fill(fake_kt.spec(ratio="21:9"))
     fake_kt.fill(fake_kt.spec())
-    assert fake_kt.seen["generate"] == 0
+    fake_kt.fill(fake_kt.spec(5, duration=7))  # 다른 탭으로 열렸으면 모델에 맞는 탭을 고른다
+    assert _settled(fake_kt, duration="7")["duration"] == "7" and fake_kt.seen["generate"] == 0
 
 
 def test_picture_is_sent_in_parts_and_only_to_its_shot(fake_kt, monkeypatch):

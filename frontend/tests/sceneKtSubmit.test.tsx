@@ -14,7 +14,8 @@ const ALL = ["kt_fill_v1", "kt_fill_image_v1", "kt_submit_v1"];
 const at = (id: string, kind: SceneCardKind, extra: Partial<SceneCard> = {}): SceneCard => ({ id, kind, x: 0, y: 0, ...extra });
 const link = (from: string, to: string): SceneEdge => ({ id: from + ">" + to, from, to });
 const EDGES = [link("r1", "kt1"), link("r1", "t1"), link("t1", "kt1"), link("m1", "kt1")];
-const catalog = { shots: [{ url: SHOT, label: "MV · sq_001 · c_001" }], models: [{ id: "gemini-nano-banana-3:i2i", blocked: false, ratios: ["16:9"], resolutions: ["1K"] }] };
+const catalog = { shots: [{ url: SHOT, label: "MV · sq_001 · c_001" }], models: [{ id: "gemini-nano-banana-3:i2i", blocked: false, ratios: ["16:9"], resolutions: ["1K"] },
+  ...["dreamina-seedance-2-5-260628", "kling-v4"].map(id => ({ id, blocked: false, ratios: [], resolutions: [] }))] };
 
 let host: HTMLDivElement, root: Root, scene = 0;
 let submit: () => Promise<Response>, attempt: () => Response;
@@ -43,10 +44,10 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); setHubFeatures([]); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise(done => setTimeout(done, 0)); });
-const draw = async (model = "nano_banana_3", targetId = SHOT) => {
+const draw = async (model = "nano_banana_3", targetId = SHOT, pictured = true) => {
   const cards = [at("kt1", "kt", { w: 200, h: 154, ktCfg: { targetId } }), at("r1", "reference", { refs: [{ file_path: "/media/a.png", type: "image", name: "a" }] }),
     at("t1", "text", { text: model === "nano_banana_3" ? "@image1 노을" : "노을" }), at("m1", "model", { modelCfg: { model, modelName: model, params: {} } as never })];
-  const edges = model === "nano_banana_3" ? EDGES : EDGES.filter(edge => edge.to !== "t1");
+  const edges = model === "nano_banana_3" ? EDGES : EDGES.filter(edge => edge.to !== "t1" && (pictured || edge.from !== "r1"));
   act(() => root.render(<KtCard card={cards[0]} sceneId={"submit" + scene} cardsById={new Map(cards.map(card => [card.id, card]))} edges={edges} laneDelta={() => 0} open onConfig={() => {}} />));
   await settle();
 };
@@ -55,15 +56,27 @@ const press = async (name: string) => { act(() => button(name).click()); await s
 const request = async () => { await press("KT 생성 요청"); await press("생성 요청"); };
 const tick = async () => { act(() => { vi.advanceTimersByTime(5000); }); await settle(); };
 
-it("허브가 켰고 이미지 모델일 때만 열린다", async () => {
+it("허브가 켰을 때만 열린다", async () => {
   setHubFeatures(ALL.slice(0, 2));
   await draw();
   expect(button("KT 생성 요청").disabled).toBe(true);
   setHubFeatures(ALL);
   await draw("seedance_2_5");
-  expect(button("KT 생성 요청").disabled).toBe(true);
+  expect(button("KT 생성 요청").disabled).toBe(false);
   await draw();
   expect(button("KT 생성 요청").disabled).toBe(false);
+});
+
+it("영상도 확인 창을 거쳐 보낸다. 이은 그림이 없으면 글만 보낸다", async () => {
+  await draw("seedance_2_5");
+  await request();
+  expect(JSON.parse(sent[0].get("spec") as string)).toMatchObject({ model: "dreamina-seedance-2-5-260628", duration: 5, image_role: "reference_image" });
+  expect((sent[0].get("image") as Blob).size).toBe(3);
+  await draw("kling4_0", SHOT, false);
+  await request();
+  expect(JSON.parse(sent[1].get("spec") as string)).toMatchObject({ model: "kling-v4", prompt: "노을", ratio: "adaptive", resolution: "720p" });
+  expect([sent[1].get("image"), sent.length, pictures]).toEqual([null, 2, 1]);
+  expect(host.textContent).toContain("KT 큐에 등록됨");
 });
 
 it("확인 창에서 누른 뒤에만 한 번 보내고, 그 번호로만 따라가 완료를 보인다", async () => {

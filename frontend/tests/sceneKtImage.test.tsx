@@ -55,7 +55,8 @@ describe("KT 이미지 모드 입력", () => {
     ["@이미지 표기는 못 씀", cards({ t: text("@image_1") }), EDGES],
     ["【Image】는 직접 못 씀", cards({ t: text("【Image 1】") }), EDGES],
     ["이미지는 한 장만", cards({ r: at("r1", "reference", { refs: [picture, picture] }) }), EDGES],
-    ["Reference 필요", cards(), [link("t1", "kt1"), link("m1", "kt1")]], // 글만 있어도 글로 만들기로 바꾸지 않는다
+    ["@image1에 맞는 이미지 없음", cards(), [link("t1", "kt1"), link("m1", "kt1")]],
+    ["Reference가 비었음", cards({ r: at("r1", "reference") }), EDGES], // 빈 Reference 를 글만으로 만들기로 바꾸지 않는다
     ["프롬프트 필요", cards(), [link("r1", "kt1"), link("m1", "kt1")]],
     ["KT에 없는 비율", cards({ m: model({ ...PARAMS, aspect_ratio: "2:1" }) }), EDGES],
     ["KT에 없는 해상도", cards({ m: model({ ...PARAMS, resolution: "720p" }) }), EDGES],
@@ -66,6 +67,11 @@ describe("KT 이미지 모드 입력", () => {
     ["생각 수준은 보통만", cards({ m: model({ ...PARAMS, thinking_level: "high" }) }), EDGES],
     ["검색 참고는 못 씀", cards({ m: model({ ...PARAMS, enable_web_search: true }) }), EDGES],
   ])("%s", (issue, list, edges) => expect(resolve(list, edges).issues).toContain(issue));
+
+  it("Reference 카드가 없으면 글만으로 만드는 KT 모델을 쓰고 이름에 적는다", () => {
+    const got = resolve(cards({ t: text("노을") }), [link("t1", "kt1"), link("m1", "kt1")]);
+    expect(got).toMatchObject({ issues: [], image: null, model: { id: "gemini-nano-banana-3", label: "Nano Banana 3 · 글만" } });
+  });
 
   it("Model 이 정하지 않은 값은 카드에서 고르고, 영상 값과 섞이지 않는다", () => {
     const cfg = { targetId: SHOT, ratio: "9:16", duration: 9, resolution: "1080p", imageRatio: "auto", imageSize: "4K", format: "jpeg", background: "opaque", imageRole: "first_frame" as const };

@@ -24,6 +24,7 @@ API = {
     "/api/projects/2/sequences": [],
     "/api/projects/3/sequences/5/shots?sort_by=sort_order&sort_dir=asc": [{"id": 7, "name": "c_001", "latest_version": {"prompt": "남의 글"}}, {"id": 8, "name": "c_002"}],
     I2I: [{"id": MODEL, "unavailable_reason": None, "supported_aspect_ratios": ["16:9"], "supported_resolutions": ["1K", "2K"], "default_params": {"thinking_level": "medium"}}],
+    "/api/generate/models?category=text-to-image": [{"id": "gemini-nano-banana-3", "supported_aspect_ratios": ["16:9"], "supported_resolutions": ["1K"], "default_params": {"thinking_level": "medium"}}],
     "/api/generate/models?category=image-to-video": [{"id": "dreamina-seedance-2-5-260628", "unavailable_reason": "점검"}],
 }
 
@@ -45,15 +46,15 @@ const select = (label, key, values) => `<select data-key=${key} aria-label="${la
 function draw(i2i) {
   body.innerHTML = `<button class="veo-subtab ${i2i ? '' : 'active'}">✏️ Text→Image</button><button class="veo-subtab ${i2i ? 'active' : ''}">${mode === '35' ? '다른 작업' : '🖼→🖼'} Image→Image</button>`;
   body.querySelectorAll('.veo-subtab')[1].onclick = () => { state.clicks.push('Image→Image'); draw(true); };
-  if (!i2i) return;
+  if (!i2i && mode !== '40') return;
   const area = `<div class=ref-images-section><label class=form-label>레퍼런스 이미지 * (0/14)</label><div class=ref-images-grid role=group aria-label="레퍼런스 이미지 파일 드롭 영역"><button id=add>파일 추가</button></div><input type=file multiple hidden accept=".png,.jpg,.jpeg,.webp"></div>`;
-  body.insertAdjacentHTML('beforeend', `<div class=generate-panel-body><select><option>gemini-nano-banana-3:i2i</option></select>
+  body.insertAdjacentHTML('beforeend', `<div class=generate-panel-body><select><option>gemini-nano-banana-3${i2i ? ':i2i' : ''}</option></select>${i2i ? '' : '<input type=number aria-label="이미지 수 입력" value=1>'}
     <section aria-label="Nano Banana 3 이미지 편집">${select('이미지 작업', 'operation', ['standard', 'mask'])}<input type=number aria-label="출력 너비 (px)" value="${mode === '22' ? 64 : ''}"><input type=number aria-label="출력 높이 (px)">
     <input type=file multiple aria-label="PDF·영상 참고 자료" accept=".pdf,.mp4,.webm,.mov">${select('검색 참고', 'grounding', ['off', 'web'])}</section>
     ${mode === '23' ? '' : area}${mode === '24' ? area : ''}
     <div contenteditable style="white-space:pre-wrap" role=textbox aria-label="프롬프트" data-prompt-value=""></div>
     ${select('화면비', 'ratio', ['auto', '16:9'])}${select('해상도', 'resolution', ['1K', '2K'])}${select('출력 형식', 'format', ['png', 'jpeg'])}${select('배경', 'background', ['auto', 'opaque', 'transparent'])}
-    <button class=advanced-toggle>고급 설정 (3)</button><button id=go>🖼 이미지 변환</button></div>`);
+    <button class=advanced-toggle>고급 설정 (3)</button><button id=go>${i2i ? '🖼 이미지 변환' : '✨ 이미지 생성'}</button></div>`);
   const q = s => body.querySelector(s), prompt = q('[contenteditable]'), file = q('.ref-images-section input'), papers = q('[aria-label^=PDF]');
   body.querySelectorAll('#go,.advanced-toggle,#add').forEach(b => b.onclick = () => report('generate'));
   prompt.onpaste = e => { e.preventDefault(); state.prompt = prompt.textContent = prompt.dataset.promptValue = e.clipboardData.getData('text/plain'); };
@@ -78,7 +79,7 @@ def image_kt(fake_kt):  # noqa: F811
         origin = kt_window.KT_ORIGIN
         values = {"url": f"{origin}/projects/{shot}/sequences/1/shots/1", "model": MODEL, "ratio": "16:9", "resolution": "2K", "format": "png",
                   "background": "transparent", "prompt": "【Image 1】 첫째\n 둘째\u00a0", "image": _png(), **change}
-        kt_catalog.check_image(values["model"], values["ratio"], values["resolution"])
+        kt_catalog.check(kt_window.KtImageFill(**values))
         fake_kt.fill(kt_window.KtImageFill(**values))
     fake_kt.image = fill
     return fake_kt
@@ -92,6 +93,8 @@ def test_fills_image_form_in_a_new_tab_and_never_generates(image_kt):
     assert {key: got[key] for key in want} == want
     assert got["clicks"] == ["Google", "Nano Banana", "Image→Image"]  # 허락받은 세 탭만, 한 번씩
     assert image_kt.seen["generate"] == 0
+    image_kt.image(40, model="gemini-nano-banana-3", resolution="1K", image=None, prompt="글만")  # 글만이면 Text→Image
+    assert _settled(image_kt, prompt="글만")["clicks"] == ["Google", "Nano Banana"] and image_kt.seen["generate"] == 0
 
 
 def test_unexpected_image_form_stops_before_generating(image_kt, monkeypatch):
@@ -124,7 +127,7 @@ def test_model_list_is_read_again_before_the_window_opens(image_kt, change, reas
 def test_catalog_lists_shots_by_name_without_other_peoples_work(image_kt):
     got = kt_catalog.read()
     assert got["shots"] == [{"url": f"{kt_window.KT_ORIGIN}/projects/3/sequences/5/shots/{n}", "label": f"MV · sq_001 · c_00{n - 6}"} for n in (7, 8)]
-    assert [(model["id"], model["blocked"]) for model in got["models"]] == [(MODEL, False), ("dreamina-seedance-2-5-260628", True)]
+    assert [(model["id"], model["blocked"]) for model in got["models"]] == [(MODEL, False), ("gemini-nano-banana-3", False), ("dreamina-seedance-2-5-260628", True)]
     assert "남의 글" not in str(got)
     image_kt.seen["api"]["/api/projects"] = [{"name": "번호 없음"}]
     with pytest.raises(kt_window.KtFillError, match="못 읽음"):
@@ -150,13 +153,13 @@ def test_catalog_of_another_shape_is_unread_not_guessed(image_kt, change):
 def test_route_checks_the_model_list_then_passes_image_values(api, monkeypatch):  # noqa: F811
     def gone(*values):
         raise kt_window.KtFillError("KT가 지금 이 모델을 쓰지 못하게 함")
-    monkeypatch.setattr(kt_catalog, "check_image", gone)
+    monkeypatch.setattr(kt_catalog, "check", gone)
     assert api.post(SPEC, image=("a", _png(), "text/plain")).status_code == 502 and api.calls == []
     checked = []
-    monkeypatch.setattr(kt_catalog, "check_image", lambda *values: checked.append(values))
+    monkeypatch.setattr(kt_catalog, "check", lambda *values: checked.append(values))
     assert api.post(SPEC, image=("a", _png(), "text/plain")).json() == {"ok": True}
     spec, _account = api.calls[0]
-    assert checked == [(MODEL, "16:9", "1K")]
+    assert checked == [(spec,)]
     assert spec == kt_window.KtImageFill(url=SHOT, model=MODEL, ratio="16:9", resolution="1K", format="png", background="auto", prompt="【Image 1】 노을", image=_png())
 
 
@@ -169,9 +172,9 @@ def test_route_refuses_bad_image_values(api, patch):  # noqa: F811
 
 
 def test_route_stops_when_the_account_changed_meanwhile(api, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(kt_catalog, "check_image", lambda *values: active_account.bump_account_epoch())  # 목록을 읽는 사이 다시 로그인
+    monkeypatch.setattr(kt_catalog, "check", lambda *values: active_account.bump_account_epoch())  # 목록을 읽는 사이 다시 로그인
     assert api.post(SPEC, image=("a", _png(), "image/png")).status_code == 409 and api.calls == []
-    monkeypatch.setattr(kt_catalog, "check_image", lambda *values: None)
+    monkeypatch.setattr(kt_catalog, "check", lambda *values: None)
     api.between.append(active_account.bump_account_epoch)  # 그림을 받는 사이
     assert api.post(SPEC, image=("a", _png(), "image/png")).status_code == 409 and api.calls == []
     api.between.clear()

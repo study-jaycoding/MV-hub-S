@@ -1,28 +1,55 @@
-// 캔버스 KT 노드의 입력 계산과 실행 상태. 대상이 KT 샷 주소면 'KT 입력'이 실제로 KT 창을 채운다(lib/ktApi). 진짜 생성 요청은 허브가 켰을 때 이미지 모델만.
+// 캔버스 KT 노드의 입력 계산과 실행 상태. 대상이 KT 샷 주소면 'KT 입력'이 실제로 KT 창을 채운다(lib/ktApi). 진짜 생성 요청은 허브가 켰을 때만.
 //  입력은 저장하지 않고 연결에서 매번 새로 읽는다. 실행 상태도 씬에 저장하지 않는다(복제·되돌리기·불러오기로 요청이 되살아나지 않게).
 import type { SceneCard, SceneEdge, SceneRef } from "./scenes";
 import { textNodeRefs } from "./textNodeRefs";
 import { TEXT_TOKEN_SRC, textTokenInfo } from "./textNodeTokens";
 
-export const KT_RATIOS = ["adaptive", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9"];
-export const KT_RESOLUTIONS = ["480p", "720p", "1080p", "4k"];
-export const KT_DURATION = { min: 4, max: 30 };
 export const KT_IMAGE_ROLES = { reference_image: "레퍼런스", first_frame: "첫 프레임" } as const;
-
-// MV 모델 id → KT 모델 id. 이름이 비슷하다고 잇지 않고 여기 적힌 것만 쓴다.
+type KtRole = keyof typeof KT_IMAGE_ROLES;
 type KtKind = "video" | "image";
-const SEEDANCE = { id: "dreamina-seedance-2-5-260628", label: "Seedance 2.5", kind: "video" as KtKind };
-const KT_MODELS: Readonly<Record<string, typeof SEEDANCE>> = {
+
+// MV 모델 id → KT 모델과 그 화면이 받는 값(2026-12-23 KT 화면에서 읽음). 이름이 비슷하다고 잇지 않고 여기 적힌 것만 쓴다.
+//  허브의 services/kt_screens.py 표와 같아야 한다. 영상은 roles·seconds 가 있다.
+interface KtModel {
+  label: string;
+  kind: KtKind;
+  /** 그림이 있는지·역할에 따라 KT 모델이 갈리는 것이 있다 */
+  id: (picture: boolean, role: KtRole) => string;
+  ratios: readonly string[];
+  resolutions: readonly string[];
+  roles: readonly KtRole[];
+  seconds: readonly [number, number];
+  /** Model 의 mode 가운데 KT 로 넘겨도 뜻이 같은 것 */
+  modes?: readonly string[];
+  needsPicture?: boolean;
+  /** 글이 꼭 있어야 하는 역할 */
+  needsText?: readonly KtRole[];
+}
+const WIDE = ["adaptive", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9"], KLING = ["adaptive", "16:9", "9:16", "1:1", "21:9"];
+const HD = ["480p", "720p", "1080p"], BOTH: readonly KtRole[] = ["reference_image", "first_frame"];
+const KLING_MODES = ["text-to-video", "image-to-video", "reference-to-video"]; // 그림과 역할은 카드가 정한다
+const video = (label: string, id: KtModel["id"], rest: Partial<KtModel>): KtModel => ({ label, id, kind: "video", ratios: WIDE, resolutions: HD, roles: BOTH, seconds: [4, 30], ...rest });
+const happy = (label: string, path: string, resolutions: readonly string[]) => video(label, (_picture, role) => `alibaba/happy-wan/${path}${role === "first_frame" ? "image" : "reference"}-to-video`,
+  { resolutions, seconds: [2, 45], modes: ["generate"], needsPicture: true, needsText: BOTH });
+/** 첫 판부터 있던 모델 — 옛 허브(kt_fill_v1)도 받는다 */
+export const SEEDANCE_ID = "dreamina-seedance-2-5-260628";
+const SEEDANCE = video("Seedance 2.5", () => SEEDANCE_ID, { resolutions: [...HD, "4k"], modes: ["t2v", "omni_reference"] });
+const KT_MODELS: Readonly<Record<string, KtModel>> = {
   seedance_2_5: SEEDANCE,
-  // 이미지 변환용 id 다. 글만으로 만드는 KT 모델은 id 가 달라, 이미지가 없으면 그쪽으로 바꾸지 않고 막는다.
-  nano_banana_3: { id: "gemini-nano-banana-3:i2i", label: "Nano Banana 3", kind: "image" },
+  seedance_2_0: video("Seedance 2.0", () => "dreamina-seedance-2-0-260128", { resolutions: [...HD, "4k"], seconds: [4, 15], modes: ["std"] }),
+  kling_4_5_preview: video("Kling 4.5 Preview", () => "kling-v4-5-preview", { resolutions: ["480p", "1080p"], seconds: [3, 42], roles: ["first_frame"] }),
+  kling4_0: video("Kling 4.0", () => "kling-v4", { ratios: KLING, resolutions: ["720p", "1080p", "4k"], seconds: [3, 30], modes: KLING_MODES, needsText: ["reference_image"] }),
+  kling_4_0_flash: video("Kling 4.0 Flash", () => "kling-v4-flash", { ratios: KLING, resolutions: ["720p"], seconds: [3, 20], modes: KLING_MODES, needsText: ["reference_image"] }),
+  happy_wan: happy("Happy Wan", "", HD),
+  happy_wan_prime: happy("Happy Wan Prime", "prime/", [...HD, "4k"]),
+  nano_banana_3: { label: "Nano Banana 3", kind: "image", id: picture => picture ? "gemini-nano-banana-3:i2i" : "gemini-nano-banana-3", roles: [], seconds: [0, 0],
+    ratios: ["auto", "1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"], resolutions: ["1K", "2K", "4K", "8K"] },
+  seedream_5_5: { label: "Seedream 5.5", kind: "image", id: () => "dola-seedream-5-5-261028", roles: [], seconds: [0, 0], ratios: ["auto"], resolutions: ["1K", "1.5K", "2K", "4K"] },
 };
+const SEEDREAM_4K = ["16:9", "9:16"]; // KT 의 Seedream 은 비율 칸이 없고 4K 만 가로·세로 크기가 따로 있다
 const ktModelOf = (id: string | undefined) => id && Object.prototype.hasOwnProperty.call(KT_MODELS, id) ? KT_MODELS[id] : undefined;
 export const isKtImageModel = (card: SceneCard) => card.kind === "model" && ktModelOf(card.modelCfg?.model)?.kind === "image";
 
-// 이미지 화면의 선택지(2026-12-23 KT 화면에서 읽음). 비율·해상도는 읽은 목록이 있으면 그것을 쓴다.
-export const KT_IMAGE_RATIOS = ["auto", "1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"];
-export const KT_IMAGE_SIZES = ["1K", "2K", "4K", "8K"];
 export const KT_FORMATS = { png: "png", jpeg: "jpeg" } as const;
 export const KT_BACKGROUNDS = { auto: "자동", opaque: "불투명", transparent: "투명" } as const;
 
@@ -61,7 +88,9 @@ export interface KtInputs {
   /** id 가 빈 글자 = KT 에 없는 모델. label 은 이은 Model 의 이름이다(다른 모델로 바꿔 보이지 않는다) */
   model: { id: string; label: string };
   image: SceneRef | null;
-  imageRole: keyof typeof KT_IMAGE_ROLES;
+  imageRole: KtRole;
+  /** 이 모델에서 고를 수 있는 값. thinking = 생각 수준이 있는 모델 */
+  choices: { ratios: readonly string[]; resolutions: readonly string[]; seconds: readonly [number, number]; roles: readonly KtRole[]; thinking: boolean };
   /** KT 로 갈 글 — 이미지 모드에서는 @image1 이 【Image 1】 로 바뀌어 있다. 저장된 Text 는 그대로다 */
   prompt: string;
   ratio: string;
@@ -79,7 +108,7 @@ export interface KtInputs {
   ignored: string[];
 }
 
-const VIDEO_PARAMS = ["aspect_ratio", "duration", "resolution", "mode"];
+const VIDEO_PARAMS = ["aspect_ratio", "duration", "resolution", "mode", "dynamic_range", "prompt_mode"];
 const IMAGE_PARAMS = ["aspect_ratio", "resolution", "image_size", "output_format", "background", "thinking_level", "enable_web_search", "enable_image_search"];
 // 배열 [5] 같은 값이 "5" 로 읽히지 않게 — 글자·숫자가 아니면 빈 글자(= 쓸 수 없는 값)
 const plainText = (value: unknown) => typeof value === "string" || typeof value === "number" ? String(value) : "";
@@ -121,16 +150,23 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   const models = sources.filter(item => item.kind === "model");
   const linked = models.length === 1 ? models[0].modelCfg : undefined;
   const mapped = ktModelOf(linked?.model);
-  const image = mapped?.kind === "image";
+  const spec = mapped ?? SEEDANCE;
+  const image = spec.kind === "image", nano = mapped === KT_MODELS.nano_banana_3, seedream = mapped === KT_MODELS.seedream_5_5;
+  const references = sources.filter(item => item.kind === "reference");
+  const refs = references.flatMap(item => item.refs ?? []);
+  const imageRole = cfg.imageRole !== undefined && spec.roles.includes(cfg.imageRole) ? cfg.imageRole : spec.roles[0] ?? "reference_image";
+  const modelId = spec.id(references.length > 0, imageRole); // 빈 Reference 는 아래에서 막는다 — 글만으로 만들기로 바꾸지 않는다
   if (models.length > 1) issues.push("Model은 하나만");
   else if (models.length && !linked?.model) issues.push("Model 설정 필요");
   else if (models.length && !mapped) issues.push("KT에 없는 모델", linked?.modelName || linked!.model!);
-  const listed = target?.real && mapped ? catalog?.models.find(item => item.id === mapped.id) : undefined;
+  const listed = target?.real && mapped ? catalog?.models.find(item => item.id === modelId) : undefined;
   if (target?.real && mapped && catalog && !listed) issues.push("KT에 없는 모델", mapped.label);
   else if (listed?.blocked) issues.push("KT가 지금 막은 모델");
-  else if (target?.real && image && catalog === null) issues.push("KT 모델 목록을 못 읽음");
+  else if (target?.real && mapped && modelId !== SEEDANCE_ID && catalog === null) issues.push("KT 모델 목록을 못 읽음");
   const params = mapped ? linked?.params ?? {} : {};
-  if (params.mode !== undefined && params.mode !== "t2v" && params.mode !== "omni_reference") issues.push("영상 수정 모드는 못 씀");
+  if (!image && params.mode !== undefined && params.mode !== "" && !spec.modes?.includes(String(params.mode))) issues.push(params.mode === "fast" ? "빠른 모드는 못 씀" : "영상 수정 모드는 못 씀");
+  if (![undefined, "", "sdr"].includes(params.dynamic_range as string)) issues.push("다이내믹 레인지는 SDR만");
+  if (![undefined, "", "director"].includes(params.prompt_mode as string)) issues.push("프롬프트 모드는 director만");
   // draft: true 는 MV 가 480p 에 붙이는 표시라 일반 480p 로 넘긴다. 완성 작업은 옛 Draft 를 가리켜 KT 로 옮길 수 없다.
   if (params.draft_job_id) issues.push("Draft 완성은 못 씀");
   const pick = (name: string) => params[name] === undefined || params[name] === "" ? undefined : plainText(params[name]);
@@ -138,16 +174,16 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   const linkedRatio = pick("aspect_ratio"), linkedDuration = pick("duration"), linkedResolution = pick("resolution") ?? (image ? pick("image_size") : undefined);
   const linkedFormat = pick("output_format"), linkedBackground = pick("background");
   const format = linkedFormat === "jpg" ? "jpeg" : linkedFormat ?? own(cfg.format, "png"), background = linkedBackground ?? own(cfg.background, "auto");
-  const ratio = image ? linkedRatio ?? own(cfg.imageRatio, "16:9") : linkedRatio === "auto" ? "adaptive" : linkedRatio ?? own(cfg.ratio, "adaptive");
+  const resolution = image ? linkedResolution?.toUpperCase() ?? own(cfg.imageSize, "1K") : linkedResolution ?? own(cfg.resolution, spec.resolutions.includes("720p") ? "720p" : spec.resolutions[0]);
+  const ratio = image ? linkedRatio ?? own(cfg.imageRatio, seedream && resolution !== "4K" ? "auto" : "16:9") : linkedRatio === "auto" ? "adaptive" : linkedRatio ?? own(cfg.ratio, "adaptive");
   const seconds = linkedDuration ?? own(cfg.duration, "5");
   const duration = /^\d+$/.test(seconds) ? Number(seconds) : NaN;
-  const resolution = image ? linkedResolution?.toUpperCase() ?? own(cfg.imageSize, "1K") : linkedResolution ?? own(cfg.resolution, "720p");
-  // '자동'은 KT 화면의 선택지에는 있고 모델 목록의 비율에는 없다
-  const ratios = !image ? KT_RATIOS : listed ? ["auto", ...listed.ratios] : KT_IMAGE_RATIOS;
-  const resolutions = !image ? KT_RESOLUTIONS : listed ? listed.resolutions : KT_IMAGE_SIZES;
-  if (!ratios.includes(ratio)) issues.push("KT에 없는 비율");
-  if (!image && (!Number.isInteger(duration) || duration < KT_DURATION.min || duration > KT_DURATION.max))
-    issues.push(`길이는 ${KT_DURATION.min}~${KT_DURATION.max}초`);
+  // Nano Banana 는 KT 의 목록에 비율·해상도가 있다('자동'은 화면의 선택지에만 있다)
+  const ratios = seedream && resolution === "4K" ? SEEDREAM_4K : nano && listed ? ["auto", ...listed.ratios] : spec.ratios;
+  const resolutions = nano && listed ? listed.resolutions : spec.resolutions;
+  const [shortest, longest] = spec.seconds;
+  if (!ratios.includes(ratio)) issues.push(!seedream ? "KT에 없는 비율" : resolution === "4K" ? "Seedream 4K는 16:9나 9:16만" : "Seedream은 비율 자동만");
+  if (!image && (!Number.isInteger(duration) || duration < shortest || duration > longest)) issues.push(`길이는 ${shortest}~${longest}초`);
   if (!resolutions.includes(resolution)) issues.push("KT에 없는 해상도");
   if (image) {
     const size = pick("image_size");
@@ -160,13 +196,10 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
     if (["enable_web_search", "enable_image_search"].some(name => !["undefined", "false"].includes(String(params[name])))) issues.push("검색 참고는 못 씀");
   }
 
-  const references = sources.filter(item => item.kind === "reference");
-  const refs = references.flatMap(item => item.refs ?? []);
-  const imageRole = !image && cfg.imageRole === "first_frame" ? "first_frame" : "reference_image";
   if (refs.length > 1 || references.length > 1) issues.push("이미지는 한 장만");
   else if (references.length && !refs[0]?.file_path?.trim()) issues.push("Reference가 비었음");
   else if (refs.length && refs[0].type !== "image") issues.push("이미지만 넣을 수 있음");
-  else if (image && !refs.length) issues.push("Reference 필요");
+  else if (spec.needsPicture && !refs.length) issues.push("Reference 필요");
   else if (!image && refs.length && cfg.imageRole !== undefined && cfg.imageRole !== imageRole) issues.push("이미지 역할 고르기");
   else if (refs.length && imageRole === "first_frame" && ratio !== "adaptive") issues.push("첫 프레임은 비율 자동만");
 
@@ -179,11 +212,13 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   if (!image && texts.some(text => edges.some(edge => edge.to === text.id))) issues.push("다른 노드가 이어진 Text는 못 씀");
   else if (texts.some(text => !text.text?.trim())) issues.push("연결한 Text가 비었음");
   if (!image && /@(image|video|audio)_?\d|<<</i.test(prompt)) issues.push("@이미지 표기는 못 씀");
-  if (image ? !texts.length : !texts.length && !references.length) issues.push(image ? "프롬프트 필요" : "프롬프트나 이미지 필요");
+  if (!texts.length && (image || spec.needsPicture || (references.length && spec.needsText?.includes(imageRole)))) issues.push("프롬프트 필요");
+  else if (!texts.length && !references.length) issues.push("프롬프트나 이미지 필요");
 
   return {
     target, kind: image ? "image" : "video",
-    model: mapped ?? (models.length ? { id: "", label: linked?.modelName || linked?.model || "없음" } : SEEDANCE),
+    model: !mapped && models.length ? { id: "", label: linked?.modelName || linked?.model || "없음" } : { id: modelId, label: nano && !references.length ? spec.label + " · 글만" : spec.label },
+    choices: { ratios, resolutions, seconds: spec.seconds, roles: spec.roles, thinking: nano },
     image: refs.length === 1 ? refs[0] : null, imageRole, prompt, ratio, duration, resolution, format, background,
     locked: { model: models.length > 0, ratio: linkedRatio !== undefined, duration: linkedDuration !== undefined, resolution: linkedResolution !== undefined,
       format: linkedFormat !== undefined, background: linkedBackground !== undefined },
