@@ -35,5 +35,8 @@ export const EXPECT_ACCOUNT_HEADER = "X-MVHub-Expect-Account";
 
 export const EXTERNAL_SCREEN_FEATURE = "external_screen";
 
+// KT 입력(/api/app-windows/kt-fill)을 아는 이 PC 의 허브
+export const KT_FILL_FEATURE = "kt_fill_v1";
+
 export const COMFY_DYNAMIC_INPUTS_FEATURE = "comfy_dynamic_inputs_v1";
 export const COMFY_SET_DESTINATION_FEATURE = "comfy_set_destination_v1";

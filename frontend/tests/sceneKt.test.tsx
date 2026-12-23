@@ -3,10 +3,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KtCard } from "../src/components/scene/cards/KtCard";
+import { setHubFeatures } from "../src/lib/hubFeatures";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { planAutoConnections } from "../src/lib/sceneAutoConnect";
 import { canConnect, resolveEdgeRole } from "../src/lib/sceneEdges";
-import { KT_MOCK_WAIT_MS, resolveKtInputs, runKtMock } from "../src/lib/sceneKt";
+import { KT_FILLED_MS, KT_MOCK_WAIT_MS, ktShotUrl, resolveKtInputs, runKtMock } from "../src/lib/sceneKt";
 import { exportSceneText, parseSceneImport, sceneExportVersion, type Scene, type SceneCard, type SceneCardKind, type SceneEdge } from "../src/lib/scenes";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 
@@ -66,6 +67,14 @@ describe("KT 노드 입력", () => {
     const others = [at("t", "text", { text: "a" }), at("c", "comfy")];
     expect(resolve(kt(), others, [link("t"), link("c", "t")]).issues).toEqual(["다른 노드가 이어진 Text는 못 씀"]);
   });
+});
+
+const SHOT = "http://10.44.12.1:8080/projects/3/sequences/3/shots/3";
+it("KT 샷 주소만 진짜 대상으로 받는다", () => {
+  expect(ktShotUrl(` ${SHOT}/?tab=1 `)).toBe(SHOT);
+  for (const bad of ["", null, 3, SHOT.replace("10.44.12.1", "10.44.12.1.evil.test"), SHOT.replace(":8080", ""), SHOT + "/edit", "https" + SHOT.slice(4), SHOT.replace("//", "//a@")])
+    expect(ktShotUrl(bad)).toBeNull();
+  expect(resolve(kt({ targetId: SHOT }), [at("t", "text", { text: "a" })])).toMatchObject({ issues: [], target: { id: SHOT, real: true } });
 });
 
 describe("KT 노드 연결·저장", () => {
@@ -145,7 +154,7 @@ describe("KT 카드 화면(모의)", () => {
     draw("a", kt({}), true, []);
     expect(host.textContent).toContain("대상 샷 필요");
     expect(host.textContent).toContain("프롬프트나 이미지 필요");
-    expect([button("KT에 입력만").disabled, button("KT 생성 요청").disabled]).toEqual([true, true]);
+    expect([button("KT 입력").disabled, button("KT 생성 요청").disabled]).toEqual([true, true]);
     expect(button("미리보기")).toBeUndefined(); // Jay 2026-12-23 뺌 — 보낼 값은 생성 요청 확인 창에서 본다
   });
 
@@ -157,7 +166,7 @@ describe("KT 카드 화면(모의)", () => {
 
   it("생성 요청은 확인 창에서 한 번 더 눌러야 등록되고, 값이 바뀌면 상태가 풀린다", () => {
     draw("b");
-    press(button("KT에 입력만"));
+    press(button("KT 입력"));
     expect(host.textContent).toContain("KT에 입력 끝");
     press(button("KT 생성 요청"));
     press(button("취소", dialog()!));
@@ -174,11 +183,11 @@ describe("KT 카드 화면(모의)", () => {
     draw("c", kt({ targetId: "mock-unknown" }));
     press(button("KT 생성 요청")); press(button("생성 요청", dialog()!));
     expect(host.textContent).toContain("확인 필요");
-    expect([button("KT에 입력만").disabled, button("KT 생성 요청").disabled]).toEqual([true, true]);
+    expect([button("KT 입력").disabled, button("KT 생성 요청").disabled]).toEqual([true, true]);
     expect(runKtMock("c", "kt", "submit", resolve(kt({ targetId: "mock-unknown" }), [text]))).toBe(false);
     // 다른 값을 입력한 뒤 되돌아와도 여전히 막힌다. 입력만 한 앞 값은 KT 화면에 없으니 잊는다
-    draw("c", kt({ targetId: "mock-ok" })); press(button("KT에 입력만"));
-    draw("c", kt({ targetId: "mock-ok", duration: 9 })); press(button("KT에 입력만"));
+    draw("c", kt({ targetId: "mock-ok" })); press(button("KT 입력"));
+    draw("c", kt({ targetId: "mock-ok", duration: 9 })); press(button("KT 입력"));
     draw("c", kt({ targetId: "mock-ok" })); expect(host.textContent).not.toContain("KT에 입력 끝");
     draw("c", kt({ targetId: "mock-unknown" }));
     expect(button("KT 생성 요청").disabled).toBe(true);
@@ -244,6 +253,77 @@ describe("KT 카드 화면(모의)", () => {
       draw("h");
       expect(document.querySelector('[role="dialog"]')).toBeNull();
     } finally { vi.useRealTimers(); }
+  });
+
+  it("진짜 샷은 KT 입력만 실제로 보내고, 생성 요청은 막고, 모의 결과를 보이지 않는다", async () => {
+    setHubFeatures(["kt_fill_v1"]);
+    const real = kt({ targetId: SHOT, duration: 6 });
+    const picture = at("r", "reference", { refs: [{ ...image, file_path: "/media/a.png" }] });
+    const flush = () => act(async () => { await new Promise(done => setTimeout(done, 0)); });
+    vi.useFakeTimers();
+    draw("i"); press(button("KT 생성 요청")); press(button("생성 요청", dialog()!));
+    act(() => { vi.advanceTimersByTime(KT_MOCK_WAIT_MS); });
+    vi.useRealTimers();
+    expect(host.textContent).toContain("모의 결과 1");
+    draw("i", real, true, [text, picture]);
+    expect(host.querySelector(".scene-kt-face")!.textContent).not.toContain("모의");
+    expect(button("KT 생성 요청").disabled).toBe(true);
+    let answer!: (res: Response) => void;
+    fetchSpy.mockImplementation((url: string) => url === "/api/app-windows/kt-fill" ? new Promise(done => { answer = done; }) : Promise.resolve(new Response("png")));
+    press(button("KT 입력")); await flush();
+    expect(host.textContent).toContain("KT에 입력하는 중");
+    expect(button("KT 입력").disabled).toBe(true);
+    const sent = fetchSpy.mock.calls.filter(([url]) => url === "/api/app-windows/kt-fill");
+    expect(sent).toHaveLength(1);
+    expect(sent[0][1].headers["X-MVHub-Expect-Account"]).toBeTruthy();
+    expect(JSON.parse(sent[0][1].body.get("spec"))).toEqual({ url: SHOT, model: "dreamina-seedance-2-5-260628", ratio: "adaptive", duration: 6, resolution: "720p", prompt: "노을", image_role: "reference_image" });
+    expect(sent[0][1].body.get("image")).toBeInstanceOf(Blob);
+    answer(new Response(JSON.stringify({ detail: "KT에 들어간 값이 카드와 다름" }), { status: 502, headers: { "Content-Type": "application/json" } })); await flush();
+    expect(host.textContent).toContain("KT에 들어간 값이 카드와 다름");
+    press(button("KT 입력")); await flush(); // 입력 실패는 다시 누를 수 있다
+    answer(new Response("{}")); await flush();
+    expect(host.textContent).toContain("생성은 KT 화면에서 누름");
+    vi.useFakeTimers(); // '입력 끝'은 몇 초 뒤 사라지고 원래 카드로 돌아간다. 그 전에 다시 누르면 앞의 시계가 새 상태를 지우지 않는다
+    press(button("KT 입력")); await act(() => vi.advanceTimersByTimeAsync(0));
+    answer(new Response("{}")); await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(host.textContent).toContain("KT에 입력 끝");
+    act(() => { vi.advanceTimersByTime(KT_FILLED_MS - 1); });
+    press(button("KT 입력")); await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(host.textContent).toContain("KT에 입력하는 중");
+    draw("j", kt({ targetId: SHOT, duration: 7 })); // 창은 하나라 다른 카드도 한 번에 하나만 보낸다
+    const before = fetchSpy.mock.calls.length;
+    press(button("KT 입력")); await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(host.textContent).toContain("다른 KT 입력이 진행 중");
+    expect(fetchSpy.mock.calls.length).toBe(before);
+    draw("i", real, true, [text, picture]);
+    answer(new Response("{}")); await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(host.textContent).toContain("KT에 입력 끝");
+    act(() => { vi.advanceTimersByTime(KT_FILLED_MS); });
+    expect(host.textContent).not.toContain("KT에 입력 끝");
+    expect(host.querySelector(".scene-kt-foot")).not.toBeNull();
+    vi.useRealTimers();
+    fetchSpy.mockReset();
+    setHubFeatures([]); // 옛 허브에는 보내지 않는다
+    press(button("KT 입력")); await flush();
+    expect(host.textContent).toContain("업데이트해야 함");
+  });
+
+  it("샷 주소 칸은 맞는 주소만 저장하고, 틀린 글이면 앞 주소를 남기지 않는다", () => {
+    let card = kt({ targetId: "mock-ok" });
+    const show = () => act(() => root.render(<KtCard card={card} sceneId="k" cardsById={new Map([[card.id, card], [text.id, text]])} edges={[link("t")]} laneDelta={() => 0} open
+      onConfig={(_, patch) => { card = { ...card, ktCfg: { ...card.ktCfg, ...patch } }; }} />));
+    const field = () => host.querySelector<HTMLInputElement>('[aria-label="KT 샷 주소"]');
+    const enter = (item: HTMLInputElement | HTMLSelectElement, value: string, kind: string) => {
+      act(() => { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(item), "value")!.set!.call(item, value); item.dispatchEvent(new Event(kind, { bubbles: true })); }); show();
+    };
+    show();
+    expect(field()).toBeNull();
+    enter(host.querySelector<HTMLSelectElement>('[aria-label="대상 샷"]')!, "url", "change");
+    enter(field()!, SHOT + "/", "input");
+    expect(card.ktCfg!.targetId).toBe(SHOT);
+    enter(field()!, SHOT + "/x", "input");
+    expect([card.ktCfg!.targetId, field()!.value, field()!.className]).toEqual(["", SHOT + "/x", "bad"]);
+    expect(host.textContent).toContain("대상 샷 필요");
   });
 
   it("고르지 않았거나 편집할 수 없으면 단추가 없다", () => {
