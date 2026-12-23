@@ -38,18 +38,18 @@ function Pick({ name, value, options, onPick }: { name: string; value: string; o
 const thumbOf = ({ image }: KtInputs) => image ? refThumbSrc({ ...image, thumb: undefined }) : undefined;
 const plain = (values: readonly string[]) => values.map(value => [value, value] as const);
 
-// 미리보기와 생성 요청 확인 창이 같은 값을 보인다 — 보이는 값 = 보낼 값
-function Summary({ inputs, full }: { inputs: KtInputs; full: boolean }) {
+// 생성 요청 확인 창에 보이는 값 = 보낼 값
+function Summary({ inputs }: { inputs: KtInputs }) {
   const thumb = thumbOf(inputs);
   return (
     <span className="scene-kt-summary">
       <Row name="대상 샷">{inputs.target?.label ?? "없음"}</Row>
-      <Row name="모델">{inputs.model.label}{full && <small>{inputs.model.id}</small>}</Row>
+      <Row name="모델">{inputs.model.label}</Row>
       <Row name="옵션">{ratioText(inputs.ratio)} · {secondsText(inputs.duration)} · {inputs.resolution}</Row>
       <Row name="이미지">{inputs.image ? <>{thumb && <img src={thumb} alt="" />}{KT_IMAGE_ROLES[inputs.imageRole]}</> : "없음"}</Row>
       <Row name="프롬프트"><span className="prompt">{inputs.prompt || "없음"}</span></Row>
-      {full && inputs.ignored.length > 0 && <Row name="안 넘김">{inputs.ignored.map(spotlightParamLabel).join(", ")}</Row>}
-      {!full && <Row name="비용"><span className="warn">금액을 확인하지 못함</span></Row>}
+      {inputs.ignored.length > 0 && <Row name="안 넘김">{inputs.ignored.map(spotlightParamLabel).join(", ")}</Row>}
+      <Row name="비용"><span className="warn">금액을 확인하지 못함</span></Row>
     </span>
   );
 }
@@ -64,7 +64,7 @@ export function KtCard({ card, sceneId, cardsById, edges, laneDelta, open, onCon
   onConfig: (cardId: string, patch: SceneKtCfg) => void;
 }) {
   const inputs = resolveKtInputs(card, cardsById, edges);
-  const [dialog, setDialog] = useState<{ kind: "preview" | "submit"; fingerprint: string } | null>(null);
+  const [asking, setAsking] = useState<string | null>(null); // 확인 창을 연 때의 값(지문)
   const fingerprint = ktFingerprint(inputs);
   const run = useSyncExternalStore(subscribeKtRuns, () => ktRunOf(sceneId, card.id, fingerprint));
   const blocked = inputs.issues.length > 0;
@@ -72,9 +72,7 @@ export function KtCard({ card, sceneId, cardsById, edges, laneDelta, open, onCon
   const thumb = thumbOf(inputs);
   const { locked } = inputs;
   // 창이 떠 있는 동안 값이 바뀌면 닫는다 — 본 값과 다른 값이 나가지 않게
-  if (dialog && dialog.fingerprint !== fingerprint) setDialog(null);
-  const shown = dialog?.fingerprint === fingerprint ? dialog.kind : null;
-  const show = (kind: "preview" | "submit") => setDialog({ kind, fingerprint });
+  if (asking !== null && asking !== fingerprint) setAsking(null);
 
   return (
     <>
@@ -97,11 +95,10 @@ export function KtCard({ card, sceneId, cardsById, edges, laneDelta, open, onCon
       {open && (
         <div className="scene-kt-below" onMouseDown={stop} onClick={stop} onDoubleClick={stop}>
           <div className="scene-cardgen-bar">
-            <button type="button" className="scene-kt-btn" onClick={() => show("preview")}>미리보기</button>
             <button type="button" className="scene-kt-btn" disabled={blocked || state === "unknown" || state === "queued"}
               title={MOCK_TIP} onClick={() => runKtMock(sceneId, card.id, "fill", inputs)}>KT에 입력만</button>
             <button type="button" className="scene-cardgen-go" disabled={blocked || state === "unknown"}
-              title={MOCK_TIP} onClick={() => show("submit")}>KT 생성 요청</button>
+              title={MOCK_TIP} onClick={() => setAsking(fingerprint)}>KT 생성 요청</button>
           </div>
           <div className="scene-kt-pop">
             <Row name="대상 샷"><Pick name="대상 샷" value={card.ktCfg?.targetId ?? ""} options={KT_MOCK_TARGETS.map(item => [item.id, item.label] as const)}
@@ -120,17 +117,10 @@ export function KtCard({ card, sceneId, cardsById, edges, laneDelta, open, onCon
           </div>
         </div>
       )}
-      {shown === "preview" && (
-        <HostConfirm label="KT에 보낼 값" title="KT에 보낼 값 (모의)" confirmLabel="닫기" cancelLabel={null} danger={false}
-          onConfirm={() => setDialog(null)} onCancel={() => setDialog(null)}>
-          <Summary inputs={inputs} full />
-          {blocked && <span className="scene-kt-once warn">{inputs.issues.join(" · ")}</span>}
-        </HostConfirm>
-      )}
-      {shown === "submit" && (
+      {asking === fingerprint && (
         <HostConfirm label="KT 생성 요청" title="KT에 생성을 요청할까요? (모의)" confirmLabel="생성 요청" danger={false} accent
-          onConfirm={() => { setDialog(null); runKtMock(sceneId, card.id, "submit", inputs); }} onCancel={() => setDialog(null)}>
-          <Summary inputs={inputs} full={false} />
+          onConfirm={() => { setAsking(null); runKtMock(sceneId, card.id, "submit", inputs); }} onCancel={() => setAsking(null)}>
+          <Summary inputs={inputs} />
           <span className="scene-kt-once">{state === "queued" ? "이미 등록한 값입니다. KT 큐에 한 번 더 등록합니다." : "KT 큐에 한 번만 등록합니다."}</span>
         </HostConfirm>
       )}

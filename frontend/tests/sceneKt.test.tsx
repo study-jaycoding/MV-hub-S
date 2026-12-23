@@ -141,13 +141,18 @@ describe("KT 카드 화면(모의)", () => {
   const press = (item: HTMLElement) => act(() => item.click());
   const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
 
-  it("빠진 것이 있으면 두 단추를 막고 미리보기만 된다", () => {
+  it("빠진 것이 있으면 두 단추를 막는다", () => {
     draw("a", kt({}), true, []);
     expect(host.textContent).toContain("대상 샷 필요");
-    expect([button("KT에 입력만").disabled, button("KT 생성 요청").disabled, button("미리보기").disabled]).toEqual([true, true, false]);
-    press(button("미리보기"));
-    expect(dialog()!.textContent).toContain("프롬프트나 이미지 필요");
-    expect(dialog()!.querySelectorAll("button")).toHaveLength(1);
+    expect(host.textContent).toContain("프롬프트나 이미지 필요");
+    expect([button("KT에 입력만").disabled, button("KT 생성 요청").disabled]).toEqual([true, true]);
+    expect(button("미리보기")).toBeUndefined(); // Jay 2026-12-23 뺌 — 보낼 값은 생성 요청 확인 창에서 본다
+  });
+
+  it("KT 로 넘기지 않는 값은 확인 창에 적는다", () => {
+    draw("g", kt(), true, [text, at("m", "model", { modelCfg: { model: "seedance_2_5", modelName: "Seedance 2.5", params: { generate_audio: true } } as never })]);
+    press(button("KT 생성 요청"));
+    expect(dialog()!.textContent).toContain("안 넘김");
   });
 
   it("생성 요청은 확인 창에서 한 번 더 눌러야 등록되고, 값이 바뀌면 상태가 풀린다", () => {
