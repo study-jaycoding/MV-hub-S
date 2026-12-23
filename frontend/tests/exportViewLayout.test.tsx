@@ -264,7 +264,7 @@ it("편집 → 최종 하나만 남고 취소하면 표시·저장을 하지 않
     targets: [target("c0030", false, null), target("c0040", false, null, "shared"), target("c0041", false, null, "shared")], history: [] };
   previewEditFinal.mockResolvedValue(view);
   await mount();
-  expect(texts(".export-act button")).toEqual(["편집 → 최종", "", "미러", "업데이트"]);
+  expect(texts(".export-act button")).toEqual(["편집 → 최종", "", "", "미러", "업데이트"]); // 둘째 = ⌄ 저장 종류
   expect(button("편집 → 최종").classList.contains("export-btn-final")).toBe(true);
   expect(button("편집 → 최종").querySelector("img")).not.toBeNull();
   await act(async () => button("편집 → 최종").click());
@@ -274,6 +274,93 @@ it("편집 → 최종 하나만 남고 취소하면 표시·저장을 하지 않
   expect(host.querySelector(".export-modal")).toBeNull();
   expect(saveEditFinal).not.toHaveBeenCalled();
   expect(saveFinals).not.toHaveBeenCalled();
+});
+
+const kindToggle = () => host.querySelector<HTMLButtonElement>(".export-kind-toggle")!;
+const pickKind = async (label: string) => {
+  await act(async () => kindToggle().click());
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>(".export-kind-menu button")].find(item => item.textContent!.endsWith(label))!.click());
+};
+const mainSave = () => host.querySelector<HTMLButtonElement>(".export-edit-btn")!;
+
+it.each([["최종 저장", "final", "2", "새 최종 파일 1개를"], ["공유 저장", "shared", "2", "공유 파일 1개를"]])("%s 을 고르면 단추만 바뀌고, 한 번 더 눌러 확인해야 고른 폴더의 그 종류만 저장한다", async (label, kind, count, question) => {
+  status = { render_path: "R:/render", error: null, shared_supported: true, edit_supported: true, history: [],
+    targets: [target("c1", false, null), { ...target("c2", false, null), folder_path: "ep002/c2" }, target("c3", true, null), target("s1", false, null, "shared"), { ...target("s4", false, null, "shared"), folder_path: "ep002/s4" }, target("s2", true, null, "shared"), target("s3", false, "원본 파일 없음", "shared")] };
+  await mount();
+  await pickKind(label);
+  expect(host.querySelector(".export-kind-menu")).toBeNull();
+  expect(document.activeElement).toBe(kindToggle());
+  expect(mainSave().textContent).toContain(label);
+  expect(host.querySelector(".export-modal")).toBeNull();
+  expect(saveFinals).not.toHaveBeenCalled();
+  expect(texts(`.export-counts .kind-${kind} b`)).toEqual([count, "1"]);
+  expect(texts(".export-counts > div:last-child b")).toEqual([kind === "shared" ? "1" : "0"]);
+  expect(compareButton().disabled).toBe(kind === "shared"); // 비교·미러·업데이트는 최종만
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>(".export-tree button")].find(item => item.textContent!.includes("ep001"))!.click());
+  await act(async () => mainSave().click());
+  expect(host.querySelector(".export-modal h3")!.textContent).toBe(`ep001 ${question} 저장하시겠습니까?`);
+  expect(saveFinals).not.toHaveBeenCalled();
+  await answer("예");
+  expect(saveFinals.mock.calls).toEqual([["p1", "ep001", kind]]);
+});
+
+it("있는지 확인하지 못한 파일만 남아도 저장할 수 있고, 확인 창이 떠 있는 동안 저장할 것이 없어지면 '예'가 꺼진다", async () => {
+  const unknown = { ...target("s1", true, null, "shared"), exists: null };
+  status = { render_path: "R:/render", error: null, shared_supported: true, edit_supported: true, history: [], targets: [unknown] };
+  await mount();
+  await pickKind("공유 저장");
+  await act(async () => mainSave().click());
+  expect(host.querySelector(".export-modal h3")!.textContent).toBe("확인하지 못한 파일 1개를 다시 확인해 저장하시겠습니까?");
+  const yes = () => host.querySelector<HTMLButtonElement>(".export-modal button")!;
+  expect(yes().disabled).toBe(false);
+  status = { ...status, targets: [{ ...unknown, exists: true }] };
+  await act(async () => root.render(<ExportView teamSignal={1} />));
+  expect(yes().disabled).toBe(true);
+});
+
+it("저장 종류 목록은 열면 고른 것에 초점이 가고 방향키로 고를 수 있는 것만 돈다", async () => {
+  status = { render_path: "R:/render", error: null, permissions: { manage: false, final: true, edit: true }, shared_supported: true, edit_supported: true, history: [], targets: [target("c1", false, null)] };
+  await mount();
+  await act(async () => kindToggle().click());
+  const press = async (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+  const focused = () => document.activeElement!.textContent;
+  expect(focused()).toBe("편집 → 최종");
+  await press("ArrowDown");
+  expect(focused()).toContain("최종 저장");
+  await press("ArrowDown"); // 공유 저장은 권한이 없어 건너뛴다
+  expect(focused()).toBe("편집 → 최종");
+  await press("End");
+  expect(focused()).toContain("최종 저장");
+});
+
+it("공유를 고르면 비교 결과가 있어도 미러·업데이트를 끄고, 프로젝트를 바꾸면 편집 → 최종으로 돌아온다", async () => {
+  projectList = [{ id: "p1", name: "one" }, { id: "p2", name: "two" }];
+  status = { render_path: "R:/render", error: null, shared_supported: true, edit_supported: true, history: [], targets: [target("c1", false, null)] };
+  saveFinalsCompare.mockResolvedValue({ final_only: true, same: 0, unknown: 0, blocked: [], extra: [], to_add: [{ gen_id: "c1", folder_path: "ep001/c1", filename: "c1.mp4", kind: "final" }] });
+  await mount();
+  await act(async () => compareButton().click());
+  await answer("예");
+  expect([button("미러").disabled, button("업데이트").disabled]).toEqual([false, false]);
+  await pickKind("공유 저장");
+  expect([button("미러").disabled, button("업데이트").disabled]).toEqual([true, true]);
+  expect(mainSave().disabled).toBe(true); // 저장할 공유 파일 없음
+  const select = host.querySelector<HTMLSelectElement>("select.manage-proj-select")!;
+  await act(async () => { select.value = "p2"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(mainSave().textContent).toBe("편집 → 최종");
+});
+
+it.each([
+  ["관리자", { manage: true, final: true, edit: true }, true, [false, false, false]],
+  ["PM", { manage: false, final: true, edit: true }, true, [false, false, true]],
+  ["Creator", { manage: false, final: true, edit: false }, true, [true, false, true]],
+  ["공유 목록을 모르는 서버", { manage: true, final: true, edit: true }, false, [false, false, true]],
+])("권한이 없는 저장 종류는 흐리게 — %s", async (_who, permissions, shared_supported, disabled) => {
+  status = { render_path: "R:/render", error: null, permissions, shared_supported, edit_supported: true, history: [], targets: [target("c1", false, null)] };
+  await mount();
+  await act(async () => kindToggle().click());
+  expect([...host.querySelectorAll<HTMLButtonElement>(".export-kind-menu button")].map(item => item.disabled)).toEqual(disabled);
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  expect(host.querySelector(".export-kind-menu")).toBeNull();
 });
 
 it("옛 허브의 공유 포함 비교 결과로 미러와 업데이트를 켜지 않는다", async () => {
@@ -313,7 +400,7 @@ it("비교를 실행해야 미러·업데이트가 켜지고, 저장하면 다�
     return [css.width, css.flex, css.whiteSpace, css.fontSize, css.fontWeight, css.padding, css.borderWidth, css.gap];
   });
   const before = sizes();
-  expect(before.map(size => size.slice(1, 3))).toEqual(Array(4).fill(["0 0 auto", "nowrap"]));
+  expect(before.map(size => size.slice(1, 3))).toEqual(Array(5).fill(["0 0 auto", "nowrap"]));
   const labels = texts(".export-act button");
   expect(texts(".export-info")).toEqual(["이미 저장된 파일은 건너뜁니다"]);
   expect(button("업데이트").disabled).toBe(true);

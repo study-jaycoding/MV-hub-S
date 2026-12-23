@@ -14,7 +14,7 @@ import { POLICY_EXEMPT_MODELS } from "../../lib/modelPolicyCore";
 import { ALLOWED } from "../../lib/useModels";
 import { UPSCALE_MODELS, upscaleModel } from "../../lib/upscaleModels";
 import { formatCredits } from "../../lib/formatCredits";
-import { CloseIcon, StepIcon } from "../common/ViewIcons";
+import { CloseIcon, PeopleIcon, PersonIcon, StepIcon } from "../common/ViewIcons";
 import { LimitMark } from "./LimitMark";
 import { CreditInput } from "./CreditInput";
 import { useManageEditConflict } from "./useManageEditConflict";
@@ -158,6 +158,7 @@ export function GroupEditor({
                 {([["person", "1인당", "한 사람마다 이만큼"], ["group", "그룹 전체", "모두 합쳐 이만큼"]] as const).map(([mode, label, hint]) => (
                   <label key={mode} className={limitMode === mode ? "on" : ""}>
                     <input type="radio" name="credit-limit-mode" checked={limitMode === mode} onChange={() => setLimitMode(mode)} />
+                    {mode === "group" ? <PeopleIcon /> : <PersonIcon />}
                     <b>{label}</b><small>{hint}</small>
                   </label>
                 ))}

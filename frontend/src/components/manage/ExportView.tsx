@@ -1,7 +1,7 @@
 // 완료 탭 — 완료 작업의 최종본(★)만 렌더 폴더 경로 구조 그대로 물리 저장.
 // 프로젝트를 고르면 그 프로젝트의 렌더 폴더 연결 상태를 확인하고, 버튼으로 저장을 실행한다.
 // 저장은 로컬 전용(이 PC 디스크). 이미 저장된 건 건너뛴다(멱등).
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { MediaPreview } from "../MediaPreview";
 import type { PreviewTarget } from "../../types";
 import { EditFinalDialog } from "./EditFinalDialog";
@@ -18,6 +18,7 @@ import { useModalFocus } from "../../lib/keyGate";
 import { loadJSON, saveJSON } from "../../lib/storage";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
 import { useEscapeClose } from "../../lib/useEscapeClose";
+import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
 import { referenceMediaTypeFromName } from "../../lib/media";
 import { reconcileArrayState, reconcileValueState } from "../../lib/stateReconciliation";
 import {
@@ -32,6 +33,7 @@ import {
 } from "../../lib/manageApi";
 
 type TargetFilter = "all" | SaveFinalsKind | "resolve" | "new" | "saved" | "missing" | "bad";
+type SaveKind = "edit" | SaveFinalsKind; // 저장 단추의 종류 — edit = 편집 → 최종(기본)
 type ExportRow = SaveFinalsTarget & { cut: string; historyPath?: string };
 type ExportOutcome = {
   pid: string;
@@ -48,6 +50,7 @@ const stateClass = { bad: "bad", missing: "gone", saved: "done", new: "new", unk
 const MEDIA_LABEL = { image: "이미지", video: "영상", audio: "소리" } as const;
 // 번호 이름(e020_c0010_share_001)은 저장하는 순간에 정해진다 — 그 전에는 이름이 비어 온다.
 const NAME_PENDING = "저장할 때 정해짐";
+const FINAL_ONLY = "비교·미러·업데이트는 최종 파일만 다룹니다";
 
 // 비교 = 마주 도는 두 화살표 · 미러 = 굵은 오른쪽 화살표 · 업데이트 = 꺾쇠(Jay 지정 2026-09-21).
 const ICON = { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
@@ -70,6 +73,62 @@ const UpdateIcon = () => (
   </svg>
 );
 
+const SAVE_KINDS: { kind: SaveKind; label: string; icon: ReactNode }[] = [
+  { kind: "edit", label: "편집 → 최종", icon: <img src={resolveIcon} alt="" /> },
+  { kind: "final", label: "최종 저장", icon: <span className="export-kind-star" aria-hidden="true">★</span> },
+  { kind: "shared", label: "공유 저장", icon: <span className="export-kind-dot" aria-hidden="true" /> },
+];
+
+/** 저장 단추 + ⌄ 종류 고르기(Jay 2026-12-23 B안) — 고르면 단추만 바뀌고, 저장은 단추를 한 번 더 눌러야 시작한다. */
+function SaveKindButton({ kind, prefix, allowed, disabled, title, onPick, onRun }: {
+  kind: SaveKind; prefix: string; allowed: Record<SaveKind, boolean>; disabled: boolean; title?: string;
+  onPick: (kind: SaveKind) => void; onRun: () => void;
+}) {
+  const tr = useT();
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLSpanElement>(null);
+  const items = () => [...menuRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []];
+  useEffect(() => { // 열면 지금 고른 것(못 고르면 첫 항목)으로 초점
+    if (open) (items().find(item => item.getAttribute("aria-checked") === "true") ?? items()[0])?.focus();
+  }, [open]);
+  const onMenuKey = (event: KeyboardEvent) => {
+    const list = items(), at = list.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === "ArrowDown" ? at + 1 : event.key === "ArrowUp" ? at - 1 : event.key === "Home" ? 0 : event.key === "End" ? -1 : null;
+    if (next === null || !list.length) return;
+    event.preventDefault();
+    list[(next + list.length) % list.length].focus();
+  };
+  const close = () => { setOpen(false); toggleRef.current?.focus(); };
+  useEscapeClose(close, open, true, true); // 메뉴만 닫는다
+  useOutsideMouseDown(wrapRef, () => setOpen(false), open, undefined, true);
+  const { label, icon } = SAVE_KINDS.find(item => item.kind === kind)!;
+  const tone = kind === "shared" ? "" : " export-btn-final";
+  return (
+    <span ref={wrapRef} className="export-split">
+      <button type="button" className={"export-btn export-edit-btn" + tone} disabled={disabled} title={title} onClick={onRun}>
+        {icon}{prefix}{tr(label)}
+      </button>
+      <button ref={toggleRef} type="button" className={"export-btn export-kind-toggle" + tone}
+        disabled={!SAVE_KINDS.some(item => allowed[item.kind])}
+        title={tr("저장 종류 고르기")} aria-label={tr("저장 종류 고르기")} aria-haspopup="menu" aria-expanded={open}
+        onClick={() => setOpen(!open)}>
+        <svg {...ICON} strokeWidth={2.6}><path d="m6 9 6 6 6-6" /></svg>
+      </button>
+      {open && <span ref={menuRef} onKeyDown={onMenuKey} className="export-kind-menu" role="menu" aria-label={tr("저장 종류 고르기")}>
+        {SAVE_KINDS.map(item => (
+          <button key={item.kind} type="button" role="menuitemradio" aria-checked={item.kind === kind} disabled={!allowed[item.kind]}
+            className={"kind-" + item.kind} onClick={() => { close(); onPick(item.kind); }}>
+            {item.icon}<span>{tr(item.label)}</span>
+            {item.kind === kind && <svg {...ICON} strokeWidth={2.6}><path d="M5 12.5 10 17.5 19 7" /></svg>}
+          </button>
+        ))}
+      </span>}
+    </span>
+  );
+}
+
 export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "", accountVerified = true }: {
   reloadSignal?: number; teamSignal?: number; workspaceId?: string; accountVerified?: boolean;
 }) {
@@ -84,6 +143,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   const [expanded, setExpanded] = useState(new Set<string>());
   const [sort, setSort] = useState({ column: 1, direction: 1, explicit: false });
   const [editing, setEditing] = useState(false);
+  const [saveKind, setSaveKind] = useState<SaveKind>("edit"); // 기억하지 않는다 — 프로젝트를 바꾸거나 다시 열면 기본으로
   const [projects, setProjects] = useState<{ pid: string; name: string; workspaceId?: string | null }[]>([]);
   const [pid, setPid] = useState("");
   const pickedWorkspace = useRef(workspaceId);
@@ -105,7 +165,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   const progressRunningRef = useRef(false);
   const [pollTick, setPollTick] = useState(0); // 조회 결과가 '돌고 있음'이면 폴링을 이어간다
   // 확인 창 — 단추 다섯 개 모두 '~하시겠습니까? 예/아니오'를 거친다(Jay 2026-09-21). many = 미러에서 정리가 남는 것보다 많다는 서버의 재확인 요청.
-  const [ask, setAsk] = useState<null | { action: "compare" | "update" | "mirror"; many?: boolean }>(null);
+  const [ask, setAsk] = useState<null | { action: "compare" | "update" | "mirror" | "save"; many?: boolean }>(null);
   // 확인 창(화면을 덮는다)이 떠 있는 동안 초점은 그 안에 — Tab 이 뒤의 저장 단추로 나가 Enter 가 그것을 누르지 않게(lib/keyGate '모달의 초점').
   //  두 확인 창(예/아니오 · 미러)은 한 번에 하나만 뜬다.
   const askRef = useRef<HTMLDivElement>(null);
@@ -198,6 +258,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
     setDisk([]);
     setExpanded(new Set());
     setEditing(false);
+    setSaveKind("edit");
     setProgress(null);
     setErr(null);
     setFilter("all"); // 앞 프로젝트에서 고른 거르기가 남아 새 프로젝트의 표가 비어 보이지 않게
@@ -242,12 +303,21 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   const serverOutdated = !!status?.server_outdated; // 구서버 — 대상 판정 불가(0건과 구별)
   // 종류별 건수 — final=최종(★) · shared=공유 중이지만 최종은 아닌 것(컷 폴더의 shared/ 에 저장된다). 구백엔드는 kind 가 없다(= final).
   const kindOf = (t: { kind?: SaveFinalsKind }) => t.kind ?? "final";
-  const finals = allTargets.filter(item => kindOf(item) === "final");
-  const pending = finals.filter(item => !item.reason && (!item.saved || item.missing)).length;
-  const alreadySaved = finals.filter(item => stateOf(item) === "saved").length;
+  // 저장 수 칸은 고른 종류를 센다. 편집 → 최종과 최종 저장은 둘 다 최종 기준이다.
+  const shared = saveKind === "shared";
+  const fileKind: SaveFinalsKind = shared ? "shared" : "final";
+  const isPending = (item: SaveFinalsTarget) => !item.reason && (!item.saved || !!item.missing);
+  const counted = allTargets.filter(item => kindOf(item) === fileKind);
+  const pending = counted.filter(isPending).length;
+  const alreadySaved = counted.filter(item => stateOf(item) === "saved").length;
+  // 저장 단추가 다루는 폴더 안의 수. 있는지 확인하지 못한 파일은 서버가 저장할 때 다시 보므로 그것만 있어도 누를 수 있다.
+  const inFolder = targets.filter(item => kindOf(item) === fileKind);
+  const folderPending = inFolder.filter(isPending).length;
+  const folderUnknown = inFolder.filter(item => stateOf(item) === "unknown").length;
+  const nothingToSave = !folderPending && !folderUnknown;
   const used = allTargets.filter(item => usage.has(JSON.stringify([pid, item.job_id || item.gen_id])));
   const notFinal = used.filter(item => kindOf(item) !== "final").length;
-  const blocked = finals.filter(item => item.reason);
+  const blocked = counted.filter(item => item.reason);
   // 렌더 폴더 미연결은 위 판에 이미 크게 나온다 — 대상 수백 줄에 같은 글을 되풀이하지 않는다(개별 사유는 그대로 보인다).
   const RENDER_UNLINKED = "렌더 폴더 미연결";
   const commonReason = blocked.length > 0 && blocked.every((t) => t.reason === blocked[0].reason) ? blocked[0].reason : null;
@@ -292,6 +362,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   const canFinal = canExport && !!status.permissions?.final;
   const canEdit = canFinal && !!status?.edit_supported && !!status.permissions?.edit;
   const canSync = canManage || (canExport && !!status.permissions?.edit);
+  const canSave: Record<SaveKind, boolean> = { edit: canEdit, final: canFinal, shared: canManage && status?.shared_supported === true };
   const displayKind = (item: SaveFinalsTarget) =>
     kindOf(item) === "final" ? "final" : usage.has(JSON.stringify([pid, item.job_id || item.gen_id])) ? "resolve" : "shared";
   const resultLabels = { changed: "최종 지정", skipped: "건너뜀", failed: "실패", unknown: "결과 확인 필요", not_run: "실행 안 함", released: "공유로 복귀", stale: "변경되어 유지" };
@@ -459,8 +530,8 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
     }
   };
 
-  const onSave = async (edit?: { results: EditResult[]; session?: string; warning?: string }) => {
-    if (!(edit ? canFinal : canSync)) return;
+  const onSave = async (edit?: { results: EditResult[]; session?: string; warning?: string }, kind?: SaveFinalsKind) => {
+    if (!(edit ? canFinal : kind ? canSave[kind] : canSync)) return;
     const startedPid = pid;
     const current = () => pidRef.current === startedPid && (!edit || editActive.current);
     const summary = { ...outcomeProject, editResults: edit?.results, releaseWarning: edit?.warning };
@@ -478,7 +549,9 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
       if (keys && !edit?.session) throw new Error(tr("허브를 업데이트한 뒤 다시 저장하세요"));
       const r = keys && edit?.session
         ? await manageApi.saveFinals(startedPid, folder || undefined, "final", { keys, edit_session: edit.session })
-        : await manageApi.saveFinals(startedPid, undefined, "update");
+        : kind
+          ? await manageApi.saveFinals(startedPid, folder || undefined, kind)
+          : await manageApi.saveFinals(startedPid, undefined, "update");
       if (current()) {
         setOutcome({ ...summary, result: r });
         loadStatus(startedPid);
@@ -563,8 +636,8 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
               <span className="export-kind-label"><img src={resolveIcon} alt="" />{tr("타임라인에 쓴 것")}</span>
               <b>{used.length}</b><span>{tr("최종 아님")} {notFinal}</span>
             </div>
-            <div className="kind-final">
-              <span className="export-kind-label">★ {tr("최종")}</span>
+            <div className={"kind-" + fileKind}>
+              <span className="export-kind-label">{shared ? <span className="export-kind-dot" aria-hidden="true" /> : "★"} {tr(shared ? "공유" : "최종")}</span>
               <b className={pending ? "new" : "zero"}>{pending}</b>
               <span>{tr("새로 저장")}</span>
               <b className={alreadySaved ? "" : "zero"}>{alreadySaved}</b>
@@ -578,17 +651,20 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
           </div>
 
           <div className="export-act">
-            <button type="button" className="export-btn export-btn-final export-edit-btn" disabled={!canEdit}
-              onClick={() => { setEditing(true); setErr(null); setOutcome(null); }}>
-              <img src={resolveIcon} alt="" />{folderPrefix}{tr("편집 → 최종")}
-            </button>
+            <SaveKindButton kind={saveKind} prefix={folderPrefix} allowed={canSave} onPick={setSaveKind}
+              disabled={!canSave[saveKind] || (saveKind !== "edit" && nothingToSave)}
+              title={canSave[saveKind] && saveKind !== "edit" && nothingToSave ? tr("새로 저장할 파일이 없습니다") : undefined}
+              onRun={() => {
+                if (saveKind !== "edit") return setAsk({ action: "save" });
+                setEditing(true); setErr(null); setOutcome(null);
+              }} />
             <span className="export-act-sep" />
             <button
               type="button"
               className={"export-icon-btn" + (compare ? " on" : "")}
-              disabled={!canSync || comparing}
+              disabled={shared || !canSync || comparing}
               onClick={() => setAsk({ action: "compare" })}
-              title={tr("최종과 렌더 폴더 비교")}
+              title={tr(shared ? FINAL_ONLY : "최종과 렌더 폴더 비교")}
               aria-label={tr("비교")}
               aria-pressed={!!compare}
             >
@@ -597,18 +673,18 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
             <button
               type="button"
               className="export-ghost-btn danger"
-              disabled={!canManage || !compare || compare.to_add.length + compare.extra.length === 0}
+              disabled={shared || !canManage || !compare || compare.to_add.length + compare.extra.length === 0}
               onClick={() => setAsk({ action: "mirror" })}
-              title={tr(compare ? "최종 파일을 저장하고 이전 최종 파일을 옮깁니다" : "비교를 먼저 실행하세요")}
+              title={tr(shared ? FINAL_ONLY : compare ? "최종 파일을 저장하고 이전 최종 파일을 옮깁니다" : "비교를 먼저 실행하세요")}
             >
               <MirrorIcon />{tr("미러")}
             </button>
             <button
               type="button"
               className="export-ghost-btn"
-              disabled={!canSync || !compare || compare.to_add.length === 0}
+              disabled={shared || !canSync || !compare || compare.to_add.length === 0}
               onClick={() => setAsk({ action: "update" })}
-              title={tr(compare ? "없는 최종 파일만 저장합니다" : "비교를 먼저 실행하세요")}
+              title={tr(shared ? FINAL_ONLY : compare ? "없는 최종 파일만 저장합니다" : "비교를 먼저 실행하세요")}
             >
               <UpdateIcon />{tr("업데이트")}
             </button>
@@ -725,24 +801,30 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
               <h3>
                 {ask.action === "compare"
                   ? tr("최종과 렌더 폴더를 비교하시겠습니까?")
-                  : tr("새 최종 파일 {count}개를 저장하시겠습니까?").replace("{count}", String(compare?.to_add.length ?? 0))}
+                  : (ask.action === "save" ? folderPrefix : "") + tr(ask.action === "save" && !folderPending ? "확인하지 못한 파일 {count}개를 다시 확인해 저장하시겠습니까?" : ask.action === "save" && shared ? "공유 파일 {count}개를 저장하시겠습니까?" : "새 최종 파일 {count}개를 저장하시겠습니까?")
+                    .replace("{count}", String(ask.action === "save" ? folderPending || folderUnknown : compare?.to_add.length ?? 0))}
               </h3>
               <p>
                 {ask.action === "compare"
                   ? tr("폴더의 파일은 바꾸지 않고 읽기만 합니다. 파일이 많으면 조금 걸릴 수 있습니다.")
-                  : tr("없는 최종 파일만 저장합니다")}
+                  : tr(ask.action === "save" && shared ? "각 컷 폴더 안 shared 폴더에 저장합니다" : "없는 최종 파일만 저장합니다")}
+                {ask.action === "save" && <>
+                  {folderPending > 0 && folderUnknown > 0 && <><br />{tr("확인하지 못한 파일 {count}개는 저장할 때 다시 확인합니다").replace("{count}", String(folderUnknown))}</>}
+                  <br />{tr("그 사이에 더해진 파일이 있으면 함께 저장합니다")}
+                </>}
               </p>
               {/* 단추 순서 = 예 · 아니오(Jay 2026-09-21) */}
               <div className="export-modal-btns">
                 <button
                   type="button"
                   className="export-ghost-btn strong"
-                  disabled={!canSync}
+                  disabled={!(ask.action === "save" ? canSave[saveKind] && !nothingToSave : canSync)}
                   onClick={() => {
                     const action = ask.action;
                     setAsk(null);
                     if (action === "compare") void onCompare();
                     else if (action === "update") void onSave();
+                    else void onSave(undefined, fileKind);
                   }}
                 >
                   {tr("예")}
@@ -937,7 +1019,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
                 </div>
               </div>
             ) : status && !serverOutdated ? (
-              <div className="export-hint">저장할 최종본이 없습니다.</div>
+              <div className="export-hint">{tr(shared ? "저장할 공유 파일이 없습니다" : "저장할 최종본이 없습니다")}</div>
             ) : null}
           </div>
         </div>

@@ -87,7 +87,7 @@ import {
   validateProjectPlanning,
 } from "../../lib/projectPlanning";
 import { defaultProjectRoles, GLOBAL_ROLE_LABEL, PROJECT_ROLE_LABEL, PROJECT_ROLES, type Member } from "../../types";
-import { ChevronIcon } from "../common/ViewIcons";
+import { ChevronIcon, PeopleIcon, PersonIcon } from "../common/ViewIcons";
 import { GroupEditor } from "./CreditPlanFields";
 import { LimitMark } from "./LimitMark";
 import { PROJECT_STATUS_OPTIONS } from "./ProjectPlanningDialog";
@@ -197,9 +197,10 @@ function GroupChip({ group }: { group: MemberTableGroup | undefined }) {
 }
 
 /** 펼쳐 고르는 알약 — 진짜 select 를 그대로 쓰고 모양만 알약으로(키보드·읽어 주기 유지). */
-function PillSelect({ className = "", style, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+function PillSelect({ className = "", style, icon, ...props }: SelectHTMLAttributes<HTMLSelectElement> & { icon?: ReactNode }) {
   return (
     <span className={`mtable-pick ${className}`} style={style}>
+      {icon}
       <select {...props} />
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
     </span>
@@ -2024,7 +2025,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
               <td className="num">{group.member_count.toLocaleString()}명</td>
               {useSupported ? (
                 <td className="mtable-mode-col">
-                  <PillSelect className={isSharedLimit(group) ? "mtable-use-shared" : ""} aria-label={`${group.name} 한도 방식`} value={group.limit_mode ?? "person"}
+                  <PillSelect className={isSharedLimit(group) ? "mtable-use-shared" : ""} aria-label={`${group.name} 한도 방식`} icon={group.limit_mode === "group" ? <PeopleIcon /> : <PersonIcon />} value={group.limit_mode ?? "person"}
                     title={group.monthly_limit == null ? "한도를 정하면 고를 수 있습니다" : isSharedLimit(group) ? "모두 합쳐 이만큼 씁니다" : "한 사람마다 이만큼 씁니다"}
                     disabled={!canGroup || group.monthly_limit == null || creditBusy || Boolean(groupEditor)}
                     onChange={(event) => saveGroupTerms(group.id, group.monthly_limit, group.limit_period ?? "month", event.target.value as LimitMode)}>

@@ -787,6 +787,22 @@ button.work-cut-more:hover, button.work-cut-more:focus-visible { color: var(--ac
 }
 .export-edit-btn, .export-edit h3 { display: inline-flex; align-items: center; gap: 9px; }
 .export-edit-btn img, .export-edit h3 img { width: 19px; height: 19px; }
+/* 저장 단추 + ⌄ 종류 고르기 */
+.export-split { position: relative; display: inline-flex; max-width: 100%; }
+.export-split > .export-btn { flex: 0 0 auto; white-space: nowrap; }
+.export-split > .export-edit-btn { justify-content: center; min-width: 146px; border-radius: 8px 0 0 8px; }
+.export-split > .export-kind-toggle { display: grid; place-items: center; align-self: stretch; width: 34px; padding: 0; border-left: 1px solid rgba(0,0,0,.35); border-radius: 0 8px 8px 0; }
+.export-kind-toggle svg { width: 15px; height: 15px; }
+.export-kind-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+.export-kind-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 41; display: grid; min-width: 100%; padding: 5px; box-sizing: border-box; border: 1px solid var(--border2); border-radius: 10px; background: #1a1c1f; box-shadow: 0 12px 30px rgba(0,0,0,.5); }
+.export-kind-menu button { display: grid; grid-template-columns: 19px 1fr 15px; align-items: center; gap: 9px; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; white-space: nowrap; cursor: pointer; }
+.export-kind-menu button:hover:not(:disabled) { background: rgba(255,255,255,.06); }
+.export-kind-menu button:disabled { opacity: .4; cursor: not-allowed; }
+.export-kind-menu button > :first-child { justify-self: center; }
+.export-kind-menu img { width: 19px; height: 19px; }
+.export-kind-menu svg { width: 15px; height: 15px; }
+.export-kind-menu .export-kind-star { color: #f5c542; }
+.export-kind-menu .export-kind-dot { color: var(--accent); }
 .export-edit .export-pick-title { color: var(--text); font-weight: 700; margin-top: 6px; }
 .export-transition { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; white-space: nowrap; }
 .export-card > .export-info { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0; height: 76px; box-sizing: border-box; }
@@ -831,6 +847,7 @@ button.work-cut-more:hover, button.work-cut-more:focus-visible { color: var(--ac
 .export-counts .export-kind-label { display: block; margin-bottom: 4px; font-weight: 700; }
 .export-counts .kind-final .export-kind-label { color: #f5c542; }
 .export-counts .kind-final b.new { color: #f5c542; }
+.export-counts .kind-shared .export-kind-label, .export-counts .kind-shared .export-kind-dot, .export-counts .kind-shared b.new { color: var(--accent); }
 .export-counts b.bad { color: #d98a4a; }
 .export-counts b.zero { opacity: .35; }
 /* 최종 저장 = 골드(카드의 최종 테두리와 같은 색) */
@@ -1901,7 +1918,9 @@ button.mtable-chip.off:hover { opacity: 1; border-color: var(--accent); }
 .mtable-quota-line .mtable-boost { flex: none; margin-right: auto; }
 .mtable-use-shared, .mtable-pick.mtable-use-shared { background: rgba(142,197,255,.18); border-color: transparent; color: #8ec5ff; }
 .mtable th.mtable-mode-col, .mtable td.mtable-mode-col { width: 150px; text-align: center; }
-.mtable-mode-col .mtable-pick { width: 104px; }
+.mtable-mode-col .mtable-pick { width: 104px; margin: 0 auto; }
+.mtable .mtable-mode-col .mtable-pick select { padding: 1px 22px 1px 30px !important; text-align: left; text-align-last: left; }
+.mtable-mode-col .mtable-pick svg:first-child { left: 10px; right: auto; width: 14px; height: 14px; margin-top: -7px; stroke-width: 2; }
 /* 한도 숫자 앞 표시 — 한 사람 = 1인당, 두 사람 = 그룹 전체 */
 .limit-mark { display: inline-flex; flex: none; margin-right: 7px; vertical-align: -3px; color: #8b9097; }
 .limit-mark.shared { color: #8ec5ff; }

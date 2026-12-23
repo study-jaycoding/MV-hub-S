@@ -480,11 +480,13 @@ tr.row-dragover td { box-shadow: inset 0 2px 0 0 var(--accent); }
 .credit-modal-field .manage-budget-limit em { padding: 0 11px 0 10px; } /* 글자와 보조 문구 사이 띄움 */
 .credit-modal-field .manage-budget-limit select { color: var(--text); background: transparent; }
 .credit-mode-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.credit-mode-pick label { position: relative; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); cursor: pointer; }
+.credit-mode-pick label { position: relative; display: grid; grid-template-columns: 22px 1fr; column-gap: 10px; align-items: center; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); cursor: pointer; }
 .credit-mode-pick label.on { border-color: var(--accent); background: rgba(var(--accent-rgb),.08); }
 .credit-mode-pick label:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .credit-mode-pick input { position: absolute; opacity: 0; }
-.credit-mode-pick b { display: block; color: var(--text); font-size: 12.5px; }
+.credit-mode-pick svg { grid-row: 1 / 3; width: 22px; height: 22px; }
+.credit-mode-pick .on svg { color: var(--accent); }
+.credit-mode-pick b { color: var(--text); font-size: 12.5px; }
 .credit-mode-pick .on b { color: var(--accent); }
 .credit-mode-pick small { font-size: 11px; }
 .credit-modal-toggle { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font-size: 12.5px; font-weight: 600; cursor: pointer; }
