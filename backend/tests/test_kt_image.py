@@ -195,7 +195,7 @@ def test_the_hub_remembers_the_account_epoch_before_reading_the_body():
 def test_hidden_fields_are_left_alone(image_kt, monkeypatch):
     real_until = kt_window._Tab.until
     monkeypatch.setattr(kt_window._Tab, "until", lambda self, code, seconds, done, *args: real_until(self, code, min(seconds, 1.5), done, *args))
-    for shot, reason in [(36, "값을 받지 않음"), (37, "카드와 다름")]:  # 배경 칸이 숨음, 글 칸이 숨음
+    for shot, reason in [(36, "값을 받지 않음"), (37, "프롬프트 칸을 쓸 수 없음")]:  # 배경 칸이 숨음, 글 칸이 숨음
         with pytest.raises(kt_window.KtFillError, match=reason):
             image_kt.image(shot)
     got = _settled(image_kt, prompt="")

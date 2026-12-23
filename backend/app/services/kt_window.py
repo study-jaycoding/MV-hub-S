@@ -245,17 +245,14 @@ def _drive(tab: _Tab, spec: Spec) -> dict:
 
     options, empty = kt_screens.options(spec), kt_screens.empty(spec)
     if "shown" in empty:
-        now = tab.value("read")
+        now = tab.until("read", 10, lambda got: got["prompt"] != "(못 씀)")  # 잠긴 칸(kt_screens 의 BAD)은 풀릴 때까지
         if now["prompt"] or any(now[key] != value for key, value in empty.items()):
             raise KtFillError("KT 화면에 남은 값이 있음")
     want = {**options, "prompt": one_line_end(spec.prompt), **empty, "picture": "", "url": spec.url}
     _set_all(tab, options)
-    if want["prompt"]:
-        tab.value("pastePrompt", want["prompt"])
-    if not _holds(tab, want):
-        _set_all(tab, options)  # 모델을 바꾼 뒤 늦게 온 옵션 목록이 고른 값을 되돌렸을 수 있다
-        if not _holds(tab, want):
-            raise KtFillError("KT에 들어간 값이 카드와 다름")
+    if want["prompt"] and not tab.until("pastePrompt", 10, bool, want["prompt"]):  # KT 는 읽는 중에 프롬프트를 잠근다
+        raise KtFillError("KT 프롬프트 칸을 쓸 수 없음")
+    _settle(tab, want, options)
     if spec.image is None:
         return want
 
@@ -276,6 +273,15 @@ def _set_all(tab: _Tab, options: dict) -> None:
             raise KtFillError(f"KT 화면이 {value} 값을 받지 않음")
 
 
+def _settle(tab: _Tab, want: dict, options: dict) -> None:
+    """어긋난 칸만 다시 넣고 모두 맞는지 본다. 모델이나 이미지를 받은 KT 가 다른 칸을 늦게 되돌릴 수 있어 두 번까지."""
+    for _ in range(2):
+        _set_all(tab, options)
+        if _holds(tab, want):
+            return
+    raise KtFillError("KT에 들어간 값이 카드와 다름")
+
+
 def _give_image(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
     screen = kt_screens.SCREENS[spec.model]
     name = "mvhub" if screen.name in ("seedance", "nano") else "mvhub-" + hashlib.sha256(spec.image).hexdigest()[:16]
@@ -294,13 +300,8 @@ def _give_image(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
                 raise KtFillError("KT가 이미지를 받지 않음")
             if not tab.value("same", want["picture"]):
                 raise KtFillError("KT에 다른 이미지가 들어가 있음")
-        # KT 의 Seedance 는 이미지를 받으면 '첫 프레임'으로 두고 화면비를 자동으로 되돌린다 — 역할을 고른 뒤 화면비를 다시 넣는다
-        if screen.name != "seedance":
-            _set_all(tab, options)
-        elif not tab.value("set", "role", spec.image_role) or not tab.until("set", 3, bool, "ratio", spec.ratio):
-            raise KtFillError("KT에 들어간 값이 카드와 다름")
-        if not _holds(tab, want):
-            raise KtFillError("KT에 들어간 값이 카드와 다름")
+        # KT 의 Seedance 는 이미지를 받으면 '첫 프레임'으로 두고 화면비를 자동으로 되돌린다 — 역할부터 고른다
+        _settle(tab, want, {"role": spec.image_role, **options} if screen.name == "seedance" else options)
     except KtFillError as error:
         raise KtFillError(f"{error} · 이미지는 KT에 넘어갔을 수 있음") from None
 

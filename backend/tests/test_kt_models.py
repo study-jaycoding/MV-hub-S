@@ -27,13 +27,13 @@ const report = kind => navigator.sendBeacon('/' + kind, JSON.stringify(state));
 const pick = (name, values, by = 'label') => { const ids = values.map(v => v.split('=')[0]); if (!ids.includes(state.values[name])) state.values[name] = ids[0];
   return by === 'aria' ? `<select data-key="${name}" aria-label="${name}">${values.map(v => `<option value="${v.split('=')[0]}">${v.split('=').pop()}</option>`).join('')}</select>` : `<label for="f-${++made}">${name}</label><select id="f-${made}" data-key="${name}">${values.map(v => `<option>${v}</option>`).join('')}</select>`; };
 const seconds = to => Array.from({length: to - 2}, (_, i) => String(i + 3));
-const words = '<div class="resizable-prompt-input" contenteditable style="white-space:pre-wrap" data-prompt-value=""></div>';
+const words = name => `<div class="resizable-prompt-input" contenteditable=true aria-label="${name}" style="white-space:pre-wrap" data-prompt-value=""></div>`;
 const panels = {
   Kling() {
     const model = state.values['Kling 모델'] || KLING[0], preview = model === KLING[2], flash = model === KLING[1];
     const rows = state.files.map(f => `<li><img src="${f.url}"><div><strong>${f.name}</strong><span>${{first_frame: '첫 프레임', reference_image: '참조 이미지'}[f.role]}</span><button type=button>Image 1</button></div></li>`).join('');
     const kind = state.values['생성 방식'];
-    return `<div class="generate-panel kling-panel"><div class=generate-panel-body>${pick('Kling 모델', ['', ...KLING])}${pick('생성 방식', ['auto', 'text', 'image', ...(preview ? [] : ['omni'])])}${words}
+    return `<div class="generate-panel kling-panel"><div class=generate-panel-body>${pick('Kling 모델', ['', ...KLING])}${pick('생성 방식', ['auto', 'text', 'image', ...(preview ? [] : ['omni'])])}${words('Kling 프롬프트')}
       ${kind === 'text' ? '' : pick('추가할 입력 역할', ['first_frame', 'last_frame', ...(kind === 'omni' ? ['reference_image'] : [])])}<input type=file multiple hidden aria-label="Kling 참조 파일" accept=".png,.jpg,.jpeg"><ul class=kling-reference-list>${rows}</ul>
       ${pick('해상도', flash ? ['720p'] : preview ? ['1080p', '480p'] : ['1080p', '720p', '4k'])}${preview || flash ? '' : (mode === '8' ? '<label>다이내믹 레인지<input type=checkbox data-key="다이내믹 레인지"></label>' : pick('다이내믹 레인지', ['hdr', 'sdr']))}${pick('영상 길이 (초)', seconds(preview ? 42 : flash ? 20 : 30))}
       ${preview && kind === 'image' ? '' : pick('화면비', ['16:9', 'adaptive', '9:16'])}${preview ? pick('프롬프트 모드', ['precision', 'director']) : ''}
@@ -49,7 +49,7 @@ const panels = {
   ByteDance() {
     const rows = state.files.map(f => `<div class="nano-reference-row seedream-reference-row"><button type=button class=seedream-reference-preview><img src="${f.url}"></button><button type=button class=seedance-reference-token>【Image 1】</button></div>`).join('');
     return `<div class="generate-panel seedream-panel"><div class=generate-panel-body>${pick('모델', ['dola-seedream-5-5-261028'])}${pick('크기 방식', ['custom', 'tier'])}<div class=ref-images-section><input type=file multiple hidden></div>${rows}
-      ${words}${pick('해상도', ['2K', '1K', '3840x2160'])}${pick('파일 형식', ['jpeg', 'png'])}${pick('프롬프트 최적화', ['standard'])}${pick('배경', ['opaque', 'auto'])}<label><input type=checkbox data-on="AI 워터마크">AI 워터마크</label>${mode === '3' ? '<label><input type=checkbox checked>다른 것</label>' : ''}<button id=go>이미지 생성 큐 추가</button></div></div>`;
+      ${words('프롬프트')}${pick('해상도', ['2K', '1K', '3840x2160'])}${pick('파일 형식', ['jpeg', 'png'])}${pick('프롬프트 최적화', ['standard'])}${pick('배경', ['opaque', 'auto'])}<label><input type=checkbox data-on="AI 워터마크">AI 워터마크</label>${mode === '3' ? '<label><input type=checkbox checked>다른 것</label>' : ''}<button id=go>이미지 생성 큐 추가</button></div></div>`;
   },
 };
 function draw() {
@@ -61,7 +61,7 @@ function draw() {
   prompt.onpaste = e => { e.preventDefault(); state.prompt = e.clipboardData.getData('text/plain'); show(); };
   prompt.oninput = () => { state.prompt = prompt.value; };
   here.querySelector('input[type=file]').onchange = async e => { const f = e.target.files[0], role = state.values['추가할 입력 역할']; state.files.push({name: f.name, size: f.size, url: URL.createObjectURL(f), role}); if (mode === '4') state.files.push(state.files[0]); draw(); };
-  here.querySelectorAll('[data-key]').forEach(el => el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => { state.values[el.dataset.key] = el.value; if (/모델|방식/.test(el.dataset.key)) draw(); }));
+  here.querySelectorAll('[data-key]').forEach(el => el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => { state.values[el.dataset.key] = el.value; if (el.dataset.key === 'fal.ai 모델') state.files = []; if (/모델|방식/.test(el.dataset.key)) draw(); }));
   here.querySelectorAll('[data-on]').forEach(el => el.onclick = () => { state.on[el.dataset.on] = !state.on[el.dataset.on]; state.clicks.push(el.dataset.on); if (mode === '6') report('generate'); });
   here.querySelector('#go').onclick = async () => { report('generate'); await fetch('/api/generation-jobs/rating-status'); fetch('/api/generation-jobs/form', {method: 'POST', body: '{}'}); };
   here.querySelectorAll('li button,.generate-panel-body > button:not(#go)').forEach(b => b.onclick = () => report('generate'));
@@ -195,39 +195,74 @@ def test_seedream_picks_its_tab_size_and_registers(queue):
     assert queue.seen["generate"] == 1
 
 
-# 채운 화면의 칸을 하나씩 못 쓰게 만들어 본다 — 다시 읽기가 알아채고, 그 칸에 쓰지도 않아야 한다. 모든 화면이 같은 기준인지 한 표로 본다
-_LOCKS = r"""(kt => {
-  const want = %s, bad = [], wrong = () => { const got = kt.read(); return Object.keys(want).filter(key => got[key] !== want[key]); };
+# 채운 화면의 칸을 하나씩 어긋나게 해 본다: 종류, 제 이름, 잠김, 유효성. 다시 읽기가 알아채고 그 칸에 쓰지도 않아야 한다.
+# 칸은 화면 식의 도움 없이 가짜 화면의 표시(data-*)로 찾는다. 모든 화면이 같은 기준인지 한 표로 본다
+_BREAK = r"""
   const attr = (name, value) => el => { const old = el.getAttribute(name); el.setAttribute(name, value); return () => old === null ? el.removeAttribute(name) : el.setAttribute(name, old); };
-  const inside = make => el => { const box = make(); el.replaceWith(box); box.append(el); return () => box.replaceWith(el); };
-  const wrap = (tag, name) => inside(() => { const box = document.createElement(tag); box.setAttribute(name, 'true'); return box; });
-  const locks = {disabled: attr('disabled', ''), readonly: attr('readonly', ''), 'aria-disabled': attr('aria-disabled', 'true'), 'aria-readonly': attr('aria-readonly', 'true'), name: attr('aria-label', '다른 값'),
-    type: el => { const old = el.type; el.type = 'text'; return () => { el.type = old; }; }, option: el => { const one = el.selectedOptions[0]; one.disabled = true; return () => { one.disabled = false; }; },
+  const wrap = (tag, name) => el => { const box = document.createElement(tag); box.setAttribute(name, 'true'); el.replaceWith(box); box.append(el); return () => box.replaceWith(el); };
+  const swap = (tag, type) => el => { const other = document.createElement(tag); for (const a of el.attributes) other.setAttribute(a.name, a.value); if (type) other.type = type; other.value = el.value; el.replaceWith(other); return () => other.replaceWith(el); };
+  const locks = {disabled: attr('disabled', ''), readonly: attr('readonly', ''), 'aria-disabled': attr('aria-disabled', 'true'), 'aria-readonly': attr('aria-readonly', 'true'),
     fieldset: wrap('fieldset', 'disabled'), 'aria-disabled 묶음': wrap('div', 'aria-disabled'), inert: wrap('div', 'inert')};
+  const names = {'aria-label': attr('aria-label', '다른 값'), 'aria-labelledby': el => { const text = document.createElement('i'); text.id = 'other-name'; text.textContent = '다른 값'; document.body.append(text); const undo = attr('aria-labelledby', 'other-name')(el); return () => { undo(); text.remove(); }; }};
+"""
+_FIELDS = r"""(kt => {
+  const want = %s, marks = %s, bad = [];""" + _BREAK + r"""
+  const wrong = () => { const got = kt.read(); return Object.keys(want).filter(key => got[key] !== want[key]); };
+  const others = {type: el => el.matches('select') ? swap('input', 'number')(el) : el.matches('textarea') ? swap('input', 'text')(el) : el.matches('[contenteditable]') ? attr('contenteditable', 'false')(el) : attr('type', {number: 'text', checkbox: 'radio', button: 'submit', file: 'text'}[el.type])(el),
+    option: el => { const one = el.selectedOptions[0]; one.disabled = true; return () => { one.disabled = false; }; }, invalid: el => { el.setCustomValidity('x'); return () => el.setCustomValidity(''); }};
+  const fits = (el, name) => name === 'readonly' ? el.matches('input,textarea') : name === 'option' ? el.matches('select') : name === 'invalid' ? !!el.setCustomValidity && !el.matches('button,[type=file]') : !(el.isContentEditable && ['disabled', 'fieldset'].includes(name));
   if (wrong().length) return ['처음부터 다름 ' + wrong()];
-  let seen = 0;
-  for (const el of kt.area().querySelectorAll('select,input[type=number],input[type=checkbox],button[role=switch]')) {
-    const own = el.getAttribute('aria-label') ?? el.labels[0]?.textContent ?? '', unnamed = el.tagName === 'SELECT' && /first_frame|gemini/.test(el.textContent);
-    if (/추가할 입력 역할|참조 작업 유형|^출력 |이미지 수/.test(own)) continue;  // 카드가 값을 정하지 않는 칸
-    seen++;
-    for (const [name, lock] of Object.entries(locks)) {
-      if ((name === 'readonly' && el.tagName !== 'INPUT') || (name === 'type' && el.type !== 'number') || (name === 'option' && el.tagName !== 'SELECT') || (name === 'name' && unnamed)) continue;
+  const here = [...kt.area().querySelectorAll('*')].filter(el => el.type === 'file' || el.checkVisibility());
+  const find = key => key === 'prompt' ? here.find(el => el.matches('[contenteditable],textarea')) : key === 'file' ? here.find(el => el.type === 'file' && !/^PDF/.test(el.ariaLabel)) : key === 'model' && !marks.model && !here.some(el => el.dataset.key === 'model') ? here.find(el => /gemini/.test(el.textContent) && el.matches('select'))
+    : here.find(el => [el.dataset.key, el.dataset.more, el.dataset.on].includes(marks[key] ?? key));
+  for (const key of [...Object.keys(want).filter(key => want[key] !== null && !['url', 'plain', 'picture', 'given', 'ticks', 'shown', 'count', 'width', 'height', 'papers', 'amount'].includes(key)), 'file']) {
+    const first = find(key);
+    if (!first) { bad.push(key + ' 못 찾음'); continue; }
+    for (const [name, change] of Object.entries({...locks, ...names, ...others})) {
+      if (!fits(first, name)) continue;
+      const undo = change(first), el = find(key) ?? first, before = el.value;
       let wrote = 0;
-      const count = () => { wrote++; }, undo = lock(el), keys = wrong();
-      el.addEventListener('change', count, true);
-      for (const key of keys.length ? keys : Object.keys(want).filter(key => want[key] === el.value)) kt.set(key, want[key]);
-      el.removeEventListener('change', count, true);
+      const count = e => { wrote++; e.stopImmediatePropagation(); e.preventDefault(); }, kinds = ['input', 'change', 'click', 'paste'];
+      const seen = wrong().length > 0;
+      kinds.forEach(kind => el.addEventListener(kind, count, true));
+      window.__mvhubFlipped = {};
+      if (key === 'prompt') kt.pastePrompt(want.prompt);
+      else if (key === 'file') { kt.load(btoa('x'), true); kt.give('x.png', 'image/png'); kt.drop(); }
+      else kt.set(key, {on: 'off', off: 'on'}[want[key]] ?? want[key]);
+      kinds.forEach(kind => el.removeEventListener(kind, count, true));
+      const touched = wrote > 0 || el.value !== before;
       undo();
-      if (!keys.length || wrote) bad.push(`${own || el.dataset.key || el.dataset.more} · ${name}${keys.length ? '' : ' · 못 알아챔'}${wrote ? ' · 씀' : ''}`);
-      if (wrong().length) return [...bad, '되돌리지 못함 ' + own + ' ' + name];
+      // 파일 칸을 이름이나 종류로 찾는 화면은 어긋나면 칸이 없다 — 쓰지 않는 것만 본다. 고치려는 값이 지금 범위를 벗어난 것은 쓰기를 막지 않는다
+      if ((!seen && !(key === 'file' && !(name in locks))) || (touched && !(name === 'invalid' && !['on', 'off'].includes(want[key])))) bad.push(`${key} · ${name}${seen ? '' : ' · 못 알아챔'}${touched ? ' · 씀' : ''}`);
+      if (wrong().length) return [...bad, `되돌리지 못함 ${key} ${name} ${wrong()}`];
     }
   }
-  return seen < 5 ? ['칸이 너무 적음'] : bad;
+  for (const el of [...document.querySelectorAll('[role=tab],.veo-subtab')].filter(el => el.checkVisibility()))
+    for (const [name, change] of Object.entries({...locks, ...names})) {
+      if (name === 'readonly' || name === 'aria-readonly') continue;
+      let wrote = 0;
+      const count = e => { wrote++; e.stopImmediatePropagation(); }, undo = change(el);
+      el.addEventListener('click', count, true); kt.press(el); el.removeEventListener('click', count, true);
+      undo();
+      if (wrote) bad.push(`탭 ${el.textContent} · ${name} · 씀`);
+    }
+  return bad;
 })(%s)"""
+_BUTTON = r"""(() => {""" + _BREAK + r"""
+  window.__undo?.();
+  const change = {...locks, ...names}[%s];
+  window.__undo = change?.(document.querySelector('.preserved-workspace:not([hidden]) #go') ?? document.querySelector('#go'));
+})()"""
+_KLING_MARKS = {"model": "Kling 모델", "operation": "생성 방식", "resolution": "해상도", "range": "다이내믹 레인지", "duration": "영상 길이 (초)", "ratio": "화면비", "style": "프롬프트 모드", "watermark": "워터마크 결과도 생성"}
+_MARKS = {
+    "kling-v4": _KLING_MARKS, "kling-v4-5-preview": _KLING_MARKS,
+    FALS + "reference-to-video": {"model": "fal.ai 모델", "resolution": "Resolution", "ratio": "Aspect Ratio", "timing": "Duration 형식", "duration": "Duration"},
+    "dola-seedream-5-5-261028": {"model": "모델", "sizing": "크기 방식", "resolution": "해상도", "format": "파일 형식", "tuning": "프롬프트 최적화", "background": "배경", "watermark": "AI 워터마크"},
+}
 
 
 @pytest.mark.parametrize("model", ["dreamina-seedance-2-5-260628", SD2, "kling-v4", "kling-v4-5-preview", FALS + "reference-to-video", "dola-seedream-5-5-261028", "gemini-nano-banana-3:i2i"])
-def test_every_field_that_cannot_be_used_is_noticed(queue, model):
+def test_every_field_that_does_not_fit_is_noticed_and_left_alone(queue, model):
     from test_kt_fill import PAGE as SEEDANCE
     from test_kt_image import PAGE as NANO
     if model.startswith("dreamina"):
@@ -240,10 +275,36 @@ def test_every_field_that_cannot_be_used_is_noticed(queue, model):
     else:
         first = model == "kling-v4-5-preview"
         spec = kt_window.KtFill(url=_url(), model=model, ratio="adaptive", duration=7, resolution="1080p", prompt="가", image_role="first_frame" if first else "reference_image", image=_png())
-    found = []
-    kt_window.fill(spec, "local", then=lambda tab, want: found.append(tab.run(_LOCKS % (json.dumps(want), tab.page))), extra=("--headless=new",))
-    assert found == [[]]
+    bad = []
+
+    def look(tab, want):
+        bad.extend(tab.run(_FIELDS % (json.dumps(want), json.dumps(_MARKS.get(model, {})), tab.page)))
+        for name in ("disabled", "aria-disabled", "fieldset", "aria-disabled 묶음", "inert", "aria-label", "aria-labelledby"):  # 생성 단추
+            tab.run(_BUTTON % json.dumps(name))
+            if (got := tab.run(kt_submit._press_code(tab, spec, want))) != "button":
+                bad.append(f"생성 단추 · {name} · {got}")
+    kt_window.fill(spec, "local", then=look, extra=("--headless=new",))
+    assert bad == []
     assert queue.seen["generate"] == 0
+
+
+def test_fields_named_like_the_real_kt_are_filled(queue):
+    """실제 KT 기록의 이름 그대로 — 이름표가 안 묶인 Seed·역할·모델, 빈칸이 앞에 붙은 체크 상자, 범위를 벗어난 채 시작하는 길이."""
+    from test_kt_fill import PAGE as SEEDANCE
+    queue.seen["page"] = SEEDANCE.replace("data-more=${key}>${name}</label>", "data-more=${key}> ${name}</label>").replace("<input type=number data-key=duration ", "<input type=number data-key=duration min=4 max=30 step=1 ")
+    assert " min=4 " in queue.seen["page"] and "> ${name}</label>" in queue.seen["page"]
+    queue.fill(queue.spec(resolution="720p"))
+    got = _settled(queue, duration="5")
+    assert (got["duration"], got["seed"], got["role"], got["watermark"], queue.seen["generate"]) == ("5", "", "reference_image", False, 0)
+
+
+def test_locked_prompt_is_waited_for(queue):
+    """KT 는 모델 목록을 읽는 동안 프롬프트를 잠근다 — 풀릴 때까지 기다렸다 넣는다."""
+    show = "  if (prompt.tagName === 'TEXTAREA') prompt.value"
+    queue.seen["page"] = PAGE.replace(show, "  const open = performance.now() > 3000; prompt.contentEditable = open; if (open) prompt.removeAttribute('aria-disabled'); else prompt.setAttribute('aria-disabled', 'true');\n" + show)
+    assert "const open" in queue.seen["page"]
+    queue.fill(_options("kling-v4-flash", {}, resolution="720p"))
+    assert _settled(queue, prompt="노을")["prompt"] == "노을"
 
 
 def test_seedance_registers_with_its_own_button(queue):

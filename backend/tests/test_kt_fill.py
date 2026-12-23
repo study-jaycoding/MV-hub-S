@@ -155,7 +155,7 @@ def test_each_account_has_its_own_window():
 # React 처럼 상태를 따로 두고 주기적으로 화면을 상태로 되돌린다 — 이벤트 없이 값만 바꾸면 사라진다.
 PAGE = """<!doctype html><meta charset=utf-8><title>fake</title><script>window.mode = location.pathname.split('/')[2]</script>
 <div id=tabs></div><div class=seedance-workspace><div id=body></div><button id=go>Seedance 생성 큐 추가</button></div><script>
-const state = {model: 'dreamina-seedance-2-0-260128', ratio: 'adaptive', duration: '-1', resolution: '720p', role: 'first_frame', prompt: '', file: '', stage: 'draft', bitrate: 'standard', tier: 'flex', seed: '7', audio: false, last_frame: true, watermark: true, task: mode === '11' ? 'edit' : 'auto'};
+const state = {model: 'dreamina-seedance-2-0-260128', ratio: 'adaptive', duration: '-1', resolution: '480p', role: 'first_frame', prompt: '', file: '', stage: 'draft', bitrate: 'standard', tier: 'flex', seed: '7', audio: false, last_frame: true, watermark: true, task: mode === '11' ? 'edit' : 'auto'};
 const report = kind => navigator.sendBeacon('/' + kind, JSON.stringify(state));
 go.onclick = () => report('generate');
 const picked = {ByteDance: true, Seedance: mode !== '5', '생성': true};
