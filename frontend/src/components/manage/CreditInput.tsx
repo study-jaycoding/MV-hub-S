@@ -81,7 +81,7 @@ export function CreditInput({ value, onValue, padTitle, decimals = false, onEnte
   const raw = stray ?? value.replace(/,/g, "");
   const type = (next: string) => {
     if (!isRefused(next, decimals)) { setStray(null); onValue(next); return; }
-    if (stray === null) onValue(startRef.current.replace(/,/g, ""));
+    if (stray === null && value !== startRef.current) onValue(startRef.current.replace(/,/g, ""));
     setStray(next);
   };
   const shown = showTyped(raw, decimals);
