@@ -267,12 +267,12 @@ def test_worker_folders_split_each_member_by_project_and_folder(overview):
 
 
 def test_folder_credits_have_no_float_tail_across_members(overview):
-    """폴더 값은 사람별 합을 다시 더한 것 — 작은 값에서도 큰 값에서도 소수 꼬리가 없다."""
+    """폴더 값은 사람별 합을 다시 더한 것 — 환불로 거의 지워져도 소수 꼬리가 없다."""
     data = overview([_fact(i, creator_uid=uid, folder_path="EP01", real_credits=c)
                      for i, (uid, c) in enumerate([("a", 0.1), ("a", 0.2), ("b", 0.3)], 1)]
-                    + [_fact(8, creator_uid="a", folder_path="EP02", real_credits=1048576.01),
-                       _fact(9, creator_uid="b", folder_path="EP02", real_credits=0.12)])
-    assert [r["credits"] for r in data["folder_efficiency"]] == [0.6, 1048576.13]
+                    + [_fact(8, creator_uid="a", folder_path="EP02", real_credits=10.01),
+                       _fact(9, creator_uid="b", folder_path="EP02", real_credits=-10)])
+    assert [r["credits"] for r in data["folder_efficiency"]] == [0.6, 0.01]
 
 
 # ── 권한 ──────────────────────────────────────────────────────────────────

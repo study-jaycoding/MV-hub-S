@@ -895,7 +895,7 @@ def team_overview(
         folders.append({
             "project_id": pid, "project_name": name, "folder_path": path,
             **{key: sum(part[key] for part in parts) for key in ("count", "final_count", "shared_count")},
-            "credits": float(f"{math.fsum(part['credits'] for part in parts):.15g}"),  # 사람별로 나눠 읽은 소수의 꼬리를 큰 값에서도 없앤다
+            "credits": round(math.fsum(part["credits"] for part in parts), 10),  # 사람별로 나눠 읽은 소수의 꼬리를 없앤다
             "models": sorted(models.values(), key=lambda item: item["model"]),
         })
     folders.sort(key=lambda r: (_nulls_first(r["project_name"]), r["folder_path"], _nulls_first(r["project_id"])))
