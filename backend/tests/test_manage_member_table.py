@@ -117,6 +117,23 @@ class MemberTableTests(unittest.TestCase):
         b = {r["email"]: r for r in table_repo.member_table("ws1", with_credit=True)["rows"]}["b@x"]
         self.assertEqual((b["uid"], b["project_editable"], b["project_lock"]), ("u_b", False, "uid_conflict"))
 
+    def test_used_month_is_the_cycle_month_even_for_a_daily_group(self) -> None:
+        plan_repo.save_settings(
+            "ws1", revision=self.revision, note=None,
+            groups=[{"id": "a" * 32, "name": "3rd floor", "monthly_limit": 5000, "limit_period": "day"}],
+            members=[{"email": "b@x", "group_id": "a" * 32}],
+        )
+        start = table_repo.member_table("ws1", with_credit=True)["cycle_start"]
+        manage_db.upsert_facts("b@x", "u_b", [
+            _fact("f1", creator_uid="u_b", real_credits=30), _fact("f2", creator_uid="u_b", est_credits=12.5),
+            _fact("f0", creator_uid="u_b", real_credits=100, created_at=f"{start}T03:00:00+00:00"),
+        ])
+        out = table_repo.member_table("ws1", with_credit=False)  # 크레딧 원문을 못 보는 사람에게도 온다
+        usage = {r["email"]: r for r in out["rows"]}["b@x"]["usage"]
+        self.assertEqual(usage["used_month"], 142.5)
+        if plan_repo.get_settings("ws1")["today"] != start:
+            self.assertEqual(usage["credits"], 42.5)  # 칸의 값은 그대로 그룹 기간(오늘)
+
     def test_project_only_and_hidden_accounts_cannot_be_record_only_targets(self) -> None:
         with db.get_connection() as conn:
             conn.execute("INSERT INTO workspace_console(workspace_id,tier) VALUES('ws1','sub')")

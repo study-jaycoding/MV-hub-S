@@ -3266,15 +3266,16 @@ it.each(["표", "창"])("렌더 폴더 %s 조회 실패는 미설정과 다르�
   expect(mocks.setProjectFolder).not.toHaveBeenCalled();
 });
 
-it.each([["크레딧 권한", true, "340"], ["보기만", false, "기간 섞임"]] as const)("하루 단위 그룹이 있어도 '이번 달 사용'은 이번 달 값이다 — %s", async (_who, withCredit, expected) => {
+it.each([["새 서버", true, "340"], ["구서버", false, "기간 섞임"]] as const)("하루 단위 그룹이 있어도 '이번 달 사용'은 이번 달 값이다 — %s", async (_who, sent, expected) => {
+  const usage = (credits: number, used_month: number) => ({ credits, count: 1, unknown: 0, ...(sent ? { used_month } : {}) });
   const data = table(1, [
-    row("a@x", { group_id: "g1", usage: { credits: 10, count: 1, unknown: 0 } }), // 하루 단위 그룹 — 오늘 쓴 양
-    row("b@x", { group_id: "g2", usage: { credits: 30, count: 1, unknown: 0 } }),
-    row("c@x", { usage: { credits: 10, count: 1, unknown: 0 } }), // 그룹 없음 — 늘 이번 달
+    row("a@x", { group_id: "g1", usage: usage(10, 300) }), // 하루 단위 그룹 — 오늘 10, 이번 달 300
+    row("b@x", { group_id: "g2", usage: usage(30, 30) }),
+    row("c@x", { usage: usage(10, 10) }), // 그룹 없음
   ]);
   data.groups[0] = { ...data.groups[0], limit_period: "day" };
-  data.credit!.groups = [{ ...data.credit!.groups[0], limit_period: "day", used_month: 300 }, { ...data.credit!.groups[1], used_month: 30 }];
-  mocks.memberTable.mockResolvedValue(withCredit ? data : { ...data, credit: null });
+  data.credit!.groups = data.credit!.groups.map((item) => ({ ...item, used_month: 9999 })); // 숨긴 사람까지 든 그룹 합은 쓰지 않는다
+  mocks.memberTable.mockResolvedValue(data);
   await mount();
   expect(summaryOf("그룹 요약")).toContain(`이번 달 사용(충전일 기준)${expected}`);
 });
@@ -3298,6 +3299,45 @@ it("묻는 동안 표가 저절로 새로 읽혀도 '확인'은 그대로 듣는
   await act(async () => { reply(true); }); await settle();
   expect(mocks.removeProjectMember).toHaveBeenCalledWith("p1", "u_a");
   ask.mockRestore();
+});
+
+it.each([["작성자가 바뀜", { uid: "u_other" }], ["프로젝트 칸이 잠김", { project_editable: false }], ["표에서 사라짐", null]] as const)("묻는 동안 %s — 옛 사람의 역할을 빼지 않고 알린다", async (_what, change) => {
+  const before = row("a@x", { projects: { p1: ["creator"] } });
+  mocks.memberTable.mockResolvedValue(table(1, [before]));
+  serverRoles = { "p1|u_a": ["creator"] };
+  let reply!: (answer: boolean) => void;
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(() => new Promise(resolve => { reply = resolve; }));
+  const notice = vi.spyOn(dialogs, "askNotice").mockResolvedValue();
+  await mount();
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>("button.mtable-chip")].find(button => button.textContent === "Creator")!.click(); });
+  mocks.memberTable.mockResolvedValue(table(1, change ? [{ ...before, ...change }] : []));
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  await act(async () => { reply(true); }); await settle();
+  expect(mocks.removeProjectMember).not.toHaveBeenCalled();
+  expect(notice).toHaveBeenCalledOnce();
+  vi.restoreAllMocks();
+});
+
+it.each([["그대로", false], ["다른 서브로 옮겨짐", true]] as const)("서브 상태를 묻는 동안 프로젝트가 %s", async (_what, moved) => {
+  const at = (workspace_id: string) => {
+    const data = table(1, []);
+    data.projects = [{ ...data.projects[0], workspace_id, console_managed: true }];
+    return data;
+  };
+  mocks.memberTable.mockResolvedValue(at("ws1"));
+  mocks.consoleSetStatus.mockResolvedValue({ workspace_id: "ws1", changed: true });
+  let reply!: (answer: boolean) => void;
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(() => new Promise(resolve => { reply = resolve; }));
+  const notice = vi.spyOn(dialogs, "askNotice").mockResolvedValue();
+  await mount(); await openSheet("프로젝트"); await settle();
+  const select = [...host.querySelectorAll<HTMLSelectElement>("tbody select")].find((item) => [...item.options].some((option) => option.value === "inactive"))!;
+  await act(async () => { select.value = "inactive"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  mocks.memberTable.mockResolvedValue(at(moved ? "ws2" : "ws1"));
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  await act(async () => { reply(true); }); await settle();
+  expect(mocks.consoleSetStatus).toHaveBeenCalledTimes(moved ? 0 : 1);
+  expect(notice).toHaveBeenCalledTimes(moved ? 1 : 0);
+  vi.restoreAllMocks();
 });
 
 it("마지막 역할 제거를 두 번 눌러도 한 번 묻고, 답하기 전에 공간이 바뀌면 보내지 않는다", async () => {

@@ -1250,10 +1250,11 @@ function EditTabInner({
     ].join("\n");
     if (!await ask(asked, { confirmLabel: "최종 확정" })) return;
     // 묻는 동안 공유 목록을 다시 받는 일은 흔하다 — 확정할 생성물이 그대로면 진행하고, 달라졌으면 다시 묻게 한다
-    const ids = (value: typeof plan | null) => value?.gens.map((item) => item.id).sort().join("\n");
-    if (ids(planFinalRef.current()) !== ids(plan)) return void askNotice(CONFIRM_STALE);
+    const now = planFinalRef.current();
+    const ids = (gens: Generation[]) => gens.map((item) => item.id).sort().join("\n");
+    if (!now || ids(now.targets) !== ids(plan.targets)) return void askNotice(CONFIRM_STALE);
     setFinalBusy(true);
-    void Promise.resolve(review.apply(plan.gens, "final")).finally(() => setFinalBusy(false));
+    void Promise.resolve(review.apply(now.gens, "final")).finally(() => setFinalBusy(false));
   };
 
   const fit = useCallback(() => {

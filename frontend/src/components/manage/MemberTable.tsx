@@ -1,4 +1,5 @@
-import { useConfirmTarget, useScopedConfirm } from "../../lib/useScopedConfirm";
+import { askNotice } from "../../lib/askConfirm";
+import { CONFIRM_STALE, useConfirmTarget, useScopedConfirm } from "../../lib/useScopedConfirm";
 import { DateField } from "./DateField";
 import { UsageBasis } from "../common/UsageBasis";
 import { CreditInput } from "./CreditInput";
@@ -488,6 +489,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     setReceiptDrafts((old) => Object.fromEntries(Object.entries(old).filter(([key]) => keys.has(key))));
   }, [workspaceId]);
   const receiptScope = useRef("");
+  // 묻는 동안 표를 다시 읽으면 옛 렌더의 것은 스스로 멈춘다 — 답한 뒤엔 지금 것을 부른다(판 번호·내역은 서버가 견준다)
+  const decideReceiptRef = useRef<(body: ReceiptSaveBody) => void>(() => {});
   useEffect(() => {
     receiptScope.current = workspaceId;
     refreshReceipts();
@@ -521,6 +524,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   useEffect(() => () => { manageConnection.editing = false; }, []);
   const dataRef = useRef(data);
   dataRef.current = data;
+  const subTablesRef = useRef(subTables);
+  subTablesRef.current = subTables;
   const ownCreditRef = useRef<CreditPlanSettings | null>(null);
   const creditRef = useRef<CreditPlanSettings | null>(null); // 그룹 저장에 쓰는 최신 원문(revision 포함)
   const requestRef = useRef(0);
@@ -799,7 +804,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   };
   // 표가 지금 고른 워크스페이스의 것일 때만 고친다 — 전환 직후 이전 표로 새 워크스페이스에 저장하는 일을 막는다(코덱스 P0).
   // 표를 읽을 때마다 새로 서는 값(data·subTables·receipt*)은 넣지 않는다 — 30초마다 저절로 읽혀 '확인'이 버려진다. 묻는 동안 남이 바꾼 것은
-  //  저장할 때 판 번호(409)·역할 재확인·충전 내역 대조가 막고 알린다.
+  //  저장할 때 판 번호(409)·역할 재확인·충전 내역 대조가 막고 알린다. 그것으로 못 막는 둘(역할을 뺄 사람·서브의 프로젝트)은 답을 받은 뒤 지금 표와 견준다.
   const ask = useScopedConfirm(workspaceId, currentIdentity, connected, sheet, rolesLocked, creditBusy, groupEditor, topup, statusBusy);
   const inScope = (data?.workspace_id ?? "") === workspaceId;
   // planning 은 이 화면보다 늦게 추가됐다. 권한만 구형 응답과 호환하고, 원문이 없으면 기본값으로 덮지 않게 잠근다.
@@ -1237,6 +1242,17 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     if (subsReadingRef.current) setNotice({ tone: "bad", text: "메인과 서브를 모두 새로 읽기 전이라 보내지 않았습니다. 잠시 뒤 다시 눌러 주세요." });
     return subsReadingRef.current;
   };
+  /** 묻는 동안 표가 다시 읽혔을 수 있다 — 지금 표에서도 같은 계정이 같은 작성자이고 이 프로젝트를 고칠 수 있는가 */
+  const roleTargetStands = (row: MemberTableRow, projectId: string) => {
+    const now = dataRef.current;
+    const project = now?.projects.find((item) => item.id === projectId);
+    if (!now || !project) return false;
+    const home = now.console_subs ? subTablesRef.current?.find((sub) => sub.id === project.workspace_id) : undefined;
+    if (home && !home.table) return false; // 그 서브를 못 읽어 견줄 수 없다
+    const same = (item: MemberTableRow) => item.email === row.email;
+    const latest = home?.table?.rows.find(same) ?? now.rows.find(same);
+    return Boolean(latest && latest.uid === row.uid && latest.project_editable);
+  };
   const toggleRole = async (row: MemberTableRow, project: { id: string; name: string }, role: string) => {
     const uid = row.uid;
     if (!data || !inScope || !uid || rolesLocked || subsReading()) return;
@@ -1244,7 +1260,11 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const current = base ?? [];
     const roles = current.includes(role) ? current.filter((item) => item !== role) : [...current, role];
     // 마지막 역할을 빼면 프로젝트에서 제거 — 제거 기록이 남아 워크스페이스 자동 편입이 되살리지 못한다.
-    if (!roles.length && !await ask(`${row.name} 님을 '${project.name}' 에서 뺄까요?\n자동 편입으로는 다시 들어오지 않습니다(역할을 다시 주면 돌아옵니다).`, { confirmLabel: "빼기" })) return;
+    if (!roles.length) {
+      if (!await ask(`${row.name} 님을 '${project.name}' 에서 뺄까요?\n자동 편입으로는 다시 들어오지 않습니다(역할을 다시 주면 돌아옵니다).`, { confirmLabel: "빼기" })) return;
+      if (subsReading()) return;
+      if (!roleTargetStands(row, project.id)) return void askNotice(CONFIRM_STALE);
+    }
     saveRoles(uid, project, row.name, base, roles);
   };
   /** 이 프로젝트에 추가할 수 있는 계정 — 그 프로젝트가 속한 표의 줄(없으면 메인 줄)과 작성자가 맞고, 참여 중도 확인 안 됨도 아닌 계정.
@@ -1421,9 +1441,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     if (!data || !inScope || !workspaceId || statusBusy) return;
     // 메인을 고르면 여러 서브가 섞인다 — 그 줄의 서브에만 적용(구서버는 workspace_id 가 없어 고른 워크스페이스)
     const subId = target.workspace_id ?? workspaceId;
-    const projects = data.projects.filter((project) => project.console_managed && (project.workspace_id ?? workspaceId) === subId);
+    const projectsOf = (source: MemberTableData) => source.projects.filter((project) => project.console_managed && (project.workspace_id ?? workspaceId) === subId);
+    const keyOf = (list: MemberTableData["projects"]) => list.map((project) => `${project.id}:${Boolean(project.archived)}`).sort().join("\n");
+    const projects = projectsOf(data);
     const name = target.workspace_name ?? projects.find((project) => project.console_limit)?.console_limit?.workspace_name ?? data.console_limit?.workspace_name ?? "이 워크스페이스";
     if (!await ask(`'${name}' 서브 전체(프로젝트 ${projects.length}개)의 상태를 '${CONSOLE_STATUS_LABEL[status]}'(으)로 바꿀까요?\n서브스페이스와 같게 바로 적용됩니다${status === "done" ? " — 완료하면 프로젝트를 보관합니다" : ""}.`, { confirmLabel: "바꾸기" })) return;
+    // 그사이 다른 서브로 옮긴 프로젝트까지 보관하지 않는다 — 보관 API 는 소속을 보지 않는다
+    if (!dataRef.current || keyOf(projectsOf(dataRef.current)) !== keyOf(projects)) return void askNotice(CONFIRM_STALE);
     setStatusBusy(true);
     save(async () => {
       try {
@@ -1711,7 +1735,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const receiptLocked = busy || creditBusy || !connected || readStale || !ledger || data.credit !== receiptSettings;
   const decideReceipt = (body: ReceiptSaveBody) => {
     const source = data.credit;
-    if (receiptLocked || !source) return;
+    if (receiptLocked || !source) return setNotice({ tone: "bad", text: CONFIRM_STALE }); // 잠긴 동안 단추는 눌리지 않는다 — 묻는 사이 잠긴 때다
     const from = readIdentityRef.current;
     setCreditBusy(true);
     setCreditError("");
@@ -1738,6 +1762,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       }
     });
   };
+  decideReceiptRef.current = decideReceipt;
   /** 고른 용도로 지금 저장하면 무엇이 달라지는지 한 줄 */
   const topupPreview = (draft: DraftTopup, automatic = false) => {
     const settings = automatic ? receiptSettings : data.credit;
@@ -1894,7 +1919,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
             <button type="button" className="mtable-add" disabled={receiptLocked || !valid || !!changed || (!draft.regular && !use)} onClick={confirm}>확인</button>
             <button type="button" className="mtable-cancel" disabled={receiptLocked} onClick={async () => {
               if (await ask(`${item.day} 크레딧 ${credits(item.credits)}을 기록에서 제외할까요?`, { confirmLabel: "제외" }))
-                decideReceipt({ action: "dismiss", ...found, id: draft.id || edit({}) });
+                decideReceiptRef.current({ action: "dismiss", ...found, id: draft.id || edit({}) });
             }}>제외</button>
           </div>
         </td>
@@ -1911,10 +1936,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     ?? data.credit?.groups.find((item) => item.id === group.id)?.used_period ?? data.credit?.groups.find((item) => item.id === group.id)?.used_month ?? null;
   // 그룹 몫 합계(∞ 그룹 제외) — 구서버(quota_total 없음)면 null(—)
   const quotaTotal = data.groups.reduce<number | null>((sum, group) => (group.quota_total == null ? sum : (sum ?? 0) + group.quota_total), null);
-  // 사람별 사용은 그 그룹의 기간(월·주·일)으로 센 값이다 — 월이 아닌 그룹이 있으면 그룹별 이번 달 값에 그룹 없는 사람(늘 월)을 더한다
-  const usedOf = (rows: MemberTableRow[]) => rows.reduce((sum, row) => sum + (row.usage?.credits ?? 0), 0);
-  const groupUsedTotal = data.groups.every((group) => (group.limit_period ?? "month") === "month") ? usedOf(data.rows)
-    : data.credit ? data.credit.groups.reduce((sum, group) => sum + group.used_month, 0) + usedOf(data.rows.filter((row) => !row.group_id)) : null;
+  // 표에 보이는 사람의 이번 달 사용을 더한다. 구서버는 그룹 기간의 값만 주므로 월이 아닌 그룹이 있으면 합치지 않는다
+  const allMonthly = data.groups.every((group) => (group.limit_period ?? "month") === "month");
+  const groupUsedTotal = data.rows.reduce<number | null>((sum, { usage }) => {
+    const used = usage ? usage.used_month ?? (allMonthly ? usage.credits : null) : 0;
+    return sum === null || used === null ? null : sum + used;
+  }, 0);
   // 남음 합계는 기간이 같은 그룹끼리만 뜻이 있다 — 월·주·일이 섞이면 합치지 않는다(§15 리뷰)
   const limitedGroups = data.groups.filter((group) => group.remaining != null);
   const remainingPeriods = new Set(limitedGroups.map((group) => group.limit_period ?? "month"));
@@ -2896,7 +2923,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                       <button type="button" className="mtable-cancel mtable-delete" aria-label={`${item.day} 정기 기록 삭제`} disabled={receiptLocked}
                         onClick={async () => {
                           if (await ask(`${item.day} 정기 크레딧 ${credits(item.credits)} 기록을 삭제할까요?`, { confirmLabel: "삭제", danger: true }))
-                            decideReceipt({ action: "delete", revision: data.credit!.plan.revision, id: item.id });
+                            decideReceiptRef.current({ action: "delete", revision: data.credit!.plan.revision, id: item.id });
                         }}>삭제</button>
                     </div></td>
                   </tr>

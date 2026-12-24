@@ -72,6 +72,9 @@ export const creditsUnsaved = (): boolean => holders.has("member-credit");
 export const confirmLeaveCredits = async (ask: Ask = askConfirm): Promise<boolean> =>
   !creditsUnsaved() || canLeave("관리 표에 저장하지 않은 크레딧 입력이 있습니다. 나가면 그 입력은 사라집니다. 나갈까요?", ask);
 
+/** 묻기 전에 받아 두고 답한 뒤 견준다 — 달라졌으면 묻는 동안 저장하지 못한 것이 더 생긴 것이다 */
+export const unsavedMark = (): number => changes;
+
 /** 저장하지 못한 것이 있을 때 확인 창의 글 뒤에 붙이는 한 줄(없으면 빈 문자열) — 새로고침으로 끝나는 작업을 **시작하기 전에** 알린다. */
 export const unsavedNote = (): string =>
   unloadHeld() ? `\n\n${unsavedPlaces()}에 저장하지 못한 변경이 있습니다 — 이 작업이 끝나면 화면이 새로고침되어 그 변경은 사라집니다.` : "";

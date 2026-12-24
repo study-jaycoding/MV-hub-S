@@ -21,7 +21,8 @@ export interface MemberTableRow {
   hf_plan: string | null;
   group_id: string | null;
   projects: Record<string, string[]>; // pid → 프로젝트 역할
-  usage: (UsageBasis & { credits: number; count: number; unknown: number }) | null;
+  // credits = 그 그룹의 기간(월·주·일) · used_month = 늘 이번 달(구서버는 없음)
+  usage: (UsageBasis & { credits: number; count: number; unknown: number; used_month?: number }) | null;
 }
 
 export interface MemberTableGroup {

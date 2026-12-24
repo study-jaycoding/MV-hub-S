@@ -152,6 +152,18 @@ it("정기 충전 — 용도 없이 확인, 합계·한도 유지, 정기 기록
   expect(remove.isConnected).toBe(false);
 });
 
+it("묻는 동안 표가 같은 내용으로 다시 읽혀도 '제외'는 그대로 듣는다", async () => {
+  let reply!: (accepted: boolean) => void;
+  vi.mocked(dialogs.askConfirm).mockImplementation(() => new Promise((resolve) => { reply = resolve; }));
+  await open();
+  await click(button("제외"));
+  credit = settings(); // 내용은 같고 객체만 새것
+  await reload();
+  request.mockResolvedValueOnce(saved());
+  await act(async () => reply(true));
+  expect(body()).toEqual({ action: "dismiss", revision: 7, id: expect.any(String), start_ms: found.start_ms, end_ms: found.end_ms, found_credits: 20000 });
+});
+
 it("잔액을 못 읽은 긴 구간 — 양쪽 한국 날짜와 대략을 표시, 제외 취소 및 원래 구간 전송", async () => {
   const end_ms = Date.parse("2026-12-18T17:00Z");
   credit.receipts!.pending = [{ ...found, approx: true, end_ms, day: "2026-12-19" }];

@@ -595,6 +595,8 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=(), include_rec
         period = _group_period(group) if group else "month"
         personal = range_usage(usage, workspace_id, {email}, period_start(today, period, anchor), period_end(today, period, anchor))
         used, unknown = personal['used'], personal['unknown_count']
+        month = personal if period == "month" else range_usage(
+            usage, workspace_id, {email}, period_start(today, "month", anchor), period_end(today, "month", anchor))
         base, boost, effective, source, remaining = _effective_quota(
             email, group, members.get(gid, set()), quotas, boosts, summaries.get(gid), used)
         return {
@@ -615,7 +617,8 @@ def _get_settings(conn, workspace_id: str, *, extra_usage_emails=(), include_rec
             "used_period": _shown(used),
             "usage": {**usage_metadata(personal), "credits": _shown(used), "count": personal['generation_count'],
                       "unknown": unknown, "used_estimated": _shown(personal['used_estimated']),
-                      "estimated_count": personal['estimated_count']},
+                      "estimated_count": personal['estimated_count'],
+                      "used_month": _shown(month['used'])},  # 그룹 기간과 상관없이 늘 이번 달 — 표 요약의 '이번 달 사용'
             "unknown_period": unknown,
             "remaining": None if remaining is None else _shown(remaining),
         }

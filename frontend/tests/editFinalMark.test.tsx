@@ -296,6 +296,18 @@ it("'타임라인 최종 확정' — 묻는 동안 공유 목록을 다시 받�
   await act(async () => reply(true));
   expect(applied).toHaveLength(1);
   expect(notice).toHaveBeenCalledOnce();
+
+  world.gens = [gen("a", "c1"), gen("f", "c1", { is_final: true })];
+  seed([{ cut: "c1", gen: "a", track: 1 }, { cut: "c1", gen: "f", track: 2 }]);
+  act(() => root.unmount());
+  root = createRoot(host);
+  mount();
+  await ask();
+  world.gens = [gen("a", "c1", { is_final: true }), gen("f", "c1")]; // 카드는 같은데 확정할 쪽이 뒤바뀌었다
+  mount();
+  await act(async () => reply(true));
+  expect(applied).toHaveLength(1);
+  expect(notice).toHaveBeenCalledTimes(2);
 });
 
 it("'타임라인 최종 확정' — 올릴 것이 없거나(전부 최종) 공유 목록을 다시 받는 중이면 흐리다", () => {
