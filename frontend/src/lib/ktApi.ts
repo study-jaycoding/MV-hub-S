@@ -129,6 +129,7 @@ export async function submitKt(inputs: KtInputs, picture: Blob[] | undefined, ag
       if (!res.ok) await throwHttpError(res, SUBMIT_URL);
       const attempt = await res.json() as KtAttempt;
       if (account === getAccountNamespace() && link && attempt.id) {
+        if (!attempt.existing) fresh.add(attempt.id);
         rememberKtAttempt(link, attempt);
         if (attempt.state === "done" && !attempt.gen_ids) {
           const result = await refreshKtAttempt(link.scene_id, link.card_id, attempt.id);
@@ -182,15 +183,17 @@ export function subscribeKtAttempts(fn: () => void) {
   return () => { resultListeners.delete(fn); };
 }
 export const ktAttempts = (scene: string, card: string) => results.get(JSON.stringify([scene, card]));
+// 이 화면에서 새로 접수했거나 도는 것을 본 요청 — 이것만 끝나면 '방금 끝남'이다. 나머지(restored)는 앱이 닫힌 사이 끝난 것이다(완료를 알리지 않는다)
+const fresh = new Set<string>();
+const sawRunning = (item: KtAttempt) => { if (item.id && item.state === "accepted" && !item.unasked) fresh.add(item.id); };
 function rememberKtAttempt(link: AttemptLink, attempt: KtAttempt) {
   const key = JSON.stringify([link.scene_id, link.card_id]);
   const before = results.get(key) ?? [];
-  results.set(key, [...before.filter(item => item.id !== attempt.id), attempt]);
+  // 늦게 온 접수 응답이 이미 받은 완료를 되돌리지 않게
+  if (attempt.state === "accepted" && before.some(item => item.id === attempt.id && item.state === "done")) return;
+  results.set(key, [...before.filter(item => item.id !== attempt.id), { ...attempt, restored: !attempt.id || !fresh.has(attempt.id) }]);
   resultListeners.forEach(fn => fn());
 }
-// 이 화면이 도는 것을 본 요청. 본 뒤에 끝나면 방금 끝난 것이고, 못 본 채 끝나 있으면 앱이 닫힌 사이 끝난 것이다(완료를 알리지 않는다)
-const running = new Set<string>();
-const sawRunning = (item: KtAttempt) => { if (item.id && item.state === "accepted" && !item.unasked) running.add(item.id); };
 let context = 0;
 let assigning = false;
 subscribeAccountContext(() => {
@@ -198,7 +201,7 @@ subscribeAccountContext(() => {
   assigning = false;
   results.clear();
   checks.clear();
-  running.clear();
+  fresh.clear();
   resultListeners.forEach(fn => fn());
 });
 // 복원 목록을 먼저 전부 알리고 담기는 기존 단건 조회(서버의 계정·DB 재검사)로 한 건씩 잇는다.
@@ -233,7 +236,7 @@ export async function resumeKtAttempts() {
   if (start !== context || account !== getAccountNamespace() || !Array.isArray(answer?.attempts)) return;
   for (const attempt of answer.attempts) {
     sawRunning(attempt);
-    rememberKtAttempt(attempt, { ...attempt, restored: !attempt.id || !running.has(attempt.id) });
+    rememberKtAttempt(attempt, attempt);
   }
   void followAssignments();
   return !answer.retry;
@@ -280,9 +283,6 @@ export async function refreshKtAttempt(scene_id: string, card_id: string, id: st
   const attempt = await pending;
   if (start !== context || account !== getAccountNamespace()) return null;
   if (attempt?.state === "accepted") sawRunning(attempt);
-  else if (attempt) {
-    const previous = ktAttempts(scene_id, card_id)?.find(item => item.id === id);
-    rememberKtAttempt({ scene_id, card_id }, previous?.restored && !running.has(id) ? { ...attempt, restored: true } : attempt);
-  }
+  else if (attempt) rememberKtAttempt({ scene_id, card_id }, attempt);
   return attempt;
 }

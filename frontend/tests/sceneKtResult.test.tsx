@@ -499,8 +499,25 @@ it("목록이 KT 에 못 물은 접수는 첫 답이 끝남이면 복원이고, 
   await resumeKtAttempts(); // 늦게 온 목록이 못 물었다고 해도 이미 도는 것을 봤다
   await refreshKtAttempt("unasked", "awake", "awake");
   expect(ktAttempts("unasked", "slept")?.[0]).toMatchObject({ state: "done", restored: true });
-  expect(ktAttempts("unasked", "awake")?.[0].state).toBe("done");
-  expect(ktAttempts("unasked", "awake")?.[0].restored).toBeUndefined();
+  expect(ktAttempts("unasked", "awake")?.[0]).toMatchObject({ state: "done", restored: false });
+});
+
+it.each([[false, false], [true, true]])("접수 응답이 앞 기록이면(existing=%s) 첫 답이 끝남일 때 복원이고, 새 접수는 목록이 먼저 끝남을 알려도 새 완료다", async (existing, restored) => {
+  const { submitKt, resumeKtAttempts, refreshKtAttempt, ktAttempts } = await import("../src/lib/ktApi");
+  setHubFeatures(["kt_result_v1", "kt_options_v1", "kt_submit_v1"]);
+  const inputs = { ...resolveKtInputs({ ...result, id: "next" }, new Map([[result.id, result]]), [edge], undefined, data), media: [], issues: [], setIssue: undefined };
+  const link = { scene_id: "submit" + existing, card_id: "k" };
+  const id = "sent" + existing, done = { id, state: "done", gen_ids: [id] };
+  const sent = Response.json({ id, state: "accepted", existing });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(sent.clone())
+    .mockResolvedValueOnce(Response.json(existing ? done : [{ ...link, ...done }])).mockResolvedValueOnce(sent));
+  const send = () => submitKt(inputs, undefined, undefined, { ...link, workspace: { scope: "personal" } as never });
+  await send();
+  if (existing) await refreshKtAttempt(link.scene_id, link.card_id, id);
+  else await resumeKtAttempts();
+  expect(ktAttempts(link.scene_id, link.card_id)).toMatchObject([{ state: "done", gen_ids: [id], restored }]);
+  await send(); // 늦게 온 접수 응답은 받은 완료를 되돌리지 않는다
+  expect(ktAttempts(link.scene_id, link.card_id)).toMatchObject([{ state: "done", gen_ids: [id] }]);
 });
 
 it("복원 목록은 담기를 미루고 완료 결과를 먼저 붙인 뒤 한 건씩 확인한다", async () => {
