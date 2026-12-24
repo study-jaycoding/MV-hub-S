@@ -1,0 +1,30 @@
+/* 도구 줄의 고르기 목록 — 창마다 다르던 높이·글자·테두리를 한 모양으로(Jay 2026-12-24 전체 점검).
+   사용량 화면(.uv-tools)·표 안의 알약(.mtable-pick)·캔버스 카드·MV Side·입력 창은 일부러 다르다. 너비는 자리마다 정한다. */
+.mtable-filterbar select,
+.bl-tools select,
+.my-usage-window .my-usage-tools select,
+.export-target .manage-proj-select,
+.admin-schedule-select,
+.settings-select,
+.wc-hf-pair select,
+.login-server select {
+  appearance: none; box-sizing: border-box; height: 30px; padding: 0 28px 0 11px;
+  border: 1px solid var(--border2); border-radius: 8px; color: var(--text); color-scheme: dark; cursor: pointer;
+  background: #17191b url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%238b909c' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E") no-repeat right 9px center / 12px;
+  font-family: inherit; font-size: 12px; font-weight: 600; text-overflow: ellipsis;
+}
+.mtable-filterbar select:focus-visible,
+.bl-tools select:focus-visible,
+.my-usage-window .my-usage-tools select:focus-visible,
+.export-target .manage-proj-select:focus-visible,
+.admin-schedule-select:focus-visible,
+.settings-select:focus-visible,
+.wc-hf-pair select:focus-visible,
+.login-server select:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.mtable-filterbar select:disabled,
+.bl-tools select:disabled,
+.export-target .manage-proj-select:disabled,
+.admin-schedule-select:disabled,
+.settings-select:disabled,
+.wc-hf-pair select:disabled,
+.login-server select:disabled { opacity: .55; cursor: default; }
