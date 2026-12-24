@@ -14,15 +14,17 @@ import logging
 import os
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional, Union
+from typing import BinaryIO, Callable, Optional, Union
 
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
+from .upload_limits import copy_stream_limited
 from . import clean_feed_window, kt_screens
 
 log = logging.getLogger(__name__)
@@ -60,6 +62,14 @@ def busy() -> bool:
 
 
 @dataclass(frozen=True)
+class Media:
+    kind: str
+    ext: str
+    sha256: str
+    file: BinaryIO
+
+
+@dataclass(frozen=True)
 class KtFill:
     url: str
     model: str
@@ -71,6 +81,7 @@ class KtFill:
     image: Optional[bytes] = None
     image_ext: str = "png"
     extras: dict[str, str] = field(default_factory=dict)  # 기본값이 아닌 추가 옵션만(kt_screens.EXTRAS)
+    media: tuple[Media, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -85,6 +96,7 @@ class KtImageFill:
     image: Optional[bytes] = None
     image_ext: str = "png"
     extras: dict[str, str] = field(default_factory=dict)  # 기본값이 아닌 추가 옵션만(kt_screens.EXTRAS)
+    media: tuple[Media, ...] = ()
 
 
 Spec = Union[KtFill, KtImageFill]
@@ -257,15 +269,27 @@ def _drive(tab: _Tab, spec: Spec) -> dict:
             raise KtFillError("KT 화면에 남은 값이 있음")
     want = {**options, "prompt": one_line_end(spec.prompt), **empty, "picture": "", "url": spec.url}
     _set_all(tab, options)
+    if spec.media:
+        tab.page = kt_screens.media_page(kt_screens.SCREENS[spec.model])
+        want["media"] = tab.value("read")["media"]
+        rows, error, _ = json.loads(want["media"])
+        if rows or error:
+            raise KtFillError("KT 화면에 남은 값이 있음")
     if want["prompt"] and not tab.until("pastePrompt", 10, bool, want["prompt"]):  # KT 는 읽는 중에 프롬프트를 잠근다
         raise KtFillError("KT 프롬프트 칸을 쓸 수 없음")
     _settle(tab, want, options)
-    if spec.image is None:
+    if spec.image is None and not spec.media:
         return want
 
     # 다른 칸이 모두 맞은 뒤에만, 지금 그 샷 화면의 파일 칸에 넘긴다
     try:
-        _give_image(tab, spec, want, options)
+        if spec.media:
+            try:
+                _give_media(tab, spec, want, options)
+            except KtFillError as error:
+                raise KtFillError(f"{error} · KT에 일부 파일이 남을 수 있음") from None
+        else:
+            _give_image(tab, spec, want, options)
     finally:
         try:
             tab.value("drop")
@@ -287,6 +311,86 @@ def _settle(tab: _Tab, want: dict, options: dict) -> None:
         if _holds(tab, want):
             return
     raise KtFillError("KT에 들어간 값이 카드와 다름")
+
+
+def _copy_media(tab: _Tab, spec: Spec, names: list[str]) -> None:
+    screen = kt_screens.SCREENS[spec.model]
+    with tempfile.TemporaryDirectory(prefix="mvhub-kt-") as folder:
+        paths = []
+        for item, name in zip(spec.media, names):
+            path = Path(folder) / name
+            item.file.seek(0)
+            with path.open("xb") as out:
+                copy_stream_limited(item.file, out, max_bytes=screen.image_bytes if item.kind == "image" else screen.video_bytes)
+            paths.append(str(path))
+        # KT 칸은 샷 주소를 다시 확인할 때까지 건드리지 않는다
+        source = tab.send("Runtime.evaluate", expression=f"""location.href === {json.dumps(spec.url)} &&
+            (window.__mvhubSource = Object.assign(document.createElement('input'), {{type:'file', multiple:true}}))""")
+        node = source.get("result", {}).get("objectId")
+        if not node:
+            raise KtMoved("KT 창이 다른 화면으로 바뀜")
+        try:
+            tab.send("DOM.setFileInputFiles", objectId=node, files=paths)
+            if not tab.value("copy", names):
+                raise KtFillError("KT 참고 파일을 복사하지 못함")
+        finally:
+            tab.send("Runtime.releaseObject", objectId=node)
+
+
+def _give_media(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
+    screen = kt_screens.SCREENS[spec.model]
+    names = [f"mvhub-{item.sha256[:16]}-{i}.{item.ext}" for i, item in enumerate(spec.media, 1)]
+    images = sum(item.kind == "image" for item in spec.media)
+    _copy_media(tab, spec, names)
+    labels = []
+    for kind, start, end in (("image", 0, images), ("video", images, len(names))):
+        if start == end:
+            continue
+        if screen.name == "kling":
+            _set_all(tab, {"role": "reference_" + kind})
+            _settle(tab, want, options)  # 역할을 바꾸면 KT 가 다른 칸을 되돌릴 수 있다
+        if not tab.until("giveBatch", 3, bool, kind, start, end, want):
+            raise KtFillError("KT 참고 파일 칸을 확인하세요")
+        for i, name in enumerate(names[start:end], 1):
+            if screen.name == "nano":
+                want["count"] = end
+                labels.append("")
+            elif screen.name == "seedream":
+                labels.append(f"【Image {i}】")
+            elif screen.name == "kling":
+                labels.append(name + ("|참조 이미지" if kind == "image" else "|참조 영상"))
+            elif screen.name == "fal":
+                labels.append(f"Reference {kind.title()} URLs 파일 선택|{name}")
+            else:
+                labels.append("" if kind == "image" else name)
+        group = None
+        if screen.name == "seedance":
+            if kind == "image":
+                if not tab.until("roleOpen", 5, bool):
+                    raise KtFillError("KT가 이미지를 받지 않음")
+                want["role"] = "reference_image"
+                _set_all(tab, {"role": "reference_image"})
+            else:
+                group = tab.until("chooseGroup", 5, bool)
+                if not group:
+                    raise KtFillError("첨부 저장 Group에 base가 필요함")
+
+        def matched(got):
+            rows, error, selected = json.loads(got["media"])
+            return (isinstance(got["picture"], str) and not error and (not group or group == selected) and [row[0] for row in rows] == labels
+                    and all(src != "invalid" and (src or i >= images or not screen.preview) for i, (_, src) in enumerate(rows)))
+
+        got = tab.until("read", 30, matched)
+        if not matched(got):
+            raise KtFillError("KT 참고 파일 수나 순서가 다름")
+        if group:  # Seedance 는 영상을 넣으면 글의 영상 번호를 그 수만큼 민다
+            tab.until("pastePrompt", 10, bool, want["prompt"])
+        for key in ("media", "given", "picture"):
+            if key in got:
+                want[key] = got[key]
+        _settle(tab, want, options)
+        if not tab.value("verify", want["media"]) or tab.value("read") != want:
+            raise KtFillError("KT에 다른 참고 파일이 들어가 있음")
 
 
 def _give_image(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
@@ -332,7 +436,7 @@ def fill(spec: Spec, account: str, *, then: Optional[Callable[[_Tab, dict], None
         if not browser:
             raise KtFillError("이 PC에서 크롬을 찾지 못함")
         name, exe = browser
-        deadline = time.monotonic() + TOTAL_SECONDS
+        deadline = time.monotonic() + (300 if spec.media else TOTAL_SECONDS)
         profile = profile_dir(name, account)
         ws = _open(exe, profile, deadline, extra)
         # 보내기에는 시한이 없다 — 크롬이 멈춰 받지 않으면 시한에 연결을 끊어 잠금이 풀리게 한다

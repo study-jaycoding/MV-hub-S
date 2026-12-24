@@ -46,8 +46,8 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); setHubFeatures([]); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise(done => setTimeout(done, 0)); });
-const draw = async (model = "nano_banana_3", targetId = SHOT, pictured = true, withResult = false, setCfg?: SceneCard["setCfg"]) => {
-  const cards = [at("kt1", "kt", { w: 200, h: 154, ktCfg: { targetId }, ...(withResult && { genId: "old" }) }), at("r1", "reference", { refs: [{ file_path: "/media/a.png", type: "image", name: "a" }] }),
+const draw = async (model = "nano_banana_3", targetId = SHOT, pictured = true, withResult = false, setCfg?: SceneCard["setCfg"], refs?: SceneCard["refs"]) => {
+  const cards = [at("kt1", "kt", { w: 200, h: 154, ktCfg: { targetId }, ...(withResult && { genId: "old" }) }), at("r1", "reference", { refs: refs ?? [{ file_path: "/media/a.png", type: "image", name: "a" }] }),
     at("t1", "text", { text: model === "nano_banana_3" ? "@image1 노을" : "노을" }), at("m1", "model", { modelCfg: { model, modelName: model, params: {} } as never })];
   const edges = model === "nano_banana_3" ? [...EDGES] : EDGES.filter(edge => edge.to !== "t1" && (pictured || edge.from !== "r1"));
   if (setCfg) {
@@ -61,6 +61,39 @@ const button = (name: string) => [...document.querySelectorAll("button")].find(i
 const press = async (name: string) => { act(() => button(name).click()); await settle(); };
 const request = async () => { await press("KT 생성"); await press("생성 요청"); };
 const tick = async () => { act(() => { vi.advanceTimersByTime(5000); }); await settle(); };
+
+it("확인한 모든 파일만 보내고 영상 등록을 알린다", async () => {
+  setHubFeatures([...ALL, "kt_media_v1"]);
+  const refs = [{ type: "video", file_path: "/media/1.mp4" }, { type: "image", file_path: "/media/2.png" }, { type: "video", file_path: "/media/3.mov" }];
+  await draw("seedance_2_5", SHOT, true, false, undefined, refs);
+  await press("KT 생성");
+  const summary = document.querySelector(".scene-kt-summary")!;
+  expect(summary.textContent).toContain("영상은 KT Asset Library에도 등록됨");
+  expect(summary.textContent).toContain("영상 2");
+  expect(summary.querySelectorAll("video")).toHaveLength(2);
+  picture = "changed";
+  await press("생성 요청");
+  expect(pictures).toBe(3);
+  expect(JSON.parse(sent[0].get("spec") as string).media).toEqual(["image", "video", "video"]);
+  expect(sent[0].getAll("media").map(file => (file as File).size)).toEqual([3, 3, 3]);
+  expect(sent[0].has("image")).toBe(false);
+});
+
+it("두 번째 KT 파일 저장본이 같은 크기라도 내용이 다르면 보내지 않는다", async () => {
+  const path = "/api/app-windows/kt-results/" + "d".repeat(64);
+  setHubFeatures([...ALL, "kt_media_v1", "kt_result_v1"]);
+  const previous = fetch;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === path) return new Response("old");
+    if (url === path + "/save") return Response.json({ file_path: "/media/saved.png" });
+    if (url === "/media/saved.png") return new Response("new");
+    return previous(url, init);
+  }));
+  await draw("nano_banana_3", SHOT, true, false, undefined, [{ type: "image", file_path: "/media/a.png" }, { type: "image", file_path: path }]);
+  await request();
+  expect(sent).toHaveLength(0);
+  expect(host.textContent).toContain("확인한 파일이 바뀜");
+});
 
 it("허브가 켰을 때만 열린다", async () => {
   for (const some of ALL) { // 둘 가운데 하나만 아는 허브에는 보내지 않는다

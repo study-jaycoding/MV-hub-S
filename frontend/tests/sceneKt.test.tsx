@@ -60,19 +60,19 @@ describe("KT 노드 입력", () => {
     ["길이는 4~30초", kt(), [model({ duration: "0x10" })]],
     ["Draft 완성은 못 씀", kt(), [model({ draft: false, draft_job_id: "old-job" })]],
     ["Reference가 비었음", kt(), [at("r", "reference", { refs: [{ file_path: "", type: "image" }] })]],
-    ["이미지만 넣을 수 있음", kt(), [at("r", "reference", { refs: [{ ...image, type: "other" }] })]],
+    ["이미지와 영상만 가능", kt(), [at("r", "reference", { refs: [{ ...image, type: "other" }] })]],
     ["이미지 역할 고르기", kt({ targetId: SHOT, imageRole: "last_frame" as never }), [at("r", "reference", { refs: [image] })]],
-    ["이미지만 넣을 수 있음", kt(), [at("r", "reference", { refs: [{ ...image, type: "" }] })]],
+    ["이미지와 영상만 가능", kt(), [at("r", "reference", { refs: [{ ...image, type: "" }] })]],
     ["길이는 4~30초", kt({ targetId: SHOT, duration: null as never }), []],
     ["길이는 4~30초", kt({ targetId: SHOT, duration: [5] as never }), []],
     ["KT에 없는 비율", kt({ targetId: SHOT, ratio: ["16:9"] as never }), []],
-    ["이미지는 한 장만", kt(), [at("r", "reference", { refs: [image, image] })]],
-    ["이미지는 한 장만", kt(), [at("r", "reference", { refs: [image] }), at("r2", "reference")]],
+    ["Seedance는 이미지 한 장만", kt(), [at("r", "reference", { refs: [image, image] })]],
+    ["Reference가 비었음", kt(), [at("r", "reference", { refs: [image] }), at("r2", "reference")]],
     ["Reference가 비었음", kt(), [at("r", "reference")]],
-    ["이미지만 넣을 수 있음", kt(), [at("r", "reference", { refs: [{ file_path: "https://x.test/a.mp4", type: "video" }] })]],
+    ["여러 파일이나 영상은 MV Hub 업데이트 필요", kt(), [at("r", "reference", { refs: [{ file_path: "https://x.test/a.mp4", type: "video" }] })]],
     ["첫 프레임은 비율 자동만", kt({ targetId: SHOT, imageRole: "first_frame", ratio: "16:9" }), [at("r", "reference", { refs: [image] })]],
-    ["@이미지 표기는 못 씀", kt(), [at("t", "text", { text: "@image1 처럼" })]],
-    ["쓸 수 없는 연결이 있음", kt(), [at("g", "generation"), at("t", "text", { text: "a" })]],
+    ["@image1에 맞는 이미지 없음", kt(), [at("t", "text", { text: "@image1 처럼" })]],
+    ["Reference가 비었음", kt(), [at("g", "generation"), at("t", "text", { text: "a" })]],
   ])("%s", (issue, card, others) => expect(resolve(card, others).issues).toContain(issue));
 
   it("Model 을 잇지 않으면 어느 모델로도 보지 않고, 골라 둔 값은 그대로 둔다", () => {
@@ -147,6 +147,20 @@ describe("KT 노드 연결·저장", () => {
     expect(without.length).toBeGreaterThan(0);
     expect(plan.filter(([, to]) => to !== "kt")).toEqual(without);
     expect(plan).not.toContainEqual(["text", "kt"]);
+  });
+
+  it("참고 List와 생성 결과는 참고 자리로 가고 SET 혼합은 막힌다", () => {
+    const list = at("l", "list"), r = at("r", "reference", { refs: [image] });
+    const set = at("s", "set"), gen = at("g", "generation", { genId: "one" });
+    const map = new Map([kt(), list, r, set, gen].map(card => [card.id, card]));
+    const edges = [link("l"), link("r", "l")];
+    expect(canConnect(gen, kt(), map, [])).toBe(true);
+    expect(canConnect(list, kt(), map, edges)).toBe(true);
+    expect(resolveEdgeRole(edges[0], map, {}, edges)).toBe("ref");
+    expect(resolve(kt(), [list, r], edges)).toMatchObject({ issues: [], media: [image] });
+    const mixed = [...edges, link("s", "l")];
+    expect(canConnect(list, kt(), map, mixed)).toBe(false);
+    expect(resolve(kt(), [list, r, set], mixed).issues).toContain("List에는 참고 파일이나 SET만");
   });
 
   it("SET과 SET List는 같은 노란 입력이고 복사 순서와 무관하다", () => {

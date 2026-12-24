@@ -38,6 +38,7 @@ describe("KT 이미지 모드 입력", () => {
     const list = cards(), got = resolve(list);
     expect(got).toMatchObject({ issues: [], kind: "image", model: { id: MODEL, label: "Nano Banana 3" }, image: picture, imageRole: "reference_image", ratio: "16:9", resolution: "1K",
       format: "png", background: "auto", prompt: "【Image 1】 이 사막에서 모래를 뚫고 나오는 클로즈업샷.", ignored: [] });
+    expect(resolve(cards(), EDGES.filter(edge => edge.to !== "t1")).prompt).toBe(got.prompt);
     expect(list[1].text).toBe(LINE); // 저장된 글은 그대로
     expect(resolve(cards({ t: text("<<<image1>>> 와 @IMAGE1\n 끝") })).prompt).toBe("【Image 1】 와 【Image 1】\n 끝");
   });
@@ -49,12 +50,11 @@ describe("KT 이미지 모드 입력", () => {
     ["다른 노드가 이어진 Text는 못 씀", cards({}, [at("g", "generation")]), [...EDGES, link("g", "t1")]],
     ["다른 노드가 이어진 Text는 못 씀", cards({}, [at("l", "list")]), [...EDGES, link("l", "t1")]],
     ["@image2에 맞는 이미지 없음", cards({ t: text("@image2") }), EDGES],
-    ["@image1에 맞는 이미지 없음", cards(), EDGES.filter(edge => edge.to !== "t1")],
     ["@simage1은 못 씀", cards({ t: text("@simage1") }), EDGES],
-    ["@video1은 못 씀", cards({ t: text("@video1") }), EDGES],
+    ["@video1에 맞는 영상 없음", cards({ t: text("@video1") }), EDGES],
     ["@이미지 표기는 못 씀", cards({ t: text("@image_1") }), EDGES],
     ["【Image】는 직접 못 씀", cards({ t: text("【Image 1】") }), EDGES],
-    ["이미지는 한 장만", cards({ r: at("r1", "reference", { refs: [picture, picture] }) }), EDGES],
+    ["여러 파일이나 영상은 MV Hub 업데이트 필요", cards({ r: at("r1", "reference", { refs: [picture, picture] }) }), EDGES],
     ["@image1에 맞는 이미지 없음", cards(), [link("t1", "kt1"), link("m1", "kt1")]],
     ["Reference가 비었음", cards({ r: at("r1", "reference") }), EDGES], // 빈 Reference 를 글만으로 만들기로 바꾸지 않는다
     ["프롬프트 필요", cards(), [link("r1", "kt1"), link("m1", "kt1")]],
@@ -118,10 +118,70 @@ it("Text 의 번호 — 위에서 아래로 종류별, 리스트는 펼치고, �
 
 describe("'c' 자동 연결", () => {
   const plan = (list: SceneCard[], edges: SceneEdge[]) => planAutoConnections(list, new Map(list.map(card => [card.id, card])), edges).filter(([from]) => from === "t1");
-  it("이미지 모델이면 KT 와 같은 Reference 가 이어진 Text 도 잇는다", () => {
+  it("KT 와 같은 Reference 가 이어진 Text 도 잇는다", () => {
     expect(plan(cards(), [link("r1", "t1")])).toEqual([["t1", "kt1"]]);
-    expect(plan(cards({ m: model({}, "seedance_2_5") }), [link("r1", "t1")])).toEqual([]); // 영상은 전과 같다
+    expect(plan(cards({ m: model({}, "seedance_2_5") }), [link("r1", "t1")])).toEqual([["t1", "kt1"]]);
     expect(plan(cards(), [link("r1", "t1"), link("x", "t1")])).toEqual([]);
+  });
+});
+
+describe("여러 참고 파일", () => {
+  beforeEach(() => setHubFeatures(["kt_media_v1"]));
+  afterEach(() => setHubFeatures([]));
+  const video = { type: "video", file_path: "/media/a.mp4" };
+  const make = (id: string, images: number, videos: number, prompt = "노을") => resolve(cards({
+    r: at("r1", "reference", { refs: [...Array(images).fill(picture), ...Array(videos).fill(video)] }),
+    m: model({}, id), t: text(prompt),
+  }));
+
+  it.each<[string, number, number]>([
+    ["nano_banana_3", 14, 0], ["seedream_5_5", 10, 0], ["happy_wan", 50, 10], ["happy_wan_prime", 50, 10],
+    ["seedance_2_5", 1, 10], ["seedance_2_0", 1, 3], ["kling4_0", 10, 5], ["kling_4_0_flash", 10, 5],
+  ])("%s 상한까지 받고 넘치면 막음", (id, images, videos) => {
+    expect(make(id, images, videos).issues).toEqual([]);
+    expect(make(id, images + 1, videos).issues).not.toEqual([]);
+    expect(make(id, images, videos + 1).issues).not.toEqual([]);
+  });
+
+  it("Text마다 원본의 자리로 번호를 맞추고 List 순서와 같은 파일의 다른 카드를 구분한다", () => {
+    const r = at("r1", "reference", { refs: [video, picture, picture] });
+    const b = at("b", "reference", { y: 20, refs: [picture, video] });
+    const list = at("l", "list", { listOrder: ["b", "r1"] });
+    const items = cards({ r, m: model({}, "kling4_0"), t: text("@image1 @image3 <<<video2>>> @video1 @image2") }, [b, list]);
+    const links = [link("b", "l"), link("r1", "l"), link("l", "kt1"), link("b", "t1"), ...EDGES.slice(1)];
+    const got = resolve(items, links);
+    expect(got.issues).toEqual([]);
+    expect(got.setLinked).toBeUndefined();
+    expect(got.prompt).toBe("【Image 2】 【Image 1】 【Video 1】 【Video 2】 【Image 3】");
+    expect(resolve(items, links.filter(edge => edge.from !== "b" || edge.to !== "l")).issues).toContain("Text와 KT의 영상이 다름");
+  });
+
+  it("Happy Wan은 붙은 숫자를 떼고 첫 프레임과 없는 번호는 막는다", () => {
+    expect(make("happy_wan", 12, 2, "@image12이 <<<video2>>>3 @image1 2").prompt).toBe("Image 12이 Video 2 3 Image 1 2");
+    expect(make("seedance_2_5", 0, 1, "@video2").issues).toContain("@video2에 맞는 영상 없음");
+    expect(resolve(cards({ m: model({}, "kling4_0"), kt: kt({ targetId: SHOT, imageRole: "first_frame" }) })).issues).toContain("@image1은 못 씀");
+  });
+
+  it("생성물 중복은 한 번만 세고 다른 출력은 같은 생성물이어도 막는다", () => {
+    const gen = at("g", "generation", { genId: "out" });
+    const other = { ...gen, id: "h" };
+    const byId = new Map(cards({ t: text("@image2") }, [gen, other]).map(card => [card.id, card]));
+    const links = [link("g", "kt1"), link("h", "kt1"), link("g", "t1"), link("h", "t1"), ...EDGES.slice(2)];
+    const data = { out: { id: "out", assets: [picture, { ...picture, file_path: "/media/b.png" }] } } as never;
+    const read = () => resolveKtInputs(kt(), byId, links, undefined, data);
+    expect(read()).toMatchObject({ issues: [], prompt: "【Image 1】" });
+    expect(read().media).toHaveLength(1);
+    byId.set("h", { ...other, selected_output: { generation_id: "out", file_path: "/media/b.png" } });
+    links.splice(1, 1);
+    expect(read().issues).toContain("Text와 KT의 이미지가 다름");
+  });
+
+  it("한 장은 옛 지문이고 여러 파일은 순서·내용을 구분한다", () => {
+    const one = resolve();
+    expect(JSON.parse(ktFingerprint(one))[2]).toEqual([picture.file_path, null, "reference_image"]);
+    const many = make("kling4_0", 1, 2);
+    const key = (paths: string[], sha = "a") => ktFingerprint({ ...many, media: [picture, ...paths.map((file_path, i) => ({ ...video, file_path, content_sha: i ? sha : "" }))] });
+    expect(new Set([key(["a", "b"]), key(["b", "a"]), key(["a", "b"], "b")]).size).toBe(3);
   });
 });
 

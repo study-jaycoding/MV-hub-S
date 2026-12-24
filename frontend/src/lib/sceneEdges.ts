@@ -57,8 +57,11 @@ export function canConnect(
   if (from.kind === "kt") return hubHasFeature(KT_RESULT_FEATURE) && !!(from.genId || from.genIds?.length) && ["kt", "generation", "comfy", "list"].includes(to.kind);
   if (to.kind === "kt") {
     if (from.kind === "model" || from.kind === "reference" || from.kind === "text") return true;
-    return hubHasFeature(KT_SET_FEATURE) && (from.kind === "set" || (from.kind === "list" && !!cardsById && !!edges &&
-      collectListInputs(from.id, cardsById, resolvePortEdges(cardsById, edges)).kind === "set"));
+    if (from.kind === "generation") return !!(from.genId || from.genIds?.length);
+    if (from.kind === "set") return hubHasFeature(KT_SET_FEATURE);
+    if (from.kind !== "list" || !cardsById || !edges) return false;
+    const kind = collectListInputs(from.id, cardsById, resolvePortEdges(cardsById, edges)).kind;
+    return kind === "set" ? hubHasFeature(KT_SET_FEATURE) : kind === "reference" || kind === "generation";
   }
   if (from.kind === "stroke" || to.kind === "stroke" || from.kind === "table" || to.kind === "table") return false;
   if (from.kind === "head" || to.kind === "head" || from.kind === "memo" || to.kind === "memo") return false; // 제목·메모는 연결하지 않는 글이다.
@@ -1676,7 +1679,6 @@ function resolveEdgeRoleWithContext(
     if (port) return port.lane;
   }
   // KT 의 칸은 늘 소스 종류로 정한다 — 저장된 role 이 달라도 입력 계산(lib/sceneKt)과 같은 점에 꽂히게.
-  if (target?.kind === "kt" && from?.kind === "list") return "set";
   if (target?.kind === "kt") return from?.kind === "model" || from?.kind === "text" ? from.kind : "ref";
   if (edge.role) return edge.role;
   const to = cardsById.get(edge.to);

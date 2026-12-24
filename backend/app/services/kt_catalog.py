@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 
@@ -54,6 +55,7 @@ class _Model(BaseModel):
     unavailable_reason: Any = None
     supported_aspect_ratios: Optional[list[StrictStr]] = None
     supported_resolutions: Optional[list[StrictStr]] = None
+    generation_constraints: Optional[dict] = None
     default_params: Optional[dict[str, Any]] = None
 
 
@@ -74,6 +76,8 @@ def _models(category: str) -> list[dict]:
         "ratios": model.supported_aspect_ratios or [],
         "resolutions": model.supported_resolutions or [],
         "defaults": model.default_params or {},
+        "constraints": {key: value for key, value in (model.generation_constraints or {}).items()
+                        if key in ("max_reference_images", "max_reference_videos")},
     } for model in found]
 
 
@@ -102,6 +106,34 @@ def read() -> dict:
         raise kt_window.KtFillError(UNREAD) from None
 
 
+def _check_limits(spec: kt_window.Spec, screen: kt_screens.Screen, limits: dict) -> None:
+    def check_count(limit, maximum):
+        if limit is None:
+            return
+        if type(limit) is not int:
+            raise ValueError
+        if limit < maximum:
+            raise kt_window.KtFillError("KT의 참고 파일 상한이 줄어듦")
+
+    if getattr(spec, "image_role", None) == "first_frame":
+        return
+    check_count(limits.get("max_reference_images"), screen.images)
+    check_count(limits.get("max_reference_videos"), screen.videos)
+    if not spec.media or screen.name not in ("kling", "fal"):
+        return
+    schema = get(f"/api/settings/models/{quote(spec.model, safe='')}/schema")
+    if screen.name == "kling":
+        caps = schema["kling_capabilities"]
+        limits = {item["role"]: item["max_count"] for item in caps["roles_by_operation"]["omni"]}
+        check_count(caps.get("max_total_inputs", schema.get("max_total_inputs")), screen.images + screen.videos)
+        check_count(limits["reference_image"], screen.images)
+        check_count(limits["reference_video"], screen.videos)
+    else:
+        limits = {item["media_type"]: item["max_items"] for item in schema["media_fields"]}
+        check_count(limits["image"], screen.images)
+        check_count(limits["video"], screen.videos)
+
+
 def check(spec: kt_window.Spec) -> None:
     """채우기 직전에 다시 읽어, 그사이 KT 가 뺀 모델·값이면 창을 열기 전에 멈춘다."""
     try:
@@ -109,6 +141,7 @@ def check(spec: kt_window.Spec) -> None:
         found = next((model for model in _models(screen.category) if model["id"] == spec.model), None)
         if not found or found["blocked"]:
             raise kt_window.KtFillError("KT가 지금 이 모델을 쓰지 못하게 함")
+        _check_limits(spec, screen, found["constraints"])
         # 빈 목록 = KT 가 여기 적지 않는 모델(화면의 선택지로 확인된다). '자동'과 Seedream 의 비율도 화면에만 있다
         ratio = "auto" if screen.name == "seedream" else spec.ratio
         resolution = kt_screens.options(spec)["resolution"]
@@ -117,5 +150,5 @@ def check(spec: kt_window.Spec) -> None:
         # 접힌 '고급 설정' 안이라 화면에서 확인하지 못한다 — KT 의 기본값이 카드에 적힌 '보통'일 때만 보낸다
         if screen.name == "nano" and found["defaults"].get("thinking_level") != "medium":
             raise kt_window.KtFillError("KT의 생각 수준 기본값이 바뀜")
-    except ValueError:
+    except (ValueError, KeyError, TypeError):
         raise kt_window.KtFillError(UNREAD) from None

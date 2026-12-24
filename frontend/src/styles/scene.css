@@ -1328,7 +1328,10 @@
   background: #241d10ed; color: #ffe091; padding: 5px; font-size: 12px; text-align: center;
 }
 .scene-kt-face:has(.kt-result-mark) .scene-kt-notice { top: 32px; }
-.scene-kt-summary { display: block; }
+.scene-kt-media { display: flex; gap: 6px; flex-wrap: wrap; max-height: 200px; overflow-y: auto; }
+.scene-kt-media > span { display: grid; gap: 3px; text-align: center; font-size: 11px; }
+.scene-kt-media video { width: 116px; height: 76px; object-fit: contain; border-radius: 6px; }
+.scene-kt-summary { display: block; max-height: 60vh; overflow-y: auto; }
 .scene-kt-once { display: block; margin-top: 8px; font-size: 12.5px; font-weight: 700; }
 .scene-kt-summary .warn { color: #f1c27a; }
 .scene-comfynode-pop {

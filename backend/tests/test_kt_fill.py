@@ -53,9 +53,9 @@ def api(monkeypatch):
         [happen() for happen in between]
         return await call_next(request)
 
-    def post(spec=SPEC, headers=ACCOUNT, client="127.0.0.1", image=None, path="/api/app-windows/kt-fill", **form):
+    def post(spec=SPEC, headers=ACCOUNT, client="127.0.0.1", image=None, media=(), path="/api/app-windows/kt-fill", **form):
         http = TestClient(app, base_url="http://127.0.0.1:8010", client=(client, 50000))
-        return http.post(path, data={"spec": json.dumps(spec), **form}, headers=headers, files={"image": image} if image else None)
+        return http.post(path, data={"spec": json.dumps(spec), **form}, headers=headers, files=([("image", image)] if image else []) + [("media", item) for item in media])
 
     def get(path, headers=ACCOUNT, client="127.0.0.1"):
         return TestClient(app, base_url="http://127.0.0.1:8010", client=(client, 50000)).get(path, headers=headers)
@@ -169,6 +169,16 @@ function draw() {
     '<div class=form-group><span></span><button class="drop-zone seedance-drop-zone">이미지 선택</button><input type=file hidden>' + select('role', '', ['first_frame', 'last_frame', 'reference_image']) + '</div>' +
     '<div contenteditable=true style="white-space:pre-wrap" aria-label="Seedance 프롬프트" data-prompt-value=""></div>' + select('ratio', '화면비', ['adaptive', '16:9']) +
     '<input type=number data-key=duration aria-label="Seedance 영상 길이">' + select('resolution', '해상도', ['480p', '720p', '1080p']) + '<div id=more></div>';
+  if (['41', '42', '43', '44'].includes(mode)) {
+    body.insertAdjacentHTML('beforeend', '<input id=clips type=file multiple hidden accept=".mp4,.mov"><select id=seedance-video-asset-group aria-label="첨부 저장 Group"><option>one</option></select>');
+    const group = document.getElementById('seedance-video-asset-group');
+    if (mode !== '44') group.add(new Option(mode === '42' ? 'two' : 'base'));
+    document.getElementById('clips').onchange = e => {
+      prompt.textContent = prompt.textContent.replace(/【Video (\d+)】/g, (_, n) => `【Video ${+n + e.target.files.length}】`); prompt.oninput();  // KT 는 넣은 영상 수만큼 앞의 번호를 민다
+      body.querySelector('[data-key=role]').innerHTML = '<option>reference_image</option>';  // 역할도 하나만 남긴다
+      for (const file of e.target.files) body.insertAdjacentHTML('beforeend', `<div class="seedance-local-video-row ${mode === '43' ? 'invalid' : ''}">${file.name}</div>`);
+    };
+  }
   if (mode === '15') setTimeout(() => { const img = new Image(); img.src = URL.createObjectURL(new Blob(['x'])); body.querySelector('span').append(img); body.querySelector('[data-key=role]').hidden = true; }, 200);
   if (mode === '12') { body.insertAdjacentHTML('beforebegin', '<div hidden><button role=tab aria-selected=false onclick="report(`generate`)">생성</button><input type=number value=5 aria-label="Seedance 영상 길이"></div>'); }
   setTimeout(() => body.querySelector('[data-key=model]').add(new Option('dreamina-seedance-2-5-260628')), 600);  // 목록이 늦게 온다

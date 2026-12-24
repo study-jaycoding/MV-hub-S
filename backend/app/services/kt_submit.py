@@ -13,7 +13,6 @@ import logging
 import os
 import re
 import time
-from dataclasses import asdict
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlsplit
@@ -68,7 +67,11 @@ def _press_code(tab: kt_window._Tab, spec: kt_window.Spec, want: dict) -> str:
 
 
 def _fingerprint(spec: kt_window.Spec) -> str:
-    values = {**asdict(spec), "prompt": kt_window.one_line_end(spec.prompt), "image": spec.image and hashlib.sha256(spec.image).hexdigest()}
+    values = {**vars(spec), "prompt": kt_window.one_line_end(spec.prompt), "image": spec.image and hashlib.sha256(spec.image).hexdigest()}
+    if spec.media:
+        values["media"] = [(item.kind, item.sha256) for item in spec.media]
+    else:
+        del values["media"]
     if not values["extras"]:
         del values["extras"]  # 추가 옵션이 없던 판의 기록과 같은 지문 — 이미 등록한 요청을 다시 누르지 않게
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode("utf-8")).hexdigest()
@@ -175,7 +178,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
         except Exception:
             path.unlink()
             raise
-        end = time.monotonic() + ANSWER_SECONDS
+        end = tab.deadline - 1 if spec.media else time.monotonic() + ANSWER_SECONDS
         try:
             pressed = tab.run(code)
         except kt_window.KtNotPressed:

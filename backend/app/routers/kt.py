@@ -1,4 +1,4 @@
-"""캔버스 KT 노드의 'KT 입력' API — 로컬 허브(이 PC)에서만. 값과 이미지 한 장을 받아 KT 창의 칸을 채운다(services/kt_window). 생성은 하지 않는다.
+"""캔버스 KT 노드의 'KT 입력' API — 로컬 허브(이 PC)에서만. 값과 참고 파일을 받아 KT 창의 칸을 채운다(services/kt_window). 생성은 하지 않는다.
 
 카드가 고를 샷 이름과 모델 목록도 여기서 읽어 준다(services/kt_catalog).
 모델마다 받는 값은 services/kt_screens 의 표에 있다. 생성 큐 등록(kt-submit)은 따로이고 기본 꺼짐이다(services/kt_submit).
@@ -6,15 +6,15 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
-import io
+import hashlib
+from pathlib import Path
 import os
 import re
 import sqlite3
 import threading
 from time import monotonic
 import warnings
-from typing import Callable, Literal, Optional, Union
+from typing import BinaryIO, Callable, Literal, Optional, Union
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from PIL import Image
@@ -32,9 +32,9 @@ from ..repo import asset_sync, generations
 from ..repo.projects import finish_kt_assignment, kt_assignment_state
 from ..ws import manager
 from ..deps import EXPECT_ACCOUNT_HEADER, realtime_scope, assert_account_current, current_account, expected_account_differs
-from ..services import kt_catalog, kt_result, kt_screens, kt_submit, kt_window
+from ..services import mp4_picture, kt_catalog, kt_result, kt_screens, kt_submit, kt_window
 from ..services.request_guards import require_local_machine_request
-from ..services.upload_limits import REFERENCE_UPLOAD_MAX_BYTES
+from ..services.upload_limits import MIB, KT_UPLOAD_MAX_BYTES, UploadLimitExceeded, validate_upload_batch
 
 # 앞부분은 옛 허브도 로컬로 다루는 경로다 — 화면만 새 판이어도 프롬프트·이미지가 팀 서버로 중계되지 않고 그 허브에서 거절로 끝난다
 router = APIRouter(prefix="/api/app-windows", tags=["kt"])
@@ -49,6 +49,7 @@ class Target(BaseModel):
     model: str
     ratio: str
     resolution: str
+    media: list[Literal["image", "video"]] = Field(default_factory=list, max_length=60)
     extras: dict[str, str] = Field(default={}, max_length=len(kt_screens.EXTRAS))  # 모델마다 더 고른 값(kt_screens.EXTRAS)
 
     def screen(self) -> kt_screens.Screen:
@@ -83,8 +84,6 @@ class ImageFillIn(Target):
             raise ValueError("투명 배경은 png만")
         if screen.name == "seedream" and (self.resolution == "4K") != (self.ratio in kt_screens.SEEDREAM_4K):
             raise ValueError("Seedream 의 비율은 4K 에만")
-        if any(number != "1" for number in re.findall(r"【\s*image\s*(\d*)", self.prompt, re.I)):
-            raise ValueError("그림은 한 장")
         return self
 
 
@@ -92,12 +91,12 @@ SEEDANCE = "dreamina-seedance-2-5-260628"  # 이 모델의 입력은 목록을 �
 _SPEC = TypeAdapter(Union[ImageFillIn, FillIn])
 
 
-def _image(raw: bytes) -> str:
+def _image(stream: BinaryIO) -> str:
     """진짜 이미지인지 보고 확장자를 정한다 — 이름·종류 표시는 믿지 않는다."""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(raw)) as image:
+            with Image.open(stream) as image:
                 image.verify()
                 return _IMAGE_EXT[image.format or ""]
     except Exception:
@@ -140,40 +139,117 @@ def catalog(request: Request):
         raise HTTPException(502, str(error)) from None
 
 
-def _values(spec: str, image: Optional[UploadFile]) -> kt_window.Spec:
+def _video(upload: UploadFile) -> mp4_picture.Picture:
+    def read_at(offset, length):
+        upload.file.seek(offset)
+        return upload.file.read(length)
+
+    size = upload.size or 0
+    try:
+        pos = 0
+        data = False
+        for _ in range(mp4_picture.MAX_TOP_BOXES):
+            if pos == size:
+                break
+            kind, head, length = mp4_picture._peek(read_at(pos, 16), size - pos)
+            data |= kind == "mdat" and length > head
+            pos += length
+        if not data or pos != size:
+            raise mp4_picture.PictureError("영상 자료 없음")
+        return mp4_picture.read_picture(read_at, size)
+    except mp4_picture.PictureError:
+        raise HTTPException(422, "영상 길이와 형식을 확인할 수 없음") from None
+
+
+def _values(spec: str, image: Optional[UploadFile] | list[UploadFile], media: list[UploadFile] | None = None) -> kt_window.Spec:
     try:
         body = _SPEC.validate_json(spec)
     except ValidationError:
         raise HTTPException(422, "KT에 넣을 수 없는 값이 있음") from None
-    raw = image.file.read(REFERENCE_UPLOAD_MAX_BYTES + 1) if image else None
-    if raw is not None and len(raw) > REFERENCE_UPLOAD_MAX_BYTES:
-        raise HTTPException(413, "이미지가 너무 큼")
-    if raw is None and not body.prompt.strip():
-        raise HTTPException(422, "프롬프트나 이미지 필요")
-    ext = _image(raw) if raw is not None else "png"
     screen = body.screen()
-    if (raw is None and screen.picture is True) or (raw is not None and screen.picture is False):
-        raise HTTPException(422, "이 모델에는 이미지가 필요함" if raw is None else "이 모델에는 이미지를 넣을 수 없음")
-    if raw is not None and ext not in screen.files:
-        raise HTTPException(422, "이 모델에 넣을 수 있는 이미지는 " + "·".join(screen.files))
+    if isinstance(image, list):
+        if len(image) > 1:
+            raise HTTPException(422, "image는 한 장만")
+        image = image[0] if image else None
+    files = media or []
+    if len(files) != len(body.media) or (files and image):
+        raise HTTPException(422, "참고 파일 수가 다름")
+    images = body.media.count("image") + int(image is not None)
+    videos = body.media.count("video")
+    frame = isinstance(body, FillIn) and body.image_role == "first_frame"
+    if images > (1 if frame else screen.images) or videos > (0 if frame else screen.videos):
+        raise HTTPException(422, "이 모델의 참고 파일 수를 초과함")
+    if body.media != sorted(body.media):
+        raise HTTPException(422, "이미지 다음에 영상 필요")
+    if not (images or videos):
+        if screen.picture:
+            raise HTTPException(422, "이 모델에는 참고 파일이 필요함")
+        if not body.prompt.strip():
+            raise HTTPException(422, "프롬프트나 이미지 필요")
+        if isinstance(body, FillIn):
+            body.image_role = "reference_image"
+    elif isinstance(body, FillIn):
+        if body.image_role not in screen.roles:
+            raise HTTPException(422, "이 모델에 없는 이미지 역할")
+        if frame and body.ratio != "adaptive":
+            raise HTTPException(422, "첫 프레임은 비율 자동만")
     if screen.name in ("nano", "seedream", "fal") and not body.prompt.strip():
         raise HTTPException(422, "프롬프트 필요")
-    if raw is not None and screen.roles and body.image_role not in screen.roles:
-        raise HTTPException(422, "이 모델에 없는 이미지 역할")
-    if raw is not None and screen.roles and body.image_role == "first_frame" and body.ratio != "adaptive":
-        raise HTTPException(422, "첫 프레임은 비율 자동만")
-    if isinstance(body, ImageFillIn):
-        return kt_window.KtImageFill(**body.model_dump(exclude={"kind"}), image=raw, image_ext=ext)
-    # 그림이 없으면 역할은 KT 로 가지 않는다 — 같은 요청이 다른 지문이 되지 않게 하나로 맞춘다
-    return kt_window.KtFill(**{**body.model_dump(), **({} if raw else {"image_role": "reference_image"})}, image=raw, image_ext=ext)
+    if re.search(r"@(simage|eimage|image|video|audio)_?\d|<<<", body.prompt, re.I):
+        raise HTTPException(422, "참고 번호가 다름")
+    for kind, number in re.findall(r"【\s*(image|video)\s*(\d*)", body.prompt, re.I):
+        maximum = images if kind.lower() == "image" else videos
+        if frame or number not in {str(i + 1) for i in range(maximum)}:
+            raise HTTPException(422, "참고 번호가 다름")
+
+    try:
+        validate_upload_batch([image] if image else files[:images], max_files=screen.images, max_file_bytes=screen.image_bytes,
+                              max_total_bytes=200 * MIB if screen.name == "nano" else KT_UPLOAD_MAX_BYTES)
+        validate_upload_batch(files[images:], max_files=screen.videos, max_file_bytes=screen.video_bytes, max_total_bytes=KT_UPLOAD_MAX_BYTES)
+    except UploadLimitExceeded:
+        raise HTTPException(413, "참고 파일이 너무 큼") from None
+    raw, ext, items, seconds = None, "png", [], 0.0
+    for kind, upload in zip(["image"] if image else body.media, [image] if image else files):
+        suffix = Path(upload.filename or "").suffix.lower().lstrip(".")
+        if kind == "image":
+            actual = _image(upload.file)
+            if actual not in screen.files or (files and actual != ("jpg" if suffix == "jpeg" else suffix)):
+                raise HTTPException(422, "이 모델에 넣을 수 있는 이미지는 " + "·".join(screen.files))
+            if images == 1 and not videos:
+                upload.file.seek(0)
+                raw, ext = upload.file.read(screen.image_bytes + 1), actual
+                if len(raw) > screen.image_bytes:
+                    raise HTTPException(413, "이미지가 너무 큼")
+                continue
+            suffix = actual
+        else:
+            if suffix not in ("mp4", "mov"):
+                raise HTTPException(422, "영상은 mp4·mov만")
+            picture = _video(upload)
+            seconds += picture.seconds
+            minimum, total = screen.video_seconds
+            if picture.seconds < minimum or (total and seconds > total + 1e-6):
+                raise HTTPException(422, "참고 영상 길이를 확인하세요")
+            if screen.name == "fal" and not 24 <= picture.fps <= 60:
+                raise HTTPException(422, "참고 영상은 24~60fps만")
+        upload.file.seek(0)
+        digest = hashlib.sha256()
+        while chunk := upload.file.read(MIB):
+            digest.update(chunk)
+        upload.file.seek(0)
+        items.append(kt_window.Media(kind, suffix, digest.hexdigest(), upload.file))
+
+    values = body.model_dump(exclude={"kind", "media"})
+    cls = kt_window.KtImageFill if isinstance(body, ImageFillIn) else kt_window.KtFill
+    return cls(**values, image=raw, image_ext=ext, media=tuple(items))
 
 
 @router.post("/kt-fill")
-def fill(request: Request, spec: str = Form(max_length=100_000), image: Optional[UploadFile] = File(default=None)):
+def fill(request: Request, spec: str = Form(max_length=100_000), image: list[UploadFile] = File(default=[]), media: list[UploadFile] = File(default=[])):
     account, signed = _account(request)
-    values = _values(spec, image)
+    values = _values(spec, image, media)
     try:
-        if values.model != SEEDANCE:
+        if values.model != SEEDANCE or values.media:
             kt_catalog.check(values)
         _recheck(request, account, signed)()  # 그림을 받는 사이 바뀌거나 막힌 계정이면 창을 건드리지 않는다
         kt_window.fill(values, account)
@@ -212,13 +288,13 @@ class ResultContext(BaseModel):
 
 
 @router.post("/kt-submit")
-def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), context: str = Form(default="", max_length=20000), image: Optional[UploadFile] = File(default=None)):
+def submit(request: Request, spec: str = Form(max_length=100_000), again: str = Form(default="", max_length=80), context: str = Form(default="", max_length=20000), image: list[UploadFile] = File(default=[]), media: list[UploadFile] = File(default=[])):
     """값을 채우고 KT 큐에 한 번 등록한다. state = failed 면 누르지 않은 것, unknown 이면 접수를 모르는 것."""
     try:
         account, signed = _account(request)
         if not kt_submit.enabled():
             raise HTTPException(409, "이 허브에서는 KT 생성 요청이 꺼져 있음")
-        values = _values(spec, image)
+        values = _values(spec, image, media)
         if again and not kt_submit.ID.fullmatch(again):
             raise HTTPException(422, "앞 요청 번호가 다름")
 
@@ -259,7 +335,7 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
             before_press()
         kt_catalog.check(values)
         recheck()
-        params = {k: v for k, v in asdict(values).items() if k not in ("prompt", "url", "image", "image_ext", "model")}
+        params = {k: v for k, v in vars(values).items() if k not in ("media", "prompt", "url", "image", "image_ext", "model")}
         params["shot_name"] = link.shot_name
         metadata = {**link.model_dump(exclude={"destination"}), "workspace": workspace.model_dump(), "database": database,
                     "model": values.model, "prompt": values.prompt, "params": params,

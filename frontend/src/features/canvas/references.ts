@@ -7,23 +7,26 @@ import { reconcileRefs } from "../../lib/sceneDerive";
 import { collectListInputs, collectRenderGenCardIds, listGenItems, resolvePortEdges } from "../../lib/sceneEdges";
 import { variantIds, type SceneCard, type SceneEdge, type SceneRef } from "../../lib/scenes";
 
+type OnReference = (ref: SceneRef, card: SceneCard, slot: number) => void;
+
 export function gatherCanvasReferences(
   cardId: string,
   cards: readonly SceneCard[],
   edges: SceneEdge[],
   generations: Readonly<Record<string, Generation>>,
   listed?: Set<SceneRef>, // 받으면 List 로 온 참조를 담는다(reconcileRefs 가 List 차례 자리에 끼움)
+  onReference?: OnReference,
 ): SceneRef[] {
   const byId = new Map(cards.map(card => [card.id, card] as const));
   const resolved = resolvePortEdges(byId, edges);
-  return gatherResolvedReferences(byId, resolved, generations, resolved.filter(edge => edge.to === cardId), listed);
+  return gatherResolvedReferences(byId, resolved, generations, resolved.filter(edge => edge.to === cardId), listed, undefined, onReference);
 }
 
 type ListReorder = { lists: Set<string>; items: Set<string>; refs: Set<SceneRef> };
 
 function gatherResolvedReferences(
   byId: Map<string, SceneCard>, resolved: SceneEdge[], generations: Readonly<Record<string, Generation>>,
-  incoming: readonly SceneEdge[], listed?: Set<SceneRef>, reorder?: ListReorder,
+  incoming: readonly SceneEdge[], listed?: Set<SceneRef>, reorder?: ListReorder, onReference?: OnReference,
 ): SceneRef[] {
   const sources = incoming.map(edge => byId.get(edge.from))
     .filter((card): card is SceneCard => !!card &&
@@ -31,15 +34,19 @@ function gatherResolvedReferences(
     .sort((a, b) => a.y !== b.y ? a.y - b.y : a.x - b.x);
   const refs: SceneRef[] = [];
   const seen = new Set<string>();
-  const tagged = (items: SceneRef[]) => items.map(ref => ({ ...ref, from_card: true as const }));
+  const tagged = (card: SceneCard, items: SceneRef[]) => items.map((ref, slot) => {
+    const copy = { ...ref, from_card: true as const };
+    onReference?.(copy, card, slot);
+    return copy;
+  });
   const addGeneration = (card?: SceneCard) => {
     const id = card?.genId || (card ? variantIds(card)[0] : undefined);
     const generation = generationForCard(card, id ? ownEntry(generations, id) : undefined);
     const asset = generation?.assets?.[0];
     const key = `${id}\n${asset?.file_path}`;
-    if (!id || generation?.deleted || !asset || seen.has(key)) return;
+    if (!card || !id || generation?.deleted || !asset || seen.has(key)) return;
     seen.add(key);
-    refs.push(...tagged([{
+    refs.push(...tagged(card, [{
       ...assetIdentity(asset),
       file_path: asset.asset_content_id ? asset.file_path : asset.source_url || asset.file_path,
       type: asset.type,
@@ -49,13 +56,13 @@ function gatherResolvedReferences(
     }]));
   };
   for (const source of sources) {
-    if (source.kind === "reference" && source.refs) refs.push(...tagged(source.refs));
+    if (source.kind === "reference" && source.refs) refs.push(...tagged(source, source.refs));
     else if (source.kind === "generation" || source.kind === "kt") addGeneration(source);
     else if (source.kind === "list") {
       const inputs = collectListInputs(source.id, byId, resolved);
       for (const item of listGenItems(inputs, byId, generations)) {
         const start = refs.length;
-        if (item.kind === "reference") refs.push(...tagged(item.refs || []));
+        if (item.kind === "reference") refs.push(...tagged(item, item.refs || []));
         else addGeneration(item);
         for (let i = start; i < refs.length; i++) {
           listed?.add(refs[i]);

@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+from .upload_limits import MIB, REFERENCE_UPLOAD_MAX_BYTES
+
 # Seedance 화면. 생성 단추를 고르는 식은 두지 않는다. 누르는 것은 허브가 방금 연 탭에서 모델에 맞는 탭뿐이다(Jay 2026-12-23).
 SEEDANCE_JS = r"""(() => {
   // 숨은 채 남은 같은 이름의 칸이나 탭을 쓰지 않는다 — 보이는 것이 정확히 하나일 때만
@@ -36,7 +38,8 @@ SEEDANCE_JS = r"""(() => {
   const area = () => one(document, '.seedance-workspace');
   const byLabel = name => one(area(), `[aria-label="Seedance ${name}"]`);
   // 역할 칸은 그림마다 하나다 — Library 의 그림이 더 붙으면 둘이 되어 못 찾는다
-  const role = () => one(area(), 'select', s => ['first_frame', 'last_frame', 'reference_image'].every(v => [...s.options].some(o => o.value === v)));
+  // 영상이 함께 있으면 KT 는 선택지를 reference_image 하나만 남긴다
+  const role = () => one(area(), 'select', s => ['first_frame,last_frame,reference_image', 'reference_image'].includes([...s.options].map(o => o.value).filter(Boolean).sort().join()));
   const file = () => area()?.querySelector('button.seedance-drop-zone')?.parentElement?.querySelector('input[type=file]')
     ?? role()?.closest('.form-group')?.querySelector('input[type=file]');
   const text = value => value.replace(/\r\n?/g, '\n');
@@ -60,11 +63,12 @@ SEEDANCE_JS = r"""(() => {
   // draft 는 KT 가 해상도를 480p 로 두고 잠근다 — 잠긴 칸을 맞다고 보는 것은 이때뿐이다
   const draftSize = () => valued(spot('stage')) === 'draft' && known(spot('resolution')) && spot('resolution').el.matches(':disabled') && spot('resolution').el.value === '480p';
   // 카드에 없는데 결과나 비용을 바꾸는 값이나 첨부가 있지 않은가 — 모델에 따라 칸이 없을 수 있다
-  const plain = () => !!area() && pictures().length < 2 && !area().querySelector('.seedance-reference-row,.seedance-local-video-row')
+  const plain = videos => !!area() && pictures().length < 2 && !area().querySelector('.seedance-reference-row')
+    && (videos || !area().querySelector('.seedance-local-video-row'))
     && ![...area().querySelectorAll('input[type=checkbox]')].some(el => el.checked && el.checkVisibility({ checkVisibilityCSS: true }) && !Object.values(toggles).includes(named(el)))
     && [...area().querySelectorAll('[aria-label="Seedance 참조 작업 유형"]')].every(el => el.value === 'auto');
   return {
-    named, area, valued,
+    named, area, valued, fits, fileSpot: () => spot("file"),
     pressable: el => fits(button(el)),
     press(el) { if (fits(button(el)) && !(el.type === 'submit' && el.form)) el.click(); },  // 폼을 보내는 단추나 링크면 누르지 않는다
     ready() {
@@ -155,10 +159,10 @@ SEEDANCE_JS = r"""(() => {
       let at = 0;
       return got.length === sent.reduce((sum, part) => sum + part.length, 0) && sent.every(part => part.every(byte => byte === got[at++]));
     },
-    read() {
+    read(videos = false) {
       const got = Object.fromEntries([...Object.keys(fields), ...Object.keys(groups)].map(key => [key, key === 'resolution' && draftSize() ? '480p' : valued(spot(key))]));
       for (const key of Object.keys(toggles)) got[key] = this.toggled(spot(key));
-      return { ...got, prompt: this.words(spot('prompt')), role: this.roleOpen() ? valued(spot('role')) : null, picture: this.pictured(spot('file'), picture()), plain: plain(), url: location.href };
+      return { ...got, prompt: this.words(spot('prompt')), role: this.roleOpen() ? valued(spot('role')) : null, picture: this.pictured(spot('file'), picture()), plain: plain(videos), url: location.href };
     },
   };
 })()"""
@@ -187,7 +191,7 @@ IMAGE_JS = "(() => { const base = " + SEEDANCE_JS + r""";
   const seen = el => !!el?.checkVisibility({ checkVisibilityCSS: true });
   const shown = () => ['Google', 'Nano Banana'].every(name => tab(name)?.getAttribute('aria-selected') === 'true') && !!mode()?.classList.contains('active') && seen(root());
   const open = at => ({ ...at, el: shown() && seen(at.kind === 'file' ? drop() : at.el) ? at.el : null });  // 파일 칸 자체는 늘 숨어 있다
-  return { ...base, picture, area: root,
+  return { ...base, picture, area: root, fileSpot: () => open(spot("file")),
     ready() {
       for (const name of ['Google', 'Nano Banana']) {
         if (!tab(name)) return name + ' 탭';
@@ -239,7 +243,7 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
   // 넣은 그림마다 한 줄 — 이름과 역할이 함께 나온다
   const given = () => all(setup.rows).map(row => [...row.querySelectorAll(setup.row)].map(el => el.textContent.trim()).join('|'));
   const picture = () => { const got = setup.preview ? all(setup.preview) : []; return got.length === 1 && got[0].complete && got[0].naturalWidth > 0 ? got[0].src : ''; };
-  return { ...base, picture, area: panel,
+  return { ...base, picture, area: panel, fileSpot: () => spot("file"),
     ready() {
       for (const name of setup.tabs) {
         if (!tab(name)) return name + ' 탭';
@@ -249,6 +253,7 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
       if (!field('model')) return setup.fields.model;
       return prompt() ? '' : '프롬프트';
     },
+    selectedRole: () => value("role"),
     set(key, value) {
       if (setup.toggles?.[key]) return this.flip(key, spot(key), value);
       if (!setup.texts?.includes(key)) return this.put(spot(key), value);
@@ -265,6 +270,103 @@ _FORM_JS = "(() => { const base = " + SEEDANCE_JS + r""";
     },
   };
 })()"""
+
+
+_MEDIA_JS = r"""((base, model) => {
+  const all = css => [...(base.area()?.querySelectorAll(css) ?? [])];
+  const only = els => els.length === 1 ? els[0] : null;
+  const visual = el => el instanceof HTMLImageElement && (!el.complete || !el.naturalWidth) ? 'invalid' : el?.currentSrc || el?.src || '';
+  const group = () => ({ el: only(all('#seedance-video-asset-group')), kind: 'select', names: ['첨부 저장 Group'] });
+  const errors = () => all('.seedance-reference-error,.seedance-local-video-row.invalid,.kling-reference-list .invalid,.fal-media-input .invalid,.ref-images-section .invalid,[role=alert]')
+    .some(el => el.classList.contains('invalid') || el.textContent.trim());
+  const rows = () => {
+    if (model === 'nano') return all('.ref-images-section [aria-label="레퍼런스 이미지 파일 드롭 영역"] img').map(el => ['', visual(el)]);
+    if (model === 'seedream') return all('.seedream-reference-row').map(row =>
+      [row.querySelector('.seedance-reference-token')?.textContent.trim(), visual(row.querySelector('.seedream-reference-preview img'))]);
+    if (model === 'seedance') return [
+      ...all('img[src^="blob:"]').map(el => ['', visual(el)]),
+      ...all('.seedance-local-video-row').map(row => [row.textContent.match(/mvhub-[\da-f]+-\d+\.(mp4|mov)/g)?.join('|') ?? '', visual(row.querySelector('video'))]),
+    ];
+    if (model === 'kling') return all('.kling-reference-list > li').map(row => [
+      [...row.querySelectorAll('strong,strong + span')].map(el => el.textContent.trim()).join('|'), visual(row.querySelector('img,video'))]);
+    return all('.fal-media-input li').map(row => [
+      row.closest('.fal-media-input').querySelector('input[type=file]')?.getAttribute('aria-label') + '|' + row.querySelector('span[title]')?.title,
+      visual(row.querySelector('img,video'))]);
+  };
+  // Group 칸은 화면이 뜬 뒤 저절로 채워진다 — 영상이 있을 때만 본다
+  const details = () => JSON.stringify([rows(), errors(), all('.seedance-local-video-row').length ? base.valued(group()) : null]);
+  const target = kind => {
+    if (model === 'fal') {
+      const label = 'Reference ' + (kind === 'image' ? 'Image' : 'Video') + ' URLs 파일 선택';
+      return { el: only(all('input[type=file][aria-label="' + label + '"]')), kind: 'file', names: [label] };
+    }
+    if (model === 'seedance' && kind === 'video') return {
+      el: only(all('input[type=file][multiple]').filter(el => ['.mp4','.mov'].every(ext => el.accept.split(',').map(s => s.trim()).includes(ext)))),
+      kind: 'file', names: [''] };
+    return base.fileSpot();
+  };
+  return { ...base,
+    read() { return { ...base.read(true), media: details() }; },
+    chooseGroup() {
+      const at = group();
+      if (!base.fits(at)) return null;
+      const choices = [...at.el.options].filter(o => o.value && !o.disabled);
+      const pick = only(choices) || only(choices.filter(o => o.value === 'base' || o.text.trim() === 'base'));
+      return pick && base.put(at, pick.value) ? pick.value : null;
+    },
+    async copy(names) {
+      const files = [...window.__mvhubSource.files];
+      delete window.__mvhubSource;
+      if (files.length !== names.length) return false;
+      window.__mvhubTimer = setTimeout(this.drop, 310000);
+      window.__mvhubFiles = [];
+      for (const [i, file] of files.entries()) {
+        if (file.name !== names[i]) return false;
+        // 사람이 나중에 눌러도 임시 경로를 다시 읽지 않게 한다
+        const copy = await new Response(file.stream()).blob();
+        if (copy.size !== file.size) return false;
+        window.__mvhubFiles.push(new File([copy], file.name, { type: file.type }));
+      }
+      return true;
+    },
+    giveBatch(kind, start, end, before) {
+      const current = this.read();
+      if (Object.keys(before).some(key => current[key] !== before[key])) return false;
+      if (model === 'kling' && base.selectedRole() !== 'reference_' + kind) return false;
+      const at = target(kind);
+      if (!base.fits(at) || (!at.el.multiple && end - start > 1) || errors()) return false;
+      const data = new DataTransfer();
+      for (const file of window.__mvhubFiles.slice(start, end)) {
+        const accept = at.el.accept.toLowerCase().split(',').map(s => s.trim());
+        if (at.el.accept && !accept.some(a => a === kind + '/*' || a === file.type || (a.startsWith('.') && file.name.endsWith(a)))) return false;
+        data.items.add(file);
+      }
+      at.el.files = data.files;
+      at.el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    },
+    async verify(snapshot) {
+      for (const [i, [, src]] of JSON.parse(snapshot)[0].entries()) {
+        if (!src) continue;
+        if (!/^(blob:|data:)/.test(src)) return false;
+        const shown = await (await fetch(src)).blob(), sent = window.__mvhubFiles[i];
+        if (shown.size !== sent.size) return false;
+        const step = 1024 * 1024;
+        for (let pos = 0; pos < sent.size; pos += step) {
+          const part = async blob => new Uint8Array(await blob.slice(pos, pos + step).arrayBuffer());
+          const a = await part(shown), b = await part(sent);
+          if (!a.every((byte, j) => byte === b[j])) return false;
+        }
+      }
+      return details() === snapshot;
+    },
+    drop() { clearTimeout(window.__mvhubTimer); delete window.__mvhubSource; delete window.__mvhubFiles; },
+  };
+})"""
+
+
+def media_page(screen) -> str:
+    return f"{_MEDIA_JS}({screen.page}, {json.dumps(screen.name)})"
 
 
 def _form(**setup) -> str:
@@ -316,6 +418,11 @@ class Screen:
     roles: tuple[str, ...] = ()  # 그림을 넣을 수 있는 역할. 이미지 모델은 늘 레퍼런스다
     picture: Optional[bool] = None  # True = 꼭 있어야 함, False = 넣을 수 없음, None = 있어도 없어도
     files: tuple[str, ...] = ("png", "jpg", "webp", "gif", "bmp", "tiff")
+    images: int = 1
+    videos: int = 0
+    image_bytes: int = REFERENCE_UPLOAD_MAX_BYTES
+    video_bytes: int = 0
+    video_seconds: tuple[int, int] = (0, 0)
     preview: bool = True  # 넣은 그림을 화면이 보여 주는가. 아니면 그림 지문을 담은 파일 이름으로 확인한다
     extras: tuple[str, ...] = ()  # EXTRAS 가운데 이 모델에 있는 칸
 
@@ -326,18 +433,18 @@ _WEB = ("png", "jpg", "webp")
 _HD = ("480p", "720p", "1080p")
 _SEEDANCE_EXTRAS = ("audio", "last_frame", "watermark", "seed")
 SCREENS = {
-    "dreamina-seedance-2-5-260628": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 30), _BOTH, extras=("stage", *_SEEDANCE_EXTRAS)),
-    "dreamina-seedance-2-0-260128": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 15), _BOTH, extras=("bitrate", "tier", *_SEEDANCE_EXTRAS)),
-    "kling-v4": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p", "1080p", "4k"), (3, 30), _BOTH, files=("png", "jpg"), extras=("range", "watermark")),
-    "kling-v4-flash": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p",), (3, 20), _BOTH, files=("png", "jpg"), extras=("watermark",)),
+    "dreamina-seedance-2-5-260628": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 30), _BOTH, videos=10, video_bytes=200_000_000, video_seconds=(2, 30), extras=("stage", *_SEEDANCE_EXTRAS)),
+    "dreamina-seedance-2-0-260128": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 15), _BOTH, videos=3, video_bytes=200_000_000, video_seconds=(0, 15), extras=("bitrate", "tier", *_SEEDANCE_EXTRAS)),
+    "kling-v4": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p", "1080p", "4k"), (3, 30), _BOTH, files=("png", "jpg"), images=10, videos=5, image_bytes=30 * MIB, video_bytes=300 * MIB, extras=("range", "watermark")),
+    "kling-v4-flash": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p",), (3, 20), _BOTH, files=("png", "jpg"), images=10, videos=5, image_bytes=30 * MIB, video_bytes=300 * MIB, extras=("watermark",)),
     "kling-v4-5-preview": Screen("kling", _KLING_JS, _I2V, _WIDE, ("480p", "1080p"), (3, 42), ("first_frame",), files=("png", "jpg"), extras=("style", "watermark")),
-    "alibaba/happy-wan/image-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, _HD, (2, 45), ("first_frame",), True, _WEB, False),
-    "alibaba/happy-wan/reference-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, _HD, (2, 45), ("reference_image",), True, _WEB, False),
-    "alibaba/happy-wan/prime/image-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, (*_HD, "4k"), (2, 45), ("first_frame",), True, _WEB, False),
-    "alibaba/happy-wan/prime/reference-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, (*_HD, "4k"), (2, 45), ("reference_image",), True, _WEB, False),
-    "gemini-nano-banana-3:i2i": Screen("nano", IMAGE_JS, "image-to-image", _NANO_RATIOS, ("1K", "2K", "4K", "8K"), picture=True, files=_WEB, extras=("grounding",)),
-    "gemini-nano-banana-3": Screen("nano", IMAGE_TEXT_JS, "text-to-image", _NANO_RATIOS, ("1K", "2K", "4K", "8K"), picture=False, extras=("grounding",)),
-    "dola-seedream-5-5-261028": Screen("seedream", _SEEDREAM_JS, "text-to-image", ("auto", *SEEDREAM_4K), ("1K", "1.5K", "2K", "4K"), files=_WEB, extras=("watermark",)),
+    "alibaba/happy-wan/image-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, _HD, (2, 45), ("first_frame",), True, _WEB, preview=False),
+    "alibaba/happy-wan/reference-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, _HD, (2, 45), ("reference_image",), True, _WEB, images=50, videos=10, video_bytes=100_000_000, video_seconds=(2, 45), preview=False),
+    "alibaba/happy-wan/prime/image-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, (*_HD, "4k"), (2, 45), ("first_frame",), True, _WEB, preview=False),
+    "alibaba/happy-wan/prime/reference-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, (*_HD, "4k"), (2, 45), ("reference_image",), True, _WEB, images=50, videos=10, video_bytes=100_000_000, video_seconds=(2, 45), preview=False),
+    "gemini-nano-banana-3:i2i": Screen("nano", IMAGE_JS, "image-to-image", _NANO_RATIOS, ("1K", "2K", "4K", "8K"), picture=True, files=_WEB, images=14, image_bytes=50 * MIB, extras=("grounding",)),
+    "gemini-nano-banana-3": Screen("nano", IMAGE_TEXT_JS, "text-to-image", _NANO_RATIOS, ("1K", "2K", "4K", "8K"), picture=False, images=0, extras=("grounding",)),
+    "dola-seedream-5-5-261028": Screen("seedream", _SEEDREAM_JS, "text-to-image", ("auto", *SEEDREAM_4K), ("1K", "1.5K", "2K", "4K"), files=_WEB, images=10, image_bytes=30 * MIB, extras=("watermark",)),
 }
 
 
@@ -368,7 +475,7 @@ def options(spec) -> dict[str, Optional[str]]:
     if screen.name == "kling":
         preview = spec.model == "kling-v4-5-preview"
         frame = spec.image is not None and spec.image_role == "first_frame"
-        operation = "text" if spec.image is None else "image" if frame else "omni"
+        operation = "text" if spec.image is None and not spec.media else "image" if frame else "omni"
         # 4.5 는 첫 프레임을 넣으면 화면비 칸이 사라진다(그림의 비율을 따른다)
         return {"model": spec.model, "operation": operation, "resolution": spec.resolution, "range": extra["range"],
                 "duration": str(spec.duration), "ratio": None if preview and frame else spec.ratio, "style": extra["style"], "watermark": extra["watermark"]}

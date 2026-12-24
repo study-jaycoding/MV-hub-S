@@ -64,7 +64,7 @@ function draw(i2i) {
   if (mode === '36') q('[data-key=background]').style.visibility = 'hidden';
   if (mode === '37') prompt.hidden = true;
   if (mode === '21') show(new Blob(['old']), 'old');
-  if (file) file.onchange = () => { if (mode === '25') return; show(mode === '26' ? new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>'], {type: 'image/svg+xml'}) : mode === '33' ? new Blob(['깨진 그림']) : file.files[0], file.files[0].name); if (mode === '27') show(new Blob(['x']), 'x'); state.ratio = 'auto'; };
+  if (file) file.onchange = () => { if (mode === '25') return; if (file.files.length > 1) { for (const f of file.files) show(f, f.name); return; } show(mode === '26' ? new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>'], {type: 'image/svg+xml'}) : mode === '33' ? new Blob(['깨진 그림']) : file.files[0], file.files[0].name); if (mode === '27') show(new Blob(['x']), 'x'); state.ratio = 'auto'; };
   body.querySelectorAll('[data-key]').forEach(el => el.addEventListener('change', () => { if (!(mode === '28' && el.dataset.key === 'background')) state[el.dataset.key] = el.value; }));
 }
 setInterval(() => { body.querySelectorAll('[data-key]').forEach(el => { el.value = state[el.dataset.key]; }); report('state'); }, 50);

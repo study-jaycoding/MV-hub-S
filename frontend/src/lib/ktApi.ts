@@ -1,14 +1,14 @@
-// KT 입력 요청 — 카드에 보이는 그림을 화면이 읽어 값과 함께 허브에 넘긴다. 허브는 이 PC 의 KT 창에 채우기만 하고 생성은 누르지 않는다.
+// KT 입력 요청 — 카드에 보이는 파일을 화면이 읽어 값과 함께 허브에 넘긴다. 허브는 이 PC 의 KT 창에 채우기만 하고 생성은 누르지 않는다.
 //  생성 큐 등록(submitKt)은 다른 경로다. 답을 못 받으면 접수를 모르는 것으로 본다(다시 보내지 않는다).
 import type { WorkspaceContext } from "../types";
 import { saveKtResult, isKtResult } from "./ktResult";
 import { getAccountNamespace, subscribeAccountContext } from "./accountScope";
 import { fetchBlob } from "./download";
 import { authFormHeaders, HttpError, throwHttpError, withRequestTimeout } from "./http";
-import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_RESULT_FEATURE, KT_SET_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
-import { KT_SET_UNAVAILABLE, ktChosen, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
+import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_MEDIA_FEATURE, KT_RESULT_FEATURE, KT_SET_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
+import { KT_MEDIA_UNAVAILABLE, KT_SET_UNAVAILABLE, ktChosen, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
 import { seedPending, observeStatus } from "./sceneRecentDoneStore";
-import { refMediaSrc } from "./sceneMedia";
+import { mediaFileName, refMediaSrc } from "./sceneMedia";
 
 const FILL_URL = "/api/app-windows/kt-fill";
 const SUBMIT_URL = "/api/app-windows/kt-submit";
@@ -41,55 +41,78 @@ export async function loadKtCatalog(): Promise<void> {
   listeners.forEach(listener => listener());
 }
 
-/** 카드에 이은 그림을 지금 읽는다. 못 읽으면 Error */
-export async function readKtImage({ image }: KtInputs): Promise<Blob> {
-  const src = image ? refMediaSrc(image) : undefined;
-  const blob = src ? await withRequestTimeout(signal => fetchBlob(src, "image", undefined, { signal }), 30_000, UNREAD).catch(() => null) : null;
-  if (!blob) throw new Error(UNREAD);
+export async function readKtMedia(ref: KtInputs["media"][number]): Promise<Blob> {
+  const src = refMediaSrc(ref), video = ref.type === "video";
+  const blob = src ? await withRequestTimeout(signal => fetchBlob(src, ref.type, undefined, { signal }), video ? 120_000 : 30_000, UNREAD).catch(() => null) : null;
+  if (!blob) throw new Error(video ? "영상을 읽지 못함" : UNREAD);
   return blob;
 }
 
-/** 보낼 값과 그림 — 못 만들면 사람에게 보일 한 줄을 담은 Error. 아직 아무것도 보내지 않았다 */
-async function ktForm(inputs: KtInputs, picture?: Blob): Promise<{ account: string; form: FormData }> {
-  const { kind, target, model, ratio, duration, resolution, format, background, prompt, image, imageRole } = inputs;
+async function sameFile(left: Blob, right: Blob) {
+  if (left.size !== right.size) return false;
+  const step = 1024 * 1024;
+  for (let i = 0; i < left.size; i += step) {
+    const part = (blob: Blob) => new Promise<Uint8Array>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+      reader.onerror = () => reject(new Error("확인한 파일을 읽지 못함"));
+      reader.readAsArrayBuffer(blob.slice(i, i + step));
+    });
+    const a = await part(left), b = await part(right);
+    if (!a.every((byte, j) => byte === b[j])) return false;
+  }
+  return true;
+}
+
+async function ktForm(inputs: KtInputs, shown?: Blob[]) {
+  const { kind, target, model, ratio, duration, resolution, format, background, prompt, media, imageRole } = inputs;
   if (!hubHasFeature(KT_OPTIONS_FEATURE)) throw new Error("MV Hub를 새로 고치거나 업데이트해야 함");
+  const batch = media.length > 1 || media[0]?.type === "video";
+  if (batch && !hubHasFeature(KT_MEDIA_FEATURE)) throw new Error(KT_MEDIA_UNAVAILABLE);
+  if (shown && (shown.length !== media.length || media.some((_, i) => !shown[i]))) throw new Error("확인한 파일이 바뀜");
   const account = getAccountNamespace();
   const form = new FormData();
-  const common = { url: target?.id, model: model.id, ratio, resolution, prompt, extras: Object.fromEntries(ktChosen(inputs)) };
+  const common = { url: target?.id, model: model.id, ratio, resolution, prompt, extras: Object.fromEntries(ktChosen(inputs)),
+    ...(batch && { media: media.map(ref => ref.type) }) };
   form.append("spec", JSON.stringify(kind === "image" ? { kind, ...common, format, background } : { ...common, duration, image_role: imageRole }));
-  if (image && isKtResult(image.file_path)) {
-    const file_path = await saveKtResult(image.file_path);
-    const original = await readKtImage({ ...inputs, image: { ...image, file_path } });
-    if (picture) {
-      const shown = new Uint8Array(await picture.arrayBuffer()), saved = new Uint8Array(await original.arrayBuffer());
-      if (shown.length !== saved.length || !shown.every((byte, i) => byte === saved[i])) throw new Error("확인한 그림이 바뀜");
+  for (const [i, ref] of media.entries()) {
+    if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
+    let blob = shown?.[i], path = ref.file_path;
+    if (isKtResult(path)) {
+      path = await saveKtResult(path);
+      const original = await readKtMedia({ ...ref, file_path: path });
+      if (blob && !await sameFile(blob, original)) throw new Error("확인한 파일이 바뀜");
+      blob = original;
     }
-    picture = original;
+    blob ??= await readKtMedia(ref);
+    const type = ref.type === "video" ? "video" : "image";
+    const ext = blob.type === "video/quicktime" ? "mov" : /^(image\/(png|jpeg|webp|gif|bmp|tiff)|video\/mp4)$/.test(blob.type) ? blob.type.split("/")[1] : "";
+    const name = ext ? type + i + "." + ext : mediaFileName(path, type, i);
+    form.append(batch ? "media" : "image", blob, batch ? name : "image");
   }
-  if (image) form.append("image", picture ?? await readKtImage(inputs), "image");
   if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
-  return { account, form };
+  return { account, form, timeout: batch ? 360_000 : 90_000 };
 }
 
 /** 실패하면 사람에게 보일 한 줄을 담은 Error 를 던진다 */
 export async function fillKt(inputs: KtInputs): Promise<void> {
-  const { account, form } = await ktForm(inputs);
+  const { account, form, timeout } = await ktForm(inputs);
   try {
-    // 허브의 전체 시한(75초)보다 길게 기다린다
     await withRequestTimeout(async signal => {
       const res = await fetch(FILL_URL, { method: "POST", body: form, signal, headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account } });
       if (!res.ok) await throwHttpError(res, FILL_URL);
-    }, 90_000, LOST);
+    }, timeout, LOST);
   } catch (error) {
     throw new Error(error instanceof HttpError ? error.detail : LOST);
   }
 }
 
-/** 큐에 한 번 등록한다. Error = 누르지 않았다. picture = 확인 창에서 사람이 본 그림 그대로(이은 그림이 없으면 없음), again = 사람이 한 번 더 승인한 앞 요청 번호 */
-export async function submitKt(inputs: KtInputs, picture: Blob | undefined, again?: string, context?: KtLink): Promise<KtAttempt> {
+/** 큐에 한 번 등록한다. Error = 누르지 않았다. picture = 확인 창에서 본 파일 그대로, again = 사람이 한 번 더 승인한 앞 요청 번호 */
+export async function submitKt(inputs: KtInputs, picture: Blob[] | undefined, again?: string, context?: KtLink): Promise<KtAttempt> {
   if (!hubHasFeature(KT_SUBMIT_FEATURE)) throw new Error("이 허브에서는 KT 생성 요청이 꺼져 있음");
   if (inputs.setIssue) throw new Error(inputs.setIssue);
-  const { account, form } = await ktForm(inputs, picture);
+  if (inputs.media.length && !picture) throw new Error("확인한 파일이 바뀜");
+  const { account, form, timeout } = await ktForm(inputs, picture);
   if (again) form.append("again", again);
   const link = context && hubHasFeature(KT_RESULT_FEATURE) ? context : undefined;
   const assignment = inputs.assignment;
@@ -109,7 +132,7 @@ export async function submitKt(inputs: KtInputs, picture: Blob | undefined, agai
         }
       }
       return attempt;
-    }, 90_000, LOST);
+    }, timeout, LOST);
   } catch (error) {
     // 4xx 는 허브가 창을 만지기 전이나 누르기 직전에 거절한 것이다. 그 밖(시간 초과·끊김·5xx)은 눌렸을 수도 있다
     if (error instanceof HttpError && error.status < 500) throw new Error(error.detail);
