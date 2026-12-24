@@ -1,7 +1,7 @@
 """캔버스 KT 노드의 'KT 입력' API — 로컬 허브(이 PC)에서만. 값과 참고 파일을 받아 KT 창의 칸을 채운다(services/kt_window). 생성은 하지 않는다.
 
 카드가 고를 샷 이름과 모델 목록도 여기서 읽어 준다(services/kt_catalog).
-모델마다 받는 값은 services/kt_screens 의 표에 있다. 생성 큐 등록(kt-submit)은 따로이고 기본 꺼짐이다(services/kt_submit).
+모델마다 받는 값은 services/kt_screens 의 표에 있다. 생성 큐 등록(kt-submit)은 따로이고 기본 켜짐이다(services/kt_submit).
 """
 
 from __future__ import annotations

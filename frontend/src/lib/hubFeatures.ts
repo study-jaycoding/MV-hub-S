@@ -41,7 +41,7 @@ export const KT_LIBRARY_FEATURE = "kt_library_v1";
 export const KT_MEDIA_FEATURE = "kt_media_v1";
 export const KT_SET_FEATURE = "kt_set_v1";
 export const KT_RESULT_FEATURE = "kt_result_v1";
-// KT 생성 큐 등록(/api/app-windows/kt-submit) — 허브 환경값으로만 켠다. 기본 꺼짐
+// KT 생성 큐 등록(/api/app-windows/kt-submit) — 기본 켜짐, 허브 환경값 CONTENT_HUB_KT_SUBMIT=0 이면 끔
 export const KT_SUBMIT_FEATURE = "kt_submit_v1";
 
 export const COMFY_DYNAMIC_INPUTS_FEATURE = "comfy_dynamic_inputs_v1";

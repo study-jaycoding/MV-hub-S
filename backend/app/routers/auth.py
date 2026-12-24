@@ -221,7 +221,7 @@ def auth_config():
         #  asset_comment_drawings_v1 = 어셋(파일) 코멘트 그림(/api/assets/comments-v2·그림 조회)을 아는 허브.
         #  agent_chat_v1 = MV Agent 칸(이 PC 의 Claude Code·Codex) 라우터가 붙은 로컬 허브.
         #  agent_chat_connect_v1 = 칸의 Claude 연결 경로(/api/agent-chat/claude)를 아는 허브 — 없으면 화면은 엔진 사유만 보인다.
-        #  kt_submit_v1 = KT 생성 요청(/api/app-windows/kt-submit) — CONTENT_HUB_KT_SUBMIT=1 일 때만. 기본 꺼짐.
+        #  kt_submit_v1 = KT 생성 요청(/api/app-windows/kt-submit) — 기본 켜짐, CONTENT_HUB_KT_SUBMIT=0 이면 끔.
         #  kt_options_v1 = 모델마다의 추가 옵션과 프로젝트·시퀀스·샷 이름을 아는 허브 — 없으면 화면은 KT 로 보내지 않는다.
         #  kt_fill_image_v1 = KT 이미지 변환 입력과 샷·모델 목록(/api/app-windows/kt-catalog)도 아는 허브.
         #  kt_fill_v1 = KT 입력(/api/app-windows/kt-fill)을 아는 이 PC 의 허브(로그인을 켠 test_dev 포함) — 없으면 화면은 보내지 않는다.
