@@ -142,7 +142,7 @@ def test_signed_in_hub_uses_the_requests_own_account(api, monkeypatch):
     monkeypatch.setattr(auth.repo, "count_accounts", lambda: 1)
     monkeypatch.setattr(auth, "AUTH_ENABLED", True)
     monkeypatch.setattr(auth, "is_shared_team_server", lambda: False)
-    assert {"kt_fill_v1", "kt_options_v1", "kt_set_v1"} <= set(auth.auth_config()["features"]) or os.name != "nt"
+    assert {"kt_fill_v1", "kt_options_v1", "kt_set_v1", "kt_library_v1"} <= set(auth.auth_config()["features"]) or os.name != "nt"
     monkeypatch.setattr(auth, "is_shared_team_server", lambda: True)
     assert "kt_fill_v1" not in auth.auth_config()["features"]
 
@@ -223,7 +223,7 @@ def fake_kt(monkeypatch, tmp_path):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             found = seen["api"].get(self.path) if self.path.startswith("/api/") else None
-            body = seen["page"].encode() if found is None else json.dumps(found).encode()
+            body = seen["page"].encode() if found is None else found if isinstance(found, bytes) else json.dumps(found).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
@@ -231,7 +231,11 @@ def fake_kt(monkeypatch, tmp_path):
             self.wfile.write(body)
 
         def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/api/seedance/asset-library/assets/upload":
+                seen["upload"](self.headers["Content-Type"], raw)
+            else:
+                body = json.loads(raw)
             if self.path.startswith("/api/"):  # 가짜 KT 큐(test_kt_submit). None 이면 답 없이 끊는다
                 answer = seen["post"](self.path)
                 if answer:

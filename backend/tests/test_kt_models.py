@@ -423,7 +423,8 @@ def test_media_route_and_old_fingerprints(api, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.parametrize("model,kinds,file,status", [
-    (SD2, ["image"] * 2, ("a.png", _png()), 422),
+    (SD2, ["image"] * 10, ("a.png", _png()), 422),
+    (VIDEO["model"], ["image"] * 31, ("a.png", _png()), 422),
     (SD2, ["video"] * 4, ("a.mp4", _clip()), 422),
     (SD2, ["video"] * 3, ("a.mp4", _clip(6)), 422),
     (SD2, ["video"] * 3, ("a.mov", _clip(5)), 200),

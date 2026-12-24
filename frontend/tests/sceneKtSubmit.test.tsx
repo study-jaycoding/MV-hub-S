@@ -62,6 +62,35 @@ const press = async (name: string) => { act(() => button(name).click()); await s
 const request = async () => { await press("KT 생성"); await press("생성 요청"); };
 const tick = async () => { act(() => { vi.advanceTimersByTime(5000); }); await settle(); };
 
+const twoImages = ["/media/a.png", "/media/b.png"].map(file_path => ({ file_path, type: "image" as const }));
+
+it("KT 입력 전과 생성 확인 창에서 공용 등록을 알리고 실패하면 남은 그림을 알린다", async () => {
+  setHubFeatures([...ALL, "kt_media_v1", "kt_library_v1"]);
+  submit = async () => Response.json({ state: "failed", note: "이미지 2 · KT 보관함 검수 실패" });
+  await draw("seedance_2_5", SHOT, true, false, undefined, twoImages);
+  const notice = "이미지 2장이 KT 공용 보관함에 등록됨";
+  expect(host.querySelector(".scene-kt-pop")?.textContent).toContain(notice);
+  await press("KT 생성");
+  expect(document.querySelector(".scene-kt-summary")?.textContent).toContain(notice);
+  await press("생성 요청");
+  expect(sent[0].getAll("media")).toHaveLength(2);
+  expect(host.textContent).toContain("이미지 2 · KT 보관함 검수 실패");
+  expect(host.textContent).toContain("KT 보관함에 남은 그림이 있을 수 있음");
+});
+
+it("확인 창에서 보관함 기능이나 그림 순서가 바뀌면 보내지 않는다", async () => {
+  setHubFeatures([...ALL, "kt_media_v1", "kt_library_v1"]);
+  await draw("seedance_2_5", SHOT, true, false, undefined, twoImages);
+  await press("KT 생성");
+  await draw("seedance_2_5", SHOT, true, false, undefined, [...twoImages].reverse());
+  expect(button("생성 요청")).toBeUndefined();
+  await press("KT 생성");
+  act(() => setHubFeatures([...ALL, "kt_media_v1"]));
+  expect(button("생성 요청")).toBeUndefined();
+  expect(button("KT 입력").disabled).toBe(true);
+  expect(sent).toHaveLength(0);
+});
+
 it("확인한 모든 파일만 보내고 영상 등록을 알린다", async () => {
   setHubFeatures([...ALL, "kt_media_v1"]);
   const refs = [{ type: "video", file_path: "/media/1.mp4" }, { type: "image", file_path: "/media/2.png" }, { type: "video", file_path: "/media/3.mov" }];

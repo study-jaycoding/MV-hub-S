@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
-from . import clean_feed_window, kt_catalog, kt_screens, kt_window
+from . import clean_feed_window, kt_catalog, kt_library, kt_screens, kt_window
 from .atomic_io import atomic_write_text
 
 log = logging.getLogger(__name__)
@@ -106,6 +106,11 @@ def _latest(home: Path, fingerprint: str) -> Optional[Path]:
     return max(home.glob(f"{fingerprint}-*.json"), key=lambda path: int(path.stem.rsplit("-", 1)[1]), default=None)
 
 
+def check_unsubmitted(spec: kt_window.Spec, account: str) -> None:
+    if _latest(folder(account), _fingerprint(spec)):
+        raise kt_window.KtFillError("이미 보낸 요청 · KT 화면 확인 필요")
+
+
 def _jobs() -> list[dict]:
     try:
         found = kt_catalog.get(_JOBS)
@@ -117,7 +122,8 @@ def _jobs() -> list[dict]:
     raise kt_window.KtFillError("KT 작업 목록을 못 읽음")
 
 
-def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], again: str = "", *, extra: tuple[str, ...] = (), context: Optional[dict] = None) -> dict:
+def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], again: str = "", *, extra: tuple[str, ...] = (),
+           context: Optional[dict] = None, check_account: Optional[Callable[[], None]] = None) -> dict:
     """KtFillError·recheck 의 예외 = 누르지 않았다. 그 밖에는 기록을 돌려준다(existing = 이번에 누르지 않은 앞 기록).
 
     again = 사람이 '한 번 더'를 승인한 앞 기록 번호. 그 기록이 이 값의 마지막이고 KT 작업 번호가 있을 때만 다음 번호로 누른다.
@@ -138,11 +144,31 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
     def show(path: Path) -> dict:
         return {"id": path.stem, "existing": True, **_public(_read(path))}
 
-    if kt_window.busy():
-        raise kt_window.KtBusy("다른 KT 입력이 진행 중")
     path, taken = next_path()
     if taken:
         return show(path)
+    if kt_window.busy():
+        raise kt_window.KtBusy("다른 KT 입력이 진행 중")
+    library = None
+    if kt_library.needed(spec):
+        kt_catalog.check(spec)
+
+        def before_upload():
+            (check_account or recheck)()
+            if next_path()[1]:
+                raise kt_window.KtFillError("이미 보낸 요청 · KT 화면 확인 필요")
+
+        try:
+            library = kt_library.prepare(spec, before_upload)
+        except kt_window.KtFillError:
+            path, taken = next_path()
+            if taken:
+                return show(path)
+            raise
+        recheck()
+        path, taken = next_path()
+        if taken:
+            return show(path)
     wait = VIDEO_ANSWER_SECONDS if any(item.kind == "video" for item in spec.media) else ANSWER_SECONDS
     out: dict = {}  # 채워져 있으면 눌렀거나(눌렀을 수 있거나) 앞 기록을 찾은 것
 
@@ -155,6 +181,8 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
         tab.send("Debugger.enable")
         tab.send("Debugger.setAsyncCallStackDepth", maxDepth=32)
         newest = max((job["id"] for job in _jobs()), default=0)
+        if library:
+            kt_library.verify(spec, library)
         if tab.left() < wait + 2:
             raise kt_window.KtFillError("KT 화면이 느려 멈춤")
         recheck()
@@ -205,7 +233,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
             log.warning("KT 접수 확인 못함: %s", type(error).__name__)
 
     try:
-        kt_window.fill(spec, account, then=press, extra=extra)
+        kt_window.fill(spec, account, then=press, extra=extra, library=library)
     except kt_window.KtFillError:
         if not out:
             raise  # 누른 뒤 창 연결을 닫다 난 오류는 결과를 바꾸지 않는다

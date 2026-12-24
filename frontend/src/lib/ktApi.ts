@@ -5,8 +5,8 @@ import { saveKtResult, isKtResult } from "./ktResult";
 import { getAccountNamespace, subscribeAccountContext } from "./accountScope";
 import { fetchBlob } from "./download";
 import { authFormHeaders, HttpError, throwHttpError, withRequestTimeout } from "./http";
-import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_MEDIA_FEATURE, KT_RESULT_FEATURE, KT_SET_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
-import { KT_MEDIA_UNAVAILABLE, KT_SET_UNAVAILABLE, ktChosen, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
+import { EXPECT_ACCOUNT_HEADER, subscribeHubFeatures, hubHasFeature, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_RESULT_FEATURE, KT_SET_FEATURE, KT_OPTIONS_FEATURE, KT_SUBMIT_FEATURE } from "./hubFeatures";
+import { KT_MEDIA_UNAVAILABLE, KT_SET_UNAVAILABLE, ktChosen, ktLibraryCount, type KtAttempt, type KtCatalog, type KtInputs } from "./sceneKt";
 import { seedPending, observeStatus } from "./sceneRecentDoneStore";
 import { mediaFileName, refMediaSrc } from "./sceneMedia";
 
@@ -69,6 +69,8 @@ async function ktForm(inputs: KtInputs, shown?: Blob[]) {
   if (!hubHasFeature(KT_OPTIONS_FEATURE)) throw new Error("MV Hub를 새로 고치거나 업데이트해야 함");
   const batch = media.length > 1 || media[0]?.type === "video";
   if (batch && !hubHasFeature(KT_MEDIA_FEATURE)) throw new Error(KT_MEDIA_UNAVAILABLE);
+  const library = ktLibraryCount(inputs);
+  if (library && !hubHasFeature(KT_LIBRARY_FEATURE)) throw new Error("Seedance는 이미지 한 장만");
   if (shown && (shown.length !== media.length || media.some((_, i) => !shown[i]))) throw new Error("확인한 파일이 바뀜");
   const account = getAccountNamespace();
   const form = new FormData();
@@ -85,13 +87,15 @@ async function ktForm(inputs: KtInputs, shown?: Blob[]) {
       blob = original;
     }
     blob ??= await readKtMedia(ref);
+    if (library && ref.type === "image" && blob.size > 30 * 1024 * 1024) throw new Error("KT 보관함 이미지는 장당 최대 30MiB");
     const type = ref.type === "video" ? "video" : "image";
     const ext = blob.type === "video/quicktime" ? "mov" : /^(image\/(png|jpeg|webp|gif|bmp|tiff)|video\/mp4)$/.test(blob.type) ? blob.type.split("/")[1] : "";
     const name = ext ? type + i + "." + ext : mediaFileName(path, type, i);
     form.append(batch ? "media" : "image", blob, batch ? name : "image");
   }
   if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
-  return { account, form, timeout: batch ? 360_000 : 90_000 };
+  if (library && !hubHasFeature(KT_LIBRARY_FEATURE)) throw new Error("Seedance는 이미지 한 장만");
+  return { account, form, timeout: library ? 660_000 : batch ? 360_000 : 90_000 };
 }
 
 /** 실패하면 사람에게 보일 한 줄을 담은 Error 를 던진다 */

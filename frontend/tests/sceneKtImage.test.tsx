@@ -126,7 +126,7 @@ describe("'c' 자동 연결", () => {
 });
 
 describe("여러 참고 파일", () => {
-  beforeEach(() => setHubFeatures(["kt_media_v1"]));
+  beforeEach(() => setHubFeatures(["kt_media_v1", "kt_library_v1"]));
   afterEach(() => setHubFeatures([]));
   const video = { type: "video", file_path: "/media/a.mp4" };
   const make = (id: string, images: number, videos: number, prompt = "노을") => resolve(cards({
@@ -136,11 +136,20 @@ describe("여러 참고 파일", () => {
 
   it.each<[string, number, number]>([
     ["nano_banana_3", 14, 0], ["seedream_5_5", 10, 0], ["happy_wan", 50, 10], ["happy_wan_prime", 50, 10],
-    ["seedance_2_5", 1, 10], ["seedance_2_0", 1, 3], ["kling4_0", 10, 5], ["kling_4_0_flash", 10, 5],
+    ["seedance_2_5", 30, 10], ["seedance_2_0", 9, 3], ["kling4_0", 10, 5], ["kling_4_0_flash", 10, 5],
   ])("%s 상한까지 받고 넘치면 막음", (id, images, videos) => {
     expect(make(id, images, videos).issues).toEqual([]);
     expect(make(id, images + 1, videos).issues).not.toEqual([]);
     expect(make(id, images, videos + 1).issues).not.toEqual([]);
+  });
+
+  it("Seedance는 영상과 섞여도 종류별 번호를 쓰고 옛 허브와 첫 프레임은 한 장만 받는다", () => {
+    expect(make("seedance_2_5", 3, 2, "@image3 @video2 @image1")).toMatchObject({ issues: [], prompt: "【Image 3】 【Video 2】 【Image 1】" });
+    expect(resolve(cards({ m: model({}, "seedance_2_0"), kt: kt({ targetId: SHOT, imageRole: "first_frame" }),
+      r: at("r1", "reference", { refs: [picture, picture] }) })).issues).toContain("이미지는 최대 1장");
+    setHubFeatures(["kt_media_v1"]);
+    expect(make("seedance_2_0", 2, 0).issues).toContain("Seedance는 이미지 한 장만");
+    expect(make("seedance_2_5", 1, 1).issues).toEqual([]);
   });
 
   it("Text마다 원본의 자리로 번호를 맞추고 List 순서와 같은 파일의 다른 카드를 구분한다", () => {

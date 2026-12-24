@@ -3,7 +3,7 @@
 import { gatherCanvasReferences } from "../features/canvas/api";
 import { collectListInputs, listGenItems, resolvePortEdges } from "./sceneEdges";
 import { collectSceneGenerationAssignment, type SceneGenerationAssignment } from "./sceneGenerationInputs";
-import { hubHasFeature, KT_MEDIA_FEATURE, KT_SET_FEATURE, KT_RESULT_FEATURE } from "./hubFeatures";
+import { hubHasFeature, KT_LIBRARY_FEATURE, KT_MEDIA_FEATURE, KT_SET_FEATURE, KT_RESULT_FEATURE } from "./hubFeatures";
 import { getAccountNamespace } from "./accountScope";
 import type { Generation } from "../types";
 import type { SceneCard, SceneEdge, SceneRef } from "./scenes";
@@ -77,10 +77,10 @@ const happy = (label: string, path: string, resolutions: readonly string[]) => v
 const SEEDANCE_EXTRAS = ["audio", "last_frame", "watermark", "seed"] as const;
 /** 기존 한 장 입력은 모델 목록을 못 읽어도 된다 */
 const SEEDANCE_ID = "dreamina-seedance-2-5-260628";
-const SEEDANCE = video("Seedance 2.5", () => SEEDANCE_ID, { limits: { image: 1, video: 10 }, resolutions: [...HD, "4k"], modes: ["t2v", "omni_reference"], extras: ["stage", ...SEEDANCE_EXTRAS] });
+const SEEDANCE = video("Seedance 2.5", () => SEEDANCE_ID, { limits: { image: 30, video: 10 }, resolutions: [...HD, "4k"], modes: ["t2v", "omni_reference"], extras: ["stage", ...SEEDANCE_EXTRAS] });
 const KT_MODELS: Readonly<Record<string, KtModel>> = {
   seedance_2_5: SEEDANCE,
-  seedance_2_0: video("Seedance 2.0", () => "dreamina-seedance-2-0-260128", { limits: { image: 1, video: 3 }, resolutions: [...HD, "4k"], seconds: [4, 15], modes: ["std"], extras: ["bitrate", "tier", ...SEEDANCE_EXTRAS] }),
+  seedance_2_0: video("Seedance 2.0", () => "dreamina-seedance-2-0-260128", { limits: { image: 9, video: 3 }, resolutions: [...HD, "4k"], seconds: [4, 15], modes: ["std"], extras: ["bitrate", "tier", ...SEEDANCE_EXTRAS] }),
   kling_4_5_preview: video("Kling 4.5 Preview", () => "kling-v4-5-preview", { resolutions: ["480p", "1080p"], seconds: [3, 42], roles: ["first_frame"], extras: ["style", "watermark"] }),
   kling4_0: video("Kling 4.0", () => "kling-v4", { limits: OMNI, ratios: KLING, resolutions: ["720p", "1080p", "4k"], seconds: [3, 30], modes: KLING_MODES, needsText: ["reference_image"], extras: ["range", "watermark"] }),
   kling_4_0_flash: video("Kling 4.0 Flash", () => "kling-v4-flash", { limits: OMNI, ratios: KLING, resolutions: ["720p"], seconds: [3, 20], modes: KLING_MODES, needsText: ["reference_image"], extras: ["watermark"] }),
@@ -304,7 +304,7 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   const listed = mapped ? catalog?.models.find(item => item.id === modelId) : undefined;
   if (mapped && catalog && !listed) issues.push("KT에 없는 모델", mapped.label);
   else if (listed?.blocked) issues.push("KT가 지금 막은 모델");
-  else if (mapped && (modelId !== SEEDANCE_ID || videos.length) && catalog === null) issues.push("KT 모델 목록을 못 읽음");
+  else if (mapped && (modelId !== SEEDANCE_ID || videos.length || images.length > 1) && catalog === null) issues.push("KT 모델 목록을 못 읽음");
   const params: Params = mapped ? linked?.params ?? {} : {}, keys = mapped?.extras ?? [];
   if (!image && params.mode !== undefined && params.mode !== "" && !spec.modes?.includes(String(params.mode))) issues.push(params.mode === "fast" ? "빠른 모드는 못 씀" : "영상 수정 모드는 못 씀");
   if (!keys.includes("range") && ![undefined, "", "sdr"].includes(params.dynamic_range as string)) issues.push("다이내믹 레인지는 SDR만");
@@ -357,7 +357,8 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   const limits: KtModel["limits"] = frame ? FRAME : spec.limits;
   if (empty || refs.some(ref => !ref.file_path?.trim())) issues.push("Reference가 비었음");
   else if (media.length !== refs.length) issues.push("이미지와 영상만 가능");
-  else if (images.length > limits.image) issues.push(!frame && modelId.startsWith("dreamina-") ? "Seedance는 이미지 한 장만" : "이미지는 최대 " + limits.image + "장");
+  else if (!frame && modelId.startsWith("dreamina-") && images.length > 1 && !hubHasFeature(KT_LIBRARY_FEATURE)) issues.push("Seedance는 이미지 한 장만");
+  else if (images.length > limits.image) issues.push("이미지는 최대 " + limits.image + "장");
   else if (videos.length > limits.video) issues.push(limits.video ? "영상은 최대 " + limits.video + "개" : "이 모델은 영상을 못 넣음");
   else if (limits.total && media.length > limits.total) issues.push("참고 파일은 최대 " + limits.total + "개");
   else if (spec.needsPicture && !refs.length) issues.push("Reference 필요");
@@ -385,6 +386,11 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
     extras, given,
     issues, ignored: Object.keys(params).filter(name => !(image ? IMAGE_PARAMS : VIDEO_PARAMS).includes(name) && !keys.some(key => KT_EXTRAS[key].params?.includes(name))),
   };
+}
+
+export function ktLibraryCount({ model, media, imageRole }: KtInputs): number {
+  const count = media.filter(ref => ref.type === "image").length;
+  return model.id.startsWith("dreamina-") && imageRole === "reference_image" && count > 1 ? count : 0;
 }
 
 /** 기본값이 아닌 추가 값만(열쇠 순서로) — 기본값뿐이면 추가 칸이 없던 때와 같은 요청이다 */

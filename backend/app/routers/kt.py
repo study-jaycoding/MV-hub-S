@@ -32,7 +32,7 @@ from ..repo import asset_sync, generations
 from ..repo.projects import finish_kt_assignment, kt_assignment_state
 from ..ws import manager
 from ..deps import EXPECT_ACCOUNT_HEADER, realtime_scope, assert_account_current, current_account, expected_account_differs
-from ..services import mp4_picture, kt_catalog, kt_result, kt_screens, kt_submit, kt_window
+from ..services import mp4_picture, kt_catalog, kt_library, kt_result, kt_screens, kt_submit, kt_window
 from ..services.request_guards import require_local_machine_request
 from ..services.upload_limits import MIB, KT_UPLOAD_MAX_BYTES, UploadLimitExceeded, validate_upload_batch
 
@@ -205,7 +205,8 @@ def _values(spec: str, image: Optional[UploadFile] | list[UploadFile], media: li
             raise HTTPException(422, "참고 번호가 다름")
 
     try:
-        validate_upload_batch([image] if image else files[:images], max_files=screen.images, max_file_bytes=screen.image_bytes,
+        limit = kt_library.MAX_IMAGE if screen.name == "seedance" and images > 1 else screen.image_bytes
+        validate_upload_batch([image] if image else files[:images], max_files=screen.images, max_file_bytes=limit,
                               max_total_bytes=200 * MIB if screen.name == "nano" else KT_UPLOAD_MAX_BYTES)
         validate_upload_batch(files[images:], max_files=screen.videos, max_file_bytes=screen.video_bytes, max_total_bytes=KT_UPLOAD_MAX_BYTES)
     except UploadLimitExceeded:
@@ -253,8 +254,24 @@ def fill(request: Request, spec: str = Form(max_length=100_000), image: list[Upl
     try:
         if values.model != SEEDANCE or values.media:
             kt_catalog.check(values)
-        _recheck(request, account, signed)()  # 그림을 받는 사이 바뀌거나 막힌 계정이면 창을 건드리지 않는다
-        kt_window.fill(values, account)
+        recheck = _recheck(request, account, signed)
+        if kt_library.needed(values):
+            def before_upload():
+                recheck()
+                kt_submit.check_unsubmitted(values, account)
+
+            library = kt_library.prepare(values, before_upload)
+
+            def checked(tab, want):
+                kt_library.verify(values, library)
+                recheck()
+                if tab.value("read") != want:
+                    raise kt_window.KtFillError("KT에 들어간 값이 카드와 다름")
+
+            kt_window.fill(values, account, library=library, then=checked)
+        else:
+            recheck()
+            kt_window.fill(values, account)
     except kt_window.KtBusy as error:
         raise HTTPException(409, str(error)) from None
     except kt_window.KtFillError as error:
@@ -302,7 +319,8 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
 
         recheck = _recheck(request, account, signed)  # 창을 열기 전과 누르기 직전에
         if not context:
-            kt_catalog.check(values)
+            if not kt_library.needed(values):
+                kt_catalog.check(values)
             recheck()
             return kt_submit.submit(values, account, recheck, again)
         from .gen_requests import _validated_generation_workspace
@@ -335,7 +353,8 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
 
         if destination:
             before_press()
-        kt_catalog.check(values)
+        if not kt_library.needed(values):
+            kt_catalog.check(values)
         recheck()
         params = {k: v for k, v in vars(values).items() if k not in ("media", "prompt", "url", "image", "image_ext", "model")}
         params["shot_name"] = link.shot_name
@@ -345,6 +364,8 @@ def submit(request: Request, spec: str = Form(max_length=100_000), again: str = 
                     "kind": "image" if isinstance(values, kt_window.KtImageFill) else "video"}
         if destination:
             metadata["destination"] = destination
+        if kt_library.needed(values):
+            return kt_submit.submit(values, account, before_press, again, context=metadata, check_account=recheck)
         return kt_submit.submit(values, account, before_press, again, context=metadata)
     except sqlite3.Error:
         return {"state": "failed", "note": "DB 확인 실패 · KT 생성 요청 안 함"}

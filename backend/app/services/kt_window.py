@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Optional, Union
 
@@ -101,6 +101,13 @@ class KtImageFill:
 
 
 Spec = Union[KtFill, KtImageFill]
+
+
+@dataclass(frozen=True)
+class Library:
+    project: str
+    group: str
+    ids: tuple[str, ...]
 
 
 def profile_dir(browser: str, account: str) -> Path:
@@ -435,6 +442,23 @@ def _give_image(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
         raise KtFillError(f"{error} · 이미지는 KT에 넘어갔을 수 있음") from None
 
 
+def _give_assets(tab: _Tab, library: Library, want: dict) -> None:
+    if "media" in want and json.loads(want["media"])[2] != library.group:
+        raise KtFillError("KT 보관함과 영상의 Group이 다름")
+    tab.page = f"{kt_screens.LIBRARY_JS}({tab.page})"
+    want.update(project=library.project, library="[]")
+    if tab.until("read", 5, lambda got: got == want) != want:
+        raise KtFillError("KT 보관함 프로젝트나 입력값이 다름")
+    for i, asset_id in enumerate(library.ids, 1):
+        if not tab.until("writeId", 5, bool, asset_id) or not tab.value("addAsset", asset_id, want):
+            raise KtFillError(f"이미지 {i} · KT 보관함 입력 실패")
+        want["library"] = json.dumps(library.ids[:i], separators=(",", ":"))
+        if tab.until("read", 3, lambda got: got == want) != want:
+            raise KtFillError(f"이미지 {i} · KT 보관함 순서나 상태가 다름")
+    if not _holds(tab, want):
+        raise KtFillError("KT에 들어간 값이 카드와 다름")
+
+
 def _cut(ws) -> None:
     try:
         ws.socket.shutdown(socket.SHUT_RDWR)
@@ -442,7 +466,8 @@ def _cut(ws) -> None:
         pass  # 이미 닫힘
 
 
-def fill(spec: Spec, account: str, *, then: Optional[Callable[[_Tab, dict], None]] = None, extra: tuple[str, ...] = ()) -> None:
+def fill(spec: Spec, account: str, *, then: Optional[Callable[[_Tab, dict], None]] = None, extra: tuple[str, ...] = (),
+         library: Optional[Library] = None) -> None:
     """KT 창에 값을 채운다. 부르는 스레드가 끝까지 일한다.
 
     then = 다 맞은 뒤 같은 잠금 안에서 이어 할 일(kt_submit). extra = 시험이 창을 숨길 때 쓰는 크롬 인자.
@@ -463,7 +488,10 @@ def fill(spec: Spec, account: str, *, then: Optional[Callable[[_Tab, dict], None
         guard.start()
         try:
             tab = _Tab(ws, deadline, spec.url, kt_screens.SCREENS[spec.model].page)
-            want = _drive(tab, spec)
+            # PC 파일 칸에는 영상만 넘겨 이미지 번호가 밀리지 않게 한다.
+            want = _drive(tab, replace(spec, media=spec.media[len(library.ids):]) if library else spec)
+            if library:
+                _give_assets(tab, library, want)
             if then:
                 then(tab, want)
         finally:

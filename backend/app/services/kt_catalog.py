@@ -120,6 +120,8 @@ def _check_limits(spec: kt_window.Spec, screen: kt_screens.Screen, limits: dict)
 
     if getattr(spec, "image_role", None) == "first_frame":
         return
+    if screen.name == "seedance" and images > 1 and limits.get("max_reference_images") is None:
+        raise ValueError  # 공용 보관함에 올리기 전에 KT의 장수 제한을 확인해야 한다
     check_count(limits.get("max_reference_images"), images)
     check_count(limits.get("max_reference_videos"), videos)
     if not spec.media or screen.name not in ("kling", "fal"):

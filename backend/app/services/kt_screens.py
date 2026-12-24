@@ -23,7 +23,7 @@ SEEDANCE_JS = r"""(() => {
   // ── 칸 하나의 규칙. 읽기와 쓰기가 모두 이 자리만 쓴다 ──
   // spot = { el, kind, names }: 찾은 요소, 그 칸이어야 하는 종류, 가질 수 있는 제 이름('' = KT 가 이름을 달지 않은 칸)
   const kinds = { select: 'select', number: 'input[type=number]', check: 'input[type=checkbox]', switch: 'button.toggle-switch[type=button][role=switch]',
-    file: 'input[type=file]', prompt: 'textarea,[contenteditable]:not([contenteditable=false])', button: 'button' };
+    text: 'input:not([type]),input[type=text]', file: 'input[type=file]', prompt: 'textarea,[contenteditable]:not([contenteditable=false])', button: 'button' };
   const named = el => ((el.getAttribute('aria-labelledby') ?? '').split(/\s+/).map(id => id && document.getElementById(id)?.textContent.trim()).filter(Boolean).join(' ')
     || el.getAttribute('aria-label')?.trim() || [...(el.labels ?? [])].map(label => label.textContent.trim()).join(' ')).trim();
   // 저 자신뿐 아니라 감싼 묶음이 잠긴 것도 본다
@@ -63,7 +63,8 @@ SEEDANCE_JS = r"""(() => {
   // draft 는 KT 가 해상도를 480p 로 두고 잠근다 — 잠긴 칸을 맞다고 보는 것은 이때뿐이다
   const draftSize = () => valued(spot('stage')) === 'draft' && known(spot('resolution')) && spot('resolution').el.matches(':disabled') && spot('resolution').el.value === '480p';
   // 카드에 없는데 결과나 비용을 바꾸는 값이나 첨부가 있지 않은가 — 모델에 따라 칸이 없을 수 있다
-  const plain = videos => !!area() && pictures().length < 2 && !area().querySelector('.seedance-reference-row')
+  const plain = (videos, library) => !!area() && pictures().length < 2
+    && !area().querySelector(library ? '.seedance-source-preview,.seedance-reference-error' : '.seedance-reference-row')
     && (videos || !area().querySelector('.seedance-local-video-row'))
     && ![...area().querySelectorAll('input[type=checkbox]')].some(el => el.checked && el.checkVisibility({ checkVisibilityCSS: true }) && !Object.values(toggles).includes(named(el)))
     && [...area().querySelectorAll('[aria-label="Seedance 참조 작업 유형"]')].every(el => el.value === 'auto');
@@ -159,10 +160,10 @@ SEEDANCE_JS = r"""(() => {
       let at = 0;
       return got.length === sent.reduce((sum, part) => sum + part.length, 0) && sent.every(part => part.every(byte => byte === got[at++]));
     },
-    read(videos = false) {
+    read(videos = false, library = false) {
       const got = Object.fromEntries([...Object.keys(fields), ...Object.keys(groups)].map(key => [key, key === 'resolution' && draftSize() ? '480p' : valued(spot(key))]));
       for (const key of Object.keys(toggles)) got[key] = this.toggled(spot(key));
-      return { ...got, prompt: this.words(spot('prompt')), role: this.roleOpen() ? valued(spot('role')) : null, picture: this.pictured(spot('file'), picture()), plain: plain(videos), url: location.href };
+      return { ...got, prompt: this.words(spot('prompt')), role: this.roleOpen() ? valued(spot('role')) : null, picture: this.pictured(spot('file'), picture()), plain: plain(videos, library), url: location.href };
     },
   };
 })()"""
@@ -306,7 +307,7 @@ _MEDIA_JS = r"""((base, model) => {
     return base.fileSpot();
   };
   return { ...base,
-    read() { return { ...base.read(true), media: details() }; },
+    read(videos = true, library = false) { return { ...base.read(videos, library), media: details() }; },
     chooseGroup() {
       const at = group();
       if (!base.fits(at)) return null;
@@ -361,6 +362,43 @@ _MEDIA_JS = r"""((base, model) => {
       return details() === snapshot;
     },
     drop() { clearTimeout(window.__mvhubTimer); delete window.__mvhubSource; delete window.__mvhubFiles; },
+  };
+})"""
+
+
+# ID로 넣은 줄은 이름 칸에도 ID가 나온다. 실제 이름과 상태는 허브가 KT에서 다시 읽는다.
+LIBRARY_JS = r"""(base => {
+  const all = (from, css) => [...(from?.querySelectorAll(css) ?? [])];
+  const one = (from, css) => {
+    const els = all(from, css);
+    return els.length === 1 && els[0].checkVisibility({ checkVisibilityCSS: true }) ? els[0] : null;
+  };
+  const field = (name, kind) => ({ el: one(base.area(), '.seedance-manual-asset [aria-label="' + name + '"]'), kind, names: [name] });
+  const project = () => {
+    const box = all(base.area(), '.seedance-model-row .form-group').filter(g => g.querySelector('.form-label')?.textContent.trim() === 'Asset Project');
+    const el = box.length === 1 && one(box[0], 'input,select');
+    return base.valued({el, kind: el?.tagName === 'SELECT' ? 'select' : 'text', names: ['']});
+  };
+  const rows = () => all(base.area(), '.seedance-reference-row').map((row, i) => {
+    const id = one(row, '.seedance-reference-name > span:not(.seedance-reference-state)')?.textContent;
+    const token = one(row, 'button.seedance-reference-token');
+    const role = { el: one(row, 'select'), kind: 'select', names: [id + ' 역할'] };
+    return id && row.classList.contains('available') && !row.querySelector('.seedance-reference-state')
+      && one(row, '.seedance-reference-name-button')?.textContent === id && base.valued(role) === 'reference_image'
+      && token && base.pressable(token) && token.textContent === '【Image ' + (i + 1) + '】' ? id : null;
+  });
+  return { ...base,
+    read() { return { ...base.read(!!base.giveBatch, true), project: project(), library: JSON.stringify(rows()) }; },
+    writeId(id) {
+      return base.put(field('Asset 타입', 'select'), 'Image') && base.put(field('Asset ID', 'text'), id);
+    },
+    addAsset(id, before) {
+      const now = this.read(), button = field('Asset ID 추가', 'button');
+      if (Object.keys(before).some(k => before[k] !== now[k]) || base.valued(field('Asset 타입', 'select')) !== 'Image'
+          || base.valued(field('Asset ID', 'text')) !== id || !base.fits(button) || button.el.type !== 'button') return false;
+      button.el.click();
+      return true;
+    },
   };
 })"""
 
@@ -433,8 +471,8 @@ _WEB = ("png", "jpg", "webp")
 _HD = ("480p", "720p", "1080p")
 _SEEDANCE_EXTRAS = ("audio", "last_frame", "watermark", "seed")
 SCREENS = {
-    "dreamina-seedance-2-5-260628": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 30), _BOTH, videos=10, video_bytes=200_000_000, video_seconds=(2, 30), extras=("stage", *_SEEDANCE_EXTRAS)),
-    "dreamina-seedance-2-0-260128": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 15), _BOTH, videos=3, video_bytes=200_000_000, video_seconds=(0, 15), extras=("bitrate", "tier", *_SEEDANCE_EXTRAS)),
+    "dreamina-seedance-2-5-260628": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 30), _BOTH, images=30, videos=10, video_bytes=200_000_000, video_seconds=(2, 30), extras=("stage", *_SEEDANCE_EXTRAS)),
+    "dreamina-seedance-2-0-260128": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 15), _BOTH, images=9, videos=3, video_bytes=200_000_000, video_seconds=(0, 15), extras=("bitrate", "tier", *_SEEDANCE_EXTRAS)),
     "kling-v4": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p", "1080p", "4k"), (3, 30), _BOTH, files=("png", "jpg"), images=10, videos=5, image_bytes=30 * MIB, video_bytes=300 * MIB, extras=("range", "watermark")),
     "kling-v4-flash": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p",), (3, 20), _BOTH, files=("png", "jpg"), images=10, videos=5, image_bytes=30 * MIB, video_bytes=300 * MIB, extras=("watermark",)),
     "kling-v4-5-preview": Screen("kling", _KLING_JS, _I2V, _WIDE, ("480p", "1080p"), (3, 42), ("first_frame",), files=("png", "jpg"), image_bytes=30 * MIB, extras=("style", "watermark")),

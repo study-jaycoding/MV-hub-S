@@ -37,6 +37,7 @@ export const EXTERNAL_SCREEN_FEATURE = "external_screen";
 
 // KT 샷·모델 목록과 모델마다의 추가 옵션까지 아는 이 PC 의 허브(/api/app-windows/kt-*)
 export const KT_OPTIONS_FEATURE = "kt_options_v1";
+export const KT_LIBRARY_FEATURE = "kt_library_v1";
 export const KT_MEDIA_FEATURE = "kt_media_v1";
 export const KT_SET_FEATURE = "kt_set_v1";
 export const KT_RESULT_FEATURE = "kt_result_v1";
