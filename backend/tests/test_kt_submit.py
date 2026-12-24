@@ -236,16 +236,19 @@ def route(api, monkeypatch):  # noqa: F811
     return SimpleNamespace(calls=calls, post=lambda spec=SPEC, picture=True, **more: api.post(spec, path="/api/app-windows/kt-submit", image=("a", _png(), "image/png") if picture else None, **more))
 
 
-def test_route_is_off_unless_the_hub_turns_it_on(route, monkeypatch):
+def test_route_is_on_unless_the_hub_turns_it_off(route, monkeypatch):
     from app.routers import auth
     monkeypatch.setattr(auth.repo, "count_accounts", lambda: 1)
-    assert "kt_submit_v1" in auth.auth_config()["features"]
-    for value in ("", "0", "true"):
-        monkeypatch.setenv("CONTENT_HUB_KT_SUBMIT", value)
-        assert route.post().status_code == 409
-        assert "kt_submit_v1" not in auth.auth_config()["features"]
-    monkeypatch.delenv("CONTENT_HUB_KT_SUBMIT")
+    monkeypatch.setenv("CONTENT_HUB_KT_SUBMIT", "0")
     assert route.post().status_code == 409 and route.calls == []
+    assert "kt_submit_v1" not in auth.auth_config()["features"]
+    monkeypatch.delenv("CONTENT_HUB_KT_SUBMIT")
+    assert "kt_submit_v1" in auth.auth_config()["features"]
+    assert route.post().json()["state"] == "accepted" and len(route.calls) == 1
+    for module in (auth, router_mod._proxy):  # 윈도우에서 도는 팀 공유 서버
+        monkeypatch.setattr(module, "is_shared_team_server", lambda: True)
+    assert "kt_submit_v1" not in auth.auth_config()["features"]
+    assert route.post().status_code == 409 and len(route.calls) == 1
 
 
 def test_route_takes_only_this_pcs_requests(route, monkeypatch):

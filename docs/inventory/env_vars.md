@@ -80,7 +80,7 @@
 | `CONTENT_HUB_HISTORY_AUDIT_INTERVAL` | `str(24 * 60 * 60)` | `backend/app/services/history_autofill.py` | — |
 | `CONTENT_HUB_HISTORY_AUTO_COOLDOWN` | `str(6 * 60 * 60)` | `backend/app/services/history_autofill.py` | — |
 | `CONTENT_HUB_HOST` | `"0.0.0.0" if AUTH_ENABLED else "127.0.0.1"` | `backend/app/config.py` `tools/endurance_probe.py` | `MV_agent.bat` `MV_server.bat` |
-| `CONTENT_HUB_KT_SUBMIT` | — | `backend/app/services/kt_submit.py` | — |
+| `CONTENT_HUB_KT_SUBMIT` | `"1"` | `backend/app/services/kt_submit.py` | — |
 | `CONTENT_HUB_LOCAL_AGENT_PAIR_SECRET` | `(표시 안 함)` | `backend/app/config.py` | `test_dev.bat` |
 | `CONTENT_HUB_LOCAL_HOSTS` | `""` | `backend/app/services/request_guards.py` | — |
 | `CONTENT_HUB_LOGIN_VERIFY_CONCURRENCY` | `""` | `backend/app/routers/auth.py` | — |

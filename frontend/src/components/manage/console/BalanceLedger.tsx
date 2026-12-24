@@ -162,6 +162,11 @@ export function BalanceLedger({ caps, spaces, selectedId, reloadSignal = 0 }: { 
   const sum = (sign: 1 | -1) => !knownIntervals.length ? null : knownIntervals.reduce((value, i) => value + (i.state === "residual_present" && Math.sign(i.residual_c!) === sign ? i.residual_c! : 0), 0);
   const usage = data?.daily_api.length && data.daily_api.every((d) => d.net_c != null) ? data.daily_api.reduce((v, d) => v + d.net_c!, 0) : null;
   const rows = data?.daily_balances || [];
+  const intervalsOf = new Map<string, BalanceInterval[]>();
+  for (const interval of data?.intervals ?? []) {
+    const day = dayKey(interval.end_ms), list = intervalsOf.get(day);
+    if (list) list.push(interval); else intervalsOf.set(day, [interval]);
+  }
   const conflict = data?.chart_points.some((p) => p.quality === "conflict");
   const uncertainty = data?.chart_points.some((p) => !["reported", "conflict"].includes(p.quality));
   return <section className="usage-card balance-ledger" aria-label={translate("잔액 장부")}>
@@ -183,7 +188,7 @@ export function BalanceLedger({ caps, spaces, selectedId, reloadSignal = 0 }: { 
       <LedgerChart data={data} />
       <div className="bl-table-wrap"><table className="bl-table"><thead><tr>{['구간 (KST)', '시작 잔액', '끝 잔액', '잔액 변화', '사용 기록', '설명 안 된 차이', '추정 원인', '상태'].map((s) => <th key={s}>{translate(s)}</th>)}</tr></thead><tbody>
         {[...rows].reverse().map((day) => {
-          const intervals = data.intervals.filter((i) => dayKey(i.end_ms) === day.day);
+          const intervals = intervalsOf.get(day.day) ?? [];
           const daily = data.daily_api.find((d) => d.day === day.day);
           // A midnight-crossing interval is not a daily residual. Incomplete pages are not totals.
           const known = !data.has_more && intervals.length > 0 && intervals.every((i) => dayKey(i.start_ms) === day.day && i.residual_c != null);

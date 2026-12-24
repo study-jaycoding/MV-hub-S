@@ -1,4 +1,4 @@
-"""KT 창에 채운 이미지·영상 요청을 KT 생성 큐에 **한 번만** 등록하고 그 작업을 따라간다. 기본 꺼짐(CONTENT_HUB_KT_SUBMIT=1 일 때만).
+"""KT 창에 채운 이미지·영상 요청을 KT 생성 큐에 **한 번만** 등록하고 그 작업을 따라간다. 기본 켜짐(Jay 2026-12-24) — CONTENT_HUB_KT_SUBMIT=0 이면 끔.
 
 값과 그림의 지문이 곧 기록 파일 이름이다 — 창·허브가 여럿이거나 다시 켜도 같은 값은 한 번만 누른다.
 눌렀는지·접수됐는지 모르면 '접수 모름'(unknown)으로 남기고 다시 누르지 않는다.
@@ -53,7 +53,7 @@ _PRESS_JS = r"""(kt => {
 
 
 def enabled() -> bool:
-    return os.name == "nt" and os.environ.get("CONTENT_HUB_KT_SUBMIT") == "1"
+    return os.name == "nt" and os.environ.get("CONTENT_HUB_KT_SUBMIT", "1") != "0"
 
 
 def folder(account: str) -> Path:

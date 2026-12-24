@@ -936,7 +936,7 @@ export function SceneBoard({
   const displayRevision = useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
   const metadataScope = comfyMetadataScope();
   const metadataRequests = useRef(new Map<string, ReturnType<typeof comfyApi.parse>>());
-  const metadataContents = [...new Set(cards.filter(card => card.kind === "comfy" && comfyRoleBindings(card.comfyCfg) && card.comfyCfg.content).map(card => card.comfyCfg!.content!))];
+  const metadataContents = useMemo(() => [...new Set(cards.filter(card => card.kind === "comfy" && comfyRoleBindings(card.comfyCfg) && card.comfyCfg.content).map(card => card.comfyCfg!.content!))], [cards]);
   const metadataContentList = useRef({ contents: [] as string[], revision: 0 });
   if (metadataContents.length !== metadataContentList.current.contents.length
     || metadataContents.some((content, index) => content !== metadataContentList.current.contents[index]))

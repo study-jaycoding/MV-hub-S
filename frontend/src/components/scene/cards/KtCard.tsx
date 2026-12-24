@@ -1,5 +1,5 @@
 // KT 노드 카드 본문(B안, Jay 2026-12-23) — 평소엔 작은 카드, 고르면 아래로 단추 막대와 설정이 펼쳐진다. 셸은 부모 소유, Fragment 만 반환.
-//  [KT 입력]은 이 PC 의 KT 창을 채운다(lib/ktApi). 생성은 사람이 KT 화면에서 누르거나, 허브가 큐 등록을 켰으면(기본 꺼짐) [KT 생성]이 확인 창을 거쳐 한 번 등록한다.
+//  [KT 입력]은 이 PC 의 KT 창을 채운다(lib/ktApi). 생성은 사람이 KT 화면에서 누르거나, 허브가 큐 등록을 끄지 않았으면(기본 켜짐) [KT 생성]이 확인 창을 거쳐 한 번 등록한다.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from "react";
 import ktLogo from "../../../assets/kt-logo.svg";
 import { getAccountNamespace } from "../../../lib/accountScope";

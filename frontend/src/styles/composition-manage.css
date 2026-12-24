@@ -1216,28 +1216,15 @@ table.dash-tree td.c { text-align: center; }
 .usage-card { min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--usage-line); border-radius: 16px; background: var(--usage-card); overflow: visible; }
 .usage-card-head { justify-content: space-between; gap: 10px; min-height: 48px; padding: 10px 14px; border-bottom: 1px solid var(--usage-line); }
 .usage-card-head h3 { margin: 0; font-size: 13px; }
-.usage-card-head span,
-.usage-chart-scope { color: var(--muted); font-size: 10px; }
-/* 거래 원장 — 공간을 몰라 합계에 못 넣은 거래 안내. 그 공간 것이라는 뜻이 아니라는 걸 작게 알린다. */
-.usage-ledger-note { margin: 0; padding: 8px 14px 10px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.usage-card-head span { color: var(--muted); font-size: 10px; }
 .usage-card-head > div:first-child { display: flex; align-items: center; gap: 9px; }
 .usage-drill-chip { color: var(--accent); cursor: pointer; padding: 4px 8px; }
 .usage-drill-chip span { margin-left: 5px; color: inherit; }
 .usage-segmented { display: flex; gap: 3px; }
 .usage-segmented button { padding: 5px 8px; }
 .usage-segmented button.on { color: #101213; background: var(--accent); border-color: var(--accent); font-weight: 700; }
-.usage-chart-filters { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
-.usage-chart-filters select {
-  min-height: 30px; padding: 5px 9px; border: 1px solid var(--usage-line); border-radius: 8px;
-  background: #17191b; color: var(--text); font: inherit; font-size: 10px; outline: none;
-}
-.usage-chart-filters select:focus { border-color: rgba(190,255,50,.5); }
-/* 기간을 표·통계·CSV 에도 적용하는 스위치 — 기간 피커 옆에 붙는 작은 체크 */
-.usage-period-all { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); white-space: nowrap; cursor: pointer; }
-.usage-period-all input { margin: 0; accent-color: rgba(190,255,50,.9); cursor: pointer; }
 .mtable-over { color: #f87171; }
 .mtable-muted { color: var(--muted); }
-.credit-scope-hint { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
 .usage-export-scope { padding: 6px 10px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); }
 .usage-period-picker { position: relative; }
 .usage-period-trigger {
@@ -1258,16 +1245,6 @@ table.dash-tree td.c { text-align: center; }
   border-radius: 16px; background: #17191b; box-shadow: 0 16px 45px rgba(0,0,0,.7);
 }
 .usage-period-popover.with-hours { grid-template-columns: 125px 255px 72px; }
-.usage-period-units { display: grid; align-content: start; padding: 7px 0; border-right: 1px solid var(--usage-line); background: #131517; }
-.usage-period-units button {
-  display: flex; align-items: center; justify-content: space-between; min-height: 39px; padding: 0 14px;
-  border: 0; border-radius: 0; background: transparent; color: var(--text); font: inherit;
-  font-size: 12px; font-weight: 700; text-align: left; cursor: pointer;
-}
-.usage-period-units button:hover,
-.usage-period-units button.on { background: rgba(255,255,255,.075); }
-.usage-period-units button.on { color: var(--accent); }
-.usage-period-units span { color: var(--muted); font-size: 18px; font-weight: 400; }
 .usage-calendar,
 .usage-month-picker { padding: 9px 10px 11px; }
 .usage-calendar header,
@@ -1316,26 +1293,6 @@ table.dash-tree td.c { text-align: center; }
 }
 .usage-hour-list button:hover { background: rgba(255,255,255,.07); }
 .usage-hour-list button.selected { background: var(--accent); color: #15200a; }
-.usage-chart { position: relative; height: 220px; overflow: hidden; }
-.usage-chart-scale { position: absolute; inset: 24px 16px 28px 12px; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
-.usage-chart-scale > div { display: flex; align-items: center; min-height: 1px; }
-.usage-chart-scale span { width: 35px; padding-right: 7px; color: var(--muted); font-size: 8px; text-align: right; font-variant-numeric: tabular-nums; }
-.usage-chart-scale i { flex: 1; height: 1px; background: rgba(255,255,255,.08); }
-.usage-chart-bars { position: absolute; inset: 24px 16px 28px 54px; display: flex; align-items: flex-end; gap: 5px; overflow: visible; }
-.usage-chart-col { position: relative; height: 100%; min-width: 23px; flex: 1 0 23px; }
-.usage-chart.unit-hour .usage-chart-bars { gap: 1px; }
-.usage-chart.unit-hour .usage-chart-col { min-width: 5px; flex: 1 1 5px; }
-.usage-chart.unit-day .usage-chart-bars { gap: 3px; }
-.usage-chart.unit-day .usage-chart-col { min-width: 11px; flex: 1 1 11px; }
-.usage-chart.unit-month .usage-chart-bars { gap: 3px; }
-.usage-chart.unit-month .usage-chart-col { min-width: 10px; flex: 1 1 10px; }
-.usage-chart-col > span { position: absolute; z-index: 2; top: -17px; left: 50%; transform: translateX(-50%); color: var(--muted); font-size: 8px; opacity: 0; transition: opacity .12s; white-space: nowrap; }
-.usage-chart-col:hover > span { opacity: 1; }
-.usage-chart-col i { position: absolute; bottom: 0; left: 50%; width: min(100%, 38px); min-height: 0; transform: translateX(-50%); border-radius: 6px 6px 2px 2px; background: linear-gradient(180deg, var(--accent), rgba(190,255,50,.2)); }
-.usage-chart-col em { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); color: var(--muted); font-size: 8px; font-style: normal; white-space: nowrap; }
-.usage-no-data { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 12px; }
-.usage-two-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.usage-two-columns.single { grid-template-columns: 1fr; } /* 일반 멤버 뷰 — 멤버 카드 없이 한 칸 */
 /* 크레딧 풀 · 그룹 한도 · 잔액 추이(CreditPoolSection) — 고리·통계 격자 아래 */
 .credit-card { --credit-warn: #f0c04a; --credit-bad: #f06a5a; }
 .credit-pool-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
@@ -1366,8 +1323,7 @@ table.dash-tree td.c { text-align: center; }
 /* 사용량 기준 글 — 숫자 밑 한 줄. my-usage.css 는 본창 청크에서만 실려 관리 창에서는 숫자 옆에 붙어 보였다(12-16) */
 .credit-usage-basis { display: block; font-size: 12px; font-weight: normal; color: var(--muted); white-space: normal; }
 .credit-est.bad { color: var(--credit-bad); }
-.credit-group-table td b { font-weight: 600; }
-.credit-scope-note, .credit-chart-empty { padding: 8px 14px 10px; color: var(--muted); font-size: 11px; }
+.credit-scope-note { padding: 8px 14px 10px; color: var(--muted); font-size: 11px; }
 .credit-chart { display: block; width: 100%; height: auto; padding: 8px 8px 4px; }
 .credit-chart text { font-size: 11px; fill: var(--muted); }
 .credit-chart text.warn { fill: var(--credit-warn); }
@@ -1380,7 +1336,6 @@ table.dash-tree td.c { text-align: center; }
 .credit-chart .dot.now { stroke: #0e1011; stroke-width: 2; }
 @media (max-width: 1100px) { .credit-pool-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .credit-pool-grid > div:nth-child(3n) { border-right: 0; } .credit-pool-grid > div { border-bottom: 1px solid var(--usage-line); } }
 .usage-scope-note { color: var(--muted); font-size: 12px; padding: 2px 0 6px; }
-.usage-table-scroll { flex: 1 1 auto; max-height: 350px; overflow: auto; }
 .usage-table { width: 100%; border-collapse: collapse; font-size: 11px; }
 .usage-table th { position: sticky; top: 0; z-index: 1; background: #17191b; color: var(--muted); font-weight: 500; text-align: right; }
 .usage-table th:first-child,
@@ -1417,14 +1372,6 @@ table.dash-tree td.c { text-align: center; }
 }
 .usage-table td.usage-inline-state { display: table-cell; }
 .usage-inline-state.error { color: #ffaaaa; }
-.usage-folder-table { min-width: 570px; table-layout: fixed; }
-.usage-folder-table th:nth-child(-n+3),
-.usage-folder-table td:nth-child(-n+3) { overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
-.usage-folder-table th:nth-child(1) { width: 25%; }
-.usage-folder-table th:nth-child(2),
-.usage-folder-table th:nth-child(3) { width: 17%; }
-.usage-folder-table th:nth-child(4) { width: 23%; }
-.usage-folder-table th:nth-child(5) { width: 18%; }
 .usage-score { display: inline-block; min-width: 54px; padding: 3px 5px; border-radius: 6px; background: rgba(190,255,50,.09); color: var(--accent); font-weight: 700; }
 .usage-pagination {
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px;
@@ -1453,7 +1400,6 @@ table.dash-tree td.c { text-align: center; }
 @media (max-width: 980px) {
   .usage-overview { grid-template-columns: 1fr; }
   .usage-credit-ring { min-height: 160px; }
-  .usage-two-columns { grid-template-columns: 1fr; }
 }
 @media (max-width: 720px) {
   .usage-head { align-items: flex-start; flex-direction: column; }
@@ -1511,46 +1457,19 @@ table.dash-tree td.c { text-align: center; }
 .usage-body .usage-type-legend i { width: 8px; height: 8px; }
 /* 카드 머리·표 */
 .usage-body .usage-card-head h3 { font-size: 15px; }
-.usage-body .usage-card-head span,
-.usage-body .usage-chart-scope { font-size: 11.5px; color: var(--muted); }
+.usage-body .usage-card-head span { font-size: 11.5px; color: var(--muted); }
 .usage-body .usage-table { font-size: 13px; }
 .usage-body .usage-table th { font-size: 12px; font-weight: 600; color: var(--usage-th); }
 .usage-body .usage-table td { font-variant-numeric: tabular-nums; }
 .usage-body .usage-table th.share,
 .usage-body .usage-table td.share { color: var(--usage-share); }
 .usage-body .usage-table td.share small { margin-left: 5px; font-size: 11px; opacity: .75; }
-.usage-body .usage-table .group-left { border-left: 1px solid var(--usage-line); }
 .usage-body .usage-table td.zero { color: rgba(255,255,255,.32); }
-/* 멤버·프로젝트 표 — 두 표 같은 칸 폭, 생성·공유·최종 칸 안은 '숫자 | 고정 폭 % 자리'(Jay 12-18 시안 A-2) */
-.usage-table.usage-metrics { min-width: 560px; table-layout: fixed; }
-.usage-table.usage-metrics th:nth-child(1) { width: 22%; }
-.usage-table.usage-metrics th:nth-child(2),
-.usage-table.usage-metrics th:nth-child(3),
-.usage-table.usage-metrics th:nth-child(4) { width: 19%; }
-.usage-table.usage-metrics th:nth-child(5) { width: 21%; }
-.usage-table.usage-metrics td:first-child { overflow-wrap: anywhere; } /* 긴 이름이 생성 칸을 덮지 않게 줄바꿈 */
-.usage-metric { display: inline-grid; grid-template-columns: auto 42px; column-gap: 5px; align-items: baseline; }
-.usage-metric > span { text-align: right; }
-.usage-metric > small { text-align: left; }
-.usage-body .usage-table td .usage-metric > span { font-size: 14px; font-weight: 700; }
-.usage-body .usage-table td.zero .usage-metric > span { font-weight: 400; }
-.usage-body .usage-table td .usage-metric > small { margin-left: 0; font-size: 11px; opacity: .75; }
-.usage-body .usage-table td.final .usage-metric > small { color: var(--accent); }
 .usage-body .usage-score { min-width: 56px; padding: 3px 8px; font-size: 12.5px; text-align: center; }
 .usage-body .usage-score.zero { background: rgba(255,255,255,.05); color: rgba(255,255,255,.38); }
-.usage-body .usage-folder-table { min-width: 720px; }
-.usage-body .usage-folder-table th:nth-child(1) { width: 20%; }
-.usage-body .usage-folder-table th:nth-child(2),
-.usage-body .usage-folder-table th:nth-child(3) { width: 14%; }
-.usage-body .usage-folder-table th:nth-child(4),
-.usage-body .usage-folder-table th:nth-child(5),
-.usage-body .usage-folder-table th:nth-child(6) { width: 9%; }
-.usage-body .usage-folder-table th:nth-child(7),
-.usage-body .usage-folder-table th:nth-child(8) { width: 12.5%; }
 .usage-body .usage-pagination label,
 .usage-body .usage-page-status { font-size: 11.5px; }
-.usage-body .credit-scope-note,
-.usage-body .usage-ledger-note { font-size: 12px; }
+.usage-body .credit-scope-note { font-size: 12px; }
 /* 모델 막대 — 이름 · 막대 · 크레딧 · % , 올리면 정보 상자 */
 .usage-body .usage-model-list > .usage-model-row { display: grid; grid-template-columns: 132px 1fr 92px 50px; align-items: center; gap: 10px;
   padding: 3px 4px; border-radius: 6px; font-size: 12.5px; }
@@ -1568,34 +1487,14 @@ table.dash-tree td.c { text-align: center; }
 .usage-body .credit-est { font-size: 11.5px; }
 .usage-body .credit-pct { min-width: 52px; padding: 3px 9px; font-size: 12px; }
 .usage-body .credit-mini { width: 100px; height: 6px; }
-.usage-body .credit-group-table td b { font-weight: 600; }
-.usage-body .credit-empty-groups td { color: var(--muted); }
 .credit-warn-pill { display: inline-block; justify-self: start; margin-left: 6px; padding: 2px 9px; border-radius: 999px; background: rgba(240,192,74,.16);
   color: #f0c04a; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
 .credit-pool-grid .credit-warn-pill { margin-left: 0; }
-/* 기간 막대 — 값은 늘 보이고, 주 보기는 요일·오늘, 앞날은 흐리게 */
-.usage-body .usage-chart { height: 250px; overflow: visible; }
-.usage-body .usage-chart-scale { inset: 26px 16px 40px 12px; }
-.usage-body .usage-chart-scale span { width: 44px; font-size: 11px; }
-.usage-body .usage-chart-bars { inset: 26px 16px 40px 62px; }
-.usage-body .usage-chart-col { display: block; outline: none; }
-.usage-body .usage-chart-col > span { opacity: 1; top: -18px; font-size: 10.5px; color: #c9cdd4; }
-.usage-body .usage-chart-col:hover i,
-.usage-body .usage-chart-col:focus i { filter: brightness(1.2); }
-.usage-body .usage-chart-col em { display: grid; justify-items: center; gap: 1px; font-size: 11px; color: var(--muted); }
-.usage-body .usage-chart-col em small { font-size: 10.5px; opacity: .8; }
-.usage-body .usage-chart-col.today em { color: var(--accent); font-weight: 700; }
-.usage-body .usage-chart-col.future { opacity: .35; }
-.usage-body .usage-chart.unit-hour .usage-chart-col > span,
-.usage-body .usage-chart.unit-day .usage-chart-col > span { opacity: 0; }
-.usage-body .usage-chart.unit-hour .usage-chart-col:hover > span,
-.usage-body .usage-chart.unit-day .usage-chart-col:hover > span { opacity: 1; }
 /* 잔액 그래프 */
 .credit-chart-wrap { position: relative; }
 .usage-body .credit-chart text.axis { font-size: 12px; fill: #a9aeb8; }
 .usage-body .credit-chart text.axis.month { fill: #c9cdd4; }
 .credit-chart .gapline { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 4 5; opacity: .55; }
-.credit-chart .tdot { fill: var(--accent); opacity: .7; }
 .credit-chart .topup-mark rect { fill: rgba(240,192,74,.18); stroke: rgba(240,192,74,.5); }
 .credit-chart .topup-mark text { font-size: 11.5px; font-weight: 700; }
 .credit-chart .pill rect { fill: rgba(var(--accent-rgb),.16); stroke: rgba(var(--accent-rgb),.5); }
