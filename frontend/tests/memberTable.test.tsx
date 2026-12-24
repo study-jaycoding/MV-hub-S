@@ -3285,6 +3285,21 @@ it("프로젝트 시트는 폴더 경로만 묻는다 — 트리를 훑게 하�
   expect(mocks.projectFolder).toHaveBeenCalledWith("p1", { tree: false });
 });
 
+it("묻는 동안 표가 저절로 새로 읽혀도 '확인'은 그대로 듣는다", async () => {
+  mocks.memberTable.mockImplementation(async () => table(1, [row("a@x", { projects: { p1: ["creator"] } })]));
+  serverRoles = { "p1|u_a": ["creator"] };
+  let reply!: (answer: boolean) => void;
+  const ask = vi.spyOn(dialogs, "askConfirm").mockClear().mockImplementation(() => new Promise(resolve => { reply = resolve; }));
+  await mount();
+  const chip = [...host.querySelectorAll<HTMLButtonElement>("button.mtable-chip")].find(button => button.textContent === "Creator")!;
+  await act(async () => { chip.click(); });
+  await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
+  expect(mocks.memberTable.mock.calls.length).toBeGreaterThan(1);
+  await act(async () => { reply(true); }); await settle();
+  expect(mocks.removeProjectMember).toHaveBeenCalledWith("p1", "u_a");
+  ask.mockRestore();
+});
+
 it("마지막 역할 제거를 두 번 눌러도 한 번 묻고, 답하기 전에 공간이 바뀌면 보내지 않는다", async () => {
   mocks.memberTable.mockResolvedValue(table(1, [row("a@x", { projects: { p1: ["creator"] } })]));
   serverRoles = { "p1|u_a": ["creator"] };

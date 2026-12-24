@@ -945,8 +945,10 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
     onGridMouseDown(e as unknown as React.MouseEvent);
   }, !showFolders && !graphMode);
 
-  const enterFolder = useCallback(async (path: string) => {
+  // onLeave = 떠나기로 정해진 순간, 이동과 같은 갱신에 넣을 것(온 길·나온 카드). 이동을 기다린 뒤에 적으면 새 폴더가 먼저 그려져 표식이 빠진다.
+  const enterFolder = useCallback(async (path: string, onLeave?: () => void) => {
     if (!await canLeaveCommentRef.current()) return false;
+    onLeave?.();
     setCommentPath(null); setTagEditPath(null); setDir(path); // 검색어는 남긴다 — 옮긴 폴더 안에서 같은 값을 찾는다(Jay 12-04)
     return true;
   }, []);
@@ -960,9 +962,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
     if (!folderExists(displayTree, mark.at)) return "missing";
     const request = { seq: ++graphQuickmarkSeq.current, from: place, place: JSON.stringify([myId, workspaceId ?? "", project, mark.at]),
       folders: showFolders, n, center: mark, sub: mark.at.split("/").pop() || project };
-    if (!await enterFolder(mark.at)) return "refused";
-    setGraphQuickmark(request);
-    return "moved";
+    return await enterFolder(mark.at, () => setGraphQuickmark(request)) ? "moved" : "refused";
   };
   // 들어간 자리에서 그래프를 켜고 모음/전체는 떠날 때 값으로 — 그 자리에 적힌 보기가 앞서면 격자로 열리거나 카드 종류가 바뀐다(Codex 3차).
   //  칠하기 전에 맞춘다(격자가 한 번 번쩍이지 않게). 다른 자리로 또 옮겨 가면 요청은 끝난 것이다.
@@ -980,14 +980,14 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
   }, [place, graphQuickmark]);
 
   useEffect(() => {
-    const onBackspace = async (e: KeyboardEvent) => {
+    const onBackspace = (e: KeyboardEvent) => {
       if (e.key !== "Backspace" || e.defaultPrevented || isKeyHandled(e)
         || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat || e.isComposing
         || isTypingTarget(e.target) || backgroundKeysBlocked() || !dir || folderPeek) return;
       e.preventDefault();
       const parts = dir.replace(/\\/g, "/").split("/").filter(Boolean);
       const up = parts.slice(0, -1).join("/");
-      if (await enterFolder(up)) setBackTo({ key: `${project}|${up}`, path: parts.join("/") });
+      void enterFolder(up, () => setBackTo({ key: `${project}|${up}`, path: parts.join("/") }));
     };
     // 폴더 카드가 사라져 초점이 BODY에 남거나 빈 폴더여도 같은 이동 키를 받는다.
     window.addEventListener("keydown", onBackspace);
@@ -1011,23 +1011,22 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
     if (top && top.to !== folderGridKey) inOutStack.current = [];
   }, [folderGridKey]);
   const [filePick, setFilePick] = useState<{ key: string; from: string; path: string } | null>(null);
-  const moveTo = async (path: string, pick: string | null) => {
-    if (!await enterFolder(path)) return false;
+  const moveTo = (path: string, pick: string | null, onLeave?: () => void) => {
     const key = `${project}|${path}`;
-    if (pick) {
-      setBackTo({ key, path: pick });
-      setFilePick({ key, from: folderGridKey, path: pick });
-    }
-    return true;
+    void enterFolder(path, () => {
+      if (pick) {
+        setBackTo({ key, path: pick });
+        setFilePick({ key, from: folderGridKey, path: pick });
+      }
+      onLeave?.();
+    });
   };
-  const enterFolderIn = async (path: string) => {
-    const back = dir;
-    if (!await moveTo(path, null)) return;
-    inOutStack.current.push({ to: `${project}|${path}`, back, pick: path });
+  const enterFolderIn = (path: string) => moveTo(path, null, () => {
+    inOutStack.current.push({ to: `${project}|${path}`, back: dir, pick: path });
     inOutPend.current = { from: folderGridKey, to: `${project}|${path}` };
-  };
+  });
   const inOutKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
-  inOutKeyRef.current = async (e) => {
+  inOutKeyRef.current = (e) => {
     const way = folderPeek || graphMode || isResolveLibraryRoot ? null : inOutKey(e);
     if (!way) return;
     const here = folderGridKey;
@@ -1041,18 +1040,20 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
       if (parent === cur) return; // 맨 안쪽(추천 2)
       e.preventDefault();
       markKeyHandled(e);
-      if (!await moveTo(parent, file.path)) return;
-      inOutStack.current.push({ to: `${project}|${parent}`, back: dir, pick: file.path });
-      inOutPend.current = { from: here, to: `${project}|${parent}` };
+      moveTo(parent, file.path, () => {
+        inOutStack.current.push({ to: `${project}|${parent}`, back: dir, pick: file.path });
+        inOutPend.current = { from: here, to: `${project}|${parent}` };
+      });
       return;
     }
     const top = inOutStack.current[inOutStack.current.length - 1];
     if (top && top.to === here) {
       e.preventDefault();
       markKeyHandled(e);
-      if (!await moveTo(top.back, top.pick)) return;
-      inOutStack.current.pop();
-      inOutPend.current = { from: here, to: `${project}|${top.back}` };
+      moveTo(top.back, top.pick, () => {
+        inOutStack.current.pop();
+        inOutPend.current = { from: here, to: `${project}|${top.back}` };
+      });
       return;
     }
     inOutStack.current = [];

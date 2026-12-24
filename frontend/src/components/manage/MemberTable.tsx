@@ -798,8 +798,9 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     return saved;
   };
   // 표가 지금 고른 워크스페이스의 것일 때만 고친다 — 전환 직후 이전 표로 새 워크스페이스에 저장하는 일을 막는다(코덱스 P0).
-  const ask = useScopedConfirm(workspaceId, currentIdentity, connected, sheet, data, subTables, rolesLocked,
-    creditBusy, groupEditor, topup, receiptSettings, receiptDrafts, statusBusy);
+  // 표를 읽을 때마다 새로 서는 값(data·subTables·receipt*)은 넣지 않는다 — 30초마다 저절로 읽혀 '확인'이 버려진다. 묻는 동안 남이 바꾼 것은
+  //  저장할 때 판 번호(409)·역할 재확인·충전 내역 대조가 막고 알린다.
+  const ask = useScopedConfirm(workspaceId, currentIdentity, connected, sheet, rolesLocked, creditBusy, groupEditor, topup, statusBusy);
   const inScope = (data?.workspace_id ?? "") === workspaceId;
   // planning 은 이 화면보다 늦게 추가됐다. 권한만 구형 응답과 호환하고, 원문이 없으면 기본값으로 덮지 않게 잠근다.
   const planningDataReady = Boolean(data && data.projects.every((project) => Object.prototype.hasOwnProperty.call(project, "planning")));

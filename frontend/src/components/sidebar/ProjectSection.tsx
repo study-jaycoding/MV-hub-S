@@ -242,7 +242,7 @@ export function ProjectSection({
     x: number;
     y: number;
   } | null>(null);
-  const ask = useScopedConfirm(tab, activeId, viewPath, projects, genProject, genFolder);
+  const ask = useScopedConfirm(tab, activeId, viewPath, genProject, genFolder);
   const folderMenuRef = useRef<HTMLDivElement>(null);
   // 원격 서버 접속에서 서버 PC의 탐색기를 열지 않는다. 최종 판정은 백엔드 로컬 가드가 맡는다.
   const save = useFolderSaveKinds(tab, folderMenu && folderMenu.depth >= 0 ? folderMenu.projectId : null, folderMenu);

@@ -80,7 +80,7 @@ export function EditSidebar({
     setFolderMenu(null);
     onGrabFocus();
   };
-  const ask = useScopedConfirm(openProject, seq, projects, projectsState);
+  const ask = useScopedConfirm(openProject, seq);
   const folderAct = async (kind: FolderMenuKind) => {
     const menu = folderMenu;
     closeFolderMenu();

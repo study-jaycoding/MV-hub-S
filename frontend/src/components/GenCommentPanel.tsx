@@ -283,7 +283,7 @@ export function GenCommentPanel({
     );
   };
 
-  const ask = useScopedConfirm(genId, comments);
+  const ask = useScopedConfirm(genId); // comments 는 동기화마다 새 배열이라 넣지 않는다 — 지울 글은 번호로 정해져 있다
   const delComment = async (id: string) => {
     if (!await ask("이 코멘트를 삭제할까요?", { confirmLabel: "삭제", danger: true })) return;
     api.deleteGenComment(id).then(() => refresh()).then(onChanged).catch((e) => void askNotice(String(e)));

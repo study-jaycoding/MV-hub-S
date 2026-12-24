@@ -45,7 +45,8 @@ export function useGenerationTrashActions({
     }
   };
 
-  const ask = useScopedConfirm(scopeKey, selected, boardSelected);
+  // 고른 것은 번호로 견준다 — 목록을 다시 읽으면 같은 선택도 새 배열이 된다
+  const ask = useScopedConfirm(scopeKey, [...selected].join("\n"), boardSelected.map((g) => g.id).join("\n"));
   const boardDelete = async (sel: Generation[]) => {
     const ids = sel.map((g) => g.id);
     if (!ids.length) return;

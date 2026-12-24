@@ -834,6 +834,39 @@ it("I·U — 폴더 보기에서 고른 폴더 카드 안으로 한 단계씩, U
   } finally { delete (Element.prototype as Partial<Element>).scrollIntoView; }
 });
 
+it("I·U·Backspace — 키 이벤트 안에서 화면이 곧바로 그려져도(실제 브라우저) 온 길과 나온 카드를 잃지 않는다", async () => {
+  Element.prototype.scrollIntoView = () => {};
+  // 브라우저는 처리기가 끝나자마자 window.event 를 쥔 채 마이크로태스크를 돌린다 — React 가 이동을 급한 갱신으로 보고 그 안에서 그린다. act 는 그리기를 뒤로 미뤄 이 순서를 못 본다.
+  const key = async (name: "i" | "u" | "Backspace") => {
+    const event = new KeyboardEvent("keydown", { key: name, code: name === "Backspace" ? name : `Key${name.toUpperCase()}`, bubbles: true, cancelable: true });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    Object.defineProperty(window, "event", { configurable: true, value: event });
+    document.body.dispatchEvent(event);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    Reflect.deleteProperty(window, "event");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    await settle();
+  };
+  const dir = () => localStorage.getItem("ch.assets.dir");
+  try {
+    await mount();
+    await showAll(); // assets 의 '전체' — 두 층 아래 파일로 건너뛴다
+    await pickFile("b.png");
+    await key("i");
+    expect(dir()).toBe("assets/CH/매튜");
+    expect(pickedFiles()).toEqual(["b.png"]);
+    await key("u");
+    expect(dir()).toBe("assets"); // 위 폴더(CH)가 아니라 떠난 자리
+    expect(pickedFiles()).toEqual(["b.png"]);
+    await click(host.querySelectorAll(".lib-cut-seg button")[0]); // [모음]
+    await doubleClick(card("assets/CH"));
+    await key("Backspace");
+    expect(dir()).toBe("assets");
+    expect(chosenFolders()).toEqual(["assets/CH"]);
+  } finally { Reflect.deleteProperty(window, "event"); delete (Element.prototype as Partial<Element>).scrollIntoView; }
+});
+
 it("I·U — '전체'에서 고른 파일이 하위 폴더 것이면 I 로 그 폴더로 가서 그 파일을 고르고(그 안의 I 는 아무 일 없음), U 로 돌아오면 다시 고른다", async () => {
   Element.prototype.scrollIntoView = () => {};
   try {
