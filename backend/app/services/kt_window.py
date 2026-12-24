@@ -316,9 +316,11 @@ def _settle(tab: _Tab, want: dict, options: dict) -> None:
 
 def _clean_stale_media() -> None:
     """허브가 강제로 꺼져 남은 우리 파일만 하루 뒤에 치운다. 다른 것이 든 폴더는 남는다."""
-    for folder in Path(tempfile.gettempdir()).glob("mvhub-kt-media-????????"):
+    root = Path(tempfile.gettempdir()).resolve()
+    for folder in root.glob("mvhub-kt-media-????????"):
         try:
-            if folder.is_symlink() or time.time() - folder.stat().st_mtime < 86400:
+            # 다른 곳으로 이어진 폴더(심볼릭 링크·정션)는 건드리지 않는다
+            if folder.is_symlink() or folder.resolve() != folder or time.time() - folder.stat().st_mtime < 86400:
                 continue
             for file in folder.iterdir():
                 if re.fullmatch(r"mvhub-[0-9a-f]{16}-\d+\.\w+", file.name):

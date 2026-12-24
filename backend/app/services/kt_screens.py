@@ -437,7 +437,7 @@ SCREENS = {
     "dreamina-seedance-2-0-260128": Screen("seedance", SEEDANCE_JS, _I2V, _WIDE, (*_HD, "4k"), (4, 15), _BOTH, videos=3, video_bytes=200_000_000, video_seconds=(0, 15), extras=("bitrate", "tier", *_SEEDANCE_EXTRAS)),
     "kling-v4": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p", "1080p", "4k"), (3, 30), _BOTH, files=("png", "jpg"), images=10, videos=5, image_bytes=30 * MIB, video_bytes=300 * MIB, extras=("range", "watermark")),
     "kling-v4-flash": Screen("kling", _KLING_JS, _I2V, _KLING_RATIOS, ("720p",), (3, 20), _BOTH, files=("png", "jpg"), images=10, videos=5, image_bytes=30 * MIB, video_bytes=300 * MIB, extras=("watermark",)),
-    "kling-v4-5-preview": Screen("kling", _KLING_JS, _I2V, _WIDE, ("480p", "1080p"), (3, 42), ("first_frame",), files=("png", "jpg"), extras=("style", "watermark")),
+    "kling-v4-5-preview": Screen("kling", _KLING_JS, _I2V, _WIDE, ("480p", "1080p"), (3, 42), ("first_frame",), files=("png", "jpg"), image_bytes=30 * MIB, extras=("style", "watermark")),
     "alibaba/happy-wan/image-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, _HD, (2, 45), ("first_frame",), True, _WEB, preview=False),
     "alibaba/happy-wan/reference-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, _HD, (2, 45), ("reference_image",), True, _WEB, images=50, videos=10, video_bytes=100_000_000, video_seconds=(2, 45), preview=False),
     "alibaba/happy-wan/prime/image-to-video": Screen("fal", _FAL_JS, _I2V, _WIDE, (*_HD, "4k"), (2, 45), ("first_frame",), True, _WEB, preview=False),

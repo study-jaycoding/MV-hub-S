@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import time
 from dataclasses import replace
 
@@ -488,7 +489,6 @@ def test_one_picture_keeps_typed_marks_as_before(api, monkeypatch):  # noqa: F81
 
 
 def test_only_old_leftover_folders_are_cleaned(tmp_path, monkeypatch):
-    import os
     monkeypatch.setattr(kt_window.tempfile, "tempdir", str(tmp_path))
     ours = "mvhub-0123456789abcdef-1.mp4"
     for name, file in (("mvhub-kt-media-aaaaaaaa", ours), ("mvhub-kt-media-bbbbbbbb", ours), ("mvhub-kt-media-cccccccc", "note.txt"), ("mvhub-kt-20261224", ours)):
@@ -499,6 +499,24 @@ def test_only_old_leftover_folders_are_cleaned(tmp_path, monkeypatch):
     kt_window._clean_stale_media()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["mvhub-kt-20261224", "mvhub-kt-media-bbbbbbbb", "mvhub-kt-media-cccccccc"]
     assert (tmp_path / "mvhub-kt-media-cccccccc" / "note.txt").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="정션은 Windows 에만 있다")
+def test_leftover_cleanup_never_follows_a_junction(tmp_path, monkeypatch):
+    import _winapi
+    temp, outside = tmp_path / "temp", tmp_path / "outside"
+    temp.mkdir(), outside.mkdir()
+    file = outside / "mvhub-0123456789abcdef-1.mp4"
+    file.write_bytes(b"x")
+    os.utime(outside, (time.time() - 90000,) * 2)
+    _winapi.CreateJunction(str(outside), str(temp / "mvhub-kt-media-aaaaaaaa"))
+    monkeypatch.setattr(kt_window.tempfile, "tempdir", str(temp))
+    kt_window._clean_stale_media()
+    assert file.exists() and (temp / "mvhub-kt-media-aaaaaaaa").exists()
+
+
+def test_every_kling_picture_has_the_same_size_limit():
+    assert {screen.image_bytes for screen in kt_screens.SCREENS.values() if screen.name == "kling"} == {30 * 1024 * 1024}
 
 
 @pytest.mark.parametrize("fail", [False, True])
