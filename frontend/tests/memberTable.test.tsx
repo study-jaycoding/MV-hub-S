@@ -3266,6 +3266,25 @@ it.each(["표", "창"])("렌더 폴더 %s 조회 실패는 미설정과 다르�
   expect(mocks.setProjectFolder).not.toHaveBeenCalled();
 });
 
+it.each([["크레딧 권한", true, "340"], ["보기만", false, "기간 섞임"]] as const)("하루 단위 그룹이 있어도 '이번 달 사용'은 이번 달 값이다 — %s", async (_who, withCredit, expected) => {
+  const data = table(1, [
+    row("a@x", { group_id: "g1", usage: { credits: 10, count: 1, unknown: 0 } }), // 하루 단위 그룹 — 오늘 쓴 양
+    row("b@x", { group_id: "g2", usage: { credits: 30, count: 1, unknown: 0 } }),
+    row("c@x", { usage: { credits: 10, count: 1, unknown: 0 } }), // 그룹 없음 — 늘 이번 달
+  ]);
+  data.groups[0] = { ...data.groups[0], limit_period: "day" };
+  data.credit!.groups = [{ ...data.credit!.groups[0], limit_period: "day", used_month: 300 }, { ...data.credit!.groups[1], used_month: 30 }];
+  mocks.memberTable.mockResolvedValue(withCredit ? data : { ...data, credit: null });
+  await mount();
+  expect(summaryOf("그룹 요약")).toContain(`이번 달 사용(충전일 기준)${expected}`);
+});
+
+it("프로젝트 시트는 폴더 경로만 묻는다 — 트리를 훑게 하지 않는다", async () => {
+  mocks.memberTable.mockResolvedValue(table(3, [row("b@x")]));
+  await mount(); await openSheet("프로젝트"); await settle();
+  expect(mocks.projectFolder).toHaveBeenCalledWith("p1", { tree: false });
+});
+
 it("마지막 역할 제거를 두 번 눌러도 한 번 묻고, 답하기 전에 공간이 바뀌면 보내지 않는다", async () => {
   mocks.memberTable.mockResolvedValue(table(1, [row("a@x", { projects: { p1: ["creator"] } })]));
   serverRoles = { "p1|u_a": ["creator"] };

@@ -697,7 +697,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     setFolders((current) => ({ ...current, [id]: { ...empty, state: "loading" } }));
     let cell: FolderCell;
     try {
-      const folder = await api.projectFolder(id);
+      const folder = await api.projectFolder(id, { tree: false });
       cell = { root: folder.root_path || "", initial: folder.root_path || "", selected: folder.selected_path || "", state: "ready" };
     } catch (reason) {
       cell = { ...empty, state: "unread", error: errorText(reason) };
@@ -1910,7 +1910,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     ?? data.credit?.groups.find((item) => item.id === group.id)?.used_period ?? data.credit?.groups.find((item) => item.id === group.id)?.used_month ?? null;
   // 그룹 몫 합계(∞ 그룹 제외) — 구서버(quota_total 없음)면 null(—)
   const quotaTotal = data.groups.reduce<number | null>((sum, group) => (group.quota_total == null ? sum : (sum ?? 0) + group.quota_total), null);
-  const groupUsedTotal = data.rows.reduce((sum, row) => sum + (row.usage?.credits ?? 0), 0);
+  // 사람별 사용은 그 그룹의 기간(월·주·일)으로 센 값이다 — 월이 아닌 그룹이 있으면 그룹별 이번 달 값에 그룹 없는 사람(늘 월)을 더한다
+  const usedOf = (rows: MemberTableRow[]) => rows.reduce((sum, row) => sum + (row.usage?.credits ?? 0), 0);
+  const groupUsedTotal = data.groups.every((group) => (group.limit_period ?? "month") === "month") ? usedOf(data.rows)
+    : data.credit ? data.credit.groups.reduce((sum, group) => sum + group.used_month, 0) + usedOf(data.rows.filter((row) => !row.group_id)) : null;
   // 남음 합계는 기간이 같은 그룹끼리만 뜻이 있다 — 월·주·일이 섞이면 합치지 않는다(§15 리뷰)
   const limitedGroups = data.groups.filter((group) => group.remaining != null);
   const remainingPeriods = new Set(limitedGroups.map((group) => group.limit_period ?? "month"));
@@ -2262,7 +2265,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     <div className="mtable-table-summary" aria-label="그룹 요약">
       <div><span>그룹</span><strong>{data.groups.length}개</strong></div>
       <div><span>참가자</span><strong>{groupMemberTotal.toLocaleString()}명</strong></div>
-      <div title="충전일 기준 이번 달 — 그룹마다 기간이 달라도 같은 달로 센다"><span>이번 달 사용(충전일 기준)</span><strong>{credits(groupUsedTotal)}</strong></div>
+      <div title="충전일 기준 이번 달 — 그룹마다 기간이 달라도 같은 달로 센다"><span>이번 달 사용(충전일 기준)</span><strong>{groupUsedTotal == null ? "기간 섞임" : credits(groupUsedTotal)}</strong></div>
       <div title={groupRemainingTotal == null ? "그룹마다 기간(월·주·일)이 달라 합치지 않습니다 — 각 행을 보세요" : undefined}><span>남음 (∞ 그룹 제외)</span><strong>{groupRemainingTotal == null ? "기간 섞임" : credits(groupRemainingTotal)}</strong></div>
       <div title={`그룹마다 그룹 크레딧 × 인원(사람별 할당 크레딧 반영)의 합${data.groups.some(isSharedLimit) ? " · 그룹 전체 방식은 인원을 곱하지 않습니다" : ""}`}><span>그룹 할당 크레딧 합계{data.groups.some((group) => group.quota_total === null) ? " (∞ 그룹 제외)" : ""}</span><strong>{credits(quotaTotal)}</strong></div>
     </div>
