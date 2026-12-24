@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from ..config import MEDIA_DIR
+from ..config import DATA_DIR, MEDIA_DIR
 from .operational_logging import log_event
 
 _log = logging.getLogger("mvhub.sweeper")
@@ -83,6 +83,8 @@ def sweep_once(now: Optional[float] = None) -> dict[str, int]:
     result = {
         "thumb_source_parts": _sweep_dir(MEDIA_DIR / ".thumb-sources", ("*.part",), cutoff),
         "thumb_tmps": _sweep_dir(MEDIA_DIR / ".thumbs", ("*.tmp",), cutoff),
+        # 공유 원본을 받다 만 것만 — 완성본은 다빈치 등 밖에서 쓰고 있을 수 있어 두어야 한다.
+        "asset_download_parts": _sweep_dir(DATA_DIR / "asset-download-cache", (".download-*.part",), cutoff),
         # 앱 생성 파일만(접두 검사), 하위 폴더는 안 만드니 비재귀.
         "comfy_inputs": _sweep_dir(
             _comfy_input_mvhub_dir(), ("*",), cutoff,
