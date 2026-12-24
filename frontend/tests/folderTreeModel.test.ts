@@ -130,6 +130,12 @@ describe("프로젝트 폴더 카운트 트리", () => {
     expect(find(tree, "ep002/new")?.fileCount).toBe(0);
   });
 
+  it("맨 위 목록을 다 못 읽었으면 가상 폴더의 파일 수는 0이 아니라 모름이다", () => {
+    const tree = buildFolderCountTree([], { "ep002/new": 5 }, undefined, undefined, true);
+
+    expect([find(tree, "ep002")?.fileCount, find(tree, "ep002/new")?.fileCount]).toEqual([null, null]);
+  });
+
   it("스크롤 임계값은 깊은 트리를 재귀 없이 판정한다", () => {
     let node: FolderCountTreeNode = { name: "leaf", path: "leaf", children: [] };
     for (let depth = 1_498; depth >= 0; depth -= 1) {

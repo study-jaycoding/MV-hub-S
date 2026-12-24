@@ -1245,12 +1245,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   /** 묻는 동안 표가 다시 읽혔을 수 있다 — 지금 표에서도 같은 계정이 같은 작성자이고 이 프로젝트를 고칠 수 있는가 */
   const roleTargetStands = (row: MemberTableRow, projectId: string) => {
     const now = dataRef.current;
+    const asked = data?.projects.find((item) => item.id === projectId);
     const project = now?.projects.find((item) => item.id === projectId);
-    if (!now || !project) return false;
-    const home = now.console_subs ? subTablesRef.current?.find((sub) => sub.id === project.workspace_id) : undefined;
-    if (home && !home.table) return false; // 그 서브를 못 읽어 견줄 수 없다
-    const same = (item: MemberTableRow) => item.email === row.email;
-    const latest = home?.table?.rows.find(same) ?? now.rows.find(same);
+    if (!now || !asked || !project || project.workspace_id !== asked.workspace_id || Boolean(project.archived) !== Boolean(asked.archived)) return false;
+    // 서브의 프로젝트는 그 서브의 줄로만 본다 — 명단에서 빠졌거나 못 읽었으면 메인 줄로 대신하지 않는다(상세 표의 역할 칸과 같은 규칙)
+    const home = project.workspace_id;
+    const rows = now.console_subs && home && home !== workspaceId ? subTablesRef.current?.find((sub) => sub.id === home)?.table?.rows : now.rows;
+    const latest = rows?.find((item) => item.email === row.email);
     return Boolean(latest && latest.uid === row.uid && latest.project_editable);
   };
   const toggleRole = async (row: MemberTableRow, project: { id: string; name: string }, role: string) => {
@@ -1446,7 +1447,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     const projects = projectsOf(data);
     const name = target.workspace_name ?? projects.find((project) => project.console_limit)?.console_limit?.workspace_name ?? data.console_limit?.workspace_name ?? "이 워크스페이스";
     if (!await ask(`'${name}' 서브 전체(프로젝트 ${projects.length}개)의 상태를 '${CONSOLE_STATUS_LABEL[status]}'(으)로 바꿀까요?\n서브스페이스와 같게 바로 적용됩니다${status === "done" ? " — 완료하면 프로젝트를 보관합니다" : ""}.`, { confirmLabel: "바꾸기" })) return;
-    // 그사이 다른 서브로 옮긴 프로젝트까지 보관하지 않는다 — 보관 API 는 소속을 보지 않는다
+    // 그사이 다른 서브로 옮긴 프로젝트까지 바꾸지 않는다 — 표가 아직 옛것이면 서버가 거절한다(console_guard.guard_project_change)
     if (!dataRef.current || keyOf(projectsOf(dataRef.current)) !== keyOf(projects)) return void askNotice(CONFIRM_STALE);
     setStatusBusy(true);
     save(async () => {
@@ -1936,11 +1937,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     ?? data.credit?.groups.find((item) => item.id === group.id)?.used_period ?? data.credit?.groups.find((item) => item.id === group.id)?.used_month ?? null;
   // 그룹 몫 합계(∞ 그룹 제외) — 구서버(quota_total 없음)면 null(—)
   const quotaTotal = data.groups.reduce<number | null>((sum, group) => (group.quota_total == null ? sum : (sum ?? 0) + group.quota_total), null);
-  // 표에 보이는 사람의 이번 달 사용을 더한다. 구서버는 그룹 기간의 값만 주므로 월이 아닌 그룹이 있으면 합치지 않는다
-  const allMonthly = data.groups.every((group) => (group.limit_period ?? "month") === "month");
+  // 표에 보이는 사람의 이번 달 사용을 더한다. 구서버는 그룹 기간의 값만 주므로 합치지 않는다(—)
   const groupUsedTotal = data.rows.reduce<number | null>((sum, { usage }) => {
-    const used = usage ? usage.used_month ?? (allMonthly ? usage.credits : null) : 0;
-    return sum === null || used === null ? null : sum + used;
+    const used = usage ? usage.used_month : 0;
+    return sum === null || used === undefined ? null : sum + used;
   }, 0);
   // 남음 합계는 기간이 같은 그룹끼리만 뜻이 있다 — 월·주·일이 섞이면 합치지 않는다(§15 리뷰)
   const limitedGroups = data.groups.filter((group) => group.remaining != null);
@@ -2293,7 +2293,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     <div className="mtable-table-summary" aria-label="그룹 요약">
       <div><span>그룹</span><strong>{data.groups.length}개</strong></div>
       <div><span>참가자</span><strong>{groupMemberTotal.toLocaleString()}명</strong></div>
-      <div title="충전일 기준 이번 달 — 그룹마다 기간이 달라도 같은 달로 센다"><span>이번 달 사용(충전일 기준)</span><strong>{groupUsedTotal == null ? "기간 섞임" : credits(groupUsedTotal)}</strong></div>
+      <div title="충전일 기준 이번 달 — 그룹마다 기간이 달라도 같은 달로 센다"><span>이번 달 사용(충전일 기준)</span><strong>{groupUsedTotal == null ? "—" : credits(groupUsedTotal)}</strong></div>
       <div title={groupRemainingTotal == null ? "그룹마다 기간(월·주·일)이 달라 합치지 않습니다 — 각 행을 보세요" : undefined}><span>남음 (∞ 그룹 제외)</span><strong>{groupRemainingTotal == null ? "기간 섞임" : credits(groupRemainingTotal)}</strong></div>
       <div title={`그룹마다 그룹 크레딧 × 인원(사람별 할당 크레딧 반영)의 합${data.groups.some(isSharedLimit) ? " · 그룹 전체 방식은 인원을 곱하지 않습니다" : ""}`}><span>그룹 할당 크레딧 합계{data.groups.some((group) => group.quota_total === null) ? " (∞ 그룹 제외)" : ""}</span><strong>{credits(quotaTotal)}</strong></div>
     </div>

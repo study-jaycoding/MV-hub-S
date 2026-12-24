@@ -3266,7 +3266,7 @@ it.each(["표", "창"])("렌더 폴더 %s 조회 실패는 미설정과 다르�
   expect(mocks.setProjectFolder).not.toHaveBeenCalled();
 });
 
-it.each([["새 서버", true, "340"], ["구서버", false, "기간 섞임"]] as const)("하루 단위 그룹이 있어도 '이번 달 사용'은 이번 달 값이다 — %s", async (_who, sent, expected) => {
+it.each([["새 서버", true, "340"], ["구서버", false, "—"]] as const)("하루 단위 그룹이 있어도 '이번 달 사용'은 이번 달 값이다 — %s", async (_who, sent, expected) => {
   const usage = (credits: number, used_month: number) => ({ credits, count: 1, unknown: 0, ...(sent ? { used_month } : {}) });
   const data = table(1, [
     row("a@x", { group_id: "g1", usage: usage(10, 300) }), // 하루 단위 그룹 — 오늘 10, 이번 달 300
@@ -3315,6 +3315,27 @@ it.each([["작성자가 바뀜", { uid: "u_other" }], ["프로젝트 칸이 잠�
   await act(async () => { reply(true); }); await settle();
   expect(mocks.removeProjectMember).not.toHaveBeenCalled();
   expect(notice).toHaveBeenCalledOnce();
+  vi.restoreAllMocks();
+});
+
+it.each(["그대로", "서브 명단에서 빠짐", "프로젝트가 보관됨"] as const)("메인 표의 서브 역할을 빼는지 묻는 동안 %s — 메인 줄로 대신 통과시키지 않는다", async (what) => {
+  serverRoles = { "pa|u_a": ["creator"] };
+  await reviewMain({ subA: subTable("subA", "A", 100, [row("a@x", { projects: { pa: ["creator"] } })]) });
+  let reply!: (answer: boolean) => void;
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(() => new Promise(resolve => { reply = resolve; }));
+  const notice = vi.spyOn(dialogs, "askNotice").mockResolvedValue();
+  await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="a 자세히"]')!.click(); });
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="a 서브별 참여"] button.mtable-chip')].find((button) => button.textContent === "Creator")!.click(); });
+  const read = mocks.memberTable.getMockImplementation()!;
+  mocks.memberTable.mockImplementation(async (id?: string) => {
+    const data = await read(id) as MemberTableData;
+    if (what === "서브 명단에서 빠짐" && id === "subA") return { ...data, rows: [] };
+    return what === "프로젝트가 보관됨" ? { ...data, projects: data.projects.map((project) => ({ ...project, archived: true })) } : data;
+  });
+  await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
+  await act(async () => { reply(true); }); await settle();
+  expect(mocks.removeProjectMember).toHaveBeenCalledTimes(what === "그대로" ? 1 : 0);
+  expect(notice).toHaveBeenCalledTimes(what === "그대로" ? 0 : 1);
   vi.restoreAllMocks();
 });
 

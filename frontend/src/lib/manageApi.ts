@@ -1,6 +1,6 @@
 // PM 대시보드 API 클라이언트 — 인증/에러 처리는 공용 jsonFetch 를 재사용한다.
 import { chunked } from "./batching";
-import { isHttpStatus, isRouteMissing, jsonBody, jsonFetch } from "./http";
+import { isHttpStatus, isRouteMissing, jsonBody, jsonFetch, withRequestTimeout } from "./http";
 import { pathPart, withQuery } from "./url";
 import type {
   ManageSummary,
@@ -312,9 +312,10 @@ export const manageApi = {
   // 미러 — 없는 것을 저장하고, 폴더에만 남은 우리 파일을 격리 폴더로 옮긴다. confirm = 사용자가 확인 창에서 본 목록(서버는 그 교집합만 옮긴다).
   // 저장 진행률·취소 — 저장이 이 PC 에서 돌므로 둘 다 로컬 전용 경로다(구서버는 404 → 화면이 진행률만 감춘다).
   saveFinalsProgress: (projectId: string) =>
-    jsonFetch<{ progress: SaveFinalsProgress | null }>(
-      withQuery("/api/manage/save-finals/progress", { project_id: projectId }),
-    ),
+    // 1초마다 다시 묻는 조회다 — 답 없는 하나가 뒤의 조회를 모두 막지 않게 끊는다
+    withRequestTimeout((signal) => jsonFetch<{ progress: SaveFinalsProgress | null }>(
+      withQuery("/api/manage/save-finals/progress", { project_id: projectId }), { signal },
+    ), 10_000, "저장 진행률을 받지 못했습니다"),
   saveFinalsCancel: (projectId: string, run: number) =>
     jsonFetch<{ ok: boolean; reason?: string }>(
       withQuery("/api/manage/save-finals/cancel", { project_id: projectId }),

@@ -70,7 +70,7 @@ export function useAssetProjectData({
   const [error, setError] = useState<string | null>(null);
 
   // 요청을 보낸 순서와 실제 반영한 순서를 나눈다. 뒤 조회가 실패하면 앞 성공도 쓸 수 있다.
-  const orders = useRef(new Map<string, { next: number; tree: number; meta: number; saving?: boolean; refresh?: boolean }>());
+  const orders = useRef(new Map<string, { next: number; tree: number; meta: number; saving?: boolean; refresh?: boolean; unsaved?: boolean }>());
   const orderFor = useCallback((name: string) => {
     let order = orders.current.get(name);
     if (!order) {
@@ -151,6 +151,7 @@ export function useAssetProjectData({
   // 목록 조회의 순번 — 팀을 잇달아 바꾸면(B → C) 늦게 온 B 의 목록이 C 의 화면을 덮고, 그 기본 폴더로 선택까지 옮겼다(조작 규칙 40).
   //  가장 나중에 보낸 조회의 응답만 받는다(성공·실패 모두).
   const projectsSeqRef = useRef(0);
+  const pickProjectRef = useRef<() => string>(() => project);
   const reloadProjects = useCallback((keepCurrent = false) => {
     const seq = ++projectsSeqRef.current;
     api
@@ -167,15 +168,19 @@ export function useAssetProjectData({
         // 워크스페이스를 옮기면 이전 팀 폴더는 목록에서 빠진다 — 그때는 저장된 선택도
         // 되살리지 않고 새 목록의 기본값으로 내려간다(남의 팀 폴더에 머무르지 않게).
         const current = projectRef.current;
-        const saved = STORE.get("project", "");
-        const currentName = currentAssetProject(current, validAliases);
-        const savedName = currentAssetProject(saved, validAliases);
-        const next = keepCurrent && current && info.projects.includes(currentName) ? currentName
-          : saved && info.projects.includes(savedName) ? savedName : info.default;
+        const pick = () => {
+          const saved = STORE.get("project", "");
+          const currentName = currentAssetProject(current, validAliases);
+          const savedName = currentAssetProject(saved, validAliases);
+          return keepCurrent && current && info.projects.includes(currentName) ? currentName
+            : saved && info.projects.includes(savedName) ? savedName : info.default;
+        };
+        pickProjectRef.current = pick;
         // 쓰던 코멘트가 있으면 저절로 옮기기 전에도 묻는다 — 옮기면 코멘트 창이 닫혀 글이 사라졌다(Codex 5A 리뷰). 머무르면 지금 프로젝트를 둔다.
-        if (current && next !== current && canLeaveProjectRef.current && !await canLeaveProjectRef.current()) return;
-        if (seq !== projectsSeqRef.current || projectRef.current !== current) return;
-        setProject(next);
+        if (current && pick() !== current && canLeaveProjectRef.current && !await canLeaveProjectRef.current()) return;
+        if (projectRef.current !== current) return;
+        // 묻는 동안 목록을 다시 받았으면 가장 나중 목록이 정한 곳으로 — 나중 조회는 이미 묻는 중이라 스스로 옮기지 못한다
+        setProject(pickProjectRef.current());
       })
       .catch((err) => {
         if (seq === projectsSeqRef.current) setProjectsError(String(err));
@@ -259,6 +264,7 @@ export function useAssetProjectData({
       const fresh = await api.assetMeta(targetProject);
       if (stale()) return false;
       order.meta = seq;
+      order.unsaved = false;
       metaCacheRef.current[targetProject] = fresh; // 어느 프로젝트든 fresh 는 캐시(다음 방문 즉시)
       persistCache(`${META_CACHE_KEY}.${targetProject}`, fresh); // 프로젝트별 키 — 창 닫아도 살아남게
       if (projectRef.current === targetProject) {
@@ -285,9 +291,10 @@ export function useAssetProjectData({
     if (order.saving) return;
     const refresh = order.refresh;
     order.refresh = false;
-    if (state === "saved") {
-      persistCache(`${META_CACHE_KEY}.${name}`, metaCacheRef.current[name]);
-      if (refresh) void reloadMeta(name);
+    if (state === "failed") order.unsaved = true; // 서버에서 다시 받을 때까지 캐시에 저장 안 된 값이 섞여 있다 — 디스크에 적지 않는다
+    else {
+      if (!order.unsaved) persistCache(`${META_CACHE_KEY}.${name}`, metaCacheRef.current[name]);
+      if (refresh || order.unsaved) void reloadMeta(name);
     }
   }, [reloadMeta]);
 

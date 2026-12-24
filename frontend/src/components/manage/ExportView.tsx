@@ -14,7 +14,7 @@ import { useResolveUsageKeys } from "../../lib/resolveUsage";
 import { getLang, useT } from "../../lib/i18n";
 import { api } from "../../api";
 import { fmtWhen } from "../../lib/format";
-import { errorDetail, isHttpStatus } from "../../lib/http";
+import { errorDetail, HttpError, isHttpStatus } from "../../lib/http";
 import { useModalFocus } from "../../lib/keyGate";
 import { loadJSON, saveJSON } from "../../lib/storage";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
@@ -289,7 +289,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
     folderCounts[path] = (folderCounts[path] ?? 0) + 1;
     return !folder || path === folder || path.startsWith(folder + "/");
   });
-  const tree = buildFolderCountTree(disk ? visibleProjectFolderRoots(disk) : [], folderCounts);
+  const tree = buildFolderCountTree(disk ? visibleProjectFolderRoots(disk) : [], folderCounts, undefined, undefined, disk?.incomplete);
   const selectFolder = (path: string) => {
     if (busy || folder === path) return;
     setAsk(null);
@@ -455,10 +455,13 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
         // 다른 창에서 시작한 저장이 끝났다. 이 화면이 시작한 것은 onSave가 읽는다.
         if (running && !progress?.running && !busyRef.current) loadStatus(pid);
         running = !!progress?.running;
-      } catch {
+      } catch (error) {
         if (!alive) return;
-        setProgress(null); // 구서버·권한 없음 — 진행률은 부가 정보라 조용히 접는다
-        running = false;
+        // 답이 없었을 뿐이면 돌던 저장이 끝났는지 알 수 없다 — 그대로 두고 1초 뒤 다시 묻는다
+        if (!running || error instanceof HttpError) {
+          setProgress(null); // 구서버·권한 없음 — 진행률은 부가 정보라 조용히 접는다
+          running = false;
+        }
       } finally {
         pending = false;
         if (alive && !document.hidden) {

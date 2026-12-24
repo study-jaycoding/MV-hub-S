@@ -568,3 +568,48 @@ it("저장 도중 시작한 메타 조회도 방금 저장한 색을 되돌리�
   expect(data.meta.shot.color).toBe("blue");
   expect(actions.restoreEpoch).toBe(1);
 });
+
+it("저장도 되돌리기도 실패한 값은 다음 저장 때 디스크 캐시에 적지 않고 서버 값을 다시 받는다", async () => {
+  mocks.assetProjects.mockResolvedValue(projectList(["owed"]));
+  mocks.assetTree.mockResolvedValue(treeOf("a"));
+  mocks.assetMeta.mockResolvedValue({ a: { color: "old" } });
+  let data!: ReturnType<typeof useAssetProjectData>;
+  let actions!: ReturnType<typeof useAssetMetaActions>;
+  function Host() {
+    data = useAssetProjectData({});
+    const metaRef = useRef(data.meta);
+    metaRef.current = data.meta;
+    actions = useAssetMetaActions({ ...data, filesRef: { current: data.tree }, metaRef,
+      selected: new Set(), activeTags: new Set(), setActiveTags: vi.fn() });
+    return null;
+  }
+  act(() => root.render(<Host />));
+  await settle();
+  mocks.setAssetColorsBatch.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
+  mocks.assetMeta.mockRejectedValueOnce(new Error("offline"));
+  act(() => actions.colorAssets(["a"], "red"));
+  await settle();
+  expect(data.meta.a.color).toBe("red"); // 되돌리지 못했다
+  const reads = held<object>();
+  mocks.assetMeta.mockImplementation(reads.next);
+  act(() => actions.colorAssets(["b"], "blue"));
+  await settle();
+  expect(localStorage.getItem("ch.assets.metacache.owed")).not.toContain("red");
+  reads.waiting[0].resolve({ a: { color: "old" }, b: { color: "blue" } });
+  await settle();
+  expect([data.meta.a.color, data.meta.b.color]).toEqual(["old", "blue"]);
+  expect(JSON.parse(localStorage.getItem("ch.assets.metacache.owed")!).a.color).toBe("old");
+});
+
+it("완료본 진행률 조회는 답이 없으면 끊는다 — 뒤의 조회를 막지 않게", async () => {
+  const { manageApi } = await import("../src/lib/manageApi");
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", (_url: string, init: RequestInit) => new Promise((_done, reject) => {
+    init.signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+  }));
+  try {
+    const answer = expect(manageApi.saveFinalsProgress("p")).rejects.toThrow("저장 진행률을 받지 못했습니다");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await answer;
+  } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
+});

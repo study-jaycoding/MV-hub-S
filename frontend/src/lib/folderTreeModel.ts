@@ -56,6 +56,7 @@ function normalizeFolderCounts(counts: Record<string, number>): Record<string, n
 function mergeVirtualFolders(
   roots: FolderCountTreeNode[],
   counts: Record<string, number>,
+  incomplete: boolean,
 ): FolderCountTreeNode[] {
   const clone = (nodes: FolderCountTreeNode[]): FolderCountTreeNode[] =>
     nodes.map((node) => ({
@@ -85,6 +86,7 @@ function mergeVirtualFolders(
     };
     byPath.set(path, node);
     if (segments.length === 1) {
+      if (incomplete) node.incomplete = true;
       out.push(node);
     } else {
       const parent = ensure(segments.slice(0, -1).join("/"));
@@ -182,13 +184,14 @@ export function buildFolderCountTree(
   counts?: Record<string, number>,
   newCounts?: Record<string, number>,
   reviewCounts?: Record<string, FolderReviewCounts> | null,
+  incomplete = false, // 화면에서 벗긴 맨 위 폴더를 다 못 읽었는가 — 없는 폴더와 못 읽은 폴더를 가른다
 ): FolderCountTreeNode[] {
   if (!counts) return diskOnly(roots);
   // counts 가 비어 있어도(이 워크스페이스에 생성물 0건) 덮어쓴다 — 예전에는 디스크 파일 수를
   // 그대로 뒀는데, 그러면 같은 자리 숫자가 '생성물 수'와 '파일 수' 사이를 오갔다.
   const normalizedCounts = normalizeFolderCounts(counts);
   const normalizedNewCounts = newCounts ? normalizeFolderCounts(newCounts) : undefined;
-  const withVirtualFolders = mergeVirtualFolders(roots, normalizedCounts);
+  const withVirtualFolders = mergeVirtualFolders(roots, normalizedCounts, incomplete);
   return overlayFolderCounts(
     withVirtualFolders,
     cumulativeFolderCounts(normalizedCounts),

@@ -240,6 +240,7 @@ export function watchKtAttempts() {
   };
   const visible = () => { if (!document.hidden) check(); };
   const unsubscribe = subscribeHubFeatures(check);
+  const forget = subscribeAccountContext(() => { complete = false; }); // 문맥이 바뀌면 위에서 목록을 비운다 — 다음 확인 때 다시 받는다
   document.addEventListener("visibilitychange", visible);
   check();
   // 카드가 닫힌 채(워크스페이스) 기다려도 끝나면 나오게 한다. 접수된 것이 없으면 아무것도 묻지 않는다
@@ -255,6 +256,7 @@ export function watchKtAttempts() {
   return () => {
     clearInterval(follow);
     unsubscribe();
+    forget();
     document.removeEventListener("visibilitychange", visible);
   };
 }

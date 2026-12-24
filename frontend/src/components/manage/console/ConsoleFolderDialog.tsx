@@ -23,7 +23,7 @@ export function ConsoleFolderDialog({ workspaceId, name, onClose }: { workspaceI
     const current = generation.current;
     patch(id, { state: "loading", error: "" });
     try {
-      const f = await api.projectFolder(id);
+      const f = await api.projectFolder(id, { tree: false });
       if (current === generation.current) patch(id, { root: f.root_path || "", initial: f.root_path || "", selected: f.selected_path || "", state: "ready" });
     } catch (reason) {
       if (current === generation.current) patch(id, { state: "unread", error: errorText(reason) });

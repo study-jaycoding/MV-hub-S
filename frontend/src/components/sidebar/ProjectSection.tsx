@@ -108,7 +108,7 @@ function SidebarFolderTree({
   // (훅 규칙상 아래 early return 들보다 먼저 호출)
   const roots = useMemo(() => {
     if (!state?.tree) return [] as FolderTreeItem[];
-    return buildFolderCountTree(visibleProjectFolderRoots(state.tree), counts, newCounts, reviewCounts);
+    return buildFolderCountTree(visibleProjectFolderRoots(state.tree), counts, newCounts, reviewCounts, state.tree.incomplete);
   }, [state?.tree, counts, newCounts, reviewCounts]);
   const viewedInTree = useMemo(() => {
     if (!viewedPath) return false;

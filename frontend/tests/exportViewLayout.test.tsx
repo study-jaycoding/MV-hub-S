@@ -1394,6 +1394,23 @@ it("진행률 조회를 겹치지 않고 숨은 동안 쉬었다가 즉시 다�
   } finally { hidden.mockRestore(); vi.useRealTimers(); }
 });
 
+it("돌던 저장의 진행률이 한 번 답이 없어도 끝난 것으로 보지 않고 다시 묻는다", async () => {
+  vi.useFakeTimers();
+  try {
+    status = { render_path: "R:/render", error: null, shared_supported: true, targets: [], history: [] };
+    const run = { run: 1, kind: "final", done: 2, total: 10, running: true };
+    saveFinalsProgress.mockResolvedValueOnce({ progress: run }).mockRejectedValueOnce(new Error("저장 진행률을 받지 못했습니다"))
+      .mockResolvedValueOnce({ progress: { ...run, done: 8 } }).mockRejectedValue(new HttpError(404, "없음"));
+    await mount();
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(host.querySelector(".export-progress")?.textContent).toContain("2 / 10");
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(host.querySelector(".export-progress")?.textContent).toContain("8 / 10");
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(host.querySelector(".export-progress")).toBeNull(); // 서버가 거절하면 전처럼 접는다
+  } finally { vi.useRealTimers(); }
+});
+
 it("완료 폴더에서 읽지 못한 디스크 파일 수와 생성물 수를 구분한다", async () => {
   status = { render_path: "R:/render", error: null, shared_supported: true, targets: [target("cut", false, null)], history: [] };
   const folder = vi.spyOn(api, "projectFolder").mockResolvedValueOnce({

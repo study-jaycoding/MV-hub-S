@@ -97,6 +97,32 @@ it("목록을 다시 받아 프로젝트가 저절로 바뀌기 전에도 묻는
   expect(data.project).toBe("Q"); // 버리고 이동
 });
 
+it("묻는 동안 목록을 다시 받아도 '버리고 이동'이 듣는다 — 가장 나중 목록이 정한 곳으로 간다", async () => {
+  const { api } = await import("../src/api");
+  const { useAssetProjectData } = await import("../src/components/assets/useAssetProjectData");
+  const mocked = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
+  let names = ["P"];
+  mocked.assetProjects = vi.fn(async () => ({ projects: names, linked: [], default: names[0] }));
+  mocked.assetTree = vi.fn(async () => ({ children: [] }));
+  mocked.assetMeta = vi.fn(async () => ({}));
+  let data!: ReturnType<typeof useAssetProjectData>, reply!: (leave: boolean) => void;
+  const canLeave = vi.fn().mockImplementationOnce(() => new Promise<boolean>((done) => { reply = done; })).mockResolvedValue(false); // 이미 묻는 중이면 거절된다
+  function Host() { data = useAssetProjectData({ workspaceId: "w", canLeaveProject: canLeave }); return null; }
+  const settle = async () => { await act(async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); }); };
+  act(() => root.render(<Host />));
+  await settle();
+  names = ["Q"];
+  act(() => data.reloadProjects(true));
+  await settle();
+  names = ["R"];
+  act(() => data.reloadProjects(true));
+  await settle();
+  expect([data.project, canLeave.mock.calls.length]).toEqual(["P", 2]);
+  await act(async () => reply(true));
+  await settle();
+  expect(data.project).toBe("R");
+});
+
 it("다른 파일의 코멘트로 옮기기 전에 묻는다 — 머무르면 그 파일 그대로, 같은 파일을 다시 열면 묻지 않는다", async () => {
   let actions!: ReturnType<typeof useAssetCommentActions>;
   let path!: string | null;

@@ -505,6 +505,24 @@ it("복원 목록은 담기를 미루고 완료 결과를 먼저 붙인 뒤 한 
   expect(request.mock.calls.map(([url]) => url.split("/").pop())).toEqual(["kt-attempts?defer=1", "one", "two"]);
 });
 
+it("목록을 다 받은 뒤 같은 계정의 연결이 바뀌면 다음 확인 때 다시 받는다", async () => {
+  const { watchKtAttempts, ktAttempts } = await import("../src/lib/ktApi");
+  const { setConnectionKey, getConnectionKey } = await import("../src/lib/accountScope");
+  setHubFeatures(["kt_result_v1"]);
+  vi.useFakeTimers();
+  const request = vi.fn(async () => Response.json([{ scene_id: "again", card_id: "c", id: "x", state: "done", gen_ids: ["x"] }]));
+  vi.stubGlobal("fetch", request);
+  const stop = watchKtAttempts();
+  try {
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect([request.mock.calls.length, ktAttempts("again", "c")?.length]).toEqual([1, 1]);
+    setConnectionKey(getConnectionKey(), true);
+    expect(ktAttempts("again", "c")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect([request.mock.calls.length, ktAttempts("again", "c")?.length]).toEqual([2, 1]);
+  } finally { stop(); vi.useRealTimers(); }
+});
+
 it("같은 계정의 연결이 바뀌어도 복원 중이던 담기 결과와 다음 요청을 버린다", async () => {
   const { resumeKtAttempts, ktAttempts } = await import("../src/lib/ktApi");
   const { setConnectionKey, getConnectionKey } = await import("../src/lib/accountScope");
