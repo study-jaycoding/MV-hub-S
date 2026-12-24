@@ -901,8 +901,11 @@ export function ThumbnailGrid(props: Props) {
     const shown = new Set(visible);
     return [...visible, ...[...selectedIds].filter(selected => !shown.has(selected))];
   };
-  const ktPaths = (ids: string[]) => (props.dragPool ?? generations).filter(generation => ids.includes(generation.id))
-    .flatMap(generation => (generation.assets ?? []).map(asset => asset.file_path ?? ""));
+  const ktPaths = (ids: string[]) => {
+    const picked = new Set(ids);
+    return (props.dragPool ?? generations).filter(generation => picked.has(generation.id))
+      .flatMap(generation => (generation.assets ?? []).map(asset => asset.file_path ?? ""));
+  };
   const onGridPointerDown = (event: React.PointerEvent) => {
     if (!props.allowNativeDrag || !nativeDragAvailable || event.button !== 0) return;
     const target = event.target as HTMLElement;

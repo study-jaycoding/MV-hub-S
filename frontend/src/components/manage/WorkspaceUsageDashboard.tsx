@@ -621,6 +621,15 @@ function ProjectCells({ row, total, models, rate, name, picked }: {
 function ProjectUsageTable({ overview, selected, onPick }: { overview: TeamOverview; selected: string | null; onPick: (row: TeamProjectRow) => void }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const models = useMemo(() => groupModelRows(overview.project_models, (row) => row.project_id), [overview.project_models]);
+  // 서버는 빈 글자와 없음(NULL)을 다른 줄로 준다 — 폴더도 따로 붙여야 합이 맞는다
+  const foldersOf = useMemo(() => {
+    const map = new Map<string, NonNullable<TeamOverview["folder_efficiency"]>>();
+    for (const folder of overview.folder_efficiency || []) {
+      const key = folder.project_id ?? "__none__", list = map.get(key);
+      if (list) list.push(folder); else map.set(key, [folder]);
+    }
+    return map;
+  }, [overview.folder_efficiency]);
   const rows = overview.by_project || [];
   const total = rows.reduce((sum, row) => sum + row.credits, 0);
   return (
@@ -629,9 +638,8 @@ function ProjectUsageTable({ overview, selected, onPick }: { overview: TeamOverv
         <thead><tr><th>프로젝트</th><th className="num">생성</th><th className="num share">공유</th><th className="num">최종 (Yield)</th><th className="num">크레딧</th><th className="num">비중</th></tr></thead>
         <tbody>
           {rows.map((row, index) => {
-            // 서버는 빈 글자와 없음(NULL)을 다른 줄로 준다 — 폴더도 따로 붙여야 합이 맞는다
             const key = row.project_id ?? "__none__", picked = selected === (row.project_id || "__none__");
-            const folders = (overview.folder_efficiency || []).filter((folder) => (folder.project_id ?? "__none__") === key);
+            const folders = foldersOf.get(key) ?? [];
             const foldable = folders.some((folder) => splitUsageFolderPath(folder.folder_path).episode !== "—");
             const expanded = foldable && (open[key] ?? index === 0);
             const name = shortName(row.project_name, "미분류");

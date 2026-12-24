@@ -83,6 +83,7 @@ def server_env(parent, name: str, port: int, data: Path) -> dict[str, str]:
         "CONTENT_HUB_FRONTEND_DIST": str(REPO / "frontend" / "dist"),
         "CONTENT_HUB_BACKUP_INTERVAL": "0", "CONTENT_HUB_SERVER_SYNC": "0", "CONTENT_HUB_METRICS_LOG_INTERVAL": "0",
         "CONTENT_HUB_ACCESS_LOG": "1", "CONTENT_HUB_NO_PROXY": "1", "CONTENT_HUB_EXTERNAL_RECOVERY": "0",
+        "CONTENT_HUB_KT_SUBMIT": "0",  # 기본 켜짐이라 여기서 끈다 — 실측이 유료 생성에 닿지 않게
         "CONTENT_HUB_SHARED_URL": DEAD_URL, "CONTENT_HUB_MANAGE": "1", "CONTENT_HUB_DB_BACKEND": "sqlite",
         "CONTENT_HUB_HOST": "127.0.0.1", "CONTENT_HUB_PORT": str(port), "CONTENT_HUB_AUTH": "1" if name == "S" else "0",
         "NO_PROXY": "127.0.0.1,localhost", "PYTHONIOENCODING": "utf-8",
