@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { URL as NodeURL } from "node:url";
 import { AppOverlays } from "../src/components/app/AppOverlays";
 import { act, useState, type ReactNode } from "react";
@@ -512,13 +512,15 @@ it("영역 지시를 한 번 누르면 처음 그릴 때의 판이 그 글로 �
 });
 
 // 12-15 묶음 리뷰 — R0(Jay 5173: 확인 창이 수정 창 뒤에 깔림)·R2(되살린 지시가 Ctrl+Z 한 번에 사라짐)·R3(순서 바뀜)·R9(참고 그림만 넣고 판 바꾸면 묻지 않음)
-it("수정 창의 앱 확인 창은 수정 창 위에 뜬다 — 뒤에 깔리면 Esc 만 잡힌 채 멈춘 것처럼 보였다", () => {
-  const css = readFileSync(new NodeURL("../src/styles/partial-edit.css", import.meta.url), "utf8");
+it("앱 확인 창은 어떤 창 위에서도 맨 위에 뜬다 — 뒤에 깔리면 Esc 만 잡힌 채 멈춘 것처럼 보였다(수정 창·설정 옆 창)", () => {
+  const dir = new NodeURL("../src/styles/", import.meta.url);
+  const css = readdirSync(dir).filter((name) => name.endsWith(".css")).map((name) => readFileSync(new NodeURL(name, dir), "utf8")).join("\n");
   const z = (re: RegExp) => Number(css.match(re)?.[1]);
-  const backdrop = z(/\.partial-edit-backdrop \{[^}]*z-index: (\d+)/);
-  expect(backdrop).toBe(1200);
-  expect(z(/body:has\(\.partial-edit-modal\) \.scene-del-catcher \{ z-index: (\d+); \}/)).toBeGreaterThan(backdrop);
-  expect(z(/body:has\(\.partial-edit-modal\) \.host-exit-confirm \{ z-index: (\d+); \}/)).toBeGreaterThan(z(/body:has\(\.partial-edit-modal\) \.scene-del-catcher \{ z-index: (\d+); \}/));
+  const veil = z(/\n\.scene-del-catcher \{[^}]*z-index: (\d+)/);
+  expect(z(/\n\.host-exit-confirm \{[^}]*z-index: (\d+)/)).toBeGreaterThan(veil);
+  // 끌기 그림자(정수 끝값)만 빼고 모든 겹보다 위
+  const others = [...css.matchAll(/z-index:\s*(\d+)/g)].map((found) => Number(found[1])).filter((value) => value < veil || (value > veil + 1 && value < 2147483647));
+  expect(Math.max(...others)).toBeLessThan(veil);
 });
 
 const boxDrag = (x0: number, y0: number, x1: number, y1: number) => {

@@ -5,7 +5,7 @@ import { askConfirm } from "./askConfirm";
 //  · **이 문지기는 사용자가 직접 창을 닫거나 새로고침할 때의 것이다.** 앱이 스스로 하는 새로고침은 reloadNow() 로 문지기를 풀고 한다 —
 //    서버·계정의 상태를 이미 바꾼 뒤라 '머무르기'를 고르면 화면만 옛 상태로 남는다(계정 전환·로그아웃·DB 가져오기·서버 주소 전환.
 //    Codex 배포 전 재검토 2026-10-13). 그런 길 가운데 사용자가 미리 고를 수 있는 것(로그아웃·업데이트 완료)은 unloadHeld() 로 먼저 묻는다.
-let changes = 0;
+let changes = 0; // 새로 쥔 횟수 — 묻는 동안 사라질 것이 더 생겼으면 그 답을 쓰지 않는다(저장이 끝나 놓은 것은 그대로 나간다)
 const holders = new Set<string>();
 const PLACES: Record<string, string> = { "edit-docs": "편집 탭", "scene-save": "캔버스", "task-desc": "작업표 설명", "partial-edit": "부분 수정 창",
   "member-planning": "PM 관리 표", "member-credit": "PM 관리 표", comment: "코멘트", "tag-save": "태그" };
@@ -26,7 +26,7 @@ export function holdUnload(name: string, on: boolean): void {
   if (on) holders.add(name);
   else holders.delete(name);
   // 바뀐 것이 없으면 리스너도 그대로 — 캔버스는 저장이 성공할 때마다 '놓는다'고 부른다(56회차). 창 없는 곳(node 시험)에서 부르는 모듈도 있다.
-  if (holders.size !== before) changes++;
+  if (holders.size > before) changes++;
   if (holders.size === before || typeof window === "undefined") return;
   if (holders.size) window.addEventListener("beforeunload", warn); // 같은 함수라 여러 번 걸어도 하나다
   else window.removeEventListener("beforeunload", warn);

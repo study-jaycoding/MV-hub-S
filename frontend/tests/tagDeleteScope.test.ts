@@ -34,3 +34,12 @@ it("확인창은 '모든 카드에서'라고 말하고 지금 목록의 수는 �
   await actions.deleteTagEverywhere("cut");
   expect(mocks.deleteTag).toHaveBeenCalledTimes(1);
 });
+
+it("묻는 동안 생성이 하나 끝나 목록이 새로 서도 '삭제'는 그대로 듣는다", async () => {
+  const gensRef = { current: [card("a", ["cut"])] };
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async () => { gensRef.current = [...gensRef.current]; return true; });
+  mocks.deleteTag.mockResolvedValue({ removed: 1 });
+  const actions = useGenerationFilterActions({ flash: vi.fn(), reload: vi.fn(async () => {}), gensRef, setColorFilter: vi.fn(), setTagFilter: vi.fn(), setTagPanelOpen: vi.fn() });
+  await actions.deleteTagEverywhere("cut");
+  expect(mocks.deleteTag).toHaveBeenCalledExactlyOnceWith("cut");
+});

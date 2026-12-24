@@ -1,4 +1,4 @@
-﻿/* ── 스포트라이트 (project-viewer 형태 — 하단 도킹 바) ── */
+/* ── 스포트라이트 (project-viewer 형태 — 하단 도킹 바) ── */
 /* 항상 떠 있는 하단 도크 — 화면을 가리지 않게 pointer-events 는 도크에만. */
 .sl-dockbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
@@ -845,8 +845,9 @@
 .sl-console-error { color: #ff6b6b; font-size: 12px; }
 /* 앱 종료 — Host 콘솔 하단 버튼 + 화면 중앙 확인창(우리 디자인) */
 .host-exit-row { margin-top: 12px; display: flex; justify-content: flex-end; }
+/* 확인 창은 브라우저 기본 창을 대신한다 — 묻는 창(설정 옆 창 360·그림 창 1200·내 사용량 12000·충돌 15000)이 무엇이든 그 위에 뜬다 */
 .host-exit-confirm {
-  z-index: 340; width: min(360px, 90vw);
+  z-index: 20000; width: min(360px, 90vw);
   top: 50%; left: 50%; right: auto; transform: translate(-50%, -50%);
 }
 .host-exit-text { margin: 0; line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere; max-height: 55vh; overflow: auto; }

@@ -86,7 +86,6 @@ export function useGenerationTrashActions({
     const ids = [...selected];
     if (!ids.length) return;
     if (!await ask(trashConfirmText(ids.length, true), { confirmLabel: "휴지통으로 이동" })) return;
-    if (ids.length !== selected.size || ids.some(id => !selected.has(id))) return;
     const { shared, failed } = await runGenerationTrash(ids, (id) => api.deleteGeneration(id));
     clearSelect();
     await reload();
@@ -108,7 +107,6 @@ export function useGenerationTrashActions({
     const ids = [...selected];
     if (!ids.length) return;
     if (!await ask(purgeConfirmText(ids.length), { confirmLabel: "영구 삭제", danger: true })) return;
-    if (ids.length !== selected.size || ids.some(id => !selected.has(id))) return;
     const failed = await runGenerationBulk(ids, (id) => api.purgeTrashed(id));
     clearSelect();
     await reload();

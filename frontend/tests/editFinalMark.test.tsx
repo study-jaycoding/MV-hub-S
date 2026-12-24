@@ -273,6 +273,31 @@ it("'타임라인 최종 확정' — 꺼 두기만 한 컷(숨기지 않음)의 
   expect(applied).toEqual([{ ids: ["a", "m"], action: "final" }]);
 });
 
+it("'타임라인 최종 확정' — 묻는 동안 공유 목록을 다시 받아도 그대로면 확정하고, 확정할 생성물이 달라졌으면 알리고 멈춘다", async () => {
+  seed([{ cut: "c1", gen: "a", track: 1 }]);
+  mount();
+  let reply!: (answer: boolean) => void;
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(() => new Promise((resolve) => { reply = resolve; }));
+  const notice = vi.spyOn(dialogs, "askNotice").mockResolvedValue();
+  const ask = async () => { openListMenu(); await act(async () => row("타임라인 최종 확정")!.click()); };
+  await ask();
+  world.gens = [gen("a", "c1"), gen("f", "c2", { is_final: true })];
+  world.state = "loading";
+  mount();
+  await act(async () => reply(true));
+  expect(applied).toEqual([{ ids: ["a"], action: "final" }]);
+  await act(async () => { finishApply(); });
+
+  world.state = "ok";
+  mount();
+  await ask();
+  world.gens = [gen("f", "c2", { is_final: true })]; // 그사이 공유가 풀렸다
+  mount();
+  await act(async () => reply(true));
+  expect(applied).toHaveLength(1);
+  expect(notice).toHaveBeenCalledOnce();
+});
+
 it("'타임라인 최종 확정' — 올릴 것이 없거나(전부 최종) 공유 목록을 다시 받는 중이면 흐리다", () => {
   seed([{ cut: "c1", gen: "a", track: 1 }, { cut: "c2", gen: "f", track: 1 }]);
   world.gens = [gen("a", "c1", { is_final: true }), gen("f", "c2", { is_final: true })];

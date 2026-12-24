@@ -67,7 +67,7 @@ it("연속 요청은 순서대로 한 창씩만 보이고 알림에는 확인 �
   expect(document.body.childElementCount).toBe(count);
 });
 
-it.each(["선택", "공간", "계정", "닫힘", "그대로"])("휴지통 영구 삭제 확인 중 %s — 두 번 눌러도 한 번만 묻고 유효한 대상만 지운다", async change => {
+it.each(["선택", "공간", "계정", "닫힘", "그대로", "같은 선택 다시 읽힘"])("휴지통 영구 삭제 확인 중 %s — 두 번 눌러도 한 번만 묻고 유효한 대상만 지운다", async change => {
   const purge = vi.spyOn(api, "purgeTrashed").mockResolvedValue(undefined as never);
   const host = document.createElement("div");
   const root = createRoot(host);
@@ -85,14 +85,19 @@ it.each(["선택", "공간", "계정", "닫힘", "그대로"])("휴지통 영구
   expect(buttons()[0].textContent).toBe("영구 삭제");
   expect(purge).not.toHaveBeenCalled();
   if (change === "선택") act(() => root.render(<Trash scope="a" selected={new Set(["second"])} />));
+  if (change === "같은 선택 다시 읽힘") act(() => root.render(<Trash scope="a" selected={new Set(selected)} />));
   if (change === "공간") act(() => root.render(<Trash scope="b" selected={selected} />));
   if (change === "계정") { setAuthToken("test"); setAuthToken(null); }
   if (change === "닫힘") act(() => root.unmount());
-  act(() => { buttons()[0].click(); });
+  const same = change === "그대로" || change === "같은 선택 다시 읽힘";
+  await act(async () => { buttons()[0].click(); });
+  // 화면은 그대로인데 대상만 바뀌었으면 말없이 끝내지 않는다. 계정이 바뀌었거나 화면이 사라졌으면 조용히 버린다.
+  expect(box()?.textContent.includes("실행하지 않았습니다") ?? false).toBe(change === "선택" || change === "공간");
+  if (box()) act(() => { buttons()[0].click(); });
   expect(box()).toBeNull();
   await done;
-  expect(purge.mock.calls.map(call => call[0])).toEqual(change === "그대로" ? ["first"] : []);
-  expect(clear).toHaveBeenCalledTimes(change === "그대로" ? 1 : 0);
+  expect(purge.mock.calls.map(call => call[0])).toEqual(same ? ["first"] : []);
+  expect(clear).toHaveBeenCalledTimes(same ? 1 : 0);
   if (change !== "닫힘") act(() => root.unmount());
 });
 
@@ -124,5 +129,5 @@ it("S 메뉴는 전파를 막는 손잡이에도 닫히며 연 단추와 메뉴 
 it("src에 브라우저 기본 확인·알림을 다시 넣지 않는다", () => {
   const files = readdirSync("src", { recursive: true, encoding: "utf8" }).filter(path => /\.[jt]sx?$/.test(path));
   expect(files.length).toBeGreaterThan(0);
-  expect(files.filter(path => /\bwindow\s*\.\s*(?:alert|confirm)\b/.test(readFileSync(join("src", path), "utf8")))).toEqual([]);
+  expect(files.filter(path => /\b(?:window|globalThis|self)\s*\.\s*(?:alert|confirm)\b|(?<![\w.$])(?:alert|confirm)\s*\(\s*["'`]/.test(readFileSync(join("src", path), "utf8")))).toEqual([]);
 });
