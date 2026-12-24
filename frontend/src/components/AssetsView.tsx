@@ -900,7 +900,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
   //  옮기면 쓰던 글이 사라졌다(65회차 실측). 창 닫기·새로 고침은 6A(holdUnload)가 묻는다.
   const commentUnsentRef = useRef(false);
   const onCommentUnsent = useCallback((unsent: boolean) => { commentUnsentRef.current = unsent; }, []);
-  const ask = useScopedConfirm(place, project, commentPath, dir, folderTabs.active);
+  // 탭 번호는 넣지 않는다 — 목록만 새로 와도(연결 해제) 새로 매겨져 답이 버려진다. 창이 떠 있는 동안 탭은 바꿀 수 없다
+  const ask = useScopedConfirm(place, project, commentPath, dir);
   const canLeaveComment = async () => !commentUnsentRef.current || ask(
     t("보내지 않은 코멘트가 있습니다 — '{name}' 에 쓰던 글이 사라집니다. 버리고 옮길까요?").replace("{name}", commentPath?.split("/").pop() || ""),
     { confirmLabel: "버리고 이동" },

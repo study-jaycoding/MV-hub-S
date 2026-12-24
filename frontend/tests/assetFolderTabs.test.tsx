@@ -752,6 +752,34 @@ it("Backspace 이동도 보내지 않은 코멘트를 버릴지 확인하고 취
   } finally { confirm.mockRestore(); }
 });
 
+it("연결이 풀린 프로젝트에서 저절로 옮기기 전에 물을 때도 '버리고 이동'이 듣는다 — 목록이 새로 와 탭 번호가 바뀌어도", async () => {
+  const progress = await import("../src/lib/progressSocket");
+  const received: ((message: never) => void)[] = [];
+  const socket = vi.spyOn(progress, "connectProgress").mockImplementation(((receive: never) => { received.push(receive); return () => {}; }) as never);
+  let reply!: (leave: boolean) => void;
+  const confirm = vi.spyOn(dialogs, "askConfirm").mockImplementation(() => new Promise((done) => { reply = done; }));
+  mocks.assetProjects.mockResolvedValue({ projects: ["P"], linked: ["P"], default: "P" });
+  try {
+    await mount(); await doubleClick(card("assets/CH")); await doubleClick(card("assets/CH/매튜"));
+    await click(host.querySelector('.asset-cell button[title^="코멘트"]')!);
+    const input = host.querySelector<HTMLInputElement>('input[name="c"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "작성 중");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    mocks.assetProjects.mockResolvedValue({ projects: ["Q"], linked: [], default: "Q" });
+    await act(async () => {
+      received.forEach((receive) => receive({ type: "assets_changed" } as never));
+      await new Promise((done) => setTimeout(done, 250)); // 알림은 160ms 모아 처리한다
+    });
+    await settle();
+    expect(confirm).toHaveBeenCalledOnce();
+    await act(async () => reply(true)); await settle();
+    expect(localStorage.getItem("ch.assets.project")).toBe("Q");
+    expect(host.querySelector('input[name="c"]')).toBeNull();
+  } finally { confirm.mockRestore(); socket.mockRestore(); }
+});
+
 const chosenFolders = () => [...host.querySelectorAll(".assets-folder-card.sel")].map((el) => el.getAttribute("data-folder-path"));
 
 it("Backspace 로 돌아오면 들어갔던 폴더 카드가 골라져 보이고 키가 거기서 이어진다 — 들어갈 때는 고르지 않는다(Jay 2026-10-30)", async () => {

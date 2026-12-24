@@ -220,27 +220,29 @@ export async function resumeKtAttempts() {
   if (!hubHasFeature(KT_RESULT_FEATURE)) return;
   const account = getAccountNamespace();
   const start = context;
-  const response = await fetch(ATTEMPT_URL.slice(0, -1) + "?defer=1", {
-    headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account },
-  }).catch(() => null);
-  if (!response?.ok) return;
-  const attempts: Array<AttemptLink & KtAttempt> = await response.json().catch(() => null);
-  if (start !== context || account !== getAccountNamespace() || !Array.isArray(attempts)) return;
-  for (const attempt of attempts) rememberKtAttempt(attempt, { ...attempt, restored: true });
+  const answer = await withRequestTimeout(async (signal) => {
+    const response = await fetch(ATTEMPT_URL.slice(0, -1) + "?defer=1", {
+      signal, headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account },
+    });
+    return response.ok ? { attempts: await response.json() as Array<AttemptLink & KtAttempt>, retry: response.headers?.get("X-KT-Retry") } : null;
+  }, 20_000, LOST).catch(() => null);
+  if (start !== context || account !== getAccountNamespace() || !Array.isArray(answer?.attempts)) return;
+  for (const attempt of answer.attempts) rememberKtAttempt(attempt, { ...attempt, restored: true });
   void followAssignments();
-  return !response.headers?.get("X-KT-Retry");
+  return !answer.retry;
 }
 
 export function watchKtAttempts() {
-  let running = false, complete = false;
+  // 묻는 중·다 받음은 그 계정 문맥의 것이다 — 문맥이 바뀌면 위에서 목록을 비우므로 앞 요청을 기다리지 않고 다음 확인 때 다시 받는다
+  let running = -1, complete = -1;
   const check = () => {
-    if (running || complete || !hubHasFeature(KT_RESULT_FEATURE)) return;
-    running = true;
-    void resumeKtAttempts().then(ok => { complete = !!ok; }).finally(() => { running = false; });
+    const start = context;
+    if (running === start || complete === start || !hubHasFeature(KT_RESULT_FEATURE)) return;
+    running = start;
+    void resumeKtAttempts().then(ok => { if (ok) complete = start; }).finally(() => { if (running === start) running = -1; });
   };
   const visible = () => { if (!document.hidden) check(); };
   const unsubscribe = subscribeHubFeatures(check);
-  const forget = subscribeAccountContext(() => { complete = false; }); // 문맥이 바뀌면 위에서 목록을 비운다 — 다음 확인 때 다시 받는다
   document.addEventListener("visibilitychange", visible);
   check();
   // 카드가 닫힌 채(워크스페이스) 기다려도 끝나면 나오게 한다. 접수된 것이 없으면 아무것도 묻지 않는다
@@ -256,7 +258,6 @@ export function watchKtAttempts() {
   return () => {
     clearInterval(follow);
     unsubscribe();
-    forget();
     document.removeEventListener("visibilitychange", visible);
   };
 }

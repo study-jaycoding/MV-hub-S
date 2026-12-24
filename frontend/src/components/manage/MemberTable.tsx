@@ -1246,13 +1246,17 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const roleTargetStands = (row: MemberTableRow, projectId: string) => {
     const now = dataRef.current;
     const asked = data?.projects.find((item) => item.id === projectId);
-    const project = now?.projects.find((item) => item.id === projectId);
-    if (!now || !asked || !project || project.workspace_id !== asked.workspace_id || Boolean(project.archived) !== Boolean(asked.archived)) return false;
-    // 서브의 프로젝트는 그 서브의 줄로만 본다 — 명단에서 빠졌거나 못 읽었으면 메인 줄로 대신하지 않는다(상세 표의 역할 칸과 같은 규칙)
-    const home = project.workspace_id;
-    const rows = now.console_subs && home && home !== workspaceId ? subTablesRef.current?.find((sub) => sub.id === home)?.table?.rows : now.rows;
-    const latest = rows?.find((item) => item.email === row.email);
-    return Boolean(latest && latest.uid === row.uid && latest.project_editable);
+    if (!now || !asked) return false;
+    const stands = (table: MemberTableData) => {
+      const project = table.projects.find((item) => item.id === projectId);
+      return project && project.workspace_id === asked.workspace_id && Boolean(project.archived) === Boolean(asked.archived);
+    };
+    // 서브의 프로젝트는 그 서브의 표로만 본다 — 명단에서 빠졌거나 못 읽었으면 메인 줄로 대신하지 않는다(상세 표의 역할 칸과 같은 규칙).
+    //  메인과 서브는 따로 읽으므로 프로젝트의 소속·보관은 둘 다에서 본다
+    const home = asked.workspace_id;
+    const table = now.console_subs && home && home !== workspaceId ? subTablesRef.current?.find((sub) => sub.id === home)?.table : now;
+    const latest = table?.rows.find((item) => item.email === row.email);
+    return Boolean(table && stands(now) && stands(table) && latest && latest.uid === row.uid && latest.project_editable);
   };
   const toggleRole = async (row: MemberTableRow, project: { id: string; name: string }, role: string) => {
     const uid = row.uid;

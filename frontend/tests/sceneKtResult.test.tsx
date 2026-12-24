@@ -523,6 +523,25 @@ it("목록을 다 받은 뒤 같은 계정의 연결이 바뀌면 다음 확인 
   } finally { stop(); vi.useRealTimers(); }
 });
 
+it.each(["연결이 바뀜", "20초 동안 답이 없음"])("목록 요청이 멈춰 있어도 %s 뒤에는 다시 묻는다", async (what) => {
+  const { watchKtAttempts, ktAttempts } = await import("../src/lib/ktApi");
+  const { setConnectionKey, getConnectionKey } = await import("../src/lib/accountScope");
+  setHubFeatures(["kt_result_v1"]);
+  vi.useFakeTimers();
+  const request = vi.fn().mockImplementationOnce((_url: string, init: RequestInit) => new Promise((_done, reject) => {
+    init.signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+  })).mockImplementation(async () => Response.json([{ scene_id: "stuck", card_id: what, id: "x", state: "done", gen_ids: ["x"] }]));
+  vi.stubGlobal("fetch", request);
+  const stop = watchKtAttempts();
+  try {
+    if (what === "연결이 바뀜") setConnectionKey(getConnectionKey(), true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(request).toHaveBeenCalledTimes(what === "연결이 바뀜" ? 2 : 1);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect([request.mock.calls.length, ktAttempts("stuck", what)?.length]).toEqual([2, 1]);
+  } finally { stop(); vi.useRealTimers(); }
+});
+
 it("같은 계정의 연결이 바뀌어도 복원 중이던 담기 결과와 다음 요청을 버린다", async () => {
   const { resumeKtAttempts, ktAttempts } = await import("../src/lib/ktApi");
   const { setConnectionKey, getConnectionKey } = await import("../src/lib/accountScope");

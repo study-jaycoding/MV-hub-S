@@ -3318,7 +3318,7 @@ it.each([["작성자가 바뀜", { uid: "u_other" }], ["프로젝트 칸이 잠�
   vi.restoreAllMocks();
 });
 
-it.each(["그대로", "서브 명단에서 빠짐", "프로젝트가 보관됨"] as const)("메인 표의 서브 역할을 빼는지 묻는 동안 %s — 메인 줄로 대신 통과시키지 않는다", async (what) => {
+it.each(["그대로", "서브 명단에서 빠짐", "프로젝트가 보관됨", "서브 표에서만 보관됨"] as const)("메인 표의 서브 역할을 빼는지 묻는 동안 %s — 메인 줄로 대신 통과시키지 않는다", async (what) => {
   serverRoles = { "pa|u_a": ["creator"] };
   await reviewMain({ subA: subTable("subA", "A", 100, [row("a@x", { projects: { pa: ["creator"] } })]) });
   let reply!: (answer: boolean) => void;
@@ -3330,7 +3330,7 @@ it.each(["그대로", "서브 명단에서 빠짐", "프로젝트가 보관됨"]
   mocks.memberTable.mockImplementation(async (id?: string) => {
     const data = await read(id) as MemberTableData;
     if (what === "서브 명단에서 빠짐" && id === "subA") return { ...data, rows: [] };
-    return what === "프로젝트가 보관됨" ? { ...data, projects: data.projects.map((project) => ({ ...project, archived: true })) } : data;
+    return what === "프로젝트가 보관됨" || (what === "서브 표에서만 보관됨" && id === "subA") ? { ...data, projects: data.projects.map((project) => ({ ...project, archived: true })) } : data;
   });
   await act(async () => { root.render(<MemberTable workspaceId="main" reloadSignal={1} />); }); await settle();
   await act(async () => { reply(true); }); await settle();
