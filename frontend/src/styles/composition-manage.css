@@ -2229,7 +2229,7 @@ button.wc-status span { font-size: 9px; opacity: .8; }
 .bl-ranges { border: 1px solid var(--border2); border-radius: 8px; background: var(--panel); color: var(--text); }
 .bl-tools select { max-width: 250px; }
 .bl-ranges { display: flex; overflow: hidden; }
-.bl-ranges button { border: 0; border-radius: 0; background: transparent; color: var(--muted); padding: 6px 10px; }
+.bl-ranges button { border: 0; border-radius: 0; background: transparent; color: var(--muted); padding: 6px 10px; font-size: 12px; }
 .bl-ranges button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
 .bl-help-text, .bl-notice { margin: 10px 16px; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .bl-help-text { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
