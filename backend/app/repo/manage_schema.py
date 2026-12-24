@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from collections import defaultdict
 from typing import Any
@@ -812,6 +813,16 @@ def ensure_manage_schema(conn) -> None:
     key = (str(get_db_path()), pool_epoch())
     if key in _SCHEMA_ENSURED:
         return
+    while True:
+        try:
+            return _ensure_once(conn, key)
+        except sqlite3.OperationalError as exc:
+            # 업데이트 직후 동시 요청: 다른 연결이 같은 열을 먼저 더했다. 다시 돌면 그 열은 건너뛴다(열마다 한 번이라 끝난다).
+            if "duplicate column name" not in str(exc):
+                raise
+
+
+def _ensure_once(conn, key) -> None:
     compatibility = schema_compat.inspect_schema(conn, "content")
     for statement in _SCHEMA:
         conn.execute(statement)
