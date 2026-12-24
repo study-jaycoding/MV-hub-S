@@ -41,7 +41,7 @@ export function AdminWindow({
   const [members, setMembers] = useState<Member[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [showHidden, setShowHidden] = useState(false); // '숨김 계정만 보기' 토글
-  const [confirm, setConfirm] = useConfirmTarget<AdminConfirmState>(account?.email, localHub, accounts, showHidden);
+  const [confirm, setConfirm] = useConfirmTarget<AdminConfirmState>(account?.email, localHub, JSON.stringify(accounts), showHidden); // 같은 목록을 다시 받은 것으로는 닫지 않는다
   const [actMsg, setActMsg] = useState("");
   const [memberQuery, setMemberQuery] = useState(""); // 멤버 탭 검색어
   const [loading, setLoading] = useState(true);

@@ -1411,6 +1411,19 @@ it("돌던 저장의 진행률이 한 번 답이 없어도 끝난 것으로 보�
   } finally { vi.useRealTimers(); }
 });
 
+it("탭을 열 때 첫 진행률이 답이 없어도 다시 물어 다른 창에서 돌던 저장을 보인다", async () => {
+  vi.useFakeTimers();
+  try {
+    status = { render_path: "R:/render", error: null, shared_supported: true, targets: [], history: [] };
+    saveFinalsProgress.mockRejectedValueOnce(new Error("저장 진행률을 받지 못했습니다"))
+      .mockResolvedValue({ progress: { run: 1, kind: "final", done: 2, total: 10, running: true } });
+    await mount();
+    expect(host.querySelector(".export-progress")).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(host.querySelector(".export-progress")?.textContent).toContain("2 / 10");
+  } finally { vi.useRealTimers(); }
+});
+
 it("완료 폴더에서 읽지 못한 디스크 파일 수와 생성물 수를 구분한다", async () => {
   status = { render_path: "R:/render", error: null, shared_supported: true, targets: [target("cut", false, null)], history: [] };
   const folder = vi.spyOn(api, "projectFolder").mockResolvedValueOnce({

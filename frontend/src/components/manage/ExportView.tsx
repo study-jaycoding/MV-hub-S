@@ -448,6 +448,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
       }
       pending = true;
       again = false;
+      let unanswered = false;
       try {
         const { progress } = await manageApi.saveFinalsProgress(pid);
         if (!alive) return;
@@ -457,8 +458,9 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
         running = !!progress?.running;
       } catch (error) {
         if (!alive) return;
-        // 답이 없었을 뿐이면 돌던 저장이 끝났는지 알 수 없다 — 그대로 두고 1초 뒤 다시 묻는다
-        if (!running || error instanceof HttpError) {
+        // 답이 없었을 뿐이면 저장이 도는지 알 수 없다 — 돌던 것은 그대로 두고 다시 묻는다
+        unanswered = !(error instanceof HttpError);
+        if (!running || !unanswered) {
           setProgress(null); // 구서버·권한 없음 — 진행률은 부가 정보라 조용히 접는다
           running = false;
         }
@@ -467,6 +469,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
         if (alive && !document.hidden) {
           if (again) void tick();
           else if (busyRef.current || running) timer = window.setTimeout(tick, 1000);
+          else if (unanswered) timer = window.setTimeout(tick, 5000);
         }
       }
     };

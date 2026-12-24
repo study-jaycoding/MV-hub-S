@@ -1491,6 +1491,7 @@ const EN: Record<string, string> = {
   "모르는 파일 {count}개는 건드리지 않습니다.": "Unrecognized files left untouched: {count}.",
   "사람이 넣은 파일은 건드리지 않습니다.": "Manually added files are left untouched.",
   "정리할 파일이 남는 파일보다 많습니다. 목록이 맞는지 한 번 더 확인해 주세요.": "More files will be moved than kept. Please check the list again.",
+  "묻는 동안 내용이 바뀌어 실행하지 않았습니다. 확인한 뒤 다시 눌러 주세요.": "Nothing was done because something changed while you were deciding. Check it and try again.",
   "shared 폴더 안의 최종 파일은 비교에서 제외합니다": "Finals inside a shared folder are excluded from comparison.",
   "비교에서 빠진 것": "Excluded from comparison",
   "허브 클립의 컷을 확인할 수 없어 이전 최종을 모두 유지합니다": "A Hub clip could not be matched to a cut. All previous finals will be kept.",

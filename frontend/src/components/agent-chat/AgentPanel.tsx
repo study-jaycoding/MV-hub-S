@@ -1,4 +1,4 @@
-import { useConfirmTarget } from "../../lib/useScopedConfirm";
+import { CONFIRM_STALE, useConfirmTarget } from "../../lib/useScopedConfirm";
 import { HostConfirm } from "../common/HostConfirm";
 // MV Agent 옆 칸(기본 폭 520px — 시안 _shots/ask-agent-open-v2.png · 모델 칩 ask-agent-models.png). 머리(왼쪽 [≡ 대화 목록][옆 칸 닫기] · 제목 ·
 //  오른쪽 [새 대화][새 창]) · 대화(또는 Claude 연결 안내) · 입력칸(지금 화면 · [모델 ⌄] [생각 깊이 ⌄] · 보내기). 칸을 닫아도 차례는 허브에서 계속 돈다.
@@ -1464,7 +1464,8 @@ function AgentTitle({ id, title, summary, locked, top, candidates, currentProjec
   };
   const doDelete = async () => {
     setConfirm(null);
-    if (!confirm || confirm.id !== summary?.id || locked || appBusy || summary.app_handoff) return;
+    if (!confirm) return;
+    if (confirm.id !== summary?.id || locked || appBusy || summary.app_handoff) return onNote(t(CONFIRM_STALE));
     const result = await onDelete(confirm.id);
     if (result) onNote(t(SESSION_FILE_NOTE[result]));
   };
@@ -1616,7 +1617,8 @@ function AgentDrawer({ conversations, currentId, running, locked, projectName, c
     const c = confirm;
     setConfirm(null);
     const current = conversations?.find(item => item.id === c?.id);
-    if (!c || !current || busyRow(c.id) || current.app_handoff || appBusy) return;
+    if (!c) return;
+    if (!current || busyRow(c.id) || current.app_handoff || appBusy) return setNote(t(CONFIRM_STALE));
     const result = await onDelete(c.id);
     if (result) setNote(t(SESSION_FILE_NOTE[result]));
   };

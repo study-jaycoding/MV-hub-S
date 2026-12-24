@@ -483,6 +483,22 @@ it("저장 준비 시간 초과는 다른 카드 잠금을 풀고 늦은 성공�
   } finally { vi.useRealTimers(); resetKtResults(); }
 });
 
+it("목록이 KT 에 못 물은 접수는 첫 답이 끝남이면 복원이고, 도는 것을 본 뒤 끝나면 새 완료다", async () => {
+  const { resumeKtAttempts, refreshKtAttempt, ktAttempts } = await import("../src/lib/ktApi");
+  setHubFeatures(["kt_result_v1"]);
+  const rows = ["slept", "awake"].map(id => ({ scene_id: "unasked", card_id: id, id, state: "accepted", unasked: true }));
+  const done = (id: string) => Response.json({ id, state: "done", gen_ids: [id] });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(rows)).mockResolvedValueOnce(done("slept"))
+    .mockResolvedValueOnce(Response.json({ id: "awake", state: "accepted" })).mockResolvedValueOnce(done("awake")));
+  await resumeKtAttempts();
+  await refreshKtAttempt("unasked", "slept", "slept");
+  await refreshKtAttempt("unasked", "awake", "awake");
+  await refreshKtAttempt("unasked", "awake", "awake");
+  expect(ktAttempts("unasked", "slept")?.[0]).toMatchObject({ state: "done", restored: true });
+  expect(ktAttempts("unasked", "awake")?.[0].state).toBe("done");
+  expect(ktAttempts("unasked", "awake")?.[0].restored).toBeUndefined();
+});
+
 it("복원 목록은 담기를 미루고 완료 결과를 먼저 붙인 뒤 한 건씩 확인한다", async () => {
   const { resumeKtAttempts, ktAttempts } = await import("../src/lib/ktApi");
   setHubFeatures(["kt_result_v1"]);

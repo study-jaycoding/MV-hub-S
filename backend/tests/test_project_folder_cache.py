@@ -145,6 +145,8 @@ class ProjectFolderCacheTests(unittest.TestCase):
         self.assertEqual(stats["nodes"], 2)
         self.assertEqual(stats["truncated"], 1)
         self.assertEqual(len(tree["children"]), 1)
+        self.assertTrue(tree["incomplete"])  # 세지 않은 폴더를 '폴더 없음'으로 보이지 않게
+        self.assertFalse(tree["children"][0]["incomplete"])
 
     def test_tree_scan_skips_windows_reparse_directory(self):
         class _FakeStat:

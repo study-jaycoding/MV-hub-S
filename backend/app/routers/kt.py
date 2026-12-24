@@ -393,7 +393,8 @@ def _assign_result(request, destination, workspace, marker, gid):
     with _assignment_lock:
         now = monotonic()
         due, delay = _retries.get(gid, (0, 0))
-        if _assigning or now < due:  # 다른 결과를 담는 중이어도 줄을 세우지 않는다.
+        # 멈춘 담기 하나가 다른 카드를 막지 않되, 느린 내려받기가 끝없이 쌓이지도 않게 세 건까지만 함께 돈다.
+        if gid in _assigning or len(_assigning) >= 3 or now < due:
             return "pending", False
         _assigning.add(gid)
     state = None
@@ -521,6 +522,8 @@ def resume(request: Request, defer: bool = False):
                     or not kt_submit.ID.fullmatch(file.stem)):
                 continue
             item = {"id": file.stem, "existing": True, **kt_submit._public(record)}
+            if defer and record["state"] == "accepted":
+                item["unasked"] = True  # KT 에 물으면 아래에서 item 이 통째로 바뀐다 — 남아 있으면 못 물은 것이다
             files = record["files"] if record["state"] == "done" else []
             keys = [kt_result.key_for(account, record["job_id"], entry["id"]) for entry in files]
             # 새 화면은 목록을 먼저 받고 대기 중인 담기는 단건 조회로 잇는다. 옛 화면은 기존 동작 유지.

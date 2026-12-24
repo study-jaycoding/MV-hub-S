@@ -101,6 +101,27 @@ it.each(["선택", "공간", "계정", "닫힘", "그대로", "같은 선택 다
   if (change !== "닫힘") act(() => root.unmount());
 });
 
+it("씬 결과 삭제를 묻는 동안 고른 것이 바뀌면 지우지 않고 까닭을 알린다", async () => {
+  const trash = vi.spyOn(api, "deleteGeneration").mockResolvedValue({} as never);
+  const flash = vi.fn();
+  const root = createRoot(document.createElement("div"));
+  let remove!: ReturnType<typeof useGenerationTrashActions>["deleteReturningIds"];
+  const selected = new Set<string>();
+  function Trash() {
+    remove = useGenerationTrashActions({ selected, scopeKey: "a", boardSelected: [], setBoardSelected: vi.fn(),
+      reload: async () => {}, bumpBoard: vi.fn(), flash, clearSelect: vi.fn() }).deleteReturningIds;
+    return null;
+  }
+  act(() => root.render(<Trash />));
+  let done!: Promise<string[]>;
+  act(() => { done = remove([{ id: "one" }] as never, () => false); });
+  await act(async () => { buttons()[0].click(); });
+  expect(await done).toEqual([]);
+  expect(trash).not.toHaveBeenCalled();
+  expect(flash).toHaveBeenCalledWith(expect.stringContaining("실행하지 않았습니다"));
+  act(() => root.unmount());
+});
+
 it("S 메뉴는 전파를 막는 손잡이에도 닫히며 연 단추와 메뉴 안은 제외한다", () => {
   const close = vi.fn();
   const container = document.createElement("div");

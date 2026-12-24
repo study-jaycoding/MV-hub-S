@@ -1632,6 +1632,20 @@ describe("MV Agent 서랍 메뉴", () => {
     expect(document.querySelector(".host-exit-confirm")!.textContent).toContain("Codex 기록이 Codex 폴더에 남아요");
   });
 
+  it("삭제를 묻는 동안 다른 창에서 지워졌으면 보내지 않고 까닭을 알린다", async () => {
+    await render();
+    await openDrawer();
+    openMenu("강아지");
+    act(() => mi("삭제").click());
+    localStorage.setItem("mvhub.agentPanel.deleted", JSON.stringify({ account: "acct:jay@example.com", id: "c2", at: Date.now() }));
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "mvhub.agentPanel.deleted" })); });
+    await flush();
+    act(() => [...document.querySelectorAll<HTMLButtonElement>(".host-exit-confirm button")].find((b) => b.textContent === "삭제")!.click());
+    await flush();
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(host.querySelector(".agent-drawer-note")!.textContent).toContain("실행하지 않았습니다");
+  });
+
   it("다른 창에서 지운 대화 — 보던 대화면 비우고 안내 · 끝남 사건의 번호로 조건부 읽음", async () => {
     route = ((base) => (c: Call) => {
       if (c.path === "/turns") return started("t9", "c2");

@@ -219,6 +219,7 @@ def _folder_node(path: Path, root: Path, stats: dict[str, int], max_nodes: int,
                 "path": path.relative_to(root).as_posix() if path != root else "",
                 "count": 0,
                 "children": [],
+                "incomplete": True,
             },
             0,
         )
@@ -246,6 +247,7 @@ def _folder_node(path: Path, root: Path, stats: dict[str, int], max_nodes: int,
     for _, directory in sorted(directories, key=lambda item: item[0]):
         if stats["nodes"] >= max_nodes:
             stats["truncated"] = 1
+            incomplete = True  # 남은 폴더는 없는 것이 아니라 세지 않은 것이다
             break
         node, child_count = _folder_node(directory, root, stats, max_nodes, ahead)
         incomplete |= node["incomplete"]

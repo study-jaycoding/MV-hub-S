@@ -605,8 +605,10 @@ def test_slow_kt_does_not_hold_the_deferred_list(result, api, monkeypatch):
     assert len(calls) == 3 and "X-KT-Retry" not in response.headers
     assert [row["gen_ids"] for row in rows if row["state"] == "done"] == [ids]
     assert sum(row["state"] == "accepted" for row in rows) == 6
+    assert sum(row.get("unasked", False) for row in rows) == 3  # 화면은 못 물은 것만 첫 답을 복원으로 본다
     calls.clear()
-    assert len(api.get(ROOT + "kt-attempts").json()) == 7 and len(calls) == 6  # 옛 화면은 전처럼 모두 묻는다
+    rows = api.get(ROOT + "kt-attempts").json()
+    assert len(rows) == 7 and len(calls) == 6 and not any("unasked" in row for row in rows)  # 옛 화면은 전처럼 모두 묻는다
 
 
 def test_review_resume_isolates_one_record(result, api, monkeypatch):
@@ -1056,22 +1058,30 @@ def test_resume_defers_assignment_without_hiding_ready_results(result, api):
     assert api.get(ROOT + "kt-attempts?defer=1").status_code == 200 and len(result.reads) == 2
 
 
-def test_assignment_does_not_start_a_second_download_for_another_id(monkeypatch):
+def test_a_stuck_assignment_neither_blocks_others_nor_piles_up(monkeypatch):
     from app.routers import kt
-    started, release = threading.Event(), threading.Event()
+    started, release = threading.Semaphore(0), threading.Event()
 
     def assign(*args):
-        assert args[-1] == "first"
-        started.set()
-        assert release.wait(5)
+        if args[-1].startswith("stuck"):
+            started.release()
+            assert release.wait(5)
         return "done", True
 
+    def run(gid):
+        return kt._assign_result(None, None, None, None, gid)
+
     monkeypatch.setattr(kt, "_try_assignment", assign)
-    with ThreadPoolExecutor(1) as pool:
-        first = pool.submit(kt._assign_result, None, None, None, None, "first")
+    with ThreadPoolExecutor(3) as pool:
+        stuck = [pool.submit(run, "stuck1")]
         try:
-            assert started.wait(3)
-            assert kt._assign_result(None, None, None, None, "next") == ("pending", False)
+            assert started.acquire(timeout=3)
+            assert run("stuck1") == ("pending", False)  # 같은 결과는 두 번 담지 않는다
+            assert run("next") == ("done", True)
+            stuck += [pool.submit(run, gid) for gid in ("stuck2", "stuck3")]
+            assert started.acquire(timeout=3) and started.acquire(timeout=3)
+            assert run("later") == ("pending", False)  # 세 건이 멈췄으면 내려받기를 더 쌓지 않는다
         finally:
             release.set()
-        assert first.result() == ("done", True)
+        assert [job.result() for job in stuck] == [("done", True)] * 3
+    assert run("later") == ("done", True)

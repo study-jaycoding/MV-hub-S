@@ -1,4 +1,4 @@
-import { useScopedConfirm } from "./useScopedConfirm";
+import { CONFIRM_STALE, useScopedConfirm } from "./useScopedConfirm";
 import type { Dispatch, SetStateAction } from "react";
 import { api } from "../api";
 import { errorDetail } from "./http";
@@ -68,7 +68,10 @@ export function useGenerationTrashActions({
     const ids = sel.map((g) => g.id);
     if (!ids.length) return [];
     if (!await ask(trashConfirmText(ids.length, false), { confirmLabel: "휴지통으로 이동" })) return [];
-    if (current && !current()) return [];
+    if (current && !current()) {
+      flash(CONFIRM_STALE);
+      return [];
+    }
     const { done, shared, failed } = await runGenerationTrash(ids, (id) => api.deleteGeneration(id));
     // 실제 삭제된 id 는 항상 돌려준다 — 후처리(reload) 실패로 호출자(씬 정리)가 막히지 않게.
     try {

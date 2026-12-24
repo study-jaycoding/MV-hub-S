@@ -272,10 +272,11 @@ export async function refreshKtAttempt(scene_id: string, card_id: string, id: st
   }
   const attempt = await pending;
   if (start !== context || account !== getAccountNamespace()) return null;
+  const previous = attempt && ktAttempts(scene_id, card_id)?.find(item => item.id === id);
   if (attempt && attempt.state !== "accepted") {
-    const previous = ktAttempts(scene_id, card_id)?.find(item => item.id === id);
-    rememberKtAttempt({ scene_id, card_id }, previous?.restored && previous.state === "done"
+    // 목록이 KT 에 못 물은 채 준 접수는 첫 답이 '끝남'이면 앱이 닫힌 사이 끝난 것이다 — 방금 끝난 것으로 알리지 않는다
+    rememberKtAttempt({ scene_id, card_id }, previous?.restored && (previous.state === "done" || previous.unasked)
       ? { ...attempt, restored: true } : attempt);
-  }
+  } else if (previous?.unasked) rememberKtAttempt({ scene_id, card_id }, { ...previous, unasked: undefined });
   return attempt;
 }
