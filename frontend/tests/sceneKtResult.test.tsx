@@ -517,7 +517,25 @@ it.each([[false, false], [true, true]])("접수 응답이 앞 기록이면(exist
   else await resumeKtAttempts();
   expect(ktAttempts(link.scene_id, link.card_id)).toMatchObject([{ state: "done", gen_ids: [id], restored }]);
   await send(); // 늦게 온 접수 응답은 받은 완료를 되돌리지 않는다
-  expect(ktAttempts(link.scene_id, link.card_id)).toMatchObject([{ state: "done", gen_ids: [id] }]);
+  expect(ktAttempts(link.scene_id, link.card_id)).toMatchObject([{ state: "done", gen_ids: [id], restored }]);
+});
+
+it("새 접수의 응답보다 목록이 먼저 끝남을 알려도, 응답이 오면 새 완료로 바로잡는다", async () => {
+  const { submitKt, resumeKtAttempts, ktAttempts } = await import("../src/lib/ktApi");
+  setHubFeatures(["kt_result_v1", "kt_options_v1", "kt_submit_v1"]);
+  const inputs = { ...resolveKtInputs({ ...result, id: "next" }, new Map([[result.id, result]]), [edge], undefined, data), media: [], issues: [], setIssue: undefined };
+  const link = { scene_id: "slow-answer", card_id: "k" };
+  let answer!: (response: Response) => void;
+  const request = vi.fn().mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }))
+    .mockResolvedValueOnce(Response.json([{ ...link, id: "slow", state: "done", gen_ids: ["slow"] }]));
+  vi.stubGlobal("fetch", request);
+  const sending = submitKt(inputs, undefined, undefined, { ...link, workspace: { scope: "personal" } as never });
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  await resumeKtAttempts();
+  expect(ktAttempts(link.scene_id, link.card_id)).toMatchObject([{ state: "done", restored: true }]);
+  answer(Response.json({ id: "slow", state: "accepted", existing: false }));
+  await sending;
+  expect(ktAttempts(link.scene_id, link.card_id)).toMatchObject([{ state: "done", gen_ids: ["slow"], restored: false }]);
 });
 
 it("복원 목록은 담기를 미루고 완료 결과를 먼저 붙인 뒤 한 건씩 확인한다", async () => {

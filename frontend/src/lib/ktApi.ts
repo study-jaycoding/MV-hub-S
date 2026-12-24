@@ -189,9 +189,9 @@ const sawRunning = (item: KtAttempt) => { if (item.id && item.state === "accepte
 function rememberKtAttempt(link: AttemptLink, attempt: KtAttempt) {
   const key = JSON.stringify([link.scene_id, link.card_id]);
   const before = results.get(key) ?? [];
-  // 늦게 온 접수 응답이 이미 받은 완료를 되돌리지 않게
-  if (attempt.state === "accepted" && before.some(item => item.id === attempt.id && item.state === "done")) return;
-  results.set(key, [...before.filter(item => item.id !== attempt.id), { ...attempt, restored: !attempt.id || !fresh.has(attempt.id) }]);
+  // 늦게 온 접수 응답은 이미 받은 완료를 되돌리지 않는다 — 새 접수였다는 판정만 다시 적는다
+  const done = attempt.state === "accepted" && before.find(item => item.id === attempt.id && item.state === "done");
+  results.set(key, [...before.filter(item => item.id !== attempt.id), { ...(done || attempt), restored: !attempt.id || !fresh.has(attempt.id) }]);
   resultListeners.forEach(fn => fn());
 }
 let context = 0;
