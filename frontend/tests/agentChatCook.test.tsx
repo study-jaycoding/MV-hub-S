@@ -197,4 +197,19 @@ describe("보낸 계획 카드", () => {
     expect(host.textContent).toContain("실행하면 크레딧이 나갑니다");
     expect(host.querySelector(".agent-plan-tiles")).toBeNull();
   });
+
+  it("글이 2000자에서 잘려 저장된 예전 계획은 실행을 막는다 — 더 긴 전문은 실행된다", async () => {
+    const run = vi.fn();
+    const show = async (prompt: string) => {
+      act(() => root.render(<AgentPlanCard plan={{ ...PLAN, items: [PLAN.items[0], { model: "M", prompt }] }} onExecute={run} onRevise={() => {}} />));
+      await flush();
+      act(() => host.querySelector<HTMLButtonElement>(".agent-plan-run")!.click());
+    };
+    await show("🐱".repeat(2000)); // 허브(파이썬)는 글자 수로 잘랐다
+    expect(run).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("예전 계획이라 실행할 수 없어요");
+    await show("가".repeat(4000));
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(host.textContent).not.toContain("예전 계획이라 실행할 수 없어요");
+  });
 });
