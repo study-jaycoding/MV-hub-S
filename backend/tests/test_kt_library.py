@@ -241,6 +241,15 @@ def test_processing_candidate_rejected_does_not_upload_again(library, monkeypatc
     assert not library.uploads
 
 
+@pytest.mark.parametrize("status", ["Unknown", None])
+def test_unknown_candidate_status_stops_before_upload(library, status):
+    old = dict(library.assets[0], Status=status)
+    library.data[_search(old["Name"])] = {"Items": [old], "TotalCount": 1}
+    with pytest.raises(kt_window.KtFillError, match="이미지 1 · KT 보관함 응답을 확인할 수 없음"):
+        kt_library.prepare(library.spec, lambda: None)
+    assert not library.uploads
+
+
 def test_missing_project_name_is_allowed_for_list_and_detail(library):
     for item in library.assets:
         del item["ProjectName"]

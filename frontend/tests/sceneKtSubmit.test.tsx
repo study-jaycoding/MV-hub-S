@@ -84,6 +84,16 @@ it("KT 입력 전과 생성 확인 창에서 공용 등록을 알리고 실패�
   expect(host.textContent).toContain("KT 보관함에 남은 그림이 있을 수 있음");
 });
 
+it("보관함에 올릴 그림이 너무 크면 몇 번째인지 알리고 보내지 않는다", async () => {
+  setHubFeatures([...ALL, "kt_media_v1", "kt_library_v1"]);
+  const previous = fetch, big = new Uint8Array(30 * 1024 * 1024 + 1);
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => url.includes("b.png") ? new Response(big) : previous(url, init)));
+  await draw("seedance_2_5", SHOT, true, false, undefined, twoImages);
+  await request();
+  expect(host.textContent).toContain("이미지 2 · KT 보관함 이미지는 장당 최대 30MiB");
+  expect(sent).toHaveLength(0);
+});
+
 it("확인 창에서 보관함 기능이나 그림 순서가 바뀌면 보내지 않는다", async () => {
   setHubFeatures([...ALL, "kt_media_v1", "kt_library_v1"]);
   await draw("seedance_2_5", SHOT, true, false, undefined, twoImages);

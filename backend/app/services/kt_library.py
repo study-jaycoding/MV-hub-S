@@ -207,10 +207,13 @@ def _register(item, project, group, end, recheck):
                         name=_name(item), statuses="Active,Processing,Failed"):
         asset_id = _id(asset)
         listed.add(asset_id)
-        if _matches(asset, item, project, group) and asset.get("Status") in ("Active", "Processing"):
-            _wait(asset_id, item, project, group, end, recheck)
-            if _same(asset_id, item, project, end):
-                return asset_id
+        if not _matches(asset, item, project, group) or asset.get("Status") == "Failed":
+            continue
+        if asset.get("Status") not in ("Active", "Processing"):
+            raise KtFillError(UNREAD)
+        _wait(asset_id, item, project, group, end, recheck)
+        if _same(asset_id, item, project, end):
+            return asset_id
     recheck()
     asset_id = _upload(item, project, group, end)
     if asset_id in listed:

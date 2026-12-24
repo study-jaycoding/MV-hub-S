@@ -87,7 +87,7 @@ async function ktForm(inputs: KtInputs, shown?: Blob[]) {
       blob = original;
     }
     blob ??= await readKtMedia(ref);
-    if (library && ref.type === "image" && blob.size > 30 * 1024 * 1024) throw new Error("KT 보관함 이미지는 장당 최대 30MiB");
+    if (library && ref.type === "image" && blob.size > 30 * 1024 * 1024) throw new Error("이미지 " + (i + 1) + " · KT 보관함 이미지는 장당 최대 30MiB");
     const type = ref.type === "video" ? "video" : "image";
     const ext = blob.type === "video/quicktime" ? "mov" : /^(image\/(png|jpeg|webp|gif|bmp|tiff)|video\/mp4)$/.test(blob.type) ? blob.type.split("/")[1] : "";
     const name = ext ? type + i + "." + ext : mediaFileName(path, type, i);
