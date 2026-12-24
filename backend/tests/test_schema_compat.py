@@ -471,6 +471,44 @@ def test_runtime_pm_component_joins_and_rolls_back_with_caller(content, monkeypa
         assert "content_pm" in compat.inspect_schema(conn, "content").components
 
 
+@pytest.mark.parametrize("error", (None, "disk I/O error"))
+def test_pm_upgrade_survives_another_connection_adding_the_column_first(content, monkeypatch, error):
+    monkeypatch.setattr(manage_schema, "get_db_path", lambda: content)
+    monkeypatch.setattr(manage_schema, "_SCHEMA_ENSURED", set())
+    added = "ALTER TABLE workspace_credit_group ADD COLUMN limit_mode"
+
+    class Racing:
+        """열이 없다고 읽은 바로 뒤, 다른 연결이 같은 열을 먼저 더한다."""
+        def __init__(self, conn):
+            self.conn, self.raced = conn, 0
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+        def execute(self, sql, *args):
+            if sql.startswith(added) and not self.raced:
+                self.raced += 1
+                if error:
+                    raise sqlite3.OperationalError(error)
+                with connect(content) as other:
+                    other.execute(sql)
+            return self.conn.execute(sql, *args)
+
+    with connect(content) as conn:
+        manage_schema.ensure_manage_schema(conn)
+        conn.execute("ALTER TABLE workspace_credit_group DROP COLUMN limit_mode")
+        manage_schema._SCHEMA_ENSURED.clear()
+        racing = Racing(conn)
+        if error:
+            with pytest.raises(sqlite3.OperationalError, match=error):
+                manage_schema.ensure_manage_schema(racing)
+            return
+        manage_schema.ensure_manage_schema(racing)
+        assert racing.raced == 1
+        assert [row[1] for row in conn.execute("PRAGMA table_info(workspace_credit_group)")].count("limit_mode") == 1
+        assert manage_schema._SCHEMA_ENSURED
+
+
 def test_partial_legacy_pm_upgrade_does_not_claim_missing_core(content, monkeypatch):
     path = content
     monkeypatch.setattr(manage_schema, "get_db_path", lambda: path)
