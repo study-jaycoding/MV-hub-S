@@ -1526,6 +1526,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `composition-manage.css` | 1098 | 관리(PM)창 구성·대시보드 화면. 옛 합성보드·옛 통계 위젯(도넛·퍼널 등)의 규칙은 2026-09-18 에 걷어냈다. 남은 휴면 규칙은 §5-d |
 | `credit-input.css` | 약 55 | 크레딧 입력 상자·숫자 패드·표 아래 저장 줄. `credit-` 접두사만 쓴다 |
 | `date-field.css` | 약 27 | 날짜 칸의 아이콘과 펼친 달력(`DateField`). 칸의 테두리·높이는 놓이는 자리의 규칙을 따른다. `date-` 접두사만 쓴다 |
+| `tool-select.css` | 약 33 | 도구 줄 고르기 목록(`select`)의 한 모양. 높이·글자·테두리는 여기서만 정하고 너비는 놓이는 자리의 규칙을 따른다. 마지막에 불러온다 |
 | `usage-view.css` | 201 | 사용량 화면(2026-12-22). `.usage-view` 아래와 `uv-` 접두사만 쓴다 |
 | `admin-auth-compare.css` | 682 | 로그인·관리자 창·계정 비교 화면 |
 | `compare-drawer.css` | 68 | 버전 비교의 생성 정보 서랍(`.cmp-dr-*`)과 버전 창 높이 규칙(`.cmp-window.mcmp`) — `compare/CompareInfoDrawer` 가 직접 불러온다 |
