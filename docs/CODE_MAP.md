@@ -495,7 +495,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 별도 창(Assets·관리)을 앱 창 위로 올리기는 `routers/app_windows.py`(약 30줄)의 `POST /api/app-windows/raise`(1개) — 이 PC 요청만, 윈도우·팀 서버 아님일 때만 올린다(아니면 0).
 `_LOCAL_PREFIXES` 와 라이브러리 변경 알림 제외에 둔다. 창 찾기·올리기는 `services/app_windows.py`, 부르는 쪽은 `lib/popupWindows.ts`(앱을 떠났다 앱 창으로 돌아올 때만). 기록 [별도창 앞으로](status/별도창_앞으로_2026-10-26.md).
 
-캔버스 KT 노드의 KT 입력은 `routers/kt.py` 의 `POST /api/app-windows/kt-fill`, 샷·모델 목록은 `GET /api/app-windows/kt-catalog`, 생성 큐 등록은 `POST /api/app-windows/kt-submit`·`GET /api/app-windows/kt-attempts/{id}`(기본 꺼짐, `CONTENT_HUB_KT_SUBMIT=1`) — 이 PC 요청만, 화면 계정 대조, 값·이미지 재검사. 창과 칸 채우기는 `services/kt_window.py`, 모델마다 다른 화면은 `services/kt_screens.py`, 부르는 쪽은 `lib/ktApi.ts`.
+캔버스 KT 노드의 KT 입력은 `routers/kt.py` 의 `POST /api/app-windows/kt-fill`, 샷·모델 목록은 `GET /api/app-windows/kt-catalog`, 생성 큐 등록은 `POST /api/app-windows/kt-submit`·`GET /api/app-windows/kt-attempts/{id}`(기본 켜짐, `CONTENT_HUB_KT_SUBMIT=0` 이면 끔) — 이 PC 요청만, 화면 계정 대조, 값·이미지 재검사. 창과 칸 채우기는 `services/kt_window.py`, 모델마다 다른 화면은 `services/kt_screens.py`, 부르는 쪽은 `lib/ktApi.ts`.
 허브 표식 `kt_options_v1`(생성 요청은 `kt_submit_v1` 도)이 없으면 화면이 보내지 않는다. `kt-fill` 은 생성 단추를 누르지 않는다. 누르는 곳은 `services/kt_submit.py` 하나다. 기록 [KT 입력](status/캔버스_KT입력_2026-12-23.md) · [KT 노드 v2](status/캔버스_KT노드_v2_2026-12-23.md) · [모델별 옵션](status/캔버스_KT노드_모델별옵션_2026-12-23.md).
 
 | 파일 | URL·라우트 수 | 한 줄 책임 | 프록시 위임 |
@@ -777,7 +777,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `kt_window.py` | KT 입력(윈도우 전용) — 계정마다 전용 크롬 창 하나를 띄우거나 다시 써서 KT 샷 화면에서 모델에 맞는 칸을 채우고 다시 읽어 비교한다. 한 번에 하나, 전체 75초. 생성 단추는 찾지도 누르지도 않는다 — [기록](status/캔버스_KT입력_2026-12-23.md) | `routers/kt` |
 | `kt_screens.py` | KT 모델 표(화면·받는 값·역할)와 화면마다 칸을 찾고 채우는 JS. 화면의 `lib/sceneKt.ts` 표와 같아야 한다. 생성 단추는 모른다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `services/kt_window`, `services/kt_submit`, `services/kt_catalog`, `routers/kt` |
 | `kt_result.py` | [KT 결과](status/KT결과_카드_2026-12-23.md) 등록·소유권 검사·부분 읽기·사용 시 원본 저장 | `routers/kt`, 공유·전송·프로젝트 배정 |
-| `kt_submit.py` | KT 이미지·영상 요청을 큐에 한 번만 등록하고 그 작업만 따라간다(기본 꺼짐). 기록 파일 이름 = 값의 지문. 모르면 다시 누르지 않는다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `routers/kt`, `routers/auth`(표식) |
+| `kt_submit.py` | KT 이미지·영상 요청을 큐에 한 번만 등록하고 그 작업만 따라간다([기본 켜짐](status/KT생성_기본켜짐_2026-12-24.md)). 기록 파일 이름 = 값의 지문. 모르면 다시 누르지 않는다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `routers/kt`, `routers/auth`(표식) |
 | `kt_catalog.py` | KT 의 샷 이름·모델 목록 읽기(GET 만, 로그인 없음)와 채우기 직전 재확인 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `routers/kt` |
 | `kt_library.py` | Seedance 참고 이미지 여러 장의 KT 공용 보관함 조회·등록·대조 — [기록](status/KT_Seedance여러장_2026-12-24.md) | `routers/kt`, `services/kt_submit` |
 | `final_export.py` | 폴더 저장과 완료 탭의 대상 판정 — 종류 `final`(최종) · `shared`(공유 중·최종 아님, 보류 포함). 두 집합은 겹치지 않는다. 완료 탭의 비교·업데이트·미러는 최종만 다룬다 | `manage` |
