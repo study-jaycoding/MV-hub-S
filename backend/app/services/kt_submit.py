@@ -32,6 +32,7 @@ _BUTTONS = {
 _SOURCE = "mvhub-press.js"  # 누르는 식의 이름 — 브라우저가 남기는 요청의 호출 기록에서 이 이름을 찾는다
 _JOBS = "/api/generation-jobs?limit=200"
 ANSWER_SECONDS = 20  # 누른 뒤 KT 의 답을 기다리는 시간. 이만큼 남지 않았으면 누르지 않는다
+VIDEO_ANSWER_SECONDS = 120  # shortcut: 영상을 KT 로 올리는 시간까지 넉넉히 잡은 값, 접수 모름이 나오면 실제 속도를 재서 고친다
 ID = re.compile(r"[0-9a-f]{64}-[0-9]{1,4}")
 _KNOWN = ("accepted", "done", "failed")  # KT 작업 번호를 확인한 기록
 
@@ -142,6 +143,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
     path, taken = next_path()
     if taken:
         return show(path)
+    wait = VIDEO_ANSWER_SECONDS if any(item.kind == "video" for item in spec.media) else ANSWER_SECONDS
     out: dict = {}  # 채워져 있으면 눌렀거나(눌렀을 수 있거나) 앞 기록을 찾은 것
 
     def press(tab: kt_window._Tab, want: dict) -> None:
@@ -153,7 +155,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
         tab.send("Debugger.enable")
         tab.send("Debugger.setAsyncCallStackDepth", maxDepth=32)
         newest = max((job["id"] for job in _jobs()), default=0)
-        if tab.left() < ANSWER_SECONDS + 2:
+        if tab.left() < wait + 2:
             raise kt_window.KtFillError("KT 화면이 느려 멈춤")
         recheck()
         if _asked(tab):
@@ -173,12 +175,12 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
         try:
             recheck()  # 예약하는 사이 계정이 바뀌었을 수 있다
             code = _press_code(tab, spec, want)
-            if tab.left() < ANSWER_SECONDS + 2:  # 팀 권한 확인 뒤에도 접수 답을 기다릴 시간이 필요하다
+            if tab.left() < wait + 2:  # 팀 권한 확인 뒤에도 접수 답을 기다릴 시간이 필요하다
                 raise kt_window.KtFillError("KT 화면이 느려 멈춤")
         except Exception:
             path.unlink()
             raise
-        end = tab.deadline - 1 if spec.media else time.monotonic() + ANSWER_SECONDS
+        end = time.monotonic() + wait
         try:
             pressed = tab.run(code)
         except kt_window.KtNotPressed:

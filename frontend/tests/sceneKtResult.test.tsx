@@ -297,8 +297,35 @@ it("F5 KT input keeps its run when the same output moves to media", async () => 
   const after = resolveKtInputs(next, byId, [edge], undefined, { two: { ...data.two,
     assets: [{ ...data.two.assets[0], file_path: "/media/kt-2.png" }] } });
   expect(ktFingerprint(after)).toBe(ktFingerprint(before));
-  const ordinary = { ...before, ktImageId: undefined, image: { type: "image", file_path: "/media/plain.png", source_gen_id: "other" } };
+  const ordinary = { ...before, image: { type: "image", file_path: "/media/plain.png", source_gen_id: "other" } };
   expect(JSON.parse(ktFingerprint(ordinary))[2][0]).toBe("/media/plain.png");
+});
+
+it("keeps its run when several KT results, a video, or a listed one are saved while sending", async () => {
+  const { ktFingerprint } = await import("../src/lib/sceneKt");
+  const next = { ...result, id: "next" };
+  const other = { ...result, id: "k2", y: 9, genId: "one", genIds: ["one"] };
+  const list = { id: "l", kind: "list", x: 0, y: 0 } as SceneCard;
+  const make = (type: string, saved: boolean) => Object.fromEntries(["one", "two"].map(id => [id, { ...data.two, id,
+    assets: [{ type, file_path: saved ? `/media/kt-${id}.x` : path.slice(0, -3) + id, ...(saved && { asset_content_id: "c-" + id }) }] } as Generation]));
+  const cases: [string, SceneCard[], typeof edge[]][] = [
+    ["image", [result, other], [edge, { ...edge, id: "e2", from: "k2" }]], ["video", [result], [edge]],
+    ["image", [result, list], [{ ...edge, to: "l" }, { ...edge, id: "e3", from: "l" }]]];
+  for (const [type, cards, edges] of cases) {
+    const byId = new Map([...cards, next].map(card => [card.id, card]));
+    const [before, after] = [false, true].map(saved => resolveKtInputs(next, byId, edges, undefined, make(type, saved)));
+    expect(before.media).toHaveLength(cards.includes(other) ? 2 : 1);
+    expect(ktFingerprint(after)).toBe(ktFingerprint(before));
+  }
+});
+
+it("does not crash on a reference card without refs placed above a real one", () => {
+  const next = { ...result, id: "next" };
+  const blank = { id: "r0", kind: "reference", x: 0, y: 0 } as SceneCard;
+  const real = { id: "r1", kind: "reference", x: 0, y: 5, refs: [{ type: "image", file_path: "/media/a.png" }] } as SceneCard;
+  const got = resolveKtInputs(next, new Map([blank, real, next].map(card => [card.id, card])),
+    [{ ...edge, from: "r0" }, { ...edge, id: "e2", from: "r1" }]);
+  expect(got.issues).toContain("Reference가 비었음");
 });
 
 it("F7 retries on feature discovery and visibility only until successful", async () => {

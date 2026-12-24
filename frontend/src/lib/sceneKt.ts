@@ -161,7 +161,7 @@ export interface KtInputs {
   model: { id: string; label: string };
   media: SceneRef[];
   image: SceneRef | null;
-  ktImageId?: string;
+  ktIds: string[];
   imageRole: KtRole;
   /** 이 모델에서 고를 수 있는 값. thinking = 생각 수준이 있는 모델 */
   choices: { ratios: readonly string[]; resolutions: readonly string[]; seconds: readonly [number, number]; roles: readonly KtRole[]; thinking: boolean };
@@ -194,7 +194,7 @@ function original(card: SceneCard, slot: number, genId?: string, path?: string) 
 }
 
 function ktPrompt(texts: SceneCard[], cards: Map<string, SceneCard>, links: SceneEdge[], generations: Record<string, Generation>,
-  numbers: Map<string, number>, limits: { image: number; video: number }, frame: boolean, happy: boolean,
+  numbers: Map<string, number>, limits: { image: number; video: number }, frame: boolean, happy: boolean, marks: boolean,
   issues: Set<string>, missingIds?: ReadonlySet<string>): string {
   return texts.map(text => {
     const from = links.filter(edge => edge.to === text.id).map(edge => cards.get(edge.from));
@@ -208,8 +208,8 @@ function ktPrompt(texts: SceneCard[], cards: Map<string, SceneCard>, links: Scen
       known.set(item.label, n);
     }
     const raw = text.text ?? "";
-    if (/【\s*image/i.test(raw)) issues.add("【Image】는 직접 못 씀");
-    if (/【\s*video/i.test(raw)) issues.add("【Video】는 직접 못 씀");
+    if (!marks && /【\s*image/i.test(raw)) issues.add("【Image】는 직접 못 씀");
+    if (!marks && /【\s*video/i.test(raw)) issues.add("【Video】는 직접 못 씀");
     const out = raw.replace(new RegExp(TEXT_TOKEN_SRC, "gi"), (...found) => {
       const { label, kind, key } = textTokenInfo(found as unknown as RegExpExecArray);
       if (frame || (kind !== "image" && kind !== "video")) {
@@ -368,7 +368,8 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
   const texts = sources.filter(item => item.kind === "text");
   const textIssues = new Set<string>();
   const prompt = ktPrompt(texts, map, resolved, generations, numbers, { image: images.length, video: videos.length },
-    frame, modelId.startsWith("alibaba/"), textIssues, missingIds);
+    // 한 장까지의 영상 요청은 직접 쓴 표기를 전처럼 그대로 보낸다
+    frame, modelId.startsWith("alibaba/"), !image && media.length < 2 && !videos.length, textIssues, missingIds);
   issues.push(...textIssues);
   if (texts.some(text => !text.text?.trim())) issues.push("연결한 Text가 비었음");
   if (!texts.length && (image || spec.needsPicture || (references.length && spec.needsText?.includes(imageRole)))) issues.push("프롬프트 필요");
@@ -379,8 +380,8 @@ export function resolveKtInputs(card: SceneCard, cardsById: ReadonlyMap<string, 
     target, kind: image ? "image" : "video",
     model: !mapped ? { id: "", label: models.length ? linked?.modelName || linked?.model || "없음" : "" } : { id: modelId, label: nano && !references.length ? spec.label + " · 글만" : spec.label },
     choices: { ratios, resolutions, seconds: spec.seconds, roles: spec.roles, thinking: nano },
-    ...(refs.length === 1 && references[0]?.kind === "kt" && { ktImageId: refs[0].source_gen_id ?? undefined }),
-    media, image: media.length === 1 && images.length ? (references[0]?.kind === "reference" ? references[0].refs![0] : images[0]) : null, imageRole, prompt, ratio, duration, resolution, format, background,
+    ktIds: media.flatMap(ref => ref.source_gen_id && ownEntry(generations, ref.source_gen_id)?.generator === "kt" ? [ref.source_gen_id] : []),
+    media, image: media.length === 1 && images.length ? (references[0]?.kind === "reference" ? references[0].refs?.[0] ?? images[0] : images[0]) : null, imageRole, prompt, ratio, duration, resolution, format, background,
     extras, given,
     issues, ignored: Object.keys(params).filter(name => !(image ? IMAGE_PARAMS : VIDEO_PARAMS).includes(name) && !keys.some(key => KT_EXTRAS[key].params?.includes(name))),
   };
@@ -391,8 +392,10 @@ export const ktChosen = ({ extras }: KtInputs) => (Object.entries(extras) as [Kt
 /** 보낼 값의 지문 — 이 값이 달라지면 앞 실행의 상태는 지금 입력의 것이 아니다. */
 export function ktFingerprint(inputs: KtInputs): string {
   const { target, kind, model, image, imageRole, prompt, ratio, duration, resolution, format, background } = inputs, chosen = ktChosen(inputs);
-  const files = image ? [inputs.ktImageId ?? image.file_path, image.content_sha, imageRole] : inputs.media.length
-    ? inputs.media.map(ref => [ref.type, ref.file_path, ref.content_sha, ref.asset_content_id, ref.source_gen_id, imageRole]) : null;
+  // KT 결과는 보내는 사이 저장되어 경로와 내용 번호가 바뀐다 — 생성물 번호로 같은 것을 알아본다
+  const ktId = (ref: SceneRef) => ref.source_gen_id && inputs.ktIds.includes(ref.source_gen_id) ? ref.source_gen_id : undefined;
+  const files = image ? [ktId(image) ?? image.file_path, image.content_sha, imageRole] : inputs.media.length
+    ? inputs.media.map(ref => ktId(ref) ? [ref.type, ktId(ref), imageRole] : [ref.type, ref.file_path, ref.content_sha, ref.asset_content_id, ref.source_gen_id, imageRole]) : null;
   return JSON.stringify([target?.id, model.id, files, prompt, ratio, resolution, ...(kind === "image" ? [format, background] : [duration]),
     ...(chosen.length ? [chosen] : [])]);
 }

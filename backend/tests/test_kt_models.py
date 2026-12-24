@@ -430,7 +430,8 @@ def test_media_route_and_old_fingerprints(api, monkeypatch):  # noqa: F811
     (VIDEO["model"], ["video"], ("a.mp4", _clip(1)), 422),
     (SD2, ["video"], ("a.gif", _clip()), 422),
     (SD2, ["video"], ("a.mp4", _png()), 422),
-    (SD2, ["image"], ("a.jpg", _png()), 422),
+    (SD2, ["image"], ("a.jpg", _png()), 200),
+    ("kling-v4", ["image"] * 2, ("a.jpg", _png()), 200),  # 이름이 아니라 진짜 형식을 본다
     ("kling-v4", ["video"] * 6, ("a.mp4", _clip()), 422),
     ("kling-v4", ["video"], ("a.mp4", _clip()), 200),
     (FALS + "reference-to-video", ["video"], ("a.mp4", _clip(5, 20)), 422),
@@ -462,8 +463,8 @@ def _media(kind, data):
 
 @pytest.mark.parametrize("model,schema", [
     ("kling-v4", {"kling_capabilities": {"roles_by_operation": {"omni": [
-        {"role": "reference_image", "max_count": 10}, {"role": "reference_video", "max_count": 5}]}, "max_total_inputs": 14}}),
-    (FALS + "reference-to-video", {"media_fields": [{"media_type": "image", "max_items": 49}, {"media_type": "video", "max_items": 10}]}),
+        {"role": "reference_image", "max_count": 10}, {"role": "reference_video", "max_count": 5}]}, "max_total_inputs": 2}}),
+    (FALS + "reference-to-video", {"media_fields": [{"media_type": "image", "max_items": 50}, {"media_type": "video", "max_items": 2}]}),
     (SD2, None),
 ])
 def test_lower_catalog_limits_stop_before_filling(monkeypatch, model, schema):
@@ -475,7 +476,27 @@ def test_lower_catalog_limits_stop_before_filling(monkeypatch, model, schema):
 
     monkeypatch.setattr(kt_catalog, "get", get)
     with pytest.raises(kt_window.KtFillError, match="상한"):
-        kt_catalog.check(kt_window.KtFill(**{**VIDEO, "model": model, "media": (_media("video", _clip()),)}))
+        kt_catalog.check(kt_window.KtFill(**{**VIDEO, "model": model, "media": (_media("video", _clip()),) * 3}))
+    kt_catalog.check(kt_window.KtFill(**{**VIDEO, "model": model, "media": (_media("video", _clip()),) * 2}))  # 줄어든 상한 안이면 막지 않는다
+
+
+def test_one_picture_keeps_typed_marks_as_before(api, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(kt_catalog, "check", lambda _: None)
+    image = ("a.png", _png(), "image/png")
+    assert api.post({**VIDEO, "prompt": "【Image 1】 이 걷는다"}, image=image).status_code == 200
+    assert api.post({**VIDEO, "prompt": "【Image 1】", "image_role": "first_frame", "ratio": "adaptive"}, image=image).status_code == 200
+
+
+def test_only_old_leftover_folders_are_cleaned(tmp_path, monkeypatch):
+    import os
+    monkeypatch.setattr(kt_window.tempfile, "tempdir", str(tmp_path))
+    for name in ("mvhub-kt-aaaaaaaa", "mvhub-kt-bbbbbbbb", "other-aaaaaaaa"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "x.mp4").write_bytes(b"x")
+        if name != "mvhub-kt-bbbbbbbb":
+            os.utime(tmp_path / name, (time.time() - 90000,) * 2)
+    kt_window._clean_stale_media()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["mvhub-kt-bbbbbbbb", "other-aaaaaaaa"]
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -510,7 +531,7 @@ def test_browser_copies_files_before_temp_cleanup(fail, tmp_path, monkeypatch):
 def test_media_submit_never_repeats_uncertain_click(api, monkeypatch, tmp_path):  # noqa: F811
     from types import SimpleNamespace
     presses = []
-    tab = SimpleNamespace(send=lambda *args, **kwargs: None, left=lambda: 100, deadline=time.monotonic() + 100, page="",
+    tab = SimpleNamespace(send=lambda *args, **kwargs: None, left=lambda: 150, deadline=time.monotonic() + 150, page="",
                           run=lambda code: presses.append(code) or "pressed 1")
     monkeypatch.setenv("CONTENT_HUB_KT_SUBMIT", "1")
     monkeypatch.setattr(kt_submit, "folder", lambda _: tmp_path)
@@ -527,6 +548,8 @@ def test_media_submit_never_repeats_uncertain_click(api, monkeypatch, tmp_path):
     assert first["state"] == "unknown"
     assert send(3, first["id"])["existing"] and len(presses) == 1
     assert send(4)["id"] != first["id"] and len(presses) == 2
+    tab.left = lambda: 100  # 영상을 올리고 답을 기다릴 시간이 모자라면 누르지 않는다
+    assert send(5)["state"] == "failed" and len(presses) == 2
 
 
 def test_partial_batch_stops_at_failed_video_input(monkeypatch):

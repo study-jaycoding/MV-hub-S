@@ -195,9 +195,11 @@ def _values(spec: str, image: Optional[UploadFile] | list[UploadFile], media: li
             raise HTTPException(422, "첫 프레임은 비율 자동만")
     if screen.name in ("nano", "seedream", "fal") and not body.prompt.strip():
         raise HTTPException(422, "프롬프트 필요")
-    if re.search(r"@(simage|eimage|image|video|audio)_?\d|<<<", body.prompt, re.I):
+    if files and re.search(r"@(simage|eimage|image|video|audio)_?\d|<<<", body.prompt, re.I):
         raise HTTPException(422, "참고 번호가 다름")
     for kind, number in re.findall(r"【\s*(image|video)\s*(\d*)", body.prompt, re.I):
+        if not files and (isinstance(body, FillIn) or kind.lower() == "video" or number == "1"):
+            continue  # 한 장까지는 전과 같다 — 이미지 모델만 1번인지 본다
         maximum = images if kind.lower() == "image" else videos
         if frame or number not in {str(i + 1) for i in range(maximum)}:
             raise HTTPException(422, "참고 번호가 다름")
@@ -213,7 +215,7 @@ def _values(spec: str, image: Optional[UploadFile] | list[UploadFile], media: li
         suffix = Path(upload.filename or "").suffix.lower().lstrip(".")
         if kind == "image":
             actual = _image(upload.file)
-            if actual not in screen.files or (files and actual != ("jpg" if suffix == "jpeg" else suffix)):
+            if actual not in screen.files:
                 raise HTTPException(422, "이 모델에 넣을 수 있는 이미지는 " + "·".join(screen.files))
             if images == 1 and not videos:
                 upload.file.seek(0)

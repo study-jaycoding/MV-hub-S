@@ -107,31 +107,34 @@ def read() -> dict:
 
 
 def _check_limits(spec: kt_window.Spec, screen: kt_screens.Screen, limits: dict) -> None:
-    def check_count(limit, maximum):
+    images = sum(item.kind == "image" for item in spec.media) + int(spec.image is not None)
+    videos = sum(item.kind == "video" for item in spec.media)
+
+    def check_count(limit, used):
         if limit is None:
             return
         if type(limit) is not int:
             raise ValueError
-        if limit < maximum:
+        if limit < used:
             raise kt_window.KtFillError("KT의 참고 파일 상한이 줄어듦")
 
     if getattr(spec, "image_role", None) == "first_frame":
         return
-    check_count(limits.get("max_reference_images"), screen.images)
-    check_count(limits.get("max_reference_videos"), screen.videos)
+    check_count(limits.get("max_reference_images"), images)
+    check_count(limits.get("max_reference_videos"), videos)
     if not spec.media or screen.name not in ("kling", "fal"):
         return
     schema = get(f"/api/settings/models/{quote(spec.model, safe='')}/schema")
     if screen.name == "kling":
         caps = schema["kling_capabilities"]
         limits = {item["role"]: item["max_count"] for item in caps["roles_by_operation"]["omni"]}
-        check_count(caps.get("max_total_inputs", schema.get("max_total_inputs")), screen.images + screen.videos)
-        check_count(limits["reference_image"], screen.images)
-        check_count(limits["reference_video"], screen.videos)
+        check_count(caps.get("max_total_inputs", schema.get("max_total_inputs")), images + videos)
+        check_count(limits["reference_image"], images)
+        check_count(limits["reference_video"], videos)
     else:
         limits = {item["media_type"]: item["max_items"] for item in schema["media_fields"]}
-        check_count(limits["image"], screen.images)
-        check_count(limits["video"], screen.videos)
+        check_count(limits["image"], images)
+        check_count(limits["video"], videos)
 
 
 def check(spec: kt_window.Spec) -> None:

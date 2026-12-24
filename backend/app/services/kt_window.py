@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -313,9 +314,20 @@ def _settle(tab: _Tab, want: dict, options: dict) -> None:
     raise KtFillError("KT에 들어간 값이 카드와 다름")
 
 
+def _clean_stale_media() -> None:
+    """허브가 강제로 꺼져 남은 우리 임시 폴더만 하루 뒤에 치운다."""
+    for folder in Path(tempfile.gettempdir()).glob("mvhub-kt-????????"):
+        try:
+            if not folder.is_symlink() and folder.is_dir() and time.time() - folder.stat().st_mtime > 86400:
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            continue
+
+
 def _copy_media(tab: _Tab, spec: Spec, names: list[str]) -> None:
     screen = kt_screens.SCREENS[spec.model]
-    with tempfile.TemporaryDirectory(prefix="mvhub-kt-") as folder:
+    _clean_stale_media()
+    with tempfile.TemporaryDirectory(prefix="mvhub-kt-", ignore_cleanup_errors=True) as folder:
         paths = []
         for item, name in zip(spec.media, names):
             path = Path(folder) / name
