@@ -53,6 +53,7 @@
 .uv-members td.final small { color: var(--accent); }
 .uv-members th:last-child { width: 34%; }
 .uv-groups th:last-child { width: 20%; }
+.uv-groups .credit-usage-basis { white-space: nowrap; }
 .uv-row { cursor: pointer; }
 .uv-pick { display: inline-flex; align-items: center; gap: 9px; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .uv-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }

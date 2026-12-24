@@ -157,6 +157,31 @@ class ProxyDecisionDoesNotStallTests(unittest.IsolatedAsyncioTestCase):
                 await _proxy.data_proxy_middleware(_request(), call_next)
         self.assertEqual(_proxy._REQUEST_MUTATION_ORIGIN.get(), before)
 
+    async def test_a_request_cut_while_its_body_arrives_ends_quietly(self):
+        """화면이 닫혀 본문이 덜 온 채 끊기면 공유 서버로 보내지 않고, 앱 전체를 지나도 예외 없이 끝난다."""
+        from app.main import app
+
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+            "path": "/api/manage/tasks", "raw_path": b"/api/manage/tasks", "query_string": b"", "root_path": "",
+            "headers": [(b"host", b"127.0.0.1:8010"), (b"content-type", b"application/json"), (b"content-length", b"20")],
+            "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8010),
+        }
+        incoming = [{"type": "http.request", "body": b'{"ids":', "more_body": True}]
+        sent = []
+
+        async def receive():
+            return incoming.pop(0) if incoming else {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        self.assertFalse(_proxy.is_local_path(scope["path"]))
+        with patch.object(_proxy, "proxying", return_value=True), patch.object(_proxy, "_open") as upstream:
+            await asyncio.wait_for(app(scope, receive, send), 10)
+        upstream.assert_not_called()
+        self.assertEqual([m["status"] for m in sent if m["type"] == "http.response.start"], [499])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -45,10 +45,13 @@ export function GroupLimitTable({ view, selected, focusGroup, onPick }: {
   // 사람도 사용도 없는 그룹은 한 줄로 접는다(통일 시안 — 빈 그룹이 표를 길게 만들었다)
   const isIdle = (group: CreditGroupSummary) => group.member_count === 0 && !isSharedLimit(group) && !(group.used_period ?? group.used_month);
   const shown = groups.filter((group) => !isIdle(group)), idle = groups.filter(isIdle);
-  const basis = groups.find((group) => group.period_usage?.basis)?.period_usage;
+  // 머리글 = 보이는 줄에서 가장 많은 기준(같으면 먼저 나온 것) — 첫 그룹 하나가 정하면 나머지 줄이 전부 예외로 적힌다
+  const basisKey = (value: CreditGroupSummary["period_usage"]) => value?.basis ? usageBasisText(value, t) + usagePeriodText(value) : "";
+  const bases = [...shown.map((group) => group.period_usage), noneShown ? none?.month_usage : undefined].filter((value) => value?.basis);
+  const votes = (value: CreditGroupSummary["period_usage"]) => bases.filter((other) => basisKey(other) === basisKey(value)).length;
+  const basis = bases.reduce((top, value) => top && votes(top) >= votes(value) ? top : value, undefined);
   const otherBasis = (value: CreditGroupSummary["period_usage"]) =>
-    value?.basis && usageBasisText(value, t) + usagePeriodText(value) !== (basis ? usageBasisText(basis, t) + usagePeriodText(basis) : "")
-      ? <UsageBasis value={value} short /> : null;
+    value?.basis && basisKey(value) !== basisKey(basis) ? <UsageBasis value={value} short /> : null;
   const monthly = groups.filter((group) => (group.limit_period ?? "month") === "month" && group.remaining != null);
   const stateOf = (id: string | null) => pickClass(selected != null && selected === id, selected != null || (focusGroup !== undefined && focusGroup !== id));
   return (
