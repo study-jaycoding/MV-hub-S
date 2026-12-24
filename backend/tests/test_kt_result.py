@@ -208,7 +208,8 @@ def test_result_model_name_without_suffix(result):
     for item in result.job["result_json"]:
         item["model_id"] = "nano"
     result.job["model_id"] = "other"
-    assert result.look()["state"] == "accepted" and not count("generation")
+    waiting = result.look()
+    assert waiting["state"] == "accepted" and waiting["unasked"] and not count("generation")  # 끝났지만 못 받은 것을 도는 중으로 보이지 않는다
     result.job["model_id"] = "nano:i2i"
     assert len(result.look()["gen_ids"]) == 2
 
