@@ -8,7 +8,7 @@ import { sharedApi } from "./sharedApi";
 import { findCurrentMember, viewerGlobalRoles } from "./accountIdentity";
 import { hasGlobalCap } from "../types";
 import { APP_EVENTS } from "./appEvents";
-import { getApiPause, getAuthToken, setAuthToken } from "./http";
+import { getApiPause, getAuthToken, isHttpStatus, setAuthToken } from "./http";
 import { loadString } from "./storage";
 import { STORAGE_KEYS } from "./storageKeys";
 
@@ -17,10 +17,13 @@ export interface ManageCaps {
   authOff: boolean;
   system: boolean;
   viewerUid: string | null;
+  actorUid?: string | null; // 서버가 담당자를 견줄 때 쓰는 번호 — 생성 계정이 아직 연결되지 않았으면 임시 번호(deps.account_actor_uid 와 같다)
   createProject: boolean; // 생성/편집/폴더/삭제
   grantRole: boolean; // 멤버 프로젝트 역할 부여
   readAll: boolean; // 워크스페이스 전체 통계 열람 — admin/PM/PD
   contextKey?: string; // 계정/권한 변경 시 관리 화면의 이전 미리보기와 요청을 폐기하는 키
+  exportSessionKey?: string;
+  identityVerified?: boolean;
 }
 
 const NONE: ManageCaps = {
@@ -33,16 +36,32 @@ const NONE: ManageCaps = {
   readAll: false,
 };
 
+/** 마지막으로 확인한 공유 서버·계정(이 창). verified = 가장 최근 조회에서도 확인됐는가.
+ *  별도 관리 창에는 getConnectionKey() 가 없어, 표를 읽은 곳과 저장할 곳이 같은지 이것으로 견준다. */
+export const manageConnection: { identity: string; verified: boolean; check?: Promise<void>; editing?: boolean } = { identity: "", verified: true }; // check = 지금 도는 조회 · editing = 관리 표에 저장하지 않은 입력이나 열어 둔 입력창이 있다
+const connectionSubs = new Set<() => void>();
+export const subscribeManageConnection = (listener: () => void) => { connectionSubs.add(listener); return () => { connectionSubs.delete(listener); }; };
+export const setManageConnection = (patch: { identity?: string; verified?: boolean }) => {
+  Object.assign(manageConnection, patch);
+  connectionSubs.forEach((listener) => listener());
+};
+
+const actorUidOf = (account: { creator_uid?: string | null; email?: string | null } | null | undefined) =>
+  account?.creator_uid || (account?.email ? `acct:${account.email.trim().toLowerCase()}` : null);
+
 export function useManageCaps(reloadSignal = 0): ManageCaps {
   const [caps, setCaps] = useState<ManageCaps>(NONE);
   const [accountRevision, setAccountRevision] = useState(0);
   const sequence = useRef(0);
   // 별도 관리 창은 본창의 연결 키가 없다. 주소·이메일은 화면 키에 넣지 않고 변경 횟수만 전달한다.
   const connection = useRef({ identity: "", revision: 0 });
+  // 완료 탭의 결과는 권한 재조회가 실패해도 마지막으로 확인한 계정에 귀속된다.
+  const verifiedSession = useRef<string | null>(null);
   useEffect(() => {
     const invalidate = () => {
       if (getApiPause()) return; // 멈춘 중(Jay 결정 4B) — 권한·화면을 그대로 둔다(작업표가 다시 그려져 초안을 잃지 않게, Codex 4B 2차)
       sequence.current += 1;
+      verifiedSession.current = null;
       setCaps(NONE);
       setAccountRevision((revision) => revision + 1);
     };
@@ -58,6 +77,7 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
     const onAuthRequired = () => {
       if (getApiPause()) return;
       sequence.current += 1;
+      verifiedSession.current = null;
       setCaps(NONE);
       // 실패한 권한 조회가 다시 401을 내면서 즉시 재시도 루프를 만들지 않는다.
       // 새 로그인/기존 관리 갱신 신호가 도착할 때만 다시 확인한다.
@@ -78,37 +98,50 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
     const account = loadString(STORAGE_KEYS.activeAccount);
     const current = () => alive && request === sequence.current && token === getAuthToken() &&
       account === loadString(STORAGE_KEYS.activeAccount);
-    let identity = "";
-    const accept = (next: ManageCaps) => {
+    let identity: string | undefined;
+    const accept = (next: ManageCaps, check: "verified" | "unavailable" | "logged-out" = "verified") => {
       if (!current() || getApiPause()) return; // 멈춘 중의 재조회(막힌 요청의 실패 포함)는 권한을 바꾸지 않는다
-      if (connection.current.identity !== identity) {
+      if (identity !== undefined && connection.current.identity !== identity) {
         connection.current = { identity, revision: connection.current.revision + 1 };
+        verifiedSession.current = null;
       }
+      setManageConnection({ ...(identity !== undefined ? { identity } : {}), verified: check === "verified" });
+      if (check === "verified") verifiedSession.current = JSON.stringify([next.authOff, next.viewerUid]);
+      else if (check === "logged-out") verifiedSession.current = null;
       const contextKey = JSON.stringify([accountRevision, connection.current.revision, next.viewerUid, next.authOff,
         next.system, next.readAll, next.createProject, next.grantRole]);
+      const exportSessionKey = JSON.stringify([accountRevision, connection.current.revision, verifiedSession.current]);
+      const identityVerified = check === "verified";
       setCaps((previous) => previous.contextKey === contextKey && previous.loaded
-        ? previous : { ...next, contextKey });
+        && previous.exportSessionKey === exportSessionKey && previous.identityVerified === identityVerified
+        ? previous : { ...next, contextKey, exportSessionKey, identityVerified });
     };
-    (async () => {
+    // 다른 서버·계정인 것을 안 순간부터 막는다 — 권한 응답까지 기다리면 그사이의 저장이 새 서버로 간다
+    const seen = (next: string) => {
+      identity = next;
+      if (next !== manageConnection.identity && current() && !getApiPause()) setManageConnection({ verified: false });
+    };
+    const check = (async () => {
       try {
         const cfg = await api.authConfig();
         if (!cfg.auth_enabled) {
           // 프록시 모드면 서버 역할로 판정 — read_all 전용 API 를 자격 없이 부르지 않게.
           const status = await sharedApi.sharedServerStatus();
-          if (status.configured) identity = JSON.stringify([status.url, status.email]);
+          seen(status.configured ? JSON.stringify([status.url, status.email]) : "");
           if (status.configured && !status.has_token) {
-            accept({ ...NONE, loaded: true });
+            accept({ ...NONE, loaded: true }, "logged-out");
             return;
           }
           if (status?.configured && status?.has_token) {
-            const roles = status.roles || [];
-            const account = await api.me().catch(() => null);
+            const account = await api.me();
+            const roles = account?.global_roles || status.roles || []; // status 는 로그인 때의 역할이라 그 뒤의 회수를 모른다
             if (current())
               accept({
                 loaded: true,
                 authOff: false,
                 system: hasGlobalCap(roles, "system"),
                 viewerUid: account?.creator_uid || null,
+                actorUid: actorUidOf(account),
                 createProject: hasGlobalCap(roles, "create_project"),
                 grantRole: hasGlobalCap(roles, "grant_project_role"),
                 readAll: hasGlobalCap(roles, "read_all"),
@@ -128,8 +161,9 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
             });
           return;
         }
+        seen("");
         const [account, members] = await Promise.all([
-          api.me().catch(() => null),
+          api.me(),
           api.members().catch(() => []),
         ]);
         const roles = viewerGlobalRoles(account, members);
@@ -140,23 +174,29 @@ export function useManageCaps(reloadSignal = 0): ManageCaps {
             authOff: false,
             system: hasGlobalCap(roles, "system"),
             viewerUid: account?.creator_uid || currentMember?.uid || null,
+            actorUid: actorUidOf(account),
             createProject: hasGlobalCap(roles, "create_project"),
             grantRole: hasGlobalCap(roles, "grant_project_role"),
             readAll: hasGlobalCap(roles, "read_all"),
           });
-      } catch {
-        if (current())
-          accept({
-            loaded: true,
-            authOff: false,
-            system: false,
-            viewerUid: null,
-            createProject: false,
-            grantRole: false,
-            readAll: false,
-          });
+      } catch (error) {
+        if (!current() || getApiPause()) return;
+        if (isHttpStatus(error, 401)) {
+          sequence.current += 1;
+          verifiedSession.current = null;
+          setCaps(NONE);
+        } else if (manageConnection.editing && (identity === undefined || identity === connection.current.identity)) {
+          // 확인을 못 했을 뿐 회수된 것이 아니다 — 여기서 권한을 끄면 관리 표가 내려가 저장하지 않은 입력이 사라진다.
+          // 다시 확인될 때까지 저장은 막는다(manageConnection) — 그사이 허브의 연결이 다른 서버로 바뀌었을 수 있다.
+          setManageConnection({ verified: false });
+          setCaps((previous) => (previous.identityVerified === false ? previous : { ...previous, identityVerified: false }));
+        } else {
+          accept({ ...NONE, loaded: true }, "unavailable");
+        }
       }
     })();
+    manageConnection.check = check;
+    void check.finally(() => { if (manageConnection.check === check) manageConnection.check = undefined; });
     return () => {
       alive = false;
     };

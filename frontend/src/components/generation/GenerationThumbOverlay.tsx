@@ -5,6 +5,7 @@ import { BranchIcon } from "./GenerationCardIcons";
 import { InfoIcon } from "../common/ViewIcons";
 
 export function GenerationThumbOverlay({
+  readOnly = false,
   asset,
   gen,
   isList,
@@ -18,6 +19,7 @@ export function GenerationThumbOverlay({
   onShowHistory,
   onToggleSelect,
 }: {
+  readOnly?: boolean;
   asset: Asset | undefined;
   gen: Generation;
   isList: boolean;
@@ -43,7 +45,7 @@ export function GenerationThumbOverlay({
             />
           </label>
         )}
-        <button
+        {!readOnly && <button
           className="ov-icon ov-info"
           style={{ marginLeft: "auto" }}
           title="정보"
@@ -52,10 +54,10 @@ export function GenerationThumbOverlay({
           }
         >
           <InfoIcon />
-        </button>
+        </button>}
       </div>
       <div className="ov-bottom">
-        {gen.deleted ? (
+        {!readOnly && gen.deleted ? (
           <button
             className="ov-icon ov-icon-on"
             title="휴지통에서 복구"
@@ -73,7 +75,7 @@ export function GenerationThumbOverlay({
             ⤓
           </button>
         )}
-        <button
+        {!readOnly && <button
           className="ov-icon ov-ref"
           title="레퍼런스로 사용 — 이 생성물을 @레퍼런스로 추가 (끌어내리면 프롬프트 재사용)"
           onClick={(event) => {
@@ -82,8 +84,8 @@ export function GenerationThumbOverlay({
           }}
         >
           @
-        </button>
-        {tab === "team" ? (
+        </button>}
+        {!readOnly && gen.generator !== "kt" && !gen.model?.startsWith("kt:") && (tab === "team" ? (
           gen.creator_uid !== myCreatorUid ? (
             // 남의 공유 결과물을 내 워크스페이스에서 재생성 — 하는 일이 재생성이라 같은 ↻(Jay 2026-10-16 A안 · 글 '내 워크스페이스 / 재생성').
             //  예전 ⬇ '가져오기'는 옆의 다운로드 ⤓ 와 헷갈렸다.
@@ -99,8 +101,8 @@ export function GenerationThumbOverlay({
           <button className="ov-icon" title="재생성" onClick={() => onRegenerate(gen)}>
             ↻
           </button>
-        )}
-        {onShowHistory && (
+        ))}
+        {!readOnly && onShowHistory && (
           <button
             className="ov-icon ov-icon-on ov-lineage"
             title={

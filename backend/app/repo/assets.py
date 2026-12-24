@@ -6,6 +6,7 @@ import json
 import sqlite3
 from typing import Any, Optional
 
+from .. import rbac
 from ..db import get_connection
 from ._common import (
     ALERT_COMMENT_JOINS,
@@ -16,7 +17,7 @@ from ._common import (
 from ._visibility import alert_comment_visibility_clause as _alert_visibility_clause
 from .comment_drawings import TOMBSTONE, record_tombstones, require as require_comment_tables
 from .identity import resolve_display_names
-from .projects import asset_project_name
+from .projects import asset_project_name, resolve_project_name
 
 
 def _name_comments(
@@ -31,6 +32,41 @@ def _name_comments(
         worker_name = c.pop("worker_name", None)
         c["author_name"] = names.get(c["author"]) or worker_name
     return out
+
+
+def _add_author_roles(
+    conn: sqlite3.Connection, comments: list[dict[str, Any]], project_id: Optional[str]
+) -> None:
+    """이름 앞에 보일 역할 하나(author_role) — Director → 이 프로젝트의 Supervisor → Manager, 그 밖은 None.
+    표시 전용이다(권한 판정에 쓰지 않는다). 이름처럼 읽는 시점의 역할을 보인다."""
+    uids = list({c["author"] for c in comments if c["author"]})
+    if not uids:
+        return
+    ph = ",".join("?" * len(uids))
+    global_roles = {r["creator_uid"]: rbac.parse_roles(r["global_role"]) for r in conn.execute(
+        f"SELECT creator_uid, global_role FROM account WHERE creator_uid IN ({ph})", uids)}
+    supervisors = {r["creator_uid"] for r in conn.execute(
+        f"SELECT creator_uid, project_role FROM project_member WHERE project_id=? AND creator_uid IN ({ph})",
+        (project_id, *uids)) if rbac.SUPERVISOR in rbac.parse_project_roles(r["project_role"])}
+    for c in comments:
+        held = global_roles.get(c["author"], [])
+        c["author_role"] = (
+            rbac.PRODUCTION_DIRECTOR if rbac.PRODUCTION_DIRECTOR in held
+            else rbac.SUPERVISOR if c["author"] in supervisors
+            else rbac.PRODUCT_MANAGER if rbac.PRODUCT_MANAGER in held
+            else None
+        )
+
+
+def _asset_project_id(conn: sqlite3.Connection, project: str, preserve_name: bool) -> Optional[str]:
+    """어셋 코멘트의 프로젝트 id — 수동 마운트나 이름이 풀리지 않으면 None."""
+    found = None if preserve_name else resolve_project_name(conn, project)
+    return found["id"] if found else None
+
+
+def _generation_project_id(conn: sqlite3.Connection, gen_id: str) -> Optional[str]:
+    row = conn.execute("SELECT project_id FROM generation WHERE id=?", (gen_id,)).fetchone()
+    return row["project_id"] if row else None
 
 
 def _empty_asset_meta() -> dict[str, Any]:
@@ -109,6 +145,7 @@ def list_asset_comments(
             (project, path, viewer_uid),
         ).fetchall()
         out = _name_comments(conn, rows)
+        _add_author_roles(conn, out, _asset_project_id(conn, project, preserve_name))
         for c in out:
             c["private"] = bool(c.get("private"))
         return out
@@ -129,6 +166,7 @@ def list_private_asset_comments(
             (project, path, author),
         ).fetchall()
         out = _name_comments(conn, rows)
+        _add_author_roles(conn, out, _asset_project_id(conn, project, preserve_name))
         for c in out:
             c["private"] = True
         return out
@@ -320,6 +358,7 @@ def list_generation_comments(gen_id: str, viewer_uid: str = "") -> list[dict[str
             (viewer_uid, viewer_uid, viewer_uid, viewer_uid, gen_id, viewer_uid),
         ).fetchall()
         out = _name_comments(conn, rows)
+        _add_author_roles(conn, out, _generation_project_id(conn, gen_id))
         for c in out:
             c["unread"] = bool(c.get("unread"))
             c["private"] = bool(c.get("private"))
@@ -405,6 +444,7 @@ def list_private_generation_comments(gen_id: str, author: str) -> list[dict[str,
             (gen_id, author),
         ).fetchall()
         out = _name_comments(conn, rows)
+        _add_author_roles(conn, out, _generation_project_id(conn, gen_id))
         for c in out:
             c["private"] = True
             c["unread"] = False  # 내 글 — 알림 대상 아님

@@ -816,3 +816,18 @@ it("다시 받는 동안에는 '끝까지 받음'이 아니다 — 그 사이 �
   expect(list.complete).toBe(true);
   expect(list.gens).toHaveLength(2);
 });
+
+it("일부만 읽은 디스크 트리는 빈 폴더의 근거로 쓰지 않는다", async () => {
+  mocks.projects.mockResolvedValue({ projects: [{ id: "p1", name: "P" }], unassigned: 0 });
+  mocks.links.mockResolvedValue({ links: { p1: {} } });
+  mocks.folder.mockResolvedValue({ incomplete: true, tree: { name: "Render", path: "", children: [
+    { name: "e070", path: "e070", count: 0, incomplete: true, children: [] },
+  ] } });
+  mocks.counts.mockResolvedValue({ counts: { p1: { "e070/c1": 1 } } });
+  render(<TreeHarness />);
+  await flush();
+  await flush();
+  expect(tree.tree.complete).toBe(false);
+  expect(tree.tree.note).toContain("확인하지 못함");
+  expect(tree.tree.roots[0].children?.[0]).toMatchObject({ incomplete: true, count: 1, fileCount: null });
+});

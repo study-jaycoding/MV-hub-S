@@ -29,6 +29,8 @@ export function installPopupLogoutWatch(): void {
 }
 
 /** 분리 창 띠의 단추 — 저장하지 못한 것이 아직 있으면 묻고 새로 고친다. */
-export function leavePopupPause(): void {
-  if (confirmLeaveUnsaved()) reloadNow();
+export async function leavePopupPause(): Promise<void> {
+  const pause = getApiPause();
+  const token = getAuthToken();
+  if (pause && await confirmLeaveUnsaved() && pause === getApiPause() && token === getAuthToken()) reloadNow();
 }

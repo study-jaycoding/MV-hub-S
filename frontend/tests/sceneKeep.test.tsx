@@ -9,7 +9,7 @@ import {
 } from "../src/lib/sceneKeep";
 import type { Project } from "../src/types";
 
-vi.mock("../src/lib/accountScope", () => ({ getAccountNamespace: vi.fn(() => "acct:a@example.test") }));
+vi.mock("../src/lib/accountScope", () => ({ getAccountNamespace: vi.fn(() => "acct:a@example.test"), subscribeAccountContext: vi.fn() }));
 vi.mock("../src/lib/http", async importOriginal => ({
   ...await importOriginal<typeof import("../src/lib/http")>(), jsonFetch: vi.fn(),
 }));

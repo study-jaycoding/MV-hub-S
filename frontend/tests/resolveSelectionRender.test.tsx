@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { SearchBox } from "../src/components/SearchBox";
-import { act, forwardRef, StrictMode, useCallback, useRef, useState, type ComponentProps } from "react";
+import { act, forwardRef, Profiler, StrictMode, useCallback, useRef, useState, type ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Scene } from "../src/lib/scenes";
@@ -51,6 +51,9 @@ let setListBehind: (on: boolean) => void; // 목록 훅의 listBehind(화면의 
 let setHasMore: (on: boolean) => void;
 let setLoadError: (error: string | null) => void;
 const loadMore = vi.fn();
+const reloadLibrary = vi.fn();
+let listUsageSent: ReadonlySet<string> | undefined;
+const currentListUsage = () => listUsageSent;
 let bumpListRevision: () => void; // 목록 훅의 listRevision — 새 첫 쪽을 적용했다(조회가 바뀌어 받았든 같은 조회를 다시 받았든)
 let setLibraryGens: (next: Generation[]) => void; // 목록 훅의 gens — 다시 받아 목록이 바뀐 것을 시험이 만든다
 let startAuthPending = false; // 인증 훅을 '확인 중'으로 시작한다(새로 고친 직후) — 기본은 처음부터 끝난 상태
@@ -90,7 +93,10 @@ const openResults = () => {
   click(button!);
 };
 
-async function mountBoard(initial: ResolveSceneSelectionTarget | null = null, initialScene = fixture) {
+type SceneReview = Pick<ComponentProps<typeof import("../src/components/scene/SceneBoard").SceneBoard>,
+  "reviewFilter" | "sharedOnly" | "resolveKeys" | "finalOnly">;
+
+async function mountBoard(initial: ResolveSceneSelectionTarget | null = null, initialScene = fixture, review?: SceneReview) {
   const { SceneBoard } = await import("../src/components/scene/SceneBoard");
   let send!: (selection: ResolveSceneSelectionTarget) => void;
   let switchScene!: (scene: Scene) => void;
@@ -100,7 +106,7 @@ async function mountBoard(initial: ResolveSceneSelectionTarget | null = null, in
     const [scene, setScene] = useState(initialScene);
     send = setSelection;
     switchScene = setScene;
-    return <SceneBoard scene={scene} onChange={onChange} resolveSelection={selection}
+    return <SceneBoard {...review} scene={scene} onChange={onChange} resolveSelection={selection}
       onResolveSelectionConsumed={() => setSelection(null)} />;
   }
   act(() => view.root.render(<StrictMode><Host /></StrictMode>));
@@ -116,6 +122,8 @@ beforeEach(() => {
   gridSnapshot = null; promptSnapshot = null; librarySnapshot = null; sidebarSnapshot = null; canvasSidebarSnapshot = null; topBarOnTab = null;
   startAuthPending = false; enableSearchBox = false; backspaceRoutes = false;
   loadMore.mockClear();
+  reloadLibrary.mockReset();
+  listUsageSent = undefined;
   refreshProjects = () => {};
   locateGenerations = vi.fn().mockImplementation(async ({ gen_ids, workspace_ids, workspace_scope }: GenerationLocationRequest) => {
     const first = gen_ids[0] ? libraryGeneration(gen_ids[0]) : null;
@@ -174,6 +182,27 @@ it("StrictMode에서 캔버스를 처음 열어도 Resolve 선택 신호 한 번
   await nextFrame();
   expect(variantScroll).toHaveBeenCalledTimes(1);
   expect(onChange).not.toHaveBeenCalled();
+});
+
+it("the canvas spotlight and result window enforce Resolve even for a followed result", async () => {
+  const baseline = boundary.fetch.getMockImplementation()!;
+  vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
+    if (path === "/api/resolve/usage") return Promise.resolve(new Response('{"keys":[["resolve-project","representative"]]}'));
+    if (path === "/api/share/capabilities") return Promise.resolve(new Response("{}"));
+    return baseline(path, init);
+  });
+  const rows = ["representative", "target"].map(id => libraryGeneration(id));
+  boundary.api.getGenerationsBatch.mockResolvedValue({
+    materials: {}, missing: [], items: Object.fromEntries(rows.map(g => [g.id, g])),
+  } as never);
+  const { send } = await mountBoard(request("target"), fixture, {
+    sharedOnly: true, reviewFilter: "resolve", resolveKeys: new Set(['["resolve-project","representative"]']),
+  });
+  expect(cells().map(cell => cell.dataset.id)).toEqual(["representative"]);
+  expect(view.container.querySelector(".scene-spot-chip")?.textContent).toBe("다빈치 1");
+  act(() => send(request("target", true, 2)));
+  await settle();
+  expect(cells().map(cell => cell.dataset.id)).toEqual(["representative"]);
 });
 
 it("연동 해제 상태에서는 창을 열지 않고, 나중에 수동으로 열어도 과거 신호가 재생되지 않는다", async () => {
@@ -517,7 +546,8 @@ function installAppBoundaries(appScenes = [fixture], initialSceneId = fixture.id
       isLocatedView: !!location && isLocatedQuery(args.genQuery, location.tab, location.value),
       stats: { has_unread: false, failed_count: 0, unread_count: 0 }, loading, loadingMore: false,
       hasMore, loadError, archivedCount: 0, unassignedCount: 0, loadMore, beginComposeList: beginList,
-      reload: noop, reloadIfStale: noop, staleList, shownStaleCopy, listBehind, listRevision,
+      reload: reloadLibrary, reloadIfStale: noop, staleList, shownStaleCopy, listBehind, listRevision,
+      currentListUsage,
       autoRefreshPaused: staleList || (listBehind && loading), // 진짜 훅과 같은 식(lib/useGenerationLibraryData)
     };
     },
@@ -718,6 +748,88 @@ async function mountApp(tab = "compose") {
     } }),
   );
 }
+
+it("App refetches only for changed Resolve keys and removes a card before the new page arrives", async () => {
+  const baseline = boundary.fetch.getMockImplementation()!;
+  const fetch = vi.fn((...args: unknown[]) => {
+    if (args[0] === "/api/resolve/usage") return Promise.resolve(new Response('{"keys":[]}'));
+    if (args[0] === "/api/share/capabilities") return Promise.resolve(new Response("{}"));
+    return baseline(...args);
+  });
+  vi.stubGlobal("fetch", fetch);
+  localStorage.setItem("ch.lib.sharedOnly", "1");
+  localStorage.setItem("ch.lib.reviewFilter", "resolve");
+  await mountApp("my");
+  const usage = await import("../src/lib/resolveUsage");
+  listUsageSent = await usage.readResolveUsage(false);
+  expect(fetch.mock.calls.filter(([path]) => path === "/api/resolve/usage")).toHaveLength(1);
+  expect(reloadLibrary).not.toHaveBeenCalledWith(true, true, "invalidate");
+  reloadLibrary.mockClear();
+  const result = libraryGeneration("target");
+  act(() => usage.setResolveUsage([[result.project_id!, result.id]]));
+  await settle();
+  expect(reloadLibrary).toHaveBeenCalledExactlyOnceWith(true, true, "invalidate");
+  expect(gridSnapshot?.generations).toEqual([]);
+  listUsageSent = usage.getResolveUsageKeys();
+  act(() => setLibraryGens([result]));
+  expect(gridSnapshot?.generations.map(g => g.id)).toEqual(["target"]);
+  act(() => usage.setResolveUsage([[result.project_id!, result.id]]));
+  expect(reloadLibrary).toHaveBeenCalledTimes(1);
+  reloadLibrary.mockClear();
+  act(() => usage.setResolveUsage([]));
+  expect(gridSnapshot?.generations).toEqual([]);
+  expect(reloadLibrary).toHaveBeenCalledExactlyOnceWith(true, true, "invalidate");
+});
+
+it.each([0, 3, 500])("measures first team grid commit for %s Resolve keys with a mocked server", { timeout: 20_000 }, async (count) => {
+  installAppBoundaries();
+  vi.doUnmock("../src/lib/useGenerationLibraryData");
+  const { api } = await vi.importActual<typeof import("../src/api")>("../src/api");
+  Object.assign(boundary.api, {
+    listGenerations: api.listGenerations,
+    projects: vi.fn(async () => ({ projects: [], unassigned: 0 })),
+    facets: vi.fn(async () => ({ tags: [], auto_tags: [], models: [] })),
+    generationStats: vi.fn(async () => ({ failed_count: 0, has_unread: false })),
+  });
+  vi.doMock("../src/api", () => ({ api: boundary.api, GEN_PAGE: 200 }));
+  const rows = Array.from({ length: count }, (_, index) => ({
+    ...libraryGeneration(`resolve-${index}`), is_held: false, is_final: false, sort_ts: count - index,
+  }));
+  const baseline = boundary.fetch.getMockImplementation()!;
+  const posts = vi.fn();
+  const firstCount = Math.min(200, count);
+  vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
+    if (path === "/api/resolve/usage") return Promise.resolve(new Response('{"keys":[]}'));
+    if (path === "/api/share/capabilities") return Promise.resolve(new Response('{"resolve_usage_v1":1}'));
+    if (path === "/api/share/resolve-usage") {
+      return Promise.resolve(new Response(JSON.stringify({ keys: rows.map(g => [g.project_id, g.id]) })));
+    }
+    if (path.startsWith("/api/generations/resolve-used?")) {
+      posts(JSON.parse(String(init?.body)));
+      return Promise.resolve(new Response(JSON.stringify(rows.slice(0, firstCount)), {
+        headers: { "X-MVHub-Review-Filter": "resolve" },
+      }));
+    }
+    return baseline(path, init);
+  });
+  localStorage.setItem("ch.lib.filtersV2", JSON.stringify({ tab: "team", __v: "2" }));
+  localStorage.setItem("ch.lib.sharedOnly", "1");
+  localStorage.setItem("ch.lib.reviewFilter", "resolve");
+  const { default: App } = await import("../src/App");
+  let elapsed: number | undefined;
+  const started = performance.now();
+  act(() => view.root.render(<StrictMode><Profiler id="grid" onRender={() => {
+    if (elapsed === undefined && posts.mock.calls.length && gridSnapshot?.loading === false && gridSnapshot.generations.length === firstCount) {
+      elapsed = performance.now() - started;
+    }
+  }}><App /></Profiler></StrictMode>));
+  await settle();
+  expect(posts).toHaveBeenCalledTimes(1);
+  expect(posts.mock.calls[0][0].used).toHaveLength(count);
+  expect(gridSnapshot?.generations).toHaveLength(firstCount);
+  expect(elapsed).toBeDefined();
+  console.info(`Resolve team grid: keys=${count}, mocked first commit ${elapsed!.toFixed(1)} ms`);
+});
 
 it.each(["my", "team"] as const)("[F9-12 P3-A] App gates grid, count and gray pulls until the %s first page belongs to the query", async (tab) => {
   installAppBoundaries([fixture, otherScene]);
@@ -1163,7 +1275,31 @@ it.each(["my", "team"])("App %s 탭: 폴더 이름표를 누르면 조회가 그
   expect(beginList).toHaveBeenCalledTimes(2); // 창의 카드가 뒤 목록 자리에 비치지 않게 닫을 때도 비운다
   expect(beginList).toHaveBeenLastCalledWith({ restore: backKey }); // 같은 키 — 담아 둔 첫 쪽을 먼저 그린다(빈 화면 없음)
   expect(gridSnapshot!.onOpenFolder).toBeTypeOf("function");
-  expect(gridSnapshot!.openedFromId).toBeUndefined(); // 본 목록에는 표시도, 자동 이동도 남지 않는다
+  expect(gridSnapshot!.openedFromId).toBeUndefined(); // 본 목록에는 표시가 남지 않는다
+  // 보던 카드로 돌아간다(Jay 12-22) — 옛 사본이 풀리면 한 번 더 맞추고(settle), 손대거나 자리를 옮기면 요청이 사라진다
+  expect(gridSnapshot!.resolveScrollRequest).toMatchObject({ generationId: "target", settle: 1 });
+  act(() => setStaleList(true));
+  expect(gridSnapshot!.resolveScrollRequest).toMatchObject({ generationId: "target", settle: 0 });
+  act(() => setStaleList(false));
+  act(() => gridSnapshot!.onScrollTouched!());
+  expect(gridSnapshot!.resolveScrollRequest).toBeNull();
+  act(() => gridSnapshot!.onOpenFolder!(libraryGeneration("target")));
+  await settle();
+  pressEscapeInPeek();
+  await settle();
+  expect(gridSnapshot!.resolveScrollRequest).toMatchObject({ generationId: "target" });
+  act(() => sidebarSnapshot!.onChange({ search: "dog" })); // 같은 폴더에서 다른 조건으로 걸렀다 — 옛 높이는 뜻이 없다
+  await settle();
+  expect(gridSnapshot!.resolveScrollRequest).toBeNull();
+  act(() => sidebarSnapshot!.onChange({ search: "cat" }));
+  await settle();
+  act(() => gridSnapshot!.onOpenFolder!(libraryGeneration("target")));
+  await settle();
+  pressEscapeInPeek();
+  await settle();
+  expect(gridSnapshot!.resolveScrollRequest).toMatchObject({ generationId: "target" });
+  act(() => sidebarSnapshot!.onChange({ project_id: "resolve-project", folder_path: "other" })); // 다른 폴더로 갔다
+  await settle();
   expect(gridSnapshot!.resolveScrollRequest).toBeNull();
 });
 
@@ -1637,6 +1773,30 @@ async function mountTeamFolder(api: Record<string, unknown>, more: Partial<Filte
   act(() => sidebarSnapshot!.onChange({ project_id: "resolve-project", folder_path: "episode", ...more }));
   await settle();
 }
+
+it("Resolve cuts hide unfiltered folder cards while waiting and when the request fails", async () => {
+  const baseline = boundary.fetch.getMockImplementation()!;
+  vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
+    if (path === "/api/resolve/usage") return Promise.resolve(new Response('{"keys":[["resolve-project","target"]]}'));
+    if (path === "/api/share/capabilities") return Promise.resolve(new Response("{}"));
+    return baseline(path, init);
+  });
+  let reject!: (error: Error) => void;
+  const pending = new Promise<Generation[]>((_, fail) => { reject = fail; });
+  const listGenerations = vi.fn((query: GenQuery) => query.review_filter === "resolve" ? pending : Promise.resolve([]));
+  localStorage.setItem("ch.lib.cutView", "1");
+  localStorage.setItem("ch.lib.sharedOnly", "1");
+  localStorage.setItem("ch.lib.reviewFilter", "resolve");
+  await mountTeamFolder({ folderCards: byParent(() => false), listGenerations });
+  expect(listGenerations).toHaveBeenCalledTimes(1);
+  expect(cutGrid()).toBeNull();
+  expect(toolbarSnapshot!.folderCards?.pending).toBeDefined();
+  await act(async () => { reject(new Error("usage unavailable")); });
+  await settle();
+  expect(cutGrid()).toBeNull();
+  expect(gridSnapshot?.loadError).toBe("usage unavailable");
+  expect(gridSnapshot?.generations).toEqual([]);
+});
 
 it("App 공유·리뷰: 폴더를 고르면 바로 아래 폴더마다 카드 한 장 — 고른 것은 비우고, 폴더 창(카드의 폴더 이름표)에서 대표를 정한다", { timeout: 20_000 }, async () => {
   let repOn = false;

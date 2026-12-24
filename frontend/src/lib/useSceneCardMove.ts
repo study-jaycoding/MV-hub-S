@@ -207,7 +207,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     const clickedCard = cardsById.get(cardId);
     const locked = immovableSceneCardIds(current.cardsRef.current, current.groupsRef.current);
     if (!clickedCard || locked.has(cardId)) return;
-    if (clickedCard.kind === "generation" || clickedCard.kind === "comfy") {
+    if (clickedCard.kind === "generation" || clickedCard.kind === "comfy" || clickedCard.kind === "kt") {
       ackDone(variantIds(clickedCard));
     }
 
@@ -378,7 +378,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     let pointer = start;
     const exportableBody = !!current.nativeResultDrag && targetIds.some(id => {
       const card = cardsById.get(id);
-      return !!card && ((card.kind === "generation" || card.kind === "comfy") && !!card.genId
+      return !!card && ((card.kind === "generation" || card.kind === "comfy" || card.kind === "kt") && !!card.genId
         || card.kind === "reference" && !!card.refs?.some(ref => ["image", "video", "audio"].includes(ref.type)
           && !!ref.file_path && (ref.source_gen_id || /^https?:\/\//.test(ref.file_path) || /^asset:[^|]+\|.+/.test(ref.file_path))));
     });

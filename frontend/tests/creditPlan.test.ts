@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  accumulateByPeriod,
   addDays,
   cycleLabel,
   draftFromSettings,
@@ -13,6 +14,7 @@ import {
   autoShareLabel,
   chartScaleMax,
   stripDecimal,
+  periodStartDay,
   periodSuffix,
   periodUsageLabel,
   projectDepletion,
@@ -87,11 +89,13 @@ describe("잔액 추이 — 충전 계단과 예상 소진", () => {
     expect(projectDepletion(falling, 7, day(40))).toBeNull();
     expect(projectDepletion(falling, 7, day(13))).not.toBeNull();
   });
-  it("세로축 최대값은 눈금 4칸이 1·2·2.5·5 단위인 깔끔한 수(12-16 — 18,750 같은 눈금을 없앤다)", () => {
+  it("세로축 최대값은 눈금 4칸이 둥근 수이고 값이 그래프를 거의 채운다(18,750 같은 눈금 없음)", () => {
     expect(chartScaleMax(69023.5)).toBe(80000); // 눈금 20,000
-    expect(chartScaleMax(28058)).toBe(40000);
+    expect(chartScaleMax(28058)).toBe(32000);
     expect(chartScaleMax(7865)).toBe(8000);
     expect(chartScaleMax(0)).toBe(0);
+    expect(chartScaleMax(5, true)).toBe(8); // 생성 수 — 소수 눈금 없음
+    expect(chartScaleMax(0, true)).toBe(4);
   });
 });
 
@@ -241,4 +245,18 @@ it("숫자 칸은 받을 수 없는 입력을 받지 않는다 — 지워서 다
   expect(acceptDecimal("12.")).toBe("12."); // 치는 중인 끝점
   expect(acceptDecimal(".5")).toBe(".5");
   for (const text of ["-1.5", "33.33.33", "1.5cr"]) expect(acceptDecimal(text)).toBeNull();
+});
+
+it("한도 기간 첫날 — 충전일(짧은 달은 말일)·월요일·그날", () => {
+  expect(periodStartDay("2026-12-22", "month", 1)).toBe("2026-12-01");
+  expect(periodStartDay("2027-01-10", "month", 15)).toBe("2026-12-15");
+  expect(periodStartDay("2026-03-01", "month", 31)).toBe("2026-02-28");
+  expect(periodStartDay("2026-12-20", "week")).toBe("2026-12-14");
+  expect(periodStartDay("2026-12-20", "day")).toBe("2026-12-20");
+});
+
+it("누적 사용은 한도 기간마다 0부터 다시 쌓는다", () => {
+  const days = ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02"].map((bucket) => ({ bucket, credits: 10 }));
+  expect([...accumulateByPeriod(days, "month", 1).values()]).toEqual([10, 20, 10, 20]);
+  expect([...accumulateByPeriod(days, "week").values()]).toEqual([10, 10, 20, 30]);
 });

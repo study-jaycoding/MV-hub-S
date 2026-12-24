@@ -3,12 +3,14 @@
 //  길이·모델·검토). 아래 = 그 생성물들(누르면 크게 보기, ★ 로 대표 정하기).
 //  목록은 폴더 창과 같은 조회(folderPeekQuery)를 끝까지 넘겨 받는다 — 첫 쪽만 세면 카드의 건수와 어긋난다(Codex 설계 검토).
 //  ponytail: 크레딧은 건마다 metrics 요청 — 컷이 수백 건이면 묶음 조회 API 로.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { askMetrics } from "../lib/coverCredits";
 import { inFolder, summarizeCut, type CutMetrics } from "../lib/cutSummary";
 import { FETCH_ALL_MAX, fetchAllGenerations } from "../lib/fetchAllGenerations";
 import { formatCredits } from "../lib/formatCredits";
 import { formatGenerationDateTime } from "../lib/generationDisplay";
+import { matchesReviewFilter } from "../lib/generationReview";
+import { readResolveUsage, sameResolveUsage, useResolveUsageKeys } from "../lib/resolveUsage";
 import { useT } from "../lib/i18n";
 import { thumbOf } from "../lib/media";
 import { useModalFocus } from "../lib/keyGate";
@@ -45,8 +47,8 @@ function clampStart(x: number, y: number) {
 
 // 폴더 창과 같은 조회를 커서로 끝까지(상한 MAX). 대소문자가 다른 폴더가 섞여 오므로(서버 LIKE) 경로로 다시 거른다.
 //  alive() 가 거짓이면(창을 닫았거나 다른 폴더로) 다음 쪽을 받지 않는다.
-async function fetchFolder(query: GenQuery, path: string, alive: () => boolean): Promise<{ gens: Generation[]; truncated: boolean } | null> {
-  const got = await fetchAllGenerations(query, alive); // 끝까지 받기는 '목록에서 직접 묶는 폴더 카드'와 같이 쓴다
+async function fetchFolder(query: GenQuery, path: string, alive: () => boolean, resolveUsed?: ReadonlySet<string>): Promise<{ gens: Generation[]; truncated: boolean } | null> {
+  const got = await fetchAllGenerations(query, alive, resolveUsed ? { resolveUsed } : undefined);
   return got && { gens: inFolder(got.gens, path), truncated: got.truncated };
 }
 
@@ -70,6 +72,10 @@ export function CutInfoPopup({ folder, x, y, query, savingRep, previewOpen, onCl
   const [metrics, setMetrics] = useState<Map<string, CutMetrics | null> | null>(null); // null = 아직 받는 중
   const [refetch, setRefetch] = useState(0); // 대표 지정이 실패하면 올린다 — 목록을 다시 받는다
   const [error, setError] = useState<string | null>(null);
+  const resolveOnly = query.review_filter === "resolve";
+  const resolveKeys = useResolveUsageKeys(resolveOnly);
+  const sentRef = useRef<ReadonlySet<string> | undefined>(undefined);
+  const failedRef = useRef(false);
 
   // 머리 끌기 — 리스너는 창 전역, 언마운트 때 반드시 뗀다.
   const drag = useRef<{ dx: number; dy: number } | null>(null);
@@ -118,9 +124,14 @@ export function CutInfoPopup({ folder, x, y, query, savingRep, previewOpen, onCl
     setMetrics(null);
     setTruncated(false);
     setError(null);
+    sentRef.current = undefined;
+    failedRef.current = false;
     (async () => {
       try {
-        const got = await fetchFolder(query, folder.path, alive);
+        const used = resolveOnly ? await readResolveUsage(query.tab === "team") : undefined;
+        if (!alive()) return;
+        sentRef.current = used;
+        const got = await fetchFolder(query, folder.path, alive, used);
         if (!got || !alive()) return;
         setGens(got.gens);
         setTruncated(got.truncated);
@@ -141,20 +152,29 @@ export function CutInfoPopup({ folder, x, y, query, savingRep, previewOpen, onCl
         if (!alive()) return;
         setMetrics(new Map(got.gens.map((g, i) => [g.id, results[i]])));
       } catch (e) {
-        if (alive()) setError(e instanceof Error ? e.message : String(e));
+        if (!alive()) return;
+        failedRef.current = true;
+        setError(e instanceof Error ? e.message : String(e));
       }
     })();
     return () => {
       seqRef.current += 1;
       stop.abort();
     };
-  }, [folder.path, query, refetch]);
+  }, [folder.path, query, refetch, resolveOnly]);
+  useEffect(() => {
+    if (resolveOnly && (sentRef.current ? !sameResolveUsage(sentRef.current, resolveKeys) : failedRef.current)) {
+      setRefetch(previous => previous + 1);
+    }
+  }, [resolveKeys, resolveOnly]);
 
   const cover = folder.cover;
-  const coverAsset = cover.assets?.[0];
+  const visible = useMemo(() => resolveOnly && gens ? gens.filter(g => matchesReviewFilter(g, "resolve", resolveKeys)) : gens,
+    [gens, resolveOnly, resolveKeys]);
+  const coverAsset = !resolveOnly || visible?.some(g => g.id === cover.id) ? cover.assets?.[0] : undefined;
   const coverIsVideo = coverAsset?.type === "video";
-  const summary = gens ? summarizeCut(gens, metrics ?? new Map()) : null;
-  const strip = (gens ?? []).slice(0, STRIP_MAX);
+  const summary = visible ? summarizeCut(visible, metrics ?? new Map()) : null;
+  const strip = (visible ?? []).slice(0, STRIP_MAX);
   const items: PreviewItem[] = strip.flatMap((g) => {
     const asset = g.assets?.[0];
     return asset ? [{ url: asset.file_path, type: asset.type, name: g.prompt?.slice(0, 60) || folder.name, genId: g.id, thumb: thumbOf(g, 256) }] : [];
@@ -215,7 +235,7 @@ export function CutInfoPopup({ folder, x, y, query, savingRep, previewOpen, onCl
             {error ? (
               <Row label={t("건수")} value={<span className="info-error-text">{t("목록을 받지 못했습니다")} — {error}</span>} />
             ) : !summary ? (
-              <Row label={t("건수")} value={`${folder.count} · ${t("받는 중")}`} />
+              <Row label={t("건수")} value={resolveOnly ? t("받는 중") : `${folder.count} · ${t("받는 중")}`} />
             ) : (
               <>
                 <Row
@@ -234,11 +254,11 @@ export function CutInfoPopup({ folder, x, y, query, savingRep, previewOpen, onCl
               </>
             )}
           </div>
-          {gens && gens.length > 0 && (
+          {visible && visible.length > 0 && (
             <div className="info-sources">
               <div className="info-sources-head">
-                {t("이 컷의 생성물")} {gens.length}{t("개")}
-                {gens.length > strip.length && <span className="cutinfo-m">{t("최근")} {strip.length}{t("개만")} · {t("외")} {gens.length - strip.length}{t("건")}</span>}
+                {t("이 컷의 생성물")} {visible.length}{t("개")}
+                {visible.length > strip.length && <span className="cutinfo-m">{t("최근")} {strip.length}{t("개만")} · {t("외")} {visible.length - strip.length}{t("건")}</span>}
               </div>
               <div className="info-sources-grid cutinfo-strip">
                 {strip.map((g) => {

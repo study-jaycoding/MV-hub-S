@@ -1,3 +1,4 @@
+import { askNotice } from "../../lib/askConfirm";
 // 프로젝트 관리 패널 — 관리자 창의 '프로젝트' 탭 내용. 프로젝트 생성/편집·렌더 폴더
 // 라벨링·멤버 프로젝트 역할 부여·보관/삭제·순서변경. 권한(create_project/grant_project_role)은
 // 백엔드가 강제하며 여기선 UI 노출만 게이팅한다. 예전엔 대시보드 '+ 프로젝트'로 여는 오버레이였는데
@@ -235,13 +236,13 @@ export function ProjectManagerPanel({
         if (!current) {
           // 그사이 프로젝트에서 빠진 멤버다 — '역할 없는 멤버'로 보고 저장하면 다시 들어오고 제외 기록까지 풀린다. 목록만 맞춘다.
           setPM(pid, fresh);
-          alert("이미 프로젝트에서 빠진 멤버입니다. 다시 넣으려면 '+ 추가'를 쓰세요.");
+          await askNotice("이미 프로젝트에서 빠진 멤버입니다. 다시 넣으려면 '+ 추가'를 쓰세요.");
           return;
         }
         const next = rebaseRoles(current.roles, shown, roles);
         setPM(pid, sameRoles(next, current.roles) ? fresh : await api.setProjectRoles(pid, uid, next));
       } catch (e) {
-        alert("프로젝트 역할 변경 실패: " + String(e));
+        await askNotice("프로젝트 역할 변경 실패: " + String(e));
       }
     });
   };
@@ -269,7 +270,7 @@ export function ProjectManagerPanel({
     try {
       setPM(pid, await api.removeProjectMember(pid, uid));
     } catch (e) {
-      alert("멤버 제거 실패: " + String(e));
+      await askNotice("멤버 제거 실패: " + String(e));
     }
   });
   const projRoleCounts = (pid: string) => projectRoleCounts(projMembersMap[pid] || [], systemUids);

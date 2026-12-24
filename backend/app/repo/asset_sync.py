@@ -9,6 +9,7 @@ import uuid
 
 from .. import active_account, rbac
 from .asset_locations import _origin as origin_of
+from ._common import require_saved_media, require_saved_outputs
 
 
 def register_verified_blob(conn, sha: str, size: int, media_type: str) -> str:
@@ -51,6 +52,7 @@ def resolve_location_id(conn, location_id: str) -> str:
 
 def register_local(conn, *, path, file_path, digest, size, media_type, owner_uid,
                    project_id='', server_origin='', original_name='', account_key='') -> dict:
+    require_saved_media(file_path)
     cid = register_verified_blob(conn, digest, size, media_type)
     sid = storage_id(conn)
     conn.execute('INSERT OR IGNORE INTO asset_location(location_id,asset_content_id,owner_uid,project_id,storage_id,kind,path,original_file_path,original_name) VALUES(?,?,?,?,?,\'local\',?,?,?)',
@@ -129,6 +131,7 @@ def queue_moved_outputs(conn, generation_ids, project_id, destination=None):
     바이트는 이 PC 의 보관본에서 찾고 목적지는 지금 계정·서버다(옛 서버 줄을 베끼지 않는다). destination=(계정, 서버) — 그 서버에서 얻은 프로젝트라
     문맥을 미리 고정한 호출. 원격 주소가 있으면 그 주소로 받을 수 있어 건드리지 않고, 그 내용의 줄이 전부 지워졌으면 다시 올리지 않는다.
     Caller owns the transaction."""
+    require_saved_outputs(conn, generation_ids)
     account_key, server_origin = destination or (active_account.account_key() or '', origin_of(conn))
     placeholders = ','.join('?' for _ in generation_ids)
     conn.execute(
@@ -219,6 +222,7 @@ def own_reference(conn, generation_id, reference_id, author_uids):
 def link_output(conn, anchor, content_id, file_path, author_uids):
     """옛 공유 행의 결과·입력에 비어 있는 내용 ID 를 채운다(서버). ready 위치는 '내가 올린 바이트'의 근거일 뿐 옛 결과와 같다는 독립 증명은 아니라
     작성자 본인 행의 빈 칸에만 쓴다. 같은 경로의 입력 행이 둘이면 기록한 지문·크기가 내용과 어긋나지 않는 빈 행만 채운다. Caller owns the transaction."""
+    require_saved_media(file_path)
     gen = conn.execute('SELECT id,creator_uid,project_id,deleted_at FROM generation WHERE id=? OR job_id=? LIMIT 1', (anchor, anchor)).fetchone()
     if gen is None or gen['deleted_at']:
         raise LookupError('generation_missing')

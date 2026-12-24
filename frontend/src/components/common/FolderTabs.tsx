@@ -15,7 +15,7 @@ export function FolderTabs({ tabs, active, project = "", label = "에셋 폴더 
   active: number;
   project?: string;
   label?: string;
-  onSelect: (id: number) => boolean;
+  onSelect: (id: number) => boolean | Promise<boolean>;
   onClose: (id: number) => void;
   onReorder: (id: number, beforeId: number | null) => void;
 }) {
@@ -97,16 +97,18 @@ export function FolderTabs({ tabs, active, project = "", label = "에셋 폴더 
           tabIndex={tab.id === active ? 0 : -1} title={`${tabProject} / ${tab.view.dir}`}
           onPointerDown={(event) => onPointerDown(event, tab.id)} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
           onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag}
-          onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } onSelect(tab.id); }} onKeyDown={(event) => {
+          onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } onSelect(tab.id); }} onKeyDown={async (event) => {
             if (dragRef.current?.active) return;
             const next = event.key === "ArrowRight" ? (index + 1) % tabs.length
               : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length
               : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : -1;
             if (next < 0) return;
             event.preventDefault();
-            if (!onSelect(tabs[next].id)) return;
-            const list = event.currentTarget.closest('[role="tablist"]');
-            list?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+            const id = tabs[next].id;
+            const accepted = onSelect(id);
+            if (typeof accepted === "boolean" ? accepted : await accepted) {
+              tabRefs.current.get(id)?.querySelector<HTMLButtonElement>('[role="tab"]')?.focus();
+            }
           }}>
           <WorkspaceMark label={tabProject} id={tabProject} className="sm" title={tabProject} /><span className="scene-tab-name">{name}</span>
         </button>

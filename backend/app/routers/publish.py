@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable, Optional
 
+from ..services import kt_result
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -39,6 +40,7 @@ from ..repo.share import SHARE_PROJECT_REQUIRED, ShareProjectRequired, project_l
 from ..services import agent_signals, shared_transport, server_relocation
 from ..services.request_guards import require_loopback_browser_request
 from ..services.event_journal import journal_audit_event
+from ..services.resolve_selection_monitor import selection_monitor
 from ..services.share_state_reconciler import kick_share_state_reconciler
 
 router = APIRouter(prefix="/api", tags=["publish"])
@@ -344,7 +346,7 @@ def _receive_bundle(body: PublishBundleIn, request: Request, *, drawings_allowed
         # 작성자 판정 신원 = 인증 계정의 uid 와 그 계정 자신의 acct: 별칭뿐 — 번들의 provider·creator_uid 는
         #  근거가 아니다. 판정은 id·job_id·URL 로 실제 고른 행에 한다(F-A-01, import_bundle_item).
         author_uids = account_author_uids(acc)
-    # 서버 수신 길 — 최종본의 프로젝트를 바꾸려는 항목은 발행자가 양쪽 검수자일 때만(아니면 그 항목 blocked, Jay 결정 3A).
+    # 서버 수신 길 — 최종본의 프로젝트를 바꾸려는 항목은 발행자가 양쪽 Supervisor(또는 관리자)일 때만(아니면 그 항목 blocked, Jay 결정 3A).
     #  판정 신원은 위에서 갱신한 계정의 것 — 이 요청에서 acct:→user_ 로 연결됐으면 프로젝트 역할도 새 신원으로 옮겨졌다(Codex 3A 리뷰 P2)
     actor = final_move_actor(request)
     if actor is not None and acc and acc.get("creator_uid"):
@@ -1108,9 +1110,9 @@ def _blocked_summary(out: dict[str, Any], blocked: int) -> dict[str, Any]:
     if blocked:
         out["blocked"] = blocked
         out["message"] = (
-            # 막는 까닭 — 원 작성자만 발행 · 최종본의 프로젝트 변경은 양쪽 검수자만(3A, 80회차 섞임 실측) · 파일을 못 받는 공유
+            # 막는 까닭 — 원 작성자만 발행 · 최종본의 프로젝트 변경은 양쪽 Supervisor(또는 관리자)만(3A, 80회차 섞임 실측) · 파일을 못 받는 공유
             f"{blocked}건은 서버가 반영하지 않았습니다(프로젝트가 없는 로컬 결과, 작성자가 구성원이 아닌 프로젝트의 로컬 결과, "
-            "작성자가 다른 항목의 재공유, 또는 검수자만 옮길 수 있는 최종본의 프로젝트 변경) — "
+            "작성자가 다른 항목의 재공유, 또는 두 프로젝트의 Supervisor(또는 관리자)만 옮길 수 있는 최종본의 프로젝트 변경) — "
             "공유 표시를 남기지 않았습니다."
         )
     return out
@@ -1183,6 +1185,7 @@ def publish_bundle_to_server(
     expected_final_by: Optional[str] = None,
     settle_intents: bool = True,
     expected_revision: Optional[int] = None,
+    expected_project: Optional[str] = None,  # 권한을 확인한 프로젝트 — 실제로 나갈 번들이 다르면 보내지 않는다
     _split: bool = True,
 ) -> PublishBundleResult:
     """고른 로컬 생성물을 번들(export_bundle)로 공유 서버에 발행 + 로컬 share 표식.
@@ -1224,7 +1227,7 @@ def publish_bundle_to_server(
         if len(groups) > 1:
             kwargs = dict(operation_kind=operation_kind, desired_final=desired_final,
                           expected_final_by=expected_final_by, settle_intents=settle_intents,
-                          expected_revision=expected_revision, _split=False)
+                          expected_revision=expected_revision, expected_project=expected_project, _split=False)
             result = publish_bundle_to_server(groups[0], **kwargs)
             for ids in groups[1:]:
                 try:
@@ -1282,6 +1285,9 @@ def publish_bundle_to_server(
         targets = [target for target in targets if target["anchor"] in bundle_anchors]
         if not targets:
             raise HTTPException(status_code=400, detail="발행할 유효한 생성물이 없습니다")
+        if expected_project is not None and any(
+                (item["generation"].get("project_id") or "") != expected_project for item in bundle["generations"]):
+            raise HTTPException(status_code=409, detail="그사이 이 생성물의 프로젝트가 바뀌었습니다 — 새로고침한 뒤 다시 시도해 주세요")
         # 옛 서버는 프로젝트 없는 로컬 결과를 막지 못한다 — 실제로 나갈 번들을 보고 뺀다(검사 뒤 프로젝트가 풀려도 번들 값이 진실이다).
         refused = project_less_anchors(bundle, {target["anchor"] for target in targets if not target["generation"].get("shared")})
         if refused:
@@ -1340,7 +1346,7 @@ def publish_bundle_to_server(
         # 3b가 서버 현재 상태를 관측한다.
         try:
             commands = share_commands.prepare_bundle(
-                _http_json, url, token, bundle, refs_by_anchor,
+                _http_json, url, token, bundle, refs_by_anchor, final_project=expected_project,
                 **({"expected_revisions": {targets[0]["anchor"]: expected_revision}}
                    if expected_revision is not None else {}),
             )
@@ -1519,6 +1525,19 @@ def publish_bundle_to_server(
         return PublishBundleResult(_blocked_summary(out, blocked + len(refused)), refs_by_anchor, remote_accepted)
 
 
+def _publish_saved(request, ids, *, folder=False):
+    failed = {}
+    kt_result.ensure_saved(request, ids, failed if folder or len(ids) > 1 else None)
+    if not failed:
+        return publish_bundle_to_server(ids)
+    ready = [gid for gid in ids if gid not in failed]
+    result = publish_bundle_to_server(ready) if ready else PublishBundleResult({"published": 0, "remote": {}}, {}, 0)
+    result["blocked"] = (result.get("blocked") or 0) + len(failed)
+    reason = f"{len(failed)}건: " + ", ".join(dict.fromkeys(failed.values()))
+    result["message"] = " ".join(filter(None, [result.get("message"), reason]))
+    return result
+
+
 @router.post("/publish-to-shared")
 def publish_to_shared(body: PublishToSharedIn, request: Request):
     """고른 생성물만 공유 서버로 발행.
@@ -1535,6 +1554,7 @@ def publish_to_shared(body: PublishToSharedIn, request: Request):
             # 상한 없는 gen_ids 의 단건 get_generation N회 → snapshot 배치 1회(R7 2-F).
             # 권한 검사·항목별 repo.publish 순서·published 집계는 종전 그대로(중복 id 는
             # dedupe 로 1회만 집계 — 종전에도 두 번째는 shared=True 로 걸러졌다).
+            save_error = None
             unique_ids = list(dict.fromkeys(gid for gid in (body.gen_ids or []) if gid))
             gens: dict = {}
             for offset in range(0, len(unique_ids), 500):  # SQL 변수 상한 보호(코덱스 P2)
@@ -1548,7 +1568,13 @@ def publish_to_shared(body: PublishToSharedIn, request: Request):
                 except HTTPException:
                     continue  # 권한 없는 항목은 건너뜀(벌크 전체를 막지 않음)
                 try:
+                    if gen.get("generator") == "kt":
+                        kt_result.ensure_saved(request, [gid])
                     repo.publish(gid, actor_id(request), "team")
+                except HTTPException as exc:
+                    blocked += 1
+                    save_error = str(exc.detail)
+                    continue
                 except ShareProjectRequired:
                     blocked += 1  # 항목별 저장이라 앞 항목은 이미 공유됐다 — 끊지 않고 그 항목만 건너뛴다
                     continue
@@ -1556,9 +1582,11 @@ def publish_to_shared(body: PublishToSharedIn, request: Request):
                 published += 1
             out = {"ok": True, "published": published, "remote": {}}
             if blocked:
-                out.update(blocked=blocked, message=f"{blocked}건: {SHARE_PROJECT_REQUIRED}")
+                out.update(blocked=blocked, message=f"{blocked}건: {save_error or SHARE_PROJECT_REQUIRED}")
             return out
-        r = publish_bundle_to_server(body.gen_ids)
+        r = _publish_saved(request, body.gen_ids)
+        if r.remote_accepted:
+            selection_monitor.share_changed()
         return {"ok": True, **r}
 
 
@@ -1621,7 +1649,7 @@ def _publish_folder_pinned(project_id: str, folder_path: str, request: Request) 
         chunk = ids[offset:offset + _FOLDER_SHARE_CHUNK]
         try:
             if _proxy.proxying():
-                r: Any = publish_bundle_to_server(chunk)
+                r: Any = _publish_saved(request, chunk, folder=True)
                 accepted = int(getattr(r, "remote_accepted", 0) or 0)
             else:
                 r = publish_to_shared(PublishToSharedIn(gen_ids=chunk), request)
@@ -1653,4 +1681,6 @@ def _publish_folder_pinned(project_id: str, folder_path: str, request: Request) 
         remote = r.get("remote") or {}
         for k in out["remote"]:
             out["remote"][k] += int(remote.get(k) or 0)
+    if out["accepted"] and _proxy.proxying():
+        selection_monitor.share_changed()
     return out

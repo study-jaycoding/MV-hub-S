@@ -12,6 +12,7 @@ import { downloadGeneration, downloadOne, fetchBlob } from "../lib/download";
 import { flashMsg } from "../lib/flash";
 import { previewShowsTarget } from "../lib/commentTarget";
 import { hubHasFeature } from "../lib/hubFeatures";
+import { isKtResult, saveKtResult } from "../lib/ktResult";
 import { copyPng, imagePng, saveBlobAs, videoFramePng } from "../lib/mediaCapture";
 import { addWindowPointerDrag, keepHeadReachable, removeWindowPointerDrag } from "../lib/windowDrag";
 import type { CommentDrawingView, Generation, PreviewItem, PreviewTarget } from "../types";
@@ -68,6 +69,7 @@ export function cardCommentOpensDrawing(g: Pick<Generation, "assets">): boolean 
 
 interface Props {
   target: PreviewTarget;
+  readOnly?: boolean;
   onClose: () => void;
   onOpenInBoard?: (genId: string) => void; // 결과물이면 '구성에서 보기'(구성탭 히스토리 트리)
   myId?: string; // 코멘트 그림 창의 '지난 코멘트'(내 것만 고치기·지우기)
@@ -115,7 +117,7 @@ export function fitPreviewBox(nw: number, nh: number, vw: number, vh: number, up
   return { w: Math.round(nw * k), h: Math.round(nh * k) };
 }
 
-export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localHub = true, cardActions }: Props) {
+export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localHub = true, cardActions, readOnly = false }: Props) {
   const [pos, setPos] = useState({ x: 0, y: 0 }); // 화면 중앙 기준 오프셋
   const drag = useRef<{ ox: number; oy: number; sx: number; sy: number } | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null); // 스페이스바 재생/일시정지용
@@ -143,7 +145,7 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
     lastTargetRef.current = target;
     const effIdx = fresh ? target.index ?? 0 : idx;
     const item = items && items[effIdx] ? items[effIdx] : target;
-    if (!item.genId) return; // 에셋(파일) 미리보기 — 생성물이 아니라 기록 대상이 아니다
+    if (readOnly || !item.genId) return; // 에셋(파일) 미리보기 — 생성물이 아니라 기록 대상이 아니다
     const sceneId = item.sceneId || target.sceneId || "";
     const cardId = item.cardId || target.cardId || "";
     // 캔버스 씬은 카드까지, 캔버스 밖 칸(''·@team)은 씬 이름만 — 규칙 검증은 recordGenerationView 가 한다.
@@ -152,7 +154,7 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
     if (lastRecordedRef.current === key) return; // 재렌더·프리페치로 다시 찍지 않는다
     lastRecordedRef.current = key;
     void recordGenerationView(item.genId, ctx);
-  }, [target, idx, items]);
+  }, [target, idx, items, readOnly]);
 
   // 이웃(앞뒤) 이미지를 미리 브라우저 캐시에 받아둔다 → ←/→ 로 넘길 때 이미 받아둬서 즉시 표시(딜레이
   // 제거). 원본 화질 그대로 보여주되(다운로드는 필요할 때만), 디스크엔 안 쌓이고 브라우저 임시 캐시만 쓴다.
@@ -214,7 +216,7 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
 
   // ── 코멘트(생성물 c 키) — 앱이 있으면(cardActions) 작은 코멘트 창을 크게 보기 위 겹에 연다. 그 창의 [편집] = 앱의 그림 창(Jay 11-09,
   //  Ctrl 카드 C 와 같다). 앱 동작이 없는 곳만 종전대로 이 창의 코멘트 모드(그림을 아는 허브) ──
-  const canComment = !!cur.genId && cur.type !== "audio" && (!!cardActions || hubHasFeature("comment_drawings_v1"));
+  const canComment = !readOnly && !!cur.genId && cur.type !== "audio" && (!!cardActions || hubHasFeature("comment_drawings_v1"));
   // 어셋 c = Ctrl 카드 C 와 같은 작은 코멘트 창(크게 보기 위 겹에 뜬다 — CommentPanel over-preview). 그 칸을 그린 화면이 여는 함수를 등록했을 때만
   const assetCommentRegistered = !!useSyncExternalStore(subscribeAssetCard, () => assetCommentOpen);
   const canAssetComment = !cur.genId && !!cur.assetPath && cur.type !== "audio" && assetCommentRegistered;
@@ -224,14 +226,21 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
   const commentingRef = useRef(false);
   commentingRef.current = commenting;
   const commentStartRef = useRef(0);
+  const commentRequest = useRef(0);
+  // 같은 대상으로 돌아와도 앞 장에서 누른 C는 만료된 상태다.
+  useLayoutEffect(() => () => { commentRequest.current++; }, [cur.genId, cur.url, idx, canComment]);
   const openComment = () => {
     if (!canComment) return;
     if (cardActions && cur.genId) {
       const genId = cur.genId;
+      const request = ++commentRequest.current;
       setMenu(null);
       if (liveGen?.id === genId) cardActions.onOpenComments(liveGen);
-      else api.getGeneration(genId).then((g) => cardActions.onOpenComments(g))
-        .catch(() => flashMsg("코멘트를 열지 못했습니다 — 생성물을 찾지 못했습니다"));
+      else api.getGeneration(genId).then((g) => {
+        if (request === commentRequest.current && g.id === genId) cardActions.onOpenComments(g);
+      }).catch(() => {
+        if (request === commentRequest.current) flashMsg("코멘트를 열지 못했습니다 — 생성물을 찾지 못했습니다");
+      });
       return;
     }
     const v = videoRef.current;
@@ -460,7 +469,11 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
     const fileName = previewDownloadName(cur.url, cur.name, cur.type, cur.genId);
     // 영상은 지금 장면(PNG — 이름 끝에 그 시각), 이미지는 원본 그대로(생성물이면 허브가 각인해 준다 — 다운로드와 같다)
     const name = isVideo ? `${fileName.replace(/\.[^.]+$/, "")}_${(videoRef.current?.currentTime ?? 0).toFixed(2)}s.png` : fileName;
-    const blob = isVideo ? mediaPng() : fetchBlob(cur.url, fileName, cur.genId).then((data) => data ?? Promise.reject(new Error("fetch failed")));
+    const image = (url: string) => fetchBlob(url, fileName, cur.genId).then(data => data ?? Promise.reject(new Error("fetch failed")));
+    // 파일 선택 창과 현재 프레임은 클릭 시점에 잡고, 허브 저장이 끝나야 파일 쓰기를 허용한다.
+    const blob = isKtResult(cur.url)
+      ? isVideo ? Promise.all([saveKtResult(cur.url), mediaPng()]).then(([, frame]) => frame) : saveKtResult(cur.url).then(image)
+      : isVideo ? mediaPng() : image(cur.url);
     void saveBlobAs(blob, name).then((result) => {
       if (result === "failed") flashMsg("저장하지 못했습니다 — 원본을 불러오지 못했거나 파일을 쓰지 못했습니다");
       else if (result !== "cancelled") flashMsg(`저장했습니다: ${name}`);
@@ -552,7 +565,7 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
           {/* 머리줄 = [Edit] [History] 만(Jay 2026-11-05 시안 ⑩) — 코멘트 C·다운로드는 Ctrl 카드 단추에 있다(카드를 못 띄우면 ⤓ 만 여기) */}
           <div className="preview-head-actions">
             {/* 수정 단추는 결과 종류에 맞는 것 하나만(오디오는 없음) — 생성 정보 창과 같은 규칙(Jay 2026-10-28) */}
-            {(cur.type === "image" || isVideo) && cur.genId && (
+            {!readOnly && (cur.type === "image" || isVideo) && cur.genId && (
               <button
                 className="lin-board-btn preview-edit-btn"
                 title={isVideo ? "영상 프레임 위에 펜·도형으로 표시해 수정 지시" : "이미지 위에 펜·도형으로 표시해 수정 지시 (Seedream)"}
@@ -569,7 +582,7 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
               </button>
             )}
             {/* 업스케일 — 수정과 같은 줄·같은 대상(생성 결과 이미지·영상). 결과는 새 카드(시안 v3, Jay 2026-11-20) */}
-            {(cur.type === "image" || isVideo) && cur.genId && (
+            {!readOnly && (cur.type === "image" || isVideo) && cur.genId && (
               <button
                 className="lin-board-btn preview-upscale-btn"
                 title={isVideo ? "영상을 더 높은 해상도로 — 결과는 새 카드" : "이미지를 더 큰 크기로 — 결과는 새 카드"}

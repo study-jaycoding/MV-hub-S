@@ -56,6 +56,7 @@ export interface Reference extends AssetReferenceIdentity {
 }
 
 export interface Generation {
+  generator?: "kt" | "comfy" | null;
   id: string;
   worker_id: string;
   worker_name: string | null;
@@ -102,7 +103,7 @@ export interface Generation {
   project_name?: string | null; // 프로젝트 표시 이름 — UI 는 이것만 보여준다(uuid 노출 금지)
   folder_path?: string | null; // 렌더 루트 기준 상대 폴더 경로(예 'ep001/c0010'). null=미지정
   deleted: boolean; // 휴지통(soft delete) — 카탈로그에서만 숨김. 힉스필드 원본 영향 없음
-  is_final?: boolean; // v02 CMS: Supervisor 가 지정한 최종(골드)
+  is_final?: boolean; // v02 CMS: PM·Supervisor 가 지정한 최종(골드)
   is_held?: boolean; // 공유 검토 보류 — shared && !is_final 에서만 유효
   final_by?: string | null; // 최종 지정자 creator_uid
   mirror_pending?: boolean; // 서버 성공·로컬 미러 대기 — 실패가 아니며 재조회 후 자동 수렴
@@ -243,6 +244,7 @@ export interface ProjectFolderNode {
   name: string;
   path: string; // Render 폴더 기준 상대 경로. 루트 Render 는 빈 문자열.
   count: number; // 하위 전체 파일 수
+  incomplete?: boolean; // 읽지 못한 항목이 있으면 count는 확인한 만큼만
   children: ProjectFolderNode[];
 }
 
@@ -256,6 +258,7 @@ export interface ProjectFolderLink {
 export interface ProjectFolderState extends ProjectFolderLink {
   render_path: string;
   tree: ProjectFolderNode | null;
+  incomplete?: boolean;
   error: string | null;
   truncated: boolean;
 }
@@ -352,8 +355,8 @@ export const GLOBAL_ROLE_LABEL: Record<string, string> = {
 // v02 프로젝트 역할(그 프로젝트 안) — 로드맵 §1-2.
 export const PROJECT_ROLES = ["project_manager", "supervisor", "creator"] as const;
 export const PROJECT_ROLE_LABEL: Record<string, string> = {
-  project_manager: "PM · 운영·멤버관리",
-  supervisor: "Supervisor · 작업+검수(최종선택)",
+  project_manager: "PM · 검수(최종선택)·편집 저장",
+  supervisor: "Supervisor · 작업+검수(최종선택)·편집 저장",
   creator: "Creator · 작업",
 };
 
@@ -495,7 +498,7 @@ export interface GenQuery extends Filters {
   tags?: string[]; // 다중 태그(OR)
   auto_tags?: string[]; // 무장된 전역 태그(OR)
   shared_only?: boolean; // 팀 공유된 것만
-  review_filter?: "shared" | "held"; // 검토 중인 공유/보류만(최종 제외)
+  review_filter?: "shared" | "held" | "resolve"; // 최종 제외
   comment_only?: boolean; // 코멘트 있는 것만
   final_only?: boolean; // 최종(골드)만
 }
@@ -569,6 +572,7 @@ export interface AssetComment {
   id: string;
   author: string;
   author_name: string | null;
+  author_role?: string | null; // 이름 앞 역할 알약(Director·Supervisor·Manager) — 옛 서버는 칸이 없다
   text: string;
   created_at: string;
   parent_id: string | null; // 답글이면 부모 id
@@ -679,6 +683,7 @@ export interface ProgressMessage {
     | "scene_writer_changed"
     | "queued"
     | "progress"
+    | "kt_result_save"
     | "asset_sync_changed"
     | "synced"
     | "team_watch_status"
@@ -689,6 +694,7 @@ export interface ProgressMessage {
     | "credits_changed"
     | "flash"
     | "resolve_selection"
+    | "resolve_usage"
     | "open_generation";
   comment_id?: string;
   open_id?: string;
@@ -699,6 +705,7 @@ export interface ProgressMessage {
   selection_id?: string;
   status?: GenStatus;
   result_url?: string | null;
+  key?: string;
   error?: string;
   message?: string; // flash: 계정 범위 사용자 안내
   projects?: string[]; // assets_changed: 변경된 어셋 프로젝트 이름들(관련 창만 갱신)

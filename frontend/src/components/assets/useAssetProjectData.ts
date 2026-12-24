@@ -36,7 +36,7 @@ export function useAssetProjectData({
   /** 선택 팀 워크스페이스 — 바뀌면 프로젝트 유래 폴더 목록을 그 팀으로 다시 좁힌다. */
   workspaceId?: string;
   /** 목록을 다시 받아 프로젝트를 저절로 옮기기 전에 — 보내지 않은 코멘트가 있으면 묻는다(Jay 결정 5A). 거짓이면 지금 프로젝트를 둔다. */
-  canLeaveProject?: () => boolean;
+  canLeaveProject?: () => Promise<boolean>;
 }) {
   const [projects, setProjects] = useState<string[]>([]);
   // PM 프로젝트에 연결된(자동 마운트) 이름 — 드롭다운에서 라임색으로 구분 표시.
@@ -68,6 +68,18 @@ export function useAssetProjectData({
   // 폴더 목록과 파일 트리의 오류는 따로 — 한 칸을 같이 쓰면 트리가 성공할 때 풀리지 않은 목록 오류까지 지웠다(60회차). 화면에는 남은 것을 보인다.
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // 요청을 보낸 순서와 실제 반영한 순서를 나눈다. 뒤 조회가 실패하면 앞 성공도 쓸 수 있다.
+  const orders = useRef(new Map<string, { next: number; tree: number; meta: number; saving?: boolean; refresh?: boolean; unsaved?: boolean }>());
+  const orderFor = useCallback((name: string) => {
+    let order = orders.current.get(name);
+    if (!order) {
+      order = { next: 0, tree: 0, meta: 0 };
+      orders.current.set(name, order);
+    }
+    return order;
+  }, []);
+  useLayoutEffect(() => () => orders.current.clear(), []);
 
   // 프로젝트별 트리·메타 캐시 — 한 번 본 폴더는 다시 열 때 즉시 보여주고(로딩 플래시 제거), 뒤에서 조용히 최신화.
   //  파일 그리드는 tree 에서 파생되므로 트리 캐시 하나로 사이드바+그리드 둘 다 즉시 표시된다.
@@ -139,11 +151,12 @@ export function useAssetProjectData({
   // 목록 조회의 순번 — 팀을 잇달아 바꾸면(B → C) 늦게 온 B 의 목록이 C 의 화면을 덮고, 그 기본 폴더로 선택까지 옮겼다(조작 규칙 40).
   //  가장 나중에 보낸 조회의 응답만 받는다(성공·실패 모두).
   const projectsSeqRef = useRef(0);
+  const pickProjectRef = useRef<() => string>(() => project);
   const reloadProjects = useCallback((keepCurrent = false) => {
     const seq = ++projectsSeqRef.current;
     api
       .assetProjects(workspaceId)
-      .then((info) => {
+      .then(async (info) => {
         if (seq !== projectsSeqRef.current) return;
         setProjectsError(null);
         // 이름이 그대로면 아래 effect 가 안 돈다 — 알림의 길은 여기서 묻는다(코멘트 때문에 프로젝트를 안 옮겨도). 이름이 바뀌면 effect 가 묻는다.
@@ -155,14 +168,19 @@ export function useAssetProjectData({
         // 워크스페이스를 옮기면 이전 팀 폴더는 목록에서 빠진다 — 그때는 저장된 선택도
         // 되살리지 않고 새 목록의 기본값으로 내려간다(남의 팀 폴더에 머무르지 않게).
         const current = projectRef.current;
-        const saved = STORE.get("project", "");
-        const currentName = currentAssetProject(current, validAliases);
-        const savedName = currentAssetProject(saved, validAliases);
-        const next = keepCurrent && current && info.projects.includes(currentName) ? currentName
-          : saved && info.projects.includes(savedName) ? savedName : info.default;
+        const pick = () => {
+          const saved = STORE.get("project", "");
+          const currentName = currentAssetProject(current, validAliases);
+          const savedName = currentAssetProject(saved, validAliases);
+          return keepCurrent && current && info.projects.includes(currentName) ? currentName
+            : saved && info.projects.includes(savedName) ? savedName : info.default;
+        };
+        pickProjectRef.current = pick;
         // 쓰던 코멘트가 있으면 저절로 옮기기 전에도 묻는다 — 옮기면 코멘트 창이 닫혀 글이 사라졌다(Codex 5A 리뷰). 머무르면 지금 프로젝트를 둔다.
-        if (current && next !== current && canLeaveProjectRef.current && !canLeaveProjectRef.current()) return;
-        setProject(next);
+        if (current && pick() !== current && canLeaveProjectRef.current && !await canLeaveProjectRef.current()) return;
+        if (projectRef.current !== current) return;
+        // 묻는 동안 목록을 다시 받았으면 가장 나중 목록이 정한 곳으로 — 나중 조회는 이미 묻는 중이라 스스로 옮기지 못한다
+        setProject(pickProjectRef.current());
       })
       .catch((err) => {
         if (seq === projectsSeqRef.current) setProjectsError(String(err));
@@ -208,10 +226,24 @@ export function useAssetProjectData({
     if (metaProjectRef.current) metaCacheRef.current[metaProjectRef.current] = meta;
   }, [meta]);
 
+  // 직접 편집은 앞 조회보다 새 값이다. 저장 확정 전의 낙관 값은 디스크 캐시에 쓰지 않는다.
+  const editMeta = useCallback<typeof setMeta>((update) => {
+    const name = metaProjectRef.current;
+    if (!name || name !== projectRef.current) return;
+    const order = orderFor(name);
+    order.meta = ++order.next;
+    const next = typeof update === "function" ? update(metaStateRef.current) : update;
+    metaStateRef.current = metaCacheRef.current[name] = next;
+    setMeta(next);
+  }, [orderFor]);
+
   /** 메타를 서버에서 다시 받는다. 돌려주는 값 = 받았는가 — 저장 실패 뒤 '서버 값으로 되돌렸다'고 알리는 쪽이 정말 되돌렸는지 본다(조작 규칙 41). */
   const reloadMeta = useCallback(async (targetProject = project): Promise<boolean> => {
     if (!targetProject) return false;
     seedProject(targetProject);
+    const order = orderFor(targetProject);
+    const seq = ++order.next;
+    const stale = () => orders.current.get(targetProject) !== order || seq < order.meta;
     const cached = metaCacheRef.current[targetProject];
     // 캐시 즉시 표시는 '지금 보고 있는' 프로젝트일 때만 — 아니면 미러 이펙트가 현재 프로젝트 캐시를 오염시킨다.
     if (cached && projectRef.current === targetProject) {
@@ -224,8 +256,15 @@ export function useAssetProjectData({
       metaProjectRef.current = "";
       if (Object.keys(metaStateRef.current).length) setMeta(EMPTY_META);
     }
+    if (order.saving) {
+      order.refresh = true;
+      return false;
+    }
     try {
       const fresh = await api.assetMeta(targetProject);
+      if (stale()) return false;
+      order.meta = seq;
+      order.unsaved = false;
       metaCacheRef.current[targetProject] = fresh; // 어느 프로젝트든 fresh 는 캐시(다음 방문 즉시)
       persistCache(`${META_CACHE_KEY}.${targetProject}`, fresh); // 프로젝트별 키 — 창 닫아도 살아남게
       if (projectRef.current === targetProject) {
@@ -236,17 +275,35 @@ export function useAssetProjectData({
       }
       return true;
     } catch {
-      if (!cached && projectRef.current === targetProject) {
+      if (!stale() && !metaCacheRef.current[targetProject] && projectRef.current === targetProject) {
         metaProjectRef.current = targetProject;
         if (Object.keys(metaStateRef.current).length) setMeta(EMPTY_META);
       }
       return false;
     }
-  }, [project]);
+  }, [orderFor, project]);
+
+  // 저장 중의 알림은 한 번 모아 성공 뒤 다시 읽는다. 실패 때는 저장 큐가 직접 복구 조회를 한다.
+  const onMetaSave = useCallback((name: string, state: "saving" | "saved" | "failed") => {
+    const order = orders.current.get(name);
+    if (!order) return;
+    order.saving = state === "saving";
+    if (order.saving) return;
+    const refresh = order.refresh;
+    order.refresh = false;
+    if (state === "failed") order.unsaved = true; // 서버에서 다시 받을 때까지 캐시에 저장 안 된 값이 섞여 있다 — 디스크에 적지 않는다
+    else {
+      if (!order.unsaved) persistCache(`${META_CACHE_KEY}.${name}`, metaCacheRef.current[name]);
+      if (refresh || order.unsaved) void reloadMeta(name);
+    }
+  }, [reloadMeta]);
 
   const reloadTree = useCallback(async (targetProject = project, fresh = false) => {
     if (!targetProject) return false;
     seedProject(targetProject);
+    const order = orderFor(targetProject);
+    const seq = ++order.next;
+    const stale = () => orders.current.get(targetProject) !== order || seq < order.tree;
     const isCurrent = () => projectRef.current === targetProject;
     const cached = treeCacheRef.current[targetProject];
     // 화면(setTree/로딩)은 '지금 보고 있는' 프로젝트일 때만 건드린다 — 아니면 미러 이펙트가 현재 프로젝트
@@ -272,6 +329,8 @@ export function useAssetProjectData({
     }
     try {
       const nextTree = await api.assetTree(targetProject, fresh);
+      if (stale()) return false;
+      order.tree = seq;
       ingestAssetTreeVersions(targetProject, nextTree.children); // 전역 버전 표 갱신(캔버스와 공유)
       treeCacheRef.current[targetProject] = nextTree.children; // 어느 프로젝트든 fresh 는 캐시
       persistCache(`${TREE_CACHE_KEY}.${targetProject}`, nextTree.children); // 프로젝트별 키
@@ -286,13 +345,13 @@ export function useAssetProjectData({
       }
       return true;
     } catch (err) {
-      if (isCurrent()) {
+      if (!stale() && isCurrent()) {
         setError(String(err));
         setLoading(false);
       }
       return false;
     }
-  }, [onTreeLoaded, project]);
+  }, [onTreeLoaded, orderFor, project]);
 
   const refreshProjectData = useCallback(
     async (targetProject = project, fresh = false) => {
@@ -372,7 +431,8 @@ export function useAssetProjectData({
     reloadMeta,
     reloadProjects,
     reloadTree,
-    setMeta,
+    setMeta: editMeta,
+    onMetaSave,
     setProject,
     setTree,
     tree: treeFor === project ? tree : (treeCacheRef.current[project] ?? EMPTY_TREE),

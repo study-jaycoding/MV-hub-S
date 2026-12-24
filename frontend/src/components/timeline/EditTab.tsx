@@ -1,3 +1,5 @@
+import { askNotice } from "../../lib/askConfirm";
+import { CONFIRM_STALE, useScopedConfirm } from "../../lib/useScopedConfirm";
 // 편집 탭 — 공유된 생성물을 컷(폴더) 순서대로 이어 보는 다빈치식 화면. 계약·한계는 docs/EDIT_TAB.md.
 //  왼쪽 = 시퀀스 폴더 고르기 · 그 옆 = 미디어 풀(재생헤드가 있는 컷의 생성물) · 오른쪽 = 뷰어 판(싱글/듀얼 — 판마다 타임라인·
 //  소스·한 트랙만 중에서 고른다) · 아래 = 트랙 타임라인(트랙 추가·삭제·옮기기, 마크 인/아웃, 북마크). 컷 자리는 폴더 순서고
@@ -144,8 +146,8 @@ interface Props {
   onFolderAction: (kind: FolderMenuKind, projectId: string, path: string, name: string) => void | Promise<void>;
   // 최종 확정(Jay 2026-10-13 — 클립 메뉴의 '최종 선택' · 목록 단추의 '모두 최종으로 확정') — 앱의 것 그대로(공유 & 리뷰의 여러 장
   //  등급 처리와 같은 길: 바꿀 수 있는 것만 거르고, 요청하고, 결과를 알리고, 목록을 다시 받는다. 서버가 권한을 다시 확인한다).
-  //  canFinalize = 그 생성물에 내가 최종을 줄 수 있나(**그 프로젝트의 supervisor 와 전역 관리자** — PM 은 아니다: 서버의
-  //  /api/projects/my-finalize-roles 와 finalize 의 require_project_role(SUPERVISOR). 2026-10-13 격리 실측으로 확인). 안 주면 두 줄 모두 없다.
+  //  canFinalize = 그 생성물에 내가 최종을 줄 수 있나(**그 프로젝트의 PM·supervisor 와 전역 관리자**: 서버의
+  //  /api/projects/my-finalize-roles 와 finalize 의 rbac.REVIEW_ROLES). 안 주면 두 줄 모두 없다.
   review?: {
     canFinalize: (gen: Generation) => boolean;
     apply: (gens: Generation[], action: ReviewAction) => void | Promise<void>;
@@ -1204,8 +1206,8 @@ function EditTabInner({
   //   들었다(재생되고 Resolve 로도 나가서). Jay 2026-10-14: 뺀다 — 그 클립은 타임라인에서 회색인데 최종이 되면 놀란다(회색으로
   //   보이는 것은 전부 빠진다 = EditTimeline 의 off 와 같은 셋). 공유 목록을 다시 받는 중에는 누르지 못한다(빈 곳 채우기와 같다).
   const [finalBusy, setFinalBusy] = useState(false);
-  const finalAll = (() => {
-    if (!listMenu || !review) return null;
+  const planFinal = () => {
+    if (!review) return null;
     const shown = layout.cuts.flatMap((slot) => slot.clips);
     const live = shown.filter((clip) => !offCuts.has(slotOf(clip))); // 꺼 둔 컷(자리)의 클립은 뺀다
     const on = live.filter((clip) => clipIsOn(doc, clip));
@@ -1223,8 +1225,12 @@ function EditTabInner({
       off: live.length - on.length, cutOff: shown.length - live.length, hidden: doc.clips.length - shown.length,
       unlinked: on.filter((clip) => !links.get(clipKey(clip))?.gen).length,
     };
-  })();
-  const finalizeAll = () => {
+  };
+  const finalAll = listMenu ? planFinal() : null;
+  const planFinalRef = useRef(planFinal);
+  planFinalRef.current = planFinal;
+  const ask = useScopedConfirm(authKey, docKey, openProject, finalBusy, !!review);
+  const finalizeAll = async () => {
     const plan = finalAll;
     closeMenu();
     if (!review || !plan || finalBusy || !listFresh) return;
@@ -1242,9 +1248,13 @@ function EditTabInner({
       ...(skipped.length ? [`${t("· 빼는 것:")} ${skipped.join(" · ")}`] : []),
       fillKeys(t("· 되돌리기({key})로는 돌아가지 않습니다 — 풀려면 클립 우클릭의 '최종 선택'으로 하나씩 해제합니다"), { key: hintOf("undo") }),
     ].join("\n");
-    if (!window.confirm(asked)) return;
+    if (!await ask(asked, { confirmLabel: "최종 확정" })) return;
+    // 묻는 동안 공유 목록을 다시 받는 일은 흔하다 — 확정할 생성물이 그대로면 진행하고, 달라졌으면 다시 묻게 한다
+    const now = planFinalRef.current();
+    const ids = (gens: Generation[]) => gens.map((item) => item.id).sort().join("\n");
+    if (!now || ids(now.targets) !== ids(plan.targets)) return void askNotice(CONFIRM_STALE);
     setFinalBusy(true);
-    void Promise.resolve(review.apply(plan.gens, "final")).finally(() => setFinalBusy(false));
+    void Promise.resolve(review.apply(now.gens, "final")).finally(() => setFinalBusy(false));
   };
 
   const fit = useCallback(() => {

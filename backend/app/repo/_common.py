@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import uuid
 from typing import Optional
+from urllib.parse import unquote
 
 from ..config import DEFAULT_WORKER_ID, DEFAULT_WORKER_NAME, SHARED_DIR
 from ..db import get_connection
@@ -119,3 +120,43 @@ def local_only_url(file_path: Optional[str], source_url: Optional[str]) -> bool:
     """공유 주소가 원격도 서버 보관 위치도 아니다 — 파일이 올라가지 않으면 받는 쪽이 열 길이 없다."""
     url = _remote_url(file_path, source_url)
     return bool(url) and not url.startswith(("http://", "https://", "asset-sync:"))
+
+
+KT_RESULT_PREFIX = "/api/app-windows/kt-results/"
+
+
+class UnsavedKtResult(ValueError):
+    def __init__(self):
+        super().__init__("KT에만 있는 결과라 먼저 저장해야 함")
+
+
+_MEDIA_FIELDS = {
+    "file_path", "source_url", "share_url", "thumbnail_path", "original_file_path", "source",
+    "url", "src", "thumb", "thumbnail", "path", "references", "media", "medias", "input_images", "images",
+    "input_videos", "videos", "image", "video", "audio", "image_url", "video_url", "audio_url",
+    "input_image", "input_video", "input_audio", "first_frame", "last_frame", "start_image", "end_image",
+}
+
+
+def require_saved_media(value, *, media=True):
+    """직접 받은 경로와 중첩된 미디어 값만 본다. 프롬프트·댓글·태그는 사람이 쓴 글이다."""
+    if isinstance(value, str) and media:
+        from ..services import kt_window
+        path = value
+        while (plain := unquote(path)) != path:  # 다른 주소에 싸이거나 인코딩된 것도 같은 값이다
+            path = plain
+        if KT_RESULT_PREFIX in path.lower() or kt_window.KT_ORIGIN.lower() in path.lower():
+            raise UnsavedKtResult()
+    elif isinstance(value, dict):
+        for field, item in value.items():
+            require_saved_media(item, media=field in _MEDIA_FIELDS)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            require_saved_media(item, media=media)
+
+
+def require_saved_outputs(conn, ids):
+    if ids and conn.execute(
+        "SELECT 1 FROM asset WHERE generation_id IN (" + ",".join("?" * len(ids)) + ") "
+        "AND file_path LIKE ? LIMIT 1", (*ids, KT_RESULT_PREFIX + "%")).fetchone():
+        raise UnsavedKtResult()

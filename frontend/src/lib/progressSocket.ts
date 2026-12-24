@@ -1,4 +1,5 @@
 import { APP_EVENTS, dispatchAppEvent } from "./appEvents";
+import { clearResolveUsage, refreshResolveUsage, refreshTeamUsage } from "./resolveUsage";
 import { getAccountNamespace, getConnectionKey, subscribeAccountContext } from "./accountScope";
 import {
   dropAuthIfCurrent, getApiPause, getAuthToken, HttpError, jsonFetch, subscribeApiPause, subscribeAuthToken,
@@ -89,9 +90,12 @@ function receive(current: WebSocket, message: ProgressMessage) {
     if (!watchingTeam) return;
     if (message.type === "team_watch_status") {
       // 서버에는 unwatch가 없다. 팀 구독자가 잠시 없어도 최신 응답을 기억한다.
-      const ready = teamReady = message.version === 1 && message.ready === true;
+      const ready = message.version === 1 && message.ready === true;
+      if (ready && !teamReady) void refreshTeamUsage(teamReady === false);
+      teamReady = ready;
       deliver(snapshot, sub => sub.onTeamReady?.(ready), current);
     } else {
+      if (message.type === "team_changed") void refreshTeamUsage(true);
       deliver(snapshot, sub => { if (sub.onTeamReady) sub.onMessage(message); }, current);
     }
     return;
@@ -120,6 +124,10 @@ function receive(current: WebSocket, message: ProgressMessage) {
     message.message.trim()
   ) {
     dispatchAppEvent(APP_EVENTS.flash, message.message);
+  }
+  if (message.type === "resolve_usage") {
+    void refreshResolveUsage();
+    return;
   }
   if (message.type === "resolve_selection" &&
     (Array.isArray(message.generation_ids) || message.generation_id)) {
@@ -155,14 +163,27 @@ function scheduleReconcile() {
   const timer = reconcileTimer = setTimeout(() => {
     if (reconcileTimer !== timer) return;
     reconcileTimer = undefined;
-    if (subscribers.size) reconcile();
+    if (!subscribers.size) return;
+    const id = generation;
+    reconcile();
+    // 계정 신호로 비웠는데 연결은 그대로면 다시 열릴 일이 없다 — 떠 있는 카드의 표시를 여기서 되살린다.
+    if (!paused && id === generation) {
+      void refreshResolveUsage(false);
+      void refreshTeamUsage();
+    }
   }, 0);
 }
 
+// 사용 기록은 미루지 않고 바로 비운다 — 다시 맞추기 전에 떠나는 목록 조회가 앞 계정의 기록을 싣지 않게.
+function accountChanged() {
+  clearResolveUsage();
+  scheduleReconcile();
+}
+
 function listen() {
-  const offToken = subscribeAuthToken(scheduleReconcile);
+  const offToken = subscribeAuthToken(accountChanged);
   const offPause = subscribeApiPause(scheduleReconcile);
-  const offContext = subscribeAccountContext(scheduleReconcile);
+  const offContext = subscribeAccountContext(accountChanged);
   const target = globalThis.window;
   target?.addEventListener(APP_EVENTS.accountUpdated, scheduleReconcile);
   unsubscribe = () => {
@@ -270,6 +291,8 @@ function connect() {
     deliver(snapshot, sub => attachBoard(current, sub.board), current);
     if (!active()) return;
     watchTeam(current);
+    void refreshResolveUsage(); // 첫 읽기와 열림 사이의 변경은 알림을 받지 못했다
+    void refreshTeamUsage(needsCatchUp);
     // 열림은 임대 확인을 요청하는 신호다. 실제 갱신은 기존 편집권 클라이언트가 맡는다.
     signalSceneWriter();
     // 최초 성공은 초기 조회로 충분하다. 실패 뒤 성공은 단절 중 가입한 소비자까지 보정한다.
@@ -306,8 +329,16 @@ function connect() {
     }
     deliver([...subscribers], sub => sub.onTeamReady?.(false));
   };
+  let lastCheck = Date.now();
   ping = setInterval(() => {
-    if (active() && current.readyState === WebSocket.OPEN) current.send("ping");
+    if (active() && current.readyState === WebSocket.OPEN) {
+      current.send("ping");
+      // 전역 열람 권한 회수처럼 팀 신호가 없는 변경도 기존 연결에서 다시 확인한다.
+      if (!teamReady || Date.now() - lastCheck >= 60_000) {
+        lastCheck = Date.now();
+        void refreshTeamUsage();
+      }
+    }
   }, 25000);
 }
 
@@ -329,6 +360,7 @@ function invalidateConnection() {
 
 function dispose() {
   invalidateConnection();
+  clearResolveUsage(); // 이제 계정이 바뀌는 신호를 듣지 않는다
   clearTimeout(shutdown);
   clearTimeout(reconcileTimer);
   shutdown = reconcileTimer = undefined;

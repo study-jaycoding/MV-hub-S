@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/api";
 import { applyWorkspaceReview, reviewTargets, matchesReviewFilter } from "../src/lib/generationReview";
 import { computeGradeStep, describeGradeStep } from "../src/lib/gradeStep";
+import { getResolveUsageKeys, setResolveUsage } from "../src/lib/resolveUsage";
 import type { Generation } from "../src/types";
 
 const generation = (patch: Partial<Generation> = {}) => ({
@@ -14,6 +15,33 @@ const response = (body: unknown, filter?: string, status = 200) => new Response(
 afterEach(() => vi.unstubAllGlobals());
 
 describe("review API compatibility", () => {
+  const resolveOpts = () => {
+    setResolveUsage([["p", "job"], ["q", "id"]]);
+    return { resolveUsed: getResolveUsageKeys() };
+  };
+  it("posts usage and keeps the other filters and cursor without creating a mutation", async () => {
+    const fetch = vi.fn().mockResolvedValue(response([], "resolve"));
+    vi.stubGlobal("fetch", fetch);
+    expect(await api.listGenerations({ tab: "team", review_filter: "resolve", colors: ["red"] }, { ts: 5, id: "g" }, 12, resolveOpts())).toEqual([]);
+    const [path, init] = fetch.mock.calls[0];
+    const url = new URL(path, "http://localhost");
+    expect(url.pathname).toBe("/api/generations/resolve-used");
+    expect(url.searchParams.has("review_filter")).toBe(false);
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ tab: "team", colors: "red", cursor_id: "g", cursor_ts: "5", limit: "12" });
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toEqual({ used: [["p", "job"], ["q", "id"]] });
+    expect(new Headers(init.headers).has("X-MVHub-Mutation-Id")).toBe(false);
+  });
+  it.each([404, 405, 422])("handles a Resolve POST status of %s", async (status) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ detail: "invalid request" }, undefined, status)));
+    await expect(api.listGenerations({ tab: "my", review_filter: "resolve" }, null, 12, resolveOpts()))
+      .rejects.toThrow(status === 422 ? "invalid request" : "이 PC의 MV Hub를 업데이트");
+  });
+  it.each([undefined, "held"])("rejects a Resolve response with header %s", async (header) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response([], header)));
+    await expect(api.listGenerations({ tab: "my", review_filter: "resolve" }, null, 12, resolveOpts()))
+      .rejects.toThrow("이 PC의 MV Hub를 업데이트");
+  });
   it.each(["shared", "held"] as const)("sends %s and accepts the verified empty page", async (filter) => {
     const fetch = vi.fn().mockResolvedValue(response([], filter));
     vi.stubGlobal("fetch", fetch);

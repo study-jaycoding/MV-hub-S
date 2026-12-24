@@ -86,6 +86,25 @@ class PanelStagingTests(unittest.TestCase):
                 "project_id": "p", "gen_id": "g", "item_id": clip.unique_id, "bin_id": self.folder.unique_id,
                 "local_path": str(self.path), "nas_path": str(Path(self.tmp.name) / "nas.png")}
 
+    def test_present_job_stamp_failure_keeps_drag(self):
+        clip = self.staged()
+        self.payload["items"][0]["job_id"] = "job"
+        with mock.patch.object(clip, "SetThirdPartyMetadata", return_value=False) as stamp:
+            result = self.run_op("stage")
+        self.assertTrue(stamp.called)
+        self.assertEqual(result["items"][0]["state"], "present")
+        self.assertEqual(result["drag_items"]["g"]["item_id"], clip.unique_id)
+
+    def test_stage_present_and_adopt_keep_job(self):
+        clip = self.staged()
+        self.payload["items"][0]["job_id"] = "job"
+        self.assertEqual(self.run_op("stage")["items"][0]["state"], "present")
+        mark = resolve_bridge._panel_raw_mark(clip)
+        self.assertEqual((mark["job_id"], mark["staged_by"], mark["item_id"]), ("job", "hub", clip.unique_id))
+        self.assertEqual(self.run_op("adopt", gen_id="g", records=[self.record(clip)])["state"], "in_bin")
+        self.assertEqual(resolve_bridge._panel_raw_mark(clip), {
+            "generation_id": "g", "project_id": "p", "version": 1, "job_id": "job"})
+
     def test_stage_name_readback_raw_marker_and_no_save(self):
         clip = self.staged()
         self.assertEqual(clip.name, "Jay · Model · 5s")
@@ -2539,6 +2558,21 @@ class ResolveBridgeTests(unittest.TestCase):
         )
         self.assertIs(self.pool.current, self.original_folder)
         self.assertEqual(self.manager.saved, 1)
+
+    def test_new_and_reused_stamps_update_but_never_erase_job(self):
+        manifest = self._manifest()
+        manifest["items"][0]["job_id"] = "job"
+        import_manifest_to_current_project(manifest, resolve=self.resolve)
+        project = self._child(self._child(self.pool.root, "MV Hub"), "프로젝트_테스트")
+        clip = self._child(self._child(project, "ep001"), "c0010").clips[0]
+        self.assertEqual(resolve_bridge._panel_raw_mark(clip)["job_id"], "job")
+        manifest["items"][0]["job_id"] = "new"
+        import_manifest_to_current_project(manifest, resolve=self.resolve)
+        del manifest["items"][0]["job_id"]
+        import_manifest_to_current_project(manifest, resolve=self.resolve)
+        self.assertEqual(resolve_bridge.parse_mvhub_clip_metadata(clip.GetThirdPartyMetadata(
+            resolve_bridge.MVHUB_METADATA_KEY))["job_id"], "new")
+        self.assertEqual(self.manager.saved, 2)
 
     def test_repeated_import_skips_existing_file_without_resave(self):
         manifest = self._manifest()

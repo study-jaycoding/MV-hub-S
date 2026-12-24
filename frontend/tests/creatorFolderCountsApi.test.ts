@@ -57,3 +57,13 @@ it("같은 신규 기준선이라도 계정/공간 문맥이 바뀌면 이전 �
   expect(await bAgain).toEqual(await b);
   expect((await a)[0].id).toBe("a"); expect((await b)[0].id).toBe("b");
 });
+
+it("경로만 요청할 때만 tree=0을 보낸다", async () => {
+  const request = vi.fn().mockResolvedValue(ok({}));
+  vi.stubGlobal("fetch", request);
+  await projectApi.projectFolder("p");
+  await projectApi.projectFolder("p", { tree: false });
+  expect(request.mock.calls.map(call => call[0])).toEqual([
+    "/api/manage/project-folders/p", "/api/manage/project-folders/p?tree=0",
+  ]);
+});

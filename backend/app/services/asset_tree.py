@@ -17,6 +17,7 @@ from typing import Any, Iterable, Optional
 from .media_types import asset_media_type
 from .path_safety import safe_join
 from .project_folders import hidden_folder
+from .scan_ahead import ScanAhead
 
 
 _TREE_MAX_DEPTH = 24
@@ -58,6 +59,11 @@ def is_hidden_name(name: str) -> bool:
 
 
 _hidden = is_hidden_name
+
+
+def _is_opaque_folder(rel: str) -> bool:
+    """이름만 보이고 안은 훑지 않는 뿌리 폴더(다빈치 내부 자료)."""
+    return rel.replace("\\", "/").casefold() in _OPAQUE_FOLDER_NAMES
 
 
 def _hidden_key(hidden_names: Optional[set[str]]) -> tuple[str, ...]:
@@ -140,12 +146,28 @@ def build_tree(
     _depth: int = 0,
     _budget: Optional[list[int]] = None,
     _status: Optional[list[int]] = None,
+    _ahead: Optional[ScanAhead] = None,
 ) -> list[dict[str, Any]]:
     """폴더 우선으로 재귀 순회하고 미디어 파일만 트리에 포함한다.
 
     심볼릭 링크·Windows 정션은 따라가지 않고, 깊이·노드 상한으로 거대하거나
     순환하는 트리가 요청 스레드를 계속 점유하지 않게 한다.
     """
+    reparse_point_attr = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+    if _ahead is None:
+        def descend(entry: os.DirEntry[str]) -> bool:
+            return (
+                not _hidden(entry.name)
+                and not (hidden_names and entry.name.lower() in hidden_names)
+                and not _is_opaque_folder(entry.name)  # 깊은 곳의 같은 이름은 훑을 때 직접 읽는다
+                and not entry.is_symlink()
+                and entry.is_dir(follow_symlinks=False)
+                and not getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0) & reparse_point_attr
+            )
+
+        with ScanAhead(descend) as ahead:
+            return build_tree(directory, rel_prefix, hidden_names=hidden_names, _depth=_depth,
+                              _budget=_budget, _status=_status, _ahead=ahead)
     if _budget is None:
         _budget = [_TREE_MAX_NODES]
     if _status is None:
@@ -154,28 +176,26 @@ def build_tree(
         _status[0] = 1
         return []
 
-    try:
-        entries: list[tuple[os.DirEntry[str], bool, bool]] = []
-        with os.scandir(directory) as scan:
-            for entry in scan:
-                if _hidden(entry.name):
-                    continue
-                if hidden_names and entry.name.lower() in hidden_names:
-                    continue
-                try:
-                    is_symlink = entry.is_symlink()
-                    is_dir = entry.is_dir(follow_symlinks=False)
-                except OSError:
-                    _status[1] += 1
-                    continue
-                entries.append((entry, is_dir, is_symlink))
-        entries.sort(key=lambda item: (not item[1], item[0].name.lower()))
-    except (PermissionError, OSError):
+    listed, failure = _ahead.read(directory)
+    entries:list[tuple[os.DirEntry[str], bool, bool]] = []
+    for entry in listed:
+        if _hidden(entry.name):
+            continue
+        if hidden_names and entry.name.lower() in hidden_names:
+            continue
+        try:
+            is_symlink = entry.is_symlink()
+            is_dir = entry.is_dir(follow_symlinks=False)
+        except OSError:
+            _status[1] += 1
+            continue
+        entries.append((entry, is_dir, is_symlink))
+    if failure is not None:
         _status[1] += 1
         return []
+    entries.sort(key=lambda item: (not item[1], item[0].name.lower()))
 
     out: list[dict[str, Any]] = []
-    reparse_point_attr = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
     for entry, is_dir, is_symlink in entries:
         if _budget[0] <= 0:
             _status[0] = 1
@@ -193,10 +213,9 @@ def build_tree(
                 _status[1] += 1
                 continue
             _budget[0] -= 1
-            opaque = rel.replace("\\", "/").casefold() in _OPAQUE_FOLDER_NAMES
             child_nodes = (
                 []
-                if opaque
+                if _is_opaque_folder(rel)
                 else build_tree(
                     Path(entry.path),
                     rel + "/",
@@ -204,6 +223,7 @@ def build_tree(
                     _depth=_depth + 1,
                     _budget=_budget,
                     _status=_status,
+                    _ahead=_ahead,
                 )
             )
             out.append(
@@ -356,10 +376,18 @@ def read_combined_tree_snapshot(
     return snapshot
 
 
+def has_media(nodes: list[dict[str, Any]]) -> bool:
+    """트리에 이미지·영상이 하나라도 있는가 — 디스크에 묻지 않는다."""
+    return any(node.get("type") in ("image", "video") or has_media(node.get("children") or []) for node in nodes)
+
+
 def collect_media(
     nodes: list[dict[str, Any]], project_dir: Path
 ) -> list[tuple[Path, str]]:
-    """트리에서 썸네일 프리워밍 대상 이미지·영상 경로를 수집한다."""
+    """트리에서 썸네일 프리워밍 대상 이미지·영상 경로를 수집한다.
+
+    파일마다 디스크에 다시 묻는다(NAS 4,552개에서 14초, 2026-12-24 실측) — 요청 응답 전에 부르지 말 것.
+    """
     out: list[tuple[Path, str]] = []
     for node in nodes:
         media_type = node.get("type")

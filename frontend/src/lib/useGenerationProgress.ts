@@ -1,3 +1,4 @@
+import { clearRemoteKtSaving, ktSaveProgress } from "./ktResult";
 import { signalSceneWriter } from "./sceneWriter";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
@@ -220,6 +221,10 @@ export function useGenerationProgress({
           postAssetsUpdated(Array.isArray(m.projects) ? m.projects : [], m.origins);
           return;
         }
+        if (m.type === "kt_result_save") {
+          ktSaveProgress(m);
+          return;
+        }
         if (m.type === "asset_sync_changed") {
           dispatchAppEvent(APP_EVENTS.assetSyncWake);
           return;
@@ -317,6 +322,7 @@ export function useGenerationProgress({
       () => {
         dispatchAppEvent(APP_EVENTS.editHistoryChanged);
         dispatchAppEvent(APP_EVENTS.assetSyncWake);
+        clearRemoteKtSaving();
         reconnectCatchUp = true;
         queueSynced(undefined);
         if (badgePoll) dispatchAppEvent(APP_EVENTS.teamCommentsChanged, { reconnect: true });

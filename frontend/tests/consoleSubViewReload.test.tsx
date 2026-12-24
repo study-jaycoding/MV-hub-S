@@ -86,8 +86,37 @@ it("다시 읽어도 열린 크레딧 창의 기준은 연 순간의 설정 그�
   expect("recurring_anchor" in body).toBe(false);
 });
 
+it("충전일 칸은 처음부터 오늘을 보이지만, 달력에서 오늘을 고르면 충전일을 오늘로 바꾼다", async () => {
+  await render(0); // 다음 충전일은 12월 1일
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === "크레딧")!.click(); });
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>("button.wc-btn")].find((b) => b.textContent?.includes("크레딧"))!.click(); });
+  const day = host.querySelector<HTMLInputElement>("#wc-recurring-day")!;
+  expect(day.value).toBe("2026-11-03");
+  await act(async () => { day.click(); });
+  await act(async () => { document.querySelector<HTMLButtonElement>('.date-pop [aria-label="2026-11-3"]')!.click(); });
+  await act(async () => { host.querySelector<HTMLButtonElement>(".wc-dialog button.pri")!.click(); });
+  await settle();
+  const body = mocks.saveCreditPlan.mock.calls[0][1] as Record<string, unknown>;
+  expect(body.topup_day).toBe(3);
+});
+
 // 23회차(조작 규칙 50, Codex 전수 검토): 저장과 뒤의 다시 읽기를 한 try 로 묶어, 저장은 됐는데 다시 읽기만 실패해도 "저장하지 못했습니다"가
 //  뜨고 창이 열린 채 남았다 — 거기서 다시 저장하면 추가 크레딧이 새 id 로 한 번 더 기록된다(병합 창이 둘 다 살린다).
+it("추가 크레딧 — 응답만 끊긴 뒤 다시 저장해도 같은 id 를 보내 한 건으로 남는다", async () => {
+  await render(0);
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === "크레딧")!.click(); });
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>("button.wc-btn")].find((b) => b.textContent?.includes("크레딧"))!.click(); });
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.wc-dialog [role="radio"]')].find((b) => b.textContent === "추가")!.click(); });
+  const credits = host.querySelector<HTMLInputElement>("#wc-add-credits")!;
+  await act(async () => { setter?.call(credits, "100"); credits.dispatchEvent(new Event("input", { bubbles: true })); });
+  mocks.saveCreditPlan.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  for (let i = 0; i < 2; i++) { await act(async () => { host.querySelector<HTMLButtonElement>(".wc-dialog button.pri")!.click(); }); await settle(); }
+  const ids = mocks.saveCreditPlan.mock.calls.map((call) => (call[1] as { topups: { id: string }[] }).topups[0].id);
+  expect(ids).toHaveLength(2);
+  expect(ids[1]).toBe(ids[0]);
+});
+
 it("추가 크레딧 — 저장은 됐는데 화면 다시 읽기가 실패해도 창은 닫히고 '저장됨'으로 알린다(다시 저장해 두 번 기록되지 않는다)", async () => {
   await render(0);
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -105,4 +134,13 @@ it("추가 크레딧 — 저장은 됐는데 화면 다시 읽기가 실패해�
   expect(host.textContent).toContain("저장됨 · 추가 크레딧");
   expect(host.textContent).toContain("화면을 다시 읽지 못했습니다");
   expect(host.textContent).not.toContain("저장하지 못했습니다");
+});
+
+it.each([[undefined, false], [1, false], [2, true]])("추가 크레딧의 용도는 용도를 아는 서버(버전 %s)에서만 보인다", async (version, shown) => {
+  const topups = [{ id: "t1", day: "2026-11-02", credits: 500, note: "급한 컷", use: { kind: "group", group_id: "g1" } }];
+  mocks.creditPlanSettings.mockResolvedValue({ ...settings(1, ["lee@a.b"]), topups, topup_use_version: version });
+  await render(0);
+  await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === "크레딧")!.click(); });
+  expect(host.textContent).toContain("급한 컷");
+  expect(host.textContent!.includes("그룹 애니 · 급한 컷")).toBe(shown);
 });

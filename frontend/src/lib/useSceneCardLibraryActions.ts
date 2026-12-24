@@ -135,7 +135,7 @@ export function useSceneCardLibraryActions({ cardsRef, selectedRef, genDataRef, 
   // 안정 참조(useCallback)라 HistoryBoardNode 의 memo 를 깨지 않는다.
   const onNodeTag = useCallback((g: Generation) => {
     const card = cardsRef.current.find(
-      (c) => (c.kind === "generation" || c.kind === "comfy") && variantIds(c).includes(g.id),
+      (c) => (c.kind === "generation" || c.kind === "comfy" || c.kind === "kt") && variantIds(c).includes(g.id),
     );
     if (card) {
       setTagEditCardId(card.id);
@@ -149,7 +149,7 @@ export function useSceneCardLibraryActions({ cardsRef, selectedRef, genDataRef, 
       .find(
         (card) =>
           !!card &&
-          card.kind === "generation" &&
+          (card.kind === "generation" || card.kind === "kt") &&
           !!card.genId &&
           !!ownEntry(genDataRef.current, card.genId),
       );

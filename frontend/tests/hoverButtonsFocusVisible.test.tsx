@@ -52,10 +52,15 @@ it("계보 노드: 오버레이의 단추에 초점이 들어오면 오버레이
   expect([opacity(".linb-ov"), pointer(".linb-ov-btn")]).toEqual(["1", "auto"]);
 });
 
-it("코멘트 줄: 답글·수정·삭제에 초점이 들어오면 보인다", () => {
-  act(() => root.render(<><style>{css("assets")}</style>
-    <div className="cmt-item"><div className="cmt-meta"><div className="cmt-acts"><button>답글</button><button>삭제</button></div></div></div></>));
-  expect(opacity(".cmt-acts")).toBe("0");
+it("코멘트 줄: 답글·수정·삭제는 누른 글이거나 초점이 들어왔을 때만 보이고 눌린다", () => {
+  const row = (open: string) => act(() => root.render(<><style>{css("assets")}</style>
+    <div className={"cmt-item" + open}><div className="cmt-acts"><button>답글</button><button>삭제</button></div></div></>));
+  row("");
+  expect([opacity(".cmt-acts"), pointer(".cmt-acts")]).toEqual(["0", "none"]);
   focus(".cmt-acts button:last-child");
-  expect(opacity(".cmt-acts")).toBe("1");
+  expect([opacity(".cmt-acts"), pointer(".cmt-acts")]).toEqual(["1", "auto"]);
+  blur();
+  expect(opacity(".cmt-acts")).toBe("0");
+  row(" is-open");
+  expect([opacity(".cmt-acts"), pointer(".cmt-acts")]).toEqual(["1", "auto"]);
 });

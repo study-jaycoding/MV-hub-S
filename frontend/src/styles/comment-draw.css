@@ -41,10 +41,6 @@
 .cm-mark.past { background: #1287ff; }
 .cm-mark:hover, .cm-mark:focus-visible, .cm-mark:active { transform: scale(1.4); filter: brightness(1.2); z-index: 1; }
 
-/* 닫기 확인(앱 확인창 HostConfirm)은 그림 창(1200) 위에 — 기본 겹(340)이면 그림 창 아래에 깔린다 */
-body:has(.cm-modal) .scene-del-catcher { z-index: 1299; }
-body:has(.cm-modal) .host-exit-confirm { z-index: 1300; }
-
 /* 이미지 번호 줄 — 채운 번호 = 지금 그리는 장(흰 테두리), 빈 번호 = 캡쳐해 둔 장. 마우스를 올린 장에 × */
 .cm-pages { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 14px; overflow: hidden; }
 .cm-pages-label { font-size: 11.5px; font-weight: 700; color: #7d828e; margin-right: 2px; }

@@ -397,6 +397,7 @@ class ResolveSelectionWorkerTests(unittest.TestCase):
 
         resolve = FakeResolve([FakeClip("media-1", "clip.mp4")])
         with (
+            mock.patch.object(resolve_selection_worker.QuickUsage, "step", return_value=None),  # 문을 쥐는 차례는 선택 읽기만 본다
             mock.patch.object(resolve_selection_worker, "_connect_resolve", side_effect=lambda: events.append("connect") or resolve),
             mock.patch.object(resolve_selection_worker, "selected_snapshot", side_effect=lambda *_a, **_k: events.append("read") or (("x",), {"selected_count": 0})),
             mock.patch.object(resolve_selection_worker, "POLL_SECONDS", 0.05),
@@ -453,6 +454,7 @@ class ResolveSelectionWorkerTests(unittest.TestCase):
                 raise StopIteration
 
         with (
+            mock.patch.object(resolve_selection_worker.QuickUsage, "step", return_value=None),  # 문을 쥐는 차례는 선택 읽기만 본다
             mock.patch.object(resolve_selection_worker, "_connect_resolve", return_value=FakeResolve([])),
             mock.patch.object(resolve_selection_worker, "selected_snapshot", return_value=(("x",), {"selected_count": 0})),
             mock.patch.object(resolve_selection_worker.time, "sleep", side_effect=nap),

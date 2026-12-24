@@ -411,7 +411,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         onLayoutError: options.onComfyLayoutError });
     } else {
       if (command.type === "selectCardVariant") input.flushPending();
-      else if (command.type === "synchronizeReferences" || command.type === "removeCardVariants") input.confirmPendingInput();
+      else if (command.type === "synchronizeReferences" || command.type === "addKtResults" || command.type === "removeCardVariants") input.confirmPendingInput();
       const dropTrace = command.type === "addDroppedCards" ? activeNativeDropTrace : undefined;
       if (dropTrace) traceNativeDropSegment(dropTrace, "reducer_begin");
       const edit = applyCanvasEdit(snapshot(), command, generations());
@@ -437,6 +437,10 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         }
       }
       reflect(edit.snapshot);
+      if (command.type === "addKtResults") {
+        const updated = edit.snapshot.cards.find(card => card.id === command.cardId);
+        if (updated) history.propagateGenIdsToHistory(command.cardId, updated);
+      }
       if (command.type === "removeCardVariants") history.pruneGenIdsFromHistory(command.cardId, new Set(command.removedIds)); // 저장보다 먼저 — 저장이 기록을 복제해 보존 슬롯에 예약한다
       if (dropTrace) traceNativeDropSegment(dropTrace, "apply_begin");
       input.applyCards(edit.snapshot.cards, edit.policy === "deferred" ? "deferUser" : edit.policy === "derived" ? "persistDerived" : "persistUser");

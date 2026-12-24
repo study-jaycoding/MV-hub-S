@@ -1,3 +1,4 @@
+import { hubHasFeature, KT_RESULT_FEATURE } from "./hubFeatures";
 import type { SceneCard, SceneEdgeRole } from "./scenes";
 import { comfyBound, comfyInputPorts, comfyPortDelta, comfyTextKeys } from "./sceneEdges";
 
@@ -17,10 +18,10 @@ export function unifiedPorts(card: SceneCard, box: { x: number; y: number; w: nu
   metadata?: Parameters<typeof comfyInputPorts>[1]): UnifiedPort[] {
   const ports: UnifiedPort[] = [], cy = box.y + box.h / 2;
   const input = (dy = 0, role?: SceneEdgeRole, comfyInput?: string) => ports.push({ part: "in", x: box.x - gap * scale, y: cy + dy * scale, role, comfyInput });
-  if (["reference", "text", "set", "model", "list", "input", "render", "comfy", "generation"].includes(card.kind))
+  if ((card.kind === "kt" && hubHasFeature(KT_RESULT_FEATURE) && (card.genId || card.genIds?.length)) || ["reference", "text", "set", "model", "list", "input", "render", "comfy", "generation"].includes(card.kind))
     ports.push({ part: "out", x: box.x + box.w + gap * scale, y: cy });
   if (["text", "list", "view", "render", "output"].includes(card.kind)) input();
-  if (card.kind === "generation") for (const lane of ["model", "ref", "text", "set"] as const) input(laneDelta(lane, card), lane);
+  if (card.kind === "generation" || card.kind === "kt") for (const lane of ["model", "ref", "text", "set"] as const) input(laneDelta(lane, card), lane);
   if (card.kind === "comfy") {
     if (comfyBound(card.comfyCfg)) for (const port of comfyInputPorts(card.comfyCfg, metadata)) input(comfyPortDelta(card, port.key, metadata), port.lane, port.key);
     else {

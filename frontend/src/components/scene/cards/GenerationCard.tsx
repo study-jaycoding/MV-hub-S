@@ -31,6 +31,7 @@ export type HistPass = {
   tagFilter: React.ComponentProps<typeof HistoryBoardNode>["tagFilter"];
   sharedOnly: React.ComponentProps<typeof HistoryBoardNode>["sharedOnly"];
   reviewFilter?: React.ComponentProps<typeof HistoryBoardNode>["reviewFilter"];
+  resolveKeys?: ReadonlySet<string>;
   commentOnly: React.ComponentProps<typeof HistoryBoardNode>["commentOnly"];
   finalOnly: React.ComponentProps<typeof HistoryBoardNode>["finalOnly"];
   hideFailed?: boolean; // 필터 단추 창 Hide failed — 이 카드의 실패 칸만 흐리게(완료 노드 HBN 은 실패가 아니라 넘기지 않는다)
@@ -78,7 +79,7 @@ type GenerationCardView = {
   lastViewed?: boolean; // 이 씬에서 마지막으로 크게 열어본 카드인가
 };
 /** 읽기 형태가 받는 표시값 — 필터·폴더(흐리게)와 정보 창(읽기)뿐, 공유·태그·재생성·코멘트 같은 변경은 없다 */
-export type ReadHistPass = Pick<HistPass, "disabledIds" | "typeFilter" | "colorFilter" | "tagFilter" | "sharedOnly" | "reviewFilter" | "commentOnly" | "finalOnly" | "hideFailed" | "folderSel" | "onInfo">;
+export type ReadHistPass = Pick<HistPass, "disabledIds" | "typeFilter" | "colorFilter" | "tagFilter" | "sharedOnly" | "reviewFilter" | "resolveKeys" | "commentOnly" | "finalOnly" | "hideFailed" | "folderSel" | "onInfo">;
 
 // memo — 받은 값이 그대로면 다시 그리지 않는다(보드는 카드를 끄는 걸음마다 통째로 다시 그려진다 — ReferenceCard 의 주석 참고).
 //  읽기 형태(mode "read") — GPU 보기 모드의 덧판·숨은 측정 칸. 결과 미리보기·정보만(포트·Generate·태그·결과 창 단추 없음).
@@ -164,6 +165,7 @@ function GenerationCardBody({
           tagFilter={hist.tagFilter}
           sharedOnly={hist.sharedOnly}
           reviewFilter={hist.reviewFilter}
+          resolveKeys={hist.resolveKeys}
           commentOnly={hist.commentOnly}
           finalOnly={hist.finalOnly}
           folderSel={hist.folderSel}
@@ -190,6 +192,7 @@ function GenerationCardBody({
           tagFilter={hist.tagFilter}
           sharedOnly={hist.sharedOnly}
           reviewFilter={hist.reviewFilter}
+          resolveKeys={hist.resolveKeys}
           commentOnly={hist.commentOnly}
           finalOnly={hist.finalOnly}
           folderSel={hist.folderSel}
@@ -415,30 +418,36 @@ function GenerationCardEditParts({ card, sel, g, edit }: { card: SceneCard; sel:
         <div className="scene-cardgen-over"><RefOverLine items={refOver} /></div>
       )}
       {g && tagEdit.active && (
-        <div className="scene-tagpop" onMouseDown={(e) => e.stopPropagation()}>
-          <TagEditor
-            tags={g.tags}
-            onChange={(next) => tagEdit.applyCardTags(g, next)}
-            onWorkspaceCommand={
-              tagEdit.applyCardWorkspace
-                ? (operation, workspace) => tagEdit.applyCardWorkspace!(g, operation, workspace)
-                : undefined
-            }
-            currentWorkspaceId={g.workspace_id}
-            currentWorkspaceName={g.workspace_name}
-            global={
-              tagEdit.hasAutoTags
-                ? {
-                    all: tagEdit.autoTagOptions,
-                    assigned: g.auto_tags ?? [],
-                    onChange: (next) => tagEdit.applyCardAutoTags(g, next),
-                  }
-                : null
-            }
-            onClose={tagEdit.close}
-          />
-        </div>
+        <ResultTagEditor g={g} tagEdit={tagEdit} />
       )}
     </>
+  );
+}
+
+export function ResultTagEditor({ g, tagEdit }: { g: Generation; tagEdit: GenerationCardEditProps["tagEdit"] }) {
+  return (
+    <div className="scene-tagpop" onMouseDown={(e) => e.stopPropagation()}>
+      <TagEditor
+        tags={g.tags}
+        onChange={(next) => tagEdit.applyCardTags(g, next)}
+        onWorkspaceCommand={
+          tagEdit.applyCardWorkspace
+            ? (operation, workspace) => tagEdit.applyCardWorkspace!(g, operation, workspace)
+            : undefined
+        }
+        currentWorkspaceId={g.workspace_id}
+        currentWorkspaceName={g.workspace_name}
+        global={
+          tagEdit.hasAutoTags
+            ? {
+                all: tagEdit.autoTagOptions,
+                assigned: g.auto_tags ?? [],
+                onChange: (next) => tagEdit.applyCardAutoTags(g, next),
+              }
+            : null
+        }
+        onClose={tagEdit.close}
+      />
+    </div>
   );
 }

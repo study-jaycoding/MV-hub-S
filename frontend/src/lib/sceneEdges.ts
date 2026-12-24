@@ -1,3 +1,4 @@
+import { hubHasFeature, KT_RESULT_FEATURE, KT_SET_FEATURE } from "./hubFeatures";
 import { comfyNodeBindings } from "./comfyWorkflow";
 // SceneBoard 의 '순수 엣지 기하/그래프 계산'을 컴포넌트에서 추출(렌더마다 인라인으로 돌던 것).
 //  · DOM/이벤트/상태를 건드리지 않는 순수 함수만 모은다 — 측정 크기는 호출자가 넘긴다.
@@ -53,6 +54,15 @@ export function canConnect(
 ): boolean {
   if (from.id === to.id) return false;
   if (from.kind === "page" || to.kind === "page") return false;
+  if (from.kind === "kt") return hubHasFeature(KT_RESULT_FEATURE) && !!(from.genId || from.genIds?.length) && ["kt", "generation", "comfy", "list"].includes(to.kind);
+  if (to.kind === "kt") {
+    if (from.kind === "model" || from.kind === "reference" || from.kind === "text") return true;
+    if (from.kind === "generation") return !!(from.genId || from.genIds?.length);
+    if (from.kind === "set") return hubHasFeature(KT_SET_FEATURE);
+    if (from.kind !== "list" || !cardsById || !edges) return false;
+    const kind = collectListInputs(from.id, cardsById, resolvePortEdges(cardsById, edges)).kind;
+    return kind === "set" ? hubHasFeature(KT_SET_FEATURE) : kind === "reference" || kind === "generation";
+  }
   if (from.kind === "stroke" || to.kind === "stroke" || from.kind === "table" || to.kind === "table") return false;
   if (from.kind === "head" || to.kind === "head" || from.kind === "memo" || to.kind === "memo") return false; // 제목·메모는 연결하지 않는 글이다.
   // Set은 프롬프트를 대체하는 텍스트가 아니라 생성 목적지/태그 메타데이터다.
@@ -224,7 +234,7 @@ export function listGenItems(li: ListInputs, cardsById: Map<string, SceneCard>, 
   return sources.flatMap(id => {
     const card = cardsById.get(id);
     if (!card) return [];
-    if (card.kind !== "generation" && card.kind !== "comfy") return [card];
+    if (card.kind !== "generation" && card.kind !== "comfy" && card.kind !== "kt") return [card];
     if (card.kind === "comfy" && useComfyOutput?.(card)) return [card];
     // 아직 결과가 없는 카드는 Comfy가 빈 입력을 감지하도록 자리를 남긴다.
     if (!card.genId && !card.genIds?.some(Boolean)) return [card];
@@ -359,7 +369,7 @@ export function refLaneOrderIndex(
           // 섞인 리스트의 생성물 항목은 그 결과물(source_gen_id)로 찾는다 — 그 카드의 refs 는 그 카드의 입력이다
           if (item) idx = Math.min(idx, item.kind === "reference" ? minKeyIdx(item.refs) : minGenIdx(item));
         }
-    } else if (src.kind === "generation") {
+    } else if (src.kind === "generation" || src.kind === "kt") {
       idx = minGenIdx(src);
     }
     if (Number.isFinite(idx)) out.set(e.id, idx);
@@ -1007,7 +1017,7 @@ function collectListInputsIndexed(
 
   type SourceKind = "generation" | "text" | "reference" | "set" | "other";
   const sourceKindOf = (c: SceneCard): SourceKind => {
-    if (c.kind === "generation" || c.kind === "render") return "generation";
+    if (c.kind === "generation" || c.kind === "kt" || c.kind === "render") return "generation";
     if (c.kind === "text") return "text";
     if (c.kind === "set") return "set";
     if (c.kind === "reference") return "reference";
@@ -1035,7 +1045,7 @@ function collectListInputsIndexed(
 
   // generation kind: 중첩 list/render 를 그 안 생성물 id 로 펼친다(순서보존·중복제거).
   const generationIdsFrom = (c: SceneCard): string[] => {
-    if (c.kind === "generation") return [c.id];
+    if (c.kind === "generation" || c.kind === "kt") return [c.id];
     if (listComfyKindOf(c) === "generation") return [c.id]; // comfy 는 id 로(소비처가 특수처리)
     if (c.kind === "render") return collectRenderGenCardIds(c.id, cardsById, edges);
     if (c.kind === "list") {
@@ -1668,6 +1678,8 @@ function resolveEdgeRoleWithContext(
     const port = comfyInputPorts(target.comfyCfg).find(item => item.key === edge.comfyInput);
     if (port) return port.lane;
   }
+  // KT 의 칸은 늘 소스 종류로 정한다 — 저장된 role 이 달라도 입력 계산(lib/sceneKt)과 같은 점에 꽂히게.
+  if (target?.kind === "kt") return from?.kind === "model" || from?.kind === "text" ? from.kind : "ref";
   if (edge.role) return edge.role;
   const to = cardsById.get(edge.to);
   // 소스 종류를 먼저 본다 — 텍스트→리스트여도 '텍스트'(보라)로. 모델/텍스트/레퍼런스는 소스색 우선.
@@ -1696,7 +1708,7 @@ function resolveEdgeRoleWithContext(
     if (dk.media || dk.text) return dk.media ? "ref" : "text";
     return comfyOutputMedia(from).length > 0 ? "ref" : "text";
   }
-  if (from?.kind === "reference") return "ref";
+  if (from?.kind === "reference" || (from?.kind === "kt" && to?.kind !== "list")) return "ref";
   // render(완료 렌더물) → 생성/컨피 카드 = 레퍼런스(파랑). render 는 미디어만 담으므로 그 외 대상은 폴백.
   if (from?.kind === "render" && (to?.kind === "generation" || to?.kind === "comfy")) return "ref";
   // 리스트의 출력색은 그 리스트가 모은 종류를 따른다(edges 필요): 텍스트리스트=텍스트(보라), 레퍼런스리스트=레퍼런스(파랑).
@@ -1839,7 +1851,7 @@ export function buildEdgeGeometry(input: EdgeGeometryInput, previous?: EdgeGeome
     if (old && old.from === e.from && old.to === e.to && samePlace(e.from) && samePlace(e.to)) { edges.push(old); continue; }
     const role = edgeRoles.get(e.id) || "ref";
     const lane: EdgeLane = role === "model" ? "model" : role === "text" ? "text" : role === "set" ? "set" : "ref";
-    const laned = b.kind === "generation" || b.kind === "comfy";
+    const laned = b.kind === "generation" || b.kind === "comfy" || b.kind === "kt";
     const as = cardSize(a), bs = cardSize(b);
     const { x: x1, y: y1 } = transform(a, { x: Math.round(a.x + as.w + portGap), y: Math.round(a.y + as.h / 2) });
     const bound = b.kind === "comfy" && comfyBound(b.comfyCfg);

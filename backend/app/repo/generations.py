@@ -321,7 +321,7 @@ def list_stuck_synced_active(
             for r in conn.execute(
                 "SELECT g.id, g.job_id FROM generation g "
                 "WHERE g.origin='synced' AND g.status IN ('pending','running') "
-                "AND g.job_id IS NOT NULL AND g.job_id<>'' AND g.deleted_at IS NULL "
+                "AND g.job_id IS NOT NULL AND g.job_id<>'' AND COALESCE(g.generator,'') <>'kt' AND g.deleted_at IS NULL "
                 "AND g.sort_ts IS NOT NULL AND g.sort_ts < ? "
                 "AND NOT EXISTS (SELECT 1 FROM gen_request r WHERE r.gen_id=g.id)"
                 + creator_scope,
@@ -875,7 +875,7 @@ def gens_with_job_id(account_uid: Optional[str] = None) -> list[tuple[str, str]]
     """job_id 를 가진 generation [(id, job_id)] — 힉스필드 존재 검증 대상.
     account_uid 지정(AUTH on)이면 내 것만 — 공유 DB 에서 남의 잡을 (다른 신원의) 하우스 CLI 로
     조회·오판해 휴지통 보내는 사고를 막는다. None(단독)이면 전체(기존 동작)."""
-    where = "job_id IS NOT NULL AND job_id<>'' AND deleted_at IS NULL"
+    where = "job_id IS NOT NULL AND job_id<>'' AND deleted_at IS NULL AND COALESCE(generator,'') <>'kt'"
     args: list[Any] = []
     if account_uid is not None:
         where += " AND creator_uid=?"
@@ -902,7 +902,7 @@ def get_generation_identities_batch(
             batch = ids[offset:offset + 900]
             placeholders = ",".join("?" * len(batch))
             rows = conn.execute(
-                f"SELECT id, creator_uid, job_id FROM generation WHERE id IN ({placeholders})",
+                f"SELECT id, creator_uid, job_id FROM generation WHERE id IN ({placeholders}) AND COALESCE(generator,'') <>'kt'",
                 batch,
             ).fetchall()
             out.update(
@@ -922,7 +922,7 @@ def set_hf_missing_batch(items: list[tuple[str, bool]]) -> int:
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.executemany(
-            "UPDATE generation SET hf_missing=? WHERE id=?",
+            "UPDATE generation SET hf_missing=? WHERE id=? AND COALESCE(generator,'') <>'kt'",
             [(1 if missing else 0, gen_id) for gen_id, missing in final_by_id.items()],
         )
     return len(final_by_id)
@@ -942,7 +942,7 @@ def reconcile_duplicates() -> int:
             for r in conn.execute(
                 "SELECT COALESCE(a.source_url, a.file_path) AS url_key "
                 "FROM generation g JOIN asset a ON a.generation_id=g.id "
-                "WHERE COALESCE(a.source_url, a.file_path) LIKE 'http%' "
+                "WHERE COALESCE(g.generator,'') <>'kt' AND COALESCE(a.source_url, a.file_path) LIKE 'http%' "
                 "GROUP BY COALESCE(a.source_url, a.file_path) HAVING COUNT(DISTINCT g.id) > 1"
             ).fetchall()
         ]
@@ -962,7 +962,7 @@ def _reconcile_duplicate_group_locked(conn, url_key: str) -> int:
     rows = conn.execute(
         "SELECT DISTINCT g.id, g.job_id, g.origin FROM generation g "
         "JOIN asset a ON a.generation_id=g.id "
-        "WHERE COALESCE(a.source_url, a.file_path)=?",
+        "WHERE COALESCE(g.generator,'') <>'kt' AND COALESCE(a.source_url, a.file_path)=?",
         (url_key,),
     ).fetchall()
     if len(rows) < 2:
@@ -1286,7 +1286,7 @@ def list_video_assets_with_input_thumbnail() -> list[dict[str, Any]]:
             "g.job_id, g.params "
             "FROM asset a JOIN generation g ON g.id=a.generation_id "
             "WHERE a.type='video' AND g.deleted_at IS NULL "
-            "AND g.job_id IS NOT NULL AND g.job_id<>'' "
+            "AND g.job_id IS NOT NULL AND g.job_id<>'' AND COALESCE(g.generator,'') <>'kt' "
             "AND a.thumbnail_path IS NOT NULL AND a.thumbnail_path<>'' "
             "ORDER BY g.sort_ts DESC, a.rowid"
         ).fetchall()
@@ -1327,3 +1327,64 @@ def set_asset_thumbnail_if_current(
             (new_thumbnail, asset_id, expected),
         )
         return cur.rowcount == 1
+
+
+# AUTH off에서 처음 신원을 배우기 전 등록된 개인 결과도 같은 계정의 것이다.
+KT_OWNER = "(g.creator_uid=? OR (? AND g.creator_uid IS NULL AND NOT EXISTS " \
+           "(SELECT 1 FROM share s WHERE s.generation_id=g.id)))"
+
+
+def registered_kt_results(conn, uid, owner):
+    """열쇠별 (생성물 ID, 담기 상태). 삭제된 결과도 열쇠는 남고 ID만 NULL이다."""
+    from .. import config
+
+    return {key.removeprefix("kt_result:"): (gid, state) for key, gid, state in conn.execute(
+        "SELECT s.key, g.id, json_extract(s.value,'$.assignment') FROM app_setting s LEFT JOIN generation g "
+        "ON g.id=json_extract(s.value,'$.id') AND g.generator='kt' AND g.deleted_at IS NULL AND "
+        + KT_OWNER + " WHERE s.key GLOB 'kt_result:*' AND json_valid(s.value) AND json_extract(s.value,'$.owner')=?",
+        (uid, not config.AUTH_ENABLED, owner))}
+
+
+def register_kt_results(context, uid, attempt, keys, prefix, owner):
+    """등록표는 휴지통을 비운 뒤에도 남겨 같은 버전을 되살리지 않는다."""
+    from .. import config
+    from ..config import DEFAULT_WORKER_ID
+    from .asset_sync import storage_id
+
+    ids, created, assignments = [], False, []
+    with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if storage_id(conn) != context["database"]:
+            return [], False, []
+        for key in keys:
+            marker = "kt_result:" + key
+            prior = conn.execute("SELECT value FROM app_setting WHERE key=?", (marker,)).fetchone()
+            if prior:
+                link = json.loads(prior[0])
+                gid = link["id"]
+                if conn.execute("SELECT 1 FROM generation g WHERE g.id=? AND g.generator='kt' AND g.deleted_at IS NULL AND " + KT_OWNER,
+                                (gid, uid, not config.AUTH_ENABLED)).fetchone():
+                    ids.append(gid)
+                    if link["attempt"] == attempt and link.get("assignment"):
+                        assignments.append((marker, gid, link["assignment"]))
+                continue
+            created = True
+            gid = new_id()
+            conn.execute(
+                "INSERT INTO generation(id,worker_id,prompt,display_prompt,model,params,status,sort_ts,creator_uid,"
+                "origin,generator,workspace_scope,workspace_id,workspace_name) "
+                "VALUES(?,?,?,?,?,?,'done',?,?,'local','kt',?,?,?)",
+                (gid, DEFAULT_WORKER_ID, context["prompt"], context["prompt"], "kt:" + context["model"],
+                 json.dumps(context["params"]), time.time(), uid, *workspace_columns(context["workspace"])))
+            conn.execute("INSERT INTO asset(id,generation_id,type,file_path) VALUES(?,?,?,?)",
+                         (new_id(), gid, context["kind"], prefix + key))
+            link = {"id": gid, "attempt": attempt, "owner": owner}
+            destination = context.get("destination")
+            if destination:
+                tags._set_tags(conn, gid, destination["tags"])
+                if destination["project_id"]:
+                    link["assignment"] = "pending"
+                    assignments.append((marker, gid, "pending"))
+            conn.execute("INSERT INTO app_setting(key,value) VALUES(?,?)", (marker, json.dumps(link)))
+            ids.append(gid)
+    return ids, created, assignments

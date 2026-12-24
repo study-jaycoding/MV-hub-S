@@ -190,7 +190,7 @@ function PanelContent({ panel }: { panel: ReturnType<typeof useResolvePanel> }) 
   const precacheList = useMemo(() => {
     if (!episode) return [];
     const byCut = new Map<string, Generation[]>();
-    for (const gen of list.gens) if (gen.folder_path && (!pass || pass(gen))) byCut.set(gen.folder_path, [...byCut.get(gen.folder_path) || [], gen]);
+    for (const gen of list.gens) if (gen.folder_path && !gen.assets?.some(asset => asset.file_path.startsWith("/api/app-windows/kt-results/")) && (!pass || pass(gen))) byCut.set(gen.folder_path, [...byCut.get(gen.folder_path) || [], gen]);
     return cutPaths.map((path): PrecacheCut => {
       const gens = [...byCut.get(path) || []].sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")) || a.id.localeCompare(b.id));
       return [path, gens.slice(0, 200).map(gen => gen.id), gens.length > 200];

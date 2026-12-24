@@ -1,3 +1,4 @@
+import { HostConfirm } from "../common/HostConfirm";
 import type { Account } from "../../types";
 import { AdminPageHead, AdminPerson } from "./AdminParts";
 
@@ -111,25 +112,15 @@ export function ApprovalTab({
       </table>
 
       {confirm && (
-        <div className="admin-confirm-backdrop" onMouseDown={() => setConfirm(null)}>
-          <div className="admin-confirm" onMouseDown={(e) => e.stopPropagation()}>
-            <p className="admin-confirm-q">
+        <HostConfirm label="계정 관리" title="계정 관리" danger={false}
+          confirmLabel={confirm.kind === "reset" ? "초기화" : confirm.kind === "hide" ? "숨기기" : "숨김 해제"}
+          onConfirm={runConfirm} onCancel={() => setConfirm(null)}>
               {confirm.kind === "reset"
                 ? `${confirm.name} 비밀번호를 111111 로 정말 초기화하시겠습니까?`
                 : confirm.kind === "hide"
                   ? `${confirm.name} 계정을 정말 숨기시겠습니까?`
                   : `${confirm.name} 숨김을 해제하시겠습니까?`}
-            </p>
-            <div className="admin-confirm-actions">
-              <button className="admin-confirm-yes" onClick={runConfirm}>
-                예
-              </button>
-              <button className="admin-confirm-no" onClick={() => setConfirm(null)}>
-                아니오
-              </button>
-            </div>
-          </div>
-        </div>
+        </HostConfirm>
       )}
     </section>
   );

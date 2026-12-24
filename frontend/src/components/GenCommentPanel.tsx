@@ -1,3 +1,5 @@
+import { useScopedConfirm } from "../lib/useScopedConfirm";
+import { askNotice } from "../lib/askConfirm";
 // 생성본 코멘트 스레드 패널.
 // 저장/수정/삭제 API 는 생성본 전용으로 유지하고, 패널 UI 는 에셋 코멘트와 공통 컴포넌트를 사용한다.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -275,15 +277,16 @@ export function GenCommentPanel({
         return true;
       },
       (e) => {
-        alert(String(e));
+        void askNotice(String(e));
         return false;
       },
     );
   };
 
-  const delComment = (id: string) => {
-    if (!window.confirm("이 코멘트를 삭제할까요?")) return;
-    api.deleteGenComment(id).then(() => refresh()).then(onChanged).catch((e) => alert(String(e)));
+  const ask = useScopedConfirm(genId); // comments 는 동기화마다 새 배열이라 넣지 않는다 — 지울 글은 번호로 정해져 있다
+  const delComment = async (id: string) => {
+    if (!await ask("이 코멘트를 삭제할까요?", { confirmLabel: "삭제", danger: true })) return;
+    api.deleteGenComment(id).then(() => refresh()).then(onChanged).catch((e) => void askNotice(String(e)));
   };
 
   return (

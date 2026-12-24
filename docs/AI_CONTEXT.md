@@ -1,5 +1,5 @@
 ---
-updated: 2026-11-05
+updated: 2026-12-23
 status: active
 ---
 
@@ -106,7 +106,7 @@ CLI**로 생성한다. 생성 결과는 **내 로컬 DB 가 정답**이고(`rout
 - **가입 흐름**: 자동 등록(pending) → 관리자 승인(approved). **첫 계정 = 부트스트랩 관리자**(admin+product_manager, 즉시 approved).
 - **본인 작업 분리**(UI 탭 이름은 **워크스페이스** — 2026-10-14 전에는 '작업 공간'): `GET /api/generations?tab=my` 는 라우터가 `request.state.account.creator_uid` 를 주입 → 그 계정 생성물만. 비로그인(토큰 없음)이면 전체(단독/개발). `tab=team` 은 공유된 것.
 - **멤버 목록**: `list_members()` 는 **계정 우선**(생성물 0이어도 멤버·프로젝트 후보로 노출) + 계정 없는 외부 creator(가져온 작업 작성자)도 포함. → 관리자 창의 승인·전역 역할 화면과 프로젝트 탭의 배정이 신규 계정을 바로 본다.
-- **RBAC**(`rbac.py`, `deps.py`): 전역 역할(admin/product_manager/production_director/member, CSV 복수) + 프로젝트 역할(project_manager/supervisor/creator). 게이트는 `CONTENT_HUB_AUTH=1` 일 때만 강제. `require_global_cap`/`require_project_role` 등.
+- **RBAC**(`rbac.py`, `deps.py`): 전역 역할(admin/product_manager/production_director/member, CSV 복수) + 프로젝트 역할(project_manager/supervisor/creator). 게이트는 `CONTENT_HUB_AUTH=1` 일 때만 강제. `require_global_cap`/`require_project_role` 등. 검수(최종·보류·남의 공유 내리기·편집 저장) = `rbac.REVIEW_ROLES`(PM·Supervisor), 참가자·작업 관리는 전역 역할만.
 - 표시이름: 로그인 시 `account.name` 우선(전역 provider.name 아님) — [AccountMenu].
 
 ---
@@ -380,6 +380,11 @@ SQLite 스키마(`backend/schema.sql` + `db.py` 마이그레이션). 주요 엔�
     중첩 컷·담당자 내용이 같으면 이전 배열을 유지한다. 사이드바 생성물 변경 알림은 카운터 state를
     먼저 올리지 않고 최신 조회 함수를 직접 실행하며, 폴더 카운트·팀 신규 목록도 실제 값이 달라질 때만
     state를 교체한다. 탭·핀·활성 프로젝트가 바뀐 뒤 도착한 이전 응답은 요청 번호로 폐기한다.
+    `GET /api/manage/tasks`와 `GET /api/manage/tasks-batch`는 요청 계정이 확인되면 각 작업과
+    `cuts` 원소에 정수 `comment_unread`를 싣는다. 생성물 코멘트 배지와 같은 알림·확인 판정으로
+    공개 코멘트를 한 번에 집계한다. 기존 공개 `comment_count`의 범위는 그대로다. 계정을 모르는
+    응답과 옛 서버 응답에서는 새 필드가 빠진다. 위임 요청은 팀 서버가 토큰으로 확인한 계정을
+    쓰며 조회 캐시와 ETag도 그 계정에 묶인다. 확인 직후에는 기존 `synced` 신호로 다시 읽는다.
 32. **남은 갱신 소비자의 동일 응답 경계** — 통합 관리 대시보드의 요약·작업·멤버 Map·팀 통계·추이,
     완료 탭의 프로젝트·저장 상태, 보이는 히스토리 그래프, 상단 계정 메뉴의 30초 동기화 상태는 API
     내용이 같으면 기존 state 참조를 유지한다. Map은 API JSON 레코드를 조회용으로 변환한 경우에만

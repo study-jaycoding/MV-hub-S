@@ -1,5 +1,5 @@
 ---
-updated: 2026-10-14
+updated: 2026-12-23
 status: active
 ---
 
@@ -218,7 +218,7 @@ converged 이후 다른 세션의 서버 변경은 이 원장의 책임 밖(서�
   미공유·휴지통·미완료·최종에 보류 지정은 거절한다. 최종 지정은 같은 트랜잭션에서
   보류 해제+최종 지정, 공유 해제는 보류도 제거한다. 공유 재발행 번들은 검토 상태를 덮지 않는다.
 - `POST /api/generations/{id}/hold`, `/unhold`. 검수 권한은 기존 최종 지정과 같다:
-  프로젝트 supervisor/global admin, 프로젝트 미배정은 본인/admin. 기존 공유 해제 접근도 보존한다.
+  프로젝트 검수 역할(PM·supervisor)/global admin, 프로젝트 미배정은 본인/admin. 기존 공유 해제 접근도 보존한다.
 - 기존 계정 쌍 고정·대상 잠금·write-ahead·CAS 미러 재사용. 원장에 nullable
   `desired_held`/`base_held`를 추가하고 과거 NULL은 이 축을 변경/판정하지 않는다는 뜻이다.
   관측값에 `is_held`가 없으면 False로 추측하지 않는다. 미러 None은 기존 보존하되
@@ -265,7 +265,7 @@ converged 이후 다른 세션의 서버 변경은 이 원장의 책임 밖(서�
   `base_held`는 확인한 값만 채우고 미확인은 NULL로 둔다. 종결 판정은 의도에 명시한 축만 비교하며,
   보류 축을 주장했는데 서버 필드가 없으면 성공 종결하지 않고 업데이트 필요 오류로 처리한다.
 - 사용자가 후속 요청에서 **보류 카드도 직접 공유 해제 가능**으로 확정했다.
-  기존 본인/admin 또는 프로젝트 supervisor 공유 해제 권한을 유지한다. 해제 시 held도 0이며
+  기존 본인/admin 또는 프로젝트 검수 역할(PM·supervisor)의 공유 해제 권한을 유지한다. 해제 시 held도 0이며
   다시 공유하면 일반 공유다. 보류→공유(공개 유지)는 기존 검수 권한을 요구한다.
 - 목록 필터는 응답 헤더 `X-MVHub-Review-Filter: shared|held`로 적용 여부를 확인한다(빈 배열 포함).
   프록시는 각 페이지에서 헤더를 확인하고 없거나 다르면 409 업데이트 안내. 프런트도 확인한다.
@@ -284,7 +284,9 @@ converged 이후 다른 세션의 서버 변경은 이 원장의 책임 밖(서�
   이미 최종이 아니면 409로 재확인을 요청한다. 이 판정은 서버 트랜잭션에만 두며 허브 미러는
   원장 base 기록용으로만 읽는다. 드리프트(final인데 share 없음)의 경우 unshared는 삭제 0행을
   허용하고 shared/held는 기존 최종 지정처럼 share를 INSERT ON CONFLICT DO NOTHING으로 보강한다.
-- 최종을 나가는 세 전환은 모두 기존 supervisor/global admin(미배정은 본인/admin) 권한이다.
+- 공유 전인 것의 최종 지정은 발행보다 먼저 `my-finalize-roles` 로 권한을 확인하고, 발행 명령의 `final_project` 로 서버가 병합 뒤
+  프로젝트와 최종 권한을 공유와 같은 거래에서 다시 본다(2026-12-23). 아니면 공유도 되돌린다.
+- 최종을 나가는 세 전환은 모두 검수 역할(PM·supervisor)/global admin(미배정은 본인/admin) 권한이다.
   원장은 `final_review` operation에 목표 shared/final/held를 명시하며 별도 schema는 없다.
   프록시는 서버 응답 세 boolean 축 확인 후 CAS 미러, 필드 누락/통신 실패는 원장 관측 수렴.
   라우트 부재 404만 업데이트 안내하며 구서버에 2단계 전환으로 대체하지 않는다.

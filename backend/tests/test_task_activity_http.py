@@ -2,6 +2,9 @@
 
 import json
 import unittest
+from contextlib import nullcontext
+from email.message import Message
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException, Request
@@ -60,6 +63,25 @@ class TaskActivityHttpTests(unittest.TestCase):
         batch.assert_called_once_with(["p"], include_archived=False, workspace_id="w", **access)
         projects.assert_called_once_with("w", include_historical=False, **access)
         self.assertEqual(json.loads(result.body), {"p": []})
+
+    def test_single_project_comment_counts_are_not_cached_by_the_browser(self):
+        req = request()
+        req.state.account = {"creator_uid": "u1"}
+        response = Response()
+        access = self.access()
+        with (
+            patch.object(manage, "_require_project_read"),
+            patch.object(manage, "_task_activity_access", return_value=access),
+            patch.object(manage, "_refresh_isolated_telemetry"),
+            patch.object(manage, "_visible_tasks", side_effect=lambda _req, rows: rows),
+            patch.object(manage.repo_manage, "list_tasks", return_value=[{"comment_unread": 2}]) as single,
+        ):
+            result = manage.list_tasks("p", req, response=response)
+        single.assert_called_once_with(
+            "p", include_archived=False, workspace_id=None, **access, comment_viewer_uid="u1",
+        )
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        self.assertEqual(result, [{"comment_unread": 2}])
 
     def test_local_mode_preserves_content_without_guessing_identity(self):
         with (
@@ -125,6 +147,56 @@ class TaskActivityHttpTests(unittest.TestCase):
 
 
 class TaskActivityProxyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_task_comment_unread_uses_the_delegated_account_and_its_etag(self):
+        activity = {"include_activity": False, "activity_viewer": None,
+                    "activity_read_all": False, "preview_owner": None}
+        sessions = {"Bearer fixture-one": "u1", "Bearer fixture-two": "u2"}
+        unread = {"u1": 2, "u2": 0}
+
+        def team_response(outgoing, timeout):
+            headers = [(key.lower().encode(), value.encode()) for key, value in outgoing.header_items()]
+            incoming = request(headers)
+            incoming.state.account = {"creator_uid": sessions[outgoing.get_header("Authorization")]}
+            result = manage.list_tasks_batch(incoming, ["p"])
+            response_headers = Message()
+            for key, value in result.headers.items():
+                response_headers[key] = value
+            return nullcontext(SimpleNamespace(status=result.status_code, headers=response_headers, read=lambda: result.body))
+
+        async def fetch(etag=None):
+            headers = [(b"authorization", b"Bearer ignored-browser-header")]
+            if etag:
+                headers.append((b"if-none-match", etag.encode()))
+            req = Request({"type": "http", "method": "GET", "scheme": "http", "path": "/api/manage/tasks-batch",
+                           "query_string": b"project_id=p", "headers": headers},
+                          receive=AsyncMock(return_value={"type": "http.request", "body": b"", "more_body": False}))
+            return await manage._proxy.data_proxy_middleware(req, local)
+
+        local = AsyncMock()
+        with (
+            patch.object(manage._proxy, "proxying", return_value=True),
+            patch.object(manage._proxy, "_connection_pair", side_effect=[
+                ("http://team.invalid", "fixture-one"), ("http://team.invalid", "fixture-two"),
+            ]),
+            patch.object(manage._proxy, "_open", side_effect=team_response),
+            patch.object(manage, "_task_activity_access", return_value=activity),
+            patch.object(manage, "_require_workspace_read"),
+            patch.object(manage, "_require_project_read"),
+            patch.object(manage, "_refresh_isolated_telemetry"),
+            patch.object(manage, "_visible_tasks", side_effect=lambda _req, rows: rows),
+            patch.object(manage.repo_manage_tasks, "_task_cache_stamp", return_value=("comment-stable",)),
+            patch.object(manage.repo_manage, "list_tasks_batch", side_effect=lambda *_, comment_viewer_uid, **_kw: {
+                "p": [{"id": "t", "comment_unread": unread[comment_viewer_uid]}],
+            }),
+        ):
+            first = await fetch()
+            second = await fetch(first.headers["etag"])
+
+        local.assert_not_awaited()
+        self.assertNotEqual(second.headers["etag"], first.headers["etag"])
+        self.assertEqual(json.loads(first.body)["p"][0]["comment_unread"], 2)
+        self.assertEqual(json.loads(second.body)["p"][0]["comment_unread"], 0)
+
     async def test_team_failure_never_falls_back_to_local_private_content(self):
         for path in ("/api/manage/tasks", "/api/manage/tasks-batch", "/api/manage/task-projects"):
             req = Request({"type": "http", "method": "GET", "scheme": "http", "path": path,

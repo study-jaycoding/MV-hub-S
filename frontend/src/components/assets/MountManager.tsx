@@ -1,3 +1,5 @@
+import { useScopedConfirm } from "../../lib/useScopedConfirm";
+import { askNotice } from "../../lib/askConfirm";
 // 외부 폴더 등록(마운트) 관리 — Assets 좌상단 타이틀 클릭으로 열리는 플로팅 창.
 //  · 폴더 탭: 등록할 폴더 경로 + 이름 → 등록하면 아래 목록에 추가
 //  · 깨진 소스 탭: 평소 안 쓰는 정리 작업이라 등록과 나눈다(Jay 2026-11-02 C안)
@@ -158,7 +160,7 @@ export function MountManager({
     try {
       const r = await api.relinkBrokenSources();
       latestRef.current.onChanged();
-      window.alert(
+      await askNotice(
         r.relinked > 0
           ? `다시 연결 완료: 깨진 소스 ${r.relinked}개를 찾아 이었습니다.`
           : "다시 연결할 소스가 없습니다(모두 정상이거나 원본을 못 찾음).",
@@ -170,10 +172,11 @@ export function MountManager({
     }
   };
 
+  const ask = useScopedConfirm(viewKey, tab, mounts, restoreId, loaded, restoreInvalid, pruning, relinking);
   const prune = async () => {
     if (
-      !window.confirm(
-        "원본 파일을 못 찾는 소스의 지정을 해제합니다. 파일이 있는 소스는 그대로 둡니다. 진행할까요?",
+      !await ask(
+        "원본 파일을 못 찾는 소스의 지정을 해제합니다. 파일이 있는 소스는 그대로 둡니다. 진행할까요?", { confirmLabel: "정리", danger: true },
       )
     )
       return;
@@ -183,7 +186,7 @@ export function MountManager({
       const r = await api.pruneBrokenSources();
       latestRef.current.onChanged();
       const relinkedMsg = r.relinked > 0 ? ` (재연결 ${r.relinked}개는 유지)` : "";
-      window.alert(`정리 완료: 깨진 소스 ${r.pruned}개의 지정을 해제했습니다.${relinkedMsg}`);
+      await askNotice(`정리 완료: 깨진 소스 ${r.pruned}개의 지정을 해제했습니다.${relinkedMsg}`);
     } catch (e) {
       setErr(String(e).replace(/^Error:\s*/, ""));
     } finally {
@@ -193,7 +196,7 @@ export function MountManager({
 
   const remove = async (mount: AssetMount) => {
     if (!loaded || restoreInvalid) return;
-    if (!window.confirm(`"${mount.name}" 등록을 해제할까요?\n${mount.path}\n원본 폴더는 그대로입니다.`)) return;
+    if (!await ask(`"${mount.name}" 등록을 해제할까요?\n${mount.path}\n원본 폴더는 그대로입니다.`, { confirmLabel: "등록 해제" })) return;
     setErr(""); // 다시 해서 되면 앞서 실패한 글이 남지 않게(60회차 — 정리·다시 잇기와 같게)
     const view = viewKey;
     try {

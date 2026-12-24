@@ -49,12 +49,15 @@ _REQUEST_UPSERT_SQL = (
 )
 
 
+_SAVED = "NOT EXISTS(SELECT 1 FROM asset a WHERE a.generation_id=g.id AND a.file_path LIKE '/api/app-windows/kt-results/%')"
+
+
 def request_media_preservation(gen_id: str, reason: str, *, force: bool = False) -> bool:
     """보존 작업을 멱등 등록한다. force는 완료/실패 작업도 다시 pending으로 돌린다."""
     if reason not in _REASONS:
         raise ValueError(f"unsupported media preservation reason: {reason}")
     with get_connection() as conn:
-        if not conn.execute("SELECT 1 FROM generation WHERE id=?", (gen_id,)).fetchone():
+        if not conn.execute(f"SELECT 1 FROM generation g WHERE id=? AND {_SAVED}", (gen_id,)).fetchone():
             return False
         conn.execute(
             _REQUEST_UPSERT_SQL,
@@ -78,7 +81,7 @@ def request_media_preservation_for_all_done(reason: str = "admin") -> int:
         ids = [
             row[0]
             for row in conn.execute(
-                "SELECT id FROM generation WHERE status='done' ORDER BY created_at DESC"
+                f"SELECT id FROM generation g WHERE status='done' AND {_SAVED} ORDER BY created_at DESC"
             ).fetchall()
         ]
         conn.executemany(
@@ -99,7 +102,7 @@ def backfill_required_media_preservations() -> int:
             "INSERT OR IGNORE INTO media_preservation(generation_id,reason,status) "
             "SELECT g.id, CASE WHEN g.is_final=1 THEN 'final' ELSE 'shared' END, 'pending' "
             "FROM generation g "
-            "WHERE g.status='done' AND g.deleted_at IS NULL "
+            f"WHERE g.status='done' AND g.deleted_at IS NULL AND {_SAVED} "
             "AND (g.is_final=1 OR EXISTS(SELECT 1 FROM share s WHERE s.generation_id=g.id))"
         )
         inserted = max(cur.rowcount, 0)

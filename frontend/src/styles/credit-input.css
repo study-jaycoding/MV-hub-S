@@ -1,0 +1,40 @@
+/* 크레딧 입력칸 — 늘 테두리 있는 상자 + 옆에 뜨는 숫자 패드(CreditInput·useCreditGrid, Jay 2026-12-23).
+   놓이는 자리마다 있는 input 규칙(표·창)보다 앞서도록 클래스를 겹쳐 적는다. */
+.credit-input.credit-input.credit-input, .credit-cell.credit-cell.credit-cell input {
+  width: 100%; min-width: 0; height: 32px; min-height: 0; margin: 0; padding: 0 10px; border: 1px solid #4a4e53; border-radius: 6px; box-sizing: border-box;
+  background: #0d0e0f; color: #fff; font: inherit; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; opacity: 1;
+}
+.credit-input.credit-input.credit-input::placeholder, .credit-cell.credit-cell.credit-cell input::placeholder { color: #777d84; font-size: 13px; font-weight: 400; opacity: 1; }
+/* :where = 고른 칸·바뀐 칸의 테두리 색을 올려 둔 마우스가 덮지 않게 */
+.credit-input.credit-input.credit-input:where(:hover:not(:disabled)), .credit-cell.credit-cell.credit-cell input:where(:hover:not(:disabled)) { border-color: #7b8187; }
+.credit-input.credit-input.credit-input:focus, .credit-cell.credit-cell.credit-cell.edit input { border-color: var(--accent); outline: 0; box-shadow: 0 0 0 2px rgba(var(--accent-rgb),.33); }
+.credit-cell.credit-cell.credit-cell input:focus { border-color: var(--accent); outline: 0; }
+.credit-input.credit-input.credit-input:disabled, .credit-cell.credit-cell.credit-cell input:disabled { border-color: #2d3033; color: #aeb3bd; cursor: default; }
+.credit-cell { position: relative; display: block; flex: 1; min-width: 96px; margin: 3px 0; }
+.credit-cell.credit-cell.credit-cell.new input { border-color: #f0c04a; background: #2a230f; }
+.credit-cell.credit-cell.credit-cell.sel input { border-color: var(--accent); background: #27300f; }
+.credit-cell.credit-cell.credit-cell.failed input { border-color: #f06a5a; background: #2b1412; }
+.credit-cell-before { position: absolute; top: 0; left: 8px; line-height: 32px; color: #cda94f; font-size: 11px; white-space: nowrap; pointer-events: none; }
+.credit-row.credit-row { overflow: visible; gap: 6px; min-height: 0; border: 0; background: transparent; }
+.credit-row.credit-row select { border: 1px solid var(--border); border-radius: 6px; }
+
+/* 패드는 창의 배경막(가장 위 320)보다 위 */
+.credit-pad { position: fixed; z-index: 330; width: 216px; padding: 8px; border: 1px solid #4a4e53; border-radius: 12px; box-sizing: border-box; background: #1b1d1f; box-shadow: 0 14px 34px rgba(0,0,0,.67); color: #fff; user-select: none; }
+.credit-pad-title { overflow: hidden; margin: 0 2px 6px; color: #a4a8ad; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.credit-pad-value { height: 50px; margin-bottom: 8px; padding: 0 10px; overflow: hidden; border: 1px solid var(--accent); border-radius: 8px; box-sizing: border-box; background: #0d0e0f; font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 48px; text-align: right; white-space: nowrap; }
+.credit-pad-value.empty { color: #8b9198; font-size: 17px; font-weight: 400; }
+.credit-pad-keys { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: 42px; gap: 4px; }
+.credit-pad-keys button { padding: 0; border: 0; border-radius: 7px; background: #33363a; color: #fff; font: inherit; font-size: 17px; font-weight: 600; cursor: pointer; }
+.credit-pad-keys button:hover { background: #44484d; }
+.credit-pad-keys button.sub { background: #26292c; font-size: 13px; }
+.credit-pad-keys button.ok { background: var(--accent); color: var(--accent-ink); font-size: 15px; font-weight: 700; }
+.credit-pad-keys button.tall { grid-row: span 2; }
+
+/* 표 아래 줄 — 바뀐 수와 저장 */
+.credit-grid-bar { display: flex; align-items: center; gap: 8px; min-height: 50px; padding: 8px 10px 8px 14px; border-top: 1px solid #34373a; box-sizing: border-box; background: #101214; color: #c9cdd4; font-size: 12.5px; }
+.credit-grid-bar > span { flex: 1; min-width: 0; }
+.credit-grid-bar > span.bad { color: #f06a5a; }
+.credit-grid-bar > span.wait { color: #f0c04a; }
+.credit-grid-bar button { height: 32px; padding: 0 14px; border: 1px solid #42464a; border-radius: 7px; background: #1d1f21; color: #fff; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.credit-grid-bar button.go { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+.credit-grid-bar button:disabled { opacity: .5; cursor: default; }

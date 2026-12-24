@@ -1,0 +1,23 @@
+/* 날짜 칸(DateField) — 칸의 테두리·높이는 놓이는 자리의 input 규칙을 따르고, 여기서는 아이콘과 펼친 달력만 정한다(Jay 2026-12-23). */
+.date-field { position: relative; display: block; min-width: 0; }
+.date-field.date-field.date-field > input { width: 100%; box-sizing: border-box; padding-right: 28px; color-scheme: dark; }
+.date-field > input::-webkit-calendar-picker-indicator { display: none; }
+.date-field > svg { position: absolute; top: 50%; right: 8px; width: 14px; height: 14px; fill: none; stroke: #a9aeb8; stroke-width: 1.6; transform: translateY(-50%); pointer-events: none; }
+.date-field > input:disabled + svg { opacity: .45; }
+.date-field.date-field.date-field > input[aria-expanded="true"] { border-color: var(--accent); }
+.wc-date-row .date-field { flex: 1; }
+/* 관리 표의 충전일 — 이 칸만 놓인 자리의 규칙이 없어 브라우저 기본 회색 상자였다 */
+.mtable-recurring .date-field > input { width: 124px; height: 28px; padding-left: 8px; border: 1px solid var(--border2); border-radius: 6px; background: #111315; color: var(--text); font: inherit; font-size: 11.5px; }
+/* 작업 표 — 날짜와 아래 기간의 오른쪽 끝을 맞추려고 아이콘을 두지 않는다(2026-11-05 Jay A안) */
+.work-table td:nth-child(11) .date-field.date-field.date-field > input { padding-right: 0; }
+.work-table td:nth-child(11) .date-field > svg { display: none; }
+
+.date-pop { position: fixed; z-index: 330; width: 255px; overflow: hidden; border: 1px solid rgba(255,255,255,.11); border-radius: 16px; box-sizing: border-box; background: #17191b; box-shadow: 0 16px 45px rgba(0,0,0,.7); color: var(--text); user-select: none; }
+.date-pop .usage-calendar { padding-bottom: 6px; }
+.date-pop .usage-calendar-days button.cursor { outline: 2px solid var(--accent); outline-offset: -2px; }
+.date-pop footer { display: flex; justify-content: space-between; padding: 7px 12px 9px; border-top: 1px solid rgba(255,255,255,.085); }
+.date-pop footer button { height: 26px; padding: 0 11px; border: 0; border-radius: 7px; background: rgba(255,255,255,.06); color: var(--text); font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }
+.date-pop footer button.clear { background: transparent; color: var(--muted); }
+.date-pop footer button.today { margin-left: auto; }
+.date-pop footer button:disabled { opacity: .4; cursor: default; }
+.date-pop-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

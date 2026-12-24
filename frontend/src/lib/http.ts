@@ -239,9 +239,9 @@ export async function jsonFetch<T>(
   url: string,
   init?: RequestInit,
   validateResponse?: (response: Response) => void,
-  opts: { retryNoResponse?: boolean; beforeAttempt?: () => void } = {},
+  opts: { retryNoResponse?: boolean; beforeAttempt?: () => void; readOnly?: boolean } = {},
 ): Promise<T> {
-  const mutationOrigin = createLibraryMutationOrigin(init?.method);
+  const mutationOrigin = opts.readOnly ? null : createLibraryMutationOrigin(init?.method);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...((init?.headers as Record<string, string>) || {}),

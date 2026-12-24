@@ -261,7 +261,7 @@ def sync_roster(workspace_id: str, *, revision: int, snapshot: dict, actor_uid: 
         renamed = result["renamed_groups"]
         saved_groups = [
             {"id": g["id"], "name": renamed.get(g["id"], g["name"]),
-             "monthly_limit": g["monthly_limit"], "limit_period": g["limit_period"]}
+             "monthly_limit": g["monthly_limit"], "limit_mode": g["limit_mode"], "limit_period": g["limit_period"]}
             for g in groups
         ]
         saved_groups.extend({"id": uuid.uuid4().hex, "name": name, "monthly_limit": None}

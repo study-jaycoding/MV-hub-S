@@ -19,17 +19,30 @@ def require_hub_delivery(generation_ids: list[str], project_id: Optional[str]) -
     with db.get_connection() as conn:
         if not pending_delivery(conn, generation_ids, project_id):
             return True
+    return require_delivery_role(project_id)
+
+
+def require_delivery_role(project_id: str, *, strict: bool = False) -> bool:
+    """KT는 유료 요청 전에도 역할을 확인한다. 일반 담기는 기존 오프라인 동작을 유지한다."""
     try:
-        members = _proxy.proxy_json("GET", f"/api/projects/{project_id}/members")
+        members = _proxy.proxy_json("GET", f"/api/projects/{project_id}/members", **({"timeout": 5} if strict else {}))
     except HTTPException as exc:
         if exc.status_code == 403:
             raise HTTPException(status_code=403, detail=UNDELIVERABLE_MESSAGE) from None
+        if strict and exc.status_code == 401:
+            # 팀 서버의 인증 만료를 이 허브의 로그아웃으로 전달하지 않는다.
+            raise HTTPException(503, "프로젝트 권한을 확인할 수 없습니다") from None
+        if strict:
+            raise
         return False
     except Exception:  # noqa: BLE001 — 로컬 우선: 서버를 못 보면 정리는 막지 않는다
+        if strict:
+            raise HTTPException(503, "프로젝트 권한을 확인할 수 없습니다") from None
         return False
     uid = active_account.active_uid()
     mine = next((row for row in members or [] if isinstance(row, dict) and row.get("uid") == uid), None)
-    if not (mine and rbac.has_any_project_role(mine.get("roles") or [], *rbac.PROJECT_ROLES)):
+    roles = (rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER) if strict else rbac.PROJECT_ROLES
+    if not (mine and rbac.has_any_project_role(mine.get("roles") or [], *roles)):
         raise HTTPException(status_code=403, detail=UNDELIVERABLE_MESSAGE)
     return True
 

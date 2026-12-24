@@ -214,6 +214,67 @@ def test_shared_count_is_the_is_shared_sum_on_every_axis(overview):
     assert [r["shared_count"] for r in mine["folder_efficiency"]] == [1]
 
 
+def test_folder_models_split_the_shared_and_final_counts(overview):
+    """공유·최종 칸의 모델별 수 — 폴더마다 합이 그 칸의 수와 같고, 고르지 않은 모델은 빠지며, 일반 멤버는 내 것만."""
+    data = overview([
+        _fact(1, creator_uid="a", project_id="p1", folder_path="EP01/S01", model="m1", is_shared=1, is_final=1),
+        _fact(2, creator_uid="b", project_id="p1", folder_path="EP01/S01", model="m1", is_shared=1),
+        _fact(3, creator_uid="a", project_id="p1", folder_path="EP01/S01", model=None, is_shared=1),
+        _fact(4, creator_uid="a", project_id="p1", folder_path="EP01/S01", model="", is_shared=1),
+        _fact(5, creator_uid="a", project_id="p1", folder_path="EP01/S01", model="unpicked"),
+        _fact(6, creator_uid="a", project_id="p2", folder_path="EP01/S01", model="m2", is_final=1),
+        _fact(7, creator_uid="a", project_id=None, folder_path=None, model="m3", is_shared=1),
+        _fact(8, creator_uid="a", project_id="p3", folder_path="EP02", model="m1", is_shared=None),
+    ])
+    got = {(r["project_id"], r["folder_path"]): {m["model"]: (m["shared_count"], m["final_count"]) for m in r["models"]}
+           for r in data["folder_efficiency"]}
+    assert got == {("p1", "EP01/S01"): {"m1": (2, 1), "알 수 없음": (2, 0)}, ("p2", "EP01/S01"): {"m2": (0, 1)},
+                   (None, "(폴더 미지정)"): {"m3": (1, 0)}, ("p3", "EP02"): {}}
+    for row in data["folder_efficiency"]:
+        for key in ("shared_count", "final_count"):
+            assert sum(m[key] for m in row["models"]) == row[key]
+    mine = overview([], viewer=("b", "me@example.com"))
+    assert [r["models"] for r in mine["folder_efficiency"]] == [[{"model": "m1", "final_count": 0, "shared_count": 1}]]
+
+
+def test_worker_folders_split_each_member_by_project_and_folder(overview):
+    """멤버 표의 나눈 막대 — 사람마다 폴더 합이 그 사람 줄과 같고, 일반 멤버는 내 것만."""
+    data = overview([
+        _fact(1, creator_uid="a", folder_path="EP01/S01", real_credits=3, is_shared=1),
+        _fact(2, creator_uid="a", folder_path="EP01/S01", real_credits=4, is_final=1, model="m2"),
+        _fact(3, creator_uid="a", folder_path="EP02", real_credits=5),
+        _fact(4, creator_uid="a", project_id="p2", folder_path="EP01/S01", real_credits=6),
+        _fact(5, creator_uid="a", project_id=None, project_name=None, folder_path=None, real_credits=7),
+        _fact(6, creator_uid="a", project_id=None, project_name=None, folder_path="", real_credits=1),
+        _fact(7, creator_uid="b", folder_path="EP01/S01", real_credits=8),
+        _fact(8, creator_uid=None, folder_path="EP01/S01", real_credits=9),
+    ])
+    rows = data["worker_folders"]
+    assert [(r["creator_uid"], r["project_id"], r["folder_path"], r["credits"]) for r in rows] == [
+        (None, "p1", "EP01/S01", 9), ("a", None, "(폴더 미지정)", 8),("a", "p1", "EP01/S01", 7), ("a", "p1", "EP02", 5),
+        ("a", "p2", "EP01/S01", 6), ("b", "p1", "EP01/S01", 8)]
+    for worker in data["by_worker"]:
+        own = [r for r in rows if r["creator_uid"] == worker["creator_uid"]]
+        for key in ("count", "credits", "shared_count", "final_count"):
+            assert sum(r[key] for r in own) == worker[key], key
+    # 폴더 행은 사람별 행을 접은 것 — 한 폴더를 여럿이 써도 한 줄이다
+    assert [(r["project_id"], r["folder_path"], r["count"], r["credits"], r["shared_count"], r["final_count"])
+            for r in data["folder_efficiency"]] == [
+        (None, "(폴더 미지정)", 2, 8, 0, 0), ("p1", "EP01/S01", 4, 24, 1, 1), ("p2", "EP01/S01", 1, 6, 0, 0),
+        ("p1", "EP02", 1, 5, 0, 0)]
+    mine = overview([], viewer=("b", "me@example.com"))
+    assert [r["creator_uid"] for r in mine["worker_folders"]] == ["b"]
+
+
+def test_folder_credits_have_no_float_tail_across_members(overview):
+    """폴더 값은 사람별 합을 다시 더한 것 — 환불로 거의 지워져도 소수 꼬리가 없다."""
+    data = overview([_fact(i, creator_uid=uid, folder_path="EP01", real_credits=c)
+                     for i, (uid, c) in enumerate([("a", 0.1), ("a", 0.2), ("b", 0.3)], 1)]
+                    + [_fact(8, creator_uid="a", folder_path="EP02", real_credits=10.01),
+                       _fact(9, creator_uid="b", folder_path="EP02", real_credits=-10)])
+    assert [r["credits"] for r in data["folder_efficiency"]] == [0.6, 0.01]
+
+
 # ── 권한 ──────────────────────────────────────────────────────────────────
 def test_the_viewer_scope_needs_both_uid_and_email(overview):
     """일반 멤버 범위는 `(creator_uid, account_email)` **둘 다** 맞아야 한다 — 접기 전에 거른다."""

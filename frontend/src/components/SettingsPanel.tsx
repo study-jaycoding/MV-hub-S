@@ -1,3 +1,5 @@
+import { askNotice } from "../lib/askConfirm";
+import { CONFIRM_STALE, useScopedConfirm } from "../lib/useScopedConfirm";
 // 설정 — AccountMenu의 "설정"으로 열리는 플로팅 창(ManageAccount 와 같은 패턴).
 //  · 강조색 팔레트(프리셋 → CSS 변수 즉시 적용·영속)
 //  · 언어 한글/English (선택 영속 — 전체 번역은 단계 적용)
@@ -83,7 +85,7 @@ import {
   type ReleaseUpdateStatus,
 } from "../lib/releaseUpdate";
 import { CloseIcon } from "./common/ViewIcons";
-import { reloadIfFree, reloadNow, unsavedNote, unsavedPlaces } from "../lib/unloadGuard"; // 앱이 스스로 하는 새로고침 — 서버 상태를 바꾼 뒤라 묻지 않고 진행한다
+import { reloadIfFree, reloadNow, unsavedMark, unsavedNote, unsavedPlaces } from "../lib/unloadGuard"; // 앱이 스스로 하는 새로고침 — 서버 상태를 바꾼 뒤라 묻지 않고 진행한다
 
 /** 자료 관리 묶음 제목 밑 줄 — 진행·결과 문구는 접어 둬도 보이게 맨 앞에, 여럿이 함께 돌면 모두(배포 전 검토 Claude 2). */
 export function dataFoldSummary(history: HistoryImportStatus | null, progress: string[], rest: string[]): string {
@@ -375,13 +377,14 @@ export function SettingsPanel({
 
   // force=true — 오류 잔여 카드가 '진행 중'으로 집계돼 일반 버튼이 막힐 때, 검사를 건너뛰고
   // 강제 시작(폴더의 update_release.bat 직접 실행과 동일한 우회를 앱 안에서).
+  const askUpdate = useScopedConfirm(releaseUpdateStatus?.latest_version, releaseUpdateStatus?.can_update, releaseUpdateBusy);
   const runReleaseUpdate = async (force = false) => {
     const status = releaseUpdateStatus;
     if (!force && (!status?.can_update || !status.latest_version)) return;
     const confirmText = force
       ? `진행 중 작업 검사를 건너뛰고 강제로 업데이트합니다.\n${FORCE_UPDATE_INSTALLS_PUBLIC}\n실제로 생성·Resolve 전송이 돌고 있다면 그 작업은 중단될 수 있습니다.\n프로그램이 자동으로 다시 시작됩니다. 계속할까요?`
       : `MV Hub를 ${status?.latest_version} 버전으로 업데이트합니다.\n프로그램이 자동으로 다시 시작됩니다.\n계속할까요?`;
-    if (!window.confirm(confirmText)) return;
+    if (releaseUpdateBusy || !await askUpdate(confirmText, { confirmLabel: "업데이트" })) return;
     setReleaseUpdateBusy(true);
     setReleaseUpdateMsg("업데이트를 준비하는 중");
     try {
@@ -518,11 +521,12 @@ export function SettingsPanel({
   };
 
   // 내 DB 가져오기(통째 교체) — 성공하면 라이브러리를 새로 읽도록 전체 새로고침.
+  const ask = useScopedConfirm(dbBusy, serverBackups);
   const importDb = async (file: File | null | undefined) => {
     if (!file) return;
-    if (!window.confirm("현재 로컬 DB를 이 파일로 통째 교체합니다. (현재 DB는 자동 백업)\n계속할까요?" + unsavedNote())) {
-      return;
-    }
+    const mark = unsavedMark();
+    if (dbBusy || !await ask("현재 로컬 DB를 이 파일로 통째 교체합니다. (현재 DB는 자동 백업)\n계속할까요?" + unsavedNote(), { confirmLabel: "바꾸기" })) return;
+    if (mark !== unsavedMark()) return void askNotice(CONFIRM_STALE);
     setDbBusy(true);
     setDbMsg("가져오는 중");
     try {
@@ -579,12 +583,18 @@ export function SettingsPanel({
     const backupSetId = backup.backup_set_id || backup.name;
     const when = fmtBackupWhen(backup.created_at, backup.mtime);
     const device = backup.device?.device_name || "알 수 없는 PC";
+    const mark = unsavedMark();
     if (
-      !window.confirm(
+      dbBusy || !await ask(
         `${device}에서 만든 ${when} 메타데이터를 적용합니다.\n현재 로컬 데이터는 먼저 안전하게 보관되며, 적용 후 재로그인합니다.\n계속할까요?` + unsavedNote(),
+        { confirmLabel: "적용" },
       )
     ) {
       setDbMsg("서버 백업 가져오기를 취소했습니다.");
+      return false;
+    }
+    if (mark !== unsavedMark()) {
+      void askNotice(CONFIRM_STALE);
       return false;
     }
     setDbBusy(true);

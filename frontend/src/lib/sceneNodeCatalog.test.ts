@@ -20,8 +20,8 @@ describe("SCENE_NODE_CATALOG", () => {
     expect(SCENE_NODE_CATALOG.some((e) => (e.kind as string) === "reference")).toBe(false);
   });
 
-  it("현재 생성 가능한 노드는 12종이다 — 종류를 바꾸면 피커 높이·메뉴가 자동 추종한다", () => {
-    expect(SCENE_NODE_CATALOG).toHaveLength(12);
+  it("현재 생성 가능한 노드는 13종이다 — 종류를 바꾸면 피커 높이·메뉴가 자동 추종한다", () => {
+    expect(SCENE_NODE_CATALOG).toHaveLength(13);
   });
 
   it("Page 는 Head 다음·Comfy 바로 위, 단축키 P(Jay 12-02 시안 2)", () => {

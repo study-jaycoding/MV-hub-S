@@ -130,7 +130,7 @@ def _upsert_synced(
                 "SELECT g.id, g.status, g.error, g.workspace_scope, g.creator_uid, g.model, g.origin, g.generator, g.params "
                 "FROM generation g "
                 "JOIN asset a ON a.generation_id=g.id "
-                "WHERE (a.file_path=? OR a.source_url=?) "
+                "WHERE COALESCE(g.generator,'')<>'kt' AND (a.file_path=? OR a.source_url=?) "
                 "AND g.creator_uid IN (?, ?) LIMIT 1",
                 (result_url, result_url, incoming_creator_uid, scoped_owner_uid),
             ).fetchone()
@@ -142,6 +142,8 @@ def _upsert_synced(
                 and existing["creator_uid"] not in author_uids:
             return "blocked"
 
+        if existing and existing["generator"] == "kt":
+            return "unchanged"
         result = "inserted"
         invalid_input_result = False
         if existing:

@@ -68,7 +68,8 @@ export type SceneCardKind =
   | "comfy"
   | "memo"
   | "table"
-  | "stroke";
+  | "stroke"
+  | "kt";
 
 // 모델 노드 설정 — 하단 프롬프트(SpotlightOptionsBar)에서 고른 값의 스냅샷(표시·조직화용).
 export interface SceneModelCfg {
@@ -94,6 +95,21 @@ export type SceneSetFolder = {
 export interface SceneSetCfg {
   folder?: SceneSetFolder;
   tagsText?: string;
+}
+
+// KT 노드 설정 — 사용자가 카드에서 고른 값만. 연결에서 온 값·실행 상태는 넣지 않는다(lib/sceneKt).
+export interface SceneKtCfg {
+  targetId?: string;
+  imageRole?: "reference_image" | "first_frame";
+  ratio?: string;
+  duration?: number;
+  resolution?: string;
+  // 이미지 모델일 때 고른 값 — 영상 값과 섞지 않아야 모델을 되돌렸을 때 앞 값이 남는다
+  imageRatio?: string;
+  imageSize?: string;
+  format?: string;
+  background?: string;
+  extras?: Record<string, string>; // 모델마다 다른 칸(sceneKt 의 KT_EXTRAS)
 }
 
 // Comfy 노드 설정 — ComfyUI API 워크플로우 + 노출·조절 파라미터 스냅샷(씬에 저장).
@@ -191,6 +207,7 @@ export interface SceneCard {
   listHidden?: string[]; // list 노드: 눈을 꺼서 다음 노드에 안 넘기는 결과 id들(▼ 개별일 때만 쓴다)
   batchCount?: number; // 이 노드에서 한 번에 생성할 장수(배치). 노드마다 각자 관리(없으면 1). 실제 사용은 cardBatch().
   comfyCfg?: SceneComfyCfg; // comfy 노드: ComfyUI 워크플로우·파라미터·실행결과 스냅샷.
+  ktCfg?: SceneKtCfg; // kt 노드: 대상 샷과 카드에서 고른 옵션.
   setCfg?: SceneSetCfg; // set 노드: 생성 목적 폴더 + 생성물에 적용할 일반 등록 태그.
   viewTiming?: SceneViewTiming; // view 노드: 재생 창에서 정한 길이(없으면 원래 길이·클립 합) — 규칙은 lib/viewTiming
 }
@@ -913,12 +930,12 @@ export function sceneExportVersion(scene: unknown): 1 | 2 | 3 {
   if (!isPlain(scene) || !Array.isArray(scene.cards)) return 2;
   if (scene.pageOf !== undefined || scene.trashedAt !== undefined || scene.trashBatch !== undefined || scene.trashRoot !== undefined
     || scene.cards.some(card => isPlain(card) && card.kind === "set" && isPlain(card.setCfg) && isPlain(card.setCfg.folder) && card.setCfg.folder.kind !== undefined)) return 3;
-  return scene.cards.some(card => !isPlain(card) || card.kind === "page" || card.kind === "comfy" || card.kind === "memo" || card.kind === "table" || card.kind === "stroke") ? 2 : 1;
+  return scene.cards.some(card => !isPlain(card) || card.kind === "page" || card.kind === "comfy" || card.kind === "memo" || card.kind === "table" || card.kind === "stroke" || card.kind === "kt") ? 2 : 1;
 }
 
 const SCENE_CARD_KINDS: SceneCardKind[] = [
   "reference", "generation", "text", "set", "model", "list", "view", "output", "input", "head", "render",
-  "comfy", "memo", "table", "stroke", "page",
+  "comfy", "memo", "table", "stroke", "page", "kt",
 ];
 
 // 불러오기로 새 씬을 만들 때 쓰는 스냅샷(= Scene 에서 id/created_at 만 뺀 것).
@@ -1156,6 +1173,7 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
     batchCount: isFiniteNum,
     comfyCfg: isPlain,
     setCfg: isPlain,
+    ktCfg: isPlain, // 속 값은 지우지 않는다 — 지우면 기본값으로 보내진다. lib/sceneKt 가 잘못된 값을 막는다
     viewTiming: isPlain,
   });
   if (Array.isArray(out.refs)) out.refs = cleanList(out.refs, cleanRef);
@@ -1225,8 +1243,14 @@ function readSceneBody(raw: unknown, fallbackName: string): SceneSnapshot {
   // 아니면 렌더(memberBounds)에서 순회하다 크래시하므로 여기서 반드시 정제한다. 존재하지 않는 카드
   // id 참조는 렌더가 이미 건너뛰므로(cardById=null) 남겨도 안전.
   const cardIds = new Set(cards.map((c) => c.id));
+  const ktIds = new Set<unknown>(cards.filter((c) => c.kind === "kt").map((c) => c.id));
   const edges = cleanList(s.edges as unknown[], (item): SceneEdge | null => {
     if (!isPlain(item) || !isSafeId(item.id) || !isSafeId(item.from) || !isSafeId(item.to)) return null;
+    if (ktIds.has(item.from)) {
+      const source = cards.find(c => c.id === item.from), target = cards.find(c => c.id === item.to);
+      if (!source || !variantIds(source).length || !target || source === target ||
+          !["kt", "generation", "comfy", "list"].includes(target.kind)) return null;
+    }
     const edge = { ...item };
     keepShaped(edge, { role: oneOf("model", "ref", "text", "set", "lineage", "list"), order: isFiniteNum,
     });

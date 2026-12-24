@@ -1,8 +1,11 @@
+import { DateField } from "../DateField";
+import { creditText } from "../../../lib/creditInput";
 import { UsageBasis } from "../../common/UsageBasis";
 // 그룹·크레딧·참가자의 손 편집과 힉스필드 맞춤은 충돌 처리 방식이 다르다.
 import { useModalFocus } from "../../../lib/keyGate";
 import { useEscapeClose } from "../../../lib/useEscapeClose";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { formatCredits } from "../../../lib/formatCredits";
 import { formatBalanceAbsolute, formatBalanceTime, timestampMs } from "../../../lib/format";
 import { t, useT } from "../../../lib/i18n";
@@ -18,8 +21,6 @@ import {
   formatThousands,
   groupColor,
   newDraftGroup,
-  acceptDecimal,
-  acceptThousands,
   periodSuffix,
   remainingTone,
   type CreditPlanDraft,
@@ -28,14 +29,18 @@ import {
   type CreditPlanView,
   type DraftGroup,
   type LimitPeriod,
+  type CreditTopup,
 } from "../../../lib/creditPlan";
 import { api } from "../../../api";
 import { groupAssignBody, groupColorBody, groupEditBody, type MemberTableData } from "../../../lib/memberTable";
 import { PROJECT_ROLES } from "../../../types";
 import { WorkSearchBox } from "../WorkFilterBar";
 import { ConsoleFilterBar, emptyChipFilters, passesChipFilters, type ChipFilters, type FilterField } from "./ConsoleFilterBar";
+import { newGroupId, supportsTopupUse } from "../../../lib/creditPlan";
 import { creditDialogSub, EMAIL_RE, PERIOD_UNIT, recurringPlanBody, scheduleLabel, topupAddBody, type ConsoleSub } from "../../../lib/workspaceConsole";
+import { CreditInput } from "../CreditInput";
 import { GroupEditor } from "../CreditPlanFields";
+import { LimitMark } from "../LimitMark";
 import type { HfChoices, HfRisk, HfSnapshot, HfSyncBody, HfSyncResult } from "../../../lib/workspaceConsole";
 import { ManageEditCancelled, useManageEditConflict } from "../useManageEditConflict";
 
@@ -84,24 +89,76 @@ function RoleMenuBody({ roles, onSave, close }: { roles: string[]; onSave: (next
 }
 
 /** 알약을 누르면 뜨는 작은 메뉴(바깥을 누르면 닫힘). */
-function PillMenu({ trigger, disabled, children }: { trigger: React.ReactNode; disabled?: boolean; children: (close: () => void) => React.ReactNode }) {
+export function PillMenu({ trigger, disabled, children, portal = false, label }: {
+  trigger: ReactNode; disabled?: boolean; children: (close: () => void) => ReactNode; portal?: boolean; label?: string;
+}) {
   const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   // 잠기면(저장 중 · 역할 다시 읽는 중) 열린 메뉴도 닫는다 — 여는 단추만 잠그면 이미 열린 메뉴의 항목이 옛 역할 배열로 저장을 보냈고,
   //  다시 읽기가 다른 프로젝트로 넘어가면 남은 '프로젝트에서 빼기'가 그 프로젝트의 사람을 뺐다(58회차). 풀려도 저절로 다시 열지 않는다.
   const shown = open && !disabled;
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
-  useEscapeClose(() => setOpen(false), shown, true, true); // 펼침만 닫는다
+  const close = () => {
+    setOpen(false);
+    if (portal) button.current?.focus({ preventScroll: true });
+  };
+  useEscapeClose(close, shown, true, true);
+  // 관리 창이 포털의 Tab을 창 바깥에서 온 것으로 보고 첫 칸으로 보내지 않게 한다.
+  useModalFocus(menu, shown && portal);
+  useLayoutEffect(() => {
+    if (!portal || !shown || !menu.current || !button.current) return;
+    const panel = menu.current, rect = button.current.getBoundingClientRect();
+    const below = window.innerHeight - rect.bottom - 12, above = rect.top - 12;
+    const up = panel.offsetHeight > below && above > below;
+    panel.style.maxHeight = `${Math.max(0, up ? above : below)}px`;
+    panel.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - panel.offsetWidth - 8))}px`;
+    panel.style.top = `${up ? rect.top - panel.offsetHeight - 4 : rect.bottom + 4}px`;
+    (panel.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? panel.querySelector("button"))?.focus();
+    const hide = (event: Event) => {
+      if (!(event.target instanceof Node && panel.contains(event.target))) setOpen(false);
+    };
+    window.addEventListener("resize", hide);
+    window.addEventListener("scroll", hide, true);
+    return () => {
+      window.removeEventListener("resize", hide);
+      window.removeEventListener("scroll", hide, true);
+    };
+  }, [portal, shown]);
+  const popup = shown && (
+    <>
+      <div className={portal ? "wc-menu-backdrop mtable-menu-backdrop" : "wc-menu-backdrop"} onMouseDown={() => setOpen(false)} />
+      <div ref={menu} className={portal ? "wc-menu wc-status-menu mtable-menu" : "wc-menu wc-status-menu"} role="menu" aria-label={label}
+        onKeyDown={portal ? (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (event.target instanceof HTMLButtonElement) event.target.click();
+          } else if (event.key === "Tab") {
+            event.preventDefault();
+            const anchor = button.current!;
+            const controls = Array.from(anchor.closest("tr")!.querySelectorAll<HTMLElement>("input:enabled, button:enabled, select:enabled"));
+            close();
+            controls[controls.indexOf(anchor) + (event.shiftKey ? -1 : 1)]?.focus();
+          } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            const items = Array.from(event.currentTarget.querySelectorAll("button"));
+            const index = items.indexOf(document.activeElement as HTMLButtonElement);
+            items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+          }
+        } : undefined}>
+        {children(close)}
+      </div>
+    </>
+  );
   return (
     <span className="wc-status-wrap" onClick={(e) => e.stopPropagation()}>
-      <button type="button" className="wc-pill-btn" disabled={disabled} aria-haspopup="menu" aria-expanded={shown} onClick={() => setOpen(!open)}>
+      <button ref={button} type="button" className="wc-pill-btn" disabled={disabled} aria-label={label} aria-haspopup="menu" aria-expanded={shown} onClick={() => setOpen(!open)}
+        onKeyDown={(event) => {
+          if (portal && ["ArrowDown", "Enter", " "].includes(event.key)) { event.preventDefault(); setOpen(true); }
+        }}>
         {trigger}
       </button>
-      {shown ? (
-        <>
-          <div className="wc-menu-backdrop" onMouseDown={() => setOpen(false)} />
-          <div className="wc-menu wc-status-menu" role="menu">{children(() => setOpen(false))}</div>
-        </>
-      ) : null}
+      {portal && shown ? createPortal(popup, document.body) : popup}
     </span>
   );
 }
@@ -165,7 +222,7 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
   today: string;
   onClose: () => void;
   onSave: (plan: { value: number | null; auto: boolean; period: LimitPeriod; date?: string }) => Promise<void>;
-  onAdd: (topup: { day: string; credits: number; note: string | null }) => Promise<void>;
+  onAdd: (topup: { id: string; day: string; credits: number; note: string | null }) => Promise<void>;
 }) {
   const current = sub.monthly_topup_source === "manual" ? sub.monthly_topup : null;
   // 칸에는 오늘을 보여 주되(Jay 2026-09-29), 손대지 않으면 기존 충전일(다음 충전일)을 그대로 보낸다 —
@@ -173,11 +230,12 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
   const startDate = sub.next_topup_day && sub.next_topup_day >= today ? sub.next_topup_day : today;
   const [mode, setMode] = useState<"auto" | "manual" | "add">(sub.recurring_auto ? "auto" : "manual");
   const [period, setPeriod] = useState<LimitPeriod>(sub.recurring_period);
-  const [text, setText] = useState(current == null ? "" : formatDecimal(String(current)));
+  const [text, setText] = useState(current == null ? "" : formatDecimal(creditText(current)));
   const [date, setDate] = useState(today);
   const [dateTouched, setDateTouched] = useState(false);
   const [addDay, setAddDay] = useState(today);
   const [addText, setAddText] = useState("");
+  const [addId] = useState(newGroupId);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   useEscapeClose(() => { if (!busy) onClose(); }); // 바깥 클릭과 같은 규칙 — 처리 중엔 닫지 않는다
@@ -207,7 +265,7 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
     if (!valid || !changed || busy) return;
     setBusy(true); setError("");
     try {
-      if (adding) await onAdd({ day: addDay, credits: addAmount, note: note.trim() || null });
+      if (adding) await onAdd({ id: addId, day: addDay, credits: addAmount, note: note.trim() || null });
       else await onSave({ value, auto, period, date: sendDate ? effDate : undefined });
       onClose();
     } catch (reason) { if (!(reason instanceof ManageEditCancelled)) setError(errorText(reason)); }
@@ -232,9 +290,9 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
         <p className="wc-hint">{hint}</p>
         {adding ? (
           <>
-            <label>날짜<input id="wc-add-day" type="date" value={addDay} readOnly={busy} onChange={(e) => setAddDay(e.target.value)} /></label>
-            <label>크레딧<input id="wc-add-credits" inputMode="numeric" value={addText} readOnly={busy} onChange={(e) => { const next = acceptThousands(e.target.value); if (next !== null) setAddText(formatThousands(next)); }} placeholder="예: 8,000"
-              onKeyDown={(e) => { if (e.key === "Enter") void save(); }} /></label>
+            <label>날짜<DateField id="wc-add-day" value={addDay} readOnly={busy} onValue={setAddDay} /></label>
+            <label>크레딧<CreditInput id="wc-add-credits" value={addText} readOnly={busy} onValue={(raw) => setAddText(formatThousands(raw))} padTitle="추가 크레딧" placeholder="예: 8,000"
+              onEnter={() => void save()} /></label>
             <label>메모<input id="wc-add-note" value={note} readOnly={busy} onChange={(e) => setNote(e.target.value)} placeholder="선택" /></label>
           </>
         ) : (
@@ -249,12 +307,12 @@ export function CreditDialog({ name, sub, today, onClose, onSave, onAdd }: {
                     ))}
                   </span>
                 ) : null}
-                <input id="wc-recurring-day" type="date" min={today} value={date} readOnly={busy} onChange={(e) => { setDate(e.target.value); setDateTouched(true); }} />
+                <DateField repickable id="wc-recurring-day" min={today} value={date} readOnly={busy} onValue={(next) => { setDate(next); setDateTouched(true); }} />
               </span>
             </label>
-            <label>크레딧 / {unit}<input id="wc-recurring" inputMode="decimal" value={text} readOnly={busy} onChange={(e) => { const next = acceptDecimal(e.target.value); if (next !== null) setText(formatDecimal(next)); }}
+            <label>크레딧 / {unit}<CreditInput id="wc-recurring" decimals value={text} readOnly={busy} onValue={(raw) => setText(formatDecimal(raw))} padTitle="정기 크레딧"
               placeholder={sub.monthly_topup_source === "derived" && sub.monthly_topup ? `비우면 프로젝트 월 예산 합 ${formatCredits(sub.monthly_topup)}` : "예: 60,000"}
-              onKeyDown={(e) => { if (e.key === "Enter") void save(); }} /></label>
+              onEnter={() => void save()} /></label>
             {auto && validDate ? <div className="wc-hint"><span className="wc-next">Next</span>{effDate} · {repeat}{dateTouched ? "" : " (지금 충전일 유지 — 날짜를 고르면 바뀝니다)"}</div> : null}
             {monthly && dayOfMonth !== sub.topup_day ? <div className="wc-hint">충전일을 바꾸면 이 서브의 이번 주기(사용량·그룹 기간) 경계도 {dayOfMonth}일 기준으로 바뀝니다.</div> : null}
           </>
@@ -739,6 +797,9 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
   const groups = settings?.groups ?? view?.groups ?? [];
   const quotaTotal = groups.reduce<number | null>((sum, g) => (g.quota_total == null ? sum : (sum ?? 0) + g.quota_total), null);
   const members = settings?.members ?? [];
+  // 그룹·사람에게 나눈 추가 크레딧이면 누구 몫인지(전체용은 적지 않는다) — 용도를 모르는 서버의 값은 쓰지 않는다
+  const useText = ({ use }: CreditTopup) => (!supportsTopupUse(settings) ? "" : use?.kind === "group" ? `그룹 ${groups.find((g) => g.id === use.group_id)?.name ?? "삭제된 그룹"}`
+    : use?.kind === "member" ? `사람 ${members.find((m) => m.email === use.email)?.name ?? use.email}` : "");
   const groupNameOf = (gid: string | null) => settings?.groups.find((g) => g.id === gid)?.name ?? "그룹 없음";
   const memberValue = (m: CreditPlanSettings["members"][number], key: string) =>
     key === "group" ? groupNameOf(m.group_id) : key === "hf" ? hfStatus(m)
@@ -801,7 +862,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
         </div>
       </div>
 
-      {!canEdit ? <div className="wc-note">보기 전용입니다 — 그룹·크레딧·참가자 편집은 프로젝트 생성 권한(PM)이 있어야 합니다.</div> : null}
+      {!canEdit ? <div className="wc-note">보기 전용입니다 — 그룹·크레딧·참가자 편집은 프로젝트 생성 권한(Manager)이 있어야 합니다.</div> : null}
 
       {pane === "groups" && (
         <div className="usage-card">
@@ -838,7 +899,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
                     {newGroups.has(g.name) ? <span className="wc-chip wc-hf-new">{t("새로")}</span> :
                       result?.renamed_groups[g.id] ? <span className="wc-chip ok">{t("이름 맞춤")}</span> : null}
                   </td>
-                  <td>{g.monthly_limit == null ? newGroups.has(g.name) ? <span className="wc-chip pend">{t("한도를 넣어 주세요")}</span> : "∞" : formatCredits(g.monthly_limit)}</td>
+                  <td>{g.monthly_limit == null ? newGroups.has(g.name) ? <span className="wc-chip pend">{t("한도를 넣어 주세요")}</span> : "∞" : <><LimitMark group={g} />{formatCredits(g.monthly_limit)}</>}</td>
                   <td>{periodSuffix(g.limit_period).slice(1)}</td>
                   <td>{g.member_count}</td>
                   <td>{formatCredits(g.used_period ?? g.used_month)}<UsageBasis value={g.period_usage} short /></td>
@@ -876,7 +937,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
             <thead><tr><th>날짜</th><th>크레딧</th><th>메모</th></tr></thead>
             <tbody>
               {(settings?.topups ?? view?.topups ?? []).map((t) => (
-                <tr key={t.id}><td>{t.day}</td><td>{formatCredits(t.credits)}</td><td>{t.note ?? ""}</td></tr>
+                <tr key={t.id}><td>{t.day}</td><td>{formatCredits(t.credits)}</td><td>{[useText(t), t.note].filter(Boolean).join(" · ")}</td></tr>
               ))}
               {!(settings?.topups ?? view?.topups ?? []).length ? <tr><td colSpan={3} className="mtable-muted">기록이 없습니다.</td></tr> : null}
             </tbody>
@@ -898,7 +959,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
               ) : roleTable && roleTable.projects.length === 1 ? <span className="credit-est">역할 = {roleTable.projects[0].name}</span> : null}
               {peopleBasis ? <span className="credit-est">{`이번 기간 사용 = ${peopleBasis}`}</span> : null}
             </div>
-            {/* 두 줄 고정·오른쪽 끝 맞춤 — 1줄 찾기(필터·검색), 2줄 동작(맞춤 단추 | 참가시키기) */}
+            {/* 두 줄 고정·오른쪽 끝 맞춤 — 1줄 찾기(필터·검색), 2줄 동작(맞춤 단추 | 참가) */}
             <div className="wc-people-tools">
               <div className="wc-people-head">
                 <ConsoleFilterBar fields={memberFilterFields} filters={memberFilters} onChange={setMemberFilters} />
@@ -910,7 +971,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
                   <button type="button" className="wc-btn" disabled={editing || hf.stage !== "idle"} onClick={() => void hf.read(true)}>{t("지금 맞추기")}</button>
                   <span className="wc-people-sep" aria-hidden="true" />
                 </> : null}
-                <button type="button" className="wc-btn" disabled={busy} onClick={() => setAddOpen(settings)}>＋ 참가시키기</button>
+                <button type="button" className="wc-btn" disabled={busy} onClick={() => setAddOpen(settings)}>＋ 참가</button>
               </div> : null}
             </div>
           </div>
@@ -968,16 +1029,16 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
                       </PillMenu>
                       {moved.has(m.email) && !added.has(m.email) ? <span className="wc-chip ok">{t("바뀜")}</span> : null}
                     </td>
-                    <td className={m.group_id ? "" : "zero"}>{!m.group_id ? "—" : m.quota_effective == null ? "∞" : formatCredits(m.quota_effective)}</td>
+                    <td className={m.group_id ? "" : "zero"}>{!m.group_id ? "—" : m.quota_effective == null ? "∞" : <><LimitMark group={groups.find((g) => g.id === m.group_id)} />{formatCredits(m.quota_effective)}</>}</td>
                     <td className={m.used_period ? "" : "zero"}>{formatCredits(m.used_period)}{peopleBasis ? null : <UsageBasis value={m.usage} short />}</td>
-                    <td className={m.remaining != null && m.remaining < 0 ? "mtable-over" : m.remaining == null ? "zero" : ""}>{formatCredits(m.remaining)}</td>
+                    <td className={m.remaining != null && m.remaining < 0 ? "mtable-over" : m.remaining == null ? "zero" : ""}>{m.remaining == null ? null : <LimitMark group={groups.find((g) => g.id === m.group_id)} />}{formatCredits(m.remaining)}</td>
                     <td><span className={`wc-chip${["확인 전", "초대 대기"].includes(hfStatus(m)) ? " pend" : hfStatus(m) === "Owner" ? "" : " ok"}`}>{t(hfStatus(m))}</span></td>
                   </tr>
                 ))}
                 {!shownMembers.length ? <tr><td colSpan={roleTable ? 7 : 6} className="mtable-muted">{members.length ? "조건에 맞는 참가자가 없습니다." : "보고된 참가자가 없습니다."}</td></tr> : null}
               </tbody>
             </table>
-          ) : <div className="wc-note">참가자 명단은 편집 권한(PM)이 있어야 보입니다.</div>}
+          ) : <div className="wc-note">참가자 명단은 편집 권한(Manager)이 있어야 보입니다.</div>}
           <div className="wc-note">{t("'확인 전' = 그룹에는 넣었지만 그 사람의 앱이 아직 이 워크스페이스를 보고하지 않음 · 초과해도 막지 않고 경고만(실제 한도는 힉스필드)")}</div>
         </div>
       )}

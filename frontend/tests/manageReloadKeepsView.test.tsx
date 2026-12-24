@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CreditPoolSection } from "../src/components/manage/CreditPoolSection";
+import { useCreditPlan } from "../src/components/manage/useCreditPlan";
 import { WorkspaceUsageDashboard } from "../src/components/manage/WorkspaceUsageDashboard";
 import { BalanceLedger } from "../src/components/manage/console/BalanceLedger";
 import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
@@ -53,8 +54,9 @@ const deferred = <T,>() => {
 const plan = (balance: number) => ({ month: "2026-11", configured: true, groups: [], topups: [], history: [], pool: {
   monthly_topup: 100, used_month: 1, unknown_month: 0, balance, balance_seen_at: null, month_start_balance: null, month_start_day: null,
 } });
+const PoolCard = ({ workspaceId, reloadSignal }: { workspaceId: string; reloadSignal: number }) => <CreditPoolSection scope="all" {...useCreditPlan("all", workspaceId, reloadSignal)} />;
 const renderPool = async ({ workspaceId = "a", reloadSignal = 0 }: { workspaceId?: string; reloadSignal?: number } = {}) => {
-  await act(async () => root.render(<CreditPoolSection scope="all" workspaceId={workspaceId} reloadSignal={reloadSignal} />));
+  await act(async () => root.render(<PoolCard workspaceId={workspaceId} reloadSignal={reloadSignal} />));
   await settle();
 };
 const poolBalance = () => host.querySelector(".credit-pool-grid .left strong")?.textContent;
@@ -99,6 +101,18 @@ it.each([401, 403])("크레딧 카드: 반복 실패는 유지하고 접근을 �
   mocks.manage.creditPlan.mockRejectedValueOnce(new HttpError(code, "forbidden"));
   await renderPool({ reloadSignal: 3 });
   expect(host.querySelector(".credit-card")).toBeNull();
+});
+
+it("크레딧 카드: 로그인이 만료돼 토큰이 먼저 지워진 401 에도 숨긴다", async () => {
+  setAuthToken("mine");
+  try {
+    mocks.manage.creditPlan.mockResolvedValueOnce(plan(1111));
+    await renderPool();
+    expect(host.querySelector(".credit-card")).not.toBeNull();
+    mocks.manage.creditPlan.mockImplementationOnce(async () => { setAuthToken(null); throw new HttpError(401, "expired"); });
+    await renderPool({ reloadSignal: 1 });
+    expect(host.querySelector(".credit-card")).toBeNull();
+  } finally { setAuthToken(null); }
 });
 
 // ── 잔액 장부 ──

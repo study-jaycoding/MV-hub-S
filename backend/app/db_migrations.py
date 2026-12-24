@@ -271,6 +271,37 @@ def _migrate(conn: sqlite3.Connection, *, schema_path: Path | None = None) -> No
     """기존 DB 에 누락된 컬럼을 추가(멱등). schema.sql 의 CREATE IF NOT EXISTS 는
     기존 테이블에 컬럼을 더하지 않으므로 여기서 보강한다."""
     _migrate_scene_notebook(conn, schema_path=schema_path)
+    conn.execute("""CREATE TABLE IF NOT EXISTS resolve_usage_report (
+    resolve_project_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    read_at TEXT NOT NULL,
+    unknown_count INTEGER NOT NULL
+)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS resolve_usage (
+    resolve_project_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    generation_key TEXT NOT NULL,
+    PRIMARY KEY(resolve_project_id, project_id, generation_key)
+)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS resolve_usage_team_report (
+    reporter TEXT NOT NULL,
+    resolve_project_id TEXT NOT NULL,
+    project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+    account_email TEXT NOT NULL REFERENCES account(email) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    read_at TEXT NOT NULL,
+    PRIMARY KEY(reporter, resolve_project_id, project_id)
+)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS resolve_usage_team (
+    reporter TEXT NOT NULL,
+    resolve_project_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    generation_id TEXT NOT NULL,
+    PRIMARY KEY(reporter, resolve_project_id, project_id, generation_id),
+    FOREIGN KEY(reporter, resolve_project_id, project_id)
+        REFERENCES resolve_usage_team_report(reporter, resolve_project_id, project_id) ON DELETE CASCADE
+)""")
     from .db_slack import migrate as migrate_slack
     migrate_slack(conn)
     conn.execute("""CREATE TABLE IF NOT EXISTS asset_graph_note (

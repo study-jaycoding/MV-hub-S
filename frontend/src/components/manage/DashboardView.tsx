@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "../../lib/useScopedConfirm";
 // 통합 대시보드 — 상단 프로젝트 전체 요약, 하단 실제 폴더 기준 에피소드·시퀀스 사용량 구조.
 // 프로젝트 클릭 → 에피소드 합계와 하위 시퀀스의 생성·최종·크레딧·시간·기간을 표시한다.
 import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -6,6 +7,7 @@ import { manageApi } from "../../lib/manageApi";
 import { projectApi } from "../../lib/projectApi";
 import { budgetPeriodLabel } from "../../lib/projectPlanning";
 import { consoleLimitView } from "../../lib/workspaceConsole";
+import { confirmLeaveCredits } from "../../lib/unloadGuard";
 import { loadManageWorkspaceScope } from "../../lib/manageWorkspaceScope";
 import { paginateUsageItems, USAGE_PAGE_SIZES } from "../../lib/usagePagination";
 import {
@@ -520,13 +522,12 @@ function ProjectDetail({
   );
 }
 
-function TableIcon() {
+/** 관리 표 단추 — 표에서 바로 입력·수정하므로 연필(Jay 2026-12-22) */
+function PencilIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <line x1="3" y1="10" x2="21" y2="10" />
-      <line x1="3" y1="15" x2="21" y2="15" />
-      <line x1="9.5" y1="4" x2="9.5" y2="20" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z" />
+      <path d="M13 20h7" />
     </svg>
   );
 }
@@ -556,7 +557,7 @@ export function DashboardView({
   // 프로젝트 생성·관리는 관리자 창의 '프로젝트' 탭에서만(Jay 2026-10-02 — 대시보드 '+ 프로젝트' 단추 제거). 그 탭과 같은
   // 기준(관리자 + PM 역할 — 관리자는 슈퍼유저가 아니라 생성 권한도 있어야 서버가 받는다)으로 빈 목록 안내 문구만 고른다.
   const canManageProjects = caps.system && (caps.createProject || caps.grantRole);
-  // 관리 표는 계정 상세(이메일·가입 상태)가 나가므로 서버가 관리자·PM 에게만 연다 — 아이콘도 같은 조건으로.
+  // 관리 표는 계정 상세(이메일·가입 상태)가 나가므로 서버가 관리자·Manager 에게만 연다 — 아이콘도 같은 조건으로.
   const canOpenTable = caps.authOff || caps.system || caps.grantRole;
   // 워크스페이스 단추 — 관리자(system)·매니저(create_project·grant_project_role)만(Jay 2026-09-30). read_all 인 디렉터는 뺀다.
   // 인증 off(로컬 단독)는 전부 켜져 있다.
@@ -567,16 +568,17 @@ export function DashboardView({
   const detailShown = panel === "detail";
   const tableShown = workspaceShown && panel === "table" && canOpenTable;
   // 관리 표 단추 — 판 머리(서브 그룹 탭 앞·메인 머리 오른쪽·관리 표 검색칸 앞)에 그린다(Jay 2026-12-16). 머리가 없는 화면은 따로 한 줄.
+  const ask = useScopedConfirm(panel, workspaceId, canOpenConsole, canOpenTable);
   const tableButton = canOpenTable ? (
     <button
       type="button"
       className={"usage-icon-button" + (tableShown ? " on" : "")}
-      onClick={() => setPanel(tableShown ? "console" : "table")}
+      onClick={async () => { if (await confirmLeaveCredits(ask)) setPanel(tableShown ? "console" : "table"); }}
       title={tableShown ? "서브스페이스로 돌아가기" : "관리 표 — 멤버·그룹·프로젝트·크레딧을 표로 보고 고친다"}
       aria-label="관리 표"
       aria-pressed={tableShown}
     >
-      <TableIcon />
+      <PencilIcon />
     </button>
   ) : null;
   // 매니저(read_all·인증 off)=팀 전체, 일반 멤버=내 사용량만(서버가 (uid, email) 로 강제 — Jay 2026-09-10).
@@ -854,17 +856,17 @@ export function DashboardView({
       <WorkspaceUsageDashboard
         reloadSignal={reloadSignal}
         workspaceId={workspaceId}
-        onWorkspaceIdChange={onWorkspaceIdChange}
+        onWorkspaceIdChange={onWorkspaceIdChange && (async (id) => { if (id === workspaceId || await confirmLeaveCredits(ask)) onWorkspaceIdChange(id); })}
         scope={mine ? "mine" : "all"}
         contextKey={caps.contextKey}
         consoleOpen={workspaceShown}
-        onToggleConsole={canOpenConsole ? () => setPanel((open) => (open === "console" || open === "table" ? null : "console")) : undefined}
+        onToggleConsole={canOpenConsole ? async () => await confirmLeaveCredits(ask) && setPanel((open) => (open === "console" || open === "table" ? null : "console")) : undefined}
         detailOpen={detailShown}
-        onToggleDetail={() => setPanel((open) => (open === "detail" ? null : "detail"))}
+        onToggleDetail={async () => await confirmLeaveCredits(ask) && setPanel((open) => (open === "detail" ? null : "detail"))}
         tableSlot={workspaceShown ? (
           <div className="ws-panel">
             {tableShown
-              ? <MemberTable key={workspaceId || ""} workspaceId={workspaceId} reloadSignal={reloadSignal} headAction={tableButton} />
+              ? <MemberTable key={`${workspaceId || ""}|${caps.exportSessionKey ?? ""}`} workspaceId={workspaceId} reloadSignal={reloadSignal} headAction={tableButton} />
               : <WorkspaceConsole caps={caps} reloadSignal={reloadSignal} selectedId={workspaceId} onSelectedChange={(id) => onWorkspaceIdChange?.(id)}
                   workingId={loadManageWorkspaceScope().workspaceId} headAction={tableButton} />}
           </div>

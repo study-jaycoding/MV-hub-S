@@ -861,7 +861,7 @@ class ShareCommandIn(BaseModel):
     workspace_id: str | None = None
     expected_revision: int = Field(ge=0, strict=True)
     db_generation: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
-    command_kind: Literal["publish_bundle", "publish", "unpublish", "finalize", "unfinalize", "final_review", "hold", "unhold"]
+    command_kind: Literal["publish_bundle", "publish", "unpublish", "finalize", "edit_finalize", "edit_release", "unfinalize", "final_review", "hold", "unhold"]
     parameters: dict[str, Any] = Field(default_factory=dict)
 
     def as_command(self) -> dict[str, Any]:
@@ -870,9 +870,23 @@ class ShareCommandIn(BaseModel):
 
     @model_validator(mode="after")
     def validate_parameters(self):
-        allowed = {"publish_bundle": {"item", "provider"}, "publish": {"visibility"}, "unfinalize": {"restore_held"}, "final_review": {"state"}}.get(self.command_kind, set())
+        allowed = {"publish_bundle": {"item", "provider", "final_project"}, "publish": {"visibility"}, "unfinalize": {"restore_held"}, "final_review": {"state"}}.get(self.command_kind, set())
+        if self.command_kind in {"edit_finalize", "edit_release"}:
+            allowed = {"project_id", "folder_path"}
+            if self.command_kind == "edit_release":
+                allowed.update({"replacement_id", "generation_id"})
+                if not self.db_generation or any(not isinstance(self.parameters.get(k), str) or not self.parameters[k]
+                                                 for k in ("replacement_id", "generation_id")):
+                    raise ValueError("invalid edit replacement")
+            project = self.parameters.get("project_id")
+            folder = self.parameters.get("folder_path")
+            if (not isinstance(project, str) or not project.strip() or not isinstance(folder, str)
+                    or folder != folder.strip().strip("/")):
+                raise ValueError("invalid edit scope")
         if self.command_kind == "publish_bundle" and not isinstance(self.parameters.get("item"), dict):
             raise ValueError("publish item required")
+        if "final_project" in self.parameters and not isinstance(self.parameters["final_project"], str):  # 빈 글자 = 미분류
+            raise ValueError("invalid final project")
         if set(self.parameters) - allowed:
             raise ValueError("unsupported command parameters")
         if self.command_kind == "final_review" and self.parameters.get("state") not in {"unshared", "shared", "held"}:

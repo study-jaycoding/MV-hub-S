@@ -1,5 +1,5 @@
 import { BUDGET_PERIOD_OPTIONS, planningBudgetPeriod } from "../../lib/projectPlanning";
-import { acceptThousands, formatThousands } from "../../lib/creditPlan";
+import { CreditInput } from "./CreditInput";
 import type { Planning } from "./types";
 import { ProjectDateRangePicker } from "./ProjectDateRangePicker";
 
@@ -62,15 +62,8 @@ export function ProjectPlanningFields({
       </label>
       <label className="manage-field">
         <span>예산 한도</span>
-        <div className="manage-budget-limit">
-          <input
-            type="text"
-            inputMode="numeric"
-            value={formatThousands(budgetInput)}
-            placeholder="제한 없음"
-            aria-label="예산 크레딧"
-            onChange={(event) => { const next = acceptThousands(event.target.value); if (next !== null) onBudgetInputChange(next); }}
-          />
+        <div className="manage-budget-limit credit-row">
+          <CreditInput value={budgetInput} onValue={onBudgetInputChange} padTitle="예산 크레딧" placeholder="제한 없음" aria-label="예산 크레딧" />
           <em>크레딧</em>
           <select
             value={planningBudgetPeriod(form)}

@@ -4,7 +4,7 @@
 - **전역 역할**(사람 단위, account/creator.global_role): admin / product_manager(구 product_director) /
   production_director / member. "시스템·가입·전역 인사·전 프로젝트 읽기·프로젝트 생성"을 가른다.
 - **프로젝트 역할**(project_member.project_role): project_manager / supervisor / creator.
-  "그 프로젝트 안에서 멤버관리·작업·검수(=CMS 최종선택)"를 가른다.
+  "그 프로젝트 안에서 작업·검수(=CMS 최종선택)"를 가른다. 참가자·작업 관리는 전역 역할이 정한다(Jay 2026-12-22).
 
 핵심 원칙(§1-6):
 - 권한 체크는 **서버에서**(deps.require_global_cap/require_project_role). 버튼 숨김은 UX 보조일 뿐.
@@ -30,7 +30,7 @@ GLOBAL_ROLES = (ADMIN, PRODUCT_MANAGER, PRODUCTION_DIRECTOR, MEMBER)
 DEFAULT_GLOBAL_ROLE = MEMBER
 
 # 권한 상승 방지는 별도 RANK 표가 아니라 '부여' 자체의 역량 게이트로 한다:
-#   전역 역할 부여 = grant_global(admin 전용), 프로젝트 역할 부여 = manage_members(project_manager).
+#   전역 역할 부여 = grant_global(admin 전용), 프로젝트 역할 부여 = grant_project_role(product_manager).
 # 부여 주체가 이미 각 축의 최상위라서 동급/하위만 줄 수 있어 별도 서열 비교가 불필요하다.
 
 # ── 프로젝트 역할 (Project) ───────────────────────────────────────────────
@@ -49,10 +49,18 @@ GLOBAL_CAPS: dict[str, set[str]] = {
     MEMBER: {"create_work"},
 }
 PROJECT_CAPS: dict[str, set[str]] = {
-    PROJECT_MANAGER: {"manage_members", "schedule", "read", "create_project"},
+    PROJECT_MANAGER: {"review", "read"},  # 참가자·작업 정보는 못 바꾼다(Jay 2026-12-22)
     SUPERVISOR: {"create_work", "review", "read"},  # review = CMS 최종 선택
     CREATOR: {"create_work", "read"},
 }
+# 최종·보류·남의 공유 내리기·편집 저장을 할 수 있는 프로젝트 역할 — 게이트는 역할 이름을 적지 말고 이것을 쓴다.
+REVIEW_ROLES = tuple(r for r in PROJECT_ROLES if "review" in PROJECT_CAPS[r])
+
+
+def can_edit_finalize(global_roles: RolesInput, project_roles: RolesInput) -> bool:
+    """편집 저장과 그 최종 파일 저장만 허용한다. 카드 검수·관리 권한과 분리한다."""
+    return (has_any_global_role(global_roles, ADMIN, PRODUCT_MANAGER, PRODUCTION_DIRECTOR)
+            or has_any_project_role(project_roles, *REVIEW_ROLES))
 
 # ── 프로젝트 배치 시 자동 기본 역할 ────────────────────────────────────────
 # 프로젝트에 멤버로 배치하면 전역 역할에 따라 기본 프로젝트 역할이 자동 부여된다(이후 수동 조정 가능).

@@ -106,6 +106,8 @@ EXPECTED_SERVER_ROUTES = frozenset(
         "/api/manage/credit-plan/my-quota",
         "/api/manage/credit-plan/{workspace_id}",
         "/api/manage/credit-plan/{workspace_id}/settings",
+        "/api/manage/credit-plan/{workspace_id}/topups",
+        "/api/manage/credit-plan/{workspace_id}/receipts",
         # 관리 표(2026-09-21) — 계정·그룹·프로젝트 참여의 진실원천이 팀 서버라 위임한다(쓰기는 칸마다 기존 API).
         "/api/manage/member-table",
         # 워크스페이스 콘솔(2026-09-29) — 메인·서브 표식과 조율 개요의 진실원천은 팀 서버.
@@ -126,8 +128,11 @@ EXPECTED_SERVER_ROUTES = frozenset(
         "/api/share/publish-bundle-v2",
         # Shared command authority and its replay receipts belong to the team server.
         "/api/share/capabilities",
+        "/api/share/resolve-usage",
+        "/api/share/resolve-usage/state",
         "/api/share/command-state/{gen_id}",
         "/api/share/commands",
+        "/api/share/edit-finals",  # 내릴 수 있는 이전 최종은 팀 서버의 기록으로 가린다
         # 업데이트 공지 목록·고정·읽음은 팀 공용 상태라 공유 서버 DB가 진실원천이다.
         "/api/update-notices",
         "/api/update-notices/admin/item",
@@ -198,6 +203,7 @@ class ProxyOwnershipTests(unittest.TestCase):
             "/api/open/native",
             "/api/generation-comments/c1",
             "/api/generation-comments/c1/seen",
+            "/api/manage/save-finals/reveal",
             "/api/cache-all",
             "/api/generations/g1/comments/read",
             # 어셋 그림 코멘트 — 핸들러가 기대값 대조·로컬 장부를 본 뒤 비공개=로컬·공유=서버로 나눈다(미들웨어가 먼저 보내면 대조가 빠진다)
@@ -225,6 +231,7 @@ class ProxyOwnershipTests(unittest.TestCase):
         self.assertFalse(is_local_path("/api/manage/tasks/t1/assignees/u1"))  # server
         self.assertFalse(is_local_path("/api/auth/accounts/a%40x.com/status"))  # server
         self.assertTrue(is_local_path("/api/generations/abc/history"))  # local
+        self.assertTrue(is_local_path("/api/generations/resolve-used"))
         self.assertTrue(is_local_path("/api/trash/xyz"))  # local
 
 

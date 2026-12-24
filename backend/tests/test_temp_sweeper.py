@@ -46,6 +46,30 @@ class TempSweeperTests(unittest.TestCase):
             self.assertTrue(keep.exists())   # 정상 캐시 파일은 패턴에 안 걸림
             self.assertEqual(stats["thumb_source_parts"], 1)
 
+    def test_only_unfinished_shared_downloads_are_removed(self):
+        with TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            root = Path(d)
+            scope = root / "asset-download-cache" / "scope"
+            scope.mkdir(parents=True)
+            stale, finished, fresh = (scope / n for n in (".download-old.part", "digest.mp4", ".download-new.part"))
+            old = time.time() - 2 * 86400
+            for p in (stale, finished, fresh):
+                p.write_bytes(b"x")
+            os.utime(stale, (old, old))
+            os.utime(finished, (old, old))
+
+            with (
+                mock.patch.object(temp_sweeper, "DATA_DIR", root),
+                mock.patch.object(temp_sweeper, "MEDIA_DIR", root / "media"),
+                mock.patch.object(media_cache, "MEDIA_DIR", root / "media"),
+            ):
+                stats = temp_sweeper.sweep_once()
+
+            self.assertEqual(stats["asset_download_parts"], 1)
+            self.assertFalse(stale.exists())
+            self.assertTrue(finished.exists())  # 다빈치 등이 쓰고 있을 수 있는 완성본
+            self.assertTrue(fresh.exists())
+
     def test_comfy_sweep_only_touches_app_generated_names(self):
         # mvhub 폴더에 사용자가 직접 둔 파일·접두 없는 구버전 업로드는 절대 지우지 않는다.
         with TemporaryDirectory(ignore_cleanup_errors=True) as d:

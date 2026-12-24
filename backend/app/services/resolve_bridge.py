@@ -853,11 +853,12 @@ def _existing_paths(folder: Any) -> set[str]:
     return set(_clips_by_path(folder))
 
 
-def mvhub_clip_metadata(generation_id: str, project_id: str) -> str:
+def mvhub_clip_metadata(generation_id: str, project_id: str, job_id: str | None = None) -> str:
     """Resolve의 숨은 third-party metadata에 넣는 작은 MV Hub 식별자."""
     return json.dumps(
         {
             "version": MVHUB_METADATA_VERSION,
+            **({"job_id": job_id} if job_id else {}),
             "generation_id": generation_id,
             "project_id": project_id,
         },
@@ -880,24 +881,30 @@ def parse_mvhub_clip_metadata(value: Any) -> dict[str, str] | None:
     project_id = str(payload.get("project_id") or "").strip()
     if not generation_id or not project_id:
         return None
-    return {"generation_id": generation_id, "project_id": project_id}
+    mark = {"generation_id": generation_id, "project_id": project_id}
+    if isinstance(payload.get("job_id"), str) and payload["job_id"].strip():
+        mark["job_id"] = payload["job_id"].strip()
+    return mark
 
 
-def stamp_and_verify(clip: Any, generation_id: str, project_id: str, *, guard: Any = None) -> str:
+def _stamp_fields(previous, generation_id, project_id, job_id):
+    same = previous.get("generation_id") == generation_id and previous.get("project_id") == project_id
+    job_id = job_id or (previous.get("job_id") if same else None)
+    fields = json.loads(mvhub_clip_metadata(generation_id, project_id, job_id))
+    if same:
+        fields.update({key: previous[key] for key in ("staged_by", "item_id") if key in previous})
+    return fields
+
+
+def stamp_and_verify(clip: Any, generation_id: str, project_id: str, *, guard: Any = None, job_id=None) -> str:
     """API 반환값 대신 되읽은 표시로 판정한다 — 21.1 dict 형을 먼저 쓴다."""
-    wanted = {"generation_id": generation_id, "project_id": project_id}
-
-    def read():
-        try:
-            return parse_mvhub_clip_metadata(clip.GetThirdPartyMetadata(MVHUB_METADATA_KEY))
-        except Exception:
-            return None
-
     if not generation_id or not project_id:
         return "failed"
-    if read() == wanted:
+    previous = _panel_raw_mark(clip)
+    wanted = _stamp_fields(previous, generation_id, project_id, job_id)
+    if previous == wanted:
         return "already"
-    value = mvhub_clip_metadata(generation_id, project_id)
+    value = json.dumps(wanted, ensure_ascii=True, separators=(",", ":"))
     for args in (({MVHUB_METADATA_KEY: value},), (MVHUB_METADATA_KEY, value)):
         if guard:
             guard()
@@ -905,14 +912,14 @@ def stamp_and_verify(clip: Any, generation_id: str, project_id: str, *, guard: A
             clip.SetThirdPartyMetadata(*args)
         except Exception:
             pass
-        if read() == wanted:
+        if _panel_raw_mark(clip) == wanted:
             return "written"
     return "failed"
 
 
-def _stamp_mvhub_metadata(clip: Any, generation_id: str, project_id: str) -> bool:
+def _stamp_mvhub_metadata(clip: Any, generation_id: str, project_id: str, job_id=None) -> bool:
     # 기존 반입은 새 표시가 생겼을 때만 보조 저장한다.
-    return stamp_and_verify(clip, generation_id, project_id) == "written"
+    return stamp_and_verify(clip, generation_id, project_id, job_id=job_id) == "written"
 
 
 # Resolve 가 이미지 시퀀스로 묶을 수 있는 스틸 확장자. 판정은 manifest 필드가 아니라
@@ -1028,7 +1035,7 @@ def _import_media_batch(
                     metadata_changed = _stamp_mvhub_metadata(
                         clip,
                         str(item.get("generation_id") or ""),
-                        project_id,
+                        project_id, item.get("job_id"),
                     ) or metadata_changed
             else:
                 next_remaining.append((item, source, normalized))
@@ -2198,6 +2205,7 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
         for source_item in source_items:
             item = {
                 "generation_id": str(source_item.get("generation_id") or ""),
+                **({"job_id": source_item["job_id"]} if source_item.get("job_id") else {}),
                 "local_path": str(source_item.get("local_path") or ""),
                 "media_pool_path": "",
                 "status": "pending",
@@ -2241,7 +2249,7 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
                     metadata_changed = _stamp_mvhub_metadata(
                         existing_clip,
                         item["generation_id"],
-                        str(manifest.get("project_id") or ""),
+                        str(manifest.get("project_id") or ""), item.get("job_id"),
                     ) or metadata_changed
                     continue
                 queued = queued_paths_by_folder.setdefault(parts_key, set())
@@ -2384,10 +2392,16 @@ def _panel_raw_mark(clip):
         return {}
 
 
-def _panel_stamp(clip, generation_id, project_id, guard, *, hub_key=None):
-    expected = json.loads(mvhub_clip_metadata(generation_id, project_id))
+def _panel_stamp(clip, generation_id, project_id, guard, *, hub_key=None, job_id=None):
+    previous = _panel_raw_mark(clip)
+    expected = _stamp_fields(previous, generation_id, project_id, job_id)
     if hub_key:
         expected.update(staged_by=hub_key, item_id=_uid(clip))
+    else:
+        expected.pop("staged_by", None)
+        expected.pop("item_id", None)
+    if previous == expected:
+        return True
     encoded = json.dumps(expected, ensure_ascii=False)
     for args in [({MVHUB_METADATA_KEY: encoded},), (MVHUB_METADATA_KEY, encoded)]:
         guard()
@@ -2555,11 +2569,15 @@ def _panel_stage_prepare(pool, target, payload, resolve_project_id, guard, *, vi
             states[gen] = "same_file_exists"
             continue
         # 에피소드 미리 띄우기는 NAS 항목을 재사용한다. 선택한 컷만 다음 끌기용 로컬 항목을 준비한다.
-        if any(mark.get("generation_id") == gen and mark.get("project_id") == payload["project_id"]
-               and (_panel_owned(clip, payload) or (not rename and not mark.get("staged_by")
-                    and not _panel_under(clip_path, payload["media_root"])))
-               for clip, mark, clip_path in rows):
+        present = [(clip, mark) for clip, mark, clip_path in rows
+                   if mark.get("generation_id") == gen and mark.get("project_id") == payload["project_id"]
+                   and (_panel_owned(clip, payload) or (not rename and not mark.get("staged_by")
+                        and not _panel_under(clip_path, payload["media_root"])))]
+        if present:
             states[gen] = "present"
+            for clip, mark in present:
+                if item.get("job_id") and mark.get("job_id") != item["job_id"]:
+                    _panel_stamp(clip, gen, payload["project_id"], guard, hub_key=mark.get("staged_by"), job_id=item["job_id"])
             continue
         record = next((row for row in records if row.get("gen_id") == gen), None)
         clip = next((row for row, _mark, _path in rows if record and _uid(row) == record["item_id"]), None)
@@ -2683,7 +2701,8 @@ def _panel_stage_finish(work):
             settled.add(clip_id)
     for item, clip, clip_id in ready:  # 표식을 먼저 모두 — 이름 바꾸기 도중 끊겨도 내 항목으로 찾는다
         try:
-            good[clip_id] = _panel_stamp(clip, item["gen_id"], payload["project_id"], guard, hub_key=payload["hub_key"])
+            good[clip_id] = _panel_stamp(clip, item["gen_id"], payload["project_id"], guard,
+                                         hub_key=payload["hub_key"], job_id=item.get("job_id"))
         except Exception as exc:
             if getattr(exc, "code", "") == "project_changed":
                 raise
@@ -3428,10 +3447,11 @@ def panel_operation(payload: dict[str, Any], *, resolve: Any = None) -> dict[str
                 guard()
                 if not _panel_record_matches(clip, record, payload, project_id):
                     return {**result, "state": "conflict", "remaining": len(candidates) - index}
+                job_id = payload.get("job_id") or _panel_raw_mark(clip).get("job_id")
                 if _normal_path(_clip_file_path(clip)) != _normal_path(record["nas_path"]):
                     if not clip.ReplaceClip(record["nas_path"]) or _normal_path(_clip_file_path(clip)) != _normal_path(record["nas_path"]):
                         return {**result, "state": "replace_failed", "remaining": len(candidates) - index}
-                if not _panel_stamp(clip, payload["gen_id"], payload["project_id"], guard):
+                if not _panel_stamp(clip, payload["gen_id"], payload["project_id"], guard, job_id=job_id):
                     return {**result, "state": "stamp_failed", "remaining": len(candidates) - index}
             guard()
             if not payload.get("defer_save"):

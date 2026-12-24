@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { comfyRoleBindings } from "./comfyWorkflow";
 import { settleComfyRunning, withoutVariants, type SceneCard, type SceneEdge, type SceneRef } from "./scenes";
 import { canConnect, sceneEdgeKey, selectComfyInput, comfyBound, comfyMinCardHeight } from "./sceneEdges";
@@ -472,9 +473,14 @@ export function pasteSceneClipboard(
   const cards = [...currentCards, ...remappedCards];
   const byId = new Map(cards.map(card => [card.id, card]));
   const additions: SceneEdge[] = [];
-  for (const edge of [...internalEdges, ...sharedInputEdges]) {
+  const pasted = [...internalEdges, ...sharedInputEdges];
+  for (const edge of pasted) {
     const from = byId.get(edge.from), to = byId.get(edge.to);
     if (!from || !to) continue;
+    if (to.kind === "kt" && (from.kind === "set" || from.kind === "list")
+      && !canConnect(from, to, byId, [...currentEdges, ...pasted]))
+      return { cards: currentCards, edges: currentEdges, pastedCardIds: new Set(), nextClipboard: clipboard, shift: 0,
+        reason: t("KT에 SET을 붙여넣을 수 없습니다. 허브 버전과 List 입력을 확인하세요.") };
     if (to.kind === "comfy" && comfyBound(to.comfyCfg)
       && (!canConnect(from, to, byId, [...currentEdges, ...additions])
         || (edge.comfySourceIndex !== undefined && (!isComfySourceIndex(edge.comfySourceIndex) || comfyRoleBindings(to.comfyCfg)))

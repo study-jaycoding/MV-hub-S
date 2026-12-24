@@ -1,3 +1,4 @@
+import { askNotice } from "../../lib/askConfirm";
 // Assets 그리드/리스트의 단일 셀(메모이제이션) — 미디어 썸네일 + 호버 오버레이 + S·T·C 상태줄.
 // 핸들러는 path 인자를 받는 안정 참조로만 받아 React.memo 가 변화 없는 셀을 건너뛴다.
 import { memo, useEffect, useRef, useState } from "react";
@@ -229,7 +230,7 @@ export const AssetCell = memo(function AssetCell({
         .catch((err) => {
           setCopyState("err");
           // 실패 이유를 그대로 노출(서버 미재시작=엔드포인트 없음, 미디어 아님, PowerShell 오류 등 구분).
-          alert(`클립보드 복사 실패: ${err?.message || err}`);
+          void askNotice(`클립보드 복사 실패: ${err?.message || err}`);
         })
         .finally(resetCopySoon);
       return;

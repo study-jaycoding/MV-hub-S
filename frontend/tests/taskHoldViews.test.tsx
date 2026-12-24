@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { FolderReviewCount } from "../src/components/common/FolderReviewCount";
 import { BoardView } from "../src/components/manage/KanbanBoard";
 import { TableView } from "../src/components/manage/TableView";
-import { CalendarView } from "../src/components/manage/CalendarView";
+import { CalendarView, creatorCalendarRows } from "../src/components/manage/CalendarView";
 import { CutThumbs } from "../src/components/manage/CutThumbs";
-import { newDescDraftStore, statusColor, statusLabel, workActivityStatusLabel, type Task, type WorkViewProps } from "../src/components/manage/types";
+import { GEN_MIME, TASK_MIME, newDescDraftStore, statusColor, statusLabel, workActivityStatusLabel, type Task, type WorkViewProps } from "../src/components/manage/types";
 import { setLang } from "../src/lib/i18n";
 
 vi.mock("../src/components/MediaThumbnail", () => ({
@@ -23,7 +26,7 @@ const task: Task = {
 };
 const props: WorkViewProps = {
   tasks: [task], seqOptions: [], thumb: (path) => path || undefined, disabled: new Set(),
-  onPatch: vi.fn(), onLinkGen: vi.fn(), onUnlinkGen: vi.fn(),
+  canManage: true, onPatch: vi.fn(), onLinkGen: vi.fn(), onUnlinkGen: vi.fn(),
 };
 
 beforeEach(() => {
@@ -41,10 +44,14 @@ it("shows the hold column between generation and sharing without hiding other ta
   expect(host.querySelectorAll(".kanban-col")[1].textContent).toContain("episode");
   act(() => root.render(<TableView {...props} tasks={[task,
     { ...task, id: "not-started", status: "not_started", cuts: [] },
+    { ...task, id: "pending", status: "pending", cuts: [] },
+    { ...task, id: "in-progress", status: "in_progress", cuts: [] },
+    { ...task, id: "publish", status: "publish", cuts: [] },
+    { ...task, id: "done", status: "done", cuts: [] },
     { ...task, id: "omit", status: "omit", cuts: [] },
   ]} />));
   expect([...host.querySelectorAll(".work-status-badge")].map((node) => node.textContent))
-    .toEqual(["보류", "시작 전", "생략"]);
+    .toEqual(["보류", "시작 전", "대기", "생성", "공유", "완료", "생략"]);
   expect(statusColor("hold")).toBe("#c9384a");
 });
 
@@ -55,6 +62,14 @@ it("puts an empty grid row and a calc row under the table, only when rows exist"
       cuts: [{ ...task.cuts![0], id: "private", shared: false }] },
   ]} />));
   expect(host.querySelectorAll("tfoot .work-gap-row td")).toHaveLength(12);
+  expect([...host.querySelectorAll("thead th")].slice(7).map((th) => th.textContent))
+    .toEqual(["크레딧", "설명", "생성시간", "생성기간", "코멘트"]);
+  const row = host.querySelector<HTMLTableRowElement>("tbody tr")!;
+  expect(row.cells[7].className).toBe("work-credit-cell");
+  expect(row.cells[8].querySelector("textarea")).not.toBeNull();
+  expect(row.cells[9].textContent).toBe("1m");
+  expect(row.cells[10].querySelector('input[type="date"]')).not.toBeNull();
+  expect(row.cells[11].className).toBe("work-comment-cell");
   const cells = [...host.querySelectorAll("tfoot .work-calc-row td")].map((td) => td.textContent);
   expect(cells).toHaveLength(12);
   expect(cells[4]).toBe("생성2미공유1"); // 생성 위 · 미공유 아래 줄
@@ -62,8 +77,9 @@ it("puts an empty grid row and a calc row under the table, only when rows exist"
   expect(cells[6]).toBe("보류1공유1"); // 상태는 한 줄에 하나
   expect(host.querySelectorAll("tfoot .work-calc-row td")[6].querySelectorAll(".work-calc")).toHaveLength(2);
   expect(cells[7]).toBe("합계1.62"); // 머리글이 크레딧 — cr 없이
-  expect(cells[8]).toBe("합계1m30s");
-  expect(cells[9]).toBe("범위9/17");
+  expect(cells[8]).toBe("");
+  expect(cells[9]).toBe("합계1m30s");
+  expect(cells[10]).toBe("범위9/17");
   expect(cells[11]).toBe("코멘트1");
   // 합계 줄 이름은 센 대상으로(통일 시안 2026-12-16)
   expect(cells.slice(1, 6)).toEqual(["프로젝트0", "에피소드1", "시퀀스1", "생성2미공유1", "인원1"]); // 프로젝트 이름 없는 시험 작업
@@ -71,18 +87,95 @@ it("puts an empty grid row and a calc row under the table, only when rows exist"
   expect(host.querySelector("tfoot")).toBeNull();
 });
 
-it("moves private-cut text under the thumbnail row in the table only, and opens the date picker on click", () => {
+it("설명은 실제로 두 줄을 넘을 때만 둘째 줄 끝을 흐리고, 좁은 창에서는 크레딧까지만 남긴다", () => {
+  let remeasure: () => void = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { remeasure = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  try {
+    act(() => root.render(<TableView {...props} tasks={[{ ...task, description: "설명" }]} />));
+    const preview = host.querySelector<HTMLElement>(".work-desc-preview")!;
+    let height = 36;
+    Object.defineProperties(preview, {
+      clientHeight: { value: 36 },
+      scrollHeight: { get: () => height },
+    });
+    act(remeasure);
+    expect(preview.classList.contains("overflowing")).toBe(false);
+    height = 54;
+    act(remeasure);
+    expect(preview.classList.contains("overflowing")).toBe(true);
+    height = 18;
+    act(remeasure);
+    expect(preview.classList.contains("overflowing")).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const css = readFileSync(new NodeURL("../src/styles/composition-manage.css", import.meta.url), "utf8");
+  expect(css).toContain(".work-comment-cell { width: 92px; min-width: 92px; max-width: 92px; }");
+  expect(css).toMatch(/\.work-desc-preview \{[^}]*line-height: 18px;[^}]*max-height: 36px;/);
+  expect(css).toMatch(/\.work-desc-preview\.overflowing \{[^}]*mask:[^}]*bottom \/ 100% 18px/);
+  expect(css).toMatch(/\.work-desc-editor:focus \{[^}]*position: fixed/);
+  expect(css).toMatch(/@media \(max-width: 900px\)[\s\S]*?th:nth-child\(n\+9\),[\s\S]*?td:nth-child\(n\+9\)\s*\{\s*display: none;/);
+});
+
+it("맨 아래 설명 편집칸은 포커스를 유지하며 화면에 맞춰 펼쳐지고, 한글 조합과 줄바꿈 붙여넣기 중에는 저장하지 않는다", async () => {
+  const onPatch = vi.fn();
+  act(() => root.render(<TableView {...props} onPatch={onPatch} tasks={[{ ...task, description: "처음" }]} />));
+  const editor = host.querySelector<HTMLTextAreaElement>(".work-desc-editor")!;
+  const preview = host.querySelector<HTMLElement>(".work-desc-preview")!;
+  const scrollIntoView = vi.fn();
+  Object.defineProperty(preview, "scrollIntoView", { value: scrollIntoView });
+  vi.spyOn(preview, "getBoundingClientRect").mockReturnValue(new DOMRect(40, window.innerHeight - 24, 240, 18));
+  Object.defineProperty(editor, "offsetHeight", { value: 96 });
+  act(() => editor.focus());
+  expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+  expect(document.activeElement).toBe(editor);
+  expect(editor.style.getPropertyValue("--desc-top")).toBe(`${window.innerHeight - 100}px`);
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "수정\n한글");
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+  });
+  expect(onPatch).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(editor);
+  await act(async () => {
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  expect(onPatch).toHaveBeenCalledExactlyOnceWith("task", { description: "수정한글" }, "처음");
+});
+
+it("코멘트는 미확인·확인·없음을 구분하고 구서버 응답은 회색으로 표시한다", () => {
+  const tasks = [
+    { ...task, id: "unread", comment_count: 3, comment_unread: 2 },
+    { ...task, id: "read", comment_count: 5, comment_unread: 0 },
+    { ...task, id: "none", comment_count: 0, comment_unread: 0 },
+    { ...task, id: "legacy", comment_count: 3 },
+  ];
+  act(() => root.render(<TableView {...props} tasks={tasks} />));
+  const counts = [...host.querySelectorAll<HTMLElement>(".work-comment-count")];
+  expect(counts.map((el) => el.classList[1])).toEqual(["unread", "read", "zero", "read"]);
+  expect(counts.map((el) => el.textContent)).toEqual(["3", "5", "0", "3"]);
+  expect(counts.map((el) => el.title)).toEqual([
+    "코멘트 3개 · 미확인 2개", "코멘트 5개 · 미확인 0개", "코멘트 0개 · 미확인 0개", "코멘트 3개",
+  ]);
+  expect(counts.map((el) => el.getAttribute("aria-label"))).toEqual(counts.map((el) => el.title));
+  act(() => setLang("en"));
+  expect(counts[0].title).toBe("3 comments · 2 unread");
+});
+
+it("moves private-cut text under the thumbnail row in the table only, and opens the app calendar on click", () => {
   const withPrivate: Task = { ...task, cuts: [...task.cuts!,
     { id: "private", status: "done", metadata_only: true, creator_uid: "other" }] };
   act(() => root.render(<TableView {...props} tasks={[withPrivate]} />));
   const cell = host.querySelector("td.work-cut-cell")!;
   expect(cell.querySelector(".work-cut-thumbs .work-cut-private")).toBeNull();
   expect(cell.querySelector(".work-cut-privates")?.textContent).toBe("미공유 1개");
-  const showPicker = vi.fn();
   const date = host.querySelector<HTMLInputElement>("tbody input[type=date]")!;
-  Object.defineProperty(date, "showPicker", { value: showPicker });
   act(() => date.click());
-  expect(showPicker).toHaveBeenCalledTimes(1);
+  expect(document.querySelectorAll(".date-pop")).toHaveLength(1);
   // 보드 카드는 시안을 보지 않았다 — 지금처럼 썸네일 줄 안
   act(() => root.render(<BoardView {...props} tasks={[withPrivate]} />));
   expect(host.querySelector(".work-cut-thumbs .work-cut-private")?.textContent).toBe("미공유 1개");
@@ -101,26 +194,142 @@ it("shows two creator names and a '+N' chip with every name on hover", () => {
   expect(two.querySelector(".work-creators-more")).toBeNull();
 });
 
-it("uses a red-S badge for valid held cuts without adding a held border class", () => {
+it("uses the C corner marks for held, final, and shared cuts with separate accessible names", () => {
   const cuts = [task.cuts![0],
     { ...task.cuts![0], id: "final", is_final: true },
-    { ...task.cuts![0], id: "private", shared: false },
+    { ...task.cuts![0], id: "shared", is_held: false },
   ];
   act(() => root.render(<CutThumbs task={{ ...task, cuts }} thumb={props.thumb} onUnlinkGen={props.onUnlinkGen} />));
   const badges = [...host.querySelectorAll(".work-cut-badge")];
-  expect(badges.map((node) => node.textContent)).toEqual(["S", "★"]);
-  expect(badges[0].className).toBe("work-cut-badge held");
-  expect(badges[0].getAttribute("title")).toBe("보류");
+  expect(badges.map((node) => node.textContent)).toEqual(["R", "★", "S"]);
+  expect(badges.map((node) => node.getAttribute("aria-label"))).toEqual(["보류", "최종", "공유됨"]);
+  expect(badges.map((node) => node.getAttribute("title"))).toEqual(["보류", "최종", "공유됨"]);
   expect(badges[0].parentElement?.className).toBe("work-cut shared");
   expect(host.querySelectorAll(".work-cut.held")).toHaveLength(0);
+  act(() => root.render(<CutThumbs task={{ ...task, cuts: [
+    { ...task.cuts![0], id: "private", shared: false },
+  ] }} thumb={props.thumb} onUnlinkGen={props.onUnlinkGen} />));
+  expect(host.querySelector(".work-cut-badge")).toBeNull();
+  const css = readFileSync(new NodeURL("../src/styles/composition-manage.css", import.meta.url), "utf8");
+  expect(css).toMatch(/\.work-cut-thumbs \.work-cut-badge, \.work-cal-gencell \.work-cut-badge \{[^}]*clip-path: polygon\(0 0, 100% 0, 0 100%\)/);
+  expect(css).toMatch(/\.work-cut-cell \.work-cut-x \{ top: auto; bottom: 0;/);
+});
+
+it("counts final and valid held cuts separately and uses gen_count as the inclusive board total", () => {
+  const held = task.cuts![0];
+  act(() => root.render(<BoardView {...props} tasks={[{
+    ...task, gen_count: 12, cuts: [held, { ...held, id: "final", is_final: true },
+      { ...held, id: "unshared", shared: false }, { ...held, id: "shared", is_held: false }],
+  }]} />));
+  const count = host.querySelector(".folder-review-count")!;
+  expect(count.textContent).toBe("★1 · R1 · 12개");
+  expect(count.getAttribute("aria-label")).toBe("최종 1개 · 보류 1개 · 전체 12개");
+  act(() => setLang("en"));
+  expect(count.textContent).toBe("★1 · R1 · 12 items");
+  expect(count.getAttribute("aria-label")).toBe("1 final · 1 held · 12 total");
+  expect(host.querySelector(".kanban-empty")?.textContent).toBe("None");
+  act(() => root.render(<FolderReviewCount counts={{ final: 1, held: 1 }} total={12} />));
+  expect(host.querySelector(".folder-review-count")?.textContent).toBe("★1 · R1 · 12");
 });
 
 it("shows hold in monthly status and creator-day cut badges", () => {
-  act(() => root.render(<CalendarView {...props} />));
+  const held = task.cuts![0];
+  act(() => root.render(<CalendarView {...props} tasks={[{ ...task, gen_count: 3, cuts: [
+    held, { ...held, id: "final", is_final: true },
+    { ...held, id: "private", shared: false, metadata_only: true, thumb: null },
+  ] }]} />));
   expect(host.querySelector(".mcal-bar")?.getAttribute("title")).toContain("상태: 보류");
+  expect(host.querySelector(".mcal-bar .folder-review-count")?.textContent).toBe("★1 · R1 · 3개");
   act(() => [...host.querySelectorAll("button")].find((node) => node.textContent === "생성자별")?.click());
-  expect(host.querySelector(".work-cut-badge.held")?.textContent).toBe("S");
-  expect(host.querySelector(".work-cut-badge.held")?.getAttribute("title")).toBe("보류");
+  expect(host.querySelector(".work-cut-badge.held")?.textContent).toBe("R");
+  expect(host.querySelector(".work-cut-badge.held")?.getAttribute("aria-label")).toBe("보류");
+  expect(host.querySelector(".work-cal-gen-count")?.textContent).toBe("3");
+  expect(host.querySelector(".work-cal-hint")).toBeNull();
+  expect(host.querySelector(".work-cal-scroll")?.getAttribute("aria-label")).toBe("생성일 기준");
+});
+
+it("counts only the viewed KST month, retaining zero rows and deduplicating cuts", () => {
+  const base = task.cuts![0];
+  const feb = { ...base, id: "feb", created_at: "2024-02-29T14:59:59Z" };
+  const mar = { ...base, id: "mar", created_at: "2024-02-29T15:00:00Z" };
+  const other = { ...mar, id: "other", creator_uid: "other", created_at: "2024-03-02" };
+  const tasks = [{ ...task, cuts: [feb, mar, other] }, { ...task, id: "two", cuts: [feb] }];
+  expect(creatorCalendarRows(tasks, 2024, 1)).toEqual([
+    { key: "me", name: "Me", total: 1, byDay: { 29: [feb] } },
+    { key: "other", name: "Me", total: 0, byDay: {} },
+  ]);
+  expect(creatorCalendarRows(tasks, 2024, 2).map(({ total, byDay }) => [total, Object.keys(byDay)]))
+    .toEqual([[1, ["1"]], [1, ["2"]]]);
+});
+
+it("lays out a six-week month, expands crowded weeks and squares only continuing ends", () => {
+  vi.setSystemTime(new Date(2026, 7, 17));
+  const spanning = { ...task, start_date: "2026-08-05", due_date: "2026-08-16" };
+  const crowded = Array.from({ length: 12 }, (_, i) => ({
+    ...task, id: `crowded-${i}`, start_date: "2026-08-06", due_date: "2026-08-06",
+  }));
+  act(() => root.render(<CalendarView {...props} tasks={[spanning, ...crowded]} />));
+  const weeks = [...host.querySelectorAll<HTMLElement>(".mcal-week")];
+  expect(weeks).toHaveLength(6);
+  expect(host.querySelectorAll(".mcal-day")).toHaveLength(42);
+  expect(weeks[1].style.getPropertyValue("--mcal-lanes")).toBe("13");
+  const bars = [...weeks[1].querySelectorAll<HTMLButtonElement>(".mcal-bar")];
+  expect(bars.map((bar) => bar.style.gridRow)).toEqual(Array.from({ length: 13 }, (_, i) => String(i + 1)));
+  expect(bars[0].classList.contains("continues-right")).toBe(true);
+  expect(bars[0].classList.contains("continues-left")).toBe(false);
+  expect(weeks[2].querySelector(".mcal-bar.continues-left.continues-right")).not.toBeNull();
+  expect(weeks[3].querySelector(".mcal-bar.continues-left:not(.continues-right)")).not.toBeNull();
+  const css = readFileSync(new NodeURL("../src/styles/composition-manage.css", import.meta.url), "utf8");
+  expect(css).toMatch(/\.mcal-grid \{[^}]*overflow-y: auto/);
+  expect(css).toMatch(/\.mcal-week \{[^}]*flex: 1 0 0;[^}]*min-height: max\(76px, calc\(33px \+ var\(--mcal-lanes\) \* 29px\)\)/);
+  expect(css).toMatch(/\.mcal-bar \{[^}]*flex-wrap: wrap;[^}]*height: 25px;[^}]*overflow: hidden/);
+  expect(css).toMatch(/\.mcal-bar-txt \{[^}]*text-overflow: clip/);
+  expect(css).toMatch(/\.mcal-bar\.continues-left \{[^}]*border-radius: 0 6px 6px 0/);
+  expect(css).toMatch(/\.mcal-bar\.continues-right \{[^}]*border-top-right-radius: 0; border-bottom-right-radius: 0/);
+});
+
+it("fits whole creator months when possible and reveals today at narrow widths", () => {
+  const rect = (left: number, width: number) => ({ left, width, right: left + width }) as DOMRect;
+  const viewport = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(490);
+  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains("work-cal-scroll")) return rect(0, 490);
+    if (this.classList.contains("work-cal-namehead")) return rect(0, 170);
+    return rect(810, 40);
+  });
+  try {
+    act(() => root.render(<CalendarView {...props} />));
+    act(() => [...host.querySelectorAll("button")].find((button) => button.textContent === "생성자별")!.click());
+    const scroll = host.querySelector<HTMLElement>(".work-cal-scroll")!;
+    expect(scroll.scrollLeft).toBe(500);
+    expect(host.querySelector(".work-cal-daycell.today")?.textContent).toBe("17목");
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="이전 달"]')!.click());
+    expect(scroll.scrollLeft).toBe(0);
+  } finally {
+    bounds.mockRestore();
+    viewport.mockRestore();
+  }
+  const css = readFileSync(new NodeURL("../src/styles/composition-manage.css", import.meta.url), "utf8");
+  expect(css).toMatch(/\.work-cal-scroll \{[^}]*overflow: auto/);
+  expect(css).toMatch(/\.work-cal-table \{[^}]*min-width: calc\(170px \+ var\(--cal-days\) \* 40px\)/);
+  expect(css).toMatch(/\.work-cal-name \{[^}]*position: sticky; left: 0/);
+  expect(css).toMatch(/\.work-cal-track \{[^}]*grid-template-columns: repeat\(var\(--cal-days\), minmax\(40px, 1fr\)\)/);
+});
+
+it("navigates across the year and renders the calendar in English", () => {
+  vi.setSystemTime(new Date(2026, 11, 22));
+  setLang("en");
+  act(() => root.render(<CalendarView {...props} />));
+  expect(host.querySelector(".work-cal-month")?.textContent).toBe("December 2026");
+  expect([...host.querySelectorAll(".work-cal-nav button")].map((button) => button.getAttribute("aria-label") || button.textContent))
+    .toEqual(["Previous month", "Next month", "Today"]);
+  expect([...host.querySelectorAll(".work-cal-legend span")].map((node) => node.textContent)).toEqual(["Generating", "On hold", "Shared", "Done"]);
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="Next month"]')!.click());
+  expect(host.querySelector(".work-cal-month")?.textContent).toBe("January 2027");
+  act(() => [...host.querySelectorAll("button")].find((button) => button.textContent === "By creator")!.click());
+  expect(host.querySelector(".work-cal-scroll")?.getAttribute("aria-label")).toBe("By creation date");
+  expect(host.querySelector(".work-cal-name-count")?.textContent).toBe("0");
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="Previous month"]')!.click());
+  expect(host.querySelector(".work-cal-month")?.textContent).toBe("December 2026");
 });
 
 it("keeps activity labels consistently Korean while translating status definitions and cut tooltips", () => {
@@ -146,6 +355,7 @@ it("board ignores status drags for folder-derived tasks but keeps them for manua
   expect(cards.map((card) => card.getAttribute("draggable"))).toEqual(["false", "true"]);
   expect(cards[0].title).toContain("자동");
   const target = host.querySelectorAll(".kanban-col")[2];
+  expect(target.querySelector(".kanban-empty")?.textContent).toBe("없음");
   const drop = (taskId: string) => {
     const event = new Event("drop", { bubbles: true, cancelable: true });
     Object.assign(event, { dataTransfer: { getData: () => taskId, types: [] } });
@@ -157,13 +367,72 @@ it("board ignores status drags for folder-derived tasks but keeps them for manua
   expect(onPatch).toHaveBeenCalledExactlyOnceWith("manual", { status: "publish" });
 });
 
+it("keeps manual sequence changes, media drops, unlinking and read-only guards on the board", () => {
+  const onPatch = vi.fn();
+  const onLinkGen = vi.fn();
+  const onUnlinkGen = vi.fn();
+  const manual: Task = { ...task, cuts: [{ ...task.cuts![0], linked: true }] };
+  const draw = (readOnly: boolean) => act(() => root.render(<BoardView {...props} tasks={[manual]}
+    seqOptions={["cut", "next"]} readOnly={readOnly} onPatch={onPatch} onLinkGen={onLinkGen} onUnlinkGen={onUnlinkGen} />));
+  const drop = () => {
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    Object.assign(event, { dataTransfer: { getData: (mime: string) => mime === GEN_MIME ? "g" : "", types: [GEN_MIME] } });
+    act(() => host.querySelector(".work-cut-drop")!.dispatchEvent(event));
+  };
+  draw(false);
+  const select = host.querySelector("select")!;
+  const card = host.querySelector(".kanban-card")!;
+  const startDrag = (origin: Element) => {
+    const event = new Event("dragstart", { bubbles: true, cancelable: true });
+    const setData = vi.fn();
+    Object.assign(event, { dataTransfer: { setData } });
+    act(() => {
+      origin.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      card.dispatchEvent(event);
+    });
+    return { event, setData };
+  };
+  expect(startDrag(select).event.defaultPrevented).toBe(true);
+  expect(startDrag(card).setData).toHaveBeenCalledWith(TASK_MIME, "task");
+  act(() => {
+    select.value = "next";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(onPatch).toHaveBeenCalledExactlyOnceWith("task", { sequence: "next" });
+  drop();
+  expect(onLinkGen).toHaveBeenCalledTimes(1);
+  act(() => host.querySelector<HTMLButtonElement>(".work-cut-x")!.click());
+  expect(onUnlinkGen).toHaveBeenCalledExactlyOnceWith("task", "held");
+  draw(true);
+  drop();
+  expect(onLinkGen).toHaveBeenCalledTimes(1);
+  expect(host.querySelector(".work-cut-x")).toBeNull();
+  expect(host.querySelector("select")!.disabled).toBe(true);
+  expect(host.querySelector(".kanban-card")!.getAttribute("draggable")).toBe("false");
+});
+
+it.each([[undefined, "false"], ["me", "true"]])("관리 권한이 없는 보드 — 담당자(%s)만 상태를 끌고, 시퀀스·생성물은 못 바꾸며 '읽기 전용' 표는 안 붙는다", (uid, draggable) => {
+  const onLinkGen = vi.fn();
+  act(() => root.render(<BoardView {...props} canManage={false} myUid="me" onLinkGen={onLinkGen} seqOptions={["cut", "next"]} tasks={[{
+    ...task, cuts: [{ ...task.cuts![0], linked: true }], assigned_creators: uid ? [{ uid }] : [],
+  }]} />));
+  expect(host.querySelector(".kanban-card")!.getAttribute("draggable")).toBe(draggable);
+  expect(host.querySelector("select")!.disabled).toBe(true);
+  expect(host.querySelector(".work-cut-x")).toBeNull();
+  expect(host.querySelector(".work-readonly-badge")).toBeNull();
+  const event = new Event("drop", { bubbles: true, cancelable: true });
+  Object.assign(event, { dataTransfer: { getData: () => "g", types: [GEN_MIME] } });
+  act(() => { (host.querySelector(".work-cut-drop") ?? host.querySelector(".kanban-card"))!.dispatchEvent(event); });
+  expect(onLinkGen).not.toHaveBeenCalled();
+});
+
 it("설명 칸 — 치는 중에 목록이 새로 와도 친 글자를 지우지 않고, Esc 는 저장하지 않고 되돌린다", async () => {
   const onPatch = vi.fn();
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch} tasks={[{ ...task, description }]} />));
   draw("처음");
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   const press = (name: string) => act(() => { input().dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })); });
@@ -194,9 +463,9 @@ it("설명 저장이 실패하면 친 글을 남기고 '저장 안 됨'을 표�
   const onPatch = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch} tasks={[{ ...task, description }]} />));
   draw("원래 값");
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   const settle = (ok: boolean) => act(async () => { answer(ok); await Promise.resolve(); await Promise.resolve(); });
@@ -234,9 +503,9 @@ it("설명 저장의 응답을 기다리는 동안 새 목록이 와도 친 글�
   const onPatch = vi.fn(() => new Promise<boolean>((resolve) => { answers.push(resolve); }));
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch} tasks={[{ ...task, description }]} />));
   draw("원래 값");
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   const settle = (index: number, ok: boolean) => act(async () => { answers[index](ok); await Promise.resolve(); await Promise.resolve(); });
@@ -281,9 +550,9 @@ it("설명 저장이 가는 중에 원래 글로 되돌려 벗어나면 그 글�
   const onPatch = vi.fn(() => new Promise<boolean>((resolve) => { answers.push(resolve); }));
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch} tasks={[{ ...task, description }]} />));
   draw("원래 값");
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   const settle = (index: number, ok: boolean) => act(async () => { answers[index](ok); await Promise.resolve(); await Promise.resolve(); });
@@ -314,9 +583,9 @@ it("설명 저장이 성공한 직후, 목록이 따라오기 전에 원래 글�
   const answers: ((ok: boolean) => void)[] = [];
   const onPatch = vi.fn(() => new Promise<boolean>((resolve) => { answers.push(resolve); }));
   act(() => root.render(<TableView {...props} onPatch={onPatch} tasks={[{ ...task, description: "원래 값" }]} />));
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   const settle = (index: number, ok: boolean) => act(async () => { answers[index](ok); await Promise.resolve(); await Promise.resolve(); });
@@ -352,9 +621,9 @@ it("설명 저장의 성공 응답이 더 새 목록보다 늦게 와도, 그 �
   const onPatch = vi.fn(() => new Promise<boolean>((resolve) => { answers.push(resolve); }));
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch} tasks={[{ ...task, description }]} />));
   draw("원래 값");
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   const settle = (index: number, ok: boolean) => act(async () => { answers[index](ok); await Promise.resolve(); await Promise.resolve(); });
@@ -378,9 +647,9 @@ it("저장에 실패한 설명 글은 표 밖에 적어 둔다 — 그 줄이 �
   let fail = true;
   const onPatch = vi.fn(async () => !fail);
   const draw = () => act(() => root.render(<TableView {...props} onPatch={onPatch} descDrafts={drafts} tasks={[{ ...task, description: "원래 값" }]} />));
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   const leave = () => act(async () => { input().blur(); await Promise.resolve(); await Promise.resolve(); });
@@ -424,9 +693,9 @@ it("실패한 글을 고쳐 다시 보내는 사이 줄이 화면에서 빠졌�
     return new Promise<boolean>((resolve) => { answers.push(resolve); });
   });
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch as never} descDrafts={drafts} tasks={[{ ...task, description }]} />));
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   const settle = (index: number, ok: boolean) => act(async () => { answers[index](ok); await Promise.resolve(); await Promise.resolve(); });
@@ -459,10 +728,10 @@ it("같은 작업의 칸 둘(본 줄·상세 줄)은 목록이 새로 올 때 �
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch} descDrafts={drafts} tasks={[{ ...task, description }]} />));
   draw("원래 값");
   act(() => { host.querySelector<HTMLElement>("[aria-controls]")!.click(); }); // 상세 줄을 편다 — 설명 칸이 둘이 된다
-  const inputs = () => [...host.querySelectorAll<HTMLInputElement>("input.work-cell-in[placeholder]")];
+  const inputs = () => [...host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(".work-cell-in[placeholder]")];
   expect(inputs()).toHaveLength(2);
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(inputs()[0], value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(inputs()[0]), "value")!.set!.call(inputs()[0], value);
     inputs()[0].dispatchEvent(new Event("input", { bubbles: true }));
   });
   act(() => inputs()[0].focus());
@@ -485,9 +754,9 @@ it("저장이 가는 중에 줄이 화면에서 빠졌다 돌아와도 친 글�
   const answers: ((ok: boolean) => void)[] = [];
   const onPatch = vi.fn(() => new Promise<boolean>((resolve) => { answers.push(resolve); }));
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch} descDrafts={drafts} tasks={[{ ...task, description }]} />));
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   const settle = (index: number, ok: boolean) => act(async () => { answers[index](ok); await Promise.resolve(); await Promise.resolve(); });
@@ -516,9 +785,9 @@ it("가는 중에 새로 만들어진 칸은, 떠난 칸의 저장이 끝나면 
     return new Promise<boolean>((resolve) => { answers.push(resolve); });
   });
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch as never} descDrafts={drafts} tasks={[{ ...task, description }]} />));
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   const settle = (index: number, ok: boolean) => act(async () => { answers[index](ok); await Promise.resolve(); await Promise.resolve(); });
@@ -546,9 +815,9 @@ it("같은 글자의 옛 저장이 뒤늦게 성공해도 새로 친 그 글의 
     return new Promise<boolean>((resolve) => { answers.push(resolve); });
   });
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch as never} descDrafts={drafts} tasks={[{ ...task, description }]} />));
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   const settle = (index: number, ok: boolean) => act(async () => { answers[index](ok); await Promise.resolve(); await Promise.resolve(); });
@@ -577,11 +846,11 @@ it("가는 중에 새로 만들어진 칸은, 떠난 칸의 저장이 실패하�
   const answers: ((ok: boolean) => void)[] = [];
   const onPatch = vi.fn(() => new Promise<boolean>((resolve) => { answers.push(resolve); }));
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch} descDrafts={drafts} tasks={[{ ...task, description }]} />));
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   draw("원래 값");
   act(() => input().focus());
   act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), "A");
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), "A");
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   act(() => input().blur()); // A 가는 중
@@ -603,9 +872,9 @@ it("가는 중에 새로 만들어진 칸에서 원래 글로 되돌려 벗어�
     return new Promise<boolean>((resolve) => { answers.push(resolve); });
   });
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch as never} descDrafts={drafts} tasks={[{ ...task, description }]} />));
-  const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+  const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
   const type = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
   });
   const settle = (index: number, ok: boolean) => act(async () => { answers[index](ok); await Promise.resolve(); await Promise.resolve(); });
@@ -644,9 +913,9 @@ it("옛 글을 쥔 칸은 다시 보내지 않는다 — 같은 작업의 다른
   const draw = (description: string) => act(() => root.render(<TableView {...props} onPatch={onPatch as never} descDrafts={drafts} tasks={[{ ...task, description }]} />));
   draw("원래 값");
   act(() => { host.querySelector<HTMLElement>("[aria-controls]")!.click(); }); // 상세 줄을 편다 — 설명 칸이 둘
-  const inputs = () => [...host.querySelectorAll<HTMLInputElement>("input.work-cell-in[placeholder]")];
+  const inputs = () => [...host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(".work-cell-in[placeholder]")];
   const type = (index: number, value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(inputs()[index], value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(inputs()[index]), "value")!.set!.call(inputs()[index], value);
     inputs()[index].dispatchEvent(new Event("input", { bubbles: true }));
   });
   act(() => inputs()[0].focus());
@@ -672,11 +941,11 @@ it("잠긴 줄의 '저장 안 됨'은 [버리기]로 걷는다 — 다시 저장
   const draw = (tasks: Task[]) => act(() => root.render(<TableView {...props} onPatch={onPatch} descDrafts={drafts} tasks={tasks} />));
   draw([row]);
   act(() => { host.querySelector<HTMLElement>("[aria-controls]")!.click(); }); // 상세 줄을 편다 — 설명 칸이 둘
-  const inputs = () => [...host.querySelectorAll<HTMLInputElement>("input.work-cell-in[placeholder]")];
+  const inputs = () => [...host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(".work-cell-in[placeholder]")];
   const buttons = () => [...host.querySelectorAll<HTMLButtonElement>(".work-desc-retry")];
   act(() => inputs()[0].focus());
   act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(inputs()[0], "못 간 글");
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(inputs()[0]), "value")!.set!.call(inputs()[0], "못 간 글");
     inputs()[0].dispatchEvent(new Event("input", { bubbles: true }));
   });
   await act(async () => { inputs()[0].blur(); await Promise.resolve(); await Promise.resolve(); });
@@ -696,6 +965,6 @@ it("잠긴 줄의 '저장 안 됨'은 [버리기]로 걷는다 — 다시 저장
   // 줄이 화면에서 빠졌다 돌아와도 버린 글은 돌아오지 않는다
   act(() => root.render(<div />));
   draw([{ ...row, workspace_historical: true }]);
-  expect(host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!.value).toBe("원래 값");
+  expect(host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!.value).toBe("원래 값");
   expect(host.querySelector(".work-desc-chip")).toBeNull();
 });

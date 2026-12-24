@@ -4,20 +4,23 @@
 //  새 대상의 화면에 옛 대상의 자료를 넣는 곳들. 응답 순서를 시험이 바꿔서 본다(앞의 것을 쥐고 있다가 나중에 끝낸다).
 //  같은 규칙의 다른 자리: 관리자 창(tests/adminWindowTabs — 프로젝트 설정 창·'숨긴 계정 보기') · 히스토리 열기(tests/reentryGuards) ·
 //  Assets 타일의 복사용 그림(tests/sourceLocationFeedback).
-import { act, useState } from "react";
+import * as dialogs from "../src/lib/askConfirm";
+import { act, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AssetComment, AssetNode } from "../src/types";
+import type { AssetComment, AssetMeta, AssetNode } from "../src/types";
 
 const mocks = vi.hoisted(() => ({
-  assetComments: vi.fn(), markCommentsRead: vi.fn(), assetProjects: vi.fn(), assetTree: vi.fn(), assetMeta: vi.fn(), assetMounts: vi.fn(),
+  assetComments: vi.fn(), markCommentsRead: vi.fn(), assetProjects: vi.fn(), assetTree: vi.fn(), assetMeta: vi.fn(), setAssetColorsBatch: vi.fn(), assetMounts: vi.fn(),
   addAssetMount: vi.fn(), delAssetMount: vi.fn(), addAssetComment: vi.fn(), projects: vi.fn(),
   relinkBrokenSources: vi.fn(), pruneBrokenSources: vi.fn(),
 }));
 vi.mock("../src/api", () => ({ api: mocks }));
 
+import { getAssetVersion } from "../src/lib/assetVersions";
 import { MountManager } from "../src/components/assets/MountManager";
+import { useAssetMetaActions } from "../src/components/assets/useAssetMetaActions";
 import { useAssetCommentActions } from "../src/components/assets/useAssetCommentActions";
 import { useAssetProjectData } from "../src/components/assets/useAssetProjectData";
 
@@ -54,11 +57,11 @@ it("Assets 코멘트 — 대상은 프로젝트와 경로다: 프로젝트를 �
     return null;
   }
   act(() => root.render(<Host project="A" />));
-  act(() => panel.openComments("shots/cut01.png")); // A 의 파일 — 응답이 안 온다
+  await act(async () => panel.openComments("shots/cut01.png")); // A 의 파일 — 응답이 안 온다
   expect(panel.path).toBe("shots/cut01.png");
   act(() => root.render(<Host project="B" />));
   expect(panel.path).toBeNull(); // 프로젝트를 바꾸면 패널이 닫힌다 — 열어 두면 새 코멘트가 새 프로젝트의 같은 경로에 달린다
-  act(() => panel.openComments("shots/cut01.png")); // B 의, 경로가 같은 파일
+  await act(async () => panel.openComments("shots/cut01.png")); // B 의, 경로가 같은 파일
   lookups.waiting[1].resolve([comment("b1")]);
   await settle();
   expect(panel.comments.map((item) => item.id)).toEqual(["b1"]);
@@ -66,8 +69,8 @@ it("Assets 코멘트 — 대상은 프로젝트와 경로다: 프로젝트를 �
   await settle();
   expect(panel.comments.map((item) => item.id)).toEqual(["b1"]); // 전엔 경로만 견줘 A 의 코멘트가 B 의 파일 아래에 붙었다
   // 늦은 실패도 지금 목록을 비우지 않는다
-  act(() => panel.openComments("shots/cut02.png"));
-  act(() => panel.openComments("shots/cut01.png"));
+  await act(async () => panel.openComments("shots/cut02.png"));
+  await act(async () => panel.openComments("shots/cut01.png"));
   lookups.waiting[3].resolve([comment("b1")]);
   await settle();
   lookups.waiting[2].reject(new Error("offline"));
@@ -88,7 +91,7 @@ it("Assets 코멘트 — 프로젝트를 바꾼 바로 그 순간의 전송도 �
     return null;
   }
   act(() => root.render(<Host project="A" />));
-  act(() => panel.openComments("shots/cut01.png"));
+  await act(async () => panel.openComments("shots/cut01.png"));
   await settle();
   let sent!: Promise<boolean>;
   act(() => {
@@ -386,8 +389,8 @@ it("폴더 등록 창 — 탭을 옮겨도 쓰던 글이 남고, 깨진 소스 �
   mocks.assetMounts.mockResolvedValue({ mounts: [{ name: "mine", path: "D:/mine", exists: true }] });
   mocks.relinkBrokenSources.mockResolvedValue({ relinked: 1 });
   mocks.pruneBrokenSources.mockResolvedValue({ pruned: 2, relinked: 0 });
-  vi.stubGlobal("alert", vi.fn());
-  vi.stubGlobal("confirm", vi.fn(() => true));
+  vi.spyOn(dialogs, "askNotice").mockResolvedValue(undefined);
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   await act(async () => { root.render(<MountManager onClose={() => {}} onChanged={() => {}} workspaceId="team-b" />); });
   const tab = (label: string) => [...document.querySelectorAll<HTMLButtonElement>(".mount-tabs button")].find((button) => button.textContent?.startsWith(label))!;
   expect(document.querySelector(".admin-title")?.textContent).toContain("어셋 폴더 등록");
@@ -432,7 +435,7 @@ it("폴더 등록 창 — 등록·해제 뒤에도 지금 팀의 목록만 보�
   mocks.assetMounts.mockImplementation(async (workspaceId: string) => ({ mounts: workspaceId === "team-b" ? teamB : [] }));
   mocks.addAssetMount.mockImplementation(async () => { teamB = [mount("b-auto", true), mount("mine")]; return everything; });
   mocks.delAssetMount.mockImplementation(async () => { teamB = [mount("b-auto", true)]; return { mounts: [mount("a-auto", true), mount("b-auto", true)] }; });
-  vi.stubGlobal("confirm", () => true);
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   const onChanged = vi.fn();
   act(() => root.render(<MountManager onClose={() => {}} onChanged={onChanged} workspaceId="team-b" />));
   await settle();
@@ -473,4 +476,140 @@ it("폴더 등록 창 — 등록·해제 뒤에도 지금 팀의 목록만 보�
   expect(mocks.assetMounts).toHaveBeenLastCalledWith("team-c");
   expect([onChanged.mock.calls.length, onChangedNow.mock.calls.length]).toEqual([2, 1]);
   expect(names()).toEqual([]); // team-c 의 목록(비어 있다)
+});
+
+it.each(["늦은 성공", "늦은 실패", "새 요청 실패"])("같은 프로젝트의 트리·메타는 최신 성공을 보존한다 (%s)", async mode => {
+  const trees = held<ReturnType<typeof treeOf>>(), metas = held<object>();
+  mocks.assetProjects.mockResolvedValue(projectList(["same"]));
+  mocks.assetTree.mockImplementation(trees.next);
+  mocks.assetMeta.mockImplementation(metas.next);
+  const { show, data } = mountProjectData();
+  show("w");
+  await settle();
+  act(() => { void data().refreshProjectData(); });
+  const finish = async (i: number, version?: string) => {
+    if (version) {
+      const tree = treeOf("shot");
+      tree.children[0].version = version;
+      trees.waiting[i].resolve(tree);
+      metas.waiting[i].resolve({ shot: { color: version } });
+    } else {
+      trees.waiting[i].reject(new Error("offline"));
+      metas.waiting[i].reject(new Error("offline"));
+    }
+    await settle();
+  };
+  await finish(1, mode === "새 요청 실패" ? undefined : "new");
+  await finish(0, mode === "늦은 실패" ? undefined : "old");
+  const expected = mode === "새 요청 실패" ? "old" : "new";
+  expect(data().error).toBeNull();
+  expect(data().tree[0].version).toBe(expected);
+  expect(data().meta.shot.color).toBe(expected);
+  expect(getAssetVersion("same", "shot")).toBe(expected);
+  expect(JSON.parse(localStorage.getItem("ch.assets.treecache.same")!)[0].version).toBe(expected);
+  expect(JSON.parse(localStorage.getItem("ch.assets.metacache.same")!).shot.color).toBe(expected);
+  act(() => { void data().refreshProjectData(); });
+  expect([data().tree[0].version, data().meta.shot.color]).toEqual([expected, expected]);
+});
+
+it("직접 고친 메타를 앞 조회가 되돌리지 않는다", async () => {
+  mocks.assetProjects.mockResolvedValue(projectList(["edit"]));
+  mocks.assetTree.mockResolvedValue(treeOf("shot"));
+  const { show, data } = mountProjectData();
+  show("w");
+  await settle();
+  const metas = held<object>();
+  mocks.assetMeta.mockImplementation(metas.next);
+  act(() => { void data().reloadMeta(); });
+  act(() => data().setMeta({ shot: { color: "new" } as AssetMeta }));
+  metas.waiting[0].resolve({ shot: { color: "old" } });
+  await settle();
+  expect(data().meta.shot.color).toBe("new");
+  expect(localStorage.getItem("ch.assets.metacache.edit")).not.toContain("old");
+  act(() => { void data().reloadMeta(); });
+  expect(data().meta.shot.color).toBe("new");
+});
+
+it("저장 도중 시작한 메타 조회도 방금 저장한 색을 되돌리지 않는다", async () => {
+  mocks.assetProjects.mockResolvedValue(projectList(["paint"]));
+  mocks.assetTree.mockResolvedValue(treeOf("shot"));
+  const saves = held<object>(), reads = held<object>();
+  mocks.setAssetColorsBatch.mockImplementation(saves.next);
+  let data!: ReturnType<typeof useAssetProjectData>;
+  let actions!: ReturnType<typeof useAssetMetaActions>;
+  function Host() {
+    data = useAssetProjectData({});
+    const metaRef = useRef(data.meta);
+    metaRef.current = data.meta;
+    actions = useAssetMetaActions({ ...data, filesRef: { current: data.tree }, metaRef,
+      selected: new Set(), activeTags: new Set(), setActiveTags: vi.fn() });
+    return null;
+  }
+  act(() => root.render(<Host />));
+  await settle();
+  mocks.assetMeta.mockImplementation(reads.next);
+  act(() => actions.colorAssets(["shot"], "blue"));
+  await settle();
+  act(() => { void data.reloadMeta(); });
+  expect(reads.waiting).toHaveLength(0);
+  saves.waiting[0].resolve({});
+  await settle();
+  expect(data.meta.shot.color).toBe("blue");
+  expect(JSON.parse(localStorage.getItem("ch.assets.metacache.paint")!).shot.color).toBe("blue");
+  reads.waiting[0].resolve({ shot: { color: "blue", tags: ["team"] } });
+  await settle();
+  expect(data.meta.shot.tags).toEqual(["team"]);
+  act(() => actions.colorAssets(["shot"], "red"));
+  await settle();
+  saves.waiting[1].reject(new Error("failed"));
+  await settle();
+  reads.waiting[1].resolve({ shot: { color: "blue" } });
+  await settle();
+  expect(data.meta.shot.color).toBe("blue");
+  expect(actions.restoreEpoch).toBe(1);
+});
+
+it("저장도 되돌리기도 실패한 값은 다음 저장 때 디스크 캐시에 적지 않고 서버 값을 다시 받는다", async () => {
+  mocks.assetProjects.mockResolvedValue(projectList(["owed"]));
+  mocks.assetTree.mockResolvedValue(treeOf("a"));
+  mocks.assetMeta.mockResolvedValue({ a: { color: "old" } });
+  let data!: ReturnType<typeof useAssetProjectData>;
+  let actions!: ReturnType<typeof useAssetMetaActions>;
+  function Host() {
+    data = useAssetProjectData({});
+    const metaRef = useRef(data.meta);
+    metaRef.current = data.meta;
+    actions = useAssetMetaActions({ ...data, filesRef: { current: data.tree }, metaRef,
+      selected: new Set(), activeTags: new Set(), setActiveTags: vi.fn() });
+    return null;
+  }
+  act(() => root.render(<Host />));
+  await settle();
+  mocks.setAssetColorsBatch.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
+  mocks.assetMeta.mockRejectedValueOnce(new Error("offline"));
+  act(() => actions.colorAssets(["a"], "red"));
+  await settle();
+  expect(data.meta.a.color).toBe("red"); // 되돌리지 못했다
+  const reads = held<object>();
+  mocks.assetMeta.mockImplementation(reads.next);
+  act(() => actions.colorAssets(["b"], "blue"));
+  await settle();
+  expect(localStorage.getItem("ch.assets.metacache.owed")).not.toContain("red");
+  reads.waiting[0].resolve({ a: { color: "old" }, b: { color: "blue" } });
+  await settle();
+  expect([data.meta.a.color, data.meta.b.color]).toEqual(["old", "blue"]);
+  expect(JSON.parse(localStorage.getItem("ch.assets.metacache.owed")!).a.color).toBe("old");
+});
+
+it("완료본 진행률 조회는 답이 없으면 끊는다 — 뒤의 조회를 막지 않게", async () => {
+  const { manageApi } = await import("../src/lib/manageApi");
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", (_url: string, init: RequestInit) => new Promise((_done, reject) => {
+    init.signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+  }));
+  try {
+    const answer = expect(manageApi.saveFinalsProgress("p")).rejects.toThrow("저장 진행률을 받지 못했습니다");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await answer;
+  } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
 });

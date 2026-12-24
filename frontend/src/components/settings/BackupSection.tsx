@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "../../lib/useScopedConfirm";
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../../api";
 import type {
@@ -145,6 +146,7 @@ export function BackupSection({
     return choices.find((choice) => choice >= current) ?? choices[choices.length - 1];
   };
 
+  const ask = useScopedConfirm(view, readonly);
   const change = async (key: keyof BackupPolicyValues, value: number) => {
     if (!view || busy) return;
     const next = Object.fromEntries(
@@ -153,7 +155,7 @@ export function BackupSection({
     const fitted = FIELDS.filter(({ key: field }) => field !== key && next[field] !== view.policy[field]);
     if (fitted.length) {
       const lines = fitted.map(({ key: field, unit }) => `${FIELD_LABELS[field]} ${view.policy[field]}${unit} → ${next[field]}${unit}`);
-      if (!window.confirm(`지금 값 중 고를 수 없는 값이 있어 함께 바꿉니다.\n${lines.join("\n")}\n계속할까요?`)) {
+      if (!await ask(`지금 값 중 고를 수 없는 값이 있어 함께 바꿉니다.\n${lines.join("\n")}\n계속할까요?`, { confirmLabel: "바꾸기" })) {
         setMsg(t("바꾸지 않았습니다"));
         return;
       }
@@ -170,7 +172,7 @@ export function BackupSection({
         return;
       }
       if (dry.preview.delete_count > 0) {
-        if (!window.confirm(confirmText(dry.preview))) {
+        if (!await ask(confirmText(dry.preview), { confirmLabel: "삭제", danger: true })) {
           setMsg(t("바꾸지 않았습니다"));
           return;
         }

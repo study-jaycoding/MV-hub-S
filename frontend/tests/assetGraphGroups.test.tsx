@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // 어셋 그래프 그룹(Jay 12-04 ⑯-2) — 고른 그룹 위 막대·알약 이름 칸·조절판 [그룹] 칸·카드 끌어 넣기/빼기
+import * as dialogs from "../src/lib/askConfirm";
 import { readFileSync } from "node:fs";
 import { URL as NodeURL } from "node:url"; // jsdom 이 전역 URL 을 바꿔 둔다 — 파일 주소는 node 의 URL 로
 import { act } from "react";
@@ -139,7 +140,7 @@ it("✎·두 번 클릭 = 알약 안 이름 칸 — Enter 저장(틀리면 남�
 });
 
 it("막대 🗑 = 그룹만 지우고 카드는 그대로 · 묻지 않음 · 되돌리기", async () => {
-  const original = board(); await showGroups(); const confirm = vi.spyOn(window, "confirm");
+  const original = board(); await showGroups(); const confirm = vi.spyOn(dialogs, "askConfirm");
   await pick("grp:g"); await click(q('.agv-groupbar [aria-label="그룹 지우기 · 카드는 그대로"]')); await tick();
   expect(confirm).not.toHaveBeenCalled(); expect(remote.data?.groups?.map(g => g.id)).toEqual(["other", "empty"]); expect(remote.data?.members).toEqual({});
   expect(remote.data?.items).toEqual(original.items); expect(host.querySelectorAll("[data-graph-card]")).toHaveLength(3);

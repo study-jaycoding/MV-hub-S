@@ -7,8 +7,10 @@ import io
 import json
 import sqlite3
 import threading
+from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -391,3 +393,224 @@ def test_proxy_passes_verified_empty_filter_header(catalog, monkeypatch):
     assert response.status_code == 200
     assert response.json() == []
     assert response.headers[_proxy.REVIEW_FILTER_HEADER] == "held"
+
+
+RESOLVE_USED = "/api/generations/resolve-used"
+
+
+def test_resolve_list_combines_local_sql_filters_and_cursor(catalog, monkeypatch):
+    monkeypatch.setattr(library, "_account_uid", lambda _request: "viewer")
+    specs = [
+        ("gold", "p", "same", "red", "ws-a", 1, 0, "viewer"),
+        ("held", "p", "same", "red", "ws-a", 0, 1, "viewer"),
+        ("other-project", "q", "same", "red", "ws-a", 0, 0, "viewer"),
+        ("other-account", "p", "same", "red", "ws-a", 0, 0, "other"),
+        ("private-job", "p", "same", "red", "ws-a", 0, 0, "viewer"),
+        ("private-id", "p", "", "red", "ws-a", 0, 0, "viewer"),
+        ("other-color", "p", "same", "blue", "ws-a", 0, 0, "viewer"),
+        ("other-space", "p", "same", "red", "ws-b", 0, 0, "viewer"),
+    ]
+    with db.get_connection() as conn:
+        conn.executemany("INSERT INTO project(id,name) VALUES(?,?)", [("p", "P"), ("q", "Q")])
+        conn.executemany(
+            "INSERT INTO generation(id,worker_id,prompt,status,workspace_scope,project_id,job_id,color,"
+            "workspace_id,is_final,is_held,creator_uid,sort_ts,folder_path) "
+            "VALUES(?,'me','test','done','team',?,?,?,?,?,?,?,?, 'episode/shot')",
+            [(*spec, 20 - index) for index, spec in enumerate(specs)],
+        )
+        conn.execute("INSERT INTO tag(id,name) VALUES('tag','hero')")
+        conn.execute("INSERT INTO gen_tag(generation_id,tag_id) VALUES('private-job','tag')")
+        conn.execute("INSERT INTO generation_comment(id,gen_id,author,text) VALUES('c','private-job','viewer','review')")
+        conn.execute("INSERT INTO asset(id,generation_id,type,file_path) VALUES('a','private-job','video','/media/a.mp4')")
+    params = {"workspace_ids": "ws-a", "colors": "red", "limit": 1}
+    body = {"used": [["p", "same"], ["p", "private-id"]]}
+    with client() as api:
+        first = api.post(RESOLVE_USED, params=params, json=body)
+        assert first.status_code == 200, first.text
+        assert first.headers[_proxy.REVIEW_FILTER_HEADER] == "resolve"
+        [row] = first.json()
+        assert (row["id"], row["shared"]) == ("private-job", False)
+        after = api.post(RESOLVE_USED, params={**params, "cursor_ts": row["sort_ts"], "cursor_id": row["id"]}, json=body)
+        [row] = after.json()
+        assert row["id"] == "private-id"
+        end = api.post(RESOLVE_USED, params={**params, "cursor_ts": row["sort_ts"], "cursor_id": row["id"]}, json=body)
+        assert end.json() == []
+        extra = {"tags": "hero", "media_type": "video", "comment_only": "true", "folder_path": "episode"}
+        assert [g["id"] for g in api.post(RESOLVE_USED, params={**params, **extra}, json=body).json()] == ["private-job"]
+        for extra in [{"final_only": "true"}, {"folder_path": "other"}, {"tags": "other"},
+                      {"tags": "hero", "media_type": "audio"}]:
+            assert api.post(RESOLVE_USED, params={**params, **extra}, json=body).json() == []
+
+
+def test_resolve_request_validation_and_openapi(catalog):
+    with client() as api:
+        assert api.get("/api/generations?review_filter=resolve").status_code == 422
+        assert api.post(RESOLVE_USED).status_code == 422
+        for body in ({}, {"used": "bad"}, {"used": [["p"]]}, {"used": [["p", 1]]}):
+            assert api.post(RESOLVE_USED, json=body).status_code == 422
+        for value in ("resolve", "held", ""):
+            assert api.post(RESOLVE_USED, params={"review_filter": value}, json={"used": []}).status_code == 422
+        paths = api.get("/openapi.json").json()["paths"]
+        assert "requestBody" not in paths["/api/generations"]["get"]
+        assert paths[RESOLVE_USED]["post"]["requestBody"]["required"]
+
+
+def remote_row(index, job=None):
+    return {"id": f"row-{index}", "project_id": "p", "job_id": job, "sort_ts": -index,
+            "is_final": False, "is_held": False, "worker_id": "worker", "prompt": "",
+            "created_at": "2026-12-23", "status": "done"}
+
+
+@pytest.fixture
+def resolve_proxy(catalog, monkeypatch):
+    monkeypatch.setattr(_proxy, "proxying", lambda: True)
+    monkeypatch.setattr(library, "_overlay_personal_meta", lambda data, _request: data)
+
+    def setup(next_page):
+        queries = []
+
+        def proxy(method, path, *, raw_query):
+            assert (method, path) == ("GET", "/api/generations")
+            query = parse_qs(raw_query)
+            assert "review_filter" not in query and "used" not in query
+            queries.append(query)
+            return next_page(query)
+
+        monkeypatch.setattr(_proxy, "proxy_json", proxy)
+        return queries
+
+    return setup
+
+
+def test_team_resolve_keeps_rows_sharing_a_key_on_different_pages(resolve_proxy):
+    page = [remote_row(i, "same" if i == 0 else None) for i in range(200)]
+    page2 = [remote_row(200, "same"), {**remote_row(201, "same"), "is_held": True},
+             {**remote_row(202, "same"), "project_id": "q"}]
+    rows = page + page2
+
+    def next_page(query):
+        start = 1 - int(float(query.get("cursor_ts", ["1"])[0]))
+        return rows[start:start + int(query["limit"][0])]
+
+    calls = resolve_proxy(next_page)
+    body = {"used": [["p", "same"]]}
+    with client() as api:
+        response = api.post(RESOLVE_USED, params={"tab": "team", "lean_prompt": 1}, json=body)
+        assert response.status_code == 200, response.text
+        assert response.headers[_proxy.REVIEW_FILTER_HEADER] == "resolve"
+        assert [row["id"] for row in response.json()] == ["row-0", "row-200"]
+        assert [q["limit"] for q in calls] == [["200"], ["400"]]
+        assert all(q["lean_prompt"] == ["1"] for q in calls)
+        first = api.post(RESOLVE_USED, params={"tab": "team", "limit": 1}, json=body)
+        assert first.status_code == 200, first.text
+        [row] = first.json()
+        second = api.post(RESOLVE_USED, params={"tab": "team", "limit": 1, "cursor_id": row["id"],
+                                              "cursor_ts": row["sort_ts"]}, json=body)
+        assert [row["id"] for row in second.json()] == ["row-200"]
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_team_resolve_skips_republished_cursor_row(resolve_proxy, limit):
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO project(id,name) VALUES('p','P')")
+        conn.executemany("INSERT INTO generation(id,worker_id,prompt,status,project_id,sort_ts) "
+                         "VALUES(?,'me','test','done','p',?)", [(f"g{i}", i) for i in range(201)])
+        conn.execute("INSERT INTO share(id,generation_id,shared_by) SELECT id,id,'me' FROM generation")
+
+    def next_page(query):
+        cursor = {}
+        if "cursor_id" in query:
+            cursor = {"cursor_ts": float(query["cursor_ts"][0]), "cursor_id": query["cursor_id"][0]}
+            assert cursor == {"cursor_ts": 1, "cursor_id": "g1"}
+            item = {"generation": {"id": "g1", "project_id": "p", "creator_uid": "owner", "sort_ts": 0.5}}
+            repo.import_bundle_item(item, "me", shared_by="owner", author_uids={"owner"})
+        page = repo.list_generations(tab="team", limit=int(query["limit"][0]), **cursor)
+        if cursor:
+            assert [row["id"] for row in page] == ["g1", "g0"]
+        return page
+
+    resolve_proxy(next_page)
+    params = {"tab": "team", "limit": limit}
+    body = {"used": [["p", "g1"], ["p", "g0"]]}
+    with client() as api:
+        rows = api.post(RESOLVE_USED, params=params, json=body).json()
+        if limit == 1:  # 다음 화면 요청으로 이어 읽을 때도 경계의 ID는 한 번만 보인다.
+            params.update(cursor_ts=rows[-1]["sort_ts"], cursor_id=rows[-1]["id"])
+            rows += api.post(RESOLVE_USED, params=params, json=body).json()
+    assert [row["id"] for row in rows] == ["g1", "g0"]
+
+
+def test_team_resolve_matches_singular_and_plural_color_and_tags(resolve_proxy):
+    rows = [
+        {**remote_row(0), "color": "red", "tags": ["hero", "motion"]},
+        {**remote_row(1), "color": "blue", "tags": ["hero", "motion"]},
+        {**remote_row(2), "color": "red", "tags": ["motion"]},
+        {**remote_row(3), "color": "red", "tags": ["hero"]},
+    ]
+
+    def next_page(query):
+        assert not {"color", "colors", "tag", "tags"}.intersection(query)
+        return rows
+
+    resolve_proxy(next_page)
+    params = [("tab", "team"), ("color", "red"), ("colors", "red"), ("colors", "blue"),
+              ("tag", "hero"), ("tags", "motion")]
+    with client() as api:
+        response = api.post(RESOLVE_USED, params=params, json={"used": [["p", row["id"]] for row in rows]})
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()] == ["row-0"]
+
+
+@pytest.mark.parametrize("body,params", [
+    ({"used": []}, {}),
+    ({"used": [["p", "same"]]}, {"project_id": "q"}),
+    ({"used": [["p", "same"]]}, {"final_only": "true"}),
+])
+def test_team_resolve_empty_has_no_upstream_request(resolve_proxy, body, params):
+    calls = resolve_proxy(lambda _query: pytest.fail("unexpected upstream request"))
+    with client() as api:
+        response = api.post(RESOLVE_USED, params={"tab": "team", **params}, json=body)
+    assert response.status_code == 200 and response.json() == []
+    assert calls == []
+
+
+@pytest.mark.parametrize("page", [{"items": []}, [None], [{"is_final": False}], [{"is_final": 0, "is_held": False}]])
+def test_team_resolve_rejects_bad_shape_before_filtering(resolve_proxy, page):
+    resolve_proxy(lambda _query: page)
+    with client() as api:
+        assert api.post(f"{RESOLVE_USED}?tab=team", json={"used": [["p", "same"]]}).status_code == 409
+
+
+@pytest.mark.parametrize("repeat_cursor,expected_calls", [(True, 2), (False, 60)])
+def test_team_resolve_reports_incomplete_scan(resolve_proxy, repeat_cursor, expected_calls):
+    def next_page(query):
+        limit = int(query["limit"][0])
+        if repeat_cursor:
+            return [remote_row(i) for i in range(200)] * (limit // 200)
+        start = 1 - int(query.get("cursor_ts", ["1"])[0])
+        return [remote_row(i) for i in range(start, start + limit)]
+
+    calls = resolve_proxy(next_page)
+    with client() as api:
+        assert api.post(f"{RESOLVE_USED}?tab=team", json={"used": [["p", "same"]]}).status_code == 503
+    assert len(calls) == expected_calls
+
+
+@pytest.mark.parametrize("used_count,expected_calls", [(0, 0), (3, 3), (500, 1)])
+def test_team_resolve_first_page_timing(resolve_proxy, used_count, expected_calls):
+    rows = [remote_row(i) for i in range(1000)]
+
+    def next_page(query):
+        start = 1 - int(query.get("cursor_ts", ["1"])[0])
+        return rows[start:start + int(query["limit"][0])]
+
+    calls = resolve_proxy(next_page)
+    body = {"used": [["p", f"row-{index}"] for index in range(used_count)]}
+    with client() as api:
+        start = perf_counter()
+        response = api.post(f"{RESOLVE_USED}?tab=team&limit=200", json=body)
+        elapsed = (perf_counter() - start) * 1000
+    assert response.status_code == 200, response.text
+    assert len(response.json()) == min(200, used_count)
+    assert len(calls) == expected_calls
+    print(f"resolve first page: keys={used_count}, upstream calls={len(calls)}, {elapsed:.1f} ms")

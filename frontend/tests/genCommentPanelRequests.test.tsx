@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as dialogs from "../src/lib/askConfirm";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -103,7 +104,7 @@ it("reads again after save and delete even with an earlier read pending", async 
   vi.stubGlobal("fetch", fetch);
   vi.spyOn(api, "addGenComment").mockResolvedValue({ id: "c" });
   vi.spyOn(api, "deleteGenComment").mockResolvedValue({ ok: true });
-  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   await show("save");
   const input = host.querySelector<HTMLInputElement>('input[name="c"]')!;
   await act(async () => {
@@ -118,4 +119,16 @@ it("reads again after save and delete even with an earlier read pending", async 
   await act(async () => finish(reply("late")));
   expect(host.querySelector(".cmt-item")).toBeNull();
   expect(api.genCommentsCached("save")).toEqual([]);
+});
+
+it("묻는 동안 동기화가 와 목록이 새로 서도 '삭제'는 그대로 듣는다", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => reply("saved")));
+  const remove = vi.spyOn(api, "deleteGenComment").mockResolvedValue({ ok: true });
+  let answer!: (accepted: boolean) => void;
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+  await show("sync");
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>(".cmt-acts button")].find(b => b.textContent === "삭제")!.click());
+  await show("sync", 1);
+  await act(async () => answer(true));
+  expect(remove).toHaveBeenCalledExactlyOnceWith("c");
 });

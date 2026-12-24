@@ -1,6 +1,7 @@
+import { useScopedConfirm } from "../lib/useScopedConfirm";
 // PM 대시보드 독립 창 (embed 모드) — `/?embed=manage` 분리 브라우저 창.
 // 대시보드(요약+팀전체 통합) / 작업(칸반) / 완료 탭. AssetsWindow 와 동일한 분리형 모듈 패턴.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "../api";
 import { usePageSelectAllGuard } from "../lib/keyGate";
 import { loadString, saveString } from "../lib/storage";
@@ -12,7 +13,8 @@ import { DashboardView } from "./manage/DashboardView";
 import { ExportView } from "./manage/ExportView";
 import { WorkBoard } from "./manage/WorkBoard";
 import { PopupAuthPauseBanner } from "./app/AuthPauseBanner";
-import { getApiPause } from "../lib/http";
+import { getApiPause, subscribeApiPause } from "../lib/http";
+import { confirmLeaveCredits, creditsUnsaved } from "../lib/unloadGuard";
 
 type Tab = "dashboard" | "tasks" | "export";
 
@@ -40,10 +42,14 @@ export function ManageWindow() {
   // 저장(워크스페이스 외 검색·색상 변경도 같은 키를 재저장한다)이 이 창의 선택을 덮지 않는다.
   const workspacePinnedRef = useRef(false);
   const [workspaceNames, setWorkspaceNames] = useState<Record<string, string>>({});
-  const reloadSignal = useManageRealtime(enabled === true);
+  const [teamSignal, setTeamSignal] = useState(0);
+  const refreshFinals = useCallback(() => setTeamSignal(n => n + 1), []);
+  const reloadSignal = useManageRealtime(enabled === true, tab === "export", refreshFinals);
   // 대시보드 탭은 모두에게 연다. read_all 보유자는 워크스페이스 전체 통계까지,
   // 일반 멤버는 자신이 참여한 프로젝트 작업 현황만 본다.
   const caps = useManageCaps(reloadSignal);
+  const ask = useScopedConfirm(tab, workspaceId, enabled, caps.identityVerified);
+  const authPaused = useSyncExternalStore(subscribeApiPause, getApiPause);
   useEffect(() => saveString(STORAGE_KEYS.manageTab, tab), [tab]);
 
   useEffect(() => {
@@ -58,6 +64,7 @@ export function ManageWindow() {
       if (workspacePinnedRef.current) return;
       // 다른 탭 로그아웃 뒤 멈춘 중 — 다른 계정의 로그인이 범위를 지워도 따라가지 않는다(작업표 초안 보존, Codex 4B 3차)
       if (getApiPause()) return;
+      if (creditsUnsaved()) return; // 관리 표에 모아 둔 크레딧 입력을 다른 창의 선택이 지우지 않게
       setWorkspaceId(loadManageWorkspaceScope().workspaceId);
     };
     window.addEventListener("storage", onStorage);
@@ -116,7 +123,7 @@ export function ManageWindow() {
           <button
             key={t.v}
             className={tab === t.v ? "on" : ""}
-            onClick={() => setTab(t.v)}
+            onClick={async () => { if (t.v === tab || await confirmLeaveCredits(ask)) setTab(t.v); }}
           >
             {t.label}
           </button>
@@ -145,12 +152,15 @@ export function ManageWindow() {
           contextKey={caps.contextKey}
           reloadSignal={reloadSignal}
           viewerUid={caps.viewerUid}
+          actorUid={caps.actorUid}
+          canManage={caps.authOff || caps.system || caps.createProject || caps.grantRole}
           personalByDefault={!caps.readAll}
           workspaceId={workspaceId}
           workspaceName={workspaceId ? workspaceNames[workspaceId] : "개인 · 전체 워크스페이스"}
         />
       )}
-      {tab === "export" && <ExportView reloadSignal={reloadSignal} />}
+      {tab === "export" && caps.loaded && !authPaused && <ExportView key={caps.exportSessionKey}
+        accountVerified={caps.identityVerified} reloadSignal={reloadSignal} teamSignal={teamSignal} workspaceId={workspaceId} />}
     </div>
   );
 }

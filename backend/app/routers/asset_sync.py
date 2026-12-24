@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 from typing import Annotated
 
+from ..services import kt_result
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
@@ -95,6 +96,9 @@ def generation_bundle(gen_id: str, request: Request, allow_incomplete: bool = Fa
         connection = (_proxy.base_url(), _proxy.token())
         with _proxy.pinned_connection(connection):
             generation = get_generation(gen_id, request)
+            if kt_result.pending(generation):
+                kt_result.ensure_saved(request, [gen_id])
+                generation = get_generation(gen_id, request)
             def source(record, cid):
                 with db.get_connection() as conn:
                     rows = conn.execute(

@@ -1,7 +1,8 @@
 // 테이블 뷰 — Notion 데이터베이스식. 시퀀스·마감·설명만 인라인 편집, 컷 셀은 생성물 드롭 타깃.
 // 드래그 핸들(⠿)로 순서 변경(줄 선택·삭제는 2026-11-05 뺐다 — Jay B안). 격자선으로 표 가독성.
 // 생성자는 실제 생성자(연결 컷 파생)만 — 수동 담당 배정 개념은 폐기됨(2026-08-21).
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { DateField } from "./DateField";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { fmtElapsed } from "../../lib/format";
 import { formatCredits, roundCredits } from "../../lib/formatCredits";
 import { useT } from "../../lib/i18n";
@@ -9,13 +10,14 @@ import { ColorTag } from "./ColorTag";
 import { CutThumbs } from "./CutThumbs";
 import { taskModelUsage } from "./personalWork";
 import { HoverMetric } from "./WorkspaceUsageDashboard";
+import { WorkCommentCount, WorkFolderButton } from "./WorkTaskLabels";
 import {
   GEN_MIME,
   STATUSES,
   statusColor,
   statusDef,
   statusLabel,
-  taskIsReadOnly,
+  taskAccess,
   workActivityStatusLabel,
   newDescDraftStore,
   type DescDraftStore,
@@ -97,11 +99,12 @@ export function TableView(props: WorkViewProps) {
     thumb,
     disabled,
     colorMap,
-    readOnly,
+    canManage,
     onReorder,
     onPatch,
     onLinkGen,
     onUnlinkGen,
+    onOpenFolder,
     descDrafts,
   } = props;
   useT(); // 언어 토글 시 상태 라벨 리렌더
@@ -131,23 +134,28 @@ export function TableView(props: WorkViewProps) {
             <th>생성자</th>
             <th>상태</th>
             <th>크레딧</th>
+            <th className="work-desc-cell">설명</th>
             <th>생성시간</th>
             <th>생성기간</th>
-            <th>설명</th>
-            <th>코멘트</th>
+            <th className="work-comment-cell">코멘트</th>
           </tr>
         </thead>
         <tbody>
-          {tasks.map((t) => {
+          {tasks.map((t, index) => {
             const modelUsage = taskModelUsage(t);
             const stateColor = statusColor(t.status);
             const detailsOpen = expanded.has(t.id);
-            const locked = taskIsReadOnly(t, readOnly);
+            const access = taskAccess(t, props);
+            const locked = !access.manage;
             const detailId = `work-detail-${t.id}`;
             return (
               <Fragment key={t.id}>
               <tr
-                className={t.archived ? "work-row-archived" : undefined}
+                className={
+                  (index % 2 === 0 ? "work-row odd" : "work-row even") +
+                  (index === tasks.length - 1 ? " work-row-last" : "") +
+                  (t.archived ? " work-row-archived" : "")
+                }
                 onDragOver={(e) => {
                   if (!locked && e.dataTransfer.types.includes(ROW_MIME)) e.preventDefault();
                 }}
@@ -159,7 +167,7 @@ export function TableView(props: WorkViewProps) {
                 }}
               >
                 <td className="work-sel-col">
-                  <span
+                  {canManage && <span
                     className="work-row-handle"
                     draggable={!locked}
                     title={locked ? "읽기 전용 작업" : "드래그해 순서 변경"}
@@ -169,7 +177,7 @@ export function TableView(props: WorkViewProps) {
                     }}
                   >
                     ⠿
-                  </span>
+                  </span>}
                   <button
                     type="button"
                     className="work-mobile-detail-btn"
@@ -197,14 +205,7 @@ export function TableView(props: WorkViewProps) {
                 </td>
                 <td>
                   {t.folder_path ? (
-                    // 시퀀스도 프로젝트/에피소드처럼 평문(색 지정 시 색 라벨).
-                    <ColorTag
-                      field="sequence"
-                      value={t.sequence || t.name}
-                      colorMap={colorMap}
-                      plainClass="work-seq-plain"
-                      title={t.folder_path}
-                    />
+                    <WorkFolderButton task={t} colorMap={colorMap} onOpen={onOpenFolder} />
                   ) : (
                     <select
                       className="work-cell-sel"
@@ -239,6 +240,7 @@ export function TableView(props: WorkViewProps) {
                     disabled={disabled}
                     readOnly={locked}
                     onUnlinkGen={onUnlinkGen}
+                    onOpenFolder={onOpenFolder}
                     privateBelow
                   />
                 </td>
@@ -263,11 +265,11 @@ export function TableView(props: WorkViewProps) {
                   )}
                 </td>
                 <td>
-                  {/* 상태 — 기존 색을 유지한 텍스트 배지. 자동 폴더 작업은 생성·공유·완료로 읽는다. */}
                   <span
                     className="work-status-badge"
+                    data-status={t.status}
                     title={statusLabel(t.status)}
-                    style={{ color: stateColor, backgroundColor: `${stateColor}22` }}
+                    style={{ "--work-status-color": stateColor } as CSSProperties}
                   >
                     {workActivityStatusLabel(t.status)}
                   </span>
@@ -296,24 +298,19 @@ export function TableView(props: WorkViewProps) {
                     suffix=" cr"
                   />
                 </td>
+                <td className="work-desc-cell">
+                  <DescCell task={t} disabled={!access.progress} onCommit={commitText} drafts={descDrafts} expand />
+                </td>
                 <td>{fmtElapsed(t.elapsed)}</td>
                 <td>
-                  {/* 마감일 — PM 입력값 우선, 없으면 연결 생성물의 최종 생성일 자동 표시.
+                  {/* 마감일 — 직접 넣은 값 우선, 없으면 연결 생성물의 최종 생성일 자동 표시.
                       아래에 시작~끝(생성일 범위) 기간을 함께 보여 시퀀스 진행 폭을 파악. */}
-                  <input
+                  <DateField
                     className="work-cell-in"
-                    type="date"
+                    clearable={Boolean(t.due_date)}
                     value={t.due_date || t.derived_due || ""}
                     disabled={locked}
-                    // 달력 아이콘은 숨겼다(날짜·아래 기간 오른쪽 끝 맞춤) — 날짜를 누르면 달력을 연다
-                    onClick={(e) => {
-                      try {
-                        e.currentTarget.showPicker?.();
-                      } catch {
-                        // 사용자 동작이 아닌 호출 등으로 막히면 입력칸 그대로 쓴다
-                      }
-                    }}
-                    onChange={(e) => onPatch(t.id, { due_date: e.target.value })}
+                    onValue={(due_date) => onPatch(t.id, { due_date })}
                   />
                   {t.derived_start && t.derived_due && (
                     <div className="work-period" title="연결 생성물의 생성일 범위">
@@ -322,10 +319,9 @@ export function TableView(props: WorkViewProps) {
                     </div>
                   )}
                 </td>
-                <td>
-                  <DescCell task={t} disabled={locked} onCommit={commitText} drafts={descDrafts} />
+                <td className="work-comment-cell">
+                  <WorkCommentCount task={t} />
                 </td>
-                <td>{t.comment_count ? `💬 ${t.comment_count}` : "—"}</td>
               </tr>
               {detailsOpen && (
                 <tr
@@ -340,12 +336,12 @@ export function TableView(props: WorkViewProps) {
                       </div>
                       <div>
                         <span className="work-mobile-detail-label">생성기간</span>
-                        <input
+                        <DateField
                           className="work-cell-in"
-                          type="date"
+                          clearable={Boolean(t.due_date)}
                           value={t.due_date || t.derived_due || ""}
                           disabled={locked}
-                          onChange={(e) => onPatch(t.id, { due_date: e.target.value })}
+                          onValue={(due_date) => onPatch(t.id, { due_date })}
                         />
                         {t.derived_start && t.derived_due && (
                           <div className="work-period" title="연결 생성물의 생성일 범위">
@@ -358,7 +354,7 @@ export function TableView(props: WorkViewProps) {
                       </div>
                       <label className="work-mobile-detail-wide">
                         <span className="work-mobile-detail-label">설명</span>
-                        <DescCell task={t} disabled={locked} onCommit={commitText} drafts={descDrafts} />
+                        <DescCell task={t} disabled={!access.progress} onCommit={commitText} drafts={descDrafts} />
                       </label>
                       <div>
                         <span className="work-mobile-detail-label">코멘트</span>
@@ -404,6 +400,7 @@ export function TableView(props: WorkViewProps) {
                 ))}
               </td>
               <td><Calc label="합계">{formatCredits(roundCredits(totals.credits))}</Calc></td>
+              <td />
               <td><Calc label="합계">{fmtElapsed(totals.elapsed)}</Calc></td>
               <td>
                 {totals.start && totals.end && (
@@ -413,8 +410,7 @@ export function TableView(props: WorkViewProps) {
                   </Calc>
                 )}
               </td>
-              <td />
-              <td><Calc label="코멘트">{count(totals.comments)}</Calc></td>
+              <td className="work-comment-cell"><Calc label="코멘트">{count(totals.comments)}</Calc></td>
             </tr>
           </tfoot>
         )}
@@ -447,11 +443,12 @@ export function TableView(props: WorkViewProps) {
 //  ⑦ 보내기 직전에도 본다 — 이 칸의 글이 보관함의 가장 최근 글이 아니면(다른 칸이 그사이 고쳤다) 보내지 않고 보관함을 따른다.
 //     안 그러면 옛 글을 쥔 칸이 벗어나면서 그 글을 새 글 뒤에 보내 덮는다.
 let descDraftRev = 0; // 보관함 항목의 편집 번호 — 칸을 가리지 않고 늘 오른다
-function DescCell({ task, disabled, onCommit, drafts }: {
+function DescCell({ task, disabled, onCommit, drafts, expand = false }: {
   task: Task;
   disabled: boolean;
   onCommit: (task: Task, value: string, base?: string) => Promise<boolean> | boolean | void;
   drafts?: DescDraftStore;
+  expand?: boolean;
 }) {
   const own = useRef<DescDraftStore | null>(null);
   const store = drafts ?? (own.current ??= newDescDraftStore()); // 보관함을 안 받은 곳(이 칸 혼자)은 제 것을 쓴다
@@ -460,6 +457,10 @@ function DescCell({ task, disabled, onCommit, drafts }: {
   const [draft, setDraft] = useState(kept?.text ?? "");
   const [holding, setHolding] = useState(!!kept); // 서버에 없는 글을 쥐고 있나(②) — 아니면 목록의 값을 그대로 보인다(①)
   const [unsaved, setUnsaved] = useState(!!kept?.failed); // 쥔 글의 저장이 실패했다(③)
+  const [editorOpen, setEditorOpen] = useState(false);
+  const previewRef = useRef<HTMLSpanElement>(null);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const value = holding ? draft : task.description || "";
   const dirty = useRef(!!kept); // holding 의 거울 — 콜백이 읽는다
   const failed = useRef(!!kept?.failed); // unsaved 의 거울
   const rev = useRef(kept?.rev ?? 0); // 이 칸이 쥔 글의 편집 번호(보관함 항목과 같은 번호)
@@ -565,33 +566,94 @@ function DescCell({ task, disabled, onCommit, drafts }: {
     store.drafts.delete(taskId);
     tell();
   };
+  useLayoutEffect(() => {
+    const preview = previewRef.current;
+    if (!preview) return;
+    const measure = () => {
+      preview.classList.toggle("overflowing", preview.clientHeight > 0 && preview.scrollHeight > preview.clientHeight);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(preview);
+    return () => observer.disconnect();
+  }, [value, expand]);
+  useLayoutEffect(() => {
+    const preview = previewRef.current;
+    const editor = editorRef.current;
+    const win = editor?.ownerDocument.defaultView;
+    if (!editorOpen || disabled || !preview || !editor || !win) return;
+    // 포커스를 받은 입력칸을 교체하지 않고 뷰포트에 고정해 표 스크롤 영역 밖으로 펼친다.
+    const position = () => {
+      const bounds = preview.getBoundingClientRect();
+      const margin = 4;
+      const width = Math.min(Math.max(180, bounds.width + 16), win.innerWidth - margin * 2);
+      const left = Math.max(margin, Math.min(bounds.left - 8, win.innerWidth - width - margin));
+      editor.style.setProperty("--desc-width", `${width}px`);
+      editor.style.setProperty("--desc-left", `${left}px`);
+      const top = Math.max(margin, Math.min(bounds.top - margin, win.innerHeight - editor.offsetHeight - margin));
+      editor.style.setProperty("--desc-top", `${top}px`);
+    };
+    position();
+    win.addEventListener("scroll", position, true);
+    win.addEventListener("resize", position);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(position);
+    observer?.observe(preview);
+    observer?.observe(editor);
+    return () => {
+      win.removeEventListener("scroll", position, true);
+      win.removeEventListener("resize", position);
+      observer?.disconnect();
+    };
+  }, [editorOpen, disabled]);
+  const editorProps = {
+    value,
+    disabled,
+    placeholder: "설명",
+    onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const text = e.currentTarget.value.replace(/[\r\n]/g, "");
+      edit.current += 1;
+      rev.current = ++descDraftRev;
+      hold(true);
+      setDraft(text);
+      // 기준(편집을 시작할 때의 서버 글)은 처음 칠 때만 잡고 이어 치는 동안은 그대로 둔다(50회차)
+      const base = store.drafts.get(taskId)?.base ?? (task.description || "");
+      store.drafts.set(taskId, { text, failed: failed.current, rev: rev.current, base });
+      tell();
+    },
+    onBlur: () => {
+      setEditorOpen(false);
+      save();
+    },
+    onKeyDown: (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (e.key === "Enter") {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        e.currentTarget.blur();
+      } else if (e.key === "Escape") {
+        e.stopPropagation();
+        discard();
+        e.currentTarget.blur();
+      }
+    },
+  };
   return (
     <span className={"work-desc" + (unsaved ? " unsaved" : "")}>
-      <input
-        className="work-cell-in"
-        value={holding ? draft : task.description || ""}
-        disabled={disabled}
-        placeholder="설명"
-        onChange={(e) => {
-          edit.current += 1;
-          rev.current = ++descDraftRev;
-          hold(true);
-          setDraft(e.target.value);
-          // 기준(편집을 시작할 때의 서버 글)은 처음 칠 때만 잡고 이어 치는 동안은 그대로 둔다(50회차)
-          const base = store.drafts.get(taskId)?.base ?? (task.description || "");
-          store.drafts.set(taskId, { text: e.target.value, failed: failed.current, rev: rev.current, base });
-          tell();
-        }}
-        onBlur={save}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-          else if (e.key === "Escape") {
-            e.stopPropagation();
-            discard();
-            e.currentTarget.blur();
-          }
-        }}
-      />
+      {expand ? (
+        <span className="work-desc-text">
+          <span className="work-desc-preview" aria-hidden="true" ref={previewRef}>{value}</span>
+          <textarea
+            {...editorProps}
+            className="work-cell-in work-desc-editor"
+            rows={3}
+            ref={editorRef}
+            onFocus={() => {
+              previewRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+              setEditorOpen(true);
+            }}
+          />
+        </span>
+      ) : <input {...editorProps} className="work-cell-in" />}
       {unsaved && (
         <>
           <span className="work-desc-chip" title="서버에 저장되지 않았습니다 — 새로 고침하면 사라집니다">저장 안 됨</span>

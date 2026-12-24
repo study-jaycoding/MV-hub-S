@@ -1,6 +1,7 @@
+import { askNotice } from "../../lib/askConfirm";
 // 작업 탭 컨테이너 — 전체 프로젝트의 작업을 병합해 보여주고, 노션식 칩 필터(프로젝트/에피소드/
 // 시퀀스/상태/생성자)+검색으로 좁힌다. 보드/테이블/캘린더에 데이터·핸들러를 주입한다.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import {
   addDisabledGen,
@@ -22,19 +23,22 @@ import {
   type KeyedMutationQueue,
 } from "../../lib/mutationQueue";
 import { reconcileArrayState } from "../../lib/stateReconciliation";
-import { ArchiveHistoryIcon, PersonIcon } from "../common/ViewIcons";
-import { CalendarView } from "./CalendarView";
+import { PersonIcon } from "../common/ViewIcons";
+import { ClockIcon } from "../generation/GenerationCardIcons";
+import { CalendarView, creatorCalendarRows, type CreatorDayFolder } from "./CalendarView";
 import { BoardView } from "./KanbanBoard";
 import { type ColorMap, loadColorMap, saveColorMap } from "./manageColors";
 import { scopeTasksToCreator } from "./personalWork";
 import { applyTaskPreviews, cutLocalId, prepareTaskPreviews, taskPreviewCandidates } from "./taskPreviews";
 import { TableView } from "./TableView";
 import { WorkFilterBar, WorkSearchBox } from "./WorkFilterBar";
+import { WorkFolderPeek } from "./WorkFolderPeek";
 import { useT } from "../../lib/i18n";
 import {
   emptyWorkFilters,
   newDescDraftStore,
   type Task,
+  taskAccess,
   taskIsReadOnly,
   type WorkFilters,
   WORK_FILTER_FIELDS,
@@ -71,10 +75,10 @@ export function taskWriteErrorMessage(action: string, error: unknown): string {
 export async function recoverTaskWriteFailure(
   action: string,
   error: unknown,
-  notify: (message: string) => void,
+  notify: (message: string) => void | Promise<void>,
   reload: () => Promise<void>,
 ): Promise<void> {
-  notify(taskWriteErrorMessage(action, error));
+  await notify(taskWriteErrorMessage(action, error));
   await reload();
 }
 
@@ -207,13 +211,17 @@ function matchTask(t: Task, f: WorkFilters): boolean {
 export function WorkBoard({
   reloadSignal = 0,
   viewerUid = null,
+  actorUid,
   personalByDefault = false,
   workspaceId,
   workspaceName,
   contextKey = "",
+  canManage,
 }: {
+  canManage: boolean; // 작업 정보를 바꿀 관리 권한 — 없으면 배정받은 작업의 설명·상태만 바꾼다
   reloadSignal?: number;
   viewerUid?: string | null;
+  actorUid?: string | null;
   personalByDefault?: boolean;
   workspaceId?: string;
   workspaceName?: string;
@@ -235,6 +243,9 @@ export function WorkBoard({
   const [view, setView] = useState<WorkView>(
     () => (loadString(STORAGE_KEYS.manageWorkView, "table") as WorkView) || "table",
   );
+  const [openFolder, setOpenFolder] = useState<({ scope: string; view: WorkView } & (
+    { id: string; day?: never } | { day: CreatorDayFolder; id?: never }
+  )) | null>(null);
   const [filters, setFilters] = useState<WorkFilters>(loadFilters);
   const [err, setErr] = useState<string | null>(null);
   const errRef = useRef(err); // 저장 줄(queue) 안에서 최신 값을 본다 — 닫힌 값은 줄에 선 동안 낡는다
@@ -319,6 +330,9 @@ export function WorkBoard({
   const pendingLoadRef = useRef(false);
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
+  // 알림을 읽는 동안 다른 공간을 거쳐 돌아온 경우에도 이전 실패로 재조회하지 않는다.
+  const scopeVersion = useRef(0);
+  useLayoutEffect(() => { scopeVersion.current++; }, [scopeKey]);
   // ★스코프(워크스페이스×이력)별 저장 큐 — 하나의 latest 큐를 공유하면 A 스코프의 대기 중
   //   순서 저장을 B 스코프 저장이 덮어써 A 의 마지막 드래그가 영구 유실된다(적대 리뷰 P1).
   const orderSaveQueuesRef = useRef(
@@ -455,18 +469,19 @@ export function WorkBoard({
         const activeErrors = mutationErrorsForScope([error], scope);
         if (!activeErrors.length) return;
         const [activeError] = activeErrors;
+        const version = scopeVersion.current;
         const revisionBeforeReload = orderRevisionRef.current;
         await recoverTaskWriteFailure(
           "순서 저장",
           activeError,
-          (message) => window.alert(message),
+          askNotice,
           async () => {
-            if (scopeIsActive(scope)) await loadProjectsRef.current();
+            if (scopeVersion.current === version && scopeIsActive(scope)) await loadProjectsRef.current();
           },
         );
         const optimistic = optimisticOrderRef.current;
         if (
-          scopeIsActive(scope) &&
+          scopeVersion.current === version && scopeIsActive(scope) &&
           optimistic?.scope === scope &&
           optimistic.revision !== revisionBeforeReload
         ) {
@@ -551,14 +566,18 @@ export function WorkBoard({
     void loadProjectsRef.current();
   }, [showHistory]);
 
-  const writeBlocked = (tid?: string): boolean => {
-    const task = tid ? tasks.find((item) => item.id === tid) : undefined;
+  const writeBlocked = (tid: string, need: "manage" | "progress" = "manage"): boolean => {
+    const task = tasks.find((item) => item.id === tid);
     if (!task) {
-      window.alert("작업 목록이 변경되었습니다. 새로 불러온 뒤 다시 시도해 주세요.");
+      void askNotice("작업 목록이 변경되었습니다. 새로 불러온 뒤 다시 시도해 주세요.");
       return true;
     }
-    if (!showHistory && !taskIsReadOnly(task)) return false;
-    window.alert(
+    if (taskAccess(task, { readOnly: showHistory, canManage, myUid, actorUid })[need]) return false;
+    if (!taskIsReadOnly(task, showHistory)) {
+      void askNotice("이 작업을 바꿀 권한이 없습니다.");
+      return true;
+    }
+    void askNotice(
       task?.workspace_unresolved
         ? "워크스페이스 귀속 확인이 필요한 작업은 수정할 수 없습니다."
         : "과거 워크스페이스 기록은 읽기 전용입니다.",
@@ -572,12 +591,13 @@ export function WorkBoard({
     requestScope = scopeKey,
   ) => {
     if (!scopeIsActive(requestScope)) return;
+    const version = scopeVersion.current;
     await recoverTaskWriteFailure(
       action,
       error,
-      (message) => window.alert(message),
+      askNotice,
       async () => {
-        if (scopeIsActive(requestScope)) await loadProjectsRef.current();
+        if (scopeVersion.current === version && scopeIsActive(requestScope)) await loadProjectsRef.current();
       },
     );
   };
@@ -610,7 +630,8 @@ export function WorkBoard({
   const descWriteSeqRef = useRef(0);
   const descInFlightRef = useRef(new Map<string, number>());
   const onPatch = (tid: string, patch: Partial<Task>, expectedDescription?: string): Promise<boolean> => {
-    if (writeBlocked(tid)) return Promise.resolve(false);
+    const progress = Object.keys(patch).every((key) => key === "description" || key === "status" || key === "note");
+    if (writeBlocked(tid, progress ? "progress" : "manage")) return Promise.resolve(false);
     const requestScope = scopeKey;
     const isDesc = patch.description !== undefined;
     // 줄에 설 때 앞 설명 저장이 가는 중이면, 그때까지의 마지막 쓰기 순번을 적어 둔다 — 나갈 때 그 뒤의 쓰기가 있으면 그 글이 기준이다
@@ -780,14 +801,14 @@ export function WorkBoard({
   const onReorder = (draggedId: string, targetId: string) => {
     if (writeBlocked(draggedId) || writeBlocked(targetId)) return;
     if (filterActive) {
-      window.alert("필터·검색 중에는 순서를 바꿀 수 없습니다. 필터를 해제한 뒤 정렬해 주세요.");
+      void askNotice("필터·검색 중에는 순서를 바꿀 수 없습니다. 필터를 해제한 뒤 정렬해 주세요.");
       return;
     }
     // 전체 스냅샷 계약이라 페이로드에 미확정(귀속 확인 필요) 행이 섞이면 서버가 요청 전체를
     // 409 로 거절한다 — 옮기는 두 행만 검사하면 남의 미확정 행 때문에 조용히 실패한다(합의 C-2).
     // 미확정 행만 뺀 부분 전송은 상대 앵커를 훼손하므로, 스코프에 하나라도 있으면 정렬을 막는다.
     if (filtered.some((t) => t.workspace_unresolved)) {
-      window.alert(
+      void askNotice(
         "귀속 확인이 필요한 작업이 있어 순서를 바꿀 수 없습니다. 해당 작업의 워크스페이스 귀속을 먼저 정리해 주세요.",
       );
       return;
@@ -822,6 +843,19 @@ export function WorkBoard({
     );
   };
 
+  const folder = openFolder?.scope === scopeKey && openFolder.view === view ? openFolder : null;
+  const folderDay = folder?.day;
+  const creatorFolder = useMemo(() => {
+    if (!folderDay) return undefined;
+    const creator = creatorCalendarRows(filtered, folderDay.year, folderDay.month).find((row) => row.key === folderDay.key);
+    const cuts = creator?.byDay[folderDay.day];
+    return creator && cuts ? { name: creator.name, cuts } : undefined;
+  }, [filtered, folderDay]);
+  const folderTask = folderDay ? creatorFolder : folder
+    ? filtered.find((task) => task.id === folder.id)
+    : undefined;
+  if (openFolder && !folderTask) setOpenFolder(null);
+
   // 받은 표가 있으면 재조회가 실패해도 걷지 않는다 — 표를 걷으면 치던 설명 글과 '저장 안 됨' 표시가 같이 사라졌다(2026-10-10 격리 실측:
   //  저장 실패 뒤의 복구 조회까지 실패하면 '불러오기 실패' 화면만 남고, 다시 받아도 친 글은 돌아오지 않았다). 띠로 알리고 표는 그대로 둔다.
   //  받은 적 없는 범위(첫 조회 실패·공간을 바꾼 뒤)는 전처럼 오류 화면이다 — 빈 표를 '작업 없음'으로 오인하지 않게.
@@ -840,7 +874,9 @@ export function WorkBoard({
     tasks: filtered,
     seqOptions,
     myUid,
+    actorUid,
     readOnly: showHistory,
+    canManage,
     thumb: taskThumb,
     disabled: disabledCuts,
     colorMap,
@@ -848,67 +884,73 @@ export function WorkBoard({
     onPatch,
     onLinkGen,
     onUnlinkGen,
+    onOpenFolder: (task, opener) => {
+      opener.focus({ preventScroll: true });
+      setOpenFolder({ id: task.id, scope: scopeKey, view });
+    },
     descDrafts: descDraftsRef.current,
   };
 
   return (
     <div className="manage-dash work-root">
-      <header className="manage-head">
-        <div>
-          <h1>작업</h1>
-          <p className="work-source-label">
-            {t("서버 작업 기록 · 로컬 미리보기")} · {workspaceName || (workspaceId ? "선택 워크스페이스" : "개인 · 전체 워크스페이스")}
-          </p>
-        </div>
-        <div className="work-head-ctl">
-          {/* 보관 기록 단추는 검색 앞(통일 시안 2026-12-16) — 필터·My 는 아래 필터 줄 오른쪽 아이콘으로 */}
-          <button
-            className={"work-history-toggle" + (showHistory ? " on" : "")}
-            onClick={() => setShowHistory((value) => !value)}
-            title="보관 기록 — 보관된 작업(오래 새 생성이 없는 폴더·보관 프로젝트)까지 포함"
-            aria-label="보관 기록"
-            aria-pressed={showHistory}
-          >
-            <ArchiveHistoryIcon />
-          </button>
-          <WorkSearchBox value={filters.search} onChange={(search) => setFilters((f) => ({ ...f, search }))} />
-          <span className="work-head-split" aria-hidden="true" />
-          <div className="manage-toggles">
-            <button className={view === "table" ? "on" : ""} onClick={() => setView("table")}>
-              테이블
-            </button>
-            <button className={view === "board" ? "on" : ""} onClick={() => setView("board")}>
-              보드
-            </button>
-            <button
-              className={view === "calendar" ? "on" : ""}
-              onClick={() => setView("calendar")}
-            >
-              캘린더
-            </button>
-          </div>
-        </div>
-      </header>
-
       <WorkFilterBar
         tasks={visibleScope}
         filters={filters}
         onChange={setFilters}
         colorMap={colorMap}
         onSetColor={setColor}
-        extra={myUid ? (
-          // 실제로 만든 생성물을 현재 작업자 기준으로 표시한다 — 켜짐 = 라임 채움, 꺼짐 = 테두리만
-          <button
-            type="button"
-            className={"work-icon-btn work-mine-toggle" + (mineOnly ? " on" : "")}
-            onClick={() => setMineOnly((v) => !v)}
-            title={mineOnly ? "내 작업만 보는 중 — 누르면 모두 보기" : "내 작업만 보기"}
-            aria-label="내 작업만 보기"
-            aria-pressed={mineOnly}
-          >
-            <PersonIcon />
-          </button>
-        ) : null}
+        renderHeader={(filterButton) => (
+          <header className="manage-head">
+            <div>
+              <h1>작업</h1>
+              <p className="work-source-label">
+                {t("서버 작업 기록 · 로컬 미리보기")} · {workspaceName || (workspaceId ? "선택 워크스페이스" : "개인 · 전체 워크스페이스")}
+              </p>
+            </div>
+            <div className="work-head-ctl">
+              <WorkSearchBox value={filters.search} onChange={(search) => setFilters((f) => ({ ...f, search }))} />
+              <div className="work-head-row">
+                <div className="work-head-icons">
+                  {filterButton}
+                  {myUid && (
+                    <button
+                      type="button"
+                      className={"work-icon-btn work-mine-toggle" + (mineOnly ? " on" : "")}
+                      onClick={() => setMineOnly((v) => !v)}
+                      title={mineOnly ? "내 작업만 보는 중 — 누르면 모두 보기" : "내 작업만 보기"}
+                      aria-label="내 작업만 보기"
+                      aria-pressed={mineOnly}
+                    >
+                      <PersonIcon />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={"work-icon-btn work-history-toggle" + (showHistory ? " on" : "")}
+                    onClick={() => setShowHistory((value) => !value)}
+                    title="보관 기록 — 보관된 작업(오래 새 생성이 없는 폴더·보관 프로젝트)까지 포함"
+                    aria-label="보관 기록"
+                    aria-pressed={showHistory}
+                  >
+                    <ClockIcon />
+                  </button>
+                </div>
+                <span className="work-head-split" aria-hidden="true" />
+                <div className="manage-toggles">
+                  <button className={view === "table" ? "on" : ""} aria-pressed={view === "table"} onClick={() => setView("table")}>
+                    테이블
+                  </button>
+                  <button className={view === "board" ? "on" : ""} aria-pressed={view === "board"} onClick={() => setView("board")}>
+                    보드
+                  </button>
+                  <button className={view === "calendar" ? "on" : ""} aria-pressed={view === "calendar"} onClick={() => setView("calendar")}>
+                    캘린더
+                  </button>
+                </div>
+              </div>
+            </div>
+          </header>
+        )}
       />
 
       {showHistory && (
@@ -933,7 +975,15 @@ export function WorkBoard({
       ) : view === "table" ? (
         <TableView {...viewProps} />
       ) : (
-        <CalendarView {...viewProps} />
+        <CalendarView {...viewProps} onOpenCreatorDay={(day, opener) => {
+          opener.focus({ preventScroll: true });
+          setOpenFolder({ day, scope: scopeKey, view });
+        }} />
+      )}
+      {folderTask && (
+        <WorkFolderPeek key={JSON.stringify([scopeKey, folder?.id, folderDay?.key, folderDay?.year, folderDay?.month, folderDay?.day])} task={folderTask}
+          heading={folderDay?.heading} disabled={disabledCuts}
+          myUid={myUid} onClose={() => setOpenFolder(null)} />
       )}
     </div>
   );

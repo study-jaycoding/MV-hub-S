@@ -741,6 +741,26 @@ def _run_resolve_panel_isolated(payload: dict[str, Any], *, before_start=None, m
         time.sleep(0.05)
 
 
+def read_edit_timeline(timeline_id):
+    from .resolve_edit_worker import RESULT_PREFIX
+
+    try:
+        interpreter, _ = resolve_compatible_interpreter()
+        if not interpreter:
+            return {"error": "다빈치를 켜고 연결을 확인해 주세요"}
+        child = _run_child(interpreter, "app.services.resolve_edit_worker", timeout=30,
+                           input_text=json.dumps({"timeline_id": timeline_id}))
+        if not child.returncode:
+            result = _parse_result(child.stdout, RESULT_PREFIX)
+            if result:
+                return result
+    except subprocess.TimeoutExpired:
+        return {"error": "다빈치 응답이 늦습니다. 잠시 후 다시 시도해 주세요"}
+    except (PreviousChildUnconfirmed, OSError, subprocess.SubprocessError):
+        pass
+    return {"error": "다빈치 연결과 열린 타임라인을 확인해 주세요"}
+
+
 def _library_list_failed(error_code: str) -> dict[str, Any]:
     return {"status": "failed", "error_code": error_code, "names": []}
 

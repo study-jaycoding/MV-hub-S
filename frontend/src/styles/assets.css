@@ -436,10 +436,20 @@
 /* 눌림(활성) — 또렷한 색 변화(솔리드 accent) */
 .af-btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .lib-review-filter { position: relative; display: inline-flex; flex: none; }
-.lib-review-filter > .af-btn { width: 26px; min-width: 26px; padding: 0; }
+.lib-review-filter > .af-btn, .lib-review-alternatives > .af-btn { width: 26px; min-width: 26px; padding: 0; }
 .lib-review-filter .af-btn.held.on { background: #c9384a; border-color: #c9384a; color: #fff; }
 .lib-review-filter .af-btn.held:not(.on) { color: #c9384a; border-color: #c9384a; }
-.lib-review-filter .lib-review-alternative { position: absolute; z-index: 80; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); }
+.lib-review-alternatives {
+  position: absolute; z-index: 80; top: calc(100% + 6px); left: 50%; transform: translateX(-50%);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.lib-review-filter .lib-review-resolve {
+  position: relative; padding: 0; border: 0; background: none; overflow: hidden;
+}
+.lib-review-filter .lib-review-resolve:active { transform: none; }
+.lib-review-icon { position: absolute; inset: 0; overflow: hidden; border-radius: 7px; }
+.lib-review-icon img { position: absolute; width: 29.5px; height: 29.5px; left: -1.75px; top: -2.75px; max-width: none; }
+.lib-review-resolve[aria-pressed="false"] img { filter: grayscale(1) brightness(.62); }
 /* ── 워크스페이스로 걸러 보기 — 회색 dot 왼쪽에 [칩][버튼] (Jay 2026-09-14) ── */
 .lib-ws-wrap { position: relative; display: inline-flex; }
 .lib-ws-btn {
@@ -692,13 +702,24 @@
   display: flex; flex-direction: column; gap: 11px;
 }
 .cmt-empty { color: var(--muted); font-size: 12.5px; text-align: center; padding: 14px; }
-.cmt-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; }
+.cmt-item { position: relative; cursor: pointer; }
+/* 누른 글 — 밝은 바탕, 그 글 밑에만 답글·수정·삭제(Jay 12-22) */
+.cmt-item.is-open { border-radius: 8px; background: rgba(255,255,255,0.06); box-shadow: 0 0 0 5px rgba(255,255,255,0.06); }
+/* 좁으면 글자가 아니라 항목째 다음 줄로 넘긴다 */
+.cmt-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; margin-bottom: 3px; }
 .cmt-author { font-size: 12px; font-weight: 700; color: var(--text); }
+/* 이름 앞 역할 첫 글자(Jay 12-22) — 색은 관리 화면 역할 칩(admin-auth-compare.css .role-chip)과 같다 */
+.cmt-role { flex: 0 0 auto; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; font-weight: 700; line-height: 1; }
+.cmt-tags { margin-left: auto; display: flex; gap: 6px; }
+.cmt-role-production_director { background: rgba(45,212,191,0.14); color: #2dd4bf; }
+.cmt-role-supervisor { background: rgba(251,191,36,0.14); color: #fbbf24; }
+.cmt-role-product_manager { background: rgba(96,165,250,0.16); color: #60a5fa; }
 .cmt-when { font-size: 10.5px; color: var(--muted2); }
-.cmt-acts { margin-left: auto; display: flex; align-items: center; gap: 6px; opacity: 0; transition: opacity 0.12s; }
-.cmt-item:hover > .cmt-meta > .cmt-acts, .cmt-acts:focus-within { opacity: 1; } /* Tab 으로 닿은 답글·수정·삭제도 보인다(조작 규칙 51) */
-.cmt-acts button { background: transparent; border: none; color: var(--muted2); font-size: 11px; padding: 0; cursor: pointer; }
-.cmt-acts button:hover { color: var(--text); }
+/* 안 누른 글의 단추는 자리·클릭 없이 숨기되 Tab 으로는 닿게 둔다(display:none 금지) */
+.cmt-acts { position: absolute; bottom: 0; left: 0; margin-top: 5px; display: flex; align-items: center; gap: 12px; opacity: 0; pointer-events: none; }
+.cmt-item.is-open > .cmt-acts, .cmt-acts:focus-within { position: static; opacity: 1; pointer-events: auto; } /* Tab 으로 닿은 답글·수정·삭제도 보인다(조작 규칙 51) */
+.cmt-acts button { background: transparent; border: none; color: var(--text); font-size: 11px; padding: 0; cursor: pointer; }
+.cmt-acts button:hover { color: var(--accent); }
 .cmt-lock { font-size: 11px; opacity: 0.7; }
 .cmt-text { font-size: var(--cmt-fs, 13px); line-height: 1.5; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
 .cmt-mini { display: flex; gap: 5px; margin-top: 4px; }

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Optional
 from urllib.parse import parse_qsl, quote, urlencode
 
+from ..services import kt_result
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -743,6 +744,8 @@ def set_generation_workspace_batch(body: GenerationWorkspaceBatchIn, request: Re
         # 서버를 먼저 바꾸므로 여기서 본다 — 로컬에서 막히면 서버만 옮겨진 채 남는다.
         assigned_project = preview.get("assigned_project")
         project_moved = [str(row["id"]) for row in preview["changed"] if row.get("project_action") == "set"]
+        if project_moved:
+            kt_result.ensure_saved(request, project_moved)
         verified = require_hub_delivery(project_moved, assigned_project["id"]) if assigned_project else True
         # 공유된 내 카드는 팀 탭의 서버 복사본도 같은 값이어야 한다. 변경 여부와 관계없이 선택된
         # 공유본 전부를 보내 재시도만으로 불일치가 수렴하게 한다(서버 연산은 멱등).

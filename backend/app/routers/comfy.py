@@ -62,7 +62,8 @@ from ..db import get_connection
 from ..db import get_db_path
 from ..services import comfy_display_metadata
 from ..models import WorkspaceContext
-from ..workspace_context import normalize_workspace_context, validated_team_workspace, require_matching_project_workspace
+from ..workspace_context import normalize_workspace_context, validated_team_workspace
+from ._set_destination import set_destination as _set_destination, require_set_destination
 from ..usecases import comfy_save, comfy_usage
 from ..ws import manager
 
@@ -164,46 +165,8 @@ class CanvasSaveMeta(BaseModel):
     name: Optional[str] = Field(default=None, max_length=500)
 
 
-def _set_destination(project_id, folder_path, tags) -> dict:
-    # clean_folder_path는 잘못된 경로도 바꾸므로, 목적지가 바뀌기 전에 원문을 검사한다.
-    if folder_path is not None:
-        if (not isinstance(folder_path, str) or len(folder_path) > 255
-                or any(ord(char) < 32 or ord(char) == 127 for char in folder_path)):
-            raise HTTPException(400, "folder_path 형식이 아닙니다")
-        folder_path = folder_path.strip()
-        if (folder_path.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", folder_path)
-                or any(part.strip() in (".", "..") for part in folder_path.replace("\\", "/").split("/"))):
-            raise HTTPException(400, "folder_path는 상대 폴더여야 합니다")
-        from ..repo._common import clean_folder_path
-        normalized = re.sub(r"/+", "/", folder_path.replace("\\", "/")).rstrip("/") or None
-        if clean_folder_path(folder_path) != normalized:
-            raise HTTPException(400, "folder_path 정규화로 목적지가 바뀝니다")
-        folder_path = normalized
-    if not isinstance(tags, list) or len(tags) > 100 or any(
-            not isinstance(tag, str) or len(tag) > 100
-            or any(ord(char) < 32 or ord(char) == 127 for char in tag) for tag in tags):
-        raise HTTPException(400, "tags는 100개 이하의 문자열 목록이어야 합니다(각 100자 이하)")
-    unique, seen = [], set()
-    for tag in tags:
-        tag = tag.strip()
-        if tag and tag.lower() not in seen:
-            seen.add(tag.lower())
-            unique.append(tag)
-    return {"project_id": project_id, "folder_path": folder_path, "tags": unique}
-
-
 def _require_set_destination(destination: dict, workspace, identity: _ComfyIdentity, request) -> None:
-    pid = destination.get("project_id")
-    if not pid:
-        return
-    if not repo.get_project(pid):
-        raise HTTPException(404, "프로젝트를 찾을 수 없습니다")
-    if identity.auth_enabled:
-        if request is None:
-            raise HTTPException(403, "프로젝트 저장 권한을 확인할 수 없습니다")
-        require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER)
-    if destination.get("project_from_set") is not False:
-        require_matching_project_workspace(pid, workspace, get_project=repo.get_project, allow_unknown=True)
+    require_set_destination(destination, workspace, identity.auth_enabled, request, require_project_role)
 
 
 def _save_destination(record: dict, identity: _ComfyIdentity, request: Optional[Request],
@@ -1472,6 +1435,8 @@ def _archive_input(job_id: str, upload: _MediaUpload, kind: str, slot: dict,
     if not original_sha:
         raise ValueError("Comfy 입력 원본을 확인할 수 없습니다")
     metadata = upload.metadata or {}
+    from ..repo._common import require_saved_media
+    require_saved_media(metadata)
     for key in ("asset_content_id", "source_gen_id", "source_url", "role"):
         value = metadata.get(key)
         if value is not None and (not isinstance(value, str) or len(value) > 8192):
@@ -2995,6 +2960,8 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
     )
     source_gens = repo.get_generations_batch(source_ids) if source_ids else {}
     member_projects = batch_view_member_projects(request, source_gens.values())
+    from ..repo._common import require_saved_media
+    require_saved_media([ref.model_dump() for ref in req.inputs or []])
     ref_dicts: list[dict[str, Any]] = []
     for r in (req.inputs or []):
         sgid = r.source_gen_id

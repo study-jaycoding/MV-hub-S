@@ -7,6 +7,7 @@ export interface FolderCountTreeNode {
   count?: number | null;
   /** 디스크에 실제로 있는 파일 수. 생성물 수로 덮어쓰기 전의 원래 값을 보존한 것. */
   fileCount?: number | null;
+  incomplete?: boolean;
   newCount?: number | null;
   /** undefined=기존 총계 표시, null=팀 상태 상세 미지원/불일치. */
   reviewCounts?: FolderReviewCounts | null;
@@ -55,6 +56,7 @@ function normalizeFolderCounts(counts: Record<string, number>): Record<string, n
 function mergeVirtualFolders(
   roots: FolderCountTreeNode[],
   counts: Record<string, number>,
+  incomplete: boolean,
 ): FolderCountTreeNode[] {
   const clone = (nodes: FolderCountTreeNode[]): FolderCountTreeNode[] =>
     nodes.map((node) => ({
@@ -84,9 +86,12 @@ function mergeVirtualFolders(
     };
     byPath.set(path, node);
     if (segments.length === 1) {
+      if (incomplete) node.incomplete = true;
       out.push(node);
     } else {
       const parent = ensure(segments.slice(0, -1).join("/"));
+      // 부모 목록을 못 읽었다면 이 경로가 실제로 없는지도 알 수 없다.
+      if (parent.incomplete) node.incomplete = true;
       parent.children = parent.children || [];
       parent.children.push(node);
     }
@@ -124,7 +129,7 @@ function overlayFolderCounts(
     // 들어온 count 는 디스크 파일 수다(백엔드 폴더 스캔). 생성물 수로 덮기 전에 보존해,
     // '폴더엔 파일이 있는데 카탈로그엔 없다'를 화면에서 구분할 수 있게 한다.
     // 가상 폴더(디스크에 없는 folder_path)는 파일이 없으므로 0.
-    fileCount: node.virtual ? 0 : node.count ?? 0,
+    fileCount: node.incomplete ? null : node.virtual ? 0 : node.count ?? 0,
     newCount: newCounts?.[node.path] || 0,
     reviewCounts: reviewCounts === null ? null : reviewCounts
       ? reviewCounts[node.path] ?? { final: 0, held: 0, shared: 0 } : undefined,
@@ -169,7 +174,7 @@ function diskOnly(nodes: FolderCountTreeNode[]): FolderCountTreeNode[] {
   return nodes.map((node) => ({
     ...node,
     count: null,
-    fileCount: node.count ?? 0,
+    fileCount: node.incomplete ? null : node.count ?? 0,
     children: node.children ? diskOnly(node.children) : node.children,
   }));
 }
@@ -179,13 +184,14 @@ export function buildFolderCountTree(
   counts?: Record<string, number>,
   newCounts?: Record<string, number>,
   reviewCounts?: Record<string, FolderReviewCounts> | null,
+  incomplete = false, // 화면에서 벗긴 맨 위 폴더를 다 못 읽었는가 — 없는 폴더와 못 읽은 폴더를 가른다
 ): FolderCountTreeNode[] {
   if (!counts) return diskOnly(roots);
   // counts 가 비어 있어도(이 워크스페이스에 생성물 0건) 덮어쓴다 — 예전에는 디스크 파일 수를
   // 그대로 뒀는데, 그러면 같은 자리 숫자가 '생성물 수'와 '파일 수' 사이를 오갔다.
   const normalizedCounts = normalizeFolderCounts(counts);
   const normalizedNewCounts = newCounts ? normalizeFolderCounts(newCounts) : undefined;
-  const withVirtualFolders = mergeVirtualFolders(roots, normalizedCounts);
+  const withVirtualFolders = mergeVirtualFolders(roots, normalizedCounts, incomplete);
   return overlayFolderCounts(
     withVirtualFolders,
     cumulativeFolderCounts(normalizedCounts),

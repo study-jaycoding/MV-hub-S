@@ -14,7 +14,7 @@ vi.mock("../src/lib/progressSocket", () => ({
 vi.mock("../src/lib/librarySync", () => ({ consumeOwnDomainSync: () => false }));
 
 let root: Root, host: HTMLDivElement, signal = 0;
-function Probe() { signal = useManageRealtime(true); return null; }
+function Probe({ finals = false }: { finals?: boolean }) { signal = useManageRealtime(true, finals); return null; }
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -74,4 +74,53 @@ it("출처 있는 신호가 쉬지 않고 와도 먼저 잡힌 출처 없는 재
     wait(100);
   }
   expect(signal).toBe(1); // 기한(10,000)에 한 번 읽었다
+});
+
+it("완료 창에서 다른 사용자의 최종 지정 알림을 받으면 다시 읽는다", () => {
+  act(() => root.render(<Probe finals />));
+  wait(10_000);
+  act(() => { socket.onMessage({ type: "team_changed" }); });
+  wait(180);
+  expect(signal).toBe(1);
+});
+
+it("팀 변경만 온 경우와 일반 갱신이 섞인 경우를 구분한다", () => {
+  const mark = vi.fn();
+  function Watch() { signal = useManageRealtime(true, true, mark); return null; }
+  act(() => root.render(<Watch />));
+  wait(10_000);
+  act(() => { socket.onMessage({ type: "team_changed" }); });
+  wait(180);
+  expect(mark).toHaveBeenCalledTimes(1);
+  expect(signal).toBe(0);
+  send([{ mutation_id: "m" }]);
+  act(() => { socket.onMessage({ type: "team_changed" }); });
+  wait(180);
+  expect(mark).toHaveBeenCalledTimes(1);
+  expect(signal).toBe(1);
+});
+
+it("팀 변경이 이어져도 10초 기한에 읽고 마지막 변경까지 다음 조회에 반영한다", () => {
+  let revision = 0;
+  const seen: number[] = [];
+  const refresh = () => { seen.push(revision); };
+  function Watch() { useManageRealtime(true, true, refresh); return null; }
+  act(() => root.render(<Watch />));
+  const change = () => act(() => {
+    revision++;
+    socket.onMessage({ type: "team_changed" });
+  });
+  change();
+  wait(9_900);
+  expect(seen).toEqual([]);
+  change();
+  wait(100);
+  expect(seen).toEqual([2]);
+  change();
+  wait(9_999);
+  expect(seen).toEqual([2]);
+  wait(1);
+  expect(seen).toEqual([2, 3]);
+  wait(5_000);
+  expect(seen).toEqual([2, 3]);
 });

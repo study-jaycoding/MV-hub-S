@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // 작업표 — 재조회가 실패해도 받은 표를 걷지 않는다(띠로 알림). 실제 TableView 를 붙여 치던 설명 글이 남는지까지 본다.
+import * as dialogs from "../src/lib/askConfirm";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -28,22 +29,22 @@ function task(workspace = "a"): Task {
     workspace_scope: "team", workspace_id: workspace, status: "in_progress", created_at: "2026-09-17",
     gen_count: 0, credits: 0, cuts: [] };
 }
-const input = () => host.querySelector<HTMLInputElement>("input.work-cell-in[placeholder]")!;
+const input = () => host.querySelector<HTMLTextAreaElement>("textarea.work-cell-in[placeholder]")!;
 const banner = () => host.querySelector(".work-stale-notice");
 const type = (value: string) => act(() => {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input()), "value")!.set!.call(input(), value);
   input().dispatchEvent(new Event("input", { bubbles: true }));
 });
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   localStorage.clear(); sessionStorage.clear(); vi.clearAllMocks();
-  vi.spyOn(window, "alert").mockImplementation(() => {});
+  vi.spyOn(dialogs, "askNotice").mockResolvedValue(undefined);
   vi.mocked(api.autoTags).mockResolvedValue({ auto_tags: [] });
   vi.mocked(manageApi.taskProjects).mockResolvedValue({ projects: [{ id: "project", name: "Project" }] });
   vi.mocked(manageApi.listTasksBatch).mockImplementation(async (_ids, workspace) => ({ project: [task(workspace)] }));
   vi.mocked(manageApi.localTaskPreviews).mockResolvedValue({ viewer_uid: "me", items: {} });
-  props = { viewerUid: "me", workspaceId: "a", contextKey: "account-a", reloadSignal: 0 };
+  props = { viewerUid: "me", workspaceId: "a", contextKey: "account-a", reloadSignal: 0, canManage: true };
   host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); });
@@ -79,7 +80,7 @@ it("설명 저장이 실패하고 복구 조회까지 실패해도 친 글과 '�
   type("저장할 글");
   act(() => input().blur());
   await settle();
-  expect(window.alert).toHaveBeenCalled();
+  expect(dialogs.askNotice).toHaveBeenCalled();
   expect(banner()).not.toBeNull();
   expect(input().value).toBe("저장할 글");
   expect(host.querySelector(".work-desc-chip")).not.toBeNull();
@@ -132,7 +133,7 @@ it("설명을 고치는 사이 남이 먼저 저장했으면(409) 내 글은 '�
   act(() => input().blur());
   await settle();
   expect(manageApi.updateTask).toHaveBeenLastCalledWith("task-a", { description: "내 초안", expected_description: "원래 설명" });
-  expect(window.alert).toHaveBeenLastCalledWith(expect.stringContaining("그사이 다른 사람이 설명을 바꿨습니다"));
+  expect(dialogs.askNotice).toHaveBeenLastCalledWith(expect.stringContaining("그사이 다른 사람이 설명을 바꿨습니다"));
   expect(input().value).toBe("내 초안");
   expect(host.querySelector(".work-desc-chip")).not.toBeNull();
   vi.mocked(manageApi.updateTask).mockResolvedValueOnce({} as never);
@@ -185,9 +186,9 @@ it("첫 409 뒤 안내 전에 친 세 번째 저장도 원래 기준으로 나�
   pending[1](conflict); await settle(); await settle(); // B 409 → C 출발
   const calls = vi.mocked(manageApi.updateTask).mock.calls.map((call) => call[1]);
   expect(calls[2]).toEqual({ description: "ABC", expected_description: "원래 설명" }); // 전엔 "남이 쓴 글"로 나가 통과했다
-  expect(window.alert).not.toHaveBeenCalled(); // 안내는 줄이 끝난 뒤
+  expect(dialogs.askNotice).not.toHaveBeenCalled(); // 안내는 줄이 끝난 뒤
   pending[2](conflict); await settle(); await settle(); await settle();
-  expect(window.alert).toHaveBeenCalledWith(expect.stringContaining("그사이 다른 사람이 설명을 바꿨습니다"));
+  expect(dialogs.askNotice).toHaveBeenCalledWith(expect.stringContaining("그사이 다른 사람이 설명을 바꿨습니다"));
   vi.mocked(manageApi.updateTask).mockResolvedValue({} as never);
   await act(async () => { host.querySelector<HTMLButtonElement>(".work-desc .work-desc-retry")!.click(); });
   await settle();
@@ -220,7 +221,7 @@ it("'저장 안 됨'이 붙은 줄은 보기를 보드로 바꿨다 돌아와도
   expect(host.querySelector(".work-desc-chip")).not.toBeNull();
   const viewButton = (label: string) => [...host.querySelectorAll<HTMLButtonElement>(".manage-toggles button")].find((button) => button.textContent?.trim() === label)!;
   await act(async () => { viewButton("보드").click(); });
-  expect(host.querySelector("input.work-cell-in[placeholder]")).toBeNull(); // 표가 내려갔다
+  expect(host.querySelector(".work-cell-in[placeholder]")).toBeNull(); // 표가 내려갔다
   await act(async () => { viewButton("테이블").click(); });
   expect(input().value).toBe("못 간 글");
   expect(host.querySelector(".work-desc-chip")).not.toBeNull();
@@ -250,7 +251,7 @@ it("'저장 안 됨'은 복구 조회가 끝나기를 기다리지 않고 붙는
   type("못 간 글");
   act(() => input().blur());
   await settle();
-  expect(window.alert).toHaveBeenCalled(); // 복구는 시작됐다(조회는 아직 안 끝났다)
+  expect(dialogs.askNotice).toHaveBeenCalled(); // 복구는 시작됐다(조회는 아직 안 끝났다)
   expect(manageApi.taskProjects).toHaveBeenCalledTimes(2);
   expect(host.querySelector(".work-desc-chip")).not.toBeNull();
   expect(input().value).toBe("못 간 글");
@@ -270,12 +271,12 @@ it("'저장 안 됨'은 복구 조회가 끝나기를 기다리지 않고 붙는
 
 // 7회차 Codex 코드 리뷰(P2): 실패를 일찍 알리면서 '가는 중'(flying)까지 일찍 풀면, 복구 도중 도착한 옛 목록(저장 전에 떠난 조회)이
 // 목록 값에 대한 믿음(DescCell ④)을 되살린다 — 그 값으로 되돌린 글을 안 보내, 저장이 실은 서버에 반영됐으면 마지막에 친 글이 사라진다.
-const cells = () => [...host.querySelectorAll<HTMLInputElement>("input.work-cell-in[placeholder]")];
-const typeIn = (cell: HTMLInputElement, value: string) => act(() => {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(cell, value);
+const cells = () => [...host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(".work-cell-in[placeholder]")];
+const typeIn = (cell: HTMLInputElement | HTMLTextAreaElement, value: string) => act(() => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(cell), "value")!.set!.call(cell, value);
   cell.dispatchEvent(new Event("input", { bubbles: true }));
 });
-const leave = (cell: HTMLInputElement, value: string) => { act(() => cell.focus()); typeIn(cell, value); act(() => cell.blur()); };
+const leave = (cell: HTMLInputElement | HTMLTextAreaElement, value: string) => { act(() => cell.focus()); typeIn(cell, value); act(() => cell.blur()); };
 const sentTexts = () => vi.mocked(manageApi.updateTask).mock.calls.map(([, patch]) => patch.description);
 // 다음 목록 조회를 붙잡아 둔다 — 돌려받은 함수로 원하는 내용을 도착시킨다
 function holdList() {
@@ -402,4 +403,23 @@ it("복구 도중 범위를 바꿔도 '가는 중'은 센 보관함에서 뺀다
   await settle();
   expect(sentTexts()).toEqual(["A", "새 글", "원래 설명"]); // 안 보내면 서버·화면이 '새 글' 로 남는다
   expect(input().value).toBe("원래 설명");
+});
+
+it("작업 저장 실패 안내가 열린 사이 공간이 바뀌면 이전 복구가 새 표를 다시 읽지 않는다", async () => {
+  let close!: () => void;
+  vi.mocked(dialogs.askNotice).mockImplementationOnce(() => new Promise(resolve => { close = resolve; }));
+  render(); await settle();
+  const loads = vi.mocked(manageApi.taskProjects).mock.calls.length;
+  vi.mocked(manageApi.updateTask).mockRejectedValueOnce(new Error("failed"));
+  act(() => input().focus());
+  type("수정");
+  act(() => input().blur());
+  await settle();
+  expect(dialogs.askNotice).toHaveBeenCalledOnce();
+  expect(manageApi.taskProjects).toHaveBeenCalledTimes(loads);
+  render({ workspaceId: "b" }); await settle();
+  const after = vi.mocked(manageApi.taskProjects).mock.calls.length;
+  close(); await settle();
+  expect(manageApi.taskProjects).toHaveBeenCalledTimes(after);
+  expect(manageApi.updateTask).toHaveBeenCalledOnce();
 });

@@ -167,6 +167,9 @@ class NameBook:
                 raise RegistryError(f"이름 장부가 서로 어긋납니다({self.token} {item['seq']:03d}) — 번호를 새로 주지 않습니다")
         self._owners, self._mine, self._done = owners, mine, set(done)
 
+    def confirmed_keys(self) -> dict[str, tuple[str, ...]]:
+        return {self._owners[seq]["name"].casefold(): (self._owners[seq]["gen"],) for seq in self._done}
+
     def name_of(self, gen: str) -> Optional[str]:
         """이 생성물에 배정된 파일 이름(없으면 None). 읽기만 한다 — 번호를 만들지 않는다."""
         item = self._mine.get(gen)
@@ -608,6 +611,25 @@ class NameBook2:
         """그 종류의 파일을 우리가 확정한 적이 있나 — 파일이 지금 있는지는 부르는 쪽이 본다."""
         item = self.stem_of(ident)
         return bool(item) and (kind, item["line"], item["seq"]) in self._done
+
+    def confirmed_keys(self, pid: str) -> dict[str, tuple[str, ...]]:
+        """확정한 이름만 역으로 찾는다. 옛 번호와 별칭도 마지막 배정에 모은다."""
+        aliases = {}
+        for item in self._gens.values():
+            if item["pid"] == pid:
+                final = self._final(item)
+                aliases.setdefault((final["line"], final["seq"]), set()).add(item["alias"] or item["key"])
+        result = {}
+        for (kind, line, seq), mark in self._done.items():
+            owner = self._owners[line, seq]
+            if kind not in _ALL_TOKENS or owner["pid"] != pid:
+                continue
+            final = self._final(owner)
+            if final["pid"] != pid:
+                raise RegistryError("이어진 번호의 프로젝트가 다릅니다")
+            keys = aliases.get((final["line"], final["seq"]), set())
+            result[mark["name"].casefold()] = (final["key"], *sorted(keys - {final["key"]}))
+        return result
 
     def older_names(self, ident: Ident, kind: str) -> list[str]:
         """같은 생성물이 **예전에 받았던 번호**(지금 번호로 이어진 것, `r`)로 확정해 둔 그 종류 파일의 이름들.

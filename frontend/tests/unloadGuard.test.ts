@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // 나갈 때 묻기(lib/unloadGuard) — 쥔 쪽이 있는 동안만 묻고, 반드시 새로고침해야 하는 길(계정 전환·로그아웃)은 풀고 새로고침한다.
 import { afterEach, expect, it, vi } from "vitest";
-import { holdUnload, reloadIfFree, reloadNow, unloadHeld, unsavedNote, unsavedPlaces } from "../src/lib/unloadGuard";
+import * as dialogs from "../src/lib/askConfirm";
+import { confirmLeaveUnsaved, holdUnload, reloadIfFree, reloadNow, unloadHeld, unsavedNote, unsavedPlaces } from "../src/lib/unloadGuard";
 
 const leaving = () => {
   const event = new Event("beforeunload", { cancelable: true });
@@ -47,6 +48,17 @@ it("안내 글은 저장하지 못한 것을 쥔 곳의 이름을 말한다", ()
   holdUnload("edit-docs", false);
   holdUnload("scene-save", false);
   expect(unsavedPlaces()).toBe("");
+});
+
+it("나갈지 묻는 동안 저장하지 못한 것이 더 생기면 나가지 않고 까닭을 알린다", async () => {
+  const notice = vi.spyOn(dialogs, "askNotice").mockResolvedValue();
+  holdUnload("a", true);
+  expect(await confirmLeaveUnsaved(async () => { holdUnload("b", true); return true; })).toBe(false);
+  expect(notice).toHaveBeenCalledWith(expect.stringContaining("실행하지 않았습니다"));
+  notice.mockClear();
+  expect([await confirmLeaveUnsaved(async () => false), await confirmLeaveUnsaved(async () => true)]).toEqual([false, true]);
+  expect(notice).not.toHaveBeenCalled();
+  notice.mockRestore();
 });
 
 it("reloadNow 는 문지기를 풀고 새로고침한다 — 머무르기를 고를 틈을 주지 않는다", () => {

@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import gzip
 import hashlib
+import hmac
 import itertools
 import json
 import logging
@@ -20,15 +21,17 @@ import threading
 import time
 import uuid
 import weakref
+from datetime import date
 from pathlib import Path
-from typing import Any, Literal, NoReturn, Optional
+from typing import Annotated, Any, Literal, NoReturn, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import _proxy, manage_quota, workspace_console
 from ..services.async_tools import to_thread_non_abandon
 from .. import active_account, rbac, repo
+from ..repo._common import clean_folder_path
 from ..config import AUTH_ENABLED, MEDIA_DIR
 from ..emailnorm import norm_email
 from ..deps import (
@@ -47,6 +50,8 @@ from ..deps import (
 )
 from ..repo import manage as repo_manage
 from ..repo import manage_credit_plan as repo_credit
+from ..repo.manage_credit_receipt import BalanceSchemaError
+from ..repo.manage_credit_topup import TopupConflict
 from ..repo import manage_member_table as repo_member_table
 from ..repo import manage_tasks as repo_manage_tasks
 from ..repo import workspace_console as repo_console
@@ -267,6 +272,15 @@ def _task_activity_access(request: Request) -> dict:
     }
 
 
+def _task_comment_viewer(request: Request) -> Optional[str]:
+    account = current_account(request)
+    if not isinstance(account, dict) or not (
+        (account.get("creator_uid") or "").strip() or norm_email(account.get("email"))
+    ):
+        return None
+    return account_actor_uid(request)
+
+
 def _refresh_isolated_telemetry() -> None:
     """격리 스냅샷의 과거 미전송 outbox를 대시보드 조회 직전에 복구한다."""
     try:
@@ -318,22 +332,18 @@ def _require_project_read(
     require_project_role(request, pid, *_PROJECT_READ_ROLES, read_only=True)
 
 
+def _can_manage_project(roles, project_roles):
+    return (bool(rbac.global_caps(roles) & {"system", "create_project", "grant_project_role"})
+            or rbac.has_project_cap(project_roles, "schedule")
+            or rbac.has_project_cap(project_roles, "manage_members"))
+
+
 def _require_project_manage(request: Request, pid: str) -> None:
     if not repo.get_project(pid):
         raise HTTPException(status_code=404, detail="없는 프로젝트")
     if not AUTH_ENABLED:
         return
-    roles = account_global_roles(request)
-    if (
-        rbac.has_global_cap(roles, "system")
-        or rbac.has_global_cap(roles, "create_project")
-        or rbac.has_global_cap(roles, "grant_project_role")
-    ):
-        return
-    project_roles = project_roles_of(request, pid)
-    if rbac.has_project_cap(project_roles, "schedule") or rbac.has_project_cap(
-        project_roles, "manage_members"
-    ):
+    if _can_manage_project(account_global_roles(request), []) or _can_manage_project([], project_roles_of(request, pid)):
         return
     raise HTTPException(status_code=403, detail="프로젝트 관리 권한이 없습니다")
 
@@ -515,6 +525,16 @@ def _usage_emails(
     return sorted(emails or [])
 
 
+def _usage_spaces(viewer):
+    if not AUTH_ENABLED:
+        return set()
+    if viewer is None:
+        return None
+    if "\x00" in viewer:
+        return set()
+    return {w["id"] for w in repo.list_workspace_options(member_email=viewer[1])}
+
+
 @router.get("/team-overview")
 def team_overview(
     request: Request,
@@ -540,15 +560,17 @@ def team_overview(
         creator_uid = None  # 일반 멤버 — 쿼리 인자(작업자 드릴)는 버리고 본인 범위만
     _refresh_isolated_telemetry()
     from ..manage_db import team_overview as _ov
+    from ..repo.hf_org_usage import dashboard_usage
 
-    emails = _usage_emails(viewer, workspace_id, group_id, account_email)
-    out = _ov(
-        date_from, date_to, project_id, creator_uid, workspace_id, model, viewer=viewer,
-        account_emails=emails, time_from=time_from, time_to=time_to,
+    out, basis = dashboard_usage(
+        _ov, repo_credit, allowed_spaces=_usage_spaces(viewer),
+        date_from=date_from, date_to=date_to, project_id=project_id, creator_uid=creator_uid,
+        workspace_id=workspace_id, model=model, viewer=viewer, time_from=time_from, time_to=time_to,
+        account_emails=_usage_emails(viewer, workspace_id, group_id, account_email),
     )
+    out["credit_basis"] = basis
     out["usage_scope"] = "all" if viewer is None else "mine"
     # 거래 원장(사용·환불·순사용) — 팩트와 **별도 필드**로 붙인다. 둘을 더하면 이중 집계다
-    # (팩트=생성물별 실제 또는 견적, 원장=실제로 오간 거래). 환불은 여기서만 반영된다.
     # 원장은 프로젝트·작업자·모델을 모르므로 그 드릴에서는 **주지 않는다** — 전체 합계를 그대로
     # 내려보내면 화면에서 '이 프로젝트의 순사용'으로 오독된다.
     from ..repo.manage_transactions import ledger_totals
@@ -598,6 +620,7 @@ def team_timeseries(
     time_to: Optional[str] = None,
     group_id: Optional[str] = None,
     account_email: Optional[str] = None,
+    credit_period: Optional[Literal["day", "week", "month"]] = None,
 ):
     """팀 전체 기간별 추이(시간/일/주/월 버킷). 프록시/권한 규칙은 team-overview 와 동일(멤버=본인 강제)."""
     if _proxy.proxying():
@@ -607,14 +630,15 @@ def team_timeseries(
         creator_uid = None
     _refresh_isolated_telemetry()
     from ..manage_db import team_timeseries as _ts
+    from ..repo.hf_org_usage import dashboard_usage
 
-    return {
-        "buckets": _ts(
-            date_from, date_to, project_id, creator_uid, workspace_id, model, bucket,
-            time_from, time_to, viewer=viewer,
-            account_emails=_usage_emails(viewer, workspace_id, group_id, account_email),
-        )
-    }
+    out, basis = dashboard_usage(
+        _ts, repo_credit, allowed_spaces=_usage_spaces(viewer), bucket=bucket, credit_period=credit_period,
+        date_from=date_from, date_to=date_to, project_id=project_id, creator_uid=creator_uid,
+        workspace_id=workspace_id, model=model, viewer=viewer, time_from=time_from, time_to=time_to,
+        account_emails=_usage_emails(viewer, workspace_id, group_id, account_email),
+    )
+    return {"buckets": out, "credit_basis": basis}
 
 
 @router.get("/usage-export")
@@ -639,14 +663,15 @@ def usage_export(
         creator_uid = None
     _refresh_isolated_telemetry()
     from ..manage_db import team_usage_export as _export
+    from ..repo.hf_org_usage import dashboard_usage
 
-    return {
-        "rows": _export(
-            date_from, date_to, project_id, creator_uid, workspace_id, model, viewer=viewer,
-            account_emails=_usage_emails(viewer, workspace_id, group_id, account_email),
-            time_from=time_from, time_to=time_to,
-        )
-    }
+    out, basis = dashboard_usage(
+        _export, repo_credit, allowed_spaces=_usage_spaces(viewer),
+        date_from=date_from, date_to=date_to, project_id=project_id, creator_uid=creator_uid,
+        workspace_id=workspace_id, model=model, viewer=viewer, time_from=time_from, time_to=time_to,
+        account_emails=_usage_emails(viewer, workspace_id, group_id, account_email),
+    )
+    return {"rows": out, "credit_basis": basis}
 
 
 @router.get("/usage-detail-export")
@@ -803,7 +828,8 @@ def project_summary(request: Request, workspace_id: Optional[str] = None):
 class CreditGroupIn(BaseModel):
     id: Optional[str] = None
     name: str
-    monthly_limit: Optional[int] = Field(default=None, ge=0, le=999_999_999)  # **인당** 한도 · None = ∞
+    monthly_limit: Optional[int] = Field(default=None, ge=0, le=999_999_999)
+    limit_mode: Optional[Literal["person", "group"]] = None
     limit_period: Literal["day", "week", "month"] = "month"  # 기간마다 몫이 새로 시작한다(이월 없음, 2026-09-29)
     # 옛 '추정 → 힉스필드 값 맞추기'. 그룹 이월 폐기(2026-09-29)로 **받아서 무시**한다 —
     # 400 을 내면 이 키를 보내는 구버전 앱의 그룹 저장이 깨진다.
@@ -824,10 +850,113 @@ class CreditMemberIn(BaseModel):
 
 
 class CreditTopupIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: Optional[str] = None
     day: str  # YYYY-MM-DD
     credits: int = Field(gt=0)
     note: Optional[str] = None
+
+
+class StrictTopupIn(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class WorkspaceUse(StrictTopupIn):
+    kind: Literal["workspace"]
+
+
+class GroupUse(StrictTopupIn):
+    kind: Literal["group"]
+    group_id: str = Field(min_length=1)
+
+
+class MemberUse(StrictTopupIn):
+    kind: Literal["member"]
+    email: str = Field(min_length=1)
+
+
+TopupUse = WorkspaceUse | GroupUse | MemberUse
+
+
+class TopupTarget(StrictTopupIn):
+    revision: int = Field(ge=0, le=2**63 - 1)
+    id: str = Field(min_length=1)  # 옛 기록은 UUID 이전의 id도 수정·삭제할 수 있다.
+
+
+class TopupDelete(TopupTarget):
+    action: Literal["delete"]
+
+
+class TopupValues(TopupTarget):
+    day: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    credits: int = Field(gt=0, le=999_999_999)
+    note: str | None
+
+    @field_validator("day")
+    @classmethod
+    def valid_day(cls, value):
+        return date.fromisoformat(value).isoformat()
+
+
+class TopupAdd(TopupValues):
+    action: Literal["add"]
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    use: TopupUse
+    expect_record_only: bool = False
+
+
+class TopupUpdate(TopupValues):
+    action: Literal["update"]
+    use: TopupUse | None = None
+    expect_record_only: bool = False
+
+    @field_validator("use")
+    @classmethod
+    def non_null_use(cls, value):
+        if value is None:
+            raise ValueError("용도를 지울 수 없습니다")
+        return value
+
+
+class ReceiptTarget(TopupTarget):
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class ReceiptDelete(ReceiptTarget):
+    action: Literal["delete"]
+
+
+class ReceiptInterval(ReceiptTarget):
+    start_ms: int = Field(ge=0, le=2**53 - 1)
+    end_ms: int = Field(gt=0, le=2**53 - 1)
+    found_credits: int = Field(gt=0, le=2**53 - 1)
+
+    @model_validator(mode="after")
+    def valid_interval(self):
+        if self.end_ms <= self.start_ms:
+            raise ValueError("끝 시각은 시작 시각보다 늦어야 합니다")
+        return self
+
+
+class ReceiptDismiss(ReceiptInterval):
+    action: Literal["dismiss"]
+
+
+class ReceiptConfirm(ReceiptInterval, TopupValues):
+    action: Literal["confirm"]
+
+
+class ReceiptRegular(ReceiptConfirm):
+    kind: Literal["regular"]
+
+
+class ReceiptTopup(ReceiptConfirm):
+    kind: Literal["topup"]
+    use: TopupUse
+    expect_record_only: bool = False
+
+
+ReceiptChoice = Annotated[ReceiptRegular | ReceiptTopup, Field(discriminator="kind")]
 
 
 class CreditPlanIn(BaseModel):
@@ -868,8 +997,16 @@ def credit_plan(request: Request, workspace_id: str = ""):
     return repo_credit.plan_view(workspace_id, viewer)
 
 
+@contextlib.contextmanager
+def _balance_errors():
+    try:
+        yield
+    except BalanceSchemaError as exc:
+        raise HTTPException(503, dict(code="balance_schema_mismatch", retryable=True)) from exc
+
+
 @router.get("/member-table")
-def member_table(request: Request, workspace_id: Optional[str] = Query(None, max_length=128)):
+def member_table(request: Request, workspace_id: Optional[str] = Query(None, max_length=128), receipts: int = 0):
     """관리 표 — 계정 한 줄에 등급·크레딧 그룹·프로젝트 참여·보고된 사실(설계: docs/MEMBER_TABLE_DESIGN.md).
     계정 상세(이메일·가입 상태·등급)가 나가므로 `/api/members` 가 상세를 주는 조건과 같게 연다 — grant_global 또는
     grant_project_role. read_all 만으로는 안 된다(감독 등급까지 넓어진다 — 코덱스 P1). 쓰기는 칸마다 기존 API."""
@@ -877,10 +1014,18 @@ def member_table(request: Request, workspace_id: Optional[str] = Query(None, max
     can = (lambda cap: True) if roles is None else (lambda cap: rbac.has_global_cap(roles, cap))
     if not (can("grant_global") or can("grant_project_role")):
         raise HTTPException(status_code=403, detail="권한이 없습니다")
-    out = repo_member_table.member_table((workspace_id or "").strip() or None, with_credit=can("create_project"))
+    workspace_id = (workspace_id or "").strip() or None
+    with_credit = can("create_project")
+    try:
+        out = repo_member_table.member_table(workspace_id, with_credit=with_credit, include_receipts=receipts == 1)
+    except BalanceSchemaError:
+        if receipts != 1 or not with_credit:
+            raise
+        out = repo_member_table.member_table(workspace_id, with_credit=with_credit)
+        out["receipts_unavailable"] = True
     out["caps"] = {
         "account": can("grant_global"),
-        "credit": can("create_project"),
+        "credit": with_credit,
         "project_roles": can("grant_project_role"),
         "planning": can("system") or can("create_project") or can("grant_project_role"),
     }
@@ -906,7 +1051,7 @@ def credit_plan_my_models(request: Request, workspace_id: str = ""):
 
 
 @router.get("/credit-plan/{workspace_id}/settings")
-def credit_plan_settings(workspace_id: str, request: Request):
+def credit_plan_settings(workspace_id: str, request: Request, receipts: int = 0):
     """프로젝트 설정 창의 '크레딧 풀 · 그룹' 절 — 전역 PM 권한(create_project). 워크스페이스 단위 설정이라
     프로젝트 PM 권한으로는 부족하다(코덱스 P1: 다른 프로젝트와 공유하는 풀을 바꾸거나 자신을 재배정할 수 있음)."""
     if _proxy.proxying():
@@ -914,7 +1059,48 @@ def credit_plan_settings(workspace_id: str, request: Request):
     require_global_cap(request, "create_project")
     _require_known_workspace(workspace_id)
     _refresh_isolated_telemetry()
-    return repo_credit.get_settings(workspace_id)
+    with _balance_errors():
+        return repo_credit.get_settings(workspace_id, include_receipts=receipts == 1)
+
+
+@router.post("/credit-plan/{workspace_id}/receipts")
+def post_credit_receipt(workspace_id: str, request: Request,
+                        body: ReceiptChoice | ReceiptDismiss | ReceiptDelete = Body(discriminator="action")):
+    values = body.model_dump(exclude_unset=True)
+    if _proxy.proxying():
+        return _proxy.proxy_json("POST", f"/api/manage/credit-plan/{workspace_id}/receipts", body=values)
+    require_global_cap(request, "create_project")
+    _require_known_workspace(workspace_id)
+    with _balance_errors():
+        return _save_credit_entry(workspace_id, request, values, repo_credit.save_receipt)
+
+
+@router.post("/credit-plan/{workspace_id}/topups")
+def post_credit_topup(workspace_id: str, request: Request,
+                      body: TopupAdd | TopupUpdate | TopupDelete = Body(discriminator="action")):
+    values = body.model_dump(exclude_unset=True)
+    if _proxy.proxying():
+        return _proxy.proxy_json("POST", f"/api/manage/credit-plan/{workspace_id}/topups", body=values)
+    require_global_cap(request, "create_project")
+    _require_known_workspace(workspace_id)
+    return _save_credit_entry(workspace_id, request, values, repo_credit.save_topup)
+
+
+def _save_credit_entry(workspace_id, request, values, save):
+    try:
+        return save(workspace_id, values, actor_id(request))
+    except repo_credit.CreditPlanConflict as exc:
+        require_global_cap(request, "create_project")
+        _require_known_workspace(workspace_id)
+        raise HTTPException(
+            status_code=409, detail=repo_credit.settings_conflict_detail(workspace_id, exc.expected_revision)
+        ) from exc
+    except TopupConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.put("/credit-plan/{workspace_id}")
@@ -940,6 +1126,8 @@ def put_credit_plan(workspace_id: str, body: CreditPlanIn, request: Request):
             recurring_period=repo_credit.KEEP if body.recurring_period is None else body.recurring_period,
             recurring_anchor=body.recurring_anchor if "recurring_anchor" in body.model_fields_set else repo_credit.KEEP,
         )
+    except TopupConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except repo_credit.CreditPlanConflict as exc:
         require_global_cap(request, "create_project")
         _require_known_workspace(workspace_id)
@@ -976,8 +1164,8 @@ class ProjectFolderRevealIn(BaseModel):
     folder_path: str = Field(min_length=1, max_length=2000)
 
 
-@router.post("/project-folders/reveal")
-def reveal_project_folder(body: ProjectFolderRevealIn, request: Request):
+@contextlib.contextmanager
+def _local_reveal(request: Request, project_id: str):
     require_loopback_browser_request(request, "원본 위치는 본인 PC의 로컬 앱에서만 열 수 있습니다")
     if _proxy.is_shared_team_server():
         raise HTTPException(403, "공유 서버에서는 폴더를 열 수 없습니다. 본인 PC의 로컬 앱을 사용해 주세요")
@@ -987,19 +1175,25 @@ def reveal_project_folder(body: ProjectFolderRevealIn, request: Request):
     key_token = active_account.set_override(key)
     uid_token = active_account.set_uid_override(uid)
     try:
-        _require_project_read(request, body.project_id)
+        _require_project_read(request, project_id)
         try:
-            project_folders.open_project_folder(body.project_id, body.folder_path)
+            yield
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         except OSError as exc:
             raise HTTPException(500, "폴더를 열지 못했습니다. 드라이브 연결과 탐색기 실행 권한을 확인해 주세요") from exc
-        return {"ok": True}
     finally:
         active_account.reset_uid_override(uid_token)
         active_account.reset_override(key_token)
+
+
+@router.post("/project-folders/reveal")
+def reveal_project_folder(body: ProjectFolderRevealIn, request: Request):
+    with _local_reveal(request, body.project_id):
+        project_folders.open_project_folder(body.project_id, body.folder_path)
+    return {"ok": True}
 
 
 @router.get("/project-folders")
@@ -1032,9 +1226,9 @@ def project_folder_links(request: Request):
 
 
 @router.get("/project-folders/{pid}")
-def get_project_folder(pid: str, request: Request):
+def get_project_folder(pid: str, request: Request, tree: bool = True):
     _require_project_read(request, pid)
-    return project_folders.project_folder_state(pid)
+    return project_folders.project_folder_state(pid, tree=tree)
 
 
 @router.put("/project-folders/{pid}")
@@ -1214,16 +1408,21 @@ def list_tasks(
     request: Request,
     workspace_id: Optional[str] = None,
     include_archived: bool = False,
+    response: Response = None,
 ):
     _require_project_read(
         request, project_id, workspace_id, allow_historical=include_archived
     )
     _refresh_isolated_telemetry()
+    comment_viewer = _task_comment_viewer(request)
+    if comment_viewer and response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
     return _visible_tasks(
         request,
         repo_manage.list_tasks(
             project_id, include_archived=include_archived, workspace_id=workspace_id,
             **_task_activity_access(request),
+            **({"comment_viewer_uid": comment_viewer} if comment_viewer else {}),
         ),
     )
 
@@ -1265,6 +1464,7 @@ def list_tasks_batch(
         return {}
     _refresh_isolated_telemetry()
     activity_access = _task_activity_access(request)
+    comment_viewer = _task_comment_viewer(request)
     # 이 표식을 결과 조립보다 먼저 잡아야 이전 결과를 쓰기 완료 뒤의 새 표식으로 캐시하지 않는다.
     response_stamp = repo_manage_tasks._task_cache_stamp()
     can_read_unresolved = not AUTH_ENABLED or rbac.has_global_cap(
@@ -1281,6 +1481,7 @@ def list_tasks_batch(
         str(workspace_id or ""),
         can_read_unresolved,
         gzip_encoded,
+        comment_viewer,
         bool(activity_access["include_activity"]),
         repo_manage_tasks.task_activity_cache_key(
             activity_viewer=activity_access["activity_viewer"],
@@ -1298,7 +1499,8 @@ def list_tasks_batch(
             ),
         )
     result = repo_manage.list_tasks_batch(
-        allowed, include_archived=include_archived, workspace_id=workspace_id, **activity_access
+        allowed, include_archived=include_archived, workspace_id=workspace_id, **activity_access,
+        **({"comment_viewer_uid": comment_viewer} if comment_viewer else {}),
     )
     visible = {
         project_id: _visible_tasks(request, tasks) for project_id, tasks in result.items()
@@ -1373,7 +1575,7 @@ def patch_task(tid: str, body: TaskPatch, request: Request):
     fields = body.model_dump(exclude_unset=True)
     # 비교 기준은 바꿀 칸이 아니다 — 권한 판정(아래 칸 목록)에 섞이지 않게 먼저 뺀다
     expected = {"description": fields.pop("expected_description") or ""} if "expected_description" in fields else None
-    # 배정된 작업자는 자기 배분 작업을 '진행'(상태·설명·메모)할 수 있다. 그 외 관리 필드는 PM 권한.
+    # 배정된 작업자는 자기 배분 작업을 '진행'(상태·설명·메모)할 수 있다. 그 외 관리 필드는 관리 권한(전역 역할).
     actor = account_actor_uid(request) or actor_id(request)
     if fields and set(fields) <= {"status", "note", "description"} and repo_manage.is_assignee(tid, actor):
         _require_project_read(request, pid)
@@ -1470,7 +1672,7 @@ def link_generations(tid: str, body: TaskLinkIn, request: Request):
 
 @router.post("/tasks/{tid}/assignees/{uid}")
 def add_assignee(tid: str, uid: str, request: Request):
-    """작업에 담당(배정) 추가 — PM 이 대시보드에서 작업자를 배정(=컷 분배). manage 권한."""
+    """작업에 담당(배정) 추가 — 관리 권한이 있는 사람이 대시보드에서 작업자를 배정(=컷 분배). manage 권한."""
     _require_task_manage_current(tid, request)
     try:
         repo_manage.add_assignment(tid, uid, actor_id(request))
@@ -1505,7 +1707,7 @@ class BulkAssignIn(BaseModel):
 
 @router.patch("/tasks/assignees/bulk")
 def bulk_set_assignments(body: BulkAssignIn, request: Request):
-    """여러 작업의 담당(배정)을 한 번에 설정 — 전부 PM(manage) 권한."""
+    """여러 작업의 담당(배정)을 한 번에 설정 — 전부 관리(manage) 권한."""
     if body.mode not in ("replace", "add", "remove"):
         raise HTTPException(status_code=400, detail="mode 는 replace, add 또는 remove")
     # 상한 초과는 무음 절단([:500]) 대신 명시 거절 — 잘린 뒤쪽 작업의 배정이 조용히
@@ -1639,20 +1841,76 @@ class _BoundBook2:
         return self.book.older_names(self.ident, self.token)
 
 
+def _legacy_export_permissions(pid):
+    # 옛 서버도 /me와 프로젝트 역할은 알고 있다. 로컬 AUTH off를 관리 권한으로 쓰지 않는다.
+    from urllib.parse import quote
+    account = _proxy.proxy_json("GET", "/api/auth/me")
+    roles = account.get("global_roles") or account.get("global_role")
+    if _can_manage_project(roles, []):
+        return {"manage": True, "final": True, "edit": False}
+    uid = account.get("creator_uid") or "acct:" + norm_email(account.get("email"))
+    members = _proxy.proxy_json("GET", f"/api/projects/{quote(pid, safe='')}/members")
+    # 옛 서버는 PM 의 저장을 받아 준다 — 최종 파일 저장만 종전대로 두고 관리 저장은 새 규칙대로 막는다.
+    final = isinstance(members, list) and any(
+        m.get("uid") == uid and rbac.has_any_project_role(m.get("roles"), rbac.PROJECT_MANAGER) for m in members
+    )
+    return {"manage": False, "final": final, "edit": False}
+
+
+def export_permissions(request, pid):
+    if _proxy.is_worker_hub() and not _proxy.proxying():
+        raise HTTPException(401, "공유 서버 로그인이 필요합니다")
+    if _proxy.proxying():
+        response = _proxy.proxy_json("GET", "/api/manage/save-finals/targets",
+                                     params={"project_id": pid, "kind": "final", "permissions_only": True})
+        if not isinstance(response, dict):
+            raise HTTPException(502, "공유 서버의 저장 권한을 확인할 수 없습니다")
+        if "permissions" in response:
+            perms = response["permissions"]
+            keys = ("manage", "final", "edit")
+            if not isinstance(perms, dict) or any(key in perms and not isinstance(perms[key], bool) for key in keys):
+                raise HTTPException(502, "공유 서버의 저장 권한을 확인할 수 없습니다")
+            return {key: perms.get(key) is True for key in keys}
+        targets = response.get("targets")
+        if not isinstance(targets, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("gen_id"), str) or not item["gen_id"] for item in targets
+        ):
+            raise HTTPException(502, "공유 서버의 저장 권한을 확인할 수 없습니다")
+        return _legacy_export_permissions(pid)
+    try:
+        _require_project_manage(request, pid)
+        manage = True
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        manage = False
+    roles = rbac.parse_project_roles(project_roles_of(request, pid)) if AUTH_ENABLED else []
+    edit = not AUTH_ENABLED or rbac.can_edit_finalize(account_global_roles(request), roles)
+    return {"manage": manage, "final": manage or edit or bool(roles), "edit": edit}
+
+
+def _require_export(perms, kind):
+    if kind in {"compare", "update", "all"} and perms["edit"]:
+        return
+    if not perms["final" if kind == "final" else "manage"]:
+        raise HTTPException(403, "이 프로젝트의 저장 권한이 없습니다")
+
+
 @router.get("/save-finals/targets")
-def save_finals_targets(project_id: str, request: Request, kind: str = "final"):
+def save_finals_targets(project_id: str, request: Request, kind: str = "final", permissions_only: bool = False):
     """위임 모드의 판정 권위 API — 로컬 허브가 프록시 미들웨어로 이 경로를 서버에 위임한다
-    (_LOCAL_EXACT 는 /save-finals 본체만이라 하위 경로는 자동 프록시). 서버 DB 기준 사실만."""
+    서버 DB 기준 사실만 반환한다."""
     _require_project_read(request, project_id)
     if kind not in final_export.KINDS:
         raise HTTPException(status_code=400, detail=f"알 수 없는 저장 종류: {kind}")
     # 응답의 kind 는 계약이다 — 이 값을 되돌려 주지 않는 구서버의 응답(최종 목록)을 로컬 허브가 공유 목록으로 오인하지 않게.
-    return {"kind": kind, "targets": _save_finals_targets_facts(project_id, kind)}
+    return {"kind": kind, "permissions": export_permissions(request, project_id),
+            "targets": [] if permissions_only else _save_finals_targets_facts(project_id, kind)}
 
 
 @router.get("/save-finals/content/{gen_id}")
 def save_finals_content(gen_id: str, request: Request):
-    """저장 대상 1건의 원본 바이트 스트리밍(위임 다운로드용) — manage 권한 재검증 후
+    """저장 대상 1건의 원본 바이트 스트리밍(위임 다운로드용) — 저장 권한과 종류 재검증 후
     '그 프로젝트의 저장 대상'인 생성물만. 서버 /media 파일 또는 원격(CDN) URL 만 중계하고
     임의 절대경로는 다루지 않는다(파일시스템 노출 금지)."""
     from fastapi.responses import FileResponse, StreamingResponse
@@ -1660,10 +1918,11 @@ def save_finals_content(gen_id: str, request: Request):
     gen = repo.get_generation(gen_id)
     if not gen or not gen.get("project_id"):
         raise HTTPException(status_code=404, detail="없는 생성물(또는 프로젝트 미배정)")
-    _require_project_manage(request, gen["project_id"])
+    permissions = export_permissions(request, gen["project_id"])
+    _require_export(permissions, "final")
     # 단건 판정 — 종전엔 content 요청마다 프로젝트 전수 판정(finals_to_export)을 다시
     # 계산했다(위임 저장 N건 × 전수 판정). 같은 정책 함수의 단건 경로로 대체(성능-08).
-    fin = final_export.final_to_export(gen["project_id"], gen_id)
+    fin = final_export.final_to_export(gen["project_id"], gen_id, kind=None if permissions["manage"] else "final")
     if not fin:
         raise HTTPException(status_code=404, detail="저장 대상이 아닙니다")
     file_path = _export_source(fin.get("file_path"), fin.get("source_url")) or ""
@@ -1734,23 +1993,27 @@ def _save_finals_facts(project_id: str, kind: str = "final") -> tuple[list[dict]
     return _save_finals_targets_facts(project_id, kind), False
 
 
+def _shared_path(folder: Path) -> bool:
+    return any(part.casefold() == project_folders.SHARED_SUBFOLDER.casefold() for part in folder.parts)
+
+
 def _save_finals_scan(project_id: str, render: Path) -> dict:
-    """프로그램이 원하는 집합(최종+공유)과 이 PC 에서 보이는 렌더 폴더를 견준다 — **읽기만** 한다(비교·미러 공용).
+    """프로그램이 원하는 집합(최종)과 이 PC 에서 보이는 렌더 폴더를 견준다 — **읽기만** 한다(비교·미러 공용).
     · to_add  프로그램에는 있는데 폴더에 없다
-    · extra   폴더에만 남은 **우리 파일** — 이름이 저장본 꼴(번호 이름 `…_<share|fin>_<번호>` 또는 옛 이름 `<컷>_<gen 앞 12자>`)이고, 각인이 우리 것(hub 표식)이며
+    · extra   폴더에만 남은 **우리 파일** — 이름이 저장본 꼴(번호 이름 `…_fin_<번호>` 또는 옛 이름 `<컷>_<gen 앞 12자>`)이고, 각인이 우리 것(hub 표식)이며
               옛 이름이면 각인의 gen_id 가 그 이름과 맞고,
               **이 PC 의 대장이 그 생성물을 이 프로젝트로 바로 그 경로에 저장했다고 기억한다**(다른 PC 가 저장한 파일은 그 PC 에서 정리한다)
     · unknown 그 밖의 파일(사람이 넣은 것·각인 없는 것) — 세기만 하고 절대 건드리지 않는다
     훑는 범위는 대상 목적지의 폴더와 이 PC 대장에 남은 옛 저장 자리뿐이다(렌더 루트 전체를 재귀로 훑지 않는다 —
     격리 폴더 `_mvhub_removed`·잠금 폴더 `_mvhub_sync` 는 그래서 절대 잡히지 않는다).
-    공유 쪽 조회가 실패하면 전체를 실패시킨다 — 반쪽 집합으로 '남은 것'을 잘못 세면 미러가 멀쩡한 파일을 치운다."""
+    공유 폴더는 옛 저장 대장에 남아 있어도 열거하지 않는다."""
     root = render.resolve()  # safe_dest 가 돌려주는 경로와 같은 꼴(매핑 드라이브는 UNC 로 풀린다)
     facts, server_outdated = _save_finals_facts(project_id)
     if server_outdated:
         raise HTTPException(status_code=400, detail="공유 서버 업데이트가 필요합니다(완료본 저장 API 없음)")
-    shared_facts, shared_outdated = _save_finals_facts(project_id, "shared")
-    facts = [*facts, *shared_facts]
     ledger = repo_manage.export_dest_paths([t["gen_id"] for t in facts])
+    # 같은 파일을 가리키더라도 프로젝트가 바뀌었으면 대장의 소속을 맞춘다.
+    attributed = repo_manage.export_records(list(ledger), project_id=project_id)
     to_add: list[dict] = []
     blocked: list[dict] = []
     wanted: set[Path] = set()
@@ -1764,6 +2027,12 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
     books = export_names.Books(root)  # 번호 이름 장부(NAS) — 비교 한 번 동안 폴더별로 한 번만 읽는다
     for t in facts:
         kind = t.get("kind") or "final"
+        if _shared_path(Path(t.get("folder_path") or "")):
+            blocked_ids.add(t["gen_id"])
+            blocked.append({"gen_id": t["gen_id"], "kind": kind, "folder_path": t["folder_path"],
+                            "media_type": t.get("media_type"), "filename": t.get("filename") or "",
+                            "reason": "shared 폴더 안의 최종 파일은 비교에서 제외합니다"})
+            continue
         try:
             dest_state, dest, legacy, numbered, others = _locate_export(
                 render, kind, t.get("folder_path") or "", t.get("filename") or "", t["gen_id"], ledger, books, _ident_of(project_id, t)
@@ -1782,9 +2051,9 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
             continue
         wanted.add(dest or numbered or legacy)
         recorded = ledger.get(t["gen_id"])
-        if dest_state == "saved" and (not recorded or Path(recorded) != dest):
+        if dest_state == "saved" and (t["gen_id"] not in attributed or not recorded or Path(recorded) != dest):
             found.append((t["gen_id"], str(dest)))  # 폴더에는 있는데 대장에 없다(다른 PC 가 저장)
-        elif dest_state == "missing" and recorded:
+        elif dest_state == "missing" and recorded and not _shared_path(Path(recorded).parent):
             lost.append(t["gen_id"])  # 대장에는 있는데 폴더에 없다(손으로 지웠거나 옮겨짐)
         if dest_state == "missing":
             to_add.append(item)
@@ -1795,7 +2064,7 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
             same += 1
     # 저장 대장을 실제 폴더에 맞춘다 — 탭을 열 때의 빠른 표시(대장만 봄)가 비교 한 번으로 정확해진다.
     for gen_id, dest_path in found:
-        repo_manage.record_export(gen_id, dest_path, project_id)
+        repo_manage.record_export(gen_id, dest_path, project_id, observed=True)
     repo_manage.forget_exports(lost, project_id)  # 경로는 옛 저장 자리로 남는다 — 컷 폴더가 바뀐 것이면 파일이 거기 그대로 있다
     # 이 PC 가 **이 프로젝트를 위해 바로 그 자리에 저장했다고 적어 둔** 파일만 '우리 파일(extra)'이 될 수 있다 — 각인에는 프로젝트가 없어서,
     # 각인·이름만 보면 같은 폴더에 있는 다른 프로젝트의 파일까지 옮긴다(2026-09-21 실측 A6). 증거 = (gen_id, 정확한 경로):
@@ -1816,7 +2085,8 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
     unknown = 0
     listed: dict[Path, set[str]] = {}  # 실제로 열거에 성공한 폴더 → 그 안의 이름(소문자)
     for folder in sorted(folders):
-        if not folder.is_dir() or not folder.is_relative_to(root):
+        if (not folder.is_relative_to(root) or _shared_path(folder.relative_to(root))
+                or not folder.is_dir() or folder.resolve() != folder):
             continue
         names = listed.setdefault(folder, set())
         for child in folder.iterdir():
@@ -1827,15 +2097,17 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
             # gen 이 없다) · 옛 이름 `<컷>_<gen 12자>`. 다빈치 파일(`…_davinci_…`)·작업물(`…_work_…`)은 저장본이 아니다 — 여기서
             # '우리 파일'이 될 수 없다(대장에도 없다). 꼴 판정은 export_names.saved_shape 한 곳(v2 로 읽히면 그 종류가 정한다).
             parsed = export_names.parse_numbered(child.name)
-            cut_rel = (folder.parent if folder.name == project_folders.SHARED_SUBFOLDER else folder).relative_to(root).as_posix()
-            numbered = export_names.saved_shape(child.name, cut_rel)
+            cut_rel = folder.relative_to(root).as_posix()
+            token = export_names.parse_v2(child.name, cut_rel)
+            numbered = export_names.saved_shape(child.name, cut_rel) and (
+                token[0] == "fin" if token else parsed is not None and parsed[1] == "fin")
             prefix = child.stem.rsplit("_", 1)[-1] if parsed is None and "_" in child.stem else ""
             # 각인은 이 PC 의 대장이 그 자리를 기억하는 파일만 읽는다 — 대장에 없는 파일은 어차피 '우리 파일'이 될 수 없다.
             stamp = file_stamp.read_stamp(child) if (numbered or len(prefix) == 12) and child in ours else {}
             stamped = file_stamp.gen_id_of(stamp)
             named = numbered or bool(stamped and stamped[:12] == prefix)
             if not sharing and stamped and named and stamp.get(file_stamp.KEY_HUB) == file_stamp.HUB_TAG and stamped not in blocked_ids and stamped in ours.get(child, ()):
-                extra.append({"gen_id": stamped, "kind": "shared" if folder.name == project_folders.SHARED_SUBFOLDER else "final",
+                extra.append({"gen_id": stamped, "kind": "final",
                               "folder_path": folder.relative_to(root).as_posix(), "filename": child.name, "_path": child})
             else:
                 unknown += 1
@@ -1844,7 +2116,7 @@ def _save_finals_scan(project_id: str, render: Path) -> dict:
     repo_manage.drop_old_exports([raw for raw, old in old_places if old.parent in listed and old.name.casefold() not in listed[old.parent]])
     # 이름은 넣지 않는다 — 이 사용자에게 안 보이는 프로젝트일 수 있다(코덱스 P2). 어느 프로젝트인지는 관리자가 렌더 폴더 설정에서 본다.
     cleanup_blocked = f"같은 렌더 폴더를 쓰는 다른 프로젝트가 {len(sharing)}개 있어 폴더에 남은 파일은 정리하지 않습니다(어느 파일이 어느 프로젝트의 것인지 가릴 수 없습니다)" if sharing else None
-    return {"shared_supported": not shared_outdated, "to_add": to_add, "extra": extra, "blocked": blocked, "same": same, "unknown": unknown,
+    return {"shared_supported": True, "final_only": True, "to_add": to_add, "extra": extra, "blocked": blocked, "same": same, "unknown": unknown,
             "cleanup_blocked": cleanup_blocked, "_root": root}
 
 
@@ -1864,8 +2136,8 @@ def _public_scan(scan: dict) -> dict:
 @router.get("/save-finals/compare")
 def save_finals_compare(project_id: str, request: Request):
     """비교 — 읽기만 한다(설계: docs/EXPORT_SYNC_DESIGN.md). 로컬 전용(_LOCAL_EXACT) — 디스크는 이 PC 의 것.
-    파일 이름·상태가 나가므로 프로젝트 관리 권한."""
-    _require_project_manage(request, project_id)
+    최종 비교는 편집 저장 또는 관리 권한."""
+    _require_export(export_permissions(request, project_id), "compare")
     return _public_scan(_save_finals_scan(project_id, _render_for_sync(project_id)))
 
 
@@ -1922,6 +2194,8 @@ def _mirror_move(scan: dict, confirm: list[dict], allow_many: bool) -> dict:
     now = time.time()
     chosen, recent = [], 0
     for e in scan["extra"]:
+        if e.get("kind", "final") != "final" or _shared_path(Path(e["folder_path"])):
+            continue
         if (e["folder_path"], e["filename"]) not in confirmed:
             continue
         if now - e["_path"].stat().st_mtime < _MIRROR_MIN_AGE_SEC:
@@ -1967,34 +2241,24 @@ def _mirror_move(scan: dict, confirm: list[dict], allow_many: bool) -> dict:
 
 @router.post("/save-finals/mirror")
 async def save_finals_mirror(project_id: str, body: MirrorIn, request: Request):
-    """미러 — ①없는 것 저장(최종 먼저) ②폴더에만 남은 우리 파일을 격리 폴더로 옮긴다. 로컬 전용(_LOCAL_EXACT).
+    """미러 — ①없는 최종만 저장 ②폴더에만 남은 우리 파일을 격리 폴더로 옮긴다. 로컬 전용(_LOCAL_EXACT).
     낡은 비교로 실행하지 않는다: 저장이 끝난 뒤 **다시 훑고**, 그 결과와 사용자가 확인한 목록의 교집합만 옮긴다."""
-    _require_project_manage(request, project_id)
-    render = await asyncio.to_thread(_render_for_sync, project_id)
     async with _save_finals_lock(project_id):
+        access = await asyncio.to_thread(_export_access, request, project_id, "mirror")
+        render = await asyncio.to_thread(_render_for_sync, project_id)
         # render.resolve() 는 NAS 왕복 — 인자로 두면 이벤트 루프에서 먼저 돈다(L2-3)
         lock, token = await to_thread_non_abandon(lambda: _nas_lock_acquire(render.resolve(), project_id))
         try:
-            first = await to_thread_non_abandon(_save_finals_scan, project_id, render)  # 공유를 못 읽으면 여기서 실패 — 아무것도 안 건드린다
-            if not first["shared_supported"]:
-                raise HTTPException(status_code=400, detail="공유 서버 업데이트가 필요합니다 — 공유 목록을 모르는 채로는 폴더를 정리하지 않습니다")
+            first = await to_thread_non_abandon(_save_finals_scan, project_id, render)
             # 정리가 남는 것보다 많으면 **저장하기 전에** 되묻는다(저장 뒤에 물으면 결과가 반쪽이 된다).
             confirmed = {(str(c.get("folder_path") or ""), str(c.get("filename") or "")) for c in body.confirm}
             asked = sum((e["folder_path"], e["filename"]) in confirmed for e in first["extra"])
             if asked > 5 and asked > first["same"] + len(first["to_add"]) and not body.allow_many:
                 raise HTTPException(status_code=409, detail=f"정리할 파일({asked}개)이 남는 파일({first['same'] + len(first['to_add'])}개)보다 많습니다. 비교 결과를 다시 확인한 뒤 진행하세요")
-            saved = {"saved": 0, "skipped": 0, "errors": []}
-            run = _progress_start(project_id, "mirror")
+            run = _progress_start(project_id, "mirror", access)
             try:
-                books = export_names.Books(render)
-                for kind in final_export.KINDS:
-                    if _cancelled(run):
-                        break
-                    part = await _save_finals_locked(project_id, request, render, None, kind, run, books)
-                    saved["saved"] += part["saved"]
-                    saved["skipped"] += part["skipped"]
-                    saved["errors"] += part["errors"]
-                    _progress_tally(run, saved)
+                saved = await _save_finals_locked(project_id, request, render, None, "final", run)
+                _progress_tally(run, saved)
             finally:
                 _progress_end(run)
             if _cancelled(run):
@@ -2023,21 +2287,73 @@ class SaveFinalsCancelIn(BaseModel):
     run: int  # 진행률 조회가 준 실행 세대 — 끝난 저장에 늦게 도착한 취소가 다음 저장을 죽이지 않게(코덱스 P1)
 
 
+def _worker_export_session():
+    with active_account.transition_lock:
+        identity = (active_account.account_key(), _proxy._connection_pair())
+        return {"epoch": active_account.account_epoch(), "identity": hashlib.sha256(repr(identity).encode()).digest()}
+
+
+_EDIT_EXPORT_SECRET = os.urandom(32)
+
+
+def _edit_export_session(request: Request, project_id: str, worker_session: dict, targets: str) -> str:
+    # 성공한 키와 생성물 ID만 본문에 넣고 계정·연결은 서명에만 쓴다.
+    account = (getattr(request.state, "account", None) or {}).get("email")
+    identity = (project_id, account, worker_session, targets)
+    return hmac.digest(_EDIT_EXPORT_SECRET, repr(identity).encode(), "sha256").hex() + "." + targets
+
+
+def _export_access(request, pid, kind, edit_session=None):
+    def session_or_none():
+        # 편집 직후에는 직접 모드도 파일 확정 직전까지 계정 전환을 검사한다.
+        return _worker_export_session() if edit_session is not None or (not AUTH_ENABLED and _proxy.proxying()) else None
+
+    session = session_or_none()
+    permissions = export_permissions(request, pid)
+    _require_export(permissions, kind)
+    edit_ids = None
+    if edit_session is not None:
+        targets = edit_session.partition(".")[2]
+        expected = _edit_export_session(request, pid, session, targets)
+        if not hmac.compare_digest(edit_session.encode(), expected.encode()):
+            raise HTTPException(409, "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요")
+        edit_ids = json.loads(targets)
+    if session != session_or_none():
+        raise HTTPException(403, "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요")
+    return {"session": session, "permissions": permissions, "edit_ids": edit_ids} if session else None
+
+
+async def _progress_permissions(request, pid):
+    run = _SAVE_PROGRESS.get(pid)
+    if not AUTH_ENABLED and run and run.get("_access"):
+        permissions = run["_access"]["permissions"]
+        if run["_access"]["session"] != await asyncio.to_thread(_worker_export_session):
+            raise HTTPException(403, "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요")
+    else:
+        permissions = await asyncio.to_thread(export_permissions, request, pid)
+    if run is not _SAVE_PROGRESS.get(pid):
+        raise HTTPException(409, "저장 작업이 바뀌었습니다")
+    return permissions
+
+
 @router.get("/save-finals/progress")
 async def save_finals_progress(project_id: str, request: Request):
     """지금 이 프로젝트의 저장이 어디까지 갔나 — 로컬 전용(저장이 이 PC 에서 돈다).
     저장은 프로젝트당 한 번만 돌아서(`_save_finals_lock`) 작업 id 없이 기록 하나면 된다.
     ★async 로 둔다 — 동기 라우트는 워커 스레드에서 돌아 카운터 갱신과 겹쳐 읽을 수 있다(코덱스)."""
-    _require_project_manage(request, project_id)
-    return {"progress": _progress_view(project_id)}
+    permissions = await _progress_permissions(request, project_id)
+    progress = _progress_view(project_id)
+    _require_export(permissions, progress["kind"] if progress else "final")
+    return {"progress": progress}
 
 
 @router.post("/save-finals/cancel")
 async def save_finals_cancel(project_id: str, body: SaveFinalsCancelIn, request: Request):
     """지금 도는 저장을 멈춘다 — 받던 파일 하나는 끝내고 그다음을 시작하지 않는다.
     이미 저장된 것은 그대로 둔다(저장은 더하기만 한다 — 다시 누르면 이어서 한다)."""
-    _require_project_manage(request, project_id)
+    permissions = await _progress_permissions(request, project_id)
     run = _SAVE_PROGRESS.get(project_id)
+    _require_export(permissions, run["kind"] if run else "final")
     if run is None or run["run"] != body.run or not run["running"]:
         return {"ok": False, "reason": "이미 끝났거나 다른 저장입니다"}
     run["cancelled"] = True
@@ -2045,20 +2361,106 @@ async def save_finals_cancel(project_id: str, body: SaveFinalsCancelIn, request:
     return {"ok": True}
 
 
+class SaveFinalsRevealIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    project_id: str = Field(min_length=1, max_length=200)
+    gen_id: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/save-finals/reveal")
+def reveal_saved_final(body: SaveFinalsRevealIn, request: Request):
+    with _local_reveal(request, body.project_id):
+        _require_export(export_permissions(request, body.project_id), "final")
+        ids = [body.gen_id]
+        record = repo_manage.export_records(ids, project_id=body.project_id).get(body.gen_id)
+        if record is None:
+            legacy = repo_manage.export_records(ids, project_id=body.project_id, allow_unattributed=True).get(body.gen_id)
+            if legacy and any(
+                item["gen_id"] == body.gen_id
+                for kind in ("final", "shared") for item in _save_finals_facts(body.project_id, kind)[0]
+            ):
+                record = legacy
+        if record is None:
+            raise HTTPException(404, "저장 기록을 찾을 수 없습니다")
+        root = project_folders.render_root_state(body.project_id).get("render_path")
+        if not root:
+            raise HTTPException(404, "저장했던 폴더가 없습니다")
+        render = Path(root)
+        dest = Path(record[0])
+        if not dest.is_relative_to(render) or dest == render or ".." in dest.parts:
+            raise HTTPException(400, "연결된 Render 폴더 밖의 위치는 열 수 없습니다")
+        target = safe_join(render, dest.relative_to(render))
+        if target is None or target == render:
+            raise HTTPException(400, "연결된 Render 폴더 밖의 위치는 열 수 없습니다")
+        if not target.parent.is_dir():
+            raise HTTPException(404, "저장했던 폴더가 없습니다")
+        try:
+            project_folders.reveal_in_explorer(target if target.is_file() else target.parent)
+        except FileNotFoundError as exc:
+            raise OSError("탐색기를 실행할 수 없습니다") from exc
+    return {"ok": True}
+
+
+def _export_presence(render: Optional[Path], paths: list[Path]) -> dict[Path, bool]:
+    if render is None:
+        return {}
+    folders: dict[Path, list[Path]] = {}
+    for path in paths:
+        if path.is_relative_to(render) and ".." not in path.parts and path != render:
+            folders.setdefault(path.parent, []).append(path)
+    presence = {}
+    for folder, files in folders.items():
+        root_was_online = False
+        for retry in (False, True):
+            try:
+                if not folder.resolve().is_relative_to(render):
+                    break
+                with os.scandir(folder) as entries:
+                    names = {entry.name.casefold() for entry in entries if entry.is_file(follow_symlinks=False)}
+            except FileNotFoundError:
+                # NAS 연결이 끊기면 하위 폴더도 없는 것처럼 보인다.
+                try:
+                    root_online = render.is_dir()
+                except OSError:
+                    root_online = False
+                if not retry:
+                    root_was_online = root_online
+                    continue
+                if root_was_online and root_online:
+                    presence.update(dict.fromkeys(files, False))
+            except OSError:
+                pass
+            else:
+                for path in files:
+                    found = path.name.casefold() in names
+                    if found or not retry:
+                        presence[path] = found
+            break
+    return presence
+
+
 @router.get("/save-finals")
 def save_finals_status(project_id: str, request: Request):
     """저장 대상(최종·공유) 미리보기 + 저장 이력(대장). 읽기 전용 — 다운로드/복사 없음.
-    ★`saved` 는 **이 PC 의 저장 대장(DB)** 만 보고 정한다 — 대상마다 NAS 를 확인하면(공유본은 수백 건) 탭을 열 때마다 느리다.
-    디스크에 가는 것은 렌더 폴더 경로 해석 1회와 저장 이력 최근 20건의 파일 확인뿐이다(목적지는 ledger_dest 로 글자만 결합).
-    대장은 저장할 때 적히고, **비교**가 실제 폴더와 맞춘다(있는데 안 적힌 것은 적고, 적혔는데 없는 것은 지운다).
-    그래서 다른 PC 가 저장한 파일·손으로 지운 파일은 비교를 한 번 하기 전까지 여기에 반영되지 않는다. 저장 자체는 언제나 실제 폴더를 확인한다."""
+    saved는 이 PC 대장의 저장 기록, missing은 폴더 목록에서 확인한 누락이다. 비교만 대장을 보정한다."""
     _require_project_read(request, project_id)
-    state = project_folders.render_root_state(project_id)
+    try:
+        state = project_folders.render_root_state(project_id)
+    except OSError:
+        state = {"render_path": "", "error": "렌더 폴더에 접근할 수 없습니다"}
     render_path = state.get("render_path") or ""
-    render = Path(render_path).resolve() if render_path else None  # 해석은 여기서 한 번만 — 대상마다 하면 NAS 왕복이 수백 번이다
-    facts, server_outdated = _save_finals_facts(project_id)
-    shared_supported, shared_error = True, None
-    if not server_outdated:
+    render = Path(render_path) if render_path else None  # render_root_state가 이미 해석한 경로
+    facts, server_outdated, login_required = [], False, False
+    try:
+        facts, server_outdated = _save_finals_facts(project_id)
+        permissions = export_permissions(request, project_id) if not server_outdated else None
+    except HTTPException as exc:
+        if exc.status_code != 401 or AUTH_ENABLED:
+            raise
+        login_required = True
+        permissions = None
+    shared_supported, shared_error = not (server_outdated or login_required), None
+    if not server_outdated and not login_required:
         # 공유 쪽 조회가 실패해도 최종 저장 화면은 그대로 떠야 한다(새 기능의 장애가 기존 기능을 막지 않게 — 코덱스 P1).
         try:
             shared_facts, shared_outdated = _save_finals_facts(project_id, "shared")
@@ -2066,7 +2468,25 @@ def save_finals_status(project_id: str, request: Request):
             facts = [*facts, *shared_facts]
         except HTTPException as e:
             shared_supported, shared_error = False, str(e.detail)
-    ledger = repo_manage.export_records([t["gen_id"] for t in facts])
+            login_required = e.status_code == 401
+    from ..services import share_commands
+    try:
+        edit_supported = not (login_required or server_outdated) and (
+            not _proxy.proxying() or share_commands.supported(_proxy, edit=True))
+        edit_error = None
+    except HTTPException as exc:
+        login_required = exc.status_code == 401
+        edit_supported, edit_error = False, "공유 서버 연결을 확인해 주세요"
+    if login_required:
+        permissions = {"manage": False, "final": False, "edit": False}
+        edit_error = "공유 서버 로그인이 필요합니다"
+    target_ids = {t["gen_id"] for t in facts}
+    ledger = repo_manage.export_records(target_ids, project_id=project_id, allow_unattributed=True)
+    past = []
+    if shared_supported and not login_required:
+        past = [e for e in repo_manage.list_exports(project_id, limit=-1) if e["gen_id"] not in target_ids]
+    history = past[:20]
+    check = [Path(e["dest_path"]) for e in history]
     targets: list[dict] = []
     for t in facts:
         reason = t.get("reason")
@@ -2075,7 +2495,11 @@ def save_finals_status(project_id: str, request: Request):
         # 저장 불가 사유를 미리 알려 헛클릭 방지(POST 와 같은 판정 순서).
         if not reason:
             if render is None:
-                reason = "렌더 폴더 미연결"
+                if state.get("error") and t["gen_id"] in ledger:
+                    recorded, saved_at = ledger[t["gen_id"]]
+                    saved, shown = True, Path(recorded).name
+                else:
+                    reason = "렌더 폴더 미연결"
             else:
                 dest = project_folders.ledger_dest(
                     render, project_folders.export_folder(t.get("folder_path") or "", t.get("kind")), filename
@@ -2095,10 +2519,13 @@ def save_finals_status(project_id: str, request: Request):
                         and numbered[0].casefold() == export_names.name_base(t.get("folder_path") or "").casefold()
                     ) or (newer is not None and newer[0] == token))  # v2 이름(§7)도 이 컷·종류의 것이면 저장된 것
                     saved_at = recorded_at if saved else None
-                    shown = kept.name if saved and kept is not None else ""
+                    if saved and kept is not None:
+                        shown = kept.name
+                        check.append(kept)
         targets.append(
             {
                 "gen_id": t["gen_id"],
+                "job_id": t.get("job_id"),
                 "kind": t.get("kind") or "final",
                 "folder_path": t.get("folder_path"),
                 "media_type": t.get("media_type"),  # 이름이 아직 없는 대상의 종류(영상·이미지) 표시용
@@ -2108,18 +2535,27 @@ def save_finals_status(project_id: str, request: Request):
                 "reason": reason,  # None=저장 가능, 값 있으면 저장 불가 사유
             }
         )
-    history = [
-        {**e, "exists": Path(e["dest_path"]).exists()}
-        for e in repo_manage.list_exports(project_id)
-    ]
+    presence = _export_presence(render, check)
+    for t in targets:
+        exists = presence.get(Path(ledger[t["gen_id"]][0])) if t["saved"] else None
+        if t["saved"]:
+            t["exists"] = exists
+        t["missing"] = exists is False
+    for entry in history:
+        entry["exists"] = presence.get(Path(entry["dest_path"]))
     return {
+        "edit_supported": edit_supported,
+        "edit_error": edit_error,
         "render_path": render_path,
         "error": state.get("error"),
         "server_outdated": server_outdated,
+        "login_required": login_required,
+        "permissions": permissions,
         "shared_supported": shared_supported,
         "shared_error": shared_error,  # 구서버가 아닌 이유로 공유 목록을 못 읽었을 때의 사유
         "targets": targets,
         "history": history,
+        "history_remaining": len(past) - len(history),
     }
 
 
@@ -2318,7 +2754,7 @@ async def _place_export(
     if state == "conflict":
         return "error", _DEST_CONFLICT
     if state == "saved":  # 멱등 — 이미 저장됨(사용자가 지웠으면 다시 저장한다 — 자기치유)
-        await to_thread_non_abandon(repo_manage.record_export, gen_id, str(path), project_id)
+        await to_thread_non_abandon(repo_manage.record_export, gen_id, str(path), project_id, observed=True)
         if ident is not None:
             await to_thread_non_abandon(_link_export_keys, books, folder_path, ident)
         await to_thread_non_abandon(_heal_done_mark, books, kind, folder_path, gen_id, ident, path)
@@ -2360,12 +2796,18 @@ async def _place_export(
             if again == "saved":
                 dest = path
             elif again == "missing":
+                if run and run.get("_access") and run["_access"]["session"] != await asyncio.to_thread(_worker_export_session):
+                    run["cancelled"] = True
+                    return "error", "계정이나 공유 서버가 바뀌었습니다. 다시 확인해 주세요"
                 again = await to_thread_non_abandon(_commit_export, tmp, dest, gen_id, ledger, book)
         finally:
             await to_thread_non_abandon(_unlink_quiet, tmp)
         if again == "conflict":
             return "error", _DEST_CONFLICT
-    await to_thread_non_abandon(repo_manage.record_export, gen_id, str(dest), project_id)
+    if again == "written":
+        await to_thread_non_abandon(repo_manage.record_export, gen_id, str(dest), project_id)
+    else:
+        await to_thread_non_abandon(repo_manage.record_export, gen_id, str(dest), project_id, observed=True)
     return ("saved" if again == "written" else "skipped"), None
 
 
@@ -2386,7 +2828,7 @@ _SAVE_RUN_SEQ = itertools.count(1)
 _SAVE_PROGRESS_KEEP_SEC = 600  # 끝난 기록을 남겨 두는 시간 — 창을 닫았다 열어도 마지막 결과를 보여 준다
 
 
-def _progress_start(project_id: str, kind: str) -> dict:
+def _progress_start(project_id: str, kind: str, access=None) -> dict:
     """★잠금을 잡은 **뒤에** 부른다 — 잠금을 기다리던 다음 요청이 먼저 기록을 덮으면
     앞 실행의 진행 수와 취소가 섞인다(코덱스 P1)."""
     now = time.time()
@@ -2399,6 +2841,8 @@ def _progress_start(project_id: str, kind: str) -> dict:
         "saved": 0, "skipped": 0, "failed": 0, "running": True, "cancelled": False,
         "started_at": now, "ended_at": None,
     }
+    if access:
+        run["_access"] = access
     _SAVE_PROGRESS[project_id] = run
     return run
 
@@ -2429,6 +2873,8 @@ def _progress_tally(run: Optional[dict], totals: dict) -> None:
 
 
 def _cancelled(run: Optional[dict]) -> bool:
+    if run and run.get("_access") and run["_access"]["session"]["epoch"] != active_account.account_epoch():
+        run["cancelled"] = True
     return bool(run and run["cancelled"])
 
 
@@ -2440,7 +2886,7 @@ def _progress_view(project_id: str) -> Optional[dict]:
     if not run["running"] and time.time() - (run["ended_at"] or 0) > _SAVE_PROGRESS_KEEP_SEC:
         _SAVE_PROGRESS.pop(project_id, None)
         return None
-    return dict(run)
+    return {k: v for k, v in run.items() if k != "_access"}
 
 
 _SAVE_FINALS_LOCKS: dict[str, tuple[asyncio.Lock, int]] = {}
@@ -2469,57 +2915,69 @@ async def _save_finals_lock(project_id: str):
 
 def _in_folder(path: Optional[str], folder_path: str) -> bool:
     """path 가 folder_path 자신이거나 그 아래인가(접두 규칙 — generations_query 의 폴더 필터와 동일 의미)."""
-    p = (path or "").strip().strip("/")
+    p = clean_folder_path(path) or ""
     return p == folder_path or p.startswith(folder_path + "/")
 
 
 def _only_in_folder(items: list[dict], folder_path: Optional[str]) -> list[dict]:
     """폴더 우클릭 '최종 경로로 저장'(2026-09-09) — 저장 대상(final_export 판정 그대로)을 그 폴더(하위 포함)로만 좁힌다.
     folder_path 가 없으면 종전대로 프로젝트 전체. 대상 판정·경로·멱등·잠금은 바뀌지 않는다."""
-    fp = (folder_path or "").strip().strip("/")
+    fp = clean_folder_path(folder_path)
+    if not fp and (folder_path or "").strip():
+        return []
     if not fp:
         return items
     return [it for it in items if _in_folder(it.get("folder_path"), fp)]
 
 
+class SaveFinalsSelection(BaseModel):
+    model_config = {"extra": "forbid"}
+    keys: list[str]
+    edit_session: Optional[str] = None
+
+
+def _export_selection(items: list[dict], folder_path: Optional[str], keys: Optional[set[str]],
+                      edit_ids: Optional[dict[str, str]] = None) -> list[dict]:
+    items = _only_in_folder(items, folder_path)
+    if keys is None:
+        return items
+    # 같은 키가 서로 다른 최종 두 건을 가리키면 손으로 고른 다른 최종까지 저장하지 않는다.
+    matches = {}
+    for item in items:
+        for key in {item["gen_id"], item.get("job_id")}:
+            if key and key in keys:
+                if key in matches:
+                    raise HTTPException(409, "저장할 생성물 번호가 겹칩니다")
+                matches[key] = item["gen_id"]
+    selected = {gid for key, gid in matches.items() if edit_ids is None or edit_ids.get(key) == gid}
+    return [item for item in items if item["gen_id"] in selected]
+
+
 @router.post("/save-finals")
 async def save_finals(
     project_id: str, request: Request, folder_path: Optional[str] = None,
-    kind: Literal["final", "shared", "all"] = "final",
+    kind: Literal["final", "shared", "all", "update"] = "final",
+    body: Optional[SaveFinalsSelection] = None,
 ):
     """완료 작업의 최종본만 렌더 폴더 경로 구조 그대로 물리 저장(멱등).
     로컬 전용(_proxy 로컬 목록) — render_root 는 이 PC 의 디스크(Z:\\…).
     위임 모드: 대상은 서버 targets(판정 권위), 바이트는 content 스트림으로 받아 이 PC 가 저장."""
-    _require_project_manage(request, project_id)
-    # 렌더 루트 판정(디스크·DB 접근)도 스레드로 — async 라우트 preflight 오프로드(R7 2-E).
-    state = await asyncio.to_thread(project_folders.render_root_state, project_id)
-    if state.get("error"):
-        raise HTTPException(status_code=400, detail=state["error"])
-    render_path = state.get("render_path")
-    if not render_path:
-        raise HTTPException(status_code=400, detail="렌더 폴더가 연결되지 않았습니다")
-    render = Path(render_path)
-
+    if body is not None and kind != "final":
+        raise HTTPException(400, "생성물 목록은 최종 저장에만 사용할 수 있습니다")
     async with _save_finals_lock(project_id):
-        run = _progress_start(project_id, kind)  # ★잠금을 잡은 뒤에 — 기다리던 다음 요청이 앞 실행의 기록을 덮지 않게
+        access = await asyncio.to_thread(_export_access, request, project_id, kind, body.edit_session if body else None)
+        edit_ids = access.pop("edit_ids") if access else None
+        # 렌더 루트 판정(디스크·DB 접근)도 스레드로 — async 라우트 preflight 오프로드(R7 2-E).
+        render = await asyncio.to_thread(_render_for_sync, project_id)
+
+        run = _progress_start(project_id, kind, access)  # ★잠금을 잡은 뒤에 — 기다리던 다음 요청이 앞 실행의 기록을 덮지 않게
         try:
-            kinds = final_export.KINDS if kind == "all" else (kind,)
-            total: dict = {"saved": 0, "skipped": 0, "errors": []}
-            books = export_names.Books(render)
-            for one in kinds:  # 최종 먼저 — 공유→최종이 된 컷의 최종본이 먼저 자리 잡는다
-                if _cancelled(run):
-                    break
-                try:
-                    part = await _save_finals_locked(project_id, request, render, folder_path, one, run, books)
-                except HTTPException as e:
-                    # all 에서 한 종류가 통째로 막혀도(예: 구서버라 공유 불가) 이미 저장한 쪽의 결과를 잃지 않는다(코덱스 P1).
-                    if kind != "all":
-                        raise
-                    part = {"saved": 0, "skipped": 0, "errors": [{"gen_id": f"({one})", "reason": str(e.detail)}]}
-                total["saved"] += part["saved"]
-                total["skipped"] += part["skipped"]
-                total["errors"] += part["errors"]
-                _progress_tally(run, total)
+            # all은 옛 완료 탭의 업데이트 요청이다. 공유 저장은 명시적인 shared로만 허용한다.
+            target_kind = "shared" if kind == "shared" else "final"
+            selection = {"keys": set(body.keys), "edit_ids": edit_ids} if body is not None else {}
+            total = await _save_finals_locked(project_id, request, render, folder_path, target_kind, run,
+                                              export_names.Books(render), **selection)
+            _progress_tally(run, total)
             return {**total, "cancelled": _cancelled(run)}
         finally:
             _progress_end(run)  # 요청이 끊겨도(탭 닫기) 기록이 '진행 중'으로 남지 않게
@@ -2528,12 +2986,19 @@ async def save_finals(
 async def _save_finals_locked(
     project_id: str, request: Request, render: Path, folder_path: Optional[str] = None, kind: str = "final",
     run: Optional[dict] = None, books: Optional[export_names.Books] = None,
+    *, keys: Optional[set[str]] = None, edit_ids: Optional[dict[str, str]] = None,
 ):
-    # 번호 이름 장부 — 저장 한 번(종류 둘) 동안 폴더별로 한 번만 읽는다. v2 장부는 종류와 무관한 한 벌이라 부르는 쪽이 넘겨 같이 쓴다.
+    # 번호 이름 장부는 저장 한 번 동안 폴더별로 한 번만 읽는다.
     books = books or export_names.Books(render)
+
+    def selected(items):
+        if run and run.get("kind") in {"mirror", "all", "update"}:
+            items = [item for item in items if not _shared_path(Path(item.get("folder_path") or ""))]
+        return _export_selection(items, folder_path, keys, edit_ids)
+
     if _proxy.proxying():
         facts, server_outdated = await to_thread_non_abandon(_save_finals_facts, project_id, kind)
-        facts = _only_in_folder(facts, folder_path)
+        facts = selected(facts)
         if server_outdated:
             raise HTTPException(
                 status_code=400,
@@ -2574,7 +3039,7 @@ async def _save_finals_locked(
         return {"saved": saved, "skipped": skipped, "errors": errors}
 
     finals = await to_thread_non_abandon(final_export.finals_to_export, project_id, kind)
-    finals = _only_in_folder(finals, folder_path)
+    finals = selected(finals)
     saved, skipped = 0, 0
     errors: list[dict[str, str]] = []
     ledger = await to_thread_non_abandon(repo_manage.export_dest_paths, [f["gen_id"] for f in finals])

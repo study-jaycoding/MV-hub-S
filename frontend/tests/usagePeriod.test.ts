@@ -3,7 +3,8 @@ import {
   fillUsageTrendBuckets,
   formatUsageTrendBucket,
   getUsagePeriodRange,
-  showUsageTrendLabel,
+  stepUsageAnchor,
+  usageDateKey,
 } from "../src/lib/usagePeriod";
 
 describe("usage period", () => {
@@ -52,15 +53,17 @@ describe("usage period", () => {
     expect(formatUsageTrendBucket("2026-08-07", "month")).toBe("7");
   });
 
-  it("keeps dense hour, day, and month axes readable", () => {
-    expect(Array.from({ length: 60 }, (_, index) => index).filter((index) => (
-      showUsageTrendLabel("hour", index, 60)
-    ))).toEqual([0, 7, 15, 22, 29, 36, 44, 51, 58]);
-    expect(Array.from({ length: 24 }, (_, index) => index).filter((index) => (
-      showUsageTrendLabel("day", index, 24)
-    ))).toEqual([0, 3, 6, 9, 12, 15, 18, 21]);
-    expect(Array.from({ length: 31 }, (_, index) => index).filter((index) => (
-      showUsageTrendLabel("month", index, 31)
-    ))).toEqual([0, 4, 8, 12, 16, 20, 24, 28]);
+  it("covers the 60 days ending on the selected date", () => {
+    const recent = getUsagePeriodRange("recent", friday);
+    expect(recent).toMatchObject({ bucket: "day", dateFrom: "2026-06-09", dateTo: "2026-08-07" });
+    expect(fillUsageTrendBuckets([], recent)).toHaveLength(60);
+  });
+
+  it("steps one unit without skipping a short month", () => {
+    const step = (unit: Parameters<typeof stepUsageAnchor>[0], anchor: Date, by: 1 | -1) => usageDateKey(stepUsageAnchor(unit, anchor, by));
+    expect(step("month", new Date(2026, 0, 31), 1)).toBe("2026-02-01");
+    expect(step("week", friday, -1)).toBe("2026-07-31");
+    expect(step("recent", friday, -1)).toBe("2026-06-08");
+    expect(stepUsageAnchor("hour", new Date(2026, 7, 7, 23), 1)).toEqual(new Date(2026, 7, 8, 0));
   });
 });

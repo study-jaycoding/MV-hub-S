@@ -141,7 +141,7 @@ describe("노트 상태·그리기·측정 회귀", () => {
     await show(); await click(tool("그리기")); await mouse(q(".agv"), "pointerdown");
     await mouse(window, "mouseup", { clientX: 440, clientY: 300 }); await tick();
     const line = q('[data-graph-note]'), before = line.style.opacity; vi.mocked(graphNotesApi.put).mockClear();
-    await click(q('[aria-label="지우개"]')); await mouse(q(".agv"), "pointerdown");
+    await click(tool("그리기")); await click(q('[aria-label="지우개"]')); await mouse(q(".agv"), "pointerdown");
     expect(line.style.opacity).toBe("0.2"); await key(document.body, "Escape");
     expect(line.style.opacity).toBe(before); await mouse(window, "mouseup", { clientX: 440, clientY: 300 }); await tick();
     expect(q('[data-graph-note]')).toBe(line); expect(graphNotesApi.put).not.toHaveBeenCalled();
@@ -423,11 +423,13 @@ describe("그래프 노트 화면", () => {
     await show(); await click(tool("그리기")); await click(q('[aria-label="굵게"]'));
     // 실제 크롬은 pointerdown 을 막으면 mousemove·mouseup 을 안 보낸다(12-04 실측) — 막는 것은 같은 누름의 mousedown
     expect((await mouse(q(".agv"), "pointerdown")).defaultPrevented).toBe(false);
+    expect(host.querySelector(".scene-draw-palette")).toBeNull(); expect(tool("그리기").getAttribute("aria-pressed")).toBe("true"); // 누르는 순간 옵션 줄만 숨는다
     expect((await mouse(q(".agv"), "mousedown")).defaultPrevented).toBe(true);
     await mouse(window, "mousemove", { clientX: 420, clientY: 290 }); await mouse(window, "mouseup", { clientX: 440, clientY: 300 });
     await mouse(window, "pointerup"); expect((await mouse(q(".agv"), "mousedown")).defaultPrevented).toBe(false);
     expect(q(".scene-stroke-svg path").getAttribute("stroke-width")).toBe("6"); expect(q(".scene-stroke-svg path").getAttribute("stroke")).toBe("#ffffff");
-    await click(q('[aria-label="지우개"]')); await mouse(q(".agv"), "pointerdown"); await mouse(window, "mouseup", { clientX: 440, clientY: 300 });
+    await click(tool("그리기")); await click(q('[aria-label="지우개"]')); expect(host.querySelector(".scene-draw-palette")).not.toBeNull();
+    await mouse(q(".agv"), "pointerdown"); expect(host.querySelector(".scene-draw-palette")).toBeNull(); await mouse(window, "mouseup", { clientX: 440, clientY: 300 });
     expect(host.querySelector(".scene-stroke-svg")).toBeNull();
   });
   it("펜 선 = 화면 10px 잡는 띠로 고름·캔버스 선 막대(굵게·잠금·삭제)·Delete 로 지움", async () => {

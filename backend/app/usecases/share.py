@@ -2,7 +2,7 @@
 import json
 import copy
 from ..db import get_connection
-from ..repo import share_commands as commands
+from ..repo import resolve_usage, share_commands as commands
 from ..repo.share import FinalGenerationUnpublishError, GenerationHoldStateError, ShareProjectRequired
 
 
@@ -54,6 +54,24 @@ def execute(load_actor, command, publication=None, *, changes=None):
             raise ShareCommandError("share_revision_conflict")
         if gen.get("deleted_at") or gen["status"] != "done":
             raise ShareCommandError("generation_not_ready")
+        if command["command_kind"] in {"edit_finalize", "edit_release"}:
+            params = command["parameters"]
+            folder = (gen.get("folder_path") or "").strip().strip("/")
+            if gen.get("project_id") != params["project_id"] or folder != params["folder_path"]:
+                raise ShareCommandError("edit_scope_changed")
+            if not gen["shared"] or gen["is_held"]:
+                raise ShareCommandError("edit_not_eligible")
+            if command["command_kind"] == "edit_release":
+                other = commands.state(conn, params["replacement_id"])
+                pid = params["project_id"]
+                if (not gen["is_final"] or gen["id"] != params["generation_id"] or not folder
+                        or not other or other["id"] != params["replacement_id"] or other["id"] == gen["id"]
+                        or other["project_id"] != pid or (other["folder_path"] or "").strip().strip("/") != folder
+                        or not other["shared"] or not other["is_final"] or other["is_held"]
+                        or other["deleted_at"] or other["status"] != "done"
+                        or resolve_usage.used_for_edit(conn, gen)):
+                    raise ShareCommandError("edit_replacement_changed")
+                actor.authorize(other)
         skipped_deleted: list[str] = []
         accepted = set()
         try:
@@ -74,6 +92,12 @@ def execute(load_actor, command, publication=None, *, changes=None):
                         actor.final_actor, author_uids, validate_target=validate_target, changes=accepted)
                 if import_result in {"blocked", "skipped"}:
                     raise ShareCommandError("publish_blocked")
+                if "final_project" in command["parameters"]:
+                    # 최종 지정의 앞 단계 — 서버에 더 새로운 위치가 있으면 거기 남는다. 그 자리에서 최종이 거절될 사람이면 공유까지 되돌린다.
+                    merged = commands.state(conn, gen["id"])
+                    if merged is None or (merged["project_id"] or "") != command["parameters"]["final_project"]:
+                        raise ShareCommandError("publish_blocked")
+                    actor.authorize(merged, "finalize")
         except (FinalGenerationUnpublishError, GenerationHoldStateError, ShareProjectRequired) as exc:
             raise ShareCommandError(str(exc)) from exc
         result = commands.public_state(commands.state(conn, gen["id"]))
@@ -81,6 +105,8 @@ def execute(load_actor, command, publication=None, *, changes=None):
             gen[key] != result[key] for key in ("shared", "is_final", "is_held", "final_by")
         ):
             accepted.add("team_changed")
+        if command["command_kind"] == "edit_finalize":
+            result["changed"] = not bool(gen["is_final"])
         if import_result is not None:
             result["import_result"] = import_result
         if skipped_deleted:  # 영수증에 '삭제로 건너뜀'(C2) — 재전송도 같은 영수증을 돌려받는다

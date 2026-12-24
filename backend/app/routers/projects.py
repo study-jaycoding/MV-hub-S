@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from ..services import kt_result
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
@@ -122,7 +123,7 @@ def list_projects(
 
 @router.get("/my-finalize-roles")
 def my_finalize_roles(request: Request):
-    """내가 최종(골드) 지정 가능한 project_id 목록 — 그 프로젝트의 SUPERVISOR 인 것(PM 제외).
+    """내가 최종(골드) 지정 가능한 project_id 목록 — 그 프로젝트의 검수 역할(PM·Supervisor)인 것.
     전역 admin 은 ['*'](전체 가능). 프론트가 카드 더블클릭(최종) 활성 여부를 판단한다.
     AUTH off(전역 모드)면 ['*']."""
     if _proxy.proxying():  # 역할은 서버가 가짐
@@ -132,10 +133,10 @@ def my_finalize_roles(request: Request):
     uid = account_actor_uid(request)
     if not uid:
         return {"project_ids": []}
-    # 전역 admin 은 모든 항목 골드 가능. 그 외에는 SUPERVISOR 인 프로젝트만(PM 은 생성·배치 역할).
+    # 전역 admin 은 모든 항목 골드 가능. 그 외에는 검수 역할인 프로젝트만.
     if rbac.has_any_global_role(account_global_roles(request), rbac.ADMIN):
         return {"project_ids": ["*"]}
-    return {"project_ids": repo.projects_where_role(uid, [rbac.SUPERVISOR])}
+    return {"project_ids": repo.projects_where_role(uid, rbac.REVIEW_ROLES)}
 
 
 @router.get("/workspace-options")
@@ -482,15 +483,19 @@ def _prepare_assignment(body, request, tab):
         except Exception:  # noqa: BLE001
             pass
     _require_assign_target(request, body.project_id)
+    if body.project_id and tab != "team":
+        kt_result.ensure_saved(request, body.generation_ids)
     verified = require_hub_delivery(body.generation_ids, body.project_id) if tab != "team" else True
     return cache_warnings, verified
 
 
-def _assign_local(body, request, *, owner=None, workspace=None, results=None, check=None, expected_locations=None):
+def _assign_local(body, request, *, owner=None, workspace=None, results=None, check=None, expected_locations=None, kt_marker=None):
     options = {} if workspace is None else {
         "panel_workspace": workspace, "panel_results": results, "check_current": check,
         "expected_locations": expected_locations,
     }
+    if kt_marker:
+        options["kt_marker"] = kt_marker
     # 내 작업: AUTH on 이면 내 생성물만 귀속(남의 작업물 이동 차단). 단독/AUTH off 는 None → 제약 없음.
     return repo.assign_to_project(
         body.generation_ids, body.project_id,
@@ -615,8 +620,8 @@ def assign_project(body: AssignProjectIn, request: Request, tab: str = "my"):
 
 # ── 프로젝트 멤버·역할 (v02 RBAC PART 1) ───────────────────────────────────
 def _can_manage_members(request: Request, pid: str) -> bool:
-    """멤버 역할 관리 권한 — 전역 grant_project_role(product_manager) 또는
-    그 프로젝트의 manage_members(project_manager). AUTH off 면 항상 허용."""
+    """멤버 역할 관리 권한 — 전역 grant_project_role(product_manager)만. 프로젝트 역할(PM 포함)로는
+    못 한다(Jay 2026-12-22). AUTH off 면 항상 허용."""
     if not AUTH_ENABLED:
         return True
     if rbac.has_global_cap(account_global_roles(request), "grant_project_role"):

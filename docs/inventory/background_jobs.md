@@ -47,14 +47,15 @@
 
 | 파일 | 함수 | 대상 |
 | --- | --- | --- |
-| `backend/app/routers/assets.py` | `project_tree` | `thumbs.prewarm_asset_thumbs` |
+| `backend/app/routers/assets.py` | `project_tree` | `lambda: thumbs.prewarm_asset_thumbs(asset_tree.collect_media(children,…` |
 | `backend/app/routers/hf_balance.py` | `receive_observations` | `manager.broadcast` |
 | `backend/app/routers/ingest.py` | `_ingest_in_scope` | `manager.broadcast` |
 | `backend/app/routers/ingest.py` | `ingest_account_report` | `manager.broadcast` |
 | `backend/app/routers/library.py` | `_schedule_remote_thumb_prewarm` | `thumbs.prewarm_remote_thumbs` |
 | `backend/app/routers/library.py` | `_stamped_download` | `lambda: tmp.unlink(missing_ok=True)` |
 | `backend/app/routers/library.py` | `download_media` | `lambda: tmp.unlink(missing_ok=True)` |
-| `backend/app/routers/share.py` | `finalize` | `_preserve_final_media` ×2 |
+| `backend/app/routers/share.py` | `_finish_proxy_final` | `_preserve_final_media` |
+| `backend/app/routers/share.py` | `finalize` | `_preserve_final_media` |
 
 ## ③ 그 밖의 동시성 시작점
 
@@ -110,6 +111,7 @@
 | `backend/app/services/hf_org_usage_collector.py` | `Collector.start` | Thread | `self.run (name=hf-org-usage)` |
 | `backend/app/services/history_autofill.py` | `_start_history_task` | create_task | `_run_history_import(key, dict(acc), account_scope=captured_scope)` |
 | `backend/app/services/history_autofill.py` | `schedule_history_auto_start._spawn` | create_task | `auto_start_history_import(account_email, reason="gap") (name=history-gap-auto-start)` |
+| `backend/app/services/kt_window.py` | `fill` | Timer | `_cut` |
 | `backend/app/services/media_preservation.py` | `PeriodicMediaPreservation.start` | create_task | `self._run() (name=media-preservation)` |
 | `backend/app/services/media_preservation.py` | `_claim_and_process_non_abandon` | create_task | `process()` |
 | `backend/app/services/mvboard_install.py` | `bring_board_forward` | Thread | `run (name=mvboard-front)` |
@@ -120,11 +122,15 @@
 | `backend/app/services/resolve_panel.py` | `cache` | create_task | `worker()` |
 | `backend/app/services/resolve_panel_installer.py` | `start_background_install` | Thread | `run_startup_install (name=resolve-panel-install)` |
 | `backend/app/services/resolve_queue.py` | `run_non_abandon` | create_task | `coro` |
+| `backend/app/services/resolve_selection_monitor.py` | `ResolveSelectionMonitor._queue_quick` | create_task | `self._drain_quick() (name=resolve-usage-quick)` |
+| `backend/app/services/resolve_selection_monitor.py` | `ResolveSelectionMonitor._read_selections` | create_task | `self._drain_usage() (name=resolve-usage)` |
 | `backend/app/services/resolve_selection_monitor.py` | `ResolveSelectionMonitor._start_process` | create_task | `self._read_selections(self._process) (name=resolve-selection-reader)` |
 | `backend/app/services/resolve_selection_monitor.py` | `ResolveSelectionMonitor._start_process` | create_task | `self._watch_silence(self._process) (name=resolve-selection-silence)` |
 | `backend/app/services/resolve_selection_monitor.py` | `ResolveSelectionMonitor.start` | create_task | `self._run() (name=resolve-selection-monitor)` |
 | `backend/app/services/resolve_selection_worker.py` | `_exit_when_stdin_closes` | Thread | `watch (name=parent-stdin-watch)` |
+| `backend/app/services/resolve_usage_team.py` | `UsagePublisher.tick` | Thread | `self._drain (name=resolve-usage-send)` |
 | `backend/app/services/result_probe.py` | `PeriodicResultProbe.start` | create_task | `self._run() (name=result-probe)` |
+| `backend/app/services/scan_ahead.py` | `ScanAhead.read` | Thread | `self._work (name=scan-ahead)` |
 | `backend/app/services/share_state_reconciler.py` | `PeriodicShareStateReconciler.start` | create_task | `self._run() (name=share-state-reconciler)` |
 | `backend/app/services/slack_notify.py` | `SlackNotifier.start` | create_task | `self._run() (name=slack-notifier)` |
 | `backend/app/services/syncer.py` | `PeriodicSync.start` | create_task | `self._run() (name=periodic-sync)` |
@@ -146,6 +152,7 @@
 | `backend/app/ws.py` | `ConnectionManager._debounced_notify` | create_task | `self._debounced_notify()` |
 | `backend/app/ws.py` | `ConnectionManager._deliver` | create_task | `self._collect(client, "overflow")` |
 | `backend/app/ws.py` | `ConnectionManager._schedule_notify` | create_task | `self._debounced_notify()` |
+| `backend/app/ws.py` | `ConnectionManager.broadcast_threadsafe` | create_task | `self.broadcast(message, account_uid)` |
 | `backend/app/ws.py` | `ConnectionManager.connect` | create_task | `self._sender_loop(client)` |
 | `backend/app/ws.py` | `ConnectionManager.watch_board.deliver` | create_task | `self._collect(client, "overflow")` |
 | `open_link.py` | `run` | Thread | `request` |

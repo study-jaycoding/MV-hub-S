@@ -100,7 +100,7 @@ export function SceneVariantPopup({
     setCardVariant: (cardId: string, gid: string) => void;
     pruneVariants: (cardId: string, removed: Set<string>) => void;
     latestCard: (id: string) => SceneCard | undefined; // cardsRef 기준 최신(삭제 대기 중 append 대비)
-    onVariantDelete?: (sel: Generation[]) => Promise<string[]>;
+    onVariantDelete?: (sel: Generation[], current?: () => boolean) => Promise<string[]>;
     onVariantShare?: (sel: Generation[]) => void;
     onVariantDownload?: (sel: Generation[], mode?: DownloadMode) => void;
     onVariantCompare?: (sel: Generation[]) => void;
@@ -164,8 +164,13 @@ export function SceneVariantPopup({
 
   // 고른 것이 바뀔 때만 새로 — 매번 새 배열이면 다운로드 막대의 목록 계산(useMemo)이 매 렌더 다시 돈다(재확인 낮음)
   const selected = useMemo(() => generations.filter((g) => ui.selectedIds.has(g.id)), [generations, ui.selectedIds]);
+  const selectionRef = useRef({ card, selected });
+  selectionRef.current = { card, selected };
   const closeAndTrash = async () => {
-    const done = await actions.onVariantDelete?.(selected);
+    const done = await actions.onVariantDelete?.(selected, () =>
+      !!windowRef.current && selectionRef.current.card.id === card.id && !!actions.latestCard(card.id)
+      && selected.length === selectionRef.current.selected.length
+      && selected.every((g, i) => g.id === selectionRef.current.selected[i].id));
     if (done && done.length) {
       const removed = new Set(done);
       actions.pruneVariants(card.id, removed);

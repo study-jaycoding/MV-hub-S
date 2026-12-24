@@ -117,6 +117,28 @@ export function planAutoConnections(
     return false;
   };
 
+  // KT 는 따로 잇는다 — 나머지 카드의 계획은 KT 를 안 고른 것과 똑같다. 재료(Model·Reference·Text·SET)뿐이면 KT 로만 보낸다.
+  const kts = selectedCards.filter((card) => card.kind === "kt");
+  if (kts.length) {
+    const rest = selectedCards.filter((card) => card.kind !== "kt");
+    const planned = rest.every(card => ["model", "reference", "text", "set"].includes(card.kind)
+      || (card.kind === "list" && currentKindOf(card) === "set")) ? [] : planAutoConnections(rest, cardsById, edges);
+    const graph = [...edges, ...planned.map(([from, to]) => ({ id: "plan:" + from + ">" + to, from, to }))];
+    const links = [...edges.map((edge) => [edge.from, edge.to]), ...planned];
+    const toKt = kts.flatMap((kt) => {
+      const sources = [...rest, ...links.filter(([, to]) => to === kt.id).map(([from]) => cardsById.get(from))];
+      const media = new Set((sources.some(card => card?.kind === "model") ? sources : []).filter(card => card && (card.kind === "reference" || card.kind === "generation"
+        || (card.kind === "list" && ["reference", "generation"].includes(currentKindOf(card))))).map(card => card!.id));
+      return rest.filter((card) => canConnect(card, kt, cardsById, graph) && !(card.kind === "text" && links.some(([from, to]) => to === card.id && !media.has(from))))
+        .map((card): [string, string] => [card.id, kt.id]);
+    });
+    pairs.push(...planned);
+    for (const [from, to] of toKt) add(cardsById.get(from)!, cardsById.get(to)!);
+    for (const source of kts) for (const target of selectedCards)
+      if (ok(source, target) && (target.kind !== "kt" || source.x < target.x)) add(source, target);
+    return pairs;
+  }
+
   const texts = selectedCards.filter((card) => card.kind === "text");
   const others = selectedCards.filter((card) => card.kind !== "text");
   const lists = others.filter((card) => card.kind === "list");

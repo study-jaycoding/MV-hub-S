@@ -36,7 +36,47 @@ export interface CreditTopup {
   day: string; // YYYY-MM-DD
   credits: number;
   note: string | null;
+  use?: TopupUse; // 구서버는 없음(= 워크스페이스 전체)
 }
+
+/** 추가 크레딧의 용도 — 그룹·사람이면 확인한 그 기간의 할당에만 더해진다(docs/CREDIT_QUOTA_DESIGN.md).
+ *  1인당 그룹이면 받는 사람마다 credits 그대로, 그룹 전체 그룹이면 함께 쓰는 한도에 한 번 더한다(나누지 않는다).
+ *  인원·기간은 서버가 확정한 값이고, 저장할 때는 kind 와 대상만 보낸다. */
+export interface TopupUse {
+  kind: "workspace" | "group" | "member";
+  group_id?: string | null;
+  email?: string | null;
+  shared?: boolean; // 그룹 전체가 함께 쓰는 한도에 더한 기록 — 받는 사람 수가 없다
+  recipient_count?: number;
+  start_day?: string;
+  end_day?: string;
+  active_count?: number; // 지금도 적용 중인 사람 수(shared 면 1 또는 0)
+  record_only?: boolean;
+}
+
+export interface PendingReceipt {
+  start_ms: number;
+  end_ms: number;
+  day: string;
+  credits: number;
+  approx: boolean;
+}
+
+type ReceiptSource = Pick<PendingReceipt, "start_ms" | "end_ms"> & { found_credits: number };
+export type ReceiptSaveBody = { revision: number; id: string } & (
+  | ({ action: "confirm"; day: string; credits: number; note: string | null } & ReceiptSource & (
+    | { kind: "topup"; use: TopupUse; expect_record_only?: boolean }
+    | { kind: "regular" }
+  ))
+  | ({ action: "dismiss" } & ReceiptSource)
+  | { action: "delete" }
+);
+
+export type TopupSaveBody = { revision: number; id: string; expect_record_only?: boolean } & (
+  | { action: "add"; day: string; credits: number; note: string | null; use: TopupUse }
+  | { action: "update"; day: string; credits: number; note: string | null; use?: TopupUse }
+  | { action: "delete" }
+);
 
 export type LimitPeriod = "day" | "week" | "month"; // 기간마다 몫이 새로 시작한다(이월 없음, 2026-09-29)
 
@@ -72,6 +112,12 @@ export function cycleLabel(view: { month: string; cycle_start?: string; cycle_en
   return `${shortDay(view.cycle_start)} ~ ${shortDay(view.cycle_end)}`;
 }
 
+/** 그룹 한도 방식 — person = 한 사람마다, group = 모두 합쳐 */
+export type LimitMode = "person" | "group";
+/** 그룹 전체가 함께 쓰는 한도인가 — ∞ 그룹이면 방식은 뜻이 없다 */
+export const isSharedLimit = (group: { limit_mode?: LimitMode; monthly_limit: number | null } | null | undefined) =>
+  group?.limit_mode === "group" && group.monthly_limit != null;
+
 export interface CreditGroupSummary {
   period_usage?: UsageBasis;
   month_usage?: UsageBasis;
@@ -79,7 +125,10 @@ export interface CreditGroupSummary {
   my_month_usage?: UsageBasis;
   id: string;
   name: string;
-  monthly_limit: number | null; // **인당** 한도 · null = ∞
+  monthly_limit: number | null; // 한도(방식은 limit_mode) · null = ∞
+  limit_mode?: LimitMode; // 구서버는 없음(= person)
+  topup_recipients?: number; // 새 추가 크레딧을 받을 수 있는 사람 수 — 편집 권한이 있는 설정 응답에만
+  topup_record_only?: boolean;
   limit_period?: LimitPeriod; // 구서버는 없음(=month)
   used_period?: number; // 한도 주기 안 사용(month 면 used_month 와 같음)
   unknown_period?: number;
@@ -120,6 +169,7 @@ export interface MyModelPolicy {
 }
 
 export interface CreditUnassigned {
+  group_id?: string; // 사용량 조회에 넘길 id — 없으면 그 조회를 모르는 구서버
   month_usage?: UsageBasis;
   member_count: number;
   used_month: number;
@@ -139,6 +189,19 @@ export interface CreditPlanView {
   topups?: CreditTopup[]; // 매니저만 · 최근 3개월 긴급 충전(최근순)
   history?: BalancePoint[]; // 매니저만 · 최근 60일
   my_group?: CreditGroupSummary | null; // 멤버만(null=배정 전)
+  members?: CreditMemberUsage[]; // 매니저만 · 사람별 몫(이번 기간) — 구서버는 없음
+}
+
+export interface CreditMemberUsage {
+  creator_uid: string;
+  group_id: string | null;
+  limit_period: LimitPeriod;
+  quota: number | null; // null = 제한 없음 또는 그룹 없음
+  quota_source: "manual" | "auto" | "none";
+  used_period: number;
+  unknown_period: number;
+  remaining: number | null;
+  period_usage?: UsageBasis;
 }
 
 export interface CreditPlanMember {
@@ -152,7 +215,11 @@ export interface CreditPlanMember {
   group_id: string | null;
   // 사람별 몫(2026-09-23) — 구서버는 없음
   quota?: number | null; // 손으로 덮어쓴 값(null = 자동)
-  quota_effective?: number | null; // 실제 적용되는 몫(자동이면 그룹 인당 한도)
+  quota_effective?: number | null; // 실제 적용되는 몫(자동이면 그룹 인당 한도) · 이번 기간 추가분 포함
+  quota_base?: number | null; // 추가분을 뺀 기본 몫 · 구서버는 없음(= quota_effective)
+  topup_eligible?: boolean; // 이 사람에게 새로 더할 수 있는가 — 편집 권한이 있는 설정 응답에만
+  topup_record_only?: boolean;
+  quota_boost?: number; // 이번 기간에만 더해진 추가 크레딧 · 구서버는 없음
   quota_source?: "manual" | "auto" | "none";
   used_period?: number; // 이번 기간(그룹 주기) 내 사용
   unknown_period?: number;
@@ -184,14 +251,26 @@ export interface CreditPlanSettings {
   groups: CreditGroupSummary[];
   members: CreditPlanMember[];
   topups: CreditTopup[];
+  topup_use_version?: number; // 2 = 추가 크레딧의 용도와 그룹 한도 방식을 아는 서버(1 은 인원으로 나누던 미완성 서버라 쓰지 않는다)
+  receipt_version?: number;
+  receipts?: { pending: PendingReceipt[]; regular: Omit<CreditTopup, "use">[] };
 }
+
+export const supportsTopupUse = (settings: Pick<CreditPlanSettings, "topup_use_version"> | null | undefined) => (settings?.topup_use_version ?? 0) >= 2;
+/** 용도를 모르는 서버(버전 2 미만)가 준 use 는 읽는 자리에서 버린다 — 화면마다 버전을 묻지 않아도 새지 않는다 */
+export const withKnownUse = <T extends Pick<CreditPlanSettings, "topup_use_version" | "topups">>(settings: T): T => (supportsTopupUse(settings)
+  ? settings : { ...settings, topups: settings.topups.map(({ use: _use, ...item }) => item) });
+/** 이 그룹의 방식·한도·기간을 바꾸면 끝나 버릴 추가 크레딧이 지금 적용 중인가 */
+export const hasActiveBoost = (settings: CreditPlanSettings | null | undefined, groupId: string) => Boolean(settings
+  && (settings.members.some((member) => member.group_id === groupId && member.quota_boost)
+    || settings.topups.some(({ use }) => use?.shared && use.group_id === groupId && use.active_count)));
 
 export interface CreditPlanSaveBody {
   revision: number;
   note: string | null;
   topup_day?: number; // 매월 충전 기준일 · 없으면 그대로
-  // allowed_models/color: 키를 빼면 서버가 기존값을 유지한다(구버전 앱이 설정을 지우지 않게).
-  groups?: { id?: string; name: string; monthly_limit: number | null; limit_period: LimitPeriod; allowed_models?: string[]; color?: string | null }[]; // 없으면그룹·배정 그대로
+  // limit_mode/allowed_models/color: 키를 빼면 서버가 기존값을 유지한다(구버전 앱이 설정을 지우지 않게).
+  groups?: { id?: string; name: string; monthly_limit: number | null; limit_period: LimitPeriod; limit_mode?: LimitMode; allowed_models?: string[]; color?: string | null }[]; // 없으면그룹·배정 그대로
   // quota: 키를 빼면 서버가 기존 몫을 유지하고, null 을 보내야 자동으로 돌아간다(구버전 저장이 몫을 지우지 않게).
   //  group_id 도 같은 규칙이라 '몫만 바꾸기'는 group_id 키 없이 보낸다.
   members?: { email: string; group_id?: string | null; quota?: number | null }[];
@@ -248,6 +327,31 @@ export function dayDiff(from: string, to: string): number {
   const [fy, fm, fd] = from.split("-").map(Number);
   const [ty, tm, td] = to.split("-").map(Number);
   return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86_400_000);
+}
+
+/** day 가 속한 한도 기간의 첫날 — 백엔드 manage_credit_plan.period_start 와 같은 규칙(주=월요일, 월=충전 기준일·없는 날짜는 월말). */
+export function periodStartDay(day: string, period: LimitPeriod, topupDay = 1): string {
+  if (period === "day") return day;
+  const [y, m, d] = day.split("-").map(Number);
+  if (period === "week") return addDays(day, -((new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7));
+  const anchor = (month: number) => new Date(Date.UTC(y, month, Math.min(topupDay, new Date(Date.UTC(y, month + 1, 0)).getUTCDate())))
+    .toISOString().slice(0, 10);
+  return day >= anchor(m - 1) ? anchor(m - 1) : anchor(m - 2);
+}
+
+/** 날마다 쓴 양 → 한도 기간마다 0부터 다시 쌓은 양. days 는 기간 첫날부터 빈 날 없이 이어져 있어야 한다. */
+export function accumulateByPeriod(
+  days: { bucket: string; credits: number }[], period: LimitPeriod, topupDay = 1,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  let start = "", sum = 0;
+  for (const { bucket, credits } of days) {
+    const from = periodStartDay(bucket, period, topupDay);
+    sum = from === start ? sum + credits : credits;
+    start = from;
+    out.set(bucket, sum);
+  }
+  return out;
 }
 
 /** 잔액 그래프에 마우스를 올린 날의 정보 — 확인한 날이면 그 값과 앞 확인 대비 변화·그 사이 추가·쓴 양,
@@ -327,18 +431,13 @@ export function projectDepletion(history: BalancePoint[], lookbackDays = 7, toda
   return { perDay, daysLeft, depleteDay: addDays(last.day, Math.ceil(daysLeft)) };
 }
 
-/** 차트 세로축 최대값 — 눈금 4칸이 1·2·2.5·5·10 단위가 되는 깔끔한 수(잔액·기간 그래프 공용, 0 이면 0). */
-export function chartScaleMax(value: number): number {
-  if (value <= 0) return 0;
-  const rawStep = value / 4;
-  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
-  const normalized = rawStep / magnitude;
-  const niceStep = normalized <= 1 ? 1
-    : normalized <= 2 ? 2
-      : normalized <= 2.5 ? 2.5
-        : normalized <= 5 ? 5
-          : 10;
-  return niceStep * magnitude * 4;
+/** 눈금 4칸의 끝값 — 값이 그래프를 거의 채우도록 촘촘한 둥근 수에서 고른다. whole = 생성 수(소수 눈금 금지) */
+export function chartScaleMax(value: number, whole = false): number {
+  const need = Math.max(value / 4, whole ? 1 : 0);
+  if (need <= 0) return 0;
+  const unit = 10 ** Math.floor(Math.log10(need));
+  const step = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((ratio) => ratio * unit >= need * 0.999999 && (!whole || Number.isInteger(ratio * unit))) ?? 10;
+  return step * unit * 4;
 }
 
 // ── 숫자 입력(천 단위 구분) ────────────────────────────────────────────────
@@ -409,6 +508,7 @@ export interface DraftGroup {
   limitInput: string; // 숫자만 · 빈 값 + unlimited=false 는 오류
   limitPeriod: LimitPeriod;
   unlimited: boolean;
+  limitMode?: LimitMode; // 없으면 보내지 않는다(서버가 기존값 유지, 구서버는 모름)
   remaining: number | null; // 서버가 준 현재 남은 양(표시용)
   usedMonth: number;
   memberCount: number; // 서버 기준(표시용) — 초안의 실제 인원은 members 로 센다
@@ -430,6 +530,67 @@ export interface DraftTopup {
   day: string; // YYYY-MM-DD
   creditsInput: string; // 숫자만
   note: string;
+  use?: string; // 용도 열쇠(topupUseKey) — 관리 표만 쓴다
+  sentRevision?: number; // 보냈지만 답을 못 받은 때의 판 — 판이 그대로면 들어가지 않은 것이다. 보낸 값은 남기지 않는다(저장된 값이 그와 같아도 남이 저장한 것일 수 있다)
+  seen?: boolean; // 새로 넣은 이 기록이 저장된 것을 다시 읽어 확인했다 — 없어졌으면 남이 지운 것이다
+  withUse?: boolean; // 용도를 아는 서버에서 시작한 입력인가 — 도중에 서버가 바뀌면 보내지 않는다
+  origin?: CreditTopup; // 사람이 마지막으로 확인한 저장된 기록(고치기 시작할 때, 또는 바뀐 값을 확인 창에서 받아들인 때) — 그사이 지워졌거나 금액·대상·적용 인원이 바뀌었는지 저장할 때 본다
+}
+
+/** 용도 ↔ 고르는 칸의 값: workspace · group:<id> · member:<email> */
+export const topupUseKey = (use: TopupUse | undefined): string =>
+  use?.kind === "group" ? `group:${use.group_id ?? ""}` : use?.kind === "member" ? `member:${use.email ?? ""}` : "workspace";
+export function topupUseFromKey(key: string): TopupUse {
+  if (key.startsWith("group:")) return { kind: "group", group_id: key.slice(6) };
+  if (key.startsWith("member:")) return { kind: "member", email: key.slice(7) };
+  return { kind: "workspace" };
+}
+
+/** 저장된 충전 한 건의 내용 — 확인할 때 본 것과 보낼 때의 것이 같은지 견준다. */
+export const topupRowKey = (item: Pick<CreditTopup, "day" | "credits" | "note" | "use"> | undefined) =>
+  item ? JSON.stringify([item.day, item.credits, item.note || "", topupUseKey(item.use), !!item.use?.record_only]) : "";
+
+/** 자동 후보만 지난 충전 주기를 기록으로 남긴다. 주간 기준은 월요일이 아니라 정기 충전 요일이다. */
+export function previousReceiptCycle(settings: CreditPlanSettings, day: string): boolean {
+  const { plan, today = todayLocal() } = settings;
+  if (plan.recurring_auto !== false) {
+    if (plan.recurring_period === "day") return day < today;
+    if (plan.recurring_period === "week" && plan.recurring_anchor) {
+      return day < addDays(today, -((dayDiff(plan.recurring_anchor, today) % 7 + 7) % 7));
+    }
+  }
+  return day < (settings.cycle_start ?? periodStartDay(today, "month", plan.topup_day));
+}
+
+export function recordOnlyTarget(settings: CreditPlanSettings, use: TopupUse): boolean {
+  if (use.record_only) return true;
+  if (settings.receipt_version !== 1) return false;
+  if (use.kind === "group") return !!settings.groups.find((item) => item.id === use.group_id)?.topup_record_only;
+  return use.kind === "member" && !!settings.members.find((item) => item.email === use.email)?.topup_record_only;
+}
+
+/** 고른 대상에게 지금 더하면 적용될 건수 — 저장된 기록의 active_count 와 같은 셈(함께 쓰는 한도·한 사람은 1) */
+export function topupActiveCount(settings: CreditPlanSettings, use: TopupUse): number {
+  if (recordOnlyTarget(settings, use)) return 0;
+  const group = use.kind === "group" ? settings.groups.find((item) => item.id === use.group_id) : undefined;
+  return group && !isSharedLimit(group) ? group.topup_recipients ?? 0 : 1;
+}
+/** 고른 대상에게 지금 더하면 달라지는 조건(방식·기간·인원·그 사람의 할당). */
+export function topupTargetKey(settings: CreditPlanSettings, use: TopupUse): string {
+  const member = use.kind === "member" ? settings.members.find((item) => item.email === use.email) : undefined;
+  const group = settings.groups.find((item) => item.id === (use.kind === "group" ? use.group_id : member?.group_id));
+  return use.kind === "workspace" ? "" : JSON.stringify([group?.id, group?.limit_mode, group?.monthly_limit, group?.limit_period, group?.topup_recipients,
+    topupEndDay(group?.limit_period ?? "month", settings), member?.topup_eligible, member?.quota_effective, recordOnlyTarget(settings, use)]);
+}
+
+/** 지금 확인하면 적용될 기간의 마지막 날 — 그룹 기간 기준(주는 일요일, 월은 충전 달의 끝). */
+export function topupEndDay(period: LimitPeriod, settings: Pick<CreditPlanSettings, "today" | "cycle_end">): string | null {
+  const today = settings.today ?? todayLocal();
+  if (period === "day") return today;
+  if (period === "month") return settings.cycle_end ?? null;
+  const end = new Date(`${today}T00:00:00Z`);
+  end.setUTCDate(end.getUTCDate() + (7 - end.getUTCDay()) % 7);
+  return end.toISOString().slice(0, 10);
 }
 
 export interface CreditPlanDraft {
@@ -464,6 +625,7 @@ export function draftFromSettings(settings: CreditPlanSettings): CreditPlanDraft
       name: group.name,
       limitInput: group.monthly_limit == null ? "" : String(group.monthly_limit),
       limitPeriod: group.limit_period ?? "month",
+      limitMode: supportsTopupUse(settings) ? group.limit_mode : undefined,
       unlimited: group.monthly_limit == null,
       remaining: group.remaining,
       usedMonth: group.used_month,
@@ -530,6 +692,7 @@ export function draftToBody(draft: CreditPlanDraft): CreditPlanSaveBody {
       name: group.name.trim(),
       monthly_limit: group.unlimited ? null : parseNonNegative(group.limitInput) ?? null,
       limit_period: group.limitPeriod,
+      ...(group.limitMode ? { limit_mode: group.limitMode } : {}),
       // 설정 창은 항상 명시한다(빈 배열 = 제한 없음). 초안에 값이 없는 비정상 상태에서는 키를 빼
       // 서버가 기존값을 유지하게 한다 — 크래시도, 조용한 설정 해제도 없게.
       ...(Array.isArray(group.allowedModels) ? { allowed_models: [...group.allowedModels] } : {}),

@@ -73,9 +73,11 @@ function humanize(m: string): string {
 // 모델 코드(job_set_type) → 표시명. 우선순위: CLI 카탈로그 > 하드코딩 교정맵 > 휴머나이즈.
 //  생성물 하나를 그릴 때는 params 도 넘긴다 — 엔진 이름이 있는 변형(text2speech_v2 의 variant)이면 그 이름.
 //  집계(관리·사용량)는 params 없이 불러 모델 키 이름 그대로 둔다(엔진별 집계가 아니므로 — Codex B2).
+import { ktModelName } from "./sceneKt";
+
 export function modelDisplayName(code?: string | null, params?: Record<string, unknown> | null): string {
   if (!code) return "—";
-  return variantDisplayName(code, params) || nameMap[code] || MODEL_DISPLAY_NAMES[code] || humanize(code);
+  return ktModelName(code) || variantDisplayName(code, params) || nameMap[code] || MODEL_DISPLAY_NAMES[code] || humanize(code);
 }
 
 // 모델 코드 → CLI 카탈로그의 결과 종류(image·video·audio 등). 생성창 목록(ALLOWED)에 없는 수정 모델까지 덮는다.

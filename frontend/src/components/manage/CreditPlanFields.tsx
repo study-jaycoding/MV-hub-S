@@ -1,9 +1,12 @@
-// 프로젝트 설정 창의 '크레딧 풀 · 그룹' 절 — 워크스페이스 단위 설정(월 충전·그룹 인당 한도·멤버 배정).
+import { HostConfirm } from "../common/HostConfirm";
+import { useConfirmTarget, useScopedConfirm } from "../../lib/useScopedConfirm";
+// 프로젝트 설정 창의 '크레딧 풀 · 그룹' 절 — 워크스페이스 단위 설정(월 충전·그룹 한도와 방식·멤버 배정).
 // 힉스필드 관리 창(User Group)과 같은 흐름: 그룹 표 + "그룹 추가" → 그룹 창(이름·한도 없음 토글·인당 한도 |
 // 멤버 목록·멤버 추가). 저장은 ProjectManagerPanel 이 프로젝트 저장 뒤 별도 PUT 으로(revision 낙관적 잠금 — 409).
 // 초안 상태는 부모(다이얼로그 state)가 들고, 여기서는 초안만 바꾼다. 숫자 칸은 천 단위 구분으로 보여 준다.
+import { DateField } from "./DateField";
 import { useEffect, useRef, useState } from "react";
-import { isHttpStatus, isRouteMissing } from "../../lib/http";
+import { errorDetail, isHttpStatus, isRouteMissing } from "../../lib/http";
 import { manageApi } from "../../lib/manageApi";
 import { useModelDisplayName } from "../../lib/modelCatalog";
 import { BUDGET_PERIOD_OPTIONS } from "../../lib/projectPlanning";
@@ -13,25 +16,31 @@ import { POLICY_EXEMPT_MODELS } from "../../lib/modelPolicyCore";
 import { ALLOWED } from "../../lib/useModels";
 import { UPSCALE_MODELS, upscaleModel } from "../../lib/upscaleModels";
 import { formatCredits } from "../../lib/formatCredits";
+import { CloseIcon, PeopleIcon, PersonIcon, StepIcon } from "../common/ViewIcons";
+import { LimitMark } from "./LimitMark";
+import { CreditInput } from "./CreditInput";
 import { useManageEditConflict } from "./useManageEditConflict";
 import {
   draftFromSettings,
   draftMemberCount,
   formatThousands,
   mergeTopupsFromServer,
-  acceptThousands,
   newDraftGroup,
   newGroupId,
+  hasActiveBoost,
   periodSuffix,
+  supportsTopupUse,
   stripThousands,
   TOPUP_DAY_OPTIONS,
   todayLocal,
   topupsOnlyBody,
+  topupUseKey,
   validateTopup,
   type CreditPlanDraft,
   type CreditPlanMember,
   type DraftGroup,
   type DraftTopup,
+  type LimitMode,
   type LimitPeriod,
 } from "../../lib/creditPlan";
 
@@ -74,6 +83,10 @@ export function GroupEditor({
   const [unlimited, setUnlimited] = useState(group.unlimited);
   const [limitInput, setLimitInput] = useState(group.limitInput);
   const [limitPeriod, setLimitPeriod] = useState<LimitPeriod>(group.limitPeriod);
+  // 한도 방식(1인당·그룹 전체)은 용도를 아는 서버에서만 고르고 보낸다
+  const modeSupported = supportsTopupUse(draft.baseline);
+  const [limitMode, setLimitMode] = useState<LimitMode>(group.limitMode ?? "person");
+  const endsBoost = !group.isNew && ((unlimited && !group.unlimited) || limitMode !== (group.limitMode ?? "person") || limitPeriod !== group.limitPeriod) && hasActiveBoost(draft.baseline, group.id);
   // 사용 모델(**허용 목록** — 체크한 것만 쓴다, 아무것도 없으면 제한 없음). 저장해야 서버에 간다.
   const [allowed, setAllowed] = useState<string[]>(group.allowedModels);
   const [pickingModels, setPickingModels] = useState(false);
@@ -95,7 +108,8 @@ export function GroupEditor({
     .filter((member): member is CreditPlanMember => Boolean(member));
   const candidates = draft.members.filter((member) => !emails.includes(member.email));
 
-  const save = () => {
+  const ask = useScopedConfirm(group.id, draft, busy, name, unlimited, limitInput, limitMode, limitPeriod, allowed, emails);
+  const save = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
       setError("그룹 이름을 입력하세요.");
@@ -109,8 +123,9 @@ export function GroupEditor({
       setError("그룹 크레딧을 입력하거나 '한도 없음'을 켜세요.");
       return;
     }
+    if (endsBoost && !await ask(`${trimmed} 그룹의 한도를 바꿀까요?\n이번 기간에 더한 추가 크레딧의 적용이 끝납니다.`, { confirmLabel: "바꾸기" })) return;
     onApply(
-      { ...group, name: trimmed, unlimited, limitInput: stripThousands(limitInput), limitPeriod, allowedModels: allowed },
+      { ...group, name: trimmed, unlimited, limitInput: stripThousands(limitInput), limitPeriod, ...(modeSupported ? { limitMode } : {}), allowedModels: allowed },
       emails,
     );
   };
@@ -139,23 +154,30 @@ export function GroupEditor({
             <span>한도 없음</span>
             <input type="checkbox" className="credit-switch" checked={unlimited} onChange={(event) => { setUnlimited(event.target.checked); setError(""); }} />
           </label>
+          {!unlimited && modeSupported ? (
+            <div className="credit-modal-field" role="radiogroup" aria-label="한도 방식">
+              <span>한도 방식</span>
+              <div className="credit-mode-pick">
+                {([["person", "1인당", "한 사람마다 이만큼"], ["group", "그룹 전체", "모두 합쳐 이만큼"]] as const).map(([mode, label, hint]) => (
+                  <label key={mode} className={limitMode === mode ? "on" : ""}>
+                    <input type="radio" name="credit-limit-mode" checked={limitMode === mode} onChange={() => setLimitMode(mode)} />
+                    {mode === "group" ? <PeopleIcon /> : <PersonIcon />}
+                    <b>{label}</b><small>{hint}</small>
+                  </label>
+                ))}
+              </div>
+            </div>
+          ) : null}
           {!unlimited ? (
             <label className="credit-modal-field">
               <span>그룹 크레딧</span>
-              <div className="manage-budget-limit">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(limitInput)}
-                  placeholder="예: 5,000"
-                  maxLength={11}
-                  onChange={(event) => { const next = acceptThousands(event.target.value); if (next !== null) { setLimitInput(next); setError(""); } }}
-                />
+              <div className="manage-budget-limit credit-row">
+                <CreditInput value={limitInput} onValue={(raw) => { setLimitInput(raw); setError(""); }} padTitle="그룹 크레딧" placeholder="예: 5,000" />
                 <em>크레딧</em>
                 <select
                   value={limitPeriod}
                   aria-label="기간"
-                  title="한 사람이 이 기간마다 쓸 수 있는 양입니다. 기간이 바뀌면 새로 시작합니다(이월 없음)."
+                  title={`${modeSupported && limitMode === "group" ? "그룹이 모두 합쳐" : "한 사람이"} 이 기간마다 쓸 수 있는 양입니다. 기간이 바뀌면 새로 시작합니다(이월 없음).`}
                   onChange={(event) => setLimitPeriod(event.target.value as LimitPeriod)}
                 >
                   {BUDGET_PERIOD_OPTIONS.map((option) => (
@@ -165,6 +187,7 @@ export function GroupEditor({
               </div>
             </label>
           ) : null}
+          {endsBoost ? <small className="credit-allow-empty" role="status">저장하면 이번 기간에 더한 추가 크레딧의 적용이 끝납니다.</small> : null}
           <div className="credit-modal-field credit-allow">
             <div className="credit-allow-head">
               <span>허용 모델</span>
@@ -173,7 +196,7 @@ export function GroupEditor({
                 className={"credit-pill" + (pickingModels ? " solid" : "")}
                 onClick={() => setPickingModels((current) => !current)}
               >
-                {pickingModels ? "완료" : "+ 고르기"}
+                {pickingModels ? "완료" : <><StepIcon plus size={10} />고르기</>}
               </button>
             </div>
             {allowed.length ? (
@@ -182,7 +205,7 @@ export function GroupEditor({
                   {allowed.map((id) => (
                     <span className="credit-chip" key={id} title={id}>
                       {modelLabel(id)}
-                      <button type="button" aria-label={`${modelLabel(id)} 빼기`} onClick={() => toggleAllowed(id)}>×</button>
+                      <button type="button" aria-label={`${modelLabel(id)} 빼기`} onClick={() => toggleAllowed(id)}><CloseIcon size={10} /></button>
                     </span>
                   ))}
                 </div>
@@ -220,9 +243,9 @@ export function GroupEditor({
             <span>참가자 {assigned.length}</span>
             <div className="credit-modal-head-right">
               {!picking && candidates.length ? (
-                <button type="button" className="credit-pill" onClick={() => setPicking(true)}>+ 참가자 추가</button>
+                <button type="button" className="credit-pill" onClick={() => setPicking(true)}><StepIcon plus size={10} />참가자 추가</button>
               ) : null}
-              <button type="button" className="credit-modal-close" aria-label="닫기" onClick={onClose} disabled={busy}>×</button>
+              <button type="button" className="credit-modal-close" aria-label="닫기" onClick={onClose} disabled={busy}><CloseIcon size={12} /></button>
             </div>
           </div>
           {picking ? (
@@ -256,7 +279,7 @@ export function GroupEditor({
                     <strong>{memberLabel(member)}</strong>
                     <small>{member.email}{member.is_available ? "" : " · 확인 전"}</small>
                   </span>
-                  <button type="button" aria-label="그룹에서 빼기" onClick={() => setEmails((current) => current.filter((email) => email !== member.email))}>×</button>
+                  <button type="button" aria-label="그룹에서 빼기" onClick={() => setEmails((current) => current.filter((email) => email !== member.email))}><CloseIcon size={12} /></button>
                 </div>
               ))}
             </div>
@@ -294,13 +317,11 @@ export function CreditPlanFields({
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<DraftGroup | null>(null);
   // 그룹 삭제 확인 — 브라우저 기본 창 대신 우리 디자인 확인창(이름을 보여 주고 묻는다).
-  const [deleting, setDeleting] = useState<DraftGroup | null>(null);
-  // 그룹 창·삭제 확인의 Esc 는 여기서 먼저 소비한다 — 흘려 보내면 바깥 프로젝트 대화상자가 닫혀 입력이 사라진다.
-  useEscapeClose(() => (deleting ? setDeleting(null) : setEditing(null)), !!(deleting || editing) && !conflict.active, true, true);
-  const deleteRef = useRef<HTMLDivElement>(null);
-  useModalFocus(deleteRef, !!deleting); // 삭제 확인 창 — 초점을 창 안에 둔다(그룹 창은 GroupEditor 가 스스로 올린다)
+  const [deleting, setDeleting] = useConfirmTarget<DraftGroup>(workspaceId, draft);
+  useEscapeClose(() => setEditing(null), !!editing && !conflict.active, true, true);
   const [topupBusy, setTopupBusy] = useState("");
   const [topupError, setTopupError] = useState("");
+  const ask = useScopedConfirm(workspaceId, draft, topupBusy, disabled);
   const loaded = draft && draft.loadedFor === workspaceId;
 
   useEffect(() => {
@@ -383,7 +404,7 @@ export function CreditPlanFields({
       onChange(mergeTopupsFromServer(draft, saved));
     } catch (reason) {
       setTopupError(isHttpStatus(reason, 409)
-        ? "다른 곳에서 먼저 저장됐습니다. 입력은 유지했습니다. 다시 저장해 주세요."
+        ? `저장하지 못했습니다. 입력은 유지했습니다. ${errorDetail(reason)}`
         : `저장하지 못했습니다. ${String(reason).replace(/^Error:\s*/, "")}`);
     } finally {
       setTopupBusy("");
@@ -427,18 +448,15 @@ export function CreditPlanFields({
               <span>추가 크레딧 {draft.topups.length ? `· ${draft.topups.length}건` : ""}</span>
               <button type="button" className="credit-group-add" onClick={addTopup}>+ 추가</button>
             </div>
-            {draft.topups.map((topup) => (
+            {draft.topups.map((topup) => {
+              // 그룹·사람에게 나눈 기록의 금액·삭제는 관리 표에서만 — 서버도 이 창의 전체 저장으로는 받지 않는다
+              const shared = topupUseKey((draft.topupBaseline ?? draft.baseline)?.topups.find((item) => item.id === topup.id)?.use) !== "workspace";
+              const sharedHint = "그룹·사람에게 나눈 기록입니다 — 금액과 삭제는 관리 표의 크레딧 관리에서 해 주세요";
+              return (
               <div className="credit-topup-row" key={topup.id}>
-                <input type="date" value={topup.day} aria-label="추가 크레딧 날짜" onChange={(event) => updateTopup(topup.id, { day: event.target.value })} />
-                <input
-                  className="settings-input"
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(topup.creditsInput)}
-                  placeholder="크레딧"
-                  aria-label="추가 크레딧"
-                  onChange={(event) => { const next = acceptThousands(event.target.value); if (next !== null) updateTopup(topup.id, { creditsInput: next }); }}
-                />
+                <DateField value={topup.day} aria-label="추가 크레딧 날짜" onValue={(day) => updateTopup(topup.id, { day })} />
+                <CreditInput value={topup.creditsInput} onValue={(raw) => updateTopup(topup.id, { creditsInput: raw })} padTitle="추가 크레딧"
+                  placeholder="크레딧" aria-label="추가 크레딧" disabled={shared} title={shared ? sharedHint : undefined} />
                 <input className="settings-input" value={topup.note} placeholder="메모 (선택)" aria-label="메모" onChange={(event) => updateTopup(topup.id, { note: event.target.value })} />
                 <button
                   type="button"
@@ -452,17 +470,18 @@ export function CreditPlanFields({
                 <button
                   type="button"
                   className="credit-topup-remove"
-                  disabled={topupBusy === topup.id}
-                  title="이 기록을 바로 삭제"
-                  onClick={() => {
-                    if (!window.confirm(`${topup.day} 추가 크레딧 기록을 삭제할까요?`)) return;
+                  disabled={shared || topupBusy === topup.id}
+                  title={shared ? sharedHint : "이 기록을 바로 삭제"}
+                  onClick={async () => {
+                    if (!await ask(`${topup.day} 추가 크레딧 기록을 삭제할까요?`, { confirmLabel: "삭제", danger: true })) return;
                     void saveTopups(topup.id, draft.topups.filter((item) => item.id !== topup.id));
                   }}
                 >
                   삭제
                 </button>
               </div>
-            ))}
+              );
+            })}
             {topupError ? <div className="login-error">{topupError}</div> : null}
           </div>
           <div className="credit-plan-table-head">
@@ -481,7 +500,7 @@ export function CreditPlanFields({
                         <small className="credit-allow-badge" title={group.allowedModels.join(", ")}> · 모델 {group.allowedModels.length}개만</small>
                       ) : null}
                     </td>
-                    <td>{group.unlimited ? "∞" : `${formatThousands(group.limitInput)} ${periodSuffix(group.limitPeriod)}`}</td>
+                    <td>{group.unlimited ? "∞" : <><LimitMark group={{ limit_mode: group.limitMode, monthly_limit: 0 }} />{`${formatThousands(group.limitInput)} ${periodSuffix(group.limitPeriod)}`}</>}</td>
                     <td>{draftMemberCount(draft, group.id)}</td>
                     <td>{group.isNew ? "저장 후 계산" : n(group.remaining)}</td>
                     <td className="credit-plan-del-cell">
@@ -516,32 +535,12 @@ export function CreditPlanFields({
               onApply={applyGroup}
             />
           ) : null}
-          {deleting ? (
-            <div className="admin-confirm-backdrop" onMouseDown={() => setDeleting(null)}>
-              <div ref={deleteRef} className="admin-confirm" onMouseDown={(event) => event.stopPropagation()}>
-                <p className="admin-confirm-q">
-                  <b>{deleting.name}</b> 그룹을 삭제하시겠습니까?
-                  <br />
-                  <small>이 그룹에 배정된 참가자 {draftMemberCount(draft, deleting.id)}명의 배정도 함께 풀립니다.</small>
-                </p>
-                <div className="admin-confirm-actions">
-                  <button
-                    type="button"
-                    className="admin-confirm-yes"
-                    onClick={() => {
-                      deleteGroup(deleting.id);
-                      setDeleting(null);
-                    }}
-                  >
-                    삭제
-                  </button>
-                  <button type="button" className="admin-confirm-no" onClick={() => setDeleting(null)}>
-                    취소
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : null}
+          {deleting && <HostConfirm label="그룹 삭제" title="그룹 삭제" confirmLabel="삭제" busy={disabled || !!topupBusy}
+            onConfirm={() => { deleteGroup(deleting.id); setDeleting(null); }} onCancel={() => setDeleting(null)}>
+            <b>{deleting.name}</b> 그룹을 삭제하시겠습니까?
+            <br />
+            <small>이 그룹에 배정된 참가자 {draftMemberCount(draft, deleting.id)}명의 배정도 함께 풀립니다.</small>
+          </HostConfirm>}
         </>
       ) : null}
       </fieldset>

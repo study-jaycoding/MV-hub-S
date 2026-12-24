@@ -70,6 +70,7 @@ export interface FolderTreeItem {
   name: string;
   path: string;
   count?: number | null; // 이 폴더(하위 포함)의 카탈로그 생성물 수. null = 아직 조회 전
+  incomplete?: boolean;
   fileCount?: number | null; // 폴더 안 실제 파일 수(디스크). count 와 다를 때만 흐리게 덧붙는다
   newCount?: number | null; // 마지막 방문 이후 새로 공유된 개수(팀 탭) — 라임 배지
   reviewCounts?: FolderReviewCounts | null;
@@ -224,12 +225,13 @@ function FolderTreeRow({
   //  들여쓰기는 v1 과 같은 8+깊이×10 — 옛 값 ×14 는 처음 폭 200px 에서 깊은 줄 이름이 서너 글자로 잘려 단계 폭을 10 으로 줄였다(Jay ① 안).
   const base = theme === "base";
   const disabled = isDisabled ? isDisabled(node.path) : false;
-  const count = node.count || 0;
+  // 관리 창은 디스크 수를 직접 쓰고, 작업·완료 등은 별도의 생성물 수를 쓴다.
+  const count = node.incomplete && node.fileCount === undefined ? null : node.count;
   // 배지에는 생성물 수만 둔다(좁은 사이드바). 폴더의 실제 파일 수는 호버 설명에 덧붙여,
   // '폴더엔 파일이 있는데 카탈로그엔 없다'를 확인할 수 있게 한다.
   const fileCount = node.fileCount ?? null;
-  const countHint =
-    node.count === null || fileCount === null
+  const countHint = node.incomplete ? "\n" + t("폴더 파일 수 확인하지 못함") :
+    count == null || fileCount === null
       ? ""
       : `\n생성물 ${count}개 · 폴더 파일 ${fileCount}개`;
   const [dropOver, setDropOver] = useState(false);
@@ -264,7 +266,7 @@ function FolderTreeRow({
           (depth === 0 ? " root" : "") +
           (hasChildren ? " branch" : "") +
           (hasChildren && open ? " open" : "") +
-          (count > 0 ? " has" : "") +
+          ((count ?? 0) > 0 ? " has" : "") +
           (selected ? " selected" : "") +
           (viewed ? " viewed-resolve" : "") +
           (tone ? ` state st-${tone}` : "") +
@@ -277,7 +279,7 @@ function FolderTreeRow({
         style={{ "--tree-depth": depth, paddingLeft: 8 + depth * 10 } as CSSProperties}
         data-resolve-viewed={viewed || undefined}
         title={
-          (node.virtual
+          (node.virtual && !node.incomplete
             ? `${node.path} (팀 데이터 폴더 — 내 디스크엔 없음)`
             : node.path || node.name) + countHint
         }
@@ -388,7 +390,8 @@ function FolderTreeRow({
         <span className="folder-tree-name">{node.name}</span>
         {(base || hasChildren) && leadMark && <SideMark kind={leadMark} title={markTitles?.[leadMark]} />}
         {otherMark && <SideMark kind={otherMark} title={markTitles?.[otherMark]} />}
-        {node.virtual && <span className="folder-tree-nodisk">{t("폴더 없음")}</span>}
+        {node.incomplete && <span className="folder-tree-incomplete">{t("확인하지 못함")}</span>}
+        {node.virtual && !node.incomplete && <span className="folder-tree-nodisk">{t("폴더 없음")}</span>}
         <span className="folder-tree-fill" />
         {(node.newCount || 0) > 0 && (
           <span className="folder-tree-newcount" title="마지막 방문 이후 새로 공유됨">
@@ -396,7 +399,7 @@ function FolderTreeRow({
           </span>
         )}
         {/* 생성물 0 = 흐린 '-'(두 테마 공통, Jay 2026-11-04) — 조회 전(null)·숫자 없는 트리(undefined)는 칸이 없다 */}
-        {node.count === 0 ? <span className="folder-tree-count zero">-</span> : count > 0 && (node.reviewCounts !== undefined ?
+        {count === 0 ? <span className="folder-tree-count zero">-</span> : count != null && count > 0 && (node.reviewCounts !== undefined ?
           <FolderReviewCount counts={node.reviewCounts} total={count} /> :
           <span className="folder-tree-count">{count}</span>
         )}

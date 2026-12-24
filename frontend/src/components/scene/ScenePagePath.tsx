@@ -12,7 +12,7 @@ import { CanvasToolIcon, GenCountIcon, LinkOffIcon, NodeCountIcon, PenIcon, Step
 
 // 노드·생성(·페이지) 수 — 글자 없이 아이콘과 숫자(Jay 12-02 시안 B, 목록 카드 정보와 같은 아이콘)
 function PageStats({ scenes, page, withPages = false }: { scenes: Scene[]; page: Scene; withPages?: boolean }) {
-  const gens = page.cards.filter(card => card.kind === "generation" || card.kind === "comfy").length;
+  const gens = page.cards.filter(card => card.kind === "generation" || card.kind === "comfy" || card.kind === "kt").length;
   return <span className="scene-page-stats">
     <span title="Nodes"><NodeCountIcon /><b>{page.cards.length}</b></span>
     <span title="Generations"><GenCountIcon /><b>{gens}</b></span>

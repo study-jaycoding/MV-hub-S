@@ -809,6 +809,35 @@ it("칸 변경은 목록 없는 캔버스 메타 성공을 인정하고 15초 �
   expect(calls().list).toBe(2);
 });
 
+it("Resolve reads the first page once and keeps the original usage for its cursor", async () => {
+  const usage = await import("../src/lib/resolveUsage");
+  usage.clearResolveUsage();
+  const fetch = vi.fn().mockImplementation(async (path: string) => new Response(JSON.stringify(
+    path.endsWith("/capabilities") ? {} : { keys: [["project-b", "first"]] },
+  )));
+  vi.stubGlobal("fetch", fetch);
+  const first = Array.from({ length: 200 }, (_, i) => gen(`first-${i}`));
+  vi.mocked(api.listGenerations).mockResolvedValueOnce(first).mockResolvedValueOnce([gen("next")]).mockResolvedValueOnce([gen("new")]);
+  const query: GenQuery = { tab: "my", review_filter: "resolve" };
+  try {
+    await mount({ query });
+    expect(calls().list).toBe(1);
+    expect(fetch.mock.calls.filter(([path]) => path === "/api/resolve/usage")).toHaveLength(1);
+    const sent = vi.mocked(api.listGenerations).mock.calls[0][3]?.resolveUsed;
+    expect(sent).toEqual(new Set(['["project-b","first"]']));
+    act(() => usage.setResolveUsage([["project-b", "new"]]));
+    await act(async () => { await data.loadMore(); });
+    expect(vi.mocked(api.listGenerations).mock.calls[1][1]).toEqual({ ts: 10, id: "first-199" });
+    expect(vi.mocked(api.listGenerations).mock.calls[1][3]?.resolveUsed).toBe(sent);
+    await act(async () => { await data.reloadIfStale(); });
+    expect(vi.mocked(api.listGenerations).mock.calls[2][3]?.resolveUsed).toEqual(new Set(['["project-b","new"]']));
+    expect(ids()).toEqual(["new"]);
+  } finally {
+    usage.clearResolveUsage();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("칸 변경의 메타 전체 실패·화면 전환으로 버린 응답은 성공이 아니다", async () => {
   await mount({ query: { tab: "compose" }, auto: false });
   vi.mocked(api.projects).mockRejectedValueOnce(new Error());

@@ -175,6 +175,14 @@ describe("usage report", () => {
     expect(HF_USAGE_REPORT_FILENAME).toBe("team-members-usage.csv");
   });
 
+  it("순사용 보고서는 문자 열을 보호하고 부호와 합산 정밀도를 유지한다", () => {
+    const csv = buildHfUsageCsv([
+      { date: "=date", user_email: "+mail", user_id: "-id", model: "@model", credits_used: .005, jobs: 1 },
+      { date: "2026-12-01", user_email: null, user_id: null, model: "raw", credits_used: -.015, jobs: 0 },
+    ], model => model, true);
+    expect(csv.split("\r\n").slice(1)).toEqual(["'=date,'+mail,'-id,'@model,0.005,1", "2026-12-01,,,raw,-0.015,0"]);
+  });
+
   it("groups raw output types into the five dashboard categories", () => {
     const categories = groupOutputCredits([
       { output_type: "video", count: 2, credits: 10 },

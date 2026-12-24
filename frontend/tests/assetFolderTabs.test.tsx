@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as dialogs from "../src/lib/askConfirm";
 import { readFileSync } from "node:fs";
 import { URL as NodeURL } from "node:url"; // jsdom 이 전역 URL 을 바꿔 둔다 — 파일 주소는 node 의 URL 로
 import { act, createRef } from "react";
@@ -735,7 +736,7 @@ it("Backspace 이동도 보내지 않은 코멘트를 버릴지 확인하고 취
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "작성 중");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(false);
   try {
     await backspace(input);
     expect(confirm).not.toHaveBeenCalled();
@@ -744,11 +745,39 @@ it("Backspace 이동도 보내지 않은 코멘트를 버릴지 확인하고 취
     expect(confirm).toHaveBeenCalledOnce();
     expect(localStorage.getItem("ch.assets.dir")).toBe("assets/CH/매튜");
     expect(input.value).toBe("작성 중");
-    confirm.mockReturnValue(true);
+    confirm.mockResolvedValue(true);
     await backspace();
     expect(localStorage.getItem("ch.assets.dir")).toBe("assets/CH");
     expect(host.querySelector('input[name="c"]')).toBeNull();
   } finally { confirm.mockRestore(); }
+});
+
+it("연결이 풀린 프로젝트에서 저절로 옮기기 전에 물을 때도 '버리고 이동'이 듣는다 — 목록이 새로 와 탭 번호가 바뀌어도", async () => {
+  const progress = await import("../src/lib/progressSocket");
+  const received: ((message: never) => void)[] = [];
+  const socket = vi.spyOn(progress, "connectProgress").mockImplementation(((receive: never) => { received.push(receive); return () => {}; }) as never);
+  let reply!: (leave: boolean) => void;
+  const confirm = vi.spyOn(dialogs, "askConfirm").mockImplementation(() => new Promise((done) => { reply = done; }));
+  mocks.assetProjects.mockResolvedValue({ projects: ["P"], linked: ["P"], default: "P" });
+  try {
+    await mount(); await doubleClick(card("assets/CH")); await doubleClick(card("assets/CH/매튜"));
+    await click(host.querySelector('.asset-cell button[title^="코멘트"]')!);
+    const input = host.querySelector<HTMLInputElement>('input[name="c"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "작성 중");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    mocks.assetProjects.mockResolvedValue({ projects: ["Q"], linked: [], default: "Q" });
+    await act(async () => {
+      received.forEach((receive) => receive({ type: "assets_changed" } as never));
+      await new Promise((done) => setTimeout(done, 250)); // 알림은 160ms 모아 처리한다
+    });
+    await settle();
+    expect(confirm).toHaveBeenCalledOnce();
+    await act(async () => reply(true)); await settle();
+    expect(localStorage.getItem("ch.assets.project")).toBe("Q");
+    expect(host.querySelector('input[name="c"]')).toBeNull();
+  } finally { confirm.mockRestore(); socket.mockRestore(); }
 });
 
 const chosenFolders = () => [...host.querySelectorAll(".assets-folder-card.sel")].map((el) => el.getAttribute("data-folder-path"));
@@ -781,11 +810,11 @@ it("취소한 Backspace 는 표식을 남기지 않고, 트리로 위 폴더에 
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
   input.blur();
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(false);
   try {
     await backspace();
     expect(localStorage.getItem("ch.assets.dir")).toBe("assets/CH/매튜");
-    confirm.mockReturnValue(true);
+    confirm.mockResolvedValue(true);
     await click(Array.from(host.querySelectorAll(".folder-tree-row")).find((el) => el.getAttribute("title")?.startsWith("assets/CH"))!);
     expect(localStorage.getItem("ch.assets.dir")).toBe("assets/CH");
     expect(chosenFolders()).toEqual([]);
@@ -831,6 +860,39 @@ it("I·U — 폴더 보기에서 고른 폴더 카드 안으로 한 단계씩, U
     expect(localStorage.getItem("ch.assets.dir")).toBe("assets");
     expect((await inOut("i", host.querySelector('input[placeholder="Search · Tag"]')!)).defaultPrevented).toBe(false); // 글 쓰는 칸은 글자
   } finally { delete (Element.prototype as Partial<Element>).scrollIntoView; }
+});
+
+it("I·U·Backspace — 키 이벤트 안에서 화면이 곧바로 그려져도(실제 브라우저) 온 길과 나온 카드를 잃지 않는다", async () => {
+  Element.prototype.scrollIntoView = () => {};
+  // 브라우저는 처리기가 끝나자마자 window.event 를 쥔 채 마이크로태스크를 돌린다 — React 가 이동을 급한 갱신으로 보고 그 안에서 그린다. act 는 그리기를 뒤로 미뤄 이 순서를 못 본다.
+  const key = async (name: "i" | "u" | "Backspace") => {
+    const event = new KeyboardEvent("keydown", { key: name, code: name === "Backspace" ? name : `Key${name.toUpperCase()}`, bubbles: true, cancelable: true });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    Object.defineProperty(window, "event", { configurable: true, value: event });
+    document.body.dispatchEvent(event);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    Reflect.deleteProperty(window, "event");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    await settle();
+  };
+  const dir = () => localStorage.getItem("ch.assets.dir");
+  try {
+    await mount();
+    await showAll(); // assets 의 '전체' — 두 층 아래 파일로 건너뛴다
+    await pickFile("b.png");
+    await key("i");
+    expect(dir()).toBe("assets/CH/매튜");
+    expect(pickedFiles()).toEqual(["b.png"]);
+    await key("u");
+    expect(dir()).toBe("assets"); // 위 폴더(CH)가 아니라 떠난 자리
+    expect(pickedFiles()).toEqual(["b.png"]);
+    await click(host.querySelectorAll(".lib-cut-seg button")[0]); // [모음]
+    await doubleClick(card("assets/CH"));
+    await key("Backspace");
+    expect(dir()).toBe("assets");
+    expect(chosenFolders()).toEqual(["assets/CH"]);
+  } finally { Reflect.deleteProperty(window, "event"); delete (Element.prototype as Partial<Element>).scrollIntoView; }
 });
 
 it("I·U — '전체'에서 고른 파일이 하위 폴더 것이면 I 로 그 폴더로 가서 그 파일을 고르고(그 안의 I 는 아무 일 없음), U 로 돌아오면 다시 고른다", async () => {
@@ -1055,15 +1117,15 @@ it("저장하지 않은 코멘트로 이동을 취소하면 활성 탭도 닫기
   act(() => tabs.open("assets/BG"));
   const second = tabs.tabs.find((tab) => tab.view.dir === "assets/BG")!.id;
   expect(second).not.toBe(original);
-  act(() => tabs.select(original));
+  await act(async () => { await tabs.select(original); });
   apply.mockClear(); leave.mockReturnValue(false);
   act(() => tabs.open("assets/CH"));
   act(() => tabs.open("assets/BG"));
-  act(() => tabs.select(second));
-  act(() => tabs.close(original));
+  await act(async () => { await tabs.select(second); });
+  await act(async () => { await tabs.close(original); });
   expect(tabs.active).toBe(original); expect(tabs.tabs).toHaveLength(3); expect(apply).not.toHaveBeenCalled();
   leave.mockReturnValue(true);
-  act(() => tabs.close(original));
+  await act(async () => { await tabs.close(original); });
   expect(tabs.active).toBe(second); expect(apply).toHaveBeenCalledOnce();
   state = { ...state, dir: "other" };
   act(() => root.render(<Harness scope="Q" />));

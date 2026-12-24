@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-20
+updated: 2026-12-24
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -327,8 +327,11 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | PM 대시보드 숫자·크레딧 표기 | `components/manage/WorkspaceUsageDashboard.tsx`, `lib/formatCredits.ts` | `repo/manage_credit_plan.py`, `routers/manage.py` | 크레딧은 소수 보존(반올림 금지) |
 | 어셋/생성물 썸네일 | `components/MediaThumbnail.tsx` | `services/thumbs.py`, `routers/library.py`(media-thumb) | |
 | ComfyUI 실행(로컬/Cloud) | `lib/useSceneComfyExecution.ts`, `components/scene/cards/ComfyCard.tsx` | `routers/comfy.py`, `services/comfy_client.py`, `services/comfy_run_keys.py`(실행 요청표 접수 장부 — 다시 보낸 같은 요청은 처음 작업을 돌려준다, Jay 결정 2A) | |
+| KT 노드 | `lib/sceneKt.ts`(입력 규칙·모델별 옵션·실행 상태), `lib/ktApi.ts`(허브 요청), `components/scene/cards/KtCard.tsx` | `routers/kt.py`, `routers/_set_destination.py`(Comfy와 공유하는 [SET 검사](status/KT_SET연결_2026-12-24.md)), `services/kt_window.py`, `services/kt_screens.py`, `services/kt_catalog.py`, `services/kt_submit.py` | |
 | 팀 Comfy 키(관리자가 서버에 한 번 등록) | `components/settings/ComfyConnectionSection.tsx`(키 출처 라디오·'지금 쓰는 키' 줄) | `routers/comfy_team_key.py`, `services/comfy_team_key.py`, `routers/comfy.py _raw_settings`(team 이면 받은 키) · 관리 창 `tools/server_console/comfy_key.py`·`ui.py` 'Comfy 키' | 실행 지문 v2 = 로컬은 종류+전체 주소(키 해시 없음) — 키 교체가 옛 실행 회수를 막지 않게. Cloud 는 v1 그대로 |
 | Slack 코멘트 DM·계정 연결·로컬 열기 | `components/settings/SlackNotificationSection.tsx`, `lib/useSlackSettings.ts`, `lib/slackApi.ts`, `lib/useOpenGeneration.ts`(앱 창이 먼저 받음 — 일반 탭은 0.5초 늦게, 허브가 알려 준 남은 시간 안에서만 연다), `lib/commentHighlight.ts`(열고 온 코멘트 3번 깜빡임) | `routers/slack.py`, `routers/open_generation.py`, `services/open_link.py`, `services/app_windows.py`(`find_marked`·`lift_marked` — 연 창을 찾아 올림, 옛 `raise_marked` 유지), `services/slack_client.py`, `services/slack_link.py`, `services/slack_notify.py`, `repo/slack_notifications.py`, `db_slack.py`, `tools/server_console/slack.py` | [설계·구현 기록](status/Slack알림_2026-11-05.md). 이름표 없는 추가 표, 실제 전송은 서버 또는 제한된 시험 모드만. 복원·사본 정제는 같은 기록 참조. 작업자는 공개 생성물 코멘트 저장·휴지통 복원·번들 수신(일부 성공 포함)·계정 연결·설정 변경 때 깨어난다. 유휴 시 쓰기 잠금 없이 다음 처리 시각까지 최대 60초 대기하며, 같은 DB 문맥·풀 세대·설정 원문에서만 복호화 결과를 재사용한다. |
+| 완료본 저장 · 편집 저장 | `components/manage/ExportView.tsx`·`components/manage/EditFinalDialog.tsx`·`lib/manageApi.ts`·`lib/resolveUsage.ts` | `routers/resolve_integration.py`의 `POST /api/resolve/edit-final/preview`·`POST /api/resolve/edit-final`, `routers/share.py`의 `GET /api/share/edit-finals`·`edit_finalize`·`edit_release`, `routers/manage.py`의 `save-finals`·`POST /save-finals/reveal` | [2단계 설계](status/다빈치사용_편집저장_2026-12-22.md) · PC가 타임라인과 렌더 폴더를 재확인하고 서버가 전역·프로젝트 역할과 항목별 범위·상태·버전을 재검사한다. [편집 저장](status/편집저장_최종파일까지_2026-12-23.md)은 같은 컷의 이전 최종을 선택해 공유로 돌리고 최종 지정에 성공한 키만 최종 저장에 넘긴다. |
+| 다빈치 사용 표시 | `lib/resolveUsage.ts`·`lib/progressSocket.ts`·`components/GenerationCard.tsx` | `routers/resolve_integration.py`(`GET /api/resolve/usage`), `services/resolve_selection_worker.py`·`services/resolve_selection_monitor.py`·`services/resolve_usage.py`·`repo/resolve_usage.py`·`services/resolve_usage_team.py`·`routers/share.py`(`/api/share/resolve-usage` 및 `/state`) | [사용 표시 설계](status/다빈치사용_편집저장_2026-12-22.md) · 카드와 완료본 저장은 내 기록과 열람 가능한 팀 기록을 프로젝트별로 합친다. |
 | DaVinci Resolve 전송 | `lib/useResolveTransferActions.ts`·`lib/resolveTransfer.ts` | `routers/resolve_integration.py`, `services/resolve_transfer.py`·`services/resolve_bridge.py` | 정의의 이름·별칭 보강, 읽기 전용 프로젝트 빈 선택·복구 검사. 타임라인은 같은 실행에서 고른 빈 ID·경로를 이어받는다. 구현·미완료 범위는 [2단계 기록](status/프로젝트이름변경_리졸브_2026-11-25.md) |
 | Assets의 DaVinci 프로젝트 목록·열기 | `components/assets/ResolveProjectBrowser.tsx` | `routers/assets.py`, `services/resolve_project_library.py`, `services/resolve_project_open_worker.py` | `@davinci` 내부 DB 폴더는 일반 Assets 트리에 펼치지 않는다. 표시 설정은 Assets 유효 별칭으로 상속하고 첫 편집 때 최신 저장값에 내 변경만 병합한다 |
 | 앱 자동 업데이트·릴리스 절차 | `lib/releaseUpdate.ts`, `components/UpdateProgressOverlay.tsx`(진행 덮개), `components/admin/UpdateNoticesSection.tsx`(관리자 창 업데이트 탭 — NAS 모든 판·이 PC에 먼저 설치), `tools/server_console/release.py`(팀 `배포`) | `routers/release_update.py`, `services/release_update.py`, `update_release_worker.bat` | 릴리스는 후보(`candidate.json`)만, 서버 관리 창 [릴리스]의 `배포`가 알림과 팀 표지(`latest.json`) 교체를 수행한다. `공지`/`재공지`는 알림만 — [UPDATE_ANNOUNCEMENTS.md](UPDATE_ANNOUNCEMENTS.md). 배포 스크립트는 §4. 강제 업데이트는 **워커까지** 닿아야 재설치가 된다(`MVHUB_UPDATE_FORCE` → `-ForceReinstall`) |
@@ -337,7 +340,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | 실시간 갱신(WebSocket) | `lib/progressSocket.ts` | `ws.py`, `mutation_notify.py` | |
 | 문구 번역(i18n) 추가·수정 | `lib/i18n.ts` | — | 한국어 원문이 키. `t()` 는 서버가 준 문구도 런타임에 받으므로, 원문이 소스에 없다는 이유만으로 영문 키를 지우지 않는다 |
 | 화면별 CSS 파일 찾기 | `styles/*.css`(§3.4 표) | — | |
-| 라이브러리 필터·정렬·뷰 상태 | `lib/useLibraryFilters.ts`, `components/LibraryToolbar.tsx`, `lib/libraryRequestTimeout.ts`(목록 요청 30초 제한·실제 취소, Jay 결정 15A) | `routers/library.py` | |
+| 라이브러리 필터·정렬·뷰 상태 | `lib/useLibraryFilters.ts`, `components/LibraryToolbar.tsx`, `lib/libraryRequestTimeout.ts`(목록 요청 30초 제한·실제 취소, Jay 결정 15A) | `routers/library.py`, `repo/generations_query.py` | `POST /api/generations/resolve-used`는 화면이 확인한 다빈치 사용 기록으로 목록을 거른다. |
 | 태그 편집(색/일반 태그) | `components/TagEditor.tsx`, `lib/generationTags.ts`, `lib/nameGuard.ts`(주소 한 칸에 못 들어가는 이름 검사 — 태그·전역 태그·Assets 등록 이름·Set 카드 태그, 조작 규칙 53) | `routers/generation.py`(HTTP 경계·권한·프록시, 단건과 배치), `repo/tags.py` | 에셋 쪽 색·태그는 `routers/assets_metadata.py` |
 | 휴지통(삭제·복원) | `lib/useGenerationTrashActions.ts` | `routers/generation.py`(삭제·복원), `routers/library.py`(`/api/trash` 목록·영구 삭제), `repo/trash.py`(별도 DB) | |
 | 로그인/가입/계정 승인 | `components/LoginScreen.tsx`(서버 본체 AUTH 로그인), `components/ServerLoginScreen.tsx`(로컬 허브의 팀 서버 로그인 게이트·서버 주소 변경), `lib/useHubAuth.ts`, `lib/otherTabLogout.ts`·`components/app/AuthPauseBanner.tsx`(같은 브라우저의 다른 탭 로그아웃 — 저장 못 한 것이 있으면 화면을 두고 `lib/http.ts` 의 관문이 /api 요청을 멈춘다, Jay 결정 4B) | `routers/auth.py`, `services/auth.py`, `routers/publish.py`(`/api/shared-server/*`), `services/shared_connection.py` | 로컬 허브는 팀 서버 세션이 없으면 라이브러리 대신 게이트를 띄운다 |
@@ -346,8 +349,11 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | 에셋 대장(화면 이름 '에셋 리스트' — NAS 그림 번호·이름 변경/이동 추적·레퍼런스 찾기 가속·생성 기록의 쓴 판·정한 시간 자동 훑기) | `lib/sceneAssetRelink.ts`, `components/admin/AssetRegistryTab.tsx` | `repo/asset_registry.py`(판정), `services/asset_registry.py`(관리자)·`asset_registry_scan.py`(훑기 자식), `routers/asset_registry.py`, `routers/assets.py`(locate '대장 먼저') · 결과물 훑기 `repo/nas_results.py`·`services/nas_results.py`(판정) | 설계·운영 [ASSET_REGISTRY.md](ASSET_REGISTRY.md) · 결과물 훑기 [NAS_RESULTS.md](NAS_RESULTS.md). 기본 꺼짐(서버에서 켠다) |
 | 프로젝트 CRUD·멤버·역할 | `components/manage/ProjectManagerPanel.tsx`(관리자 창 '프로젝트' 탭 — 2026-10-02 대시보드 단추·오버레이 없앰) | `routers/projects.py`, `repo/projects.py` | |
 | 작업(Task) 칸반/테이블/캘린더 | `components/manage/WorkBoard.tsx` | `routers/manage.py`, `repo/manage_tasks.py` | 소요시간 표기는 `lib/format.ts` 의 `fmtElapsed` 하나다(`1d2h3m4s`, 초를 버리지 않음, 하루 이상은 `1d1h` — Jay 확정 2026-09-18). PM 창 5곳과 정보 팝업(`InfoPopup`)의 '생성 시간'이 모두 이 함수를 쓴다. 새 뷰도 이 함수를 쓴다 |
+| 사용량 화면 그룹·사람 눌러 보기, 잔액·누적 그래프 | `components/manage/WorkspaceUsageDashboard.tsx`(고른 범위), `GroupLimitTable.tsx`, `UsageTrendChart.tsx`, `useCreditPlan.ts`, `styles/usage-view.css` | `repo/manage_credit_plan.py`(`_member_usage_rows`·`group_emails`) | 개인 한도(`members`)는 팀 전체 응답에만 |
 | 크레딧 풀·그룹 한도 설정 | `components/manage/CreditPoolSection.tsx`, `CreditPlanFields.tsx` | `routers/manage.py`(`/api/manage/credit-plan*` — 권한·API 계약), `repo/manage_credit_plan.py` | |
-| 사람별 몫(할당량)·정기 충전 손 입력 | `components/manage/MemberTable.tsx`(크레딧 시트 '몫' 칸), `CreditPoolSection.tsx`(내 몫 카드), `lib/memberTable.ts`(`memberQuotaBody`) | `repo/manage_credit_plan.py`(`_quota_split`·`_member_quota`·`save_settings` 의 몫 보존), `routers/manage.py`(3상태 `exclude_unset`) | 설계 `docs/CREDIT_QUOTA_DESIGN.md` · **본문에 `quota` 키가 없으면 유지**(배정을 통째로 다시 쓰므로 안 그러면 사라진다) |
+| 그룹 한도 방식·사람별 몫·정기 충전 손 입력 | `components/manage/MemberTable.tsx`, `CreditPoolSection.tsx`, `lib/memberTable.ts` | `repo/manage_credit_plan.py`(`_group_quota`·`_effective_quota`·`save_settings`), `routers/manage.py` | [할당 규칙](CREDIT_QUOTA_DESIGN.md) · `quota` 생략 시 유지, 공유 중 직접 할당은 계산에서 제외 |
+| 추가 크레딧 용도 | `components/manage/MemberTable.tsx`, `lib/manageApi.ts`(`saveTopup`) | `routers/manage.py`의 단건 POST, `repo/manage_credit_topup.py` | `backend/tests/test_credit_topup_use.py` · 풀 원금과 기간별 추가분을 구분한다 |
+| 크레딧 기록의 확인 필요·정기·제외 | `components/manage/MemberTable.tsx`, `lib/manageApi.ts`(`saveReceipt`) | `repo/manage_member_table.py`(`receipts=1`), `repo/manage_credit_receipt.py`, `routers/manage.py`(`POST /api/manage/credit-plan/{workspace_id}/receipts`) | `backend/tests/test_credit_receipt.py` · 후보는 잔액 관측으로 다시 계산한다. 추가 확인 후 원금을 지워도 결정은 남는다 |
 | 관리 표(멤버·그룹·프로젝트 참여를 표에서 고치기) | `components/manage/MemberTable.tsx`, `lib/memberTable.ts` | `routers/manage.py`(`GET /api/manage/member-table`), `repo/manage_member_table.py` | 표에는 자기만의 쓰기 API 가 없다 — 칸마다 기존 API(`PUT credit-plan`·`PATCH/DELETE projects/{pid}/members`). 그룹 저장은 **받은 그룹을 전부** 되보내야 한다(빠진 그룹은 서버가 지운다). 가입·등급 칸은 서버의 마지막 admin 보호가 들어갈 때까지 보기만. 설계 `docs/MEMBER_TABLE_DESIGN.md` |
 | 워크스페이스 콘솔(서브스페이스 — 대시보드 '워크스페이스' 단추, 메인·서브) | `components/manage/console/WorkspaceConsole.tsx`(목록·메인 조율·만들기), `ConsoleSubView.tsx`(그룹·크레딧·참가자), `lib/workspaceConsole.ts`(`topupAddBody`) | `routers/workspace_console.py`(`/api/manage/console/*`), `repo/workspace_console.py`(시드·연결·메인 최초 지정(바꾸지 않음)·개요), `repo/console_guard.py`(보호 판정) | 설계 `docs/WORKSPACE_CONSOLE_DESIGN.md` · 앱은 힉스필드 워크스페이스를 **못 만든다** — '만들기'=보고된 것을 서브로 연결. 손 편집은 `PUT credit-plan`, 서브 참가자 맞춤은 `services/hf_workspace_members.py`가 로컬에서 읽고 `POST /console/workspaces/{workspace_id}/hf-sync`와 `repo/hf_roster_sync.py`에서 처리한다 |
 | 알림 센터(코멘트·업데이트 공지) | `components/NotificationCenter.tsx` | `routers/notifications.py`, `routers/update_notices.py` | |
@@ -452,7 +458,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `auth.py`(513줄) | `POST /api/auth/{login\|access\|register}`·`PATCH /accounts/{email}/*` (16) | 가입·로그인·세션쿠키·계정 승인/역할/숨김 + 10분 super-admin 승격 | 0곳(로컬·서버 겸용 코드) |
 | `members.py`(65줄) | `GET /api/members`·`PATCH /members/{uid}/global-roles` (2) | 전역 멤버 목록·전역역할 변경 | 0곳 |
 | `projects.py`(622줄) | `GET /api/projects`·`POST /assign`·`GET /{pid}/folder-counts` 등 (17) | 프로젝트 CRUD·배정·멤버 역할·폴더 카운트 | 19곳 |
-| `manage.py`(2508줄) | `POST /telemetry/push`·`GET /team-overview`·`GET /tasks[-batch]`·`POST /save-finals`·`GET /save-finals/progress`·`POST /save-finals/cancel` (47) | PM 대시보드: 텔레메트리 수신·팀 집계·크레딧 플랜·작업 CRUD·골드 저장 | 11곳. 서로 무관한 5개 도메인이 한 파일(§5) |
+| `manage.py`(2849줄) | `POST /telemetry/push`·`GET /team-overview`·`GET /tasks[-batch]`·`POST /save-finals`·`GET /save-finals/progress`·`POST /save-finals/cancel`·`POST /save-finals/reveal` (48) | PM 대시보드: 텔레메트리 수신·팀 집계·크레딧 플랜·작업 CRUD·완료본 저장과 폴더별 누락 확인 | 11곳. 서로 무관한 5개 도메인이 한 파일(§5) |
 | `workspace_console.py`(127줄) | `GET /console/overview`·`POST /console/workspaces`·`PATCH /console/workspaces/{id}`·`PUT /console/allocation-base`·`PUT /console/main`·`POST /console/workspaces/{workspace_id}/hf-sync` (6) | 워크스페이스 콘솔(서브스페이스) — `manage.py` 가 include(접두 `/api/manage`) | 없음(서버 권위, 미들웨어가 위임) |
 | `manage_quota.py`(33줄) | `GET /api/manage/credit-plan/my-quota` (1) | 내 크레딧 몫·이번 기간 사용·남은 몫 조회 — 공유 서버 위임·본인 워크스페이스 멤버만. **표시 전용**(생성은 이 값을 확인하지 않는다, 2026-09-30) | 0곳 |
 | `update_notices.py`(약 205줄) | `GET /api/update-notices`·`POST /admin/register`·`GET /admin/item`·`DELETE /admin/{id}` (9) | 릴리스 공지 등록·고정·공표·읽음·후보 단건 조회(promote 확인용)·`해제`(멱등) | 0곳(쓰기는 서버 Admin 역할 게이트로 제한 — 프록시 위임과는 다른 종류의 서버 제약) |
@@ -489,6 +495,9 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 별도 창(Assets·관리)을 앱 창 위로 올리기는 `routers/app_windows.py`(약 30줄)의 `POST /api/app-windows/raise`(1개) — 이 PC 요청만, 윈도우·팀 서버 아님일 때만 올린다(아니면 0).
 `_LOCAL_PREFIXES` 와 라이브러리 변경 알림 제외에 둔다. 창 찾기·올리기는 `services/app_windows.py`, 부르는 쪽은 `lib/popupWindows.ts`(앱을 떠났다 앱 창으로 돌아올 때만). 기록 [별도창 앞으로](status/별도창_앞으로_2026-10-26.md).
 
+캔버스 KT 노드의 KT 입력은 `routers/kt.py` 의 `POST /api/app-windows/kt-fill`, 샷·모델 목록은 `GET /api/app-windows/kt-catalog`, 생성 큐 등록은 `POST /api/app-windows/kt-submit`·`GET /api/app-windows/kt-attempts/{id}`(기본 꺼짐, `CONTENT_HUB_KT_SUBMIT=1`) — 이 PC 요청만, 화면 계정 대조, 값·이미지 재검사. 창과 칸 채우기는 `services/kt_window.py`, 모델마다 다른 화면은 `services/kt_screens.py`, 부르는 쪽은 `lib/ktApi.ts`.
+허브 표식 `kt_options_v1`(생성 요청은 `kt_submit_v1` 도)이 없으면 화면이 보내지 않는다. `kt-fill` 은 생성 단추를 누르지 않는다. 누르는 곳은 `services/kt_submit.py` 하나다. 기록 [KT 입력](status/캔버스_KT입력_2026-12-23.md) · [KT 노드 v2](status/캔버스_KT노드_v2_2026-12-23.md) · [모델별 옵션](status/캔버스_KT노드_모델별옵션_2026-12-23.md).
+
 | 파일 | URL·라우트 수 | 한 줄 책임 | 프록시 위임 |
 |---|---|---|---|
 | `db_transfer.py`(977줄) | `GET /api/db/export`·`POST /import\|/server-backup\|/server-restore` (9) | 로컬 DB export/import, 서버 백업 업로드·연속성, 서버 복원 | 4곳 |
@@ -514,6 +523,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `_common.py` | 111 | 공용 상수·헬퍼(`new_id`, `clean_folder_path`, `GEN_BASE_JOINS`) | 모듈 상수 직접 import |
 | `_visibility.py` | 60 | 팀 가시성·알림 가시성 SQL 조각의 단일 출처 | `team_generation_visibility_clause` |
 | `generation_rows.py` | 270 | 조회 결과에 asset/ref/tag/공유/계보/코멘트뱃지 붙이기 + 단건·배치 페치 | `_attach_children`·`_fetch_generation`(내부 전용) |
+| `resolve_usage.py` | — | 로컬 사용 기록 교체·장치별 보고 순번과 공유 상태 확인·조회자와 보고자의 현재 권한 판정. 프로젝트·계정 삭제 시 외래 키로 팀 보고와 상세 행을 함께 지운다. | `services/resolve_usage.py`·`routers/resolve_integration.py`·`routers/share.py` |
 | `generations_query.py` | 474 | 목록·단건·통계·코멘트수·메트릭(읽기 전용) | `repo.list_generations`·`get_generation`·`generation_stats` |
 | `generations.py` | 1090 | 로컬 생성·상태 전이·재조정·색/태그/최종·삭제(쓰기) | `repo.create_local_generation`·`set_status`·`delete_generation` |
 | `generation_delete.py` | 37 | generation 본체+자식행 물리 삭제 저수준 1함수 | `delete_generation_rows` |
@@ -594,15 +604,17 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 
 | 파일 | 약 줄 | 한 줄 책임 | 주 진입점 |
 |---|---:|---|---|
-| `manage.py` | 1023 | PM 파사드 — 폴더·대시보드 요약·기획·완료본 export·생성물 링크 | `manage.dashboard_summary`·`link_generations` |
+| `manage.py` | 1175 | PM 파사드 — 폴더·대시보드 요약·기획·완료본 export·생성물 링크. `list_exports`는 프로젝트별 대장 조회와 탐색기용 단건 조회를 담당한다 | `manage.dashboard_summary`·`link_generations` |
 | `manage_tasks.py` | 1297 | 작업 조회·자동 폴더 작업·담당자 배정·CRUD·순서·배치삭제 | `manage.list_tasks`·`sync_folder_tasks` |
 | `manage_schema.py` | 733 | 사이드카 테이블·멱등 마이그레이션 경계(모든 manage 모듈이 먼저 부름) | `ensure_manage_schema` |
 | `hf_roster_sync.py` | 278 | 서브의 힉스필드 명단 대조·그룹 짝 선택·변경 확인·숨김과 복귀를 크레딧 배정과 함께 저장 | `hf_roster_sync.calculate_diff`·`sync_roster` |
-| `manage_credit_plan.py` | 756 | 크레딧 풀·그룹 한도·긴급충전·기간 계산 + 대시보드 읽기 모델 | `manage_credit_plan.get_settings`·`plan_view` |
+| `manage_credit_plan.py` | 1388 | 크레딧 풀·그룹 한도 방식·기간별 잔여·대시보드·충전 결정 트랜잭션 | `get_settings`·`plan_view`·`save_topup`·`save_receipt` |
+| `manage_credit_receipt.py` | 207 | 메인·서브 잔액 비교, 중복과 손 기록 대조, 확인·제외 결정 | `observations`·`read`·`write` |
+| `manage_credit_topup.py` | 199 | 추가 충전 원금·개인과 공유 배분·기록 전용·영구 종료·전체 저장 보호 | `read_shares`·`write_one`·`write_list`·`end_changed` |
 | `manage_member_table.py` | 133 | 관리 표 읽기 — 계정(이메일) 한 줄에 그룹·프로젝트 역할·HF 플랜·사용량 조인. **쓰기 없음**. uid 없는·어긋난 계정은 `project_lock` | `member_table` |
 | `workspace_console.py` | 616 | 워크스페이스 콘솔(서브스페이스) — 메인 1·서브 N 표식(`workspace_console` 표), 첫 사용 시드(MILLIONVOLT), 연결·내리기·메인 최초 지정(한 번 정하면 바꾸지 않음 — 409, 등록부에서 사라지면 `main_orphan`), 메인 조율 개요(서브마다 `plan_view` 숫자만) | `workspace_console.overview`·`link_sub`·`set_main` |
 | `console_guard.py` | 43 | 서브스페이스 보호 판정 잎 모듈 — 전환 표식·상태 짝·`managed_sub`·`guard_project_change`·`ConsoleManaged`. 다른 repo 를 import 하지 않아 크레딧 계획·프로젝트·신원 모듈과의 import 순환을 끊는다(`workspace_console` 이 재노출) | `managed_sub`·`guard_project_change` |
-| `manage_quota.py` | 117 | 내 몫 읽기 모델 — 그룹 인당 한도·덮어쓰기·이번 기간 사용(실제+견적). 몫이 없으면(미배정·한도 없음) `pool_total`(이번 달 정기+긴급 충전) | `my_quota` |
+| `manage_quota.py` | 124 | 개인 사용·개인 또는 공유 잔여·소진 안내. 몫이 없으면 충전 달 기준 `pool_total` | `my_quota` |
 | `manage_transactions.py` | 483 | 계정 크레딧 거래 적재 + 생성물 근접 매칭 | `manage_transactions.record_transactions` |
 | `manage_telemetry.py` | 406 | 로컬 텔레메트리 outbox 저장·조회·전송 정산 | `manage_telemetry.mark_telemetry_dirty*` |
 | `result_fingerprint.py` | 112 | 결과 파일 부분 지문 asset 칸 — 수집 대상·재확인 기록·실패·재전송·전달 정산([RESULT_FINGERPRINT.md](RESULT_FINGERPRINT.md)) | `result_fingerprint.probe_targets`·`record_probe_success` |
@@ -670,13 +682,14 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `windows_drag.py` | Windows 원본 파일 COPY 드래그 · 같은 스레드·COM 범위에서 취소·Esc·버튼 해제 판정과 정리 | `routers/assets` |
 | `asset_mounts.py` | 계정별 마운트 JSON 저장소(파일 잠금 + 원자 저장) | `routers/assets` |
 | `asset_tree.py` | 폴더 트리 재귀 탐색 + 완전성을 같은 세대에 묶는 TTL 캐시 + 무효화 | `routers/assets` |
+| `scan_ahead.py` | 깊은 폴더를 훑을 때 하위 폴더 목록을 8개까지 앞서 읽기(NAS 왕복 줄이기). 순서·상한·실패 판정은 부르는 쪽 | `asset_tree.build_tree` |
 | `reference_match.py` | MCP 참고 그림의 전체 RGB 대조·보수적 원본 연결·시간 및 작업 상한 | `routers/mcp_v2` · `test_reference_match.py` · `test_mcp_reference_import.py` |
 | `asset_watcher.py`(881줄) | watchdog 감시 → 캐시 무효화 + `assets_changed` WS 브로드캐스트 | `main`·`projects` |
 | `asset_registry.py`(약 330줄) | 에셋 대장 관리자(서버, 기본 꺼짐) — 훑기 자식 하나·시간 상한+30초 `taskkill /T /F`·완주 결과만 `BEGIN IMMEDIATE` 한 번에 반영·큰 파일 전용 실행·정한 시간 자동 훑기(서버 시계 2분 창·`consume_slot` 회차 표식·`request_scan(wait=False)`)·서버 종료 때 먼저 정리(끊긴 훑기는 기록을 안 덮음). health·ready 와 무관 | `main`(lifespan)·`routers/asset_registry` |
 | `asset_registry_helper.py`(약 230줄) | 에셋 대장 **도우미 PC 훑기**(로컬 허브) — 관리자 상속, 서버 자리(lease)로 프로젝트 전체를 감싸고 결과를 서버로 올림. 시작 때 토큰·주소 고정(정한 시간 훑기는 claim 문맥 `ctx` 그대로)·공유 주소(UNC) 대조 | `routers/registry_helper`·`main`(종료) |
 | `asset_registry_scan.py`(약 410줄) | 에셋 대장 훑기 **자식 프로세스 전용** — NAS 목록·지문만(DB 안 씀), 폴더 초당 20·지문 1 MiB 속도 상한, 파일 단위 미판정, 부모가 사라지면 스스로 멈춤. 결과물 모드(render 포함·앞 64KiB·PNG 청크 걷기) | `services/asset_registry`(`python -m`, §2.6) |
 | `nas_results.py`(약 140줄) | NAS 결과 파일 ↔ 생성물 판정 — 단서별 후보 집합의 교집합(강 단서 장부 없음이면 보류), 전체 장부로 유일성. 화면·API 없음(토대) | 서버 분석 코드(아직 없음) |
-| `project_folders.py` | 프로젝트 Render 루트 상태·폴더 트리 TTL 캐시·탐색기 열기 · 같은 렌더 폴더를 쓰는 다른 프로젝트(`projects_sharing_root` — Z:·UNC 를 맞춰 견주고, 드라이브 대응을 모르면 같을 수 있다고 봐 미러 정리를 막는다) | `manage`·`asset_tree` |
+| `project_folders.py` | 프로젝트 Render 루트 상태·폴더 트리 TTL 캐시(`scan_ahead.py`로 하위 목록 미리 읽기, 읽기 실패는 `incomplete`)·탐색기 열기(`reveal_in_explorer`는 어셋과 완료본 공용) · 같은 렌더 폴더를 쓰는 다른 프로젝트(`projects_sharing_root` — Z:·UNC 를 맞춰 견주고, 드라이브 대응을 모르면 같을 수 있다고 봐 미러 정리를 막는다) | `manage`·`asset_tree`·`assets` |
 
 **ComfyUI**
 
@@ -697,8 +710,10 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `resolve_status_runner.py` | fusionscript 상태·가져오기·프로젝트 열기를 자식 프로세스로 격리·인터프리터 폴백. **켜기 창**: 앱이 Resolve 를 켜는 동안(최대 90초) 모든 Resolve API 호출을 `_select_interpreter` 한 곳에서 막고, 켤 때 받은 `launch_id` 를 가진 열기만 통과시킨다 — 새 Resolve 호출 경로도 반드시 여기를 지나야 관문이 적용된다 | `resolve_integration`·`diagnostics`·`selection_monitor`·`project_library`·`routers/assets` |
 | `resolve_probe.py` | 연결 상태 검사 자식 프로세스 진입점(`-m`, §2.6) | `resolve_status_runner` |
 | `resolve_import_worker.py` | 가져오기 자식 프로세스 진입점(§2.6) + `AttemptJournal` | `resolve_status_runner` |
-| `resolve_selection_monitor.py`(547줄) | 선택 감시 자식의 수명·WS 전달·일시정지 컨텍스트(켜기 창 중에도 멈춤 — `_held()`) | `main`·`resolve_integration`·`routers/assets` |
-| `resolve_selection_worker.py` | Media Pool 선택을 읽는 장기 자식(JSONL 1줄, §2.6) — 부모의 stdin 파이프가 닫히면 스스로 끝남 | `resolve_selection_monitor` |
+| `resolve_usage.py` | 표식·장부의 생성물 식별, 감소 재확인과 계정·연결 세대 검사 | `resolve_selection_monitor` |
+| `resolve_usage_team.py` | 기동·재로그인·재연결 때 계정 DB를 대조한다. 같은 PC의 다른 계정 보고는 Resolve에서 해당 프로젝트를 다시 완전히 읽어야 교체한다. 공유·해제 성공은 0.5초 동안 모아 다음 감시 회차에 대조한다. 실패하면 프로젝트별 최신 기록만 5·15·60초 뒤 재시도하고, 변경이 없으면 서버 복원이나 외부 공유 변경을 놓치지 않도록 15분 간격으로만 대조한다. 장치 번호와 PC의 `resolve_usage.key`로 주소 이전 후에도 같은 장치를 식별한다. 키는 임시 파일로 교체하고 길이가 잘못되면 다시 만든다. | `resolve_selection_monitor`·`resolve_usage` |
+| `resolve_selection_monitor.py` | 선택 감시 자식의 수명·사용 목록 조립·WS 전달·일시정지 컨텍스트(켜기 창 중에도 멈춤 — `_held()`) | `main`·`resolve_integration`·`routers/assets` |
+| `resolve_selection_worker.py` | Media Pool 선택과 사용 여부를 읽는 장기 자식(선택·사용·생존 신호별 JSONL, §2.6) — 부모의 stdin 파이프가 닫히면 스스로 끝남 | `resolve_selection_monitor` |
 | `win_job.py` | Windows Job Object — 자식 트리를 통째로 소유·종료·종료 확인(남은 프로세스 수), kill_on_close=True 일 때 핸들이 닫히면 OS 가 정리. 자식은 멈춘 채 만들어 넣는다. 호출마다의 Job 으로 자식을 돌리는 `run_in_job`(제한 시간 때 트리째 종료 · 종료 미확인 트리는 붙들어 두고 다음 호출이 재확인 · 실행 뒤 통신 오류는 `ChildOutcomeUnknown`)과 소유로 판정하는 이름 붙은 뮤텍스(`NamedMutex`·Resolve 변경 문)도 여기 | `resolve_selection_monitor`·`resolve_status_runner`·`resolve_mutation_guard`·`resolve_selection_worker`·`resolve_library_dialog` |
 | `resolve_library_connect_worker.py` | 라이브러리 연결 자동화(PowerShell)를 돌리는 자식 — 문지기를 거쳐 떠서 도는 동안 변경 문을 쥐고, 80초 제한·뒷정리를 허브 대신 집행한다(허브가 죽어도 유지) | `resolve_library_dialog._run_automation_exclusively` |
 | `resolve_mutation_guard.py` | Resolve 를 바꾸는 자식의 문지기(`-m … <모듈>`) — 사는 동안 변경 문(이름 붙은 뮤텍스)을 쥐어 다른 프로세스의 변경·선택 읽기와 겹치지 않게, 2초 안에 못 쥐면 대상을 시작하지 않고 종료 코드 75 | `resolve_status_runner._run_child` |
@@ -706,6 +721,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `resolve_lock.py` | 기기 락 파일 경로·host_id·프로세스 생성시각 | `resolve_integration` |
 | `resolve_transfer_gate.py` | 릴리스 업데이트 ↔ 전송 프로세스 간 상호 배제(핸들 락) | `resolve_integration`·`import_worker`·`resolve_transfer` |
 | `resolve_timeline.py` | 편집 탭의 타임라인을 현재 Resolve 프로젝트에 **새 타임라인**으로 짓는다. `validate_plan`(순수 — 프런트 계획을 믿지 않는다: 형식·범위·트랙별 겹침·요청의 생성물인지) + `build_timeline`(가져온 클립 찾기 → 짧은 원본이면 안 만듦 → 만들기·24fps·트랙·영상·소리·끔·북마크·인/아웃·잠금·저장, 넣을 때마다 되읽어 대조, 바꾸기 직전마다 프로젝트·현재 타임라인 확인, 실패해도 지우지 않음). **표준 라이브러리와 `resolve_bridge` 만 쓴다**(자식 프로세스에서 돈다). Resolve API 규칙은 모듈 머리의 실측 목록([EDIT_TAB.md](EDIT_TAB.md)) | `resolve_integration`·`resolve_timeline_worker`·`resolve_status_runner` |
+| `resolve_edit_worker.py` | 편집 저장 전용 읽기 자식. 선택 타임라인의 활성 영상·소리 클립과 소속이 불확실한 복합 후보를 분리한다. 다른 타임라인과 꺼진 클립도 읽어 이전 최종을 보호한다. 읽기가 불완전하면 공유로 돌리지 않는다 | `resolve_status_runner`·`test_resolve_edit_final.py` |
 | `resolve_timeline_worker.py` | 그 자식 프로세스 진입점(§2.6) — 가져오기와 타임라인 짓기를 한 프로세스·한 전송 보호(`transfer_lease`) 안에서 잇는다. 가져오기가 `complete` 가 아니면 짓지 않는다 | `resolve_status_runner` |
 | `resolve_diagnostics.py` | 설치·Python·API·연결을 분리해 읽기 전용 진단 | `resolve_integration` |
 | `resolve_library_dialog.py` | Assets `@davinci` 경로를 Project Library 로 연결(Connect 까지). 이미 등록됐는지는 Resolve 의 `dblist.conf` 를 **경로로** 대조(드라이브↔UNC 맞춤), Connect 뒤 성공은 Resolve API 목록으로 판정 | `routers/assets`, `services/resolve_project_library` |
@@ -758,7 +774,13 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `clean_feed_session.py`(약 1000줄) | 클린 피드 세션(허브당 하나) — 앱(main)·피드 창(feed) WS 중계(역할별 글 종류·최신만 대기·key 순서·보내기 1초 시한·보임 때 재동기 번호) · 계정 세대값·식별값이 open 때와 다르면 영구 종료(사유 32개 기억) · 장면의 같은 출처 미디어 주소에 번호 → 로컬 파일 직접 또는 서버 보존본만 세션 계정(pin)으로 중계 · 크롬을 띄우자마자 등록·응답(창 찾기는 `arm` 뒤 창 스레드 — 늦은 실패 `window-not-found`·`wrong-monitor` 는 세션 종료 사유) · 끝난 세션의 창을 대기 창으로 두는 대기 기록(`Standby` reserved→ready→assigned→delivered · 일회용 토큰은 피드 연결로만 · 대기 WS 에 `assign` 한 번 · 다시 쓴 창은 새 피드 ready 전엔 안 보임·3초) | `routers/clean_feed` |
 | `clean_feed_window.py`(약 690줄) | 클린 피드 창(윈도우 전용 ctypes) — 전용 프로필 키오스크 크롬을 멈춘 채 만들어 허브 Job 에 넣고 재개 · 두 단계(띄우기 → 허브의 `arm` 뒤 제목 창 찾기·맞춤·고른 모니터 = 나온 모니터·초점 되돌림, 창 탐색 중엔 0.02초 폴링) · 앱 active 또는 맨 앞이 피드일 때만 TOPMOST 보임, 아니면 숨김(0.15초 거둠) · 사람이 닫음 감지 · 대기 창(`release` 로 숨김 → `open(reuse=)` 로 숨긴 채 새 세션 · `ready` 뒤 보임 · 10분). Win32 호출과 폴링은 **전용 스레드 하나**에서만 | `clean_feed_session` |
 | `app_windows.py`(약 150줄) | 별도 창을 앱 창 위로(윈도우 전용 ctypes) — 맨 앞 창(제목 = 앱 창 제목)과 같은 프로세스의, 제목이 별도 창 제목(뒤 ` - Chrome` 허용)인 보이는·최소화 안 된 창을 아래 것부터 TOPMOST → NOTOPMOST(NOACTIVATE·ASYNC — 초점은 앱 창 그대로). 다른 프로세스의 HWND_TOP 은 맨 앞 창 밑에 놓여 못 쓴다(실측). `bring_forward` = 백엔드가 띄운 MV Board 창을 앞으로·초점(앞창 잠금이면 AttachThreadInput, 안 되면 위로만, 그새 다른 창으로 갔으면 안 건드림) — [기록](status/보드탭_앞으로_2026-12-15.md) | `routers/app_windows`, `mvboard_install.bring_board_forward` |
-| `final_export.py` | 완료 탭 저장 '대상 판정' 순수 정책 단일 출처 — 종류 `final`(최종) · `shared`(공유 중·최종 아님, 보류 포함). 두 집합은 겹치지 않는다 | `manage` |
+| `kt_window.py` | KT 입력(윈도우 전용) — 계정마다 전용 크롬 창 하나를 띄우거나 다시 써서 KT 샷 화면에서 모델에 맞는 칸을 채우고 다시 읽어 비교한다. 한 번에 하나, 전체 75초. 생성 단추는 찾지도 누르지도 않는다 — [기록](status/캔버스_KT입력_2026-12-23.md) | `routers/kt` |
+| `kt_screens.py` | KT 모델 표(화면·받는 값·역할)와 화면마다 칸을 찾고 채우는 JS. 화면의 `lib/sceneKt.ts` 표와 같아야 한다. 생성 단추는 모른다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `services/kt_window`, `services/kt_submit`, `services/kt_catalog`, `routers/kt` |
+| `kt_result.py` | [KT 결과](status/KT결과_카드_2026-12-23.md) 등록·소유권 검사·부분 읽기·사용 시 원본 저장 | `routers/kt`, 공유·전송·프로젝트 배정 |
+| `kt_submit.py` | KT 이미지·영상 요청을 큐에 한 번만 등록하고 그 작업만 따라간다(기본 꺼짐). 기록 파일 이름 = 값의 지문. 모르면 다시 누르지 않는다 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `routers/kt`, `routers/auth`(표식) |
+| `kt_catalog.py` | KT 의 샷 이름·모델 목록 읽기(GET 만, 로그인 없음)와 채우기 직전 재확인 — [기록](status/캔버스_KT노드_v2_2026-12-23.md) | `routers/kt` |
+| `kt_library.py` | Seedance 참고 이미지 여러 장의 KT 공용 보관함 조회·등록·대조 — [기록](status/KT_Seedance여러장_2026-12-24.md) | `routers/kt`, `services/kt_submit` |
+| `final_export.py` | 폴더 저장과 완료 탭의 대상 판정 — 종류 `final`(최종) · `shared`(공유 중·최종 아님, 보류 포함). 두 집합은 겹치지 않는다. 완료 탭의 비교·업데이트·미러는 최종만 다룬다 | `manage` |
 | `export_names.py` | 파일 이름 규칙과 렌더 폴더의 이름 장부. **v2(2026-10-13, `docs/EXPORT_SYNC_DESIGN.md` §7)** = `<프로젝트>_<폴더 마디>_<work\|share\|fin\|davinci>_<작업자>_<번호>` · 장부 `_mvhub_sync/names2`(`NameBook2` — n·g·d·r 항목): 번호는 '컷 폴더 × 작업자' 한 줄에서 이름을 처음 받은 순서, 종류와 무관하게 생성물마다 하나. 열쇠는 `job_id`·`id` 둘(`Ident` — 적을 때 `id` 먼저, 찾을 때 `job_id` 먼저), 같은 생성물이 두 번호를 받으면 `r` 로 잇는다. `allocate` 는 쓰기 직전에 장부가 바뀌었는지 보고(`refresh`) 다시 읽는다. 이름 읽기는 `parse_v2`·`saved_shape`(비교·미러의 '저장본 꼴'). **v1(§6)** = `<폴더 마디>_<share\|fin\|davinci>_<번호>` · 장부 `names`(`NameBook`) — 이미 있는 옛 파일을 알아보는 데 계속 쓴다. 번호의 권위는 서버가 아니라 이 장부다. 확정은 덮어쓰지 않는 이름 바꾸기(`commit_new`) | `manage`(저장·비교)·`resolve_transfer`·`library`(다운로드 이름) |
 
 ### 2.6 숨은 진입점
@@ -789,6 +811,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 ---
 
 ## 3. 프런트엔드
+
+앱 확인·알림은 `frontend/src/lib/askConfirm.tsx`가 HostConfirm을 순서대로 열고 `frontend/src/lib/useScopedConfirm.ts`가 중복·계정·화면 변경을 검사한다. `frontend/tests/askConfirm.test.tsx`에서 키·초점·휴지통·메뉴·브라우저 기본 창 재도입을 검사한다.
 
 ### 3.1 최상위 (`frontend/src/`)
 
@@ -838,6 +862,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `cards/TextCard.tsx`(432줄) | 텍스트 노드 — 편집칸(contentEditable — 쓰는 중에도 알약, 캐럿 복원) + @ 고르기 목록(친 자리 바로 위) + @토큰 인라인 미리보기 | `TextCard` |
 | `cards/ReferenceCard.tsx`(126줄) | 레퍼런스 카드 — 썸네일 격자·정보/미리보기 | `ReferenceCard` |
 | `cards/HeadCard.tsx` | 제목(Head) 본문·편집·읽기 — 스타일은 `lib/sceneHead.ts`, 조절은 `SceneHeadToolbar.tsx` | `HeadCard` |
+| `cards/KtCard.tsx` | KT 노드 본문 — 상태·아래 단추 막대와 설정(샷 세 칸·모델별 옵션)·생성 요청 확인 창 | `KtCard` |
 | `cards/SetCard.tsx`(100줄) | Set 노드 — 폴더 드롭 + 태그 텍스트 | `SetCard` |
 | `cards/ViewCard.tsx`(82줄) | View 노드 — 합쳐진 영상 미리보기·텍스트 모달 진입 | `ViewCard` |
 | `cards/ModelCard.tsx`(73줄) | 모델 노드 — 저장된 모델·파라미터 표시, 그룹 차단 표시 | `ModelCard` |
@@ -883,6 +908,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | 파일 | 한 줄 책임 | 주 진입점 |
 |---|---|---|
 | `ThumbnailGrid.tsx`(716줄) | 생성물 카드 가상 그리드 · 마퀴/키보드 선택 · 날짜 그룹 · 빈 목록 안내(받는 중이면 '불러오는 중…' — `loading`) · 바깥 끌기 선택 끄기(`selectLocked`) · 폴더 창을 연 카드 표시(`openedFromId`) · 캔버스 '생성 결과' 창용 선택 기능(안 주면 종전 그대로): 카드 위 칸(`cellHeader`)·'마지막으로 본' 지정(`lastViewedId`)·흐림(`dimIds`)·폴더 표 표시만(`showFolder`)·이동과 함께 기준 카드 지정(`resolveScrollRequest.focus`) · 선택을 푼 Esc 는 `keyHandled` 로 표시 | `ThumbnailGrid` |
+| `KtResultMark.tsx` | 캔버스·워크스페이스의 KT 마크, 저장 중과 오류 | `KtResultMark` |
 | `GenerationCard.tsx`(779줄) | 카드 1장(그리드/리스트 두 모드) · 호버 영상 · 드래그 · 폴더 이름표(`onOpenFolder` 를 받았을 때만 — 카드 아래 변 가운데에 붙인 표·이름만·반투명, 소스·상태 배지는 그 위에 한 묶음 `.card-bottom`. `showFolder` 만 받으면 누를 수 없는 표시 `.card-folder.static`) · 고른 폴더 밖 흐림(`dimmed` → `.folder-dim`) · 폴더 창 안의 '방금 누른 카드' 표시(`openedHere` — 같은 자리·같은 모양에 글자·테두리만 라임, 카드 테두리는 안 건드림) | `GenerationCard`(memo) — 캔버스의 `scene/cards/GenerationCard.tsx` 와 이름만 같은 별개 파일(§5-b) |
 | `MediaThumbnail.tsx`(157줄) | 영상 포스터/이미지/포스터 없는 영상 3분기 통합 표현 | `MediaThumbnail`(10곳 재사용) |
 | `LibraryToolbar.tsx`(약 335줄) | 타입 필터·검토 필터·크기 슬라이더·리스트/그리드 토글·태그 패널 · 폴더 묶음 보기 전환(`folderCards` — [모음 \| 전체]·'컷 N · M건', 받았을 때만) · 사이드바 끝선 손잡이(`SidebarEdgeToggle` — 폴더 창·생성 결과 창 안의 도구 줄은 `showFilterToggle:false`) | `LibraryToolbar` |
@@ -1052,20 +1078,25 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 |---|---|---|
 | `ManageWindow.tsx`(147줄) | `?embed=manage` 분리 창 + 탭 호스트(§3.5) | `ManageWindow` |
 | `manage/DashboardView.tsx`(601줄) | 통합 대시보드(머리 '상세' 단추 → 프로젝트 상세 + 에피소드/시퀀스 트리 · '워크스페이스' → 서브스페이스 ↔ 관리 표) | `DashboardView` |
-| `manage/WorkspaceUsageDashboard.tsx`(1008줄) | 워크스페이스 사용 현황 · 머리글(＋프로젝트 · 관리 표 아이콘 · 보고서 내려받기 메뉴)(크레딧 링·추이 차트·멤버/모델 표) | `WorkspaceUsageDashboard`·`HoverMetric` |
-| `manage/CreditPoolSection.tsx`(399줄) · `CreditPlanFields.tsx`(508줄) | 크레딧 풀 표시 / 그룹·충전 편집 창 | 각 절 |
-| `manage/MemberTable.tsx`(264줄) | **관리 표** — 계정 한 줄에 등급·크레딧 그룹·프로젝트 참여·보고된 사실. 칸을 고치면 기존 API 로 즉시 저장(직렬 큐 → 큐가 비면 재조회). 설계 `docs/MEMBER_TABLE_DESIGN.md` | `MemberTable` |
+| `manage/WorkspaceUsageDashboard.tsx`(1347줄) | 워크스페이스 사용 현황 · 머리글(＋프로젝트 · 관리 표 아이콘 · 보고서 내려받기 메뉴)(크레딧 링·추이 차트·멤버/모델 표) | `WorkspaceUsageDashboard`·`HoverMetric` |
+| `manage/CreditPoolSection.tsx`(248줄) · `CreditPlanFields.tsx`(508줄) | 크레딧 카드(공간·그룹·사람·내 것) / 그룹·충전 편집 창 | 각 절 |
+| `manage/GroupLimitTable.tsx` · `UsageTrendChart.tsx` · `useCreditPlan.ts` | 사용량 화면의 그룹별 한도 표 / 잔액·누적 + 막대 그래프 / 크레딧 조회 훅 | 각 절 |
+| `manage/LimitMark.tsx` | 1인당·그룹 전체 한도 방식 아이콘 | 그룹·사람별 한도와 잔여 |
+| `manage/CreditInput.tsx` · `useCreditGrid.tsx` | 크레딧 입력칸 — 한 칸짜리 칸과 숫자 패드 / 표의 여러 칸 고르기·붙여넣기·모아 저장. 설계 `docs/status/크레딧_입력칸_2026-12-23.md` | `CreditInput`·`CreditPad` / `useCreditGrid`·`CreditGridCell`·`CreditGridBar` |
+| `manage/MemberTable.tsx`(264줄) | **관리 표** — 계정 한 줄에 등급·크레딧 그룹·프로젝트 참여·보고된 사실. 칸을 고치면 기존 API 로 즉시 저장(직렬 큐 → 큐가 비면 재조회). 크레딧 열만 `useCreditGrid` 로 모아 두었다가 [N명 저장]에서 보낸다. 설계 `docs/MEMBER_TABLE_DESIGN.md` | `MemberTable` |
 | `manage/WorkspacePicker.tsx`(78줄) | 대시보드 머리의 **워크스페이스 선택** — 서브스페이스 머리 모양 단추(이름 ▾) + 단추 밖 메인/서브 칩, 펼치면 서브스페이스 순서(`console_tier`·`console_order`, `/api/manage/workspaces`) | `WorkspacePicker` |
 | `manage/console/WorkspaceConsole.tsx` · `ConsoleSubView.tsx` · `ConsoleMainParts.tsx` · `CreditCalendar.tsx` · `ConsoleFilterBar.tsx` · `ConsoleFolderDialog.tsx` · `ConsolePeriodDialog.tsx` | **서브스페이스 탭** — 왼쪽 목록(상태 묶음·끌기) + 메인(풀 카드·서브 표·달력) / 서브(그룹·참가자·크레딧). 서브 상태·보관·기획·순서·렌더 폴더·기간은 **프로젝트 관리 창과 같은 API**, 크레딧 쓰기는 `useManageEditConflict().saveCredit` | `WorkspaceConsole`·`ConsoleSubView`·`CreditCalendar` |
 | `manage/useManageEditConflict.tsx`(134줄) | 관리 설정·프로젝트 기획 저장의 revision 충돌(409) 창 — 바뀐 칸을 보여 주고 칸마다 내 값/최신 값을 골라 병합 저장 | `useManageEditConflict` |
-| `manage/WorkBoard.tsx`(892줄) | 작업 탭 컨테이너 — 병합·필터·핸들러 주입. 머리글 오른쪽 = 검색 상자 · 보관 기록(아이콘) · 내 작업만 · 보기 전환 | `WorkBoard` |
+| `manage/WorkBoard.tsx` | 작업 탭 컨테이너 — 병합·필터·핸들러 주입과 현재 조회 범위의 작업 폴더 창 연결 | `WorkBoard` |
 | `manage/WorkFilterBar.tsx`(280줄) | 노션식 칩 필터 바(칩 · +필터) + 머리글에 놓이는 검색 상자 `WorkSearchBox` | 〃 |
-| `manage/KanbanBoard.tsx`(179줄 — 폴더 자동 작업은 상태가 컷에서 파생되므로 끌 수 없다, 수동 작업만 끌기) · `TableView.tsx`(351줄) · `CalendarView.tsx`(206줄) · `MonthlyTaskCalendar.tsx`(190줄) | 작업 뷰 4종(프레젠테이션 전용, `WorkViewProps` 주입) — 소요시간 포맷터가 뷰마다 다름(§5-b) | 〃 |
-| `manage/CutThumbs.tsx`(105줄) · `ColorTag.tsx`(35줄) | 컷 썸네일 / 색 라벨 | |
-| `manage/ExportView.tsx`(696줄) | 완료 탭 — **공유 저장 · 최종 저장(골드) │ 비교 · 미러 · 업데이트**. 저장이 도는 동안 진행률(`N / M 처리 중`)과 취소. 미러·업데이트는 비교 결과가 있을 때만 켜지고, 저장·프로젝트 변경·새로고침이면 비교를 버린다. 단추 다섯 개 모두 예/아니오 확인 창(미러는 옮길 파일 목록 포함). 위 = 판 하나 · 가운데 = 비교 결과 · 아래 = 저장 대상 표(씬별 묶음 · 거르기 단추 · 창 높이를 따라 늘어남) ∣ 저장 이력. 설계 `docs/EXPORT_SYNC_DESIGN.md` | |
+| `manage/KanbanBoard.tsx` · `TableView.tsx` · `CalendarView.tsx` · `MonthlyTaskCalendar.tsx` | 작업 보기. 보드는 상태 열별로 스크롤하며 수동 카드의 상태 이동과 컷 연결을 받는다. 달력은 작업 기간 또는 한국 생성일로 표시하며 막대와 생성자별 날짜 칸에서 폴더 창을 연다 | `WorkBoard` |
+| `manage/CutThumbs.tsx` · `WorkTaskLabels.tsx` · `ColorTag.tsx` | 보드·표의 컷 썸네일과 모서리 상태, 폴더 열기·검토 개수·코멘트 개수, 색 라벨 | `KanbanBoard`·`TableView` |
+| `manage/WorkFolderPeek.tsx` | 작업의 컷 순서로 생성물 정보를 받고 워크스페이스의 읽기 전용 `ThumbnailGrid`와 `MediaPreview`를 연다 | `WorkBoard` |
+| `manage/ExportView.tsx`·`manage/EditFinalDialog.tsx` | 완료 탭 — 저장 단추의 종류 고르기(편집 → 최종 · 최종 저장 · 공유 저장, `SaveKindButton`), 이전 최종의 공유 복귀 확인, 사용 표시·거르기·정렬. 공유 줄에는 이 단추와 폴더 메뉴로 저장한 기록이 함께 보인다. 표에 파일 누락과 지난 기록을 합친다. 누락된 대상은 다시 저장하며, 폴더는 이 PC의 대장으로 열고 원본은 팀 조회 한 건으로 미리 본다. 편집 저장은 렌더 폴더 연결이 필요하다. 복합 후보는 직접 체크하며 지정 결과와 파일 저장 결과를 함께 본다. 개수 칸·비교·미러·업데이트는 프로젝트 전체 기준이다. 저장 중 진행률과 취소는 실행 종류·번호로 제한한다 | `exportViewLayout.test.tsx` |
 | `manage/ProjectManagerPanel.tsx`(약 700줄) | 관리자 창 '프로젝트' 탭 내용(생성·편집·역할·보관·순서). 대화상자가 열린 동안 관리자 창 Esc 를 막는다 | |
 | `manage/ProjectMembersPanel.tsx`(236줄) · `ProjectPlanningDialog.tsx`(92줄) | 프로젝트 멤버 / 일정·예산 대화상자 | |
-| `manage/ProjectDateRangePicker.tsx`(156줄) · `UsagePeriodPicker.tsx`(204줄) | 손으로 짠 달력 2종 | |
+| `manage/CalendarPanel.tsx` · `DateField.tsx` | 앱의 날짜 달력 하나(2026-12-23 통일) — 달력 판 / 날짜 칸(직접 입력은 브라우저 칸, 펼치는 달력은 `CalendarPanel`). 날짜를 고르는 새 자리는 `DateField` 를 쓴다. 일정을 보는 `CalendarView`·`MonthlyTaskCalendar`·`CreditCalendar` 는 다른 것이라 합치지 않는다 | `CalendarPanel` / `DateField` |
+| `manage/ProjectDateRangePicker.tsx` · `UsagePeriodPicker.tsx` | 시작~종료 두 날짜 / 사용량 기간(시간·일·주·월). 달력은 `CalendarPanel` | |
 | `manage/types.ts`(314줄) | PM 타입 단일 출처(`WorkViewProps`·`Task`·`ManageSummary`…) | |
 | `manage/manageColors.ts`(37줄) · `personalWork.ts`(78줄) · `taskPreviews.ts`(78줄) · `projectUsageHierarchy.ts`(121줄) · `usageSource.ts`(29줄) | 순수 계산(색 라벨·개인 작업 축소·미리보기 후보·에피소드/시퀀스 계층·출처 표기) | |
 
@@ -1091,6 +1122,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sharedApi.ts` | api | 공유 서버 로그인·발행·주소 이사 HTTP |
 | `updateNotices.ts` | api | 업데이트 공지 목록·확인·관리자 등록 HTTP |
 | `releaseUpdate.ts` | api+store | 릴리스 업데이트 실행·폴링 문구·차단 사유 |
+| `resolveUsage.ts` | 브라우저+api | 프로젝트·생성물별 마크 구독과 목록용 사용 기록 조회(`readResolveUsage`) |
 | `resolveTransfer.ts` | api | DaVinci Resolve 전송·진단·스크립트 설치 HTTP · 편집 탭의 타임라인 보내기(`createResolveTimeline`)와 그 결과 한 줄(`resolveTimelineSummary`) |
 
 **2. 실시간·변경 전파·응답 정합(11)**
@@ -1247,9 +1279,11 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneLayout.ts` | 순수 | 선택 노드 자동 정렬(열 분해) |
 | `comfyWorkflow.ts` | 계산·메타 캐시 | 계정·연결·인증 범위의 임시 정의 캐시·옵션별 활성 입력/빈 소켓 계산(`frontend/tests/comfyDynamicFixture.ts` 공용 시험 자료). `comfyRunContent`는 원본을 보존하며 끊긴 받는 키만 뺀 사본, `comfyCutGraph`는 같은 사본의 활성 그래프, `comfyCuttableKeys`는 대체 가능한 활성 선을 검사. `comfyCutStatus`는 손상·활성 대체 불가·옵션 비활성을 구분하며, 저장 정리는 손상 원문을 보존한다. Comfy API 읽기·자동 배치·편집 값·미디어 칸·주황 집계·선 색·씬/IDB/허브 바인딩 및 cutLinks/입력 노드 자리 검사 |
 | `sceneAutoConnect.ts` | 순수 | `c` 자동 연결 계획 |
+| `sceneKt.ts` | 순수 + 메모리 상태 | KT 노드 입력 계산(연결 → 보낼 값·막는 이유)·모델별 옵션 표(허브 `kt_screens.py` 와 같아야 함)·실행 상태. 서버 요청을 넣지 않는다 |
 | `sceneKeyboard.ts` | 순수 | 캔버스 키 의도(전체 선택 포함)·Escape 우선순위 |
 | `sceneNodeCatalog.ts` | 순수 | 새로 만들 수 있는 노드 단일 카탈로그 |
 | `sceneMedia.ts` | 순수 | 씬 레퍼런스 썸네일·미디어 종류 |
+| `textNodeRefs.ts` | 순수 | 텍스트 노드에 이은 그림의 번호(@image1) — 알약(TextCard)과 KT 노드가 같은 번호를 쓴다 |
 | `textNodeTokens.ts` | 순수+DOM | 텍스트 노드 @토큰 판정(보기·편집 공용) · 편집칸 알약 감싸기(이어진 번호만, 원래 글자 유지 — 생성창 promptEditor 와 달리 정규화 없음) · 캐럿 글자 위치 · @ 감지 |
 | `textEditHistory.ts` | 순수 | 텍스트 노드 편집칸의 되돌리기 기록(글자·캐럿) — 알약 교체가 브라우저 기록과 어긋나 따로 둔다 |
 | `sceneSet.ts` | 순수 | SET 태그·라이브러리/어셋 폴더 정규화·드래그 페이로드·SET List 표시 자료 |
@@ -1339,6 +1373,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `useFolderCards.ts` | 훅 | 폴더 카드 받기 — 문맥(계정·서버·프로젝트·폴더·공간)이 바뀌면 받던 응답·받아 둔 카드를 버린다 · `reloadKey`(목록의 `listRevision`)마다 다시 받는다 · 옛 서버는 그 계정·서버에서만 '지원 안 함' · `reload()` 는 끝난 뒤 풀리고 던지지 않는다. **같은 문맥의 조회가 받는 중이면 새로 보내지 않고 그 조회에 얹는다**(`Run.pending` — 끝난 뒤 한 번 더; 주기 조회는 받는 중인 응답을 버리지 않고, 대표 저장 뒤의 `reload()` 만 버린다 — 느린 서버에서 조회가 꼬리를 물어 잠금이 안 풀리거나 어느 응답도 적용되지 못하던 것, 10-09) · 버려진 조회의 약속은 그 자리를 대신한 조회가 끝날 때 풀린다 · 내용이 같은 응답은 같은 객체(15초마다 카드·창이 다시 그리지 않게) · `loading` = 지금 문맥의 카드가 없고 실패하지도 않은 동안(App 의 `cutPending` — 그동안 낱장 격자를 안 그린다, 10-13 ③. 실패 표식은 문맥을 떠나면 버린다) · **받아 둔 카드는 문맥마다 기억**(모듈 Map `remembered`, 상한 400 — 다시 온 폴더는 응답 전에 그 카드, `subfolders` 0 인 컷은 빈 묶음을 미리 적는다. 조회는 늘 다시 보낸다, 10-13 "아직 딜레이") 다시 받는 신호(`reloadKey`)는 `useSameQueryRevision` — 목록이 **같은 조회를 다시 받았을 때만** 오른다(조회가 바뀌어 받은 첫 쪽은 세지 않는다 — 폴더 이동 때 두 번 받지 않게). 옛 서버라는 기억은 5분에 한 번 다시 물어본다 |
 | `projectFolderTree.ts` | 저장 | 프로젝트 폴더 캐시·펼침 상태 |
 | `folderContextMenu.ts` | 순수 | 폴더 우클릭 메뉴 규칙·위치 클램프 |
+| `useFolderSaveKinds.ts` | 훅 | 폴더 우클릭 메뉴의 저장 단추 — 메뉴를 열 때 서버에 권한을 물어 할 수 있는 저장만 남긴다 |
 | `teamSeen.ts` | store+저장 | 공유&리뷰 '새로 들어옴' 항목별 확인(ack) 모델 |
 | `stateGlow.ts` | store+저장 | 내가 방금 공유·보류·최종으로 바꾼 카드의 빛 — 쓰기 지점은 `armStateGlow(후보 id)` 만, `ThumbnailGrid` 가 재조회에서 상태가 달라진 후보를 기록하고 **새로 선택된** 카드를 확인 처리. ★이전 상태 비교는 탭별(로컬 행↔서버 행의 미러 지연), 저장 키는 `job_id` 앵커 |
 | `spotlightAssetRefs.ts` | 저장 | 에셋 드래그 페이로드 읽기/쓰기(창간) |
@@ -1366,14 +1401,18 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 
 | 파일 | 역할 | 한 줄 책임 |
 |---|---|---|
-| `creditPlan.ts` | 순수 | 크레딧 풀·그룹 인당 한도·잔액 추이 타입 + 설정 초안 검증 | 약 415줄 |
+| `chartLabels.ts` | 순수 | 사용량 그래프 숫자를 겹치지 않는 자리에 놓기 · 잔액이 크게 는 구간 찾기 | 약 60줄 |
+| `creditPlan.ts` | 순수 | 크레딧 풀·그룹 한도 방식·추가 충전 용도·잔액 추이 타입과 설정 초안 검증 | `TopupUse`·`TopupSaveBody` |
 | `memberTable.ts` | 순수 | 관리 표 응답 타입 · 그룹 한 줄 저장 본문(`groupAssignBody` — 받은 그룹 전부 재전송·허용 모델 키 생략) · 역할 낙관 반영 | 약 83줄 |
 | `workspaceConsole.ts` | 순수 | 콘솔 개요 응답 타입 · 크레딧 본문(`topupAddBody`·`recurringPlanBody`·`recurringEditBody` — 날짜 안 만지면 다음 주기 시작) · 서브스페이스·관리 표 공용 `syncConsoleStatus`(콘솔 상태→보관→기획)·`nextRecurringDay`·`consoleLimitView` | 약 256줄 |
+| `creditInput.ts` | 순수 | 크레딧 숫자 패드 누름(`pressPadKey`)과 붙여넣은 글 읽기(`parseCreditPaste`) | 약 30줄 |
 | `creditPlanMerge.ts` | 순수 | 크레딧 설정·기획 저장 충돌의 칸 단위 비교·병합(`mergeCreditPlan`·`mergePlanning`)과 칸 이름 표기 | 약 173줄 |
 | `myCreditQuota.ts` | 훅 | 계정 메뉴의 내 몫 조회(`useMyCreditQuota`, 메뉴 열린 동안 30초·이벤트 갱신)·몫 유무 판정(`hasPersonalQuota`·`showsWorkspacePool`) | 약 97줄 |
 | `projectPlanning.ts` | 순수 | 프로젝트 예산 기간·입력 검증 |
 | `usageReport.ts` | 순수 | 사용량 CSV(주입 방지 포함)·출력 종류 집계 |
 | `usagePeriod.ts` | 순수 | 기간 범위·추이 버킷 채우기·라벨 |
+| `modelColors.ts` | 순수 | 사용량 그래프의 모델 색(같은 모델은 같은 색)과 한 칸의 모델별 몫 묶기 |
+| `memberFolders.ts` | 순수 | 멤버 사용량 막대를 프로젝트·폴더 조각으로 나누고 정보 창 줄을 묶는다 |
 | `usagePagination.ts` | 순수 | 사용량 표 페이지 분할 |
 | `usageModelIndex.ts` | 순수 | 모델 행을 키별 1회 인덱싱 |
 | `formatCredits.ts` | 순수 | 크레딧 소수 보존 표시·반올림 |
@@ -1402,6 +1441,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `synchronizedVideos.ts` | 브라우저 | 비교 영상 재생·탐색 동기화 바인더 |
 | `commentPip.ts` | 브라우저 | 코멘트 창 '창 밖으로'(Jay 2026-11-10) — 크롬 떠 있는 작은 창(Document PiP)을 열고 앱 스타일을 옮긴다 · 문서에 창 하나를 묶음(`gen`·`asset`)이 쥐고 새 패널이 이어받는다(Assets 파일 전환) · '띄워서 보기' 기억(`ch.cmt.pip`) · 안전한 주소만. 그리기는 `common/CommentPanel`(createPortal) |
 | `popupWindows.ts` | 브라우저 | 임베드 창(에셋·관리) `window.open()`·재활성화 · 앱(앱 창·별도 창)을 떠났다 앱 창으로 돌아오면 허브에 별도 창 올리기(`/api/app-windows/raise`) · 떠 있는 캔버스 창의 신호·창 메모리 주고받기·닫힌 뒤 저장본을 다시 읽고 돌려주기 |
+| `ktResult.ts` | 브라우저 | KT 결과 저장과 상태 공유, 생성 요청의 미디어 주소 교체 |
+| `ktApi.ts` | 브라우저 | KT 입력 요청 — 카드에 보이는 그림을 읽어 값과 함께 `/api/app-windows/kt-fill` 로 보낸다(옛 허브에는 안 보냄). KT 샷·모델 목록 읽기와 30초 기억, 생성 큐 등록과 상태 묻기 |
 | `historyGraphLayout.ts` | 순수 | 계보 보드 노드 배치·간선·하이라이트 추적 |
 | `useHistoryBoardState.ts` | 훅 | 계보 보드 상태(App.tsx 추출) |
 | `appWindow.ts` | 브라우저+저장 | 앱 전용 창(`?appwin=1`) 감지 |
@@ -1483,6 +1524,9 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `asset-graph.css` | 135 | 어셋 [그래프] 보기(`assets/graph/`) — 폴더 카드를 작게, 키워드 점·태그 알약·조절판(MV-ch 그래프 모양). `.agv` 아래로 묶어 전역 button 규칙을 이긴다 |
 | `project-sidebar.css` | 318 | 프로젝트 사이드바(`sidebar/ProjectSection`) |
 | `composition-manage.css` | 1098 | 관리(PM)창 구성·대시보드 화면. 옛 합성보드·옛 통계 위젯(도넛·퍼널 등)의 규칙은 2026-09-18 에 걷어냈다. 남은 휴면 규칙은 §5-d |
+| `credit-input.css` | 약 55 | 크레딧 입력 상자·숫자 패드·표 아래 저장 줄. `credit-` 접두사만 쓴다 |
+| `date-field.css` | 약 27 | 날짜 칸의 아이콘과 펼친 달력(`DateField`). 칸의 테두리·높이는 놓이는 자리의 규칙을 따른다. `date-` 접두사만 쓴다 |
+| `usage-view.css` | 201 | 사용량 화면(2026-12-22). `.usage-view` 아래와 `uv-` 접두사만 쓴다 |
 | `admin-auth-compare.css` | 682 | 로그인·관리자 창·계정 비교 화면 |
 | `compare-drawer.css` | 68 | 버전 비교의 생성 정보 서랍(`.cmp-dr-*`)과 버전 창 높이 규칙(`.cmp-window.mcmp`) — `compare/CompareInfoDrawer` 가 직접 불러온다 |
 | `partial-edit.css` | 약 360 | 부분 수정 캔버스(`edit/PartialEditModal`) · 업스케일 창(`.upscale-*`, `upscale/UpscaleModal` — 생성창 칩 `.sl-*` 를 빌린다) |

@@ -5,7 +5,8 @@ import { useEscapeClose } from "../lib/useEscapeClose";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../lib/i18n";
-import type { ReviewFilter } from "../lib/generationReview";
+import { REVIEW_FILTERS, type ReviewFilter } from "../lib/generationReview";
+import resolveLogo from "../assets/davinci-resolve.png";
 import type { MediaFilter } from "../lib/mediaTypes";
 import { MEDIA_FILTER_OPTIONS } from "../lib/mediaTypes";
 import { makeStore } from "../lib/storage";
@@ -158,9 +159,13 @@ export function LibraryToolbar({
     document.addEventListener("pointerdown", closeOutside);
     return () => document.removeEventListener("pointerdown", closeOutside);
   }, [reviewMenuOpen]);
-  const reviewLabel = reviewFilter === "held" ? t("보류만 보기") : t("공유만 보기");
-  const oppositeFilter = reviewFilter === "held" ? "shared" : "held";
-  const oppositeLabel = oppositeFilter === "held" ? t("보류만 보기") : t("공유만 보기");
+  const reviewLabels = {
+    shared: t("공유만 보기"),
+    held: t("보류만 보기"),
+    resolve: t("다빈치 타임라인에 쓴 것만 보기"),
+  };
+  const resolveTitle = sharedOnly ? t("다빈치 타임라인에 쓴 것만 보기 켜짐") : t("다빈치 타임라인에 쓴 것만 보기 꺼짐");
+  const resolveIcon = <span className="lib-review-icon"><img src={resolveLogo} alt="" /></span>;
   const typeLabel = MEDIA_FILTER_OPTIONS.find((o) => o.v === typeFilter)?.label ?? "전체";
   const typeIndex = Math.max(0, MEDIA_FILTER_OPTIONS.findIndex((o) => o.v === typeFilter));
 
@@ -365,9 +370,10 @@ export function LibraryToolbar({
           />
           <div className="lib-review-filter" ref={reviewMenuRef}>
             <button
-              className={"af-btn" + (sharedOnly ? " on" : "") + (reviewFilter === "held" ? " held" : "")}
-              title={reviewLabel}
-              aria-label={reviewLabel}
+              className={"af-btn" + (reviewFilter === "resolve" ? " lib-review-resolve" :
+                (sharedOnly ? " on" : "") + (reviewFilter === "held" ? " held" : ""))}
+              title={reviewFilter === "resolve" ? resolveTitle : reviewLabels[reviewFilter]}
+              aria-label={reviewLabels[reviewFilter]}
               aria-pressed={sharedOnly}
               aria-expanded={reviewMenuOpen}
               onClick={() => { setReviewMenuOpen(false); onToggleShared(); }}
@@ -376,14 +382,23 @@ export function LibraryToolbar({
                 event.preventDefault();
                 setReviewMenuOpen((open) => !open);
               }}
-            >S</button>
+            >{reviewFilter === "resolve" ? resolveIcon : "S"}</button>
             {reviewMenuOpen && onReviewFilter && (
-              <button
-                className={"af-btn on lib-review-alternative" + (oppositeFilter === "held" ? " held" : "")}
-                title={oppositeLabel}
-                aria-label={oppositeLabel}
-                onClick={() => { onReviewFilter(oppositeFilter); setReviewMenuOpen(false); }}
-              >S</button>
+              <div className="lib-review-alternatives">
+                {REVIEW_FILTERS.filter(filter => filter !== reviewFilter).map(filter => (
+                  <button
+                    key={filter}
+                    className={"af-btn" + (filter === "resolve" ? " lib-review-resolve" : filter === "held" ? " on held" : " on")}
+                    title={reviewLabels[filter]}
+                    aria-label={reviewLabels[filter]}
+                    onClick={() => {
+                      onReviewFilter(filter);
+                      if (filter === "resolve" && !sharedOnly) onToggleShared();
+                      setReviewMenuOpen(false);
+                    }}
+                  >{filter === "resolve" ? resolveIcon : "S"}</button>
+                ))}
+              </div>
             )}
           </div>
           <button

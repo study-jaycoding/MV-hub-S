@@ -753,6 +753,7 @@ async def transfer_generations(
         source_hint = str((asset or {}).get("source_url") or (asset or {}).get("file_path") or "")
         item: dict[str, Any] = {
             "generation_id": gen_id,
+            **({"job_id": gen["job_id"]} if gen.get("job_id") else {}),
             "folder_path": folder_path,
             "filename": "",
             "media_type": media_type,

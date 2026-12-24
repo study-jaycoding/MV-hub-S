@@ -17,7 +17,7 @@ export const PageCard = memo(function PageCard({ page, count = 0, onRename }: { 
   // 넘치는 이름만 끝을 흐리게(글자 끝 '…' 금지) — 짧은 이름 끝 글자까지 흐려지지 않게 그릴 때마다 잰다
   useLayoutEffect(() => { const el = nameRef.current; if (el) el.dataset.overflow = String(el.scrollWidth > el.clientWidth); });
   const preview = useMemo(() => page ? buildSceneNodePreview(page.cards, page.edges) : null, [page]);
-  const gens = page ? page.cards.filter(card => card.kind === "generation" || card.kind === "comfy").length : 0;
+  const gens = page ? page.cards.filter(card => card.kind === "generation" || card.kind === "comfy" || card.kind === "kt").length : 0;
   return <div className={`scene-page-card${page ? "" : " scene-page-missing"}`}>
     {/* 막대의 '페이지 놓기' 아이콘과 같은 겹친 장(Jay 12-02 시안 A) */}
     <span className="scene-page-badge"><CanvasToolIcon kind="page" /> {t("Page")}</span>

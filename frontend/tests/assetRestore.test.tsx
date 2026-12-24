@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -113,7 +114,7 @@ it("실제 HTTP 래퍼가 재연결 ID와 확인 경로를 JSON으로 보낸다"
 });
 
 it("같은 이름의 후보가 둘이면 확인한 경로의 해제만 노출하고 현재 쌍을 전달한다", async () => {
-  vi.stubGlobal("confirm", () => true);
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   mocks.assetMounts.mockResolvedValue({ mounts: [
     { ...candidate, restore_state: "confirmed" }, { ...candidate, path: "E:/other" },
   ], restore_id: "restore-1" });
@@ -125,7 +126,7 @@ it("같은 이름의 후보가 둘이면 확인한 경로의 해제만 노출하
 });
 
 it("일반 모드에서 없는 폴더도 기존 이름으로 등록을 해제한다", async () => {
-  vi.stubGlobal("confirm", () => true);
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   mocks.assetMounts.mockResolvedValue({ mounts: [{ name: "shots", path: "D:/shots", exists: false }] });
   await show();
   expect(host.textContent).not.toContain("확인 완료");
@@ -138,7 +139,7 @@ it("일반 모드에서 없는 폴더도 기존 이름으로 등록을 해제한
 });
 
 it("확인했던 폴더가 사라져도 현재 복원 ID와 경로로 등록을 해제한다", async () => {
-  vi.stubGlobal("confirm", () => true);
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   mocks.assetMounts.mockResolvedValue({ mounts: [{ ...candidate, exists: false, restore_state: "failed" }], restore_id: "restore-1" });
   await show();
   expect(host.textContent).toContain("연결 실패");

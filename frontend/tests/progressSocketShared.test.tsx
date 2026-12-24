@@ -3,6 +3,7 @@ import { act, StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as writer from "../src/lib/sceneWriter";
+import { useResolveUsage, useResolveUsageKeys } from "../src/lib/resolveUsage";
 import { APP_EVENTS } from "../src/lib/appEvents";
 import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
 import { dropAuthIfCurrent, forgetAuthToken, getAuthToken, setApiPause, setAuthToken } from "../src/lib/http";
@@ -40,6 +41,193 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it("모든 카드가 내려간 뒤 다시 조회가 실패해도 마지막 사용 표시를 유지한다", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ keys: [["p", "id"]] })))
+    .mockRejectedValueOnce(new Error("offline"));
+  vi.stubGlobal("fetch", (url: string) => url === "/api/share/capabilities"
+    ? Promise.resolve(new Response("{}")) : fetch(url));
+  function Consumer() {
+    return <span>{String(useResolveUsage('["p","id"]'))}</span>;
+  }
+  try {
+    await act(async () => root.render(<Consumer />));
+    expect(host.textContent).toBe("true");
+    act(() => root.render(null));
+    await act(async () => root.render(<Consumer />));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toBe("true");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("사용 신호는 목록을 건드리지 않고 늦은 조회가 계정 전환을 넘지 않는다", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const progress = vi.fn();
+  const reply = (used: boolean) => new Response(JSON.stringify({ keys: used ? [["p", "id"]] : [], reports: [] }));
+  let finish!: (response: Response) => void;
+  const fetch = vi.fn(async (_url: string) => reply(false));
+  vi.stubGlobal("fetch", (url: string) => url === "/api/share/capabilities"
+    ? Promise.resolve(new Response("{}")) : fetch(url));
+  function Consumer() {
+    return <span>{String(useResolveUsage('["p","id"]'))}</span>;
+  }
+  const stop = connectProgress(progress);
+  sockets[0].open();
+  try {
+    await act(async () => root.render(<Consumer />));
+    expect(host.textContent).toBe("false");
+    fetch.mockResolvedValueOnce(reply(true));
+    await act(async () => sockets[0].receive({ type: "resolve_usage" }));
+    expect(fetch.mock.calls[0][0]).toBe("/api/resolve/usage");
+    expect(host.textContent).toBe("true");
+    expect(progress).not.toHaveBeenCalled();
+    fetch.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    sockets[0].receive({ type: "resolve_usage" });
+    act(() => { setAccountScope("other"); vi.advanceTimersByTime(0); });
+    await act(async () => finish(reply(true)));
+    expect(host.textContent).toBe("false");
+    sockets[1].open();
+    await act(async () => {});
+    expect(fetch).toHaveBeenCalledTimes(4);
+  } finally {
+    stop();
+    act(() => root.unmount());
+  }
+});
+
+it.each(["account", "server"])("팀 기록과 내 기록을 합치고 %s 전환 후 늦은 응답을 버린다", async change => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const reply = (keys: string[][]) => new Response(JSON.stringify({ keys }));
+  const remote = vi.fn(async () => reply([["p", "team"], ["p", "local"]]));
+  const capabilities = vi.fn(async () => new Response(JSON.stringify({ resolve_usage_v1: 1 })));
+  vi.stubGlobal("fetch", (url: string) => {
+    if (url === "/api/share/capabilities") return capabilities();
+    if (url === "/api/share/resolve-usage") return remote();
+    return reply([["p", "local"]]);
+  });
+  function Consumer() {
+    return <span>{[useResolveUsage('["p","local"]'), useResolveUsage('["p","team"]'),
+      useResolveUsage('["q","team"]'), useResolveUsageKeys().size].join("/")}</span>;
+  }
+  const stop = connectProgress(noop, undefined, undefined, noop);
+  sockets[0].open();
+  try {
+    await act(async () => root.render(<Consumer />));
+    expect(host.textContent).toBe("true/true/false/2");
+    remote.mockResolvedValueOnce(reply([]));
+    await act(async () => sockets[0].receive({ type: "team_changed" }));
+    expect(host.textContent).toBe("true/false/false/1");
+    await act(async () => sockets[0].receive({ type: "team_changed" }));
+    expect(host.textContent).toBe("true/true/false/2");
+    remote.mockResolvedValueOnce(new Response("{}", { status: 403 }));
+    await act(async () => sockets[0].receive({ type: "team_changed" }));
+    expect(host.textContent).toBe("true/false/false/1");
+    expect(capabilities).toHaveBeenCalledTimes(1);
+    let finish!: (response: Response) => void;
+    remote.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    await act(async () => sockets[0].receive({ type: "team_changed" }));
+    act(() => {
+      if (change === "account") setAccountScope("other");
+      else setConnectionKey("another");
+      vi.advanceTimersByTime(0);
+    });
+    await act(async () => finish(reply([["p", "team"]])));
+    expect(host.textContent).toBe("false/false/false/0");
+    capabilities.mockResolvedValueOnce(new Response("{}"));
+    await act(async () => sockets[1].open());
+    await act(async () => sockets[1].receive({ type: "team_changed" }));
+    expect(host.textContent).toBe("true/false/false/1");
+    expect(remote).toHaveBeenCalledTimes(5);
+    expect(capabilities).toHaveBeenCalledTimes(3);
+  } finally {
+    stop();
+    act(() => root.unmount());
+  }
+});
+
+it("팀 기록은 일시 오류와 구독 공백에서 유지하고 권한 거절에서 지운다", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const remote = vi.fn(async () => new Response(JSON.stringify({ keys: [["p", "id"]] })));
+  vi.stubGlobal("fetch", (url: string) => url === "/api/share/resolve-usage" ? remote()
+    : new Response(JSON.stringify({ keys: [], resolve_usage_v1: 1 })));
+  function Consumer() {
+    return <span>{String(useResolveUsage('["p","id"]'))}</span>;
+  }
+  const stop = connectProgress(noop, undefined, undefined, noop);
+  sockets[0].open();
+  try {
+    await act(async () => root.render(<Consumer />));
+    remote.mockResolvedValueOnce(new Response("{}", { status: 502 }));
+    await act(async () => sockets[0].receive({ type: "team_changed" }));
+    expect(host.textContent).toBe("true");
+    act(() => root.render(null));
+    remote.mockRejectedValueOnce(new Error("timeout"));
+    await act(async () => root.render(<Consumer />));
+    expect(host.textContent).toBe("true");
+    remote.mockResolvedValueOnce(new Response("{}", { status: 401 }));
+    await act(async () => sockets[0].receive({ type: "team_changed" }));
+    expect(host.textContent).toBe("false");
+  } finally {
+    stop();
+    act(() => root.unmount());
+  }
+});
+
+it("처음 읽기가 이미 끝났어도 연결과 감시 준비가 연달아 오면 중복 조회하지 않는다", async () => {
+  const root = createRoot(document.createElement("div"));
+  const remote = vi.fn(async () => new Response('{"keys":[]}'));
+  vi.stubGlobal("fetch", (url: string) => url === "/api/share/resolve-usage" ? remote()
+    : new Response(JSON.stringify({ keys: [], resolve_usage_v1: 1 })));
+  function Consumer() {
+    useResolveUsageKeys();
+    return null;
+  }
+  const stop = connectProgress(noop, undefined, undefined, noop);
+  try {
+    await act(async () => root.render(<Consumer />));
+    await act(async () => sockets[0].open());
+    await act(async () => sockets[0].receive({ type: "team_watch_status", ready: true, version: 1 }));
+    expect(remote).toHaveBeenCalledTimes(1);
+    await act(async () => sockets[0].receive({ type: "team_changed" }));
+    expect(remote).toHaveBeenCalledTimes(2);
+  } finally {
+    stop();
+    act(() => root.unmount());
+  }
+});
+
+it("첫 연결은 진행 중인 조회를 쓰고 변경 신호가 몰려도 한 번만 따라잡는다", async () => {
+  const root = createRoot(document.createElement("div"));
+  let finish!: (response: Response) => void;
+  const remote = vi.fn(async () => new Response('{"keys":[]}'))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  vi.stubGlobal("fetch", (url: string) => url === "/api/share/resolve-usage" ? remote()
+    : new Response(JSON.stringify({ keys: [], resolve_usage_v1: 1 })));
+  function Consumer() {
+    useResolveUsageKeys();
+    return null;
+  }
+  const stop = connectProgress(noop, undefined, undefined, noop);
+  try {
+    await act(async () => root.render(<Consumer />));
+    await act(async () => sockets[0].open());
+    await act(async () => sockets[0].receive({ type: "team_watch_status", ready: true, version: 1 }));
+    expect(remote).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 4; i++) sockets[0].receive({ type: "team_changed" });
+    await act(async () => finish(new Response('{"keys":[]}')));
+    expect(remote).toHaveBeenCalledTimes(2);
+  } finally {
+    stop();
+    act(() => root.unmount());
+  }
 });
 
 it("shares one socket across six subscriptions and StrictMode effect replay", () => {

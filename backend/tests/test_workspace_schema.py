@@ -1120,6 +1120,10 @@ class WorkspaceManageDatabaseMigrationTests(unittest.TestCase):
         )
         self.assertEqual(sum(row["count"] for row in buckets), 2)
         self.assertEqual(sum(row["credits"] for row in buckets), 6)
+        self.assertEqual(
+            [row["models"] for row in buckets],
+            [[{"model": "nano", "count": 1, "credits": 2}], [{"model": "seedance", "count": 1, "credits": 4}]],
+        )
         # 버킷·시간 범위는 서버 localtime 기준(팀 표준시 KST 통일) — 기대값을 머신 시간대
         # 무관하게 UTC 원본에서 변환해 계산한다.
         from datetime import datetime, timezone as _tz

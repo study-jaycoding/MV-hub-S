@@ -525,6 +525,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const openPagesMenu = (scene: Scene, anchor: HTMLElement) => { const rect = anchor.getBoundingClientRect(); setPagesMenu({ id: scene.id, x: rect.left, y: rect.bottom + 4 }); };
   const renderCard = (scene: Scene) => {
     const { pages, loose } = pagesOf(scenes, scene.id);
+    const kt = scene.cards.filter(card => card.kind === "kt").length;
     const news = scene.cards.filter(card => card.kind === "generation").length, comfy = scene.cards.filter(card => card.kind === "comfy").length;
     const away = detachedIds.has(scene.id);
     const current = scene.id === (activeId ? rootOf(scenes, activeId)?.id : activeId);
@@ -608,8 +609,8 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
             아이콘·숫자 줄). 리스트 보기(A4)는 큰 숫자 칸 넷 — 페이지·휴지통 칸은 수가 있으면 칩 단추가 그 자리에 얹힌다 */}
         <span className="canvas-list-stats">
           <span className="canvas-list-stat" title={t("노드")}><NodeCountIcon /><span className="canvas-list-stat-label">{t("노드")}</span><b className={scene.cards.length ? undefined : "zero"}>{scene.cards.length}</b></span>
-          <span className="canvas-list-stat" title={t("생성 = New {a} + Comfy {b}").replace("{a}", String(news)).replace("{b}", String(comfy))}>
-            <GenCountIcon /><span className="canvas-list-stat-label">{pick("생성", "Generations")}</span><b className={news + comfy ? undefined : "zero"}>{news + comfy}</b></span>
+          <span className="canvas-list-stat" title={t("생성 = New {a} + Comfy {b}").replace("{a}", String(news)).replace("{b}", String(comfy)) + (kt ? " + KT " + kt : "")}>
+            <GenCountIcon /><span className="canvas-list-stat-label">{pick("생성", "Generations")}</span><b className={news + comfy + kt ? undefined : "zero"}>{news + comfy + kt}</b></span>
           <span className="canvas-list-stat-pages" aria-hidden="true">{list && !pages.length && <><b>—</b><span>{t("페이지")}</span></>}</span>
           {/* 리스트 보기 넷째 칸 '휴지통'(Jay 12-18 L1) — 수가 있으면 빨간 칩 단추가 이 자리에 얹힌다 */}
           <span className="canvas-list-stat-trash" aria-hidden="true">{list && !trashed && <><b>—</b><span>{t("휴지통")}</span></>}</span>

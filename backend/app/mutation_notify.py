@@ -46,6 +46,8 @@ _NOTIFY_NO_LIBRARY_CHANGE_PATHS = frozenset(
         "/api/comfy/settings",
         "/api/download/names",  # 다운로드 파일 이름 — 번호는 렌더 폴더의 장부에 생긴다(라이브러리는 그대로다)
         "/api/generations/batch",
+        "/api/resolve/edit-final/preview",
+        "/api/generations/resolve-used",
         "/api/generations/locate",
         "/api/generations/comment-counts",
         "/api/ingest/known-jobs",
@@ -131,7 +133,7 @@ def notification_domains(method: str, path: str, status_code: int) -> tuple[str,
     if path.startswith("/api/assets/") and path not in _ASSET_NO_CHANGE_PATHS:
         domains.append(DOMAIN_ASSETS)
     if path.startswith("/api/manage/") and path not in {
-        "/api/manage/local-task-previews", "/api/manage/project-folders/reveal",
+        "/api/manage/local-task-previews", "/api/manage/project-folders/reveal", "/api/manage/save-finals/reveal",
     }:
         domains.append(DOMAIN_MANAGE)
     return tuple(domains)

@@ -32,6 +32,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Annotated, Any, Optional
 from urllib.parse import unquote, urlsplit
 
+from ..services import kt_result
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, model_validator
@@ -86,6 +87,7 @@ from ..services import (
     windows_drag,
 )
 from ..services.operational_logging import log_event
+from ..services.project_folders import reveal_in_explorer
 from ..services.path_safety import extended_path, path_comparison_key, safe_join, unc_for_drive
 
 
@@ -993,10 +995,9 @@ def project_tree(
     # 폴더의 이미지·영상 썸네일/포스터를 백그라운드로 미리 구워 첫 스크롤 딜레이 제거(생성 라이브러리와 동일).
     # 캐시 미스(새로 훑은 경우)에만 + 최근 5분 내 같은 폴더 프리워밍이 있었으면 스킵(포커스 fresh 재조회가
     # 올 때마다 전체 재프리워밍이 재큐잉되던 것 방지). 비디오 ffmpeg 는 세마포어로 폭주 방지.
-    if tree_read.scanned:
-        media = asset_tree.collect_media(children, proj_dir)
-        if media and not thumbs.prewarm_recently(str(proj_dir)):
-            background.add_task(thumbs.prewarm_asset_thumbs, media)  # 두 버킷(256/512) 파일 단위 워밍
+    if tree_read.scanned and asset_tree.has_media(children) and not thumbs.prewarm_recently(str(proj_dir)):
+        # 두 버킷(256/512) 파일 단위 워밍. 대상 모으기도 응답 뒤에 한다 — 목록이 기다리지 않게.
+        background.add_task(lambda: thumbs.prewarm_asset_thumbs(asset_tree.collect_media(children, proj_dir)))
     return {"project": project, "name": proj_dir.name, "children": children, "complete": tree_read.complete}
 
 
@@ -2520,22 +2521,7 @@ def reveal_file(body: RevealIn, request: Request):
     if not target or not target.exists():
         raise HTTPException(status_code=404, detail="파일 없음")
     try:
-        if target.is_dir():
-            # 폴더 = 그 안을 연다(다른 탭의 '원본 위치 열기'와 같은 동작). /select 가 없어 인자 리스트로 넘겨도 공백 경로가 안전하다.
-            opener = "explorer" if sys.platform == "win32" else "open" if sys.platform == "darwin" else "xdg-open"
-            subprocess.Popen([opener, str(path_comparison_key(target))])
-        elif sys.platform == "win32":
-            # ★인자 '리스트'로 넘기면 subprocess 가 경로에 공백이 있을 때 "/select,<경로>" 전체를
-            #  통째로 따옴표로 감싸버린다(explorer "/select,C:\My Docs\a.png"). 이 형태는 explorer 가
-            #  파싱 못 해 파일 선택 대신 기본 폴더(문서 등)가 열린다 → "원본을 못 찾는" 증상.
-            #  명령 '문자열'로 넘겨 경로만 따옴표로 감싼(/select,"<경로>") 올바른 형태가 explorer 에
-            #  그대로 전달되게 한다. shell=False 라 파일명 속 &, ^ 등 셸 메타문자도 그대로 리터럴(주입 없음).
-            #  explorer 는 성공해도 종료코드 1 을 반환하므로 검사하지 않음.
-            subprocess.Popen(f'explorer /select,"{path_comparison_key(target)}"')  # 탐색기는 확장 접두를 못 읽는다
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", str(target)])
-        else:
-            subprocess.Popen(["xdg-open", str(target.parent)])
+        reveal_in_explorer(target)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"탐색기 열기 실패: {e}")
     return {"ok": True}
@@ -3000,6 +2986,18 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
         own = bool(generation and generation.get("creator_uid") in owners)
         # Unattributed, private legacy rows belong only to this account's local DB.
         return own or bool(generation and not generation.get("creator_uid") and not generation.get("shared"))
+    pending = [gid for gid in ids if is_own(local.get(gid)) and kt_result.pending(local[gid])]
+    failed = {}
+    if pending and not body.cache_only:
+        await thread(kt_result.ensure_saved, request, pending, failed if len(ids) > 1 and not strict else None)
+        pending = [gid for gid in pending if gid not in failed]
+        saved = await thread(repo.get_generations_batch, pending)
+        for gid in pending:
+            if gid in picks:
+                old = local[gid]["assets"][0]["file_path"]
+                if old in picks[gid]:
+                    picks[gid].add(saved[gid]["assets"][0]["file_path"])
+        local.update(saved)
     remote_ids = [key for key in ids if not is_own(local.get(key))]
     remote = {}
     proxying = await thread(_proxy.proxying) if remote_ids else False
@@ -3135,7 +3133,7 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
             allowed = bool(generation and not generation.get("deleted") and not generation.get("deleted_at"))
             files = []
             wanted = picks.get(generation_id)
-            if allowed:
+            if allowed and generation_id not in failed and not (body.cache_only and kt_result.pending(generation)):
                 if single_original and wanted is None and sum(
                     asset.get("type") in ("image", "video", "audio") for asset in generation.get("assets") or []
                 ) > 1:
@@ -3709,10 +3707,10 @@ async def import_generations(body: GenerationImportIn, request: Request):
     from types import SimpleNamespace
     staged = []
     async with _generation_request(request) as (_cancelled, check_context):
+        target = await to_thread_non_abandon(_upload_target, request, body.project, body.dir)
         paths, _ids, states, _assets = await _generation_drag_files(NativeGenerationDragIn(
             generation_ids=body.generation_ids, started_at_ms=0, prepare=True), request, check_context)
         check_context()
-        target = await to_thread_non_abandon(_upload_target, request, body.project, body.dir)
         local = ASSETS_ROOT / _PROMPT_IMPORT_PROJECT
         await to_thread_non_abandon(local.mkdir, parents=True, exist_ok=True)
         skipped, accepted = [], []

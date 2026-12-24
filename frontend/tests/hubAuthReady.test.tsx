@@ -200,7 +200,7 @@ it("저장하지 못한 편집이 있으면 로그아웃 전에 묻는다 — �
     hostname: "localhost", port: "3000", pathname: "/", search: "", hash: "", reload: reloadPage });
   const asked: string[] = [];
   let answer = false;
-  vi.stubGlobal("confirm", (message: string) => { asked.push(message); return answer; });
+  vi.spyOn(await import("../src/lib/askConfirm"), "askConfirm").mockImplementation(async (message: string) => { asked.push(message); return answer; });
   const requests: string[] = [];
   vi.stubGlobal("fetch", vi.fn((url: string) => {
     requests.push(url);

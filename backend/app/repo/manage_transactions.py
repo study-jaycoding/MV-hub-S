@@ -377,7 +377,7 @@ def _match_transactions(
     ).fetchall()
     order = sorted(
         (i for i, g in enumerate(generations)
-         if g["sort_ts"] is not None and g["generator"] != "comfy"),
+         if g["sort_ts"] is not None and g["generator"] not in ("comfy", "kt")),
         key=lambda i: (generations[i]["sort_ts"], generations[i]["id"]),
     )
     generation_timestamps = [generations[i]["sort_ts"] for i in order]

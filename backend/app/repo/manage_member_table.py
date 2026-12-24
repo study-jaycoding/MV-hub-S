@@ -13,19 +13,17 @@ from .. import rbac
 from ..emailnorm import norm_email
 from . import identity
 from . import manage_credit_plan as credit_plan
+from .manage_credit_topup import SYSTEM_EMAILS
 from . import workspace_console
 from .manage_schema import _ensure_schema
 from ..db import get_connection
-
-# 시스템 부트스트랩 계정 — 프론트 lib/accountIdentity.ts SYSTEM_EMAILS 와 같은 값. 관리 화면 어디에도 보이지 않는다.
-_SYSTEM_EMAILS = frozenset({"admin@millionvolt.com"})
 
 
 def _real_uid(uid: Optional[str]) -> Optional[str]:
     return uid if uid and not str(uid).startswith("acct:") else None
 
 
-def member_table(workspace_id: Optional[str], *, with_credit: bool) -> dict[str, Any]:
+def member_table(workspace_id: Optional[str], *, with_credit: bool, include_receipts=False) -> dict[str, Any]:
     """workspace_id 가 있으면 그 워크스페이스 멤버(+그룹 배정만 남은 이메일 · 메인이면 나머지 가입 계정도), 없으면 숨기지 않은 전체 계정.
     with_credit=False 면 그룹 설정 원문(credit)은 주지 않는다(줄의 group_id 는 준다)."""
     with get_connection() as conn:
@@ -110,7 +108,9 @@ def member_table(workspace_id: Optional[str], *, with_credit: bool) -> dict[str,
                 roles_by_uid.setdefault(r["creator_uid"], {})[r["project_id"]] = rbac.parse_project_roles(r["project_role"])
     extra_usage_emails = tuple(a['email'] for a in accounts.values()
                               if not a['hidden'] and (main_row or _real_uid(a['creator_uid']) in roles_by_uid))
-    settings = credit_plan.get_settings(workspace_id, extra_usage_emails=extra_usage_emails) if workspace_id else None
+    settings = credit_plan.get_settings(
+        workspace_id, extra_usage_emails=extra_usage_emails, include_receipts=with_credit and include_receipts,
+    ) if workspace_id else None
     seen = {r["email"]: r for r in seen_rows}
     linked: dict[str, int] = {}
     for a in accounts.values():
@@ -154,7 +154,7 @@ def member_table(workspace_id: Optional[str], *, with_credit: bool) -> dict[str,
                     {"email": a["email"], "name": a["name"], "workspace_role": None, "is_available": False, "group_id": None}
                     for a in accounts.values()
                     # 시스템 계정은 넣지 않는다 — 필터가 없는 옛 앱 화면에도 안 보이게(Codex main 검토 P2-1)
-                    if not a["hidden"] and a["email"] not in listed and a["email"].lower() not in _SYSTEM_EMAILS
+                    if not a["hidden"] and a["email"] not in listed and a["email"].lower() not in SYSTEM_EMAILS
                 ),
                 key=lambda m: (m["name"] or m["email"]).lower(),
             )
@@ -191,6 +191,7 @@ def member_table(workspace_id: Optional[str], *, with_credit: bool) -> dict[str,
                 "last_seen_at": (seen.get(email) or {"last_seen_at": None})["last_seen_at"],
                 "hf_plan": plans.get(norm_email(email)),
                 "group_id": m["group_id"],
+                "limit_mode": m.get("limit_mode"),
                 "projects": roles_by_uid.get(uid, {}) if uid else {},
                 "usage": (
                     dict(used)
@@ -213,9 +214,10 @@ def member_table(workspace_id: Optional[str], *, with_credit: bool) -> dict[str,
         "projects": projects,
         # 그룹 이름·한도·남은 양은 보기만 하는 사람에게도 준다(칸 표시용). 저장에 쓰는 원문은 credit 에만.
         "groups": [
-            {**{k: g[k] for k in ("id", "name", "monthly_limit", "limit_period", "remaining", "member_count", "color")},
+            {**{k: g[k] for k in ("id", "name", "monthly_limit", "limit_mode", "limit_period", "remaining", "member_count", "color")},
              # 서브스페이스 그룹 탭과 같은 칸(이번 기간 사용·몫 합계 — §16). 구서버 설정엔 없을 수 있다.
-             **{k: g.get(k) for k in ("used_period", "unknown_period", "quota_total", "period_usage", "month_usage")}}
+             **{k: g.get(k) for k in ("used_period", "unknown_period", "quota_total", "period_usage", "month_usage")},
+             **({"quota_boost": g["quota_boost"]} if with_credit else {})}
             for g in (settings["groups"] if settings else [])
         ],
         "credit": settings if (settings and with_credit) else None,

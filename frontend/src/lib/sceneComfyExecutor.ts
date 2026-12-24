@@ -1,3 +1,4 @@
+import { saveKtResult } from "./ktResult";
 import { comfyRoleBindings, comfyInputNodeIdentity, comfyPhysicalInputKeys } from "./comfyWorkflow";
 import { cleanComfyCutLinks, comfyRunContent, comfyNeedsDynamicInputs, comfyChangedKeys, comfyCutGraph } from "./comfyWorkflow";
 import type { Generation, WorkspaceContext } from "../types";
@@ -275,11 +276,12 @@ export async function executeSceneComfy(
   const media: ComfyRunMedia[] = [];
   for (const item of initialInputs.media) {
     assertRunCurrent(options, options.getLiveCards?.() ?? options.cards);
-    const blob = await deps.fetchMedia(item.url, item.name);
+    const url = await saveKtResult(item.url);
+    const blob = await deps.fetchMedia(url, item.name);
     if (!blob) throw new Error(`입력을 불러오지 못했습니다: ${item.name}`);
     media.push({ ...assetIdentity(item), type: item.type, name: item.name, blob,
       ...(item.target ? { target: item.target } : {}), ...(item.comfySourceIndex !== undefined ? { comfySourceIndex: item.comfySourceIndex } : {}),
-      source_url: item.url, source_gen_id: item.source_gen_id, role: `${item.type === "audio" ? "@Audio" : item.type === "video" ? "@Video" : "@Image"}${media.filter(m => m.type === item.type).length + 1}` });
+      source_url: url, source_gen_id: item.source_gen_id, role: `${item.type === "audio" ? "@Audio" : item.type === "video" ? "@Video" : "@Image"}${media.filter(m => m.type === item.type).length + 1}` });
   }
 
   // 파일을 받는 동안 바뀐 끊김·역할·값과 그래프를 같은 최신 카드 사본으로 검사한다.
@@ -296,7 +298,7 @@ export async function executeSceneComfy(
   const inputSnapshot: SceneComfyRunInputSnapshot = {
     // blob을 실제로 받은 최초 URL을 보존한다. 실행 직전 pending 결과의 URL만 해소된 경우에도
     // API에는 이 목록으로 전달했으므로, 라이브러리 메타도 그 실제 실행 입력과 일치해야 한다.
-    media: initialInputs.media.map((item) => ({ ...item })),
+    media: initialInputs.media.map((item, i) => ({ ...item, url: media[i].source_url || item.url })),
     drivenParamValues: { ...prepared.drivenParamValues },
     textParamKeys: [...prepared.textParamKeys],
     inputFingerprint: prepared.inputFingerprint,

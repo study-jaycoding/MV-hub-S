@@ -28,6 +28,7 @@ import { matchesWorkspaceFilter } from "./libraryWorkspaceScope";
 import { APP_EVENTS } from "./appEvents";
 import { generationChangeReceiver, generationChangeScope, readGenerationChange } from "../features/library/api";
 import { isStructurallyEqual } from "./stateReconciliation";
+import { getResolveUsageKeys, readResolveUsage, sameResolveUsage } from "./resolveUsage";
 
 /** 걸러진 목록에 바라는 것 — 위 머리말의 ensure·check·invalidate. */
 export type LocalCardsIntent = "ensure" | "check" | "invalidate";
@@ -45,6 +46,7 @@ interface Options {
   query: GenQuery; // 지금 조회(자리 + 찾는 조건)
   authKey: string;
   listSig: string | null; // 본 목록 첫 쪽의 내용 서명 — 그 목록이 **지금 조회의 것**일 때만, 아니면 null(창·사본·옛 조회)
+  listUsed?: ReadonlySet<string>;
   base: object | null; // 그 자리의 서버 카드(내용이 같으면 같은 객체) — 없으면 null
   // 거짓이면 새로 받기를 **미룬다**(쥔 결과는 그대로 내놓는다). 옛 서버 채우기는 본 목록의 첫 쪽이 온 뒤에 출발시킨다 — 자리를 옮긴 직후
   //  화면을 세우는 응답(본 목록 첫 쪽)과 큰 요청이 겹치지 않게. 걸러 보기는 본 내용이라 바로 받는다(늘 참).
@@ -57,9 +59,10 @@ interface Result {
   gens: Generation[];
   truncated: boolean;
   tagRevision: number;
+  resolveUsed?: ReadonlySet<string>;
 }
 // 마지막으로 적용한 답 — 회차·원본 첫 쪽(check 의 비교 기준)·채운 요구 번호. 비교 기준과 완성 결과는 실행이 끝까지 성공했을 때 함께 바뀐다.
-interface Held { epoch: number; first: Generation[]; version: number }
+interface Held { epoch: number; first: Generation[]; version: number; resolveUsed?: ReadonlySet<string> }
 interface Flight { epoch: number; promise: Promise<LocalCardsOutcome> }
 interface Follow { epoch: number; cards?: RefreshFolderCards; promise: Promise<LocalCardsOutcome>; resolve: (outcome: LocalCardsOutcome) => void }
 
@@ -74,11 +77,12 @@ const isWaitingUpload = (g: Generation) => {
 const contextOf = (queryKey: string | null, epoch: number) => (queryKey === null ? null : JSON.stringify([queryKey, epoch]));
 const obsolete = (key: string | null): LocalCardsOutcome => ({ status: "obsolete", key });
 
-export function useLocalFolderCards({ place, query, authKey, listSig, base, ready = true }: Options) {
+export function useLocalFolderCards({ place, query, authKey, listSig, listUsed, base, ready = true }: Options) {
   const placeKey = place ? JSON.stringify([authKey, place.projectId, place.parent, place.workspaceId ?? null]) : null;
   const queryKey = placeKey === null ? null : JSON.stringify([placeKey, query]);
   const [result, setResult] = useState<Result | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const argsRef = useRef({ placeKey, queryKey, query, ready });
   argsRef.current = { placeKey, queryKey, query, ready };
   // 태그 조건에 닿는 저장 완료의 회차 — 신호가 오면 바로 올리고(ref) 그 뒤 실행이 적용한 답에 적는다. 답의 회차가 지금 것보다 낮으면 fresh 가 아니다.
@@ -100,6 +104,7 @@ export function useLocalFolderCards({ place, query, authKey, listSig, base, read
     };
   }, []);
   const heldRef = useRef<Held | null>(null);
+  const requestedUsageRef = useRef<{ epoch: number; used: ReadonlySet<string> } | null>(null);
   const failedRef = useRef<string | null>(null);
   const wantRef = useRef({ epoch: 0, version: 0 }); // 이 회차에 들어온 '실제로 바뀌었다'의 수 — 채운 번호(held.version)보다 크면 다시 받아야 한다
   const wantOf = (epoch: number) => (wantRef.current.epoch === epoch ? wantRef.current.version : 0);
@@ -107,7 +112,7 @@ export function useLocalFolderCards({ place, query, authKey, listSig, base, read
   const followRef = useRef<Follow | null>(null); // 받는 동안 온 invalidate — 끝난 뒤 한 번 더
   const laneRef = useRef<Promise<unknown>>(Promise.resolve()); // 한 번에 하나 — 앞 실행이 끝난 뒤에 출발한다
   // 같은 조회에서 내용이 바뀌었다는 신호의 기준 — 그 조회에서 처음 본 값(null 이 아닌 첫 값). 실행이 같이 받은 서버 카드도 여기에 적는다.
-  const seenRef = useRef<{ key: string; sig: string | null; base: object | null } | null>(null);
+  const seenRef = useRef<{ key: string; sig: string | null; base: object | null; listUsed?: ReadonlySet<string> } | null>(null);
   const waitingSinceRef = useRef(0); // 그 대기 목록이 마지막으로 바뀐 때
   const fullAtRef = useRef(0);
 
@@ -138,24 +143,30 @@ export function useLocalFolderCards({ place, query, authKey, listSig, base, read
       return { status: got === null || got.status === "applied" || got.status === "none" ? "applied" : "failed", key };
     };
     try {
+      requestedUsageRef.current = null;
+      const resolveUsed = asked.review_filter === "resolve" ? await readResolveUsage(asked.tab === "team") : undefined;
+      if (!alive()) return obsolete(key);
+      if (resolveUsed) requestedUsageRef.current = { epoch, used: resolveUsed };
+      const opts = resolveUsed ? { leanPrompt: true, resolveUsed } : { leanPrompt: true };
       let firstPage: Generation[] | undefined;
       if (kind === "check") {
         // 묶기는 프롬프트를 읽지 않는다 — 빈 글로 받는다(42회차: 500건 한 쪽 12.3MB 의 86% 가 프롬프트 두 칸 · lib/folderCardsLocal)
-        const page = await fetchGenerationsPage(asked, null, { leanPrompt: true });
+        const page = await fetchGenerationsPage(asked, null, opts);
         const got = await cards;
         if (!alive()) return obsolete(key);
         const held = heldRef.current;
         const sameBase = got === null || got.status !== "applied" || got.cards === seenBase; // 카드를 못 받았으면 첫 쪽으로만 가른다(결과는 failed)
         // 원본 첫 쪽의 행 전체를 견준다 — 묶음·표지가 읽는 칸(assets·공유 시각·작성자·삭제·프로젝트·모델·생성일·길이·정렬 시각…)이 빠지지 않게(Codex FE-08).
         //  확인하는 사이 온 invalidate 는 따로 얹혀 있다(끝난 뒤 한 번 더) — 여기서 키우지 않는다(같은 바뀜에 끝까지 두 번 받지 않게).
-        if (held !== null && held.epoch === epoch && sameBase && isStructurallyEqual(page, held.first)) {
+        if (held !== null && held.epoch === epoch && sameBase &&
+          (!resolveUsed || sameResolveUsage(held.resolveUsed, resolveUsed)) && isStructurallyEqual(page, held.first)) {
           return settle();
         }
         firstPage = page;
       }
-      const done = await fetchAllGenerations(asked, alive, { leanPrompt: true, firstPage });
+      const done = await fetchAllGenerations(asked, alive, { ...opts, firstPage });
       if (!done || !alive()) return obsolete(key);
-      heldRef.current = { epoch, first: done.first, version };
+      heldRef.current = { epoch, first: done.first, version, resolveUsed };
       // 첫 쪽의 대기 결과는 check 의 첫 쪽 비교가 잡는다 — 그 밖만 센다
       const waiting = asked.tab === "team"
         ? done.gens.slice(done.first.length).filter((g) => isWaitingUpload(g) && matchesWorkspaceFilter(g, asked)).map((g) => g.id).join()
@@ -165,13 +176,14 @@ export function useLocalFolderCards({ place, query, authKey, listSig, base, read
       waitingRef.current = waiting;
       fullAtRef.current = now;
       failedRef.current = null;
-      setResult({ placeKey: placeNow, queryKey, tagRevision, gens: done.gens.filter((g) => matchesWorkspaceFilter(g, asked)), truncated: done.truncated });
+      setResult({ placeKey: placeNow, queryKey, tagRevision, gens: done.gens.filter((g) => matchesWorkspaceFilter(g, asked)), truncated: done.truncated, resolveUsed });
       setFailedKey(null);
       return settle();
-    } catch {
+    } catch (e) {
       if (!alive()) return obsolete(key);
       failedRef.current = queryKey;
       setFailedKey(queryKey); // 실패 — 쥐고 있던 앞 결과는 그대로 둔다(부르는 쪽이 failed 로 알린다)
+      setError(e instanceof Error ? e.message : String(e));
       return { status: "failed", key };
     }
   }, []);
@@ -220,7 +232,8 @@ export function useLocalFolderCards({ place, query, authKey, listSig, base, read
       return promise;
     }
     const held = heldRef.current;
-    const have = held !== null && held.epoch === epoch && held.version >= wantOf(epoch);
+    const have = held !== null && held.epoch === epoch && held.version >= wantOf(epoch) &&
+      (argsRef.current.query.review_filter !== "resolve" || sameResolveUsage(held.resolveUsed, getResolveUsageKeys()));
     if (intent === "ensure") {
       // 진입 — 서버 카드는 제 훅이 자리마다 받는다(여기서 또 받지 않는다)
       return have ? Promise.resolve({ status: "reused", key: context }) : start(key, epoch, "full");
@@ -232,6 +245,10 @@ export function useLocalFolderCards({ place, query, authKey, listSig, base, read
 
   // 지금 조회 회차 — 커밋 뒤(이 훅의 layout effect 가 회차를 올린 뒤)에 읽는다
   const contextKey = useCallback(() => contextOf(argsRef.current.queryKey, epochRef.current), []);
+  const currentUsage = useCallback(() => {
+    const sent = requestedUsageRef.current;
+    return sent?.epoch === epochRef.current ? sent.used : undefined;
+  }, []);
 
   // 진입 — 조회가 바뀌었거나 ready 가 섰다
   useEffect(() => {
@@ -265,8 +282,9 @@ export function useLocalFolderCards({ place, query, authKey, listSig, base, read
     const seen = seenRef.current !== null && seenRef.current.key === queryKey ? seenRef.current : { key: queryKey, sig: null, base: null };
     let moved = false;
     if (listSig !== null) {
-      if (seen.sig !== null && seen.sig !== listSig) moved = true;
+      if (seen.sig !== null && seen.sig !== listSig && (!listUsed || sameResolveUsage(seen.listUsed, listUsed))) moved = true;
       seen.sig = listSig;
+      seen.listUsed = listUsed;
     }
     if (base !== null) {
       if (seen.base !== null && seen.base !== base) moved = true;
@@ -274,7 +292,7 @@ export function useLocalFolderCards({ place, query, authKey, listSig, base, read
     }
     seenRef.current = seen;
     if (moved) void request("invalidate");
-  }, [queryKey, listSig, base, request]);
+  }, [queryKey, listSig, listUsed, base, request]);
 
   const held = result !== null && result.placeKey === placeKey ? result : null;
   const fresh = held !== null && held.queryKey === queryKey && held.tagRevision === tagRevision;
@@ -285,6 +303,9 @@ export function useLocalFolderCards({ place, query, authKey, listSig, base, read
     truncated: held?.truncated ?? false, // 상한에서 잘렸다 — '최근 N건 기준'
     loading: queryKey !== null && !fresh && !failed, // 지금 조회의 답을 아직 모른다
     failed, // 지금 조회를 받지 못했다(쥐고 있는 것은 앞 조회의 것이거나 없다)
+    error: failed ? error : null,
+    currentUsage,
+    appliedUsage: held?.resolveUsed,
     contextKey, // 지금 조회 회차(조회 + 회차) — request 결과의 key 와 견준다
     request, // 기다릴 수 있는 받기(위 머리말)
   };

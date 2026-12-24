@@ -1,12 +1,15 @@
+import { askConfirm, askNotice } from "./askConfirm";
+import { CONFIRM_STALE } from "./useScopedConfirm";
 // 저장하지 못한 것이 있는 동안 창을 닫거나 새로고침하면 브라우저가 한 번 묻게 하는 문지기(beforeunload). 묻는 글은 브라우저의 것이다.
 //  · holdUnload(이름, 켬) — 누가 쥐고 있는 동안만 묻는다(편집 탭의 '저장 안 됨' 문서 · 캔버스 저장 실패 · 작업표 설명 초안 · 부분 수정 창 —
 //    56회차 전에는 편집 탭뿐이었다). 이름은 아래 PLACES 의 것 — 안내 글이 쥔 곳을 말한다.
 //  · **이 문지기는 사용자가 직접 창을 닫거나 새로고침할 때의 것이다.** 앱이 스스로 하는 새로고침은 reloadNow() 로 문지기를 풀고 한다 —
 //    서버·계정의 상태를 이미 바꾼 뒤라 '머무르기'를 고르면 화면만 옛 상태로 남는다(계정 전환·로그아웃·DB 가져오기·서버 주소 전환.
 //    Codex 배포 전 재검토 2026-10-13). 그런 길 가운데 사용자가 미리 고를 수 있는 것(로그아웃·업데이트 완료)은 unloadHeld() 로 먼저 묻는다.
+let changes = 0; // 새로 쥔 횟수 — 묻는 동안 사라질 것이 더 생겼으면 그 답을 쓰지 않는다(저장이 끝나 놓은 것은 그대로 나간다)
 const holders = new Set<string>();
 const PLACES: Record<string, string> = { "edit-docs": "편집 탭", "scene-save": "캔버스", "task-desc": "작업표 설명", "partial-edit": "부분 수정 창",
-  "member-planning": "PM 관리 표", comment: "코멘트", "tag-save": "태그" };
+  "member-planning": "PM 관리 표", "member-credit": "PM 관리 표", comment: "코멘트", "tag-save": "태그" };
 
 /** 저장하지 못한 것을 쥔 쪽이 있는가 — 앱이 스스로 새로고침하기 전에 묻는 데 쓴다. */
 export const unloadHeld = (): boolean => holders.size > 0;
@@ -24,12 +27,14 @@ export function holdUnload(name: string, on: boolean): void {
   if (on) holders.add(name);
   else holders.delete(name);
   // 바뀐 것이 없으면 리스너도 그대로 — 캔버스는 저장이 성공할 때마다 '놓는다'고 부른다(56회차). 창 없는 곳(node 시험)에서 부르는 모듈도 있다.
+  if (holders.size > before) changes++;
   if (holders.size === before || typeof window === "undefined") return;
   if (holders.size) window.addEventListener("beforeunload", warn); // 같은 함수라 여러 번 걸어도 하나다
   else window.removeEventListener("beforeunload", warn);
 }
 
 export function reloadNow(): void {
+  changes++;
   holders.clear();
   window.removeEventListener("beforeunload", warn);
   window.location.reload();
@@ -44,8 +49,34 @@ export function reloadIfFree(): boolean {
 }
 
 /** 다른 탭 로그아웃 뒤 멈춘 화면을 떠나기 전(Jay 결정 4B) — 저장하지 못한 것이 아직 있으면 묻는다. 계속해도 되면 true. */
-export const confirmLeaveUnsaved = (): boolean =>
-  !unloadHeld() || window.confirm(`${unsavedPlaces()}에 저장하지 못한 변경이 있습니다. 옮겨 적으셨나요? 계속하면 그 변경은 사라집니다.`);
+type Ask = (message: string, options: { confirmLabel: string }) => Promise<boolean>;
+let asking = false;
+async function canLeave(message: string, ask: Ask, confirmLabel = "나가기"): Promise<boolean> {
+  if (asking) return false;
+  asking = true;
+  const before = changes;
+  try {
+    if (!await ask(message, { confirmLabel })) return false;
+    if (before !== changes) void askNotice(CONFIRM_STALE);
+    return before === changes;
+  } finally {
+    asking = false;
+  }
+}
+
+export const confirmLeaveUnsaved = async (ask: Ask = askConfirm, logout = false): Promise<boolean> =>
+  !unloadHeld() || (logout
+    ? canLeave(`${unsavedPlaces()}에 저장하지 못한 변경이 있습니다. 로그아웃하면 그 변경은 사라집니다. 계속할까요?`, ask, "로그아웃")
+    : canLeave(`${unsavedPlaces()}에 저장하지 못한 변경이 있습니다. 옮겨 적으셨나요? 계속하면 그 변경은 사라집니다.`, ask));
+
+/** 관리 표에 모아 둔 크레딧 입력이 있는가([N명 저장]을 누르기 전) */
+export const creditsUnsaved = (): boolean => holders.has("member-credit");
+/** 관리 표를 떠나기 전 — 모아 둔 크레딧 입력이 있으면 묻는다. 떠나도 되면 true. */
+export const confirmLeaveCredits = async (ask: Ask = askConfirm): Promise<boolean> =>
+  !creditsUnsaved() || canLeave("관리 표에 저장하지 않은 크레딧 입력이 있습니다. 나가면 그 입력은 사라집니다. 나갈까요?", ask);
+
+/** 묻기 전에 받아 두고 답한 뒤 견준다 — 달라졌으면 묻는 동안 저장하지 못한 것이 더 생긴 것이다 */
+export const unsavedMark = (): number => changes;
 
 /** 저장하지 못한 것이 있을 때 확인 창의 글 뒤에 붙이는 한 줄(없으면 빈 문자열) — 새로고침으로 끝나는 작업을 **시작하기 전에** 알린다. */
 export const unsavedNote = (): string =>

@@ -463,19 +463,21 @@ def _stamp_mvhub_metadata(clip, item, project_id):
     generation_id = str(item.get("generation_id") or "")
     if not callable(setter) or not generation_id or not project_id:
         return False
-    value = json.dumps(
-        {
-            "version": 1,
-            "generation_id": generation_id,
-            "project_id": str(project_id),
-        },
-        separators=(",", ":"),
-    )
     getter = getattr(clip, "GetThirdPartyMetadata", None)
     try:
-        if callable(getter) and getter(MVHUB_METADATA_KEY) == value:
+        raw = getter(MVHUB_METADATA_KEY) if callable(getter) else None
+        try:
+            old = json.loads(raw) if raw else {}
+        except (TypeError, ValueError):
+            old = {}
+        mark = {"version": 1, "generation_id": generation_id, "project_id": str(project_id)}
+        if isinstance(old, dict) and all(old.get(key) == value for key, value in mark.items()):
+            mark.update({key: old[key] for key in ("job_id", "staged_by", "item_id") if key in old})
+        if item.get("job_id"):
+            mark["job_id"] = item["job_id"]
+        if old == mark:
             return False
-        return bool(setter(MVHUB_METADATA_KEY, value))
+        return bool(setter(MVHUB_METADATA_KEY, json.dumps(mark, separators=(",", ":"))))
     except Exception:
         return False
 

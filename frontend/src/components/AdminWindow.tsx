@@ -1,3 +1,5 @@
+import { useConfirmTarget } from "../lib/useScopedConfirm";
+import { askNotice } from "../lib/askConfirm";
 // 관리자 창 — 로드맵 §4-5. 좌측 상단 "Content Hub" 클릭으로 열림.
 // 멤버 전역 역할(복수) 관리 + 프로젝트 역할 관리. ⚠️ enforcement off 면 '식별·표시'까지만 —
 // 실제 접근 차단은 CONTENT_HUB_AUTH=1 일 때. 지금은 누구나 열 수 있다(2겹 차단은 나중).
@@ -39,7 +41,7 @@ export function AdminWindow({
   const [members, setMembers] = useState<Member[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [showHidden, setShowHidden] = useState(false); // '숨김 계정만 보기' 토글
-  const [confirm, setConfirm] = useState<AdminConfirmState>(null);
+  const [confirm, setConfirm] = useConfirmTarget<AdminConfirmState>(account?.email, localHub, JSON.stringify(accounts), showHidden); // 같은 목록을 다시 받은 것으로는 닫지 않는다
   const [actMsg, setActMsg] = useState("");
   const [memberQuery, setMemberQuery] = useState(""); // 멤버 탭 검색어
   const [loading, setLoading] = useState(true);
@@ -124,7 +126,7 @@ export function AdminWindow({
     } catch {
       // 해제를 확인하지 못했으면 열쇠를 켜진 채 두고 알린다(조작 규칙 41). 전엔 실패를 삼키고 상태를 다시 읽었는데, 그 조회도 실패하면
       //  '해제됨'으로 그려졌다 — 요청은 닿지 않았는데 화면만 꺼진다.
-      alert("슈퍼 관리자 해제를 확인하지 못했습니다 — 다시 눌러 주세요.");
+      await askNotice("슈퍼 관리자 해제를 확인하지 못했습니다 — 다시 눌러 주세요.");
       return;
     }
     await refreshShared();
@@ -247,7 +249,7 @@ export function AdminWindow({
       await api.setAccountStatus(a.email, status);
       loadAccounts();
     } catch (e) {
-      alert("처리 실패: " + String(e));
+      await askNotice("처리 실패: " + String(e));
     }
   };
   // 안쪽 확인창이 열려 있으면 Esc 는 그것만 닫는다 — 창 전체를 닫으면 입력하던 비밀번호가 사라진다.
@@ -266,15 +268,12 @@ export function AdminWindow({
   useWindowEscape(closeTopmost);
   // 🔑 확인 창은 따로 겹이다 — 머리의 단추라 프로젝트 탭의 👥 멤버 칸(겹)이 열린 채로도 뜬다. 위 겹 안에서 닫으면 멤버 칸이 더 위라
   //  Esc 가 뒤의 멤버 칸부터 닫는다. 나중에 켜지는 겹이 위다(lib/useEscapeClose).
-  //  승인 확인 창이 같이 떠 있으면 그것부터 닫는다 — 🔑 창과 같은 층(z-index)이고 문서에서 뒤라 화면에서는 🔑 창 **위에** 보인다.
-  //  이 겹이 🔑 만 닫으면 앞의 확인 창을 두고 뒤의 창이 닫혔다(2026-10-11 Codex 리뷰).
-  useEscapeClose(() => (confirm ? setConfirm(null) : setElevOpen(false)), elevOpen);
+  useEscapeClose(() => setElevOpen(false), elevOpen && !confirm);
   // 안쪽 확인 창들(막이 있다)도 모달 영역이다(lib/keyGate '모달의 초점') — 떠 있는 동안 Tab 이 그 안에서만 돈다. 전엔 🔑 를 연 채
   //  Tab 으로 뒤의 단추에 닿아 다른 확인 창을 겹쳐 띄울 수 있었다. 창 자체의 영역은 앱의 틀(LazyModalShell)이 올린다.
   const windowRef = useRef<HTMLDivElement>(null);
   const elevRef = useRef<HTMLDivElement>(null);
-  useModalFocus(elevRef, elevOpen);
-  useModalFocus(() => [windowRef.current?.querySelector<HTMLElement>(".admin-confirm:not(.admin-elev)")], !!confirm);
+  useModalFocus(elevRef, elevOpen && !confirm);
 
   // 전역 역할 저장은 역할 목록 전체를 덮어쓴다 — 칩을 연타하면 낡은 value 로 만든 목록이 뒤에 도착해 먼저 준 역할을 지웠다.
   // 그래서 한 줄로 세우고(lib/saveQueue — 줄은 모듈 값이라 이 창을 닫았다 열어도 이어진다), 차례가 왔을 때 서버의 지금 값을 읽어
@@ -296,7 +295,7 @@ export function AdminWindow({
         const next = rebaseRoles(current.global_roles, shown, roles);
         setMembers(sameRoles(next, current.global_roles) ? fresh : await api.setMemberGlobalRoles(uid, next));
       } catch (e) {
-        alert("전역 역할 변경 실패: " + String(e));
+        await askNotice("전역 역할 변경 실패: " + String(e));
       }
     });
   };
@@ -358,7 +357,7 @@ export function AdminWindow({
                 value={elevPw}
                 onChange={(e) => setElevPw(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && doElevate()}
-                autoFocus
+                autoFocus={!confirm}
               />
               {elevMsg && <div className="login-error">{elevMsg}</div>}
               <div className="admin-confirm-actions">

@@ -100,7 +100,7 @@ export interface AssetGraphViewProps {
   /** 퀵마크(lib/quickmarks, Jay 12-02) — 프로젝트마다 번호 5개. scope = 저장 범위(계정 안에서 프로젝트), at = 지금 폴더(정규화). 없으면 끈다. */
   quickmark?: { scope: string; at: string };
   /** 다른 폴더의 퀵마크 — 부모가 그 폴더로 들어가며 새 그래프에 시작 화면을 준다. missing = 폴더 없음, refused = 못 떠남(까닭은 부모 쪽 알림) */
-  onQuickmarkFolder?: (n: number, mark: Quickmark) => "moved" | "missing" | "refused";
+  onQuickmarkFolder?: (n: number, mark: Quickmark) => Promise<"moved" | "missing" | "refused">;
   /** 다른 폴더 퀵마크로 들어왔을 때의 시작 화면 — 판 크기를 잰 뒤 쓰고 onQuickmarkStarted 로 알린다(부모가 그때 지운다 — 미리 영구로 적지 않는다) */
   quickmarkStart?: { seq: number; n: number; center: QuickmarkCenter; sub?: string } | null;
   onQuickmarkStarted?: (seq: number) => void;
@@ -446,6 +446,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const [anchorDrag, setAnchorDrag] = useState<{ id: string; dx: number; dy: number } | null>(null);
   const [alignHeld, setAlignHeld] = useState(false); // A 를 누르고 있나
   const [railTool, setRailTool] = useState<SceneRailTool>("select");
+  const drawStarted = useRef<(() => void) | null>(null);
   const notesEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature("asset_graph_notes_v1"));
   const groupsEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature("asset_graph_groups_v1"));
   const settings = savedSettings.groupBy === "group" && !groupsEnabled ? { ...savedSettings, groupBy: "keyword" as const } : savedSettings;
@@ -1415,7 +1416,9 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         notifyQuickmark("jump", n);
         return;
       }
-      if (props.onQuickmarkFolder?.(n, mark) === "missing") notifyQuickmark("warn", n, undefined, `Quickmark ${n}: folder not found`);
+      void props.onQuickmarkFolder?.(n, mark).then(result => {
+        if (result === "missing") notifyQuickmark("warn", n, undefined, `Quickmark ${n}: folder not found`);
+      });
     },
   );
 
@@ -1439,7 +1442,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     const target = e.target as HTMLElement;
     if (target.closest(".agv-panel, .agv-tagpop, .agv-groupbar, .agv-name-edit, .agv-zoom, .agv-open, .agv-mini, .scene-tool-rail, .scene-palette, .scene-draw-palette, .agv-notes-status")) return;
     stopQuickmarkGlide();
-    if (notesRef.current?.press(e)) return;
+    if (notesRef.current?.press(e)) { if (railTool === "draw") drawStarted.current?.(); return; }
     gestureBase.current = null;
     // 고른 노트는 남긴다 — Ctrl/Shift 누르기·범위(더하기), 고른 노트를 잡은 누름(노트층이 넘김), 고른 카드를 잡은 누름(같이 끌 수 있다, 누르기만이면 놓을 때 푼다)
     const noteEl = target.closest<HTMLElement>("[data-graph-note]"), pressedCard = eventCard(e);
@@ -1931,7 +1934,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       )}
       {/* 캔버스와 같은 왼쪽 도구 막대 — 노트(그리기·메모·제목·표)·페이지·노드 추가는 숨김, 선택·손·되돌리기·다시 4단추(설계 v3 §5) */}
       <SceneToolRail tool={railTool} notes={notesEnabled} notesDisabled={notesDisabled} page={false} label={t("그래프 도구")}
-        onTool={chooseTool} drawSettings={drawSettings} onDrawSettings={value => { setDrawSettings(value); try { localStorage.setItem(STORAGE_KEYS.sceneDrawSettings, JSON.stringify(value)); } catch { /* optional preference */ } }}
+        onTool={chooseTool} drawStarted={drawStarted} drawSettings={drawSettings} onDrawSettings={value => { setDrawSettings(value); try { localStorage.setItem(STORAGE_KEYS.sceneDrawSettings, JSON.stringify(value)); } catch { /* optional preference */ } }}
         memoColor={memoColor} onMemoColor={value => { setMemoColor(value); try { localStorage.setItem(STORAGE_KEYS.sceneMemoColor, value); } catch { /* optional preference */ } }}
         onUndo={() => { if (!press.current) travel(); }}
         onRedo={() => { if (!press.current) travel(true); }} />

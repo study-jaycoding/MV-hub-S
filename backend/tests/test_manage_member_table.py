@@ -117,6 +117,38 @@ class MemberTableTests(unittest.TestCase):
         b = {r["email"]: r for r in table_repo.member_table("ws1", with_credit=True)["rows"]}["b@x"]
         self.assertEqual((b["uid"], b["project_editable"], b["project_lock"]), ("u_b", False, "uid_conflict"))
 
+    def test_used_month_is_the_cycle_month_even_for_a_daily_group(self) -> None:
+        plan_repo.save_settings(
+            "ws1", revision=self.revision, note=None,
+            groups=[{"id": "a" * 32, "name": "3rd floor", "monthly_limit": 5000, "limit_period": "day"}],
+            members=[{"email": "b@x", "group_id": "a" * 32}],
+        )
+        start = table_repo.member_table("ws1", with_credit=True)["cycle_start"]
+        manage_db.upsert_facts("b@x", "u_b", [
+            _fact("f1", creator_uid="u_b", real_credits=30), _fact("f2", creator_uid="u_b", est_credits=12.5),
+            _fact("f0", creator_uid="u_b", real_credits=100, created_at=f"{start}T03:00:00+00:00"),
+        ])
+        out = table_repo.member_table("ws1", with_credit=False)  # 크레딧 원문을 못 보는 사람에게도 온다
+        usage = {r["email"]: r for r in out["rows"]}["b@x"]["usage"]
+        self.assertEqual(usage["used_month"], 142.5)
+        if plan_repo.get_settings("ws1")["today"] != start:
+            self.assertEqual(usage["credits"], 42.5)  # 칸의 값은 그대로 그룹 기간(오늘)
+
+    def test_project_only_and_hidden_accounts_cannot_be_record_only_targets(self) -> None:
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO workspace_console(workspace_id,tier) VALUES('ws1','sub')")
+        data = table_repo.member_table("ws1", with_credit=True, include_receipts=True)
+        self.assertIn("d@x", {r["email"] for r in data["rows"]})
+        members = {m["email"]: m for m in data["credit"]["members"]}
+        self.assertNotIn("d@x", members)
+        self.assertFalse(members["h@x"]["topup_record_only"])
+        self.assertTrue(members["c@x"]["topup_record_only"])
+        for email in ("d@x", "h@x"):
+            entry = dict(action="add", revision=self.revision, id="f" * 32, day=data["credit"]["today"],
+                         credits=100, note=None, use=dict(kind="member", email=email), expect_record_only=True)
+            with self.assertRaises(ValueError):
+                plan_repo.save_topup("ws1", entry, "editor")
+
     def test_hidden_project_only_account_stays_out_of_this_workspace(self) -> None:
         with db.get_connection() as conn:
             conn.execute("INSERT INTO workspace_hf_member(workspace_id, account_email, hidden_at) "

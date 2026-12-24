@@ -17,6 +17,7 @@ from pathlib import Path
 
 from app import db, manage_db, repo
 from app.repo import manage
+from app.routers import manage as manage_router
 from app.repo import manage_credit_plan as plan_repo
 
 
@@ -108,6 +109,19 @@ class CreditQuotaTests(unittest.TestCase):
         return next(m for m in settings["members"] if m["email"] == email)
 
     # ── 계산 규칙 ──
+    def test_usage_rows_count_this_periods_boost(self) -> None:
+        """사용량 화면의 사람 줄도 그룹 줄처럼 이번 기간 추가분을 한도에 더한다."""
+        settings = self._group(900, ["a@x", "b@x"])
+        plan_repo.save_topup("ws1", {
+            "action": "add", "id": "a" * 32, "revision": settings["plan"]["revision"],
+            "day": settings["today"], "credits": 500, "note": None, "use": {"kind": "member", "email": "a@x"},
+        }, "u_a")
+        view = plan_repo.plan_view("ws1")
+        rows = {m["creator_uid"]: (m["quota"], m["remaining"]) for m in view["members"]}
+        self.assertEqual(rows["u_a"], (1400, 1400))
+        self.assertEqual(rows["u_b"], (900, 900))
+        self.assertEqual(view["groups"][0]["quota_total"], 2300)
+
     def test_group_limit_is_each_persons_share(self) -> None:
         """Jay 실례: artist_test 한도 4,000·7명 → 각자 4,000(옛 규칙은 571.43)."""
         s = self._group(900, ["a@x", "b@x", "c@x"])
@@ -145,6 +159,179 @@ class CreditQuotaTests(unittest.TestCase):
         manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 130)])
         view = plan_repo.plan_view("ws1", viewer=("u_a", "a@x"))["my_group"]
         self.assertEqual(view["my_remaining"], -30)
+
+    def test_manager_view_carries_each_persons_share_without_email(self) -> None:
+        """대시보드에서 사람을 고르면 보일 몫 — creator_uid 로 잇고, 이메일은 싣지 않고, 일반 멤버 응답엔 없다."""
+        s = self._group(1000, ["a@x", "b@x"], quotas={"a@x": 600})
+        manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 150)])
+        manage_db.upsert_facts("c@x", "u_c", [_fact("g2", "c@x", "u_c", 7)])
+        manage_db.upsert_facts("d@x", "d@x", [_fact("g3", "d@x", "d@x", 3)])  # uid 자체가 주소인 옛 기록
+        view = plan_repo.plan_view("ws1")
+        rows = {m["creator_uid"]: m for m in view["members"]}
+        gid = s["groups"][0]["id"]
+        pick = lambda uid: tuple(rows[uid][k] for k in ("group_id", "quota", "quota_source", "used_period", "remaining"))
+        self.assertEqual(pick("u_a"), (gid, 600, "manual", 150, 450))
+        self.assertEqual(pick("u_b"), (gid, 1000, "auto", 0, 1000))
+        self.assertEqual(pick("u_c"), (None, None, "none", 7, None))
+        self.assertNotIn("@", str(view["members"]))
+        self.assertNotIn("members", plan_repo.plan_view("ws1", viewer=("u_a", "a@x")))
+
+    def test_person_with_two_accounts(self) -> None:
+        """한 사람(uid)의 계정이 둘 — 같은 그룹이면 사용도 몫도 더한다. 그룹이 갈리면 맞는 한도가 하나로 없어 줄을 빼고, 안 쓴 옛 계정은 무시한다."""
+        manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])
+        manage_db.upsert_facts("a2@x", "u_a", [_fact("g2", "a2@x", "u_a", 50)])
+
+        def row(limit, emails, quotas=None):
+            gid = self._group(limit, emails, quotas=quotas)["groups"][0]["id"]
+            found = [m for m in plan_repo.plan_view("ws1")["members"] if m["creator_uid"] == "u_a"]
+            self.assertLessEqual(len(found), 1)
+            if not found:
+                return None
+            self.assertEqual(found[0]["group_id"], gid)
+            return tuple(found[0][k] for k in ("quota", "quota_source", "used_period", "remaining"))
+
+        table = manage_router.team_overview(_request(), workspace_id="ws1", creator_uid="u_a")["totals"]["credits"]
+        self.assertEqual(table, 150)
+        self.assertEqual(row(1000, ["a@x", "a2@x"]), (2000, "none", 150, 1850))
+        self.assertEqual(row(1000, ["a@x", "a2@x"], {"a@x": 400}), (1400, "none", 150, 1250))
+        self.assertEqual(row(None, ["a@x", "a2@x"], {"a@x": 400}), (None, "none", 150, None))
+        with self.subTest("쓴 계정 하나가 그룹 밖"):
+            with db.get_connection() as conn:
+                conn.execute("DELETE FROM workspace_credit_group_member WHERE account_email='a2@x'")
+            self.assertNotIn("u_a", [m["creator_uid"] for m in plan_repo.plan_view("ws1")["members"]])
+        with self.subTest("두 계정이 서로 다른 그룹"):
+            with db.get_connection() as conn:
+                conn.execute("INSERT INTO workspace_credit_group(id, workspace_id, name, monthly_limit, base_start) VALUES('g_other','ws1','Other',300,'2026-01-01')")
+                conn.execute("INSERT INTO workspace_credit_group_member(workspace_id, account_email, group_id) VALUES('ws1','a2@x','g_other')")
+            self.assertNotIn("u_a", [m["creator_uid"] for m in plan_repo.plan_view("ws1")["members"]])
+
+    def test_one_account_is_never_counted_for_two_people(self) -> None:
+        """이메일 하나의 uid 가 곳마다 다를 때 — 옛 워크스페이스 보고는 버리고, 가입 계정과 생성 기록이 어긋나면 관련된 사람 모두 뺀다."""
+        gid = self._group(1000, ["a@x", "b@x"])["groups"][0]["id"]
+        manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])
+        manage_db.upsert_facts("b@x", "u_b", [_fact("g2", "b@x", "u_b", 50)])
+        with db.get_connection() as conn:
+            conn.execute("UPDATE workspace_member SET creator_uid='u_b' WHERE account_email='a@x'")  # 옛 보고
+
+        def used():
+            view = plan_repo.plan_view("ws1")
+            return {m["creator_uid"]: m["used_period"] for m in view["members"]}, view["groups"][0]["used_period"]
+
+        table = {r["creator_uid"]: r["credits"] for r in
+                 manage_router.team_overview(_request(), workspace_id="ws1", group_id=gid)["by_worker"]}
+        rows, group_used = used()
+        self.assertEqual({uid: rows[uid] for uid in table}, table)
+        self.assertEqual((rows["u_a"], rows["u_b"], group_used), (100, 50, 150))
+        with self.subTest("같은 계정의 생성 기록이 두 사람으로 남았다"):
+            manage_db.upsert_facts("a@x", "u_b", [_fact("g3", "a@x", "u_b", 5)])
+            self.assertEqual(used(), ({"u_c": 0}, 155))
+
+    def test_own_email_uid_beats_a_stale_report(self) -> None:
+        """기록의 작성자가 그 계정 자신(acct:이메일)이면 옛 워크스페이스 보고의 다른 사람에게 사용·한도를 더하지 않는다."""
+        self._group(1000, ["a@x", "b@x"])
+        manage_db.upsert_facts("a@x", "acct:a@x", [_fact("g1", "a@x", "acct:a@x", 100)])
+        manage_db.upsert_facts("b@x", "u_b", [_fact("g2", "b@x", "u_b", 50)])
+        with db.get_connection() as conn:
+            conn.execute("UPDATE account SET creator_uid=NULL WHERE email='a@x'")
+            conn.execute("UPDATE workspace_member SET creator_uid='u_b' WHERE account_email='a@x'")
+        rows = {m["creator_uid"]: (m["quota"], m["used_period"]) for m in plan_repo.plan_view("ws1")["members"]}
+        self.assertEqual(rows["u_b"], (1000, 50))
+        self.assertNotIn("@", str(rows))
+
+    def test_another_accounts_email_uid_is_a_conflict(self) -> None:
+        """가입 계정은 u_a 인데 기록의 작성자가 남의 주소(b@x, acct:b@x)면 누구 사용인지 모른다 — u_a 에게 더하지 않고 뺀다."""
+        self._group(1000, ["a@x", "b@x"])
+        manage_db.upsert_facts("b@x", "u_b", [_fact("g3", "b@x", "u_b", 50)])
+        self.assertIn("u_b", [m["creator_uid"] for m in plan_repo.plan_view("ws1")["members"]])
+        for other in ("b@x", "acct:b@x"):
+            with self.subTest(other):
+                manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)]); manage_db.upsert_facts("a@x", other, [_fact("g2", "a@x", other, 7)])
+                members = plan_repo.plan_view("ws1")["members"]
+                self.assertNotIn("u_a", [m["creator_uid"] for m in members])
+                self.assertNotIn("u_b", [m["creator_uid"] for m in members])  # 그 주소의 사람도 관련된 사람이다
+                self.assertNotIn("@", str(members))
+
+    def test_own_and_another_accounts_email_uid_is_a_conflict(self) -> None:
+        """가입 계정의 uid 가 없고 기록에 제 주소와 남의 주소가 섞였어도 그 주소의 사람(u_b)까지 뺀다."""
+        self._group(1000, ["a@x", "b@x"])
+        manage_db.upsert_facts("b@x", "u_b", [_fact("g1", "b@x", "u_b", 50)])
+        manage_db.upsert_facts("a@x", "acct:a@x", [_fact("g2", "a@x", "acct:a@x", 100)])
+        manage_db.upsert_facts("a@x", "acct:b@x", [_fact("g3", "a@x", "acct:b@x", 7)])
+        with db.get_connection() as conn:
+            conn.execute("UPDATE account SET creator_uid=NULL WHERE email='a@x'")
+        members = plan_repo.plan_view("ws1")["members"]
+        self.assertNotIn("u_b", [m["creator_uid"] for m in members])
+        self.assertNotIn("@", str(members))
+
+    def test_conflict_reaches_the_person_through_an_account_outside_the_workspace(self) -> None:
+        """기록에 섞인 주소가 이 공간에 없는 가입 계정(b2@x)이어도, 같은 uid 를 쓰는 사람(u_b)을 뺀다."""
+        self._group(1000, ["a@x", "b@x"])
+        manage_db.upsert_facts("b@x", "u_b", [_fact("g1", "b@x", "u_b", 50)])
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO account(email, name, password_hash, status, creator_uid) VALUES('b2@x','B2','h','approved','u_b')")
+        self.assertIn("u_b", [m["creator_uid"] for m in plan_repo.plan_view("ws1")["members"]])
+        manage_db.upsert_facts("a@x", "acct:b2@x", [_fact("g2", "a@x", "acct:b2@x", 7)])
+        members = plan_repo.plan_view("ws1")["members"]
+        self.assertNotIn("u_b", [m["creator_uid"] for m in members])
+        self.assertNotIn("@", str(members))
+
+    def test_reported_uid_of_another_account_is_a_conflict(self) -> None:
+        """가입·생성 기록에 uid 가 없는 계정을 워크스페이스가 남의 주소(acct:b@x)로 보고해도 그 주소의 사람(u_b)을 뺀다. 제 주소면 그대로 둔다."""
+        self._group(1000, ["a@x", "b@x"])
+        manage_db.upsert_facts("b@x", "u_b", [_fact("g1", "b@x", "u_b", 50)])
+        for reported, clear in (("acct:a@x", True), ("acct:b@x", False)):
+            with self.subTest(reported):
+                with db.get_connection() as conn:
+                    conn.execute("UPDATE account SET creator_uid=NULL WHERE email='a@x'")
+                    conn.execute("DELETE FROM workspace_member WHERE workspace_id='ws1' AND account_email='a@x'")
+                    conn.execute(
+                        "INSERT INTO workspace_member(workspace_id, account_email, creator_uid, user_role, is_selected, is_available) "
+                        "VALUES('ws1','a@x',?,'member',1,1)", (reported,))
+                members = plan_repo.plan_view("ws1")["members"]
+                self.assertEqual("u_b" in [m["creator_uid"] for m in members], clear)
+                self.assertNotIn("@", str(members))
+
+    def test_unused_second_account_outside_the_group_keeps_the_share(self) -> None:
+        self._group(1000, ["a@x"])
+        manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO workspace_member(workspace_id, account_email, creator_uid, user_role, is_selected, is_available) "
+                "VALUES('ws1','a2@x','u_a','member',1,1)")
+        row = next(m for m in plan_repo.plan_view("ws1")["members"] if m["creator_uid"] == "u_a")
+        self.assertEqual((row["quota"], row["quota_source"], row["used_period"]), (1000, "auto", 100))
+
+    def test_ungrouped_account_used_earlier_this_month_blocks_a_daily_share(self) -> None:
+        """하루 한도 그룹의 계정과 그룹 없는 계정을 함께 쓰는 사람 — 그룹 없는 쪽은 충전 달로 센다. 어제만 썼어도 한도를 하나로 정할 수 없다."""
+        kst = datetime.now(timezone(timedelta(hours=9)))
+        self._group(1000, ["a@x"], period="day")
+        with db.get_connection() as conn:  # 어제가 늘 이번 충전 달에 들게 한다
+            conn.execute("UPDATE workspace_credit_plan SET topup_day=? WHERE workspace_id='ws1'", (min((kst - timedelta(days=10)).day, 28),))
+        manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 100)])
+        self.assertIn("u_a", [m["creator_uid"] for m in plan_repo.plan_view("ws1")["members"]])
+        manage_db.upsert_facts("a2@x", "u_a", [{**_fact("g2", "a2@x", "u_a", 5), "created_at": _iso(-1)}])
+        view = plan_repo.plan_view("ws1")
+        self.assertEqual(view["unassigned"]["used_month"], 5)
+        self.assertNotIn("u_a", [m["creator_uid"] for m in view["members"]])
+
+    def test_unassigned_row_filters_people_without_a_group(self) -> None:
+        """'그룹 없음' 줄 — 배정된 사람은 빠지고, 그룹 사용 + 그룹 없음 사용 = 전체. 전원 배정이면 빈 결과(전체로 새지 않음)."""
+        s = self._group(1000, ["a@x"])
+        gid, none = s["groups"][0]["id"], plan_repo.plan_view("ws1")["unassigned"]["group_id"]
+        manage_db.upsert_facts("a@x", "u_a", [_fact("g1", "a@x", "u_a", 150)])
+        manage_db.upsert_facts("c@x", "u_c", [_fact("g2", "c@x", "u_c", 7)])
+        manage_db.upsert_facts("left@x", "u_left", [_fact("g3", "left@x", "u_left", 5)])  # 가입 계정이 없는 옛 기록
+        total = lambda **f: manage_router.team_overview(_request(), workspace_id="ws1", **f)["totals"]["credits"]
+        self.assertEqual((total(group_id=gid), total(group_id=none), total()), (150, 12, 162))
+        trend = lambda **f: sum(b["credits"] for b in manage_router.team_timeseries(_request(), workspace_id="ws1", **f)["buckets"])
+        self.assertEqual((trend(group_id=gid), trend(group_id=none), trend()), (150, 12, 162))
+        self.assertEqual(plan_repo.plan_view("ws1")["unassigned"]["used_month"], 12)
+        with db.get_connection() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO workspace_credit_group_member(workspace_id, account_email, group_id) VALUES('ws1',?,?)",
+                [(e, gid) for e in ("b@x", "c@x", "left@x")],
+            )
+        self.assertEqual(total(group_id=none), 0)
 
     def test_boundaries(self) -> None:
         with self.subTest("모두 덮어씀 — 몫 합계는 덮어쓴 값의 합, 기본 몫은 한도 그대로"):

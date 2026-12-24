@@ -118,6 +118,18 @@ class ResolveTransferTests(unittest.IsolatedAsyncioTestCase):
                 "p1", generations, transfer_id=transfer_id
             )
 
+    async def test_transfer_and_manual_import_keep_job(self):
+        from app.resources.resolve import MVHub_Importer as importer
+        from tests.test_resolve_bridge import FakeClip
+
+        gen = dict(self._generation(1, "ep001/c0010"), job_id="job")
+        result = await self._transfer([gen], "job-test")
+        item = result["items"][0]
+        clip = FakeClip(item["local_path"])
+        self.assertTrue(importer._stamp_mvhub_metadata(clip, item, "p1"))
+        self.assertFalse(importer._stamp_mvhub_metadata(clip, {"generation_id": gen["id"]}, "p1"))
+        self.assertEqual(json.loads(clip.GetThirdPartyMetadata(importer.MVHUB_METADATA_KEY))["job_id"], "job")
+
     async def test_three_videos_keep_folder_tree_and_write_manifest(self):
         generations = [
             self._generation(1, "ep001/c0010"),

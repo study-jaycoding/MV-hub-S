@@ -77,6 +77,20 @@ def get_my_uid() -> Optional[str]:
     return uid
 
 
+def adopt_kt_results(conn, uid):
+    """내 번호를 알기 전에 만든 KT 결과와 그 파일의 주인을 채운다 — 비어 있으면 프로젝트 전송과 폴더 공유에서 빠진다.
+    AUTH off 전용. Caller owns the transaction."""
+    ids = [row[0] for row in conn.execute(
+        "SELECT g.id FROM generation g WHERE g.generator='kt' AND g.creator_uid IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM share s WHERE s.generation_id=g.id)")]
+    for gid in ids:
+        conn.execute("UPDATE generation SET creator_uid=? WHERE id=?", (uid, gid))
+        files = "SELECT asset_content_id FROM asset WHERE generation_id=? AND asset_content_id IS NOT NULL"
+        for table in ("asset_sync_outbox", "asset_location"):  # 같은 내용이 이미 내 이름으로 있으면 그것을 쓴다
+            conn.execute(f"UPDATE OR IGNORE {table} SET owner_uid=? WHERE owner_uid=? AND asset_content_id IN ({files})",
+                         (uid, DEFAULT_WORKER_ID, gid))
+
+
 def learn_my_creator_uid(uid: Optional[str]) -> None:
     """내 user_<id> 를 영속화(이미 정해져 있으면 무시).
     읽기 경로(get_my_uid)가 아니라 push 적재(ingest._ingest_core)에서 학습된 uid 로 명시 호출한다
@@ -86,6 +100,9 @@ def learn_my_creator_uid(uid: Optional[str]) -> None:
         return
     set_setting("my_creator_uid", uid)
     _MY_UID_CACHE[0] = None  # 다음 get_my_uid 가 새 값 반영
+    with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        adopt_kt_results(conn, uid)
 
 
 def backfill_creator_uids() -> int:

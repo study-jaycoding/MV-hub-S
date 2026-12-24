@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { useViewTabs } from "../../lib/useViewTabs";
 import type { AssetSortDir, AssetSortField, AssetTypeFilter } from "./assetsViewModel";
 
@@ -30,8 +31,19 @@ export function useAssetFolderTabs({ scope, read, apply, canLeave }: {
   scope: string;
   read: () => AssetFolderViewState;
   apply: (view: AssetFolderViewState) => void;
-  canLeave: () => boolean;
+  canLeave: () => Promise<boolean>;
 }) {
-  const tabs = useViewTabs({ scope, read, apply, canLeave, keyOf: (view) => view.dir });
-  return { ...tabs, open: (dir: string) => tabs.open({ ...read(), dir, scrollTop: 0 }) };
+  const tabs = useViewTabs({ scope, read, apply, canLeave: () => true, keyOf: (view) => view.dir });
+  const latest = useRef(tabs);
+  latest.current = tabs;
+  const select = async (id: number) => {
+    if (id === tabs.active) return true;
+    if (!await canLeave() || latest.current.active !== tabs.active) return false;
+    return latest.current.select(id);
+  };
+  const close = async (id: number) => {
+    if (tabs.tabs.length <= 1 || (id === tabs.active && !await canLeave())) return;
+    if (latest.current.active === tabs.active) latest.current.close(id);
+  };
+  return { ...tabs, select, close, open: (dir: string) => tabs.open({ ...read(), dir, scrollTop: 0 }) };
 }

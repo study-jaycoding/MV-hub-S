@@ -6,6 +6,7 @@ JSON 형식의 하위 호환은 유지하면서, 한 프로세스 안의 여러 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -83,7 +84,7 @@ def confirm(conn, path: Path, *, name: str, location: str, owner: str,
         raise ValueError("asset_restore_changed")
     with _file_lock(path):
         original = path.read_bytes() if path.exists() else None
-        mounts = _read_unlocked(path)
+        mounts = _read_unlocked(path, for_update=True)
         if not register and manual and not any(m["name"] == name and normalized_path(m["path"]) == normalized_path(source_location or location)
                                                for m in mounts):
             raise ValueError("asset_restore_changed")
@@ -116,14 +117,21 @@ def _file_lock(path: Path) -> threading.RLock:
         return _FILE_LOCKS.setdefault(key, threading.RLock())
 
 
-def _read_unlocked(path: Path) -> list[Mount]:
+def _read_unlocked(path: Path, *, for_update: bool = False) -> list[Mount]:
     try:
         data = json.loads(path.read_text("utf-8"))
-    except (FileNotFoundError, ValueError, OSError):
+    except (FileNotFoundError, ValueError):
         return []
-    mounts = data.get("mounts", []) if isinstance(data, dict) else []
+    except OSError:
+        if for_update:  # 잠깐 못 읽은 것을 빈 목록으로 보고 덮어쓰면 기존 등록이 사라진다
+            raise
+        return []
+    return _mounts(data.get("mounts") if isinstance(data, dict) else None)
+
+
+def _mounts(entries: object) -> list[Mount]:
     out: list[Mount] = []
-    for mount in mounts:
+    for mount in entries if isinstance(entries, list) else []:
         if not isinstance(mount, dict):
             continue
         name = str(mount.get("name", "")).strip()
@@ -140,7 +148,25 @@ def _read_unlocked(path: Path) -> list[Mount]:
     return out
 
 
+def _keep_broken(path: Path) -> None:
+    """읽을 때 버려지는 등록이 있는 파일은 덮어쓰기 전에 원문을 옆에 남긴다(같은 원문은 한 번만)."""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return
+    try:
+        entries = json.loads(raw.decode("utf-8"))["mounts"]
+        if isinstance(entries, list) and len(_mounts(entries)) == len(entries):
+            return
+    except (ValueError, TypeError, KeyError):
+        pass
+    if raw.strip():
+        digest = hashlib.sha256(raw).hexdigest()[:12]
+        path.with_name(f"{path.stem}.broken-{digest}.json").write_bytes(raw)
+
+
 def _write_unlocked(path: Path, mounts: list[Mount]) -> None:
+    _keep_broken(path)
     atomic_write_text(
         path,
         json.dumps({"mounts": mounts}, ensure_ascii=False, indent=2),
@@ -177,7 +203,7 @@ def save(path: Path, mounts: list[Mount]) -> None:
 
 def _update(path: Path, mutate: Callable[[list[Mount]], list[Mount]]) -> list[Mount]:
     with _file_lock(path):
-        mounts = _read_unlocked(path)
+        mounts = _read_unlocked(path, for_update=True)
         updated = mutate(mounts)
         _write_unlocked(path, updated)
         return updated
@@ -244,7 +270,7 @@ def remove(path: Path, *, name: str, owner: str, conn=None,
     with _file_lock(path):
         original = path.read_bytes() if path.exists() else None
         try:
-            _write_unlocked(path, mutate(_read_unlocked(path)))
+            _write_unlocked(path, mutate(_read_unlocked(path, for_update=True)))
             if state is not None:
                 state["confirmed"] = [p for p in state["confirmed"] if not (p["name"] == name
                                       and normalized_path(p["path"]) == normalized_path(location))]

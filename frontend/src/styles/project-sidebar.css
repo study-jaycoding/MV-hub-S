@@ -181,7 +181,7 @@
 }
 /* 가상 폴더 — 팀 데이터의 folder_path지만 내 디스크엔 없는 논리 폴더. 회색 글자 + 이름 뒤 '폴더 없음' 표, 긴 이름은 이름이 먼저 잘린다. */
 .folder-tree-row.virtual:not(.state) .folder-tree-name { color: #9aa0aa; }
-.folder-tree-nodisk {
+.folder-tree-incomplete, .folder-tree-nodisk {
   flex: none; margin-left: -4px; padding: 0 4px; border-radius: 4px;
   font-size: 10px; font-weight: 700; line-height: 14px; color: #d3d6dc; background: #2c3036;
 }
@@ -329,6 +329,7 @@
   display: flex; flex-direction: column; gap: 6px; padding: 6px;
   background: var(--panel, #1c1c22); border: 1px solid var(--border); border-radius: 10px;
   box-shadow: 0 8px 28px rgba(0,0,0,0.5);
+  outline: none;
 }
 .folder-ctx-head { display: flex; align-items: center; gap: 6px; min-height: 24px; }
 .folder-ctx-name {

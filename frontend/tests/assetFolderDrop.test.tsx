@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as dialogs from "../src/lib/askConfirm";
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -21,7 +22,7 @@ let root: Root, host: HTMLDivElement;
 const group: AssetFolderGroup = { folder: { name: "Target", path: "parent/target", type: "dir" },
   files: [], category: "CH", folderCount: 0, imageCount: 0, videoCount: 0, audioCount: 0, children: [] };
 beforeEach(() => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("alert", vi.fn());
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.spyOn(dialogs, "askNotice").mockResolvedValue(undefined);
   localStorage.clear(); mocks.upload.mockReset(); mocks.outer.mockReset();
   mocks.upload.mockResolvedValue({ saved: ["parent/target/file.png"], skipped: [] });
   mocks.generations.mockReset().mockResolvedValue({ saved: ["parent/target/file.png"], skipped: [] });

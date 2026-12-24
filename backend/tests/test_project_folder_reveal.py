@@ -195,3 +195,156 @@ def test_account_pair_is_restored_after_failure(route, monkeypatch):
         manage.reveal_project_folder(body, request())
     assert active_account._override.get() == before_key
     assert active_account._uid_override.get() == before_uid
+
+
+@pytest.fixture
+def saved(route, folder, monkeypatch, tmp_path):
+    from app import db
+
+    monkeypatch.setenv("CONTENT_HUB_DB", str(tmp_path / "ledger.db"))
+    db.init_db()
+    monkeypatch.setattr(manage, "_require_project_manage", Mock())
+    _, cut, opener = folder
+    target = cut / "a b.png"
+    target.write_bytes(b"fixture")
+    monkeypatch.setattr(project_folders.sys, "platform", "win32")
+    manage.repo_manage.record_export("g", str(target), "p")
+    return manage.SaveFinalsRevealIn(project_id="p", gen_id="g"), target, opener
+
+
+def test_saved_reveal_selects_file_or_opens_existing_parent(saved):
+    body, target, opener = saved
+    assert manage.reveal_saved_final(body, request()) == {"ok": True}
+    opener.assert_called_once_with(f'explorer /select,"{target}"')
+    target.rename(target.with_suffix(".old"))
+    manage.reveal_saved_final(body, request())
+    opener.assert_called_with(["explorer", str(target.parent)])
+    target.parent.rename(target.parent.with_name("moved"))
+    with pytest.raises(HTTPException) as error:
+        manage.reveal_saved_final(body, request())
+    assert (error.value.status_code, error.value.detail) == (404, "저장했던 폴더가 없습니다")
+    assert opener.call_count == 2
+
+
+def test_saved_reveal_rejects_client_paths_and_does_not_notify(saved):
+    body, _, opener = saved
+    path = "/api/manage/save-finals/reveal"
+    assert is_local_path(path)
+    assert notification_domains("POST", path, 200) == ()
+    app = FastAPI()
+    app.include_router(manage.router)
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 123)) as client:
+        assert client.post(path, json={**body.model_dump(), "path": "fake.png"}).status_code == 422
+        assert client.post(path, json=body.model_dump()).status_code == 200
+    opener.assert_called_once()
+
+
+def test_saved_reveal_rejects_other_project_and_render_escape(saved, monkeypatch):
+    body, target, opener = saved
+    with pytest.raises(HTTPException) as error:
+        manage.reveal_saved_final(body.model_copy(update={"project_id": "other"}), request())
+    assert error.value.status_code == 404
+    monkeypatch.setattr(manage, "safe_join", lambda *args: None)
+    with pytest.raises(HTTPException) as error:
+        manage.reveal_saved_final(body, request())
+    assert error.value.status_code == 400
+    manage.repo_manage.record_export("g", str(target.parents[3] / "outside.png"), "p")
+    with pytest.raises(HTTPException) as error:
+        manage.reveal_saved_final(body, request())
+    assert error.value.status_code == 400
+    opener.assert_not_called()
+
+
+@pytest.mark.parametrize("legacy_server", [False, True])
+def test_saved_reveal_allows_nonmember_manager(saved, monkeypatch, legacy_server):
+    body, target, opener = saved
+    monkeypatch.setattr(manage, "AUTH_ENABLED", True)
+    monkeypatch.setattr(manage, "account_global_roles", lambda req: ["product_manager"])
+    monkeypatch.setattr(manage, "project_roles_of", lambda *args: [])
+    monkeypatch.setattr(manage._proxy, "proxying", lambda: legacy_server)
+
+    def old_server(method, path, **kwargs):
+        if path == "/api/auth/me":
+            return {"global_roles": ["product_manager"]}
+        assert path == "/api/manage/save-finals/targets"
+        return {"targets": []}
+
+    monkeypatch.setattr(manage._proxy, "proxy_json", old_server)
+    # 옛 서버는 편집 권한을 알려 주지 않는다
+    assert manage.export_permissions(request(), "p") == {"manage": True, "final": True, "edit": not legacy_server}
+    assert manage.reveal_saved_final(body, request()) == {"ok": True}
+    opener.assert_called_once_with(f'explorer /select,"{target}"')
+
+
+def test_saved_reveal_allows_nonmember_director(saved, monkeypatch):
+    body, target, opener = saved
+    monkeypatch.setattr(manage, "AUTH_ENABLED", True)
+    monkeypatch.setattr(manage, "_require_project_manage", Mock(side_effect=HTTPException(403)))
+    monkeypatch.setattr(manage, "account_global_roles", lambda req: ["production_director"])
+    monkeypatch.setattr(manage, "project_roles_of", lambda *args: [])
+    assert manage.export_permissions(request(), "p") == {"manage": False, "final": True, "edit": True}
+    assert manage.reveal_saved_final(body, request()) == {"ok": True}
+    opener.assert_called_once_with(f'explorer /select,"{target}"')
+
+
+def test_saved_reveal_recovers_unattributed_current_target_only(saved, monkeypatch):
+    body, target, opener = saved
+    from app import db
+
+    with db.get_connection() as conn:
+        conn.execute("UPDATE final_export SET project_id=NULL WHERE gen_id='g'")
+    monkeypatch.setattr(manage, "_save_finals_facts", lambda pid, kind: (
+        [{"gen_id": "g"}] if pid == "p" and kind == "final" else [], False,
+    ))
+    assert manage.reveal_saved_final(body, request()) == {"ok": True}
+    with pytest.raises(HTTPException) as error:
+        manage.reveal_saved_final(body.model_copy(update={"project_id": "other"}), request())
+    assert error.value.status_code == 404
+    opener.assert_called_once_with(f'explorer /select,"{target}"')
+
+
+@pytest.mark.parametrize("response,status", [
+    (HTTPException(401, "로그인 필요"), 401),
+    (HTTPException(502, "연결 실패"), 502),
+    ([], 502),
+    ({"unexpected": True}, 502),
+    ({"targets": [{}]}, 502),
+    ({"permissions": None}, 502),
+    ({"permissions": {"final": True, "manage": "yes"}}, 502),
+])
+def test_saved_reveal_rejects_auth_transport_and_malformed_responses(saved, monkeypatch, response, status):
+    body, _, opener = saved
+    monkeypatch.setattr(manage._proxy, "proxying", lambda: True)
+    upstream = Mock(side_effect=response) if isinstance(response, HTTPException) else Mock(return_value=response)
+    monkeypatch.setattr(manage._proxy, "proxy_json", upstream)
+    with pytest.raises(HTTPException) as error:
+        manage.reveal_saved_final(body, request())
+    assert error.value.status_code == status
+    upstream.assert_called_once()
+    opener.assert_not_called()
+
+
+def test_saved_reveal_reports_unreachable_render_without_opening(saved, monkeypatch):
+    body, _, opener = saved
+    monkeypatch.setattr(project_folders, "render_root_state", Mock(side_effect=OSError("NAS offline")))
+    with pytest.raises(HTTPException) as error:
+        manage.reveal_saved_final(body, request())
+    assert error.value.status_code == 500
+    opener.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["remote", "server", "nonmember", "worker"])
+def test_saved_reveal_checks_access_before_ledger(route, monkeypatch, case):
+    _, read, _ = route
+    lookup = Mock()
+    monkeypatch.setattr(manage.repo_manage, "export_records", lookup)
+    monkeypatch.setattr(manage._proxy, "is_shared_team_server", lambda: case == "server")
+    monkeypatch.setattr(manage._proxy, "proxying", lambda: case == "worker")
+    monkeypatch.setattr(manage._proxy, "proxy_json", lambda *a, **kw: {"permissions": {"edit": False}})
+    if case == "nonmember":
+        read.side_effect = HTTPException(403, "denied")
+    req = request(client="192.0.2.10") if case == "remote" else request()
+    with pytest.raises(HTTPException) as error:
+        manage.reveal_saved_final(manage.SaveFinalsRevealIn(project_id="p", gen_id="g"), req)
+    assert error.value.status_code == 403
+    lookup.assert_not_called()

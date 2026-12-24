@@ -1,3 +1,4 @@
+import { isKtResult, saveKtResult } from "./ktResult";
 // 결과물 다운로드 공용 헬퍼 — 카드 그리드·히스토리 보드·에셋 셀이 똑같이 복붙하던 것.
 import type { Generation } from "../types";
 import { postAssetsUpdated } from "./assetBroadcast";
@@ -152,6 +153,14 @@ async function _downloadNow(
   scope: DownloadScope,
 ): Promise<DownloadResult> {
   scope.assertCurrent();
+  if (isKtResult(url)) {
+    try { url = await saveKtResult(url); }
+    catch (error) {
+      scope.assertCurrent();
+      flashMsg(error instanceof Error ? error.message : "KT 결과 저장 실패");
+      return { ok: false, savedToDir: false };
+    }
+  }
   const blob = await fetchBlob(url, name, genId, { assertCurrent: scope.assertCurrent });
   scope.assertCurrent();
   if (blob) {
@@ -454,7 +463,12 @@ export async function downloadZip(
     for (const [index, item] of items.entries()) {
       assertCurrent();
       onProgress?.(index, items.length);
-      const blob = await fetchBlob(item.url, item.name, item.genId, { assertCurrent });
+      const url = isKtResult(item.url) ? await saveKtResult(item.url).catch(error => {
+        assertCurrent();
+        flashMsg(error instanceof Error ? error.message : "KT 결과 저장 실패");
+        return null;
+      }) : item.url;
+      const blob = url ? await fetchBlob(url, item.name, item.genId, { assertCurrent }) : null;
       assertCurrent();
       // 혼자서도 안 들어가면 건너뛴다. 다음 조각에 넣을 파일이 확실할 때만 첫 ZIP에 번호를 붙인다.
       if (!blob) {

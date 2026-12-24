@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "./useScopedConfirm";
 import { captureSubmissionScope } from "../app/operationContext";
 import { prepareRegenerateSubmission } from "../features/generation/api";
 import { runSubmission } from "../features/generation/api";
@@ -26,6 +27,7 @@ export const rereadRolesOnForbidden = (error: unknown) => {
 };
 
 interface UseGenerationCardActionsArgs {
+  recoveryTarget?: object | null;
   armedAutoTags: Set<string>;
   bumpBoard: () => void;
   canFinalize: (generation: Generation) => boolean;
@@ -36,6 +38,7 @@ interface UseGenerationCardActionsArgs {
 }
 
 export function useGenerationCardActions({
+  recoveryTarget,
   armedAutoTags,
   bumpBoard,
   canFinalize,
@@ -44,6 +47,7 @@ export function useGenerationCardActions({
   reload,
   workspace,
 }: UseGenerationCardActionsArgs) {
+  const ask = useScopedConfirm(workspace.scope, workspace.id, recoveryTarget);
   const reviewInFlightRef = useRef(new Set<string>());
   // 재생성 요청이 나가 있는 생성물 — 응답 전의 다시 누름(더블클릭)은 받지 않는다. 누름마다 요청 키가 새로 만들어져 서버의 중복 제거로도
   //  합쳐지지 않고 유료 생성이 둘이 된다(조작 규칙 39). 응답이 오면 바로 푼다 — '큐에 등록' 안내를 보고 일부러 한 번 더 누르는 것은 새 요청이다.
@@ -133,17 +137,25 @@ export function useGenerationCardActions({
       return false;
     }
     const issue = generationIssueFor(g.status, g.error, g.execution_phase);
+    const scope = captureSubmissionScope(workspace);
+    const id = g.id;
     if (
-      !window.confirm(
+      !await ask(
         (issue ? `${issue.title} — ${issue.action}\n\n` : "") +
           t("Higgsfield에서 이 요청의 작업이 생성되지 않은 것을 직접 확인했습니까?") + "\n\n" +
           t("확인을 누르면 기존 요청을 다시 실행하며 크레딧이 사용될 수 있습니다."),
-      )
+        { confirmLabel: "다시 실행" },
+      ) || !scope.isCurrent!() || g.id !== id || g.execution_phase !== "recovery_required"
     ) {
       return false;
     }
+    const blockedNow = modelBlockMessage(g.model, { forWorkspaceId: originWorkspace });
+    if (blockedNow) {
+      flash(blockedNow);
+      return false;
+    }
     try {
-      await api.confirmGenerationNotSubmitted(g.id);
+      await api.confirmGenerationNotSubmitted(id);
       flash("미제출 확인을 기록하고 기존 요청을 다시 대기열에 넣었습니다.");
       await reload();
       bumpBoard();

@@ -46,6 +46,8 @@ import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../lib/w
 
 interface Props {
   allowNativeDrag?: boolean;
+  dragPool?: Generation[]; // 숨긴 카드까지 든 목록 — Ctrl+A 는 숨긴 것도 고르므로 끌 때 저장할 KT 결과를 여기서 찾는다
+  readOnly?: boolean;
   generations: Generation[];
   disabledIds?: Set<string>; // 비활성(회색)으로 표시된 gen id — 카드를 회색 처리(크기는 유지)
   tab: "my" | "team";
@@ -59,12 +61,14 @@ interface Props {
   resolveHighlightedIds?: ReadonlySet<string>; // 확인 표시 전용 — 일괄 작업 선택/Last viewed와 분리
   // focus = 이동과 함께 그 카드를 방향키·Shift 범위 선택의 기준으로 삼는다(캔버스 '생성 결과' 창의 다빈치 선택).
   // settle = 목록 쪽의 '위치 주입 뒤 첫 정상 목록 적용' 신호 — 오르면 손대기 전일 때 한 번 더 맞춘다(아래 이동 효과)
-  resolveScrollRequest?: { generationId: string; nonce: number; focus?: boolean; settle?: number } | null;
+  // rowTop = 그 카드의 줄을 격자 위 끝에서 이만큼(px) 떨어진 자리에 놓는다(폴더 창을 닫은 뒤 보던 자리) — 없으면 보이게만 내려간다.
+  resolveScrollRequest?: { generationId: string; nonce: number; focus?: boolean; settle?: number; rowTop?: number } | null;
+  onScrollTouched?: () => void; // 이동한 뒤 사용자가 손댔다 — 요청을 치운다(격자가 다시 떠도 그 자리로 또 끌고 가지 않게)
   onClearResolveHighlight?: () => void;
   onSelectedChange: (next: Set<string>) => void; // 마퀴/클릭 선택 결과(전체 치환)
   onToggleSelect: (id: string) => void; // 리스트 모드 체크박스
-  onSetSource: (g: Generation, name: string | null, isSource: boolean) => void;
-  onSetTags: (g: Generation, tags: string[]) => void;
+  onSetSource?: (g: Generation, name: string | null, isSource: boolean) => void;
+  onSetTags?: (g: Generation, tags: string[]) => void;
   onBulkAddTags?: (g: Generation, names: string[]) => void; // 다중선택 시 추가를 선택 전체에 적용
   onBulkRemoveTags?: (g: Generation, names: string[]) => void; // 다중선택 시 ×해제를 선택 전체에(공통 삭제)
   autoTagOptions?: string[]; // 내 전역(auto) 태그 목록 — 태그 에디터 # 두 번 모드
@@ -77,20 +81,20 @@ interface Props {
     workspace: WorkspaceCommandTarget,
   ) => Promise<boolean>;
   onBulkGradeStep?: (mode: GradeMode) => void; // 다중선택 시 S(단일/더블)를 선택 전체에 등급 규칙 적용
-  onOpenComments: (g: Generation) => void; // C/c → 공유 코멘트 스레드 패널
-  onRegenerate: (g: Generation) => void;
-  onPublish: (g: Generation) => void;
-  onUnpublish: (g: Generation) => void;
-  onFinalize: (g: Generation) => void; // v02 CMS: Supervisor 최종(골드) 지정
-  onUnfinalize: (g: Generation) => void; // 최종 해제
+  onOpenComments?: (g: Generation) => void; // C/c → 공유 코멘트 스레드 패널
+  onRegenerate?: (g: Generation) => void;
+  onPublish?: (g: Generation) => void;
+  onUnpublish?: (g: Generation) => void;
+  onFinalize?: (g: Generation) => void; // v02 CMS: PM·Supervisor 최종(골드) 지정
+  onUnfinalize?: (g: Generation) => void; // 최종 해제
   onReview?: (g: Generation, action: ReviewAction) => void;
   onBulkReview?: (action: ReviewAction) => void;
   bulkReviewAllowed?: Record<ReviewAction, boolean>;
-  canFinalize?: (g: Generation) => boolean; // 그 프로젝트의 supervisor 나 전역 관리자일 때만 최종 지정 가능 — PM 은 아니다(없으면 허용)
-  onImport: (g: Generation) => void;
-  onRestore: (g: Generation) => void; // 휴지통 복구
+  canFinalize?: (g: Generation) => boolean; // 그 프로젝트의 PM·supervisor 나 전역 관리자일 때만 최종 지정 가능(없으면 허용)
+  onImport?: (g: Generation) => void;
+  onRestore?: (g: Generation) => void; // 휴지통 복구
   dimDeleted: boolean; // 지운 카드 흐림 적용('함께 보기'만 true, '지운 것만'은 false)
-  onInfo: (t: InfoTarget) => void;
+  onInfo?: (t: InfoTarget) => void;
   onPreview: (t: PreviewTarget) => void;
   onShowHistory?: (g: Generation) => void; // 히스토리 뱃지 → 가계 패널
   onOpenFolder?: (g: Generation) => void; // 카드의 폴더 이름표 → 그 폴더의 생성물 창(안 주면 이름표 없음)
@@ -148,10 +152,12 @@ export function ThumbnailGrid(props: Props) {
   const resolveScrollGuardRef = useRef(false);
   const handledResolveScrollRef = useRef<string | null>(null);
   const handledResolveSettleRef = useRef<number | undefined>(undefined); // 마지막으로 맞춘 때의 목록 적용 신호(settle)
+  const handledRowModelRef = useRef<unknown>(null); // 마지막으로 맞춘 때의 줄 짜임
   const [resolveScrollRelease, setResolveScrollRelease] = useState(0);
   const releaseResolveScrollGuard = () => {
     if (!resolveScrollGuardRef.current) return;
     resolveScrollGuardRef.current = false;
+    props.onScrollTouched?.();
     // 목록이 짧으면 wheel을 해도 scroll 이벤트가 없다. underfill 검사도 다시 깨운다.
     setResolveScrollRelease((version) => version + 1);
   };
@@ -181,19 +187,21 @@ export function ThumbnailGrid(props: Props) {
   // 팀 탭 '새로 들어옴'(확인 전 글로우) — 카드 클릭으로 확인되면 스토어가 bump → 그 카드만 글로우 해제.
   const teamSeenVer = useSyncExternalStore(subscribeTeamSeen, getTeamSeenVersion);
   // '마지막으로 본' 결과 — Workspace 는 '' 칸, Share & Review 는 @team 칸(각자 하나씩, 사용자 확정).
-  const genViews = useGenerationViewsSynced(props.tab === "team" ? TEAM_SCOPE : "");
+  const genViews = useGenerationViewsSynced(props.tab === "team" ? TEAM_SCOPE : "", !props.readOnly);
   void teamSeenVer;
   // '방금 내가 상태를 바꾼 카드'의 빛(lib/stateGlow) — 목록이 바뀔 때 달라진 상태를 집고, **새로 선택된** 카드는 확인된 것으로 끈다.
   // 상태를 바꾸는 순간 이미 선택돼 있던 카드는 그대로 둔다(선택을 풀었을 때 빛이 보여야 한다) — 그래서 '선택돼 있음'이 아니라 '새로 들어옴'만 본다.
   void useSyncExternalStore(subscribeStateGlow, getStateGlowVersion);
-  useEffect(() => observeReviewStates(generations, props.tab), [generations, props.tab]);
+  useEffect(() => {
+    if (!props.readOnly) observeReviewStates(generations, props.tab);
+  }, [generations, props.tab, props.readOnly]);
   const ackedSelectionRef = useRef(selectedIds);
   useEffect(() => {
     const before = ackedSelectionRef.current;
     ackedSelectionRef.current = selectedIds;
     const added = generations.filter((generation) => selectedIds.has(generation.id) && !before.has(generation.id));
-    if (added.length) ackStateGlow(added);
-  }, [selectedIds, generations]);
+    if (!props.readOnly && added.length) ackStateGlow(added);
+  }, [selectedIds, generations, props.readOnly]);
 
   // 날짜별 그룹은 rowModel.dateGroups 로 통합(별도 O(n) 스캔 제거) — 아래 rowModel 참고.
 
@@ -390,8 +398,8 @@ export function ThumbnailGrid(props: Props) {
         propsRef.current.onToggleSelect(id);
       },
       onSetSource: (g: Generation, n: string | null, s: boolean) =>
-        propsRef.current.onSetSource(g, n, s),
-      onSetTags: (g: Generation, tg: string[]) => propsRef.current.onSetTags(g, tg),
+        propsRef.current.onSetSource?.(g, n, s),
+      onSetTags: (g: Generation, tg: string[]) => propsRef.current.onSetTags?.(g, tg),
       onBulkAddTags: (g: Generation, names: string[]) =>
         propsRef.current.onBulkAddTags?.(g, names),
       onBulkRemoveTags: (g: Generation, names: string[]) =>
@@ -405,17 +413,17 @@ export function ThumbnailGrid(props: Props) {
       onWorkspaceCommand: (g: Generation, operation: WorkspaceCommandOperation, workspace: WorkspaceCommandTarget) =>
         propsRef.current.onWorkspaceCommand?.(g, operation, workspace) ?? Promise.resolve(false),
       onBulkGradeStep: (mode: GradeMode) => propsRef.current.onBulkGradeStep?.(mode),
-      onOpenComments: (g: Generation) => propsRef.current.onOpenComments(g),
-      onRegenerate: (g: Generation) => propsRef.current.onRegenerate(g),
-      onPublish: (g: Generation) => propsRef.current.onPublish(g),
-      onUnpublish: (g: Generation) => propsRef.current.onUnpublish(g),
-      onFinalize: (g: Generation) => propsRef.current.onFinalize(g),
-      onUnfinalize: (g: Generation) => propsRef.current.onUnfinalize(g),
+      onOpenComments: (g: Generation) => propsRef.current.onOpenComments?.(g),
+      onRegenerate: (g: Generation) => propsRef.current.onRegenerate?.(g),
+      onPublish: (g: Generation) => propsRef.current.onPublish?.(g),
+      onUnpublish: (g: Generation) => propsRef.current.onUnpublish?.(g),
+      onFinalize: (g: Generation) => propsRef.current.onFinalize?.(g),
+      onUnfinalize: (g: Generation) => propsRef.current.onUnfinalize?.(g),
       onReview: (g: Generation, action: ReviewAction) => propsRef.current.onReview?.(g, action),
       onBulkReview: (action: ReviewAction) => propsRef.current.onBulkReview?.(action),
-      onImport: (g: Generation) => propsRef.current.onImport(g),
-      onRestore: (g: Generation) => propsRef.current.onRestore(g),
-      onInfo: (target: InfoTarget) => propsRef.current.onInfo(target),
+      onImport: (g: Generation) => propsRef.current.onImport?.(g),
+      onRestore: (g: Generation) => propsRef.current.onRestore?.(g),
+      onInfo: (target: InfoTarget) => propsRef.current.onInfo?.(target),
       onPreview: (target: PreviewTarget) => propsRef.current.onPreview(target),
       onShowHistory: (g: Generation) => propsRef.current.onShowHistory?.(g),
       onOpenFolder: (g: Generation) => propsRef.current.onOpenFolder?.(g),
@@ -423,11 +431,11 @@ export function ThumbnailGrid(props: Props) {
     }),
     [],
   );
-  const renderDateHeader = (dayKey: string, label: string) => {
+  const renderDateHeader = (dayKey: string, label: string, rowIndex: number) => {
     const ids = rowModel.dateGroups?.get(dayKey)?.ids ?? [];
     const allSel = ids.length > 0 && ids.every((id) => selectedIds.has(id));
     return (
-      <label className="gen-date-header" key={"h-" + dayKey}>
+      <label className="gen-date-header" key={props.readOnly ? `h-${dayKey}:${rowIndex}` : "h-" + dayKey}>
         <input
           type="checkbox"
           checked={allSel}
@@ -441,6 +449,7 @@ export function ThumbnailGrid(props: Props) {
   const renderGenerationCard = (generation: Generation, cardLayout: "grid" | "list", contain = false) => (
     <GenerationCard
       gen={generation}
+      readOnly={props.readOnly}
       lastViewed={(props.lastViewedId !== undefined ? props.lastViewedId : genViews.card[""]) === generation.id}
       tab={props.tab}
       fresh={props.tab === "team" && isFreshGen(generation)}
@@ -533,7 +542,9 @@ export function ThumbnailGrid(props: Props) {
     const target = props.resolveScrollRequest;
     if (!target) return;
     const again = resolveScrollKey === handledResolveScrollRef.current;
-    if (again && (!resolveScrollGuardRef.current || target.settle === handledResolveSettleRef.current)) return;
+    // 보던 자리로 돌아온 요청(rowTop)은 줄이 다시 짜여도(열 수·폭 측정, 그림 비율, 새 카드) 손대기 전까지 그 카드를 제 높이에 붙든다.
+    const moved = target.rowTop !== undefined && rowModel !== handledRowModelRef.current;
+    if (again && (!resolveScrollGuardRef.current || (!moved && target.settle === handledResolveSettleRef.current))) return;
     const generationIndex = generations.findIndex((g) => g.id === target.generationId);
     const navRow = generationIndex < 0 ? undefined : rowModel.posByGen[generationIndex]?.navRow;
     if (navRow === undefined) return;
@@ -542,9 +553,10 @@ export function ThumbnailGrid(props: Props) {
       if (!vRef.current) return;
       if (again && !resolveScrollGuardRef.current) return; // 예약한 뒤 이 프레임 전에 손댔다
       resolveScrollGuardRef.current = true;
-      vRef.current.scrollToIndex(rowIndex, { align: "nearest" });
+      vRef.current.scrollToIndex(rowIndex, target.rowTop === undefined ? { align: "nearest" } : { align: "start", offset: -target.rowTop });
       handledResolveScrollRef.current = resolveScrollKey;
       handledResolveSettleRef.current = target.settle;
+      handledRowModelRef.current = rowModel;
       if (!again && target.focus) setFocusedGenerationId(target.generationId);
     });
     return () => cancelAnimationFrame(frame);
@@ -689,7 +701,7 @@ export function ThumbnailGrid(props: Props) {
     const fgen = generations[focusIdx];
     // 태그(#): 포커스 카드 우선, 없으면 첫 선택 카드로 폴백(에셋과 동일) — 선택만 하고
     // 포커스가 없을 때(범위선택·체크박스 등)도 태그 입력이 열리게 한다.
-    if (matchShortcut(e, "tag")) {
+    if (!props.readOnly && matchShortcut(e, "tag")) {
       const tagTarget = fgen || generations.find((g) => selectedIds.has(g.id));
       if (tagTarget) {
         e.preventDefault();
@@ -697,12 +709,12 @@ export function ThumbnailGrid(props: Props) {
         return;
       }
     }
-    if (fgen && matchShortcut(e, "comment")) {
+    if (!props.readOnly && fgen && matchShortcut(e, "comment")) {
       e.preventDefault();
-      props.onOpenComments(fgen);
+      props.onOpenComments?.(fgen);
       return;
     }
-    if (fgen && matchShortcut(e, "showHistory")) {
+    if (!props.readOnly && fgen && matchShortcut(e, "showHistory")) {
       e.preventDefault();
       // 그 카드의 히스토리(가계) 패널 열기. 길게 눌린 반복은 받지 않는다 — 응답이 늦는 동안 요청이 반복마다 나가고,
       //  응답마다 가계 씬 탭이 하나씩 새로 생겼다(조작 규칙 38).
@@ -805,7 +817,7 @@ export function ThumbnailGrid(props: Props) {
     e.preventDefault(); // 글자 선택·네이티브 드래그 방지
     gridRef.current.focus();
     beginDrag(e, null);
-  }, !props.selectLocked);
+  }, !props.selectLocked && !props.readOnly);
 
   // 컷 줄의 [폴더로]·컷 띠를 두 번 누르면 둘째 누름이 들어온 이 목록의 같은 자리 카드에 닿는다(카드가 골라지고 크게 보기가 열리거나, 그 자리의
   //  S·T·C 단추가 눌린다) — 첫 누름 뒤로 자리가 바뀐 둘째 누름은 버린다(조작 규칙 61, lib/useStaleMultiClick). 자리의 열쇠가 없는 격자(캔버스의
@@ -889,6 +901,8 @@ export function ThumbnailGrid(props: Props) {
     const shown = new Set(visible);
     return [...visible, ...[...selectedIds].filter(selected => !shown.has(selected))];
   };
+  const ktPaths = (ids: string[]) => (props.dragPool ?? generations).filter(generation => ids.includes(generation.id))
+    .flatMap(generation => (generation.assets ?? []).map(asset => asset.file_path ?? ""));
   const onGridPointerDown = (event: React.PointerEvent) => {
     if (!props.allowNativeDrag || !nativeDragAvailable || event.button !== 0) return;
     const target = event.target as HTMLElement;
@@ -900,9 +914,13 @@ export function ThumbnailGrid(props: Props) {
     const ids = dragIds(id), key = JSON.stringify([ids, id]);
     if (nativeDragRef.current?.key === key && !nativeDragRef.current.drag.cancelled) return;
     nativeDragRef.current?.drag.cancel();
-    nativeDragRef.current = { key, drag: prepareNativeGenerationDrag(ids, undefined, { cacheOnly: true, grabbedId: id }) };
+    nativeDragRef.current = { key, drag: prepareNativeGenerationDrag(ids, undefined, { cacheOnly: true, grabbedId: id, ktPaths: ktPaths(ids) }) };
   };
   const onGridDragStart = (event: React.DragEvent) => {
+    if (props.readOnly) {
+      event.preventDefault();
+      return;
+    }
     const cell = (event.target as HTMLElement).closest<HTMLElement>(".gen-cell");
     const id = cell?.dataset.id;
     dragRef.current = null;
@@ -913,7 +931,7 @@ export function ThumbnailGrid(props: Props) {
       let checked = nativeDragRef.current;
       if (checked?.key !== key || checked.drag.cancelled) {
         checked?.drag.cancel();
-        checked = { key, drag: prepareNativeGenerationDrag(ids, undefined, { grabbedId: id }) };
+        checked = { key, drag: prepareNativeGenerationDrag(ids, undefined, { grabbedId: id, ktPaths: ktPaths(ids) }) };
         nativeDragRef.current = checked;
       } else checked.drag.prepare();
       event.preventDefault();
@@ -1003,7 +1021,7 @@ export function ThumbnailGrid(props: Props) {
                 {props.loadingMore ? t("불러오는 중") : t("더 보기")}
               </button>
             </>
-          ) : <>{t("항목이 없습니다.")} <b>{t("+ 새 생성")}</b></>}
+          ) : <>{t("항목이 없습니다.")} {!props.readOnly && <b>{t("+ 새 생성")}</b>}</>}
         </div>
       </div>
     );
@@ -1019,8 +1037,8 @@ export function ThumbnailGrid(props: Props) {
   })();
   const keepMounted = editingRow == null ? undefined : [editingRow];
 
-  const renderVirtualRow = (row: VirtualRow) => {
-    if (row.type === "header") return renderDateHeader(row.dayKey, row.label);
+  const renderVirtualRow = (row: VirtualRow, index: number) => {
+    if (row.type === "header") return renderDateHeader(row.dayKey, row.label, index);
     return (
       <div
         key={row.key}
@@ -1091,11 +1109,11 @@ export function ThumbnailGrid(props: Props) {
           scrollRef={gridRef}
           data={rowModel.rows}
           itemSize={isList ? Math.round(300 * scale) : masonry ? masonryRowHeight + MASONRY_GAP : Math.round(180 * scale) + 12}
-          bufferSize={400}
+          bufferSize={props.readOnly ? 0 : 400}
           startMargin={isList ? 10 : 14}
           keepMounted={keepMounted}
         >
-          {(row: VirtualRow) => renderVirtualRow(row)}
+          {renderVirtualRow}
         </Virtualizer>
         {autoLoadCapped && props.hasMore && !props.loadingMore && (
           <button className="settings-action" onClick={props.onLoadMore}>

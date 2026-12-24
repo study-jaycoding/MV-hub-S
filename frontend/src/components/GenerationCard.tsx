@@ -11,6 +11,8 @@ import { notifyGenerationDragStart } from "../lib/peekDragOut";
 import { APP_EVENTS, dispatchAppEvent } from "../lib/appEvents";
 import { ackTeamFresh } from "../lib/teamSeen";
 import type { GradeMode } from "../lib/gradeStep";
+import { KtResultMark } from "./KtResultMark";
+import { checkKtPreview, ktPreviewLoaded, isKtResult, useKtResult } from "../lib/ktResult";
 import { thumbOf, thumbUrl } from "../lib/media";
 import { folderChipLabel, folderFullLabel } from "../lib/folderLabel";
 import { useClickSeparation } from "../lib/useClickSeparation";
@@ -18,6 +20,8 @@ import { isDraftGeneration } from "../lib/seedanceDraft";
 import { upscaleBadge } from "../lib/upscaleModels";
 import { MediaThumbnail } from "./MediaThumbnail";
 import comfyLogo from "../assets/comfy-logo.svg";
+import resolveLogo from "../assets/davinci-resolve.png";
+import { resolveUsageKey, useResolveUsage } from "../lib/resolveUsage";
 import { GenerationPending } from "./generation/GenerationPending";
 import { useT } from "../lib/i18n";
 import { useModelDisplayName } from "../lib/modelCatalog";
@@ -48,6 +52,7 @@ import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../lib/w
 
 interface Props {
   gen: Generation;
+  readOnly?: boolean;
   tab: "my" | "team";
   myCreatorUid?: string | null; // 내 creator_uid — 팀 탭 '내 것/남의 것' 판별(worker_id 는 서버에서 항상 'me')
   layout?: "grid" | "list";
@@ -65,12 +70,12 @@ interface Props {
   onRegenerate: (g: Generation) => void;
   onPublish: (g: Generation) => void;
   onUnpublish: (g: Generation) => void;
-  onFinalize: (g: Generation) => void; // v02 CMS: Supervisor 최종(골드) 지정
+  onFinalize: (g: Generation) => void; // v02 CMS: PM·Supervisor 최종(골드) 지정
   onUnfinalize: (g: Generation) => void; // 최종 해제
   onReview?: (g: Generation, action: ReviewAction) => void;
   onBulkReview?: (action: ReviewAction) => void;
   bulkReviewAllowed?: Record<ReviewAction, boolean>;
-  canFinalize?: (g: Generation) => boolean; // 그 프로젝트의 supervisor 나 전역 관리자일 때만 최종 가능 — PM 은 아니다(없으면 허용)
+  canFinalize?: (g: Generation) => boolean; // 그 프로젝트의 PM·supervisor 나 전역 관리자일 때만 최종 가능(없으면 허용)
   onImport: (g: Generation) => void;
   onRestore: (g: Generation) => void; // 휴지통 복구
   dimDeleted?: boolean; // 지운 카드 흐림('함께 보기'만 true)
@@ -128,6 +133,7 @@ const mountedCards = new Map<string, number>();
 
 function GenerationCardImpl({
   gen,
+  readOnly = false,
   tab,
   myCreatorUid,
   layout,
@@ -183,12 +189,14 @@ function GenerationCardImpl({
   // 언어를 바꾼 즉시 상태 문구가 다시 그려지도록 구독한다(문구 번역은 generationDisplay 가 한다).
   const t = useT();
   const modelName = useModelDisplayName();
-  const asset = gen.assets?.[0]; // 프록시·백필 스키마 어긋남 방어 — assets 부재 시 카드만 빈 썸네일
+  const kt = useKtResult(gen.assets?.[0]?.file_path);
+  const asset = kt.path && gen.assets?.[0] && kt.path !== gen.assets[0].file_path
+    ? { ...gen.assets[0], file_path: kt.path } : gen.assets?.[0]; // 프록시·백필 스키마 어긋남 방어 — assets 부재 시 카드만 빈 썸네일
   const isVideo = asset?.type === "video";
   // 리사이즈 썸네일(작은 이미지 디코딩 → 그리드 즉시 표시). 로컬 /media·공유받은 원격 URL 모두 적용.
   // 영상도 poster가 없으면 media-thumb 첫 프레임 캐시를 사용한다. 요청 폭은 그리드가
   // 표시크기×DPR 로 준 값(작게 보이면 256 → 디코딩 메모리 1/4). 없으면 512.
-  const thumb = thumbOf(gen, thumbSize ?? 512);
+  const thumb = thumbOf(asset ? { assets: [asset] } : gen, thumbSize ?? 512);
   const isList = layout === "list";
   // 테두리의 상태색(공유 라임·보류 빨강·최종 골드·실패 빨강) — 휴지통 카드는 상태 표시 대상이 아니다. 실패·차단은 공유될 수 없어 검토 상태와 겹치지 않는다.
   // 제출 확인 필요는 실패로 끝난 것도 빨간 틀이 아니라 확인 쪽지로 보인다(Jay 2026-11-26)
@@ -234,7 +242,7 @@ function GenerationCardImpl({
   const sClick = useClickSeparation(220); // 여러 장 고른 채 누르는 S 의 단일/더블 분리
   // 다중선택 중(이 카드도 포함)이면 S 는 선택 전체에 등급 규칙으로 적용(개별 확인 UI 대신 인앱 모달).
   const isMultiGrade = selected && (selectedCount ?? 1) > 1 && !!onBulkGradeStep;
-  // 최종(골드) 지정/해제는 그 프로젝트의 supervisor 와 전역 관리자만(PM 은 아니다).
+  // 최종(골드) 지정/해제는 그 프로젝트의 PM·supervisor 와 전역 관리자만.
   const mayFinalize = canFinalize ? canFinalize(gen) : true;
   const teamMenu = tab === "team" && (gen.shared || isMultiGrade); // 공유 탭 항목(지금 상태를 뺀 나머지). 그 밖은 워크스페이스 항목(lib/generationReview)
   const bulkMenu = teamMenu && isMultiGrade; // 공유 탭 여러 장 — 한꺼번에 바뀌어 카드 안 창 + Yes/No 를 유지한다
@@ -258,9 +266,12 @@ function GenerationCardImpl({
   };
 
   // S/★ 버튼 노출 판정 — 본인 카드뿐 아니라:
-  //  · 최종 권한자(그 프로젝트 supervisor/global admin)는 '공유된' 남의 카드에도 S 가 보여 최종 지정 가능
+  //  · 최종 권한자(그 프로젝트 PM·supervisor/global admin)는 '공유된' 남의 카드에도 S 가 보여 최종 지정 가능
   //  · 최종(골드) 카드는 누구에게나 ★ 가 보인다(권한 없으면 읽기전용 표식 — 눌러도 무반응)
   const showSF = canShowShareAction(gen, mayFinalize);
+  const used = useResolveUsage(resolveUsageKey(gen));
+  const resolveTitle = used ? t("다빈치에서 사용 중") : "";
+  const resolveMark = used && <img src={resolveLogo} alt={resolveTitle} draggable={false} />;
   const reviewAllowed = isMultiGrade ? bulkReviewAllowed ?? { unshared: false, shared: false, held: false, final: false } : {
     unshared: !!onReview && reviewTargets([gen], "unshared", () => mayFinalize).length > 0,
     shared: !!onReview && reviewTargets([gen], "shared", () => mayFinalize).length > 0,
@@ -305,7 +316,7 @@ function GenerationCardImpl({
       v.play().catch(() => {});
     }
     // 코멘트가 있는 카드면 호버 시 미리 불러둔다 → 클릭하면 즉시 표시(체감 딜레이 제거).
-    if (gen.comment_count) api.prefetchGenComments(gen.id);
+    if (!readOnly && gen.comment_count) api.prefetchGenComments(gen.id);
   };
   const onLeave = () => {
     const v = videoRef.current;
@@ -387,19 +398,19 @@ function GenerationCardImpl({
 
   const thumbBox = (
     <div
-      className="card-thumb"
+      className={isKtResult(kt.path) ? "card-thumb kt-pending" : "card-thumb"}
       // 리스트: 미디어 종횡비와 무관하게 행 높이를 꽉 채우는 정사각(에셋 리스트와 동일 — 이미지·영상 동일 크기)
       style={isList ? { aspectRatio: "1 / 1" } : undefined}
-      title={`${isList ? "클릭 = 미리보기" : "클릭 = 선택 · 더블클릭 = 미리보기"} · 휠클릭 = ${wheelMenu ? "넣을 트랙" : "정보"}`
+      title={readOnly ? t("클릭 = 선택 · 더블클릭 = 미리보기") : `${isList ? "클릭 = 미리보기" : "클릭 = 선택 · 더블클릭 = 미리보기"} · 휠클릭 = ${wheelMenu ? "넣을 트랙" : "정보"}`
         // 우클릭 = 그 카드가 속한 폴더의 창(격자가 듣는다 — ThumbnailGrid.onGridContextMenu). 폴더에 속하고 창을 열 수 있을 때만 알린다
         + (onOpenFolder && gen.folder_path ? " · 우클릭 = 폴더" : "")}
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
-      onClick={isList ? openPreview : undefined}
+      onClick={isList && !readOnly ? openPreview : undefined}
       onMouseDown={(e) => {
         if (e.button === 1) e.preventDefault(); // 휠클릭 자동스크롤 방지
       }}
-      onAuxClick={(e) => {
+      onAuxClick={readOnly ? undefined : (e) => {
         if (e.button === 1) {
           e.preventDefault();
           onInfo({ kind: "generation", gen, x: e.clientX, y: e.clientY });
@@ -413,7 +424,8 @@ function GenerationCardImpl({
         src={asset?.file_path}
         alt=""
         videoRef={videoRef}
-        onError={() => setBroken(true)}
+        onLoad={isKtResult(asset?.file_path) ? () => ktPreviewLoaded(asset?.file_path) : undefined}
+        onError={() => isKtResult(asset?.file_path) ? void checkKtPreview(asset!.file_path) : setBroken(true)}
         fallback={
           <div
             className={`thumb-placeholder status-${gen.status}` + (isRecoveryRequired(gen) ? " recovery" : stoppedByDelete ? " stopped" : "")}
@@ -461,6 +473,7 @@ function GenerationCardImpl({
         </div>
       )}
 
+      {isKtResult(kt.path) && <KtResultMark path={kt.path} />}
       {!bottomLead && sourceBadge}
       {gen.invalid_input_result && (
         <span
@@ -490,14 +503,25 @@ function GenerationCardImpl({
         </span>
       )}
       {/* 좌상단 액션 — S(공유/최종)·C(코멘트). 비활성=호버 시에만 보임.
-          S: 본인 카드는 공유/최종 토글, 최종 권한자(supervisor/admin)는 남의 공유본도 최종 지정.
+          S: 본인 카드는 공유/최종 토글, 최종 권한자(PM·supervisor/admin)는 남의 공유본도 최종 지정.
           ★: 최종(골드)이면 누구에게나 표시. C: 미확인 코멘트가 있으면 항상 떠 있다가 확인하면 숨김. */}
       <div className="card-tl">
-        {showSF && (
+        {(!showSF || readOnly) && resolveMark && <span className="card-sf card-resolve" title={resolveTitle}>{resolveMark}</span>}
+        {readOnly && (gen.is_final || gen.shared) && (
+          <span className={"card-sf on" + (gen.is_final ? " final" : gen.is_held ? " held" : "")}
+            title={t(gen.is_final ? "최종(골드)" : gen.is_held ? "보류" : "팀 공유됨")}>
+            {gen.is_final ? <FinalStar /> : gen.is_held ? "R" : "S"}
+          </span>
+        )}
+        {readOnly && gen.comment_count > 0 && (
+          <span className={"card-cm " + (gen.has_unread ? "alert" : "on")}
+            title={t("코멘트 {count}개").replace("{count}", String(gen.comment_count))}>{gen.comment_count}</span>
+        )}
+        {!readOnly && showSF && (
           <button
             ref={sButtonRef}
-            className={"card-sf" + (gen.shared ? " on" : "") + (gen.is_final ? " final" : gen.is_held ? " held" : "")}
-            title={t(canOpenMenu ? "클릭하여 공유 상태 변경" : gen.is_final ? "최종(골드)" : gen.is_held ? "보류" : "팀 공유됨")}
+            className={"card-sf" + (gen.shared && !used ? " on" : "") + (gen.is_final ? " final" : gen.is_held ? " held" : used ? " card-resolve" : "")}
+            title={used ? resolveTitle : t(canOpenMenu ? "클릭하여 공유 상태 변경" : gen.is_final ? "최종(골드)" : gen.is_held ? "보류" : "팀 공유됨")}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
@@ -508,10 +532,10 @@ function GenerationCardImpl({
               onSDouble();
             }}
           >
-            {gen.is_final ? <FinalStar /> : "S"}
+            {gen.is_final ? <FinalStar /> : resolveMark || "S"}
           </button>
         )}
-        <button
+        {!readOnly && <button
           className={"card-cm" + (gen.tags.length ? " on" : "")}
           title={
             gen.tags.length
@@ -525,8 +549,8 @@ function GenerationCardImpl({
           }}
         >
           T
-        </button>
-        <button
+        </button>}
+        {!readOnly && <button
           className={"card-cm" + (gen.has_unread ? " alert" : "")}
           title={
             gen.has_unread
@@ -542,10 +566,10 @@ function GenerationCardImpl({
           }}
         >
           C
-        </button>
+        </button>}
       </div>
       {/* 좌상단 그립(S 버튼 밑) — 클릭 또는 끌어내려 프롬프트 재사용(불러오기). 레퍼런스로 쓰려면 @ 버튼. */}
-      <span
+      {!readOnly && <span
         className="card-drag-grip"
         draggable
         title="클릭 또는 끌어내려 프롬프트 재사용(프롬프트·옵션 불러오기) · 레퍼런스로는 @ 버튼"
@@ -562,7 +586,7 @@ function GenerationCardImpl({
         }}
       >
         ⠿
-      </span>
+      </span>}
       {/* 가계(히스토리)는 좌상단 뱃지 대신 호버 오버레이의 '가계 보기' 버튼(공유 자리)으로 연다. */}
       {(isVideo || asset?.type === "audio") && <span className="play-badge">▶</span>}
       {/* 마지막으로 크게 열어본 결과 — .card-thumb(position:relative) 기준 가운데. 오버레이 밖 독립 요소. */}
@@ -580,6 +604,7 @@ function GenerationCardImpl({
       )}
 
       <GenerationThumbOverlay
+        readOnly={readOnly}
         asset={asset}
         gen={gen}
         isList={isList}
@@ -604,9 +629,9 @@ function GenerationCardImpl({
       gen={gen}
       isList={isList}
       selected={selected}
-      editingField={editingField}
+      editingField={readOnly ? null : editingField}
       selectedCount={selectedCount}
-      tagEditing={tagEditing}
+      tagEditing={!readOnly && tagEditing}
       tagGlobalMode={tagGlobalMode}
       autoTagOptions={autoTagOptions}
       onSetSource={onSetSource}
@@ -623,7 +648,7 @@ function GenerationCardImpl({
   );
 
   // 공유/최종 선택 — S 옆에 뜨는 창(보드 노드와 같은 창). 공유 탭 여러 장만 카드를 덮는 창.
-  const cardConfirm = confirmReview && (bulkMenu ? (
+  const cardConfirm = !readOnly && confirmReview && (bulkMenu ? (
     <GenerationReviewOverlay state={reviewState(gen)} count={selectedCount}
       allowed={reviewAllowed} onAction={onReviewAction} onCancel={() => setConfirmReview(false)} />
   ) : (
@@ -656,12 +681,12 @@ function GenerationCardImpl({
           (fresh ? " fresh" : "") +
           (gen.deleted && dimDeleted ? " deleted" : "")
         }
-        draggable
-        onDragStart={onCardDragStart}
+        draggable={!readOnly}
+        onDragStart={readOnly ? undefined : onCardDragStart}
         // 카드 클릭 = '새로 들어옴' 확인 — 글로우·사이드바 +N 이 이 항목만 꺼진다(캡처라 내부 버튼도 포함).
         // ★탭 무관: 내 생성물은 작업 공간에도 같은 카드가 보이므로, 어디서 클릭하든 확인돼야
         //   팀 탭 배지와 어긋나지 않는다. 새것이 아니면 ackTeamFresh 가 no-op(기록 안 쌓임).
-        onMouseDownCapture={() => ackTeamFresh(gen)}
+        onMouseDownCapture={readOnly ? undefined : () => ackTeamFresh(gen)}
       >
         <div className="card-clip">
         {cardConfirm}
@@ -674,7 +699,7 @@ function GenerationCardImpl({
             {/* 목록 보기에는 카드 아래 변의 표가 없다 — 편집 탭의 표(mark)는 모델 이름 옆에 글로 적는다 */}
             {mark && <span className={"cd-mark" + (mark.lead ? " lead" : "")}>{mark.label}</span>}
           </div>
-          {promptHasInlineRefs ? (
+          {promptHasInlineRefs && !readOnly ? (
             // 프롬프트의 @소스 자리를 실제 레퍼런스 썸네일로 인라인 표시(어떤 이미지가 어디 들어갔는지)
             <div className="cd-prompt cd-prompt-rich" title={gen.display_prompt || gen.prompt}>
               <InlinePromptRefs
@@ -783,12 +808,12 @@ function GenerationCardImpl({
         (fresh ? " fresh" : "") +
         (gen.deleted && dimDeleted ? " deleted" : "")
       }
-      draggable
-      onDragStart={onCardDragStart}
+      draggable={!readOnly}
+      onDragStart={readOnly ? undefined : onCardDragStart}
       // 카드 클릭 = '새로 들어옴' 확인 — 글로우·사이드바 +N 이 이 항목만 꺼진다(캡처라 내부 버튼도 포함).
       // ★탭 무관: 내 생성물은 작업 공간에도 같은 카드가 보이므로, 어디서 클릭하든 확인돼야
       //   팀 탭 배지와 어긋나지 않는다. 새것이 아니면 ackTeamFresh 가 no-op(기록 안 쌓임).
-      onMouseDownCapture={() => ackTeamFresh(gen)}
+      onMouseDownCapture={readOnly ? undefined : () => ackTeamFresh(gen)}
     >
       <div className="card-clip">
       {cardConfirm}

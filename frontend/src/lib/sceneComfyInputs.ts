@@ -159,7 +159,7 @@ function inputGraphFingerprint(
             source_gen_id: ref.source_gen_id || null,
           })),
         };
-      if (card.kind === "generation")
+      if (card.kind === "generation" || card.kind === "kt")
         return {
           id,
           kind: card.kind,
@@ -504,7 +504,7 @@ function comfyMediaAssignmentLegacy(
     if (bound && (port?.type === "text" || (v2 && e.comfyInput && cfg?.inputRoles?.[e.comfyInput] === "prompt"))) continue;
     const before = out.length;
     if (s.kind === "reference") (s.refs || []).forEach(pushRef);
-    else if (s.kind === "generation") pushGen(s);
+    else if (s.kind === "generation" || s.kind === "kt") pushGen(s);
     else if (s.kind === "comfy")
       // 상류 comfy 의 이미지/영상 출력물을 입력으로(comfy→comfy 체인). overlay 가 있으면 이 짝(복사본)의 결과를 읽는다.
       pushComfy(s);
