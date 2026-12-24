@@ -69,6 +69,18 @@ export function useAssetProjectData({
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // 요청을 보낸 순서와 실제 반영한 순서를 나눈다. 뒤 조회가 실패하면 앞 성공도 쓸 수 있다.
+  const orders = useRef(new Map<string, { next: number; tree: number; meta: number; saving?: boolean; refresh?: boolean }>());
+  const orderFor = useCallback((name: string) => {
+    let order = orders.current.get(name);
+    if (!order) {
+      order = { next: 0, tree: 0, meta: 0 };
+      orders.current.set(name, order);
+    }
+    return order;
+  }, []);
+  useLayoutEffect(() => () => orders.current.clear(), []);
+
   // 프로젝트별 트리·메타 캐시 — 한 번 본 폴더는 다시 열 때 즉시 보여주고(로딩 플래시 제거), 뒤에서 조용히 최신화.
   //  파일 그리드는 tree 에서 파생되므로 트리 캐시 하나로 사이드바+그리드 둘 다 즉시 표시된다.
   //  ★localStorage 에 저장 — 에셋 창을 껐다 켜도(컴포넌트 언마운트) 캐시가 살아남아 즉시 표시된다.
@@ -208,10 +220,24 @@ export function useAssetProjectData({
     if (metaProjectRef.current) metaCacheRef.current[metaProjectRef.current] = meta;
   }, [meta]);
 
+  // 직접 편집은 앞 조회보다 새 값이다. 저장 확정 전의 낙관 값은 디스크 캐시에 쓰지 않는다.
+  const editMeta = useCallback<typeof setMeta>((update) => {
+    const name = metaProjectRef.current;
+    if (!name || name !== projectRef.current) return;
+    const order = orderFor(name);
+    order.meta = ++order.next;
+    const next = typeof update === "function" ? update(metaStateRef.current) : update;
+    metaStateRef.current = metaCacheRef.current[name] = next;
+    setMeta(next);
+  }, [orderFor]);
+
   /** 메타를 서버에서 다시 받는다. 돌려주는 값 = 받았는가 — 저장 실패 뒤 '서버 값으로 되돌렸다'고 알리는 쪽이 정말 되돌렸는지 본다(조작 규칙 41). */
   const reloadMeta = useCallback(async (targetProject = project): Promise<boolean> => {
     if (!targetProject) return false;
     seedProject(targetProject);
+    const order = orderFor(targetProject);
+    const seq = ++order.next;
+    const stale = () => orders.current.get(targetProject) !== order || seq < order.meta;
     const cached = metaCacheRef.current[targetProject];
     // 캐시 즉시 표시는 '지금 보고 있는' 프로젝트일 때만 — 아니면 미러 이펙트가 현재 프로젝트 캐시를 오염시킨다.
     if (cached && projectRef.current === targetProject) {
@@ -224,8 +250,14 @@ export function useAssetProjectData({
       metaProjectRef.current = "";
       if (Object.keys(metaStateRef.current).length) setMeta(EMPTY_META);
     }
+    if (order.saving) {
+      order.refresh = true;
+      return false;
+    }
     try {
       const fresh = await api.assetMeta(targetProject);
+      if (stale()) return false;
+      order.meta = seq;
       metaCacheRef.current[targetProject] = fresh; // 어느 프로젝트든 fresh 는 캐시(다음 방문 즉시)
       persistCache(`${META_CACHE_KEY}.${targetProject}`, fresh); // 프로젝트별 키 — 창 닫아도 살아남게
       if (projectRef.current === targetProject) {
@@ -236,17 +268,34 @@ export function useAssetProjectData({
       }
       return true;
     } catch {
-      if (!cached && projectRef.current === targetProject) {
+      if (!stale() && !metaCacheRef.current[targetProject] && projectRef.current === targetProject) {
         metaProjectRef.current = targetProject;
         if (Object.keys(metaStateRef.current).length) setMeta(EMPTY_META);
       }
       return false;
     }
-  }, [project]);
+  }, [orderFor, project]);
+
+  // 저장 중의 알림은 한 번 모아 성공 뒤 다시 읽는다. 실패 때는 저장 큐가 직접 복구 조회를 한다.
+  const onMetaSave = useCallback((name: string, state: "saving" | "saved" | "failed") => {
+    const order = orders.current.get(name);
+    if (!order) return;
+    order.saving = state === "saving";
+    if (order.saving) return;
+    const refresh = order.refresh;
+    order.refresh = false;
+    if (state === "saved") {
+      persistCache(`${META_CACHE_KEY}.${name}`, metaCacheRef.current[name]);
+      if (refresh) void reloadMeta(name);
+    }
+  }, [reloadMeta]);
 
   const reloadTree = useCallback(async (targetProject = project, fresh = false) => {
     if (!targetProject) return false;
     seedProject(targetProject);
+    const order = orderFor(targetProject);
+    const seq = ++order.next;
+    const stale = () => orders.current.get(targetProject) !== order || seq < order.tree;
     const isCurrent = () => projectRef.current === targetProject;
     const cached = treeCacheRef.current[targetProject];
     // 화면(setTree/로딩)은 '지금 보고 있는' 프로젝트일 때만 건드린다 — 아니면 미러 이펙트가 현재 프로젝트
@@ -272,6 +321,8 @@ export function useAssetProjectData({
     }
     try {
       const nextTree = await api.assetTree(targetProject, fresh);
+      if (stale()) return false;
+      order.tree = seq;
       ingestAssetTreeVersions(targetProject, nextTree.children); // 전역 버전 표 갱신(캔버스와 공유)
       treeCacheRef.current[targetProject] = nextTree.children; // 어느 프로젝트든 fresh 는 캐시
       persistCache(`${TREE_CACHE_KEY}.${targetProject}`, nextTree.children); // 프로젝트별 키
@@ -286,13 +337,13 @@ export function useAssetProjectData({
       }
       return true;
     } catch (err) {
-      if (isCurrent()) {
+      if (!stale() && isCurrent()) {
         setError(String(err));
         setLoading(false);
       }
       return false;
     }
-  }, [onTreeLoaded, project]);
+  }, [onTreeLoaded, orderFor, project]);
 
   const refreshProjectData = useCallback(
     async (targetProject = project, fresh = false) => {
@@ -372,7 +423,8 @@ export function useAssetProjectData({
     reloadMeta,
     reloadProjects,
     reloadTree,
-    setMeta,
+    setMeta: editMeta,
+    onMetaSave,
     setProject,
     setTree,
     tree: treeFor === project ? tree : (treeCacheRef.current[project] ?? EMPTY_TREE),

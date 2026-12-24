@@ -313,3 +313,22 @@ describe("어셋 Ctrl 카드(실제 어셋 화면이 칸을 등록)", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 });
+
+it.each(["전환", "닫기", "왕복"])("크게 보기 %s 뒤 늦은 코멘트는 열지 않는다", async mode => {
+  const acts = actions();
+  let finish!: (gen: Generation) => void;
+  fixture.gen = new Promise(resolve => { finish = resolve; });
+  const preview = (target: PreviewTarget) => <MediaPreview target={target} onClose={onClose} cardActions={acts} />;
+  await render(preview(GEN_TARGET));
+  key("c");
+  await render(mode === "닫기" ? null : preview({ ...GEN_TARGET, genId: "g2" }));
+  if (mode === "왕복") await render(preview(GEN_TARGET));
+  finish(GEN);
+  await settle();
+  expect(acts.onOpenComments).not.toHaveBeenCalled();
+  if (mode === "왕복") {
+    key("c");
+    await settle();
+    expect(acts.onOpenComments).toHaveBeenCalledWith(GEN);
+  }
+});

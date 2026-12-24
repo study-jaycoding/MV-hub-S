@@ -450,3 +450,74 @@ it("B1 preserves text fields even when the text is a KT path", async () => {
   expect(JSON.parse(await savedKtBody(JSON.stringify(words)))).toEqual(words);
   expect(request).not.toHaveBeenCalled();
 });
+
+it("저장 준비 시간 초과는 다른 카드 잠금을 풀고 늦은 성공은 한 번만 쓴다", async () => {
+  const { submitKt } = await import("../src/lib/ktApi");
+  const { resetKtResults, saveKtResult } = await import("../src/lib/ktResult");
+  const { runKtSubmit, runKtFill, ktRunOf, ktFingerprint } = await import("../src/lib/sceneKt");
+  resetKtResults();
+  setHubFeatures(["kt_result_v1", "kt_options_v1", "kt_submit_v1"]);
+  const inputs = { ...resolveKtInputs({ ...result, id: "next" }, new Map([[result.id, result]]), [edge], undefined, data), issues: [] };
+  let finish!: (response: Response) => void;
+  const request = vi.fn(() => new Promise<Response>(resolve => { finish = resolve; }));
+  vi.stubGlobal("fetch", request);
+  vi.useFakeTimers();
+  try {
+    const task = runKtSubmit("slow", "a", inputs, value => submitKt(value, [new Blob()]));
+    expect(request).toHaveBeenCalledWith(path + "/save", expect.anything());
+    const current = () => ktRunOf("slow", "a", ktFingerprint(inputs));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(current()?.state).toBe("filling");
+    await vi.advanceTimersByTimeAsync(480_000);
+    expect(current()).toMatchObject({ state: "failed", note: expect.stringContaining("시간") });
+    await task;
+    const other = vi.fn(async () => {});
+    await runKtFill("slow", "b", inputs, other);
+    expect(other).toHaveBeenCalledOnce();
+    const retry = saveKtResult(path);
+    finish(Response.json({ file_path: "/media/saved.png" }));
+    expect(await retry).toBe("/media/saved.png");
+    expect(await saveKtResult(path)).toBe("/media/saved.png");
+    expect(request).toHaveBeenCalledOnce();
+    expect(current()?.state).toBe("failed");
+  } finally { vi.useRealTimers(); resetKtResults(); }
+});
+
+it("복원 목록은 담기를 미루고 완료 결과를 먼저 붙인 뒤 한 건씩 확인한다", async () => {
+  const { resumeKtAttempts, ktAttempts } = await import("../src/lib/ktApi");
+  setHubFeatures(["kt_result_v1"]);
+  const rows = ["one", "two", "ready"].map(id => ({
+    scene_id: "deferred", card_id: id, id, state: "done", gen_ids: [id],
+    ...(id !== "ready" && { assignments: { [id]: "pending" } }),
+  }));
+  let finish!: (response: Response) => void;
+  const request = vi.fn().mockResolvedValueOnce(Response.json(rows))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(Response.json({ id: "two", state: "done", gen_ids: ["two"] }));
+  vi.stubGlobal("fetch", request);
+  await resumeKtAttempts();
+  expect(request.mock.calls[0][0]).toContain("?defer=1");
+  expect(ktAttempts("deferred", "ready")?.[0].gen_ids).toEqual(["ready"]);
+  expect(request).toHaveBeenCalledTimes(2);
+  finish(Response.json({ id: "one", state: "done", gen_ids: ["one"] }));
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+  expect(ktAttempts("deferred", "one")?.[0]).toMatchObject({ restored: true, gen_ids: ["one"] });
+  expect(request.mock.calls.map(([url]) => url.split("/").pop())).toEqual(["kt-attempts?defer=1", "one", "two"]);
+});
+
+it("같은 계정의 연결이 바뀌어도 복원 중이던 담기 결과와 다음 요청을 버린다", async () => {
+  const { resumeKtAttempts, ktAttempts } = await import("../src/lib/ktApi");
+  const { setConnectionKey, getConnectionKey } = await import("../src/lib/accountScope");
+  setHubFeatures(["kt_result_v1"]);
+  const rows = ["old1", "old2"].map(id => ({ scene_id: "old", card_id: id, id, state: "done", gen_ids: [id], assignments: { [id]: "pending" } }));
+  let finish!: (response: Response) => void;
+  const request = vi.fn().mockResolvedValueOnce(Response.json(rows))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  vi.stubGlobal("fetch", request);
+  await resumeKtAttempts();
+  setConnectionKey(getConnectionKey(), true);
+  finish(Response.json({ id: "old1", state: "done", gen_ids: ["old1"] }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(ktAttempts("old", "old1")).toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(2);
+});

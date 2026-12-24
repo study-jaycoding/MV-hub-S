@@ -4,20 +4,22 @@
 //  새 대상의 화면에 옛 대상의 자료를 넣는 곳들. 응답 순서를 시험이 바꿔서 본다(앞의 것을 쥐고 있다가 나중에 끝낸다).
 //  같은 규칙의 다른 자리: 관리자 창(tests/adminWindowTabs — 프로젝트 설정 창·'숨긴 계정 보기') · 히스토리 열기(tests/reentryGuards) ·
 //  Assets 타일의 복사용 그림(tests/sourceLocationFeedback).
-import { act, useState } from "react";
+import { act, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AssetComment, AssetNode } from "../src/types";
+import type { AssetComment, AssetMeta, AssetNode } from "../src/types";
 
 const mocks = vi.hoisted(() => ({
-  assetComments: vi.fn(), markCommentsRead: vi.fn(), assetProjects: vi.fn(), assetTree: vi.fn(), assetMeta: vi.fn(), assetMounts: vi.fn(),
+  assetComments: vi.fn(), markCommentsRead: vi.fn(), assetProjects: vi.fn(), assetTree: vi.fn(), assetMeta: vi.fn(), setAssetColorsBatch: vi.fn(), assetMounts: vi.fn(),
   addAssetMount: vi.fn(), delAssetMount: vi.fn(), addAssetComment: vi.fn(), projects: vi.fn(),
   relinkBrokenSources: vi.fn(), pruneBrokenSources: vi.fn(),
 }));
 vi.mock("../src/api", () => ({ api: mocks }));
 
+import { getAssetVersion } from "../src/lib/assetVersions";
 import { MountManager } from "../src/components/assets/MountManager";
+import { useAssetMetaActions } from "../src/components/assets/useAssetMetaActions";
 import { useAssetCommentActions } from "../src/components/assets/useAssetCommentActions";
 import { useAssetProjectData } from "../src/components/assets/useAssetProjectData";
 
@@ -473,4 +475,95 @@ it("폴더 등록 창 — 등록·해제 뒤에도 지금 팀의 목록만 보�
   expect(mocks.assetMounts).toHaveBeenLastCalledWith("team-c");
   expect([onChanged.mock.calls.length, onChangedNow.mock.calls.length]).toEqual([2, 1]);
   expect(names()).toEqual([]); // team-c 의 목록(비어 있다)
+});
+
+it.each(["늦은 성공", "늦은 실패", "새 요청 실패"])("같은 프로젝트의 트리·메타는 최신 성공을 보존한다 (%s)", async mode => {
+  const trees = held<ReturnType<typeof treeOf>>(), metas = held<object>();
+  mocks.assetProjects.mockResolvedValue(projectList(["same"]));
+  mocks.assetTree.mockImplementation(trees.next);
+  mocks.assetMeta.mockImplementation(metas.next);
+  const { show, data } = mountProjectData();
+  show("w");
+  await settle();
+  act(() => { void data().refreshProjectData(); });
+  const finish = async (i: number, version?: string) => {
+    if (version) {
+      const tree = treeOf("shot");
+      tree.children[0].version = version;
+      trees.waiting[i].resolve(tree);
+      metas.waiting[i].resolve({ shot: { color: version } });
+    } else {
+      trees.waiting[i].reject(new Error("offline"));
+      metas.waiting[i].reject(new Error("offline"));
+    }
+    await settle();
+  };
+  await finish(1, mode === "새 요청 실패" ? undefined : "new");
+  await finish(0, mode === "늦은 실패" ? undefined : "old");
+  const expected = mode === "새 요청 실패" ? "old" : "new";
+  expect(data().error).toBeNull();
+  expect(data().tree[0].version).toBe(expected);
+  expect(data().meta.shot.color).toBe(expected);
+  expect(getAssetVersion("same", "shot")).toBe(expected);
+  expect(JSON.parse(localStorage.getItem("ch.assets.treecache.same")!)[0].version).toBe(expected);
+  expect(JSON.parse(localStorage.getItem("ch.assets.metacache.same")!).shot.color).toBe(expected);
+  act(() => { void data().refreshProjectData(); });
+  expect([data().tree[0].version, data().meta.shot.color]).toEqual([expected, expected]);
+});
+
+it("직접 고친 메타를 앞 조회가 되돌리지 않는다", async () => {
+  mocks.assetProjects.mockResolvedValue(projectList(["edit"]));
+  mocks.assetTree.mockResolvedValue(treeOf("shot"));
+  const { show, data } = mountProjectData();
+  show("w");
+  await settle();
+  const metas = held<object>();
+  mocks.assetMeta.mockImplementation(metas.next);
+  act(() => { void data().reloadMeta(); });
+  act(() => data().setMeta({ shot: { color: "new" } as AssetMeta }));
+  metas.waiting[0].resolve({ shot: { color: "old" } });
+  await settle();
+  expect(data().meta.shot.color).toBe("new");
+  expect(localStorage.getItem("ch.assets.metacache.edit")).not.toContain("old");
+  act(() => { void data().reloadMeta(); });
+  expect(data().meta.shot.color).toBe("new");
+});
+
+it("저장 도중 시작한 메타 조회도 방금 저장한 색을 되돌리지 않는다", async () => {
+  mocks.assetProjects.mockResolvedValue(projectList(["paint"]));
+  mocks.assetTree.mockResolvedValue(treeOf("shot"));
+  const saves = held<object>(), reads = held<object>();
+  mocks.setAssetColorsBatch.mockImplementation(saves.next);
+  let data!: ReturnType<typeof useAssetProjectData>;
+  let actions!: ReturnType<typeof useAssetMetaActions>;
+  function Host() {
+    data = useAssetProjectData({});
+    const metaRef = useRef(data.meta);
+    metaRef.current = data.meta;
+    actions = useAssetMetaActions({ ...data, filesRef: { current: data.tree }, metaRef,
+      selected: new Set(), activeTags: new Set(), setActiveTags: vi.fn() });
+    return null;
+  }
+  act(() => root.render(<Host />));
+  await settle();
+  mocks.assetMeta.mockImplementation(reads.next);
+  act(() => actions.colorAssets(["shot"], "blue"));
+  await settle();
+  act(() => { void data.reloadMeta(); });
+  expect(reads.waiting).toHaveLength(0);
+  saves.waiting[0].resolve({});
+  await settle();
+  expect(data.meta.shot.color).toBe("blue");
+  expect(JSON.parse(localStorage.getItem("ch.assets.metacache.paint")!).shot.color).toBe("blue");
+  reads.waiting[0].resolve({ shot: { color: "blue", tags: ["team"] } });
+  await settle();
+  expect(data.meta.shot.tags).toEqual(["team"]);
+  act(() => actions.colorAssets(["shot"], "red"));
+  await settle();
+  saves.waiting[1].reject(new Error("failed"));
+  await settle();
+  reads.waiting[1].resolve({ shot: { color: "blue" } });
+  await settle();
+  expect(data.meta.shot.color).toBe("blue");
+  expect(actions.restoreEpoch).toBe(1);
 });

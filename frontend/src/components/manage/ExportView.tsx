@@ -7,7 +7,8 @@ import type { PreviewTarget } from "../../types";
 import { EditFinalDialog } from "./EditFinalDialog";
 import resolveIcon from "../../assets/davinci-resolve.png";
 import { FolderTreeView } from "../common/FolderTreeView";
-import { buildFolderCountTree, normalizeFolderPath, type FolderCountTreeNode } from "../../lib/folderTreeModel";
+import type { ProjectFolderNode } from "../../types";
+import { buildFolderCountTree, normalizeFolderPath } from "../../lib/folderTreeModel";
 import { visibleProjectFolderRoots } from "../../lib/projectFolderTree";
 import { useResolveUsageKeys } from "../../lib/resolveUsage";
 import { getLang, useT } from "../../lib/i18n";
@@ -139,7 +140,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
   const openRequest = useRef(0);
   const [folder, setFolder] = useState("");
-  const [disk, setDisk] = useState<FolderCountTreeNode[]>([]);
+  const [disk, setDisk] = useState<ProjectFolderNode | null>(null);
   const [expanded, setExpanded] = useState(new Set<string>());
   const [sort, setSort] = useState({ column: 1, direction: 1, explicit: false });
   const [editing, setEditing] = useState(false);
@@ -162,8 +163,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   // 취소를 보낸 실행(run) — '멈추는 중'은 **그 실행이 도는 동안만**이다. 참/거짓으로 두면 한 번 취소한 뒤로 풀리지 않아, 다음 저장의 취소
   //  단추가 처음부터 '멈추는 중…'으로 잠겨 있었다(조작 규칙 50, Codex 코드 리뷰).
   const [cancelRun, setCancelRun] = useState<number | null>(null);
-  const progressRunningRef = useRef(false);
-  const [pollTick, setPollTick] = useState(0); // 조회 결과가 '돌고 있음'이면 폴링을 이어간다
+  const requestProgress = useRef<() => void>(() => {});
   // 확인 창 — 단추 다섯 개 모두 '~하시겠습니까? 예/아니오'를 거친다(Jay 2026-09-21). many = 미러에서 정리가 남는 것보다 많다는 서버의 재확인 요청.
   const [ask, setAsk] = useState<null | { action: "compare" | "update" | "mirror" | "save"; many?: boolean }>(null);
   // 확인 창(화면을 덮는다)이 떠 있는 동안 초점은 그 안에 — Tab 이 뒤의 저장 단추로 나가 Enter 가 그것을 누르지 않게(lib/keyGate '모달의 초점').
@@ -245,8 +245,8 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
   useEffect(() => {
     let active = true;
     if (pid) api.projectFolder(pid).then(state => {
-      if (active) setDisk(state.tree && !state.error ? visibleProjectFolderRoots(state.tree) : []);
-    }).catch(() => { if (active) setDisk([]); });
+      if (active) setDisk(state.error ? null : state.tree);
+    }).catch(() => { if (active) setDisk(null); });
     return () => { active = false; };
   }, [pid, reloadSignal]);
 
@@ -255,7 +255,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
     setPreview(null);
     setFolder("");
     setSort({ column: 1, direction: 1, explicit: false });
-    setDisk([]);
+    setDisk(null);
     setExpanded(new Set());
     setEditing(false);
     setSaveKind("edit");
@@ -289,7 +289,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
     folderCounts[path] = (folderCounts[path] ?? 0) + 1;
     return !folder || path === folder || path.startsWith(folder + "/");
   });
-  const tree = buildFolderCountTree(disk, folderCounts);
+  const tree = buildFolderCountTree(disk ? visibleProjectFolderRoots(disk) : [], folderCounts);
   const selectFolder = (path: string) => {
     if (busy || folder === path) return;
     setAsk(null);
@@ -431,43 +431,52 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
     }
   };
 
-  // 저장이 도는 동안에만 물어본다. 구서버·권한 없음이면 조용히 접는다(진행률은 부가 정보다).
+  // 한 프로젝트에서 한 번에 하나만 조회한다. 저장 시작·종료나 창 복귀가 겹치면 직후 한 번 더 본다.
   useEffect(() => {
     if (!pid) {
       setProgress(null);
       return;
     }
-    let alive = true;
-    const tick = () => {
-      manageApi
-        .saveFinalsProgress(pid)
-        .then((r) => {
-          if (!alive) return;
-          setProgress(r.progress);
-          const running = !!r.progress && r.progress.running;
-          if (running !== progressRunningRef.current) {
-            const finished = progressRunningRef.current && !running;
-            progressRunningRef.current = running;
-            setPollTick((n) => n + 1); // 폴링을 켜고 끈다
-            // 이 화면이 시작하지 않은 저장(떠났다 돌아온 화면·다른 창)이 끝났다 — 대상·이력을 다시 읽는다. 이 화면이 시작한 것은 onSave 가 읽는다.
-            if (finished && !busyRef.current) loadStatus(pid);
-          }
-        })
-        .catch(() => {
-          if (!alive) return;
-          setProgress(null); // 구서버·권한 없음 — 진행률은 부가 정보라 조용히 접는다
-          progressRunningRef.current = false;
-        });
+    let alive = true, pending = false, again = false, running = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      window.clearTimeout(timer);
+      if (!alive || document.hidden) return;
+      if (pending) {
+        again = true;
+        return;
+      }
+      pending = true;
+      again = false;
+      try {
+        const { progress } = await manageApi.saveFinalsProgress(pid);
+        if (!alive) return;
+        setProgress(progress);
+        // 다른 창에서 시작한 저장이 끝났다. 이 화면이 시작한 것은 onSave가 읽는다.
+        if (running && !progress?.running && !busyRef.current) loadStatus(pid);
+        running = !!progress?.running;
+      } catch {
+        if (!alive) return;
+        setProgress(null); // 구서버·권한 없음 — 진행률은 부가 정보라 조용히 접는다
+        running = false;
+      } finally {
+        pending = false;
+        if (alive && !document.hidden) {
+          if (again) void tick();
+          else if (busyRef.current || running) timer = window.setTimeout(tick, 1000);
+        }
+      }
     };
-    tick();
-    // 저장 중이 아니어도 프로젝트를 고르면 한 번은 본다 — 창을 닫았다 열어도 '지난 저장' 결과가 보이고,
-    // 다른 창에서 도는 저장도 잡힌다. 계속 묻는 것은 실제로 도는 동안만.
-    const timer = busy || progressRunningRef.current ? window.setInterval(tick, 1000) : 0;
+    requestProgress.current = tick;
+    document.addEventListener("visibilitychange", tick);
     return () => {
       alive = false;
-      if (timer) window.clearInterval(timer);
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", tick);
     };
-  }, [busy, pid, pollTick]);
+  }, [pid]);
+
+  useEffect(() => { requestProgress.current(); }, [pid, busy]);
 
   const onCancel = async () => {
     if (!progress || !progress.running || cancelling) return;
@@ -916,7 +925,7 @@ export function ExportView({ reloadSignal = 0, teamSignal = 0, workspaceId = "",
           <div className="export-history">
             <div className="export-history-head">{tr("프로젝트 폴더")}</div>
             <div className="export-tree">
-              <FolderTreeView nodes={[{ name: tr("전체"), path: "", count: allTargets.length }, ...tree]}
+              <FolderTreeView nodes={[{ name: tr("전체"), path: "", count: allTargets.length, incomplete: disk?.incomplete, fileCount: null }, ...tree]}
                 selectedPath={folder} onSelect={selectFolder} expanded={expanded} onToggle={path => {
                   const next = new Set(expanded);
                   if (next.has(path)) next.delete(path);

@@ -1226,9 +1226,9 @@ def project_folder_links(request: Request):
 
 
 @router.get("/project-folders/{pid}")
-def get_project_folder(pid: str, request: Request):
+def get_project_folder(pid: str, request: Request, tree: bool = True):
     _require_project_read(request, pid)
-    return project_folders.project_folder_state(pid)
+    return project_folders.project_folder_state(pid, tree=tree)
 
 
 @router.put("/project-folders/{pid}")

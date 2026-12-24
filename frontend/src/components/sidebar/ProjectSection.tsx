@@ -102,6 +102,7 @@ function SidebarFolderTree({
   onRowKeyDown?: (path: string, e: KeyboardEvent) => void;
   onContextMenu?: (path: string, name: string, depth: number, e: ReactMouseEvent) => void;
 }) {
+  const tr = useT();
   // 트리 파생(정규화→가상폴더 합성→카운트 누적)은 입력이 바뀔 때만 계산한다.
   // (훅 규칙상 아래 early return 들보다 먼저 호출)
   const roots = useMemo(() => {
@@ -128,6 +129,7 @@ function SidebarFolderTree({
   if (!state?.root_path) return viewedFallback;
   if (loading && !state.tree) return <>{viewedFallback}<div className="side-folder-note">폴더 로딩</div></>;
   if (state.error) return <>{viewedFallback}<div className="side-folder-note error">{state.error}</div></>;
+  if (state.incomplete && !roots.length) return <>{viewedFallback}<div className="side-folder-note">{tr("폴더 파일 수 확인하지 못함")}</div></>;
   if (!state.tree || !roots.length) return viewedFallback;
   // 폴더가 15개를 넘을 때만 스크롤(max-height) 적용 — 적을 땐 스크롤바가 깜빡이지 않게.
   const scroll = hasMoreThanFolderNodes(roots, 15);
@@ -152,6 +154,7 @@ function SidebarFolderTree({
         className="sidebar-folder-tree"
       />
       {viewedFallback}
+      {state.incomplete && <div className="side-folder-note">{tr("폴더 파일 수 확인하지 못함")}</div>}
       {state.truncated && <div className="side-folder-note">일부만 표시</div>}
     </div>
   );

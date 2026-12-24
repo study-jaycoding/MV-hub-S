@@ -75,6 +75,65 @@ class ProjectFolderCacheTests(unittest.TestCase):
         self.assertEqual([node["name"] for node in tree["children"]], ["shot01", "shot02"])
         self.assertEqual([node["count"] for node in tree["children"]], [1, 1])
 
+    def test_unreadable_is_not_an_empty_folder(self):
+        (self.root / "Render" / "empty").mkdir()
+        scan = os.scandir
+
+        def inaccessible(path):
+            if Path(path).name == "shot01":
+                raise PermissionError()
+            return scan(path)
+
+        with patch.object(os, "scandir", inaccessible):
+            state = self._state()
+        empty, denied = state["tree"]["children"]
+        self.assertEqual((empty["count"], denied["count"]), (0, 0))
+        self.assertFalse(empty.get("incomplete"))
+        self.assertTrue(denied.get("incomplete"))
+        self.assertTrue(state["tree"]["incomplete"] and state["incomplete"])
+        self.assertFalse(self._state(fresh=True).get("incomplete"))
+
+    def test_interrupted_read_keeps_verified_files(self):
+        from contextlib import contextmanager
+        scan = os.scandir
+
+        @contextmanager
+        def interrupted(path):
+            with scan(path) as entries:
+                def partial():
+                    yield next(entries)
+                    raise OSError("disconnected")
+                yield partial() if Path(path).name == "shot01" else entries
+
+        with patch.object(os, "scandir", interrupted):
+            tree = self._state()["tree"]
+        self.assertTrue(tree["incomplete"])
+        self.assertEqual(tree["count"], 1)
+        self.assertTrue(tree["children"][0]["incomplete"])
+
+    def test_sibling_reads_overlap_and_keep_order(self):
+        import threading
+        render = self.root / "Render"
+        (render / "shot02").mkdir()
+        both = threading.Barrier(2, timeout=2)
+        scan = os.scandir
+
+        def simultaneous(path):
+            if Path(path).name.startswith("shot"):
+                both.wait()
+            return scan(path)
+
+        with patch.object(os, "scandir", simultaneous):
+            tree, count = project_folders.folder_tree_node(render, render, {"nodes": 0})
+        self.assertEqual([node["name"] for node in tree["children"]], ["shot01", "shot02"])
+        self.assertEqual(count, 1)
+
+    def test_scan_does_not_prefetch_below_last_node(self):
+        render = self.root / "Render"
+        with patch.object(os, "scandir", wraps=os.scandir) as scan:
+            project_folders.folder_tree_node(render, render, {"nodes": 0}, max_nodes=1)
+        scan.assert_called_once_with(render)
+
     def test_tree_scan_stops_before_exceeding_node_budget(self):
         render = self.root / "Render"
         (render / "shot02").mkdir()
@@ -162,6 +221,16 @@ class ProjectFolderSelectionRouteTests(unittest.TestCase):
             os.environ["CONTENT_HUB_DB"] = self.old_db
         db.flush_pool()
         self.tmp.cleanup()
+
+    def test_link_only_skips_scan_and_default_keeps_tree(self):
+        url = f"/api/manage/project-folders/{self.project['id']}"
+        with patch.object(project_folders, "_scan_project_folder", return_value={}) as scan:
+            response = self.client.get(url + "?tree=0")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["root_path"], str(self.root))
+            self.assertIsNone(response.json()["tree"])
+            scan.assert_not_called()
+        self.assertEqual(self.client.get(url).json()["tree"]["name"], "Render")
 
     def test_selection_update_returns_link_without_rescanning_tree(self):
         with patch.object(project_folders, "_scan_project_folder") as scan:

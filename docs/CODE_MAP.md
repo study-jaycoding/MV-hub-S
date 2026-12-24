@@ -688,7 +688,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `asset_registry_helper.py`(약 230줄) | 에셋 대장 **도우미 PC 훑기**(로컬 허브) — 관리자 상속, 서버 자리(lease)로 프로젝트 전체를 감싸고 결과를 서버로 올림. 시작 때 토큰·주소 고정(정한 시간 훑기는 claim 문맥 `ctx` 그대로)·공유 주소(UNC) 대조 | `routers/registry_helper`·`main`(종료) |
 | `asset_registry_scan.py`(약 410줄) | 에셋 대장 훑기 **자식 프로세스 전용** — NAS 목록·지문만(DB 안 씀), 폴더 초당 20·지문 1 MiB 속도 상한, 파일 단위 미판정, 부모가 사라지면 스스로 멈춤. 결과물 모드(render 포함·앞 64KiB·PNG 청크 걷기) | `services/asset_registry`(`python -m`, §2.6) |
 | `nas_results.py`(약 140줄) | NAS 결과 파일 ↔ 생성물 판정 — 단서별 후보 집합의 교집합(강 단서 장부 없음이면 보류), 전체 장부로 유일성. 화면·API 없음(토대) | 서버 분석 코드(아직 없음) |
-| `project_folders.py` | 프로젝트 Render 루트 상태·폴더 트리 TTL 캐시·탐색기 열기(`reveal_in_explorer`는 어셋과 완료본 공용) · 같은 렌더 폴더를 쓰는 다른 프로젝트(`projects_sharing_root` — Z:·UNC 를 맞춰 견주고, 드라이브 대응을 모르면 같을 수 있다고 봐 미러 정리를 막는다) | `manage`·`asset_tree`·`assets` |
+| `project_folders.py` | 프로젝트 Render 루트 상태·폴더 트리 TTL 캐시(`scan_ahead.py`로 하위 목록 미리 읽기, 읽기 실패는 `incomplete`)·탐색기 열기(`reveal_in_explorer`는 어셋과 완료본 공용) · 같은 렌더 폴더를 쓰는 다른 프로젝트(`projects_sharing_root` — Z:·UNC 를 맞춰 견주고, 드라이브 대응을 모르면 같을 수 있다고 봐 미러 정리를 막는다) | `manage`·`asset_tree`·`assets` |
 
 **ComfyUI**
 

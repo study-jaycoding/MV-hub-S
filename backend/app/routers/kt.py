@@ -393,7 +393,7 @@ def _assign_result(request, destination, workspace, marker, gid):
     with _assignment_lock:
         now = monotonic()
         due, delay = _retries.get(gid, (0, 0))
-        if gid in _assigning or now < due:
+        if _assigning or now < due:  # 다른 결과를 담는 중이어도 줄을 세우지 않는다.
             return "pending", False
         _assigning.add(gid)
     state = None
@@ -464,7 +464,7 @@ def _try_assignment(request, destination, workspace, marker, gid):
             return (reason if changed else kt_assignment_state(conn, marker) or "done"), False
 
 
-def _look(request, account, attempt, *, resume=False):
+def _look(request, account, attempt, *, resume=False, defer=False):
     with kt_result.operation():
         states = {}  # 생성물마다의 담기 상태
 
@@ -482,7 +482,7 @@ def _look(request, account, attempt, *, resume=False):
             if "destination" not in link and wanted:
                 states.update(dict.fromkeys(ids, "invalid"))
             for marker, gid, state in assignments:
-                if state == "pending" and destination:
+                if state == "pending" and destination and not defer:
                     state, moved = _assign_result(request, destination, link["workspace"], marker, gid)
                     changed |= moved
                 states[gid] = state
@@ -503,7 +503,7 @@ def _assignment_status(item, states):
 
 
 @router.get("/kt-attempts")
-def resume(request: Request):
+def resume(request: Request, defer: bool = False):
     with kt_result.operation():
         account, _ = _account(request)
         _, uid = kt_result._owner(request)
@@ -522,12 +522,13 @@ def resume(request: Request):
             item = {"id": file.stem, "existing": True, **kt_submit._public(record)}
             files = record["files"] if record["state"] == "done" else []
             keys = [kt_result.key_for(account, record["job_id"], entry["id"]) for entry in files]
-            if keys and all(key in registered and (not registered[key][0] or registered[key][1] != "pending") for key in keys):
+            # 새 화면은 목록을 먼저 받고 대기 중인 담기는 단건 조회로 잇는다. 옛 화면은 기존 동작 유지.
+            if keys and all(key in registered and (defer or not registered[key][0] or registered[key][1] != "pending") for key in keys):
                 item["gen_ids"] = [registered[key][0] for key in keys if registered[key][0]]
                 _assignment_status(item, {registered[key][0]: registered[key][1] for key in keys if registered[key][0]})
             elif not offline or record["state"] == "done":
                 try:
-                    item = _look(request, account, file.stem, resume=True)
+                    item = _look(request, account, file.stem, resume=True, defer=defer)
                 except kt_catalog.Offline:
                     offline = True
                 except HTTPException as exc:

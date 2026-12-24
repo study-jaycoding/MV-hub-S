@@ -1,7 +1,7 @@
 // KT 입력 요청 — 카드에 보이는 파일을 화면이 읽어 값과 함께 허브에 넘긴다. 허브는 이 PC 의 KT 창에 채우기만 하고 생성은 누르지 않는다.
 //  생성 큐 등록(submitKt)은 다른 경로다. 답을 못 받으면 접수를 모르는 것으로 본다(다시 보내지 않는다).
 import type { WorkspaceContext } from "../types";
-import { saveKtResult, isKtResult } from "./ktResult";
+import { prepareKtResult, isKtResult } from "./ktResult";
 import { getAccountNamespace, subscribeAccountContext } from "./accountScope";
 import { fetchBlob } from "./download";
 import { authFormHeaders, HttpError, throwHttpError, withRequestTimeout } from "./http";
@@ -81,7 +81,7 @@ async function ktForm(inputs: KtInputs, shown?: Blob[]) {
     if (account !== getAccountNamespace()) throw new Error("계정이 바뀌어 멈춤");
     let blob = shown?.[i], path = ref.file_path;
     if (isKtResult(path)) {
-      path = await saveKtResult(path);
+      path = await prepareKtResult(path);
       const original = await readKtMedia({ ...ref, file_path: path });
       if (blob && !await sameFile(blob, original)) throw new Error("확인한 파일이 바뀜");
       blob = original;
@@ -188,21 +188,46 @@ function rememberKtAttempt(link: AttemptLink, attempt: KtAttempt) {
   results.set(key, [...before.filter(item => item.id !== attempt.id), attempt]);
   resultListeners.forEach(fn => fn());
 }
+let context = 0;
+let assigning = false;
 subscribeAccountContext(() => {
+  context++;
+  assigning = false;
   results.clear();
   checks.clear();
   resultListeners.forEach(fn => fn());
 });
+// 복원 목록을 먼저 전부 알리고 담기는 기존 단건 조회(서버의 계정·DB 재검사)로 한 건씩 잇는다.
+const needsAssignment = (item: KtAttempt) => Object.values(item.assignments ?? {}).includes("pending");
+async function followAssignments() {
+  if (assigning) return;
+  const start = context;
+  assigning = true;
+  try {
+    for (const [key, items] of results) {
+      const [scene, card] = JSON.parse(key) as [string, string];
+      for (const item of items) {
+        if (start !== context || document.hidden) return;
+        if (item.id && needsAssignment(item)) await refreshKtAttempt(scene, card, item.id);
+      }
+    }
+  } finally {
+    if (start === context) assigning = false;
+  }
+}
+
 export async function resumeKtAttempts() {
   if (!hubHasFeature(KT_RESULT_FEATURE)) return;
   const account = getAccountNamespace();
-  const response = await fetch(ATTEMPT_URL.slice(0, -1), {
+  const start = context;
+  const response = await fetch(ATTEMPT_URL.slice(0, -1) + "?defer=1", {
     headers: { ...authFormHeaders(), [EXPECT_ACCOUNT_HEADER]: account },
   }).catch(() => null);
   if (!response?.ok) return;
   const attempts: Array<AttemptLink & KtAttempt> = await response.json().catch(() => null);
-  if (account !== getAccountNamespace() || !Array.isArray(attempts)) return;
+  if (start !== context || account !== getAccountNamespace() || !Array.isArray(attempts)) return;
   for (const attempt of attempts) rememberKtAttempt(attempt, { ...attempt, restored: true });
+  void followAssignments();
   return !response.headers?.get("X-KT-Retry");
 }
 
@@ -221,9 +246,10 @@ export function watchKtAttempts() {
   const follow = setInterval(() => {
     if (document.hidden || !hubHasFeature(KT_RESULT_FEATURE)) return;
     check(); // 첫 조회가 아직 성공하지 못했을 때만 다시 묻는다
+    void followAssignments();
     for (const [key, items] of results) {
       const [scene, card] = JSON.parse(key) as [string, string];
-      for (const item of items) if (item.id && (item.state === "accepted" || Object.values(item.assignments ?? {}).includes("pending"))) void refreshKtAttempt(scene, card, item.id);
+      for (const item of items) if (item.id && item.state === "accepted") void refreshKtAttempt(scene, card, item.id);
     }
   }, 10_000);
   return () => {
@@ -235,13 +261,18 @@ export function watchKtAttempts() {
 
 export async function refreshKtAttempt(scene_id: string, card_id: string, id: string) {
   const account = getAccountNamespace();
+  const start = context;
   let pending = checks.get(id);
   if (!pending) {
     pending = checkKt(id).finally(() => { if (checks.get(id) === pending) checks.delete(id); });
     checks.set(id, pending);
   }
   const attempt = await pending;
-  if (attempt && attempt.state !== "accepted" && account === getAccountNamespace())
-    rememberKtAttempt({ scene_id, card_id }, attempt);
+  if (start !== context || account !== getAccountNamespace()) return null;
+  if (attempt && attempt.state !== "accepted") {
+    const previous = ktAttempts(scene_id, card_id)?.find(item => item.id === id);
+    rememberKtAttempt({ scene_id, card_id }, previous?.restored && previous.state === "done"
+      ? { ...attempt, restored: true } : attempt);
+  }
   return attempt;
 }

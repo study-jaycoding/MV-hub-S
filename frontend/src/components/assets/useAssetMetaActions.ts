@@ -11,6 +11,7 @@ interface Params {
   metaRef: MutableRefObject<Record<string, AssetMeta>>;
   selected: Set<number>;
   activeTags: Set<string>;
+  onMetaSave?: (project: string, state: "saving" | "saved" | "failed") => void;
   setMeta: Dispatch<SetStateAction<Record<string, AssetMeta>>>;
   setActiveTags: Dispatch<SetStateAction<Set<string>>>;
   reloadMeta: (targetProject?: string) => Promise<boolean>; // 서버 상태 재조회(가드·캐시 있는 경로) — 돌려주는 값 = 받았는가
@@ -28,6 +29,7 @@ export function useAssetMetaActions({
   selected,
   activeTags,
   setMeta,
+  onMetaSave,
   setActiveTags,
   reloadMeta,
   ready = true,
@@ -72,6 +74,7 @@ export function useAssetMetaActions({
       let owed = false;
       const settle = async (failed: boolean) => {
         if (failed) owed = true;
+        onMetaSave?.(targetProject, owed ? "failed" : "saved");
         if (!owed) return;
         const revisionBeforeReload = mutationRevisionRef.current.get(targetProject) || 0;
         const restored = await reloadMeta(targetProject);
@@ -97,6 +100,7 @@ export function useAssetMetaActions({
       queue = createMutationQueue(() => settle(true), () => settle(false));
       mutationQueuesRef.current.set(targetProject, queue);
     }
+    onMetaSave?.(project, "saving");
     void queue.enqueue(operation);
   };
 

@@ -81,6 +81,22 @@ export async function saveKtResult(path: string): Promise<string> {
 }
 
 
+// KT 입력 전 대기만 제한한다. 서버 기본 상한 1 GiB(media_cache._MAX_BYTES)를 2 MiB/s로
+// 받으면 약 512초(가정). 검증·디스크 쓰기까지 10분을 둔다. 원 요청은 saving에 남겨 재시도도 합친다.
+export async function prepareKtResult(path: string): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      saveKtResult(path),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("KT 결과 저장 대기 시간 초과 · 저장 상태를 확인해 주세요")), 600_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 subscribeAccountContext(resetKtResults);
 
 async function saveRequest(path: string): Promise<{ file_path: string }> {

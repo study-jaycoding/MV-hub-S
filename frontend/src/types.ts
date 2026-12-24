@@ -244,6 +244,7 @@ export interface ProjectFolderNode {
   name: string;
   path: string; // Render 폴더 기준 상대 경로. 루트 Render 는 빈 문자열.
   count: number; // 하위 전체 파일 수
+  incomplete?: boolean; // 읽지 못한 항목이 있으면 count는 확인한 만큼만
   children: ProjectFolderNode[];
 }
 
@@ -257,6 +258,7 @@ export interface ProjectFolderLink {
 export interface ProjectFolderState extends ProjectFolderLink {
   render_path: string;
   tree: ProjectFolderNode | null;
+  incomplete?: boolean;
   error: string | null;
   truncated: boolean;
 }

@@ -130,6 +130,7 @@
 | `backend/app/services/resolve_selection_worker.py` | `_exit_when_stdin_closes` | Thread | `watch (name=parent-stdin-watch)` |
 | `backend/app/services/resolve_usage_team.py` | `UsagePublisher.tick` | Thread | `self._drain (name=resolve-usage-send)` |
 | `backend/app/services/result_probe.py` | `PeriodicResultProbe.start` | create_task | `self._run() (name=result-probe)` |
+| `backend/app/services/scan_ahead.py` | `ScanAhead.read` | Thread | `self._work (name=scan-ahead)` |
 | `backend/app/services/share_state_reconciler.py` | `PeriodicShareStateReconciler.start` | create_task | `self._run() (name=share-state-reconciler)` |
 | `backend/app/services/slack_notify.py` | `SlackNotifier.start` | create_task | `self._run() (name=slack-notifier)` |
 | `backend/app/services/syncer.py` | `PeriodicSync.start` | create_task | `self._run() (name=periodic-sync)` |

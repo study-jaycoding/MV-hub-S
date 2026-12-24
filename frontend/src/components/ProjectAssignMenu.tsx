@@ -6,6 +6,7 @@
 // 마지막으로 연 프로젝트·펼침 상태는 localStorage 에 기억한다.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { useT } from "../lib/i18n";
 import { buildFolderCountTree, type FolderCountTreeNode } from "../lib/folderTreeModel";
 import { visibleProjectFolderRoots } from "../lib/projectFolderTree";
 import { loadJSON, mergeOwnSetChanges, saveJSON } from "../lib/storage";
@@ -34,6 +35,7 @@ export function ProjectAssignMenu({
   projects: Project[];
   onAssign: (projectId: string | null, folderPath?: string | null) => void; // null = 미분류로 빼기
 }) {
+  const tr = useT();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -195,7 +197,8 @@ export function ProjectAssignMenu({
                   <div className="pam-folders">
                     {!st && <div className="side-folder-note">폴더 로딩</div>}
                     {st?.error && <div className="side-folder-note error">{st.error}</div>}
-                    {st && !st.error && !roots.length && (
+                    {st?.incomplete && <div className="side-folder-note">{tr("폴더 파일 수 확인하지 못함")}</div>}
+                    {st && !st.error && !st.incomplete && !roots.length && (
                       <div className="side-folder-note">폴더 없음</div>
                     )}
                     {roots.length > 0 && (

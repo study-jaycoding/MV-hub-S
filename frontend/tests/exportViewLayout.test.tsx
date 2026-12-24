@@ -1365,3 +1365,48 @@ it("관리 탭은 모서리를 겹치고 전환을 끄며 비교 칸은 같은 �
   expect(host.querySelector(".acts button[aria-label='허브에서 보기'] path")?.getAttribute("d"))
     .toBe("M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z");
 });
+
+it("진행률 조회를 겹치지 않고 숨은 동안 쉬었다가 즉시 다시 읽는다", async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const visibility = (value: boolean) => act(() => {
+    hidden.mockReturnValue(value);
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  try {
+    status = { render_path: "R:/render", error: null, shared_supported: true, targets: [], history: [] };
+    const run = { run: 1, kind: "final", done: 2, total: 10, running: true };
+    let finish!: (value: unknown) => void;
+    saveFinalsProgress.mockResolvedValueOnce({ progress: run })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({ progress: { ...run, done: 8 } });
+    await mount();
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(saveFinalsProgress).toHaveBeenCalledTimes(2);
+    visibility(true);
+    await act(async () => finish({ progress: run }));
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(saveFinalsProgress).toHaveBeenCalledTimes(2);
+    visibility(false);
+    await act(async () => {});
+    expect(saveFinalsProgress).toHaveBeenCalledTimes(3);
+    expect(host.querySelector(".export-progress")?.textContent).toContain("8 / 10");
+  } finally { hidden.mockRestore(); vi.useRealTimers(); }
+});
+
+it("완료 폴더에서 읽지 못한 디스크 파일 수와 생성물 수를 구분한다", async () => {
+  status = { render_path: "R:/render", error: null, shared_supported: true, targets: [target("cut", false, null)], history: [] };
+  const folder = vi.spyOn(api, "projectFolder").mockResolvedValueOnce({
+    tree: { name: "Render", path: "", count: 0, incomplete: true, children: [
+      { name: "ep001", path: "ep001", count: 0, incomplete: true, children: [] },
+    ] },
+  } as Awaited<ReturnType<typeof api.projectFolder>>);
+  try {
+    await mount();
+    const row = host.querySelector<HTMLButtonElement>('.export-tree button[title^="ep001"]')!;
+    expect(row.querySelector(".folder-tree-incomplete")?.textContent).toBe("확인하지 못함");
+    expect(row.title).toContain("확인하지 못함");
+    expect(row.title).not.toContain("폴더 파일 0개");
+    expect(row.querySelector(".folder-tree-count")?.textContent).toBe("1");
+  } finally { folder.mockRestore(); }
+});

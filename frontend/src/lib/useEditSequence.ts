@@ -338,7 +338,7 @@ export function useEditProjects({
       ]);
       if (!alive) return;
       const disk = folder?.tree && !folder.error ? visibleProjectFolderRoots(folder.tree) : [];
-      const diskOk = linksKnown && (folder === undefined || (!!folder && !folder.error && !folder.truncated));
+      const diskOk = linksKnown && (folder === undefined || (!!folder && !folder.error && !folder.incomplete && !folder.truncated));
       setTree((prev) => {
         // 그사이 '숫자만 다시 받기'가 더 새 숫자를 적어 뒀으면 그것을 쓴다 — 이 조회의 숫자가 늦게 왔든 실패했든(실패 판정도
         //  그 숫자를 보고 한다: 안 보면 방금 받은 폴더까지 지운다, Codex 코드 리뷰).
@@ -347,6 +347,7 @@ export function useEditProjects({
         if (!disk.length && !counts) return { ctx: treeCtx, ...EMPTY_DATA, state: "error", note: t("폴더 정보를 불러오지 못했습니다.") };
         const note =
           !linksKnown || folder === null || folder?.error ? t("폴더 정보를 불러오지 못했습니다 — 공유 기록에 있는 폴더만 보입니다.")
+            : folder?.incomplete ? t("폴더 파일 수 확인하지 못함")
             : folder?.truncated ? t("폴더가 많아 일부만 읽었습니다.")
               : !counts ? t("공유 기록의 폴더를 확인하지 못했습니다 — 이 PC 에서 보이는 폴더만 보입니다.") : null;
         return {

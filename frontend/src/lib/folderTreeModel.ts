@@ -7,6 +7,7 @@ export interface FolderCountTreeNode {
   count?: number | null;
   /** 디스크에 실제로 있는 파일 수. 생성물 수로 덮어쓰기 전의 원래 값을 보존한 것. */
   fileCount?: number | null;
+  incomplete?: boolean;
   newCount?: number | null;
   /** undefined=기존 총계 표시, null=팀 상태 상세 미지원/불일치. */
   reviewCounts?: FolderReviewCounts | null;
@@ -87,6 +88,8 @@ function mergeVirtualFolders(
       out.push(node);
     } else {
       const parent = ensure(segments.slice(0, -1).join("/"));
+      // 부모 목록을 못 읽었다면 이 경로가 실제로 없는지도 알 수 없다.
+      if (parent.incomplete) node.incomplete = true;
       parent.children = parent.children || [];
       parent.children.push(node);
     }
@@ -124,7 +127,7 @@ function overlayFolderCounts(
     // 들어온 count 는 디스크 파일 수다(백엔드 폴더 스캔). 생성물 수로 덮기 전에 보존해,
     // '폴더엔 파일이 있는데 카탈로그엔 없다'를 화면에서 구분할 수 있게 한다.
     // 가상 폴더(디스크에 없는 folder_path)는 파일이 없으므로 0.
-    fileCount: node.virtual ? 0 : node.count ?? 0,
+    fileCount: node.incomplete ? null : node.virtual ? 0 : node.count ?? 0,
     newCount: newCounts?.[node.path] || 0,
     reviewCounts: reviewCounts === null ? null : reviewCounts
       ? reviewCounts[node.path] ?? { final: 0, held: 0, shared: 0 } : undefined,
@@ -169,7 +172,7 @@ function diskOnly(nodes: FolderCountTreeNode[]): FolderCountTreeNode[] {
   return nodes.map((node) => ({
     ...node,
     count: null,
-    fileCount: node.count ?? 0,
+    fileCount: node.incomplete ? null : node.count ?? 0,
     children: node.children ? diskOnly(node.children) : node.children,
   }));
 }

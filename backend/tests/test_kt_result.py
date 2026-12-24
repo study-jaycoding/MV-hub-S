@@ -1010,3 +1010,44 @@ def test_kt_set_trashed_during_download_retries_after_restore(single, clock):
     clock.value += 300
     assert "pending" not in _states(single.look())
     assert repo.get_generation(item["gen_ids"][0])["folder_path"] == "cut/01"
+
+
+def test_resume_defers_assignment_without_hiding_ready_results(result, api):
+    ready = result.look()["gen_ids"]
+    record = json.loads(result.file.read_text("utf-8"))
+    record["job_id"] = 8
+    pid = repo.create_project("Another")["id"]
+    record["context"].update(card_id="waiting", destination=dict(project_id=pid, folder_path="cut", tags=[]))
+    other = "b" * 64 + "-1"
+    result.file.with_name(other + ".json").write_text(json.dumps(record), "utf-8")
+    for _ in range(2):
+        rows = {item["card_id"]: item for item in api.get(ROOT + "kt-attempts?defer=1").json()}
+        assert rows["card"]["gen_ids"] == ready
+        assert not result.reads
+        assert _states(rows["waiting"]) == {"pending"}
+    assert count("generation") == 4
+    done = api.get(ROOT + "kt-attempts/" + other).json()
+    assert done["gen_ids"] == rows["waiting"]["gen_ids"] and not _states(done)
+    assert len(result.reads) == 2
+    assert api.get(ROOT + "kt-attempts?defer=1").status_code == 200 and len(result.reads) == 2
+
+
+def test_assignment_does_not_start_a_second_download_for_another_id(monkeypatch):
+    from app.routers import kt
+    started, release = threading.Event(), threading.Event()
+
+    def assign(*args):
+        assert args[-1] == "first"
+        started.set()
+        assert release.wait(5)
+        return "done", True
+
+    monkeypatch.setattr(kt, "_try_assignment", assign)
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(kt._assign_result, None, None, None, None, "first")
+        try:
+            assert started.wait(3)
+            assert kt._assign_result(None, None, None, None, "next") == ("pending", False)
+        finally:
+            release.set()
+        assert first.result() == ("done", True)

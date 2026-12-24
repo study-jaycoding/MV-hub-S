@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .scan_ahead import ScanAhead
 from .path_safety import path_comparison_key, safe_join, unc_for_drive
 from ..repo import manage as repo_manage
 from ..repo import projects as repo_projects
@@ -177,15 +178,12 @@ def _is_reparse_directory(entry: os.DirEntry[str]) -> bool:
 
     ``DirEntry.is_dir(follow_symlinks=False)`` is still true for Windows junctions, and
     ``is_symlink()`` is false for them.  The Windows reparse attribute closes that gap.
-    A stat failure is treated as unsafe so an inaccessible link cannot escape the render root.
+    The caller skips and reports directories whose attributes cannot be read.
     """
-    try:
-        if entry.is_symlink():
-            return True
-        attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
-        return bool(attrs & _FILE_ATTRIBUTE_REPARSE_POINT)
-    except OSError:
+    if entry.is_symlink():
         return True
+    attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return bool(attrs & _FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def folder_tree_node(
@@ -202,6 +200,16 @@ def folder_tree_node(
     file, which is especially expensive on UNC roots.  Reparse directories are intentionally
     skipped so a Windows junction cannot recurse outside (or back into) the render root.
     """
+    def descend(entry: os.DirEntry[str]) -> bool:
+        return (stats["nodes"] < max_nodes and not hidden_folder(entry.name)
+                and entry.is_dir(follow_symlinks=False) and not _is_reparse_directory(entry))
+
+    with ScanAhead(descend) as ahead:
+        return _folder_node(path, root, stats, max_nodes, ahead)
+
+
+def _folder_node(path: Path, root: Path, stats: dict[str, int], max_nodes: int,
+                 ahead: ScanAhead) -> tuple[dict[str, Any], int]:
     stats["nodes"] += 1
     if stats["nodes"] > max_nodes:
         stats["truncated"] = 1
@@ -217,34 +225,34 @@ def folder_tree_node(
 
     directories: list[tuple[str, Path]] = []
     count = 0
-    try:
-        with os.scandir(path) as entries:
-            for entry in entries:
-                if hidden_folder(entry.name):
+    entries, error = ahead.read(path)
+    incomplete = error is not None
+    for entry in entries:
+        if hidden_folder(entry.name):
+            continue
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                if _is_reparse_directory(entry):
+                    stats["truncated"] = 1
                     continue
-                try:
-                    if entry.is_dir(follow_symlinks=False):
-                        if _is_reparse_directory(entry):
-                            stats["truncated"] = 1
-                            continue
-                        directories.append((entry.name.lower(), Path(entry.path)))
-                    elif entry.is_file(follow_symlinks=False):
-                        count += 1
-                except OSError:
-                    continue
-    except OSError:
-        pass
+                directories.append((entry.name.lower(), Path(entry.path)))
+            elif entry.is_file(follow_symlinks=False):
+                count += 1
+        except OSError:
+            incomplete = True
+            stats["truncated"] = 1
 
     children: list[dict[str, Any]] = []
     for _, directory in sorted(directories, key=lambda item: item[0]):
         if stats["nodes"] >= max_nodes:
             stats["truncated"] = 1
             break
-        node, child_count = folder_tree_node(directory, root, stats, max_nodes=max_nodes)
+        node, child_count = _folder_node(directory, root, stats, max_nodes, ahead)
+        incomplete |= node["incomplete"]
         children.append(node)
         count += child_count
     rel = path.relative_to(root).as_posix() if path != root else ""
-    return {"name": path.name, "path": rel, "count": count, "children": children}, count
+    return {"name": path.name, "path": rel, "count": count, "children": children, "incomplete": incomplete}, count
 
 
 def render_root_state(pid: str) -> dict[str, Any]:
@@ -328,11 +336,12 @@ def _scan_project_folder(root_raw: str) -> dict[str, Any]:
     tree, _ = folder_tree_node(render, render, stats)
     result["render_path"] = str(render)
     result["tree"] = tree
+    result["incomplete"] = tree.get("incomplete", False)
     result["truncated"] = bool(stats.get("truncated"))
     return result
 
 
-def project_folder_state(pid: str, *, fresh: bool = False) -> dict[str, Any]:
+def project_folder_state(pid: str, *, fresh: bool = False, tree: bool = True) -> dict[str, Any]:
     meta = repo_manage.get_project_folder(pid)
     root_raw = effective_root_path(pid)  # 공유(서버) 우선, 없으면 로컬 링크
     state: dict[str, Any] = {
@@ -344,6 +353,8 @@ def project_folder_state(pid: str, *, fresh: bool = False) -> dict[str, Any]:
         "error": None,
         "truncated": False,
     }
+    if not tree:
+        return state
     if not root_raw:
         invalidate_project_folder(pid)
         return state

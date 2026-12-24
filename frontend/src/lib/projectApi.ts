@@ -153,9 +153,9 @@ export const projectApi = {
     jsonFetch<{ links: Record<string, import("../types").ProjectFolderLink> }>(
       "/api/manage/project-folders",
     ),
-  projectFolder: (id: string) =>
+  projectFolder: (id: string, options?: { tree?: boolean }) =>
     jsonFetch<import("../types").ProjectFolderState>(
-      `/api/manage/project-folders/${pathPart(id)}`,
+      `/api/manage/project-folders/${pathPart(id)}${options?.tree === false ? "?tree=0" : ""}`,
     ),
   openProjectFolder: (projectId: string, folderPath: string) =>
     jsonFetch<{ ok: boolean }>("/api/manage/project-folders/reveal", {

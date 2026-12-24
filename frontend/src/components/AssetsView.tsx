@@ -155,6 +155,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
     reloadProjects,
     reloadTree,
     setMeta,
+    onMetaSave,
     setProject,
     tree,
   } = useAssetProjectData({ onTreeLoaded: seedInitialExpandedDirs, workspaceId, canLeaveProject: () => canLeaveCommentRef.current() });
@@ -881,6 +882,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
     selected,
     activeTags,
     setMeta,
+    onMetaSave,
     setActiveTags,
     reloadMeta,
     ready: metaReady,

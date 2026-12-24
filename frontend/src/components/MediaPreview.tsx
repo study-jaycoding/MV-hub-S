@@ -226,14 +226,21 @@ export function MediaPreview({ target, onClose, onOpenInBoard, myId = "", localH
   const commentingRef = useRef(false);
   commentingRef.current = commenting;
   const commentStartRef = useRef(0);
+  const commentRequest = useRef(0);
+  // 같은 대상으로 돌아와도 앞 장에서 누른 C는 만료된 상태다.
+  useLayoutEffect(() => () => { commentRequest.current++; }, [cur.genId, cur.url, idx, canComment]);
   const openComment = () => {
     if (!canComment) return;
     if (cardActions && cur.genId) {
       const genId = cur.genId;
+      const request = ++commentRequest.current;
       setMenu(null);
       if (liveGen?.id === genId) cardActions.onOpenComments(liveGen);
-      else api.getGeneration(genId).then((g) => cardActions.onOpenComments(g))
-        .catch(() => flashMsg("코멘트를 열지 못했습니다 — 생성물을 찾지 못했습니다"));
+      else api.getGeneration(genId).then((g) => {
+        if (request === commentRequest.current && g.id === genId) cardActions.onOpenComments(g);
+      }).catch(() => {
+        if (request === commentRequest.current) flashMsg("코멘트를 열지 못했습니다 — 생성물을 찾지 못했습니다");
+      });
       return;
     }
     const v = videoRef.current;
