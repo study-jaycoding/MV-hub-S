@@ -254,15 +254,22 @@ def set_alloc_base(credits: Optional[float], day: Optional[str], actor_uid: Opti
     return _write(run)
 
 
-def _is_charge_day(day: str, period: str, anchor: Optional[str], topup_day: int) -> bool:
-    """그날이 자동 정기 충전일인가(지금 설정 기준). 기준 날짜 전은 아니다."""
-    if anchor and day < anchor:
-        return False
+def _charges_after(base_day: str, today: str, period: str, anchor: Optional[str], topup_day: int) -> int:
+    """기준일 다음 날부터 오늘까지 지나간 자동 정기 충전 횟수(지금 설정 기준). 기준 날짜 전은 세지 않는다."""
+    if base_day >= today:
+        return 0
+    first, end = credit_plan._d(base_day) + timedelta(days=1), credit_plan._d(today)
+    start = credit_plan._d(anchor) if anchor else first
+    first = max(first, start)
+    if first > end:
+        return 0
     if period == "day":
-        return True
+        return (end - first).days + 1
     if period == "week" and anchor:
-        return (credit_plan._d(day) - credit_plan._d(anchor)).days % 7 == 0
-    return credit_plan.period_start(day, "month", topup_day) == day
+        return (end - start).days // 7 - ((first - start).days - 1) // 7
+    months = (end.year - first.year) * 12 + end.month - first.month + 1
+    return (months - (first > credit_plan._month_anchor(first.year, first.month, topup_day))
+            - (end < credit_plan._month_anchor(end.year, end.month, topup_day)))
 
 
 def _allocated_since(sub: dict[str, Any], topups: list[dict[str, Any]], base_day: str, today: str) -> float:
@@ -270,14 +277,8 @@ def _allocated_since(sub: dict[str, Any], topups: list[dict[str, Any]], base_day
     total = sum(float(t["credits"]) for t in topups if base_day < str(t["day"]) <= today)
     amount = sub["monthly_topup"]
     if sub["recurring_auto"] and amount:
-        day = credit_plan._d(base_day) + timedelta(days=1)
-        end = credit_plan._d(today)
-        for _ in range(400):  # ponytail: 하루씩 훑는다 — 기준일이 1년 넘게 묵으면 그 뒤는 안 센다(그땐 기준값을 다시 넣는다)
-            if day > end:
-                break
-            if _is_charge_day(day.isoformat(), sub["recurring_period"], sub["recurring_anchor"], sub["topup_day"]):
-                total += float(amount)
-            day += timedelta(days=1)
+        total += float(amount) * _charges_after(
+            base_day, today, sub["recurring_period"], sub["recurring_anchor"], sub["topup_day"])
     return total
 
 

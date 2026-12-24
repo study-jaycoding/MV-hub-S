@@ -662,12 +662,12 @@ it("에이전트가 연결되지 않은 계정은 프로젝트 칸이 닫히고,
   mocks.memberTable.mockResolvedValue(table(1, [row("a@x"), row("c@x", { uid: null, project_editable: false })])); // 저장 뒤 재조회 = 빠진 상태
   await act(async () => { chip("Creator").click(); });
   await settle();
-  expect(mocks.removeProjectMember).toHaveBeenCalledWith("p1", "u_a");
+  expect(mocks.removeProjectMember).toHaveBeenCalledWith("p1", "u_a", ["creator"]);
   expect(notJoined()).toBe(true); // 역할을 다 빼면 '참여 안 함'(역할 안 고른 것과 구분)
   expect(rows[0].querySelector(".mtable-not-joined-label")!.textContent).toBe("참여 안 함");
   await act(async () => { chip("Supervisor").click(); }); // 참여 안 함 칸에서 역할을 누르면 그 역할로 참여
   await settle();
-  expect(mocks.setProjectRoles).toHaveBeenCalledWith("p1", "u_a", ["supervisor"]);
+  expect(mocks.setProjectRoles).toHaveBeenCalledWith("p1", "u_a", ["supervisor"], null); // null = 참여 안 함으로 보였다
 });
 
 it("워크스페이스를 바꾼 직후에는 이전 표로 새 워크스페이스에 저장하지 않는다", async () => {
@@ -730,7 +730,7 @@ it("멤버 추가는 승인된 실제 가입 계정만 프로젝트 후보로 �
   expect(actions[1].className).toContain("mtable-member-add-action");
   await act(async () => { form.querySelector<HTMLButtonElement>("button.mtable-add")!.click(); });
   await settle();
-  expect(mocks.setProjectRoles).toHaveBeenCalledWith("p1", "u_new", ["creator"]);
+  expect(mocks.setProjectRoles).toHaveBeenCalledWith("p1", "u_new", ["creator"], null);
 });
 
 const blurInput = async (input: HTMLInputElement) => { await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); }); };
@@ -1947,7 +1947,7 @@ it("메인 멤버 시트 = 한 줄 요약 + 펼치기 — 서브마다 그룹 �
   const supervisor = [...host.querySelectorAll<HTMLButtonElement>('table[aria-label="a 서브별 참여"] button.mtable-chip')].find((button) => button.textContent === "Supervisor")!;
   await act(async () => { supervisor.click(); });
   await settle();
-  expect(mocks.setProjectRoles).toHaveBeenCalledWith("pa", "u_a", ["creator", "supervisor"]);
+  expect(mocks.setProjectRoles).toHaveBeenCalledWith("pa", "u_a", ["creator", "supervisor"], ["creator"]);
 
   const pick = async (label: string, value: string) => {
     const select = host.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!;
@@ -1998,7 +1998,7 @@ it("메인에 없는 사람의 역할은 그 서브가 보고한 작성자에게
   await unfold("new");
   await act(async () => { roleButton("new", "B편", "Supervisor").click(); });
   await settle();
-  expect(mocks.setProjectRoles.mock.calls).toEqual([["pb", "uB", ["creator", "supervisor"]]]);
+  expect(mocks.setProjectRoles.mock.calls).toEqual([["pb", "uB", ["creator", "supervisor"], ["creator"]]]);
   await unfold("lock");
   const locked = [...host.querySelectorAll('table[aria-label="lock 서브별 참여"] > tbody > tr')].map((tr) => Boolean(tr.querySelector(".mtable-off")));
   expect(locked).toEqual([false, true]);
@@ -3297,7 +3297,7 @@ it("묻는 동안 표가 저절로 새로 읽혀도 '확인'은 그대로 듣는
   await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); }); await settle();
   expect(mocks.memberTable.mock.calls.length).toBeGreaterThan(1);
   await act(async () => { reply(true); }); await settle();
-  expect(mocks.removeProjectMember).toHaveBeenCalledWith("p1", "u_a");
+  expect(mocks.removeProjectMember).toHaveBeenCalledWith("p1", "u_a", ["creator"]);
   ask.mockRestore();
 });
 

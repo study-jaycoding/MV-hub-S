@@ -851,6 +851,8 @@ class ProjectMemberOut(BaseModel):
 class ProjectRolesIn(BaseModel):
     creator_uid: str
     project_roles: list[str] = Field(default_factory=list)  # 빈 리스트면 역할만 비움(멤버 유지)
+    # 누른 순간 화면에 보이던 역할(null = 참여 안 함) — 지금 값과 다르면 409. 안 보내면(옛 앱) 대조하지 않으므로 생략과 null 을 가른다
+    expected_roles: Optional[list[str]] = None
 
 
 class ShareCommandIn(BaseModel):

@@ -51,7 +51,7 @@ it("역할 저장 뒤 명단을 다시 읽을 때까지 잠근다 — 다시 읽
   await act(async () => { pill().click(); }); // 메뉴를 열고 Sup 를 더한다
   await act(async () => { roleItem("supervisor").click(); });
   await settle();
-  expect(mocks.setProjectRoles).toHaveBeenCalledWith("p1", "u_a", ["creator", "supervisor"]);
+  expect(mocks.setProjectRoles).toHaveBeenCalledWith("p1", "u_a", ["creator", "supervisor"], ["creator"]);
   expect(mocks.memberTable).toHaveBeenCalledTimes(2); // 저장은 끝났고 다시 읽기는 아직
   expect(pill().disabled).toBe(true); // 전엔 여기서 풀려 — 화면은 아직 [Creator] 라 다음 저장이 [Creator, PM] 으로 나가 Supervisor 가 사라졌다
   await act(async () => { finishReload(table(["creator", "supervisor"])); });
@@ -128,6 +128,23 @@ it("역할 메뉴가 열린 채 프로젝트를 바꾸면 메뉴가 닫힌다 �
   expect(host.querySelector("button.danger")).toBeNull();
   expect(host.querySelector('[role="menuitemcheckbox"]')).toBeNull();
   expect(mocks.removeProjectMember).not.toHaveBeenCalled();
+});
+
+// 서버는 보관 프로젝트의 역할을 싣지 않는다 — 고르게 두면 이미 있는 역할을 '참여 안 함'으로 보고 저장했다(2026-12-24).
+it("보관 프로젝트는 역할을 고칠 대상이 아니다 — 참여 안 한 사람은 null 을 기준으로 보낸다", async () => {
+  const mixed = table(["creator"]);
+  mixed.projects = [{ ...mixed.projects[0], id: "old", name: "보관", archived: true } as never, mixed.projects[0]];
+  mixed.rows[0].projects = {} as never;
+  mocks.memberTable.mockResolvedValue(mixed);
+  const render = () => act(async () => root.render(<ConsoleSubView workspaceId="ws" name="서브" tier="sub" today="2026-10-12" canEdit onChanged={() => {}}
+    conflict={{ saveCredit: vi.fn(), savePlanning: vi.fn(), dialog: null, active: false } as never} />));
+  await render();
+  await settle();
+  expect(host.textContent).toContain("역할 = 본편");
+  await act(async () => { pill().click(); });
+  await act(async () => { roleItem("supervisor").click(); });
+  await settle();
+  expect(mocks.setProjectRoles).toHaveBeenCalledExactlyOnceWith("p1", "u_a", ["supervisor"], null);
 });
 
 // Codex 코드 리뷰(2차): 저장 뒤의 조회 R1 이 뒤에 떠난 자동 조회 R2 에 밀려 버려지면, R1 을 기다리던 저장이 잠금을 풀어 화면은 아직 옛 역할인데 다음 저장을 받았다.

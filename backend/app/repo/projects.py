@@ -36,6 +36,13 @@ class ProjectNameConflictError(ValueError):
     """활성 프로젝트 이름이 다른 프로젝트와 겹친다."""
 
 
+class ProjectRolesChanged(Exception):
+    """화면이 본 역할과 지금 역할이 다르다 — 라우터가 409 로 바꾼다."""
+
+
+ROLES_NOT_SENT: Any = object()  # 옛 앱 — 본 역할을 보내지 않았다(대조하지 않는다). None 은 '참여 안 함으로 보였다'
+
+
 def _validate_name(name: str) -> str:
     name = (name or "").strip()
     if not name or "|" in name or "\x00" in name or name.lower() in {"imports", "captures", "imp/cap"}:
@@ -1150,7 +1157,22 @@ def team_fresh_items(
         return [dict(r) for r in rows]
 
 
-def set_project_roles(pid: str, creator_uid: str, project_roles, *, changes=None) -> bool:
+def _require_shown_roles(conn: sqlite3.Connection, pid: str, creator_uid: str, expected, requested) -> None:
+    """쓰기 트랜잭션 안에서 부른다. 다른 관리자가 그사이 바꾼 것을 덮거나 뺀 사람을 되살리지 않게 —
+    단 이미 요청한 결과와 같으면(참가 여부까지) 통과한다: 답을 잃고 다시 보낸 저장이다. None = 참여 안 함."""
+    from .. import rbac
+
+    if expected is ROLES_NOT_SENT:
+        return
+    row = conn.execute(
+        "SELECT project_role FROM project_member WHERE project_id=? AND creator_uid=?", (pid, creator_uid)
+    ).fetchone()
+    now = None if row is None else set(rbac.parse_project_roles(row["project_role"]))
+    if now not in [None if roles is None else set(rbac.parse_project_roles(roles)) for roles in (expected, requested)]:
+        raise ProjectRolesChanged("그사이 역할이 바뀌어 저장하지 않았습니다. 새로 읽은 값에서 다시 골라 주세요.")
+
+
+def set_project_roles(pid: str, creator_uid: str, project_roles, *, changes=None, expected=ROLES_NOT_SENT) -> bool:
     """그 프로젝트에서 멤버의 역할(복수)을 지정 — 리스트/CSV → CSV 저장. 빈값이면 역할만 비움.
     멤버 행이 없으면 만든다(부여가 곧 멤버 추가). 수동 추가는 자동 편입 제외(tombstone)도 해제한다."""
     from .. import rbac
@@ -1164,6 +1186,7 @@ def set_project_roles(pid: str, creator_uid: str, project_roles, *, changes=None
         conn.execute("BEGIN IMMEDIATE")
         if not conn.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
             raise ValueError(f"없는 프로젝트: {pid}")
+        _require_shown_roles(conn, pid, creator_uid, expected, csv)
         cur = conn.execute(
             "INSERT INTO project_member(project_id, creator_uid, project_role) VALUES(?,?,?) "
             "ON CONFLICT(project_id, creator_uid) DO UPDATE SET project_role=excluded.project_role "
@@ -1176,7 +1199,7 @@ def set_project_roles(pid: str, creator_uid: str, project_roles, *, changes=None
         return True
 
 
-def remove_project_member(pid: str, creator_uid: str) -> bool:
+def remove_project_member(pid: str, creator_uid: str, *, expected=ROLES_NOT_SENT) -> bool:
     """프로젝트에서 멤버를 제거(project_member 행 삭제)하고 수동 제외(tombstone)를 기록한다.
     기록 덕에 워크스페이스 자동 편입이 이 멤버를 되살리지 않는다(해제=수동 재추가). 멱등."""
     from .project_membership import record_manual_removal
@@ -1187,6 +1210,7 @@ def remove_project_member(pid: str, creator_uid: str) -> bool:
         # 없는 프로젝트는 기존 계약대로 False(예외 없음) — tombstone FK 오류도 방지.
         if not conn.execute("SELECT 1 FROM project WHERE id=?", (pid,)).fetchone():
             return False
+        _require_shown_roles(conn, pid, creator_uid, expected, None)
         cur = conn.execute(
             "DELETE FROM project_member WHERE project_id=? AND creator_uid=?",
             (pid, creator_uid),

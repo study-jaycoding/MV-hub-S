@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   projects: vi.fn(), allProjectMembers: vi.fn(), projectFolderLinks: vi.fn(), workspaceOptions: vi.fn(),
   workspaceMembers: vi.fn(), creditPlanSettings: vi.fn(),
   adminList: vi.fn(), latestRelease: vi.fn(), packages: vi.fn(),
-  setMemberGlobalRoles: vi.fn(), projectMembers: vi.fn(), setProjectRoles: vi.fn(),
+  setMemberGlobalRoles: vi.fn(), projectMembers: vi.fn(), setProjectRoles: vi.fn(), removeProjectMember: vi.fn(),
   getPlanning: vi.fn(), projectFolder: vi.fn(), setAccountStatus: vi.fn(),
   reorderProjects: vi.fn(), updateProject: vi.fn(), deleteProject: vi.fn(), sharedServerDeElevate: vi.fn(),
 }));
@@ -318,7 +318,7 @@ it("역할 저장은 화면의 목록이 아니라 서버의 지금 값에 '바�
   };
   expect(lit(projectChips())).toEqual(["Creator"]);
   await pressProject("Supervisor");
-  expect(mocks.setProjectRoles).toHaveBeenCalledExactlyOnceWith("p", "u1", ["creator", "project_manager", "supervisor"]); // 전엔 ["creator", "supervisor"]
+  expect(mocks.setProjectRoles).toHaveBeenCalledExactlyOnceWith("p", "u1", ["creator", "project_manager", "supervisor"], ["creator", "project_manager"]); // 전엔 ["creator", "supervisor"]
   expect(lit(projectChips())).toEqual(["PM", "Supervisor", "Creator"]);
 
   // 빼려던 것이 서버에 이미 없으면 저장을 보내지 않고 화면만 맞춘다
@@ -377,6 +377,89 @@ it("프로젝트 멤버 — 그사이 빠진 멤버의 역할 칩은 그 멤버�
   expect(mocks.setProjectRoles).not.toHaveBeenCalled(); // 전엔 기본 역할로 덮었다
   expect(panel().querySelector(".project-member-add-dialog")).toBeNull();
   expect([...panel().querySelectorAll<HTMLButtonElement>(".role-chip.on")].map((button) => button.textContent)).toEqual(["Supervisor"]);
+});
+
+it("프로젝트 멤버 — 서버가 '그사이 역할이 바뀜'으로 거절하면 알리고 새로 읽는다, 추가는 그 사람만 건너뛰고 다른 까닭의 409 면 멈춘다", async () => {
+  const changed = () => new HttpError(409, "409: 그사이 역할이 바뀌어", "그사이 역할이 바뀌어", { code: "member_roles_changed" });
+  const person = (uid: string, roles: string[]) => ({ uid, name: uid, roles });
+  mocks.projectMembers.mockResolvedValue([person("u1", ["creator"])]);
+  mocks.workspaceMembers.mockResolvedValue({ members: ["u8", "u9"].map((uid) => ({ uid, name: uid, email: `${uid}@mv.com`, global_roles: ["member"] })) });
+  const alert = vi.fn();
+  vi.spyOn(dialogs, "askNotice").mockImplementation(async message => alert(message));
+  await mount();
+  await clickTab("프로젝트");
+  await act(async () => { host.querySelector<HTMLButtonElement>('.admin-pactions button[title^="멤버 역할"]')!.click(); });
+  await settle();
+  const panel = () => host.querySelector(".project-members-panel")!;
+  const lit = () => [...panel().querySelectorAll(".role-chip.on")].map((chip) => chip.textContent);
+  // ① 빼기 — 보이던 역할을 함께 보낸다. 거절되면 지금 역할이 보인다
+  mocks.removeProjectMember.mockRejectedValueOnce(changed());
+  mocks.projectMembers.mockResolvedValue([person("u1", ["supervisor"])]);
+  await act(async () => { panel().querySelector<HTMLButtonElement>(".project-member-remove")!.click(); });
+  await settle();
+  expect(mocks.removeProjectMember).toHaveBeenCalledExactlyOnceWith("p", "u1", ["creator"]);
+  expect(alert).toHaveBeenLastCalledWith(expect.stringContaining("그사이 역할이 바뀌어"));
+  expect(lit()).toEqual(["Supervisor"]);
+  // ② 역할 바꾸기 — 방금 읽은 값이 기준이고, 그 뒤에 또 바뀌었으면 새로 읽는다
+  mocks.setProjectRoles.mockRejectedValueOnce(changed());
+  mocks.projectMembers.mockResolvedValueOnce([person("u1", ["supervisor"])]).mockResolvedValue([person("u1", ["project_manager"])]);
+  await act(async () => { [...panel().querySelectorAll<HTMLButtonElement>(".role-chip")].find((chip) => chip.textContent === "Creator")!.click(); });
+  await settle();
+  expect(mocks.setProjectRoles.mock.calls[0][3]).toEqual(["supervisor"]);
+  expect(lit()).toEqual(["PM"]);
+  // 표식 없는 409 도 알리고 다시 읽는다
+  mocks.removeProjectMember.mockRejectedValueOnce(new HttpError(409, "409: 연결이 바뀌었습니다", "연결이 바뀌었습니다"));
+  mocks.projectMembers.mockResolvedValue([person("u1", ["project_manager", "creator"])]);
+  await act(async () => { panel().querySelector<HTMLButtonElement>(".project-member-remove")!.click(); });
+  await settle();
+  expect(alert).toHaveBeenLastCalledWith(expect.stringContaining("연결이 바뀌었습니다"));
+  expect(lit()).toEqual(["PM", "Creator"]);
+  // 다시 읽기도 실패하면 그것까지 알린다
+  mocks.removeProjectMember.mockRejectedValueOnce(changed());
+  mocks.projectMembers.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => { panel().querySelector<HTMLButtonElement>(".project-member-remove")!.click(); });
+  await settle();
+  expect(alert).toHaveBeenLastCalledWith(expect.stringMatching(/그사이 역할이 바뀌어[^]*새로 읽지 못했습니다/));
+  // ③ 둘을 추가
+  const moved = () => new HttpError(409, "409: 공유 서버 연결이 바뀌었습니다", "공유 서버 연결이 바뀌었습니다");
+  const add = async (first: HttpError, reread?: HttpError) => {
+    mocks.setProjectRoles.mockReset().mockRejectedValueOnce(first).mockResolvedValue([person("u1", ["project_manager"]), person("u9", ["creator"])]);
+    mocks.projectMembers.mockResolvedValueOnce([person("u1", ["project_manager"])]).mockResolvedValue([person("u1", ["project_manager"]), person("u8", ["supervisor"])]);
+    if (reread) mocks.projectMembers.mockRejectedValueOnce(reread);
+    await act(async () => { panel().querySelector<HTMLButtonElement>(".project-member-add-button")!.click(); });
+    await settle();
+    await act(async () => { panel().querySelectorAll<HTMLButtonElement>(".project-member-candidate").forEach((button) => button.click()); });
+    await act(async () => { panel().querySelector<HTMLButtonElement>(".project-member-add-confirm")!.click(); });
+    await settle();
+    return mocks.setProjectRoles.mock.calls.map((call) => [call[1], call[3]]);
+  };
+  const reopen = async () => {
+    await act(async () => { root.unmount(); });
+    root = createRoot(host);
+    mocks.projectMembers.mockReset().mockResolvedValue([person("u1", ["project_manager"])]);
+    await mount();
+    await clickTab("프로젝트");
+    await act(async () => { host.querySelector<HTMLButtonElement>('.admin-pactions button[title^="멤버 역할"]')!.click(); });
+    await settle();
+  };
+  // 서버 연결이 바뀐 409(표식 없음) — 새 목록에 그 사람이 있어도 남은 사람을 보내지 않는다. 역할 충돌 뒤 다시 읽다가 바뀐 것도 같다
+  for (const failures of [[moved()], [changed(), moved()]] as [HttpError, HttpError?][]) {
+    expect(await add(...failures)).toEqual([["u8", null]]);
+    expect(panel().querySelector(".project-member-add-dialog")!.textContent).toContain("연결이 바뀌었습니다");
+    await reopen();
+  }
+  expect(await add(changed())).toEqual([["u8", null], ["u9", null]]); // 먼저 들어온 사람만 건너뛴다
+  expect(panel().querySelector(".project-member-add-dialog")).toBeNull();
+  // 다시 읽은 목록에 뒷사람도 있으면 보내지 않는다 — 그 직후 누가 뺐어도 되살리지 않게
+  await reopen();
+  mocks.projectMembers.mockResolvedValueOnce([person("u1", ["project_manager"])]).mockResolvedValueOnce(["u1", "u8", "u9"].map((uid) => person(uid, ["creator"])));
+  mocks.setProjectRoles.mockReset().mockRejectedValueOnce(changed());
+  await act(async () => { panel().querySelector<HTMLButtonElement>(".project-member-add-button")!.click(); });
+  await settle();
+  await act(async () => { panel().querySelectorAll<HTMLButtonElement>(".project-member-candidate").forEach((button) => button.click()); });
+  await act(async () => { panel().querySelector<HTMLButtonElement>(".project-member-add-confirm")!.click(); });
+  await settle();
+  expect(mocks.setProjectRoles.mock.calls.map((call) => call[1])).toEqual(["u8"]);
 });
 
 it("프로젝트 멤버 — 지금 값을 읽는 사이·여럿을 넣는 사이에 계정이 바뀌면 남은 저장은 보내지 않는다", async () => {

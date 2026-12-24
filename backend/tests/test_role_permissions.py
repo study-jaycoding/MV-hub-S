@@ -129,6 +129,88 @@ def test_member_roles(hub, who):
     check(hub, allowed, "DELETE", "/api/projects/p1/members/u_y")
 
 
+MEMBERS = "/api/projects/p1/members"
+
+
+def test_stale_role_save_changes_nothing(hub, monkeypatch):
+    """화면이 본 역할이 지금과 다르면 409 — 역할·제외 기록·감사 어느 것도 바뀌지 않고, 뺀 사람이 되살아나지 않는다."""
+    hub.become(("product_manager", None))
+    audits = []
+    monkeypatch.setattr(projects, "journal_audit_event", lambda action, **kwargs: audits.append(action))
+
+    def dump():
+        with db.get_connection() as conn:
+            return list(conn.iterdump())
+
+    def patch(shown, roles):
+        return hub.patch(MEMBERS, json={"creator_uid": "u_y", "project_roles": roles, "expected_roles": shown})
+
+    def remove(shown):
+        return hub.delete(f"{MEMBERS}/u_y", params={"expected_roles": shown})
+
+    def refused(*responses_of):
+        before = dump()
+        audits.clear()
+        for call, *args in responses_of:
+            response = call(*args)
+            assert (response.status_code, response.json()["detail"]["code"]) == (409, "member_roles_changed"), args
+        assert dump() == before and not audits
+
+    # 지금 = creator
+    refused((patch, ["supervisor"], ["creator", "supervisor"]), (patch, None, ["supervisor"]), (patch, [], ["supervisor"]),
+            (remove, "supervisor"), (remove, ""))
+    assert remove("creator").status_code == 200
+    refused((patch, ["creator"], ["supervisor"]), (patch, ["creator"], []))  # 다른 관리자가 방금 뺐다
+    assert remove("creator").status_code == 200  # 답을 잃고 다시 보낸 빼기
+    for _ in range(2):  # 답을 잃고 다시 보낸 추가
+        assert patch(None, ["creator", "supervisor"]).status_code == 200
+    assert patch(["supervisor", "creator"], []).status_code == 200  # 순서는 보지 않는다
+    refused((patch, None, ["creator"]))  # 역할 없는 참가자는 '참여 안 함'이 아니다
+    assert patch([], ["creator"]).status_code == 200
+
+
+def test_old_app_without_shown_roles_saves_as_before(hub):
+    hub.become(("product_manager", None))
+    for roles in (["supervisor"], [], ["creator"]):
+        response = hub.patch(MEMBERS, json={"creator_uid": "u_y", "project_roles": roles})
+        assert response.status_code == 200 and response.json()[0]["roles"] == roles
+    assert hub.delete(f"{MEMBERS}/u_y").json() == []
+
+
+def test_two_managers_saving_at_once_only_one_wins(hub):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    gate = Barrier(2)
+
+    def save(role):
+        gate.wait(10)
+        try:
+            return repo.set_project_roles("p1", "u_y", [role], expected=["creator"])
+        except repo.ProjectRolesChanged:
+            return role
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(save, ["supervisor", "project_manager"]))
+    assert results.count(True) == 1
+    loser = next(result for result in results if result is not True)
+    assert repo.list_project_members("p1")[0]["roles"] == [{"supervisor": "project_manager", "project_manager": "supervisor"}[loser]]
+
+
+def test_local_hub_forwards_shown_roles_untouched(hub, monkeypatch):
+    """허브는 생략을 null('참여 안 함')로 만들지 않고 빈 값도 지우지 않는다."""
+    sent = []
+    monkeypatch.setattr(projects._proxy, "proxying", lambda: True)
+    monkeypatch.setattr(projects._proxy, "proxy_json", lambda method, path, body=None, params=None: sent.append(
+        body if method == "PATCH" else projects._proxy._qs(params)) or [])
+    base = {"creator_uid": "u_y", "project_roles": ["creator"]}
+    for extra in ({}, {"expected_roles": None}, {"expected_roles": []}, {"expected_roles": ["creator"]}):
+        hub.patch(MEMBERS, json={**base, **extra})
+        assert sent.pop() == {**base, **extra}
+    for query in ("", "?expected_roles=", "?expected_roles=creator%2Csupervisor"):
+        hub.delete(f"{MEMBERS}/u_y{query}")
+        assert sent.pop() == query
+
+
 @ROLES
 def test_task_information(hub, who):
     hub.become(who)

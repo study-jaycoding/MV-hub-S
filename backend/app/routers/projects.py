@@ -670,12 +670,18 @@ def list_members(pid: str, request: Request):
     return repo.list_project_members(pid)
 
 
+def _roles_changed(exc: repo.ProjectRolesChanged) -> HTTPException:
+    # 화면은 이 표식으로 '역할이 바뀜'과 '서버 연결이 바뀜'(표식 없는 409)을 가른다 — 여러 명 추가가 새 서버에 이어 쓰지 않게
+    return HTTPException(status_code=409, detail={"code": "member_roles_changed", "message": str(exc)})
+
+
 @router.patch("/{pid}/members", response_model=list[ProjectMemberOut])
 def set_member_roles(pid: str, body: ProjectRolesIn, request: Request):
     """그 프로젝트에 멤버를 추가하거나 역할(복수) 지정(project_manager/supervisor/editor).
     멤버 행이 없으면 만든다(부여=곧 추가). project_roles 빈 리스트면 역할만 비운 채 멤버 유지."""
     if _proxy.proxying():
-        return _proxy.proxy_json("PATCH", f"/api/projects/{pid}/members", body=body.model_dump())
+        # 보내지 않은 expected_roles 를 null('참여 안 함')로 만들지 않는다
+        return _proxy.proxy_json("PATCH", f"/api/projects/{pid}/members", body=body.model_dump(exclude_unset=True))
     if not repo.get_project(pid):
         raise HTTPException(status_code=404, detail="없는 프로젝트")
     if not _can_manage_members(request, pid):
@@ -684,8 +690,11 @@ def set_member_roles(pid: str, body: ProjectRolesIn, request: Request):
     # 저장되던 것을 막는다. 빈 리스트([])는 '역할만 비운 채 멤버 유지'라는 명시 의도라 통과.
     if body.project_roles and not rbac.parse_project_roles(body.project_roles):
         raise HTTPException(status_code=400, detail=f"알 수 없는 프로젝트 역할: {body.project_roles}")
+    expected = body.expected_roles if "expected_roles" in body.model_fields_set else repo.ROLES_NOT_SENT
     try:
-        repo.set_project_roles(pid, body.creator_uid, body.project_roles, changes=team_changes(request))
+        repo.set_project_roles(pid, body.creator_uid, body.project_roles, changes=team_changes(request), expected=expected)
+    except repo.ProjectRolesChanged as e:
+        raise _roles_changed(e)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     journal_audit_event(
@@ -701,15 +710,21 @@ def set_member_roles(pid: str, body: ProjectRolesIn, request: Request):
 
 
 @router.delete("/{pid}/members/{uid}", response_model=list[ProjectMemberOut])
-def remove_member(pid: str, uid: str, request: Request):
-    """프로젝트에서 멤버를 제거(project_member 행 삭제). 갱신된 멤버 목록 반환."""
+def remove_member(pid: str, uid: str, request: Request, expected_roles: str | None = None):
+    """프로젝트에서 멤버를 제거(project_member 행 삭제). 갱신된 멤버 목록 반환.
+    expected_roles = 누른 순간 화면에 보이던 역할(쉼표로 이음, 빈 값 = 역할 없는 참가자). 안 보내면(옛 앱) 대조하지 않는다."""
     if _proxy.proxying():
-        return _proxy.proxy_json("DELETE", f"/api/projects/{pid}/members/{uid}")
+        return _proxy.proxy_json("DELETE", f"/api/projects/{pid}/members/{uid}", params={"expected_roles": expected_roles})
     if not repo.get_project(pid):
         raise HTTPException(status_code=404, detail="없는 프로젝트")
     if not _can_manage_members(request, pid):
         raise HTTPException(status_code=403, detail="멤버를 관리할 권한이 없습니다")
-    if repo.remove_project_member(pid, uid):
+    expected = repo.ROLES_NOT_SENT if expected_roles is None else expected_roles
+    try:
+        removed = repo.remove_project_member(pid, uid, expected=expected)
+    except repo.ProjectRolesChanged as e:
+        raise _roles_changed(e)
+    if removed:
         team_changes(request).add("team_changed")
     journal_audit_event(
         "project.member_removed",

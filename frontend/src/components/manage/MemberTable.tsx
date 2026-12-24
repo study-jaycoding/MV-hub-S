@@ -1214,7 +1214,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
 
   /** 이 표에서 프로젝트 역할을 보내는 한 곳(역할 단추 · 멤버 추가). 목록 전체를 덮어쓰는 저장이라, 보내기 직전에 서버의 지금 역할을 읽어
    *  화면이 기준으로 삼은 역할(base, null = 참여 안 함)과 다르면 보내지 않는다. 다른 저장이 걸려 있으면 받지 않는다(busy).
-   *  shortcut: 읽기와 저장 사이에 다른 사람이 같은 칸을 바꾸면 덮는다, 문제가 되면 서버 저장에 기준 역할을 함께 보낸다 */
+   *  읽기와 저장 사이에 바뀐 것은 함께 보낸 base 로 서버가 거절한다 — 보내기 전 읽기는 그 대조가 없는 옛 서버를 위해 남긴다 */
   const saveRoles = (uid: string, project: { id: string; name: string }, name: string, base: string[] | null, roles: string[],
     { done, fail }: { done?: () => void; fail?: (reason: unknown) => void } = {}) => {
     if (busyRef.current) return;
@@ -1226,8 +1226,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
           throw new Error(base ? "그사이 역할이 바뀌어 보내지 않았습니다. 새로 읽은 값에서 다시 골라 주세요." : "이미 이 프로젝트에 참여한 계정입니다. 표에서 역할을 바꿔 주세요.");
         }
         requireIdentity(from);
-        if (roles.length) await api.setProjectRoles(project.id, uid, roles);
-        else await api.removeProjectMember(project.id, uid);
+        if (roles.length) await api.setProjectRoles(project.id, uid, roles, base);
+        else await api.removeProjectMember(project.id, uid, base ?? []);
       } catch (reason) {
         fail?.(reason);
         throw reason;
