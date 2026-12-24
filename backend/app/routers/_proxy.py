@@ -30,6 +30,7 @@ from typing import Any, Optional
 
 from fastapi import HTTPException, Request
 from fastapi.responses import Response
+from starlette.requests import ClientDisconnect
 
 from .. import active_account, db, repo
 from ..config import AUTH_ENABLED, MEDIA_DIR
@@ -716,7 +717,10 @@ def is_local_path(path: str) -> bool:
 
 async def _forward(request: Request) -> Response:
     """원 요청(메서드·경로·쿼리·바디)을 공유 서버로 그대로 중계하고 응답을 verbatim 반환."""
-    body = await request.body()
+    try:
+        body = await request.body()
+    except ClientDisconnect:
+        return Response(status_code=499)  # 창이 닫혀 본문이 덜 왔다 — 보내지 않는다. 받을 쪽이 없어 응답은 버려진다
     qs = request.url.query
     # ★raw_path(퍼센트 인코딩 원본)를 쓴다. request.url.path 는 디코딩돼서 한글 태그 등이
     # 그대로 들어가면 urllib 이 URL 을 ascii 로 인코딩하다 터진다(태그 삭제 500의 원인).

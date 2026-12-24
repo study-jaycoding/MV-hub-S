@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkspaceUsageDashboard } from "../src/components/manage/WorkspaceUsageDashboard";
 import { UsageTrendChart } from "../src/components/manage/UsageTrendChart";
+import { GroupLimitTable } from "../src/components/manage/GroupLimitTable";
 import { UsageBasis } from "../src/components/common/UsageBasis";
 import { addDays, balanceTip, projectDepletion, todayLocal } from "../src/lib/creditPlan";
 import { setLang } from "../src/lib/i18n";
@@ -282,4 +283,29 @@ it("기준 글 짧은 꼴 — 기준 · M/D HH:MM 수집(기간은 카드 머리
   const at = new Date(2026, 11, 16, 17, 5).getTime();
   await act(async () => root.render(<UsageBasis short value={{ basis: "api", collected_at_ms: at, period_start_ms: 0, period_end_ms: 86_400_000 }} />));
   expect(host.textContent).toBe("힉스필드 기준 · 12/16 17:05 수집");
+});
+
+it("그룹별 한도 — 머리글은 보이는 줄에서 가장 많은 기준, 다른 줄만 따로 적는다", async () => {
+  type View = Parameters<typeof GroupLimitTable>[0]["view"];
+  const draw = async (groups: [string, number, object?][], none?: object) => {
+    const view = {
+      groups: groups.map(([name, members, usage]) => ({ ...group(name, members, members), period_usage: usage })),
+      unassigned: none && { member_count: 1, used_month: 1, unknown_month: 0, month_usage: none },
+    } as unknown as View;
+    await act(async () => root.render(<GroupLimitTable view={view} selected={null} onPick={() => {}} />));
+    const marked = [...host.querySelectorAll("tbody tr")].filter((row) => row.querySelector(".credit-usage-basis"));
+    return [text(".mtable-section-head span").replace("누르면 그 그룹만 봅니다", ""), marked.map((row) => row.querySelector(".mtable-chip")!.textContent)];
+  };
+  const api = { basis: "api" }, facts = { basis: "facts" };
+  expect(await draw([["가", 1, facts], ["나", 1, api], ["다", 1, api]])).toEqual([" · 힉스필드 기준", ["가"]]);
+  expect(await draw([["빈", 0, facts], ["나", 1, api]])).toEqual([" · 힉스필드 기준", []]); // 접힌 빈 그룹은 세지 않는다
+  expect(await draw([["가", 1, facts], ["나", 1, api]], api)).toEqual([" · 힉스필드 기준", ["가"]]); // 그룹 없음도 한 줄
+  expect(await draw([["가", 1, facts], ["나", 1, api]])).toEqual([" · MV 생성 기록 기준", ["나"]]); // 같으면 먼저 나온 것
+  const day = (start: number) => ({ basis: "api", period_start_ms: start * 86_400_000, period_end_ms: (start + 1) * 86_400_000 });
+  const [head, others] = await draw([["가", 1, day(1)], ["나", 1, day(2)], ["다", 1, day(2)]]); // 기간이 달라도 따로 적는다
+  expect([head, others]).toEqual([expect.stringContaining("1970-01-03 ~"), ["가"]]);
+  expect(host.querySelector<HTMLElement>("tbody .credit-usage-basis")!.title).toContain("1970-01-02 ~");
+  const mixed = (count: number) => ({ basis: "mixed", fallback_count: count });
+  expect(await draw([["가", 1, mixed(1)], ["나", 1, mixed(2)], ["다", 1, mixed(2)]])).toEqual([" · 일부 MV 기록 기준 · 2", ["가"]]);
+  expect(await draw([["가", 1]])).toEqual(["", []]);
 });
