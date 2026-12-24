@@ -995,10 +995,9 @@ def project_tree(
     # 폴더의 이미지·영상 썸네일/포스터를 백그라운드로 미리 구워 첫 스크롤 딜레이 제거(생성 라이브러리와 동일).
     # 캐시 미스(새로 훑은 경우)에만 + 최근 5분 내 같은 폴더 프리워밍이 있었으면 스킵(포커스 fresh 재조회가
     # 올 때마다 전체 재프리워밍이 재큐잉되던 것 방지). 비디오 ffmpeg 는 세마포어로 폭주 방지.
-    if tree_read.scanned:
-        media = asset_tree.collect_media(children, proj_dir)
-        if media and not thumbs.prewarm_recently(str(proj_dir)):
-            background.add_task(thumbs.prewarm_asset_thumbs, media)  # 두 버킷(256/512) 파일 단위 워밍
+    if tree_read.scanned and asset_tree.has_media(children) and not thumbs.prewarm_recently(str(proj_dir)):
+        # 두 버킷(256/512) 파일 단위 워밍. 대상 모으기도 응답 뒤에 한다 — 목록이 기다리지 않게.
+        background.add_task(lambda: thumbs.prewarm_asset_thumbs(asset_tree.collect_media(children, proj_dir)))
     return {"project": project, "name": proj_dir.name, "children": children, "complete": tree_read.complete}
 
 

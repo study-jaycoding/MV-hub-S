@@ -7,7 +7,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import BackgroundTasks
 
@@ -362,6 +362,113 @@ class AssetTreeCacheTests(unittest.TestCase):
         self.assertIs(hidden.children, hidden_cached.children)
         self.assertIs(visible.children, visible_cached.children)
         self.assertEqual(scan.call_count, 4)
+
+    def test_reading_ahead_opens_folders_together_and_keeps_order_and_failures(self):
+        """앞서 읽기(2026-12-24)는 시점만 바꾼다 — 형제 폴더를 함께 열어도 순서·실패 수는 그대로다."""
+        real = asset_tree.os.scandir
+        together = threading.Barrier(2)  # 하나씩 열면 짝이 안 맞아 깨진다
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            for i in range(6):
+                for name in ("ok", "denied"):
+                    (root / f"s{i}" / name).mkdir(parents=True)
+                    (root / f"s{i}" / name / "a.png").write_bytes(b"x")
+            (root / "_hidden" / "deep").mkdir(parents=True)
+
+            def scandir(path):
+                self.assertNotIn("_hidden", Path(path).parts)
+                if Path(path).name == "denied":
+                    raise PermissionError("isolated")
+                if Path(path).parent == root:
+                    together.wait(timeout=10)
+                return real(path)
+
+            status = [0, 0]
+            with patch.object(asset_tree.os, "scandir", side_effect=scandir):
+                tree = asset_tree.build_tree(root, "", _status=status)
+
+        self.assertEqual(status, [0, 6])
+        self.assertEqual([node["path"] for node in tree], [f"s{i}" for i in range(6)])
+        self.assertEqual(
+            [[(c["path"], [f["path"] for f in c["children"]]) for c in node["children"]] for node in tree],
+            [[(f"s{i}/denied", []), (f"s{i}/ok", [f"s{i}/ok/a.png"])] for i in range(6)],
+        )
+
+    def test_interrupted_listing_counts_entry_and_listing_failures(self):
+        broken = SimpleNamespace(name="broken", path="broken", is_symlink=Mock(side_effect=OSError("kind")))
+        with patch.object(asset_tree.ScanAhead, "read", return_value=([broken], OSError("listing"))):
+            status = [0, 0]
+            self.assertEqual(asset_tree.build_tree(self.project_root, "", _status=status), [])
+        self.assertEqual(status, [0, 2])
+
+    def test_stuck_read_ahead_is_bounded_and_does_not_block_other_scans(self):
+        """앞서 읽는 스레드가 모두 멈춘 NAS 에 붙잡혀도 8개로 끝나고, 다른 폴더는 직접 읽어 끝난다."""
+        real = asset_tree.os.scandir
+        release = threading.Event()
+        entered = threading.Semaphore(0)
+
+        def helpers():
+            return [t for t in threading.enumerate() if t.name == "scan-ahead"]
+
+        for thread in helpers():  # 앞 시험의 스레드가 자리를 비운 뒤 시작
+            thread.join(10)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            for i in range(20):
+                (Path(tmp) / "nas" / f"s{i:02}").mkdir(parents=True)
+            (Path(tmp) / "local" / "shots").mkdir(parents=True)
+            (Path(tmp) / "local" / "shots" / "frame.png").write_bytes(b"image")
+
+            def scandir(path):
+                if Path(path).parent.name == "nas":
+                    entered.release()
+                    release.wait(30)
+                return real(path)
+
+            try:
+                with patch.object(asset_tree.os, "scandir", side_effect=scandir):
+                    with asset_tree.ScanAhead(lambda _entry: True) as ahead:
+                        ahead.read(Path(tmp) / "nas")
+                        for _ in range(8):
+                            self.assertTrue(entered.acquire(timeout=10))
+                    for _ in range(3):
+                        tree = asset_tree.build_tree(Path(tmp) / "local", "")
+                    self.assertEqual(len(helpers()), 8)
+                    self.assertTrue(all(t.daemon for t in helpers()))  # 앱 종료를 붙잡지 않는다
+                    release.set()
+                    for thread in helpers():
+                        thread.join(10)
+            finally:
+                release.set()
+            self.assertEqual(helpers(), [])
+            self.assertFalse(entered.acquire(blocking=False))  # 끝난 훑기의 남은 폴더는 읽지 않는다
+        self.assertEqual(tree[0]["children"][0]["path"], "shots/frame.png")
+
+    def test_tree_reply_does_not_wait_for_thumbnail_preparation(self):
+        """대상 모으기는 응답 뒤 한 번 — 전엔 응답 전에 파일마다 NAS 에 다시 물어 4,552개에서 14초였다(2026-12-24)."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            (root / "shots").mkdir()
+            (root / "sound.wav").write_bytes(b"audio")
+            background = BackgroundTasks()
+            with (
+                patch.object(assets, "_project_dir_info", return_value=(root, False, "test:demo")),
+                patch("app.services.asset_watcher.watch"),
+                patch.object(assets.thumbs, "_PREWARM_RECENT", {}),
+                patch.object(assets.thumbs, "prewarm_asset_thumbs") as prewarm,
+                patch.object(assets.asset_tree, "collect_media", wraps=asset_tree.collect_media) as collect,
+            ):
+                # 그림이 없는 폴더는 5분 제한을 차지하지 않는다 — 곧 들어온 첫 그림을 미리 굽게.
+                assets.project_tree(SimpleNamespace(), background, project="demo", fresh=True)
+                self.assertEqual(background.tasks, [])
+                (root / "shots" / "frame.png").write_bytes(b"image")
+                for _ in range(2):
+                    assets.project_tree(SimpleNamespace(), background, project="demo", fresh=True)
+                collect.assert_not_called()
+                self.assertEqual(len(background.tasks), 1)
+                background.tasks[0].func()
+            asset_tree.invalidate_project_tree(root)
+            prewarm.assert_called_once_with([(root.resolve() / "shots" / "frame.png", "image")])
 
     def test_build_tree_keeps_media_and_hides_internal_entries(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

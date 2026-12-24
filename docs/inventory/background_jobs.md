@@ -47,7 +47,7 @@
 
 | 파일 | 함수 | 대상 |
 | --- | --- | --- |
-| `backend/app/routers/assets.py` | `project_tree` | `thumbs.prewarm_asset_thumbs` |
+| `backend/app/routers/assets.py` | `project_tree` | `lambda: thumbs.prewarm_asset_thumbs(asset_tree.collect_media(children,…` |
 | `backend/app/routers/hf_balance.py` | `receive_observations` | `manager.broadcast` |
 | `backend/app/routers/ingest.py` | `_ingest_in_scope` | `manager.broadcast` |
 | `backend/app/routers/ingest.py` | `ingest_account_report` | `manager.broadcast` |

@@ -682,6 +682,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `windows_drag.py` | Windows 원본 파일 COPY 드래그 · 같은 스레드·COM 범위에서 취소·Esc·버튼 해제 판정과 정리 | `routers/assets` |
 | `asset_mounts.py` | 계정별 마운트 JSON 저장소(파일 잠금 + 원자 저장) | `routers/assets` |
 | `asset_tree.py` | 폴더 트리 재귀 탐색 + 완전성을 같은 세대에 묶는 TTL 캐시 + 무효화 | `routers/assets` |
+| `scan_ahead.py` | 깊은 폴더를 훑을 때 하위 폴더 목록을 8개까지 앞서 읽기(NAS 왕복 줄이기). 순서·상한·실패 판정은 부르는 쪽 | `asset_tree.build_tree` |
 | `reference_match.py` | MCP 참고 그림의 전체 RGB 대조·보수적 원본 연결·시간 및 작업 상한 | `routers/mcp_v2` · `test_reference_match.py` · `test_mcp_reference_import.py` |
 | `asset_watcher.py`(881줄) | watchdog 감시 → 캐시 무효화 + `assets_changed` WS 브로드캐스트 | `main`·`projects` |
 | `asset_registry.py`(약 330줄) | 에셋 대장 관리자(서버, 기본 꺼짐) — 훑기 자식 하나·시간 상한+30초 `taskkill /T /F`·완주 결과만 `BEGIN IMMEDIATE` 한 번에 반영·큰 파일 전용 실행·정한 시간 자동 훑기(서버 시계 2분 창·`consume_slot` 회차 표식·`request_scan(wait=False)`)·서버 종료 때 먼저 정리(끊긴 훑기는 기록을 안 덮음). health·ready 와 무관 | `main`(lifespan)·`routers/asset_registry` |

@@ -1686,6 +1686,40 @@ class AssetMountStoreTests(unittest.TestCase):
                 {f"project-{i}" for i in range(24)},
             )
 
+    def test_broken_mount_file_is_kept_before_it_is_replaced(self) -> None:
+        for broken in (
+            b'{"mounts": [{"name": "old", "path": "C:/old"',
+            b'{"mounts": {"name": "old", "path": "C:/old", "owner": "me"}}',
+            b'{"mounts": null, "old": 1}',
+            b'[{"name": "old", "path": "C:/old"}]',
+            b'{"mounts": [{"name": "old", "location": "C:/old"}]}',
+        ):
+            with self.subTest(broken), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+                path = Path(tmp_dir) / "asset_mounts.json"
+                path.write_bytes(broken)
+
+                asset_mounts.upsert(path, name="new", location="C:/new", owner="me")
+                asset_mounts.upsert(path, name="next", location="C:/next", owner="me")
+
+                self.assertEqual([m["name"] for m in asset_mounts.load(path)], ["new", "next"])
+                kept = list(Path(tmp_dir).glob("asset_mounts.broken-*.json"))
+                self.assertEqual([p.read_bytes() for p in kept], [broken])
+
+    def test_unreadable_mount_file_is_not_replaced(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            path = Path(tmp_dir) / "asset_mounts.json"
+            asset_mounts.save(path, [{"name": "old", "path": "C:/old", "owner": "me"}])
+            before = path.read_bytes()
+
+            with patch.object(Path, "read_text", side_effect=PermissionError("locked")):
+                self.assertEqual(asset_mounts.load(path), [])
+                with self.assertRaises(PermissionError):
+                    asset_mounts.upsert(path, name="new", location="C:/new", owner="me")
+                with self.assertRaises(PermissionError):
+                    asset_mounts.remove(path, name="old", owner="me")
+
+            self.assertEqual(path.read_bytes(), before)
+
     def test_remove_preserves_same_name_owned_by_another_account(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
             path = Path(tmp_dir) / "mounts.json"
