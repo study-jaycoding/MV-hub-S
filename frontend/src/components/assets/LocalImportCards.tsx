@@ -1,4 +1,5 @@
-import { useScopedConfirm } from "../../lib/useScopedConfirm";
+import { CONFIRM_STALE, useScopedConfirm } from "../../lib/useScopedConfirm";
+import { askNotice } from "../../lib/askConfirm";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../api";
@@ -110,7 +111,7 @@ export function LocalImportCards({ items, workspaceId, onPreview, onInfo, onCont
     if (missing && !selected.length) flashMsg(t("{n}장은 폴더를 정하세요").replace("{n}", String(missing)));
     if (busy || !onControl || !selection(selected).length || !selected.every(item => item.current())) return;
     if (action === "remove" && !await ask(t("보관 대기에서 삭제합니다. 이 PC 파일과 이미 복사된 파일은 남습니다."), { confirmLabel: "삭제", danger: true })) return;
-    if (action === "remove" && !selected.every(unchangedRef.current)) return;
+    if (action === "remove" && !selected.every(unchangedRef.current)) return void askNotice(CONFIRM_STALE);
     closeMenu(true); setBusy(true);
     try {
       const result = await onControl(action, selection(selected), target, selected[0]?.context);

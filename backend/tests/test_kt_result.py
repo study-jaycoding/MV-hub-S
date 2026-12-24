@@ -610,6 +610,15 @@ def test_slow_kt_does_not_hold_the_deferred_list(result, api, monkeypatch):
     rows = api.get(ROOT + "kt-attempts").json()
     assert len(rows) == 7 and len(calls) == 6 and not any("unasked" in row for row in rows)  # 옛 화면은 전처럼 모두 묻는다
 
+    one = ROOT + "kt-attempts/" + "c" * 64 + "-1"
+    assert "unasked" not in api.get(one).json()
+
+    def offline(path):
+        raise kt_catalog.Offline("down")
+    monkeypatch.setattr(kt_catalog, "get", offline)
+    row = api.get(one).json()
+    assert row["state"] == "accepted" and row["unasked"]  # 못 물은 답을 도는 중으로 보이지 않는다
+
 
 def test_review_resume_isolates_one_record(result, api, monkeypatch):
     from app.services import kt_result

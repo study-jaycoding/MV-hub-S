@@ -588,9 +588,13 @@ export function SettingsPanel({
       dbBusy || !await ask(
         `${device}에서 만든 ${when} 메타데이터를 적용합니다.\n현재 로컬 데이터는 먼저 안전하게 보관되며, 적용 후 재로그인합니다.\n계속할까요?` + unsavedNote(),
         { confirmLabel: "적용" },
-      ) || mark !== unsavedMark()
+      )
     ) {
       setDbMsg("서버 백업 가져오기를 취소했습니다.");
+      return false;
+    }
+    if (mark !== unsavedMark()) {
+      void askNotice(CONFIRM_STALE);
       return false;
     }
     setDbBusy(true);

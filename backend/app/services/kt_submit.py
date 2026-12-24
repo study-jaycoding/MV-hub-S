@@ -334,7 +334,7 @@ def look(account: str, attempt: str, *, register=None, resume=False) -> Optional
     record = _read(path)
     context = record.get("context")
     if record["state"] == "accepted":
-        number = record["job_id"]
+        number, job = record["job_id"], {}
         try:
             if context:
                 answer = kt_catalog.get(f"/api/generation-jobs/{number}")
@@ -360,6 +360,8 @@ def look(account: str, attempt: str, *, register=None, resume=False) -> Optional
             record["state"] = state
             atomic_write_text(path, json.dumps(record))
     reply = {"id": attempt, "existing": True, **_public(record)}
+    if record["state"] == "accepted" and not job:
+        reply["unasked"] = True  # KT 의 답을 못 받았다 — '도는 중'으로 본 것이 아니다
     if register and context and record["state"] == "done":
         reply["gen_ids"] = register(attempt, record)
     return reply

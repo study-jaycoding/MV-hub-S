@@ -129,6 +129,7 @@ export async function submitKt(inputs: KtInputs, picture: Blob[] | undefined, ag
       if (!res.ok) await throwHttpError(res, SUBMIT_URL);
       const attempt = await res.json() as KtAttempt;
       if (account === getAccountNamespace() && link && attempt.id) {
+        sawRunning(attempt);
         rememberKtAttempt(link, attempt);
         if (attempt.state === "done" && !attempt.gen_ids) {
           const result = await refreshKtAttempt(link.scene_id, link.card_id, attempt.id);
@@ -188,6 +189,9 @@ function rememberKtAttempt(link: AttemptLink, attempt: KtAttempt) {
   results.set(key, [...before.filter(item => item.id !== attempt.id), attempt]);
   resultListeners.forEach(fn => fn());
 }
+// 이 화면이 도는 것을 본 요청. 본 뒤에 끝나면 방금 끝난 것이고, 못 본 채 끝나 있으면 앱이 닫힌 사이 끝난 것이다(완료를 알리지 않는다)
+const running = new Set<string>();
+const sawRunning = (item: KtAttempt) => { if (item.id && item.state === "accepted" && !item.unasked) running.add(item.id); };
 let context = 0;
 let assigning = false;
 subscribeAccountContext(() => {
@@ -195,6 +199,7 @@ subscribeAccountContext(() => {
   assigning = false;
   results.clear();
   checks.clear();
+  running.clear();
   resultListeners.forEach(fn => fn());
 });
 // 복원 목록을 먼저 전부 알리고 담기는 기존 단건 조회(서버의 계정·DB 재검사)로 한 건씩 잇는다.
@@ -227,7 +232,10 @@ export async function resumeKtAttempts() {
     return response.ok ? { attempts: await response.json() as Array<AttemptLink & KtAttempt>, retry: response.headers?.get("X-KT-Retry") } : null;
   }, 20_000, LOST).catch(() => null);
   if (start !== context || account !== getAccountNamespace() || !Array.isArray(answer?.attempts)) return;
-  for (const attempt of answer.attempts) rememberKtAttempt(attempt, { ...attempt, restored: true });
+  for (const attempt of answer.attempts) {
+    sawRunning(attempt);
+    rememberKtAttempt(attempt, { ...attempt, restored: !attempt.id || !running.has(attempt.id) });
+  }
   void followAssignments();
   return !answer.retry;
 }
@@ -272,11 +280,10 @@ export async function refreshKtAttempt(scene_id: string, card_id: string, id: st
   }
   const attempt = await pending;
   if (start !== context || account !== getAccountNamespace()) return null;
-  const previous = attempt && ktAttempts(scene_id, card_id)?.find(item => item.id === id);
-  if (attempt && attempt.state !== "accepted") {
-    // 목록이 KT 에 못 물은 채 준 접수는 첫 답이 '끝남'이면 앱이 닫힌 사이 끝난 것이다 — 방금 끝난 것으로 알리지 않는다
-    rememberKtAttempt({ scene_id, card_id }, previous?.restored && (previous.state === "done" || previous.unasked)
-      ? { ...attempt, restored: true } : attempt);
-  } else if (previous?.unasked) rememberKtAttempt({ scene_id, card_id }, { ...previous, unasked: undefined });
+  if (attempt?.state === "accepted") sawRunning(attempt);
+  else if (attempt) {
+    const previous = ktAttempts(scene_id, card_id)?.find(item => item.id === id);
+    rememberKtAttempt({ scene_id, card_id }, previous?.restored && !running.has(id) ? { ...attempt, restored: true } : attempt);
+  }
   return attempt;
 }

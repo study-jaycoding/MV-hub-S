@@ -1,4 +1,5 @@
-import { askConfirm } from "./askConfirm";
+import { askConfirm, askNotice } from "./askConfirm";
+import { CONFIRM_STALE } from "./useScopedConfirm";
 // 저장하지 못한 것이 있는 동안 창을 닫거나 새로고침하면 브라우저가 한 번 묻게 하는 문지기(beforeunload). 묻는 글은 브라우저의 것이다.
 //  · holdUnload(이름, 켬) — 누가 쥐고 있는 동안만 묻는다(편집 탭의 '저장 안 됨' 문서 · 캔버스 저장 실패 · 작업표 설명 초안 · 부분 수정 창 —
 //    56회차 전에는 편집 탭뿐이었다). 이름은 아래 PLACES 의 것 — 안내 글이 쥔 곳을 말한다.
@@ -55,7 +56,9 @@ async function canLeave(message: string, ask: Ask, confirmLabel = "나가기"): 
   asking = true;
   const before = changes;
   try {
-    return await ask(message, { confirmLabel }) && before === changes;
+    if (!await ask(message, { confirmLabel })) return false;
+    if (before !== changes) void askNotice(CONFIRM_STALE);
+    return before === changes;
   } finally {
     asking = false;
   }

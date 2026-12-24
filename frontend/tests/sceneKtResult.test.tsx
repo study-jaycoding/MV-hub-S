@@ -488,11 +488,15 @@ it("목록이 KT 에 못 물은 접수는 첫 답이 끝남이면 복원이고, 
   setHubFeatures(["kt_result_v1"]);
   const rows = ["slept", "awake"].map(id => ({ scene_id: "unasked", card_id: id, id, state: "accepted", unasked: true }));
   const done = (id: string) => Response.json({ id, state: "done", gen_ids: [id] });
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(rows)).mockResolvedValueOnce(done("slept"))
-    .mockResolvedValueOnce(Response.json({ id: "awake", state: "accepted" })).mockResolvedValueOnce(done("awake")));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(rows))
+    .mockResolvedValueOnce(Response.json({ id: "slept", state: "accepted", unasked: true })).mockResolvedValueOnce(done("slept"))
+    .mockResolvedValueOnce(Response.json({ id: "awake", state: "accepted" }))
+    .mockResolvedValueOnce(Response.json(rows.slice(1))).mockResolvedValueOnce(done("awake")));
   await resumeKtAttempts();
+  await refreshKtAttempt("unasked", "slept", "slept"); // 단건도 KT 에 못 물었으면 본 것이 아니다
   await refreshKtAttempt("unasked", "slept", "slept");
   await refreshKtAttempt("unasked", "awake", "awake");
+  await resumeKtAttempts(); // 늦게 온 목록이 못 물었다고 해도 이미 도는 것을 봤다
   await refreshKtAttempt("unasked", "awake", "awake");
   expect(ktAttempts("unasked", "slept")?.[0]).toMatchObject({ state: "done", restored: true });
   expect(ktAttempts("unasked", "awake")?.[0].state).toBe("done");

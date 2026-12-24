@@ -311,6 +311,18 @@ it("선택과 메뉴를 연 뒤 목적지가 바뀌면 새 버전으로 승낙�
   expect(mocks.control.mock.calls[0][1][0].revision).toBe("new");
 });
 
+it("삭제를 묻는 동안 그 카드의 상태가 바뀌면 지우지 않고 까닭을 알린다", async () => {
+  const notice = vi.spyOn(dialogs, "askNotice").mockResolvedValue();
+  let answer!: (yes: boolean) => void;
+  vi.mocked(dialogs.askConfirm).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+  await render(); await context(); await menuClick("삭제");
+  await render([{ ...item("one"), state: "queued" }]);
+  await act(async () => answer(true));
+  expect(mocks.control).not.toHaveBeenCalled();
+  expect(notice).toHaveBeenCalledWith(expect.stringContaining("실행하지 않았습니다"));
+  notice.mockRestore();
+});
+
 it("원본 복사는 20개 제한과 실제 제외 수를 알리고 프로젝트 간 덮어쓰기를 막는다", async () => {
   for (const n of [20, 21]) {
     await render(Array.from({ length: n }, (_, i) => item(String(i))));
