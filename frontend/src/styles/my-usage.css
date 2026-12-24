@@ -15,7 +15,6 @@
 .my-usage-seg { display:flex; border:1px solid var(--border2,#3d4536); border-radius:8px; overflow:hidden; }
 .my-usage-seg button { padding:4px 10px; border:none; border-radius:0; background:transparent; color:var(--muted); font-size:12px; }
 .my-usage-seg button[aria-pressed=true] { background:var(--accent,#c8f03c); color:var(--accent-ink,#11140c); font-weight:700; }
-.my-usage-window select { border:1px solid var(--border2,#3d4536); border-radius:8px; padding:4px 8px; font-size:12px; color:var(--muted); background:var(--panel); }
 .my-usage-close { width:26px; height:26px; padding:0; display:grid; place-items:center; border:1px solid var(--border2,#3d4536); border-radius:8px; background:transparent; color:var(--muted); font-size:14px; }
 .my-usage-window button:active { transform:none; }
 .my-usage-window button:focus-visible,.my-usage-window select:focus-visible { outline:2px solid var(--accent,#c8f03c); outline-offset:2px; }
