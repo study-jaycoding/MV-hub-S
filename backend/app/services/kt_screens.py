@@ -285,7 +285,7 @@ _MEDIA_JS = r"""((base, model) => {
       [row.querySelector('.seedance-reference-token')?.textContent.trim(), visual(row.querySelector('.seedream-reference-preview img'))]);
     if (model === 'seedance') return [
       ...all('img[src^="blob:"]').map(el => ['', visual(el)]),
-      ...all('.seedance-local-video-row').map(row => [row.textContent.match(/mvhub-[\da-f]+-\d+\.(mp4|mov)/g)?.join('|') ?? '', visual(row.querySelector('video'))]),
+      ...all('.seedance-local-video-row').map(row => [row.textContent.match(/【Video \d+】|mvhub-[\da-f]+-\d+\.(mp4|mov)/g)?.join('|') ?? '', visual(row.querySelector('video'))]),
     ];
     if (model === 'kling') return all('.kling-reference-list > li').map(row => [
       [...row.querySelectorAll('strong,strong + span')].map(el => el.textContent.trim()).join('|'), visual(row.querySelector('img,video'))]);

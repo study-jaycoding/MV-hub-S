@@ -169,14 +169,14 @@ function draw() {
     '<div class=form-group><span></span><button class="drop-zone seedance-drop-zone">이미지 선택</button><input type=file hidden>' + select('role', '', ['first_frame', 'last_frame', 'reference_image']) + '</div>' +
     '<div contenteditable=true style="white-space:pre-wrap" aria-label="Seedance 프롬프트" data-prompt-value=""></div>' + select('ratio', '화면비', ['adaptive', '16:9']) +
     '<input type=number data-key=duration aria-label="Seedance 영상 길이">' + select('resolution', '해상도', ['480p', '720p', '1080p']) + '<div id=more></div>';
-  if (['41', '42', '43', '44'].includes(mode)) {
+  if (['41', '42', '43', '44', '45'].includes(mode)) {
     body.insertAdjacentHTML('beforeend', '<input id=clips type=file multiple hidden accept=".mp4,.mov"><select id=seedance-video-asset-group aria-label="첨부 저장 Group"><option>one</option></select>');
     const group = document.getElementById('seedance-video-asset-group');
     if (mode !== '44') group.add(new Option(mode === '42' ? 'two' : 'base'));
     document.getElementById('clips').onchange = e => {
       prompt.textContent = prompt.textContent.replace(/【Video (\d+)】/g, (_, n) => `【Video ${+n + e.target.files.length}】`); prompt.oninput();  // KT 는 넣은 영상 수만큼 앞의 번호를 민다
       body.querySelector('[data-key=role]').innerHTML = '<option>reference_image</option>';  // 역할도 하나만 남긴다
-      for (const file of e.target.files) body.insertAdjacentHTML('beforeend', `<div class="seedance-local-video-row ${mode === '43' ? 'invalid' : ''}">${file.name}</div>`);
+      for (const file of e.target.files) body.insertAdjacentHTML('beforeend', `<div class="seedance-local-video-row ${mode === '43' ? 'invalid' : ''}"><button>【Video ${mode === '45' ? 1 : body.querySelectorAll('.seedance-local-video-row').length + 1}】</button>${file.name}</div>`);
     };
   }
   if (mode === '15') setTimeout(() => { const img = new Image(); img.src = URL.createObjectURL(new Blob(['x'])); body.querySelector('span').append(img); body.querySelector('[data-key=role]').hidden = true; }, 200);

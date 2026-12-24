@@ -33,7 +33,7 @@ const words = name => `<div class="resizable-prompt-input" contenteditable=true 
 const panels = {
   Kling() {
     const model = state.values['Kling 모델'] || KLING[0], preview = model === KLING[2], flash = model === KLING[1];
-    const rows = state.files.map(f => `<li>${f.role === "reference_video" ? "" : `<img src="${f.url}">`}<div><strong>${f.name}</strong><span>${{first_frame: '첫 프레임', reference_image: '참조 이미지', reference_video: '참조 영상'}[f.role]}</span><button type=button>Image 1</button></div></li>`).join('');
+    const rows = state.files.map(f => `<li>${f.role === "reference_video" ? "" : `<img src="${f.url}">`}<div><strong>${f.name}</strong><span>${{first_frame: '첫 프레임', reference_image: '참조 이미지', reference_video: '참조 영상'}[f.role]}</span><button type=button>제거</button></div></li>`).join('');
     const kind = state.values['생성 방식'];
     return `<div class="generate-panel kling-panel"><div class=generate-panel-body>${pick('Kling 모델', ['', ...KLING])}${pick('생성 방식', ['auto', 'text', 'image', ...(preview ? [] : ['omni'])])}${words('Kling 프롬프트')}
       ${kind === 'text' ? '' : pick('추가할 입력 역할', ['first_frame', 'last_frame', ...(kind === 'omni' ? ['reference_image', 'reference_video'] : [])])}<input type=file multiple hidden aria-label="Kling 참조 파일" accept=".png,.jpg,.jpeg"><ul class=kling-reference-list>${rows}</ul>
@@ -490,13 +490,15 @@ def test_one_picture_keeps_typed_marks_as_before(api, monkeypatch):  # noqa: F81
 def test_only_old_leftover_folders_are_cleaned(tmp_path, monkeypatch):
     import os
     monkeypatch.setattr(kt_window.tempfile, "tempdir", str(tmp_path))
-    for name in ("mvhub-kt-aaaaaaaa", "mvhub-kt-bbbbbbbb", "other-aaaaaaaa"):
+    ours = "mvhub-0123456789abcdef-1.mp4"
+    for name, file in (("mvhub-kt-media-aaaaaaaa", ours), ("mvhub-kt-media-bbbbbbbb", ours), ("mvhub-kt-media-cccccccc", "note.txt"), ("mvhub-kt-20261224", ours)):
         (tmp_path / name).mkdir()
-        (tmp_path / name / "x.mp4").write_bytes(b"x")
-        if name != "mvhub-kt-bbbbbbbb":
+        (tmp_path / name / file).write_bytes(b"x")
+        if not name.endswith("b"):
             os.utime(tmp_path / name, (time.time() - 90000,) * 2)
     kt_window._clean_stale_media()
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["mvhub-kt-bbbbbbbb", "other-aaaaaaaa"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["mvhub-kt-20261224", "mvhub-kt-media-bbbbbbbb", "mvhub-kt-media-cccccccc"]
+    assert (tmp_path / "mvhub-kt-media-cccccccc" / "note.txt").exists()
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -604,7 +606,7 @@ def test_multiple_files_on_fake_image_form(queue, nano):
     assert queue.seen["generate"] == 0
 
 
-@pytest.mark.parametrize("shot", [41, 42, 43, 44])
+@pytest.mark.parametrize("shot", [41, 42, 43, 44, 45])  # 45 = KT 가 번호를 다르게 붙인 화면
 def test_seedance_videos_group_and_invalid_rows(queue, shot, monkeypatch):
     from test_kt_fill import PAGE as SEEDANCE
     queue.seen["page"] = SEEDANCE

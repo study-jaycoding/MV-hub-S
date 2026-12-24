@@ -12,7 +12,7 @@ import hashlib
 import json
 import logging
 import os
-import shutil
+import re
 import socket
 import subprocess
 import tempfile
@@ -315,11 +315,15 @@ def _settle(tab: _Tab, want: dict, options: dict) -> None:
 
 
 def _clean_stale_media() -> None:
-    """허브가 강제로 꺼져 남은 우리 임시 폴더만 하루 뒤에 치운다."""
-    for folder in Path(tempfile.gettempdir()).glob("mvhub-kt-????????"):
+    """허브가 강제로 꺼져 남은 우리 파일만 하루 뒤에 치운다. 다른 것이 든 폴더는 남는다."""
+    for folder in Path(tempfile.gettempdir()).glob("mvhub-kt-media-????????"):
         try:
-            if not folder.is_symlink() and folder.is_dir() and time.time() - folder.stat().st_mtime > 86400:
-                shutil.rmtree(folder, ignore_errors=True)
+            if folder.is_symlink() or time.time() - folder.stat().st_mtime < 86400:
+                continue
+            for file in folder.iterdir():
+                if re.fullmatch(r"mvhub-[0-9a-f]{16}-\d+\.\w+", file.name):
+                    file.unlink()
+            folder.rmdir()
         except OSError:
             continue
 
@@ -327,7 +331,7 @@ def _clean_stale_media() -> None:
 def _copy_media(tab: _Tab, spec: Spec, names: list[str]) -> None:
     screen = kt_screens.SCREENS[spec.model]
     _clean_stale_media()
-    with tempfile.TemporaryDirectory(prefix="mvhub-kt-", ignore_cleanup_errors=True) as folder:
+    with tempfile.TemporaryDirectory(prefix="mvhub-kt-media-", ignore_cleanup_errors=True) as folder:
         paths = []
         for item, name in zip(spec.media, names):
             path = Path(folder) / name
@@ -374,7 +378,7 @@ def _give_media(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
             elif screen.name == "fal":
                 labels.append(f"Reference {kind.title()} URLs 파일 선택|{name}")
             else:
-                labels.append("" if kind == "image" else name)
+                labels.append("" if kind == "image" else f"【Video {i}】|{name}")
         group = None
         if screen.name == "seedance":
             if kind == "image":
