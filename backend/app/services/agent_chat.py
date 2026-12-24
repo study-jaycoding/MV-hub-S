@@ -864,11 +864,11 @@ class AgentChat:
             runtime = self._runtimes.get(turn_id) if turn_id else None
         if not runtime:
             return False
-        # shortcut: 프롬프트는 항목마다 2000자까지만 카드에 싣는다 — 더 긴 프롬프트가 흔해지면 전문 보기를 붙인다
+        # 프롬프트는 자르지 않는다 — [실행] 을 누르는 사람이 제출되는 글을 모두 봐야 한다(길이는 PlanItem 이 4000자로 막는다)
         # 카드의 설정 칩 — get_result 표시 필드와 같은 세 개만(짧은 글·숫자만)
         summary = {"plan_id": str(plan["plan_id"]), "title": plan.get("title"), "status": plan.get("status"),
                    "workspace": plan.get("workspace"),
-                   "items": [{"model": item.get("model"), "prompt": str(item.get("prompt") or "")[:2000],
+                   "items": [{"model": item.get("model"), "prompt": str(item.get("prompt") or ""),
                               "params": {key: value[:40] if isinstance(value, str) else value
                                          for key, value in (item.get("params") or {}).items()
                                          if key in ("aspect_ratio", "resolution", "duration")

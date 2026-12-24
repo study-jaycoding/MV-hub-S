@@ -77,6 +77,8 @@ export function AgentPlanCard({ plan, exec, estimate, progress, onExecute, onRev
   const forked = !!plan.forked;
   const restored = plan.restored_reference;
   const readOnly = forked || !!restored;
+  // shortcut: 예전 카드는 글을 2000자에서 잘라 저장했다(표시 없음) — 딱 2000자면 잘린 것으로 본다. 예전 대화가 다 사라지면 지운다
+  const cut = items.some((item) => [...(item.prompt ?? "")].length === 2000);
   const [fetched, setFetched] = useState<Record<string, Generation | null>>({}); // null = 못 읽음
 
   const rows = items.map((_, index) => {
@@ -193,9 +195,10 @@ export function AgentPlanCard({ plan, exec, estimate, progress, onExecute, onRev
       ) : (
         <>
           <p className="agent-plan-warn"><WarnIcon />{t("실행하면 크레딧이 나갑니다")}</p>
+          {cut && <p className="agent-plan-fail">{t("글이 앞부분만 남은 예전 계획이라 실행할 수 없어요. 계획을 다시 만들어 달라고 하세요.")}</p>}
           {exec?.state === "failed" && <p className="agent-plan-fail" role="alert">{exec.message}</p>}
           <div className="agent-plan-actions">
-            <button type="button" className="agent-plan-run" onClick={onExecute} disabled={running}
+            <button type="button" className="agent-plan-run" onClick={onExecute} disabled={running || cut}
               aria-label={running ? t("실행하는 중") : t("계획 실행 — 크레딧이 나갑니다")}>
               {running ? t("실행하는 중") : t("실행")}
             </button>
