@@ -2,9 +2,12 @@
 //  길이는 **그림 트랙**의 길이다(2026-10-14): 서버가 파일 머리(moov)에서 프레임 수를 읽는다. video.duration 은 소리까지 친 파일
 //  길이라 Seedance 원본에서 그림보다 약 1프레임 길었고, 그 길이로 넣은 클립이 Resolve 의 원본보다 길어 타임라인 만들기가 막혔다.
 //  서버가 못 읽으면(옛 서버·분할 MP4 등) 예전처럼 video.duration 을 쓴다. 어느 쪽이든 편집 눈금(24fps)의 프레임으로 **내린다**.
+import { useEffect, useReducer } from "react";
 import { EDIT_FPS } from "./editTimeline";
+import { FRAME_SECONDS } from "./viewTiming";
 
 const known = new Map<string, number>();
+const frameSeconds = new Map<string, number>(); // 서버가 읽은 한 프레임 길이(1/fps)
 const exact = new Set<string>(); // 서버가 읽은 그림 길이로 잰 주소 — 나머지(성공한 것)는 video.duration 으로 쟀다
 // video.duration 으로 잰 주소 → 잰 때. RETRY_MS 가 지나 다시 물으면 그림 길이만 다시 묻는다(영상은 다시 받지 않는다) — 서버가
 //  잠깐 못 읽었거나 옛 서버를 새로 켠 뒤에도 새로 고칠 때까지 소리까지 친 길이로 굳어 있었다(Codex 37회차).
@@ -49,12 +52,29 @@ async function pictureSeconds(url: string): Promise<number | null> {
     if (!res.ok) return null;
     const body = (await res.json()) as { frames?: unknown; fps?: unknown };
     const seconds = Number(body.frames) / Number(body.fps);
-    return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+    if (!Number.isFinite(seconds) || seconds <= 0) return null;
+    frameSeconds.set(url, 1 / Number(body.fps));
+    return seconds;
   } catch {
     return null;
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+/** 띄운 영상들의 한 프레임(초) — 여럿이면 읽은 것 가운데 가장 촘촘한 것, 하나도 모르면 1/24. */
+export function useFrameSeconds(urls: readonly string[]): number {
+  const key = JSON.stringify(urls);
+  const [, loaded] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    let alive = true;
+    for (const url of JSON.parse(key) as string[]) {
+      if (!frameSeconds.has(url)) void pictureSeconds(url).then(() => { if (alive) loaded(); });
+    }
+    return () => { alive = false; };
+  }, [key]);
+  const read = urls.flatMap((url) => frameSeconds.get(url) ?? []);
+  return read.length ? Math.min(...read) : FRAME_SECONDS;
 }
 
 async function probe(url: string): Promise<number | null> {

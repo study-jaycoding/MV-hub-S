@@ -8,7 +8,7 @@ export const IMG_DUR = 3; // 이미지 클립 기본 길이(초) — 서버 MERG
 export const MIN_LEN = 0.1;
 export const MAX_LEN = 3600; // 서버 MERGE_MAX_LEN 과 같다
 const FPS = 30; // 타임코드 프레임 기준(HH:MM:SS:FF)
-// shortcut: 한 프레임 단추 = 1/24초 — 브라우저가 영상의 프레임 수를 알려 주지 않는다. 다른 fps 에서 어긋나 보이면 requestVideoFrameCallback 으로.
+// 한 프레임 단추의 기본 — 영상의 실제 fps 를 읽지 못했을 때만(lib/videoDuration useFrameSeconds)
 export const FRAME_SECONDS = 1 / 24;
 
 // 끌기·숫자 칸으로 정한 길이 — 0.1초 단위, MIN_LEN~MAX_LEN
@@ -86,7 +86,8 @@ export function locate(play: readonly number[], t: number): { index: number; off
   for (let i = 0; i < play.length; i++) {
     if (play[i] <= 0) continue;
     last = i;
-    if (t < acc + play[i]) return { index: i, offset: Math.max(0, t - acc) };
+    // 1/30초를 30번 더하면 0.9999999999999999 — 그 오차 안이면 경계로 보고 다음 조각으로
+    if (t < acc + play[i] - 1e-6) return { index: i, offset: Math.max(0, t - acc) };
     acc += play[i];
   }
   return last < 0 ? { index: 0, offset: 0 } : { index: last, offset: play[last] };
