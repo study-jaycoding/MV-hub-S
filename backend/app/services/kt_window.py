@@ -259,7 +259,7 @@ def _holds(tab: _Tab, want: dict) -> bool:
     return tab.value("read") == want
 
 
-def _drive(tab: _Tab, spec: Spec) -> dict:
+def _drive(tab: _Tab, spec: Spec, library: Optional[Library] = None) -> dict:
     """칸을 채우고, 마지막에 확인한 화면의 값을 돌려준다."""
     _attach(tab)
     if tab.send("Page.navigate", url=spec.url).get("errorText"):
@@ -283,6 +283,14 @@ def _drive(tab: _Tab, spec: Spec) -> dict:
         rows, error, _ = json.loads(want["media"])
         if rows or error:
             raise KtFillError("KT 화면에 남은 값이 있음")
+    if library:
+        # KT는 프로젝트 칸을 벗어날 때 참조와 첨부 Group을 초기화한다.
+        tab.page = f"{kt_screens.LIBRARY_JS}({tab.page})"
+        want.update(project=library.project, library="[]")
+        if (not tab.until("writeProject", 10, bool, library.project)
+                or not tab.value("commitProject", library.project)
+                or tab.value("read")["project"] != library.project):
+            raise KtFillError("KT 보관함 프로젝트나 입력값이 다름")
     if want["prompt"] and not tab.until("pastePrompt", 10, bool, want["prompt"]):  # KT 는 읽는 중에 프롬프트를 잠근다
         raise KtFillError("KT 프롬프트 칸을 쓸 수 없음")
     _settle(tab, want, options)
@@ -445,8 +453,6 @@ def _give_image(tab: _Tab, spec: Spec, want: dict, options: dict) -> None:
 def _give_assets(tab: _Tab, library: Library, want: dict) -> None:
     if "media" in want and json.loads(want["media"])[2] != library.group:
         raise KtFillError("KT 보관함과 영상의 Group이 다름")
-    tab.page = f"{kt_screens.LIBRARY_JS}({tab.page})"
-    want.update(project=library.project, library="[]")
     if tab.until("read", 5, lambda got: got == want) != want:
         raise KtFillError("KT 보관함 프로젝트나 입력값이 다름")
     for i, asset_id in enumerate(library.ids, 1):
@@ -488,10 +494,12 @@ def fill(spec: Spec, account: str, *, then: Optional[Callable[[_Tab, dict], None
         guard.start()
         try:
             tab = _Tab(ws, deadline, spec.url, kt_screens.SCREENS[spec.model].page)
-            # PC 파일 칸에는 영상만 넘겨 이미지 번호가 밀리지 않게 한다.
-            want = _drive(tab, replace(spec, media=spec.media[len(library.ids):]) if library else spec)
             if library:
+                # PC 파일 칸에는 영상만 넘겨 이미지 번호가 밀리지 않게 한다.
+                want = _drive(tab, replace(spec, media=spec.media[len(library.ids):]), library)
                 _give_assets(tab, library, want)
+            else:
+                want = _drive(tab, spec)
             if then:
                 then(tab, want)
         finally:

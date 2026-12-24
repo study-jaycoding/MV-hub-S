@@ -88,7 +88,7 @@ function Summary({ inputs, pictures }: { inputs: KtInputs; pictures?: string[] }
       <Row name="대상 샷">{inputs.target?.label ?? "없음"}</Row>
       <Row name="모델">{inputs.model.label}</Row>
       <Row name="옵션">{optionsText(inputs)}</Row>
-      {!!count && <span className="warn scene-kt-once">{t("이미지 {n}장이 KT 공용 보관함에 등록됨").replace("{n}", String(count))}</span>}
+      {!!count && <span className="warn scene-kt-once">{t("누르면 이미지 {n}장이 KT 공용 보관함에 올라가 남음 · KT 사용자에게 보일 수 있음").replace("{n}", String(count))}</span>}
       {inputs.media.length ? <MediaRows inputs={inputs} pictures={pictures} /> : <Row name="이미지">없음</Row>}
       {inputs.kind === "video" && inputs.media.length > 0 && <Row name="이미지 역할">{KT_IMAGE_ROLES[inputs.imageRole]}</Row>}
       {video && inputs.model.id.startsWith("dreamina-") && <span className="warn">{t("영상은 KT Asset Library에도 등록됨")}</span>}
@@ -279,7 +279,7 @@ function KtCardBody({ card, sceneId, cardsById, edges, laneDelta, open, onConfig
               title={!canSubmit ? "생성은 KT 화면에서 직접 누름" : SUBMIT_TIP} onClick={() => void ask()}>KT 생성</button>
           </div>
           <div className="scene-kt-pop">
-            {!!count && <span className="scene-kt-once">{t("이미지 {n}장이 KT 공용 보관함에 등록됨").replace("{n}", String(count))}</span>}
+            {!!count && <span className="scene-kt-once">{t("누르면 이미지 {n}장이 KT 공용 보관함에 올라가 남음 · KT 사용자에게 보일 수 있음").replace("{n}", String(count))}</span>}
             {catalog ? ktShotSteps(catalog, targetId || halfway).map(({ name, value, options }, i) =>
               <Row key={name} name={name}><Pick name={name} value={value} options={options} onPick={key => { if (i < 2) setHalfway(key); onConfig(card.id, { targetId: i < 2 ? "" : key }); }} /></Row>)
               : inputs.target && <Row name="대상 샷">{inputs.target.label}</Row>}

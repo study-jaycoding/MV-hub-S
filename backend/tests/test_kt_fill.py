@@ -223,6 +223,13 @@ def fake_kt(monkeypatch, tmp_path):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             found = seen["api"].get(self.path) if self.path.startswith("/api/") else None
+            if isinstance(found, tuple):
+                code, location = found
+                self.send_response(code)
+                if location:
+                    self.send_header("Location", location)
+                self.end_headers()
+                return
             body = seen["page"].encode() if found is None else found if isinstance(found, bytes) else json.dumps(found).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")

@@ -141,8 +141,11 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
             return latest, True
         return home / f"{fingerprint}-{int(latest.stem.rsplit('-', 1)[1]) + 1 if latest else 1}.json", False
 
-    def show(path: Path) -> dict:
-        return {"id": path.stem, "existing": True, **_public(_read(path))}
+    def show(path: Path, *, in_window: bool = False) -> dict:
+        record = _read(path)
+        if not in_window and record["state"] == "unknown" and kt_window.busy():
+            raise kt_window.KtBusy("다른 KT 입력이 진행 중")
+        return {"id": path.stem, "existing": True, **_public(record)}
 
     path, taken = next_path()
     if taken:
@@ -190,7 +193,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
             raise kt_window.KtFillError("KT 화면에서 다른 요청이 진행 중")
         path, taken = next_path()
         if taken:
-            out.update(show(path))
+            out.update(show(path, in_window=True))
             return
         try:
             with open(path, "x", encoding="utf-8") as file:  # 있으면 실패 — 여러 곳에서 동시에 눌러도 하나만 지나간다
@@ -198,7 +201,7 @@ def submit(spec: kt_window.Spec, account: str, recheck: Callable[[], None], agai
                 file.flush()
                 os.fsync(file.fileno())
         except FileExistsError:
-            out.update(show(path))
+            out.update(show(path, in_window=True))
             return
         try:
             recheck()  # 예약하는 사이 계정이 바뀌었을 수 있다

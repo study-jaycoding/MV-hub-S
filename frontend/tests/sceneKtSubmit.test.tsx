@@ -68,10 +68,16 @@ it("KT 입력 전과 생성 확인 창에서 공용 등록을 알리고 실패�
   setHubFeatures([...ALL, "kt_media_v1", "kt_library_v1"]);
   submit = async () => Response.json({ state: "failed", note: "이미지 2 · KT 보관함 검수 실패" });
   await draw("seedance_2_5", SHOT, true, false, undefined, twoImages);
-  const notice = "이미지 2장이 KT 공용 보관함에 등록됨";
+  const notice = "누르면 이미지 2장이 KT 공용 보관함에 올라가 남음 · KT 사용자에게 보일 수 있음";
   expect(host.querySelector(".scene-kt-pop")?.textContent).toContain(notice);
   await press("KT 생성");
   expect(document.querySelector(".scene-kt-summary")?.textContent).toContain(notice);
+  try {
+    act(() => setLang("en"));
+    for (const place of [".scene-kt-pop", ".scene-kt-summary"]) {
+      expect(document.querySelector(place)?.textContent).toContain("store 2 images in the shared KT Asset Library. Other KT users may see them.");
+    }
+  } finally { act(() => setLang("ko")); }
   await press("생성 요청");
   expect(sent[0].getAll("media")).toHaveLength(2);
   expect(host.textContent).toContain("이미지 2 · KT 보관함 검수 실패");

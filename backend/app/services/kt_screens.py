@@ -377,7 +377,7 @@ LIBRARY_JS = r"""(base => {
   const project = () => {
     const box = all(base.area(), '.seedance-model-row .form-group').filter(g => g.querySelector('.form-label')?.textContent.trim() === 'Asset Project');
     const el = box.length === 1 && one(box[0], 'input,select');
-    return base.valued({el, kind: el?.tagName === 'SELECT' ? 'select' : 'text', names: ['']});
+    return {el, kind: el?.tagName === 'SELECT' ? 'select' : 'text', names: ['']};
   };
   const rows = () => all(base.area(), '.seedance-reference-row').map((row, i) => {
     const id = one(row, '.seedance-reference-name > span:not(.seedance-reference-state)')?.textContent;
@@ -388,7 +388,19 @@ LIBRARY_JS = r"""(base => {
       && token && base.pressable(token) && token.textContent === '【Image ' + (i + 1) + '】' ? id : null;
   });
   return { ...base,
-    read() { return { ...base.read(!!base.giveBatch, true), project: project(), library: JSON.stringify(rows()) }; },
+    read() { return { ...base.read(!!base.giveBatch, true), project: base.valued(project()), library: JSON.stringify(rows()) }; },
+    writeProject(value) {
+      const at = project();
+      if (!base.fits(at) || !base.read().plain) return false;
+      at.el.focus();
+      return document.activeElement === at.el && base.put(at, value);
+    },
+    commitProject(value) {
+      const at = project();
+      if (base.valued(at) !== value || document.activeElement !== at.el) return false;
+      at.el.blur();
+      return document.activeElement !== at.el;
+    },
     writeId(id) {
       return base.put(field('Asset 타입', 'select'), 'Image') && base.put(field('Asset ID', 'text'), id);
     },
