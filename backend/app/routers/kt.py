@@ -513,6 +513,7 @@ def resume(request: Request, defer: bool = False):
         results = []
         offline = False
         retry = False
+        ask_until = monotonic() + 10  # 새 화면은 20초에 목록을 끊는다 — 넘으면 남은 접수는 묻지 않고 주고, 단건 조회가 잇는다
         for file in kt_submit.folder(account).glob("*.json"):
             record = kt_submit._read(file)
             link = record.get("context")
@@ -526,7 +527,7 @@ def resume(request: Request, defer: bool = False):
             if keys and all(key in registered and (defer or not registered[key][0] or registered[key][1] != "pending") for key in keys):
                 item["gen_ids"] = [registered[key][0] for key in keys if registered[key][0]]
                 _assignment_status(item, {registered[key][0]: registered[key][1] for key in keys if registered[key][0]})
-            elif not offline or record["state"] == "done":
+            elif record["state"] == "done" or not (offline or defer and monotonic() > ask_until):
                 try:
                     item = _look(request, account, file.stem, resume=True, defer=defer)
                 except kt_catalog.Offline:

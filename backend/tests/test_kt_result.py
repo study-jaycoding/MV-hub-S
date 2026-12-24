@@ -585,6 +585,30 @@ def test_review_resume_read_only_and_offline(result, api, monkeypatch):
     assert len(calls) == 1 and any(row.get("gen_ids") == ids for row in rows)
 
 
+def test_slow_kt_does_not_hold_the_deferred_list(result, api, monkeypatch):
+    """접수가 여럿이고 KT 가 느려도 새 화면이 끊기 전에 완료된 결과와 남은 접수를 준다."""
+    from app.routers import kt
+    from app.services import kt_catalog
+    ids = result.look()["gen_ids"]
+    clock, calls = [0.0], []
+
+    def slow(path):
+        calls.append(path)
+        clock[0] += 4.2
+        return {"job": {"id": int(path.rsplit("/", 1)[1]), "status": "running"}}
+    for i in range(6):
+        result.file.with_name("c" * 64 + f"-{i+1}.json").write_text(json.dumps(dict(result.record, job_id=10+i)), "utf-8")
+    monkeypatch.setattr(kt_catalog, "get", slow)
+    monkeypatch.setattr(kt, "monotonic", lambda: clock[0])
+    response = api.get(ROOT + "kt-attempts?defer=1")
+    rows = response.json()
+    assert len(calls) == 3 and "X-KT-Retry" not in response.headers
+    assert [row["gen_ids"] for row in rows if row["state"] == "done"] == [ids]
+    assert sum(row["state"] == "accepted" for row in rows) == 6
+    calls.clear()
+    assert len(api.get(ROOT + "kt-attempts").json()) == 7 and len(calls) == 6  # 옛 화면은 전처럼 모두 묻는다
+
+
 def test_review_resume_isolates_one_record(result, api, monkeypatch):
     from app.services import kt_result
 
