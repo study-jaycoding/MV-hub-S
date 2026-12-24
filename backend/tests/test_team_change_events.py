@@ -77,6 +77,8 @@ def test_two_authenticated_accounts(server):
     member = {"creator_uid": "acct:b@example.test", "project_roles": ["creator"]}
     server("PATCH", "projects/p/members", member, "team_changed")
     server("PATCH", "projects/p/members", member)
+    server("PATCH", "projects/p/members", {**member, "project_roles": ["supervisor"], "expected_roles": []}, failure=True)
+    server("DELETE", "projects/p/members/acct:b@example.test?expected_roles=supervisor", failure=True)
     server("DELETE", "projects/p/members/acct:b@example.test", expected="team_changed")
     server("DELETE", "projects/p/members/acct:b@example.test")
     server("PUT", path + "color", {"color": "red"})

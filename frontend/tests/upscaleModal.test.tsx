@@ -74,6 +74,7 @@ describe("upscale window", () => {
   let container: HTMLDivElement;
   const RealImage = globalThis.Image;
   beforeEach(() => {
+    localStorage.clear();
     vi.resetModules(); // 창 모듈의 보관 목록(접수 불명 요청 키·자리 표)이 시험 사이에 남지 않게 — 시험 안에서는 다시 열어도 이어진다
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     // 원본 크기 — jsdom 은 그림을 받지 않으므로 src 를 넣으면 1280×720 으로 읽힌 것처럼
@@ -167,6 +168,66 @@ describe("upscale window", () => {
     expect(keys()).toHaveLength(2);
     expect(keys()[1]).toBe(keys()[0]); // 같은 키로 다시 확인 — 서버가 한 번만 받는다
     expect(second.onClose).toHaveBeenCalled();
+  });
+
+  it("keeps the unanswered request key across a page reload, and forgets it once answered", async () => {
+    const reload = () => { vi.resetModules(); return reopen(); }; // 새로 고침 = 모듈 기억은 사라지고 localStorage 만 남는다
+    mocks.create.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await (await openDefault()).press();
+    await (await reload()).press(); // 같은 키로 확인 — 답을 받아 잊는다
+    expect(keys()[1]).toBe(keys()[0]);
+    mocks.create.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await (await reload()).press(); // 그다음 업스케일은 새 요청
+    expect(keys()[2]).not.toBe(keys()[0]);
+  });
+
+  it("a 409 means the server already took that key — says so, and only then lets the next press make a new one", async () => {
+    const { HttpError } = await import("../src/lib/http");
+    mocks.create.mockRejectedValueOnce(new HttpError(409, "conflict", "conflict", undefined, true)) // 시작 전 거절 표식 — 접수된 것이 아니다
+      .mockRejectedValueOnce(new HttpError(409, "conflict"));
+    const { press } = await openDefault();
+    await press();
+    expect(container.textContent).not.toContain("이미 받았습니다");
+    await press();
+    expect(keys()[1]).toBe(keys()[0]);
+    expect(container.textContent).toContain("서버가 이미 받았습니다");
+    await press();
+    expect(keys()[2]).not.toBe(keys()[0]);
+  });
+
+  it("two tabs: a tab's own unanswered key wins, and clearing it never drops the other tab's newer key", async () => {
+    const saved = () => Object.values(JSON.parse(localStorage.getItem("mvhub.upscalePending") ?? "{}") as Record<string, string>);
+    const lost = () => mocks.create.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    lost();
+    const tabA = await openDefault();
+    await tabA.press(); // A: K — 답 없음
+    const [settings] = Object.keys(JSON.parse(localStorage.getItem("mvhub.upscalePending")!) as Record<string, string>);
+    const other = "11111111-1111-4111-8111-111111111111";
+    localStorage.setItem("mvhub.upscalePending", JSON.stringify({ [settings]: other })); // B: K 를 끝내고 같은 설정으로 새로 보냄 — 답 없음
+    await tabA.press(); // A 는 제 키로 확인한다
+    expect(keys()[1]).toBe(keys()[0]);
+    expect(saved()).toEqual([other]); // B 의 키는 남는다
+  });
+
+  it("says so when the answer is an already finished card instead of a new one", async () => {
+    const shown: string[] = [];
+    const listen = (e: Event) => shown.push(String((e as CustomEvent).detail));
+    window.addEventListener("ch:flash", listen);
+    mocks.create.mockResolvedValueOnce({ ...gen, id: "new", status: "pending" });
+    await (await openDefault()).press();
+    expect(shown).toEqual([]);
+    await (await reopen()).press(); // 기본 답 = 끝난 카드
+    window.removeEventListener("ch:flash", listen);
+    expect(shown.join()).toContain("새로 만들지 않았습니다");
+  });
+
+  it("still retries with the same key while open when this browser cannot store it", async () => {
+    const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+    mocks.create.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await (await openDefault()).press();
+    await (await reopen()).press();
+    blocked.mockRestore();
+    expect(keys()[1]).toBe(keys()[0]);
   });
 
   it("after switching account and coming back, the same key goes out again with the current context", async () => {

@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 // 영상 길이 재기 — 동시에 4개까지만 받고, 화면을 떠나면 줄 서 있던 것은 버린다.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { dropQueuedVideoMeasures, measureVideoSeconds, subscribeVideoSeconds, videoSecondsVersion } from "../src/lib/videoDuration";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { dropQueuedVideoMeasures, measureVideoSeconds, subscribeVideoSeconds, useFrameSeconds, videoSecondsVersion } from "../src/lib/videoDuration";
 
 let videos: HTMLVideoElement[] = [];
 const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
@@ -43,6 +45,27 @@ it("서버가 읽은 그림 길이를 쓴다 — 영상 요소를 만들지 않�
   expect(await measureVideoSeconds("https://cdn.example/c30.mp4")).toBe(96 / 24); // 4.0333초 = 96.8프레임 → 96
   expect(videos).toHaveLength(0);
   expect(asked).toEqual(["/api/media-picture?src=%2Fmedia%2Fc24.mp4", "/api/media-picture?src=https%3A%2F%2Fcdn.example%2Fc30.mp4"]);
+});
+
+it("한 프레임 = 영상의 실제 fps — 여럿이면 가장 촘촘한 것, 영상이 없거나 못 읽으면 1/24", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  picture = (url) => (url.includes("f30") ? new Response(JSON.stringify({ frames: 90, fps: 30 }))
+    : url.includes("f16") ? new Response(JSON.stringify({ frames: 80, fps: 16 })) : new Response("", { status: 422 }));
+  let step = 0;
+  const Probe = ({ urls }: { urls: string[] }) => { step = useFrameSeconds(urls); return null; };
+  const root = createRoot(document.createElement("div"));
+  const show = async (...urls: string[]) => {
+    await act(async () => { root.render(createElement(Probe, { urls })); await settle(); });
+    return step;
+  };
+  expect(await show()).toBe(1 / 24);
+  expect(await show("/media/f30.mp4")).toBe(1 / 30);
+  expect(await show("/media/f16.mp4")).toBe(1 / 16);
+  expect(await show("/media/f16.mp4", "/media/f30.mp4")).toBe(1 / 30);
+  expect(await show("/media/f16.mp4", "/media/none.mp4")).toBe(1 / 16); // 못 읽은 것은 기준이 되지 않는다
+  expect(await show("/media/none.mp4")).toBe(1 / 24);
+  expect(videos).toHaveLength(0); // 영상은 받지 않는다
+  act(() => root.unmount());
 });
 
 it("서버가 못 읽으면(옛 서버·분할 MP4·이상한 답) 예전처럼 video.duration 을 쓰되 프레임으로 내린다", async () => {

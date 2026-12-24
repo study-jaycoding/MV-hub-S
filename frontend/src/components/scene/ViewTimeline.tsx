@@ -13,8 +13,9 @@ import { CloseIcon, ExpandIcon, FrameStepIcon, LoopIcon, PlayPauseIcon, SpeakerI
 import { HttpError } from "../../lib/http";
 import type { SceneViewTiming } from "../../lib/scenes";
 import {
-  FRAME_SECONDS, IMG_DUR, clampLen, cleanTiming, clipLengths, fitLengths, locate, parseTime, playPlan, rulerTicks, timecode as tc, videoLocal,
+  IMG_DUR, clampLen, cleanTiming, clipLengths, fitLengths, locate, parseTime, playPlan, rulerTicks, timecode as tc, videoLocal,
 } from "../../lib/viewTiming";
+import { useFrameSeconds } from "../../lib/videoDuration";
 
 export interface TimelineClip {
   url: string;
@@ -104,6 +105,7 @@ export function ViewTimeline({
   const cur = idx < clips.length ? clips[idx] : undefined; // idx === clips.length = 끝의 빈 칸(검은 화면)
   const isGap = idx >= clips.length && idx < segCount;
   const isVideo = !!cur && (cur.type === "video" || cur.type === "audio");
+  const oneFrame = useFrameSeconds(cur?.type === "video" ? [cur.url] : []);
   const before = plan.playStarts[idx] ?? plan.end;
   const virtual = before + clipTime;
   const span = Math.max(plan.span, dragSpan ?? 0);
@@ -418,7 +420,7 @@ export function ViewTimeline({
   togglePlayRef.current = togglePlay;
   const stepFrame = (dir: 1 | -1) => {
     setPlaying(false);
-    seekTo(virtual + dir * FRAME_SECONDS);
+    seekTo(virtual + dir * oneFrame);
   };
 
   // Time 칸 — 비우면 클립 합을 따른다. 못 읽은 글은 안내하고 원래 값으로.

@@ -720,8 +720,9 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
     try {
       const table = await manageApi.memberTable(workspaceId);
       if (!current()) return;
-      setRoleTable(table.caps.project_roles ? table : null);
-      setProjectId((cur) => (table.projects.some((p) => p.id === cur) ? cur : table.projects[0]?.id ?? ""));
+      const projects = table.projects.filter((p) => !p.archived); // 서버는 보관 프로젝트의 역할을 싣지 않는다 — 고르게 두면 있는 역할을 모른 채 저장한다
+      setRoleTable(table.caps.project_roles ? { ...table, projects } : null);
+      setProjectId((cur) => (projects.some((p) => p.id === cur) ? cur : projects[0]?.id ?? ""));
     } catch { if (current()) setRoleTable(null); } finally {
       if (current()) setRolesStale(false);
     }
@@ -739,15 +740,16 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
   const moved = new Set(result?.changes.map(c => c.email));
   const newGroups = new Set(result?.new_groups);
   const roleRowOf = (email: string) => roleTable?.rows.find((r) => r.email.toLowerCase() === email.toLowerCase());
-  const saveRoles = async (name: string, uid: string, next: string[]) => {
+  // shown = 메뉴에 보이던 역할(null = 참여 안 함)
+  const saveRoles = async (name: string, uid: string, next: string[], shown: string[] | null) => {
     const project = roleTable?.projects.find((p) => p.id === projectId);
     if (!project) return;
     const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
     const current = () => scopeRef.current === scopeKey && account === getAccountNamespace() && connection === getConnectionKey() && token === getAuthToken();
     setBusy(true); setNotice("");
     try {
-      if (next.length) await api.setProjectRoles(project.id, uid, next);
-      else await api.removeProjectMember(project.id, uid);
+      if (next.length) await api.setProjectRoles(project.id, uid, next, shown);
+      else await api.removeProjectMember(project.id, uid, shown ?? []);
       if (current()) setNotice(`저장됨 · ${project.name} 역할 (${name})`);
     } catch (reason) {
       if (current()) setNotice(`역할을 저장하지 못했습니다. ${errorText(reason)}`);
@@ -1003,7 +1005,7 @@ function ConsoleSubContent({ workspaceId, name, tier, sub, today, canEdit, confl
                           {locked ? <span title={why}><RolePills roles={roles} /></span> : (
                             // 프로젝트마다 새 메뉴 — 연 채 프로젝트를 바꾸면 앞 프로젝트에서 띄운 '빼기' 확인이 다음 프로젝트에 남았다(58회차 Codex 검토)
                             <PillMenu key={projectId} disabled={busy || rolesStale} trigger={<RolePills roles={roles} />}>
-                              {(close) => <RoleMenuBody roles={roles} close={close} onSave={(next) => void saveRoles(m.name, row!.uid as string, next)} />}
+                              {(close) => <RoleMenuBody roles={roles} close={close} onSave={(next) => void saveRoles(m.name, row!.uid as string, next, row!.projects[projectId] ?? null)} />}
                             </PillMenu>
                           )}
                         </td>

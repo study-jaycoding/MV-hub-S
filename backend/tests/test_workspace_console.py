@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from datetime import timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -291,6 +292,30 @@ def test_allocation_baseline_adds_later_topups_and_passed_recurring(client):
     assert client.put("/api/manage/console/allocation-base", json={"credits": 1, "day": "09/20"}).status_code == 400
     assert client.put("/api/manage/console/allocation-base", json={"credits": None}).json()["day"] is None
     assert client.get("/api/manage/console/overview").json()["allocation"]["source"] == "estimate"
+
+
+def test_recurring_charge_count_matches_counting_day_by_day():
+    def slow(base, today, period, anchor, topup_day):
+        day, end, count = credit._d(base) + timedelta(days=1), credit._d(today), 0
+        while day <= end:
+            iso = day.isoformat()
+            if not (anchor and iso < anchor):
+                count += (period == "day" or ((day - credit._d(anchor)).days % 7 == 0 if period == "week" and anchor
+                                              else credit.period_start(iso, "month", topup_day) == iso))
+            day += timedelta(days=1)
+        return count
+
+    for base in ("2023-12-31", "2024-01-30", "2024-02-28", "2026-09-28", TODAY, "2026-10-05"):
+        for anchor in (None, "2024-02-29", "2025-08-06", "2027-01-01"):
+            for period, topup_days in (("day", [1]), ("week", [1, 31]), ("month", [1, 15, 29, 30, 31])):
+                for topup_day in topup_days:
+                    args = (base, TODAY, period, anchor, topup_day)
+                    assert console._charges_after(*args) == slow(*args), args
+    # 아주 옛 기준일도 바로 답한다(첫해 1월은 앞 달을 세는 옛 방식이 날짜 범위를 벗어난다)
+    assert console._charges_after("0001-01-01", "0001-12-31", "month", None, 31) == 12
+    assert console._charges_after("0001-01-01", "0001-12-31", "day", None, 1) == 364
+    sub = {"monthly_topup": 100, "recurring_auto": True, "recurring_period": "day", "recurring_anchor": None, "topup_day": 1}
+    assert console._allocated_since(sub, [{"day": "2026-01-01", "credits": 7}], "2025-01-01", TODAY) == 636 * 100 + 7  # 전엔 400일에서 멈췄다
 
 
 def test_overview_lists_sub_project_periods(isolated):

@@ -21,7 +21,8 @@ import {
   planningBudgetInput,
   validateProjectPlanning,
 } from "../../lib/projectPlanning";
-import { errorDetail } from "../../lib/http";
+import { errorDetail, isHttpStatus } from "../../lib/http";
+import { isProjectRolesChanged } from "../../lib/projectApi";
 import { useModalFocus } from "../../lib/keyGate";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useHandleRelease } from "../../lib/useDragEndReset";
@@ -224,6 +225,13 @@ export function ProjectManagerPanel({
     void api.projectMembers(activeMembersProjectId).then((list) => setPM(activeMembersProjectId, list)).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [memberBusy]);
+  // 그사이 바뀌어 거절됐으면(409) 목록을 새로 읽는다 — 다음에 누를 때의 기준이 지금 값이 되게
+  //  안내에 붙일 글을 돌려준다(새로 읽지 못했을 때만)
+  const reloadOnConflict = async (pid: string, error: unknown) => {
+    if (!isHttpStatus(error, 409)) return "";
+    try { setPM(pid, await api.projectMembers(pid)); return ""; }
+    catch { return "\n목록도 새로 읽지 못했습니다 — 멤버 칸을 닫았다 다시 여세요."; }
+  };
   //  줄을 서 있거나 지금 값을 읽는 사이에 계정이 바뀌었으면 보내지 않는다(`accountAtRequest` — 새 계정의 이름으로 나간다).
   const changeProjRoles = (pid: string, uid: string, roles: string[]) => {
     const shown = projMembersMap[pid]?.find((member) => member.uid === uid)?.roles ?? []; // 누른 순간 화면에 보이던 역할 — 무엇을 바꿨는지의 기준
@@ -240,9 +248,10 @@ export function ProjectManagerPanel({
           return;
         }
         const next = rebaseRoles(current.roles, shown, roles);
-        setPM(pid, sameRoles(next, current.roles) ? fresh : await api.setProjectRoles(pid, uid, next));
+        setPM(pid, sameRoles(next, current.roles) ? fresh : await api.setProjectRoles(pid, uid, next, current.roles));
       } catch (e) {
-        await askNotice("프로젝트 역할 변경 실패: " + String(e));
+        const stale = await reloadOnConflict(pid, e);
+        await askNotice("프로젝트 역할 변경 실패: " + String(e) + stale);
       }
     });
   };
@@ -253,6 +262,8 @@ export function ProjectManagerPanel({
       const fresh = await api.projectMembers(pid);
       const present = new Set(fresh.map((member) => member.uid));
       if (uids.every((uid) => present.has(uid))) setPM(pid, fresh); // 전부 이미 있었다 — 화면만 맞춘다
+      // 넣는 동안 한 번이라도 참가 중으로 보인 사람은 그 뒤 빠졌어도 건너뛴다 — 다른 관리자가 방금 뺀 사람을 되살리지 않게
+      const show = (list: typeof fresh) => { setPM(pid, list); list.forEach((member) => present.add(member.uid)); };
       for (const uid of uids) {
         if (present.has(uid)) continue;
         if (!sameAccount()) return; // 요청마다 보내기 직전에 본다(여럿을 넣는 사이에도 바뀔 수 있다)
@@ -260,19 +271,28 @@ export function ProjectManagerPanel({
           members.find((member) => member.uid === uid)?.global_roles ||
           Object.values(workspaceMembers).flat().find((member) => member.uid === uid)?.global_roles;
         const roles = defaultProjectRoles(globalRoles);
-        setPM(pid, await api.setProjectRoles(pid, uid, roles.length ? roles : ["creator"]));
+        try {
+          show(await api.setProjectRoles(pid, uid, roles.length ? roles : ["creator"], null));
+        } catch (e) {
+          if (!isProjectRolesChanged(e)) throw e; // 서버 연결이 바뀐 409 등 — 남은 사람도 보내지 않는다
+          show(await api.projectMembers(pid)); // 읽은 뒤 먼저 들어온 사람 — 위와 같이 건너뛴다. 여기서 못 읽어도(연결 바뀜 등) 멈춘다
+        }
       }
     });
   };
-  // 제거는 목록에 기대지 않고 요청도 하나다 — 줄만 선다. 계정 확인은 두지 않았다: 줄이 도는 동안 화면이 ✕ 를 잠가(busy) 앞 작업을
+  // 제거는 요청 하나다 — 줄만 선다(보이던 역할을 함께 보내, 그사이 바뀌었으면 서버가 거절한다). 계정 확인은 두지 않았다: 줄이 도는 동안 화면이 ✕ 를 잠가(busy) 앞 작업을
   //  기다리는 길이 지금은 없다(줄 자체의 보장은 아니다 — 잠금 없이 부르는 입구가 생기면 여기에도 `accountAtRequest` 를 둘 것).
-  const removeProjMember = (pid: string, uid: string) => whileMemberBusy(async () => {
-    try {
-      setPM(pid, await api.removeProjectMember(pid, uid));
-    } catch (e) {
-      await askNotice("멤버 제거 실패: " + String(e));
-    }
-  });
+  const removeProjMember = (pid: string, uid: string) => {
+    const shown = projMembersMap[pid]?.find((member) => member.uid === uid)?.roles ?? []; // 누른 순간 화면에 보이던 역할
+    return whileMemberBusy(async () => {
+      try {
+        setPM(pid, await api.removeProjectMember(pid, uid, shown));
+      } catch (e) {
+        const stale = await reloadOnConflict(pid, e);
+        await askNotice("멤버 제거 실패: " + String(e) + stale);
+      }
+    });
+  };
   const projRoleCounts = (pid: string) => projectRoleCounts(projMembersMap[pid] || [], systemUids);
 
   // 설정 창을 여는 조회의 순번 — 늦게 온 앞 조회가 그사이 연 다른 창(다른 프로젝트의 설정·새 프로젝트)을 갈아 끼우지 않게 한다(조작 규칙 40).

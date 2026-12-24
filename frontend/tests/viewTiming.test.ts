@@ -23,6 +23,9 @@ describe("View 재생 창 길이", () => {
     expect(locate([2, 1, 0, 1.5], 2.5)).toEqual({ index: 1, offset: 0.5 });
     expect(locate([2, 0, 1], 2.2)).toEqual({ index: 2, offset: expect.closeTo(0.2, 6) });
     expect(locate([2, 1], 99)).toEqual({ index: 1, offset: 1 }); // 끝
+    let t = 0;
+    for (let i = 0; i < 30; i++) t += 1 / 30; // 한 프레임씩 30번 — 0.9999999999999999
+    expect(locate([1, 1], t)).toEqual({ index: 1, offset: 0 });
   });
 
   it("늘린 영상: 반복이면 되풀이 위치, 아니면 마지막 장면 멈춤", () => {

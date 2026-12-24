@@ -6,7 +6,8 @@
 //  겹쳐 비교 단추는 머리 줄 가운데, A–B 는 눈금 줄의 깃발을 끌어 정한다. 그림만 고르면 재생 줄·재생바 없이 보기 단추만.
 import { useWindowEscape } from "../lib/useEscapeClose";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type SyntheticEvent } from "react";
-import { FRAME_SECONDS, rulerTicks, timecode as tc } from "../lib/viewTiming";
+import { rulerTicks, timecode as tc } from "../lib/viewTiming";
+import { useFrameSeconds } from "../lib/videoDuration";
 import {
   CloseIcon, CompareIcon, ExpandIcon, FitBandsIcon, FrameStepIcon, LoopIcon, OverlayCompareIcon, PlayPauseIcon, PushSecondIcon,
   SideBySideIcon, SpeakerIcon, ToStartIcon,
@@ -60,8 +61,8 @@ const DIFF_COLOR_KEY = "cmpDiffColor";
 // 민감도 5칸(Jay 12-11 시안 v14 2번) — 기본 3칸 = 24: 생성 그림의 눈에 안 보이는 압축·노이즈 차이는 칠하지 않는다. 열 때마다 3칸.
 const SENS_STEPS = [8, 16, 24, 48, 80];
 const SENS_DEFAULT = 2;
-// shortcut: 긴 변 2048px 로 줄여 비교한다(4K 도 수십 ms). 1px 짜리 차이를 놓친다는 말이 나오면 원본 크기·작업자 스레드로.
-const DIFF_MAX_SIDE = 2048;
+// shortcut: 4K(긴 변 3840px)까지 원본 크기로 비교한다(칠하기 약 54ms) — 더 큰 그림은 줄인다. 8K 를 비교하게 되면 작업자 스레드로.
+const DIFF_MAX_SIDE = 3840;
 const hexRgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
 /** 같은 크기 RGBA 두 장 — 채널 차이 최댓값이 threshold 를 넘는 픽셀만 rgb 로, 나머지는 b 그대로 out 에 칠하고 바뀐 비율(0~1)을 돌려준다. */
@@ -236,6 +237,7 @@ export function VideoCompareModal({
   // 재생 — 창 안 시계(t) 하나. 모든 영상은 이 시계를 따라간다(이미지는 그대로 보인다).
   const videoIdx = order.filter((i) => videos[i].type === "video"); // 재생바 줄·소리 목록 = 보이는 순서
   const hasVideo = videoIdx.length > 0;
+  const oneFrame = useFrameSeconds(videoIdx.map((i) => videos[i].url));
   const [measured, setMeasured] = useState<{ url: string; duration: number }[]>([]);
   const durs = videos.map((video, i) => measured[i]?.url === video.url ? measured[i].duration : 0);
   useLayoutEffect(() => {
@@ -300,7 +302,7 @@ export function VideoCompareModal({
   };
   const stepFrame = (dir: 1 | -1) => {
     setPlaying(false);
-    seek(tRef.current + dir * FRAME_SECONDS, false);
+    seek(tRef.current + dir * oneFrame, false);
   };
 
   // A–B — 켜면 지금 위치부터 4초(끝에 가까우면 끝에서 4초 앞부터). 깃발을 끌거나 I·O 로 바꾼다.

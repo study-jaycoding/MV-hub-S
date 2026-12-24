@@ -14,6 +14,10 @@ import type { HfLocalMembers } from "./workspaceConsole";
 import { hasWorkspaceFilter, workspaceFilterOf, type LibraryWorkspaceFilter } from "./libraryWorkspaceScope";
 import { pathPart } from "./url";
 
+/** 역할 저장이 '그사이 역할이 바뀜'으로 거절됐나 — 서버 연결이 바뀐 409 와 다르다(그건 표식이 없다). */
+export const isProjectRolesChanged = (error: unknown) =>
+  error instanceof HttpError && error.status === 409 && error.info?.code === "member_roles_changed";
+
 export interface TeamFreshItem {
   id: string;
   project_id: string | null;
@@ -254,14 +258,15 @@ export const projectApi = {
     jsonFetch<Record<string, import("../types").ProjectMember[]>>(
       "/api/projects/members-visible",
     ),
-  setProjectRoles: (pid: string, creator_uid: string, project_roles: string[]) =>
+  // shown = 누른 순간 화면에 보이던 역할(null = 참여 안 함) — 그사이 다른 관리자가 바꿨으면 서버가 409(isProjectRolesChanged)로 거절한다
+  setProjectRoles: (pid: string, creator_uid: string, project_roles: string[], shown: string[] | null) =>
     jsonFetch<import("../types").ProjectMember[]>(
       `/api/projects/${pathPart(pid)}/members`,
-      { method: "PATCH", body: jsonBody({ creator_uid, project_roles }) },
+      { method: "PATCH", body: jsonBody({ creator_uid, project_roles, expected_roles: shown }) },
     ),
-  removeProjectMember: (pid: string, uid: string) =>
+  removeProjectMember: (pid: string, uid: string, shown: string[]) =>
     jsonFetch<import("../types").ProjectMember[]>(
-      `/api/projects/${pathPart(pid)}/members/${pathPart(uid)}`,
+      `/api/projects/${pathPart(pid)}/members/${pathPart(uid)}?expected_roles=${encodeURIComponent(shown.join(","))}`,
       { method: "DELETE" },
     ),
 
