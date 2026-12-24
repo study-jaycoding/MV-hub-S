@@ -1,3 +1,4 @@
+import * as dialogs from "../src/lib/askConfirm";
 import { preparedFixture } from "./preparedSubmissionFixture";
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
@@ -371,7 +372,7 @@ it.each(["ko", "en"] as const)("%s 재실행 동의에는 원인과 과금 주�
     });
     return null;
   }
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(false);
   try {
     await render(<Host />);
     const g = generation();

@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "./useScopedConfirm";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, getAuthToken, setAuthToken } from "../api";
 import { APP_EVENTS } from "./appEvents";
@@ -9,7 +10,7 @@ import { setAccountScope } from "./accountScope";
 import { useCustomEvent } from "./useCustomEvent";
 // 계정이 바뀌는 길의 새로고침은 반드시 일어나야 한다 — 저장 못 한 편집이 있어도 그 자리에서는 묻지 않는다(머무르면 계정 범위만 바뀐
 //  화면이 남는다). 묻는 것은 그 전, 로그아웃을 누른 순간이다(아래 logout).
-import { confirmLeaveUnsaved, reloadNow, setLeaving, unloadHeld, unsavedPlaces } from "./unloadGuard";
+import { confirmLeaveUnsaved, reloadNow, setLeaving, unloadHeld } from "./unloadGuard";
 import { loggedOutKind } from "./otherTabLogout";
 import type { Account, AuthConfig } from "../types";
 import { forgetAuthToken, getApiPause, HttpError, jsonFetch, setApiPause, subscribeApiPause, withRequestTimeout } from "./http";
@@ -299,9 +300,11 @@ export function useHubAuth() {
     return true;
   }, []);
   /** 띠의 단추 — 저장하지 못한 것이 아직 있으면 묻고 멈춤을 끝낸다. */
-  const leavePause = useCallback(() => {
-    if (getApiPause() && confirmLeaveUnsaved()) finishPause();
-  }, [finishPause]);
+  const ask = useScopedConfirm(account?.email, sharedSrv?.email, sharedSrv?.url, authConfig?.auth_enabled, apiPause);
+  const leavePause = useCallback(async () => {
+    const pause = getApiPause();
+    if (pause && await confirmLeaveUnsaved(ask) && pause === getApiPause()) finishPause();
+  }, [ask, finishPause]);
 
   useCustomEvent(APP_EVENTS.accountUpdated, () => {
     // 요청 당시의 로그인이 그대로일 때만 반영한다 — 그사이 다른 탭 로그아웃으로 로그인 화면이 됐으면 옛 계정 화면을 되살리지 않는다(Codex 4B P2)
@@ -392,7 +395,7 @@ export function useHubAuth() {
     if (loggingOut.current) return loggingOut.current;
     // 저장하지 못한 편집이 있으면 먼저 묻는다 — 로그아웃(그리고 이어지는 계정 전환)은 새로고침으로 끝나 메모리에만 남은 그 편집이 사라진다.
     //  계정·서버의 상태를 바꾸기 **전에** 묻는다: 바꾼 뒤에 새로고침만 막으면 화면이 옛 계정의 것으로 남는다(Codex 배포 전 재검토).
-    if (unloadHeld() && !window.confirm(`${unsavedPlaces()}에 저장하지 못한 변경이 있습니다. 로그아웃하면 그 변경은 사라집니다. 계속할까요?`)) return false;
+    if (unloadHeld() && !await confirmLeaveUnsaved(ask, true)) return false;
     // 다른 탭 로그아웃으로 멈춘 중 — 이미 로그아웃됐다. 띠의 단추와 같은 길로 끝낸다(멈춤이 남아 로그인 요청까지 막히지 않게, Codex 4B P2)
     if (getApiPause()) return finishPause();
     if (!authConfig?.auth_enabled) {
@@ -415,7 +418,7 @@ export function useHubAuth() {
     setAuthToken(null);
     setAccount(null);
     return true;
-  }, [authConfig?.auth_enabled, finishPause]);
+  }, [ask, authConfig?.auth_enabled, finishPause]);
 
   // 설정을 받기 전에는 준비 안 됨 — 전에는 그때도 참이라 목록(3.38MB 급)·통계·패싯·프로젝트를 한 번 먼저 받았다가 계정이 정해지면
   // 버리고 다시 받았다(2026-10-03 점검 S1, 새로고침마다). AUTH-off 는 화면 게이트와 같은 시점(공유 서버 상태를 받은 뒤 — 실패해도

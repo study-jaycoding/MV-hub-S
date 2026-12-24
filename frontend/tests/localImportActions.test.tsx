@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -48,7 +49,7 @@ async function context(id = "one") { await act(async () => card(id).dispatchEven
 function menuButton(text: string) { return [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find(button => button.textContent?.startsWith(text))!; }
 async function menuClick(text: string) { await act(async () => menuButton(text).click()); }
 beforeEach(() => {
-  vi.useFakeTimers(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("confirm", vi.fn(() => true));
+  vi.useFakeTimers(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   mocks.epoch = 0; preview.mockReset(); info.mockReset(); localStorage.clear();
   mocks.control.mockReset(); mocks.copy.mockReset(); mocks.reveal.mockReset(); mocks.download.mockReset(); mocks.flash.mockReset(); mocks.status.mockReset();
   mocks.control.mockResolvedValue({ results: [], worker: { enabled: true, reason: null } });
@@ -100,9 +101,9 @@ it("Enter·Del은 카드 영역에서만 동작하고 삭제 취소는 요청하
   await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
   expect(mocks.control).not.toHaveBeenCalled();
   await key("Enter"); expect(mocks.control).toHaveBeenCalledTimes(1);
-  mocks.control.mockClear(); vi.mocked(confirm).mockReturnValueOnce(false);
+  mocks.control.mockClear(); vi.mocked(dialogs.askConfirm).mockResolvedValueOnce(false);
   await key("Delete"); expect(mocks.control).not.toHaveBeenCalled();
-  expect(confirm).toHaveBeenCalledWith("보관 대기에서 삭제합니다. 이 PC 파일과 이미 복사된 파일은 남습니다.");
+  expect(dialogs.askConfirm).toHaveBeenCalledWith("보관 대기에서 삭제합니다. 이 PC 파일과 이미 복사된 파일은 남습니다.", { confirmLabel: "삭제", danger: true });
   await key("Delete"); expect(mocks.control).toHaveBeenCalledWith("remove", [{ sync_id: "one", revision: "rev-one" }], undefined, "context");
 });
 

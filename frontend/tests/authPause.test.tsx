@@ -145,7 +145,7 @@ describe("다른 탭의 로그아웃(useHubAuth)", () => {
       expect(requests.length).toBe(before); // 보내지 않았다
       await act(async () => dispatchAppEvent(APP_EVENTS.authRequired)); // 진행 중이던 요청의 401 이 뒤늦게 왔다
       expect(state.current!.account?.email).toBe("a@test");
-      vi.stubGlobal("confirm", () => true);
+      vi.spyOn(await import("../src/lib/askConfirm"), "askConfirm").mockResolvedValue(true);
       await act(async () => state.current!.leavePause());
       expect([state.current!.account, state.current!.apiPause, state.current!.loggedOutElsewhere]).toEqual([null, null, true]);
     } finally {
@@ -204,10 +204,10 @@ describe("다른 탭의 로그아웃(useHubAuth)", () => {
       expect([reloadPage.mock.calls.length, state.current!.apiPause]).toEqual([0, "hub"]);
       await expect(fetch("/api/scenes/backup", { method: "PUT" })).rejects.toBeInstanceOf(http.ApiPausedError);
       const asked: string[] = [];
-      vi.stubGlobal("confirm", (message: string) => { asked.push(message); return false; });
+      vi.spyOn(await import("../src/lib/askConfirm"), "askConfirm").mockImplementation(async (message: string) => { asked.push(message); return false; });
       await act(async () => state.current!.leavePause());
       expect([asked.length, reloadPage.mock.calls.length]).toEqual([1, 0]); // 취소하면 그대로
-      vi.stubGlobal("confirm", () => true);
+      vi.spyOn(await import("../src/lib/askConfirm"), "askConfirm").mockResolvedValue(true);
       await act(async () => state.current!.leavePause());
       expect(reloadPage).toHaveBeenCalledTimes(1);
     } finally {
@@ -230,7 +230,7 @@ describe("다른 탭의 로그아웃(useHubAuth)", () => {
     try {
       await act(async () => otherTab("ch.auth.token", null));
       localStorage.setItem("ch.auth.token", "B"); // 그사이 다른 탭이 새로 로그인했다
-      vi.stubGlobal("confirm", () => true);
+      vi.spyOn(await import("../src/lib/askConfirm"), "askConfirm").mockResolvedValue(true);
       let done: boolean | undefined;
       await act(async () => { done = await state.current!.logout(); });
       expect([done, state.current!.account, http.getApiPause(), localStorage.getItem("ch.auth.token")]).toEqual([true, null, null, "B"]);

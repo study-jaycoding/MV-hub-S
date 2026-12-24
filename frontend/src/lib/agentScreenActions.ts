@@ -1,3 +1,4 @@
+import { askConfirm } from "./askConfirm";
 // MV Agent 화면 동작 실행기(docs/status/MVAgent_화면동작_2026-11-12.md 3-2·3-3·3-3b) — 허브가 발급하고 이 칸이 claim 한 동작만
 //  여기서 실행한다. 이름 → 처리 함수 표(표에 없는 이름은 거절). 실행 전후를 비교해 실제로 바뀐 것만 보고하고, 되돌리기 자료를 함께 준다.
 //  허브는 캔버스·회색 상태를 모른다 — 씬 내용은 이 창의 보드(screenRef)에서만 본다.
@@ -297,7 +298,7 @@ export async function runPanelScreenAction(name: string, args: Record<string, un
   if (!library || !operation || !ws || !claim.remaining_ms || ws.scope !== library.workspace.scope || ws.id !== library.workspace.id
       || !current() || expired()) return stopped();
   if (name === "library.trash") {
-    const confirmed = window.confirm(trashConfirmText(ids.length, false));
+    const confirmed = await askConfirm(trashConfirmText(ids.length, false), { confirmLabel: "휴지통으로 이동" });
     if (!current() || expired()) return stopped();
     if (!confirmed) return fail("휴지통 이동을 취소했어요");
   }

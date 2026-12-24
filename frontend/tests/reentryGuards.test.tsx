@@ -4,6 +4,7 @@
 //  하나씩 생기고, 다운로드는 같은 파일의 사본이 생기고, Assets 반입은 서버가 이름을 _2 로 피해 사본을 만들었다(재생성은 tests/regenerateReentry).
 //  누르면 안 되는 단추들이라(다운로드·업로드) 격리 실측으로는 못 본다 — 응답을 시험이 쥐고 있다가 늦게 돌려준다.
 //  같은 규칙의 다른 절반('누르고 있다' 표식은 뗀 것을 놓쳐도 내린다 — 순서 손잡이)은 tests/handleRelease 가 본다.
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -175,7 +176,7 @@ it("Assets 반입 — 올리는 중인 같은 파일을 다시 놓으면 올리�
   const uploads = held<{ saved: string[]; skipped: string[] }>();
   mocks.uploadAssets.mockImplementation(() => uploads.next());
   const alert = vi.fn();
-  vi.stubGlobal("alert", alert);
+  vi.spyOn(dialogs, "askNotice").mockImplementation(async message => alert(message));
   let zone!: ReturnType<typeof useAssetDropImport>;
   function Host() { zone = useAssetDropImport({ dir: "refs", project: "p1", onImported: () => {} }); return null; }
   act(() => root.render(<Host />));
@@ -203,7 +204,7 @@ it("Assets 반입 — 올리는 중인 같은 파일을 다시 놓으면 올리�
 it("Assets 반입 — 실패해도 목록을 새로 본다(여러 개 중 뒤의 것이 실패하면 앞의 것은 이미 폴더에 있다 — 47회차)", async () => {
   mocks.uploadAssets.mockRejectedValue(new Error("저장 실패(b.png): 디스크 꽉 참"));
   const alert = vi.fn();
-  vi.stubGlobal("alert", alert);
+  vi.spyOn(dialogs, "askNotice").mockImplementation(async message => alert(message));
   const onImported = vi.fn();
   let zone!: ReturnType<typeof useAssetDropImport>;
   function Host() { zone = useAssetDropImport({ dir: "refs", project: "p1", onImported }); return null; }

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 // 관리 표(docs/MEMBER_TABLE_DESIGN.md) — 표에는 자기만의 쓰기 API 가 없다. 칸마다 기존 API 를 부르고, 큐가 비면 표를 다시 읽는다.
+import * as dialogs from "../src/lib/askConfirm";
 import { setAuthToken } from "../src/lib/http";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ConsoleFolderDialog } from "../src/components/manage/console/ConsoleFolderDialog";
 import { MemberTable } from "../src/components/manage/MemberTable";
 import { draftFromSettings, GROUP_COLOR_PALETTE, newDraftGroup, todayLocal, type CreditPlanSettings } from "../src/lib/creditPlan";
 import { HttpError } from "../src/lib/http";
@@ -14,9 +16,9 @@ import { unloadHeld, unsavedPlaces } from "../src/lib/unloadGuard";
 import { creditAccessors } from "../src/lib/memberTable";
 import { unknownUsageLabel, usagePeriodText, usageBasisText } from "../src/lib/creditUsage";
 
-const mocks = vi.hoisted(() => ({ memberTable: vi.fn(), saveCreditPlan: vi.fn(), setPlanning: vi.fn(), members: vi.fn(), setProjectRoles: vi.fn(), removeProjectMember: vi.fn(), projectMembers: vi.fn(), models: vi.fn(),
+const mocks = vi.hoisted(() => ({ taskProjects: vi.fn(), memberTable: vi.fn(), saveCreditPlan: vi.fn(), setPlanning: vi.fn(), members: vi.fn(), setProjectRoles: vi.fn(), removeProjectMember: vi.fn(), projectMembers: vi.fn(), models: vi.fn(),
   consoleSetStatus: vi.fn(), getPlanning: vi.fn(), updateProject: vi.fn(), projects: vi.fn(), reorderProjects: vi.fn(), projectFolder: vi.fn(), setProjectFolder: vi.fn() }));
-vi.mock("../src/lib/manageApi", () => ({ manageApi: { memberTable: mocks.memberTable, saveCreditPlan: mocks.saveCreditPlan, setPlanning: mocks.setPlanning, consoleSetStatus: mocks.consoleSetStatus, getPlanning: mocks.getPlanning } }));
+vi.mock("../src/lib/manageApi", () => ({ manageApi: { taskProjects: mocks.taskProjects, memberTable: mocks.memberTable, saveCreditPlan: mocks.saveCreditPlan, setPlanning: mocks.setPlanning, consoleSetStatus: mocks.consoleSetStatus, getPlanning: mocks.getPlanning } }));
 vi.mock("../src/api", () => ({ api: { members: mocks.members, setProjectRoles: mocks.setProjectRoles, removeProjectMember: mocks.removeProjectMember, projectMembers: mocks.projectMembers, models: mocks.models,
   updateProject: mocks.updateProject, projects: mocks.projects, reorderProjects: mocks.reorderProjects, projectFolder: mocks.projectFolder, setProjectFolder: mocks.setProjectFolder } }));
 
@@ -350,16 +352,16 @@ it("그룹 현황 '관리' 칸 — [수정]은 그 그룹 편집 창, [삭제]�
   expect(host.querySelector('[role="dialog"][aria-label="그룹 편집"]')).toBeNull();
 
   await act(async () => { button("2nd floor 그룹 삭제").click(); });
-  const confirm = () => host.querySelector<HTMLElement>('[role="dialog"][aria-label="그룹 삭제"]');
+  const confirm = () => document.querySelector<HTMLElement>('[role="alertdialog"][aria-label="그룹 삭제"]');
   expect(confirm()!.textContent).toContain("2nd floor 그룹을 삭제하시겠습니까?");
   expect(confirm()!.textContent).toContain("참가자 1명의 배정도 함께 풀립니다");
-  expect(confirm()!.closest(".mtable-delete-confirm")).not.toBeNull(); // 빨간 [삭제] 규칙이 걸리는 자리
-  await act(async () => { confirm()!.querySelector<HTMLButtonElement>("button.admin-confirm-no")!.click(); });
+  expect(confirm()!.querySelector("button.danger")).not.toBeNull(); // 빨간 [삭제] 규칙이 걸리는 자리
+  await act(async () => { confirm()!.querySelector<HTMLButtonElement>("button.ghost")!.click(); });
   expect(confirm()).toBeNull();
   expect(mocks.saveCreditPlan).not.toHaveBeenCalled();
 
   await act(async () => { button("2nd floor 그룹 삭제").click(); });
-  await act(async () => { confirm()!.querySelector<HTMLButtonElement>("button.admin-confirm-yes")!.click(); });
+  await act(async () => { confirm()!.querySelector<HTMLButtonElement>("button.danger")!.click(); });
   await settle();
   expect(confirm()).toBeNull();
   expect(mocks.saveCreditPlan).toHaveBeenCalledTimes(1);
@@ -380,9 +382,9 @@ it("그룹 삭제 확인 창이 열린 사이 표가 다시 읽혀도 연 때의
   await act(async () => { root.render(<MemberTable workspaceId="ws1" reloadSignal={1} />); });
   await settle();
   expect(host.querySelector('[aria-label="4th floor 그룹 삭제"]')).not.toBeNull(); // 표는 새 판(g3 추가)
-  const confirm = host.querySelector<HTMLElement>('[role="dialog"][aria-label="그룹 삭제"]')!;
+  const confirm = document.querySelector<HTMLElement>('[role="alertdialog"][aria-label="그룹 삭제"]')!;
   expect(confirm.textContent).toContain("참가자 1명"); // 본 것 그대로
-  await act(async () => { confirm.querySelector<HTMLButtonElement>("button.admin-confirm-yes")!.click(); });
+  await act(async () => { confirm.querySelector<HTMLButtonElement>("button.danger")!.click(); });
   await settle();
   const body = mocks.saveCreditPlan.mock.calls[0][1];
   expect(body.revision).toBe(3);
@@ -396,7 +398,7 @@ it("그룹 삭제가 409(그 사이 다른 관리자 변경)를 받으면 조용
   mocks.saveCreditPlan.mockRejectedValueOnce(conflictError(latest));
   await mount();
   await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="2nd floor 그룹 삭제"]')!.click(); });
-  await act(async () => { host.querySelector<HTMLButtonElement>('[role="dialog"][aria-label="그룹 삭제"] button.admin-confirm-yes')!.click(); });
+  await act(async () => { document.querySelector<HTMLButtonElement>('[role="alertdialog"][aria-label="그룹 삭제"] button.danger')!.click(); });
   await settle();
   expect(mocks.saveCreditPlan).toHaveBeenCalledTimes(1); // 자동으로 다시 보내지 않는다
   expect(mocks.saveCreditPlan.mock.calls[0][1].revision).toBe(3);
@@ -410,7 +412,7 @@ it("그 사이 지우려는 그룹에 사람이 배정됐어도 409 뒤 충돌 �
   mocks.saveCreditPlan.mockRejectedValueOnce(conflictError(latest));
   await mount();
   await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="2nd floor 그룹 삭제"]')!.click(); });
-  await act(async () => { host.querySelector<HTMLButtonElement>('[role="dialog"][aria-label="그룹 삭제"] button.admin-confirm-yes')!.click(); });
+  await act(async () => { document.querySelector<HTMLButtonElement>('[role="alertdialog"][aria-label="그룹 삭제"] button.danger')!.click(); });
   await settle();
   expect(mocks.saveCreditPlan).toHaveBeenCalledTimes(1);
   expect(host.querySelector(".manage-conflict")).not.toBeNull();
@@ -613,7 +615,7 @@ it("추가 크레딧 삭제는 확인 뒤 선택한 기록만 빼고 저장한�
     ],
   };
   const confirm = vi.fn(() => true);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   mocks.memberTable.mockResolvedValue(data);
   mocks.saveCreditPlan.mockResolvedValue(credit(4));
   await mount();
@@ -645,7 +647,7 @@ it("에이전트가 연결되지 않은 계정은 프로젝트 칸이 닫히고,
   mocks.memberTable.mockResolvedValue(table(1, [row("a@x", { projects: { p1: ["creator"] } }), row("c@x", { uid: null, project_editable: false })]));
   serverRoles = { "p1|u_a": ["creator"] };
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await mount();
   const rows = [...host.querySelectorAll('table[aria-label="멤버 관리"] tbody tr')];
   expect(rows[1].querySelector(".mtable-off")!.textContent).toContain("에이전트가 아직 연결되지 않아");
@@ -656,7 +658,7 @@ it("에이전트가 연결되지 않은 계정은 프로젝트 칸이 닫히고,
   await act(async () => { chip("Creator").click(); });
   expect(confirm).toHaveBeenCalledTimes(1);
   expect(mocks.removeProjectMember).not.toHaveBeenCalled(); // 취소하면 아무것도 안 한다
-  confirm.mockReturnValue(true);
+  confirm.mockResolvedValue(true);
   mocks.memberTable.mockResolvedValue(table(1, [row("a@x"), row("c@x", { uid: null, project_editable: false })])); // 저장 뒤 재조회 = 빠진 상태
   await act(async () => { chip("Creator").click(); });
   await settle();
@@ -1241,7 +1243,7 @@ it("충전 기준일 변경은 확인 뒤 다른 크레딧 설정을 건드리�
   mocks.memberTable.mockResolvedValue(data);
   mocks.saveCreditPlan.mockResolvedValue({ ...credit(8), plan: { ...credit(8).plan, topup_day: todayDay } });
   const confirm = vi.fn(() => true);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await mount();
   await openSheet("크레딧 관리");
 
@@ -1266,7 +1268,7 @@ it("그룹 저장 직후 충전 기준일을 바꿔도 큐 안의 최신 revisio
   mocks.saveCreditPlan
     .mockReturnValueOnce(new Promise<CreditPlanSettings>((resolve) => { finishGroupSave = resolve; }))
     .mockResolvedValue({ ...credit(5), plan: { ...credit(5).plan, topup_day: 15 } });
-  vi.stubGlobal("confirm", vi.fn(() => true));
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   await mount();
 
   const groupSelect = host.querySelector<HTMLSelectElement>('table[aria-label="멤버 관리"] tbody select')!;
@@ -1638,7 +1640,7 @@ it("서브스페이스 서브 프로젝트 상태(§16)는 확인 뒤 바로 콘
   mocks.getPlanning.mockResolvedValue({ project_id: "p1", status: "active", revision: 2, note: null });
   mocks.setPlanning.mockResolvedValue({ project_id: "p1", status: "done", revision: 3, note: null });
   const confirm = vi.fn(() => true);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await mount();
   await openSheet("프로젝트");
   await typeInput(host.querySelector<HTMLInputElement>('[aria-label="본편 메모"]')!, "draft");
@@ -1670,7 +1672,7 @@ it("메인을 고르면 여러 서브가 섞인다 — 서브 상태는 그 줄�
   mocks.getPlanning.mockResolvedValue({ project_id: "p2", status: "active", revision: 2, note: null });
   mocks.setPlanning.mockResolvedValue({ project_id: "p2", status: "hold", revision: 3, note: null });
   const confirm = vi.fn(() => true);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await mount("main");
   await openSheet("프로젝트");
   const status = host.querySelector<HTMLSelectElement>('[aria-label="외전 상태"]')!;
@@ -1686,7 +1688,7 @@ it("서브스페이스 서브 상태 변경이 실패하면 적어 둔 초안을
   data.projects = [{ ...data.projects[0], archived: false, console_managed: true, console_limit: null }];
   mocks.memberTable.mockResolvedValue(data);
   mocks.consoleSetStatus.mockRejectedValue(new Error("network down"));
-  vi.stubGlobal("confirm", vi.fn(() => true));
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   await mount();
   await openSheet("프로젝트");
   await typeInput(host.querySelector<HTMLInputElement>('[aria-label="본편 메모"]')!, "draft");
@@ -2300,7 +2302,7 @@ it("확인하지 못한 역할 칸은 다른 저장이 걸린 동안에도 확�
   mocks.memberTable.mockImplementation(async () => { if (offline) throw new Error("offline"); return table(1, [row("a@x", { projects: { p1: ["creator"] } }), row("b@x")]); });
   serverRoles = { "p1|u_a": ["creator"] };
   mocks.removeProjectMember.mockImplementationOnce(async () => { offline = true; });
-  vi.stubGlobal("confirm", () => true);
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   await mount();
   const line = (index: number) => host.querySelectorAll('table[aria-label="멤버 관리"] > tbody > tr')[index];
   await act(async () => { [...line(0).querySelectorAll<HTMLButtonElement>("button.mtable-chip")].find((chip) => chip.textContent === "Creator")!.click(); }); await settle();
@@ -2313,7 +2315,7 @@ it("확인하지 못한 역할 칸은 다른 저장이 걸린 동안에도 확�
 });
 
 it.each(roleScreens.flatMap((screen) => (["changed", "unreadable"] as const).flatMap((kind) => [[...screen, kind, "Supervisor"], [...screen, kind, "Creator"]] as const)))("%s(%s) — 보내기 직전 서버 역할이 %s 이면 저장도 제거도 보내지 않고 새로 읽는다(%s)", async (_label, workspaceId, kind, role) => {
-  vi.stubGlobal("confirm", () => true); // Creator 를 끄면 마지막 역할이라 제거다
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true); // Creator 를 끄면 마지막 역할이라 제거다
   let now = ["creator"];
   const screen = await roleScreen(workspaceId, () => now);
   if (kind === "changed") serverRoles["p1|u_a"] = now = ["creator", "project_manager"];
@@ -3245,4 +3247,40 @@ it("메인 합본은 출처 없는 구서버 부분을 API로 올리지 않고 �
 
 it.each([["api", "합계에 안 든 기록"], ["facts", "미상"], ["mixed", "미상"], [undefined, "미상"]] as const)("주기 사용 미확인 건수 앞말 — %s 기준이면 '%s'", (basis, label) => {
   expect(unknownUsageLabel(basis ? { basis } : undefined)).toBe(label);
+});
+
+it.each(["표", "창"])("렌더 폴더 %s 조회 실패는 미설정과 다르며 다시 읽기 전에는 저장할 수 없다", async (view) => {
+  mocks.memberTable.mockResolvedValue(table(3, [row("b@x")]));
+  mocks.taskProjects.mockResolvedValue({ projects: [{ id: "p1", name: "본편" }] });
+  mocks.projectFolder.mockRejectedValueOnce(new Error("조회 실패")).mockResolvedValue({ root_path: "Z:/render", selected_path: "shot" });
+  if (view === "표") { await mount(); await openSheet("프로젝트"); }
+  else await act(async () => root.render(<ConsoleFolderDialog workspaceId="ws1" name="WS" onClose={vi.fn()} />));
+  await settle();
+  const input = host.querySelector<HTMLInputElement>(".mtable-folder input, .wc-folder-row input")!;
+  expect(input.disabled).toBe(true);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("조회 실패");
+  await act(async () => { [...host.querySelectorAll("button")].find(b => b.textContent === "다시 읽기")!.click(); });
+  expect(input.disabled).toBe(false);
+  expect(input.value).toBe("Z:/render");
+  await act(async () => { input.focus(); input.blur(); });
+  expect(mocks.setProjectFolder).not.toHaveBeenCalled();
+});
+
+it("마지막 역할 제거를 두 번 눌러도 한 번 묻고, 답하기 전에 공간이 바뀌면 보내지 않는다", async () => {
+  mocks.memberTable.mockResolvedValue(table(1, [row("a@x", { projects: { p1: ["creator"] } })]));
+  serverRoles = { "p1|u_a": ["creator"] };
+  let reply!: (answer: boolean) => void;
+  const ask = vi.spyOn(dialogs, "askConfirm").mockClear().mockImplementation(() => new Promise(resolve => { reply = resolve; }));
+  await mount();
+  const chip = [...host.querySelectorAll<HTMLButtonElement>("button.mtable-chip")].find(button => button.textContent === "Creator")!;
+  await act(async () => { chip.click(); chip.click(); });
+  expect(ask).toHaveBeenCalledOnce();
+  expect(mocks.removeProjectMember).not.toHaveBeenCalled();
+  mocks.memberTable.mockResolvedValue({ ...table(2, []), workspace_id: "ws2" });
+  await mount("ws2");
+  await act(async () => { reply(true); });
+  await settle();
+  expect(mocks.removeProjectMember).not.toHaveBeenCalled();
+  expect(mocks.setProjectRoles).not.toHaveBeenCalled();
+  ask.mockRestore();
 });

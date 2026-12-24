@@ -36,7 +36,7 @@ export function useAssetProjectData({
   /** 선택 팀 워크스페이스 — 바뀌면 프로젝트 유래 폴더 목록을 그 팀으로 다시 좁힌다. */
   workspaceId?: string;
   /** 목록을 다시 받아 프로젝트를 저절로 옮기기 전에 — 보내지 않은 코멘트가 있으면 묻는다(Jay 결정 5A). 거짓이면 지금 프로젝트를 둔다. */
-  canLeaveProject?: () => boolean;
+  canLeaveProject?: () => Promise<boolean>;
 }) {
   const [projects, setProjects] = useState<string[]>([]);
   // PM 프로젝트에 연결된(자동 마운트) 이름 — 드롭다운에서 라임색으로 구분 표시.
@@ -155,7 +155,7 @@ export function useAssetProjectData({
     const seq = ++projectsSeqRef.current;
     api
       .assetProjects(workspaceId)
-      .then((info) => {
+      .then(async (info) => {
         if (seq !== projectsSeqRef.current) return;
         setProjectsError(null);
         // 이름이 그대로면 아래 effect 가 안 돈다 — 알림의 길은 여기서 묻는다(코멘트 때문에 프로젝트를 안 옮겨도). 이름이 바뀌면 effect 가 묻는다.
@@ -173,7 +173,8 @@ export function useAssetProjectData({
         const next = keepCurrent && current && info.projects.includes(currentName) ? currentName
           : saved && info.projects.includes(savedName) ? savedName : info.default;
         // 쓰던 코멘트가 있으면 저절로 옮기기 전에도 묻는다 — 옮기면 코멘트 창이 닫혀 글이 사라졌다(Codex 5A 리뷰). 머무르면 지금 프로젝트를 둔다.
-        if (current && next !== current && canLeaveProjectRef.current && !canLeaveProjectRef.current()) return;
+        if (current && next !== current && canLeaveProjectRef.current && !await canLeaveProjectRef.current()) return;
+        if (seq !== projectsSeqRef.current || projectRef.current !== current) return;
         setProject(next);
       })
       .catch((err) => {

@@ -3,6 +3,7 @@
 // L3-1: 요약(summary) 로딩·오류는 '상세' 판 안에서만 보인다. 바깥에서 조기 반환하면 워크스페이스를 고를 때마다 서브스페이스가
 //       통째로 내려갔다 다시 올라와 '서브로 연결했지만…' 안내가 사라지고 화면이 깜빡였다.
 // L3-4: 요약은 상세 판에서만 쓰인다 — 판이 닫혀 있으면 읽지 않고, 열 때 읽는다.
+import * as dialogs from "../src/lib/askConfirm";
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -59,7 +60,7 @@ it("L3-1 요약이 오기 전에도 워크스페이스 판을 그리고, 워크�
 
 it("관리 표에 저장하지 않은 크레딧이 있으면 다른 판·워크스페이스로 가기 전에 묻고, 취소하면 그대로 있다", async () => {
   const confirm = vi.fn(() => false), moved = vi.fn();
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await act(async () => { root.render(<DashboardView caps={caps} workspaceId="a" reloadSignal={0} onWorkspaceIdChange={moved} />); });
   await settle();
   await click("[data-console]");
@@ -70,7 +71,7 @@ it("관리 표에 저장하지 않은 크레딧이 있으면 다른 판·워크�
     expect(confirm).toHaveBeenCalledTimes(2);
     expect(host.querySelector("[data-console-view]")).not.toBeNull();
     expect(moved).not.toHaveBeenCalled();
-    confirm.mockReturnValue(true);
+    confirm.mockResolvedValue(true);
     await click("[data-workspace]");
     expect(moved).toHaveBeenCalledWith("b");
   } finally { holdUnload("member-credit", false); }

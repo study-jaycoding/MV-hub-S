@@ -1,3 +1,4 @@
+import { useConfirmTarget, useScopedConfirm } from "../../lib/useScopedConfirm";
 import { DateField } from "./DateField";
 import { UsageBasis } from "../common/UsageBasis";
 import { CreditInput } from "./CreditInput";
@@ -58,7 +59,7 @@ import { getAuthToken, subscribeAuthToken } from "../../lib/http";
 import { unknownUsageLabel, usageBasisText, usagePeriodText, type UsageBasis as Basis } from "../../lib/creditUsage";
 import { errorDetail, isHttpStatus, isRouteMissing } from "../../lib/http";
 import { holdUnload } from "../../lib/unloadGuard";
-import { useModalFocus } from "../../lib/keyGate";
+import { HostConfirm } from "../common/HostConfirm";
 import { manageApi } from "../../lib/manageApi";
 import { manageConnection, subscribeManageConnection } from "../../lib/useManageCaps";
 import {
@@ -188,7 +189,7 @@ const requireIdentity = (from: string) => {
 interface RoleCell { uid: string; projectId: string; failed?: boolean }
 
 // 렌더 폴더 칸 — 이 PC 설정(서브스페이스 폴더 창과 같은 API·규칙)
-interface FolderCell { root: string; initial: string; selected: string; state: "loading" | "ready" | "saving" | "saved" | "error"; error?: string }
+interface FolderCell { root: string; initial: string; selected: string; state: "loading" | "ready" | "saving" | "saved" | "unread" | "error"; error?: string }
 
 const errorText = (reason: unknown) => String(reason).replace(/^Error:\s*/, "");
 
@@ -496,10 +497,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   const [creditError, setCreditError] = useState("");
   // 그룹 삭제 확인 — 이름·배정 인원을 보여 주고 묻는다(Jay 2026-11-05 — 프로젝트 설정 창의 그룹 삭제와 같은 문구).
   // 연 순간의 크레딧 설정(source)도 쥔다 — 확인 중 표가 다시 읽혀도 본 것 기준으로 보내 바뀌었으면 409(Codex 리뷰 P1).
-  const [groupDeleting, setGroupDeleting] = useState<{ group: MemberTableGroup; source: CreditPlanSettings } | null>(null);
-  const groupDeleteRef = useRef<HTMLDivElement>(null);
-  useModalFocus(groupDeleteRef, Boolean(groupDeleting));
-  useEscapeClose(() => setGroupDeleting(null), Boolean(groupDeleting), true, true);
+  const [groupDeleting, setGroupDeleting] = useConfirmTarget<{ group: MemberTableGroup; source: CreditPlanSettings }>(workspaceId, currentIdentity, connected, sheet);
   const [retries, setRetries] = useState<{ key: string; label: string; from: string; operation: () => Promise<void> }[]>([]);
   const [statusBusy, setStatusBusy] = useState(false); // 서브스페이스 서브 상태 반영 중(서브 전체 — §16)
   const [folders, setFolders] = useState<Record<string, FolderCell>>({}); // 렌더 폴더(이 PC)
@@ -692,23 +690,25 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   // 렌더 폴더는 프로젝트 시트를 열 때 활성 프로젝트마다 이 PC 설정을 읽는다(서브스페이스 폴더 창과 같은 API).
   const folderKey = sheet === "projects" && data && data.workspace_id === (workspaceId || null)
     ? data.projects.filter((project) => !project.archived).map((project) => project.id).join("\n") : "";
+  const folderGeneration = useRef(0);
+  const readFolder = async (id: string) => {
+    const generation = folderGeneration.current;
+    const empty = { root: "", initial: "", selected: "" };
+    setFolders((current) => ({ ...current, [id]: { ...empty, state: "loading" } }));
+    let cell: FolderCell;
+    try {
+      const folder = await api.projectFolder(id);
+      cell = { root: folder.root_path || "", initial: folder.root_path || "", selected: folder.selected_path || "", state: "ready" };
+    } catch (reason) {
+      cell = { ...empty, state: "unread", error: errorText(reason) };
+    }
+    if (generation === folderGeneration.current) setFolders((current) => ({ ...current, [id]: cell }));
+  };
   useEffect(() => {
     if (!folderKey) return;
-    let alive = true;
-    for (const id of folderKey.split("\n")) {
-      setFolders((current) => ({ ...current, [id]: { root: "", initial: "", selected: "", state: "loading" } }));
-      void (async () => {
-        let cell: FolderCell = { root: "", initial: "", selected: "", state: "ready" };
-        try {
-          const folder = await api.projectFolder(id);
-          cell = { root: folder.root_path || "", initial: folder.root_path || "", selected: folder.selected_path || "", state: "ready" };
-        } catch { /* 읽지 못하면 빈 칸(연결 없음)으로 — 서브스페이스 폴더 창과 같다 */ }
-        if (alive) setFolders((current) => ({ ...current, [id]: cell }));
-      })();
-    }
-    return () => { alive = false; };
-  }, [folderKey]);
-
+    for (const id of folderKey.split("\n")) void readFolder(id);
+    return () => { folderGeneration.current++; };
+  }, [folderKey, workspaceId]);
   const loadRef = useRef(load);
   loadRef.current = load;
   // 새로 넣던 기록이 다시 읽은 목록에 보이면 저장된 것이다 — 그 뒤 없어지면 남이 지운 것이라 다시 넣지 않는다
@@ -798,6 +798,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     return saved;
   };
   // 표가 지금 고른 워크스페이스의 것일 때만 고친다 — 전환 직후 이전 표로 새 워크스페이스에 저장하는 일을 막는다(코덱스 P0).
+  const ask = useScopedConfirm(workspaceId, currentIdentity, connected, sheet, data, subTables, rolesLocked,
+    creditBusy, groupEditor, topup, receiptSettings, receiptDrafts, statusBusy);
   const inScope = (data?.workspace_id ?? "") === workspaceId;
   // planning 은 이 화면보다 늦게 추가됐다. 권한만 구형 응답과 호환하고, 원문이 없으면 기본값으로 덮지 않게 잠근다.
   const planningDataReady = Boolean(data && data.projects.every((project) => Object.prototype.hasOwnProperty.call(project, "planning")));
@@ -905,7 +907,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
 
   /** 정기 크레딧 한 칸 저장(방식·주기·충전일·금액 — 서브스페이스 CreditDialog 와 같은 `recurringPlanBody`, §16).
    *  날짜는 만진 칸일 때만 바꾸고 나머지는 지금 값을 되보낸다. 서브스페이스 서브가 아니면 금액을 비울 때 프로젝트 월 예산 합(파생)으로 돌아간다. */
-  const saveRecurring = (
+  const saveRecurring = async (
     patch: { value?: number | null; auto?: boolean; period?: LimitPeriod; day?: number; date?: string },
     label: string,
     changes?: CreditChange<CreditPlanSettings>[], // 금액 칸에서 왔을 때 — 고치기 시작한 때의 설정을 기준으로 보낸다
@@ -918,7 +920,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     // 충전일(달 경계)을 옮기면 이번 주기(사용량·그룹 기간) 경계도 바뀐다 — 서브스페이스 크레딧 창과 같은 경고
     if (patch.day !== undefined && patch.day !== (plan.topup_day ?? 1)) {
       const monthEndNote = patch.day > 28 ? " (없는 날짜는 그 달 마지막 날)" : "";
-      if (!window.confirm(`충전일을 매월 ${patch.day}일${monthEndNote}로 바꿀까요?\n이 워크스페이스의 이번 주기(사용량·그룹 기간) 경계도 ${patch.day}일 기준으로 바뀝니다.`)) return false;
+      if (!await ask(`충전일을 매월 ${patch.day}일${monthEndNote}로 바꿀까요?\n이 워크스페이스의 이번 주기(사용량·그룹 기간) 경계도 ${patch.day}일 기준으로 바뀝니다.`, { confirmLabel: "바꾸기" })) return false;
     }
     const body = recurringEditBody(source, todayLocal(), patch);
     // 고른 칸이 저장 뒤 재조회 전까지 되돌아 보이지 않게(표시는 재조회 결과가 정한다)
@@ -994,15 +996,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   /** 사람별 할당 — 비우면(null) 그룹의 1인당 한도로 돌아간다. 소속은 건드리지 않는다(본문에 group_id 키를 싣지 않는다). */
   const saveQuotas = (changes: CreditChange<CreditPlanSettings>[]) => saveCreditCells(quotaGrid, changes, "할당 크레딧", "quota",
     (source) => memberQuotaBody(source, changes.map(({ key, value }) => ({ email: key, quota: value }))));
-  const saveLimits = (changes: CreditChange<CreditPlanSettings>[]) => {
+  const saveLimits = async (changes: CreditChange<CreditPlanSettings>[]) => {
     // 한도를 없애면 이번 기간에 더한 추가 크레딧이 끝나고 되돌려도 살아나지 않는다
     const ending = changes.filter(({ key, value, base }) => value === null && (hasActiveBoost(base, key) || (data?.credit && hasActiveBoost(data.credit, key))));
-    if (ending.length && !window.confirm(`${ending.map(({ name }) => name).join(", ")} 그룹의 한도를 바꿀까요?\n이번 기간에 더한 추가 크레딧의 적용이 끝납니다.`)) return;
+    if (ending.length && !await ask(`${ending.map(({ name }) => name).join(", ")} 그룹의 한도를 바꿀까요?\n이번 기간에 더한 추가 크레딧의 적용이 끝납니다.`, { confirmLabel: "바꾸기" })) return;
     const limits = new Map(changes.map(({ key, value }) => [key, value]));
     saveCreditCells(limitGrid, changes, "그룹 한도", "limit", (source) => groupLimitsBody(source, limits));
   };
 
-  const saveGroupTerms = (groupId: string, monthlyLimit: number | null, limitPeriod: LimitPeriod, limitMode?: LimitMode) => {
+  const saveGroupTerms = async (groupId: string, monthlyLimit: number | null, limitPeriod: LimitPeriod, limitMode?: LimitMode) => {
     if (!data || !inScope || !workspaceId || creditBusy || groupEditor) return false;
     const current = data.groups.find((group) => group.id === groupId);
     if (!current || monthlyLimit !== null && (!Number.isInteger(monthlyLimit) || monthlyLimit < 0)) return false;
@@ -1011,7 +1013,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     if (!source) return false;
     // 방식·기간을 바꾸거나 한도를 없애면 이번 기간에 더한 추가 크레딧이 끝나고 되돌려도 살아나지 않는다
     const ends = (monthlyLimit === null && current.monthly_limit !== null) || (current.limit_period ?? "month") !== limitPeriod || (limitMode !== undefined && (current.limit_mode ?? "person") !== limitMode);
-    if (ends && hasActiveBoost(source, groupId) && !window.confirm(`${current.name} 그룹의 한도를 바꿀까요?\n이번 기간에 더한 추가 크레딧의 적용이 끝납니다.`)) return false;
+    if (ends && hasActiveBoost(source, groupId) && !await ask(`${current.name} 그룹의 한도를 바꿀까요?\n이번 기간에 더한 추가 크레딧의 적용이 끝납니다.`, { confirmLabel: "바꾸기" })) return false;
     const updateGroup = <T extends { id: string; monthly_limit: number | null; limit_period?: LimitPeriod; limit_mode?: LimitMode }>(group: T): T => (
       group.id === groupId ? { ...group, monthly_limit: monthlyLimit, limit_period: limitPeriod, ...(limitMode ? { limit_mode: limitMode } : {}) } : group
     );
@@ -1068,7 +1070,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     setTopup({ id: item.id, day: item.day, creditsInput: String(item.credits), note: item.note || "", use: topupUseKey(item.use), withUse: supportsTopupUse(data?.credit), origin: item });
   };
 
-  const saveTopup = () => {
+  const saveTopup = async () => {
     if (!topup || !inScope || !workspaceId || creditBusy) return;
     const invalid = validateTopup(topup);
     if (invalid) {
@@ -1095,7 +1097,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       }
       // 답을 못 받은 저장이 들어갔다가 지워졌는지 알 수 없다 — 판이 그대로면 들어가지 않은 것이라 묻지 않는다
       if (!now && !pending.origin && !pending.seen && pending.sentRevision !== undefined && source.plan.revision !== pending.sentRevision
-        && !window.confirm("앞서 저장한 결과를 확인하지 못했습니다. 저장된 것을 다른 사람이 지웠을 수 있습니다.\n기록에 없는 것이 맞으면 새로 넣을까요?")) return;
+        && !await ask("앞서 저장한 결과를 확인하지 못했습니다. 저장된 것을 다른 사람이 지웠을 수 있습니다.\n기록에 없는 것이 맞으면 새로 넣을까요?", { confirmLabel: "추가" })) return;
       // 기준은 사람이 마지막으로 확인한 기록(origin)뿐이다 — 답을 못 받은 내 전송값과 같다는 것으로 내 것이라 치지 않는다
       const rowSame = Boolean(pending.origin && same(pending.origin));
       // 내 입력에는 기록 전용 표식이 없다. 이미 본 기록이면 당시 표식의 변경도 확인한다.
@@ -1106,7 +1108,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
       // 적용 인원이 다르면 내 입력이 지금 값과 같아도 다시 확인한다
       if (now && (!activeSame || !(rowSame || mineSame))) {
         const applied = !savedFor ? "" : now.use?.record_only ? " · 기록만" : !active ? " · 적용 끝남" : now.use?.shared ? " · 함께 쓰는 한도에 적용 중" : ` · ${active}명 적용 중`;
-        if (!window.confirm(`${rowSame || mineSame ? "이 추가 크레딧을 적용받는 인원이 그사이 바뀌었습니다." : pending.sentRevision !== undefined ? "앞서 저장한 결과를 확인하지 못했고, 지금 저장된 값이 내 입력과 다릅니다." : "이 추가 크레딧을 다른 사람이 먼저 바꿨습니다."}\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}${savedFor ? ` · ${savedFor}` : ""}${applied}\n내가 입력한 값으로 저장할까요?`)) return;
+        if (!await ask(`${rowSame || mineSame ? "이 추가 크레딧을 적용받는 인원이 그사이 바뀌었습니다." : pending.sentRevision !== undefined ? "앞서 저장한 결과를 확인하지 못했고, 지금 저장된 값이 내 입력과 다릅니다." : "이 추가 크레딧을 다른 사람이 먼저 바꿨습니다."}\n지금 저장된 값: ${now.day} · ${credits(now.credits)}${now.note ? ` · ${now.note}` : ""}${savedFor ? ` · ${savedFor}` : ""}${applied}\n내가 입력한 값으로 저장할까요?`, { confirmLabel: "저장" })) return;
         pending.origin = now;
         setTopup((current) => (current?.id === pending.id ? { ...current, origin: now } : current));
       }
@@ -1171,10 +1173,10 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     });
   };
 
-  const deleteTopup = (item: CreditTopup) => {
+  const deleteTopup = async (item: CreditTopup) => {
     if (!inScope || !workspaceId || creditBusy || topup) return;
     const active = !item.use?.record_only && item.use?.kind !== "workspace" && (item.use?.end_day ?? "") >= (data?.credit?.today ?? todayLocal()) ? item.use?.active_count ?? 0 : 0;
-    if (!window.confirm(`${item.day} 추가 크레딧 ${credits(item.credits)}을 삭제할까요?${active ? `\n${item.use?.shared ? "그룹 전체가 함께 쓰는 이번 기간 한도" : `${active}명의 이번 기간 할당`}에서도 빠집니다.` : ""}`)) return;
+    if (!await ask(`${item.day} 추가 크레딧 ${credits(item.credits)}을 삭제할까요?${active ? `\n${item.use?.shared ? "그룹 전체가 함께 쓰는 이번 기간 한도" : `${active}명의 이번 기간 할당`}에서도 빠집니다.` : ""}`, { confirmLabel: "삭제", danger: true })) return;
     const source = data?.credit;
     if (!source) return;
     setCreditBusy(true);
@@ -1234,14 +1236,14 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
     if (subsReadingRef.current) setNotice({ tone: "bad", text: "메인과 서브를 모두 새로 읽기 전이라 보내지 않았습니다. 잠시 뒤 다시 눌러 주세요." });
     return subsReadingRef.current;
   };
-  const toggleRole = (row: MemberTableRow, project: { id: string; name: string }, role: string) => {
+  const toggleRole = async (row: MemberTableRow, project: { id: string; name: string }, role: string) => {
     const uid = row.uid;
     if (!data || !inScope || !uid || rolesLocked || subsReading()) return;
     const base = row.projects[project.id] ?? null;
     const current = base ?? [];
     const roles = current.includes(role) ? current.filter((item) => item !== role) : [...current, role];
     // 마지막 역할을 빼면 프로젝트에서 제거 — 제거 기록이 남아 워크스페이스 자동 편입이 되살리지 못한다.
-    if (!roles.length && !window.confirm(`${row.name} 님을 '${project.name}' 에서 뺄까요?\n자동 편입으로는 다시 들어오지 않습니다(역할을 다시 주면 돌아옵니다).`)) return;
+    if (!roles.length && !await ask(`${row.name} 님을 '${project.name}' 에서 뺄까요?\n자동 편입으로는 다시 들어오지 않습니다(역할을 다시 주면 돌아옵니다).`, { confirmLabel: "빼기" })) return;
     saveRoles(uid, project, row.name, base, roles);
   };
   /** 이 프로젝트에 추가할 수 있는 계정 — 그 프로젝트가 속한 표의 줄(없으면 메인 줄)과 작성자가 맞고, 참여 중도 확인 안 됨도 아닌 계정.
@@ -1414,13 +1416,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
 
   /** 서브스페이스 서브 상태(활성·비활성·완료) — '적용' 초안이 아니라 바로 실행한다(§16 합의 2). 서브 전체에 적용되고,
    *  서브스페이스와 같은 공용 `syncConsoleStatus` 를 부른다. 끝나면 그 서브 프로젝트들의 초안을 버리고 표를 다시 읽는다. */
-  const changeConsoleStatus = (target: MemberTableData["projects"][number], status: ConsoleStatus) => {
+  const changeConsoleStatus = async (target: MemberTableData["projects"][number], status: ConsoleStatus) => {
     if (!data || !inScope || !workspaceId || statusBusy) return;
     // 메인을 고르면 여러 서브가 섞인다 — 그 줄의 서브에만 적용(구서버는 workspace_id 가 없어 고른 워크스페이스)
     const subId = target.workspace_id ?? workspaceId;
     const projects = data.projects.filter((project) => project.console_managed && (project.workspace_id ?? workspaceId) === subId);
     const name = target.workspace_name ?? projects.find((project) => project.console_limit)?.console_limit?.workspace_name ?? data.console_limit?.workspace_name ?? "이 워크스페이스";
-    if (!window.confirm(`'${name}' 서브 전체(프로젝트 ${projects.length}개)의 상태를 '${CONSOLE_STATUS_LABEL[status]}'(으)로 바꿀까요?\n서브스페이스와 같게 바로 적용됩니다${status === "done" ? " — 완료하면 프로젝트를 보관합니다" : ""}.`)) return;
+    if (!await ask(`'${name}' 서브 전체(프로젝트 ${projects.length}개)의 상태를 '${CONSOLE_STATUS_LABEL[status]}'(으)로 바꿀까요?\n서브스페이스와 같게 바로 적용됩니다${status === "done" ? " — 완료하면 프로젝트를 보관합니다" : ""}.`, { confirmLabel: "바꾸기" })) return;
     setStatusBusy(true);
     save(async () => {
       try {
@@ -1448,14 +1450,15 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
   /** 렌더 폴더 저장(이 PC) — 서브스페이스 폴더 창과 같은 규칙: 루트가 그대로면 고른 하위 폴더 유지, 바뀌면 비움, 비우면 연결 해제. */
   const saveFolder = async (projectId: string) => {
     const cell = folders[projectId];
-    if (!cell || cell.state === "saving" || !canPlan || cell.root.trim() === cell.initial) return;
+    const generation = folderGeneration.current;
+    if (!cell || cell.state === "unread" || cell.state === "loading" || cell.state === "saving" || !canPlan || cell.root.trim() === cell.initial) return;
     const root = cell.root.trim();
     setFolders((current) => ({ ...current, [projectId]: { ...cell, state: "saving", error: "" } }));
     try {
       const state = await api.setProjectFolder(projectId, { root_path: root, selected_path: root && root === cell.initial ? cell.selected : "" });
-      setFolders((current) => ({ ...current, [projectId]: { root: state.root_path || "", initial: state.root_path || "", selected: state.selected_path || "", state: "saved" } }));
+      if (generation === folderGeneration.current) setFolders((current) => ({ ...current, [projectId]: { root: state.root_path || "", initial: state.root_path || "", selected: state.selected_path || "", state: "saved" } }));
     } catch (reason) {
-      setFolders((current) => ({ ...current, [projectId]: { ...cell, state: "error", error: errorText(reason) } }));
+      if (generation === folderGeneration.current) setFolders((current) => ({ ...current, [projectId]: { ...cell, state: "error", error: errorText(reason) } }));
     }
   };
 
@@ -1888,8 +1891,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         <td>
           <div className="mtable-topup-actions">
             <button type="button" className="mtable-add" disabled={receiptLocked || !valid || !!changed || (!draft.regular && !use)} onClick={confirm}>확인</button>
-            <button type="button" className="mtable-cancel" disabled={receiptLocked} onClick={() => {
-              if (window.confirm(`${item.day} 크레딧 ${credits(item.credits)}을 기록에서 제외할까요?`))
+            <button type="button" className="mtable-cancel" disabled={receiptLocked} onClick={async () => {
+              if (await ask(`${item.day} 크레딧 ${credits(item.credits)}을 기록에서 제외할까요?`, { confirmLabel: "제외" }))
                 decideReceipt({ action: "dismiss", ...found, id: draft.id || edit({}) });
             }}>제외</button>
           </div>
@@ -2593,13 +2596,14 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                                 aria-label={`${project.name} 렌더 폴더`}
                                 value={folder?.root ?? ""}
                                 placeholder={!folder || folder.state === "loading" ? "불러오는 중" : "예: Z:\\Project\\render"}
-                                disabled={!canPlan || !folder || folder.state === "loading" || folder.state === "saving"}
+                                disabled={!canPlan || !folder || folder.state === "unread" || folder.state === "loading" || folder.state === "saving"}
                                 onChange={(event) => { const root = event.target.value; setFolders((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id], root, state: "ready" } } : current); }}
                                 onKeyDown={blurOnEnter}
                                 onBlur={() => void saveFolder(project.id)}
                               />
                               {folder?.state === "saving" ? <span className="mtable-muted">저장 중</span> : folder?.state === "saved" ? <span className="mtable-muted">저장됨</span> : null}
-                              {folder?.state === "error" ? <span className="mtable-inline-error" role="alert">{folder.error}</span> : null}
+                              {folder?.state === "unread" && <button type="button" onClick={() => void readFolder(project.id)}>다시 읽기</button>}
+                              {folder?.state === "error" || folder?.state === "unread" ? <span className="mtable-inline-error" role="alert">{folder.error}</span> : null}
                             </div>
                           )}
                         </td>
@@ -2886,8 +2890,8 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
                     <td>{item.note || "—"}</td>
                     <td><div className="mtable-topup-actions">
                       <button type="button" className="mtable-cancel mtable-delete" aria-label={`${item.day} 정기 기록 삭제`} disabled={receiptLocked}
-                        onClick={() => {
-                          if (window.confirm(`${item.day} 정기 크레딧 ${credits(item.credits)} 기록을 삭제할까요?`))
+                        onClick={async () => {
+                          if (await ask(`${item.day} 정기 크레딧 ${credits(item.credits)} 기록을 삭제할까요?`, { confirmLabel: "삭제", danger: true }))
                             decideReceipt({ action: "delete", revision: data.credit!.plan.revision, id: item.id });
                         }}>삭제</button>
                     </div></td>
@@ -2957,19 +2961,12 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0, headAction }: 
         />
       ) : null}
       {groupDeleting ? (
-        <div className="admin-confirm-backdrop mtable-delete-confirm" onMouseDown={() => setGroupDeleting(null)}>
-          <div ref={groupDeleteRef} className="admin-confirm" role="dialog" aria-label="그룹 삭제" onMouseDown={(event) => event.stopPropagation()}>
-            <p className="admin-confirm-q">
-              <b>{groupDeleting.group.name}</b> 그룹을 삭제하시겠습니까?
-              <br />
-              <small>이 그룹에 배정된 참가자 {groupDeleting.group.member_count.toLocaleString()}명의 배정도 함께 풀립니다.</small>
-            </p>
-            <div className="admin-confirm-actions">
-              <button type="button" className="admin-confirm-yes" onClick={() => deleteGroup(groupDeleting)}>삭제</button>
-              <button type="button" className="admin-confirm-no" onClick={() => setGroupDeleting(null)}>취소</button>
-            </div>
-          </div>
-        </div>
+        <HostConfirm label="그룹 삭제" title="그룹 삭제" confirmLabel="삭제" busy={creditBusy}
+          onConfirm={() => deleteGroup(groupDeleting)} onCancel={() => setGroupDeleting(null)}>
+          <b>{groupDeleting.group.name}</b> 그룹을 삭제하시겠습니까?
+          <br />
+          <small>이 그룹에 배정된 참가자 {groupDeleting.group.member_count.toLocaleString()}명의 배정도 함께 풀립니다.</small>
+        </HostConfirm>
       ) : null}
       {addOpen && data.credit ? (
         <AddMemberDialog groups={data.credit.groups} onClose={() => setAddOpen(false)} onSave={addParticipant} />

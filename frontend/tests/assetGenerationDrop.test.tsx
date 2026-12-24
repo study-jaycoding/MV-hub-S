@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as dialogs from "../src/lib/askConfirm";
 import { act, useCallback, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -46,7 +47,7 @@ function Host({ mode = "zone" }: { mode?: Mode }) {
   </main>;
 }
 beforeEach(() => {
-  vi.useFakeTimers(); vi.setSystemTime(100000); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("alert", vi.fn());
+  vi.useFakeTimers(); vi.setSystemTime(100000); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.spyOn(dialogs, "askNotice").mockResolvedValue(undefined);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
@@ -90,7 +91,7 @@ it("단건 형식과 제외 수를 처리하고 보관 대기 알림은 띄우�
 it("같은 생성물 묶음을 처리하는 동안 다시 놓기를 막는다", async () => {
   let finish!: (value: AssetUploadResult) => void; mocks.generations.mockReturnValue(new Promise(resolve => { finish = resolve; }));
   await show(); await drag(target("zone"),"drop"); await drag(target("zone"),"drop");
-  expect(mocks.generations).toHaveBeenCalledTimes(1); expect(alert).toHaveBeenCalled();
+  expect(mocks.generations).toHaveBeenCalledTimes(1); expect(dialogs.askNotice).toHaveBeenCalled();
   await act(async () => { finish(queued()); });
 });
 it("복사 중에만 처음 10초는 500ms, 이후 2초마다 확인한다", async () => {

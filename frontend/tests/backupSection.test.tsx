@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // 설정 '자료 관리' ② 백업 칸(저장 통합 1-A, docs/status/저장통합_1A_자료관리칸_2026-11-12.md).
 //  줄이는 값은 dry_run 미리보기 → 확인 → 그 확인 토큰으로만 저장한다(서버 규칙을 화면이 그대로 따른다).
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -167,7 +168,7 @@ describe("백업 칸", () => {
   });
 
   it("늘리는 값 — 미리보기에 지울 것이 없으면 묻지 않고 저장", async () => {
-    const confirm = vi.spyOn(window, "confirm");
+    const confirm = vi.spyOn(dialogs, "askConfirm");
     api.saveBackupPolicy
       .mockResolvedValueOnce({ saved: false, version: 1, preview: { delete_count: 0, confirm_token: null } })
       .mockResolvedValueOnce({ saved: true, version: 2, preview: { delete_count: 0, confirm_token: null } });
@@ -188,7 +189,7 @@ describe("백업 칸", () => {
       delete_newest_at: "2026-10-20T03:00:00+00:00", oldest_kept_at: "2026-10-21T03:00:00+00:00",
       blocked: null, confirm_token: "tok123",
     };
-    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     api.saveBackupPolicy.mockResolvedValue({ saved: false, version: 1, preview });
     await mount();
     await choose("recent", 4);
@@ -204,7 +205,7 @@ describe("백업 칸", () => {
   });
 
   it("시계 문제가 남아 있으면 줄이는 값은 묻지도 저장하지도 않고 까닭을 보인다 · 경고 줄에 정리 안 하는 수", async () => {
-    const confirm = vi.spyOn(window, "confirm");
+    const confirm = vi.spyOn(dialogs, "askConfirm");
     api.saveBackupPolicy.mockResolvedValueOnce({
       saved: false, version: 1, preview: { delete_count: 3, blocked: "clock_skew", confirm_token: "t" },
     });
@@ -221,7 +222,7 @@ describe("백업 칸", () => {
     api.backupPolicy.mockReset().mockResolvedValue({
       policy: { ...POLICY, quiet_minutes: 2, recent: 64 }, version: 0, source: "default", choices: CHOICES,
     });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     api.saveBackupPolicy
       .mockResolvedValueOnce({ saved: false, version: 0, preview: { delete_count: 0, confirm_token: null } })
       .mockResolvedValueOnce({ saved: true, version: 1, preview: { delete_count: 0 }, applied: { deleted: 0, failed: 0, blocked: null } });
@@ -239,7 +240,7 @@ describe("백업 칸", () => {
   });
 
   it("저장 메시지는 미리보기 수가 아니라 실제로 지운 수(applied)", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
     const preview = { delete_count: 6, delete_bytes: MB, confirm_token: "t", blocked: "inverted" };
     api.saveBackupPolicy
       .mockResolvedValueOnce({ saved: false, version: 1, preview })
@@ -253,7 +254,7 @@ describe("백업 칸", () => {
   });
 
   it("그사이 대상이 바뀌면(409 confirm_required) 다시 읽고 다시 고르라고 알린다", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
     api.saveBackupPolicy
       .mockResolvedValueOnce({ saved: false, version: 1, preview: { delete_count: 1, confirm_token: "a" } })
       .mockRejectedValueOnce(new HttpError(409, "409: x", "지울 백업이 있어 확인이 필요합니다", { code: "confirm_required" }));

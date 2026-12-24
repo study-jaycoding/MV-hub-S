@@ -1,3 +1,5 @@
+import { useConfirmTarget } from "../../lib/useScopedConfirm";
+import { HostConfirm } from "../common/HostConfirm";
 // MV Agent 옆 칸(기본 폭 520px — 시안 _shots/ask-agent-open-v2.png · 모델 칩 ask-agent-models.png). 머리(왼쪽 [≡ 대화 목록][옆 칸 닫기] · 제목 ·
 //  오른쪽 [새 대화][새 창]) · 대화(또는 Claude 연결 안내) · 입력칸(지금 화면 · [모델 ⌄] [생각 깊이 ⌄] · 보내기). 칸을 닫아도 차례는 허브에서 계속 돈다.
 //  옆에 붙은 동안 왼쪽 끝선을 끌어 폭을 바꾸고, ≡ 는 대화 서랍(프로젝트별·설정), [새 창]은 Assets 같은 별도 창(AgentWindow)으로 뺀다
@@ -1336,18 +1338,14 @@ function ConversationMenu({ target, menuRef, style, sub, side, busy, forkLocked,
 function DeleteConfirm({ target, onCancel, onConfirm }: { target: AgentConversationSummary; onCancel: () => void; onConfirm: () => void }) {
   const t = useT();
   return (
-    <div className="agent-drawer-confirm" role="dialog" aria-modal="true" aria-label={t("이 대화를 지울까요?")}>
-      <h4>{t("이 대화를 지울까요?")}</h4>
-      <p className="agent-confirm-title">「{target.title || t("제목 없음")}」</p>
-      <p>{t(target.restored_from ? "복원한 칸 기록만 지워집니다. 원래 CLI 세션 파일과 라이브러리 자료는 그대로 남아요."
-        : "칸 기록과 이 대화의 Claude 기억(세션 파일)이 함께 지워지고 되돌릴 수 없어요. 만든 그림은 라이브러리에 그대로 남아요.")}</p>
-      {!target.restored_from && target.engine === "codex" && <p>{t("Codex 대화는 Codex 기록이 Codex 폴더에 남아요.")}</p>}
-      {target.app_opened_at && <p>{t("Claude 앱에서도 쓰는 원본 세션 파일을 함께 지울 수 있어요. 앱에서 이 대화를 닫아 주세요")}</p>}
-      <div className="agent-confirm-acts">
-        <button type="button" className="agent-confirm-btn" onClick={onCancel}>{t("취소")}</button>
-        <button type="button" className="agent-confirm-btn danger" autoFocus onClick={onConfirm}>{t("삭제")}</button>
-      </div>
-    </div>
+    <HostConfirm label={t("이 대화를 지울까요?")} title={t("이 대화를 지울까요?")} confirmLabel={t("삭제")}
+      cancelLabel={t("취소")} onCancel={onCancel} onConfirm={onConfirm}>
+      <b>「{target.title || t("제목 없음")}」</b><br />
+      {t(target.restored_from ? "복원한 칸 기록만 지워집니다. 원래 CLI 세션 파일과 라이브러리 자료는 그대로 남아요."
+        : "칸 기록과 이 대화의 Claude 기억(세션 파일)이 함께 지워지고 되돌릴 수 없어요. 만든 그림은 라이브러리에 그대로 남아요.")}
+      {!target.restored_from && target.engine === "codex" && <><br />{t("Codex 대화는 Codex 기록이 Codex 폴더에 남아요.")}</>}
+      {target.app_opened_at && <><br />{t("Claude 앱에서도 쓰는 원본 세션 파일을 함께 지울 수 있어요. 앱에서 이 대화를 닫아 주세요")}</>}
+    </HostConfirm>
   );
 }
 
@@ -1410,7 +1408,7 @@ function AgentTitle({ id, title, summary, locked, top, candidates, currentProjec
   const t = useT();
   const [menu, setMenu] = useState<{ top: number; left: number; sub: boolean; side?: SubSide } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useConfirmTarget<AgentConversationSummary>(id);
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLSpanElement>(null);
@@ -1431,9 +1429,8 @@ function AgentTitle({ id, title, summary, locked, top, candidates, currentProjec
   useEscapeClose(() => { setMenu(null); btnRef.current?.focus(); }, !!menu && !menu.sub);
   useEscapeClose(() => setMenu((m) => (m ? { ...m, sub: false } : m)), !!menu?.sub);
   useEscapeClose(() => setRenaming(null), renaming !== null);
-  useEscapeClose(() => setConfirm(false), confirm);
   useOutsideMouseDown(menuRef, closeMenu, !!menu, btnRef);
-  useEffect(() => { setMenu(null); setRenaming(null); setConfirm(false); }, [id]); // 대화가 바뀌면 열린 것을 닫는다
+  useEffect(() => { setMenu(null); setRenaming(null); }, [id]); // 대화가 바뀌면 열린 것을 닫는다
 
   const panelOf = () => btnRef.current?.closest<HTMLElement>(".agent-panel") ?? null;
   const openMenu = () => {
@@ -1456,7 +1453,7 @@ function AgentTitle({ id, title, summary, locked, top, candidates, currentProjec
     }
     if (kind === "rename") return setRenaming(summary.title ?? title ?? "");
     if (kind === "fork") return void (!forking && canFork(summary) && onFork(summary.id));
-    setConfirm(true);
+    setConfirm(summary);
   };
   useMenuKeys(!!menu && !menu.sub && !!summary, act);
   const saveRename = async () => {
@@ -1466,9 +1463,9 @@ function AgentTitle({ id, title, summary, locked, top, candidates, currentProjec
     if (await onPatch(summary.id, { title: text })) setRenaming(null);
   };
   const doDelete = async () => {
-    if (!summary) return;
-    setConfirm(false);
-    const result = await onDelete(summary.id);
+    setConfirm(null);
+    if (!confirm || confirm.id !== summary?.id || locked || appBusy || summary.app_handoff) return;
+    const result = await onDelete(confirm.id);
     if (result) onNote(t(SESSION_FILE_NOTE[result]));
   };
 
@@ -1492,7 +1489,7 @@ function AgentTitle({ id, title, summary, locked, top, candidates, currentProjec
           onToggleSub={() => setMenu((m) => m && { ...m, sub: !m.sub, side: subSide(m.left, panelOf()?.clientWidth || window.innerWidth) })}
           onProject={(project) => { setMenu(null); void onPatch(summary.id, { project }); }} />
       )}
-      {confirm && summary && <DeleteConfirm target={summary} onCancel={() => setConfirm(false)} onConfirm={() => void doDelete()} />}
+      {confirm && confirm.id === summary?.id && <DeleteConfirm target={confirm} onCancel={() => setConfirm(null)} onConfirm={() => void doDelete()} />}
     </>
   );
 }
@@ -1527,7 +1524,7 @@ function AgentDrawer({ conversations, currentId, running, locked, projectName, c
   const [version, setVersion] = useState<ClaudeVersionInfo | null>(null);
   const [menu, setMenu] = useState<RowMenu | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; text: string } | null>(null);
-  const [confirm, setConfirm] = useState<AgentConversationSummary | null>(null);
+  const [confirm, setConfirm] = useConfirmTarget<AgentConversationSummary>(currentId, currentProject);
   const [note, setNote] = useState<string | null>(null);
   const navRef = useRef<HTMLElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -1573,7 +1570,6 @@ function AgentDrawer({ conversations, currentId, running, locked, projectName, c
   useEscapeClose(closeMenu, !!menu && !menu.sub);
   useEscapeClose(() => setMenu((m) => (m ? { ...m, sub: false } : m)), !!menu?.sub);
   useEscapeClose(() => setRenaming(null), !!renaming);
-  useEscapeClose(() => setConfirm(null), !!confirm);
   useOutsideMouseDown(menuRef, closeMenu, !!menu);
 
   const byId = new Map((conversations ?? []).map((c) => [c.id, c]));
@@ -1618,8 +1614,9 @@ function AgentDrawer({ conversations, currentId, running, locked, projectName, c
   };
   const doDelete = async () => {
     const c = confirm;
-    if (!c) return;
     setConfirm(null);
+    const current = conversations?.find(item => item.id === c?.id);
+    if (!c || !current || busyRow(c.id) || current.app_handoff || appBusy) return;
     const result = await onDelete(c.id);
     if (result) setNote(t(SESSION_FILE_NOTE[result]));
   };

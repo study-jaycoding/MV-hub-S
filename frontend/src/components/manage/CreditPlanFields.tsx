@@ -1,3 +1,5 @@
+import { HostConfirm } from "../common/HostConfirm";
+import { useConfirmTarget, useScopedConfirm } from "../../lib/useScopedConfirm";
 // 프로젝트 설정 창의 '크레딧 풀 · 그룹' 절 — 워크스페이스 단위 설정(월 충전·그룹 한도와 방식·멤버 배정).
 // 힉스필드 관리 창(User Group)과 같은 흐름: 그룹 표 + "그룹 추가" → 그룹 창(이름·한도 없음 토글·인당 한도 |
 // 멤버 목록·멤버 추가). 저장은 ProjectManagerPanel 이 프로젝트 저장 뒤 별도 PUT 으로(revision 낙관적 잠금 — 409).
@@ -106,7 +108,8 @@ export function GroupEditor({
     .filter((member): member is CreditPlanMember => Boolean(member));
   const candidates = draft.members.filter((member) => !emails.includes(member.email));
 
-  const save = () => {
+  const ask = useScopedConfirm(group.id, draft, busy, name, unlimited, limitInput, limitMode, limitPeriod, allowed, emails);
+  const save = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
       setError("그룹 이름을 입력하세요.");
@@ -120,7 +123,7 @@ export function GroupEditor({
       setError("그룹 크레딧을 입력하거나 '한도 없음'을 켜세요.");
       return;
     }
-    if (endsBoost && !window.confirm(`${trimmed} 그룹의 한도를 바꿀까요?\n이번 기간에 더한 추가 크레딧의 적용이 끝납니다.`)) return;
+    if (endsBoost && !await ask(`${trimmed} 그룹의 한도를 바꿀까요?\n이번 기간에 더한 추가 크레딧의 적용이 끝납니다.`, { confirmLabel: "바꾸기" })) return;
     onApply(
       { ...group, name: trimmed, unlimited, limitInput: stripThousands(limitInput), limitPeriod, ...(modeSupported ? { limitMode } : {}), allowedModels: allowed },
       emails,
@@ -314,13 +317,11 @@ export function CreditPlanFields({
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<DraftGroup | null>(null);
   // 그룹 삭제 확인 — 브라우저 기본 창 대신 우리 디자인 확인창(이름을 보여 주고 묻는다).
-  const [deleting, setDeleting] = useState<DraftGroup | null>(null);
-  // 그룹 창·삭제 확인의 Esc 는 여기서 먼저 소비한다 — 흘려 보내면 바깥 프로젝트 대화상자가 닫혀 입력이 사라진다.
-  useEscapeClose(() => (deleting ? setDeleting(null) : setEditing(null)), !!(deleting || editing) && !conflict.active, true, true);
-  const deleteRef = useRef<HTMLDivElement>(null);
-  useModalFocus(deleteRef, !!deleting); // 삭제 확인 창 — 초점을 창 안에 둔다(그룹 창은 GroupEditor 가 스스로 올린다)
+  const [deleting, setDeleting] = useConfirmTarget<DraftGroup>(workspaceId, draft);
+  useEscapeClose(() => setEditing(null), !!editing && !conflict.active, true, true);
   const [topupBusy, setTopupBusy] = useState("");
   const [topupError, setTopupError] = useState("");
+  const ask = useScopedConfirm(workspaceId, draft, topupBusy, disabled);
   const loaded = draft && draft.loadedFor === workspaceId;
 
   useEffect(() => {
@@ -471,8 +472,8 @@ export function CreditPlanFields({
                   className="credit-topup-remove"
                   disabled={shared || topupBusy === topup.id}
                   title={shared ? sharedHint : "이 기록을 바로 삭제"}
-                  onClick={() => {
-                    if (!window.confirm(`${topup.day} 추가 크레딧 기록을 삭제할까요?`)) return;
+                  onClick={async () => {
+                    if (!await ask(`${topup.day} 추가 크레딧 기록을 삭제할까요?`, { confirmLabel: "삭제", danger: true })) return;
                     void saveTopups(topup.id, draft.topups.filter((item) => item.id !== topup.id));
                   }}
                 >
@@ -534,32 +535,12 @@ export function CreditPlanFields({
               onApply={applyGroup}
             />
           ) : null}
-          {deleting ? (
-            <div className="admin-confirm-backdrop" onMouseDown={() => setDeleting(null)}>
-              <div ref={deleteRef} className="admin-confirm" onMouseDown={(event) => event.stopPropagation()}>
-                <p className="admin-confirm-q">
-                  <b>{deleting.name}</b> 그룹을 삭제하시겠습니까?
-                  <br />
-                  <small>이 그룹에 배정된 참가자 {draftMemberCount(draft, deleting.id)}명의 배정도 함께 풀립니다.</small>
-                </p>
-                <div className="admin-confirm-actions">
-                  <button
-                    type="button"
-                    className="admin-confirm-yes"
-                    onClick={() => {
-                      deleteGroup(deleting.id);
-                      setDeleting(null);
-                    }}
-                  >
-                    삭제
-                  </button>
-                  <button type="button" className="admin-confirm-no" onClick={() => setDeleting(null)}>
-                    취소
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : null}
+          {deleting && <HostConfirm label="그룹 삭제" title="그룹 삭제" confirmLabel="삭제" busy={disabled || !!topupBusy}
+            onConfirm={() => { deleteGroup(deleting.id); setDeleting(null); }} onCancel={() => setDeleting(null)}>
+            <b>{deleting.name}</b> 그룹을 삭제하시겠습니까?
+            <br />
+            <small>이 그룹에 배정된 참가자 {draftMemberCount(draft, deleting.id)}명의 배정도 함께 풀립니다.</small>
+          </HostConfirm>}
         </>
       ) : null}
       </fieldset>

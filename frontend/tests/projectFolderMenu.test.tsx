@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -49,7 +50,7 @@ async function menu(tab: "my" | "team", canvas = false) {
 }
 
 it("공유 폴더는 공유 저장·최종 저장과 원본 열기를 표시하고 열기에는 확인창이 없다", async () => {
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(false);
   const { action, menu: popup } = await menu("team");
   expect([...popup.querySelectorAll(".folder-ctx-btn")].map((b) => b.textContent)).toEqual(["공유 저장", "최종 저장"]);
   // 최종 저장만 골드 — 공유 저장은 폴더 색 그대로
@@ -66,10 +67,10 @@ it.each([
   [0, "공유 저장", "save-shared"],
   [1, "최종 저장", "save-finals"],
 ])("팀 탭 %i번째 단추 '%s' 는 확인창을 거쳐 %s 로 실행된다", async (index, label, kind) => {
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   const { action, menu: popup } = await menu("team");
-  act(() => popup.querySelectorAll<HTMLButtonElement>(".folder-ctx-btn")[index].click());
-  expect(confirm).toHaveBeenCalledWith(expect.stringContaining(label));
+  await act(async () => popup.querySelectorAll<HTMLButtonElement>(".folder-ctx-btn")[index].click());
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining(label), { confirmLabel: label });
   expect(action).toHaveBeenCalledExactlyOnceWith(kind, "menu-team", "제이", "제이");
 });
 

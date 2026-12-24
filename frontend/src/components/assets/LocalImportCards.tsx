@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "../../lib/useScopedConfirm";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../api";
@@ -68,14 +69,16 @@ export function LocalImportCards({ items, workspaceId, onPreview, onInfo, onCont
   const context = visible.find(item => item.context)?.context;
   useLayoutEffect(() => { setPicked(new Map()); closeMenu(false); setRecent([]); anchor.current = undefined; }, [context]);
   // 목록이 갱신돼도 선택한 당시의 목적지와 버전만 사용한다.
+  const live = new Map(visible.map(item => [item.id, item]));
+  const unchanged = (row: LocalAssetImport) => {
+    const next = live.get(row.id);
+    return row.current() && next && !next.doneAt && row.syncId === next.syncId && row.context === next.context
+      && row.revision === next.revision && row.project === next.project && row.dir === next.dir
+      && row.destinationValid === next.destinationValid && row.state === next.state;
+  };
+  const unchangedRef = useRef(unchanged);
+  unchangedRef.current = unchanged;
   useLayoutEffect(() => {
-    const live = new Map(visible.map(item => [item.id, item]));
-    const unchanged = (row: LocalAssetImport) => {
-      const next = live.get(row.id);
-      return row.current() && next && !next.doneAt && row.syncId === next.syncId && row.context === next.context
-        && row.revision === next.revision && row.project === next.project && row.dir === next.dir
-        && row.destinationValid === next.destinationValid && row.state === next.state;
-    };
     if (menu && !menu.rows.every(unchanged)) closeMenu(false);
     if (![...picked.values()].every(unchanged)) {
       setPicked(new Map([...picked].filter(([, row]) => unchanged(row))));
@@ -90,6 +93,7 @@ export function LocalImportCards({ items, workspaceId, onPreview, onInfo, onCont
   useEffect(() => clearDrag, [clearDrag]);
   useEffect(() => { clearDrag(); }, [context, clearDrag]);
   useEffect(() => { if (!visible.length) clearDrag(); }, [items, clearDrag]);
+  const ask = useScopedConfirm(context, workspaceId, project, projectId, picked, busy);
   if (!visible.length) return null;
   const chosen = visible.flatMap(item => picked.has(item.id) && !item.doneAt ? [picked.get(item.id)!] : []);
   const menuItems = menu?.rows ?? chosen;
@@ -105,7 +109,8 @@ export function LocalImportCards({ items, workspaceId, onPreview, onInfo, onCont
     if (action === 'approve') selected = selected.filter(item => editable(item) && item.destinationValid !== false);
     if (missing && !selected.length) flashMsg(t("{n}장은 폴더를 정하세요").replace("{n}", String(missing)));
     if (busy || !onControl || !selection(selected).length || !selected.every(item => item.current())) return;
-    if (action === "remove" && !window.confirm(t("보관 대기에서 삭제합니다. 이 PC 파일과 이미 복사된 파일은 남습니다."))) return;
+    if (action === "remove" && !await ask(t("보관 대기에서 삭제합니다. 이 PC 파일과 이미 복사된 파일은 남습니다."), { confirmLabel: "삭제", danger: true })) return;
+    if (action === "remove" && !selected.every(unchangedRef.current)) return;
     closeMenu(true); setBusy(true);
     try {
       const result = await onControl(action, selection(selected), target, selected[0]?.context);

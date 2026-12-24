@@ -298,9 +298,9 @@ describe("프로젝트 관리(관리자 창의 프로젝트 탭)", () => {
   it("그룹 삭제 확인: Tab 이 확인 창 안에서만 돈다 — 닫으면 연 단추(삭제)로", async () => {
     await openSettings();
     const opener = await press(q(".credit-plan-del")!);
-    expectTrapped(".credit-plan-fields .admin-confirm");
+    expectTrapped(".host-exit-confirm");
     await escape();
-    expect(q(".credit-plan-fields .admin-confirm")).toBeNull();
+    expect(q(".host-exit-confirm")).toBeNull();
     expect(active()).toBe(opener);
   });
 

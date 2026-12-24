@@ -11,8 +11,8 @@ export function useOverlayDismiss(onDismiss: () => void, ignoreRef?: RefObject<E
       const target = event.target as Node;
       if (!panelRef.current?.contains(target) && !ignoreRef?.current?.contains(target)) dismissRef.current();
     };
-    document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
+    document.addEventListener("pointerdown", outside, true);
+    return () => document.removeEventListener("pointerdown", outside, true);
   }, [ignoreRef]);
   // Esc 는 겹 순서대로(lib/useEscapeClose) — 떠 있는 동안 뒤 격자의 단축키도 쉰다.
   useEscapeClose(() => dismissRef.current(), true, true, true);

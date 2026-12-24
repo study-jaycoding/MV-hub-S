@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "../../lib/useScopedConfirm";
 // 편집 탭 — 공유된 생성물을 컷(폴더) 순서대로 이어 보는 다빈치식 화면. 계약·한계는 docs/EDIT_TAB.md.
 //  왼쪽 = 시퀀스 폴더 고르기 · 그 옆 = 미디어 풀(재생헤드가 있는 컷의 생성물) · 오른쪽 = 뷰어 판(싱글/듀얼 — 판마다 타임라인·
 //  소스·한 트랙만 중에서 고른다) · 아래 = 트랙 타임라인(트랙 추가·삭제·옮기기, 마크 인/아웃, 북마크). 컷 자리는 폴더 순서고
@@ -1224,7 +1225,8 @@ function EditTabInner({
       unlinked: on.filter((clip) => !links.get(clipKey(clip))?.gen).length,
     };
   })();
-  const finalizeAll = () => {
+  const ask = useScopedConfirm(authKey, docKey, rev, doc, links, listFresh, openProject, finalBusy, offCuts, !!review);
+  const finalizeAll = async () => {
     const plan = finalAll;
     closeMenu();
     if (!review || !plan || finalBusy || !listFresh) return;
@@ -1242,7 +1244,7 @@ function EditTabInner({
       ...(skipped.length ? [`${t("· 빼는 것:")} ${skipped.join(" · ")}`] : []),
       fillKeys(t("· 되돌리기({key})로는 돌아가지 않습니다 — 풀려면 클립 우클릭의 '최종 선택'으로 하나씩 해제합니다"), { key: hintOf("undo") }),
     ].join("\n");
-    if (!window.confirm(asked)) return;
+    if (!await ask(asked, { confirmLabel: "최종 확정" })) return;
     setFinalBusy(true);
     void Promise.resolve(review.apply(plan.gens, "final")).finally(() => setFinalBusy(false));
   };

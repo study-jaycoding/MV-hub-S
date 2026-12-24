@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // 추가 크레딧의 용도(워크스페이스·그룹·사람)와 이번 기간 추가분 — docs/CREDIT_QUOTA_DESIGN.md
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -139,7 +140,7 @@ it("더한 기록은 대상을 바꾸지 않고, 전체용이던 기록에는 �
 
 it("삭제는 할당에서도 빠지는 인원을 알리고 한 건만 지운다", async () => {
   const confirm = vi.fn(() => true);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   mocks.saveTopup.mockResolvedValue(settings(4));
   await open(settings(3, [shared]));
   await click(host.querySelector<HTMLButtonElement>('[aria-label="2026-12-15 추가 크레딧 삭제"]')!);
@@ -172,7 +173,7 @@ it("그룹 전체 그룹은 두 사람 표시·그룹이 남긴 양을 보이고
 
 it("그룹 표에서 한도 방식을 바꾼다 — 더한 추가 크레딧이 끝나면 먼저 묻고, 그 그룹에만 방식을 보낸다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   const credit = settings(3);
   credit.members[0] = member("a", "g1", 5000, 1000);
   mocks.saveCreditPlan.mockResolvedValue(together(4));
@@ -185,7 +186,7 @@ it("그룹 표에서 한도 방식을 바꾼다 — 더한 추가 크레딧이 �
   expect(confirm).toHaveBeenCalledOnce();
   expect(mocks.saveCreditPlan).not.toHaveBeenCalled();
   expect(mode().value).toBe("person");
-  confirm.mockReturnValue(true);
+  confirm.mockResolvedValue(true);
   await pick();
   const sent = mocks.saveCreditPlan.mock.calls[0][1].groups;
   expect(sent[0]).toMatchObject({ id: "g1", monthly_limit: 5000, limit_mode: "group" });
@@ -243,7 +244,7 @@ it("저장됐는데 응답만 끊겼으면 같은 id 로 이어 수정한다 —
 
 it("F5 기록 전용 손 입력의 저장 응답이 끊겨도 같은 값이면 다시 묻지 않는다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   const credit = settings(3, [], { receipt_version: 1 });
   credit.groups[1].topup_record_only = true;
   mocks.saveTopup.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue(settings(5));
@@ -264,7 +265,7 @@ it("F5 기록 전용 손 입력의 저장 응답이 끊겨도 같은 값이면 �
 
 it("F5 고치던 기록의 기록 전용 여부가 달라졌으면 확인한다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   const before = { ...shared, use: { ...shared.use!, active_count: 0 } };
   await open(settings(3, [before]));
   await edit();
@@ -307,7 +308,7 @@ const edit = () => click(host.querySelector<HTMLButtonElement>('[aria-label="202
 
 it("메모만 고치는 사이 남이 금액을 바꿨으면 지금 값을 보이고 묻는다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   mocks.saveTopup.mockRejectedValueOnce(new HttpError(409, "conflict")).mockResolvedValue(settings(5));
   await open(settings(3, [shared]));
   await edit();
@@ -318,14 +319,14 @@ it("메모만 고치는 사이 남이 금액을 바꿨으면 지금 값을 보�
   await click(button("저장"));
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining("2026-12-15 · 2,700 · 급한 컷"));
   expect(mocks.saveTopup).toHaveBeenCalledTimes(1);
-  confirm.mockReturnValue(true);
+  confirm.mockResolvedValue(true);
   await click(button("저장"));
   expect(mocks.saveTopup.mock.calls[1][1]).toMatchObject({ action: "update", revision: 4, credits: 1000, note: "고친 메모" });
 });
 
 it("충전 뒤 다시 읽기가 실패해도 방식을 바꾸면 적용이 끝난다고 묻는다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   const after = settings(4, [shared]);
   after.members[0] = member("a", "g1", 5000, 1000);
   mocks.saveTopup.mockResolvedValue(after);
@@ -344,7 +345,7 @@ it("충전 뒤 다시 읽기가 실패해도 방식을 바꾸면 적용이 끝�
 });
 
 it("삭제가 겹치면 옛 판으로 다시 보내지 않고 다시 묻는다", async () => {
-  vi.stubGlobal("confirm", vi.fn(() => true));
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   mocks.saveTopup.mockRejectedValueOnce(new HttpError(409, "conflict")).mockResolvedValue(settings(5));
   await open(settings(3, [shared]));
   mocks.memberTable.mockResolvedValue(table(settings(4, [shared])));
@@ -380,7 +381,7 @@ it("이름이 같은 사람은 이메일로 구분하고, 일부만 적용 중�
 });
 
 it("한도 지우기가 실패하면 입력을 남기고 그 칸을 표시하며, 되돌리기로 저장된 한도로 돌아온다", async () => {
-  vi.stubGlobal("confirm", vi.fn(() => true));
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   mocks.saveCreditPlan.mockRejectedValue(new HttpError(500, "fail"));
   await open(settings(3));
   await click(host.querySelector<HTMLButtonElement>('[role="tab"]')!);
@@ -395,7 +396,7 @@ it("한도 지우기가 실패하면 입력을 남기고 그 칸을 표시하며
 
 it("적용 중인 추가 크레딧이 있는 그룹의 한도 지우기를 취소하면 보내지 않고 입력을 남긴다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await open(settings(3, [shared], { members: [member("a", "g1", 5000, 1000)] }));
   await click(host.querySelector<HTMLButtonElement>('[role="tab"]')!);
   await type("Artist 크레딧 한도", "");
@@ -421,7 +422,7 @@ it("그룹 배정 저장이 실패해 되돌아오면 그 사람의 할당 입�
 
 it("그룹 편집 창도 추가 크레딧이 끝나면 먼저 묻는다", async () => {
   const confirm = vi.fn(() => false), apply = vi.fn();
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   const credit = settings(3);
   credit.members[0] = member("a", "g1", 5000, 1000);
   const draft = draftFromSettings(credit);
@@ -430,7 +431,7 @@ it("그룹 편집 창도 추가 크레딧이 끝나면 먼저 묻는다", async 
   await click(button("저장"));
   expect(confirm).toHaveBeenCalledOnce();
   expect(apply).not.toHaveBeenCalled();
-  confirm.mockReturnValue(true);
+  confirm.mockResolvedValue(true);
   await click(button("저장"));
   expect(apply).toHaveBeenCalledOnce();
 });
@@ -466,7 +467,7 @@ it("첫 저장이라도 그사이 다시 읽은 값으로 확인한다 — 못 �
 
 it("편집하는 사이 다른 저장이 끼어도 남이 바꾼 금액을 묻지 않고 덮지 않는다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await open(settings(3, [shared]));
   await edit();
   await type("추가 크레딧 메모", "고친 메모");
@@ -490,7 +491,7 @@ it("입력 도중 서버가 용도를 모르는 판으로 바뀌면 409 뒤에�
 
 it("새로 넣고 답이 끊긴 사이 남이 고친 금액도 묻지 않고 덮지 않는다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   mocks.saveTopup.mockRejectedValueOnce(new TypeError("Failed to fetch"));
   await open(settings(3));
   await draftFor("group:g1");
@@ -536,7 +537,7 @@ it("기간 종류나 기본 한도만 바뀌어도 대상 조건이 바뀐 것�
 });
 
 it.each([["적용 인원이 바뀌면", 2], ["서버가 용도를 모르는 판이 되면", 1]] as const)("다른 저장을 기다리는 사이 %s 삭제를 보내지 않는다", async (_name, version) => {
-  vi.stubGlobal("confirm", vi.fn(() => true));
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   await open(settings(3, [shared]));
   let finish!: (value: CreditPlanSettings) => void;
   mocks.saveCreditPlan.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
@@ -560,7 +561,7 @@ it("구서버와 충돌을 합쳐도 방식을 보내지 않는다", () => {
 
 it("이미 한도가 없는 그룹의 이름만 바꾸면 묻지 않는다", async () => {
   const confirm = vi.fn(() => false), apply = vi.fn();
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   const credit = settings(3);
   credit.members[3] = member("d", "g2", 500, 100);
   const draft = draftFromSettings(credit);
@@ -607,7 +608,7 @@ it("새로 넣은 것을 확인한 뒤 남이 지웠으면 다시 저장해도 �
 
 it("답이 끊긴 뒤 다시 읽기 전에 지워졌을 수 있으면 먼저 묻고, 저장되지 않은 것이 분명하면 묻지 않는다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   mocks.saveTopup.mockRejectedValue(new HttpError(503, "fail"));
   await open(settings(3));
   await draftFor("group:g1");
@@ -619,14 +620,14 @@ it("답이 끊긴 뒤 다시 읽기 전에 지워졌을 수 있으면 먼저 묻
   await click(button("저장"));
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining("지웠을 수 있습니다"));
   expect(mocks.saveTopup).toHaveBeenCalledTimes(2);
-  confirm.mockReturnValue(true);
+  confirm.mockResolvedValue(true);
   await click(button("저장"));
   expect(mocks.saveTopup.mock.calls[2][1]).toMatchObject({ action: "add", revision: 5 });
 });
 
 it.each(["group:g1", "workspace"])("고치는 사이 남이 다른 대상에게 더했으면 그 할당을 바꾸지 않는다(내 용도 %s)", async (use) => {
   const confirm = vi.fn(() => true);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await open(settings(3, [plainRow]));
   await edit();
   await type("추가 크레딧", "2000");
@@ -640,7 +641,7 @@ it.each(["group:g1", "workspace"])("고치는 사이 남이 다른 대상에게 
 
 it("같은 대상에게 남이 먼저 더했으면 확인 창에 대상도 보인다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await open(settings(3, [plainRow]));
   await edit();
   await choose("group:g1");
@@ -719,7 +720,7 @@ const active = (count: number, extra: Partial<CreditTopup> = {}): CreditTopup =>
 
 it("고치는 사이 적용 인원이 바뀌면 저장을 누를 때 지금 인원을 보이고 묻는다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   mocks.saveTopup.mockRejectedValue(new HttpError(503, "fail"));
   await open(settings(3, [shared]));
   await edit();
@@ -728,7 +729,7 @@ it("고치는 사이 적용 인원이 바뀌면 저장을 누를 때 지금 인�
   await click(button("저장"));
   expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/인원.*바뀌었습니다[^]*2명/));
   expect(mocks.saveTopup).not.toHaveBeenCalled();
-  confirm.mockReturnValue(true);
+  confirm.mockResolvedValue(true);
   await click(button("저장"));
   await click(button("저장")); // 이미 확인한 인원이면 실패 뒤 다시 묻지 않는다
   expect(confirm).toHaveBeenCalledTimes(2);
@@ -740,7 +741,7 @@ it("고치는 사이 적용 인원이 바뀌면 저장을 누를 때 지금 인�
 
 it("새로 넣고 답이 끊긴 사이 적용 인원이 바뀌었어도 묻는다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   mocks.saveTopup.mockRejectedValueOnce(new TypeError("Failed to fetch"));
   await open(settings(3));
   await draftFor("group:g1");
@@ -754,7 +755,7 @@ it("새로 넣고 답이 끊긴 사이 적용 인원이 바뀌었어도 묻는�
 
 it("다른 저장을 기다리다 적용 인원이 바뀌어 멈췄으면, 다시 누를 때도 묻는다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await open(settings(3, [shared]));
   await edit();
   await type("추가 크레딧", "2000");
@@ -806,7 +807,7 @@ describe.each([
 ])("저장 전 조합: 지금 값 %i · %i명", (amount, count, asks) => {
   const start = async () => {
     const confirm = vi.fn(() => false);
-    vi.stubGlobal("confirm", confirm);
+    vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
     mocks.saveTopup.mockResolvedValue(settings(5));
     await open(settings(3, [shared]));
     await edit();
@@ -819,7 +820,7 @@ describe.each([
     if (asks) {
       expect(confirm).toHaveBeenCalledWith(expect.stringContaining(`${count}명 적용 중`));
       expect(mocks.saveTopup).not.toHaveBeenCalled();
-      confirm.mockReturnValue(true);
+      confirm.mockResolvedValue(true);
       await click(button("저장"));
     }
     expect(mocks.saveTopup).toHaveBeenCalledOnce();
@@ -871,7 +872,7 @@ const pressAfterLoss = async (confirm: Mock, asks: boolean, value: number, store
   if (asks) {
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining(stored));
     expect(mocks.saveTopup).toHaveBeenCalledOnce();
-    confirm.mockReturnValue(true);
+    confirm.mockResolvedValue(true);
     await click(button("저장"));
   }
   expect(mocks.saveTopup).toHaveBeenCalledTimes(2);
@@ -882,7 +883,7 @@ const lossCases = (stored: number[], mine: number[]) => stored.flatMap((amount) 
 // 1,000(3명)을 2,000 으로 보내다 답이 끊겼다
 it.each(lossCases([1000, 2000, 2700], [2000, 3000]))("답이 끊긴 뒤 조합(수정·$way): 저장된 값 $amount · $count명, 내 입력 $value", async ({ amount, value, count, reached }) => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await open(settings(3, [shared]));
   await edit();
   await type("추가 크레딧", "2000");
@@ -894,7 +895,7 @@ it.each(lossCases([1000, 2000, 2700], [2000, 3000]))("답이 끊긴 뒤 조합(�
 // 새 기록 1,000 을 그룹(3명)에 보내다 답이 끊겼다
 it.each(lossCases([1000, 2700], [1000, 3000]))("답이 끊긴 뒤 조합(새로 넣기·$way): 저장된 값 $amount · $count명, 내 입력 $value", async ({ amount, value, count, reached }) => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await open(settings(3));
   await draftFor("group:g1");
   await loseAnswer(reached, () => [], () => [active(count, { id: mocks.saveTopup.mock.calls[0][1].id, day: TODAY, note: null, credits: amount })]);
@@ -904,7 +905,7 @@ it.each(lossCases([1000, 2700], [1000, 3000]))("답이 끊긴 뒤 조합(새로 
 
 it("전체용으로 넣다 답이 끊긴 뒤 용도를 바꾸면, 저장된 값을 보이고 묻는다", async () => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await open(settings(3));
   await draftFor("workspace");
   await loseAnswer(true, () => [], () => [{ ...plainRow, id: mocks.saveTopup.mock.calls[0][1].id, day: TODAY, note: null }]);
@@ -916,7 +917,7 @@ it("전체용으로 넣다 답이 끊긴 뒤 용도를 바꾸면, 저장된 값�
 
 it.each([true, false])("삭제의 답이 끊긴 뒤 남이 고쳤으면, 다시 지울 때 지금 금액·인원을 보이고 묻는다(닿았음 %s)", async (reached) => {
   const confirm = vi.fn(() => true);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   await open(settings(3, [shared]));
   mocks.saveTopup.mockRejectedValueOnce(new TypeError("Failed to fetch"));
   mocks.memberTable.mockResolvedValue(table(reached ? settings(4) : settings(4, [active(2, { credits: 2700 })])));
@@ -924,7 +925,7 @@ it.each([true, false])("삭제의 답이 끊긴 뒤 남이 고쳤으면, 다시 
   await click(remove()!);
   expect(host.textContent).not.toContain("입력 유지 · 다시 저장");
   if (reached) { expect(remove()).toBeNull(); return; }
-  confirm.mockReturnValue(false);
+  confirm.mockResolvedValue(false);
   await click(remove()!);
   expect(confirm).toHaveBeenLastCalledWith("2026-12-15 추가 크레딧 2,700을 삭제할까요?\n2명의 이번 기간 할당에서도 빠집니다.");
   expect(mocks.saveTopup).toHaveBeenCalledOnce();

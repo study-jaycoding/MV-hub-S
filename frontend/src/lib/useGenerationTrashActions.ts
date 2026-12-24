@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "./useScopedConfirm";
 import type { Dispatch, SetStateAction } from "react";
 import { api } from "../api";
 import { errorDetail } from "./http";
@@ -18,6 +19,8 @@ interface UseGenerationTrashActionsArgs {
   flash: (message: string) => void;
   reload: () => Promise<void>;
   selected: Set<string>;
+  scopeKey: string;
+  boardSelected: Generation[];
   setBoardSelected: Dispatch<SetStateAction<Generation[]>>;
 }
 
@@ -27,6 +30,8 @@ export function useGenerationTrashActions({
   flash,
   reload,
   selected,
+  scopeKey,
+  boardSelected,
   setBoardSelected,
 }: UseGenerationTrashActionsArgs) {
   // 묻는 것은 툴바의 앱 확인 창(LibraryToolbar → common/HostConfirm, Jay 2026-10-30) — 여기서는 확인이 끝난 뒤 바로 정리한다.
@@ -40,10 +45,11 @@ export function useGenerationTrashActions({
     }
   };
 
+  const ask = useScopedConfirm(scopeKey, selected, boardSelected);
   const boardDelete = async (sel: Generation[]) => {
     const ids = sel.map((g) => g.id);
     if (!ids.length) return;
-    if (!window.confirm(trashConfirmText(ids.length, false))) return;
+    if (!await ask(trashConfirmText(ids.length, false), { confirmLabel: "휴지통으로 이동" })) return;
     try {
       const { shared, failed } = await runGenerationTrash(ids, (id) => api.deleteGeneration(id));
       setBoardSelected([]);
@@ -57,10 +63,11 @@ export function useGenerationTrashActions({
   };
 
   // 씬 팝업 전용 — 삭제에 성공한 id 만 돌려준다(취소/실패 시 씬 카드가 잘못 정리되지 않게).
-  const deleteReturningIds = async (sel: Generation[]): Promise<string[]> => {
+  const deleteReturningIds = async (sel: Generation[], current?: () => boolean): Promise<string[]> => {
     const ids = sel.map((g) => g.id);
     if (!ids.length) return [];
-    if (!window.confirm(trashConfirmText(ids.length, false))) return [];
+    if (!await ask(trashConfirmText(ids.length, false), { confirmLabel: "휴지통으로 이동" })) return [];
+    if (current && !current()) return [];
     const { done, shared, failed } = await runGenerationTrash(ids, (id) => api.deleteGeneration(id));
     // 실제 삭제된 id 는 항상 돌려준다 — 후처리(reload) 실패로 호출자(씬 정리)가 막히지 않게.
     try {
@@ -77,7 +84,8 @@ export function useGenerationTrashActions({
   const bulkDelete = async () => {
     const ids = [...selected];
     if (!ids.length) return;
-    if (!window.confirm(trashConfirmText(ids.length, true))) return;
+    if (!await ask(trashConfirmText(ids.length, true), { confirmLabel: "휴지통으로 이동" })) return;
+    if (ids.length !== selected.size || ids.some(id => !selected.has(id))) return;
     const { shared, failed } = await runGenerationTrash(ids, (id) => api.deleteGeneration(id));
     clearSelect();
     await reload();
@@ -98,7 +106,8 @@ export function useGenerationTrashActions({
   const bulkPurge = async () => {
     const ids = [...selected];
     if (!ids.length) return;
-    if (!window.confirm(purgeConfirmText(ids.length))) return;
+    if (!await ask(purgeConfirmText(ids.length), { confirmLabel: "영구 삭제", danger: true })) return;
+    if (ids.length !== selected.size || ids.some(id => !selected.has(id))) return;
     const failed = await runGenerationBulk(ids, (id) => api.purgeTrashed(id));
     clearSelect();
     await reload();

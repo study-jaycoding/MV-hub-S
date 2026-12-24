@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "../../lib/useScopedConfirm";
 import { matchShortcut } from "../../lib/shortcuts";
 import {
   useEffect,
@@ -241,6 +242,7 @@ export function ProjectSection({
     x: number;
     y: number;
   } | null>(null);
+  const ask = useScopedConfirm(tab, activeId, viewPath, projects, genProject, genFolder);
   const folderMenuRef = useRef<HTMLDivElement>(null);
   // 원격 서버 접속에서 서버 PC의 탐색기를 열지 않는다. 최종 판정은 백엔드 로컬 가드가 맡는다.
   const save = useFolderSaveKinds(tab, folderMenu && folderMenu.depth >= 0 ? folderMenu.projectId : null, folderMenu);
@@ -977,7 +979,7 @@ export function ProjectSection({
                   className="folder-ctx-open"
                   aria-label="원본 위치 열기"
                   title="원본 위치 열기 — 연결된 실제 폴더를 탐색기에서 엽니다"
-                  onClick={() => {
+                  onClick={async () => {
                     const m = folderMenu;
                     closeFolderMenu(true);
                     void onFolderAction("open-folder", m.projectId, m.path, m.name);
@@ -996,10 +998,10 @@ export function ProjectSection({
                   type="button"
                   autoFocus={i === 0}
                   className={"folder-ctx-btn tone-" + (kind === "save-finals" ? "final" : folderTone(folderMenu.depth))}
-                  onClick={() => {
+                  onClick={async () => {
                     const m = folderMenu;
                     closeFolderMenu(true);
-                    if (!window.confirm(folderConfirmText(kind, m.name))) return;
+                    if (!await ask(folderConfirmText(kind, m.name), { confirmLabel: folderMenuLabel(kind) })) return;
                     void onFolderAction(kind, m.projectId, m.path, m.name);
                   }}
                 >

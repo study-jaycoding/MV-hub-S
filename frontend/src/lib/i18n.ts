@@ -7,6 +7,18 @@ import { type Lang, LANG_KEY, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "알림": "Notice",
+  "나가기": "Leave",
+  "휴지통으로 이동": "Move to Trash",
+  "영구 삭제": "Delete permanently",
+  "비우기": "Empty",
+  "로그아웃": "Sign out",
+  "버리고 이동": "Discard and move",
+  "제외": "Exclude",
+  "등록 해제": "Unregister",
+  "이동": "Move",
+  "추가": "Add",
+  "빼기": "Remove",
   "{time}초 프레임으로 이동": "Go to the frame at {time}s",
   "수정 상태를 저장할 수 없습니다. 수정 창을 다시 열어 주세요": "Could not save the edit. Reopen the editor.",
   "수정 상태는 이 PC에 있는 원본에만 저장할 수 있습니다": "Edits can only be saved for originals on this PC.",
@@ -1121,6 +1133,7 @@ const EN: Record<string, string> = {
   "비활성 폴더": "folder is off",
   "비활성 숨기기": "Hide off folders",
   "빈 곳 채우기": "Fill empty cuts",
+  "최종 확정": "Mark as final",
   "타임라인 최종 확정": "Mark timeline as final",
   "타임라인에 있는 생성물을 모두 최종으로 확정합니다 — 켜진 컷의 켜진 클립만(숨긴 컷·꺼 둔 컷·꺼진 클립·꺼진 트랙은 뺍니다). 누르면 무엇이 바뀌는지 먼저 묻습니다.":
     "Marks everything on the timeline as final — only enabled clips in enabled cuts (hidden cuts, disabled cuts, disabled clips and disabled tracks are left out). It asks before changing anything.",

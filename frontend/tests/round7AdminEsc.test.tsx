@@ -7,7 +7,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { HttpError } from "../src/lib/http";
+import { HttpError, setAuthToken } from "../src/lib/http";
 
 const mocks = vi.hoisted(() => ({
   sharedServerStatus: vi.fn(), members: vi.fn(), listAccounts: vi.fn(),
@@ -145,14 +145,23 @@ it("글 칸 밖(단추·빈 곳)의 Esc 는 전처럼 바로 창을 닫는다", 
 });
 
 // ── 승인 확인 창 + 🔑 확인 창(2026-10-11 Codex 리뷰) ──
-//  둘은 같은 층(z-index 300)이고 승인 확인 창이 문서에서 뒤라 화면에서는 🔑 창 위에 보인다. 🔑 를 따로 겹으로 뺀 뒤로는 Esc 가
+//  승인 확인 창은 🔑 창 위에 보인다. 🔑 를 따로 겹으로 뺀 뒤로는 Esc 가
 //  앞의 승인 확인 창을 두고 🔑 만 닫았다(🔑 를 연 채 Tab 으로 뒤의 '비밀번호 초기화'를 눌러 띄우는 길).
 const withAccount = () => mocks.listAccounts.mockResolvedValue([{ email: "a@mv.com", name: "A", status: "approved", hidden: false }]);
 const click = async (selector: string) => {
   await act(async () => { host.querySelector<HTMLButtonElement>(selector)!.click(); });
   await settle();
 };
-const approval = () => host.querySelector(".admin-confirm:not(.admin-elev)");
+const approval = () => document.querySelector(".host-exit-confirm");
+
+it("승인 확인 중 계정이 바뀌면 원래 계정의 확인을 닫는다", async () => {
+  withAccount();
+  await mount();
+  await click(".admin-mini-btn");
+  expect(approval()).not.toBeNull();
+  act(() => { setAuthToken("test"); setAuthToken(null); });
+  expect(approval()).toBeNull();
+});
 
 it.each([
   ["🔑 를 먼저 열고 승인 확인 창을", [".admin-key", ".admin-mini-btn"]],
@@ -193,18 +202,18 @@ const tab = () => {
 
 it.each([
   ["🔑 확인 창", ".admin-key", ".admin-elev"],
-  ["승인 확인 창", ".admin-mini-btn", ".admin-confirm:not(.admin-elev)"],
+  ["승인 확인 창", ".admin-mini-btn", ".host-exit-confirm"],
 ])("%s이 떠 있는 동안 Tab 은 그 창 안에서만 돈다 — 뒤의 단추에 닿아 다른 확인 창을 겹쳐 띄우지 못한다. 닫으면 연 단추로 돌아간다", async (_name, opener, dialog) => {
   withAccount();
   await mount();
   const button = host.querySelector<HTMLButtonElement>(opener)!;
   act(() => button.focus());
   await click(opener);
-  const box = host.querySelector<HTMLElement>(dialog)!;
+  const box = document.querySelector<HTMLElement>(dialog)!;
   expect(box.contains(document.activeElement)).toBe(true);
   const visited = Array.from({ length: 20 }, tab);
   expect(visited.filter((at) => !box.contains(at)).map((at) => at.className || at.tagName)).toEqual([]);
   await pressEscape();
-  expect(host.querySelector(dialog)).toBeNull();
+  expect(document.querySelector(dialog)).toBeNull();
   expect(document.activeElement).toBe(button);
 });

@@ -2,6 +2,7 @@
 // 편집 탭의 최종 확정(Jay 2026-10-13) — 클립 우클릭 메뉴의 '최종 선택' · 목록 단추(☰)의 '타임라인 최종 확정'.
 //  길은 앱의 것이다(review.apply = 공유 & 리뷰의 여러 장 등급 처리 — 요청·부분 실패 안내·다시 받기는 tests/generationReviewUI 가 본다).
 //  여기서는 편집 탭이 **무엇을 언제 넘기는지**만 본다: 권한이 없으면 줄이 없다 · 무엇이 대상인가 · 확인 창의 숫자 · 아니오 = 넘기지 않음.
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -228,10 +229,10 @@ it("'타임라인 최종 확정' — 켜진 컷의 켜진 클립만 센다. 확�
     { cut: "c3", gen: "h", track: 1 }, // 숨긴 컷
   ], { tracks: 4, tracksOff: [4], cutsOff: ["e070/c3"], hideOff: true });
   mount();
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(false);
   openListMenu();
   expect(row("타임라인 최종 확정")!.textContent).toBe("타임라인 최종 확정2"); // a · x
-  act(() => row("타임라인 최종 확정")!.click());
+  await act(async () => row("타임라인 최종 확정")!.click());
   expect(document.querySelector(".ed-tmenu")).toBeNull();
   const asked = String(confirm.mock.calls[0][0]);
   for (const part of [
@@ -240,9 +241,9 @@ it("'타임라인 최종 확정' — 켜진 컷의 켜진 클립만 센다. 확�
   ]) expect(asked).toContain(part);
   expect(applied).toEqual([]); // 아니오
 
-  confirm.mockReturnValue(true);
+  confirm.mockResolvedValue(true);
   openListMenu();
-  act(() => row("타임라인 최종 확정")!.click());
+  await act(async () => row("타임라인 최종 확정")!.click());
   expect(applied).toEqual([{ ids: ["a", "f", "n", "x"], action: "final" }]); // 켜진 클립의 생성물 — 꺼진 b·t, 숨긴 h, 못 찾은 것은 없다
 
   openListMenu(); // 도는 동안은 다시 누르지 못한다
@@ -257,15 +258,15 @@ it("'타임라인 최종 확정' — 켜진 컷의 켜진 클립만 센다. 확�
 });
 
 // Jay 2026-10-14: 꺼 두기만 한(숨기지 않은) 컷의 클립은 타임라인에서 회색이다 — 그것이 최종이 되면 놀란다. 전날에는 들었다(재생되므로).
-it("'타임라인 최종 확정' — 꺼 두기만 한 컷(숨기지 않음)의 클립도 뺀다. 확인 창이 그 수를 따로 적는다", () => {
+it("'타임라인 최종 확정' — 꺼 두기만 한 컷(숨기지 않음)의 클립도 뺀다. 확인 창이 그 수를 따로 적는다", async () => {
   world.gens = [gen("a", "c1"), gen("k", "c2"), gen("m", "c3")];
   seed([{ cut: "c1", gen: "a", track: 1 }, { cut: "c2", gen: "k", track: 1 }, { cut: "c3", gen: "m", track: 1 }], { cutsOff: ["e070/c2"] });
   mount();
   expect(clipOf("k").className).toContain("ed-off"); // 화면에서 회색인 바로 그 클립이다
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   openListMenu();
   expect(row("타임라인 최종 확정")!.textContent).toBe("타임라인 최종 확정2"); // a · m — 꺼 둔 컷의 k 는 세지 않는다
-  act(() => row("타임라인 최종 확정")!.click());
+  await act(async () => row("타임라인 최종 확정")!.click());
   const asked = String(confirm.mock.calls[0][0]);
   for (const part of ["생성물 2개를 최종으로 확정할까요?", "켜진 컷의 켜진 클립 2개", "꺼 둔 컷의 클립 1개"]) expect(asked).toContain(part);
   expect(asked).not.toContain("숨긴 컷"); // 숨긴 것은 없다 — 꺼 둔 것과 따로 센다
@@ -276,7 +277,7 @@ it("'타임라인 최종 확정' — 올릴 것이 없거나(전부 최종) 공�
   seed([{ cut: "c1", gen: "a", track: 1 }, { cut: "c2", gen: "f", track: 1 }]);
   world.gens = [gen("a", "c1", { is_final: true }), gen("f", "c2", { is_final: true })];
   mount();
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   openListMenu();
   expect(row("타임라인 최종 확정")!.textContent).toBe("타임라인 최종 확정"); // 숫자 없음
   expect(row("타임라인 최종 확정")!.disabled).toBe(true);

@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "../../lib/useScopedConfirm";
 // 통합 대시보드 — 상단 프로젝트 전체 요약, 하단 실제 폴더 기준 에피소드·시퀀스 사용량 구조.
 // 프로젝트 클릭 → 에피소드 합계와 하위 시퀀스의 생성·최종·크레딧·시간·기간을 표시한다.
 import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -567,11 +568,12 @@ export function DashboardView({
   const detailShown = panel === "detail";
   const tableShown = workspaceShown && panel === "table" && canOpenTable;
   // 관리 표 단추 — 판 머리(서브 그룹 탭 앞·메인 머리 오른쪽·관리 표 검색칸 앞)에 그린다(Jay 2026-12-16). 머리가 없는 화면은 따로 한 줄.
+  const ask = useScopedConfirm(panel, workspaceId, canOpenConsole, canOpenTable);
   const tableButton = canOpenTable ? (
     <button
       type="button"
       className={"usage-icon-button" + (tableShown ? " on" : "")}
-      onClick={() => { if (confirmLeaveCredits()) setPanel(tableShown ? "console" : "table"); }}
+      onClick={async () => { if (await confirmLeaveCredits(ask)) setPanel(tableShown ? "console" : "table"); }}
       title={tableShown ? "서브스페이스로 돌아가기" : "관리 표 — 멤버·그룹·프로젝트·크레딧을 표로 보고 고친다"}
       aria-label="관리 표"
       aria-pressed={tableShown}
@@ -854,13 +856,13 @@ export function DashboardView({
       <WorkspaceUsageDashboard
         reloadSignal={reloadSignal}
         workspaceId={workspaceId}
-        onWorkspaceIdChange={onWorkspaceIdChange && ((id) => { if (id === workspaceId || confirmLeaveCredits()) onWorkspaceIdChange(id); })}
+        onWorkspaceIdChange={onWorkspaceIdChange && (async (id) => { if (id === workspaceId || await confirmLeaveCredits(ask)) onWorkspaceIdChange(id); })}
         scope={mine ? "mine" : "all"}
         contextKey={caps.contextKey}
         consoleOpen={workspaceShown}
-        onToggleConsole={canOpenConsole ? () => confirmLeaveCredits() && setPanel((open) => (open === "console" || open === "table" ? null : "console")) : undefined}
+        onToggleConsole={canOpenConsole ? async () => await confirmLeaveCredits(ask) && setPanel((open) => (open === "console" || open === "table" ? null : "console")) : undefined}
         detailOpen={detailShown}
-        onToggleDetail={() => confirmLeaveCredits() && setPanel((open) => (open === "detail" ? null : "detail"))}
+        onToggleDetail={async () => await confirmLeaveCredits(ask) && setPanel((open) => (open === "detail" ? null : "detail"))}
         tableSlot={workspaceShown ? (
           <div className="ws-panel">
             {tableShown

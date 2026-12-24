@@ -535,3 +535,31 @@ it("색을 첫 데이터 줄부터 적용하고 긴 표 안에서 합계 줄을 
   expect(css).toMatch(/\.work-root > \.manage-table-wrap:has\(> \.work-table\)\s*\{[^}]*overflow:\s*auto/);
   expect(css).toMatch(/\.work-calc-row > td\s*\{[^}]*position:\s*sticky;\s*bottom:\s*0;/);
 });
+
+it("필터 추가·값 메뉴는 화면 안에 열리고 초점 이탈로 닫히며 Esc는 연 단추로 돌아간다", async () => {
+  await render();
+  const outside = mine()!;
+  const pop = () => host.querySelector<HTMLElement>(".work-pop");
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.matches(".work-chip-wrap, .work-chip-add, .work-chip, .work-pop"))
+      return new DOMRect(innerWidth - 30, innerHeight - 32, this.matches(".work-pop") ? 220 : 30, 30);
+    return original.call(this);
+  });
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(160);
+  const check = async (trigger: HTMLButtonElement) => {
+    expect(pop()!.style.top).toBe("auto");
+    expect(parseFloat(pop()!.style.left)).toBeLessThan(0);
+    await act(async () => { pop()!.querySelector<HTMLElement>("button, input")!.focus(); outside.focus(); });
+    expect(pop()).toBeNull();
+    await act(async () => trigger.click());
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(pop()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  };
+  await act(async () => filter().click());
+  await check(filter());
+  await act(async () => filter().click());
+  await act(async () => pop()!.querySelector("button")!.click());
+  await check(host.querySelector<HTMLButtonElement>(".work-chip")!);
+});

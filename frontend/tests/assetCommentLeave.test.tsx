@@ -97,7 +97,7 @@ it("목록을 다시 받아 프로젝트가 저절로 바뀌기 전에도 묻는
   expect(data.project).toBe("Q"); // 버리고 이동
 });
 
-it("다른 파일의 코멘트로 옮기기 전에 묻는다 — 머무르면 그 파일 그대로, 같은 파일을 다시 열면 묻지 않는다", () => {
+it("다른 파일의 코멘트로 옮기기 전에 묻는다 — 머무르면 그 파일 그대로, 같은 파일을 다시 열면 묻지 않는다", async () => {
   let actions!: ReturnType<typeof useAssetCommentActions>;
   let path!: string | null;
   const canLeave = vi.fn(() => false);
@@ -111,13 +111,13 @@ it("다른 파일의 코멘트로 옮기기 전에 묻는다 — 머무르면 �
     return null;
   }
   act(() => root.render(<Host />));
-  act(() => actions.openComments("shots/shot_0010.png")); // 처음 여는 것은 묻지 않는다(쓰던 글이 없다)
+  await act(async () => actions.openComments("shots/shot_0010.png")); // 처음 여는 것은 묻지 않는다(쓰던 글이 없다)
   expect([path, canLeave.mock.calls.length]).toEqual(["shots/shot_0010.png", 0]);
-  act(() => actions.openComments("shots/shot_0010.png")); // 같은 파일 — 창이 다시 그려지지 않는다
+  await act(async () => actions.openComments("shots/shot_0010.png")); // 같은 파일 — 창이 다시 그려지지 않는다
   expect(canLeave).not.toHaveBeenCalled();
-  act(() => actions.openComments("shots/shot_0020.png")); // 머무르기
+  await act(async () => actions.openComments("shots/shot_0020.png")); // 머무르기
   expect([path, canLeave.mock.calls.length]).toEqual(["shots/shot_0010.png", 1]);
   canLeave.mockReturnValue(true); // 버리고 이동
-  act(() => actions.openComments("shots/shot_0020.png"));
+  await act(async () => actions.openComments("shots/shot_0020.png"));
   expect(path).toBe("shots/shot_0020.png");
 });

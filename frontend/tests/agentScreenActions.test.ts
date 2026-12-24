@@ -1,3 +1,4 @@
+import * as dialogs from "../src/lib/askConfirm";
 import { v3Fixture } from "./comfyDynamicFixture";
 // @vitest-environment jsdom
 // MV Agent 화면 동작 실행기(docs/status/MVAgent_화면동작_2026-11-12.md 3-2·3-3·3-3b) — 진짜 캔버스 편집 규칙(applyCanvasEdit)을 쓰는
@@ -314,7 +315,7 @@ describe("MV Side 라이브러리", () => {
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
   it("휴지통 확인은 숫자와 복원 안내를 구분해 번역한다", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(false);
     try {
       setLang("en");
       await run("trash", vi.fn());
@@ -328,9 +329,9 @@ describe("MV Side 라이브러리", () => {
   it("휴지통 취소·기한·대화 전환 뒤에는 실행하지 않는다", async () => {
     const apply = vi.fn();
     vi.useFakeTimers();
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(false);
     expect((await run("trash", apply)).summary).toContain("취소");
-    confirm.mockImplementation(() => { vi.advanceTimersByTime(31000); return true; });
+    confirm.mockImplementation(async () => { vi.advanceTimersByTime(31000); return true; });
     expect((await run("trash", apply)).summary).toContain("기한");
     expect((await run("move", apply, () => false)).ok).toBe(false);
     expect(apply).not.toHaveBeenCalled();

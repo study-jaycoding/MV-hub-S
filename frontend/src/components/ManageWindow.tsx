@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "../lib/useScopedConfirm";
 // PM 대시보드 독립 창 (embed 모드) — `/?embed=manage` 분리 브라우저 창.
 // 대시보드(요약+팀전체 통합) / 작업(칸반) / 완료 탭. AssetsWindow 와 동일한 분리형 모듈 패턴.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -47,6 +48,7 @@ export function ManageWindow() {
   // 대시보드 탭은 모두에게 연다. read_all 보유자는 워크스페이스 전체 통계까지,
   // 일반 멤버는 자신이 참여한 프로젝트 작업 현황만 본다.
   const caps = useManageCaps(reloadSignal);
+  const ask = useScopedConfirm(tab, workspaceId, enabled, caps.identityVerified);
   const authPaused = useSyncExternalStore(subscribeApiPause, getApiPause);
   useEffect(() => saveString(STORAGE_KEYS.manageTab, tab), [tab]);
 
@@ -121,7 +123,7 @@ export function ManageWindow() {
           <button
             key={t.v}
             className={tab === t.v ? "on" : ""}
-            onClick={() => { if (t.v === tab || confirmLeaveCredits()) setTab(t.v); }}
+            onClick={async () => { if (t.v === tab || await confirmLeaveCredits(ask)) setTab(t.v); }}
           >
             {t.label}
           </button>
