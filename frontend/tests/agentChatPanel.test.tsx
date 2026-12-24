@@ -1619,8 +1619,8 @@ describe("MV Agent 서랍 메뉴", () => {
     await openDrawer();
     openMenu("고양이");
     act(() => mi("삭제").click());
-    expect(host.querySelector(".agent-drawer-confirm")!.textContent).toContain("되돌릴 수 없어요");
-    act(() => [...host.querySelectorAll<HTMLButtonElement>(".agent-confirm-btn")].find((b) => b.textContent === "삭제")!.click());
+    expect(document.querySelector(".host-exit-confirm")!.textContent).toContain("되돌릴 수 없어요");
+    act(() => [...document.querySelectorAll<HTMLButtonElement>(".host-exit-confirm button")].find((b) => b.textContent === "삭제")!.click());
     await flush();
     expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/conversations/c1"]);
     expect(host.querySelector(".agent-drawer-note")!.textContent).toBe("지웠어요 · Claude 세션 파일은 확인하지 못해 남겨 뒀어요");
@@ -1629,7 +1629,7 @@ describe("MV Agent 서랍 메뉴", () => {
     expect(JSON.parse(localStorage.getItem("mvhub.agentPanel.deleted")!)).toMatchObject({ account: "acct:jay@example.com", id: "c1" });
     openMenu("새");
     act(() => mi("삭제").click());
-    expect(host.querySelector(".agent-drawer-confirm")!.textContent).toContain("Codex 기록이 Codex 폴더에 남아요");
+    expect(document.querySelector(".host-exit-confirm")!.textContent).toContain("Codex 기록이 Codex 폴더에 남아요");
   });
 
   it("다른 창에서 지운 대화 — 보던 대화면 비우고 안내 · 끝남 사건의 번호로 조건부 읽음", async () => {
@@ -1811,7 +1811,7 @@ describe("MV Agent 서랍 메뉴", () => {
     await flush();
     openMenu("새");
     act(() => mi("삭제").click());
-    act(() => [...host.querySelectorAll<HTMLButtonElement>(".agent-confirm-btn")].find((b) => b.textContent === "삭제")!.click());
+    act(() => [...document.querySelectorAll<HTMLButtonElement>(".host-exit-confirm button")].find((b) => b.textContent === "삭제")!.click());
     await flush();
     slowList.resolve(json({}));
     await flush();
@@ -1833,7 +1833,7 @@ describe("MV Agent 서랍 메뉴", () => {
     await flush();
     openMenu("강아지");
     act(() => mi("삭제").click());
-    act(() => [...host.querySelectorAll<HTMLButtonElement>(".agent-confirm-btn")].find((b) => b.textContent === "삭제")!.click());
+    act(() => [...document.querySelectorAll<HTMLButtonElement>(".host-exit-confirm button")].find((b) => b.textContent === "삭제")!.click());
     await flush();
     expect(row("강아지")).toBeUndefined();
     slowPatch.resolve(json({ conversation: full({ id: "c2", title: "강아지", pinned: true, unread: true, unread_rev: 3 }) }));
@@ -1961,8 +1961,8 @@ describe("MV Agent 서랍 메뉴", () => {
     await open("강아지");
     act(() => titleBtn()!.click());
     act(() => mi("삭제").click());
-    expect(host.querySelector(".agent-drawer-confirm")!.textContent).toContain("되돌릴 수 없어요");
-    act(() => [...host.querySelectorAll<HTMLButtonElement>(".agent-confirm-btn")].find((b) => b.textContent === "삭제")!.click());
+    expect(document.querySelector(".host-exit-confirm")!.textContent).toContain("되돌릴 수 없어요");
+    act(() => [...document.querySelectorAll<HTMLButtonElement>(".host-exit-confirm button")].find((b) => b.textContent === "삭제")!.click());
     await flush();
     expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/conversations/c2"]);
     expect([titleBtn(), host.querySelector(".agent-notice")!.textContent]).toEqual([null, "지웠어요 · Claude 세션 파일은 확인하지 못해 남겨 뒀어요"]);
@@ -2931,7 +2931,7 @@ describe("Claude 앱 원본 열기와 가져오기", () => {
   it("앱에서 쓴 이력이 있는 대화 삭제에는 원본 파일 경고", async () => {
     conversation.app_opened_at = "2026-11-19 06:20:00";
     await render(); titleMenu(); act(() => menuItem("삭제")!.click());
-    expect(panel().textContent).toContain("Claude 앱에서도 쓰는 원본 세션 파일을 함께 지울 수 있어요. 앱에서 이 대화를 닫아 주세요");
+    expect(document.querySelector(".host-exit-confirm")!.textContent).toContain("Claude 앱에서도 쓰는 원본 세션 파일을 함께 지울 수 있어요. 앱에서 이 대화를 닫아 주세요");
   });
 
   it("잠금만 풀어도 원본을 확인 못 하면 새 대화로 안내하고 보내기는 막음", async () => {

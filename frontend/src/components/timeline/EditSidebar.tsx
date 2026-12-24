@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "../../lib/useScopedConfirm";
 // 편집 탭 왼쪽 — 프로젝트와 폴더 트리에서 시퀀스(컷 폴더들을 담은 폴더)를 고른다.
 // 라이브러리 사이드바(ProjectSection)를 쓰지 않는다: 그쪽은 폴더 클릭이 '생성 목적지'를 서버에 저장한다.
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
@@ -5,7 +6,7 @@ import { KEY_COLORS } from "../../lib/appConstants";
 import type { PoolFilter } from "../../lib/editTimelineStore";
 import { pressStartedCovered } from "../../lib/keyGate";
 import type { Project } from "../../types";
-import { folderConfirmText, type FolderMenuKind } from "../../lib/folderContextMenu";
+import { folderMenuLabel, folderConfirmText, type FolderMenuKind } from "../../lib/folderContextMenu";
 import { useT } from "../../lib/i18n";
 import type { EditTree } from "../../lib/useEditSequence";
 import { ColorFilterDots } from "../common/ColorFilterDots";
@@ -79,12 +80,13 @@ export function EditSidebar({
     setFolderMenu(null);
     onGrabFocus();
   };
-  const folderAct = (kind: FolderMenuKind) => {
+  const ask = useScopedConfirm(openProject, seq, projects, projectsState);
+  const folderAct = async (kind: FolderMenuKind) => {
     const menu = folderMenu;
     closeFolderMenu();
     if (!menu || !openProject) return;
     // 저장은 묻고 한다(공유 & 리뷰 탭과 같은 물음) — 원본 위치 열기는 바로
-    if (kind !== "open-folder" && !window.confirm(folderConfirmText(kind, menu.name))) return;
+    if (kind !== "open-folder" && !await ask(folderConfirmText(kind, menu.name), { confirmLabel: folderMenuLabel(kind) })) return;
     void onFolderAction(kind, openProject, menu.path, menu.name);
   };
   // 단추가 초점을 가져가지 않게 한다 — 누른 뒤에도 Space·J·K·L 이 재생으로 간다.

@@ -163,10 +163,8 @@
 }
 .agent-drawer-confirm h4 { margin: 0 0 8px; font-size: 15px; color: var(--text); }
 .agent-drawer-confirm p { margin: 0 0 6px; font-size: 12.5px; line-height: 1.55; color: #a9a9a9; }
-.agent-drawer-confirm .agent-confirm-title { color: #d8d8d8; word-break: break-all; }
 .agent-confirm-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .agent-confirm-btn { height: 32px; padding: 0 14px; border-radius: 9px; border: 1px solid rgba(255, 255, 255, 0.14); background: transparent; color: var(--text); font-size: 13px; }
-.agent-confirm-btn.danger { background: #e5484d; border-color: #e5484d; color: #fff; font-weight: 600; }
 .agent-drawer-resize { position: absolute; z-index: 9; top: 0; right: -4px; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
 .agent-drawer-resize:hover, .agent-drawer-resize:focus-visible { background: linear-gradient(90deg, transparent 3px, rgba(var(--accent-rgb), 0.55) 3px, rgba(var(--accent-rgb), 0.55) 5px, transparent 5px); outline: none; }
 .agent-notice { margin: 0 16px 8px; padding: 8px 12px; border-radius: 9px; background: rgba(255, 255, 255, 0.06); color: var(--muted); font-size: 12.5px; }

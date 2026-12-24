@@ -100,7 +100,7 @@ export interface AssetGraphViewProps {
   /** 퀵마크(lib/quickmarks, Jay 12-02) — 프로젝트마다 번호 5개. scope = 저장 범위(계정 안에서 프로젝트), at = 지금 폴더(정규화). 없으면 끈다. */
   quickmark?: { scope: string; at: string };
   /** 다른 폴더의 퀵마크 — 부모가 그 폴더로 들어가며 새 그래프에 시작 화면을 준다. missing = 폴더 없음, refused = 못 떠남(까닭은 부모 쪽 알림) */
-  onQuickmarkFolder?: (n: number, mark: Quickmark) => "moved" | "missing" | "refused";
+  onQuickmarkFolder?: (n: number, mark: Quickmark) => Promise<"moved" | "missing" | "refused">;
   /** 다른 폴더 퀵마크로 들어왔을 때의 시작 화면 — 판 크기를 잰 뒤 쓰고 onQuickmarkStarted 로 알린다(부모가 그때 지운다 — 미리 영구로 적지 않는다) */
   quickmarkStart?: { seq: number; n: number; center: QuickmarkCenter; sub?: string } | null;
   onQuickmarkStarted?: (seq: number) => void;
@@ -1416,7 +1416,9 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         notifyQuickmark("jump", n);
         return;
       }
-      if (props.onQuickmarkFolder?.(n, mark) === "missing") notifyQuickmark("warn", n, undefined, `Quickmark ${n}: folder not found`);
+      void props.onQuickmarkFolder?.(n, mark).then(result => {
+        if (result === "missing") notifyQuickmark("warn", n, undefined, `Quickmark ${n}: folder not found`);
+      });
     },
   );
 

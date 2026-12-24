@@ -1,3 +1,4 @@
+import { askNotice } from "../../lib/askConfirm";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DragEvent } from "react";
 import { api } from "../../api";
@@ -308,7 +309,7 @@ export function useAssetDropImport({
 
   const runImport = async (keys: string[], submit: () => Promise<AssetUploadResult>, targetDir: string, onPlaced?: AssetImportPlaced) => {
     if (!project || !keys.length) return;
-    if (keys.some(key => uploading.current.has(key))) { alert(t("이미 가져오는 중인 파일입니다.")); return; }
+    if (keys.some(key => uploading.current.has(key))) { void askNotice(t("이미 가져오는 중인 파일입니다.")); return; }
     const scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
     const startedAt = Date.now();
     keys.forEach(key => uploading.current.add(key));
@@ -341,7 +342,7 @@ export function useAssetDropImport({
       if (failed.length) flashMsg(t("{n}건 로컬 저장됨 · 폴더 보관 예약 실패").replace("{n}", String(failed.length)));
       if (result.excluded_generations) flashMsg(t("{n}장은 이 PC에 원본이 없어 뺐습니다").replace("{n}", String(result.excluded_generations)));
       if (result.skipped.length) {
-        alert(
+        void askNotice(
           `${result.saved.length}개 추가됨.\n미디어가 아니어서 제외: ${result.skipped.join(", ")}`,
         );
       }
@@ -350,7 +351,7 @@ export function useAssetDropImport({
       // 여러 개 중 뒤의 것이 실패해도 앞의 것은 이미 폴더에 있다 — 목록은 새로 본다(47회차).
       await Promise.resolve(onImported(project)).catch(() => undefined);
       if (!scope.isCurrent?.()) return;
-      alert(`가져오기 실패: ${error}\n앞의 파일은 저장됐을 수 있습니다 — 목록을 새로 고쳤습니다.`);
+      void askNotice(`가져오기 실패: ${error}\n앞의 파일은 저장됐을 수 있습니다 — 목록을 새로 고쳤습니다.`);
     } finally {
       for (const key of keys) uploading.current.delete(key);
       setImporting((count) => count - 1);
@@ -360,7 +361,7 @@ export function useAssetDropImport({
   const importFiles = async (incoming: File[], targetDir = dir, onPlaced?: AssetImportPlaced) => {
     const unique = new Map(incoming.map(file => [JSON.stringify([project, targetDir, file.name, file.size, file.lastModified]), file]));
     const fresh = [...unique].filter(([key]) => !uploading.current.has(key));
-    if (!fresh.length) { if (incoming.length) alert(t("이미 가져오는 중인 파일입니다.")); return; }
+    if (!fresh.length) { if (incoming.length) void askNotice(t("이미 가져오는 중인 파일입니다.")); return; }
     return runImport(fresh.map(([key]) => key), () => api.uploadAssets(project, targetDir, fresh.map(([, file]) => file)), targetDir, onPlaced);
   };
   const importGenerations = async (incoming: string[], targetDir = dir, onPlaced?: AssetImportPlaced) => {

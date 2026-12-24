@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "./useScopedConfirm";
 import type { CanvasComfyCommand, ComfyRuntimeUpdate, CanvasDocumentPort } from "../features/canvas/api";
 export { doneOutputsPatch } from "../features/canvas/api";
 import type { SaveComfyOptions, SaveComfyResult } from "./sceneComfyLibrary";
@@ -159,6 +160,7 @@ export function useSceneComfyExecution({
   onComfyRunningChange,
   isWorkflowLoading,
 }: UseSceneComfyExecutionOptions) {
+  const ask = useScopedConfirm(workspace.scope, workspace.id, sceneIdRef.current);
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
   const sceneWorkspaceRef = useRef(getSceneWorkspace);
@@ -207,7 +209,7 @@ export function useSceneComfyExecution({
     const { runs } = await comfyApi.resolveCanvasRuns(blocking.map(run => run.attemptId));
     const states = new Map(runs.map(item => [item.attempt_id, item.state]));
     if (!clearable(blocking) || !blocking.every(run => ["not_found", "unknown"].includes(states.get(run.attemptId) || ""))) return false;
-    if (!window.confirm(t("이전 Comfy 실행이 접수됐는지 확인하지 못했습니다. 기록을 지우고 다시 실행할까요? 접수된 실행이면 두 번 실행될 수 있습니다."))) return false;
+    if (!await ask(t("이전 Comfy 실행이 접수됐는지 확인하지 못했습니다. 기록을 지우고 다시 실행할까요? 접수된 실행이면 두 번 실행될 수 있습니다."), { confirmLabel: "다시 실행" })) return false;
     const canWrite = () => current() && idle();
     // 카드의 현재 묶음을 마지막에 지운다 — 그 묶음이 비면 접수 안내가 풀려 나머지를 못 지운다(옛 편집 채택으로 묶음이 섞일 수 있다)
     const latestGroup = (run: ComfyCanvasRun) => readScene()?.comfyCardRuns?.[run.cardId]?.groupId === run.runGroupId ? 1 : 0;

@@ -2,7 +2,9 @@
 // 후보만 보여준다. 고정된 예전 상태 목록을 노출하지 않는다.
 // 옵션 값은 현재 작업 목록에서 뽑는다. 전부 클라이언트 필터(백엔드 무관). 값 매칭은 '포함'(OR),
 // 서로 다른 칩끼리는 AND.
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMenuPlacement } from "../../lib/useMenuPlacement";
+import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
 import { FilterIcon } from "../common/ViewIcons";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { COLOR_OPTIONS, type ColorMap, colorKeyOf } from "./manageColors";
@@ -86,8 +88,9 @@ export function WorkFilterBar({
     setOpenField(null);
     setAddOpen(false);
   }, []);
-  useEscapeClose(closePopups, addOpen || openField !== null, true, true);
-
+  const wrap = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const optionsByField = useMemo(
     () => Object.fromEntries(
       WORK_FILTER_FIELDS.map((field) => [field, workFilterOptions(field, tasks)]),
@@ -98,6 +101,18 @@ export function WorkFilterBar({
     (field) => filters.active.includes(field) || optionsByField[field].length > 0,
   );
   const inactive = availableFields.filter((field) => !filters.active.includes(field));
+
+  const open = (addOpen && inactive.length > 0) || (openField !== null && filters.active.includes(openField));
+  useEffect(() => {
+    if (!open && (addOpen || openField !== null)) closePopups();
+  }, [open, addOpen, openField, closePopups]);
+  useOutsideMouseDown(wrap, closePopups, open, undefined, true);
+  useEscapeClose(() => { trigger.current?.focus(); closePopups(); }, open, true, true);
+  const pos = useMenuPlacement(open, wrap, trigger, menu, "down", [openField, tasks]);
+  const menuProps = { ref: menu, style: pos ? {
+    top: pos.top ?? "auto", bottom: pos.bottom ?? "auto", left: pos.left, maxHeight: pos.maxHeight,
+    minWidth: Math.min(200, pos.maxWidth), maxWidth: pos.maxWidth, overflow: "auto",
+  } : undefined };
 
   const addField = (f: WorkFilterField) => {
     onChange({ ...filters, active: [...filters.active, f] });
@@ -121,11 +136,12 @@ export function WorkFilterBar({
   return (
     <>
       {renderHeader(
-        <div className="work-chip-wrap work-add-wrap">
+        <div ref={addOpen ? wrap : undefined} className="work-chip-wrap work-add-wrap">
           <button
+            ref={addOpen ? trigger : undefined}
             type="button"
             className={"work-icon-btn work-chip-add" + (filters.active.length ? " has" : "")}
-            onClick={() => setAddOpen((o) => !o)}
+            onClick={() => { setOpenField(null); setAddOpen((o) => !o); }}
             disabled={!inactive.length}
             title={inactive.length ? "필터 추가" : "모든 필터를 쓰는 중"}
             aria-label="필터 추가"
@@ -137,7 +153,7 @@ export function WorkFilterBar({
           {addOpen && inactive.length > 0 && (
             <>
               <div className="work-pop-backdrop" onClick={() => setAddOpen(false)} />
-              <div className="work-pop work-pop-add">
+              <div {...menuProps} className="work-pop work-pop-add">
                 <div className="work-pop-head">필터 기준</div>
                 {inactive.map((f) => (
                   <button key={f} className="work-pop-item" onClick={() => addField(f)}>
@@ -155,10 +171,12 @@ export function WorkFilterBar({
             {filters.active.map((f) => {
               const sel = filters.values[f] ?? [];
               return (
-                <div key={f} className="work-chip-wrap">
+                <div key={f} className="work-chip-wrap" ref={openField === f ? wrap : undefined}>
                   <button
+                    ref={openField === f ? trigger : undefined}
+                    aria-expanded={openField === f}
                     className={"work-chip" + (sel.length ? " on" : "")}
-                    onClick={() => setOpenField((c) => (c === f ? null : f))}
+                    onClick={() => { setAddOpen(false); setOpenField((c) => (c === f ? null : f)); }}
                   >
                     <span className="work-chip-label">{WORK_FILTER_LABELS[f]}</span>
                     {sel.length > 0 && <span className="work-chip-count">{sel.length}</span>}
@@ -169,6 +187,7 @@ export function WorkFilterBar({
                   </button>
                   {openField === f && (
                     <WorkFilterPopup
+                      menuProps={menuProps}
                       field={f}
                       opts={optionsByField[f]}
                       selected={sel}
@@ -190,6 +209,7 @@ export function WorkFilterBar({
 }
 
 function WorkFilterPopup({
+  menuProps,
   field,
   opts,
   selected,
@@ -199,6 +219,7 @@ function WorkFilterPopup({
   onClear,
   onClose,
 }: {
+  menuProps: React.ComponentPropsWithRef<"div">;
   field: WorkFilterField;
   opts: Opt[];
   selected: string[];
@@ -218,7 +239,7 @@ function WorkFilterPopup({
   return (
     <>
       <div className="work-pop-backdrop" onClick={onClose} />
-      <div className="work-pop">
+      <div {...menuProps} className="work-pop">
         <input
           className="work-pop-search"
           value={q}

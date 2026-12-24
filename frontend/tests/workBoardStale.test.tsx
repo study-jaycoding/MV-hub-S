@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // 작업표 — 재조회가 실패해도 받은 표를 걷지 않는다(띠로 알림). 실제 TableView 를 붙여 치던 설명 글이 남는지까지 본다.
+import * as dialogs from "../src/lib/askConfirm";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -38,7 +39,7 @@ const type = (value: string) => act(() => {
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   localStorage.clear(); sessionStorage.clear(); vi.clearAllMocks();
-  vi.spyOn(window, "alert").mockImplementation(() => {});
+  vi.spyOn(dialogs, "askNotice").mockResolvedValue(undefined);
   vi.mocked(api.autoTags).mockResolvedValue({ auto_tags: [] });
   vi.mocked(manageApi.taskProjects).mockResolvedValue({ projects: [{ id: "project", name: "Project" }] });
   vi.mocked(manageApi.listTasksBatch).mockImplementation(async (_ids, workspace) => ({ project: [task(workspace)] }));
@@ -79,7 +80,7 @@ it("설명 저장이 실패하고 복구 조회까지 실패해도 친 글과 '�
   type("저장할 글");
   act(() => input().blur());
   await settle();
-  expect(window.alert).toHaveBeenCalled();
+  expect(dialogs.askNotice).toHaveBeenCalled();
   expect(banner()).not.toBeNull();
   expect(input().value).toBe("저장할 글");
   expect(host.querySelector(".work-desc-chip")).not.toBeNull();
@@ -132,7 +133,7 @@ it("설명을 고치는 사이 남이 먼저 저장했으면(409) 내 글은 '�
   act(() => input().blur());
   await settle();
   expect(manageApi.updateTask).toHaveBeenLastCalledWith("task-a", { description: "내 초안", expected_description: "원래 설명" });
-  expect(window.alert).toHaveBeenLastCalledWith(expect.stringContaining("그사이 다른 사람이 설명을 바꿨습니다"));
+  expect(dialogs.askNotice).toHaveBeenLastCalledWith(expect.stringContaining("그사이 다른 사람이 설명을 바꿨습니다"));
   expect(input().value).toBe("내 초안");
   expect(host.querySelector(".work-desc-chip")).not.toBeNull();
   vi.mocked(manageApi.updateTask).mockResolvedValueOnce({} as never);
@@ -185,9 +186,9 @@ it("첫 409 뒤 안내 전에 친 세 번째 저장도 원래 기준으로 나�
   pending[1](conflict); await settle(); await settle(); // B 409 → C 출발
   const calls = vi.mocked(manageApi.updateTask).mock.calls.map((call) => call[1]);
   expect(calls[2]).toEqual({ description: "ABC", expected_description: "원래 설명" }); // 전엔 "남이 쓴 글"로 나가 통과했다
-  expect(window.alert).not.toHaveBeenCalled(); // 안내는 줄이 끝난 뒤
+  expect(dialogs.askNotice).not.toHaveBeenCalled(); // 안내는 줄이 끝난 뒤
   pending[2](conflict); await settle(); await settle(); await settle();
-  expect(window.alert).toHaveBeenCalledWith(expect.stringContaining("그사이 다른 사람이 설명을 바꿨습니다"));
+  expect(dialogs.askNotice).toHaveBeenCalledWith(expect.stringContaining("그사이 다른 사람이 설명을 바꿨습니다"));
   vi.mocked(manageApi.updateTask).mockResolvedValue({} as never);
   await act(async () => { host.querySelector<HTMLButtonElement>(".work-desc .work-desc-retry")!.click(); });
   await settle();
@@ -250,7 +251,7 @@ it("'저장 안 됨'은 복구 조회가 끝나기를 기다리지 않고 붙는
   type("못 간 글");
   act(() => input().blur());
   await settle();
-  expect(window.alert).toHaveBeenCalled(); // 복구는 시작됐다(조회는 아직 안 끝났다)
+  expect(dialogs.askNotice).toHaveBeenCalled(); // 복구는 시작됐다(조회는 아직 안 끝났다)
   expect(manageApi.taskProjects).toHaveBeenCalledTimes(2);
   expect(host.querySelector(".work-desc-chip")).not.toBeNull();
   expect(input().value).toBe("못 간 글");
@@ -402,4 +403,23 @@ it("복구 도중 범위를 바꿔도 '가는 중'은 센 보관함에서 뺀다
   await settle();
   expect(sentTexts()).toEqual(["A", "새 글", "원래 설명"]); // 안 보내면 서버·화면이 '새 글' 로 남는다
   expect(input().value).toBe("원래 설명");
+});
+
+it("작업 저장 실패 안내가 열린 사이 공간이 바뀌면 이전 복구가 새 표를 다시 읽지 않는다", async () => {
+  let close!: () => void;
+  vi.mocked(dialogs.askNotice).mockImplementationOnce(() => new Promise(resolve => { close = resolve; }));
+  render(); await settle();
+  const loads = vi.mocked(manageApi.taskProjects).mock.calls.length;
+  vi.mocked(manageApi.updateTask).mockRejectedValueOnce(new Error("failed"));
+  act(() => input().focus());
+  type("수정");
+  act(() => input().blur());
+  await settle();
+  expect(dialogs.askNotice).toHaveBeenCalledOnce();
+  expect(manageApi.taskProjects).toHaveBeenCalledTimes(loads);
+  render({ workspaceId: "b" }); await settle();
+  const after = vi.mocked(manageApi.taskProjects).mock.calls.length;
+  close(); await settle();
+  expect(manageApi.taskProjects).toHaveBeenCalledTimes(after);
+  expect(manageApi.updateTask).toHaveBeenCalledOnce();
 });

@@ -546,7 +546,7 @@ interface Props {
   ) => void;
   variantResolve?: VariantResolveControls; // ▤ 팝업 선택바의 Resolve 전송(캔버스 선택바와 동일)
   variantDraft?: VariantDraftControls; // ▤ 팝업 선택바의 Draft 생성(캔버스 선택바와 동일)
-  onVariantDelete?: (sel: Generation[]) => Promise<string[]>; // 삭제 성공 id 반환
+  onVariantDelete?: (sel: Generation[], current?: () => boolean) => Promise<string[]>; // 삭제 성공 id 반환
   // 캔버스에서 선택된 '결과 카드'들의 Generation 을 App 에 올려 프롬프트 위 선택바를 띄운다.
   onSelectionGens?: (gens: Generation[]) => void;
   // 선택바의 '삭제'·트레이 편집이 부를 명령형 핸들.

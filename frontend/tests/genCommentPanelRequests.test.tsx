@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as dialogs from "../src/lib/askConfirm";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -103,7 +104,7 @@ it("reads again after save and delete even with an earlier read pending", async 
   vi.stubGlobal("fetch", fetch);
   vi.spyOn(api, "addGenComment").mockResolvedValue({ id: "c" });
   vi.spyOn(api, "deleteGenComment").mockResolvedValue({ ok: true });
-  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true);
   await show("save");
   const input = host.querySelector<HTMLInputElement>('input[name="c"]')!;
   await act(async () => {

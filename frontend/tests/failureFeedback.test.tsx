@@ -6,6 +6,7 @@
 //  · 받는 곳이 없던 실패는 알린다(캔버스에 놓은 파일·붙여 넣은 그림).
 //  같은 규칙의 다른 자리: 태그(tests/tagSaveFailureSync) · 프로젝트 순서·보관·삭제·열쇠(tests/projectFolderMenu·adminWindowTabs) ·
 //  Comfy 카드(tests/comfyLoadOrder) · 로그아웃(tests/hubAuthReady·seedanceSceneErrorsRender) · 저장 취소(tests/exportViewLayout).
+import * as dialogs from "../src/lib/askConfirm";
 import { act, useCallback, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -253,7 +254,7 @@ it("생성물 코멘트 — 다른 카드를 고른 그 박자에 앞 카드의 
 
 it("생성물 코멘트 수정 — 서버가 거절하면 고치던 칸과 글이 남고, 저장되면 닫힌다", async () => {
   const alerts = vi.fn();
-  vi.stubGlobal("alert", alerts);
+  vi.spyOn(dialogs, "askNotice").mockImplementation(async message => alerts(message));
   mocks.genCommentsCached.mockReturnValue(null);
   mocks.genComments.mockResolvedValue([item("c1")]);
   await act(async () => { root.render(<GenCommentPanel genId="g1" label="g1" myId="me" syncTick={0} onClose={() => {}} onChanged={() => {}} />); });
@@ -326,7 +327,7 @@ it("코멘트 — 멈춘 동안의 전송은 멈춤을 알리고 글을 남긴�
 
 it("에셋 코멘트 — 전송·수정은 '저장됐는가'를 돌려준다(다시 읽기 실패는 저장 실패가 아니다)", async () => {
   const alerts = vi.fn();
-  vi.stubGlobal("alert", alerts);
+  vi.spyOn(dialogs, "askNotice").mockImplementation(async message => alerts(message));
   let actions!: ReturnType<typeof useAssetCommentActions>;
   function Host() {
     const [path, setPath] = useState<string | null>("shots/cut01.png");
@@ -363,8 +364,8 @@ it("에셋 코멘트 — 닫았다 같은 파일을 다시 열어 받은 코멘�
     return null;
   }
   act(() => root.render(<Host />));
-  act(() => panel.openComments("shots/cut01.png")); // 조회 [0] — 응답 전에 닫았다가
-  act(() => panel.openComments("shots/cut01.png")); // 같은 파일을 다시 연다 — 조회 [1]
+  await act(async () => panel.openComments("shots/cut01.png")); // 조회 [0] — 응답 전에 닫았다가
+  await act(async () => panel.openComments("shots/cut01.png")); // 같은 파일을 다시 연다 — 조회 [1]
   lookups.waiting[1].resolve([{ id: "c1", text: "c1" } as unknown as AssetComment]);
   await settle();
   expect(panel.comments.map((comment) => comment.id)).toEqual(["c1"]);

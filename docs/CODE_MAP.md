@@ -811,6 +811,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 
 ## 3. 프런트엔드
 
+앱 확인·알림은 `frontend/src/lib/askConfirm.tsx`가 HostConfirm을 순서대로 열고 `frontend/src/lib/useScopedConfirm.ts`가 중복·계정·화면 변경을 검사한다. `frontend/tests/askConfirm.test.tsx`에서 키·초점·휴지통·메뉴·브라우저 기본 창 재도입을 검사한다.
+
 ### 3.1 최상위 (`frontend/src/`)
 
 | 파일 | 한 줄 책임 | 비고 |

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -24,7 +25,7 @@ const meta: AssetMeta = { is_source: false, source_name: null, tags: [], comment
 let root: Root, host: HTMLDivElement, previousLang: ReturnType<typeof getLang>;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("alert", vi.fn());
+  vi.spyOn(dialogs, "askNotice").mockResolvedValue(undefined);
   previousLang = getLang();
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
@@ -134,7 +135,7 @@ for (const route of ["grid", "list", "info", "folder-list", "folder-table"]) {
       await act(async () => button.click());
       expect(api.revealAsset).toHaveBeenCalledExactlyOnceWith("fixture", "folder/fixture.png");
       expect(flashMsg).toHaveBeenCalledExactlyOnceWith(lang === "ko" ? ko : en);
-      expect(alert).not.toHaveBeenCalled();
+      expect(dialogs.askNotice).not.toHaveBeenCalled();
       expect(button.title).toBe(lang === "ko" ? "원본 위치 열기 (탐색기)" : "Open source location (file browser)");
     });
     it(route + " " + lang + " 원본 열기 성공은 동일 API 1회·오류 없음", async () => {
@@ -144,7 +145,7 @@ for (const route of ["grid", "list", "info", "folder-list", "folder-table"]) {
       await act(async () => button.click());
       expect(api.revealAsset).toHaveBeenCalledExactlyOnceWith("fixture", "folder/fixture.png");
       expect(flashMsg).not.toHaveBeenCalled();
-      expect(alert).not.toHaveBeenCalled();
+      expect(dialogs.askNotice).not.toHaveBeenCalled();
     });
   }
 }

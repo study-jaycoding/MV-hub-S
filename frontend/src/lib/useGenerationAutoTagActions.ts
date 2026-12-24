@@ -1,3 +1,5 @@
+import type { useScopedConfirm } from "./useScopedConfirm";
+import { askConfirm } from "./askConfirm";
 import type { Dispatch, SetStateAction } from "react";
 import { api } from "../api";
 import { t } from "./i18n";
@@ -15,6 +17,7 @@ type AskPrompt = (
 ) => Promise<string | null>;
 
 interface UseGenerationAutoTagActionsArgs {
+  ask?: ReturnType<typeof useScopedConfirm>;
   askPrompt: AskPrompt;
   flash: (message: string) => void;
   reload: () => Promise<void>;
@@ -26,6 +29,7 @@ interface UseGenerationAutoTagActionsArgs {
 }
 
 export function useGenerationAutoTagActions({
+  ask = askConfirm,
   askPrompt,
   flash,
   reload,
@@ -115,7 +119,7 @@ export function useGenerationAutoTagActions({
   };
 
   const removeAutoTag = async (tag: string) => {
-    if (!window.confirm(`전역 태그 "${tag}" 를 삭제할까요?`)) return;
+    if (!await ask(`전역 태그 "${tag}" 를 삭제할까요?`, { confirmLabel: "삭제", danger: true })) return;
     try {
       await api.deleteAutoTag(tag);
       setArmedAutoTags((prev) => withoutSetValue(prev, tag));

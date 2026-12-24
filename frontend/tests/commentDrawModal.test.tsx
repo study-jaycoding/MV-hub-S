@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // 크게 보기 코멘트 모드 창 — 그린 것은 원본 좌표계 획으로 comments-v2 에, 글만이면 옛 경로로. 실패하면 초안을 지키고 같은 id 로 다시 보낸다(C1).
 // 영상은 프레임마다 그림 한 장(책갈피), 기준 시각은 처음 그릴 때의 시각. 설계 docs/status/크게보기_코멘트그림_설계_2026-11-05.md.
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -229,7 +230,7 @@ describe("코멘트 모드 — 이미지", () => {
   it("쓰던 것이 있으면 닫을 때 앱 확인창으로 묻는다(브라우저 확인창 아님) — 취소·Esc 는 남고, [버리기] 는 닫힌다", async () => {
     const onClose = vi.fn();
     act(() => root.render(<CommentDrawModal target={{ kind: "generation", genId: "g1" }} type="image" url="/o.png" name="n" myId="u1" onClose={onClose} onSaved={() => {}} />));
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(false);
     const closeX = () => document.querySelector<HTMLButtonElement>(".partial-edit-head .assets-x")!;
     const dialog = () => document.querySelector(".host-exit-confirm");
     act(() => { closeX().click(); });

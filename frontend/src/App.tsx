@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "./lib/useScopedConfirm";
 import { PageTrashPanel } from "./components/scene/PageTrashPanel";
 import { isSceneTrashed, trashCountsByAncestor } from "./lib/sceneTrash";
 import { useMcpScreenActions } from "./lib/useMcpScreenActions";
@@ -1434,7 +1435,9 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projects]);
 
+  const askTag = useScopedConfirm(libraryAuthKey, workspaceScopeKey, selectionResetKey);
   const { addAutoTag, removeAutoTag } = useGenerationAutoTagActions({
+    ask: askTag,
     askPrompt,
     flash,
     reload,
@@ -1610,6 +1613,7 @@ export default function App() {
     toggleColorFilter,
     toggleTagPanel,
   } = useGenerationFilterActions({
+    ask: askTag,
     flash,
     gensRef,
     reload,
@@ -1656,6 +1660,8 @@ export default function App() {
     deleteReturningIds,
     onRestore,
   } = useGenerationTrashActions({
+      scopeKey: JSON.stringify([libraryAuthKey, workspaceScopeKey, selectionResetKey, activeSceneId, filters.tab, filters.project_id, filters.folder_path, filters.deleted_only]),
+      boardSelected,
       bumpBoard,
       clearSelect,
       flash,
@@ -2142,6 +2148,7 @@ export default function App() {
     onUnfinalize,
     onUnpublish,
   } = useGenerationCardActions({
+    recoveryTarget: info,
     armedAutoTags,
     bumpBoard,
     canFinalize,

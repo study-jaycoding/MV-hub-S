@@ -1,3 +1,4 @@
+import { useScopedConfirm } from "../lib/useScopedConfirm";
 // Assets(구성) 뷰 — Higgsfield 자산 라이브러리 풍으로:
 //  · 메이슨리(핀터레스트형) 그리드 + 리스트 토글, 크기 조절 슬라이더
 //  · 영상 호버 자동재생 + 미디어 호버 오버레이(정보·미리보기·다운로드)
@@ -137,7 +138,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
   // 왼쪽 폴더 트리 여닫기(Jay 2026-10-26 — 워크스페이스 사이드바와 같은 끝선 손잡이). 이 창만의 기억, 처음엔 열림.
   const [treeOpen, setTreeOpen] = useState(() => LS.get("treeOpen", "1") !== "0");
   useEffect(() => LS.set("treeOpen", treeOpen ? "1" : "0"), [treeOpen]);
-  const canLeaveCommentRef = useRef<() => boolean>(() => true); // 아래 canLeaveComment — 코멘트 창보다 먼저 만드는 훅이 쓴다(Jay 결정 5A)
+  const canLeaveCommentRef = useRef<() => Promise<boolean>>(async () => true); // 아래 canLeaveComment — 코멘트 창보다 먼저 만드는 훅이 쓴다(Jay 결정 5A)
   const {
     error,
     loading,
@@ -897,12 +898,14 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
   //  옮기면 쓰던 글이 사라졌다(65회차 실측). 창 닫기·새로 고침은 6A(holdUnload)가 묻는다.
   const commentUnsentRef = useRef(false);
   const onCommentUnsent = useCallback((unsent: boolean) => { commentUnsentRef.current = unsent; }, []);
-  const canLeaveComment = () => !commentUnsentRef.current || window.confirm(
+  const ask = useScopedConfirm(place, project, commentPath, dir, folderTabs.active);
+  const canLeaveComment = async () => !commentUnsentRef.current || ask(
     t("보내지 않은 코멘트가 있습니다 — '{name}' 에 쓰던 글이 사라집니다. 버리고 옮길까요?").replace("{name}", commentPath?.split("/").pop() || ""),
+    { confirmLabel: "버리고 이동" },
   );
   canLeaveCommentRef.current = canLeaveComment; // 프로젝트 목록 조회(위 useAssetProjectData)가 저절로 옮기기 전에도 같은 물음
   const { openComments, refreshComments, sendComment, editComment, delComment } = useAssetCommentActions({
-    project,
+    project, workspaceId,
     commentPath,
     setCommentPath,
     setComments,
@@ -940,8 +943,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
     onGridMouseDown(e as unknown as React.MouseEvent);
   }, !showFolders && !graphMode);
 
-  const enterFolder = useCallback((path: string) => {
-    if (!canLeaveCommentRef.current()) return false;
+  const enterFolder = useCallback(async (path: string) => {
+    if (!await canLeaveCommentRef.current()) return false;
     setCommentPath(null); setTagEditPath(null); setDir(path); // 검색어는 남긴다 — 옮긴 폴더 안에서 같은 값을 찾는다(Jay 12-04)
     return true;
   }, []);
@@ -951,12 +954,12 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
   const quickmarkScope = `graph:${JSON.stringify([myId, workspaceId ?? "", project])}`;
   const [graphQuickmark, setGraphQuickmark] = useState<{ seq: number; from: string; place: string; folders: boolean; n: number; center: QuickmarkCenter; sub?: string } | null>(null);
   const graphQuickmarkSeq = useRef(0);
-  const onGraphQuickmarkFolder = (n: number, mark: Quickmark): "moved" | "missing" | "refused" => {
+  const onGraphQuickmarkFolder = async (n: number, mark: Quickmark): Promise<"moved" | "missing" | "refused"> => {
     if (!folderExists(displayTree, mark.at)) return "missing";
     const request = { seq: ++graphQuickmarkSeq.current, from: place, place: JSON.stringify([myId, workspaceId ?? "", project, mark.at]),
       folders: showFolders, n, center: mark, sub: mark.at.split("/").pop() || project };
+    if (!await enterFolder(mark.at)) return "refused";
     setGraphQuickmark(request);
-    if (!enterFolder(mark.at)) { setGraphQuickmark(null); return "refused"; }
     return "moved";
   };
   // 들어간 자리에서 그래프를 켜고 모음/전체는 떠날 때 값으로 — 그 자리에 적힌 보기가 앞서면 격자로 열리거나 카드 종류가 바뀐다(Codex 3차).
@@ -975,14 +978,14 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
   }, [place, graphQuickmark]);
 
   useEffect(() => {
-    const onBackspace = (e: KeyboardEvent) => {
+    const onBackspace = async (e: KeyboardEvent) => {
       if (e.key !== "Backspace" || e.defaultPrevented || isKeyHandled(e)
         || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat || e.isComposing
         || isTypingTarget(e.target) || backgroundKeysBlocked() || !dir || folderPeek) return;
       e.preventDefault();
       const parts = dir.replace(/\\/g, "/").split("/").filter(Boolean);
       const up = parts.slice(0, -1).join("/");
-      if (enterFolder(up)) setBackTo({ key: `${project}|${up}`, path: parts.join("/") });
+      if (await enterFolder(up)) setBackTo({ key: `${project}|${up}`, path: parts.join("/") });
     };
     // 폴더 카드가 사라져 초점이 BODY에 남거나 빈 폴더여도 같은 이동 키를 받는다.
     window.addEventListener("keydown", onBackspace);
@@ -1006,8 +1009,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
     if (top && top.to !== folderGridKey) inOutStack.current = [];
   }, [folderGridKey]);
   const [filePick, setFilePick] = useState<{ key: string; from: string; path: string } | null>(null);
-  const moveTo = (path: string, pick: string | null) => {
-    if (!enterFolder(path)) return false;
+  const moveTo = async (path: string, pick: string | null) => {
+    if (!await enterFolder(path)) return false;
     const key = `${project}|${path}`;
     if (pick) {
       setBackTo({ key, path: pick });
@@ -1015,14 +1018,14 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
     }
     return true;
   };
-  const enterFolderIn = (path: string) => {
+  const enterFolderIn = async (path: string) => {
     const back = dir;
-    if (!moveTo(path, null)) return;
+    if (!await moveTo(path, null)) return;
     inOutStack.current.push({ to: `${project}|${path}`, back, pick: path });
     inOutPend.current = { from: folderGridKey, to: `${project}|${path}` };
   };
   const inOutKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
-  inOutKeyRef.current = (e) => {
+  inOutKeyRef.current = async (e) => {
     const way = folderPeek || graphMode || isResolveLibraryRoot ? null : inOutKey(e);
     if (!way) return;
     const here = folderGridKey;
@@ -1036,7 +1039,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
       if (parent === cur) return; // 맨 안쪽(추천 2)
       e.preventDefault();
       markKeyHandled(e);
-      if (!moveTo(parent, file.path)) return;
+      if (!await moveTo(parent, file.path)) return;
       inOutStack.current.push({ to: `${project}|${parent}`, back: dir, pick: file.path });
       inOutPend.current = { from: here, to: `${project}|${parent}` };
       return;
@@ -1045,7 +1048,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
     if (top && top.to === here) {
       e.preventDefault();
       markKeyHandled(e);
-      if (!moveTo(top.back, top.pick)) return;
+      if (!await moveTo(top.back, top.pick)) return;
       inOutStack.current.pop();
       inOutPend.current = { from: here, to: `${project}|${top.back}` };
       return;
@@ -1281,9 +1284,10 @@ export function AssetsView({ onInfo, onPreview, writeContext = null, onResolveAs
           <select
             className={"assets-project " + folderKind}
             value={project}
-            onChange={(e) => {
-              if (!canLeaveComment()) return; // 머무르면 선택 상자는 지금 프로젝트로 돌아간다(제어되는 값)
-              setProject(e.target.value);
+            onChange={async (e) => {
+              const next = e.target.value;
+              if (!await canLeaveComment()) return; // 머무르면 선택 상자는 지금 프로젝트로 돌아간다(제어되는 값)
+              setProject(next);
               wantDefaultDir.current = true; // 사용자가 프로젝트를 바꾸면 그 프로젝트의 assets 폴더로(없으면 맨 위)
               setDir("");
             }}

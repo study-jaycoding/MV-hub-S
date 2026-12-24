@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as dialogs from "../src/lib/askConfirm";
 import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -40,7 +41,8 @@ let host: HTMLDivElement, root: Root, credit: CreditPlanSettings, signal: number
 const ask = vi.fn(() => true);
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("confirm", ask.mockReset().mockReturnValue(true));
+  ask.mockReset().mockReturnValue(true);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => ask(message));
   signal = 0;
   credit = settings();
   request.mockReset().mockImplementation(async () => table(credit));

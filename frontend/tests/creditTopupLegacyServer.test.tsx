@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // 용도를 모르는(또는 미완성 버전 1) 서버가 준 추가 크레딧의 use 는 manageApi 에서 버린다 — 화면 어디에도 새지 않는다.
 // manageApi 를 가짜로 바꾸지 않고 그 아래 jsonFetch 만 바꾼다.
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -32,7 +33,7 @@ const click = async (element: HTMLElement) => { await act(async () => { element.
 
 it.each([[undefined, false], [1, false], [2, true]])("버전 %s 서버의 배분 정보가 수정·삭제할 때 보이는가: %s", async (version, shown) => {
   const confirm = vi.fn(() => false);
-  vi.stubGlobal("confirm", confirm);
+  vi.spyOn(dialogs, "askConfirm").mockImplementation(async message => confirm(message));
   jsonFetch.mockResolvedValue(table(version));
   await act(async () => { root.render(<MemberTable workspaceId="ws1" />); });
   await settle();

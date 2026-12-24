@@ -1,3 +1,5 @@
+import { useScopedConfirm } from "../../lib/useScopedConfirm";
+import { askNotice } from "../../lib/askConfirm";
 import { useLayoutEffect, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { api } from "../../api";
@@ -7,16 +9,18 @@ import type { AssetComment } from "../../types";
 
 interface Params {
   project: string;
+  workspaceId?: string;
   commentPath: string | null;
   setCommentPath: Dispatch<SetStateAction<string | null>>;
   setComments: Dispatch<SetStateAction<AssetComment[]>>;
   reconcile: () => Promise<void>;
   // 다른 파일의 코멘트로 옮겨도 되나 — 창은 파일마다 다시 그려져 쓰던 글이 사라진다(Jay 결정 5A). 거짓이면 옮기지 않는다.
-  canLeaveComment?: () => boolean;
+  canLeaveComment?: () => Promise<boolean>;
 }
 
 export function useAssetCommentActions({
   project,
+  workspaceId,
   commentPath,
   setCommentPath,
   setComments,
@@ -41,8 +45,8 @@ export function useAssetCommentActions({
     setCommentPath(null);
     setComments([]);
   }, [project, setCommentPath, setComments]);
-  const openComments = (path: string) => {
-    if (commentPath && path !== commentPath && canLeaveComment && !canLeaveComment()) return;
+  const openComments = async (path: string) => {
+    if (commentPath && path !== commentPath && canLeaveComment && !await canLeaveComment()) return;
     const target = targetOf(path);
     setCommentPath(path);
     setComments([]);
@@ -99,19 +103,20 @@ export function useAssetCommentActions({
         return true;
       },
       (error) => {
-        alert(String(error));
+        void askNotice(String(error));
         return false;
       },
     );
   };
 
-  const delComment = (id: string) => {
-    if (!window.confirm("이 코멘트를 삭제할까요?")) return;
+  const ask = useScopedConfirm(project, commentPath, workspaceId);
+  const delComment = async (id: string) => {
+    if (!await ask("이 코멘트를 삭제할까요?", { confirmLabel: "삭제", danger: true })) return;
     api
       .deleteAssetComment(id)
       .then(refreshComments)
       .then(reconcile)
-      .catch((error) => alert(String(error)));
+      .catch((error) => void askNotice(String(error)));
   };
 
   return { openComments, refreshComments, sendComment, editComment, delComment };

@@ -2,6 +2,7 @@
 // Jay 2026-10-22 B안 — 탭 × 의 확인은 브라우저 기본 확인창 대신 앱 확인창('MV Hub 종료'와 같은 모양).
 // Jay 2026-12-02 — × = 캔버스 닫기(초록, 지우지 않고 탭 줄에서만 뺀다), Ctrl 을 누른 채 × = 삭제(빨강):
 //  🗑 캔버스 삭제 · 이름 · 카드·연결이 사라진다는 안내 · [삭제](초점 — Enter = 삭제) [취소] · Esc = 취소.
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -62,7 +63,7 @@ const tabIds = () => [...host.querySelectorAll<HTMLElement>(".scene-tab-wrap[dat
 const closedStored = () => JSON.parse(localStorage.getItem("mvhub.closedTabs") ?? "[]") as string[];
 
 it("Ctrl+× 는 브라우저 확인창 없이 앱 확인창 — 삭제 단추에 초점(Enter = 삭제), 누르면 그 캔버스만 한 번 지운다", () => {
-  const confirm = vi.spyOn(window, "confirm");
+  const confirm = vi.spyOn(dialogs, "askConfirm");
   const onDelete = mount([scene("a", "오프닝"), scene("b", "씬 7")]);
   pressX(1);
   expect(confirm).not.toHaveBeenCalled();

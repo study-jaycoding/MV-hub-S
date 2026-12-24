@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -54,7 +55,7 @@ async function drop(name: string) {
   });
 }
 beforeEach(async () => {
-  vi.useFakeTimers(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("alert", vi.fn());
+  vi.useFakeTimers(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.spyOn(dialogs, "askNotice").mockClear().mockResolvedValue(undefined);
   mocks.upload.mockReset(); mocks.status.mockReset(); mocks.flash.mockReset(); mocks.epoch = 0;
   mocks.download.mockReset(); mocks.download.mockResolvedValue(true); mocks.projects.mockReset(); mocks.tree.mockReset(); mocks.meta.mockReset(); localStorage.clear();
   mocks.rows = []; mocks.status.mockImplementation(async () => ({ destinations: mocks.rows }));
@@ -172,7 +173,7 @@ it.each(["resolve", "reject"])("계정 전환 후 늦은 업로드 %s는 알림�
     if (outcome === "resolve") upload.resolve(queued("one")); else upload.reject(new Error("offline"));
     await flush();
   });
-  expect(imported).not.toHaveBeenCalled(); expect(mocks.flash).not.toHaveBeenCalled(); expect(alert).not.toHaveBeenCalled();
+  expect(imported).not.toHaveBeenCalled(); expect(mocks.flash).not.toHaveBeenCalled(); expect(dialogs.askNotice).not.toHaveBeenCalled();
 });
 
 it("계정 전환 뒤 늦게 도착한 ready는 새 화면을 갱신하지 않는다", async () => {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as dialogs from "../src/lib/askConfirm";
 import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -238,7 +239,7 @@ describe("접수 여부를 모르는 기록의 사람 정리", () => {
   beforeEach(async () => { await run(fakeApi([resolution(0, { state: "not_found", outputs: [] })])); });
 
   it.each(["not_found", "unknown"] as const)("서버도 %s 이고 수락하면 기록을 지우고 실행한다", async state => {
-    serverSays([state]); const confirm = vi.spyOn(window, "confirm").mockReturnValue(true); const send = submit();
+    serverSays([state]); const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true); const send = submit();
     await screen();
     await act(async () => { await execution.runComfy("c"); });
     expect(confirm).toHaveBeenCalledOnce();
@@ -247,7 +248,7 @@ describe("접수 여부를 모르는 기록의 사람 정리", () => {
   });
 
   it("취소하면 지우지 않고 실행하지 않는다", async () => {
-    serverSays(["not_found"]); vi.spyOn(window, "confirm").mockReturnValue(false); const send = submit();
+    serverSays(["not_found"]); vi.spyOn(dialogs, "askConfirm").mockResolvedValue(false); const send = submit();
     await screen();
     await act(async () => { await execution.runComfy("c"); });
     expect(send).not.toHaveBeenCalled();
@@ -257,7 +258,7 @@ describe("접수 여부를 모르는 기록의 사람 정리", () => {
   it("복사본 하나라도 서버에 살아 있으면 묻지도 지우지도 않는다", async () => {
     updateScene(null, scene.id, { comfyRuns: [...currentScene().comfyRuns!, { ...scene.comfyRuns![0], attemptId: "a1", copyIndex: 1 }] });
     await settleSceneStoreForTest();
-    serverSays(["not_found", "running"]); const confirm = vi.spyOn(window, "confirm").mockReturnValue(true); const send = submit();
+    serverSays(["not_found", "running"]); const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true); const send = submit();
     await screen();
     await act(async () => { await execution.runComfy("c"); });
     expect(confirm).not.toHaveBeenCalled(); expect(send).not.toHaveBeenCalled();
@@ -265,7 +266,7 @@ describe("접수 여부를 모르는 기록의 사람 정리", () => {
   });
 
   it("다시 묻기가 실패하거나 다른 창에서 돌고 있으면 지우지 않는다", async () => {
-    const resolve = serverSays(["not_found"]); const confirm = vi.spyOn(window, "confirm").mockReturnValue(true); const send = submit();
+    const resolve = serverSays(["not_found"]); const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true); const send = submit();
     resolve.mockRejectedValueOnce(new Error("끊김"));
     await screen();
     await act(async () => { await execution.runComfy("c"); });
@@ -276,7 +277,7 @@ describe("접수 여부를 모르는 기록의 사람 정리", () => {
   });
 
   it("서버에 묻는 사이 실행이 시작되면 묻지도 지우지도 않는다", async () => {
-    const resolve = serverSays(["not_found"]); const confirm = vi.spyOn(window, "confirm").mockReturnValue(true); const send = submit();
+    const resolve = serverSays(["not_found"]); const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true); const send = submit();
     resolve.mockImplementationOnce(async () => {
       setStoredComfyRunning(["c"], true, ""); // 조회가 끝나기 전에 다른 창이 그 카드를 돌린다
       return { runs: [resolution(0, { state: "not_found", outputs: [] })] };
@@ -288,7 +289,7 @@ describe("접수 여부를 모르는 기록의 사람 정리", () => {
   });
 
   it("다른 창이 이 씬에서 돌리는 실행이면 지우지 않고, 다른 씬의 같은 카드 id 는 막지 않는다", async () => {
-    serverSays(["not_found"]); const confirm = vi.spyOn(window, "confirm").mockReturnValue(false); const send = submit();
+    serverSays(["not_found"]); const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(false); const send = submit();
     await screen();
     const stop = subscribeComfyRunning(() => {});
     const other = new BroadcastChannel("mvhub-window-live");
@@ -314,7 +315,7 @@ describe("접수 여부를 모르는 기록의 사람 정리", () => {
 
   it("확인 창에 답하는 사이 실행이 시작되면 지우지 않는다", async () => {
     serverSays(["not_found"]); const send = submit();
-    const confirm = vi.spyOn(window, "confirm").mockImplementation(() => { setStoredComfyRunning(["c"], true, ""); return true; });
+    const confirm = vi.spyOn(dialogs, "askConfirm").mockImplementation(async () => { setStoredComfyRunning(["c"], true, ""); return true; });
     await screen();
     try { await act(async () => { await execution.runComfy("c"); }); } finally { setStoredComfyRunning(["c"], false, ""); }
     expect(confirm).toHaveBeenCalledOnce(); expect(send).not.toHaveBeenCalled();
@@ -324,7 +325,7 @@ describe("접수 여부를 모르는 기록의 사람 정리", () => {
   it("같은 카드에 다른 PC 의 시도가 섞여 있으면 묻지도 지우지도 않는다", async () => {
     updateScene(null, scene.id, { comfyRuns: [...currentScene().comfyRuns!, { ...scene.comfyRuns![0], attemptId: "a1", copyIndex: 1, originDeviceId: "another-pc" }] });
     await settleSceneStoreForTest();
-    const resolve = serverSays(["not_found", "not_found"]); const confirm = vi.spyOn(window, "confirm").mockReturnValue(true); const send = submit();
+    const resolve = serverSays(["not_found", "not_found"]); const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true); const send = submit();
     await screen();
     await act(async () => { await execution.runComfy("c"); });
     expect(resolve).not.toHaveBeenCalled(); expect(confirm).not.toHaveBeenCalled(); expect(send).not.toHaveBeenCalled();
@@ -332,7 +333,7 @@ describe("접수 여부를 모르는 기록의 사람 정리", () => {
   });
 
   it("서버에 묻는 사이 같은 카드에 다른 PC 의 시도가 들어오면 묻지도 지우지도 않는다", async () => {
-    const resolve = serverSays(["not_found"]); const confirm = vi.spyOn(window, "confirm").mockReturnValue(true); const send = submit();
+    const resolve = serverSays(["not_found"]); const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true); const send = submit();
     resolve.mockImplementationOnce(async () => {
       updateScene(null, scene.id, { comfyRuns: [...currentScene().comfyRuns!, { ...scene.comfyRuns![0], attemptId: "a1", copyIndex: 1, originDeviceId: "another-pc" }] });
       return { runs: [resolution(0, { state: "not_found", outputs: [] })] };
@@ -346,7 +347,7 @@ describe("접수 여부를 모르는 기록의 사람 정리", () => {
   it("옛 편집 채택으로 다른 묶음이 섞여도 끝까지 지우고 실행한다 — 현재 묶음이 먼저 있어도", async () => {
     updateScene(null, scene.id, { comfyRuns: [...currentScene().comfyRuns!, { ...scene.comfyRuns![0], attemptId: "a1", runGroupId: "older" }] });
     await settleSceneStoreForTest();
-    serverSays(["not_found", "not_found"]); const confirm = vi.spyOn(window, "confirm").mockReturnValue(true); const send = submit();
+    serverSays(["not_found", "not_found"]); const confirm = vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true); const send = submit();
     await screen();
     await act(async () => { await execution.runComfy("c"); });
     expect(confirm).toHaveBeenCalledOnce();
@@ -357,7 +358,7 @@ describe("접수 여부를 모르는 기록의 사람 정리", () => {
   it("기록을 지우는 사이 남은 복사본의 접수가 확인되면 그 기록은 지우지 않는다", async () => {
     updateScene(null, scene.id, { comfyRuns: [...currentScene().comfyRuns!, { ...scene.comfyRuns![0], attemptId: "a1", copyIndex: 1 }] });
     await settleSceneStoreForTest();
-    serverSays(["not_found", "not_found"]); vi.spyOn(window, "confirm").mockReturnValue(true); const send = submit();
+    serverSays(["not_found", "not_found"]); vi.spyOn(dialogs, "askConfirm").mockResolvedValue(true); const send = submit();
     const document = port();
     await screen({ ...document, commit: (where, command) => {
       const write = document.commit(where, command);

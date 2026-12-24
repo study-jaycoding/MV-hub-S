@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // 관리자 창 탭(2026-10-02) — 탭 순서, '업데이트' 탭이 업데이트 관리를 그리는지('공유 서버' 탭은 2026-10-23 서버 관리 창으로 옮겨 없앰),
 // '프로젝트' 탭이 창을 넓히고(wide) 프로젝트 대화상자가 열린 동안 Esc 는 대화상자만 닫는지(입력 보존).
+import * as dialogs from "../src/lib/askConfirm";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -353,7 +354,7 @@ it("프로젝트 멤버 — 그사이 빠진 멤버의 역할 칩은 그 멤버�
   mocks.projectMembers.mockResolvedValue([{ uid: "u1", name: "A", roles: ["creator"] }]);
   mocks.workspaceMembers.mockResolvedValue({ members: [{ uid: "u9", name: "New", email: "new@mv.com", global_roles: ["member"] }] });
   const alert = vi.fn();
-  vi.stubGlobal("alert", alert);
+  vi.spyOn(dialogs, "askNotice").mockImplementation(async message => alert(message));
   await mount();
   await clickTab("프로젝트");
   await act(async () => { host.querySelector<HTMLButtonElement>('.admin-pactions button[title^="멤버 역할"]')!.click(); });
@@ -722,7 +723,7 @@ it("슈퍼 관리자 해제(🔑) — 해제를 확인하지 못했으면 열쇠
   });
   mocks.sharedServerStatus.mockResolvedValue(status(true));
   const alerts = vi.fn();
-  vi.stubGlobal("alert", alerts);
+  vi.spyOn(dialogs, "askNotice").mockImplementation(async message => alerts(message));
   await mount();
   const key = () => host.querySelector<HTMLButtonElement>(".admin-key")!;
   expect(key().classList.contains("on")).toBe(true);
