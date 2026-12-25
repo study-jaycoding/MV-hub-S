@@ -15,6 +15,30 @@ from unittest.mock import AsyncMock, Mock, patch
 
 
 class CliBridgeContractTests(IsolatedAsyncioTestCase):
+    async def test_cost_errors_redact_prompt_and_dialogue(self):
+        from app.services import cli_bridge
+
+        args = ("generate", "cost", "--prompt", "private text", "--dialogue", "private dialogue", "--json")
+        for timeout in (True, False):
+            proc = Mock(returncode=3)
+            proc.communicate = AsyncMock(side_effect=asyncio.TimeoutError if timeout else None,
+                                         return_value=(b"", b"cost failed: private text / private dialogue"))
+            with patch.object(cli_bridge, "cli_argv", return_value=["fake"]), \
+                 patch.object(cli_bridge.win_job, "new_process_job", return_value=None), \
+                 patch.object(cli_bridge, "_terminate_cli_process", new=AsyncMock()), \
+                 patch.object(asyncio, "create_subprocess_exec", return_value=proc) as spawn:
+                with self.assertRaises(cli_bridge.CLIError) as error:
+                    await cli_bridge._run(*args)
+            self.assertEqual(spawn.await_args.args, ("fake", *args))
+            message = str(error.exception)
+            self.assertIn("higgsfield generate cost --prompt", message)
+            self.assertIn("--dialogue", message)
+            self.assertIn("CLI 타임아웃:" if timeout else "실패(rc=3): cost failed", message)
+            if not timeout:
+                self.assertTrue(message.endswith("cost failed: *** / ***"))
+            with self.subTest(timeout=timeout):
+                self.assertNotIn("private", message)
+
     async def test_kling_cost_preserves_draft_identity_with_stale_schema(self):
         from app.services import cli_bridge
 
