@@ -84,7 +84,7 @@ def _load_agent():
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    # _submit_one ?? ?? ? ?? ?? ? ??? ?? ??? ???? ??? ????.
+    # _submit_one 을 직접 부르는 시험이 자격 파일 없음(매번 CLI 확인)에 걸리지 않게 그대로인 파일을 흉내 낸다.
     module._credentials_stamp = lambda: ("synthetic", 1, 1)
     module._ACCT_CYCLE["credentials"] = module._credentials_stamp()
     return module

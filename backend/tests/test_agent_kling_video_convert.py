@@ -24,7 +24,7 @@ def load_agent():
     spec = importlib.util.spec_from_file_location("kling_convert_agent", path)
     agent = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(agent)
-    # _submit_one ?? ?? ? ?? ?? ? ??? ?? ??? ???? ??? ????.
+    # _submit_one 을 직접 부르는 시험이 자격 파일 없음(매번 CLI 확인)에 걸리지 않게 그대로인 파일을 흉내 낸다.
     agent._credentials_stamp = lambda: ("synthetic", 1, 1)
     agent._ACCT_CYCLE["credentials"] = agent._credentials_stamp()
     return agent
