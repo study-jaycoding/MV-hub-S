@@ -2948,6 +2948,12 @@ class OriginalSelectionRequired(HTTPException):
         super().__init__(409, "원본 하나를 선택해 주세요")
 
 
+def _is_owned_drag_generation(row, owners):
+    own = bool(row and row.get("creator_uid") in owners)
+    # Unattributed, private legacy rows belong only to this account's local DB.
+    return own or bool(row and not row.get("creator_uid") and not row.get("shared"))
+
+
 @windows_drag.traced_async("generation_files")
 async def _generation_drag_files(body, request, check_context, *, strict=False, marker_items=None, location_record=None, web_download=False, single_original=False):
     from .. import active_account, config
@@ -2982,11 +2988,7 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
     ids = list(dict.fromkeys([*body.generation_ids, *picks]))
     await thread(check_context)
     local = await thread(repo.get_generations_batch, ids) if ids else {}
-    def is_own(generation):
-        own = bool(generation and generation.get("creator_uid") in owners)
-        # Unattributed, private legacy rows belong only to this account's local DB.
-        return own or bool(generation and not generation.get("creator_uid") and not generation.get("shared"))
-    pending = [gid for gid in ids if is_own(local.get(gid)) and kt_result.pending(local[gid])]
+    pending = [gid for gid in ids if _is_owned_drag_generation(local.get(gid), owners) and kt_result.pending(local[gid])]
     failed = {}
     if pending and not body.cache_only:
         await thread(kt_result.ensure_saved, request, pending, failed if len(ids) > 1 and not strict else None)
@@ -2998,7 +3000,7 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
                 if old in picks[gid]:
                     picks[gid].add(saved[gid]["assets"][0]["file_path"])
         local.update(saved)
-    remote_ids = [key for key in ids if not is_own(local.get(key))]
+    remote_ids = [key for key in ids if not _is_owned_drag_generation(local.get(key), owners)]
     remote = {}
     proxying = await thread(_proxy.proxying) if remote_ids else False
     if remote_ids and proxying:
@@ -3123,7 +3125,7 @@ async def _generation_drag_files(body, request, check_context, *, strict=False, 
     try:
         for generation_id in ids:
             generation = local.get(generation_id)
-            own = is_own(generation)
+            own = _is_owned_drag_generation(generation, owners)
             if not own:
                 if strict and generation and not proxying:
                     raise HTTPException(403, "원본을 읽을 권한이 없습니다")
@@ -3250,9 +3252,7 @@ def _generation_start_files(body, request, check_cancelled):
             picks.setdefault(pick.generation_id, set()).add(pick.file_path)
         ids = list(dict.fromkeys([*body.generation_ids, *picks]))
         local = repo.get_drag_generations_batch(ids) if ids else {}
-        def is_own(row):
-            return bool(row and (row.get("creator_uid") in owners or not row.get("creator_uid") and not row.get("shared")))
-        remote_ids = [key for key in ids if not is_own(local.get(key))]
+        remote_ids = [key for key in ids if not _is_owned_drag_generation(local.get(key), owners)]
         remote = {}
         if remote_ids and _proxy.proxying():
             try:
@@ -3277,7 +3277,7 @@ def _generation_start_files(body, request, check_cancelled):
     for generation_id in ids:
         check_cancelled()
         row = local.get(generation_id)
-        own = is_own(row)
+        own = _is_owned_drag_generation(row, owners)
         if not own:
             row = remote.get(generation_id)
             if not isinstance(row, dict) or row.get("id") != generation_id or not row.get("shared"):

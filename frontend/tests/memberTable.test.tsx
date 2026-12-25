@@ -2195,6 +2195,23 @@ it("저장 뒤 첫 조회가 늦어도, 나중에 떠난 조회가 끝나면 역
   expect(chip("Supervisor")!.disabled).toBe(false);
 });
 
+it("메인 합본은 못 읽은 서브와 옮긴 프로젝트, 서브마다 작성자가 다른 새 계정을 구분한다", () => {
+  const main = row("a@x", { projects: { hidden: ["creator"], outside: ["creator"] } });
+  const old = row("b@x", { uid: "old", projects: { p1: ["creator"] } });
+  const current = row("b@x", { uid: "new", is_available: false, projects: { p1: ["manager"] } });
+  const a = { id: "A", table: subTable("A", "A", 1, [old]), error: "" };
+  const b = { id: "B", table: subTable("B", "B", 1, [current]), error: "" };
+  const projects = [{ id: "p1", workspace_id: "B" }, { id: "hidden", workspace_id: "C" }, { id: "outside", workspace_id: "main" }];
+  const entry = { group: undefined, quota: null, boost: 0, remaining: null, unlimited: false };
+  expect(mainMembers([main], projects, [b, { id: "C", table: null, error: "offline" }, a])).toStrictEqual([
+    { row: { ...main, projects: { outside: ["creator"] } }, entries: [], places: ["C", "main"], unread: ["C"], groupCount: null, available: null },
+    { row: { ...current, uid: null, project_editable: false }, entries: [
+      { ...entry, sub: b, row: current, used: current.usage },
+      { ...entry, sub: a, row: old, used: old.usage },
+    ], places: ["B", "A"], unread: [], groupCount: null, available: false },
+  ]);
+});
+
 it("메인에 없는 계정에는, 못 읽은 서브 때문에 하나로 보이는 작성자로 다른 계정의 참여를 옮기지 않는다", () => {
   const project = (id: string, workspace_id: string) => ({ id, workspace_id });
   const table = (id: string, rows: MemberTableRow[] | null) => ({ id, table: rows && { ...subTable(id, id, 1, rows), projects: [{ ...mainTable().projects[0], ...project(`p-${id}`, id) }] }, error: rows ? "" : "offline" });

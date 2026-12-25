@@ -14,7 +14,7 @@ from typing import Sequence, Any, Optional
 
 from ..config import DEFAULT_WORKER_ID
 from ..db import get_connection
-from ._common import ALERT_COMMENT_JOINS, ALERT_COMMENT_PREDICATE, GEN_BASE_JOINS
+from ._common import ALERT_COMMENT_JOINS, ALERT_COMMENT_PREDICATE, GEN_BASE_JOINS, _workspace_filter_clause
 from .generation_rows import (  # 조회 응답 보강·행 페치 — 단방향 import
     _attach_children,
     _fetch_generation,
@@ -167,16 +167,9 @@ def list_generations(
     # ★빈 목록이면 조건을 아예 안 건다 = 전체. `scope='team'` 만 남기면 개인·미상 소속이
     #  전체 보기에서 통째로 사라진다. 그 scope 조건은 같은 id 가 남아 있는 비정상 행을
     #  걸러내므로 계속 필요하다(이 필터 자체는 권한 검사가 아니다).
-    picked = list(dict.fromkeys(
-        w.strip() for w in (workspace_ids or []) if isinstance(w, str) and w.strip()
-    ))
-    if picked:
-        marks = ",".join("?" for _ in picked)
-        where.append(f"(g.workspace_scope = 'team' AND g.workspace_id IN ({marks}))")
-        args.extend(picked)
-    if workspace_scope is not None:
-        where.append("g.workspace_scope = ?")
-        args.append(workspace_scope)
+    workspace_where, workspace_args = _workspace_filter_clause(workspace_ids, workspace_scope)
+    where.extend(workspace_where)
+    args.extend(workspace_args)
     if project_id == "none":
         where.append("g.project_id IS NULL")
     elif project_id:

@@ -199,6 +199,9 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
       // 메인 줄이 없는 계정이다 — 참여는 아래에서 서브의 줄로만 센다(옛 서브 줄의 참여를 메인 것으로 옮기지 않는다)
       return { ...entries[0].row, name, uid, projects: {}, project_editable: Boolean(uid) && entries.some((entry) => entry.row.project_editable) };
     });
+  // 못 읽은 서브의 프로젝트도 세지 않는다 — 그 서브의 작성자가 메인과 다르면 참여가 아닐 수 있다(속한 곳으로만 보인다)
+  const unknownProjectIds = new Set(projects.filter((project) => missing.includes(project.workspace_id ?? "")).map((project) => project.id));
+  const orderedSubIds = subs.map((sub) => sub.id);
   return [...rows, ...extra].map((source) => {
     const entries = people.get(source.email)?.entries ?? [];
     // 참여는 서브의 줄로 센다(작성자가 다르면 메인 줄에는 없고, 메인 표만 옛것일 수도 있다). 메인 줄은 그 서브의 줄이 없을 때만 쓴다
@@ -206,16 +209,14 @@ export function mainMembers(rows: MemberTableRow[], projects: { id: string; work
     const speaks = (entry: MainPersonEntry, id: string) => (home.get(id) || entry.sub.id) === entry.sub.id;
     const read = new Set(entries.flatMap((entry) => (entry.sub.table?.projects ?? []).filter((project) => speaks(entry, project.id)).map((project) => project.id)));
     const joined = Object.fromEntries(entries.flatMap((entry) => Object.entries(entry.row.projects).filter(([id]) => speaks(entry, id))));
-    // 못 읽은 서브의 프로젝트도 세지 않는다 — 그 서브의 작성자가 메인과 다르면 참여가 아닐 수 있다(속한 곳으로만 보인다)
-    const unknown = new Set(projects.filter((project) => missing.includes(project.workspace_id ?? "")).map((project) => project.id));
     // 메인에 없는 계정은 제 서브 줄로만 센다(대표 uid 는 못 읽은 서브에서 갈릴 수 있다)
     const told = source.uid && listed.has(source.email) ? byAuthor.get(source.uid) : undefined;
     const own = Object.fromEntries([...Object.entries(source.projects).filter(([id]) => !told?.read.has(id)), ...Object.entries(told?.joined ?? {})]
-      .filter(([id]) => !read.has(id) && !unknown.has(id)));
+      .filter(([id]) => !read.has(id) && !unknownProjectIds.has(id)));
     const row = { ...source, projects: { ...own, ...joined } };
     const belongs = new Set(entries.map((entry) => entry.sub.id));
-    for (const project of projects) if (Object.prototype.hasOwnProperty.call(unknown.has(project.id) ? source.projects : row.projects, project.id)) belongs.add(project.workspace_id ?? "");
-    const inOrder = subs.map((sub) => sub.id).filter((id) => belongs.has(id));
+    for (const project of projects) if (Object.prototype.hasOwnProperty.call(unknownProjectIds.has(project.id) ? source.projects : row.projects, project.id)) belongs.add(project.workspace_id ?? "");
+    const inOrder = orderedSubIds.filter((id) => belongs.has(id));
     const unread = missing.filter((id) => belongs.has(id));
     const count = entries.filter((entry) => entry.group).length;
     const checks = entries.map((entry) => entry.row.is_available);

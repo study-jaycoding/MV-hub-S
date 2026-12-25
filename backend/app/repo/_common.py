@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from typing import Optional
+from typing import Optional, Sequence
 from urllib.parse import unquote
 
 from ..config import DEFAULT_WORKER_ID, DEFAULT_WORKER_NAME, SHARED_DIR
@@ -24,6 +24,22 @@ VERIFYING_NOTE = "확인중 — 실제 상태 재확인 대기"
 
 def new_id() -> str:
     return str(uuid.uuid4())
+
+
+def _workspace_filter_clause(
+    workspace_ids: Optional[Sequence[str]], workspace_scope: Optional[str],
+) -> tuple[list[str], list[str]]:
+    where = []
+    args = list(dict.fromkeys(
+        w.strip() for w in (workspace_ids or []) if isinstance(w, str) and w.strip()
+    ))
+    if args:
+        marks = ",".join("?" for _ in args)
+        where.append(f"(g.workspace_scope = 'team' AND g.workspace_id IN ({marks}))")
+    if workspace_scope is not None:
+        where.append("g.workspace_scope = ?")
+        args.append(workspace_scope)
+    return where, args
 
 
 def clean_folder_path(path: Optional[str]) -> Optional[str]:
