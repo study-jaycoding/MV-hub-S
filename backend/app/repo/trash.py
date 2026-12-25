@@ -353,6 +353,16 @@ def move_to_trash(gen_id: str) -> bool:
     return _move_to_trash_guarded(gen_id, excluded_statuses=None, account_uid=None)
 
 
+class GenerationSharedError(Exception):
+    """단건 삭제 직전에도 팀에 공유 중인 카드."""
+
+
+def move_to_trash_if_unshared(gen_id: str, creator_uid: Optional[str]) -> bool:
+    return _move_to_trash_guarded(
+        gen_id, excluded_statuses=None, account_uid=creator_uid, require_unshared=True,
+    )
+
+
 def move_to_trash_if_failed(gen_id: str, account_uid: Optional[str] = None) -> bool:
     """실패 정리 전용 이동(R6 2-0, 코덱스 승격) — BEGIN 안에서 '여전히 성공/진행중이
     아님'과 소유자를 재검증한 뒤에만 이동한다. 종전 delete_failed_orphans 는 실패 ID
@@ -421,6 +431,7 @@ def _move_to_trash_guarded(
     *,
     excluded_statuses: Optional[tuple[str, ...]],
     account_uid: Optional[str],
+    require_unshared: bool = False,
     workspace=None,
     check=None,
     expected_location=None,
@@ -432,8 +443,11 @@ def _move_to_trash_guarded(
         gen = conn.execute("SELECT * FROM generation WHERE id=?", (gen_id,)).fetchone()
         if not gen or (excluded_statuses and gen["status"] in excluded_statuses):
             return None
-        if account_uid is not None and gen["creator_uid"] != account_uid:
+        # 단건 삭제에서는 소유자 미지정(None)도 권한 검사 당시와 같아야 한다.
+        if (require_unshared or account_uid is not None) and gen["creator_uid"] != account_uid:
             return None
+        if require_unshared and conn.execute("SELECT 1 FROM share WHERE generation_id=?", (gen_id,)).fetchone():
+            raise GenerationSharedError
         if workspace is not None:
             if (expected_location != (gen["project_id"], gen["folder_path"])
                     or not expected_status or expected_status != gen["status"]):

@@ -37,6 +37,66 @@ def counts():
     return main, other
 
 
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("change", ["share", "owner", "gone"])
+def test_delete_rechecks_share_after_resolve(tmp_path, monkeypatch, split, change):
+    from fastapi import HTTPException
+    from app.routers import generation
+
+    path = tmp_path / "content_hub.db"
+    monkeypatch.setenv("CONTENT_HUB_DB", str(path))
+    db.init_db()
+    repo.ensure_default_worker()
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO generation(id,worker_id,prompt,status,created_at,job_id) "
+                     "VALUES('g1','me','kept','running','2026-10-18','job1')")
+    if split:
+        trash.activate_transfer(path, storage_evidence="fixture-only-full-commit", writer_evidence="fixture-only-trigger-matrix")
+
+    def after_resolve(request, gen):
+        assert not gen.get("shared")
+        with db.get_connection() as conn:
+            if change == "share":
+                conn.execute("INSERT INTO share(id,generation_id,shared_by,visibility) VALUES('s','g1','me','team')")
+            elif change == "owner":
+                conn.execute("UPDATE generation SET creator_uid='other' WHERE id='g1'")
+            else:
+                conn.execute("DELETE FROM generation WHERE id='g1'")
+
+    monkeypatch.setattr(generation, "require_edit_generation", after_resolve)
+    if change == "share":
+        with pytest.raises(HTTPException) as error:
+            generation.delete_generation("job1", None)
+        assert error.value.status_code == 409
+    else:
+        assert generation.delete_generation("job1", None) == {"deleted": False}
+    assert (repo.get_generation("g1") is None) == (change == "gone")
+
+
+def test_delete_pins_account_and_allows_running(enabled_db, monkeypatch):
+    from app import active_account
+    from app.routers import generation
+
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET status='running'")
+    monkeypatch.setattr(active_account, "_cache", [True, {"email": "a@example.invalid", "uid": "a"}])
+    resolve = repo.resolve_and_get
+
+    def switch(gen_id):
+        result = resolve(gen_id)
+        active_account._cache[1] = {"email": "b@example.invalid", "uid": "b"}
+        return result
+
+    def check(request, gen):
+        assert active_account.capture_account_pin() == ("a@example.invalid", "a")
+
+    monkeypatch.setattr(repo, "resolve_and_get", switch)
+    monkeypatch.setattr(generation, "require_edit_generation", check)
+    assert generation.delete_generation("job1", None) == {"deleted": True}
+    assert active_account.active_uid() == "b"
+    assert counts() == (0, 1)
+
+
 def test_actual_delete_restore_and_full(enabled_db):
     with db.get_connection() as conn:
         assert conn.execute("PRAGMA synchronous").fetchone()[0] == 2

@@ -104,12 +104,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n[미리보기] 유령 {len(targets)}건 — 실제 삭제하려면 --apply 를 붙여 다시 실행하세요.")
             return 0
 
+        candidate_ids = {e["id"] for e in targets}
+        deleted = []
         with conn:  # 한 트랜잭션 — 중간 실패 시 전체 롤백
-            for e in targets:
+            conn.execute("BEGIN IMMEDIATE")
+            for e in find_ghosts(conn):
+                if e["id"] not in candidate_ids or not e["is_ghost"]:
+                    continue
                 conn.execute("DELETE FROM workspace_member WHERE workspace_id=?", (e["id"],))
-                conn.execute("DELETE FROM workspace_registry WHERE id=?", (e["id"],))
-                print(f"[삭제] {e['name']} ({e['id']})")
-        print(f"\n완료 — 유령 {len(targets)}건 삭제. 앱에서 프로젝트 설정을 다시 열면 반영됩니다.")
+                if conn.execute("DELETE FROM workspace_registry WHERE id=?", (e["id"],)).rowcount:
+                    deleted.append(e)
+        for e in deleted:
+            print(f"[삭제] {e['name']} ({e['id']})")
+        print(f"\n완료 — 유령 {len(deleted)}건 삭제. 앱에서 프로젝트 설정을 다시 열면 반영됩니다.")
         return 0
     finally:
         conn.close()

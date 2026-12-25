@@ -57,6 +57,24 @@ class GenerationReadRouteTests(unittest.TestCase):
         db.flush_pool()
         self.tmp.cleanup()
 
+    def test_delete_keeps_missing_and_shared_responses(self):
+        from fastapi import HTTPException
+        from app import db
+        from app.routers import generation
+
+        self.assertEqual(self.client.delete("/api/generations/missing").json(), {"deleted": False})
+        with patch.object(generation._proxy, "proxying", return_value=True):
+            with self.assertRaises(HTTPException) as denied:
+                generation.delete_generation("missing", None)
+            self.assertEqual(denied.exception.status_code, 403)
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO share(id,generation_id,shared_by,visibility) VALUES('s','loc1','me','team')")
+        with patch.object(generation, "require_edit_generation", side_effect=HTTPException(403)):
+            self.assertEqual(self.client.delete("/api/generations/srv1").status_code, 403)
+        response = self.client.delete("/api/generations/srv1")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("공유 해제(S)", response.json()["detail"])
+
     def test_history_tree_by_local_id(self):
         r = self.client.get("/api/generations/loc1/history-tree")
         self.assertEqual(r.status_code, 200)
