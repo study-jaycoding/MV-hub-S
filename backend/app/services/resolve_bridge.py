@@ -918,7 +918,7 @@ def stamp_and_verify(clip: Any, generation_id: str, project_id: str, *, guard: A
 
 
 def _stamp_mvhub_metadata(clip: Any, generation_id: str, project_id: str, job_id=None) -> bool:
-    # 기존 반입은 새 표시가 생겼을 때만 보조 저장한다.
+    # 기존 클립의 보조 표시가 실제로 바뀌었는지 반환한다.
     return stamp_and_verify(clip, generation_id, project_id, job_id=job_id) == "written"
 
 
@@ -2331,23 +2331,30 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
             )
 
         actual_project_change = bool(result["imported"] or reordered)
-        if actual_project_change or metadata_changed:
+        if actual_project_change or metadata_changed or result["skipped"]:
             guard()  # SaveProject 는 지금 열린 프로젝트를 저장한다 — 시작한 그 프로젝트일 때만
             _journal("saving_project")
-        if actual_project_change or metadata_changed:
-            save_ok = project_manager.SaveProject()
-            if not save_ok and actual_project_change:
-                result["status"] = "partial" if success_count else "failed"
-                save_error = "Resolve 프로젝트 저장을 확인하지 못했습니다"
-                result["error"] = (
-                    f"{result['error']}; {save_error}" if result["error"] else save_error
+            try:
+                save_ok = project_manager.SaveProject()
+            except Exception:  # noqa: BLE001 - 저장 예외도 반입 결과를 보존한다.
+                save_ok = False
+            if not save_ok:
+                result["save_unconfirmed"] = True
+                previous = manifest.get("resolve_import") or {}
+                # 메뉴 스크립트는 저장 실패를 전용 코드로 기록한다.
+                previous_unconfirmed = isinstance(previous, dict) and (
+                    previous.get("save_unconfirmed") is True or previous.get("error_code") == "save_failed"
                 )
-                result["error_code"] = result["error_code"] or "api_unavailable"
-            elif not save_ok:
-                # 과거 클립의 보조 ID 백필 실패가 원본 반입 성공을 실패로 바꾸면 안 된다.
-                result.setdefault("warnings", []).append(
-                    "Resolve 프로젝트 저장 확인 실패(선택 연결 메타데이터)"
-                )
+                if actual_project_change or previous_unconfirmed:
+                    result["status"] = "partial" if success_count else "failed"
+                    save_error = "Resolve 프로젝트 저장을 확인하지 못했습니다"
+                    result["error"] = (
+                        f"{result['error']}; {save_error}" if result["error"] else save_error
+                    )
+                    result["error_code"] = result["error_code"] or "api_unavailable"
+                else:
+                    # 기존 클립만 쓴 경우에는 타임라인 제작을 막지 않는다.
+                    result["warnings"].append("Resolve 프로젝트 저장 확인 실패")
     except _Unknown as exc:
         return {**_unavailable_import(str(exc), "api_unavailable"), "folder_order_backup": result["folder_order_backup"]}
     except _ProjectChanged:

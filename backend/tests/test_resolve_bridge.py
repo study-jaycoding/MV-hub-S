@@ -2433,7 +2433,7 @@ class ResolveBridgeTests(unittest.TestCase):
             with mock.patch.object(self.pool, "AddSubFolder") as add, mock.patch.object(self.pool, "ImportMedia") as send:
                 again = import_manifest_to_current_project(manifest, resolve=self.resolve)
             self.assertEqual((again["project_bin_id"], again["skipped"]), (first["project_bin_id"], 2))
-            self.assertEqual(saved, self.manager.saved)
+            self.assertEqual(saved + 1, self.manager.saved)
             stamp.assert_not_called()
             add.assert_not_called()
             send.assert_not_called()
@@ -2572,16 +2572,73 @@ class ResolveBridgeTests(unittest.TestCase):
         import_manifest_to_current_project(manifest, resolve=self.resolve)
         self.assertEqual(resolve_bridge.parse_mvhub_clip_metadata(clip.GetThirdPartyMetadata(
             resolve_bridge.MVHUB_METADATA_KEY))["job_id"], "new")
-        self.assertEqual(self.manager.saved, 2)
+        self.assertEqual(self.manager.saved, 3)
 
-    def test_repeated_import_skips_existing_file_without_resave(self):
+    def test_repeated_import_skips_existing_file_and_saves_again(self):
         manifest = self._manifest()
         first = import_manifest_to_current_project(manifest, resolve=self.resolve)
         second = import_manifest_to_current_project(manifest, resolve=self.resolve)
 
         self.assertEqual(first["imported"], 2)
         self.assertEqual((second["imported"], second["skipped"]), (0, 2))
-        self.assertEqual(self.manager.saved, 1)
+        self.assertEqual(self.manager.saved, 2)
+
+    def test_skipped_retry_checks_current_project_before_saving(self):
+        manifest = self._manifest()
+        import_manifest_to_current_project(manifest, resolve=self.resolve)
+        project = self._child(self._child(self.pool.root, "MV Hub"), "프로젝트_테스트")
+        clip = self._child(self._child(project, "ep001"), "c0020").clips[0]
+        other = self._switch_after(clip, "GetThirdPartyMetadata")
+        retry = import_manifest_to_current_project(manifest, resolve=self.resolve)
+        self._assert_stopped_without_touching(retry, other, saved=1)
+
+    def test_unconfirmed_save_stays_partial_on_skipped_retry_until_saved(self):
+        manifest = self._manifest()
+        with mock.patch.object(self.manager, "SaveProject", side_effect=[False, RuntimeError("save"), True]) as save:
+            first = import_manifest_to_current_project(manifest, resolve=self.resolve)
+            self.assertEqual((first["status"], first["error_code"]), ("partial", "api_unavailable"))
+            self.assertIs(first.get("save_unconfirmed"), True)
+            manifest["resolve_import"] = dict(first, error="changed text")
+            retry = import_manifest_to_current_project(manifest, resolve=self.resolve)
+            self.assertEqual((retry["status"], retry["skipped"], retry["error_code"]), ("partial", 2, "api_unavailable"))
+            self.assertIs(retry.get("save_unconfirmed"), True)
+            manifest["resolve_import"] = retry
+            final = import_manifest_to_current_project(manifest, resolve=self.resolve)
+            self.assertEqual((final["status"], final["skipped"]), ("complete", 2))
+            self.assertFalse(final.get("save_unconfirmed"))
+            self.assertEqual(save.call_count, 3)
+
+    def test_skipped_retry_distinguishes_menu_save_failure_from_other_api_errors(self):
+        manifest = self._manifest()
+        import_manifest_to_current_project(manifest, resolve=self.resolve)
+        self.manager.save_result = False
+        manifest["resolve_import"] = {"status": "failed", "error_code": "save_failed"}
+        retry = import_manifest_to_current_project(manifest, resolve=self.resolve)
+        self.assertEqual(retry["status"], "partial")
+        manifest["resolve_import"] = {"status": "partial", "error_code": "api_unavailable", "error": retry["error"]}
+        result = import_manifest_to_current_project(manifest, resolve=self.resolve)
+        self.assertEqual((result["status"], result["warnings"]), ("complete", ["Resolve 프로젝트 저장 확인 실패"]))
+
+    def test_save_warning_on_existing_assets_and_timeline_does_not_block(self):
+        from app.services import resolve_timeline_worker
+
+        assets, manifest = self._asset_manifest(), self._manifest()
+        for source in (assets, manifest):
+            self.assertEqual(import_manifest_to_current_project(source, resolve=self.resolve)["status"], "complete")
+        with (
+            mock.patch.object(self.manager, "SaveProject", side_effect=[False, RuntimeError("save")]) as save,
+            mock.patch.object(resolve_bridge, "_connect_resolve", return_value=self.resolve),
+            mock.patch.object(resolve_timeline_worker, "transfer_lease"),
+            mock.patch.object(resolve_timeline_worker, "build_timeline", return_value={"status": "complete"}) as build,
+        ):
+            asset_result = import_manifest_to_current_project(assets, resolve=self.resolve)
+            timeline = resolve_timeline_worker.run({"manifest": manifest, "timeline": {}})
+        for result in (asset_result, timeline["import"]):
+            self.assertEqual((result["status"], result["imported"]), ("complete", 0))
+            self.assertEqual(result["warnings"], ["Resolve 프로젝트 저장 확인 실패"])
+        self.assertEqual(save.call_count, 2)
+        build.assert_called_once()
+        self.assertEqual(timeline["timeline"]["status"], "complete")
 
     def test_repeated_import_backfills_missing_metadata_and_saves_once(self):
         manifest = self._manifest()
