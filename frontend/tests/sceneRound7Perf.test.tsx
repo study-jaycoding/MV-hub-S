@@ -27,8 +27,8 @@ import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 // 커밋마다 '이번에 다시 그려진 컴포넌트'를 이름별로 센다 — React 가 개발 도구에 커밋을 알리는 자리에 건다(격리 실측이 쓰는 방법과 같다).
 //  react-dom 을 읽기 전에 있어야 해서 hoisted 로 둔다.
 const rc = vi.hoisted(() => {
-  type Fiber = { tag: number; flags: number; type: unknown; child: Fiber | null; sibling: Fiber | null };
-  const state = { rendered: {} as Record<string, number>, commits: [] as Record<string, number>[], seen: new WeakSet<object>() };
+  type Fiber = { tag: number; flags: number; type: unknown; child: Fiber | null; sibling: Fiber | null; memoizedProps: Record<string, unknown> };
+  const state = { rendered: {} as Record<string, number>, commits: [] as Record<string, number>[], seen: new WeakSet<object>(), nodes: [] as Fiber["memoizedProps"][] };
   // 이름 끝의 숫자는 뗀다 — `const X = memo(function X() {})` 의 안쪽 함수는 변환기가 X2 로 바꿔 놓는다
   const nameOf = (type: unknown): string => {
     const t = type as { name?: string; displayName?: string; render?: { name?: string } } | null;
@@ -38,12 +38,14 @@ const rc = vi.hoisted(() => {
     supportsFiber: true, renderers: new Map(), inject: () => 1, onCommitFiberUnmount() {}, onPostCommitFiberRoot() {},
     onCommitFiberRoot(_id: number, root: { current: Fiber }) {
       const now = new WeakSet<object>();
+      state.nodes = [];
       const mine: Record<string, number> = {}; // 이 커밋 하나의 몫
       state.commits.push(mine);
       const stack: Fiber[] = [root.current];
       while (stack.length) {
         const fiber = stack.pop()!;
         now.add(fiber);
+        if (nameOf(fiber.type) === "HistoryBoardNode") state.nodes.push(fiber.memoizedProps);
         // 지난 커밋의 나무에 없던 fiber = 이번 커밋이 손댄 자리. 그중 함수가 실제로 돈 것(PerformedWork = 1)만 센다.
         //  tag: 0 함수 컴포넌트 · 11 forwardRef · 15 memo(비교 함수 없는 것). 비교 함수 있는 memo(14)는 안쪽 함수 fiber(0)가 센다.
         if (!state.seen.has(fiber) && (fiber.flags & 1) && (fiber.tag === 0 || fiber.tag === 11 || fiber.tag === 15)) {
@@ -721,14 +723,26 @@ it("태그 편집 — # 로 고른 생성 카드에 편집기가 뜨고, 적용�
   expect(inCard("g1", ".scene-tagpop")).toBeNull();
 });
 
-it("툴바 필터 — 조건에 안 맞는 결과 노드가 흐려지고, 풀면 돌아온다", async () => {
-  await mountBoard();
-  const node = () => inCard("g1", ".linb-node")!;
-  expect(node().classList.contains("dimmed")).toBe(false);
-  await act(async () => { setBoardProps({ typeFilter: "video" }); });
-  expect(node().classList.contains("dimmed")).toBe(true);
-  await act(async () => { setBoardProps({ typeFilter: "all" }); });
-  expect(node().classList.contains("dimmed")).toBe(false);
+it("같은 결과의 생성·Comfy 카드에 종류·태그·공유·Resolve 필터가 함께 적용되고 참조가 유지된다", async () => {
+  const resolveKeys = new Set(['["p","gen1"]']);
+  await mountBoard({}, { gen1: gen("gen1", { project_id: "p", tags: ["T"] }) }, { ...copies, cards: [
+    copies.cards[0], { ...copies.cards[1], kind: "comfy", comfyCfg: { content: "{}", status: "done" } },
+  ] });
+  const check = async (patch: Partial<BoardProps>, selector: string) => {
+    await renderedDuring(() => setBoardProps(patch));
+    expect(host.querySelectorAll(selector)).toHaveLength(2);
+  };
+  await check({}, ".linb-node:not(.dimmed)");
+  await check({ typeFilter: "video" }, ".linb-node.dimmed");
+  await check({ typeFilter: "all", tagFilter: new Set(["T"]) }, ".spot-hit .linb-node:not(.dimmed)");
+  await check({ sharedOnly: true }, ".scene-card.spot-rest");
+  await check({ reviewFilter: "resolve", resolveKeys }, ".scene-card.spot-hit");
+  const before = rc.nodes;
+  expect(await renderedDuring(rerenderBoard)).not.toHaveProperty("GenerationCard");
+  expect(rc.nodes).toHaveLength(2);
+  for (const node of rc.nodes) expect(node.resolveKeys).toBe(resolveKeys);
+  // 기존 Comfy 재실행 함수만 매번 새로 온다.
+  expect(rc.nodes.flatMap((node, i) => Object.keys(node).filter(k => !Object.is(node[k], before[i][k])))).toEqual(["onRegenerate"]);
 });
 
 it("필터 스포트라이트(Jay 12-03 시안 A) — 레드를 켜면 맞는 생성 카드만 떠오르고 나머지 카드·그룹 틀·선은 흐려지며 칩에 개수, 결과 노드는 겹쳐 흐리지 않고, 끄면 원래대로", async () => {
