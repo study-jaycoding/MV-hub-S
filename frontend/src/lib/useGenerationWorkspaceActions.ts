@@ -40,7 +40,7 @@ export function useGenerationWorkspaceActions({
   setSelected,
   teamTab,
 }: UseGenerationWorkspaceActionsArgs) {
-  const runningRef = useRef(false);
+  const runningRef = useRef<symbol | null>(null);
   const visibleFilterRef = useRef({ workspace_ids: activeWorkspaceIds, workspace_scope: activeWorkspaceScope });
   visibleFilterRef.current = { workspace_ids: activeWorkspaceIds, workspace_scope: activeWorkspaceScope };
 
@@ -70,7 +70,8 @@ export function useGenerationWorkspaceActions({
       return false;
     }
 
-    runningRef.current = true;
+    const run = Symbol();
+    runningRef.current = run;
     try {
       const result = await api.setGenerationWorkspace(ids, operation, workspace, !!teamTab);
       // 응답 매핑은 요청 앵커 기준 — 카드 객체의 id 는 절대 바꾸지 않고 워크스페이스 필드만
@@ -140,7 +141,7 @@ export function useGenerationWorkspaceActions({
       // 재클릭 가드는 명령 확정(위 flash) 시점에 푼다 — 프록시 모드에선 아래 전체 reload 가
       // 수 초라, 그동안 클릭이 전부 무시되면 '여러 번 눌러야 되는' 것처럼 보인다(팀원 실측).
       // reload 중 재클릭이 와도 서버는 unchanged 로 응답하므로 안전하다.
-      runningRef.current = false;
+      if (runningRef.current === run) runningRef.current = null;
       if (result.changed.length) postLibraryChanged();
       try {
         await reload(false, false);
@@ -154,7 +155,7 @@ export function useGenerationWorkspaceActions({
       flash(readableError(error));
       return false;
     } finally {
-      runningRef.current = false;
+      if (runningRef.current === run) runningRef.current = null;
     }
   };
 

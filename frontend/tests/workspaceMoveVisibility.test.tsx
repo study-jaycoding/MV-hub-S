@@ -136,6 +136,36 @@ describe("카드를 옮긴 뒤 목록에서 빼는 판정", () => {
   });
 });
 
+it("A의 목록 재조회가 끝나도 진행 중인 B의 잠금은 유지한다", async () => {
+  const target = { id: "ws-b", name: "ws-b" };
+  const result = { workspace: target, changed: [], updates: [] };
+  let finishReload!: () => void, finishB!: () => void;
+  const reload = vi.fn().mockReturnValueOnce(new Promise<void>(resolve => { finishReload = resolve; }));
+  setGenerationWorkspace.mockResolvedValue(result).mockResolvedValueOnce(result)
+    .mockReturnValueOnce(new Promise<void>(resolve => { finishB = resolve; }).then(() => result));
+  let command!: ReturnType<typeof useGenerationWorkspaceActions>["onWorkspaceCommand"];
+  function Probe() {
+    command = useGenerationWorkspaceActions({
+      flash: vi.fn(), gensRef: { current: [] }, reload, selectedRef: { current: new Set<string>() },
+      setGens: vi.fn(), setSelected: vi.fn(),
+    }).onWorkspaceCommand;
+    return null;
+  }
+  act(() => root.render(<Probe />));
+  const a = command(card("a", "ws-a"), "assign", target);
+  await Promise.resolve();
+  expect(reload).toHaveBeenCalledOnce();
+  const b = command(card("b", "ws-a"), "assign", target);
+  expect(setGenerationWorkspace).toHaveBeenCalledTimes(2);
+  finishReload();
+  expect(await a).toBe(true);
+  const c = await command(card("c", "ws-a"), "assign", target);
+  finishB();
+  expect(await b).toBe(true);
+  expect(c).toBe(false);
+  expect(setGenerationWorkspace).toHaveBeenCalledTimes(2);
+});
+
 it("대상을 직접 넘기면(캔버스 '생성 결과' 창) 이 목록·선택과 무관하게 그 카드들로 요청한다 — 안 넘기면 그 카드 하나", async () => {
   // 캔버스의 카드는 이 훅의 목록(gensRef)에 없고 선택 ref 도 늘 비어 있다 — 창이 고른 대상을 직접 넘긴다
   setGenerationWorkspace.mockResolvedValue({ workspace: { id: "ws-b", name: "ws-b" }, changed: [], updates: [] });
