@@ -67,7 +67,7 @@ def paired_email(request: Request, secret: str) -> Optional[str]:
     """올바른 런처 키를 가진 loopback 요청에만 현재 브라우저 계정을 돌려준다."""
     if not enabled() or not is_loopback_request(request):
         return None
-    if not hmac.compare_digest(secret or "", LOCAL_AGENT_PAIR_SECRET):
+    if not hmac.compare_digest((secret or "").encode(), LOCAL_AGENT_PAIR_SECRET.encode()):
         return None
     with _lock:
         return _active_email

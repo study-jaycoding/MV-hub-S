@@ -133,6 +133,16 @@ def test_unverifiable_token_answers_503_even_after_the_gate_dropped(
     assert gate_calls == [], "판정에 게이트를 다시 표본하면 안 된다"
 
 
+@pytest.mark.parametrize("via_header", [True, False])
+def test_non_ascii_signature_returns_401(api_client, via_header):
+    client, _ = api_client
+    if via_header:
+        response = client.get("/api/generations", headers=[(b"authorization", b"Bearer payload.\xc3\xa9")])
+        assert response.status_code == 401
+    else:
+        assert auth_svc.verify_token("payload.서명") is None
+
+
 def test_truly_invalid_token_answers_401_even_while_the_gate_is_up(api_client):
     """진짜 무효 토큰은 게이트와 무관하게 401 — 시크릿이 캐시에 있으면 판정이 가능하다."""
     client, main_module = api_client

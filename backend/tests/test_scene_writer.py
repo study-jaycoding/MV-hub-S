@@ -5,6 +5,13 @@ from app.services.scene_writer import SceneWriter, WriterConflict
 from test_scene_notebook import notebook_db
 
 
+def test_non_ascii_external_secrets_are_rejected(notebook_db):
+    service = SceneWriter()
+    service.action('u', 'claim', 'browser', 'tab')
+    with pytest.raises(WriterConflict, match='writer_required'):
+        service.action('u', 'renew', token='토큰')
+
+
 def test_expiry_epoch_and_boot_tokens(notebook_db):
     now = [0.0]
     service = SceneWriter(clock=lambda: now[0])
