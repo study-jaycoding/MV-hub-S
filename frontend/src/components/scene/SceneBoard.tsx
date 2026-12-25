@@ -1480,6 +1480,7 @@ export function SceneBoard({
   //  훅 호출은 덧판(gpuOverlayId) 아래 — GPU 판에서 덧판이 없으면 DOM 배지가 없어 쓰지 않는다
   const hasResultBadges = useMemo(() => cards.some(card => card.kind === "page" || card.kind === "kt" || ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).length > 0)), [cards]);
   const showObjectToolbar = !gpuFlag || cardEditAllowed;
+  const showSelectionToolbar = showObjectToolbar && !variantView;
   useEffect(() => { if (insideCard || !showObjectToolbar) setRailTool("select"); }, [insideCard?.id, showObjectToolbar]);
   gpuViewRef.current = gpuView;
   // GPU 판에서 돌아오면 지금 화면 범위로 컬링을 한 번 확정한다(그리는 동안 확정을 멈췄다)
@@ -5686,7 +5687,7 @@ export function SceneBoard({
                   runtimeRunning={comfyCardRuntime(scene, card.id)?.status === "running" ? true : scene.comfyCardRuns?.[card.id] ? false : undefined}
                   runningScope={comfyRunningScope(getAccountNamespace(), scene.id)}
                   sel={sel}
-                  toolbar={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0 ? { box: cardRect(card), boardRef: scrollRef, canvasRef, cameraSource } : null}
+                  toolbar={showSelectionToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0 ? { box: cardRect(card), boardRef: scrollRef, canvasRef, cameraSource } : null}
                   fill={fill}
                   width={widthOf(card)}
                   height={heightOf(card)}
@@ -6501,7 +6502,7 @@ export function SceneBoard({
       )}
 
       {/* 범위 선택 사각형 — 늘 있고 숨겨 두었다가 setMarquee 가 직접 보이고 옮긴다(다시 그리기 없음). */}
-      {showObjectToolbar && selected.size === 1 && selectedGroupIds.size === 0 && (() => {
+      {showSelectionToolbar && selected.size === 1 && selectedGroupIds.size === 0 && (() => {
         const card = cardsById.get([...selected][0]);
         if (card?.kind === "stroke") return <SceneObjectToolbar key={`${scene.id}:${card.id}`} target="stroke" headerHeight={0} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
           <SceneStrokeToolbar card={card} onStyle={style => { commitDocument({ type: "styleStroke", cardId: card.id, style }); }}
@@ -6523,7 +6524,7 @@ export function SceneBoard({
         return card && (card.kind === "head" || card.kind === "memo") ? <SceneHeadToolbar key={`${scene.id}:${card.id}`} card={card} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
           onStyle={style => { commitDocument({ type: card.kind === "memo" ? "styleMemo" : "styleHead", cardId: card.id, style }); }} onDelete={() => deleteCards([card.id])} /> : null;
       })()}
-      {showObjectToolbar && (() => {
+      {showSelectionToolbar && (() => {
         const anchor = groupViews.find(view => selectedGroupIds.has(view.g.id));
         if (!anchor) return null;
         const controlGroups = groups.filter(group => selectedGroupIds.has(group.id));
