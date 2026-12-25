@@ -20,7 +20,10 @@ from ..emailnorm import norm_email
 from ..models import MAX_SUBMITTED_REFS, reference_submit_path
 from ..workspace_context import normalize_workspace_context
 from . import tags
-from .generations import RECOVERY_REQUIRED_NOTE, _original_draft_options, _override_prompt_model
+from .generations import (
+    RECOVERY_REQUIRED_NOTE, _AMBIGUOUS_ACTIVE_PHASES, _original_draft_options,
+    _override_prompt_model, _probe_candidate_outcome, _probe_fingerprint,
+)
 from ..services.seedance_draft import DRAFT_MODELS, DraftSourceUnavailable
 
 # protocol=1 remains on no-reference requests; only actual/uncertain references need preservation.
@@ -245,15 +248,6 @@ def _attach_submission_ref_digests(
             asset_registry.attach_reference_registry(conn, row["id"])
 
 
-_AMBIGUOUS_ACTIVE_PHASES = (
-    "submitting",
-    "running",
-    "tracking",
-    "verifying",
-    "blocked",
-)
-
-
 def sweep_expired_generation_claims(
     account_email: Optional[str] = None,
 ) -> list[dict[str, Any]]:
@@ -388,14 +382,13 @@ def begin_request_submission(
                                       "submitted_refs": _safe_submitted_refs(submission_fingerprint["submitted_refs"])}
             order = submission_fingerprint.get("arg_order")
             submission_fingerprint["arg_order"] = [value for value in order[:MAX_SUBMITTED_REFS] if isinstance(value, int) and not isinstance(value, bool) and value >= 0] if isinstance(order, list) else []
-        encoded_fingerprint = (
-            json.dumps(submission_fingerprint, ensure_ascii=False, sort_keys=True)
-            if submission_fingerprint
-            else None
-        )
         if transitioned:
             _attach_submission_ref_digests(conn, str(row["gen_id"]), submission_fingerprint)
-            if encoded_fingerprint:
+            if submission_fingerprint:
+                encoded_fingerprint = json.dumps(
+                    {**submission_fingerprint, "submission_token": uuid.uuid4().hex},
+                    ensure_ascii=False, sort_keys=True,
+                )
                 # 재큐 뒤 새 제출은 과거 제출의 시각/지문을 물려받으면 안 된다. 실제 create 직전
                 # claimed→submitting 전이에서 이번 제출 ledger를 한 번만 새 값으로 확정한다.
                 conn.execute(
@@ -550,6 +543,7 @@ def list_recovery_probe_requests(
             {
                 "id": str(row["id"]),
                 "gen_id": str(row["gen_id"]),
+                "submission_token": fingerprint.pop("submission_token", None),
                 "fingerprint": fingerprint,
                 "submission_started_at": row["submission_started_at"],
                 "recovery_required_at": row["recovery_required_at"],
@@ -567,6 +561,7 @@ def record_recovery_probe_result(
     candidate_count: int,
     job_id: str | None = None,
     *,
+    submission_token: str | None = None,
     kling_45_v2_capable: bool = True,
 ) -> Optional[dict[str, Any]]:
     """읽기 전용 조사 결론만 ledger에 기록한다. job 앵커는 기존 CAS API가 따로 맡는다."""
@@ -577,17 +572,26 @@ def record_recovery_probe_result(
         outcome == "multiple" and count < 2
     ) or (outcome in ("no_match", "unreachable") and count != 0):
         return None
-    with get_connection() as conn:
+    from . import trash
+
+    with (trash._with_trash() if outcome == "unique" else get_connection()) as conn:
         conn.execute("BEGIN IMMEDIATE")
         current = conn.execute(
-            "SELECT recovery_probe_status, COALESCE(recovery_probe_matches,0) matches, "
-            "recovery_probe_job_id FROM gen_request WHERE id=? AND account_email=? "
-            "AND status='recovery_required' AND EXISTS (SELECT 1 FROM generation g "
-            "WHERE g.id=gen_request.gen_id AND (g.job_id IS NULL OR g.job_id='') "
-            "AND (? OR coalesce(g.model,'')<>'kling_4_5_preview'))",
+            "SELECT r.id, r.gen_id, r.status, r.account_email, r.submission_started_at, r.updated_at, "
+            "r.submission_fingerprint, r.recovery_probe_status, COALESCE(r.recovery_probe_matches,0) matches, "
+            "r.recovery_probe_job_id, g.creator_uid, g.job_id "
+            "FROM gen_request r JOIN generation g ON g.id=r.gen_id WHERE r.id=? AND r.account_email=? "
+            "AND (? OR coalesce(g.model,'')<>'kling_4_5_preview')",
             (rid, norm_email(account_email), int(kling_45_v2_capable)),
         ).fetchone()
         if not current:
+            conn.execute("ROLLBACK")
+            return None
+        fingerprint = _probe_fingerprint(current["submission_fingerprint"])
+        if submission_token and fingerprint.get("submission_token") not in (None, submission_token):
+            conn.execute("ROLLBACK")
+            return {"applied": False, "outcome": "stale", "candidate_count": 0, "job_id": None}
+        if current["status"] != "recovery_required" or current["job_id"]:
             conn.execute("ROLLBACK")
             return None
         # 한 번 찾은 후보 증거를 뒤의 짧은 최신 목록이 지우게 두면 이중 과금 문이 다시 열린다.
@@ -602,6 +606,10 @@ def record_recovery_probe_result(
         # fresh 가 되어 재큐 근거가 된다. 후보 증거(unique·multiple)는 받는다(2026-11-26 합의).
         if current["recovery_probe_status"] == "unreachable" and outcome == "no_match":
             return {"outcome": "unreachable", "candidate_count": 0, "job_id": None}
+        if outcome == "unique":
+            outcome = _probe_candidate_outcome(conn, current, fingerprint, job_id)
+            if outcome == "unreachable":
+                count = 0
         cursor = conn.execute(
             "UPDATE gen_request SET recovery_probe_status=?, recovery_probe_matches=?, "
             "recovery_probe_at=datetime('now'), recovery_probe_job_id=? "
@@ -609,9 +617,9 @@ def record_recovery_probe_result(
             "AND EXISTS (SELECT 1 FROM generation g WHERE g.id=gen_request.gen_id "
             "AND (g.job_id IS NULL OR g.job_id=''))",
             (
-                outcome,
+                "unique" if outcome == "deferred" else outcome,
                 count,
-                job_id if outcome == "unique" else None,
+                job_id if outcome in ("unique", "deferred") else None,
                 rid,
                 norm_email(account_email),
             ),
@@ -619,6 +627,7 @@ def record_recovery_probe_result(
         if cursor.rowcount <= 0:
             conn.execute("ROLLBACK")
             return None
+        conn.execute("COMMIT")
         return {
             "outcome": outcome,
             "candidate_count": count,
@@ -1500,6 +1509,15 @@ def claim_canvas_generation_candidate(
         return cursor.rowcount > 0
 
 
+def _fail_canvas_orphan(conn, gen_id, existing, error):
+    conn.execute("UPDATE generation SET status='failed', error=? WHERE id=?", (error, gen_id))
+    if existing:
+        conn.execute("UPDATE gen_request SET status='failed', error=?, terminal_at=datetime('now'), "
+                     "updated_at=datetime('now') WHERE id=?", (error, existing["id"]))
+    conn.execute("COMMIT")
+    return False
+
+
 def repair_orphaned_canvas_generation(
     account_email: str,
     creator_uid: Optional[str],
@@ -1520,7 +1538,7 @@ def repair_orphaned_canvas_generation(
         conn.execute("BEGIN IMMEDIATE")
         try:
             existing = conn.execute(
-                "SELECT id, gen_id, kind, payload, status, canvas_scene_id scene_id, "
+                "SELECT id, gen_id, creator_uid, kind, payload, status, canvas_scene_id scene_id, "
                 "canvas_card_id card_id FROM gen_request "
                 "WHERE account_email=? AND canvas_attempt_id=?",
                 (email, canvas_link["attempt_id"]),
@@ -1537,18 +1555,20 @@ def repair_orphaned_canvas_generation(
                 conn.execute("ROLLBACK")
                 return False
             generation = conn.execute(
-                "SELECT creator_uid, origin, status, job_id FROM generation WHERE id=?",
+                "SELECT creator_uid, origin, status, job_id, workspace_scope, workspace_id "
+                "FROM generation WHERE id=? AND deleted_at IS NULL",
                 (canvas_link["generation_id"],),
             ).fetchone()
             owned_orphan = bool(
                 generation
+                and creator_uid and creator_uid.strip()
                 and generation["creator_uid"] == creator_uid
                 and generation["origin"] == "local"
                 and generation["status"] == "pending"
                 and not generation["job_id"]
                 and not conn.execute(
                     "SELECT 1 FROM gen_request WHERE gen_id=? "
-                    "AND NOT (account_email=? AND canvas_attempt_id=?) LIMIT 1",
+                    "AND NOT (account_email=? AND canvas_attempt_id IS ?) LIMIT 1",
                     (
                         canvas_link["generation_id"],
                         email,
@@ -1562,12 +1582,26 @@ def repair_orphaned_canvas_generation(
             if existing:
                 exact_reservation = bool(
                     existing["gen_id"] == canvas_link["generation_id"]
+                    and existing["creator_uid"] == creator_uid
                     and existing["scene_id"] == canvas_link["scene_id"]
                     and existing["card_id"] == canvas_link["card_id"]
                 )
                 if not exact_reservation:
                     conn.execute("ROLLBACK")
                     return False
+            workspace = payload.get("workspace") or {}
+            if (workspace.get("scope"), workspace.get("id")) != (
+                generation["workspace_scope"] or "unknown", generation["workspace_id"]
+            ):
+                conn.execute("ROLLBACK")
+                return False
+            if workspace.get("scope") not in ("team", "personal"):
+                # 공간이 불명확한 요청은 구 작업자가 현재 CLI 공간에서 실행할 수 있다.
+                return _fail_canvas_orphan(
+                    conn, canvas_link["generation_id"], existing,
+                    "워크스페이스를 확정할 수 없어 자동 복구를 중단했습니다 — 다시 생성해 주세요",
+                )
+            if existing:
                 try:
                     preparing = json.loads(existing["payload"] or "{}")
                 except (TypeError, ValueError):
@@ -1650,13 +1684,7 @@ def repair_orphaned_canvas_generation(
             return True
         except DraftSourceUnavailable as exc:
             # 같은 준비 요청이 다음 복구에서 기본 옵션으로 활성화되지 않게 둘을 함께 종결한다.
-            conn.execute("UPDATE generation SET status='failed', error=? WHERE id=?",
-                         (str(exc), canvas_link["generation_id"]))
-            if existing:
-                conn.execute("UPDATE gen_request SET status='failed', error=?, terminal_at=datetime('now'), "
-                             "updated_at=datetime('now') WHERE id=?", (str(exc), existing["id"]))
-            conn.execute("COMMIT")
-            return False
+            return _fail_canvas_orphan(conn, canvas_link["generation_id"], existing, str(exc))
         except Exception:
             conn.execute("ROLLBACK")
             raise

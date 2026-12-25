@@ -1417,8 +1417,12 @@ def _report_recovery_probe(
     outcome: str,
     candidate_count: int,
     job_id: str | None = None,
+    *,
+    submission_token: str | None = None,
 ) -> dict | None:
     body = {"outcome": outcome, "candidate_count": candidate_count}
+    if submission_token is not None:
+        body["submission_token"] = submission_token
     if job_id:
         body["job_id"] = job_id
     status, data = _http(
@@ -1649,6 +1653,7 @@ def recovery_probe_pass(
         if not isinstance(request, dict) or not request.get("id"):
             continue  # 훑기만 한 것은 시도로 세지 않는다
         rid = str(request["id"])
+        submission_token = request.get("submission_token")
         # 저장된 unique = CLI 없이 앵커만 다시 보내는 경로. **어느 보장을 받는지가 달라** 먼저 가른다.
         recorded_job_id = request.get("recovery_probe_job_id")
         saved_unique = bool(
@@ -1672,7 +1677,8 @@ def recovery_probe_pass(
         if saved_unique:
             attempted += 1
             _RECOVERY_CURSOR[scope] = rid  # 시도 기준 — 실패해도 다음 패스는 그 다음부터
-            if _anchor(server, token, rid, str(recorded_job_id), verifying=True):
+            if _anchor(server, token, rid, str(recorded_job_id), verifying=True,
+                       from_probe=True, submission_token=submission_token):
                 anchored += 1
                 print(f"  ✓ 모호한 제출 자동 복구 재시도: {str(recorded_job_id)[:8]}")
             continue
@@ -1758,7 +1764,7 @@ def recovery_probe_pass(
         _RECOVERY_CURSOR[scope] = rid
         job_id = str(matches[0]["id"]) if len(matches) == 1 else None
         recorded = _report_recovery_probe(
-            server, token, rid, outcome, len(matches), job_id
+            server, token, rid, outcome, len(matches), job_id, submission_token=submission_token
         )
         if not recorded:
             continue
@@ -1773,7 +1779,8 @@ def recovery_probe_pass(
             if not _budget_allows(budget_end):
                 print("  … 예산 소진 — 앵커는 다음 패스에서(서버에 job_id 저장됨)")
                 break
-            if _anchor(server, token, rid, str(effective_job_id), verifying=True):
+            if _anchor(server, token, rid, str(effective_job_id), verifying=True,
+                       from_probe=True, submission_token=submission_token):
                 anchored += 1
                 anchor_done = True
                 print(f"  ✓ 모호한 제출 자동 복구: {str(effective_job_id)[:8]}")
@@ -3201,7 +3208,8 @@ def _tracked_remove(server: str, account_email: str | None, job_id: str) -> None
 
 
 def _anchor_once(
-    server: str, token: str, rid: str, job_id: str, verifying: bool = False
+    server: str, token: str, rid: str, job_id: str, verifying: bool = False,
+    *, from_probe: bool = False, submission_token: str | None = None,
 ) -> "tuple[bool, bool]":
     """앵커 1회 전송 → (settled, retryable).
 
@@ -3218,6 +3226,7 @@ def _anchor_once(
             {"job_id": job_id, "verifying": "true" if verifying else "false"},
         ),
         token=token,
+        **({"body": {"from_probe": True, "submission_token": submission_token}} if from_probe else {}),
     )
     if st != 200:
         return False, not (400 <= st < 500)
@@ -3230,9 +3239,13 @@ def _anchor_once(
     return settled, True  # 200 거부의 재시도 여부는 종전 동작 유지(호출부 판단)
 
 
-def _anchor(server: str, token: str, rid: str, job_id: str, verifying: bool = False) -> bool:
+def _anchor(
+    server: str, token: str, rid: str, job_id: str, verifying: bool = False,
+    *, from_probe: bool = False, submission_token: str | None = None,
+) -> bool:
     """placeholder 에 job_id 를 박고 running 유지 — 단일 시도 호출부(replay 등) 호환 래퍼."""
-    return _anchor_once(server, token, rid, job_id, verifying=verifying)[0]
+    return _anchor_once(server, token, rid, job_id, verifying=verifying,
+                        from_probe=from_probe, submission_token=submission_token)[0]
 
 
 def _anchor_with_retry(

@@ -380,7 +380,8 @@ class PassEntryWorkBudgetTests(unittest.TestCase):
                 ]
             }
 
-        def fake_anchor(server, token, rid, job_id, verifying=False):
+        def fake_anchor(server, token, rid, job_id, verifying=False, *, from_probe, submission_token):
+            self.assertTrue(from_probe)
             anchored.append(rid)
             return True
 

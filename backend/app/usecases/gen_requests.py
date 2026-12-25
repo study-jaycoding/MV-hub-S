@@ -426,17 +426,6 @@ def repair_canvas_generation_links(
         payload = repo.gen_recipe(link["generation_id"])
         if not payload:
             continue
-        # RL-04 fail-closed 는 repair 재큐잉에도 적용한다 — unknown 워크스페이스 payload 를
-        # pending 에 넣으면 신 에이전트는 거부하지만 구 에이전트가 이것만 골라(claim 게이트가
-        # team/personal 을 제외하므로) 현재 CLI 공간으로 실행해 오귀속 과금이 재현된다.
-        # 유령 placeholder 로 남기지 않게 명확한 실패로 종결한다(재생성은 사용자가 명시로).
-        if (payload.get("workspace") or {}).get("scope") not in ("team", "personal"):
-            repo.set_status(
-                link["generation_id"],
-                "failed",
-                error="워크스페이스를 확정할 수 없어 자동 복구를 중단했습니다 — 다시 생성해 주세요",
-            )
-            continue
         payload["source_gen_id"] = None
         payload["asset_content_protocol"] = 1
         generation = repo.get_generation(link["generation_id"])
@@ -516,7 +505,7 @@ async def claim_gen_requests(
         gen_id = item["gen_id"]
         claim_phase = item.get("claim_phase") or "submitting"
         if claim_phase == "submitting":
-            await _sync_io(repo.set_status, gen_id, "running", None)
+            card = await _sync_io(repo.set_status, gen_id, "running", None)
         log_event(
             _generation_log,
             "generation_claimed",
@@ -543,10 +532,11 @@ async def claim_gen_requests(
                 operation="record_started",
                 dirty_gen_id=gen_id,
             )
-            await manager.broadcast(
-                {"type": "progress", "generation_id": gen_id, "status": "running"},
-                account_uid=account_uid,
-            )
+            if card != "not_applied":
+                await manager.broadcast(
+                    {"type": "progress", "generation_id": gen_id, "status": "running"},
+                    account_uid=account_uid,
+                )
         else:
             claimed_needs_refresh = True
     if claimed_needs_refresh:
@@ -878,11 +868,15 @@ async def anchor_request(
     job_id: str,
     verifying: bool,
     account_uid: str | None,
-) -> bool:
+    *,
+    from_probe: bool = False,
+    submission_token: str | None = None,
+) -> bool | None:
     """job_id를 placeholder에 앵커하고, 실제 변경된 경우에만 진행 상태를 알린다."""
     gen_id = request_row["gen_id"]
     applied = await _sync_io(
-        repo.apply_local_anchor, gen_id, request_id, job_id, verifying=verifying
+        repo.apply_local_anchor, gen_id, request_id, job_id, verifying=verifying,
+        from_probe=from_probe, submission_token=submission_token,
     )
     if applied:
         log_event(
@@ -1163,7 +1157,7 @@ async def _reconcile_request(
                 reason_code=provider_kind,
                 actor_uid=account_uid,
             )
-        if note:
+        if note and card != "not_applied":
             await manager.broadcast(
                 {
                     "type": "progress",
@@ -1192,7 +1186,7 @@ async def _reconcile_request(
             error=repo.VERIFYING_NOTE,
             next_seconds=15,
         )
-        await _sync_io(repo.set_status, gen_id, "running", repo.VERIFYING_NOTE)
+        card = await _sync_io(repo.set_status, gen_id, "running", repo.VERIFYING_NOTE)
         if (
             request_row.get("status") != "verifying"
             or request_row.get("provider_status") != raw_provider_status
@@ -1219,15 +1213,16 @@ async def _reconcile_request(
                 reason_code="result_location_missing",
                 actor_uid=account_uid,
             )
-        await manager.broadcast(
-            {
-                "type": "progress",
-                "generation_id": gen_id,
-                "status": "running",
-                "error": repo.VERIFYING_NOTE,
-            },
-            account_uid=account_uid,
-        )
+        if card != "not_applied":
+            await manager.broadcast(
+                {
+                    "type": "progress",
+                    "generation_id": gen_id,
+                    "status": "running",
+                    "error": repo.VERIFYING_NOTE,
+                },
+                account_uid=account_uid,
+            )
         return {
             "ok": True,
             "applied": False,

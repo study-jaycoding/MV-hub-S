@@ -92,6 +92,7 @@ def test_finish_agent_fingerprint_is_accepted_and_recovers_unique_result(content
         row = conn.execute("SELECT submission_fingerprint FROM gen_request WHERE id=?", (rid,)).fetchone()
     probe = {"id": rid, "submission_started_at": "2026-12-18 00:00:00",
              "fingerprint": json.loads(row["submission_fingerprint"])}
+    probe["submission_token"] = probe["fingerprint"].pop("submission_token")
     job = {"id": tracked["job_id"], "job_type": MODEL, "created_at": "2026-12-18T00:00:01Z",
            "params": {**FINISH, "aspect_ratio": "16:9", "duration": 3, "height": 1080, "width": 1920,
                       "medias": [], "prompt": request["prompt"], "prompt_mode": "director"}}
@@ -99,7 +100,7 @@ def test_finish_agent_fingerprint_is_accepted_and_recovers_unique_result(content
          patch.object(agent, "_report_recovery_probe", return_value={"outcome": "unique", "job_id": job["id"]}) as report, \
          patch.object(agent, "_anchor") as anchor:
         agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [probe]}))
-    report.assert_called_once_with("hub", "token", rid, "unique", 1, job["id"])
+    report.assert_called_once_with("hub", "token", rid, "unique", 1, job["id"], submission_token=probe["submission_token"])
     anchor.assert_called_once()
     with db.get_connection() as conn:
         conn.execute("UPDATE generation SET job_id=? WHERE id=?", (job["id"], gid))

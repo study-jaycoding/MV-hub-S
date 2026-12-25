@@ -36,6 +36,7 @@ from ..deps import (
     require_view_generation,
 )
 from ..models import (
+    AnchorIn,
     CanvasLinkResolveIn,
     CanvasLinkRepairIn,
     CanvasManualClaimIn,
@@ -777,6 +778,7 @@ def record_recovery_probe(rid: str, body: RecoveryProbeResultIn, request: Reques
         raise HTTPException(status_code=400, detail="복수 후보 결과의 개수가 올바르지 않습니다")
     recorded = repo.record_recovery_probe_result(
         rid, acc["email"], body.outcome, body.candidate_count, body.job_id,
+        submission_token=body.submission_token,
         kling_45_v2_capable="kling-45-v2" in {item.strip() for item in capability.split(",")},
     )
     if not recorded:
@@ -895,7 +897,9 @@ async def fulfill_gen_request(rid: str, body: FulfillIn, request: Request):
 
 
 @router.post("/gen-requests/{rid}/anchor")
-async def anchor_gen_request(rid: str, request: Request, job_id: str, verifying: bool = True):
+async def anchor_gen_request(
+    rid: str, request: Request, job_id: str, verifying: bool = True, body: AnchorIn | None = None,
+):
     """에이전트가 job_id 를 확보하면 호출 — placeholder는 running, 요청은 tracking/verifying으로 기록.
     ★가짜 실패 방지 — 실제 힉스필드엔 생성됐는데 우리만 '실패'로 뜨던 문제를 앵커로 막는다.
     verifying=False(create-first 정상 흐름): '생성중'으로 표시(제출 직후 앵커). verifying=True(모호한
@@ -907,7 +911,13 @@ async def anchor_gen_request(rid: str, request: Request, job_id: str, verifying:
         raise HTTPException(status_code=404, detail="없는 요청")
     if req["account_email"] != (acc.get("email") or "").lower():
         raise HTTPException(status_code=403, detail="내 요청이 아닙니다")
-    applied = await anchor_request(req, rid, job_id, verifying, realtime_scope(acc))
+    applied = await anchor_request(
+        req, rid, job_id, verifying, realtime_scope(acc),
+        from_probe=body.from_probe if body else False,
+        submission_token=body.submission_token if body else None,
+    )
+    if applied is None:
+        return {"ok": True, "applied": False, "outcome": "stale", "candidate_count": 0, "job_id": None}
     if applied:
         return {"ok": True, "applied": True}
     # ★미적용을 성공처럼 응답하면 에이전트가 크래시-세이프 outbox 에서 앵커를 지워버려

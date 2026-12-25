@@ -2386,6 +2386,7 @@ def test_recovery_probe_uniquely_matches_and_anchors_without_create():
     request = {
         "id": "request-1",
         "fingerprint": fingerprint,
+        "submission_token": "current",
         "submission_started_at": "2026-08-20 00:00:00",
         "recovery_required_at": "2026-08-20 00:05:00",
     }
@@ -2415,11 +2416,40 @@ def test_recovery_probe_uniquely_matches_and_anchors_without_create():
         "higgsfield", "list", "--size", "100", timeout=120
     )
     report.assert_called_once_with(
-        "http://hub", "token-1", "request-1", "unique", 1, "job-found"
+        "http://hub", "token-1", "request-1", "unique", 1, "job-found", submission_token="current"
     )
     anchor.assert_called_once_with(
-        "http://hub", "token-1", "request-1", "job-found", verifying=True
+        "http://hub", "token-1", "request-1", "job-found", verifying=True, from_probe=True, submission_token="current"
     )
+
+
+def test_stale_probe_report_does_not_anchor():
+    agent = _load_agent()
+    request = {"id": "rid", "submission_token": "old"}
+    stale = {"applied": False, "outcome": "stale", "candidate_count": 0, "job_id": None}
+    with patch.object(agent, "_read_generate_json", return_value=[{"id": "job"}]), \
+         patch.object(agent, "_matches_submission_fingerprint", return_value=True), \
+         patch.object(agent, "_http", return_value=(200, stale)) as http, patch.object(agent, "_anchor") as anchor:
+        assert agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]})) == 0
+        assert http.call_args.kwargs["body"] == {
+            "outcome": "unique", "candidate_count": 1, "job_id": "job", "submission_token": "old",
+        }
+        assert agent._report_recovery_probe("hub", "token", "rid", "unique", 1, "job", submission_token="old") is None
+        anchor.assert_not_called()
+
+
+def test_outbox_replay_preserves_create_provenance():
+    agent = _load_agent()
+    request = {"id": "rid", "submission_token": "current", "recovery_probe_status": "unique",
+               "recovery_probe_job_id": "job"}
+    with patch.object(agent, "_http", return_value=(200, {"applied": True})) as http, \
+         patch.object(agent, "_outbox_load", return_value=[{"rid": "rid", "job_id": "job"}]), \
+         patch.object(agent, "_outbox_remove") as remove:
+        agent.replay_outbox("hub", "token", "me@example.com")
+        remove.assert_called_once()
+        assert "body" not in http.call_args.kwargs
+        assert agent.recovery_probe_pass("hub", "token", "fake", prefetched=(200, {"requests": [request]})) == 1
+        assert http.call_args.kwargs["body"] == {"from_probe": True, "submission_token": "current"}
 
 
 def test_recovery_probe_keeps_multiple_matches_on_hold():
@@ -2457,7 +2487,7 @@ def test_recovery_probe_keeps_multiple_matches_on_hold():
         assert agent.recovery_probe_pass("http://hub", "token-1", "higgsfield") == 0
 
     report.assert_called_once_with(
-        "http://hub", "token-1", "request-1", "multiple", 2, None
+        "http://hub", "token-1", "request-1", "multiple", 2, None, submission_token=None
     )
     anchor.assert_not_called()
 
@@ -2479,7 +2509,7 @@ def test_recovery_probe_retries_only_persisted_unique_job_without_listing():
 
     read_jobs.assert_not_called()
     anchor.assert_called_once_with(
-        "http://hub", "token-1", "request-1", "job-recorded", verifying=True
+        "http://hub", "token-1", "request-1", "job-recorded", verifying=True, from_probe=True, submission_token=None
     )
 
 
@@ -2515,7 +2545,7 @@ def test_recovery_probe_reports_unreachable_not_absence_when_latest_window_is_fu
         assert agent.recovery_probe_pass("http://hub", "token-1", "higgsfield") == 0
 
     report.assert_called_once_with(
-        "http://hub", "token-1", "request-1", "unreachable", 0, None
+        "http://hub", "token-1", "request-1", "unreachable", 0, None, submission_token=None
     )
     anchor.assert_not_called()
 
@@ -3042,7 +3072,7 @@ def test_recovery_probe_confirms_absence_when_full_window_covers_submission():
         assert agent.recovery_probe_pass("http://hub", "token-1", "higgsfield") == 0
 
     report.assert_called_once_with(
-        "http://hub", "token-1", "request-1", "no_match", 0, None
+        "http://hub", "token-1", "request-1", "no_match", 0, None, submission_token=None
     )
     anchor.assert_not_called()
 

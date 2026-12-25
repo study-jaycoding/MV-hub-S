@@ -475,6 +475,26 @@ def test_fulfill_request_cas_noop_does_not_repeat_side_effects():
         broadcast.assert_not_awaited()
 
 
+@pytest.mark.parametrize("phase", ["claim", "future_state", "done"])
+def test_not_applied_suppresses_running_progress(phase):
+    with patch("app.usecases.gen_requests.repo") as repo, patch(
+        "app.usecases.gen_requests.manager.broadcast", new_callable=AsyncMock
+    ) as broadcast, patch("app.usecases.gen_requests.pm_best_effort"), patch(
+        "app.usecases.gen_requests.cli_bridge.parse_job",
+        return_value={"generation": {"id": "job1", "status": phase}},
+    ):
+        repo.set_status.return_value = "not_applied"
+        request = {"id": "r1", "gen_id": "g1"}
+        if phase == "claim":
+            repo.claim_pending_requests.return_value = [request]
+            asyncio.run(claim_gen_requests("a@b.com", "acct:a", limit=1))
+        else:
+            repo.get_generation.return_value = {"job_id": "job1", "assets": [], "status": "failed"}
+            asyncio.run(reconcile_request(request, {"id": "job1", "status": phase}, None, "acct:a"))
+        repo.set_status.assert_called_once()
+        assert not any(call.args[0].get("status") == "running" for call in broadcast.await_args_list)
+
+
 def test_anchor_request_broadcasts_only_after_apply():
     with patch("app.usecases.gen_requests.repo") as repo, patch(
         "app.usecases.gen_requests.manager.broadcast", new_callable=AsyncMock
@@ -487,7 +507,9 @@ def test_anchor_request_broadcasts_only_after_apply():
         )
 
         assert applied is True
-        repo.apply_local_anchor.assert_called_once_with("g1", "r1", "job1", verifying=True)
+        repo.apply_local_anchor.assert_called_once_with(
+            "g1", "r1", "job1", verifying=True, from_probe=False, submission_token=None
+        )
         broadcast.assert_awaited_once_with(
             {
                 "type": "progress",

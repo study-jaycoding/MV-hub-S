@@ -8,6 +8,7 @@ models 의 허용값이나 router 검사가 빠지면 실제 서버가 unreachab
 from __future__ import annotations
 
 import os
+import sqlite3
 import tempfile
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from fastapi.testclient import TestClient
 from app import db, repo
 from app.deps import resolve_agent_account
 from app.main import app
+from app.repo import trash
+from app.services import trash_transfer
 
 
 @pytest.fixture()
@@ -81,3 +84,167 @@ def test_unreachable_goes_through_the_http_entry_and_blocks_requeue(client):
     assert blocked.status_code == 409
     assert "자동으로 확인할 수 없습니다" in blocked.json()["detail"]
     assert repo.get_gen_request(rid)["status"] == "recovery_required"  # 재큐 안 됨
+
+
+def _probe(client, rid, job_id="found", **extra):
+    body = {"outcome": "unique", "candidate_count": 1, "job_id": job_id} if job_id else {
+        "outcome": "no_match", "candidate_count": 0,
+    }
+    response = client.post(f"/api/gen-requests/{rid}/recovery-probe", json={**body, **extra})
+    assert response.status_code == 200
+    return response.json()
+
+
+def _anchor(client, rid, job_id="found", **extra):
+    return client.post(f"/api/gen-requests/{rid}/anchor", params={"job_id": job_id},
+                       json={"from_probe": True, **extra})
+
+
+@pytest.mark.parametrize("owner", ["local", "legacy", "received", "deleted", "trash", "moving"])
+def test_probe_rejects_owned_trashed_and_received_job(client, owner, monkeypatch):
+    rid, gid = _recovery_request()
+    email = resolve_agent_account(None)["email"]
+    assert _probe(client, rid, None)["outcome"] == "no_match"
+    other = repo.create_local_generation({"prompt": "other"}, "me", creator_uid="other")
+    with db.get_connection() as conn:
+        origin = {"received": "synced", "deleted": "synced", "legacy": None}.get(owner, "local")
+        conn.execute("UPDATE generation SET job_id='found', origin=?, deleted_at=? WHERE id=?",
+                     (origin, "2026-01-01" if owner == "deleted" else None, other))
+        if owner == "deleted":
+            conn.execute("UPDATE generation SET creator_uid=NULL WHERE id=?", (other,))
+    if owner == "trash":
+        assert repo.move_to_trash(other)
+    if owner == "moving":
+        def interrupt(phase):
+            if phase == "D2":
+                raise RuntimeError("interrupted")
+
+        trash.activate_transfer(db.get_db_path(), storage_evidence="fixture", writer_evidence="fixture")
+        with monkeypatch.context() as mp:
+            mp.setattr(trash_transfer, "checkpoint", interrupt)
+            with pytest.raises(RuntimeError, match="interrupted"):
+                repo.move_to_trash(other)
+        with trash._with_trash() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            assert trash.tombstoned_among(conn, ["found"]) == {"found"}
+        with pytest.raises(sqlite3.IntegrityError, match="transfer_writer_or_pending_guard"):
+            repo.record_recovery_probe_result(rid, email, "unique", 1, "found")
+        assert not repo.get_generation(gid)["job_id"]
+        db.init_db()
+    assert _probe(client, rid) == {"ok": True, "applied": True, "outcome": "unreachable",
+                                   "candidate_count": 0, "job_id": None}
+    assert _probe(client, rid, None)["outcome"] == "unreachable"
+    assert _anchor(client, rid).status_code == 409
+    assert not repo.get_generation(gid)["job_id"]
+    assert repo.prepare_recovery_requeue(rid, email)["status"] == "probe_unreachable"
+    assert not repo.list_recovery_probe_requests(email)
+
+
+@pytest.mark.parametrize("resolved", [True, False])
+def test_equal_fingerprint_defers_once_and_blocks_requeue(client, resolved):
+    rid, gid = _recovery_request()
+    other, other_gid = _recovery_request()
+    email = resolve_agent_account(None)["email"]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE gen_request SET submission_fingerprint=json_set(submission_fingerprint,"
+                     "'$.reference_roles',json(?),'$.arg_order',json(?)) WHERE id=?",
+                     ('["first","last"]', '[0,1]', rid))
+        conn.execute("UPDATE gen_request SET status='blocked', submission_fingerprint=json_set("
+                     "submission_fingerprint,'$.reference_roles',json(?)) WHERE id=?",
+                     ('["last","first"]', other))
+    assert _probe(client, rid) == {"ok": True, "applied": True, "outcome": "deferred",
+                                   "candidate_count": 1, "job_id": None}
+    _probe(client, rid, None)
+    saved = repo.list_recovery_probe_requests(email)[0]
+    assert (saved["recovery_probe_status"], saved["recovery_probe_job_id"]) == ("unique", "found")
+    assert repo.prepare_recovery_requeue(rid, email)["status"] == "candidate_found"
+    if resolved:
+        assert repo.apply_local_anchor(other_gid, other, "created", verifying=False)
+        assert _anchor(client, rid).json()["applied"]
+        assert repo.get_generation(gid)["job_id"] == "found"
+    else:
+        assert _anchor(client, rid).status_code == 409
+        assert repo.prepare_recovery_requeue(rid, email)["status"] == "probe_unreachable"
+        assert not repo.list_recovery_probe_requests(email)
+
+
+def test_saved_unique_conflict_stops_future_probes(client):
+    rid, gid = _recovery_request()
+    assert _probe(client, rid)["outcome"] == "unique"
+    other, _ = _recovery_request()
+    assert client.post(f"/api/gen-requests/{other}/anchor?job_id=found&verifying=true").json()["applied"]
+    assert _anchor(client, rid).status_code == 409
+    assert not repo.get_generation(gid)["job_id"]
+    assert repo.get_gen_request(rid)["recovery_probe_status"] == "unreachable"
+    assert client.get("/api/gen-requests/recovery-probes").json()["requests"] == []
+
+
+def test_probe_only_anchors_saved_job_and_merges_own_sync(client):
+    rid, gid = _recovery_request()
+    assert _probe(client, rid)["outcome"] == "unique"
+    assert _anchor(client, rid, "wrong").status_code == 409
+    synced = repo.create_local_generation({"prompt": "same"}, "me", creator_uid="artist")
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET creator_uid='artist' WHERE id=?", (gid,))
+        conn.execute("UPDATE generation SET origin='synced', job_id='found' WHERE id=?", (synced,))
+    assert _anchor(client, rid).json()["applied"]
+    assert repo.get_generation(synced) is None
+    with db.get_connection() as conn:
+        conn.execute("UPDATE gen_request SET recovery_probe_job_id='wrong' WHERE id=?", (rid,))
+    assert _anchor(client, rid, "wrong").status_code == 409
+    assert repo.get_generation(gid)["job_id"] == "found"
+
+
+def test_stale_probe_and_anchor_cannot_cross_submission(client):
+    rid, gid = _recovery_request()
+    email = resolve_agent_account(None)["email"]
+    assert _probe(client, rid, None, submission_token="previous") == {
+        "ok": True, "applied": False, "outcome": "stale", "candidate_count": 0, "job_id": None,
+    }
+    assert repo.prepare_recovery_requeue(rid, email)["status"] == "probe_required"
+    current = repo.list_recovery_probe_requests(email)[0]["submission_token"]
+    assert _probe(client, rid, submission_token=current)["outcome"] == "unique"
+    assert not _probe(client, rid, submission_token="previous")["applied"]
+    stale = _anchor(client, rid, submission_token="previous")
+    assert stale.status_code == 200 and stale.json()["outcome"] == "stale" and not stale.json()["applied"]
+    assert not repo.get_generation(gid)["job_id"]
+    assert _anchor(client, rid, submission_token=current).json()["applied"]
+
+
+def test_no_revive_outbox_is_settled(client):
+    rid, gid = _recovery_request()
+    assert repo.apply_local_anchor(gid, rid, "paid", verifying=False)
+    assert repo.apply_reconcile(gid, "paid", asset_type="image", asset_path=None, asset_thumb=None,
+                                created_at=None, sort_ts=None, status="done", error=None,
+                                force_fail_reason="invalid references")
+    response = client.post(f"/api/gen-requests/{rid}/anchor?job_id=paid&verifying=true")
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "applied": False, "request_status": "failed"}
+    assert repo.get_generation(gid)["status"] == "failed"
+    with db.get_connection() as conn:
+        conn.execute("UPDATE gen_request SET status='tracking' WHERE id=?", (rid,))
+    assert client.post(f"/api/gen-requests/{rid}/anchor?job_id=paid&verifying=true").status_code == 409
+    assert repo.get_generation(gid)["status"] == "failed"
+
+
+def test_legacy_probe_with_disjoint_window_and_existing_copy(client):
+    older, old_gid = _recovery_request()
+    rid, gid = _recovery_request()
+    with db.get_connection() as conn:
+        conn.execute("UPDATE gen_request SET updated_at=datetime('now','-1 hour'), "
+                     "submission_started_at=datetime('now','-2 hours') WHERE id=?", (older,))
+        conn.execute("UPDATE gen_request SET submission_fingerprint=json_remove(submission_fingerprint,"
+                     "'$.submission_token') WHERE id=?", (rid,))
+    assert _probe(client, rid, submission_token="ignored")["outcome"] == "unique"
+    assert _anchor(client, rid, submission_token="ignored").json()["applied"]
+    assert repo.apply_local_anchor(old_gid, older, "found", verifying=False)
+    assert _anchor(client, rid).json()["applied"]
+    assert repo.get_generation(gid)["job_id"] == repo.get_generation(old_gid)["job_id"] == "found"
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET status='failed', error='ordinary' WHERE id=?", (gid,))
+        conn.execute("UPDATE gen_request SET status='failed' WHERE id=?", (rid,))
+    assert _anchor(client, rid).json()["applied"]
+    assert repo.get_generation(gid)["status"] == "running"
+    assert repo.get_gen_request(rid)["status"] == "verifying"
+    child = repo.import_generation(gid, "me", creator_uid="artist")
+    assert not repo.get_generation(child)["job_id"]

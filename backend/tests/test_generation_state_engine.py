@@ -12,6 +12,7 @@ from unittest.mock import patch
 from app import db, db_migrations, repo
 from app.repo import asset_registry
 from app.repo import gen_requests as gen_requests_repo
+from app.repo.generation_sync import NO_REVIVE_ERROR
 
 
 class TestGenerationStateEngine:
@@ -82,6 +83,39 @@ class TestGenerationStateEngine:
                 ).fetchone()["status"]
                 == "running"
             )
+
+    def test_no_revive_rejects_running_and_anchor(self):
+        rid, gid = self._request()
+        repo.set_status(gid, "failed", NO_REVIVE_ERROR)
+        assert repo.set_status(gid, "running", "late") == "not_applied"
+        assert not repo.apply_local_anchor(gid, rid, "late")
+        assert repo.get_gen_request(rid)["status"] == "pending"
+        assert repo.get_generation(gid)["error"] == NO_REVIVE_ERROR
+        repo.set_status(gid, "failed", "ordinary")
+        assert repo.apply_local_anchor(gid, rid, "paid")
+        assert repo.get_generation(gid)["status"] == "running"
+
+    def test_same_second_resubmission_has_distinct_token(self):
+        rid, _ = self._request()
+        email = "worker@example.com"
+        fp = {"model": "model", "prompt_sha256": "a" * 64}
+        tokens = []
+        for _ in range(2):
+            repo.claim_pending_requests(email, 1, lease_owner="agent", submission_stage_capable=True)
+            assert repo.begin_request_submission(rid, email, "agent", fp)["transitioned"]
+            stored = repo.get_gen_request(rid)["submission_fingerprint"]
+            assert not repo.begin_request_submission(rid, email, "agent", fp)["transitioned"]
+            assert repo.get_gen_request(rid)["submission_fingerprint"] == stored
+            with db.get_connection() as conn:
+                conn.execute("UPDATE gen_request SET submission_started_at='2026-12-25 00:00:00' WHERE id=?", (rid,))
+            repo.mark_request_recovery_required(rid, email)
+            probe = repo.list_recovery_probe_requests(email)[0]
+            assert probe["fingerprint"] == fp
+            tokens.append(probe["submission_token"])
+            assert tokens[-1] and tokens[-1] == json.loads(stored)["submission_token"]
+            repo.record_recovery_probe_result(rid, email, "no_match", 0)
+            assert repo.prepare_recovery_requeue(rid, email)["status"] == "requeued"
+        assert tokens[0] != tokens[1]
 
     def test_anchor_is_tracking_not_done_and_terminal_requires_asset(self):
         rid, gen_id = self._request()
@@ -467,7 +501,9 @@ class TestGenerationStateEngine:
             rid, "worker@example.com", "agent-2", next_fingerprint
         )
         next_request = repo.get_gen_request(rid)
-        assert json.loads(next_request["submission_fingerprint"]) == next_fingerprint
+        stored = json.loads(next_request["submission_fingerprint"])
+        assert stored.pop("submission_token")
+        assert stored == next_fingerprint
         assert next_request["submission_started_at"]
 
     def test_unique_probe_job_is_persisted_for_exact_anchor_retry(self):
