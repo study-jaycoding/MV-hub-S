@@ -188,6 +188,32 @@ describe("workspace context", () => {
     expect(url).toContain("project_id=project-1");
   });
 
+  it("관리 조회 네 요청의 공통 필터 순서와 전용 인자를 유지한다", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okResponse({}));
+    vi.stubGlobal("fetch", fetchMock);
+    const filters = {
+      dateFrom: "2026-08-01", dateTo: "2026-08-06", timeFrom: "09:00", timeTo: "18:00",
+      projectId: "p", creatorUid: "u", workspaceId: "w", model: "m", groupId: "g",
+      accountEmail: "a+b@x.test", creditPeriod: "week" as const,
+    };
+    for (const f of [filters, {}]) {
+      await manageApi.teamOverview(f);
+      await manageApi.teamTimeseries("hour", f);
+      await manageApi.usageExport(f);
+      await manageApi.usageDetailExport(f);
+    }
+    const query = "date_from=2026-08-01&date_to=2026-08-06&time_from=09%3A00&time_to=18%3A00"
+      + "&project_id=p&creator_uid=u&workspace_id=w&model=m&group_id=g&account_email=a%2Bb%40x.test";
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `/api/manage/team-overview?${query}`,
+      `/api/manage/team-timeseries?bucket=hour&credit_period=week&${query}`,
+      `/api/manage/usage-export?${query}`,
+      `/api/manage/usage-detail-export?include_hf=1&${query}`,
+      "/api/manage/team-overview", "/api/manage/team-timeseries?bucket=hour",
+      "/api/manage/usage-export", "/api/manage/usage-detail-export?include_hf=1",
+    ]);
+  });
+
   it("잔액 표시는 CLI 선택이 아니라 앱에서 고른 워크스페이스를 따른다", () => {
     // account status(=CLI 선택 공간) 숫자를 그대로 쓰면 앱에서 팀을 바꿔도 이전 팀 잔액이 남는다.
     const ws = (id: string, name: string | null, credits: number, is_selected = false) => ({
