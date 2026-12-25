@@ -1172,7 +1172,7 @@ async def get_thumb(
     )
 
 
-@router.post("/upload", dependencies=[Depends(_require_local_assets)])
+@router.post("/upload", dependencies=[Depends(_assets_access.require_asset_upload)])
 async def upload_assets(
     request: Request,
     project: str = Form(...),
@@ -1493,7 +1493,7 @@ def _commit_import_and_sync(tmp,dest,name,digest,media_type,size,request,target_
     return target,reused,info
 
 
-@router.post("/capture", dependencies=[Depends(_require_local_assets)])
+@router.post("/capture", dependencies=[Depends(_assets_access.require_asset_upload)])
 async def upload_capture(request: Request, file: UploadFile = File(...),
                          target_project_id: str = Form(""), target_workspace_id: str = Form("")):
     from ..services.asset_sync import capture_local_operation
@@ -2345,7 +2345,7 @@ def locate_legacy_assets(body: LocateIn, request: Request):
     }
 
 
-@router.post("/reference-import", dependencies=[Depends(_require_local_assets)])
+@router.post("/reference-import", dependencies=[Depends(_assets_access.require_asset_upload)])
 async def upload_reference_import(
     request: Request,
     project: str = Form(""),
