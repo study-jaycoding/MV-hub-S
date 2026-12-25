@@ -639,6 +639,12 @@ class RecoveryProbeResultIn(BaseModel):
     outcome: str = Field(pattern="^(unique|multiple|no_match|unreachable)$")
     candidate_count: int = Field(ge=0, le=100)
     job_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    submission_token: Optional[str] = None
+
+
+class AnchorIn(BaseModel):
+    from_probe: bool = False
+    submission_token: Optional[str] = None
 
 
 class RecoveryDecisionIn(BaseModel):

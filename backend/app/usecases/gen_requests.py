@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from .. import active_account, repo
 from ..config import MANAGE_ENABLED
-from ..generation_result import ACTIVE_STATUSES, normalize_job_result
+from ..generation_result import ACTIVE_STATUSES, NormalizedJobResult, normalize_job_result
 from ..models import AUDIO_MODELS_V1, MEDIA_V2_MODELS, VIDEO_VOICE_MODELS, RegenerateIn
 from ..services import cli_bridge
 from ..services.release_update import local_write
@@ -426,17 +426,6 @@ def repair_canvas_generation_links(
         payload = repo.gen_recipe(link["generation_id"])
         if not payload:
             continue
-        # RL-04 fail-closed 는 repair 재큐잉에도 적용한다 — unknown 워크스페이스 payload 를
-        # pending 에 넣으면 신 에이전트는 거부하지만 구 에이전트가 이것만 골라(claim 게이트가
-        # team/personal 을 제외하므로) 현재 CLI 공간으로 실행해 오귀속 과금이 재현된다.
-        # 유령 placeholder 로 남기지 않게 명확한 실패로 종결한다(재생성은 사용자가 명시로).
-        if (payload.get("workspace") or {}).get("scope") not in ("team", "personal"):
-            repo.set_status(
-                link["generation_id"],
-                "failed",
-                error="워크스페이스를 확정할 수 없어 자동 복구를 중단했습니다 — 다시 생성해 주세요",
-            )
-            continue
         payload["source_gen_id"] = None
         payload["asset_content_protocol"] = 1
         generation = repo.get_generation(link["generation_id"])
@@ -516,7 +505,7 @@ async def claim_gen_requests(
         gen_id = item["gen_id"]
         claim_phase = item.get("claim_phase") or "submitting"
         if claim_phase == "submitting":
-            await _sync_io(repo.set_status, gen_id, "running", None)
+            card = await _sync_io(repo.set_status, gen_id, "running", None)
         log_event(
             _generation_log,
             "generation_claimed",
@@ -543,10 +532,11 @@ async def claim_gen_requests(
                 operation="record_started",
                 dirty_gen_id=gen_id,
             )
-            await manager.broadcast(
-                {"type": "progress", "generation_id": gen_id, "status": "running"},
-                account_uid=account_uid,
-            )
+            if card != "not_applied":
+                await manager.broadcast(
+                    {"type": "progress", "generation_id": gen_id, "status": "running"},
+                    account_uid=account_uid,
+                )
         else:
             claimed_needs_refresh = True
     if claimed_needs_refresh:
@@ -832,24 +822,43 @@ async def _fulfill_request(
     if not applied:
         return await _sync_io(repo.get_generation, gen_id)
 
+    await _notify_applied_result(
+        {**request_row, "id": request_id}, result, account_uid,
+        provider_fields={},
+        result_url=result.asset_path,
+    )
+    return await _sync_io(repo.get_generation, gen_id)
+
+
+async def _notify_applied_result(
+    request_row: dict,
+    result: NormalizedJobResult,
+    account_uid: str | None,
+    *,
+    provider_fields: dict[str, str],
+    result_url: str | None,
+) -> None:
+    gen_id = request_row["gen_id"]
     log_event(
         _generation_log,
         "generation_finalized",
         level=logging.ERROR if result.status == "failed" else logging.INFO,
         generation_id=gen_id,
-        request_id=request_id,
+        request_id=request_row.get("id"),
         job_id=result.job_id,
         status=result.status,
+        **provider_fields,
         asset_saved=bool(result.asset_path),
     )
     await _sync_io(
         journal_generation_event,
         "generation_finalized",
         gen_id,
-        request_id=request_id,
+        request_id=request_row.get("id"),
         job_id=result.job_id,
         from_phase=request_row.get("status"),
         to_phase=result.status,
+        **provider_fields,
         actor_uid=account_uid,
     )
     await _sync_io(
@@ -863,12 +872,11 @@ async def _fulfill_request(
             "type": "progress",
             "generation_id": gen_id,
             "status": result.status,
-            "result_url": result.asset_path,
+            "result_url": result_url,
             "error": result.error,
         },
         account_uid=account_uid,
     )
-    return await _sync_io(repo.get_generation, gen_id)
 
 
 @_account_scoped("request_row", from_request_row=True)
@@ -878,11 +886,15 @@ async def anchor_request(
     job_id: str,
     verifying: bool,
     account_uid: str | None,
-) -> bool:
+    *,
+    from_probe: bool = False,
+    submission_token: str | None = None,
+) -> bool | None:
     """job_id를 placeholder에 앵커하고, 실제 변경된 경우에만 진행 상태를 알린다."""
     gen_id = request_row["gen_id"]
     applied = await _sync_io(
-        repo.apply_local_anchor, gen_id, request_id, job_id, verifying=verifying
+        repo.apply_local_anchor, gen_id, request_id, job_id, verifying=verifying,
+        from_probe=from_probe, submission_token=submission_token,
     )
     if applied:
         log_event(
@@ -1163,7 +1175,7 @@ async def _reconcile_request(
                 reason_code=provider_kind,
                 actor_uid=account_uid,
             )
-        if note:
+        if note and card != "not_applied":
             await manager.broadcast(
                 {
                     "type": "progress",
@@ -1192,7 +1204,7 @@ async def _reconcile_request(
             error=repo.VERIFYING_NOTE,
             next_seconds=15,
         )
-        await _sync_io(repo.set_status, gen_id, "running", repo.VERIFYING_NOTE)
+        card = await _sync_io(repo.set_status, gen_id, "running", repo.VERIFYING_NOTE)
         if (
             request_row.get("status") != "verifying"
             or request_row.get("provider_status") != raw_provider_status
@@ -1219,15 +1231,16 @@ async def _reconcile_request(
                 reason_code="result_location_missing",
                 actor_uid=account_uid,
             )
-        await manager.broadcast(
-            {
-                "type": "progress",
-                "generation_id": gen_id,
-                "status": "running",
-                "error": repo.VERIFYING_NOTE,
-            },
-            account_uid=account_uid,
-        )
+        if card != "not_applied":
+            await manager.broadcast(
+                {
+                    "type": "progress",
+                    "generation_id": gen_id,
+                    "status": "running",
+                    "error": repo.VERIFYING_NOTE,
+                },
+                account_uid=account_uid,
+            )
         return {
             "ok": True,
             "applied": False,
@@ -1252,43 +1265,10 @@ async def _reconcile_request(
         params=result.params,
     )
     if applied:
-        log_event(
-            _generation_log,
-            "generation_finalized",
-            level=logging.ERROR if result.status == "failed" else logging.INFO,
-            generation_id=gen_id,
-            request_id=request_row.get("id"),
-            job_id=result.job_id,
-            status=result.status,
-            provider_status=raw_provider_status,
-            asset_saved=bool(result.asset_path),
-        )
-        await _sync_io(
-            journal_generation_event,
-            "generation_finalized",
-            gen_id,
-            request_id=request_row.get("id"),
-            job_id=result.job_id,
-            from_phase=request_row.get("status"),
-            to_phase=result.status,
-            provider_status=raw_provider_status,
-            actor_uid=account_uid,
-        )
-        await _sync_io(
-            pm_best_effort,
-            lambda manage: manage.record_completed(gen_id, job_id=result.job_id),
-            operation="record_completed",
-            dirty_gen_id=gen_id,
-        )
-        await manager.broadcast(
-            {
-                "type": "progress",
-                "generation_id": gen_id,
-                "status": result.status,
-                "result_url": result.asset_path if result.status != "failed" else None,
-                "error": result.error,
-            },
-            account_uid=account_uid,
+        await _notify_applied_result(
+            request_row, result, account_uid,
+            provider_fields={"provider_status": raw_provider_status},
+            result_url=result.asset_path if result.status != "failed" else None,
         )
     final = await _sync_io(repo.get_generation, gen_id)
     asset_saved = bool((final or {}).get("assets"))

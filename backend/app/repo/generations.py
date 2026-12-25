@@ -266,6 +266,8 @@ def set_status(gen_id: str, status: str, error: Optional[str] = None) -> str:
         row = conn.execute("SELECT status, error FROM generation WHERE id=?", (gen_id,)).fetchone()
         if row is None or row["status"] == "done":
             return "not_applied"
+        if status == "running" and row["status"] == "failed" and row["error"] == NO_REVIVE_ERROR:
+            return "not_applied"
         if row["status"] == status and row["error"] == stored:
             return "same"
         conn.execute("UPDATE generation SET status=?, error=? WHERE id=?", (status, stored, gen_id))
@@ -635,29 +637,121 @@ RECOVERY_REQUIRED_NOTE = (
 )
 
 
-def apply_local_anchor(gen_id: str, rid: str, job_id: str, *, verifying: bool = True) -> bool:
+_AMBIGUOUS_ACTIVE_PHASES = ("submitting", "running", "tracking", "verifying", "blocked")
+
+
+def _probe_fingerprint(raw):
+    try:
+        value = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _probe_key(fingerprint):
+    return (fingerprint.get("model"), fingerprint.get("prompt_sha256"), fingerprint.get("params") or {},
+            sorted(fingerprint.get("reference_roles") or []))
+
+
+def _probe_candidate_outcome(conn, current, fingerprint, job_id):
+    from .. import config
+    from . import trash
+
+    creator_uid = current["creator_uid"]
+    if not creator_uid and not config.AUTH_ENABLED:
+        # 공유 서버의 학습 UID는 요청자와 다른 계정의 것일 수 있다.
+        learned = conn.execute("SELECT value FROM app_setting WHERE key='my_creator_uid'").fetchone()
+        creator_uid = learned["value"] if learned else None
+    if trash.tombstoned_among(conn, [job_id]) or conn.execute(
+        "SELECT 1 FROM generation WHERE job_id=? AND id<>? AND ("
+        "COALESCE(origin,'local')<>'synced' OR deleted_at IS NOT NULL OR "
+        "(NULLIF(creator_uid,'') IS NOT NULL AND creator_uid IS NOT ?)) LIMIT 1",
+        (job_id, current["gen_id"], creator_uid),
+    ).fetchone():
+        return "unreachable"
+    if not fingerprint:
+        return "unique"
+    # 작업자가 양쪽 제출 구간을 각각 앞뒤 2분씩 넓혀 대조한다.
+    phases = ("recovery_required", "canceled", *_AMBIGUOUS_ACTIVE_PHASES)
+    others = conn.execute(
+        "SELECT r.submission_fingerprint FROM gen_request r LEFT JOIN generation g ON g.id=r.gen_id "
+        "LEFT JOIN trash.trashed t ON t.id=r.gen_id "
+        "WHERE r.account_email=? AND r.id<>? AND r.submission_fingerprint IS NOT NULL "
+        f"AND r.status IN ({','.join('?' for _ in phases)}) "
+        "AND NULLIF(g.job_id,'') IS NULL AND NULLIF(t.job_id,'') IS NULL "
+        "AND (r.status<>'canceled' OR NULLIF(r.submission_started_at,'') IS NOT NULL) "
+        "AND (r.submission_started_at IS NULL OR r.submission_started_at<=datetime(?,'+4 minutes')) "
+        # 취소 후에도 캔버스 연결로 updated_at이 바뀔 수 있다.
+        "AND (? IS NULL OR (g.id IS NOT NULL AND r.status NOT IN ('recovery_required','canceled')) OR "
+        "CASE WHEN r.status='canceled' THEN COALESCE(r.terminal_at,r.updated_at) "
+        "WHEN r.status='recovery_required' THEN r.updated_at "
+        # 본체가 없으면 만료 정리가 건너뛰지만 삭제 뒤에도 제출이 이어질 수 있다.
+        "ELSE COALESCE(r.lease_expires_at,r.updated_at) END "
+        ">=datetime(?,'-4 minutes'))",
+        (current["account_email"], current["id"], *phases, current["updated_at"],
+         current["submission_started_at"], current["submission_started_at"]),
+    )
+    key = _probe_key(fingerprint)
+    for other in others:
+        if _probe_key(_probe_fingerprint(other[0])) == key:
+            return "deferred"
+    return "unique"
+
+
+def apply_local_anchor(
+    gen_id: str, rid: str, job_id: str, *, verifying: bool = True,
+    from_probe: bool = False, submission_token: str | None = None,
+) -> bool | None:
     """job_id 앵커: 요청은 tracking/verifying으로 옮기고 generation은 running으로 유지한다.
 
     verifying=True(모호한 결말·재시작 복구): generation.error 에 '확인중' 문구 → UI '확인중' 표시.
     verifying=False(create-first 정상 흐름): 제출 직후 곧바로 앵커 — error=NULL 로 둬 UI 는 '생성중'으로
       자연스럽게 표시하고, wait 이 완료를 확정할 때까지 유지한다.
 
-    같은 job_id 재전송은 멱등이며, terminal 완료/취소는 절대 되돌리지 않는다."""
+    같은 job_id 재전송은 멱등이며, 이전 제출의 조사 앵커는 None으로 구별한다."""
+    from . import trash
+
     note = VERIFYING_NOTE if verifying else None
     phase = "verifying" if verifying else "tracking"
-    with get_connection() as conn:
+    with (trash._with_trash() if from_probe else get_connection()) as conn:
         conn.execute("BEGIN IMMEDIATE")
         current = conn.execute(
-            "SELECT r.status, g.job_id FROM gen_request r JOIN generation g ON g.id=r.gen_id "
+            "SELECT r.id, r.gen_id, r.status, r.account_email, r.submission_started_at, r.updated_at, "
+            "r.submission_fingerprint, r.recovery_probe_status, r.recovery_probe_job_id, "
+            "g.job_id, g.creator_uid, g.status card_status, g.error card_error "
+            "FROM gen_request r JOIN generation g ON g.id=r.gen_id "
             "WHERE r.id=? AND r.gen_id=?",
             (rid, gen_id),
         ).fetchone()
-        if not current or current["status"] in ("done", "canceled"):
+        if not current:
             conn.execute("ROLLBACK")
             return False
-        if current["status"] == "failed" and current["job_id"] not in (None, "", job_id):
+        if from_probe:
+            fingerprint = _probe_fingerprint(current["submission_fingerprint"])
+            if fingerprint.get("submission_token") not in (None, submission_token):
+                conn.execute("ROLLBACK")
+                return None
+        if current["status"] in ("done", "canceled") or (
+            current["card_status"] == "failed" and current["card_error"] == NO_REVIVE_ERROR
+        ):
             conn.execute("ROLLBACK")
             return False
+        if (from_probe or current["status"] == "failed") and current["job_id"] not in (None, "", job_id):
+            conn.execute("ROLLBACK")
+            return False
+        probe_retry = from_probe and current["job_id"] == job_id
+        if from_probe and not probe_retry:
+            if (current["status"] != "recovery_required" or current["recovery_probe_status"] != "unique"
+                    or current["recovery_probe_job_id"] != job_id):
+                conn.execute("ROLLBACK")
+                return False
+            if _probe_candidate_outcome(conn, current, fingerprint, job_id) != "unique":
+                conn.execute(
+                    "UPDATE gen_request SET recovery_probe_status='unreachable', recovery_probe_matches=0, "
+                    "recovery_probe_at=datetime('now'), recovery_probe_job_id=NULL WHERE id=?", (rid,),
+                )
+                conn.execute("COMMIT")
+                return False
         cur = conn.execute(
             "UPDATE gen_request SET status=?, error=?, check_failures=0, "
             "next_check_at=datetime('now'), lease_expires_at=datetime('now','+5 minutes'), "
@@ -672,13 +766,14 @@ def apply_local_anchor(gen_id: str, rid: str, job_id: str, *, verifying: bool = 
             "SELECT id FROM generation WHERE job_id=? AND id<>? AND origin='synced'",
             (job_id, gen_id),
         ).fetchone()
-        if dup:
+        if dup and not probe_retry:
             _delete_generation(conn, dup["id"])
-        # generation: running + job_id. done 만 보호하고 failed 는 되살린다(부팅정리·stale 회수 복구).
+        # 일반 실패는 부팅 정리 뒤 늦게 도착한 정상 결과일 수 있다.
         conn.execute(
             "UPDATE generation SET job_id=?, status='running', error=? WHERE id=? AND status <> 'done'",
             (job_id, note, gen_id),
         )
+        conn.execute("COMMIT")
     return True
 
 
