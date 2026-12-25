@@ -33,11 +33,11 @@ import { submitCanvasResult, type EditCanvasOps } from "../../lib/canvasResultSu
 import { drawItem, type RegionAction, type RegionItem, type DrawItem } from "./drawing/strokes";
 import { api, type GenerationCreateBody } from "../../api";
 import { runSubmission } from "../../features/generation/api";
-import { forgetRequestKey, libraryRequestKey, pendingRequestKey } from "../../lib/pendingGenerationRequest";
+import { forgetRequestKey, isReusedKeyConflict, libraryRequestKey, pendingRequestKey } from "../../lib/pendingGenerationRequest";
 import { saveKtResult } from "../../lib/ktResult";
 import { fetchBlob } from "../../lib/download";
 import { flashMsg } from "../../lib/flash";
-import { HttpError } from "../../lib/http";
+import { errorDetail, HttpError } from "../../lib/http";
 import { generationIssueFor } from "../../lib/generationDisplay";
 import { isGenerationWorkspaceReady } from "../../lib/workspaceContext";
 import { holdUnload } from "../../lib/unloadGuard";
@@ -1089,6 +1089,7 @@ export function PartialEditModal({
       for (const ref of refBits) if (ref.discardToken) api.discardCapture(ref.discardToken).catch(() => {});
     };
     let created: Generation;
+    let rechecked = false;
     if (canvasTarget && canvas) {
       const result = await submitCanvasResult(canvasTarget, canvas, body, workspace, editLabel);
       setUncertain(result.kind === "unknown" ? { body } : null);
@@ -1111,8 +1112,9 @@ export function PartialEditModal({
         send: api.prepareCreate(body, workspace, undefined, id),
       });
       if (!result.generation) {
-        const unknown = reused || result.outcome.kind === "acceptance_unknown";
         const error = result.error;
+        const conflict = isReusedKeyConflict(reused, error);
+        const unknown = reused || result.outcome.kind === "acceptance_unknown";
         if (!unknown) {
           forgetRequestKey(key, id);
           if (error instanceof HttpError && (error.status === 400 || error.status === 422)) discardNew();
@@ -1120,9 +1122,17 @@ export function PartialEditModal({
         if (mountedRef.current) {
           setSubmitting(false);
           if (!stillOpen()) return;
-          if (unknown) {
+          if (conflict) {
+            const reason = errorDetail(error);
+            setUncertain(null);
+            setError(t("앞서 보낸 같은 요청을 서버가 이미 받았습니다 — 라이브러리에서 결과를 먼저 확인하세요. 다시 누르면 새로 만들어 크레딧이 또 나갑니다.")
+              + (reason ? " " + reason : ""));
+            forgetRequestKey(key, id);
+          } else if (unknown) {
             setUncertain({ body, id });
+            const reason = result.outcome.kind === "rejected" && error ? requestError(errorDetail(error), error) : "";
             setError(reused ? t("앞서 보낸 요청이 접수됐는지 확인하지 못했습니다 — 라이브러리에서 기존 요청을 먼저 확인해 주세요.")
+              + (reason ? " " + reason : "")
               : t("수정 요청이 접수됐는지 확인하지 못했습니다 — 접수 확인을 누르면 같은 요청으로 확인합니다."));
           } else {
             setError(requestError(error ? t("생성 요청 실패") + " — " + String(error) : t("생성 요청을 제출하지 못했습니다."), error));
@@ -1132,6 +1142,7 @@ export function PartialEditModal({
       }
       forgetRequestKey(key, id);
       if (mountedRef.current) setUncertain(null);
+      rechecked = reused;
       created = result.generation;
     }
     if (!isOperationContextCurrent(operation)) {
@@ -1140,11 +1151,12 @@ export function PartialEditModal({
     }
     // 서버가 생성과 함께 수정 원본을 기록한다. 별도 연결 요청은 없다.
     onQueued(created); // 카드가 생겼으면 unmount 여부와 무관하게 목록에 알린다
+    if (rechecked) flashMsg(t("앞서 보낸 요청으로 확인했습니다. 한 장 더 만들려면 다시 누르세요."));
     if (!mountedRef.current) return;
     setQueuedId(created.id);
     setHistoryTick(n => n + 1);
     if (!WAIT_IN_WINDOW) {
-      flashMsg(`${editLabel} 요청을 보냈습니다 — 완료되면 라이브러리 카드에 나타납니다.`);
+      if (!rechecked) flashMsg(`${editLabel} 요청을 보냈습니다 — 완료되면 라이브러리 카드에 나타납니다.`);
       setSubmitting(false);
       return;
     }

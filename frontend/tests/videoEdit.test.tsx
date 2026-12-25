@@ -654,17 +654,62 @@ describe("video edit reuses annotation UI", () => {
     await act(async () => gen().click());
     expect(calls[3][3]).not.toBe(calls[0][3]);
   });
+  it("라이브러리 수정에서 재사용 키의 표식 없는 409만 접수 확인을 풀고 새 요청 비용을 알린다", async () => {
+    const { HttpError } = await import("../src/lib/http");
+    mocks.uploadCapture.mockResolvedValue({ project: "project", path: "conflict.png", reused: false, discard_token: "capture" });
+    mocks.prepareCreate.mockReturnValueOnce(async () => { throw new HttpError(409, "conflict"); })
+      .mockReturnValueOnce(async () => { throw new HttpError(409, "paused", "paused", undefined, true); })
+      .mockReturnValueOnce(async () => { throw new HttpError(409, "409: KT 결과를 먼저 저장하세요."); });
+    await render(); await prompt(); await generate();
+    const button = () => container.querySelector(".partial-edit-gen")!.textContent;
+    expect(button()).toContain("접수 확인");
+    await generate();
+    expect(button()).toContain("접수 확인");
+    await generate();
+    expect(container.textContent).toContain("크레딧이 또 나갑니다");
+    expect(container.textContent).toContain("나갑니다. KT 결과를 먼저 저장하세요.");
+    expect(button()).toContain("Generate");
+    expect(mocks.queued).not.toHaveBeenCalled();
+    expect(mocks.discard).not.toHaveBeenCalled();
+    await generate();
+    const keys = mocks.prepareCreate.mock.calls.map(call => call[3]);
+    expect(keys.slice(1, 3)).toEqual([keys[0], keys[0]]);
+    expect(keys[3]).not.toBe(keys[0]);
+  });
+  it.each(["closed", "changed"])("수정 재확인 409 안내가 불가능하면 키를 유지한다 (%s)", async mode => {
+    const { HttpError } = await import("../src/lib/http");
+    let refuse!: () => void;
+    mocks.uploadCapture.mockResolvedValue({ project: "project", path: mode + ".png", reused: true });
+    mocks.prepareCreate.mockReturnValueOnce(async () => { throw new Error("offline"); })
+      .mockReturnValueOnce(() => new Promise((_, reject) => { refuse = () => reject(new HttpError(409, "conflict")); }));
+    await render(); await prompt(); await generate(); await generate();
+    if (mode === "closed") await act(async () => root.render(null));
+    else mocks.current = false;
+    await act(async () => refuse());
+    expect(container.textContent).not.toContain("크레딧이 또 나갑니다");
+    await act(async () => root.render(null));
+    mocks.current = true;
+    await render(); await prompt(); await generate();
+    const keys = mocks.prepareCreate.mock.calls.map(call => call[3]);
+    expect(keys).toEqual([keys[0], keys[0], keys[0]]);
+    expect(mocks.queued).toHaveBeenCalledOnce();
+  });
+
   it("수정 창을 닫고 같은 본문을 복원하면 422에도 앞선 키와 캡처를 유지한다", async () => {
     const { HttpError } = await import("../src/lib/http");
     mocks.uploadCapture.mockResolvedValue({ project: "project", path: "reopened.png", reused: false, discard_token: "capture" });
     mocks.prepareCreate.mockReturnValueOnce(async () => { throw new Error("offline"); })
-      .mockReturnValueOnce(async () => { throw new HttpError(422, "invalid"); });
+      .mockReturnValueOnce(async () => { throw new HttpError(422, "invalid", "invalid_edit_state"); });
     await render(); await prompt(); await generate();
     await act(async () => root.render(null));
     await render(); await prompt(); await generate();
     expect(container.textContent).toContain("기존 요청");
+    expect.soft(container.textContent).toContain("수정 상태를 저장할 수 없습니다");
     expect(mocks.discard).not.toHaveBeenCalled();
-    await generate();
+    const flash = vi.fn();
+    window.addEventListener("ch:flash", flash);
+    try { await generate(); } finally { window.removeEventListener("ch:flash", flash); }
+    expect(flash).toHaveBeenLastCalledWith(expect.objectContaining({ detail: "앞서 보낸 요청으로 확인했습니다. 한 장 더 만들려면 다시 누르세요." }));
     expect(mocks.queued).toHaveBeenCalledOnce();
     const calls = mocks.prepareCreate.mock.calls;
     expect(calls.slice(1)).toEqual([calls[0], calls[0]]);

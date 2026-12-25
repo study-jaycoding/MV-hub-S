@@ -1,7 +1,7 @@
 import { useScopedConfirm } from "./useScopedConfirm";
 import { captureSubmissionScope } from "../app/operationContext";
 import { prepareRegenerateSubmission, runSubmission } from "../features/generation/api";
-import { forgetRequestKey, libraryRequestKey, pendingRequestKey } from "./pendingGenerationRequest";
+import { forgetRequestKey, isReusedKeyConflict, libraryRequestKey, pendingRequestKey } from "./pendingGenerationRequest";
 import type { SubmissionContext, SubmissionDestination } from "../shared/contracts/generation";
 import { useRef } from "react";
 import { t } from "./i18n";
@@ -110,10 +110,18 @@ export function useGenerationCardActions({
     }
     if (!result.generation) {
       if (result.outcome.kind === "acceptance_unknown") submission?.onUnknown?.();
-      if (result.outcome.kind === "acceptance_unknown" || request?.reused || submission?.rechecking) {
-        if (operationScope.isCurrent!()) flash(request?.reused
-          ? t("앞서 보낸 요청이 접수됐는지 확인하지 못했습니다 — 라이브러리에서 기존 요청을 먼저 확인해 주세요.")
-          : t("재생성 요청이 접수됐는지 확인하지 못했습니다 — 다시 누르면 같은 요청으로 확인합니다."));
+      const rechecking = request?.reused ?? submission?.rechecking ?? false;
+      if (result.outcome.kind === "acceptance_unknown" || rechecking) {
+        if (!operationScope.isCurrent!()) return null;
+        const conflict = isReusedKeyConflict(rechecking, result.error);
+        const reason = result.error && (result.outcome.kind === "rejected" || conflict) ? errorDetail(result.error) : "";
+        const message = conflict && request
+          ? t("앞서 보낸 같은 요청을 서버가 이미 받았습니다 — 라이브러리에서 결과를 먼저 확인하세요. 다시 누르면 새로 만들어 크레딧이 또 나갑니다.")
+          : request?.reused ? t("앞서 보낸 요청이 접수됐는지 확인하지 못했습니다 — 라이브러리에서 기존 요청을 먼저 확인해 주세요.")
+          : t("재생성 요청이 접수됐는지 확인하지 못했습니다 — 다시 누르면 같은 요청으로 확인합니다.");
+        flash(message + (reason ? " " + reason : ""));
+        // 새 요청 비용을 알린 라이브러리 키만 해제한다. 캔버스 자리는 복구 결과를 따른다.
+        if (conflict && key && request) forgetRequestKey(key, request.id);
         return null;
       }
       if (key && request) forgetRequestKey(key, request.id);
@@ -127,6 +135,7 @@ export function useGenerationCardActions({
     if (!operationScope.isCurrent!()) return result.generation;
     flash(result.outcome.kind === "accepted_local_pending"
       ? t("생성 요청은 접수됐습니다. 화면 반영 실패 — 재시작 시 자동 복구")
+      : request?.reused ? t("앞서 보낸 요청으로 확인했습니다. 한 장 더 만들려면 다시 누르세요.")
       : t("재생성 잡을 큐에 등록했습니다."));
     try {
       await reload();

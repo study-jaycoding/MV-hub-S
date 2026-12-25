@@ -2,6 +2,7 @@ import { newGenerationRequestKey } from "../features/generation/api";
 import type { GenerationCreateBody, OperationContext, RegenerateBody } from "../shared/contracts/generation";
 import type { WorkspaceContext } from "../types";
 import { sha256Js } from "./editShare";
+import { HttpError } from "./http";
 import { STORAGE_KEYS } from "./storageKeys";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -18,12 +19,21 @@ export function libraryRequestKey(
   return sha256Js(new TextEncoder().encode(JSON.stringify(identity)));
 }
 
+// 첫 409는 예약 충돌일 수도 있다. 같은 키로 확인해도 표식 없는 409일 때만 키를 놓는다.
+export function isReusedKeyConflict(reused: boolean, error: unknown): boolean {
+  return reused && error instanceof HttpError && error.status === 409 && !error.notStarted;
+}
+
 function savedKeys(storageKey: string): Record<string, string> | null {
+  let raw;
   try {
-    return JSON.parse(localStorage.getItem(storageKey) ?? "{}") ?? {};
+    raw = localStorage.getItem(storageKey);
   } catch {
     return storageKey === STORAGE_KEYS.upscalePending ? {} : null;
   }
+  try {
+    return JSON.parse(raw ?? "{}") ?? {};
+  } catch { return {}; }
 }
 function saveKeys(storageKey: string, next: Record<string, string>) {
   try {

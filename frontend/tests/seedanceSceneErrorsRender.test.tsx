@@ -286,8 +286,9 @@ describe("App: 프롬프트 숨김 상태에서 씬의 부분 성공과 카드�
   }, 20_000);
 
   it.each(["accepted", "attached", "gone"])("unknown_regen_reuses_link_until_reconciled (%s)", async outcome => {
+    const { HttpError } = await import("../src/lib/http");
     const send = vi.fn().mockRejectedValueOnce(new TypeError("lost"))
-      .mockRejectedValueOnce(Object.assign(new Error("refused"), { status: 400 }));
+      .mockRejectedValueOnce(new HttpError(outcome === "accepted" ? 400 : 409, "서버에서 이어 갈 수 없음"));
     const prepare = vi.fn((_id, _body, _ws, link) => {
       send.mockResolvedValue({ ...regenTarget, id: link.generation_id });
       return send;
@@ -304,11 +305,17 @@ describe("App: 프롬프트 숨김 상태에서 씬의 부분 성공과 카드�
     expect(send).toHaveBeenCalledTimes(1);
     sceneConfirmFails = false;
     await regenerate();
+    expect(view.container.textContent).toContain("다시 누르면 같은 요청으로 확인합니다. 서버에서 이어 갈 수 없음");
     expect(prepare.mock.calls.at(-1)![3]).toEqual(first);
     expect(made().pendingGenerationAttempts?.map(a => a.attemptId)).toEqual([first.attempt_id]);
     if (outcome !== "accepted") {
-      made().pendingGenerationAttempts = undefined;
-      if (outcome === "gone") Object.assign(made(), { genId: regenTarget.id, genIds: [regenTarget.id] });
+      // 표식 없는 409 자체로는 예약을 지우지 않는다. 창 복귀 때 실제 복구 훅이 서버 연결을 대조한다.
+      if (outcome === "attached") boundary.api.resolveCanvasGenerationLinks.mockResolvedValue({ links: [first] });
+      else made().pendingGenerationAttempts![0].createdAt -= 120_001;
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await settle();
+      expect(made().pendingGenerationAttempts).toBeUndefined();
+      expect(made().genIds?.includes(first.generation_id)).toBe(outcome === "attached");
     }
     await regenerate();
     expect(send).toHaveBeenCalledTimes(outcome === "attached" ? 2 : 3);
