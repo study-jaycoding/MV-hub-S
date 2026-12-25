@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from app import db, repo
 from app.models import GenRequestIn, RegenerateIn
@@ -362,28 +362,29 @@ def test_kling_requests_need_kling_agent_capability(content):
     begin 에서도 409. 다른 모델 요청은 그대로 받는다."""
     payload = {"model": MODEL, "prompt": "fixed", "params": {"resolution": "1080p", "duration": 5}}  # Draft 는 begin 에 지문이 따로 필요하다
     rid = repo.create_gen_request(EMAIL, "artist", repo.create_local_generation(payload, "me", creator_uid="artist"), "create", payload)
+    request = Request({"type": "http", "headers": [(b"x-mvhub-hf-email", EMAIL.encode())]})
     with _agent_routes():
         assert asyncio.run(routes.pending_gen_requests_exist(object(), capability=OLD_CAPS, agent_id="old")) == {"pending": False}
-        assert asyncio.run(routes.pending_gen_requests(object(), capability=OLD_CAPS, agent_id="old")) == []
+        assert asyncio.run(routes.pending_gen_requests(request, capability=OLD_CAPS, agent_id="old")) == []
         # Kling 과 다른 모델이 함께 대기하면 옛 에이전트는 다른 모델만 집고 Kling 은 대기로 남는다
         mixed = {"model": "seedance_2_5", "prompt": "fixed", "params": {"resolution": "1080p"}}
         mixed_rid = repo.create_gen_request(EMAIL, "artist", repo.create_local_generation(mixed, "me", creator_uid="artist"), "create", mixed)
         assert asyncio.run(routes.pending_gen_requests_exist(object(), capability=OLD_CAPS, agent_id="old")) == {"pending": True}
-        assert [item["id"] for item in asyncio.run(routes.pending_gen_requests(object(), capability=OLD_CAPS, agent_id="old"))] == [mixed_rid]
+        assert [item["id"] for item in asyncio.run(routes.pending_gen_requests(request, capability=OLD_CAPS, agent_id="old"))] == [mixed_rid]
         assert repo.get_gen_request(rid)["status"] == "pending"
         new_caps = OLD_CAPS + ",kling-45-v2"
         assert asyncio.run(routes.pending_gen_requests_exist(object(), capability=new_caps, agent_id="new")) == {"pending": True}
-        assert [item["id"] for item in asyncio.run(routes.pending_gen_requests(object(), capability=new_caps, agent_id="new"))] == [rid]
+        assert [item["id"] for item in asyncio.run(routes.pending_gen_requests(request, capability=new_caps, agent_id="new"))] == [rid]
         # 정상으로 집은 같은 소유자라도 begin 에 표식이 없으면 막는다(상태 검사가 아니라 표식 검사로 409)
         with pytest.raises(HTTPException) as error:
-            asyncio.run(routes.begin_gen_request_submission(rid, object(), agent_id="new", capability=OLD_CAPS))
+            asyncio.run(routes.begin_gen_request_submission(rid, request, agent_id="new", capability=OLD_CAPS))
         assert error.value.status_code == 409 and "Kling" in error.value.detail
         assert repo.get_gen_request(rid)["status"] == "claimed"
-        assert asyncio.run(routes.begin_gen_request_submission(rid, object(), agent_id="new", capability=new_caps))["applied"] is True
+        assert asyncio.run(routes.begin_gen_request_submission(rid, request, agent_id="new", capability=new_caps))["applied"] is True
         # 다른 모델 요청은 표식 없는 에이전트도 그대로 받는다
         other = {"model": "seedance_2_5", "prompt": "fixed", "params": {"resolution": "1080p"}}
         other_rid = repo.create_gen_request(EMAIL, "artist", repo.create_local_generation(other, "me", creator_uid="artist"), "create", other)
-        assert [item["id"] for item in asyncio.run(routes.pending_gen_requests(object(), capability=OLD_CAPS, agent_id="new"))] == [other_rid]
+        assert [item["id"] for item in asyncio.run(routes.pending_gen_requests(request, capability=OLD_CAPS, agent_id="new"))] == [other_rid]
 
 
 def test_kling_recovery_probe_needs_kling_agent_capability(content):

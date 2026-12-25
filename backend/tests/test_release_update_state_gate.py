@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from app.services import release_update as service
 
@@ -472,7 +472,6 @@ def test_start_writer_cannot_enter_between_final_check_and_status_write(isolated
 def test_unreadable_state_blocks_each_admission_gate_with_clear_message(isolated, monkeypatch, point):
     from app.routers import comfy, gen_requests, resolve_integration
     from contextlib import nullcontext
-    from fastapi import Request
 
     h = isolated
     h.put(_active("idle") if point in {"begin", "comfy_after"} else b"{")
@@ -512,7 +511,8 @@ def test_unreadable_state_blocks_each_admission_gate_with_clear_message(isolated
         if point == "create":
             asyncio.run(gen_requests.create_gen_request(None, None))
         elif point == "begin":
-            asyncio.run(gen_requests.begin_gen_request_submission("synthetic-rid", None, "synthetic-agent"))
+            request = Request({"type": "http", "headers": [(b"x-mvhub-hf-email", b"synthetic@example.invalid")]})
+            asyncio.run(gen_requests.begin_gen_request_submission("synthetic-rid", request, "synthetic-agent"))
         elif point.startswith("comfy"):
             comfy.run(request=Request({"type": "http", "headers": [(b"x-mvhub-comfy-protocol", b"2")], "client": ("127.0.0.1", 1)}),
                       content='{"1":{"class_type":"SaveImage","inputs":{}}}',
@@ -541,5 +541,6 @@ def test_unreadable_state_keeps_agent_polling_idle_without_claims(isolated, monk
     claim = AsyncMock(side_effect=AssertionError("No claim while update state is unknown"))
     monkeypatch.setattr(gen_requests, "claim_gen_requests", claim)
     assert asyncio.run(gen_requests.pending_gen_requests_exist(None)) == {"pending": False}
-    assert asyncio.run(gen_requests.pending_gen_requests(None)) == []
+    request = Request({"type": "http", "headers": [(b"x-mvhub-hf-email", b"synthetic@example.invalid")]})
+    assert asyncio.run(gen_requests.pending_gen_requests(request)) == []
     claim.assert_not_awaited()

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from app import db, deps, repo
 from app.models import (
@@ -118,6 +118,7 @@ def test_pause_on_rejects_intake_and_off_restores_success(fence_db):
 def test_pause_on_rejects_claim_and_off_claims_normally(fence_db):
     request_id, generation_id = _request_row()
     account = {"email": "worker@example.com", "creator_uid": "creator-1"}
+    request = Request({"type": "http", "headers": [(b"x-mvhub-hf-email", account["email"].encode())]})
     repo.set_setting(gen_requests_router._GENERATION_DEPLOYMENT_PAUSE_KEY, "1")
 
     with patch.object(
@@ -125,7 +126,7 @@ def test_pause_on_rejects_claim_and_off_claims_normally(fence_db):
     ), pytest.raises(HTTPException) as caught:
         asyncio.run(
             gen_requests_router.pending_gen_requests(
-                object(),
+                request,
                 capability="workspace,submission-stage",
                 agent_id="agent-1",
             )
@@ -145,7 +146,7 @@ def test_pause_on_rejects_claim_and_off_claims_normally(fence_db):
     ), patch.object(gen_requests_router, "schedule_telemetry_drain"):
         claimed = asyncio.run(
             gen_requests_router.pending_gen_requests(
-                object(),
+                request,
                 capability="workspace,submission-stage",
                 agent_id="agent-1",
             )

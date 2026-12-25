@@ -643,9 +643,9 @@ async def pending_gen_requests_exist(
 
 @contextlib.asynccontextmanager
 async def _submission_scope(request: Request):
-    """헤더가 없는 옛 작업자는 그대로 둔다. 로컬 DB는 기다리는 동안에도 접수 계정으로 고정."""
-    reported = getattr(request, "headers", {}).get("X-MVHub-HF-Email")
-    if reported is None or AUTH_ENABLED:
+    """옛 작업자도 접수 계정과 비교하도록 로컬 DB를 요청 동안 고정한다."""
+    reported = request.headers.get("X-MVHub-HF-Email", "")
+    if AUTH_ENABLED:
         yield _require_account(request), reported, None
         return
     epoch = getattr(request.state, "account_epoch", active_account.account_epoch())
@@ -654,9 +654,7 @@ async def _submission_scope(request: Request):
         yield _require_account(request), reported, epoch
 
 
-def _hf_check(acc: dict, reported: str | None, epoch: int | None) -> str | None:
-    if reported is None:
-        return None
+def _hf_check(acc: dict, reported: str, epoch: int | None) -> str:
     expected = norm_email(acc["email"] if AUTH_ENABLED else active_account.account_key())
     if epoch is not None and epoch != active_account.account_epoch():
         result = "unknown"
@@ -704,7 +702,7 @@ async def _pending_for_account(acc, reported, epoch, limit, capability, agent_id
     if await _paid_claim_blocked(acc, caps, agent_id, route="pending"):
         return []
     check = _hf_check(acc, reported, epoch)
-    if response is not None and check:
+    if response is not None:
         response.headers["X-MVHub-HF-Check"] = check
     if check in ("mismatch", "unknown"):
         return []

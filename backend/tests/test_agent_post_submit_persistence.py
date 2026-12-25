@@ -62,7 +62,9 @@ def harness(tmp_path, monkeypatch):
     agent.time = SimpleNamespace(monotonic=lambda: clock.now, time=lambda: 1000.0 + clock.now)
     agent.ThreadPoolExecutor = InlineExecutor
     agent._cli_account_email = Mock(return_value=ACCOUNT)
-    monkeypatch.setenv("HIGGSFIELD_CREDENTIALS_PATH", str(tmp_path / "credentials.json"))
+    credentials = tmp_path / "credentials.json"
+    credentials.write_bytes(b"stable")
+    monkeypatch.setenv("HIGGSFIELD_CREDENTIALS_PATH", str(credentials))
     agent._load_upload_cache = lambda account: {}
     agent._allowed_params = lambda cli, model: set()
     agent._ensure_request_workspace = lambda cli, workspace: ("synthetic-workspace", None)
@@ -233,16 +235,53 @@ def test_cancelled_claim_refills_slot_before_other_submit_finishes(harness, monk
     assert len(h.creates) == 1
 
 
+@pytest.mark.parametrize("stage", ["upload", "create"])
+@pytest.mark.parametrize("new_email,reason", [(None, "unknown"), ("other@example.invalid", "mismatch")])
+def test_hf_missing_credentials_rechecks_before_each_call(harness, tmp_path, stage, new_email, reason):
+    h = harness
+    agent = h.agent
+    (tmp_path / "credentials.json").unlink()
+    if stage == "upload":
+        h.requests[0].update(model="seedance_2_5", references=[
+            {"file_path": "ref", "type": "image", "role": "@Image1"}])
+        def resolve(*args):
+            agent._cli_account_email.return_value = new_email
+            return {"ref": "resolved"}, []
+        agent._resolve_refs_for = resolve
+    else:
+        original = agent._begin_submission
+        def begin(*args):
+            result = original(*args)
+            agent._cli_account_email.return_value = new_email
+            return result
+        agent._begin_submission = begin
+    h.execute()
+    assert agent._hf_hold_reason == reason
+    assert h.calls.count("release-claim") == 1
+    assert ("begin-submission" in h.calls) == (stage == "create")
+    assert not h.creates
+    agent._cli_json.assert_not_called()
+
+
+def test_hf_missing_credentials_never_shares_a_previous_check(harness, tmp_path):
+    agent = harness.agent
+    (tmp_path / "credentials.json").unlink()
+    harness.execute(2)
+    assert len(harness.creates) == 2
+    # 최초 조회 한 번 + 각 요청의 공간 확인 전후와 생성 직전
+    assert agent._cli_account_email.call_count == 1 + 2 * 3
+
+
 def test_hf_recheck_when_credentials_reappear(harness, tmp_path):
     agent = harness.agent
     path = tmp_path / "credentials.json"
     path.write_bytes(b"first")
-    agent._cli_account_email.side_effect = [ACCOUNT, ACCOUNT, None]
+    agent._cli_account_email.side_effect = [ACCOUNT, ACCOUNT, ACCOUNT, None]
     account = agent._SubmissionAccount(agent._cycle_account_email("cli"))
     path.unlink()
     account.check("cli")
     account.check("cli")
-    assert agent._cli_account_email.call_count == 2
+    assert agent._cli_account_email.call_count == 3
     path.write_bytes(b"second")
     with pytest.raises(agent._AccountChanged):
         account.check("cli")

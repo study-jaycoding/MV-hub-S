@@ -68,16 +68,16 @@ class TestGenRequestCapabilityGate:
             gen_requests_router.manager, "broadcast", new_callable=AsyncMock
         ):
             assert asyncio.run(gen_requests_router.pending_gen_requests_exist(object(), capability=old_caps, agent_id="old")) == {"pending": False}
-            assert asyncio.run(gen_requests_router.pending_gen_requests(object(), capability=old_caps, agent_id="old")) == []
+            assert asyncio.run(gen_requests_router.pending_gen_requests(self.agent_request, capability=old_caps, agent_id="old")) == []
             with pytest.raises(HTTPException) as error:
-                asyncio.run(gen_requests_router.begin_gen_request_submission(rid, object(), agent_id="old", capability=old_caps))
+                asyncio.run(gen_requests_router.begin_gen_request_submission(rid, self.agent_request, agent_id="old", capability=old_caps))
             assert error.value.status_code == 409
             assert repo.get_gen_request(rid)["status"] == "pending"
             new_caps = old_caps + ",audio-models-v1"
             assert asyncio.run(gen_requests_router.pending_gen_requests_exist(object(), capability=new_caps, agent_id="new")) == {"pending": True}
-            claimed = asyncio.run(gen_requests_router.pending_gen_requests(object(), capability=new_caps, agent_id="new"))
+            claimed = asyncio.run(gen_requests_router.pending_gen_requests(self.agent_request, capability=new_caps, agent_id="new"))
             assert [item["id"] for item in claimed] == [rid]
-            assert asyncio.run(gen_requests_router.begin_gen_request_submission(rid, object(), agent_id="new", capability=new_caps))["applied"] is True
+            assert asyncio.run(gen_requests_router.begin_gen_request_submission(rid, self.agent_request, agent_id="new", capability=new_caps))["applied"] is True
 
     @pytest.mark.parametrize("model", ["voice_change", "dubbing"])
     @pytest.mark.parametrize("marked", [False, True])
@@ -95,16 +95,16 @@ class TestGenRequestCapabilityGate:
             gen_requests_router.manager, "broadcast", new_callable=AsyncMock
         ):
             assert asyncio.run(gen_requests_router.pending_gen_requests_exist(object(), capability=old_caps, agent_id="old")) == {"pending": False}
-            assert asyncio.run(gen_requests_router.pending_gen_requests(object(), capability=old_caps, agent_id="old")) == []
+            assert asyncio.run(gen_requests_router.pending_gen_requests(self.agent_request, capability=old_caps, agent_id="old")) == []
             with pytest.raises(HTTPException) as error:
-                asyncio.run(gen_requests_router.begin_gen_request_submission(rid, object(), agent_id="old", capability=old_caps))
+                asyncio.run(gen_requests_router.begin_gen_request_submission(rid, self.agent_request, agent_id="old", capability=old_caps))
             assert error.value.status_code == 409
             assert repo.get_gen_request(rid)["status"] == "pending"
             new_caps = old_caps + ",video-voice-v1"
             assert asyncio.run(gen_requests_router.pending_gen_requests_exist(object(), capability=new_caps, agent_id="new")) == {"pending": True}
-            claimed = asyncio.run(gen_requests_router.pending_gen_requests(object(), capability=new_caps, agent_id="new"))
+            claimed = asyncio.run(gen_requests_router.pending_gen_requests(self.agent_request, capability=new_caps, agent_id="new"))
             assert [item["id"] for item in claimed] == [rid]
-            assert asyncio.run(gen_requests_router.begin_gen_request_submission(rid, object(), agent_id="new", capability=new_caps))["applied"] is True
+            assert asyncio.run(gen_requests_router.begin_gen_request_submission(rid, self.agent_request, agent_id="new", capability=new_caps))["applied"] is True
 
     def setup_method(self):
         self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -118,6 +118,7 @@ class TestGenRequestCapabilityGate:
             "email": "worker@example.com",
             "creator_uid": "creator-1",
         }
+        self.agent_request = Request({"type": "http", "headers": [(b"x-mvhub-hf-email", self.account["email"].encode())]})
 
     def teardown_method(self):
         gen_requests_router._agent_update_notice_at.clear()
@@ -155,7 +156,7 @@ class TestGenRequestCapabilityGate:
         return rid, gen_id
 
     @pytest.mark.parametrize("auth", [True, False])
-    @pytest.mark.parametrize("email,reason", [(b"other@example.com", "mismatch"), (b"", "unknown")])
+    @pytest.mark.parametrize("email,reason", [(b"other@example.com", "mismatch"), (b"", "unknown"), (None, "unknown")])
     def test_hf_mismatch_or_unknown_keeps_pending(self, auth, email, reason, monkeypatch):
         rid, gid = self._request()
         router = gen_requests_router
@@ -168,10 +169,14 @@ class TestGenRequestCapabilityGate:
         monkeypatch.setattr(router, "realtime_scope", lambda _: None)
         monkeypatch.setattr(router, "schedule_telemetry_drain", lambda: None)
         monkeypatch.setattr(router.manager, "broadcast", AsyncMock())
-        monkeypatch.setattr(router.active_account, "account_key", lambda: None if auth else self.account["email"])
+        # 로컬은 포인터가 아니라 접수 시 캡처한 계정으로만 판정해야 한다.
+        monkeypatch.setattr(router.active_account.config, "AUTH_ENABLED", auth)
+        monkeypatch.setattr(router.active_account, "_read_pointer", lambda: None)
+        monkeypatch.setattr(router.active_account, "capture_account_pin", lambda: (self.account["email"], None))
 
         def request(value):
-            return Request({"type": "http", "headers": [(b"x-mvhub-hf-email", value)]})
+            headers = [] if value is None else [(b"x-mvhub-hf-email", value)]
+            return Request({"type": "http", "headers": headers})
 
         async def run():
             bad = request(email)
@@ -197,18 +202,22 @@ class TestGenRequestCapabilityGate:
 
         asyncio.run(run())
 
-    def test_hf_standalone_and_legacy(self, monkeypatch):
+    def test_hf_standalone_allows_empty_and_missing_header(self, monkeypatch):
         router = gen_requests_router
         monkeypatch.setattr(router, "AUTH_ENABLED", False)
         monkeypatch.setattr(router.active_account, "account_key", lambda: None)
         monkeypatch.setattr(router, "_require_account", lambda _: {"email": "local"})
         claim = AsyncMock(return_value=[])
         monkeypatch.setattr(router, "claim_gen_requests", claim)
+        monkeypatch.setattr(router.repo, "get_gen_request", lambda _: None)
+        monkeypatch.setattr(router, "begin_submission", AsyncMock(return_value=True))
         for headers in ([], [(b"x-mvhub-hf-email", b"")]):
             response = Response()
-            asyncio.run(router.pending_gen_requests(Request({"type": "http", "headers": headers}),
+            request = Request({"type": "http", "headers": headers})
+            asyncio.run(router.pending_gen_requests(request,
                         response=response, capability="submission-stage", agent_id="agent"))
-            assert response.headers.get("X-MVHub-HF-Check") == ("standalone" if headers else None)
+            assert response.headers.get("X-MVHub-HF-Check") == "standalone"
+            assert asyncio.run(router.begin_gen_request_submission("rid", request, "agent"))["applied"]
         assert claim.await_count == 2
 
     def test_hf_switch_during_begin_returns_original_claim(self, monkeypatch):
@@ -248,7 +257,7 @@ class TestGenRequestCapabilityGate:
         ) as log_event:
             claimed = asyncio.run(
                 gen_requests_router.pending_gen_requests(
-                    object(), capability="", agent_id=None
+                    self.agent_request, capability="", agent_id=None
                 )
             )
 
@@ -275,7 +284,7 @@ class TestGenRequestCapabilityGate:
         ), patch.object(gen_requests_router, "schedule_telemetry_drain"):
             claimed = asyncio.run(
                 gen_requests_router.pending_gen_requests(
-                    object(),
+                    self.agent_request,
                     capability="workspace,submission-stage",
                     agent_id="agent-1",
                 )
@@ -317,10 +326,10 @@ class TestGenRequestCapabilityGate:
         ), patch.object(gen_requests_router, "schedule_telemetry_drain"), patch.object(
             gen_requests_router.manager, "broadcast", new_callable=AsyncMock
         ):
-            claimed = asyncio.run(gen_requests_router.pending_gen_requests(object(), capability=caps, agent_id="agent-1"))
+            claimed = asyncio.run(gen_requests_router.pending_gen_requests(self.agent_request, capability=caps, agent_id="agent-1"))
             assert [item["id"] for item in claimed] == [rid]
             result = asyncio.run(gen_requests_router.begin_gen_request_submission(
-                rid, object(), agent_id="agent-1", body=SubmissionFingerprintIn(**fingerprint(70)), capability=caps))
+                rid, self.agent_request, agent_id="agent-1", body=SubmissionFingerprintIn(**fingerprint(70)), capability=caps))
         assert result["applied"] is True
         stored = json.loads(repo.get_gen_request(rid)["submission_fingerprint"])
         assert len(stored["reference_roles"]) == 70 and len(stored["ref_digests"]) == 70
@@ -343,7 +352,7 @@ class TestGenRequestCapabilityGate:
         ):
             claimed = asyncio.run(
                 gen_requests_router.pending_gen_requests(
-                    object(),
+                    self.agent_request,
                     capability="workspace,submission-stage",
                     agent_id=None,
                 )
@@ -363,12 +372,12 @@ class TestGenRequestCapabilityGate:
                 object(), capability="workspace,submission-stage", agent_id="old-agent"))
             assert before == {"pending": False}
             assert asyncio.run(gen_requests_router.pending_gen_requests(
-                object(), capability="workspace,submission-stage", agent_id="old-agent")) == []
+                self.agent_request, capability="workspace,submission-stage", agent_id="old-agent")) == []
             legacy_id, _ = self._request()
             assert asyncio.run(gen_requests_router.pending_gen_requests_exist(
                 object(), capability="workspace,submission-stage", agent_id="old-agent")) == {"pending": True}
             claimed = asyncio.run(gen_requests_router.pending_gen_requests(
-                object(), limit=1, capability="workspace,submission-stage", agent_id="old-agent"))
+                self.agent_request, limit=1, capability="workspace,submission-stage", agent_id="old-agent"))
         assert [item["id"] for item in claimed] == [legacy_id]
         assert repo.get_gen_request(new_id)["status"] == "pending"
         assert repo.get_generation(new_gen)["status"] == "pending"
@@ -385,7 +394,7 @@ class TestGenRequestCapabilityGate:
             assert asyncio.run(gen_requests_router.pending_gen_requests_exist(
                 object(), capability="workspace,submission-stage,asset-content", agent_id="new-agent")) == {"pending": True}
             claimed = asyncio.run(gen_requests_router.pending_gen_requests(
-                object(), capability="workspace,submission-stage,asset-content", agent_id="new-agent"))
+                self.agent_request, capability="workspace,submission-stage,asset-content", agent_id="new-agent"))
         assert [item["id"] for item in claimed] == [request_id]
         assert claimed[0]["asset_content_protocol"] == 1
         assert repo.get_gen_request(request_id)["status"] == "claimed"
@@ -412,7 +421,7 @@ class TestGenRequestCapabilityGate:
             assert asyncio.run(gen_requests_router.pending_gen_requests_exist(
                 object(), capability="workspace,submission-stage", agent_id="old-agent")) == {"pending": True}
             claimed = asyncio.run(gen_requests_router.pending_gen_requests(
-                object(), capability="workspace,submission-stage", agent_id="old-agent"))
+                self.agent_request, capability="workspace,submission-stage", agent_id="old-agent"))
         assert [item["id"] for item in claimed] == [rid]
         assert claimed[0]["references"] == [] and claimed[0]["asset_content_protocol"] == 1
         saved = repo.get_gen_request(rid)
@@ -435,7 +444,7 @@ class TestGenRequestCapabilityGate:
             assert asyncio.run(gen_requests_router.pending_gen_requests_exist(
                 object(), capability="workspace,submission-stage", agent_id="old-agent")) == {"pending": False}
             assert asyncio.run(gen_requests_router.pending_gen_requests(
-                object(), capability="workspace,submission-stage", agent_id="old-agent")) == []
+                self.agent_request, capability="workspace,submission-stage", agent_id="old-agent")) == []
         assert repo.get_gen_request(rid) == before
         assert repo.get_generation(gen_id)["status"] == "pending"
 
@@ -552,7 +561,7 @@ class TestGenRequestCapabilityGate:
         ) as broadcast:
             claimed = asyncio.run(
                 gen_requests_router.pending_gen_requests(
-                    object(),
+                    self.agent_request,
                     capability="submission-stage",
                     agent_id="agent-1",
                 )
@@ -612,7 +621,7 @@ class TestGenRequestCapabilityGate:
             )
             claimed = asyncio.run(
                 gen_requests_router.pending_gen_requests(
-                    object(), capability="workspace,submission-stage", agent_id="agent-1"
+                    self.agent_request, capability="workspace,submission-stage", agent_id="agent-1"
                 )
             )
 
@@ -648,7 +657,7 @@ class TestGenRequestCapabilityGate:
             with pytest.raises(HTTPException) as exc:
                 asyncio.run(
                     gen_requests_router.begin_gen_request_submission(
-                        rid, object(), agent_id="agent-1"
+                        rid, self.agent_request, agent_id="agent-1"
                     )
                 )
 

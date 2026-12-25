@@ -8,9 +8,13 @@ import threading
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from app.routers import gen_requests as routes
+
+
+def _agent_request(email=b"synthetic@example.invalid"):
+    return Request({"type": "http", "headers": [(b"x-mvhub-hf-email", email)]})
 
 
 def test_begin_abort_handler_is_limited_to_the_new_read_gate():
@@ -22,7 +26,7 @@ def test_begin_abort_handler_is_limited_to_the_new_read_gate():
                 and isinstance(node.type, ast.Name) and node.type.id == "BaseException"]
     assert len(handlers) == 1
     owner = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)
-                 and node.name == "begin_gen_request_submission")
+                 and node.name == "_begin_for_account")
     guarded = next(node for node in ast.walk(owner) if isinstance(node, ast.Try)
                    and handlers[0] in node.handlers)
     assert len(guarded.body) == 1
@@ -53,7 +57,7 @@ def test_begin_read_gate_runs_off_loop_and_normal_ack_is_unchanged(begin_case, m
     loop_thread = threading.get_ident()
     gate_threads = []
     monkeypatch.setattr(routes, "update_in_progress", lambda: gate_threads.append(threading.get_ident()) or False)
-    result = asyncio.run(routes.begin_gen_request_submission("rid-test", object(), "agent-test"))
+    result = asyncio.run(routes.begin_gen_request_submission("rid-test", _agent_request(), "agent-test"))
     assert result == {"ok": True, "applied": True}
     assert len(gate_threads) == 1 and gate_threads[0] != loop_thread
     begin_case.assert_not_awaited()
@@ -62,7 +66,7 @@ def test_begin_read_gate_runs_off_loop_and_normal_ack_is_unchanged(begin_case, m
 def test_begin_blocked_gate_keeps_existing_single_release(begin_case, monkeypatch):
     monkeypatch.setattr(routes, "update_in_progress", lambda: True)
     with pytest.raises(HTTPException) as caught:
-        asyncio.run(routes.begin_gen_request_submission("rid-test", object(), "agent-test"))
+        asyncio.run(routes.begin_gen_request_submission("rid-test", _agent_request(), "agent-test"))
     assert caught.value.status_code == 409
     begin_case.assert_awaited_once()
 
@@ -74,7 +78,7 @@ def test_gate_exception_releases_claim_without_masking_original(begin_case, monk
     if cleanup_fails:
         begin_case.side_effect = RuntimeError("synthetic cleanup private data")
     with pytest.raises(OSError) as caught:
-        asyncio.run(routes.begin_gen_request_submission("rid-test", object(), "agent-test"))
+        asyncio.run(routes.begin_gen_request_submission("rid-test", _agent_request(), "agent-test"))
     assert caught.value is original
     begin_case.assert_awaited_once_with("synthetic@example.invalid", "synthetic-uid", "rid-test", "agent-test")
     assert "synthetic cleanup private data" not in caplog.text
@@ -110,7 +114,7 @@ def test_gate_cancellation_waits_for_claim_cleanup(begin_case, monkeypatch, repe
 
         monkeypatch.setattr(routes, "update_in_progress", gate)
         begin_case.side_effect = cleanup
-        request_task = asyncio.create_task(routes.begin_gen_request_submission("rid-test", object(), "agent-test"))
+        request_task = asyncio.create_task(routes.begin_gen_request_submission("rid-test", _agent_request(), "agent-test"))
         try:
             await asyncio.wait_for(gate_started.wait(), timeout=1)
             assert not request_task.done(), "read gate blocked the event loop until ACK"
@@ -200,7 +204,7 @@ def test_real_db_claim_returns_even_when_cleanup_notification_fails(real_claim, 
             return False
 
         monkeypatch.setattr(routes, "update_in_progress", gate)
-        task = asyncio.create_task(routes.begin_gen_request_submission(rid, object(), "u2-agent"))
+        task = asyncio.create_task(routes.begin_gen_request_submission(rid, _agent_request(b"synthetic-u2@example.invalid"), "u2-agent"))
         try:
             await asyncio.wait_for(entered.wait(), 2)
             if cancel:
@@ -238,7 +242,7 @@ def test_actual_cleanup_db_failure_keeps_submitting_and_original_error(real_clai
     monkeypatch.setattr(repo, "release_claimed_request", failed_release)
     monkeypatch.setattr(routes, "update_in_progress", Mock(side_effect=original))
     with pytest.raises(OSError) as caught:
-        asyncio.run(routes.begin_gen_request_submission(rid, object(), "u2-agent"))
+        asyncio.run(routes.begin_gen_request_submission(rid, _agent_request(b"synthetic-u2@example.invalid"), "u2-agent"))
     assert caught.value is original
     row = snapshot()
     assert row["status"] == "submitting" and row["lease_owner"] == "u2-agent"

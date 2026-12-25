@@ -84,6 +84,9 @@ def _load_agent():
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # _submit_one ?? ?? ? ?? ?? ? ??? ?? ??? ???? ??? ????.
+    module._credentials_stamp = lambda: ("synthetic", 1, 1)
+    module._ACCT_CYCLE["credentials"] = module._credentials_stamp()
     return module
 
 
