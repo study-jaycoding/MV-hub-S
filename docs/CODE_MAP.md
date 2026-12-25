@@ -1230,6 +1230,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 
 | 파일 | 역할 | 한 줄 책임 |
 |---|---|---|
+| `useConfirmRegenerate.ts` | 훅 | 카드의 ↻(Comfy 포함)를 누르면 "재생성 하시겠습니까?"를 묻고 확인했을 때만 부른다. App·SceneBoard 에서 감싼다 |
 | `useGenerationCardActions.ts` | 훅 | 카드 재생성·복구 재실행·최종·삭제 등 주 액션 |
 | `useGenerationTagActions.ts` | 훅 | 태그 추가/삭제(기존 변경 큐 경유) · 실제 완료한 작업의 ID·필드를 묶어 목록 조회 뒤 `generationTagsSettled` 발행, 아직 대기 중인 저장은 포함하지 않는다 |
 | `useGenerationAutoTagActions.ts` | 훅 | 자동 태그 생성·삭제·선택 + `#+` 워크스페이스 칩 등록 |
