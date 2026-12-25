@@ -18,11 +18,12 @@ import json
 import logging
 import time
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import ValidationError, model_validator
 
 from .. import active_account, rbac, repo
 from ..config import AUTH_ENABLED, DEFAULT_WORKER_ID
+from ..emailnorm import norm_email
 from ..deps import (
     account_actor_uid,
     account_global_roles,
@@ -640,12 +641,42 @@ async def pending_gen_requests_exist(
     }
 
 
+@contextlib.asynccontextmanager
+async def _submission_scope(request: Request):
+    """헤더가 없는 옛 작업자는 그대로 둔다. 로컬 DB는 기다리는 동안에도 접수 계정으로 고정."""
+    reported = getattr(request, "headers", {}).get("X-MVHub-HF-Email")
+    if reported is None or AUTH_ENABLED:
+        yield _require_account(request), reported, None
+        return
+    epoch = getattr(request.state, "account_epoch", active_account.account_epoch())
+    pin = await asyncio.to_thread(active_account.capture_account_pin)
+    with active_account.pinned_account_scope(pin):
+        yield _require_account(request), reported, epoch
+
+
+def _hf_check(acc: dict, reported: str | None, epoch: int | None) -> str | None:
+    if reported is None:
+        return None
+    expected = norm_email(acc["email"] if AUTH_ENABLED else active_account.account_key())
+    if epoch is not None and epoch != active_account.account_epoch():
+        result = "unknown"
+    elif not AUTH_ENABLED and not expected:
+        result = "standalone"
+    elif not norm_email(reported):
+        result = "unknown"
+    else:
+        result = "ok" if norm_email(reported) == expected else "mismatch"
+    agent_signals.set_hf_hold(acc["email"], result if result in ("unknown", "mismatch") else None)
+    return result
+
+
 @router.get("/gen-requests/pending", response_model=list[PendingRequestOut])
 async def pending_gen_requests(
     request: Request,
     limit: int = 16,
     capability: str = "",
     agent_id: str | None = None,
+    response: Response = None,
 ):
     """에이전트가 호출 — 자기 계정 대기 요청을 원자적으로 claim하고 레시피를 반환한다.
 
@@ -653,7 +684,11 @@ async def pending_gen_requests(
     placeholder가 running이 된다. 도장 기능이나 agent_id가 없는 에이전트에는 유료 요청을
     내리지 않는다. limit는 에이전트가 지금 제출할 수 있는 요청 수다.
     """
-    acc = _require_account(request)
+    async with _submission_scope(request) as (acc, reported, epoch):
+        return await _pending_for_account(acc, reported, epoch, limit, capability, agent_id, response)
+
+
+async def _pending_for_account(acc, reported, epoch, limit, capability, agent_id, response):
     agent_signals.touch(acc["email"])
     if await asyncio.to_thread(update_in_progress):
         return []
@@ -663,6 +698,11 @@ async def pending_gen_requests(
     # 무시하고 현재 CLI 공간에서 실행·과금되는 사고 방지. 구 서버는 이 파라미터를 무시한다(하위호환).
     caps = {c.strip() for c in capability.split(",") if c.strip()}
     if await _paid_claim_blocked(acc, caps, agent_id, route="pending"):
+        return []
+    check = _hf_check(acc, reported, epoch)
+    if response is not None and check:
+        response.headers["X-MVHub-HF-Check"] = check
+    if check in ("mismatch", "unknown"):
         return []
     # 위 게이트를 통과한 claim은 항상 staged다. agent_id는 공백을 제거해 lease owner로 고정한다.
     lease_owner = agent_id.strip() if agent_id else None
@@ -679,6 +719,12 @@ async def pending_gen_requests(
         video_voice_v1_capable="video-voice-v1" in caps,
         kling_45_v2_capable="kling-45-v2" in caps,
     )
+    if claimed and epoch is not None and epoch != active_account.account_epoch():
+        for item in claimed:
+            await release_claim(acc["email"], realtime_scope(acc), item["id"], lease_owner)
+        if response is not None:
+            response.headers["X-MVHub-HF-Check"] = "unknown"
+        return []
     if claimed:
         schedule_telemetry_drain()
     return claimed
@@ -708,7 +754,11 @@ async def begin_gen_request_submission(
     capability: str = "",
 ):
     """신 에이전트의 실제 `generate create` 직전 CAS. 성공 전에는 유료 CLI를 호출하면 안 된다."""
-    acc = _require_account(request)
+    async with _submission_scope(request) as (acc, reported, epoch):
+        return await _begin_for_account(acc, reported, epoch, rid, agent_id, body, capability)
+
+
+async def _begin_for_account(acc, reported, epoch, rid, agent_id, body, capability):
     agent_signals.touch(acc["email"])
     row = await asyncio.to_thread(repo.get_gen_request, rid)
     if row and (row.get("account_email") or "").lower() == acc["email"].lower():
@@ -722,6 +772,9 @@ async def begin_gen_request_submission(
         # 집기에서 이미 거르지만(_KLING_45_V2_GATE) 유료 제출 직전에 한 번 더 막는다(배포 1218d 리뷰 B-01)
         if payload.get("model") == "kling_4_5_preview" and "kling-45-v2" not in {item.strip() for item in capability.split(",")}:
             raise HTTPException(409, "이 생성 요청에는 최신 Kling 작업자가 필요합니다")
+    if _hf_check(acc, reported, epoch) in ("mismatch", "unknown"):
+        await release_claim(acc["email"], realtime_scope(acc), rid, agent_id)
+        raise HTTPException(409, "힉스필드 계정 확인 대기 중입니다")
     applied = await begin_submission(
         acc["email"],
         realtime_scope(acc),
@@ -743,6 +796,9 @@ async def begin_gen_request_submission(
         # 이 await 전 이미 submitting이다. ACK는 아직 주지 않아 CLI는 실행되지 않았다.
         await _release_claim_on_abort(acc, rid, agent_id)
         raise
+    if epoch is not None and epoch != active_account.account_epoch():
+        await release_claim(acc["email"], realtime_scope(acc), rid, agent_id)
+        raise HTTPException(409, "계정이 전환되어 생성 제출을 시작하지 않습니다")
     if blocked:
         await release_claim(
             acc["email"],

@@ -6,6 +6,7 @@ import { api } from "../api";
 export interface SpotlightHostStatus {
   hubOk: boolean | null; // null=아직 확인 전
   agentOn: boolean | null;
+  hfHold?: "mismatch" | "unknown";
 }
 
 export function useSpotlightAgentStatus(enabled: boolean = true): SpotlightHostStatus {
@@ -21,7 +22,7 @@ export function useSpotlightAgentStatus(enabled: boolean = true): SpotlightHostS
       if (document.visibilityState === "hidden") return; // 숨은 탭에선 폴링 쉼(복귀 시 아래 리스너가 1회 갱신)
       api
         .agentStatus()
-        .then((s) => alive && setStatus({ hubOk: true, agentOn: s.connected }))
+        .then((s) => alive && setStatus({ hubOk: true, agentOn: s.connected, hfHold: s.connected ? s.hf_hold : undefined }))
         .catch(() => alive && setStatus({ hubOk: false, agentOn: null }));
     };
     check();

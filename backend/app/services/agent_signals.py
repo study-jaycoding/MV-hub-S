@@ -31,6 +31,7 @@ class AgentSignals:
         self._reasons: dict[str, set[str]] = {}
         self._waiters: dict[str, int] = {}
         self._last_seen: dict[str, float] = {}  # 계정별 마지막 에이전트 접촉 시각(monotonic)
+        self._hf_holds: dict[str, str] = {}
 
     def _norm(self, email: str) -> str:
         return norm_email(email)
@@ -48,6 +49,7 @@ class AgentSignals:
                 self._reasons.clear()
                 self._waiters.clear()
                 self._last_seen.clear()
+                self._hf_holds.clear()
 
     def unbind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         with self._lock:
@@ -57,6 +59,7 @@ class AgentSignals:
                 self._reasons.clear()
                 self._waiters.clear()
                 self._last_seen.clear()
+                self._hf_holds.clear()
 
     def _dispatch(self, callback, *args) -> bool:
         with self._lock:
@@ -106,7 +109,25 @@ class AgentSignals:
 
     def _touch_on_loop(self, email: str) -> None:
         with self._lock:
-            self._last_seen[email] = time.monotonic()
+            now = time.monotonic()
+            if not self._connected(email, now):
+                self._hf_holds.pop(email, None)
+            self._last_seen[email] = now
+
+    def set_hf_hold(self, email: str, reason: str | None) -> None:
+        email = self._norm(email)
+        with self._lock:
+            if reason in ("mismatch", "unknown"):
+                self._hf_holds[email] = reason
+            else:
+                self._hf_holds.pop(email, None)
+
+    def hf_hold(self, email: str) -> str | None:
+        email = self._norm(email)
+        with self._lock:
+            if not self._connected(email, time.monotonic()):
+                self._hf_holds.pop(email, None)
+            return self._hf_holds.get(email)
 
     def touch(self, email: str) -> None:
         """에이전트가 살아 활동 중임을 기록(연결 표시용). 에이전트가 치는 엔드포인트에서 호출."""
@@ -153,11 +174,11 @@ class AgentSignals:
         동안 롱폴을 못 해 '꺼짐'으로 깜빡이던 문제가 생긴다."""
         email = self._norm(email)
         with self._lock:
-            waiters = self._waiters.get(email, 0)
-            ts = self._last_seen.get(email)
-        if waiters > 0:
-            return True
-        return ts is not None and (time.monotonic() - ts) < _CONNECTED_WINDOW
+            return self._connected(email, time.monotonic())
+
+    def _connected(self, email: str, now: float) -> bool:
+        ts = self._last_seen.get(email)
+        return self._waiters.get(email, 0) > 0 or (ts is not None and now - ts < _CONNECTED_WINDOW)
 
     def connected_emails(self) -> set[str]:
         """관리자 '지금 접속 중'(설계 C) 전용 — connected() 가 참인 계정(정규화된 이메일). 메모리에서만."""

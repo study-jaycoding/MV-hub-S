@@ -60,7 +60,8 @@ def harness(tmp_path, monkeypatch):
     clock = SimpleNamespace(now=100.0)
     agent.time = SimpleNamespace(monotonic=lambda: clock.now, time=lambda: 1000.0 + clock.now)
     agent.ThreadPoolExecutor = InlineExecutor
-    agent._cycle_account_email = lambda cli: ACCOUNT
+    agent._cli_account_email = Mock(return_value=ACCOUNT)
+    monkeypatch.setenv("HIGGSFIELD_CREDENTIALS_PATH", str(tmp_path / "credentials.json"))
     agent._load_upload_cache = lambda account: {}
     agent._allowed_params = lambda cli, model: set()
     agent._ensure_request_workspace = lambda cli, workspace: ("synthetic-workspace", None)
@@ -83,13 +84,17 @@ def harness(tmp_path, monkeypatch):
     calls = []
     replies = {"anchor": (200, {"applied": True})}
 
+    headers = []
     def open_response(request, **kwargs):
         assert urlsplit(request.full_url).hostname == "synthetic.invalid"
         action = urlsplit(request.full_url).path.rsplit("/", 1)[-1]
         calls.append(action)
+        headers.append((action, request.get_header("X-mvhub-hf-email")))
+        assert "@" not in request.full_url
         status, body = replies.get(action, (200, {"applied": True, "outcome": "applied", "asset_saved": True}))
         response = io.BytesIO(body if isinstance(body, bytes) else json.dumps(body).encode())
         response.status = status
+        response.headers = {"X-MVHub-HF-Check": check[0]} if check[0] else {}
         return response
 
     monkeypatch.setattr(agent.urllib.request, "urlopen", open_response)
@@ -105,8 +110,109 @@ def harness(tmp_path, monkeypatch):
     def poll(*, budget_end=None):
         return agent._poll_active_jobs_original(SERVER, TOKEN, "synthetic-cli", active(), ACCOUNT, budget_end)
 
+    check = ["ok"]
     return SimpleNamespace(agent=agent, clock=clock, calls=calls, replies=replies,
+                           headers=headers, check=check, requests=requests,
                            creates=creates, execute=execute, active=active, poll=poll, path=state_path)
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+def test_hf_account_recovers_and_submits_once(harness, unknown):
+    h = harness
+    agent = h.agent
+    agent._cli_account_email.side_effect = [OSError() if unknown else "other@example.invalid", ACCOUNT]
+    h.check[0] = "unknown" if unknown else "mismatch"
+    h.replies["pending"] = 200, []
+    agent.tracking_pass = Mock()
+    agent.push_once = Mock()
+    agent._restore_update_checkpoint = Mock()
+    agent._initial_cycle(SERVER, TOKEN, "cli", 1, False)
+    agent.tracking_pass.assert_called_once()
+    agent.push_once.assert_called_once()
+    assert not h.creates and h.headers == [("pending", "" if unknown else "other@example.invalid")]
+    assert agent._next_wait_seconds() == agent._DIRECT_CHECK_INTERVAL_SECONDS
+    agent._begin_account_cycle()
+    agent._execute_pending_for_watch_cycle(SERVER, TOKEN, "cli", {"gen-request"})
+    assert h.calls == ["pending"]
+    h.check[0] = "ok"
+    h.replies["pending"] = 200, h.requests[:1]
+    h.clock.now += agent._DIRECT_CHECK_INTERVAL_SECONDS
+    agent._begin_account_cycle()
+    agent._execute_pending_for_watch_cycle(SERVER, TOKEN, "cli", set())
+    assert len(h.creates) == 1
+    assert ("pending", ACCOUNT) in h.headers and ("begin-submission", ACCOUNT) in h.headers
+    assert agent._cli_account_email.call_count == 2
+
+
+def test_hf_hold_retries_after_outage_even_when_queue_is_empty(harness):
+    h = harness
+    agent = h.agent
+    h.check[0] = "mismatch"
+    h.replies["pending"] = 200, []
+    agent.execute_pending(SERVER, TOKEN, "cli")
+    for status in (503, 200):
+        h.clock.now += agent._DIRECT_CHECK_INTERVAL_SECONDS
+        agent._begin_account_cycle()
+        h.check[0] = None if status == 503 else "ok"
+        h.replies["pending"] = status, []
+        agent._execute_pending_for_watch_cycle(SERVER, TOKEN, "cli", set())
+        assert agent._next_wait_seconds() == (15 if status == 503 else None)
+    assert h.calls == ["pending"] * 3
+    assert not h.creates
+
+
+def test_hf_standalone_sends_empty_header_on_both_requests(harness):
+    h = harness
+    h.agent._cli_account_email.return_value = None
+    h.check[0] = "standalone"
+    h.replies["pending"] = 200, h.requests[:1]
+    h.agent.execute_pending(SERVER, TOKEN, "cli")
+    assert h.headers[:2] == [("pending", ""), ("begin-submission", "")]
+    assert len(h.creates) == 1
+
+
+def test_hf_old_hub_does_not_authorize_submission(harness):
+    h = harness
+    h.check[0] = None
+    h.replies["pending"] = 200, h.requests[:1]
+    h.agent.execute_pending(SERVER, TOKEN, "cli")
+    assert not h.creates and h.calls == ["pending", "release-claim"]
+
+
+@pytest.mark.parametrize("stage", ["upload", "begin", "refresh", "missing", "unchanged"])
+def test_hf_switch_before_upload_or_create_releases_claim(harness, tmp_path, stage):
+    h = harness
+    agent = h.agent
+    path = tmp_path / "credentials.json"
+    path.write_bytes(b"first")
+    if stage == "upload":
+        h.requests[0].update(model="seedance_2_5", references=[
+            {"file_path": "ref", "type": "image", "role": "@Image1"}])
+        def resolve(*args):
+            path.write_bytes(b"second")
+            return {"ref": "resolved"}, []
+        agent._resolve_refs_for = resolve
+    original = agent._begin_submission
+    def begin(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if stage in ("begin", "refresh") and path.stat().st_size == len(b"first"):
+            path.write_bytes(b"second")
+        if stage == "missing":
+            path.unlink()
+        return result
+    agent._begin_submission = begin
+    agent._cli_account_email.side_effect = [ACCOUNT, ACCOUNT if stage == "refresh" else "other@example.invalid"]
+    agent._SUBMIT_WORKERS = 1 if stage == "upload" else 2
+    h.execute(2 if stage in ("refresh", "unchanged") else 1)
+    agent._cli_json.assert_not_called()
+    if stage in ("upload", "begin"):
+        assert not h.creates
+        assert h.calls.count("release-claim") == 1
+        assert agent._claim_pending.call_count == 1
+        assert "recovery-required" not in h.calls
+    else:
+        assert len(h.creates) == (1 if stage == "missing" else 2)
+    assert agent._cli_account_email.call_count == (1 if stage in ("missing", "unchanged") else 2)
 
 
 def checkpoint(job_id=JOB_IDS[0], account=ACCOUNT):
