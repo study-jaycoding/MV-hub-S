@@ -258,6 +258,17 @@ describe("저장 세션", () => {
     a.edit(data("a2")); vi.mocked(graphNotesApi.put).mockResolvedValueOnce({ revision: 12 }); await tick();
     expect(vi.mocked(graphNotesApi.put).mock.calls.at(-1)?.[0].base_revision).toBe(11);
   });
+  it("준비된 세션의 재조회 실패 후 [다시]는 GET 한 번으로 새 판을 읽는다", async () => {
+    const session = unit(); await session.load();
+    vi.mocked(graphNotesApi.get).mockRejectedValueOnce(new Error("offline"));
+    await session.load();
+    expect(session.snapshot()).toMatchObject({ ready: true, dirty: false, error: "network" });
+    vi.mocked(graphNotesApi.get).mockResolvedValueOnce(read(data("remote"), 2));
+    session.retry(); await tick(0);
+    expect(graphNotesApi.get).toHaveBeenCalledTimes(3);
+    expect(graphNotesApi.put).not.toHaveBeenCalled();
+    expect(session.snapshot()).toMatchObject({ data: data("remote"), error: null });
+  });
   it("실패 후 추가 편집도 [다시]에 함께 저장", async () => {
     const session = unit(); await session.load(); vi.mocked(graphNotesApi.put).mockRejectedValueOnce(new Error("offline"));
     session.edit(data("first")); await tick(); expect(session.snapshot().error).toBe("network"); session.edit(data("last")); await tick();
@@ -294,12 +305,36 @@ describe("저장 세션", () => {
     expect(event.defaultPrevented).toBe(true); expect(graphNotesApi.put).toHaveBeenCalledTimes(1);
     pending.resolve({ revision: 1 }); await tick(0); expect(session.snapshot().saving).toBe(false);
   });
+  it("64KiB 초과로 닫기를 취소해도 원래 500ms 시점에 일반 PUT을 한 번 보낸다", async () => {
+    const session = unit(); await session.load();
+    session.edit(data("한".repeat(30000))); await tick(300);
+    const event = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent;
+    session.close(event); expect(event.defaultPrevented).toBe(true);
+    await tick(199); expect(graphNotesApi.put).not.toHaveBeenCalled();
+    await tick(1); expect(graphNotesApi.put).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(graphNotesApi.put).mock.calls[0][2]).toBe(false);
+    expect(session.snapshot().dirty).toBe(false);
+  });
+  it("keepalive 도중 편집한 초안의 저장 예약은 하나만 남는다", async () => {
+    const session = unit(), pending = deferred<{ revision: number }>(); await session.load();
+    vi.mocked(graphNotesApi.put).mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ revision: 2 });
+    session.edit(data()); session.close();
+    session.edit(data("next")); await tick(200);
+    pending.resolve({ revision: 1 }); await tick(0);
+    expect(vi.getTimerCount()).toBe(1);
+    await tick(300);
+    expect(graphNotesApi.put).toHaveBeenCalledTimes(2);
+    expect(graphNotesApi.put).toHaveBeenLastCalledWith(expect.objectContaining({ data: data("next"), base_revision: 1 }), session.account, false);
+  });
   it("64KiB 초과도 경고하며 keepalive는 작은 본문만 한 번", async () => {
     const large = unit(); await large.load(); large.edit(data("한".repeat(30000)));
     const event = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent; large.close(event);
     expect(event.defaultPrevented).toBe(true); expect(graphNotesApi.put).not.toHaveBeenCalled();
     const small = unit(); await small.load(); small.edit(data()); small.close(); small.close(); await tick(0);
     expect(graphNotesApi.put).toHaveBeenCalledTimes(1); expect(vi.mocked(graphNotesApi.put).mock.calls[0][2]).toBe(true);
+    small.edit(data("next")); small.close(); await tick(0);
+    expect(graphNotesApi.put).toHaveBeenCalledTimes(2);
+    expect(graphNotesApi.put).toHaveBeenLastCalledWith(expect.objectContaining({ data: data("next") }), small.account, true);
   });
 });
 

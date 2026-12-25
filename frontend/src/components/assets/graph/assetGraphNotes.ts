@@ -89,11 +89,12 @@ export class GraphNotesSession {
     } else this.publish({ error: e.status === 409 ? (String(code).startsWith("restore_generation") ? "restore" : "account") : "network" });
   }
   async flush(keepalive = false) {
-    clearTimeout(this.timer); this.timer = undefined;
+    if (!keepalive) { clearTimeout(this.timer); this.timer = undefined; }
     if (!this.state.dirty || this.state.saving || this.state.error || this.state.corrupt || !this.state.ready || this.state.data === this.limitRejected) return;
     const body = this.payload();
     if (keepalive) {
       if (this.closeSent || new TextEncoder().encode(JSON.stringify(body)).byteLength > 64 * 1024) return;
+      clearTimeout(this.timer); this.timer = undefined;
       this.closeSent = true;
     }
     this.publish({ saving: true });
@@ -105,14 +106,14 @@ export class GraphNotesSession {
     } catch (error) { this.failed(error, body.data); }
     finally { this.publish({ saving: false }); pruneSessions(); }
     if (this.state.dirty && !this.state.error && this.state.data !== this.limitRejected) {
-      if (keepalive) this.timer = setTimeout(() => { void this.flush(); }, 500);
-      else void this.flush();
+      if (!keepalive) void this.flush();
+      else if (this.timer === undefined) this.timer = setTimeout(() => { void this.flush(); }, 500);
     }
   }
   retry = () => {
     if (this.state.error !== "network") return;
     this.publish({ error: null });
-    if (this.state.ready) void this.flush(); else void this.load();
+    if (this.state.dirty) void this.flush(); else void this.load();
   };
   overwrite = () => {
     const remote = this.remote;
