@@ -427,6 +427,75 @@ def test_http_project_name_conflict_returns_409(isolated, monkeypatch):
     assert result.status_code == 409 and result.json()["detail"] == "test name conflict"
 
 
+@pytest.mark.parametrize("invalid", [{"workspace": {"scope": "team", "id": "missing"}}, {"asset_root_path": r"..\bad"}])
+def test_project_patch_invalid_workspace_or_asset_is_atomic(isolated, invalid):
+    pid = repo.create_project("Old")["id"]
+    before = repo.get_project(pid)
+    body = ProjectUpdate(name="New", archived=True, render_root_path=r"D:\Render", **invalid)
+    with pytest.raises(HTTPException) as exc:
+        projects.update_project(pid, body, request())
+    assert exc.value.status_code == 400
+    assert repo.get_project(pid) == before
+
+
+def test_project_patch_late_failure_rolls_back(isolated):
+    pid = repo.create_project("Old")["id"]
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO workspace_registry(id, name) VALUES('ws','Workspace')")
+        conn.execute("INSERT INTO asset_blob VALUES('cid','digest',5,'image',datetime('now'))")
+        conn.execute("INSERT INTO asset_location(location_id,asset_content_id,owner_uid,project_id,storage_id,kind,path) "
+                     "VALUES('loc','cid','u1',?,'s','local','p')", (pid,))
+        conn.execute("INSERT INTO asset_sync_outbox(sync_id,asset_content_id,local_location_id,owner_uid,project_id,"
+                     "account_key,state,storage_id,updated_at) VALUES('sync','cid','loc','u1',?,'acct','ready','s',0)", (pid,))
+    tables = ("project", "project_name_alias", "asset_sync_outbox")
+    before = [rows(table) for table in tables]
+    req = request()
+    body = ProjectUpdate(name="New", archived=True, render_root_path=" relative ", asset_root_path=r"\\server\share",
+                         workspace={"scope": "team", "id": "ws"})
+    with (patch("app.repo.projects._add_workspace_members_to_project", side_effect=RuntimeError("late")),
+          patch.object(projects.asset_watcher, "unwatch") as unwatch,
+          patch.object(projects, "journal_audit_event") as audit):
+        with pytest.raises(RuntimeError, match="late"):
+            projects.update_project(pid, body, req)
+        assert [rows(table) for table in tables] == before
+        assert not projects.team_changes(req)
+        unwatch.assert_not_called()
+        audit.assert_not_called()
+
+
+def test_project_patch_without_target_does_not_notify(isolated):
+    # 권한·존재 확인 직후에 다른 요청이 프로젝트를 없앤 경우.
+    body = ProjectUpdate(name="New", render_root_path=r"D:\Render", workspace={"scope": "personal"})
+    with (patch.object(repo, "get_project", side_effect=[{"id": "gone"}, None]),
+          patch.object(projects.asset_watcher, "unwatch") as unwatch,
+          patch.object(projects, "journal_audit_event") as audit):
+        with pytest.raises(HTTPException) as exc:
+            projects.update_project("gone", body, request())
+        assert exc.value.status_code == 404
+        unwatch.assert_not_called()
+        audit.assert_not_called()
+
+
+def test_project_patch_success_and_legacy_null(isolated):
+    pid = repo.create_project("Old")["id"]
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO workspace_registry(id, name) VALUES('ws','Workspace')")
+    repo.ensure_default_worker()
+    gid = repo.create_local_generation({"model": "m", "prompt": "p", "project_id": pid}, "me")
+    req = request()
+    body = ProjectUpdate(name="New", render_root_path=" relative ", asset_root_path=r"\\server\share",
+                         workspace={"scope": "team", "id": "ws", "name": "stale"})
+    with patch.object(projects.asset_watcher, "unwatch"), patch("app.repo.manage_telemetry.mark_telemetry_dirty") as dirty:
+        saved = projects.update_project(pid, body, req)
+        assert (saved["name"], saved["render_root_path"], saved["workspace_name"]) == ("New", "relative", "Workspace")
+        assert projects.team_changes(req) == {"team_changed"}
+        assert rows("generation")[0]["workspace_id"] == "ws"
+        dirty.assert_called_once_with([gid])
+        assert projects.update_project(pid, ProjectUpdate(asset_root_path=None), req)["asset_root_path"] == r"\\server\share"
+        projects.update_project(pid, ProjectUpdate(asset_root_path="", render_root_path=""), req)
+        assert rows("project")[0]["asset_root_path"] is None and not repo.get_render_root(pid)
+
+
 def test_proxy_patch_catches_up_immediately_and_reports_local_conflict(isolated, monkeypatch):
     p = repo.create_project("A")
     repo.set_asset_tags("A", "x.png", ["keep"], "u1")
