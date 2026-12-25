@@ -113,10 +113,11 @@ _K_ROLES = "shared_server_roles"    # 로그인한 계정 전역역할(JSON) —
 # 일반 계정관리에는 사용하지 않는다. 로그아웃·계정전환 시 함께 해제한다.
 _K_ELEV_EMAIL = "shared_server_elev_email"
 _K_ELEV_NAME = "shared_server_elev_name"
+_ELEVATION_KEYS = (_K_ELEV_TOKEN, _K_ELEV_EXPIRES, _K_ELEV_EMAIL, _K_ELEV_NAME)
 
 
 def _clear_elevation() -> None:
-    for k in (_K_ELEV_TOKEN, _K_ELEV_EXPIRES, _K_ELEV_EMAIL, _K_ELEV_NAME):
+    for k in _ELEVATION_KEYS:
         repo.set_setting(k, None)
 
 
@@ -203,19 +204,22 @@ def _save_shared_session(
     # 갈아끼운다(이력에도 없으면 비운다 → 화면은 주소로 폴백). ★_K_URL 을 덮기 '전에' 읽는다.
     server_label = _server_name_for(url)
     # 주소 이력 — 갈아타기 '전' 주소를 남겨, 나중에 로그인 화면에서 되돌릴 수 있게 한다.
-    # 필수 설정이 아니므로 실패해도 로그인을 막지 않는다(아래 필수 set_setting 들과 대조).
+    # 필수 설정이 아니므로 실패해도 로그인을 막지 않는다.
     try:
         _push_url_history(repo.get_setting(_K_URL), url, _server_name())
     except Exception:  # noqa: BLE001 — 편의 기능 실패가 로그인 자체를 깨지 않게
         pass
-    repo.set_setting(_K_URL, url)
-    repo.set_setting(_K_SERVER_NAME, server_label or None)
-    repo.set_setting(_K_EMAIL, email)
-    repo.set_setting(_K_TOKEN, token)
-    repo.set_setting(_K_NAME, name)
-    repo.set_setting(_K_ROLES, json.dumps(account.get("global_roles") or []))
+    values = {
+        _K_URL: url,
+        _K_SERVER_NAME: server_label or None,
+        _K_EMAIL: email,
+        _K_TOKEN: token,
+        _K_NAME: name,
+        _K_ROLES: json.dumps(account.get("global_roles") or []),
+    }
     if clear_elevation:
-        _clear_elevation()  # 계정 전환 → 이전 사람의 임시 관리자 권한 해제
+        values.update(dict.fromkeys(_ELEVATION_KEYS))  # 이전 사람의 임시 관리자 권한도 함께 해제
+    repo.set_settings_atomic(values)
     try:
         repo.set_provider_name(name)
     except Exception:  # noqa: BLE001 — 표시이름 미러 실패가 로그인 자체를 막지는 않음

@@ -1544,6 +1544,16 @@ def set_setting(key: str, value: Optional[str]) -> None:
         )
 
 
+def set_settings_atomic(values: dict[str, Optional[str]]) -> None:
+    with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany(
+            "INSERT INTO app_setting(key, value) VALUES(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            values.items(),
+        )
+
+
 def capture_provider_identity(email: Optional[str]) -> None:
     """시작 시 CLI account status 이메일로 제공자 신원 기본값을 잡는다(멱등).
     uid 앵커는 이메일 우선(불변·안정), 없으면 로컬 생성본의 user_<id>. 표시이름은 미설정 시
