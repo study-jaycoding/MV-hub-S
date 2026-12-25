@@ -630,7 +630,44 @@ describe("video edit reuses annotation UI", () => {
     await act(async () => (container.querySelector(".partial-edit-gen") as HTMLButtonElement).click());
     expect(onClose).not.toHaveBeenCalled();
     expect(mocks.queued).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("생성 요청 실패");
+    expect(container.textContent).toContain("접수됐는지 확인하지 못했습니다");
+    expect(gen().textContent).toContain("접수 확인");
+  });
+  it("partial_edit_unknown_reuses_body_and_key", async () => {
+    const { HttpError } = await import("../src/lib/http");
+    await render(); await prompt();
+    mocks.uploadCapture.mockResolvedValue({ project: "project", path: "unique.png", reused: false, discard_token: "capture" });
+    mocks.prepareCreate.mockReturnValueOnce(async () => ({ id: "" }))
+      .mockReturnValueOnce(async () => { throw new HttpError(400, "invalid"); });
+    const gen = () => container.querySelector(".partial-edit-gen") as HTMLButtonElement;
+    for (let i = 0; i < 3; i++) {
+      await act(async () => gen().click());
+      if (i < 2) expect(gen().textContent).toContain("접수 확인");
+    }
+    const calls = mocks.prepareCreate.mock.calls;
+    expect(calls[0][3]).toEqual(expect.any(String));
+    expect(calls[1][0]).toBe(calls[0][0]);
+    expect(calls[2]).toEqual(calls[0]);
+    expect(mocks.uploadCapture).toHaveBeenCalledOnce();
+    expect(mocks.discard).not.toHaveBeenCalled();
+    expect(mocks.queued).toHaveBeenCalledOnce();
+    await act(async () => gen().click());
+    expect(calls[3][3]).not.toBe(calls[0][3]);
+  });
+  it("수정 창을 닫고 같은 본문을 복원하면 422에도 앞선 키와 캡처를 유지한다", async () => {
+    const { HttpError } = await import("../src/lib/http");
+    mocks.uploadCapture.mockResolvedValue({ project: "project", path: "reopened.png", reused: false, discard_token: "capture" });
+    mocks.prepareCreate.mockReturnValueOnce(async () => { throw new Error("offline"); })
+      .mockReturnValueOnce(async () => { throw new HttpError(422, "invalid"); });
+    await render(); await prompt(); await generate();
+    await act(async () => root.render(null));
+    await render(); await prompt(); await generate();
+    expect(container.textContent).toContain("기존 요청");
+    expect(mocks.discard).not.toHaveBeenCalled();
+    await generate();
+    expect(mocks.queued).toHaveBeenCalledOnce();
+    const calls = mocks.prepareCreate.mock.calls;
+    expect(calls.slice(1)).toEqual([calls[0], calls[0]]);
   });
 });
 

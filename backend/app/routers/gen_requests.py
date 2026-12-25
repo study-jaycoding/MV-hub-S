@@ -108,12 +108,12 @@ def _generation_deployment_paused() -> bool:
     return str(value or "").strip().lower() in _TRUE_SETTING_VALUES
 
 
-async def _require_generation_deployment_open() -> None:
+async def _require_generation_deployment_open(*, submission: bool = False) -> None:
     if await asyncio.to_thread(_generation_deployment_paused):
         raise HTTPException(
             status_code=503,
             detail=_GENERATION_DEPLOYMENT_PAUSE_MESSAGE,
-            headers={"Retry-After": "60"},
+            headers={"Retry-After": "60", **(NOT_STARTED if submission else {})},
         )
 
 
@@ -178,8 +178,8 @@ async def _paid_claim_blocked(
     return True
 
 
-# 아무것도 만들거나 줄 세우기 전에 거절한 409 표식 — MCP 계획(routers/mcp_v2)은 이것만 '거절(다시 계획해도 됨)'으로,
-#  표식 없는 409(같은 열쇠의 기존 요청·캔버스 충돌 — 이미 접수됐을 수 있다)는 '불명확'으로 본다(Codex 리뷰 P2 ④). 문구로 가르지 않는다.
+# 이번 전송에서 생성·대기열 등록 전에 거절했다는 표식. 같은 키의 앞선 요청이 접수됐는지는 보장하지 않는다.
+# 표식 없는 409는 기존 요청·캔버스 충돌일 수 있어 접수 여부가 불명확하다.
 NOT_STARTED = {"X-MVHub-Submission": "not-started"}
 
 
@@ -252,7 +252,7 @@ async def create_gen_request(body: SubmissionIn, request: Request):
     if expected_account_differs(request, acc["email"]):
         raise HTTPException(status_code=409, detail="그사이 이 PC 의 계정이 바뀌어 보내지 않았습니다 — 화면을 새로 고친 뒤 다시 눌러 주세요",
                             headers=dict(NOT_STARTED))
-    await _require_generation_deployment_open()
+    await _require_generation_deployment_open(submission=True)
     workspace = await asyncio.to_thread(
         _validated_generation_workspace, body.workspace, acc["email"]
     )

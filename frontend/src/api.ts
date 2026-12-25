@@ -699,9 +699,9 @@ export const api = {
 
   // prepare*가 제출 버튼 1회의 UUID를 클로저에 보관한다. 같은 클로저를 HTTP 재시도에
   // 다시 호출하면 키가 유지되고, 새 버튼 동작은 새 클로저라 별도 유료 요청이 된다.
-  prepareCreate: (body: GenerationCreateBody, workspace: WorkspaceContext, link?: SubmissionCanvasLink) => prepareCreateSubmission(body, workspace, link, captureSubmissionScope(workspace)).send,
+  prepareCreate: (body: GenerationCreateBody, workspace: WorkspaceContext, link?: SubmissionCanvasLink, idempotencyKey?: string) => prepareCreateSubmission(body, workspace, link, captureSubmissionScope(workspace), idempotencyKey).send,
   create: (body: GenerationCreateBody, workspace: WorkspaceContext = { scope: "unknown", id: null, name: null }, link?: SubmissionCanvasLink, key?: string) => createGeneration(body, workspace, link, key, captureSubmissionScope(workspace)),
-  prepareRegenerate: (id: string, body: RegenerateBody, workspace: WorkspaceContext, link?: SubmissionCanvasLink) => prepareRegenerateSubmission(id, body, workspace, link, captureSubmissionScope(workspace)).send,
+  prepareRegenerate: (id: string, body: RegenerateBody, workspace: WorkspaceContext, link?: SubmissionCanvasLink, idempotencyKey?: string) => prepareRegenerateSubmission(id, body, workspace, link, captureSubmissionScope(workspace), idempotencyKey).send,
   regenerate: (id: string, body: RegenerateBody, workspace: WorkspaceContext = { scope: "unknown", id: null, name: null }, link?: SubmissionCanvasLink, key?: string) => regenerateGeneration(id, body, workspace, link, key, captureSubmissionScope(workspace)),
 
   confirmGenerationNotSubmitted: (generationId: string) =>
