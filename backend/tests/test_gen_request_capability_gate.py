@@ -10,14 +10,46 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request, Response
 
 from app import db, repo
 from app.models import CanvasManualClaimIn
-from app.routers import gen_requests as gen_requests_router
+from app.routers import gen_requests as gen_requests_router, ingest
+from app.services.agent_signals import AgentSignals
 
 
 _MISSING_REFERENCES = object()
+
+
+def test_hf_telemetry_task_does_not_inherit_claim_pin(monkeypatch):
+    from app.routers import _telemetry
+
+    router = gen_requests_router
+    active = router.active_account
+    email = "worker@example.com"
+    monkeypatch.setattr(router, "AUTH_ENABLED", False)
+    monkeypatch.setattr(active.config, "AUTH_ENABLED", False)
+    monkeypatch.setattr(active, "capture_account_pin", lambda: (email, "worker"))
+    monkeypatch.setattr(active, "_read_pointer", lambda: None)
+    monkeypatch.setattr(router, "_require_account", lambda _: {"email": email})
+    monkeypatch.setattr(router, "update_in_progress", lambda: False)
+    monkeypatch.setattr(router, "_require_generation_deployment_open", AsyncMock())
+    monkeypatch.setattr(router, "claim_gen_requests", AsyncMock(return_value=[{"id": "rid"}]))
+    monkeypatch.setattr(_telemetry, "MANAGE_ENABLED", True)
+    monkeypatch.setattr(_telemetry, "_scheduler_loop", None)
+    monkeypatch.setattr(_telemetry, "_drain_task", None)
+    monkeypatch.setattr(_telemetry, "_drain_version", 0)
+    monkeypatch.setattr(_telemetry, "_DEBOUNCE_SECONDS", 0)
+    observed = []
+    monkeypatch.setattr(_telemetry, "drain_telemetry", lambda: observed.append(active.account_key()))
+
+    async def run():
+        request = Request({"type": "http", "headers": [(b"x-mvhub-hf-email", email.encode())]})
+        assert await router.pending_gen_requests(request, capability="submission-stage", agent_id="agent")
+        await _telemetry._drain_task
+
+    asyncio.run(run())
+    assert observed == [None]
 
 
 class TestGenRequestCapabilityGate:
@@ -121,6 +153,87 @@ class TestGenRequestCapabilityGate:
             payload,
         )
         return rid, gen_id
+
+    @pytest.mark.parametrize("auth", [True, False])
+    @pytest.mark.parametrize("email,reason", [(b"other@example.com", "mismatch"), (b"", "unknown")])
+    def test_hf_mismatch_or_unknown_keeps_pending(self, auth, email, reason, monkeypatch):
+        rid, gid = self._request()
+        router = gen_requests_router
+        signals = AgentSignals()
+        for module in (router, ingest):
+            monkeypatch.setattr(module, "agent_signals", signals)
+        monkeypatch.setattr(router, "AUTH_ENABLED", auth)
+        monkeypatch.setattr(router, "_require_account", lambda _: self.account)
+        monkeypatch.setattr(ingest, "_agent_acc", lambda _: self.account)
+        monkeypatch.setattr(router, "realtime_scope", lambda _: None)
+        monkeypatch.setattr(router, "schedule_telemetry_drain", lambda: None)
+        monkeypatch.setattr(router.manager, "broadcast", AsyncMock())
+        monkeypatch.setattr(router.active_account, "account_key", lambda: None if auth else self.account["email"])
+
+        def request(value):
+            return Request({"type": "http", "headers": [(b"x-mvhub-hf-email", value)]})
+
+        async def run():
+            bad = request(email)
+            good = request(b"WORKER@example.com")
+            response = Response()
+            options = dict(capability="submission-stage", agent_id="agent")
+            assert await router.pending_gen_requests(bad, response=response, **options) == []
+            assert response.headers["X-MVHub-HF-Check"] == reason
+            assert repo.get_gen_request(rid)["status"] == "pending"
+            assert ingest.agent_status(bad) == {"connected": True, "hf_hold": reason}
+            assert [row["id"] for row in await router.pending_gen_requests(good, response=response, **options)] == [rid]
+            assert response.headers["X-MVHub-HF-Check"] == "ok"
+            assert ingest.agent_status(good) == {"connected": True}
+            with pytest.raises(HTTPException) as error:
+                await router.begin_gen_request_submission(rid, bad, **options)
+            assert error.value.status_code == 409
+            assert (error.value.headers or {}).get("X-MVHub-HF-Check") == reason
+            assert repo.get_gen_request(rid)["status"] == repo.get_generation(gid)["status"] == "pending"
+            assert ingest.agent_status(bad)["hf_hold"] == reason
+            assert len(await router.pending_gen_requests(good, response=response, **options)) == 1
+            assert (await router.begin_gen_request_submission(rid, good, **options))["applied"]
+            assert await router.pending_gen_requests(good, response=response, **options) == []
+
+        asyncio.run(run())
+
+    def test_hf_standalone_and_legacy(self, monkeypatch):
+        router = gen_requests_router
+        monkeypatch.setattr(router, "AUTH_ENABLED", False)
+        monkeypatch.setattr(router.active_account, "account_key", lambda: None)
+        monkeypatch.setattr(router, "_require_account", lambda _: {"email": "local"})
+        claim = AsyncMock(return_value=[])
+        monkeypatch.setattr(router, "claim_gen_requests", claim)
+        for headers in ([], [(b"x-mvhub-hf-email", b"")]):
+            response = Response()
+            asyncio.run(router.pending_gen_requests(Request({"type": "http", "headers": headers}),
+                        response=response, capability="submission-stage", agent_id="agent"))
+            assert response.headers.get("X-MVHub-HF-Check") == ("standalone" if headers else None)
+        assert claim.await_count == 2
+
+    def test_hf_switch_during_begin_returns_original_claim(self, monkeypatch):
+        router = gen_requests_router
+        rid, _ = self._request()
+        monkeypatch.setattr(router, "AUTH_ENABLED", False)
+        monkeypatch.setattr(router, "_require_account", lambda _: self.account)
+        monkeypatch.setattr(router, "realtime_scope", lambda _: None)
+        monkeypatch.setattr(router, "schedule_telemetry_drain", lambda: None)
+        monkeypatch.setattr(router.manager, "broadcast", AsyncMock())
+        monkeypatch.setattr(router.active_account, "account_key", lambda: self.account["email"])
+        epoch = [1]
+        monkeypatch.setattr(router.active_account, "account_epoch", lambda: epoch[0])
+        request = Request({"type": "http", "headers": [(b"x-mvhub-hf-email", b"worker@example.com")]})
+        options = dict(capability="submission-stage", agent_id="agent")
+        asyncio.run(router.pending_gen_requests(request, **options))
+        def switch():
+            epoch[0] += 1
+            return False
+        monkeypatch.setattr(router, "update_in_progress", switch)
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(router.begin_gen_request_submission(rid, request, **options))
+        assert error.value.status_code == 409
+        assert (error.value.headers or {}).get("X-MVHub-HF-Check") == "unknown"
+        assert repo.get_gen_request(rid)["status"] == "pending"
 
     def test_legacy_agent_cannot_claim_and_request_stays_pending(self):
         rid, gen_id = self._request()
@@ -540,6 +653,7 @@ class TestGenRequestCapabilityGate:
                 )
 
         assert exc.value.status_code == 409
+        assert "X-MVHub-HF-Check" not in (exc.value.headers or {})
         assert "업데이트" in str(exc.value.detail)
         assert repo.get_gen_request(rid)["status"] == "pending"
         assert repo.get_generation(gen_id)["status"] == "pending"

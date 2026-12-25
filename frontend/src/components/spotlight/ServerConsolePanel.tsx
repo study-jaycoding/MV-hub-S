@@ -5,6 +5,8 @@ import { api } from "../../api";
 import type { WorkspaceContext } from "../../types";
 import { isAppWindow } from "../../lib/appWindow";
 import { formatCredits } from "../../lib/formatCredits";
+import { getLang } from "../../lib/i18n";
+import type { SpotlightHostStatus } from "../../lib/useSpotlightAgentStatus";
 import type { ConsoleSummary } from "../../types";
 import { getBinding, prettyBinding } from "../../lib/shortcuts";
 import { CloseIcon, PromptIcon } from "../common/ViewIcons";
@@ -54,14 +56,13 @@ interface AccountInfo {
 export function ServerConsolePanel({
   hubOk,
   agentOn,
+  hfHold,
   account,
   workspace,
   onCheckAccount,
   promptOpen = true,
   onTogglePrompt,
-}: {
-  hubOk: boolean | null; // 허브(로컬 서버) 응답 여부 — null=확인 전
-  agentOn: boolean | null; // 생성 에이전트 롱폴 연결 여부
+}: SpotlightHostStatus & {
   account: AccountInfo | null;
   workspace?: WorkspaceContext; // 지금 쓰는 워크스페이스 — 상태줄 가운데에 이름을 보여 준다(Jay)
   onCheckAccount: () => void; // '연결됨' 클릭 = 크레딧 수동 확인(종전 동작)
@@ -69,6 +70,19 @@ export function ServerConsolePanel({
   // 상태줄 끝 칸 = Ctrl+K 와 같은 프롬프트 열기·닫기(Jay 2026-10-22). 없으면(편집 탭 — 프롬프트 없음) 칸도 없다.
   onTogglePrompt?: () => void;
 }) {
+  const en = getLang() === "en";
+  const holdMessage = hfHold === "mismatch"
+    ? en
+      ? "The Higgsfield account does not match your Hub login. Generation requests will resume when the accounts match."
+      : "힉스필드 계정이 허브 로그인과 달라 생성을 보내지 않고 기다립니다. 계정을 맞추면 이어집니다."
+    : hfHold === "unknown"
+      ? en
+        ? "Could not verify the Higgsfield account. Generation requests will resume once it is verified."
+        : "힉스필드 계정을 확인하지 못해 생성을 보내지 않고 기다립니다. 확인되면 이어집니다."
+      : "";
+  const holdLabel = hfHold === "mismatch"
+    ? en ? "Account mismatch" : "계정 불일치"
+    : en ? "Awaiting account verification" : "계정 확인 대기";
   const promptToggleLabel = `프롬프트 ${promptOpen ? "접기" : "열기"} (${prettyBinding(getBinding("focusPrompt"))})`;
   // 상태줄에 보여줄 워크스페이스 이름 — 개인 공간은 '개인', 아직 못 정했으면 빈 값.
   const workspaceLabel =
@@ -176,7 +190,7 @@ export function ServerConsolePanel({
                     <span title={data?.cli.path || undefined}>{cliLabel}</span>
                     <span>에이전트</span>
                     <span>
-                      {agentOn == null ? "확인 중" : agentOn ? "● 대기 중 (생성 가능)" : "꺼짐"}
+                      {holdMessage || (agentOn == null ? "확인 중" : agentOn ? "● 대기 중 (생성 가능)" : "꺼짐")}
                     </span>
                   </div>
                   {data && <LogTail title="에이전트 로그" tail={data.agent_log} />}
@@ -237,16 +251,16 @@ export function ServerConsolePanel({
         <span
           className={
             "sl-status-dot" +
-            (hubOk == null ? "" : !hubOk ? " bad" : agentOn ? " on" : " warn")
+            (hubOk == null ? "" : !hubOk ? " bad" : agentOn && !hfHold ? " on" : " warn")
           }
           title={
-            hubOk == null
+            holdMessage || (hubOk == null
               ? "상태 확인 중"
               : !hubOk
                 ? "허브 응답 없음 — MV_agent.bat 실행 상태를 확인하세요"
                 : agentOn
                   ? "허브·에이전트 정상"
-                  : "허브는 정상, 생성 에이전트 꺼짐 — 생성하려면 에이전트 실행"
+                  : "허브는 정상, 생성 에이전트 꺼짐 — 생성하려면 에이전트 실행")
           }
         />
         <button
@@ -273,10 +287,10 @@ export function ServerConsolePanel({
         <button
           type="button"
           className="sl-combo-part"
-          title="생성·재생성은 내 PC의 에이전트가 켜져 있어야 실행됩니다(MV_agent.bat). 클릭=크레딧 확인"
+          title={holdMessage || "생성·재생성은 내 PC의 에이전트가 켜져 있어야 실행됩니다(MV_agent.bat). 클릭=크레딧 확인"}
           onClick={onCheckAccount}
         >
-          {hubOk == null
+          {holdMessage ? holdLabel : hubOk == null
             ? "확인 중"
             : !hubOk
               ? "연결 안 됨"

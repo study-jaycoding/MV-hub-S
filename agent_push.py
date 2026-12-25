@@ -25,6 +25,7 @@ import contextlib
 import ctypes
 import getpass
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -1247,18 +1248,25 @@ def _require_loopback_server(server: str) -> None:
         raise ValueError("--server는 이 PC의 로컬 허브(127.0.0.1, ::1, localhost)여야 합니다")
 
 
-def _http(method: str, url: str, token: str | None = None, body: dict | None = None, timeout: int = 60):
+def _http(method: str, url: str, token: str | None = None, body: dict | None = None, timeout: int = 60,
+          *, hf_email: str | None = None, response_headers: dict | None = None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Content-Type", "application/json")
+    if hf_email is not None:  # 빈 값도 명시한다. 헤더 생략은 구 작업자 전용이다.
+        req.add_header("X-MVHub-HF-Email", hf_email)
     if _balance_pair_secret and '/api/ingest' in url:
         req.add_header('X-MVHub-Agent-Key', _balance_pair_secret)
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     try:
         with _LOCAL_OPENER.open(req, timeout=timeout) as r:
+            if response_headers is not None:
+                response_headers["hf_check"] = r.headers.get("X-MVHub-HF-Check")
             return r.status, json.loads(r.read().decode() or "null")
     except urllib.error.HTTPError as e:
+        if response_headers is not None:
+            response_headers["hf_check"] = (e.headers or {}).get("X-MVHub-HF-Check")
         detail = e.read().decode("utf-8", "replace")
         return e.code, detail
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
@@ -1291,18 +1299,31 @@ def _gen_request_url(
     return url
 
 
-def _claim_pending(server: str, token: str, limit: int, agent_id: str | None = None):
-    # submission-stage: claim과 실제 유료 CLI 호출 사이를 서버 상태로 분리한다. 신 서버는 claimed로
-    # 내려주고 begin-submission ACK 뒤에만 submitting으로 올린다. 구 서버는 capability를 무시하고
-    # 기존 submitting 응답(새 필드 없음)을 주므로 혼합 업데이트 중에도 하위호환된다.
+def _claim_pending(server: str, token: str, limit: int, agent_id: str, account: _SubmissionAccount):
+    # 목록 형식은 유지하고 응답 헤더에서만 허브의 계정 판정을 확인한다.
     query = {"limit": limit, "capability": "workspace,submission-stage,asset-content,media-v2,audio-models-v1,video-voice-v1,kling-45-v2"}
     if agent_id:
         query["agent_id"] = agent_id
-    return _http(
+    headers = {}
+    status, rows = _http(
         "GET",
         _gen_request_url(server, action="pending", query=query),
         token=token,
+        hf_email=account.email or "",
+        response_headers=headers,
     )
+    check = headers.get("hf_check")
+    if status == 200 and check in ("ok", "standalone"):
+        account.confirmed = True
+    elif status == 200:
+        # 구 허브가 이미 선점해 준 경우에도 업로드·생성 없이 반환한다.
+        if check or rows:
+            account.hold(check if check in ("mismatch", "unknown") else "legacy")
+        for row in rows if isinstance(rows, list) else []:
+            if row.get("claim_phase") == "claimed":
+                _release_claim(server, token, row["id"], agent_id)
+        return status, []
+    return status, rows
 
 
 def _pending_exists(server: str, token: str) -> bool:
@@ -1351,13 +1372,17 @@ def _begin_submission(
         "begin-submission",
         {"agent_id": agent_id, "capability": "media-v2,audio-models-v1,video-voice-v1,kling-45-v2"},
     )
+    account = getattr(_submission_context, "account", None)
     for attempt in range(3):
-        kwargs = {"token": token, "timeout": 15}
+        headers = {}
+        kwargs = {"token": token, "timeout": 15, "hf_email": (account.email if account else None) or ""}
         if submission_fingerprint is not None:
             kwargs["body"] = submission_fingerprint
-        status, body = _http("POST", url, **kwargs)
+        status, body = _http("POST", url, response_headers=headers, **kwargs)
         if status == 200:
             return not isinstance(body, dict) or body.get("applied", True) is not False
+        if status == 409 and account and headers.get("hf_check") in ("mismatch", "unknown"):
+            account.hold(headers["hf_check"])
         if 400 <= status < 500:
             return False
         if attempt < 2:
@@ -2538,6 +2563,9 @@ def _upload_for_media(
                 wait_ev = ev  # 다른 스레드가 올리는 중 — 대기 후 처음으로(성공 시 캐시히트로 반환)
             wait_ev.wait(timeout=300)  # 업로더 완료(또는 실패)까지 대기. 실패면 재확인 후 내가 승격.
     try:
+        account = getattr(_submission_context, "account", None)
+        if account:
+            account.check(cli)
         up = _cli_json(cli, "upload", "create", path, timeout=300)
         if isinstance(up, list):
             up = up[0] if up else None
@@ -3353,6 +3381,8 @@ def _download_ref(server: str, token: str, url: str, suffix: str, timeout: int =
     req = urllib.request.Request(url, method="GET")
     if auth:
         req.add_header("Authorization", f"Bearer {token}")
+    tmp = None
+    complete = False
     try:
         open_request = _LOCAL_OPENER.open if auth else urllib.request.urlopen
         with open_request(req, timeout=timeout) as r:
@@ -3366,13 +3396,28 @@ def _download_ref(server: str, token: str, url: str, suffix: str, timeout: int =
                     "audio/flac": ".flac", "audio/aac": ".aac",
                 }.get(r.headers.get("Content-Type", "").split(";", 1)[0].strip(), ".bin")
             fd, tmp = tempfile.mkstemp(prefix="chref_", suffix=suffix or ".bin")
-            with os.fdopen(fd, "wb") as f:
+            try:
+                output = os.fdopen(fd, "wb")
+            except OSError:
+                os.close(fd)
+                raise
+            with output as f:
                 shutil.copyfileobj(r, f)
-            return tmp
-    except (urllib.error.HTTPError, urllib.error.URLError, OSError) as e:
+            length = (r.headers.get("Content-Length") or "").strip()
+            if (not r.headers.get("Transfer-Encoding")
+                    and (r.headers.get("Content-Encoding") or "identity").strip().lower() == "identity"
+                    and re.fullmatch(r"[0-9]+", length)
+                    and str(os.path.getsize(tmp)) != (length.lstrip("0") or "0")):
+                return None
+        complete = True
+        return tmp
+    except (urllib.error.URLError, http.client.IncompleteRead, OSError) as e:
         # 서명 쿼리(CloudFront Policy/Signature 등)가 agent.log 에 영속되지 않게 경로만 기록
         print(f"[경고] 레퍼런스 다운로드 실패({_safe_ref_label(url)}): {e}")
         return None
+    finally:
+        if tmp and not complete:
+            _cleanup([tmp])
 
 
 def _preserve_reference(server: str, token: str, original: str, path: str,
@@ -3682,6 +3727,46 @@ def _kling_video_arg(path: str, copies: list) -> tuple[str, str | None]:
         return path, failed.format(_sanitize_diagnostic(str(exc))[:200])
 
 
+_submission_context = local()
+
+
+class _AccountChanged(Exception):
+    """유료 호출 전 중단. 일반 실패나 제출 결과 불명으로 보고하지 않는다."""
+
+
+class _SubmissionAccount:
+    """한 묶음의 워커가 자격 파일 변경 한 번에 계정 조회도 한 번만 하도록 한다."""
+
+    def __init__(self, email: str | None):
+        self.email = email
+        self.stamp = _ACCT_CYCLE.get("credentials")
+        self.watch_credentials = self.stamp is not None
+        self.lock = Lock()
+        self.stop = Event()
+        self.returned = Event()
+        self.hold_reason: str | None = None
+        self.confirmed = False
+
+    def hold(self, reason: str) -> None:
+        self.hold_reason = reason
+        self.stop.set()
+
+    def check(self, cli: str) -> None:
+        with self.lock:
+            if self.stop.is_set():
+                raise _AccountChanged
+            if not self.watch_credentials:
+                return
+            current = _credentials_stamp()
+            if current != self.stamp:
+                email = _read_account_email(cli)
+                if not email or email.lower() != (self.email or "").lower():
+                    self.hold("mismatch" if email else "unknown")
+                    _invalidate_account_cycle()
+                    raise _AccountChanged
+                self.stamp = current
+
+
 def _submit_one(
     server: str,
     token: str,
@@ -3693,16 +3778,23 @@ def _submit_one(
     upload_lock: Lock,
     workspace_lock: Lock,
     agent_id: str,
+    account: _SubmissionAccount | None = None,
 ) -> dict | None:
     """대기 요청 1건을 내 로컬 CLI 로 제출하고 추적 정보를 반환한다.
     제출 워커에서 호출되므로 정상적인 입력·CLI 실패는 여기서 보고하고 None 을 반환한다.
     레퍼런스는 배치 시작 때 한 번씩만 받아둔 `ref_cache`(값→해석값) 를 조회만 한다(중복 다운로드 방지).
     Kling 영상 수정용 변환 사본은 이 요청이 끝날 때(성공·실패 어느 쪽이든) 지운다."""
     kling_copies: list[str] = []
+    # workspace set은 사이클 캐시를 비운다. 제출 중인 워커는 선점 때의 신원을 끝까지 쓴다.
+    _submission_context.account = account or _SubmissionAccount(account_email)
     try:
         return _submit_one_attempt(server, token, cli, account_email, r, ref_cache, upload_cache, upload_lock,
                                    workspace_lock, agent_id, kling_copies)
+    except _AccountChanged:
+        _release_claim(server, token, r["id"], agent_id)
+        return None
     finally:
+        del _submission_context.account
         _cleanup(kling_copies)  # 지우기 실패는 삼킨다 — 결과·원래 사유를 덮지 않는다
 
 
@@ -4002,7 +4094,10 @@ def _submit_one_attempt(
     # workspace 선택은 CLI 전역 상태다. 전환·검증부터 generate create 반환까지 한 요청만 진입시켜,
     # 다른 제출 스레드가 중간에 공간을 바꾸는 경합을 막는다. create 반환 뒤 원격 추적은 다시 병렬이다.
     with workspace_lock:
+        account = _submission_context.account
+        account.check(cli)
         workspace_id, workspace_error = _ensure_request_workspace(cli, r.get("workspace"))
+        account.check(cli)
         if not workspace_id:
             reason = f"워크스페이스 확인 실패 — 생성하지 않음: {workspace_error}"
             _fail(server, token, rid, reason)
@@ -4013,14 +4108,18 @@ def _submit_one_attempt(
         if r.get("claim_phase") == "claimed" and not _begin_submission(
             server, token, rid, agent_id, submission_fingerprint
         ):
-            _release_claim(server, token, rid, agent_id)
-            print("  ✗ 서버 제출 허가를 확인하지 못해 생성하지 않았습니다")
+            # 실제로 대기열에 돌려놓은 경우만 이번 사이클의 재선점을 막는다.
+            if _release_claim(server, token, rid, agent_id):
+                account.returned.set()
+            if not account.stop.is_set():
+                print("  ✗ 서버 제출 허가를 확인하지 못해 생성하지 않았습니다")
             return None
         # ★과금 공간을 **이 호출에** 박는다(전역 선택에 기대지 않는다). 위에서 검증한 그 id 를 그대로
         #  쓴다 — 여기서 다시 조회하면 그 사이 허브가 바꾼 전역을 따라가 막으려던 경합이 되살아난다.
         #  2026-09-11 실측: 전역=뻘뻘뻘 / env=R&D 로 생성했더니 **R&D 에서만** 1크레딧이 빠졌다.
         #  실패해도 env 를 빼고 재시도하지 않는다 — create 는 이미 과금됐을 수 있다(중복 생성 금지).
         create_env = {**os.environ, "HIGGSFIELD_WORKSPACE_ID": workspace_id}
+        account.check(cli)
         created, cli_error = _run_cli_json(cli, *args, timeout=_SUBMIT_TIMEOUT_SECONDS, env=create_env)
     job_id = _extract_created_id(created, cli_error)
     if not job_id:
@@ -4484,11 +4583,22 @@ def _poll_active_jobs(
     return len(finished)
 
 
+_hf_retry_at = 0.0
+_hf_hold_reason: str | None = None
+_HF_HOLD_MESSAGES = {
+    "mismatch": "힉스필드 계정이 허브 로그인과 달라 생성 요청을 보류합니다. 계정을 맞추면 이어집니다.",
+    "unknown": "힉스필드 계정을 확인하지 못해 생성 요청을 보류합니다. 확인되면 이어집니다.",
+    "legacy": "허브가 계정을 확인하지 못하는 옛 판입니다. 허브를 다시 시작하세요",
+}
+
+
 def execute_pending(server: str, token: str, cli: str) -> int:
     """제출 워커와 원격 진행 작업 추적을 분리해 대기 요청을 처리한다.
     실행은 유료(내 크레딧). 반환: 이번에 claim한 요청 수."""
+    global _hf_retry_at, _hf_hold_reason
     submitting: dict = {}
-    account_email = _cycle_account_email(cli)
+    account_email = None if _ACCT_CYCLE.get("email_failed") else _cycle_account_email(cli)
+    account = _SubmissionAccount(account_email)
     agent_id = _agent_instance_id()
     active = _runtime_active(server, account_email)
     ref_cache: dict = {}
@@ -4526,10 +4636,12 @@ def execute_pending(server: str, token: str, cli: str) -> int:
                     next_poll_at = time.monotonic() + _JOB_POLL_INTERVAL_SECONDS
 
                 claimed: list = []
-                claim_limit = _claim_capacity(len(submitting), len(active))
+                claim_limit = 0
+                if not account.stop.is_set() and not account.returned.is_set():
+                    claim_limit = _claim_capacity(len(submitting), len(active))
                 now = time.monotonic()
                 if claim_limit > 0 and now >= next_claim_at:
-                    _, pending = _claim_pending(server, token, claim_limit, agent_id)
+                    _, pending = _claim_pending(server, token, claim_limit, agent_id, account)
                     claimed = pending if isinstance(pending, list) else []
                     next_claim_at = now if len(claimed) >= claim_limit else now + 3.0
 
@@ -4556,6 +4668,7 @@ def execute_pending(server: str, token: str, cli: str) -> int:
                             upload_lock,
                             workspace_lock,
                             agent_id,
+                            account,
                         )
                         submitting[future] = request
                         total += 1
@@ -4578,6 +4691,15 @@ def execute_pending(server: str, token: str, cli: str) -> int:
                 else:
                     time.sleep(timeout)
     finally:
+        # 대기 중 일시 통신 오류·업데이트 차단은 계정 확인 성공이 아니다.
+        if account.stop.is_set() or (_hf_retry_at and not account.confirmed):
+            _hf_retry_at = time.monotonic() + _DIRECT_CHECK_INTERVAL_SECONDS
+            if account.hold_reason and account.hold_reason != _hf_hold_reason:
+                _hf_hold_reason = account.hold_reason
+                print(f"[대기] {_HF_HOLD_MESSAGES[_hf_hold_reason]}")
+        else:
+            _hf_retry_at = 0.0
+            _hf_hold_reason = None
         _cleanup(ref_temps_all)  # 공유 임시파일은 추적 종료 뒤 한 번에 삭제
     return total
 
@@ -4723,16 +4845,43 @@ def _invalidate_account_cycle() -> None:
     _ACCT_CYCLE.clear()
 
 
+def _credentials_stamp() -> tuple[str, int, int] | None:
+    # docs/AI_CONTEXT.md §계정: HOME 기준. 내용이나 토큰은 열지 않는다.
+    path = os.environ.get("HIGGSFIELD_CREDENTIALS_PATH") or os.path.join(
+        os.environ.get("HOME") or os.path.expanduser("~"), ".config", "higgsfield", "credentials.json"
+    )
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return path, stat.st_size, stat.st_mtime_ns
+
+
+def _valid_account_email(value) -> str | None:
+    email = value.strip() if isinstance(value, str) else ""
+    return email if re.fullmatch(r"[^@\s]+@[^@\s]+", email) and email.isascii() and email.isprintable() else None
+
+
+def _read_account_email(cli: str) -> str | None:
+    try:
+        return _valid_account_email(_cli_account_email(cli))
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def _cycle_account_email(cli: str) -> str | None:
-    # ★실패(None)는 캐시하지 않는다(코덱스 P2) — 일시 CLI 실패가 사이클 전체의 계정 스코프를
-    # unknown 으로 고정해 유료 제출·outbox 가 잘못된 스코프에 기록되는 것을 막는다.
-    # 실패 시 각 호출부가 종전처럼 그때그때 재시도한다.
+    # 추적·복구는 실패 뒤에도 재조회한다. 다시 확인되기 전까지 제출에는 미확인으로 보낸다.
     cached = _ACCT_CYCLE.get("email")
     if cached:
         return cached
-    email = _cli_account_email(cli)
+    stamp = _credentials_stamp()
+    email = _read_account_email(cli)
     if email:
+        _ACCT_CYCLE.pop("email_failed", None)
         _ACCT_CYCLE["email"] = email
+        _ACCT_CYCLE["credentials"] = stamp
+    else:
+        _ACCT_CYCLE["email_failed"] = True
     return email
 
 
@@ -4740,13 +4889,16 @@ def _cycle_collect_account_status(cli: str):
     # 성공한 수집만 캐시(실패는 다음 호출이 재시도). 성공 email 은 덮어써 이전의 미확인
     # 상태를 복구한다.
     if "acct" not in _ACCT_CYCLE:
+        stamp = _credentials_stamp()
         acct, workspace = _collect_account_status(cli)
         if not isinstance(acct, dict):
             return acct, workspace
         _ACCT_CYCLE["acct"] = acct
         _ACCT_CYCLE["workspace"] = workspace
-        if acct.get("email"):
-            _ACCT_CYCLE["email"] = acct.get("email")
+        if email := _valid_account_email(acct.get("email")):
+            _ACCT_CYCLE.pop("email_failed", None)
+            _ACCT_CYCLE["email"] = email
+            _ACCT_CYCLE["credentials"] = stamp
     return _ACCT_CYCLE["acct"], _ACCT_CYCLE["workspace"]
 
 
@@ -5111,9 +5263,11 @@ def _next_wait_seconds() -> int | None:
     """추적 중이면 가장 이른 다음 직접 확인까지만 기다린다(1~25초). 다른 계정 범위의 남은 기한은 넣지 않는다(Codex:
     CLI 를 B 로 바꾸면 A 의 지난 기한이 계속 1초 대기를 만든다). 추적이 없으면 None = 허브 기본 25초."""
     active = _ACTIVE_BY_SCOPE.get(_LAST_TRACK_SCOPE) if _LAST_TRACK_SCOPE else None
-    if not active:
+    if not active and not _hf_retry_at:
         return None
-    due = min(tracked.get("next_direct_check", 0.0) for tracked in active.values())
+    due = min((tracked.get("next_direct_check", 0.0) for tracked in (active or {}).values()), default=float("inf"))
+    if _hf_retry_at:
+        due = min(due, _hf_retry_at)
     return max(1, min(25, int(due - time.monotonic() + 0.999)))
 
 
@@ -5187,6 +5341,11 @@ def _execute_pending_for_watch_cycle(
     cli: str,
     reasons: set[str],
 ) -> None:
+    if _hf_retry_at:
+        # 반환 신호가 곧바로 깨워도 다시 집지 않는다. 큐가 비어도 판정을 갱신해 안내를 푼다.
+        if time.monotonic() >= _hf_retry_at:
+            execute_pending(server, token, cli)
+        return
     if "gen-request" in reasons:
         print("[이벤트] 허브 생성/재생성 요청 — 내 CLI로 실행")
         execute_pending(server, token, cli)

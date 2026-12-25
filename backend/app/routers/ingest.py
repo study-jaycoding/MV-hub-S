@@ -859,7 +859,11 @@ def agent_reinspect(request: Request):
 def agent_status(request: Request):
     """내 에이전트가 지금 붙어 있나(롱폴 대기 중) — UI 연결 점 표시용."""
     acc = _agent_acc(request)
-    return {"connected": agent_signals.connected(acc["email"])}
+    connected = agent_signals.connected(acc["email"])
+    hold = agent_signals.hf_hold(acc["email"])
+    if connected and hold:
+        return {"connected": True, "hf_hold": hold}
+    return {"connected": connected}
 
 
 @router.get("/account/hf")

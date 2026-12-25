@@ -2,11 +2,30 @@
 
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from app.services.agent_signals import AgentSignals
 
 
 class AgentSignalsThreadSafetyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hf_hold_visible_and_cleared(self):
+        signals = AgentSignals()
+        loop = asyncio.get_running_loop()
+        signals.bind_loop(loop)
+        email = "artist@example.com"
+        with patch("app.services.agent_signals.time.monotonic", return_value=100):
+            signals.touch(email)
+            signals.set_hf_hold(email, "unknown")
+            self.assertEqual(signals.hf_hold(email.upper()), "unknown")
+            self.assertIsNone(signals.hf_hold("other@example.com"))
+        with patch("app.services.agent_signals.time.monotonic", return_value=150):
+            signals.touch(email)
+            self.assertIsNone(signals.hf_hold(email))
+            signals.set_hf_hold(email, "mismatch")
+            signals.unbind_loop(loop)
+            signals.touch(email)
+            self.assertIsNone(signals.hf_hold(email))
+
     async def test_worker_thread_signal_and_touch_run_on_bound_loop(self):
         signals = AgentSignals()
         loop = asyncio.get_running_loop()
