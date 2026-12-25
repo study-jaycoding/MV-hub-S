@@ -544,6 +544,9 @@ def _agent():
     spec = importlib.util.spec_from_file_location('asset_provenance_agent', Path(__file__).resolve().parents[2] / 'agent_push.py')
     agent = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(agent)
+    # _submit_one ?? ?? ? ?? ?? ? ??? ?? ??? ???? ??? ????.
+    agent._credentials_stamp = lambda: ("synthetic", 1, 1)
+    agent._ACCT_CYCLE["credentials"] = agent._credentials_stamp()
     return agent
 
 

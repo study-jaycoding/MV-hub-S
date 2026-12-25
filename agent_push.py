@@ -3735,12 +3735,11 @@ class _AccountChanged(Exception):
 
 
 class _SubmissionAccount:
-    """한 묶음의 워커가 자격 파일 변경 한 번에 계정 조회도 한 번만 하도록 한다."""
+    """같은 자격 파일의 확인 결과만 공유한다. 파일이 없으면 매번 다시 확인한다."""
 
     def __init__(self, email: str | None):
         self.email = email
         self.stamp = _ACCT_CYCLE.get("credentials")
-        self.watch_credentials = self.stamp is not None
         self.lock = Lock()
         self.stop = Event()
         self.returned = Event()
@@ -3755,10 +3754,8 @@ class _SubmissionAccount:
         with self.lock:
             if self.stop.is_set():
                 raise _AccountChanged
-            if not self.watch_credentials:
-                return
             current = _credentials_stamp()
-            if current != self.stamp:
+            if current is None or current != self.stamp:
                 email = _read_account_email(cli)
                 if not email or email.lower() != (self.email or "").lower():
                     self.hold("mismatch" if email else "unknown")
@@ -4876,10 +4873,10 @@ def _cycle_account_email(cli: str) -> str | None:
         return cached
     stamp = _credentials_stamp()
     email = _read_account_email(cli)
+    _ACCT_CYCLE["credentials"] = stamp
     if email:
         _ACCT_CYCLE.pop("email_failed", None)
         _ACCT_CYCLE["email"] = email
-        _ACCT_CYCLE["credentials"] = stamp
     else:
         _ACCT_CYCLE["email_failed"] = True
     return email
