@@ -9,6 +9,7 @@ import { type Lang, LANG_KEY, loadLang, saveLang } from "./theme";
 const EN: Record<string, string> = {
   "알림": "Notice",
   "나가기": "Leave",
+  "관리 표에 저장하지 않은 크레딧 또는 프로젝트 설정이 있습니다. 나가면 입력이 사라집니다. 나갈까요?": "The management table has unsaved credit or project settings. Leave and discard your changes?",
   "휴지통으로 이동": "Move to Trash",
   "영구 삭제": "Delete permanently",
   "비우기": "Empty",

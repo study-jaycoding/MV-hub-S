@@ -2,7 +2,8 @@
 // 나갈 때 묻기(lib/unloadGuard) — 쥔 쪽이 있는 동안만 묻고, 반드시 새로고침해야 하는 길(계정 전환·로그아웃)은 풀고 새로고침한다.
 import { afterEach, expect, it, vi } from "vitest";
 import * as dialogs from "../src/lib/askConfirm";
-import { confirmLeaveUnsaved, holdUnload, reloadIfFree, reloadNow, unloadHeld, unsavedNote, unsavedPlaces } from "../src/lib/unloadGuard";
+import { setLang } from "../src/lib/i18n";
+import { confirmLeaveCredits, confirmLeaveUnsaved, holdUnload, reloadIfFree, reloadNow, trackPlanningSave, unloadHeld, unsavedNote, unsavedPlaces } from "../src/lib/unloadGuard";
 
 const leaving = () => {
   const event = new Event("beforeunload", { cancelable: true });
@@ -14,6 +15,23 @@ afterEach(() => {
   holdUnload("a", false);
   holdUnload("b", false);
   vi.unstubAllGlobals();
+});
+
+it("이전 표의 저장 완료가 새 표의 프로젝트 입력을 풀지 않는다", async () => {
+  holdUnload("member-planning", true);
+  trackPlanningSave(Promise.resolve(), () => false);
+  holdUnload("member-planning", false);
+  holdUnload("member-planning", true);
+  try {
+    await Promise.resolve();
+    setLang("en");
+    const ask = vi.fn(async () => false);
+    expect(await confirmLeaveCredits(ask)).toBe(false);
+    expect(ask).toHaveBeenCalledWith(expect.stringContaining("project settings"), expect.anything());
+  } finally {
+    setLang("ko");
+    holdUnload("member-planning", false);
+  }
 });
 
 it("쥔 쪽이 하나라도 있으면 묻고, 다 놓으면 묻지 않는다", () => {
