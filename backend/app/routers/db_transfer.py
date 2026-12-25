@@ -918,7 +918,7 @@ async def import_db(request: Request, file: UploadFile = File(...)):
     가져온 DB는 현재 스키마로 마이그레이션하고 신원 캐시를 리셋한다.
     AUTH on(공유 서버)에선 admin 만 — 임의 DB 로 서버를 덮어쓰는 행위 차단. AUTH off(로컬)면 통과."""
     require_admin(request)
-    _require_local_when_open(request)
+    await asyncio.to_thread(_require_local_when_open, request)
     try:
         upload_limits.validate_upload_batch(
             [file],
@@ -1021,7 +1021,7 @@ def _capture_backup_admission() -> tuple[tuple[str, str | None], str, str]:
 async def server_backup(request: Request):
     """검증된 content·trash 세트를 outbox에 넣고 공유 서버 전송을 즉시 한 번 시도한다."""
     require_admin(request)  # AUTH off 로컬이면 통과(서버 직결 admin 가드는 유지)
-    _require_local_when_open(request)
+    await asyncio.to_thread(_require_local_when_open, request)
     if not _proxy.proxying():
         raise HTTPException(status_code=400, detail="공유 서버에 로그인된 로컬 허브에서만 가능합니다")
 
@@ -1133,7 +1133,7 @@ def get_backup_policy(request: Request):
 async def put_backup_policy(request: Request):
     """정책 바꾸기. 지울 세트가 생기면 미리보기의 confirm_token 을 같이 보내야 저장·회전한다."""
     require_admin(request)
-    _require_local_when_open(request)
+    await asyncio.to_thread(_require_local_when_open, request)
     try:
         body = await request.json()
     except ValueError:
@@ -1157,7 +1157,7 @@ async def put_backup_policy(request: Request):
 async def retry_server_backup(request: Request):
     """백오프 중인 활성 계정 백업을 사용자가 즉시 다시 시도한다."""
     require_admin(request)
-    _require_local_when_open(request)
+    await asyncio.to_thread(_require_local_when_open, request)
     pin = await asyncio.to_thread(active_account.capture_account_pin)
     with active_account.pinned_account_scope(pin):
         await asyncio.to_thread(retry_pending, account_email=pin[0] or None)

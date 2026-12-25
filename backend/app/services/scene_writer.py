@@ -71,7 +71,7 @@ class SceneWriter:
 
     def require(self, key, token):
         lease = self.current(key)
-        if not lease or not token or not secrets.compare_digest(lease.token.encode(), token.encode()):
+        if not lease or not token or not secrets.compare_digest(lease.token.encode(), token.encode("utf-8", "surrogatepass")):
             raise WriterConflict('writer_required')
         return lease
 

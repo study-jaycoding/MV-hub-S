@@ -204,13 +204,19 @@ def undeliverable_generations(conn, generation_ids, project_id, uploader_uids=No
             if not _has_upload_role(conn, project_id, _uploader_uids(conn, creator) if uploader_uids is None else set(uploader_uids))]
 
 
+def reference_used_by_other(conn, reference_id, author_uids):
+    placeholders = ','.join('?' for _ in author_uids)
+    return conn.execute(
+        f"SELECT 1 FROM gen_reference gr JOIN generation g ON g.id=gr.generation_id "
+        f"WHERE gr.reference_id=? AND COALESCE(g.creator_uid,'') NOT IN ({placeholders}) LIMIT 1",
+        (reference_id, *author_uids),
+    ).fetchone() is not None
+
+
 def own_reference(conn, generation_id, reference_id, author_uids):
     """입력 행은 여러 생성물이 함께 쓴다 — 남의 생성물이 쓰면 원래 행은 두고 이 생성물 몫을 복제해 돌린다. 연결 행은 reference_id 만 바꿔 역할·순서(NULL position 의 rowid 순서까지)가 그대로다.
     Caller owns the transaction."""
-    placeholders = ','.join('?' for _ in author_uids)
-    if not conn.execute(f"SELECT 1 FROM gen_reference gr JOIN generation g ON g.id=gr.generation_id "
-                        f"WHERE gr.reference_id=? AND COALESCE(g.creator_uid,'') NOT IN ({placeholders}) LIMIT 1",
-                        (reference_id, *author_uids)).fetchone():
+    if not reference_used_by_other(conn, reference_id, author_uids):
         return reference_id
     columns = 'type,file_path,thumbnail_path,source,source_url,share_url,content_sha,content_bytes,registry_asset_id,version_verified,asset_content_id'
     copy = uuid.uuid4().hex

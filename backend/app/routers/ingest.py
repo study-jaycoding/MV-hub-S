@@ -82,7 +82,7 @@ def local_agent_pair_token(body: LocalAgentPairIn, request: Request):
     if not LOCAL_AGENT_PAIR_SECRET:
         raise HTTPException(status_code=404, detail="로컬 에이전트 연결이 비활성입니다")
     if not is_loopback_request(request) or not hmac.compare_digest(
-        (body.secret or "").encode(), LOCAL_AGENT_PAIR_SECRET.encode()
+        (body.secret or "").encode("utf-8", "surrogatepass"), LOCAL_AGENT_PAIR_SECRET.encode()
     ):
         raise HTTPException(status_code=403, detail="로컬 에이전트 연결 키가 올바르지 않습니다")
     email = local_agent_pair.paired_email(request, body.secret)
@@ -124,7 +124,8 @@ def _validate_balance_sender(request: Request, account: dict, email: str) -> dic
     elif norm_email(account.get('email')) != email:
         raise HTTPException(409, dict(code='account_mismatch', retryable=True))
     if config.LOCAL_AGENT_PAIR_SECRET and not hmac.compare_digest(
-        (request.headers.get('X-MVHub-Agent-Key') or '').encode(), config.LOCAL_AGENT_PAIR_SECRET.encode()
+        (request.headers.get('X-MVHub-Agent-Key') or '').encode("utf-8", "surrogatepass"),
+        config.LOCAL_AGENT_PAIR_SECRET.encode()
     ):
         raise HTTPException(403, dict(code='agent_key_mismatch', retryable=True))
     return {**account, 'email':email}

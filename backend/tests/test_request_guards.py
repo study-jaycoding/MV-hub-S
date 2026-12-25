@@ -114,6 +114,22 @@ def test_local_assets_keep_desktop_and_non_browser_clients(monkeypatch, enabled)
         _assets_access.require_asset_upload(remote)
 
 
+@pytest.mark.parametrize("route", ["import_db", "server_backup", "put_backup_policy", "retry_server_backup"])
+def test_async_db_guard_resolves_hosts_off_loop(monkeypatch, route):
+    import asyncio
+    import threading
+    from app.routers import db_transfer
+
+    checked = []
+    monkeypatch.setattr(db_transfer, "AUTH_ENABLED", False)
+    monkeypatch.setattr(db_transfer, "require_admin", lambda request: None)
+    monkeypatch.setattr(rg, "local_machine_hosts", lambda: checked.append(threading.get_ident()) or frozenset())
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(getattr(db_transfer, route)(_request(headers={"host": "outside.invalid"})))
+    assert denied.value.status_code == 403
+    assert checked and threading.get_ident() not in checked
+
+
 def test_tls_uvicorn_preserves_remote_client_and_scheme_with_forged_headers():
     import asyncio
     import uvicorn
